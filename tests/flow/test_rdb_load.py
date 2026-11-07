@@ -171,18 +171,19 @@ def rdb_file(key, value):
 
 
 class testRdbLoad():
-    def __init__(self):
-        self.env, self.db = Env(moduleArgs='VKEY_MAX_ENTITY_COUNT 10',
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env(moduleArgs='VKEY_MAX_ENTITY_COUNT 10',
                                 enableDebugCommand=True)
-        self.conn = self.env.getConnection()
+        cls.conn = cls.env.getConnection()
 
-    def tearDown(self):
+    def teardown_method(self):
         self.conn.flushall()
 
     # assert that |keyspace| == `n`
     def validate_key_count(self, n):
         keys = self.conn.keys('*')
-        self.env.assertEqual(len(keys), n)
+        assert len(keys) == n
 
     # The telemetry stream is written by a background thread on its own
     # schedule — batched, so it lands a few milliseconds after the query that
@@ -200,7 +201,7 @@ class testRdbLoad():
         expected = [[i] for i in range(1, 31)]
         q = "MATCH (n:N) RETURN n.v ORDER BY n.v"
         result = self.conn.execute_command("GRAPH.RO_QUERY", "x", q)
-        self.env.assertEqual(result[1], expected)
+        assert result[1] == expected
 
     def test_rdb_load(self):
         # Create a graph with 30 nodes so virtual keys are generated
@@ -212,12 +213,12 @@ class testRdbLoad():
 
         # Use GRAPH.DEBUG AUX START to create virtual keys
         aux = self.conn.execute_command("GRAPH.DEBUG", "AUX", "START")
-        self.env.assertEqual(aux, 1)
+        assert aux == 1
 
         # Dump all keys (graphdata + graphmeta virtual keys + telemetry stream)
         self._wait_for_telemetry()
         all_keys = self.conn.keys('*')
-        self.env.assertEqual(len(all_keys), 4)  # 1 graphdata key + 2 graphmeta keys + 1 telemetry stream
+        assert len(all_keys) == 4  # 1 graphdata key + 2 graphmeta keys + 1 telemetry stream
         dumps = {}
         for key in all_keys:
             dumps[key] = self.conn.dump(key)
@@ -235,7 +236,7 @@ class testRdbLoad():
             else:
                 graphmeta_keys.append(key)
 
-        self.env.assertIsNotNone(graphdata_key)
+        assert graphdata_key is not None
 
         # Virtual keys must be typed graphmeta, as C types its own: C frees a
         # graphdata key by dropping its graph from GRAPH.LIST, so a virtual
@@ -245,7 +246,7 @@ class testRdbLoad():
             key_type = self.conn.type(key)
             if isinstance(key_type, bytes):
                 key_type = key_type.decode()
-            self.env.assertEqual(key_type, 'graphmeta')
+            assert key_type == 'graphmeta'
 
         # Flush and verify empty
         self.conn.flushall()
@@ -253,7 +254,7 @@ class testRdbLoad():
 
         # Start AUX load simulation
         aux = self.conn.execute_command("GRAPH.DEBUG", "AUX", "START")
-        self.env.assertEqual(aux, 1)
+        assert aux == 1
 
         # Restore graphmeta keys first, then the graphdata key
         for key in graphmeta_keys:
@@ -263,7 +264,7 @@ class testRdbLoad():
 
         # Finalize
         aux = self.conn.execute_command("GRAPH.DEBUG", "AUX", "END")
-        self.env.assertEqual(aux, 0)
+        assert aux == 0
 
         # Verify only the graphdata key remains (graphmeta keys cleaned up)
         self.validate_key_count(1)
@@ -288,13 +289,13 @@ class testRdbLoad():
         # both graphs are listed, and both hold the same data
         graphs = [g.decode() if isinstance(g, bytes) else g
                   for g in self.conn.execute_command("GRAPH.LIST")]
-        self.env.assertIn("src", graphs)
-        self.env.assertIn("dst", graphs)
+        assert "src" in graphs
+        assert "dst" in graphs
 
         dst = self.db.select_graph("dst")
         q = "MATCH (a:A)-[e:R]->(b:B) RETURN a.v, e.w, b.v"
-        self.env.assertEqual(src.query(q).result_set, [[1, 2, 3]])
-        self.env.assertEqual(dst.query(q).result_set, [[1, 2, 3]])
+        assert src.query(q).result_set == [[1, 2, 3]]
+        assert dst.query(q).result_set == [[1, 2, 3]]
 
         # the two graphs are independent: a write to one is not visible in the
         # other, in either direction
@@ -302,32 +303,32 @@ class testRdbLoad():
         src.query("CREATE (:ONLY_IN_SRC)")
 
         count = "MATCH (n:%s) RETURN count(n)"
-        self.env.assertEqual(src.query(count % "ONLY_IN_DST").result_set, [[0]])
-        self.env.assertEqual(dst.query(count % "ONLY_IN_SRC").result_set, [[0]])
-        self.env.assertEqual(src.query(count % "ONLY_IN_SRC").result_set, [[1]])
-        self.env.assertEqual(dst.query(count % "ONLY_IN_DST").result_set, [[1]])
+        assert src.query(count % "ONLY_IN_DST").result_set == [[0]]
+        assert dst.query(count % "ONLY_IN_SRC").result_set == [[0]]
+        assert src.query(count % "ONLY_IN_SRC").result_set == [[1]]
+        assert dst.query(count % "ONLY_IN_DST").result_set == [[1]]
 
         # the restored graph must survive an RDB round trip
         self.conn.execute_command("DEBUG", "RELOAD")
 
-        self.env.assertEqual(src.query(q).result_set, [[1, 2, 3]])
-        self.env.assertEqual(dst.query(q).result_set, [[1, 2, 3]])
+        assert src.query(q).result_set == [[1, 2, 3]]
+        assert dst.query(q).result_set == [[1, 2, 3]]
 
         # each graph kept its own write, and only its own
-        self.env.assertEqual(src.query(count % "ONLY_IN_SRC").result_set, [[1]])
-        self.env.assertEqual(dst.query(count % "ONLY_IN_DST").result_set, [[1]])
-        self.env.assertEqual(src.query(count % "ONLY_IN_DST").result_set, [[0]])
-        self.env.assertEqual(dst.query(count % "ONLY_IN_SRC").result_set, [[0]])
+        assert src.query(count % "ONLY_IN_SRC").result_set == [[1]]
+        assert dst.query(count % "ONLY_IN_DST").result_set == [[1]]
+        assert src.query(count % "ONLY_IN_DST").result_set == [[0]]
+        assert dst.query(count % "ONLY_IN_SRC").result_set == [[0]]
 
         # a write issued after the reload must still not leak across keys: a
         # decoder that re-created the alias would only show up on mutation
         dst.query("CREATE (:AFTER_RELOAD_DST)")
         src.query("CREATE (:AFTER_RELOAD_SRC)")
 
-        self.env.assertEqual(src.query(count % "AFTER_RELOAD_SRC").result_set, [[1]])
-        self.env.assertEqual(dst.query(count % "AFTER_RELOAD_DST").result_set, [[1]])
-        self.env.assertEqual(src.query(count % "AFTER_RELOAD_DST").result_set, [[0]])
-        self.env.assertEqual(dst.query(count % "AFTER_RELOAD_SRC").result_set, [[0]])
+        assert src.query(count % "AFTER_RELOAD_SRC").result_set == [[1]]
+        assert dst.query(count % "AFTER_RELOAD_DST").result_set == [[1]]
+        assert src.query(count % "AFTER_RELOAD_DST").result_set == [[0]]
+        assert dst.query(count % "AFTER_RELOAD_SRC").result_set == [[0]]
 
     def nested_payload(self, depth):
         """A real `GRAPH.RESTORE` payload for one node whose property is
@@ -338,22 +339,22 @@ class testRdbLoad():
         )
         payload = capture_restore_payload(self.conn, "src", "dst")
         self.conn.flushall()
-        self.env.assertEqual(payload.count(ENCODED_MARKER), 1)
+        assert payload.count(ENCODED_MARKER) == 1
         nested = (_unsigned(T_ARRAY) + _unsigned(1)) * depth + _unsigned(T_NULL)
         return payload.replace(ENCODED_MARKER, nested)
 
     def test_restore_nested_payload(self):
         # The crafted payload is well-formed: shallow nesting restores intact.
         payload = self.nested_payload(10)
-        self.env.assertEqual(self.conn.execute_command("GRAPH.RESTORE", "x", payload), "OK")
+        assert self.conn.execute_command("GRAPH.RESTORE", "x", payload) == "OK"
         res = self.conn.execute_command("GRAPH.QUERY", "x", "MATCH (n) RETURN n.v")
-        self.env.assertEqual(res[1], [["[" * 10 + "NULL" + "]" * 10]])
+        assert res[1] == [["[" * 10 + "NULL" + "]" * 10]]
 
         # So does one nested exactly at the cap.
         payload = self.nested_payload(MAX_VALUE_NESTING)
-        self.env.assertEqual(self.conn.execute_command("GRAPH.RESTORE", "x", payload), "OK")
+        assert self.conn.execute_command("GRAPH.RESTORE", "x", payload) == "OK"
         res = self.conn.execute_command("GRAPH.QUERY", "x", "MATCH (n) RETURN size(n.v)")
-        self.env.assertEqual(res[1], [[1]])
+        assert res[1] == [[1]]
 
     def test_restore_refuses_nesting_past_the_cap(self):
         # One past the cap, and 60,000 levels: deep enough to exhaust the
@@ -362,11 +363,11 @@ class testRdbLoad():
             payload = self.nested_payload(depth)
             try:
                 self.conn.execute_command("GRAPH.RESTORE", "x", payload)
-                self.env.assertTrue(False, message=f"a {depth}-deep payload restored")
+                assert False, f"a {depth}-deep payload restored"
             except redis.exceptions.ResponseError as e:
-                self.env.assertContains("nesting exceeds the maximum depth", str(e))
-            self.env.assertEqual(self.conn.exists("x"), 0)
-            self.env.assertTrue(self.conn.ping())
+                assert "nesting exceeds the maximum depth" in str(e)
+            assert self.conn.exists("x") == 0
+            assert self.conn.ping()
 
     def test_nested_list_properties_survive_reload(self):
         self.conn.flushall()
@@ -375,8 +376,8 @@ class testRdbLoad():
         before = self.conn.execute_command("GRAPH.QUERY", "x", "MATCH (n) RETURN n.v")[1]
         self.conn.execute_command("DEBUG", "RELOAD")
         after = self.conn.execute_command("GRAPH.QUERY", "x", "MATCH (n) RETURN n.v")[1]
-        self.env.assertEqual(before, after)
-        self.env.assertEqual(after, [["[1, [2, [3, [a, [true, [4.500000]]]]], []]"]])
+        assert before == after
+        assert after == [["[1, [2, [3, [a, [true, [4.500000]]]]], []]"]]
 
     def test_runtime_built_nesting_is_bounded_on_write(self):
         # Expressions can build a list of any depth at runtime, so the bound
@@ -393,7 +394,7 @@ class testRdbLoad():
             "GRAPH.QUERY", "x",
             "MATCH (n) WHERE n.v IS NOT NULL RETURN size(n.v) AS s "
             "UNION ALL MATCH ()-[e]->() RETURN size(e.v) AS s")
-        self.env.assertEqual(res[1], [[1], [1]])
+        assert res[1] == [[1], [1]]
 
         # One past the cap: refused by CREATE and SET, on nodes and edges.
         past = deep.format(MAX_VALUE_NESTING + 1)
@@ -403,11 +404,10 @@ class testRdbLoad():
                   f"MATCH ()-[e]->() SET e.w = {past}"):
             try:
                 self.conn.execute_command("GRAPH.QUERY", "x", q)
-                self.env.assertTrue(False, message=f"stored a too-deep value: {q}")
+                assert False, f"stored a too-deep value: {q}"
             except redis.exceptions.ResponseError as e:
-                self.env.assertContains(
-                    f"nested up to {MAX_VALUE_NESTING} levels deep", str(e))
-        self.env.assertTrue(self.conn.ping())
+                assert f"nested up to {MAX_VALUE_NESTING} levels deep" in str(e)
+        assert self.conn.ping()
 
     def test_restore_v19_and_v20_without_cch_indexes(self):
         # C's encoding version 20 adds one payload, the CCH index definitions,
@@ -418,23 +418,22 @@ class testRdbLoad():
         src.query("CREATE INDEX FOR (a:A) ON (a.v)")
         src.query("CREATE (:A {v: 1})-[:R {w: 2}]->(:B {v: 3})")
         dump = self.conn.dump("src")
-        self.env.assertEqual(module_encver(dump), 20)
+        assert module_encver(dump) == 20
 
         q = "MATCH (a:A)-[e:R]->(b:B) RETURN a.v, e.w, b.v"
         for encver in (19, 20):
             dst = f"dst{encver}"
             self.conn.restore(dst, 0, with_module_encver(dump, encver))
             g = self.db.select_graph(dst)
-            self.env.assertEqual(g.query(q).result_set, [[1, 2, 3]])
-            self.env.assertEqual(
-                [r[0] for r in g.ro_query("CALL db.indexes()").result_set], ["A"])
+            assert g.query(q).result_set == [[1, 2, 3]]
+            assert [r[0] for r in g.ro_query("CALL db.indexes()").result_set] == ["A"]
             # saved again, it is written as version 20
-            self.env.assertEqual(module_encver(self.conn.dump(dst)), 20)
+            assert module_encver(self.conn.dump(dst)) == 20
 
         self.conn.execute_command("DEBUG", "RELOAD")
         for encver in (19, 20):
             g = self.db.select_graph(f"dst{encver}")
-            self.env.assertEqual(g.query(q).result_set, [[1, 2, 3]])
+            assert g.query(q).result_set == [[1, 2, 3]]
 
     def test_restore_refuses_an_encoding_version_it_cannot_read(self):
         # A newer version may lay its payloads out differently, and an older
@@ -445,10 +444,10 @@ class testRdbLoad():
         for encver in (18, 21):
             try:
                 self.conn.restore(f"dst{encver}", 0, with_module_encver(dump, encver))
-                self.env.assertTrue(False, message=f"restored encoding version {encver}")
+                assert False, f"restored encoding version {encver}"
             except redis.exceptions.ResponseError as e:
-                self.env.assertContains("Bad data format", str(e))
-            self.env.assertEqual(self.conn.exists(f"dst{encver}"), 0)
+                assert "Bad data format" in str(e)
+            assert self.conn.exists(f"dst{encver}") == 0
 
 
 class testRdbLoadRefusesCch():
@@ -458,11 +457,12 @@ class testRdbLoadRefusesCch():
     the binary and module are local: flow.sh without FALKORDB_TEST_IMAGE, i.e.
     local runs and CI's artifact lanes."""
 
-    def __init__(self):
+    @classmethod
+    def setup_class(cls):
         if os.getenv("FALKORDB_TEST_IMAGE"):
             Environment.skip(None)
-        self.env, self.db = Env()
-        self.conn = self.env.getConnection()
+        cls.env, cls.db = Env()
+        cls.conn = cls.env.getConnection()
 
     @staticmethod
     def _start(workdir, rdb):
@@ -492,8 +492,5 @@ class testRdbLoadRefusesCch():
             os.remove(log)
 
             proc, log = self._start(workdir, rdb_file(b"g", with_cch_index(dump)))
-            self.env.assertIsNotNone(wait_for_exit(proc, 30),
-                                     message="the server started with a CCH index")
-            self.env.assertContains(
-                "RDB v20 graph with CCH indexes: this module does not support CCH indexes",
-                read_log(log))
+            assert wait_for_exit(proc, 30) is not None, "the server started with a CCH index"
+            assert "RDB v20 graph with CCH indexes: this module does not support CCH indexes" in read_log(log)

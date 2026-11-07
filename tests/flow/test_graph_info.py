@@ -103,7 +103,7 @@ def consumeStream(conn, env, stream, drop=True, n_items=1, timeout=30):
         time.sleep(0.2)
         t = conn.type(stream)
 
-    env.assertEqual(t, "stream")
+    assert t == "stream"
     if t != "stream":
         return []
 
@@ -144,15 +144,16 @@ def _wait_for(condition, timeout=10):
     return False
 
 class testGraphInfo():
-    def __init__(self):
-        self.env, self.db = Env(enableDebugCommand=True)
-        self.conn = self.env.getConnection()
-        self.graph = self.db.select_graph(GRAPH_ID)
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env(enableDebugCommand=True)
+        cls.conn = cls.env.getConnection()
+        cls.graph = cls.db.select_graph(GRAPH_ID)
 
     def assertLoggedQuery(self, logged_query, query, utilized_cache):
         # validate event values
-        self.env.assertEqual(logged_query.Query, query)
-        self.env.assertEqual(logged_query.UtilizedCache, utilized_cache)
+        assert logged_query.Query == query
+        assert logged_query.UtilizedCache == utilized_cache
 
     def test01_read_logged_queries(self):
         """issue a number of queries
@@ -171,7 +172,7 @@ class testGraphInfo():
         logged_queries = consumeStream(self.conn, self.env, StreamName(self.graph), n_items=3)
 
         # validate events
-        self.env.assertEqual(len(logged_queries), 3)
+        assert len(logged_queries) == 3
         utilized_cache = False # first time executing queies, no cache
         self.assertLoggedQuery(logged_queries[0], q2, utilized_cache)
         self.assertLoggedQuery(logged_queries[1], q1, utilized_cache)
@@ -189,7 +190,7 @@ class testGraphInfo():
         logged_queries = consumeStream(self.conn, self.env, StreamName(self.graph), n_items=6)
 
         # validate events
-        self.env.assertEqual(len(logged_queries), 6)
+        assert len(logged_queries) == 6
         utilized_cache = True # second time executing queies
         self.assertLoggedQuery(logged_queries[0], q2, utilized_cache)
         self.assertLoggedQuery(logged_queries[1], q1, utilized_cache)
@@ -231,7 +232,7 @@ class testGraphInfo():
         logged_queries = consumeStream(self.conn, self.env, StreamName(self.graph))
 
         # make sure number of logged queries is capped
-        self.env.assertLess(len(logged_queries), 1200)
+        assert len(logged_queries) < 1200
 
     def test03_long_query(self):
         """long queries are truncated with: ..."""
@@ -253,29 +254,29 @@ class testGraphInfo():
 
         # assert long query
         logged_query = logged_queries[2]
-        self.env.assertLess(len(logged_query.Query), 4000)
-        self.env.assertEqual(logged_query.Query[:2000], long_query[:2000])
-        self.env.assertEqual(logged_query.Query[-3:], "...")
+        assert len(logged_query.Query) < 4000
+        assert logged_query.Query[:2000] == long_query[:2000]
+        assert logged_query.Query[-3:] == "..."
 
         # assert long param
         logged_query = logged_queries[1]
-        self.env.assertLess(len(logged_query.Parameters), 4000)
-        self.env.assertEqual(logged_query.Parameters[-3:], "...")
+        assert len(logged_query.Parameters) < 4000
+        assert logged_query.Parameters[-3:] == "..."
 
         # assert long param and query
         logged_query = logged_queries[0]
-        self.env.assertLess(len(logged_query.Query), 4000)
-        self.env.assertEqual(logged_query.Query[:2000], long_param_query[:2000])
-        self.env.assertEqual(logged_query.Query[-3:], "...")
-        self.env.assertLess(len(logged_query.Parameters), 4000)
-        self.env.assertEqual(logged_query.Parameters[-3:], "...")
+        assert len(logged_query.Query) < 4000
+        assert logged_query.Query[:2000] == long_param_query[:2000]
+        assert logged_query.Query[-3:] == "..."
+        assert len(logged_query.Parameters) < 4000
+        assert logged_query.Parameters[-3:] == "..."
 
     def test04_delete_graph(self):
         """make sure reporting stream is deleted when graph is deleted"""
 
         # validate that stream exists
         stream_name = StreamName(self.graph)
-        self.env.assertEqual(self.conn.type(stream_name), "stream")
+        assert self.conn.type(stream_name) == "stream"
 
         # make sure graph is deleted synchronously
         self.db.config_set("ASYNC_DELETE", "no")
@@ -284,7 +285,7 @@ class testGraphInfo():
         self.graph.delete()
 
         # validate that stream was deleted
-        self.env.assertEqual(self.conn.type(stream_name), "none")
+        assert self.conn.type(stream_name) == "none"
 
         # restore ASYNC_DELETE
         self.db.config_set("ASYNC_DELETE", "yes")
@@ -302,10 +303,10 @@ class testGraphInfo():
 
         # wait for stream to be created
         logged_queries = consumeStream(self.conn, self.env, StreamName(old_graph), drop=False)
-        self.env.assertEqual(len(logged_queries), 1)
+        assert len(logged_queries) == 1
 
         # validate that stream exists
-        self.env.assertEqual(self.conn.type(StreamName(old_graph)), "stream")
+        assert self.conn.type(StreamName(old_graph)) == "stream"
 
         # rename graph
         self.conn.rename(old_name, new_name)
@@ -315,11 +316,11 @@ class testGraphInfo():
 
         # wait for stream to be created
         logged_queries = consumeStream(self.conn, self.env, StreamName(new_graph), drop=False)
-        self.env.assertEqual(len(logged_queries), 1)
+        assert len(logged_queries) == 1
 
         # validate that stream was renamed
-        self.env.assertEqual(self.conn.type(StreamName(old_graph)), "none")
-        self.env.assertEqual(self.conn.type(StreamName(new_graph)), "stream")
+        assert self.conn.type(StreamName(old_graph)) == "none"
+        assert self.conn.type(StreamName(new_graph)) == "stream"
 
     def test06_multiple_streams(self):
         """test a more realistic example for how logged-queries streams
@@ -443,9 +444,9 @@ class testGraphInfo():
 
             # record the response structure once, outside the poll loops
             res = readInfo()
-            self.env.assertEqual(len(res), 4)
-            self.env.assertEqual(res[0], "# Running queries")
-            self.env.assertEqual(res[2], "# Waiting queries")
+            assert len(res) == 4
+            assert res[0] == "# Running queries"
+            assert res[2] == "# Waiting queries"
 
             #-------------------------------------------------------------------
             # validate running queries
@@ -454,17 +455,17 @@ class testGraphInfo():
             running_queries = pollUntil(lambda: queriesForGraph(readInfo()[1]),
                                         f"a running query on '{GRAPH_ID}'")
             running_query = running_queries[0]
-            self.env.assertEqual(running_query[0], "Received at")
-            self.env.assertEqual(running_query[2], "Graph name")
-            self.env.assertEqual(running_query[4], "Query")
-            self.env.assertEqual(running_query[6], "Execution duration")
-            self.env.assertEqual(running_query[8], "Replicated command")
+            assert running_query[0] == "Received at"
+            assert running_query[2] == "Graph name"
+            assert running_query[4] == "Query"
+            assert running_query[6] == "Execution duration"
+            assert running_query[8] == "Replicated command"
 
-            self.env.assertEqual(running_query[3], GRAPH_ID)
-            self.env.assertTrue(running_query[5] == read_query or
+            assert running_query[3] == GRAPH_ID
+            assert (running_query[5] == read_query or
                                 running_query[5] == write_query1 or
                                 running_query[5] == write_query2)
-            self.env.assertEqual(running_query[9], False)
+            assert running_query[9] == False
 
             #-------------------------------------------------------------------
             # validate waiting queries
@@ -476,13 +477,13 @@ class testGraphInfo():
             waiting_queries = pollUntil(lambda: queriesForGraph(readInfo()[3]),
                                         f"a waiting query on '{GRAPH_ID}'")
             waiting_query = waiting_queries[0]
-            self.env.assertEqual(waiting_query[0], "Received at")
-            self.env.assertEqual(waiting_query[2], "Graph name")
-            self.env.assertEqual(waiting_query[4], "Query")
-            self.env.assertEqual(waiting_query[6], "Wait duration")
+            assert waiting_query[0] == "Received at"
+            assert waiting_query[2] == "Graph name"
+            assert waiting_query[4] == "Query"
+            assert waiting_query[6] == "Wait duration"
 
-            self.env.assertEqual(waiting_query[3], GRAPH_ID)
-            self.env.assertTrue(waiting_query[5] == read_query or
+            assert waiting_query[3] == GRAPH_ID
+            assert (waiting_query[5] == read_query or
                                 waiting_query[5] == write_query1 or
                                 waiting_query[5] == write_query2)
         finally:
@@ -512,26 +513,24 @@ class testGraphInfo():
         res = self.conn.execute_command("GRAPH.INFO")
 
         # same sections, in the same order, as asking for all of them
-        self.env.assertEqual(shape(res),
-                             shape(self.conn.execute_command("GRAPH.INFO",
+        assert shape(res) == shape(self.conn.execute_command("GRAPH.INFO",
                                                              "RunningQueries",
                                                              "WaitingQueries",
-                                                             "ObjectPool")))
+                                                             "ObjectPool"))
 
-        self.env.assertEqual(len(res), 6)
-        self.env.assertEqual(res[0], "# Running queries")
-        self.env.assertEqual(res[2], "# Waiting queries")
-        self.env.assertEqual(res[4], "Object Pool")
+        assert len(res) == 6
+        assert res[0] == "# Running queries"
+        assert res[2] == "# Waiting queries"
+        assert res[4] == "Object Pool"
 
         # an unknown section is ignored, and the recognised one still answers —
         # C's `_handle_sections` matches what it knows and skips the rest
         res = self.conn.execute_command("GRAPH.INFO", "RunningQueries", "NoSuchSection")
-        self.env.assertEqual(len(res), 2)
-        self.env.assertEqual(res[0], "# Running queries")
+        assert len(res) == 2
+        assert res[0] == "# Running queries"
 
         # nothing recognised at all: C replies with a string, not an error
-        self.env.assertEqual(
-            self.conn.execute_command("GRAPH.INFO", "NoSuchSection"), "no section found")
+        assert self.conn.execute_command("GRAPH.INFO", "NoSuchSection") == "no section found"
 
     def test09_cmd_info_runtime_toggle(self):
         """CMD_INFO is settable at run-time, and gates query logging"""
@@ -547,9 +546,8 @@ class testGraphInfo():
         # turn logging off
         #-----------------------------------------------------------------------
 
-        self.env.assertEqual(
-            self.conn.execute_command("GRAPH.CONFIG", "SET", "CMD_INFO", "no"), "OK")
-        self.env.assertEqual(self.db.config_get("CMD_INFO"), 0)
+        assert self.conn.execute_command("GRAPH.CONFIG", "SET", "CMD_INFO", "no") == "OK"
+        assert self.db.config_get("CMD_INFO") == 0
 
         # Take the baseline only once the stream has stopped growing. With logging off
         # nothing new can be enqueued, so the stream reaches a fixed point — but an
@@ -569,15 +567,14 @@ class testGraphInfo():
         # the flusher wakes every 5ms; half a second is well past the point
         # where an entry would have landed had logging still been on
         time.sleep(0.5)
-        self.env.assertEqual(self.conn.xlen(stream), n)
+        assert self.conn.xlen(stream) == n
 
         #-----------------------------------------------------------------------
         # and back on
         #-----------------------------------------------------------------------
 
-        self.env.assertEqual(
-            self.conn.execute_command("GRAPH.CONFIG", "SET", "CMD_INFO", "yes"), "OK")
-        self.env.assertEqual(self.db.config_get("CMD_INFO"), 1)
+        assert self.conn.execute_command("GRAPH.CONFIG", "SET", "CMD_INFO", "yes") == "OK"
+        assert self.db.config_get("CMD_INFO") == 1
 
         self.graph.query("RETURN 3")
         pollUntil(lambda: self.conn.xlen(stream) > n, "query logging to resume")
@@ -585,10 +582,10 @@ class testGraphInfo():
         # a non-boolean value is rejected, leaving the config untouched
         try:
             self.conn.execute_command("GRAPH.CONFIG", "SET", "CMD_INFO", "maybe")
-            self.env.assertTrue(False)
+            assert False
         except redis.exceptions.ResponseError as e:
-            self.env.assertContains("Failed to set config value CMD_INFO to maybe", str(e))
-        self.env.assertEqual(self.db.config_get("CMD_INFO"), 1)
+            assert "Failed to set config value CMD_INFO to maybe" in str(e)
+        assert self.db.config_get("CMD_INFO") == 1
 
     def test10_max_info_queries_zero_keeps_nothing(self):
         """MAX_INFO_QUERIES 0 bounds the stream, as C's unconditional trim does.
@@ -606,9 +603,8 @@ class testGraphInfo():
         # change the cap for whatever runs after it
         previous = self.db.config_get("MAX_INFO_QUERIES")
 
-        self.env.assertEqual(
-            self.conn.execute_command("GRAPH.CONFIG", "SET", "MAX_INFO_QUERIES", "0"), "OK")
-        self.env.assertEqual(self.db.config_get("MAX_INFO_QUERIES"), 0)
+        assert self.conn.execute_command("GRAPH.CONFIG", "SET", "MAX_INFO_QUERIES", "0") == "OK"
+        assert self.db.config_get("MAX_INFO_QUERIES") == 0
 
         try:
             for _ in range(500):
@@ -618,7 +614,7 @@ class testGraphInfo():
             # approximate trimming works in whole listpack nodes, so some of the last
             # entries can survive; what must not survive is all 500 of them
             xlen = self.conn.xlen(stream) if self.conn.exists(stream) else 0
-            self.env.assertLess(xlen, 200)
+            assert xlen < 200
         finally:
             self.conn.execute_command("GRAPH.CONFIG", "SET", "MAX_INFO_QUERIES", str(previous))
             self.conn.delete(stream)
@@ -634,13 +630,13 @@ class testGraphInfo():
         self.graph.query("RETURN 'reload'")
         logged_queries = consumeStream(self.conn, self.env, stream, drop=False,
                 n_items=1)
-        self.env.assertEqual([q.Query for q in logged_queries], ["RETURN 'reload'"])
+        assert [q.Query for q in logged_queries] == ["RETURN 'reload'"]
 
         # DEBUG RELOAD saves and loads the RDB in the main process; the stream
         # is stripped at save, so it is gone afterwards and the reload succeeds
-        self.env.assertEqual(self.conn.execute_command("DEBUG", "RELOAD"), "OK")
-        self.env.assertTrue(self.conn.ping())
-        self.env.assertFalse(self.conn.exists(stream))
+        assert self.conn.execute_command("DEBUG", "RELOAD") == "OK"
+        assert self.conn.ping()
+        assert not self.conn.exists(stream)
 
     def test12_bgsave_keeps_live_telemetry_but_strips_rdb(self):
         """a background save strips telemetry in the fork child only: the live
@@ -651,22 +647,20 @@ class testGraphInfo():
 
         # produce a telemetry entry
         self.graph.query("RETURN 'bgsave'")
-        self.env.assertTrue(_wait_for(lambda: self.conn.exists(stream)))
+        assert _wait_for(lambda: self.conn.exists(stream))
 
         # BGSAVE forks a child that strips its copy of the stream; the live
         # server is a separate process and keeps the stream intact
         self.conn.execute_command("BGSAVE")
-        self.env.assertTrue(_wait_for(lambda:
-            self.conn.info("persistence")["rdb_bgsave_in_progress"] == 0))
-        self.env.assertEqual(
-            self.conn.info("persistence")["rdb_last_bgsave_status"], "ok")
-        self.env.assertTrue(self.conn.exists(stream))
+        assert _wait_for(lambda:
+            self.conn.info("persistence")["rdb_bgsave_in_progress"] == 0)
+        assert self.conn.info("persistence")["rdb_last_bgsave_status"] == "ok"
+        assert self.conn.exists(stream)
 
         # load the RDB the background save produced (NOSAVE, no re-save): it
         # holds no telemetry, so the stream is absent after loading it
-        self.env.assertEqual(
-            self.conn.execute_command("DEBUG", "RELOAD", "NOSAVE"), "OK")
-        self.env.assertFalse(self.conn.exists(stream))
+        assert self.conn.execute_command("DEBUG", "RELOAD", "NOSAVE") == "OK"
+        assert not self.conn.exists(stream)
 
     def test13_removing_the_key_removes_the_stream(self):
         """a graph takes its telemetry stream with it however its key goes: the
@@ -691,12 +685,10 @@ class testGraphInfo():
             stream = StreamName(g)
 
             g.query("CREATE ()")
-            self.env.assertTrue(_wait_for(lambda: self.conn.exists(stream)),
-                message=f"no telemetry stream to remove by {how}")
+            assert _wait_for(lambda: self.conn.exists(stream)), f"no telemetry stream to remove by {how}"
 
             remove(key)
-            self.env.assertTrue(_wait_for(lambda: not self.conn.exists(stream)),
-                message=f"the telemetry stream outlived its graph, removed by {how}")
+            assert _wait_for(lambda: not self.conn.exists(stream)), f"the telemetry stream outlived its graph, removed by {how}"
             self.conn.delete(key)
 
 class testGraphInfoStaleEntry():
@@ -716,9 +708,10 @@ class testGraphInfoStaleEntry():
        re-addressed to the key it answers to at write time, which is C's behaviour
        too."""
 
-    def __init__(self):
-        self.env, self.db = Env()
-        self.conn = self.env.getConnection()
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
+        cls.conn = cls.env.getConnection()
 
     def test01_stale_entry_not_written_to_a_new_graph(self):
         g = self.db.select_graph("stale")
@@ -728,9 +721,9 @@ class testGraphInfoStaleEntry():
         self.conn.restore("stale", 0, payload) # same name, new graph
         # well past the flusher's window: whatever was going to be written, was
         time.sleep(1)
-        self.env.assertEqual(self.conn.type(StreamName(g)), "none")
+        assert self.conn.type(StreamName(g)) == "none"
         keys = sorted(k.decode() if isinstance(k, bytes) else k for k in self.conn.keys("*"))
-        self.env.assertEqual(keys, ["stale"])
+        assert keys == ["stale"]
 
     def test02_entry_follows_a_renamed_graph(self):
         """The other half: same graph, different name.
@@ -766,16 +759,16 @@ class testGraphInfoStaleEntry():
             time.sleep(0.5)
 
             # the stream the rename deleted stays deleted, whoever won the race
-            self.env.assertEqual(self.conn.type(f"telemetry{{{before}}}"), "none")
+            assert self.conn.type(f"telemetry{{{before}}}") == "none"
 
             keys = sorted(k.decode() if isinstance(k, bytes) else k
                           for k in self.conn.keys("*"))
             if keys == [after, f"telemetry{{{after}}}"]:
                 # the entry was still queued at the rename and followed the graph
-                self.env.assertEqual(self.conn.xlen(f"telemetry{{{after}}}"), 1)
+                assert self.conn.xlen(f"telemetry{{{after}}}") == 1
                 return
             # the flusher got there first, so there was nothing in flight to carry
-            self.env.assertEqual(keys, [after])
+            assert keys == [after]
 
         raise AssertionError(
             f"in {attempts} attempts the flusher was never still holding an entry when "
@@ -808,15 +801,14 @@ class testGraphInfoCmdInfoDisabled():
     enqueued at all.
     """
 
-    def __init__(self):
-        self.env, self.db = Env(moduleArgs="CMD_INFO no")
-        self.conn = self.env.getConnection()
-        self.graph = self.db.select_graph(GRAPH_ID)
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env(moduleArgs="CMD_INFO no")
+        cls.conn = cls.env.getConnection()
+        cls.graph = cls.db.select_graph(GRAPH_ID)
 
     def test01_config_reports_disabled(self):
-        self.env.assertEqual(
-            self.conn.execute_command("GRAPH.CONFIG", "GET", "CMD_INFO"), ["CMD_INFO", 0]
-        )
+        assert self.conn.execute_command("GRAPH.CONFIG", "GET", "CMD_INFO") == ["CMD_INFO", 0]
 
     def test02_no_queries_logged(self):
         stream = StreamName(self.graph)
@@ -826,8 +818,8 @@ class testGraphInfoCmdInfoDisabled():
         # The flusher wakes on a 5ms timer; a full second is far longer than it
         # needs, so an empty stream here means nothing was ever enqueued.
         time.sleep(1)
-        self.env.assertEqual(self.conn.type(stream), "none")
-        self.env.assertEqual(self.conn.xlen(stream), 0)
+        assert self.conn.type(stream) == "none"
+        assert self.conn.xlen(stream) == 0
 
 class testGraphInfoShutdownUnderLoad():
     """`SHUTDOWN` must not hang because the telemetry flusher is behind.
@@ -853,7 +845,8 @@ class testGraphInfoShutdownUnderLoad():
     test is pinning. A hang is what the regression looked like.
     """
 
-    def __init__(self):
+    @classmethod
+    def setup_class(cls):
         # The shutdown handler is only subscribed when RS_GLOBAL_DTORS is set (see
         # module_init.rs), i.e. the sanitizer/valgrind runs — without it nothing calls
         # `shutdown_flusher_thread` and there is no deadlock to have. RLTest snapshots
@@ -865,13 +858,13 @@ class testGraphInfoShutdownUnderLoad():
             # A moduleArgs value distinct from every other class in this file, so
             # RLTest starts a fresh server for it rather than reusing one that was
             # spawned without RS_GLOBAL_DTORS.
-            self.env, self.db = Env(moduleArgs="MAX_INFO_QUERIES 100000")
+            cls.env, cls.db = Env(moduleArgs="MAX_INFO_QUERIES 100000")
         finally:
             if saved is None:
                 os.environ.pop('RS_GLOBAL_DTORS', None)
             else:
                 os.environ['RS_GLOBAL_DTORS'] = saved
-        self.conn = self.env.getConnection()
+        cls.conn = cls.env.getConnection()
 
     def test01_shutdown_with_a_backlogged_flusher(self):
         # Only meaningful when RLTest owns the server process. In the CI image mode
@@ -906,11 +899,8 @@ class testGraphInfoShutdownUnderLoad():
         alive = proc.poll() is None
         if alive:
             proc.kill()
-        self.env.assertFalse(
-            alive,
-            message="server still running 30s after SHUTDOWN NOSAVE: the telemetry "
-                    "flusher parked on the GIL while the main thread joined it",
-        )
+        assert not alive, ("server still running 30s after SHUTDOWN NOSAVE: the telemetry "
+                    "flusher parked on the GIL while the main thread joined it")
         # The server is gone; keep RLTest from trying to talk to it on the way out.
         self.env.envRunner.masterProcess = None
         self.env.envRunner.envIsUp = False
@@ -926,12 +916,13 @@ class testGraphInfoAof():
        nothing in the first place, so a replayed GRAPH.QUERY is not something
        these tests can produce"""
 
-    def __init__(self):
-        self.env, self.db = Env(enableDebugCommand=True)
-        self.conn = self.env.getConnection()
-        self.graph = self.db.select_graph(GRAPH_ID)
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env(enableDebugCommand=True)
+        cls.conn = cls.env.getConnection()
+        cls.graph = cls.db.select_graph(GRAPH_ID)
 
-    def tearDown(self):
+    def teardown_method(self):
         # leave the AOF off for whatever runs next
         try:
             self.conn.config_set("appendonly", "no")
@@ -948,9 +939,8 @@ class testGraphInfoAof():
             info = self.conn.info("persistence")
             return (info.get("aof_rewrite_in_progress", 0) == 0 and
                     info.get("aof_rewrite_scheduled", 0) == 0)
-        self.env.assertTrue(_wait_for(settled, timeout=30))
-        self.env.assertEqual(
-            self.conn.info("persistence").get("aof_last_bgrewrite_status", "ok"), "ok")
+        assert _wait_for(settled, timeout=30)
+        assert self.conn.info("persistence").get("aof_last_bgrewrite_status", "ok") == "ok"
 
     def _start_empty_aof(self):
         # a fresh AOF whose base is an empty dataset, so DEBUG LOADAOF replays
@@ -969,20 +959,19 @@ class testGraphInfoAof():
             self.graph.query("CREATE ()")
 
         # the node logs its own telemetry locally
-        self.env.assertTrue(_wait_for(lambda: self.conn.exists(stream) and
-            self.conn.xinfo_stream(stream)["entries-added"] == 3))
+        assert _wait_for(lambda: self.conn.exists(stream) and
+            self.conn.xinfo_stream(stream)["entries-added"] == 3)
 
         # the AOF holds the writes but none of the node-local telemetry
         # entries, so replaying it restores no telemetry stream
-        self.env.assertEqual(self.conn.execute_command("DEBUG", "LOADAOF"), "OK")
+        assert self.conn.execute_command("DEBUG", "LOADAOF") == "OK"
 
         # well past the flusher's window: the replay logged nothing either
         time.sleep(1)
-        self.env.assertFalse(self.conn.exists(stream))
+        assert not self.conn.exists(stream)
 
         # the graph came back through the replay
-        self.env.assertEqual(
-            self.graph.query("MATCH (n) RETURN count(n)").result_set[0][0], 3)
+        assert self.graph.query("MATCH (n) RETURN count(n)").result_set[0][0] == 3
 
     def test02_aof_rewrite_keeps_live_telemetry_but_strips_the_file(self):
         """an AOF rewrite strips telemetry in the fork child only, as a
@@ -993,21 +982,19 @@ class testGraphInfoAof():
         self._start_empty_aof()
 
         self.graph.query("CREATE ()")
-        self.env.assertTrue(_wait_for(lambda: self.conn.exists(stream)))
+        assert _wait_for(lambda: self.conn.exists(stream))
 
         self.conn.execute_command("BGREWRITEAOF")
         # the rewrite is scheduled, not started, by the time the command returns
-        self.env.assertTrue(_wait_for(lambda:
-            self.conn.info("persistence")["aof_rewrite_scheduled"] == 0))
+        assert _wait_for(lambda:
+            self.conn.info("persistence")["aof_rewrite_scheduled"] == 0)
         self._wait_for_aof_rewrite()
-        self.env.assertEqual(
-            self.conn.info("persistence")["aof_last_bgrewrite_status"], "ok")
-        self.env.assertTrue(self.conn.exists(stream))
+        assert self.conn.info("persistence")["aof_last_bgrewrite_status"] == "ok"
+        assert self.conn.exists(stream)
 
-        self.env.assertEqual(self.conn.execute_command("DEBUG", "LOADAOF"), "OK")
-        self.env.assertFalse(self.conn.exists(stream))
-        self.env.assertEqual(
-            self.graph.query("MATCH (n) RETURN count(n)").result_set[0][0], 1)
+        assert self.conn.execute_command("DEBUG", "LOADAOF") == "OK"
+        assert not self.conn.exists(stream)
+        assert self.graph.query("MATCH (n) RETURN count(n)").result_set[0][0] == 1
 
 class testGraphInfoReplication():
     """telemetry streams are node-local: each node logs only the queries it
@@ -1015,27 +1002,28 @@ class testGraphInfoReplication():
        every snapshot so a divergent consumer-group cursor can never corrupt an
        RDB across a failover"""
 
-    def __init__(self):
+    @classmethod
+    def setup_class(cls):
         # replication timing doesn't play well with Valgrind/sanitizers
         if SANITIZER:
             Environment.skip(None)
 
-        self.env, self.db = Env(env='oss', useSlaves=True, enableDebugCommand=True)
-        self.master  = self.env.getConnection()
-        self.replica = self.env.getSlaveConnection()
+        cls.env, cls.db = Env(env='oss', useSlaves=True, enableDebugCommand=True)
+        cls.master  = cls.env.getConnection()
+        cls.replica = cls.env.getSlaveConnection()
 
         # where each server is reached by the other one, for REPLICAOF: the
         # master's address is the one the replica already follows, and the
         # replica's is a sibling container under a CI image run, or the port
         # RLTest spawned it on locally
-        info = self.replica.info("replication")
-        self.master_address = (info["master_host"], info["master_port"])
-        if hasattr(self.env, "replica_host"):
-            self.replica_address = (self.env.replica_host, self.env.replica_port)
+        info = cls.replica.info("replication")
+        cls.master_address = (info["master_host"], info["master_port"])
+        if hasattr(cls.env, "replica_host"):
+            cls.replica_address = (cls.env.replica_host, cls.env.replica_port)
         else:
-            self.replica_address = ("localhost", self.env.envRunner.slavePort)
+            cls.replica_address = ("localhost", cls.env.envRunner.slavePort)
 
-    def tearDown(self):
+    def teardown_method(self):
         # test02 swaps the roles; put them back, so that whatever shares this
         # environment next does not inherit a read-only server, or a replica
         # that a failed test left detached
@@ -1058,8 +1046,8 @@ class testGraphInfoReplication():
         else:
             master, replica = self.replica, self.master
 
-        self.env.assertTrue(_wait_for(lambda:
-            replica.info("replication")["master_link_status"] == "up", timeout=30))
+        assert _wait_for(lambda:
+            replica.info("replication")["master_link_status"] == "up", timeout=30)
         return master, replica
 
     def _address(self, conn):
@@ -1080,22 +1068,21 @@ class testGraphInfoReplication():
         # (it arrives as GRAPH.EFFECT, which logs nothing whatever the dispatch
         # rule says: this pins the outcome, not `dispatch::logs_telemetry`)
         master_graph.query("CREATE ()")
-        self.env.assertTrue(_wait_for(lambda:
-            master.exists(stream) and master.xlen(stream) == 1))
+        assert _wait_for(lambda:
+            master.exists(stream) and master.xlen(stream) == 1)
         master.execute_command("WAIT", "1", "10000")
 
         # the replica serves a read-only query of its own
         replica_graph.ro_query("MATCH (n) RETURN count(n)")
-        self.env.assertTrue(_wait_for(lambda:
-            replica.exists(stream) and replica.xlen(stream) == 1))
+        assert _wait_for(lambda:
+            replica.exists(stream) and replica.xlen(stream) == 1)
 
         # the streams are independent: the master holds only its write, the
         # replica only its own read, neither carries the other's query
         master_q  = consumeStream(master,  self.env, stream, drop=False, n_items=1)
         replica_q = consumeStream(replica, self.env, stream, drop=False, n_items=1)
-        self.env.assertEqual([q.Query for q in master_q],  ["CREATE ()"])
-        self.env.assertEqual([q.Query for q in replica_q],
-                ["MATCH (n) RETURN count(n)"])
+        assert [q.Query for q in master_q] == ["CREATE ()"]
+        assert [q.Query for q in replica_q] == ["MATCH (n) RETURN count(n)"]
 
     def test02_survives_failover_and_reload(self):
         """Redis replicates the telemetry stream's consumer-group cursor onto
@@ -1118,8 +1105,8 @@ class testGraphInfoReplication():
         # the master writes its own entries
         for _ in range(3):
             master_graph.query("CREATE ()")
-        self.env.assertTrue(_wait_for(lambda:
-            master.exists(stream) and master.xlen(stream) == 3))
+        assert _wait_for(lambda:
+            master.exists(stream) and master.xlen(stream) == 3)
         master.execute_command("WAIT", "1", "10000")
 
         # the replica serves its own read-only queries first, so its node-local
@@ -1127,8 +1114,8 @@ class testGraphInfoReplication():
         # IDs) before the master's group state replicates onto it
         for _ in range(2):
             replica_graph.ro_query("MATCH (n) RETURN count(n)")
-        self.env.assertTrue(_wait_for(lambda:
-            replica.exists(stream) and replica.xlen(stream) == 2))
+        assert _wait_for(lambda:
+            replica.exists(stream) and replica.xlen(stream) == 2)
 
         # an exporter reads the master's stream through a consumer group; the
         # group and its cursor replicate onto the replica's own (shorter) stream
@@ -1139,9 +1126,9 @@ class testGraphInfoReplication():
         # the group really did replicate onto the replica's stream, so the
         # consumer-group state carried across the failover below is actually
         # present (not a silently-missing group the test would skip over)
-        self.env.assertTrue(_wait_for(lambda:
+        assert _wait_for(lambda:
             any(grp["name"] == "exporter"
-                for grp in replica.xinfo_groups(stream))))
+                for grp in replica.xinfo_groups(stream)))
 
         #-----------------------------------------------------------------------
         # failover: the replica becomes the master
@@ -1150,8 +1137,8 @@ class testGraphInfoReplication():
         replica.execute_command("REPLICAOF", "NO", "ONE")
         master.execute_command("REPLICAOF", *self._address(replica))
         master, replica = replica, master
-        self.env.assertTrue(_wait_for(lambda:
-            replica.info("replication")["master_link_status"] == "up", timeout=30))
+        assert _wait_for(lambda:
+            replica.info("replication")["master_link_status"] == "up", timeout=30)
 
         # the exporter reads from the promoted node, advancing the inherited
         # group cursor over the node's own entries (the group exists here, as
@@ -1161,26 +1148,26 @@ class testGraphInfoReplication():
         # the promoted node saves and reloads: the telemetry stream and its
         # replicated consumer-group state are stripped at save, so whatever the
         # counters are, nothing invalid reaches the RDB and the node loads
-        self.env.assertEqual(master.execute_command("DEBUG", "RELOAD"), "OK")
-        self.env.assertTrue(master.ping())
-        self.env.assertFalse(master.exists(stream))
+        assert master.execute_command("DEBUG", "RELOAD") == "OK"
+        assert master.ping()
+        assert not master.exists(stream)
 
         # the promoted node logs again, so there is a stream for the snapshot of
         # the full sync below to leave out
         Graph(master, "failover").ro_query("MATCH (n) RETURN count(n)")
-        self.env.assertTrue(_wait_for(lambda: master.exists(stream)))
+        assert _wait_for(lambda: master.exists(stream))
 
         # a full sync from the promoted node loads on the demoted node too
         sync_full = master.info("stats")["sync_full"]
         replica.execute_command("REPLICAOF", "NO", "ONE")
         replica.execute_command("REPLICAOF", *self._address(master))
-        self.env.assertTrue(_wait_for(lambda:
+        assert _wait_for(lambda:
             master.info("stats")["sync_full"] > sync_full and
-            replica.info("replication")["master_link_status"] == "up", timeout=30))
-        self.env.assertTrue(replica.ping())
+            replica.info("replication")["master_link_status"] == "up", timeout=30)
+        assert replica.ping()
 
         # the snapshot was stripped in the fork child: the source keeps its
         # stream, and the receiver, whose own stream went with its old dataset,
         # was sent none
-        self.env.assertTrue(master.exists(stream))
-        self.env.assertFalse(replica.exists(stream))
+        assert master.exists(stream)
+        assert not replica.exists(stream)

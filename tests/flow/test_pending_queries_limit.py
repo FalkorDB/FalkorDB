@@ -60,15 +60,16 @@ async def issue_query(self, g, q):
         res = await g.ro_query(q)
         return False # no failures
     except Exception as e:
-        self.env.assertContains("Max pending queries exceeded", str(e))
+        assert "Max pending queries exceeded" in str(e)
         return True # failed due to internal queries queue limit
 
 class testPendingQueryLimit():
-    def __init__(self):
-        self.env, self.db = Env(moduleArgs="THREAD_COUNT 2")
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env(moduleArgs="THREAD_COUNT 2")
         # create graph
-        self.g = self.db.select_graph(GRAPH_ID)
-        self.g.query("RETURN 3")
+        cls.g = cls.db.select_graph(GRAPH_ID)
+        cls.g.query("RETURN 3")
 
     def stress_server(self):
         async def run(self):
@@ -98,14 +99,14 @@ class testPendingQueryLimit():
     def test_01_query_limit_config(self):
         # read max queued queries config
         max_queued_queries = self.db.config_get("MAX_QUEUED_QUERIES")
-        self.env.assertEqual(max_queued_queries, DEFAULT_MAX_QUEUED_QUERIES)
+        assert max_queued_queries == DEFAULT_MAX_QUEUED_QUERIES
 
         # update configuration, set max queued queries
         self.db.config_set("MAX_QUEUED_QUERIES", 10)
 
         # re-read configuration
         max_queued_queries = self.db.config_get("MAX_QUEUED_QUERIES")
-        self.env.assertEqual(max_queued_queries, 10)
+        assert max_queued_queries == 10
 
     def test_02_overflow_no_limit(self):
         # no limit on number of pending queries
@@ -114,7 +115,7 @@ class testPendingQueryLimit():
 
         error_encountered = self.stress_server()
 
-        self.env.assertFalse(error_encountered)
+        assert not error_encountered
 
     def test_03_overflow_with_limit(self):
         # limit number of pending queries
@@ -123,7 +124,7 @@ class testPendingQueryLimit():
 
         error_encountered = self.stress_server()
 
-        self.env.assertTrue(error_encountered)
+        assert error_encountered
 
     def burst(self, host_queries, queries, timeout=120):
         """Send every query on its own connection, all at once, behind the
@@ -152,18 +153,18 @@ class testPendingQueryLimit():
         rejected = [r for r in replies if r.startswith(b"-")]
         completed = [r for r in replies if r.startswith(b"*")]
         # nothing but the C error text, and every query got a reply
-        self.env.assertEqual(set(rejected), {MAX_PENDING_ERR})
-        self.env.assertEqual(len(rejected) + len(completed), len(replies))
-        self.env.assertGreater(len(rejected), 0)
-        self.env.assertGreaterEqual(len(completed), limit)
-        self.env.assertTrue(self.db.connection.ping())
+        assert set(rejected) == {MAX_PENDING_ERR}
+        assert len(rejected) + len(completed) == len(replies)
+        assert len(rejected) > 0
+        assert len(completed) >= limit
+        assert self.db.connection.ping()
         return len(completed)
 
     def assert_admission_drained(self, limit, cmd, graph, q):
         # Every slot taken above was given back: with nothing running, `limit`
         # simultaneous queries are all admitted.
         replies = self.burst([], [(graph, cmd, q)] * limit)
-        self.env.assertEqual([r for r in replies if not r.startswith(b"*")], [])
+        assert [r for r in replies if not r.startswith(b"*")] == []
 
     def test_04_flood_beyond_queue_capacity(self):
         # More concurrent writes than the old 1024-slot thread-pool queue and
@@ -210,18 +211,18 @@ class testPendingQueryLimit():
                         # already gone; nothing left to kill
                         pass
             if hung:
-                self.env.assertTrue(False, message="server hung under a write flood")
+                assert False, "server hung under a write flood"
                 return
             errors = [r for r in replies if not r.startswith(b"*")]
-            self.env.assertEqual(errors, [])
+            assert errors == []
 
-        self.env.assertTrue(self.db.connection.ping())
+        assert self.db.connection.ping()
         count = self.db.select_graph(graphs[0]).ro_query(
             "MATCH (n:N) RETURN count(n)").result_set[0][0]
-        self.env.assertEqual(count, n * FLOOD_NODES)
+        assert count == n * FLOOD_NODES
         total = sum(self.db.select_graph(g).ro_query(
             "MATCH (n:N) RETURN count(n)").result_set[0][0] for g in graphs[1:])
-        self.env.assertEqual(total, n * FLOOD_NODES)
+        assert total == n * FLOOD_NODES
 
     def test_05_queued_writes_and_reads_are_bounded(self):
         # Writes: one long write owns the graph's writer, so every later write
@@ -235,7 +236,7 @@ class testPendingQueryLimit():
         completed = self.assert_bounded(replies, limit)
         count = self.db.select_graph(graph).ro_query(
             "MATCH (w:W) RETURN count(w)").result_set[0][0]
-        self.env.assertEqual(count, completed)
+        assert count == completed
         self.assert_admission_drained(limit, "GRAPH.QUERY", graph, "CREATE (:W)")
 
         # Reads: long reads occupy both pool workers (THREAD_COUNT 2), so later
@@ -260,6 +261,6 @@ class testPendingQueryLimit():
         # Raised above the burst: the same burst is now admitted in full.
         self.db.config_set("MAX_QUEUED_QUERIES", n + 1)
         replies = self.burst([(graph, "GRAPH.QUERY", HOLD_WRITE)], writes)
-        self.env.assertEqual([r for r in replies if not r.startswith(b"*")], [])
+        assert [r for r in replies if not r.startswith(b"*")] == []
 
         self.db.config_set("MAX_QUEUED_QUERIES", DEFAULT_MAX_QUEUED_QUERIES)

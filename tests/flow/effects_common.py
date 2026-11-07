@@ -220,11 +220,11 @@ class _EffectsBase():
         primary stops doing the thing under test.
         """
         m, r = self.probe(q, params)
-        self.env.assertEqual(m, expected)
-        self.env.assertEqual(r, m)
+        assert m == expected
+        assert r == m
 
     def assert_graph_eq(self):
-        self.env.assertTrue(graph_eq(self.master_graph, self.replica_graph))
+        assert graph_eq(self.master_graph, self.replica_graph)
 
     def replica_log_count(self, needle):
         """How many times `needle` appears across the master and replica logs.
@@ -401,9 +401,9 @@ class _EffectsBase():
         window = self.monitor_mark()
         seen = self.count_in(window, 'GRAPH.EFFECT')
         if count is None:
-            self.env.assertGreaterEqual(seen, 1)
+            assert seen >= 1
         else:
-            self.env.assertEqual(seen, count)
+            assert seen == count
         return window
 
     # A v3 buffer opens with `u8 version · u8 flags`, and bit 0 of the flags

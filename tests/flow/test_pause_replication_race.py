@@ -91,12 +91,13 @@ def _master_died(env, probe_conn):
 # This continuously hammers the master with concurrent writes while pulsing
 # CLIENT PAUSE ... WRITE, trying to land a pause pulse inside that window.
 class testPauseReplicationRace(FlowTestsBase):
-    def __init__(self):
+    @classmethod
+    def setup_class(cls):
         # replication timing doesn't play well with sanitizers
         if SANITIZER:
             Environment.skip(None)
 
-        self.env, self.db = Env(env='oss', useSlaves=True)
+        cls.env, cls.db = Env(env='oss', useSlaves=True)
 
     def test_pause_during_inflight_write_does_not_crash_master(self):
         env = self.env
@@ -137,8 +138,7 @@ class testPauseReplicationRace(FlowTestsBase):
             if getattr(env.envRunner, "masterProcess", None) is not None:
                 env.envRunner.masterProcess = None
 
-        env.assertFalse(crashed,
-            message="master crashed under concurrent CLIENT PAUSE + "
+        assert not crashed, ("master crashed under concurrent CLIENT PAUSE + "
                     "GRAPH.QUERY writes - see the master log for details")
 
         # data integrity: every write that came back successful must have
@@ -146,11 +146,9 @@ class testPauseReplicationRace(FlowTestsBase):
         # applied around a rejected commit) or lost (dropped despite a
         # success reply) under the pause/race stress
         expected_count = sum(create_counts)
-        env.assertEqual(unexpected, [],
-            message=f"writers saw unexpected errors: {unexpected[:3]}")
+        assert unexpected == [], f"writers saw unexpected errors: {unexpected[:3]}"
 
-        env.assertGreater(expected_count, 0,
-            message="no writes ever succeeded - the stress loop isn't "
+        assert expected_count > 0, ("no writes ever succeeded - the stress loop isn't "
                     "exercising the write path")
 
         master_graph = Graph(env.getConnection(), GRAPH_ID)

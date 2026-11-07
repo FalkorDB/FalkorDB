@@ -7,7 +7,8 @@ GRAPH_ID = "attr_id_space"
 
 
 class testAttributeIdSpace(FlowTestsBase):
-    def __init__(self):
+    @classmethod
+    def setup_class(cls):
         # replication timing doesn't play well with sanitizers
         if SANITIZER:
             Environment.skip(None)
@@ -26,7 +27,7 @@ class testAttributeIdSpace(FlowTestsBase):
 
         # enableDebugCommand: test02 reloads via DEBUG RELOAD, which redis refuses
         # by default.
-        self.env, self.db = Env(env='oss', useSlaves=True, enableDebugCommand=True)
+        cls.env, cls.db = Env(env='oss', useSlaves=True, enableDebugCommand=True)
 
     def test01_effect_after_full_sync_lands_on_the_right_attribute(self):
         # Regression for #2457.
@@ -226,8 +227,7 @@ class testAttributeIdSpace(FlowTestsBase):
         replica_con.execute_command("REPLICAOF", "localhost", str(self.env.port))
         self._wait_for_sync(replica_con)
 
-        self.env.assertGreater(self._full_sync_count(master_con), syncs_before,
-            message="no full sync was performed, so this test would be measuring the "
+        assert self._full_sync_count(master_con) > syncs_before, ("no full sync was performed, so this test would be measuring the "
                     "effect-replay path instead of the RDB decoder")
 
         replica = self._schema_order(Graph(replica_con, GRAPH_ID + "_sync"))

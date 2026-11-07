@@ -4,11 +4,12 @@ GRAPH_ID = "hashjoin"
 
 
 class testHashJoin(FlowTestsBase):
-    def __init__(self):
-        self.env, self.db = Env()
-        self.graph = self.db.select_graph(GRAPH_ID)
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
+        cls.graph = cls.db.select_graph(GRAPH_ID)
 
-    def tearDown(self):
+    def teardown_method(self):
         self.graph.delete()
 
     def test_multi_hashjoins(self):
@@ -21,13 +22,13 @@ class testHashJoin(FlowTestsBase):
         plan = str(self.graph.explain(q))
 
         # Make sure plan contains 2 Value Hash Join operations
-        self.env.assertEqual(plan.count("Value Hash Join"), 2)
+        assert plan.count("Value Hash Join") == 2
 
         # Validate results
         expected_result = [[1,2,3]]
         actual_result = self.graph.query(q)
 
-        self.env.assertEqual(actual_result.result_set, expected_result)
+        assert actual_result.result_set == expected_result
 
     def test_argument_injection(self):
         # make sure ValueHashJoin is taken into account
@@ -44,7 +45,7 @@ class testHashJoin(FlowTestsBase):
         """
 
         res = self.graph.query(q)
-        self.env.assertEqual(res.relationships_created, 1)
+        assert res.relationships_created == 1
 
         queries = [
             """UNWIND [1] AS current_id
@@ -71,7 +72,7 @@ class testHashJoin(FlowTestsBase):
 
         for q in queries:
             res = self.graph.query(q)
-            self.env.assertEqual(res.relationships_created, 1)
+            assert res.relationships_created == 1
 
     def test_probe_batch_boundary(self):
         # Regression: a probe (left) row whose matches exactly fill an output
@@ -92,10 +93,10 @@ class testHashJoin(FlowTestsBase):
         # Ensure the query is actually planned as a Value Hash Join so the
         # regression keeps exercising the batch-boundary path.
         plan = str(self.graph.explain(q))
-        self.env.assertEqual(plan.count("Value Hash Join"), 1)
+        assert plan.count("Value Hash Join") == 1
 
         actual_result = self.graph.query(q)
-        self.env.assertEqual(actual_result.result_set, [[1, 1024], [2, 1]])
+        assert actual_result.result_set == [[1, 1024], [2, 1]]
 
     def test_unique_and_duplicate_keys(self):
         """The build side keeps one slot per distinct key, inline for the common
@@ -115,26 +116,26 @@ class testHashJoin(FlowTestsBase):
 
         # unique keys: one build slot each, matched one at a time
         res = g.query("MATCH (l:L) MATCH (r:R) WHERE r.uniq = l.k RETURN l.k, count(r) ORDER BY l.k")
-        self.env.assertEqual(res.result_set, [[2, 1], [7, 1]])
+        assert res.result_set == [[2, 1], [7, 1]]
 
         # duplicated keys: one slot holding many rows
         res = g.query("MATCH (l:L) MATCH (r:R) WHERE r.few = l.k RETURN l.k, count(r) ORDER BY l.k")
-        self.env.assertEqual(res.result_set, [[2, n // 5]])
+        assert res.result_set == [[2, n // 5]]
 
         # a key on no build row joins nothing
         res = g.query("MATCH (l:L) MATCH (r:R) WHERE r.uniq = 999999 RETURN count(r)")
-        self.env.assertEqual(res.result_set, [[0]])
+        assert res.result_set == [[0]]
 
         # NULL never joins, on either side
         g.query("CREATE (:L {k: null})")
         res = g.query("MATCH (l:L) MATCH (r:R) WHERE r.uniq = l.k RETURN count(r)")
-        self.env.assertEqual(res.result_set, [[2]])
+        assert res.result_set == [[2]]
 
         # a non-integer key promotes the table off the integer fast path and
         # must still agree
         g.query(f"UNWIND range(1, {n}) AS i CREATE (:S {{k: toString(i)}})")
         res = g.query("MATCH (s:S) MATCH (t:S) WHERE s.k = t.k RETURN count(s)")
-        self.env.assertEqual(res.result_set, [[n]])
+        assert res.result_set == [[n]]
 
     def test_join_inside_batched_subplan_keeps_outer_rows_apart(self):
         # Under a batched Apply / Optional the join's argument batch holds
@@ -148,12 +149,12 @@ class testHashJoin(FlowTestsBase):
 
         q = "UNWIND [1, 2] AS x MATCH (a:A), (b:B) WHERE a.v = b.v RETURN count(*)"
         res = g.query(q)
-        self.env.assertEqual(res.result_set, [[8]])
+        assert res.result_set == [[8]]
 
         res = g.query("""UNWIND [1, 2] AS x
                          OPTIONAL MATCH (a:A), (b:B) WHERE a.v = b.v AND a.w = x AND b.w = x
                          RETURN x, a.w, b.w ORDER BY x""")
-        self.env.assertEqual(res.result_set, [[1, 1, 1], [2, 2, 2]])
+        assert res.result_set == [[1, 1, 1], [2, 2, 2]]
 
         # more outer rows than one batch, correlated on both sides
         g.query("UNWIND range(1, 3000) AS i CREATE (:C {v: i % 10, w: i})")
@@ -161,7 +162,7 @@ class testHashJoin(FlowTestsBase):
                MATCH (a:C {w: x}), (b:C) WHERE b.v = a.v AND b.w <= 20
                RETURN count(*)"""
         res = g.query(q)
-        self.env.assertEqual(res.result_set, [[6000]])
+        assert res.result_set == [[6000]]
 
     def test_join_inside_batched_subplan_with_mixed_key_types(self):
         # The integer fast path and the general (Value) table are chosen per
@@ -174,7 +175,7 @@ class testHashJoin(FlowTestsBase):
                WHERE a.k = b.k AND (a.k = x OR a.k = toString(x))
                RETURN x, count(b) ORDER BY x"""
         res = g.query(q)
-        self.env.assertEqual(res.result_set, [[1, 2], [2, 2]])
+        assert res.result_set == [[1, 2], [2, 2]]
 
         # the build side depends on the outer row: x = 1 builds an integer key
         # only (its table stays on the integer path) while x = 2 also builds a
@@ -185,4 +186,4 @@ class testHashJoin(FlowTestsBase):
                  AND (b.k = x OR (x = 2 AND b.k = toString(x)))
                RETURN x, count(b) ORDER BY x"""
         res = g.query(q)
-        self.env.assertEqual(res.result_set, [[1, 1], [2, 2]])
+        assert res.result_set == [[1, 1], [2, 2]]

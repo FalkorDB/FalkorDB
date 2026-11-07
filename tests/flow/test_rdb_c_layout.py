@@ -38,16 +38,17 @@ class testRdbCLayout():
     `src/serializers/encoder/v19/encode_schema.c` on the `master` branch.
     """
 
-    def __init__(self):
-        self.env, self.db = Env()
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
         # These read the RDB off disk, which the shared services container does not
         # expose to the test process.
         if os.getenv("FALKORDB_USE_SERVICE"):
             Environment.skip(None)
-        self.con = self.env.getConnection()
+        cls.con = cls.env.getConnection()
         # LZF would defeat every assertion here: a compressed payload contains
         # none of the literals or word framing being looked for.
-        self.con.execute_command("CONFIG", "SET", "rdbcompression", "no")
+        cls.con.execute_command("CONFIG", "SET", "rdbcompression", "no")
 
     def _reset(self):
         """Start from an empty keyspace.
@@ -126,18 +127,14 @@ class testRdbCLayout():
 
         blob = self._dump_bytes()
 
-        self.env.assertTrue(b"age\x00" in blob,
-            message="the bare attribute name must be written")
-        self.env.assertFalse(b"range:age\x00" in blob,
-            message="a `range:`-prefixed field name reached the RDB; C reads that "
+        assert b"age\x00" in blob, "the bare attribute name must be written"
+        assert not b"range:age\x00" in blob, ("a `range:`-prefixed field name reached the RDB; C reads that "
                     "name literally and can then no longer match a constraint to "
                     "its supporting index")
-        self.env.assertTrue(b"embedding\x00" in blob,
-            message="the bare vector field name must be written — asserting only the "
+        assert b"embedding\x00" in blob, ("the bare vector field name must be written — asserting only the "
                     "absence of the prefixed form would also pass if the encoder "
                     "dropped the field altogether")
-        self.env.assertFalse(b"vector:embedding\x00" in blob,
-            message="a `vector:`-prefixed field name reached the RDB")
+        assert not b"vector:embedding\x00" in blob, "a `vector:`-prefixed field name reached the RDB"
         graph.delete()
 
     def test02_constraint_block_matches_c_layout(self):
@@ -236,8 +233,7 @@ class testRdbCLayout():
         self.db.select_graph(GRAPH_ID + "_udf").query("RETURN 1")
 
         blob = self._dump_bytes()
-        self.env.assertTrue(lib.encode() + b"\x00" in blob,
-            message="the UDF library name must be written NUL-terminated, as C's "
+        assert lib.encode() + b"\x00" in blob, ("the UDF library name must be written NUL-terminated, as C's "
                     f"`AUXSaveUDF_latest` does; found {lib!r} without a terminator, "
                     "which C reads as that name plus whatever bytes follow it")
         # The script needs the same treatment — C reads it as a C string too — but
@@ -247,7 +243,7 @@ class testRdbCLayout():
         # the *length prefix* redis writes before the bytes: it must count the
         # terminator.
         idx = blob.find(script.encode())
-        self.env.assertNotEqual(idx, -1, message="the UDF script must be in the RDB")
+        assert idx != -1, "the UDF script must be in the RDB"
         self.env.assertEquals(blob[idx - 1], len(script) + 1,
             message=f"the UDF script's length prefix must count its NUL terminator: "
                     f"expected {len(script) + 1}, found {blob[idx - 1]}. A prefix of "

@@ -4,233 +4,235 @@ from index_utils import wait_for_indices_to_sync
 GRAPH_ID = "node_by_id"
 
 class testNodeByIDFlow(FlowTestsBase):
-    def __init__(self):
-        self.env, self.db = Env()
-        self.graph = self.db.select_graph(GRAPH_ID)
-        self.populate_graph()
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
+        cls.graph = cls.db.select_graph(GRAPH_ID)
+        cls.populate_graph()
 
-    def populate_graph(self):
+    @classmethod
+    def populate_graph(cls):
         # Create entities
-        self.graph.query("UNWIND range(0, 9) AS i CREATE (n:person {id:i})")
+        cls.graph.query("UNWIND range(0, 9) AS i CREATE (n:person {id:i})")
 
         # Make sure node id attribute matches node's internal ID.
         query = """MATCH (n) SET n.id = ID(n)"""
-        self.graph.query(query)
+        cls.graph.query(query)
 
     # Expect an error when trying to use a function which does not exists.
     def test_get_nodes(self):
         # All nodes, not including first node.
         query = """MATCH (n) WHERE ID(n) > 0 RETURN n ORDER BY n.id"""
         resultsetA = self.graph.query(query).result_set
-        self.env.assertContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" in str(self.graph.explain(query))
         query = """MATCH (n) WHERE n.id > 0 RETURN n ORDER BY n.id"""
-        self.env.assertNotContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" not in str(self.graph.explain(query))
         resultsetB = self.graph.query(query).result_set
-        self.env.assertEqual(resultsetA, resultsetB)
+        assert resultsetA == resultsetB
 
         query = """MATCH (n) WHERE 0 < ID(n) RETURN n ORDER BY n.id"""
         resultsetA = self.graph.query(query).result_set
-        self.env.assertContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" in str(self.graph.explain(query))
         query = """MATCH (n) WHERE 0 < n.id RETURN n ORDER BY n.id"""
-        self.env.assertNotContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" not in str(self.graph.explain(query))
         resultsetB = self.graph.query(query).result_set
-        self.env.assertEqual(resultsetA, resultsetB)
+        assert resultsetA == resultsetB
 
         # All nodes.
         query = """MATCH (n) WHERE ID(n) >= 0 RETURN n ORDER BY n.id"""
         resultsetA = self.graph.query(query).result_set
-        self.env.assertContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" in str(self.graph.explain(query))
         query = """MATCH (n) WHERE n.id >= 0 RETURN n ORDER BY n.id"""
-        self.env.assertNotContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" not in str(self.graph.explain(query))
         resultsetB = self.graph.query(query).result_set
-        self.env.assertEqual(resultsetA, resultsetB)
+        assert resultsetA == resultsetB
 
         query = """MATCH (n) WHERE 0 <= ID(n) RETURN n ORDER BY n.id"""
         resultsetA = self.graph.query(query).result_set
-        self.env.assertContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" in str(self.graph.explain(query))
         query = """MATCH (n) WHERE 0 <= n.id RETURN n ORDER BY n.id"""
-        self.env.assertNotContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" not in str(self.graph.explain(query))
         resultsetB = self.graph.query(query).result_set
-        self.env.assertEqual(resultsetA, resultsetB)
+        assert resultsetA == resultsetB
 
         # A single node.
         query = """MATCH (n) WHERE ID(n) = 0 RETURN n ORDER BY n.id"""
         resultsetA = self.graph.query(query).result_set
-        self.env.assertContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" in str(self.graph.explain(query))
         query = """MATCH (n) WHERE n.id = 0 RETURN n ORDER BY n.id"""
-        self.env.assertNotContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" not in str(self.graph.explain(query))
         resultsetB = self.graph.query(query).result_set
-        self.env.assertEqual(resultsetA, resultsetB)
+        assert resultsetA == resultsetB
 
         # 4 nodes (6,7,8,9)
         query = """MATCH (n) WHERE ID(n) > 5 RETURN n ORDER BY n.id"""
         resultsetA = self.graph.query(query).result_set
-        self.env.assertContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" in str(self.graph.explain(query))
         query = """MATCH (n) WHERE n.id > 5 RETURN n ORDER BY n.id"""
-        self.env.assertNotContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" not in str(self.graph.explain(query))
         resultsetB = self.graph.query(query).result_set
-        self.env.assertEqual(resultsetA, resultsetB)
+        assert resultsetA == resultsetB
 
         query = """MATCH (n) WHERE 5 < ID(n) RETURN n ORDER BY n.id"""
         resultsetA = self.graph.query(query).result_set
-        self.env.assertContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" in str(self.graph.explain(query))
         query = """MATCH (n) WHERE 5 < n.id RETURN n ORDER BY n.id"""
-        self.env.assertNotContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" not in str(self.graph.explain(query))
         resultsetB = self.graph.query(query).result_set
-        self.env.assertEqual(resultsetA, resultsetB)
+        assert resultsetA == resultsetB
 
         # 5 nodes (5, 6,7,8,9)
         query = """MATCH (n) WHERE ID(n) >= 5 RETURN n ORDER BY n.id"""
         resultsetA = self.graph.query(query).result_set
-        self.env.assertContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" in str(self.graph.explain(query))
         query = """MATCH (n) WHERE n.id >= 5 RETURN n ORDER BY n.id"""
-        self.env.assertNotContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" not in str(self.graph.explain(query))
         resultsetB = self.graph.query(query).result_set
-        self.env.assertEqual(resultsetA, resultsetB)
+        assert resultsetA == resultsetB
 
         query = """MATCH (n) WHERE 5 <= ID(n) RETURN n ORDER BY n.id"""
         resultsetA = self.graph.query(query).result_set
-        self.env.assertContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" in str(self.graph.explain(query))
         query = """MATCH (n) WHERE 5 <= n.id RETURN n ORDER BY n.id"""
-        self.env.assertNotContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" not in str(self.graph.explain(query))
         resultsetB = self.graph.query(query).result_set
-        self.env.assertEqual(resultsetA, resultsetB)
+        assert resultsetA == resultsetB
 
         # 5 nodes (0,1,2,3,4)
         query = """MATCH (n) WHERE ID(n) < 5 RETURN n ORDER BY n.id"""
         resultsetA = self.graph.query(query).result_set
-        self.env.assertContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" in str(self.graph.explain(query))
         query = """MATCH (n) WHERE n.id < 5 RETURN n ORDER BY n.id"""
-        self.env.assertNotContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" not in str(self.graph.explain(query))
         resultsetB = self.graph.query(query).result_set
-        self.env.assertEqual(resultsetA, resultsetB)
+        assert resultsetA == resultsetB
 
         query = """MATCH (n) WHERE 5 < ID(n) RETURN n ORDER BY n.id"""
         resultsetA = self.graph.query(query).result_set
-        self.env.assertContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" in str(self.graph.explain(query))
         query = """MATCH (n) WHERE 5 < n.id RETURN n ORDER BY n.id"""
-        self.env.assertNotContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" not in str(self.graph.explain(query))
         resultsetB = self.graph.query(query).result_set
-        self.env.assertEqual(resultsetA, resultsetB)
+        assert resultsetA == resultsetB
 
         # 6 nodes (0,1,2,3,4,5)
         query = """MATCH (n) WHERE ID(n) <= 5 RETURN n ORDER BY n.id"""
         resultsetA = self.graph.query(query).result_set
-        self.env.assertContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" in str(self.graph.explain(query))
         query = """MATCH (n) WHERE n.id <= 5 RETURN n ORDER BY n.id"""
-        self.env.assertNotContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" not in str(self.graph.explain(query))
         resultsetB = self.graph.query(query).result_set
-        self.env.assertEqual(resultsetA, resultsetB)
+        assert resultsetA == resultsetB
 
         query = """MATCH (n) WHERE 5 >= ID(n) RETURN n ORDER BY n.id"""
         resultsetA = self.graph.query(query).result_set
-        self.env.assertContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" in str(self.graph.explain(query))
         query = """MATCH (n) WHERE 5 >= n.id RETURN n ORDER BY n.id"""
-        self.env.assertNotContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" not in str(self.graph.explain(query))
         resultsetB = self.graph.query(query).result_set
-        self.env.assertEqual(resultsetA, resultsetB)
+        assert resultsetA == resultsetB
 
         # All nodes except last one.
         query = """MATCH (n) WHERE ID(n) < 9 RETURN n ORDER BY n.id"""
         resultsetA = self.graph.query(query).result_set
-        self.env.assertContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" in str(self.graph.explain(query))
         query = """MATCH (n) WHERE n.id < 9 RETURN n ORDER BY n.id"""
-        self.env.assertNotContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" not in str(self.graph.explain(query))
         resultsetB = self.graph.query(query).result_set
-        self.env.assertEqual(resultsetA, resultsetB)
+        assert resultsetA == resultsetB
 
         query = """MATCH (n) WHERE 9 > ID(n) RETURN n ORDER BY n.id"""
         resultsetA = self.graph.query(query).result_set
-        self.env.assertContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" in str(self.graph.explain(query))
         query = """MATCH (n) WHERE 9 > n.id RETURN n ORDER BY n.id"""
-        self.env.assertNotContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" not in str(self.graph.explain(query))
         resultsetB = self.graph.query(query).result_set
-        self.env.assertEqual(resultsetA, resultsetB)
+        assert resultsetA == resultsetB
 
         # All nodes.
         query = """MATCH (n) WHERE ID(n) <= 9 RETURN n ORDER BY n.id"""
         resultsetA = self.graph.query(query).result_set
-        self.env.assertContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" in str(self.graph.explain(query))
         query = """MATCH (n) WHERE n.id <= 9 RETURN n ORDER BY n.id"""
-        self.env.assertNotContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" not in str(self.graph.explain(query))
         resultsetB = self.graph.query(query).result_set
-        self.env.assertEqual(resultsetA, resultsetB)
+        assert resultsetA == resultsetB
 
         query = """MATCH (n) WHERE 9 >= ID(n) RETURN n ORDER BY n.id"""
         resultsetA = self.graph.query(query).result_set
-        self.env.assertContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" in str(self.graph.explain(query))
         query = """MATCH (n) WHERE 9 >= n.id RETURN n ORDER BY n.id"""
-        self.env.assertNotContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" not in str(self.graph.explain(query))
         resultsetB = self.graph.query(query).result_set
-        self.env.assertEqual(resultsetA, resultsetB)
+        assert resultsetA == resultsetB
 
         # All nodes.
         query = """MATCH (n) WHERE ID(n) < 100 RETURN n ORDER BY n.id"""
         resultsetA = self.graph.query(query).result_set
-        self.env.assertContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" in str(self.graph.explain(query))
         query = """MATCH (n) WHERE n.id < 100 RETURN n ORDER BY n.id"""
-        self.env.assertNotContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" not in str(self.graph.explain(query))
         resultsetB = self.graph.query(query).result_set
-        self.env.assertEqual(resultsetA, resultsetB)
+        assert resultsetA == resultsetB
 
         query = """MATCH (n) WHERE 100 > ID(n) RETURN n ORDER BY n.id"""
         resultsetA = self.graph.query(query).result_set
-        self.env.assertContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" in str(self.graph.explain(query))
         query = """MATCH (n) WHERE 100 > n.id RETURN n ORDER BY n.id"""
-        self.env.assertNotContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" not in str(self.graph.explain(query))
         resultsetB = self.graph.query(query).result_set
-        self.env.assertEqual(resultsetA, resultsetB)
+        assert resultsetA == resultsetB
 
         # All nodes.
         query = """MATCH (n) WHERE ID(n) <= 100 RETURN n ORDER BY n.id"""
         resultsetA = self.graph.query(query).result_set
-        self.env.assertContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" in str(self.graph.explain(query))
         query = """MATCH (n) WHERE n.id <= 100 RETURN n ORDER BY n.id"""
-        self.env.assertNotContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" not in str(self.graph.explain(query))
         resultsetB = self.graph.query(query).result_set
-        self.env.assertEqual(resultsetA, resultsetB)
+        assert resultsetA == resultsetB
 
         query = """MATCH (n) WHERE 100 >= ID(n) RETURN n ORDER BY n.id"""
         resultsetA = self.graph.query(query).result_set
-        self.env.assertContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" in str(self.graph.explain(query))
         query = """MATCH (n) WHERE 100 >= n.id RETURN n ORDER BY n.id"""
-        self.env.assertNotContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" not in str(self.graph.explain(query))
         resultsetB = self.graph.query(query).result_set
-        self.env.assertEqual(resultsetA, resultsetB)
+        assert resultsetA == resultsetB
 
         # cartesian product, tests reset works as expected.
         query = """MATCH (a), (b) WHERE ID(a) > 5 AND ID(b) <= 5 RETURN a,b ORDER BY a.id, b.id"""
         resultsetA = self.graph.query(query).result_set
-        self.env.assertContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" in str(self.graph.explain(query))
         query = """MATCH (a), (b) WHERE a.id > 5 AND b.id <= 5 RETURN a,b ORDER BY a.id, b.id"""
-        self.env.assertNotContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" not in str(self.graph.explain(query))
         resultsetB = self.graph.query(query).result_set
-        self.env.assertEqual(resultsetA, resultsetB)
+        assert resultsetA == resultsetB
 
         query = """MATCH (a), (b) WHERE 5 < ID(a) AND 5 >= ID(b) RETURN a,b ORDER BY a.id, b.id"""
         resultsetA = self.graph.query(query).result_set
-        self.env.assertContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" in str(self.graph.explain(query))
         query = """MATCH (a), (b) WHERE 5 < a.id AND 5 >= b.id RETURN a,b ORDER BY a.id, b.id"""
-        self.env.assertNotContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" not in str(self.graph.explain(query))
         resultsetB = self.graph.query(query).result_set
-        self.env.assertEqual(resultsetA, resultsetB)
+        assert resultsetA == resultsetB
 
         # runtime optimization
         query = """UNWIND range(1, 5) AS x MATCH (n) WHERE ID(n) = x RETURN n ORDER BY n.id"""
         resultsetA = self.graph.query(query).result_set
-        self.env.assertContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" in str(self.graph.explain(query))
         query = """UNWIND range(1, 5) AS x MATCH (n) WHERE n.id = x RETURN n ORDER BY n.id"""
-        self.env.assertNotContains("NodeByIdSeek", str(self.graph.explain(query)))
+        assert "NodeByIdSeek" not in str(self.graph.explain(query))
         resultsetB = self.graph.query(query).result_set
-        self.env.assertEqual(resultsetA, resultsetB)
+        assert resultsetA == resultsetB
 
         query = """UNWIND range(1, 5) AS x MATCH (n:person) WHERE ID(n) = x RETURN n ORDER BY n.id"""
         resultsetA = self.graph.query(query).result_set
-        self.env.assertContains("Node By Label and ID Scan", str(self.graph.explain(query)))
+        assert "Node By Label and ID Scan" in str(self.graph.explain(query))
         query = """UNWIND range(1, 5) AS x MATCH (n:person) WHERE n.id = x RETURN n ORDER BY n.id"""
-        self.env.assertNotContains("Node By Label and ID Scan", str(self.graph.explain(query)))
+        assert "Node By Label and ID Scan" not in str(self.graph.explain(query))
         resultsetB = self.graph.query(query).result_set
-        self.env.assertEqual(resultsetA, resultsetB)
+        assert resultsetA == resultsetB
 
     # Try to fetch none existing entities by ID(s).
     def test_for_none_existing_entity_ids(self):
@@ -241,8 +243,8 @@ class testNodeByIDFlow(FlowTestsBase):
 
         for query in queries:
             resultset = self.graph.query(query).result_set        
-            self.env.assertEqual(len(resultset), 0)    # Expecting no results.
-            self.env.assertContains("Node By Label and ID Scan", str(self.graph.explain(query)))
+            assert len(resultset) == 0    # Expecting no results.
+            assert "Node By Label and ID Scan" in str(self.graph.explain(query))
 
     def test_node_by_id_scan_reset(self):
         # the following query used to crash due to wrong reset handeling by
@@ -256,9 +258,9 @@ class testNodeByIDFlow(FlowTestsBase):
 
         try:
             res = self.graph.query(q, {'pairs': [{'node_id':1,'feature_ids':[2]}]}).result_set
-            self.env.assertEqual(len(res), 0)
+            assert len(res) == 0
         except Exception as e:
-            self.env.assertFalse("query crashed")
+            assert not "query crashed"
 
 
     def test_non_integer_id_bounds(self):
@@ -293,9 +295,9 @@ class testNodeByIDFlow(FlowTestsBase):
         ]
         for query, expected in queries:
             plan = str(self.graph.explain(query))
-            self.env.assertTrue("NodeByIdSeek" in plan or "Node By Label and ID Scan" in plan)
+            assert "NodeByIdSeek" in plan or "Node By Label and ID Scan" in plan
             res = self.graph.query(query).result_set
-            self.env.assertEqual(res, [[expected]], message=query)
+            assert res == [[expected]], query
 
     def test_id_seek_on_a_graph_that_never_held_a_node(self):
         # An empty graph reported its highest node id as 0, which the id seek
@@ -306,33 +308,33 @@ class testNodeByIDFlow(FlowTestsBase):
         g = self.db.select_graph("node_by_id_empty")
 
         q = "MATCH (n) WHERE id(n) = 0 RETURN id(n)"
-        self.env.assertEqual(g.query(q).result_set, [])
-        self.env.assertContains("NodeByIdSeek", str(g.explain(q)))
+        assert g.query(q).result_set == []
+        assert "NodeByIdSeek" in str(g.explain(q))
         res = g.query("MATCH (n) WHERE id(n) >= 0 RETURN count(n)")
-        self.env.assertEqual(res.result_set, [[0]])
+        assert res.result_set == [[0]]
 
         res = g.query("MATCH (n) WHERE id(n) = 0 DELETE n")
-        self.env.assertEqual(res.nodes_deleted, 0)
+        assert res.nodes_deleted == 0
 
         res = g.query("MATCH (n) WHERE id(n) = 0 SET n.x = 1, n:Z RETURN id(n)")
-        self.env.assertEqual(res.result_set, [])
-        self.env.assertEqual(res.properties_set, 0)
+        assert res.result_set == []
+        assert res.properties_set == 0
 
         g.query("CREATE (:Q)")
         res = g.query("MATCH (n) RETURN labels(n), properties(n)")
-        self.env.assertEqual(res.result_set, [[["Q"], {}]])
+        assert res.result_set == [[["Q"], {}]]
         g.delete()
 
         # Nodes created earlier in the same query are still found by an id seek.
         g = self.db.select_graph("node_by_id_same_query")
         res = g.query("UNWIND range(0, 2) AS i CREATE (:A) WITH i MATCH (n) WHERE id(n) = i RETURN i, id(n)")
-        self.env.assertEqual(res.result_set, [[0, 0], [1, 1], [2, 2]])
+        assert res.result_set == [[0, 0], [1, 1], [2, 2]]
         g.delete()
 
         # A non-integer bound matches nothing, as the filter it replaces would.
         g = self.db.select_graph("node_by_id_empty_type")
         res = g.query("MATCH (n) WHERE id(n) = '0' RETURN n")
-        self.env.assertEqual(res.result_set, [])
+        assert res.result_set == []
         g.delete()
 
     def test_parenthesised_id_predicates(self):
@@ -349,10 +351,10 @@ class testNodeByIDFlow(FlowTestsBase):
         for q, expected, seeks in queries:
             params = {'a': 1, 'b': 2}
             plan = str(self.graph.explain(q, params))
-            self.env.assertEqual(plan.count("NodeByIdSeek"), seeks, message=q)
-            self.env.assertNotContains("All Node Scan", plan, message=q)
-            self.env.assertNotContains("Filter", plan, message=q)
-            self.env.assertEqual(self.graph.query(q, params).result_set, expected, message=q)
+            assert plan.count("NodeByIdSeek") == seeks, q
+            assert "All Node Scan" not in plan, q
+            assert "Filter" not in plan, q
+            assert self.graph.query(q, params).result_set == expected, q
 
     def test_seek_on_a_graph_without_nodes(self):
         # #3353: id 0 was sought on a graph that never had a node.
@@ -365,18 +367,18 @@ class testNodeByIDFlow(FlowTestsBase):
         ]
         g.query("RETURN 1")
         for q in queries:
-            self.env.assertContains("NodeByIdSeek", str(g.explain(q)), message=q)
-            self.env.assertEqual(g.query(q).result_set, [], message=q)
+            assert "NodeByIdSeek" in str(g.explain(q)), q
+            assert g.query(q).result_set == [], q
 
         # Nor once every node it had is deleted.
         g.query("CREATE (), ()")
         g.query("MATCH (n) DELETE n")
         for q in queries:
-            self.env.assertEqual(g.query(q).result_set, [], message=q)
+            assert g.query(q).result_set == [], q
 
         # A node created in the same query is still found.
         res = g.query("CREATE (a) WITH a MATCH (n) WHERE id(n) = id(a) RETURN count(n)")
-        self.env.assertEqual(res.result_set, [[1]])
+        assert res.result_set == [[1]]
         g.delete()
 
     def test_unwind_then_match_by_id_seeks_per_row(self):
@@ -394,41 +396,41 @@ class testNodeByIDFlow(FlowTestsBase):
              "MATCH (a) WHERE id(a) = e.s MATCH (b) WHERE id(b) = e.d "
              "RETURN id(a), id(b), b.v ORDER BY id(a)")
         plan = str(g.explain(q))
-        self.env.assertEqual(plan.count("NodeByIdSeek"), 2)
-        self.env.assertNotContains("Value Hash Join", plan)
-        self.env.assertNotContains("All Node Scan", plan)
-        self.env.assertEqual(g.query(q).result_set, [[0, 100, 0], [1, 650, 550]])
+        assert plan.count("NodeByIdSeek") == 2
+        assert "Value Hash Join" not in plan
+        assert "All Node Scan" not in plan
+        assert g.query(q).result_set == [[0, 100, 0], [1, 650, 550]]
 
         # with labels: node 5 is an A, not a B
         q = ("UNWIND [{s: 0, d: 100}, {s: 1, d: 5}] AS e "
              "MATCH (a:A) WHERE id(a) = e.s MATCH (b:B) WHERE id(b) = e.d "
              "RETURN id(a), id(b) ORDER BY id(a)")
         plan = str(g.explain(q))
-        self.env.assertEqual(plan.count("Node By Label and ID Scan"), 2)
-        self.env.assertNotContains("Value Hash Join", plan)
-        self.env.assertNotContains("Node By Label Scan", plan)
-        self.env.assertEqual(g.query(q).result_set, [[0, 100]])
+        assert plan.count("Node By Label and ID Scan") == 2
+        assert "Value Hash Join" not in plan
+        assert "Node By Label Scan" not in plan
+        assert g.query(q).result_set == [[0, 100]]
 
         # the reported shape: a batch of edges between nodes found by id
         q = ("UNWIND [{s: 0, d: 100}, {s: 1, d: 101}] AS e "
              "MATCH (a) WHERE id(a) = e.s MATCH (b) WHERE id(b) = e.d CREATE (a)-[:R]->(b)")
-        self.env.assertNotContains("Value Hash Join", str(g.explain(q)))
-        self.env.assertEqual(g.query(q).relationships_created, 2)
+        assert "Value Hash Join" not in str(g.explain(q))
+        assert g.query(q).relationships_created == 2
         res = g.query("MATCH (a)-[:R]->(b) RETURN id(a), id(b) ORDER BY id(a)")
-        self.env.assertEqual(res.result_set, [[0, 100], [1, 101]])
+        assert res.result_set == [[0, 100], [1, 101]]
 
         # b's own filter and a conjunct on the outer row still apply
         q = ("UNWIND [{s: 0, d: 100, v: 0}, {s: 1, d: 101, v: 7}, {s: 2, d: 102, v: 2}] AS e "
              "MATCH (a) WHERE id(a) = e.s MATCH (b:B) WHERE id(b) = e.d AND b.v > 0 AND b.v = e.v "
              "RETURN id(a), id(b) ORDER BY id(a)")
         plan = str(g.explain(q))
-        self.env.assertContains("Node By Label and ID Scan", plan)
-        self.env.assertNotContains("Value Hash Join", plan)
-        self.env.assertEqual(g.query(q).result_set, [[2, 102]])
+        assert "Node By Label and ID Scan" in plan
+        assert "Value Hash Join" not in plan
+        assert g.query(q).result_set == [[2, 102]]
 
         # the MATCH clauses are separate isomorphism scopes (#2923): b may be a
         q = "UNWIND [3] AS x MATCH (a) WHERE id(a) = x MATCH (b) WHERE id(b) = x RETURN id(a), id(b)"
-        self.env.assertEqual(g.query(q).result_set, [[3, 3]])
+        assert g.query(q).result_set == [[3, 3]]
 
         # A key that can fail stays behind b's filter, which rejects every B,
         # so neither `e.q / e.z` nor `e.w * 1` runs.
@@ -438,7 +440,7 @@ class testNodeByIDFlow(FlowTestsBase):
             ("UNWIND [{s: 0, w: 'x'}] AS e MATCH (a) WHERE id(a) = e.s "
              "MATCH (b:B) WHERE b.v > 1000 AND id(b) = e.w * 1 RETURN count(*)"),
         ]:
-            self.env.assertEqual(g.query(q).result_set, [[0]], message=q)
+            assert g.query(q).result_set == [[0]], q
 
         # A key that is not deterministic would be evaluated twice, and a key
         # that reads b cannot be evaluated before b is found: only a is sought.
@@ -448,22 +450,22 @@ class testNodeByIDFlow(FlowTestsBase):
             ("UNWIND [{s: 0, d: 100}, {s: 1, d: 101}] AS e MATCH (a) WHERE id(a) = e.s "
              "MATCH (b) WHERE id(b) = e.d + b.v * 0 RETURN id(a), id(b) ORDER BY id(a)"),
         ]:
-            self.env.assertEqual(str(g.explain(q)).count("NodeByIdSeek"), 1, message=q)
-            self.env.assertEqual(g.query(q).result_set, [[0, 100], [1, 101]], message=q)
+            assert str(g.explain(q)).count("NodeByIdSeek") == 1, q
+            assert g.query(q).result_set == [[0, 100], [1, 101]], q
 
         # more rows than the graph has nodes: one scan beats a lookup per row
         q = ("UNWIND range(0, 999) AS i MATCH (a) WHERE id(a) = i % 100 "
              "MATCH (b) WHERE id(b) = 100 + i % 600 RETURN count(*)")
-        self.env.assertContains("Value Hash Join", str(g.explain(q)))
-        self.env.assertEqual(g.query(q).result_set, [[1000]])
+        assert "Value Hash Join" in str(g.explain(q))
+        assert g.query(q).result_set == [[1000]]
 
         # A lookup on two labels intersects both label matrices for every row,
         # so one scan for the hash join is cheaper.
         g.query("MATCH (b:B) WHERE b.v < 10 SET b:C")
         q = ("UNWIND [{s: 0, d: 101}, {s: 1, d: 200}] AS e MATCH (a) WHERE id(a) = e.s "
              "MATCH (b:B:C) WHERE id(b) = e.d RETURN id(a), id(b)")
-        self.env.assertContains("Value Hash Join", str(g.explain(q)))
-        self.env.assertEqual(g.query(q).result_set, [[0, 101]])
+        assert "Value Hash Join" in str(g.explain(q))
+        assert g.query(q).result_set == [[0, 101]]
 
         # An indexed later MATCH after an id seek: the id seek yields one row
         # per outer row, so the index is sought per row too.
@@ -472,25 +474,25 @@ class testNodeByIDFlow(FlowTestsBase):
         q = ("UNWIND [{s: 0, v: 7}, {s: 1, v: 9}] AS e MATCH (a) WHERE id(a) = e.s "
              "MATCH (b:B {v: e.v}) RETURN id(a), b.v ORDER BY id(a)")
         plan = str(g.explain(q))
-        self.env.assertContains("Node By Index Scan", plan)
-        self.env.assertNotContains("Value Hash Join", plan)
-        self.env.assertEqual(g.query(q).result_set, [[0, 7], [1, 9]])
+        assert "Node By Index Scan" in plan
+        assert "Value Hash Join" not in plan
+        assert g.query(q).result_set == [[0, 7], [1, 9]]
 
         # A third MATCH joins a product that holds the first two, which are
         # lookups by then: it is sought per row too.
         q = ("UNWIND [{s: 0, d: 101, x: 102}] AS e MATCH (a) WHERE id(a) = e.s "
              "MATCH (b) WHERE id(b) = e.d MATCH (c) WHERE id(c) = e.x RETURN id(a), id(b), id(c)")
         plan = str(g.explain(q))
-        self.env.assertEqual(plan.count("NodeByIdSeek"), 3)
-        self.env.assertNotContains("Value Hash Join", plan)
-        self.env.assertEqual(g.query(q).result_set, [[0, 101, 102]])
+        assert plan.count("NodeByIdSeek") == 3
+        assert "Value Hash Join" not in plan
+        assert g.query(q).result_set == [[0, 101, 102]]
 
         q = ("UNWIND [{s: 0, d: 101, v: 7}] AS e MATCH (a) WHERE id(a) = e.s "
              "MATCH (b) WHERE id(b) = e.d MATCH (c:B {v: e.v}) RETURN id(a), id(b), c.v")
         plan = str(g.explain(q))
-        self.env.assertEqual(plan.count("NodeByIdSeek"), 2)
-        self.env.assertContains("Node By Index Scan", plan)
-        self.env.assertNotContains("Value Hash Join", plan)
-        self.env.assertEqual(g.query(q).result_set, [[0, 101, 7]])
+        assert plan.count("NodeByIdSeek") == 2
+        assert "Node By Index Scan" in plan
+        assert "Value Hash Join" not in plan
+        assert g.query(q).result_set == [[0, 101, 7]]
 
         g.delete()

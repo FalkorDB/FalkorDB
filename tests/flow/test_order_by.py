@@ -4,13 +4,15 @@ from common import *
 GRAPH_ID = "order_by_test"
 
 class testOrderBy(FlowTestsBase):
-    def __init__(self):
-        self.env, self.db = Env()
-        self.graph = self.db.select_graph(GRAPH_ID)
-        self.populate_graph()
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
+        cls.graph = cls.db.select_graph(GRAPH_ID)
+        cls.populate_graph()
 
-    def populate_graph(self):
-        self.graph.query("""CREATE (:Person {id: 622, name: 'Mo'}),
+    @classmethod
+    def populate_graph(cls):
+        cls.graph.query("""CREATE (:Person {id: 622, name: 'Mo'}),
                                    (:Person {id: 819, name: 'Bing'}),
                                    (:Person {id: 819, name: 'Qiu'})""")
 
@@ -19,18 +21,18 @@ class testOrderBy(FlowTestsBase):
         q = """MATCH (n:Person) RETURN n.id, n.name ORDER BY n.id DESC, n.name ASC"""
         expected = [[819, "Bing"], [819, "Qiu"], [622, "Mo"]]
         actual_result = self.graph.query(q)
-        self.env.assertEqual(actual_result.result_set, expected)
+        assert actual_result.result_set == expected
 
         # Same query with limit, force use heap sort
         q = """MATCH (n:Person) RETURN n.id, n.name ORDER BY n.id DESC, n.name ASC LIMIT 10"""
         actual_result = self.graph.query(q)
-        self.env.assertEqual(actual_result.result_set, expected)
+        assert actual_result.result_set == expected
 
     def test02_foreach(self):
         """Tests that ORDER BY works properly with FOREACH before it"""
 
         res = self.graph.query("CREATE (:N {v: 1}), (:N {v: 2})")
-        self.env.assertEqual(res.nodes_created, 2)
+        assert res.nodes_created == 2
 
         res = self.graph.query(
             """
@@ -44,8 +46,8 @@ class testOrderBy(FlowTestsBase):
         )
 
         # assert the order of the results
-        self.env.assertEqual(res.result_set[0][0], Node(labels='N', properties={'v': 2}))
-        self.env.assertEqual(res.result_set[1][0], Node(labels='N', properties={'v': 1}))
+        assert res.result_set[0][0] == Node(labels='N', properties={'v': 2})
+        assert res.result_set[1][0] == Node(labels='N', properties={'v': 1})
 
         res = self.graph.query(
             """
@@ -59,8 +61,8 @@ class testOrderBy(FlowTestsBase):
         )
 
         # assert the order of the results
-        self.env.assertEqual(res.result_set[0][0], Node(labels='N', properties={'v': 1}))
-        self.env.assertEqual(res.result_set[1][0], Node(labels='N', properties={'v': 2}))
+        assert res.result_set[0][0] == Node(labels='N', properties={'v': 1})
+        assert res.result_set[1][0] == Node(labels='N', properties={'v': 2})
 
     def test03_order_by_projected_exp(self):
         """order-by accesses projected alias by its original form"""
@@ -73,7 +75,7 @@ class testOrderBy(FlowTestsBase):
         expected = [[1], [2], [3]]
 
         actual = self.graph.query(q).result_set
-        self.env.assertEqual(actual, expected)
+        assert actual == expected
 
     def test04_order_by_alias_prop(self):
         """order-by access projected alias by its original name"""
@@ -86,7 +88,7 @@ class testOrderBy(FlowTestsBase):
         expected = [[{'v':1}], [{'v':2}], [{'v':3}]]
 
         actual = self.graph.query(q).result_set
-        self.env.assertEqual(actual, expected)
+        assert actual == expected
 
         # nest replaced expression within a larger expression
         q = """UNWIND [{v:3}, {v:1}, {v:2}] AS element
@@ -95,7 +97,7 @@ class testOrderBy(FlowTestsBase):
                RETURN X"""
 
         actual = self.graph.query(q).result_set
-        self.env.assertEqual(actual, expected)
+        assert actual == expected
 
         # nest replaced expression within a larger expression
         q = """UNWIND [{v:3}, {v:1}, {v:2}] AS element
@@ -104,7 +106,7 @@ class testOrderBy(FlowTestsBase):
                RETURN X"""
 
         actual = self.graph.query(q).result_set
-        self.env.assertEqual(actual, expected)
+        assert actual == expected
 
         # nest replaced expression within a larger expression
         q = """UNWIND [{v:3}, {v:1}, {v:2}] AS element
@@ -113,7 +115,7 @@ class testOrderBy(FlowTestsBase):
                RETURN X"""
 
         actual = self.graph.query(q).result_set
-        self.env.assertEqual(actual, expected)
+        assert actual == expected
 
         # nest replaced expression within a larger expression
         q = """UNWIND [{v:3}, {v:1}, {v:2}] AS element
@@ -122,7 +124,7 @@ class testOrderBy(FlowTestsBase):
                RETURN X"""
 
         actual = self.graph.query(q).result_set
-        self.env.assertEqual(actual, expected)
+        assert actual == expected
 
         # combine the two types of order-by rewritting
         q = """UNWIND [{v:3, y:3}, {v:1, y:1}, {v:2, y:2}] AS element
@@ -132,7 +134,7 @@ class testOrderBy(FlowTestsBase):
 
         expected = [[{'v':1, 'y':1}], [{'v':2, 'y':2}], [{'v':3, 'y':3}]]
         actual = self.graph.query(q).result_set
-        self.env.assertEqual(actual, expected)
+        assert actual == expected
 
     def test05_order_by_nonprojected(self):
         """order-by reference non-projected variables"""
@@ -146,7 +148,7 @@ class testOrderBy(FlowTestsBase):
 
         expected = [[1], [2], [3], [1], [2], [3], [1], [2], [3]]
         actual = self.graph.query(q).result_set
-        self.env.assertEqual(actual, expected)
+        assert actual == expected
 
         q = """UNWIND [1, 2] AS X
                UNWIND [1, 2] AS Y
@@ -156,7 +158,7 @@ class testOrderBy(FlowTestsBase):
 
         expected = [[1], [1], [2], [2]]
         actual = self.graph.query(q).result_set
-        self.env.assertEqual(actual, expected)
+        assert actual == expected
 
     def test06_order_by_unallowed(self):
         """order-by can not refer to non-projected variabels in aggregation scope"""
@@ -168,9 +170,9 @@ class testOrderBy(FlowTestsBase):
 
         try:
             self.graph.query(q).result_set
-            self.env.assertTrue(False and "should fail")
+            assert False and "should fail"
         except Exception as e:
-            self.env.assertContains("ORDER BY cannot reference variables not projected", str(e))
+            assert "ORDER BY cannot reference variables not projected" in str(e)
 
     def test07_order_aggregation(self):
         """computing an aggregation expression within the ORDER-BY clause
@@ -180,9 +182,9 @@ class testOrderBy(FlowTestsBase):
 
         try:
             res = self.graph.query(q).result_set
-            self.env.assertTrue(False and "expecting a failure")
+            assert False and "expecting a failure"
         except Exception as e:
-            self.env.assertContains("failed to map aggregation expression", str(e))
+            assert "failed to map aggregation expression" in str(e)
 
     def test08_order_variable_length_paths_by_length(self):
         """ordering variable length paths by a non-projected length(p)"""
@@ -211,16 +213,16 @@ class testOrderBy(FlowTestsBase):
             # length(p) is one less than the number of nodes on the path, so the
             # projected names let us recompute the sort key the server used
             lengths = [len(row[0]) - 1 for row in g.query(q).result_set]
-            self.env.assertEqual(lengths, [3, 3, 3, 3, 4, 4, 4, 5])
+            assert lengths == [3, 3, 3, 3, 4, 4, 4, 5]
 
             res = g.query(q + " DESC").result_set
             lengths = [len(row[0]) - 1 for row in res]
-            self.env.assertEqual(lengths, [5, 4, 4, 4, 3, 3, 3, 3])
+            assert lengths == [5, 4, 4, 4, 3, 3, 3, 3]
 
             # every path must still start at A and end at G
             for row in res:
-                self.env.assertEqual(row[0][0], 'A')
-                self.env.assertEqual(row[0][-1], 'G')
+                assert row[0][0] == 'A'
+                assert row[0][-1] == 'G'
         finally:
             # the graph is local to this test - drop it so a repeated run does
             # not accumulate duplicate cities and roads
@@ -248,14 +250,14 @@ class testOrderBy(FlowTestsBase):
             for suffix in ["", " LIMIT 100"]:
                 res = g.ro_query("MATCH (n:N) RETURN n.v ORDER BY n.v" + suffix).result_set
                 vs = [row[0] for row in res]
-                self.env.assertEqual(vs[:len(numbers)], numbers)
-                self.env.assertTrue(all(math.isnan(v) for v in vs[len(numbers):]))
-                self.env.assertEqual(len(vs), len(floats))
+                assert vs[:len(numbers)] == numbers
+                assert all(math.isnan(v) for v in vs[len(numbers):])
+                assert len(vs) == len(floats)
 
                 res = g.ro_query("MATCH (n:N) RETURN n.v ORDER BY n.v DESC" + suffix).result_set
                 vs = [row[0] for row in res]
-                self.env.assertTrue(all(math.isnan(v) for v in vs[:nans]))
-                self.env.assertEqual(vs[nans:], numbers[::-1])
+                assert all(math.isnan(v) for v in vs[:nans])
+                assert vs[nans:] == numbers[::-1]
 
             # integers and floats compare by exact value, not through `as f64`
             p53 = 2 ** 53
@@ -267,24 +269,22 @@ class testOrderBy(FlowTestsBase):
                               UNWIND range(0, size(l) - 1) AS i
                               RETURN i ORDER BY l[i]""").result_set
             # Python compares int and float exactly, and its sort is stable
-            self.env.assertEqual([r[0] for r in res],
-                                 sorted(range(len(mixed)), key=lambda i: mixed[i]))
+            assert [r[0] for r in res] == sorted(range(len(mixed)), key=lambda i: mixed[i])
 
             # maps: key count, then keys, then values in key order
             res = g.query("""UNWIND range(1, 8) AS i
                              UNWIND [{a: 1, b: 2}, {a: 's', b: 3}, {a: 1, b: 1}] AS m
                              RETURN m ORDER BY m""").result_set
-            self.env.assertEqual([r[0] for r in res],
-                                 [{'a': 's', 'b': 3}] * 8 + [{'a': 1, 'b': 1}] * 8 +
+            assert [r[0] for r in res] == ([{'a': 's', 'b': 3}] * 8 + [{'a': 1, 'b': 1}] * 8 +
                                  [{'a': 1, 'b': 2}] * 8)
 
             # list.sort and percentiles sort with the same order
             literal = ", ".join("0.0 / 0.0" if math.isnan(f) else repr(f) for f in floats)
             res = g.query(f"RETURN list.sort([{literal}])").result_set[0][0]
-            self.env.assertEqual(res[:len(numbers)], numbers)
-            self.env.assertTrue(all(math.isnan(v) for v in res[len(numbers):]))
+            assert res[:len(numbers)] == numbers
+            assert all(math.isnan(v) for v in res[len(numbers):])
             res = g.query(f"UNWIND [{literal}] AS x RETURN percentileDisc(x, 0.5)").result_set
-            self.env.assertEqual(res[0][0], 17.0)
+            assert res[0][0] == 17.0
         finally:
             g.delete()
 
@@ -308,9 +308,9 @@ class testOrderBy(FlowTestsBase):
                 full = g.query(f"MATCH (n:T) RETURN n.i ORDER BY {order}").result_set
                 for k in [1, 10, 250, 1500]:
                     top = g.query(f"MATCH (n:T) RETURN n.i ORDER BY {order} LIMIT {k}").result_set
-                    self.env.assertEqual(top, full[:k])
+                    assert top == full[:k]
                     # SKIP shares the heap (capacity skip + limit)
                     top = g.query(f"MATCH (n:T) RETURN n.i ORDER BY {order} SKIP 7 LIMIT {k}").result_set
-                    self.env.assertEqual(top, full[7:7 + k])
+                    assert top == full[7:7 + k]
         finally:
             g.delete()
