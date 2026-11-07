@@ -26,8 +26,9 @@ class testEffects_01_Bulk(_EffectsBase):
 
     GRAPH_ID = "effects_bulk"
 
-    def __init__(self):
-        self._setup()
+    @classmethod
+    def setup_class(cls):
+        cls._setup()
 
     def test01_multiple_nodes(self):
         """Test the creation & deletion of multiple nodes."""
@@ -43,27 +44,27 @@ class testEffects_01_Bulk(_EffectsBase):
         multi_create = "CREATE " + ",".join(nodes)
         res = self.query_and_sync(multi_create)
 
-        self.env.assertEqual(res.nodes_created, 2048)
+        assert res.nodes_created == 2048
         self.assert_graph_eq()
 
         # delete nodes
         res = self.query_and_sync("MATCH (n) DELETE n")
-        self.env.assertEqual(res.nodes_deleted, 2048)
+        assert res.nodes_deleted == 2048
 
         self.assert_graph_eq()
 
         q = "MATCH (n) RETURN count(n)"
         replica_node_count = self.replica_graph.ro_query(q).result_set[0][0]
         master_node_count = self.master_graph.query(q).result_set[0][0]
-        self.env.assertEqual(master_node_count, 0)
-        self.env.assertEqual(replica_node_count, master_node_count)
+        assert master_node_count == 0
+        assert replica_node_count == master_node_count
 
         for l in lbls:
             q = "MATCH (n:{}) RETURN count(n)".format(l)
             master_node_count = self.master_graph.query(q).result_set[0][0]
             replica_node_count = self.replica_graph.ro_query(q).result_set[0][0]
-            self.env.assertEqual(master_node_count, 0)
-            self.env.assertEqual(replica_node_count, master_node_count)
+            assert master_node_count == 0
+            assert replica_node_count == master_node_count
 
     def test02_multiple_edges(self):
         """Test the creation & deletion of multiple edges."""
@@ -79,27 +80,27 @@ class testEffects_01_Bulk(_EffectsBase):
         multi_create = "CREATE" + ",".join(edges)
         res = self.query_and_sync(multi_create)
 
-        self.env.assertEqual(res.relationships_created, 2048)
+        assert res.relationships_created == 2048
         self.assert_graph_eq()
 
         # delete edges
         res = self.query_and_sync("MATCH ()-[e]->() DELETE e")
 
-        self.env.assertEqual(res.relationships_deleted, 2048)
+        assert res.relationships_deleted == 2048
         self.assert_graph_eq()
 
         q = "MATCH ()-[e]->() RETURN count(e)"
         replica_edge_count = self.replica_graph.ro_query(q).result_set[0][0]
         master_edge_count = self.master_graph.query(q).result_set[0][0]
-        self.env.assertEqual(master_edge_count, 0)
-        self.env.assertEqual(replica_edge_count, master_edge_count)
+        assert master_edge_count == 0
+        assert replica_edge_count == master_edge_count
 
         for t in types:
             q = "MATCH ()-[e:{}]->() RETURN count(e)".format(t)
             master_edge_count = self.master_graph.query(q).result_set[0][0]
             replica_edge_count = self.replica_graph.ro_query(q).result_set[0][0]
-            self.env.assertEqual(master_edge_count, 0)
-            self.env.assertEqual(replica_edge_count, master_edge_count)
+            assert master_edge_count == 0
+            assert replica_edge_count == master_edge_count
 
     def test03_multiple_entities(self):
         """Test creation & deletion of multiple entities with a single randomized delete query."""
@@ -129,8 +130,8 @@ class testEffects_01_Bulk(_EffectsBase):
         multi_create = "CREATE " + ",".join(patterns)
         res = self.query_and_sync(multi_create)
 
-        self.env.assertEqual(res.nodes_created, node_count)
-        self.env.assertEqual(res.relationships_created, edge_count)
+        assert res.nodes_created == node_count
+        assert res.relationships_created == edge_count
         self.assert_graph_eq()
 
         #-------------------------------------------------------------------
@@ -181,8 +182,8 @@ class testEffects_01_Bulk(_EffectsBase):
         # execute the delete
         res = self.query_and_sync(single_delete_query)
 
-        self.env.assertEqual(res.nodes_deleted, node_count)
-        self.env.assertEqual(res.relationships_deleted, edge_count)
+        assert res.nodes_deleted == node_count
+        assert res.relationships_deleted == edge_count
         self.assert_graph_eq()
 
         #-------------------------------------------------------------------
@@ -192,14 +193,14 @@ class testEffects_01_Bulk(_EffectsBase):
         q = "MATCH (n) RETURN count(n)"
         replica_node_count = self.replica_graph.ro_query(q).result_set[0][0]
         master_node_count = self.master_graph.query(q).result_set[0][0]
-        self.env.assertEqual(master_node_count, 0)
-        self.env.assertEqual(replica_node_count, master_node_count)
+        assert master_node_count == 0
+        assert replica_node_count == master_node_count
 
         q = "MATCH ()-[e]->() RETURN count(e)"
         replica_edge_count = self.replica_graph.ro_query(q).result_set[0][0]
         master_edge_count = self.master_graph.query(q).result_set[0][0]
-        self.env.assertEqual(master_edge_count, 0)
-        self.env.assertEqual(replica_edge_count, master_edge_count)
+        assert master_edge_count == 0
+        assert replica_edge_count == master_edge_count
 
 
 class testEffects_02_RandomOps(_EffectsBase):
@@ -213,8 +214,9 @@ class testEffects_02_RandomOps(_EffectsBase):
 
     GRAPH_ID = "effects_random"
 
-    def __init__(self):
-        self._setup()
+    @classmethod
+    def setup_class(cls):
+        cls._setup()
 
     def test01_random_ops(self):
         from random_graph import create_random_schema, create_random_graph, run_random_graph_ops, ALL_OPS

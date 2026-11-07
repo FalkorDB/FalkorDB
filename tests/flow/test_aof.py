@@ -5,11 +5,12 @@ GRAPH_ID = "aof_replay"
 
 
 class testAOFReplay():
-    def __init__(self):
-        self.env, self.db = Env(enableDebugCommand=True)
-        self.conn = self.env.getConnection()
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env(enableDebugCommand=True)
+        cls.conn = cls.env.getConnection()
 
-    def tearDown(self):
+    def teardown_method(self):
         # Leave AOF off for whatever runs next in this environment.
         try:
             self.conn.config_set("appendonly", "no")
@@ -66,9 +67,9 @@ class testAOFReplay():
         self.conn.execute_command("DEBUG", "LOADAOF")
 
         # The server survived the replay...
-        self.env.assertTrue(self.conn.ping())
+        assert self.conn.ping()
 
         # ...and the graph came back through it, so the command really was replayed
         # rather than skipped.
         result = graph.query("MATCH (n) RETURN count(n)")
-        self.env.assertEqual(result.result_set[0][0], 2)
+        assert result.result_set[0][0] == 2

@@ -145,7 +145,7 @@ def build_env(
         **os.environ,
         "FALKORDB_SERVER": "redis",
         "VERBOSE": "0",
-        "PARALLELISM": "--parallelism 1",
+        "PARALLELISM": "1",
     }
     target = "libfalkordb.dylib" if sys.platform == "darwin" else "libfalkordb.so"
     tmp: tempfile.TemporaryDirectory | None = None

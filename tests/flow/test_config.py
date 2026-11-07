@@ -5,23 +5,24 @@ GRAPH_ID = "config"
 NUMBER_OF_CONFIGURATIONS = 25 # number of configurations available
 
 class testConfig(FlowTestsBase):
-    def __init__(self):
-        self.env, self.db = Env()
-        self.redis_con = self.env.getConnection()
-        self.graph = self.db.select_graph(GRAPH_ID)
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
+        cls.redis_con = cls.env.getConnection()
+        cls.graph = cls.db.select_graph(GRAPH_ID)
 
     def test01_config_get(self):
         # Try reading 'QUERY_MEM_CAPACITY' from config
         config_name = "QUERY_MEM_CAPACITY"
         response = self.db.config_get(config_name)
         expected_response = 0 # capacity=QUERY_MEM_CAPACITY_UNLIMITED
-        self.env.assertEqual(response, expected_response)
+        assert response == expected_response
 
         # Try reading all configurations
         response = self.redis_con.execute_command("GRAPH.CONFIG GET *")
 
         # 16 configurations should be reported
-        self.env.assertEqual(len(response), NUMBER_OF_CONFIGURATIONS)
+        assert len(response) == NUMBER_OF_CONFIGURATIONS
 
         # validate default configuration values
 
@@ -61,13 +62,13 @@ class testConfig(FlowTestsBase):
             value = config[1]
 
             # validate config name
-            self.env.assertEqual(name, default_config[i][0])
+            assert name == default_config[i][0]
 
             # validate config value
             if type(default_config[i][1]) is list:
-                self.env.assertContains(value, default_config[i][1])
+                assert value in default_config[i][1]
             else:
-                self.env.assertEqual(value, default_config[i][1])
+                assert value == default_config[i][1]
 
     def test02_config_get_invalid_name(self):
         # Ensure that getter fails on invalid parameters appropriately
@@ -87,29 +88,29 @@ class testConfig(FlowTestsBase):
 
         # Set configuration
         response = self.db.config_set(config_name, config_value)
-        self.env.assertEqual(response, "OK")
+        assert response == "OK"
 
         # Make sure config been updated.
         response = self.db.config_get(config_name)
         expected_response = config_value
-        self.env.assertEqual(response, expected_response)
+        assert response == expected_response
 
         config_name = "QUERY_MEM_CAPACITY"
         config_value = 1<<20 # 1MB
 
         # Set configuration
         response = self.db.config_set(config_name, config_value)
-        self.env.assertEqual(response, "OK")
+        assert response == "OK"
 
         # Make sure config been updated.
         response = self.db.config_get(config_name)
         expected_response = config_value
-        self.env.assertEqual(response, expected_response)
+        assert response == expected_response
 
     def test04_config_set_multi(self):
         # Set multiple configuration values
         response = self.redis_con.execute_command("GRAPH.CONFIG SET RESULTSET_SIZE 3 QUERY_MEM_CAPACITY 100")
-        self.env.assertEqual(response, "OK")
+        assert response == "OK"
 
         # Make sure both values been updated
         names = ["RESULTSET_SIZE", "QUERY_MEM_CAPACITY"]
@@ -117,7 +118,7 @@ class testConfig(FlowTestsBase):
         for name, val in zip(names, values):
             response = self.db.config_get(name)
             expected_response = val
-            self.env.assertEqual(response, expected_response)
+            assert response == expected_response
 
     def test05_config_set_invalid_multi(self):
         # Get current configuration
@@ -152,7 +153,7 @@ class testConfig(FlowTestsBase):
 
         # make sure configuration wasn't modified
         current_conf = self.redis_con.execute_command("GRAPH.CONFIG GET *")
-        self.env.assertEqual(prev_conf, current_conf)
+        assert prev_conf == current_conf
 
     def test06_config_set_invalid_name(self):
 
@@ -181,100 +182,100 @@ class testConfig(FlowTestsBase):
     def test08_config_reset_to_defaults(self):
         # Revert memory limit to default
         response = self.db.config_set("QUERY_MEM_CAPACITY", 0)
-        self.env.assertEqual(response, "OK")
+        assert response == "OK"
 
         # Change timeout value from default
         response = self.db.config_set("TIMEOUT", 5)
-        self.env.assertEqual(response, "OK")
+        assert response == "OK"
 
         # Make sure config been updated.
         response = self.db.config_get("TIMEOUT")
         expected_response = 5
-        self.env.assertEqual(response, expected_response)
+        assert response == expected_response
 
         # Revert timeout to unlimited
         response = self.db.config_set("TIMEOUT", 0)
-        self.env.assertEqual(response, "OK")
+        assert response == "OK"
 
         # Make sure config been updated.
         response = self.db.config_get("TIMEOUT")
         expected_response = 0
-        self.env.assertEqual(response, expected_response)
+        assert response == expected_response
 
         # Change timeout_default value from default
         response = self.db.config_set("TIMEOUT_DEFAULT", 5)
-        self.env.assertEqual(response, "OK")
+        assert response == "OK"
 
         # Make sure config been updated.
         response = self.db.config_get("TIMEOUT_DEFAULT")
         expected_response = 5
-        self.env.assertEqual(response, expected_response)
+        assert response == expected_response
 
         # Revert timeout_default to unlimited
         response = self.db.config_set("TIMEOUT_DEFAULT", 0)
-        self.env.assertEqual(response, "OK")
+        assert response == "OK"
 
         # Make sure config been updated.
         response = self.db.config_get("TIMEOUT_DEFAULT")
         expected_response = 0
-        self.env.assertEqual(response, expected_response)
+        assert response == expected_response
 
         # Change timeout_max value from default
         response = self.db.config_set("TIMEOUT_MAX", 5)
-        self.env.assertEqual(response, "OK")
+        assert response == "OK"
 
         # Make sure config been updated.
         response = self.db.config_get("TIMEOUT_MAX")
         expected_response = 5
-        self.env.assertEqual(response, expected_response)
+        assert response == expected_response
 
         # Revert timeout_max to unlimited
         response = self.db.config_set("TIMEOUT_MAX", 0)
-        self.env.assertEqual(response, "OK")
+        assert response == "OK"
 
         # Make sure config been updated.
         response = self.db.config_get("TIMEOUT_MAX")
         expected_response = 0
-        self.env.assertEqual(response, expected_response)
+        assert response == expected_response
 
         # Change resultset_size from default
         response = self.db.config_set("RESULTSET_SIZE", 2)
-        self.env.assertEqual(response, "OK")
+        assert response == "OK"
 
         # Validate modified resultset_size
         result = self.graph.query("UNWIND range(1, 10) AS v RETURN v")
-        self.env.assertEqual(len(result.result_set), 2)
+        assert len(result.result_set) == 2
 
         # Revert resultset_size to unlimited with a negative argument
         response = self.db.config_set("RESULTSET_SIZE", -100)
-        self.env.assertEqual(response, "OK")
+        assert response == "OK"
 
         # Make sure resultset_size has been updated to unlimited.
         response = self.db.config_get("RESULTSET_SIZE")
         expected_response = -1
-        self.env.assertEqual(response, expected_response)
+        assert response == expected_response
 
         response = self.db.config_get("NODE_CREATION_BUFFER")
         expected_response = 16384
-        self.env.assertEqual(response, expected_response)
+        assert response == expected_response
 
         response = self.db.config_get("DELAY_INDEXING")
         expected_response = 0
-        self.env.assertEqual(response, expected_response)
+        assert response == expected_response
 
         response = self.db.config_set("JS_HEAP_SIZE", 256 * 1024 * 1024)
-        self.env.assertEqual(response, "OK")
+        assert response == "OK"
 
         response = self.db.config_get("JS_HEAP_SIZE")
         expected_response = 256 * 1024 * 1024
-        self.env.assertEqual(response, expected_response)
+        assert response == expected_response
 
         response = self.db.config_set("JS_STACK_SIZE", 1024 * 1024)
-        self.env.assertEqual(response, "OK")
+        assert response == "OK"
 
         response = self.db.config_get("JS_STACK_SIZE")
         expected_response = 1024 * 1024
-        self.env.assertEqual(response, expected_response)
+        assert response == expected_response
 
     def test09_set_invalid_values(self):
         # The run-time configurations supported by RedisGraph are:
@@ -319,12 +320,12 @@ class testConfig(FlowTestsBase):
 
         # Set configuration
         response = self.db.config_set(config_name, config_value)
-        self.env.assertEqual(response, "OK")
+        assert response == "OK"
 
         # Make sure config been updated.
         response = self.db.config_get(config_name)
         expected_response = config_value
-        self.env.assertEqual(response, expected_response)
+        assert response == expected_response
 
         # #3413: any non-negative i64 is accepted, as in C. FalkorDB Cloud loads
         # the module with VKEY_MAX_ENTITY_COUNT 4611686000000000000, and
@@ -335,47 +336,45 @@ class testConfig(FlowTestsBase):
         # so the native config must too, or CONFIG REWRITE saves a line the
         # restart rejects.
         for value in [0, 4611686000000000000, 9223372036854775807]:
-            self.env.assertEqual(self.redis_con.execute_command(
-                "CONFIG", "SET", "graph.VKEY_MAX_ENTITY_COUNT", str(value)), "OK")
+            assert self.redis_con.execute_command(
+                "CONFIG", "SET", "graph.VKEY_MAX_ENTITY_COUNT", str(value)) == "OK"
             # config_get returns a dict under both RESP2 and RESP3
-            self.env.assertEqual(
-                self.redis_con.config_get("graph.VKEY_MAX_ENTITY_COUNT"),
-                {"graph.VKEY_MAX_ENTITY_COUNT": str(value)})
-            self.env.assertEqual(self.db.config_set(config_name, value), "OK")
-            self.env.assertEqual(self.db.config_get(config_name), value)
+            assert self.redis_con.config_get("graph.VKEY_MAX_ENTITY_COUNT") == {"graph.VKEY_MAX_ENTITY_COUNT": str(value)}
+            assert self.db.config_set(config_name, value) == "OK"
+            assert self.db.config_get(config_name) == value
 
-        self.env.assertEqual(self.db.config_set(config_name, 100000), "OK")
+        assert self.db.config_set(config_name, 100000) == "OK"
 
     def test11_set_get_node_creation_buffer(self):
         # flush and stop is needed for memcheck for clean shutdown
         self.graph.delete()
         self.env.stop()
 
-        self.env, self.db = Env(moduleArgs='NODE_CREATION_BUFFER 0')
-        self.redis_con = self.env.getConnection()
+        type(self).env, type(self).db = Env(moduleArgs='NODE_CREATION_BUFFER 0')
+        type(self).redis_con = self.env.getConnection()
 
         # values less than 128 (such as 0, which this module was loaded with)
         # will be increased to 128
         creation_buffer_size = self.db.config_get("NODE_CREATION_BUFFER")
         expected_response =  128
-        self.env.assertEqual(creation_buffer_size, expected_response)
+        assert creation_buffer_size == expected_response
 
         # restart the server with a buffer argument of 600
-        self.env, self.db = Env(moduleArgs='NODE_CREATION_BUFFER 600')
-        self.redis_con = self.env.getConnection()
+        type(self).env, type(self).db = Env(moduleArgs='NODE_CREATION_BUFFER 600')
+        type(self).redis_con = self.env.getConnection()
 
         # the node creation buffer should be 1024, the next-greatest power of 2 of 600
         creation_buffer_size = self.db.config_get("NODE_CREATION_BUFFER")
         expected_response = 1024
-        self.env.assertEqual(creation_buffer_size, expected_response)
+        assert creation_buffer_size == expected_response
 
     def test12_set_get_runtime_booleans(self):
         """CMD_INFO and DELAY_INDEXING are settable at run-time"""
 
         for config_name in ["CMD_INFO", "DELAY_INDEXING"]:
             for value, expected in [("no", 0), ("yes", 1), ("NO", 0), ("Yes", 1)]:
-                self.env.assertEqual(self.db.config_set(config_name, value), "OK")
-                self.env.assertEqual(self.db.config_get(config_name), expected)
+                assert self.db.config_set(config_name, value) == "OK"
+                assert self.db.config_get(config_name) == expected
 
             # anything but yes/no is rejected,
             # leaving the config as it was
@@ -385,7 +384,7 @@ class testConfig(FlowTestsBase):
                     assert(False)
                 except redis.ResponseError as e:
                     assert(("Failed to set config value %s to %s" % (config_name, value)) in str(e))
-            self.env.assertEqual(self.db.config_get(config_name), 1)
+            assert self.db.config_get(config_name) == 1
 
         # restore defaults for the tests that follow
         self.db.config_set("DELAY_INDEXING", "no")
@@ -393,12 +392,12 @@ class testConfig(FlowTestsBase):
     def test13_set_get_max_info_queries(self):
         """MAX_INFO_QUERIES is settable at run-time, and clamped to its cap"""
 
-        self.env.assertEqual(self.db.config_set("MAX_INFO_QUERIES", 42), "OK")
-        self.env.assertEqual(self.db.config_get("MAX_INFO_QUERIES"), 42)
+        assert self.db.config_set("MAX_INFO_QUERIES", 42) == "OK"
+        assert self.db.config_get("MAX_INFO_QUERIES") == 42
 
         # above the cap the value is clamped, not rejected
-        self.env.assertEqual(self.db.config_set("MAX_INFO_QUERIES", 99999), "OK")
-        self.env.assertEqual(self.db.config_get("MAX_INFO_QUERIES"), 1000)
+        assert self.db.config_set("MAX_INFO_QUERIES", 99999) == "OK"
+        assert self.db.config_get("MAX_INFO_QUERIES") == 1000
 
         for invalid in [-1, "invalid"]:
             try:
@@ -406,22 +405,22 @@ class testConfig(FlowTestsBase):
                 assert(False)
             except redis.ResponseError as e:
                 assert(("Failed to set config value MAX_INFO_QUERIES to %s" % invalid) in str(e))
-        self.env.assertEqual(self.db.config_get("MAX_INFO_QUERIES"), 1000)
+        assert self.db.config_get("MAX_INFO_QUERIES") == 1000
 
     def test14_config_validation(self):
         """GRAPH.CONFIG validates values, arity and names"""
 
         # ASYNC_DELETE defaults to yes
-        self.env.assertEqual(self.db.config_get("ASYNC_DELETE"), 1)
+        assert self.db.config_get("ASYNC_DELETE") == 1
 
         prev_conf = self.redis_con.execute_command("GRAPH.CONFIG GET *")
 
         def expect_error(args, err):
             try:
                 self.redis_con.execute_command("GRAPH.CONFIG", *args)
-                self.env.assertTrue(False, message=str(args))
+                assert False, str(args)
             except redis.ResponseError as e:
-                self.env.assertContains(err, str(e))
+                assert err in str(e)
 
         expect_error(("SET", "VKEY_MAX_ENTITY_COUNT", "-5"),
                      "Failed to set config value VKEY_MAX_ENTITY_COUNT to -5")
@@ -438,25 +437,25 @@ class testConfig(FlowTestsBase):
         # names are ASCII case-insensitive only: a dotless i does not fold to I
         expect_error(("GET", "tımeout"), "Unknown configuration field")
         expect_error(("SET", "tımeout", "0"), "Unknown configuration field")
-        self.env.assertEqual(self.db.config_get("timeout"), self.db.config_get("TIMEOUT"))
+        assert self.db.config_get("timeout") == self.db.config_get("TIMEOUT")
 
         # nothing changed
-        self.env.assertEqual(self.redis_con.execute_command("GRAPH.CONFIG GET *"), prev_conf)
+        assert self.redis_con.execute_command("GRAPH.CONFIG GET *") == prev_conf
 
     def test15_set_get_write_lock_poll_interval(self):
         config_name = "WRITE_LOCK_POLL_INTERVAL"
 
         # default value
-        self.env.assertEqual(self.db.config_get(config_name), 5)
+        assert self.db.config_get(config_name) == 5
 
         # update at run-time
-        self.env.assertEqual(self.db.config_set(config_name, 25), "OK")
-        self.env.assertEqual(self.db.config_get(config_name), 25)
+        assert self.db.config_set(config_name, 25) == "OK"
+        assert self.db.config_get(config_name) == 25
 
         # 0 is valid: a writer waits for the write lock in one go, holding the
         # GIL until it is free
-        self.env.assertEqual(self.db.config_set(config_name, 0), "OK")
-        self.env.assertEqual(self.db.config_get(config_name), 0)
+        assert self.db.config_set(config_name, 0) == "OK"
+        assert self.db.config_get(config_name) == 0
 
         # negatives are rejected and the previous value is preserved
         try:
@@ -464,25 +463,26 @@ class testConfig(FlowTestsBase):
             assert(False)
         except redis.exceptions.ResponseError as e:
             assert(("Failed to set config value %s to -1" % config_name) in str(e))
-        self.env.assertEqual(self.db.config_get(config_name), 0)
+        assert self.db.config_get(config_name) == 0
 
         # settable as a module load argument
         # flush first for a clean shutdown under memcheck
         self.redis_con.flushall()
         self.env.stop()
-        self.env, self.db = Env(moduleArgs='WRITE_LOCK_POLL_INTERVAL 15')
-        self.redis_con = self.env.getConnection()
-        self.env.assertEqual(self.db.config_get(config_name), 15)
+        type(self).env, type(self).db = Env(moduleArgs='WRITE_LOCK_POLL_INTERVAL 15')
+        type(self).redis_con = self.env.getConnection()
+        assert self.db.config_get(config_name) == 15
 
 import stat
 import shutil
 import tempfile
 
 class testConfigTempFolder:
-    def __init__(self):
-        self.env, self.db = Env()
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
         if SANITIZER:
-            self.env.skip()
+            cls.env.skip()
 
     def teardown_method(self):
         if hasattr(self, 'conn'):
@@ -490,7 +490,7 @@ class testConfigTempFolder:
 
     def set_temp_folder(self, path):
         module_args = f"TEMP_FOLDER {path}"
-        self.env, self.db = Env(moduleArgs=module_args, enableDebugCommand=True)
+        type(self).env, type(self).db = Env(moduleArgs=module_args, enableDebugCommand=True)
 
         self.conn = self.env.getConnection()
 
@@ -507,7 +507,7 @@ class testConfigTempFolder:
         try:
             self.set_temp_folder(file_path)
             # setting TEMP_FOLDER to a file should have failed
-            self.env.assertFalse(True)
+            assert not True
         except Exception:
             pass
 
@@ -523,7 +523,7 @@ class testConfigTempFolder:
         # try updating TEMP_FOLDER
         try:
             self.set_temp_folder(non_existent)
-            self.env.assertFalse(True)
+            assert not True
         except Exception:
             pass
 
@@ -545,7 +545,7 @@ class testConfigTempFolder:
         try:
             self.set_temp_folder(no_perm_dir)
             # setting TEMP_FOLDER to a non writeable folder should have failed
-            self.env.assertFalse(True)
+            assert not True
         except Exception:
             pass
         finally:
@@ -562,7 +562,7 @@ class testConfigTempFolder:
 
         try:
             self.set_temp_folder(valid_dir)
-            self.env.assertEqual(self.db.config_get("TEMP_FOLDER"), valid_dir)
+            assert self.db.config_get("TEMP_FOLDER") == valid_dir
         finally:
             # clean up
             shutil.rmtree(valid_dir)
@@ -625,14 +625,14 @@ class testLoadTimeConfig(FlowTestsBase):
             elif val == "no":
                 val = False
 
-            env.assertEqual(db.config_get(name), val)
+            assert db.config_get(name) == val
 
     def test02_loadtime_max_info_queries(self):
         """MAX_INFO_QUERIES honours its load-time argument, up to the cap"""
 
         env, db = Env(moduleArgs="MAX_INFO_QUERIES 500")
-        env.assertEqual(db.config_get("MAX_INFO_QUERIES"), 500)
+        assert db.config_get("MAX_INFO_QUERIES") == 500
 
         # over the cap the value is clamped rather than refused
         env, db = Env(moduleArgs="MAX_INFO_QUERIES 99999")
-        env.assertEqual(db.config_get("MAX_INFO_QUERIES"), 1000)
+        assert db.config_get("MAX_INFO_QUERIES") == 1000

@@ -42,8 +42,9 @@ class testEffects_01_UnreadableBuffer(_EffectsBase):
 
     GRAPH_ID = "effects_unreadable"
 
-    def __init__(self):
-        self._setup()
+    @classmethod
+    def setup_class(cls):
+        cls._setup()
 
     #-------------------------------------------------------------------------
     # helpers
@@ -83,9 +84,9 @@ class testEffects_01_UnreadableBuffer(_EffectsBase):
         # No resync was scheduled, and neither server went away. Both matter:
         # `on_failure`'s two arms are a forced `REPLICAOF` and `exit(1)`.
         time.sleep(0.5)
-        self.env.assertEqual(self.master.info()["sync_full"], full_before)
-        self.env.assertEqual(self.master.ping(), True)
-        self.env.assertEqual(self.replica.ping(), True)
+        assert self.master.info()["sync_full"] == full_before
+        assert self.master.ping() == True
+        assert self.replica.ping() == True
 
     #-------------------------------------------------------------------------
     # tests
@@ -104,7 +105,7 @@ class testEffects_01_UnreadableBuffer(_EffectsBase):
                 # refusal is the version byte and nothing else
                 self._framed(version, 0, b"\x03\x00\x00\x00\x01\x00\x00\x00"),
                 f"a version-{version} buffer")
-            self.env.assertContains("version", msg.lower())
+            assert "version" in msg.lower()
 
         self._still_healthy(full_before)
         # ... and nothing was applied on the way to the error
@@ -143,12 +144,9 @@ class testEffects_01_UnreadableBuffer(_EffectsBase):
         record = self._add_schema_record(1, "Injected")
         # Sanity: the same record under the right version *is* accepted, so the
         # refusal below is the version byte and not a malformed body.
-        self.env.assertEqual(
-            self.master.execute_command("GRAPH.EFFECT", key, b"\x03\x00" + record),
-            "OK")
-        self.env.assertEqual(
-            g.ro_query("CALL db.labels() YIELD label RETURN label ORDER BY label"
-                       ).result_set, [['Anchor'], ['Injected']])
+        assert self.master.execute_command("GRAPH.EFFECT", key, b"\x03\x00" + record) == "OK"
+        assert g.ro_query("CALL db.labels() YIELD label RETURN label ORDER BY label"
+                       ).result_set == [['Anchor'], ['Injected']]
 
         # And now the same shape at a version this build cannot read. Id 2 this
         # time, since 'Injected' took 1.
@@ -159,9 +157,8 @@ class testEffects_01_UnreadableBuffer(_EffectsBase):
                 f"a valid record announced as version {version}", key=key)
 
         # Nothing was applied — the assertion a wrong error message cannot make.
-        self.env.assertEqual(
-            g.ro_query("CALL db.labels() YIELD label RETURN label ORDER BY label"
-                       ).result_set, [['Anchor'], ['Injected']])
+        assert g.ro_query("CALL db.labels() YIELD label RETURN label ORDER BY label"
+                       ).result_set == [['Anchor'], ['Injected']]
         self._still_healthy(full_before)
 
     def test03_a_flags_bit_this_build_does_not_know_is_refused(self):
@@ -175,7 +172,7 @@ class testEffects_01_UnreadableBuffer(_EffectsBase):
             msg = self._refused(
                 self._framed(3, flags, b"\x03\x00\x00\x00\x01\x00\x00\x00"),
                 f"a buffer with flags 0x{flags:02x}")
-            self.env.assertContains("flag", msg.lower())
+            assert "flag" in msg.lower()
 
         self._still_healthy(full_before)
         self.assert_agree("MATCH (n:U) RETURN count(n), sum(n.v)", [[2, 3]])
@@ -190,13 +187,10 @@ class testEffects_01_UnreadableBuffer(_EffectsBase):
         # "reject short buffers" from breaking every write that changed
         # nothing.
         self._refused(self._framed(3, 0)[:1], "a one-byte buffer")
-        self.env.assertEqual(
-            self.master.execute_command("GRAPH.EFFECT", self.GRAPH_ID, b"\x03\x00"),
-            "OK")
+        assert self.master.execute_command("GRAPH.EFFECT", self.GRAPH_ID, b"\x03\x00") == "OK"
         # and a genuinely empty argument, which short-circuits before the
         # decoder is reached at all
-        self.env.assertEqual(
-            self.master.execute_command("GRAPH.EFFECT", self.GRAPH_ID, b""), "OK")
+        assert self.master.execute_command("GRAPH.EFFECT", self.GRAPH_ID, b"") == "OK"
 
         self._still_healthy(full_before)
         self.assert_agree("MATCH (n:U) RETURN count(n), sum(n.v)", [[2, 3]])
@@ -208,7 +202,7 @@ class testEffects_01_UnreadableBuffer(_EffectsBase):
         # Framed as compressed, with a body zstd cannot inflate.
         msg = self._refused(self._compressed(64, 0, b"not a zstd frame at all"),
                             "a compressed buffer with a corrupt frame")
-        self.env.assertContains("compress", msg.lower())
+        assert "compress" in msg.lower()
 
         # And an oversized declared plaintext length. `open_payload` passes it
         # to `zstd::bulk::decompress` as the allocation *ceiling*, which is
@@ -233,14 +227,14 @@ class testEffects_01_UnreadableBuffer(_EffectsBase):
         frame = zstd_raw_frame(plain)
         msg = self._refused(self._compressed(len(plain), 0xdead_beef, frame),
                             "a compressed buffer with a wrong checksum")
-        self.env.assertContains("checksum", msg.lower())
+        assert "checksum" in msg.lower()
 
         # A frame that inflates to fewer bytes than the header declares: the
         # ceiling is an upper bound, so this one gets past the allocation and
         # has to be caught by the equality check behind it.
         msg = self._refused(self._compressed(len(plain) + 16, 0, frame),
                             "a compressed buffer whose declared length is too big")
-        self.env.assertContains("declares", msg.lower())
+        assert "declares" in msg.lower()
 
         self._still_healthy(full_before)
         self.assert_agree("MATCH (n:U) RETURN count(n), sum(n.v)", [[2, 3]])
@@ -256,7 +250,7 @@ class testEffects_01_UnreadableBuffer(_EffectsBase):
                 "GRAPH.EFFECT", self.GRAPH_ID, b"\x03\x00\x00\x00\x00\x00\x01\x00\x00\x00")
             raise AssertionError("a replica accepted a client's GRAPH.EFFECT")
         except ResponseError as e:
-            self.env.assertContains("read only replica", str(e))
+            assert "read only replica" in str(e)
 
     @staticmethod
     def _single_id_list(id):
@@ -303,23 +297,20 @@ class testEffects_01_UnreadableBuffer(_EffectsBase):
         for id in huge:
             msg = self._refused(b"\x03\x00" + self._create_node_record(id),
                                 f"a node with id {id}", key)
-            self.env.assertContains("past the end of the id space", msg)
+            assert "past the end of the id space" in msg
             # `R` is relationship type 0, and nodes 0 and 1 exist, so the
             # edge id is the only thing wrong with this record.
             msg = self._refused(
                 b"\x03\x00" + self._create_edge_record(id, 0, 0, 1),
                 f"an edge with id {id}", key)
-            self.env.assertContains("past the end of the id space", msg)
+            assert "past the end of the id space" in msg
 
         self._still_healthy(full_before)
         # Nothing was applied, and the graph still takes a write.
-        self.env.assertEqual(
-            g.ro_query("MATCH (n) RETURN count(n)").result_set, [[2]])
-        self.env.assertEqual(
-            g.ro_query("MATCH ()-[r]->() RETURN count(r)").result_set, [[1]])
+        assert g.ro_query("MATCH (n) RETURN count(n)").result_set == [[2]]
+        assert g.ro_query("MATCH ()-[r]->() RETURN count(r)").result_set == [[1]]
         g.query("MATCH (a:A) CREATE (a)-[:R]->(:A)")
-        self.env.assertEqual(
-            g.ro_query("MATCH ()-[r]->() RETURN count(r)").result_set, [[3]])
+        assert g.ro_query("MATCH ()-[r]->() RETURN count(r)").result_set == [[3]]
 
     @staticmethod
     def _id_list(*ids):
@@ -342,23 +333,20 @@ class testEffects_01_UnreadableBuffer(_EffectsBase):
                 + b"\x00\x00" + b"\x00\x00"                 # no labels, no attrs
                 + self._id_list(2, 3, 2))
         msg = self._refused(b"\x03\x00" + node, "a node id repeated", key)
-        self.env.assertContains("distinct", msg)
+        assert "distinct" in msg
 
         edge = (b"\x04\x00\x00\x00" + b"\x02\x00\x00\x00"   # opcode, count 2
                 + b"\x00\x00\x00\x00" + b"\x00\x00"         # type R, no attrs
                 + self._id_list(1, 1) + self._id_list(0, 0) + self._id_list(1, 1))
         msg = self._refused(b"\x03\x00" + edge, "an edge id repeated", key)
-        self.env.assertContains("distinct", msg)
+        assert "distinct" in msg
 
         self._still_healthy(full_before)
-        self.env.assertEqual(
-            g.ro_query("MATCH (n) RETURN count(n)").result_set, [[2]])
-        self.env.assertEqual(
-            g.ro_query("MATCH ()-[r]->() RETURN count(r)").result_set, [[1]])
+        assert g.ro_query("MATCH (n) RETURN count(n)").result_set == [[2]]
+        assert g.ro_query("MATCH ()-[r]->() RETURN count(r)").result_set == [[1]]
         # The ids the refused records named are still free to the next write.
         g.query("CREATE (:A), (:A)")
-        self.env.assertEqual(
-            g.ro_query("MATCH (n) RETURN max(id(n))").result_set, [[3]])
+        assert g.ro_query("MATCH (n) RETURN max(id(n))").result_set == [[3]]
 
 
 #-----------------------------------------------------------------------------
@@ -396,9 +384,10 @@ class testEffects_02_Compression(_EffectsBase):
         "CALL db.propertyKeys() YIELD propertyKey RETURN propertyKey ORDER BY propertyKey",
     ]
 
-    def __init__(self):
-        self._setup()
-        self.start_monitor('GRAPH.EFFECT')
+    @classmethod
+    def setup_class(cls):
+        cls._setup()
+        cls.start_monitor('GRAPH.EFFECT')
 
     def _run_workload(self, key, compression):
         self.set_effects_config(compression)
@@ -411,7 +400,7 @@ class testEffects_02_Compression(_EffectsBase):
         answers = []
         for p in self.PROBES:
             m, r = self.probe(p)
-            self.env.assertEqual(r, m)
+            assert r == m
             answers.append(m)
         return answers, payloads
 
@@ -423,20 +412,19 @@ class testEffects_02_Compression(_EffectsBase):
         # Asserting on the flags byte is what stops this from quietly becoming
         # a second copy of the uncompressed run the day the threshold stops
         # being reached.
-        self.env.assertGreater(len(plain_payloads), 0)
-        self.env.assertGreater(len(zstd_payloads), 0)
+        assert len(plain_payloads) > 0
+        assert len(zstd_payloads) > 0
         # with compression off, nothing is framed as compressed
         for p in plain_payloads:
-            self.env.assertTrue(p.startswith(self.HEADER_PLAIN))
+            assert p.startswith(self.HEADER_PLAIN)
         # with it on, at least one buffer cleared the 1024-byte floor. Not all
         # of them: the floor is a minimum, and the small buffers in this
         # workload stay plain by design.
-        self.env.assertGreater(
-            sum(1 for p in zstd_payloads if p.startswith(self.HEADER_COMPRESSED)), 0)
+        assert sum(1 for p in zstd_payloads if p.startswith(self.HEADER_COMPRESSED)) > 0
 
         # and the two runs agree probe for probe
         for p, a, b in zip(self.PROBES, plain, zstd):
-            self.env.assertEqual(b, a)
+            assert b == a
 
     def test02_a_compressed_graph_is_whole(self):
         # graph_eq over the compressed run, including its indexes and
@@ -488,7 +476,7 @@ class testEffects_02_Compression(_EffectsBase):
         self.wait_for_replica_offset()
         payloads = self.effect_payloads(self.monitor_mark(), key)
 
-        self.env.assertGreater(len(payloads), 0)
+        assert len(payloads) > 0
         # A plain `raise`, not `env.assertTrue(cond, msg)` — RLTest's second
         # positional argument is `depth`, an int, so a message there is a
         # TypeError rather than a failure report.
@@ -499,9 +487,9 @@ class testEffects_02_Compression(_EffectsBase):
 
         # and it is still a constraint on the far side
         rows = self.wait_for_constraint_settled(self.replica_graph, 'Wide')
-        self.env.assertEqual(rows, self.constraint_rows(self.master_graph, 'Wide'))
-        self.env.assertEqual(rows[0][0], 'MANDATORY')
-        self.env.assertEqual(rows[0][4], 'OPERATIONAL')
+        assert rows == self.constraint_rows(self.master_graph, 'Wide')
+        assert rows[0][0] == 'MANDATORY'
+        assert rows[0][4] == 'OPERATIONAL'
 
 
 #-----------------------------------------------------------------------------
@@ -526,9 +514,10 @@ class testEffects_03_ByteDeterminism(_EffectsBase):
 
     GRAPH_ID = "effects_determinism"
 
-    def __init__(self):
-        self._setup()
-        self.start_monitor('GRAPH.EFFECT')
+    @classmethod
+    def setup_class(cls):
+        cls._setup()
+        cls.start_monitor('GRAPH.EFFECT')
 
     def _payload_for(self, key, query):
         """The single effect payload `query` produces against a fresh `key`."""
@@ -564,7 +553,7 @@ class testEffects_03_ByteDeterminism(_EffectsBase):
             raise AssertionError(
                 "the same write serialized differently — record order, bitmap "
                 "construction or the collapse rule is not a function of the ids")
-        self.env.assertTrue(len(first) > 0)
+        assert len(first) > 0
 
     def test02_a_supernode_fanout_replicates(self):
         # `Repeat`'s end-to-end case. Every edge out of one node carries the
