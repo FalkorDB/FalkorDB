@@ -40,7 +40,7 @@ use std::sync::Arc;
 use orx_tree::{Bfs, DynTree, NodeRef};
 
 use crate::{
-    parser::ast::{ExprIR, Variable},
+    parser::ast::{ExprIR, VarKey, Variable},
     tree,
 };
 
@@ -59,13 +59,13 @@ use super::{collect_expr_variables, collect_subtree_variables};
 fn branch_output_variables(
     node: &orx_tree::DynNode<IR>,
     include_copies: bool,
-) -> Option<HashSet<u32>> {
+) -> Option<HashSet<VarKey>> {
     // A copy is `(read from, written to)`: a later reader finds it in the
     // written-to slot. The same-clause WHERE / ORDER BY reads it there, but no
     // later clause can name it, so `branch_visible_variables` leaves copies out.
-    let copied = |copies: &[(Variable, Variable)]| -> Vec<u32> {
+    let copied = |copies: &[(Variable, Variable)]| -> Vec<VarKey> {
         if include_copies {
-            copies.iter().map(|(_, v)| v.id).collect()
+            copies.iter().map(|(_, v)| v.key()).collect()
         } else {
             vec![]
         }
@@ -74,7 +74,7 @@ fn branch_output_variables(
         IR::Project { exprs, copies } => Some(
             exprs
                 .iter()
-                .map(|(v, _)| v.id)
+                .map(|(v, _)| v.key())
                 .chain(copied(copies))
                 .collect(),
         ),
@@ -83,7 +83,7 @@ fn branch_output_variables(
         } => Some(
             names
                 .iter()
-                .map(|v| v.id)
+                .map(Variable::key)
                 .chain(copied(projections))
                 .collect(),
         ),
@@ -93,10 +93,10 @@ fn branch_output_variables(
 
 /// Variables a branch makes visible to the right branch of an `Apply` or
 /// `Optional`: every variable of the subtree, except those hidden beneath a
-/// `Project`/`Aggregate`, which only exposes the variables it names (ids are
-/// per scope, so a hidden variable's id may belong to a different variable
-/// further up). A `SemiApply`/`AntiSemiApply`/`OrApplyMultiplexer` contributes only its first child.
-fn branch_visible_variables(node: &orx_tree::DynNode<IR>) -> HashSet<u32> {
+/// `Project`/`Aggregate`, which only exposes the variables it names (a
+/// variable matched below a `WITH` never reaches the rows above it). A
+/// `SemiApply`/`AntiSemiApply`/`OrApplyMultiplexer` contributes only its first child.
+fn branch_visible_variables(node: &orx_tree::DynNode<IR>) -> HashSet<VarKey> {
     if let Some(outputs) = branch_output_variables(node, false) {
         return outputs;
     }
