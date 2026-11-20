@@ -171,7 +171,9 @@ impl Resolution {
 /// 1. `GRAPHBLAS_PREFIX` / `LAGRAPH_PREFIX` / `REDISEARCH_PREFIX` -- used
 ///    verbatim, BYPASSING the key. This is an explicit escape hatch for
 ///    supplying a hand-built or distro-packaged artifact; because it skips the
-///    key it cannot detect an ABI mismatch, so taking it logs a warning. It is
+///    key it cannot detect an ABI mismatch, so taking it logs a warning. Its
+///    installed header must still name the submodule's release (the `-sys`
+///    crates' bindings are generated from it), or resolving fails. It is
 ///    opt-in per dep and nothing in this repo sets these.
 /// 2. A read-only prebuilt root from `FALKORDB_NATIVE_DEPS_PREBUILT` holding an
 ///    entry for this exact key (how the Docker images ship prebuilt deps).
@@ -231,6 +233,7 @@ fn resolve_one(
             "{dep}: using override prefix {}",
             prefix.display()
         ));
+        check_override_version(ctx.root, dep, &prefix)?;
         let key = Stamp::read(&prefix).map_or_else(|_| "override".to_owned(), |s| s.key);
         return Ok(Resolved {
             dep,
@@ -451,6 +454,78 @@ fn override_prefix(dep: Dep) -> Option<PathBuf> {
     ));
     Some(prefix)
 }
+/// Refuse an override prefix whose installed header names another release
+/// than the submodule pin. The key is skipped for an override, so a compiler
+/// mismatch still goes unnoticed, but the bindings in `crates/*-sys` are
+/// generated from the pinned headers and must not be linked against another
+/// version's library. RediSearch has no bindings here and is not checked.
+fn check_override_version(
+    root: &Path,
+    dep: Dep,
+    prefix: &Path,
+) -> Result<()> {
+    let (installed, pinned) = match dep {
+        Dep::GraphBlas => (
+            header_version(
+                &prefix.join("include/suitesparse/GraphBLAS.h"),
+                "GxB_IMPLEMENTATION_",
+                ["MAJOR", "MINOR", "SUB"],
+            )?,
+            recipes::graphblas::version(&root.join("deps/GraphBLAS"))?,
+        ),
+        Dep::LaGraph => {
+            let parts = ["MAJOR", "MINOR", "UPDATE"];
+            (
+                header_version(&prefix.join("include/LAGraph.h"), "LAGRAPH_VERSION_", parts)?,
+                header_version(
+                    &root.join("deps/LAGraph/include/LAGraph.h"),
+                    "LAGRAPH_VERSION_",
+                    parts,
+                )?,
+            )
+        }
+        Dep::RediSearch => return Ok(()),
+    };
+    if installed == pinned {
+        Ok(())
+    } else {
+        Err(err!(
+            "{dep}: the override prefix {} holds version {installed}, but \
+             deps/ pins {pinned}; the bindings are generated from the pin",
+            prefix.display()
+        ))
+    }
+}
+
+/// `MAJOR.MINOR.PATCH` from the `#define <stem><part> <n>` lines of a C header.
+fn header_version(
+    header: &Path,
+    stem: &str,
+    parts: [&str; 3],
+) -> Result<String> {
+    let text = std::fs::read_to_string(header)
+        .map_err(|e| err!("cannot read {}: {e}", header.display()))?;
+    let field = |part: &str| -> Result<String> {
+        let name = format!("{stem}{part}");
+        text.lines()
+            .filter_map(|line| line.trim_start().strip_prefix("#define"))
+            .find_map(|rest| {
+                let mut words = rest.split_whitespace();
+                (words.next() == Some(name.as_str()))
+                    .then(|| words.next())
+                    .flatten()
+                    .map(str::to_owned)
+            })
+            .ok_or_else(|| err!("{}: no #define {name}", header.display()))
+    };
+    Ok(format!(
+        "{}.{}.{}",
+        field(parts[0])?,
+        field(parts[1])?,
+        field(parts[2])?
+    ))
+}
+
 /// Paths whose contents feed the cache key, for `cargo:rerun-if-changed`.
 #[must_use]
 pub fn watch_paths(root: &Path) -> Vec<PathBuf> {
@@ -459,4 +534,70 @@ pub fn watch_paths(root: &Path) -> Vec<PathBuf> {
         root.join("build/graphblas/GB_control.patch"),
         root.join("build/graphblas/PreJIT"),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::Path;
+
+    use super::{Dep, check_override_version};
+    use crate::testing::TempDir;
+
+    fn root() -> &'static Path {
+        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/.."))
+    }
+
+    fn lagraph_prefix(
+        tmp: &TempDir,
+        version: [u32; 3],
+    ) -> std::path::PathBuf {
+        let include = tmp.0.join("include");
+        fs::create_dir_all(&include).unwrap();
+        let [major, minor, update] = version;
+        fs::write(
+            include.join("LAGraph.h"),
+            format!(
+                "#define LAGRAPH_VERSION_MAJOR  {major}\n\
+                 #define LAGRAPH_VERSION_MINOR  {minor}\n\
+                 #define LAGRAPH_VERSION_UPDATE {update}\n"
+            ),
+        )
+        .unwrap();
+        tmp.0.clone()
+    }
+
+    #[test]
+    fn an_override_prefix_of_another_version_is_refused() {
+        if !root().join("deps/LAGraph/include/LAGraph.h").is_file() {
+            return;
+        }
+        let tmp = TempDir::new("override-version");
+        let prefix = lagraph_prefix(&tmp, [0, 0, 1]);
+        let error = check_override_version(root(), Dep::LaGraph, &prefix).unwrap_err();
+        assert!(error.to_string().contains("0.0.1"), "{error}");
+    }
+
+    #[test]
+    fn an_override_prefix_of_the_pinned_version_is_taken() {
+        let pinned = root().join("deps/LAGraph/include/LAGraph.h");
+        if !pinned.is_file() {
+            return;
+        }
+        let tmp = TempDir::new("override-version");
+        let include = tmp.0.join("include");
+        fs::create_dir_all(&include).unwrap();
+        fs::copy(&pinned, include.join("LAGraph.h")).unwrap();
+        check_override_version(root(), Dep::LaGraph, &tmp.0).unwrap();
+    }
+
+    #[test]
+    fn an_override_prefix_without_a_header_is_refused() {
+        if !root().join("deps/GraphBLAS/cmake_modules").is_dir() {
+            return;
+        }
+        let tmp = TempDir::new("override-version");
+        assert!(check_override_version(root(), Dep::GraphBlas, &tmp.0).is_err());
+        check_override_version(root(), Dep::RediSearch, &tmp.0).unwrap();
+    }
 }
