@@ -23,7 +23,7 @@ use crate::{
     ops::BinaryOp,
     sealed::{Handle, Token},
     sys::{GrB_BinaryOp, GrB_Matrix, GrB_Vector},
-    types::{Accepts, GrbType},
+    types::{Accepts, GrbType, Produces},
     vector::Vector,
 };
 
@@ -245,11 +245,14 @@ impl Handle for NoAccum {}
 /// The accumulator of an operation whose output holds `C` and whose result
 /// holds `T`. Sealed.
 ///
-/// [`NoAccum`], or a `&BinaryOp<X, Y, C>` that reads the output's entry as
-/// its first input and the result's as its second: `c = accum(c, t)`.
+/// [`NoAccum`], or a `&BinaryOp<X, Y, W>` that reads the output's entry as
+/// its first input and the result's as its second, `c = accum(c, t)`, and
+/// writes `W` into the output; `op.typecast()` lets GraphBLAS cast at each
+/// of the three.
 ///
 /// Where only the result has an entry the accumulator is not called: the
-/// entry is written as it is.
+/// entry is cast straight to the output's type, which is why every
+/// operation also requires its result to convert to the output.
 pub trait Accumulates<C, T>: Handle {
     /// The C `accum` argument: null for [`NoAccum`].
     #[doc(hidden)]
@@ -271,7 +274,7 @@ impl<C, T> Accumulates<C, T> for NoAccum {
 impl<X, Y, Z> Handle for &BinaryOp<X, Y, Z> {}
 impl<X, Y, Z> Handle for &Lazy<BinaryOp<X, Y, Z>> {}
 
-impl<X: Accepts<C>, Y: Accepts<T>, C, T> Accumulates<C, T> for &BinaryOp<X, Y, C> {
+impl<X: Accepts<C>, Y: Accepts<T>, W: Produces<C>, C, T> Accumulates<C, T> for &BinaryOp<X, Y, W> {
     fn raw(
         self,
         _: Token,
@@ -283,7 +286,9 @@ impl<X: Accepts<C>, Y: Accepts<T>, C, T> Accumulates<C, T> for &BinaryOp<X, Y, C
 /// A built-in or [`user_ops!`](crate::user_ops) operator, a [`Lazy`]
 /// static: a generic slot does not dereference it the way a `&BinaryOp`
 /// parameter would.
-impl<X: Accepts<C>, Y: Accepts<T>, C, T> Accumulates<C, T> for &Lazy<BinaryOp<X, Y, C>> {
+impl<X: Accepts<C>, Y: Accepts<T>, W: Produces<C>, C, T> Accumulates<C, T>
+    for &Lazy<BinaryOp<X, Y, W>>
+{
     fn raw(
         self,
         _: Token,

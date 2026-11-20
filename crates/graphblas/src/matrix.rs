@@ -6,12 +6,18 @@
 //!
 //! * `X: Accepts<A::Elem>`: the operator's input domain is the operand's
 //!   element type, or [`Pattern`](crate::Pattern).
-//! * The output's element type is the operator's output type.
+//! * `Z: Produces<C>`: the operator's output domain is the output's element
+//!   type.
 //! * The accumulator ([`Accumulates`](crate::Accumulates)) reads the
 //!   output's type and the result's, and writes the output's.
 //! * Operations that copy entries through unchanged ([`ewise_add`],
 //!   [`transpose`], [`select`], [`assign`], [`extract`]) require the input
 //!   and output element types to be the same.
+//!
+//! An operator passed as `op.typecast()` lifts the first two, and for
+//! [`ewise_add`] the last: GraphBLAS then casts among built-in types at
+//! that operator's edges, as [`Typecast`](crate::Typecast) describes. The
+//! accumulator takes `op.typecast()` too.
 //!
 //! The output is `&mut Matrix<T>`, the inputs are [`Operand`]s
 //! (`&Matrix<T>`, `a.t()`, or [`Itself`](crate::Itself) for the output).
@@ -42,7 +48,7 @@ use crate::{
     sealed::{Sealed, Token},
     settings::{IntegerWidth, Orientation, Sparsity},
     sys::{self, GrB_Index, GrB_Info, GrB_Matrix, GrB_Vector, GxB_Option_Field},
-    types::{Accepts, BuiltinType, GrbType},
+    types::{Accepts, BuiltinType, Domain, GrbType, PassesThrough, Produces},
 };
 
 /// `GrB_Matrix_nrows` on a raw handle.
@@ -588,35 +594,38 @@ impl<T: GrbType> fmt::Debug for Matrix<T> {
 /// output), except that a `Pattern` domain takes any type. GraphBLAS would
 /// cast a mismatched built-in instead; this layer refuses (the casting rule
 /// in the crate docs), so a semiring over `f64` does not run on an `i64`
-/// matrix without a [`cast`] first. The same holds for every operation
-/// below that takes an operator.
+/// matrix as it stands. Pass `&semiring.typecast()` to let GraphBLAS cast
+/// in this call, or store a converted copy with [`cast`] first. The same
+/// holds for every operation below that takes an operator.
 ///
 /// # Errors
 ///
 /// Dimension mismatch, out of memory.
-pub fn mxm<'a, Out, Acc, A, B, C, X, Y>(
+pub fn mxm<'a, Out, Acc, A, B, C, X, Y, Z>(
     c: Out,
     mask: Mask<'a, GrB_Matrix>,
     accum: Acc,
-    semiring: &Semiring<X, Y, C>,
+    semiring: &Semiring<X, Y, Z>,
     a: A,
     b: B,
     desc: Desc,
 ) -> Result<()>
 where
-    C: GrbType,
     Out: Output<C, GrB_Matrix>,
-    Acc: Accumulates<C, C>,
+    Acc: Accumulates<C, Z::Declared>,
+    C: GrbType,
     A: Operand<'a, C, GrB_Matrix>,
     B: Operand<'a, C, GrB_Matrix>,
     X: Accepts<A::Elem>,
     Y: Accepts<B::Elem>,
+    Z: Produces<C> + Domain,
 {
     let c = c.raw(Token);
     let transposes = Transposes::both(a.transposed(Token), b.transposed(Token));
     run(c, &mask, transposes, desc, |c, m, d| {
-        // SAFETY: live handles whose types match the semiring's domains;
-        // GraphBLAS allows any aliasing among them.
+        // SAFETY: live handles whose types match the semiring's domains, or
+        // cast to them by GraphBLAS's rule; GraphBLAS allows any aliasing
+        // among them.
         unsafe {
             sys::GrB_mxm(
                 c,
@@ -632,38 +641,46 @@ where
 }
 
 /// `C<Mask> = accum(C, A ⊕ B)`: set union. `op` combines entries present in
-/// both; entries present in one side are copied through, which is why the
-/// inputs and the output share one element type.
+/// both; entries present in one side are copied through.
 ///
-/// For a pattern union of a *valued* matrix into a `bool` one use [`apply`]
-/// with `ONE_BOOL` and `accum = &ANY_BOOL`: an `ewise_add` would have
-/// to cast the values, and a `u64` id of `0` would land as `false`.
+/// That copy is why the inputs and the output share one element type
+/// (`X: PassesThrough`).
+///
+/// With `&op.typecast()` the inputs may be of other built-in types, for an
+/// operator that reads and writes one type ([`PassesThrough`] says why).
+/// The entries only one side has are then cast too, to the operator's type
+/// and from there to the output's, without the operator being called: a
+/// `u64` id of `0` unioned into a `bool` matrix lands as `false`. For a
+/// pattern union of a *valued* matrix into a `bool` one use [`apply`] with
+/// `ONE_BOOL` and `accum = &ANY_BOOL` instead.
 ///
 /// # Errors
 ///
 /// Dimension mismatch, out of memory.
-pub fn ewise_add<'a, Out, Acc, T, X, Y, A, B>(
+pub fn ewise_add<'a, Out, Acc, A, B, C, X, Y, Z>(
     c: Out,
     mask: Mask<'a, GrB_Matrix>,
     accum: Acc,
-    op: &BinaryOp<X, Y, T>,
+    op: &BinaryOp<X, Y, Z>,
     a: A,
     b: B,
     desc: Desc,
 ) -> Result<()>
 where
-    T: GrbType,
-    Out: Output<T, GrB_Matrix>,
-    Acc: Accumulates<T, T>,
-    A: Operand<'a, T, GrB_Matrix, Elem = T>,
-    B: Operand<'a, T, GrB_Matrix, Elem = T>,
-    X: Accepts<T>,
-    Y: Accepts<T>,
+    Out: Output<C, GrB_Matrix>,
+    Acc: Accumulates<C, Z::Declared>,
+    C: GrbType,
+    A: Operand<'a, C, GrB_Matrix>,
+    B: Operand<'a, C, GrB_Matrix>,
+    X: Accepts<A::Elem> + PassesThrough<A::Elem, Z>,
+    Y: Accepts<B::Elem> + PassesThrough<B::Elem, Z>,
+    Z: Produces<C> + Domain,
 {
     let c = c.raw(Token);
     let transposes = Transposes::both(a.transposed(Token), b.transposed(Token));
     run(c, &mask, transposes, desc, |c, m, d| {
-        // SAFETY: live handles of one element type; aliasing allowed.
+        // SAFETY: live handles of one element type, or cast to the
+        // operator's by GraphBLAS's rule; aliasing allowed.
         unsafe {
             sys::GrB_Matrix_eWiseAdd_BinaryOp(
                 c,
@@ -687,29 +704,30 @@ where
 /// # Errors
 ///
 /// Dimension mismatch, out of memory.
-pub fn ewise_mult<'a, Out, Acc, A, B, C, X, Y>(
+pub fn ewise_mult<'a, Out, Acc, A, B, C, X, Y, Z>(
     c: Out,
     mask: Mask<'a, GrB_Matrix>,
     accum: Acc,
-    op: &BinaryOp<X, Y, C>,
+    op: &BinaryOp<X, Y, Z>,
     a: A,
     b: B,
     desc: Desc,
 ) -> Result<()>
 where
-    C: GrbType,
     Out: Output<C, GrB_Matrix>,
-    Acc: Accumulates<C, C>,
+    Acc: Accumulates<C, Z::Declared>,
+    C: GrbType,
     A: Operand<'a, C, GrB_Matrix>,
     B: Operand<'a, C, GrB_Matrix>,
     X: Accepts<A::Elem>,
     Y: Accepts<B::Elem>,
+    Z: Produces<C> + Domain,
 {
     let c = c.raw(Token);
     let transposes = Transposes::both(a.transposed(Token), b.transposed(Token));
     run(c, &mask, transposes, desc, |c, m, d| {
-        // SAFETY: live handles whose types match the operator's domains;
-        // aliasing allowed.
+        // SAFETY: live handles whose types match the operator's domains, or
+        // cast to them by GraphBLAS's rule; aliasing allowed.
         unsafe {
             sys::GrB_Matrix_eWiseMult_BinaryOp(
                 c,
@@ -732,26 +750,27 @@ where
 /// # Errors
 ///
 /// Dimension mismatch, out of memory.
-pub fn apply<'a, Out, Acc, A, C, X>(
+pub fn apply<'a, Out, Acc, A, C, X, Z>(
     c: Out,
     mask: Mask<'a, GrB_Matrix>,
     accum: Acc,
-    op: &UnaryOp<X, C>,
+    op: &UnaryOp<X, Z>,
     a: A,
     desc: Desc,
 ) -> Result<()>
 where
-    C: GrbType,
     Out: Output<C, GrB_Matrix>,
-    Acc: Accumulates<C, C>,
+    Acc: Accumulates<C, Z::Declared>,
+    C: GrbType,
     A: Operand<'a, C, GrB_Matrix>,
     X: Accepts<A::Elem>,
+    Z: Produces<C> + Domain,
 {
     let c = c.raw(Token);
     let transposes = Transposes::first(a.transposed(Token));
     run(c, &mask, transposes, desc, |c, m, d| {
-        // SAFETY: live handles whose types match the operator's domains;
-        // aliasing allowed.
+        // SAFETY: live handles whose types match the operator's domains, or
+        // cast to them by GraphBLAS's rule; aliasing allowed.
         unsafe { sys::GrB_Matrix_apply(c, m, accum.raw(Token), op.as_raw(), a.raw(c, Token), d) }
     })
 }
@@ -762,28 +781,30 @@ where
 /// # Errors
 ///
 /// Dimension mismatch, out of memory.
-pub fn apply_index<'a, Out, Acc, A, C, X, Y>(
+pub fn apply_index<'a, Out, Acc, A, C, X, Y, Z>(
     c: Out,
     mask: Mask<'a, GrB_Matrix>,
     accum: Acc,
-    op: &IndexUnaryOp<X, Y, C>,
+    op: &IndexUnaryOp<X, Y, Z>,
     a: A,
     y: Y,
     desc: Desc,
 ) -> Result<()>
 where
-    C: GrbType,
     Out: Output<C, GrB_Matrix>,
-    Acc: Accumulates<C, C>,
+    Acc: Accumulates<C, Z::Declared>,
+    C: GrbType,
     A: Operand<'a, C, GrB_Matrix>,
     X: Accepts<A::Elem>,
     Y: GrbType,
+    Z: Produces<C> + Domain,
 {
     let c = c.raw(Token);
     let transposes = Transposes::first(a.transposed(Token));
     run(c, &mask, transposes, desc, |c, m, d| {
-        // SAFETY: live handles whose types match the operator's domains, `y`
-        // passed through the entry point of its own type; aliasing allowed.
+        // SAFETY: live handles whose types match the operator's domains, or
+        // cast to them by GraphBLAS's rule, `y` passed through the entry
+        // point of its own type; aliasing allowed.
         unsafe { Y::matrix_apply_index(c, m, accum.raw(Token), op.as_raw(), a.raw(c, Token), y, d) }
     })
 }
@@ -791,25 +812,29 @@ where
 /// `C<Mask> = accum(C, A[op(A, i, j, y)])`: keep the entries of `A` the
 /// predicate accepts, values unchanged.
 ///
+/// The predicate may be `op.typecast()`: a `VALUEGT_FP64` on a `u64`
+/// matrix compares each value, cast to `f64`, with the scalar.
+///
 /// # Errors
 ///
 /// Dimension mismatch, out of memory.
-pub fn select<'a, Out, Acc, T, A, X, Y>(
+pub fn select<'a, Out, Acc, T, A, X, Y, Z>(
     c: Out,
     mask: Mask<'a, GrB_Matrix>,
     accum: Acc,
-    op: &IndexUnaryOp<X, Y, bool>,
+    op: &IndexUnaryOp<X, Y, Z>,
     a: A,
     y: Y,
     desc: Desc,
 ) -> Result<()>
 where
-    T: GrbType,
     Out: Output<T, GrB_Matrix>,
     Acc: Accumulates<T, T>,
+    T: GrbType,
     A: Operand<'a, T, GrB_Matrix, Elem = T>,
     X: Accepts<T>,
     Y: GrbType,
+    Z: Produces<bool>,
 {
     let c = c.raw(Token);
     let transposes = Transposes::first(a.transposed(Token));
@@ -828,7 +853,7 @@ where
 /// # Errors
 ///
 /// Dimension mismatch, out of memory.
-pub fn transpose<'a, T, Out, Acc, A>(
+pub fn transpose<'a, Out, Acc, T, A>(
     c: Out,
     mask: Mask<'a, GrB_Matrix>,
     accum: Acc,
@@ -836,16 +861,14 @@ pub fn transpose<'a, T, Out, Acc, A>(
     desc: Desc,
 ) -> Result<()>
 where
-    T: GrbType,
     Out: Output<T, GrB_Matrix>,
     Acc: Accumulates<T, T>,
+    T: GrbType,
     A: Operand<'a, T, GrB_Matrix, Elem = T>,
 {
-    let transposes = Transposes {
-        first: a.transposed(Token),
-        second: false,
-    };
-    run(c.raw(Token), &mask, transposes, desc, |c, m, d| {
+    let c = c.raw(Token);
+    let transposes = Transposes::first(a.transposed(Token));
+    run(c, &mask, transposes, desc, |c, m, d| {
         // SAFETY: live handles of one element type; aliasing allowed.
         unsafe { sys::GrB_transpose(c, m, accum.raw(Token), a.raw(c, Token), d) }
     })
@@ -898,9 +921,9 @@ pub fn assign<'a, Out, Acc, T, A>(
     desc: Desc,
 ) -> Result<()>
 where
-    T: GrbType,
     Out: Output<T, GrB_Matrix>,
     Acc: Accumulates<T, T>,
+    T: GrbType,
     A: Operand<'a, T, GrB_Matrix, Elem = T>,
 {
     let c = c.raw(Token);
@@ -931,9 +954,9 @@ pub fn extract<'a, Out, Acc, T, A>(
     desc: Desc,
 ) -> Result<()>
 where
-    T: GrbType,
     Out: Output<T, GrB_Matrix>,
     Acc: Accumulates<T, T>,
+    T: GrbType,
     A: Operand<'a, T, GrB_Matrix, Elem = T>,
 {
     let c = c.raw(Token);
@@ -961,16 +984,23 @@ where
 /// # Errors
 ///
 /// Out of memory.
-pub fn reduce<T: GrbType, Acc: Accumulates<T, T>>(
-    c: &mut T,
+pub fn reduce<Acc, A, C, M>(
+    c: &mut C,
     accum: Acc,
-    monoid: &Monoid<T>,
-    a: &Matrix<T>,
+    monoid: &Monoid<M>,
+    a: &Matrix<A>,
     desc: Desc,
-) -> Result<()> {
+) -> Result<()>
+where
+    C: GrbType,
+    M: Accepts<A> + Produces<C> + Domain,
+    Acc: Accumulates<C, M::Declared>,
+{
     let d = descriptor(MaskMode::NONE, Transposes::default(), desc);
-    // SAFETY: `c` is a valid `T`; live handles whose types are `T`.
-    check(unsafe { T::matrix_reduce(c, accum.raw(Token), monoid.as_raw(), a.raw, d) })
+    // SAFETY: `c` is a valid `C`, written through the entry point of its
+    // own type; live handles whose types are the monoid's, or cast to it by
+    // GraphBLAS's rule.
+    check(unsafe { C::matrix_reduce(c, accum.raw(Token), monoid.as_raw(), a.raw, d) })
 }
 
 /// `w<mask> = accum(w, ⊕ A(i, :))`: fold each row of `A` into `w(i)`; with
@@ -979,24 +1009,26 @@ pub fn reduce<T: GrbType, Acc: Accumulates<T, T>>(
 /// # Errors
 ///
 /// Dimension mismatch, out of memory.
-pub fn reduce_rows<'a, Out, Acc, T, M>(
+pub fn reduce_rows<'a, Out, Acc, In, A, C, M>(
     w: Out,
     mask: Mask<'_, GrB_Vector>,
     accum: Acc,
-    monoid: &Monoid<T>,
-    a: M,
+    monoid: &Monoid<M>,
+    a: In,
     desc: Desc,
 ) -> Result<()>
 where
-    T: GrbType,
-    Out: Output<T, GrB_Vector>,
-    Acc: Accumulates<T, T>,
-    M: MatrixInput<'a, Elem = T>,
+    Out: Output<C, GrB_Vector>,
+    Acc: Accumulates<C, M::Declared>,
+    In: MatrixInput<'a, Elem = A>,
+    C: GrbType,
+    M: Accepts<A> + Produces<C> + Domain,
 {
     let w = w.raw(Token);
     let transposes = Transposes::first(a.transposed(Token));
     run(w, &mask, transposes, desc, |w, m, d| {
-        // SAFETY: live handles whose types are `T`.
+        // SAFETY: live handles whose types are the monoid's, or cast to it by
+        // GraphBLAS's rule.
         unsafe {
             sys::GrB_Matrix_reduce_Monoid(w, m, accum.raw(Token), monoid.as_raw(), a.raw(Token), d)
         }
@@ -1004,8 +1036,10 @@ where
 }
 
 /// `C<Mask> = accum(C, (C's type) A)`: copy `A` into `C`, converting the
-/// element type with GraphBLAS's own rules. The one place in this crate
-/// where values change type.
+/// element type with GraphBLAS's own rules.
+///
+/// The one place in this crate where a converted copy is stored;
+/// `op.typecast()` converts inside an operation without one.
 ///
 /// Implemented as `GrB_assign` over `GrB_ALL`, LAGraph's idiom for a
 /// typecast copy, which SuiteSparse routes to its whole-matrix `C = A`
@@ -1022,10 +1056,10 @@ pub fn cast<Out, Acc, A, C>(
     desc: Desc,
 ) -> Result<()>
 where
-    A: BuiltinType,
-    C: BuiltinType,
     Out: Output<C, GrB_Matrix>,
     Acc: Accumulates<C, C>,
+    A: BuiltinType,
+    C: BuiltinType,
 {
     let c = c.raw(Token);
     let transposes = Transposes::default();
