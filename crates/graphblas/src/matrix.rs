@@ -36,11 +36,11 @@ use crate::{
     index::Indices,
     init::{self, WaitMode},
     mask::{Desc, Mask, MaskMode, Transposes, descriptor},
-    operand::{Accumulates, Operand, Output},
+    operand::{Accumulates, MatrixInput, Operand, Output},
     ops::{BinaryOp, IndexUnaryOp, Monoid, Semiring, UnaryOp, op_or_null},
     sealed::Token,
     settings::{IntegerWidth, Orientation, Sparsity},
-    sys::{self, GrB_Index, GrB_Info, GrB_Matrix, GxB_Option_Field},
+    sys::{self, GrB_Index, GrB_Info, GrB_Matrix, GrB_Vector, GxB_Option_Field},
     types::{Accepts, BuiltinType, GrbType},
 };
 
@@ -912,6 +912,36 @@ pub fn reduce<T: GrbType, Acc: Accumulates<T, T>>(
     let d = descriptor(MaskMode::NONE, Transposes::default(), desc);
     // SAFETY: `c` is a valid `T`; live handles whose types are `T`.
     check(unsafe { T::matrix_reduce(c, accum.raw(Token), monoid.as_raw(), a.raw, d) })
+}
+
+/// `w<mask> = accum(w, ⊕ A(i, :))`: fold each row of `A` into `w(i)`; with
+/// `a.t()`, each column (`GrB_Matrix_reduce_Monoid`).
+///
+/// # Errors
+///
+/// Dimension mismatch, out of memory.
+pub fn reduce_rows<'a, Out, Acc, T, M>(
+    w: Out,
+    mask: Mask<'_, GrB_Vector>,
+    accum: Acc,
+    monoid: &Monoid<T>,
+    a: M,
+    desc: Desc,
+) -> Result<()>
+where
+    T: GrbType,
+    Out: Output<T, GrB_Vector>,
+    Acc: Accumulates<T, T>,
+    M: MatrixInput<'a, Elem = T>,
+{
+    let w = w.raw(Token);
+    let transposes = Transposes::first(a.transposed(Token));
+    run(w, &mask, transposes, desc, |w, m, d| {
+        // SAFETY: live handles whose types are `T`.
+        unsafe {
+            sys::GrB_Matrix_reduce_Monoid(w, m, accum.raw(Token), monoid.as_raw(), a.raw(Token), d)
+        }
+    })
 }
 
 /// `C<Mask> = accum(C, (C's type) A)`: copy `A` into `C`, converting the

@@ -22,12 +22,13 @@ use crate::{
     matrix::Matrix,
     ops::BinaryOp,
     sealed::{Handle, Token},
-    sys::{GrB_BinaryOp, GrB_Matrix},
+    sys::{GrB_BinaryOp, GrB_Matrix, GrB_Vector},
     types::{Accepts, GrbType},
+    vector::Vector,
 };
 
-/// The output of an operation, whose element type is `C`: `&mut Matrix<C>`.
-/// Sealed.
+/// The output of an operation, whose element type is `C`: `&mut Matrix<C>`
+/// or `&mut Vector<C>`. Sealed.
 pub trait Output<C, R>: Handle {
     /// The raw handle to write.
     #[doc(hidden)]
@@ -48,6 +49,17 @@ impl<T: GrbType> Output<T, GrB_Matrix> for &mut Matrix<T> {
     }
 }
 
+impl<T> Handle for &mut Vector<T> {}
+
+impl<T: GrbType> Output<T, GrB_Vector> for &mut Vector<T> {
+    fn raw(
+        self,
+        _: Token,
+    ) -> GrB_Vector {
+        self.as_raw()
+    }
+}
+
 /// "Use the output object in this slot." Accepted wherever an input matrix
 /// or a mask is expected.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -64,9 +76,9 @@ impl Itself {
 /// An input operand of an operation whose output has element type `C` and
 /// raw handle kind `R` (`GrB_Matrix` or `GrB_Vector`).
 ///
-/// Implemented by `&Matrix<T>` (`Elem = T`), by [`Itself`] (`Elem = C`),
-/// and by [`Transposed`] of either. Sealed: an implementation hands a raw
-/// handle to C.
+/// Implemented by `&Matrix<T>` / `&Vector<T>` (`Elem = T`), by [`Itself`]
+/// (`Elem = C`), and by [`Transposed`] of a matrix or of `Itself`. Sealed:
+/// an implementation hands a raw handle to C.
 pub trait Operand<'a, C, R>: Handle {
     /// The operand's element type.
     type Elem: GrbType;
@@ -91,6 +103,7 @@ pub trait Operand<'a, C, R>: Handle {
 }
 
 impl<T> Handle for &Matrix<T> {}
+impl<T> Handle for &Vector<T> {}
 impl Handle for Itself {}
 
 impl<'a, T: GrbType, C> Operand<'a, C, GrB_Matrix> for &'a Matrix<T> {
@@ -101,6 +114,18 @@ impl<'a, T: GrbType, C> Operand<'a, C, GrB_Matrix> for &'a Matrix<T> {
         _output: GrB_Matrix,
         _: Token,
     ) -> GrB_Matrix {
+        self.as_raw()
+    }
+}
+
+impl<'a, T: GrbType, C> Operand<'a, C, GrB_Vector> for &'a Vector<T> {
+    type Elem = T;
+
+    fn raw(
+        self,
+        _output: GrB_Vector,
+        _: Token,
+    ) -> GrB_Vector {
         self.as_raw()
     }
 }
@@ -147,6 +172,59 @@ impl<'a, C, M: Operand<'a, C, GrB_Matrix>> Operand<'a, C, GrB_Matrix> for Transp
         _: Token,
     ) -> GrB_Matrix {
         self.0.raw(output, Token)
+    }
+
+    fn transposed(
+        &self,
+        _: Token,
+    ) -> bool {
+        true
+    }
+}
+
+/// The matrix input of an operation whose output is a vector (`mxv`,
+/// `vxm`): `&Matrix<T>` or `a.t()`. [`Itself`] is not one, since the
+/// output is a vector. Sealed.
+pub trait MatrixInput<'a>: Handle {
+    /// The matrix's element type.
+    type Elem: GrbType;
+
+    /// The raw handle to pass.
+    #[doc(hidden)]
+    fn raw(
+        self,
+        _: Token,
+    ) -> GrB_Matrix;
+
+    /// Whether the operation reads it transposed.
+    #[doc(hidden)]
+    fn transposed(
+        &self,
+        _: Token,
+    ) -> bool {
+        false
+    }
+}
+
+impl<'a, T: GrbType> MatrixInput<'a> for &'a Matrix<T> {
+    type Elem = T;
+
+    fn raw(
+        self,
+        _: Token,
+    ) -> GrB_Matrix {
+        self.as_raw()
+    }
+}
+
+impl<'a, T: GrbType> MatrixInput<'a> for Transposed<&'a Matrix<T>> {
+    type Elem = T;
+
+    fn raw(
+        self,
+        _: Token,
+    ) -> GrB_Matrix {
+        self.0.as_raw()
     }
 
     fn transposed(
