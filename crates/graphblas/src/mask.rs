@@ -245,6 +245,24 @@ pub struct Transposes {
     pub(crate) second: bool,
 }
 
+impl Transposes {
+    /// An operation whose one matrix input is `GrB_INP0`.
+    pub(crate) const fn first(first: bool) -> Self {
+        Self {
+            first,
+            second: false,
+        }
+    }
+
+    /// An operation with two matrix inputs, in slot order.
+    pub(crate) const fn both(
+        first: bool,
+        second: bool,
+    ) -> Self {
+        Self { first, second }
+    }
+}
+
 /// Where each field of a C descriptor is set from. It names every field,
 /// with no catch-all, so moving the pin to a GraphBLAS that adds one stops
 /// the build here until someone decides which argument the field belongs
