@@ -397,6 +397,16 @@ macro_rules! __user_type_impl {
                     )
                 }
             }
+            unsafe fn iterator_get(iterator: $crate::__sys::GxB_Iterator) -> Self {
+                let mut value = ::std::mem::MaybeUninit::<Self>::uninit();
+                // SAFETY: the caller upholds the C contract; the iterator's
+                // matrix is of this type, so GraphBLAS writes exactly one
+                // `Self` (its registered size) and the read is initialised.
+                unsafe {
+                    $crate::__sys::GxB_Iterator_get_UDT(iterator, value.as_mut_ptr().cast());
+                    value.assume_init()
+                }
+            }
         }
     };
 }

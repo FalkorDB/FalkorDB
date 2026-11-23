@@ -23,7 +23,7 @@ use std::{convert::Infallible, marker::PhantomData};
 use crate::sealed;
 use crate::sys::{
     GrB_BinaryOp, GrB_Descriptor, GrB_Index, GrB_IndexUnaryOp, GrB_Info, GrB_Matrix, GrB_Monoid,
-    GrB_Scalar, GrB_Type, GrB_Vector,
+    GrB_Scalar, GrB_Type, GrB_Vector, GxB_Iterator,
 };
 
 /// Marker for an operator input that is never read. A label only: it has
@@ -436,6 +436,9 @@ pub unsafe trait GrbType: Copy + Send + Sync + 'static + sealed::Sealed {
         x: *mut Self,
         s: GrB_Scalar,
     ) -> GrB_Info;
+    /// `GxB_Iterator_get_<T>`: the value under an attached iterator.
+    #[doc(hidden)]
+    unsafe fn iterator_get(iterator: GxB_Iterator) -> Self;
     #[doc(hidden)]
     unsafe fn monoid_new(
         m: *mut GrB_Monoid,

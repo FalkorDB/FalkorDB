@@ -134,6 +134,7 @@ mod frozen;
 mod handle;
 mod index;
 mod init;
+mod iter;
 mod lazy;
 mod mask;
 mod operand;
@@ -196,6 +197,7 @@ pub use init::start_with as __start_with;
 pub use init::{
     Allocators, JitControl, WaitMode, init, is_initialized, set_burble, set_jit, set_nthreads,
 };
+pub use iter::{Positions, RowIter, VectorIter};
 pub use lazy::Lazy;
 pub use mask::{AsBool, AsMask, Desc, Mask, MaskRef, ValuedMask};
 pub use matrix::{Matrix, mxm};
