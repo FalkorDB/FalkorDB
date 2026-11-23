@@ -2716,3 +2716,229 @@ fn try_from_raw_adopts_only_a_handle_of_its_own_element_type() {
     let v = unsafe { Vector::<Edge>::try_from_raw(raw) }.expect("its own type");
     assert_eq!(v.size(), 3);
 }
+
+// ───────────────────────────── iterators ─────────────────────────────
+
+/// Entries of `m`, row-major, from `extract_tuples`: what an iterator over
+/// every row must yield.
+fn expected_entries<T: GrbType>(m: &Matrix<T>) -> Vec<(GrB_Index, GrB_Index, T)> {
+    let (rows, cols, values) = m.extract_tuples().unwrap();
+    let mut entries: Vec<_> = rows
+        .into_iter()
+        .zip(cols)
+        .zip(values)
+        .map(|((i, j), x)| (i, j, x))
+        .collect();
+    entries.sort_by_key(|&(i, j, _)| (i, j));
+    entries
+}
+
+#[test]
+fn rows_yields_every_entry_in_row_major_order_with_pending_work_finished() {
+    setup();
+    // Set in reverse, so the entries are pending tuples out of order.
+    let m = matrix::<u64>(4, 5, &[(3, 4, 34), (3, 0, 30), (1, 2, 12), (0, 1, 1)]);
+    assert!(m.is_pending());
+    let entries: Vec<_> = m.rows(..).unwrap().collect();
+    assert_eq!(entries, [(0, 1, 1), (1, 2, 12), (3, 0, 30), (3, 4, 34)]);
+}
+
+#[test]
+fn seek_bounds_the_rows_inclusively_or_exclusively_as_the_range_says() {
+    use std::ops::Bound::{Excluded, Included, Unbounded};
+
+    setup();
+    let m = matrix::<u64>(
+        8,
+        3,
+        &[(0, 0, 0), (2, 1, 21), (2, 2, 22), (5, 0, 50), (7, 2, 72)],
+    );
+    let rows_of = |range: (std::ops::Bound<u64>, std::ops::Bound<u64>)| -> Vec<u64> {
+        m.rows(range).unwrap().map(|(i, _, _)| i).collect()
+    };
+    assert_eq!(rows_of((Included(2), Included(5))), [2, 2, 5]);
+    assert_eq!(rows_of((Included(2), Excluded(5))), [2, 2]);
+    assert_eq!(rows_of((Excluded(2), Unbounded)), [5, 7]);
+    assert_eq!(rows_of((Unbounded, Excluded(1))), [0]);
+    // Only empty rows in range, a range past the last row, and an empty
+    // range all yield nothing.
+    assert_eq!(rows_of((Included(3), Included(4))), [0u64; 0]);
+    assert_eq!(rows_of((Included(8), Unbounded)), [0u64; 0]);
+    assert_eq!(rows_of((Included(5), Excluded(5))), [0u64; 0]);
+    assert_eq!(rows_of((Unbounded, Excluded(0))), [0u64; 0]);
+}
+
+#[test]
+fn one_iterator_can_be_sought_again_backwards_and_after_running_out() {
+    setup();
+    let m = matrix::<u64>(6, 2, &[(1, 0, 10), (1, 1, 11), (4, 1, 41)]);
+    let mut it = m.row_iter();
+    assert_eq!(it.next(), None, "detached until the first seek");
+    it.seek(4..).unwrap();
+    assert_eq!(it.by_ref().collect::<Vec<_>>(), [(4, 1, 41)]);
+    assert_eq!(it.next(), None);
+    it.seek(1..=1).unwrap();
+    assert_eq!(it.by_ref().collect::<Vec<_>>(), [(1, 0, 10), (1, 1, 11)]);
+    it.seek(..).unwrap();
+    assert_eq!(it.count(), 3);
+}
+
+#[test]
+fn every_sparsity_format_iterates_like_extract_tuples() {
+    setup();
+    for sparsity in [Sparsity::Hypersparse, Sparsity::Sparse, Sparsity::Bitmap] {
+        let mut m = matrix::<i32>(
+            1 << 20,
+            40,
+            &[
+                (7, 3, -1),
+                (7, 39, 2),
+                (900_000, 0, 3),
+                ((1 << 20) - 1, 39, 4),
+            ],
+        );
+        m.set_sparsity(sparsity).unwrap();
+        m.wait(crate::WaitMode::Materialize).unwrap();
+        let all: Vec<_> = m.rows(..).unwrap().collect();
+        assert_eq!(all, expected_entries(&m), "{sparsity:?}");
+        let middle: Vec<_> = m.rows(8..=900_000).unwrap().collect();
+        assert_eq!(middle, [(900_000, 0, 3)], "{sparsity:?}");
+    }
+}
+
+#[test]
+fn a_full_matrix_iterates_every_position() {
+    setup();
+    let entries: Vec<_> = (0..3)
+        .flat_map(|i| (0..2).map(move |j| (i, j, i * 10 + j)))
+        .collect();
+    let mut m = matrix::<u64>(3, 2, &entries);
+    m.set_sparsity(Sparsity::Full).unwrap();
+    m.wait(crate::WaitMode::Materialize).unwrap();
+    assert_eq!(m.sparsity(), Sparsity::Full);
+    assert!(!m.is_iso());
+    assert_eq!(m.rows(..).unwrap().collect::<Vec<_>>(), entries);
+    assert_eq!(m.rows(1..2).unwrap().count(), 2);
+}
+
+#[test]
+fn a_seek_past_the_last_row_yields_nothing_whatever_the_row() {
+    setup();
+    for sparsity in [Sparsity::Hypersparse, Sparsity::Sparse, Sparsity::Bitmap] {
+        let mut m = matrix::<u64>(4, 4, &[(0, 0, 1), (3, 3, 33)]);
+        m.set_sparsity(sparsity).unwrap();
+        m.wait(crate::WaitMode::Materialize).unwrap();
+        // Rows from 2^63 up turn negative inside GraphBLAS.
+        for first in [4, 1 << 63, u64::MAX] {
+            assert_eq!(
+                m.rows(first..).unwrap().count(),
+                0,
+                "{sparsity:?} from {first}"
+            );
+        }
+        assert_eq!(m.rows(u64::MAX..=u64::MAX).unwrap().count(), 0);
+        assert_eq!(
+            m.rows(3..u64::MAX).unwrap().collect::<Vec<_>>(),
+            [(3, 3, 33)],
+            "{sparsity:?}"
+        );
+    }
+}
+
+#[test]
+fn an_iso_matrix_yields_its_one_value_at_every_position() {
+    setup();
+    let mut m = Matrix::<u64>::new(3, 3).unwrap();
+    m.build_iso(&[0, 2, 2], &[1, 0, 2], 9).unwrap();
+    assert!(m.is_iso());
+    let entries: Vec<_> = m.rows(..).unwrap().collect();
+    assert_eq!(entries, [(0, 1, 9), (2, 0, 9), (2, 2, 9)]);
+}
+
+#[test]
+fn positions_skip_the_values() {
+    setup();
+    let m = matrix::<bool>(3, 3, &[(0, 2, true), (2, 1, false)]);
+    let mut it = m.rows(..).unwrap();
+    let positions: Vec<_> = it.positions().collect();
+    assert_eq!(positions, [(0, 2), (2, 1)]);
+    assert_eq!(it.next(), None, "positions consumed the entries");
+}
+
+#[test]
+fn a_user_defined_type_is_read_whole() {
+    setup();
+    let edge = Edge {
+        weight: 0.5,
+        id: u64::MAX - 1,
+    };
+    let m = matrix::<Edge>(2, 2, &[(1, 0, edge)]);
+    let entries: Vec<_> = m.rows(..).unwrap().collect();
+    assert_eq!(entries, [(1, 0, edge)]);
+}
+
+#[test]
+fn a_matrix_stored_by_column_attaches_only_when_a_seek_needs_it() {
+    setup();
+    let mut m = matrix::<u64>(3, 3, &[(1, 1, 11)]);
+    m.set_orientation(crate::Orientation::ByCol).unwrap();
+    let mut it = m.row_iter();
+    // An empty range attaches nothing, so it cannot fail.
+    it.seek(2..2).unwrap();
+    let err = it.seek(..).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::NotImplemented);
+    assert!(err.message.contains("stored by row"), "{err}");
+    assert_eq!(it.next(), None);
+    drop(it);
+
+    m.set_orientation(crate::Orientation::ByRow).unwrap();
+    assert_eq!(m.rows(..).unwrap().collect::<Vec<_>>(), [(1, 1, 11)]);
+}
+
+#[test]
+fn a_frozen_row_iterator_owns_the_matrix_and_crosses_threads() {
+    setup();
+    let frozen = matrix::<u64>(4, 4, &[(2, 3, 23), (0, 0, 1)]).freeze();
+    let mut it = frozen.rows(1..).unwrap();
+    drop(frozen);
+    let entries = thread::spawn(move || it.by_ref().collect::<Vec<_>>())
+        .join()
+        .unwrap();
+    assert_eq!(entries, [(2, 3, 23)]);
+}
+
+#[test]
+fn frozen_row_iterators_read_one_matrix_on_several_threads() {
+    setup();
+    let frozen =
+        matrix::<u64>(64, 64, &(0..64).map(|i| (i, 63 - i, i)).collect::<Vec<_>>()).freeze();
+    let barrier = Barrier::new(4);
+    thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                barrier.wait();
+                let sum: u64 = frozen.rows(..).unwrap().map(|(_, _, x)| x).sum();
+                assert_eq!(sum, (0..64).sum());
+            });
+        }
+    });
+}
+
+#[test]
+fn vector_entries_come_in_index_order() {
+    setup();
+    let v = vector::<f64>(10, &[(9, 0.9), (0, 0.0), (4, 0.4)]);
+    assert_eq!(
+        v.entries().unwrap().collect::<Vec<_>>(),
+        [(0, 0.0), (4, 0.4), (9, 0.9)]
+    );
+    assert_eq!(Vector::<f64>::new(5).unwrap().entries().unwrap().count(), 0);
+
+    let frozen = v.freeze();
+    let mut it = frozen.entries().unwrap();
+    drop(frozen);
+    let entries = thread::spawn(move || it.by_ref().map(|(i, _)| i).collect::<Vec<_>>())
+        .join()
+        .unwrap();
+    assert_eq!(entries, [0, 4, 9]);
+}

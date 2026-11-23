@@ -6,7 +6,7 @@ use crate::{
     sealed,
     sys::{
         GrB_BinaryOp, GrB_Descriptor, GrB_Index, GrB_IndexUnaryOp, GrB_Info, GrB_Matrix,
-        GrB_Monoid, GrB_Scalar, GrB_Type, GrB_Vector,
+        GrB_Monoid, GrB_Scalar, GrB_Type, GrB_Vector, GxB_Iterator,
     },
 };
 
@@ -17,7 +17,7 @@ macro_rules! builtin_type {
         $t:ty, $grb:ident,
         matrix: $mset:ident, $mget:ident, $mbuild:ident, $mtuples:ident, $msel:ident, $mapply:ident, $massign:ident, $mred:ident;
         vector: $vset:ident, $vget:ident, $vbuild:ident, $vtuples:ident, $vsel:ident, $vapply:ident, $vassign:ident, $vred:ident;
-        scalar: $sset:ident, $sget:ident; monoid: $monoid:ident;
+        scalar: $sset:ident, $sget:ident; monoid: $monoid:ident; iterator: $iget:ident;
     ) => {
         impl sealed::Sealed for $t {}
         impl BuiltinType for $t {}
@@ -233,6 +233,10 @@ macro_rules! builtin_type {
                 // SAFETY: forwarded verbatim; the caller upholds the C contract.
                 unsafe { crate::sys::$monoid(m, op, identity) }
             }
+            unsafe fn iterator_get(iterator: GxB_Iterator) -> Self {
+                // SAFETY: forwarded verbatim; the caller upholds the C contract.
+                unsafe { crate::sys::$iget(iterator) }
+            }
         }
     };
 }
@@ -241,67 +245,67 @@ builtin_type! {
     bool, GrB_BOOL,
     matrix: GrB_Matrix_setElement_BOOL, GrB_Matrix_extractElement_BOOL, GrB_Matrix_build_BOOL, GrB_Matrix_extractTuples_BOOL, GrB_Matrix_select_BOOL, GrB_Matrix_apply_IndexOp_BOOL, GrB_Matrix_assign_BOOL, GrB_Matrix_reduce_BOOL;
     vector: GrB_Vector_setElement_BOOL, GrB_Vector_extractElement_BOOL, GrB_Vector_build_BOOL, GrB_Vector_extractTuples_BOOL, GrB_Vector_select_BOOL, GrB_Vector_apply_IndexOp_BOOL, GrB_Vector_assign_BOOL, GrB_Vector_reduce_BOOL;
-    scalar: GrB_Scalar_setElement_BOOL, GrB_Scalar_extractElement_BOOL; monoid: GrB_Monoid_new_BOOL;
+    scalar: GrB_Scalar_setElement_BOOL, GrB_Scalar_extractElement_BOOL; monoid: GrB_Monoid_new_BOOL; iterator: GxB_Iterator_get_BOOL;
 }
 builtin_type! {
     i8, GrB_INT8,
     matrix: GrB_Matrix_setElement_INT8, GrB_Matrix_extractElement_INT8, GrB_Matrix_build_INT8, GrB_Matrix_extractTuples_INT8, GrB_Matrix_select_INT8, GrB_Matrix_apply_IndexOp_INT8, GrB_Matrix_assign_INT8, GrB_Matrix_reduce_INT8;
     vector: GrB_Vector_setElement_INT8, GrB_Vector_extractElement_INT8, GrB_Vector_build_INT8, GrB_Vector_extractTuples_INT8, GrB_Vector_select_INT8, GrB_Vector_apply_IndexOp_INT8, GrB_Vector_assign_INT8, GrB_Vector_reduce_INT8;
-    scalar: GrB_Scalar_setElement_INT8, GrB_Scalar_extractElement_INT8; monoid: GrB_Monoid_new_INT8;
+    scalar: GrB_Scalar_setElement_INT8, GrB_Scalar_extractElement_INT8; monoid: GrB_Monoid_new_INT8; iterator: GxB_Iterator_get_INT8;
 }
 builtin_type! {
     i16, GrB_INT16,
     matrix: GrB_Matrix_setElement_INT16, GrB_Matrix_extractElement_INT16, GrB_Matrix_build_INT16, GrB_Matrix_extractTuples_INT16, GrB_Matrix_select_INT16, GrB_Matrix_apply_IndexOp_INT16, GrB_Matrix_assign_INT16, GrB_Matrix_reduce_INT16;
     vector: GrB_Vector_setElement_INT16, GrB_Vector_extractElement_INT16, GrB_Vector_build_INT16, GrB_Vector_extractTuples_INT16, GrB_Vector_select_INT16, GrB_Vector_apply_IndexOp_INT16, GrB_Vector_assign_INT16, GrB_Vector_reduce_INT16;
-    scalar: GrB_Scalar_setElement_INT16, GrB_Scalar_extractElement_INT16; monoid: GrB_Monoid_new_INT16;
+    scalar: GrB_Scalar_setElement_INT16, GrB_Scalar_extractElement_INT16; monoid: GrB_Monoid_new_INT16; iterator: GxB_Iterator_get_INT16;
 }
 builtin_type! {
     i32, GrB_INT32,
     matrix: GrB_Matrix_setElement_INT32, GrB_Matrix_extractElement_INT32, GrB_Matrix_build_INT32, GrB_Matrix_extractTuples_INT32, GrB_Matrix_select_INT32, GrB_Matrix_apply_IndexOp_INT32, GrB_Matrix_assign_INT32, GrB_Matrix_reduce_INT32;
     vector: GrB_Vector_setElement_INT32, GrB_Vector_extractElement_INT32, GrB_Vector_build_INT32, GrB_Vector_extractTuples_INT32, GrB_Vector_select_INT32, GrB_Vector_apply_IndexOp_INT32, GrB_Vector_assign_INT32, GrB_Vector_reduce_INT32;
-    scalar: GrB_Scalar_setElement_INT32, GrB_Scalar_extractElement_INT32; monoid: GrB_Monoid_new_INT32;
+    scalar: GrB_Scalar_setElement_INT32, GrB_Scalar_extractElement_INT32; monoid: GrB_Monoid_new_INT32; iterator: GxB_Iterator_get_INT32;
 }
 builtin_type! {
     i64, GrB_INT64,
     matrix: GrB_Matrix_setElement_INT64, GrB_Matrix_extractElement_INT64, GrB_Matrix_build_INT64, GrB_Matrix_extractTuples_INT64, GrB_Matrix_select_INT64, GrB_Matrix_apply_IndexOp_INT64, GrB_Matrix_assign_INT64, GrB_Matrix_reduce_INT64;
     vector: GrB_Vector_setElement_INT64, GrB_Vector_extractElement_INT64, GrB_Vector_build_INT64, GrB_Vector_extractTuples_INT64, GrB_Vector_select_INT64, GrB_Vector_apply_IndexOp_INT64, GrB_Vector_assign_INT64, GrB_Vector_reduce_INT64;
-    scalar: GrB_Scalar_setElement_INT64, GrB_Scalar_extractElement_INT64; monoid: GrB_Monoid_new_INT64;
+    scalar: GrB_Scalar_setElement_INT64, GrB_Scalar_extractElement_INT64; monoid: GrB_Monoid_new_INT64; iterator: GxB_Iterator_get_INT64;
 }
 builtin_type! {
     u8, GrB_UINT8,
     matrix: GrB_Matrix_setElement_UINT8, GrB_Matrix_extractElement_UINT8, GrB_Matrix_build_UINT8, GrB_Matrix_extractTuples_UINT8, GrB_Matrix_select_UINT8, GrB_Matrix_apply_IndexOp_UINT8, GrB_Matrix_assign_UINT8, GrB_Matrix_reduce_UINT8;
     vector: GrB_Vector_setElement_UINT8, GrB_Vector_extractElement_UINT8, GrB_Vector_build_UINT8, GrB_Vector_extractTuples_UINT8, GrB_Vector_select_UINT8, GrB_Vector_apply_IndexOp_UINT8, GrB_Vector_assign_UINT8, GrB_Vector_reduce_UINT8;
-    scalar: GrB_Scalar_setElement_UINT8, GrB_Scalar_extractElement_UINT8; monoid: GrB_Monoid_new_UINT8;
+    scalar: GrB_Scalar_setElement_UINT8, GrB_Scalar_extractElement_UINT8; monoid: GrB_Monoid_new_UINT8; iterator: GxB_Iterator_get_UINT8;
 }
 builtin_type! {
     u16, GrB_UINT16,
     matrix: GrB_Matrix_setElement_UINT16, GrB_Matrix_extractElement_UINT16, GrB_Matrix_build_UINT16, GrB_Matrix_extractTuples_UINT16, GrB_Matrix_select_UINT16, GrB_Matrix_apply_IndexOp_UINT16, GrB_Matrix_assign_UINT16, GrB_Matrix_reduce_UINT16;
     vector: GrB_Vector_setElement_UINT16, GrB_Vector_extractElement_UINT16, GrB_Vector_build_UINT16, GrB_Vector_extractTuples_UINT16, GrB_Vector_select_UINT16, GrB_Vector_apply_IndexOp_UINT16, GrB_Vector_assign_UINT16, GrB_Vector_reduce_UINT16;
-    scalar: GrB_Scalar_setElement_UINT16, GrB_Scalar_extractElement_UINT16; monoid: GrB_Monoid_new_UINT16;
+    scalar: GrB_Scalar_setElement_UINT16, GrB_Scalar_extractElement_UINT16; monoid: GrB_Monoid_new_UINT16; iterator: GxB_Iterator_get_UINT16;
 }
 builtin_type! {
     u32, GrB_UINT32,
     matrix: GrB_Matrix_setElement_UINT32, GrB_Matrix_extractElement_UINT32, GrB_Matrix_build_UINT32, GrB_Matrix_extractTuples_UINT32, GrB_Matrix_select_UINT32, GrB_Matrix_apply_IndexOp_UINT32, GrB_Matrix_assign_UINT32, GrB_Matrix_reduce_UINT32;
     vector: GrB_Vector_setElement_UINT32, GrB_Vector_extractElement_UINT32, GrB_Vector_build_UINT32, GrB_Vector_extractTuples_UINT32, GrB_Vector_select_UINT32, GrB_Vector_apply_IndexOp_UINT32, GrB_Vector_assign_UINT32, GrB_Vector_reduce_UINT32;
-    scalar: GrB_Scalar_setElement_UINT32, GrB_Scalar_extractElement_UINT32; monoid: GrB_Monoid_new_UINT32;
+    scalar: GrB_Scalar_setElement_UINT32, GrB_Scalar_extractElement_UINT32; monoid: GrB_Monoid_new_UINT32; iterator: GxB_Iterator_get_UINT32;
 }
 builtin_type! {
     u64, GrB_UINT64,
     matrix: GrB_Matrix_setElement_UINT64, GrB_Matrix_extractElement_UINT64, GrB_Matrix_build_UINT64, GrB_Matrix_extractTuples_UINT64, GrB_Matrix_select_UINT64, GrB_Matrix_apply_IndexOp_UINT64, GrB_Matrix_assign_UINT64, GrB_Matrix_reduce_UINT64;
     vector: GrB_Vector_setElement_UINT64, GrB_Vector_extractElement_UINT64, GrB_Vector_build_UINT64, GrB_Vector_extractTuples_UINT64, GrB_Vector_select_UINT64, GrB_Vector_apply_IndexOp_UINT64, GrB_Vector_assign_UINT64, GrB_Vector_reduce_UINT64;
-    scalar: GrB_Scalar_setElement_UINT64, GrB_Scalar_extractElement_UINT64; monoid: GrB_Monoid_new_UINT64;
+    scalar: GrB_Scalar_setElement_UINT64, GrB_Scalar_extractElement_UINT64; monoid: GrB_Monoid_new_UINT64; iterator: GxB_Iterator_get_UINT64;
 }
 builtin_type! {
     f32, GrB_FP32,
     matrix: GrB_Matrix_setElement_FP32, GrB_Matrix_extractElement_FP32, GrB_Matrix_build_FP32, GrB_Matrix_extractTuples_FP32, GrB_Matrix_select_FP32, GrB_Matrix_apply_IndexOp_FP32, GrB_Matrix_assign_FP32, GrB_Matrix_reduce_FP32;
     vector: GrB_Vector_setElement_FP32, GrB_Vector_extractElement_FP32, GrB_Vector_build_FP32, GrB_Vector_extractTuples_FP32, GrB_Vector_select_FP32, GrB_Vector_apply_IndexOp_FP32, GrB_Vector_assign_FP32, GrB_Vector_reduce_FP32;
-    scalar: GrB_Scalar_setElement_FP32, GrB_Scalar_extractElement_FP32; monoid: GrB_Monoid_new_FP32;
+    scalar: GrB_Scalar_setElement_FP32, GrB_Scalar_extractElement_FP32; monoid: GrB_Monoid_new_FP32; iterator: GxB_Iterator_get_FP32;
 }
 builtin_type! {
     f64, GrB_FP64,
     matrix: GrB_Matrix_setElement_FP64, GrB_Matrix_extractElement_FP64, GrB_Matrix_build_FP64, GrB_Matrix_extractTuples_FP64, GrB_Matrix_select_FP64, GrB_Matrix_apply_IndexOp_FP64, GrB_Matrix_assign_FP64, GrB_Matrix_reduce_FP64;
     vector: GrB_Vector_setElement_FP64, GrB_Vector_extractElement_FP64, GrB_Vector_build_FP64, GrB_Vector_extractTuples_FP64, GrB_Vector_select_FP64, GrB_Vector_apply_IndexOp_FP64, GrB_Vector_assign_FP64, GrB_Vector_reduce_FP64;
-    scalar: GrB_Scalar_setElement_FP64, GrB_Scalar_extractElement_FP64; monoid: GrB_Monoid_new_FP64;
+    scalar: GrB_Scalar_setElement_FP64, GrB_Scalar_extractElement_FP64; monoid: GrB_Monoid_new_FP64; iterator: GxB_Iterator_get_FP64;
 }
 
 // The complex types `GxB_FC32` / `GxB_FC64` are not mapped: the engine has
