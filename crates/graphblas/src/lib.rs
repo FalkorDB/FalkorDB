@@ -129,6 +129,7 @@ pub mod __sealed {
 pub use types::user_defined::UserTypeCell as __UserTypeCell;
 
 mod builtin;
+mod container;
 mod error;
 mod frozen;
 mod handle;
@@ -189,6 +190,7 @@ pub mod vector;
 #[cfg(test)]
 mod tests;
 
+pub use container::{Array, Container, Header, Part};
 pub use error::{Error, ErrorKind, Result};
 pub use frozen::{Freezable, Frozen, FrozenMatrix, FrozenVector};
 pub use index::Indices;
