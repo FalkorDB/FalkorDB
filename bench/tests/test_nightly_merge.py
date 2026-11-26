@@ -2527,6 +2527,33 @@ def test_cov_gate_says_error_when_a_side_or_a_row_is_missing():
         cov_sources({"RETURN 1": 1.0}, {"RETURN 1": 1.0, "arithmetic": 5.0, "reduce": 5.0})
     )
     assert errors == ["2 callgrind row(s) measured on base, not on pr: arithmetic, reduce"]
+    # `bench callgrind` skips a query and still exits 0: a PR-only row has no baseline
+    _, errors = cov_gate.judge(
+        cov_sources({"RETURN 1": 1.0, "reduce": 9_000_000.0}, {"RETURN 1": 1.0})
+    )
+    assert errors == ["1 callgrind row(s) with no baseline instr: reduce"]
+    # ... unless the base's own failure explains it (then it is info, as answered() says)
+    _, errors = cov_gate.judge(
+        cov_sources(
+            {"RETURN 1": 1.0},
+            {"RETURN 1": 1.0},
+            {"RETURN 1": 1.0, "reduce": 5.0},
+            {"RETURN 1": 1.0},
+        ),
+        {"base": {"reduce": "ERR unknown function"}},
+    )
+    assert errors == []
+
+
+def test_cov_gate_does_not_compare_a_row_whose_prerequisite_failed_on_a_side():
+    """`edge create at 200k` needs `bulk edges 200k`: when the base failed to build the
+    200k edges, its row measured an edge create on a small graph, not the same work."""
+    alloc_pr = {"bulk edges 200k": 9e6, "edge create at 200k": 400_000.0}
+    alloc_base = {"edge create at 200k": 10_000.0}  # 40x less: no 200k edges there
+    sources = cov_sources({"RETURN 1": 1.0}, {"RETURN 1": 1.0}, alloc_pr, alloc_base)
+    findings, errors = cov_gate.judge(sources, {"base": {"bulk edges 200k": "ERR out of memory"}})
+    assert ("edge create at 200k [writes]", "alloc_bytes") not in by_name(findings)
+    assert errors == []
 
 
 def write_csv(path, column, values):
@@ -2822,10 +2849,14 @@ def test_a_query_no_side_answers_is_info_and_one_the_pr_broke_is_a_regression():
 
 
 def test_without_the_failed_records_the_same_rows_are_unmeasured():
+    """Nothing explains them: `MATCH all` was measured on the base only, and `reduce`
+    on the PR only (no baseline)."""
     sources, _ = failed_sources()
     _, errors = cov_gate.judge(sources)
     assert errors == [
+        "1 callgrind row(s) with no baseline instr: reduce",
         "1 callgrind row(s) measured on base, not on pr: MATCH all",
+        "1 measure row(s) with no baseline alloc_bytes: reduce",
         "1 measure row(s) measured on base, not on pr: MATCH all",
     ]
 
