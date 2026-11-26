@@ -2352,3 +2352,19 @@ def test_a_run_page_names_each_pass_fail_check_broken_on_the_candidate(tmp_path)
     ]
     assert "https://github.com/FalkorDB/FalkorDB/issues/3512" in page
     assert "<b>x</b>" not in page  # escaped
+
+
+def test_a_run_page_says_what_a_red_check_left_unmeasured(tmp_path):
+    """A regression outranks an error, so `incomplete` is where a red check says what it
+    did not measure (or that the cap cut its findings); the run page shows it."""
+    doc = examples.example("result-soak-both-broken.json")
+    doc["incomplete"] = "s09 <i>did not complete</i>; findings truncated: 50 of 61 kept"
+    night = examples.nightly("red", [doc])
+    assert contract.validate_nightly(night) == []
+    data = tmp_path / "data"
+    store(data, "2026-11-26-300", night, {"trigger": "nightly", "scope": "main"})
+    page = dashboard.run_page(dashboard.load(data)[0], "data", data)
+    assert (
+        "<p class=error>incomplete: s09 &lt;i&gt;did not complete&lt;/i&gt;; findings truncated: "
+        "50 of 61 kept</p>"
+    ) in page

@@ -499,6 +499,10 @@ def summary_markdown(night: dict, status: str, reason: str, environ: Mapping[str
         lines += ["| check | verdict | summary |", "| --- | --- | --- |"]
         for check in checks:
             text = check.get("error") if check.get("verdict") == "error" else check.get("summary")
+            # a regression outranks an error, so a red check's unmeasured parts (and a
+            # cut of its findings) are said only in `incomplete`
+            if isinstance(check.get("incomplete"), str) and check["incomplete"].strip():
+                text = f"{one_line(text, '')} (incomplete: {check['incomplete']})"
             lines.append(
                 f"| {markdown_plain(name_of(check))} | {markdown_plain(one_line(check.get('verdict'), '?'))} "
                 f"| {markdown_plain(one_line(text, ''))} |"
