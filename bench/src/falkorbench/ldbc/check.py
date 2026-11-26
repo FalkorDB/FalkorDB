@@ -686,15 +686,18 @@ class Check:
     # -- result -----------------------------------------------------------
 
     def result(self, *, error: str | None = None) -> dict[str, Any]:
-        """The result.json value: kit.result() over this run's findings and problems."""
-        findings = kit.select(worst_first(self.findings))
+        """The result.json value: kit.result() over this run's findings and problems. It gets
+        every finding, so the cap it applies is reported in `incomplete`; the summary
+        describes the ones it keeps."""
+        findings = worst_first(self.findings)
+        kept = kit.select(findings)
         problems = [*self.problems, *([error] if error else [])]
         return kit.result(
             CHECK,
             self.args,
             started=self.started,
             findings=findings,
-            summary=self.summary_line(kit.verdict(findings, problems), findings, problems),
+            summary=self.summary_line(kit.verdict(kept, problems), kept, problems),
             errors=problems,
             artifacts=self.artifacts,
             issues=ISSUES,
