@@ -196,7 +196,7 @@ matches its rows.
 | `benchmark run finished [w]` | `completed` (1 if every run of the side finished) | candidate 0: at once |
 | `server started [dataset]` | `completed` | the candidate image does not answer PING within 120 s: at once |
 | `<query> [w]` | `completed` (1 if every request of that query returned) | candidate 0, whatever the baseline did. An error reply counts at once (a correctness failure). A timeout counts once it happens in 2 separate runs of the side. In 1 run of the candidate only, the workload is re-run (also when the baseline is broken), and if it does not happen again the row is `info` |
-| `all queries [w]`, `<query> [w]` | `p50_ms` `p95_ms` `p99_ms` (median over the side's finished runs) | past 1.3x **and** past an absolute floor (p50 1 ms, p95 5 ms, p99 15 ms), in the first pass **and** in the re-run. Under 5% writes only `all queries` and a read query's p50 (below) |
+| `all queries [w]`, `<query> [w]` | `p50_ms` `p95_ms` `p99_ms` (median over the side's finished runs of the first pass, the values the finding shows) | past 1.3x **and** past an absolute floor (p50 1 ms, p95 5 ms, p99 15 ms), in the first pass **and** in the re-run. Under 5% writes only `all queries` and a read query's p50 (below) |
 | `throughput [w]` | `throughput` (10,000 / the query phase's seconds; lower is worse) | below 1/1.3 in both passes |
 | `PING max [w]` | `ping_max_ms`: the slowest PING reached in at least 2 of the side's runs, finished or not (the second-highest run maximum) | the candidate froze (a PING over 1 s) in at least 2 runs and its value is above 1.3x the baseline's. One freeze re-runs the workload; freezes as long on the baseline are `info` |
 
