@@ -220,6 +220,16 @@ def test_the_micro_call_runs_only_when_micro_hw_is_planned(select, run_micro):
         ({**HOSTED_ENTRY, "timeout_minutes": True}, "timeout_minutes True"),
         ({**HOSTED_ENTRY, "machine_type": "n4-standard-16"}, "only for runner: vm"),
         ({**HOSTED_ENTRY, "env": {}}, "unknown key(s) env"),
+        # plan.sh's machine-type rules, so a registry edit plan.sh refuses is reported
+        (
+            {**HOSTED_ENTRY, "runner": "vm", "machine_type": "C4 standard 16"},
+            "machine_type 'C4 standard 16' is not a GCE machine type name",
+        ),
+        (
+            {**HOSTED_ENTRY, "runner": "vm", "machine_type": "c4a-standard-16"},
+            "machine_type 'c4a-standard-16' is Arm",
+        ),
+        ({**HOSTED_ENTRY, "runner": "vm", "machine_type": "t2a-standard-8"}, "is Arm"),
     ],
 )
 def test_malformed_entry_is_planned_as_a_stub(entry, why):

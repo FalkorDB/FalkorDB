@@ -43,6 +43,11 @@ RUNNERS = ("vm", "hosted")
 # tests/perf/vm/plan.sh refuses more than 300; the hosted job's limit is 360,
 # and 330 keeps run-check.sh's own `timeout` (and so the exit record) first.
 MAX_TIMEOUT = {"vm": 300, "hosted": 330}
+# tests/perf/vm/plan.sh's machine-type rules: a GCE machine type name, and not an Arm
+# family (create-vm.sh boots x86 Debian and an x64 runner). A type plan.sh would refuse
+# is refused here too, so the night reports it instead of moving the candidate commit.
+MACHINE_TYPE = re.compile(r"[a-z][a-z0-9-]*")
+ARM_FAMILIES = ("c4a-", "n4a-", "t2a-", "a4x-")
 
 
 NO_RESULT = "no result.json"
@@ -92,6 +97,12 @@ def registry_entry(name, entry):
         return invalid(f"machine_type {machine_type!r} is not a string")
     if machine_type and runner != "vm":
         return invalid("machine_type is only for runner: vm")
+    if machine_type and not MACHINE_TYPE.fullmatch(machine_type):
+        return invalid(f"machine_type {machine_type!r} is not a GCE machine type name")
+    if machine_type.startswith(ARM_FAMILIES):
+        return invalid(
+            f"machine_type {machine_type!r} is Arm; the VM image and runner are x86 only"
+        )
     return {
         "check": name,
         "runner": runner,
