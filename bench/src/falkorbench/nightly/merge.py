@@ -250,13 +250,29 @@ def usable(nightly):
     return nightly
 
 
+#: kit.incomplete's note on findings the 50-finding cap left out. A check that only cut
+#: its findings measured everything, so that note alone does not make a night unmeasured.
+TRUNCATED = re.compile(r"(?:^|; )findings truncated: \d+ of \d+ kept$")
+
+
+def unmeasured_part(check):
+    """What a check's `incomplete` says it left unmeasured ("" when nothing): a regression
+    outranks an error, so a red check's unmeasured parts are said there, not in `error`."""
+    note = check.get("incomplete")
+    return TRUNCATED.sub("", note).strip() if isinstance(note, str) else ""
+
+
 def left_unmeasured(nightly):
-    """Whether any check of that night could not measure. A red night can hold
-    one too (a regression outranks an error in the status), and skipping after
-    it would leave that check unmeasured until main moves."""
+    """Whether any check of that night could not measure: an error, or a check whose
+    `incomplete` names parts it did not measure. A red night can hold either (a
+    regression outranks an error in the status), and skipping after it would leave
+    that check unmeasured until main moves."""
     if nightly["status"] == "error":
         return True
-    return any(not isinstance(c, dict) or c.get("verdict") == "error" for c in nightly["checks"])
+    return any(
+        not isinstance(c, dict) or c.get("verdict") == "error" or unmeasured_part(c)
+        for c in nightly["checks"]
+    )
 
 
 def _commit(value):
@@ -425,9 +441,14 @@ def collect(check, artifact, pinned):
     # Every runner records the exit in perf-vm.json, and a `pass` needs that
     # record to say 0: a job cancelled mid-command uploads result.json with no
     # exit status at all.
-    # A regression or error the check wrote still stands.
+    # A regression or error the check wrote still stands, but a regression from a run
+    # that did not end cleanly may not have measured everything: its `incomplete` says
+    # so, so the night is not taken as measured and its waiver is refused.
     if result.get("verdict") == "pass" and clean is not True:
         return stub(check, f"result.json says pass, but {why}")
+    if result.get("verdict") == "regression" and clean is not True:
+        unclean = f"the run did not end cleanly: {why}"
+        result = {**result, "incomplete": "; ".join(filter(None, [result.get("incomplete"), unclean]))}
     note = fallback_note(artifact)
     if note:
         result["summary"] = f"{note}; {result['summary']}"

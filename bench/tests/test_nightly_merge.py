@@ -12,10 +12,12 @@ import math
 import re
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from falkorbench import contract
+from falkorbench import kit
 from falkorbench.nightly import merge
 
 HERE = Path(__file__).resolve().parent
@@ -524,14 +526,19 @@ def test_unplanned_and_internal_artifacts_are_ignored(tmp_path):
 def test_a_pass_from_a_check_that_crashed_is_not_green(tmp_path, ran, verdict, kept):
     """Exit 0 whenever result.json was written (contract §1): a non-zero exit
     or a timeout after writing it means the check crashed, so its `pass` is
-    not a measurement. A regression or error it wrote still stands."""
+    not a measurement. A regression or error it wrote still stands; a regression
+    says in `incomplete` that the run did not end cleanly (it may not have
+    measured everything)."""
     results = tmp_path / "results"
     put(results, "ldbc", result("ldbc", verdict))
     put(results, "ldbc", ran, name="perf-vm.json")
     _, nightly = run_merge(tmp_path, [{"check": "ldbc", "runner": "hosted"}])
     (entry,) = nightly["checks"]
     if kept:
-        assert entry == result("ldbc", verdict)
+        want = result("ldbc", verdict)
+        if verdict == "regression" and ran["command_exit"] != 0:
+            want["incomplete"] = "the run did not end cleanly: the check exited 1"
+        assert entry == want
     else:
         assert entry["verdict"] == "error"
         assert entry["error"].startswith("result.json says pass, but the check ")
@@ -709,10 +716,51 @@ def test_skip_reason_names_the_night_that_measured(tmp_path):
         ),
         history(night("green", commit=OLDER)),  # main moved
         history(night("green", base=OTHER_BASE)),  # a new release
+        # A red check that also left parts unmeasured (a regression outranks the error,
+        # so `incomplete` says it), or one whose run did not end cleanly: retry it.
+        history(
+            night(
+                "red",
+                checks=[
+                    {
+                        "check": "micro-hw",
+                        "verdict": "regression",
+                        "incomplete": "q7 did not answer; findings truncated: 50 of 61 kept",
+                    }
+                ],
+            ),
+            night("green"),
+        ),
+        history(
+            night(
+                "red",
+                checks=[
+                    {
+                        "check": "micro-hw",
+                        "verdict": "regression",
+                        "incomplete": "the run did not end cleanly: the check timed out",
+                    }
+                ],
+            ),
+            night("green"),
+        ),
     ],
 )
 def test_runs_when_anything_is_new_or_unsettled(nights):
     assert merge.skip_reason(nights, CANDIDATE, BASELINE, PLANNED) is None
+
+
+def test_a_red_night_that_only_cut_its_findings_counts_as_measured():
+    """The cap leaves findings unlisted, not unmeasured: kit.result's own note."""
+    regressions = [kit.finding(f"q{i}", "cycles", 3.0, 1.0, "regression") for i in range(52)]
+    args = SimpleNamespace(
+        candidate=CANDIDATE["image"], baseline=BASELINE["image"], mode="nightly", out="out"
+    )
+    measured = kit.result("micro-hw", args, started="2026-11-26T00:00:00Z", findings=regressions,
+                          summary="s", machine_info={})  # fmt: skip
+    assert measured["incomplete"] == "findings truncated: 50 of 52 kept"
+    nights = history(night("red", checks=[measured]), night("green"))
+    assert merge.skip_reason(nights, CANDIDATE, BASELINE, PLANNED) is not None
 
 
 def test_candidate_without_commit_never_skips():
