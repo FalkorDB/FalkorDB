@@ -521,13 +521,15 @@ that start after its CI suites pass:
 | job | runs | judges |
 | --- | --- | --- |
 | `perf` -> `perf-nightly.yml`, `nightly` mode, `gate: true` | the nightly flow: every registered check, gated, with the re-runs a night has | the image against the newest stable release below X.Y+1.0 |
-| `perf-cov` -> `benchmark-cov.yml` | callgrind instructions and allocated bytes (`bench cov-gate`) | the same two images |
+| `perf-cov` -> `benchmark-cov.yml` | callgrind instructions and allocated bytes (`bench cov-gate`) | the image against the base branch tip's queue image (`rc-mg-<merge group base sha>-valkey`), or the same release as `perf` when that image is gone |
 
 `gate: true` is what makes a call the release gate: another caller of
 `perf-nightly.yml` (`/perf`) passes a `mode` too, but no `gate`, and is judged as a
-night is. `ci-gate` requires both in the queue of a version branch and accepts `skipped`
-everywhere else. The queue's required-check timeout must cover the CI and the
-nightly together: about 60 minutes with the VM legs capped at 8
+night is. `ci-gate` requires both in the queue of a version branch when every pull request in
+the merge group comes from this repository (the gate's VM gets compute write access, so a
+fork's code never runs there), and accepts `skipped` everywhere else; a fork in the group
+makes both skip, with a warning that names it. The queue's required-check timeout must cover
+the CI and the nightly together: about 60 minutes with the VM legs capped at 8
 (`tests/perf/vm/README.md`). CI took 20 minutes (run 45357512317) and `perf-cov`
 15 beside the nightly. The 12 soak legs took 32 (run 45873165600), and pokec, ldbc
 and fuzz fit the same two waves (about 35, estimated from their legs' times). A
@@ -540,8 +542,9 @@ cross at > 1.10x with no floor: callgrind repeats to about 0.2%, so this is the
 instrument for #3996's class (1.30x on a query of about 240k instructions, under
 micro-hw's 250k hardware floor). Allocated bytes use micro-hw's Rust rule (> 1.10x
 and > 64 KiB per query, or > 8x and > 4 KiB). Both counters are deterministic for
-an image, so there is no re-run. A side with no rows, or a row measured on the
-base but not on the PR, is an error. On a run of an unchanged engine (benchmark-cov
+an image, so there is no re-run. A side with no rows, or a row measured on one side
+and not the other (unless that side's failed query explains it), is an error; a row
+whose prerequisite (`needs`) failed on a side is not compared. On a run of an unchanged engine (benchmark-cov
 run 45338149817, 111 callgrind rows, 373 allocation rows), instructions moved
 0.995x–1.008x and allocations at most 3.08x at +9 KB: nothing crossed. A call
 measures no C side and runs no coverage; the label's run on main is unchanged.
