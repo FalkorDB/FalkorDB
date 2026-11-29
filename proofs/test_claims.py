@@ -92,6 +92,11 @@ class ParseClaims(unittest.TestCase):
         self.assertEqual((sorted(entries), errors), (['AB-1'], []))
         self.assertIn('### AB-2', entries['AB-1'].body)
 
+    def test_bare_heading_is_an_error(self):
+        errors = claims.parse_claims('## Claims\n\n###\n\nA.\n\n### AB-1\n\nB.\n', 'x')[1]
+        self.assertEqual(len(errors), 1)
+        self.assertIn('x:3: heading `###` under `## Claims` is not a claim ID', errors[0])
+
     def test_bad_heading_and_duplicate_id_are_errors(self):
         md = '## Claims\n\n### AB-1\n\nA.\n\n### AB-1\n\nB.\n\n### AB-1 insert\n\nC.\n'
         errors = claims.parse_claims(md, 'x')[1]
@@ -200,7 +205,8 @@ class Check(unittest.TestCase):
         shutil.rmtree(self.dir, ignore_errors=True)
 
     def git(self, *args):
-        return subprocess.run(['git', '-C', self.repo, '-c', 'user.name=t', '-c', 'user.email=t@t', *args],
+        return subprocess.run(['git', '-C', self.repo, '-c', 'user.name=t', '-c', 'user.email=t@t',
+                               '-c', 'commit.gpgSign=false', *args],
                               check=True, capture_output=True, text=True).stdout.strip()
 
     def write(self, rel, text):
@@ -319,6 +325,14 @@ class Check(unittest.TestCase):
     def test_reflowed_entry_is_not_a_change(self):
         self.edit('proofs/demo/CLAIMS.md', 'Adding zero changes nothing.', 'Adding zero\nchanges   nothing.')
         self.passes()
+
+    def test_unchanged_tag_in_a_non_ascii_file_passes(self):
+        self.write('proofs/demo/Café.lean', 'namespace Demo\ntheorem fast : True := trivial  -- CLAIM: DM-3\nend Demo\n')
+        self.edit('proofs/demo/CLAIMS.md', 'Needs: benchmarked\n\nChecked by: not yet',
+                  'Needs: benchmarked\n\nChecked by: tested (`fast`)')
+        self.base = self.commit()
+        out = self.passes()
+        self.assertIn('2 of 3 claims proved', out)
 
     def test_theorem_moved_to_another_file_unchanged_passes(self):
         self.edit('proofs/demo/Demo.lean', "theorem add_zero' : DM1 Nat.add := by  -- CLAIM: DM-1\n  intro n; rfl\n", '')
@@ -457,7 +471,8 @@ class Gate(unittest.TestCase):
             f.write(text)
 
     def git(self, *args):
-        return subprocess.run(['git', '-C', self.src, '-c', 'user.name=t', '-c', 'user.email=t@t', *args],
+        return subprocess.run(['git', '-C', self.src, '-c', 'user.name=t', '-c', 'user.email=t@t',
+                               '-c', 'commit.gpgSign=false', *args],
                               check=True, capture_output=True, text=True).stdout.strip()
 
     def gate(self, old, new):

@@ -74,7 +74,8 @@ LOOSE_TAG_RE = re.compile(r'-{2,}\s*claims?\s*:\s*[A-Za-z][A-Za-z0-9]*-[0-9]', r
 TAG_TEXT_RE = re.compile(r'\bclaims?\s*:', re.I)
 TAG_TEXT_GREP = r'(^|[^[:alnum:]_])[Cc][Ll][Aa][Ii][Mm][Ss]?[[:space:]]*:'
 CLAIM_HEAD_RE = re.compile(r'(?P<kind>theorem|lemma|def|abbrev)\s+(?P<name>[^\s(:{\[]+)')
-HEADING_RE = re.compile(r'(#{1,3}) (.*)')
+# A heading of level 1-3: hashes, then a space or tab and its title, or nothing (`###` alone).
+HEADING_RE = re.compile(r'(#{1,3})(?:[ \t]+(.*))?')
 FIELD_RE = re.compile(r'(Needs|Checked by|Withdrawn):')
 FENCE_RE = re.compile(r'(```|~~~)')
 MODIFIER_TAIL_RE = re.compile(r'(?:private|protected|noncomputable|partial|unsafe|nonrec)\Z')
@@ -139,12 +140,12 @@ def parse_claims(text, path):
         if entry:
             entries[entry.id] = entry.finish()
             entry = None
-        level, title = len(h.group(1)), h.group(2).strip()
+        level, title = len(h.group(1)), (h.group(2) or '').strip()
         if level < 3:
             section = title if level == 2 else None
         elif section == 'Claims':
             if not ID_RE.fullmatch(title):
-                errors.append(f'{path}:{n}: heading `### {title}` under `## Claims` is not a claim ID '
+                errors.append(f'{path}:{n}: heading `{line}` under `## Claims` is not a claim ID '
                               f'(such as `BT-1`)')
             elif title in entries:
                 errors.append(f'{path}:{n}: claim {title} has a second entry (the first is at line '
@@ -319,7 +320,8 @@ def head_state(proofs, project):
 
 
 def git(top, *args, ok=(0,)):
-    r = subprocess.run(['git', '-C', top, *args], capture_output=True, text=True)
+    r = subprocess.run(['git', '-C', top, *args], capture_output=True, text=True, encoding='utf-8',
+                       errors='surrogateescape')
     if r.returncode not in ok:
         sys.exit(f'claims.py: git {" ".join(args)} failed: {r.stderr.strip()}')
     return r.stdout
@@ -335,8 +337,10 @@ def base_states(proofs, base, projects):
     rel = os.path.relpath(os.path.realpath(proofs), os.path.realpath(top)).replace(os.sep, '/')
     prefix = '' if rel == '.' else rel + '/'
     specs = [f'{prefix}{p}/' for p in projects]
-    listed = git(top, 'ls-tree', '-r', '--name-only', sha, '--', *specs).split('\n') if specs else []
-    hits = set(git(top, 'grep', '-l', '-E', TAG_TEXT_GREP, sha, '--', *specs, ok=(0, 1)).split('\n')) if specs else set()
+    # NUL-separated, so paths come raw: by default git quotes a path with a non-ASCII
+    # character (`"proofs/demo/Caf\303\251.lean"`), which would match no project.
+    listed = git(top, 'ls-tree', '-r', '-z', '--name-only', sha, '--', *specs).split('\0') if specs else []
+    hits = set(git(top, 'grep', '-l', '-z', '-E', TAG_TEXT_GREP, sha, '--', *specs, ok=(0, 1)).split('\0')) if specs else set()
     out = {}
     for p in projects:
         mine = [f[len(prefix):] for f in listed if f.startswith(f'{prefix}{p}/')]
