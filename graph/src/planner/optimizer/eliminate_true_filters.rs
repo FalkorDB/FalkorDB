@@ -83,7 +83,7 @@ fn expr_has_parameter(
 
 /// Clone the expression tree, replacing `ExprIR::Parameter(name)` nodes
 /// with their evaluated constant values from `params`.
-fn substitute_params(
+pub(super) fn substitute_params(
     expr: &DynTree<ExprIR<Variable>>,
     params: &HashMap<String, Value>,
     traverser: &mut Bfs,
