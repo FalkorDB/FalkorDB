@@ -193,11 +193,11 @@ def rebuild_plan(tag: str, sha: str, latest: bool, releases: Optional[Iterable[d
     return _named_plan(tag, lambda repo, server: f"{GHCR}/{repo}:rc-rebuild-{sha}-{server}", latest)
 
 
-def compose_plan(version: str, releases: Iterable[dict]) -> list:
-    """falkordb-compose:<version>, and :latest where latest* moves."""
+def compose_plan(version: str, latest: bool) -> list:
+    """falkordb-compose:<version>, and :latest when the image release moves latest."""
     check_version(version)
     tags = [f"{COMPOSE_REPO}:{version}"]
-    if moves_latest(version, releases):
+    if latest:
         tags.append(f"{COMPOSE_REPO}:latest")
     return [ComposePublish(version, tuple(tags))]
 
@@ -439,6 +439,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p = sub.add_parser("release", help="release tags from the queue's rc-mg-<sha> images")
     p.add_argument("--version", required=True, help="X.Y.Z or X.Y.Z-pre, no leading v")
     p.add_argument("--sha", required=True)
+    p.add_argument("--github-output", help="write the computed latest decision to this GitHub Actions output file")
 
     p = sub.add_parser("rebuild", help="release-image.yml's tags from its rc-rebuild-<sha> images")
     p.add_argument("--tag", required=True)
@@ -452,6 +453,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     p = sub.add_parser("compose", help="the server + browser compose app, as falkordb-compose")
     p.add_argument("--version", required=True)
+    p.add_argument("--latest", action="store_true", help="also tag latest, using the image job's decision")
 
     for p in sub.choices.values():
         p.add_argument("--execute", action="store_true", help="push; without it, only print the plan")
@@ -462,11 +464,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             plan = edge_plan(args.sha)
         elif args.channel == "release":
             plan = release_plan(args.version, args.sha, fetch_releases())
+            if args.github_output:
+                latest = any(
+                    isinstance(step, Retag) and any(tag.endswith(":latest") for tag in step.tags)
+                    for step in plan
+                )
+                with Path(args.github_output).open("a", encoding="utf-8") as output:
+                    output.write(f"latest={str(latest).lower()}\n")
         elif args.channel == "rebuild":
             releases = fetch_releases() if args.latest else None
             plan = rebuild_plan(args.tag, args.sha, args.latest, releases)
         elif args.channel == "compose":
-            plan = compose_plan(args.version, fetch_releases())
+            plan = compose_plan(args.version, args.latest)
         else:
             if args.execute and not args.images:
                 raise PlanError("--execute needs --images")

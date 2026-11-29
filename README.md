@@ -71,14 +71,14 @@ When the browser asks, sign in to host `falkordb`, port `6379`.
 If you only need the server, run `falkordb/falkordb-server`:
 
 ```
-docker run -p 6379:6379 -it --rm -v ./data:/var/lib/falkordb/data falkordb/falkordb-server
+docker run -p 127.0.0.1:6379:6379 -it --rm -v ./data:/var/lib/falkordb/data falkordb/falkordb-server
 ```
 
 The all-in-one `falkordb/falkordb` image (server and browser in one container)
 is still published:
 
 ```
-docker run -p 6379:6379 -p 3000:3000 -it --rm -v ./data:/var/lib/falkordb/data falkordb/falkordb
+docker run -p 127.0.0.1:6379:6379 -p 127.0.0.1:3000:3000 -it --rm -v ./data:/var/lib/falkordb/data falkordb/falkordb
 ```
 
 If `./data` was written by a Redis image of FalkorDB and the image you run is a
