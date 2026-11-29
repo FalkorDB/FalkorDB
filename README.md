@@ -68,6 +68,13 @@ docker run -p 6379:6379 -p 3000:3000 -it --rm -v ./data:/var/lib/falkordb/data f
 If `./data` was written by a Redis image of FalkorDB and the image you run is a
 Valkey one, see [Moving a data volume from Redis to Valkey](docs/valkey-migration.md).
 
+Or run the server and the browser as separate containers with Docker Compose
+(a version that supports `oci://` sources); sign in to host `falkordb`, port `6379`:
+
+```
+docker compose -f oci://docker.io/falkordb/falkordb-compose:latest up -d
+```
+
 ### Step 2
 
 Then, open your browser and navigate to `http://localhost:3000`.

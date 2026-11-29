@@ -7,6 +7,7 @@ Every publishing workflow gets its tags from here:
   release  release-tag.yml   the queue's rc-mg-<sha>-<server> → <version>[, latest]
   rebuild  release-image.yml rc-rebuild-<sha>-<server> → <tag>[, latest]
   per-os   release-tag.yml   per-OS server image archives → <version>-<os>-<server>
+  compose  release-tag.yml   build/compose/compose.yaml → falkordb-compose:<version>[, latest]
 
 The server is always the last part of a tag, and a tag with no server means
 Valkey. Every public tag is a multi-arch index, so none names an architecture.
@@ -53,6 +54,10 @@ PER_OS = (
 
 SERVER_LABEL = "com.falkordb.server.name"
 
+# The server + browser compose app, published as an OCI artifact. Docker Hub only.
+COMPOSE_FILE = Path(__file__).resolve().parent / "compose" / "compose.yaml"
+COMPOSE_REPO = f"{DOCKER_HUB}/falkordb-compose"
+
 VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$")
 ARCHIVE_RE = re.compile(
     r"^falkordb-server-(?P<os>[a-z0-9]+)-(?P<server>[a-z]+)-(?P<arch>[a-z0-9]+)\.tar$"
@@ -80,6 +85,17 @@ class Assemble:
     server: str
     archives: tuple  # ((arch, path), ...)
     tags: tuple  # (ghcr tag, docker hub tag)
+
+
+@dataclass(frozen=True)
+class ComposePublish:
+    """Publish COMPOSE_FILE, its images pinned by digest, as each of `tags`.
+
+    `version` is the falkordb-server tag the published app runs.
+    """
+
+    version: str
+    tags: tuple
 
 
 # --- versions -----------------------------------------------------------------
@@ -175,6 +191,15 @@ def rebuild_plan(tag: str, sha: str, latest: bool, releases: Optional[Iterable[d
                 "with a published GitHub release"
             )
     return _named_plan(tag, lambda repo, server: f"{GHCR}/{repo}:rc-rebuild-{sha}-{server}", latest)
+
+
+def compose_plan(version: str, releases: Iterable[dict]) -> list:
+    """falkordb-compose:<version>, and :latest where latest* moves."""
+    check_version(version)
+    tags = [f"{COMPOSE_REPO}:{version}"]
+    if moves_latest(version, releases):
+        tags.append(f"{COMPOSE_REPO}:latest")
+    return [ComposePublish(version, tuple(tags))]
 
 
 def _named_plan(name: str, source: Callable, latest: bool) -> list:
@@ -277,9 +302,27 @@ def hub_copy_command(step: Assemble, digest: str) -> list:
     return ["docker", "buildx", "imagetools", "create", "-t", hub_tag, f"{repository(ghcr_tag)}@{digest}"]
 
 
+def compose_commands(step: ComposePublish) -> list:
+    """One `docker compose publish` per tag. --resolve-image-digests adds a
+    layer pinning every image to the digest its tag holds right now, so the
+    artifact keeps running exactly what was released."""
+    return [
+        ["env", f"FALKORDB_VERSION={step.version}",
+         "docker", "compose", "-f", str(COMPOSE_FILE), "publish",
+         "--resolve-image-digests", "--with-env", "--yes", tag]
+        for tag in step.tags
+    ]
+
+
 def print_plan(plan: Sequence, out=sys.stdout) -> None:
     for step in plan:
-        if isinstance(step, Retag):
+        if isinstance(step, ComposePublish):
+            print(f"# {COMPOSE_FILE.name} (falkordb-server:{step.version})", file=out)
+            for tag in step.tags:
+                print(f"#   -> {tag}", file=out)
+            for cmd in compose_commands(step):
+                print(shlex.join(cmd), file=out)
+        elif isinstance(step, Retag):
             print(f"# {step.source} ({step.server})", file=out)
             for tag in step.tags:
                 print(f"#   -> {tag}", file=out)
@@ -352,13 +395,19 @@ def execute(plan: Sequence, runner: Callable = run, workdir: Optional[Path] = No
     # whole publish, not the half after it.
     digests = {}
     for step in plan:
-        if isinstance(step, Retag):
+        if isinstance(step, ComposePublish):
+            # The server image the app names must already be published.
+            digest_of(f"{DOCKER_HUB}/falkordb-server:{step.version}", runner)
+        elif isinstance(step, Retag):
             digests[step] = check_source(step, runner)
         else:
             for arch, path in step.archives:
                 check_archive(step, arch, path, runner)
     for step in plan:
-        if isinstance(step, Retag):
+        if isinstance(step, ComposePublish):
+            for cmd in compose_commands(step):
+                runner(cmd)
+        elif isinstance(step, Retag):
             # From the digest just checked, not the tag, which could move.
             runner(retag_command(step, f"{repository(step.source)}@{digests[step]}"))
         else:
@@ -401,6 +450,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p.add_argument("--version", required=True)
     p.add_argument("--images", help="directory holding the archives (required with --execute)")
 
+    p = sub.add_parser("compose", help="the server + browser compose app, as falkordb-compose")
+    p.add_argument("--version", required=True)
+
     for p in sub.choices.values():
         p.add_argument("--execute", action="store_true", help="push; without it, only print the plan")
 
@@ -413,6 +465,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         elif args.channel == "rebuild":
             releases = fetch_releases() if args.latest else None
             plan = rebuild_plan(args.tag, args.sha, args.latest, releases)
+        elif args.channel == "compose":
+            plan = compose_plan(args.version, fetch_releases())
         else:
             if args.execute and not args.images:
                 raise PlanError("--execute needs --images")
