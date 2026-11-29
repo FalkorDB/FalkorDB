@@ -59,7 +59,23 @@ Our goal is to build a high-performance Knowledge Graph tailored for Large Langu
 
 ### Step 1
 
-To quickly try out FalkorDB, launch an instance using docker:
+To run FalkorDB with the FalkorDB Browser, use Docker Compose (the preferred
+way; it needs a version that supports `oci://` sources):
+
+```
+docker compose -f oci://docker.io/falkordb/falkordb-compose:latest up -d
+```
+
+When the browser asks, sign in to host `falkordb`, port `6379`.
+
+If you only need the server, run `falkordb/falkordb-server`:
+
+```
+docker run -p 6379:6379 -it --rm -v ./data:/var/lib/falkordb/data falkordb/falkordb-server
+```
+
+The all-in-one `falkordb/falkordb` image (server and browser in one container)
+is still published:
 
 ```
 docker run -p 6379:6379 -p 3000:3000 -it --rm -v ./data:/var/lib/falkordb/data falkordb/falkordb
@@ -67,13 +83,6 @@ docker run -p 6379:6379 -p 3000:3000 -it --rm -v ./data:/var/lib/falkordb/data f
 
 If `./data` was written by a Redis image of FalkorDB and the image you run is a
 Valkey one, see [Moving a data volume from Redis to Valkey](docs/valkey-migration.md).
-
-Or run the server and the browser as separate containers with Docker Compose
-(a version that supports `oci://` sources); sign in to host `falkordb`, port `6379`:
-
-```
-docker compose -f oci://docker.io/falkordb/falkordb-compose:latest up -d
-```
 
 ### Step 2
 
