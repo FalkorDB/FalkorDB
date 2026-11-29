@@ -43,7 +43,7 @@ use orx_tree::{Bfs, Dfs, DynNode, DynTree, NodeRef, PostOrder};
 
 use crate::{
     graph::graph::Graph,
-    parser::ast::{ExprIR, QueryExpr, QueryNode, Variable},
+    parser::ast::{ExprIR, QueryExpr, QueryNode, VarKey, Variable},
     runtime::{functions::FnType, value::Value},
     tree,
 };
@@ -158,14 +158,14 @@ fn try_seek_rewrite(
     if children.len() < 2 {
         return None;
     }
-    let child_vars: Vec<HashSet<u32>> = children.iter().map(collect_subtree_variables).collect();
+    let child_vars: Vec<HashSet<VarKey>> = children.iter().map(collect_subtree_variables).collect();
 
     for (bi, branch) in children.iter().enumerate() {
         let Some((chain_filters, scan, scan_node)) = scan_chain(branch) else {
             continue;
         };
-        let p = scan_node.alias.id;
-        let others: HashSet<u32> = child_vars
+        let p = scan_node.alias.key();
+        let others: HashSet<VarKey> = child_vars
             .iter()
             .enumerate()
             .filter(|(i, _)| *i != bi)
@@ -421,11 +421,11 @@ fn has_non_deterministic(expr: &DynTree<ExprIR<Variable>>) -> bool {
 /// (`id(p)`, `p` itself): a seek key must not depend on the scanned node.
 fn reads_node_bare(
     expr: &DynTree<ExprIR<Variable>>,
-    p: u32,
+    p: VarKey,
 ) -> bool {
     expr.root().indices::<Bfs>().any(|idx| {
         let node = expr.node(idx);
-        matches!(node.data(), ExprIR::Variable(v) if v.id == p)
+        matches!(node.data(), ExprIR::Variable(v) if v.key() == p)
             && !node
                 .parent()
                 .is_some_and(|parent| matches!(parent.data(), ExprIR::Property(_)))
