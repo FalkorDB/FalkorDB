@@ -93,6 +93,7 @@ Several passes collapse an edge, a bound edge or a variable-length path when nob
 | `routesScoped_sound` | Push-down routing by `(id, scope)` only pushes where the variable is bound | `Passes.lean` |
 | `applyAll_sound` | Pass-by-pass correctness gives correctness of `optimize` | `Sequence.lean` |
 | `absorb_correct` | Absorbing edge filters into a var-length traverse keeps the rows (per-edge reading) | `Sequence.lean` |
+| `replaceHJ_eq` | `replace_cartesian_with_hash_join`'s early return (no `Filter` over a `CartesianProduct`) gives the same plan as the full rebuild | `Sequence.lean` |
 
 ### How `push_cp_left` is proved
 

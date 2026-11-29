@@ -9,6 +9,8 @@
   congruence `R` + sound local rewrites ⇒ the rebuilt tree is `R`-equal);
   `rebuildHJ_fires`: the rewrite is applied wherever it fires, also over a
   CartesianProduct with an `Argument` below (no guard since #3930).
+* `replaceHJ_eq` (#3468): returning early when `has_filter_over_cartesian` (`hasFOC`) is
+  false gives the same plan as the rebuild (`rebuildHJ_noFOC`).
 * `rebuildCP_*`: identity off the target; at the target the CartesianProduct
   children are permuted (`splitCP_perm`) with the conjunct over the extracted ones.
 * `findVlt_spec`, `absorb_correct`: under the per-edge reading of an edge-only
@@ -149,6 +151,54 @@ theorem rebuildHJ_fires (rw : T D → Option (T D)) (fuel : Nat) (t t' : T D) (h
     rebuildHJ rw (fuel + 1) t = rebuildHJ rw fuel t' := by
   cases t with
   | node d cs => rw [rebuildHJ, h]
+
+/-! ## `replace_cartesian_with_hash_join`'s early return (#3468) -/
+
+/-- `rebuild_with_hash_joins` tries `try_hash_join_rewrite` (`tj`) only at a node `foc`
+accepts (a `Filter` whose child 0 is a `CartesianProduct`). -/
+def gateHJ (foc : T D → Bool) (tj : T D → Option (T D)) (t : T D) : Option (T D) :=
+  if foc t then tj t else none
+
+/-- `has_filter_over_cartesian`: some node of the subtree, the root included, is `foc`. -/
+def hasFOC (foc : T D → Bool) : T D → Bool
+  | .node d cs => foc (.node d cs) || cs.attach.any fun ⟨c, _⟩ => hasFOC foc c
+termination_by t => sizeOf t
+decreasing_by simp_wf; have := List.sizeOf_lt_of_mem ‹_ ∈ cs›; omega
+
+/-- With no `Filter -> CartesianProduct` anywhere, the rebuild is a plain copy. -/
+theorem rebuildHJ_noFOC (foc : T D → Bool) (tj : T D → Option (T D)) :
+    ∀ fuel t, hasFOC foc t = false → rebuildHJ (gateHJ foc tj) fuel t = t
+  | 0, t, _ => by rw [rebuildHJ]
+  | fuel + 1, .node d cs, h => by
+    rw [hasFOC] at h
+    simp only [Bool.or_eq_false_iff, List.any_eq_false] at h
+    have hcs : ∀ c ∈ cs, hasFOC foc c = false := fun c hc => by
+      have := h.2 ⟨c, hc⟩ (List.mem_attach _ _)
+      simpa using this
+    have ih : ∀ c ∈ cs, rebuildHJ (gateHJ foc tj) (fuel + 1) c = c := fun c hc =>
+      rebuildHJ_noFOC foc tj (fuel + 1) c (hcs c hc)
+    have hn : gateHJ foc tj (.node d cs) = none := by simp [gateHJ, h.1]
+    rw [rebuildHJ, hn]
+    simp only
+    congr 1
+    rw [List.attach_map_val (f := fun x => rebuildHJ (gateHJ foc tj) (fuel + 1) x),
+      List.map_congr_left ih, List.map_id']
+termination_by fuel t => (fuel, sizeOf t)
+decreasing_by simp_wf; have := List.sizeOf_lt_of_mem ‹_ ∈ cs›; right; omega
+
+/-- `replace_cartesian_with_hash_join`: return early when `has_filter_over_cartesian` is false,
+else rebuild. -/
+def replaceHJ (foc : T D → Bool) (tj : T D → Option (T D)) (fuel : Nat) (t : T D) : T D :=
+  if hasFOC foc t then rebuildHJ (gateHJ foc tj) fuel t else t
+
+/-- The early return (#3468) changes nothing: the pass equals the unconditional rebuild, so
+`rebuildHJ_sound` / `rebuildHJ_fires` carry over unchanged. -/
+theorem replaceHJ_eq (foc : T D → Bool) (tj : T D → Option (T D)) (fuel : Nat) (t : T D) :
+    replaceHJ foc tj fuel t = rebuildHJ (gateHJ foc tj) fuel t := by
+  unfold replaceHJ
+  cases h : hasFOC foc t with
+  | true => rfl
+  | false => exact (rebuildHJ_noFOC foc tj fuel t h).symm
 
 /-! ## `rebuild_with_cp_split` -/
 
