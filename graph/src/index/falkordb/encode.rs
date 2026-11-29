@@ -15,7 +15,7 @@
 //! coercion inherits RediSearch's precision limit for integer magnitudes
 //! `>= 2^53`; it is documented here and a wider key is a future refinement.
 
-use std::sync::Arc;
+use arcstr::ArcStr;
 
 use crate::runtime::value::Value;
 
@@ -73,7 +73,7 @@ pub enum ColumnKey {
     /// The key of a [`Scalar`](KeyKind::Scalar) or [`Array`](KeyKind::Array) tuple.
     Encoded(u64),
     /// The key of a [`Tag`](KeyKind::Tag) or [`TagArray`](KeyKind::TagArray) tuple.
-    Tag(Arc<String>),
+    Tag(ArcStr),
 }
 
 impl KeyKind {
@@ -222,10 +222,7 @@ mod tests {
     #[test]
     fn nan_and_non_numeric_reject() {
         assert_eq!(encode_numeric(&Value::Float(f64::NAN)), None);
-        assert_eq!(
-            encode_numeric(&Value::String(std::sync::Arc::new("x".to_string()))),
-            None
-        );
+        assert_eq!(encode_numeric(&Value::String(ArcStr::from("x"))), None);
     }
 
     /// The encoded order must agree with the evaluator's own `compare_value`, because the index

@@ -9,6 +9,8 @@
 pub mod data_structures;
 
 #[cfg(feature = "index-falkordb")]
+use arcstr::ArcStr;
+#[cfg(feature = "index-falkordb")]
 pub mod cch;
 
 #[cfg(feature = "index-falkordb")]
@@ -55,7 +57,7 @@ pub mod versioned;
 #[must_use]
 pub fn unsupported_by_native_index(
     entity: &str,
-    label: &std::sync::Arc<String>,
+    label: &ArcStr,
     query: &crate::index::IndexQuery<crate::runtime::value::Value>,
 ) -> String {
     format!(
@@ -209,7 +211,7 @@ fn union_unindexable(
 fn union_members<'a>(
     children: &'a [crate::index::IndexQuery<crate::runtime::value::Value>],
     top_level: bool,
-    out: &mut Vec<(&'a std::sync::Arc<String>, bool)>,
+    out: &mut Vec<(&'a ArcStr, bool)>,
 ) {
     use crate::index::IndexQuery as Q;
     for child in children {
@@ -225,6 +227,7 @@ fn union_members<'a>(
 
 #[cfg(all(test, feature = "index-falkordb"))]
 mod tests {
+    use arcstr::ArcStr;
     use std::sync::Arc;
 
     use super::describe_predicate;
@@ -236,7 +239,7 @@ mod tests {
         v: i64,
     ) -> Q<Value> {
         Q::Equal {
-            key: Arc::new(attr.to_string()),
+            key: ArcStr::from(attr),
             value: Value::Int(v),
         }
     }
@@ -246,7 +249,7 @@ mod tests {
         v: i64,
     ) -> Q<Value> {
         Q::Range {
-            key: Arc::new(attr.to_string()),
+            key: ArcStr::from(attr),
             min: Some(Value::Int(v)),
             max: None,
             include_min: false,
@@ -259,7 +262,7 @@ mod tests {
         values: Vec<Value>,
     ) -> Q<Value> {
         Q::InList {
-            key: Arc::new(attr.to_string()),
+            key: ArcStr::from(attr),
             list: Value::List(Arc::new(values.into_iter().collect())),
         }
     }
@@ -277,10 +280,7 @@ mod tests {
             describe_predicate(&unindexable),
             "an IN list on `a` with a List value"
         );
-        let mixed = in_list(
-            "a",
-            vec![Value::Int(1), Value::String(Arc::new("x".to_string()))],
-        );
+        let mixed = in_list("a", vec![Value::Int(1), Value::String(ArcStr::from("x"))]);
         assert_eq!(describe_predicate(&mixed), "an IN list on `a`");
     }
 
@@ -289,12 +289,12 @@ mod tests {
     #[test]
     fn a_null_operand_is_not_named_as_the_gap() {
         let null_eq = Q::Equal {
-            key: Arc::new("a".to_string()),
+            key: ArcStr::from("a"),
             value: Value::Null,
         };
         assert_eq!(describe_predicate(&null_eq), "equality on `a`");
         let null_range = Q::Range {
-            key: Arc::new("a".to_string()),
+            key: ArcStr::from("a"),
             min: Some(Value::Null),
             max: None,
             include_min: true,
@@ -313,7 +313,7 @@ mod tests {
         let unindexable = Q::Or(vec![
             eq("a", 1),
             Q::Equal {
-                key: Arc::new("a".to_string()),
+                key: ArcStr::from("a"),
                 value: list(),
             },
         ]);
@@ -327,8 +327,8 @@ mod tests {
         let servable = Q::Or(vec![
             eq("a", 1),
             Q::Equal {
-                key: Arc::new("a".to_string()),
-                value: Value::String(Arc::new("x".to_string())),
+                key: ArcStr::from("a"),
+                value: Value::String(ArcStr::from("x")),
             },
         ]);
         assert_eq!(describe_predicate(&servable), "a union of 2 members on `a`");

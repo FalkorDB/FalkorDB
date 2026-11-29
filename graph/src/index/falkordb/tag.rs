@@ -21,9 +21,9 @@
 //! version and added to another — carry the string ([`ColumnKey::Tag`],
 //! [`EncodedTuples::tags`]), the same key every version stores.
 
+use arcstr::ArcStr;
 use std::cmp::{self, Ordering};
 use std::ops::{Bound, RangeBounds};
-use std::sync::Arc;
 
 use super::data_structures::cow_btree::{StrBounds, StrRanges, StrTree};
 use super::encode::{ColumnKey, KeyKind};
@@ -38,7 +38,7 @@ use crate::runtime::value::Value;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StrSel {
     /// These strings, sorted and distinct.
-    Set(Vec<Arc<String>>),
+    Set(Vec<ArcStr>),
     /// Every string between these bounds, in byte (codepoint) order.
     Window(StrBounds),
 }
@@ -46,7 +46,7 @@ pub enum StrSel {
 impl StrSel {
     /// The strings `strings`, sorted and distinct.
     #[must_use]
-    pub fn set(mut strings: Vec<Arc<String>>) -> Self {
+    pub fn set(mut strings: Vec<ArcStr>) -> Self {
         strings.sort_unstable();
         strings.dedup();
         Self::Set(strings)
@@ -61,12 +61,12 @@ impl StrSel {
     /// The strings from `min` to `max`, each end included or not; `None` leaves that side open.
     #[must_use]
     pub fn window(
-        min: Option<Arc<String>>,
-        max: Option<Arc<String>>,
+        min: Option<ArcStr>,
+        max: Option<ArcStr>,
         include_min: bool,
         include_max: bool,
     ) -> Self {
-        let bound = |v: Option<Arc<String>>, inclusive: bool| match v {
+        let bound = |v: Option<ArcStr>, inclusive: bool| match v {
             None => Bound::Unbounded,
             Some(v) if inclusive => Bound::Included(v),
             Some(v) => Bound::Excluded(v),
@@ -102,7 +102,7 @@ impl StrSel {
     #[must_use]
     pub fn contains(
         &self,
-        s: &Arc<String>,
+        s: &ArcStr,
     ) -> bool {
         match self {
             Self::Set(strings) => strings.binary_search(s).is_ok(),
@@ -141,8 +141,8 @@ fn is_empty_window((lo, hi): &StrBounds) -> bool {
 
 /// Lower ends in the order they start: from the very start, then at a key, then just past it.
 fn cmp_lo(
-    a: &Bound<Arc<String>>,
-    b: &Bound<Arc<String>>,
+    a: &Bound<ArcStr>,
+    b: &Bound<ArcStr>,
 ) -> Ordering {
     match (a, b) {
         (Bound::Unbounded, Bound::Unbounded) => Ordering::Equal,
@@ -156,8 +156,8 @@ fn cmp_lo(
 
 /// Upper ends in the order they end: just before a key, then at it, then at the very end.
 fn cmp_hi(
-    a: &Bound<Arc<String>>,
-    b: &Bound<Arc<String>>,
+    a: &Bound<ArcStr>,
+    b: &Bound<ArcStr>,
 ) -> Ordering {
     match (a, b) {
         (Bound::Unbounded, Bound::Unbounded) => Ordering::Equal,
@@ -222,7 +222,7 @@ impl TagIndex {
     pub fn rows_at(
         &self,
         kind: KeyKind,
-        s: &Arc<String>,
+        s: &ArcStr,
     ) -> DocIter {
         DocIter::Strings(Box::new(StrRanges::new(
             self.tree(kind),
@@ -247,7 +247,7 @@ impl TagIndex {
 }
 
 /// `tuples` sorted and distinct, as the tree takes them. The strings are shared, not copied.
-fn sorted_keys(tuples: &[(Arc<String>, u64)]) -> Vec<(Arc<String>, u64)> {
+fn sorted_keys(tuples: &[(ArcStr, u64)]) -> Vec<(ArcStr, u64)> {
     let mut keys = tuples.to_vec();
     keys.sort_unstable();
     keys.dedup();
@@ -256,7 +256,7 @@ fn sorted_keys(tuples: &[(Arc<String>, u64)]) -> Vec<(Arc<String>, u64)> {
 
 impl RangeKind for TagIndex {
     type Keys = StrSel;
-    type Element = Arc<String>;
+    type Element = ArcStr;
 
     /// A string goes in the tag tree, and a list's string elements in the tag array tree, each
     /// keyed on the string itself. Not deduplicated, as
@@ -324,7 +324,7 @@ impl RangeKind for TagIndex {
     /// A point lookup into the array tree.
     fn lists_holding(
         &self,
-        element: &Arc<String>,
+        element: &ArcStr,
     ) -> DocIter {
         self.rows_at(KeyKind::TagArray, element)
     }
@@ -337,7 +337,7 @@ impl RangeKind for TagIndex {
     }
 
     fn is_list_holding(
-        element: &Arc<String>,
+        element: &ArcStr,
         value: &Value,
     ) -> bool {
         matches!(
@@ -354,10 +354,11 @@ mod tests {
     use super::super::range::RangeIndex;
     use super::*;
     use crate::index::IndexQuery;
+    use std::sync::Arc;
     use thin_vec::ThinVec;
 
-    fn s(x: &str) -> Arc<String> {
-        Arc::new(x.to_string())
+    fn s(x: &str) -> ArcStr {
+        ArcStr::from(x)
     }
 
     fn val(x: &str) -> Value {
@@ -368,7 +369,7 @@ mod tests {
         Value::List(Arc::new(xs.iter().map(|x| val(x)).collect::<ThinVec<_>>()))
     }
 
-    fn attr() -> Arc<String> {
+    fn attr() -> ArcStr {
         s("v")
     }
 

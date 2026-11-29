@@ -9,8 +9,8 @@
 //! the buffer, `GRAPH.BULK` after each token. One application per unit instead of one per write
 //! call.
 
+use arcstr::ArcStr;
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use crate::{entity_type::EntityType, runtime::value::Value};
 
@@ -64,8 +64,8 @@ impl IndexChanges {
     pub(crate) fn remove(
         &mut self,
         index: &FalkorDbIndex,
-        label: &Arc<String>,
-        attr: &Arc<String>,
+        label: &ArcStr,
+        attr: &ArcStr,
         value: &Value,
         id: u64,
     ) {
@@ -77,8 +77,8 @@ impl IndexChanges {
     pub(crate) fn add(
         &mut self,
         index: &FalkorDbIndex,
-        label: &Arc<String>,
-        attr: &Arc<String>,
+        label: &ArcStr,
+        attr: &ArcStr,
         value: &Value,
         id: u64,
     ) {
@@ -91,8 +91,8 @@ impl IndexChanges {
     fn push(
         &mut self,
         index: &FalkorDbIndex,
-        label: &Arc<String>,
-        attr: &Arc<String>,
+        label: &ArcStr,
+        attr: &ArcStr,
         value: &Value,
         id: u64,
         add: bool,
@@ -321,7 +321,7 @@ mod tests {
         add: bool,
     ) -> IndexWrite {
         IndexWrite {
-            key: ColumnKey::Tag(Arc::new(s.to_string())),
+            key: ColumnKey::Tag(ArcStr::from(s)),
             id,
             kind: KeyKind::Tag,
             add,
@@ -335,10 +335,8 @@ mod tests {
         let (mut removes, mut adds) = (EncodedTuples::default(), EncodedTuples::default());
         let mut log = vec![tag("b", 7, true), tag("a", 7, false), tag("b", 7, false)];
         last_write_wins(&mut log, &mut removes, &mut adds);
-        let tuples = |v: &[(&str, u64)]| -> Vec<(Arc<String>, u64)> {
-            v.iter()
-                .map(|&(s, d)| (Arc::new(s.to_string()), d))
-                .collect()
+        let tuples = |v: &[(&str, u64)]| -> Vec<(ArcStr, u64)> {
+            v.iter().map(|&(s, d)| (ArcStr::from(s), d)).collect()
         };
         assert_eq!(removes.tags(KeyKind::Tag), &tuples(&[("a", 7), ("b", 7)]));
         assert!(adds.is_empty());

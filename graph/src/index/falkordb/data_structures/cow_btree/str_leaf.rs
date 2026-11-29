@@ -18,6 +18,8 @@
 use std::cmp::Ordering;
 use std::sync::Arc;
 
+use arcstr::ArcStr;
+
 use super::page::{Combined, Page, PageInsert, Tuple};
 
 /// Most tuples one page holds.
@@ -332,7 +334,7 @@ fn split_groups(
 }
 
 /// `tuples` (sorted, distinct) as groups.
-fn group_tuples(tuples: &[Tuple<Arc<String>>]) -> Vec<Group> {
+fn group_tuples(tuples: &[Tuple<ArcStr>]) -> Vec<Group> {
     let mut out: Vec<Group> = Vec::new();
     for (k, d) in tuples {
         match out.last_mut() {
@@ -431,8 +433,8 @@ fn difference(
     out
 }
 
-fn as_key(bytes: &[u8]) -> Arc<String> {
-    Arc::new(String::from_utf8(bytes.to_vec()).expect("a page holds UTF-8 strings"))
+fn as_key(bytes: &[u8]) -> ArcStr {
+    ArcStr::from(std::str::from_utf8(bytes).expect("a page holds UTF-8 strings"))
 }
 
 impl StrLeaf {
@@ -444,7 +446,7 @@ impl StrLeaf {
     /// Whether the page holds `(key, doc)`.
     fn holds(
         groups: &[Group],
-        key: &Arc<String>,
+        key: &ArcStr,
         doc: u64,
     ) -> bool {
         groups
@@ -469,13 +471,13 @@ impl StrLeaf {
 }
 
 impl Page for StrLeaf {
-    type Key = Arc<String>;
+    type Key = ArcStr;
 
     fn empty() -> Self {
         encode(&[])
     }
 
-    fn build(tuples: &[Tuple<Arc<String>>]) -> Vec<Self> {
+    fn build(tuples: &[Tuple<ArcStr>]) -> Vec<Self> {
         pack(group_tuples(tuples))
     }
 
@@ -483,7 +485,7 @@ impl Page for StrLeaf {
         self.len
     }
 
-    fn min(&self) -> Tuple<Arc<String>> {
+    fn min(&self) -> Tuple<ArcStr> {
         let h = header(&self.blob);
         let mut pos = h.data;
         let _shared = get_varint(&self.blob, &mut pos);
@@ -500,7 +502,7 @@ impl Page for StrLeaf {
 
     fn insert(
         &self,
-        key: &Arc<String>,
+        key: &ArcStr,
         doc: u64,
     ) -> Option<PageInsert<Self>> {
         let groups = decode(&self.blob);
@@ -524,7 +526,7 @@ impl Page for StrLeaf {
 
     fn remove(
         &self,
-        key: &Arc<String>,
+        key: &ArcStr,
         doc: u64,
     ) -> Option<(Self, bool)> {
         let groups = decode(&self.blob);
@@ -542,14 +544,14 @@ impl Page for StrLeaf {
 
     fn merge_batch(
         &self,
-        batch: &[Tuple<Arc<String>>],
+        batch: &[Tuple<ArcStr>],
     ) -> Vec<Self> {
         pack(merge_groups(decode(&self.blob), group_tuples(batch), true))
     }
 
     fn remove_batch(
         &self,
-        batch: &[Tuple<Arc<String>>],
+        batch: &[Tuple<ArcStr>],
     ) -> Self {
         encode(&merge_groups(
             decode(&self.blob),
@@ -583,9 +585,9 @@ impl Page for StrLeaf {
         self.blob.len()
     }
 
-    fn key_heap_bytes(key: &Arc<String>) -> usize {
-        // The `Arc` allocation: two counts, the `String`, and its buffer.
-        2 * std::mem::size_of::<usize>() + std::mem::size_of::<String>() + key.capacity()
+    fn key_heap_bytes(key: &ArcStr) -> usize {
+        // The `ArcStr` allocation: its header (length and count) and the bytes inline.
+        2 * std::mem::size_of::<usize>() + key.len()
     }
 }
 
@@ -595,9 +597,10 @@ mod tests {
 
     /// A page near the byte budget plus a few short keys: sharing their tuples evenly would push the
     /// page holding the long key over [`LEAF_BYTES`], so a redistribution must be byte-aware.
-    fn long_key_then_short_keys() -> Vec<Tuple<Arc<String>>> {
-        let mut tuples = vec![(Arc::new("a".repeat(3950)), 1)];
-        tuples.extend((0..14).map(|i| (Arc::new(format!("b{i:02}{}", "x".repeat(27))), 100 + i)));
+    fn long_key_then_short_keys() -> Vec<Tuple<ArcStr>> {
+        let mut tuples = vec![(ArcStr::from("a".repeat(3950)), 1)];
+        tuples
+            .extend((0..14).map(|i| (ArcStr::from(format!("b{i:02}{}", "x".repeat(27))), 100 + i)));
         tuples
     }
 
