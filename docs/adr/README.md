@@ -5,7 +5,7 @@ decision, what was chosen, what was rejected and why, and what the choice commit
 written once, in the PR that makes the decision, and reviewed there.
 
 An ADR records *why*. What a module must keep true goes in that module's claims file,
-`proofs/<module>/CLAIMS.md`, whose format is in
+`proofs/<project>/CLAIMS.md`, whose format is in
 [`proofs/CLAIMS-TEMPLATE.md`](../../proofs/CLAIMS-TEMPLATE.md).
 They are two files because they age differently: a decision, once made, stays as it was, while the
 claims change with the code.

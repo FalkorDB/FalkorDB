@@ -3,7 +3,7 @@
 - Status: Proposed
 - Date: YYYY-MM-DD
 - Feature: #NNNN
-- Claims: `proofs/<module>/CLAIMS.md`
+- Claims: `proofs/<project>/CLAIMS.md`
 
 <!--
 Copy this file to NNNN-<decision>.md and replace every placeholder (README.md, "Writing one").
@@ -11,7 +11,7 @@ Copy this file to NNNN-<decision>.md and replace every placeholder (README.md, "
   merges.
 - Feature: the Feature issue this design is for.
 - Claims: a link to the claims file the same PR adds, e.g.
-  [proofs/<module>/CLAIMS.md](../../proofs/<module>/CLAIMS.md).
+  [proofs/<project>/CLAIMS.md](../../proofs/<project>/CLAIMS.md).
 - A field that does not apply says so and why ("none, ..."); no placeholder is left in.
 - Replacing an earlier ADR? Add a line "- Supersedes: NNNN" and set that ADR's status to
   "Superseded by <this number>" in the same PR.

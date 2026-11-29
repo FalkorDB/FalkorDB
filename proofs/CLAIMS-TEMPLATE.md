@@ -13,7 +13,7 @@ Copy this into `proofs/<project>/CLAIMS.md` and replace the placeholders:
 ```markdown
 # <module> claims
 
-- Module: `graph/src/<path to the module>/`
+- Module: `<a file or directory under graph/src/ or src/>`
 - ADR: [docs/adr/NNNN-<decision>.md](../../docs/adr/NNNN-<decision>.md)
 - Lean: `proofs/<project>/<Lib>/Claims.lean`
 
@@ -27,8 +27,6 @@ Needs: <level>
 
 Checked by: not yet
 
-<!-- One "### <ID>" heading per claim, in the same shape. -->
-
 ## Assumptions
 
 - <What the claims rely on that this project does not check, and why it is trusted.>
@@ -38,17 +36,23 @@ Checked by: not yet
 - <What the module deliberately does not promise.>
 ```
 
+Add one `### <ID>` heading per claim, in the shape of `XY-1`. If the project proves several
+modules, give each its own `Module:` line.
+
 ## Where it goes
 
 - **`<project>`** is the Lean project that proves the module: a directory under `proofs/` with a
-  `lakefile.toml`. Projects need not map one to one onto Rust modules. A module with no project
-  gets one in its design PR: `lakefile.toml`, `lean-toolchain`, and a `COVERAGE.tsv` holding only
-  its header row (the coverage gate fails on a project without one).
+  `lakefile.toml`. One project may prove several modules, and its one claims file covers them
+  all. A module with no project gets one in its design PR, set up like the existing ones: a
+  `lakefile.toml` with a `[[lean_lib]]` named in `defaultTargets`, `lean-toolchain`, the root
+  `<Lib>.lean`, and a `COVERAGE.tsv` holding only its header row (the coverage gate fails on a
+  project without one).
 - **The claims' Lean definitions** go in `<project>/<Lib>/Claims.lean`, imported from
-  `<Lib>.lean`. `lake build` builds only the library's root module and what it imports, so a file
-  outside that would never be type-checked. The `Lean:` line names the file.
-- **To find a module's claims file**, search the `Module:` lines:
-  `grep -l 'graph/src/<path>' proofs/*/CLAIMS.md`.
+  `<Lib>.lean`. `lake build` builds only a library's root module and what it imports, so a file
+  outside that is never type-checked. The same holds for every file with a tagged theorem. The
+  `Lean:` line names the file.
+- **To find a module's claims file**, list what each one covers:
+  `grep -n 'Module:' proofs/*/CLAIMS.md`, and look for the changed file or a directory above it.
 - **Assumptions** lists what the claims rest on without checking it here: how a std type
   behaves (`Arc` sharing), a C library's documented behaviour, a property proved in another
   project (name it). **Non-goals** says what a reader should not assume the module promises.
@@ -66,24 +70,28 @@ under the project (directories starting with a dot, and nested Lake projects, ar
   `lemma` keyword; a line for several claims lists them: `-- CLAIM: XY-1, XY-3`. A tag anywhere
   else fails, and so does a tag naming an ID that has no live entry in the same project's
   `CLAIMS.md`. A theorem therefore proves claims of its own project only.
-- **Pairing.** A PR that changes tagged Lean text (adds, edits or removes a tagged declaration)
-  also changes that claim's entry; updating its `Checked by:` line is enough. A PR that changes a
-  claim's statement also changes its tagged Lean text. Changing only `Needs:` or `Checked by:`
-  needs no Lean change. Comparisons collapse whitespace, so reflowing a paragraph is not a
-  change. A tagged definition's text is its `/-- -/` docstring and everything up to the next
-  declaration, without comments; a tagged theorem's is its statement, up to the `:=` that ends
-  it.
+- **Pairing**, on pull requests, against the base branch. A PR that changes tagged Lean text
+  (tags, untags, adds, edits or removes a declaration) also changes that claim's entry; updating
+  its `Checked by:` line is enough. A PR that changes the statement of a claim that has tagged
+  Lean text also changes that text. CI asks for no Lean change when only `Needs:` or `Checked by:`
+  changes, but moving `Needs:` onto or off a proof level adds or removes the claim's definition.
+  Comparisons collapse whitespace, so reflowing a paragraph is not a change. A tagged
+  definition's text is its `/-- -/` docstring and everything up to the next Lean command
+  (another declaration, `namespace`, `end`, `open`, …), without comments; a tagged theorem's is
+  its statement, up to the `:=` that ends it.
 - **Report.** CI lists the claims that no tagged theorem proves yet, with their `Needs:` and
-  `Checked by:` lines, and counts "N of M claims proved".
+  `Checked by:` lines, and counts "N of M claims proved". It counts Lean proofs only, so a claim
+  that needs a test or a benchmark is never in N; whether a Feature is done is judged by
+  `Needs:`, not by this count.
 
 ## What reviewers check
 
-CI does not read these; reviewers hold them.
+CI does not enforce these; reviewers do.
 
 - **IDs.** A prefix of capital letters and digits that starts with a letter, a hyphen, and a
-  number from 1: `BT-1`. One prefix per module, not used by any other. Every ID that has been
+  number from 1: `BT-1`. One prefix per claims file, not used by any other. Every ID that has been
   merged stays in the file, live or withdrawn, so a tag cannot come to mean a different claim.
-- **Shape.** The three header lines, one `## Claims` section, and the `## Assumptions` and
+- **Shape.** The header lines, one `## Claims` section, and the `## Assumptions` and
   `## Non-goals` sections, even if a section says "None".
 - **A live claim** is its statement, then a `Needs:` line, then a `Checked by:` line, and nothing
   after. Each is a paragraph of its own (lines that touch render as one).
@@ -98,15 +106,20 @@ CI does not read these; reviewers hold them.
 
 ## Claims in Lean
 
-A claim whose `Needs:` is one of the three "proved on" levels is stated in Lean in the design PR,
-as a definition with no proof: a `Prop` over an interface, stated in terms of a simple reference
-such as a sorted list, because the code does not exist yet. Lean type-checks it, so it is
-well-formed, and no `sorry` is needed. Approving a claim means approving both its sentence and its
-definition, and confirming that they say the same thing. The Prove PR proves it about a Lean model
-of the Rust. A claim that needs only testing, benchmarking or an assumption has no Lean
-definition.
+A claim whose `Needs:` is one of the three "proved on" levels is stated in Lean in the PR that
+adds it (for a new feature, the design PR), as a definition with no proof: a `Prop` over an
+interface, stated in terms of a simple reference such as a sorted list, because the code does not
+exist yet. Lean type-checks it, so it is well-formed, and no `sorry` is needed. Approving a claim
+means approving both its sentence and its definition, and confirming that they say the same
+thing. The Prove PR proves it about a Lean model of the Rust. A claim that needs only testing,
+benchmarking or an assumption has no Lean definition.
 
-A sketch, for an imaginary sorted-set module with the prefix `SS`:
+Everything in `Claims.lean` is part of the claims, including untagged helpers such as the
+interface and the reference: editing them changes what the claims mean. CI pairs only tagged text
+with the claims file, so reviewers hold every other edit to `Claims.lean` as a claim change.
+
+A sketch, for an imaginary sorted-set module with the prefix `SS`. It leaves out the reference
+`sortedInsert`, the model `sortedSetModel` and an order on `E`, so it does not compile as shown:
 
 ```lean
 -- proofs/<project>/<Lib>/Claims.lean, in the design PR
@@ -120,8 +133,10 @@ structure SortedSetImpl (E : Type) where
 def SS1 (impl : SortedSetImpl E) : Prop :=  -- CLAIM: SS-1
   ∀ s x, impl.wf s → impl.toList (impl.insert s x) = sortedInsert x (impl.toList s)
 -- `sortedInsert` is the reference: insert into a strictly sorted list, no duplicates.
+```
 
--- In the Prove PR, once the Rust exists and has a Lean model:
+```lean
+-- proofs/<project>/<Lib>/<a proof file>.lean, in the Prove PR, once the Rust has a Lean model
 theorem ss1 : SS1 sortedSetModel := by  -- CLAIM: SS-1
   ...
 ```
@@ -142,7 +157,9 @@ about the Rust, and a reader has to see that.
 
 A need is met when `Checked by:` lists the level `Needs:` names, or a stronger proof: proved on
 the code is stronger than proved on a code model, which is stronger than proved on a design
-model. Tested, benchmarked and assumed are met only by themselves.
+model. Tested, benchmarked and assumed are met only by themselves. Proved on the code needs a
+verifier that runs on the Rust, such as Creusot ([ADR 0001](../docs/adr/0001-claims-first.md),
+Alternatives); a Lean theorem about a model reaches proved on a code model at most.
 
 ## When a claim changes
 
@@ -151,9 +168,9 @@ model. Tested, benchmarked and assumed are met only by themselves.
   claims file and its Lean definitions, agreed in review.
 - **Once the Feature is done**, a claim changes in the same PR as its Lean and its Rust, agreed in
   review.
-- **Never change a claim or its tagged Lean text, or lower its `Needs:`, to make the code fit.**
+- **Never change a claim or anything in `Claims.lean`, or lower a `Needs:`, to make the code fit.**
   If the code cannot meet a claim, say so; whether the claim or the code is wrong is decided in
-  review. A change agreed there is a decision, not bending the claim.
+  review. A change agreed there is allowed; what is ruled out is bending a claim to fit the code.
 
 ## Writing claims
 
@@ -165,4 +182,4 @@ model. Tested, benchmarked and assumed are met only by themselves.
 - **Then the Lean statement is the claim**, and the sentence is its summary. If the two disagree,
   one of them is wrong, and a PR fixes it openly.
 - **A bug in a module with a claims file names the claim it breaks.** If no claim covers it, the
-  fix PR adds one.
+  fix PR adds one; during the build, the claim comes first, in a claims PR.

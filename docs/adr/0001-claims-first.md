@@ -18,8 +18,8 @@ gaps remain in where the guarantees come from.
   than what callers need, proves that the code agrees with itself.
 - **The Lean copy can drift.** `COVERAGE.tsv` rows are matched to Rust functions by file, name and
   line, not by body (`proofs/coverage.sh`). When a proved function's body changes,
-  `proof-impact.yml` flags it on every PR and re-proves it on PRs from this repo, but it is
-  advisory: the PR can merge while the copy describes the old code.
+  `proof-impact.yml` flags it on every non-draft PR and re-proves it on PRs from this repo, but
+  it is advisory: the PR can merge while the copy describes the old code.
 - **Guarantees have no home.** What a module must keep true sits in theorem names, in design docs
   outside this repo, or in issues. The title of #3534, "mvcc - commit by atomic swap; no in-place
   change to a published version", states a guarantee that must hold forever. Parts of it are
@@ -57,16 +57,16 @@ does the planning and spikes before it.
 |---|---|---|---|
 | Design | ADR, `CLAIMS.md`, the Lean definitions; a Lean project for the module if it has none | The designer | People approve the claims, at least one of whom will not implement them; the definitions type-check |
 | Build, one PR per piece | The Rust, its new functions listed in `COVERAGE.tsv` as for any code change | One builder per PR | Normal review; in `CLAIMS.md`, at most `Checked by:` lines change, to record a check the PR adds |
-| Prove | A Lean model of the Rust, its mapping to the interface, the proofs, the module's `COVERAGE.tsv` rows set to PROVEN, a random test that runs the model and the Rust on the same inputs | The prover | Every claim checked at the level its `Needs:` names |
+| Prove | A Lean model of the Rust, its mapping to the interface, the proofs, the module's `COVERAGE.tsv` rows set to PROVEN, a random test that runs the model and the Rust on the same inputs | The prover | Every claim checked at the level its `Needs:` names, or by a stronger proof |
 
 - **The Rust does not wait for proofs.** Build PRs merge once the claims are approved and their
-  definitions type-check. The Feature is done when every claim is checked at the level it needs.
+  definitions type-check. The Feature is done when every claim's need is met.
 - **A design PR may leave a decision open** only if no Build PR depends on it until a follow-up
   ADR settles it.
 - **During the build, a claim changes only in a claims PR**: one that changes only the claims
   file and its Lean definitions, agreed in review. Never inside a Build PR, and never by weakening
   a theorem quietly. Once the Feature is done, a claim changes in the same PR as its Lean and its
-  Rust, agreed in review. A change agreed in review is a decision; what is ruled out is bending a
+  Rust, agreed in review. A change agreed in review is allowed; what is ruled out is bending a
   claim to fit the code.
 - **Maintenance of existing code adds no step**: `proof-impact.yml` flags and re-proves changed
   functions, as before.
@@ -84,7 +84,7 @@ changes. Sessions only draft issues; a person approves each post.
 | Design Task | Whoever starts the design work, or the designer drafts it | When the design work starts; the design PR closes it |
 | Build and Prove Tasks | Whoever plans the build: the coordinator if there is one, else the designer as its last step | After the claims merge, so each "Done when" can name claim IDs |
 | A change mid-build | The coordinator; without one, a person | When a PR splits or a gap turns up |
-| Bug | Whoever finds it, after checking issue titles for a duplicate | When found. In a module with a claims file it names the claim it breaks; if none covers it, the fix PR adds one |
+| Bug | Whoever finds it, after checking issue titles for a duplicate | When found. In a module with a claims file it names the claim it breaks; if none covers it, the fix PR adds one (during the build, a claims PR first) |
 
 Every claim appears in at least one Task's "Done when". A claim no Task covers means the plan
 missed something, or the claim cannot be checked.
@@ -107,9 +107,10 @@ it, and the merged design PR is the handover:
    starts.
 
 The designer stays as the source of intent: it answers "what did we mean by X?" about its own
-documents only. Each answer becomes a claims PR, opened by the coordinator; if the designer and
-the documents disagree, the documents win. With fewer than three Build PRs there is no
-coordinator, and builders ask the designer, or a person, under the same rules.
+documents only. Each answer goes into the documents in a PR, opened by the coordinator, or by a
+person when there is none; if the designer and the documents disagree, the documents win. With
+fewer than three Build PRs there is no coordinator, and builders ask the designer, or a person,
+under the same rules.
 
 ## Alternatives
 
@@ -134,8 +135,9 @@ coordinator, and builders ask the designer, or a person, under the same rules.
     contract. The setup is opam and OCaml, Why3 and four solvers, and a pinned nightly
     Rust.
   - Prusti's run is recorded nowhere a reader can open: not on the branch, and in no commit. It
-    proved nothing. The version tried was a 2026 pre-release; the last stable release is from
-    2024-02-28 ([releases](https://github.com/viperproject/prusti-dev/releases)). It stopped with
+    proved nothing. The version tried was a 2026 pre-release; the newest release not marked as
+    a pre-release is from 2024-02-28
+    ([releases](https://github.com/viperproject/prusti-dev/releases)). It stopped with
     `not yet implemented: const too generic`, and the tree types (`CowBTree`, `Node`, `Branch`,
     `Leaf`) are generic over const parameters. It also crashed on `Vec` indexing inside specs,
     and could not prove that a slice `partition_point` stays in bounds. It needs Java and a
@@ -160,6 +162,6 @@ coordinator, and builders ask the designer, or a person, under the same rules.
   - Never editing `CLAIMS.md`, a claim-tagged Lean statement or an ADR to make the code fit
     (`CLAUDE.md`, "Design records and claims").
   - A CI check (#4094) that pairs claims with their tagged Lean: a PR that changes tagged Lean
-    text also updates that claim's entry, if only its `Checked by:` line, and a PR that changes a
-    claim's statement also changes its tagged Lean text.
+    text also updates that claim's entry, if only its `Checked by:` line, and a PR that changes
+    the statement of a claim stated in Lean also changes its tagged Lean text.
   - No claims files for existing modules until someone writes one. Their maintenance is as before.
