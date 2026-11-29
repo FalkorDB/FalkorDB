@@ -742,8 +742,9 @@ type FilterPushdown = (
 /// Tries to push a `Filter` predicate into a single index query on
 /// `subject`, handling the three top-level shapes uniformly:
 ///
-/// - `AND(...)` — merge every indexable conjunct into one `Range` query
-///   and leave the rest as post-filter conjuncts.
+/// - `AND(...)` — merge every indexable conjunct, an `OR` one label's index
+///   serves whole included, into one query and leave the rest as post-filter
+///   conjuncts.
 /// - `OR(...)` — convert every branch to an index query or bail
 ///   (partial conversion would produce wrong results).
 /// - Any other comparison / `IN` — delegate to `try_single_filter_scan`
@@ -761,7 +762,16 @@ fn try_filter_pushdown<T: IndexSubject>(
             let mut remaining = Vec::new();
             for child in filter.root().children() {
                 let conjunct = child.clone_as_tree();
-                if let Some((_, label, query)) = try_single_filter_scan(subject, &conjunct, graph) {
+                let scan = if matches!(conjunct.root().data(), ExprIR::Or) {
+                    // Only on the label the conjuncts so far use: one lookup serves them all.
+                    served_disjunction(subject, &conjunct, graph).filter(|(label, _)| {
+                        merged.as_ref().is_none_or(|(first, _)| first == label)
+                    })
+                } else {
+                    try_single_filter_scan(subject, &conjunct, graph)
+                        .map(|(_, label, q)| (label, q))
+                };
+                if let Some((label, query)) = scan {
                     merged = Some(match merged {
                         None => (label, query),
                         Some((prev_label, prev_q)) => {
@@ -811,6 +821,25 @@ fn try_filter_pushdown<T: IndexSubject>(
             }
         }),
     }
+}
+
+/// The index query for a disjunction that one label's index serves whole, as a
+/// conjunct of a larger filter: `a.q = 1 AND (a.p = 1 OR a.p = 2)` seeks `p`.
+/// Not when a branch is an array-contains, whose false positives an OR lookup
+/// lets through (#4041).
+fn served_disjunction<T: IndexSubject>(
+    subject: &T,
+    disjunction: &DynTree<ExprIR<Variable>>,
+    graph: &Graph,
+) -> Option<(ArcStr, IndexQuery<QueryExpr<Variable>>)> {
+    if disjunction
+        .root()
+        .children()
+        .any(|branch| is_array_contains(subject, &branch.clone_as_tree()))
+    {
+        return None;
+    }
+    try_filter_pushdown(subject, disjunction, graph).map(|(label, query, _)| (label, query))
 }
 
 /// Whether `utilize_index` can serve `filter`, a predicate on `node`, from a

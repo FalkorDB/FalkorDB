@@ -1632,6 +1632,20 @@ class testIndexScanFlow():
                 WHERE (a.age + 0 = 26 AND b.age + 0 = 34) OR (a.age + 0 = 34 AND b.age + 0 = 26)
                 RETURN a.name, b.name ORDER BY a.name, b.name""",
              2),
+            # Next to another condition on the node, the OR is still served by the index:
+            # one node as written, and the restriction a two-node disjunction implies.
+            ("""MATCH (a:person) WHERE a.gender = 'male' AND (a.age = 32 OR a.age = 26)
+                RETURN a.name ORDER BY a.name""",
+             """MATCH (a:person) WHERE a.gender = 'male' AND (a.age + 0 = 32 OR a.age + 0 = 26)
+                RETURN a.name ORDER BY a.name""",
+             1),
+            ("""MATCH (a:person)-[:friend]->(b:person)
+                WHERE a.gender = 'male' AND ((a.age = 32 AND b.age = 31) OR (a.age = 31 AND b.age = 32))
+                RETURN a.name, b.name ORDER BY a.name, b.name""",
+             """MATCH (a:person)-[:friend]->(b:person)
+                WHERE a.gender = 'male' AND ((a.age + 0 = 32 AND b.age + 0 = 31) OR (a.age + 0 = 31 AND b.age + 0 = 32))
+                RETURN a.name, b.name ORDER BY a.name, b.name""",
+             1),
         ]
         for q, control, seeks in cases:
             plan = str(self.graph.explain(q))
@@ -1641,7 +1655,7 @@ class testIndexScanFlow():
             self.env.assertEqual(self.graph.query(q).result_set, expected, message=q)
 
         # The controls are not vacuous: each non-null case finds something.
-        for q, _, _ in [cases[0], cases[2], cases[3]]:
+        for q, _, _ in cases[:1] + cases[2:]:
             self.env.assertNotEqual(self.graph.query(q).result_set, [[0]], message=q)
             self.env.assertNotEqual(self.graph.query(q).result_set, [], message=q)
 
