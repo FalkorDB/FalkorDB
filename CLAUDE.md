@@ -143,26 +143,26 @@ Cypher Query String
        │
        ▼
 ┌─────────────────┐
-│  Parser         │  cypher.rs - Hand-written recursive descent parser
+│  Parser         │  parser/cypher.rs - Hand-written recursive descent parser
 │  (cypher.rs)    │  Produces: DynTree<ExprIR<Arc<String>>>
 └─────────────────┘
        │
        ▼
 ┌─────────────────┐
-│  Binder         │  binder.rs - Semantic analysis, name resolution
+│  Binder         │  planner/binder.rs - Semantic analysis, name resolution
 │  (binder.rs)    │  Resolves variable names to numeric IDs
 └─────────────────┘
        │
        ▼
 ┌─────────────────┐
-│  Planner        │  planner.rs - Converts AST to execution plan (IR tree)
-│  (planner.rs)   │  IR operators: NodeByLabelScan, CondTraverse, Filter, etc.
+│  Planner        │  planner/mod.rs - Converts AST to execution plan (IR tree)
+│  (planner/)     │  IR operators: NodeByLabelScan, CondTraverse, Filter, etc.
 └─────────────────┘
        │
        ▼
 ┌─────────────────┐
-│  Optimizer      │  optimizer.rs - Index utilization, node-by-ID optimization
-│  (optimizer.rs) │  Rewrites plan for better performance
+│  Optimizer      │  planner/optimizer/ - Index utilization, node-by-ID optimization
+│  (optimizer/)   │  Rewrites plan for better performance
 └─────────────────┘
        │
        ▼
@@ -175,19 +175,18 @@ Cypher Query String
 ### Graph Storage Model (`graph/src/graph/`)
 
 - **graph.rs** - Main Graph struct: adjacency matrices, label matrices, relationship tensors, attribute stores
-- **matrix.rs** - GraphBLAS sparse matrix wrapper (FFI to C library)
-- **vector.rs** - GraphBLAS sparse vector wrapper
-- **tensor.rs** - 3D sparse structure for relationship storage (src × dst × edge_id)
-- **versioned_matrix.rs** - Copy-on-write matrix with version tracking
+- **graphblas/matrix.rs** - GraphBLAS sparse matrix wrapper (FFI to C library)
+- **graphblas/vector.rs** - GraphBLAS sparse vector wrapper
+- **graphblas/tensor.rs** - 3D sparse structure for relationship storage (src × dst × edge_id)
+- **graphblas/versioned_matrix.rs** - Copy-on-write matrix with version tracking
 - **mvcc_graph.rs** - MVCC wrapper providing snapshot isolation for reads, serialized writes
 - **attribute_store.rs** - Property storage for nodes and relationships
-- **block_vec.rs** - Block-allocated vector for efficient memory usage
 
 ### Concurrency Model
 
 - **Read queries**: Execute concurrently on thread pool using MVCC snapshots
 - **Write queries**: Serialized through mpsc channel, processed by single thread
-- **ThreadedGraph** (`src/lib.rs`): Wraps MvccGraph with write queue for Redis integration
+- **ThreadedGraph** (`src/graph_core.rs`): Wraps MvccGraph with write queue for Redis integration
 
 ### Redis Commands
 
@@ -201,8 +200,8 @@ Cypher Query String
 ### Key Types
 
 - **Value** (`runtime/value.rs`) - Runtime value enum: Null, Bool, Int, Float, String, List, Map, Node, Relationship, Path, Point, etc.
-- **IR** (`planner.rs`) - Intermediate representation nodes for execution plan
-- **Env** (`runtime/value.rs`) - Variable bindings flowing through pipeline
+- **IR** (`planner/mod.rs`) - Intermediate representation nodes for execution plan
+- **Row** (`runtime/row.rs`) - One row of variable bindings; `BatchRow` (`runtime/batch.rs`) reads one row of a columnar `Batch`, and both are read through `RowView`
 - **Pending** (`runtime/pending.rs`) - Batched mutations for transactional semantics
 
 ## Lean proofs
@@ -246,8 +245,10 @@ it in Lean, as a definition with no proof (see "Design records and claims").
   site. Prefer `use crate::query_session::QuerySession;` and then
   `QuerySession::begin(graph)` over `crate::query_session::QuerySession::begin(graph)`
   (see `src/commands/explain.rs`)
-- The parser (`cypher.rs`) is hand-written, not generated from Cypher.g4 grammar file
-- GraphBLAS FFI bindings are in `graph/src/graph/GraphBLAS.rs` (auto-generated, do not edit)
+- The parser (`graph/src/parser/cypher.rs`) is hand-written, not generated from Cypher.g4 grammar file
+- GraphBLAS FFI bindings are in `graph/src/graph/graphblas/mod.rs`, below its hand-written
+  header, and the LAGraph ones in `lagraph_bindings.rs` and `lagraphx_bindings.rs` next to it
+  (auto-generated, do not edit)
 - Keep clippy clean under the strict set: pedantic, nursery and cargo, from
   `[workspace.lints]` in `Cargo.toml`, which CI enforces with `-D warnings`.
   Check it before every commit, in both feature sets:
