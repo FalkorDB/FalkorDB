@@ -23,7 +23,7 @@ dependencies = [
     # The one redis-py of the perf toolset (falkordb's), bounded like
     # tests/requirements.txt (see the note there). redis-py 8 changed the retry
     # defaults: a client that must never retry says so explicitly.
-    "redis>=8.0,<8.2",
+    "redis>=8.0,<8.3",
     "click>=8.1",
 ]
 
