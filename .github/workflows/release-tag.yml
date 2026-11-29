@@ -37,7 +37,11 @@
 #                          highest published stable release
 #   6. publish-images    — push the per-OS server images, one multi-arch index
 #                          each, as <semver>-<os>-<server>
-#   7. browser-tests     — exercise the published image
+#
+# The images `image` retags were built in a merge queue, which also checked
+# the browser they bundle (_image-leg.yml, browser-check): a failure blocks a
+# version branch's queue and is only reported from main's. Images rebuilt by
+# release-image.yml are not checked.
 #
 # build/publish_tags.py works out every tag pushed here.
 #
@@ -434,16 +438,3 @@ jobs:
         # The script pushes nothing unless every per-OS archive is there and
         # holds the platform and server its name says.
         run: python3 build/publish_tags.py per-os --version "$SEMVER" --images "$RUNNER_TEMP/images" --execute
-
-  # Browser tests for the released image. Mirrors the C engine's
-  # browser-tests-trigger.yml hook so both engines exercise the browser on a
-  # stable release. Chained AFTER `image` because browser tests need the
-  # PUBLISHED image.
-  browser-tests:
-    needs: [guard, image]
-    if: ${{ !cancelled() && needs.image.result == 'success' }}
-    uses: ./.github/workflows/browser-tests-trigger.yml
-    permissions:
-      contents: read
-    with:
-      tag: ${{ needs.guard.outputs.tag }}

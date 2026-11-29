@@ -1,0 +1,182 @@
+# Today's browser on today's engine, every night. falkordb-browser:edge is
+# added to falkordb-server:edge-rs-<server> by the runtime Dockerfile's own
+# `full` stage (SERVER_IMAGE: no engine build), and build/browser-check.sh
+# starts the result, signs in as the default user and runs a query through the
+# browser, on both servers and both architectures.
+#
+# WHY A NIGHTLY
+# The merge queue checks the browser in every image it builds
+# (_image-leg.yml), but main's queue runs only when something merges, while
+# falkordb-browser:edge moves with the browser repository's merges. This finds
+# a browser change that breaks against our engine within a day, before it
+# reaches a version branch, whose queue bundles the released
+# falkordb-browser:latest and blocks on a failure.
+#
+# REPORTING
+# One line in the core team's Chat space every night, green or red (the
+# webhook perf-nightly.yml posts to), so a night with no line is a night that
+# did not run. A red night also fails the run. A dispatch that names its own
+# tags, or runs from a branch other than main, is a by-hand check: its result
+# goes to the run summary only.
+
+name: Browser nightly
+
+on:
+  schedule:
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+    inputs:
+      engine_tag:
+        description: "falkordb-server tag to check, without the server: <engine_tag>-valkey and <engine_tag>-redis"
+        required: false
+        default: edge-rs
+      browser_tag:
+        description: "falkordb-browser tag to bundle"
+        required: false
+        default: edge
+
+permissions:
+  contents: read
+
+env:
+  ENGINE_TAG: ${{ inputs.engine_tag || 'edge-rs' }}
+  BROWSER_TAG: ${{ inputs.browser_tag || 'edge' }}
+
+jobs:
+  check:
+    name: ${{ matrix.server }} / ${{ matrix.arch }}
+    if: ${{ github.repository == 'FalkorDB/FalkorDB' }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      # The report job below names these four cells: keep its list in step.
+      matrix:
+        server: [valkey, redis]
+        arch: [x64, arm64v8]
+        include:
+          - arch: x64
+            runner: ubuntu-latest
+          - arch: arm64v8
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: build
+          persist-credentials: false
+
+      - name: Login to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build falkordb-server:${{ env.ENGINE_TAG }}-${{ matrix.server }} + falkordb-browser:${{ env.BROWSER_TAG }}
+        id: build
+        env:
+          SERVER: ${{ matrix.server }}
+        run: |
+          docker build --pull --progress plain --target full \
+            --build-arg SERVER_IMAGE="ghcr.io/falkordb/falkordb-server:${ENGINE_TAG}-${SERVER}" \
+            --build-arg BROWSER_TAG="$BROWSER_TAG" \
+            --tag browser-nightly \
+            --file build/runtime/Dockerfile build/runtime
+
+      - name: Check the bundled browser
+        id: check
+        if: ${{ steps.build.outcome == 'success' }}
+        run: BROWSER_CHECK_OUTPUT="$GITHUB_OUTPUT" build/browser-check.sh browser-nightly
+
+      - name: Record the result
+        if: ${{ !cancelled() }}
+        env:
+          SERVER: ${{ matrix.server }}
+          ARCH: ${{ matrix.arch }}
+          BUILD: ${{ steps.build.outcome }}
+          CHECK: ${{ steps.check.outcome }}
+          FAILED_STEP: ${{ steps.check.outputs.failed_step }}
+          BROWSER_VERSION: ${{ steps.check.outputs.browser_version }}
+        run: |
+          set -euo pipefail
+          if [ "$BUILD" != success ]; then
+            failed=build
+          elif [ "$CHECK" != success ]; then
+            failed=${FAILED_STEP:-check}
+          else
+            failed=""
+          fi
+          mkdir -p "$RUNNER_TEMP/result"
+          jq -n --arg cell "$SERVER/$ARCH" --arg failed "$failed" --arg browser "${BROWSER_VERSION:-}" \
+            '{cell: $cell, failed: $failed, browser: $browser}' \
+            > "$RUNNER_TEMP/result/browser-nightly-$SERVER-$ARCH.json"
+
+      - name: Upload the result
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser-nightly-${{ matrix.server }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/result/
+          if-no-files-found: error
+          retention-days: 7
+
+  report:
+    needs: [check]
+    if: ${{ !cancelled() && github.repository == 'FalkorDB/FalkorDB' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: build
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          pattern: browser-nightly-*
+          path: ${{ runner.temp }}/results
+          merge-multiple: true
+
+      - name: Report the night
+        id: report
+        env:
+          # The night's own runs only: the schedule, and a dispatch from main
+          # that kept the default tags.
+          PERF_CHAT_WEBHOOK: >-
+            ${{ (github.event_name == 'schedule'
+                 || (github.ref_name == github.event.repository.default_branch
+                     && env.ENGINE_TAG == 'edge-rs' && env.BROWSER_TAG == 'edge'))
+                && secrets.PERF_CHAT_WEBHOOK || '' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          # The four cells of the check matrix.
+          out=$(build/browser-results.sh "$RUNNER_TEMP/results" valkey/x64 valkey/arm64v8 redis/x64 redis/arm64v8)
+          problems=$(sed -n 1p <<< "$out")
+          versions=$(sed -n 2p <<< "$out")
+          tested="falkordb-browser:$BROWSER_TAG (${versions:-version unknown}) on falkordb-server:$ENGINE_TAG"
+          if [ -z "$problems" ]; then
+            echo "red=false" >> "$GITHUB_OUTPUT"
+            text="Browser nightly: green. $tested started, signed in and ran queries on valkey and redis, x64 and arm64."
+          else
+            echo "red=true" >> "$GITHUB_OUTPUT"
+            text="Browser nightly: RED. $problems. $tested."
+          fi
+          echo "$text" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ -z "$PERF_CHAT_WEBHOOK" ]; then
+            echo "A by-hand run: not posted to Chat."
+          else
+            build/chat-post.sh "$text <$RUN_URL|Run>"
+          fi
+
+      # Last, once the night is reported, so a red night fails the run and the
+      # list of runs reads as a timeline.
+      - name: Fail the run unless the night is green
+        if: ${{ !cancelled() && steps.report.outputs.red != 'false' }}
+        run: |
+          echo "::error::The browser nightly is red; the report above says where."
+          exit 1

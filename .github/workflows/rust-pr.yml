@@ -53,6 +53,13 @@ jobs:
       # X.Y+1.0 in the merge queue of version branch X.Y, else empty: the release
       # gate runs only when it is set (the `perf` and `perf-cov` jobs).
       perf_below: ${{ steps.key.outputs.perf_below }}
+      # The browser the `full` images bundle, and what browser-check does with
+      # it (_image-leg.yml): a version branch X.Y bundles the released
+      # falkordb-browser:latest and blocks on a failure in its merge queue;
+      # anything else bundles :edge and only reports one, from main's queue. A
+      # pull request does not run the check.
+      browser_tag: ${{ steps.key.outputs.browser_tag }}
+      browser_check: ${{ steps.key.outputs.browser_check }}
       # 'true' when the pull request (the queued one, under merge_group) comes
       # from this repository: the release gate runs only for those, since its
       # VM gets compute write access.
@@ -69,6 +76,7 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           PR_NUM: ${{ github.event.pull_request.number }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
           QUEUE_BASE_REF: ${{ github.event.merge_group.base_ref }}
         run: |
           set -euo pipefail
@@ -85,6 +93,16 @@ jobs:
           if [[ $EVENT == merge_group && $queue_branch =~ ^([0-9]+)\.([0-9]+)$ ]]; then
             echo "perf_below=${BASH_REMATCH[1]}.$((BASH_REMATCH[2] + 1)).0" >> "$GITHUB_OUTPUT"
           fi
+          if [ "$EVENT" = merge_group ]; then base=$queue_branch; else base=$PR_BASE_REF; fi
+          if [[ $base =~ ^[0-9]+\.[0-9]+$ ]]; then
+            echo "browser_tag=latest" >> "$GITHUB_OUTPUT"
+            mode=block
+          else
+            echo "browser_tag=edge" >> "$GITHUB_OUTPUT"
+            mode=report
+          fi
+          if [ "$EVENT" != merge_group ]; then mode=off; fi
+          echo "browser_check=$mode" >> "$GITHUB_OUTPUT"
           cat "$GITHUB_OUTPUT"
 
       - name: Check if specific file changed
@@ -314,6 +332,8 @@ jobs:
       # push. A fork pull request runs the artifact vehicle and nothing else.
       use_image: ${{ github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository }}
       redis_leg: ${{ github.event_name == 'merge_group' || contains(github.event.pull_request.labels.*.name, 'ci-both-servers') }}
+      browser_tag: ${{ needs.check-files.outputs.browser_tag }}
+      browser_check: ${{ needs.check-files.outputs.browser_check }}
     secrets: inherit
 
   lint:
@@ -596,6 +616,56 @@ jobs:
       # the release gate's rule: block only what the candidate introduced (#4065)
       gate: true
     secrets: inherit
+
+  # One Chat line per merge-queue run in which the bundled browser failed: the
+  # image legs' browser-check cells (_image-leg.yml) each record a result.
+  # Deliberately not one of ci-gate's needs, so reporting can never block a
+  # merge; a version branch's failure blocks through its image leg instead.
+  browser-report:
+    needs: [check-files, ci-pipeline]
+    if: ${{ !cancelled() && needs.check-files.outputs.browser_check != 'off' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: build
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          pattern: browser-check-*
+          path: ${{ runner.temp }}/results
+          merge-multiple: true
+
+      - name: Post the failures to Chat
+        env:
+          PERF_CHAT_WEBHOOK: ${{ secrets.PERF_CHAT_WEBHOOK }}
+          MODE: ${{ needs.check-files.outputs.browser_check }}
+          BROWSER_TAG: ${{ needs.check-files.outputs.browser_tag }}
+          BRANCH: ${{ github.event.merge_group.base_ref }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          out=$(build/browser-results.sh "$RUNNER_TEMP/results")
+          problems=$(sed -n 1p <<< "$out")
+          versions=$(sed -n 2p <<< "$out")
+          if [ -z "$problems" ]; then
+            echo "No browser-check cell recorded a failure."
+            exit 0
+          fi
+          if [ "$MODE" = block ]; then
+            outcome="this blocks the merge"
+          else
+            outcome="reported only: the merge goes ahead and its image becomes :edge"
+          fi
+          text="Browser: in the merge queue of ${BRANCH#refs/heads/}, $problems (falkordb-browser:$BROWSER_TAG, ${versions:-version unknown}); $outcome."
+          echo "$text" | tee -a "$GITHUB_STEP_SUMMARY"
+          # A failed post only warns: release-tag.yml takes the macOS module
+          # from a queue run that concluded `success`.
+          build/chat-post.sh "$text <$RUN_URL|Run>" \
+            || echo "::warning::The browser failure could not be posted to Chat."
 
   # THE required status check. This is the one name to put in the ruleset; it
   # covers branch protection and the merge queue together, because GitHub keeps

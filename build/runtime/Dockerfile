@@ -11,6 +11,11 @@ ARG SERVER=redis
 # the same versions; build/check-server-pins.sh enforces it in CI.
 ARG REDIS_VERSION=8.10.2
 ARG VALKEY_VERSION=9.2.0
+# What the `full` target adds the browser to: the `server` stage below, or a
+# published falkordb-server image. browser-nightly.yml passes today's
+# falkordb-server:edge-rs-<server> to pair it with today's browser without
+# compiling the engine.
+ARG SERVER_IMAGE=server
 
 FROM $BUILD_IMAGE AS chef
 RUN cargo install cargo-chef --locked
@@ -273,7 +278,7 @@ ENTRYPOINT ["/var/lib/falkordb/bin/run.sh"]
 FROM falkordb/falkordb-browser:$BROWSER_TAG AS browser
 FROM node:26-bookworm-slim AS node
 
-FROM server AS full
+FROM ${SERVER_IMAGE} AS full
 ENV FALKORDB_BROWSER_PATH=/var/lib/falkordb/browser \
     BROWSER=1
 
