@@ -19,16 +19,19 @@
 #      what that means). The report of claims stated but not proved never fails.
 #      A project with neither, in the work tree or at --base, prints nothing.
 #
-# Usage: proofs/lean_ci.sh [--no-build] [--base REV] [dir ...]   (default: all projects)
+# Usage: proofs/lean_ci.sh [--no-build] [--no-claims] [--base REV] [dir ...]   (default: all projects)
 #   --base REV   the commit the claim-tag check compares the work tree with
+#   --no-claims  skip step 3 (proof_gate.sh runs claims.py on its own)
 # Exit status: 0 iff every project builds, is clean and passes the claims check.
 set -uo pipefail
 PROOFS="$(cd "$(dirname "$0")" && pwd)"
 BUILD=1
+CLAIMS=1
 BASE=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --no-build) BUILD=0; shift ;;
+    --no-claims) CLAIMS=0; shift ;;
     --base) BASE="${2:?--base needs a commit}"; shift 2 ;;
     *) break ;;
   esac
@@ -160,7 +163,7 @@ PROJECTS=()
 for d in "${DIRS[@]}"; do
   [[ -f "$PROOFS/$d/lakefile.toml" || -f "$PROOFS/$d/lakefile.lean" ]] && PROJECTS+=("$d")
 done
-if [[ ${#PROJECTS[@]} -gt 0 ]]; then
+if [[ $CLAIMS == 1 && ${#PROJECTS[@]} -gt 0 ]]; then
   failed_list="$(mktemp)"
   if [[ -n $BASE ]]; then
     claims="$(python3 "$PROOFS/claims.py" --base "$BASE" --failed "$failed_list" "${PROJECTS[@]}" 2>&1)"; rc=$?

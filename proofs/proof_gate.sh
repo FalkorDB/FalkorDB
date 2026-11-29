@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The gate job of .github/workflows/proof-impact.yml: checks an AI re-prove patch
 # and runs the proof gates on it. The workflow runs this file, and the
-# proof_gate_checks.py, lean_ci.sh and coverage.sh next to it, from the PR's
-# base commit, so a PR cannot change the checks that judge it.
+# proof_gate_checks.py, lean_ci.sh, coverage.sh, claims.py and lean_decls.py next
+# to it, from the PR's base commit, so a PR cannot change the checks that judge it.
 #
 # Run from the workspace root, which holds:
 #   in/         proofs.patch, reprove.md, verdicts.json (re-prove job), impact.json
@@ -13,6 +13,8 @@
 # Env: PROOFS_SHA (the head the patch is for), PROOF_PATHS and PROOF_DENY (the
 # path allowlist and denylist), GITHUB_OUTPUT, GITHUB_WORKSPACE.
 # Status: pass, held, incomplete, fail or rejected; always exits 0 once it has one.
+# A patch that leaves a claim's tagged Lean text out of step with its CLAIMS.md
+# entry (claims.py against the PR head; the patch cannot edit CLAIMS.md) is held.
 set -uo pipefail
 GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 mkdir -p out
@@ -84,17 +86,17 @@ fi
 tags=$(tail -n 1 ../out/checks.md)
 # The gate scripts come from the PR's base, not the PR: copy them over the
 # PR's own (left unstaged, so the checks above only saw the patch), with the
-# Python modules they import from their own directory (claims.py and its
+# Python modules they load from their own directory (claims.py and its
 # lean_decls.py). `proofs` must be a real directory, and each destination is
-# removed first, so a symlink the PR put there is replaced rather than written
-# through.
+# removed first, with -r: a symlink the PR put there is replaced rather than
+# written through, and a directory (python3 would run its __main__.py) goes.
 if [[ -L proofs || ! -d proofs ]]; then
   echo "Patch dropped: proofs/ in the PR head is not a plain directory." > ../out/gates.md
   verdict rejected; exit 0
 fi
 GATE_SCRIPTS=(lean_ci.sh coverage.sh claims.py lean_decls.py)
 for f in "${GATE_SCRIPTS[@]}"; do
-  rm -f "proofs/$f"
+  rm -rf "proofs/$f"
   cp "$GATE_DIR/$f" "proofs/$f"
 done
 cov=pass; ok=pass
@@ -104,7 +106,9 @@ if [[ "$tags" == *UNBUILT* ]]; then
 else
   # Built even for an empty patch: the proofs are the PR head's, which the PR may
   # itself have edited, so "no proof change was needed" is only a pass if they build.
-  lean=pass; proofs/lean_ci.sh > ../out/lean_ci.log 2>&1 || { lean=fail; ok=fail; }
+  # Without the claims step: `lean` says only whether the proofs build and are
+  # clean (the report job posts counterexamples on it); claims are checked below.
+  lean=pass; proofs/lean_ci.sh --no-claims > ../out/lean_ci.log 2>&1 || { lean=fail; ok=fail; }
   # lake builds a project's default targets and what they import, so a file no
   # target imports is never checked. Each .lean file the PR or the patch adds or
   # changes against the base (listed by the checks) must have a fresh .olean
@@ -129,13 +133,22 @@ badb=$(sed -nE 's/.* ([0-9]+) bad buckets.*/\1/p' ../out/coverage.log)
 untracked=$(grep -cE '^(projects without COVERAGE\.tsv|TEST-ONLY rows on fns the scanner sees as production code)' ../out/coverage.log || true)
 if [[ "${unlisted:-}" != 0 || "${unmatched:-}" != 0 || "${badb:-}" != 0 || "$untracked" != 0 ]]; then cov=fail; fi
 [[ "$cov" == fail ]] && ok=fail
+# Claims, against the PR head (HEAD; the patch is staged): needs no build, so it
+# runs even when the head is not built. Any finding, or a crash, holds the patch.
+claims=pass
+python3 proofs/claims.py --base HEAD > ../out/claims.log 2>&1 || claims=held
 {
   echo "Gates: \`lean_ci.sh\` **$lean**; \`coverage.sh --unmatched\` **$cov** (unlisted=${unlisted:-?}, unmatched=${unmatched:-?}, bad buckets=${badb:-?}, untracked=${untracked:-?})."
   echo
   sed '$d' ../out/checks.md
   [[ -f ../out/checks.md.tmp ]] && cat ../out/checks.md.tmp
+  if [[ "$claims" == held ]]; then
+    echo
+    echo "Held for review: the claims check fails on the PR head with this patch applied (a claim's tagged Lean text and its CLAIMS.md entry change together, and a patch cannot edit CLAIMS.md):"
+    echo '```'; cat ../out/claims.log; echo '```'
+  fi
 } > ../out/gates.md
 if [[ "$ok" == pass && "$tags" == *INCOMPLETE* ]]; then ok=incomplete; fi
-if [[ "$ok" == pass && "$tags" == *HELD* ]]; then ok=held; fi
+if [[ "$ok" == pass && ( "$tags" == *HELD* || "$claims" == held ) ]]; then ok=held; fi
 echo "lean=$lean" >> "$GITHUB_OUTPUT"
 verdict "$ok"

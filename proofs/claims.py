@@ -31,8 +31,8 @@ Needs and Checked by lines.
 
 A project with no CLAIMS.md and no tag, in base or head, prints nothing.
 
-Usage: claims.py [--base REV] [--failed FILE] PROJECT ...
-  PROJECT names a directory next to this script. The head side is the work
+Usage: claims.py [--base REV] [--failed FILE] [PROJECT ...]
+  PROJECT names a directory next to this script (default: every Lake project there). The head side is the work
   tree; --base is a commit of the same repository. --failed writes the names
   of the failing projects to FILE, one per line. Exit status 1 iff the check
   fails.
@@ -62,15 +62,21 @@ def load_source(path, name):
 
 
 _decls = load_source(os.path.join(HERE, 'lean_decls.py'), 'lean_decls')
-NEXT_RE, declarations, squash, statement, strip_comments = (
-    _decls.NEXT_RE, _decls.declarations, _decls.squash, _decls.statement, _decls.strip_comments)
+CONTEXT_RE, NEXT_RE, declarations, squash, statement, strip_comments = (
+    _decls.CONTEXT_RE, _decls.NEXT_RE, _decls.declarations, _decls.squash, _decls.statement,
+    _decls.strip_comments)
 ID_RE = re.compile(r'[A-Z][A-Z0-9]*-[1-9][0-9]*')
 TAG_RE = re.compile(r'--\s*CLAIM:(.*)')
+# A comment that looks like a tag but is not spelt as one (`-- Claim: BT-1`, `-- CLAIM : BT-1`).
+LOOSE_TAG_RE = re.compile(r'--\s*claim\s*:', re.I)
+# Text worth parsing for tags, as a quick filter (also for `git grep` on the base).
+TAG_TEXT_RE = re.compile(r'\bclaim\s*:', re.I)
+TAG_TEXT_GREP = r'(^|[^[:alnum:]_])[Cc][Ll][Aa][Ii][Mm][[:space:]]*:'
 CLAIM_HEAD_RE = re.compile(r'(?P<kind>theorem|lemma|def|abbrev)\s+(?P<name>[^\s(:{\[]+)')
 HEADING_RE = re.compile(r'(#{1,3}) (.*)')
 FIELD_RE = re.compile(r'(Needs|Checked by|Withdrawn):')
 FENCE_RE = re.compile(r'(```|~~~)')
-MODIFIER_RE = re.compile(r'(?:\s|@\[[^\]]*\]|private|protected|noncomputable|partial|unsafe|nonrec)*')
+MODIFIER_TAIL_RE = re.compile(r'(?:private|protected|noncomputable|partial|unsafe|nonrec)\Z')
 
 
 class Entry:
@@ -147,31 +153,54 @@ def parse_claims(text, path):
 
 
 def docstring_above(text, src, k):
-    """The `/-- ... -/` docstring ending right above the declaration whose keyword
-    is at offset k (only attributes and modifiers between), or ''."""
-    end = text.rfind('-/', 0, k)
-    if end < 0 or not MODIFIER_RE.fullmatch(text, end + 2, k):
-        return ''
-    start = text.rfind('/-', 0, end)
-    # A docstring opens with `/--`; `src` (comments blanked) tells a comment from a string.
-    if start < 0 or not text.startswith('/--', start) or src[start:end + 2].strip():
-        return ''
-    return text[start:end + 2]
+    """The last `/-- ... -/` docstring above the declaration whose keyword is at
+    offset k, with only comments, attributes and modifiers between (where Lean
+    still attaches it), or ''. `src` is `text` with its comments blanked."""
+    j = k
+    while True:                 # back over blanks (comments included), modifiers and attributes
+        while j and src[j - 1] in ' \t\n':
+            j -= 1
+        if m := MODIFIER_TAIL_RE.search(src, 0, j):
+            if m.start() == 0 or not (src[m.start() - 1].isalnum() or src[m.start() - 1] in "_'."):
+                j = m.start()
+                continue
+        if j and src[j - 1] == ']' and (a := src.rfind('@[', 0, j)) >= 0:
+            j = a
+            continue
+        break
+    gap = text[j:k]
+    start = gap.rfind('/--')
+    end = gap.find('-/', start + 3) if start >= 0 else -1
+    return gap[start:end + 2] if end >= 0 else ''
+
+
+def definition_end(src, k):
+    """Where the definition whose name ends at k stops: the next command NEXT_RE
+    knows (a declaration, namespace, section, end, open, ...), or the next
+    context command (notation, macro, syntax, universe, ...) at the start of a line."""
+    ends = [m.start() for m in (NEXT_RE.search(src, k),) if m]
+    ends += [m.start() for m in CONTEXT_RE.finditer(src, k) if src[m.start()] not in ' \t'][:1]
+    return min(ends, default=len(src))
 
 
 def tagged(text, path):
     """([(ID, kind, name, Lean text, line)], [error]) for one .lean file."""
-    if 'CLAIM:' not in text:
+    if not TAG_TEXT_RE.search(text):
         return [], []
     comments = []
     strip_comments(text, comments)
     tags = [(o, m.group(1)) for o, c in comments if (m := TAG_RE.match(c))]
-    if not tags:
+    loose = [o for o, c in comments if not TAG_RE.match(c) and LOOSE_TAG_RE.match(c)]
+    if not tags and not loose:
         return [], []
     src, found = declarations(text, CLAIM_HEAD_RE)
     starts = [0] + [i + 1 for i, c in enumerate(text) if c == '\n']
     line_of = lambda off: bisect.bisect_right(starts, off)  # noqa: E731
-    out, errors = [], []
+    decl_lines = {line_of(d[1].start()) for d in found}
+    # On a declaration line a near-miss is a misspelt tag; elsewhere it may be prose.
+    errors = [f'{path}:{line_of(o)}: write the tag exactly as `-- CLAIM: <ID>`' for o in loose
+              if line_of(o) in decl_lines]
+    out = []
     for off, rest in tags:
         ln = line_of(off)
         on_line = [d for d in found if d[1].start() < off and line_of(d[1].start()) == ln]
@@ -187,8 +216,7 @@ def tagged(text, path):
         if kind in ('theorem', 'lemma'):
             lean = statement(src, m.end())
         else:
-            nxt = NEXT_RE.search(src, m.end())
-            lean = squash(docstring_above(text, src, m.start()) + '\n' + src[m.start():nxt.start() if nxt else len(src)])
+            lean = squash(docstring_above(text, src, m.start()) + '\n' + src[m.start():definition_end(src, m.end())])
         for cid in dict.fromkeys(ids):
             out.append((cid, kind, name, lean, ln))
     return out, errors
@@ -249,7 +277,7 @@ def head_state(proofs, project):
     for rel in all_files:
         if rel.endswith('.lean') and not skipped(rel, nested):
             text = read(os.path.join(proofs, rel))
-            if 'CLAIM:' in text:
+            if TAG_TEXT_RE.search(text):
                 lean[rel] = text
     return State(project, read(claims_path) if os.path.isfile(claims_path) else None, lean)
 
@@ -262,14 +290,14 @@ def git(top, *args, ok=(0,)):
 
 
 def base_states(proofs, base, projects):
-    """{project: State} for commit `base`; reads only CLAIMS.md and the .lean files holding `CLAIM:`."""
+    """{project: State} for commit `base`; reads only CLAIMS.md and the .lean files that may hold a tag."""
     top = git(proofs, 'rev-parse', '--show-toplevel').strip()
     sha = git(top, 'rev-parse', '--verify', '--quiet', f'{base}^{{commit}}').strip()
     rel = os.path.relpath(os.path.realpath(proofs), os.path.realpath(top)).replace(os.sep, '/')
     prefix = '' if rel == '.' else rel + '/'
     specs = [f'{prefix}{p}/' for p in projects]
     listed = git(top, 'ls-tree', '-r', '--name-only', sha, '--', *specs).split('\n') if specs else []
-    hits = set(git(top, 'grep', '-l', '-F', 'CLAIM:', sha, '--', *specs, ok=(0, 1)).split('\n')) if specs else set()
+    hits = set(git(top, 'grep', '-l', '-E', TAG_TEXT_GREP, sha, '--', *specs, ok=(0, 1)).split('\n')) if specs else set()
     out = {}
     for p in projects:
         mine = [f[len(prefix):] for f in listed if f.startswith(f'{prefix}{p}/')]
@@ -342,10 +370,14 @@ def report(state):
     proved, live, unproved = summary(state)
     out = [f'{proved} of {live} claims proved' + ('. Not proved:' if unproved else '.')]
     for cid, e in unproved:
-        lean = 'stated in Lean (' + ', '.join(name for _, name, _ in state.tags[cid]) + ')' \
-            if state.tags.get(cid) else 'not stated in Lean'
+        if state.tags.get(cid):
+            lean = 'stated in Lean (' + ', '.join(name for _, name, _ in state.tags[cid]) + ')'
+        elif e.fields.get('Needs', 'proved').startswith('proved'):
+            lean = 'not stated in Lean'
+        else:
+            lean = ''           # a tested, benchmarked or assumed claim gets no Lean definition
         fields = '; '.join(f'{k}: {e.fields[k]}' for k in ('Needs', 'Checked by') if k in e.fields)
-        out.append(f'  {cid}: {lean}' + (f'. {fields}' if fields else ''))
+        out.append(f'  {cid}: ' + '. '.join(x for x in (lean, fields) if x))
     return out
 
 
@@ -363,12 +395,15 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--base')
     ap.add_argument('--failed')
-    ap.add_argument('projects', nargs='+')
+    ap.add_argument('projects', nargs='*')
     a = ap.parse_args()
-    heads = {p: head_state(HERE, p) for p in a.projects}
-    bases = base_states(HERE, a.base, a.projects) if a.base else {}
+    projects = [p.strip('/') for p in a.projects] or sorted(
+        d for d in os.listdir(HERE)
+        if os.path.isfile(os.path.join(HERE, d, 'lakefile.toml')) or os.path.isfile(os.path.join(HERE, d, 'lakefile.lean')))
+    heads = {p: head_state(HERE, p) for p in projects}
+    bases = base_states(HERE, a.base, projects) if a.base else {}
     failed, lines = [], []
-    for p in a.projects:
+    for p in projects:
         head, base = heads[p], bases.get(p)
         if not head.active() and not (base and base.active()):
             continue

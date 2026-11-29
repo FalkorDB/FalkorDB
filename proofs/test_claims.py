@@ -134,6 +134,21 @@ class Tags(unittest.TestCase):
         _, errors = self.tags('theorem t : True := trivial  -- CLAIM: ab-1\n')
         self.assertIn('does not name claim IDs', errors[0])
 
+    def test_misspelt_tag_on_a_declaration_line_is_an_error_and_prose_is_not(self):
+        _, errors = self.tags('theorem t : True := trivial  -- Claim: AB-1\n'
+                              'theorem u : True := trivial  -- CLAIM : AB-2\n'
+                              '-- Claim: a note, not a tag\n')
+        self.assertEqual([e.split(': ', 1)[0] for e in errors], ['p/X.lean:1', 'p/X.lean:2'])
+        self.assertTrue(all('write the tag exactly as' in e for e in errors))
+
+    def test_docstring_still_counts_with_a_comment_or_attribute_between(self):
+        text = '/-- AB-1: the claim. -/\n-- a note\n@[simp] noncomputable def AB1 : Prop := True  -- CLAIM: AB-1\n'
+        self.assertIn('/-- AB-1: the claim. -/', claims.tagged(text, 'p/X.lean')[0][0][3])
+
+    def test_def_text_stops_at_a_notation_line(self):
+        text = 'def AB1 : Prop := True  -- CLAIM: AB-1\nlocal notation "x" => 1\n'
+        self.assertNotIn('notation', claims.tagged(text, 'p/X.lean')[0][0][3])
+
     def test_tag_text_in_a_string_or_docstring_is_not_a_tag(self):
         found, errors = self.tags('/-- write `-- CLAIM: AB-1` -/\ntheorem t : True := trivial\n'
                                   'def s := "-- CLAIM: AB-2"\n')
@@ -226,7 +241,11 @@ class Check(unittest.TestCase):
         out = self.passes()
         self.assertIn('1 of 3 claims proved. Not proved:', out)
         self.assertIn('DM-2: stated in Lean (Demo.DM2). Needs: proved on a code model; Checked by: not yet', out)
-        self.assertIn('DM-3: not stated in Lean. Needs: benchmarked; Checked by: not yet', out)
+        self.assertIn('DM-3: Needs: benchmarked; Checked by: not yet', out)
+
+    def test_claim_needing_a_proof_with_no_definition_is_reported_as_not_stated(self):
+        self.edit('proofs/demo/CLAIMS.md', 'Needs: benchmarked', 'Needs: proved on a code model')
+        self.assertIn('DM-3: not stated in Lean. Needs: proved on a code model; Checked by: not yet', self.passes())
 
     # Definitions.
     def test_def_body_changed_without_its_entry_fails(self):
@@ -239,6 +258,25 @@ class Check(unittest.TestCase):
         self.edit('proofs/demo/CLAIMS.md', 'Doubling a number is adding it to itself.',
                   'Twice a number is the number plus itself.')
         self.passes()
+
+    def test_docstring_alone_changed_without_its_entry_fails(self):
+        self.edit('proofs/demo/Demo.lean', 'DM-2: doubling a number', 'DM-2: twice a number')
+        self.fails('DM-2: its Lean text changed (text of def Demo.DM2 changed)')
+
+    def test_proof_only_edit_of_a_tagged_theorem_passes(self):
+        self.edit('proofs/demo/Demo.lean', '  intro n; rfl', '  intro n\n  rfl')
+        self.passes()
+
+    def test_trailing_slash_on_the_project_name_finds_its_tags(self):
+        rc, out = self.lean_ci('demo/')
+        self.assertEqual(rc, 0, out)
+        self.assertIn('1 of 3 claims proved', out)
+
+    def test_no_claims_flag_skips_the_check(self):
+        self.edit('proofs/demo/Demo.lean', ': DM1 Nat.add', ': DM1 (fun a b => a + b)')
+        rc, out = self.lean_ci('--no-claims', base=False)
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn('claim', out.lower())
 
     # What the reverse rule leaves alone.
     def test_checked_by_or_needs_edit_alone_passes(self):
