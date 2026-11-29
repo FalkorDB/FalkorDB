@@ -218,9 +218,9 @@ That covers same-repo PRs only: for a PR from a fork the bot reports which
 verified functions changed but neither re-proves them nor applies a patch, so a
 maintainer updates those proofs by hand (or from a same-repo branch).
 
-One exception: a PR that states or changes a claim under ADR 0001 (a design PR,
-a claims PR, or a later change agreed in review) writes it in Lean, as a
-definition with no proof (see "Design records and claims").
+One exception: a PR that states or changes a claim that needs a proof, under
+ADR 0001 (a design PR, a claims PR, or a later change agreed in review), writes
+it in Lean, as a definition with no proof (see "Design records and claims").
 
 ## Design records and claims
 

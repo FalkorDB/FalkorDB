@@ -57,10 +57,11 @@ does the planning and spikes before it.
 |---|---|---|---|
 | Design | ADR, `CLAIMS.md`, the Lean definitions; a Lean project for the module if it has none | The designer | People approve the claims, at least one of whom will not implement them; the definitions type-check |
 | Build, one PR per piece | The Rust, its new functions listed in `COVERAGE.tsv` as for any code change | One builder per PR | Normal review; in `CLAIMS.md`, at most `Checked by:` lines change, to record a check the PR adds |
-| Prove | A Lean model of the Rust, its mapping to the interface, the proofs, the module's `COVERAGE.tsv` rows set to PROVEN, a random test that runs the model and the Rust on the same inputs | The prover | Every claim checked at the level its `Needs:` names, or by a stronger proof |
+| Prove, if a claim needs a proof | A Lean model of the Rust, its mapping to the interface, the proofs, the module's `COVERAGE.tsv` rows set to PROVEN, a random test that runs the model and the Rust on the same inputs | The prover | Every claim checked at the level its `Needs:` names, or by a stronger proof |
 
 - **The Rust does not wait for proofs.** Build PRs merge once the claims are approved and their
-  definitions type-check. The Feature is done when every claim's need is met.
+  definitions type-check. The Feature is done when every claim's need is met. If no claim
+  needs a proof, there is no Prove PR.
 - **A design PR may leave a decision open** only if no Build PR depends on it until a follow-up
   ADR settles it.
 - **During the build, a claim changes only in a claims PR**: one that changes only the claims
@@ -74,9 +75,9 @@ does the planning and spikes before it.
 ### Issues
 
 A feature is a Feature issue with one child Task per PR: Design, one Build per Build PR, and
-Prove. Each Build and Prove Task has a "Done when" list naming the claim IDs it must leave checked.
-Issues name claim IDs and never copy claim text, which would go stale the first time a claim
-changes. Sessions only draft issues; a person approves each post.
+Prove if a claim needs a proof. Each Build and Prove Task has a "Done when" list naming the claim
+IDs it must leave checked. Issues name claim IDs and never copy claim text, which would go stale
+the first time a claim changes. Sessions only draft issues; a person approves each post.
 
 | Issue | Written by | When |
 |---|---|---|
@@ -154,7 +155,8 @@ under the same rules.
   can take a Build or Prove Task from the ADR and the claims file alone. Bugs, issues and PRs
   point at a claim by ID. One PR can change a claim, its theorem and the Rust together.
 - **Harder**: a design PR needs someone who can state claims in Lean over an interface. Rust
-  merges with claims stated but not yet proved, and the Feature stays open until the Prove PR.
+  merges with claims stated but not yet proved, and the Feature stays open until every claim's
+  need is met, which for a claim that needs a proof means the Prove PR.
   Changing a claim mid-build costs a PR of its own.
 - **Still open**: the second gap. After the Prove PR, the Lean copy can drift from the Rust, and
   `proof-impact.yml` flags changed functions as before.
