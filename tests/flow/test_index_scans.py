@@ -1602,20 +1602,20 @@ class testIndexScanFlow():
         # index serves, so it must answer the same from label scans.
         cases = [
             # A pattern comprehension, the shape of LDBC IC14.
-            ("""WITH 'USA' AS x, 'Japan' AS y
-                RETURN size([(c:country)<-[:visited]-(:person)-[:visited]->(d:country)
-                             WHERE (c.name = x AND d.name = y) OR (c.name = y AND d.name = x) | 1])""",
-             """WITH 'USA' AS x, 'Japan' AS y
-                RETURN size([(c:country)<-[:visited]-(:person)-[:visited]->(d:country)
-                             WHERE (c.name + '' = x AND d.name + '' = y) OR (c.name + '' = y AND d.name + '' = x) | 1])""",
+            ("""WITH 32 AS x, 31 AS y
+                RETURN size([(a:person)-[:friend]->(b:person)
+                             WHERE (a.age = x AND b.age = y) OR (a.age = y AND b.age = x) | 1])""",
+             """WITH 32 AS x, 31 AS y
+                RETURN size([(a:person)-[:friend]->(b:person)
+                             WHERE (a.age + 0 = x AND b.age + 0 = y) OR (a.age + 0 = y AND b.age + 0 = x) | 1])""",
              1),
             # A null value matches nothing, through the index or not.
-            ("""WITH null AS x, 'Japan' AS y
-                RETURN size([(c:country)<-[:visited]-(:person)-[:visited]->(d:country)
-                             WHERE (c.name = x AND d.name = y) OR (c.name = y AND d.name = x) | 1])""",
-             """WITH null AS x, 'Japan' AS y
-                RETURN size([(c:country)<-[:visited]-(:person)-[:visited]->(d:country)
-                             WHERE (c.name + '' = x AND d.name + '' = y) OR (c.name + '' = y AND d.name + '' = x) | 1])""",
+            ("""WITH null AS x, 31 AS y
+                RETURN size([(a:person)-[:friend]->(b:person)
+                             WHERE (a.age = x AND b.age = y) OR (a.age = y AND b.age = x) | 1])""",
+             """WITH null AS x, 31 AS y
+                RETURN size([(a:person)-[:friend]->(b:person)
+                             WHERE (a.age + 0 = x AND b.age + 0 = y) OR (a.age + 0 = y AND b.age + 0 = x) | 1])""",
              1),
             ("""MATCH (a:person)-[:friend]->(b:person)
                 WHERE (a.age = 32 AND b.age = 31) OR (a.age = 31 AND b.age = 32)
