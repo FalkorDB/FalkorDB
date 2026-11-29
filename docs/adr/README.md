@@ -12,7 +12,7 @@ claims change with the code.
 
 ## When to write one
 
-- **A new feature.** Its design PR adds the ADR, next to the claims file
+- **A new feature.** Its design PR adds the ADR, in the same PR as the claims file
   ([ADR 0001](0001-claims-first.md) describes the whole sequence).
 - **A choice a later reader will ask about**: between designs, data structures, dependencies or
   processes, where the reasons are not visible in the code.
@@ -25,22 +25,22 @@ A bug fix, or a change that follows an existing ADR, does not need one.
    four digits, then a few lowercase words joined by hyphens.
 2. Fill in every header field. A field that does not apply says so and why (for example
    `Claims: none, ...`), rather than keeping its placeholder.
-3. Keep it to about a page; 80 to 180 lines is the upper end.
+3. Keep it to about a page, and under 180 lines.
 4. Every number names where it came from (a PR, a commit, a benchmark run) or says it is
    unmeasured.
 5. Add the ADR to the index below in the same PR.
 
 ## Numbering
 
-Numbers go up by one and are never reused, not even for a rejected or withdrawn ADR. `0000` is
-the template. If two open PRs take the same number, the one that merges second renumbers.
+Numbers go up by one and are never reused. `0000` is the template. A number is taken when its ADR
+merges: if two open PRs pick the same one, the one that merges second renumbers.
 
 ## Status
 
 | Status | Means |
 |---|---|
 | Proposed | Under review in its PR. |
-| Accepted | Agreed. The author sets it, with the date it was agreed, before the PR merges. |
+| Accepted | Agreed, in the PR's review or before it. The author sets it, and the date it was agreed, before the PR merges. |
 | Superseded by NNNN | A later ADR replaced the decision. |
 
 ## Changing a decision

@@ -217,22 +217,24 @@ proofs fail is never committed, and the bot replies with why. Work on the proofs
 That covers same-repo PRs only: for a PR from a fork the bot reports which
 verified functions changed but neither re-proves them nor applies a patch, so a
 maintainer updates those proofs by hand (or from a same-repo branch).
-One exception: a feature's design PR states its claims in Lean, as definitions
-with no proofs (see "Design records and claims").
+
+One exception: a design PR or a claims PR (ADR 0001) writes a feature's claims
+in Lean, as definitions with no proofs (see "Design records and claims").
 
 ## Design records and claims
 
 - Decisions (why) go in `docs/adr/NNNN-<decision>.md` (`docs/adr/README.md`).
-  What a module must keep true goes in `proofs/<module>/CLAIMS.md`
+  What a module must keep true goes in `proofs/<project>/CLAIMS.md`
   (`proofs/CLAIMS-TEMPLATE.md`): a `### BT-1` heading per claim, its statement in
-  English, then `Needs:` and `Checked by:` lines. In Lean each claim is a
-  definition with no proof; it and every theorem proving it end their keyword
-  line with `-- CLAIM: BT-1`.
-- Before changing a module that has a `CLAIMS.md`, read it. If the change would
-  break or alter a claim, stop and say so. Never edit `CLAIMS.md`, a claim-tagged
-  Lean definition or theorem statement, or an ADR to make the code fit.
-- New features follow ADR 0001 (`docs/adr/0001-claims-first.md`): a design PR,
-  then Build PRs, then a Prove PR.
+  English, then `Needs:` and `Checked by:` lines. A claim that needs a proof is
+  also a Lean definition with no proof, in `proofs/<project>/<Lib>/Claims.lean`;
+  it and every theorem proving it end their keyword line with `-- CLAIM: BT-1`.
+- Before changing a module, find its claims file, if any
+  (`grep -l '<module path>' proofs/*/CLAIMS.md`), and read it. If the change
+  would break or alter a claim, stop and say so. Never edit `CLAIMS.md`, a
+  claim-tagged Lean definition or theorem statement, or an ADR to make the code fit.
+- Work under a Feature issue follows ADR 0001 (`docs/adr/0001-claims-first.md`):
+  a design PR, then Build PRs, then a Prove PR.
 
 ## Code Style
 
