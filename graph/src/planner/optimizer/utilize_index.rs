@@ -785,14 +785,16 @@ fn try_filter_pushdown<T: IndexSubject>(
             let mut or_label: Option<ArcStr> = None;
             for child in filter.root().children() {
                 let branch = child.clone_as_tree();
-                if let Some((_, label, q)) = try_single_filter_scan(subject, &branch, graph) {
-                    if or_label.is_none() {
-                        or_label = Some(label);
-                    }
-                    or_queries.push(q);
-                } else {
-                    return None;
+                let (_, label, q) = try_single_filter_scan(subject, &branch, graph)?;
+                // One lookup answers every branch, so they must use one
+                // label's index: `p.a = 1 OR p.b = 2` on `(p:A:B)` with `a`
+                // indexed on `A` and `b` on `B` has no single index to ask.
+                match &or_label {
+                    None => or_label = Some(label),
+                    Some(first) if *first != label => return None,
+                    Some(_) => {}
                 }
+                or_queries.push(q);
             }
             or_label.and_then(|label| {
                 (!or_queries.is_empty()).then(|| (label, IndexQuery::Or(or_queries), Vec::new()))
