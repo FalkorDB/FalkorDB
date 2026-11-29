@@ -36,9 +36,10 @@
 #
 # Which proofs/ each job reads:
 #   - the scripts (pr_impact.py; the gate's proof_gate.sh, proof_gate_checks.py,
-#     lean_ci.sh and coverage.sh; the report's proof_review.py) and the COVERAGE
-#     rows that say which functions are verified come from the PR's base commit,
-#     so a PR cannot change the checks that judge it;
+#     lean_ci.sh and coverage.sh, with the claims.py and lean_decls.py they load;
+#     the report's proof_review.py) and the COVERAGE rows that say which
+#     functions are verified come from the PR's base commit, so a PR cannot
+#     change the checks that judge it;
 #   - the Lean sources the re-prove edits, and the patch it suggests, are the
 #     PR head's, so a PR that already updated its proofs is re-proved from there.
 

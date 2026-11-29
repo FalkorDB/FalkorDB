@@ -83,15 +83,20 @@ fi
 # copying through a PR-made symlink could otherwise overwrite this report.
 tags=$(tail -n 1 ../out/checks.md)
 # The gate scripts come from the PR's base, not the PR: copy them over the
-# PR's own (left unstaged, so the checks above only saw the patch). `proofs`
-# must be a real directory, and each destination is removed first, so a
-# symlink the PR put there is replaced rather than written through.
+# PR's own (left unstaged, so the checks above only saw the patch), with the
+# Python modules they import from their own directory (claims.py and its
+# lean_decls.py). `proofs` must be a real directory, and each destination is
+# removed first, so a symlink the PR put there is replaced rather than written
+# through.
 if [[ -L proofs || ! -d proofs ]]; then
   echo "Patch dropped: proofs/ in the PR head is not a plain directory." > ../out/gates.md
   verdict rejected; exit 0
 fi
-rm -f proofs/lean_ci.sh proofs/coverage.sh
-cp "$GATE_DIR/lean_ci.sh" "$GATE_DIR/coverage.sh" proofs/
+GATE_SCRIPTS=(lean_ci.sh coverage.sh claims.py lean_decls.py)
+for f in "${GATE_SCRIPTS[@]}"; do
+  rm -f "proofs/$f"
+  cp "$GATE_DIR/$f" "proofs/$f"
+done
 cov=pass; ok=pass
 if [[ "$tags" == *UNBUILT* ]]; then
   # Never a pass: nothing was built, so nothing says the proofs hold.

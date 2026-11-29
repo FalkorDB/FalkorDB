@@ -13,13 +13,26 @@
 #   A project may import another through a Lake path dependency
 #   (`[[require]] path = "../value_order"`): `lake build` builds it first, in its own
 #   .lake/, and its sources are scanned when that project itself is checked.
+#   3. claims (claims.py), for a project with a CLAIMS.md or a `-- CLAIM:` tag: the
+#      file and the tags must be well formed, and with --base, a claim's tagged Lean
+#      text and its CLAIMS.md entry must change together (claims.py says exactly
+#      what that means). The report of claims stated but not proved never fails.
+#      A project with neither, in the work tree or at --base, prints nothing.
 #
-# Usage: proofs/lean_ci.sh [--no-build] [dir ...]     (default: all projects)
-# Exit status: 0 iff every project builds and is clean.
+# Usage: proofs/lean_ci.sh [--no-build] [--base REV] [dir ...]   (default: all projects)
+#   --base REV   the commit the claim-tag check compares the work tree with
+# Exit status: 0 iff every project builds, is clean and passes the claims check.
 set -uo pipefail
 PROOFS="$(cd "$(dirname "$0")" && pwd)"
 BUILD=1
-if [[ "${1:-}" == "--no-build" ]]; then BUILD=0; shift; fi
+BASE=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --no-build) BUILD=0; shift ;;
+    --base) BASE="${2:?--base needs a commit}"; shift 2 ;;
+    *) break ;;
+  esac
+done
 
 if [[ $# -gt 0 ]]; then
   DIRS=("$@")
@@ -140,6 +153,32 @@ for d in "${DIRS[@]}"; do
   [[ -n $msgs ]] && printf '%s' "$msgs"
   [[ $status != ok ]] && FAILED+=("$d")
 done
+
+# Claims: one claims.py run over every Lake project named (it reads git once for
+# --base). It prints nothing when no project has a CLAIMS.md or a tag.
+PROJECTS=()
+for d in "${DIRS[@]}"; do
+  [[ -f "$PROOFS/$d/lakefile.toml" || -f "$PROOFS/$d/lakefile.lean" ]] && PROJECTS+=("$d")
+done
+if [[ ${#PROJECTS[@]} -gt 0 ]]; then
+  failed_list="$(mktemp)"
+  if [[ -n $BASE ]]; then
+    claims="$(python3 "$PROOFS/claims.py" --base "$BASE" --failed "$failed_list" "${PROJECTS[@]}" 2>&1)"; rc=$?
+  else
+    claims="$(python3 "$PROOFS/claims.py" --failed "$failed_list" "${PROJECTS[@]}" 2>&1)"; rc=$?
+  fi
+  if [[ -n $claims ]]; then
+    printf '%s\n' "$claims"
+    if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+      # shellcheck disable=SC2016  # literal Markdown backticks
+      printf '### Claims\n\n```\n%s\n```\n' "$claims" >> "$GITHUB_STEP_SUMMARY"
+    fi
+  fi
+  while IFS= read -r p; do [[ -n $p ]] && FAILED+=("$p:claims"); done < "$failed_list"
+  # A crash (or an unreadable --base) names no project, and is still a failure.
+  [[ $rc -ne 0 && ! -s $failed_list ]] && FAILED+=("claims.py")
+  rm -f "$failed_list"
+fi
 
 echo "----"
 echo "${#DIRS[@]} projects, ${#FAILED[@]} failing${FAILED[*]:+: ${FAILED[*]}}"

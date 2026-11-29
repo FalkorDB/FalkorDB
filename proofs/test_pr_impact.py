@@ -383,6 +383,28 @@ class Analyse(unittest.TestCase):
         self.assertEqual(res['changed'], [])
         self.assertEqual([(r['file'], r['fn']) for r in res['removed']], [('graph/src/lib.rs', 'a'), ('graph/src/lib.rs', 'b')])
 
+    def claims_proofs(self, lean):
+        for script in ('claims.py', 'lean_decls.py'):
+            shutil.copy(os.path.join(pr_impact.HERE, script), self.proofs)
+        with open(os.path.join(self.proofs, 'p', 'Demo.lean'), 'w') as f:
+            f.write(lean)
+        head = self.commit(self.BASE.replace('x + 1', 'x + 2'))
+        res = pr_impact.analyse(self.repo, self.base, head, self.proofs)
+        return res, pr_impact.markdown(res, 'base')
+
+    def test_claims_carried_by_a_changed_fns_theorems_are_named(self):
+        res, md = self.claims_proofs('namespace P\ntheorem a_spec : True := trivial  -- CLAIM: AB-1\n'
+                                     'theorem other : True := trivial  -- CLAIM: AB-2\nend P\n')
+        self.assertEqual(res['changed'][0]['rows'][0]['claims'], {'AB-1': ['P.a_spec']})
+        self.assertIn('**1 claim(s) carried by these theorems.**', md)
+        self.assertIn('- `AB-1` (`proofs/p/CLAIMS.md`): `P.a_spec` — for `graph/src/lib.rs` `a`', md)
+        self.assertNotIn('AB-2', md)
+
+    def test_no_claims_are_named_when_no_theorem_is_tagged(self):
+        res, md = self.claims_proofs('namespace P\ntheorem a_spec : True := trivial\nend P\n')
+        self.assertNotIn('claims', res['changed'][0]['rows'][0])
+        self.assertNotIn('claim', md.lower())
+
     def test_renamed_file_body_edit_is_reported(self):
         self.git('mv', 'graph/src/lib.rs', 'graph/src/lib2.rs')
         self.write('graph/src/lib2.rs', self.BASE.replace('x + 1', 'x + 2'))

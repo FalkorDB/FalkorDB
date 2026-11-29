@@ -43,6 +43,11 @@
 # "non-FFI" totals additionally drop AXIOMATISED (true-FFI) fns from the
 # denominator: prov% = PROVEN / (non-test fns - AXIOMATISED).
 #
+# Claims: each project with a CLAIMS.md also gets a line "N of M claims proved",
+# where a claim is proved when a theorem or lemma carries its `-- CLAIM: <ID>` tag
+# (claims.py reads the tags, so COVERAGE.tsv holds no claim IDs) and withdrawn
+# claims are not counted. Nothing is printed when no project has a CLAIMS.md.
+#
 # Usage: proofs/coverage.sh [--all-files] [--unmatched] [--fns FILE]
 #   --all-files   also print files with no coverage rows
 #   --unmatched   list TSV rows that match no Rust fn (stale line/name/path)
@@ -314,4 +319,20 @@ if UNMATCHED:
         print('  unmatched:', u)
 elif unmatched:
     print('  (run with --unmatched to list them)')
+
+# ---- 4. claims ----
+claimed = [p for p in projects if os.path.isfile(os.path.join(proofs, p, 'CLAIMS.md'))]
+if claimed:
+    import types
+    # claims.py from this directory, compiled from its source: never through
+    # sys.path or a bytecode cache (see claims.load_source).
+    claims = types.ModuleType('claims')
+    claims.__file__ = os.path.join(proofs, 'claims.py')
+    with open(claims.__file__, encoding='utf-8') as f:
+        exec(compile(f.read(), claims.__file__, 'exec'), claims.__dict__)
+    print()
+    print('claims (a claim is proved when a theorem carries its -- CLAIM: tag):')
+    for p in claimed:
+        proved, live, _ = claims.summary(claims.head_state(proofs, p))
+        print(f'  {p}: {proved} of {live} claims proved')
 PY

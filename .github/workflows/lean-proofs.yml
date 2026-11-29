@@ -4,6 +4,8 @@ name: Lean proofs
 # true: `proofs/lean_ci.sh` builds every project and rejects sorry, admit,
 # native_decide and unjustified axioms; `proofs/coverage.sh --unmatched` checks
 # every Rust fn is listed in a COVERAGE.tsv and every row still points at a fn.
+# On a PR, lean_ci.sh also checks that each claim-tagged Lean declaration and its
+# CLAIMS.md entry change together (proofs/claims.py), against the base tip.
 #
 # Built to be a REQUIRED check, which drives two deliberate choices:
 #
@@ -112,16 +114,30 @@ jobs:
           "$RUNNER_TEMP_DIR/elan/elan-init" -y --default-toolchain none --no-modify-path
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
+      # On a PR the claim-tag check compares the merge commit with its first
+      # parent, the base tip (fetch-depth 2 above). A push has no PR to compare,
+      # so there lean_ci.sh runs only the claim checks that need no base.
       - name: Build and check every project (lean_ci.sh)
         if: steps.scope.outputs.run == 'true'
+        env:
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          bash proofs/lean_ci.sh
+          base=()
+          if [[ "$EVENT_NAME" == pull_request ]] && git rev-parse --verify --quiet 'HEAD^2' >/dev/null; then
+            base=(--base 'HEAD^1')
+          fi
+          bash proofs/lean_ci.sh "${base[@]}"
 
       # pr_impact.py decides which verified fns proof-impact.yml re-proves.
       - name: Test proofs/pr_impact.py
         if: steps.scope.outputs.run == 'true'
         run: python3 proofs/test_pr_impact.py -v
+
+      # claims.py is the claim-tag check lean_ci.sh runs above.
+      - name: Test proofs/claims.py
+        if: steps.scope.outputs.run == 'true'
+        run: python3 proofs/test_claims.py -v
 
       # coverage.sh prints a report and exits 0 whatever it finds, so read the
       # report: every Rust fn listed (0 unlisted), every row matching a fn

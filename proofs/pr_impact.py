@@ -24,6 +24,11 @@ behaviour, such as `#[cfg]`) to its closing brace, so a diff that only adds a
 lint or inlining attribute such as `#[allow(..)]`, or a doc comment, touches no fn.
 Fns are matched to rows by (file, name), the row's line only breaking ties
 between same-name fns of one file.
+
+A changed fn's row also lists the claims its theorems carry: a declaration
+tagged `-- CLAIM: <ID>` in the row's project (claims.py) whose name the row's
+Lean column gives, in full or by a dotted suffix (`insert_spec` or
+`Insert.insert_spec` for `FalkorCowBTree.Insert.insert_spec`).
 """
 import argparse
 import glob
@@ -33,6 +38,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import types
 from collections import defaultdict
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -510,7 +516,47 @@ def _analyse(repo, base, head, proofs, base_root, head_root):
                 # the file moved: its rows still name the old path
                 removed.append(dict(file=old_rel, fn=nm, line=old_fns[idx[0]][0],
                                     rows=rows[(old_rel, nm)]))
+    add_claims(proofs, changed)
     return dict(base=base, head=head, changed=changed, added=added, removed=removed)
+
+
+def load_claims(proofs):
+    """claims.py from `proofs`, compiled from its source (see claims.load_source),
+    or None when that tree has none (a base from before it existed)."""
+    path = os.path.join(proofs, 'claims.py')
+    if not os.path.isfile(path):
+        return None
+    module = types.ModuleType('claims')
+    module.__file__ = path
+    with open(path, encoding='utf-8') as f:
+        exec(compile(f.read(), path, 'exec'), module.__dict__)
+    return module
+
+
+# What separates the names in a row's Lean column (free text).
+NAME_SEP = re.compile(r"[\s,;()\[\]{}`|=:<>]+")
+
+
+def add_claims(proofs, changed):
+    """Give each changed fn's row a `claims` entry, {ID: [tagged declarations]},
+    for the claim-tagged declarations of its project that its Lean column names.
+    Rows naming none get no entry."""
+    claims, tags = None, {}
+    for x in changed:
+        for row in x['rows']:
+            if row['project'] not in tags:
+                claims = claims or load_claims(proofs)
+                if claims is None:
+                    return
+                tags[row['project']] = claims.project_tags(proofs, row['project'])
+            names = {t.rstrip('.') for t in NAME_SEP.split(row['lean']) if t.rstrip('.')}
+            found = defaultdict(list)
+            for full, ids in tags[row['project']].items():
+                if any(full == n or full.endswith('.' + n) for n in names):
+                    for cid in ids:
+                        found[cid].append(full)
+            if found:
+                row['claims'] = {cid: sorted(v) for cid, v in sorted(found.items())}
 
 
 def markdown(res, proofs_ref):
@@ -531,6 +577,19 @@ def markdown(res, proofs_ref):
                 if len(lean) > 160:
                     lean = lean[:157] + '…'
                 out.append(f"| `{x['file']}` `{x['fn']}` | {row['bucket']} | `{row['project']}` | {lean} |")
+        claimed = {}
+        for x in c:
+            for row in x['rows']:
+                for cid, decls in row.get('claims', {}).items():
+                    entry = claimed.setdefault((row['project'], cid), (set(), set()))
+                    entry[0].update(decls)
+                    entry[1].add(f"`{x['file']}` `{x['fn']}`")
+        if claimed:
+            out += ['', f'**{len(claimed)} claim(s) carried by these theorems.** A change to a claim\'s '
+                    'Lean statement must change its entry in the project\'s `CLAIMS.md` too:', '']
+            for (project, cid), (decls, fns) in sorted(claimed.items()):
+                out.append(f"- `{cid}` (`proofs/{project}/CLAIMS.md`): " + ', '.join(f'`{d}`' for d in sorted(decls)) +
+                           ' — for ' + ', '.join(sorted(fns)))
     if r:
         out += ['', f'**{len(r)} function(s) with coverage rows removed or renamed:** ' +
                 ', '.join(f"`{x['file']}` `{x['fn']}`" for x in r)]
