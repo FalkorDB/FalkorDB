@@ -223,7 +223,7 @@ def apply():
     if (read("head_sha") or "").strip() != sha:
         refuse(repo, pr, f"Not applied: the [run]({run_url})'s artifact is not for `{sha[:9]}`.")
     gates = (read("gates.md") or "").strip()
-    # `held` means "a theorem statement or a coverage row changed: a person should look";
+    # `held` means "a theorem statement, a coverage row or a claim changed: a person should look";
     # someone with write access asking to apply is that look. What is never committed is
     # a patch whose proofs did not build or whose coverage gate failed (an UNBUILT held
     # patch skipped the build, so its gates.md does not say both passed).

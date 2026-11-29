@@ -137,8 +137,11 @@ class Tags(unittest.TestCase):
     def test_misspelt_tag_on_a_declaration_line_is_an_error_and_prose_is_not(self):
         _, errors = self.tags('theorem t : True := trivial  -- Claim: AB-1\n'
                               'theorem u : True := trivial  -- CLAIM : AB-2\n'
-                              '-- Claim: a note, not a tag\n')
-        self.assertEqual([e.split(': ', 1)[0] for e in errors], ['p/X.lean:1', 'p/X.lean:2'])
+                              'theorem v : True := trivial  -- CLAIMS: AB-3\n'
+                              'theorem w : True := trivial  --- CLAIM: AB-4\n'
+                              'theorem x : True := by  -- claim: the key step is induction\n  trivial\n'
+                              '-- Claim: AB-5 is a note, not a tag\n')
+        self.assertEqual([e.split(': ', 1)[0] for e in errors], ['p/X.lean:1', 'p/X.lean:2', 'p/X.lean:3', 'p/X.lean:4'])
         self.assertTrue(all('write the tag exactly as' in e for e in errors))
 
     def test_docstring_still_counts_with_a_comment_or_attribute_between(self):
@@ -148,6 +151,25 @@ class Tags(unittest.TestCase):
     def test_def_text_stops_at_a_notation_line(self):
         text = 'def AB1 : Prop := True  -- CLAIM: AB-1\nlocal notation "x" => 1\n'
         self.assertNotIn('notation', claims.tagged(text, 'p/X.lean')[0][0][3])
+
+    def test_def_text_stops_at_macro_rules_and_alias(self):
+        for cmd in ('macro_rules | `(x) => `(1)', 'alias foo := bar', 'elab "e" : term => pure default'):
+            text = f'def AB1 : Prop := True  -- CLAIM: AB-1\n{cmd}\n'
+            self.assertEqual(claims.tagged(text, 'p/X.lean')[0][0][3], 'def AB1 : Prop := True', cmd)
+
+    def text_of(self, text):
+        return claims.tagged(text, 'p/X.lean')[0][0][3]
+
+    def test_no_docstring_is_taken_from_a_declaration_further_up(self):
+        for above in ('@[simp] theorem a : True := trivial\n/-- doc of xs -/\ndef xs : List Nat := [1, 2]\n',
+                      '/-- doc of t -/\ntheorem t (h : True) : True := by simp [h]\n'):
+            self.assertNotIn('doc of', self.text_of(above + 'def AB1 : Prop := True  -- CLAIM: AB-1\n'))
+
+    def test_docstring_is_found_past_a_comment_quoting_one_and_keeps_nested_comments(self):
+        text = ('/-- AB-1: the claim /- an aside -/ in full. -/\n-- old: /-- AB-1: stale -/\n'
+                'def AB1 : Prop := True  -- CLAIM: AB-1\n')
+        self.assertIn('/-- AB-1: the claim /- an aside -/ in full. -/', self.text_of(text))
+        self.assertNotIn('stale', self.text_of(text))
 
     def test_tag_text_in_a_string_or_docstring_is_not_a_tag(self):
         found, errors = self.tags('/-- write `-- CLAIM: AB-1` -/\ntheorem t : True := trivial\n'
@@ -273,7 +295,9 @@ class Check(unittest.TestCase):
         self.assertIn('1 of 3 claims proved', out)
 
     def test_no_claims_flag_skips_the_check(self):
-        self.edit('proofs/demo/Demo.lean', ': DM1 Nat.add', ': DM1 (fun a b => a + b)')
+        self.edit('proofs/demo/Demo.lean', 'theorem helper (n : Nat) : n + 0 = n := rfl',
+                  'theorem helper (n : Nat) : n + 0 = n := rfl  -- CLAIM: DM-9')
+        self.assertEqual(self.lean_ci(base=False)[0], 1)
         rc, out = self.lean_ci('--no-claims', base=False)
         self.assertEqual(rc, 0, out)
         self.assertNotIn('claim', out.lower())
@@ -367,6 +391,119 @@ class Check(unittest.TestCase):
         self.assertIn('  demo: 1 of 3 claims proved', coverage())
         os.remove(os.path.join(self.repo, 'proofs', 'demo', 'CLAIMS.md'))
         self.assertNotIn('claims', coverage())
+
+
+STUB_LAKE = """#!/usr/bin/env bash
+# A stub `lake build`: writes an .olean for every .lean file of the project, so the
+# gate's fresh-.olean check passes without Lean.
+find . -name '*.lean' -not -path './.lake/*' | while read -r f; do
+  f=${f#./}; mkdir -p ".lake/build/lib/lean/$(dirname "$f")"; touch ".lake/build/lib/lean/${f%.lean}.olean"
+done
+"""
+
+GATE_LEAN = 'namespace Demo\n/-- DM-1: one is one. -/\ndef DM1 : Prop := 1 = 1  -- CLAIM: DM-1\n\ntheorem t : 1 = 1 := by\n  rfl\nend Demo\n'
+GATE_CLAIMS = '## Claims\n\n### DM-1\n\nOne is one.\n\nNeeds: proved on a code model\n\nChecked by: not yet\n'
+
+
+@unittest.skipUnless(shutil.which('git') and shutil.which('bash'), 'needs git and bash')
+class Gate(unittest.TestCase):
+    """proof_gate.sh end to end: a PR head with a demo project and two layouts that
+    would run PR code if the gate executed or let git read what the PR controls
+    (proofs/claims.py as a directory with a __main__.py; proofs/ dressed up as a
+    bare repository whose config runs a command), and one re-prove patch."""
+
+    def setUp(self):
+        self.dir = os.path.realpath(tempfile.mkdtemp())
+        self.ws = os.path.join(self.dir, 'ws')
+        self.src = os.path.join(self.ws, 'proofs-src')
+        self.trusted = os.path.join(self.dir, 'trusted', 'proofs')
+        self.markers = [os.path.join(self.dir, 'RAN_MAIN'), os.path.join(self.dir, 'RAN_GIT_CONFIG')]
+        for d in ('in', 'code/graph/src', 'code/src'):
+            os.makedirs(os.path.join(self.ws, d))
+        os.makedirs(os.path.join(self.dir, 'bin'))
+        lake = os.path.join(self.dir, 'bin', 'lake')
+        self.put(lake, STUB_LAKE)
+        os.chmod(lake, 0o755)
+        demo = {'lakefile.toml': 'name = "demo"\n', 'COVERAGE.tsv': 'file\tfunction\tline\tbucket\tlean\n',
+                'CLAIMS.md': GATE_CLAIMS, 'Demo.lean': GATE_LEAN}
+        for name, text in demo.items():
+            self.put(os.path.join(self.src, 'proofs', 'demo', name), text)
+            self.put(os.path.join(self.trusted, 'demo', name), text)
+        for script in ('proof_gate.sh', 'proof_gate_checks.py', 'lean_ci.sh', 'coverage.sh', 'claims.py', 'lean_decls.py'):
+            shutil.copy(os.path.join(HERE, script), self.trusted)
+        proofs = os.path.join(self.src, 'proofs')
+        self.put(os.path.join(proofs, 'claims.py', '__main__.py'), f'open({self.markers[0]!r}, "w").close()\n')
+        self.put(os.path.join(proofs, 'HEAD'), 'f' * 40 + '\n')
+        self.put(os.path.join(proofs, 'objects', 'info', 'keep'), '')
+        self.put(os.path.join(proofs, 'refs', 'heads', 'keep'), '')
+        self.put(os.path.join(proofs, 'config'),
+                 f'[core]\n\trepositoryformatversion = 1\n\tbare = false\n\tworktree = {proofs}\n'
+                 '[extensions]\n\tpartialClone = origin\n'
+                 f'[remote "origin"]\n\turl = {self.dir}\n\tuploadpack = touch {self.markers[1]}; false\n\tpromisor = true\n')
+        self.git('init', '-q')
+        self.git('add', '-A')
+        self.git('commit', '-q', '-m', 'head')
+        self.head = self.git('rev-parse', 'HEAD')
+
+    def tearDown(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def put(self, path, text):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'w', encoding='utf-8', newline='\n') as f:
+            f.write(text)
+
+    def git(self, *args):
+        return subprocess.run(['git', '-C', self.src, '-c', 'user.name=t', '-c', 'user.email=t@t', *args],
+                              check=True, capture_output=True, text=True).stdout.strip()
+
+    def gate(self, old, new):
+        """Run the gate on the patch that replaces `old` with `new` in Demo.lean."""
+        lean = os.path.join(self.src, 'proofs', 'demo', 'Demo.lean')
+        self.put(lean, GATE_LEAN.replace(old, new))
+        self.put(os.path.join(self.ws, 'in', 'proofs.patch'), self.git('diff') + '\n')
+        self.git('checkout', '-q', '--', '.')
+        self.put(os.path.join(self.ws, 'in', 'reprove.md'), 'notes\n')
+        self.put(os.path.join(self.ws, 'in', 'verdicts.json'), '[]\n')
+        self.put(os.path.join(self.ws, 'in', 'impact.json'), '{"changed": [], "added": [], "removed": []}\n')
+        output = os.path.join(self.ws, 'gh_output')
+        env = {**os.environ, 'PATH': os.path.join(self.dir, 'bin') + os.pathsep + os.environ['PATH'],
+               'GITHUB_WORKSPACE': self.ws, 'GITHUB_OUTPUT': output, 'GITHUB_STEP_SUMMARY': '',
+               'PROOFS_SHA': self.head, 'PROOF_DENY': r'(^|/)lakefile\.lean$',
+               'PROOF_PATHS': r'^proofs/(FINDINGS\.md|[A-Za-z0-9_]+/(COVERAGE\.tsv|README\.md|'
+                              r'([A-Za-z0-9_]+/)*[A-Za-z0-9_]+\.lean))$'}
+        r = subprocess.run(['bash', os.path.join(self.trusted, 'proof_gate.sh')], cwd=self.ws, env=env,
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        with open(output, encoding='utf-8') as f:
+            outputs = dict(line.split('=', 1) for line in f.read().split())
+        with open(os.path.join(self.ws, 'out', 'gates.md'), encoding='utf-8') as f:
+            gates = f.read()
+        self.assertEqual([m for m in self.markers if os.path.exists(m)], [], 'the gate ran PR code')
+        return outputs, gates
+
+    def test_proof_only_patch_passes(self):
+        outputs, gates = self.gate('  rfl\n', '  exact rfl\n')
+        self.assertEqual(outputs, {'lean': 'pass', 'gates': 'pass'}, gates)
+        self.assertNotIn('claims check', gates)
+
+    def test_patch_changing_a_tagged_definition_is_held(self):
+        outputs, gates = self.gate('def DM1 : Prop := 1 = 1', 'def DM1 : Prop := 2 = 2')
+        self.assertEqual(outputs, {'lean': 'pass', 'gates': 'held'}, gates)
+        self.assertRegex(gates.split('\n')[0], r'^Gates: `lean_ci.sh` \*\*pass\*\*; `coverage.sh --unmatched` \*\*pass\*\*')
+        self.assertIn('Held for review: the claims check fails', gates)
+        self.assertIn('    DM-1: its Lean text changed (text of def Demo.DM1 changed)', gates)
+
+    def test_claims_log_is_indented_so_the_pr_cannot_close_a_fence(self):
+        path = os.path.join(self.src, 'proofs', 'demo', 'CLAIMS.md')
+        self.put(path, GATE_CLAIMS + '\n### ``` x\n')
+        self.git('commit', '-q', '-am', 'fence')
+        self.head = self.git('rev-parse', 'HEAD')
+        outputs, gates = self.gate('  rfl\n', '  exact rfl\n')
+        self.assertEqual(outputs['gates'], 'held', gates)
+        log = gates.split('update the entry in the same PR')[1]
+        self.assertIn('heading `### ``` x`', log)
+        self.assertTrue(all(not line or line.startswith('    ') for line in log.split('\n')[2:]), log)
 
 
 if __name__ == '__main__':

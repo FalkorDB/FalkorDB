@@ -62,21 +62,25 @@ def load_source(path, name):
 
 
 _decls = load_source(os.path.join(HERE, 'lean_decls.py'), 'lean_decls')
-CONTEXT_RE, NEXT_RE, declarations, squash, statement, strip_comments = (
-    _decls.CONTEXT_RE, _decls.NEXT_RE, _decls.declarations, _decls.squash, _decls.statement,
-    _decls.strip_comments)
+CONTEXT_RE, MODIFIERS, NEXT_RE, blank_strings, declarations, squash, statement, strip_comments = (
+    _decls.CONTEXT_RE, _decls.MODIFIERS, _decls.NEXT_RE, _decls.blank_strings, _decls.declarations,
+    _decls.squash, _decls.statement, _decls.strip_comments)
 ID_RE = re.compile(r'[A-Z][A-Z0-9]*-[1-9][0-9]*')
 TAG_RE = re.compile(r'--\s*CLAIM:(.*)')
-# A comment that looks like a tag but is not spelt as one (`-- Claim: BT-1`, `-- CLAIM : BT-1`).
-LOOSE_TAG_RE = re.compile(r'--\s*claim\s*:', re.I)
+# A comment that looks like a tag naming an ID but is not spelt as one
+# (`-- Claim: BT-1`, `-- CLAIM : BT-1`, `-- CLAIMS: BT-1`, `--- CLAIM: BT-1`).
+LOOSE_TAG_RE = re.compile(r'-{2,}\s*claims?\s*:\s*[A-Za-z][A-Za-z0-9]*-[0-9]', re.I)
 # Text worth parsing for tags, as a quick filter (also for `git grep` on the base).
-TAG_TEXT_RE = re.compile(r'\bclaim\s*:', re.I)
-TAG_TEXT_GREP = r'(^|[^[:alnum:]_])[Cc][Ll][Aa][Ii][Mm][[:space:]]*:'
+TAG_TEXT_RE = re.compile(r'\bclaims?\s*:', re.I)
+TAG_TEXT_GREP = r'(^|[^[:alnum:]_])[Cc][Ll][Aa][Ii][Mm][Ss]?[[:space:]]*:'
 CLAIM_HEAD_RE = re.compile(r'(?P<kind>theorem|lemma|def|abbrev)\s+(?P<name>[^\s(:{\[]+)')
 HEADING_RE = re.compile(r'(#{1,3}) (.*)')
 FIELD_RE = re.compile(r'(Needs|Checked by|Withdrawn):')
 FENCE_RE = re.compile(r'(```|~~~)')
 MODIFIER_TAIL_RE = re.compile(r'(?:private|protected|noncomputable|partial|unsafe|nonrec)\Z')
+# Commands neither NEXT_RE nor CONTEXT_RE lists that also end a definition's text.
+OTHER_COMMAND_RE = re.compile(r'^' + MODIFIERS + r'(?:macro_rules|elab_rules|elab|alias|deriving|'
+                              r'declare_syntax_cat|initialize|add_decl_doc)\b', re.M)
 
 
 class Entry:
@@ -152,34 +156,65 @@ def parse_claims(text, path):
     return entries, errors
 
 
-def docstring_above(text, src, k):
+def open_bracket(code, i):
+    """Index of the `[` matching the `]` at code[i], or -1."""
+    depth = 0
+    for j in range(i, -1, -1):
+        depth += (code[j] == ']') - (code[j] == '[')
+        if depth == 0:
+            return j
+    return -1
+
+
+def block_comments(text, i, end):
+    """(start, end) of each outermost `/- -/` comment in text[i:end]; `--` comments skipped."""
+    out = []
+    while i < end:
+        if text.startswith('--', i):
+            nl = text.find('\n', i, end)
+            i = end if nl < 0 else nl
+        elif text.startswith('/-', i):
+            start, depth, i = i, 1, i + 2
+            while i < end and depth:
+                if text.startswith('/-', i):
+                    depth, i = depth + 1, i + 2
+                elif text.startswith('-/', i):
+                    depth, i = depth - 1, i + 2
+                else:
+                    i += 1
+            out.append((start, i))
+        else:
+            i += 1
+    return out
+
+
+def docstring_above(text, code, k):
     """The last `/-- ... -/` docstring above the declaration whose keyword is at
     offset k, with only comments, attributes and modifiers between (where Lean
-    still attaches it), or ''. `src` is `text` with its comments blanked."""
+    still attaches it), or ''. `code` is `text` with comments and strings blanked."""
     j = k
     while True:                 # back over blanks (comments included), modifiers and attributes
-        while j and src[j - 1] in ' \t\n':
+        while j and code[j - 1] in ' \t\n':
             j -= 1
-        if m := MODIFIER_TAIL_RE.search(src, 0, j):
-            if m.start() == 0 or not (src[m.start() - 1].isalnum() or src[m.start() - 1] in "_'."):
-                j = m.start()
-                continue
-        if j and src[j - 1] == ']' and (a := src.rfind('@[', 0, j)) >= 0:
-            j = a
+        m = MODIFIER_TAIL_RE.search(code, max(0, j - 16), j)
+        if m and (m.start() == 0 or not (code[m.start() - 1].isalnum() or code[m.start() - 1] in "_'.")):
+            j = m.start()
+            continue
+        if j and code[j - 1] == ']' and (a := open_bracket(code, j - 1)) > 0 and code[a - 1] == '@':
+            j = a - 1
             continue
         break
-    gap = text[j:k]
-    start = gap.rfind('/--')
-    end = gap.find('-/', start + 3) if start >= 0 else -1
-    return gap[start:end + 2] if end >= 0 else ''
+    docs = [(a, b) for a, b in block_comments(text, j, k) if text.startswith('/--', a)]
+    return text[docs[-1][0]:docs[-1][1]] if docs else ''
 
 
 def definition_end(src, k):
     """Where the definition whose name ends at k stops: the next command NEXT_RE
-    knows (a declaration, namespace, section, end, open, ...), or the next
-    context command (notation, macro, syntax, universe, ...) at the start of a line."""
+    knows (a declaration, namespace, section, end, open, ...), or the next other
+    command (notation, macro, syntax, universe, ...) at the start of a line."""
     ends = [m.start() for m in (NEXT_RE.search(src, k),) if m]
     ends += [m.start() for m in CONTEXT_RE.finditer(src, k) if src[m.start()] not in ' \t'][:1]
+    ends += [m.start() for m in (OTHER_COMMAND_RE.search(src, k),) if m]
     return min(ends, default=len(src))
 
 
@@ -194,6 +229,7 @@ def tagged(text, path):
     if not tags and not loose:
         return [], []
     src, found = declarations(text, CLAIM_HEAD_RE)
+    code = blank_strings(src)
     starts = [0] + [i + 1 for i, c in enumerate(text) if c == '\n']
     line_of = lambda off: bisect.bisect_right(starts, off)  # noqa: E731
     decl_lines = {line_of(d[1].start()) for d in found}
@@ -216,7 +252,7 @@ def tagged(text, path):
         if kind in ('theorem', 'lemma'):
             lean = statement(src, m.end())
         else:
-            lean = squash(docstring_above(text, src, m.start()) + '\n' + src[m.start():definition_end(src, m.end())])
+            lean = squash(docstring_above(text, code, m.start()) + '\n' + src[m.start():definition_end(src, m.end())])
         for cid in dict.fromkeys(ids):
             out.append((cid, kind, name, lean, ln))
     return out, errors
@@ -291,7 +327,10 @@ def git(top, *args, ok=(0,)):
 
 def base_states(proofs, base, projects):
     """{project: State} for commit `base`; reads only CLAIMS.md and the .lean files that may hold a tag."""
-    top = git(proofs, 'rev-parse', '--show-toplevel').strip()
+    # From the directory above proofs/, never from inside it: git looks for a
+    # repository starting where it runs, and in the proof-apply gate proofs/ is the
+    # PR's, which could make it look like a bare repository with a config of its own.
+    top = git(os.path.dirname(os.path.realpath(proofs)), 'rev-parse', '--show-toplevel').strip()
     sha = git(top, 'rev-parse', '--verify', '--quiet', f'{base}^{{commit}}').strip()
     rel = os.path.relpath(os.path.realpath(proofs), os.path.realpath(top)).replace(os.sep, '/')
     prefix = '' if rel == '.' else rel + '/'
@@ -372,7 +411,7 @@ def report(state):
     for cid, e in unproved:
         if state.tags.get(cid):
             lean = 'stated in Lean (' + ', '.join(name for _, name, _ in state.tags[cid]) + ')'
-        elif e.fields.get('Needs', 'proved').startswith('proved'):
+        elif e.fields.get('Needs', 'proved').lower().startswith('proved'):
             lean = 'not stated in Lean'
         else:
             lean = ''           # a tested, benchmarked or assumed claim gets no Lean definition

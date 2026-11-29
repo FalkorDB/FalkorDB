@@ -135,8 +135,11 @@ if [[ "${unlisted:-}" != 0 || "${unmatched:-}" != 0 || "${badb:-}" != 0 || "$unt
 [[ "$cov" == fail ]] && ok=fail
 # Claims, against the PR head (HEAD; the patch is staged): needs no build, so it
 # runs even when the head is not built. Any finding, or a crash, holds the patch.
+# git is pointed at this checkout's repository: searching from proofs/, it could
+# take a PR-made proofs/HEAD, objects/ and refs/ for a repository and read the
+# PR's proofs/config.
 claims=pass
-python3 proofs/claims.py --base HEAD > ../out/claims.log 2>&1 || claims=held
+GIT_DIR="$PWD/.git" GIT_WORK_TREE="$PWD" python3 -I proofs/claims.py --base HEAD > ../out/claims.log 2>&1 || claims=held
 {
   echo "Gates: \`lean_ci.sh\` **$lean**; \`coverage.sh --unmatched\` **$cov** (unlisted=${unlisted:-?}, unmatched=${unmatched:-?}, bad buckets=${badb:-?}, untracked=${untracked:-?})."
   echo
@@ -144,8 +147,10 @@ python3 proofs/claims.py --base HEAD > ../out/claims.log 2>&1 || claims=held
   [[ -f ../out/checks.md.tmp ]] && cat ../out/checks.md.tmp
   if [[ "$claims" == held ]]; then
     echo
-    echo "Held for review: the claims check fails on the PR head with this patch applied (a claim's tagged Lean text and its CLAIMS.md entry change together, and a patch cannot edit CLAIMS.md):"
-    echo '```'; cat ../out/claims.log; echo '```'
+    echo "Held for review: the claims check fails on the PR head with this patch applied. A claim's tagged Lean text and its CLAIMS.md entry change together, and a patch cannot edit CLAIMS.md: if you apply it, update the entry in the same PR, or the \`Lean proofs\` check fails."
+    echo
+    # Indented, not fenced: the log quotes the PR's CLAIMS.md, which could close a fence.
+    sed 's/^/    /' ../out/claims.log
   fi
 } > ../out/gates.md
 if [[ "$ok" == pass && "$tags" == *INCOMPLETE* ]]; then ok=incomplete; fi
