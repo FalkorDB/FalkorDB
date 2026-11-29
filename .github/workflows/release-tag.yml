@@ -37,7 +37,9 @@
 #                          highest published stable release
 #   6. publish-images    — push the per-OS server images, one multi-arch index
 #                          each, as <semver>-<os>-<server>
-#   7. browser-tests     — exercise the published image
+#   7. publish-compose   — publish build/compose/compose.yaml (server +
+#                          browser) as falkordb-compose:<semver>[, latest]
+#   8. browser-tests     — exercise the published image
 #
 # build/publish_tags.py works out every tag pushed here.
 #
@@ -335,6 +337,8 @@ jobs:
     needs: [guard, create-release]
     if: ${{ !cancelled() && needs.create-release.result == 'success' }}
     runs-on: ubuntu-latest
+    outputs:
+      latest: ${{ steps.publish.outputs.latest }}
     permissions:
       contents: read
       packages: write
@@ -359,6 +363,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Retag rc-mg-${{ needs.guard.outputs.commit_sha }}-<server> → ${{ needs.guard.outputs.semver }}
+        id: publish
         env:
           GH_TOKEN:   ${{ secrets.GITHUB_TOKEN }}
           GH_REPO:    ${{ github.repository }}
@@ -372,7 +377,7 @@ jobs:
           # moves it. publish_tags.py reads the release list itself, right
           # before the push, so a newer release published meanwhile is
           # already in it.
-          python3 build/publish_tags.py release --version "$SEMVER" --sha "$COMMIT_SHA" --execute
+          python3 build/publish_tags.py release --version "$SEMVER" --sha "$COMMIT_SHA" --execute --github-output "$GITHUB_OUTPUT"
 
   # Per-OS server images, falkordb-server:<semver>-<os>-<server>. Unlike the
   # Debian images, nothing before the release builds them, so build-artifacts
@@ -434,6 +439,40 @@ jobs:
         # The script pushes nothing unless every per-OS archive is there and
         # holds the platform and server its name says.
         run: python3 build/publish_tags.py per-os --version "$SEMVER" --images "$RUNNER_TEMP/images" --execute
+
+  # The server + browser compose app (build/compose/compose.yaml) as an OCI
+  # artifact, falkordb-compose:<semver>, and :latest where latest* moves, so
+  #   docker compose -f oci://docker.io/falkordb/falkordb-compose:latest up
+  # runs the release. After `image`, which publishes the falkordb-server tag
+  # the app names; every image is pinned by digest at publish time.
+  publish-compose:
+    needs: [guard, image]
+    if: ${{ !cancelled() && needs.image.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
+
+      - name: Publish falkordb-compose:${{ needs.guard.outputs.semver }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO:  ${{ github.repository }}
+          SEMVER:   ${{ needs.guard.outputs.semver }}
+        run: |
+          LATEST=()
+          if [ "${{ needs.image.outputs.latest }}" = "true" ]; then LATEST=(--latest); fi
+          python3 build/publish_tags.py compose --version "$SEMVER" "${LATEST[@]}" --execute
 
   # Browser tests for the released image. Mirrors the C engine's
   # browser-tests-trigger.yml hook so both engines exercise the browser on a

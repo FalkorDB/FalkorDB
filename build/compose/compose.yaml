@@ -1,0 +1,42 @@
+# FalkorDB server + FalkorDB Browser.
+#
+#   docker compose -f oci://docker.io/falkordb/falkordb-compose:latest up -d
+#
+# then open http://localhost:3000 and sign in to host "falkordb", port 6379.
+# Both ports are published on 127.0.0.1 only: the server has no password, so
+# do not expose it further without setting one (FALKORDB_ARGS / requirepass).
+#
+# release-tag.yml publishes this file to Docker Hub on every release, with
+# FALKORDB_VERSION set to the release and every image pinned by digest.
+name: falkordb
+
+services:
+  falkordb:
+    image: falkordb/falkordb-server:${FALKORDB_VERSION:-latest}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - falkordb-data:/var/lib/falkordb/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  browser:
+    image: falkordb/falkordb-browser:${FALKORDB_BROWSER_VERSION:-latest}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      # Prefill the login form with the bundled server; the user still signs in.
+      FALKORDB_HOST: falkordb
+      FALKORDB_PORT: "6379"
+      FALKORDB_AUTO_CONNECT: "false"
+    depends_on:
+      falkordb:
+        condition: service_healthy
+
+volumes:
+  falkordb-data:
