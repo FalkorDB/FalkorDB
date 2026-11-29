@@ -87,11 +87,12 @@ mapping=$(docker port "$NAME" 3000/tcp 2> /dev/null) || fail "the container stop
 PORT=$(head -n 1 <<< "$mapping" | sed 's/.*://')
 BASE="http://127.0.0.1:$PORT"
 
-# Both waits are bounded by the clock, not by a count of tries, so a browser
-# that takes connections but never answers still fails within the minutes the
-# workflows allow.
+# Both waits are bounded by the clock, not by a count of tries, and each try
+# by its own timeout (redis-cli has none for a reply; `timeout` runs inside
+# the image), so a server or browser that takes connections but never answers
+# still fails within the minutes the workflows allow.
 deadline=$((SECONDS + 60))
-until [ "$(docker exec "$NAME" redis-cli ping 2> /dev/null || true)" = PONG ]; do
+until [ "$(docker exec "$NAME" timeout 5 redis-cli ping 2> /dev/null || true)" = PONG ]; do
     if [ "$SECONDS" -ge "$deadline" ]; then fail "the server did not answer PING within 60 s"; fi
     sleep 1
 done

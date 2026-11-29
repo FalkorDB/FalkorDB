@@ -645,10 +645,18 @@ jobs:
           MODE: ${{ needs.check-files.outputs.browser_check }}
           BROWSER_TAG: ${{ needs.check-files.outputs.browser_tag }}
           BRANCH: ${{ github.event.merge_group.base_ref }}
+          PIPELINE: ${{ needs.ci-pipeline.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          out=$(build/browser-results.sh "$RUNNER_TEMP/results")
+          # When ci-pipeline passed, both legs built their images and all four
+          # cells ran, so a missing result is a failure whose upload or
+          # download was lost. When it failed, a cell may never have run
+          # because its leg's image build failed, so only recorded failures
+          # are reported.
+          cells=()
+          if [ "$PIPELINE" = success ]; then cells=(valkey/x64 valkey/arm64v8 redis/x64 redis/arm64v8); fi
+          out=$(build/browser-results.sh "$RUNNER_TEMP/results" ${cells[@]+"${cells[@]}"})
           problems=$(sed -n 1p <<< "$out")
           versions=$(sed -n 2p <<< "$out")
           if [ -z "$problems" ]; then
@@ -657,8 +665,10 @@ jobs:
           fi
           if [ "$MODE" = block ]; then
             outcome="this blocks the merge"
-          else
+          elif [ "$PIPELINE" = success ]; then
             outcome="reported only: the merge goes ahead and its image becomes :edge"
+          else
+            outcome="reported only; this entry also failed elsewhere and does not merge"
           fi
           text="Browser: in the merge queue of ${BRANCH#refs/heads/}, $problems (falkordb-browser:$BROWSER_TAG, ${versions:-version unknown}); $outcome."
           echo "$text" | tee -a "$GITHUB_STEP_SUMMARY"
