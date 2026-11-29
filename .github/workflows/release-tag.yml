@@ -40,8 +40,8 @@
 #
 # The images `image` retags were built in a merge queue, which also checked
 # the browser they bundle (_image-leg.yml, browser-check): a failure blocks a
-# version branch's queue and is only reported from main's. Images rebuilt by
-# release-image.yml are not checked.
+# version branch's queue and is only reported from main's. release-image.yml
+# runs the same check on the images it rebuilds, before it publishes them.
 #
 # build/publish_tags.py works out every tag pushed here.
 #
