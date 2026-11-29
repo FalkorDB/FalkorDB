@@ -14,7 +14,10 @@
 # path allowlist and denylist), GITHUB_OUTPUT, GITHUB_WORKSPACE.
 # Status: pass, held, incomplete, fail or rejected; always exits 0 once it has one.
 # A patch that leaves a claim's tagged Lean text out of step with its CLAIMS.md
-# entry (claims.py against the PR head; the patch cannot edit CLAIMS.md) is held.
+# entry (claims.py against the PR head; the patch cannot edit CLAIMS.md) is held,
+# and gates.md's first line then starts with the claims hold, so it never reads as
+# both gates passed: proof-impact.yml does not offer `/proofs apply` for it, and
+# proof_apply.py refuses it.
 set -uo pipefail
 GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 mkdir -p out
@@ -140,14 +143,16 @@ if [[ "${unlisted:-}" != 0 || "${unmatched:-}" != 0 || "${badb:-}" != 0 || "$unt
 # PR's proofs/config.
 claims=pass
 GIT_DIR="$PWD/.git" GIT_WORK_TREE="$PWD" python3 -I proofs/claims.py --base HEAD > ../out/claims.log 2>&1 || claims=held
+first="Gates: \`lean_ci.sh\` **$lean**; \`coverage.sh --unmatched\` **$cov** (unlisted=${unlisted:-?}, unmatched=${unmatched:-?}, bad buckets=${badb:-?}, untracked=${untracked:-?})."
+[[ "$claims" == held ]] && first="Gates: \`claims.py\` **held**; ${first#Gates: }"
 {
-  echo "Gates: \`lean_ci.sh\` **$lean**; \`coverage.sh --unmatched\` **$cov** (unlisted=${unlisted:-?}, unmatched=${unmatched:-?}, bad buckets=${badb:-?}, untracked=${untracked:-?})."
+  echo "$first"
   echo
   sed '$d' ../out/checks.md
   [[ -f ../out/checks.md.tmp ]] && cat ../out/checks.md.tmp
   if [[ "$claims" == held ]]; then
     echo
-    echo "Held for review: the claims check fails on the PR head with this patch applied. A claim's tagged Lean text and its CLAIMS.md entry change together, and a patch cannot edit CLAIMS.md: if you apply it, update the entry in the same PR, or the \`Lean proofs\` check fails."
+    echo "Held for review: the claims check fails on the PR head with this patch applied. A claim's tagged Lean text and its CLAIMS.md entry change together, and a patch cannot edit CLAIMS.md, so \`/proofs apply\` does not commit it: apply it by hand, with the CLAIMS.md edit in the same commit."
     echo
     # Indented, not fenced: the log quotes the PR's CLAIMS.md, which could close a fence.
     sed 's/^/    /' ../out/claims.log

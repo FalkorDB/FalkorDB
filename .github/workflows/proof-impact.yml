@@ -448,7 +448,9 @@ jobs:
           elif [[ "$GATES" == pass ]]; then
             note="No proof change was needed."
           elif [[ "$GATES" == held && -s out/proofs.patch ]] && head -n 1 out/gates.md | grep -q '^Gates: `lean_ci.sh` \*\*pass\*\*; `coverage.sh --unmatched` \*\*pass\*\*'; then
-            note="Both gates passed; held only so someone looks at the changed statements, coverage rows or claims above. Comment \`/proofs apply\` to commit this patch (people with write access; only while the PR head is still \`${HEAD:0:9}\`), or apply \`proofs.patch\` from the [run's \`proof-gate\` artifact]($RUN_URL) yourself."
+            note="Both gates passed; held only so someone looks at the changed statements or coverage rows above. Comment \`/proofs apply\` to commit this patch (people with write access; only while the PR head is still \`${HEAD:0:9}\`), or apply \`proofs.patch\` from the [run's \`proof-gate\` artifact]($RUN_URL) yourself."
+          elif [[ "$GATES" == held && -s out/proofs.patch ]] && head -n 1 out/gates.md | grep -q '^Gates: `claims.py` \*\*held\*\*'; then
+            note="Held by the claims check above: the patch leaves a claim's tagged Lean text and its CLAIMS.md entry out of step, and a patch cannot edit CLAIMS.md, so \`/proofs apply\` does not commit it. To take it, apply \`proofs.patch\` from the [run's \`proof-gate\` artifact]($RUN_URL) yourself (\`git apply proofs.patch\`) and update the claim's entry in CLAIMS.md in the same commit."
           else
             note="Gates: **${GATES:-did not run}**, so the patch is not suggested as is; it and the logs are in the [run's \`proof-gate\` artifact]($RUN_URL)."
           fi

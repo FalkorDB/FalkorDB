@@ -16,6 +16,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import claims  # noqa: E402
 
+# proof_apply.py's reading of gates.md: which results `/proofs apply` may commit.
+proof_apply = claims.load_source(os.path.join(HERE, 'proof_apply.py'), 'proof_apply')
+
 CLAIMS_MD = textwrap.dedent('''\
     # demo claims
 
@@ -486,11 +489,16 @@ class Gate(unittest.TestCase):
         outputs, gates = self.gate('  rfl\n', '  exact rfl\n')
         self.assertEqual(outputs, {'lean': 'pass', 'gates': 'pass'}, gates)
         self.assertNotIn('claims check', gates)
+        self.assertTrue(proof_apply.GATES_PASSED.match(gates), gates)
 
-    def test_patch_changing_a_tagged_definition_is_held(self):
+    def test_patch_changing_a_tagged_definition_is_held_and_cannot_be_applied(self):
         outputs, gates = self.gate('def DM1 : Prop := 1 = 1', 'def DM1 : Prop := 2 = 2')
         self.assertEqual(outputs, {'lean': 'pass', 'gates': 'held'}, gates)
-        self.assertRegex(gates.split('\n')[0], r'^Gates: `lean_ci.sh` \*\*pass\*\*; `coverage.sh --unmatched` \*\*pass\*\*')
+        self.assertTrue(gates.startswith('Gates: `claims.py` **held**; `lean_ci.sh` **pass**; '
+                                         '`coverage.sh --unmatched` **pass**'), gates)
+        # proof_apply.py commits a held patch only when gates.md says both gates passed.
+        self.assertFalse(proof_apply.GATES_PASSED.match(gates), gates)
+        self.assertTrue(proof_apply.CLAIMS_HELD.match(gates), gates)
         self.assertIn('Held for review: the claims check fails', gates)
         self.assertIn('    DM-1: its Lean text changed (text of def Demo.DM1 changed)', gates)
 
@@ -501,7 +509,7 @@ class Gate(unittest.TestCase):
         self.head = self.git('rev-parse', 'HEAD')
         outputs, gates = self.gate('  rfl\n', '  exact rfl\n')
         self.assertEqual(outputs['gates'], 'held', gates)
-        log = gates.split('update the entry in the same PR')[1]
+        log = gates.split('with the CLAIMS.md edit in the same commit.')[1]
         self.assertIn('heading `### ``` x`', log)
         self.assertTrue(all(not line or line.startswith('    ') for line in log.split('\n')[2:]), log)
 
