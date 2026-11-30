@@ -1727,6 +1727,29 @@ class testIndexScanFlow():
         q = ("MATCH (p:A:B), (q:C) WHERE (p.a = 9 AND q.x = 1) OR (p.b = 2 AND q.x = 2) "
              "RETURN count(*)")
         self.env.assertEqual(g.query(q).result_set, [[1]])
+        # Next to `p.b = 2`, which seeks B's index, the OR on A's stays a filter,
+        # wherever it is written.
+        for q in ["MATCH (p:A:B) WHERE (p.a = 1 OR p.a = 9) AND p.b = 2 RETURN count(*)",
+                  "MATCH (p:A:B) WHERE p.b = 2 AND (p.a = 1 OR p.a = 9) RETURN count(*)"]:
+            self.env.assertEqual(g.query(q).result_set, [[1]], message=q)
+        g.delete()
+
+    def test_47a_disjunction_over_two_attributes_stays_a_filter(self):
+        # Next to `n.q = 1`, an OR over one attribute joins `q`'s index seek, but
+        # one over `p` and `r` stays a filter: the native index intersects one
+        # column per attribute, and cannot take a member that reads two.
+        g = self.db.select_graph('disjunction_two_attributes')
+        g.create_node_range_index('L', 'q', 'p', 'r')
+        wait_for_indices_to_sync(g)
+        g.query("CREATE (:L {q: 1, p: 2, r: 0}), (:L {q: 1, p: 0, r: 3}), "
+                "(:L {q: 1, p: 0, r: 0}), (:L {q: 2, p: 2, r: 3})")
+        cases = [("MATCH (n:L) WHERE n.q = 1 AND (n.p = 2 OR n.r = 3) RETURN count(n)", True, 2),
+                 ("MATCH (n:L) WHERE n.q = 1 AND (n.p = 2 OR n.p = 0) RETURN count(n)", False, 3)]
+        for q, filtered, count in cases:
+            plan = str(g.explain(q))
+            self.env.assertContains('Node By Index Scan', plan)
+            self.env.assertEqual('Filter' in plan, filtered, message=plan)
+            self.env.assertEqual(g.query(q).result_set, [[count]], message=q)
         g.delete()
 
     def test_36_scalar_array_scalar_round_trip(self):

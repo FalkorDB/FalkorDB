@@ -742,8 +742,8 @@ type FilterPushdown = (
 /// Tries to push a `Filter` predicate into a single index query on
 /// `subject`, handling the three top-level shapes uniformly:
 ///
-/// - `AND(...)` — merge every indexable conjunct, an `OR` one label's index
-///   serves whole included, into one query and leave the rest as post-filter
+/// - `AND(...)` — merge every indexable conjunct, and an `OR` on one attribute
+///   of the label they use, into one query and leave the rest as post-filter
 ///   conjuncts.
 /// - `OR(...)` — convert every branch to an index query or bail
 ///   (partial conversion would produce wrong results).
@@ -758,12 +758,19 @@ fn try_filter_pushdown<T: IndexSubject>(
 ) -> Option<FilterPushdown> {
     match filter.root().data() {
         ExprIR::And => {
+            // The other conjuncts first, so they pick the label as they would without the OR,
+            // which then joins only that label's lookup (#2960). The rest keep their order.
+            let mut conjuncts = filter
+                .root()
+                .children()
+                .map(|child| child.clone_as_tree())
+                .enumerate()
+                .collect::<Vec<_>>();
+            conjuncts.sort_by_key(|(_, conjunct)| matches!(conjunct.root().data(), ExprIR::Or));
             let mut merged: Option<(ArcStr, IndexQuery<QueryExpr<Variable>>)> = None;
             let mut remaining = Vec::new();
-            for child in filter.root().children() {
-                let conjunct = child.clone_as_tree();
+            for (position, conjunct) in conjuncts {
                 let scan = if matches!(conjunct.root().data(), ExprIR::Or) {
-                    // Only on the label the conjuncts so far use: one lookup serves them all.
                     served_disjunction(subject, &conjunct, graph).filter(|(label, _)| {
                         merged.as_ref().is_none_or(|(first, _)| first == label)
                     })
@@ -782,12 +789,17 @@ fn try_filter_pushdown<T: IndexSubject>(
                     // the index may return false positives for it (a numeric key is shared by
                     // `1` and `true`), and a conjunction is no reason to trust them.
                     if is_array_contains(subject, &conjunct) {
-                        remaining.push(conjunct);
+                        remaining.push((position, conjunct));
                     }
                 } else {
-                    remaining.push(conjunct);
+                    remaining.push((position, conjunct));
                 }
             }
+            remaining.sort_by_key(|(position, _)| *position);
+            let remaining = remaining
+                .into_iter()
+                .map(|(_, conjunct)| conjunct)
+                .collect();
             merged.map(|(label, q)| (label, q, remaining))
         }
         ExprIR::Or => {
@@ -823,10 +835,11 @@ fn try_filter_pushdown<T: IndexSubject>(
     }
 }
 
-/// The index query for a disjunction that one label's index serves whole, as a
-/// conjunct of a larger filter: `a.q = 1 AND (a.p = 1 OR a.p = 2)` seeks `p`.
-/// Not when a branch is an array-contains, whose false positives an OR lookup
-/// lets through (#4041).
+/// The index query for a disjunction on one attribute, as a conjunct of a
+/// larger filter: `a.q = 1 AND (a.p = 1 OR a.p = 2)` seeks `p`. Not over two
+/// attributes, `a.q = 1 AND (a.p = 1 OR a.r = 2)`, as the native index
+/// intersects one column per attribute; nor when a branch is an
+/// array-contains, whose false positives an OR lookup lets through (#4041).
 fn served_disjunction<T: IndexSubject>(
     subject: &T,
     disjunction: &DynTree<ExprIR<Variable>>,
@@ -839,7 +852,23 @@ fn served_disjunction<T: IndexSubject>(
     {
         return None;
     }
-    try_filter_pushdown(subject, disjunction, graph).map(|(label, query, _)| (label, query))
+    let (label, query, _) = try_filter_pushdown(subject, disjunction, graph)?;
+    let IndexQuery::Or(branches) = &query else {
+        return None;
+    };
+    let attribute = |branch: &IndexQuery<_>| match branch {
+        IndexQuery::Equal { key, .. }
+        | IndexQuery::Range { key, .. }
+        | IndexQuery::Point { key, .. }
+        | IndexQuery::InList { key, .. }
+        | IndexQuery::ArrayContains { key, .. } => Some(key.clone()),
+        IndexQuery::And(_) | IndexQuery::Or(_) => None,
+    };
+    let first = attribute(branches.first()?)?;
+    branches
+        .iter()
+        .all(|branch| attribute(branch).as_ref() == Some(&first))
+        .then_some((label, query))
 }
 
 /// Whether `utilize_index` can serve `filter`, a predicate on `node`, from a
