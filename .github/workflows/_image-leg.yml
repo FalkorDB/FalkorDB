@@ -214,8 +214,7 @@ jobs:
   # main bundles falkordb-browser:edge, so a break there usually comes from
   # the browser repository rather than from the change in the queue. Either
   # way rust-pr.yml's browser-report posts the failure to the core team's Chat
-  # space, and browser-nightly.yml checks today's browser against today's
-  # engine.
+  # space.
   browser-check:
     needs: [build-rc-image]
     if: ${{ !cancelled() && inputs.browser_check != 'off' && needs.build-rc-image.result == 'success' }}
