@@ -244,7 +244,7 @@ impl Optimizer {
         self.reduce_var_len_path();
         self.eliminate_true_filters(params);
         self.select_scan_node(graph);
-        self.push_filters_down();
+        self.push_filters_down(params);
         self.fuse_anonymous_traverse();
         self.replace_cartesian_with_index_seek(graph, params);
         self.replace_cartesian_with_hash_join();
