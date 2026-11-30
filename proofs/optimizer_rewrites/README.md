@@ -86,6 +86,7 @@ Several passes collapse an edge, a bound edge or a variable-length path when nob
 | `flat_passes` | Rebuilding a filter with `and_of` gives the same verdict, errors included | `AndOf.lean` |
 | `refsNew_complete`, `refsNew_sound` | The "is this variable read?" oracle is exact per operator | `References.lean` |
 | `fuse_unread_sound` | Fusion's whole-plan check sees every reader | `References2.lean` |
+| `mem_unreadByAncestors` | `unread_by_ancestors` (#3468, shared by the three `reduce_*` passes) picks exactly the nodes whose alias no ancestor reads | `References2.lean` |
 | `idFilter_correct`, `step_no_wrap`, `idFilter_nonint` | The id seek is exact for every integer bound; a non-integer one matches nothing | `Passes.lean` |
 | `vhj_correct` | The hash join equals Filter(=) over CP when key equality is `=` | `Passes.lean` |
 | `fuse_same_support`, `fuse_optional_correct` | Traversal fusion keeps the rows | `Passes.lean` |

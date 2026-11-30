@@ -30,7 +30,7 @@ inductive Pass
   | utilizeIndex | utilizeNodeById | reorderLabels | fuseOptionalTraverse | reduceBoundEdge
   deriving DecidableEq, Repr
 
-/-- mod.rs, in order. -/
+/-- `Optimizer::run` (mod.rs, #3468), in order. -/
 def passes : List Pass :=
   [.reduceCount, .reduceExpandInto, .reduceVarLenPath, .eliminateTrueFilters, .selectScanNode,
    .pushFiltersDown, .fuseAnonymousTraverse, .replaceCartesianWithIndexSeek,
