@@ -43,11 +43,12 @@
 
 use std::sync::Arc;
 
-use orx_tree::{Bfs, Dyn, DynTree, NodeIdx, NodeRef};
+use orx_tree::{Dyn, DynTree, NodeIdx, NodeRef};
 
 use crate::parser::ast::{ExprIR, Variable};
 
 use super::super::IR;
+use super::Optimizer;
 use super::collect_expr_variables_with;
 
 /// Find a CondVarLenTraverse node that is a direct child of the given filter,
@@ -84,95 +85,96 @@ fn find_descendant_vlt(
 ///
 /// For AND filters where some conjuncts reference the edge and others don't,
 /// only the edge-referencing conjuncts are absorbed.
-pub(super) fn absorb_edge_filters_into_vlt(
-    optimized_plan: &mut DynTree<IR>,
-    traverser: &mut Bfs,
-) {
-    loop {
-        let mut changed = false;
-        let indices = optimized_plan
-            .root()
-            .indices_with(traverser)
-            .collect::<Vec<_>>();
+impl Optimizer {
+    pub(super) fn absorb_edge_filters_into_vlt(&mut self) {
+        let optimized_plan = &mut self.plan;
+        let traverser = &mut self.traverser;
+        loop {
+            let mut changed = false;
+            let indices = optimized_plan
+                .root()
+                .indices_with(traverser)
+                .collect::<Vec<_>>();
 
-        for idx in indices {
-            let IR::Filter(filter) = optimized_plan.node(idx).data() else {
-                continue;
-            };
-
-            // Find a CondVarLenTraverse child (possibly nested under other nodes)
-            let vlt_idx = find_descendant_vlt(optimized_plan, idx);
-            let Some(vlt_idx) = vlt_idx else {
-                continue;
-            };
-
-            let edge_alias_id = match optimized_plan.node(vlt_idx).data() {
-                IR::CondVarLenTraverse { relationship, .. } => relationship.alias.id,
-                _ => continue,
-            };
-
-            let filter = filter.clone();
-
-            // Split AND conjuncts: those referencing only the edge alias go into VLT
-            let conjuncts: Vec<DynTree<ExprIR<Variable>>> =
-                if matches!(filter.root().data(), ExprIR::And) {
-                    filter
-                        .root()
-                        .children()
-                        .map(|c| c.clone_as_tree())
-                        .collect()
-                } else {
-                    vec![(*filter).clone()]
+            for idx in indices {
+                let IR::Filter(filter) = optimized_plan.node(idx).data() else {
+                    continue;
                 };
 
-            let mut edge_conjuncts = Vec::new();
-            let mut remaining = Vec::new();
+                // Find a CondVarLenTraverse child (possibly nested under other nodes)
+                let vlt_idx = find_descendant_vlt(optimized_plan, idx);
+                let Some(vlt_idx) = vlt_idx else {
+                    continue;
+                };
 
-            for conjunct in conjuncts {
-                let vars = collect_expr_variables_with(&conjunct, traverser);
-                if !vars.is_empty() && vars.iter().all(|v| *v == edge_alias_id) {
-                    edge_conjuncts.push(conjunct);
-                } else {
-                    remaining.push(conjunct);
-                }
-            }
+                let edge_alias_id = match optimized_plan.node(vlt_idx).data() {
+                    IR::CondVarLenTraverse { relationship, .. } => relationship.alias.id,
+                    _ => continue,
+                };
 
-            if edge_conjuncts.is_empty() {
-                continue;
-            }
+                let filter = filter.clone();
 
-            // Build the edge filter expression
-            let edge_filter_expr = Arc::new(ExprIR::and_of(edge_conjuncts));
-
-            // Merge with existing edge_filter if present
-            match optimized_plan.node_mut(vlt_idx).data_mut() {
-                IR::CondVarLenTraverse { edge_filter, .. } => {
-                    if let Some(existing) = edge_filter.take() {
-                        *edge_filter = Some(Arc::new(ExprIR::and_of([
-                            (*existing).clone(),
-                            (*edge_filter_expr).clone(),
-                        ])));
+                // Split AND conjuncts: those referencing only the edge alias go into VLT
+                let conjuncts: Vec<DynTree<ExprIR<Variable>>> =
+                    if matches!(filter.root().data(), ExprIR::And) {
+                        filter
+                            .root()
+                            .children()
+                            .map(|c| c.clone_as_tree())
+                            .collect()
                     } else {
-                        *edge_filter = Some(edge_filter_expr);
+                        vec![(*filter).clone()]
+                    };
+
+                let mut edge_conjuncts = Vec::new();
+                let mut remaining = Vec::new();
+
+                for conjunct in conjuncts {
+                    let vars = collect_expr_variables_with(&conjunct, traverser);
+                    if !vars.is_empty() && vars.iter().all(|v| *v == edge_alias_id) {
+                        edge_conjuncts.push(conjunct);
+                    } else {
+                        remaining.push(conjunct);
                     }
                 }
-                _ => unreachable!(),
+
+                if edge_conjuncts.is_empty() {
+                    continue;
+                }
+
+                // Build the edge filter expression
+                let edge_filter_expr = Arc::new(ExprIR::and_of(edge_conjuncts));
+
+                // Merge with existing edge_filter if present
+                match optimized_plan.node_mut(vlt_idx).data_mut() {
+                    IR::CondVarLenTraverse { edge_filter, .. } => {
+                        if let Some(existing) = edge_filter.take() {
+                            *edge_filter = Some(Arc::new(ExprIR::and_of([
+                                (*existing).clone(),
+                                (*edge_filter_expr).clone(),
+                            ])));
+                        } else {
+                            *edge_filter = Some(edge_filter_expr);
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+
+                // Update or remove the original Filter
+                if remaining.is_empty() {
+                    optimized_plan.node_mut(idx).take_out();
+                } else {
+                    *optimized_plan.node_mut(idx).data_mut() =
+                        IR::Filter(Arc::new(ExprIR::and_of(remaining)));
+                }
+
+                changed = true;
+                break;
             }
 
-            // Update or remove the original Filter
-            if remaining.is_empty() {
-                optimized_plan.node_mut(idx).take_out();
-            } else {
-                *optimized_plan.node_mut(idx).data_mut() =
-                    IR::Filter(Arc::new(ExprIR::and_of(remaining)));
+            if !changed {
+                break;
             }
-
-            changed = true;
-            break;
-        }
-
-        if !changed {
-            break;
         }
     }
 }

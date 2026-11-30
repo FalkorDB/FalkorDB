@@ -42,11 +42,12 @@
 
 use std::sync::Arc;
 
-use orx_tree::{Bfs, DynNode, DynTree, NodeRef};
+use orx_tree::{Bfs, DynNode, NodeRef};
 
 use crate::parser::ast::{ExprIR, QueryExpr, Variable};
 
 use super::super::IR;
+use super::Optimizer;
 use super::references::subtree_references_variable;
 
 pub(super) fn get_id_filter(
@@ -91,58 +92,59 @@ pub(super) fn get_id_filter(
 }
 
 /// Replaces label scan + ID filter with direct node ID lookup.
-pub(super) fn utilize_node_by_id(
-    optimized_plan: &mut DynTree<IR>,
-    traverser: &mut Bfs,
-) {
-    loop {
-        let mut changed = false;
-        let indices = optimized_plan
-            .root()
-            .indices_with(traverser)
-            .collect::<Vec<_>>();
+impl Optimizer {
+    pub(super) fn utilize_node_by_id(&mut self) {
+        let optimized_plan = &mut self.plan;
+        let traverser = &mut self.traverser;
+        loop {
+            let mut changed = false;
+            let indices = optimized_plan
+                .root()
+                .indices_with(traverser)
+                .collect::<Vec<_>>();
 
-        for idx in indices {
-            let mut filters = vec![];
-            let node = match optimized_plan.node(idx).data() {
-                IR::NodeByLabelScan { node } | IR::AllNodeScan(node) => node.clone(),
-                _ => continue,
-            };
-            if let IR::Filter(filter) = optimized_plan.node(idx).parent().unwrap().data() {
-                if let Some((id, op)) = get_id_filter(&filter.root(), &node.alias, traverser) {
-                    filters.push((id, op));
-                } else if matches!(filter.root().data(), ExprIR::And) {
-                    for child in filter.root().children() {
-                        if let Some((id, op)) = get_id_filter(&child, &node.alias, traverser) {
-                            filters.push((id, op));
-                        } else {
-                            filters.clear();
-                            break;
+            for idx in indices {
+                let mut filters = vec![];
+                let node = match optimized_plan.node(idx).data() {
+                    IR::NodeByLabelScan { node } | IR::AllNodeScan(node) => node.clone(),
+                    _ => continue,
+                };
+                if let IR::Filter(filter) = optimized_plan.node(idx).parent().unwrap().data() {
+                    if let Some((id, op)) = get_id_filter(&filter.root(), &node.alias, traverser) {
+                        filters.push((id, op));
+                    } else if matches!(filter.root().data(), ExprIR::And) {
+                        for child in filter.root().children() {
+                            if let Some((id, op)) = get_id_filter(&child, &node.alias, traverser) {
+                                filters.push((id, op));
+                            } else {
+                                filters.clear();
+                                break;
+                            }
                         }
                     }
                 }
-            }
-            if !filters.is_empty() {
-                let mut new_op = optimized_plan.node_mut(idx);
-                if node.labels.is_empty() {
-                    *new_op.data_mut() = IR::NodeByIdSeek {
-                        node,
-                        filter: filters,
-                    };
-                } else {
-                    *new_op.data_mut() = IR::NodeByLabelAndIdScan {
-                        node,
-                        filter: filters,
-                    };
+                if !filters.is_empty() {
+                    let mut new_op = optimized_plan.node_mut(idx);
+                    if node.labels.is_empty() {
+                        *new_op.data_mut() = IR::NodeByIdSeek {
+                            node,
+                            filter: filters,
+                        };
+                    } else {
+                        *new_op.data_mut() = IR::NodeByLabelAndIdScan {
+                            node,
+                            filter: filters,
+                        };
+                    }
+                    new_op.parent_mut().unwrap().take_out();
+                    changed = true;
+                    break; // Restart traversal after structural modification
                 }
-                new_op.parent_mut().unwrap().take_out();
-                changed = true;
-                break; // Restart traversal after structural modification
             }
-        }
 
-        if !changed {
-            break;
+            if !changed {
+                break;
+            }
         }
     }
 }

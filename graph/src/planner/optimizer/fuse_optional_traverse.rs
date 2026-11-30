@@ -29,9 +29,10 @@
 //! general `Optional` operator. This pass runs last, so no other pass has to
 //! reason about optional traverses.
 
-use orx_tree::{Bfs, DynNode, DynTree, NodeRef};
+use orx_tree::{DynNode, NodeRef};
 
 use super::super::IR;
+use super::Optimizer;
 use crate::parser::ast::Variable;
 
 /// Checks whether `sub` is a fusable single-hop optional sub-plan:
@@ -102,59 +103,60 @@ fn fused_traverse(sub: &DynNode<IR>) -> IR {
     }
 }
 
-pub(super) fn fuse_optional_traverse(
-    plan: &mut DynTree<IR>,
-    traverser: &mut Bfs,
-) {
-    loop {
-        // (fuse target idx, traverse node idx, intermediate Optional idx to
-        // prune when the target is an Apply).
-        let mut target = None;
-        for idx in plan.root().indices_with(traverser) {
-            let node = plan.node(idx);
-            match node.data() {
-                // Standalone Optional: child 0 = input, child 1 = sub-plan.
-                IR::Optional(vars) => {
-                    if node.num_children() != 2 {
-                        continue;
+impl Optimizer {
+    pub(super) fn fuse_optional_traverse(&mut self) {
+        let plan = &mut self.plan;
+        let traverser = &mut self.traverser;
+        loop {
+            // (fuse target idx, traverse node idx, intermediate Optional idx to
+            // prune when the target is an Apply).
+            let mut target = None;
+            for idx in plan.root().indices_with(traverser) {
+                let node = plan.node(idx);
+                match node.data() {
+                    // Standalone Optional: child 0 = input, child 1 = sub-plan.
+                    IR::Optional(vars) => {
+                        if node.num_children() != 2 {
+                            continue;
+                        }
+                        let sub = node.child(1);
+                        if fusable_traverse(&sub, vars) {
+                            target = Some((idx, sub.idx(), None));
+                            break;
+                        }
                     }
-                    let sub = node.child(1);
-                    if fusable_traverse(&sub, vars) {
-                        target = Some((idx, sub.idx(), None));
-                        break;
+                    // Apply over Optional: child 0 = input, child 1 = Optional
+                    // whose single child is the sub-plan.
+                    IR::Apply => {
+                        if node.num_children() != 2 {
+                            continue;
+                        }
+                        let opt = node.child(1);
+                        let IR::Optional(vars) = opt.data() else {
+                            continue;
+                        };
+                        if opt.num_children() != 1 {
+                            continue;
+                        }
+                        let sub = opt.child(0);
+                        if fusable_traverse(&sub, vars) {
+                            target = Some((idx, sub.idx(), Some(opt.idx())));
+                            break;
+                        }
                     }
+                    _ => {}
                 }
-                // Apply over Optional: child 0 = input, child 1 = Optional
-                // whose single child is the sub-plan.
-                IR::Apply => {
-                    if node.num_children() != 2 {
-                        continue;
-                    }
-                    let opt = node.child(1);
-                    let IR::Optional(vars) = opt.data() else {
-                        continue;
-                    };
-                    if opt.num_children() != 1 {
-                        continue;
-                    }
-                    let sub = opt.child(0);
-                    if fusable_traverse(&sub, vars) {
-                        target = Some((idx, sub.idx(), Some(opt.idx())));
-                        break;
-                    }
-                }
-                _ => {}
             }
+
+            let Some((idx, sub_idx, opt_idx)) = target else {
+                break;
+            };
+
+            let fused = fused_traverse(&plan.node(sub_idx));
+            *plan.node_mut(idx).data_mut() = fused;
+            // Prune last: it may invalidate other NodeIdx values, so the loop
+            // restarts its BFS afterwards.
+            plan.node_mut(opt_idx.unwrap_or(sub_idx)).prune();
         }
-
-        let Some((idx, sub_idx, opt_idx)) = target else {
-            break;
-        };
-
-        let fused = fused_traverse(&plan.node(sub_idx));
-        *plan.node_mut(idx).data_mut() = fused;
-        // Prune last: it may invalidate other NodeIdx values, so the loop
-        // restarts its BFS afterwards.
-        plan.node_mut(opt_idx.unwrap_or(sub_idx)).prune();
     }
 }

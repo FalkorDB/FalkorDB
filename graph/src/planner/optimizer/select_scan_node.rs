@@ -76,6 +76,7 @@ use crate::{
 };
 
 use super::super::IR;
+use super::Optimizer;
 use super::{
     collect_expr_scoped_variables, collect_expr_variables_with, collect_subtree_variables,
     endpoint_scan_score, min_label_count, walk_scans_to_endpoint,
@@ -830,749 +831,538 @@ fn select_var_len_scan_node(
 /// For chains of CondTraverse operators, walks up to find the best endpoint
 /// across the entire chain. If the best endpoint is not at the bottom, reverses
 /// the chain direction.
-pub(super) fn select_scan_node(
-    optimized_plan: &mut DynTree<IR>,
-    graph: &Graph,
-    traverser: &mut Bfs,
-) {
-    // Collect all bottom-of-chain CondTraverse nodes as structural paths.
-    // A "bottom CT" is a CT that either has no children (leaf) or whose
-    // only child is not a CT (e.g., Project, AllNodeScan).
-    //
-    // We record paths rather than `NodeIdx`es because processing one chain
-    // mutates the tree (prune / push_child_tree). Those removals can trigger
-    // orx-tree's `Auto` memory-reclaim reorganization, which invalidates any
-    // previously-collected `NodeIdx` for nodes that are still in the tree.
-    // A structural path is re-resolved against the live tree just before use.
-    //
-    // Paths are processed deepest-first so that a processed chain's local
-    // mutations (which only ever affect its own subtree) never shift the path
-    // of a not-yet-processed, shallower chain.
-    let mut bottom_ct_paths = Vec::new();
-    for idx in optimized_plan.root().indices_with(traverser) {
-        let node = optimized_plan.node(idx);
-        if !matches!(node.data(), IR::CondTraverse { .. }) {
-            continue;
-        }
-        if node.num_children() == 0 {
-            bottom_ct_paths.push(node_path(optimized_plan, idx));
-            continue;
-        }
-        if node.num_children() != 1 {
-            continue;
-        }
-        // Walk through single-child Filter nodes to find the real child.
-        let mut child = node.child(0);
-        while matches!(child.data(), IR::Filter(_)) && child.num_children() == 1 {
-            child = child.child(0);
-        }
-        if !matches!(child.data(), IR::CondTraverse { .. }) {
-            bottom_ct_paths.push(node_path(optimized_plan, idx));
-        }
-    }
-    bottom_ct_paths.sort_by_key(|p| std::cmp::Reverse(p.len()));
-
-    for path in bottom_ct_paths {
-        // Re-resolve the path against the (possibly mutated) live tree. Skip if
-        // the node no longer exists or is no longer a CondTraverse.
-        let Some(bottom_idx) = resolve_path(optimized_plan, &path) else {
-            continue;
-        };
-        if !matches!(
-            optimized_plan.node(bottom_idx).data(),
-            IR::CondTraverse { .. }
-        ) {
-            continue;
-        }
-        let is_leaf = optimized_plan.node(bottom_idx).num_children() == 0;
-        // Detect if the child is a planner-added scan (not an outer-context op).
-        let has_planner_scan = !is_leaf && {
-            let child_idx = optimized_plan.node(bottom_idx).child(0).idx();
-            is_planner_scan_subtree(optimized_plan, child_idx)
-        };
-        // Treat CTs with planner-added scans like leaf CTs for scan selection.
-        let effectively_leaf = is_leaf || has_planner_scan;
-
-        // Walk up the chain of CondTraverse nodes to collect all endpoints.
-        // The walk skips single-child Filter nodes between CTs (these are
-        // inline attribute filters on destination nodes).
-        let mut chain: Vec<NodeIdx<Dyn<IR>>> = vec![bottom_idx];
-        {
-            let mut current = bottom_idx;
-            while let Some(parent) = optimized_plan.node(current).parent() {
-                if matches!(parent.data(), IR::CondTraverse { .. }) {
-                    chain.push(parent.idx());
-                    current = parent.idx();
-                } else if matches!(parent.data(), IR::Filter(_)) && parent.num_children() == 1 {
-                    // Skip single-child Filter between CTs, but check if
-                    // its parent is a CT to continue the chain.
-                    let filter_idx = parent.idx();
-                    if let Some(grandparent) = optimized_plan.node(filter_idx).parent()
-                        && matches!(grandparent.data(), IR::CondTraverse { .. })
-                    {
-                        chain.push(grandparent.idx());
-                        current = grandparent.idx();
-                        continue;
-                    }
-                    break;
-                } else {
-                    break;
-                }
-            }
-        }
-
-        // Collect filtered variables from Filter ancestors above the chain.
-        let top_of_chain = *chain.last().unwrap();
-        let filtered_vars = collect_filtered_vars(optimized_plan, top_of_chain, traverser);
-
-        // For non-leaf chains, detect bound variables from the child.
-        // Only consider vars as "bound" if they come from an outer context
-        // (Project, Aggregate, Argument, etc.), NOT from scan children
-        // added by the planner — those just provide starting nodes.
-        let bound_vars = if is_leaf {
-            HashSet::new()
-        } else {
-            let child_idx = optimized_plan.node(bottom_idx).child(0).idx();
-            let child_data = optimized_plan.node(child_idx).data();
-            match child_data {
-                IR::AllNodeScan(_)
-                | IR::NodeByLabelScan { .. }
-                | IR::NodeByIndexScan { .. }
-                | IR::NodeByLabelAndIdScan { .. }
-                | IR::Filter(_) => HashSet::new(),
-                _ => collect_output_aliases(child_data),
-            }
-        };
-
-        // If the child is an Argument with a known bound-var set, capture the
-        // set: when it binds none of the chain's endpoints, the Argument only
-        // replays outer rows for correlation/multiplicity and a scan can be
-        // inserted between the CT and the Argument.
-        let child_argument_vars: Option<Vec<VarKey>> = if is_leaf {
-            None
-        } else {
-            match optimized_plan.node(bottom_idx).child(0).data() {
-                IR::Argument(Some(vars)) => Some(vars.clone()),
-                _ => None,
-            }
-        };
-
-        // Collect all candidate endpoints from the chain.
-        // Each endpoint is (node, chain_position, is_from).
-        // chain_position 0 = bottom, higher = closer to root.
-        let mut candidates: Vec<(Arc<QueryNode<ArcStr, Variable>>, usize, bool)> = vec![];
-
-        // Track which alias IDs we've already seen to avoid duplicates
-        // (a node that is the `to` of one CT and `from` of the next).
-        let mut seen_aliases = HashSet::new();
-
-        for (pos, &ct_idx) in chain.iter().enumerate() {
-            if let IR::CondTraverse { relationship, .. } = optimized_plan.node(ct_idx).data() {
-                if seen_aliases.insert(relationship.from.alias.id) {
-                    candidates.push((relationship.from.clone(), pos, true));
-                }
-                if seen_aliases.insert(relationship.to.alias.id) {
-                    candidates.push((relationship.to.clone(), pos, false));
-                }
-            }
-        }
-
-        // The Argument is "transparent" when it provably binds none of the
-        // chain's endpoint variables. Treat the CT like a leaf then: a scan
-        // will be inserted with the Argument re-attached beneath it.
-        let arg_transparent = child_argument_vars.as_ref().is_some_and(|vars| {
-            candidates
-                .iter()
-                .all(|(node, _, _)| !vars.contains(&node.alias.key()))
-        });
-        // The same holds for any other outer-context child (an `Unwind`, a
-        // `Project`, an earlier clause's plan) that provably binds none of the
-        // chain's endpoints or edges: it only supplies rows. Leaving it as the
-        // chain's child makes the bottom traverse enumerate every edge of its
-        // type once per such row, however selective the endpoint is
-        // (`UNWIND $ids AS i MATCH (d:L {id: i})-[r:R]->() ...`), so the scan
-        // goes between the traverse and that child instead, as it does for a
-        // bare `Argument`. The child rides beneath the new scan.
+impl Optimizer {
+    pub(super) fn select_scan_node(
+        &mut self,
+        graph: &Graph,
+    ) {
+        let optimized_plan = &mut self.plan;
+        let traverser = &mut self.traverser;
+        // Collect all bottom-of-chain CondTraverse nodes as structural paths.
+        // A "bottom CT" is a CT that either has no children (leaf) or whose
+        // only child is not a CT (e.g., Project, AllNodeScan).
         //
-        // A chain with no label and no predicate on any endpoint keeps the
-        // edge-driven plan: a scan per row would cost every node, where the
-        // bare traverse costs only the edges of its type.
-        let constrained = candidates
-            .iter()
-            .any(|(node, _, _)| score_endpoint(node, &filtered_vars, &bound_vars, graph).0 > 0);
-        let transparent_child: Option<DynTree<IR>> =
-            if is_leaf || has_planner_scan || arg_transparent || !constrained {
-                None
-            } else {
-                let child = optimized_plan.node(bottom_idx).child(0);
-                let opaque = child
-                    .walk::<Bfs>()
-                    .any(|ir| matches!(ir, IR::Argument(None)));
-                // Everything the child binds or carries, as (id, scope) pairs:
-                // its own variables plus every operator's outputs (a known
-                // `Argument`'s bindings, a `Project`/`Aggregate`'s aliases), so
-                // a wrapped or projected endpoint is never mistaken for a bare
-                // row source. Scope-aware, since a variable the child dropped
-                // can share its id with a chain alias in a later scope.
-                let mut bound_here: HashSet<VarKey> =
-                    child.get_variables().iter().map(Variable::key).collect();
-                for ir in child.walk::<Bfs>() {
-                    collect_output_pairs(ir, &mut bound_here);
-                }
-                let binds_chain = |alias: &Variable| bound_here.contains(&alias.key());
-                let chain_aliases_bound = chain.iter().any(|&ct_idx| {
-                    matches!(
-                        optimized_plan.node(ct_idx).data(),
-                        IR::CondTraverse { relationship, .. } if binds_chain(&relationship.alias)
-                    )
-                });
-                (!opaque
-                    && !chain_aliases_bound
-                    && !candidates
-                        .iter()
-                        .any(|(node, _, _)| binds_chain(&node.alias)))
-                .then(|| child.clone_as_tree())
+        // We record paths rather than `NodeIdx`es because processing one chain
+        // mutates the tree (prune / push_child_tree). Those removals can trigger
+        // orx-tree's `Auto` memory-reclaim reorganization, which invalidates any
+        // previously-collected `NodeIdx` for nodes that are still in the tree.
+        // A structural path is re-resolved against the live tree just before use.
+        //
+        // Paths are processed deepest-first so that a processed chain's local
+        // mutations (which only ever affect its own subtree) never shift the path
+        // of a not-yet-processed, shallower chain.
+        let mut bottom_ct_paths = Vec::new();
+        for idx in optimized_plan.root().indices_with(traverser) {
+            let node = optimized_plan.node(idx);
+            if !matches!(node.data(), IR::CondTraverse { .. }) {
+                continue;
+            }
+            if node.num_children() == 0 {
+                bottom_ct_paths.push(node_path(optimized_plan, idx));
+                continue;
+            }
+            if node.num_children() != 1 {
+                continue;
+            }
+            // Walk through single-child Filter nodes to find the real child.
+            let mut child = node.child(0);
+            while matches!(child.data(), IR::Filter(_)) && child.num_children() == 1 {
+                child = child.child(0);
+            }
+            if !matches!(child.data(), IR::CondTraverse { .. }) {
+                bottom_ct_paths.push(node_path(optimized_plan, idx));
+            }
+        }
+        bottom_ct_paths.sort_by_key(|p| std::cmp::Reverse(p.len()));
+
+        for path in bottom_ct_paths {
+            // Re-resolve the path against the (possibly mutated) live tree. Skip if
+            // the node no longer exists or is no longer a CondTraverse.
+            let Some(bottom_idx) = resolve_path(optimized_plan, &path) else {
+                continue;
             };
-        let arg_transparent = arg_transparent || transparent_child.is_some();
-        let effectively_leaf = effectively_leaf || arg_transparent;
-        // Any scan this pass builds inside a MERGE match branch must see
-        // in-flight mutations, mirroring the planner's
-        // set_include_pending_on_scans. This depends only on where the
-        // traversal sits, never on why we are rebuilding the scan: the
-        // non-transparent paths below also replace planner-added scan
-        // subtrees (which may already carry IncludePending), and rebuilding
-        // one without the wrapper would silently stop it observing pending
-        // mutations.
-        let in_merge = in_merge_match_branch(optimized_plan, bottom_idx);
-        // The Argument leaf to re-attach beneath any scan that replaces it.
-        let make_argument = || {
-            transparent_child
-                .clone()
-                .unwrap_or_else(|| tree!(IR::Argument(child_argument_vars.clone())))
-        };
-
-        // Score each candidate and find the best.
-        let best = candidates.iter().max_by(|a, b| {
-            let (score_a, eq_a, late_a, card_a) =
-                score_endpoint(&a.0, &filtered_vars, &bound_vars, graph);
-            let (score_b, eq_b, late_b, card_b) =
-                score_endpoint(&b.0, &filtered_vars, &bound_vars, graph);
-            score_a
-                .cmp(&score_b)
-                // Equally constrained: an equality-pinned endpoint is the
-                // more selective start (and the one an index can seek).
-                .then_with(|| eq_a.cmp(&eq_b))
-                // Equally constrained: prefer the one whose predicate runs last
-                // today, since scanning from it moves that filter to the front.
-                .then_with(|| late_a.cmp(&late_b))
-                .then_with(|| card_b.cmp(&card_a)) // lower cardinality = better
-                // Prefer leaf position (0) and `from` side to preserve
-                // the original traversal direction when all else is equal.
-                .then_with(|| b.1.cmp(&a.1)) // lower chain pos = better
-                .then_with(|| {
-                    // Prefer is_from=true (original `from` node)
-                    a.2.cmp(&b.2)
-                })
-        });
-
-        let Some((best_node, best_pos, best_is_from)) = best.cloned() else {
-            continue;
-        };
-
-        // Determine if we need to reverse the chain.
-        // The best endpoint should become the `from` of the bottom CT.
-        let need_swap = if best_pos == 0 {
-            // Best is at the bottom CT. Swap only if it's the `to`.
-            !best_is_from
-        } else {
-            // Best is at a parent CT. Need to reverse the chain.
-            true
-        };
-
-        // Collect relationship data from each CT in the chain (bottom to root).
-        let mut rels: Vec<(
-            Arc<QueryRelationship<ArcStr, ArcStr, Variable>>,
-            bool,
-            Vec<u32>,
-        )> = Vec::new();
-        // Also collect Filter nodes between CTs (keyed by destination alias).
-        // These are inline attribute filters on destination nodes.
-        let mut inter_ct_filters: Vec<(usize, DynTree<IR>)> = Vec::new();
-        let mut rels_snapshot: Vec<(Arc<QueryRelationship<ArcStr, ArcStr, Variable>>, bool)> =
-            Vec::new();
-        for (i, &ct_idx) in chain.iter().enumerate() {
-            if let IR::CondTraverse {
-                relationship,
-                emit_relationship,
-                sibling_edges,
-                ..
-            } = optimized_plan.node(ct_idx).data()
-            {
-                rels.push((
-                    relationship.clone(),
-                    *emit_relationship,
-                    sibling_edges.clone(),
-                ));
+            if !matches!(
+                optimized_plan.node(bottom_idx).data(),
+                IR::CondTraverse { .. }
+            ) {
+                continue;
             }
-            // The arrangement as it stands, to compare the computed one against.
-            if let IR::CondTraverse {
-                relationship,
-                transposed,
-                ..
-            } = optimized_plan.node(ct_idx).data()
+            let is_leaf = optimized_plan.node(bottom_idx).num_children() == 0;
+            // Detect if the child is a planner-added scan (not an outer-context op).
+            let has_planner_scan = !is_leaf && {
+                let child_idx = optimized_plan.node(bottom_idx).child(0).idx();
+                is_planner_scan_subtree(optimized_plan, child_idx)
+            };
+            // Treat CTs with planner-added scans like leaf CTs for scan selection.
+            let effectively_leaf = is_leaf || has_planner_scan;
+
+            // Walk up the chain of CondTraverse nodes to collect all endpoints.
+            // The walk skips single-child Filter nodes between CTs (these are
+            // inline attribute filters on destination nodes).
+            let mut chain: Vec<NodeIdx<Dyn<IR>>> = vec![bottom_idx];
             {
-                rels_snapshot.push((relationship.clone(), *transposed));
-            }
-            // Collect Filter nodes between this CT and the next CT in chain.
-            if i < chain.len() - 1 {
-                let next_ct_idx = chain[i + 1];
-                // Walk from next_ct -> ... -> current_ct, collect Filters.
-                let mut walk = optimized_plan.node(next_ct_idx).child(0).idx();
-                while walk != ct_idx {
-                    // Clone just the Filter node (without its children)
-                    if let IR::Filter(expr) = optimized_plan.node(walk).data() {
-                        inter_ct_filters.push((i, tree!(IR::Filter(expr.clone()))));
-                    }
-                    if optimized_plan.node(walk).num_children() > 0 {
-                        walk = optimized_plan.node(walk).child(0).idx();
+                let mut current = bottom_idx;
+                while let Some(parent) = optimized_plan.node(current).parent() {
+                    if matches!(parent.data(), IR::CondTraverse { .. }) {
+                        chain.push(parent.idx());
+                        current = parent.idx();
+                    } else if matches!(parent.data(), IR::Filter(_)) && parent.num_children() == 1 {
+                        // Skip single-child Filter between CTs, but check if
+                        // its parent is a CT to continue the chain.
+                        let filter_idx = parent.idx();
+                        if let Some(grandparent) = optimized_plan.node(filter_idx).parent()
+                            && matches!(grandparent.data(), IR::CondTraverse { .. })
+                        {
+                            chain.push(grandparent.idx());
+                            current = grandparent.idx();
+                            continue;
+                        }
+                        break;
                     } else {
                         break;
                     }
                 }
             }
-        }
 
-        // Detach existing child of the bottom CT (if non-leaf) for reattachment,
-        // but only if it's NOT a planner-added scan or a transparent
-        // Argument (those get replaced by a new scan for best_node). When
-        // it is replaced, carry over any Argument leaf it held.
-        let mut preserved_argument = None;
-        // Filters on the discarded subtree's spine, re-attached above the
-        // re-ordered hops — see the single-CT path for why they cannot ride
-        // along inside the new scan subtree.
-        let mut salvaged_filters = vec![];
-        let existing_child = if is_leaf {
-            None
-        } else {
-            let child_idx = optimized_plan.node(bottom_idx).child(0).idx();
-            let child_is_planner_scan = is_planner_scan_subtree(optimized_plan, child_idx);
-            if child_is_planner_scan || arg_transparent {
-                preserved_argument = if arg_transparent {
-                    Some(make_argument())
-                } else {
-                    argument_leaf_of(optimized_plan, child_idx).map(|ir| tree!(ir))
-                };
-                salvaged_filters = if child_is_planner_scan {
-                    filters_of(optimized_plan, child_idx)
-                } else {
-                    vec![]
-                };
-                None // Will create a new scan for best_node instead
+            // Collect filtered variables from Filter ancestors above the chain.
+            let top_of_chain = *chain.last().unwrap();
+            let filtered_vars = collect_filtered_vars(optimized_plan, top_of_chain, traverser);
+
+            // For non-leaf chains, detect bound variables from the child.
+            // Only consider vars as "bound" if they come from an outer context
+            // (Project, Aggregate, Argument, etc.), NOT from scan children
+            // added by the planner — those just provide starting nodes.
+            let bound_vars = if is_leaf {
+                HashSet::new()
             } else {
-                Some(optimized_plan.node_mut(child_idx).clone_as_tree())
-            }
-        };
-
-        // Order and orient the hops.
-        //
-        // A hop is runnable only from an endpoint that something below it
-        // already binds; a hop with neither endpoint bound stays correct but
-        // costs the runtime every edge of the relationship type, once per
-        // input row. And `transposed` — "start from `to`" — is a property of
-        // a hop, not of the chain: where the pattern branches, as in
-        // `(a)-->(b)-->(c), (b)-->(d)`, the two hops leaving `b` run in
-        // opposite directions. So neither reversing the chain wholesale nor
-        // keeping pattern order describes anything but a simple path.
-        //
-        // Order greedily instead: repeatedly take a hop with an endpoint
-        // already bound, orient it to start from that endpoint, and mark its
-        // other end bound. The chain is left alone if no such order exists.
-        // `best_node` is bound only by the scan built for it. A kept child gets
-        // no such scan, so only what the child binds counts: seeding
-        // `best_node` anyway would place a filter on it before the hop that
-        // binds it.
-        let initial_bound: HashSet<u32> = {
-            let mut b = existing_child.as_ref().map_or_else(
-                || HashSet::from([best_node.alias.id]),
-                |child| collect_subtree_variables(&child.root()),
-            );
-            // The outer subtree moved beneath the new scan binds its
-            // variables too (`UNWIND ... AS x` feeding `{id: x}` filters).
-            if let Some(outer) = &preserved_argument {
-                let mut outer_ids = collect_subtree_variables(&outer.root());
-                for ir in outer.root().walk::<Bfs>() {
-                    outer_ids.extend(collect_output_aliases(ir));
+                let child_idx = optimized_plan.node(bottom_idx).child(0).idx();
+                let child_data = optimized_plan.node(child_idx).data();
+                match child_data {
+                    IR::AllNodeScan(_)
+                    | IR::NodeByLabelScan { .. }
+                    | IR::NodeByIndexScan { .. }
+                    | IR::NodeByLabelAndIdScan { .. }
+                    | IR::Filter(_) => HashSet::new(),
+                    _ => collect_output_aliases(child_data),
                 }
-                if arg_transparent {
-                    // The outer subtree provably binds none of the chain's
-                    // variables, so an id it shares with one is a variable it
-                    // dropped (ids are reused across scopes): not a binding
-                    // the chain's hops may rely on.
-                    for (rel, ..) in &rels {
-                        for alias in [&rel.alias, &rel.from.alias, &rel.to.alias] {
-                            outer_ids.remove(&alias.id);
-                        }
-                    }
-                }
-                b.extend(outer_ids);
-            }
-            b
-        };
-        let mut bound = initial_bound.clone();
-        // Hops still to be placed, in pattern order. Each round removes the
-        // one it picks, so what is left is both the candidate set and the
-        // tiebreak order.
-        let mut pending_hops = rels;
-        let hop_count = pending_hops.len();
-        let mut ordered: Vec<(
-            Arc<QueryRelationship<ArcStr, ArcStr, Variable>>,
-            bool,
-            Vec<u32>,
-            bool, // transposed
-        )> = Vec::with_capacity(hop_count);
-        let mut orderable = true;
-        while ordered.len() < hop_count {
-            // Among the hops that *can* run next, take the one that
-            // constrains the most rather than the one the pattern happened
-            // to mention first. Two tiers, mirroring what C's
-            // `orderExpressions` achieves with its scored search:
-            //
-            // 1. a hop whose endpoints are both bound closes a cycle, so it
-            //    can only filter rows — never expand them — and belongs
-            //    first. (`reduce_expand_into` then turns it into an
-            //    `ExpandInto`.)
-            // 2. otherwise the hop whose newly bound endpoint scores best
-            //    under the same `score_endpoint` used to pick the scan:
-            //    bound, then filtered, then labelled, fewest label nodes
-            //    breaking ties.
-            //
-            // Pattern order decides nothing but ties, so a selective hop
-            // prunes before an unselective one fans out.
-            let pick = pending_hops
-                .iter()
-                .enumerate()
-                .filter_map(|(i, (rel, ..))| {
-                    let from_bound = bound.contains(&rel.from.alias.id);
-                    let to_bound = bound.contains(&rel.to.alias.id);
-                    if !from_bound && !to_bound {
-                        return None;
-                    }
-                    if from_bound && to_bound {
-                        // tier 1: cardinality is irrelevant, it cannot grow
-                        return Some((i, 1u8, u32::MAX, 0u64));
-                    }
-                    let dest = if from_bound { &rel.to } else { &rel.from };
-                    let (score, _, _, card) =
-                        score_endpoint(dest, &filtered_vars, &bound_vars, graph);
-                    Some((i, 0u8, score, card))
-                })
-                .max_by(|a, b| {
-                    a.1.cmp(&b.1)
-                        .then_with(|| a.2.cmp(&b.2))
-                        .then_with(|| b.3.cmp(&a.3)) // lower cardinality = better
-                        .then_with(|| b.0.cmp(&a.0)) // stable: earlier hop wins ties
-                })
-                .map(|(i, ..)| i);
-            // No hop can start from what is bound so far: leave the plan
-            // alone rather than emit an operator whose source nothing binds.
-            let Some(i) = pick else {
-                orderable = false;
-                break;
             };
-            let (rel, emit, edges) = pending_hops.remove(i);
-            // Storage direction when `from` is bound (no transpose needed);
-            // otherwise start from `to` and let the runtime walk the
-            // relationship matrix backwards.
-            let (new_rel, transposed) = if bound.contains(&rel.from.alias.id) {
-                (rel, false)
+
+            // If the child is an Argument with a known bound-var set, capture the
+            // set: when it binds none of the chain's endpoints, the Argument only
+            // replays outer rows for correlation/multiplicity and a scan can be
+            // inserted between the CT and the Argument.
+            let child_argument_vars: Option<Vec<VarKey>> = if is_leaf {
+                None
             } else {
-                let swapped = swap_relationship(&rel, rel.to.clone(), rel.from.clone());
-                (swapped, true)
+                match optimized_plan.node(bottom_idx).child(0).data() {
+                    IR::Argument(Some(vars)) => Some(vars.clone()),
+                    _ => None,
+                }
             };
-            bound.insert(new_rel.to.alias.id);
-            bound.insert(new_rel.alias.id);
-            ordered.push((new_rel, emit, edges, transposed));
-        }
 
-        // Rebuild only when the arrangement actually changes. Every multi-hop
-        // chain goes through the ordering above, so a plan whose order the
-        // scoring leaves alone would otherwise be pruned and reconstructed
-        // into the shape it already had.
-        let order_changed = orderable
-            && ordered.len() == rels_snapshot.len()
-            && ordered.iter().zip(rels_snapshot.iter()).any(
-                |((new_rel, .., trans), (old, old_trans))| {
-                    *trans != *old_trans || !Arc::ptr_eq(new_rel, old)
-                },
-            );
+            // Collect all candidate endpoints from the chain.
+            // Each endpoint is (node, chain_position, is_from).
+            // chain_position 0 = bottom, higher = closer to root.
+            let mut candidates: Vec<(Arc<QueryNode<ArcStr, Variable>>, usize, bool)> = vec![];
 
-        if need_swap && (chain.len() == 1 || best_pos == 0) {
-            // Best endpoint is the `to` of the bottom CT.  Swap the bottom
-            // CT only — upper CTs in the chain remain unchanged because the
-            // shared node (best_node) is still produced into env by the
-            // transposed bottom CT and consumed by the next CT's `from`.
-            let ct_idx = chain[0];
-            if let IR::CondTraverse {
-                relationship,
-                emit_relationship,
-                sibling_edges,
-                ..
-            } = optimized_plan.node(ct_idx).data()
-            {
-                let new_from = relationship.to.clone();
-                let new_to = relationship.from.clone();
-                let new_rel = swap_relationship(relationship, new_from, new_to);
-                let emit = *emit_relationship;
-                let edges = sibling_edges.clone();
-                let scan_node = relationship.to.clone();
+            // Track which alias IDs we've already seen to avoid duplicates
+            // (a node that is the `to` of one CT and `from` of the next).
+            let mut seen_aliases = HashSet::new();
 
-                // Check if child is a planner-added scan before mutating, and
-                // capture any Argument leaf it carries so the rebuilt scan
-                // keeps replaying outer rows. Whatever `Filter`s the subtree
-                // carried are salvaged too, for the same reason: it is about to
-                // be discarded, and they may be the predicate's only copy.
-                let (child_is_planner_scan, preserved_argument, salvaged_filters) = if is_leaf {
-                    (false, None, vec![])
-                } else {
-                    let child_idx = optimized_plan.node(ct_idx).child(0).idx();
-                    let is_scan = is_planner_scan_subtree(optimized_plan, child_idx);
-                    let arg = if arg_transparent {
-                        Some(make_argument())
-                    } else if is_scan {
-                        argument_leaf_of(optimized_plan, child_idx).map(|ir| tree!(ir))
-                    } else {
-                        None
-                    };
-                    // Only when the subtree is actually discarded below; if it
-                    // is kept, its Filters stay with it.
-                    let salvaged = if is_scan {
-                        filters_of(optimized_plan, child_idx)
-                    } else {
-                        vec![]
-                    };
-                    (is_scan, arg, salvaged)
-                };
-
-                // Remove the old child if it was a planner-added scan or a
-                // transparent Argument (re-attached beneath the new scan).
-                // `prune` can trigger `Auto` memory reclaim, invalidating
-                // every NodeIdx — re-resolve the CT via its structural path
-                // (`path`, which points at chain[0] and is unaffected by
-                // removing its own child).
-                let ct_idx = if child_is_planner_scan || arg_transparent {
-                    let child_idx = optimized_plan.node(ct_idx).child(0).idx();
-                    optimized_plan.node_mut(child_idx).prune();
-                    resolve_path(optimized_plan, &path)
-                        .expect("pruning a child never changes the parent's path")
-                } else {
-                    ct_idx
-                };
-
-                // Reversal moves the scan to the opposite endpoint, so the
-                // salvaged Filters cannot ride along inside the new scan
-                // subtree: they constrain the *old* scan endpoint, which this
-                // traverse now binds rather than scans. Below the traverse
-                // their variable is still unbound. They go back above it, where
-                // it is bound; `push_filters_down` then lowers them as far as
-                // is legal.
-                let scan_subtree =
-                    make_scan_subtree(&scan_node, in_merge, preserved_argument, vec![]);
-
-                let new_ct = IR::CondTraverse {
-                    relationship: new_rel,
-                    emit_relationship: emit,
-                    sibling_edges: edges,
-                    transposed: true,
-                    chain: Vec::new(),
-                    optional: false,
-                    bind_relationship: true,
-                };
-
-                if salvaged_filters.is_empty() {
-                    let mut op = optimized_plan.node_mut(ct_idx);
-                    *op.data_mut() = new_ct;
-                    if is_leaf || child_is_planner_scan || arg_transparent {
-                        op.push_child_tree(scan_subtree);
+            for (pos, &ct_idx) in chain.iter().enumerate() {
+                if let IR::CondTraverse { relationship, .. } = optimized_plan.node(ct_idx).data() {
+                    if seen_aliases.insert(relationship.from.alias.id) {
+                        candidates.push((relationship.from.clone(), pos, true));
                     }
-                    // else: child is from outer context, keep it.
-                } else {
-                    // Non-empty only when the old child was pruned just above,
-                    // so this node has no children left to preserve.
-                    let mut wrapped = tree!(new_ct, scan_subtree);
-                    // Innermost first, so the original nesting order survives.
-                    for filter in salvaged_filters.into_iter().rev() {
-                        wrapped = tree!(filter, wrapped);
-                    }
-                    let root = wrapped.root();
-                    *optimized_plan.node_mut(ct_idx).data_mut() = root.data().clone();
-                    for child in root.children() {
-                        let child_tree: DynTree<IR> = child.clone_as_tree();
-                        optimized_plan.node_mut(ct_idx).push_child_tree(child_tree);
+                    if seen_aliases.insert(relationship.to.alias.id) {
+                        candidates.push((relationship.to.clone(), pos, false));
                     }
                 }
             }
-        } else if chain.len() > 1 && orderable && (need_swap || order_changed) {
-            // Best is at a parent CT (best_pos > 0). Reverse the chain.
 
-            // Inter-CT filters are keyed by the variables they read rather than
-            // by their old chain position, so each one lands as soon as its
-            // inputs are bound — "as early as possible" survives reordering.
-            let mut pending_filters: Vec<(HashSet<u32>, DynTree<IR>)> = inter_ct_filters
-                .into_iter()
-                .map(|(_, filter_tree)| {
-                    let vars = match filter_tree.root().data() {
-                        IR::Filter(expr) => collect_expr_variables_with(expr, traverser),
-                        _ => HashSet::new(),
-                    };
-                    (vars, filter_tree)
-                })
-                .collect();
-
-            // Build the new subtree bottom-up. Nothing below mutates the plan,
-            // so an unplaceable filter can still abandon the rewrite.
-            let mut subtree = existing_child.unwrap_or_else(|| {
-                make_scan_subtree(&best_node, in_merge, preserved_argument.clone(), vec![])
+            // The Argument is "transparent" when it provably binds none of the
+            // chain's endpoint variables. Treat the CT like a leaf then: a scan
+            // will be inserted with the Argument re-attached beneath it.
+            let arg_transparent = child_argument_vars.as_ref().is_some_and(|vars| {
+                candidates
+                    .iter()
+                    .all(|(node, _, _)| !vars.contains(&node.alias.key()))
             });
-            if orderable {
-                let mut placed_bound = initial_bound;
-                for (rel, emit, edges, transposed) in ordered {
-                    let dest_alias = rel.to.alias.id;
-                    let edge_alias = rel.alias.id;
-                    subtree = tree!(
-                        IR::CondTraverse {
-                            relationship: rel,
-                            emit_relationship: emit,
-                            sibling_edges: edges,
-                            transposed,
-                            chain: Vec::new(),
-                            optional: false,
-                            bind_relationship: true,
-                        },
-                        subtree
-                    );
-                    placed_bound.insert(dest_alias);
-                    placed_bound.insert(edge_alias);
-                    let mut f = 0;
-                    while f < pending_filters.len() {
-                        if pending_filters[f].0.is_subset(&placed_bound) {
-                            let (_, filter_tree) = pending_filters.remove(f);
-                            subtree = tree!(filter_tree.root().data().clone(), subtree);
-                        } else {
-                            f += 1;
-                        }
+            // The same holds for any other outer-context child (an `Unwind`, a
+            // `Project`, an earlier clause's plan) that provably binds none of the
+            // chain's endpoints or edges: it only supplies rows. Leaving it as the
+            // chain's child makes the bottom traverse enumerate every edge of its
+            // type once per such row, however selective the endpoint is
+            // (`UNWIND $ids AS i MATCH (d:L {id: i})-[r:R]->() ...`), so the scan
+            // goes between the traverse and that child instead, as it does for a
+            // bare `Argument`. The child rides beneath the new scan.
+            //
+            // A chain with no label and no predicate on any endpoint keeps the
+            // edge-driven plan: a scan per row would cost every node, where the
+            // bare traverse costs only the edges of its type.
+            let constrained = candidates
+                .iter()
+                .any(|(node, _, _)| score_endpoint(node, &filtered_vars, &bound_vars, graph).0 > 0);
+            let transparent_child: Option<DynTree<IR>> =
+                if is_leaf || has_planner_scan || arg_transparent || !constrained {
+                    None
+                } else {
+                    let child = optimized_plan.node(bottom_idx).child(0);
+                    let opaque = child
+                        .walk::<Bfs>()
+                        .any(|ir| matches!(ir, IR::Argument(None)));
+                    // Everything the child binds or carries, as (id, scope) pairs:
+                    // its own variables plus every operator's outputs (a known
+                    // `Argument`'s bindings, a `Project`/`Aggregate`'s aliases), so
+                    // a wrapped or projected endpoint is never mistaken for a bare
+                    // row source. Scope-aware, since a variable the child dropped
+                    // can share its id with a chain alias in a later scope.
+                    let mut bound_here: HashSet<VarKey> =
+                        child.get_variables().iter().map(Variable::key).collect();
+                    for ir in child.walk::<Bfs>() {
+                        collect_output_pairs(ir, &mut bound_here);
                     }
-                }
-                // A filter left over reads something no hop binds; dropping it
-                // would silently widen the match, so abandon the rewrite.
-                if !pending_filters.is_empty() {
-                    orderable = false;
-                }
-            }
-            if !orderable {
-                continue;
-            }
-
-            // The hops are re-ordered, so the salvaged predicates' variable is
-            // bound somewhere among them rather than by the new scan. Above the
-            // whole re-ordered chain is the one place it is certainly bound;
-            // `push_filters_down` lowers them from there.
-            for filter in salvaged_filters.into_iter().rev() {
-                subtree = tree!(filter, subtree);
-            }
-
-            // Replace the chain in the plan. Each `prune` below can trigger
-            // `Auto` memory reclaim, invalidating every NodeIdx, so the top
-            // CT is re-resolved via its structural path after each removal
-            // (its own path is unaffected by removing its descendants).
-            let top_path = node_path(optimized_plan, *chain.last().unwrap());
-
-            // Detach all children of the top CT (the old chain below it).
-            let top_idx = loop {
-                let top_idx = resolve_path(optimized_plan, &top_path)
-                    .expect("pruning a descendant never changes the ancestor's path");
-                if optimized_plan.node(top_idx).num_children() == 0 {
-                    break top_idx;
-                }
-                let child_idx = optimized_plan.node(top_idx).child(0).idx();
-                optimized_plan.node_mut(child_idx).prune();
+                    let binds_chain = |alias: &Variable| bound_here.contains(&alias.key());
+                    let chain_aliases_bound = chain.iter().any(|&ct_idx| {
+                    matches!(
+                        optimized_plan.node(ct_idx).data(),
+                        IR::CondTraverse { relationship, .. } if binds_chain(&relationship.alias)
+                    )
+                });
+                    (!opaque
+                        && !chain_aliases_bound
+                        && !candidates
+                            .iter()
+                            .any(|(node, _, _)| binds_chain(&node.alias)))
+                    .then(|| child.clone_as_tree())
+                };
+            let arg_transparent = arg_transparent || transparent_child.is_some();
+            let effectively_leaf = effectively_leaf || arg_transparent;
+            // Any scan this pass builds inside a MERGE match branch must see
+            // in-flight mutations, mirroring the planner's
+            // set_include_pending_on_scans. This depends only on where the
+            // traversal sits, never on why we are rebuilding the scan: the
+            // non-transparent paths below also replace planner-added scan
+            // subtrees (which may already carry IncludePending), and rebuilding
+            // one without the wrapper would silently stop it observing pending
+            // mutations.
+            let in_merge = in_merge_match_branch(optimized_plan, bottom_idx);
+            // The Argument leaf to re-attach beneath any scan that replaces it.
+            let make_argument = || {
+                transparent_child
+                    .clone()
+                    .unwrap_or_else(|| tree!(IR::Argument(child_argument_vars.clone())))
             };
 
-            // Replace the top CT with the root of the new subtree.
-            let new_root = subtree.root();
-            *optimized_plan.node_mut(top_idx).data_mut() = new_root.data().clone();
+            // Score each candidate and find the best.
+            let best = candidates.iter().max_by(|a, b| {
+                let (score_a, eq_a, late_a, card_a) =
+                    score_endpoint(&a.0, &filtered_vars, &bound_vars, graph);
+                let (score_b, eq_b, late_b, card_b) =
+                    score_endpoint(&b.0, &filtered_vars, &bound_vars, graph);
+                score_a
+                    .cmp(&score_b)
+                    // Equally constrained: an equality-pinned endpoint is the
+                    // more selective start (and the one an index can seek).
+                    .then_with(|| eq_a.cmp(&eq_b))
+                    // Equally constrained: prefer the one whose predicate runs last
+                    // today, since scanning from it moves that filter to the front.
+                    .then_with(|| late_a.cmp(&late_b))
+                    .then_with(|| card_b.cmp(&card_a)) // lower cardinality = better
+                    // Prefer leaf position (0) and `from` side to preserve
+                    // the original traversal direction when all else is equal.
+                    .then_with(|| b.1.cmp(&a.1)) // lower chain pos = better
+                    .then_with(|| {
+                        // Prefer is_from=true (original `from` node)
+                        a.2.cmp(&b.2)
+                    })
+            });
 
-            // Add children of the new subtree root to the top CT node.
-            for child in new_root.children() {
-                let child_tree: DynTree<IR> = child.clone_as_tree();
-                optimized_plan.node_mut(top_idx).push_child_tree(child_tree);
-            }
-        } else if effectively_leaf {
-            // No swap needed. Add/replace a scan for the current `from` node.
-            let ct_idx = chain[0];
-            if let IR::CondTraverse { relationship, .. } = optimized_plan.node(ct_idx).data() {
-                let scan_node = relationship.from.clone();
-                let from_node = relationship.from.clone();
-                let to_node = relationship.to.clone();
-                let new_rel = swap_relationship(relationship, from_node, to_node);
+            let Some((best_node, best_pos, best_is_from)) = best.cloned() else {
+                continue;
+            };
 
+            // Determine if we need to reverse the chain.
+            // The best endpoint should become the `from` of the bottom CT.
+            let need_swap = if best_pos == 0 {
+                // Best is at the bottom CT. Swap only if it's the `to`.
+                !best_is_from
+            } else {
+                // Best is at a parent CT. Need to reverse the chain.
+                true
+            };
+
+            // Collect relationship data from each CT in the chain (bottom to root).
+            let mut rels: Vec<(
+                Arc<QueryRelationship<ArcStr, ArcStr, Variable>>,
+                bool,
+                Vec<u32>,
+            )> = Vec::new();
+            // Also collect Filter nodes between CTs (keyed by destination alias).
+            // These are inline attribute filters on destination nodes.
+            let mut inter_ct_filters: Vec<(usize, DynTree<IR>)> = Vec::new();
+            let mut rels_snapshot: Vec<(Arc<QueryRelationship<ArcStr, ArcStr, Variable>>, bool)> =
+                Vec::new();
+            for (i, &ct_idx) in chain.iter().enumerate() {
                 if let IR::CondTraverse {
+                    relationship,
                     emit_relationship,
                     sibling_edges,
+                    ..
+                } = optimized_plan.node(ct_idx).data()
+                {
+                    rels.push((
+                        relationship.clone(),
+                        *emit_relationship,
+                        sibling_edges.clone(),
+                    ));
+                }
+                // The arrangement as it stands, to compare the computed one against.
+                if let IR::CondTraverse {
+                    relationship,
                     transposed,
                     ..
                 } = optimized_plan.node(ct_idx).data()
                 {
+                    rels_snapshot.push((relationship.clone(), *transposed));
+                }
+                // Collect Filter nodes between this CT and the next CT in chain.
+                if i < chain.len() - 1 {
+                    let next_ct_idx = chain[i + 1];
+                    // Walk from next_ct -> ... -> current_ct, collect Filters.
+                    let mut walk = optimized_plan.node(next_ct_idx).child(0).idx();
+                    while walk != ct_idx {
+                        // Clone just the Filter node (without its children)
+                        if let IR::Filter(expr) = optimized_plan.node(walk).data() {
+                            inter_ct_filters.push((i, tree!(IR::Filter(expr.clone()))));
+                        }
+                        if optimized_plan.node(walk).num_children() > 0 {
+                            walk = optimized_plan.node(walk).child(0).idx();
+                        } else {
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // Detach existing child of the bottom CT (if non-leaf) for reattachment,
+            // but only if it's NOT a planner-added scan or a transparent
+            // Argument (those get replaced by a new scan for best_node). When
+            // it is replaced, carry over any Argument leaf it held.
+            let mut preserved_argument = None;
+            // Filters on the discarded subtree's spine, re-attached above the
+            // re-ordered hops — see the single-CT path for why they cannot ride
+            // along inside the new scan subtree.
+            let mut salvaged_filters = vec![];
+            let existing_child = if is_leaf {
+                None
+            } else {
+                let child_idx = optimized_plan.node(bottom_idx).child(0).idx();
+                let child_is_planner_scan = is_planner_scan_subtree(optimized_plan, child_idx);
+                if child_is_planner_scan || arg_transparent {
+                    preserved_argument = if arg_transparent {
+                        Some(make_argument())
+                    } else {
+                        argument_leaf_of(optimized_plan, child_idx).map(|ir| tree!(ir))
+                    };
+                    salvaged_filters = if child_is_planner_scan {
+                        filters_of(optimized_plan, child_idx)
+                    } else {
+                        vec![]
+                    };
+                    None // Will create a new scan for best_node instead
+                } else {
+                    Some(optimized_plan.node_mut(child_idx).clone_as_tree())
+                }
+            };
+
+            // Order and orient the hops.
+            //
+            // A hop is runnable only from an endpoint that something below it
+            // already binds; a hop with neither endpoint bound stays correct but
+            // costs the runtime every edge of the relationship type, once per
+            // input row. And `transposed` — "start from `to`" — is a property of
+            // a hop, not of the chain: where the pattern branches, as in
+            // `(a)-->(b)-->(c), (b)-->(d)`, the two hops leaving `b` run in
+            // opposite directions. So neither reversing the chain wholesale nor
+            // keeping pattern order describes anything but a simple path.
+            //
+            // Order greedily instead: repeatedly take a hop with an endpoint
+            // already bound, orient it to start from that endpoint, and mark its
+            // other end bound. The chain is left alone if no such order exists.
+            // `best_node` is bound only by the scan built for it. A kept child gets
+            // no such scan, so only what the child binds counts: seeding
+            // `best_node` anyway would place a filter on it before the hop that
+            // binds it.
+            let initial_bound: HashSet<u32> = {
+                let mut b = existing_child.as_ref().map_or_else(
+                    || HashSet::from([best_node.alias.id]),
+                    |child| collect_subtree_variables(&child.root()),
+                );
+                // The outer subtree moved beneath the new scan binds its
+                // variables too (`UNWIND ... AS x` feeding `{id: x}` filters).
+                if let Some(outer) = &preserved_argument {
+                    let mut outer_ids = collect_subtree_variables(&outer.root());
+                    for ir in outer.root().walk::<Bfs>() {
+                        outer_ids.extend(collect_output_aliases(ir));
+                    }
+                    if arg_transparent {
+                        // The outer subtree provably binds none of the chain's
+                        // variables, so an id it shares with one is a variable it
+                        // dropped (ids are reused across scopes): not a binding
+                        // the chain's hops may rely on.
+                        for (rel, ..) in &rels {
+                            for alias in [&rel.alias, &rel.from.alias, &rel.to.alias] {
+                                outer_ids.remove(&alias.id);
+                            }
+                        }
+                    }
+                    b.extend(outer_ids);
+                }
+                b
+            };
+            let mut bound = initial_bound.clone();
+            // Hops still to be placed, in pattern order. Each round removes the
+            // one it picks, so what is left is both the candidate set and the
+            // tiebreak order.
+            let mut pending_hops = rels;
+            let hop_count = pending_hops.len();
+            let mut ordered: Vec<(
+                Arc<QueryRelationship<ArcStr, ArcStr, Variable>>,
+                bool,
+                Vec<u32>,
+                bool, // transposed
+            )> = Vec::with_capacity(hop_count);
+            let mut orderable = true;
+            while ordered.len() < hop_count {
+                // Among the hops that *can* run next, take the one that
+                // constrains the most rather than the one the pattern happened
+                // to mention first. Two tiers, mirroring what C's
+                // `orderExpressions` achieves with its scored search:
+                //
+                // 1. a hop whose endpoints are both bound closes a cycle, so it
+                //    can only filter rows — never expand them — and belongs
+                //    first. (`reduce_expand_into` then turns it into an
+                //    `ExpandInto`.)
+                // 2. otherwise the hop whose newly bound endpoint scores best
+                //    under the same `score_endpoint` used to pick the scan:
+                //    bound, then filtered, then labelled, fewest label nodes
+                //    breaking ties.
+                //
+                // Pattern order decides nothing but ties, so a selective hop
+                // prunes before an unselective one fans out.
+                let pick = pending_hops
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, (rel, ..))| {
+                        let from_bound = bound.contains(&rel.from.alias.id);
+                        let to_bound = bound.contains(&rel.to.alias.id);
+                        if !from_bound && !to_bound {
+                            return None;
+                        }
+                        if from_bound && to_bound {
+                            // tier 1: cardinality is irrelevant, it cannot grow
+                            return Some((i, 1u8, u32::MAX, 0u64));
+                        }
+                        let dest = if from_bound { &rel.to } else { &rel.from };
+                        let (score, _, _, card) =
+                            score_endpoint(dest, &filtered_vars, &bound_vars, graph);
+                        Some((i, 0u8, score, card))
+                    })
+                    .max_by(|a, b| {
+                        a.1.cmp(&b.1)
+                            .then_with(|| a.2.cmp(&b.2))
+                            .then_with(|| b.3.cmp(&a.3)) // lower cardinality = better
+                            .then_with(|| b.0.cmp(&a.0)) // stable: earlier hop wins ties
+                    })
+                    .map(|(i, ..)| i);
+                // No hop can start from what is bound so far: leave the plan
+                // alone rather than emit an operator whose source nothing binds.
+                let Some(i) = pick else {
+                    orderable = false;
+                    break;
+                };
+                let (rel, emit, edges) = pending_hops.remove(i);
+                // Storage direction when `from` is bound (no transpose needed);
+                // otherwise start from `to` and let the runtime walk the
+                // relationship matrix backwards.
+                let (new_rel, transposed) = if bound.contains(&rel.from.alias.id) {
+                    (rel, false)
+                } else {
+                    let swapped = swap_relationship(&rel, rel.to.clone(), rel.from.clone());
+                    (swapped, true)
+                };
+                bound.insert(new_rel.to.alias.id);
+                bound.insert(new_rel.alias.id);
+                ordered.push((new_rel, emit, edges, transposed));
+            }
+
+            // Rebuild only when the arrangement actually changes. Every multi-hop
+            // chain goes through the ordering above, so a plan whose order the
+            // scoring leaves alone would otherwise be pruned and reconstructed
+            // into the shape it already had.
+            let order_changed = orderable
+                && ordered.len() == rels_snapshot.len()
+                && ordered.iter().zip(rels_snapshot.iter()).any(
+                    |((new_rel, .., trans), (old, old_trans))| {
+                        *trans != *old_trans || !Arc::ptr_eq(new_rel, old)
+                    },
+                );
+
+            if need_swap && (chain.len() == 1 || best_pos == 0) {
+                // Best endpoint is the `to` of the bottom CT.  Swap the bottom
+                // CT only — upper CTs in the chain remain unchanged because the
+                // shared node (best_node) is still produced into env by the
+                // transposed bottom CT and consumed by the next CT's `from`.
+                let ct_idx = chain[0];
+                if let IR::CondTraverse {
+                    relationship,
+                    emit_relationship,
+                    sibling_edges,
+                    ..
+                } = optimized_plan.node(ct_idx).data()
+                {
+                    let new_from = relationship.to.clone();
+                    let new_to = relationship.from.clone();
+                    let new_rel = swap_relationship(relationship, new_from, new_to);
                     let emit = *emit_relationship;
                     let edges = sibling_edges.clone();
-                    let trans = *transposed;
+                    let scan_node = relationship.to.clone();
 
-                    // Remove the old child if it was a planner-added scan or
-                    // a transparent Argument (re-attached beneath the new
-                    // scan). `prune` can trigger `Auto` memory reclaim,
-                    // invalidating every NodeIdx — re-resolve the CT via its
-                    // structural path (`path`, which points at chain[0] and
-                    // is unaffected by removing its own child).
-                    // Capture the pruned subtree's Argument leaf (if any)
-                    // before it is dropped, so the rebuilt scan keeps it.
-                    let preserved_argument = if arg_transparent {
-                        Some(make_argument())
-                    } else if has_planner_scan {
-                        let child_idx = optimized_plan.node(ct_idx).child(0).idx();
-                        argument_leaf_of(optimized_plan, child_idx).map(|ir| tree!(ir))
+                    // Check if child is a planner-added scan before mutating, and
+                    // capture any Argument leaf it carries so the rebuilt scan
+                    // keeps replaying outer rows. Whatever `Filter`s the subtree
+                    // carried are salvaged too, for the same reason: it is about to
+                    // be discarded, and they may be the predicate's only copy.
+                    let (child_is_planner_scan, preserved_argument, salvaged_filters) = if is_leaf {
+                        (false, None, vec![])
                     } else {
-                        None
-                    };
-                    // Not a swap, but the pruned scan is not always for the
-                    // node the new one scans: an earlier clause stitched in
-                    // as this traverse's child scans *its* node (`MATCH (a
-                    // {v: 1}) MATCH (a)<-[]-(b {v: 0})` hangs `Filter(a.v) ->
-                    // Scan(a)` under a traverse that starts from `b`). When
-                    // the node is the same, the Filters go straight back
-                    // inside the new subtree, their variable is bound there.
-                    // When it is not, that variable is bound only by the
-                    // traverse, so they go above it and `push_filters_down`
-                    // lowers them as far as is legal. A transparent child is
-                    // not discarded: it rides whole beneath the new scan and
-                    // keeps its own Filters, so copying them out would run them
-                    // twice, the copy above a projection that may have reused
-                    // their variable's id (`... WITH i WHERE i > 1 WITH 0 AS z
-                    // MATCH (d:L)-[:R]->()` read `z` as `i`).
-                    let (salvaged_filters, filters_above) = if has_planner_scan {
                         let child_idx = optimized_plan.node(ct_idx).child(0).idx();
-                        let filters = filters_of(optimized_plan, child_idx);
-                        if has_planner_scan
-                            && planner_scan_alias(optimized_plan, child_idx)
-                                .is_some_and(|alias| alias != scan_node.alias.key())
-                        {
-                            (vec![], filters)
+                        let is_scan = is_planner_scan_subtree(optimized_plan, child_idx);
+                        let arg = if arg_transparent {
+                            Some(make_argument())
+                        } else if is_scan {
+                            argument_leaf_of(optimized_plan, child_idx).map(|ir| tree!(ir))
                         } else {
-                            (filters, vec![])
-                        }
-                    } else {
-                        (vec![], vec![])
+                            None
+                        };
+                        // Only when the subtree is actually discarded below; if it
+                        // is kept, its Filters stay with it.
+                        let salvaged = if is_scan {
+                            filters_of(optimized_plan, child_idx)
+                        } else {
+                            vec![]
+                        };
+                        (is_scan, arg, salvaged)
                     };
 
-                    let ct_idx = if has_planner_scan || arg_transparent {
+                    // Remove the old child if it was a planner-added scan or a
+                    // transparent Argument (re-attached beneath the new scan).
+                    // `prune` can trigger `Auto` memory reclaim, invalidating
+                    // every NodeIdx — re-resolve the CT via its structural path
+                    // (`path`, which points at chain[0] and is unaffected by
+                    // removing its own child).
+                    let ct_idx = if child_is_planner_scan || arg_transparent {
                         let child_idx = optimized_plan.node(ct_idx).child(0).idx();
                         optimized_plan.node_mut(child_idx).prune();
                         resolve_path(optimized_plan, &path)
@@ -1581,40 +1371,41 @@ pub(super) fn select_scan_node(
                         ct_idx
                     };
 
-                    let scan_subtree = make_scan_subtree(
-                        &scan_node,
-                        in_merge,
-                        preserved_argument,
-                        salvaged_filters,
-                    );
+                    // Reversal moves the scan to the opposite endpoint, so the
+                    // salvaged Filters cannot ride along inside the new scan
+                    // subtree: they constrain the *old* scan endpoint, which this
+                    // traverse now binds rather than scans. Below the traverse
+                    // their variable is still unbound. They go back above it, where
+                    // it is bound; `push_filters_down` then lowers them as far as
+                    // is legal.
+                    let scan_subtree =
+                        make_scan_subtree(&scan_node, in_merge, preserved_argument, vec![]);
 
                     let new_ct = IR::CondTraverse {
                         relationship: new_rel,
                         emit_relationship: emit,
                         sibling_edges: edges,
-                        transposed: trans,
+                        transposed: true,
                         chain: Vec::new(),
                         optional: false,
                         bind_relationship: true,
                     };
 
-                    if filters_above.is_empty() {
+                    if salvaged_filters.is_empty() {
                         let mut op = optimized_plan.node_mut(ct_idx);
                         *op.data_mut() = new_ct;
-                        op.push_child_tree(scan_subtree);
+                        if is_leaf || child_is_planner_scan || arg_transparent {
+                            op.push_child_tree(scan_subtree);
+                        }
+                        // else: child is from outer context, keep it.
                     } else {
-                        // The old child was pruned above, so this node has no
-                        // children left to preserve. Innermost first, so the
-                        // original nesting order survives.
+                        // Non-empty only when the old child was pruned just above,
+                        // so this node has no children left to preserve.
                         let mut wrapped = tree!(new_ct, scan_subtree);
-                        for filter in filters_above.into_iter().rev() {
+                        // Innermost first, so the original nesting order survives.
+                        for filter in salvaged_filters.into_iter().rev() {
                             wrapped = tree!(filter, wrapped);
                         }
-                        debug_assert_eq!(
-                            optimized_plan.node(ct_idx).num_children(),
-                            0,
-                            "the old child was pruned above"
-                        );
                         let root = wrapped.root();
                         *optimized_plan.node_mut(ct_idx).data_mut() = root.data().clone();
                         for child in root.children() {
@@ -1623,12 +1414,225 @@ pub(super) fn select_scan_node(
                         }
                     }
                 }
-            }
-        }
-        // else: no swap needed and non-leaf — nothing to do, child already attached.
-    }
+            } else if chain.len() > 1 && orderable && (need_swap || order_changed) {
+                // Best is at a parent CT (best_pos > 0). Reverse the chain.
 
-    select_var_len_scan_node(optimized_plan, graph, traverser);
+                // Inter-CT filters are keyed by the variables they read rather than
+                // by their old chain position, so each one lands as soon as its
+                // inputs are bound — "as early as possible" survives reordering.
+                let mut pending_filters: Vec<(HashSet<u32>, DynTree<IR>)> = inter_ct_filters
+                    .into_iter()
+                    .map(|(_, filter_tree)| {
+                        let vars = match filter_tree.root().data() {
+                            IR::Filter(expr) => collect_expr_variables_with(expr, traverser),
+                            _ => HashSet::new(),
+                        };
+                        (vars, filter_tree)
+                    })
+                    .collect();
+
+                // Build the new subtree bottom-up. Nothing below mutates the plan,
+                // so an unplaceable filter can still abandon the rewrite.
+                let mut subtree = existing_child.unwrap_or_else(|| {
+                    make_scan_subtree(&best_node, in_merge, preserved_argument.clone(), vec![])
+                });
+                if orderable {
+                    let mut placed_bound = initial_bound;
+                    for (rel, emit, edges, transposed) in ordered {
+                        let dest_alias = rel.to.alias.id;
+                        let edge_alias = rel.alias.id;
+                        subtree = tree!(
+                            IR::CondTraverse {
+                                relationship: rel,
+                                emit_relationship: emit,
+                                sibling_edges: edges,
+                                transposed,
+                                chain: Vec::new(),
+                                optional: false,
+                                bind_relationship: true,
+                            },
+                            subtree
+                        );
+                        placed_bound.insert(dest_alias);
+                        placed_bound.insert(edge_alias);
+                        let mut f = 0;
+                        while f < pending_filters.len() {
+                            if pending_filters[f].0.is_subset(&placed_bound) {
+                                let (_, filter_tree) = pending_filters.remove(f);
+                                subtree = tree!(filter_tree.root().data().clone(), subtree);
+                            } else {
+                                f += 1;
+                            }
+                        }
+                    }
+                    // A filter left over reads something no hop binds; dropping it
+                    // would silently widen the match, so abandon the rewrite.
+                    if !pending_filters.is_empty() {
+                        orderable = false;
+                    }
+                }
+                if !orderable {
+                    continue;
+                }
+
+                // The hops are re-ordered, so the salvaged predicates' variable is
+                // bound somewhere among them rather than by the new scan. Above the
+                // whole re-ordered chain is the one place it is certainly bound;
+                // `push_filters_down` lowers them from there.
+                for filter in salvaged_filters.into_iter().rev() {
+                    subtree = tree!(filter, subtree);
+                }
+
+                // Replace the chain in the plan. Each `prune` below can trigger
+                // `Auto` memory reclaim, invalidating every NodeIdx, so the top
+                // CT is re-resolved via its structural path after each removal
+                // (its own path is unaffected by removing its descendants).
+                let top_path = node_path(optimized_plan, *chain.last().unwrap());
+
+                // Detach all children of the top CT (the old chain below it).
+                let top_idx = loop {
+                    let top_idx = resolve_path(optimized_plan, &top_path)
+                        .expect("pruning a descendant never changes the ancestor's path");
+                    if optimized_plan.node(top_idx).num_children() == 0 {
+                        break top_idx;
+                    }
+                    let child_idx = optimized_plan.node(top_idx).child(0).idx();
+                    optimized_plan.node_mut(child_idx).prune();
+                };
+
+                // Replace the top CT with the root of the new subtree.
+                let new_root = subtree.root();
+                *optimized_plan.node_mut(top_idx).data_mut() = new_root.data().clone();
+
+                // Add children of the new subtree root to the top CT node.
+                for child in new_root.children() {
+                    let child_tree: DynTree<IR> = child.clone_as_tree();
+                    optimized_plan.node_mut(top_idx).push_child_tree(child_tree);
+                }
+            } else if effectively_leaf {
+                // No swap needed. Add/replace a scan for the current `from` node.
+                let ct_idx = chain[0];
+                if let IR::CondTraverse { relationship, .. } = optimized_plan.node(ct_idx).data() {
+                    let scan_node = relationship.from.clone();
+                    let from_node = relationship.from.clone();
+                    let to_node = relationship.to.clone();
+                    let new_rel = swap_relationship(relationship, from_node, to_node);
+
+                    if let IR::CondTraverse {
+                        emit_relationship,
+                        sibling_edges,
+                        transposed,
+                        ..
+                    } = optimized_plan.node(ct_idx).data()
+                    {
+                        let emit = *emit_relationship;
+                        let edges = sibling_edges.clone();
+                        let trans = *transposed;
+
+                        // Remove the old child if it was a planner-added scan or
+                        // a transparent Argument (re-attached beneath the new
+                        // scan). `prune` can trigger `Auto` memory reclaim,
+                        // invalidating every NodeIdx — re-resolve the CT via its
+                        // structural path (`path`, which points at chain[0] and
+                        // is unaffected by removing its own child).
+                        // Capture the pruned subtree's Argument leaf (if any)
+                        // before it is dropped, so the rebuilt scan keeps it.
+                        let preserved_argument = if arg_transparent {
+                            Some(make_argument())
+                        } else if has_planner_scan {
+                            let child_idx = optimized_plan.node(ct_idx).child(0).idx();
+                            argument_leaf_of(optimized_plan, child_idx).map(|ir| tree!(ir))
+                        } else {
+                            None
+                        };
+                        // Not a swap, but the pruned scan is not always for the
+                        // node the new one scans: an earlier clause stitched in
+                        // as this traverse's child scans *its* node (`MATCH (a
+                        // {v: 1}) MATCH (a)<-[]-(b {v: 0})` hangs `Filter(a.v) ->
+                        // Scan(a)` under a traverse that starts from `b`). When
+                        // the node is the same, the Filters go straight back
+                        // inside the new subtree, their variable is bound there.
+                        // When it is not, that variable is bound only by the
+                        // traverse, so they go above it and `push_filters_down`
+                        // lowers them as far as is legal. A transparent child is
+                        // not discarded: it rides whole beneath the new scan and
+                        // keeps its own Filters, so copying them out would run them
+                        // twice, the copy above a projection that may have reused
+                        // their variable's id (`... WITH i WHERE i > 1 WITH 0 AS z
+                        // MATCH (d:L)-[:R]->()` read `z` as `i`).
+                        let (salvaged_filters, filters_above) = if has_planner_scan {
+                            let child_idx = optimized_plan.node(ct_idx).child(0).idx();
+                            let filters = filters_of(optimized_plan, child_idx);
+                            if has_planner_scan
+                                && planner_scan_alias(optimized_plan, child_idx)
+                                    .is_some_and(|alias| alias != scan_node.alias.key())
+                            {
+                                (vec![], filters)
+                            } else {
+                                (filters, vec![])
+                            }
+                        } else {
+                            (vec![], vec![])
+                        };
+
+                        let ct_idx = if has_planner_scan || arg_transparent {
+                            let child_idx = optimized_plan.node(ct_idx).child(0).idx();
+                            optimized_plan.node_mut(child_idx).prune();
+                            resolve_path(optimized_plan, &path)
+                                .expect("pruning a child never changes the parent's path")
+                        } else {
+                            ct_idx
+                        };
+
+                        let scan_subtree = make_scan_subtree(
+                            &scan_node,
+                            in_merge,
+                            preserved_argument,
+                            salvaged_filters,
+                        );
+
+                        let new_ct = IR::CondTraverse {
+                            relationship: new_rel,
+                            emit_relationship: emit,
+                            sibling_edges: edges,
+                            transposed: trans,
+                            chain: Vec::new(),
+                            optional: false,
+                            bind_relationship: true,
+                        };
+
+                        if filters_above.is_empty() {
+                            let mut op = optimized_plan.node_mut(ct_idx);
+                            *op.data_mut() = new_ct;
+                            op.push_child_tree(scan_subtree);
+                        } else {
+                            // The old child was pruned above, so this node has no
+                            // children left to preserve. Innermost first, so the
+                            // original nesting order survives.
+                            let mut wrapped = tree!(new_ct, scan_subtree);
+                            for filter in filters_above.into_iter().rev() {
+                                wrapped = tree!(filter, wrapped);
+                            }
+                            debug_assert_eq!(
+                                optimized_plan.node(ct_idx).num_children(),
+                                0,
+                                "the old child was pruned above"
+                            );
+                            let root = wrapped.root();
+                            *optimized_plan.node_mut(ct_idx).data_mut() = root.data().clone();
+                            for child in root.children() {
+                                let child_tree: DynTree<IR> = child.clone_as_tree();
+                                optimized_plan.node_mut(ct_idx).push_child_tree(child_tree);
+                            }
+                        }
+                    }
+                }
+            }
+            // else: no swap needed and non-leaf — nothing to do, child already attached.
+        }
+
+        select_var_len_scan_node(optimized_plan, graph, traverser);
+    }
 }
 
 #[cfg(test)]

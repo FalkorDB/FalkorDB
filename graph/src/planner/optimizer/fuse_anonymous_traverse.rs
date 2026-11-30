@@ -30,11 +30,12 @@
 //! pair is left alone and the fast/slow paths run as before.
 
 use arcstr::ArcStr;
-use orx_tree::{Bfs, DynTree, NodeRef, Traversal};
+use orx_tree::{DynTree, NodeRef, Traversal};
 
 use crate::parser::ast::VarKey;
 
 use super::super::IR;
+use super::Optimizer;
 use super::references::ir_references_variable;
 /// True when the QueryRelationship's inline-attrs tree is the empty `{}` map.
 fn rel_attrs_empty(
@@ -187,101 +188,103 @@ fn can_fuse(
     true
 }
 
-pub(super) fn fuse_anonymous_traverse(
-    plan: &mut DynTree<IR>,
-    traverser: &mut Bfs,
-) {
-    loop {
-        // Find one fusable pair (parent CT, child CT). Restart after each
-        // mutation to avoid stale node indices.
-        let mut fuse_target: Option<orx_tree::NodeIdx<orx_tree::Dyn<IR>>> = None;
-        for idx in plan.root().indices_with(traverser) {
-            let parent_node = plan.node(idx);
-            if !matches!(parent_node.data(), IR::CondTraverse { .. }) {
-                continue;
+impl Optimizer {
+    pub(super) fn fuse_anonymous_traverse(&mut self) {
+        let plan = &mut self.plan;
+        let traverser = &mut self.traverser;
+        loop {
+            // Find one fusable pair (parent CT, child CT). Restart after each
+            // mutation to avoid stale node indices.
+            let mut fuse_target: Option<orx_tree::NodeIdx<orx_tree::Dyn<IR>>> = None;
+            for idx in plan.root().indices_with(traverser) {
+                let parent_node = plan.node(idx);
+                if !matches!(parent_node.data(), IR::CondTraverse { .. }) {
+                    continue;
+                }
+                if parent_node.num_children() != 1 {
+                    continue;
+                }
+                let child_node = parent_node.child(0);
+                if !matches!(child_node.data(), IR::CondTraverse { .. }) {
+                    continue;
+                }
+                if can_fuse(parent_node.data(), child_node.data(), plan) {
+                    fuse_target = Some(idx);
+                    break;
+                }
             }
-            if parent_node.num_children() != 1 {
-                continue;
-            }
+
+            let Some(parent_idx) = fuse_target else { break };
+
+            // Extract data we need before mutating.
+            let parent_node = plan.node(parent_idx);
             let child_node = parent_node.child(0);
-            if !matches!(child_node.data(), IR::CondTraverse { .. }) {
-                continue;
+            let child_idx = child_node.idx();
+
+            let (parent_rel, parent_emit, parent_sib, parent_chain) = if let IR::CondTraverse {
+                relationship,
+                emit_relationship,
+                sibling_edges,
+                chain,
+                ..
+            } = parent_node.data()
+            {
+                (
+                    relationship.clone(),
+                    *emit_relationship,
+                    sibling_edges.clone(),
+                    chain.clone(),
+                )
+            } else {
+                unreachable!();
+            };
+            let (child_rel, child_chain) = if let IR::CondTraverse {
+                relationship,
+                chain,
+                ..
+            } = child_node.data()
+            {
+                (relationship.clone(), chain.clone())
+            } else {
+                unreachable!();
+            };
+
+            // Build the merged chain: child's existing chain (entry-side hops),
+            // then the parent's relationship, then parent's existing chain.
+            let mut merged_chain = child_chain;
+            merged_chain.reserve_exact(parent_chain.len() + 1);
+            merged_chain.push(parent_rel);
+            merged_chain.extend(parent_chain);
+
+            // Detach grandchildren (child CT's subtree) so we can reattach them
+            // under the merged op.
+            let grandchild_indices: Vec<_> =
+                plan.node(child_idx).children().map(|c| c.idx()).collect();
+            let grandchild_trees: Vec<DynTree<IR>> = grandchild_indices
+                .into_iter()
+                .map(|g_idx| plan.node_mut(g_idx).clone_as_tree())
+                .collect();
+
+            // Replace parent's data with the merged CondTraverse, then attach
+            // grandchildren and prune the original child CT last — pruning may
+            // invalidate other NodeIdx values under orx-tree's default memory
+            // policy, so it must be the final mutation that uses parent_idx.
+            *plan.node_mut(parent_idx).data_mut() = IR::CondTraverse {
+                relationship: child_rel,
+                emit_relationship: parent_emit,
+                sibling_edges: parent_sib,
+                transposed: false,
+                chain: merged_chain,
+                optional: false,
+                bind_relationship: true,
+            };
+            // Attach the original grandchildren under the merged op (now parent
+            // has [child_CT, g1, g2, ...]).
+            for g_tree in grandchild_trees {
+                plan.node_mut(parent_idx).push_child_tree(g_tree);
             }
-            if can_fuse(parent_node.data(), child_node.data(), plan) {
-                fuse_target = Some(idx);
-                break;
-            }
+            // Prune the original child CT, leaving [g1, g2, ...].
+            plan.node_mut(child_idx).prune();
         }
-
-        let Some(parent_idx) = fuse_target else { break };
-
-        // Extract data we need before mutating.
-        let parent_node = plan.node(parent_idx);
-        let child_node = parent_node.child(0);
-        let child_idx = child_node.idx();
-
-        let (parent_rel, parent_emit, parent_sib, parent_chain) = if let IR::CondTraverse {
-            relationship,
-            emit_relationship,
-            sibling_edges,
-            chain,
-            ..
-        } = parent_node.data()
-        {
-            (
-                relationship.clone(),
-                *emit_relationship,
-                sibling_edges.clone(),
-                chain.clone(),
-            )
-        } else {
-            unreachable!();
-        };
-        let (child_rel, child_chain) = if let IR::CondTraverse {
-            relationship,
-            chain,
-            ..
-        } = child_node.data()
-        {
-            (relationship.clone(), chain.clone())
-        } else {
-            unreachable!();
-        };
-
-        // Build the merged chain: child's existing chain (entry-side hops),
-        // then the parent's relationship, then parent's existing chain.
-        let mut merged_chain = child_chain;
-        merged_chain.reserve_exact(parent_chain.len() + 1);
-        merged_chain.push(parent_rel);
-        merged_chain.extend(parent_chain);
-
-        // Detach grandchildren (child CT's subtree) so we can reattach them
-        // under the merged op.
-        let grandchild_indices: Vec<_> = plan.node(child_idx).children().map(|c| c.idx()).collect();
-        let grandchild_trees: Vec<DynTree<IR>> = grandchild_indices
-            .into_iter()
-            .map(|g_idx| plan.node_mut(g_idx).clone_as_tree())
-            .collect();
-
-        // Replace parent's data with the merged CondTraverse, then attach
-        // grandchildren and prune the original child CT last — pruning may
-        // invalidate other NodeIdx values under orx-tree's default memory
-        // policy, so it must be the final mutation that uses parent_idx.
-        *plan.node_mut(parent_idx).data_mut() = IR::CondTraverse {
-            relationship: child_rel,
-            emit_relationship: parent_emit,
-            sibling_edges: parent_sib,
-            transposed: false,
-            chain: merged_chain,
-            optional: false,
-            bind_relationship: true,
-        };
-        // Attach the original grandchildren under the merged op (now parent
-        // has [child_CT, g1, g2, ...]).
-        for g_tree in grandchild_trees {
-            plan.node_mut(parent_idx).push_child_tree(g_tree);
-        }
-        // Prune the original child CT, leaving [g1, g2, ...].
-        plan.node_mut(child_idx).prune();
     }
 }

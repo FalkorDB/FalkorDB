@@ -68,6 +68,7 @@ use crate::{
 };
 
 use super::super::IR;
+use super::Optimizer;
 use super::{collect_expr_variables_with, collect_subtree_variables};
 
 /// Replaces `Filter(a = b) -> CartesianProduct(ChildA, ChildB)` with
@@ -77,19 +78,20 @@ use super::{collect_expr_variables_with, collect_subtree_variables};
 ///
 /// Uses a recursive tree-rebuild approach to cleanly restructure multi-child
 /// CartesianProduct nodes.
-pub(super) fn replace_cartesian_with_hash_join(
-    optimized_plan: &mut DynTree<IR>,
-    traverser: &mut Bfs,
-) {
-    // The rebuild clones every node of the plan, and on a plan with no
-    // `Filter -> CartesianProduct` it reproduces its input exactly. Most plans
-    // have none, and this runs on every execution — a plan-cache hit included —
-    // so it was a quarter of `optimize()`'s time on plans it could not change.
-    if !has_filter_over_cartesian(&optimized_plan.root()) {
-        return;
+impl Optimizer {
+    pub(super) fn replace_cartesian_with_hash_join(&mut self) {
+        let optimized_plan = &mut self.plan;
+        let traverser = &mut self.traverser;
+        // The rebuild clones every node of the plan, and on a plan with no
+        // `Filter -> CartesianProduct` it reproduces its input exactly. Most plans
+        // have none, and this runs on every execution — a plan-cache hit included —
+        // so it was a quarter of `optimize()`'s time on plans it could not change.
+        if !has_filter_over_cartesian(&optimized_plan.root()) {
+            return;
+        }
+        let new_plan = rebuild_with_hash_joins(&optimized_plan.root(), traverser);
+        *optimized_plan = new_plan;
     }
-    let new_plan = rebuild_with_hash_joins(&optimized_plan.root(), traverser);
-    *optimized_plan = new_plan;
 }
 
 /// Whether any `Filter` in the subtree sits directly on a `CartesianProduct`,

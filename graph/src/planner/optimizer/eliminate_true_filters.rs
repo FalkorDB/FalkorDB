@@ -41,6 +41,7 @@ use crate::{
 };
 
 use super::super::IR;
+use super::Optimizer;
 
 /// Returns true if the filter expression evaluates to a constant `true`.
 /// First tries constant-only evaluation. If that fails (e.g. parameter
@@ -104,53 +105,56 @@ pub(super) fn substitute_params(
 ///
 /// Also removes `Bool(true)` conjuncts from AND filters, and removes the
 /// entire filter if all conjuncts are true.
-pub(super) fn eliminate_true_filters(
-    optimized_plan: &mut DynTree<IR>,
-    params: &HashMap<String, Value>,
-    traverser: &mut Bfs,
-) {
-    loop {
-        let mut changed = false;
-        let indices = optimized_plan
-            .root()
-            .indices_with(traverser)
-            .collect::<Vec<_>>();
+impl Optimizer {
+    pub(super) fn eliminate_true_filters(
+        &mut self,
+        params: &HashMap<String, Value>,
+    ) {
+        let optimized_plan = &mut self.plan;
+        let traverser = &mut self.traverser;
+        loop {
+            let mut changed = false;
+            let indices = optimized_plan
+                .root()
+                .indices_with(traverser)
+                .collect::<Vec<_>>();
 
-        for idx in indices {
-            let IR::Filter(filter) = optimized_plan.node(idx).data() else {
-                continue;
-            };
+            for idx in indices {
+                let IR::Filter(filter) = optimized_plan.node(idx).data() else {
+                    continue;
+                };
 
-            if is_constant_true(filter, params, traverser) {
-                optimized_plan.node_mut(idx).take_out();
-                changed = true;
-                break;
-            }
-
-            // For AND filters, remove constant-true conjuncts.
-            if matches!(filter.root().data(), ExprIR::And) {
-                let remaining: Vec<DynTree<ExprIR<Variable>>> = filter
-                    .root()
-                    .children()
-                    .filter(|c| !is_constant_true(&c.clone_as_tree(), params, traverser))
-                    .map(|c| c.clone_as_tree())
-                    .collect();
-
-                if remaining.len() < filter.root().num_children() {
-                    if remaining.is_empty() {
-                        optimized_plan.node_mut(idx).take_out();
-                    } else {
-                        *optimized_plan.node_mut(idx).data_mut() =
-                            IR::Filter(Arc::new(ExprIR::and_of(remaining)));
-                    }
+                if is_constant_true(filter, params, traverser) {
+                    optimized_plan.node_mut(idx).take_out();
                     changed = true;
                     break;
                 }
-            }
-        }
 
-        if !changed {
-            break;
+                // For AND filters, remove constant-true conjuncts.
+                if matches!(filter.root().data(), ExprIR::And) {
+                    let remaining: Vec<DynTree<ExprIR<Variable>>> = filter
+                        .root()
+                        .children()
+                        .filter(|c| !is_constant_true(&c.clone_as_tree(), params, traverser))
+                        .map(|c| c.clone_as_tree())
+                        .collect();
+
+                    if remaining.len() < filter.root().num_children() {
+                        if remaining.is_empty() {
+                            optimized_plan.node_mut(idx).take_out();
+                        } else {
+                            *optimized_plan.node_mut(idx).data_mut() =
+                                IR::Filter(Arc::new(ExprIR::and_of(remaining)));
+                        }
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+
+            if !changed {
+                break;
+            }
         }
     }
 }

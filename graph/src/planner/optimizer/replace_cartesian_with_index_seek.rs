@@ -49,6 +49,7 @@ use crate::{
 };
 
 use super::super::IR;
+use super::Optimizer;
 use super::eliminate_true_filters::substitute_params;
 use super::utilize_index::{can_seek_index, seek_index_label};
 use super::utilize_node_by_id::get_id_filter;
@@ -71,29 +72,32 @@ const ID_SEEK_COST_IN_SCANNED_NODES: f64 = 4.0;
 /// the scan reads the other branches' rows and the filter can become an index
 /// seek, wherever the label has an index for a predicate that reads them, or
 /// an id seek, wherever the predicate is `id(p) = ..` (on any node scan).
-pub(super) fn replace_cartesian_with_index_seek(
-    optimized_plan: &mut DynTree<IR>,
-    graph: &Graph,
-    params: &HashMap<String, Value>,
-    traverser: &mut Bfs,
-) {
-    // In post-order: a later clause's product holds the earlier one, and the
-    // rows it is estimated to feed depend on whether the earlier clause's
-    // scan already became a lookup. A rewrite moves nodes, so the walk starts
-    // over after each one; a product left as it was is left again.
-    loop {
-        let rewrite = optimized_plan
-            .root()
-            .indices::<PostOrder>()
-            .find_map(|idx| {
-                try_rewrite_at(&optimized_plan.node(idx), graph, params, traverser)
-                    .map(|tree| (idx, tree))
-            });
-        let Some((idx, tree)) = rewrite else {
-            break;
-        };
-        // Dropping the walk over the replaced nodes removes them.
-        let _ = optimized_plan.node_mut(idx).replace_with::<Dfs, _>(tree);
+impl Optimizer {
+    pub(super) fn replace_cartesian_with_index_seek(
+        &mut self,
+        graph: &Graph,
+        params: &HashMap<String, Value>,
+    ) {
+        let optimized_plan = &mut self.plan;
+        let traverser = &mut self.traverser;
+        // In post-order: a later clause's product holds the earlier one, and the
+        // rows it is estimated to feed depend on whether the earlier clause's
+        // scan already became a lookup. A rewrite moves nodes, so the walk starts
+        // over after each one; a product left as it was is left again.
+        loop {
+            let rewrite = optimized_plan
+                .root()
+                .indices::<PostOrder>()
+                .find_map(|idx| {
+                    try_rewrite_at(&optimized_plan.node(idx), graph, params, traverser)
+                        .map(|tree| (idx, tree))
+                });
+            let Some((idx, tree)) = rewrite else {
+                break;
+            };
+            // Dropping the walk over the replaced nodes removes them.
+            let _ = optimized_plan.node_mut(idx).replace_with::<Dfs, _>(tree);
+        }
     }
 }
 

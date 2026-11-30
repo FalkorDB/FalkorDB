@@ -62,6 +62,7 @@ use crate::{
 };
 
 use super::super::IR;
+use super::Optimizer;
 use super::references::index_query_references_variable;
 
 use crate::parser::ast::QueryRelationship;
@@ -1250,21 +1251,24 @@ fn add_to_labels_filter(
 /// 2. Push property filters into `EdgeByIndexScan`.
 /// 3. Prune redundant `AllNodeScan` children of `EdgeByIndexScan`.
 /// 4. Re-add endpoint label filters the edge index doesn't enforce.
-pub(super) fn utilize_index(
-    optimized_plan: &mut DynTree<IR>,
-    graph: &Graph,
-    traverser: &mut Bfs,
-) {
-    rewrite_until_stable(optimized_plan, traverser, |plan, idx, traverser| {
-        try_index_rewrite::<Arc<QueryNode<ArcStr, Variable>>>(plan, idx, graph, traverser)
-    });
-    rewrite_until_stable(optimized_plan, traverser, |plan, idx, traverser| {
-        try_index_rewrite::<Arc<QueryRelationship<ArcStr, ArcStr, Variable>>>(
-            plan, idx, graph, traverser,
-        )
-    });
-    rewrite_until_stable(optimized_plan, traverser, prune_all_node_scan_child);
-    rewrite_until_stable(optimized_plan, traverser, add_to_labels_filter);
+impl Optimizer {
+    pub(super) fn utilize_index(
+        &mut self,
+        graph: &Graph,
+    ) {
+        let optimized_plan = &mut self.plan;
+        let traverser = &mut self.traverser;
+        rewrite_until_stable(optimized_plan, traverser, |plan, idx, traverser| {
+            try_index_rewrite::<Arc<QueryNode<ArcStr, Variable>>>(plan, idx, graph, traverser)
+        });
+        rewrite_until_stable(optimized_plan, traverser, |plan, idx, traverser| {
+            try_index_rewrite::<Arc<QueryRelationship<ArcStr, ArcStr, Variable>>>(
+                plan, idx, graph, traverser,
+            )
+        });
+        rewrite_until_stable(optimized_plan, traverser, prune_all_node_scan_child);
+        rewrite_until_stable(optimized_plan, traverser, add_to_labels_filter);
+    }
 }
 
 /// Returns true when `filter` is a `hasLabels(variable, [...])` call whose
