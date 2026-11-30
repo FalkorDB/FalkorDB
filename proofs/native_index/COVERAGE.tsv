@@ -20,6 +20,7 @@ graph/src/index/falkordb/falkordb_index.rs	IndexColumn::is_empty	156	PROVEN	Inde
 graph/src/index/falkordb/falkordb_index.rs	FalkorDbIndex::new	630	PROVEN	FalkorDbIndex.new: new_empty
 graph/src/index/falkordb/falkordb_index.rs	FalkorDbIndex::is_empty	636	PROVEN	FalkorDbIndex.isEmpty: isEmpty_spec', new_empty
 graph/src/index/falkordb/falkordb_index.rs	FalkorDbIndex::has_columns	643	PROVEN	hasColumns: hasColumns_spec, hasColumns_of_hasColumn
+graph/src/index/falkordb/falkordb_index.rs	FalkorDbIndex::indexes_label	653	NOT COVERED	new in the write-path fix (5f1c0b5d0e); write-hook pre-filter: skips entities under no indexed label, staged changes unchanged (for_each_stored_key emits nothing without a column). Left for the proof bot.
 graph/src/index/falkordb/falkordb_index.rs	FalkorDbIndex::len	652	PROVEN	len: len_spec
 graph/src/index/falkordb/falkordb_index.rs	FalkorDbIndex::columns	671	PROVEN	columns: columns_setColumns, node_edge_independent
 graph/src/index/falkordb/falkordb_index.rs	FalkorDbIndex::columns_mut	681	PROVEN	columnsMut/setColumns: columnsMut_spec, columns_setColumns
@@ -41,6 +42,8 @@ graph/src/index/falkordb/pending_writes.rs	PendingIndexWrites::drain	133	PROVEN	
 graph/src/index/falkordb/pending_writes.rs	PendingIndexWrites::clear	144	PROVEN	PendingIndexWrites.clear: clear_isEmpty
 graph/src/index/falkordb/pending_writes.rs	PendingIndexWrites::extend	150	PROVEN	PendingIndexWrites.extend/pushWrite: extend_log, extend_isSome, hmGet_pushWrite
 graph/src/index/falkordb/pending_writes.rs	last_write_wins	175	PROVEN	lastWriteWins (stable mergeSort): sortLog_filter, lwwGo_spec, lastWriteWins_spec, set_then_delete; #3738 (kind, ColumnKey, id) order (Tag.lean): lastWriteWinsT_spec, lwwGoT_spec, sortLogT_filter, string_last_change_wins
+graph/src/index/falkordb/graph_writes.rs	IndexedNames::new	57	NOT COVERED	new in the write-path fix (5f1c0b5d0e); write-hook pre-filter: skips entities under no indexed label, staged changes unchanged (for_each_stored_key emits nothing without a column). Left for the proof bot.
+graph/src/index/falkordb/graph_writes.rs	IndexedNames::has	69	NOT COVERED	new in the write-path fix (5f1c0b5d0e); write-hook pre-filter: skips entities under no indexed label, staged changes unchanged (for_each_stored_key emits nothing without a column). Left for the proof bot.
 graph/src/index/falkordb/graph_writes.rs	node_attrs_set	55	PROVEN	nodeAttrsSet: nodeAttrsSet_changes, nodeAttrsSet_miss, nodeAttrsSet_hit; the uniqueness premise (hash-map entity ids, unique attribute ids per list) is discharged for Pending's staged maps by Bridge.lean: nodeAttrsSet_hit_pending (from proofs/pending_commit PA.inv_huniq)
 graph/src/index/falkordb/graph_writes.rs	node_rows_set	91	PROVEN	nodeRowsSet/chunksExact: nodeRowsSet_changes, lastOp_ops
 graph/src/index/falkordb/graph_writes.rs	new_node_attrs	130	PROVEN	newNodeAttrs: newNodeAttrs_changes, newNodeAttrs_hit; premise discharged for Pending's new-node attribute maps: Bridge.lean newNodeAttrs_hit_pending (PA.inv_huniq)
