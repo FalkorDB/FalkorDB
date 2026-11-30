@@ -21,20 +21,20 @@ graph/src/planner/optimizer/select_scan_node.rs	subtree_may_bind	599	PROVEN	Scan
 graph/src/planner/optimizer/select_scan_node.rs	select_var_len_scan_node	622	PROVEN	ScanTree.vl_reverse_sound, reach_reverse_iff, vlNonLeaf_keeps_wrappers, vlLeaf_guards, vlLeaf_keeps_filter, vlNonLeaf_attrs, vl_reverse_sound_symm, vlLeaf_bidir, vlLeaf_over_input, vl_leaf_never_rebinds_to, leafScan_keeps_below (#3593: undirected walks allowed, all children kept under the new scan, refuses when edge attrs read an endpoint or a kept child may bind `to`), vl_never_drops_filter, vl_leaf_bug_case_fixed (#3264: the leaf rewrite never prunes a Filter wrapper)
 graph/src/planner/optimizer/select_scan_node.rs	select_scan_node	835	PROVEN	ScanOrder.order_sound, ScanTree.startKeyLt/equality_beats_late (start-point key, #3821 equality tie-break), order_length, pick_perm, run_perm, place_wellScoped, initialBound_wellScoped, initialBound_keeps_row, runScoped_wellScoped, salvage_wellScoped, Salvage.salvaged_wellScoped/premise_of_spine (sound only with an honest initial_bound, and only when the salvaged filters read bound variables); FIXED by #3523 (lines 1070-1075: best_node seeded only when no outer child is kept; initialBound_wellScoped, initialBound_keeps_row); CONFIRMED BUG #2972, open fix PR #3099 (Salvage.premise_fails, salvage_loses_row): a planner scan with an Unwind child is pruned whole (is_planner_scan_subtree:377, argument_leaf_of:338 keeps only an Argument) while its Filter reading the Unwind variable is salvaged: WITH 1 AS k MATCH (b:B) WHERE b.v = k MATCH (b)-[:H]->(c:C) Rust 0, C 1; #2981 no-swap leaf (lines 1402-1477): filters of a pruned scan for another node go above the traverse (filters_above): Salvage.leafSteps, leafSteps_same, leafSteps_other_wellScoped, Leaf2981.fixed2981_filter_above_hop; #3594 transparent outer child moved beneath the new scan (lines 1005-1057, seed 1198-1224): ScanOrder.initialBoundOuter, initialBoundOuter_none, outerSeed_transparent_no_chain, initialBoundOuter_wellScoped; the no-swap leaf salvages only from a planner scan (line 1564, 17547791c): Salvage.leafSteps3594, leafSteps3594_planner, leafSteps3594_transparent_wellScoped, transparent_filters_once
 graph/src/planner/optimizer/utilize_index.rs	build_has_labels_filter	73	PROVEN	Cleanup.hasLabelsFilter, isHasLabelsFor_build, addToLabels_idem
-graph/src/planner/optimizer/utilize_index.rs	alias	233	PROVEN	(edge impl of IndexSubject) EdgeInline.subject_accessors (eAlias)
-graph/src/planner/optimizer/utilize_index.rs	all_labels	236	PROVEN	(edge impl of IndexSubject) EdgeInline.subject_accessors (eLabels), eMatch_spec (exactly one type)
-graph/src/planner/optimizer/utilize_index.rs	is_indexed	239	PROVEN	(edge impl of IndexSubject) EdgeInline.subject_accessors (eIndexed)
-graph/src/planner/optimizer/utilize_index.rs	try_func_scan	247	PROVEN	(edge impl of IndexSubject) EdgeInline.subject_accessors (eFunc = none)
-graph/src/planner/optimizer/utilize_index.rs	match_scan_source	258	PROVEN	(edge impl of IndexSubject) EdgeInline.eMatch_spec
-graph/src/planner/optimizer/utilize_index.rs	build_scan_ir	287	PROVEN	(edge impl of IndexSubject) EdgeInline.edge_utilize_sound (eBuild)
-graph/src/planner/optimizer/utilize_index.rs	with_primary_label	299	PROVEN	(edge impl of IndexSubject) ScanOrder.withPrimary_sound (same list operation; edge has exactly one type)
-graph/src/planner/optimizer/utilize_index.rs	alias	233	PROVEN	(edge impl of IndexSubject) EdgeInline.subject_accessors (eAlias)
-graph/src/planner/optimizer/utilize_index.rs	all_labels	236	PROVEN	(edge impl of IndexSubject) EdgeInline.subject_accessors (eLabels), eMatch_spec (exactly one type)
-graph/src/planner/optimizer/utilize_index.rs	is_indexed	239	PROVEN	(edge impl of IndexSubject) EdgeInline.subject_accessors (eIndexed)
-graph/src/planner/optimizer/utilize_index.rs	try_func_scan	247	PROVEN	(edge impl of IndexSubject) EdgeInline.subject_accessors (eFunc = none)
-graph/src/planner/optimizer/utilize_index.rs	match_scan_source	258	PROVEN	(edge impl of IndexSubject) EdgeInline.eMatch_spec
-graph/src/planner/optimizer/utilize_index.rs	build_scan_ir	287	PROVEN	(edge impl of IndexSubject) EdgeInline.edge_utilize_sound (eBuild)
-graph/src/planner/optimizer/utilize_index.rs	with_primary_label	299	PROVEN	(edge impl of IndexSubject) ScanOrder.withPrimary_sound (same list operation; edge has exactly one type)
+graph/src/planner/optimizer/utilize_index.rs	alias	103	PROVEN	(edge impl of IndexSubject) EdgeInline.subject_accessors (eAlias)
+graph/src/planner/optimizer/utilize_index.rs	all_labels	107	PROVEN	(edge impl of IndexSubject) EdgeInline.subject_accessors (eLabels), eMatch_spec (exactly one type)
+graph/src/planner/optimizer/utilize_index.rs	is_indexed	110	PROVEN	(edge impl of IndexSubject) EdgeInline.subject_accessors (eIndexed)
+graph/src/planner/optimizer/utilize_index.rs	try_func_scan	120	PROVEN	(edge impl of IndexSubject) EdgeInline.subject_accessors (eFunc = none)
+graph/src/planner/optimizer/utilize_index.rs	match_scan_source	134	PROVEN	(edge impl of IndexSubject) EdgeInline.eMatch_spec
+graph/src/planner/optimizer/utilize_index.rs	build_scan_ir	138	PROVEN	(edge impl of IndexSubject) EdgeInline.edge_utilize_sound (eBuild)
+graph/src/planner/optimizer/utilize_index.rs	with_primary_label	148	PROVEN	(edge impl of IndexSubject) ScanOrder.withPrimary_sound (same list operation; edge has exactly one type)
+graph/src/planner/optimizer/utilize_index.rs	alias	157	PROVEN	(edge impl of IndexSubject) EdgeInline.subject_accessors (eAlias)
+graph/src/planner/optimizer/utilize_index.rs	all_labels	160	PROVEN	(edge impl of IndexSubject) EdgeInline.subject_accessors (eLabels), eMatch_spec (exactly one type)
+graph/src/planner/optimizer/utilize_index.rs	is_indexed	163	PROVEN	(edge impl of IndexSubject) EdgeInline.subject_accessors (eIndexed)
+graph/src/planner/optimizer/utilize_index.rs	try_func_scan	171	PROVEN	(edge impl of IndexSubject) EdgeInline.subject_accessors (eFunc = none)
+graph/src/planner/optimizer/utilize_index.rs	match_scan_source	190	PROVEN	(edge impl of IndexSubject) EdgeInline.eMatch_spec
+graph/src/planner/optimizer/utilize_index.rs	build_scan_ir	199	PROVEN	(edge impl of IndexSubject) EdgeInline.edge_utilize_sound (eBuild)
+graph/src/planner/optimizer/utilize_index.rs	with_primary_label	211	PROVEN	(edge impl of IndexSubject) ScanOrder.withPrimary_sound (same list operation; edge has exactly one type)
 graph/src/planner/optimizer/utilize_index.rs	alias	233	PROVEN	(edge impl of IndexSubject) EdgeInline.subject_accessors (eAlias)
 graph/src/planner/optimizer/utilize_index.rs	all_labels	236	PROVEN	(edge impl of IndexSubject) EdgeInline.subject_accessors (eLabels), eMatch_spec (exactly one type)
 graph/src/planner/optimizer/utilize_index.rs	is_indexed	239	PROVEN	(edge impl of IndexSubject) EdgeInline.subject_accessors (eIndexed)
