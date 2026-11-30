@@ -167,7 +167,7 @@ Alternatives); a Lean theorem about a model reaches proved on a code model at mo
   adds. A claim's statement or `Needs:` changes only in a claims PR: one that changes only the
   claims file and its Lean definitions, agreed in review.
 - **Once the Feature is done**, a claim changes in the same PR as its Lean and its Rust, agreed in
-  review.
+  review, and that PR repairs the claim's theorems that the change breaks.
 - **Never change a claim or anything in `Claims.lean`, or lower a `Needs:`, to make the code fit.**
   If the code cannot meet a claim, say so; whether the claim or the code is wrong is decided in
   review. A change agreed there is allowed; what is ruled out is bending a claim to fit the code.
