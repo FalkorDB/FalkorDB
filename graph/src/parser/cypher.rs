@@ -1456,7 +1456,7 @@ impl<'a> Parser<'a> {
                             // ends share one alias (`(a)<-[*]-(a)`); note it here.
                             let is_incoming = self.lexer.current()? == Token::LessThan;
                             let (relationship, right) =
-                                self.parse_relationship_pattern(prev_node, clause)?;
+                                self.parse_relationship_pattern_hops(prev_node, clause, false)?;
 
                             let is_var_len =
                                 relationship.min_hops.is_some() || relationship.max_hops.is_some();
@@ -3088,6 +3088,23 @@ impl<'a> Parser<'a> {
         ),
         String,
     > {
+        self.parse_relationship_pattern_hops(src, clause, true)
+    }
+
+    /// `collapse_single_hop: false` keeps an explicit `[*1]` / `[*1..1]` as a
+    /// one-hop range instead of a plain edge: allShortestPaths needs a range.
+    fn parse_relationship_pattern_hops(
+        &mut self,
+        src: Arc<QueryNode<ArcStr, ArcStr>>,
+        clause: &Keyword,
+        collapse_single_hop: bool,
+    ) -> Result<
+        (
+            Arc<QueryRelationship<ArcStr, ArcStr, ArcStr>>,
+            Arc<QueryNode<ArcStr, ArcStr>>,
+        ),
+        String,
+    > {
         let is_incoming = optional_match_token!(self.lexer, LessThan);
         match_token!(self.lexer, Dash);
         let has_details = optional_match_token!(self.lexer, LBrace);
@@ -3132,7 +3149,7 @@ impl<'a> Parser<'a> {
             }
             // Collapse [*1..1] / [*1] to a fixed single-hop edge so the
             // binding is a single Relationship value, matching FalkorDB.
-            let var_len = if var_len == Some((1, Some(1))) {
+            let var_len = if collapse_single_hop && var_len == Some((1, Some(1))) {
                 None
             } else {
                 var_len
