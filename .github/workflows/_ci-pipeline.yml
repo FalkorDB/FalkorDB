@@ -67,6 +67,16 @@ on:
         required: false
         type: boolean
         default: false
+      browser_tag:
+        description: "falkordb-browser tag the `full` images bundle (_image-leg.yml)"
+        required: false
+        type: string
+        default: edge
+      browser_check:
+        description: "off, block or report: what the image legs' browser-check does (_image-leg.yml)"
+        required: false
+        type: string
+        default: "off"
 
 permissions:
   contents: read
@@ -177,6 +187,8 @@ jobs:
       services_files: ${{ inputs.services_files }}
       spawn_files: ${{ inputs.spawn_files }}
       flow_archs: '["amd64", "arm64"]'
+      browser_tag: ${{ inputs.browser_tag }}
+      browser_check: ${{ inputs.browser_check }}
     secrets: inherit
 
   image-redis:
@@ -193,6 +205,8 @@ jobs:
       services_files: ${{ inputs.services_files }}
       spawn_files: ${{ inputs.spawn_files }}
       flow_archs: '["amd64"]'
+      browser_tag: ${{ inputs.browser_tag }}
+      browser_check: ${{ inputs.browser_check }}
     secrets: inherit
 
   # Build the asan instrumented runtime image (amd64-only). Single cell,

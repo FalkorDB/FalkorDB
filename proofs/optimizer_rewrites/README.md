@@ -48,6 +48,7 @@ That criterion ignores writes. Since 2026-10-20, `PushPlan.lean` also gives the 
 - **Yes** (`constTrue_filter`, `andLoop_drop_constTrue`, `filter_true`, `filter_and_single`). The plan-time constant evaluator is the runtime `eval_node` with no row, so every variable is an error. `constEval_sound` proves that whenever it returns a value, every row gives that value. This holds because no modelled operator swallows a child's error.
 - `^` is not constant when an operand is a variable: `x ^ true` is not constant (`pow_var_not_constTrue`), and at runtime it is C's type error (`pow_true_type_error`).
 - The rebuilt filter goes through `ExprIR::and_of`, which keeps the verdict, errors included (`flat_passes`, `flat_eval`, `scL_splice`).
+- Since #4101, `add_implied_restrictions` appends what each `OR` implies for one input alone (`(a.v = 1 AND b.v = 2) OR (a.v = 2 AND b.v = 1)` gives `a.v = 1 OR a.v = 2` for `a`). The restriction never fails and is true wherever the `OR` is, so the Filter's verdict is unchanged, errors included (`Implied.add_implied_sound`, `implied_holds`, `implied_total`, `implied_reads`). Which inputs receive one (`routing_targets`, the `Skip`/`Limit` and joined-`CartesianProduct` exclusions) is not modelled.
 
 **4. Is the id seek exact?**
 
@@ -84,6 +85,7 @@ Several passes collapse an edge, a bound edge or a variable-length path when nob
 | `merge_rust_same` | The merge (`mergeRust`, child first) gives the stacked outcome when the inner verdict is boolean | `Basic.lean` |
 | `constEval_sound`, `constTrue_filter`, `andLoop_drop_constTrue` | The plan-time constant verdict is the runtime verdict on every row, so removing a constant-true filter or conjunct is exact | `ConstEval.lean` |
 | `flat_passes` | Rebuilding a filter with `and_of` gives the same verdict, errors included | `AndOf.lean` |
+| `add_implied_sound`, `implied_holds`, `implied_total`, `implied_reads` | Appending a disjunction's implied restriction (#4101) keeps the Filter's verdict, errors included; the restriction never fails and reads only its input | `Implied.lean` |
 | `refsNew_complete`, `refsNew_sound` | The "is this variable read?" oracle is exact per operator | `References.lean` |
 | `fuse_unread_sound` | Fusion's whole-plan check sees every reader | `References2.lean` |
 | `idFilter_correct`, `step_no_wrap`, `idFilter_nonint` | The id seek is exact for every integer bound; a non-integer one matches nothing | `Passes.lean` |
@@ -126,6 +128,7 @@ Shared with C, not Rust regressions: `reduce_count` bakes the count at plan time
 | `Basic.lean` | Rows, `Val`, `eval` (three-valued, errors, `^`), Filter, push-down below CP/extend/Sort/Limit, filter merge, `eliminate_true_filters` |
 | `ConstEval.lean` | The plan-time constant evaluator and its soundness (`constEval_sound`) |
 | `AndOf.lean` | `ExprIR::and_of`: splicing an AND into an AND keeps the runtime value |
+| `Implied.lean` | `add_implied_restrictions` / `implied_restriction` / `cannot_fail` (#4101): the implied restriction of an `OR` for one input |
 | `Helpers.lean` | Syntactic helpers: parameters, variable references, count extraction, fusion preconditions, Project/Aggregate outputs |
 | `Passes.lean` | Fusion, optional fusion, the id seek, `reduce_count`, `reorder_labels`, hash join, push-down routing and the exclusion list |
 | `References.lean` | The "is this variable read?" oracle (`refsNew`) and the PR #2918 walk |
@@ -140,11 +143,11 @@ The project has no Lake dependencies.
 
 ## Coverage
 
-`COVERAGE.tsv` has 91 function rows:
+`COVERAGE.tsv` has 96 function rows:
 
 | Bucket | Rows |
 |---|---|
-| PROVEN | 40 |
+| PROVEN | 45 |
 | NOT COVERED | 51 |
 
 - **PROVEN:** every production function in the optimizer files this project owns. The five planner helpers in `optimizer/mod.rs` added by the var-length anchor change (#2558: `collect_expr_scoped_variables`, `collect_single_variable_conjuncts`, `walk`, `endpoint_scan_score`, `walk_scans_to_endpoint`) are proven in `planner_build` (`Anchor.lean`), next to the `plan_match` model that uses them.
