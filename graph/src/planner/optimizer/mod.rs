@@ -226,7 +226,7 @@ pub fn optimize(
     reduce_var_len_path(&mut optimized_plan);
     eliminate_true_filters(&mut optimized_plan, params);
     select_scan_node(&mut optimized_plan, graph);
-    push_filters_down(&mut optimized_plan);
+    push_filters_down(&mut optimized_plan, params);
     fuse_anonymous_traverse(&mut optimized_plan);
     replace_cartesian_with_index_seek(&mut optimized_plan, graph, params);
     replace_cartesian_with_hash_join(&mut optimized_plan);
