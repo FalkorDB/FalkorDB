@@ -60,7 +60,6 @@ graph/src/index/falkordb/graph_writes.rs	populate	522	PROVEN	populate: populate_
 graph/src/index/falkordb/graph_writes.rs	add_node_under_label	539	PROVEN	addNodeUnderLabel: addNodeUnderLabel_eq
 graph/src/index/falkordb/graph_writes.rs	remove_node_under_label	552	PROVEN	removeNodeUnderLabel: removeNodeUnderLabel_eq
 graph/src/index/falkordb/graph_writes.rs	node_label_ids_into	570	PROVEN	nodeLabelIdsInto: nodeLabelIdsInto_spec
-graph/src/index/falkordb/graph_writes.rs	edge_type	585	PROVEN	edgeType: edgeType_spec
 graph/src/graph/graph.rs	apply_index_writes	3896	PROVEN	applyIndexWrites (with `G.place`: a node by id, an edge by its endpoints, None once deleted): applyIndexWrites_spec, runUnit_spec, kind_place; since #3567 the closure is `BuildCursor::from_id`: Rebase.fromId_spec (= G.place)
 graph/src/graph/graph.rs	query_index_nodes	4225	PROVEN	queryIndexNumericNodes (raw docs mapped to NodeId, identity): queryIndexNumericNodes_spec, nodeScan_building_agrees
 graph/src/graph/graph.rs	query_index_edges	4243	PROVEN	queryIndexNumericEdges (endpoints from the edge_id reverse index; an unknown id skipped; a ScanFilter passes through): queryIndexNumericEdges_scan/_none, edgeScan_building_agrees
@@ -73,7 +72,7 @@ graph/src/index/falkordb/numeric.rs	EncodedTuples::sort_dedup	372	PROVEN	Encoded
 graph/src/index/falkordb/falkordb_index.rs	IndexColumn::push_encoded	123	PROVEN	IndexColumn.pushEncoded: pushAttr_scalar, tupleOf_numeric (appends enc key id iff the column indexes the value)
 graph/src/index/falkordb/falkordb_index.rs	BuildCursor::precedes	540	PROVEN	BuildCursor.precedes: precedes_spec (node by id, edge by (src, dst) tuple <); the unreachable! on a kind mix never fires: kind_new, kind_place, scan_kind
 graph/src/index/falkordb/falkordb_index.rs	BuildCursor::new	575	PROVEN	BuildCursor.new: new_cursor, kind_new
-graph/src/index/falkordb/falkordb_index.rs	FalkorDbIndex::entry	692	PROVEN	FalkorDbIndex.entry: entry_spec (hmGet of the entity map)
+graph/src/index/falkordb/falkordb_index.rs	FalkorDbIndex::entry	703	PROVEN	FalkorDbIndex.entry: entry_spec (hmGet of the entity map)
 graph/src/index/falkordb/falkordb_index.rs	FalkorDbIndex::create_building	724	PROVEN	createBuilding: entry_createBuilding (Building at BuildCursor.new), numeric_createBuilding, node_edge_independent
 graph/src/index/falkordb/falkordb_index.rs	FalkorDbIndex::insert_column	740	PROVEN	insertColumn: entry_insertColumn; #3566: also indexes_created += 1, the entry's generation: Batch.V.createEntry, createEntry_generation
 graph/src/index/falkordb/falkordb_index.rs	VersionedIndex::entry	325	PROVEN	IndexColumn impl of the trait fn: FalkorDbIndex.entry (entry_spec)
@@ -169,7 +168,7 @@ graph/src/index/falkordb/cch/mod.rs	VersionedIndex::indexer_add	443	PROVEN	Cch.c
 graph/src/index/falkordb/falkordb_index.rs	VersionedIndex::indexer_insert	387	PROVEN	Rebase.IndexColumn.indexerInsert: indexerInsert_mem, insert_inv (Inv preserved for the state the batch leaves, given Frame and the batch's content), placedIn_edge_spec/placedIn_node_spec (the published column keeps its tuples; the batch adds those of entities no writer changed; written entities placed in [from, next) add their tuple as published has it) (#3568)
 graph/src/index/falkordb/falkordb_index.rs	VersionedIndex::batch_len	407	PROVEN	Memory.IndexColumn.batchLen: batchLen_spec (= EncodedTuples::len)
 graph/src/index/falkordb/falkordb_index.rs	VersionedIndex::memory_usage	430	PROVEN	Memory.IndexColumn.memoryUsage (delegates to NumericIndex::memory_usage = CowBTree::heap_bytes, proved in cow_btree heapBytes_eq for a TreeWF tree (every reachable tree is: Reachable_wf_asserted); the walk is the parameter hb) (#3569)
-graph/src/index/falkordb/falkordb_index.rs	FalkorDbIndex::memory_usage	661	PROVEN	Memory.memoryUsage: memoryUsage_add, memoryUsage_nil (sum over every node and edge column; CCH not counted) (#3569)
+graph/src/index/falkordb/falkordb_index.rs	FalkorDbIndex::memory_usage	672	PROVEN	Memory.memoryUsage: memoryUsage_add, memoryUsage_nil (sum over every node and edge column; CCH not counted) (#3569)
 graph/src/index/falkordb/numeric.rs	NumericIndex::memory_usage	543	PROVEN	two trees' pages summed: memoryUsage_two_trees (the page walk is cow_btree's heapBytes_eq)
 graph/src/index/falkordb/versioned.rs	catch_up_by	209	PROVEN	Batch.catchUpBy: Rebase.catchUpBy_refresh_iff, catchUpBy_no_writes, catchUpBy_empty_batch, catchUpBy_many_writes, catchUpBy_saturating (u64 saturating_mul) (#3568)
 graph/src/index/falkordb/versioned.rs	VersionedIndex::indexer_insert	312	PROVEN	trait signature; the IndexColumn impl: Rebase.indexerInsert_mem (#3568)
@@ -239,7 +238,7 @@ graph/src/index/falkordb/encode.rs	for_each_stored_key	104	PROVEN	forEachStoredK
 graph/src/index/falkordb/falkordb_index.rs	IndexColumn::for_each_stored_key	110	PROVEN	IndexColumn.storedKeys: indexColumn_delegates, storedKeys_spec; #3738 delegates to RangeIndex (RangeKinds.storedKeys_encoded)
 graph/src/index/falkordb/falkordb_index.rs	ScanFilter::one	460	PROVEN	ScanFilter.one: queryColumn_building (the filter of a query on one attribute)
 graph/src/index/falkordb/falkordb_index.rs	ScanFilter::resolve	472	PROVEN	ScanFilter.resolve/resolveGo: resolveGo_all, resolveGo_any, matches_resolve (resolve keeps the verdict; None = matches nothing)
-graph/src/index/falkordb/falkordb_index.rs	FalkorDbIndex::for_each_stored_key	920	PROVEN	FalkorDbIndex.storedKeys: storedKeys_spec (the staging gate: nothing without a column)
+graph/src/index/falkordb/falkordb_index.rs	FalkorDbIndex::for_each_stored_key	931	PROVEN	FalkorDbIndex.storedKeys: storedKeys_spec (the staging gate: nothing without a column)
 graph/src/index/falkordb/falkordb_index.rs	FalkorDbIndex::combine_columns	1053	PROVEN	FalkorDbIndex.combineColumns (one column per attribute: intersect for And, DistinctIter union for Or; a missing column or an unservable share declines, one Building column makes the whole query a scan): combine_or_ok, combine_and_ok, combine_building, combine_declines_of_group
 graph/src/index/falkordb/falkordb_index.rs	FalkorDbIndex::combine_columns::group	1062	PROVEN	groupOne/groupList/groupLeaf (regroup members per attribute, opening nested combinators of the same kind; a member spanning attributes declines)
 graph/src/index/falkordb/numeric.rs	EncodedTuples::index	276	PROVEN	`tuples[kind]`: EncodedTuples.get: encodedTuples_get_push
