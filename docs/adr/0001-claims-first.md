@@ -67,8 +67,9 @@ does the planning and spikes before it.
 - **During the build, a claim changes only in a claims PR**: one that changes only the claims
   file and its Lean definitions, agreed in review. Never inside a Build PR, and never by weakening
   a theorem quietly. Once the Feature is done, a claim changes in the same PR as its Lean and its
-  Rust, agreed in review. A change agreed in review is allowed; what is ruled out is bending a
-  claim to fit the code.
+  Rust, agreed in review, and that PR also repairs the claim's theorems that the change breaks:
+  `proof-impact.yml` re-proves the models of changed Rust functions, never a changed claim. A
+  change agreed in review is allowed; what is ruled out is bending a claim to fit the code.
 - **Maintenance of existing code adds no step**: `proof-impact.yml` flags and re-proves changed
   functions, as before.
 

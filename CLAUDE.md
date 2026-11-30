@@ -220,6 +220,10 @@ maintainer updates those proofs by hand (or from a same-repo branch).
 One exception: a PR that states or changes a claim that needs a proof, under
 ADR 0001 (a design PR, a claims PR, or a later change agreed in review), writes
 it in Lean, as a definition with no proof (see "Design records and claims").
+A later change agreed in review also repairs, in the same PR, the claim's
+theorems that the change breaks; the agreement is the explicit request.
+(`proof-impact.yml` re-proves the models of changed Rust functions, never a
+changed claim.)
 
 ## Design records and claims
 
