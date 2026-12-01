@@ -52,7 +52,7 @@ A plan is a membership test on nodes: each scan yields a node at most once, and 
 | `trySingle_spec`, `pushAnd_spec`, `pushOr_spec`, `servedDisj_spec`, `conjScan_spec` | Each branch of the index pushdown selects the right condition | `IndexSound.lean`, `IndexPipeline.lean` |
 | `tryPushdown_or_one_label` | An OR is served only when all its disjuncts are served on one label (#4101; fixes C6) | `IndexPipeline.lean` |
 | `edge_utilize_sound` | EdgeByIndexScan plus the bound-endpoint filter equals Filter → CondTraverse | `EdgeInline.lean` |
-| `distance_sound` | A `distance()` index scan is sound, and the Filter is always kept | `EdgeInline.lean` |
+| `distance_sound`, `distScan_bare` | A `distance()` index scan (node or edge, #2527) is sound, the Filter is always kept, and only the bare property is pushed | `EdgeInline.lean` |
 | `utilizeIndex_sound`, `tryIndexRewrite_sound` | The whole `utilize_index` driver, including its fixed-point loop, preserves results | `Cleanup.lean` |
 | `overPending_sound` | Over `IncludePending` the kept Filter makes the index scan exact for any set of pending writes | `Cleanup.lean` |
 | `prune_sound` | Dropping the AllNodeScan child of an edge index scan keeps the edges | `Cleanup.lean` |

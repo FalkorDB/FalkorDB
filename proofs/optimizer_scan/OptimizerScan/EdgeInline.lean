@@ -7,9 +7,9 @@ import OptimizerScan.IndexPipeline
 | --- | --- |
 | `QNode`, `QRel`, `IRs` | `QueryNode`, `QueryRelationship`, the `IR` variants the pass matches |
 | `nAlias`/`nLabels`/`nIndexed`/`nMatch`/`nBuild` | `impl IndexSubject for Arc<QueryNode>` `utilize_index.rs` |
-| `eAlias`/`eLabels`/`eIndexed`/`eFunc`/`eMatch`/`eBuild` | `impl IndexSubject for Arc<QueryRelationship>` `utilize_index.rs` |
+| `eAlias`/`eLabels`/`eIndexed`/`eMatch`/`eBuild` | `impl IndexSubject for Arc<QueryRelationship>` `utilize_index.rs` |
 | `endpointOK`, `edgeScanSel`, `edgeRefSel` | `EdgeByIndexScanOp::next` `runtime/ops/edge_by_index_scan.rs` (bound-endpoint filter), `CondTraverse` + `Filter` |
-| `distScan`, `pointSel` | `try_distance_index_scan` 421, `IndexQuery::Point` arm of `build_query_node` (`index/mod.rs`) |
+| `distScan`, `pointSel` | `try_distance_index_scan` 421 (generic over the subject since #2527: nodes and edges alike), `IndexQuery::Point` arm of `build_query_node` (`index/mod.rs`) |
 | `extraLabels`, `scanRow`, `evalIQE` | `NodeByIndexScanOp::{new,next,evaluate_index_query}` `runtime/ops/node_by_index_scan.rs` |
 -/
 namespace OptimizerScan.Index
@@ -48,8 +48,6 @@ def eAlias (r : QRel) : Nat := r.alias
 def eLabels (r : QRel) : List Nat := r.types
 /-- `graph.is_edge_indexed(type, attr, Range)`. -/
 def eIndexed (eidx : Nat → List Nat) (T' k : Nat) : Bool := k ∈ eidx T'
-/-- `try_func_scan` for edges: no `distance()` path. -/
-def eFunc (_r : QRel) : Option (QRel × Nat × IQ) := none
 def eMatch : IRs → Option (QRel × Bool)
   | .condTraverse r tr sib =>
     if r.types.length ≠ 1 then none
@@ -61,8 +59,8 @@ def eBuild (r : QRel) (q : IQ) (tr : Bool) : IRs := .edgeByIndexScan r q tr
 theorem subject_accessors (n : QNode) (r : QRel) (idx : Nat → List Nat) (L k : Nat) :
     nAlias n = n.alias ∧ nLabels n = n.labels ∧ (nIndexed idx L k = true ↔ k ∈ idx L) ∧
     eAlias r = r.alias ∧ eLabels r = r.types ∧ (eIndexed idx L k = true ↔ k ∈ idx L) ∧
-    eFunc r = none ∧ nBuild n L = IRs.nodeByIndexScan n L := by
-  refine ⟨rfl, rfl, by simp [nIndexed], rfl, rfl, by simp [eIndexed], rfl, rfl⟩
+    nBuild n L = IRs.nodeByIndexScan n L := by
+  refine ⟨rfl, rfl, by simp [nIndexed], rfl, rfl, by simp [eIndexed], rfl⟩
 
 
 /-- `match_scan_source` (node): a `NodeByLabelScan` with at least one label. -/
@@ -144,14 +142,19 @@ equivalent filter `n.k = v`; nothing in this project checks that claim, it is co
 
 /-! ## `distance()` scans -/
 
-/-- The comparison operator and which child holds `distance(...)`. -/
-def distScan (op : Op) (attrLeft : Bool) (lhsIsProp : Bool) (rhsIsProp : Bool) : Bool :=
+/-- The comparison operator and which child holds `distance(...)`. Since #2527 the scan is built
+for a node label and a relationship type alike (the edge `try_func_scan` returning `None` is gone),
+and the argument holding the property must be the subject's property itself (`bare_property_of ==
+Some(attr)`, flag `bare`): `distance(coalesce(n.loc, p), c)` is not pushed. -/
+def distScan (op : Op) (attrLeft : Bool) (lhsIsProp : Bool) (rhsIsProp : Bool) (bare : Bool) : Bool :=
   (match op with
    | .lt | .le => attrLeft
    | .gt | .ge => !attrLeft
    | .eq => false) &&
   -- exactly one argument of `distance` contains a property (`(Some, None) | (None, Some)`)
-  (lhsIsProp != rhsIsProp)
+  (lhsIsProp != rhsIsProp) &&
+  -- and that argument is the bare property `n.attr` / `r.attr`
+  bare
 
 /-- Semantics of the pushed filter `distance(n.k, p) op r` (or flipped): only
 `<`/`<=` with distance on the small side reach here. -/
@@ -162,15 +165,16 @@ def distHolds (op : Op) (attrLeft : Bool) (d r : Int) : Bool :=
   | _, _ => false
 
 /-- `IndexQuery::Point` against RediSearch's GEO radius filter (inclusive
-radius). `geoHit` is RS's answer; completeness is the documented contract,
-which fails beyond |lat| > 85.05 (index_layer bug 12). -/
+radius). `geoHit` is RS's answer; completeness is the documented contract. Since #2527 the radius
+handed to RS is widened by a slack (`redisearch_radius`), and a circle reaching past RS's ±85.05°
+latitude limit is not sent to the index (`serves_radius`, ops_traverse `canUse_pt`). -/
 def pointSel (geoHit : Bool) (holds : Bool) : Bool := geoHit && holds
 
 /-- **PROVEN**: every accepted `distance` shape implies `d ≤ r`, so with a
 complete GEO filter (`d ≤ r → geoHit`) and the Filter kept above (the attribute
 side is a `FuncInvocation`, so `needs_post_filter` is true), the scan selects
 exactly the rows the Filter selects. -/
-theorem distance_sound (op : Op) (al lp rp : Bool) (h : distScan op al lp rp = true) (d r : Int)
+theorem distance_sound (op : Op) (al lp rp bare : Bool) (h : distScan op al lp rp bare = true) (d r : Int)
     (geoHit : Bool) (hcomplete : d ≤ r → geoHit = true) :
     pointSel geoHit (distHolds op al d r) = distHolds op al d r := by
   cases hh : distHolds op al d r
@@ -179,9 +183,16 @@ theorem distance_sound (op : Op) (al lp rp : Bool) (h : distScan op al lp rp = t
       cases op <;> cases al <;> simp [distHolds] at hh <;> omega
     simp [pointSel, hcomplete this]
 
-theorem distScan_shapes (op : Op) (al lp rp : Bool) (h : distScan op al lp rp = true) :
+theorem distScan_shapes (op : Op) (al lp rp bare : Bool) (h : distScan op al lp rp bare = true) :
     (op = .lt ∨ op = .le) ∧ al = true ∨ (op = .gt ∨ op = .ge) ∧ al = false := by
   cases op <;> cases al <;> simp_all [distScan]
+
+/-- **PROVEN** (#2527): a `distance()` whose property argument is an expression over the property
+(not the bare `n.attr`) is never pushed: the index holds only the property, so rows near the centre
+through the expression (or with no property) would be lost. -/
+theorem distScan_bare (op : Op) (al lp rp bare : Bool) (h : distScan op al lp rp bare = true) :
+    bare = true ∧ lp ≠ rp := by
+  cases op <;> cases al <;> cases lp <;> cases rp <;> simp_all [distScan]
 
 /-- The Filter is always kept: the attribute side is a function call. -/
 theorem distance_keeps_filter (t : T) : nonIdxT (.abs t) = true := rfl
