@@ -849,6 +849,34 @@ impl Indexer {
         self.index.load().contains_key(label)
     }
 
+    /// Whether `label` has a Fulltext or Vector index: one RediSearch holds documents for. A
+    /// label indexed by Range alone has none, since the native index serves Range.
+    #[must_use]
+    pub fn has_redisearch_index(
+        &self,
+        label: &ArcStr,
+    ) -> bool {
+        self.index
+            .load()
+            .get(label)
+            .is_some_and(|index| index.has_redisearch_field())
+    }
+
+    /// Whether `field` of `label` is in a Fulltext or Vector index, so writing it changes the
+    /// label's RediSearch document. A Range field is the native index's, so writing it does not.
+    #[must_use]
+    pub fn has_redisearch_attr(
+        &self,
+        label: &ArcStr,
+        field: &ArcStr,
+    ) -> bool {
+        self.index.load().get(label).is_some_and(|index| {
+            index
+                .get_fields(field)
+                .is_some_and(|fields| fields.iter().any(|f| f.ty != IndexType::Range))
+        })
+    }
+
     #[must_use]
     pub fn has_indexed_attr(
         &self,

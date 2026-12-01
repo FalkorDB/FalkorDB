@@ -1857,7 +1857,7 @@ impl Graph {
         ));
         let (nremoved, nset) = self.node_attrs.insert_attrs_rows(ids, attr_ids, rows)?;
 
-        if self.node_indexer.has_indices() {
+        if self.node_indexer.has_redisearch_indexes() {
             for &label_id in label_ids {
                 let Some(label) = self.schema.labels.get(label_id as usize) else {
                     continue;
@@ -1868,7 +1868,7 @@ impl Graph {
                     self.schema
                         .property_keys
                         .get(attr_id as usize)
-                        .is_some_and(|key| self.node_indexer.has_indexed_attr(label, key))
+                        .is_some_and(|key| self.node_indexer.has_redisearch_attr(label, key))
                 });
                 if indexed {
                     let docs = index_add_docs.entry(label_id).or_default();
@@ -1890,7 +1890,7 @@ impl Graph {
             .extend(graph_writes::node_attrs_set(self, attrs));
         let (nremoved, nset) = self.node_attrs.insert_attrs(attrs)?;
 
-        if self.node_indexer.has_indices() {
+        if self.node_indexer.has_redisearch_indexes() {
             for (id, attrs) in attrs {
                 for (_, label_id) in self.node_labels_matrix.iter(*id, *id) {
                     let label = &self.schema.labels[label_id as usize];
@@ -1898,7 +1898,7 @@ impl Graph {
                         let Some(key) = self.schema.property_keys.get(*attr_id as usize) else {
                             continue;
                         };
-                        if self.node_indexer.has_indexed_attr(label, key) {
+                        if self.node_indexer.has_redisearch_attr(label, key) {
                             index_add_docs.entry(label_id).or_default().insert(*id);
                         }
                     }
@@ -1927,7 +1927,7 @@ impl Graph {
         docs.native
             .extend(graph_writes::new_node_attrs(self, attrs, new_labels));
 
-        if self.node_indexer.has_indices() {
+        if self.node_indexer.has_redisearch_indexes() {
             for (id, attrs) in attrs {
                 let Some(label_ids) = new_labels.get(id) else {
                     continue;
@@ -1938,7 +1938,7 @@ impl Graph {
                         let Some(key) = self.schema.property_keys.get(*attr_id as usize) else {
                             continue;
                         };
-                        if self.node_indexer.has_indexed_attr(label, key) {
+                        if self.node_indexer.has_redisearch_attr(label, key) {
                             index_add_docs.entry(label_id).or_default().insert(*id);
                         }
                     }
@@ -1972,7 +1972,7 @@ impl Graph {
         docs.native
             .extend(graph_writes::bulk_node_attrs(self, data, label_ids));
 
-        if self.node_indexer.has_indices() {
+        if self.node_indexer.has_redisearch_indexes() {
             for (id, attrs) in data.iter() {
                 for label_id in label_ids {
                     let label = &self.schema.labels[label_id.0];
@@ -1980,7 +1980,7 @@ impl Graph {
                         let Some(key) = self.schema.property_keys.get(*attr_id as usize) else {
                             continue;
                         };
-                        if self.node_indexer.has_indexed_attr(label, key) {
+                        if self.node_indexer.has_redisearch_attr(label, key) {
                             index_add_docs
                                 .entry(label_id.0 as u64)
                                 .or_default()
@@ -2103,7 +2103,7 @@ impl Graph {
         attrs: impl IntoIterator<Item = (&'a u64, &'a Vec<(u16, Value)>)>,
         index_add_edge_docs: &mut FxHashMap<u64, RoaringTreemap>,
     ) {
-        if !self.edge_indexer.has_indices() {
+        if !self.edge_indexer.has_redisearch_indexes() {
             return;
         }
         let type_name = &self.schema.relationship_types[type_id.0];
@@ -2112,7 +2112,7 @@ impl Graph {
                 let Some(key) = self.schema.property_keys.get(*attr_id as usize) else {
                     continue;
                 };
-                if self.edge_indexer.has_indexed_attr(type_name, key) {
+                if self.edge_indexer.has_redisearch_attr(type_name, key) {
                     index_add_edge_docs
                         .entry(type_id.0 as u64)
                         .or_default()
@@ -2127,7 +2127,7 @@ impl Graph {
         attrs: impl IntoIterator<Item = (&'a u64, &'a Vec<(u16, Value)>)>,
         index_add_edge_docs: &mut FxHashMap<u64, RoaringTreemap>,
     ) {
-        if !self.edge_indexer.has_indices() {
+        if !self.edge_indexer.has_redisearch_indexes() {
             return;
         }
         for (id, attrs) in attrs {
@@ -2137,7 +2137,7 @@ impl Graph {
                 let Some(key) = self.schema.property_keys.get(*attr_id as usize) else {
                     continue;
                 };
-                if self.edge_indexer.has_indexed_attr(type_name, key) {
+                if self.edge_indexer.has_redisearch_attr(type_name, key) {
                     index_add_edge_docs
                         .entry(type_id.0 as u64)
                         .or_default()
@@ -2178,7 +2178,7 @@ impl Graph {
                 self.schema
                     .labels
                     .get(lid as usize)
-                    .is_some_and(|label| self.node_indexer.has_index(label))
+                    .is_some_and(|label| self.node_indexer.has_redisearch_index(label))
             })
             .collect();
         for lid in indexed {
@@ -2198,7 +2198,7 @@ impl Graph {
                 // rather than fixing something measured.
                 if self
                     .attr_names(&self.node_attrs, id)
-                    .any(|attr| self.node_indexer.has_indexed_attr(&label, &attr))
+                    .any(|attr| self.node_indexer.has_redisearch_attr(&label, &attr))
                 {
                     index_add_docs.entry(lid).or_default().insert(id);
                 }
@@ -2257,7 +2257,7 @@ impl Graph {
             by_label[label_id as usize].push(id);
 
             let label = &self.schema.labels[label_id as usize];
-            if self.node_indexer.has_index(label) && self.node_attrs.has_attributes(id) {
+            if self.node_indexer.has_redisearch_index(label) && self.node_attrs.has_attributes(id) {
                 index_add_docs.entry(label_id).or_default().insert(id);
             }
         }
@@ -2297,7 +2297,7 @@ impl Graph {
             self.node_labels_matrix.remove(id, label_id);
             self.labels_matices[label_id as usize].remove(id, id);
             let label = &self.schema.labels[label_id as usize];
-            if self.node_indexer.has_index(label) {
+            if self.node_indexer.has_redisearch_index(label) {
                 remove_docs.entry(label_id).or_default().insert(id);
             }
         }
@@ -2387,9 +2387,9 @@ impl Graph {
             let lid = label_id as usize;
 
             let label = &self.schema.labels[lid];
-            if self.node_indexer.has_index(label) {
+            if self.node_indexer.has_redisearch_index(label) {
                 for attr in self.attr_names(&self.node_attrs, node_id) {
-                    if self.node_indexer.has_indexed_attr(label, &attr) {
+                    if self.node_indexer.has_redisearch_attr(label, &attr) {
                         remove_docs.entry(label_id).or_default().insert(node_id);
                         break;
                     }
@@ -3016,7 +3016,7 @@ impl Graph {
             // Stage index document removals for indexed relationship types.
             if self
                 .edge_indexer
-                .has_index(&self.schema.relationship_types[type_idx])
+                .has_redisearch_index(&self.schema.relationship_types[type_idx])
             {
                 let docs = index_remove_edge_docs.entry(type_id).or_default();
                 for &(edge_id, src, dst) in type_rels {
@@ -3140,7 +3140,7 @@ impl Graph {
             let type_id = type_idx as u64;
             let del_keys: RoaringTreemap = rels.iter().map(|&(id, _, _)| id).collect();
             let type_name = &self.schema.relationship_types[type_idx];
-            let is_indexed = self.edge_indexer.has_index(type_name);
+            let is_indexed = self.edge_indexer.has_redisearch_index(type_name);
             for &(edge_id, src, dst) in &rels {
                 all_implicit.push(DeletedEdge {
                     id: RelationshipId(edge_id),
