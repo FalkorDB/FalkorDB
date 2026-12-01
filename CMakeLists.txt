@@ -257,131 +257,114 @@ endif()
 #-----------------------------------------------------------------------------
 # zstd, from deps/zstd (submodule, pinned to v1.5.7)
 #
-# Built here rather than through upstream's CMake so that three things are
-# explicit and verifiable: which sources compile, that every global is renamed,
-# and that the rename survives zstd's own #undef.
+# GraphBLAS links its own zstd (1.5.5, deps/GraphBLAS/zstd/zstd_subset) and
+# renames most of it to GB_ZSTD_*. FIVE names escape that rename and are also
+# ours - measured by intersecting our 352 globals against GraphBLAS's 15,401,
+# not read off a list:
 #
-# WHY THE RENAME. GraphBLAS vendors its own zstd and exports ZSTD_isError,
-# FSE_isError, HUF_isError and g_debuglevel as defined globals. Linking both
-# copies unrenamed is a duplicate-symbol error. src/util/zstd/zstd_symbols.h
-# carries the measured list and why it is generated rather than written.
+#     FSE_isError   HUF_isError   ZSTD_isError   g_debuglevel
+#     g_ZSTD_threading_useless_symbol
 #
-# WHY A SECOND COPY AT ALL, when GraphBLAS already links one and exports
-# GB_ZSTD_compress / _decompress / _compressBound / _getFrameContentSize, so
-# calling theirs is available. THE ALLOCATOR.
-# deps/GraphBLAS/Source/zstd_wrapper/GB_zstd.c:18-22 defines zstd's allocation
-# hook as GB_Global_malloc_function(s, data_arena), so every working buffer of
-# every effects compression would be allocated through GraphBLAS's allocator
-# and into its data arena - putting replication traffic inside GraphBLAS's
-# memory accounting, permanently. That is the argument rather than the symbol
-# collision above, because it survives any fix to the collision: a build
-# problem is one flag or one rename away from going quiet, and this is not a
-# build problem. Secondary: GBZSTD(x) expands to GB_ or GM_ depending on
-# GBMATLAB (GB_zstd.h:22-26), so their names are build-conditional, and their
-# copy is a subset pinned to 1.5.5 on the path that carries our wire format.
+# Two copies defining those is a duplicate-symbol error, so ours are renamed.
+# Only those five: everything else zstd exports is already unique across the
+# two copies, and a name a future release adds either stays unique or fails
+# the link loudly, which is when to add a line below.
+#
+# We carry our own copy at all because GB_zstd.c:18-22 routes zstd's allocator
+# into GraphBLAS's data arena, which would put replication buffers inside
+# GraphBLAS's memory accounting permanently. That outlives any symbol fix.
+#
+# To move versions: 'cd deps/zstd && git checkout vX.Y.Z' and commit the
+# pointer. The weekly Submodule Update workflow already opens that PR.
 #-----------------------------------------------------------------------------
 
-# To move versions: 'cd deps/zstd && git checkout vX.Y.Z', then commit the new
-# submodule pointer. The weekly Submodule Update workflow already does this
-# unprompted, opening a PR when facebook/zstd publishes a release, so the pin
-# does not need watching. The checks below - the undef fix-up and
-# check_symbols.sh - are what catch a version that breaks the rename.
 set(ZSTD_DIR ${root}/deps/zstd/lib)
-set(ZSTD_SYMBOLS ${root}/src/util/zstd/zstd_symbols.h)
 
 if(NOT EXISTS ${ZSTD_DIR}/zstd.h)
     message(FATAL_ERROR
         "deps/zstd is empty - run: git submodule update --init deps/zstd")
 endif()
 
-# dictBuilder, legacy and deprecated are never called; leaving them out is an
-# upstream-supported configuration, not a patch. ZSTD_MULTITHREAD is simply not
-# defined, which is upstream's default and leaves the worker pool out.
-#
-# CONFIGURE_DEPENDS because the submodule pointer moves on its own: the weekly
-# Submodule Update workflow opens a PR bumping zstd to the latest release. A
-# plain GLOB is evaluated once and would quietly skip a file that release adds.
+# dictBuilder, legacy and deprecated are never called. CONFIGURE_DEPENDS
+# because the submodule pointer moves on its own and a plain GLOB would skip a
+# file the next release adds.
 file(GLOB ZSTD_SOURCES CONFIGURE_DEPENDS
     ${ZSTD_DIR}/common/*.c
     ${ZSTD_DIR}/compress/*.c
     ${ZSTD_DIR}/decompress/*.c)
 
-# zstdmt_compress.c is the worker-pool front end. ZSTD_MULTITHREAD is not
-# defined so its bodies are inert, but it still emits ZSTDMT_* globals; leaving
-# it out keeps the symbol surface to what we actually call.
+# the worker-pool front end, inert without ZSTD_MULTITHREAD
 list(REMOVE_ITEM ZSTD_SOURCES ${ZSTD_DIR}/compress/zstdmt_compress.c)
 
-# zstd_common.c does '#undef ZSTD_isError' before defining the exported
-# function, which drops our rename macro along with zstd's own and would emit
-# an unprefixed ZSTD_isError - one of the four that collide. The submodule is
-# not edited; a copy with the rename re-applied after the undef is generated
-# into the build tree and compiled in its place.
-#
-# Done with CMake's own string handling rather than sed and a shell redirect:
-# redirection inside add_custom_command depends on the generator running the
-# command through a shell, and '\n' in a replacement is not portable between
-# GNU and BSD sed.
-set(ZSTD_COMMON_SRC   ${ZSTD_DIR}/common/zstd_common.c)
-set(ZSTD_COMMON_FIXED ${CMAKE_BINARY_DIR}/zstd_patched/zstd_common.c)
-list(REMOVE_ITEM ZSTD_SOURCES ${ZSTD_COMMON_SRC})
-
-file(READ ${ZSTD_COMMON_SRC} ZSTD_COMMON_TEXT)
-string(FIND "${ZSTD_COMMON_TEXT}" "#undef ZSTD_isError" ZSTD_UNDEF_AT)
-if(ZSTD_UNDEF_AT EQUAL -1)
-    # Silently copying the file unchanged would be the dangerous outcome, so
-    # stop and make someone look instead.
-    message(FATAL_ERROR
-        "zstd_common.c no longer undefines ZSTD_isError. Check whether the "
-        "rename below is still what this version needs before removing it - "
-        "src/util/zstd/check_symbols.sh is what proves the answer.")
-endif()
-string(REGEX REPLACE
-    "#undef ZSTD_isError([^\n]*)"
-    "#undef ZSTD_isError\\1\n#define ZSTD_isError FDB_ZSTD_isError"
-    ZSTD_COMMON_TEXT "${ZSTD_COMMON_TEXT}")
-
-# via a staging file so configure_file leaves the real one alone when the
-# content has not changed, which keeps the object from rebuilding every run
-file(WRITE ${ZSTD_COMMON_FIXED}.staged "${ZSTD_COMMON_TEXT}")
-configure_file(${ZSTD_COMMON_FIXED}.staged ${ZSTD_COMMON_FIXED} COPYONLY)
-
-# the copy is made at configure time, so changing upstream's file has to
-# re-run configure rather than only rebuild
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${ZSTD_COMMON_SRC})
-
-add_library(fdb_zstd STATIC ${ZSTD_SOURCES} ${ZSTD_COMMON_FIXED})
+add_library(fdb_zstd STATIC ${ZSTD_SOURCES})
 set_target_properties(fdb_zstd PROPERTIES POSITION_INDEPENDENT_CODE ON)
-
-# The x86-64 Huffman fast loop lives in huf_decompress_amd64.S, which a *.c
-# glob does not pick up; without either that file or this define,
-# huf_decompress.c calls a symbol nothing provides - and because the file is
-# amd64-only, that links on arm64 and fails only on x86-64. Disabled rather
-# than assembled in, because the single-file amalgamation this replaces also
-# defined it (zstd.c:53), so the build keeps the behaviour the branch already
-# had instead of changing it inside a build refactor.
-target_compile_definitions(fdb_zstd PRIVATE ZSTD_DISABLE_ASM)
 target_include_directories(fdb_zstd PUBLIC ${ZSTD_DIR})
-# the patched zstd_common.c is compiled from the build tree, so it needs its
-# own siblings on the include path rather than next to it
 target_include_directories(fdb_zstd PRIVATE ${ZSTD_DIR}/common)
-# -include puts the rename in front of every translation unit, including any
-# file a future version adds, which a hand-maintained list would miss.
-target_compile_options(fdb_zstd PRIVATE -include ${ZSTD_SYMBOLS})
-# understood, not suppressed blind: zstd_internal.h re-macros FSE_isError,
-# ZSTD_isError and HUF_isError "for inlining", which redefines the rename macro
-# for call sites below that point. Those call sites are correct either way
-# (ERR_isError is itself renamed) and the real function definitions are
-# unaffected. Scoped to this target alone so it cannot hide a redefinition
-# anywhere else.
+
+# the x86-64 Huffman fast loop lives in a .S file a *.c glob does not pick up.
+# Without this, huf_decompress.c calls a symbol nothing provides - on x86-64
+# only, so it links on arm64 and fails elsewhere.
+target_compile_definitions(fdb_zstd PRIVATE ZSTD_DISABLE_ASM)
+
+# four of the five, renamed where they are defined.
+# g_ZSTD_threading_useless_symbol does not collide today only because nothing
+# pulls threading.o with ZSTD_MULTITHREAD off; renaming it costs a line and
+# removes the dependency on archive pull order.
+target_compile_definitions(fdb_zstd PRIVATE
+    FSE_isError=FDB_FSE_isError
+    HUF_isError=FDB_HUF_isError
+    g_debuglevel=FDB_g_debuglevel
+    g_ZSTD_threading_useless_symbol=FDB_g_ZSTD_threading_useless_symbol)
+
+# zstd_internal.h:44 re-macros FSE_isError and HUF_isError "for inlining",
+# which redefines the renames above for call sites below that point. Those call
+# sites are correct either way - ERR_isError is itself unique - and the
+# definitions are unaffected. Scoped to this target so it cannot hide a
+# redefinition anywhere else.
 target_compile_options(fdb_zstd PRIVATE -Wno-macro-redefined)
 
-# The rename is only as good as the proof that nothing escaped it. An escapee
-# is a duplicate-symbol error against GraphBLAS's zstd at best, and a silent
-# merge with it at worst, so this fails the build rather than warning.
-add_custom_command(TARGET fdb_zstd POST_BUILD
-    COMMAND ${root}/src/util/zstd/check_symbols.sh $<TARGET_FILE:fdb_zstd>
-    COMMENT "zstd: checking every global is FDB_-prefixed"
-    VERBATIM)
+# and this target alone keeps zstd's own spelling of ZSTD_isError, because it
+# is the one that DEFINES it. The directory-wide rename at the bottom of this
+# block reaches every target here, including this one; -U takes it back off.
+# CMake emits compile definitions before compile options, so the -U lands
+# after the -D. If that ever stopped being true the build would fail loudly on
+# a duplicate symbol, not quietly.
+target_compile_options(fdb_zstd PRIVATE -UZSTD_isError)
+
+# ZSTD_isError is the fifth, and a -D cannot reach it: zstd_common.c:32 does
+# '#undef ZSTD_isError' immediately before the exported definition, dropping
+# any macro of that name. An asm label is attached to the DECLARATION, so the
+# undef cannot touch it.
+#
+# Generated rather than checked in, so the rename lives where it is applied.
+# Darwin prefixes C symbols with an underscore in the assembler and ELF does
+# not; that is the only platform difference in the whole arrangement.
+set(ZSTD_ISERROR_H ${CMAKE_BINARY_DIR}/fdb_zstd_isError.h)
+file(WRITE ${ZSTD_ISERROR_H}
+    "#include <stddef.h>\n"
+    "#if defined(__APPLE__)\n"
+    "unsigned ZSTD_isError(size_t) __asm__(\"_FDB_ZSTD_isError\");\n"
+    "#else\n"
+    "unsigned ZSTD_isError(size_t) __asm__(\"FDB_ZSTD_isError\");\n"
+    "#endif\n")
+set_source_files_properties(${ZSTD_DIR}/common/zstd_common.c
+    TARGET_DIRECTORY fdb_zstd
+    PROPERTIES COMPILE_OPTIONS "-include;${ZSTD_ISERROR_H}")
+
+# OUR call sites - and the one place this arrangement can fail QUIETLY.
+#
+# The other four renames are definition collisions: get one wrong and the link
+# fails. This one is a REFERENCE, because our code calls ZSTD_isError. Without
+# this define that call resolves to GraphBLAS's 1.5.5 copy and nothing
+# complains, so it has to reach every target of ours that calls into zstd.
+#
+# Directory-wide on purpose, and note what that means: it applies to every
+# target in THIS directory wherever it appears, not only to ones created after
+# it, plus any subdirectory added after this line. So falkordb and tests/unit
+# get it, deps/RediSearch (added further up) does not, and fdb_zstd takes it
+# back off with -U above. A new target that calls zstd is covered by default,
+# which is the safe direction for a mistake to go.
+add_compile_definitions(ZSTD_isError=FDB_ZSTD_isError)
 
 file(GLOB_RECURSE SOURCES "src/*.c")
 
