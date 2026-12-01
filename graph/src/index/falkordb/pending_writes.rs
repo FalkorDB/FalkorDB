@@ -16,7 +16,7 @@ use crate::{entity_type::EntityType, runtime::value::Value};
 
 use super::encode::{ColumnKey, KeyKind};
 use super::falkordb_index::{FalkorDbIndex, IndexKey};
-use super::numeric::EncodedTuples;
+use super::tuples::EncodedTuples;
 
 /// Per column, its staged changes in the order they were made.
 pub(crate) type ColumnWrites = HashMap<IndexKey, Vec<IndexWrite>>;

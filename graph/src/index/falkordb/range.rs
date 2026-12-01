@@ -24,9 +24,11 @@ use std::{iter, slice};
 
 use rustc_hash::FxHashSet;
 
+use super::docs::{DistinctIter, DocIter};
 use super::encode::{ColumnKey, KeyKind, encode_numeric};
-use super::numeric::{DistinctIter, DocIter, EncodedTuples, KeySet, NumericIndex};
+use super::numeric::{KeySet, NumericIndex};
 use super::tag::{StrSel, TagIndex};
+use super::tuples::EncodedTuples;
 use crate::index::IndexQuery;
 use crate::runtime::value::Value;
 

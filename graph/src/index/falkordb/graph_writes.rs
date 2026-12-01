@@ -36,8 +36,8 @@ use crate::index::{Field, IndexType};
 use crate::runtime::value::Value;
 
 use super::falkordb_index::{BuildCursor, IndexColumn, IndexKey};
-use super::numeric::EncodedTuples;
 use super::pending_writes::IndexChanges;
+use super::tuples::EncodedTuples;
 use super::versioned::IndexId;
 
 /// Which label (node) or type (edge) ids have some column, worked out once per write call from

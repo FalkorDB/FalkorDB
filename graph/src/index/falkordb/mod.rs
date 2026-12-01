@@ -14,6 +14,9 @@ use arcstr::ArcStr;
 pub mod cch;
 
 #[cfg(feature = "index-falkordb")]
+pub mod docs;
+
+#[cfg(feature = "index-falkordb")]
 pub mod encode;
 
 #[cfg(feature = "index-falkordb")]
@@ -36,6 +39,9 @@ pub mod range;
 
 #[cfg(feature = "index-falkordb")]
 pub mod tag;
+
+#[cfg(feature = "index-falkordb")]
+pub mod tuples;
 
 #[cfg(feature = "index-falkordb")]
 pub mod unique;

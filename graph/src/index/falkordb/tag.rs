@@ -26,9 +26,10 @@ use std::cmp::{self, Ordering};
 use std::ops::{Bound, RangeBounds};
 
 use super::data_structures::cow_btree::{StrBounds, StrRanges, StrTree};
+use super::docs::DocIter;
 use super::encode::{ColumnKey, KeyKind};
-use super::numeric::{DocIter, EncodedTuples};
 use super::range::RangeKind;
+use super::tuples::EncodedTuples;
 use crate::runtime::value::Value;
 
 /// Which strings a tag predicate selects: a set of them, or the strings between two bounds.

@@ -10,17 +10,14 @@
 //! see a torn write. The trees' roots live on the graph version itself — see
 //! [`FalkorDbIndex`](super::falkordb_index::FalkorDbIndex).
 
-use arcstr::ArcStr;
-use std::ops::{Index, IndexMut};
 #[cfg(test)]
 use std::sync::Arc;
 
-use rustc_hash::FxHashSet;
-
-use super::data_structures::cow_btree::StrRanges;
 use super::data_structures::cow_btree::{CowBTree, RangeIter};
+use super::docs::DocIter;
 use super::encode::{self, ColumnKey, KeyKind, encode_numeric};
 use super::range::RangeKind;
+use super::tuples::EncodedTuples;
 use crate::runtime::value::Value;
 
 /// Tree fan-out. Fixed at the tuned default for now; a future step can make the
@@ -36,100 +33,7 @@ const DOC_BYTES: usize = 8;
 pub(super) type Tree = CowBTree<LEAF_MAX, BRANCH_MAX, DOC_BYTES>;
 
 /// Lazy iterator of matching entity ids, yielded in `(value, id)` order.
-type TreeIter = RangeIter<LEAF_MAX, BRANCH_MAX, DOC_BYTES>;
-
-/// Lazy iterator of matching entity ids.
-///
-/// `One` is a single cursor over a contiguous key range. `Many` chains several — the shape an
-/// `IN [...]` union takes, one cursor per distinct member. An enum rather than a boxed trait
-/// object because the scan op already boxes the result once; a second layer of dynamic dispatch
-/// per id would be pure overhead.
-///
-/// The chain is *not* merged into id order. Order is deliberately unspecified here: Cypher
-/// guarantees none without `ORDER BY`, and a merge would cost a comparison per id and force every
-/// branch to stay live. Nothing downstream may assume sortedness.
-pub enum DocIter {
-    One(TreeIter),
-    Many(UnionIter),
-    /// An already-materialised doc set — an intersection, which cannot be produced lazily from
-    /// value-ordered streams. Distinct by construction.
-    Set(std::collections::hash_set::IntoIter<u64>),
-    /// Several streams chained: a union across columns, where a doc may satisfy several members
-    /// and is yielded once (a set of the docs yielded so far is kept), or the kinds of one
-    /// column, whose streams share no doc and keep nothing ([`DistinctIter::disjoint`]).
-    Distinct(DistinctIter),
-    /// A tag tree's key ranges, one cursor after another ([`StrRanges`]). Boxed: inline it is the
-    /// largest variant, and the size it adds to every `DocIter` measurably slows numeric scans.
-    Strings(Box<StrRanges>),
-}
-
-impl Iterator for DocIter {
-    type Item = u64;
-
-    fn next(&mut self) -> Option<u64> {
-        match self {
-            Self::One(it) => it.next(),
-            Self::Many(it) => it.next(),
-            Self::Set(it) => it.next(),
-            Self::Distinct(it) => it.next(),
-            Self::Strings(it) => it.next(),
-        }
-    }
-}
-
-/// Doc streams read one after another, each doc yielded once.
-///
-/// **Lazy**: a stream is read only once the ones before it are exhausted, so a `LIMIT` stops the
-/// union early. Unless the streams are known to be disjoint ([`DistinctIter::disjoint`]), a set
-/// holds the docs yielded so far, which is what deduplication needs — a doc matching several
-/// members is one row in Cypher — and nothing it has not yielded.
-pub struct DistinctIter {
-    streams: std::vec::IntoIter<DocIter>,
-    current: Option<Box<DocIter>>,
-    seen: FxHashSet<u64>,
-    /// Whether a doc is remembered and skipped when a later stream repeats it.
-    dedupe: bool,
-}
-
-impl DistinctIter {
-    /// A union of `streams`, read in order.
-    #[must_use]
-    pub(super) fn new(streams: Vec<DocIter>) -> Self {
-        Self {
-            streams: streams.into_iter(),
-            current: None,
-            seen: FxHashSet::default(),
-            dedupe: true,
-        }
-    }
-
-    /// `streams` read in order and known to hold no doc in common: chained, with nothing retained.
-    #[must_use]
-    pub(super) fn disjoint(streams: Vec<DocIter>) -> Self {
-        Self {
-            dedupe: false,
-            ..Self::new(streams)
-        }
-    }
-}
-
-impl Iterator for DistinctIter {
-    type Item = u64;
-
-    fn next(&mut self) -> Option<u64> {
-        loop {
-            if let Some(current) = self.current.as_mut() {
-                for doc in current.by_ref() {
-                    if !self.dedupe || self.seen.insert(doc) {
-                        return Some(doc);
-                    }
-                }
-            }
-            // Current stream exhausted (or not started): move to the next one.
-            self.current = Some(Box::new(self.streams.next()?));
-        }
-    }
-}
+pub(super) type TreeIter = RangeIter<LEAF_MAX, BRANCH_MAX, DOC_BYTES>;
 
 /// The keys a numeric predicate selects: what a column looks up to answer it, and what a scan
 /// standing in for a column still building checks each entity's key against.
@@ -249,130 +153,6 @@ impl Iterator for UnionIter {
             // Current member exhausted (or not started): descend for the next one. Keys are
             // distinct, so this advances — it cannot spin.
             self.current = Some(self.tree.point(self.keys.next()?));
-        }
-    }
-}
-
-/// Encoded `(key, doc)` tuples for one column, kept apart by [`KeyKind`]: what everything that
-/// moves a column's tuples in encoded form carries (a unit of work's collapsed adds and removes,
-/// an indexer batch).
-///
-/// Indexed by the kind (`tuples[KeyKind::Array]`), so a tuple always goes back into the tree it
-/// came from. A flat list would lose which tree each tuple belongs in, and a kind stored on every
-/// tuple would cost 8 more bytes per tuple for what the position already says.
-///
-/// The tag kinds' tuples are carried by their **string** ([`tags`](Self::tags)), the key a tag tree
-/// stores. Their `u64` shares stay empty.
-#[derive(Default, Debug, Clone, PartialEq, Eq)]
-pub struct EncodedTuples {
-    by_kind: [Vec<(u64, u64)>; KeyKind::ALL.len()],
-    /// `(string, doc)` tuples of [`KeyKind::Tag`] and [`KeyKind::TagArray`], in that order.
-    tags: [Vec<(ArcStr, u64)>; 2],
-}
-
-impl Index<KeyKind> for EncodedTuples {
-    type Output = Vec<(u64, u64)>;
-
-    fn index(
-        &self,
-        kind: KeyKind,
-    ) -> &Self::Output {
-        &self.by_kind[kind as usize]
-    }
-}
-
-impl IndexMut<KeyKind> for EncodedTuples {
-    fn index_mut(
-        &mut self,
-        kind: KeyKind,
-    ) -> &mut Self::Output {
-        &mut self.by_kind[kind as usize]
-    }
-}
-
-impl EncodedTuples {
-    /// Tuples of scalar values only: the shape a column holding no list values produces.
-    #[must_use]
-    pub fn scalars(scalar: Vec<(u64, u64)>) -> Self {
-        let mut tuples = Self::default();
-        tuples[KeyKind::Scalar] = scalar;
-        tuples
-    }
-
-    /// The `(string, doc)` tuples of tag kind `kind`.
-    #[must_use]
-    pub fn tags(
-        &self,
-        kind: KeyKind,
-    ) -> &Vec<(ArcStr, u64)> {
-        &self.tags[Self::tag_slot(kind)]
-    }
-
-    /// Add the tuple `(key, doc)` to the tuples of `kind`.
-    pub fn push(
-        &mut self,
-        kind: KeyKind,
-        key: ColumnKey,
-        doc: u64,
-    ) {
-        match (kind, key) {
-            (KeyKind::Scalar | KeyKind::Array, ColumnKey::Encoded(key)) => {
-                self[kind].push((key, doc));
-            }
-            (KeyKind::Tag | KeyKind::TagArray, ColumnKey::Tag(s)) => {
-                self.tags[Self::tag_slot(kind)].push((s, doc));
-            }
-            _ => unreachable!("a key of the kind's own type"),
-        }
-    }
-
-    fn tag_slot(kind: KeyKind) -> usize {
-        match kind {
-            KeyKind::Tag => 0,
-            KeyKind::TagArray => 1,
-            _ => unreachable!("only the tag kinds are carried by string"),
-        }
-    }
-
-    /// Whether there are no tuples of any kind.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.by_kind.iter().all(Vec::is_empty) && self.tags.iter().all(Vec::is_empty)
-    }
-
-    /// How many tuples there are, of every kind.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.by_kind.iter().map(Vec::len).sum::<usize>()
-            + self.tags.iter().map(Vec::len).sum::<usize>()
-    }
-
-    /// Empty the tuples, keeping their capacity for reuse.
-    pub fn clear(&mut self) {
-        self.by_kind.iter_mut().for_each(Vec::clear);
-        self.tags.iter_mut().for_each(Vec::clear);
-    }
-
-    /// Keep only the tuples of the docs `keep` accepts, of every kind.
-    pub fn retain_docs(
-        &mut self,
-        mut keep: impl FnMut(u64) -> bool,
-    ) {
-        for tuples in &mut self.by_kind {
-            tuples.retain(|&(_, doc)| keep(doc));
-        }
-        for tuples in &mut self.tags {
-            tuples.retain(|&(_, doc)| keep(doc));
-        }
-    }
-
-    /// Sort each kind's `u64` tuples ascending and drop duplicates: the **sorted and unique** shape
-    /// a tree's bulk build requires. The tag tuples are left alone: the tag kind sorts them as its
-    /// keys.
-    pub fn sort_dedup(&mut self) {
-        for tuples in &mut self.by_kind {
-            tuples.sort_unstable();
-            tuples.dedup();
         }
     }
 }
@@ -653,26 +433,6 @@ mod tests {
     use crate::index::IndexQuery;
     use arcstr::ArcStr;
     use std::iter::once;
-
-    /// A union across columns reads its streams one after another and yields each doc once,
-    /// holding only what it has yielded: `LIMIT 1` reads one row of the first stream.
-    #[test]
-    fn a_distinct_union_is_lazy_and_dedups() {
-        let set = |ids: &[u64]| {
-            DocIter::Set(
-                ids.iter()
-                    .copied()
-                    .collect::<std::collections::HashSet<_>>()
-                    .into_iter(),
-            )
-        };
-        let mut u = DistinctIter::new(vec![set(&[1]), set(&[1, 2]), set(&[3])]);
-        assert_eq!(u.next(), Some(1));
-        assert_eq!(u.streams.len(), 2, "the later streams are untouched");
-        let mut rest: Vec<u64> = u.collect();
-        rest.sort_unstable();
-        assert_eq!(rest, vec![2, 3], "1 is not yielded twice");
-    }
 
     fn ids(it: DocIter) -> Vec<u64> {
         it.collect()

@@ -2,13 +2,13 @@ file	function	line	bucket	lean_name_or_reason
 # Test code (#[cfg(test)] decode_f64 and the tests modules, graph/graph/falkordb_index_tests.rs) is TEST by the scanner; not listed.
 graph/src/index/falkordb/encode.rs	encode_numeric	31	PROVEN	encodeNumeric: filter_iff_key, encodeNumeric_some, nan_unindexed, temporal_unindexed, negZero_agrees; counterexamples bool_divergence, i64min_hole (live-confirmed, shared with C)
 graph/src/index/falkordb/encode.rs	encode_f64	129	PROVEN	encodeF64 (bit-level f64): encodeF64_cmp, encodeF64_inj, encodeF64_negZero, encodeF64_bounds, encodeF64_inf_extremes
-graph/src/index/falkordb/numeric.rs	NumericIndex::add_encoded	518	PROVEN	RangeKind impl: one tree per kind, an empty share skipped, an empty tree bulk-built (`from_sorted`) else `insert_batch`: NumericIndex.addTrees/addTree: addTree_spec, addTree_sorted, addEncoded_spec, addEncoded_array_spec, addEncoded_sorted
-graph/src/index/falkordb/numeric.rs	NumericIndex::remove_encoded	527	PROVEN	RangeKind impl: NumericIndex.removeTrees/removeTree: removeTree_spec, removeEncoded_spec, removeEncoded_array_spec
-graph/src/index/falkordb/numeric.rs	NumericIndex::is_empty	537	PROVEN	empty in both trees: NumericIndex.isEmpty: isEmpty_spec (CowBTree content contract discharged since #3283, cow_btree Reachable_wf_asserted; Tree.lean/Contract.lean)
-graph/src/index/falkordb/numeric.rs	DocIter::next	69	PROVEN	dispatch only (One -> RangeIter::next, cow_btree range_spec; Many -> UnionIter::next, unionNext_spec): lookup_mem, query_spec
-graph/src/index/falkordb/numeric.rs	DistinctIter::new	97	PROVEN	cross-attribute union (#3737): the streams in order, nothing yielded: Rows.lean distinctRem_initial (distinctRem [] streams [] = distinctDocs streams); #3738 dedupe = true: distinctGoD_true
-graph/src/index/falkordb/numeric.rs	DistinctIter::next	119	PROVEN	Rows.lean distinctGo/distinctRem: distinctGo_spec, distinctIter_next_spec (yields the first not-yet-yielded doc and leaves the rest; None only when nothing is left); drained = distinctDocs (Query.lean distinctDocs_mem); #3738 dedupe flag (DistinctDisjoint.lean distinctGoD): distinctGoD_true (dedupe on = distinctGo), distinctGoD_false_spec (dedupe off: the chained streams, nothing remembered), chainRem_disjoint
-graph/src/index/falkordb/numeric.rs	UnionIter::next	244	PROVEN	unionNext/UState: unionNext_spec (each next yields the head of the remaining output and leaves its tail; None only when nothing remains), unionIter_initial (a KeySet::Keys lookup starts at (keys, no cursor); remaining output = lookup (.keys ks))
+graph/src/index/falkordb/numeric.rs	NumericIndex::add_encoded	298	PROVEN	RangeKind impl: one tree per kind, an empty share skipped, an empty tree bulk-built (`from_sorted`) else `insert_batch`: NumericIndex.addTrees/addTree: addTree_spec, addTree_sorted, addEncoded_spec, addEncoded_array_spec, addEncoded_sorted
+graph/src/index/falkordb/numeric.rs	NumericIndex::remove_encoded	307	PROVEN	RangeKind impl: NumericIndex.removeTrees/removeTree: removeTree_spec, removeEncoded_spec, removeEncoded_array_spec
+graph/src/index/falkordb/numeric.rs	NumericIndex::is_empty	317	PROVEN	empty in both trees: NumericIndex.isEmpty: isEmpty_spec (CowBTree content contract discharged since #3283, cow_btree Reachable_wf_asserted; Tree.lean/Contract.lean)
+graph/src/index/falkordb/docs.rs	DocIter::next	37	PROVEN	dispatch only (One -> RangeIter::next, cow_btree range_spec; Many -> UnionIter::next, unionNext_spec): lookup_mem, query_spec
+graph/src/index/falkordb/docs.rs	DistinctIter::new	65	PROVEN	cross-attribute union (#3737): the streams in order, nothing yielded: Rows.lean distinctRem_initial (distinctRem [] streams [] = distinctDocs streams); #3738 dedupe = true: distinctGoD_true
+graph/src/index/falkordb/docs.rs	DistinctIter::next	87	PROVEN	Rows.lean distinctGo/distinctRem: distinctGo_spec, distinctIter_next_spec (yields the first not-yet-yielded doc and leaves the rest; None only when nothing is left); drained = distinctDocs (Query.lean distinctDocs_mem); #3738 dedupe flag (DistinctDisjoint.lean distinctGoD): distinctGoD_true (dedupe on = distinctGo), distinctGoD_false_spec (dedupe off: the chained streams, nothing remembered), chainRem_disjoint
+graph/src/index/falkordb/numeric.rs	UnionIter::next	148	PROVEN	unionNext/UState: unionNext_spec (each next yields the head of the remaining output and leaves its tail; None only when nothing remains), unionIter_initial (a KeySet::Keys lookup starts at (keys, no cursor); remaining output = lookup (.keys ks))
 graph/src/index/falkordb/falkordb_index.rs	IndexColumn::add	53	PROVEN	IndexColumn.add: indexColumn_delegates (glue)
 graph/src/index/falkordb/falkordb_index.rs	IndexColumn::remove	64	PROVEN	IndexColumn.remove: indexColumn_delegates (glue)
 graph/src/index/falkordb/falkordb_index.rs	IndexColumn::add_batch	75	PROVEN	IndexColumn.addBatch: indexColumn_delegates (glue)
@@ -67,11 +67,11 @@ graph/src/graph/graph.rs	apply_index_writes	3896	PROVEN	applyIndexWrites (with `
 graph/src/graph/graph.rs	query_index_nodes	4225	PROVEN	queryIndexNumericNodes (raw docs mapped to NodeId, identity): queryIndexNumericNodes_spec, nodeScan_building_agrees
 graph/src/graph/graph.rs	query_index_edges	4243	PROVEN	queryIndexNumericEdges (endpoints from the edge_id reverse index; an unknown id skipped; a ScanFilter passes through): queryIndexNumericEdges_scan/_none, edgeScan_building_agrees
 graph/src/runtime/ops/node_by_index_scan.rs	NodeByIndexScanOp::next	303	PROVEN	nodeScanOp/scanOp (rows, the resolved filtered scan, or the error): scanOp_spec, scanOp_none_iff, nodeScanOp_error_iff, nodeScanOp_range_served, nodeFilteredScan_agrees
-graph/src/index/falkordb/numeric.rs	EncodedTuples::scalars	296	PROVEN	EncodedTuples.scalars: encodedTuples_spec; #3738 tag slots (Tag.lean ET): et_spec, et_scalars
-graph/src/index/falkordb/numeric.rs	EncodedTuples::is_empty	339	PROVEN	EncodedTuples.isEmpty: encodedTuples_spec; #3738 tag slots (Tag.lean ET): et_spec, et_scalars
-graph/src/index/falkordb/numeric.rs	EncodedTuples::len	345	PROVEN	EncodedTuples.len: encodedTuples_spec; #3738 tag slots (Tag.lean ET): et_spec, et_scalars
-graph/src/index/falkordb/numeric.rs	EncodedTuples::clear	351	PROVEN	EncodedTuples.clear: encodedTuples_spec; #3738 tag slots (Tag.lean ET): et_spec, et_scalars
-graph/src/index/falkordb/numeric.rs	EncodedTuples::sort_dedup	372	PROVEN	EncodedTuples.sortDedup (sort_unstable + dedup): encodedTuples_spec, sortDedup_spec (sorted, unique, same members)
+graph/src/index/falkordb/tuples.rs	EncodedTuples::scalars	49	PROVEN	EncodedTuples.scalars: encodedTuples_spec; #3738 tag slots (Tag.lean ET): et_spec, et_scalars
+graph/src/index/falkordb/tuples.rs	EncodedTuples::is_empty	92	PROVEN	EncodedTuples.isEmpty: encodedTuples_spec; #3738 tag slots (Tag.lean ET): et_spec, et_scalars
+graph/src/index/falkordb/tuples.rs	EncodedTuples::len	98	PROVEN	EncodedTuples.len: encodedTuples_spec; #3738 tag slots (Tag.lean ET): et_spec, et_scalars
+graph/src/index/falkordb/tuples.rs	EncodedTuples::clear	104	PROVEN	EncodedTuples.clear: encodedTuples_spec; #3738 tag slots (Tag.lean ET): et_spec, et_scalars
+graph/src/index/falkordb/tuples.rs	EncodedTuples::sort_dedup	125	PROVEN	EncodedTuples.sortDedup (sort_unstable + dedup): encodedTuples_spec, sortDedup_spec (sorted, unique, same members)
 graph/src/index/falkordb/falkordb_index.rs	IndexColumn::push_encoded	123	PROVEN	IndexColumn.pushEncoded: pushAttr_scalar, tupleOf_numeric (appends enc key id iff the column indexes the value)
 graph/src/index/falkordb/falkordb_index.rs	BuildCursor::precedes	540	PROVEN	BuildCursor.precedes: precedes_spec (node by id, edge by (src, dst) tuple <); the unreachable! on a kind mix never fires: kind_new, kind_place, scan_kind
 graph/src/index/falkordb/falkordb_index.rs	BuildCursor::new	575	PROVEN	BuildCursor.new: new_cursor, kind_new
@@ -100,9 +100,9 @@ graph/src/index/falkordb/graph_writes.rs	build_in_one_batch	437	PROVEN	buildInOn
 graph/src/index/falkordb/graph_writes.rs	scan	601	PROVEN	scan: scan_sorted (sorted, unique), scan_kind (cursor kind kept), scan_all
 graph/src/index/falkordb/graph_writes.rs	scan_nodes	626	PROVEN	scanNodes: scanNodes_tuples, scanNodes_missing, scanNodes_below_cursor (read nodes = those that precede the returned cursor), scanNodes_all
 graph/src/index/falkordb/graph_writes.rs	scan_edges	662	PROVEN	scanEdges/edgeLoop: edgeLoop_spec (prefix read, a multi-edge pair never split), scanEdges_below_cursor, scanEdges_missing, scanEdges_all, edgeLoop_all
-graph/src/index/falkordb/numeric.rs	KeySet::distinct	153	PROVEN	KeySet.distinct: distinct_mem (sorted, same members), lookup_distinct_mem, keysOf_sorted
-graph/src/index/falkordb/numeric.rs	KeySet::contains	173	PROVEN	KeySet.contains/matchesValue (Keys = binary_search over a sorted list = membership): distinct_mem, keysOf_sorted, lookup_mem, lookup_fromEntries
-graph/src/index/falkordb/numeric.rs	NumericIndex::range_keys	424	PROVEN	rangeKeys/rangeBounds (checked_add/checked_sub branches): range_eq, range_keys, rangeBounds_eq
+graph/src/index/falkordb/numeric.rs	KeySet::distinct	57	PROVEN	KeySet.distinct: distinct_mem (sorted, same members), lookup_distinct_mem, keysOf_sorted
+graph/src/index/falkordb/numeric.rs	KeySet::contains	77	PROVEN	KeySet.contains/matchesValue (Keys = binary_search over a sorted list = membership): distinct_mem, keysOf_sorted, lookup_mem, lookup_fromEntries
+graph/src/index/falkordb/numeric.rs	NumericIndex::range_keys	204	PROVEN	rangeKeys/rangeBounds (checked_add/checked_sub branches): range_eq, range_keys, rangeBounds_eq
 graph/src/index/falkordb/falkordb_index.rs	IndexColumn::rows_at	165	PROVEN	IndexColumn.rowsAt (= NumericIndex.pointKey): rows_mem; #3738 delegates to RangeIndex::rows_at (tag kinds: TagSel tagIn / isHeldBy)
 graph/src/index/falkordb/falkordb_index.rs	EqualCandidates::rows	298	PROVEN	EqualCandidates.rows: rows_mem (exactly the ids whose value shares the key), equalCandidates_complete
 graph/src/index/falkordb/falkordb_index.rs	EqualCandidates::id	305	PROVEN	EqualCandidates.id (the column slot stands for its address; the tree kind and key): rows_eq_of_id_eq
@@ -172,7 +172,7 @@ graph/src/index/falkordb/falkordb_index.rs	VersionedIndex::indexer_insert	387	PR
 graph/src/index/falkordb/falkordb_index.rs	VersionedIndex::batch_len	407	PROVEN	Memory.IndexColumn.batchLen: batchLen_spec (= EncodedTuples::len)
 graph/src/index/falkordb/falkordb_index.rs	VersionedIndex::memory_usage	430	PROVEN	Memory.IndexColumn.memoryUsage (delegates to NumericIndex::memory_usage = CowBTree::heap_bytes, proved in cow_btree heapBytes_eq for a TreeWF tree (every reachable tree is: Reachable_wf_asserted); the walk is the parameter hb) (#3569)
 graph/src/index/falkordb/falkordb_index.rs	FalkorDbIndex::memory_usage	672	PROVEN	Memory.memoryUsage: memoryUsage_add, memoryUsage_nil (sum over every node and edge column; CCH not counted) (#3569)
-graph/src/index/falkordb/numeric.rs	NumericIndex::memory_usage	543	PROVEN	two trees' pages summed: memoryUsage_two_trees (the page walk is cow_btree's heapBytes_eq)
+graph/src/index/falkordb/numeric.rs	NumericIndex::memory_usage	323	PROVEN	two trees' pages summed: memoryUsage_two_trees (the page walk is cow_btree's heapBytes_eq)
 graph/src/index/falkordb/versioned.rs	catch_up_by	209	PROVEN	Batch.catchUpBy: Rebase.catchUpBy_refresh_iff, catchUpBy_no_writes, catchUpBy_empty_batch, catchUpBy_many_writes, catchUpBy_saturating (u64 saturating_mul) (#3568)
 graph/src/index/falkordb/versioned.rs	VersionedIndex::indexer_insert	312	PROVEN	trait signature; the IndexColumn impl: Rebase.indexerInsert_mem (#3568)
 graph/src/index/falkordb/versioned.rs	VersionedIndex::batch_len	323	PROVEN	trait signature; the IndexColumn impl: Memory.batchLen_spec
@@ -244,9 +244,9 @@ graph/src/index/falkordb/falkordb_index.rs	ScanFilter::resolve	472	PROVEN	ScanFi
 graph/src/index/falkordb/falkordb_index.rs	FalkorDbIndex::for_each_stored_key	931	PROVEN	FalkorDbIndex.storedKeys: storedKeys_spec (the staging gate: nothing without a column)
 graph/src/index/falkordb/falkordb_index.rs	FalkorDbIndex::combine_columns	1053	PROVEN	FalkorDbIndex.combineColumns (one column per attribute: intersect for And, DistinctIter union for Or; a missing column or an unservable share declines, one Building column makes the whole query a scan): combine_or_ok, combine_and_ok, combine_building, combine_declines_of_group
 graph/src/index/falkordb/falkordb_index.rs	FalkorDbIndex::combine_columns::group	1062	PROVEN	groupOne/groupList/groupLeaf (regroup members per attribute, opening nested combinators of the same kind; a member spanning attributes declines)
-graph/src/index/falkordb/numeric.rs	EncodedTuples::index	276	PROVEN	`tuples[kind]`: EncodedTuples.get: encodedTuples_get_push
-graph/src/index/falkordb/numeric.rs	EncodedTuples::index_mut	285	PROVEN	`tuples[kind].push(x)`: EncodedTuples.push: encodedTuples_get_push
-graph/src/index/falkordb/numeric.rs	NumericIndex::tree_mut	409	PROVEN	picks the scalar or the array tree by kind (`match kind`): the model's two fields tree/arrayTree, addTrees/removeTrees: addEncoded_spec, addEncoded_array_spec, removeEncoded_array_spec
+graph/src/index/falkordb/tuples.rs	EncodedTuples::index	29	PROVEN	`tuples[kind]`: EncodedTuples.get: encodedTuples_get_push
+graph/src/index/falkordb/tuples.rs	EncodedTuples::index_mut	38	PROVEN	`tuples[kind].push(x)`: EncodedTuples.push: encodedTuples_get_push
+graph/src/index/falkordb/numeric.rs	NumericIndex::tree_mut	189	PROVEN	picks the scalar or the array tree by kind (`match kind`): the model's two fields tree/arrayTree, addTrees/removeTrees: addEncoded_spec, addEncoded_array_spec, removeEncoded_array_spec
 graph/src/index/falkordb/cch/customize.rs	validate	136	PROVEN	CchSmall.lean validate_spec (Ok iff node count, well-formed CSR, one weight per entry, strictly ascending rows, no bad weight; errors in the order NeedsRebuild > Internal > InvalidWeight), badWeight_false_iff (accepts exactly the non-NaN, non-negative f64 encodings: +0, -0, positive finite, +inf)
 graph/src/index/falkordb/cch/customize.rs	WeightCsr::entries	168	PROVEN	CchSmall.lean entries, entries_mem: for a well-formed CSR with one weight per entry, (u,v,w) is returned iff u < n and a position k of row u holds column v and weight w
 graph/src/index/falkordb/cch/customize.rs	customize	187	PROVEN	CchMetric.lean customize_correct: over Nat weights (none = +inf), every arc {u,v} holds exactly the cheapest walk u->v through ranks below min(u,v) (IsMin), middles are lower ranks with A(u,v) = A(u,m) + A(m,v); pair-indexed arcs (slot = lower's first slot + position), weights inside the skeleton (CchInput contract); f64 left-fold structure and the NaN/negative validation are not modelled
@@ -268,14 +268,14 @@ graph/src/index/falkordb/cch/query.rs	arc	179	PROVEN	CchSmall.lean arcOf_spec (A
 graph/src/index/falkordb/cch/query.rs	unpack	206	PROVEN	CchMetric.lean unpack_correct (an arc of finite weight c unpacks to a walk of original edges of weight exactly c); CchRoute.lean unpack_fwd, unpack_bwd (the forward arcs, and the backward arcs flipped and reversed), unpackArcs_append; the explicit stack is modelled as recursion on fuel 2N+1
 graph/src/index/falkordb/cch/query.rs	query	231	PROVEN	CchRoute.lean query_correct, cch_query_end_to_end: over Nat weights, rank space, s != t: `best` is the true shortest-path distance (IsMin), the returned nodes are a duplicate-free walk of original edges from s to t of exactly that weight, None iff no walk. Built from CchPaths.lean updown_complete/updown_sound (valley elimination over customize_correct), CchSearch.lean query_core (chain DP with the best-pruning, shared tail via shared_spec), unpack_correct, eraseLoops_spec. Pruning safety: a rank whose distance is below the final best is matched exactly
 graph/src/index/falkordb/cch/query.rs	erase_loops	352	PROVEN	CchRoute.lean eraseLoops_spec: same first and last node, no node twice, a valid walk of original edges, weight no greater (a node already kept truncates the output just after it)
-graph/src/index/falkordb/numeric.rs	KeySet::of_keys	163	PROVEN	KeySet.ofKeys: ofKeys_contains, lookup_ofKeys, lookup_ofKeys_mem, ofKeys_sorted (none -> Empty, one -> Point, else Keys)
-graph/src/index/falkordb/numeric.rs	KeySet::and	193	PROVEN	KeySet.and: Rows.lean keyset_and_contains (the keys both hold), keyset_and_sorted (Keys only from of_keys, sorted)
-graph/src/index/falkordb/numeric.rs	NumericIndex::for_each_stored_key	507	PROVEN	RangeKind impl = encode::for_each_stored_key: forEachStoredKey_scalar, forEachStoredKey_array
-graph/src/index/falkordb/numeric.rs	NumericIndex::scalars	547	PROVEN	RangeKind::scalars: NumericIndex.lookup (`UnionIter` for Keys): lookup_mem, lookup_keys_mem, unionNext_spec, unionIter_initial
-graph/src/index/falkordb/numeric.rs	NumericIndex::lists_holding	562	PROVEN	NumericIndex.listsHolding (a point lookup of the array tree, the scalar tree never read): mem_listsHolding, lookupLists_mem, lookupSel_fromEntries
-graph/src/index/falkordb/numeric.rs	NumericIndex::is_scalar_in	569	PROVEN	isScalarIn (= `stores(value, Scalar, ..)`): isScalarIn_eq, stores_scalar, lookupSel_fromEntries
-graph/src/index/falkordb/numeric.rs	NumericIndex::is_list_holding	576	PROVEN	isListHolding (= `stores(value, Array, ..)`): isListHolding_iff, stores_array, lookupSel_fromEntries
-graph/src/index/falkordb/numeric.rs	stores	635	PROVEN	stores: stores_scalar, stores_array (the encoder's own keys decide what a scan keeps)
+graph/src/index/falkordb/numeric.rs	KeySet::of_keys	67	PROVEN	KeySet.ofKeys: ofKeys_contains, lookup_ofKeys, lookup_ofKeys_mem, ofKeys_sorted (none -> Empty, one -> Point, else Keys)
+graph/src/index/falkordb/numeric.rs	KeySet::and	97	PROVEN	KeySet.and: Rows.lean keyset_and_contains (the keys both hold), keyset_and_sorted (Keys only from of_keys, sorted)
+graph/src/index/falkordb/numeric.rs	NumericIndex::for_each_stored_key	287	PROVEN	RangeKind impl = encode::for_each_stored_key: forEachStoredKey_scalar, forEachStoredKey_array
+graph/src/index/falkordb/numeric.rs	NumericIndex::scalars	327	PROVEN	RangeKind::scalars: NumericIndex.lookup (`UnionIter` for Keys): lookup_mem, lookup_keys_mem, unionNext_spec, unionIter_initial
+graph/src/index/falkordb/numeric.rs	NumericIndex::lists_holding	342	PROVEN	NumericIndex.listsHolding (a point lookup of the array tree, the scalar tree never read): mem_listsHolding, lookupLists_mem, lookupSel_fromEntries
+graph/src/index/falkordb/numeric.rs	NumericIndex::is_scalar_in	349	PROVEN	isScalarIn (= `stores(value, Scalar, ..)`): isScalarIn_eq, stores_scalar, lookupSel_fromEntries
+graph/src/index/falkordb/numeric.rs	NumericIndex::is_list_holding	356	PROVEN	isListHolding (= `stores(value, Array, ..)`): isListHolding_iff, stores_array, lookupSel_fromEntries
+graph/src/index/falkordb/numeric.rs	stores	415	PROVEN	stores: stores_scalar, stores_array (the encoder's own keys decide what a scan keeps)
 graph/src/index/falkordb/falkordb_index.rs	IndexColumn::lookup	177	PROVEN	IndexColumn.lookup (= RangeIndex::lookup): lookupSel_fromEntries
 graph/src/index/falkordb/falkordb_index.rs	FalkorDbIndex::column	803	PROVEN	reaches the RangeIndex of the entry: column_is_numeric (FalkorDbIndex.numeric)
 graph/src/index/falkordb/falkordb_index.rs	FalkorDbIndex::column_mut	819	PROVEN	reaches the RangeIndex of the entry to change: numericMut_spec, setNumeric_numeric, setNumeric_state
@@ -320,14 +320,14 @@ graph/src/index/falkordb/range.rs	RangeIndex::lookup	744	PROVEN	TagSel.lookupT: 
 graph/src/index/falkordb/range.rs	RangeIndex::query	797	PROVEN	NumericIndex.queryRange: queryRange_isSome_iff
 graph/src/index/falkordb/mod.rs	indexable	180	PROVEN	Tag.indexable (a number or a string): describeK_equal, describeK_leaves, describeK_arrayContains_string; TagSel equalT_none_iff
 graph/src/index/falkordb/mod.rs	union_unindexable	189	PROVEN	Tag.unionUnindexable (first member value no kind holds): describeK_or, describeK_empty_in
-graph/src/index/falkordb/numeric.rs	DistinctIter::disjoint	108	PROVEN	TagSel.lookupT scalar arm (both shares: chained, no doc in common): lookupT_scalars_mem; dedupe = false (DistinctDisjoint.lean): distinctGoD_false_spec, chainRem_disjoint, chainRem_initial (no doc in common -> = distinctDocs)
-graph/src/index/falkordb/numeric.rs	EncodedTuples::tags	304	PROVEN	Tag.ET tag/tagArray fields: et_spec
-graph/src/index/falkordb/numeric.rs	EncodedTuples::push	312	PROVEN	Tag.ET.push (a key of its kind's own type; else the unreachable! arm, a none): et_spec
-graph/src/index/falkordb/numeric.rs	EncodedTuples::tag_slot	329	PROVEN	Tag.ET field selection by kind (the two tag kinds only): et_spec
-graph/src/index/falkordb/numeric.rs	EncodedTuples::retain_docs	357	PROVEN	Tag.ET.retainDocs (every kind filtered by doc): et_spec, et_retainDocs_mem
-graph/src/index/falkordb/numeric.rs	NumericIndex::docs_in	586	PROVEN	NumericIndex.lookup (moved out of NumericIndex::scalars): lookup_mem, lookup_keys_mem, unionNext_spec
-graph/src/index/falkordb/numeric.rs	add_sorted	607	PROVEN	NumericIndex.addTree (moved out of add_encoded): addTree_spec, addTree_sorted, addEncoded_spec
-graph/src/index/falkordb/numeric.rs	remove_sorted	622	PROVEN	NumericIndex.removeTree (moved out of remove_encoded): removeTree_spec, removeEncoded_spec
+graph/src/index/falkordb/docs.rs	DistinctIter::disjoint	76	PROVEN	TagSel.lookupT scalar arm (both shares: chained, no doc in common): lookupT_scalars_mem; dedupe = false (DistinctDisjoint.lean): distinctGoD_false_spec, chainRem_disjoint, chainRem_initial (no doc in common -> = distinctDocs)
+graph/src/index/falkordb/tuples.rs	EncodedTuples::tags	57	PROVEN	Tag.ET tag/tagArray fields: et_spec
+graph/src/index/falkordb/tuples.rs	EncodedTuples::push	65	PROVEN	Tag.ET.push (a key of its kind's own type; else the unreachable! arm, a none): et_spec
+graph/src/index/falkordb/tuples.rs	EncodedTuples::tag_slot	82	PROVEN	Tag.ET field selection by kind (the two tag kinds only): et_spec
+graph/src/index/falkordb/tuples.rs	EncodedTuples::retain_docs	110	PROVEN	Tag.ET.retainDocs (every kind filtered by doc): et_spec, et_retainDocs_mem
+graph/src/index/falkordb/numeric.rs	NumericIndex::docs_in	366	PROVEN	NumericIndex.lookup (moved out of NumericIndex::scalars): lookup_mem, lookup_keys_mem, unionNext_spec
+graph/src/index/falkordb/numeric.rs	add_sorted	387	PROVEN	NumericIndex.addTree (moved out of add_encoded): addTree_spec, addTree_sorted, addEncoded_spec
+graph/src/index/falkordb/numeric.rs	remove_sorted	402	PROVEN	NumericIndex.removeTree (moved out of remove_encoded): removeTree_spec, removeEncoded_spec
 graph/src/index/falkordb/pending_writes.rs	tuple	180	PROVEN	the sort key (kind, key, id) of lastWriteWinsT (Tag.lean): lastWriteWinsT_spec, string_last_change_wins
 graph/src/index/falkordb/range.rs	Kind::same	125	PROVEN	TagSel.rangeT (bounds of two kinds answer empty): rangeT_mixed, rangeT_numeric
 graph/src/index/falkordb/range.rs	Scalars::none	151	PROVEN	TagSel.Scalars.none (= SelT.empty share): empty_matches, tagIn_none

@@ -22,11 +22,12 @@ use crate::index::{IndexQuery, IndexType};
 use crate::runtime::value::Value;
 
 use super::cch::{CchError, CchIndex, CchIndexDef};
+use super::docs::{DistinctIter, DocIter};
 use super::encode::{ColumnKey, KeyKind};
 use super::graph_writes;
-use super::numeric::{DistinctIter, DocIter, EncodedTuples};
 use super::pending_writes::{IndexWrite, PendingIndexWrites, last_write_wins};
 use super::range::{RangeIndex, Selection, attributes_of};
+use super::tuples::EncodedTuples;
 use super::versioned::{BuildState, IndexEntry, VersionedIndex};
 
 /// Identifies one index column: `(label, attribute)`.
