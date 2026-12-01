@@ -471,3 +471,46 @@ class test_encode_decode(FlowTestsBase):
 
         for q, exp in zip(queries, expected):
             self.env.assertEquals(g.query(q).result_set, exp)
+
+    def test_19_load_matrices_larger_than_the_node_capacity(self):
+        # A dump carries each matrix with the dimension its writer gave it, and
+        # a traversal multiplies a frontier of exactly Graph_NodeCap by it.
+        # GraphBLAS rejects a larger operand, a release build does not check,
+        # so a graph whose matrices outgrew the loader's capacity answered every
+        # traversal with nothing and logged nothing. A Rust master does this to
+        # a C replica: its capacity grows in 25% steps. A server with a larger
+        # NODE_CREATION_BUFFER writes the same shape, which is what is used
+        # here: its matrices are one 16384-node block, the loader's are 128.
+        self.redis_con.flushall()
+        self.env.stop()
+
+        self.env, self.db = Env(
+            moduleArgs="NODE_CREATION_BUFFER 16384", enableDebugCommand=True
+        )
+        writer = self.env.getConnection()
+        writer_graph = self.db.select_graph("oversized")
+        writer_graph.query(
+            "CREATE (:A {v: 0})-[:R]->(:B {v: 1}), (:A {v: 2})-[:R]->(:B {v: 3})"
+        )
+        payload = writer.dump("oversized")
+        self.env.stop()
+
+        self.env, self.db = Env(
+            moduleArgs="NODE_CREATION_BUFFER 128", enableDebugCommand=True
+        )
+        self.redis_con = self.env.getConnection()
+        self.redis_con.restore("oversized", 0, payload)
+        self.graph = self.db.select_graph("oversized")
+
+        # forward and reverse (the transpose) traversals, typed and untyped
+        for query, expected in (
+            ("MATCH (a:A)-[:R]->(b:B) RETURN a.v, b.v ORDER BY a.v", [[0, 1], [2, 3]]),
+            ("MATCH (a:A)-[]->(b) RETURN a.v, b.v ORDER BY a.v", [[0, 1], [2, 3]]),
+            ("MATCH (b:B)<-[:R]-(a:A) RETURN a.v, b.v ORDER BY a.v", [[0, 1], [2, 3]]),
+        ):
+            self.env.assertEquals(self.graph.query(query).result_set, expected)
+
+        # still writable and traversable after the load
+        self.graph.query("MATCH (a:A {v: 0}) CREATE (a)-[:R]->(:B {v: 9})")
+        res = self.graph.query("MATCH (:A {v: 0})-[:R]->(b:B) RETURN b.v ORDER BY b.v")
+        self.env.assertEquals(res.result_set, [[1], [9]])

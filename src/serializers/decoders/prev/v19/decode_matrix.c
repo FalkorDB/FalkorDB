@@ -275,10 +275,47 @@ static GrB_Matrix _Decode_GrB_Matrix
 	return A;
 }
 
+// a loaded matrix keeps the dimensions its writer gave it, and every reader of
+// the graph assumes none is larger than Graph_RequiredMatrixDim: a traversal
+// multiplies a frontier of exactly that size by the matrix, GraphBLAS rejects
+// a larger operand with GrB_DIMENSION_MISMATCH, and a release build does not
+// check it, so the traversal finds nothing and logs nothing
+//
+// a writer other than this implementation can size its capacity differently
+// (a Rust master grows it in 25% steps), so cut any axis longer than the node
+// capacity. entries are indexed by node id and every id is below the capacity,
+// so none is dropped. a shorter matrix is grown by the synchronization policy
+static void _ClampToNodeCap
+(
+	SerializerIO rdb,  // RDB
+	const Graph *g,    // graph the matrix belongs to
+	Delta_Matrix D     // loaded delta matrix
+) {
+	GrB_Index nrows = 0 ;
+	GrB_Index ncols = 0 ;
+	GrB_Index n     = Graph_RequiredMatrixDim (g) ;
+
+	GrB_Info info = Delta_Matrix_nrows (&nrows, D) ;
+	ASSERT (info == GrB_SUCCESS) ;
+	info = Delta_Matrix_ncols (&ncols, D) ;
+	ASSERT (info == GrB_SUCCESS) ;
+
+	if (nrows <= n && ncols <= n) {
+		return ;
+	}
+
+	info = Delta_Matrix_resize (D, nrows < n ? nrows : n, ncols < n ? ncols : n) ;
+	if (info != GrB_SUCCESS) {
+		SerializerIO_SetError (rdb,
+				EMSG_DECODE_GRB, "resizing a delta matrix", (int) info) ;
+	}
+}
+
 // decode matrix
 static void _Decode_Delta_Matrix
 (
 	SerializerIO rdb,  // RDB
+	const Graph *g,    // graph the matrix belongs to
 	Delta_Matrix D     // delta matrix to populate
 ) {
 	// format:
@@ -309,7 +346,10 @@ static void _Decode_Delta_Matrix
 		if (DM != NULL) GrB_Matrix_free (&DM) ;
 		SerializerIO_SetError (rdb,
 				EMSG_DECODE_GRB, "setting a delta matrix", (int) info) ;
+		return ;
 	}
+
+	_ClampToNodeCap (rdb, g, D) ;
 }
 
 // decode label matrices from rdb
@@ -359,7 +399,7 @@ void RdbLoadLabelMatrices_v19
 			return;
 		}
 
-		_Decode_Delta_Matrix(rdb, lbl);
+		_Decode_Delta_Matrix(rdb, g, lbl);
 	}
 }
 
@@ -405,7 +445,7 @@ void RdbLoadRelationMatrices_v19
 			return ;
 		}
 
-		_Decode_Delta_Matrix(rdb, DR);
+		_Decode_Delta_Matrix(rdb, g, DR);
 
 		// decode tensors
 		uint64_t n_elem    = 0;  // number of tensor edges
@@ -435,7 +475,7 @@ void RdbLoadAdjMatrix_v19
 	ASSERT(rdb != NULL);
 
 	Delta_Matrix adj = Graph_GetAdjacencyMatrix(g, false);
-	_Decode_Delta_Matrix(rdb, adj);
+	_Decode_Delta_Matrix(rdb, g, adj);
 }
 
 // decode labels matrix
@@ -451,5 +491,5 @@ void RdbLoadLblsMatrix_v19
 	ASSERT(rdb != NULL);
 
 	Delta_Matrix lbl = Graph_GetNodeLabelMatrix(g);
-	_Decode_Delta_Matrix(rdb, lbl);
+	_Decode_Delta_Matrix(rdb, g, lbl);
 }
