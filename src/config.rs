@@ -235,7 +235,7 @@ fn validate_temp_folder(path: &str) -> Result<(), String> {
 /// `strtoll`: leading ASCII whitespace and an optional sign are accepted, while
 /// trailing whitespace or junk is still refused. Rust's `parse` already accepts
 /// `+`/`-` signs and rejects trailing characters and out-of-range values.
-pub(crate) fn parse_config_i64(value: &str) -> Option<i64> {
+pub fn parse_config_i64(value: &str) -> Option<i64> {
     // C's `isspace` accepts vertical tab as well as the whitespace Rust's
     // `is_ascii_whitespace` covers. Unicode whitespace remains invalid, as in C.
     value
@@ -387,7 +387,7 @@ pub fn apply_module_args(
 #[cfg(test)]
 mod tests {
     use super::{parse_config_i64, validate_load_only};
-    use crate::commands::config_cmd::validate_config_set;
+    use crate::commands::config_cmd::{ConfigValue, validate_config_set};
 
     #[test]
     fn parse_config_i64_matches_c_strtoll_whitespace_rules() {
@@ -413,5 +413,10 @@ mod tests {
             Some(Ok(_))
         ));
         assert!(validate_config_set("RESULTSET_SIZE", " 5").is_ok());
+        assert!(matches!(
+            validate_config_set("MAX_QUEUED_QUERIES", " 5"),
+            Ok(ConfigValue::Uint(5))
+        ));
+        assert!(validate_config_set("JS_HEAP_SIZE", " 1048576").is_ok());
     }
 }
