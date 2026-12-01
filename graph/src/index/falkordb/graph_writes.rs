@@ -40,51 +40,43 @@ use super::numeric::EncodedTuples;
 use super::pending_writes::IndexChanges;
 use super::versioned::IndexId;
 
-/// Whether a label (node) or type (edge) id has some column, worked out the first time a write
-/// call asks about that id and remembered for the rest of the call.
+/// Which label (node) or type (edge) ids have some column, worked out once per write call from
+/// the columns themselves: one id lookup per column.
 ///
 /// An entity under no indexed label then costs no attribute reads and no column lookups. Without
 /// it, a graph with one index anywhere pays, for every entity written, a column lookup per
-/// attribute and label that can only find nothing. Lazy, so a write that touches one label looks
-/// up one label.
-struct IndexedNames<'g> {
-    g: &'g Graph,
-    entity: EntityType,
-    known: Vec<Option<bool>>,
+/// attribute and label that can only find nothing.
+struct IndexedNames {
+    indexed: Vec<bool>,
 }
 
-impl<'g> IndexedNames<'g> {
-    const fn new(
-        g: &'g Graph,
+impl IndexedNames {
+    fn new(
+        g: &Graph,
         entity: EntityType,
     ) -> Self {
-        Self {
-            g,
-            entity,
-            known: Vec::new(),
+        let mut indexed = Vec::new();
+        for name in g.falkordb_index.indexed_labels(entity) {
+            let id = match entity {
+                EntityType::Node => g.get_label_id(name).map(|id| id.0),
+                EntityType::Relationship => g.get_type_id(name).map(|id| id.0),
+            };
+            if let Some(id) = id {
+                if indexed.len() <= id {
+                    indexed.resize(id + 1, false);
+                }
+                indexed[id] = true;
+            }
         }
+        Self { indexed }
     }
 
     /// Whether id `id` is indexed. An id the schema does not have yet has no column either.
     fn has(
-        &mut self,
+        &self,
         id: usize,
     ) -> bool {
-        if let Some(&Some(known)) = self.known.get(id) {
-            return known;
-        }
-        let names = match self.entity {
-            EntityType::Node => self.g.get_labels(),
-            EntityType::Relationship => self.g.get_types(),
-        };
-        let indexed = names
-            .get(id)
-            .is_some_and(|name| self.g.falkordb_index.indexes_label(self.entity, name));
-        if self.known.len() <= id {
-            self.known.resize(id + 1, None);
-        }
-        self.known[id] = Some(indexed);
-        indexed
+        self.indexed.get(id).copied().unwrap_or(false)
     }
 }
 
@@ -107,7 +99,7 @@ pub fn node_attrs_set(
     if !g.falkordb_index.has_columns(EntityType::Node) {
         return IndexChanges::new(EntityType::Node);
     }
-    let mut indexed = IndexedNames::new(g, EntityType::Node);
+    let indexed = IndexedNames::new(g, EntityType::Node);
     let mut changes = IndexChanges::new(EntityType::Node);
     let mut labels = Vec::new();
     for (&id, written) in attrs {
@@ -151,7 +143,7 @@ pub fn node_rows_set(
     if !g.falkordb_index.has_columns(EntityType::Node) || attr_ids.is_empty() {
         return IndexChanges::new(EntityType::Node);
     }
-    let mut indexed = IndexedNames::new(g, EntityType::Node);
+    let indexed = IndexedNames::new(g, EntityType::Node);
     let label_ids: Vec<u64> = label_ids
         .iter()
         .copied()
@@ -197,7 +189,7 @@ pub fn new_node_attrs(
     if !g.falkordb_index.has_columns(EntityType::Node) {
         return IndexChanges::new(EntityType::Node);
     }
-    let mut indexed = IndexedNames::new(g, EntityType::Node);
+    let indexed = IndexedNames::new(g, EntityType::Node);
     let mut changes = IndexChanges::new(EntityType::Node);
     for (&id, written) in attrs {
         let Some(label_ids) = new_labels.get(&id) else {
@@ -235,7 +227,7 @@ pub fn bulk_node_attrs(
     if !g.falkordb_index.has_columns(EntityType::Node) {
         return IndexChanges::new(EntityType::Node);
     }
-    let mut indexed = IndexedNames::new(g, EntityType::Node);
+    let indexed = IndexedNames::new(g, EntityType::Node);
     let label_ids: Vec<LabelId> = label_ids
         .iter()
         .copied()
@@ -272,7 +264,7 @@ pub fn labels_added(
     if !g.falkordb_index.has_columns(EntityType::Node) {
         return IndexChanges::new(EntityType::Node);
     }
-    let mut indexed = IndexedNames::new(g, EntityType::Node);
+    let indexed = IndexedNames::new(g, EntityType::Node);
     let mut changes = IndexChanges::new(EntityType::Node);
     for (&id, &label_id) in label_rows.iter().zip(label_cols) {
         if indexed.has(label_id as usize) {
@@ -292,7 +284,7 @@ pub fn labels_product_added(
     if !g.falkordb_index.has_columns(EntityType::Node) {
         return IndexChanges::new(EntityType::Node);
     }
-    let mut indexed = IndexedNames::new(g, EntityType::Node);
+    let indexed = IndexedNames::new(g, EntityType::Node);
     let mut changes = IndexChanges::new(EntityType::Node);
     for &label_id in label_ids {
         if !indexed.has(label_id as usize) {
@@ -317,7 +309,7 @@ pub fn labels_removed(
     if !g.falkordb_index.has_columns(EntityType::Node) {
         return IndexChanges::new(EntityType::Node);
     }
-    let mut indexed = IndexedNames::new(g, EntityType::Node);
+    let indexed = IndexedNames::new(g, EntityType::Node);
     let mut changes = IndexChanges::new(EntityType::Node);
     for (&id, &label_id) in label_rows.iter().zip(label_cols) {
         if indexed.has(label_id as usize) {
@@ -340,7 +332,7 @@ pub fn nodes_deleted(
     if !g.falkordb_index.has_columns(EntityType::Node) {
         return IndexChanges::new(EntityType::Node);
     }
-    let mut indexed = IndexedNames::new(g, EntityType::Node);
+    let indexed = IndexedNames::new(g, EntityType::Node);
     let mut changes = IndexChanges::new(EntityType::Node);
     let mut under: Vec<&ArcStr> = Vec::new();
     for node in labels.chunk_by(|a, b| a.node == b.node) {
@@ -410,7 +402,7 @@ fn edge_attrs_set_with(
     if !g.falkordb_index.has_columns(EntityType::Relationship) {
         return IndexChanges::new(EntityType::Relationship);
     }
-    let mut indexed = IndexedNames::new(g, EntityType::Relationship);
+    let indexed = IndexedNames::new(g, EntityType::Relationship);
     if type_id.is_some_and(|type_id| !indexed.has(type_id.0)) {
         return IndexChanges::new(EntityType::Relationship);
     }
@@ -452,7 +444,7 @@ pub fn new_edge_attrs(
     if !g.falkordb_index.has_columns(EntityType::Relationship) {
         return IndexChanges::new(EntityType::Relationship);
     }
-    let mut indexed = IndexedNames::new(g, EntityType::Relationship);
+    let indexed = IndexedNames::new(g, EntityType::Relationship);
     let mut changes = IndexChanges::new(EntityType::Relationship);
     for (&id, written) in attrs {
         if written.is_empty() {
@@ -505,7 +497,7 @@ pub fn edges_deleted(
     if !g.falkordb_index.has_columns(EntityType::Relationship) {
         return IndexChanges::new(EntityType::Relationship);
     }
-    let mut indexed = IndexedNames::new(g, EntityType::Relationship);
+    let indexed = IndexedNames::new(g, EntityType::Relationship);
     let mut changes = IndexChanges::new(EntityType::Relationship);
     for id in ids {
         let mut attrs = g

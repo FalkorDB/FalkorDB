@@ -647,15 +647,13 @@ impl FalkorDbIndex {
         !self.columns(entity).is_empty()
     }
 
-    /// Whether some column indexes an attribute of `label` (a node label, or an edge type). Lets a
-    /// write skip an entity none of whose labels is indexed without reading its attributes.
-    #[must_use]
-    pub fn indexes_label(
+    /// The labels (node) or types (edge) some column indexes an attribute of, once per column.
+    /// Lets a write skip an entity none of whose labels is indexed without reading its attributes.
+    pub fn indexed_labels(
         &self,
         entity: EntityType,
-        label: &ArcStr,
-    ) -> bool {
-        self.columns(entity).keys().any(|(l, _)| l == label)
+    ) -> impl Iterator<Item = &ArcStr> {
+        self.columns(entity).keys().map(|(label, _)| label)
     }
 
     /// Number of index columns (node + edge).
