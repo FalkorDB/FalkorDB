@@ -94,7 +94,12 @@ const RADIUS_SLACK_REL: f64 = 1e-6;
 
 /// Ceiling on the intervals one cover may produce. Reaching it stops the refinement and emits the
 /// cell whole, which widens the superset rather than dropping anything.
-const MAX_RANGES: usize = 32;
+///
+/// A cost knob: more intervals are more cursor descents, fewer are more candidates for the filter.
+/// Measured on 1M points over a 24° x 58° box (p50, 300 random centres), going from 32 to 64 cut
+/// a 50 km search by 14%, a 200 km one by 18% and a 50 km edge search by 21%, with 1-10 km searches
+/// unchanged. 128 gained a few percent more on the large radii and lost as much on the small ones.
+const MAX_RANGES: usize = 64;
 
 /// The quantisation grid: latitude spans 180°, longitude 360°, each across the whole `u32` range.
 /// One step is ~4.2e-8° — about 4.7 mm of latitude.

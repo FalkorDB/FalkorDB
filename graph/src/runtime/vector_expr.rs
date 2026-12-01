@@ -241,6 +241,17 @@ impl<'a> VectorEval<'a> {
                 arithmetic(op, lhs, rhs, len)
             }
             ExprIR::Case { has_subject } => self.eval_case(*has_subject, node, batch, rows),
+            // A map or list literal that reads nothing from the row is one value for the whole
+            // batch. Built once, it is a `Scalar`, so a function over it folds too
+            // ([`eval_function`](Self::eval_function)): `distance(n.loc, point({latitude: 37,
+            // longitude: -96}))` built the map and called `point()` on every row, which cost 2.6x
+            // the filter's time over 1M rows next to the same query with the point as `$c`.
+            ExprIR::Map | ExprIR::List if len > 0 && is_row_independent(node) => {
+                let view = BatchRow::new(batch, rows[0]);
+                let value =
+                    ExprEval::from_runtime(self.runtime).eval_node(node, Some(&view), None)?;
+                Ok(ExprColumn::Scalar(value))
+            }
             op if node.num_children() == 2 && CmpOp::from_expr_ir(op).is_some() => {
                 let cmp = CmpOp::from_expr_ir(op).expect("guarded by the match arm");
                 let lhs = self.eval(&node.child(0), batch, rows)?;
@@ -719,6 +730,54 @@ impl<'a> VectorEval<'a> {
             out.push(eval.eval_node(node, Some(&view), None)?);
         }
         Ok(ExprColumn::Values(out))
+    }
+}
+
+/// Whether `node` evaluates to the same value on every row: built only from constants, parameters,
+/// map and list literals, operators whose value is a function of their operands alone (`-96`,
+/// `3 + 4`, `CASE`), and calls that [`VectorEval::eval_function`] folds — deterministic,
+/// non-aggregating, non-writing, with at least one argument (which keeps `rand()` per row) — over
+/// such operands. Anything that reads a variable, a property or the graph is not.
+fn is_row_independent(node: &ExprNode<'_>) -> bool {
+    match node.data() {
+        ExprIR::Constant(_) | ExprIR::Parameter(_) => true,
+        ExprIR::Negate
+        | ExprIR::Add
+        | ExprIR::Sub
+        | ExprIR::Mul
+        | ExprIR::Div
+        | ExprIR::Pow
+        | ExprIR::Modulo
+        | ExprIR::Not
+        | ExprIR::And
+        | ExprIR::Or
+        | ExprIR::Xor
+        | ExprIR::Eq
+        | ExprIR::Neq
+        | ExprIR::Lt
+        | ExprIR::Gt
+        | ExprIR::Le
+        | ExprIR::Ge
+        | ExprIR::In
+        | ExprIR::GetElement
+        | ExprIR::GetElements
+        | ExprIR::Paren
+        | ExprIR::Case { .. } => node.children().all(|child| is_row_independent(&child)),
+        ExprIR::Map => node.children().all(|entry| {
+            matches!(entry.data(), ExprIR::Constant(Value::String(_)))
+                && entry.num_children() == 1
+                && is_row_independent(&entry.child(0))
+        }),
+        ExprIR::List => node.children().all(|item| is_row_independent(&item)),
+        ExprIR::FuncInvocation(func) => {
+            !matches!(func.fn_type, FnType::Aggregation { .. })
+                && func.struct_fn.is_none()
+                && !func.write
+                && !func.non_deterministic
+                && node.num_children() > 0
+                && node.children().all(|arg| is_row_independent(&arg))
+        }
+        _ => false,
     }
 }
 
