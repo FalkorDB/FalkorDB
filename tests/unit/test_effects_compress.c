@@ -341,7 +341,8 @@ void test_short_expansion_is_still_a_mismatch() {
 	TEST_ASSERT(EffectsV3_MaybeCompress(&p, &len, 64) == true);
 
 	// claim it expands to one byte MORE than it really does
-	uint32_t declared = (uint32_t)p[2] | ((uint32_t)(unsigned char)p[3] << 8)
+	uint32_t declared = (uint32_t)(unsigned char)p[2]
+	                  | ((uint32_t)(unsigned char)p[3] << 8)
 	                  | ((uint32_t)(unsigned char)p[4] << 16)
 	                  | ((uint32_t)(unsigned char)p[5] << 24);
 	declared += 1;
