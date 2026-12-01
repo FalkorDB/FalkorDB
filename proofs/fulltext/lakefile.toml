@@ -1,0 +1,5 @@
+name = "falkor-fulltext"
+defaultTargets = ["FalkorFulltext"]
+
+[[lean_lib]]
+name = "FalkorFulltext"

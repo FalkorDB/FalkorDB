@@ -58,3 +58,4 @@ where it applies: `Correction (YYYY-MM-DD): <what was wrong, and what is right>`
 | ADR | Decision | Status |
 |---|---|---|
 | [0001](0001-claims-first.md) | State a feature's claims, in English and in Lean, before building it | Accepted |
+| [0002](0002-native-fulltext-index.md) | Replace RediSearch's full-text index with a native index versioned with the graph | Proposed |
