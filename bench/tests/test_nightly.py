@@ -528,6 +528,9 @@ class RunPage(Workspace):
         self.assertIn(
             "(incomplete: s09 did not complete; findings truncated: 50 of 61 kept) |", summary
         )
+        red["summary"] = "a long summary " * 30  # 450 characters, as kit allows up to 500
+        _, _, summary = self.summary(nightly("red", [red]))
+        self.assertIn("(incomplete: s09 did not complete;", summary)
 
     def test_a_red_check_lists_its_worst_regression_rows(self):
         rows = [
