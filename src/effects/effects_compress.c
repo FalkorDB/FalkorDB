@@ -112,8 +112,19 @@ bool EffectsV3_MaybeCompress
 
 	const char *records = buff + EFFECTS_V3_HEADER_LEN ;
 
-	size_t  bound = ZSTD_compressBound (records_len) ;
-	char   *frame = rm_malloc (bound) ;
+	size_t bound = ZSTD_compressBound (records_len) ;
+
+	// the bound is itself fallible: ZSTD_COMPRESSBOUND yields 0 at or above
+	// ZSTD_MAX_INPUT_SIZE and ZSTD_compressBound turns that into an error code,
+	// which read as a size is an enormous allocation. Unreachable on a 64-bit
+	// build, where the limit is 0xFF00FF00FF00FF00 and records_len is capped at
+	// UINT32_MAX six lines above - but the 32-bit limit is 0xFF00FF00, which
+	// that cap does not clear
+	if (ZSTD_isError (bound)) {
+		return false ;
+	}
+
+	char *frame = rm_malloc (bound) ;
 
 	// an uncompressed payload is always correct, so a failed allocation is a
 	// refusal rather than a failed write
