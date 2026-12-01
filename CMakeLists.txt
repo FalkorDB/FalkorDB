@@ -253,6 +253,85 @@ endif()
 # Source files and library
 #-----------------------------------------------------------------------------
 
+
+#-----------------------------------------------------------------------------
+# zstd, from deps/zstd (submodule, pinned to v1.5.7)
+#
+# Built here rather than through upstream's CMake so that three things are
+# explicit and verifiable: which sources compile, that every global is renamed,
+# and that the rename survives zstd's own #undef.
+#
+# WHY THE RENAME. GraphBLAS vendors its own zstd and exports ZSTD_isError,
+# FSE_isError, HUF_isError and g_debuglevel as defined globals. Linking both
+# copies unrenamed is a duplicate-symbol error. See src/util/zstd/PROVENANCE.md
+# for why we do not simply call GraphBLAS's copy - the short version is that it
+# routes zstd's allocator into GraphBLAS's own arena.
+#-----------------------------------------------------------------------------
+
+set(ZSTD_DIR ${root}/deps/zstd/lib)
+set(ZSTD_SYMBOLS ${root}/src/util/zstd/zstd_symbols.h)
+
+if(NOT EXISTS ${ZSTD_DIR}/zstd.h)
+    message(FATAL_ERROR
+        "deps/zstd is empty - run: git submodule update --init deps/zstd")
+endif()
+
+# dictBuilder, legacy and deprecated are never called; leaving them out is an
+# upstream-supported configuration, not a patch. ZSTD_MULTITHREAD is simply not
+# defined, which is upstream's default and leaves the worker pool out.
+#
+# CONFIGURE_DEPENDS because the submodule pointer moves on its own: the weekly
+# Submodule Update workflow opens a PR bumping zstd to the latest release. A
+# plain GLOB is evaluated once and would quietly skip a file that release adds.
+file(GLOB ZSTD_SOURCES CONFIGURE_DEPENDS
+    ${ZSTD_DIR}/common/*.c
+    ${ZSTD_DIR}/compress/*.c
+    ${ZSTD_DIR}/decompress/*.c)
+
+# zstdmt_compress.c is the worker-pool front end. ZSTD_MULTITHREAD is not
+# defined so its bodies are inert, but it still emits ZSTDMT_* globals; leaving
+# it out keeps the symbol surface to what we actually call.
+list(REMOVE_ITEM ZSTD_SOURCES ${ZSTD_DIR}/compress/zstdmt_compress.c)
+
+# zstd_common.c does '#undef ZSTD_isError' before defining the exported
+# function, which drops our rename macro along with zstd's own and would emit
+# an unprefixed ZSTD_isError - one of the four that collide. The submodule is
+# not edited; a copy with the rename re-applied after the undef is generated
+# into the build tree and compiled in its place.
+set(ZSTD_COMMON_SRC   ${ZSTD_DIR}/common/zstd_common.c)
+set(ZSTD_COMMON_FIXED ${CMAKE_BINARY_DIR}/zstd_patched/zstd_common.c)
+list(REMOVE_ITEM ZSTD_SOURCES ${ZSTD_COMMON_SRC})
+
+add_custom_command(
+    OUTPUT ${ZSTD_COMMON_FIXED}
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/zstd_patched
+    COMMAND sed -e "s|^#undef ZSTD_isError.*|&\\n#define ZSTD_isError FDB_ZSTD_isError|"
+            ${ZSTD_COMMON_SRC} > ${ZSTD_COMMON_FIXED}
+    DEPENDS ${ZSTD_COMMON_SRC}
+    COMMENT "zstd: re-applying the rename after zstd_common.c's #undef"
+    VERBATIM)
+
+add_library(fdb_zstd STATIC ${ZSTD_SOURCES} ${ZSTD_COMMON_FIXED})
+set_target_properties(fdb_zstd PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(fdb_zstd PUBLIC ${ZSTD_DIR})
+# the patched zstd_common.c is compiled from the build tree, so it needs its
+# own siblings on the include path rather than next to it
+target_include_directories(fdb_zstd PRIVATE ${ZSTD_DIR}/common)
+# -include puts the rename in front of every translation unit, including any
+# file a future version adds, which a hand-maintained list would miss.
+target_compile_options(fdb_zstd PRIVATE -include ${ZSTD_SYMBOLS})
+# understood and documented in PROVENANCE.md: zstd_internal.h re-macros three
+# isError names "for inlining", which redefines the rename macro below them.
+target_compile_options(fdb_zstd PRIVATE -Wno-macro-redefined)
+
+# The rename is only as good as the proof that nothing escaped it. An escapee
+# is a duplicate-symbol error against GraphBLAS's zstd at best, and a silent
+# merge with it at worst, so this fails the build rather than warning.
+add_custom_command(TARGET fdb_zstd POST_BUILD
+    COMMAND ${root}/src/util/zstd/check_symbols.sh $<TARGET_FILE:fdb_zstd>
+    COMMENT "zstd: checking every global is FDB_-prefixed"
+    VERBATIM)
+
 file(GLOB_RECURSE SOURCES "src/*.c")
 
 add_library(falkordb SHARED ${SOURCES})
@@ -351,7 +430,7 @@ endif()
 add_dependencies(falkordb redisearch-static)
 
 target_link_options(falkordb PRIVATE ${CMAKE_LD_FLAGS_LIST} ${CMAKE_SO_LD_FLAGS_LIST})
-target_link_libraries(falkordb PRIVATE ${FALKORDB_LIBS} ${CMAKE_LD_LIBS})
+target_link_libraries(falkordb PRIVATE fdb_zstd ${FALKORDB_LIBS} ${CMAKE_LD_LIBS})
 
 # Extract debug symbols and strip the binary for non-debug Linux builds
 # This reduces binary size significantly while preserving debug info in a separate .debug file
