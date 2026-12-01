@@ -63,8 +63,8 @@ use geo::{Contains, Destination, HaversineMeasure, Intersects, Point as GeoPoint
 use super::docs::DocIter;
 use super::encode::{ColumnKey, KeyKind};
 use super::numeric::{KeySet, Tree, add_sorted, docs_in, remove_sorted};
-use super::tuples::EncodedTuples;
 use super::range::RangeKind;
+use super::tuples::EncodedTuples;
 use crate::runtime::value::{Point, Value};
 
 /// The sphere the bounding box is drawn on: FalkorDB's earth radius, the one
