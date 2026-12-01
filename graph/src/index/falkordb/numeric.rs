@@ -10,15 +10,14 @@
 //! see a torn write. The trees' roots live on the graph version itself — see
 //! [`FalkorDbIndex`](super::falkordb_index::FalkorDbIndex).
 
-use std::ops::{Index, IndexMut};
+#[cfg(test)]
 use std::sync::Arc;
 
-use rustc_hash::FxHashSet;
-
-use super::data_structures::cow_btree::StrRanges;
 use super::data_structures::cow_btree::{CowBTree, RangeIter};
+use super::docs::DocIter;
 use super::encode::{self, ColumnKey, KeyKind, encode_numeric};
 use super::range::RangeKind;
+use super::tuples::EncodedTuples;
 use crate::runtime::value::Value;
 
 /// Tree fan-out. Fixed at the tuned default for now; a future step can make the
@@ -34,103 +33,7 @@ const DOC_BYTES: usize = 8;
 pub(super) type Tree = CowBTree<LEAF_MAX, BRANCH_MAX, DOC_BYTES>;
 
 /// Lazy iterator of matching entity ids, yielded in `(value, id)` order.
-type TreeIter = RangeIter<LEAF_MAX, BRANCH_MAX, DOC_BYTES>;
-
-/// Lazy iterator of matching entity ids.
-///
-/// `One` is a single cursor over a contiguous key range. `Many` chains several — the shape an
-/// `IN [...]` union takes, one cursor per distinct member. An enum rather than a boxed trait
-/// object because the scan op already boxes the result once; a second layer of dynamic dispatch
-/// per id would be pure overhead.
-///
-/// The chain is *not* merged into id order. Order is deliberately unspecified here: Cypher
-/// guarantees none without `ORDER BY`, and a merge would cost a comparison per id and force every
-/// branch to stay live. Nothing downstream may assume sortedness.
-pub enum DocIter {
-    One(TreeIter),
-    Many(UnionIter),
-    /// A cursor per key window, chained: a geo cell cover.
-    Windows(WindowIter),
-    /// An already-materialised doc set — an intersection, which cannot be produced lazily from
-    /// value-ordered streams. Distinct by construction.
-    Set(std::collections::hash_set::IntoIter<u64>),
-    /// Several streams chained: a union across columns, where a doc may satisfy several members
-    /// and is yielded once (a set of the docs yielded so far is kept), or the kinds of one
-    /// column, whose streams share no doc and keep nothing ([`DistinctIter::disjoint`]).
-    Distinct(DistinctIter),
-    /// A tag tree's key ranges, one cursor after another ([`StrRanges`]). Boxed: inline it is the
-    /// largest variant, and the size it adds to every `DocIter` measurably slows numeric scans.
-    Strings(Box<StrRanges>),
-}
-
-impl Iterator for DocIter {
-    type Item = u64;
-
-    fn next(&mut self) -> Option<u64> {
-        match self {
-            Self::One(it) => it.next(),
-            Self::Many(it) => it.next(),
-            Self::Windows(it) => it.next(),
-            Self::Set(it) => it.next(),
-            Self::Distinct(it) => it.next(),
-            Self::Strings(it) => it.next(),
-        }
-    }
-}
-
-/// Doc streams read one after another, each doc yielded once.
-///
-/// **Lazy**: a stream is read only once the ones before it are exhausted, so a `LIMIT` stops the
-/// union early. Unless the streams are known to be disjoint ([`DistinctIter::disjoint`]), a set
-/// holds the docs yielded so far, which is what deduplication needs — a doc matching several
-/// members is one row in Cypher — and nothing it has not yielded.
-pub struct DistinctIter {
-    streams: std::vec::IntoIter<DocIter>,
-    current: Option<Box<DocIter>>,
-    seen: FxHashSet<u64>,
-    /// Whether a doc is remembered and skipped when a later stream repeats it.
-    dedupe: bool,
-}
-
-impl DistinctIter {
-    /// A union of `streams`, read in order.
-    #[must_use]
-    pub(super) fn new(streams: Vec<DocIter>) -> Self {
-        Self {
-            streams: streams.into_iter(),
-            current: None,
-            seen: FxHashSet::default(),
-            dedupe: true,
-        }
-    }
-
-    /// `streams` read in order and known to hold no doc in common: chained, with nothing retained.
-    #[must_use]
-    pub(super) fn disjoint(streams: Vec<DocIter>) -> Self {
-        Self {
-            dedupe: false,
-            ..Self::new(streams)
-        }
-    }
-}
-
-impl Iterator for DistinctIter {
-    type Item = u64;
-
-    fn next(&mut self) -> Option<u64> {
-        loop {
-            if let Some(current) = self.current.as_mut() {
-                for doc in current.by_ref() {
-                    if !self.dedupe || self.seen.insert(doc) {
-                        return Some(doc);
-                    }
-                }
-            }
-            // Current stream exhausted (or not started): move to the next one.
-            self.current = Some(Box::new(self.streams.next()?));
-        }
-    }
-}
+pub(super) type TreeIter = RangeIter<LEAF_MAX, BRANCH_MAX, DOC_BYTES>;
 
 /// The keys a numeric predicate selects: what a column looks up to answer it, and what a scan
 /// standing in for a column still building checks each entity's key against.
@@ -314,8 +217,9 @@ impl Iterator for UnionIter {
 
 /// The cursor chain behind a set of key windows.
 ///
-/// [`UnionIter`] with a window per member rather than a key, and for the same reasons one cursor at a time over a pinned snapshot. Windows are
-/// disjoint, so a doc stored under one key is reached once.
+/// [`UnionIter`] with a window per member rather than a key, and for the same reasons one cursor
+/// at a time over a pinned snapshot. Windows are disjoint, so a doc stored under one key is
+/// reached once.
 pub struct WindowIter {
     tree: Tree,
     windows: std::vec::IntoIter<(u64, u64)>,
@@ -332,130 +236,6 @@ impl Iterator for WindowIter {
             }
             let (lo, hi) = self.windows.next()?;
             self.current = Some(self.tree.range(lo, hi));
-        }
-    }
-}
-
-/// Encoded `(key, doc)` tuples for one column, kept apart by [`KeyKind`]: what everything that
-/// moves a column's tuples in encoded form carries (a unit of work's collapsed adds and removes,
-/// an indexer batch).
-///
-/// Indexed by the kind (`tuples[KeyKind::Array]`), so a tuple always goes back into the tree it
-/// came from. A flat list would lose which tree each tuple belongs in, and a kind stored on every
-/// tuple would cost 8 more bytes per tuple for what the position already says.
-///
-/// The tag kinds' tuples are carried by their **string** ([`tags`](Self::tags)), the key a tag tree
-/// stores. Their `u64` shares stay empty.
-#[derive(Default, Debug, Clone, PartialEq, Eq)]
-pub struct EncodedTuples {
-    by_kind: [Vec<(u64, u64)>; KeyKind::ALL.len()],
-    /// `(string, doc)` tuples of [`KeyKind::Tag`] and [`KeyKind::TagArray`], in that order.
-    tags: [Vec<(Arc<String>, u64)>; 2],
-}
-
-impl Index<KeyKind> for EncodedTuples {
-    type Output = Vec<(u64, u64)>;
-
-    fn index(
-        &self,
-        kind: KeyKind,
-    ) -> &Self::Output {
-        &self.by_kind[kind as usize]
-    }
-}
-
-impl IndexMut<KeyKind> for EncodedTuples {
-    fn index_mut(
-        &mut self,
-        kind: KeyKind,
-    ) -> &mut Self::Output {
-        &mut self.by_kind[kind as usize]
-    }
-}
-
-impl EncodedTuples {
-    /// Tuples of scalar values only: the shape a column holding no list values produces.
-    #[must_use]
-    pub fn scalars(scalar: Vec<(u64, u64)>) -> Self {
-        let mut tuples = Self::default();
-        tuples[KeyKind::Scalar] = scalar;
-        tuples
-    }
-
-    /// The `(string, doc)` tuples of tag kind `kind`.
-    #[must_use]
-    pub fn tags(
-        &self,
-        kind: KeyKind,
-    ) -> &Vec<(Arc<String>, u64)> {
-        &self.tags[Self::tag_slot(kind)]
-    }
-
-    /// Add the tuple `(key, doc)` to the tuples of `kind`.
-    pub fn push(
-        &mut self,
-        kind: KeyKind,
-        key: ColumnKey,
-        doc: u64,
-    ) {
-        match (kind, key) {
-            (KeyKind::Scalar | KeyKind::Array | KeyKind::Geo, ColumnKey::Encoded(key)) => {
-                self[kind].push((key, doc));
-            }
-            (KeyKind::Tag | KeyKind::TagArray, ColumnKey::Tag(s)) => {
-                self.tags[Self::tag_slot(kind)].push((s, doc));
-            }
-            _ => unreachable!("a key of the kind's own type"),
-        }
-    }
-
-    fn tag_slot(kind: KeyKind) -> usize {
-        match kind {
-            KeyKind::Tag => 0,
-            KeyKind::TagArray => 1,
-            _ => unreachable!("only the tag kinds are carried by string"),
-        }
-    }
-
-    /// Whether there are no tuples of any kind.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.by_kind.iter().all(Vec::is_empty) && self.tags.iter().all(Vec::is_empty)
-    }
-
-    /// How many tuples there are, of every kind.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.by_kind.iter().map(Vec::len).sum::<usize>()
-            + self.tags.iter().map(Vec::len).sum::<usize>()
-    }
-
-    /// Empty the tuples, keeping their capacity for reuse.
-    pub fn clear(&mut self) {
-        self.by_kind.iter_mut().for_each(Vec::clear);
-        self.tags.iter_mut().for_each(Vec::clear);
-    }
-
-    /// Keep only the tuples of the docs `keep` accepts, of every kind.
-    pub fn retain_docs(
-        &mut self,
-        mut keep: impl FnMut(u64) -> bool,
-    ) {
-        for tuples in &mut self.by_kind {
-            tuples.retain(|&(_, doc)| keep(doc));
-        }
-        for tuples in &mut self.tags {
-            tuples.retain(|&(_, doc)| keep(doc));
-        }
-    }
-
-    /// Sort each kind's `u64` tuples ascending and drop duplicates: the **sorted and unique** shape
-    /// a tree's bulk build requires. The tag tuples are left alone: the tag kind sorts them as its
-    /// keys.
-    pub fn sort_dedup(&mut self) {
-        for tuples in &mut self.by_kind {
-            tuples.sort_unstable();
-            tuples.dedup();
         }
     }
 }
@@ -739,7 +519,12 @@ mod tests {
     use super::super::range::RangeIndex;
     use super::*;
     use crate::index::IndexQuery;
+    use arcstr::ArcStr;
     use std::iter::once;
+
+    fn ids(it: DocIter) -> Vec<u64> {
+        it.collect()
+    }
 
     /// Every kind's encoded tuple lands in its own slot, geo included: `push` panicked on a
     /// geo tuple, so writing or building any point under the native index crashed the server.
@@ -753,32 +538,8 @@ mod tests {
         assert_eq!(tuples[KeyKind::Array].len(), 0);
     }
 
-    /// A union across columns reads its streams one after another and yields each doc once,
-    /// holding only what it has yielded: `LIMIT 1` reads one row of the first stream.
-    #[test]
-    fn a_distinct_union_is_lazy_and_dedups() {
-        let set = |ids: &[u64]| {
-            DocIter::Set(
-                ids.iter()
-                    .copied()
-                    .collect::<std::collections::HashSet<_>>()
-                    .into_iter(),
-            )
-        };
-        let mut u = DistinctIter::new(vec![set(&[1]), set(&[1, 2]), set(&[3])]);
-        assert_eq!(u.next(), Some(1));
-        assert_eq!(u.streams.len(), 2, "the later streams are untouched");
-        let mut rest: Vec<u64> = u.collect();
-        rest.sort_unstable();
-        assert_eq!(rest, vec![2, 3], "1 is not yielded twice");
-    }
-
-    fn ids(it: DocIter) -> Vec<u64> {
-        it.collect()
-    }
-
-    fn attr() -> Arc<String> {
-        Arc::new("v".to_string())
+    fn attr() -> ArcStr {
+        ArcStr::from("v")
     }
 
     fn eq(value: Value) -> IndexQuery<Value> {
@@ -930,7 +691,7 @@ mod tests {
     #[test]
     fn non_numeric_and_nan_are_not_indexed() {
         let mut idx = RangeIndex::new();
-        idx.add(&Value::String(Arc::new("hi".to_string())), 1); // skipped
+        idx.add(&Value::String(ArcStr::from("hi")), 1); // skipped
         idx.add(&Value::Float(f64::NAN), 2); // skipped
         idx.add(&Value::Int(7), 3);
         assert!(!idx.is_empty());
@@ -971,7 +732,7 @@ mod tests {
     #[test]
     fn query_dispatches_leaf_predicates() {
         let idx = sample();
-        let key = Arc::new("x".to_string());
+        let key = ArcStr::from("x");
         let eq = IndexQuery::Equal {
             key: key.clone(),
             value: Value::Int(20),
@@ -991,11 +752,11 @@ mod tests {
         assert!(
             idx.query(&IndexQuery::And(vec![
                 IndexQuery::Equal {
-                    key: Arc::new("a".to_string()),
+                    key: ArcStr::from("a"),
                     value: Value::Int(1),
                 },
                 IndexQuery::Equal {
-                    key: Arc::new("b".to_string()),
+                    key: ArcStr::from("b"),
                     value: Value::Int(2),
                 },
             ]))
@@ -1012,7 +773,7 @@ mod tests {
             (Value::Int(20), 3),
             (Value::Float(15.5), 4),
             (Value::Int(10), 5),
-            (Value::String(Arc::new("skip".to_string())), 6), // non-numeric → dropped
+            (Value::String(ArcStr::from("skip")), 6), // non-numeric → dropped
         ];
 
         // add_batch == repeated add
@@ -1039,7 +800,7 @@ mod tests {
 
     /// `n.a IN [...]` as the scan op hands it over: one attribute and a list of values.
     fn in_list(
-        attr: &Arc<String>,
+        attr: &ArcStr,
         values: impl IntoIterator<Item = Value>,
     ) -> IndexQuery<Value> {
         IndexQuery::InList {
@@ -1069,7 +830,7 @@ mod tests {
     /// members it cannot index (`IN [date(..)]`), so "no rows" would be a wrong answer.
     #[test]
     fn in_list_serves_all_numeric_and_declines_mixed_or_empty() {
-        let attr = Arc::new("v".to_string());
+        let attr = ArcStr::from("v");
         let idx = ten_twenty_thirty();
 
         assert_eq!(
@@ -1113,7 +874,7 @@ mod tests {
     /// whole `OR`: a range, an empty list, a list holding a non-numeric value.
     #[test]
     fn or_serves_equalities_and_lists_on_one_attribute() {
-        let attr = Arc::new("v".to_string());
+        let attr = ArcStr::from("v");
         let eq = |v: i64| IndexQuery::Equal {
             key: attr.clone(),
             value: Value::Int(v),
@@ -1187,8 +948,8 @@ mod tests {
     #[test]
     fn or_declines_members_targeting_different_attributes() {
         let idx = column(&[(Value::Int(1), 10u64), (Value::Int(2), 20)]);
-        let (a, b) = (Arc::new("a".to_string()), Arc::new("b".to_string()));
-        let eq = |attr: &Arc<String>, v: i64| IndexQuery::Equal {
+        let (a, b) = (ArcStr::from("a"), ArcStr::from("b"));
+        let eq = |attr: &ArcStr, v: i64| IndexQuery::Equal {
             key: attr.clone(),
             value: Value::Int(v),
         };
@@ -1220,7 +981,7 @@ mod tests {
     /// snapshots — before the first row, which a `LIMIT` then throws away.
     #[test]
     fn union_builds_no_cursor_before_the_first_row() {
-        let attr = Arc::new("v".to_string());
+        let attr = ArcStr::from("v");
         let values: Vec<(Value, u64)> = (0..100u64).map(|i| (Value::Int(i as i64), i)).collect();
         let idx = column(&values);
 
@@ -1244,7 +1005,7 @@ mod tests {
     /// half-visible: invisible to members already started, visible to the rest.
     #[test]
     fn union_pins_one_snapshot_across_lazily_built_cursors() {
-        let attr = Arc::new("v".to_string());
+        let attr = ArcStr::from("v");
         let mut idx = RangeIndex::new();
         idx.add(&Value::Int(1), 1);
         idx.add(&Value::Int(2), 2);
@@ -1274,7 +1035,7 @@ mod tests {
     }
 
     fn contains(
-        attr: &Arc<String>,
+        attr: &ArcStr,
         v: i64,
     ) -> IndexQuery<Value> {
         IndexQuery::ArrayContains {
@@ -1292,7 +1053,7 @@ mod tests {
     /// row would reach the caller.
     #[test]
     fn a_scalar_and_a_list_element_do_not_share_a_tree() {
-        let attr = Arc::new("v".to_string());
+        let attr = ArcStr::from("v");
         let mut idx = RangeIndex::new();
         idx.add(&Value::Int(1), 10); // scalar 1
         idx.add(&ints(&[1, 2]), 20); // list [1, 2]
@@ -1335,7 +1096,7 @@ mod tests {
     /// value happened to list the same number.
     #[test]
     fn every_element_is_indexed_once() {
-        let attr = Arc::new("v".to_string());
+        let attr = ArcStr::from("v");
         let mut idx = RangeIndex::new();
         idx.add(&ints(&[1, 1, 2]), 7);
         assert_eq!(
@@ -1369,10 +1130,10 @@ mod tests {
     /// scalar.
     #[test]
     fn a_list_indexes_only_its_numeric_elements() {
-        let attr = Arc::new("v".to_string());
+        let attr = ArcStr::from("v");
         let mixed = list([
             Value::Int(4),
-            Value::String(Arc::new("x".to_string())),
+            Value::String(ArcStr::from("x")),
             Value::Date(0),
             Value::Float(f64::NAN),
             ints(&[5]),
@@ -1400,7 +1161,7 @@ mod tests {
     /// would build a column that answers `IN` with nothing.
     #[test]
     fn an_encoded_batch_fills_both_trees() {
-        let attr = Arc::new("v".to_string());
+        let attr = ArcStr::from("v");
         let eq = |v: i64| IndexQuery::Equal {
             key: attr.clone(),
             value: Value::Int(v),
@@ -1444,7 +1205,7 @@ mod tests {
     /// nothing re-checks the index's answer, so the stale tuple becomes a wrong row.
     #[test]
     fn a_value_changing_kind_moves_between_trees() {
-        let attr = Arc::new("v".to_string());
+        let attr = ArcStr::from("v");
         let eq = |v: i64| IndexQuery::Equal {
             key: attr.clone(),
             value: Value::Int(v),
@@ -1508,7 +1269,7 @@ mod tests {
     /// expressions it cannot compare. Here they are concrete.
     #[test]
     fn same_key_conjunctions_fold_to_one_window() {
-        let attr = Arc::new("v".to_string());
+        let attr = ArcStr::from("v");
         let idx = column(&[
             (Value::Int(1), 1u64),
             (Value::Int(5), 5),
@@ -1620,7 +1381,7 @@ mod tests {
     fn unservable_conjunctions_are_declined() {
         let idx = column(&[(Value::Int(1), 1u64)]);
         let eq = |attr: &str, v: i64| IndexQuery::Equal {
-            key: Arc::new(attr.to_string()),
+            key: ArcStr::from(attr),
             value: Value::Int(v),
         };
         assert!(
@@ -1632,7 +1393,7 @@ mod tests {
             idx.query(&IndexQuery::And(vec![
                 eq("a", 1),
                 IndexQuery::Equal {
-                    key: Arc::new("a".to_string()),
+                    key: ArcStr::from("a"),
                     value: Value::List(Arc::new(once(Value::Int(1)).collect())),
                 },
             ]))

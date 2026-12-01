@@ -18,15 +18,17 @@
 //! because there is no other index to try. The three outcomes are kept apart deliberately: an empty
 //! answer that should have been a decline is exactly how an unimplemented kind hides.
 
-use std::sync::Arc;
+use arcstr::ArcStr;
 use std::{iter, slice};
 
 use rustc_hash::FxHashSet;
 
+use super::docs::{DistinctIter, DocIter};
 use super::encode::{ColumnKey, KeyKind, encode_numeric};
 use super::geo::{GeoIndex, cover_of};
-use super::numeric::{DistinctIter, DocIter, EncodedTuples, KeySet, NumericIndex};
+use super::numeric::{KeySet, NumericIndex};
 use super::tag::{StrSel, TagIndex};
+use super::tuples::EncodedTuples;
 use crate::index::IndexQuery;
 use crate::runtime::value::Value;
 
@@ -105,7 +107,7 @@ pub trait RangeKind {
 enum Kind<'a> {
     Numeric,
     /// A string, which the tag kind holds.
-    Tag(&'a Arc<String>),
+    Tag(&'a ArcStr),
     /// A point, which the geo kind holds.
     Geo,
 }
@@ -524,7 +526,7 @@ impl Selection {
 #[derive(Default)]
 struct EqualValues {
     keys: Vec<u64>,
-    strings: Vec<Arc<String>>,
+    strings: Vec<ArcStr>,
     cells: Vec<u64>,
 }
 
@@ -600,7 +602,7 @@ fn on_one_attribute(queries: &[&IndexQuery<Value>]) -> bool {
 /// column, where the kinds live.
 pub(super) fn attributes_of<'a>(
     query: &'a IndexQuery<Value>,
-    out: &mut Vec<&'a Arc<String>>,
+    out: &mut Vec<&'a ArcStr>,
 ) -> bool {
     match query {
         IndexQuery::Equal { key, .. }
@@ -888,7 +890,7 @@ impl RangeIndex {
         tuples.extend(
             tag.tuples()
                 .into_iter()
-                .map(|(kind, s, doc)| (kind, ColumnKey::Tag(Arc::new(s)), doc)),
+                .map(|(kind, s, doc)| (kind, ColumnKey::Tag(ArcStr::from(s)), doc)),
         );
         tuples
     }
@@ -930,10 +932,11 @@ mod tests {
     use super::*;
     use crate::graph::graph::{NodeId, RelationshipId};
     use crate::runtime::value::Point;
+    use std::sync::Arc;
     use thin_vec::ThinVec;
 
-    fn attr() -> Arc<String> {
-        Arc::new("v".to_string())
+    fn attr() -> ArcStr {
+        ArcStr::from("v")
     }
 
     fn eq(value: Value) -> IndexQuery<Value> {
@@ -989,7 +992,7 @@ mod tests {
             (Value::Float(2.5), 2),
             (Value::Int(7), 3),
             (list(vec![Value::Int(1), Value::Int(9)]), 4),
-            (Value::String(Arc::new("x".to_string())), 5),
+            (Value::String(ArcStr::from("x")), 5),
             (list(vec![Value::Int(1), Value::Int(7)]), 6),
         ];
         let mut idx = RangeIndex::new();
@@ -1133,7 +1136,7 @@ mod tests {
     }
 
     fn s(x: &str) -> Value {
-        Value::String(Arc::new(x.to_string()))
+        Value::String(ArcStr::from(x))
     }
 
     fn range_ex(
@@ -1439,7 +1442,7 @@ mod tests {
             Value::Float(2.5),
             Value::Float(-0.0),
             Value::Float(f64::NAN),
-            Value::String(Arc::new("x".to_string())),
+            Value::String(ArcStr::from("x")),
             list(vec![Value::Int(1)]),
             Value::Map(Arc::default()),
             Value::Node(NodeId::from(1)),

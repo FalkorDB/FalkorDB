@@ -60,8 +60,10 @@ use std::convert::Infallible;
 
 use geo::{Contains, Destination, HaversineMeasure, Intersects, Point as GeoPoint, Rect, coord};
 
+use super::docs::DocIter;
 use super::encode::{ColumnKey, KeyKind};
-use super::numeric::{DocIter, EncodedTuples, KeySet, Tree, add_sorted, docs_in, remove_sorted};
+use super::numeric::{KeySet, Tree, add_sorted, docs_in, remove_sorted};
+use super::tuples::EncodedTuples;
 use super::range::RangeKind;
 use crate::runtime::value::{Point, Value};
 
@@ -477,7 +479,7 @@ mod tests {
     use super::super::range::RangeIndex;
     use super::*;
     use crate::index::IndexQuery;
-    use std::sync::Arc;
+    use arcstr::ArcStr;
 
     /// The points within `radius_m` of `centre`, as a query reaches them: `distance(n.v, centre) <
     /// radius_m`.
@@ -488,7 +490,7 @@ mod tests {
     ) -> Vec<u64> {
         ids(idx
             .query(&IndexQuery::Point {
-                key: Arc::new("v".to_string()),
+                key: ArcStr::from("v"),
                 point: Value::Point(centre.clone()),
                 radius: Value::Float(radius_m),
             })
@@ -502,7 +504,7 @@ mod tests {
     ) -> Vec<u64> {
         ids(idx
             .query(&IndexQuery::Equal {
-                key: Arc::new("v".to_string()),
+                key: ArcStr::from("v"),
                 value: value.clone(),
             })
             .expect("a point equality is served"))
