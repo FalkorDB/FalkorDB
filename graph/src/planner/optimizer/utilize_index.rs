@@ -450,7 +450,10 @@ impl Optimizer {
             self.extract_attribute_from_subtree(filter, child_0_idx),
             self.extract_attribute_from_subtree(filter, child_1_idx),
         ) {
-            (Some(_), None) if is_property_of(filter, child_0_idx, subject.alias(), attr) => {
+            (Some(_), None)
+                if bare_property_of(filter, child_0_idx, subject.alias()).as_ref()
+                    == Some(attr) =>
+            {
                 Some((
                     subject.clone(),
                     label,
@@ -461,7 +464,10 @@ impl Optimizer {
                     },
                 ))
             }
-            (None, Some(_)) if is_property_of(filter, child_1_idx, subject.alias(), attr) => {
+            (None, Some(_))
+                if bare_property_of(filter, child_1_idx, subject.alias()).as_ref()
+                    == Some(attr) =>
+            {
                 Some((
                     subject.clone(),
                     label,
@@ -475,19 +481,6 @@ impl Optimizer {
             _ => None,
         }
     }
-}
-
-/// Whether the expression at `idx` is `alias.attr` itself, not an expression over it.
-fn is_property_of(
-    tree: &DynTree<ExprIR<Variable>>,
-    idx: NodeIdx<Dyn<ExprIR<Variable>>>,
-    alias: &Variable,
-    attr: &ArcStr,
-) -> bool {
-    let node = tree.node(idx);
-    matches!(node.data(), ExprIR::Property(a) if a == attr)
-        && node.num_children() == 1
-        && matches!(node.child(0).data(), ExprIR::Variable(v) if v == alias)
 }
 
 /// Merges two index queries on the same attribute into a single Range query.
