@@ -121,8 +121,14 @@ floor(log2(2.5)) = 1. The first has freq 2 and 1, maxFreq 2, and the nearest `he
 
 [RS8]'s definition of `CalculateIDF` was not found in its tree (it is called from
 `iterators/inverted_index_iterator.c:463`); test15 passing on the Rust engine shows it still
-rounds down to a power of two. **Open question Q4** asks for it to be read before the scorer is
-built.
+rounds down to a power of two. FT-4 pins `floor(log2(...))`; B4's first task is to read
+`CalculateIDF` in [RS8] (it is generated or linked from outside `src/`), and a difference goes to a
+claims PR before the scorer is built.
+
+The port differs on purpose in one place: vector fields add nothing to `maxFreq` (FT-4). In
+RediSearch they do, because vector fields share the document; in the port they live in another
+index. On a label with both kinds the scores therefore differ from today's, and FT-7 compares only
+labels with no vector index.
 
 ### 2.4 The query language on this path
 
@@ -185,8 +191,9 @@ span bound holds.
 
 | | [RS2], C engine | [RS8], Rust engine | The port |
 |---|---|---|---|
-| Lowercasing | ASCII | Unicode | Unicode, as [RS8] (Q1) |
-| Query-side stemming language | always English | the index's | the index's (Q1) |
+| Lowercasing | ASCII | Unicode | Unicode, as [RS8] (Q1, decided) |
+| Query-side stemming language | always English | the index's | the index's (Q1, decided) |
+| Token cut | byte 128 | byte 128 | last character boundary at or before byte 128 (FT-5) |
 | Default scorer | TFIDF | BM25STD, forced to TFIDF | TFIDF |
 | Stopwords default | empty | empty | empty |
 
@@ -230,8 +237,10 @@ by id. The map type is open (Q2): `im::OrdMap`/`rpds::RedBlackTreeMap` with an `
 a two-level map of sealed sorted blocks plus a small head (the same shape as the postings).
 
 Expansion order must equal RediSearch's for `MAXEXPANSIONS` to pick the same 200 terms: its trie
-sorts by 16-bit rune, which is code-point order for the Basic Multilingual Plane. Characters
-outside it are an open edge (Q5).
+sorts by 16-bit rune, which is code-point order for the Basic Multilingual Plane. Terms with
+characters outside it are ordered by code point; where that orders them differently from
+RediSearch's runes, an expansion that hits the 200-term cap may keep different terms (decided:
+accepted, and excluded from FT-6's random corpora).
 
 ### 3.3 Documents
 
@@ -272,9 +281,14 @@ Docs        sorted entity ids, each with maxFreq; used by merge and by NOT/wildc
 Footer      checksum (xxh3) of the sections
 ```
 
-A segment never changes; its deleted entities are its `SegmentRef`'s `RoaringTreemap`, copied on
-write per commit that deletes from it. Readers skip whole blocks by their header before decoding
-(`skip_to`).
+A segment never changes; its deleted entities are its `SegmentRef`'s delete set. The delete set
+must be copy-on-write per 2^16-id container, not as a whole (FT-10): a commit that deletes from a
+large segment copies one container, not the whole set. `roaring`'s `RoaringTreemap` clones whole;
+the delete set is a persistent map from the high bits to `Arc<RoaringBitmap>` (or the same idea on
+`CowBTree`). Readers skip whole blocks by their header before decoding (`skip_to`).
+
+At most 128 full-text fields per index (field masks are `u128`); a 129th field is refused at
+`CREATE` (Q8).
 
 ### 3.7 Invariants
 
@@ -291,9 +305,13 @@ write per commit that deletes from it. Readers skip whole blocks by their header
 
 1. **Parse** (FT-6) the query string with a hand-written dialect-1 parser into an AST, expand
    words with the analyser (the stem in the index language, the phonetic term if a targeted field
-   is phonetic), and resolve field names to field ids. A tag, numeric or geo clause, an unknown
-   field, or a syntax RediSearch rejects is an error. The error text follows RediSearch's where a
-   test pins it (`test_procedures.py` test08, `'Orange || Apple'`).
+   is phonetic), and resolve field names to field ids. Refused with an error (FT-6): a syntax
+   RediSearch rejects; a tag, numeric or geo clause (the error names the kind); an unknown field;
+   a `$weight` that is not a finite number of at least 0; a `$slop` or `$inorder` on an
+   intersection with a negation, optional or intersection child. The error text follows
+   RediSearch's where a test pins it (`test_procedures.py` test08, `'Orange || Apple'`).
+   Query-side stopwords are not dropped, as in RediSearch (2.4): a custom stopword in a query
+   matches nothing (decided, for parity).
 2. **Expand** prefix, infix and fuzzy clauses over the term table: the first `MAXEXPANSIONS`
    matching terms in order.
 3. **Iterate.** Build an iterator tree (term, union, intersection with slop and order, not,
@@ -326,9 +344,14 @@ All of it happens in the private fork, so a refused or abandoned fork leaves not
 the publish-before-commit path (`commit_deferred_indexes`) and its undo
 (`resync_published_indexes`) are no longer needed for full-text fields.
 
-While the index is `Building`, the native index's rule applies (`versioned.rs`, `BuildState`):
-additions below the cursor are applied, additions at or above it are left for the batch, every
-removal is applied.
+While the index is `Building`, the native index's protocol applies (`versioned.rs`,
+`BuildState`): additions below the cursor are applied, additions at or above it are left for the
+batch, every removal is applied, and the ids writers changed are recorded (`Written`). A batch
+read before such a write would otherwise miss it, so when the batch is published it is caught up:
+for every recorded id in its range it takes the entity's document from the published version, not
+the one it read (`indexer_catch_up`), or it is refused and re-read when the catch-up is too large.
+The Lean interface hands `build` the documents as read, the documents now and the written ids for
+exactly this reason (FT-1).
 
 Re-analysing old values costs as much as analysing the new ones. The alternative, a forward record
 for every document, costs memory proportional to the postings; it is kept for the head only.
@@ -379,9 +402,11 @@ refused and retried if the indexer protocol says the batch was overtaken.
   settings, then its segments as byte images, with the head sealed into one and deleted documents
   dropped (a save is a merge). The image carries a format version and an analyser fingerprint
   (language, stopwords, per-field `nostem`/`phonetic`, the analyser's own version). On load, a
-  matching image is adopted as is, `Ready`; a mismatch or a failed checksum rebuilds the index from
-  the graph through the indexer path (FT-9). Loading an RDB written by an engine that saved no
-  images rebuilds, as today.
+  matching image (equal format version, equal analyser fingerprint, checksum holds) is adopted as
+  is, `Ready`. Otherwise the index is rebuilt from the graph synchronously, before the graph
+  serves queries, as every index is today (`populate_indexes_sync`) (FT-9). The same holds for an
+  RDB written by an engine that saved no images, and for an index that was still building when
+  saved: only `Ready` generations are saved as images; a building one is saved as its definition.
 - Whether persisting is worth its RDB size is measured in spike S3 before the persistence Build PR
   (Q3).
 - **Replication**: unchanged on the wire. A replica applies DDL records and entity records and
@@ -394,15 +419,16 @@ refused and retried if the indexer protocol says the batch was overtaken.
 |---|---|---|
 | FT-1 results = reference | proved on a design model | Lean, over `FulltextImpl`; a property test running the Rust and a Rust copy of the reference on random histories |
 | FT-2 history independence | proved on a design model | Lean; the same property test comparing a rebuilt index with an incrementally maintained one |
-| FT-3 id order, no NaN | proved on a design model | Lean; property test |
-| FT-4 TFIDF on exact stats | tested | unit tests against a direct implementation of 2.3 |
+| FT-3 id order | proved on a design model | Lean; property test |
+| FT-4 TFIDF on exact stats, finite scores | tested | unit tests against a direct implementation of 2.3 |
 | FT-5 analysis parity | tested | differential tests against [RS8] through the existing FFI, per language |
 | FT-6 query parity | tested | differential tests: random query strings over random corpora, results compared with [RS8] |
-| FT-7 ranking parity | tested | flow tests, plus the differential corpora with GC forced |
+| FT-7 score and ranking parity | tested | flow tests, plus the differential corpora against a RediSearch index built fresh from the same documents |
 | FT-8 builds | tested | flow tests: `test_index_create.py` test09, test13, #3992's test07 |
 | FT-9 persistence | tested | `test_persistency.py`, plus a corrupted-image test |
 | FT-10 fork and commit cost | benchmarked | `bench/` rows: fork cost and commit cost against index size |
 | FT-11 memory and latency vs C | benchmarked | `bench/` rows against the C engine |
+| FT-12 reporting | tested | `test_index_create.py` test17 (catalog), `test_memory_usage.py` |
 
 The differential tests need the RediSearch path alive; they are written before section 5.5 removes
 it, and keep running against a pinned RediSearch build afterwards.
@@ -426,9 +452,9 @@ names the claims it leaves checked.
 |---|---|---|---|
 | B1 | Analyser: tokenizer, normalization, stopwords, Snowball, Double Metaphone, term frequencies | new `graph/src/index/fulltext/analysis` | FT-5 |
 | B2 | Query parser and AST, expansion | `index/fulltext/query` | FT-6 (with B4) |
-| B3 | Segment format, writer, reader, block skipping | `index/fulltext/segment` | part of FT-9 |
+| B3 | Segment format, writer, reader, block skipping | `index/fulltext/segment` | none alone (unit tests; FT-9 with B7) |
 | B4 | Head, term table, `DocTable`, `Stats`; iterators and TFIDF; the reference evaluator and the property tests | `index/fulltext` | FT-1, FT-2, FT-3, FT-4 tested |
-| B5 | Versioned-index integration: the `IndexColumn` variant, `graph_writes` hooks, build and rebuild generations, DDL, `Graph::fulltext_query_*`, `db.indexes()` | `index/falkordb`, `graph`, `runtime` | FT-8, FT-10 |
+| B5 | Versioned-index integration: the `IndexColumn` variant, `graph_writes` hooks, build and rebuild generations, DDL, `Graph::fulltext_query_*`, `db.indexes()` | `index/falkordb`, `graph`, `runtime` | FT-8, FT-10, FT-12 |
 | B6 | Seal and merge jobs | `index/falkordb/online_build`, `index/fulltext` | FT-1/FT-2 property tests extended |
 | B7 | RDB save and load of images | `src/serializers`, `graph/graphblas/serialization.rs` | FT-9 |
 | B8 | Remove the RediSearch full-text path; benchmarks | `index/mod.rs`, `indexer.rs`, `bench/` | FT-7, FT-11 |
@@ -438,16 +464,24 @@ A Prove PR models B4 to B6 in Lean and proves FT-1 to FT-3.
 
 ## 10. Open questions
 
-- **Q1** Where [RS2] and [RS8] differ (2.7), is the oracle the C engine or the Rust engine's
-  RediSearch? This design follows [RS8]: its differences fix [RS2] bugs (English-only query
-  stemming), and the Rust flow tests pass on it.
-- **Q2** The persistent ordered map for the term table and `DocTable`: a crate (`im`, `rpds`) or
-  a two-level structure on `CowBTree`.
-- **Q3** Keep RDB persistence of segments once S3 has measured it?
-- **Q4** [RS8]'s `CalculateIDF`: confirm it is still `logb(1 + N/df)`.
-- **Q5** Terms with characters outside the Basic Multilingual Plane: RediSearch's 16-bit runes
-  may order or truncate them differently from code points.
-- **Q6** Keep RediSearch's quirk that a custom stopword in a query matches nothing (2.4), or drop
-  query-side stopwords as indexing does?
+Decided in this design (each can still be overturned in the design PR's review):
+
+- **Q1, the oracle**: RediSearch 8.6 as the Rust engine links it, not the C engine's 2.6.23,
+  where they differ (2.7): its differences fix 2.6 bugs (English-only query stemming), and the
+  Rust flow tests pass on it.
+- **Q4, the idf**: `floor(log2(1 + N/df))`, pinned by FT-4 and test15; B4 confirms it in the
+  [RS8] source.
+- **Q5, terms outside the Basic Multilingual Plane**: code-point order; differences at the
+  expansion cap accepted (3.2).
+- **Q6, query-side stopwords**: kept as RediSearch has them (4).
+
+Still open:
+
+- **Q2** The persistent ordered map for the term table, `DocTable` and the delete sets: a crate
+  (`im`, `rpds`) or structures on `CowBTree`. Decided in B4, with spike S1's numbers.
+- **Q3** Keep RDB persistence of segments once S3 has measured it? Decided before B7.
 - **Q7** Once BM25 lands (later ADR), is the scorer chosen per index or per query? It decides
   whether `Stats` must keep the per-field totals from the start (this design keeps them).
+- **Q8** The field limit: 128 here. RediSearch's low-level API path encodes 32-bit field masks
+  ([RS2] `redisearch_api.c`, no wide schema), so today's engines may refuse fewer; to be checked
+  in B5 against [RS8] and pinned in a claims PR if callers can observe it.

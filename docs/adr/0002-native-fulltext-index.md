@@ -57,14 +57,17 @@ Build a full-text index in Rust, as a new kind of the native versioned index, an
 4. **RediSearch-compatible analysis, query syntax and TFIDF.** The analyser, the dialect-1 text
    grammar and the TFIDF scorer reproduce the RediSearch 8.6 library the Rust engine links today,
    where it differs from the C engine's 2.6.23 (query-side stemming in the index's language,
-   Unicode lowercasing). Answers come in ascending entity id order, streamed; ranking is the
-   query's `ORDER BY score`.
+   Unicode lowercasing). Scores equal RediSearch's wherever RediSearch's statistics are exact,
+   except that vector fields, which stay in RediSearch, no longer add to a document's `maxFreq`.
+   Answers come in ascending entity id order, streamed; ranking is the query's
+   `ORDER BY score`.
 5. **Builds and rebuilds** use the online build of the native index. A first build refuses
    queries; a rebuild for an added or dropped field answers from the previous field list until
    it is done, as the C engine does.
-6. **Persistence.** The RDB stores the segments (the head sealed into one) with a format version
-   and an analyser fingerprint; on a mismatch the index is rebuilt. Replicas keep deriving index
-   changes from entity effects, so nothing changes on the replication wire.
+6. **Persistence.** The RDB stores the segments of ready indexes (the head sealed into one) with a
+   format version, an analyser fingerprint and a checksum; on any mismatch the index is rebuilt on
+   load, before the graph serves queries, as today. Replicas keep deriving index changes from
+   entity effects, so nothing changes on the replication wire.
 
 ## Alternatives
 
@@ -94,7 +97,10 @@ Build a full-text index in Rust, as a new kind of the native versioned index, an
   re-analyses old values. Seal and merge add background work and a format to keep compatible.
 - **Commits us to**: the claims in `proofs/fulltext/CLAIMS.md`; a differential test harness
   against RediSearch while the RediSearch path still exists; an RDB format version for segments.
-- **Still open**, settled in follow-up ADRs before the Build PRs that depend on them: whether the
-  C engine (2.6.23) or the Rust engine's RediSearch (8.6) is the oracle where they differ (this
-  ADR picks 8.6; the design document lists the differences); the persistent map used for the head
-  and the term table; whether persisting segments in the RDB is kept once measured.
+- **Decided here, open to review**: RediSearch 8.6, not the C engine's 2.6.23, is the oracle
+  where they differ; the idf rounds down to a power of two, as both do today; terms outside the
+  Basic Multilingual Plane sort by code point; a custom stopword in a query still matches nothing.
+- **Still open**, settled before the Build PRs that depend on them (design document, section 10):
+  the persistent maps for the term table, document table and delete sets (before B4, with spike
+  S1); whether persisting segments in the RDB is kept once measured (before B7, spike S3); the
+  full-text field limit (B5).
