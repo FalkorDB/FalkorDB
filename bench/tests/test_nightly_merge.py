@@ -2150,7 +2150,8 @@ def test_only_the_queue_of_a_version_branch_gets_the_gate(
     (tmp_path / "bin").mkdir()
     out = tmp_path / "output"
     env = {"BIN": str(tmp_path / "bin"), "GITHUB_OUTPUT": str(out), "GITHUB_SHA": "a" * 40}
-    env = {**env, "EVENT": event, "PR_NUM": "7", "BASE_REF": pull_base, "QUEUE_BASE_REF": queue_ref}
+    env = {**env, "EVENT": event, "PR_NUM": "7", "QUEUE_BASE_REF": queue_ref}
+    env = {**env, "BASE_REF": pull_base, "PR_BASE_REF": pull_base}  # #4099 reads PR_BASE_REF
     run = run_step(step["run"], tmp_path, env)
     assert run.returncode == 0, run.stderr
     outputs = dict(line.split("=", 1) for line in out.read_text().splitlines())
