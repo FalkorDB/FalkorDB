@@ -465,7 +465,8 @@ def run_page(run: Run, data_href: str, data: Path, unlisted_root: str = "") -> s
             body.append(f"<p class=error>error: {esc(report.one_line(check.get('error'), ''))}</p>")
         if check.get("incomplete"):  # a regression outranks an error: its unmeasured parts are here
             text = report.one_line(check.get("incomplete"), "")
-            body.append(f"<p class=error>incomplete: {esc(text)}</p>")
+            style = "rules" if verdict == "pass" else "error"  # a pass only cut improvements
+            body.append(f"<p class={style}>incomplete: {esc(text)}</p>")
         if verdict in FAILING:
             body.append(broken_html(check))
             body.append(regressions(run, check))

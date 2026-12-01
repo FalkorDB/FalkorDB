@@ -2368,3 +2368,15 @@ def test_a_run_page_says_what_a_red_check_left_unmeasured(tmp_path):
         "<p class=error>incomplete: s09 &lt;i&gt;did not complete&lt;/i&gt;; findings truncated: "
         "50 of 61 kept</p>"
     ) in page
+    # a pass whose cap cut only improvements is not shown as an error on a green night
+    green = micro_hw(passed=True, summary="0 regressions")
+    green["incomplete"] = "findings truncated: 50 of 60 kept"
+    store(
+        data,
+        "2026-11-26-301",
+        examples.nightly("green", [green]),
+        {"trigger": "nightly", "scope": "main"},
+    )
+    run = next(r for r in dashboard.load(data) if r.folder == "2026-11-26-301")
+    page = dashboard.run_page(run, "data", data)
+    assert "<p class=rules>incomplete: findings truncated: 50 of 60 kept</p>" in page
