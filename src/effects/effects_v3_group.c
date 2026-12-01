@@ -9,6 +9,9 @@
 #include "effects_internal.h"
 #include "../util/rmalloc.h"
 #include "../util/arr.h"
+#include "../datatypes/map.h"
+#include "../datatypes/array.h"
+#include "../index/index_field.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -47,10 +50,23 @@
 //
 // WHERE THE HEADER'S FOUR RULES ARE ENFORCED
 //
-//   1  one record per (opcode, shape)   _group_for, via _cmp_group
-//   2  groups sorted by key             Encode, the qsort - NOT the scan
-//   3  label sets normalised ascending  on the way in: AddNode, StageUpdate
-//   4  an attribute announced once      AddAttribute, the scan before appending
+//   1  one record per (run, opcode, shape)  _group_for, via _cmp_group
+//   2  runs, then stages, then keys        Encode, the qsort - NOT the scan
+//   3  label sets normalised ascending     on the way in: AddNode, StageUpdate
+//   4  an attribute announced once         AddAttribute, the scan
+//
+// A RUN is a stretch of the query's writes that never reverses direction:
+// creates or deletes but not both, adds labels or removes them but not both.
+// _note_arrival opens a new one the moment either reverses and a group belongs
+// to the run it was opened in, which is what lets one payload name a subject
+// twice - a freed id handed back to a later create, a label put back.
+//
+// WHY A RUN IS ENOUGH. Every create, delete and label change files its effect
+// inside the call that changes the graph (CommitNewEntities, op_delete,
+// GraphHub_LabelNodes), so nothing is freed inside a create run and nothing
+// allocated inside a delete run. Only a DEFERRED record can cross a run, and
+// the staged property update is the only deferred kind - which is why the
+// staging index is keyed on the run as well.
 //
 // Rule 2 sits at the exit because _group_for finds groups in ARRIVAL order, a
 // property of the query text rather than of the data; the canonical order is
@@ -110,7 +126,86 @@ static GroupShape _shape_of(EffectType opcode) {
 	return SHAPE_NONE;
 }
 
-// one (opcode, shape) group, with its rows accumulating
+// which direction a record moves something in, on whichever axis it touches
+//
+// TWO AXES. On the id axis C's DataBlock hands a freed id back to the same
+// query, so `DELETE n CREATE (:B)` names one id for two entities. On the label
+// axis a (node, label) pair can be given and taken away repeatedly, and
+// _stage_of puts SET_LABELS (4) ahead of REMOVE_LABELS (5) always - so
+// `REMOVE n:Z SET n:Z` over an (:S:Z) node ships the SET first and the replica
+// ends up without the label. Neither can be fixed by any fixed opcode order;
+// only the query's sequence is right.
+//
+// The label fault is PRE-EXISTING on 9ae723573, which has the same fixed stage
+// order. It is usually silent - both records are well formed and both apply -
+// though the three-op `SET n:Z REMOVE n:Z SET n:Z` folds two SETs into one
+// record naming the node twice, which _VerifyDistinctIds refuses, costing a
+// resync instead.
+//
+// REVERSING ON EITHER LABEL SWITCH IS ROBUSTNESS, NOT NECESSITY: only
+// remove-then-set can invert a pair, so the asymmetric rule would do today.
+// The symmetry keeps correctness off the fact that stage 4 is below stage 5,
+// and the two rules emit identical sequences.
+//
+// UPDATES ARE ON NEITHER AXIS: the entity exists either side and its
+// attributes are stated whole rather than moved. The record's label block is
+// informational - _ApplyUpdateNode only checks those schemas resolve.
+typedef enum {
+	RUN_NEUTRAL,       // moves nothing in either direction
+	RUN_CREATE,
+	RUN_DELETE,
+	RUN_LABEL_ADD,
+	RUN_LABEL_REMOVE,
+} RunKind;
+
+static RunKind _run_kind_of(EffectType opcode) {
+	switch(opcode) {
+		case EFFECT_CREATE_NODE:
+		case EFFECT_CREATE_EDGE:
+			return RUN_CREATE;
+
+		case EFFECT_DELETE_NODE:
+		case EFFECT_DELETE_EDGE:
+			return RUN_DELETE;
+
+		case EFFECT_SET_LABELS:
+			return RUN_LABEL_ADD;
+
+		case EFFECT_REMOVE_LABELS:
+			return RUN_LABEL_REMOVE;
+
+		case EFFECT_UPDATE_NODE:
+		case EFFECT_UPDATE_EDGE:
+			break;
+
+		// announcements and DDL: emitted ahead of every group and never filed
+		// into one, so they have no run
+		case EFFECT_UNKNOWN:
+		case EFFECT_ADD_SCHEMA:
+		case EFFECT_ADD_ATTRIBUTE:
+		case EFFECT_CREATE_INDEX:
+		case EFFECT_DROP_INDEX:
+		case EFFECT_CREATE_CONSTRAINT:
+		case EFFECT_DROP_CONSTRAINT:
+		case EFFECT_CREATE_CCH:
+		case EFFECT_DROP_CCH:
+			break;
+	}
+
+	// NEUTRAL is the fail-safe answer the way SHAPE_NONE is: it keeps the open
+	// run rather than splitting, and nothing reaching it becomes a group
+	return RUN_NEUTRAL;
+}
+
+// is this kind on the id axis, rather than the label one?
+//
+// Each axis keeps its own last-direction: one history would open a run on
+// `CREATE (:A) SET n:Z CREATE (:B)`, which reverses nothing.
+static bool _is_id_axis(RunKind k) {
+	return k == RUN_CREATE || k == RUN_DELETE;
+}
+
+// one (run, opcode, shape) group, with its rows accumulating
 //
 // The opcode is the DISCRIMINATOR and is compared first everywhere, so by the
 // time any arm is read both sides are known to be the same kind. That is what
@@ -118,6 +213,12 @@ static GroupShape _shape_of(EffectType opcode) {
 // an arm without having established the opcode.
 typedef struct {
 	EffectType opcode;
+
+	// which run this group belongs to; not part of the shape and not on the
+	// wire. Keeps a group from absorbing an entity filed after the payload
+	// reversed direction, and compared FIRST in _cmp_group so it also orders
+	// the records
+	uint32_t run;
 
 	// the half of the shape that depends on the entity kind
 	union {
@@ -172,6 +273,11 @@ typedef struct {
 	EffectType opcode;
 	uint64_t   id;
 
+	// the run this entity was staged in, so the flush files it where the query
+	// put it rather than at the end of the payload. One entry per
+	// (entity, run), so this is the run of every attribute in 'attrs'
+	uint32_t run;
+
 	union {
 		struct {
 			LabelID *labels;   // owned, ascending
@@ -193,15 +299,24 @@ typedef struct {
 typedef struct {
 	uint64_t   id;
 	uint32_t   op;
+
+	// PART OF THE KEY. An entity id names one entity only within a run, so
+	// `SET n.v = 1 DELETE n CREATE (m) SET m.w = 2` stages two updates under
+	// one id for two entities. Merged, m's write lands on n ahead of the
+	// delete and is lost, with nothing refusing the payload - measured on a
+	// live pair, master {w: 9} and replica {}
+	uint32_t   run;
+
 	uint32_t   idx1;   // index into 'updates', plus one
 } UpdateSlot;
 
-// mix an (opcode, id) pair into a slot
+// mix an (opcode, run, id) triple into a slot
 //
 // splitmix64's finaliser: entity ids are dense and sequential, and the low bits
 // alone would put a bulk create into one probe chain
-static inline uint64_t _slot_hash(uint32_t op, uint64_t id) {
-	uint64_t x = id + 0x9E3779B97F4A7C15ULL * (uint64_t)(op + 1);
+static inline uint64_t _slot_hash(uint32_t op, uint32_t run, uint64_t id) {
+	uint64_t x = id + 0x9E3779B97F4A7C15ULL * (uint64_t)(op + 1)
+		+ 0xD1B54A32D192ED03ULL * (uint64_t)(run + 1);
 	x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ULL;
 	x = (x ^ (x >> 27)) * 0x94D049BB133111EBULL;
 	return x ^ (x >> 31);
@@ -216,7 +331,7 @@ static inline uint64_t _slot_hash(uint32_t op, uint64_t id) {
 typedef struct {
 	PendingUpdate *updates;  // arr
 
-	// (opcode, entity id) -> index into 'updates', plus one
+	// (opcode, run, entity id) -> index into 'updates', plus one
 	//
 	// Open addressed, so not an arr: power-of-two capacity for mask probing,
 	// grown at 70% load. Chosen for its TEARDOWN rather than its lookups - it is
@@ -233,7 +348,7 @@ typedef struct {
 	// call either way.
 	//
 	// What dict does NOT cost more of is BYTES: below ~100 entities it holds
-	// fewer than this table does, because the 256-slot floor is 4 KB whatever
+	// fewer than this table does, because the 256-slot floor is 6 KB whatever
 	// the payload turns out to hold. The win here is cycles and block count.
 	//
 	// An INDEX rather than a pointer because 'updates' is reallocated, and
@@ -268,6 +383,18 @@ struct EffectsV3Grouping {
 	// dangle and usually still work. UINT32_MAX means nothing memoed.
 	uint32_t    last_group;
 
+	// the open run, and the last direction taken on each axis - scalars only,
+	// no set of live ids and no per-entity bookkeeping
+	uint32_t    run;
+	RunKind     run_kind;    // last create/delete seen
+	RunKind     label_kind;  // last label set/remove seen
+
+	// where the open run's groups start: the floor for _group_for's scan, so a
+	// query that alternates does not walk every group it has ever opened. A
+	// closed run's groups can never match, and live arrivals open at or after
+	// this index
+	uint32_t    run_first;
+
 	//--------------------------------------------------------------------------
 	// scratch for computing it - dead once the flush has run
 	//--------------------------------------------------------------------------
@@ -283,16 +410,86 @@ static int _cmp_u32(uint32_t a, uint32_t b) {
 	return (a < b) ? -1 : (a > b) ? 1 : 0;
 }
 
-// total order over (opcode, shape)
+// WHERE A GROUP'S OPCODE PUTS IT WITHIN ITS RUN.
 //
-// Any total order would keep one engine self-consistent; this one has to match
-// the other engine's, so it compares the shape's components in the order the
-// wire states them: the opcode, then the schema half (labels or relationship
-// type), then the attribute ids.
+// NOT the opcode's own value. The numbering is v2's and says nothing about
+// order - UPDATE_NODE is 1 and CREATE_NODE is 3 - so sorting on it emits the
+// update to a node ahead of the record that creates it. CREATE (n) SET n.x = 1
+// is two groups for one entity, and a replica reading them in that order
+// updates a node it has not got, or creates it afterwards and loses the
+// property, because a CREATE_NODE with no attributes states that the node has
+// none.
+//
+// The sequence is Rust's: for_each_record (emit.rs) emits created nodes,
+// created edges, updates, label changes, deleted edges and deleted nodes.
+//
+// WITHIN A RUN, AND ONLY WITHIN ONE. Across runs the stages must say nothing,
+// or a create of a reused id sorts ahead of the delete that freed it. Inside
+// one they are still needed: a group accepts entities for as long as its run
+// is open, so `CREATE (:A)-[:R]->(:A) CREATE (:B)-[:R]->(:B)` files the second
+// edge into the :R group the first clause opened, ahead of the record creating
+// :B - and _ApplyCreateEdge refuses an edge whose endpoints are not there yet.
+//
+// Rust does not impose an order within a stage and walks its shapes in
+// first-seen order, so CREATE (:B), (:A) emits those two records in a
+// different order there than here; a cross-engine byte fixture must not
+// assume it.
+//
+// EXHAUSTIVE AND WITHOUT A default:, deliberately, exactly as _shape_of above
+// is and for the same reason - a new opcode has to be placed in the sequence
+// here, and leaving it to a default would put it after every delete, silently
+// and only in release. ASSERT is no substitute: it compiles to nothing in
+// release, which is where the distinction matters.
+static uint32_t _stage_of(EffectType opcode) {
+	switch(opcode) {
+		case EFFECT_CREATE_NODE:    return 0;
+		case EFFECT_CREATE_EDGE:    return 1;
+		case EFFECT_UPDATE_NODE:    return 2;
+		case EFFECT_UPDATE_EDGE:    return 3;
+		case EFFECT_SET_LABELS:     return 4;
+		case EFFECT_REMOVE_LABELS:  return 5;
+		case EFFECT_DELETE_EDGE:    return 6;
+		case EFFECT_DELETE_NODE:    return 7;
+
+		// not groups: announcements and DDL records are emitted ahead of the
+		// sorted groups and never reach this comparator, and a CCH statement
+		// travels as CREATE_INDEX or DROP_INDEX carrying INDEX_FLD_CCH
+		case EFFECT_UNKNOWN:
+		case EFFECT_ADD_SCHEMA:
+		case EFFECT_ADD_ATTRIBUTE:
+		case EFFECT_CREATE_INDEX:
+		case EFFECT_DROP_INDEX:
+		case EFFECT_CREATE_CONSTRAINT:
+		case EFFECT_DROP_CONSTRAINT:
+		case EFFECT_CREATE_CCH:
+		case EFFECT_DROP_CCH:
+			break;
+	}
+
+	// LAST, not first: an opcode that should not be here sorts after every
+	// real stage rather than ahead of the creates, so a mistake cannot put a
+	// stray record before the records it depends on
+	return 8;
+}
+
 static int _cmp_group(const void *va, const void *vb) {
 	const Group *a = va, *b = vb;
 
-	int c = _cmp_u32((uint32_t)a->opcode, (uint32_t)b->opcode);
+	// THE RUN OUTRANKS THE STAGE: groups in different runs are ordered by when
+	// the query opened them and by nothing else
+	int c = _cmp_u32(a->run, b->run);
+	if(c != 0) return c;
+
+	c = _cmp_u32(_stage_of(a->opcode), _stage_of(b->opcode));
+	if(c != 0) return c;
+
+	// A BACKSTOP, and unreachable while _stage_of is a bijection over the eight
+	// group opcodes: equal stages mean equal opcodes. It earns its place only
+	// for the opcodes that share stage 8, which are the ones that should never
+	// have become a group at all - and those still need an order between them,
+	// because the shape comparison below reads a union arm chosen by opcode.
+	// What orders two groups in one REAL stage is the shape, further down.
+	c = _cmp_u32((uint32_t)a->opcode, (uint32_t)b->opcode);
 	if(c != 0) return c;
 
 	// the opcodes are equal from here, so the same arm is live on both and
@@ -380,6 +577,10 @@ EffectsV3Grouping *EffectsV3Grouping_New(void) {
 	// the first time a query mentions it
 	g->announcements = arr_new(EffectsV3Record, 1);
 	g->last_group    = UINT32_MAX;
+	g->run           = 0;
+	g->run_kind      = RUN_NEUTRAL;
+	g->label_kind    = RUN_NEUTRAL;
+	g->run_first     = 0;
 
 	g->staging.updates   = arr_new(PendingUpdate, 4);
 	g->staging.index_cap = 256;   // power of two
@@ -389,15 +590,51 @@ EffectsV3Grouping *EffectsV3Grouping_New(void) {
 	return g;
 }
 
-// find the group matching this shape, or open one
+// close the open run if this record cannot share one, and report the run to
+// file it into
+//
+// Closed by the SWITCH and not by the opcode: a second delete joins the open
+// delete run, so a query that never reverses pays one comparison per entity
+// and no extra records. This runs once per entity on the write path, which is
+// why the state is scalars rather than a set of ids.
+static uint32_t _note_arrival
+(
+	EffectsV3Grouping *g,  // accumulator
+	EffectType opcode      // the arriving record's type
+) {
+	const RunKind k = _run_kind_of(opcode);
+
+	// moves nothing, so it joins whatever is open and leaves the run as it
+	// found it
+	if(k == RUN_NEUTRAL) {
+		return g->run;
+	}
+
+	// a pointer rather than two branches, so the compare-and-store is stated
+	// once and the axes cannot drift apart
+	RunKind *open = _is_id_axis(k) ? &g->run_kind : &g->label_kind;
+
+	if(*open != RUN_NEUTRAL && *open != k) {
+		g->run++;
+		g->run_first = arr_len(g->groups);
+	}
+
+	*open = k;
+
+	return g->run;
+}
+
+// find the group matching this shape IN THIS RUN, or open one
 //
 // A linear scan rather than a hash, deliberately: the number of distinct shapes
 // in a query is small - a label set is parsed rather than computed, so it is
 // bounded by the query text - and a scan has no iteration order to get wrong.
-// See _update_for for why its lookup is the other way round.
+// See _update_for for why its lookup is the other way round. The run is a
+// parameter because the flush files into runs that are closed by then.
 static Group *_group_for
 (
 	EffectsV3Grouping *g,         // accumulator
+	uint32_t run,                 // the run this entity belongs to
 	EffectType opcode,            // record type
 	const LabelID *labels,        // labels, already normalised
 	uint16_t n_labels,            // how many
@@ -407,6 +644,7 @@ static Group *_group_for
 ) {
 	Group probe = {
 		.opcode   = opcode,
+		.run      = run,
 		.attr_ids = (AttributeID *)attr_ids,
 		.n_attrs  = n_attrs,
 	};
@@ -428,7 +666,11 @@ static Group *_group_for
 		return g->groups + g->last_group;
 	}
 
-	for(uint32_t i = 0; i < n_groups; i++) {
+	// skip the closed runs on a live arrival - their groups cannot match. The
+	// flush cannot, since a group of its run can sit anywhere in the array
+	const uint32_t from = (run == g->run) ? g->run_first : 0;
+
+	for(uint32_t i = from; i < n_groups; i++) {
 		if(_cmp_group(&probe, g->groups + i) == 0) {
 			g->last_group = i;
 			return g->groups + i;
@@ -442,6 +684,7 @@ static Group *_group_for
 	Group *grp = g->groups + n_groups;
 
 	grp->opcode = opcode;
+	grp->run    = run;
 
 	if(_shape_of(opcode) == SHAPE_EDGE) {
 		grp->shape.edge.relation_id = relation_id;
@@ -480,12 +723,22 @@ static Group *_group_for
 typedef struct {
 	AttributeID id;
 	SIValue     v;
+	uint16_t    seq;  // arrival position; the tie-break qsort does not give
 } AttrPair;
 
+// ascending by id, and by ARRIVAL for equal ids
+//
+// qsort is not stable, so without the second key two entries sharing an id
+// could come out either way round and the collapse below would keep a
+// different value on two executions of the same query. The wire would still be
+// well-formed and the two engines would hold different data.
 static int _cmp_attr_pair(const void *a, const void *b) {
-	AttributeID x = ((const AttrPair *)a)->id;
-	AttributeID y = ((const AttrPair *)b)->id;
-	return (x < y) ? -1 : (x > y) ? 1 : 0;
+	const AttrPair *x = (const AttrPair *)a;
+	const AttrPair *y = (const AttrPair *)b;
+	if(x->id != y->id) {
+		return (x->id < y->id) ? -1 : 1;
+	}
+	return (x->seq < y->seq) ? -1 : (x->seq > y->seq) ? 1 : 0;
 }
 
 // sort an entity's attributes into ascending id order, values following
@@ -496,7 +749,20 @@ static int _cmp_attr_pair(const void *a, const void *b) {
 // count and different bytes on two engines. A receiver cannot fix that, the
 // grouping has already happened. It is a same-engine defect too - _group_for
 // compares the id array as given.
-static void _sort_attrs
+//
+// REPEATS ARE COLLAPSED, LAST WRITE WINNING, and the surviving count returned. A
+// repeated id is an upstream bug - C's own update path already folds
+// `SET n.v = 1, n.v = 2` into one effect - but the contract being written to is
+// STRICTLY ascending: Rust refuses `w[0] >= w[1]` outright
+// (graph/src/effects/v3/apply.rs), so a repeat is a resync there, and on a C
+// replica it is worse - the reader takes both pairs, the second write to the id
+// is dropped, and the attribute that lost its column is never set at all. No
+// error, no log, no resync.
+//
+// Deliberately NOT an assert: ASSERT aborts, and this is the replication path,
+// so on data the encoder can now handle correctly, taking the process down is
+// the worse failure. It also makes the collapse untestable.
+static uint16_t _sort_dedup_attrs
 (
 	AttrPair *out,               // n pairs
 	const AttributeID *attr_ids, // ids, any order
@@ -504,10 +770,24 @@ static void _sort_attrs
 	uint16_t n                   // how many
 ) {
 	for(uint16_t i = 0; i < n; i++) {
-		out[i].id = attr_ids[i];
-		out[i].v  = values[i];
+		out[i].id  = attr_ids[i];
+		out[i].v   = values[i];
+		out[i].seq = i;
 	}
 	qsort(out, n, sizeof(AttrPair), _cmp_attr_pair);
+
+	// values are not owned here - they are written straight into the group's
+	// buffer by the caller - so a dropped pair needs no free
+	uint16_t w = 0;
+	for(uint16_t r = 0; r < n; r++) {
+		if(w > 0 && out[w - 1].id == out[r].id) {
+			out[w - 1] = out[r];  // later write wins
+			continue;
+		}
+		out[w++] = out[r];
+	}
+
+	return w;
 }
 
 // drop repeats from an already-sorted label set, returning what remains
@@ -561,13 +841,17 @@ void EffectsV3Grouping_AddNode
 		: rm_malloc(sizeof(AttributeID) * n_attrs);
 
 	if(n_attrs > 0) {
-		_sort_attrs(ap, attr_ids, values, n_attrs);
+		// the count can SHRINK here: a repeated id is collapsed
+		n_attrs = _sort_dedup_attrs(ap, attr_ids, values, n_attrs);
 		for(uint16_t i = 0; i < n_attrs; i++) {
 			sorted_ids[i] = ap[i].id;
 		}
 	}
 
-	Group *grp = _group_for(g, opcode, norm, n_labels, 0, sorted_ids, n_attrs);
+	const uint32_t run = _note_arrival(g, opcode);
+
+	Group *grp =
+		_group_for(g, run, opcode, norm, n_labels, 0, sorted_ids, n_attrs);
 
 	EffectsV3IdListBuilder_Push(grp->ids, id);
 	if(n_attrs > 0) {
@@ -612,13 +896,16 @@ void EffectsV3Grouping_AddEdge
 		: rm_malloc(sizeof(AttributeID) * n_attrs);
 
 	if(n_attrs > 0) {
-		_sort_attrs(ap, attr_ids, values, n_attrs);
+		// the count can SHRINK here: a repeated id is collapsed
+		n_attrs = _sort_dedup_attrs(ap, attr_ids, values, n_attrs);
 		for(uint16_t i = 0; i < n_attrs; i++) {
 			sorted_ids[i] = ap[i].id;
 		}
 	}
 
-	Group *grp = _group_for(g, opcode, NULL, 0, relation_id, sorted_ids,
+	const uint32_t run = _note_arrival(g, opcode);
+
+	Group *grp = _group_for(g, run, opcode, NULL, 0, relation_id, sorted_ids,
 			n_attrs);
 
 	EffectsV3IdListBuilder_Push(grp->ids, id);
@@ -644,6 +931,19 @@ void EffectsV3Grouping_AddEdge
 	if(sorted_ids != ids) {
 		rm_free(sorted_ids);
 	}
+}
+
+// does this record INTRODUCE an id, rather than reference one?
+//
+// ADD_SCHEMA and ADD_ATTRIBUTE are what every other record's bare ids refer
+// back to, so they are the half of the announcement list that has to be
+// written first. Everything else in that list - the index and constraint DDL -
+// names ids rather than introducing them.
+static bool _introduces_an_id
+(
+	EffectType opcode  // the record's opcode
+) {
+	return opcode == EFFECT_ADD_SCHEMA || opcode == EFFECT_ADD_ATTRIBUTE;
 }
 
 static EffectsV3Record *_new_announcement(EffectsV3Grouping *g) {
@@ -698,26 +998,30 @@ void EffectsV3Grouping_AddAttribute
 	a->add_attribute.name     = rm_strdup(name);
 }
 
+// ids are unique within one staged update - EffectsV3Grouping_StageUpdate
+// replaces in place rather than appending a second entry for an attribute - so
+// there are no equal keys for an unstable qsort to reorder
 static int _cmp_staged_attr(const void *a, const void *b) {
 	AttributeID x = ((const StagedAttr *)a)->id;
 	AttributeID y = ((const StagedAttr *)b)->id;
 	return (x < y) ? -1 : (x > y) ? 1 : 0;
 }
 
-// find the slot for (op, id): the entry if present, else where it would go
+// find the slot for (op, run, id): the entry if present, else where it would go
 static inline UpdateSlot *_index_probe
 (
 	UpdateSlot *tbl,   // table
 	uint32_t cap,      // capacity, a power of two
 	uint32_t op,       // opcode
+	uint32_t run,      // the run the entity is being staged in
 	uint64_t id        // entity id
 ) {
 	uint32_t m = cap - 1;
-	uint32_t i = (uint32_t)_slot_hash(op, id) & m;
+	uint32_t i = (uint32_t)_slot_hash(op, run, id) & m;
 
 	// linear probing: the table never fills past 70%, so this terminates
 	while(tbl[i].idx1 != 0) {
-		if(tbl[i].id == id && tbl[i].op == op) {
+		if(tbl[i].id == id && tbl[i].op == op && tbl[i].run == run) {
 			return tbl + i;
 		}
 		i = (i + 1) & m;
@@ -749,7 +1053,7 @@ static void _index_grow(EffectsV3Grouping *g) {
 			continue;
 		}
 		UpdateSlot *d = _index_probe(tbl, cap, g->staging.index[i].op,
-			g->staging.index[i].id);
+			g->staging.index[i].run, g->staging.index[i].id);
 		*d = g->staging.index[i];
 	}
 
@@ -762,8 +1066,13 @@ static void _index_grow(EffectsV3Grouping *g) {
 //
 // The mirror of _group_for: that one is keyed by VALUE, this one by IDENTITY.
 //
-//   _group_for    (opcode, shape)       one per distinct SHAPE    memo + scan
-//   _update_for   (opcode, entity id)   one per ENTITY            hash probe
+//   _group_for  (run, opcode, shape)    one per distinct SHAPE    memo + scan
+//   _update_for (run, opcode, entity)   one per (ENTITY, RUN)     hash probe
+//
+// The run is part of the key for the reason given at UpdateSlot. The price is
+// that an entity written either side of a switch becomes two records applied
+// in order - same end state, but it is named twice and its values serialised
+// twice, so over N such entities the row count doubles.
 //
 // Which is what decides the lookup. Shapes are few and bounded by the query
 // text, so a scan wins on constant factors; ENTITIES are unbounded and
@@ -773,6 +1082,7 @@ static void _index_grow(EffectsV3Grouping *g) {
 static PendingUpdate *_update_for
 (
 	EffectsV3Grouping *g,   // accumulator
+	uint32_t run,           // the run this entity is being staged in
 	EffectType opcode,      // UPDATE_NODE or UPDATE_EDGE
 	uint64_t id,            // entity id
 	const LabelID *labels,  // normalised labels
@@ -780,7 +1090,7 @@ static PendingUpdate *_update_for
 	RelationID relation_id  // relationship type
 ) {
 	UpdateSlot *slot = _index_probe(g->staging.index, g->staging.index_cap,
-			(uint32_t)opcode, id);
+			(uint32_t)opcode, run, id);
 	if(slot->idx1 != 0) {
 		return g->staging.updates + (slot->idx1 - 1);
 	}
@@ -795,15 +1105,17 @@ static PendingUpdate *_update_for
 	if((g->staging.index_n + 1) * 10 >= g->staging.index_cap * 7) {
 		_index_grow(g);
 		slot = _index_probe(g->staging.index, g->staging.index_cap,
-				(uint32_t)opcode, id);
+				(uint32_t)opcode, run, id);
 	}
 	slot->id   = id;
 	slot->op   = (uint32_t)opcode;
+	slot->run  = run;
 	slot->idx1 = idx + 1;
 	g->staging.index_n++;
 
 	u->opcode    = opcode;
 	u->id        = id;
+	u->run       = run;
 	u->attrs     = arr_new(StagedAttr, 4);
 
 	if(_shape_of(opcode) == SHAPE_EDGE) {
@@ -879,8 +1191,12 @@ void EffectsV3Grouping_StageUpdate
 		n_labels = _dedup_labels(norm, n_labels);
 	}
 
+	// an update neither creates nor destroys an id, so this never closes a run
+	// - it only reads which one is open, for the flush to file into later
+	const uint32_t run = _note_arrival(g, opcode);
+
 	PendingUpdate *u =
-		_update_for(g, opcode, id, norm, n_labels, relation_id);
+		_update_for(g, run, opcode, id, norm, n_labels, relation_id);
 
 	if(norm != sorted) {
 		rm_free(norm);
@@ -981,7 +1297,7 @@ static void _flush_updates(EffectsV3Grouping *g) {
 		}
 
 		const bool is_edge = (_shape_of(u->opcode) == SHAPE_EDGE);
-		Group *grp = _group_for(g, u->opcode,
+		Group *grp = _group_for(g, u->run, u->opcode,
 				is_edge ? NULL : u->shape.node.labels,
 				is_edge ? 0    : u->shape.node.n_labels,
 				is_edge ? u->shape.edge.relation_id : 0,
@@ -1009,6 +1325,717 @@ static void _flush_updates(EffectsV3Grouping *g) {
 
 	// every slot held an index into the array just emptied
 	_staging_index_clear(&g->staging);
+}
+
+
+// build the id-and-name pairs a DDL record carries
+//
+// BOTH HALVES, because apply checks one against the other: a diverged
+// dictionary is then a refusal rather than an index over whatever that id
+// happens to mean on the replica. The names are copied - the caller's belong to
+// the schema, which outlives neither the payload nor this accumulator reliably
+static EffectsV3AttrRef *_attr_refs_new
+(
+	const AttributeID *ids,  // attribute ids
+	const char **names,      // their names
+	uint16_t n               // how many
+) {
+	if(n == 0) {
+		return NULL;
+	}
+
+	EffectsV3AttrRef *refs = rm_calloc(n, sizeof(EffectsV3AttrRef));
+	for(uint16_t i = 0; i < n; i++) {
+		refs[i].id   = ids[i];
+		refs[i].name = rm_strdup(names[i]);
+	}
+
+	return refs;
+}
+
+// release them, names included
+static void _attr_refs_free
+(
+	EffectsV3AttrRef *refs,  // pairs, NULL when there were none
+	uint16_t n               // how many
+) {
+	for(uint16_t i = 0; i < n; i++) {
+		rm_free(refs[i].name);
+	}
+	rm_free(refs);
+}
+
+void EffectsV3Grouping_AddConstraint
+(
+	EffectsV3Grouping *g,         // accumulator
+	EffectType opcode,            // CREATE_CONSTRAINT or DROP_CONSTRAINT
+	uint32_t constraint_type,     // unique or mandatory
+	uint32_t entity_type,         // 1-based
+	uint32_t status,              // ConstraintStatus; CREATE only
+	int label_id,                 // schema id
+	const char *label,            // schema name
+	const AttributeID *attr_ids,  // constrained attribute ids
+	const char **attr_names,      // their names
+	uint8_t n                     // how many
+) {
+	EffectsV3AttrRef *attrs = _attr_refs_new(attr_ids, attr_names, n);
+
+	// THE OPCODE PICKS THE ARM. The two constraint arms carry the same fields in
+	// the same order today and differ only in 'status', so filling one through
+	// the other would work - by the coincidence the free path refuses to rely on,
+	// and for exactly as long.
+	//
+	// FILLED BEFORE IT IS APPENDED, so the list never holds a record whose arm
+	// was not written: the free path reads the arm the opcode names, and a slot
+	// that reached it half-filled would be freeing an uninitialised pointer
+	EffectsV3Record r = { .opcode = opcode };
+
+	switch(opcode) {
+		case EFFECT_CREATE_CONSTRAINT:
+			r.create_constraint.constraint_type = constraint_type;
+			r.create_constraint.entity_type     = entity_type;
+			r.create_constraint.status          = status;
+			r.create_constraint.schema_id       = label_id;
+			r.create_constraint.name            = rm_strdup(label);
+			r.create_constraint.attrs           = attrs;
+			r.create_constraint.n_attrs         = n;
+			break;
+
+		case EFFECT_DROP_CONSTRAINT:
+			// no status: there is nothing to converge on, and the record has
+			// no field for one
+			r.drop_constraint.constraint_type = constraint_type;
+			r.drop_constraint.entity_type     = entity_type;
+			r.drop_constraint.schema_id       = label_id;
+			r.drop_constraint.name            = rm_strdup(label);
+			r.drop_constraint.attrs           = attrs;
+			r.drop_constraint.n_attrs         = n;
+			break;
+
+		default:
+			// nothing owns 'attrs' once this returns
+			ASSERT(false && "not a constraint opcode");
+			_attr_refs_free(attrs, n);
+			return;
+	}
+
+	arr_append(g->announcements, r);
+}
+
+//------------------------------------------------------------------------------
+// index DDL
+//------------------------------------------------------------------------------
+
+// convert C's options map into the wire's typed block
+//
+// THE MAP KEY IS THE PRESENCE BIT. A key present in the map is exactly an option
+// the statement stated, so every field here is a lookup and never a default -
+// which keeps "the statement did not say" distinguishable from "the statement
+// said the default value".
+//
+// Reaching past the map to the field's stored options breaks that, and not
+// subtly: C seeds every field's phonetic with the literal string "no"
+// (index_field.h:15), while Rust reads any non-empty phonetic as ENABLED, so an
+// unstated phonetic sent as its stored default turns itself on when it crosses
+// engines. Language has already diverged a live replica this way once.
+static void _options_from_map
+(
+	EffectsV3IndexOptions *o,  // block to fill
+	SIValue options,           // C's options map
+	uint32_t field_type        // IndexFieldType, a bit set
+) {
+	memset(o, 0, sizeof(*o));
+
+	if(SI_TYPE(options) != T_MAP) {
+		return;
+	}
+
+	SIValue v;
+
+	//--------------------------------------------------------------------------
+	// the text half
+	//--------------------------------------------------------------------------
+
+	if(MAP_GET(options, "language", v) && SI_TYPE(v) == T_STRING) {
+		o->has_language = true;
+		o->language     = rm_strdup(v.stringval);
+	}
+
+	if(MAP_GET(options, "stopwords", v) && SI_TYPE(v) == T_ARRAY) {
+		uint32_t n = SIArray_Length(v);
+		o->has_stopwords = true;
+		o->n_stopwords   = n;
+		o->stopwords     = (n > 0) ? rm_calloc(n, sizeof(char *)) : NULL;
+		for(uint32_t i = 0; i < n; i++) {
+			SIValue w = SIArray_Get(v, i);
+			o->stopwords[i] =
+				rm_strdup(SI_TYPE(w) == T_STRING ? w.stringval : "");
+		}
+	}
+
+	// weight is the one numeric C accepts as either an int or a double, since
+	// `weight: 1` and `weight: 1.0` are the same statement to a user
+	if(MAP_GET(options, "weight", v) && (SI_TYPE(v) & SI_NUMERIC)) {
+		o->has_weight = true;
+		o->weight     = SI_GET_NUMERIC(v);
+	}
+
+	if(MAP_GET(options, "nostem", v) && SI_TYPE(v) == T_BOOL) {
+		o->has_nostem = true;
+		o->nostem     = (v.longval != 0);
+	}
+
+	if(MAP_GET(options, "phonetic", v) && SI_TYPE(v) == T_STRING) {
+		o->has_phonetic = true;
+		o->phonetic     = rm_strdup(v.stringval);
+	}
+
+	// A VECTOR FIELD'S BLOCK CARRIES THE VECTOR HALF; every field type carries
+	// the text half, five clear bytes when nothing is stated. Read off the
+	// field type rather than stored in the block: the block has no flag of its
+	// own that could disagree with the record's, and the reader has only the
+	// record's
+	if((field_type & INDEX_FLD_VECTOR) == 0) {
+		return;
+	}
+
+	//--------------------------------------------------------------------------
+	// the vector half
+	//--------------------------------------------------------------------------
+
+	// dimension has no presence byte - a vector field must have one, and
+	// _parseOptions refuses a field without it, so a statement that reached
+	// here has stated it
+	if(MAP_GET(options, "dimension", v) && SI_TYPE(v) == T_INT64) {
+		o->dimension = (uint64_t)v.longval;
+	}
+
+	// the wire carries a CODE where C's statement carries a string. The codes
+	// are the VecSimMetric values, so this is C's own parser inverted; an
+	// unrecognised name is left unstated rather than guessed, since the same
+	// parser would have refused the statement outright
+	if(MAP_GET(options, "similarityFunction", v) && SI_TYPE(v) == T_STRING) {
+		if(strcasecmp(v.stringval, "euclidean") == 0) {
+			o->has_sim_func = true;
+			o->sim_func     = VecSimMetric_L2;
+		} else if(strcasecmp(v.stringval, "cosine") == 0) {
+			o->has_sim_func = true;
+			o->sim_func     = VecSimMetric_Cosine;
+		} else if(strcasecmp(v.stringval, "ip") == 0) {
+			o->has_sim_func = true;
+			o->sim_func     = VecSimMetric_IP;
+		}
+	}
+
+	if(MAP_GET(options, "M", v) && SI_TYPE(v) == T_INT64) {
+		o->has_m = true;
+		o->m     = (uint64_t)v.longval;
+	}
+
+	if(MAP_GET(options, "efConstruction", v) && SI_TYPE(v) == T_INT64) {
+		o->has_ef_construction = true;
+		o->ef_construction     = (uint64_t)v.longval;
+	}
+
+	if(MAP_GET(options, "efRuntime", v) && SI_TYPE(v) == T_INT64) {
+		o->has_ef_runtime = true;
+		o->ef_runtime     = (uint64_t)v.longval;
+	}
+}
+
+static void _options_free(EffectsV3IndexOptions *o) {
+	if(o->language != NULL) {
+		rm_free(o->language);
+	}
+	if(o->phonetic != NULL) {
+		rm_free(o->phonetic);
+	}
+	if(o->stopwords != NULL) {
+		for(uint64_t i = 0; i < o->n_stopwords; i++) {
+			rm_free(o->stopwords[i]);
+		}
+		rm_free(o->stopwords);
+	}
+	memset(o, 0, sizeof(*o));
+}
+
+static bool _streq(const char *a, const char *b) {
+	if(a == NULL || b == NULL) {
+		return a == b;
+	}
+	return strcmp(a, b) == 0;
+}
+
+// do two option blocks say the same thing ABOUT THE FIELD?
+//
+// Compared field by field rather than with memcmp: the struct holds pointers
+// and padding, so two blocks that say the same thing rarely have the same
+// bytes. Both the flag and the value must agree - a stated weight of 1.0 and
+// an unstated weight are different statements even though the value slot of
+// the second is also 1.0 by memset.
+//
+// LANGUAGE AND STOPWORDS ARE LEFT OUT ON PURPOSE. They configure the index,
+// not the field, and only the FIRST record for an index carries them - every
+// later one has them stripped, below, because the setters refuse a repeat.
+// Reading them here would therefore ask where a record sits in the payload
+// rather than what it says about the field, and for a stripped record the
+// answer is always no: the candidate has had its language removed while the
+// block arriving still has one. A third field that states exactly what the
+// second did would fail to fold into it and open a record of its own, and so
+// would the fourth, one redundant record per field for the rest of the
+// statement. What makes two fields one record is the field-level half, which
+// is all this reads.
+//
+// 'vector' is the two records' shared field type, already compared by the
+// caller: whether the vector half exists at all is a property of the RECORD -
+// field_type & INDEX_FLD_VECTOR - and the block carries no second copy of it
+// that could disagree
+static bool _field_options_eq
+(
+	const EffectsV3IndexOptions *a,
+	const EffectsV3IndexOptions *b,
+	bool vector
+) {
+	if(a->has_weight   != b->has_weight   ||
+	   a->has_nostem   != b->has_nostem   ||
+	   a->has_phonetic != b->has_phonetic) {
+		return false;
+	}
+
+	if(a->has_phonetic && !_streq(a->phonetic, b->phonetic))  return false;
+	if(a->has_nostem   && a->nostem != b->nostem)             return false;
+
+	// compared as BITS, not as doubles: this is deciding whether two records
+	// carry the same bytes, and == would fuse a weight of -0.0 with 0.0 while
+	// the wire keeps them apart
+	if(a->has_weight) {
+		uint64_t x, y;
+		memcpy(&x, &a->weight, sizeof(x));
+		memcpy(&y, &b->weight, sizeof(y));
+		if(x != y) return false;
+	}
+
+	if(!vector) {
+		return true;
+	}
+
+	return a->dimension           == b->dimension           &&
+	       a->has_m               == b->has_m               &&
+	       a->has_ef_construction == b->has_ef_construction &&
+	       a->has_ef_runtime      == b->has_ef_runtime      &&
+	       a->has_sim_func        == b->has_sim_func        &&
+	       (!a->has_m               || a->m               == b->m)               &&
+	       (!a->has_ef_construction || a->ef_construction == b->ef_construction) &&
+	       (!a->has_ef_runtime      || a->ef_runtime      == b->ef_runtime)      &&
+	       (!a->has_sim_func        || a->sim_func        == b->sim_func);
+}
+
+// the schemas an index statement names
+//
+// A LIST, because one CCH statement indexes several relationship types at once
+// while every other index statement names exactly one
+static EffectsV3SchemaRef *_schema_refs_new
+(
+	const uint32_t *ids,   // schema ids
+	const char **names,    // their names, the cross-check
+	uint16_t n             // how many
+) {
+	EffectsV3SchemaRef *refs = rm_calloc(n, sizeof(EffectsV3SchemaRef));
+
+	for(uint16_t i = 0; i < n; i++) {
+		refs[i].id   = ids[i];
+		refs[i].name = rm_strdup(names[i]);
+	}
+
+	return refs;
+}
+
+// release them, names included
+static void _schema_refs_free
+(
+	EffectsV3SchemaRef *refs,  // refs, NULL when there were none
+	uint16_t n                 // how many
+) {
+	for(uint16_t i = 0; i < n; i++) {
+		rm_free(refs[i].name);
+	}
+	rm_free(refs);
+}
+
+// append one (id, name) to a record's field list
+//
+// A PLAIN REALLOC AND NOT arr_*, because this is not the only producer of that
+// field: the decoder builds the same EffectsV3AttrRef list with rm_calloc
+// (effects_v3_decode.c), and one free path releases a record whichever side
+// built it. An arr_ array carries a header before the data and has to be freed
+// as one, so mixing the two is a wild free, and the record type has nowhere to
+// record which kind it holds.
+//
+// GROWN BY ONE, not doubled: the record carries a count and no capacity beside
+// it, so a capacity would have to live somewhere the record cannot see and be
+// kept in step by hand. A statement names a handful of fields, and this runs
+// once per field at statement time
+static void _append_attr_ref
+(
+	EffectsV3AttrRef **attrs,  // the list to extend, NULL when empty
+	uint16_t *n,               // its length
+	AttributeID id,            // the field
+	const char *name           // its name
+) {
+	// a field already named by this record is not added twice - the same
+	// attribute cannot be indexed twice by one statement, and a duplicate
+	// would inflate the count the record states ahead of its list
+	for(uint16_t i = 0; i < *n; i++) {
+		if((*attrs)[i].id == id) {
+			return;
+		}
+	}
+
+	*attrs = rm_realloc(*attrs, (*n + 1) * sizeof(EffectsV3AttrRef));
+
+	(*attrs)[*n].id   = id;
+	(*attrs)[*n].name = rm_strdup(name);
+	(*n)++;
+}
+
+// the fields of an index record the fold compares, read off its own arm
+//
+// PER ARM, because the opcode owns the arm. Create and drop carry these in the
+// same order today, so reading one through the other would work - until a field
+// is added ahead of one of them, and then it would read the next field along
+// and still compile. Returns false for a record that is not an index record
+static bool _index_record_key
+(
+	const EffectsV3Record *r,            // record
+	SchemaType *schema_type,             // out: node or edge
+	const EffectsV3SchemaRef **schemas,  // out: the schemas it names
+	uint16_t *n_schemas,                 // out: how many
+	uint32_t *field_type                 // out: IndexFieldType, a bit set
+) {
+	switch(r->opcode) {
+		case EFFECT_CREATE_INDEX:
+			*schema_type = r->create_index.schema_type;
+			*schemas     = r->create_index.schemas;
+			*n_schemas   = r->create_index.n_schemas;
+			*field_type  = r->create_index.field_type;
+			return true;
+
+		case EFFECT_DROP_INDEX:
+			*schema_type = r->drop_index.schema_type;
+			*schemas     = r->drop_index.schemas;
+			*n_schemas   = r->drop_index.n_schemas;
+			*field_type  = r->drop_index.field_type;
+			return true;
+
+		default:
+			return false;
+	}
+}
+
+// append a field to whichever index arm this record is
+static void _record_append_attr_ref
+(
+	EffectsV3Record *r,    // record to extend
+	AttributeID id,        // the field
+	const char *name       // its name
+) {
+	switch(r->opcode) {
+		case EFFECT_CREATE_INDEX:
+			_append_attr_ref(&r->create_index.attrs,
+					&r->create_index.n_attrs, id, name);
+			break;
+
+		case EFFECT_DROP_INDEX:
+			_append_attr_ref(&r->drop_index.attrs,
+					&r->drop_index.n_attrs, id, name);
+			break;
+
+		default:
+			ASSERT(false && "not an index record");
+			break;
+	}
+}
+
+// does this record name exactly the one schema 'id'?
+//
+// The key a field folds into. An ordinary index statement names one schema, so
+// this is the single-id comparison it always was; a CCH statement names several
+// and nothing ever folds into it, because its writer builds its record whole.
+static bool _names_one_schema
+(
+	const EffectsV3SchemaRef *schemas,  // the record's schemas
+	uint16_t n,                         // how many
+	int id                              // schema id
+) {
+	return n == 1 && schemas[0].id == (uint32_t)id;
+}
+
+// is 'a' a record for the SAME INDEX as the field being added?
+//
+// An index's identity on this wire: the opcode, the entity type, the single
+// schema it names, and the field type. A range index and a fulltext index over
+// one label are two objects - differentIndexesNeverFold pins that - so the
+// field type belongs in the identity, not beside it.
+//
+// A CCH record is never it, even when it names exactly one relationship type
+// and so agrees on everything else. A path index is its own object, and
+// counting it would let it answer for an ordinary index's options.
+static bool _same_index
+(
+	const EffectsV3Record *a,  // candidate record
+	EffectType opcode,         // CREATE_INDEX or DROP_INDEX
+	SchemaType schema_type,    // node or edge
+	int schema_id,             // schema id
+	uint32_t field_type        // IndexFieldType, a bit set
+) {
+	SchemaType                a_schema_type;
+	const EffectsV3SchemaRef *a_schemas;
+	uint16_t                  a_n_schemas;
+	uint32_t                  a_field_type;
+
+	if(a->opcode != opcode ||
+	   !_index_record_key(a, &a_schema_type, &a_schemas, &a_n_schemas,
+		   &a_field_type)) {
+		return false;
+	}
+
+	return a_schema_type == schema_type
+		&& (a_field_type & INDEX_FLD_CCH) == 0
+		&& a_field_type == field_type
+		&& _names_one_schema(a_schemas, a_n_schemas, schema_id);
+}
+
+void EffectsV3Grouping_AddIndexField
+(
+	EffectsV3Grouping *g,   // accumulator
+	EffectType opcode,      // CREATE_INDEX or DROP_INDEX
+	SchemaType schema_type, // node or edge
+	int schema_id,          // schema id
+	const char *label,      // schema name
+	uint32_t field_type,    // IndexFieldType, a bit set
+	AttributeID attr_id,    // the field
+	const char *attr_name,  // its name
+	SIValue options         // C's options map; ignored for a drop
+) {
+	EffectsV3IndexOptions o;
+	if(opcode == EFFECT_CREATE_INDEX) {
+		_options_from_map(&o, options, field_type);
+	} else {
+		// a drop carries no options at all - zero bytes, not an empty block,
+		// and its arm has no field to put one in
+		memset(&o, 0, sizeof(o));
+	}
+
+	//--------------------------------------------------------------------------
+	// fold into an existing record for this statement, if there is one
+	//--------------------------------------------------------------------------
+
+	// scanned rather than matched against the most recent announcement: a
+	// field's own ADD_SCHEMA and ADD_ATTRIBUTE announcements are appended
+	// between two index effects, so the record this belongs to is not the
+	// last one
+	// WHAT "ONCE" MEANS. Not "an earlier record exists" but "an earlier record
+	// for THIS index already states this option", which is the only thing that
+	// makes a repeat a repeat. Both halves of that were wrong when this was a
+	// single flag raised on any matching record: a first record that stated no
+	// language made the second strip a language nothing had sent, so the
+	// statement's language reached no record at all; and a range index over a
+	// label made a fulltext index over the same label look like a continuation
+	// of it, so the fulltext index lost options the primary kept.
+	//
+	// SCANNED WHOLE BEFORE ANYTHING IS DECIDED, because a field folds into the
+	// FIRST record whose field-level options match, which may sit earlier than
+	// the record that states the index-level ones. Accumulating these while
+	// folding would read only the records up to the fold and could then adopt
+	// an option a later record already carries, which is the repeat this
+	// exists to prevent.
+	bool language_stated  = false;  // some record states the language
+	bool stopwords_stated = false;  // some record states the stopwords
+	for(uint32_t i = 0; i < arr_len(g->announcements); i++) {
+		const EffectsV3Record *a = g->announcements + i;
+
+		if(!_same_index(a, opcode, schema_type, schema_id, field_type)) {
+			continue;
+		}
+
+		// a drop carries no options, so its arm is never read
+		if(opcode == EFFECT_CREATE_INDEX && a->create_index.has_options) {
+			language_stated  |= a->create_index.options.has_language;
+			stopwords_stated |= a->create_index.options.has_stopwords;
+		}
+	}
+
+	for(uint32_t i = 0; i < arr_len(g->announcements); i++) {
+		EffectsV3Record *a = g->announcements + i;
+
+		if(!_same_index(a, opcode, schema_type, schema_id, field_type)) {
+			continue;
+		}
+
+		// A DROP IS FOLDED ON THE KEY ALONE. It carries no options, so there
+		// is no second half of the key to agree on
+		if(opcode == EFFECT_DROP_INDEX) {
+			_record_append_attr_ref(a, attr_id, attr_name);
+			return;
+		}
+
+		if(_field_options_eq(&a->create_index.options, &o,
+				(field_type & INDEX_FLD_VECTOR) != 0)) {
+			_record_append_attr_ref(a, attr_id, attr_name);
+
+			// THE FOLD LOSES AN OPTION NOBODY ELSE STATES, unless it is moved
+			// across. _field_options_eq reads the field-level half only - it
+			// has to, or a stripped record could never be folded into - so a
+			// block states an index-level option and still folds into a record
+			// without one. Freeing it with the rest would state it nowhere at
+			// all, which is the same divergence the strip below guards, got to
+			// by folding instead of by splitting.
+			//
+			// Guarded on the payload-wide flag, not on the target record: if
+			// any record already states it, moving it here would make two.
+			EffectsV3IndexOptions *t = &a->create_index.options;
+
+			if(!language_stated && o.has_language) {
+				t->language     = o.language;   // ownership moves with it
+				t->has_language = true;
+				o.language      = NULL;
+				o.has_language  = false;
+			}
+
+			if(!stopwords_stated && o.has_stopwords) {
+				t->stopwords     = o.stopwords;
+				t->n_stopwords   = o.n_stopwords;
+				t->has_stopwords = true;
+				o.stopwords      = NULL;
+				o.n_stopwords    = 0;
+				o.has_stopwords  = false;
+			}
+
+			_options_free(&o);
+			return;
+		}
+	}
+
+	//--------------------------------------------------------------------------
+	// a new record
+	//--------------------------------------------------------------------------
+
+	// INDEX-LEVEL OPTIONS ARE STATED ONCE PER INDEX PER PAYLOAD. language and
+	// stopwords configure the index, not the field, and their setters are
+	// asymmetric: Index_SetLanguage (index.c:843) objects only when the
+	// language DIFFERS, but Index_SetStopwords (index.c:871) objects when
+	// stopwords are set AT ALL. Repeating them on a second record for the same
+	// index would apply cleanly for language and fail for stopwords - and no
+	// single-field statement can show it.
+	//
+	// EACH ONE AGAINST ITS OWN FLAG. Dropping an option because some earlier
+	// record exists loses it outright when that record did not carry it: the
+	// statement would then state its language on no record at all, and the
+	// replica would build the index without a language the primary has.
+	if(language_stated && o.has_language) {
+		rm_free(o.language);
+		o.language     = NULL;
+		o.has_language = false;
+	}
+
+	if(stopwords_stated && o.has_stopwords) {
+		for(uint64_t i = 0; i < o.n_stopwords; i++) {
+			rm_free(o.stopwords[i]);
+		}
+		rm_free(o.stopwords);
+		o.stopwords     = NULL;
+		o.n_stopwords   = 0;
+		o.has_stopwords = false;
+	}
+
+	// FILLED BEFORE IT IS APPENDED, so the list never holds a record whose arm
+	// was not written - the free path reads the arm the opcode names
+	EffectsV3Record r = { .opcode = opcode };
+	const uint32_t id = (uint32_t)schema_id;
+	EffectsV3SchemaRef *schemas = _schema_refs_new(&id, &label, 1);
+
+	switch(opcode) {
+		case EFFECT_CREATE_INDEX:
+			r.create_index.schema_type = schema_type;
+			r.create_index.schemas     = schemas;
+			r.create_index.n_schemas   = 1;
+			r.create_index.field_type  = field_type;
+			r.create_index.has_options = true;
+			r.create_index.options     = o;
+			break;
+
+		case EFFECT_DROP_INDEX:
+			r.drop_index.schema_type = schema_type;
+			r.drop_index.schemas     = schemas;
+			r.drop_index.n_schemas   = 1;
+			r.drop_index.field_type  = field_type;
+			break;
+
+		default:
+			// nothing owns either of these once this returns
+			ASSERT(false && "not an index opcode");
+			_schema_refs_free(schemas, 1);
+			_options_free(&o);
+			return;
+	}
+
+	_record_append_attr_ref(&r, attr_id, attr_name);
+
+	arr_append(g->announcements, r);
+}
+
+void EffectsV3Grouping_AddCCHIndex
+(
+	EffectsV3Grouping *g,
+	EffectType opcode,
+	const uint32_t *rel_ids,
+	const char **rel_names,
+	uint16_t n_rels,
+	AttributeID weight_attr,
+	const char *weight_name
+) {
+	ASSERT(g != NULL);
+	ASSERT(opcode == EFFECT_CREATE_INDEX || opcode == EFFECT_DROP_INDEX);
+	ASSERT(n_rels > 0);
+
+	EffectsV3SchemaRef *schemas = _schema_refs_new(rel_ids, rel_names, n_rels);
+
+	// FILLED BEFORE IT IS APPENDED, so the list never holds a record whose arm
+	// was not written - the free path reads the arm the opcode names
+	EffectsV3Record r = { .opcode = opcode };
+
+	switch(opcode) {
+		case EFFECT_CREATE_INDEX:
+			r.create_index.schema_type = SCHEMA_EDGE;  // a path index spans
+			r.create_index.schemas     = schemas;      // relationship types
+			r.create_index.n_schemas   = n_rels;
+			r.create_index.field_type  = INDEX_FLD_CCH;
+
+			// an options block that states nothing: a path index has none to
+			// state, and what a create writes is five clear presence bytes.
+			// The record was zeroed above, so the block is already that
+			r.create_index.has_options = true;
+			break;
+
+		case EFFECT_DROP_INDEX:
+			// no options arm at all on a drop
+			r.drop_index.schema_type = SCHEMA_EDGE;
+			r.drop_index.schemas     = schemas;
+			r.drop_index.n_schemas   = n_rels;
+			r.drop_index.field_type  = INDEX_FLD_CCH;
+			break;
+
+		default:
+			// nothing owns the list once this returns
+			ASSERT(false && "not an index opcode");
+			_schema_refs_free(schemas, n_rels);
+			return;
+	}
+
+	// the weight attribute is the statement's one field
+	_record_append_attr_ref(&r, weight_attr, weight_name);
+
+	arr_append(g->announcements, r);
 }
 
 uint32_t EffectsV3Grouping_RecordCount
@@ -1143,15 +2170,52 @@ void EffectsV3Grouping_Encode
 	// staged updates become groups before anything is counted or written
 	_flush_updates(g);
 
-	// announcements first: a bulk record carries a bare id, so the replica has
-	// to have seen the name before anything references it
+	// ANNOUNCEMENTS FIRST, IN TWO PASSES OVER ONE LIST. A bulk or DDL record
+	// carries a bare schema or attribute id, so the replica has to have seen
+	// the name before anything references it. EffectsV3_Apply states the rule
+	// it relies on and does not re-check: records 9 and 10 are normatively
+	// ahead of anything referencing the ids they introduce, and nothing on the
+	// reading side reorders.
+	//
+	// TWO PASSES BECAUSE THE DDL RECORDS SHARE THIS LIST AND FOLD BACKWARDS.
+	// AddIndexField appends a later field into an EARLIER record, so a
+	// statement whose second field introduces a new attribute leaves its
+	// CREATE_INDEX sitting ahead of that attribute's own announcement - and
+	// _VerifyDDLRefs refuses a DDL record naming an id that does not resolve
+	// locally, which costs the whole payload and marks the replica diverged.
+	//
+	// A STABLE PARTITION, not a sort: every announcement goes before every
+	// record that can name one, and arrival order is kept within each half,
+	// because two announcements of the same kind have no order between them
+	// that means anything and the DDL records do.
 	for(uint32_t i = 0; i < arr_len(g->announcements); i++) {
-		EffectsV3_EncodeRecord(g->announcements + i, out);
+		if(_introduces_an_id(g->announcements[i].opcode)) {
+			EffectsV3_EncodeRecord(g->announcements + i, out);
+		}
 	}
 
-	// RULE 2: sorted by key. A scan finds groups in arrival order, which is a
-	// property of the query rather than of the ids, so it is sorted here
+	for(uint32_t i = 0; i < arr_len(g->announcements); i++) {
+		if(!_introduces_an_id(g->announcements[i].opcode)) {
+			EffectsV3_EncodeRecord(g->announcements + i, out);
+		}
+	}
+
+	// RULE 2: runs in the order they opened, stages and then keys within one.
+	// A scan finds one run's groups in arrival order, a property of the query
+	// rather than of the ids, so that much is sorted here.
+	//
+	// A TOTAL ORDER AND NOT MERELY A SORT KEY, which is what makes an unstable
+	// qsort safe: no two groups can be equal on (run, opcode, shape, attrs).
+	// The run_first floor does not weaken that - a group of the open run is
+	// always appended at or after it, so the shortened scan still sees every
+	// candidate
 	qsort(g->groups, arr_len(g->groups), sizeof(Group), _cmp_group);
+
+	// the sort permutes 'groups', so both indices into it are now meaningless.
+	// Nothing files a group after this today, but honouring a stale position
+	// could open a second group with a key an existing one already has
+	g->last_group = UINT32_MAX;
+	g->run_first  = 0;
 
 	for(uint32_t i = 0; i < arr_len(g->groups); i++) {
 		Group *grp = g->groups + i;
@@ -1229,8 +2293,32 @@ void EffectsV3Grouping_Free
 			case EFFECT_ADD_ATTRIBUTE:
 				rm_free(a->add_attribute.name);
 				break;
+			case EFFECT_CREATE_CONSTRAINT:
+				rm_free(a->create_constraint.name);
+				_attr_refs_free(a->create_constraint.attrs,
+						a->create_constraint.n_attrs);
+				break;
+			case EFFECT_DROP_CONSTRAINT:
+				rm_free(a->drop_constraint.name);
+				_attr_refs_free(a->drop_constraint.attrs,
+						a->drop_constraint.n_attrs);
+				break;
+			case EFFECT_CREATE_INDEX:
+				_schema_refs_free(a->create_index.schemas,
+						a->create_index.n_schemas);
+				_attr_refs_free(a->create_index.attrs,
+						a->create_index.n_attrs);
+				_options_free(&a->create_index.options);
+				break;
+			case EFFECT_DROP_INDEX:
+				// no options arm at all on a drop
+				_schema_refs_free(a->drop_index.schemas,
+						a->drop_index.n_schemas);
+				_attr_refs_free(a->drop_index.attrs,
+						a->drop_index.n_attrs);
+				break;
 			default:
-				ASSERT(false && "announcement is neither schema nor attribute");
+				ASSERT(false && "announcement opcode has no free arm");
 				break;
 		}
 	}
