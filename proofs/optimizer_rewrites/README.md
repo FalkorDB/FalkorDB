@@ -88,6 +88,7 @@ Several passes collapse an edge, a bound edge or a variable-length path when nob
 | `add_implied_sound`, `implied_holds`, `implied_total`, `implied_reads` | Appending a disjunction's implied restriction (#4101) keeps the Filter's verdict, errors included; the restriction never fails and reads only its input | `Implied.lean` |
 | `refsNew_complete`, `refsNew_sound` | The "is this variable read?" oracle is exact per operator | `References.lean` |
 | `fuse_unread_sound` | Fusion's whole-plan check sees every reader | `References2.lean` |
+| `mem_unreadByAncestors` | `unread_by_ancestors` (#3468, shared by the three `reduce_*` passes) picks exactly the nodes whose alias no ancestor reads | `References2.lean` |
 | `idFilter_correct`, `step_no_wrap`, `idFilter_nonint` | The id seek is exact for every integer bound; a non-integer one matches nothing | `Passes.lean` |
 | `vhj_correct` | The hash join equals Filter(=) over CP when key equality is `=` | `Passes.lean` |
 | `fuse_same_support`, `fuse_optional_correct` | Traversal fusion keeps the rows | `Passes.lean` |
@@ -95,6 +96,7 @@ Several passes collapse an edge, a bound edge or a variable-length path when nob
 | `routesScoped_sound` | Push-down routing by `(id, scope)` only pushes where the variable is bound | `Passes.lean` |
 | `applyAll_sound` | Pass-by-pass correctness gives correctness of `optimize` | `Sequence.lean` |
 | `absorb_correct` | Absorbing edge filters into a var-length traverse keeps the rows (per-edge reading) | `Sequence.lean` |
+| `replaceHJ_eq` | `replace_cartesian_with_hash_join`'s early return (no `Filter` over a `CartesianProduct`) gives the same plan as the full rebuild | `Sequence.lean` |
 
 ### How `push_cp_left` is proved
 
