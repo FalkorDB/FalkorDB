@@ -28,32 +28,26 @@
 // decoding anything. Three rules follow:
 //
 //   * compression must save MORE than the twelve byte prefix to be worth doing
-//   * `compressed_length` makes the payload self-delimiting, so TRAILING BYTES
-//     ARE A DECODE ERROR rather than tolerated padding
-//   * the body is EXACTLY ONE zstd frame. zstd itself would accept several
-//     concatenated ones and return their plaintexts joined, so the reader
-//     measures the first frame and refuses anything left over
-//   * `uncompressed_length` is the allocation CEILING, checked against the
-//     frame's OWN content size before the allocation, applied as zstd's
-//     destination capacity, and cross-checked against what came out after.
-//     All three, because they fail on different inputs (see
-//     EffectsV3_OpenCompressed)
+//   * `compressed_length` makes the payload self-delimiting, so trailing bytes
+//     are a decode error rather than tolerated padding
+//   * the body is exactly one zstd frame. zstd would accept several
+//     concatenated ones and join their plaintexts, so the reader measures the
+//     first frame and refuses what is left
+//   * `uncompressed_length` is the allocation ceiling: checked against the
+//     frame's own content size before the allocation, applied as zstd's
+//     destination capacity, and cross-checked after. All three, because they
+//     fail on different inputs (see EffectsV3_OpenCompressed)
 //
 // The checksum covers the PLAINTEXT, not the frame: those are the bytes
 // records parse from, and it stays reproducible across zstd versions.
 //
-// A COMPRESSED PAYLOAD IS NOT BYTE-IDENTICAL ACROSS THE ENGINES AND NOTHING
-// MAY RELY ON IT. `deps/zstd` is pinned at 1.5.7 to match what Rust bundles
-// (`zstd-sys 2.0.16+zstd.1.5.7`), but that is a convenience for reading a byte
-// diff, not an interoperability requirement: zstd frames are standardised, so
-// interoperability never depended on the version, and the two engines reach
-// zstd through different APIs - one-shot `ZSTD_compress` here against
-// `zstd::stream::encode_all` in Rust - which may frame the same input
-// differently. Measured on a 4,000 byte repetitive payload they happen to
-// agree exactly, 24 bytes each with the content size recorded, but that is a
-// property of feeding the whole input in one call rather than a guarantee.
-// This is precisely why the checksum is taken over the plaintext, and why the
-// decoder's ceiling comes from the header rather than from the frame.
+// A compressed payload is NOT byte-identical across the engines and nothing
+// may rely on it. deps/zstd is pinned at 1.5.7 to match what Rust bundles, but
+// frames are standardised so interoperability never depended on that, and the
+// two engines use different APIs (one-shot ZSTD_compress here,
+// zstd::stream::encode_all in Rust) which may frame the same input
+// differently. That is why the checksum is over the plaintext and why the
+// ceiling comes from the header rather than from the frame.
 //
 // `EFFECTS_COMPRESSION` is a byte threshold, default 0 = off.
 //
@@ -78,19 +72,16 @@
 //
 // Level 1: the payload is built on the write thread under the lock and the
 // corpus is repetitive, so the cheapest level gets most of the ratio. It is
-// also what the format specifies and what the Rust encoder emits.
-//
-// Its ratio is alignment-sensitive - the same body measured 10,399 bytes at
-// one alignment and ~31,100 at the other eight - so a measured ratio is a
-// property of the payload, not of the format.
+// also what the format specifies and what the Rust encoder emits. The ratio is
+// alignment-sensitive, so any measured figure is a property of the payload
+// rather than of the format.
 #define EFFECTS_V3_COMPRESSION_LEVEL 1
 
 // is compressing worth it?
 //
 // The frame replaces the record stream but the twelve byte prefix rides along,
-// so the frame must be STRICTLY more than twelve bytes smaller. At break-even
-// the compressed form is the same size and costs both ends a zstd pass, so it
-// stays uncompressed.
+// so the frame must be strictly more than twelve bytes smaller. At break-even
+// the compressed form is the same size and costs both ends a zstd pass.
 static inline bool EffectsV3_CompressionWorthIt
 (
 	size_t frame_len,   // compressed frame length
@@ -112,10 +103,9 @@ static inline bool EffectsV3_CompressionWorthIt
 //   * 'min_bytes' is 0 (compression disabled) or the record stream is smaller
 //     than it
 //   * the payload already has FLAG_COMPRESSED set. Compressing twice produces
-//     a payload nothing can read, since a reader inflates once and the second
-//     pass buried the first one's prefix in the frame. A refusal rather than
-//     an ASSERT: refusing IS the safety property, and ASSERT compiles to
-//     nothing in release builds (RG.h), which is where it would matter
+//     a payload nothing can read: a reader inflates once, and the second pass
+//     buried the first one's prefix in the frame. A refusal rather than an
+//     ASSERT, which compiles to nothing in release builds (RG.h)
 //   * zstd fails - the uncompressed payload is still correct, so this is not
 //     a reason to fail a write
 //   * the frame would not be strictly smaller (see CompressionWorthIt)
@@ -131,11 +121,10 @@ bool EffectsV3_MaybeCompress
 
 // which check refused a compressed payload
 //
-// EffectsV3Status collapses all of these to MALFORMED, which is right on the
-// wire and wrong in a log: "bytes follow the frame" and "checksum disagrees"
-// send an operator to different places. Rust carries them as distinct
-// variants. Reported through an optional out-parameter rather than by
-// widening EffectsV3Status, which is a shared contract.
+// EffectsV3Status collapses these to MALFORMED, which is right on the wire and
+// wrong in a log: "bytes follow the frame" and "checksum disagrees" send an
+// operator to different places. An out-parameter rather than a wider
+// EffectsV3Status, which is a shared contract.
 typedef enum {
 	EFFECTS_V3_COMPRESS_OK = 0,          // no fault
 	EFFECTS_V3_COMPRESS_SHORT_PREFIX,    // ended inside the 12 byte prefix
@@ -156,13 +145,12 @@ const char *EffectsV3CompressFault_ToString
 
 // inflate a compressed v3 payload
 //
-// 'body' points at the TWELVE BYTE PREFIX, just past the version and flags
+// 'body' points at the twelve byte prefix, just past the version and flags
 // bytes; 'body_len' runs from there to the end of the buffer. On
 // EFFECTS_V3_OK the caller owns '*plain' and must rm_free it; otherwise
 // '*plain' is NULL and nothing is left allocated.
 //
-// The plaintext is a v3 record stream WITHOUT a header - what the
-// uncompressed form carries after its two header bytes.
+// The plaintext is a v3 record stream without a header.
 EffectsV3Status EffectsV3_OpenCompressed
 (
 	const char *body,              // compressed prefix followed by the frame

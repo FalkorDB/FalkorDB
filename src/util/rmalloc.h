@@ -25,18 +25,13 @@ static inline void *rm_malloc(size_t n) {
 // allocate, or return NULL - never abort
 //
 // rm_malloc goes to RedisModule_Alloc, which hands a failed allocation to
-// Redis's OOM handler and takes the server down rather than returning. That is
-// the right default: most callers have no recovery path, and a half-built
-// graph is worse than a restart. It is the WRONG behaviour when the SIZE CAME
-// OFF THE WIRE, because then a client picks it and an abort is a remote kill.
+// Redis's OOM handler and takes the server down. That is the right default,
+// but not where the size came off the wire: there a client picks it and an
+// abort is a remote kill. Use this only where the caller turns NULL into a
+// refusal.
 //
-// RedisModule_TryAlloc returns NULL instead (redismodule.h:969). It is fetched
-// unconditionally by RedisModule_Init (redismodule.h:1345) and the module
-// refuses to load below Redis 8 (module.c:46-48, checked at :186), which is
-// far above the version that introduced it, so the pointer is always set.
-//
-// Use this ONLY where the caller turns NULL into a refusal. Everywhere else
-// rm_malloc's abort is what you want.
+// RedisModule_Init fetches TryAlloc unconditionally and the module refuses to
+// load below Redis 8 (module.c:46-48), so the pointer is always set.
 static inline void *rm_try_malloc(size_t n) {
 	return RedisModule_TryAlloc(n);
 }
@@ -70,8 +65,7 @@ static inline char *rm_strndup(const char *s, size_t n) {
 #ifndef REDIS_MODULE_TARGET
 /* for non redis module targets */
 #define rm_malloc malloc
-// malloc already reports failure by returning NULL, so the non-aborting form
-// is the same function here
+// malloc already returns NULL on failure
 #define rm_try_malloc malloc
 #define rm_free free
 #define rm_calloc calloc

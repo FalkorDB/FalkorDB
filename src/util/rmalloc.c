@@ -58,10 +58,9 @@ void *rm_alloc_with_capacity(size_t n_bytes) {
 	return p;
 }
 
-// the non-aborting allocator has to be capped alongside the aborting one, or
-// its buffers are freed through rm_free_with_capacity - which decrements by
-// the real allocation size whoever made it - without ever having been counted,
-// and every rm_try_malloc/rm_free pair walks the thread's counter downwards
+// capped alongside the aborting one, or its buffers are freed through
+// rm_free_with_capacity - which decrements whoever allocated them - without
+// ever having been counted, and each pair walks the counter downwards
 void *rm_try_alloc_with_capacity(size_t n_bytes) {
 	void *p = RedisModule_TryAlloc_Orig(n_bytes);
 	// only a successful allocation consumed anything
@@ -146,9 +145,8 @@ void rm_set_mem_capacity(int64_t cap) {
  * context, such as unit tests. */
 void Alloc_Reset() {
 	RedisModule_Alloc    = malloc;
-	// malloc is already the non-aborting form; without this the unit tests
-	// would call a NULL RedisModule_TryAlloc, since nothing outside a loaded
-	// module ever runs RedisModule_Init to fetch it
+	// nothing outside a loaded module runs RedisModule_Init, so without this
+	// a unit test calling rm_try_malloc jumps through a NULL pointer
 	RedisModule_TryAlloc = malloc;
 	RedisModule_Realloc  = realloc;
 	RedisModule_Calloc   = calloc;

@@ -18,11 +18,9 @@
 // little endian u32 accessors
 //------------------------------------------------------------------------------
 //
-// Explicit rather than a memcpy of a uint32_t, because the Rust encoder writes
-// these three fields with to_le_bytes and the wire is therefore defined as
-// little endian rather than as native. On every target either engine builds
-// for this compiles to the same load or store a memcpy would, so it costs
-// nothing to be correct about it.
+// Explicit rather than a memcpy of a uint32_t: Rust writes these fields with
+// to_le_bytes, so the wire is little endian rather than native. On every
+// target either engine builds for this compiles to the same load or store.
 
 static inline uint32_t _read_u32le
 (
@@ -69,17 +67,11 @@ bool EffectsV3_MaybeCompress
 		return false ;
 	}
 
-	// only v3 and up have a flags byte to set or a twelve byte prefix to carry.
 	// A v2 header is ONE byte, so treating a v2 payload as compressible would
-	// read its first record byte as flags and overwrite it - a corrupt wire
-	// from a caller mistake.
-	//
-	// Checked from the payload's own version byte rather than taken as a
-	// parameter, so a caller cannot get it wrong. That matters more than it
-	// looks: EFFECTS_VERSION_EMIT is still 2, so every payload reaching this
-	// today is a v2 one and this is the branch that fires. The guard is what
-	// makes attaching the hook safe BEFORE the version switch rather than as
-	// part of it.
+	// read its first record byte as flags and overwrite it. Checked from the
+	// payload's own version byte rather than taken as a parameter, which is
+	// what makes attaching this hook safe while EFFECTS_VERSION_EMIT is still
+	// 2 - today every payload reaching here is a v2 one.
 	if ((uint8_t)buff[0] < 3) {
 		return false ;
 	}
@@ -98,11 +90,9 @@ bool EffectsV3_MaybeCompress
 		return false ;
 	}
 
-	// the prefix carries both lengths as u32, and these are size_t. A record
-	// stream above UINT32_MAX would be narrowed silently on the way out and
-	// the reader would size its allocation from the wrapped value, so refuse
-	// to compress it - the uncompressed payload is unaffected and still
-	// correct
+	// the prefix carries both lengths as u32. A record stream above UINT32_MAX
+	// would narrow silently and the reader would size its allocation from the
+	// wrapped value; the uncompressed payload is unaffected, so refuse.
 	if (records_len > UINT32_MAX) {
 		return false ;
 	}
@@ -111,12 +101,9 @@ bool EffectsV3_MaybeCompress
 
 	size_t bound = ZSTD_compressBound (records_len) ;
 
-	// the bound is itself fallible: ZSTD_COMPRESSBOUND yields 0 at or above
-	// ZSTD_MAX_INPUT_SIZE and ZSTD_compressBound turns that into an error code,
-	// which read as a size is an enormous allocation. Unreachable on a 64-bit
-	// build, where the limit is 0xFF00FF00FF00FF00 and records_len is capped at
-	// UINT32_MAX six lines above - but the 32-bit limit is 0xFF00FF00, which
-	// that cap does not clear
+	// the bound is fallible: at or above ZSTD_MAX_INPUT_SIZE it is an error
+	// code, which read as a size is an enormous allocation. The UINT32_MAX cap
+	// above clears the 64-bit limit but not the 32-bit one, 0xFF00FF00.
 	if (ZSTD_isError (bound)) {
 		return false ;
 	}
@@ -139,10 +126,8 @@ bool EffectsV3_MaybeCompress
 		return false ;
 	}
 
-	// the two declared lengths and the checksum ride along, so they count
-	// same narrowing rule for the frame. Unreachable while records_len fits
-	// and the worth-it test below holds, but this is the line that writes the
-	// field, so it is the line that checks it
+	// same narrowing rule for the frame. Unreachable while records_len fits and
+	// the worth-it test holds, but this is the line that writes the field.
 	if (frame_len > UINT32_MAX) {
 		rm_free (frame) ;
 		return false ;
@@ -207,11 +192,9 @@ const char *EffectsV3CompressFault_ToString
 			return "could not allocate the declared uncompressed length" ;
 	}
 
-	// NO 'default:' above, deliberately. A default arm over a closed enum
-	// turns "every case is handled" into "every case I thought of", and it
-	// silences -Wswitch for the next variant somebody adds. Falling out to a
-	// return here keeps the compiler's exhaustiveness check AND still answers
-	// safely for a value that is not a valid enumerator.
+	// no 'default:' above, deliberately: it would silence -Wswitch for the next
+	// variant somebody adds. Falling through to here still answers safely for
+	// a value that is not a valid enumerator.
 	return "unknown" ;
 }
 
@@ -265,44 +248,33 @@ EffectsV3Status EffectsV3_OpenCompressed
 		FAIL (EFFECTS_V3_COMPRESS_TRAILING, EFFECTS_V3_MALFORMED) ;
 	}
 
-	// ONE frame, which the two lengths above do not establish on their own:
-	// ZSTD_decompress accepts several CONCATENATED frames and returns their
-	// plaintexts joined, so a payload holding two frames whose lengths and
-	// checksum are computed over the join passes every other check here.
-	// effects_compress.h states the body is a single frame, so without this
-	// that is a claim and not a check.
-	//
-	// ZSTD_findFrameCompressedSize measures the FIRST frame only (zstd.h:216-227),
-	// so a second one shows up as bytes left over. Header-and-block-header
-	// parsing, no decompression - its cost against the ZSTD_decompress below
-	// is unmeasured.
+	// ONE frame, which the two lengths above do not establish: ZSTD_decompress
+	// accepts concatenated frames and joins their plaintexts, so a payload
+	// whose lengths and checksum are computed over the join passes every other
+	// check here. ZSTD_findFrameCompressedSize measures the first frame only,
+	// so a second shows up as bytes left over.
 	size_t first_frame = ZSTD_findFrameCompressedSize (frame, declared_comp) ;
 
-	// unreadable frame structure. ZSTD_decompress would refuse it too; this
-	// only moves the refusal earlier
+	// ZSTD_decompress would refuse this too; the check only moves it earlier
 	if (ZSTD_isError (first_frame)) {
 		FAIL (EFFECTS_V3_COMPRESS_BAD_FRAME, EFFECTS_V3_MALFORMED) ;
 	}
 
-	// the same fault as any other byte after the frame, because that is what
-	// a second frame is: the header says the body ends where frame one does
+	// the same fault as any other byte after the frame, which is what a second
+	// frame is
 	if (first_frame != (size_t)declared_comp) {
 		FAIL (EFFECTS_V3_COMPRESS_TRAILING, EFFECTS_V3_MALFORMED) ;
 	}
 
-	// 'declared_plain' is a u32 off the wire, and GRAPH.EFFECT is an ordinary
-	// write command, so a client with write access picks it. The allocation
-	// below cannot abort, so a 4 GiB claim is already a refusal rather than a
-	// crash - but refusing only AFTER asking the allocator for 4 GiB is still
-	// the server doing the work. Ask the FRAME what it expands to and refuse
-	// the disagreement before any of it.
+	// 'declared_plain' is a u32 off the wire and GRAPH.EFFECT is an ordinary
+	// write command, so a client picks it. The allocation below cannot abort,
+	// so a 4 GiB claim is already a refusal rather than a crash - but refusing
+	// only after asking the allocator for 4 GiB is still the server doing the
+	// work. Ask the frame first.
 	//
-	// Only when the frame states a content size. Refusing a frame that does
-	// not state one would be a cross-engine break dressed up as hardening -
-	// nothing in the format requires it. Both encoders emit ONE frame with the
-	// size recorded (one-shot ZSTD_compress here, zstd::stream::encode_all in
-	// Rust), so this is live on every payload either engine actually sends;
-	// see the header on why their bytes still need not match.
+	// Only when the frame states a content size: refusing one that does not
+	// would be a cross-engine break, since nothing in the format requires it.
+	// Both encoders record the size, so this is live on every real payload.
 	unsigned long long declared_by_frame =
 		ZSTD_getFrameContentSize (frame, declared_comp) ;
 
@@ -320,20 +292,15 @@ EffectsV3Status EffectsV3_OpenCompressed
 		FAIL (EFFECTS_V3_COMPRESS_LENGTH_MISMATCH, EFFECTS_V3_MALFORMED) ;
 	}
 
-	// 'declared_plain' is the allocation CEILING, applied by passing it as
+	// 'declared_plain' is the allocation ceiling, applied by passing it as
 	// zstd's destination capacity, so an over-expanding frame is refused
-	// BEFORE the allocation happens. zstd's ratio on repetitive input is
-	// unbounded in practice, so a decoder that grows to fit can be made to
-	// allocate gigabytes from a hundred byte payload.
+	// before the allocation. zstd's ratio on repetitive input is unbounded in
+	// practice: a decoder that grows to fit can be made to allocate gigabytes
+	// from a hundred byte payload.
 	//
 	// rm_TRY_malloc, not rm_malloc. This is the one allocation in the codec
 	// whose size a client chooses, and rm_malloc hands a failure to Redis's
-	// OOM handler and kills the server rather than returning NULL - which
-	// turns "the machine is short of memory" into "the peer decides when we
-	// die". rm_try_malloc returns NULL and the refusal below is what the
-	// caller sees. The checks above make a request this large hard to reach;
-	// this is what happens when one gets through, or when the box is simply
-	// out of memory for an honest payload.
+	// OOM handler and kills the server rather than returning NULL.
 	//
 	// 1 byte rather than 0 for an empty plaintext, to keep the pointer
 	// distinguishable from failure. MaybeCompress cannot produce one, but the
@@ -352,10 +319,9 @@ EffectsV3Status EffectsV3_OpenCompressed
 		FAIL (EFFECTS_V3_COMPRESS_BAD_FRAME, EFFECTS_V3_MALFORMED) ;
 	}
 
-	// still cross-checked after the fact, because the ceiling is an UPPER
-	// bound: a frame that expands to LESS than declared satisfies the
-	// capacity and still means the header and the payload disagree. The two
-	// checks fail on different inputs, which is why both are here
+	// the ceiling is an upper bound, so a frame expanding to LESS than declared
+	// satisfies it and still means header and payload disagree. The two checks
+	// fail on different inputs, which is why both are here.
 	if (got != (size_t)declared_plain) {
 		rm_free (out) ;
 		FAIL (EFFECTS_V3_COMPRESS_LENGTH_MISMATCH, EFFECTS_V3_MALFORMED) ;

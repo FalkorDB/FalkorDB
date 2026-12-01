@@ -282,20 +282,13 @@ void test_refusals() {
 // the ceiling
 //------------------------------------------------------------------------------
 
-// uncompressed_length is the decompress allocation CEILING, and it is applied
-// by passing it as zstd's destination capacity
+// uncompressed_length is the decompress allocation ceiling, applied by passing
+// it as zstd's destination capacity.
 //
-// READ THE SECOND ASSERTION BEFORE CHANGING THIS TEST. Asserting only that the
-// payload is refused does NOT test the ceiling: with the ceiling removed, the
-// frame still expands - eight megabytes of it - and the refusal then comes from
-// the after-the-fact length check instead. The outcome is identical and the
-// security property is gone. That is not hypothetical; this test passed against
-// a deliberately broken ceiling until it checked the fault code.
-//
-// zstd's ratio on repetitive input is unbounded in practice, so a decoder that
-// grows to fit whatever a frame expands to can be made to allocate gigabytes
-// from a payload of a few hundred bytes. GRAPH.EFFECT runs inline on the main
-// thread.
+// The fault-code assertion is the test. Asserting only that the payload is
+// refused does not test the ceiling: with the ceiling removed the frame still
+// expands, all eight megabytes of it, and the refusal comes from the
+// after-the-fact length check instead - same outcome, no security property.
 void test_declared_length_is_an_allocation_ceiling() {
 	size_t  n     = 8u << 20;         // 8 MiB of zeros
 	size_t  len   = 2 + n;
@@ -364,22 +357,13 @@ void test_short_expansion_is_still_a_mismatch() {
 	rm_free(p);
 }
 
-// THE ALLOCATION IS THE DEFENCE, so this test has to watch the allocator.
+// The allocation is the defence, so this test watches the allocator.
 //
-// `uncompressed_length` is a u32 off the wire and rm_malloc ABORTS inside the
-// module rather than returning NULL, so a header claiming 64 MiB over a frame
-// that expands to 4,000 bytes is a remote kill rather than a refusal. The
-// decoder asks the FRAME for its content size and refuses the disagreement
-// before allocating anything.
-//
-// A fault code alone cannot see that: the post-hoc length check returns the
-// same LENGTH_MISMATCH whether the allocation happened or not. So this swaps
-// the allocator for a stub that records the largest request, and asserts the
-// big one was NEVER MADE.
-//
-// Measured both ways: with the check in place the stub is never called at all
-// (largest request 0), and with the ZSTD_getFrameContentSize check deleted it
-// is asked for 67,108,864 bytes and the fault becomes NO_MEMORY.
+// A fault code alone cannot see it: the post-hoc length check returns the same
+// LENGTH_MISMATCH whether the 64 MiB allocation happened or not. So swap the
+// allocator for a stub that records the largest request and assert the big one
+// was never made. With the ZSTD_getFrameContentSize check deleted the stub is
+// asked for 67,108,864 bytes and the fault becomes NO_MEMORY.
 static size_t _largest_request;
 
 static void *_watching_malloc(size_t n) {
@@ -430,20 +414,15 @@ void test_a_lying_length_is_refused_before_it_is_allocated() {
 	rm_free(p);
 }
 
-// the plaintext allocation MUST NOT be able to abort
+// the plaintext allocation must not be able to abort
 //
-// 'uncompressed_length' is a u32 off the wire and GRAPH.EFFECT is an ordinary
-// write command, so any client with write access picks that number. rm_malloc
-// goes to RedisModule_Alloc, which hands a failed allocation to Redis's OOM
-// handler and takes the server down rather than returning NULL - so with
-// rm_malloc here the NO_MEMORY refusal in EffectsV3_OpenCompressed is dead
-// code in a module build, and the real behaviour on a request it cannot serve
-// is a crash.
+// rm_malloc takes the server down rather than returning NULL, so with it here
+// the NO_MEMORY refusal in EffectsV3_OpenCompressed is dead code in a module
+// build and the real behaviour is a crash - on a size a client picks.
 //
-// This does not need a 4 GiB frame to pin down. The property is WHICH
-// ALLOCATOR the buffer is asked of; both are function pointers in a unit
-// build, so give them separate stubs and the answer is read directly. The
-// payload here is entirely honest - the only thing wrong is the machine.
+// No 4 GiB frame needed: the property is WHICH ALLOCATOR the buffer is asked
+// of, and both are function pointers in a unit build. The payload is entirely
+// honest; only the machine is out of memory.
 static size_t _try_alloc_calls;    // the non-aborting path
 static size_t _abort_alloc_calls;  // the path that would kill the server
 
@@ -498,21 +477,17 @@ void test_plaintext_allocation_cannot_abort() {
 // one frame, not several
 //------------------------------------------------------------------------------
 
-// ZSTD_decompress accepts CONCATENATED frames and returns their plaintexts
-// joined, so the two declared lengths do not by themselves hold the body to
-// the single frame effects_compress.h states it is.
+// ZSTD_decompress accepts concatenated frames and joins their plaintexts, so
+// the two declared lengths do not hold the body to the single frame
+// effects_compress.h states it is.
 //
-// THE PAYLOAD HERE IS THE QUIET ONE, AND THAT IS THE POINT. Two full frames
-// over the same records - the obvious attack - is already refused one check
-// earlier: ZSTD_getFrameContentSize reports the FIRST frame's 4,000 against a
-// header declaring 8,000 and that is a LENGTH_MISMATCH. What survives every
-// other check is a real frame followed by a frame that contributes NOTHING to
-// the plaintext. uncompressed_length, the expanded length and the checksum
-// are then all honest, and the payload decodes to exactly the right records
-// while carrying bytes the format says cannot be there.
-//
-// Measured: with the single-frame check removed this payload is accepted,
-// EFFECTS_V3_OK.
+// This is the quiet payload, and that is the point. Two full frames over the
+// same records is already refused one check earlier, as a LENGTH_MISMATCH.
+// What survives every other check is a real frame followed by one that
+// contributes NOTHING to the plaintext: both lengths and the checksum are then
+// honest and it decodes to exactly the right records, while carrying bytes the
+// format says cannot be there. With the single-frame check removed it is
+// accepted, EFFECTS_V3_OK.
 void test_concatenated_frames_are_refused() {
 	size_t  records_len = 4000;
 	size_t  len;
@@ -594,17 +569,12 @@ void test_concatenated_frames_are_refused() {
 // the wire bytes
 //------------------------------------------------------------------------------
 
-// the three header fields are LITTLE ENDIAN, pinned as bytes
+// the three header fields are little endian, pinned as bytes
 //
-// This is here because a round trip cannot detect a byte-order bug: swap the
-// store and the load together and every round-trip test still passes, because
-// the error is symmetric. It only shows up against the other engine, as a
-// refused payload with a plausible-looking length in the log.
-//
-// Rust writes these with to_le_bytes, so the wire is defined as little endian
-// rather than as native. On every target either engine builds for that is the
-// same bytes a memcpy would produce, which is exactly why an accidental swap
-// would go unnoticed locally.
+// A round trip cannot detect a byte-order bug: swap the store and the load
+// together and every round-trip test still passes, because the error is
+// symmetric. It only shows up against the other engine, as a refused payload
+// with a plausible-looking length in the log.
 void test_header_fields_are_little_endian() {
 	size_t  records_len = 4000;                  // 0x00000FA0
 	size_t  len;
@@ -686,20 +656,12 @@ void test_pre_v3_payload_is_never_compressed() {
 
 // every field in the compressed header comes off the wire, so sweep them
 //
-// Not a search for a specific bug: this makes all six refusal paths execute,
-// which is what a sanitizer run needs. Each frees the decompression buffer on
-// the way out, and a missed or repeated free is invisible to a test that only
-// checks status.
-//
-// Two invariants hold for EVERY input:
-//
-//   * status is OK or a refusal - never anything else, never a crash. These
-//     payloads arrive over replication and are applied on the main thread.
-//   * on any refusal '*plain' is NULL, or every corrupt payload leaks.
-//
-// Where a mutation happens to stay valid, the plaintext is checked rather
-// than just freed - otherwise a decoder that accepted corruption and returned
-// the wrong bytes would pass.
+// Not a search for a specific bug: this makes every refusal path execute,
+// which is what a sanitizer run needs, and each one frees the decompression
+// buffer on the way out. Two invariants hold for EVERY input: status is OK or
+// a refusal, never a crash; and on any refusal '*plain' is NULL, or every
+// corrupt payload leaks. Where a mutation happens to stay valid the plaintext
+// is checked rather than just freed.
 static void _check_refusal_is_clean
 (
 	const char *body,
@@ -776,20 +738,16 @@ void test_truncation_and_corruption_sweep() {
 // who owns the compressed bit
 //------------------------------------------------------------------------------
 
-// re-encoding a payload that ARRIVED compressed must not claim compressed
+// re-encoding a payload that arrived compressed must not claim compressed
 //
-// A re-encode writes back the flags the decoder carried over, which is right
-// for every bit except this one: the compressed bit describes THE BODY AS
-// WRITTEN, and a re-encode writes the plaintext the decoder inflated.
-// Inheriting it emits a header claiming compressed over plaintext, which a
-// reader then tries to inflate and refuses.
+// A re-encode writes back the flags the decoder carried over, right for every
+// bit except this one: the compressed bit describes the body AS WRITTEN, and a
+// re-encode writes the plaintext the decoder inflated. Inheriting it emits a
+// header claiming compressed over plaintext, which a reader refuses.
 //
-// THIS STATE IS UNREACHABLE TODAY - EffectsV3_Encode has no callers - so it is
-// built by hand rather than reached through a decode; otherwise the guard
-// stays unfalsifiable until someone else trips over it.
-//
-// Compression is OFF here so nothing can set the bit legitimately - the only
-// way it can appear is by being inherited.
+// Unreachable today - EffectsV3_Encode has no callers - so the state is built
+// by hand. Compression is off here, so the only way the bit can appear is by
+// being inherited.
 void test_reencode_does_not_inherit_the_compressed_flag() {
 	Config_Option_set(Config_EFFECTS_VERSION, "3", NULL);
 	Config_Option_set(Config_EFFECTS_COMPRESSION, "0", NULL);
@@ -818,15 +776,10 @@ void test_reencode_does_not_inherit_the_compressed_flag() {
 
 // an empty compressed payload must decode the same way on every platform
 //
-// fmemopen(p, 0) is EINVAL on Darwin and a valid empty stream on glibc, so a
-// zero length plaintext is a platform split unless the reader guards it: the
-// same bytes decoded to zero records on Linux and were refused as MALFORMED
-// on macOS.
-//
-// Neither encoder emits one - the worth-it rule never compresses an empty
-// record stream - so this is reachable only from a peer. Rust accepts it and
-// the uncompressed form (03 00) is accepted here, so refusing it is
-// divergence in both directions at once.
+// fmemopen(p, 0) is EINVAL on Darwin and a valid empty stream on glibc, so the
+// same bytes decoded to zero records on Linux and were refused as MALFORMED on
+// macOS. Neither encoder emits one, so this is reachable only from a peer -
+// and Rust accepts it, so refusing it is divergence.
 void test_empty_compressed_payload_decodes_everywhere() {
 	Config_Option_set(Config_EFFECTS_VERSION, "3", NULL);
 
