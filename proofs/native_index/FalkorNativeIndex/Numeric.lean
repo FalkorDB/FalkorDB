@@ -160,7 +160,8 @@ inductive KeySet where
   | point (k : Nat)
   | range (lo hi : Nat)
   | keys (ks : List Nat)
-  /-- `Windows` (#2527): two or more inclusive key windows, a geo cell cover. -/
+  /-- `Windows`: two or more inclusive windows, sorted, disjoint and non-empty (#2527: a geo cell
+      cover). -/
   | windows (ws : List (Nat × Nat))
 deriving Repr, DecidableEq
 
@@ -171,7 +172,9 @@ def KeySet.distinct (keys : List Nat) : KeySet := .keys (sortDedup keys)
     membership, which equals the search exactly when the list is sorted. The model does not carry that as a
     type invariant: it is the separate theorem `keysOf_sorted` (every `Keys` the column builds comes from
     `distinct`, so it is sorted), and a `KeySet.keys` built any other way is outside what these specs
-    claim about the Rust (`binary_search` on an unsorted slice is unspecified). -/
+    claim about the Rust (`binary_search` on an unsorted slice is unspecified). `Windows` (#2527) is a
+    `partition_point` for the last window starting at or below the key, modelled as "some window holds
+    it", which is the search exactly when the windows are sorted and disjoint (`windowsHold_spec`). -/
 def KeySet.contains : KeySet → Nat → Bool
   | .empty, _ => false
   | .point k, key => k == key
@@ -194,20 +197,21 @@ def KeySet.ofWindows : List (Nat × Nat) → KeySet
   | [(lo, hi)] => if lo = hi then .point lo else .range lo hi
   | ws => .windows ws
 
-/-- `KeySet::windows` (`numeric.rs`): a range is one window; `None` (here `[]`, never reached by
-    `and`) for any other shape. -/
+/-- `KeySet::windows` (`numeric.rs`, #2527): the windows of a range or of a set of windows (`[]` for
+    any other set; `and` only asks for these two). -/
 def KeySet.windowsOf : KeySet → List (Nat × Nat)
   | .range lo hi => [(lo, hi)]
   | .windows ws => ws
   | _ => []
 
-/-- The pairwise overlaps of two window lists, outer `a`, inner `b` (`KeySet::and`'s last arm). -/
+/-- The pairwise overlaps of two lists of windows, in `a`-major order (the nested loop of `and`). -/
 def overlaps (a b : List (Nat × Nat)) : List (Nat × Nat) :=
-  a.flatMap (fun x => b.filterMap (fun y =>
-    if max x.1 y.1 ≤ min x.2 y.2 then some (max x.1 y.1, min x.2 y.2) else none))
+  a.flatMap (fun p => b.filterMap (fun q =>
+    if max p.1 q.1 ≤ min p.2 q.2 then some (max p.1 q.1, min p.2 q.2) else none))
 
 /-- `KeySet::and` (`numeric.rs`), arm by arm: two windows meet in one window, a point set keeps
-    the points the other side holds. -/
+    the points the other side holds; since #2527 what is left (a range and a set of windows, or two
+    sets of windows) is the pairwise overlaps. -/
 def KeySet.and : KeySet → KeySet → KeySet
   | .range a b, .range c d => if max a c ≤ min b d then .range (max a c) (min b d) else .empty
   | .point k, o => if o.contains k then .point k else .empty
@@ -285,7 +289,7 @@ inductive IndexQuery where
   | arrayContains (key : String) (value : Value)
   | or (children : List IndexQuery)
   | and (children : List IndexQuery)
-  /-- `Point` (`distance(n.v, centre) < radius`); its `centre` and `radius` since #2527. -/
+  /-- `distance(n.key, centre) <op> radius` (`IndexQuery::Point`); before #2527 no kind served it. -/
   | point (key : String) (centre radius : Value)
 
 /-! ## `Selection` (`range.rs`): what a column answers a predicate on one attribute with -/
@@ -1010,159 +1014,13 @@ theorem ofKeys_sorted (keys ks : List Nat) (h : KeySet.ofKeys keys = .keys ks) :
   | [a] => simp at h
   | _ :: _ :: _ => simp only [KeySet.keys.injEq] at h; subst h; exact hs
 
-theorem ofWindows_not_keys (ws : List (Nat × Nat)) (ks : List Nat) : KeySet.ofWindows ws ≠ .keys ks := by
-  unfold KeySet.ofWindows
-  split
-  · simp
-  · split <;> simp
-  · simp
-
-/-- `KeySet::of_windows` holds a key exactly when one of its windows does. -/
-theorem ofWindows_contains (ws : List (Nat × Nat)) (k : Nat) :
-    (KeySet.ofWindows ws).contains k = ws.any (fun w => decide (w.1 ≤ k ∧ k ≤ w.2)) := by
-  unfold KeySet.ofWindows
-  split
-  · rfl
-  · split
-    · rename_i lo hi h; subst h
-      by_cases h : lo = k
-      · subst h; simp [KeySet.contains]
-      · simp only [KeySet.contains, List.any_cons, List.any_nil, Bool.or_false]
-        rw [beq_false_of_ne h]; symm; simp only [decide_eq_false_iff_not]; omega
-    · simp [KeySet.contains]
-  · rfl
-
-/-- **The pairwise overlaps hold a key exactly when both window lists do** (`KeySet::and`'s last arm). -/
-theorem overlaps_any (a b : List (Nat × Nat)) (k : Nat) :
-    (overlaps a b).any (fun w => decide (w.1 ≤ k ∧ k ≤ w.2)) =
-      (a.any (fun w => decide (w.1 ≤ k ∧ k ≤ w.2)) && b.any (fun w => decide (w.1 ≤ k ∧ k ≤ w.2))) := by
-  rw [Bool.eq_iff_iff]
-  simp only [overlaps, List.any_eq_true, List.mem_flatMap, List.mem_filterMap, Bool.and_eq_true,
-    decide_eq_true_eq]
-  constructor
-  · rintro ⟨w, ⟨x, hx, y, hy, hxy⟩, h1, h2⟩
-    split at hxy
-    · simp only [Option.some.injEq] at hxy; subst hxy
-      exact ⟨⟨x, hx, by omega⟩, ⟨y, hy, by omega⟩⟩
-    · simp at hxy
-  · rintro ⟨⟨x, hx, hx1, hx2⟩, ⟨y, hy, hy1, hy2⟩⟩
-    refine ⟨(max x.1 y.1, min x.2 y.2), ⟨x, hx, y, hy, ?_⟩, by omega, by omega⟩
-    rw [if_pos (by omega)]
-
-/-- A range or a set of windows holds a key exactly when one of its windows does. -/
-theorem windowsOf_contains (a : KeySet) (h : (∃ lo hi, a = .range lo hi) ∨ ∃ ws, a = .windows ws) (k : Nat) :
-    a.contains k = a.windowsOf.any (fun w => decide (w.1 ≤ k ∧ k ≤ w.2)) := by
-  rcases h with ⟨lo, hi, rfl⟩ | ⟨ws, rfl⟩ <;> simp [KeySet.contains, KeySet.windowsOf]
-
-/-- Windows as `of_windows` takes them: each non-empty, sorted and disjoint. -/
-def WinOk (ws : List (Nat × Nat)) : Prop := (∀ w ∈ ws, w.1 ≤ w.2) ∧ ws.Pairwise (fun a b => a.2 < b.1)
-
-/-- `KeySet::contains` on `Windows` as the code computes it: `partition_point(lo <= key)` finds the
-    windows starting at or below `key`; the last of them must reach `key`. -/
-def windowsContainsPP (ws : List (Nat × Nat)) (key : Nat) : Bool :=
-  match (ws.takeWhile (fun w => decide (w.1 ≤ key))).getLast? with
-  | none => false
-  | some w => decide (key ≤ w.2)
-
-private theorem winOk_tail_lo {w : Nat × Nat} {ws : List (Nat × Nat)} (h : WinOk (w :: ws)) :
-    ∀ b ∈ ws, w.2 < b.1 := (List.pairwise_cons.1 h.2).1
-
-private theorem winOk_tail {w : Nat × Nat} {ws : List (Nat × Nat)} (h : WinOk (w :: ws)) : WinOk ws :=
-  ⟨fun b hb => h.1 b (List.mem_cons_of_mem _ hb), (List.pairwise_cons.1 h.2).2⟩
-
-/-- **On sorted, disjoint windows, the `partition_point` lookup is membership in some window**, so the
-    model's `KeySet.contains` (`any`) is the code's. -/
-theorem windowsContainsPP_eq (ws : List (Nat × Nat)) (h : WinOk ws) (key : Nat) :
-    windowsContainsPP ws key = ws.any (fun w => decide (w.1 ≤ key ∧ key ≤ w.2)) := by
-  induction ws with
-  | nil => rfl
-  | cons w rest ih =>
-    have hw := h.1 w (List.mem_cons_self ..)
-    have hlt := winOk_tail_lo h
-    have ih := ih (winOk_tail h)
-    by_cases hk : w.1 ≤ key
-    · cases rest with
-      | nil => simp [windowsContainsPP, hk]
-      | cons x xs =>
-        have hx := hlt x (List.mem_cons_self ..)
-        by_cases hxk : x.1 ≤ key
-        · have hnot : ¬ key ≤ w.2 := by omega
-          have : windowsContainsPP (w :: x :: xs) key = windowsContainsPP (x :: xs) key := by
-            simp only [windowsContainsPP, List.takeWhile_cons, hk, hxk, decide_true]
-            simp [List.getLast?_cons]
-          rw [this, ih]; simp [hnot]
-        · have hall : ∀ b ∈ x :: xs, ¬ b.1 ≤ key := by
-            intro b hb
-            rcases List.mem_cons.1 hb with rfl | hb
-            · exact hxk
-            · have := (List.pairwise_cons.1 (winOk_tail h).2).1 b hb
-              have := (winOk_tail h).1 x (List.mem_cons_self ..)
-              omega
-          have hany : (x :: xs).any (fun w => decide (w.1 ≤ key ∧ key ≤ w.2)) = false := by
-            rw [List.any_eq_false]; intro b hb; simp [hall b hb]
-          simp only [List.any_cons] at hany ⊢
-          simp only [windowsContainsPP, List.takeWhile_cons, hk, hxk, decide_true, decide_false]
-          simp_all
-          intro a b hab h1 _
-          have := hall.2 a b hab
-          omega
-    · have hall : ∀ b ∈ rest, ¬ b.1 ≤ key := by
-        intro b hb; have := hlt b hb; omega
-      have hany : rest.any (fun w => decide (w.1 ≤ key ∧ key ≤ w.2)) = false := by
-        rw [List.any_eq_false]; intro b hb; simp [hall b hb]
-      simp [windowsContainsPP, hk, hany]
-      intro a b hab h1
-      exact absurd h1 (hall _ hab)
-
-/-- **`and`'s pairwise overlaps of sorted, disjoint windows are sorted and disjoint**, as the code's
-    comment claims and `of_windows`'s `debug_assert!` demands. -/
-theorem overlaps_winOk (a b : List (Nat × Nat)) (ha : WinOk a) (hb : WinOk b) : WinOk (overlaps a b) := by
-  have row_mem : ∀ (x p : Nat × Nat), p ∈ b.filterMap (fun y =>
-      if max x.1 y.1 ≤ min x.2 y.2 then some (max x.1 y.1, min x.2 y.2) else none) →
-      ∃ y ∈ b, p = (max x.1 y.1, min x.2 y.2) ∧ max x.1 y.1 ≤ min x.2 y.2 := by
-    intro x p hp
-    obtain ⟨y, hy, he⟩ := List.mem_filterMap.1 hp
-    split at he
-    · exact ⟨y, hy, (Option.some.inj he).symm, by assumption⟩
-    · cases he
-  induction a with
-  | nil => exact ⟨by simp [overlaps], by simp [overlaps]⟩
-  | cons x a ih =>
-    have ih := ih (winOk_tail ha)
-    have hrow : WinOk (b.filterMap (fun y =>
-        if max x.1 y.1 ≤ min x.2 y.2 then some (max x.1 y.1, min x.2 y.2) else none)) := by
-      refine ⟨fun p hp => ?_, ?_⟩
-      · obtain ⟨y, _, rfl, hle⟩ := row_mem x p hp; exact hle
-      · refine List.Pairwise.filterMap _ ?_ hb.2
-        intro y y' hyy' p hp p' hp'
-        split at hp
-        · split at hp'
-          · simp only [Option.mem_def, Option.some.injEq] at hp hp'
-            subst hp hp'
-            simp only; omega
-          · simp at hp'
-        · simp at hp
-    have hx : ∀ q ∈ overlaps a b, x.2 < q.1 := by
-      intro q hq
-      obtain ⟨x', hx', hq⟩ := List.mem_flatMap.1 hq
-      obtain ⟨y, _, rfl, _⟩ := row_mem x' q hq
-      have := winOk_tail_lo ha x' hx'
-      simp only; omega
-    refine ⟨fun p hp => ?_, ?_⟩
-    · simp only [overlaps, List.flatMap_cons, List.mem_append] at hp
-      rcases hp with hp | hp
-      · exact hrow.1 p hp
-      · exact ih.1 p hp
-    · simp only [overlaps, List.flatMap_cons] at ih ⊢
-      refine List.pairwise_append.2 ⟨hrow.2, ih.2, fun p hp q hq => ?_⟩
-      obtain ⟨y, _, rfl, _⟩ := row_mem x p hp
-      have := hx q hq
-      simp only; omega
+theorem ofWindows_ne_keys (ws : List (Nat × Nat)) (ks : List Nat) : KeySet.ofWindows ws ≠ .keys ks := by
+  unfold KeySet.ofWindows; split <;> (try split) <;> simp
 
 theorem keyset_and_sorted (a b : KeySet) (ks : List Nat) (h : KeySet.and a b = .keys ks) : Sorted ks := by
   cases a <;> cases b <;> simp [KeySet.and] at h <;> first
     | exact ofKeys_sorted _ _ h
-    | exact absurd h (ofWindows_not_keys _ _)
+    | exact absurd h (ofWindows_ne_keys _ _)
     | (split at h <;> simp_all)
     | skip
 
@@ -1235,6 +1093,186 @@ theorem unionNext_spec (t : List Nat) : ∀ (keys : List Nat) (cur : Option (Lis
 theorem unionIter_initial (ix : NumericIndex) (keys : List Nat) :
     UState.remaining ix.tree (keys, none) = ix.lookup (.keys keys) := by
   simp [UState.remaining, NumericIndex.lookup]
+
+/-! ### The window chain (`WindowIter::next`, `numeric.rs`, #2527)
+
+`UnionIter` with a window per member: state `(windows, cur)`, and `next` builds the next window's range
+cursor (`self.tree.range(lo, hi)`) only when the current one is exhausted. -/
+
+abbrev WState := List (Nat × Nat) × Option (List Nat)
+
+/-- What the iterator still has to yield: the rest of the current cursor, then every later window's
+    range scan in order. -/
+def WState.remaining (t : List Nat) (s : WState) : List Nat :=
+  s.2.getD [] ++ s.1.flatMap (fun w => tRange t w.1 w.2)
+
+/-- `WindowIter::next`. -/
+def windowNext (t : List Nat) : List (Nat × Nat) → Option (List Nat) → Option (Nat × WState)
+  | ws, some (d :: ds) => some (d, (ws, some ds))
+  | [], _ => none
+  | w :: ws, _ => windowNext t ws (some (tRange t w.1 w.2))
+
+/-- **`WindowIter::next` yields exactly the head of what remains** and returns `None` only when nothing
+    remains: draining it enumerates the window scans in order, so `lookup (.windows ws)` is exact. -/
+theorem windowNext_spec (t : List Nat) : ∀ (ws : List (Nat × Nat)) (cur : Option (List Nat)),
+    (∀ d s, windowNext t ws cur = some (d, s) →
+      WState.remaining t (ws, cur) = d :: WState.remaining t s) ∧
+    (windowNext t ws cur = none → WState.remaining t (ws, cur) = []) := by
+  intro ws
+  induction ws with
+  | nil =>
+    intro cur
+    cases cur with
+    | none => simp [windowNext, WState.remaining]
+    | some l =>
+      cases l with
+      | nil => simp [windowNext, WState.remaining]
+      | cons d ds => simp [windowNext, WState.remaining]
+  | cons w ws ih =>
+    intro cur
+    have step : ∀ cur, (cur = none ∨ cur = some []) →
+        (∀ d s, windowNext t (w :: ws) cur = some (d, s) →
+          WState.remaining t (w :: ws, cur) = d :: WState.remaining t s) ∧
+        (windowNext t (w :: ws) cur = none → WState.remaining t (w :: ws, cur) = []) := by
+      intro cur hc
+      obtain ⟨h1, h2⟩ := ih (some (tRange t w.1 w.2))
+      have hn : windowNext t (w :: ws) cur = windowNext t ws (some (tRange t w.1 w.2)) := by
+        rcases hc with rfl | rfl <;> rfl
+      have hr : WState.remaining t (w :: ws, cur) = WState.remaining t (ws, some (tRange t w.1 w.2)) := by
+        rcases hc with rfl | rfl <;> simp [WState.remaining]
+      rw [hn, hr]
+      exact ⟨h1, h2⟩
+    cases cur with
+    | none => exact step none (Or.inl rfl)
+    | some l =>
+      cases l with
+      | nil => exact step (some []) (Or.inr rfl)
+      | cons d ds =>
+        refine ⟨fun d' s h => ?_, fun h => by simp [windowNext] at h⟩
+        simp only [windowNext, Option.some.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl⟩ := h
+        simp [WState.remaining]
+
+/-- The iterator `lookup` builds for `KeySet::Windows(ws)` starts at `(ws, None)` and its remaining
+    output is the lookup. -/
+theorem windowIter_initial (ix : NumericIndex) (ws : List (Nat × Nat)) :
+    WState.remaining ix.tree (ws, none) = ix.lookup (.windows ws) := by
+  simp [WState.remaining, NumericIndex.lookup]
+
+/-! ### `KeySet::Windows` (#2527) -/
+
+/-- Windows as `of_windows` takes them: each non-empty, each ending before the next starts. -/
+def WindowsOk (ws : List (Nat × Nat)) : Prop :=
+  (∀ w ∈ ws, w.1 ≤ w.2) ∧ ws.Pairwise (fun a b => a.2 < b.1)
+
+/-- The last window starting at or below `k`, scanning a prefix of windows that do
+    (`partition_point(|&(lo, _)| lo <= key)`, then `windows[after - 1]`). -/
+def lastAtOrBelow : List (Nat × Nat) → Nat → Option (Nat × Nat)
+  | [], _ => none
+  | w :: ws, k => if w.1 ≤ k then (lastAtOrBelow ws k).or (some w) else none
+
+/-- The Rust `Windows` arm of `KeySet::contains`: `after > 0 && key <= windows[after - 1].1`. -/
+def windowsHold (ws : List (Nat × Nat)) (k : Nat) : Bool :=
+  match lastAtOrBelow ws k with
+  | some w => decide (k ≤ w.2)
+  | none => false
+
+theorem lastAtOrBelow_some : ∀ (ws : List (Nat × Nat)) (k : Nat) (v : Nat × Nat),
+    lastAtOrBelow ws k = some v → v ∈ ws ∧ v.1 ≤ k
+  | [], _, _, h => by simp [lastAtOrBelow] at h
+  | w :: ws, k, v, h => by
+    simp only [lastAtOrBelow] at h
+    split at h
+    · cases hr : lastAtOrBelow ws k with
+      | none => simp [hr] at h; subst h; exact ⟨List.mem_cons_self, by omega⟩
+      | some x =>
+        simp [hr] at h; subst h
+        obtain ⟨h1, h2⟩ := lastAtOrBelow_some ws k x hr
+        exact ⟨List.mem_cons_of_mem _ h1, h2⟩
+    · simp at h
+
+theorem lastAtOrBelow_none : ∀ (ws : List (Nat × Nat)) (k : Nat), WindowsOk ws →
+    lastAtOrBelow ws k = none → ∀ v ∈ ws, k < v.1
+  | [], _, _, _ => by simp
+  | w :: ws, k, ⟨hle, hp⟩, h => by
+    simp only [lastAtOrBelow] at h
+    split at h
+    · cases hr : lastAtOrBelow ws k <;> simp [hr] at h
+    · rename_i hk
+      intro v hv
+      rcases List.mem_cons.1 hv with rfl | hv
+      · omega
+      · have := List.rel_of_pairwise_cons hp hv
+        have := hle w List.mem_cons_self
+        omega
+
+/-- **The `partition_point` search is "some window holds the key"** on the windows a cover builds (sorted,
+    disjoint, non-empty), which is what the model's `KeySet.contains` says. -/
+theorem windowsHold_spec : ∀ (ws : List (Nat × Nat)) (k : Nat), WindowsOk ws →
+    windowsHold ws k = (KeySet.windows ws).contains k
+  | [], k, _ => by simp [windowsHold, lastAtOrBelow, KeySet.contains]
+  | w :: ws, k, ⟨hle, hp⟩ => by
+    have hok : WindowsOk ws := ⟨fun x hx => hle x (List.mem_cons_of_mem _ hx), hp.of_cons⟩
+    have ih := windowsHold_spec ws k hok
+    simp only [KeySet.contains, List.any_cons] at ih ⊢
+    unfold windowsHold at ih ⊢
+    simp only [lastAtOrBelow]
+    by_cases hw : w.1 ≤ k
+    · simp only [hw, ite_true]
+      cases hr : lastAtOrBelow ws k with
+      | none =>
+        simp only [Option.none_or]
+        have hall := lastAtOrBelow_none ws k hok hr
+        have : ws.any (fun w => decide (w.1 ≤ k ∧ k ≤ w.2)) = false := by
+          simp only [List.any_eq_false]; intro x hx; have := hall x hx; simp; omega
+        rw [this]; simp [hw]
+      | some v =>
+        simp only [Option.some_or]
+        rw [hr] at ih; rw [← ih]
+        obtain ⟨hv, hvk⟩ := lastAtOrBelow_some ws k v hr
+        have := List.rel_of_pairwise_cons hp hv
+        have hw2 : ¬ (k ≤ w.2) := by omega
+        simp [hw2]
+    · simp only [hw, ite_false]
+      have h1 : decide (w.1 ≤ k ∧ k ≤ w.2) = false := by simp; omega
+      have h2 : ws.any (fun w => decide (w.1 ≤ k ∧ k ≤ w.2)) = false := by
+        simp only [List.any_eq_false]; intro x hx
+        have := List.rel_of_pairwise_cons hp hx; have := hle w List.mem_cons_self; simp; omega
+      rw [h2]; simp
+
+/-- `KeySet::of_windows` selects exactly the keys in some window. -/
+theorem ofWindows_contains (ws : List (Nat × Nat)) (k : Nat) :
+    (KeySet.ofWindows ws).contains k = (KeySet.windows ws).contains k := by
+  unfold KeySet.ofWindows
+  split
+  · simp [KeySet.contains]
+  · split
+    · rename_i lo hi h; subst h
+      by_cases hk : lo = k
+      · subst hk; simp [KeySet.contains]
+      · have : ¬ (lo ≤ k ∧ k ≤ lo) := by omega
+        simp only [KeySet.contains, beq_false_of_ne hk]; simp; omega
+    · simp [KeySet.contains]
+  · rfl
+
+/-- The pairwise overlaps hold exactly the keys both lists of windows hold. -/
+theorem overlaps_contains (a b : List (Nat × Nat)) (k : Nat) :
+    (KeySet.windows (overlaps a b)).contains k =
+      ((KeySet.windows a).contains k && (KeySet.windows b).contains k) := by
+  apply Bool.eq_iff_iff.2
+  simp only [KeySet.contains, overlaps, Bool.and_eq_true, List.any_eq_true,
+    List.mem_flatMap, List.mem_filterMap, decide_eq_true_eq]
+  constructor
+  · rintro ⟨x, ⟨p, hp, q, hq, hx⟩, h1, h2⟩
+    split at hx
+    · simp at hx; subst hx
+      exact ⟨⟨p, hp, by simp at h1 h2; omega⟩, ⟨q, hq, by simp at h1 h2; omega⟩⟩
+    · simp at hx
+  · rintro ⟨⟨p, hp, hp1, hp2⟩, ⟨q, hq, hq1, hq2⟩⟩
+    refine ⟨(max p.1 q.1, min p.2 q.2), ⟨p, hp, q, hq, ?_⟩, ?_, ?_⟩
+    · simp only [show (max p.1 q.1 ≤ min p.2 q.2) = True from eq_true (by omega), ite_true]
+    · simp; omega
+    · simp; omega
 
 /-! ## A key set looked up, and the scan that stands in for it (#2386)
 

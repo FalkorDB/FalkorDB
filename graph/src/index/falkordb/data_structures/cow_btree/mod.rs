@@ -149,7 +149,7 @@ pub struct PageTree<P: Page, const BRANCH_MAX: usize = 256> {
 /// The `u64`-keyed tree the numeric and geo kinds use: [`Leaf`] pages of at most `LEAF_MAX`
 /// `(key, doc)` tuples, docs `DOC_BYTES` wide in the array-of-structs form.
 pub type CowBTree<
-    const LEAF_MAX: usize = 256,
+    const LEAF_MAX: usize = { page::LEAF_MAX },
     const BRANCH_MAX: usize = 256,
     const DOC_BYTES: usize = 8,
 > = PageTree<Leaf<LEAF_MAX, DOC_BYTES>, BRANCH_MAX>;

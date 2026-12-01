@@ -30,7 +30,7 @@ namespace Tag
 /-- `KeyKind` (`encode.rs`): the tree a tuple lives in. -/
 inductive KeyKind where
   | scalar | array | tag | tagArray
-  /-- `Geo` (#2527): a point's Morton key. -/
+  /-- A point's Morton code (#2527). -/
   | geo
 deriving DecidableEq, Repr
 
@@ -40,39 +40,31 @@ inductive ColumnKey where
   | tag (s : String)
 deriving DecidableEq, Repr
 
-/-- `indexable` (`mod.rs`): some kind holds a value of this type — a point too since #2527. -/
+/-- `indexable` (`mod.rs`): some kind holds a value of this type (a point since #2527). -/
 def indexable : Value → Bool
-  | .int _ | .float _ | .bool _ | .string _ | .point .. => true
+  | .int _ | .float _ | .bool _ | .string _ | .point _ => true
   | _ => false
 
-/-- What the array trees hold (`describe_predicate`'s `ArrayContains` arm): numbers and strings, not a
-    point. -/
-def arrayIndexable : Value → Bool
-  | .int _ | .float _ | .bool _ | .string _ => true
-  | _ => false
-
-/-- `RangeIndex::encode_value` (`range.rs`) through `Kind::of` (`range.rs`): a point takes its Morton
-    key in the geo tree (#2527). -/
+/-- `RangeIndex::encode_value` (`range.rs`) through `Kind::of` (`range.rs`). -/
 def encodeValueK : Value → Option (KeyKind × ColumnKey)
   | .string s => some (.tag, .tag s)
-  | .point _ _ k => k.map (fun k => (.geo, .encoded k))
   | v@(.int _) | v@(.float _) | v@(.bool _) => (encodeNumeric v).map (fun k => (.scalar, .encoded k))
+  | .point k => k.map (fun k => (.geo, .encoded k))
   | _ => none
 
 /-- A string is keyed by itself in the tag tree. -/
 theorem encodeValueK_string (s : String) : encodeValueK (.string s) = some (.tag, .tag s) := rfl
 
-/-- A point is keyed by its Morton key in the geo tree (#2527); one with a NaN coordinate has none. -/
-theorem encodeValueK_point (lat lon : Nat) (k : Option Nat) :
-    encodeValueK (.point lat lon k) = k.map (fun k => (.geo, .encoded k)) := rfl
+/-- A point is keyed by its Morton code in the geo tree (#2527); one with a `NaN` coordinate has no key. -/
+theorem encodeValueK_point (k : Option Nat) : encodeValueK (.point k) = k.map (fun k => (.geo, .encoded k)) := rfl
 
-/-- **Every value that is neither a string nor a point takes exactly the key it took before #3738**
-    (the old `encodeValue`, `encodeValue_spec`), in the scalar tree. -/
-theorem encodeValueK_numeric (v : Value) (hv : ∀ s, v ≠ .string s) (hp : ∀ a o k, v ≠ .point a o k) :
+/-- **Every value but a string or a point takes exactly the key it took before #3738** (the old
+    `encodeValue`, `encodeValue_spec`), in the scalar tree. -/
+theorem encodeValueK_numeric (v : Value) (hv : ∀ s, v ≠ .string s) (hp : ∀ k, v ≠ .point k) :
     encodeValueK v = (encodeNumeric v).map (fun k => (.scalar, .encoded k)) := by
   cases v with
   | string s => exact absurd rfl (hv s)
-  | point a o k => exact absurd rfl (hp a o k)
+  | point k => exact absurd rfl (hp k)
   | _ => simp [encodeValueK, encodeNumeric]
 
 /-- What is not indexable has no key (`NULL`, temporals, the rest). -/
@@ -81,13 +73,12 @@ theorem encodeValueK_none (v : Value) (hv : indexable v = false) : encodeValueK 
 
 /-! ## `EncodedTuples` with the tag kinds (`numeric.rs`) -/
 
-/-- `by_kind` (scalar, array, geo) and `tags` (tag, tag array). -/
+/-- `by_kind` (scalar, array, and since #2527 geo) and `tags` (tag, tag array). -/
 structure ET where
   scalar : List (Nat × Nat)
   array : List (Nat × Nat)
   tag : List (String × Nat)
   tagArray : List (String × Nat)
-  /-- `by_kind[KeyKind::Geo]` (#2527). -/
   geo : List (Nat × Nat)
 deriving DecidableEq, Repr
 
@@ -97,7 +88,7 @@ def empty : ET := ⟨[], [], [], [], []⟩
 def scalars (s : List (Nat × Nat)) : ET := { empty with scalar := s }
 /-- `is_empty`. -/
 def isEmpty (t : ET) : Bool :=
-  t.scalar.isEmpty && t.array.isEmpty && t.geo.isEmpty && t.tag.isEmpty && t.tagArray.isEmpty
+  t.scalar.isEmpty && t.array.isEmpty && t.tag.isEmpty && t.tagArray.isEmpty && t.geo.isEmpty
 /-- `len`. -/
 def len (t : ET) : Nat := t.scalar.length + t.array.length + t.geo.length + (t.tag.length + t.tagArray.length)
 /-- `clear`. -/
@@ -116,11 +107,11 @@ def retainDocs (t : ET) (keep : Nat → Bool) : ET :=
     t.geo.filter (keep ·.2)⟩
 end ET
 
-/-- **`is_empty`, `len`, `clear` count every kind, the tag kinds included; `push` files a tuple in its
-    kind's list; `retain_docs` filters every kind by doc.** -/
+/-- **`is_empty`, `len`, `clear` count every kind, the tag and geo kinds included; `push` files a tuple
+    in its kind's list; `retain_docs` filters every kind by doc.** -/
 theorem et_spec (t : ET) :
-    (t.isEmpty = true ↔ t.scalar = [] ∧ t.array = [] ∧ t.geo = [] ∧ t.tag = [] ∧ t.tagArray = []) ∧
-    t.len = t.scalar.length + t.array.length + t.geo.length + t.tag.length + t.tagArray.length ∧
+    (t.isEmpty = true ↔ t.scalar = [] ∧ t.array = [] ∧ t.tag = [] ∧ t.tagArray = [] ∧ t.geo = []) ∧
+    t.len = t.scalar.length + t.array.length + t.tag.length + t.tagArray.length + t.geo.length ∧
     t.clear.isEmpty = true ∧ t.clear.len = 0 ∧
     (t.isEmpty = true ↔ t.len = 0) ∧
     (∀ s d, (t.push .tag (.tag s) d).map ET.len = some (t.len + 1)) ∧
@@ -134,7 +125,7 @@ theorem et_spec (t : ET) :
   refine ⟨by simp [ET.isEmpty, and_assoc], by simp only [ET.len]; omega, rfl, rfl, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · simp only [ET.isEmpty, ET.len, Bool.and_eq_true, List.isEmpty_iff]
     constructor
-    · rintro ⟨⟨⟨⟨h1, h2⟩, h5⟩, h3⟩, h4⟩; simp [h1, h2, h3, h4, h5]
+    · rintro ⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩; simp [h1, h2, h3, h4, h5]
     · intro h
       refine ⟨⟨⟨⟨?_, ?_⟩, ?_⟩, ?_⟩, ?_⟩ <;> (apply List.eq_nil_of_length_eq_zero; omega)
   · intro s d; simp [ET.push, ET.len]; omega
@@ -157,11 +148,6 @@ theorem et_scalars (s : List (Nat × Nat)) :
     (ET.scalars s).scalar = s ∧ (ET.scalars s).array = [] ∧ (ET.scalars s).tag = [] ∧ (ET.scalars s).tagArray = [] ∧
       (ET.scalars s).geo = [] :=
   ⟨rfl, rfl, rfl, rfl, rfl⟩
-
-/-- **A geo tuple lands in the geo slot** (#2527, the PR's `push_routes_a_geo_tuple_to_the_geo_slot`:
-    `push` used to be `unreachable!` on it), leaving every other kind untouched. -/
-theorem et_push_geo (t : ET) (k d : Nat) :
-    t.push .geo (.encoded k) d = some { t with geo := t.geo ++ [(k, d)] } := rfl
 
 /-! ## `last_write_wins` over any tuple and any total order (`pending_writes.rs`) -/
 
@@ -384,7 +370,7 @@ def describeK : Pred → DescK
       | some items => (items.find? unindexable).map .value
       | none => some .nonList)
   | .point k _ _ => .geo k
-  | .arrayContains k v => .arrayContains k (if arrayIndexable v then none else some v)
+  | .arrayContains k v => .arrayContains k (if indexable v then none else some v)
 def describeAllK : List Pred → List DescK
   | [] => []
   | c :: cs => describeK c :: describeAllK cs
@@ -412,13 +398,7 @@ theorem describeK_range_named (k : String) (mn mx : Option Value) (a b : Bool) (
 
 theorem describeK_leaves (k : String) (v c r : Value) :
     describeK (.point k c r) = .geo k ∧
-    describeK (.arrayContains k v) = .arrayContains k (if arrayIndexable v then none else some v) := ⟨rfl, rfl⟩
-
-/-- **A point operand is named by no decline of `Equal` (#2527: the geo kind holds it), but an
-    array-contains probe of a point still names it** (no array tree holds a point). -/
-theorem describeK_point (k : String) (lat lon : Nat) (key : Option Nat) :
-    describeK (.equal k (.point lat lon key)) = .equality k none ∧
-    describeK (.arrayContains k (.point lat lon key)) = .arrayContains k (some (.point lat lon key)) := ⟨rfl, rfl⟩
+    describeK (.arrayContains k v) = .arrayContains k (if indexable v then none else some v) := ⟨rfl, rfl⟩
 
 /-- A string probe of a list is served by the tag array tree, so its description names no type. -/
 theorem describeK_arrayContains_string (k s : String) :

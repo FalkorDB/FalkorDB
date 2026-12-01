@@ -5,7 +5,8 @@ Index and vector scans (graph/src/runtime/ops/node_by_index_scan.rs, node_by_vec
 | here | there |
 | --- | --- |
 | `IQ`, `evalIQ`        | `IndexQuery`, `NodeByIndexScanOp::evaluate_index_query` (node_by_index_scan.rs) |
-| `indexable`, `canUse` | `can_utilize_index` (:250) and its inner `is_indexable` (:253) |
+| `indexable`, `canUse` | `can_utilize_index` (:264) and its inner `is_indexable` (:267) |
+| `servesRadius`        | `Index::serves_radius` (index/mod.rs, default build) |
 | `extraLabels`, `IxSt.new` | `NodeByIndexScanOp::new` (:56) |
 | `scanRow`             | the per-row closure of `NodeByIndexScanOp::next` (:293) |
 | `vecArgs`             | `eval_vector_args` (node_by_vector_scan.rs) |
@@ -67,11 +68,25 @@ where
 (conservative: any |i| ≥ 2^52 except 2^63 falls back). -/
 def losesPrecision (i : Int) : Bool := (i.natAbs &&& 0x7FF0000000000000) != 0
 
-/-- node_by_index_scan.rs -/
+/-- node_by_index_scan.rs. A point is `Index::holds_point_keys()` (#2527): false in the default
+(RediSearch) build modelled here, whose GEO field answers only a radius. -/
 def indexable : V → Bool
   | .int i => !losesPrecision i
-  | .float | .str _ | .bool _ | .point | .null => true
+  | .float | .str _ | .bool _ | .null => true
   | _ => false
+
+/-- Whether RediSearch's circle around a point centre reaches past its ±85.05112878° latitude
+limit (`|lat| + degrees(redisearch_radius(r) / 6372797.56) >= 85.05112878`). Float geodesy over
+coordinates `V` does not keep: left abstract. -/
+opaque pastMercator : V → V → Bool
+
+/-- `Index::serves_radius` (index/mod.rs, default build, #2527): a point centre with a numeric radius
+is served unless the circle reaches past the latitudes RediSearch indexes; any other centre or
+radius (`NULL`, not a number) is served, the index answering empty. -/
+def servesRadius (c r : V) : Bool :=
+  match c, r with
+  | .point, .int _ | .point, .float => !pastMercator c r
+  | _, _ => true
 
 /-- node_by_index_scan.rs -/
 def canUse : IQ V → Bool
@@ -84,7 +99,8 @@ def canUse : IQ V → Bool
   | .inListV _ items => !items.isEmpty && items.all indexable
   -- an `InList` whose payload is not a list never reaches the index
   | .inList _ _ => false
-  | _ => true
+  -- #2527: `IndexQuery::Point { point, radius, .. } => Index::serves_radius(point, radius)`
+  | .pt _ p r => servesRadius p r
 where
   canUseL : List (IQ V) → Bool
   | [] => true
@@ -121,74 +137,32 @@ theorem canUse_inListV_eq_or (k : String) (items : List V) :
 
 theorem canUse_inListV_empty (k : String) : canUse (.inListV k []) = false := rfl
 
+/-- **A point equality, range or `IN` list is not sent to the index** (#2527; was W2-index-2): RediSearch
+holds no point keys, so `n.loc = point(..)` scans the label and the retained `Filter` decides. Before,
+the index was asked and answered nothing. -/
+theorem canUse_point (k : String) (lo hi : Option V) (a b : Bool) (items : List V) :
+    canUse (.eq k .point) = false ∧ canUse (.range k (some .point) hi a b) = false ∧
+    canUse (.range k lo (some .point) a b) = false ∧ (.point ∈ items → canUse (.inListV k items) = false) := by
+  refine ⟨rfl, by simp [canUse, indexable], by simp [canUse, indexable], fun h => ?_⟩
+  simp only [canUse, Bool.and_eq_false_iff, List.all_eq_false]
+  exact Or.inr ⟨_, h, by simp [indexable]⟩
+
+/-- **A radius query is sent to the index exactly when `serves_radius`** (#2527): a non-point or
+`NULL` centre, or a non-numeric radius, always; a point centre with a numeric radius unless the
+circle passes RediSearch's latitude limit. The edge op decides alike (`canUseE_pt`). -/
+theorem canUse_pt (k : String) (c r : V) :
+    canUse (.pt k c r) = servesRadius c r ∧
+    (c ≠ .point → servesRadius c r = true) ∧ servesRadius .point .null = true ∧
+    (∀ i, servesRadius .point (.int i) = !pastMercator .point (.int i)) := by
+  refine ⟨rfl, fun h => ?_, rfl, fun _ => rfl⟩
+  cases c <;> simp_all [servesRadius]
+
 theorem canUse_inList_nonlist (k : String) (v : V) : canUse (.inList k v) = false := rfl
 
 theorem evalIQ_inList_err {E : Type} (ev : E → Except String V) (asList : E → Except String (Option (List V)))
     (k : String) (l : E) (h : asList l = .ok none) :
     evalIQ ev asList (.inList k l) = .error "IN operator requires a list" := by
   simp [evalIQ, h, bind, Except.bind, throw, throwThe, MonadExceptOf.throw]
-
-/-! ### The `IN` list under `index-falkordb` (#2527)
-
-`evaluate_index_query`'s `InList` arm is `cfg!`-dependent. Without the feature (`native = false`, the
-build `evalIQ` models) it is the old `items.filter isScalar`; with it, a point member is kept too (the
-native index's geo kind holds points), and a member no kind holds that is not `NULL` keeps the list
-whole, so `can_utilize_index` declines and the retained filter sees every member. -/
-
-/-- The `keep` closure: a scalar, or (under the feature) a point. -/
-def keepF (native : Bool) (v : V) : Bool := isScalar v || (native && v == .point)
-
-/-- The list the `InList` arm hands on, `native` the `cfg!(feature = "index-falkordb")`. -/
-def inListItems (native : Bool) (items : List V) : List V :=
-  if (native && items.any (fun v => !keepF native v && v != .null)) || items.all (keepF native) then items
-  else items.filter (keepF native)
-
-/-- **Without the feature the arm is unchanged** (`evalIQ`'s `items.filter isScalar`). -/
-theorem inListItems_default (items : List V) : inListItems false items = items.filter isScalar := by
-  have hk : keepF false = isScalar := by funext v; simp [keepF]
-  simp only [inListItems, hk, Bool.false_and, Bool.false_or]
-  split
-  · rename_i h; exact (List.filter_eq_self.2 (by simpa using h)).symm
-  · rfl
-
-/-- **Under the feature no non-`NULL` member is dropped**: a point stays (it is indexed), and a member
-    no kind holds keeps the whole list. W2-index-3 does not arise in this build. -/
-theorem inListItems_native_keeps (items : List V) (v : V) (hv : v ∈ items) (hn : v ≠ .null) :
-    v ∈ inListItems true items := by
-  unfold inListItems
-  split
-  · exact hv
-  · rename_i h
-    refine List.mem_filter.2 ⟨hv, ?_⟩
-    cases hk : keepF true v
-    · exfalso; apply h; simp only [Bool.true_and, Bool.or_eq_true, List.any_eq_true]
-      exact Or.inl ⟨v, hv, by simp [hk, hn]⟩
-    · rfl
-
-/-- Under the feature, the result is the list itself or a sub-list of it (only `NULL`s go). -/
-theorem inListItems_native_sub (items : List V) (v : V) (h : v ∈ inListItems true items) : v ∈ items := by
-  unfold inListItems at h
-  split at h
-  · exact h
-  · exact (List.mem_filter.1 h).1
-
-theorem inListItems_native_not_indexable (items : List V) (v : V) (hv : v ∈ items)
-    (hk : keepF true v = false) (hn : v ≠ .null) : (inListItems true items).all indexable = false := by
-  have hmem := inListItems_native_keeps items v hv hn
-  have hi : indexable v = false := by cases v <;> simp_all [keepF, isScalar, indexable]
-  exact List.all_eq_false.2 ⟨v, hmem, by simp [hi]⟩
-
-/-- **Under the feature, a list with a member no kind holds is not sent to the index**:
-    `can_utilize_index` falls back to a scan, and the retained filter checks every member. -/
-theorem inListItems_native_unservable (k : String) (items : List V) (v : V) (hv : v ∈ items)
-    (hk : keepF true v = false) (hn : v ≠ .null) :
-    canUse (.inListV k (inListItems true items)) = false := by
-  simp [canUse, inListItems_native_not_indexable items v hv hk hn]
-
-/-- Under the feature a list of points (with scalars, `NULL`s dropped) reaches the index whole. -/
-theorem inListItems_native_point (items : List V) (h : items.all (keepF true) = true) :
-    inListItems true items = items := by
-  simp [inListItems, h]
 
 /-- Every leaf expression is evaluated in place; the query shape is kept. -/
 theorem evalIQ_eq {E : Type} (ev : E → Except String V) (asList : E → Except String (Option (List V)))
@@ -319,7 +293,7 @@ def canUseE : IQ V → Bool
   | .or qs => !qs.isEmpty && canUseEL qs
   | .eq k v => canUse (.eq k v)
   | .range k lo hi a b => canUse (.range k lo hi a b)
-  | .pt _ _ _ => true
+  | .pt _ p r => servesRadius p r   -- #2527, as the node op
   | .inListV _ items => !items.isEmpty && items.all indexable   -- #2383, as the node op
   | .inList _ _ => false
 where
@@ -340,6 +314,8 @@ theorem canUseE_spec (k : String) (v : V) (lo hi : Option V) (a b : Bool) :
     canUseE (.eq k v) = canUse (.eq k v) ∧ canUseE (.range k lo hi a b) = canUse (.range k lo hi a b) ∧
     canUseE (.arr k (.int (2 ^ 60))) = false ∧ canUse (.arr k (.int (2 ^ 60))) = true := by
   refine ⟨by simp [canUseE], by simp [canUseE], by simp only [canUseE]; decide, rfl⟩
+
+theorem canUseE_pt (k : String) (c r : V) : canUseE (.pt k c r) = canUse (.pt k c r) := rfl
 
 /-- edge_by_index_scan.rs: `to` is not bound separately for a self-loop alias. -/
 structure EdgeCfg where
@@ -477,11 +453,5 @@ theorem edgeVecRow_spec (q : String → String → Nat → Nat → Except String
     (l a : String) (k v : Nat) (rs : List (Nat × Nat × Nat × Float)) (h : q l a v k = .ok rs) :
     edgeVecRow q (.ok (l, a, k, v)) = .ok (rs.map fun (_, _, e, s) => (e, s)) := by
   simp [edgeVecRow, h, bind, Except.bind, pure, Except.pure]
-
-/-- The edge op likewise (#2527): a list with a member no kind holds falls back to a scan. -/
-theorem inListItems_native_unservableE (k : String) (items : List V) (v : V) (hv : v ∈ items)
-    (hk : keepF true v = false) (hn : v ≠ .null) :
-    canUseE (.inListV k (inListItems true items)) = false := by
-  simp [canUseE, inListItems_native_not_indexable items v hv hk hn]
 
 end OpsTraverse.IndexScan

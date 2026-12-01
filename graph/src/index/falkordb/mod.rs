@@ -10,6 +10,8 @@ pub mod data_structures;
 
 pub mod cch;
 
+pub mod docs;
+
 pub mod encode;
 
 pub mod falkordb_index;
@@ -27,6 +29,8 @@ pub mod pending_writes;
 pub mod range;
 
 pub mod tag;
+
+pub mod tuples;
 
 pub mod unique;
 

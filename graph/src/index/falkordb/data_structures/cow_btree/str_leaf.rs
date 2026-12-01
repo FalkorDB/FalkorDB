@@ -1,27 +1,33 @@
 //! The string-keyed page: `(string, doc)` tuples, each string stored once.
 //!
 //! ```text
-//! leaf    := groups:varint restarts:varint offset:u32le{restarts} group*
+//! leaf    := header offset:u32le{⌈groups / RESTART_EVERY⌉} group*
+//! header  := tuples:u16le groups:u16le
 //! group   := shared:varint suffix_len:varint suffix:[u8] docs:varint delta:varint{docs}
 //! ```
 //!
 //! A *group* is one distinct string and the docs that hold it, in order. A string is stored as the
 //! bytes it does not share with the string before it, so a run of similar strings costs little;
-//! its docs are varint deltas, the first from 0. Every [`RESTART_EVERY`]th string is stored whole and its offset kept
-//! in the header, so a seek binary-searches those and decodes at most that many strings.
+//! its docs are varint deltas, the first from 0. Every [`RESTART_EVERY`]th string is stored whole
+//! and its offset kept after the header, so a seek binary-searches those and decodes at most that
+//! many strings.
 //!
 //! Strings sort by their bytes, which for UTF-8 is codepoint order, the order Cypher compares
-//! strings in. A page closes at [`LEAF_MAX`] tuples or [`LEAF_BYTES`] bytes, whichever comes
-//! first; one string longer than that gets a page of its own. A string held by more entities than a
-//! page takes is split across pages at a doc boundary.
+//! strings in. A page closes at [`LEAF_MAX`] tuples or [`LEAF_BYTES`] encoded bytes, whichever comes
+//! first, counted exactly as they are written ([`PageWriter`]); one string longer than that gets a
+//! page of its own. A string held by more entities than a page takes is split across pages at a
+//! doc boundary.
 
-use std::cmp::Ordering;
+use std::iter::Peekable;
+use std::ops::Range;
+use std::slice;
 use std::sync::Arc;
 
+use arcstr::ArcStr;
+
+pub use super::page::LEAF_MAX;
 use super::page::{Combined, Page, PageInsert, Tuple};
 
-/// Most tuples one page holds.
-pub const LEAF_MAX: usize = 256;
 /// Bytes a page stays under, unless one string alone is longer.
 pub const LEAF_BYTES: usize = 4096;
 /// A page under both of these is merged with a neighbour.
@@ -30,30 +36,19 @@ const LEAF_MIN_BYTES: usize = LEAF_BYTES / 4;
 /// Every this many strings, a page stores one whole and records where.
 pub(super) const RESTART_EVERY: usize = 16;
 
-/// A page of `(string, doc)` tuples. `Clone` is an `Arc` bump.
+/// A page of `(string, doc)` tuples: its bytes, header included. `Clone` is an `Arc` bump.
 #[derive(Clone)]
 pub struct StrLeaf {
     pub(super) blob: Arc<[u8]>,
-    len: usize,
 }
 
-/// One string and its docs, sorted and distinct: a page's group, decoded.
+/// One string and its docs, sorted and distinct: a page's group, decoded. Only the rare paths
+/// (combining two pages, rebalancing the last page of a build) work on groups; the write paths
+/// stream tuples through a [`PageWriter`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Group {
     key: Vec<u8>,
     docs: Vec<u64>,
-}
-
-impl Group {
-    /// Most bytes a group takes besides its string and docs: three varints.
-    const KEY_BYTES: usize = 3 * 10;
-    /// Most bytes one doc takes: a varint.
-    const DOC_BYTES: usize = 10;
-
-    /// Bytes this group encodes to at most, before its key shares a prefix with the previous one.
-    const fn max_bytes(&self) -> usize {
-        Self::KEY_BYTES + self.key.len() + Self::DOC_BYTES * self.docs.len()
-    }
 }
 
 // ---- varints ------------------------------------------------------------------------------------
@@ -67,6 +62,11 @@ fn put_varint(
         v >>= 7;
     }
     out.push(v as u8);
+}
+
+/// Bytes [`put_varint`] writes for `v`.
+const fn varint_len(v: u64) -> usize {
+    (64 - (v | 1).leading_zeros() as usize).div_ceil(7)
 }
 
 pub(super) fn get_varint(
@@ -86,180 +86,705 @@ pub(super) fn get_varint(
     }
 }
 
+/// How many leading bytes `a` and `b` share. Bytes, not characters: the tree orders strings by
+/// their UTF-8 bytes, and a suffix may start inside a character.
+fn common_prefix(
+    a: &[u8],
+    b: &[u8],
+) -> usize {
+    a.iter().zip(b).take_while(|(x, y)| x == y).count()
+}
+
 // ---- the byte format ----------------------------------------------------------------------------
 
-/// A page's header: its group count, its restart offsets (relative to its first group), and where
-/// its first group starts.
+/// A page's header: how many tuples and groups it holds. Fixed width, so [`Page::count`] is a read
+/// of two bytes; the restart offsets follow it, one per [`RESTART_EVERY`] groups.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Header {
+    pub(super) tuples: usize,
     pub(super) groups: usize,
-    pub(super) restarts: usize,
-    offsets: usize,
-    pub(super) data: usize,
 }
 
-pub(super) fn header(blob: &[u8]) -> Header {
-    // An empty page is an empty blob: nothing to store, not even a header.
-    if blob.is_empty() {
-        return Header {
-            groups: 0,
-            restarts: 0,
-            offsets: 0,
-            data: 0,
-        };
+impl Header {
+    /// Bytes the header takes.
+    const SIZE: usize = 4;
+
+    pub(super) fn read(blob: &[u8]) -> Self {
+        // An empty page is an empty blob: nothing to store, not even a header.
+        if blob.is_empty() {
+            return Self::default();
+        }
+        let u16_at = |at: usize| usize::from(u16::from_le_bytes([blob[at], blob[at + 1]]));
+        Self {
+            tuples: u16_at(0),
+            groups: u16_at(2),
+        }
     }
-    let mut pos = 0;
-    let groups = get_varint(blob, &mut pos) as usize;
-    let restarts = get_varint(blob, &mut pos) as usize;
-    Header {
-        groups,
-        restarts,
-        offsets: pos,
-        data: pos + 4 * restarts,
+
+    fn write(
+        self,
+        out: &mut Vec<u8>,
+    ) {
+        let u16_of = |n: usize| u16::try_from(n).expect("a page holds at most LEAF_MAX tuples");
+        out.extend_from_slice(&u16_of(self.tuples).to_le_bytes());
+        out.extend_from_slice(&u16_of(self.groups).to_le_bytes());
+    }
+
+    /// How many groups are stored whole, with their offset recorded.
+    pub(super) const fn restarts(self) -> usize {
+        self.groups.div_ceil(RESTART_EVERY)
+    }
+
+    /// Where the first group starts.
+    pub(super) const fn data(self) -> usize {
+        Self::SIZE + 4 * self.restarts()
+    }
+
+    /// The offset of restart `r`, from the page's first group.
+    pub(super) fn restart_offset(
+        blob: &[u8],
+        r: usize,
+    ) -> usize {
+        let at = Self::SIZE + 4 * r;
+        u32::from_le_bytes(blob[at..at + 4].try_into().expect("four bytes")) as usize
     }
 }
 
-/// The offset of restart `r`, from the page's first group.
-pub(super) fn restart_offset(
+/// What precedes a group's docs: how much of the previous string it shares, where the rest of its
+/// string is in the page, and how many docs follow.
+pub(super) struct GroupHead {
+    pub(super) shared: usize,
+    pub(super) suffix: Range<usize>,
+    pub(super) docs: usize,
+}
+
+/// Read the head of the group at `pos`, leaving `pos` at its first doc.
+pub(super) fn read_group_head(
     blob: &[u8],
-    h: &Header,
-    r: usize,
-) -> usize {
-    let at = h.offsets + 4 * r;
-    u32::from_le_bytes(blob[at..at + 4].try_into().expect("four bytes")) as usize
+    pos: &mut usize,
+) -> GroupHead {
+    let shared = get_varint(blob, pos) as usize;
+    let len = get_varint(blob, pos) as usize;
+    let suffix = *pos..*pos + len;
+    *pos += len;
+    let docs = get_varint(blob, pos) as usize;
+    GroupHead {
+        shared,
+        suffix,
+        docs,
+    }
 }
 
-/// The whole key stored at restart `r`.
-pub(super) fn restart_key<'b>(
-    blob: &'b [u8],
-    h: &Header,
+/// The whole string stored at restart `r`.
+pub(super) fn restart_key(
+    blob: &[u8],
+    h: Header,
     r: usize,
-) -> &'b [u8] {
-    let mut pos = h.data + restart_offset(blob, h, r);
-    let _shared = get_varint(blob, &mut pos);
-    let n = get_varint(blob, &mut pos) as usize;
-    &blob[pos..pos + n]
+) -> &[u8] {
+    let mut pos = h.data() + Header::restart_offset(blob, r);
+    &blob[read_group_head(blob, &mut pos).suffix]
+}
+
+/// Where the tuples of a merge go: one page ([`PageWriter`]) or as many as they fill ([`Packer`]).
+/// A group the merge did not touch comes as its encoded docs, which are copied, not decoded.
+trait Sink {
+    /// Append `(key, doc)`, which comes after every tuple already appended.
+    fn tuple(
+        &mut self,
+        key: &[u8],
+        doc: u64,
+    );
+
+    /// Append a whole group: `key`, held by `docs` docs whose deltas are `deltas`, as a page
+    /// stores them. Its key comes after every key already appended.
+    fn group(
+        &mut self,
+        key: &[u8],
+        docs: usize,
+        deltas: &[u8],
+    );
+
+    /// Start a group as [`group`](Self::group) does, with its first `docs` docs, the last of them
+    /// `last`, and leave it open: the tuples that follow for `key` continue it.
+    fn open(
+        &mut self,
+        key: &[u8],
+        docs: usize,
+        deltas: &[u8],
+        last: u64,
+    );
+
+    /// Continue the open group for `key` with `docs` more docs stored as `deltas`, the first a
+    /// delta from the group's last doc, the last of them `last`.
+    fn extend(
+        &mut self,
+        key: &[u8],
+        docs: usize,
+        deltas: &[u8],
+        last: u64,
+    );
+}
+
+/// Builds one page from tuples given in order, and knows its encoded size exactly, so a caller can
+/// close a page at the byte budget rather than at an estimate of it.
+#[derive(Default)]
+struct PageWriter {
+    /// The closed groups, and the open group's head.
+    data: Vec<u8>,
+    restarts: Vec<u32>,
+    groups: usize,
+    tuples: usize,
+    /// The open group's string; the previous string, for the next group's shared prefix.
+    key: Vec<u8>,
+    /// The open group's doc deltas, written after its doc count when it closes.
+    docs: Vec<u8>,
+    open_docs: usize,
+    last_doc: u64,
+}
+
+impl PageWriter {
+    /// The page's size if it were finished now.
+    const fn size(&self) -> usize {
+        let open = if self.open_docs > 0 {
+            varint_len(self.open_docs as u64) + self.docs.len()
+        } else {
+            0
+        };
+        Header::SIZE + 4 * self.restarts.len() + self.data.len() + open
+    }
+
+    /// Whether `key` continues the open group.
+    fn continues(
+        &self,
+        key: &[u8],
+    ) -> bool {
+        self.open_docs > 0 && key == self.key
+    }
+
+    /// The bytes a new group's head takes for `key`: a restart offset if it is one, its shared
+    /// prefix and suffix lengths, and the suffix. The shared prefix, `None` at a restart.
+    fn head_cost(
+        &self,
+        key: &[u8],
+    ) -> usize {
+        let (restart, shared) = if self.groups.is_multiple_of(RESTART_EVERY) {
+            (4, 0)
+        } else {
+            (0, common_prefix(&self.key, key))
+        };
+        let suffix = key.len() - shared;
+        restart + varint_len(shared as u64) + varint_len(suffix as u64) + suffix
+    }
+
+    /// How many bytes [`tuple`](Sink::tuple)ing `(key, doc)` would add.
+    fn cost(
+        &self,
+        key: &[u8],
+        doc: u64,
+    ) -> usize {
+        if self.continues(key) {
+            let count_grows =
+                varint_len(self.open_docs as u64 + 1) - varint_len(self.open_docs as u64);
+            return varint_len(doc - self.last_doc) + count_grows;
+        }
+        self.head_cost(key) + 1 + varint_len(doc)
+    }
+
+    /// Close the open group and write the head of a new one for `key`.
+    fn open_group(
+        &mut self,
+        key: &[u8],
+    ) {
+        self.close_group();
+        let shared = if self.groups.is_multiple_of(RESTART_EVERY) {
+            self.restarts
+                .push(u32::try_from(self.data.len()).expect("a page under 4 GiB"));
+            0
+        } else {
+            common_prefix(&self.key, key)
+        };
+        put_varint(&mut self.data, shared as u64);
+        put_varint(&mut self.data, (key.len() - shared) as u64);
+        self.data.extend_from_slice(&key[shared..]);
+        self.key.truncate(shared);
+        self.key.extend_from_slice(&key[shared..]);
+        self.groups += 1;
+    }
+
+    fn close_group(&mut self) {
+        if self.open_docs > 0 {
+            put_varint(&mut self.data, self.open_docs as u64);
+            self.data.append(&mut self.docs);
+            self.open_docs = 0;
+        }
+    }
+
+    fn finish(mut self) -> StrLeaf {
+        if self.tuples == 0 {
+            return StrLeaf {
+                blob: Arc::from([]),
+            };
+        }
+        self.close_group();
+        let mut out = Vec::with_capacity(self.size());
+        Header {
+            tuples: self.tuples,
+            groups: self.groups,
+        }
+        .write(&mut out);
+        for r in &self.restarts {
+            out.extend_from_slice(&r.to_le_bytes());
+        }
+        out.extend_from_slice(&self.data);
+        StrLeaf {
+            blob: Arc::from(out),
+        }
+    }
+}
+
+impl Sink for PageWriter {
+    fn tuple(
+        &mut self,
+        key: &[u8],
+        doc: u64,
+    ) {
+        if self.continues(key) {
+            debug_assert!(doc > self.last_doc, "tuples come sorted and distinct");
+            put_varint(&mut self.docs, doc - self.last_doc);
+        } else {
+            debug_assert!(
+                self.groups == 0 || key > &self.key[..],
+                "tuples come sorted"
+            );
+            self.open_group(key);
+            put_varint(&mut self.docs, doc);
+        }
+        self.open_docs += 1;
+        self.last_doc = doc;
+        self.tuples += 1;
+    }
+
+    fn group(
+        &mut self,
+        key: &[u8],
+        docs: usize,
+        deltas: &[u8],
+    ) {
+        debug_assert!(
+            self.groups == 0 || key > &self.key[..],
+            "groups come sorted"
+        );
+        self.open_group(key);
+        put_varint(&mut self.data, docs as u64);
+        self.data.extend_from_slice(deltas);
+        self.tuples += docs;
+    }
+
+    fn open(
+        &mut self,
+        key: &[u8],
+        docs: usize,
+        deltas: &[u8],
+        last: u64,
+    ) {
+        debug_assert!(
+            self.groups == 0 || key > &self.key[..],
+            "groups come sorted"
+        );
+        self.open_group(key);
+        self.docs.extend_from_slice(deltas);
+        self.open_docs = docs;
+        self.last_doc = last;
+        self.tuples += docs;
+    }
+
+    fn extend(
+        &mut self,
+        key: &[u8],
+        docs: usize,
+        deltas: &[u8],
+        last: u64,
+    ) {
+        debug_assert!(self.continues(key), "extends the open group");
+        self.docs.extend_from_slice(deltas);
+        self.open_docs += docs;
+        self.last_doc = last;
+        self.tuples += docs;
+    }
+}
+
+/// Builds pages from tuples given in order, closing each at [`LEAF_MAX`] tuples or [`LEAF_BYTES`]
+/// bytes. A last page under the merge threshold shares the tuples of the one before it.
+#[derive(Default)]
+struct Packer {
+    pages: Vec<StrLeaf>,
+    page: PageWriter,
+}
+
+impl Packer {
+    fn finish(mut self) -> Vec<StrLeaf> {
+        if self.page.tuples > 0 {
+            self.pages.push(self.page.finish());
+        }
+        let pages = &mut self.pages;
+        if pages.len() >= 2 && pages.last().is_some_and(StrLeaf::is_underfull) {
+            let b = pages.pop().expect("two pages");
+            let a = pages.pop().expect("two pages");
+            // Share the tuples evenly if both halves stay within the page budget; otherwise keep
+            // the pages as they were.
+            match balanced_split(&concat_groups(decode(&a.blob), decode(&b.blob))) {
+                Some((l, r)) => pages.extend([encode(&l), encode(&r)]),
+                None => pages.extend([a, b]),
+            }
+        }
+        self.pages
+    }
+}
+
+impl Sink for Packer {
+    fn tuple(
+        &mut self,
+        key: &[u8],
+        doc: u64,
+    ) {
+        let page = &self.page;
+        if page.tuples > 0
+            && (page.tuples == LEAF_MAX || page.size() + page.cost(key, doc) > LEAF_BYTES)
+        {
+            self.pages.push(std::mem::take(&mut self.page).finish());
+        }
+        self.page.tuple(key, doc);
+    }
+
+    fn group(
+        &mut self,
+        key: &[u8],
+        docs: usize,
+        deltas: &[u8],
+    ) {
+        if self.fits_whole(key, docs, deltas) {
+            self.page.group(key, docs, deltas);
+        } else {
+            self.tuples_of(key, docs, deltas);
+        }
+    }
+
+    fn open(
+        &mut self,
+        key: &[u8],
+        docs: usize,
+        deltas: &[u8],
+        last: u64,
+    ) {
+        if self.fits_whole(key, docs, deltas) {
+            self.page.open(key, docs, deltas, last);
+        } else {
+            self.tuples_of(key, docs, deltas);
+        }
+    }
+
+    fn extend(
+        &mut self,
+        key: &[u8],
+        docs: usize,
+        deltas: &[u8],
+        last: u64,
+    ) {
+        self.extend_or_split(key, docs, deltas, last);
+    }
+}
+
+impl Packer {
+    fn extend_or_split(
+        &mut self,
+        key: &[u8],
+        docs: usize,
+        deltas: &[u8],
+        last: u64,
+    ) {
+        let page = &self.page;
+        let open = page.open_docs as u64;
+        let cost = deltas.len() + varint_len(open + docs as u64) - varint_len(open);
+        if page.continues(key) && page.tuples + docs <= LEAF_MAX && page.size() + cost <= LEAF_BYTES
+        {
+            self.page.extend(key, docs, deltas, last);
+        } else {
+            let (mut pos, mut doc) = (0, page.last_doc);
+            for _ in 0..docs {
+                doc += get_varint(deltas, &mut pos);
+                self.tuple(key, doc);
+            }
+        }
+    }
+
+    /// Whether a group of `docs` docs stored as `deltas` fits in the current page as it is.
+    fn fits_whole(
+        &self,
+        key: &[u8],
+        docs: usize,
+        deltas: &[u8],
+    ) -> bool {
+        let page = &self.page;
+        let cost = page.head_cost(key) + varint_len(docs as u64) + deltas.len();
+        page.tuples + docs <= LEAF_MAX && page.size() + cost <= LEAF_BYTES
+    }
+
+    /// A group that does not fit whole, one tuple at a time: it fills this page with its first
+    /// docs, and goes on in the next.
+    fn tuples_of(
+        &mut self,
+        key: &[u8],
+        docs: usize,
+        deltas: &[u8],
+    ) {
+        let (mut pos, mut doc) = (0, 0);
+        for _ in 0..docs {
+            doc += get_varint(deltas, &mut pos);
+            self.tuple(key, doc);
+        }
+    }
+}
+
+/// A page's tuples in order, read lazily: the string of the current one is [`key`](Self::key).
+struct PageTuples<'b> {
+    blob: &'b [u8],
+    pos: usize,
+    groups_left: usize,
+    docs_left: usize,
+    doc: u64,
+    key: Vec<u8>,
+}
+
+impl<'b> PageTuples<'b> {
+    fn new(blob: &'b [u8]) -> Self {
+        let h = Header::read(blob);
+        Self {
+            blob,
+            pos: h.data(),
+            groups_left: h.groups,
+            docs_left: 0,
+            doc: 0,
+            key: Vec::new(),
+        }
+    }
+
+    fn key(&self) -> &[u8] {
+        &self.key
+    }
+
+    /// Move to the next group, its string then in [`key`](Self::key) and its docs next to read;
+    /// how many docs it has, or `None` past the last group. Only at a group's start.
+    fn next_group(&mut self) -> Option<usize> {
+        debug_assert_eq!(self.docs_left, 0, "at a group's start");
+        if self.groups_left == 0 {
+            return None;
+        }
+        let head = read_group_head(self.blob, &mut self.pos);
+        self.key.truncate(head.shared);
+        self.key.extend_from_slice(&self.blob[head.suffix]);
+        self.docs_left = head.docs;
+        self.doc = 0;
+        self.groups_left -= 1;
+        Some(head.docs)
+    }
+
+    /// The rest of the current group's docs as the page stores them, skipped over.
+    fn skip_docs(&mut self) -> &'b [u8] {
+        let start = self.pos;
+        for _ in 0..self.docs_left {
+            while self.blob[self.pos] >= 0x80 {
+                self.pos += 1;
+            }
+            self.pos += 1;
+        }
+        self.docs_left = 0;
+        &self.blob[start..self.pos]
+    }
+
+    /// The current group's docs below `bound` (all of them for `None`) as the page stores them,
+    /// read past: how many, their bytes, and the last of them.
+    fn docs_below(
+        &mut self,
+        bound: Option<u64>,
+    ) -> (usize, &'b [u8], u64) {
+        let start = self.pos;
+        let mut n = 0;
+        while self.docs_left > 0 {
+            let mut pos = self.pos;
+            let doc = self.doc + get_varint(self.blob, &mut pos);
+            if bound.is_some_and(|b| doc >= b) {
+                break;
+            }
+            (self.pos, self.doc) = (pos, doc);
+            self.docs_left -= 1;
+            n += 1;
+        }
+        (n, &self.blob[start..self.pos], self.doc)
+    }
+
+    /// The current group's next doc, not read past.
+    fn peek_doc(&self) -> Option<u64> {
+        (self.docs_left > 0).then(|| self.doc + get_varint(self.blob, &mut self.pos.clone()))
+    }
+
+    /// Write the current group's docs below `bound` (all of them for `None`) to `out`, copying
+    /// their stored bytes where `state` allows, and say where that leaves the merge.
+    fn carry_below(
+        &mut self,
+        bound: Option<u64>,
+        state: Carry,
+        out: &mut impl Sink,
+    ) -> Carry {
+        let state = match state {
+            Carry::Shifted => match self.peek_doc().filter(|&d| bound.is_none_or(|b| d < b)) {
+                Some(d) => {
+                    self.group_doc();
+                    out.tuple(&self.key, d);
+                    Carry::InStep
+                }
+                None => return Carry::Shifted,
+            },
+            state => state,
+        };
+        let (n, deltas, last) = self.docs_below(bound);
+        if n == 0 {
+            return state;
+        }
+        match state {
+            Carry::Fresh => out.open(&self.key, n, deltas, last),
+            _ => out.extend(&self.key, n, deltas, last),
+        }
+        Carry::InStep
+    }
+
+    /// The current group's next doc, or `None` when it has no more.
+    fn group_doc(&mut self) -> Option<u64> {
+        if self.docs_left == 0 {
+            return None;
+        }
+        self.doc += get_varint(self.blob, &mut self.pos);
+        self.docs_left -= 1;
+        Some(self.doc)
+    }
+
+    /// The next tuple's doc, its string then in [`key`](Self::key).
+    fn next_doc(&mut self) -> Option<u64> {
+        if self.docs_left == 0 {
+            self.next_group()?;
+        }
+        self.group_doc()
+    }
+}
+
+/// Where a merge stands in a touched group, for copying the group's next docs as stored.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Carry {
+    /// Nothing of the group is written yet: its next docs start it, deltas from 0 as stored.
+    Fresh,
+    /// The last doc written is the page's previous doc: the next docs' stored deltas hold.
+    InStep,
+    /// The last doc written is not the page's previous doc: the next doc's delta is re-encoded.
+    Shifted,
+}
+
+/// The page's tuples with `batch` (sorted) added (`add`) or removed, in order, into `out`. Whether
+/// the batch changed anything: a tuple added that was not there, or removed that was. A tuple
+/// repeated in `batch` counts once.
+///
+/// A group no tuple of the batch falls in is passed on whole, its docs as stored: only the groups
+/// the batch touches are decoded.
+fn merge(
+    blob: &[u8],
+    batch: &[Tuple<ArcStr>],
+    add: bool,
+    out: &mut impl Sink,
+) -> bool {
+    let mut page = PageTuples::new(blob);
+    let mut ops = batch.iter().peekable();
+    let mut changed = false;
+    while let Some(docs) = page.next_group() {
+        // Batch tuples whose string sorts before this group's.
+        while ops.peek().is_some_and(|(k, _)| k.as_bytes() < page.key()) {
+            let (k, d) = next_op(&mut ops).expect("peeked");
+            if add {
+                out.tuple(k, d);
+                changed = true;
+            }
+        }
+        if ops.peek().is_none_or(|(k, _)| k.as_bytes() != page.key()) {
+            let deltas = page.skip_docs();
+            out.group(page.key(), docs, deltas);
+            continue;
+        }
+        // The batch touches this group. Between its tuples, the group's own docs are copied as
+        // stored; only a doc whose predecessor changed is re-encoded.
+        let mut state = Carry::Fresh;
+        loop {
+            let bound = ops
+                .peek()
+                .filter(|(k, _)| k.as_bytes() == page.key())
+                .map(|(_, d)| *d);
+            state = page.carry_below(bound, state, out);
+            let Some(doc) = bound else { break };
+            next_op(&mut ops);
+            let present = page.peek_doc() == Some(doc);
+            if present {
+                page.group_doc();
+            }
+            if add {
+                out.tuple(page.key(), doc);
+                changed |= !present;
+                // A doc already there leaves what follows it as it was stored.
+                state = if present {
+                    Carry::InStep
+                } else {
+                    Carry::Shifted
+                };
+            } else if present {
+                changed = true;
+                state = Carry::Shifted;
+            }
+        }
+    }
+    while let Some((k, d)) = next_op(&mut ops) {
+        if add {
+            out.tuple(k, d);
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// The next batch tuple, past any repeats of it.
+fn next_op<'a>(ops: &mut Peekable<slice::Iter<'a, Tuple<ArcStr>>>) -> Option<(&'a [u8], u64)> {
+    let op = ops.next()?;
+    while ops.next_if(|o| *o == op).is_some() {}
+    Some((op.0.as_bytes(), op.1))
 }
 
 fn encode(groups: &[Group]) -> StrLeaf {
-    if groups.is_empty() {
-        return StrLeaf {
-            blob: Arc::from([]),
-            len: 0,
-        };
-    }
-    let mut data = Vec::new();
-    let mut restarts: Vec<u32> = Vec::with_capacity(groups.len().div_ceil(RESTART_EVERY));
-    let mut prev: &[u8] = &[];
-    let mut len = 0;
-    for (i, g) in groups.iter().enumerate() {
-        let shared = if i % RESTART_EVERY == 0 {
-            restarts.push(u32::try_from(data.len()).expect("a page under 4 GiB"));
-            0
-        } else {
-            prev.iter().zip(&g.key).take_while(|(a, b)| a == b).count()
-        };
-        put_varint(&mut data, shared as u64);
-        put_varint(&mut data, (g.key.len() - shared) as u64);
-        data.extend_from_slice(&g.key[shared..]);
-        put_varint(&mut data, g.docs.len() as u64);
-        let mut last = 0;
+    let mut page = PageWriter::default();
+    for g in groups {
         for &d in &g.docs {
-            put_varint(&mut data, d - last);
-            last = d;
+            page.tuple(&g.key, d);
         }
-        len += g.docs.len();
-        prev = &g.key;
     }
-    let mut out = Vec::with_capacity(data.len() + 4 * restarts.len() + 10);
-    put_varint(&mut out, groups.len() as u64);
-    put_varint(&mut out, restarts.len() as u64);
-    for r in &restarts {
-        out.extend_from_slice(&r.to_le_bytes());
-    }
-    out.extend_from_slice(&data);
-    StrLeaf {
-        blob: Arc::from(out),
-        len,
-    }
+    page.finish()
 }
 
 fn decode(blob: &[u8]) -> Vec<Group> {
-    let h = header(blob);
-    let mut pos = h.data;
-    let mut groups: Vec<Group> = Vec::with_capacity(h.groups);
-    let mut key: Vec<u8> = Vec::new();
-    for _ in 0..h.groups {
-        let shared = get_varint(blob, &mut pos) as usize;
-        let suffix = get_varint(blob, &mut pos) as usize;
-        key.truncate(shared);
-        key.extend_from_slice(&blob[pos..pos + suffix]);
-        pos += suffix;
-        let nd = get_varint(blob, &mut pos) as usize;
-        let mut docs = Vec::with_capacity(nd);
-        let mut last = 0;
-        for _ in 0..nd {
-            last += get_varint(blob, &mut pos);
-            docs.push(last);
+    let mut tuples = PageTuples::new(blob);
+    let mut groups: Vec<Group> = Vec::with_capacity(tuples.groups_left);
+    while let Some(d) = tuples.next_doc() {
+        match groups.last_mut() {
+            Some(g) if g.key == tuples.key() => g.docs.push(d),
+            _ => groups.push(Group {
+                key: tuples.key().to_vec(),
+                docs: vec![d],
+            }),
         }
-        groups.push(Group {
-            key: key.clone(),
-            docs,
-        });
     }
     groups
-}
-
-/// Pack `groups` (sorted, distinct keys) into pages of at most [`LEAF_MAX`] tuples and about
-/// [`LEAF_BYTES`] bytes. A trailing page under the merge threshold shares the tuples of the one
-/// before it evenly, so no build leaves an underfull page behind.
-fn pack(groups: Vec<Group>) -> Vec<StrLeaf> {
-    let mut chunks: Vec<Vec<Group>> = Vec::new();
-    let mut cur: Vec<Group> = Vec::new();
-    let (mut tuples, mut bytes) = (0usize, 0usize);
-    for g in groups {
-        let mut docs = &g.docs[..];
-        while !docs.is_empty() {
-            let key_cost = Group::KEY_BYTES + g.key.len();
-            if tuples > 0
-                && (tuples == LEAF_MAX || bytes + key_cost + Group::DOC_BYTES > LEAF_BYTES)
-            {
-                chunks.push(std::mem::take(&mut cur));
-                (tuples, bytes) = (0, 0);
-            }
-            let by_bytes = LEAF_BYTES.saturating_sub(bytes + key_cost) / Group::DOC_BYTES;
-            let n = docs.len().min(LEAF_MAX - tuples).min(by_bytes.max(1));
-            cur.push(Group {
-                key: g.key.clone(),
-                docs: docs[..n].to_vec(),
-            });
-            tuples += n;
-            bytes += key_cost + Group::DOC_BYTES * n;
-            docs = &docs[n..];
-        }
-    }
-    if !cur.is_empty() {
-        chunks.push(cur);
-    }
-    if chunks.len() >= 2 && underfull_groups(chunks.last().expect("two chunks")) {
-        let b = chunks.pop().expect("two chunks");
-        let a = chunks.pop().expect("two chunks");
-        // Share the tuples evenly if both halves stay within the page budget; otherwise keep the
-        // partition as it was.
-        if let Some((l, r)) = balanced_split(&concat_groups(a.clone(), b.clone())) {
-            chunks.push(l);
-            chunks.push(r);
-        } else {
-            chunks.push(a);
-            chunks.push(b);
-        }
-    }
-    chunks.iter().map(|c| encode(c)).collect()
-}
-
-fn underfull_groups(groups: &[Group]) -> bool {
-    let tuples: usize = groups.iter().map(|g| g.docs.len()).sum();
-    let bytes: usize = groups.iter().map(Group::max_bytes).sum();
-    tuples < LEAF_MIN && bytes < LEAF_MIN_BYTES
 }
 
 /// `a` then `b`, joining a string that ends `a` and starts `b`.
@@ -282,10 +807,11 @@ fn concat_groups(
 fn balanced_split(groups: &[Group]) -> Option<(Vec<Group>, Vec<Group>)> {
     // A string that alone overruns the budget fails every split: skip the search, which would
     // re-encode each candidate page, long string included.
-    if groups
-        .iter()
-        .any(|g| Group::KEY_BYTES + g.key.len() + Group::DOC_BYTES > LEAF_BYTES)
-    {
+    let alone = |g: &Group| {
+        let page = PageWriter::default();
+        page.cost(&g.key, g.docs[0]) + page.size()
+    };
+    if groups.iter().any(|g| alone(g) > LEAF_BYTES) {
         return None;
     }
     let total: usize = groups.iter().map(|g| g.docs.len()).sum();
@@ -331,188 +857,99 @@ fn split_groups(
     (l, r)
 }
 
-/// `tuples` (sorted, distinct) as groups.
-fn group_tuples(tuples: &[Tuple<Arc<String>>]) -> Vec<Group> {
-    let mut out: Vec<Group> = Vec::new();
-    for (k, d) in tuples {
-        match out.last_mut() {
-            // The input is sorted, so a repeat is the last doc: keep a tuple once.
-            Some(g) if g.key == k.as_bytes() => {
-                if g.docs.last() != Some(d) {
-                    g.docs.push(*d);
-                }
-            }
-            _ => out.push(Group {
-                key: k.as_bytes().to_vec(),
-                docs: vec![*d],
-            }),
-        }
-    }
-    out
-}
-
-/// `old` with `ops` added (`add`) or removed, both sorted by key.
-fn merge_groups(
-    old: Vec<Group>,
-    ops: Vec<Group>,
-    add: bool,
-) -> Vec<Group> {
-    let mut out = Vec::with_capacity(old.len() + if add { ops.len() } else { 0 });
-    let mut ops = ops.into_iter().peekable();
-    for g in old {
-        while let Some(op) = ops.next_if(|op| op.key < g.key) {
-            if add {
-                out.push(op);
-            }
-        }
-        match ops.next_if(|op| op.key == g.key) {
-            Some(op) => {
-                let docs = if add {
-                    union(&g.docs, &op.docs)
-                } else {
-                    difference(&g.docs, &op.docs)
-                };
-                if !docs.is_empty() {
-                    out.push(Group { key: g.key, docs });
-                }
-            }
-            None => out.push(g),
-        }
-    }
-    if add {
-        out.extend(ops);
-    }
-    out
-}
-
-fn union(
-    a: &[u64],
-    b: &[u64],
-) -> Vec<u64> {
-    let mut out = Vec::with_capacity(a.len() + b.len());
-    let (mut i, mut j) = (0, 0);
-    while i < a.len() && j < b.len() {
-        match a[i].cmp(&b[j]) {
-            Ordering::Less => {
-                out.push(a[i]);
-                i += 1;
-            }
-            Ordering::Greater => {
-                out.push(b[j]);
-                j += 1;
-            }
-            Ordering::Equal => {
-                out.push(a[i]);
-                i += 1;
-                j += 1;
-            }
-        }
-    }
-    out.extend_from_slice(&a[i..]);
-    out.extend_from_slice(&b[j..]);
-    out
-}
-
-fn difference(
-    a: &[u64],
-    b: &[u64],
-) -> Vec<u64> {
-    let mut out = Vec::with_capacity(a.len());
-    let mut j = 0;
-    for &x in a {
-        while j < b.len() && b[j] < x {
-            j += 1;
-        }
-        if j < b.len() && b[j] == x {
-            continue;
-        }
-        out.push(x);
-    }
-    out
-}
-
-fn as_key(bytes: &[u8]) -> Arc<String> {
-    Arc::new(String::from_utf8(bytes.to_vec()).expect("a page holds UTF-8 strings"))
+fn as_key(bytes: &[u8]) -> ArcStr {
+    ArcStr::from(std::str::from_utf8(bytes).expect("a page holds UTF-8 strings"))
 }
 
 impl StrLeaf {
-    /// Whether the page is within both limits.
-    fn fits(&self) -> bool {
-        self.len <= LEAF_MAX && self.blob.len() <= LEAF_BYTES
+    fn header(&self) -> Header {
+        Header::read(&self.blob)
     }
 
-    /// Whether the page holds `(key, doc)`.
-    fn holds(
-        groups: &[Group],
-        key: &Arc<String>,
-        doc: u64,
-    ) -> bool {
-        groups
-            .iter()
-            .any(|g| g.key == key.as_bytes() && g.docs.binary_search(&doc).is_ok())
+    /// Whether the page is within both limits.
+    fn fits(&self) -> bool {
+        self.count() <= LEAF_MAX && self.blob.len() <= LEAF_BYTES
+    }
+
+    /// The page with `batch` (sorted) added, as one page or several, or `None` if every tuple is
+    /// already there.
+    fn added(
+        &self,
+        batch: &[Tuple<ArcStr>],
+    ) -> Option<Vec<Self>> {
+        let mut pages = Packer::default();
+        merge(&self.blob, batch, true, &mut pages).then(|| pages.finish())
+    }
+
+    /// The page without `batch` (sorted), or `None` if no tuple of it is there.
+    fn removed(
+        &self,
+        batch: &[Tuple<ArcStr>],
+    ) -> Option<Self> {
+        let mut page = PageWriter::default();
+        merge(&self.blob, batch, false, &mut page).then(|| page.finish())
     }
 
     /// Every tuple, in order. For tests.
     #[cfg(test)]
     pub(super) fn tuples(&self) -> Vec<(Vec<u8>, u64)> {
-        decode(&self.blob)
-            .into_iter()
-            .flat_map(|g| g.docs.into_iter().map(move |d| (g.key.clone(), d)))
-            .collect()
+        let mut tuples = PageTuples::new(&self.blob);
+        let mut out = Vec::new();
+        while let Some(d) = tuples.next_doc() {
+            out.push((tuples.key().to_vec(), d));
+        }
+        out
     }
 
     /// The page's size in tuples and bytes. For tests.
     #[cfg(test)]
     pub(super) fn shape(&self) -> (usize, usize) {
-        (self.len, self.blob.len())
+        (self.count(), self.blob.len())
     }
 }
 
 impl Page for StrLeaf {
-    type Key = Arc<String>;
+    type Key = ArcStr;
 
     fn empty() -> Self {
-        encode(&[])
+        PageWriter::default().finish()
     }
 
-    fn build(tuples: &[Tuple<Arc<String>>]) -> Vec<Self> {
-        pack(group_tuples(tuples))
+    fn build(tuples: &[Tuple<ArcStr>]) -> Vec<Self> {
+        let mut pages = Packer::default();
+        let mut last: Option<&Tuple<ArcStr>> = None;
+        for t in tuples {
+            // The input is sorted: a repeat is the tuple just written. Keep a tuple once.
+            if last != Some(t) {
+                pages.tuple(t.0.as_bytes(), t.1);
+            }
+            last = Some(t);
+        }
+        pages.finish()
     }
 
     fn count(&self) -> usize {
-        self.len
+        self.header().tuples
     }
 
-    fn min(&self) -> Tuple<Arc<String>> {
-        let h = header(&self.blob);
-        let mut pos = h.data;
-        let _shared = get_varint(&self.blob, &mut pos);
-        let n = get_varint(&self.blob, &mut pos) as usize;
-        let key = as_key(&self.blob[pos..pos + n]);
-        pos += n;
-        let _docs = get_varint(&self.blob, &mut pos);
-        (key, get_varint(&self.blob, &mut pos))
+    fn min(&self) -> Tuple<ArcStr> {
+        let mut tuples = PageTuples::new(&self.blob);
+        let doc = tuples
+            .next_doc()
+            .expect("only an empty tree's root is an empty page");
+        (as_key(tuples.key()), doc)
     }
 
     fn is_underfull(&self) -> bool {
-        self.len < LEAF_MIN && self.blob.len() < LEAF_MIN_BYTES
+        self.count() < LEAF_MIN && self.blob.len() < LEAF_MIN_BYTES
     }
 
     fn insert(
         &self,
-        key: &Arc<String>,
+        key: &ArcStr,
         doc: u64,
     ) -> Option<PageInsert<Self>> {
-        let groups = decode(&self.blob);
-        if Self::holds(&groups, key, doc) {
-            return None;
-        }
-        let mut pages = pack(merge_groups(
-            groups,
-            group_tuples(&[(key.clone(), doc)]),
-            true,
-        ))
-        .into_iter();
+        let mut pages = self.added(&[(key.clone(), doc)])?.into_iter();
         let left = pages.next().expect("a page holding a tuple");
         let rights: Vec<_> = pages.map(|p| (p.min(), p)).collect();
         Some(if rights.is_empty() {
@@ -524,38 +961,26 @@ impl Page for StrLeaf {
 
     fn remove(
         &self,
-        key: &Arc<String>,
+        key: &ArcStr,
         doc: u64,
     ) -> Option<(Self, bool)> {
-        let groups = decode(&self.blob);
-        if !Self::holds(&groups, key, doc) {
-            return None;
-        }
-        let page = encode(&merge_groups(
-            groups,
-            group_tuples(&[(key.clone(), doc)]),
-            false,
-        ));
+        let page = self.removed(&[(key.clone(), doc)])?;
         let underfull = page.is_underfull();
         Some((page, underfull))
     }
 
     fn merge_batch(
         &self,
-        batch: &[Tuple<Arc<String>>],
+        batch: &[Tuple<ArcStr>],
     ) -> Vec<Self> {
-        pack(merge_groups(decode(&self.blob), group_tuples(batch), true))
+        self.added(batch).unwrap_or_else(|| vec![self.clone()])
     }
 
     fn remove_batch(
         &self,
-        batch: &[Tuple<Arc<String>>],
+        batch: &[Tuple<ArcStr>],
     ) -> Self {
-        encode(&merge_groups(
-            decode(&self.blob),
-            group_tuples(batch),
-            false,
-        ))
+        self.removed(batch).unwrap_or_else(|| self.clone())
     }
 
     /// The two pages' groups joined, as one page if they fit, or split in two at half the tuples.
@@ -566,7 +991,7 @@ impl Page for StrLeaf {
         let both = concat_groups(decode(&self.blob), decode(&right.blob));
         let one = encode(&both);
         // A lone page that is over budget (one oversized string) cannot be split: keep it whole.
-        if one.fits() || one.len < 2 {
+        if one.fits() || one.count() < 2 {
             return Combined::One(one);
         }
         match balanced_split(&both) {
@@ -583,9 +1008,9 @@ impl Page for StrLeaf {
         self.blob.len()
     }
 
-    fn key_heap_bytes(key: &Arc<String>) -> usize {
-        // The `Arc` allocation: two counts, the `String`, and its buffer.
-        2 * std::mem::size_of::<usize>() + std::mem::size_of::<String>() + key.capacity()
+    fn key_heap_bytes(key: &ArcStr) -> usize {
+        // The `ArcStr` allocation: its header (length and count) and the bytes inline.
+        2 * std::mem::size_of::<usize>() + key.len()
     }
 }
 
@@ -595,9 +1020,10 @@ mod tests {
 
     /// A page near the byte budget plus a few short keys: sharing their tuples evenly would push the
     /// page holding the long key over [`LEAF_BYTES`], so a redistribution must be byte-aware.
-    fn long_key_then_short_keys() -> Vec<Tuple<Arc<String>>> {
-        let mut tuples = vec![(Arc::new("a".repeat(3950)), 1)];
-        tuples.extend((0..14).map(|i| (Arc::new(format!("b{i:02}{}", "x".repeat(27))), 100 + i)));
+    fn long_key_then_short_keys() -> Vec<Tuple<ArcStr>> {
+        let mut tuples = vec![(ArcStr::from("a".repeat(3950)), 1)];
+        tuples
+            .extend((0..14).map(|i| (ArcStr::from(format!("b{i:02}{}", "x".repeat(27))), 100 + i)));
         tuples
     }
 
@@ -605,9 +1031,159 @@ mod tests {
         pages.iter().flat_map(StrLeaf::tuples).collect()
     }
 
+    fn groups_of(tuples: &[Tuple<ArcStr>]) -> Vec<Group> {
+        let mut page = PageWriter::default();
+        for (k, d) in tuples {
+            page.tuple(k.as_bytes(), *d);
+        }
+        decode(&page.finish().blob)
+    }
+
+    #[test]
+    fn varint_len_matches_put_varint() {
+        for v in [
+            0,
+            1,
+            127,
+            128,
+            16_383,
+            16_384,
+            u64::from(u32::MAX),
+            u64::MAX,
+        ] {
+            let mut out = Vec::new();
+            put_varint(&mut out, v);
+            assert_eq!(varint_len(v), out.len(), "{v}");
+        }
+    }
+
+    /// The writer's size and cost are exact: what it says a page takes is what the page takes.
+    #[test]
+    fn the_writer_counts_bytes_exactly() {
+        let tuples: Vec<(String, u64)> = (0..600u64)
+            .map(|i| {
+                (
+                    format!("key-{:05}{}", i / 3, "x".repeat((i % 50) as usize)),
+                    i * 1000,
+                )
+            })
+            .collect();
+        let mut sorted = tuples;
+        sorted.sort();
+        let mut page = PageWriter::default();
+        for (k, d) in &sorted {
+            let before = page.size();
+            let cost = page.cost(k.as_bytes(), *d);
+            page.tuple(k.as_bytes(), *d);
+            assert_eq!(page.size(), before + cost);
+        }
+        let size = page.size();
+        assert_eq!(page.finish().blob.len(), size);
+    }
+
+    /// A merge into one page, against a sorted set: batches that land at a group's start, middle
+    /// and end, repeat a tuple, add what is there and remove what is not, through both a single
+    /// page and a packer. What the merge copies as stored must read back as what a model holds.
+    #[test]
+    fn the_largest_doc_survives_a_merge_into_its_group() {
+        let page = encode(&[
+            Group {
+                key: b"x".to_vec(),
+                docs: vec![1, u64::MAX],
+            },
+            Group {
+                key: b"y".to_vec(),
+                docs: vec![3],
+            },
+        ]);
+        let tuples = |p: &StrLeaf| -> Vec<(Vec<u8>, Vec<u64>)> {
+            decode(&p.blob)
+                .into_iter()
+                .map(|g| (g.key, g.docs))
+                .collect()
+        };
+        let added = page.added(&[(ArcStr::from("x"), 2)]).expect("a new tuple");
+        assert_eq!(added.len(), 1);
+        assert_eq!(
+            tuples(&added[0]),
+            [
+                (b"x".to_vec(), vec![1, 2, u64::MAX]),
+                (b"y".to_vec(), vec![3])
+            ]
+        );
+        let removed = page
+            .removed(&[(ArcStr::from("x"), 1)])
+            .expect("a tuple that was there");
+        assert_eq!(
+            tuples(&removed),
+            [(b"x".to_vec(), vec![u64::MAX]), (b"y".to_vec(), vec![3])]
+        );
+    }
+
+    #[test]
+    fn a_merge_matches_a_sorted_set() {
+        use rand::rngs::StdRng;
+        use rand::{RngExt, SeedableRng};
+        use std::collections::BTreeSet;
+        let mut rng = StdRng::seed_from_u64(7);
+        let keys = ["a", "ab", "abc", "b", "bb", "c"];
+        // Now and then the largest doc there is, the edge of every doc bound.
+        let doc = |rng: &mut StdRng| {
+            if rng.random_range(0..20) == 0 {
+                u64::MAX
+            } else {
+                rng.random_range(0..400)
+            }
+        };
+        for _ in 0..2000 {
+            let mut model: BTreeSet<(Vec<u8>, u64)> = BTreeSet::new();
+            for _ in 0..rng.random_range(0..200) {
+                let k = keys[rng.random_range(0..keys.len())];
+                model.insert((k.as_bytes().to_vec(), doc(&mut rng)));
+            }
+            let page = {
+                let mut w = PageWriter::default();
+                for (k, d) in &model {
+                    w.tuple(k, *d);
+                }
+                w.finish()
+            };
+            let mut batch: Vec<Tuple<ArcStr>> = (0..rng.random_range(0..40))
+                .map(|_| {
+                    let k = keys[rng.random_range(0..keys.len())];
+                    (ArcStr::from(k), doc(&mut rng))
+                })
+                .collect();
+            batch.sort();
+            let add = rng.random_range(0..2) == 0;
+            let mut want = model.clone();
+            for (k, d) in &batch {
+                let t = (k.as_bytes().to_vec(), *d);
+                if add {
+                    want.insert(t);
+                } else {
+                    want.remove(&t);
+                }
+            }
+            let want: Vec<_> = want.into_iter().collect();
+            let changed = want.len() != model.len();
+            if add {
+                let pages = page.added(&batch);
+                assert_eq!(pages.is_some(), changed);
+                let pages = pages.unwrap_or_else(|| vec![page.clone()]);
+                assert_eq!(all_tuples(&pages), want);
+                assert!(pages.iter().all(StrLeaf::fits));
+            } else {
+                let after = page.removed(&batch);
+                assert_eq!(after.is_some(), changed);
+                assert_eq!(after.unwrap_or_else(|| page.clone()).tuples(), want);
+            }
+        }
+    }
+
     #[test]
     fn an_oversized_string_declines_a_split() {
-        let mut groups = decode(&encode(&group_tuples(&long_key_then_short_keys())).blob);
+        let mut groups = groups_of(&long_key_then_short_keys());
         groups[0].key = vec![b'a'; 2 * LEAF_BYTES];
         assert!(balanced_split(&groups).is_none());
     }

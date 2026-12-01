@@ -22,6 +22,7 @@
 //! Any hard failure during critical init steps returns `Status::Err` so Redis
 //! can reject loading an incomplete module.
 
+use crate::banner;
 use crate::commands::constraint::{Settling, settle_constraint};
 use crate::config::CONFIGURATION_INDEX_BUILD_THREAD_COUNT;
 use crate::config::{
@@ -33,6 +34,7 @@ use crate::graph_core::RedisBuildHost;
 use crate::graph_core::rename_graph;
 use crate::redis_type::on_persistence;
 use crate::telemetry;
+use arcstr::ArcStr;
 use graph::graph::constraint::ConstraintStatus;
 use graph::index::falkordb::online_build;
 use graph::{
@@ -202,6 +204,7 @@ pub fn graph_init(
     args: &[ValkeyString],
 ) -> Status {
     graph::thread_id::set_main_thread();
+    banner::print();
     panic::set_hook(Box::new(|info| {
         // Route the panic message + backtrace through RedisModule_Log so
         // it lands in the Redis log file uploaded by CI on test failure.
@@ -592,7 +595,7 @@ fn enforce_pending_constraints_after_promotion() {
                     .map(|c| Settling {
                         ct: c.ct,
                         entity_type: c.entity_type,
-                        label: Arc::clone(&c.label),
+                        label: ArcStr::clone(&c.label),
                         properties: c.properties.clone(),
                     })
                     .collect()

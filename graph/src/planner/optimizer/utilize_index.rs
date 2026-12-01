@@ -45,9 +45,10 @@
 //! - `distance()` function for point indexes
 //! - Range indexes only (fulltext indexes are handled separately)
 
+use arcstr::ArcStr;
 use std::sync::Arc;
 
-use orx_tree::{Bfs, Dyn, DynTree, NodeIdx, NodeRef};
+use orx_tree::{Dyn, DynTree, NodeIdx, NodeRef};
 
 use crate::{
     graph::graph::Graph,
@@ -61,6 +62,7 @@ use crate::{
 };
 
 use super::super::IR;
+use super::Optimizer;
 use super::references::index_query_references_variable;
 
 use crate::parser::ast::QueryRelationship;
@@ -70,7 +72,7 @@ use crate::runtime::value::Value;
 /// Build a `hasLabels(variable, [label1, label2, ...])` filter expression.
 fn build_has_labels_filter(
     var: &Variable,
-    labels: impl Iterator<Item = Arc<String>>,
+    labels: impl Iterator<Item = ArcStr>,
 ) -> QueryExpr<Variable> {
     let has_labels_fn = get_functions()
         .get("hasLabels", &FnType::Function)
@@ -85,7 +87,7 @@ fn build_has_labels_filter(
 /// Result of a single-predicate index-scan attempt: the pattern
 /// subject (node or relationship), the label/type the index lives on,
 /// and the query pushed into the index engine.
-type Scan<T> = Option<(T, Arc<String>, IndexQuery<QueryExpr<Variable>>)>;
+type Scan<T> = Option<(T, ArcStr, IndexQuery<QueryExpr<Variable>>)>;
 
 /// Shared interface for the two pattern kinds that can back an index
 /// scan (node labels and relationship types). Every kind-specific
@@ -101,13 +103,13 @@ trait IndexSubject: Clone {
 
     /// All labels/types on the pattern — iterated to find an indexed
     /// label/type match.
-    fn all_labels(&self) -> Box<dyn Iterator<Item = &Arc<String>> + '_>;
+    fn all_labels(&self) -> Box<dyn Iterator<Item = &ArcStr> + '_>;
 
     /// Look up the appropriate indexer (node vs edge) on the graph.
     fn is_indexed(
         graph: &Graph,
-        label: &Arc<String>,
-        attr: &Arc<String>,
+        label: &ArcStr,
+        attr: &ArcStr,
         ty: IndexType,
     ) -> bool;
 
@@ -121,7 +123,7 @@ trait IndexSubject: Clone {
     /// (`NodeByIndexScan` or `EdgeByIndexScan`).
     fn build_scan_ir(
         self,
-        index: Arc<String>,
+        index: ArcStr,
         query: Arc<IndexQuery<QueryExpr<Variable>>>,
         metadata: Self::Metadata,
     ) -> IR;
@@ -131,23 +133,23 @@ trait IndexSubject: Clone {
     /// `types[0]` as the index key and post-filter the rest.
     fn with_primary_label(
         &self,
-        label: &Arc<String>,
+        label: &ArcStr,
     ) -> Self;
 }
 
-impl IndexSubject for Arc<QueryNode<Arc<String>, Variable>> {
+impl IndexSubject for Arc<QueryNode<ArcStr, Variable>> {
     type Metadata = ();
 
     fn alias(&self) -> &Variable {
         &self.alias
     }
-    fn all_labels(&self) -> Box<dyn Iterator<Item = &Arc<String>> + '_> {
+    fn all_labels(&self) -> Box<dyn Iterator<Item = &ArcStr> + '_> {
         Box::new(self.labels.iter())
     }
     fn is_indexed(
         graph: &Graph,
-        label: &Arc<String>,
-        attr: &Arc<String>,
+        label: &ArcStr,
+        attr: &ArcStr,
         ty: IndexType,
     ) -> bool {
         graph.is_indexed(label, attr, &ty)
@@ -163,7 +165,7 @@ impl IndexSubject for Arc<QueryNode<Arc<String>, Variable>> {
     }
     fn build_scan_ir(
         self,
-        index: Arc<String>,
+        index: ArcStr,
         query: Arc<IndexQuery<QueryExpr<Variable>>>,
         _metadata: (),
     ) -> IR {
@@ -175,7 +177,7 @@ impl IndexSubject for Arc<QueryNode<Arc<String>, Variable>> {
     }
     fn with_primary_label(
         &self,
-        label: &Arc<String>,
+        label: &ArcStr,
     ) -> Self {
         let mut reordered = OrderSet::default();
         reordered.insert(label.clone());
@@ -192,19 +194,19 @@ impl IndexSubject for Arc<QueryNode<Arc<String>, Variable>> {
     }
 }
 
-impl IndexSubject for Arc<QueryRelationship<Arc<String>, Arc<String>, Variable>> {
+impl IndexSubject for Arc<QueryRelationship<ArcStr, ArcStr, Variable>> {
     type Metadata = bool; // transposed
 
     fn alias(&self) -> &Variable {
         &self.alias
     }
-    fn all_labels(&self) -> Box<dyn Iterator<Item = &Arc<String>> + '_> {
+    fn all_labels(&self) -> Box<dyn Iterator<Item = &ArcStr> + '_> {
         Box::new(self.types.iter())
     }
     fn is_indexed(
         graph: &Graph,
-        label: &Arc<String>,
-        attr: &Arc<String>,
+        label: &ArcStr,
+        attr: &ArcStr,
         ty: IndexType,
     ) -> bool {
         graph.is_edge_indexed(label, attr, &ty)
@@ -240,7 +242,7 @@ impl IndexSubject for Arc<QueryRelationship<Arc<String>, Arc<String>, Variable>>
     }
     fn build_scan_ir(
         self,
-        _index: Arc<String>,
+        _index: ArcStr,
         query: Arc<IndexQuery<QueryExpr<Variable>>>,
         transposed: bool,
     ) -> IR {
@@ -252,7 +254,7 @@ impl IndexSubject for Arc<QueryRelationship<Arc<String>, Arc<String>, Variable>>
     }
     fn with_primary_label(
         &self,
-        label: &Arc<String>,
+        label: &ArcStr,
     ) -> Self {
         let mut reordered = Vec::with_capacity(self.types.len());
         reordered.push(label.clone());
@@ -280,7 +282,7 @@ impl IndexSubject for Arc<QueryRelationship<Arc<String>, Arc<String>, Variable>>
 /// (attr, constant) pair. Used by both node and edge index-scan paths
 /// once the subject has resolved its label/type.
 fn build_op_query(
-    attr: &Arc<String>,
+    attr: &ArcStr,
     op: &ExprIR<Variable>,
     constant_node: DynTree<ExprIR<Variable>>,
 ) -> Option<IndexQuery<QueryExpr<Variable>>> {
@@ -328,7 +330,7 @@ fn bare_property_of(
     tree: &DynTree<ExprIR<Variable>>,
     idx: NodeIdx<Dyn<ExprIR<Variable>>>,
     alias: &Variable,
-) -> Option<Arc<String>> {
+) -> Option<ArcStr> {
     let mut node = tree.node(idx);
     while matches!(node.data(), ExprIR::Paren) {
         node = node.get_child(0)?;
@@ -343,121 +345,141 @@ fn bare_property_of(
     }
 }
 
-fn extract_attribute_from_subtree(
-    tree: &DynTree<ExprIR<Variable>>,
-    root_idx: NodeIdx<Dyn<ExprIR<Variable>>>,
-) -> Option<Arc<String>> {
-    for idx in tree.node(root_idx).indices::<Bfs>() {
-        let node = tree.node(idx);
-        if let ExprIR::Property(attr) = node.data() {
-            return Some(attr.clone());
+impl Optimizer {
+    fn extract_attribute_from_subtree(
+        &mut self,
+        tree: &DynTree<ExprIR<Variable>>,
+        root_idx: NodeIdx<Dyn<ExprIR<Variable>>>,
+    ) -> Option<ArcStr> {
+        for idx in tree.node(root_idx).indices_with(&mut self.traverser) {
+            let node = tree.node(idx);
+            if let ExprIR::Property(attr) = node.data() {
+                return Some(attr.clone());
+            }
+        }
+        None
+    }
+
+    /// Extract the attribute of the target node and the expression from the filter.
+    ///
+    /// Looks for a Property access on the target node (identified by alias) in either
+    /// child. The other child is treated as the constant/expression side, even if it
+    /// contains properties of other (already-bound) variables. This enables runtime
+    /// index utilization for queries like `WHERE b.age > a.age` when `a` is already bound.
+    fn extract_attribute_and_expression_from_filter(
+        &mut self,
+        filter: &DynTree<ExprIR<Variable>>,
+        target_alias: Option<&Variable>,
+    ) -> Option<(
+        ArcStr,
+        NodeIdx<Dyn<ExprIR<Variable>>>,
+        NodeIdx<Dyn<ExprIR<Variable>>>,
+    )> {
+        let lhs_idx = filter.root().child(0).idx();
+        let rhs_idx = filter.root().child(1).idx();
+
+        if let Some(alias) = target_alias {
+            // Check which side has a property of the target node.
+            // If both sides reference the target (e.g. `n.age > n.salary`),
+            // we can't use the index — it can only accelerate one property lookup.
+            let lhs_has_target_property = self.subtree_has_property_of(filter, lhs_idx, alias);
+            let rhs_has_target_property = self.subtree_has_property_of(filter, rhs_idx, alias);
+
+            match (lhs_has_target_property, rhs_has_target_property) {
+                (true, true) => None,
+                (true, _) => {
+                    let attr = self.extract_attribute_from_subtree(filter, lhs_idx)?;
+                    Some((attr, lhs_idx, rhs_idx))
+                }
+                (_, true) => {
+                    let attr = self.extract_attribute_from_subtree(filter, rhs_idx)?;
+                    Some((attr, rhs_idx, lhs_idx))
+                }
+                _ => None,
+            }
+        } else {
+            // Fallback: no target alias, use original logic
+            match (
+                self.extract_attribute_from_subtree(filter, lhs_idx),
+                self.extract_attribute_from_subtree(filter, rhs_idx),
+            ) {
+                (Some(_), Some(_)) => None,
+                (Some(attr), _) => Some((attr, lhs_idx, rhs_idx)),
+                (_, Some(attr)) => Some((attr, rhs_idx, lhs_idx)),
+                _ => None,
+            }
         }
     }
-    None
-}
 
-/// Extract the attribute of the target node and the expression from the filter.
-///
-/// Looks for a Property access on the target node (identified by alias) in either
-/// child. The other child is treated as the constant/expression side, even if it
-/// contains properties of other (already-bound) variables. This enables runtime
-/// index utilization for queries like `WHERE b.age > a.age` when `a` is already bound.
-fn extract_attribute_and_expression_from_filter(
-    filter: &DynTree<ExprIR<Variable>>,
-    target_alias: Option<&Variable>,
-) -> Option<(
-    Arc<String>,
-    NodeIdx<Dyn<ExprIR<Variable>>>,
-    NodeIdx<Dyn<ExprIR<Variable>>>,
-)> {
-    let lhs_idx = filter.root().child(0).idx();
-    let rhs_idx = filter.root().child(1).idx();
-
-    if let Some(alias) = target_alias {
-        // Check which side has a property of the target node.
-        // If both sides reference the target (e.g. `n.age > n.salary`),
-        // we can't use the index — it can only accelerate one property lookup.
-        let lhs_has_target_property = subtree_has_property_of(filter, lhs_idx, alias);
-        let rhs_has_target_property = subtree_has_property_of(filter, rhs_idx, alias);
-
-        match (lhs_has_target_property, rhs_has_target_property) {
-            (true, true) => None,
-            (true, _) => {
-                let attr = extract_attribute_from_subtree(filter, lhs_idx)?;
-                Some((attr, lhs_idx, rhs_idx))
+    /// Builds an index scan for a distance filter (e.g. `distance(n.loc, point(...)) < 100`),
+    /// for a node label or a relationship type alike.
+    ///
+    /// The argument read from the index must be the subject's property itself. An expression
+    /// over it (`distance(coalesce(n.loc, p), c) < r`) can be near the centre where the property
+    /// is not, or where the entity has none, and the index holds only the property: those rows
+    /// would be lost, and the retained filter cannot add them back.
+    fn try_distance_index_scan<T: IndexSubject>(
+        &mut self,
+        subject: &T,
+        attr: &ArcStr,
+        filter: &DynTree<ExprIR<Variable>>,
+        attribute_side: NodeIdx<Dyn<ExprIR<Variable>>>,
+        constant_node: DynTree<ExprIR<Variable>>,
+        label: ArcStr,
+    ) -> Scan<T> {
+        let operand = filter.root().data();
+        // distance() must be on the "less than" side of the comparison:
+        // distance(...) < x  or  distance(...) <= x  (attribute_side == child(0))
+        // x > distance(...)  or  x >= distance(...)  (attribute_side == child(1))
+        match operand {
+            ExprIR::Lt | ExprIR::Le => {
+                if filter.root().child(0).idx() != attribute_side {
+                    return None;
+                }
             }
-            (_, true) => {
-                let attr = extract_attribute_from_subtree(filter, rhs_idx)?;
-                Some((attr, rhs_idx, lhs_idx))
+            ExprIR::Gt | ExprIR::Ge => {
+                if filter.root().child(1).idx() != attribute_side {
+                    return None;
+                }
             }
-            _ => None,
+            _ => return None,
         }
-    } else {
-        // Fallback: no target alias, use original logic
+        let child_0_idx = filter.node(attribute_side).child(0).idx();
+        let child_1_idx = filter.node(attribute_side).child(1).idx();
         match (
-            extract_attribute_from_subtree(filter, lhs_idx),
-            extract_attribute_from_subtree(filter, rhs_idx),
+            self.extract_attribute_from_subtree(filter, child_0_idx),
+            self.extract_attribute_from_subtree(filter, child_1_idx),
         ) {
-            (Some(_), Some(_)) => None,
-            (Some(attr), _) => Some((attr, lhs_idx, rhs_idx)),
-            (_, Some(attr)) => Some((attr, rhs_idx, lhs_idx)),
+            (Some(_), None)
+                if bare_property_of(filter, child_0_idx, subject.alias()).as_ref()
+                    == Some(attr) =>
+            {
+                Some((
+                    subject.clone(),
+                    label,
+                    IndexQuery::Point {
+                        key: attr.clone(),
+                        point: Arc::new(filter.node(child_1_idx).clone_as_tree()),
+                        radius: Arc::new(constant_node),
+                    },
+                ))
+            }
+            (None, Some(_))
+                if bare_property_of(filter, child_1_idx, subject.alias()).as_ref()
+                    == Some(attr) =>
+            {
+                Some((
+                    subject.clone(),
+                    label,
+                    IndexQuery::Point {
+                        key: attr.clone(),
+                        point: Arc::new(filter.node(child_0_idx).clone_as_tree()),
+                        radius: Arc::new(constant_node),
+                    },
+                ))
+            }
             _ => None,
         }
-    }
-}
-
-/// Builds an index scan for a distance filter (e.g. `distance(n.loc, point(...)) < 100`),
-/// for a node label or a relationship type alike.
-fn try_distance_index_scan<T: Clone>(
-    subject: &T,
-    attr: &Arc<String>,
-    filter: &DynTree<ExprIR<Variable>>,
-    attribute_side: NodeIdx<Dyn<ExprIR<Variable>>>,
-    constant_node: DynTree<ExprIR<Variable>>,
-    label: Arc<String>,
-) -> Scan<T> {
-    let operand = filter.root().data();
-    // distance() must be on the "less than" side of the comparison:
-    // distance(...) < x  or  distance(...) <= x  (attribute_side == child(0))
-    // x > distance(...)  or  x >= distance(...)  (attribute_side == child(1))
-    match operand {
-        ExprIR::Lt | ExprIR::Le => {
-            if filter.root().child(0).idx() != attribute_side {
-                return None;
-            }
-        }
-        ExprIR::Gt | ExprIR::Ge => {
-            if filter.root().child(1).idx() != attribute_side {
-                return None;
-            }
-        }
-        _ => return None,
-    }
-    let child_0_idx = filter.node(attribute_side).child(0).idx();
-    let child_1_idx = filter.node(attribute_side).child(1).idx();
-    match (
-        extract_attribute_from_subtree(filter, child_0_idx),
-        extract_attribute_from_subtree(filter, child_1_idx),
-    ) {
-        (Some(_), None) => Some((
-            subject.clone(),
-            label,
-            IndexQuery::Point {
-                key: attr.clone(),
-                point: Arc::new(filter.node(child_1_idx).clone_as_tree()),
-                radius: Arc::new(constant_node),
-            },
-        )),
-        (None, Some(_)) => Some((
-            subject.clone(),
-            label,
-            IndexQuery::Point {
-                key: attr.clone(),
-                point: Arc::new(filter.node(child_0_idx).clone_as_tree()),
-                radius: Arc::new(constant_node),
-            },
-        )),
-        _ => None,
     }
 }
 
@@ -533,39 +555,43 @@ fn merge_range_queries(
     }
 }
 
-/// Checks if a subtree contains any Property node referencing the given node alias.
-fn subtree_has_property_of(
-    tree: &DynTree<ExprIR<Variable>>,
-    root_idx: NodeIdx<Dyn<ExprIR<Variable>>>,
-    alias: &Variable,
-) -> bool {
-    for idx in tree.node(root_idx).indices::<Bfs>() {
-        let node = tree.node(idx);
-        if let ExprIR::Property(_) = node.data() {
-            // Check if the Variable child of this Property matches the alias
-            for child in node.children() {
-                if let ExprIR::Variable(v) = child.data()
-                    && v == alias
-                {
-                    return true;
+impl Optimizer {
+    /// Checks if a subtree contains any Property node referencing the given node alias.
+    fn subtree_has_property_of(
+        &mut self,
+        tree: &DynTree<ExprIR<Variable>>,
+        root_idx: NodeIdx<Dyn<ExprIR<Variable>>>,
+        alias: &Variable,
+    ) -> bool {
+        for idx in tree.node(root_idx).indices_with(&mut self.traverser) {
+            let node = tree.node(idx);
+            if let ExprIR::Property(_) = node.data() {
+                // Check if the Variable child of this Property matches the alias
+                for child in node.children() {
+                    if let ExprIR::Variable(v) = child.data()
+                        && v == alias
+                    {
+                        return true;
+                    }
                 }
             }
         }
+        false
     }
-    false
-}
 
-/// Checks if a subtree has any graph entity dependency (any Property access at all).
-fn subtree_has_any_property(
-    tree: &DynTree<ExprIR<Variable>>,
-    root_idx: NodeIdx<Dyn<ExprIR<Variable>>>,
-) -> bool {
-    for idx in tree.node(root_idx).indices::<Bfs>() {
-        if let ExprIR::Property(_) = tree.node(idx).data() {
-            return true;
+    /// Checks if a subtree has any graph entity dependency (any Property access at all).
+    fn subtree_has_any_property(
+        &mut self,
+        tree: &DynTree<ExprIR<Variable>>,
+        root_idx: NodeIdx<Dyn<ExprIR<Variable>>>,
+    ) -> bool {
+        for idx in tree.node(root_idx).indices_with(&mut self.traverser) {
+            if let ExprIR::Property(_) = tree.node(idx).data() {
+                return true;
+            }
         }
+        false
     }
-    false
 }
 
 /// Checks if a list expression subtree contains any nested List (non-indexable).
@@ -584,115 +610,126 @@ fn list_has_nested_list(
     false
 }
 
-/// Tries to convert an `IN` filter into an index scan against `subject`.
-///
-/// Handles two patterns:
-/// 1. `property IN [list]` — converts to InList index query
-/// 2. `value IN property` — converts to ArrayContains index query
-fn try_in_filter_scan<T: IndexSubject>(
-    subject: &T,
-    filter: &DynTree<ExprIR<Variable>>,
-    graph: &Graph,
-) -> Scan<T> {
-    if !matches!(filter.root().data(), ExprIR::In) {
-        return None;
-    }
-
-    let lhs_idx = filter.root().child(0).idx();
-    let rhs_idx = filter.root().child(1).idx();
-
-    let lhs_has_target = subtree_has_property_of(filter, lhs_idx, subject.alias());
-    let rhs_has_target = subtree_has_property_of(filter, rhs_idx, subject.alias());
-
-    // Exactly one side must reference the target subject for index utilization:
-    //   property IN [list]   →  attr on left  (is_property_in_list = true)
-    //   value IN property    →  attr on right (is_property_in_list = false)
-    let (attr_side, expr_side, is_property_in_list) = match (lhs_has_target, rhs_has_target) {
-        (true, false) => (lhs_idx, rhs_idx, true),
-        (false, true) => (rhs_idx, lhs_idx, false),
-        _ => return None,
-    };
-
-    // The index side must be the scanned property itself. `abs(n.a) IN
-    // [1]` or `2 IN [n.a, n.b]` only *contain* `n.a`; pushing them as
-    // `n.a IN [...]` or as an array-contains on `n.a` selects other rows.
-    let attr = bare_property_of(filter, attr_side, subject.alias())?;
-    let label = subject
-        .all_labels()
-        .find(|l| T::is_indexed(graph, l, &attr, IndexType::Range))?
-        .clone();
-
-    let query = if is_property_in_list {
-        // Pattern: p.age IN [1, 2, 3]
-        // Don't index if the list contains nested arrays or if the
-        // expression has graph-entity dependencies.
-        if list_has_nested_list(filter, expr_side) {
+impl Optimizer {
+    /// Tries to convert an `IN` filter into an index scan against `subject`.
+    ///
+    /// Handles two patterns:
+    /// 1. `property IN [list]` — converts to InList index query
+    /// 2. `value IN property` — converts to ArrayContains index query
+    fn try_in_filter_scan<T: IndexSubject>(
+        &mut self,
+        subject: &T,
+        filter: &DynTree<ExprIR<Variable>>,
+        graph: &Graph,
+    ) -> Scan<T> {
+        if !matches!(filter.root().data(), ExprIR::In) {
             return None;
         }
-        if subtree_has_any_property(filter, expr_side) {
+
+        let lhs_idx = filter.root().child(0).idx();
+        let rhs_idx = filter.root().child(1).idx();
+
+        let lhs_has_target = self.subtree_has_property_of(filter, lhs_idx, subject.alias());
+        let rhs_has_target = self.subtree_has_property_of(filter, rhs_idx, subject.alias());
+
+        // Exactly one side must reference the target subject for index utilization:
+        //   property IN [list]   →  attr on left  (is_property_in_list = true)
+        //   value IN property    →  attr on right (is_property_in_list = false)
+        let (attr_side, expr_side, is_property_in_list) = match (lhs_has_target, rhs_has_target) {
+            (true, false) => (lhs_idx, rhs_idx, true),
+            (false, true) => (rhs_idx, lhs_idx, false),
+            _ => return None,
+        };
+
+        // The index side must be the scanned property itself. `abs(n.a) IN
+        // [1]` or `2 IN [n.a, n.b]` only *contain* `n.a`; pushing them as
+        // `n.a IN [...]` or as an array-contains on `n.a` selects other rows.
+        let attr = bare_property_of(filter, attr_side, subject.alias())?;
+        let label = subject
+            .all_labels()
+            .find(|l| T::is_indexed(graph, l, &attr, IndexType::Range))?
+            .clone();
+
+        let query = if is_property_in_list {
+            // Pattern: p.age IN [1, 2, 3]
+            // Don't index if the list contains nested arrays or if the
+            // expression has graph-entity dependencies.
+            if list_has_nested_list(filter, expr_side) {
+                return None;
+            }
+            if self.subtree_has_any_property(filter, expr_side) {
+                return None;
+            }
+            IndexQuery::InList {
+                key: attr,
+                list: Arc::new(filter.node(expr_side).clone_as_tree()),
+            }
+        } else {
+            // Pattern: $x IN p.samples
+            IndexQuery::ArrayContains {
+                key: attr,
+                value: Arc::new(filter.node(expr_side).clone_as_tree()),
+            }
+        };
+
+        Some((subject.clone(), label, query))
+    }
+
+    /// Tries to convert a single comparison filter into an index scan against `subject`.
+    fn try_single_filter_scan<T: IndexSubject>(
+        &mut self,
+        subject: &T,
+        filter: &DynTree<ExprIR<Variable>>,
+        graph: &Graph,
+    ) -> Scan<T> {
+        if matches!(filter.root().data(), ExprIR::In) {
+            return self.try_in_filter_scan(subject, filter, graph);
+        }
+        if !matches!(
+            filter.root().data(),
+            ExprIR::Eq | ExprIR::Gt | ExprIR::Ge | ExprIR::Lt | ExprIR::Le
+        ) {
             return None;
         }
-        IndexQuery::InList {
-            key: attr,
-            list: Arc::new(filter.node(expr_side).clone_as_tree()),
+        let (attr, attr_side, constant_side) =
+            self.extract_attribute_and_expression_from_filter(filter, Some(subject.alias()))?;
+        let label = subject
+            .all_labels()
+            .find(|l| T::is_indexed(graph, l, &attr, IndexType::Range))?
+            .clone();
+        match filter.node(attr_side).data() {
+            ExprIR::FuncInvocation(func) if func.name.as_str() == "distance" => {
+                let constant_node = filter.node(constant_side).clone_as_tree();
+                self.try_distance_index_scan(
+                    subject,
+                    &attr,
+                    filter,
+                    attr_side,
+                    constant_node,
+                    label,
+                )
+            }
+            ExprIR::Property(attr_ref) => {
+                let constant_node = filter.node(constant_side).clone_as_tree();
+                // If the property is on the right side (e.g., `1980 <= m.year`),
+                // flip the operator so the index scan uses the correct direction.
+                let op = if attr_side == filter.root().child(0).idx() {
+                    filter.root().data().clone()
+                } else {
+                    match filter.root().data() {
+                        ExprIR::Eq => ExprIR::Eq,
+                        ExprIR::Gt => ExprIR::Lt,
+                        ExprIR::Ge => ExprIR::Le,
+                        ExprIR::Lt => ExprIR::Gt,
+                        ExprIR::Le => ExprIR::Ge,
+                        _ => unreachable!(),
+                    }
+                };
+                let query = build_op_query(attr_ref, &op, constant_node)?;
+                Some((subject.clone(), label, query))
+            }
+            _ => None,
         }
-    } else {
-        // Pattern: $x IN p.samples
-        IndexQuery::ArrayContains {
-            key: attr,
-            value: Arc::new(filter.node(expr_side).clone_as_tree()),
-        }
-    };
-
-    Some((subject.clone(), label, query))
-}
-
-/// Tries to convert a single comparison filter into an index scan against `subject`.
-fn try_single_filter_scan<T: IndexSubject>(
-    subject: &T,
-    filter: &DynTree<ExprIR<Variable>>,
-    graph: &Graph,
-) -> Scan<T> {
-    if matches!(filter.root().data(), ExprIR::In) {
-        return try_in_filter_scan(subject, filter, graph);
-    }
-    if !matches!(
-        filter.root().data(),
-        ExprIR::Eq | ExprIR::Gt | ExprIR::Ge | ExprIR::Lt | ExprIR::Le
-    ) {
-        return None;
-    }
-    let (attr, attr_side, constant_side) =
-        extract_attribute_and_expression_from_filter(filter, Some(subject.alias()))?;
-    let label = subject
-        .all_labels()
-        .find(|l| T::is_indexed(graph, l, &attr, IndexType::Range))?
-        .clone();
-    match filter.node(attr_side).data() {
-        ExprIR::FuncInvocation(func) if func.name.as_str() == "distance" => {
-            let constant_node = filter.node(constant_side).clone_as_tree();
-            try_distance_index_scan(subject, &attr, filter, attr_side, constant_node, label)
-        }
-        ExprIR::Property(attr_ref) => {
-            let constant_node = filter.node(constant_side).clone_as_tree();
-            // If the property is on the right side (e.g., `1980 <= m.year`),
-            // flip the operator so the index scan uses the correct direction.
-            let op = if attr_side == filter.root().child(0).idx() {
-                filter.root().data().clone()
-            } else {
-                match filter.root().data() {
-                    ExprIR::Eq => ExprIR::Eq,
-                    ExprIR::Gt => ExprIR::Lt,
-                    ExprIR::Ge => ExprIR::Le,
-                    ExprIR::Lt => ExprIR::Gt,
-                    ExprIR::Le => ExprIR::Ge,
-                    _ => unreachable!(),
-                }
-            };
-            let query = build_op_query(attr_ref, &op, constant_node)?;
-            Some((subject.clone(), label, query))
-        }
-        _ => None,
     }
 }
 
@@ -701,177 +738,283 @@ fn try_single_filter_scan<T: IndexSubject>(
 /// any conjuncts that couldn't be indexed and must stay as a reduced
 /// post-filter.
 type FilterPushdown = (
-    Arc<String>,
+    ArcStr,
     IndexQuery<QueryExpr<Variable>>,
     Vec<DynTree<ExprIR<Variable>>>,
 );
 
-/// Tries to push a `Filter` predicate into a single index query on
-/// `subject`, handling the three top-level shapes uniformly:
-///
-/// - `AND(...)` — merge every indexable conjunct into one `Range` query
-///   and leave the rest as post-filter conjuncts.
-/// - `OR(...)` — convert every branch to an index query or bail
-///   (partial conversion would produce wrong results).
-/// - Any other comparison / `IN` — delegate to `try_single_filter_scan`
-///   and keep the original filter when it's a "value IN property"
-///   array-contains (index may return false positives for non-indexable
-///   list elements).
-fn try_filter_pushdown<T: IndexSubject>(
-    subject: &T,
-    filter: &DynTree<ExprIR<Variable>>,
-    graph: &Graph,
-) -> Option<FilterPushdown> {
-    match filter.root().data() {
-        ExprIR::And => {
-            let mut merged: Option<(Arc<String>, IndexQuery<QueryExpr<Variable>>)> = None;
-            let mut remaining = Vec::new();
-            for child in filter.root().children() {
-                let conjunct = child.clone_as_tree();
-                if let Some((_, label, query)) = try_single_filter_scan(subject, &conjunct, graph) {
-                    merged = Some(match merged {
-                        None => (label, query),
-                        Some((prev_label, prev_q)) => {
-                            (prev_label, merge_range_queries(prev_q, query))
+impl Optimizer {
+    /// Tries to push a `Filter` predicate into a single index query on
+    /// `subject`, handling the three top-level shapes uniformly:
+    ///
+    /// - `AND(...)` — merge every indexable conjunct, and an `OR` on one attribute
+    ///   of the label they use, into one query and leave the rest as post-filter
+    ///   conjuncts.
+    /// - `OR(...)` — convert every branch to an index query or bail
+    ///   (partial conversion would produce wrong results).
+    /// - Any other comparison / `IN` — delegate to `try_single_filter_scan`
+    ///   and keep the original filter when it's a "value IN property"
+    ///   array-contains (index may return false positives for non-indexable
+    ///   list elements).
+    fn try_filter_pushdown<T: IndexSubject>(
+        &mut self,
+        subject: &T,
+        filter: &DynTree<ExprIR<Variable>>,
+        graph: &Graph,
+    ) -> Option<FilterPushdown> {
+        match filter.root().data() {
+            ExprIR::And => {
+                // The other conjuncts first, so they pick the label as they would without the OR,
+                // which then joins only that label's lookup (#2960). The rest keep their order.
+                let mut conjuncts = filter
+                    .root()
+                    .children()
+                    .map(|child| child.clone_as_tree())
+                    .enumerate()
+                    .collect::<Vec<_>>();
+                conjuncts.sort_by_key(|(_, conjunct)| matches!(conjunct.root().data(), ExprIR::Or));
+                let mut merged: Option<(ArcStr, IndexQuery<QueryExpr<Variable>>)> = None;
+                let mut remaining = Vec::new();
+                for (position, conjunct) in conjuncts {
+                    let scan = if matches!(conjunct.root().data(), ExprIR::Or) {
+                        self.served_disjunction(subject, &conjunct, graph)
+                            .filter(|(label, _)| {
+                                merged.as_ref().is_none_or(|(first, _)| first == label)
+                            })
+                    } else {
+                        self.try_single_filter_scan(subject, &conjunct, graph)
+                            .map(|(_, label, q)| (label, q))
+                    };
+                    if let Some((label, query)) = scan {
+                        merged = Some(match merged {
+                            None => (label, query),
+                            Some((prev_label, prev_q)) => {
+                                (prev_label, merge_range_queries(prev_q, query))
+                            }
+                        });
+                        // An array-contains conjunct keeps its filter, as it does on its own (below):
+                        // the index may return false positives for it (a numeric key is shared by
+                        // `1` and `true`), and a conjunction is no reason to trust them.
+                        if self.is_array_contains(subject, &conjunct) {
+                            remaining.push((position, conjunct));
                         }
-                    });
-                    // An array-contains conjunct keeps its filter, as it does on its own (below):
-                    // the index may return false positives for it (a numeric key is shared by
-                    // `1` and `true`), and a conjunction is no reason to trust them.
-                    if is_array_contains(subject, &conjunct) {
-                        remaining.push(conjunct);
+                    } else {
+                        remaining.push((position, conjunct));
                     }
-                } else {
-                    remaining.push(conjunct);
                 }
+                remaining.sort_by_key(|(position, _)| *position);
+                let remaining = remaining
+                    .into_iter()
+                    .map(|(_, conjunct)| conjunct)
+                    .collect();
+                merged.map(|(label, q)| (label, q, remaining))
             }
-            merged.map(|(label, q)| (label, q, remaining))
-        }
-        ExprIR::Or => {
-            let mut or_queries = Vec::new();
-            let mut or_label: Option<Arc<String>> = None;
-            for child in filter.root().children() {
-                let branch = child.clone_as_tree();
-                if let Some((_, label, q)) = try_single_filter_scan(subject, &branch, graph) {
-                    if or_label.is_none() {
-                        or_label = Some(label);
+            ExprIR::Or => {
+                let mut or_queries = Vec::new();
+                let mut or_label: Option<ArcStr> = None;
+                for child in filter.root().children() {
+                    let branch = child.clone_as_tree();
+                    let (_, label, q) = self.try_single_filter_scan(subject, &branch, graph)?;
+                    // One lookup answers every branch, so they must use one
+                    // label's index: `p.a = 1 OR p.b = 2` on `(p:A:B)` with `a`
+                    // indexed on `A` and `b` on `B` has no single index to ask.
+                    match &or_label {
+                        None => or_label = Some(label),
+                        Some(first) if *first != label => return None,
+                        Some(_) => {}
                     }
                     or_queries.push(q);
-                } else {
-                    return None;
                 }
+                or_label.and_then(|label| {
+                    (!or_queries.is_empty())
+                        .then(|| (label, IndexQuery::Or(or_queries), Vec::new()))
+                })
             }
-            or_label.and_then(|label| {
-                (!or_queries.is_empty()).then(|| (label, IndexQuery::Or(or_queries), Vec::new()))
+            _ => self
+                .try_single_filter_scan(subject, filter, graph)
+                .map(|(_, label, q)| {
+                    // For "value IN property" (array-contains), keep the filter
+                    // as a post-filter — the index may return false positives
+                    // for non-indexable array elements.
+                    if self.is_array_contains(subject, filter) {
+                        (label, q, vec![filter.root().clone_as_tree()])
+                    } else {
+                        (label, q, Vec::new())
+                    }
+                }),
+        }
+    }
+
+    /// The index query for a disjunction on one attribute, as a conjunct of a
+    /// larger filter: `a.q = 1 AND (a.p = 1 OR a.p = 2)` seeks `p`. Not over two
+    /// attributes, `a.q = 1 AND (a.p = 1 OR a.r = 2)`, as the native index
+    /// intersects one column per attribute; nor when a branch is an
+    /// array-contains, whose false positives an OR lookup lets through (#4041).
+    fn served_disjunction<T: IndexSubject>(
+        &mut self,
+        subject: &T,
+        disjunction: &DynTree<ExprIR<Variable>>,
+        graph: &Graph,
+    ) -> Option<(ArcStr, IndexQuery<QueryExpr<Variable>>)> {
+        if disjunction
+            .root()
+            .children()
+            .any(|branch| self.is_array_contains(subject, &branch.clone_as_tree()))
+        {
+            return None;
+        }
+        let (label, query, _) = self.try_filter_pushdown(subject, disjunction, graph)?;
+        let IndexQuery::Or(branches) = &query else {
+            return None;
+        };
+        let attribute = |branch: &IndexQuery<_>| match branch {
+            IndexQuery::Equal { key, .. }
+            | IndexQuery::Range { key, .. }
+            | IndexQuery::Point { key, .. }
+            | IndexQuery::InList { key, .. }
+            | IndexQuery::ArrayContains { key, .. } => Some(key.clone()),
+            IndexQuery::And(_) | IndexQuery::Or(_) => None,
+        };
+        let first = attribute(branches.first()?)?;
+        branches
+            .iter()
+            .all(|branch| attribute(branch).as_ref() == Some(&first))
+            .then_some((label, query))
+    }
+
+    /// Whether `utilize_index` can serve `filter`, a predicate on `node`, from a
+    /// range index of the graph.
+    pub(super) fn can_seek_index(
+        &mut self,
+        node: &Arc<QueryNode<ArcStr, Variable>>,
+        filter: &DynTree<ExprIR<Variable>>,
+        graph: &Graph,
+    ) -> bool {
+        self.try_filter_pushdown(node, filter, graph).is_some()
+    }
+
+    /// The label whose range index `utilize_index` would serve `filter` from, a
+    /// predicate on `node`; `None` when no index serves it.
+    pub(super) fn seek_index_label(
+        &mut self,
+        node: &Arc<QueryNode<ArcStr, Variable>>,
+        filter: &DynTree<ExprIR<Variable>>,
+        graph: &Graph,
+    ) -> Option<ArcStr> {
+        if matches!(filter.root().data(), ExprIR::Or) {
+            // One lookup answers every disjunct, so they must share a label.
+            let mut labels = filter
+                .root()
+                .children()
+                .map(|c| self.seek_index_label(node, &c.clone_as_tree(), graph));
+            let first = labels.next()??;
+            return labels.all(|l| l.as_ref() == Some(&first)).then_some(first);
+        }
+        self.try_filter_pushdown(node, filter, graph)
+            .map(|(label, _, _)| label)
+    }
+
+    /// Whether `filter` is `value IN subject.prop` (array-contains): a predicate the index answers
+    /// with possible false positives — a numeric key is shared by `1` and `true`, and an element it
+    /// cannot index is not in its array tree at all — so its filter is always kept.
+    fn is_array_contains<T: IndexSubject>(
+        &mut self,
+        subject: &T,
+        filter: &DynTree<ExprIR<Variable>>,
+    ) -> bool {
+        matches!(filter.root().data(), ExprIR::In)
+            && !self.subtree_has_property_of(filter, filter.root().child(0).idx(), subject.alias())
+            && self.subtree_has_property_of(filter, filter.root().child(1).idx(), subject.alias())
+    }
+
+    /// Whether a filter contains runtime values that might evaluate to
+    /// non-indexable types (variables from other scans, parameters,
+    /// int-precision-losing literals, or non-scalar literals like lists,
+    /// maps, and function calls whose return type can't be statically
+    /// proven indexable), requiring a post-filter safety net even after
+    /// the filter has been pushed into the index.
+    ///
+    /// If the runtime's `can_utilize_index` rejects the evaluated query
+    /// (e.g. a list or a `date(...)` value), the scan op falls back to
+    /// iterating all entities of the label/type; the retained Filter
+    /// above it re-establishes correctness. Mirrors the C
+    /// `unresolved_filters` path in `op_edge_by_index_scan.c`.
+    ///
+    /// Structural walker conservatively flags any compound / function
+    /// subexpression on either side of the filter, *except* when it's the
+    /// RHS (list expression) of an `IN` operator — `InList` index queries
+    /// handle the list natively, so that subtree is whitelisted.
+    fn needs_post_filter(
+        &mut self,
+        filter: &QueryExpr<Variable>,
+        scan_alias_id: u32,
+    ) -> bool {
+        // Whitelist the RHS subtree of `property IN [literal, ...]` only
+        // when the list is non-empty *and* every direct element is a
+        // bare scalar literal (Null / Bool / Integer / Float / String).
+        // Those are the exact cases the `InList` runtime path can push
+        // into the index without fallback.
+        //
+        // Everything else — empty lists, lists with `$param`,
+        // `date(…)`, sub-expressions, nested lists — must keep the
+        // filter as a post-filter safety net: the runtime can filter
+        // out non-indexable elements and hand the index an `Or([])`
+        // which some backends treat as match-all.
+        let rhs = filter.root().child(1);
+        let rhs_is_scalar_literal_list = matches!(filter.root().data(), ExprIR::In)
+            && matches!(filter.root().child(0).data(), ExprIR::Property(_))
+            && matches!(rhs.data(), ExprIR::List)
+            && rhs.num_children() > 0
+            && rhs.children().all(|child| match child.data() {
+                ExprIR::Constant(Value::Bool(_) | Value::Float(_) | Value::String(_)) => true,
+                // Large int64s can't round-trip through f64 exactly,
+                // so the runtime will reject them and fall back to a
+                // full scan — the Filter has to stay above to
+                // re-establish correctness in that case.
+                ExprIR::Constant(Value::Int(v)) => !Index::int_loses_f64_precision(*v),
+                // `Null` is intentionally *not* whitelisted: the runtime
+                // drops `Null` from the IN list when building the index
+                // query, which can collapse to an empty `Or([])` that the
+                // index backend treats as match-all. Keeping the filter
+                // keeps Cypher semantics (`v IN [NULL]` → unknown → row
+                // filtered out).
+                _ => false,
+            });
+        // An OR holding an array probe (`x IN n.prop`) can be declined by the index, and the scan
+        // it falls back to accepts a scalar `n.prop` as "holds nothing". A plain scan raises the
+        // List type error there, so the filter has to stay to raise it.
+        let nodes: Vec<_> = filter.root().indices_with(&mut self.traverser).collect();
+        let has_or = nodes
+            .iter()
+            .any(|&i| matches!(filter.node(i).data(), ExprIR::Or));
+        if has_or
+            && nodes.iter().any(|&i| {
+                let node = filter.node(i);
+                matches!(node.data(), ExprIR::In)
+                    && node.num_children() == 2
+                    && filter
+                        .node(node.child(1).idx())
+                        .indices_with(&mut self.traverser)
+                        .any(|j| matches!(filter.node(j).data(), ExprIR::Property(_)))
             })
+        {
+            return true;
         }
-        _ => try_single_filter_scan(subject, filter, graph).map(|(_, label, q)| {
-            // For "value IN property" (array-contains), keep the filter
-            // as a post-filter — the index may return false positives
-            // for non-indexable array elements.
-            if is_array_contains(subject, filter) {
-                (label, q, vec![filter.root().clone_as_tree()])
-            } else {
-                (label, q, Vec::new())
+        let skip_descendants: std::collections::HashSet<_> = if rhs_is_scalar_literal_list {
+            filter
+                .node(rhs.idx())
+                .indices_with(&mut self.traverser)
+                .collect()
+        } else {
+            std::collections::HashSet::new()
+        };
+        filter.root().indices_with(&mut self.traverser).any(|i| {
+            if skip_descendants.contains(&i) {
+                return false;
             }
-        }),
+            is_non_indexable_subexpr(filter.node(i).data(), Some(scan_alias_id))
+        })
     }
-}
-
-/// Whether `filter` is `value IN subject.prop` (array-contains): a predicate the index answers
-/// with possible false positives — a numeric key is shared by `1` and `true`, and an element it
-/// cannot index is not in its array tree at all — so its filter is always kept.
-fn is_array_contains<T: IndexSubject>(
-    subject: &T,
-    filter: &DynTree<ExprIR<Variable>>,
-) -> bool {
-    matches!(filter.root().data(), ExprIR::In)
-        && !subtree_has_property_of(filter, filter.root().child(0).idx(), subject.alias())
-        && subtree_has_property_of(filter, filter.root().child(1).idx(), subject.alias())
-}
-
-/// Whether a filter contains runtime values that might evaluate to
-/// non-indexable types (variables from other scans, parameters,
-/// int-precision-losing literals, or non-scalar literals like lists,
-/// maps, and function calls whose return type can't be statically
-/// proven indexable), requiring a post-filter safety net even after
-/// the filter has been pushed into the index.
-///
-/// If the runtime's `can_utilize_index` rejects the evaluated query
-/// (e.g. a list or a `date(...)` value), the scan op falls back to
-/// iterating all entities of the label/type; the retained Filter
-/// above it re-establishes correctness. Mirrors the C
-/// `unresolved_filters` path in `op_edge_by_index_scan.c`.
-///
-/// Structural walker conservatively flags any compound / function
-/// subexpression on either side of the filter, *except* when it's the
-/// RHS (list expression) of an `IN` operator — `InList` index queries
-/// handle the list natively, so that subtree is whitelisted.
-fn needs_post_filter(
-    filter: &QueryExpr<Variable>,
-    scan_alias_id: u32,
-) -> bool {
-    // Whitelist the RHS subtree of `property IN [literal, ...]` only
-    // when the list is non-empty *and* every direct element is a
-    // bare scalar literal (Null / Bool / Integer / Float / String).
-    // Those are the exact cases the `InList` runtime path can push
-    // into the index without fallback.
-    //
-    // Everything else — empty lists, lists with `$param`,
-    // `date(…)`, sub-expressions, nested lists — must keep the
-    // filter as a post-filter safety net: the runtime can filter
-    // out non-indexable elements and hand the index an `Or([])`
-    // which some backends treat as match-all.
-    let rhs = filter.root().child(1);
-    let rhs_is_scalar_literal_list = matches!(filter.root().data(), ExprIR::In)
-        && matches!(filter.root().child(0).data(), ExprIR::Property(_))
-        && matches!(rhs.data(), ExprIR::List)
-        && rhs.num_children() > 0
-        && rhs.children().all(|child| match child.data() {
-            ExprIR::Constant(Value::Bool(_) | Value::Float(_) | Value::String(_)) => true,
-            // Large int64s can't round-trip through f64 exactly,
-            // so the runtime will reject them and fall back to a
-            // full scan — the Filter has to stay above to
-            // re-establish correctness in that case.
-            ExprIR::Constant(Value::Int(v)) => !Index::int_loses_f64_precision(*v),
-            // `Null` is intentionally *not* whitelisted: the runtime
-            // drops `Null` from the IN list when building the index
-            // query, which can collapse to an empty `Or([])` that the
-            // index backend treats as match-all. Keeping the filter
-            // keeps Cypher semantics (`v IN [NULL]` → unknown → row
-            // filtered out).
-            _ => false,
-        });
-    // An OR holding an array probe (`x IN n.prop`) can be declined by the index, and the scan it
-    // falls back to accepts a scalar `n.prop` as "holds nothing". A plain scan raises the List
-    // type error there, so the filter has to stay to raise it.
-    let or_with_array_probe = filter
-        .root()
-        .indices::<Bfs>()
-        .any(|i| matches!(filter.node(i).data(), ExprIR::Or))
-        && filter.root().indices::<Bfs>().any(|i| {
-            let node = filter.node(i);
-            matches!(node.data(), ExprIR::In)
-                && node.num_children() == 2
-                && filter
-                    .node(node.child(1).idx())
-                    .indices::<Bfs>()
-                    .any(|j| matches!(filter.node(j).data(), ExprIR::Property(_)))
-        });
-    if or_with_array_probe {
-        return true;
-    }
-    let skip_descendants: std::collections::HashSet<_> = if rhs_is_scalar_literal_list {
-        filter.node(rhs.idx()).indices::<Bfs>().collect()
-    } else {
-        std::collections::HashSet::new()
-    };
-    filter.root().indices::<Bfs>().any(|i| {
-        if skip_descendants.contains(&i) {
-            return false;
-        }
-        is_non_indexable_subexpr(filter.node(i).data(), Some(scan_alias_id))
-    })
 }
 
 /// Returns true when the given `ExprIR` describes a value that the
@@ -905,23 +1048,29 @@ fn is_non_indexable_subexpr(
 /// because the NodeIdx list may be invalidated by structural changes
 /// (orx-tree's Auto memory policy). Stop once a full pass produces no
 /// change.
-fn rewrite_until_stable<F>(
-    plan: &mut DynTree<IR>,
-    mut try_rewrite: F,
-) where
-    F: FnMut(&mut DynTree<IR>, NodeIdx<Dyn<IR>>) -> bool,
-{
-    loop {
-        let mut changed = false;
-        let indices = plan.root().indices::<Bfs>().collect::<Vec<_>>();
-        for idx in indices {
-            if try_rewrite(plan, idx) {
-                changed = true;
+impl Optimizer {
+    fn rewrite_until_stable<F>(
+        &mut self,
+        mut try_rewrite: F,
+    ) where
+        F: FnMut(&mut Self, NodeIdx<Dyn<IR>>) -> bool,
+    {
+        loop {
+            let mut changed = false;
+            let indices = self
+                .plan
+                .root()
+                .indices_with(&mut self.traverser)
+                .collect::<Vec<_>>();
+            for idx in indices {
+                if try_rewrite(self, idx) {
+                    changed = true;
+                    break;
+                }
+            }
+            if !changed {
                 break;
             }
-        }
-        if !changed {
-            break;
         }
     }
 }
@@ -979,7 +1128,7 @@ fn match_scan_with_filter<T: IndexSubject>(
 /// label/type as the index's primary and post-filter the rest.
 fn reorder_subject_labels<T: IndexSubject>(
     subject: T,
-    index_label: &Arc<String>,
+    index_label: &ArcStr,
 ) -> T {
     if subject
         .all_labels()
@@ -991,157 +1140,161 @@ fn reorder_subject_labels<T: IndexSubject>(
     subject.with_primary_label(index_label)
 }
 
-/// Apply a successful filter pushdown in place: replace the scan with
-/// an index scan, then either drop the parent `Filter` entirely, keep
-/// it as a runtime safety net, or narrow it to the conjuncts that
-/// weren't pushed down.
-#[allow(clippy::too_many_arguments)]
-fn apply_filter_pushdown<T: IndexSubject>(
-    plan: &mut DynTree<IR>,
-    idx: NodeIdx<Dyn<IR>>,
-    subject: T,
-    index: Arc<String>,
-    query: IndexQuery<QueryExpr<Variable>>,
-    remaining: Vec<DynTree<ExprIR<Variable>>>,
-    original_filter: &QueryExpr<Variable>,
-    filter_idx: NodeIdx<Dyn<IR>>,
-    over_pending: bool,
-    metadata: T::Metadata,
-) {
-    // `over_pending`: rows injected by `IncludePending` bypass the index, so
-    // the filter has to stay and re-check them. See `governing_filter`.
-    let keep_filter = over_pending || needs_post_filter(original_filter, subject.alias().id);
-    let subject = reorder_subject_labels(subject, &index);
-    let scan_ir = subject.build_scan_ir(index, Arc::new(query), metadata);
-    *plan.node_mut(idx).data_mut() = scan_ir;
+impl Optimizer {
+    /// Apply a successful filter pushdown in place: replace the scan with
+    /// an index scan, then either drop the parent `Filter` entirely, keep
+    /// it as a runtime safety net, or narrow it to the conjuncts that
+    /// weren't pushed down.
+    #[allow(clippy::too_many_arguments)]
+    fn apply_filter_pushdown<T: IndexSubject>(
+        &mut self,
+        idx: NodeIdx<Dyn<IR>>,
+        subject: T,
+        index: ArcStr,
+        query: IndexQuery<QueryExpr<Variable>>,
+        remaining: Vec<DynTree<ExprIR<Variable>>>,
+        original_filter: &QueryExpr<Variable>,
+        filter_idx: NodeIdx<Dyn<IR>>,
+        over_pending: bool,
+        metadata: T::Metadata,
+    ) {
+        // `over_pending`: rows injected by `IncludePending` bypass the index, so
+        // the filter has to stay and re-check them. See `governing_filter`.
+        let keep_filter =
+            over_pending || self.needs_post_filter(original_filter, subject.alias().id);
+        let subject = reorder_subject_labels(subject, &index);
+        let scan_ir = subject.build_scan_ir(index, Arc::new(query), metadata);
+        *self.plan.node_mut(idx).data_mut() = scan_ir;
 
-    // Target the Filter by index rather than as the scan's parent: an
-    // `IncludePending` may sit between them (see `governing_filter`).
-    if remaining.is_empty() {
-        if !keep_filter {
-            plan.node_mut(filter_idx).take_out();
-        }
-        // else: leave the original filter as a runtime safety net.
-    } else if keep_filter {
-        // Some conjuncts were pushed, but the filter contains runtime
-        // values the index may not resolve. Keep the *full* original
-        // filter above so the pushed conjuncts act as a safety net
-        // when the scan falls back to a label/type iterator — not
-        // just the unpushed conjuncts (which would let false
-        // positives through).
-        *plan.node_mut(filter_idx).data_mut() = IR::Filter(original_filter.clone());
-    } else {
-        let remaining_filter = Arc::new(ExprIR::and_of(remaining));
-        *plan.node_mut(filter_idx).data_mut() = IR::Filter(remaining_filter);
-    }
-}
-
-/// Attempt an index rewrite at `idx` for subject kind `T`: push the
-/// indexable conjuncts of the `Filter` above the scan into an index scan.
-/// Inline `{attr: value}` predicates arrive here as that `Filter` too. Returns
-/// `true` if the plan was modified.
-fn try_index_rewrite<T: IndexSubject>(
-    plan: &mut DynTree<IR>,
-    idx: NodeIdx<Dyn<IR>>,
-    graph: &Graph,
-) -> bool {
-    if let Some((subject, filter, filter_idx, over_pending, metadata)) =
-        match_scan_with_filter::<T>(plan, idx)
-        && let Some((label, query, remaining)) = try_filter_pushdown(&subject, &filter, graph)
-    {
-        apply_filter_pushdown(
-            plan,
-            idx,
-            subject,
-            label,
-            query,
-            remaining,
-            &filter,
-            filter_idx,
-            over_pending,
-            metadata,
-        );
-        return true;
-    }
-
-    false
-}
-
-/// Cleanup: prune a redundant `AllNodeScan` under an `EdgeByIndexScan`.
-/// When the edge scan has no source-node constraint, the child scan
-/// does nothing — the index directly yields edge endpoints.
-///
-/// Must not fire when the index query references variables bound by
-/// the child scan: `MATCH (n)-[r:T]->() WHERE r.p = n.q` would leave
-/// `n` unbound at runtime and fail expression evaluation.
-fn prune_all_node_scan_child(
-    plan: &mut DynTree<IR>,
-    idx: NodeIdx<Dyn<IR>>,
-) -> bool {
-    let IR::EdgeByIndexScan { query, .. } = plan.node(idx).data() else {
-        return false;
-    };
-    let query = query.clone();
-    let Some(child) = plan.node(idx).get_child(0) else {
-        return false;
-    };
-    let IR::AllNodeScan(child_node) = child.data() else {
-        return false;
-    };
-    let child_idx = child.idx();
-    // Safety: don't drop the scan that binds the child alias if the
-    // edge-index query still depends on it.
-    if index_query_references_variable(&query, child_node.alias.key()) {
-        return false;
-    }
-    // The scan may sit on rows an earlier clause supplies (an `UNWIND`, a
-    // `WITH`); those rows still have to reach the edge scan, so what is beneath
-    // the scan stays and only the scan goes.
-    let below: Vec<DynTree<IR>> = plan
-        .node(child_idx)
-        .children()
-        .map(|c| c.clone_as_tree())
-        .collect();
-    // Reattach before pruning: `prune` can reclaim memory and invalidate `idx`.
-    for t in below {
-        plan.node_mut(idx).push_child_tree(t);
-    }
-    plan.node_mut(child_idx).prune();
-    true
-}
-
-/// Cleanup: add a `hasLabels` filter above an `EdgeByIndexScan` whose
-/// `to` endpoint carries a label constraint. The edge index doesn't
-/// enforce endpoint labels, so we filter them post-scan. Skipped when
-/// the parent is already such a filter (prevents infinite re-addition).
-fn add_to_labels_filter(
-    plan: &mut DynTree<IR>,
-    idx: NodeIdx<Dyn<IR>>,
-) -> bool {
-    let IR::EdgeByIndexScan {
-        relationship: rel, ..
-    } = plan.node(idx).data()
-    else {
-        return false;
-    };
-    if rel.to.labels.is_empty() {
-        return false;
-    }
-    let already_filtered = plan.node(idx).parent().is_some_and(|p| {
-        if let IR::Filter(f) = p.data() {
-            is_has_labels_for(f, rel.to.alias.id)
+        // Target the Filter by index rather than as the scan's parent: an
+        // `IncludePending` may sit between them (see `governing_filter`).
+        if remaining.is_empty() {
+            if !keep_filter {
+                self.plan.node_mut(filter_idx).take_out();
+            }
+            // else: leave the original filter as a runtime safety net.
+        } else if keep_filter {
+            // Some conjuncts were pushed, but the filter contains runtime
+            // values the index may not resolve. Keep the *full* original
+            // filter above so the pushed conjuncts act as a safety net
+            // when the scan falls back to a label/type iterator — not
+            // just the unpushed conjuncts (which would let false
+            // positives through).
+            *self.plan.node_mut(filter_idx).data_mut() = IR::Filter(original_filter.clone());
         } else {
-            false
+            let remaining_filter = Arc::new(ExprIR::and_of(remaining));
+            *self.plan.node_mut(filter_idx).data_mut() = IR::Filter(remaining_filter);
         }
-    });
-    if already_filtered {
-        return false;
     }
-    let to_alias = rel.to.alias.clone();
-    let to_labels = rel.to.labels.clone();
-    let filter_expr = build_has_labels_filter(&to_alias, to_labels.into_iter());
-    plan.node_mut(idx).push_parent(IR::Filter(filter_expr));
-    true
+
+    /// Attempt an index rewrite at `idx` for subject kind `T`: push the
+    /// indexable conjuncts of the `Filter` above the scan into an index scan.
+    /// Inline `{attr: value}` predicates arrive here as that `Filter` too. Returns
+    /// `true` if the plan was modified.
+    fn try_index_rewrite<T: IndexSubject>(
+        &mut self,
+        idx: NodeIdx<Dyn<IR>>,
+        graph: &Graph,
+    ) -> bool {
+        if let Some((subject, filter, filter_idx, over_pending, metadata)) =
+            match_scan_with_filter::<T>(&self.plan, idx)
+            && let Some((label, query, remaining)) =
+                self.try_filter_pushdown(&subject, &filter, graph)
+        {
+            self.apply_filter_pushdown(
+                idx,
+                subject,
+                label,
+                query,
+                remaining,
+                &filter,
+                filter_idx,
+                over_pending,
+                metadata,
+            );
+            return true;
+        }
+
+        false
+    }
+
+    /// Cleanup: prune a redundant `AllNodeScan` under an `EdgeByIndexScan`.
+    /// When the edge scan has no source-node constraint, the child scan
+    /// does nothing — the index directly yields edge endpoints.
+    ///
+    /// Must not fire when the index query references variables bound by
+    /// the child scan: `MATCH (n)-[r:T]->() WHERE r.p = n.q` would leave
+    /// `n` unbound at runtime and fail expression evaluation.
+    fn prune_all_node_scan_child(
+        &mut self,
+        idx: NodeIdx<Dyn<IR>>,
+    ) -> bool {
+        let IR::EdgeByIndexScan { query, .. } = self.plan.node(idx).data() else {
+            return false;
+        };
+        let query = query.clone();
+        let Some(child) = self.plan.node(idx).get_child(0) else {
+            return false;
+        };
+        let IR::AllNodeScan(child_node) = child.data() else {
+            return false;
+        };
+        let child_idx = child.idx();
+        // Safety: don't drop the scan that binds the child alias if the
+        // edge-index query still depends on it.
+        if index_query_references_variable(&query, child_node.alias.key(), &mut self.traverser) {
+            return false;
+        }
+        // The scan may sit on rows an earlier clause supplies (an `UNWIND`, a
+        // `WITH`); those rows still have to reach the edge scan, so what is beneath
+        // the scan stays and only the scan goes.
+        let below: Vec<DynTree<IR>> = self
+            .plan
+            .node(child_idx)
+            .children()
+            .map(|c| c.clone_as_tree())
+            .collect();
+        // Reattach before pruning: `prune` can reclaim memory and invalidate `idx`.
+        for t in below {
+            self.plan.node_mut(idx).push_child_tree(t);
+        }
+        self.plan.node_mut(child_idx).prune();
+        true
+    }
+
+    /// Cleanup: add a `hasLabels` filter above an `EdgeByIndexScan` whose
+    /// `to` endpoint carries a label constraint. The edge index doesn't
+    /// enforce endpoint labels, so we filter them post-scan. Skipped when
+    /// the parent is already such a filter (prevents infinite re-addition).
+    fn add_to_labels_filter(
+        &mut self,
+        idx: NodeIdx<Dyn<IR>>,
+    ) -> bool {
+        let IR::EdgeByIndexScan {
+            relationship: rel, ..
+        } = self.plan.node(idx).data()
+        else {
+            return false;
+        };
+        if rel.to.labels.is_empty() {
+            return false;
+        }
+        let already_filtered = self.plan.node(idx).parent().is_some_and(|p| {
+            if let IR::Filter(f) = p.data() {
+                is_has_labels_for(f, rel.to.alias.id)
+            } else {
+                false
+            }
+        });
+        if already_filtered {
+            return false;
+        }
+        let to_alias = rel.to.alias.clone();
+        let to_labels = rel.to.labels.clone();
+        let filter_expr = build_has_labels_filter(&to_alias, to_labels.into_iter());
+        self.plan.node_mut(idx).push_parent(IR::Filter(filter_expr));
+        true
+    }
 }
 
 /// Replaces label scans with index scans where applicable and cleans
@@ -1154,20 +1307,21 @@ fn add_to_labels_filter(
 /// 2. Push property filters into `EdgeByIndexScan`.
 /// 3. Prune redundant `AllNodeScan` children of `EdgeByIndexScan`.
 /// 4. Re-add endpoint label filters the edge index doesn't enforce.
-pub(super) fn utilize_index(
-    optimized_plan: &mut DynTree<IR>,
-    graph: &Graph,
-) {
-    rewrite_until_stable(optimized_plan, |plan, idx| {
-        try_index_rewrite::<Arc<QueryNode<Arc<String>, Variable>>>(plan, idx, graph)
-    });
-    rewrite_until_stable(optimized_plan, |plan, idx| {
-        try_index_rewrite::<Arc<QueryRelationship<Arc<String>, Arc<String>, Variable>>>(
-            plan, idx, graph,
-        )
-    });
-    rewrite_until_stable(optimized_plan, prune_all_node_scan_child);
-    rewrite_until_stable(optimized_plan, add_to_labels_filter);
+impl Optimizer {
+    pub(super) fn utilize_index(
+        &mut self,
+        graph: &Graph,
+    ) {
+        self.rewrite_until_stable(|optimizer, idx| {
+            optimizer.try_index_rewrite::<Arc<QueryNode<ArcStr, Variable>>>(idx, graph)
+        });
+        self.rewrite_until_stable(|optimizer, idx| {
+            optimizer
+                .try_index_rewrite::<Arc<QueryRelationship<ArcStr, ArcStr, Variable>>>(idx, graph)
+        });
+        self.rewrite_until_stable(Self::prune_all_node_scan_child);
+        self.rewrite_until_stable(Self::add_to_labels_filter);
+    }
 }
 
 /// Returns true when `filter` is a `hasLabels(variable, [...])` call whose

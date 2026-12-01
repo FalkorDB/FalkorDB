@@ -23,6 +23,7 @@
 //! behind, and it comes back as a wrong row once its id is reused. The edge read's endpoint
 //! lookup hides only edges that are deleted and not yet reused.
 
+use arcstr::ArcStr;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -35,43 +36,126 @@ use crate::index::{Field, IndexType};
 use crate::runtime::value::Value;
 
 use super::falkordb_index::{BuildCursor, IndexColumn, IndexKey};
-use super::numeric::EncodedTuples;
 use super::pending_writes::IndexChanges;
+use super::tuples::EncodedTuples;
 use super::versioned::IndexId;
 
-/// Which labels (or relationship types), by id, have at least one column: resolved once per
-/// write call, so an entity under no indexed label costs a lookup here and nothing more. Without
-/// it every attribute of every written entity was hashed against the column map, which made
-/// writes to unindexed labels 25% dearer once any label had an index.
+/// What one write call stages, made by [`stage`]: the changes so far, and which label (node) or
+/// type (edge) ids have some column, worked out once from the columns themselves (one id lookup
+/// per column).
 ///
-/// Built from the columns, not from the schema's names, so a write costs the number of indexed
-/// labels and not the number of labels the graph has.
-struct Routed(Vec<usize>);
+/// An entity under no indexed label then costs no attribute reads and no column lookups. Without
+/// it, a graph with one index anywhere pays, for every entity written, a column lookup per
+/// attribute and label that can only find nothing. Holds the graph for the length of the call.
+struct Staging<'g> {
+    g: &'g Graph,
+    entity: EntityType,
+    indexed: Vec<bool>,
+    changes: IndexChanges,
+}
 
-impl Routed {
-    fn of(
-        g: &Graph,
+impl<'g> Staging<'g> {
+    fn new(
+        g: &'g Graph,
         entity: EntityType,
     ) -> Self {
-        let mut ids: Vec<usize> = g
-            .falkordb_index
-            .labels_with_columns(entity)
-            .into_iter()
-            .filter_map(|name| match entity {
+        let mut indexed = Vec::new();
+        for name in g.falkordb_index.indexed_labels(entity) {
+            let id = match entity {
                 EntityType::Node => g.get_label_id(name).map(|id| id.0),
                 EntityType::Relationship => g.get_type_id(name).map(|id| id.0),
-            })
-            .collect();
-        ids.sort_unstable();
-        Self(ids)
+            };
+            if let Some(id) = id {
+                if indexed.len() <= id {
+                    indexed.resize(id + 1, false);
+                }
+                indexed[id] = true;
+            }
+        }
+        Self {
+            g,
+            entity,
+            indexed,
+            changes: IndexChanges::new(entity),
+        }
     }
 
-    fn has(
+    /// Whether label or type `id` has some column. An id the schema does not have yet has none.
+    fn indexed(
         &self,
         id: usize,
     ) -> bool {
-        self.0.binary_search(&id).is_ok()
+        self.indexed.get(id).copied().unwrap_or(false)
     }
+
+    /// The name of label or type `id`.
+    fn name(
+        &self,
+        id: usize,
+    ) -> &'g ArcStr {
+        match self.entity {
+            EntityType::Node => &self.g.get_labels()[id],
+            EntityType::Relationship => &self.g.get_types()[id],
+        }
+    }
+
+    /// Stage `value` of `attr` going into column `(label, attr)` for entity `id`, if there is
+    /// such a column and it indexes `value`.
+    fn add(
+        &mut self,
+        label: &ArcStr,
+        attr: &ArcStr,
+        value: &Value,
+        id: u64,
+    ) {
+        self.changes
+            .add(&self.g.falkordb_index, label, attr, value, id);
+    }
+
+    /// As [`add`](Self::add), coming out.
+    fn remove(
+        &mut self,
+        label: &ArcStr,
+        attr: &ArcStr,
+        value: &Value,
+        id: u64,
+    ) {
+        self.changes
+            .remove(&self.g.falkordb_index, label, attr, value, id);
+    }
+
+    /// Node `id`'s current attributes going into (`add`) or out of label `label_id`'s columns, and
+    /// no other label's: a label add or remove changes only that label's columns.
+    fn node_under_label(
+        &mut self,
+        id: u64,
+        label_id: usize,
+        add: bool,
+    ) {
+        let label = self.name(label_id);
+        for (attr, value) in self.g.get_node_all_attrs(NodeId::from(id)) {
+            if add {
+                self.add(label, &attr, &value, id);
+            } else {
+                self.remove(label, &attr, &value, id);
+            }
+        }
+    }
+}
+
+/// The changes `body` stages for entities of kind `entity`: none, without running it, when no
+/// column indexes that kind at all. Every write function below is one call of this.
+fn stage(
+    g: &Graph,
+    entity: EntityType,
+    body: impl FnOnce(&mut Staging<'_>),
+) -> IndexChanges {
+    if !g.falkordb_index.has_columns(entity) {
+        return IndexChanges::new(entity);
+    }
+    let mut staging = Staging::new(g, entity);
+    body(&mut staging);
+    staging.changes
 }
 
 // ---- Nodes ----
@@ -90,34 +174,30 @@ pub fn node_attrs_set(
     g: &Graph,
     attrs: &FxHashMap<u64, Vec<(u16, Value)>>,
 ) -> IndexChanges {
-    if !g.falkordb_index.has_columns(EntityType::Node) {
-        return IndexChanges::new(EntityType::Node);
-    }
-    let routed = Routed::of(g, EntityType::Node);
-    let mut changes = IndexChanges::new(EntityType::Node);
-    let mut labels = Vec::new();
-    for (&id, written) in attrs {
-        node_label_ids_into(g, id, &mut labels);
-        labels.retain(|l| routed.has(l.0));
-        if labels.is_empty() {
-            continue;
-        }
-        for (attr_id, new_value) in written {
-            let Some(attr) = g.node_attr_name(*attr_id) else {
+    stage(g, EntityType::Node, |s| {
+        let mut labels = Vec::new();
+        for (&id, written) in attrs {
+            node_label_ids_into(g, id, &mut labels);
+            labels.retain(|label_id| s.indexed(label_id.0));
+            if labels.is_empty() {
                 continue;
-            };
-            // Hoisted out of the label loop: the old value does not depend on the label.
-            let old = g.get_node_attribute_by_idx(NodeId::from(id), *attr_id);
-            for label_id in &labels {
-                let label = &g.get_labels()[label_id.0];
-                if let Some(old) = &old {
-                    changes.remove(&g.falkordb_index, label, &attr, old, id);
+            }
+            for (attr_id, new_value) in written {
+                let Some(attr) = g.node_attr_name(*attr_id) else {
+                    continue;
+                };
+                // Hoisted out of the label loop: the old value does not depend on the label.
+                let old = g.get_node_attribute_by_idx(NodeId::from(id), *attr_id);
+                for label_id in &labels {
+                    let label = s.name(label_id.0);
+                    if let Some(old) = &old {
+                        s.remove(label, &attr, old, id);
+                    }
+                    s.add(label, &attr, new_value, id);
                 }
-                changes.add(&g.falkordb_index, label, &attr, new_value, id);
             }
         }
-    }
-    changes
+    })
 }
 
 /// The replica's CREATE_NODE and UPDATE_NODE: node `ids[i]` takes
@@ -134,36 +214,32 @@ pub fn node_rows_set(
     attr_ids: &[u16],
     rows: &[Value],
 ) -> IndexChanges {
-    if !g.falkordb_index.has_columns(EntityType::Node) || attr_ids.is_empty() {
-        return IndexChanges::new(EntityType::Node);
-    }
-    let routed = Routed::of(g, EntityType::Node);
-    let label_ids: Vec<u64> = label_ids
-        .iter()
-        .copied()
-        .filter(|&l| routed.has(l as usize))
-        .collect();
-    if label_ids.is_empty() {
-        return IndexChanges::new(EntityType::Node);
-    }
-    let mut changes = IndexChanges::new(EntityType::Node);
-    let attrs: Vec<Option<Arc<String>>> = attr_ids.iter().map(|&a| g.node_attr_name(a)).collect();
-    for (&id, row) in ids.iter().zip(rows.chunks_exact(attr_ids.len())) {
-        for ((&attr_id, attr), new_value) in attr_ids.iter().zip(&attrs).zip(row) {
-            let Some(attr) = attr else {
-                continue;
-            };
-            let old = g.get_node_attribute_by_idx(NodeId::from(id), attr_id);
-            for &label_id in &label_ids {
-                let label = &g.get_labels()[label_id as usize];
-                if let Some(old) = &old {
-                    changes.remove(&g.falkordb_index, label, attr, old, id);
+    stage(g, EntityType::Node, |s| {
+        let labels: Vec<&ArcStr> = label_ids
+            .iter()
+            .map(|&label_id| label_id as usize)
+            .filter(|&label_id| s.indexed(label_id))
+            .map(|label_id| s.name(label_id))
+            .collect();
+        if labels.is_empty() || attr_ids.is_empty() {
+            return;
+        }
+        let attrs: Vec<Option<ArcStr>> = attr_ids.iter().map(|&a| g.node_attr_name(a)).collect();
+        for (&id, row) in ids.iter().zip(rows.chunks_exact(attr_ids.len())) {
+            for ((&attr_id, attr), new_value) in attr_ids.iter().zip(&attrs).zip(row) {
+                let Some(attr) = attr else {
+                    continue;
+                };
+                let old = g.get_node_attribute_by_idx(NodeId::from(id), attr_id);
+                for label in &labels {
+                    if let Some(old) = &old {
+                        s.remove(label, attr, old, id);
+                    }
+                    s.add(label, attr, new_value, id);
                 }
-                changes.add(&g.falkordb_index, label, attr, new_value, id);
             }
         }
-    }
-    changes
+    })
 }
 
 /// Nodes created in this transaction: every attribute is an add, under the labels in
@@ -180,29 +256,33 @@ pub fn new_node_attrs(
     attrs: &FxHashMap<u64, Vec<(u16, Value)>>,
     new_labels: &FxHashMap<u64, Vec<u64>>,
 ) -> IndexChanges {
-    if !g.falkordb_index.has_columns(EntityType::Node) {
-        return IndexChanges::new(EntityType::Node);
-    }
-    let routed = Routed::of(g, EntityType::Node);
-    let mut changes = IndexChanges::new(EntityType::Node);
-    for (&id, written) in attrs {
-        let Some(label_ids) = new_labels.get(&id) else {
-            continue; // no labels this transaction, so nothing routes to a column
-        };
-        if !label_ids.iter().any(|&l| routed.has(l as usize)) {
-            continue;
-        }
-        for (attr_id, value) in written {
-            let Some(attr) = g.node_attr_name(*attr_id) else {
-                continue;
+    stage(g, EntityType::Node, |s| {
+        let mut labels: Vec<&ArcStr> = Vec::new();
+        for (&id, written) in attrs {
+            let Some(label_ids) = new_labels.get(&id) else {
+                continue; // no labels this transaction, so nothing routes to a column
             };
-            for &label_id in label_ids.iter().filter(|&&l| routed.has(l as usize)) {
-                let label = &g.get_labels()[label_id as usize];
-                changes.add(&g.falkordb_index, label, &attr, value, id);
+            labels.clear();
+            labels.extend(
+                label_ids
+                    .iter()
+                    .map(|&label_id| label_id as usize)
+                    .filter(|&label_id| s.indexed(label_id))
+                    .map(|label_id| s.name(label_id)),
+            );
+            if labels.is_empty() {
+                continue;
+            }
+            for (attr_id, value) in written {
+                let Some(attr) = g.node_attr_name(*attr_id) else {
+                    continue;
+                };
+                for label in &labels {
+                    s.add(label, &attr, value, id);
+                }
             }
         }
-    }
-    changes
+    })
 }
 
 /// Bulk-loaded nodes (`GRAPH.BULK`): every attribute is an add, under `label_ids`, the label set
@@ -212,31 +292,26 @@ pub fn bulk_node_attrs(
     rows: &[(u64, Vec<(u16, Value)>)],
     label_ids: &[LabelId],
 ) -> IndexChanges {
-    if !g.falkordb_index.has_columns(EntityType::Node) {
-        return IndexChanges::new(EntityType::Node);
-    }
-    let routed = Routed::of(g, EntityType::Node);
-    let label_ids: Vec<LabelId> = label_ids
-        .iter()
-        .copied()
-        .filter(|l| routed.has(l.0))
-        .collect();
-    if label_ids.is_empty() {
-        return IndexChanges::new(EntityType::Node);
-    }
-    let mut changes = IndexChanges::new(EntityType::Node);
-    for (id, written) in rows {
-        for (attr_id, value) in written {
-            let Some(attr) = g.node_attr_name(*attr_id) else {
-                continue;
-            };
-            for label_id in &label_ids {
-                let label = &g.get_labels()[label_id.0];
-                changes.add(&g.falkordb_index, label, &attr, value, *id);
+    stage(g, EntityType::Node, |s| {
+        let labels: Vec<&ArcStr> = label_ids
+            .iter()
+            .filter(|label_id| s.indexed(label_id.0))
+            .map(|label_id| s.name(label_id.0))
+            .collect();
+        if labels.is_empty() {
+            return;
+        }
+        for (id, written) in rows {
+            for (attr_id, value) in written {
+                let Some(attr) = g.node_attr_name(*attr_id) else {
+                    continue;
+                };
+                for label in &labels {
+                    s.add(label, &attr, value, *id);
+                }
             }
         }
-    }
-    changes
+    })
 }
 
 /// SET `:Label`: each `(label_rows[i], label_cols[i])` node gains a label, so its current
@@ -249,17 +324,13 @@ pub fn labels_added(
     label_rows: &[u64],
     label_cols: &[u64],
 ) -> IndexChanges {
-    if !g.falkordb_index.has_columns(EntityType::Node) {
-        return IndexChanges::new(EntityType::Node);
-    }
-    let routed = Routed::of(g, EntityType::Node);
-    let mut changes = IndexChanges::new(EntityType::Node);
-    for (&id, &label_id) in label_rows.iter().zip(label_cols) {
-        if routed.has(label_id as usize) {
-            add_node_under_label(&mut changes, g, id, label_id);
+    stage(g, EntityType::Node, |s| {
+        for (&id, &label_id) in label_rows.iter().zip(label_cols) {
+            if s.indexed(label_id as usize) {
+                s.node_under_label(id, label_id as usize, true);
+            }
         }
-    }
-    changes
+    })
 }
 
 /// The replica's label add: every node in `ids` gains every label in `label_ids`. As
@@ -269,17 +340,15 @@ pub fn labels_product_added(
     ids: &[u64],
     label_ids: &[u64],
 ) -> IndexChanges {
-    if !g.falkordb_index.has_columns(EntityType::Node) {
-        return IndexChanges::new(EntityType::Node);
-    }
-    let routed = Routed::of(g, EntityType::Node);
-    let mut changes = IndexChanges::new(EntityType::Node);
-    for &label_id in label_ids.iter().filter(|&&l| routed.has(l as usize)) {
-        for &id in ids {
-            add_node_under_label(&mut changes, g, id, label_id);
+    stage(g, EntityType::Node, |s| {
+        for &label_id in label_ids {
+            if s.indexed(label_id as usize) {
+                for &id in ids {
+                    s.node_under_label(id, label_id as usize, true);
+                }
+            }
         }
-    }
-    changes
+    })
 }
 
 /// REMOVE `:Label`: each `(label_rows[i], label_cols[i])` node loses a label, so its attributes
@@ -291,51 +360,45 @@ pub fn labels_removed(
     label_rows: &[u64],
     label_cols: &[u64],
 ) -> IndexChanges {
-    if !g.falkordb_index.has_columns(EntityType::Node) {
-        return IndexChanges::new(EntityType::Node);
-    }
-    let routed = Routed::of(g, EntityType::Node);
-    let mut changes = IndexChanges::new(EntityType::Node);
-    for (&id, &label_id) in label_rows.iter().zip(label_cols) {
-        if routed.has(label_id as usize) {
-            remove_node_under_label(&mut changes, g, id, label_id);
-        }
-    }
-    changes
-}
-
-/// DELETE: remove every indexed value of each deleted node.
-///
-/// Called while its labels and
-/// attributes are still there, with its labels as the `(node, label)` pairs the delete collected,
-/// grouped by node: a label-matrix lookup per node costs more than the whole delete otherwise
-/// does, and a node under no indexed label reads no attribute.
-pub fn nodes_deleted(
-    g: &Graph,
-    pairs: &[DeletedNodeLabel],
-) -> IndexChanges {
-    if !g.falkordb_index.has_columns(EntityType::Node) {
-        return IndexChanges::new(EntityType::Node);
-    }
-    let routed = Routed::of(g, EntityType::Node);
-    let mut changes = IndexChanges::new(EntityType::Node);
-    for node in pairs.chunk_by(|a, b| a.node == b.node) {
-        let id = node[0].node;
-        let mut labels = node
-            .iter()
-            .filter(|p| routed.has(p.label as usize))
-            .peekable();
-        if labels.peek().is_none() {
-            continue;
-        }
-        let labels: Vec<&Arc<String>> = labels.map(|p| &g.get_labels()[p.label as usize]).collect();
-        for (attr, value) in g.get_node_all_attrs(NodeId::from(id)) {
-            for label in &labels {
-                changes.remove(&g.falkordb_index, label, &attr, &value, id);
+    stage(g, EntityType::Node, |s| {
+        for (&id, &label_id) in label_rows.iter().zip(label_cols) {
+            if s.indexed(label_id as usize) {
+                s.node_under_label(id, label_id as usize, false);
             }
         }
-    }
-    changes
+    })
+}
+
+/// DELETE: remove every indexed value of each deleted node, under each of its indexed labels.
+///
+/// `labels` are the deleted nodes' `(node, label)` pairs, grouped by node, as
+/// [`Graph::delete_nodes`] collects them for its own teardown, so the label matrix is read once
+/// for both and not again per node here. Called while the attributes are still there. A node none
+/// of whose labels is indexed is skipped without reading its attributes.
+pub fn nodes_deleted(
+    g: &Graph,
+    labels: &[DeletedNodeLabel],
+) -> IndexChanges {
+    stage(g, EntityType::Node, |s| {
+        let mut under: Vec<&ArcStr> = Vec::new();
+        for node in labels.chunk_by(|a, b| a.node == b.node) {
+            under.clear();
+            under.extend(
+                node.iter()
+                    .filter(|pair| s.indexed(pair.label as usize))
+                    .map(|pair| s.name(pair.label as usize)),
+            );
+            if under.is_empty() {
+                continue;
+            }
+            let id = node[0].node;
+            for (attr, value) in g.get_node_all_attrs(NodeId::from(id)) {
+                for label in &under {
+                    s.remove(label, &attr, &value, id);
+                }
+            }
+        }
+    })
 }
 
 // ---- Relationships ----
@@ -382,33 +445,33 @@ fn edge_attrs_set_with(
     attrs: &FxHashMap<u64, Vec<(u16, Value)>>,
     type_id: Option<TypeId>,
 ) -> IndexChanges {
-    if !g.falkordb_index.has_columns(EntityType::Relationship) {
-        return IndexChanges::new(EntityType::Relationship);
-    }
-    let routed = Routed::of(g, EntityType::Relationship);
-    let mut changes = IndexChanges::new(EntityType::Relationship);
-    for (&id, written) in attrs {
-        if written.is_empty() {
-            continue;
+    stage(g, EntityType::Relationship, |s| {
+        if type_id.is_some_and(|type_id| !s.indexed(type_id.0)) {
+            return;
         }
-        let type_id = type_id.unwrap_or_else(|| edge_type_id(g, id));
-        if !routed.has(type_id.0) {
-            continue;
-        }
-        let type_name = &g.get_types()[type_id.0];
-        for (attr_id, new_value) in written {
-            let Some(attr) = g.rel_attr_name(*attr_id) else {
+        for (&id, written) in attrs {
+            if written.is_empty() {
                 continue;
-            };
-            if let Some(old) =
-                g.get_relationship_attribute_by_idx(RelationshipId::from(id), *attr_id)
-            {
-                changes.remove(&g.falkordb_index, type_name, &attr, &old, id);
             }
-            changes.add(&g.falkordb_index, type_name, &attr, new_value, id);
+            let type_id =
+                type_id.unwrap_or_else(|| g.get_relationship_type_id(RelationshipId::from(id)));
+            if !s.indexed(type_id.0) {
+                continue;
+            }
+            let type_name = s.name(type_id.0);
+            for (attr_id, new_value) in written {
+                let Some(attr) = g.rel_attr_name(*attr_id) else {
+                    continue;
+                };
+                if let Some(old) =
+                    g.get_relationship_attribute_by_idx(RelationshipId::from(id), *attr_id)
+                {
+                    s.remove(type_name, &attr, &old, id);
+                }
+                s.add(type_name, &attr, new_value, id);
+            }
         }
-    }
-    changes
+    })
 }
 
 /// Edges created in this transaction: every attribute is an add.
@@ -420,27 +483,23 @@ pub fn new_edge_attrs(
     g: &Graph,
     attrs: &FxHashMap<u64, Vec<(u16, Value)>>,
 ) -> IndexChanges {
-    if !g.falkordb_index.has_columns(EntityType::Relationship) {
-        return IndexChanges::new(EntityType::Relationship);
-    }
-    let routed = Routed::of(g, EntityType::Relationship);
-    let mut changes = IndexChanges::new(EntityType::Relationship);
-    for (&id, written) in attrs {
-        if written.is_empty() {
-            continue;
-        }
-        let type_id = edge_type_id(g, id);
-        if !routed.has(type_id.0) {
-            continue;
-        }
-        let type_name = &g.get_types()[type_id.0];
-        for (attr_id, value) in written {
-            if let Some(attr) = g.rel_attr_name(*attr_id) {
-                changes.add(&g.falkordb_index, type_name, &attr, value, id);
+    stage(g, EntityType::Relationship, |s| {
+        for (&id, written) in attrs {
+            if written.is_empty() {
+                continue;
+            }
+            let type_id = g.get_relationship_type_id(RelationshipId::from(id));
+            if !s.indexed(type_id.0) {
+                continue;
+            }
+            let type_name = s.name(type_id.0);
+            for (attr_id, value) in written {
+                if let Some(attr) = g.rel_attr_name(*attr_id) {
+                    s.add(type_name, &attr, value, id);
+                }
             }
         }
-    }
-    changes
+    })
 }
 
 /// Bulk-loaded edges (`GRAPH.BULK`), all of type `type_id`: every attribute is an add.
@@ -452,21 +511,19 @@ pub fn bulk_edge_attrs(
     rows: &[(u64, Vec<(u16, Value)>)],
     type_id: TypeId,
 ) -> IndexChanges {
-    if !g.falkordb_index.has_columns(EntityType::Relationship)
-        || !Routed::of(g, EntityType::Relationship).has(type_id.0)
-    {
-        return IndexChanges::new(EntityType::Relationship);
-    }
-    let mut changes = IndexChanges::new(EntityType::Relationship);
-    let type_name = &g.get_types()[type_id.0];
-    for (id, written) in rows {
-        for (attr_id, value) in written {
-            if let Some(attr) = g.rel_attr_name(*attr_id) {
-                changes.add(&g.falkordb_index, type_name, &attr, value, *id);
+    stage(g, EntityType::Relationship, |s| {
+        if !s.indexed(type_id.0) {
+            return;
+        }
+        let type_name = s.name(type_id.0);
+        for (id, written) in rows {
+            for (attr_id, value) in written {
+                if let Some(attr) = g.rel_attr_name(*attr_id) {
+                    s.add(type_name, &attr, value, *id);
+                }
             }
         }
-    }
-    changes
+    })
 }
 
 /// DELETE, explicit or cascading from a deleted node: remove every indexed value of each edge.
@@ -475,28 +532,24 @@ pub fn edges_deleted(
     g: &Graph,
     ids: impl IntoIterator<Item = u64>,
 ) -> IndexChanges {
-    if !g.falkordb_index.has_columns(EntityType::Relationship) {
-        return IndexChanges::new(EntityType::Relationship);
-    }
-    let routed = Routed::of(g, EntityType::Relationship);
-    let mut changes = IndexChanges::new(EntityType::Relationship);
-    for id in ids {
-        let mut attrs = g
-            .get_relationship_all_attrs(RelationshipId::from(id))
-            .peekable();
-        if attrs.peek().is_none() {
-            continue;
+    stage(g, EntityType::Relationship, |s| {
+        for id in ids {
+            let mut attrs = g
+                .get_relationship_all_attrs(RelationshipId::from(id))
+                .peekable();
+            if attrs.peek().is_none() {
+                continue;
+            }
+            let type_id = g.get_relationship_type_id(RelationshipId::from(id));
+            if !s.indexed(type_id.0) {
+                continue;
+            }
+            let type_name = s.name(type_id.0);
+            for (attr, value) in attrs {
+                s.remove(type_name, &attr, &value, id);
+            }
         }
-        let type_id = edge_type_id(g, id);
-        if !routed.has(type_id.0) {
-            continue;
-        }
-        let type_name = &g.get_types()[type_id.0];
-        for (attr, value) in attrs {
-            changes.remove(&g.falkordb_index, type_name, &attr, &value, id);
-        }
-    }
-    changes
+    })
 }
 
 // ---- Index DDL ----
@@ -515,8 +568,8 @@ pub fn create_index(
     g: &mut Graph,
     index_type: &IndexType,
     entity: EntityType,
-    label: &Arc<String>,
-    attrs: &[Arc<String>],
+    label: &ArcStr,
+    attrs: &[ArcStr],
 ) {
     if *index_type == IndexType::Range {
         for attr in attrs {
@@ -532,8 +585,8 @@ pub fn create_index(
 fn build_in_one_batch(
     g: &mut Graph,
     entity: EntityType,
-    label: &Arc<String>,
-    attr: &Arc<String>,
+    label: &ArcStr,
+    attr: &ArcStr,
 ) {
     g.falkordb_index.create_building(entity, label, attr);
     // Applied to `g` itself: a writer's version, published with the writer's changes.
@@ -617,8 +670,8 @@ pub(crate) fn entity_tuples(
 pub fn populate(
     g: &mut Graph,
     entity: EntityType,
-    label: &Arc<String>,
-    fields: &HashMap<Arc<String>, Vec<Arc<Field>>>,
+    label: &ArcStr,
+    fields: &HashMap<ArcStr, Vec<Arc<Field>>>,
 ) {
     for (attr, attr_fields) in fields {
         if attr_fields.iter().any(|f| f.ty == IndexType::Range) {
@@ -628,33 +681,6 @@ pub fn populate(
 }
 
 // ---- Shared ----
-
-/// Every indexed value node `id` carries, added under the one label `label_id`. Label add and
-/// remove change only that label's columns.
-fn add_node_under_label(
-    changes: &mut IndexChanges,
-    g: &Graph,
-    id: u64,
-    label_id: u64,
-) {
-    let label = &g.get_labels()[label_id as usize];
-    for (attr, value) in g.get_node_all_attrs(NodeId::from(id)) {
-        changes.add(&g.falkordb_index, label, &attr, &value, id);
-    }
-}
-
-/// As [`add_node_under_label`], for removal.
-fn remove_node_under_label(
-    changes: &mut IndexChanges,
-    g: &Graph,
-    id: u64,
-    label_id: u64,
-) {
-    let label = &g.get_labels()[label_id as usize];
-    for (attr, value) in g.get_node_all_attrs(NodeId::from(id)) {
-        changes.remove(&g.falkordb_index, label, &attr, &value, id);
-    }
-}
 
 /// The node's label ids, reusing `out`'s allocation across nodes.
 ///
@@ -671,19 +697,6 @@ fn node_label_ids_into(
     out.extend(g.get_node_label_ids(NodeId::from(id)));
 }
 
-/// The type of edge `id`, looked up once per edge rather than once per attribute.
-///
-/// [`Graph::get_relationship_type_id`] `expect`s the edge to be in the type matrix. Every caller
-/// upholds that: create and SET touch a live edge, and the delete paths call in before the graph
-/// tears the type matrix down. A panic here is a tripwire for a caller that breaks the order.
-/// That beats skipping maintenance silently and leaving a stale entry.
-fn edge_type_id(
-    g: &Graph,
-    id: u64,
-) -> TypeId {
-    g.get_relationship_type_id(RelationshipId::from(id))
-}
-
 /// The tuples of `column` for up to `entities` `label` nodes, or `label`-typed edges, from `from`
 /// on, as `g` holds them: sorted and unique, the tuples each `attr` value takes in the column
 /// ([`IndexColumn::push_encoded`]). Also returns where the next batch resumes, or `None` when the
@@ -695,8 +708,8 @@ fn edge_type_id(
 /// ([`VersionedIndex::indexer_read`](super::versioned::VersionedIndex::indexer_read)).
 pub(super) fn scan(
     g: &Graph,
-    label: &Arc<String>,
-    attr: &Arc<String>,
+    label: &ArcStr,
+    attr: &ArcStr,
     from: BuildCursor,
     entities: usize,
     column: &IndexColumn,
@@ -720,8 +733,8 @@ pub(super) fn scan(
 /// Returns the node to resume from, or `None` when no `label` node is left.
 fn scan_nodes(
     g: &Graph,
-    label: &Arc<String>,
-    attr: &Arc<String>,
+    label: &ArcStr,
+    attr: &ArcStr,
     from: NodeId,
     budget: usize,
     column: &IndexColumn,
@@ -756,8 +769,8 @@ fn scan_nodes(
 /// done.
 fn scan_edges(
     g: &Graph,
-    label: &Arc<String>,
-    attr: &Arc<String>,
+    label: &ArcStr,
+    attr: &ArcStr,
     (from_src, from_dst): (NodeId, NodeId),
     budget: usize,
     column: &IndexColumn,

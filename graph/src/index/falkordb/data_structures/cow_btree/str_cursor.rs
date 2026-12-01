@@ -7,12 +7,14 @@
 use std::ops::Bound;
 use std::sync::Arc;
 
+use arcstr::ArcStr;
+
 use super::node::{Branch, Node};
-use super::str_leaf::{RESTART_EVERY, StrLeaf, get_varint, header, restart_key, restart_offset};
+use super::str_leaf::{Header, RESTART_EVERY, StrLeaf, get_varint, read_group_head, restart_key};
 use super::{PageTree, StrTree};
 
 /// A key range's ends.
-pub type StrBounds = (Bound<Arc<String>>, Bound<Arc<String>>);
+pub type StrBounds = (Bound<ArcStr>, Bound<ArcStr>);
 
 /// Where a cursor is inside one page.
 #[derive(Default)]
@@ -34,15 +36,15 @@ pub struct StrRange<const BRANCH_MAX: usize = 256> {
     path: Vec<(Arc<Branch<StrLeaf, BRANCH_MAX>>, usize)>,
     page: Option<StrLeaf>,
     at: PagePos,
-    hi: Bound<Arc<String>>,
+    hi: Bound<ArcStr>,
     done: bool,
 }
 
 impl<const BRANCH_MAX: usize> StrRange<BRANCH_MAX> {
     fn new(
         root: &Node<StrLeaf, BRANCH_MAX>,
-        lo: &Bound<Arc<String>>,
-        hi: Bound<Arc<String>>,
+        lo: &Bound<ArcStr>,
+        hi: Bound<ArcStr>,
     ) -> Self {
         let mut it = Self {
             path: Vec::new(),
@@ -99,9 +101,9 @@ impl<const BRANCH_MAX: usize> StrRange<BRANCH_MAX> {
         &mut self,
         page: StrLeaf,
     ) {
-        let h = header(&page.blob);
+        let h = Header::read(&page.blob);
         self.at = PagePos {
-            pos: h.data,
+            pos: h.data(),
             groups_left: h.groups,
             ..PagePos::default()
         };
@@ -116,12 +118,12 @@ impl<const BRANCH_MAX: usize> StrRange<BRANCH_MAX> {
         before_lo: impl Fn(&[u8]) -> bool,
     ) {
         let blob = &self.page.as_ref().expect("a cursor in a page").blob;
-        let h = header(blob);
+        let h = Header::read(blob);
         // The restarts whose string comes before `lo` are a prefix of them.
-        let (mut lo, mut hi) = (0, h.restarts);
+        let (mut lo, mut hi) = (0, h.restarts());
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
-            if before_lo(restart_key(blob, &h, mid)) {
+            if before_lo(restart_key(blob, h, mid)) {
                 lo = mid + 1;
             } else {
                 hi = mid;
@@ -129,7 +131,7 @@ impl<const BRANCH_MAX: usize> StrRange<BRANCH_MAX> {
         }
         if lo > 1 {
             let r = lo - 1;
-            self.at.pos = h.data + restart_offset(blob, &h, r);
+            self.at.pos = h.data() + Header::restart_offset(blob, r);
             self.at.groups_left = h.groups - r * RESTART_EVERY;
             self.at.key.clear();
         }
@@ -168,12 +170,10 @@ impl<const BRANCH_MAX: usize> StrRange<BRANCH_MAX> {
         }
         let blob = &self.page.as_ref().expect("a cursor in a page").blob;
         let at = &mut self.at;
-        let shared = get_varint(blob, &mut at.pos) as usize;
-        let suffix = get_varint(blob, &mut at.pos) as usize;
-        at.key.truncate(shared);
-        at.key.extend_from_slice(&blob[at.pos..at.pos + suffix]);
-        at.pos += suffix;
-        at.docs_left = get_varint(blob, &mut at.pos) as usize;
+        let head = read_group_head(blob, &mut at.pos);
+        at.key.truncate(head.shared);
+        at.key.extend_from_slice(&blob[head.suffix]);
+        at.docs_left = head.docs;
         at.prev_doc = 0;
         at.groups_left -= 1;
         true
@@ -263,8 +263,8 @@ impl<const BRANCH_MAX: usize> PageTree<StrLeaf, BRANCH_MAX> {
     #[must_use]
     pub fn range(
         &self,
-        lo: &Bound<Arc<String>>,
-        hi: Bound<Arc<String>>,
+        lo: &Bound<ArcStr>,
+        hi: Bound<ArcStr>,
     ) -> StrRange<BRANCH_MAX> {
         StrRange::new(&self.root, lo, hi)
     }
@@ -273,7 +273,7 @@ impl<const BRANCH_MAX: usize> PageTree<StrLeaf, BRANCH_MAX> {
     #[must_use]
     pub fn point(
         &self,
-        key: &Arc<String>,
+        key: &ArcStr,
     ) -> StrRange<BRANCH_MAX> {
         self.range(&Bound::Included(key.clone()), Bound::Included(key.clone()))
     }
@@ -348,8 +348,10 @@ mod tests {
         k
     }
 
-    fn as_tuples(v: &[(String, u64)]) -> Vec<(Arc<String>, u64)> {
-        v.iter().map(|(k, d)| (Arc::new(k.clone()), *d)).collect()
+    fn as_tuples(v: &[(String, u64)]) -> Vec<(ArcStr, u64)> {
+        v.iter()
+            .map(|(k, d)| (ArcStr::from(k.as_str()), *d))
+            .collect()
     }
 
     fn bytes(set: &BTreeSet<(String, u64)>) -> Vec<(Vec<u8>, u64)> {
@@ -360,8 +362,8 @@ mod tests {
 
     fn model_range(
         set: &BTreeSet<(String, u64)>,
-        lo: &Bound<Arc<String>>,
-        hi: &Bound<Arc<String>>,
+        lo: &Bound<ArcStr>,
+        hi: &Bound<ArcStr>,
     ) -> Vec<u64> {
         set.iter()
             .filter(|(k, _)| match lo {
@@ -381,10 +383,10 @@ mod tests {
     fn bound(
         rng: &mut StdRng,
         k: String,
-    ) -> Bound<Arc<String>> {
+    ) -> Bound<ArcStr> {
         match rng.random_range(0..3) {
-            0 => Bound::Included(Arc::new(k)),
-            1 => Bound::Excluded(Arc::new(k)),
+            0 => Bound::Included(ArcStr::from(k)),
+            1 => Bound::Excluded(ArcStr::from(k)),
             _ => Bound::Unbounded,
         }
     }
@@ -423,12 +425,12 @@ mod tests {
                 for (k, d) in &batch {
                     if add {
                         assert_eq!(
-                            tree.insert(Arc::new(k.clone()), *d),
+                            tree.insert(ArcStr::from(k.as_str()), *d),
                             model.insert((k.clone(), *d))
                         );
                     } else {
                         assert_eq!(
-                            tree.remove(Arc::new(k.clone()), *d),
+                            tree.remove(ArcStr::from(k.as_str()), *d),
                             model.remove(&(k.clone(), *d))
                         );
                     }
@@ -467,7 +469,7 @@ mod tests {
                 .filter(|(mk, _)| *mk == k)
                 .map(|(_, d)| *d)
                 .collect();
-            assert_eq!(tree.point(&Arc::new(k)).collect::<Vec<_>>(), want);
+            assert_eq!(tree.point(&ArcStr::from(k)).collect::<Vec<_>>(), want);
         }
         let all = as_tuples(&model.iter().cloned().collect::<Vec<_>>());
         tree.remove_batch(&all);
@@ -480,8 +482,8 @@ mod tests {
     /// One string held by many entities spans pages, and is still read whole by a point lookup.
     #[test]
     fn a_string_held_by_many_entities_spans_pages() {
-        let k = Arc::new("status:pending".to_string());
-        let tuples: Vec<(Arc<String>, u64)> = (0..10_000u64).map(|d| (k.clone(), d * 3)).collect();
+        let k = ArcStr::from("status:pending");
+        let tuples: Vec<(ArcStr, u64)> = (0..10_000u64).map(|d| (k.clone(), d * 3)).collect();
         let tree = StrTree::<256>::from_sorted(&tuples);
         let (pages, height) = tree.shape();
         assert!(pages.len() > 1 && height >= 1);
@@ -489,25 +491,19 @@ mod tests {
             tree.point(&k).collect::<Vec<_>>(),
             (0..10_000u64).map(|d| d * 3).collect::<Vec<_>>()
         );
-        assert_eq!(
-            tree.point(&Arc::new("status:pendin".to_string())).count(),
-            0
-        );
-        assert_eq!(
-            tree.point(&Arc::new("status:pending!".to_string())).count(),
-            0
-        );
+        assert_eq!(tree.point(&ArcStr::from("status:pendin")).count(), 0);
+        assert_eq!(tree.point(&ArcStr::from("status:pending!")).count(), 0);
     }
 
     /// A string longer than a page's byte budget gets a page of its own, through a bulk build and
     /// through a single insert, and is found.
     #[test]
     fn a_string_longer_than_a_page() {
-        let long = Arc::new("q".repeat(3 * LEAF_BYTES));
+        let long = ArcStr::from("q".repeat(3 * LEAF_BYTES));
         let tuples = vec![
-            (Arc::new("a".to_string()), 1),
+            (ArcStr::from("a"), 1),
             (long.clone(), 2),
-            (Arc::new("r".to_string()), 3),
+            (ArcStr::from("r"), 3),
         ];
         let tree = StrTree::<256>::from_sorted(&tuples);
         assert_eq!(tree.point(&long).collect::<Vec<_>>(), vec![2]);
@@ -523,22 +519,22 @@ mod tests {
     /// cannot be merged, so the rebalance has to leave it as it is rather than retry it.
     #[test]
     fn removing_beside_an_oversized_page_terminates() {
-        let long = Arc::new("z".repeat(5000));
+        let long = ArcStr::from("z".repeat(5000));
         let tuples = vec![
-            (Arc::new("a".to_string()), 0),
-            (Arc::new("b".to_string()), 1),
+            (ArcStr::from("a"), 0),
+            (ArcStr::from("b"), 1),
             (long.clone(), 2),
         ];
         let mut tree = StrTree::<8>::from_sorted(&tuples);
-        tree.remove_batch(&[(Arc::new("a".to_string()), 0)]);
+        tree.remove_batch(&[(ArcStr::from("a"), 0)]);
         assert_eq!(tree.tuples().len(), 2);
         assert_eq!(tree.point(&long).collect::<Vec<_>>(), vec![2]);
         // The single-tuple path too.
         let mut tree = StrTree::<8>::from_sorted(&tuples);
-        assert!(tree.remove(Arc::new("a".to_string()), 0));
+        assert!(tree.remove(ArcStr::from("a"), 0));
         assert_eq!(tree.tuples().len(), 2);
         // And with the oversized page emptied last.
-        assert!(tree.remove(Arc::new("b".to_string()), 1));
+        assert!(tree.remove(ArcStr::from("b"), 1));
         assert_eq!(tree.point(&long).collect::<Vec<_>>(), vec![2]);
     }
 
@@ -546,41 +542,76 @@ mod tests {
     /// child, which must not be re-paired with it forever.
     #[test]
     fn removing_before_an_oversized_page_terminates() {
-        let long = Arc::new("a".repeat(5000));
+        let long = ArcStr::from("a".repeat(5000));
         let tuples = vec![
             (long.clone(), 0),
-            (Arc::new("y".to_string()), 1),
-            (Arc::new("z".to_string()), 2),
+            (ArcStr::from("y"), 1),
+            (ArcStr::from("z"), 2),
         ];
         let mut tree = StrTree::<8>::from_sorted(&tuples);
-        tree.remove_batch(&[(Arc::new("y".to_string()), 1)]);
+        tree.remove_batch(&[(ArcStr::from("y"), 1)]);
         assert_eq!(tree.tuples().len(), 2);
         assert_eq!(tree.point(&long).collect::<Vec<_>>(), vec![0]);
-        assert_eq!(
-            tree.point(&Arc::new("z".to_string())).collect::<Vec<_>>(),
-            vec![2]
-        );
+        assert_eq!(tree.point(&ArcStr::from("z")).collect::<Vec<_>>(), vec![2]);
     }
 
     /// A batch that repeats a tuple stores it once: a point lookup yields each doc once.
     #[test]
     fn a_repeated_tuple_in_a_batch_is_stored_once() {
-        let k = Arc::new("dup".to_string());
+        let k = ArcStr::from("dup");
         let mut tree = StrTree::<8>::default();
         tree.insert_batch(&[(k.clone(), 1), (k.clone(), 1), (k.clone(), 2)]);
         assert_eq!(tree.point(&k).collect::<Vec<_>>(), vec![1, 2]);
-        let page = StrTree::<8>::from_sorted(&[(Arc::new("a".to_string()), 5)]);
+        let page = StrTree::<8>::from_sorted(&[(ArcStr::from("a"), 5)]);
         let mut tree = page;
-        let other = Arc::new("b".to_string());
+        let other = ArcStr::from("b");
         tree.insert_batch(&[(other.clone(), 7), (other.clone(), 7)]);
         assert_eq!(tree.point(&other).collect::<Vec<_>>(), vec![7]);
+    }
+
+    /// Pages are filled to a limit measured on their bytes as written, not to an estimate: a
+    /// build of ~45-byte URLs leaves no page under the merge threshold, every page holds
+    /// [`LEAF_MAX`] tuples or close to [`LEAF_BYTES`], and alternating removes and re-inserts
+    /// of every 7th tuple neither multiplies nor merges pages.
+    #[test]
+    fn built_pages_fill_to_their_limits_and_stay_put_under_churn() {
+        let n = 50_000u64;
+        let mut urls: Vec<(ArcStr, u64)> = (0..n)
+            .map(|i| {
+                let url = format!("https://example.com/articles/{:08}/{i:x}", i * 7919 % n);
+                (ArcStr::from(url), i)
+            })
+            .collect();
+        urls.sort();
+        let mut tree = StrTree::<256>::from_sorted(&urls);
+        let (pages, _) = tree.shape();
+        let (all_but_last, _) = pages.split_at(pages.len() - 1);
+        for &(t, b) in all_but_last {
+            assert!(
+                t == LEAF_MAX || b + 64 > LEAF_BYTES,
+                "a built page of {t} tuples and {b} bytes"
+            );
+        }
+        let some: Vec<_> = urls.iter().step_by(7).cloned().collect();
+        for _ in 0..5 {
+            tree.remove_batch(&some);
+            tree.insert_batch(&some);
+        }
+        let (after, _) = tree.shape();
+        assert!(
+            after.len() <= pages.len() * 11 / 10,
+            "{} pages after churn, {} built",
+            after.len(),
+            pages.len()
+        );
+        assert_eq!(tree.tuples().len(), urls.len());
     }
 
     /// Each string is stored once per page, so a repeated string costs about a doc per entity.
     #[test]
     fn a_repeated_string_costs_about_a_doc_per_entity() {
-        let k = Arc::new("a-fairly-long-repeated-tag-value".to_string());
-        let tuples: Vec<(Arc<String>, u64)> = (0..100_000u64).map(|d| (k.clone(), d)).collect();
+        let k = ArcStr::from("a-fairly-long-repeated-tag-value");
+        let tuples: Vec<(ArcStr, u64)> = (0..100_000u64).map(|d| (k.clone(), d)).collect();
         let tree = StrTree::<256>::from_sorted(&tuples);
         let per = tree.heap_bytes() as f64 / 100_000.0;
         assert!(per < 2.0, "{per} bytes per tuple");

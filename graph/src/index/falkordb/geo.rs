@@ -60,9 +60,11 @@ use std::convert::Infallible;
 
 use geo::{Contains, Destination, HaversineMeasure, Intersects, Point as GeoPoint, Rect, coord};
 
+use super::docs::DocIter;
 use super::encode::{ColumnKey, KeyKind};
-use super::numeric::{DocIter, EncodedTuples, KeySet, Tree, add_sorted, docs_in, remove_sorted};
+use super::numeric::{KeySet, Tree, add_sorted, docs_in, remove_sorted};
 use super::range::RangeKind;
+use super::tuples::EncodedTuples;
 use crate::runtime::value::{Point, Value};
 
 /// The sphere the bounding box is drawn on: FalkorDB's earth radius, the one
@@ -92,7 +94,12 @@ const RADIUS_SLACK_REL: f64 = 1e-6;
 
 /// Ceiling on the intervals one cover may produce. Reaching it stops the refinement and emits the
 /// cell whole, which widens the superset rather than dropping anything.
-const MAX_RANGES: usize = 32;
+///
+/// A cost knob: more intervals are more cursor descents, fewer are more candidates for the filter.
+/// Measured on 1M points over a 24° x 58° box (p50, 300 random centres), going from 32 to 64 cut
+/// a 50 km search by 14%, a 200 km one by 18% and a 50 km edge search by 21%, with 1-10 km searches
+/// unchanged. 128 gained a few percent more on the large radii and lost as much on the small ones.
+const MAX_RANGES: usize = 64;
 
 /// The quantisation grid: latitude spans 180°, longitude 360°, each across the whole `u32` range.
 /// One step is ~4.2e-8° — about 4.7 mm of latitude.
@@ -477,7 +484,7 @@ mod tests {
     use super::super::range::RangeIndex;
     use super::*;
     use crate::index::IndexQuery;
-    use std::sync::Arc;
+    use arcstr::ArcStr;
 
     /// The points within `radius_m` of `centre`, as a query reaches them: `distance(n.v, centre) <
     /// radius_m`.
@@ -488,7 +495,7 @@ mod tests {
     ) -> Vec<u64> {
         ids(idx
             .query(&IndexQuery::Point {
-                key: Arc::new("v".to_string()),
+                key: ArcStr::from("v"),
                 point: Value::Point(centre.clone()),
                 radius: Value::Float(radius_m),
             })
@@ -502,7 +509,7 @@ mod tests {
     ) -> Vec<u64> {
         ids(idx
             .query(&IndexQuery::Equal {
-                key: Arc::new("v".to_string()),
+                key: ArcStr::from("v"),
                 value: value.clone(),
             })
             .expect("a point equality is served"))

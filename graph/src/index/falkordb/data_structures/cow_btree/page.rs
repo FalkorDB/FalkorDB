@@ -7,6 +7,10 @@
 //! compressed). A page is always a self-contained byte blob, its in-memory form also its
 //! serialized form.
 
+/// Most tuples a leaf page holds, whatever its key: the default of the numeric
+/// [`CowBTree`](super::CowBTree)'s `LEAF_MAX`, and the string page's limit.
+pub const LEAF_MAX: usize = 256;
+
 /// One `(key, doc)` tuple of a page whose keys are `K`.
 pub type Tuple<K> = (K, u64);
 

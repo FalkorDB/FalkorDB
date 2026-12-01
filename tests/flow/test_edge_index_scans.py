@@ -961,6 +961,75 @@ class testEdgeByIndexScanRegressionsFlow(FlowTestsBase):
         finally:
             g.delete()
 
+    def test31_point_predicates_match_a_scan_on_either_build(self):
+        """
+        Every point predicate on an indexed relationship answers what a
+        scan does, on the RediSearch build and the native one alike:
+        a point equality or range (RediSearch holds no point keys, so
+        it scans there), a distance over an expression of the property
+        (only the property itself is read from the index), a circle
+        reaching past RediSearch's latitude range (|lat| > 85.05), and
+        a radius below RediSearch's cell size.
+        """
+        g = self.db.select_graph("edge_index_point_predicates")
+        try:
+            g.query("""CREATE (:A)-[:T {i: 0, v: point({latitude: 1, longitude: 1})}]->(:B),
+                              (:A)-[:T {i: 1, v: point({latitude: 5, longitude: 5})}]->(:B),
+                              (:A)-[:T {i: 2, v: point({latitude: 89, longitude: 10})}]->(:B),
+                              (:A)-[:T {i: 3, v: point({latitude: -88, longitude: 10})}]->(:B),
+                              (:A)-[:T {i: 4}]->(:B)""")
+            origin = "point({latitude: 0, longitude: 0})"
+            queries = [
+                "MATCH ()-[r:T]->() WHERE r.v = point({latitude: 1, longitude: 1}) RETURN r.i ORDER BY r.i",
+                "MATCH ()-[r:T]->() WHERE r.v < point({latitude: 2, longitude: 2}) RETURN r.i ORDER BY r.i",
+                f"MATCH ()-[r:T]->() WHERE distance(coalesce(r.v, {origin}), {origin}) < 100 RETURN r.i ORDER BY r.i",
+                "MATCH ()-[r:T]->() WHERE distance(r.v, point({latitude: 89, longitude: 10})) < 1000 RETURN r.i ORDER BY r.i",
+                "MATCH ()-[r:T]->() WHERE distance(r.v, point({latitude: -88, longitude: 10})) < 1000 RETURN r.i ORDER BY r.i",
+                "MATCH ()-[r:T]->() WHERE distance(r.v, point({latitude: 1, longitude: 1})) < 0.0001 RETURN r.i ORDER BY r.i",
+            ]
+            expected = [g.query(q).result_set for q in queries]
+            for q, e in zip(queries, expected):
+                self.env.assertEqual(len(e), 1, message=q)
+
+            create_edge_range_index(g, "T", "v", sync=True)
+
+            for q, want in zip(queries, expected):
+                self.env.assertEqual(g.query(q).result_set, want, message=q)
+        finally:
+            g.delete()
+
+    def test32_range_index_after_a_fulltext_index_on_the_same_property(self):
+        """
+        A full-text index created on a relationship property before its
+        range index must not capture the range queries: on the RediSearch
+        build they used to target the property's first field, the full-text
+        one, and match nothing (W4-index-1).
+        """
+        g = self.db.select_graph("edge_range_after_fulltext")
+        try:
+            g.query("""UNWIND range(0, 9) AS i
+                       CREATE (:A)-[:T {s: 'v' + toString(i), n: i,
+                                        v: point({latitude: 1.0 + i * 0.001, longitude: 2.0})}]->(:B)""")
+            origin = "point({latitude: 1.0, longitude: 2.0})"
+            queries = [
+                "MATCH ()-[r:T]->() WHERE r.s = 'v3' RETURN r.n ORDER BY r.n",
+                "MATCH ()-[r:T]->() WHERE r.n >= 8 RETURN r.n ORDER BY r.n",
+                "MATCH ()-[r:T]->() WHERE r.s IN ['v1', 'v2'] RETURN r.n ORDER BY r.n",
+                f"MATCH ()-[r:T]->() WHERE distance(r.v, {origin}) < 500 RETURN r.n ORDER BY r.n",
+            ]
+            expected = [g.query(q).result_set for q in queries]
+            for q, e in zip(queries, expected):
+                self.env.assertGreater(len(e), 0, message=q)
+
+            g.query("CREATE FULLTEXT INDEX FOR ()-[r:T]-() ON (r.s, r.n, r.v)")
+            create_edge_range_index(g, "T", "s", "n", "v", sync=True)
+
+            for q, want in zip(queries, expected):
+                self.env.assertIn("Index Scan", str(g.explain(q)), message=q)
+                self.env.assertEqual(g.query(q).result_set, want, message=q)
+        finally:
+            g.delete()
+
     def test24_multi_edge_populate(self):
         """
         Regression for the BatchCursor edge_id tracking:

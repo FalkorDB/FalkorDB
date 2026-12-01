@@ -33,6 +33,7 @@ import FalkorNativeIndex.Tag
 import FalkorNativeIndex.TagSel
 import FalkorNativeIndex.RangeKinds
 import FalkorNativeIndex.DistinctDisjoint
+import FalkorNativeIndex.Indexed
 
 /-
 # `native_index`: the FalkorDB native numeric index (`graph/src/index/falkordb/**`)

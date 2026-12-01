@@ -20,22 +20,16 @@ theorem ofKeys_filter_contains (ks : List Nat) (o : KeySet) (k : Nat) :
   rw [ofKeys_contains]
   by_cases h1 : k ∈ ks <;> by_cases h2 : o.contains k = true <;> simp [List.mem_filter, h1, h2]
 
-theorem keyset_and_windows (a b : KeySet) (k : Nat)
-    (ha : (∃ lo hi, a = .range lo hi) ∨ ∃ ws, a = .windows ws)
-    (hb : (∃ lo hi, b = .range lo hi) ∨ ∃ ws, b = .windows ws)
-    (hand : a.and b = KeySet.ofWindows (overlaps a.windowsOf b.windowsOf)) :
-    (a.and b).contains k = (a.contains k && b.contains k) := by
-  rw [hand, ofWindows_contains, overlaps_any, ← windowsOf_contains a ha, ← windowsOf_contains b hb]
-
-theorem point_and_contains (ka k : Nat) (o : KeySet) :
-    (if o.contains ka = true then KeySet.point ka else KeySet.empty).contains k = (ka == k && o.contains k) := by
-  rw [ctn_ite]
-  by_cases h : ka = k
-  · subst h; simp [KeySet.contains]
-  · simp [KeySet.contains, beq_false_of_ne h]
-
-/-- **`KeySet::and` holds exactly the keys both sides hold**, the geo windows (#2527) included. -/
 theorem keyset_and_contains (a b : KeySet) (k : Nat) : (a.and b).contains k = (a.contains k && b.contains k) := by
+  have pt : ∀ (o : KeySet) (kk : Nat), (if o.contains kk = true then KeySet.point kk else KeySet.empty).contains k =
+      ((kk == k) && o.contains k) := by
+    intro o kk; rw [ctn_ite]
+    by_cases h : kk = k
+    · subst h; simp [KeySet.contains]
+    · simp [KeySet.contains, beq_false_of_ne h]
+  have win : ∀ x y : KeySet, (KeySet.ofWindows (overlaps x.windowsOf y.windowsOf)).contains k =
+      ((KeySet.windows x.windowsOf).contains k && (KeySet.windows y.windowsOf).contains k) := by
+    intro x y; rw [ofWindows_contains, overlaps_contains]
   rcases a with _ | ka | ⟨lo, hi⟩ | ks | wa <;> rcases b with _ | kb | ⟨lo', hi'⟩ | ks' | wb
   -- a = empty
   · simp [KeySet.and, KeySet.contains]
@@ -50,12 +44,12 @@ theorem keyset_and_contains (a b : KeySet) (k : Nat) : (a.and b).contains k = (a
     · subst h
       by_cases h2 : kb = ka <;> simp [KeySet.contains, h2]
     · simp [KeySet.contains, beq_false_of_ne h]
-  · simp only [KeySet.and]; rw [point_and_contains]; simp [KeySet.contains]
-  · simp only [KeySet.and]; rw [point_and_contains]; simp [KeySet.contains]
-  · simp only [KeySet.and]; rw [point_and_contains]; simp [KeySet.contains]
+  · simp only [KeySet.and]; rw [pt]; rfl
+  · simp only [KeySet.and]; rw [pt]; rfl
+  · simp only [KeySet.and]; rw [pt]; rfl
   -- a = range
   · simp [KeySet.and, KeySet.contains]
-  · simp only [KeySet.and]; rw [point_and_contains, Bool.and_comm]; simp [KeySet.contains]
+  · simp only [KeySet.and]; rw [pt, Bool.and_comm]; rfl
   · simp only [KeySet.and]
     by_cases hc : max lo lo' ≤ min hi hi'
     · rw [if_pos hc, Bool.eq_iff_iff]
@@ -66,19 +60,19 @@ theorem keyset_and_contains (a b : KeySet) (k : Nat) : (a.and b).contains k = (a
       · intro h; exact h.elim
       · rintro ⟨⟨h1, h2⟩, h3, h4⟩; omega
   · simp only [KeySet.and]; rw [ofKeys_filter_contains]; simp only [KeySet.contains]; rw [Bool.and_comm]
-  · exact keyset_and_windows _ _ k (.inl ⟨_, _, rfl⟩) (.inr ⟨_, rfl⟩) rfl
+  · simp only [KeySet.and]; rw [win]; simp [KeySet.windowsOf, KeySet.contains]
   -- a = keys
   · simp only [KeySet.and]; rw [ofKeys_filter_contains]; simp [KeySet.contains]
-  · simp only [KeySet.and]; rw [point_and_contains, Bool.and_comm]; simp [KeySet.contains]
+  · simp only [KeySet.and]; rw [pt, Bool.and_comm]; rfl
   · simp only [KeySet.and]; rw [ofKeys_filter_contains]; simp [KeySet.contains]
   · simp only [KeySet.and]; rw [ofKeys_filter_contains]; simp [KeySet.contains]
   · simp only [KeySet.and]; rw [ofKeys_filter_contains]; simp [KeySet.contains]
-  -- a = windows
+  -- a = windows (#2527)
   · simp [KeySet.and, KeySet.contains]
-  · simp only [KeySet.and]; rw [point_and_contains, Bool.and_comm]; simp [KeySet.contains]
-  · exact keyset_and_windows _ _ k (.inr ⟨_, rfl⟩) (.inl ⟨_, _, rfl⟩) rfl
+  · simp only [KeySet.and]; rw [pt, Bool.and_comm]; rfl
+  · simp only [KeySet.and]; rw [win]; simp [KeySet.windowsOf, KeySet.contains]
   · simp only [KeySet.and]; rw [ofKeys_filter_contains]; simp only [KeySet.contains]; rw [Bool.and_comm]
-  · exact keyset_and_windows _ _ k (.inr ⟨_, rfl⟩) (.inr ⟨_, rfl⟩) rfl
+  · simp only [KeySet.and]; rw [win]; simp [KeySet.windowsOf]
 
 /-! ## `atoms` (`range.rs`) -/
 

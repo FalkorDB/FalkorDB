@@ -19,15 +19,17 @@
 //! deliberately: an empty answer that should have been a decline would silently drop the rows the
 //! scan would have kept.
 
+use arcstr::ArcStr;
 use std::iter;
-use std::sync::Arc;
 
 use rustc_hash::FxHashSet;
 
+use super::docs::{DistinctIter, DocIter};
 use super::encode::{ColumnKey, KeyKind, encode_numeric};
 use super::geo::{GeoIndex, cover_of};
-use super::numeric::{DistinctIter, DocIter, EncodedTuples, KeySet, NumericIndex};
+use super::numeric::{KeySet, NumericIndex};
 use super::tag::{StrSel, TagIndex};
+use super::tuples::EncodedTuples;
 use crate::index::IndexQuery;
 use crate::runtime::value::Value;
 
@@ -106,7 +108,7 @@ pub trait RangeKind {
 enum Kind<'a> {
     Numeric,
     /// A string, which the tag kind holds.
-    Tag(&'a Arc<String>),
+    Tag(&'a ArcStr),
     /// A point, which the geo kind holds.
     Geo,
 }
@@ -540,7 +542,7 @@ impl Selection {
 #[derive(Default)]
 struct EqualValues {
     keys: Vec<u64>,
-    strings: Vec<Arc<String>>,
+    strings: Vec<ArcStr>,
     cells: Vec<u64>,
 }
 
@@ -616,7 +618,7 @@ fn on_one_attribute(queries: &[&IndexQuery<Value>]) -> bool {
 /// column, where the kinds live.
 pub(super) fn attributes_of<'a>(
     query: &'a IndexQuery<Value>,
-    out: &mut Vec<&'a Arc<String>>,
+    out: &mut Vec<&'a ArcStr>,
 ) -> bool {
     match query {
         IndexQuery::Equal { key, .. }
@@ -904,7 +906,7 @@ impl RangeIndex {
         tuples.extend(
             tag.tuples()
                 .into_iter()
-                .map(|(kind, s, doc)| (kind, ColumnKey::Tag(Arc::new(s)), doc)),
+                .map(|(kind, s, doc)| (kind, ColumnKey::Tag(ArcStr::from(s)), doc)),
         );
         tuples
     }
@@ -946,10 +948,11 @@ mod tests {
     use super::*;
     use crate::graph::graph::{NodeId, RelationshipId};
     use crate::runtime::value::Point;
+    use std::sync::Arc;
     use thin_vec::ThinVec;
 
-    fn attr() -> Arc<String> {
-        Arc::new("v".to_string())
+    fn attr() -> ArcStr {
+        ArcStr::from("v")
     }
 
     fn eq(value: Value) -> IndexQuery<Value> {
@@ -1005,7 +1008,7 @@ mod tests {
             (Value::Float(2.5), 2),
             (Value::Int(7), 3),
             (list(vec![Value::Int(1), Value::Int(9)]), 4),
-            (Value::String(Arc::new("x".to_string())), 5),
+            (Value::String(ArcStr::from("x")), 5),
             (list(vec![Value::Int(1), Value::Int(7)]), 6),
         ];
         let mut idx = RangeIndex::new();
@@ -1149,7 +1152,7 @@ mod tests {
     }
 
     fn s(x: &str) -> Value {
-        Value::String(Arc::new(x.to_string()))
+        Value::String(ArcStr::from(x))
     }
 
     fn range_ex(
@@ -1452,7 +1455,7 @@ mod tests {
         assert_eq!(ids(&idx, &q, &values), vec![3, 4, 8]);
         // A member on another attribute is not this column's to answer.
         let other = IndexQuery::Equal {
-            key: Arc::new("w".to_string()),
+            key: ArcStr::from("w"),
             value: Value::Int(1),
         };
         assert!(Selection::of(&IndexQuery::Or(vec![gt(Value::Int(7)), other])).is_none());
@@ -1537,7 +1540,7 @@ mod tests {
             Value::Float(2.5),
             Value::Float(-0.0),
             Value::Float(f64::NAN),
-            Value::String(Arc::new("x".to_string())),
+            Value::String(ArcStr::from("x")),
             list(vec![Value::Int(1)]),
             Value::Map(Arc::default()),
             Value::Node(NodeId::from(1)),

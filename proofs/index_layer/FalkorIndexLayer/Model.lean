@@ -416,10 +416,12 @@ def expandIn (k : Attr) : Val → Option IQ
       | _ => false).map (IQ.equal k)))
   | _ => none
 
-/-- `is_indexable` (`node_by_index_scan.rs`). -/
+/-- `is_indexable` (`node_by_index_scan.rs`). A point is `Index::holds_point_keys()` (#2527): false
+in this (RediSearch) build, whose GEO field answers only a radius, so a point equality or range
+scans. -/
 def indexable : Val → Bool
   | .int i => !intLosesPrecision i
-  | .flt _ | .str _ | .bool _ | .point _ _ | .null => true
+  | .flt _ | .str _ | .bool _ | .null => true
   | _ => false
 
 /-- `can_utilize_index` (`node_by_index_scan.rs`). -/

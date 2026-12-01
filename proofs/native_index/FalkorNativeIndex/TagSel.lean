@@ -197,11 +197,11 @@ theorem isEmpty_contains (t : StrSel) (h : t.isEmpty = true) (s : String) : t.co
 
 /-! ## `Scalars` and `Selection` (`range.rs`) -/
 
-/-- `Scalars`: the numeric keys, the strings and (#2527) the geo cells a scalar predicate selects. -/
+/-- `Scalars`: the numeric keys, the strings and (since #2527) the geo cells a scalar predicate selects. -/
 structure Scalars where
   numeric : KeySet
   tag : StrSel
-  geo : KeySet := .empty
+  geo : KeySet
 deriving DecidableEq, Repr
 
 /-- `Scalars::none`. -/
@@ -210,19 +210,18 @@ def Scalars.none : Scalars := ⟨.empty, StrSel.none, .empty⟩
 /-- `Scalars::is_empty`. -/
 def Scalars.isEmpty (sc : Scalars) : Bool := sc.numeric == .empty && sc.tag.isEmpty && sc.geo == .empty
 
-/-- `GeoIndex::is_scalar_in` (`geo.rs`): a point whose Morton key the cells hold. -/
-def geoIn (ks : KeySet) : Value → Bool
-  | .point _ _ (some k) => ks.contains k
-  | _ => false
-
 /-- `TagIndex::is_scalar_in`: a string the selection holds. -/
 def tagIn (t : StrSel) : Value → Bool
   | .string s => t.contains s
   | _ => false
 
+/-- `GeoIndex::is_scalar_in` (`geo.rs`): a point whose Morton key the set holds (a `NaN` point has none). -/
+def geoIn (ks : KeySet) : Value → Bool
+  | .point (some k) => ks.contains k
+  | _ => false
+
 /-- `Scalars::contains`. -/
-def Scalars.contains (sc : Scalars) (v : Value) : Bool :=
-  isScalarIn sc.numeric v || tagIn sc.tag v || geoIn sc.geo v
+def Scalars.contains (sc : Scalars) (v : Value) : Bool := isScalarIn sc.numeric v || tagIn sc.tag v || geoIn sc.geo v
 
 /-- `Scalars::and`: kind by kind. -/
 def Scalars.and (a b : Scalars) : Scalars := ⟨a.numeric.and b.numeric, a.tag.intersect b.tag, a.geo.and b.geo⟩
@@ -266,20 +265,15 @@ def isStr : Value → Bool
 
 /-- `Kind::of` returns `Geo` for a point (#2527). -/
 def isPt : Value → Bool
-  | .point .. => true
+  | .point _ => true
   | _ => false
 
-/-- The geo cell of a point (`GeoIndex::key_of(value).map_or(KeySet::Empty, KeySet::Point)`). -/
-def cellOf : Value → KeySet
-  | .point _ _ (some k) => .point k
-  | _ => .empty
-
-/-- `Selection::equal`. A point selects its grid cell (#2527): a superset of the equal points, which
-    the planner's retained filter narrows (`equalT_point_matches`). -/
+/-- `Selection::equal`. A point selects its grid cell (#2527), a superset of the equal points that the
+    retained Filter narrows; a `NaN` point selects nothing. -/
 def equalT (v : Value) : Option SelT :=
   match v with
   | .string s => some (.scalars ⟨.empty, .set [s], .empty⟩)
-  | .point _ _ _ => some (.scalars ⟨.empty, StrSel.none, cellOf v⟩)
+  | .point k => some (.scalars ⟨.empty, StrSel.none, k.elim .empty .point⟩)
   | _ => if isNumericKind v then some (.scalars ⟨pointKeys v, StrSel.none, .empty⟩)
          else if v == .null then some SelT.empty else Option.none
 
@@ -290,7 +284,7 @@ def pushEq : List Value → List Nat × List String × List Nat → Option (List
   | v :: vs, (ks, ss, cs) =>
     match v with
     | .string s => pushEq vs (ks, ss ++ [s], cs)
-    | .point _ _ k => pushEq vs (ks, ss, cs ++ k.toList)
+    | .point k => pushEq vs (ks, ss, cs ++ k.toList)
     | _ => if isNumericKind v then pushEq vs (ks ++ (encodeNumeric v).toList, ss, cs)
            else if v == .null then pushEq vs (ks, ss, cs) else Option.none
 
@@ -306,38 +300,19 @@ def strOf : Option Value → Option String
   | some (.string s) => some s
   | _ => Option.none
 
-/-- The largest `u64`. -/
-def u64Max : Nat := 2 ^ 64 - 1
-
 /-- `Selection::range`: a bound no kind holds declines; a `NULL` bound, or bounds of two kinds, answer
     empty; string bounds a window of the tag kind; point bounds every point (#2527: the Morton key does
-    not follow `compare_value`'s order, so the whole grid `KeySet::Range(0, u64::MAX)`, narrowed by the
-    retained filter); else the numeric window. -/
+    not follow the point order, and the retained Filter narrows); else the numeric window. -/
 def rangeT (mn mx : Option Value) (incMin incMax : Bool) : Option SelT :=
   let bounds := mn.toList ++ mx.toList
   if bounds.any (fun b => !isNumericKind b && !isStr b && !isPt b && b != Value.null) then Option.none
   else if bounds.any (fun b => b == Value.null) then some SelT.empty
   else if (bounds.any isNumericKind && bounds.any isStr) || (bounds.any isNumericKind && bounds.any isPt) ||
       (bounds.any isStr && bounds.any isPt) then some SelT.empty
-  else if bounds.any isStr then some (.scalars ⟨.empty, StrSel.ofBounds (strOf mn) (strOf mx) incMin incMax, .empty⟩)
-  else if bounds.any isPt then some (.scalars ⟨.empty, StrSel.none, .range 0 u64Max⟩)
+  else if bounds.any isStr then
+    some (.scalars ⟨.empty, StrSel.ofBounds (strOf mn) (strOf mx) incMin incMax, .empty⟩)
+  else if bounds.any isPt then some (.scalars ⟨.empty, StrSel.none, .range 0 (W - 1)⟩)
   else some (.scalars ⟨rangeKeys mn mx incMin incMax, StrSel.none, .empty⟩)
-
-/-- `cover_of` (`geo.rs`, NOT COVERED): the Morton windows covering the disk of `radius` (`f64` bits)
-    around a point, sorted and disjoint. Left abstract. -/
-opaque coverOf : Nat → Nat → Nat → List (Nat × Nat)
-
-/-- `Selection::within` (#2527): `distance(n.v, centre) < radius`. A `NULL` operand, or a radius that is
-    not a number, answers empty; a centre that is not a point declines; else the cells covering the disk. -/
-def withinT (centre radius : Value) : Option SelT :=
-  if centre == .null || radius == .null then some SelT.empty
-  else match centre with
-    | .point lat lon _ =>
-      match radius with
-      | .int i => some (.scalars ⟨.empty, StrSel.none, KeySet.ofWindows (coverOf lat lon (i64ToF64 i))⟩)
-      | .float f => some (.scalars ⟨.empty, StrSel.none, KeySet.ofWindows (coverOf lat lon f)⟩)
-      | _ => some SelT.empty
-    | _ => Option.none
 
 /-- `Selection::lists_holding`. -/
 def listsHoldingT (v : Value) : Option SelT :=
@@ -364,6 +339,21 @@ def SelT.and : SelT → SelT → SelT
   | .scalars a, .scalars b => .scalars (a.and b)
   | .listsHolding f r, .listsHolding f' r' => .listsHolding f (r ++ [f'] ++ r')
   | _, _ => SelT.empty
+
+/-- `cover_of` (`geo.rs`): the Morton windows covering the bounding box of the disk of `radius` metres
+    around the point `centre`. Float geodesy over coordinates the model does not keep (`Value.point` holds
+    only the key): left abstract, so no theorem depends on which cells it returns. -/
+opaque coverOf : Value → Value → List (Nat × Nat)
+
+/-- `Selection::within` (#2527): a `NULL` centre or radius, or a radius that is not a number, selects
+    nothing; a centre that is not a point declines; else the cells of the cover (`KeySet::of_windows`). -/
+def withinT (centre radius : Value) : Option SelT :=
+  if centre == .null || radius == .null then some SelT.empty
+  else match centre with
+    | .point _ => match radius with
+      | .int _ | .float _ => some (.scalars ⟨.empty, StrSel.none, KeySet.ofWindows (coverOf centre radius)⟩)
+      | _ => some SelT.empty
+    | _ => Option.none
 
 /-- `Selection::of` on a leaf. -/
 def ofLeafT : IndexQuery → Option SelT
@@ -411,12 +401,8 @@ theorem tagIn_none (v : Value) : tagIn StrSel.none v = false := by
 
 theorem geoIn_empty (v : Value) : geoIn .empty v = false := by
   cases v with
-  | point a o k => cases k <;> rfl
+  | point k => cases k <;> rfl
   | _ => rfl
-
-/-- Only a point is ever in a geo share. -/
-theorem geoIn_not_point (ks : KeySet) (v : Value) (h : isPt v = false) : geoIn ks v = false := by
-  cases v <;> simp_all [geoIn, isPt]
 
 /-- **A lifted selection matches what the old one did.** -/
 theorem matchesT_lift (strs : Value → List String) (sel : Selection) (v : Value) :
@@ -445,31 +431,31 @@ theorem listsHoldingT_numeric (v : Value) (h : isNumericKind v = true) :
 theorem listsHoldingT_none (v : Value) (h : indexable v = false) : listsHoldingT v = Option.none := by
   cases v <;> simp_all [listsHoldingT, indexable, isNumericKind]
 
-/-- **On bounds that are neither strings nor (#2527) points, `range` is the old numeric `range`.** -/
+/-- **On bounds that are neither strings nor points, `range` is the old numeric `range`.** -/
 theorem rangeT_numeric (mn mx : Option Value) (a b : Bool)
-    (h : ∀ x ∈ mn.toList ++ mx.toList, isStr x = false ∧ isPt x = false) :
+    (h : ∀ x ∈ mn.toList ++ mx.toList, isStr x = false) (hpt : ∀ x ∈ mn.toList ++ mx.toList, isPt x = false) :
     rangeT mn mx a b = (Selection.range mn mx a b).map lift := by
   have hs : (mn.toList ++ mx.toList).any isStr = false := by
-    simp only [List.any_eq_false]; intro x hx; simp [(h x hx).1]
+    simp only [List.any_eq_false]; intro x hx; simp [h x hx]
   have hp : (mn.toList ++ mx.toList).any isPt = false := by
-    simp only [List.any_eq_false]; intro x hx; simp [(h x hx).2]
-  have hL : ∀ L : List Value, (∀ x ∈ L, isStr x = false ∧ isPt x = false) →
+    simp only [List.any_eq_false]; intro x hx; simp [hpt x hx]
+  have hL : ∀ L : List Value, (∀ x ∈ L, isStr x = false) → (∀ x ∈ L, isPt x = false) →
       L.any (fun b => !isNumericKind b && !isStr b && !isPt b && b != Value.null) =
       L.any (fun b => !isNumericKind b && b != Value.null) := by
     intro L
     induction L with
-    | nil => intro _; rfl
+    | nil => intro _ _; rfl
     | cons x xs ih =>
-      intro hx
+      intro hx hx2
       simp only [List.any_cons]
-      rw [ih (fun y hy => hx y (List.mem_cons_of_mem _ hy)), (hx x List.mem_cons_self).1,
-        (hx x List.mem_cons_self).2]
+      rw [ih (fun y hy => hx y (List.mem_cons_of_mem _ hy)) (fun y hy => hx2 y (List.mem_cons_of_mem _ hy)),
+        hx x List.mem_cons_self, hx2 x List.mem_cons_self]
       simp
-  have he' := hL _ h
+  have he' := hL _ h hpt
   unfold rangeT Selection.range
   dsimp only
   rw [he', hs, hp]
-  simp only [Bool.and_false, Bool.or_false, Bool.false_eq_true, ite_false]
+  simp only [Bool.and_false, Bool.false_eq_true, ite_false]
   split
   · rfl
   · split
@@ -513,11 +499,11 @@ theorem rangeT_string_matches (strs : Value → List String) (mn mx : Option Str
     intro x hx
     cases mn <;> cases mx <;> simp at hx <;>
       first | exact ⟨_, hx⟩ | (rcases hx with hx | hx <;> exact ⟨_, hx⟩)
-  have h5 : ((mn.map Value.string).toList ++ (mx.map Value.string).toList).any isPt = false := by
-    simp only [List.any_eq_false]; intro x hx; obtain ⟨s, rfl⟩ := hstr x hx; simp [isPt]
   have h1 : ((mn.map Value.string).toList ++ (mx.map Value.string).toList).any
       (fun b => !isNumericKind b && !isStr b && !isPt b && b != Value.null) = false := by
     simp only [List.any_eq_false]; intro x hx; obtain ⟨s, rfl⟩ := hstr x hx; simp [isStr]
+  have h5 : ((mn.map Value.string).toList ++ (mx.map Value.string).toList).any isPt = false := by
+    simp only [List.any_eq_false]; intro x hx; obtain ⟨s, rfl⟩ := hstr x hx; simp [isPt]
   have h2 : ((mn.map Value.string).toList ++ (mx.map Value.string).toList).any (fun b => b == Value.null) = false := by
     simp only [List.any_eq_false]; intro x hx; obtain ⟨s, rfl⟩ := hstr x hx; simp
   have h3 : ((mn.map Value.string).toList ++ (mx.map Value.string).toList).any isNumericKind = false := by
@@ -552,7 +538,7 @@ theorem rangeT_string_matches (strs : Value → List String) (mn mx : Option Str
 theorem rangeT_mixed (x : Value) (s : String) (hx : isNumericKind x = true) (a b : Bool) :
     rangeT (some x) (some (.string s)) a b = some SelT.empty ∧
     rangeT (some (.string s)) (some x) a b = some SelT.empty := by
-  cases x <;> simp_all [rangeT, isNumericKind, isStr, isPt]
+  cases x <;> simp_all [rangeT, isNumericKind, isStr]
 
 /-- **`'s' IN n.v` selects exactly the lists holding `'s'`.** -/
 theorem listsHoldingT_string_matches (strs : Value → List String) (s : String) (v : Value) :
@@ -570,8 +556,19 @@ theorem beq_dec_comm (a b : Nat) : (a == b) = decide (b = a) := by
   · subst h; simp
   · simp [h, Ne.symm h]
 
-theorem pushEq_spec (strs : Value → List String) :
-    ∀ (vs : List Value) (acc acc' : List Nat × List String × List Nat),
+theorem geoIn_ofKeys (l : List Nat) (v : Value) :
+    geoIn (KeySet.ofKeys l) v = (match v with | .point (some k) => decide (k ∈ l) | _ => false) := by
+  cases v with
+  | point k => cases k <;> simp [geoIn, ofKeys_contains]
+  | _ => rfl
+
+theorem geoIn_cell (c : Option Nat) (v : Value) :
+    geoIn (c.elim .empty KeySet.point) v = (match v with | .point (some k) => decide (k ∈ c.toList) | _ => false) := by
+  cases v with
+  | point k => cases k <;> cases c <;> simp [geoIn, Option.elim, KeySet.contains, beq_dec_comm]
+  | _ => cases c <;> rfl
+
+theorem pushEq_spec (strs : Value → List String) : ∀ (vs : List Value) (acc acc' : List Nat × List String × List Nat),
     pushEq vs acc = some acc' → ∀ v,
       (eqSel acc').matches strs v = ((eqSel acc).matches strs v || vs.any (fun b => eqMatches strs b v))
   | [], acc, acc', h, v => by simp [pushEq] at h; subst h; simp
@@ -590,20 +587,19 @@ theorem pushEq_spec (strs : Value → List String) :
       apply key ks (ss ++ [s]) cs (by simpa [pushEq] using h)
       simp only [eqSel, hsc, eqMatches, equalT, Option.any_some]
       cases v with
-      | point a o k => cases k <;> simp [tagIn, StrSel.contains, isScalarIn_empty, geoIn_empty, geoIn, KeySet.contains]
+      | point k => cases k <;> simp [tagIn, isScalarIn_empty, geoIn_empty, geoIn, KeySet.contains]
       | _ => simp [tagIn, StrSel.contains, isScalarIn_empty, geoIn_empty, geoIn, Bool.or_assoc]
-    | point la lo k =>
-      apply key ks ss (cs ++ k.toList) (by simpa [pushEq] using h)
-      simp only [eqSel, hsc, eqMatches, equalT, Option.any_some]
+    | point c =>
+      apply key ks ss (cs ++ c.toList) (by simpa [pushEq] using h)
+      simp only [eqSel, hsc, eqMatches, equalT, Option.any_some, geoIn_ofKeys, geoIn_cell]
       cases v with
-      | point la' lo' k' =>
-        cases k' with
-        | none => simp [geoIn, isScalarIn_eq, KeySet.matchesValue, encodeNumeric, tagIn, cellOf]
-        | some k' =>
-          simp only [geoIn, isScalarIn_empty, tagIn_none, ofKeys_contains, List.mem_append, cellOf]
-          cases k <;> simp [KeySet.contains, tagIn, isScalarIn_eq, KeySet.matchesValue, encodeNumeric,
-            beq_dec_comm, Bool.or_assoc] <;> (cases decide (k' ∈ cs) <;> simp)
-      | _ => simp [geoIn, tagIn, tagIn_none, isScalarIn_empty, cellOf, StrSel.none, StrSel.contains]
+      | point k =>
+        cases k with
+        | none => simp [isScalarIn_empty, tagIn]
+        | some k =>
+          simp only [List.mem_append, isScalarIn_empty, tagIn_none, Bool.false_or, Bool.or_false]
+          by_cases h1 : k ∈ cs <;> by_cases h2 : k ∈ c.toList <;> simp [h1, h2]
+      | _ => simp [isScalarIn_empty, tagIn_none]
     | null =>
       apply key ks ss cs (by simpa [pushEq, isNumericKind] using h)
       simp [eqMatches, equalT, isNumericKind, empty_matches]
@@ -614,11 +610,10 @@ theorem pushEq_spec (strs : Value → List String) :
       cases hv : encodeNumeric v with
       | none => simp
       | some k =>
-        have hg : geoIn (KeySet.ofKeys cs) v = false := by
-          cases v <;> simp_all [encodeNumeric, geoIn]
-        simp only [Option.any_some, ofKeys_contains, List.mem_append, pointKeys, hg, Bool.or_false]
+        simp only [Option.any_some, ofKeys_contains, List.mem_append, pointKeys]
         cases encodeNumeric _ <;> simp [KeySet.contains] <;>
-          (cases decide (k ∈ ks) <;> cases tagIn (StrSel.set ss) v <;> simp [beq_dec_comm])
+          (cases decide (k ∈ ks) <;> cases tagIn (StrSel.set ss) v <;> cases geoIn (KeySet.ofKeys cs) v <;>
+            simp [beq_dec_comm])
     | _ => simp [pushEq, isNumericKind] at h
 
 theorem pushEq_none_iff : ∀ (vs : List Value) (acc : List Nat × List String × List Nat),
@@ -627,13 +622,12 @@ theorem pushEq_none_iff : ∀ (vs : List Value) (acc : List Nat × List String �
   | b :: vs, (ks, ss, cs) => by
     cases b <;> simp [pushEq, isNumericKind, equalT, pushEq_none_iff vs]
 
-theorem eqSel_nil_matches (strs : Value → List String) (v : Value) :
-    (eqSel ([], [], [])).matches strs v = false := by
+theorem eqSel_nil_matches (strs : Value → List String) (v : Value) : (eqSel ([], [], [])).matches strs v = false := by
   have : isScalarIn (KeySet.ofKeys []) v = false := by
     simp [isScalarIn_eq, KeySet.matchesValue]; cases encodeNumeric v <;> simp [ofKeys_contains]
   have hg : geoIn (KeySet.ofKeys []) v = false := by
-    cases v with
-    | point a o k => cases k <;> simp [geoIn, ofKeys_contains]
+    rw [geoIn_ofKeys]; cases v with
+    | point k => cases k <;> simp
     | _ => rfl
   simp [eqSel, SelT.matches, Scalars.contains, this, hg, tagIn]; cases v <;> simp [tagIn, StrSel.contains]
 
@@ -658,8 +652,7 @@ def memberValuesT : List IndexQuery → List Value
   | [] => []
   | m :: ms => (disjMemberValues m).getD [] ++ memberValuesT ms
 
-theorem disjGoT_spec (strs : Value → List String) :
-    ∀ (ms : List IndexQuery) (acc acc' : List Nat × List String × List Nat),
+theorem disjGoT_spec (strs : Value → List String) : ∀ (ms : List IndexQuery) (acc acc' : List Nat × List String × List Nat),
     disjGoT ms acc = some acc' → ∀ v,
       (eqSel acc').matches strs v = ((eqSel acc).matches strs v || (memberValuesT ms).any (fun b => eqMatches strs b v))
   | [], acc, acc', h, v => by simp [disjGoT] at h; subst h; simp [memberValuesT]
@@ -725,10 +718,15 @@ theorem andT_matches (strs : Value → List String) (hs : StrsOk strs) (a b : Se
       cases v with
       | string s =>
         simp only [isScalarIn_string, tagIn, intersect_contains, geoIn]; simp
-      | point a o k =>
+      | point k =>
         cases k with
-        | none => simp [isScalarIn_eq, KeySet.matchesValue, encodeNumeric, tagIn, geoIn]
-        | some k => simp [isScalarIn_eq, KeySet.matchesValue, encodeNumeric, tagIn, geoIn, keyset_and_contains]
+        | none => simp [tagIn, geoIn]
+        | some k =>
+          have hp : isScalarIn sa.numeric (.point (some k)) = false := by
+            simp [isScalarIn_eq, KeySet.matchesValue, encodeNumeric]
+          have hq : isScalarIn sb.numeric (.point (some k)) = false := by
+            simp [isScalarIn_eq, KeySet.matchesValue, encodeNumeric]
+          simp [tagIn, geoIn, hp, hq, keyset_and_contains]
       | _ => simp [tagIn, geoIn]
     | listsHolding f r =>
       simp only [SelT.and, empty_matches]
@@ -826,120 +824,16 @@ def listsT (ix : NumericIndex) (tagLists : String → List Nat) : ColumnKey → 
   | .encoded k => ix.listsHolding k
   | .tag s => tagLists s
 
-/-- The geo key of a stored point (`GeoIndex::key_of`), `none` for anything else. -/
-def geoKey : Value → Option Nat
-  | .point _ _ k => k
-  | _ => Option.none
-
-theorem geoIn_eq (ks : KeySet) (v : Value) :
-    geoIn ks v = ((geoKey v).map ks.contains).getD false := by
-  cases v with
-  | point a o k => cases k <;> rfl
-  | _ => rfl
-
-theorem scalars_geo_matches (strs : Value → List String) (g : KeySet) (v : Value) :
-    SelT.matches strs (.scalars ⟨.empty, StrSel.none, g⟩) v = geoIn g v := by
-  simp [SelT.matches, Scalars.contains, isScalarIn_empty, tagIn_none]
-
-/-- **`n.v = p` on a point (#2527) selects exactly the points in `p`'s grid cell** (the same Morton key):
-    `p` itself among them, so no equal point is lost; a point with a NaN coordinate (no key) selects
-    nothing, as it equals nothing. The planner's retained filter drops the cell's other points. -/
-theorem equalT_point_matches (strs : Value → List String) (a o : Nat) (k : Option Nat) (v : Value) :
-    ∃ sel, equalT (.point a o k) = some sel ∧
-      sel.matches strs v = (k.isSome && geoKey v == k) := by
-  refine ⟨_, rfl, ?_⟩
-  rw [scalars_geo_matches]
-  cases k with
-  | none => cases v with
-    | point _ _ k' => cases k' <;> rfl
-    | _ => rfl
-  | some c =>
-    cases v with
-    | point _ _ k' =>
-      cases k' with
-      | none => rfl
-      | some d =>
-        simp only [cellOf, geoIn, geoKey, KeySet.contains, Option.isSome_some, Bool.true_and]
-        rw [Bool.eq_iff_iff]; simp only [beq_iff_eq, Option.some.injEq]; exact ⟨fun h => h.symm, fun h => h.symm⟩
-    | _ => rfl
-
-/-- Hence an equal point (same coordinates, so the same key) is always selected. -/
-theorem equalT_point_self (strs : Value → List String) (a o c : Nat) :
-    ∃ sel, equalT (.point a o (some c)) = some sel ∧ sel.matches strs (.point a o (some c)) = true := by
-  obtain ⟨sel, h, hm⟩ := equalT_point_matches strs a o (some c) (.point a o (some c))
-  exact ⟨sel, h, by simp [hm, geoKey]⟩
-
-/-- **A range on point bounds (#2527) selects every point with a key** (`KeySet::Range(0, u64::MAX)`:
-    a Morton key is a `u64`), narrowed by the retained filter. -/
-theorem rangeT_point (strs : Value → List String) (mn mx : Option Value) (a b : Bool)
-    (hpt : ∀ x ∈ mn.toList ++ mx.toList, isPt x = true) (hne : mn.toList ++ mx.toList ≠ []) (v : Value) :
-    ∃ sel, rangeT mn mx a b = some sel ∧
-      sel.matches strs v = ((geoKey v).map (fun k => decide (k ≤ u64Max))).getD false := by
-  have hx : ∀ x ∈ mn.toList ++ mx.toList,
-      isNumericKind x = false ∧ isStr x = false ∧ x ≠ Value.null := by
-    intro x hx'
-    have := hpt x hx'
-    cases x <;> simp_all [isPt, isNumericKind, isStr]
-  obtain ⟨y, hy⟩ := List.exists_mem_of_ne_nil _ hne
-  have h1 : (mn.toList ++ mx.toList).any (fun b => !isNumericKind b && !isStr b && !isPt b && b != Value.null) = false := by
-    rw [List.any_eq_false]; intro x hx'; simp [hpt x hx']
-  have h2 : (mn.toList ++ mx.toList).any (fun b => b == Value.null) = false := by
-    rw [List.any_eq_false]; intro x hx'; simp [(hx x hx').2.2]
-  have h3 : (mn.toList ++ mx.toList).any isNumericKind = false := by
-    rw [List.any_eq_false]; intro x hx'; simp [(hx x hx').1]
-  have h4 : (mn.toList ++ mx.toList).any isStr = false := by
-    rw [List.any_eq_false]; intro x hx'; simp [(hx x hx').2.1]
-  have h5 : (mn.toList ++ mx.toList).any isPt = true := List.any_eq_true.mpr ⟨y, hy, hpt y hy⟩
-  refine ⟨.scalars ⟨.empty, StrSel.none, .range 0 u64Max⟩, ?_, ?_⟩
-  · simp [rangeT, h1, h2, h3, h4, h5]
-  · rw [scalars_geo_matches, geoIn_eq]
-    cases geoKey v <;> simp [KeySet.contains]
-
-/-- `distance(n.v, c) < r` with a `NULL` operand answers empty. -/
-theorem withinT_null (c r : Value) (h : c = .null ∨ r = .null) : withinT c r = some SelT.empty := by
-  rcases h with rfl | rfl <;> simp [withinT]
-
-/-- A centre that is neither `NULL` nor a point declines (the scan is not used). -/
-theorem withinT_not_point (c r : Value) (hc : c ≠ .null) (hp : isPt c = false) (hr : r ≠ .null) :
-    withinT c r = Option.none := by
-  cases c <;> simp_all [withinT, isPt]
-
-/-- **`distance(n.v, centre) < radius` (#2527) selects exactly the points whose key lies in a window of
-    the cover of the disk** (`cover_of`, abstract: the proof that the cover holds every point of the disk
-    is geometry, NOT COVERED). A radius that is not a number answers empty. -/
-theorem withinT_point_matches (strs : Value → List String) (lat lon : Nat) (k : Option Nat) (r : Value)
-    (f : Nat) (hr : r = .float f ∨ ∃ i, r = .int i ∧ f = i64ToF64 i) (v : Value) :
-    ∃ sel, withinT (.point lat lon k) r = some sel ∧
-      sel.matches strs v =
-        ((geoKey v).map (fun key => (coverOf lat lon f).any (fun w => decide (w.1 ≤ key ∧ key ≤ w.2)))).getD false := by
-  rcases hr with rfl | ⟨i, rfl, rfl⟩ <;>
-  · refine ⟨_, by simp [withinT]; rfl, ?_⟩
-    rw [scalars_geo_matches, geoIn_eq]
-    cases geoKey v <;> simp [ofWindows_contains]
-
-theorem withinT_other_radius (lat lon : Nat) (k : Option Nat) (r : Value) (hr : r ≠ .null)
-    (hn : ∀ f, r ≠ .float f) (hi : ∀ i, r ≠ .int i) : withinT (.point lat lon k) r = some SelT.empty := by
-  cases r <;> simp_all [withinT]
-
-/-- `GeoIndex::scalars` (`geo.rs`): `docs_in` over the geo tree `gt` of `(Morton key, doc)` entries,
-    the same cursor code as the numeric kind's (`NumericIndex.lookup` on a tree, `WindowIter` for
-    `Windows`). -/
-def geoLookup (gt : List Nat) (ks : KeySet) : List Nat := (NumericIndex.mk gt []).lookup ks
-
-/-- `RangeIndex::rows` on scalars (#2527): one stream per kind whose share is not empty, in the order
-    numeric, tag, geo; none is the numeric kind's empty read, one is that stream, more are chained
-    (`DistinctIter::disjoint`: a scalar is of one kind, so they share no doc). -/
-def scalarStreams (ix : NumericIndex) (gt : List Nat) (tagScalars : StrSel → List Nat) (sc : Scalars) :
-    List (List Nat) :=
-  (if sc.numeric == .empty then [] else [ix.lookup sc.numeric]) ++
-    (if sc.tag.isEmpty then [] else [tagScalars sc.tag]) ++
-    (if sc.geo == .empty then [] else [geoLookup gt sc.geo])
-
-/-- `RangeIndex::lookup`. `tagScalars` is `TagIndex::scalars`; `gt` is the geo kind's tree. -/
-def lookupT (ix : NumericIndex) (gt : List Nat) (tagScalars : StrSel → List Nat) (tagLists : String → List Nat) :
-    SelT → List Nat
+/-- `RangeIndex::lookup`. A scalar share that is empty is not read; with both shares the two streams
+    are chained (`DistinctIter::disjoint`: a scalar is of one kind, so they share no doc).
+    `tagScalars` is `TagIndex::scalars`. -/
+def lookupT (ix : NumericIndex) (tagScalars : StrSel → List Nat) (tagLists : String → List Nat)
+    (geoScalars : KeySet → List Nat) : SelT → List Nat
   | .scalars sc =>
-    match scalarStreams ix gt tagScalars sc with
+    let streams := (if sc.numeric == .empty then [] else [ix.lookup sc.numeric]) ++
+      (if sc.tag.isEmpty then [] else [tagScalars sc.tag]) ++
+      (if sc.geo == .empty then [] else [geoScalars sc.geo])
+    match streams with
     | [] => ix.lookup .empty
     | [s] => s
     | ss => ss.flatten
@@ -948,55 +842,120 @@ def lookupT (ix : NumericIndex) (gt : List Nat) (tagScalars : StrSel → List Na
       if found.isEmpty then found else (listsT ix tagLists e).filter (fun d => found.contains d))
       (listsT ix tagLists first)
 
-/-- **On a lifted (numeric) selection, `lookup` is the old `lookupSel`**, whatever the tag and geo kinds
-    hold: every theorem about the numeric lookup (`lookupSel_fromEntries`, ...) describes the new code. -/
-theorem lookupT_lift (ix : NumericIndex) (gt : List Nat) (ts : StrSel → List Nat) (tl : String → List Nat)
-    (s : Selection) : lookupT ix gt ts tl (lift s) = ix.lookupSel s := by
+/-- **On a lifted (numeric) selection, `lookup` is the old `lookupSel`**, whatever the tag and geo
+    kinds hold: every theorem about the numeric lookup (`lookupSel_fromEntries`, ...) describes the new code. -/
+theorem lookupT_lift (ix : NumericIndex) (ts : StrSel → List Nat) (tl : String → List Nat)
+    (gs : KeySet → List Nat) (s : Selection) :
+    lookupT ix ts tl gs (lift s) = ix.lookupSel s := by
   cases s with
   | scalars ks =>
-    simp only [lift, lookupT, scalarStreams, NumericIndex.lookupSel, StrSel.none, StrSel.isEmpty,
-      List.isEmpty_nil]
+    simp only [lift, lookupT, NumericIndex.lookupSel, StrSel.none, StrSel.isEmpty, List.isEmpty_nil]
     cases h : ks == KeySet.empty
     · simp
-    · simp only [beq_iff_eq] at h; subst h; simp
+    · simp at h; subst h; simp
   | listsHolding f r =>
     simp only [lift, lookupT, NumericIndex.lookupSel, NumericIndex.lookupLists, List.foldl_map, listsT]
 
-/-- **A scalar lookup returns the numeric, tag and geo shares' docs**, each read only when it can hold
-    one (`tagScalars` of an empty `StrSel` is empty, and the empty `KeySet` reads nothing). -/
-theorem lookupT_scalars_mem (ix : NumericIndex) (gt : List Nat) (ts : StrSel → List Nat) (tl : String → List Nat)
-    (sc : Scalars) (hT : sc.tag.isEmpty = true → ts sc.tag = [])
-    (hN : ix.lookup .empty = []) (d : Nat) :
-    d ∈ lookupT ix gt ts tl (.scalars sc) ↔
-      d ∈ ix.lookup sc.numeric ∨ d ∈ ts sc.tag ∨ d ∈ geoLookup gt sc.geo := by
-  have hG : geoLookup gt .empty = [] := by
-    simp [geoLookup, NumericIndex.lookup, NumericIndex.empty, tRange_empty]
-  have hflat : d ∈ lookupT ix gt ts tl (.scalars sc) ↔ ∃ s ∈ scalarStreams ix gt ts sc, d ∈ s := by
-    simp only [lookupT]
-    split
-    · rename_i h; simp [h, hN]
-    · rename_i s h; simp [h]
-    · simp [List.mem_flatten]
-  rw [hflat]
-  simp only [scalarStreams]
-  by_cases hn : sc.numeric = KeySet.empty <;> by_cases hg : sc.geo = KeySet.empty <;>
-    cases ht : sc.tag.isEmpty <;> simp [hn, hg, hT, ht, hN, hG]
+/-- **A scalar lookup returns the numeric, tag and geo shares' docs** (`DistinctIter::disjoint` chains
+    them: a scalar is of one kind), each read only when it can hold one. -/
+theorem lookupT_scalars_mem (ix : NumericIndex) (ts : StrSel → List Nat) (tl : String → List Nat)
+    (gs : KeySet → List Nat) (sc : Scalars) (hT : sc.tag.isEmpty = true → ts sc.tag = [])
+    (hN : sc.numeric = .empty → ix.lookup sc.numeric = []) (hG : sc.geo = .empty → gs sc.geo = []) (d : Nat) :
+    d ∈ lookupT ix ts tl gs (.scalars sc) ↔ d ∈ ix.lookup sc.numeric ∨ d ∈ ts sc.tag ∨ d ∈ gs sc.geo := by
+  have hG' : sc.geo = .empty → gs .empty = [] := fun h => by have := hG h; rwa [h] at this
+  have hN' : sc.numeric = .empty → ix.lookup .empty = [] := fun h => by have := hN h; rwa [h] at this
+  simp only [lookupT]
+  cases hn : (sc.numeric == KeySet.empty) <;> cases ht : sc.tag.isEmpty <;> cases hg : (sc.geo == KeySet.empty) <;>
+    simp only [beq_iff_eq, beq_eq_false_iff_ne] at hn hg
+  · simp [hn, ht, hg]
+  · simp [hn, ht, hg, hG' hg]
+  · simp [hn, ht, hg, hT ht]
+  · simp [hn, ht, hg, hT ht, hG' hg]
+  · simp [hn, ht, hg, hN' hn]
+  · simp [hn, ht, hg, hN' hn, hG' hg]
+  · simp [hn, ht, hg, hN' hn, hT ht]
+  · simp [hn, ht, hg, hN' hn, hT ht, hG' hg]
 
-/-- **A point column read with a cell set finds exactly the docs stored under a key the set holds** —
-    `Windows` (a distance's cell cover, `WindowIter`) included. -/
-theorem geoLookup_mem (gt : List Nat) (ks : KeySet) (id : Nat) (hid : id < W) :
-    id ∈ geoLookup gt ks ↔ ∃ k, enc k id ∈ gt ∧ ks.contains k = true :=
-  lookup_mem (NumericIndex.mk gt []) ks id hid
+/-! ## The geo share (#2527) -/
 
-/-- **`rows_at(Geo, k)` (#2527): `geo.scalars(KeySet::Point(k))`, the docs stored under exactly `k`.** -/
-theorem geoLookup_point_mem (gt : List Nat) (k id : Nat) (hid : id < W) :
-    id ∈ geoLookup gt (.point k) ↔ enc k id ∈ gt := by
-  rw [geoLookup_mem gt _ id hid]
-  constructor
-  · rintro ⟨k', h, hc⟩
-    simp only [KeySet.contains, beq_iff_eq] at hc
-    subst hc; exact h
-  · intro h; exact ⟨k, h, by simp [KeySet.contains]⟩
+/-- **`n.v = p` selects exactly the points with `p`'s Morton key** — every point equal to `p` (equal
+    coordinates, equal key), and no number, string or list; the retained Filter drops the other
+    points of the cell. -/
+theorem equalT_point_matches (strs : Value → List String) (k : Nat) (v : Value) :
+    ∃ sel, equalT (.point (some k)) = some sel ∧ (sel.matches strs v = true ↔ v = .point (some k)) := by
+  refine ⟨_, rfl, ?_⟩
+  cases v with
+  | point j =>
+    cases j with
+    | none => simp [SelT.matches, Scalars.contains, isScalarIn_empty, tagIn_none, geoIn, Option.elim]
+    | some j =>
+      simp only [SelT.matches, Scalars.contains, isScalarIn_empty, tagIn_none, geoIn, Option.elim,
+        KeySet.contains, Bool.false_or, beq_iff_eq, Value.point.injEq, Option.some.injEq]
+      exact ⟨fun h => h.symm, fun h => h.symm⟩
+  | _ => simp [SelT.matches, Scalars.contains, isScalarIn_empty, tagIn_none, geoIn, Option.elim]
+
+/-- **A point with no key (`NaN` coordinates) selects nothing**: it equals no point. -/
+theorem equalT_point_nan : equalT (.point Option.none) = some SelT.empty := rfl
+
+/-- **`p IN n.v` declines** (`Kind::Geo` has no array tree), so a list of points is answered by a scan. -/
+theorem listsHoldingT_point (k : Option Nat) : listsHoldingT (.point k) = Option.none := rfl
+
+/-- **Point bounds select every point** (and nothing else): the Morton key does not follow Cypher's
+    point order, so a range over points reads the whole geo kind and the Filter decides. -/
+theorem rangeT_point (mn mx : Option Value) (a b : Bool)
+    (hpt : ∀ x ∈ mn.toList ++ mx.toList, isPt x = true) (hne : mn.isSome ∨ mx.isSome) :
+    rangeT mn mx a b = some (.scalars ⟨.empty, StrSel.none, .range 0 (W - 1)⟩) := by
+  have hall : ∀ x ∈ mn.toList ++ mx.toList, ∃ k, x = .point k := by
+    intro x hx; have := hpt x hx; cases x <;> simp_all [isPt]
+  have h1 : (mn.toList ++ mx.toList).any (fun b => !isNumericKind b && !isStr b && !isPt b && b != Value.null)
+      = false := by
+    simp only [List.any_eq_false]; intro x hx; obtain ⟨k, rfl⟩ := hall x hx; simp [isPt]
+  have h2 : (mn.toList ++ mx.toList).any (fun b => b == Value.null) = false := by
+    simp only [List.any_eq_false]; intro x hx; obtain ⟨k, rfl⟩ := hall x hx; simp
+  have h3 : (mn.toList ++ mx.toList).any isNumericKind = false := by
+    simp only [List.any_eq_false]; intro x hx; obtain ⟨k, rfl⟩ := hall x hx; simp [isNumericKind]
+  have h4 : (mn.toList ++ mx.toList).any isStr = false := by
+    simp only [List.any_eq_false]; intro x hx; obtain ⟨k, rfl⟩ := hall x hx; simp [isStr]
+  have h5 : (mn.toList ++ mx.toList).any isPt = true := by
+    cases mn <;> cases mx <;> simp_all
+  simp only [rangeT, h1, h2, h3, h4, h5]; rfl
+
+/-- **Point and number (or string) bounds select nothing**: Cypher orders a point only with points. -/
+theorem rangeT_point_mixed (k : Option Nat) (x : Value) (hx : isNumericKind x = true ∨ isStr x = true)
+    (a b : Bool) :
+    rangeT (some (.point k)) (some x) a b = some SelT.empty ∧
+    rangeT (some x) (some (.point k)) a b = some SelT.empty := by
+  rcases hx with hx | hx <;> cases x <;> simp_all [rangeT, isNumericKind, isStr, isPt]
+
+/-- **`distance(n.v, c) < r` selects exactly the points whose key lies in a window of the cover**
+    of the disk (`cover_of`, abstract); the retained Filter computes the distance. -/
+theorem withinT_matches (strs : Value → List String) (k : Option Nat) (r : Value)
+    (hr : (∃ i, r = .int i) ∨ (∃ x, r = .float x)) (v : Value) :
+    ∃ sel, withinT (.point k) r = some sel ∧
+      (sel.matches strs v = true ↔
+        ∃ j, v = .point (some j) ∧ ∃ w ∈ coverOf (.point k) r, w.1 ≤ j ∧ j ≤ w.2) := by
+  have hsel : withinT (.point k) r =
+      some (.scalars ⟨.empty, StrSel.none, KeySet.ofWindows (coverOf (.point k) r)⟩) := by
+    rcases hr with ⟨i, rfl⟩ | ⟨x, rfl⟩ <;> rfl
+  refine ⟨_, hsel, ?_⟩
+  cases v with
+  | point j =>
+    cases j with
+    | none => simp [SelT.matches, Scalars.contains, isScalarIn_empty, tagIn_none, geoIn]
+    | some j =>
+      simp only [SelT.matches, Scalars.contains, isScalarIn_empty, tagIn_none, geoIn, ofWindows_contains,
+        Bool.false_or]
+      simp [KeySet.contains]
+  | _ => simp [SelT.matches, Scalars.contains, isScalarIn_empty, tagIn_none, geoIn]
+
+/-- **A `NULL` centre or radius selects nothing; a radius that is not a number selects nothing; a
+    centre that is not a point declines** (the planner keeps the Filter). -/
+theorem withinT_null (c r : Value) (h : c = .null ∨ r = .null) : withinT c r = some SelT.empty := by
+  rcases h with rfl | rfl <;> simp [withinT]
+
+theorem withinT_not_point (c r : Value) (hc : ∀ k, c ≠ .point k) (hn : c ≠ .null) (hr : r ≠ .null) :
+    withinT c r = Option.none := by
+  cases c <;> simp_all [withinT]
 
 end Tag
 end NI

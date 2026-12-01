@@ -70,7 +70,7 @@ No. The `next` loops that pack expanded rows into output batches emit every row 
 | `run_complete` | The variable-length frame machine yields every frame's items | `VarLenGlue.lean` |
 | `labelIdScan_correct` | The label + id-range scan returns exactly labelled ∩ range | `Scans.lean` |
 | `canUse_inListV_eq_or`, `canUseE_inListV_eq_or` | An `IN` list reaches the index on the same terms as the `Or` of `Equal`s it replaced (non-empty, every member indexable), so `IN [NULL]` still falls back | `IndexScan.lean` |
-| `inListItems_default`, `inListItems_native_keeps`, `inListItems_native_unservable(E)` | The `IN` list arm is unchanged without `index-falkordb`; with it (#2527) points are kept and a member no kind holds keeps the list whole, which then falls back to a scan | `IndexScan.lean` |
+| `canUse_point`, `canUse_pt`, `canUseE_pt` | #2527: in the RediSearch build a point equality, range or `IN` member is not sent to the index (`holds_point_keys`), and a `distance()` circle reaching past ±85.05° scans (`serves_radius`) | `IndexScan.lean` |
 | `scanRow_spec`, `edgeRow_sound`, `orient_length` | Index scans are sound pre-filters, honour bound endpoints, and read undirected edges both ways | `IndexScan.lean` |
 | `dedupRows_keys_nodup`, `dedupRows_keys_complete` | The bidirectional dedup keeps unique keys and never loses a key (the bugs are in *which* key) | `BidirDedup.lean` |
 | `edgeVerdict_eq_filterEval` | A variable-length edge filter answers every evaluated value exactly as `FilterOp` does, by `StreamOps.filterEval` (non-boolean is a type error) | `VarLen.lean` |
@@ -87,7 +87,7 @@ The hypotheses are `src ≠ dst` (the cycle case is checked on examples only), `
 
 ## Bugs found
 
-Every bug was reproduced against a live server and compared with C before it was recorded, except #3372, whose C baseline is taken from the issue report (see [`../FINDINGS.md`](../FINDINGS.md)). The Rust repros are in `graph/tests/lean_ops_traverse.rs`, kept locally and not committed.
+Every bug was reproduced against a live server and compared with C before it was recorded. The Rust repros are in `graph/tests/lean_ops_traverse.rs`, kept locally and not committed.
 
 | # | Theorem (counterexample) | What it means | Status |
 |---|---|---|---|
@@ -95,10 +95,9 @@ Every bug was reproduced against a live server and compared with C before it was
 | W2-traverse-2 | `drops_outer_rows`, `three_hops_collide`, `batch_split_changes_result` | The dedup for chained anonymous undirected hops (`cond_traverse.rs`) ignores other columns, keys on an intermediate node at 3+ hops, and resets per batch. `UNWIND [1,2] AS x MATCH (a)-[]-()-[]-(b)`: Rust 5 rows, C 10; a 3-hop star: Rust 7, C 12 | **Open** |
 | W2-traverse-3 | `bidir_collapse_duplicates_pair`, `expandInto_bidir_collapse_two_rows` | An undirected anonymous hop collapses per direction, not per pair. With `a→b`, `b→a`, `a→b`, `MATCH (a)-[]-(b) RETURN a.id, b.id`: Rust 4 rows, C 2 | **Open** |
 | W2-binder-1 | none here (see `proofs/binder`) | Consecutive MATCH clauses are merged into one pattern by the parser, so relationship uniqueness spans both. `MATCH (a)-[r]->(b) MATCH (c)-[q]->(b)`: Rust 2 rows, C 4 | **Open** |
-| #3372 | `bug3372_slot_reuse_drops_rows`, `bug3372_split_product_zero`, `bug3372_aggregate_leaks_preprojection_slot`, `bug3372_shift_probes` | After `WITH c, count(*) AS k`, Aggregate re-binds `c` at its pre-projection slot (`aggregate.rs:1187-1196`); the binder numbers each scope from 0, so the next MATCH's fresh `d` gets the same slot and CondTraverse treats it as already bound to `c` (`cond_traverse.rs:648-652`, `:771-777`). The issue's `sum(in2 * out2)` is 0 (expected 4; C's 4 is the figure from the issue report, not re-run here); the property a fix must establish is `ScopedRow` (`scoped_inputRow` shows it suffices) | **Open** |
 | #3451 | `bug3451_main_violates`, `bug3451_cycle_not_reversed` | PathBuilder infers a var-length segment's direction by comparing its first node with the previous path node (`path_builder.rs:102-110`); on a cycle they are equal, so an incoming `(a)<-[:R*3..3]-(a)` on `0→1→2→0` comes out `[0,1,2,0]`/`[1,2,3]` instead of `[0,2,1,0]`/`[3,2,1]` (C: `[0,2,1,0]`/`[1,2,3]`: right nodes, but its relationship list is also in the wrong order). Property `PathFollowsPattern`; main is right on non-cyclic walks (`vltMain_follows_of_ne`), the plan-time direction flag fixes it (`vltFix_follows`) | **Open** |
 | W2-traverse-11 | `EIP.bug_condTraverse_matches_doomed_edge`, `bug_condTraverse_main_violates` (property `LiveCondTraverse`) | `cond_traverse.rs` never reads `Pending`, so with one endpoint unbound (`MATCH (a:A) DETACH DELETE a MERGE (a)-[r:R]->(x:B)`) CondTraverse matches the doomed edge of a pending-deleted node; ExpandInto does not (`expandIntoP_live`) | **Open** |
-| W2-index-3 | `IndexScan.evalIQ_inList` | `IN [date, 2]` on an indexed property drops the non-scalar member before the index is asked | **Open** in the default build; not in an `index-falkordb` build since #2527 (`inListItems_native_keeps`, `inListItems_native_unservable`) |
+| W2-index-3 | `IndexScan.evalIQ_inList` | `IN [date, 2]` on an indexed property drops the non-scalar member before the index is asked | **Open** |
 
 ### Shared with C, not filed as Rust bugs
 
@@ -127,7 +126,7 @@ Every bug was reproduced against a live server and compared with C before it was
 | `IndexScan.lean` | Node and edge index scans under the `IndexSound` contract, fulltext and vector scans, undirected edge orientation |
 | `PathVlt.lean` | PathBuilder's `Value::Path` branch (splicing a var-length segment, reversed for `<-`); property `PathFollowsPattern` and the #3451 counterexample |
 | `ExpandIntoPending.lean` | ExpandInto with pending deletes; property `LiveExpandInto`, proved for main |
-| `SlotFeed.lean` | How an Aggregate output row feeds a later CondTraverse across `WITH`: binder slot ids, the Aggregate row, the endpoint reads; property `ScopedRow` and the #3372 counterexamples |
+| `SlotFeed.lean` | How an Aggregate output row feeds a later CondTraverse across `WITH`: binder slot ids, the Aggregate row, the endpoint reads; property `ScopedRow`, met since #3579 (`aggRow_scoped`), and the #3372 query re-checked (`fixed3579_*`) |
 | `Drive.lean` | The emitter-driven `next` loops and LIMIT propagation |
 | `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
 
@@ -148,7 +147,7 @@ Every operator file under `runtime/ops/` in scope is fully PROVEN (no FFI rows a
 - **`cond_traverse.rs` since #3492:** `delta_lmxm_into` is proved (`UnionGlue.deltaInto_eff`: `F * (A1 + .. + Ak)` on the pattern, via `GBWDelta.deltaLmxm_eff`); the iterator builders and the `UnionIter` merge (`UnionStream.drain_spec`) are modelled and proved. The batched path's one-hop theorems still take `MxmSpec` for the multiply.
 - **`algo_procedures.rs`, `eval.rs` (since 2026-11-22):** config parsing, the path comparator, `to_numeric_value`, `edge_numeric_attr`, `far_endpoint`, `node_successors`, the Dijkstra heap order, `build_path_batch` and the two registrations are PROVEN (`AlgoPaths`); `eval_shortest_path` is PROVEN as glue (`EvalSP`, the search is a parameter).
 - **Also PROVEN since the second pass:** `record_found_path` (`RecordFound`), `run_path_algo` (`RunAlgo`, glue over the searches), `NeighborIter::{new,new_reversed,neighbors}` (`NeighborIter`, relative to the matrices they read).
-- **The four path searches are PROVEN (2026-11-22, third pass):** `bfs_find_bound` (`BfsFind`: `None` iff unreachable within `max_len`; the bound is the fold over a shortest simple walk), `dijkstra_single_path` (`Dijkstra`: valid simple walk, cost = left fold, finite weight, any heap; f64 optimality is not provable because `+` is not associative, so optimality is `DijkstraNat.dijkstraNat_spec`, the same algorithm over `Nat`), `enumerate_paths` (`Enum`: the iterative stack loop equals the recursive DFS; `EnumSpec`: sound, and exact for a bound-preserving recorder), and `bfs_shortest_path` (`BidirBfs`: the stop rule returns a shortest path, `Null` only when none within `max_level`). `AlgoSearch` instantiates them at `node_successors` and `RunAlgo.runAlgo_ok_good` gives the end-to-end statement for `run_path_algo`; `BspWire` adds the `min_hops` filter. Scope notes are in COVERAGE.tsv.
+- **The five path searches are PROVEN (2026-11-22, third pass; `bfs_single_path` added for #4013):** `bfs_find_bound` (`BfsFind`: `None` iff unreachable within `max_len`; the bound is the fold over a shortest simple walk), `dijkstra_single_path` (`Dijkstra`: valid simple walk, cost = left fold, finite weight, any heap; f64 optimality is not provable because `+` is not associative, so optimality is `DijkstraNat.dijkstraNat_spec`, the same algorithm over `Nat`), `enumerate_paths` (`Enum`: the iterative stack loop equals the recursive DFS; `EnumSpec`: sound, and exact for a bound-preserving recorder), `bfs_shortest_path` (`BidirBfs`: the stop rule returns a shortest path, `Null` only when none within `max_level`), and `bfs_single_path` (`BfsSingle`: the unweighted `run_path_algo` fast path; a simple walk with the fewest edges, for source ≠ target and a finished run, a simple walk with the fewest edges, `Ok(None)` only when unreachable; side choice as in the Rust (`fwdFirst`), for any degree estimates; `AlgoSearch.bspR_valid`/`bspR_opt`, whose premise that the backward relationship lists are the converse of the forward ones `BfsGraph` proves over graph_queries' `get_node_relationships_by_type`: `bspG_valid`/`bspG_opt`). `AlgoSearch` instantiates them at `node_successors` and `RunAlgo.runAlgo_ok_good` gives the end-to-end statement for `run_path_algo`; `BspWire` adds the `min_hops` filter. Scope notes are in COVERAGE.tsv.
 
 `bash proofs/coverage.sh` counts each function once, in its best bucket across all projects.
 
@@ -159,7 +158,7 @@ Every operator file under `runtime/ops/` in scope is fully PROVEN (no FFI rows a
 - **Emission order.** Iterator `seek` is modelled as a filter of the full pair list, and the order rows come out in (stack vs recursion, `swap_remove`) is not modelled. The theorems are about which rows come out and how many.
 - **`get_nodes`** (label-matrix intersection) is assumed to return ids in ascending order.
 - **allShortestPaths cycles.** Minimality and completeness are proven for source ≠ destination only; the cycle order is checked on examples.
-- **`shortestPath()` and the `algo.*` path procedures** are tested against C, not proven.
+- **Path search limits.** The searches' `check_timeout` / `check_mem_capacity` errors are not modelled (fuel stands in for them), so the path-search theorems above cover finished runs; what a run cut short by a limit returns is tested against C, not proven.
 - **RediSearch.** Index scans are proven under `IndexSound` (the index returns exactly the label's nodes that satisfy the query), which is an assumption about RediSearch.
 - **Batch packing.** Record caps, OPTIONAL null padding and the emitter loops are modelled at row level; how rows are packed into columnar batches is proven in `proofs/columnar`.
 

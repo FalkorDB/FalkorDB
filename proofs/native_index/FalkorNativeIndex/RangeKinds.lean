@@ -2,52 +2,48 @@ import FalkorNativeIndex.Tag
 import FalkorNativeIndex.Memory
 
 /-!
-# `RangeIndex` over its three kinds (#3738, #2527, `range.rs`)
+# `RangeIndex` over its kinds (#3738, #2527, `range.rs`)
 
-Since #3738 `RangeIndex { numeric: NumericIndex, tag: TagIndex }`, and since #2527 also
-`geo: GeoIndex` (`geo.rs`: points keyed by the Morton code of their grid cell, `GeoIndex::key_of`,
-in one tree of `(key, doc)` tuples). Each whole-column operation runs the numeric kind, then the tag
-kind, then the geo kind (`let Self { numeric, tag, geo } = self`):
+Since #3738 `RangeIndex { numeric: NumericIndex, tag: TagIndex }` and each of its whole-column
+operations runs the numeric kind, then the tag kind, then (#2527) the geo kind
+(`let Self { numeric, tag, geo } = self`):
 `new` (`Default`), `for_each_stored_key`, `push_encoded`, `add_encoded`, `remove_encoded`,
 `is_empty`, `memory_usage`. `EncodedTuples` carries the numeric kinds' `u64` tuples (`by_kind`) and
-the tag kinds' string tuples (`tags`), and the geo kind's `u64` tuples (`by_kind[Geo]`); `sort_dedup`
-sorts `by_kind` (numeric and geo).
+the tag kinds' string tuples (`tags`); `sort_dedup` sorts only `by_kind`, the geo share included.
+
+The geo kind (`geo.rs` `GeoIndex`) is one tree of `(Morton key, doc)` tuples, modelled as the numeric
+trees are (`addTree` = `add_sorted`, `removeTree` = `remove_sorted`); a point stores its key
+(`GeoIndex::key_of`, `none` for `NaN`), nothing else does.
 
 The numeric kind is the existing `NumericIndex` model. The tag trees (`StrTree`) are not modelled
 (their `tag.rs` rows are NOT COVERED), so the tag kind's operations are parameters, as in
 `TagSel.lookupT`. Proven: each operation is the old numeric model on the numeric share, so every
 numeric theorem (`addEncoded_spec`, `removeEncoded_spec`, `isEmpty_spec`, `pushStored_scalar`, …)
-still describes it, and the tag and geo kinds add exactly their own shares. The geo tree is modelled
-like a numeric tree (`addTree`/`removeTree`, the same `add_sorted`/`remove_sorted`).
+still describes it, and the tag and geo kinds add exactly their own shares.
 -/
 
 namespace NI
 namespace RangeKinds
 
-/-- `EncodedTuples` (`numeric.rs`): the numeric kinds' tuples, the tag kinds' tuples and the geo
-    kind's tuples. -/
+/-- `EncodedTuples` (`numeric.rs`): the numeric kinds' tuples and the tag kinds' tuples. -/
 structure Buf where
   num : EncodedTuples
   tag : List (String × Nat)
   tagArray : List (String × Nat)
-  geo : List Nat := []
+  /-- `by_kind[Geo]` (#2527): `enc key doc` per tuple. -/
+  geo : List Nat
 
-/-- `RangeIndex { numeric, tag, geo }` (`range.rs`), the tag kind's state `T` left abstract, the geo
-    kind its tree of encoded `(key, doc)` tuples. -/
+/-- `RangeIndex { numeric, tag, geo }` (`range.rs`), the tag kind's state `T` left abstract. -/
 structure RangeK (T : Type) where
   numeric : NumericIndex
   tag : T
-  geo : List Nat := []
+  /-- `GeoIndex { tree }` (#2527). -/
+  geo : List Nat
 
 variable {T : Type}
 
-/-- `RangeIndex::new` (`Default`): every kind empty. -/
+/-- `RangeIndex::new` (`Default`): both kinds empty. -/
 def new (tagNew : T) : RangeK T := ⟨NumericIndex.new, tagNew, []⟩
-
-/-- `GeoIndex::key_of`: a point's Morton key, `none` for a `NaN` coordinate or a non-point. -/
-def geoKeyOf : Value → Option Nat
-  | .point _ _ k => k
-  | _ => none
 
 /-- The tag kind's stored keys (`TagIndex::for_each_stored_key`): a parameter. -/
 abbrev TagKeys := Value → List (Tag.KeyKind × String)
@@ -57,12 +53,17 @@ def liftKind : KeyKind → Tag.KeyKind
   | .scalar => .scalar
   | .array => .array
 
+/-- `GeoIndex::key_of` (#2527): a point's Morton key; `none` for a `NaN` point or any other value. -/
+def geoKey : Value → Option Nat
+  | .point k => k
+  | _ => none
+
 /-- `RangeIndex::for_each_stored_key`: the numeric kind's keys (`ColumnKey::Encoded`), then the
-    tag kind's (`ColumnKey::Tag`), then the geo kind's (`GeoIndex::for_each_stored_key`). -/
+    tag kind's (`ColumnKey::Tag`). -/
 def storedKeys (tagKeys : TagKeys) (v : Value) : List (Tag.KeyKind × Tag.ColumnKey) :=
   (forEachStoredKey v).map (fun kk => (liftKind kk.1, .encoded kk.2)) ++
     (tagKeys v).map (fun kk => (kk.1, .tag kk.2)) ++
-    (geoKeyOf v).toList.map (fun k => (.geo, .encoded k))
+    (geoKey v).toList.map (fun k => (.geo, .encoded k))
 
 /-- `EncodedTuples::push` of one stored key. -/
 def pushKey (b : Buf) (id : Nat) : Tag.KeyKind × Tag.ColumnKey → Buf
@@ -77,8 +78,7 @@ def pushKey (b : Buf) (id : Nat) : Tag.KeyKind × Tag.ColumnKey → Buf
 def pushEncoded (tagKeys : TagKeys) (v : Value) (id : Nat) (b : Buf) : Buf :=
   (storedKeys tagKeys v).foldl (fun o kk => pushKey o id kk) b
 
-/-- `RangeIndex::add_encoded`: `sort_dedup` (the numeric and geo shares), then each kind's
-    `add_encoded`. -/
+/-- `RangeIndex::add_encoded`: `sort_dedup` (the numeric share), then each kind's `add_encoded`. -/
 def addEncoded (tagAdd : T → Buf → T) (r : RangeK T) (b : Buf) : RangeK T × Buf :=
   let b := { b with num := b.num.sortDedup, geo := sortDedup b.geo }
   (⟨r.numeric.addTrees b.num, tagAdd r.tag b, addTree r.geo b.geo⟩, b)
@@ -89,8 +89,7 @@ def removeEncoded (tagRemove : T → Buf → T) (r : RangeK T) (b : Buf) : Range
   (⟨r.numeric.removeTrees b.num, tagRemove r.tag b, removeTree r.geo b.geo⟩, b)
 
 /-- `RangeIndex::is_empty`: no tuple in any kind. -/
-def isEmpty (tagEmpty : T → Bool) (r : RangeK T) : Bool :=
-  r.numeric.isEmpty && tagEmpty r.tag && r.geo.isEmpty
+def isEmpty (tagEmpty : T → Bool) (r : RangeK T) : Bool := r.numeric.isEmpty && tagEmpty r.tag && tIsEmpty r.geo
 
 /-- `RangeIndex::memory_usage`: every kind's heap bytes, `ht` a tree's `heap_bytes`. -/
 def memoryUsage (ht : List Nat → Nat) (tagMem : T → Nat) (r : RangeK T) : Nat :=
@@ -123,36 +122,13 @@ private theorem foldl_pushKey_tags_num (id : Nat) :
 private theorem foldl_pushKey_num_tag (id : Nat) :
     ∀ (l : List (KeyKind × Nat)) (b : Buf),
       (l.foldl (fun o kk => pushKey o id (liftKind kk.1, .encoded kk.2)) b).tag = b.tag ∧
-      (l.foldl (fun o kk => pushKey o id (liftKind kk.1, .encoded kk.2)) b).tagArray = b.tagArray ∧
-      (l.foldl (fun o kk => pushKey o id (liftKind kk.1, .encoded kk.2)) b).geo = b.geo
-  | [], _ => ⟨rfl, rfl, rfl⟩
+      (l.foldl (fun o kk => pushKey o id (liftKind kk.1, .encoded kk.2)) b).tagArray = b.tagArray
+  | [], _ => ⟨rfl, rfl⟩
   | (k, n) :: l, b => by
     simp only [List.foldl_cons]
     have := foldl_pushKey_num_tag id l (pushKey b id (liftKind k, .encoded n))
-    rw [this.1, this.2.1, this.2.2]
-    cases k <;> exact ⟨rfl, rfl, rfl⟩
-
-private theorem foldl_pushKey_tags_geo (id : Nat) :
-    ∀ (l : List (Tag.KeyKind × String)) (b : Buf),
-      (l.foldl (fun o kk => pushKey o id (kk.1, .tag kk.2)) b).geo = b.geo
-  | [], _ => rfl
-  | (k, s) :: l, b => by
-    simp only [List.foldl_cons]
-    rw [foldl_pushKey_tags_geo id l]
-    cases k <;> rfl
-
-private theorem foldl_pushKey_geo (id : Nat) :
-    ∀ (l : List Nat) (b : Buf),
-      (l.foldl (fun o k => pushKey o id (.geo, .encoded k)) b).num = b.num ∧
-      (l.foldl (fun o k => pushKey o id (.geo, .encoded k)) b).tag = b.tag ∧
-      (l.foldl (fun o k => pushKey o id (.geo, .encoded k)) b).tagArray = b.tagArray ∧
-      (l.foldl (fun o k => pushKey o id (.geo, .encoded k)) b).geo = b.geo ++ l.map (fun k => enc k id)
-  | [], _ => by simp
-  | k :: l, b => by
-    simp only [List.foldl_cons]
-    have := foldl_pushKey_geo id l (pushKey b id (.geo, .encoded k))
-    rw [this.1, this.2.1, this.2.2.1, this.2.2.2]
-    simp [pushKey]
+    rw [this.1, this.2]
+    cases k <;> exact ⟨rfl, rfl⟩
 
 private theorem foldl_pushKey_tags (id : Nat) :
     ∀ (l : List (Tag.KeyKind × String)) (b : Buf),
@@ -166,6 +142,36 @@ private theorem foldl_pushKey_tags (id : Nat) :
     have := foldl_pushKey_tags id l (pushKey b id (k, .tag s))
     rw [this.1, this.2]
     cases k <;> simp [pushKey]
+
+private theorem foldl_pushKey_num_geo (id : Nat) :
+    ∀ (l : List (KeyKind × Nat)) (b : Buf),
+      (l.foldl (fun o kk => pushKey o id (liftKind kk.1, .encoded kk.2)) b).geo = b.geo
+  | [], _ => rfl
+  | (k, n) :: l, b => by
+    simp only [List.foldl_cons]
+    rw [foldl_pushKey_num_geo id l]
+    cases k <;> rfl
+
+private theorem foldl_pushKey_tags_geo (id : Nat) :
+    ∀ (l : List (Tag.KeyKind × String)) (b : Buf),
+      (l.foldl (fun o kk => pushKey o id (kk.1, .tag kk.2)) b).geo = b.geo
+  | [], _ => rfl
+  | (k, s) :: l, b => by
+    simp only [List.foldl_cons]
+    rw [foldl_pushKey_tags_geo id l]
+    cases k <;> rfl
+
+private theorem foldl_pushKey_geo (id : Nat) :
+    ∀ (l : List Nat) (b : Buf),
+      let r := l.foldl (fun o k => pushKey o id (.geo, .encoded k)) b
+      r.num = b.num ∧ r.tag = b.tag ∧ r.tagArray = b.tagArray ∧ r.geo = b.geo ++ l.map (fun k => enc k id)
+  | [], _ => by simp
+  | k :: l, b => by
+    simp only [List.foldl_cons]
+    have := foldl_pushKey_geo id l (pushKey b id (.geo, .encoded k))
+    simp only at this
+    rw [this.1, this.2.1, this.2.2.1, this.2.2.2]
+    simp [pushKey]
 
 /-- **The numeric share of `push_encoded` is the old `pushStored`** (so `pushStored_scalar` /
     `pushStored_array` still describe it): the tag kind's keys never touch it. -/
@@ -184,15 +190,15 @@ theorem pushEncoded_tag (tagKeys : TagKeys) (v : Value) (id : Nat) (b : Buf) :
   simp only [pushEncoded, storedKeys, List.foldl_append, List.foldl_map]
   rw [(foldl_pushKey_geo id _ _).2.1, (foldl_pushKey_geo id _ _).2.2.1,
     (foldl_pushKey_tags id _ _).1, (foldl_pushKey_tags id _ _).2,
-    (foldl_pushKey_num_tag id _ _).1, (foldl_pushKey_num_tag id _ _).2.1]
+    (foldl_pushKey_num_tag id _ _).1, (foldl_pushKey_num_tag id _ _).2]
   exact ⟨rfl, rfl⟩
 
-/-- **The geo share of `push_encoded` (#2527): one `(key, id)` tuple for a point with a key**
-    (`GeoIndex::for_each_stored_key`), nothing for any other value or a `NaN` point. -/
+/-- **The geo share of `push_encoded` (#2527): one `(key, id)` for a point with a key**, nothing for
+    any other value (a list of points included). -/
 theorem pushEncoded_geo (tagKeys : TagKeys) (v : Value) (id : Nat) (b : Buf) :
-    (pushEncoded tagKeys v id b).geo = b.geo ++ (geoKeyOf v).toList.map (fun k => enc k id) := by
+    (pushEncoded tagKeys v id b).geo = b.geo ++ (geoKey v).toList.map (fun k => enc k id) := by
   simp only [pushEncoded, storedKeys, List.foldl_append, List.foldl_map]
-  rw [(foldl_pushKey_geo id _ _).2.2.2, foldl_pushKey_tags_geo, (foldl_pushKey_num_tag id _ _).2.2]
+  rw [(foldl_pushKey_geo id _ _).2.2.2, foldl_pushKey_tags_geo, foldl_pushKey_num_geo]
 
 /-- `for_each_stored_key`'s numeric keys are exactly the old ones (`forEachStoredKey_scalar/_array`). -/
 theorem storedKeys_encoded (tagKeys : TagKeys) (v : Value) (k : KeyKind) (n : Nat) :
@@ -218,17 +224,6 @@ theorem addEncoded_numeric (tagAdd : T → Buf → T) (r : RangeK T) (b : Buf) :
     (addEncoded tagAdd r b).2.tag = b.tag ∧ (addEncoded tagAdd r b).2.tagArray = b.tagArray :=
   ⟨rfl, rfl, rfl, rfl, rfl⟩
 
-/-- **`add_encoded`'s geo kind (#2527) adds exactly the geo tuples**, sorted and deduplicated. -/
-theorem addEncoded_geo (tagAdd : T → Buf → T) (r : RangeK T) (b : Buf) (e : Nat) :
-    (e ∈ (addEncoded tagAdd r b).1.geo ↔ e ∈ r.geo ∨ e ∈ b.geo) ∧ Sorted (addEncoded tagAdd r b).2.geo := by
-  simp only [addEncoded, addTree_spec, (sortDedup_spec _).2]
-  exact ⟨trivial, (sortDedup_spec _).1⟩
-
-/-- **`remove_encoded`'s geo kind (#2527) removes exactly the geo tuples.** -/
-theorem removeEncoded_geo (tagRemove : T → Buf → T) (r : RangeK T) (b : Buf) (e : Nat) :
-    e ∈ (removeEncoded tagRemove r b).1.geo ↔ e ∈ r.geo ∧ e ∉ b.geo := by
-  simp only [removeEncoded, removeTree_spec, (sortDedup_spec _).2]
-
 /-- **`remove_encoded` is the old numeric `removeEncoded` on the numeric share.** -/
 theorem removeEncoded_numeric (tagRemove : T → Buf → T) (r : RangeK T) (b : Buf) :
     (removeEncoded tagRemove r b).1.numeric = (r.numeric.removeEncoded b.num).1 ∧
@@ -248,18 +243,21 @@ theorem removeEncoded_mem (tagRemove : T → Buf → T) (r : RangeK T) (b : Buf)
       e ∈ r.numeric.arrayTree ∧ e ∉ b.num.array) :=
   ⟨removeEncoded_spec r.numeric b.num e, removeEncoded_array_spec r.numeric b.num e⟩
 
-/-- **`is_empty` holds iff both numeric trees are empty, the tag kind is and (#2527) the geo tree is.** -/
+/-- **`add_encoded` / `remove_encoded` on the geo tree (#2527)**: the tree gains (loses) exactly the
+    batch's geo tuples. -/
+theorem addEncoded_geo (tagAdd : T → Buf → T) (r : RangeK T) (b : Buf) (e : Nat) :
+    e ∈ (addEncoded tagAdd r b).1.geo ↔ e ∈ r.geo ∨ e ∈ b.geo := by
+  simp only [addEncoded, addTree_spec, (sortDedup_spec _).2]
+
+theorem removeEncoded_geo (tagRemove : T → Buf → T) (r : RangeK T) (b : Buf) (e : Nat) :
+    e ∈ (removeEncoded tagRemove r b).1.geo ↔ e ∈ r.geo ∧ e ∉ b.geo := by
+  simp only [removeEncoded, removeTree_spec, (sortDedup_spec _).2]
+
+/-- **`is_empty` holds iff both numeric trees are empty, the tag kind is, and the geo tree is.** -/
 theorem isEmpty_iff (tagEmpty : T → Bool) (r : RangeK T) :
     isEmpty tagEmpty r = true ↔
       r.numeric.tree = [] ∧ r.numeric.arrayTree = [] ∧ tagEmpty r.tag = true ∧ r.geo = [] := by
-  simp only [isEmpty, Bool.and_eq_true, isEmpty_spec, List.isEmpty_iff, and_assoc]
-
-/-- A column holding a point is not empty (#2527), whatever its other kinds. -/
-theorem isEmpty_geo_nonempty (tagEmpty : T → Bool) (r : RangeK T) (h : r.geo ≠ []) :
-    isEmpty tagEmpty r = false := by
-  cases hg : r.geo with
-  | nil => exact absurd hg h
-  | cons _ _ => simp [isEmpty, hg]
+  simp [isEmpty, Bool.and_eq_true, isEmpty_spec, and_assoc, tIsEmpty]
 
 /-- A column holding a string is not empty, whatever its numeric trees: the old
     numeric-only `is_empty` would have said empty. -/
@@ -268,7 +266,7 @@ theorem isEmpty_tag_nonempty (tagEmpty : T → Bool) (r : RangeK T) (h : tagEmpt
   simp [isEmpty, h]
 
 /-- **`memory_usage` is the numeric kind's two trees (`memoryUsage_two_trees`) plus the tag kind's
-    plus (#2527) the geo tree's.** -/
+    plus the geo tree.** -/
 theorem memoryUsage_kinds (ht : List Nat → Nat) (tagMem : T → Nat) (r : RangeK T) :
     memoryUsage ht tagMem r = ht r.numeric.tree + ht r.numeric.arrayTree + tagMem r.tag + ht r.geo := by
   simp only [memoryUsage, memoryUsage_two_trees]
