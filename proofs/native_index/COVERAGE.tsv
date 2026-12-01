@@ -42,27 +42,30 @@ graph/src/index/falkordb/pending_writes.rs	PendingIndexWrites::drain	133	PROVEN	
 graph/src/index/falkordb/pending_writes.rs	PendingIndexWrites::clear	144	PROVEN	PendingIndexWrites.clear: clear_isEmpty
 graph/src/index/falkordb/pending_writes.rs	PendingIndexWrites::extend	150	PROVEN	PendingIndexWrites.extend/pushWrite: extend_log, extend_isSome, hmGet_pushWrite
 graph/src/index/falkordb/pending_writes.rs	last_write_wins	175	PROVEN	lastWriteWins (stable mergeSort): sortLog_filter, lwwGo_spec, lastWriteWins_spec, set_then_delete; #3738 (kind, ColumnKey, id) order (Tag.lean): lastWriteWinsT_spec, lwwGoT_spec, sortLogT_filter, string_last_change_wins
-graph/src/index/falkordb/graph_writes.rs	IndexedNames::new	54	NOT COVERED	new in the write-path fix (5f1c0b5d0e); write-hook pre-filter: skips entities under no indexed label, staged changes unchanged (for_each_stored_key emits nothing without a column). Left for the proof bot.
-graph/src/index/falkordb/graph_writes.rs	IndexedNames::has	75	NOT COVERED	new in the write-path fix (5f1c0b5d0e); write-hook pre-filter: skips entities under no indexed label, staged changes unchanged (for_each_stored_key emits nothing without a column). Left for the proof bot.
-graph/src/index/falkordb/graph_writes.rs	node_attrs_set	55	PROVEN	nodeAttrsSet: nodeAttrsSet_changes, nodeAttrsSet_miss, nodeAttrsSet_hit; the uniqueness premise (hash-map entity ids, unique attribute ids per list) is discharged for Pending's staged maps by Bridge.lean: nodeAttrsSet_hit_pending (from proofs/pending_commit PA.inv_huniq)
-graph/src/index/falkordb/graph_writes.rs	node_rows_set	91	PROVEN	nodeRowsSet/chunksExact: nodeRowsSet_changes, lastOp_ops
-graph/src/index/falkordb/graph_writes.rs	new_node_attrs	130	PROVEN	newNodeAttrs: newNodeAttrs_changes, newNodeAttrs_hit; premise discharged for Pending's new-node attribute maps: Bridge.lean newNodeAttrs_hit_pending (PA.inv_huniq)
-graph/src/index/falkordb/graph_writes.rs	bulk_node_attrs	158	PROVEN	bulkNodeAttrs: bulkNodeAttrs_changes, lastOp_ops
-graph/src/index/falkordb/graph_writes.rs	labels_added	186	PROVEN	labelsAdded: labelsAdded_changes, labelsAdded_hit
-graph/src/index/falkordb/graph_writes.rs	labels_product_added	203	PROVEN	labelsProductAdded: labelsProductAdded_changes, lastOp_ops
-graph/src/index/falkordb/graph_writes.rs	labels_removed	224	PROVEN	labelsRemoved: labelsRemoved_changes, labelsRemoved_hit
-graph/src/index/falkordb/graph_writes.rs	nodes_deleted	241	PROVEN	nodesDeleted: nodesDeleted_changes, nodesDeleted_hit, nodesDeleted_noadd
-graph/src/index/falkordb/graph_writes.rs	edge_attrs_set	275	PROVEN	edgeAttrsSet: edgeAttrsSet_spec, edgeAttrsSetWith_changes
-graph/src/index/falkordb/graph_writes.rs	edge_attrs_set_of_type	288	PROVEN	edgeAttrsSetOfType: edgeAttrsSet_spec, edgeAttrsSetWith_changes
-graph/src/index/falkordb/graph_writes.rs	edge_attrs_set_with	301	PROVEN	edgeAttrsSetWith/edgeTypeOf: edgeAttrsSetWith_changes, edgeAttrsSetWith_hit; premise discharged for Pending's existing-relationship attribute maps: Bridge.lean edgeAttrsSetWith_hit_pending (PA.inv_huniq)
-graph/src/index/falkordb/graph_writes.rs	new_edge_attrs	336	PROVEN	newEdgeAttrs: newEdgeAttrs_changes, lastOp_ops
-graph/src/index/falkordb/graph_writes.rs	bulk_edge_attrs	362	PROVEN	bulkEdgeAttrs: bulkEdgeAttrs_changes, lastOp_ops
-graph/src/index/falkordb/graph_writes.rs	edges_deleted	384	PROVEN	edgesDeleted: edgesDeleted_changes, edgesDeleted_hit, edgesDeleted_noadd
-graph/src/index/falkordb/graph_writes.rs	create_index	419	PROVEN	createIndex (each column created Building for the background builder, #2355): createIndex_entry, createIndex_not_ready, createIndex_nonrange, createIndex_fields
-graph/src/index/falkordb/graph_writes.rs	populate	522	PROVEN	populate: populate_builds (= buildInOneBatch), populate_skips; populate_eq_buildColumns (= buildColumns of the Range fields' attributes), so buildColumns_builds / _ready / _nodeScan_agrees hold for it
-graph/src/index/falkordb/graph_writes.rs	add_node_under_label	539	PROVEN	addNodeUnderLabel: addNodeUnderLabel_eq
-graph/src/index/falkordb/graph_writes.rs	remove_node_under_label	552	PROVEN	removeNodeUnderLabel: removeNodeUnderLabel_eq
-graph/src/index/falkordb/graph_writes.rs	node_label_ids_into	570	PROVEN	nodeLabelIdsInto: nodeLabelIdsInto_spec
+graph/src/index/falkordb/graph_writes.rs	Staging::new	58	NOT COVERED	the write hooks' shared preamble (review of #3738): stage() returns no changes when no column indexes the entity kind, else runs the hook with a Staging that knows which label/type ids have a column (one id lookup per column) and stages adds/removes through IndexChanges; staged changes unchanged
+graph/src/index/falkordb/graph_writes.rs	Staging::indexed	84	NOT COVERED	the write hooks' shared preamble (review of #3738): stage() returns no changes when no column indexes the entity kind, else runs the hook with a Staging that knows which label/type ids have a column (one id lookup per column) and stages adds/removes through IndexChanges; staged changes unchanged
+graph/src/index/falkordb/graph_writes.rs	Staging::name	92	NOT COVERED	the write hooks' shared preamble (review of #3738): stage() returns no changes when no column indexes the entity kind, else runs the hook with a Staging that knows which label/type ids have a column (one id lookup per column) and stages adds/removes through IndexChanges; staged changes unchanged
+graph/src/index/falkordb/graph_writes.rs	Staging::add	104	NOT COVERED	the write hooks' shared preamble (review of #3738): stage() returns no changes when no column indexes the entity kind, else runs the hook with a Staging that knows which label/type ids have a column (one id lookup per column) and stages adds/removes through IndexChanges; staged changes unchanged
+graph/src/index/falkordb/graph_writes.rs	Staging::remove	116	NOT COVERED	the write hooks' shared preamble (review of #3738): stage() returns no changes when no column indexes the entity kind, else runs the hook with a Staging that knows which label/type ids have a column (one id lookup per column) and stages adds/removes through IndexChanges; staged changes unchanged
+graph/src/index/falkordb/graph_writes.rs	Staging::node_under_label	129	PROVEN	addNodeUnderLabel/removeNodeUnderLabel (one method since the review of #3738; add selects which): addNodeUnderLabel_eq, removeNodeUnderLabel_eq
+graph/src/index/falkordb/graph_writes.rs	stage	148	NOT COVERED	the write hooks' shared preamble (review of #3738): stage() returns no changes when no column indexes the entity kind, else runs the hook with a Staging that knows which label/type ids have a column (one id lookup per column) and stages adds/removes through IndexChanges; staged changes unchanged
+graph/src/index/falkordb/graph_writes.rs	node_attrs_set	173	PROVEN	nodeAttrsSet: nodeAttrsSet_changes, nodeAttrsSet_miss, nodeAttrsSet_hit; the uniqueness premise (hash-map entity ids, unique attribute ids per list) is discharged for Pending's staged maps by Bridge.lean: nodeAttrsSet_hit_pending (from proofs/pending_commit PA.inv_huniq)
+graph/src/index/falkordb/graph_writes.rs	node_rows_set	210	PROVEN	nodeRowsSet/chunksExact: nodeRowsSet_changes, lastOp_ops
+graph/src/index/falkordb/graph_writes.rs	new_node_attrs	254	PROVEN	newNodeAttrs: newNodeAttrs_changes, newNodeAttrs_hit; premise discharged for Pending's new-node attribute maps: Bridge.lean newNodeAttrs_hit_pending (PA.inv_huniq)
+graph/src/index/falkordb/graph_writes.rs	bulk_node_attrs	290	PROVEN	bulkNodeAttrs: bulkNodeAttrs_changes, lastOp_ops
+graph/src/index/falkordb/graph_writes.rs	labels_added	322	PROVEN	labelsAdded: labelsAdded_changes, labelsAdded_hit
+graph/src/index/falkordb/graph_writes.rs	labels_product_added	338	PROVEN	labelsProductAdded: labelsProductAdded_changes, lastOp_ops
+graph/src/index/falkordb/graph_writes.rs	labels_removed	358	PROVEN	labelsRemoved: labelsRemoved_changes, labelsRemoved_hit
+graph/src/index/falkordb/graph_writes.rs	nodes_deleted	378	PROVEN	nodesDeleted: nodesDeleted_changes, nodesDeleted_hit, nodesDeleted_noadd
+graph/src/index/falkordb/graph_writes.rs	edge_attrs_set	417	PROVEN	edgeAttrsSet: edgeAttrsSet_spec, edgeAttrsSetWith_changes
+graph/src/index/falkordb/graph_writes.rs	edge_attrs_set_of_type	430	PROVEN	edgeAttrsSetOfType: edgeAttrsSet_spec, edgeAttrsSetWith_changes
+graph/src/index/falkordb/graph_writes.rs	edge_attrs_set_with	443	PROVEN	edgeAttrsSetWith/edgeTypeOf: edgeAttrsSetWith_changes, edgeAttrsSetWith_hit; premise discharged for Pending's existing-relationship attribute maps: Bridge.lean edgeAttrsSetWith_hit_pending (PA.inv_huniq)
+graph/src/index/falkordb/graph_writes.rs	new_edge_attrs	482	PROVEN	newEdgeAttrs: newEdgeAttrs_changes, lastOp_ops
+graph/src/index/falkordb/graph_writes.rs	bulk_edge_attrs	509	PROVEN	bulkEdgeAttrs: bulkEdgeAttrs_changes, lastOp_ops
+graph/src/index/falkordb/graph_writes.rs	edges_deleted	531	PROVEN	edgesDeleted: edgesDeleted_changes, edgesDeleted_hit, edgesDeleted_noadd
+graph/src/index/falkordb/graph_writes.rs	create_index	567	PROVEN	createIndex (each column created Building for the background builder, #2355): createIndex_entry, createIndex_not_ready, createIndex_nonrange, createIndex_fields
+graph/src/index/falkordb/graph_writes.rs	populate	670	PROVEN	populate: populate_builds (= buildInOneBatch), populate_skips; populate_eq_buildColumns (= buildColumns of the Range fields' attributes), so buildColumns_builds / _ready / _nodeScan_agrees hold for it
+graph/src/index/falkordb/graph_writes.rs	node_label_ids_into	691	PROVEN	nodeLabelIdsInto: nodeLabelIdsInto_spec
 graph/src/graph/graph.rs	apply_index_writes	3896	PROVEN	applyIndexWrites (with `G.place`: a node by id, an edge by its endpoints, None once deleted): applyIndexWrites_spec, runUnit_spec, kind_place; since #3567 the closure is `BuildCursor::from_id`: Rebase.fromId_spec (= G.place)
 graph/src/graph/graph.rs	query_index_nodes	4225	PROVEN	queryIndexNumericNodes (raw docs mapped to NodeId, identity): queryIndexNumericNodes_spec, nodeScan_building_agrees
 graph/src/graph/graph.rs	query_index_edges	4243	PROVEN	queryIndexNumericEdges (endpoints from the edge_id reverse index; an unknown id skipped; a ScanFilter passes through): queryIndexNumericEdges_scan/_none, edgeScan_building_agrees
@@ -96,10 +99,10 @@ graph/src/index/falkordb/versioned.rs	IndexEntry::indexer_apply	402	PROVEN	Index
 graph/src/index/falkordb/versioned.rs	FalkorDbIndex::apply_indexer_batch	465	PROVEN	FalkorDbIndex.applyIndexerBatch: applyIndexerBatch_missing, indexerApply_idle/_building, entry_setEntry
 graph/src/index/falkordb/versioned.rs	Graph::indexer_prepare	478	PROVEN	G.indexerPrepare: prepareBatch_building, prepareBatch_idle; #3566: returns Option<PreparedBatch> (Some iff the index was Building = the bool before): Batch.V.applyBatch, fit_fresh
 graph/src/index/falkordb/versioned.rs	Graph::prepare_batch	760	PROVEN	G.prepareBatch: prepareBatch_building (reads from the cursor, applies to the same version), prepareBatch_idle (gone / Ready: nothing changes, false)
-graph/src/index/falkordb/graph_writes.rs	build_in_one_batch	437	PROVEN	buildInOneBatch: buildInOneBatch_entry (the column exists, is Ready, its index = from_entries of the live pairs; others untouched), scan_all
-graph/src/index/falkordb/graph_writes.rs	scan	601	PROVEN	scan: scan_sorted (sorted, unique), scan_kind (cursor kind kept), scan_all
-graph/src/index/falkordb/graph_writes.rs	scan_nodes	626	PROVEN	scanNodes: scanNodes_tuples, scanNodes_missing, scanNodes_below_cursor (read nodes = those that precede the returned cursor), scanNodes_all
-graph/src/index/falkordb/graph_writes.rs	scan_edges	662	PROVEN	scanEdges/edgeLoop: edgeLoop_spec (prefix read, a multi-edge pair never split), scanEdges_below_cursor, scanEdges_missing, scanEdges_all, edgeLoop_all
+graph/src/index/falkordb/graph_writes.rs	build_in_one_batch	585	PROVEN	buildInOneBatch: buildInOneBatch_entry (the column exists, is Ready, its index = from_entries of the live pairs; others untouched), scan_all
+graph/src/index/falkordb/graph_writes.rs	scan	709	PROVEN	scan: scan_sorted (sorted, unique), scan_kind (cursor kind kept), scan_all
+graph/src/index/falkordb/graph_writes.rs	scan_nodes	734	PROVEN	scanNodes: scanNodes_tuples, scanNodes_missing, scanNodes_below_cursor (read nodes = those that precede the returned cursor), scanNodes_all
+graph/src/index/falkordb/graph_writes.rs	scan_edges	770	PROVEN	scanEdges/edgeLoop: edgeLoop_spec (prefix read, a multi-edge pair never split), scanEdges_below_cursor, scanEdges_missing, scanEdges_all, edgeLoop_all
 graph/src/index/falkordb/numeric.rs	KeySet::distinct	57	PROVEN	KeySet.distinct: distinct_mem (sorted, same members), lookup_distinct_mem, keysOf_sorted
 graph/src/index/falkordb/numeric.rs	KeySet::contains	77	PROVEN	KeySet.contains/matchesValue (Keys = binary_search over a sorted list = membership): distinct_mem, keysOf_sorted, lookup_mem, lookup_fromEntries
 graph/src/index/falkordb/numeric.rs	NumericIndex::range_keys	204	PROVEN	rangeKeys/rangeBounds (checked_add/checked_sub branches): range_eq, range_keys, rangeBounds_eq
@@ -144,7 +147,7 @@ graph/src/index/falkordb/versioned.rs	Graph::rebase_onto_indexer_batches	664	PRO
 graph/src/index/falkordb/versioned.rs	Graph::overtaken_by_indexer_batches	676	PROVEN	Rebase.overtakenAny: overtakenAny_iff (a batch published since and a column overtaken), overtakenAny_no_batch
 graph/src/index/falkordb/versioned.rs	Graph::overtaken	692	PROVEN	Rebase.overtaken: overtaken_proj (same index, still Building, more batches), rebase_not_overtaken
 graph/src/index/falkordb/versioned.rs	Graph::rebase_index	711	PROVEN	Rebase.EN.rebase: rebase_not_overtaken, rebase_progress (the batches' generation, commit count and cursor are kept), rebase_keeps_writes, rebase_index_spec, rebase_inv (given Frame); the #3567 fix: rebased_commit_keeps_chain, rebased_batch_fits
-graph/src/index/falkordb/graph_writes.rs	entity_tuples	470	PROVEN	Rebase.entityTuples: entityTuples_spec (the tuple of each id whose label or type holds, none otherwise)
+graph/src/index/falkordb/graph_writes.rs	entity_tuples	618	PROVEN	Rebase.entityTuples: entityTuples_spec (the tuple of each id whose label or type holds, none otherwise)
 graph/src/graph/mvcc_graph.rs	MvccGraph::rebase_onto_indexer_batches	171	PROVEN	Rebase.mvccRebase: mvccRebase_noop (nothing overtaken: Ok, fork untouched), mvccRebase_unborrowed (an escalating writer's fork always succeeds), mvccRebase_borrowed_release/_debug (Err(Stale) / panic); V.rebased_keeps_data, V.rebased_not_stale (no data version change); the fork is now a plain Graph taken by &mut, so the borrowed arms (mvccRebase_borrowed_*) describe code that is gone and mvccRebase_noop/_unborrowed are the whole function
 graph/src/graph/graph.rs	Graph::build_place	3881	PROVEN	Rebase.BuildCursor.fromId (with the version's edge endpoints): fromId_spec
 graph/src/graph/graph.rs	Graph::create_cch_index	5324	PROVEN	Cch.graphCreateCchIndex: graphCreateCchIndex_panics (unimplemented!, #3212; nothing calls it)
