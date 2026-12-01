@@ -53,11 +53,6 @@
 // what T_NULL is
 #define SIVALUE_MIN_BYTES 4
 
-// flag bits this build understands (docs/effects-v3.md:104)
-// bit 0 = compressed; everything else is reserved and rejected
-#define FLAG_COMPRESSED 0x01
-#define FLAGS_KNOWN     0x01
-
 // defined with the DDL readers below; declared here because the record's free
 // path precedes them
 static void _IndexOptionsFree (EffectsV3IndexOptions *o) ;
@@ -1605,7 +1600,7 @@ static EffectsV3Status _ReadHeader
 	// being masked off: an old node meeting a future payload must fail loudly,
 	// because decoding the records anyway applies a prefix of something whose
 	// shape it does not know
-	if (flags & ~FLAGS_KNOWN) {
+	if (flags & ~EFFECTS_V3_KNOWN_FLAGS) {
 		return EFFECTS_V3_UNSUPPORTED_FLAGS ;
 	}
 
@@ -1712,7 +1707,7 @@ EffectsV3Status EffectsV3_ReaderOpen
 	// the stream rather than r->n, so pointing the stream at the plaintext
 	// makes them bound the inflated bytes by construction rather than by
 	// anyone remembering to update a length.
-	if (flags & FLAG_COMPRESSED) {
+	if (flags & EFFECTS_V3_FLAG_COMPRESSED) {
 		// the fault is deliberately discarded: this file has no
 		// RedisModule_Log calls by design and must not acquire one, because
 		// that symbol is a function pointer unset until module init and the
