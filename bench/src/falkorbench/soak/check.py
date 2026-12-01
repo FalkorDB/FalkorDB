@@ -89,6 +89,12 @@ FAILURE_ONLY = frozenset(
     }
 )
 
+# Ops whose throughput counts failures the engine is expected to raise (s05 `graph_copy_fork_fail`
+# is the C engine's "could not fork" on GRAPH.COPY): a higher count is not more work done, so
+# these are never judged as throughput. Named in the scenario's op list; add one here when a
+# scenario returns an op for a failure it counts rather than for work it did.
+FAILURE_COUNT_OPS = frozenset({"graph_copy_fork_fail"})
+
 # A known flaky check the candidate broke every time it was checked, at least this many times
 # in every run, is a total breakage: the release gate counts it (README "Known flaky checks").
 ALWAYS_BROKEN_MIN_CHECKS = 10
@@ -195,6 +201,7 @@ def ops_of(summary: dict) -> dict[str, dict]:
                 "p99_ms": finite(d.get("p99_ms")),
                 "throughput": d.get("throughput_ops_s") or 0.0,
                 "ok": (d.get("count") or 0) - (d.get("errors") or 0),
+                "count": d.get("count") or 0,
             }
     return out
 
@@ -279,7 +286,8 @@ def read_run(
 @dataclass
 class Row:
     """One comparison. `kind` says why a row is info: unconfirmed (a perf/timing signal not
-    confirmed by its re-run), incomplete (its re-run did not finish), tail (p99 shift); known
+    confirmed by its re-run), incomplete (its re-run did not finish), tail (p99 shift),
+    one-sided (an op only one side ran: not compared); known
     marks a KNOWN_FLAKY check. `introduced`, on a pass/fail row, is the release gate's answer
     when it differs from kit.introduced(). ok rows stay in raw/rows.csv only."""
 
@@ -410,6 +418,44 @@ def scenario_rows(scn: str, cand: list[Run], base: list[Run], perf_gate: bool) -
     return rows + _perf_rows(tag, cand, base, perf_gate)
 
 
+def _ran(op: dict) -> bool:
+    """The op was attempted at all. One that only errored still ran, and still compares."""
+    return op.get("count", op["ok"]) > 0
+
+
+def _one_sided_rows(tag: str, c_run: Run, b_run: Run) -> list[Row]:
+    """Info rows for ops that are not compared: one side never ran them, or they count
+    failures (FAILURE_COUNT_OPS). Same sample floors as a comparison: 200 baseline ops for
+    an op only on the baseline, 20 candidate ops for one only on the candidate."""
+    rows = []
+    for op in sorted(set(c_run.ops) | set(b_run.ops)):
+        c, b = c_run.ops.get(op), b_run.ops.get(op)
+        if b is not None and b["ok"] >= MIN_SAMPLES and (c is None or not _ran(c)):
+            side = "baseline"
+        elif c is not None and c["ok"] >= MIN_CAND_SAMPLES and (b is None or not _ran(b)):
+            side = "candidate"
+        else:
+            continue
+        note = f"only on the {side}"
+        if op in FAILURE_COUNT_OPS:
+            note += ", counts failures"
+        rows.append(
+            Row(
+                f"{tag} {op} ({note})",
+                "throughput",
+                c["throughput"] if c else 0.0,
+                b["throughput"] if b else 0.0,
+                None,
+                None,
+                "lower_is_worse",
+                "info",
+                kind="one-sided",
+                note=note,
+            )
+        )
+    return rows
+
+
 def _perf_crossings(c_run: Run, b_run: Run) -> dict[tuple[str, str], tuple]:
     """(op, metric) -> (candidate, baseline, ratio, threshold, direction, move, tail); move is
     kit.crossed's +1 worse / -1 better / 0, always 0 for p99 (tail says it shifted)."""
@@ -418,6 +464,8 @@ def _perf_crossings(c_run: Run, b_run: Run) -> dict[tuple[str, str], tuple]:
     # gated on the baseline's count: an op the candidate nearly stopped doing still compares
     for op in sorted(o for o, b in b_run.ops.items() if b["ok"] >= MIN_SAMPLES):
         c, b = c_run.ops.get(op, none), b_run.ops[op]
+        if op in FAILURE_COUNT_OPS or not _ran(c):
+            continue  # not throughput: see _one_sided_rows
         if c["ok"] >= MIN_CAND_SAMPLES and _ratio(c["p50_ms"], b["p50_ms"]) is not None:
             move = kit.crossed(c["p50_ms"], b["p50_ms"], P50_RATIO, P50_FLOOR_MS)
             out[(op, "p50_ms")] = (
@@ -515,7 +563,7 @@ def _perf_rows(tag: str, cand: list[Run], base: list[Run], perf_gate: bool) -> l
         elif move < 0:
             row.status = "improvement"
         rows.append(row)
-    return rows
+    return rows + _one_sided_rows(tag, cand[0], base[0])
 
 
 def move_size(r: Row) -> float:
@@ -532,7 +580,7 @@ def worst_first(rows: list[Row]) -> list[dict]:
     regressions and improvements by the size of the move, info rows unconfirmed first, then
     the rest, then p99 shifts. ok rows stay in raw/rows.csv."""
     size = move_size
-    rank = {"unconfirmed": 0, "incomplete": 0, "tail": 2}
+    rank = {"unconfirmed": 0, "incomplete": 0, "tail": 2, "one-sided": 2}
 
     def info_rank(r: Row):
         return (rank.get(r.kind, 1), -size(r))
