@@ -24,7 +24,8 @@
 //!
 //! On error or ROLLBACK, the Pending is simply dropped without applying.
 
-use std::{cell::RefCell, sync::Arc};
+use arcstr::ArcStr;
+use std::cell::RefCell;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -172,7 +173,7 @@ fn is_value_valid_for_index_lookup(value: &Value) -> bool {
 #[cfg(not(feature = "index-falkordb"))]
 fn redisearch_unique_query(
     indexed: bool,
-    properties: &[Arc<String>],
+    properties: &[ArcStr],
     values: Vec<Value>,
 ) -> Option<IndexQuery<Value>> {
     if !indexed || !values.iter().all(is_value_valid_for_index_lookup) {
@@ -214,10 +215,10 @@ fn redisearch_unique_query(
 /// live member of the label or type.
 #[allow(clippy::too_many_arguments)]
 fn unique_violated<Id, Q, L, S>(
-    properties: &[Arc<String>],
+    properties: &[ArcStr],
     members: impl Iterator<Item = Id>,
     affected: &RoaringTreemap,
-    attr: impl Fn(Id, &Arc<String>) -> Option<Value>,
+    attr: impl Fn(Id, &ArcStr) -> Option<Value>,
     is_candidate: impl Fn(Id) -> bool,
     query_for: impl Fn(Vec<Value>) -> Option<Q>,
     lookup: impl Fn(Q) -> L,
@@ -287,7 +288,7 @@ where
 #[derive(Debug, Clone)]
 pub(crate) struct CancelledRelationship {
     pub(crate) id: u64,
-    pub(crate) type_name: Arc<String>,
+    pub(crate) type_name: ArcStr,
     pub(crate) src: u64,
     pub(crate) dst: u64,
 }
@@ -313,9 +314,9 @@ pub struct Pending {
     /// them again would count one id twice and leave a gap the batch never
     /// fills.
     pub(crate) created_nodes: RoaringTreemap,
-    pub(crate) created_rels_by_type: FxHashMap<Arc<String>, Vec<(RelationshipId, NodeId, NodeId)>>,
+    pub(crate) created_rels_by_type: FxHashMap<ArcStr, Vec<(RelationshipId, NodeId, NodeId)>>,
     /// Reverse index: rel_id → type_name for O(1) existence/type lookups
-    pub(crate) created_rel_types: FxHashMap<RelationshipId, Arc<String>>,
+    pub(crate) created_rel_types: FxHashMap<RelationshipId, ArcStr>,
     /// The relationship ids this batch has reserved and not yet cancelled — the
     /// mirror of `created_nodes`.
     ///
@@ -668,7 +669,7 @@ impl Pending {
     pub fn update_node_attrs(
         &self,
         id: NodeId,
-        attrs: &mut OrderMap<Arc<String>, Value>,
+        attrs: &mut OrderMap<ArcStr, Value>,
         g: &Graph,
     ) {
         let added = self
@@ -883,7 +884,7 @@ impl Pending {
                 RelationshipId,
                 NodeId,
                 NodeId,
-                Arc<String>,
+                ArcStr,
                 Option<Vec<(u16, Value)>>,
             )>,
         ),
@@ -932,7 +933,7 @@ impl Pending {
             RelationshipId,
             NodeId,
             NodeId,
-            Arc<String>,
+            ArcStr,
             Option<Vec<(u16, Value)>>,
         )>,
         NodeOpError,
@@ -945,6 +946,13 @@ impl Pending {
                 }
             }
         }
+
+        // A cancelled edge still registers its type and reaches the replica as
+        // a create/delete pair, so its type must fit the endpoint index's type
+        // column exactly as a committed edge's does. Checked as a group, since
+        // each new type takes the next id, and before anything is undone, so a
+        // refusal leaves both sides as they were.
+        g.relationship_types_fit(rels.iter().map(|(_, _, _, t)| t.as_str()))?;
 
         let mut result = Vec::with_capacity(rels.len());
         for (rel_id, from, to, type_name) in rels {
@@ -993,7 +1001,7 @@ impl Pending {
         id: RelationshipId,
         from: NodeId,
         to: NodeId,
-        type_name: Arc<String>,
+        type_name: ArcStr,
     ) {
         self.created_rels_by_type
             .entry(type_name.clone())
@@ -1073,7 +1081,7 @@ impl Pending {
     pub fn update_relationship_attrs(
         &self,
         id: RelationshipId,
-        attrs: &mut OrderMap<Arc<String>, Value>,
+        attrs: &mut OrderMap<ArcStr, Value>,
         g: &Graph,
     ) {
         let added = self
@@ -1114,7 +1122,7 @@ impl Pending {
     pub fn get_relationship_type(
         &self,
         id: RelationshipId,
-    ) -> Option<Arc<String>> {
+    ) -> Option<ArcStr> {
         self.created_rel_types.get(&id).cloned()
     }
 
@@ -1260,7 +1268,7 @@ impl Pending {
     pub fn pending_indegree(
         &self,
         node_id: NodeId,
-        types: &[Arc<String>],
+        types: &[ArcStr],
     ) -> usize {
         if types.is_empty() {
             self.created_rels_by_type
@@ -1286,7 +1294,7 @@ impl Pending {
     pub fn pending_outdegree(
         &self,
         node_id: NodeId,
-        types: &[Arc<String>],
+        types: &[ArcStr],
     ) -> usize {
         if types.is_empty() {
             self.created_rels_by_type
@@ -1313,7 +1321,7 @@ impl Pending {
     pub fn pending_deleted_indegree(
         &self,
         node_id: NodeId,
-        types: &[Arc<String>],
+        types: &[ArcStr],
         g: &Graph,
     ) -> usize {
         self.deleted_relationships
@@ -1343,7 +1351,7 @@ impl Pending {
     pub fn pending_deleted_outdegree(
         &self,
         node_id: NodeId,
-        types: &[Arc<String>],
+        types: &[ArcStr],
         g: &Graph,
     ) -> usize {
         self.deleted_relationships
@@ -1395,7 +1403,7 @@ impl Pending {
         // the replica. Register it, as C does when the edge is created.
         // Once per type: a bulk cascade cancels many edges of the same few
         // types, and each lookup scans the schema.
-        let mut cancelled_types: FxHashSet<&Arc<String>> = FxHashSet::default();
+        let mut cancelled_types: FxHashSet<&ArcStr> = FxHashSet::default();
         for r in &self.cancelled_relationships {
             if cancelled_types.insert(&r.type_name) {
                 g.get_type_id_mut(&r.type_name);
@@ -2270,9 +2278,11 @@ mod native_unique_tests {
     use crate::graph::graphblas::test_init::ensure_init;
     use crate::index::falkordb::unique::fewest_candidates;
     use crate::index::index_docs::IndexDocs;
+    use std::iter::once;
+    use std::sync::Arc;
 
-    fn arc(s: &str) -> Arc<String> {
-        Arc::new(s.to_string())
+    fn arc(s: &str) -> ArcStr {
+        ArcStr::from(s)
     }
 
     fn string(s: &str) -> Value {
@@ -2340,7 +2350,7 @@ mod native_unique_tests {
         props: &[&str],
         values: &[Value],
     ) -> bool {
-        let props: Vec<Arc<String>> = props.iter().map(|p| arc(p)).collect();
+        let props: Vec<ArcStr> = props.iter().map(|p| arc(p)).collect();
         native_unique_query(&g.falkordb_index, entity, &arc(label), &props, values).is_some()
     }
 
@@ -2373,10 +2383,9 @@ mod native_unique_tests {
         );
     }
 
-    /// A numeric column does not index strings. It must decline one rather than answer "no
-    /// rows", which would accept the duplicate; the scan finds it.
+    /// A string is looked up in the column's tag kind, and the lookup finds the duplicate.
     #[test]
-    fn a_string_duplicate_on_a_numeric_column_is_found_by_the_scan() {
+    fn a_string_duplicate_is_found_by_the_native_lookup() {
         let mut g = graph();
         g.falkordb_index
             .create_column(EntityType::Node, &arc("U"), &arc("id"));
@@ -2388,7 +2397,7 @@ mod native_unique_tests {
                 &[("id", string("b"))],
             ],
         );
-        assert!(!looked_up(
+        assert!(looked_up(
             &g,
             EntityType::Node,
             "U",
@@ -2478,7 +2487,7 @@ mod native_unique_tests {
             &rows.iter().map(<[_; 2]>::as_slice).collect::<Vec<_>>(),
         );
         let read = |props: &[&str], values: &[Value]| -> usize {
-            let props: Vec<Arc<String>> = props.iter().map(|p| arc(p)).collect();
+            let props: Vec<ArcStr> = props.iter().map(|p| arc(p)).collect();
             let lookups = native_unique_query(
                 &g.falkordb_index,
                 EntityType::Node,
@@ -2514,11 +2523,12 @@ mod native_unique_tests {
     }
 
     /// Members whose lookups are the same read them once per check. No column answers for a
-    /// string today, so every member of a `(tenant, id)` key with string ids looks up only the
+    /// list as a scalar, so every member of a `(tenant, id)` key with list ids looks up only the
     /// tenant, whose column holds the whole label. The check compares each candidate with every
     /// member's key, so reading the tenant once covers them all.
     #[test]
     fn members_with_the_same_lookups_read_them_once() {
+        let list_id = |id: &str| Value::List(Arc::new(once(string(id)).collect()));
         let mut g = graph();
         for attr in ["tenant", "id"] {
             g.falkordb_index
@@ -2527,8 +2537,8 @@ mod native_unique_tests {
         // 50 nodes of tenant 7, a duplicate of the key of node 3, and one node of tenant 8.
         let rows: Vec<[(&str, Value); 2]> = (0..50)
             .chain([3])
-            .map(|i| [("tenant", Value::Int(7)), ("id", string(&format!("u{i}")))])
-            .chain([[("tenant", Value::Int(8)), ("id", string("u0"))]])
+            .map(|i| [("tenant", Value::Int(7)), ("id", list_id(&format!("u{i}")))])
+            .chain([[("tenant", Value::Int(8)), ("id", list_id("u0"))]])
             .collect();
         let ids = nodes(
             &mut g,
@@ -2541,7 +2551,7 @@ mod native_unique_tests {
                 EntityType::Node,
                 &arc("U"),
                 &props,
-                &[Value::Int(tenant), string(id)],
+                &[Value::Int(tenant), list_id(id)],
             )
             .expect("the tenant's column answers")
         };
