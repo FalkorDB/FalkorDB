@@ -601,18 +601,18 @@ impl<'b> PageTuples<'b> {
         &self.blob[start..self.pos]
     }
 
-    /// The current group's docs below `bound` as the page stores them, read past: how many, their
-    /// bytes, and the last of them.
+    /// The current group's docs below `bound` (all of them for `None`) as the page stores them,
+    /// read past: how many, their bytes, and the last of them.
     fn docs_below(
         &mut self,
-        bound: u64,
+        bound: Option<u64>,
     ) -> (usize, &'b [u8], u64) {
         let start = self.pos;
         let mut n = 0;
         while self.docs_left > 0 {
             let mut pos = self.pos;
             let doc = self.doc + get_varint(self.blob, &mut pos);
-            if doc >= bound {
+            if bound.is_some_and(|b| doc >= b) {
                 break;
             }
             (self.pos, self.doc) = (pos, doc);
@@ -627,16 +627,16 @@ impl<'b> PageTuples<'b> {
         (self.docs_left > 0).then(|| self.doc + get_varint(self.blob, &mut self.pos.clone()))
     }
 
-    /// Write the current group's docs below `bound` to `out`, copying their stored bytes where
-    /// `state` allows, and say where that leaves the merge.
+    /// Write the current group's docs below `bound` (all of them for `None`) to `out`, copying
+    /// their stored bytes where `state` allows, and say where that leaves the merge.
     fn carry_below(
         &mut self,
-        bound: u64,
+        bound: Option<u64>,
         state: Carry,
         out: &mut impl Sink,
     ) -> Carry {
         let state = match state {
-            Carry::Shifted => match self.peek_doc().filter(|&d| d < bound) {
+            Carry::Shifted => match self.peek_doc().filter(|&d| bound.is_none_or(|b| d < b)) {
                 Some(d) => {
                     self.group_doc();
                     out.tuple(&self.key, d);
@@ -724,7 +724,7 @@ fn merge(
                 .peek()
                 .filter(|(k, _)| k.as_bytes() == page.key())
                 .map(|(_, d)| *d);
-            state = page.carry_below(bound.unwrap_or(u64::MAX), state, out);
+            state = page.carry_below(bound, state, out);
             let Some(doc) = bound else { break };
             next_op(&mut ops);
             let present = page.peek_doc() == Some(doc);
@@ -1085,17 +1085,61 @@ mod tests {
     /// and end, repeat a tuple, add what is there and remove what is not, through both a single
     /// page and a packer. What the merge copies as stored must read back as what a model holds.
     #[test]
+    fn the_largest_doc_survives_a_merge_into_its_group() {
+        let page = encode(&[
+            Group {
+                key: b"x".to_vec(),
+                docs: vec![1, u64::MAX],
+            },
+            Group {
+                key: b"y".to_vec(),
+                docs: vec![3],
+            },
+        ]);
+        let tuples = |p: &StrLeaf| -> Vec<(Vec<u8>, Vec<u64>)> {
+            decode(&p.blob)
+                .into_iter()
+                .map(|g| (g.key, g.docs))
+                .collect()
+        };
+        let added = page.added(&[(ArcStr::from("x"), 2)]).expect("a new tuple");
+        assert_eq!(added.len(), 1);
+        assert_eq!(
+            tuples(&added[0]),
+            [
+                (b"x".to_vec(), vec![1, 2, u64::MAX]),
+                (b"y".to_vec(), vec![3])
+            ]
+        );
+        let removed = page
+            .removed(&[(ArcStr::from("x"), 1)])
+            .expect("a tuple that was there");
+        assert_eq!(
+            tuples(&removed),
+            [(b"x".to_vec(), vec![u64::MAX]), (b"y".to_vec(), vec![3])]
+        );
+    }
+
+    #[test]
     fn a_merge_matches_a_sorted_set() {
         use rand::rngs::StdRng;
         use rand::{RngExt, SeedableRng};
         use std::collections::BTreeSet;
         let mut rng = StdRng::seed_from_u64(7);
         let keys = ["a", "ab", "abc", "b", "bb", "c"];
+        // Now and then the largest doc there is, the edge of every doc bound.
+        let doc = |rng: &mut StdRng| {
+            if rng.random_range(0..20) == 0 {
+                u64::MAX
+            } else {
+                rng.random_range(0..400)
+            }
+        };
         for _ in 0..2000 {
             let mut model: BTreeSet<(Vec<u8>, u64)> = BTreeSet::new();
             for _ in 0..rng.random_range(0..200) {
                 let k = keys[rng.random_range(0..keys.len())];
-                model.insert((k.as_bytes().to_vec(), rng.random_range(0..400)));
+                model.insert((k.as_bytes().to_vec(), doc(&mut rng)));
             }
             let page = {
                 let mut w = PageWriter::default();
@@ -1107,7 +1151,7 @@ mod tests {
             let mut batch: Vec<Tuple<ArcStr>> = (0..rng.random_range(0..40))
                 .map(|_| {
                     let k = keys[rng.random_range(0..keys.len())];
-                    (ArcStr::from(k), rng.random_range(0..400))
+                    (ArcStr::from(k), doc(&mut rng))
                 })
                 .collect();
             batch.sort();
