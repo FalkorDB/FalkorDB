@@ -91,7 +91,7 @@ FAILURE_ONLY = frozenset(
 
 # Ops whose throughput counts failures the engine is expected to raise (s05 `graph_copy_fork_fail`
 # is the C engine's "could not fork" on GRAPH.COPY): a higher count is not more work done, so
-# these are never judged as throughput. Named in the scenario's op list; add one here when a
+# these are not compared at all (no throughput, p50 or p99 row). Named in the scenario's op list; add one here when a
 # scenario returns an op for a failure it counts rather than for work it did.
 FAILURE_COUNT_OPS = frozenset({"graph_copy_fork_fail"})
 
@@ -580,7 +580,7 @@ def worst_first(rows: list[Row]) -> list[dict]:
     regressions and improvements by the size of the move, info rows unconfirmed first, then
     the rest, then p99 shifts. ok rows stay in raw/rows.csv."""
     size = move_size
-    rank = {"unconfirmed": 0, "incomplete": 0, "tail": 2, "one-sided": 2}
+    rank = {"unconfirmed": 0, "incomplete": 0, "tail": 2, "one-sided": 3}
 
     def info_rank(r: Row):
         return (rank.get(r.kind, 1), -size(r))
