@@ -268,6 +268,31 @@ EffectsV3Status EffectsV3_OpenCompressed
 		FAIL (EFFECTS_V3_COMPRESS_TRAILING, EFFECTS_V3_MALFORMED) ;
 	}
 
+	// ONE frame, which the two lengths above do not establish on their own:
+	// ZSTD_decompress accepts several CONCATENATED frames and returns their
+	// plaintexts joined, so a payload holding two frames whose lengths and
+	// checksum are computed over the join passes every other check here.
+	// effects_compress.h states the body is a single frame, so without this
+	// that is a claim and not a check.
+	//
+	// ZSTD_findFrameCompressedSize measures the FIRST frame only (zstd.h:216-227),
+	// so a second one shows up as bytes left over. Header-and-block-header
+	// parsing, no decompression - its cost against the ZSTD_decompress below
+	// is unmeasured.
+	size_t first_frame = ZSTD_findFrameCompressedSize (frame, declared_comp) ;
+
+	// unreadable frame structure. ZSTD_decompress would refuse it too; this
+	// only moves the refusal earlier
+	if (ZSTD_isError (first_frame)) {
+		FAIL (EFFECTS_V3_COMPRESS_BAD_FRAME, EFFECTS_V3_MALFORMED) ;
+	}
+
+	// the same fault as any other byte after the frame, because that is what
+	// a second frame is: the header says the body ends where frame one does
+	if (first_frame != (size_t)declared_comp) {
+		FAIL (EFFECTS_V3_COMPRESS_TRAILING, EFFECTS_V3_MALFORMED) ;
+	}
+
 	// 'declared_plain' is a u32 off the wire, and GRAPH.EFFECT is an ordinary
 	// write command, so a client with write access picks it. The allocation
 	// below cannot abort, so a 4 GiB claim is already a refusal rather than a

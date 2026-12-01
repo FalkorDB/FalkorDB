@@ -496,6 +496,102 @@ void test_plaintext_allocation_cannot_abort() {
 }
 
 //------------------------------------------------------------------------------
+// one frame, not several
+//------------------------------------------------------------------------------
+
+// ZSTD_decompress accepts CONCATENATED frames and returns their plaintexts
+// joined, so the two declared lengths do not by themselves hold the body to
+// the single frame effects_compress.h states it is.
+//
+// THE PAYLOAD HERE IS THE QUIET ONE, AND THAT IS THE POINT. Two full frames
+// over the same records - the obvious attack - is already refused one check
+// earlier: ZSTD_getFrameContentSize reports the FIRST frame's 4,000 against a
+// header declaring 8,000 and that is a LENGTH_MISMATCH. What survives every
+// other check is a real frame followed by a frame that contributes NOTHING to
+// the plaintext. uncompressed_length, the expanded length and the checksum
+// are then all honest, and the payload decodes to exactly the right records
+// while carrying bytes the format says cannot be there.
+//
+// Measured: with the single-frame check removed this payload is accepted,
+// EFFECTS_V3_OK.
+void test_concatenated_frames_are_refused() {
+	size_t  records_len = 4000;
+	size_t  len;
+	char   *p = _payload(records_len, true, &len);
+
+	char *records = rm_malloc(records_len);
+	memcpy(records, p + EFFECTS_V3_HEADER_LEN, records_len);
+
+	TEST_ASSERT(EffectsV3_MaybeCompress(&p, &len, 64) == true);
+
+	const size_t  prefix    = EFFECTS_V3_HEADER_LEN + EFFECTS_V3_COMPRESSED_PREFIX;
+	const size_t  frame_len = len - prefix;
+	const char   *frame     = p + prefix;
+
+	// a second, valid frame over zero bytes. Not hand-rolled: the point is
+	// that it is a perfectly well formed zstd frame, not a corrupt one
+	char   empty[64];
+	size_t empty_len = ZSTD_compress(empty, sizeof(empty), "", 0, 1);
+	TEST_ASSERT(!ZSTD_isError(empty_len));
+	TEST_ASSERT(empty_len > 0);
+
+	size_t  two_len = prefix + frame_len + empty_len;
+	char   *two     = rm_malloc(two_len);
+
+	two[0] = 3;
+	two[1] = EFFECTS_V3_FLAG_COMPRESSED;
+	_put_u32(two + 2,  (uint32_t)records_len);                 // honest
+	_put_u32(two + 6,  (uint32_t)(frame_len + empty_len));     // honest
+	_put_u32(two + 10, CRC32(records, records_len));           // honest
+	memcpy(two + prefix,             frame, frame_len);
+	memcpy(two + prefix + frame_len, empty, empty_len);
+
+	// THE MECHANISM, first half: zstd ITSELF accepts these bytes and expands
+	// them to exactly the right plaintext. Without this the test could pass
+	// because the second frame was merely corrupt, which would prove nothing
+	// about concatenation.
+	char   *scratch = rm_malloc(records_len);
+	size_t  got     = ZSTD_decompress(scratch, records_len,
+			two + prefix, frame_len + empty_len);
+
+	TEST_ASSERT(!ZSTD_isError(got));
+	TEST_ASSERT(got == records_len);
+	TEST_ASSERT(memcmp(scratch, records, got) == 0);
+	rm_free(scratch);
+
+	// THE MECHANISM, second half: the decoder refuses it anyway, and for the
+	// reason it should - bytes beyond the first frame. Not LENGTH_MISMATCH,
+	// which is what the two-full-frames variant produces and what a weaker
+	// assertion here would have accepted as proof
+	char                   *plain = NULL;
+	size_t                  pl    = 0;
+	EffectsV3CompressFault  f     = EFFECTS_V3_COMPRESS_OK;
+
+	EffectsV3Status st = EffectsV3_OpenCompressed(two + EFFECTS_V3_HEADER_LEN,
+			two_len - EFFECTS_V3_HEADER_LEN, &plain, &pl, &f);
+
+	TEST_ASSERT(st == EFFECTS_V3_MALFORMED);
+	TEST_ASSERT(f == EFFECTS_V3_COMPRESS_TRAILING);
+	TEST_ASSERT(plain == NULL);
+	TEST_ASSERT(pl == 0);
+
+	// the single-frame form of the very same first frame still decodes, so
+	// the refusal above is the second frame and nothing else
+	plain = NULL;
+	st = EffectsV3_OpenCompressed(p + EFFECTS_V3_HEADER_LEN,
+			len - EFFECTS_V3_HEADER_LEN, &plain, &pl, &f);
+
+	TEST_ASSERT(st == EFFECTS_V3_OK);
+	TEST_ASSERT(pl == records_len);
+	TEST_ASSERT(memcmp(plain, records, pl) == 0);
+
+	rm_free(plain);
+	rm_free(two);
+	rm_free(records);
+	rm_free(p);
+}
+
+//------------------------------------------------------------------------------
 // the wire bytes
 //------------------------------------------------------------------------------
 
@@ -785,6 +881,7 @@ TEST_LIST = {
 	{ "short_expansion_is_still_a_mismatch",   test_short_expansion_is_still_a_mismatch},
 	{ "lying_length_refused_before_allocation", test_a_lying_length_is_refused_before_it_is_allocated},
 	{ "plaintext_allocation_cannot_abort",     test_plaintext_allocation_cannot_abort},
+	{ "concatenated_frames_are_refused",       test_concatenated_frames_are_refused},
 	{ "header_fields_are_little_endian",       test_header_fields_are_little_endian},
 	{ "pre_v3_payload_is_never_compressed",    test_pre_v3_payload_is_never_compressed},
 	{ "truncation_and_corruption_sweep",       test_truncation_and_corruption_sweep},

@@ -30,6 +30,9 @@
 //   * compression must save MORE than the twelve byte prefix to be worth doing
 //   * `compressed_length` makes the payload self-delimiting, so TRAILING BYTES
 //     ARE A DECODE ERROR rather than tolerated padding
+//   * the body is EXACTLY ONE zstd frame. zstd itself would accept several
+//     concatenated ones and return their plaintexts joined, so the reader
+//     measures the first frame and refuses anything left over
 //   * `uncompressed_length` is the allocation CEILING, checked against the
 //     frame's OWN content size before the allocation, applied as zstd's
 //     destination capacity, and cross-checked against what came out after.
@@ -124,7 +127,8 @@ typedef enum {
 	EFFECTS_V3_COMPRESS_OK = 0,          // no fault
 	EFFECTS_V3_COMPRESS_SHORT_PREFIX,    // ended inside the 12 byte prefix
 	EFFECTS_V3_COMPRESS_SHORT_FRAME,     // compressed_length outruns the buffer
-	EFFECTS_V3_COMPRESS_TRAILING,        // bytes after the frame
+	EFFECTS_V3_COMPRESS_TRAILING,        // bytes after the frame, a second
+	                                     // zstd frame included
 	EFFECTS_V3_COMPRESS_BAD_FRAME,       // zstd refused it
 	EFFECTS_V3_COMPRESS_LENGTH_MISMATCH, // expanded to != uncompressed_length
 	EFFECTS_V3_COMPRESS_CHECKSUM,        // plaintext CRC-32 disagrees
