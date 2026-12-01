@@ -474,7 +474,10 @@ def collect(check, artifact, pinned):
         return stub(check, f"result.json says pass, but {why}")
     if result.get("verdict") == "regression" and clean is not True:
         unclean = f"the run did not end cleanly: {why}"
-        result = {**result, "incomplete": "; ".join(filter(None, [result.get("incomplete"), unclean]))}
+        result = {
+            **result,
+            "incomplete": "; ".join(filter(None, [result.get("incomplete"), unclean])),
+        }
     note = fallback_note(artifact)
     if note:
         result["summary"] = f"{note}; {result['summary']}"
