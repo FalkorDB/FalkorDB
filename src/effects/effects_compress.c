@@ -8,11 +8,12 @@
 #include "../util/crc32.h"
 #include "../util/rmalloc.h"
 
-// our own zstd, reachable through six wrappers and nothing else. That header
-// pulls in zstd.h itself and says why the rest of the library is file-local;
-// CMakeLists.txt, at the fdb_zstd target, says why we carry our own copy
-// rather than calling GraphBLAS's
-#include "../util/zstd/fdb_zstd.h"
+// our own zstd. zstd_symbols.h MUST precede zstd.h: it renames every
+// global to FDB_*, so including the public header after it gives declarations
+// that match the definitions in deps/zstd. CMakeLists.txt, at the fdb_zstd
+// target, says why we carry our own copy rather than calling GraphBLAS's
+#include "../util/zstd/zstd_symbols.h"
+#include "zstd.h"           // deps/zstd, on the include path via fdb_zstd
 
 #include <string.h>
 

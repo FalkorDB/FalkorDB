@@ -257,21 +257,14 @@ endif()
 #-----------------------------------------------------------------------------
 # zstd, from deps/zstd (submodule, pinned to v1.5.7)
 #
-# Built here rather than through upstream's CMake so that two things are
-# explicit and verifiable: which sources compile, and that the archive exports
-# EXACTLY the six entry points we call and nothing else.
+# Built here rather than through upstream's CMake so that three things are
+# explicit and verifiable: which sources compile, that every global is renamed,
+# and that the rename survives zstd's own #undef.
 #
-# WHY ANY OF THIS. GraphBLAS links its own zstd (1.5.5, under
-# deps/GraphBLAS/zstd/zstd_subset) and renames most of it to GB_ZSTD_*, but
-# leaves ZSTD_isError, FSE_isError, HUF_isError and g_debuglevel unprefixed.
-# Linking a second copy that also defines them is a duplicate-symbol error.
-#
-# The answer is LOCALIZATION, not renaming. Every zstd object is partial-linked
-# with src/util/zstd/fdb_zstd_shim.c - which wraps the six entry points under
-# FDB_ZSTD_* names - and then everything except those six is made file-local.
-# A local symbol cannot collide with anything, so there is no name list to keep
-# correct and no symbol a future zstd release can add behind our back. See
-# src/util/zstd/localize.sh.
+# WHY THE RENAME. GraphBLAS vendors its own zstd and exports ZSTD_isError,
+# FSE_isError, HUF_isError and g_debuglevel as defined globals. Linking both
+# copies unrenamed is a duplicate-symbol error. src/util/zstd/zstd_symbols.h
+# carries the measured list and why it is generated rather than written.
 #
 # WHY A SECOND COPY AT ALL, when GraphBLAS already links one and exports
 # GB_ZSTD_compress / _decompress / _compressBound / _getFrameContentSize, so
@@ -291,12 +284,10 @@ endif()
 # To move versions: 'cd deps/zstd && git checkout vX.Y.Z', then commit the new
 # submodule pointer. The weekly Submodule Update workflow already does this
 # unprompted, opening a PR when facebook/zstd publishes a release, so the pin
-# does not need watching. check_symbols.sh is what catches a version that adds
-# an entry point or loses one.
+# does not need watching. The checks below - the undef fix-up and
+# check_symbols.sh - are what catch a version that breaks the rename.
 set(ZSTD_DIR ${root}/deps/zstd/lib)
-set(ZSTD_SHIM ${root}/src/util/zstd/fdb_zstd_shim.c)
-set(ZSTD_LOCALIZE ${root}/src/util/zstd/localize.sh)
-set(ZSTD_CHECK ${root}/src/util/zstd/check_symbols.sh)
+set(ZSTD_SYMBOLS ${root}/src/util/zstd/zstd_symbols.h)
 
 if(NOT EXISTS ${ZSTD_DIR}/zstd.h)
     message(FATAL_ERROR
@@ -316,56 +307,83 @@ file(GLOB ZSTD_SOURCES CONFIGURE_DEPENDS
     ${ZSTD_DIR}/decompress/*.c)
 
 # zstdmt_compress.c is the worker-pool front end. ZSTD_MULTITHREAD is not
-# defined so its bodies are inert, but compiling it in only adds symbols to
-# hide; leaving it out keeps the object smaller.
+# defined so its bodies are inert, but it still emits ZSTDMT_* globals; leaving
+# it out keeps the symbol surface to what we actually call.
 list(REMOVE_ITEM ZSTD_SOURCES ${ZSTD_DIR}/compress/zstdmt_compress.c)
 
-# Objects rather than an archive, because the localization step needs them
-# individually to feed one partial link. The shim is compiled HERE, inside the
-# same set, so its calls bind to our own zstd before anything is hidden.
-add_library(fdb_zstd_objs OBJECT ${ZSTD_SOURCES} ${ZSTD_SHIM})
-set_target_properties(fdb_zstd_objs PROPERTIES POSITION_INDEPENDENT_CODE ON)
-target_include_directories(fdb_zstd_objs PRIVATE ${ZSTD_DIR} ${ZSTD_DIR}/common)
+# zstd_common.c does '#undef ZSTD_isError' before defining the exported
+# function, which drops our rename macro along with zstd's own and would emit
+# an unprefixed ZSTD_isError - one of the four that collide. The submodule is
+# not edited; a copy with the rename re-applied after the undef is generated
+# into the build tree and compiled in its place.
+#
+# Done with CMake's own string handling rather than sed and a shell redirect:
+# redirection inside add_custom_command depends on the generator running the
+# command through a shell, and '\n' in a replacement is not portable between
+# GNU and BSD sed.
+set(ZSTD_COMMON_SRC   ${ZSTD_DIR}/common/zstd_common.c)
+set(ZSTD_COMMON_FIXED ${CMAKE_BINARY_DIR}/zstd_patched/zstd_common.c)
+list(REMOVE_ITEM ZSTD_SOURCES ${ZSTD_COMMON_SRC})
+
+file(READ ${ZSTD_COMMON_SRC} ZSTD_COMMON_TEXT)
+string(FIND "${ZSTD_COMMON_TEXT}" "#undef ZSTD_isError" ZSTD_UNDEF_AT)
+if(ZSTD_UNDEF_AT EQUAL -1)
+    # Silently copying the file unchanged would be the dangerous outcome, so
+    # stop and make someone look instead.
+    message(FATAL_ERROR
+        "zstd_common.c no longer undefines ZSTD_isError. Check whether the "
+        "rename below is still what this version needs before removing it - "
+        "src/util/zstd/check_symbols.sh is what proves the answer.")
+endif()
+string(REGEX REPLACE
+    "#undef ZSTD_isError([^\n]*)"
+    "#undef ZSTD_isError\\1\n#define ZSTD_isError FDB_ZSTD_isError"
+    ZSTD_COMMON_TEXT "${ZSTD_COMMON_TEXT}")
+
+# via a staging file so configure_file leaves the real one alone when the
+# content has not changed, which keeps the object from rebuilding every run
+file(WRITE ${ZSTD_COMMON_FIXED}.staged "${ZSTD_COMMON_TEXT}")
+configure_file(${ZSTD_COMMON_FIXED}.staged ${ZSTD_COMMON_FIXED} COPYONLY)
+
+# the copy is made at configure time, so changing upstream's file has to
+# re-run configure rather than only rebuild
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${ZSTD_COMMON_SRC})
+
+add_library(fdb_zstd STATIC ${ZSTD_SOURCES} ${ZSTD_COMMON_FIXED})
+set_target_properties(fdb_zstd PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 # The x86-64 Huffman fast loop lives in huf_decompress_amd64.S, which a *.c
 # glob does not pick up; without either that file or this define,
 # huf_decompress.c calls a symbol nothing provides - and because the file is
-# amd64-only, that links on arm64 and fails only on x86-64.
-target_compile_definitions(fdb_zstd_objs PRIVATE ZSTD_DISABLE_ASM)
+# amd64-only, that links on arm64 and fails only on x86-64. Disabled rather
+# than assembled in, because the single-file amalgamation this replaces also
+# defined it (zstd.c:53), so the build keeps the behaviour the branch already
+# had instead of changing it inside a build refactor.
+target_compile_definitions(fdb_zstd PRIVATE ZSTD_DISABLE_ASM)
+target_include_directories(fdb_zstd PUBLIC ${ZSTD_DIR})
+# the patched zstd_common.c is compiled from the build tree, so it needs its
+# own siblings on the include path rather than next to it
+target_include_directories(fdb_zstd PRIVATE ${ZSTD_DIR}/common)
+# -include puts the rename in front of every translation unit, including any
+# file a future version adds, which a hand-maintained list would miss.
+target_compile_options(fdb_zstd PRIVATE -include ${ZSTD_SYMBOLS})
+# understood, not suppressed blind: zstd_internal.h re-macros FSE_isError,
+# ZSTD_isError and HUF_isError "for inlining", which redefines the rename macro
+# for call sites below that point. Those call sites are correct either way
+# (ERR_isError is itself renamed) and the real function definitions are
+# unaffected. Scoped to this target alone so it cannot hide a redefinition
+# anywhere else.
+target_compile_options(fdb_zstd PRIVATE -Wno-macro-redefined)
 
-set(ZSTD_LOCAL_OBJ ${CMAKE_BINARY_DIR}/fdb_zstd_local.o)
-
-# The check runs HERE rather than as a POST_BUILD on the archive, so a failure
-# stops before the object is packaged and the message points at the step that
-# produced it.
-add_custom_command(
-    OUTPUT ${ZSTD_LOCAL_OBJ}
-    # CMAKE_OBJCOPY rather than whatever objcopy is on PATH: on rhel the
-    # toolchain's lives under /opt/rh/gcc-toolset-14, and a cross build needs
-    # the prefixed one. Unused on macOS, which has no objcopy and needs none.
-    COMMAND ${CMAKE_COMMAND} -E env OBJCOPY=${CMAKE_OBJCOPY}
-            ${ZSTD_LOCALIZE} ${ZSTD_LOCAL_OBJ} $<TARGET_OBJECTS:fdb_zstd_objs>
-    COMMAND ${ZSTD_CHECK} ${ZSTD_LOCAL_OBJ}
-    DEPENDS fdb_zstd_objs $<TARGET_OBJECTS:fdb_zstd_objs> ${ZSTD_LOCALIZE} ${ZSTD_CHECK}
-    COMMENT "zstd: localizing everything but the six entry points"
-    COMMAND_EXPAND_LISTS
+# The rename is only as good as the proof that nothing escaped it. An escapee
+# is a duplicate-symbol error against GraphBLAS's zstd at best, and a silent
+# merge with it at worst, so this fails the build rather than warning.
+add_custom_command(TARGET fdb_zstd POST_BUILD
+    COMMAND ${root}/src/util/zstd/check_symbols.sh $<TARGET_FILE:fdb_zstd>
+    COMMENT "zstd: checking every global is FDB_-prefixed"
     VERBATIM)
 
-add_custom_target(fdb_zstd_localized DEPENDS ${ZSTD_LOCAL_OBJ})
-
-# a static library holding one already-linked object. LINKER_LANGUAGE because
-# there is no source for CMake to infer it from.
-set_source_files_properties(${ZSTD_LOCAL_OBJ} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
-add_library(fdb_zstd STATIC ${ZSTD_LOCAL_OBJ})
-add_dependencies(fdb_zstd fdb_zstd_localized)
-set_target_properties(fdb_zstd PROPERTIES LINKER_LANGUAGE C)
-target_include_directories(fdb_zstd INTERFACE ${ZSTD_DIR})
-
 file(GLOB_RECURSE SOURCES "src/*.c")
-
-# the zstd shim belongs to fdb_zstd alone. It is compiled into the localized
-# object, so compiling it here too would define FDB_ZSTD_* twice in one link.
-list(REMOVE_ITEM SOURCES ${ZSTD_SHIM})
 
 add_library(falkordb SHARED ${SOURCES})
 add_dependencies(falkordb builtin_funcs_lookup)
