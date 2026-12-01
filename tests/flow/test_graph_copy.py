@@ -1,3 +1,4 @@
+import os
 import time
 from graph_utils import graph_eq
 from redis import BusyLoadingError, ResponseError
@@ -359,6 +360,28 @@ class testGraphCopy():
 
         dest_graph = self.db.select_graph(dest_id)
         self.assert_graph_eq(src_graph, dest_graph)
+
+        # clean up
+        self.conn.flushall()
+
+    def test_10_restore_a_payload_written_by_c(self):
+        # GRAPH.COPY replicates GRAPH.RESTORE <dest> <payload>. The payload a C
+        # master sends is C's stream layout (no type tags), and a Rust replica
+        # has to read it. The file is a payload captured from a C master's
+        # GRAPH.COPY of a two-node graph.
+        path = os.path.join(os.path.dirname(__file__), "resources",
+                            "c_graph_copy_payload.bin")
+        with open(path, "rb") as f:
+            payload = f.read()
+
+        self.conn = self.env.getConnection()
+        self.conn.flushall()
+
+        self.conn.execute_command("GRAPH.RESTORE", "restored", payload)
+
+        graph = self.db.select_graph("restored")
+        res = graph.ro_query("MATCH (n) RETURN count(n)")
+        self.env.assertEquals(res.result_set[0][0], 2)
 
         # clean up
         self.conn.flushall()

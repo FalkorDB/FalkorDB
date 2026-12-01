@@ -567,11 +567,15 @@ impl PipeReader {
 /// Writer that appends type-tagged values to a `Vec<u8>`.
 ///
 /// Same tag format as `BufferedWriter` but no chunking and no BLOB sentinel
-/// (always inlines buffers as TYPE_BYTES). Readable by `BufferedReader::from_vec()`.
+/// (always inlines buffers as TYPE_BYTES). Readable by `BufferedReader::from_slice()`.
+/// This is the layout `GRAPH.RESTORE` carried before it moved to C's stream layout
+/// ([`StreamWriter`]); only tests write it now, to prove the old payloads still load.
+#[cfg(test)]
 pub struct VecWriter {
     buf: Vec<u8>,
 }
 
+#[cfg(test)]
 impl VecWriter {
     pub const fn new() -> Self {
         Self { buf: Vec::new() }
@@ -583,6 +587,7 @@ impl VecWriter {
     }
 }
 
+#[cfg(test)]
 impl Writer for VecWriter {
     fn write_unsigned(
         &mut self,
@@ -617,6 +622,137 @@ impl Writer for VecWriter {
             .extend_from_slice(&(data.len() as u64).to_le_bytes());
         self.buf.extend_from_slice(data);
     }
+}
+
+// ---------------------------------------------------------------------------
+// C stream format, for GRAPH.RESTORE across engines
+// ---------------------------------------------------------------------------
+
+/// Writer for the payload of `GRAPH.RESTORE`, in the layout C's `SerializerIO_FromStream`
+/// writes: no type tags, every integer and double as 8 raw little-endian bytes, every
+/// buffer as an 8-byte length followed by its bytes (`src/serializers/serializer_io.c`,
+/// `Stream_Write*`). C's replica reads the payload of a `GRAPH.COPY` with its stream
+/// reader, which cannot skip a tag byte, so this is the contract between the engines.
+pub struct StreamWriter {
+    buf: Vec<u8>,
+}
+
+impl StreamWriter {
+    pub const fn new() -> Self {
+        Self { buf: Vec::new() }
+    }
+
+    pub fn into_vec(self) -> Vec<u8> {
+        self.buf
+    }
+}
+
+impl Writer for StreamWriter {
+    fn write_unsigned(
+        &mut self,
+        val: u64,
+    ) {
+        self.buf.extend_from_slice(&val.to_le_bytes());
+    }
+
+    fn write_signed(
+        &mut self,
+        val: i64,
+    ) {
+        self.buf.extend_from_slice(&val.to_le_bytes());
+    }
+
+    fn write_double(
+        &mut self,
+        val: f64,
+    ) {
+        self.buf.extend_from_slice(&val.to_le_bytes());
+    }
+
+    fn write_buffer(
+        &mut self,
+        data: &[u8],
+    ) {
+        self.buf
+            .extend_from_slice(&(data.len() as u64).to_le_bytes());
+        self.buf.extend_from_slice(data);
+    }
+}
+
+/// Reader for the layout [`StreamWriter`] writes, bounds-checked: a short or malformed
+/// payload is an error, never a panic or an allocation sized by garbage.
+pub struct StreamReader<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> StreamReader<'a> {
+    pub const fn new(data: &'a [u8]) -> Self {
+        Self { data, pos: 0 }
+    }
+
+    fn take(
+        &mut self,
+        n: usize,
+    ) -> Result<&'a [u8], String> {
+        let end = self
+            .pos
+            .checked_add(n)
+            .filter(|&end| end <= self.data.len())
+            .ok_or_else(|| {
+                format!(
+                    "StreamReader: need {n} bytes at pos {}, payload is {} bytes",
+                    self.pos,
+                    self.data.len()
+                )
+            })?;
+        let out = &self.data[self.pos..end];
+        self.pos = end;
+        Ok(out)
+    }
+
+    fn take_array(&mut self) -> Result<[u8; 8], String> {
+        let mut out = [0u8; 8];
+        out.copy_from_slice(self.take(8)?);
+        Ok(out)
+    }
+}
+
+impl Reader for StreamReader<'_> {
+    fn read_unsigned(&mut self) -> Result<u64, String> {
+        Ok(u64::from_le_bytes(self.take_array()?))
+    }
+
+    fn read_signed(&mut self) -> Result<i64, String> {
+        Ok(i64::from_le_bytes(self.take_array()?))
+    }
+
+    fn read_double(&mut self) -> Result<f64, String> {
+        Ok(f64::from_le_bytes(self.take_array()?))
+    }
+
+    fn read_buffer(&mut self) -> Result<Vec<u8>, String> {
+        let len = usize::try_from(u64::from_le_bytes(self.take_array()?))
+            .map_err(|_| "StreamReader: buffer length overflows".to_string())?;
+        Ok(self.take(len)?.to_vec())
+    }
+}
+
+/// Whether a `GRAPH.RESTORE` payload is the older tagged layout (`VecWriter`) rather than
+/// C's stream layout. Both begin with the graph name as a buffer. Tagged: a `TYPE_BYTES`
+/// byte (0), then the 8-byte length. Stream: the 8-byte length, whose low byte is 0 only
+/// when the name is a multiple of 256 bytes, and then the next seven bytes read as a
+/// tagged length are at least 2^56 (the name's first byte sits in the top one), which
+/// cannot fit any payload. So "starts with 0 and the length that follows fits" is tagged.
+pub fn is_tagged_restore_payload(data: &[u8]) -> bool {
+    let Some((&tag, rest)) = data.split_first() else {
+        return false;
+    };
+    if tag != TYPE_BYTES || rest.len() < 8 {
+        return false;
+    }
+    let len = u64::from_le_bytes(rest[..8].try_into().unwrap());
+    usize::try_from(len).is_ok_and(|len| len <= rest.len() - 8)
 }
 
 /// Write all bytes to a file descriptor, retrying on EINTR.
