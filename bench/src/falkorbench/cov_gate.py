@@ -20,7 +20,7 @@ Both counters are deterministic for an image, so a crossing is a regression
 without a re-run. A side with no rows, or a row measured on one side and not the
 other (that side's failure does not explain), is an error: the gate fails, and a
 re-run clears an infrastructure failure. A row whose prerequisite (`needs`)
-failed on a side is not compared. Which queries did not answer comes from `bench measure --failed-out`
+failed on a side is not compared: an error when it failed on the base only. Which queries did not answer comes from `bench measure --failed-out`
 on each side, by Pokec's rule: a query neither side answers is info (not
 supported on this branch: a query main added that the line's engine lacks), one
 the base answers and the PR does not is a regression, and one only the base
@@ -118,14 +118,23 @@ def judge(
     findings, explained = answered(sources["measure"], failed or {})
     errors = []
     # A row whose prerequisite (queries.py `needs`) failed on a side measured something
-    # else there (`edge create at 200k` without its 200k edges), so it is not compared;
-    # the prerequisite's own finding says what failed.
-    blocked = {
-        q.name
+    # else there (`edge create at 200k` without its 200k edges), so it is not compared.
+    # Failed on the PR, the prerequisite's own regression fails the gate; on both sides,
+    # the branch lacks it. Failed on the base only, the row went unmeasured there (a
+    # prerequisite is a plain write: a transient failure), which is an error a re-run clears.
+    blocked_on = {
+        q.name: {
+            side for side, side_failed in (failed or {}).items() if set(q.needs) & set(side_failed)
+        }
         for q in QUERIES
-        for side_failed in (failed or {}).values()
-        if any(n in side_failed for n in q.needs)
     }
+    blocked = {name for name, sides in blocked_on.items() if sides}
+    base_only = sorted(name for name, sides in blocked_on.items() if sides == {"base"})
+    if base_only:
+        errors.append(
+            f"{len(base_only)} row(s) not compared, their prerequisite failed on base: "
+            + ", ".join(base_only[:5])
+        )
     unfinished = sorted(
         {
             q

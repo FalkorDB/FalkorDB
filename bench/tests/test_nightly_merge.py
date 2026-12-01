@@ -2590,6 +2590,14 @@ def test_cov_gate_does_not_compare_a_row_whose_prerequisite_failed_on_a_side():
     sources = cov_sources({"RETURN 1": 1.0}, {"RETURN 1": 1.0}, alloc_pr, alloc_base)
     findings, errors = cov_gate.judge(sources, {"base": {"bulk edges 200k": "ERR out of memory"}})
     assert ("edge create at 200k [writes]", "alloc_bytes") not in by_name(findings)
+    # ... and, the base's prerequisite having failed, the row went unmeasured: an error
+    assert errors == [
+        "1 row(s) not compared, their prerequisite failed on base: edge create at 200k"
+    ]
+    # failed on both sides, the branch lacks the prerequisite: neither compared nor an error
+    both = {side: {"bulk edges 200k": "ERR unknown"} for side in ("pr", "base")}
+    findings, errors = cov_gate.judge(sources, both)
+    assert ("edge create at 200k [writes]", "alloc_bytes") not in by_name(findings)
     assert errors == []
 
 
