@@ -518,6 +518,33 @@ mod tests {
         assert_eq!(point(&idx, "bob"), vec![9]);
     }
 
+    /// Several docs under one string, through the column: every read form returns all of them, and
+    /// removing one leaves the others in place.
+    #[test]
+    fn one_string_held_by_several_docs() {
+        let mut idx = sample();
+        idx.add(&val("bob"), 5);
+        idx.add(&val("bob"), 6);
+        let in_bob = |idx: &RangeIndex| {
+            sorted(
+                idx.query(&IndexQuery::InList {
+                    key: attr(),
+                    list: list(&["bob"]),
+                })
+                .expect("a string list is served"),
+            )
+        };
+        assert_eq!(point(&idx, "bob"), vec![1, 5, 6]);
+        assert_eq!(range(&idx, Some("b"), Some("c"), true, false), vec![1, 5, 6]);
+        assert_eq!(in_bob(&idx), vec![1, 5, 6]);
+
+        idx.remove(&val("bob"), 5);
+        assert_eq!(point(&idx, "bob"), vec![1, 6]);
+        assert_eq!(range(&idx, Some("b"), Some("c"), true, false), vec![1, 6]);
+        assert_eq!(in_bob(&idx), vec![1, 6]);
+        assert_eq!(range(&idx, Some(""), None, true, true), vec![1, 2, 3, 4, 6]);
+    }
+
     /// The scalar/array split, and the reason for it: `n.v = 'a'` must not match `['a','b']`, and
     /// `'a' IN n.v` must not match the scalar `'a'`.
     #[test]
