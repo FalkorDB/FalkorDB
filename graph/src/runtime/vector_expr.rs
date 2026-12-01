@@ -593,27 +593,28 @@ impl<'a> VectorEval<'a> {
         // `split+trim+replace` benchmark row, 100 rows of exactly that:
         // 3,578 instructions per row in `split` alone before this.
         //
-        // Three guards, and only the first is load-bearing today.
+        // Three guards.
         //
-        // Requiring an argument is what actually keeps `rand()` and
-        // `randomUUID()` per row: they take none, so there would be nothing
-        // here to prove them constant from, and folding would hand every row
-        // in the batch one draw.
+        // Requiring an argument is what keeps `rand()` and `randomUUID()` per
+        // row: they take none, so there would be nothing here to prove them
+        // constant from, and folding would hand every row in the batch one draw.
         //
-        // `non_deterministic` is belt and braces on top of that. Every volatile
-        // function in the registry is zero-argument or is flagged only for its
-        // zero-argument "now" form — `date('2020-01-01')` answers the same
-        // thing however often it is asked — so removing this check changes no
-        // result today. It is here so that a volatile function which does take
-        // an argument (a seeded `rand`, a `now(tz)`) cannot be added later and
+        // `is_deterministic` is load-bearing for UDFs: a UDF is user JavaScript
+        // that may keep state between calls (a counter, say), so
+        // `lib.next(1)` must run once per row like any other call with effects.
+        // For built-ins it is belt and braces: every volatile one is
+        // zero-argument or is flagged only for its zero-argument "now" form —
+        // `date('2020-01-01')` answers the same thing however often it is
+        // asked. It is here so that a volatile built-in which does take an
+        // argument (a seeded `rand`, a `now(tz)`) cannot be added later and
         // silently start folding.
         //
-        // The empty-batch check is the same kind of guard: operators drop empty
-        // batches before reaching this, so a call that would raise is not
-        // reached at zero rows either way. Stating it here keeps that a
-        // property of this function rather than of every caller.
+        // The empty-batch check: operators drop empty batches before reaching
+        // this, so a call that would raise is not reached at zero rows either
+        // way. Stating it here keeps that a property of this function rather
+        // than of every caller.
         if len > 0
-            && !func.non_deterministic
+            && func.is_deterministic()
             && !columns.is_empty()
             && columns.iter().all(|c| matches!(c, ExprColumn::Scalar(_)))
         {
@@ -773,7 +774,7 @@ fn is_row_independent(node: &ExprNode<'_>) -> bool {
             !matches!(func.fn_type, FnType::Aggregation { .. })
                 && func.struct_fn.is_none()
                 && !func.write
-                && !func.non_deterministic
+                && func.is_deterministic()
                 && node.num_children() > 0
                 && node.children().all(|arg| is_row_independent(&arg))
         }

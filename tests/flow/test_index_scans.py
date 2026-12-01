@@ -1844,6 +1844,36 @@ class testIndexScanFlow():
             self.env.assertEqual(g.query(q).result_set, want, message=q)
         g.delete()
 
+    def test_50_range_index_after_a_fulltext_index_on_the_same_property(self):
+        # A full-text index created on a property before its range index must
+        # not capture the range queries. On the RediSearch build both are
+        # fields of one index, and every range-family query used to take the
+        # property's first field, the full-text one, and match nothing
+        # (W4-index-1): equality, ranges, IN and distance() all returned [].
+        g = self.db.select_graph('range_after_fulltext')
+        g.query("UNWIND range(0, 9) AS i CREATE (:L {s: 'v' + toString(i), n: i, "
+                "loc: point({latitude: 1.0 + i * 0.001, longitude: 2.0})})")
+        origin = "point({latitude: 1.0, longitude: 2.0})"
+        queries = [
+            "MATCH (x:L) WHERE x.s = 'v3' RETURN x.n ORDER BY x.n",
+            "MATCH (x:L) WHERE x.s > 'v7' RETURN x.n ORDER BY x.n",
+            "MATCH (x:L) WHERE x.n >= 8 RETURN x.n ORDER BY x.n",
+            "MATCH (x:L {n: 4}) RETURN x.n",
+            "MATCH (x:L) WHERE x.s IN ['v1', 'v2'] RETURN x.n ORDER BY x.n",
+            f"MATCH (x:L) WHERE distance(x.loc, {origin}) < 500 RETURN x.n ORDER BY x.n",
+            f"MATCH (x:L) WHERE x.loc = {origin} RETURN x.n",
+        ]
+        expected = [g.query(q).result_set for q in queries]
+        for q, e in zip(queries, expected):
+            self.env.assertGreater(len(e), 0, message=q)
+        g.query("CREATE FULLTEXT INDEX FOR (x:L) ON (x.s, x.n, x.loc)")
+        g.create_node_range_index('L', 's', 'n', 'loc')
+        wait_for_indices_to_sync(g)
+        for q, want in zip(queries, expected):
+            self.env.assertIn("Index Scan", str(g.explain(q)), message=q)
+            self.env.assertEqual(g.query(q).result_set, want, message=q)
+        g.delete()
+
     def test_36_scalar_array_scalar_round_trip(self):
         # A property changing kind — scalar -> array -> scalar — must re-index
         # cleanly each time.

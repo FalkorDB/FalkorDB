@@ -998,6 +998,38 @@ class testEdgeByIndexScanRegressionsFlow(FlowTestsBase):
         finally:
             g.delete()
 
+    def test32_range_index_after_a_fulltext_index_on_the_same_property(self):
+        """
+        A full-text index created on a relationship property before its
+        range index must not capture the range queries: on the RediSearch
+        build they used to target the property's first field, the full-text
+        one, and match nothing (W4-index-1).
+        """
+        g = self.db.select_graph("edge_range_after_fulltext")
+        try:
+            g.query("""UNWIND range(0, 9) AS i
+                       CREATE (:A)-[:T {s: 'v' + toString(i), n: i,
+                                        v: point({latitude: 1.0 + i * 0.001, longitude: 2.0})}]->(:B)""")
+            origin = "point({latitude: 1.0, longitude: 2.0})"
+            queries = [
+                "MATCH ()-[r:T]->() WHERE r.s = 'v3' RETURN r.n ORDER BY r.n",
+                "MATCH ()-[r:T]->() WHERE r.n >= 8 RETURN r.n ORDER BY r.n",
+                "MATCH ()-[r:T]->() WHERE r.s IN ['v1', 'v2'] RETURN r.n ORDER BY r.n",
+                f"MATCH ()-[r:T]->() WHERE distance(r.v, {origin}) < 500 RETURN r.n ORDER BY r.n",
+            ]
+            expected = [g.query(q).result_set for q in queries]
+            for q, e in zip(queries, expected):
+                self.env.assertGreater(len(e), 0, message=q)
+
+            g.query("CREATE FULLTEXT INDEX FOR ()-[r:T]-() ON (r.s, r.n, r.v)")
+            create_edge_range_index(g, "T", "s", "n", "v", sync=True)
+
+            for q, want in zip(queries, expected):
+                self.env.assertIn("Index Scan", str(g.explain(q)), message=q)
+                self.env.assertEqual(g.query(q).result_set, want, message=q)
+        finally:
+            g.delete()
+
     def test24_multi_edge_populate(self):
         """
         Regression for the BatchCursor edge_id tracking:

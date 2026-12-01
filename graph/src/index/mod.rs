@@ -1476,7 +1476,7 @@ impl Index {
             },
             None => RSRANGE_INF,
         };
-        let Some(field) = self.fields.get(key).and_then(|f| f.first()) else {
+        let Some(field) = self.range_field(key) else {
             return std::ptr::null_mut();
         };
         // An absent bound is unbounded, so it must include the infinity
@@ -1495,6 +1495,20 @@ impl Index {
         }
     }
 
+    /// The Range field of `key`, which every range-family query (equality, range, `IN`, array
+    /// membership, radius) targets. A property can also carry a full-text or vector field,
+    /// created in either order, so its first field is not necessarily this one; querying a
+    /// full-text field for a numeric, tag or geo node matches nothing (W4-index-1).
+    fn range_field(
+        &self,
+        key: &ArcStr,
+    ) -> Option<&Arc<Field>> {
+        self.fields
+            .get(key)?
+            .iter()
+            .find(|field| field.ty == IndexType::Range)
+    }
+
     /// Build a RediSearch TAG lex range node for string range queries.
     /// Matches C FalkorDB's `_StringRangeToQueryNode` in index_query.c.
     fn build_string_range_node(
@@ -1505,7 +1519,7 @@ impl Index {
         include_min: bool,
         include_max: bool,
     ) -> *mut redisearch::RSQNode {
-        let Some(field) = self.fields.get(key).and_then(|f| f.first()) else {
+        let Some(field) = self.range_field(key) else {
             return std::ptr::null_mut();
         };
 
@@ -1563,7 +1577,7 @@ impl Index {
             // Numeric equality (Int, Float, Bool)
             IndexQuery::Equal { ref key, ref value } if Self::value_to_numeric(value).is_some() => {
                 let d = Self::value_to_numeric(value).unwrap();
-                let Some(field) = self.fields.get(key).and_then(|f| f.first()) else {
+                let Some(field) = self.range_field(key) else {
                     return std::ptr::null_mut();
                 };
                 unsafe {
@@ -1575,7 +1589,7 @@ impl Index {
                 key,
                 value: Value::String(value),
             } => {
-                let Some(field) = self.fields.get(&key).and_then(|f| f.first()) else {
+                let Some(field) = self.range_field(&key) else {
                     return std::ptr::null_mut();
                 };
                 let root = unsafe { RediSearch_CreateTagNode(self.rs_ptr(), field.name.as_ptr()) };
@@ -1632,7 +1646,7 @@ impl Index {
                     return std::ptr::null_mut();
                 };
                 let r = Self::redisearch_radius(r);
-                let Some(field) = self.fields.get(&key).and_then(|f| f.first()) else {
+                let Some(field) = self.range_field(&key) else {
                     return std::ptr::null_mut();
                 };
                 unsafe {
@@ -1693,7 +1707,7 @@ impl Index {
                 union_node
             }
             IndexQuery::ArrayContains { key, ref value } => {
-                let Some(field) = self.fields.get(&key).and_then(|f| f.first()) else {
+                let Some(field) = self.range_field(&key) else {
                     return std::ptr::null_mut();
                 };
                 match value {
