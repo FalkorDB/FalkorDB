@@ -493,6 +493,9 @@ class test_encode_decode(FlowTestsBase):
             "CREATE (:A {v: 0})-[:R]->(:B {v: 1}), (:A {v: 2})-[:R]->(:B {v: 3})"
         )
         payload = writer.dump("oversized")
+        # flush before stopping: a graph still in the keyspace at shutdown is
+        # reported as a leak by the sanitizer build
+        writer.flushall()
         self.env.stop()
 
         self.env, self.db = Env(
