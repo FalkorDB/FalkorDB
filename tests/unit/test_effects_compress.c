@@ -10,8 +10,7 @@
 #include "src/effects/effects_v3.h"
 #include "src/configuration/config.h"
 #include "src/effects/effects_v3_stream.h"
-#include "src/util/zstd/zstd_symbols.h"
-#include "zstd.h"
+#include "src/util/zstd/fdb_zstd.h"
 
 #include <string.h>
 #include <stdlib.h>
