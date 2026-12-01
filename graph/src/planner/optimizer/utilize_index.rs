@@ -413,7 +413,12 @@ impl Optimizer {
 
     /// Builds an index scan for a distance filter (e.g. `distance(n.loc, point(...)) < 100`),
     /// for a node label or a relationship type alike.
-    fn try_distance_index_scan<T: Clone>(
+    ///
+    /// The argument read from the index must be the subject's property itself. An expression
+    /// over it (`distance(coalesce(n.loc, p), c) < r`) can be near the centre where the property
+    /// is not, or where the entity has none, and the index holds only the property: those rows
+    /// would be lost, and the retained filter cannot add them back.
+    fn try_distance_index_scan<T: IndexSubject>(
         &mut self,
         subject: &T,
         attr: &ArcStr,
@@ -445,27 +450,44 @@ impl Optimizer {
             self.extract_attribute_from_subtree(filter, child_0_idx),
             self.extract_attribute_from_subtree(filter, child_1_idx),
         ) {
-            (Some(_), None) => Some((
-                subject.clone(),
-                label,
-                IndexQuery::Point {
-                    key: attr.clone(),
-                    point: Arc::new(filter.node(child_1_idx).clone_as_tree()),
-                    radius: Arc::new(constant_node),
-                },
-            )),
-            (None, Some(_)) => Some((
-                subject.clone(),
-                label,
-                IndexQuery::Point {
-                    key: attr.clone(),
-                    point: Arc::new(filter.node(child_0_idx).clone_as_tree()),
-                    radius: Arc::new(constant_node),
-                },
-            )),
+            (Some(_), None) if is_property_of(filter, child_0_idx, subject.alias(), attr) => {
+                Some((
+                    subject.clone(),
+                    label,
+                    IndexQuery::Point {
+                        key: attr.clone(),
+                        point: Arc::new(filter.node(child_1_idx).clone_as_tree()),
+                        radius: Arc::new(constant_node),
+                    },
+                ))
+            }
+            (None, Some(_)) if is_property_of(filter, child_1_idx, subject.alias(), attr) => {
+                Some((
+                    subject.clone(),
+                    label,
+                    IndexQuery::Point {
+                        key: attr.clone(),
+                        point: Arc::new(filter.node(child_0_idx).clone_as_tree()),
+                        radius: Arc::new(constant_node),
+                    },
+                ))
+            }
             _ => None,
         }
     }
+}
+
+/// Whether the expression at `idx` is `alias.attr` itself, not an expression over it.
+fn is_property_of(
+    tree: &DynTree<ExprIR<Variable>>,
+    idx: NodeIdx<Dyn<ExprIR<Variable>>>,
+    alias: &Variable,
+    attr: &ArcStr,
+) -> bool {
+    let node = tree.node(idx);
+    matches!(node.data(), ExprIR::Property(a) if a == attr)
+        && node.num_children() == 1
+        && matches!(node.child(0).data(), ExprIR::Variable(v) if v == alias)
 }
 
 /// Merges two index queries on the same attribute into a single Range query.

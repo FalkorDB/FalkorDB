@@ -282,11 +282,9 @@ impl<'a> EdgeByIndexScanOp<'a> {
         const fn is_indexable(v: &Value) -> bool {
             match v {
                 Value::Int(i) => !Index::int_loses_f64_precision(*i),
-                Value::Float(_)
-                | Value::String(_)
-                | Value::Bool(_)
-                | Value::Point(_)
-                | Value::Null => true,
+                Value::Float(_) | Value::String(_) | Value::Bool(_) | Value::Null => true,
+                // RediSearch holds no point keys: a point equality or range scans there.
+                Value::Point(_) => Index::holds_point_keys(),
                 _ => false,
             }
         }
@@ -319,7 +317,7 @@ impl<'a> EdgeByIndexScanOp<'a> {
                 Value::Float(_) | Value::String(_) | Value::Bool(_) => true,
                 _ => false,
             },
-            IndexQuery::Point { .. } => true,
+            IndexQuery::Point { point, radius, .. } => Index::serves_radius(point, radius),
         }
     }
 }

@@ -1810,6 +1810,40 @@ class testIndexScanFlow():
         self.env.assertEqual(g.query(q).result_set, want, message=q)
         g.delete()
 
+    def test_49_point_predicates_match_a_scan_on_either_build(self):
+        # Every point predicate on an indexed label answers what a scan does,
+        # on the RediSearch build and the native one alike: a point equality
+        # or range (RediSearch holds no point keys, so it scans there), a
+        # distance over an expression of the property (only the property
+        # itself is read from the index), a circle reaching past RediSearch's
+        # latitude range (|lat| > 85.05), and a radius below RediSearch's
+        # cell size.
+        create = ("CREATE (:L {i: 0, loc: point({latitude: 1, longitude: 1})}), "
+                  "(:L {i: 1, loc: point({latitude: 5, longitude: 5})}), "
+                  "(:L {i: 2, loc: point({latitude: 89, longitude: 10})}), "
+                  "(:L {i: 3, loc: point({latitude: -88, longitude: 10})}), "
+                  "(:L {i: 4})")
+        origin = "point({latitude: 0, longitude: 0})"
+        queries = [
+            "MATCH (n:L) WHERE n.loc = point({latitude: 1, longitude: 1}) RETURN n.i",
+            "WITH point({latitude: 1, longitude: 1}) AS p MATCH (n:L) WHERE n.loc = p RETURN n.i",
+            "MATCH (n:L) WHERE n.loc < point({latitude: 2, longitude: 2}) RETURN n.i",
+            f"MATCH (n:L) WHERE distance(coalesce(n.loc, {origin}), {origin}) < 100 RETURN n.i",
+            "MATCH (n:L) WHERE distance(n.loc, point({latitude: 89, longitude: 10})) < 1000 RETURN n.i",
+            "MATCH (n:L) WHERE distance(n.loc, point({latitude: -88, longitude: 10})) < 1000 RETURN n.i",
+            "MATCH (n:L) WHERE distance(n.loc, point({latitude: 1, longitude: 1})) < 0.0001 RETURN n.i",
+        ]
+        g = self.db.select_graph('point_predicates_either_build')
+        g.query(create)
+        expected = [g.query(q).result_set for q in queries]
+        for q, e in zip(queries, expected):
+            self.env.assertEqual(len(e), 1, message=q)
+        g.create_node_range_index('L', 'loc')
+        wait_for_indices_to_sync(g)
+        for q, want in zip(queries, expected):
+            self.env.assertEqual(g.query(q).result_set, want, message=q)
+        g.delete()
+
     def test_36_scalar_array_scalar_round_trip(self):
         # A property changing kind — scalar -> array -> scalar — must re-index
         # cleanly each time.
