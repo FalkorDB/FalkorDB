@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "check": "soak-s04",
+  "verdict": "pass",
+  "confirmed": false,
+  "summary": "1 of 1 scenarios measured, nightly (300 s per side); no regression",
+  "candidate": {
+    "image": "ghcr.io/falkordb/falkordb-server@sha256:ca698711837861f10e42d6365cd43f45f1edd1992f606a0a6797288524f47872",
+    "commit": "da6fc1691eb5a4ffd5085a6cc708286a6aa942ca",
+    "label": "main@da6fc16"
+  },
+  "baseline": {
+    "image": "falkordb/falkordb-server@sha256:a8fb264e6b90db5c1e6e3a42af5128efcc13590ce2ca8e65d870b456806f24de",
+    "commit": "617955cf660770f33e69fb9765e8b75df03636c1",
+    "label": "6.2.1"
+  },
+  "machine": {
+    "runner": "gce",
+    "type": "n4-standard-16",
+    "cpu": "INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.10GHz",
+    "cores": 16
+  },
+  "started": "2026-12-01T00:47:28Z",
+  "finished": "2026-12-01T00:59:38Z",
+  "findings": [],
+  "error": null,
+  "incomplete": null,
+  "broken": [],
+  "artifacts": [
+    "raw/rows.csv",
+    "raw/runs.csv",
+    "raw/s04_recommendation",
+    "raw/servers.json"
+  ]
+}

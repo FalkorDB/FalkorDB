@@ -1,0 +1,1319 @@
+{
+  "schema": 1,
+  "date": "2026-12-01",
+  "run_url": "https://github.com/FalkorDB/FalkorDB/actions/runs/46547689982",
+  "candidate": {
+    "image": "ghcr.io/falkordb/falkordb-server@sha256:ca698711837861f10e42d6365cd43f45f1edd1992f606a0a6797288524f47872",
+    "commit": "da6fc1691eb5a4ffd5085a6cc708286a6aa942ca",
+    "label": "main@da6fc16"
+  },
+  "baseline": {
+    "image": "falkordb/falkordb-server@sha256:a8fb264e6b90db5c1e6e3a42af5128efcc13590ce2ca8e65d870b456806f24de",
+    "commit": "617955cf660770f33e69fb9765e8b75df03636c1",
+    "label": "6.2.1"
+  },
+  "previous_green_commit": "98a19c3b932b824dc9b7730e139dd6bf4204ad56",
+  "status": "red",
+  "skip_reason": null,
+  "checks": [
+    {
+      "schema": 1,
+      "check": "micro-hw",
+      "verdict": "pass",
+      "confirmed": false,
+      "summary": "no confirmed regression past its threshold; 13 improvement(s); 373 rows on instructions, cycles, branch_misses, l2_misses, alloc_bytes",
+      "candidate": {
+        "image": "ghcr.io/falkordb/falkordb-server@sha256:ca698711837861f10e42d6365cd43f45f1edd1992f606a0a6797288524f47872",
+        "commit": "da6fc1691eb5a4ffd5085a6cc708286a6aa942ca",
+        "label": "main@da6fc16"
+      },
+      "baseline": {
+        "image": "falkordb/falkordb-server@sha256:a8fb264e6b90db5c1e6e3a42af5128efcc13590ce2ca8e65d870b456806f24de",
+        "commit": "617955cf660770f33e69fb9765e8b75df03636c1",
+        "label": "6.2.1"
+      },
+      "machine": {
+        "runner": "gce",
+        "type": "c4-standard-8",
+        "cpu": "INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.30GHz",
+        "cores": 8
+      },
+      "started": "2026-12-01T00:47:27Z",
+      "finished": "2026-12-01T01:17:48Z",
+      "findings": [
+        {
+          "name": "rel entity return [reads]",
+          "metric": "instructions",
+          "candidate": 15921536.7,
+          "baseline": 17765062.3,
+          "ratio": 0.896227,
+          "threshold": 1.1,
+          "direction": "higher_is_worse",
+          "status": "improvement"
+        },
+        {
+          "name": "multi-edge agg [reads]",
+          "metric": "instructions",
+          "candidate": 12847094.1,
+          "baseline": 14562214.1,
+          "ratio": 0.882221,
+          "threshold": 1.1,
+          "direction": "higher_is_worse",
+          "status": "improvement"
+        },
+        {
+          "name": "WITH order limit [reads]",
+          "metric": "instructions",
+          "candidate": 16492647.9,
+          "baseline": 18734687.9,
+          "ratio": 0.880327,
+          "threshold": 1.1,
+          "direction": "higher_is_worse",
+          "status": "improvement"
+        },
+        {
+          "name": "SET indexed edge prop [writes]",
+          "metric": "instructions",
+          "candidate": 8906243.6,
+          "baseline": 10124885.9,
+          "ratio": 0.879639,
+          "threshold": 1.1,
+          "direction": "higher_is_worse",
+          "status": "improvement"
+        },
+        {
+          "name": "SET unindexed edge prop [writes]",
+          "metric": "instructions",
+          "candidate": 8885726.5,
+          "baseline": 10103802.5,
+          "ratio": 0.879444,
+          "threshold": 1.1,
+          "direction": "higher_is_worse",
+          "status": "improvement"
+        },
+        {
+          "name": "ORDER BY + LIMIT [reads]",
+          "metric": "instructions",
+          "candidate": 19873101.6,
+          "baseline": 27910380.7,
+          "ratio": 0.712033,
+          "threshold": 1.1,
+          "direction": "higher_is_worse",
+          "status": "improvement"
+        },
+        {
+          "name": "edge + type() [reads]",
+          "metric": "instructions",
+          "candidate": 31206822.4,
+          "baseline": 45313271.4,
+          "ratio": 0.688691,
+          "threshold": 1.1,
+          "direction": "higher_is_worse",
+          "status": "improvement"
+        },
+        {
+          "name": "delete edge [writes]",
+          "metric": "instructions",
+          "candidate": 677588.677399,
+          "baseline": 1035512.4,
+          "ratio": 0.654351,
+          "threshold": 1.1,
+          "direction": "higher_is_worse",
+          "status": "improvement"
+        },
+        {
+          "name": "comprehension to string [reads]",
+          "metric": "alloc_bytes",
+          "candidate": 192695.612,
+          "baseline": 299122.1,
+          "ratio": 0.644204,
+          "threshold": 1.1,
+          "direction": "higher_is_worse",
+          "status": "improvement"
+        },
+        {
+          "name": "SKIP + LIMIT [reads]",
+          "metric": "cycles",
+          "candidate": 2144029.7,
+          "baseline": 4013042.8,
+          "ratio": 0.534265,
+          "threshold": 1.1,
+          "direction": "higher_is_worse",
+          "status": "improvement"
+        },
+        {
+          "name": "SKIP + LIMIT [reads]",
+          "metric": "instructions",
+          "candidate": 6404654.4,
+          "baseline": 12149056.1,
+          "ratio": 0.527173,
+          "threshold": 1.1,
+          "direction": "higher_is_worse",
+          "status": "improvement"
+        },
+        {
+          "name": "expr func filter [reads]",
+          "metric": "alloc_bytes",
+          "candidate": 121824.912,
+          "baseline": 232766.244,
+          "ratio": 0.523379,
+          "threshold": 1.1,
+          "direction": "higher_is_worse",
+          "status": "improvement"
+        },
+        {
+          "name": "string funcs [reads]",
+          "metric": "alloc_bytes",
+          "candidate": 1712.752,
+          "baseline": 21741.948,
+          "ratio": 0.078776,
+          "threshold": 1.1,
+          "direction": "higher_is_worse",
+          "status": "improvement"
+        },
+        {
+          "name": "WCC typed [reads]",
+          "metric": "branch_misses",
+          "candidate": 8728.152255,
+          "baseline": 3038.863067,
+          "ratio": 2.872177,
+          "threshold": 1.25,
+          "direction": "higher_is_worse",
+          "status": "info"
+        },
+        {
+          "name": "writes: median per-row ratio over 68 rows (43 up, 25 down, 0 unchanged)",
+          "metric": "instructions",
+          "candidate": null,
+          "baseline": null,
+          "ratio": 1.011205,
+          "threshold": null,
+          "direction": "higher_is_worse",
+          "status": "info"
+        },
+        {
+          "name": "reads: median per-row ratio over 305 rows (232 up, 73 down, 0 unchanged)",
+          "metric": "instructions",
+          "candidate": null,
+          "baseline": null,
+          "ratio": 1.00439,
+          "threshold": null,
+          "direction": "higher_is_worse",
+          "status": "info"
+        },
+        {
+          "name": "reads: median per-row ratio over 305 rows (163 up, 142 down, 0 unchanged)",
+          "metric": "cycles",
+          "candidate": null,
+          "baseline": null,
+          "ratio": 1.002872,
+          "threshold": null,
+          "direction": "higher_is_worse",
+          "status": "info"
+        },
+        {
+          "name": "writes: median per-row ratio over 68 rows (35 up, 33 down, 0 unchanged)",
+          "metric": "cycles",
+          "candidate": null,
+          "baseline": null,
+          "ratio": 1.002547,
+          "threshold": null,
+          "direction": "higher_is_worse",
+          "status": "info"
+        },
+        {
+          "name": "reads: median per-row ratio over 305 rows (141 up, 164 down, 0 unchanged)",
+          "metric": "alloc_bytes",
+          "candidate": null,
+          "baseline": null,
+          "ratio": 0.999868,
+          "threshold": null,
+          "direction": "higher_is_worse",
+          "status": "info"
+        },
+        {
+          "name": "writes: median per-row ratio over 68 rows (29 up, 39 down, 0 unchanged)",
+          "metric": "alloc_bytes",
+          "candidate": null,
+          "baseline": null,
+          "ratio": 0.998518,
+          "threshold": null,
+          "direction": "higher_is_worse",
+          "status": "info"
+        }
+      ],
+      "error": null,
+      "incomplete": null,
+      "broken": [],
+      "artifacts": [
+        "raw/confirm-measure-baseline-r1.csv",
+        "raw/confirm-measure-baseline-r1.log",
+        "raw/confirm-measure-baseline-r2.csv",
+        "raw/confirm-measure-baseline-r2.log",
+        "raw/confirm-measure-candidate-r1.csv",
+        "raw/confirm-measure-candidate-r1.log",
+        "raw/confirm-measure-candidate-r2.csv",
+        "raw/confirm-measure-candidate-r2.log",
+        "raw/hw.json",
+        "raw/measure-baseline-r1.csv",
+        "raw/measure-baseline-r1.log",
+        "raw/measure-baseline-r2.csv",
+        "raw/measure-baseline-r2.log",
+        "raw/measure-candidate-r1.csv",
+        "raw/measure-candidate-r1.log",
+        "raw/measure-candidate-r2.csv",
+        "raw/measure-candidate-r2.log",
+        "raw/perf-probe.txt",
+        "raw/rows.csv"
+      ]
+    },
+    {
+      "schema": 1,
+      "check": "pokec",
+      "verdict": "pass",
+      "confirmed": false,
+      "summary": "Pass (nightly): 12 runs, 404 rows compared; no row regressed past 1.3x after a re-run, every run finished, no new PING freeze; 13 improvements.",
+      "candidate": {
+        "image": "ghcr.io/falkordb/falkordb-server@sha256:ca698711837861f10e42d6365cd43f45f1edd1992f606a0a6797288524f47872",
+        "commit": "da6fc1691eb5a4ffd5085a6cc708286a6aa942ca",
+        "label": "main@da6fc16"
+      },
+      "baseline": {
+        "image": "falkordb/falkordb-server@sha256:a8fb264e6b90db5c1e6e3a42af5128efcc13590ce2ca8e65d870b456806f24de",
+        "commit": "617955cf660770f33e69fb9765e8b75df03636c1",
+        "label": "6.2.1"
+      },
+      "machine": {
+        "runner": "gce",
+        "type": "n4-standard-16",
+        "cpu": "INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.10GHz",
+        "cores": 16
+      },
+      "started": "2026-12-01T00:47:20Z",
+      "finished": "2026-12-01T01:03:43Z",
+      "findings": [
+        {
+          "name": "all queries [5% writes]",
+          "metric": "p50_ms",
+          "candidate": 2.911,
+          "baseline": 4.639,
+          "ratio": 0.627506,
+          "threshold": 1.3,
+          "direction": "higher_is_worse",
+          "status": "improvement"
+        },
+        {
+          "name": "throughput [read-only]",
+          "metric": "throughput",
+          "candidate": 681.385,
+          "baseline": 417.537,
+          "ratio": 1.631915,
+          "threshold": 1.3,
+          "direction": "lower_is_worse",
+          "status": "improvement"
+        },
+        {
+          "name": "all queries [5% writes]",
+          "metric": "p95_ms",
+          "candidate": 125.439,
+          "baseline": 247.807,
+          "ratio": 0.506196,
+          "threshold": 1.3,
+          "direction": "higher_is_worse",
+          "status": "improvement"
+        },
+        {
+          "name": "all queries [read-only]",
+          "metric": "p99_ms",
+          "candidate": 107.007,
+          "baseline": 266.239,
+          "ratio": 0.401921,
+          "threshold": 1.3,
+          "direction": "higher_is_worse",
+          "status": "improvement"
+        },
+        {
+          "name": "all queries [read-only]",
+          "metric": "p95_ms",
+          "candidate": 29.055,
+          "baseline": 87.039,
+          "ratio": 0.333816,
+          "threshold": 1.3,
+          "direction": "higher_is_worse",
+          "status": "improvement"
+        },
+        {
+          "name": "shortest_path [read-only]",
+          "metric": "p99_ms",
+          "candidate": 10.559,
+          "baseline": 292.863,
+          "ratio": 0.036054,
+          "threshold": 1.3,
+          "direction": "higher_is_worse",
+          "status": "improvement"
+        },
+        {
+          "name": "shortest_path_with_filter [read-only]",
+          "metric": "p99_ms",
+          "candidate": 9.087,
+          "baseline": 286.719,
+          "ratio": 0.031693,
+          "threshold": 1.3,
+          "direction": "higher_is_worse",
+          "status": "improvement"
+        },
+        {
+          "name": "shortest_path [read-only]",
+          "metric": "p95_ms",
+          "candidate": 6.527,
+          "baseline": 280.575,
+          "ratio": 0.023263,
+          "threshold": 1.3,
+          "direction": "higher_is_worse",
+          "status": "improvement"
+        },
+        {
+          "name": "shortest_path_with_filter [read-only]",
+          "metric": "p95_ms",
+          "candidate": 5.599,
+          "baseline": 276.479,
+          "ratio": 0.020251,
+          "threshold": 1.3,
+          "direction": "higher_is_worse",
+          "status": "improvement"
+        },
+        {
+          "name": "shortest_path_with_filter [5% writes]",
+          "metric": "p50_ms",
+          "candidate": 1.959,
+          "baseline": 172.031,
+          "ratio": 0.011387,
+          "threshold": 1.3,
+          "direction": "higher_is_worse",
+          "status": "improvement"
+        },
+        {
+          "name": "shortest_path [5% writes]",
+          "metric": "p50_ms",
+          "candidate": 1.815,
+          "baseline": 166.911,
+          "ratio": 0.010874,
+          "threshold": 1.3,
+          "direction": "higher_is_worse",
+          "status": "improvement"
+        },
+        {
+          "name": "shortest_path_with_filter [read-only]",
+          "metric": "p50_ms",
+          "candidate": 1.439,
+          "baseline": 173.055,
+          "ratio": 0.008315,
+          "threshold": 1.3,
+          "direction": "higher_is_worse",
+          "status": "improvement"
+        },
+        {
+          "name": "shortest_path [read-only]",
+          "metric": "p50_ms",
+          "candidate": 1.527,
+          "baseline": 185.343,
+          "ratio": 0.008239,
+          "threshold": 1.3,
+          "direction": "higher_is_worse",
+          "status": "improvement"
+        }
+      ],
+      "error": null,
+      "incomplete": null,
+      "broken": [],
+      "artifacts": [
+        "raw/check.log",
+        "raw/notes.txt",
+        "raw/queries-medium-read.jsonl",
+        "raw/queries-medium-write5.jsonl",
+        "raw/rows.csv",
+        "raw/runs",
+        "raw/runs.csv",
+        "raw/servers.json",
+        "raw/setup.log"
+      ]
+    },
+    {
+      "schema": 1,
+      "check": "ldbc",
+      "verdict": "regression",
+      "confirmed": true,
+      "summary": "13 of 14 LDBC complex reads compared at SF0.1 (nightly); regression: IC3 did not finish (baseline too)",
+      "candidate": {
+        "image": "ghcr.io/falkordb/falkordb-server@sha256:ca698711837861f10e42d6365cd43f45f1edd1992f606a0a6797288524f47872",
+        "commit": "da6fc1691eb5a4ffd5085a6cc708286a6aa942ca",
+        "label": "main@da6fc16"
+      },
+      "baseline": {
+        "image": "falkordb/falkordb-server@sha256:a8fb264e6b90db5c1e6e3a42af5128efcc13590ce2ca8e65d870b456806f24de",
+        "commit": "617955cf660770f33e69fb9765e8b75df03636c1",
+        "label": "6.2.1"
+      },
+      "machine": {
+        "runner": "gce",
+        "type": "n4-standard-16",
+        "cpu": "INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.10GHz",
+        "cores": 16
+      },
+      "started": "2026-12-01T01:03:32Z",
+      "finished": "2026-12-01T01:14:50Z",
+      "findings": [
+        {
+          "name": "IC3 completed",
+          "metric": "completed",
+          "candidate": 0,
+          "baseline": 0,
+          "ratio": null,
+          "threshold": null,
+          "direction": "lower_is_worse",
+          "status": "regression"
+        },
+        {
+          "name": "IC14 completed",
+          "metric": "completed",
+          "candidate": 1,
+          "baseline": 0,
+          "ratio": null,
+          "threshold": null,
+          "direction": "lower_is_worse",
+          "status": "improvement"
+        },
+        {
+          "name": "IC14 p50",
+          "metric": "p50_ms",
+          "candidate": 23.00739,
+          "baseline": 1307.485236,
+          "ratio": 0.017597,
+          "threshold": 2.0,
+          "direction": "higher_is_worse",
+          "status": "improvement"
+        },
+        {
+          "name": "IC14 p95",
+          "metric": "p95_ms",
+          "candidate": 70.922178,
+          "baseline": 3966.869473,
+          "ratio": 0.017879,
+          "threshold": 2.0,
+          "direction": "higher_is_worse",
+          "status": "improvement"
+        },
+        {
+          "name": "load",
+          "metric": "throughput",
+          "candidate": 23845.0,
+          "baseline": 23676.6,
+          "ratio": 1.007113,
+          "threshold": null,
+          "direction": "lower_is_worse",
+          "status": "info"
+        }
+      ],
+      "error": null,
+      "incomplete": null,
+      "broken": [
+        {
+          "name": "IC3 completed",
+          "baseline_too": true,
+          "issue": 4001,
+          "introduced": false
+        }
+      ],
+      "artifacts": [
+        "raw/baseline-server.log",
+        "raw/candidate-server.log",
+        "raw/explain/baseline/IC1.txt",
+        "raw/explain/baseline/IC10.txt",
+        "raw/explain/baseline/IC11.txt",
+        "raw/explain/baseline/IC12.txt",
+        "raw/explain/baseline/IC13.txt",
+        "raw/explain/baseline/IC14.txt",
+        "raw/explain/baseline/IC2.txt",
+        "raw/explain/baseline/IC3.txt",
+        "raw/explain/baseline/IC4.txt",
+        "raw/explain/baseline/IC5.txt",
+        "raw/explain/baseline/IC6.txt",
+        "raw/explain/baseline/IC7.txt",
+        "raw/explain/baseline/IC8.txt",
+        "raw/explain/baseline/IC9.txt",
+        "raw/explain/candidate/IC1.txt",
+        "raw/explain/candidate/IC10.txt",
+        "raw/explain/candidate/IC11.txt",
+        "raw/explain/candidate/IC12.txt",
+        "raw/explain/candidate/IC13.txt",
+        "raw/explain/candidate/IC14.txt",
+        "raw/explain/candidate/IC2.txt",
+        "raw/explain/candidate/IC3.txt",
+        "raw/explain/candidate/IC4.txt",
+        "raw/explain/candidate/IC5.txt",
+        "raw/explain/candidate/IC6.txt",
+        "raw/explain/candidate/IC7.txt",
+        "raw/explain/candidate/IC8.txt",
+        "raw/explain/candidate/IC9.txt",
+        "raw/load.json",
+        "raw/params.json",
+        "raw/rows.csv",
+        "raw/run.json",
+        "raw/samples.csv",
+        "raw/summary.csv"
+      ]
+    },
+    {
+      "schema": 1,
+      "check": "soak-s01",
+      "verdict": "pass",
+      "confirmed": false,
+      "summary": "1 of 1 scenarios measured, nightly (300 s per side); no regression",
+      "candidate": {
+        "image": "ghcr.io/falkordb/falkordb-server@sha256:ca698711837861f10e42d6365cd43f45f1edd1992f606a0a6797288524f47872",
+        "commit": "da6fc1691eb5a4ffd5085a6cc708286a6aa942ca",
+        "label": "main@da6fc16"
+      },
+      "baseline": {
+        "image": "falkordb/falkordb-server@sha256:a8fb264e6b90db5c1e6e3a42af5128efcc13590ce2ca8e65d870b456806f24de",
+        "commit": "617955cf660770f33e69fb9765e8b75df03636c1",
+        "label": "6.2.1"
+      },
+      "machine": {
+        "runner": "gce",
+        "type": "n4-standard-16",
+        "cpu": "INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.10GHz",
+        "cores": 16
+      },
+      "started": "2026-12-01T00:47:00Z",
+      "finished": "2026-12-01T01:00:22Z",
+      "findings": [],
+      "error": null,
+      "incomplete": null,
+      "broken": [],
+      "artifacts": [
+        "raw/rows.csv",
+        "raw/runs.csv",
+        "raw/s01_social_feed",
+        "raw/servers.json"
+      ]
+    },
+    {
+      "schema": 1,
+      "check": "soak-s02",
+      "verdict": "pass",
+      "confirmed": false,
+      "summary": "1 of 1 scenarios measured, nightly (300 s per side); no regression",
+      "candidate": {
+        "image": "ghcr.io/falkordb/falkordb-server@sha256:ca698711837861f10e42d6365cd43f45f1edd1992f606a0a6797288524f47872",
+        "commit": "da6fc1691eb5a4ffd5085a6cc708286a6aa942ca",
+        "label": "main@da6fc16"
+      },
+      "baseline": {
+        "image": "falkordb/falkordb-server@sha256:a8fb264e6b90db5c1e6e3a42af5128efcc13590ce2ca8e65d870b456806f24de",
+        "commit": "617955cf660770f33e69fb9765e8b75df03636c1",
+        "label": "6.2.1"
+      },
+      "machine": {
+        "runner": "gce",
+        "type": "n4-standard-16",
+        "cpu": "INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.10GHz",
+        "cores": 16
+      },
+      "started": "2026-12-01T00:46:56Z",
+      "finished": "2026-12-01T00:59:26Z",
+      "findings": [],
+      "error": null,
+      "incomplete": null,
+      "broken": [],
+      "artifacts": [
+        "raw/rows.csv",
+        "raw/runs.csv",
+        "raw/s02_fraud_realtime",
+        "raw/servers.json"
+      ]
+    },
+    {
+      "schema": 1,
+      "check": "soak-s03",
+      "verdict": "regression",
+      "confirmed": true,
+      "summary": "1 of 1 scenarios measured, nightly (300 s per side); 3 pass/fail check(s) broken on the candidate: s03 in-load: updated_ann_miss_top10 == 0 (baseline too: yes, #3886), s03 range index finds chunks by cid (0, 1, mid, last) (baseline too: yes, #3512), s03 range index finds every initial chunk (baseline too: yes, #3512)",
+      "candidate": {
+        "image": "ghcr.io/falkordb/falkordb-server@sha256:ca698711837861f10e42d6365cd43f45f1edd1992f606a0a6797288524f47872",
+        "commit": "da6fc1691eb5a4ffd5085a6cc708286a6aa942ca",
+        "label": "main@da6fc16"
+      },
+      "baseline": {
+        "image": "falkordb/falkordb-server@sha256:a8fb264e6b90db5c1e6e3a42af5128efcc13590ce2ca8e65d870b456806f24de",
+        "commit": "617955cf660770f33e69fb9765e8b75df03636c1",
+        "label": "6.2.1"
+      },
+      "machine": {
+        "runner": "gce",
+        "type": "n4-standard-16",
+        "cpu": "INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.10GHz",
+        "cores": 16
+      },
+      "started": "2026-12-01T00:47:22Z",
+      "finished": "2026-12-01T01:00:39Z",
+      "findings": [
+        {
+          "name": "s03 in-load: updated_ann_miss_top10 == 0",
+          "metric": "invariant",
+          "candidate": 0,
+          "baseline": 0,
+          "ratio": null,
+          "threshold": null,
+          "direction": "lower_is_worse",
+          "status": "regression"
+        },
+        {
+          "name": "s03 range index finds chunks by cid (0, 1, mid, last)",
+          "metric": "invariant",
+          "candidate": 0,
+          "baseline": 0,
+          "ratio": null,
+          "threshold": null,
+          "direction": "lower_is_worse",
+          "status": "regression"
+        },
+        {
+          "name": "s03 range index finds every initial chunk",
+          "metric": "invariant",
+          "candidate": 0,
+          "baseline": 0,
+          "ratio": null,
+          "threshold": null,
+          "direction": "lower_is_worse",
+          "status": "regression"
+        }
+      ],
+      "error": null,
+      "incomplete": null,
+      "broken": [
+        {
+          "name": "s03 in-load: updated_ann_miss_top10 == 0",
+          "baseline_too": true,
+          "issue": 3886,
+          "introduced": false
+        },
+        {
+          "name": "s03 range index finds chunks by cid (0, 1, mid, last)",
+          "baseline_too": true,
+          "issue": 3512,
+          "introduced": false
+        },
+        {
+          "name": "s03 range index finds every initial chunk",
+          "baseline_too": true,
+          "issue": 3512,
+          "introduced": false
+        }
+      ],
+      "artifacts": [
+        "raw/rows.csv",
+        "raw/runs.csv",
+        "raw/s03_graphrag_vector",
+        "raw/servers.json"
+      ]
+    },
+    {
+      "schema": 1,
+      "check": "soak-s04",
+      "verdict": "pass",
+      "confirmed": false,
+      "summary": "1 of 1 scenarios measured, nightly (300 s per side); no regression",
+      "candidate": {
+        "image": "ghcr.io/falkordb/falkordb-server@sha256:ca698711837861f10e42d6365cd43f45f1edd1992f606a0a6797288524f47872",
+        "commit": "da6fc1691eb5a4ffd5085a6cc708286a6aa942ca",
+        "label": "main@da6fc16"
+      },
+      "baseline": {
+        "image": "falkordb/falkordb-server@sha256:a8fb264e6b90db5c1e6e3a42af5128efcc13590ce2ca8e65d870b456806f24de",
+        "commit": "617955cf660770f33e69fb9765e8b75df03636c1",
+        "label": "6.2.1"
+      },
+      "machine": {
+        "runner": "gce",
+        "type": "n4-standard-16",
+        "cpu": "INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.10GHz",
+        "cores": 16
+      },
+      "started": "2026-12-01T00:47:28Z",
+      "finished": "2026-12-01T00:59:38Z",
+      "findings": [],
+      "error": null,
+      "incomplete": null,
+      "broken": [],
+      "artifacts": [
+        "raw/rows.csv",
+        "raw/runs.csv",
+        "raw/s04_recommendation",
+        "raw/servers.json"
+      ]
+    },
+    {
+      "schema": 1,
+      "check": "soak-s05",
+      "verdict": "regression",
+      "confirmed": true,
+      "summary": "1 of 1 scenarios measured, nightly (300 s per side); 1 pass/fail check(s) broken on the candidate: s05 used_memory returns to baseline after deleting all (residual <50MB) (baseline too: yes, #4050)",
+      "candidate": {
+        "image": "ghcr.io/falkordb/falkordb-server@sha256:ca698711837861f10e42d6365cd43f45f1edd1992f606a0a6797288524f47872",
+        "commit": "da6fc1691eb5a4ffd5085a6cc708286a6aa942ca",
+        "label": "main@da6fc16"
+      },
+      "baseline": {
+        "image": "falkordb/falkordb-server@sha256:a8fb264e6b90db5c1e6e3a42af5128efcc13590ce2ca8e65d870b456806f24de",
+        "commit": "617955cf660770f33e69fb9765e8b75df03636c1",
+        "label": "6.2.1"
+      },
+      "machine": {
+        "runner": "gce",
+        "type": "n4-standard-16",
+        "cpu": "INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.10GHz",
+        "cores": 16
+      },
+      "started": "2026-12-01T01:04:26Z",
+      "finished": "2026-12-01T01:29:11Z",
+      "findings": [
+        {
+          "name": "s05 used_memory returns to baseline after deleting all (residual <50MB)",
+          "metric": "invariant",
+          "candidate": 0,
+          "baseline": 0,
+          "ratio": null,
+          "threshold": null,
+          "direction": "lower_is_worse",
+          "status": "regression"
+        }
+      ],
+      "error": null,
+      "incomplete": null,
+      "broken": [
+        {
+          "name": "s05 used_memory returns to baseline after deleting all (residual <50MB)",
+          "baseline_too": true,
+          "issue": 4050,
+          "introduced": false
+        }
+      ],
+      "artifacts": [
+        "raw/rows.csv",
+        "raw/runs.csv",
+        "raw/s05_multitenant_churn",
+        "raw/servers.json"
+      ]
+    },
+    {
+      "schema": 1,
+      "check": "soak-s06",
+      "verdict": "pass",
+      "confirmed": false,
+      "summary": "1 of 1 scenarios measured, nightly (300 s per side); no regression; 1 p99 shift(s) reported, not gated (largest s06 lookup_junction 0.34x)",
+      "candidate": {
+        "image": "ghcr.io/falkordb/falkordb-server@sha256:ca698711837861f10e42d6365cd43f45f1edd1992f606a0a6797288524f47872",
+        "commit": "da6fc1691eb5a4ffd5085a6cc708286a6aa942ca",
+        "label": "main@da6fc16"
+      },
+      "baseline": {
+        "image": "falkordb/falkordb-server@sha256:a8fb264e6b90db5c1e6e3a42af5128efcc13590ce2ca8e65d870b456806f24de",
+        "commit": "617955cf660770f33e69fb9765e8b75df03636c1",
+        "label": "6.2.1"
+      },
+      "machine": {
+        "runner": "gce",
+        "type": "n4-standard-16",
+        "cpu": "INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.10GHz",
+        "cores": 16
+      },
+      "started": "2026-12-01T01:06:28Z",
+      "finished": "2026-12-01T01:17:35Z",
+      "findings": [
+        {
+          "name": "s06 lookup_junction (p99 shift, not gated)",
+          "metric": "p99_ms",
+          "candidate": 834.100263,
+          "baseline": 2430.118957,
+          "ratio": 0.343234,
+          "threshold": null,
+          "direction": "higher_is_worse",
+          "status": "info"
+        }
+      ],
+      "error": null,
+      "incomplete": null,
+      "broken": [],
+      "artifacts": [
+        "raw/rows.csv",
+        "raw/runs.csv",
+        "raw/s06_large_analytics",
+        "raw/servers.json"
+      ]
+    },
+    {
+      "schema": 1,
+      "check": "soak-s07",
+      "verdict": "pass",
+      "confirmed": false,
+      "summary": "1 of 1 scenarios measured, nightly (300 s per side); no regression",
+      "candidate": {
+        "image": "ghcr.io/falkordb/falkordb-server@sha256:ca698711837861f10e42d6365cd43f45f1edd1992f606a0a6797288524f47872",
+        "commit": "da6fc1691eb5a4ffd5085a6cc708286a6aa942ca",
+        "label": "main@da6fc16"
+      },
+      "baseline": {
+        "image": "falkordb/falkordb-server@sha256:a8fb264e6b90db5c1e6e3a42af5128efcc13590ce2ca8e65d870b456806f24de",
+        "commit": "617955cf660770f33e69fb9765e8b75df03636c1",
+        "label": "6.2.1"
+      },
+      "machine": {
+        "runner": "gce",
+        "type": "n4-standard-16",
+        "cpu": "INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.10GHz",
+        "cores": 16
+      },
+      "started": "2026-12-01T01:02:23Z",
+      "finished": "2026-12-01T01:15:01Z",
+      "findings": [],
+      "error": null,
+      "incomplete": null,
+      "broken": [],
+      "artifacts": [
+        "raw/rows.csv",
+        "raw/runs.csv",
+        "raw/s07_mvcc_consistency",
+        "raw/servers.json"
+      ]
+    },
+    {
+      "schema": 1,
+      "check": "soak-s08",
+      "verdict": "pass",
+      "confirmed": false,
+      "summary": "1 of 1 scenarios measured, nightly (300 s per side); no regression",
+      "candidate": {
+        "image": "ghcr.io/falkordb/falkordb-server@sha256:ca698711837861f10e42d6365cd43f45f1edd1992f606a0a6797288524f47872",
+        "commit": "da6fc1691eb5a4ffd5085a6cc708286a6aa942ca",
+        "label": "main@da6fc16"
+      },
+      "baseline": {
+        "image": "falkordb/falkordb-server@sha256:a8fb264e6b90db5c1e6e3a42af5128efcc13590ce2ca8e65d870b456806f24de",
+        "commit": "617955cf660770f33e69fb9765e8b75df03636c1",
+        "label": "6.2.1"
+      },
+      "machine": {
+        "runner": "gce",
+        "type": "n4-standard-16",
+        "cpu": "INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.10GHz",
+        "cores": 16
+      },
+      "started": "2026-12-01T00:47:02Z",
+      "finished": "2026-12-01T01:01:37Z",
+      "findings": [],
+      "error": null,
+      "incomplete": null,
+      "broken": [],
+      "artifacts": [
+        "raw/rows.csv",
+        "raw/runs.csv",
+        "raw/s08_durability_recovery",
+        "raw/servers.json"
+      ]
+    },
+    {
+      "schema": 1,
+      "check": "soak-s09",
+      "verdict": "pass",
+      "confirmed": false,
+      "summary": "1 of 1 scenarios measured, nightly (300 s per side); no regression",
+      "candidate": {
+        "image": "ghcr.io/falkordb/falkordb-server@sha256:ca698711837861f10e42d6365cd43f45f1edd1992f606a0a6797288524f47872",
+        "commit": "da6fc1691eb5a4ffd5085a6cc708286a6aa942ca",
+        "label": "main@da6fc16"
+      },
+      "baseline": {
+        "image": "falkordb/falkordb-server@sha256:a8fb264e6b90db5c1e6e3a42af5128efcc13590ce2ca8e65d870b456806f24de",
+        "commit": "617955cf660770f33e69fb9765e8b75df03636c1",
+        "label": "6.2.1"
+      },
+      "machine": {
+        "runner": "gce",
+        "type": "n4-standard-16",
+        "cpu": "INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.10GHz",
+        "cores": 16
+      },
+      "started": "2026-12-01T01:02:33Z",
+      "finished": "2026-12-01T01:15:14Z",
+      "findings": [],
+      "error": null,
+      "incomplete": null,
+      "broken": [],
+      "artifacts": [
+        "raw/rows.csv",
+        "raw/runs.csv",
+        "raw/s09_replication",
+        "raw/servers.json"
+      ]
+    },
+    {
+      "schema": 1,
+      "check": "soak-s10",
+      "verdict": "regression",
+      "confirmed": true,
+      "summary": "1 of 1 scenarios measured, nightly (300 s per side); 6 pass/fail check(s) broken on the candidate: s10 Live (under writes) index == scan during build/after (baseline too: yes, #3095, known flaky), s10 Live: index-path count == scan-path count (same query) (baseline too: yes, #3095, known flaky), s10 after build person_age: indexed result == ground truth (baseline too: yes, #3512), s10 after build person_city: indexed result == ground truth (baseline too: yes, #3512) \u2026; known flaky, broke on the\u2026",
+      "candidate": {
+        "image": "ghcr.io/falkordb/falkordb-server@sha256:ca698711837861f10e42d6365cd43f45f1edd1992f606a0a6797288524f47872",
+        "commit": "da6fc1691eb5a4ffd5085a6cc708286a6aa942ca",
+        "label": "main@da6fc16"
+      },
+      "baseline": {
+        "image": "falkordb/falkordb-server@sha256:a8fb264e6b90db5c1e6e3a42af5128efcc13590ce2ca8e65d870b456806f24de",
+        "commit": "617955cf660770f33e69fb9765e8b75df03636c1",
+        "label": "6.2.1"
+      },
+      "machine": {
+        "runner": "gce",
+        "type": "n4-standard-16",
+        "cpu": "INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.10GHz",
+        "cores": 16
+      },
+      "started": "2026-12-01T01:03:21Z",
+      "finished": "2026-12-01T01:15:53Z",
+      "findings": [
+        {
+          "name": "s10 Live (under writes) index == scan during build/after",
+          "metric": "invariant",
+          "candidate": 0,
+          "baseline": 0,
+          "ratio": null,
+          "threshold": null,
+          "direction": "lower_is_worse",
+          "status": "regression"
+        },
+        {
+          "name": "s10 Live: index-path count == scan-path count (same query)",
+          "metric": "invariant",
+          "candidate": 0,
+          "baseline": 0,
+          "ratio": null,
+          "threshold": null,
+          "direction": "lower_is_worse",
+          "status": "regression"
+        },
+        {
+          "name": "s10 after build person_age: indexed result == ground truth",
+          "metric": "invariant",
+          "candidate": 0,
+          "baseline": 0,
+          "ratio": null,
+          "threshold": null,
+          "direction": "lower_is_worse",
+          "status": "regression"
+        },
+        {
+          "name": "s10 after build person_city: indexed result == ground truth",
+          "metric": "invariant",
+          "candidate": 0,
+          "baseline": 0,
+          "ratio": null,
+          "threshold": null,
+          "direction": "lower_is_worse",
+          "status": "regression"
+        },
+        {
+          "name": "s10 before restart: Person.age indexed results == ground truth",
+          "metric": "invariant",
+          "candidate": 0,
+          "baseline": 0,
+          "ratio": null,
+          "threshold": null,
+          "direction": "lower_is_worse",
+          "status": "regression"
+        },
+        {
+          "name": "s10 during build person_age: result == ground truth",
+          "metric": "invariant",
+          "candidate": 0,
+          "baseline": null,
+          "ratio": null,
+          "threshold": null,
+          "direction": "lower_is_worse",
+          "status": "regression"
+        },
+        {
+          "name": "s10 during build person_city: result == ground truth",
+          "metric": "invariant",
+          "candidate": null,
+          "baseline": 0,
+          "ratio": null,
+          "threshold": null,
+          "direction": "lower_is_worse",
+          "status": "info"
+        },
+        {
+          "name": "s10 mandatory OPERATIONAL rejects SET null",
+          "metric": "invariant",
+          "candidate": null,
+          "baseline": 1,
+          "ratio": null,
+          "threshold": null,
+          "direction": "lower_is_worse",
+          "status": "info"
+        },
+        {
+          "name": "s10 mandatory OPERATIONAL rejects missing property",
+          "metric": "invariant",
+          "candidate": null,
+          "baseline": 1,
+          "ratio": null,
+          "threshold": null,
+          "direction": "lower_is_worse",
+          "status": "info"
+        },
+        {
+          "name": "s10 unique OPERATIONAL accepts fresh value",
+          "metric": "invariant",
+          "candidate": null,
+          "baseline": 1,
+          "ratio": null,
+          "threshold": null,
+          "direction": "lower_is_worse",
+          "status": "info"
+        },
+        {
+          "name": "s10 unique OPERATIONAL rejects duplicate insert",
+          "metric": "invariant",
+          "candidate": null,
+          "baseline": 1,
+          "ratio": null,
+          "threshold": null,
+          "direction": "lower_is_worse",
+          "status": "info"
+        },
+        {
+          "name": "s10 unique OPERATIONAL rejects duplicate via SET",
+          "metric": "invariant",
+          "candidate": null,
+          "baseline": 1,
+          "ratio": null,
+          "threshold": null,
+          "direction": "lower_is_worse",
+          "status": "info"
+        },
+        {
+          "name": "s10 unique dropped: duplicates allowed again",
+          "metric": "invariant",
+          "candidate": null,
+          "baseline": 1,
+          "ratio": null,
+          "threshold": null,
+          "direction": "lower_is_worse",
+          "status": "info"
+        }
+      ],
+      "error": null,
+      "incomplete": null,
+      "broken": [
+        {
+          "name": "s10 Live (under writes) index == scan during build/after",
+          "baseline_too": true,
+          "issue": 3095,
+          "introduced": false
+        },
+        {
+          "name": "s10 Live: index-path count == scan-path count (same query)",
+          "baseline_too": true,
+          "issue": 3095,
+          "introduced": false
+        },
+        {
+          "name": "s10 after build person_age: indexed result == ground truth",
+          "baseline_too": true,
+          "issue": 3512,
+          "introduced": false
+        },
+        {
+          "name": "s10 after build person_city: indexed result == ground truth",
+          "baseline_too": true,
+          "issue": 3512,
+          "introduced": false
+        },
+        {
+          "name": "s10 before restart: Person.age indexed results == ground truth",
+          "baseline_too": true,
+          "issue": 3512,
+          "introduced": false
+        },
+        {
+          "name": "s10 during build person_age: result == ground truth",
+          "baseline_too": false,
+          "issue": 3512,
+          "introduced": false
+        }
+      ],
+      "artifacts": [
+        "raw/rows.csv",
+        "raw/runs.csv",
+        "raw/s10_schema_under_load",
+        "raw/servers.json"
+      ]
+    },
+    {
+      "schema": 1,
+      "check": "soak-s11",
+      "verdict": "regression",
+      "confirmed": true,
+      "summary": "1 of 1 scenarios measured, nightly (300 s per side); 1 pass/fail check(s) broken on the candidate: s11 CLIENT KILLed query is cancelled (CPU idle within 5s of the kill) (baseline too: yes, #4051)",
+      "candidate": {
+        "image": "ghcr.io/falkordb/falkordb-server@sha256:ca698711837861f10e42d6365cd43f45f1edd1992f606a0a6797288524f47872",
+        "commit": "da6fc1691eb5a4ffd5085a6cc708286a6aa942ca",
+        "label": "main@da6fc16"
+      },
+      "baseline": {
+        "image": "falkordb/falkordb-server@sha256:a8fb264e6b90db5c1e6e3a42af5128efcc13590ce2ca8e65d870b456806f24de",
+        "commit": "617955cf660770f33e69fb9765e8b75df03636c1",
+        "label": "6.2.1"
+      },
+      "machine": {
+        "runner": "gce",
+        "type": "n4-standard-16",
+        "cpu": "INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.10GHz",
+        "cores": 16
+      },
+      "started": "2026-12-01T00:47:12Z",
+      "finished": "2026-12-01T01:20:42Z",
+      "findings": [
+        {
+          "name": "s11 CLIENT KILLed query is cancelled (CPU idle within 5s of the kill)",
+          "metric": "invariant",
+          "candidate": 0,
+          "baseline": 0,
+          "ratio": null,
+          "threshold": null,
+          "direction": "lower_is_worse",
+          "status": "regression"
+        }
+      ],
+      "error": null,
+      "incomplete": null,
+      "broken": [
+        {
+          "name": "s11 CLIENT KILLed query is cancelled (CPU idle within 5s of the kill)",
+          "baseline_too": true,
+          "issue": 4051,
+          "introduced": false
+        }
+      ],
+      "artifacts": [
+        "raw/rows.csv",
+        "raw/runs.csv",
+        "raw/s11_client_chaos",
+        "raw/servers.json"
+      ]
+    },
+    {
+      "schema": 1,
+      "check": "soak-s12",
+      "verdict": "pass",
+      "confirmed": false,
+      "summary": "1 of 1 scenarios measured, nightly (300 s per side); no regression",
+      "candidate": {
+        "image": "ghcr.io/falkordb/falkordb-server@sha256:ca698711837861f10e42d6365cd43f45f1edd1992f606a0a6797288524f47872",
+        "commit": "da6fc1691eb5a4ffd5085a6cc708286a6aa942ca",
+        "label": "main@da6fc16"
+      },
+      "baseline": {
+        "image": "falkordb/falkordb-server@sha256:a8fb264e6b90db5c1e6e3a42af5128efcc13590ce2ca8e65d870b456806f24de",
+        "commit": "617955cf660770f33e69fb9765e8b75df03636c1",
+        "label": "6.2.1"
+      },
+      "machine": {
+        "runner": "gce",
+        "type": "n4-standard-16",
+        "cpu": "INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.10GHz",
+        "cores": 16
+      },
+      "started": "2026-12-01T01:17:31Z",
+      "finished": "2026-12-01T01:27:51Z",
+      "findings": [],
+      "error": null,
+      "incomplete": null,
+      "broken": [],
+      "artifacts": [
+        "raw/rows.csv",
+        "raw/runs.csv",
+        "raw/s12_iot_retention",
+        "raw/servers.json"
+      ]
+    },
+    {
+      "schema": 1,
+      "check": "fuzz",
+      "verdict": "regression",
+      "confirmed": true,
+      "summary": "regression in control writers_dont_starve (baseline too: yes), control quiet_graphs_stay_fast (baseline too: yes); repeat pair for writers_dont_starve, quiet_graphs_stay_fast; control writers_dont_starve: broke in 3 of 3 candidate runs, and again on the repeat; control quiet_graphs_stay_fast: broke in 3 of 3 candidate runs, and again on the repeat",
+      "candidate": {
+        "image": "ghcr.io/falkordb/falkordb-server@sha256:ca698711837861f10e42d6365cd43f45f1edd1992f606a0a6797288524f47872",
+        "commit": "da6fc1691eb5a4ffd5085a6cc708286a6aa942ca",
+        "label": "main@da6fc16"
+      },
+      "baseline": {
+        "image": "falkordb/falkordb-server@sha256:a8fb264e6b90db5c1e6e3a42af5128efcc13590ce2ca8e65d870b456806f24de",
+        "commit": "617955cf660770f33e69fb9765e8b75df03636c1",
+        "label": "6.2.1"
+      },
+      "machine": {
+        "runner": "gce",
+        "type": "n4-standard-16",
+        "cpu": "INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.10GHz",
+        "cores": 16
+      },
+      "started": "2026-12-01T00:47:11Z",
+      "finished": "2026-12-01T01:19:26Z",
+      "findings": [
+        {
+          "name": "control writers_dont_starve",
+          "metric": "invariant",
+          "candidate": 0,
+          "baseline": 0,
+          "ratio": null,
+          "threshold": null,
+          "direction": "lower_is_worse",
+          "status": "regression"
+        },
+        {
+          "name": "control quiet_graphs_stay_fast",
+          "metric": "invariant",
+          "candidate": 0,
+          "baseline": 0,
+          "ratio": null,
+          "threshold": null,
+          "direction": "lower_is_worse",
+          "status": "regression"
+        }
+      ],
+      "error": null,
+      "incomplete": null,
+      "broken": [
+        {
+          "name": "control writers_dont_starve",
+          "baseline_too": true,
+          "issue": null,
+          "introduced": false
+        },
+        {
+          "name": "control quiet_graphs_stay_fast",
+          "baseline_too": true,
+          "issue": null,
+          "introduced": false
+        }
+      ],
+      "artifacts": [
+        "raw/rows.csv",
+        "raw/runs.json"
+      ]
+    }
+  ]
+}
