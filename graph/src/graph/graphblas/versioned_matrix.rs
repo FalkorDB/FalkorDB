@@ -1328,9 +1328,21 @@ impl<V> Encode<19> for VersionedMatrix<V> {
         &self,
         w: &mut dyn Writer,
     ) {
-        self.m.encode(w);
-        self.dp.encode(w);
-        self.dm.encode(w);
+        self.encode_clamped(w, u64::MAX);
+    }
+}
+
+impl<V> VersionedMatrix<V> {
+    /// [`Encode::encode`] with dimensions larger than `max_dim` written as `max_dim`; see
+    /// [`Matrix::encode_clamped`].
+    pub fn encode_clamped(
+        &self,
+        w: &mut dyn Writer,
+        max_dim: u64,
+    ) {
+        self.m.encode_clamped(w, max_dim);
+        self.dp.encode_clamped(w, max_dim);
+        self.dm.encode_clamped(w, max_dim);
     }
 }
 

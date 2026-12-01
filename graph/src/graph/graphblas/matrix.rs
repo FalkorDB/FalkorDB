@@ -529,11 +529,32 @@ impl<T> Encode<19> for Matrix<T> {
         &self,
         w: &mut dyn Writer,
     ) {
+        self.encode_clamped(w, u64::MAX);
+    }
+}
+
+impl<T> Matrix<T> {
+    /// [`Encode::encode`] with every dimension larger than `max_dim` written as `max_dim`.
+    ///
+    /// A matrix's dimensions go into its container header and a reader keeps them. C's
+    /// loader sizes its node capacity in whole blocks and treats a matrix of any other
+    /// dimension as foreign: every traversal over it silently finds nothing. Rust
+    /// grows its own capacity in 25% steps, so the caller passes the dimension C would
+    /// have, which is never below the number of node ids in use, so no entry is cut.
+    pub fn encode_clamped(
+        &self,
+        w: &mut dyn Writer,
+        max_dim: u64,
+    ) {
         // Unloading empties the matrix it is applied to, and a foreground SAVE,
         // DUMP or GRAPH.COPY encodes the published version while read queries
         // traverse it lock-free. So unload a private copy — a memcpy of the
         // arrays — and free it with the container, never touching `self`.
-        let copy = self.dup();
+        let mut copy = self.dup();
+        let (nrows, ncols) = (copy.nrows(), copy.ncols());
+        if nrows > max_dim || ncols > max_dim {
+            copy.resize(nrows.min(max_dim), ncols.min(max_dim));
+        }
         unsafe {
             let mut container: MaybeUninit<super::GxB_Container> = MaybeUninit::uninit();
             let info = GxB_Container_new(container.as_mut_ptr());
@@ -2272,6 +2293,60 @@ mod tests {
             );
         }
         // encoding unloads and reloads the matrix; it must be intact
+        assert_eq!(m.get(1, 2), Some(true));
+    }
+
+    /// `encode_clamped` writes the smaller dimension into the container header, leaves a
+    /// dimension already within the limit alone, and does not touch the source matrix.
+    #[test]
+    fn encode_clamped_writes_the_smaller_dimension() {
+        struct FirstBuffer(Option<Vec<u8>>);
+        impl super::Writer for FirstBuffer {
+            fn write_unsigned(
+                &mut self,
+                _: u64,
+            ) {
+            }
+            fn write_signed(
+                &mut self,
+                _: i64,
+            ) {
+            }
+            fn write_double(
+                &mut self,
+                _: f64,
+            ) {
+            }
+            fn write_buffer(
+                &mut self,
+                d: &[u8],
+            ) {
+                self.0.get_or_insert_with(|| d.to_vec());
+            }
+        }
+        // nrows and ncols are the container's first two words
+        let dims = |m: &Matrix<bool>, max_dim: u64| {
+            let mut w = FirstBuffer(None);
+            m.encode_clamped(&mut w, max_dim);
+            let header = w.0.expect("no container header written");
+            let word = |at: usize| u64::from_le_bytes(header[at..at + 8].try_into().unwrap());
+            (word(0), word(8))
+        };
+
+        ensure_init();
+        let mut m = Matrix::<bool>::new(100, 100);
+        m.set(1, 2, true);
+        m.wait();
+
+        assert_eq!(dims(&m, 64), (64, 64));
+        assert_eq!(dims(&m, 100), (100, 100));
+        assert_eq!(dims(&m, u64::MAX), (100, 100));
+        // only the axis over the limit shrinks
+        let mut tall = Matrix::<bool>::new(100, 3);
+        tall.wait();
+        assert_eq!(dims(&tall, 64), (64, 3));
+        // the source is untouched, entry included
+        assert_eq!((m.nrows(), m.ncols()), (100, 100));
         assert_eq!(m.get(1, 2), Some(true));
     }
 

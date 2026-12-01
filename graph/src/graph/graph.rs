@@ -3536,6 +3536,25 @@ impl Graph {
             .get_attrs_by_idx_batch_into(keys, attr_idx, default, out);
     }
 
+    /// The node dimension a matrix is written with: the capacity C's decoder gives a graph
+    /// of this many node ids, live and deleted, which is the id count rounded up to
+    /// whole `NODE_CREATION_BUFFER` blocks (one block at least).
+    ///
+    /// Rust grows `node_cap` in 25% steps, so its own dimension is usually larger. A matrix
+    /// header's dimension is kept by every reader, and C requires `Graph_NodeCap` exactly:
+    /// a C replica that loaded a larger matrix reported the right edge counts and found no
+    /// edge by any traversal. Assumes the reader's `NODE_CREATION_BUFFER` equals this
+    /// server's, which is the default and what replication between like-configured servers
+    /// already relies on. Never above `node_cap`, so it only ever shrinks.
+    fn wire_node_dim(&self) -> u64 {
+        let chunk = NODE_CREATION_BUFFER.load(Ordering::Relaxed);
+        self.node_ids
+            .bound()
+            .next_multiple_of(chunk)
+            .max(chunk)
+            .min(self.node_cap)
+    }
+
     fn resize_node_matrices(&mut self) {
         self.adjacancy_matrix.resize(self.node_cap, self.node_cap);
         self.node_labels_matrix
@@ -5225,22 +5244,28 @@ impl Graph {
                     .encode_with_range(w, p.count, p.offset);
             }
             EncodeState::LabelsMatrices => {
+                let dim = self.wire_node_dim();
                 let label_matrices = self.label_matrices();
                 w.write_unsigned(label_matrices.len() as u64);
                 for (i, lm) in label_matrices.iter().enumerate() {
                     w.write_unsigned(i as u64);
-                    lm.encode(w);
+                    lm.encode_clamped(w, dim);
                 }
             }
             EncodeState::RelationMatrices => {
+                let dim = self.wire_node_dim();
                 let tensors = self.relationship_tensors();
                 for (i, tensor) in tensors.iter().enumerate() {
                     w.write_unsigned(i as u64);
-                    tensor.encode(w);
+                    tensor.encode_clamped(w, dim);
                 }
             }
-            EncodeState::AdjMatrix => self.adjacancy_matrix.encode(w),
-            EncodeState::LblsMatrix => self.node_labels_matrix.encode(w),
+            EncodeState::AdjMatrix => self
+                .adjacancy_matrix
+                .encode_clamped(w, self.wire_node_dim()),
+            EncodeState::LblsMatrix => self
+                .node_labels_matrix
+                .encode_clamped(w, self.wire_node_dim()),
             _ => {}
         }
     }
@@ -5457,6 +5482,35 @@ mod attr_id_space_tests {
                 "RDB position {id} disagrees with the live id for {name}"
             );
         }
+    }
+
+    /// C sizes its node capacity in whole blocks and requires every matrix it loads to
+    /// match; Rust's own capacity grows 25% a step and overshoots. A full sync to a C
+    /// replica that kept Rust's dimension reported the right edge counts and found no edge
+    /// by any traversal (#4119). The dimension on the wire is the id count rounded up to a
+    /// block, which for 200000 nodes is 212992 where Rust's capacity is 245760.
+    #[test]
+    fn matrices_are_written_at_the_capacity_c_expects() {
+        ensure_init();
+        let mut g = Graph::new(16, 16, 1, 0, "wire_dim");
+        let nodes: RoaringTreemap = (0..200_000u64).collect();
+        g.create_nodes(&nodes).unwrap();
+
+        let chunk = NODE_CREATION_BUFFER.load(Ordering::Relaxed);
+        let wire = g.wire_node_dim();
+        assert_eq!(wire, 200_000u64.next_multiple_of(chunk));
+        assert!(
+            wire < g.node_cap(),
+            "this graph no longer overshoots ({wire} vs {}); pick a size that does",
+            g.node_cap()
+        );
+        // never below the ids in use, so no entry is cut
+        assert!(wire >= g.node_ids.bound());
+        // an empty graph still has one block, as C's does
+        assert_eq!(
+            Graph::new(16, 16, 1, 0, "empty").wire_node_dim(),
+            16.min(chunk)
+        );
     }
 }
 

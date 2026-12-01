@@ -1469,13 +1469,25 @@ impl Tensor {
 const MSB_MASK: u64 = 1u64 << 63;
 
 impl Encode<19> for Tensor {
-    #[allow(clippy::similar_names)]
     fn encode(
         &self,
         w: &mut dyn Writer,
     ) {
-        let nrows = self.m.nrows();
-        let ncols = self.m.ncols();
+        self.encode_clamped(w, u64::MAX);
+    }
+}
+
+impl Tensor {
+    /// [`Encode::encode`] with dimensions larger than `max_dim` written as `max_dim`; see
+    /// [`Matrix::encode_clamped`].
+    #[allow(clippy::similar_names)]
+    pub fn encode_clamped(
+        &self,
+        w: &mut dyn Writer,
+        max_dim: u64,
+    ) {
+        let nrows = self.m.nrows().min(max_dim);
+        let ncols = self.m.ncols().min(max_dim);
 
         // Serialize the C-compatible UINT64 forward matrix from the effective
         // inline state. Single-edge pairs store the edge id directly; multi-edge
@@ -1492,7 +1504,7 @@ impl Encode<19> for Tensor {
         let mut multi: Vec<(u64, u64, Vec<u64>)> = Vec::new();
         if self.dp.nvals() == 0 && self.dm.nvals() == 0 && !self.has_multi_edge() {
             let empty = Matrix::<u64>::new(nrows, ncols);
-            self.m.encode(w);
+            self.m.encode_clamped(w, max_dim);
             empty.encode(w); // delta-plus
             empty.encode(w); // delta-minus
         } else {
