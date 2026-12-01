@@ -125,6 +125,14 @@ def dictionary (ids : List EntityId) (docs : Docs) : List Term :=
 def expand (dict : List Term) (keep : Term → Bool) : List Term :=
   (dict.filter keep).take maxExpansions
 
+/-- The positions an expanding clause matched at: those of the first expanded term the document
+holds, as RediSearch's expansion unions stop at their first matching child (`quickExit`). -/
+def Doc.expandedPositions (d : Doc) (fields : Option (List FieldId)) (ts : List Term) :
+    List Nat :=
+  match ts.find? (d.has fields) with
+  | some t => d.positionsFor fields t
+  | none => []
+
 /-- Whether one position per child satisfies an `all` clause's slop and order. -/
 def spanOk (ps : List Nat) (slop : Option Nat) (inorder : Bool) : Bool :=
   let within := match slop, ps.max?, ps.min? with
@@ -163,18 +171,18 @@ def matchAny (dict : List Term) (d : Doc) : List Query → Bool
   | [] => false
   | q :: qs => matchQ dict d q || matchAny dict d qs
 
-/-- The positions a clause matched at, for a slop or order check: those of its terms (expanded
-terms for `pre`, `substr`, `fuzzy`; every child's for `any`). `all`, `neg` and `optional` carry
-none, so an `all` with a slop or order and such a child never matches; the parser rejects that
-query (FT-6). -/
+/-- The positions a clause matched at, for a slop or order check: those of its term; for `pre`,
+`substr` and `fuzzy`, those of the first expanded term the document holds; for `any` and `all`,
+every child's together, as RediSearch's aggregate results carry them. `neg` and `optional` carry
+none; the parser rejects a slop or order over a clause that holds one (FT-6). -/
 def qpos (dict : List Term) (d : Doc) : Query → List Nat
   | .term t fs => d.positionsFor fs t
-  | .pre p fs => (expand dict fun t => p.toList.isPrefixOf t.toList).flatMap (d.positionsFor fs)
-  | .substr s fs => (expand dict fun t => infixB s.toList t.toList).flatMap (d.positionsFor fs)
+  | .pre p fs => d.expandedPositions fs (expand dict fun t => p.toList.isPrefixOf t.toList)
+  | .substr s fs => d.expandedPositions fs (expand dict fun t => infixB s.toList t.toList)
   | .fuzzy t k fs =>
-    (expand dict fun u => decide (editDistance t.toList u.toList ≤ k)).flatMap (d.positionsFor fs)
+    d.expandedPositions fs (expand dict fun u => decide (editDistance t.toList u.toList ≤ k))
   | .any qs => qposAny dict d qs
-  | .all _ _ _ => []
+  | .all qs _ _ => qposAny dict d qs
   | .neg _ => []
   | .optional _ => []
 
@@ -196,9 +204,9 @@ inductive Op where
   /-- A write commits: each listed entity now has this document (`none`: it has none, because
   it was deleted, lost the label, or holds no string in any indexed field). -/
   | commit   (changes : List (EntityId × Option Doc))
-  /-- An indexer batch of the online build over the ids in `[lo, hi)`, read from the graph `age`
-  operations ago and published now. -/
-  | build    (lo hi : EntityId) (age : Nat)
+  /-- An indexer batch of the online build over the ids in `[lo, hi)` (`hi = none`: to the end),
+  read from the graph `age` operations ago and published now. -/
+  | build    (lo : EntityId) (hi : Option EntityId) (age : Nat)
   /-- A background maintenance step (sealing, merging), planned on the index as it was `age`
   operations ago and published now; `step` picks which. -/
   | maintain (step : Nat) (age : Nat)
@@ -209,12 +217,15 @@ structure FulltextImpl where
   S : Type
   /-- The index `CREATE FULLTEXT INDEX` publishes, before any batch. -/
   create : S
-  /-- Apply a committed write's changes. -/
-  commit : S → List (EntityId × Option Doc) → S
-  /-- Add an indexer batch: the documents of the ids in `[lo, hi)` as the batch read them, the
-  graph's documents now, and the ids that commits changed since the batch read. The
-  implementation may also leave the index unchanged (a refused batch). -/
-  build : S → (lo hi : EntityId) → (atRead now : Docs) → (written : List EntityId) → S
+  /-- Apply a committed write's changes, given the graph's documents before it (the commit
+  re-analyses old values; it keeps no copy of every document). -/
+  commit : S → (before : Docs) → List (EntityId × Option Doc) → S
+  /-- Add an indexer batch over the ids in `[lo, hi)` (`hi = none`: to the end, the last batch):
+  the documents the batch read, sorted by id; for each id in the range that a commit changed
+  since the batch read, its document now; and those ids. The implementation may also leave the
+  index unchanged (a refused batch). -/
+  build : S → (lo : EntityId) → (hi : Option EntityId) → (read : List (EntityId × Doc)) →
+    (caughtUp : List (EntityId × Option Doc)) → (written : List EntityId) → S
   /-- Publish a maintenance step planned on the older index `planned` onto the current one. -/
   maintain : (current planned : S) → (step : Nat) → S
   /-- Whether the index answers queries. -/
@@ -231,9 +242,11 @@ def docsAfter (g0 : Docs) (ops : List Op) : Docs :=
         | none => g i)
       | _ => g) g0
 
-/-- Documents of the ids in `[lo, hi)` only. -/
-def restrict (lo hi : EntityId) (g : Docs) : Docs :=
-  fun i => if lo ≤ i ∧ i < hi then g i else none
+/-- Whether an id lies in `[lo, hi)`. -/
+def inRange (lo : EntityId) (hi : Option EntityId) (i : EntityId) : Bool :=
+  decide (lo ≤ i) && (match hi with
+    | some h => decide (i < h)
+    | none => true)
 
 /-- The ids commits changed between operation `r` (included) and operation `i` (excluded). -/
 def writtenBetween (ops : List Op) (r i : Nat) : List EntityId :=
@@ -241,61 +254,92 @@ def writtenBetween (ops : List Op) (r i : Nat) : List EntityId :=
     | .commit cs => cs.map Prod.fst
     | _ => []
 
+/-- The ids that may hold a document after some operations: those listed in `ids0`, and every
+id a commit names. -/
+def candidates (ids0 : List EntityId) (ops : List Op) : List EntityId :=
+  (ids0 ++ writtenBetween ops 0 ops.length).eraseDups
+
+/-- The documents of the ids in a range, sorted by id. -/
+def readRange (ids : List EntityId) (g : Docs) (lo : EntityId) (hi : Option EntityId) :
+    List (EntityId × Doc) :=
+  ((ids.filter (inRange lo hi)).mergeSort fun a b => decide (a ≤ b)).filterMap fun i =>
+    (g i).map fun d => (i, d)
+
 /-- The index after each prefix of a history: `create`, then one state per operation. -/
-def states (impl : FulltextImpl) (g0 : Docs) (ops : List Op) : List impl.S :=
+def states (impl : FulltextImpl) (g0 : Docs) (ids0 : List EntityId) (ops : List Op) :
+    List impl.S :=
   ops.zipIdx.foldl (fun (acc : List impl.S) (p : Op × Nat) =>
     let i := p.2
     let s := acc.getLastD impl.create
     let s' := match p.1 with
-      | .commit cs => impl.commit s cs
+      | .commit cs => impl.commit s (docsAfter g0 (ops.take i)) cs
       | .build lo hi age =>
-        impl.build s lo hi (restrict lo hi (docsAfter g0 (ops.take (i - age))))
-          (docsAfter g0 (ops.take i)) (writtenBetween ops (i - age) i)
+        let r := i - age
+        let written := (writtenBetween ops r i).filter (inRange lo hi)
+        impl.build s lo hi
+          (readRange (candidates ids0 (ops.take r)) (docsAfter g0 (ops.take r)) lo hi)
+          (written.map fun j => (j, docsAfter g0 (ops.take i) j)) written
       | .maintain k age => impl.maintain s (acc.getD (i - age) impl.create) k
     acc ++ [s']) [impl.create]
 
 /-- The index after a whole history. -/
-def run (impl : FulltextImpl) (g0 : Docs) (ops : List Op) : impl.S :=
-  (states impl g0 ops).getLastD impl.create
+def run (impl : FulltextImpl) (g0 : Docs) (ids0 : List EntityId) (ops : List Op) : impl.S :=
+  (states impl g0 ids0 ops).getLastD impl.create
 
-/-- The ids that may hold a document after a history: those listed in `ids0`, and every id a
-commit names. -/
-def candidates (ids0 : List EntityId) (ops : List Op) : List EntityId :=
-  (ids0 ++ writtenBetween ops 0 ops.length).eraseDups
+/-- A complete online build with no write in between: batches over `[0, c₁)`, `[c₁, c₂)`, …,
+`[cₖ, end)`, each published as soon as it is read. -/
+def buildChain (lo : EntityId) : List EntityId → List Op
+  | [] => [.build lo none 0]
+  | c :: cs => .build lo (some c) 0 :: buildChain c cs
+
+/-- Whether a history holds no indexer batch. -/
+def noBuild (ops : List Op) : Bool :=
+  ops.all fun op => match op with
+    | .build _ _ _ => false
+    | _ => true
 
 /-- `ids0` lists every id `g0` holds a document for. -/
 def Covers (g0 : Docs) (ids0 : List EntityId) : Prop := ∀ i, (g0 i).isSome → i ∈ ids0
 
 /-! ## The claims -/
 
-/-- FT-1: the index answers exactly when it is ready, and an answer holds exactly the entities
-whose document in the current graph version matches the query, each once. Commits after the
-version, maintenance steps planned on an older index, and indexer batches read from an older
-version change nothing about which entities match. -/
+/-- FT-1: the index answers exactly when it is ready; a complete build right after creation
+makes it ready, and later commits and maintenance keep it ready; and an answer holds exactly the
+entities whose document in the current graph version matches the query, each once. Commits after
+the version, maintenance planned on an older index, and indexer batches read from an older version
+change nothing about which entities match. -/
 def FT1 (impl : FulltextImpl) : Prop :=  -- CLAIM: FT-1
   (∀ s q, (impl.query s q).isSome = impl.ready s) ∧
-  ∀ (g0 : Docs) (ids0 : List EntityId) (ops : List Op) (q : Query) r,
+  (∀ (g0 : Docs) (ids0 : List EntityId) (cuts : List EntityId) (rest : List Op),
+    Covers g0 ids0 → (0 :: cuts).Pairwise (· < ·) → noBuild rest = true →
+    impl.ready (run impl g0 ids0 (buildChain 0 cuts ++ rest)) = true) ∧
+  ∀ (g0 : Docs) (ids0 : List EntityId) (ops : List Op) (q : Query)
+    (r : List (EntityId × Float)),
     Covers g0 ids0 →
-    impl.query (run impl g0 ops) q = some r →
+    impl.query (run impl g0 ids0 ops) q = some r →
     (r.map Prod.fst).Nodup ∧
     ∀ i, i ∈ r.map Prod.fst ↔
       ∃ d, docsAfter g0 ops i = some d ∧
         matchQ (dictionary (candidates ids0 ops) (docsAfter g0 ops)) d q = true
 
 /-- FT-2: an answer depends only on the documents of the version and the query. Two histories
-that leave the same documents, if both answer, give the same list: the same entities, the same
+that leave the same documents, when both answer, give the same list: the same entities, the same
 scores, the same order. -/
 def FT2 (impl : FulltextImpl) : Prop :=  -- CLAIM: FT-2
-  ∀ (g0 g0' : Docs) (ops ops' : List Op) (q : Query) r r',
+  ∀ (g0 g0' : Docs) (ids0 ids0' : List EntityId) (ops ops' : List Op) (q : Query)
+    (r r' : List (EntityId × Float)),
+    Covers g0 ids0 → Covers g0' ids0' →
     (∀ i, docsAfter g0 ops i = docsAfter g0' ops' i) →
-    impl.query (run impl g0 ops) q = some r →
-    impl.query (run impl g0' ops') q = some r' →
+    impl.query (run impl g0 ids0 ops) q = some r →
+    impl.query (run impl g0' ids0' ops') q = some r' →
     r = r'
 
 /-- FT-3: an answer lists its entities in strictly ascending id order. -/
 def FT3 (impl : FulltextImpl) : Prop :=  -- CLAIM: FT-3
-  ∀ (g0 : Docs) (ops : List Op) (q : Query) r,
-    impl.query (run impl g0 ops) q = some r →
+  ∀ (g0 : Docs) (ids0 : List EntityId) (ops : List Op) (q : Query)
+    (r : List (EntityId × Float)),
+    Covers g0 ids0 →
+    impl.query (run impl g0 ids0 ops) q = some r →
     r.Pairwise fun a b => a.1 < b.1
 
 end FalkorFulltext

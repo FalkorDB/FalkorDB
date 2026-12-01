@@ -120,8 +120,8 @@ floor(log2(2.5)) = 1. The first has freq 2 and 1, maxFreq 2, and the nearest `he
 1 apart: (2 + 1) / 2 / 1 = 1.5. The second: (2 + 2) / 2 / 1 = 2. Both match the test.
 
 [RS8]'s definition of `CalculateIDF` was not found in its tree (it is called from
-`iterators/inverted_index_iterator.c:463`); test15 passing on the Rust engine shows it still
-rounds down to a power of two. FT-4 pins `floor(log2(...))`; B4's first task is to read
+`iterators/inverted_index_iterator.c:463`); test15 passing on the Rust engine shows the idf is
+still the binary exponent of `1 + N/df`. FT-4 pins `floor(log2(...))`; B4's first task is to read
 `CalculateIDF` in [RS8] (it is generated or linked from outside `src/`), and a difference goes to a
 claims PR before the scorer is built.
 
@@ -287,8 +287,8 @@ large segment copies one container, not the whole set. `roaring`'s `RoaringTreem
 the delete set is a persistent map from the high bits to `Arc<RoaringBitmap>` (or the same idea on
 `CowBTree`). Readers skip whole blocks by their header before decoding (`skip_to`).
 
-At most 128 full-text fields per index (field masks are `u128`); a 129th field is refused at
-`CREATE` (Q8).
+Tentatively, at most 128 full-text fields per index (field masks are `u128`), a 129th refused at
+`CREATE`; Q8 settles it.
 
 ### 3.7 Invariants
 
@@ -308,7 +308,10 @@ At most 128 full-text fields per index (field masks are `u128`); a 129th field i
    is phonetic), and resolve field names to field ids. Refused with an error (FT-6): a syntax
    RediSearch rejects; a tag, numeric or geo clause (the error names the kind); an unknown field;
    a `$weight` that is not a finite number of at least 0; a `$slop` or `$inorder` on an
-   intersection with a negation, optional or intersection child. The error text follows
+   intersection that holds a negation or optional clause anywhere below it. For the slop and
+   order check, a prefix, infix or fuzzy clause contributes the positions of its first matching
+   expansion only (RediSearch's `quickExit` unions), a union or intersection those of all its
+   children. The error text follows
    RediSearch's where a test pins it (`test_procedures.py` test08, `'Orange || Apple'`).
    Query-side stopwords are not dropped, as in RediSearch (2.4): a custom stopword in a query
    matches nothing (decided, for parity).
@@ -350,8 +353,9 @@ batch, every removal is applied, and the ids writers changed are recorded (`Writ
 read before such a write would otherwise miss it, so when the batch is published it is caught up:
 for every recorded id in its range it takes the entity's document from the published version, not
 the one it read (`indexer_catch_up`), or it is refused and re-read when the catch-up is too large.
-The Lean interface hands `build` the documents as read, the documents now and the written ids for
-exactly this reason (FT-1).
+The Lean interface hands `build` the documents as read, and for the written ids in its range
+their documents now, for exactly this reason (FT-1); it hands `commit` the documents before the
+commit, which step 1 re-analyses.
 
 Re-analysing old values costs as much as analysing the new ones. The alternative, a forward record
 for every document, costs memory proportional to the postings; it is kept for the head only.
@@ -478,7 +482,7 @@ Decided in this design (each can still be overturned in the design PR's review):
 Still open:
 
 - **Q2** The persistent ordered map for the term table, `DocTable` and the delete sets: a crate
-  (`im`, `rpds`) or structures on `CowBTree`. Decided in B4, with spike S1's numbers.
+  (`im`, `rpds`) or structures on `CowBTree`. Decided before B4, with spike S1's numbers.
 - **Q3** Keep RDB persistence of segments once S3 has measured it? Decided before B7.
 - **Q7** Once BM25 lands (later ADR), is the scorer chosen per index or per query? It decides
   whether `Stats` must keep the per-field totals from the start (this design keeps them).

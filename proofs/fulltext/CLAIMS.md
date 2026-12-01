@@ -23,10 +23,11 @@ Terms used below:
 
 ### FT-1
 
-A full-text index answers queries exactly when it is ready, and an answer holds exactly the
-entities whose document in the reader's version matches the query, each once, as the reference in
-`Claims.lean` defines matching. Commits the version does not contain, maintenance planned on an
-older index, and indexer batches read from an older version never change which entities match.
+A full-text index answers queries exactly when it is ready; a complete build makes it ready,
+and it stays ready. An answer holds exactly the entities whose document in the reader's version
+matches the query, each once, as the reference in `Claims.lean` defines matching: commits the
+version does not contain, maintenance planned on an older index, and batches read from an older
+version never change which entities match.
 
 Needs: proved on a design model
 
@@ -35,8 +36,8 @@ Checked by: not yet
 ### FT-2
 
 An answer depends only on the documents of the reader's version and on the query: two histories
-that leave the same documents give the same entities, in the same order, with bit-identical
-scores. So a version always answers a query the same way, and so does a replica of it.
+that leave the same documents, when both answer, give the same entities, in the same order, with
+bit-identical scores. So a version always answers a query the same way, and so does a replica.
 
 Needs: proved on a design model
 
@@ -86,8 +87,8 @@ implicit AND, `-`, `~`, quotes, `*` prefix, suffix and infix, `%` fuzzy of dista
 `@field:` and `@f1|f2:`, the attributes `$weight`, `$slop`, `$inorder` and `$phonetic`, a lone
 `*`) parses to a query that matches the same entities as fresh RediSearch, with three
 exceptions, each refused with an error: a `$weight` that is not a finite number of at least 0; a
-`$slop` or `$inorder` on an intersection one of whose children is a negation, an optional clause
-or an intersection; a field the index does not have. A string fresh RediSearch rejects is refused,
+`$slop` or `$inorder` on an intersection that holds a negation or an optional clause anywhere
+below it; a field the index does not have. A string fresh RediSearch rejects is refused,
 and so is a tag, numeric or geo clause, with an error that says which kind of clause it is. Where a
 flow test pins an error text, the text is kept.
 
@@ -99,8 +100,9 @@ Checked by: not yet
 
 On every full-text query in `tests/flow`, and on random corpora and queries against fresh
 RediSearch on labels with no vector index, every score equals RediSearch's to within 1e-9
-relative, so ordering by score ranks the results the same way, ties included. Flow tests that pin
-exact scores pass unchanged. Where RediSearch still counts deleted documents it has not collected,
+relative. Ordering by score therefore gives RediSearch's order, except among results whose scores
+are within 1e-9 of each other, which come in ascending id order here (FT-3) and in insertion order
+there. Flow tests that pin exact scores pass unchanged. Where RediSearch still counts deleted documents it has not collected,
 its scores may differ and FT-4 is what holds.
 
 Needs: tested
@@ -113,8 +115,8 @@ While an index's first build runs, its queries are refused with the error "The f
 '<label>' is under construction". While a rebuild that adds or drops a field runs, queries are
 answered from the previous field list, kept up to date by every commit; a second field change
 during a rebuild replaces the rebuild, and the previous field list keeps answering. Builds never
-block writes. A query on a label with no full-text index is refused with an error. Once a build is
-done, FT-1 holds for every answer.
+block writes. A query on a label with no full-text index is refused with an error. FT-1 holds for
+every answer, including those from the previous field list during a rebuild.
 
 Needs: tested
 

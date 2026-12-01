@@ -57,7 +57,8 @@ Build a full-text index in Rust, as a new kind of the native versioned index, an
 4. **RediSearch-compatible analysis, query syntax and TFIDF.** The analyser, the dialect-1 text
    grammar and the TFIDF scorer reproduce the RediSearch 8.6 library the Rust engine links today,
    where it differs from the C engine's 2.6.23 (query-side stemming in the index's language,
-   Unicode lowercasing). Scores equal RediSearch's wherever RediSearch's statistics are exact,
+   Unicode lowercasing). Scores equal RediSearch's to within 1e-9 relative wherever RediSearch's
+   statistics are exact,
    except that vector fields, which stay in RediSearch, no longer add to a document's `maxFreq`.
    Answers come in ascending entity id order, streamed; ranking is the query's
    `ORDER BY score`.
@@ -98,7 +99,8 @@ Build a full-text index in Rust, as a new kind of the native versioned index, an
 - **Commits us to**: the claims in `proofs/fulltext/CLAIMS.md`; a differential test harness
   against RediSearch while the RediSearch path still exists; an RDB format version for segments.
 - **Decided here, open to review**: RediSearch 8.6, not the C engine's 2.6.23, is the oracle
-  where they differ; the idf rounds down to a power of two, as both do today; terms outside the
+  where they differ; the idf is the binary exponent of `1 + N/df` (`floor(log2(...))`), as both
+  compute it today; terms outside the
   Basic Multilingual Plane sort by code point; a custom stopword in a query still matches nothing.
 - **Still open**, settled before the Build PRs that depend on them (design document, section 10):
   the persistent maps for the term table, document table and delete sets (before B4, with spike
