@@ -1,7 +1,7 @@
 file	function	line	bucket	lean_name_or_reason
 # Test code (#[cfg(test)] decode_f64 and the tests modules, graph/graph/falkordb_index_tests.rs) is TEST by the scanner; not listed.
 graph/src/index/falkordb/encode.rs	encode_numeric	31	PROVEN	encodeNumeric: filter_iff_key, encodeNumeric_some, nan_unindexed, temporal_unindexed, negZero_agrees; counterexamples bool_divergence, i64min_hole (live-confirmed, shared with C)
-graph/src/index/falkordb/encode.rs	encode_f64	129	PROVEN	encodeF64 (bit-level f64): encodeF64_cmp, encodeF64_inj, encodeF64_negZero, encodeF64_bounds, encodeF64_inf_extremes
+graph/src/index/falkordb/encode.rs	encode_f64	138	PROVEN	encodeF64 (bit-level f64): encodeF64_cmp, encodeF64_inj, encodeF64_negZero, encodeF64_bounds, encodeF64_inf_extremes
 graph/src/index/falkordb/numeric.rs	NumericIndex::add_encoded	381	PROVEN	RangeKind impl: one tree per kind, an empty share skipped, an empty tree bulk-built (`from_sorted`) else `insert_batch`: NumericIndex.addTrees/addTree: addTree_spec, addTree_sorted, addEncoded_spec, addEncoded_array_spec, addEncoded_sorted
 graph/src/index/falkordb/numeric.rs	NumericIndex::remove_encoded	390	PROVEN	RangeKind impl: NumericIndex.removeTrees/removeTree: removeTree_spec, removeEncoded_spec, removeEncoded_array_spec
 graph/src/index/falkordb/numeric.rs	NumericIndex::is_empty	400	PROVEN	empty in both trees: NumericIndex.isEmpty: isEmpty_spec (CowBTree content contract discharged since #3283, cow_btree Reachable_wf_asserted; Tree.lean/Contract.lean)
@@ -243,7 +243,7 @@ graph/src/index/falkordb/online_build.rs	start	474	PROVEN	static BUILDER init + 
 graph/src/index/falkordb/online_build.rs	stop	488	PROVEN	Online.lean stopWorld (the stop is for good): stopped_persists
 graph/src/index/falkordb/online_build.rs	enqueue	498	PROVEN	free fn: Builder::enqueue if the builder was started: Online.lean enqueue
 # Numeric array elements and conjunctions (#2452): fns the array tree and the conjunction fold added, not modelled yet.
-graph/src/index/falkordb/encode.rs	for_each_stored_key	104	PROVEN	forEachStoredKey (a list: one array key per numeric element; else the scalar key): forEachStoredKey_scalar, forEachStoredKey_array, pushStored_scalar, pushStored_array
+graph/src/index/falkordb/encode.rs	for_each_stored_key	113	PROVEN	forEachStoredKey (a list: one array key per numeric element; else the scalar key): forEachStoredKey_scalar, forEachStoredKey_array, pushStored_scalar, pushStored_array
 graph/src/index/falkordb/falkordb_index.rs	IndexColumn::for_each_stored_key	111	PROVEN	IndexColumn.storedKeys: indexColumn_delegates, storedKeys_spec; #3738 delegates to RangeIndex (RangeKinds.storedKeys_encoded)
 graph/src/index/falkordb/falkordb_index.rs	ScanFilter::one	461	PROVEN	ScanFilter.one: queryColumn_building (the filter of a query on one attribute)
 graph/src/index/falkordb/falkordb_index.rs	ScanFilter::resolve	473	PROVEN	ScanFilter.resolve/resolveGo: resolveGo_all, resolveGo_any, matches_resolve (resolve keeps the verdict; None = matches nothing)
@@ -463,22 +463,22 @@ graph/src/index/falkordb/tag.rs	TagIndex::scalars	318	NOT COVERED	string trees (
 graph/src/index/falkordb/tag.rs	TagIndex::lists_holding	326	NOT COVERED	string trees (StrTree, StrRanges cursors) not modelled; TagSel.lookupT takes the tag kind's lookups as functions (lookupT_lift: the numeric path does not depend on them)
 graph/src/index/falkordb/tag.rs	TagIndex::is_scalar_in	333	PROVEN	TagSel.tagIn (a string the StrSel holds): tagIn_none, equalT_string_matches, rangeT_string_matches
 graph/src/index/falkordb/tag.rs	TagIndex::is_list_holding	340	PROVEN	TagSel.isHeldBy .tag (a string element of the list): isHeldBy_list, listsHoldingT_string_matches
-graph/src/index/falkordb/geo.rs	GeoIndex::key_of	120	PROVEN	RangeKinds.geoKey / Value.point (Option Nat: the Morton key, none for NaN; morton/quantise abstracted as the key): encodeValueK_point, geoIn_cell
-graph/src/index/falkordb/geo.rs	GeoIndex::for_each_stored_key	151	PROVEN	RangeKinds.storedKeys geo arm: storedKeys_encoded, pushEncoded_geo
-graph/src/index/falkordb/geo.rs	GeoIndex::add_encoded	161	PROVEN	RangeKinds.add geo arm (addTree on the geo slot): addEncoded_geo
-graph/src/index/falkordb/geo.rs	GeoIndex::remove_encoded	168	PROVEN	RangeKinds.removeEncoded geo arm (removeTree on the geo slot): removeEncoded_geo
-graph/src/index/falkordb/geo.rs	GeoIndex::is_empty	175	PROVEN	RangeKinds.isEmpty (tIsEmpty r.geo): isEmpty_iff
-graph/src/index/falkordb/geo.rs	GeoIndex::memory_usage	180	PROVEN	RangeKinds.memoryUsage (+ ht r.geo): memoryUsage_kinds
-graph/src/index/falkordb/geo.rs	GeoIndex::scalars	186	PROVEN	docs_in over the geo tree: TagSel.lookupT geo stream (geoScalars): lookupT_scalars_mem; docs_in = NumericIndex.lookup (lookup_mem, windowIter_initial)
-graph/src/index/falkordb/geo.rs	GeoIndex::lists_holding	197	PROVEN	uninhabited (Infallible): no point is held in a list, listsHoldingT_point
-graph/src/index/falkordb/geo.rs	GeoIndex::is_scalar_in	204	PROVEN	TagSel.geoIn: geoIn_cell, geoIn_ofKeys, geoIn_empty
-graph/src/index/falkordb/geo.rs	GeoIndex::is_list_holding	215	PROVEN	uninhabited (Infallible): listsHoldingT_point
-graph/src/index/falkordb/geo.rs	cover_of	233	NOT COVERED	float geodesy (bounding box on the sphere, slack, quadtree cover): abstract TagSel.coverOf; withinT_matches holds for any cover
-graph/src/index/falkordb/geo.rs	quantise	249	NOT COVERED	float to grid cell: folded into the abstract Morton key of Value.point
-graph/src/index/falkordb/geo.rs	spread	262	NOT COVERED	bit interleaving for morton: folded into the abstract Morton key of Value.point
-graph/src/index/falkordb/geo.rs	morton	274	NOT COVERED	bit interleaving: folded into the abstract Morton key of Value.point
-graph/src/index/falkordb/geo.rs	grid_rect	287	NOT COVERED	float geodesy: part of the abstract TagSel.coverOf
-graph/src/index/falkordb/geo.rs	bounding_rect	313	NOT COVERED	float geodesy: part of the abstract TagSel.coverOf
-graph/src/index/falkordb/geo.rs	cover	385	NOT COVERED	quadtree cover of a grid rectangle: part of the abstract TagSel.coverOf
-graph/src/index/falkordb/geo.rs	rect	397	NOT COVERED	quadtree cell geometry: part of the abstract TagSel.coverOf
-graph/src/index/falkordb/geo.rs	interval	412	NOT COVERED	quadtree cell Morton interval: part of the abstract TagSel.coverOf
+graph/src/index/falkordb/geo.rs	GeoIndex::key_of	125	PROVEN	RangeKinds.geoKey / Value.point (Option Nat: the Morton key, none for NaN; morton/quantise abstracted as the key): encodeValueK_point, geoIn_cell
+graph/src/index/falkordb/geo.rs	GeoIndex::for_each_stored_key	156	PROVEN	RangeKinds.storedKeys geo arm: storedKeys_encoded, pushEncoded_geo
+graph/src/index/falkordb/geo.rs	GeoIndex::add_encoded	166	PROVEN	RangeKinds.add geo arm (addTree on the geo slot): addEncoded_geo
+graph/src/index/falkordb/geo.rs	GeoIndex::remove_encoded	173	PROVEN	RangeKinds.removeEncoded geo arm (removeTree on the geo slot): removeEncoded_geo
+graph/src/index/falkordb/geo.rs	GeoIndex::is_empty	180	PROVEN	RangeKinds.isEmpty (tIsEmpty r.geo): isEmpty_iff
+graph/src/index/falkordb/geo.rs	GeoIndex::memory_usage	185	PROVEN	RangeKinds.memoryUsage (+ ht r.geo): memoryUsage_kinds
+graph/src/index/falkordb/geo.rs	GeoIndex::scalars	191	PROVEN	docs_in over the geo tree: TagSel.lookupT geo stream (geoScalars): lookupT_scalars_mem; docs_in = NumericIndex.lookup (lookup_mem, windowIter_initial)
+graph/src/index/falkordb/geo.rs	GeoIndex::lists_holding	202	PROVEN	uninhabited (Infallible): no point is held in a list, listsHoldingT_point
+graph/src/index/falkordb/geo.rs	GeoIndex::is_scalar_in	209	PROVEN	TagSel.geoIn: geoIn_cell, geoIn_ofKeys, geoIn_empty
+graph/src/index/falkordb/geo.rs	GeoIndex::is_list_holding	220	PROVEN	uninhabited (Infallible): listsHoldingT_point
+graph/src/index/falkordb/geo.rs	cover_of	238	NOT COVERED	float geodesy (bounding box on the sphere, slack, quadtree cover): abstract TagSel.coverOf; withinT_matches holds for any cover
+graph/src/index/falkordb/geo.rs	quantise	254	NOT COVERED	float to grid cell: folded into the abstract Morton key of Value.point
+graph/src/index/falkordb/geo.rs	spread	267	NOT COVERED	bit interleaving for morton: folded into the abstract Morton key of Value.point
+graph/src/index/falkordb/geo.rs	morton	279	NOT COVERED	bit interleaving: folded into the abstract Morton key of Value.point
+graph/src/index/falkordb/geo.rs	grid_rect	292	NOT COVERED	float geodesy: part of the abstract TagSel.coverOf
+graph/src/index/falkordb/geo.rs	bounding_rect	318	NOT COVERED	float geodesy: part of the abstract TagSel.coverOf
+graph/src/index/falkordb/geo.rs	cover	390	NOT COVERED	quadtree cover of a grid rectangle: part of the abstract TagSel.coverOf
+graph/src/index/falkordb/geo.rs	rect	402	NOT COVERED	quadtree cell geometry: part of the abstract TagSel.coverOf
+graph/src/index/falkordb/geo.rs	interval	417	NOT COVERED	quadtree cell Morton interval: part of the abstract TagSel.coverOf

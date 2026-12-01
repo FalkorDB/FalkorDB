@@ -1,15 +1,15 @@
 file	function	line	bucket	lean_name_or_reason
 graph/src/runtime/vector_expr.rs	ExprColumn::get	80	PROVEN	Col.vals (abstraction function used by every agreement theorem here); the columnar read itself is proved in proofs/columnar VExpr EC.get: bools_get, ints_get, floats_get
 graph/src/runtime/vector_expr.rs	union_nulls	168	PROVEN	Option bind in cmpRow/intRow/fltRow here; the bitmap union itself is proved in proofs/columnar VExpr unionNulls_exact, unionNulls_length
-graph/src/runtime/vector_expr.rs	VectorEval::eval_and_or	388	PROVEN	RowSt/stepRow/vecAndOr: andOr_agrees (child eval assumed = per-row map; errors compared as presence, message = boolMismatch naming the type since #3294)
-graph/src/runtime/vector_expr.rs	VectorEval::eval_case	474	PROVEN	CSt/whenPhase/thenPhase/elsePhase/vecCase: case_agrees, case_match_agrees
-graph/src/runtime/vector_expr.rs	VectorEval::eval_per_row	709	PROVEN	the induction hypothesis of andOr_agrees / case_agrees here (child columnar eval = per-row eval mapped); proved in proofs/columnar Dispatch perRow_spec, perRow_error
-graph/src/runtime/vector_expr.rs	compare_i64_pairs	798	PROVEN	kI64/cmpRow (ints,ints arm): compareColumns_agrees, vec_cmp_int
-graph/src/runtime/vector_expr.rs	compare_f64_pairs	821	PROVEN	kF64/cmpRow (floats,floats arm): compareColumns_agrees, vec_cmp_float
-graph/src/runtime/vector_expr.rs	mask_out_nulls	843	PROVEN	cmpRow's none rows here; the bitmap masking is proved in proofs/columnar VExpr maskOut_get
-graph/src/runtime/vector_expr.rs	int_lane	963	PROVEN	intLane: intLane_vals, arith_agrees, divGate_spec
-graph/src/runtime/vector_expr.rs	float_lane	975	PROVEN	floatLane: floatLane_vals, arith_agrees
-graph/src/runtime/vector_expr.rs	float_operand	990	PROVEN	floatOperand: floatOperand_allF, arith_agrees
+graph/src/runtime/vector_expr.rs	VectorEval::eval_and_or	399	PROVEN	RowSt/stepRow/vecAndOr: andOr_agrees (child eval assumed = per-row map; errors compared as presence, message = boolMismatch naming the type since #3294)
+graph/src/runtime/vector_expr.rs	VectorEval::eval_case	485	PROVEN	CSt/whenPhase/thenPhase/elsePhase/vecCase: case_agrees, case_match_agrees
+graph/src/runtime/vector_expr.rs	VectorEval::eval_per_row	721	PROVEN	the induction hypothesis of andOr_agrees / case_agrees here (child columnar eval = per-row eval mapped); proved in proofs/columnar Dispatch perRow_spec, perRow_error
+graph/src/runtime/vector_expr.rs	compare_i64_pairs	858	PROVEN	kI64/cmpRow (ints,ints arm): compareColumns_agrees, vec_cmp_int
+graph/src/runtime/vector_expr.rs	compare_f64_pairs	881	PROVEN	kF64/cmpRow (floats,floats arm): compareColumns_agrees, vec_cmp_float
+graph/src/runtime/vector_expr.rs	mask_out_nulls	903	PROVEN	cmpRow's none rows here; the bitmap masking is proved in proofs/columnar VExpr maskOut_get
+graph/src/runtime/vector_expr.rs	int_lane	1023	PROVEN	intLane: intLane_vals, arith_agrees, divGate_spec
+graph/src/runtime/vector_expr.rs	float_lane	1035	PROVEN	floatLane: floatLane_vals, arith_agrees
+graph/src/runtime/vector_expr.rs	float_operand	1050	PROVEN	floatOperand: floatOperand_allF, arith_agrees
 graph/src/runtime/vectorized.rs	CmpOp::flip	84	PROVEN	CmpOp.flip: vec_cmp_int_flip, vec_cmp_float_flip
 graph/src/runtime/vectorized.rs	compare_i64_column	105	PROVEN	kI64: vec_cmp_int, vec_cmp_int_flip
 graph/src/runtime/vectorized.rs	compare_value_column	229	PROVEN	vec_cmp_generic here (per-row compareValues); column loop: proofs/columnar VExpr kernelV_get
@@ -46,4 +46,4 @@ graph/src/runtime/value.rs	OrderedEnum::order	1236	PROVEN	V.order here (scalar s
 graph/src/runtime/value.rs	CompareValue::compare_value	1267	PROVEN	compareValue here (scalar subset, abstract f64); full table: proofs/value_order cmpV (cmp_sane_eq_key, nan_breaks_antisymmetry, mixed_numeric_not_transitive) and Glue partialCmpVia_none_iff
 graph/src/runtime/value.rs	compare_floats	1934	PROVEN	compareFloats_flag, cf_ne here; proofs/value_order cmpF: nan_breaks_antisymmetry, proofs/value_math cmpFloats
 graph/src/runtime/functions/math.rs	range	252	PROVEN	rangeMath here (spec of rangeIter_correct); argument validation: proofs/functions_str_list range_elems_between, range_noOverflow
-graph/src/runtime/functions/mod.rs	init_functions	1104	PROVEN	FnRegistry.rustNames (re-extracted at 256ab4d3f: 134 names, identical to the sources): covers_all_but_prev, #2724 bug2724_prev_missing; registration soundness: proofs/value_math Registry.registerAll_ok, initFunctions_once
+graph/src/runtime/functions/mod.rs	init_functions	1113	PROVEN	FnRegistry.rustNames (re-extracted at 256ab4d3f: 134 names, identical to the sources): covers_all_but_prev, #2724 bug2724_prev_missing; registration soundness: proofs/value_math Registry.registerAll_ok, initFunctions_once
