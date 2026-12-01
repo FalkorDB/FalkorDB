@@ -678,9 +678,11 @@ void AttributeSet_Update
 		bool remove   = SIValue_IsNull (v) ;
 		bool contains = AttributeSet_Contains (_set, attr_id, &idx) ;
 
-		// trying to remove a nonexisting attribuet
-		if (unlikely (!contains && remove && change)) {
-			change[i] = CT_NONE ;
+		// trying to remove a nonexisting attribute
+		if (unlikely (!contains && remove)) {
+			if (change) {
+				change[i] = CT_NONE ;
+			}
 			continue ;
 		}
 

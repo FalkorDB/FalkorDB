@@ -40,8 +40,12 @@ class EffectsV3ApplyBase():
 
         # EFFECTS_THRESHOLD 0 forces every write onto the effects path rather
         # than letting a small one replicate verbatim; EFFECTS_VERSION 3
-        # because C still emits v2 by default.
+        # because C still emits v2 by default. enableDebugCommand so a
+        # scenario can put the replica through DEBUG RELOAD -- a state a
+        # replica cannot encode and decode again is a state it cannot restart
+        # from, which a comparison of the two live graphs does not show.
         self.env, self.db = Env(env='oss', useSlaves=True,
+                enableDebugCommand=True,
                 moduleArgs='EFFECTS_THRESHOLD 0 EFFECTS_VERSION 3')
 
         self.master  = self.env.getConnection()
@@ -515,3 +519,72 @@ class testUpdateOfADeletedNode(EffectsV3ApplyBase):
                 self.master_graph.ro_query(
                     "MATCH (n:Doomed) RETURN count(n)").result_set[0][0],
                 0, message="the nodes were not deleted")
+
+
+class testRemoveOfAnAbsentNodeProperty(EffectsV3ApplyBase):
+    GRAPH = "effects_v3_apply_absent_property"
+
+    def test01_removing_a_property_the_replica_does_not_hold(self):
+        # THE REPLICA STORES THE NULL IT WAS TOLD TO REMOVE. An UPDATE_NODE
+        # record carrying a null means "drop this property"; for a property
+        # that is not there the apply path added it instead, as a property
+        # whose value is NULL.
+        #
+        # Only this path reaches it: the guard in AttributeSet_Update
+        # (attribute_set.c) read `!contains && remove && change`, and
+        # GraphHub_UpdateNodeProperty (graph_hub.c) is the one caller passing
+        # change == NULL. The query path and the edge path both pass an array,
+        # so the master is right and a plain query never shows this.
+        self._applied_without_resync(
+                "CREATE (:T {a: 1})", "absent-property setup")
+
+        # NOT AN EMPTY PROPERTY SET: AttributeSet_Update returns early for an
+        # entity holding nothing and discards nulls there unconditionally, so
+        # the node has to carry 'a' for the categorizing loop to run at all.
+        master_keys = self.master_graph.ro_query(
+                "MATCH (n:T) RETURN keys(n)").result_set[0][0]
+        self.env.assertEqual(sorted(master_keys), ["a"],
+                message=f"the setup node does not hold exactly 'a' "
+                        f"({master_keys}), so this write does not reach the "
+                        f"path that categorizes attributes")
+
+        # the SET registers 'tmp' and the REMOVE puts it back into the same
+        # payload as a null, which is the record that carries the removal
+        self._applied_without_resync(
+                "MATCH (n:T) SET n.tmp = 1 REMOVE n.tmp",
+                "a property set and removed in one query")
+
+        master_keys = self.master_graph.ro_query(
+                "MATCH (n:T) RETURN keys(n)").result_set[0][0]
+        replica_keys = self.replica_graph.ro_query(
+                "MATCH (n:T) RETURN keys(n)").result_set[0][0]
+
+        self.env.assertEqual(sorted(master_keys), ["a"],
+                message=f"the master kept 'tmp' ({master_keys}), so the query "
+                        f"did not end with the property removed and the "
+                        f"replica has nothing to disagree with")
+        self.env.assertEqual(sorted(replica_keys), sorted(master_keys),
+                message=f"the replica holds {replica_keys} while the master "
+                        f"holds {master_keys}: removing a property it does "
+                        f"not have added one")
+
+        # THE DAMAGE IS IN WHAT THAT PROPERTY IS, not that it is there. NULL is
+        # not in SI_VALID_PROPERTY_VALUE (value.h), and the decoder checks a
+        # property against exactly that set (decode_graph_entities.c) -- so the
+        # replica's own RDB save produces a file its own loader refuses with
+        # 'invalid property value type', and the replica does not come back
+        # from a restart. DEBUG RELOAD runs that same encode/decode.
+        try:
+            self.replica.execute_command("DEBUG", "RELOAD")
+        except Exception as e:
+            self.env.assertTrue(False,
+                    message=f"the replica cannot load the RDB it has just "
+                            f"written ({e}); its server log names the key and "
+                            f"the reason")
+            return
+
+        reloaded_keys = self.replica_graph.ro_query(
+                "MATCH (n:T) RETURN keys(n)").result_set[0][0]
+        self.env.assertEqual(sorted(reloaded_keys), sorted(master_keys),
+                message=f"after a reload the replica holds {reloaded_keys}, "
+                        f"master {master_keys}")
