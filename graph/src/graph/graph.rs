@@ -4128,6 +4128,18 @@ impl Graph {
         }
     }
 
+    /// Whether the graph has a Fulltext or Vector index on nodes or edges: an index RediSearch
+    /// holds, outside the graph's versions and changed in place by a writer's commit. With none,
+    /// a write touches nothing that a reader of another version could see before it is
+    /// published, so the host can let it run beside the readers.
+    ///
+    /// The indexers are shared by every version, so this is the state now, whichever version
+    /// it is asked of.
+    #[must_use]
+    pub fn has_redisearch_indexes(&self) -> bool {
+        self.node_indexer.has_redisearch_indexes() || self.edge_indexer.has_redisearch_indexes()
+    }
+
     /// Whether the planner may answer `label.field` from an index of `index_type`.
     ///
     /// A Range lookup is the native column's alone, and the column is part

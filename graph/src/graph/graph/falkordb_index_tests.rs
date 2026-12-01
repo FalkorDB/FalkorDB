@@ -4246,6 +4246,7 @@ impl WriteEscalation for ReadOnly {
     fn upgrade_to_write(
         &self,
         _fork: &mut Graph,
+        _shared: bool,
     ) -> Result<(), String> {
         Err("a read query does not write".into())
     }

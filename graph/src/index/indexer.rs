@@ -170,6 +170,17 @@ impl Indexer {
         !self.index.load().is_empty()
     }
 
+    /// Whether any label (or type) has a Fulltext or Vector index: something RediSearch holds.
+    /// The map is shared by every version of the graph, so this is the state now, not the state
+    /// of any one version.
+    #[must_use]
+    pub fn has_redisearch_indexes(&self) -> bool {
+        self.index
+            .load()
+            .values()
+            .any(|index| index.has_redisearch_field())
+    }
+
     #[must_use]
     pub fn memory_usage(&self) -> usize {
         self.index

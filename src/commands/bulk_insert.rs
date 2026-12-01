@@ -1030,7 +1030,7 @@ pub fn graph_bulk_insert(
                 // Phase 2: commit + replicate as a writer, so the commit Arc-swap
                 // happens under the GIL and stays fork-safe (#452). Escalation takes
                 // the global lock before the write lock, never the reverse (#726).
-                if let Err(e) = session.upgrade_to_write(Some(&mut fork)) {
+                if let Err(e) = session.upgrade_to_write(Some(&mut fork), true) {
                     // An inline writer committed while phase 1 built: nothing was
                     // published, so build again on top of its version.
                     if session.is_stale() {

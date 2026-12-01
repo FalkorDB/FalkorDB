@@ -28,6 +28,16 @@
 //! until it ends, so everything after the first mutation — including reads of the
 //! shared, non-MVCC index — sees an exclusively locked graph.
 //!
+//! ## Writing beside the readers
+//!
+//! A write builds into its own version, which no reader sees until it is published, so
+//! the exclusive lock is only needed for what is *not* versioned: RediSearch's
+//! Fulltext and Vector indexes, which a `Commit` changes in place. The plan says, at each
+//! escalation, whether this one has any of that to publish (`shared`). When it has none,
+//! the host may let the write go on beside the readers and take its global lock only to
+//! publish the version; a later escalation that does have shared work still takes the
+//! exclusive lock then, and finds out whether its version is still current.
+//!
 //! ## Publishing
 //!
 //! **global lock → publish.** [`MvccGraph`](crate::graph::mvcc_graph::MvccGraph)'s commits take
@@ -53,8 +63,14 @@ pub trait WriteEscalation {
     /// `fork` is the version the query builds into, for the host to check
     /// against the published graph (and bring onto what was published since)
     /// once it holds the write lock.
+    ///
+    /// `shared` says whether the caller is about to change state outside `fork`
+    /// (RediSearch documents, index DDL). When it is `false`, the host may leave the
+    /// query beside the readers ([`crate::locks`]) instead of taking the write lock;
+    /// when it is `true`, the host takes the write lock, whatever it did before.
     fn upgrade_to_write(
         &self,
         fork: &mut Graph,
+        shared: bool,
     ) -> Result<(), String>;
 }
