@@ -263,11 +263,29 @@ endif()
 #
 # WHY THE RENAME. GraphBLAS vendors its own zstd and exports ZSTD_isError,
 # FSE_isError, HUF_isError and g_debuglevel as defined globals. Linking both
-# copies unrenamed is a duplicate-symbol error. See src/util/zstd/PROVENANCE.md
-# for why we do not simply call GraphBLAS's copy - the short version is that it
-# routes zstd's allocator into GraphBLAS's own arena.
+# copies unrenamed is a duplicate-symbol error. src/util/zstd/zstd_symbols.h
+# carries the measured list and why it is generated rather than written.
+#
+# WHY A SECOND COPY AT ALL, when GraphBLAS already links one and exports
+# GB_ZSTD_compress / _decompress / _compressBound / _getFrameContentSize, so
+# calling theirs is available. THE ALLOCATOR.
+# deps/GraphBLAS/Source/zstd_wrapper/GB_zstd.c:18-22 defines zstd's allocation
+# hook as GB_Global_malloc_function(s, data_arena), so every working buffer of
+# every effects compression would be allocated through GraphBLAS's allocator
+# and into its data arena - putting replication traffic inside GraphBLAS's
+# memory accounting, permanently. That is the argument rather than the symbol
+# collision above, because it survives any fix to the collision: a build
+# problem is one flag or one rename away from going quiet, and this is not a
+# build problem. Secondary: GBZSTD(x) expands to GB_ or GM_ depending on
+# GBMATLAB (GB_zstd.h:22-26), so their names are build-conditional, and their
+# copy is a subset pinned to 1.5.5 on the path that carries our wire format.
 #-----------------------------------------------------------------------------
 
+# To move versions: 'cd deps/zstd && git checkout vX.Y.Z', then commit the new
+# submodule pointer. The weekly Submodule Update workflow already does this
+# unprompted, opening a PR when facebook/zstd publishes a release, so the pin
+# does not need watching. The checks below - the undef fix-up and
+# check_symbols.sh - are what catch a version that breaks the rename.
 set(ZSTD_DIR ${root}/deps/zstd/lib)
 set(ZSTD_SYMBOLS ${root}/src/util/zstd/zstd_symbols.h)
 
@@ -315,7 +333,7 @@ if(ZSTD_UNDEF_AT EQUAL -1)
     message(FATAL_ERROR
         "zstd_common.c no longer undefines ZSTD_isError. Check whether the "
         "rename below is still what this version needs before removing it - "
-        "see src/util/zstd/PROVENANCE.md.")
+        "src/util/zstd/check_symbols.sh is what proves the answer.")
 endif()
 string(REGEX REPLACE
     "#undef ZSTD_isError([^\n]*)"
@@ -349,8 +367,12 @@ target_include_directories(fdb_zstd PRIVATE ${ZSTD_DIR}/common)
 # -include puts the rename in front of every translation unit, including any
 # file a future version adds, which a hand-maintained list would miss.
 target_compile_options(fdb_zstd PRIVATE -include ${ZSTD_SYMBOLS})
-# understood and documented in PROVENANCE.md: zstd_internal.h re-macros three
-# isError names "for inlining", which redefines the rename macro below them.
+# understood, not suppressed blind: zstd_internal.h re-macros FSE_isError,
+# ZSTD_isError and HUF_isError "for inlining", which redefines the rename macro
+# for call sites below that point. Those call sites are correct either way
+# (ERR_isError is itself renamed) and the real function definitions are
+# unaffected. Scoped to this target alone so it cannot hide a redefinition
+# anywhere else.
 target_compile_options(fdb_zstd PRIVATE -Wno-macro-redefined)
 
 # The rename is only as good as the proof that nothing escaped it. An escapee

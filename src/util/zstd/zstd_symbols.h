@@ -89,7 +89,8 @@
 //     ZSTD_XXH* names, renamed at the end of this file, and 9 ZSTDMT_* from
 //     zstdmt_compress.c, which CMake leaves out of the build.
 //
-// See PROVENANCE.md for the version and how the build uses it.
+// The version pin and how the build uses this file are in CMakeLists.txt,
+// beside the target that applies it.
 //
 //------------------------------------------------------------------------------
 

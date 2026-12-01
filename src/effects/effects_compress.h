@@ -42,6 +42,19 @@
 // The checksum covers the PLAINTEXT, not the frame: those are the bytes
 // records parse from, and it stays reproducible across zstd versions.
 //
+// A COMPRESSED PAYLOAD IS NOT BYTE-IDENTICAL ACROSS THE ENGINES AND NOTHING
+// MAY RELY ON IT. `deps/zstd` is pinned at 1.5.7 to match what Rust bundles
+// (`zstd-sys 2.0.16+zstd.1.5.7`), but that is a convenience for reading a byte
+// diff, not an interoperability requirement: zstd frames are standardised, so
+// interoperability never depended on the version, and the two engines reach
+// zstd through different APIs - one-shot `ZSTD_compress` here against
+// `zstd::stream::encode_all` in Rust - which may frame the same input
+// differently. Measured on a 4,000 byte repetitive payload they happen to
+// agree exactly, 24 bytes each with the content size recorded, but that is a
+// property of feeding the whole input in one call rather than a guarantee.
+// This is precisely why the checksum is taken over the plaintext, and why the
+// decoder's ceiling comes from the header rather than from the frame.
+//
 // `EFFECTS_COMPRESSION` is a byte threshold, default 0 = off.
 //
 //------------------------------------------------------------------------------

@@ -49,7 +49,7 @@ if [ -n "$escapees" ]; then
     echo "$escapees" | sed 's/^/    /' >&2
     echo "" >&2
     echo "Add each to src/util/zstd/zstd_symbols.h, or exclude the source that" >&2
-    echo "defines it. See src/util/zstd/PROVENANCE.md." >&2
+    echo "defines it - that header explains how the list is derived." >&2
     echo "" >&2
     exit 1
 fi

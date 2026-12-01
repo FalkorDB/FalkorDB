@@ -10,8 +10,8 @@
 
 // our own zstd. zstd_symbols.h MUST precede zstd.h: it renames every
 // global to FDB_*, so including the public header after it gives declarations
-// that match the definitions in deps/zstd. See src/util/zstd/PROVENANCE.md for
-// why we carry our own copy rather than calling GraphBLAS's
+// that match the definitions in deps/zstd. CMakeLists.txt, at the fdb_zstd
+// target, says why we carry our own copy rather than calling GraphBLAS's
 #include "../util/zstd/zstd_symbols.h"
 #include "zstd.h"           // deps/zstd, on the include path via fdb_zstd
 
@@ -303,9 +303,9 @@ EffectsV3Status EffectsV3_OpenCompressed
 	// Only when the frame states a content size. Refusing a frame that does
 	// not state one would be a cross-engine break dressed up as hardening -
 	// nothing in the format requires it. Both encoders emit ONE frame with the
-	// size recorded, one-shot ZSTD_compress here and zstd::stream::encode_all
-	// in Rust, measured at 24 bytes each in src/util/zstd/PROVENANCE.md, so
-	// this is live on every payload either engine actually sends.
+	// size recorded (one-shot ZSTD_compress here, zstd::stream::encode_all in
+	// Rust), so this is live on every payload either engine actually sends;
+	// see the header on why their bytes still need not match.
 	unsigned long long declared_by_frame =
 		ZSTD_getFrameContentSize (frame, declared_comp) ;
 
