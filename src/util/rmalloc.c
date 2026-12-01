@@ -24,6 +24,7 @@ static int64_t mem_capacity;  // maximum memory consumption for thread
 // function pointers which hold the original address of RedisModule_Alloc*
 static void (*RedisModule_Free_Orig)(void *ptr);
 static void * (*RedisModule_Alloc_Orig)(size_t bytes);
+static void * (*RedisModule_TryAlloc_Orig)(size_t bytes);
 static char * (*RedisModule_Strdup_Orig)(const char *str);
 static void * (*RedisModule_Realloc_Orig)(void *ptr, size_t bytes);
 static void * (*RedisModule_Calloc_Orig)(size_t nmemb, size_t size);
@@ -54,6 +55,17 @@ static inline void _nmalloc_increment(int64_t n_bytes) {
 void *rm_alloc_with_capacity(size_t n_bytes) {
 	void *p = RedisModule_Alloc_Orig(n_bytes);
 	_nmalloc_increment(n_bytes);
+	return p;
+}
+
+// the non-aborting allocator has to be capped alongside the aborting one, or
+// its buffers are freed through rm_free_with_capacity - which decrements by
+// the real allocation size whoever made it - without ever having been counted,
+// and every rm_try_malloc/rm_free pair walks the thread's counter downwards
+void *rm_try_alloc_with_capacity(size_t n_bytes) {
+	void *p = RedisModule_TryAlloc_Orig(n_bytes);
+	// only a successful allocation consumed anything
+	if(p != NULL) _nmalloc_increment(n_bytes);
 	return p;
 }
 
@@ -98,11 +110,13 @@ void rm_set_mem_capacity(int64_t cap) {
 		// to the capped version
 		RedisModule_Free_Orig     =  RedisModule_Free;
 		RedisModule_Alloc_Orig    =  RedisModule_Alloc;
+		RedisModule_TryAlloc_Orig =  RedisModule_TryAlloc;
 		RedisModule_Calloc_Orig   =  RedisModule_Calloc;
 		RedisModule_Strdup_Orig   =  RedisModule_Strdup;
 		RedisModule_Realloc_Orig  =  RedisModule_Realloc;
 		RedisModule_Free          =  rm_free_with_capacity;
 		RedisModule_Alloc         =  rm_alloc_with_capacity;
+		RedisModule_TryAlloc      =  rm_try_alloc_with_capacity;
 		RedisModule_Calloc        =  rm_calloc_with_capacity;
 		RedisModule_Strdup        =  rm_strdup_with_capacity;
 		RedisModule_Realloc       =  rm_realloc_with_capacity;
@@ -110,6 +124,7 @@ void rm_set_mem_capacity(int64_t cap) {
 		// restore all function pointers to their original values
 		RedisModule_Free     =  RedisModule_Free_Orig;
 		RedisModule_Alloc    =  RedisModule_Alloc_Orig;
+		RedisModule_TryAlloc =  RedisModule_TryAlloc_Orig;
 		RedisModule_Calloc   =  RedisModule_Calloc_Orig;
 		RedisModule_Strdup   =  RedisModule_Strdup_Orig;
 		RedisModule_Realloc  =  RedisModule_Realloc_Orig;
@@ -130,9 +145,13 @@ void rm_set_mem_capacity(int64_t cap) {
  * Only to be used when running module code from a non-Redis
  * context, such as unit tests. */
 void Alloc_Reset() {
-	RedisModule_Alloc   = malloc;
-	RedisModule_Realloc = realloc;
-	RedisModule_Calloc  = calloc;
-	RedisModule_Free    = free;
-	RedisModule_Strdup  = strdup;
+	RedisModule_Alloc    = malloc;
+	// malloc is already the non-aborting form; without this the unit tests
+	// would call a NULL RedisModule_TryAlloc, since nothing outside a loaded
+	// module ever runs RedisModule_Init to fetch it
+	RedisModule_TryAlloc = malloc;
+	RedisModule_Realloc  = realloc;
+	RedisModule_Calloc   = calloc;
+	RedisModule_Free     = free;
+	RedisModule_Strdup   = strdup;
 }
