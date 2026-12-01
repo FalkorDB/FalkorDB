@@ -62,13 +62,23 @@ we do not control, on the path that carries our wire format.
 `CMakeLists.txt` builds a static `fdb_zstd` from the submodule rather than
 calling upstream's CMake, so that three things stay explicit and checkable.
 
-**Which sources compile.** `common`, `compress` and `decompress`.
-`dictBuilder`, `legacy` and `deprecated` are left out — we never train
-dictionaries and never read pre-0.8 frames. `ZSTD_MULTITHREAD` is simply not
-defined, which is upstream's default; zstd only spawns workers when
-`nbWorkers > 0`, so there is no worker pool inside the module. These are
-supported upstream configurations, not patches, and nothing in the submodule is
-edited.
+**Which sources compile.** The `.c` files under `common`, `compress` and
+`decompress`. `dictBuilder`, `legacy` and `deprecated` are left out — we never
+train dictionaries and never read pre-0.8 frames. `ZSTD_MULTITHREAD` is simply
+not defined, which is upstream's default; zstd only spawns workers when
+`nbWorkers > 0`, so there is no worker pool inside the module, and
+`zstdmt_compress.c` is left out because it emits `ZSTDMT_*` globals even then.
+
+`ZSTD_DISABLE_ASM` is defined, as the single-file amalgamation this replaced
+also did (`zstd.c:53`). The x86-64 Huffman fast loop lives in
+`huf_decompress_amd64.S`, and a `.c` glob does not pick up a `.S` file, so
+without the define `huf_decompress.c` calls a symbol nothing provides — on
+x86-64 only, since that file is amd64-only, which is why it links on arm64 and
+fails on x86-64. Assembling it in instead would be a real change rather than a
+build refactor, so it is left for its own.
+
+These are supported upstream configurations, not patches, and nothing in the
+submodule is edited.
 
 **That every global is renamed.** `target_compile_options(fdb_zstd PRIVATE
 -include .../zstd_symbols.h)` puts the rename in front of every translation

@@ -298,21 +298,50 @@ list(REMOVE_ITEM ZSTD_SOURCES ${ZSTD_DIR}/compress/zstdmt_compress.c)
 # an unprefixed ZSTD_isError - one of the four that collide. The submodule is
 # not edited; a copy with the rename re-applied after the undef is generated
 # into the build tree and compiled in its place.
+#
+# Done with CMake's own string handling rather than sed and a shell redirect:
+# redirection inside add_custom_command depends on the generator running the
+# command through a shell, and '\n' in a replacement is not portable between
+# GNU and BSD sed.
 set(ZSTD_COMMON_SRC   ${ZSTD_DIR}/common/zstd_common.c)
 set(ZSTD_COMMON_FIXED ${CMAKE_BINARY_DIR}/zstd_patched/zstd_common.c)
 list(REMOVE_ITEM ZSTD_SOURCES ${ZSTD_COMMON_SRC})
 
-add_custom_command(
-    OUTPUT ${ZSTD_COMMON_FIXED}
-    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/zstd_patched
-    COMMAND sed -e "s|^#undef ZSTD_isError.*|&\\n#define ZSTD_isError FDB_ZSTD_isError|"
-            ${ZSTD_COMMON_SRC} > ${ZSTD_COMMON_FIXED}
-    DEPENDS ${ZSTD_COMMON_SRC}
-    COMMENT "zstd: re-applying the rename after zstd_common.c's #undef"
-    VERBATIM)
+file(READ ${ZSTD_COMMON_SRC} ZSTD_COMMON_TEXT)
+string(FIND "${ZSTD_COMMON_TEXT}" "#undef ZSTD_isError" ZSTD_UNDEF_AT)
+if(ZSTD_UNDEF_AT EQUAL -1)
+    # Silently copying the file unchanged would be the dangerous outcome, so
+    # stop and make someone look instead.
+    message(FATAL_ERROR
+        "zstd_common.c no longer undefines ZSTD_isError. Check whether the "
+        "rename below is still what this version needs before removing it - "
+        "see src/util/zstd/PROVENANCE.md.")
+endif()
+string(REGEX REPLACE
+    "#undef ZSTD_isError([^\n]*)"
+    "#undef ZSTD_isError\\1\n#define ZSTD_isError FDB_ZSTD_isError"
+    ZSTD_COMMON_TEXT "${ZSTD_COMMON_TEXT}")
+
+# via a staging file so configure_file leaves the real one alone when the
+# content has not changed, which keeps the object from rebuilding every run
+file(WRITE ${ZSTD_COMMON_FIXED}.staged "${ZSTD_COMMON_TEXT}")
+configure_file(${ZSTD_COMMON_FIXED}.staged ${ZSTD_COMMON_FIXED} COPYONLY)
+
+# the copy is made at configure time, so changing upstream's file has to
+# re-run configure rather than only rebuild
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${ZSTD_COMMON_SRC})
 
 add_library(fdb_zstd STATIC ${ZSTD_SOURCES} ${ZSTD_COMMON_FIXED})
 set_target_properties(fdb_zstd PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+# The x86-64 Huffman fast loop lives in huf_decompress_amd64.S, which a *.c
+# glob does not pick up; without either that file or this define,
+# huf_decompress.c calls a symbol nothing provides - and because the file is
+# amd64-only, that links on arm64 and fails only on x86-64. Disabled rather
+# than assembled in, because the single-file amalgamation this replaces also
+# defined it (zstd.c:53), so the build keeps the behaviour the branch already
+# had instead of changing it inside a build refactor.
+target_compile_definitions(fdb_zstd PRIVATE ZSTD_DISABLE_ASM)
 target_include_directories(fdb_zstd PUBLIC ${ZSTD_DIR})
 # the patched zstd_common.c is compiled from the build tree, so it needs its
 # own siblings on the include path rather than next to it

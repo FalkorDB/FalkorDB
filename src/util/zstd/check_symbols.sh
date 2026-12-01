@@ -14,7 +14,17 @@
 set -eu
 LIB="${1:?library path}"
 
-globals=$(nm -g "$LIB" | awk '$2 ~ /^[TDSBC]$/ { print $3 }' | sed 's/^_//' | sort -u)
+raw=$(nm -g "$LIB" | awk '$2 ~ /^[TDSBC]$/ { print $3 }' | sort -u)
+
+# Mach-O prefixes every C symbol with an underscore and ELF does not, so strip
+# one only where that is what it means. Stripping unconditionally would eat a
+# real leading underscore on ELF and turn __asan_globals_registered into
+# something this filter no longer recognises.
+if echo "$raw" | grep -q '^_FDB_ZSTD_compress$'; then
+    globals=$(echo "$raw" | sed 's/^_//')
+else
+    globals="$raw"
+fi
 
 # A check that reads nothing finds nothing, and a missing nm or an unreadable
 # archive would otherwise report success. Our own ZSTD_compress is always in
@@ -27,7 +37,10 @@ if ! echo "$globals" | grep -q '^FDB_ZSTD_compress$'; then
     exit 1
 fi
 
-escapees=$(echo "$globals" | grep -v '^FDB_' || true)
+# Leading-double-underscore names are reserved for the implementation, so they
+# are the toolchain's and never zstd's: a sanitizer build emits
+# __asan_globals_registered and an __odr_asan_gen_* indicator per global.
+escapees=$(echo "$globals" | grep -v '^FDB_' | grep -v '^__' || true)
 
 if [ -n "$escapees" ]; then
     echo "" >&2
