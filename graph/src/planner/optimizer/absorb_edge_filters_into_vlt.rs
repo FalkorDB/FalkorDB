@@ -49,7 +49,6 @@ use crate::parser::ast::{ExprIR, Variable};
 
 use super::super::IR;
 use super::Optimizer;
-use super::collect_expr_variables_with;
 
 /// Find a CondVarLenTraverse node that is a direct child of the given filter,
 /// or is the only child chain below the filter (e.g., Filter → VLT or Filter → PathBuilder → VLT).
@@ -87,27 +86,26 @@ fn find_descendant_vlt(
 /// only the edge-referencing conjuncts are absorbed.
 impl Optimizer {
     pub(super) fn absorb_edge_filters_into_vlt(&mut self) {
-        let optimized_plan = &mut self.plan;
-        let traverser = &mut self.traverser;
         loop {
             let mut changed = false;
-            let indices = optimized_plan
+            let indices = self
+                .plan
                 .root()
-                .indices_with(traverser)
+                .indices_with(&mut self.traverser)
                 .collect::<Vec<_>>();
 
             for idx in indices {
-                let IR::Filter(filter) = optimized_plan.node(idx).data() else {
+                let IR::Filter(filter) = self.plan.node(idx).data() else {
                     continue;
                 };
 
                 // Find a CondVarLenTraverse child (possibly nested under other nodes)
-                let vlt_idx = find_descendant_vlt(optimized_plan, idx);
+                let vlt_idx = find_descendant_vlt(&self.plan, idx);
                 let Some(vlt_idx) = vlt_idx else {
                     continue;
                 };
 
-                let edge_alias_id = match optimized_plan.node(vlt_idx).data() {
+                let edge_alias_id = match self.plan.node(vlt_idx).data() {
                     IR::CondVarLenTraverse { relationship, .. } => relationship.alias.id,
                     _ => continue,
                 };
@@ -130,7 +128,7 @@ impl Optimizer {
                 let mut remaining = Vec::new();
 
                 for conjunct in conjuncts {
-                    let vars = collect_expr_variables_with(&conjunct, traverser);
+                    let vars = self.collect_expr_variables(&conjunct);
                     if !vars.is_empty() && vars.iter().all(|v| *v == edge_alias_id) {
                         edge_conjuncts.push(conjunct);
                     } else {
@@ -146,7 +144,7 @@ impl Optimizer {
                 let edge_filter_expr = Arc::new(ExprIR::and_of(edge_conjuncts));
 
                 // Merge with existing edge_filter if present
-                match optimized_plan.node_mut(vlt_idx).data_mut() {
+                match self.plan.node_mut(vlt_idx).data_mut() {
                     IR::CondVarLenTraverse { edge_filter, .. } => {
                         if let Some(existing) = edge_filter.take() {
                             *edge_filter = Some(Arc::new(ExprIR::and_of([
@@ -162,9 +160,9 @@ impl Optimizer {
 
                 // Update or remove the original Filter
                 if remaining.is_empty() {
-                    optimized_plan.node_mut(idx).take_out();
+                    self.plan.node_mut(idx).take_out();
                 } else {
-                    *optimized_plan.node_mut(idx).data_mut() =
+                    *self.plan.node_mut(idx).data_mut() =
                         IR::Filter(Arc::new(ExprIR::and_of(remaining)));
                 }
 

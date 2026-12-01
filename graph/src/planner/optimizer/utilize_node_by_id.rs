@@ -42,7 +42,7 @@
 
 use std::sync::Arc;
 
-use orx_tree::{Bfs, DynNode, NodeRef};
+use orx_tree::{DynNode, NodeRef};
 
 use crate::parser::ast::{ExprIR, QueryExpr, Variable};
 
@@ -50,71 +50,75 @@ use super::super::IR;
 use super::Optimizer;
 use super::references::subtree_references_variable;
 
-pub(super) fn get_id_filter(
-    filter: &DynNode<ExprIR<Variable>>,
-    node_alias: &Variable,
-    traverser: &mut Bfs,
-) -> Option<(QueryExpr<Variable>, ExprIR<Variable>)> {
-    if matches!(
-        filter.data(),
-        ExprIR::Eq | ExprIR::Gt | ExprIR::Ge | ExprIR::Lt | ExprIR::Le
-    ) && let ExprIR::FuncInvocation(inner_func) = filter.child(0).data()
-        && inner_func.name == "id"
-        && let ExprIR::Variable(var) = filter.child(0).child(0).data()
-        && var.key() == node_alias.key()
-        && !subtree_references_variable(&filter.child(1), node_alias.key(), traverser)
-    {
-        Some((
-            Arc::new(filter.child(1).clone_as_tree()),
-            filter.data().clone(),
-        ))
-    } else if matches!(
-        filter.data(),
-        ExprIR::Eq | ExprIR::Gt | ExprIR::Ge | ExprIR::Lt | ExprIR::Le
-    ) && let ExprIR::FuncInvocation(inner_func) = filter.child(1).data()
-        && inner_func.name == "id"
-        && let ExprIR::Variable(var) = filter.child(1).child(0).data()
-        && var.key() == node_alias.key()
-        && !subtree_references_variable(&filter.child(0), node_alias.key(), traverser)
-    {
-        let op = match filter.data() {
-            ExprIR::Eq => ExprIR::Eq,
-            ExprIR::Gt => ExprIR::Lt,
-            ExprIR::Ge => ExprIR::Le,
-            ExprIR::Lt => ExprIR::Gt,
-            ExprIR::Le => ExprIR::Ge,
-            _ => unreachable!(),
-        };
-        Some((Arc::new(filter.child(0).clone_as_tree()), op))
-    } else {
-        None
+impl Optimizer {
+    pub(super) fn get_id_filter(
+        &mut self,
+        filter: &DynNode<ExprIR<Variable>>,
+        node_alias: &Variable,
+    ) -> Option<(QueryExpr<Variable>, ExprIR<Variable>)> {
+        if matches!(
+            filter.data(),
+            ExprIR::Eq | ExprIR::Gt | ExprIR::Ge | ExprIR::Lt | ExprIR::Le
+        ) && let ExprIR::FuncInvocation(inner_func) = filter.child(0).data()
+            && inner_func.name == "id"
+            && let ExprIR::Variable(var) = filter.child(0).child(0).data()
+            && var.key() == node_alias.key()
+            && !subtree_references_variable(&filter.child(1), node_alias.key(), &mut self.traverser)
+        {
+            Some((
+                Arc::new(filter.child(1).clone_as_tree()),
+                filter.data().clone(),
+            ))
+        } else if matches!(
+            filter.data(),
+            ExprIR::Eq | ExprIR::Gt | ExprIR::Ge | ExprIR::Lt | ExprIR::Le
+        ) && let ExprIR::FuncInvocation(inner_func) = filter.child(1).data()
+            && inner_func.name == "id"
+            && let ExprIR::Variable(var) = filter.child(1).child(0).data()
+            && var.key() == node_alias.key()
+            && !subtree_references_variable(&filter.child(0), node_alias.key(), &mut self.traverser)
+        {
+            let op = match filter.data() {
+                ExprIR::Eq => ExprIR::Eq,
+                ExprIR::Gt => ExprIR::Lt,
+                ExprIR::Ge => ExprIR::Le,
+                ExprIR::Lt => ExprIR::Gt,
+                ExprIR::Le => ExprIR::Ge,
+                _ => unreachable!(),
+            };
+            Some((Arc::new(filter.child(0).clone_as_tree()), op))
+        } else {
+            None
+        }
     }
 }
 
 /// Replaces label scan + ID filter with direct node ID lookup.
 impl Optimizer {
     pub(super) fn utilize_node_by_id(&mut self) {
-        let optimized_plan = &mut self.plan;
-        let traverser = &mut self.traverser;
         loop {
             let mut changed = false;
-            let indices = optimized_plan
+            let indices = self
+                .plan
                 .root()
-                .indices_with(traverser)
+                .indices_with(&mut self.traverser)
                 .collect::<Vec<_>>();
 
             for idx in indices {
                 let mut filters = vec![];
-                let node = match optimized_plan.node(idx).data() {
+                let node = match self.plan.node(idx).data() {
                     IR::NodeByLabelScan { node } | IR::AllNodeScan(node) => node.clone(),
                     _ => continue,
                 };
-                if let IR::Filter(filter) = optimized_plan.node(idx).parent().unwrap().data() {
-                    if let Some((id, op)) = get_id_filter(&filter.root(), &node.alias, traverser) {
+                // An `Arc` clone: `get_id_filter` needs `&mut self`, which a
+                // borrow of the filter inside `self.plan` would conflict with.
+                if let IR::Filter(filter) = self.plan.node(idx).parent().unwrap().data() {
+                    let filter = filter.clone();
+                    if let Some((id, op)) = self.get_id_filter(&filter.root(), &node.alias) {
                         filters.push((id, op));
                     } else if matches!(filter.root().data(), ExprIR::And) {
                         for child in filter.root().children() {
-                            if let Some((id, op)) = get_id_filter(&child, &node.alias, traverser) {
+                            if let Some((id, op)) = self.get_id_filter(&child, &node.alias) {
                                 filters.push((id, op));
                             } else {
                                 filters.clear();
@@ -124,7 +128,7 @@ impl Optimizer {
                     }
                 }
                 if !filters.is_empty() {
-                    let mut new_op = optimized_plan.node_mut(idx);
+                    let mut new_op = self.plan.node_mut(idx);
                     if node.labels.is_empty() {
                         *new_op.data_mut() = IR::NodeByIdSeek {
                             node,

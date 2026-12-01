@@ -79,21 +79,23 @@ use crate::{
 
 use super::IR;
 
-/// Collects all variable IDs referenced in an expression tree, walking with a
-/// caller-owned traverser so a pass that calls it per conjunct reuses one queue
-/// instead of allocating one per call — the reuse orx-tree documents for
-/// repeated walks (`walk_with`).
-pub(crate) fn collect_expr_variables_with(
-    expr: &DynTree<ExprIR<Variable>>,
-    traverser: &mut Bfs,
-) -> HashSet<u32> {
-    let mut vars = HashSet::new();
-    for data in expr.root().walk_with(traverser) {
-        if let ExprIR::Variable(var) = data {
-            vars.insert(var.id);
+impl Optimizer {
+    /// Collects all variable IDs referenced in an expression tree, walking
+    /// with the optimizer's traverser so a pass that calls it per conjunct
+    /// reuses one queue instead of allocating one per call — the reuse
+    /// orx-tree documents for repeated walks (`walk_with`).
+    fn collect_expr_variables(
+        &mut self,
+        expr: &DynTree<ExprIR<Variable>>,
+    ) -> HashSet<u32> {
+        let mut vars = HashSet::new();
+        for data in expr.root().walk_with(&mut self.traverser) {
+            if let ExprIR::Variable(var) = data {
+                vars.insert(var.id);
+            }
         }
+        vars
     }
-    vars
 }
 
 /// Collects the `VarKey` of every variable an expression references.

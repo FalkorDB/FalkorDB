@@ -19,38 +19,45 @@ use crate::index::indexer::IndexQuery;
 use crate::parser::ast::{ExprIR, QueryExpr, QueryGraph, SetItem, VarKey, Variable};
 
 use super::super::IR;
+use super::Optimizer;
 
-/// Pushes onto `out` every node of `node`'s subtree for which `alias_of`
-/// names a variable that no ancestor reads (`ir_references_variable`): the
-/// question `reduce_expand_into`, `reduce_var_len_path` and
-/// `reduce_bound_edge` each ask before dropping what a node emits.
-///
-/// The plan is walked by recursion over `children()`, which needs no
-/// traverser, because each candidate's ancestor check walks with `traverser`.
-/// Each node's answer depends only on its ancestors, so the visit order does
-/// not matter.
-pub(super) fn unread_by_ancestors(
-    node: &DynNode<IR>,
-    alias_of: &impl Fn(&IR) -> Option<VarKey>,
-    traverser: &mut Bfs,
-    out: &mut Vec<NodeIdx<Dyn<IR>>>,
-) {
-    if let Some(alias) = alias_of(node.data()) {
-        let mut ancestor = node.parent();
-        let mut referenced = false;
-        while let Some(parent) = ancestor {
-            if ir_references_variable(parent.data(), alias, traverser) {
-                referenced = true;
-                break;
+impl Optimizer {
+    /// Pushes onto `out` every node of `idx`'s subtree for which `alias_of`
+    /// names a variable that no ancestor reads (`ir_references_variable`): the
+    /// question `reduce_expand_into`, `reduce_var_len_path` and
+    /// `reduce_bound_edge` each ask before dropping what a node emits.
+    ///
+    /// The plan is walked by recursion over the children of `idx`, which needs
+    /// no traverser, because each candidate's ancestor check walks with the
+    /// optimizer's. Each node's answer depends only on its ancestors, so the
+    /// visit order does not matter.
+    pub(super) fn unread_by_ancestors(
+        &mut self,
+        idx: NodeIdx<Dyn<IR>>,
+        alias_of: &impl Fn(&IR) -> Option<VarKey>,
+        out: &mut Vec<NodeIdx<Dyn<IR>>>,
+    ) {
+        let node = self.plan.node(idx);
+        if let Some(alias) = alias_of(node.data()) {
+            let mut ancestor = node.parent();
+            let mut referenced = false;
+            while let Some(parent) = ancestor {
+                if ir_references_variable(parent.data(), alias, &mut self.traverser) {
+                    referenced = true;
+                    break;
+                }
+                ancestor = parent.parent();
             }
-            ancestor = parent.parent();
+            if !referenced {
+                out.push(idx);
+            }
         }
-        if !referenced {
-            out.push(node.idx());
+        // By position, not `children()`: the recursive call needs `&mut self`,
+        // which a live iterator over `self.plan` would hold borrowed.
+        for i in 0..self.plan.node(idx).num_children() {
+            let child = self.plan.node(idx).child(i).idx();
+            self.unread_by_ancestors(child, alias_of, out);
         }
-    }
-    for child in node.children() {
-        unread_by_ancestors(&child, alias_of, traverser, out);
     }
 }
 

@@ -12,14 +12,15 @@
 //! consumed, `emit_relationship` is set to false.
 
 use super::super::IR;
+use orx_tree::NodeRef;
+
 use super::Optimizer;
-use super::references::unread_by_ancestors;
 
 impl Optimizer {
     pub(super) fn reduce_expand_into(&mut self) {
         let mut unread = Vec::new();
-        unread_by_ancestors(
-            &self.plan.root(),
+        self.unread_by_ancestors(
+            self.plan.root().idx(),
             &|ir| match ir {
                 IR::ExpandInto {
                     emit_relationship: true,
@@ -33,7 +34,6 @@ impl Optimizer {
                 } => Some(relationship.alias.key()),
                 _ => None,
             },
-            &mut self.traverser,
             &mut unread,
         );
         for idx in unread {
