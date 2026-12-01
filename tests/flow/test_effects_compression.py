@@ -54,6 +54,21 @@ class testEffectsCompression():
             time.sleep(0.05)
         raise AssertionError("replica link never came up")
 
+    # AND THE DELETE HAS TO LAND BEFORE THE NEXT RUN IS MEASURED.
+    #
+    # `master_link_status` "up" says the connection is established, not that
+    # GRAPH.DELETE has arrived. Until it does the replica still holds the
+    # PREVIOUS run's nodes, and _wait_for_count below matches those on its
+    # first poll - closing the measurement window before the new write has
+    # streamed. That UNDER-counts the compressed run, which is the direction
+    # that makes `compressed * 4 < uncompressed` pass without earning it
+    def _wait_for_delete(self):
+        for _ in range(200):
+            if self.replica.exists(GRAPH_ID) == 0:
+                return
+            time.sleep(0.05)
+        raise AssertionError("the replica never dropped the graph")
+
     # GRAPH.EFFECT is counted on the REPLICA, not the master - the master runs
     # GRAPH.QUERY. Reading the master's commandstats concludes effects are off
     # when they are on
@@ -136,7 +151,7 @@ class testEffectsCompression():
 
         # the same write again, this time compressed
         self.mg.delete()
-        self._wait_for_link()
+        self._wait_for_delete()
         compressed = self._write_run(64, n)
 
         print(f"\n    {n} nodes: replica read {uncompressed:,} bytes uncompressed, "
@@ -166,7 +181,7 @@ class testEffectsCompression():
         n = 4000
 
         self.mg.delete()
-        self._wait_for_link()
+        self._wait_for_delete()
 
         pad = "padpadpadpadpadpad"
         q   = (f"UNWIND range(1, {n}) AS i CREATE "
