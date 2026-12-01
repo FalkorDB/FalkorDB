@@ -2743,3 +2743,319 @@ fn vector_entries_come_in_index_order() {
         .unwrap();
     assert_eq!(entries, [0, 4, 9]);
 }
+
+// ───────────────────────────── containers ─────────────────────────────
+
+/// A container's parts as a file would carry them: type name, length and
+/// bytes, copied out of GraphBLAS.
+type SavedParts = Vec<(crate::Part, String, u64, Vec<u8>)>;
+
+fn save(container: &mut crate::Container) -> (crate::Header, SavedParts) {
+    let parts = crate::Part::ALL
+        .iter()
+        .map(|&part| {
+            let array = container.take(part).unwrap();
+            (
+                part,
+                array.element_type_name(),
+                array.len(),
+                array.bytes().to_vec(),
+            )
+        })
+        .collect();
+    (container.header(), parts)
+}
+
+fn restore(
+    header: crate::Header,
+    parts: &SavedParts,
+) -> crate::Container {
+    let mut container = crate::Container::new().unwrap();
+    container.set_header(header).unwrap();
+    for (part, name, len, bytes) in parts {
+        let array = crate::Array::from_bytes(name, *len, bytes).unwrap();
+        container.put(*part, array).unwrap();
+    }
+    container
+}
+
+#[test]
+fn a_matrix_survives_a_round_trip_through_bytes_in_every_format() {
+    setup();
+    let entries = [(0, 3, 7u64), (2, 0, 1), (2, 5, 9), (5, 5, 4)];
+    for sparsity in [
+        Sparsity::Hypersparse,
+        Sparsity::Sparse,
+        Sparsity::Bitmap,
+        Sparsity::Full,
+    ] {
+        let mut m = if sparsity == Sparsity::Full {
+            // Every position, with distinct values, so not iso.
+            let all: Vec<_> = (0..6)
+                .flat_map(|i| (0..6).map(move |j| (i, j, i * 6 + j)))
+                .collect();
+            matrix(6, 6, &all)
+        } else {
+            matrix(6, 6, &entries)
+        };
+        m.set_sparsity(sparsity).unwrap();
+        let before = expected_entries(&m);
+
+        let mut container = m.unload().unwrap();
+        assert_eq!(
+            (m.nrows(), m.ncols(), m.nvals().unwrap()),
+            (0, 0, 0),
+            "unload empties the matrix"
+        );
+        let (header, parts) = save(&mut container);
+        assert_eq!(header.format, sparsity);
+        assert!(!header.iso, "{sparsity:?}");
+        assert_eq!((header.nrows, header.ncols), (6, 6));
+
+        let mut back = Matrix::<u64>::new(1, 1).unwrap();
+        back.load(restore(header, &parts)).unwrap();
+        assert_eq!(expected_entries(&back), before, "{sparsity:?}");
+        assert_eq!(back.sparsity(), sparsity);
+    }
+}
+
+#[test]
+fn an_iso_bool_matrix_keeps_its_one_value() {
+    setup();
+    let mut m = Matrix::<bool>::new(4, 4).unwrap();
+    m.build_iso(&[0, 3], &[1, 2], true).unwrap();
+    let mut container = m.unload().unwrap();
+    let (header, parts) = save(&mut container);
+    assert!(header.iso);
+    let values = parts
+        .iter()
+        .find(|(part, ..)| *part == crate::Part::Values)
+        .unwrap();
+    assert_eq!((values.1.as_str(), values.2), ("GrB_BOOL", 1));
+
+    let mut back = Matrix::<bool>::new(0, 0).unwrap();
+    back.load(restore(header, &parts)).unwrap();
+    assert!(back.is_iso());
+    assert_eq!(expected_entries(&back), [(0, 1, true), (3, 2, true)]);
+}
+
+#[test]
+fn values_of_another_type_are_refused_and_the_matrix_is_kept() {
+    setup();
+    let mut m = matrix::<u64>(2, 2, &[(1, 1, 5)]);
+    let container = m.unload().unwrap();
+    let mut target = matrix::<bool>(3, 3, &[(0, 0, true)]);
+    let err = target.load(container).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::DomainMismatch);
+    assert_eq!(expected_entries(&target), [(0, 0, true)]);
+}
+
+/// Overwrite element `at` of an index array with `value`, at the width the
+/// array's type says.
+fn poke_index(
+    parts: &mut SavedParts,
+    part: crate::Part,
+    at: usize,
+    value: u64,
+) {
+    let (_, name, _, bytes) = parts.iter_mut().find(|(p, ..)| *p == part).unwrap();
+    match name.as_str() {
+        "GrB_UINT32" | "GrB_INT32" => {
+            let value = u32::try_from(value).unwrap().to_ne_bytes();
+            bytes[at * 4..at * 4 + 4].copy_from_slice(&value);
+        }
+        "GrB_UINT64" | "GrB_INT64" => {
+            bytes[at * 8..at * 8 + 8].copy_from_slice(&value.to_ne_bytes());
+        }
+        other => panic!("not an index type: {other}"),
+    }
+}
+
+#[test]
+fn load_refuses_an_index_out_of_range_or_out_of_order() {
+    setup();
+    let saved = || {
+        let mut m = matrix::<u64>(4, 8, &[(1, 2, 12), (1, 6, 16), (3, 0, 30)]);
+        m.set_sparsity(Sparsity::Sparse).unwrap();
+        let mut container = m.unload().unwrap();
+        save(&mut container)
+    };
+
+    // Column 99 in an 8-column matrix.
+    let (header, mut parts) = saved();
+    poke_index(&mut parts, crate::Part::Indices, 0, 99);
+    let mut target = matrix::<u64>(1, 1, &[(0, 0, 1)]);
+    let err = target.load(restore(header, &parts)).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::InvalidObject, "{err}");
+    assert_eq!(expected_entries(&target), [(0, 0, 1)], "unchanged");
+
+    // Row 1 lists column 6 before column 2, and the header says sorted.
+    let (header, mut parts) = saved();
+    poke_index(&mut parts, crate::Part::Indices, 0, 6);
+    poke_index(&mut parts, crate::Part::Indices, 1, 2);
+    assert!(!header.jumbled);
+    let err = target.load(restore(header, &parts)).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::InvalidObject, "{err}");
+
+    // An entry count the offsets disagree with: GraphBLAS's own O(1) check.
+    let (mut header, parts) = saved();
+    header.nvals = 2;
+    let err = target.load(restore(header, &parts)).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::InvalidValue, "{err}");
+}
+
+#[test]
+fn an_unchanged_container_loads_without_the_check() {
+    setup();
+    let mut m = matrix::<u64>(3, 3, &[(2, 1, 21)]);
+    let container = m.unload().unwrap();
+    let mut back = Matrix::<u64>::new(0, 0).unwrap();
+    // SAFETY: unloaded in this process and not touched.
+    unsafe { back.load_unchecked(container) }.unwrap();
+    assert_eq!(expected_entries(&back), [(2, 1, 21)]);
+}
+
+#[test]
+fn arrays_from_bytes_check_the_type_name_and_the_length() {
+    setup();
+    let bytes = 7u64.to_ne_bytes();
+    assert_eq!(
+        crate::Array::from_bytes("uint64_t", 1, &bytes)
+            .unwrap()
+            .element_type_name(),
+        "GrB_UINT64"
+    );
+    let err = crate::Array::from_bytes("Edge", 1, &bytes).err().unwrap();
+    assert_eq!(err.kind, ErrorKind::InvalidValue);
+    assert!(err.message.contains("not a built-in type"), "{err}");
+    let err = crate::Array::from_bytes("GrB_UINT64", 2, &bytes)
+        .err()
+        .unwrap();
+    assert_eq!(err.kind, ErrorKind::InvalidValue);
+    let err = crate::Array::from_bytes("GrB_UINT64", u64::MAX, &bytes)
+        .err()
+        .unwrap();
+    assert_eq!(err.kind, ErrorKind::InvalidValue);
+    assert!(
+        crate::Array::from_bytes("GrB_UINT64", 0, &[])
+            .unwrap()
+            .is_empty()
+    );
+    let header = crate::Container::new().unwrap().header();
+    let err = crate::Container::new()
+        .unwrap()
+        .set_header(crate::Header {
+            format: Sparsity::Auto,
+            ..header
+        })
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::InvalidValue);
+}
+
+#[test]
+fn a_user_defined_matrix_round_trips_through_typed_values() {
+    setup();
+    let edge = Edge { weight: 2.5, id: 9 };
+    let mut m = matrix::<Edge>(2, 2, &[(0, 1, edge)]);
+    let mut container = m.unload().unwrap();
+    let (header, parts) = save(&mut container);
+    let mut rebuilt = crate::Container::new().unwrap();
+    rebuilt.set_header(header).unwrap();
+    for (part, name, len, bytes) in &parts {
+        let array = if *part == crate::Part::Values {
+            // SAFETY: the bytes of an `Edge` array, unchanged.
+            unsafe { crate::Array::values_from_bytes::<Edge>(*len, bytes) }.unwrap()
+        } else {
+            crate::Array::from_bytes(name, *len, bytes).unwrap()
+        };
+        rebuilt.put(*part, array).unwrap();
+    }
+    let mut back = Matrix::<Edge>::new(0, 0).unwrap();
+    back.load(rebuilt).unwrap();
+    assert_eq!(expected_entries(&back), [(0, 1, edge)]);
+}
+
+#[test]
+fn a_frozen_matrix_is_saved_through_a_copy_and_stays_readable() {
+    setup();
+    let frozen = matrix::<u64>(3, 3, &[(1, 2, 12)]).freeze();
+    let mut container = frozen.read().unwrap().dup().unwrap().unload().unwrap();
+    let (header, parts) = save(&mut container);
+    assert_eq!(header.nvals, 1);
+    assert_eq!(expected_entries(frozen.read().unwrap()), [(1, 2, 12)]);
+    let mut back = Matrix::<u64>::new(0, 0).unwrap();
+    back.load(restore(header, &parts)).unwrap();
+    assert_eq!(expected_entries(&back), [(1, 2, 12)]);
+}
+
+#[test]
+fn a_bool_array_holds_only_zero_and_one() {
+    setup();
+    let err = crate::Array::from_bytes("GrB_BOOL", 3, &[0, 1, 2])
+        .err()
+        .unwrap();
+    assert_eq!(err.kind, ErrorKind::InvalidValue);
+    assert!(err.message.contains("other than 0 or 1"), "{err}");
+    // Bytes past `len` are not part of the array.
+    assert_eq!(
+        crate::Array::from_bytes("GrB_BOOL", 2, &[0, 1, 2])
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn a_jumbled_container_with_a_repeated_column_is_refused() {
+    setup();
+    let mut m = matrix::<u64>(4, 8, &[(1, 1, 11), (1, 2, 12), (1, 5, 15)]);
+    m.set_sparsity(Sparsity::Sparse).unwrap();
+    let mut container = m.unload().unwrap();
+    let (mut header, mut parts) = save(&mut container);
+    // Row 1 lists columns 1, 2, 1: in order nowhere, repeated, but never
+    // twice in a row, which is all the check of a jumbled matrix refuses.
+    poke_index(&mut parts, crate::Part::Indices, 2, 1);
+    header.jumbled = true;
+    let mut target = matrix::<u64>(1, 1, &[(0, 0, 1)]);
+    let err = target.load(restore(header, &parts)).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::InvalidObject, "{err}");
+    assert_eq!(expected_entries(&target), [(0, 0, 1)], "unchanged");
+
+    // The same columns out of order but distinct load, sorted.
+    let (mut header, mut parts) = {
+        let mut m = matrix::<u64>(4, 8, &[(1, 1, 11), (1, 2, 12), (1, 5, 15)]);
+        m.set_sparsity(Sparsity::Sparse).unwrap();
+        save(&mut m.unload().unwrap())
+    };
+    poke_index(&mut parts, crate::Part::Indices, 0, 5);
+    poke_index(&mut parts, crate::Part::Indices, 2, 1);
+    header.jumbled = true;
+    target.load(restore(header, &parts)).unwrap();
+    assert_eq!(
+        target
+            .rows(..)
+            .unwrap()
+            .map(|(i, j, _)| (i, j))
+            .collect::<Vec<_>>(),
+        [(1, 1), (1, 2), (1, 5)]
+    );
+}
+
+#[test]
+fn load_keeps_the_settings_of_the_matrix_it_replaces() {
+    setup();
+    let mut bitmap = matrix::<u64>(8, 8, &[(1, 1, 11)]);
+    bitmap.set_sparsity(Sparsity::Bitmap).unwrap();
+    let container = bitmap.unload().unwrap();
+    assert_eq!(container.header().format, Sparsity::Bitmap);
+
+    let mut target = Matrix::<u64>::new(0, 0).unwrap();
+    target.set_sparsity(Sparsity::Sparse).unwrap();
+    target.load(container).unwrap();
+    assert_eq!(
+        target.sparsity(),
+        Sparsity::Sparse,
+        "the sparsity control came along"
+    );
+    assert_eq!(expected_entries(&target), [(1, 1, 11)]);
+}
