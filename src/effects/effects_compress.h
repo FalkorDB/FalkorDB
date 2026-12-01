@@ -30,9 +30,11 @@
 //   * compression must save MORE than the twelve byte prefix to be worth doing
 //   * `compressed_length` makes the payload self-delimiting, so TRAILING BYTES
 //     ARE A DECODE ERROR rather than tolerated padding
-//   * `uncompressed_length` is the allocation CEILING, applied before the
-//     allocation and cross-checked after - both, because they fail on
-//     different inputs (see EffectsV3_OpenCompressed)
+//   * `uncompressed_length` is the allocation CEILING, checked against the
+//     frame's OWN content size before the allocation, applied as zstd's
+//     destination capacity, and cross-checked against what came out after.
+//     All three, because they fail on different inputs (see
+//     EffectsV3_OpenCompressed)
 //
 // The checksum covers the PLAINTEXT, not the frame: those are the bytes
 // records parse from, and it stays reproducible across zstd versions.

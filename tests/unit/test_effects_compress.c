@@ -364,6 +364,65 @@ void test_short_expansion_is_still_a_mismatch() {
 	rm_free(p);
 }
 
+// THE ALLOCATION IS THE DEFENCE, so this test has to watch the allocator.
+//
+// `uncompressed_length` is a u32 off the wire and rm_malloc ABORTS inside the
+// module rather than returning NULL, so a header claiming 64 MiB over a frame
+// that expands to 4,000 bytes is a remote kill rather than a refusal. The
+// decoder asks the FRAME for its content size and refuses the disagreement
+// before allocating anything.
+//
+// A fault code alone cannot see that: the post-hoc length check returns the
+// same LENGTH_MISMATCH whether the allocation happened or not. So this swaps
+// the allocator for a stub that records the largest request, and asserts the
+// big one was NEVER MADE.
+//
+// Measured both ways: with the check in place the stub is never called at all
+// (largest request 0), and with the ZSTD_getFrameContentSize check deleted it
+// is asked for 67,108,864 bytes and the fault becomes NO_MEMORY.
+static size_t _largest_request;
+
+static void *_watching_malloc(size_t n) {
+	if(n > _largest_request) _largest_request = n;
+
+	// the server would have died here, so refusing is the closest a test can
+	// get to observing it
+	if(n > (1u << 20)) return NULL;
+
+	return malloc(n);
+}
+
+void test_a_lying_length_is_refused_before_it_is_allocated() {
+	size_t len;
+	char *p = _payload(4000, true, &len);
+	TEST_ASSERT(EffectsV3_MaybeCompress(&p, &len, 64) == true);
+
+	// the frame really expands to 4,000 bytes. Claim 64 MiB
+	_put_u32(p + 2, 64u << 20);
+
+	char                   *plain = NULL;
+	size_t                  pl    = 0;
+	EffectsV3CompressFault  f;
+
+	_largest_request = 0;
+	void *(*saved)(size_t) = RedisModule_Alloc;
+	RedisModule_Alloc = _watching_malloc;
+
+	EffectsV3Status st = EffectsV3_OpenCompressed(p + 2, len - 2, &plain,
+			&pl, &f);
+
+	RedisModule_Alloc = saved;
+
+	TEST_ASSERT(st == EFFECTS_V3_MALFORMED);
+	TEST_ASSERT(f == EFFECTS_V3_COMPRESS_LENGTH_MISMATCH);
+	TEST_ASSERT(plain == NULL);
+
+	// THE MECHANISM: the 64 MiB was never asked for
+	TEST_ASSERT(_largest_request < (1u << 20));
+
+	rm_free(p);
+}
+
 //------------------------------------------------------------------------------
 // the wire bytes
 //------------------------------------------------------------------------------
@@ -652,6 +711,7 @@ TEST_LIST = {
 	{ "refusals",                              test_refusals},
 	{ "declared_length_is_an_allocation_ceiling", test_declared_length_is_an_allocation_ceiling},
 	{ "short_expansion_is_still_a_mismatch",   test_short_expansion_is_still_a_mismatch},
+	{ "lying_length_refused_before_allocation", test_a_lying_length_is_refused_before_it_is_allocated},
 	{ "header_fields_are_little_endian",       test_header_fields_are_little_endian},
 	{ "pre_v3_payload_is_never_compressed",    test_pre_v3_payload_is_never_compressed},
 	{ "truncation_and_corruption_sweep",       test_truncation_and_corruption_sweep},

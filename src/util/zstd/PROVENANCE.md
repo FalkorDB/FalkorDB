@@ -15,10 +15,13 @@ the whole input in one call, not a guarantee.
 So **do not rely on a compressed payload being byte-identical across the two
 engines.** The format does not: the checksum is taken over the plaintext rather
 than the frame precisely so it stays reproducible when two encoders frame the
-same input differently. And the decoder here never reads the frame's declared
-content size — the ceiling comes from the header's `uncompressed_length`, passed
-as zstd's destination capacity — so a peer on a different version or a
-different API is decodable either way.
+same input differently. And the decoder here takes its ceiling from the
+header's `uncompressed_length`, passed as zstd's destination capacity, not
+from the frame. It does read the frame's declared content size, but only to
+refuse a header claiming MORE than the frame will produce before allocating
+that much, and only when the frame states one — a frame that does not is
+decoded exactly as before. So a peer on a different version or a different
+API is decodable either way.
 
 To move versions: `cd deps/zstd && git checkout vX.Y.Z`, then commit the new
 submodule pointer. The weekly `Submodule Update` workflow already does this

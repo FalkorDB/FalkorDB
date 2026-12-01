@@ -268,6 +268,34 @@ EffectsV3Status EffectsV3_OpenCompressed
 		FAIL (EFFECTS_V3_COMPRESS_TRAILING, EFFECTS_V3_MALFORMED) ;
 	}
 
+	// 'declared_plain' is a u32 off the wire and rm_malloc ABORTS inside the
+	// module rather than returning NULL, so one corrupt byte asking for 4 GiB
+	// takes the server down before zstd has looked at the frame. Ask the FRAME
+	// what it expands to and refuse the disagreement first.
+	//
+	// Only when the frame states a content size. Refusing a frame that does
+	// not state one would be a cross-engine break dressed up as hardening -
+	// nothing in the format requires it. Both encoders emit ONE frame with the
+	// size recorded, one-shot ZSTD_compress here and zstd::stream::encode_all
+	// in Rust, measured at 24 bytes each in src/util/zstd/PROVENANCE.md, so
+	// this is live on every payload either engine actually sends.
+	unsigned long long declared_by_frame =
+		ZSTD_getFrameContentSize (frame, declared_comp) ;
+
+	// no readable frame header, so ZSTD_decompress would refuse this too. This
+	// only moves that refusal in front of the allocation
+	if (declared_by_frame == ZSTD_CONTENTSIZE_ERROR) {
+		FAIL (EFFECTS_V3_COMPRESS_BAD_FRAME, EFFECTS_V3_MALFORMED) ;
+	}
+
+	// strictly LESS, not "different". A frame claiming MORE than the header is
+	// already refused by the capacity below, and that arm is what proves the
+	// ceiling is applied; THIS is the arm that would otherwise allocate the lie
+	if (declared_by_frame != ZSTD_CONTENTSIZE_UNKNOWN &&
+		declared_by_frame < declared_plain) {
+		FAIL (EFFECTS_V3_COMPRESS_LENGTH_MISMATCH, EFFECTS_V3_MALFORMED) ;
+	}
+
 	// 'declared_plain' is the allocation CEILING, applied by passing it as
 	// zstd's destination capacity, so an over-expanding frame is refused
 	// BEFORE the allocation happens. zstd's ratio on repetitive input is
@@ -280,13 +308,8 @@ EffectsV3Status EffectsV3_OpenCompressed
 	// divergence
 	char *out = rm_malloc (declared_plain > 0 ? declared_plain : 1) ;
 
-	// 'declared_plain' is a u32 off the wire, so one corrupt byte can ask for
-	// 4 GiB before zstd has looked at the frame. Refusing beats dereferencing
-	// NULL, and beats inventing a smaller ceiling - any constant would also
-	// refuse legitimate payloads the peer accepts.
-	//
 	// rm_malloc aborts inside the module, so this is reachable only where it
-	// does not, which includes these tests.
+	// does not, which includes these tests
 	if (out == NULL) {
 		FAIL (EFFECTS_V3_COMPRESS_NO_MEMORY, EFFECTS_V3_MALFORMED) ;
 	}
