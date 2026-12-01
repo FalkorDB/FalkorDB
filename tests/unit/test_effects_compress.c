@@ -405,14 +405,21 @@ void test_a_lying_length_is_refused_before_it_is_allocated() {
 	size_t                  pl    = 0;
 	EffectsV3CompressFault  f;
 
+	// BOTH allocators, because the plaintext buffer comes from the
+	// non-aborting one (see test_plaintext_allocation_cannot_abort) and this
+	// test is blind to a request it does not intercept - it would pass for
+	// the wrong reason if it watched only the one the decoder stopped using
 	_largest_request = 0;
-	void *(*saved)(size_t) = RedisModule_Alloc;
-	RedisModule_Alloc = _watching_malloc;
+	void *(*saved)(size_t)     = RedisModule_Alloc;
+	void *(*saved_try)(size_t) = RedisModule_TryAlloc;
+	RedisModule_Alloc    = _watching_malloc;
+	RedisModule_TryAlloc = _watching_malloc;
 
 	EffectsV3Status st = EffectsV3_OpenCompressed(p + 2, len - 2, &plain,
 			&pl, &f);
 
-	RedisModule_Alloc = saved;
+	RedisModule_Alloc    = saved;
+	RedisModule_TryAlloc = saved_try;
 
 	TEST_ASSERT(st == EFFECTS_V3_MALFORMED);
 	TEST_ASSERT(f == EFFECTS_V3_COMPRESS_LENGTH_MISMATCH);
@@ -420,6 +427,70 @@ void test_a_lying_length_is_refused_before_it_is_allocated() {
 
 	// THE MECHANISM: the 64 MiB was never asked for
 	TEST_ASSERT(_largest_request < (1u << 20));
+
+	rm_free(p);
+}
+
+// the plaintext allocation MUST NOT be able to abort
+//
+// 'uncompressed_length' is a u32 off the wire and GRAPH.EFFECT is an ordinary
+// write command, so any client with write access picks that number. rm_malloc
+// goes to RedisModule_Alloc, which hands a failed allocation to Redis's OOM
+// handler and takes the server down rather than returning NULL - so with
+// rm_malloc here the NO_MEMORY refusal in EffectsV3_OpenCompressed is dead
+// code in a module build, and the real behaviour on a request it cannot serve
+// is a crash.
+//
+// This does not need a 4 GiB frame to pin down. The property is WHICH
+// ALLOCATOR the buffer is asked of; both are function pointers in a unit
+// build, so give them separate stubs and the answer is read directly. The
+// payload here is entirely honest - the only thing wrong is the machine.
+static size_t _try_alloc_calls;    // the non-aborting path
+static size_t _abort_alloc_calls;  // the path that would kill the server
+
+static void *_failing_try_malloc(size_t n) {
+	_try_alloc_calls++;
+	return NULL;                   // out of memory
+}
+
+static void *_counting_malloc(size_t n) {
+	_abort_alloc_calls++;
+	return malloc(n);
+}
+
+void test_plaintext_allocation_cannot_abort() {
+	size_t len;
+	char *p = _payload(4000, true, &len);
+	TEST_ASSERT(EffectsV3_MaybeCompress(&p, &len, 64) == true);
+
+	char                   *plain = NULL;
+	size_t                  pl    = 0;
+	EffectsV3CompressFault  f     = EFFECTS_V3_COMPRESS_OK;
+
+	_try_alloc_calls   = 0;
+	_abort_alloc_calls = 0;
+
+	void *(*saved_alloc)(size_t)     = RedisModule_Alloc;
+	void *(*saved_try_alloc)(size_t) = RedisModule_TryAlloc;
+	RedisModule_Alloc    = _counting_malloc;
+	RedisModule_TryAlloc = _failing_try_malloc;
+
+	EffectsV3Status st = EffectsV3_OpenCompressed(p + 2, len - 2, &plain,
+			&pl, &f);
+
+	RedisModule_Alloc    = saved_alloc;
+	RedisModule_TryAlloc = saved_try_alloc;
+
+	// the refusal exists rather than being unreachable
+	TEST_ASSERT(st == EFFECTS_V3_MALFORMED);
+	TEST_ASSERT(f == EFFECTS_V3_COMPRESS_NO_MEMORY);
+	TEST_ASSERT(plain == NULL);
+	TEST_ASSERT(pl == 0);
+
+	// THE MECHANISM: the buffer was asked of the allocator that can say no,
+	// and the one that would have taken the server down was never called
+	TEST_ASSERT(_try_alloc_calls   == 1);
+	TEST_ASSERT(_abort_alloc_calls == 0);
 
 	rm_free(p);
 }
@@ -713,6 +784,7 @@ TEST_LIST = {
 	{ "declared_length_is_an_allocation_ceiling", test_declared_length_is_an_allocation_ceiling},
 	{ "short_expansion_is_still_a_mismatch",   test_short_expansion_is_still_a_mismatch},
 	{ "lying_length_refused_before_allocation", test_a_lying_length_is_refused_before_it_is_allocated},
+	{ "plaintext_allocation_cannot_abort",     test_plaintext_allocation_cannot_abort},
 	{ "header_fields_are_little_endian",       test_header_fields_are_little_endian},
 	{ "pre_v3_payload_is_never_compressed",    test_pre_v3_payload_is_never_compressed},
 	{ "truncation_and_corruption_sweep",       test_truncation_and_corruption_sweep},

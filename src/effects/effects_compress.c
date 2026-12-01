@@ -268,10 +268,12 @@ EffectsV3Status EffectsV3_OpenCompressed
 		FAIL (EFFECTS_V3_COMPRESS_TRAILING, EFFECTS_V3_MALFORMED) ;
 	}
 
-	// 'declared_plain' is a u32 off the wire and rm_malloc ABORTS inside the
-	// module rather than returning NULL, so one corrupt byte asking for 4 GiB
-	// takes the server down before zstd has looked at the frame. Ask the FRAME
-	// what it expands to and refuse the disagreement first.
+	// 'declared_plain' is a u32 off the wire, and GRAPH.EFFECT is an ordinary
+	// write command, so a client with write access picks it. The allocation
+	// below cannot abort, so a 4 GiB claim is already a refusal rather than a
+	// crash - but refusing only AFTER asking the allocator for 4 GiB is still
+	// the server doing the work. Ask the FRAME what it expands to and refuse
+	// the disagreement before any of it.
 	//
 	// Only when the frame states a content size. Refusing a frame that does
 	// not state one would be a cross-engine break dressed up as hardening -
@@ -302,14 +304,21 @@ EffectsV3Status EffectsV3_OpenCompressed
 	// unbounded in practice, so a decoder that grows to fit can be made to
 	// allocate gigabytes from a hundred byte payload.
 	//
-	// rm_malloc of 1 rather than 0 for an empty plaintext, to keep the
-	// pointer distinguishable from failure. MaybeCompress cannot produce one,
-	// but the Rust reader accepts it, and refusing what the peer accepts is
+	// rm_TRY_malloc, not rm_malloc. This is the one allocation in the codec
+	// whose size a client chooses, and rm_malloc hands a failure to Redis's
+	// OOM handler and kills the server rather than returning NULL - which
+	// turns "the machine is short of memory" into "the peer decides when we
+	// die". rm_try_malloc returns NULL and the refusal below is what the
+	// caller sees. The checks above make a request this large hard to reach;
+	// this is what happens when one gets through, or when the box is simply
+	// out of memory for an honest payload.
+	//
+	// 1 byte rather than 0 for an empty plaintext, to keep the pointer
+	// distinguishable from failure. MaybeCompress cannot produce one, but the
+	// Rust reader accepts it, and refusing what the peer accepts is
 	// divergence
-	char *out = rm_malloc (declared_plain > 0 ? declared_plain : 1) ;
+	char *out = rm_try_malloc (declared_plain > 0 ? declared_plain : 1) ;
 
-	// rm_malloc aborts inside the module, so this is reachable only where it
-	// does not, which includes these tests
 	if (out == NULL) {
 		FAIL (EFFECTS_V3_COMPRESS_NO_MEMORY, EFFECTS_V3_MALFORMED) ;
 	}
