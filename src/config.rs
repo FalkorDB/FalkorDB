@@ -231,6 +231,19 @@ fn validate_temp_folder(path: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Parse an integer config value the way C's `_Config_ParseInteger` does with
+/// `strtoll`: leading ASCII whitespace and an optional sign are accepted, while
+/// trailing whitespace or junk is still refused. Rust's `parse` already accepts
+/// `+`/`-` signs and rejects trailing characters and out-of-range values.
+pub(crate) fn parse_config_i64(value: &str) -> Option<i64> {
+    // C's `isspace` accepts vertical tab as well as the whitespace Rust's
+    // `is_ascii_whitespace` covers. Unicode whitespace remains invalid, as in C.
+    value
+        .trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '\u{0B}')
+        .parse()
+        .ok()
+}
+
 /// Validate one load-only config (one `GRAPH.CONFIG SET` refuses) with C's
 /// load-time rules. Returns `None` when `name` is not a load-only config.
 fn validate_load_only(
@@ -240,7 +253,7 @@ fn validate_load_only(
     // C's `_Config_ParsePositiveInteger` / `_Config_ParseNonNegativeInteger`:
     // a decimal `long long` (so `-0` is 0 and 2^63 is out of range), then a sign
     // check.
-    let int = value.parse::<i64>().ok();
+    let int = parse_config_i64(value);
     let positive = int.filter(|v| v.is_positive());
     let non_negative = int.filter(|v| !v.is_negative());
     let checked = match name {
@@ -369,4 +382,36 @@ pub fn apply_module_args(
         apply_load_arg(ctx, arg);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_config_i64, validate_load_only};
+    use crate::commands::config_cmd::validate_config_set;
+
+    #[test]
+    fn parse_config_i64_matches_c_strtoll_whitespace_rules() {
+        assert_eq!(parse_config_i64(" 10"), Some(10));
+        assert_eq!(parse_config_i64("\t5"), Some(5));
+        assert_eq!(parse_config_i64("\u{0B}5"), Some(5));
+        assert_eq!(parse_config_i64("+5"), Some(5));
+        assert_eq!(parse_config_i64("-5"), Some(-5));
+
+        assert_eq!(parse_config_i64("10 "), None);
+        assert_eq!(parse_config_i64("10\t"), None);
+        assert_eq!(parse_config_i64("abc"), None);
+        assert_eq!(parse_config_i64(""), None);
+        assert_eq!(parse_config_i64("  "), None);
+        assert_eq!(parse_config_i64("\u{00A0}5"), None);
+        assert_eq!(parse_config_i64("9223372036854775808"), None);
+    }
+
+    #[test]
+    fn integer_configs_accept_leading_whitespace() {
+        assert!(matches!(
+            validate_load_only("CACHE_SIZE", " 10"),
+            Some(Ok(_))
+        ));
+        assert!(validate_config_set("RESULTSET_SIZE", " 5").is_ok());
+    }
 }

@@ -44,7 +44,7 @@ use crate::config::{
     EFFECTS_COMPRESSION, EFFECTS_THRESHOLD_DEPRECATED, MAX_INFO_QUERIES, MAX_INFO_QUERIES_CAP,
     MAX_QUEUED_QUERIES, OMP_THREAD_COUNT, QUERY_MEM_CAPACITY, RESULTSET_SIZE, TIMEOUT,
     TIMEOUT_DEFAULT, TIMEOUT_MAX, WRITE_LOCK_POLL_INTERVAL, get_thread_count,
-    normalize_node_creation_buffer,
+    normalize_node_creation_buffer, parse_config_i64,
 };
 use std::sync::atomic::Ordering;
 use valkey_module::{Context, NextArg, ValkeyError, ValkeyResult, ValkeyString, ValkeyValue};
@@ -134,9 +134,8 @@ pub fn validate_config_set(
         | "EFFECTS_COMPRESSION"
         | "EFFECTS_THRESHOLD"
         | "WRITE_LOCK_POLL_INTERVAL" => {
-            let v: i64 = value
-                .parse()
-                .map_err(|_| format!("Failed to set config value {name} to {value}"))?;
+            let v = parse_config_i64(value)
+                .ok_or_else(|| format!("Failed to set config value {name} to {value}"))?;
             if v < 0 {
                 return Err(format!("Failed to set config value {name} to {value}"));
             }
@@ -156,34 +155,30 @@ pub fn validate_config_set(
             Ok(ConfigValue::Int(v))
         }
         "RESULTSET_SIZE" => {
-            let v: i64 = value
-                .parse()
-                .map_err(|_| format!("Failed to set config value {name} to {value}"))?;
+            let v = parse_config_i64(value)
+                .ok_or_else(|| format!("Failed to set config value {name} to {value}"))?;
             // Any negative value means unlimited, stored as -1
             Ok(ConfigValue::Int(if v < 0 { -1 } else { v }))
         }
         "MAX_QUEUED_QUERIES" => {
-            let v: i64 = value
-                .parse()
-                .map_err(|_| format!("Failed to set config value {name} to {value}"))?;
+            let v = parse_config_i64(value)
+                .ok_or_else(|| format!("Failed to set config value {name} to {value}"))?;
             if v <= 0 {
                 return Err(format!("Failed to set config value {name} to {value}"));
             }
             Ok(ConfigValue::Uint(v as u64))
         }
         "VKEY_MAX_ENTITY_COUNT" => {
-            let v: i64 = value
-                .parse()
-                .map_err(|_| format!("Failed to set config value {name} to {value}"))?;
+            let v = parse_config_i64(value)
+                .ok_or_else(|| format!("Failed to set config value {name} to {value}"))?;
             if v < 0 {
                 return Err(format!("Failed to set config value {name} to {value}"));
             }
             Ok(ConfigValue::Int(v))
         }
         "MAX_INFO_QUERIES" => {
-            let v: i64 = value
-                .parse()
-                .map_err(|_| format!("Failed to set config value {name} to {value}"))?;
+            let v = parse_config_i64(value)
+                .ok_or_else(|| format!("Failed to set config value {name} to {value}"))?;
             if v < 0 {
                 return Err(format!("Failed to set config value {name} to {value}"));
             }
@@ -192,8 +187,8 @@ pub fn validate_config_set(
             Ok(ConfigValue::Int(v.min(MAX_INFO_QUERIES_CAP)))
         }
         // C: a positive integer of at least 1MB, same message for any bad value
-        "JS_HEAP_SIZE" | "JS_STACK_SIZE" => match value.parse::<i64>() {
-            Ok(v) if v >= JS_MIN_SIZE => Ok(ConfigValue::Int(v)),
+        "JS_HEAP_SIZE" | "JS_STACK_SIZE" => match parse_config_i64(value) {
+            Some(v) if v >= JS_MIN_SIZE => Ok(ConfigValue::Int(v)),
             _ => Err(format!("{name} must be at least 1MB ({JS_MIN_SIZE})")),
         },
         // Read-only configs
