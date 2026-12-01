@@ -273,6 +273,21 @@ def unmeasured_part(check):
     return TRUNCATED.sub("", note).strip() if isinstance(note, str) else ""
 
 
+def untrusted(check):
+    """What in a check's `incomplete` makes its regressions unwaivable ("" when nothing):
+    a part it did not measure, or a cut by the cap that may have left out a regression.
+    kit.select lists every regression before any other finding, so a cut that kept a
+    non-regression finding left out no regression, only improvements or info."""
+    note = check.get("incomplete")
+    if not isinstance(note, str) or not note.strip():
+        return ""
+    if unmeasured_part(check):
+        return note
+    findings = check.get("findings") or []
+    kept_other = any(isinstance(f, dict) and f.get("status") != "regression" for f in findings)
+    return "" if kept_other else note
+
+
 def left_unmeasured(nightly):
     """Whether any check of that night could not measure: an error, or a check whose
     `incomplete` names parts it did not measure. A red night can hold either (a
@@ -614,9 +629,10 @@ def conclude(nightly, waivers, gate=False, unfinished=None):
     metric and max_ratio (when given) hold; it is still reported. An error is
     never waived, nor a regression verdict with no regression finding to name,
     nor one from a run that did not finish (`unfinished`: {check: why}), nor one
-    from a result whose `incomplete` is not null (it left parts unmeasured or
-    cut its findings). The release gate (`gate`) does not block on a finding its
-    result's `broken` marks introduced: false; it says why instead."""
+    from a result whose `incomplete` says it left parts unmeasured, or that the cap
+    may have cut a regression (see untrusted()). The release gate (`gate`) does not
+    block on a finding its result's `broken` marks introduced: false; it says why
+    instead."""
     unfinished = unfinished or {}
     status = nightly.get("status") if isinstance(nightly, dict) else None
     if status == "green" or (status == "skipped" and not gate):
@@ -640,10 +656,11 @@ def conclude(nightly, waivers, gate=False, unfinished=None):
                 f"{check}: regression from a run that did not finish ({unfinished[check]})"
             )
             continue
-        if entry.get("incomplete") is not None:
+        why = untrusted(entry)
+        if why:
             blocking.append(
                 f"{check}: regression from a result that did not measure everything"
-                f" ({one_line(str(entry['incomplete']))})"
+                f" ({one_line(why)})"
             )
             continue
         found = [

@@ -1096,6 +1096,33 @@ def test_a_waived_regression_from_an_incomplete_result_is_not_waived():
     assert not any(line.startswith("waived") for line in lines)
 
 
+def test_a_cut_of_improvements_alone_does_not_block_a_waiver():
+    """The cap lists every regression before any other finding: a result that kept an
+    improvement cut no regression, so its truncation note hides nothing a waiver needs.
+    A result that kept only regressions may have cut one: that is never waived."""
+    waived = finding("cross product filter [reads]")
+    gains = [{**finding(f"q{i} [reads]"), "status": "improvement"} for i in range(49)]
+    cut = {
+        "check": "micro-hw",
+        "verdict": "regression",
+        "findings": [waived, *gains],
+        "incomplete": "findings truncated: 50 of 51 kept",
+    }
+    code, lines = decide(red_night(cut), waiver())
+    assert code == 0, lines
+    only_regressions = {
+        **cut,
+        "findings": [waived] * 50,
+        "incomplete": "findings truncated: 50 of 51 kept",
+    }
+    code, lines = decide(red_night(only_regressions), waiver())
+    assert code == 1
+    assert lines[-1].endswith("(findings truncated: 50 of 51 kept)")
+    # a part left unmeasured blocks whatever was kept
+    unmeasured = {**cut, "incomplete": "q7 did not answer; findings truncated: 50 of 51 kept"}
+    assert decide(red_night(unmeasured), waiver())[0] == 1
+
+
 def test_a_waived_regression_with_a_null_or_absent_incomplete_still_passes():
     plain = regressed("micro-hw", "cross product filter [reads]")
     for entry in (plain, {**plain, "incomplete": None}):

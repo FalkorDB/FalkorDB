@@ -573,9 +573,11 @@ record is unmeasured, an error. `bench cov-gate` also writes `unfinished.json`
 when its reading is partial (a row the PR did not measure, or more regressions
 than result.json lists), so a waiver never passes it.
 
-A waiver never turns a night green when the result it would waive has a
-non-null `incomplete` (a regression that also left parts unmeasured, or whose
-findings the cap cut): that night fails, naming the check and the reason. A
+A waiver never turns a night green when the result it would waive has an
+`incomplete` that names a part it left unmeasured, or says the cap cut findings
+while every finding it kept is a regression (the cap lists regressions first, so
+only then can it have cut one): that night fails, naming the check and the reason.
+A cut that kept an improvement or info row left out only those. A
 result without the field (an older one) is judged as before.
 
 ## Nightly micro check (`micro-hw`)
