@@ -10,7 +10,7 @@ use std::sync::Arc;
 use arcstr::ArcStr;
 
 use super::node::{Branch, Node};
-use super::str_leaf::{RESTART_EVERY, StrLeaf, get_varint, header, restart_key, restart_offset};
+use super::str_leaf::{Header, RESTART_EVERY, StrLeaf, get_varint, read_group_head, restart_key};
 use super::{PageTree, StrTree};
 
 /// A key range's ends.
@@ -101,9 +101,9 @@ impl<const BRANCH_MAX: usize> StrRange<BRANCH_MAX> {
         &mut self,
         page: StrLeaf,
     ) {
-        let h = header(&page.blob);
+        let h = Header::read(&page.blob);
         self.at = PagePos {
-            pos: h.data,
+            pos: h.data(),
             groups_left: h.groups,
             ..PagePos::default()
         };
@@ -118,12 +118,12 @@ impl<const BRANCH_MAX: usize> StrRange<BRANCH_MAX> {
         before_lo: impl Fn(&[u8]) -> bool,
     ) {
         let blob = &self.page.as_ref().expect("a cursor in a page").blob;
-        let h = header(blob);
+        let h = Header::read(blob);
         // The restarts whose string comes before `lo` are a prefix of them.
-        let (mut lo, mut hi) = (0, h.restarts);
+        let (mut lo, mut hi) = (0, h.restarts());
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
-            if before_lo(restart_key(blob, &h, mid)) {
+            if before_lo(restart_key(blob, h, mid)) {
                 lo = mid + 1;
             } else {
                 hi = mid;
@@ -131,7 +131,7 @@ impl<const BRANCH_MAX: usize> StrRange<BRANCH_MAX> {
         }
         if lo > 1 {
             let r = lo - 1;
-            self.at.pos = h.data + restart_offset(blob, &h, r);
+            self.at.pos = h.data() + Header::restart_offset(blob, r);
             self.at.groups_left = h.groups - r * RESTART_EVERY;
             self.at.key.clear();
         }
@@ -170,12 +170,10 @@ impl<const BRANCH_MAX: usize> StrRange<BRANCH_MAX> {
         }
         let blob = &self.page.as_ref().expect("a cursor in a page").blob;
         let at = &mut self.at;
-        let shared = get_varint(blob, &mut at.pos) as usize;
-        let suffix = get_varint(blob, &mut at.pos) as usize;
-        at.key.truncate(shared);
-        at.key.extend_from_slice(&blob[at.pos..at.pos + suffix]);
-        at.pos += suffix;
-        at.docs_left = get_varint(blob, &mut at.pos) as usize;
+        let head = read_group_head(blob, &mut at.pos);
+        at.key.truncate(head.shared);
+        at.key.extend_from_slice(&blob[head.suffix]);
+        at.docs_left = head.docs;
         at.prev_doc = 0;
         at.groups_left -= 1;
         true
@@ -569,6 +567,44 @@ mod tests {
         let other = ArcStr::from("b");
         tree.insert_batch(&[(other.clone(), 7), (other.clone(), 7)]);
         assert_eq!(tree.point(&other).collect::<Vec<_>>(), vec![7]);
+    }
+
+    /// Pages are filled to a limit measured on their bytes as written, not to an estimate: a
+    /// build of ~45-byte URLs leaves no page under the merge threshold, every page holds
+    /// [`LEAF_MAX`] tuples or close to [`LEAF_BYTES`], and alternating removes and re-inserts
+    /// of every 7th tuple neither multiplies nor merges pages.
+    #[test]
+    fn built_pages_fill_to_their_limits_and_stay_put_under_churn() {
+        let n = 50_000u64;
+        let mut urls: Vec<(ArcStr, u64)> = (0..n)
+            .map(|i| {
+                let url = format!("https://example.com/articles/{:08}/{i:x}", i * 7919 % n);
+                (ArcStr::from(url), i)
+            })
+            .collect();
+        urls.sort();
+        let mut tree = StrTree::<256>::from_sorted(&urls);
+        let (pages, _) = tree.shape();
+        let (all_but_last, _) = pages.split_at(pages.len() - 1);
+        for &(t, b) in all_but_last {
+            assert!(
+                t == LEAF_MAX || b + 64 > LEAF_BYTES,
+                "a built page of {t} tuples and {b} bytes"
+            );
+        }
+        let some: Vec<_> = urls.iter().step_by(7).cloned().collect();
+        for _ in 0..5 {
+            tree.remove_batch(&some);
+            tree.insert_batch(&some);
+        }
+        let (after, _) = tree.shape();
+        assert!(
+            after.len() <= pages.len() * 11 / 10,
+            "{} pages after churn, {} built",
+            after.len(),
+            pages.len()
+        );
+        assert_eq!(tree.tuples().len(), urls.len());
     }
 
     /// Each string is stored once per page, so a repeated string costs about a doc per entity.

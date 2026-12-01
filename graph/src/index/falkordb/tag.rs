@@ -535,7 +535,10 @@ mod tests {
             )
         };
         assert_eq!(point(&idx, "bob"), vec![1, 5, 6]);
-        assert_eq!(range(&idx, Some("b"), Some("c"), true, false), vec![1, 5, 6]);
+        assert_eq!(
+            range(&idx, Some("b"), Some("c"), true, false),
+            vec![1, 5, 6]
+        );
         assert_eq!(in_bob(&idx), vec![1, 5, 6]);
 
         idx.remove(&val("bob"), 5);
