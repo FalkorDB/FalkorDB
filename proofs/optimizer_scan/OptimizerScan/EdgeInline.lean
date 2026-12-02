@@ -166,7 +166,7 @@ def distHolds (op : Op) (attrLeft : Bool) (d r : Int) : Bool :=
 
 /-- `IndexQuery::Point` against RediSearch's GEO radius filter (inclusive
 radius). `geoHit` is RS's answer; completeness is the documented contract. Since #2527 the radius
-handed to RS is widened by a slack (`redisearch_radius`), and a circle reaching past RS's ±85.05°
+handed to RS is widened by a slack (`search_radius`), and a circle reaching past RS's ±85.05°
 latitude limit is not sent to the index (`serves_radius`, ops_traverse `canUse_pt`). -/
 def pointSel (geoHit : Bool) (holds : Bool) : Bool := geoHit && holds
 

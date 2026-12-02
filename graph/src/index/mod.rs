@@ -550,6 +550,29 @@ impl Iterator for VectorScoredEdgeTripleIter {
     }
 }
 
+/// Slack added to every search radius, in metres, on top of [`RADIUS_SLACK_REL`].
+///
+/// `Point::distance` takes radians of the `f32` coordinates before widening them to `f64`, so it
+/// disagrees with an index's `f64` geodesy by an `f32` ulp of an angle on each axis — up to ~1.5 m
+/// on the ground near ±180°. A point that far outside the index's circle can still pass the filter,
+/// so the index must include it. Measured over 5.9M points at circle edges: with no slack the geo
+/// cover missed 5 925 and its box 26 158; at 1 m the box still missed 16; at 5 m neither misses any
+/// (`the_cover_holds_every_point_distance_accepts_at_the_edge`). The superset costs at most a few
+/// filtered rows.
+pub const RADIUS_SLACK_M: f64 = 5.0;
+
+/// Relative slack on the search radius, for the same disagreement at long distances.
+pub const RADIUS_SLACK_REL: f64 = 1e-6;
+
+/// The radius an index searches for a `distance()` radius of `radius_m`.
+///
+/// It is wider by [`RADIUS_SLACK_M`] and [`RADIUS_SLACK_REL`], so it holds every point
+/// `distance()` accepts. The retained filter removes what the slack lets in.
+#[must_use]
+pub fn search_radius(radius_m: f64) -> f64 {
+    radius_m.mul_add(1.0 + RADIUS_SLACK_REL, RADIUS_SLACK_M)
+}
+
 // ---- Document-key hex encoding ----
 //
 // RediSearch's doc table is a trie whose per-node child count is a `u8`. Our doc

@@ -65,32 +65,14 @@ use super::encode::{ColumnKey, KeyKind};
 use super::numeric::{KeySet, Tree, add_sorted, docs_in, remove_sorted};
 use super::range::RangeKind;
 use super::tuples::EncodedTuples;
+use crate::index::search_radius;
 use crate::runtime::value::{Point, Value};
 
-/// The sphere the bounding box is drawn on: FalkorDB's earth radius, the one
-/// [`Point::distance`](crate::runtime::value::Point::distance) uses. Passing it to `geo` rather
-/// than taking `geo`'s own `Haversine` (a GRS80 mean radius of 6 371 008.8 m) keeps the box and the
-/// predicate on one model — otherwise the two disagree by ~0.1%, and the disagreement is in rows.
-const FALKORDB_SPHERE: HaversineMeasure = HaversineMeasure::new(EARTH_RADIUS_M);
-
-/// Earth radius used for the bounding box, in metres. The same value
-/// [`Point::distance`](crate::runtime::value::Point::distance) uses. A smaller one here would be
-/// harmless (the same distance subtends a larger angle: a wider box); a larger one would clip the
-/// circle and lose rows.
-const EARTH_RADIUS_M: f64 = 6_378_140.0;
-
-/// Slack added to every search radius, in metres, on top of [`RADIUS_SLACK_REL`].
-/// `Point::distance` takes radians of the `f32` coordinates before widening them to `f64`, so it
-/// disagrees with the box's `f64` geodesy by an `f32` ulp of an angle on each axis — up to ~1.5 m
-/// on the ground near ±180°. A point that far outside the box's circle can still pass the filter,
-/// so the box must include it. Measured over 5.9M points at circle edges: with no slack the cover
-/// missed 5 925 and the box 26 158; at 1 m the box still missed 16; at 5 m neither misses any
-/// (`the_cover_holds_every_point_distance_accepts_at_the_edge`). The superset costs at most a few
-/// filtered rows.
-const RADIUS_SLACK_M: f64 = 5.0;
-
-/// Relative slack on the search radius, for the same disagreement at long distances.
-const RADIUS_SLACK_REL: f64 = 1e-6;
+/// The sphere the bounding box is drawn on: [`Point::EARTH_RADIUS`], the one
+/// [`Point::distance`] uses. Passing it to `geo` rather than taking `geo`'s own `Haversine` (a
+/// GRS80 mean radius of 6 371 008.8 m) keeps the box and the predicate on one model — otherwise the
+/// two disagree by ~0.1%, and the disagreement is in rows.
+const FALKORDB_SPHERE: HaversineMeasure = HaversineMeasure::new(Point::EARTH_RADIUS);
 
 /// Ceiling on the intervals one cover may produce. Reaching it stops the refinement and emits the
 /// cell whole, which widens the superset rather than dropping anything.
@@ -328,11 +310,11 @@ fn bounding_rect(
     {
         return None;
     }
-    let radius_m = radius_m.mul_add(1.0 + RADIUS_SLACK_REL, RADIUS_SLACK_M);
+    let radius_m = search_radius(radius_m);
     let lat = f64::from(centre.latitude);
     let lon = f64::from(centre.longitude);
     let origin = GeoPoint::new(lon, lat);
-    let rho_deg = (radius_m / EARTH_RADIUS_M).to_degrees(); // angular radius
+    let rho_deg = (radius_m / Point::EARTH_RADIUS).to_degrees(); // angular radius
 
     // A cap that reaches a pole is a special case for both axes, and getting it wrong is not
     // conservative: `destination` walking north past the pole comes back down the far side and
@@ -651,7 +633,7 @@ mod tests {
     /// rejects those — but it may never miss one.
     /// The cover is a superset of what `distance()` accepts, also right at the edge, where the
     /// filter's `f32` radians and the box's `f64` geodesy disagree by up to a metre or two. This
-    /// point passes `distance() <= 1` and was missed by a cover without [`RADIUS_SLACK_M`]: found by
+    /// point passes `distance() <= 1` and was missed by a cover without [`RADIUS_SLACK_M`](crate::index::RADIUS_SLACK_M): found by
     /// sweeping 5.9M points a few centimetres either side of circles at 400 centres, 5 925 of which
     /// were missed with no slack and none with it.
     #[test]
