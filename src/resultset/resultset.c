@@ -104,7 +104,14 @@ void ResultSet_MapProjection
 	for(uint i = 0; i < set->column_count; i++) {
 		const char *column = set->columns[i];
 		void *idx = raxFind(mapping, (unsigned char *)column, strlen(column));
+		// debug: fail loudly on a mapping bug
+		// release: never store a bogus record index, fail the query instead
 		ASSERT(idx != raxNotFound);
+		if(unlikely(idx == raxNotFound)) {
+			ErrorCtx_RaiseRuntimeException(
+					"internal error: unable to map column '%s'", column);
+			return;
+		}
 		set->columns_record_map[i] = (intptr_t)idx;
 	}
 }

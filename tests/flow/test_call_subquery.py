@@ -2928,3 +2928,237 @@ updating clause.")
                                   RETURN n.v, m.v ORDER BY n.v""").result_set
         self.env.assertEquals(res, [[1, 2]])
 
+
+    def test_55_embedded_union_column_mapping(self):
+        """
+        a UNION embedded in a CALL {} sub-query must never remap the outer
+        result-set columns
+
+        the embedded Join used to decide this lazily in its Init, but it can be
+        Reset (by an enclosing Apply) without ever being initialized, e.g. when
+        its input is empty; the reset then overwrote the result-set mapping
+        with the sub-query's record map, causing an out-of-bounds Record_Get
+        (private issue #306, FalkorDB/FalkorDB#2319, #807, #2414)
+
+        each query runs several times to cover cached (cloned) plans
+        """
+
+        try:
+            self.graph.delete()
+        except redis.exceptions.ResponseError:
+            pass
+        self.graph.query("""CREATE
+            (:C {pid: 3, t: 1, id: 'c1'}), (:C {pid: 3, t: 2, id: 'c2'}),
+            (:C {pid: 4, t: 3, id: 'c3'}),
+            (:E {pid: 3, t: 4, id: 'e1'}), (:E {pid: 5, t: 5, id: 'e2'})""")
+
+        cases = [
+            # FalkorDB/FalkorDB#2319 verbatim
+            ("""CALL {
+                  UNWIND [] AS a
+                  CALL {
+                    WITH *
+                    RETURN a AS b
+                    UNION ALL
+                    UNWIND [1] AS z
+                    RETURN null AS b
+                  }
+                  RETURN {a: a, b: b} AS row
+                }
+                WITH row
+                RETURN count(*) AS c""", [[0]]),
+
+            # same with UNION (Distinct above the embedded Join)
+            ("""CALL {
+                  UNWIND [] AS a
+                  CALL {
+                    WITH *
+                    RETURN a AS b
+                    UNION
+                    UNWIND [1] AS z
+                    RETURN null AS b
+                  }
+                  RETURN {a: a, b: b} AS row
+                }
+                WITH row
+                RETURN count(*) AS c""", [[0]]),
+
+            # final column shares a name with the embedded union's output
+            ("""CALL {
+                  UNWIND [] AS a
+                  CALL {
+                    WITH a
+                    RETURN a AS b
+                    UNION ALL
+                    UNWIND [1] AS z
+                    RETURN z AS b
+                  }
+                  RETURN b AS x
+                }
+                WITH x
+                RETURN count(*) AS b, collect(x) AS z""", [[0, []]]),
+
+            # embedded union reset while the outer query keeps producing rows
+            ("""UNWIND [[], [1, 2], [], [3]] AS l
+                CALL {
+                  WITH l
+                  UNWIND l AS a
+                  CALL {
+                    WITH a
+                    RETURN a AS b
+                    UNION ALL
+                    WITH a
+                    RETURN -a AS b
+                  }
+                  RETURN collect(b) AS bs
+                }
+                RETURN size(l) AS n, bs
+                ORDER BY n""",
+                [[0, []], [0, []], [1, [3, -3]], [2, [1, -1, 2, -2]]]),
+
+            # three levels of nesting, empty innermost input
+            ("""CALL {
+                  CALL {
+                    UNWIND [] AS a
+                    CALL {
+                      WITH a
+                      RETURN a AS b
+                      UNION ALL
+                      RETURN 1 AS b
+                    }
+                    RETURN b AS c
+                    UNION ALL
+                    RETURN 2 AS c
+                  }
+                  RETURN c AS d
+                }
+                WITH d
+                RETURN collect(d) AS ds, count(*) AS cnt""", [[[2], 1]]),
+
+            # production-like shape: total + ids + paginated keys
+            ("""CALL {
+                  CALL { RETURN null AS total }
+                  CALL {
+                    CALL {
+                      MATCH (n0:C) WHERE n0.pid = 99 RETURN n0
+                      UNION ALL
+                      MATCH (n0:E) WHERE n0.pid = 99 RETURN n0
+                    }
+                    WITH collect(n0.id) AS ids
+                    RETURN ids
+                  }
+                  CALL {
+                    CALL {
+                      MATCH (n0:C) WHERE n0.pid = 3 RETURN n0
+                      UNION ALL
+                      MATCH (n0:E) WHERE n0.pid = 3 RETURN n0
+                    }
+                    WITH n0 ORDER BY n0.t SKIP 1 LIMIT 3
+                    RETURN collect([0, n0.t, n0.id]) AS keys,
+                           count(n0) > 2 AS has_more
+                  }
+                  RETURN total AS root_total, ids AS root_ids,
+                         keys AS page_keys, has_more AS page_has_more
+                }
+                RETURN root_total, root_ids, page_keys, page_has_more""",
+                [[None, [], [[0, 2, 'c2'], [0, 4, 'e1']], False]]),
+
+            # FalkorDB/FalkorDB#807 (ORDER BY within each union branch)
+            ("""CALL {
+                  MATCH (cdo:C) WHERE cdo.pid = 3
+                  RETURN cdo ORDER BY cdo.t DESC
+                  UNION ALL
+                  MATCH (cdo:E) WHERE cdo.pid = 3
+                  RETURN cdo ORDER BY cdo.t DESC
+                }
+                RETURN cdo.id AS id LIMIT 100""",
+                [['c2'], ['c1'], ['e1']]),
+
+            # FalkorDB/FalkorDB#2414 verbatim (empty graph semantics: no paths)
+            ("""UNWIND [1] AS alias0
+                CALL {
+                    WITH alias0
+                    MATCH p0 = (n0)-[:rt8|rt2|rt5*..2]-(n1)
+                    RETURN n0 AS n2, n1 AS n3, p0 AS p1, alias0 AS alias1
+                    LIMIT 0
+                    UNION ALL
+                    CALL {
+                        WITH *
+                        CALL {
+                            RETURN toStringList([1, 2]) AS alias2,
+                                   pi() AS alias3,
+                                   size(range(27, 6, -1)) AS alias4
+                            LIMIT 0
+                            UNION ALL
+                            RETURN null AS alias2, null AS alias3,
+                                   null AS alias4
+                        }
+                        UNWIND [-1, -2, -3] AS alias12
+                        RETURN min(toFloatOrNull(alias3)) AS alias16
+                        LIMIT 0
+                    }
+                    RETURN null AS n2, null AS n3, null AS p1, null AS alias1
+                    LIMIT 0
+                    UNION ALL
+                    RETURN null AS n2, null AS n3, null AS p1, null AS alias1
+                }
+                RETURN n3, p1, alias1, alias0, n3.id AS alias95""",
+                [[None, None, None, 1, None]]),
+
+            # top-level UNION must still remap columns per branch, with
+            # embedded (empty-input) unions inside each branch
+            ("""UNWIND [] AS a
+                CALL {
+                  WITH a
+                  RETURN a AS b
+                  UNION ALL
+                  RETURN 0 AS b
+                }
+                RETURN 'x' AS k, b AS v
+                UNION ALL
+                MATCH (n:C) WHERE n.pid = 4
+                WITH n, n.t AS t, n.id AS id
+                CALL {
+                  WITH t
+                  RETURN t AS b
+                  UNION ALL
+                  WITH t
+                  RETURN t * 10 AS b
+                }
+                RETURN id AS k, b AS v
+                UNION ALL
+                UNWIND [5] AS q
+                WITH q, q + 1 AS w
+                RETURN 'y' AS k, w AS v""",
+                [['c3', 3], ['c3', 30], ['y', 6]]),
+
+            # top-level UNION (distinct) over branches holding embedded unions
+            ("""CALL {
+                  UNWIND [] AS a
+                  CALL { WITH a RETURN a AS b UNION RETURN 1 AS b }
+                  RETURN b
+                  UNION
+                  RETURN 1 AS b
+                }
+                RETURN b
+                UNION
+                UNWIND [1, 2] AS z
+                CALL { WITH z RETURN z AS b UNION RETURN 2 AS b }
+                RETURN b""",
+                [[1], [2]]),
+        ]
+
+        for q, expected in cases:
+            for ro in (False, True):
+                for _ in range(3):
+                    if ro:
+                        res = self.graph.ro_query(q).result_set
+                    else:
+                        res = self.graph.query(q).result_set
+                    # top-level UNION has no defined row order
+                    if 'ORDER BY n' not in q and 'cdo' not in q:
+                        res = sorted(res, key=repr)
+                        exp = sorted(expected, key=repr)
+                    else:
+                        exp = expected
+                    self.env.assertEquals(res, exp)
