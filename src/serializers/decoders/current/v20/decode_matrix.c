@@ -322,8 +322,7 @@ static void _Decode_Delta_Matrix
 (
 	SerializerIO rdb,    // RDB
 	Delta_Matrix D,      // delta matrix to populate
-	GrB_Index max_rows,  // longest row axis kept
-	GrB_Index max_cols   // longest column axis kept
+	GrB_Index min_cols   // columns kept even past D's own, 0 for none
 ) {
 	// format:
 	//  M
@@ -332,6 +331,20 @@ static void _Decode_Delta_Matrix
 
 	ASSERT (D   != NULL) ;
 	ASSERT (rdb != NULL) ;
+
+	// D is the graph's matrix of this kind, handed out by a Graph_Get*Matrix
+	// getter, which sized it for the graph's node capacity in both axes, so
+	// its dimensions are what the loaded matrix is held to. read them before
+	// setMatrices replaces D's contents
+	GrB_Index max_rows = 0 ;
+	GrB_Index max_cols = 0 ;
+	GrB_Info dims_info = Delta_Matrix_nrows (&max_rows, D) ;
+	ASSERT (dims_info == GrB_SUCCESS) ;
+	dims_info = Delta_Matrix_ncols (&max_cols, D) ;
+	ASSERT (dims_info == GrB_SUCCESS) ;
+	if (max_cols < min_cols) {
+		max_cols = min_cols ;
+	}
 
 	GrB_Matrix M  = _Decode_GrB_Matrix (rdb) ;
 	GrB_Matrix DP = _Decode_GrB_Matrix (rdb) ;
@@ -406,8 +419,7 @@ void RdbLoadLabelMatrices_v20
 			return;
 		}
 
-		_Decode_Delta_Matrix(rdb, lbl, Graph_RequiredMatrixDim (g),
-				Graph_RequiredMatrixDim (g));
+		_Decode_Delta_Matrix(rdb, lbl, 0);
 	}
 }
 
@@ -453,8 +465,7 @@ void RdbLoadRelationMatrices_v20
 			return ;
 		}
 
-		_Decode_Delta_Matrix(rdb, DR, Graph_RequiredMatrixDim (g),
-				Graph_RequiredMatrixDim (g));
+		_Decode_Delta_Matrix(rdb, DR, 0);
 
 		// decode tensors
 		uint64_t n_elem    = 0;  // number of tensor edges
@@ -484,8 +495,7 @@ void RdbLoadAdjMatrix_v20
 	ASSERT(rdb != NULL);
 
 	Delta_Matrix adj = Graph_GetAdjacencyMatrix(g, false);
-	_Decode_Delta_Matrix(rdb, adj, Graph_RequiredMatrixDim (g),
-			Graph_RequiredMatrixDim (g));
+	_Decode_Delta_Matrix(rdb, adj, 0);
 }
 
 // decode labels matrix
@@ -502,11 +512,7 @@ void RdbLoadLblsMatrix_v20
 
 	Delta_Matrix lbl = Graph_GetNodeLabelMatrix(g);
 
-	// nodes x labels: the rows count nodes, the columns are label ids. a column
-	// axis longer than both the node capacity (the dimension C gives this
-	// matrix) and the label count holds nothing, so it is cut like a node axis,
-	// but never below the label count, or the labels past it would be lost
-	GrB_Index n = Graph_RequiredMatrixDim (g) ;
-	GrB_Index labels = Graph_LabelTypeCount (g) ;
-	_Decode_Delta_Matrix(rdb, lbl, n, n > labels ? n : labels);
+	// nodes x labels: the columns are label ids, and the label ids past the
+	// matrix's own columns must not be cut, so the label count is the floor
+	_Decode_Delta_Matrix(rdb, lbl, Graph_LabelTypeCount (g));
 }
