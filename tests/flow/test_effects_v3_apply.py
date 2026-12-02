@@ -588,3 +588,79 @@ class testRemoveOfAnAbsentNodeProperty(EffectsV3ApplyBase):
         self.env.assertEqual(sorted(reloaded_keys), sorted(master_keys),
                 message=f"after a reload the replica holds {reloaded_keys}, "
                         f"master {master_keys}")
+
+
+# A NULL IN A CREATE RECORD IS NOT AN ATTRIBUTE. A Rust master writes
+# CREATE (:T {a: 1, t: null}) as a row holding both properties, where a C
+# master leaves t out, and the C apply stored the null: it is not a storable
+# property value, so the replica's next RDB was one its own loader refuses and
+# the replica did not come back from a restart (#4137, the create-path sibling
+# of #4111).
+#
+# THE PAYLOADS ARE CAPTURED, not built here: a C master never sends the null, so
+# no master/replica pair of this module can produce it. Each is what a Rust
+# master replicated for the query in its name, on a graph that held nothing.
+# They are applied to a graph that holds nothing either (a node created and
+# deleted, which leaves the id space the payload names), so every id and every
+# attribute the records state is the one this graph would assign.
+class testNullPropertyInACreateRecord():
+    # CREATE (:T {a: 2, t: null})
+    CREATE_NODE = bytes.fromhex(
+            "0300090000000000000000000000020000000000000054000a000000000002"
+            "0000000000000061000a00000001000200000000000000740003000000010000"
+            "000100000000000200000001000100000000000100200000020000000000000000"
+            "800000")
+
+    # CREATE (a:A)-[:R {a: 1, t: null}]->(b:B)
+    CREATE_EDGE = bytes.fromhex(
+            "0300090000000000000000000000020000000000000041000900000000000000"
+            "0100000002000000000000004200090000000100000000000000020000000000"
+            "000052000a0000000000020000000000000061000a0000000100020000000000"
+            "000074000300000001000000010000000000000001000000000001030000000100"
+            "000001000100000000000100000000010104000000010000000000000002000000"
+            "010001000000000001010000000000010100000000010100200000010000000000"
+            "000000800000")
+
+    def __init__(self):
+        if VALGRIND or SANITIZER:
+            Environment.skip(None)
+
+        self.env, self.db = Env(env='oss', enableDebugCommand=True)
+        self.conn = self.env.getConnection()
+
+    def _apply_and_reload(self, graph_id, payload, query):
+        # an empty graph whose id space is the one the payload was written for
+        graph = Graph(self.conn, graph_id)
+        graph.query("CREATE (n) DELETE n")
+
+        self.conn.execute_command("GRAPH.EFFECT", graph_id, payload)
+
+        keys = graph.ro_query(query).result_set[0][0]
+        self.env.assertEqual(sorted(keys), ["a"],
+                message=f"the entity holds {keys}: the null was stored as a "
+                        f"property")
+
+        # THE DAMAGE IS ONLY VISIBLE ON THE WAY BACK IN. NULL is not in
+        # SI_VALID_PROPERTY_VALUE, and the decoder refuses a property of any
+        # other type, so the RDB the graph wrote cannot be loaded. DEBUG RELOAD
+        # runs that same encode/decode.
+        try:
+            self.conn.execute_command("DEBUG", "RELOAD")
+        except Exception as e:
+            self.env.assertTrue(False,
+                    message=f"the server cannot load the RDB it has just "
+                            f"written ({e})")
+            return
+
+        keys = graph.ro_query(query).result_set[0][0]
+        self.env.assertEqual(sorted(keys), ["a"])
+
+        self.conn.flushall()
+
+    def test01_create_node(self):
+        self._apply_and_reload("effects_v3_null_node", self.CREATE_NODE,
+                "MATCH (n:T) RETURN keys(n)")
+
+    def test02_create_edge(self):
+        self._apply_and_reload("effects_v3_null_edge", self.CREATE_EDGE,
+                "MATCH ()-[e:R]->() RETURN keys(e)")
