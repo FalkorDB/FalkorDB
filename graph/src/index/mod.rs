@@ -68,7 +68,7 @@ use std::{
 
 use parking_lot::Mutex;
 
-use crate::runtime::value::Value;
+use crate::runtime::value::{Point, Value};
 
 use redisearch::{
     DEFAULT_BLOCK_SIZE, GC_POLICY_FORK, HNSW_DEFAULT_EPSILON, HNSWParams, REDISEARCH_ADD_REPLACE,
@@ -550,15 +550,31 @@ impl Iterator for VectorScoredEdgeTripleIter {
 // inside its printable-key contract. Mirrors the C fix in
 // FalkorDB/FalkorDB#2021 (`src/index/index_doc_key.c`): a `u64` id -> 16 hex
 // chars, a `[src, dst, edge_id]` triple -> 48.
-/// The latitudes RediSearch's GEO field holds: Web Mercator's, ±85.05112878°.
-const REDISEARCH_GEO_LAT_MAX: f64 = 85.051_128_78;
-/// The earth radius RediSearch measures GEO distances on, in metres. It is smaller than
-/// `distance()`'s, so a RediSearch circle spans a wider angle than the same radius in Cypher.
-const REDISEARCH_EARTH_RADIUS_M: f64 = 6_372_797.560_856;
-/// Slack added to a radius handed to RediSearch, in metres: see [`Index::redisearch_radius`].
-const REDISEARCH_RADIUS_SLACK_M: f64 = 5.0;
-/// Relative slack added to a radius handed to RediSearch.
-const REDISEARCH_RADIUS_SLACK_REL: f64 = 1e-6;
+/// The latitudes a GEO field holds: Web Mercator's, ±85.05112878°.
+const GEO_LAT_MAX: f64 = 85.051_128_78;
+
+/// Slack added to every search radius, in metres, on top of [`RADIUS_SLACK_REL`].
+///
+/// `Point::distance` takes radians of the `f32` coordinates before widening them to `f64`, so it
+/// disagrees with an index's `f64` geodesy by an `f32` ulp of an angle on each axis — up to ~1.5 m
+/// on the ground near ±180°. A point that far outside the index's circle can still pass the filter,
+/// so the index must include it. Measured over 5.9M points at circle edges: with no slack the geo
+/// cover missed 5 925 and its box 26 158; at 1 m the box still missed 16; at 5 m neither misses any
+/// (`the_cover_holds_every_point_distance_accepts_at_the_edge`). The superset costs at most a few
+/// filtered rows.
+pub const RADIUS_SLACK_M: f64 = 5.0;
+
+/// Relative slack on the search radius, for the same disagreement at long distances.
+pub const RADIUS_SLACK_REL: f64 = 1e-6;
+
+/// The radius an index searches for a `distance()` radius of `radius_m`.
+///
+/// It is wider by [`RADIUS_SLACK_M`] and [`RADIUS_SLACK_REL`], so it holds every point
+/// `distance()` accepts. The retained filter removes what the slack lets in.
+#[must_use]
+pub fn search_radius(radius_m: f64) -> f64 {
+    radius_m.mul_add(1.0 + RADIUS_SLACK_REL, RADIUS_SLACK_M)
+}
 
 const NODE_DOC_KEY_LEN: usize = std::mem::size_of::<u64>() * 2;
 const EDGE_DOC_KEY_LEN: usize = std::mem::size_of::<[u64; 3]>() * 2;
@@ -1427,8 +1443,8 @@ impl Index {
             return true;
         };
         let reach = f64::from(centre.latitude).abs()
-            + (Self::redisearch_radius(radius) / REDISEARCH_EARTH_RADIUS_M).to_degrees();
-        reach < REDISEARCH_GEO_LAT_MAX
+            + (search_radius(radius) / Point::EARTH_RADIUS).to_degrees();
+        reach < GEO_LAT_MAX
     }
 
     /// A radius operand in metres, or `None` for one that is not a number.
@@ -1442,15 +1458,6 @@ impl Index {
             Value::Float(f) => Some(*f),
             _ => None,
         }
-    }
-
-    /// The radius handed to RediSearch for a `distance()` radius of `radius_m`: wider by the
-    /// error between what RediSearch stores and what `distance()` computes — a geohash cell
-    /// (~0.6 m) and the `f32` coordinates (~1.5 m near ±180°), the slack the native geo kind adds
-    /// too. Without it a point at the centre is missed by a radius below a metre. The retained
-    /// filter removes what the slack lets in.
-    fn redisearch_radius(radius_m: f64) -> f64 {
-        radius_m.mul_add(1.0 + REDISEARCH_RADIUS_SLACK_REL, REDISEARCH_RADIUS_SLACK_M)
     }
 
     /// Build a RediSearch numeric range node for numeric values.
@@ -1645,7 +1652,7 @@ impl Index {
                 let Some(r) = Self::radius_m(&radius) else {
                     return std::ptr::null_mut();
                 };
-                let r = Self::redisearch_radius(r);
+                let r = search_radius(r);
                 let Some(field) = self.range_field(&key) else {
                     return std::ptr::null_mut();
                 };
