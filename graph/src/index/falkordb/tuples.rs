@@ -69,7 +69,7 @@ impl EncodedTuples {
         doc: u64,
     ) {
         match (kind, key) {
-            (KeyKind::Scalar | KeyKind::Array, ColumnKey::Encoded(key)) => {
+            (KeyKind::Scalar | KeyKind::Array | KeyKind::Geo, ColumnKey::Encoded(key)) => {
                 self[kind].push((key, doc));
             }
             (KeyKind::Tag | KeyKind::TagArray, ColumnKey::Tag(s)) => {

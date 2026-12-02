@@ -17,6 +17,7 @@ proofs/expr_semantics' `E` — the `ExprIR` model whose per-row evaluator is `ev
 | `not ch` | `negate_bools` (:235-238) |
 | `add`, `arith` | `arithmetic` (:239-245) |
 | `case` | `eval_case` (:246) |
+| `map`, `list` | guard `len > 0 && is_row_independent(node)` (`rowIndep`): `eval_node` on row `rows[0]`, one `Scalar` (`rowOnce`, :249-254, #2527); else `eval_per_row` |
 | `eq`, `neq`, `cmp` | `compare_columns` (:247-252; `CmpOp::from_expr_ir` is `kindOp`) |
 | `func f cs` | guard `!Aggregation && !counts_comprehension && struct_fn.is_none() && !write && !any(Distinct)`, then `eval_has_labels` for `hasLabels`, else `eval_function` (:250-266; `size(<ListComprehension>)` is never an `E.func`, see `E`, and `Dispatch.size_comprehension_per_row`) |
 | everything else | `eval_per_row` (:270) |
@@ -51,8 +52,14 @@ def isDistinct : E Val → Bool
 def fnGuard (f : Fn Val) (cs : List (E Val)) : Bool :=
   f.structFn.isNone && !f.write && !cs.any isDistinct
 
-/-- Everything `eval` delegates to. Arms that recurse receive the recursive evaluator. -/
+/-- Everything `eval` delegates to. Arms that recurse receive the recursive evaluator.
+`keyStr` is the `Constant(Value::String(_))` test on a map-literal key, `opTag` the compound
+tags `is_row_independent` lists as operators (`Negate`, `Pow`, `GetElements`, `Paren`, an
+`Eq`…`Ge` of another arity), `rowOnce` the `Map | List` fast arm. -/
 structure Arms (Val C : Type) where
+  keyStr : Val → Bool
+  opTag : Nat → Bool
+  rowOnce : E Val → List Nat → Except String C
   scalar : Val → C
   params : String → Option Val
   evalVariable : Nat → List Nat → C
@@ -66,6 +73,86 @@ structure Arms (Val C : Type) where
   compare : C → C → CmpOp → Nat → C
   hasLabels : List (E Val) → List Nat → Option C
   evalFunction : (E Val → List Nat → Except String C) → Fn Val → List (E Val) → List Nat → Except String C
+
+mutual
+/-- `is_row_independent` (vector_expr.rs): built only from constants, parameters, map and list
+literals, operators whose value is a function of their operands, and calls `eval_function`
+folds (no struct form, not a write, `is_deterministic`, at least one argument). A map-literal
+key node (`Constant(String)` with a child) occurs only as a `Map` entry, which the `map` arm
+checks itself, so it is `false` here. -/
+def rowIndep (ks : Val → Bool) (ot : Nat → Bool) : E Val → Bool
+  | .const _ | .param _ => true
+  | .not ch => rowIndep ks ot ch
+  | .add a b | .arith _ a b | .eq a b | .neq a b | .cmp _ a b | .inList a b | .getElement a b =>
+    rowIndep ks ot a && rowIndep ks ot b
+  | .compound t cs => ot t && rowIndepL ks ot cs
+  | .and cs | .or cs | .xor cs | .list cs => rowIndepL ks ot cs
+  | .case s arms els => rowIndepO ks ot s && rowIndepL ks ot arms && rowIndep ks ot els
+  | .map kvs => rowIndepKeys ks ot kvs
+  | .func f cs => f.structFn.isNone && !f.write && f.isDeterministic && !cs.isEmpty && rowIndepL ks ot cs
+  | .var .. | .prop .. | .key .. | .mapProj .. | .projAll | .projProp _ | .distinct _ => false
+def rowIndepL (ks : Val → Bool) (ot : Nat → Bool) : List (E Val) → Bool
+  | [] => true
+  | ch :: cs => rowIndep ks ot ch && rowIndepL ks ot cs
+def rowIndepO (ks : Val → Bool) (ot : Nat → Bool) : Option (E Val) → Bool
+  | none => true
+  | some s => rowIndep ks ot s
+/-- The `Map` arm: every entry a string-keyed `Constant` with one row-independent child. -/
+def rowIndepKeys (ks : Val → Bool) (ot : Nat → Bool) : List (E Val) → Bool
+  | [] => true
+  | .key k ch :: rest => ks k && rowIndep ks ot ch && rowIndepKeys ks ot rest
+  | _ :: _ => false
+end
+
+mutual
+/-- A row-independent tree names no variable. -/
+theorem rowIndep_vars (ks : Val → Bool) (ot : Nat → Bool) :
+    ∀ e : E Val, rowIndep ks ot e = true → e.vars = []
+  | .const _, _ | .param _, _ => rfl
+  | .not ch, h => by
+    simp only [rowIndep] at h; simp only [E.vars]; exact rowIndep_vars ks ot ch h
+  | .add a b, h | .arith _ a b, h | .eq a b, h | .neq a b, h | .cmp _ a b, h | .inList a b, h
+  | .getElement a b, h => by
+    simp only [rowIndep, Bool.and_eq_true] at h
+    simp only [E.vars, rowIndep_vars ks ot a h.1, rowIndep_vars ks ot b h.2, List.append_nil]
+  | .compound _ cs, h => by
+    simp only [rowIndep, Bool.and_eq_true] at h; simp only [E.vars]; exact rowIndepL_vars ks ot cs h.2
+  | .and cs, h | .or cs, h | .xor cs, h | .list cs, h => by
+    simp only [rowIndep] at h; simp only [E.vars]; exact rowIndepL_vars ks ot cs h
+  | .case s arms els, h => by
+    simp only [rowIndep, Bool.and_eq_true] at h
+    simp only [E.vars, rowIndepO_vars ks ot s h.1.1, rowIndepL_vars ks ot arms h.1.2,
+      rowIndep_vars ks ot els h.2, List.append_nil]
+  | .map kvs, h => by
+    simp only [rowIndep] at h; simp only [E.vars]; exact rowIndepKeys_vars ks ot kvs h
+  | .func f cs, h => by
+    simp only [rowIndep, Bool.and_eq_true] at h; simp only [E.vars]; exact rowIndepL_vars ks ot cs h.2
+  | .var .., h | .prop .., h | .key .., h | .mapProj .., h | .projAll, h | .projProp _, h
+  | .distinct _, h => by simp [rowIndep] at h
+theorem rowIndepL_vars (ks : Val → Bool) (ot : Nat → Bool) :
+    ∀ cs : List (E Val), rowIndepL ks ot cs = true → E.varsL cs = []
+  | [], _ => rfl
+  | ch :: cs, h => by
+    simp only [rowIndepL, Bool.and_eq_true] at h
+    simp only [E.varsL, rowIndep_vars ks ot ch h.1, rowIndepL_vars ks ot cs h.2, List.append_nil]
+theorem rowIndepO_vars (ks : Val → Bool) (ot : Nat → Bool) :
+    ∀ s : Option (E Val), rowIndepO ks ot s = true → E.varsO s = []
+  | none, _ => rfl
+  | some s, h => by simp only [rowIndepO] at h; simp only [E.varsO]; exact rowIndep_vars ks ot s h
+theorem rowIndepKeys_vars (ks : Val → Bool) (ot : Nat → Bool) :
+    ∀ kvs : List (E Val), rowIndepKeys ks ot kvs = true → E.varsL kvs = []
+  | [], _ => rfl
+  | .key k ch :: rest, h => by
+    simp only [rowIndepKeys, Bool.and_eq_true] at h
+    simp only [E.varsL, E.vars, rowIndep_vars ks ot ch h.1.2, rowIndepKeys_vars ks ot rest h.2,
+      List.append_nil]
+  | .const _ :: _, h | .var .. :: _, h | .param _ :: _, h | .map _ :: _, h | .prop .. :: _, h
+  | .add .. :: _, h | .arith .. :: _, h | .eq .. :: _, h | .neq .. :: _, h | .cmp .. :: _, h
+  | .compound .. :: _, h | .and _ :: _, h | .or _ :: _, h | .xor _ :: _, h | .not _ :: _, h
+  | .case .. :: _, h | .func .. :: _, h | .inList .. :: _, h | .list _ :: _, h
+  | .getElement .. :: _, h | .mapProj .. :: _, h | .projAll :: _, h | .projProp _ :: _, h
+  | .distinct _ :: _, h => by simp [rowIndepKeys] at h
+end
 
 variable (A : Arms Val C)
 
@@ -92,6 +179,12 @@ noncomputable def eval (e : E Val) (rows : List Nat) : Except String C :=
   | .add a b => do let x ← sub a rows; let y ← sub b rows; A.arith .add x y len
   | .arith op a b => do let x ← sub a rows; let y ← sub b rows; A.arith (aopOf op) x y len
   | .case s arms els => A.case sub s arms els rows
+  | .map kvs =>
+    if 0 < len && rowIndep A.keyStr A.opTag (.map kvs) then A.rowOnce (.map kvs) rows
+    else A.perRow (.map kvs) rows
+  | .list cs =>
+    if 0 < len && rowIndep A.keyStr A.opTag (.list cs) then A.rowOnce (.list cs) rows
+    else A.perRow (.list cs) rows
   | .eq a b => do let x ← sub a rows; let y ← sub b rows; pure (A.compare x y .eq len)
   | .neq a b => do let x ← sub a rows; let y ← sub b rows; pure (A.compare x y .neq len)
   | .cmp op a b => do let x ← sub a rows; let y ← sub b rows; pure (A.compare x y (cmpOf op) len)
@@ -130,6 +223,8 @@ def caseKids (s : Option (E Val)) (arms : List (E Val)) (els : E Val) : List (E 
 /-- What the leaves and lanes guarantee. `Scope id`: variable `id` is in the batch;
 `Rows r`: `r` is a row of the batch; `HL f`: `f` is the registry's `hasLabels`. -/
 structure Lawful (Scope : Nat → Prop) (Rows : Nat → Prop) (HL : Fn Val → Prop) : Prop where
+  rowOnce : ∀ e rows col, rows ≠ [] → rowIndep A.keyStr A.opTag e = true → (∀ r ∈ rows, Rows r) →
+    A.rowOnce e rows = .ok col → Sound S e rows col
   scalar : ∀ v e rows, (∀ r ∈ rows, S.rowEval e r = .ok v) → Sound S e rows (A.scalar v)
   const : ∀ v r, S.rowEval (.const v) r = .ok v
   param : ∀ name v r, A.params name = some v → S.rowEval (.param name) r = .ok v
@@ -314,7 +409,21 @@ theorem eval_sound {Scope : Nat → Prop} {Rows : Nat → Prop} {HL : Fn Val →
           · exact L.func _ f cs rows col hg kids hrows h
         · exact L.func _ f cs rows col hg kids hrows h
       · exact L.perRow _ rows col h
-    | map _ | key _ _ | compound _ _ | xor _ | inList _ _ | list _ | getElement _ _ | mapProj _ _
+    | map kvs =>
+      simp only at h
+      split at h
+      · rename_i hg
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at hg
+        exact L.rowOnce _ rows col (List.ne_nil_of_length_pos hg.1) hg.2 hrows h
+      · exact L.perRow _ rows col h
+    | list cs =>
+      simp only at h
+      split at h
+      · rename_i hg
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at hg
+        exact L.rowOnce _ rows col (List.ne_nil_of_length_pos hg.1) hg.2 hrows h
+      · exact L.perRow _ rows col h
+    | key _ _ | compound _ _ | xor _ | inList _ _ | getElement _ _ | mapProj _ _
     | projAll | projProp _ | distinct _ => exact L.perRow _ rows col h
 termination_by e => sizeOf e
 decreasing_by all_goals simp_wf; omega

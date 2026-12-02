@@ -2139,6 +2139,39 @@ class test_udf_javascript():
         res = self.graph.query("MATCH (a {id:0}) RETURN lib_nocfg.n(a)").result_set
         self.env.assertEqual(res, [[[1]]])
 
+    def test_stateful_udf_with_constant_arguments_runs_per_row(self):
+        """
+        A UDF is user JavaScript that may keep state between calls, so a call
+        whose arguments are all constants is still made once per row: the
+        vectorized evaluator must not fold it to one call per batch, either on
+        its own or inside a map, list or point() literal.
+        """
+
+        # The counter is library-global and outlives a query on the thread that
+        # ran it, so each query first resets it, in a single row ahead of the
+        # UNWIND: one query runs on one thread, so the reset and the calls
+        # after it see the same counter.
+        script = """
+        var calls = 0;
+        falkor.register('reset', function(x) { calls = 0; return x; });
+        falkor.register('next', function(x) { calls += 1; return calls; });
+        """
+        self.db.udf_load("lib_counter", script)
+        start = "WITH lib_counter.reset(0) AS z UNWIND range(1, 5) AS i WITH i"
+        point = "point({latitude: i, longitude: 0})"
+        shapes = [
+            "lib_counter.next(1) = i",
+            "[lib_counter.next(1)] = [i]",
+            "{v: lib_counter.next(1)} = {v: i}",
+            f"point({{latitude: lib_counter.next(1), longitude: 0}}) = {point}",
+            f"distance(point({{latitude: lib_counter.next(1), longitude: 0}}), {point}) < 1",
+        ]
+        for shape in shapes:
+            res = self.graph.query(f"{start} WHERE {shape} RETURN i").result_set
+            self.env.assertEqual(res, [[1], [2], [3], [4], [5]], message=shape)
+        res = self.graph.query(f"{start} RETURN lib_counter.next(1)").result_set
+        self.env.assertEqual(res, [[1], [2], [3], [4], [5]])
+
 
 class testUDFShutdown():
     """A UDF run on the Redis main thread (GRAPH.QUERY inside MULTI) leaves
