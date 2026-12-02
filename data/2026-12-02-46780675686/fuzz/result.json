@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "check": "fuzz",
+  "verdict": "regression",
+  "confirmed": true,
+  "summary": "regression in control writers_dont_starve (baseline too: yes), control quiet_graphs_stay_fast (baseline too: yes); repeat pair for writers_dont_starve, quiet_graphs_stay_fast; control writers_dont_starve: broke in 3 of 3 candidate runs, and again on the repeat; control quiet_graphs_stay_fast: broke in 3 of 3 candidate runs, and again on the repeat",
+  "candidate": {
+    "image": "ghcr.io/falkordb/falkordb-server@sha256:a1da9622c6fe80483700a239337d41070600b33751fc9b8888c0103466f495b2",
+    "commit": "7c3163d092172c842e67a7b1666d01dd73085b4a",
+    "label": "main@7c3163d"
+  },
+  "baseline": {
+    "image": "falkordb/falkordb-server@sha256:a8fb264e6b90db5c1e6e3a42af5128efcc13590ce2ca8e65d870b456806f24de",
+    "commit": "617955cf660770f33e69fb9765e8b75df03636c1",
+    "label": "6.2.1"
+  },
+  "machine": {
+    "runner": "gce",
+    "type": "n4-standard-16",
+    "cpu": "INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.10GHz",
+    "cores": 16
+  },
+  "started": "2026-12-02T00:42:22Z",
+  "finished": "2026-12-02T01:14:39Z",
+  "findings": [
+    {
+      "name": "control writers_dont_starve",
+      "metric": "invariant",
+      "candidate": 0,
+      "baseline": 0,
+      "ratio": null,
+      "threshold": null,
+      "direction": "lower_is_worse",
+      "status": "regression"
+    },
+    {
+      "name": "control quiet_graphs_stay_fast",
+      "metric": "invariant",
+      "candidate": 0,
+      "baseline": 0,
+      "ratio": null,
+      "threshold": null,
+      "direction": "lower_is_worse",
+      "status": "regression"
+    }
+  ],
+  "error": null,
+  "incomplete": null,
+  "broken": [
+    {
+      "name": "control writers_dont_starve",
+      "baseline_too": true,
+      "issue": null,
+      "introduced": false
+    },
+    {
+      "name": "control quiet_graphs_stay_fast",
+      "baseline_too": true,
+      "issue": null,
+      "introduced": false
+    }
+  ],
+  "artifacts": [
+    "raw/rows.csv",
+    "raw/runs.json"
+  ]
+}
