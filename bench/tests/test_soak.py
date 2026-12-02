@@ -305,6 +305,7 @@ def test_known_flaky_broken_every_time_on_every_run_is_introduced_for_the_gate()
         return r
 
     base = [run("baseline", checks={name: True}), run("baseline", 2, checks={name: True})]
+
     def row(cands, bases):
         rows = sc.scenario_rows("s10_schema_under_load", cands, bases, True)
         r = by_name(rows)[f"s10 {name}"]
@@ -578,16 +579,61 @@ def test_queue_mode_reports_perf_as_info():
 
 def test_op_the_candidate_nearly_stopped_doing_still_compares():
     base = run("baseline", ops={"w": op(5.0, tput=10.0)})
-    for cand_ops in ({}, {"w": {"p99_ms": 900.0, "throughput": 0.2, "ok": 12}}):
-        rows = {
-            (r.name, r.metric): r
-            for r in sc.scenario_rows(
-                "s12_iot_retention", [run("candidate", ops=cand_ops)], [base], True
-            )
-        }
-        tput = rows[("s12 w (not re-run)", "throughput")]
-        assert tput.crossed and tput.ratio < sc.TPUT_RATIO
-        assert ("s12 w", "p99_ms") not in rows  # too few candidate samples for a p99
+    cand_ops = {"w": {"p99_ms": 900.0, "throughput": 0.2, "ok": 12, "count": 12}}
+    rows = {
+        (r.name, r.metric): r
+        for r in sc.scenario_rows(
+            "s12_iot_retention", [run("candidate", ops=cand_ops)], [base], True
+        )
+    }
+    tput = rows[("s12 w (not re-run)", "throughput")]
+    assert tput.crossed and tput.ratio < sc.TPUT_RATIO
+    assert ("s12 w", "p99_ms") not in rows  # too few candidate samples for a p99
+
+
+def one_sided(cand_ops, base_ops):
+    rows = sc.scenario_rows(
+        "s12_iot_retention", [run("candidate", ops=cand_ops)], [run("baseline", ops=base_ops)], True
+    )
+    return {r.name: r for r in rows}
+
+
+def test_op_only_on_the_baseline_is_info_not_a_throughput_regression():
+    rows = one_sided({}, {"w": op(5.0, tput=10.0)})
+    assert not [r for r in rows.values() if r.status == "regression"]
+    row = rows["s12 w (only on the baseline)"]
+    assert (row.status, row.kind, row.candidate, row.baseline) == ("info", "one-sided", 0.0, 10.0)
+    assert not any(r.name.startswith("s12 w (not") for r in rows.values())
+
+
+def test_op_only_on_the_candidate_is_info():
+    rows = one_sided({"w": op(5.0, tput=7.0)}, {})
+    row = rows["s12 w (only on the candidate)"]
+    assert (row.status, row.kind, row.candidate, row.baseline) == ("info", "one-sided", 7.0, 0.0)
+
+
+def test_op_that_errored_every_time_on_the_candidate_still_compares():
+    errored = {"p50_ms": None, "p99_ms": None, "throughput": 0.0, "ok": 0, "count": 500}
+    rows = one_sided({"w": errored}, {"w": op(5.0, tput=10.0)})
+    assert rows["s12 w (not re-run)"].crossed
+    assert "s12 w (only on the baseline)" not in rows
+
+
+def test_failure_count_op_is_never_judged_as_throughput():
+    name = next(iter(sc.FAILURE_COUNT_OPS))
+    # both sides ran it: C counts failures, Rust fewer; no throughput row at all
+    rows = one_sided({name: op(1.0, tput=1.0)}, {name: op(1.0, tput=18.4)})
+    assert not [r for r in rows.values() if name in r.name]
+    # only the baseline ran it: info, never a regression
+    rows = one_sided({}, {name: op(1.0, tput=18.4)})
+    assert not [r for r in rows.values() if r.status == "regression"]
+    assert rows[f"s12 {name} (only on the baseline, counts failures)"].status == "info"
+
+
+def test_op_both_sides_run_is_judged_as_before():
+    rows = one_sided({"w": op(1.0, tput=5.0)}, {"w": op(1.0, tput=10.0)})
+    assert rows["s12 w (not re-run)"].crossed
+    assert not any(r.kind == "one-sided" for r in rows.values())
 
 
 @pytest.mark.parametrize(
