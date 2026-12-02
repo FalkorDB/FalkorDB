@@ -139,6 +139,9 @@ pub struct Point {
 }
 
 impl Point {
+    /// The earth radius `distance()` measures on, in metres.
+    pub const EARTH_RADIUS: f64 = 6_378_140.0;
+
     #[must_use]
     pub const fn new(
         latitude: f32,
@@ -155,8 +158,6 @@ impl Point {
         &self,
         other: &Self,
     ) -> f64 {
-        const EARTH_RADIUS: f64 = 6_378_140.0;
-
         let lat1 = f64::from(self.latitude.to_radians());
         let lon1 = f64::from(self.longitude.to_radians());
         let lat2 = f64::from(other.latitude.to_radians());
@@ -172,8 +173,7 @@ impl Point {
             .clamp(0.0, 1.0);
         let c = 2.0 * a.sqrt().atan2((1.0 - a).sqrt());
 
-        // Earth's radius in meters
-        EARTH_RADIUS * c
+        Self::EARTH_RADIUS * c
     }
 }
 

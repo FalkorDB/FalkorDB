@@ -68,7 +68,7 @@ use std::{
 
 use parking_lot::Mutex;
 
-use crate::runtime::value::Value;
+use crate::runtime::value::{Point, Value};
 
 use redisearch::{
     DEFAULT_BLOCK_SIZE, GC_POLICY_FORK, HNSW_DEFAULT_EPSILON, HNSWParams, REDISEARCH_ADD_REPLACE,
@@ -550,6 +550,32 @@ impl Iterator for VectorScoredEdgeTripleIter {
 // inside its printable-key contract. Mirrors the C fix in
 // FalkorDB/FalkorDB#2021 (`src/index/index_doc_key.c`): a `u64` id -> 16 hex
 // chars, a `[src, dst, edge_id]` triple -> 48.
+/// The latitudes a GEO field holds: Web Mercator's, ±85.05112878°.
+const GEO_LAT_MAX: f64 = 85.051_128_78;
+
+/// Slack added to every search radius, in metres, on top of [`RADIUS_SLACK_REL`].
+///
+/// `Point::distance` takes radians of the `f32` coordinates before widening them to `f64`, so it
+/// disagrees with an index's `f64` geodesy by an `f32` ulp of an angle on each axis — up to ~1.5 m
+/// on the ground near ±180°. A point that far outside the index's circle can still pass the filter,
+/// so the index must include it. Measured over 5.9M points at circle edges: with no slack the geo
+/// cover missed 5 925 and its box 26 158; at 1 m the box still missed 16; at 5 m neither misses any
+/// (`the_cover_holds_every_point_distance_accepts_at_the_edge`). The superset costs at most a few
+/// filtered rows.
+pub const RADIUS_SLACK_M: f64 = 5.0;
+
+/// Relative slack on the search radius, for the same disagreement at long distances.
+pub const RADIUS_SLACK_REL: f64 = 1e-6;
+
+/// The radius an index searches for a `distance()` radius of `radius_m`.
+///
+/// It is wider by [`RADIUS_SLACK_M`] and [`RADIUS_SLACK_REL`], so it holds every point
+/// `distance()` accepts. The retained filter removes what the slack lets in.
+#[must_use]
+pub fn search_radius(radius_m: f64) -> f64 {
+    radius_m.mul_add(1.0 + RADIUS_SLACK_REL, RADIUS_SLACK_M)
+}
+
 const NODE_DOC_KEY_LEN: usize = std::mem::size_of::<u64>() * 2;
 const EDGE_DOC_KEY_LEN: usize = std::mem::size_of::<[u64; 3]>() * 2;
 const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
@@ -1387,6 +1413,53 @@ impl Index {
         i.unsigned_abs() & 0x7FF0_0000_0000_0000 != 0
     }
 
+    /// Whether this build's index holds points as keys, and so answers `=`, `IN` and ranges over
+    /// them. The native index does, in its geo kind. RediSearch's GEO field answers only a radius
+    /// (`distance(..) < r`): there a point equality or range has to scan, or it finds nothing.
+    #[must_use]
+    pub const fn holds_point_keys() -> bool {
+        cfg!(feature = "index-falkordb")
+    }
+
+    /// Whether this build's index answers `distance(x, centre) < radius` with every point
+    /// `distance()` accepts, so the retained filter (`distance()` always keeps it) only has rows
+    /// to remove. The native index always does.
+    ///
+    /// RediSearch's GEO field holds latitudes within ±85.05112878° only (Web Mercator): a point
+    /// beyond is not indexed, so a circle reaching past that line has to scan. A centre or radius
+    /// that is `NULL` or not a number is served: it matches nothing, and the index answers empty.
+    #[must_use]
+    pub fn serves_radius(
+        centre: &Value,
+        radius: &Value,
+    ) -> bool {
+        if cfg!(feature = "index-falkordb") {
+            return true;
+        }
+        let Value::Point(centre) = centre else {
+            return true;
+        };
+        let Some(radius) = Self::radius_m(radius) else {
+            return true;
+        };
+        let reach = f64::from(centre.latitude).abs()
+            + (search_radius(radius) / Point::EARTH_RADIUS).to_degrees();
+        reach < GEO_LAT_MAX
+    }
+
+    /// A radius operand in metres, or `None` for one that is not a number.
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "a radius beyond 2^53 m covers the planet either way"
+    )]
+    const fn radius_m(radius: &Value) -> Option<f64> {
+        match radius {
+            Value::Int(i) => Some(*i as f64),
+            Value::Float(f) => Some(*f),
+            _ => None,
+        }
+    }
+
     /// Build a RediSearch numeric range node for numeric values.
     fn build_numeric_range_node(
         &self,
@@ -1410,7 +1483,7 @@ impl Index {
             },
             None => RSRANGE_INF,
         };
-        let Some(field) = self.fields.get(key).and_then(|f| f.first()) else {
+        let Some(field) = self.range_field(key) else {
             return std::ptr::null_mut();
         };
         // An absent bound is unbounded, so it must include the infinity
@@ -1429,6 +1502,20 @@ impl Index {
         }
     }
 
+    /// The Range field of `key`, which every range-family query (equality, range, `IN`, array
+    /// membership, radius) targets. A property can also carry a full-text or vector field,
+    /// created in either order, so its first field is not necessarily this one; querying a
+    /// full-text field for a numeric, tag or geo node matches nothing (W4-index-1).
+    fn range_field(
+        &self,
+        key: &ArcStr,
+    ) -> Option<&Arc<Field>> {
+        self.fields
+            .get(key)?
+            .iter()
+            .find(|field| field.ty == IndexType::Range)
+    }
+
     /// Build a RediSearch TAG lex range node for string range queries.
     /// Matches C FalkorDB's `_StringRangeToQueryNode` in index_query.c.
     fn build_string_range_node(
@@ -1439,7 +1526,7 @@ impl Index {
         include_min: bool,
         include_max: bool,
     ) -> *mut redisearch::RSQNode {
-        let Some(field) = self.fields.get(key).and_then(|f| f.first()) else {
+        let Some(field) = self.range_field(key) else {
             return std::ptr::null_mut();
         };
 
@@ -1497,7 +1584,7 @@ impl Index {
             // Numeric equality (Int, Float, Bool)
             IndexQuery::Equal { ref key, ref value } if Self::value_to_numeric(value).is_some() => {
                 let d = Self::value_to_numeric(value).unwrap();
-                let Some(field) = self.fields.get(key).and_then(|f| f.first()) else {
+                let Some(field) = self.range_field(key) else {
                     return std::ptr::null_mut();
                 };
                 unsafe {
@@ -1509,7 +1596,7 @@ impl Index {
                 key,
                 value: Value::String(value),
             } => {
-                let Some(field) = self.fields.get(&key).and_then(|f| f.first()) else {
+                let Some(field) = self.range_field(&key) else {
                     return std::ptr::null_mut();
                 };
                 let root = unsafe { RediSearch_CreateTagNode(self.rs_ptr(), field.name.as_ptr()) };
@@ -1562,12 +1649,11 @@ impl Index {
                 point: Value::Point(point),
                 radius,
             } => {
-                let r = match radius {
-                    Value::Float(f) => f,
-                    Value::Int(i) => i as f64,
-                    _ => return std::ptr::null_mut(),
+                let Some(r) = Self::radius_m(&radius) else {
+                    return std::ptr::null_mut();
                 };
-                let Some(field) = self.fields.get(&key).and_then(|f| f.first()) else {
+                let r = search_radius(r);
+                let Some(field) = self.range_field(&key) else {
                     return std::ptr::null_mut();
                 };
                 unsafe {
@@ -1628,7 +1714,7 @@ impl Index {
                 union_node
             }
             IndexQuery::ArrayContains { key, ref value } => {
-                let Some(field) = self.fields.get(&key).and_then(|f| f.first()) else {
+                let Some(field) = self.range_field(&key) else {
                     return std::ptr::null_mut();
                 };
                 match value {

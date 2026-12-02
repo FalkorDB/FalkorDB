@@ -225,13 +225,23 @@ impl<'a> NodeByIndexScanOp<'a> {
                     // attribute by construction, and RediSearch builds the same union from either
                     // shape (`build_query_node`). Only the members kept here reach the index.
                     Value::List(items) => {
+                        // The native index also holds points (its geo kind). Dropping one here
+                        // would lose the rows holding it: the retained filter can only remove
+                        // rows, never add them back.
                         let keep = |v: &Value| {
                             matches!(
                                 v,
                                 Value::Int(_) | Value::Float(_) | Value::String(_) | Value::Bool(_)
-                            )
+                            ) || (cfg!(feature = "index-falkordb") && matches!(v, Value::Point(_)))
                         };
-                        let items = if items.iter().all(keep) {
+                        // Under the flag, a member no kind holds (a date, a map) keeps the list
+                        // whole: `can_utilize_index` then sends the query to a scan, whose retained
+                        // filter checks every member. Dropping it would lose the rows holding it,
+                        // which the filter cannot add back. A `NULL` member matches nothing, and
+                        // is dropped only when the rest of the list is servable.
+                        let unservable = cfg!(feature = "index-falkordb")
+                            && items.iter().any(|v| !keep(v) && !matches!(v, Value::Null));
+                        let items = if unservable || items.iter().all(keep) {
                             items
                         } else {
                             Arc::new(items.iter().filter(|v| keep(v)).cloned().collect())
@@ -257,11 +267,9 @@ impl<'a> NodeByIndexScanOp<'a> {
         const fn is_indexable(v: &Value) -> bool {
             match v {
                 Value::Int(i) => !Index::int_loses_f64_precision(*i),
-                Value::Float(_)
-                | Value::String(_)
-                | Value::Bool(_)
-                | Value::Point(_)
-                | Value::Null => true,
+                Value::Float(_) | Value::String(_) | Value::Bool(_) | Value::Null => true,
+                // RediSearch holds no point keys: a point equality or range scans there.
+                Value::Point(_) => Index::holds_point_keys(),
                 _ => false, // List, Map, Node, Relationship, Path, etc.
             }
         }
@@ -292,7 +300,7 @@ impl<'a> NodeByIndexScanOp<'a> {
                     Value::Int(_) | Value::Float(_) | Value::String(_) | Value::Bool(_)
                 )
             }
-            IndexQuery::Point { .. } => true,
+            IndexQuery::Point { point, radius, .. } => Index::serves_radius(point, radius),
         }
     }
 }

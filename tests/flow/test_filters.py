@@ -399,3 +399,42 @@ class testFilters():
         ]:
             res = g.query(q)
             self.env.assertEqual(res.result_set, [[expected]], depth=1)
+
+    def test14_literal_maps_and_lists_in_a_filter(self):
+        # A map or list literal that reads nothing from the row is built once
+        # per batch, and a function over it is called once. That must not
+        # change an answer: a literal is the parameter it could have been, a
+        # literal that reads the row stays per row, and `rand()` inside one is
+        # still drawn per row.
+        g = self.db.select_graph("filter_literal_maps")
+        g.query("""UNWIND range(1, 1000) AS i
+                   CREATE (:N {v: i, loc: point({latitude: i / 100.0, longitude: 0})})""")
+        pairs = [
+            ("MATCH (n:N) WHERE distance(n.loc, point({latitude: 5, longitude: 0})) < 100000 RETURN count(n)",
+             "MATCH (n:N) WHERE distance(n.loc, point($c)) < 100000 RETURN count(n)"),
+            # `-0.5` is an operator over a constant, and so is the CASE
+            ("MATCH (n:N) WHERE distance(n.loc, point({latitude: CASE WHEN 1 > 0 THEN 5 ELSE 6 END, "
+             "longitude: -0.5})) < 100000 RETURN count(n)",
+             "MATCH (n:N) WHERE distance(n.loc, point($c2)) < 100000 RETURN count(n)"),
+            ("MATCH (n:N) WHERE n.v IN [1, 2, 3 + 4, toInteger('500')] RETURN count(n)",
+             "MATCH (n:N) WHERE n.v IN $l RETURN count(n)"),
+            ("MATCH (n:N) WHERE size(keys({a: 1, b: [2, 3]})) + n.v > 998 RETURN count(n)",
+             "MATCH (n:N) WHERE $two + n.v > 998 RETURN count(n)"),
+        ]
+        params = {"c": {"latitude": 5, "longitude": 0}, "c2": {"latitude": 5, "longitude": -0.5},
+                  "l": [1, 2, 7, 500], "two": 2}
+        for literal, param in pairs:
+            want = g.query(param, params).result_set
+            self.env.assertGreater(want[0][0], 0, message=param)
+            self.env.assertEqual(g.query(literal).result_set, want, message=literal)
+
+        # reads the row: per row
+        res = g.query("MATCH (n:N) WHERE {a: n.v}.a > 500 AND [n.v][0] <= 600 RETURN count(n)")
+        self.env.assertEqual(res.result_set, [[100]])
+        # rand() is per row, inside a literal too: a single draw would keep
+        # all 1000 rows or none
+        for q in ["MATCH (n:N) WHERE {r: rand()}.r < 0.5 RETURN count(n)",
+                  "MATCH (n:N) WHERE [rand()][0] < 0.5 RETURN count(n)"]:
+            count = g.query(q).result_set[0][0]
+            self.env.assertTrue(0 < count < 1000, message=f"{q}: {count}")
+        g.delete()
