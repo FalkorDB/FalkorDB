@@ -108,13 +108,13 @@ static void setup(void) {
 //
 // As a compile definition the build system tracks it, so the reconfigure a
 // mount already requires rebuilds this file whenever the answer changes.
-#if defined(__has_include) && !defined(EFFECTS_V3_HARNESS_PRESENT)
-#  if __has_include("tests/unit/effects_v3_corpus.h")
-     // fallback for a build that does not go through the CMakeLists above;
-     // subject to the staleness described, hence second choice
-#    define EFFECTS_V3_HARNESS_PRESENT 1
-#  endif
-#endif
+// AND NO __has_include FALLBACK. One stood here for builds that bypass the
+// CMakeLists, and it reintroduced exactly the staleness described above: an
+// object compiled while the header existed keeps answering "present" after an
+// unmount, which under EFFECTS_V3_REQUIRE_CORPUS is the false green this file
+// exists to prevent. A build that does not define the macro reports the
+// harness absent, which is the safe answer and a true one for any build that
+// did not configure it in.
 
 #define MOUNT_CMD \
 	"git worktree add tests/fixtures/effects_v3 origin/effects-v3-corpus"
