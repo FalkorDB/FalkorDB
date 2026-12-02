@@ -106,8 +106,9 @@ static inline bool EffectsV3_CompressionWorthIt
 //     a payload nothing can read: a reader inflates once, and the second pass
 //     buried the first one's prefix in the frame. A refusal rather than an
 //     ASSERT, which compiles to nothing in release builds (RG.h)
-//   * zstd fails - the uncompressed payload is still correct, so this is not
-//     a reason to fail a write
+//   * zstd fails, or an allocation for the frame or the compressed payload
+//     fails - the uncompressed payload is still correct, so neither is a
+//     reason to fail a write
 //   * the frame would not be strictly smaller (see CompressionWorthIt)
 //
 // MUST be the last thing that touches the bytes: it rewrites everything after

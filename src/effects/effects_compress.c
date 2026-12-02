@@ -108,10 +108,12 @@ bool EffectsV3_MaybeCompress
 		return false ;
 	}
 
-	char *frame = rm_malloc (bound) ;
+	// rm_TRY_malloc: this is scratch for an optional optimization and an
+	// uncompressed payload is always correct, so a failed allocation is a
+	// refusal. rm_malloc would hand it to Redis's OOM handler and take the
+	// server down over a write that fits
+	char *frame = rm_try_malloc (bound) ;
 
-	// an uncompressed payload is always correct, so a failed allocation is a
-	// refusal rather than a failed write
 	if (frame == NULL) {
 		return false ;
 	}
@@ -140,7 +142,7 @@ bool EffectsV3_MaybeCompress
 
 	size_t  out_len = EFFECTS_V3_HEADER_LEN + EFFECTS_V3_COMPRESSED_PREFIX
 	                + frame_len ;
-	char   *out     = rm_malloc (out_len) ;
+	char   *out     = rm_try_malloc (out_len) ;   // a refusal too, as above
 
 	if (out == NULL) {
 		rm_free (frame) ;
@@ -213,9 +215,14 @@ EffectsV3Status EffectsV3_OpenCompressed
 	*plain     = NULL ;
 	*plain_len = 0 ;
 
+	// declared up here so FAIL can release it: every arm below the
+	// allocation would otherwise have to remember to
+	char *out = NULL ;
+
 	EffectsV3CompressFault _fault = EFFECTS_V3_COMPRESS_OK ;
 	#define FAIL(f, status)                      \
 		do {                                     \
+			if (out != NULL) rm_free (out) ;     \
 			if (fault != NULL) *fault = (f) ;    \
 			return (status) ;                    \
 		} while (0)
@@ -298,15 +305,15 @@ EffectsV3Status EffectsV3_OpenCompressed
 	// practice: a decoder that grows to fit can be made to allocate gigabytes
 	// from a hundred byte payload.
 	//
-	// rm_TRY_malloc, not rm_malloc. This is the one allocation in the codec
-	// whose size a client chooses, and rm_malloc hands a failure to Redis's
-	// OOM handler and kills the server rather than returning NULL.
+	// rm_TRY_malloc, not rm_malloc. This is the allocation whose size a
+	// CLIENT chooses, and rm_malloc hands a failure to Redis's OOM handler
+	// and kills the server rather than returning NULL.
 	//
 	// 1 byte rather than 0 for an empty plaintext, to keep the pointer
 	// distinguishable from failure. MaybeCompress cannot produce one, but the
 	// Rust reader accepts it, and refusing what the peer accepts is
 	// divergence
-	char *out = rm_try_malloc (declared_plain > 0 ? declared_plain : 1) ;
+	out = rm_try_malloc (declared_plain > 0 ? declared_plain : 1) ;
 
 	if (out == NULL) {
 		FAIL (EFFECTS_V3_COMPRESS_NO_MEMORY, EFFECTS_V3_MALFORMED) ;
@@ -315,7 +322,6 @@ EffectsV3Status EffectsV3_OpenCompressed
 	size_t got = ZSTD_decompress (out, declared_plain, frame, declared_comp) ;
 
 	if (ZSTD_isError (got)) {
-		rm_free (out) ;
 		FAIL (EFFECTS_V3_COMPRESS_BAD_FRAME, EFFECTS_V3_MALFORMED) ;
 	}
 
@@ -323,7 +329,6 @@ EffectsV3Status EffectsV3_OpenCompressed
 	// satisfies it and still means header and payload disagree. The two checks
 	// fail on different inputs, which is why both are here.
 	if (got != (size_t)declared_plain) {
-		rm_free (out) ;
 		FAIL (EFFECTS_V3_COMPRESS_LENGTH_MISMATCH, EFFECTS_V3_MALFORMED) ;
 	}
 
@@ -331,7 +336,6 @@ EffectsV3Status EffectsV3_OpenCompressed
 	// parsed from, and it stays reproducible across zstd versions, which may
 	// frame the same input differently
 	if (CRC32 (out, got) != declared_crc) {
-		rm_free (out) ;
 		FAIL (EFFECTS_V3_COMPRESS_CHECKSUM, EFFECTS_V3_MALFORMED) ;
 	}
 
