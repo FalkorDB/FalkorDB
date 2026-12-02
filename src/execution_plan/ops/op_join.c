@@ -21,8 +21,8 @@ OpBase *NewJoinOp(const ExecutionPlan *plan) {
 	OpBase_Init((OpBase *)op, OPType_JOIN, "Join", JoinInit, JoinConsume, 
 		JoinReset, NULL, JoinClone, NULL, false, plan);
 
-	// if the Join op is not placed directly under a Results op (or as second
-	// descendent in case of `UNION ALL`), don't update the result set mapping
+	// by default a Join (UNION) owns the result-set column mapping
+	// embedded joins (CALL {} sub-queries) opt out at build time
 	op->update_column_map = true;
 
 	return (OpBase *)op;
@@ -36,15 +36,6 @@ static OpResult JoinInit(OpBase *opBase) {
 
 	// map first stream resultset mapping
 	ResultSet *result_set = QueryCtx_GetResultSet();
-
-	OpBase *parent = op->op.parent;
-	if(parent != NULL && parent->type != OPType_RESULTS) {
-		parent = parent->parent;
-		if(parent != NULL && parent->type != OPType_RESULTS) {
-			op->update_column_map = false;
-		}
-	}
-
 	if(result_set != NULL && op->update_column_map) {
 		OpBase *child = op->stream;
 		rax *mapping = ExecutionPlan_GetMappings(child->plan);
@@ -88,8 +79,9 @@ static Record JoinConsume(OpBase *opBase) {
 
 static inline OpBase *JoinClone(const ExecutionPlan *plan, const OpBase *opBase) {
 	ASSERT(opBase->type == OPType_JOIN);
-	OpBase *clone = NewJoinOp(plan);
-	return clone;
+	OpJoin *clone = (OpJoin *)NewJoinOp(plan);
+	clone->update_column_map = ((const OpJoin *)opBase)->update_column_map;
+	return (OpBase *)clone;
 }
 
 static OpResult JoinReset
@@ -117,4 +109,13 @@ bool JoinGetUpdateColumnMap
 ) {
 	ASSERT(op->type == OPType_JOIN);
 	return ((OpJoin *)op)->update_column_map;
+}
+
+void JoinSetUpdateColumnMap
+(
+	OpBase *op,
+	bool update
+) {
+	ASSERT(op->type == OPType_JOIN);
+	((OpJoin *)op)->update_column_map = update;
 }
