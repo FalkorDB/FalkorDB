@@ -724,9 +724,17 @@ class testReuseAfterDelete(EffectsV3ApplyBase):
                 "UNWIND range(0, 49) AS i CREATE (:Churn {v: i})",
                 "churn setup")
 
+        # the ids the delete is about to release, read BEFORE it runs: after it
+        # they are gone from the graph and there is nothing left to compare the
+        # recreated ids against
+        before, _ = self._ids("Churn")
+
         self._applied_without_resync(
                 "MATCH (n:Churn) WHERE n.v % 2 = 0 DELETE n",
                 "churn delete")
+
+        survived, _ = self._ids("Churn")
+        freed = sorted(set(before) - set(survived))
 
         self._applied_without_resync("""
             UNWIND range(0, 49) AS i
@@ -735,3 +743,16 @@ class testReuseAfterDelete(EffectsV3ApplyBase):
 
         m, r = self._ids("Churn2")
         self.env.assertEqual(m, r, message="the ids under :Churn2 differ")
+
+        # AND THE REUSE REALLY HAPPENED. Everything above passes just as well
+        # against an allocator that abandoned the free list and handed out ids
+        # past the high-water mark instead - the writes still apply, the two
+        # sides still agree - so without this the class is named for a
+        # behaviour it never exercises.
+        #
+        # Against the union of both new labels rather than :Churn2 alone:
+        # which of the two a freed id lands on depends on the order the create
+        # interleaves them, which is not what this is about.
+        m2, _ = self._ids("Churn2")
+        m3, _ = self._ids("Churn3")
+        self._assert_reused(freed, m2 + m3, "a create over a delete's freed ids")
