@@ -201,7 +201,7 @@ mod tests;
 pub use container::{Array, Container, Header, Part};
 pub use error::{Error, ErrorKind, Result};
 pub use frozen::{Freezable, Frozen, FrozenMatrix, FrozenVector};
-pub use index::Indices;
+pub use index::{IndexRange, Indices};
 #[doc(hidden)]
 pub use init::start_with as __start_with;
 pub use init::{

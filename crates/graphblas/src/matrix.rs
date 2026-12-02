@@ -896,12 +896,24 @@ where
 {
     let c = c.raw(Token);
     let transposes = Transposes::default();
-    let (ri, rn) = rows.raw(|| raw_nrows(c));
-    let (ci, cn) = cols.raw(|| raw_ncols(c));
+    let rows = rows.raw(|| raw_nrows(c));
+    let cols = cols.raw(|| raw_ncols(c));
     run(c, &mask, transposes, desc, |c, m, d| {
         // SAFETY: a live matrix of `T`'s type; index lists that outlive the
         // call.
-        unsafe { T::matrix_assign_scalar(c, m, accum.raw(Token), x, ri, rn, ci, cn, d) }
+        unsafe {
+            T::matrix_assign_scalar(
+                c,
+                m,
+                accum.raw(Token),
+                x,
+                rows.as_ptr(),
+                rows.len(),
+                cols.as_ptr(),
+                cols.len(),
+                d,
+            )
+        }
     })
 }
 
@@ -928,13 +940,23 @@ where
 {
     let c = c.raw(Token);
     let transposes = Transposes::first(a.transposed(Token));
-    let (ri, rn) = rows.raw(|| raw_nrows(c));
-    let (ci, cn) = cols.raw(|| raw_ncols(c));
+    let rows = rows.raw(|| raw_nrows(c));
+    let cols = cols.raw(|| raw_ncols(c));
     run(c, &mask, transposes, desc, |c, m, d| {
         // SAFETY: live handles of one element type; index lists that
         // outlive the call; aliasing allowed.
         unsafe {
-            sys::GrB_Matrix_assign(c, m, accum.raw(Token), a.raw(c, Token), ri, rn, ci, cn, d)
+            sys::GrB_Matrix_assign(
+                c,
+                m,
+                accum.raw(Token),
+                a.raw(c, Token),
+                rows.as_ptr(),
+                rows.len(),
+                cols.as_ptr(),
+                cols.len(),
+                d,
+            )
         }
     })
 }
@@ -968,12 +990,24 @@ where
     } else {
         (raw_nrows(a_raw), raw_ncols(a_raw))
     };
-    let (ri, rn) = rows.raw(|| a_rows);
-    let (ci, cn) = cols.raw(|| a_cols);
+    let rows = rows.raw(|| a_rows);
+    let cols = cols.raw(|| a_cols);
     run(c, &mask, transposes, desc, |c, m, d| {
         // SAFETY: live handles of one element type; index lists that
         // outlive the call; aliasing allowed.
-        unsafe { sys::GrB_Matrix_extract(c, m, accum.raw(Token), a_raw, ri, rn, ci, cn, d) }
+        unsafe {
+            sys::GrB_Matrix_extract(
+                c,
+                m,
+                accum.raw(Token),
+                a_raw,
+                rows.as_ptr(),
+                rows.len(),
+                cols.as_ptr(),
+                cols.len(),
+                d,
+            )
+        }
     })
 }
 
@@ -1063,11 +1097,23 @@ where
 {
     let c = c.raw(Token);
     let transposes = Transposes::default();
-    let (ri, rn) = Indices::All.raw(|| raw_nrows(c));
-    let (ci, cn) = Indices::All.raw(|| raw_ncols(c));
+    let rows = Indices::All.raw(|| raw_nrows(c));
+    let cols = Indices::All.raw(|| raw_ncols(c));
     run(c, &mask, transposes, desc, |c, m, d| {
         // SAFETY: live handles of built-in types, which GraphBLAS casts
         // between; `GrB_ALL` with the output's dimensions.
-        unsafe { sys::GrB_Matrix_assign(c, m, accum.raw(Token), a.raw, ri, rn, ci, cn, d) }
+        unsafe {
+            sys::GrB_Matrix_assign(
+                c,
+                m,
+                accum.raw(Token),
+                a.raw,
+                rows.as_ptr(),
+                rows.len(),
+                cols.as_ptr(),
+                cols.len(),
+                d,
+            )
+        }
     })
 }

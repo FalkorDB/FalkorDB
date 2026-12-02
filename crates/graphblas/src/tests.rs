@@ -985,6 +985,52 @@ fn assign_and_extract_sub_grids() {
 }
 
 #[test]
+fn ranges_select_without_a_list() {
+    setup();
+    let a = matrix(4, 4, &[(0, 0, 1u64), (1, 2, 2), (2, 1, 3), (3, 3, 4)]);
+    let mut block = Matrix::<u64>::new(2, 3).unwrap();
+    matrix::extract(
+        &mut block,
+        Mask::NONE,
+        NoAccum,
+        &a,
+        Indices::range(1..=2),
+        Indices::range(1..),
+        Desc::NONE,
+    )
+    .unwrap();
+    assert_eq!(entries(&block), vec![(0, 1, 2), (1, 0, 3)]);
+
+    let mut c = Matrix::<u64>::new(4, 4).unwrap();
+    matrix::assign_scalar(
+        &mut c,
+        Mask::NONE,
+        NoAccum,
+        7,
+        Indices::range(..2),
+        Indices::range(3..3),
+        Desc::NONE,
+    )
+    .unwrap();
+    assert_eq!(c.nvals().unwrap(), 0, "an empty range selects nothing");
+
+    let past_the_end = matrix::extract(
+        &mut block,
+        Mask::NONE,
+        NoAccum,
+        &a,
+        Indices::range(3..5),
+        Indices::range(0..3),
+        Desc::NONE,
+    );
+    assert_eq!(past_the_end.unwrap_err().kind, ErrorKind::IndexOutOfBounds);
+
+    let mut w = Vector::<u64>::new(3).unwrap();
+    vector::assign_scalar(&mut w, Mask::NONE, NoAccum, 9, Indices::range(1..), Desc::NONE).unwrap();
+    assert_eq!(vector_entries(&w), vec![(1, 9), (2, 9)]);
+}
+
+#[test]
 fn reduce_to_scalar_and_to_vector() {
     setup();
     let a = matrix(2, 3, &[(0, 0, 1u64), (0, 2, 2), (1, 1, 3)]);

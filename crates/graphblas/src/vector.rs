@@ -724,11 +724,21 @@ where
 {
     let w = w.raw(Token);
     let transposes = Transposes::default();
-    let (ix, n) = indices.raw(|| raw_size(w));
+    let indices = indices.raw(|| raw_size(w));
     run(w, &mask, transposes, desc, |w, m, d| {
         // SAFETY: a live vector of `T`'s type; an index list that outlives
         // the call.
-        unsafe { T::vector_assign_scalar(w, m, accum.raw(Token), x, ix, n, d) }
+        unsafe {
+            T::vector_assign_scalar(
+                w,
+                m,
+                accum.raw(Token),
+                x,
+                indices.as_ptr(),
+                indices.len(),
+                d,
+            )
+        }
     })
 }
 
@@ -753,11 +763,21 @@ where
 {
     let w = w.raw(Token);
     let transposes = Transposes::default();
-    let (ix, n) = indices.raw(|| raw_size(w));
+    let indices = indices.raw(|| raw_size(w));
     run(w, &mask, transposes, desc, |w, m, d| {
         // SAFETY: live handles of one element type; an index list that
         // outlives the call; aliasing allowed.
-        unsafe { sys::GrB_Vector_assign(w, m, accum.raw(Token), u.raw(w, Token), ix, n, d) }
+        unsafe {
+            sys::GrB_Vector_assign(
+                w,
+                m,
+                accum.raw(Token),
+                u.raw(w, Token),
+                indices.as_ptr(),
+                indices.len(),
+                d,
+            )
+        }
     })
 }
 
@@ -784,11 +804,21 @@ where
     let transposes = Transposes::default();
     // `All` spans the input's size.
     let u_raw = u.raw(w, Token);
-    let (ix, n) = indices.raw(|| raw_size(u_raw));
+    let indices = indices.raw(|| raw_size(u_raw));
     run(w, &mask, transposes, desc, |w, m, d| {
         // SAFETY: live handles of one element type; an index list that
         // outlives the call; aliasing allowed.
-        unsafe { sys::GrB_Vector_extract(w, m, accum.raw(Token), u_raw, ix, n, d) }
+        unsafe {
+            sys::GrB_Vector_extract(
+                w,
+                m,
+                accum.raw(Token),
+                u_raw,
+                indices.as_ptr(),
+                indices.len(),
+                d,
+            )
+        }
     })
 }
 
@@ -838,10 +868,20 @@ where
 {
     let w = w.raw(Token);
     let transposes = Transposes::default();
-    let (ix, n) = Indices::All.raw(|| raw_size(w));
+    let indices = Indices::All.raw(|| raw_size(w));
     run(w, &mask, transposes, desc, |w, m, d| {
         // SAFETY: live handles of built-in types, which GraphBLAS casts
         // between; `GrB_ALL` with the output's size.
-        unsafe { sys::GrB_Vector_assign(w, m, accum.raw(Token), u.raw, ix, n, d) }
+        unsafe {
+            sys::GrB_Vector_assign(
+                w,
+                m,
+                accum.raw(Token),
+                u.raw,
+                indices.as_ptr(),
+                indices.len(),
+                d,
+            )
+        }
     })
 }
