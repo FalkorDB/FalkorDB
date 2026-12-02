@@ -980,6 +980,26 @@ impl Optimizer {
                 // filtered out).
                 _ => false,
             });
+        // An OR holding an array probe (`x IN n.prop`) can be declined by the index, and the scan
+        // it falls back to accepts a scalar `n.prop` as "holds nothing". A plain scan raises the
+        // List type error there, so the filter has to stay to raise it.
+        let nodes: Vec<_> = filter.root().indices_with(&mut self.traverser).collect();
+        let has_or = nodes
+            .iter()
+            .any(|&i| matches!(filter.node(i).data(), ExprIR::Or));
+        if has_or
+            && nodes.iter().any(|&i| {
+                let node = filter.node(i);
+                matches!(node.data(), ExprIR::In)
+                    && node.num_children() == 2
+                    && filter
+                        .node(node.child(1).idx())
+                        .indices_with(&mut self.traverser)
+                        .any(|j| matches!(filter.node(j).data(), ExprIR::Property(_)))
+            })
+        {
+            return true;
+        }
         let skip_descendants: std::collections::HashSet<_> = if rhs_is_scalar_literal_list {
             filter
                 .node(rhs.idx())

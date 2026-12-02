@@ -334,6 +334,34 @@ def query_rows(
     return reply[1]
 
 
+#: The indexes the bulk load creates (`-i User:id -i User:age`); the workloads need both.
+LOAD_INDEXES = (("User", "id"), ("User", "age"))
+
+
+def load_indexes_ready(port: int) -> tuple[bool | None, str]:
+    """Whether the load's indexes are ready: (True, ""), (None, why) while one is still
+    building or the server does not answer, (False, why) when one does not exist. The
+    loader logs a failed CREATE INDEX and carries on, and it has exited by now, so a
+    missing index never comes."""
+    try:
+        rows = query_rows(
+            port,
+            "CALL db.indexes() YIELD label, properties, status "
+            "UNWIND properties AS property RETURN label, property, status",
+            timeout=5,
+        )
+        status = {(str(label), str(prop)): str(state) for label, prop, state in rows}
+    except (OSError, RespError, ValueError) as err:
+        return None, f"db.indexes() failed: {err}"
+    missing = [f"{label}:{prop}" for label, prop in LOAD_INDEXES if (label, prop) not in status]
+    if missing:
+        return False, f"the load created no index on {', '.join(missing)}"
+    building = {f"{label}:{prop}": status[label, prop] for label, prop in LOAD_INDEXES}
+    if all(state == "OPERATIONAL" for state in building.values()):
+        return True, ""
+    return None, f"indexes not operational: {building}"
+
+
 def query_scalar(port: int, query: str, *, timeout: float = 120.0) -> Any:
     """The first value of the first row."""
     rows = query_rows(port, query, timeout=timeout)
@@ -1172,13 +1200,10 @@ def analyse(
                     getter(r) for r in finished[side] if pass_no is None or r.pass_no == pass_no
                 )
 
-            cand, base = side_value("candidate", getter), side_value("baseline", getter)
-            first = crossed(
-                metric,
-                side_value("candidate", getter, 1),
-                side_value("baseline", getter, 1),
-                direction,
-            )
+            # The values reported are the first pass's medians, the ones `first` judged: a
+            # median over both passes can show a confirmed regression below 1x.
+            cand, base = side_value("candidate", getter, 1), side_value("baseline", getter, 1)
+            first = crossed(metric, cand, base, direction)
             # Only the full re-run confirms: one pair of an interrupted re-run is not it.
             # Every run of it must have measured this row: a median of the one run that did is
             # not the re-run (a run whose requests of the query all failed has no value).
@@ -1693,24 +1718,16 @@ class Check:
         if load.returncode != 0:
             run.stop_reason = f"bulk load exited {load.returncode}"
             return
-        statuses: list[str] = []
         deadline = time.monotonic() + dataset.load_timeout_s
         while True:
-            try:
-                statuses = [
-                    row[0]
-                    for row in query_rows(
-                        server.port, "CALL db.indexes() YIELD status RETURN status", timeout=5
-                    )
-                ]
-            except (OSError, RespError):
-                statuses = []
-            if statuses and all(s == "OPERATIONAL" for s in statuses):
+            ready, why = load_indexes_ready(server.port)
+            if ready:
                 break
+            if ready is False:
+                run.stop_reason = why
+                return
             if time.monotonic() > deadline:
-                run.stop_reason = (
-                    f"indexes not operational {dataset.load_timeout_s} s after the load: {statuses}"
-                )
+                run.stop_reason = f"{why}, {dataset.load_timeout_s} s after the load"
                 return
             time.sleep(0.5)
         nodes = query_scalar(server.port, "MATCH (n:User) RETURN count(n)")

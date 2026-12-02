@@ -308,6 +308,27 @@ class TestVerdict:
         kept = kit.select(v.ordered(regs, gains, [], []))
         assert [f["name"] for f in kept if f["status"] == "improvement"] == ["g0.6", "g0.5"]
 
+    def test_improvements_cut_by_the_cap_are_reported_incomplete(self):
+        """kit.result applies the cap itself, so `incomplete` says 2 improvements were cut
+        (the result keeps the two largest gains)."""
+        regs = [kit.finding(f"r{i}", "cycles", 3.0, 1.0, "regression") for i in range(48)]
+        gains = [
+            kit.finding(f"g{r}", "cycles", r, 1.0, "improvement") for r in (0.9, 0.5, 0.7, 0.6)
+        ]
+        res = kit.result(
+            "micro-hw",
+            flags(),
+            started="2026-11-26T00:00:00Z",
+            findings=v.ordered(regs, gains, [], []),
+            summary="s",
+            machine_info=MACHINE,
+        )
+        assert res["incomplete"] == "findings truncated: 50 of 52 kept"
+        assert [f["name"] for f in res["findings"] if f["status"] == "improvement"] == [
+            "g0.6",
+            "g0.5",
+        ]
+
     def test_a_regression_with_no_ratio_lists_first(self):
         """0 -> 50 KB has no ratio; it still outranks a 2x row and every
         improvement, so a cap never drops it first."""
