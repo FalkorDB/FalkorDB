@@ -41,11 +41,16 @@ GrB_Info Delta_Matrix_setMatrices
 	Delta_Matrix_nvals(&nvals, C);
 	ASSERT(nvals == 0);
 
-	// C's dimensions, read before its matrices are freed
+	// hold the new matrices to C's dimensions
+	// done first: a failure returns with C and the new matrices untouched, so
+	// the caller still owns the new matrices and frees them
 	GrB_Index nrows = 0 ;
 	GrB_Index ncols = 0 ;
-	GrB_OK (Delta_Matrix_nrows (&nrows, C)) ;
-	GrB_OK (Delta_Matrix_ncols (&ncols, C)) ;
+	GrB_RETURN_IF_FAIL (Delta_Matrix_nrows (&nrows, C)) ;
+	GrB_RETURN_IF_FAIL (Delta_Matrix_ncols (&ncols, C)) ;
+	GrB_RETURN_IF_FAIL (GrB_Matrix_resize (*M,  nrows, ncols)) ;
+	GrB_RETURN_IF_FAIL (GrB_Matrix_resize (*DP, nrows, ncols)) ;
+	GrB_RETURN_IF_FAIL (GrB_Matrix_resize (*DM, nrows, ncols)) ;
 
 	GrB_OK(GrB_free(&DELTA_MATRIX_M(C)));
 	GrB_OK(GrB_free(&DELTA_MATRIX_DELTA_PLUS(C)));
@@ -55,10 +60,6 @@ GrB_Info Delta_Matrix_setMatrices
 	DELTA_MATRIX_DELTA_PLUS(C)  = *DP;
 	DELTA_MATRIX_DELTA_MINUS(C) = *DM;
 
-	// hold the new matrices to C's dimensions, the transpose below follows them
-	GrB_OK (GrB_Matrix_resize (*M,  nrows, ncols)) ;
-	GrB_OK (GrB_Matrix_resize (*DP, nrows, ncols)) ;
-	GrB_OK (GrB_Matrix_resize (*DM, nrows, ncols)) ;
 	GrB_OK (GrB_Matrix_wait(*M, GrB_MATERIALIZE));
 
 	// Set correct sparcity controls
