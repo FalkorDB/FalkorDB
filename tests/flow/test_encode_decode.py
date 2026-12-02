@@ -515,12 +515,15 @@ class test_encode_decode(FlowTestsBase):
             self.env.assertEquals(self.graph.query(query).result_set, expected)
 
         # a background save forks, and the child refuses to save a graph whose
-        # matrices are not exactly the node capacity: nothing is written and
-        # the changes stay unsaved
+        # matrices are not exactly the node capacity: it exits without writing
+        # anything. Redis keeps reporting the last bgsave status as "ok" then,
+        # so it is the changes still waiting to be saved that tell: the restore
+        # above counts as one, and a save that took place clears it
         self.redis_con.bgsave()
         while self.redis_con.info("persistence")["rdb_bgsave_in_progress"]:
             time.sleep(0.1)
         persistence = self.redis_con.info("persistence")
+        self.env.assertEquals(persistence["rdb_last_bgsave_status"], "ok")
         self.env.assertEquals(persistence["rdb_changes_since_last_save"], 0)
 
         # still writable and traversable after the load
