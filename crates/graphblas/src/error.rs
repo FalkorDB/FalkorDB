@@ -145,8 +145,9 @@ impl Error {
     }
 }
 
-/// `Result` of a GraphBLAS call.
-pub type Result<T> = std::result::Result<T, Error>;
+/// `Result` of a GraphBLAS call; `E` for the few calls that hand an input
+/// back with the error.
+pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 impl fmt::Display for Error {
     fn fmt(
