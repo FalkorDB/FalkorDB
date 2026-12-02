@@ -300,9 +300,13 @@ impl<'a> NodeByIndexScanOp<'a> {
                     Value::Int(_) | Value::Float(_) | Value::String(_) | Value::Bool(_)
                 )
             }
-            // A NULL centre selects nothing, but a property `distance()` rejects must still raise
-            // its type error, so it takes the checked scan like any other shape the index declines.
-            IndexQuery::Point { point, .. } => !matches!(point, Value::Null),
+            // A centre that is not a point, or a radius that is not a number (`NULL` included),
+            // selects nothing, but a property `distance()` rejects must still raise its type
+            // error, so it takes the checked scan like any other shape the index declines.
+            IndexQuery::Point { point, radius, .. } => {
+                matches!(point, Value::Point(_))
+                    && matches!(radius, Value::Int(_) | Value::Float(_))
+            }
         }
     }
 }

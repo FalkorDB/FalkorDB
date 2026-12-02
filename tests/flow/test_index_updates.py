@@ -572,6 +572,20 @@ class testIndexUpdatesFlow(FlowTestsBase):
              "CREATE (:PE)-[:PN {x: 1}]->(:PE)", 'edge'),
             ("MATCH ()-[r:PN]->() WHERE distance(r.loc, null) < 100 RETURN count(r)",
              "CREATE (:PE)-[:PN {loc: 1}]->(:PE)", 'edge'),
+            # A NULL or non-numeric radius selects nothing too, and must not hide an integer
+            # property's error either.
+            ("MATCH (n:PN) WHERE distance(n.loc, point({latitude: 0, longitude: 0})) < null "
+             "RETURN count(n)", "CREATE (:PN {loc: 1})", 'node'),
+            ("CYPHER radius=null MATCH (n:PN) WHERE "
+             "distance(n.loc, point({latitude: 0, longitude: 0})) < $radius RETURN count(n)",
+             "CREATE (:PN {loc: 1})", 'node'),
+            ("MATCH (n:PN) WHERE distance(n.loc, point({latitude: 0, longitude: 0})) < 'x' "
+             "RETURN count(n)", "CREATE (:PN {loc: 1})", 'node'),
+            ("CYPHER radius=null MATCH ()-[r:PN]->() WHERE "
+             "distance(r.loc, point({latitude: 0, longitude: 0})) < $radius RETURN count(r)",
+             "CREATE (:PE)-[:PN {loc: 1}]->(:PE)", 'edge'),
+            ("MATCH ()-[r:PN]->() WHERE distance(r.loc, point({latitude: 0, longitude: 0})) < 'x' "
+             "RETURN count(r)", "CREATE (:PE)-[:PN {loc: 1}]->(:PE)", 'edge'),
         ]
         for i, (query, data, kind) in enumerate(cases):
             outcomes = []
@@ -586,6 +600,7 @@ class testIndexUpdatesFlow(FlowTestsBase):
                 except ResponseError as e:
                     outcomes.append(str(e))
                 g.delete()
+            self.env.assertContains("Type mismatch", str(outcomes[0]), message=query)
             self.env.assertEqual(outcomes[1], outcomes[0], message=query)
 
     def test18_edge_scan_keeps_a_raising_conjunct_and_staged_sets(self):
