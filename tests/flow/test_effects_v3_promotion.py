@@ -57,6 +57,22 @@ class testEffectsV3Promotion():
             time.sleep(0.2)
         raise Exception("replica never reported master_link_status: up")
 
+    def _wait_master(self, timeout=30):
+        # REPLICAOF NO ONE RETURNS BEFORE THE ROLE HAS FLIPPED, so a write
+        # issued on the strength of the command returning can still reach a
+        # read-only replica and fail. Polled rather than slept: a fixed sleep
+        # is a guess about how loaded the host is, and when the guess is wrong
+        # the failure surfaces as a read-only error on whatever line happened
+        # to run next, which does not point back here.
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if self.replica.info("replication").get("role") == "master":
+                return
+            time.sleep(0.2)
+        self.env.assertEqual(
+                self.replica.info("replication").get("role"), "master",
+                message="the replica never became a master")
+
     def _sync(self):
         # WAIT is the only thing that says the replica ACKED this write. Reading
         # the replica without it is the documented way to see an empty graph and
@@ -110,15 +126,7 @@ class testEffectsV3Promotion():
 
         # PROMOTE
         self.replica.execute_command("REPLICAOF", "NO", "ONE")
-
-        deadline = time.time() + 30
-        while time.time() < deadline:
-            if self.replica.info("replication").get("role") == "master":
-                break
-            time.sleep(0.2)
-        self.env.assertEqual(
-                self.replica.info("replication").get("role"), "master",
-                message="the replica never became a master")
+        self._wait_master()
 
         # now it has to mint its own
         pg = Graph(self.replica, GRAPH_ID)
@@ -155,7 +163,7 @@ class testEffectsV3Promotion():
             self._sync()
 
             self.replica.execute_command("REPLICAOF", "NO", "ONE")
-            time.sleep(1)
+            self._wait_master()
 
             pg = Graph(self.replica, GRAPH_ID)
             pg.query("UNWIND range(1, 300) AS i CREATE (:S {i: i, s: 's' + i})")
