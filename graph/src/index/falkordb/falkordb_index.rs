@@ -600,6 +600,10 @@ impl BuildCursor {
 pub struct FalkorDbIndex {
     node_columns: HashMap<IndexKey, IndexEntry<IndexColumn>>,
     edge_columns: HashMap<IndexKey, IndexEntry<IndexColumn>>,
+    /// How many columns each label (node) or type (edge) has, kept beside the column maps so a
+    /// write asks about the labels it touches rather than walking every column.
+    node_labels: HashMap<ArcStr, usize>,
+    edge_labels: HashMap<ArcStr, usize>,
     /// Indexes created in this version and those before it: the next one's generation.
     indexes_created: u64,
     /// Indexer batches published in this graph before this version, and this one if it is a
@@ -648,13 +652,15 @@ impl FalkorDbIndex {
         !self.columns(entity).is_empty()
     }
 
-    /// The labels (node) or types (edge) some column indexes an attribute of, once per column.
-    /// Lets a write skip an entity none of whose labels is indexed without reading its attributes.
-    pub fn indexed_labels(
+    /// Whether some column indexes an attribute of label (node) or type (edge) `label`. Lets a
+    /// write skip an entity none of whose labels is indexed without reading its attributes.
+    #[must_use]
+    pub fn label_indexed(
         &self,
         entity: EntityType,
-    ) -> impl Iterator<Item = &ArcStr> {
-        self.columns(entity).keys().map(|(label, _)| label)
+        label: &ArcStr,
+    ) -> bool {
+        self.labels(entity).contains_key(label)
     }
 
     /// Number of index columns (node + edge).
@@ -685,6 +691,26 @@ impl FalkorDbIndex {
         match entity {
             EntityType::Node => &self.node_columns,
             EntityType::Relationship => &self.edge_columns,
+        }
+    }
+
+    const fn labels(
+        &self,
+        entity: EntityType,
+    ) -> &HashMap<ArcStr, usize> {
+        match entity {
+            EntityType::Node => &self.node_labels,
+            EntityType::Relationship => &self.edge_labels,
+        }
+    }
+
+    const fn labels_mut(
+        &mut self,
+        entity: EntityType,
+    ) -> &mut HashMap<ArcStr, usize> {
+        match entity {
+            EntityType::Node => &mut self.node_labels,
+            EntityType::Relationship => &mut self.edge_labels,
         }
     }
 
@@ -757,10 +783,13 @@ impl FalkorDbIndex {
     ) {
         self.indexes_created += 1;
         let generation = self.indexes_created;
-        self.columns_mut(entity).insert(
+        let replaced = self.columns_mut(entity).insert(
             (label.clone(), attr.clone()),
             IndexEntry::new(column, state, generation),
         );
+        if replaced.is_none() {
+            *self.labels_mut(entity).entry(label.clone()).or_default() += 1;
+        }
     }
 
     /// Drop the column for `(entity, label, attr)` in `O(1)` — releases the tree `Arc`. DROP INDEX.
@@ -770,8 +799,19 @@ impl FalkorDbIndex {
         label: &ArcStr,
         attr: &ArcStr,
     ) {
-        self.columns_mut(entity)
-            .remove(&(label.clone(), attr.clone()));
+        if self
+            .columns_mut(entity)
+            .remove(&(label.clone(), attr.clone()))
+            .is_some()
+        {
+            let labels = self.labels_mut(entity);
+            if let Some(count) = labels.get_mut(label) {
+                *count -= 1;
+                if *count == 0 {
+                    labels.remove(label);
+                }
+            }
+        }
     }
 
     /// CREATE INDEX on the RDB-load path: create each attribute's column empty, if the index
@@ -1616,6 +1656,31 @@ mod tests {
         let mut idx = with(&[(Node, 1_000), (Relationship, 3_000)]);
         idx.drop_column(Node, &label, &attr);
         assert_eq!(idx.memory_usage(), own(3_000));
+    }
+
+    #[test]
+    fn a_label_is_indexed_while_it_has_a_column() {
+        let (label, other) = (arc("L"), arc("M"));
+        let (a, b) = (arc("a"), arc("b"));
+        let mut idx = FalkorDbIndex::new();
+        assert!(!idx.label_indexed(Node, &label));
+
+        idx.create_column(Node, &label, &a);
+        idx.create_column(Node, &label, &b);
+        // Re-creating a column replaces it, and must not count it twice.
+        idx.create_column(Node, &label, &a);
+        assert!(idx.label_indexed(Node, &label));
+        assert!(!idx.label_indexed(Node, &other));
+        // Node labels and relationship types are separate namespaces.
+        assert!(!idx.label_indexed(Relationship, &label));
+
+        idx.drop_column(Node, &label, &a);
+        assert!(idx.label_indexed(Node, &label));
+        // Dropping a column that is not there changes nothing.
+        idx.drop_column(Node, &label, &a);
+        assert!(idx.label_indexed(Node, &label));
+        idx.drop_column(Node, &label, &b);
+        assert!(!idx.label_indexed(Node, &label));
     }
 
     /// A `Building` index also holds the entities writers changed since its last batch, until a
