@@ -19,3 +19,7 @@ typedef struct {
 OpBase *NewJoinOp(const ExecutionPlan *plan);
 
 bool JoinGetUpdateColumnMap(const OpBase *op);
+
+// set whether the Join op maps the result-set columns
+// embedded joins (e.g. UNION within a CALL {} sub-query) must not
+void JoinSetUpdateColumnMap(OpBase *op, bool update);
