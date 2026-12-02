@@ -253,6 +253,119 @@ endif()
 # Source files and library
 #-----------------------------------------------------------------------------
 
+
+#-----------------------------------------------------------------------------
+# zstd, from deps/zstd (submodule, pinned to v1.5.7)
+#
+# GraphBLAS links its own zstd (1.5.5, deps/GraphBLAS/zstd/zstd_subset) and
+# renames most of it to GB_ZSTD_*. FIVE names escape that rename and are also
+# ours - measured by intersecting our 352 globals against GraphBLAS's 15,401,
+# not read off a list:
+#
+#     FSE_isError   HUF_isError   ZSTD_isError   g_debuglevel
+#     g_ZSTD_threading_useless_symbol
+#
+# Two copies defining those is a duplicate-symbol error, so ours are renamed.
+# Only those five: everything else zstd exports is already unique across the
+# two copies, and a name a future release adds either stays unique or fails
+# the link loudly, which is when to add a line below.
+#
+# We carry our own copy at all because GB_zstd.c:18-22 routes zstd's allocator
+# into GraphBLAS's data arena, which would put replication buffers inside
+# GraphBLAS's memory accounting permanently. That outlives any symbol fix.
+#
+# To move versions: 'cd deps/zstd && git checkout vX.Y.Z' and commit the
+# pointer. The weekly Submodule Update workflow already opens that PR.
+#-----------------------------------------------------------------------------
+
+set(ZSTD_DIR ${root}/deps/zstd/lib)
+
+if(NOT EXISTS ${ZSTD_DIR}/zstd.h)
+    message(FATAL_ERROR
+        "deps/zstd is empty - run: git submodule update --init deps/zstd")
+endif()
+
+# dictBuilder, legacy and deprecated are never called. CONFIGURE_DEPENDS
+# because the submodule pointer moves on its own and a plain GLOB would skip a
+# file the next release adds.
+file(GLOB ZSTD_SOURCES CONFIGURE_DEPENDS
+    ${ZSTD_DIR}/common/*.c
+    ${ZSTD_DIR}/compress/*.c
+    ${ZSTD_DIR}/decompress/*.c)
+
+# the worker-pool front end, inert without ZSTD_MULTITHREAD
+list(REMOVE_ITEM ZSTD_SOURCES ${ZSTD_DIR}/compress/zstdmt_compress.c)
+
+add_library(fdb_zstd STATIC ${ZSTD_SOURCES})
+set_target_properties(fdb_zstd PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(fdb_zstd PUBLIC ${ZSTD_DIR})
+target_include_directories(fdb_zstd PRIVATE ${ZSTD_DIR}/common)
+
+# the x86-64 Huffman fast loop lives in a .S file a *.c glob does not pick up.
+# Without this, huf_decompress.c calls a symbol nothing provides - on x86-64
+# only, so it links on arm64 and fails elsewhere.
+target_compile_definitions(fdb_zstd PRIVATE ZSTD_DISABLE_ASM)
+
+# four of the five, renamed where they are defined.
+# g_ZSTD_threading_useless_symbol does not collide today only because nothing
+# pulls threading.o with ZSTD_MULTITHREAD off; renaming it costs a line and
+# removes the dependency on archive pull order.
+target_compile_definitions(fdb_zstd PRIVATE
+    FSE_isError=FDB_FSE_isError
+    HUF_isError=FDB_HUF_isError
+    g_debuglevel=FDB_g_debuglevel
+    g_ZSTD_threading_useless_symbol=FDB_g_ZSTD_threading_useless_symbol)
+
+# zstd_internal.h:44 re-macros FSE_isError and HUF_isError "for inlining",
+# which redefines the renames above for call sites below that point. Those call
+# sites are correct either way - ERR_isError is itself unique - and the
+# definitions are unaffected. Scoped to this target so it cannot hide a
+# redefinition anywhere else.
+target_compile_options(fdb_zstd PRIVATE -Wno-macro-redefined)
+
+# and this target alone keeps zstd's own spelling of ZSTD_isError, because it
+# is the one that DEFINES it. The directory-wide rename at the bottom of this
+# block reaches every target here, including this one; -U takes it back off.
+# CMake emits compile definitions before compile options, so the -U lands
+# after the -D. If that ever stopped being true the build would fail loudly on
+# a duplicate symbol, not quietly.
+target_compile_options(fdb_zstd PRIVATE -UZSTD_isError)
+
+# ZSTD_isError is the fifth, and a -D cannot reach it: zstd_common.c:32 does
+# '#undef ZSTD_isError' immediately before the exported definition, dropping
+# any macro of that name. An asm label is attached to the DECLARATION, so the
+# undef cannot touch it.
+#
+# Generated rather than checked in, so the rename lives where it is applied.
+# Darwin prefixes C symbols with an underscore in the assembler and ELF does
+# not; that is the only platform difference in the whole arrangement.
+set(ZSTD_ISERROR_H ${CMAKE_BINARY_DIR}/fdb_zstd_isError.h)
+file(WRITE ${ZSTD_ISERROR_H}
+    "#include <stddef.h>\n"
+    "#if defined(__APPLE__)\n"
+    "unsigned ZSTD_isError(size_t) __asm__(\"_FDB_ZSTD_isError\");\n"
+    "#else\n"
+    "unsigned ZSTD_isError(size_t) __asm__(\"FDB_ZSTD_isError\");\n"
+    "#endif\n")
+set_source_files_properties(${ZSTD_DIR}/common/zstd_common.c
+    TARGET_DIRECTORY fdb_zstd
+    PROPERTIES COMPILE_OPTIONS "-include;${ZSTD_ISERROR_H}")
+
+# OUR call sites - and the one place this arrangement can fail QUIETLY.
+#
+# The other four renames are definition collisions: get one wrong and the link
+# fails. This one is a REFERENCE, because our code calls ZSTD_isError. Without
+# this define that call resolves to GraphBLAS's 1.5.5 copy and nothing
+# complains, so it has to reach every target of ours that calls into zstd.
+#
+# Directory-wide on purpose, and note what that means: it applies to every
+# target in THIS directory wherever it appears, not only to ones created after
+# it, plus any subdirectory added after this line. So falkordb and tests/unit
+# get it, deps/RediSearch (added further up) does not, and fdb_zstd takes it
+# back off with -U above. A new target that calls zstd is covered by default,
+# which is the safe direction for a mistake to go.
+add_compile_definitions(ZSTD_isError=FDB_ZSTD_isError)
+
 file(GLOB_RECURSE SOURCES "src/*.c")
 
 add_library(falkordb SHARED ${SOURCES})
@@ -351,7 +464,7 @@ endif()
 add_dependencies(falkordb redisearch-static)
 
 target_link_options(falkordb PRIVATE ${CMAKE_LD_FLAGS_LIST} ${CMAKE_SO_LD_FLAGS_LIST})
-target_link_libraries(falkordb PRIVATE ${FALKORDB_LIBS} ${CMAKE_LD_LIBS})
+target_link_libraries(falkordb PRIVATE fdb_zstd ${FALKORDB_LIBS} ${CMAKE_LD_LIBS})
 
 # Extract debug symbols and strip the binary for non-debug Linux builds
 # This reduces binary size significantly while preserving debug info in a separate .debug file

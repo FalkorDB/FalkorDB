@@ -31,3 +31,7 @@
 [submodule "deps/KarypisLab/METIS"]
 	path = deps/KarypisLab/METIS
 	url = https://github.com/KarypisLab/METIS.git
+[submodule "deps/zstd"]
+	path = deps/zstd
+	url = https://github.com/facebook/zstd.git
+	branch = release

@@ -21,6 +21,21 @@ void rm_reset_n_alloced();
 static inline void *rm_malloc(size_t n) {
 	return RedisModule_Alloc(n);
 }
+
+// allocate, or return NULL - never abort
+//
+// rm_malloc goes to RedisModule_Alloc, which hands a failed allocation to
+// Redis's OOM handler and takes the server down. That is the right default,
+// but not where the size came off the wire: there a client picks it and an
+// abort is a remote kill. Use this only where the caller turns NULL into a
+// refusal.
+//
+// RedisModule_Init fetches TryAlloc unconditionally and the module refuses to
+// load below Redis 8 (module.c:46-48), so the pointer is always set.
+static inline void *rm_try_malloc(size_t n) {
+	return RedisModule_TryAlloc(n);
+}
+
 static inline void *rm_calloc(size_t nelem, size_t elemsz) {
 	return RedisModule_Calloc(nelem, elemsz);
 }
@@ -50,6 +65,8 @@ static inline char *rm_strndup(const char *s, size_t n) {
 #ifndef REDIS_MODULE_TARGET
 /* for non redis module targets */
 #define rm_malloc malloc
+// malloc already returns NULL on failure
+#define rm_try_malloc malloc
 #define rm_free free
 #define rm_calloc calloc
 #define rm_realloc realloc

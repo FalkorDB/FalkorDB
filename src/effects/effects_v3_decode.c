@@ -6,6 +6,7 @@
 #include "RG.h"
 #include "effects_v3.h"
 #include "effects_v3_stream.h"
+#include "effects_compress.h"
 #include "../util/wire_string.h"
 #include "../index/index_field.h"
 #include "../util/rmalloc.h"
@@ -51,11 +52,6 @@
 // the smallest an SIValue can be: the u32 SIType on its own, which is exactly
 // what T_NULL is
 #define SIVALUE_MIN_BYTES 4
-
-// flag bits this build understands (docs/effects-v3.md:104)
-// bit 0 = compressed; everything else is reserved and rejected
-#define FLAG_COMPRESSED 0x01
-#define FLAGS_KNOWN     0x01
 
 // defined with the DDL readers below; declared here because the record's free
 // path precedes them
@@ -1583,7 +1579,8 @@ void EffectsV3_RecordsFree
 // committing to decode anything.
 static EffectsV3Status _ReadHeader
 (
-	FILE *stream
+	FILE *stream,
+	uint8_t *flags_out   // [output] the flags byte the payload declared
 ) {
 	uint8_t version ;
 	if (!_ReadU8 (stream, &version)) {
@@ -1603,35 +1600,16 @@ static EffectsV3Status _ReadHeader
 	// being masked off: an old node meeting a future payload must fail loudly,
 	// because decoding the records anyway applies a prefix of something whose
 	// shape it does not know
-	if (flags & ~FLAGS_KNOWN) {
+	if (flags & ~EFFECTS_V3_KNOWN_FLAGS) {
 		return EFFECTS_V3_UNSUPPORTED_FLAGS ;
 	}
 
-	// compression is understood as a flag but not yet implemented - zstd is a
-	// separate PR. Refusing is correct until then: the alternative is reading a
-	// zstd frame as records.
-	//
-	// Refused HERE, before any length field is read, which is why the
-	// compressed header's layout does not reach this decoder. For whoever
-	// implements it, that header is (e456ec802 on feat/effects-v3):
-	//
-	//   u8 version . u8 flags . u32 plain_len . u32 comp_len . u32 checksum
-	//     . <zstd frame>
-	//
-	// twelve bytes of prefix, not eight. All little-endian. Three things the
-	// reader has to get right, and each exists because of a specific failure:
-	//
-	//   * read exactly 'comp_len' bytes as the frame, not to the end of the
-	//     buffer, and refuse a comp_len that outruns what remains BEFORE zstd
-	//     sees it
-	//   * bytes after the frame are an error, not padding - ignoring them
-	//     silently accepts a truncated-then-appended buffer
-	//   * 'plain_len' is the decompress allocation CEILING, not just a
-	//     cross-check. A ~100 byte frame of zeros expands to gigabytes, so
-	//     bound the output first, then verify the expanded length equals
-	//     plain_len, then check the CRC-32 over the plaintext. That order.
-	if (flags & FLAG_COMPRESSED) {
-		return EFFECTS_V3_UNSUPPORTED_FLAGS ;
+	// A compressed payload is NOT refused here. This function parses the
+	// header; whether a compressed payload can be honoured is a question about
+	// what the caller can do with it, and EffectsV3_ReaderOpen is the only
+	// caller and the only place that can inflate one.
+	if (flags_out != NULL) {
+		*flags_out = flags ;
 	}
 
 	return EFFECTS_V3_OK ;
@@ -1662,9 +1640,11 @@ EffectsV3Status EffectsV3_ReaderOpen
 ) {
 	ASSERT (r != NULL) ;
 
-	r->stream = NULL ;
-	r->n      = n ;
-	r->status = EFFECTS_V3_OK ;
+	r->stream    = NULL ;
+	r->n         = n ;
+	r->status    = EFFECTS_V3_OK ;
+	r->plain     = NULL ;
+	r->plain_len = 0 ;
 
 	if (buff == NULL || n == 0) {
 		r->status = EFFECTS_V3_TRUNCATED ;
@@ -1677,7 +1657,73 @@ EffectsV3Status EffectsV3_ReaderOpen
 		return r->status ;
 	}
 
-	r->status = _ReadHeader (r->stream) ;
+	uint8_t flags = 0 ;
+	r->status = _ReadHeader (r->stream, &flags) ;
+	if (r->status != EFFECTS_V3_OK) {
+		return r->status ;
+	}
+
+	//--------------------------------------------------------------------------
+	// compression
+	//--------------------------------------------------------------------------
+
+	// A compressed payload is a zstd frame where records would be, so it must
+	// be inflated whole before any of it can be read - the one place a payload
+	// cannot be streamed. EffectsV3_OpenCompressed owns the prefix and the
+	// order of its checks.
+	//
+	// HERE rather than in _ReadHeader because this is the only place with the
+	// buffer, its length and ownership of the stream, and because every decode
+	// path funnels through it, so the streaming and collecting forms cannot
+	// disagree about what a compressed payload means.
+	//
+	// The stream is re-pointed at the plaintext, a record stream with NO
+	// header of its own, so everything downstream is untouched.
+	//
+	// It also re-bounds every fstream_remaining check for free: those measure
+	// the stream rather than r->n, so pointing the stream at the plaintext
+	// makes them bound the inflated bytes by construction rather than by
+	// anyone remembering to update a length.
+	if (flags & EFFECTS_V3_FLAG_COMPRESSED) {
+		// the fault is deliberately discarded: this file has no
+		// RedisModule_Log calls by design and must not acquire one, because
+		// that symbol is a function pointer unset until module init and the
+		// unit tests reach this code directly. The shared EffectsV3Status has
+		// no compression-specific value either, so the reason collapses to
+		// MALFORMED at the boundary.
+		r->status = EffectsV3_OpenCompressed (buff + EFFECTS_V3_HEADER_LEN,
+				n - EFFECTS_V3_HEADER_LEN, &r->plain, &r->plain_len, NULL) ;
+
+		if (r->status != EFFECTS_V3_OK) {
+			return r->status ;
+		}
+
+		fclose (r->stream) ;
+
+		// at least one byte: fmemopen(p, 0) is EINVAL on Darwin and a valid
+		// empty stream on glibc, so a zero length plaintext would decode on
+		// one platform and be refused on the other. OpenCompressed always
+		// allocates at least one byte, and r->n below stays at the TRUE
+		// length, so ReaderNext stops before that byte is ever read.
+		r->stream = fmemopen (r->plain, r->plain_len > 0 ? r->plain_len : 1,
+				"r") ;
+		if (r->stream == NULL) {
+			r->status = EFFECTS_V3_MALFORMED ;
+			return r->status ;
+		}
+
+		// REQUIRED, not hygiene. EffectsV3_ReaderNext bounds the walk with
+		// ftell (r->stream) >= r->n, so leaving n at the COMPRESSED length
+		// ends the walk at the first record boundary past it and silently
+		// drops the rest: no error, no refusal, a short graph on the replica.
+		//
+		// It looks dead because most payloads survive without it - their
+		// record boundaries all fall below the compressed length, so the
+		// terminator is never consulted again before EOF. Only the flow
+		// test's multi-group case fails when this line goes.
+		r->n = r->plain_len ;
+	}
+
 	return r->status ;
 }
 
@@ -1727,6 +1773,16 @@ void EffectsV3_ReaderClose
 	if (r->stream != NULL) {
 		fclose (r->stream) ;
 		r->stream = NULL ;
+	}
+
+	// safe to free even after a clean walk: every record owns its data, so
+	// nothing points into the plaintext. That has to hold anyway, since the
+	// uncompressed path reads from a buffer the caller may free the moment the
+	// reader is closed.
+	if (r->plain != NULL) {
+		rm_free (r->plain) ;
+		r->plain     = NULL ;
+		r->plain_len = 0 ;
 	}
 }
 
