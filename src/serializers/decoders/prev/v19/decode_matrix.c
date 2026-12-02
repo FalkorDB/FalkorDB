@@ -451,25 +451,5 @@ void RdbLoadLblsMatrix_v19
 	ASSERT(rdb != NULL);
 
 	Delta_Matrix lbl = Graph_GetNodeLabelMatrix(g);
-
-	// the loaded matrix is set to this matrix's dimensions, and its columns are
-	// label ids: make room for every label first, or those past the node
-	// capacity would be cut
-	GrB_Index nrows  = 0 ;
-	GrB_Index ncols  = 0 ;
-	GrB_Index labels = Graph_LabelTypeCount (g) ;
-	GrB_Info info = Delta_Matrix_nrows (&nrows, lbl) ;
-	ASSERT (info == GrB_SUCCESS) ;
-	info = Delta_Matrix_ncols (&ncols, lbl) ;
-	ASSERT (info == GrB_SUCCESS) ;
-	if (ncols < labels) {
-		info = Delta_Matrix_resize (lbl, nrows, labels) ;
-		if (info != GrB_SUCCESS) {
-			SerializerIO_SetError (rdb,
-					EMSG_DECODE_GRB, "resizing the node labels matrix", (int) info) ;
-			return ;
-		}
-	}
-
 	_Decode_Delta_Matrix(rdb, lbl);
 }
