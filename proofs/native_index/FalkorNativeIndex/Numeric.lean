@@ -1274,6 +1274,39 @@ theorem overlaps_contains (a b : List (Nat × Nat)) (k : Nat) :
     · simp; omega
     · simp; omega
 
+/-- **The pairwise overlaps of two covers are a cover again** (`and`'s "come out sorted and disjoint
+    because both sides are"): so `of_windows`'s precondition holds, and the `partition_point` search
+    on an intersected set of windows is still `contains` (`windowsHold_spec`). -/
+theorem overlaps_ok (a b : List (Nat × Nat)) (ha : WindowsOk a) (hb : WindowsOk b) :
+    WindowsOk (overlaps a b) := by
+  obtain ⟨_, hpa⟩ := ha
+  obtain ⟨_, hpb⟩ := hb
+  have mem : ∀ x ∈ overlaps a b, ∃ p ∈ a, ∃ q ∈ b, x = (max p.1 q.1, min p.2 q.2) ∧
+      max p.1 q.1 ≤ min p.2 q.2 := by
+    intro x hx
+    simp only [overlaps, List.mem_flatMap, List.mem_filterMap] at hx
+    obtain ⟨p, hp, q, hq, hx⟩ := hx
+    split at hx
+    · simp at hx; exact ⟨p, hp, q, hq, hx.symm, by assumption⟩
+    · simp at hx
+  refine ⟨fun x hx => ?_, ?_⟩
+  · obtain ⟨p, _, q, _, rfl, h⟩ := mem x hx; exact h
+  · unfold overlaps
+    rw [List.pairwise_flatMap]
+    refine ⟨fun p _ => ?_, ?_⟩
+    · rw [List.pairwise_filterMap]
+      refine List.Pairwise.imp_of_mem ?_ hpb
+      intro q q' _ _ hqq' x hx y hy
+      split at hx <;> split at hy <;> simp at hx hy
+      subst hx; subst hy; simp only; omega
+    · refine List.Pairwise.imp_of_mem ?_ hpa
+      intro p p' _ _ hpp' x hx y hy
+      simp only [List.mem_filterMap] at hx hy
+      obtain ⟨q, _, hx⟩ := hx
+      obtain ⟨q', _, hy⟩ := hy
+      split at hx <;> split at hy <;> simp at hx hy
+      subst hx; subst hy; simp only; omega
+
 /-! ## A key set looked up, and the scan that stands in for it (#2386)
 
 While a column is `Building` the read is answered with a `ScanFilter` (`KeySet` + attribute) instead

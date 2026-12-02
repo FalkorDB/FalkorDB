@@ -155,7 +155,7 @@ Related: `guard_rejects_2p53` and `p53_collision` show the guard correctly rejec
 | `Agree.lean` | `filter_iff_key`; counterexamples `bool_divergence`, `i64min_hole`, `p53_collision` |
 | `Tree.lean` | The `CowBTree` contract as its contents (`tInsert`, `tRemoveBatch`, `tRange`, …) |
 | `Contract.lean` | The contract discharged: on every reachable tree each `CowBTree` operation (the `cow_btree` model) equals its `Tree.lean` model (`contract_*`) |
-| `Numeric.lean` | `NumericIndex`, `KeySet`, `rangeBounds`, `range_keys`, `range_agrees`, `point_agrees`, `IndexQuery` (with `inList` and `or`), `keysOf`, `lookup`, `inListKeys`, `unionKeys`, `unionNext`, `lookup_fromEntries`, per-write contents specs #2527 `KeySet::Windows`: `ofWindows_contains`, `windowsHold_spec`, `overlaps_contains`, `windowNext_spec`, `windowIter_initial` |
+| `Numeric.lean` | `NumericIndex`, `KeySet`, `rangeBounds`, `range_keys`, `range_agrees`, `point_agrees`, `IndexQuery` (with `inList` and `or`), `keysOf`, `lookup`, `inListKeys`, `unionKeys`, `unionNext`, `lookup_fromEntries`, per-write contents specs #2527 `KeySet::Windows`: `ofWindows_contains`, `windowsHold_spec`, `overlaps_contains`, `overlaps_ok`, `windowNext_spec`, `windowIter_initial` |
 | `Index.lean` | `HashMap` as an association list, `IndexColumn`, `BuildCursor`, `BuildState`, `IndexEntry`, `FalkorDbIndex`, `rowsAt` |
 | `Query.lean` | `ScanFilter`, `queryKey`, `queryNumeric` (three-way answer), `EqualCandidates`, `equalCandidates` |
 | `Pending.lean` | Staged writes (`IndexWrite`, `IndexChanges`, `PendingIndexWrites`), `lastWriteWins`, `stateLog`, `writerRecord`, `writerRecord_eq_sequential`, `applyWrites_numeric` |

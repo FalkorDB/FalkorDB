@@ -85,8 +85,8 @@ graph/src/runtime/ops/edge_by_index_scan.rs	EdgeByIndexScanOp::new	82	PROVEN	Ind
 graph/src/runtime/ops/edge_by_index_scan.rs	EdgeByIndexScanOp::evaluate_index_query	120	PROVEN	IndexScan.evalIQ (identical to node version): evalIQ_eq, evalIQ_inList, evalIQ_inList_err
 graph/src/runtime/ops/edge_by_index_scan.rs	EdgeByIndexScanOp::can_utilize_index	279	PROVEN	IndexScan.canUseE: canUseE_spec; InList arm (#2383): canUseE_inListV_eq_or; Point arm (#2527): canUseE_pt
 graph/src/runtime/ops/edge_by_index_scan.rs	is_indexable	282	PROVEN	IndexScan.indexable: canUse_spec, canUseE_spec; point = holds_point_keys(): canUse_point
-graph/src/index/mod.rs	Index::holds_point_keys	1404	PROVEN	(support) IndexScan.indexable (.point → false: the default RediSearch build): canUse_point
-graph/src/index/mod.rs	Index::serves_radius	1416	PROVEN	(support) IndexScan.servesRadius (a non-point centre or a non-number radius is served; else served iff the circle stays inside ±85.05°, pastMercator abstract): canUse_pt
-graph/src/index/mod.rs	Index::radius_m	1439	NOT COVERED	float radius conversion, folded into the abstract IndexScan.pastMercator
-graph/src/index/mod.rs	Index::redisearch_radius	1452	NOT COVERED	float geodesy (radius slack), folded into IndexScan.pastMercator and optimizer_scan's abstract geoHit
+graph/src/index/mod.rs	Index::holds_point_keys	1420	PROVEN	(support) IndexScan.indexable (.point → false: the default RediSearch build): canUse_point
+graph/src/index/mod.rs	Index::serves_radius	1432	PROVEN	(support) IndexScan.servesRadius (a non-point centre or a non-number radius is served; else served iff the circle stays inside ±85.05°, pastMercator abstract): canUse_pt
+graph/src/index/mod.rs	Index::radius_m	1455	NOT COVERED	float radius conversion, folded into the abstract IndexScan.pastMercator
+graph/src/index/mod.rs	search_radius	575	NOT COVERED	float geodesy (radius slack, mul_add; renamed from Index::redisearch_radius, now shared with the geo kind's bounding_rect), folded into IndexScan.pastMercator and optimizer_scan's abstract geoHit
 graph/src/runtime/ops/edge_by_index_scan.rs	EdgeByIndexScanOp::next	328	PROVEN	IndexScan.edgeRow/orient: edgeRow_sound, orient_mem, orient_length (undirected: both orientations, self-loop once, since #3081 ff3d24ba7), scans_stream

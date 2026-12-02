@@ -76,7 +76,8 @@ def indexable : V → Bool
   | _ => false
 
 /-- Whether RediSearch's circle around a point centre reaches past its ±85.05112878° latitude
-limit (`|lat| + degrees(redisearch_radius(r) / 6372797.56) >= 85.05112878`). Float geodesy over
+limit (`|lat| + degrees(search_radius(r) / Point::EARTH_RADIUS) >= GEO_LAT_MAX`, the circle
+`distance()` accepts, on its own 6378140 m sphere, widened by the slack). Float geodesy over
 coordinates `V` does not keep: left abstract. -/
 opaque pastMercator : V → V → Bool
 
