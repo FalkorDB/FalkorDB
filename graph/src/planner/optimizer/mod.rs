@@ -69,7 +69,7 @@ mod utilize_node_by_id;
 use arcstr::ArcStr;
 use std::collections::{HashMap, HashSet};
 
-use orx_tree::{Bfs, DynNode, DynTree, NodeRef};
+use orx_tree::{Bfs, DynNode, DynTree, NodeRef, Traversal};
 
 use crate::{
     graph::graph::Graph,
@@ -79,31 +79,23 @@ use crate::{
 
 use super::IR;
 
-use absorb_edge_filters_into_vlt::absorb_edge_filters_into_vlt;
-use eliminate_true_filters::eliminate_true_filters;
-use fuse_anonymous_traverse::fuse_anonymous_traverse;
-use fuse_optional_traverse::fuse_optional_traverse;
-use push_filters_down::push_filters_down;
-use reduce_bound_edge::reduce_bound_edge;
-use reduce_count::reduce_count;
-use reduce_expand_into::reduce_expand_into;
-use reduce_var_len_path::reduce_var_len_path;
-use reorder_labels::reorder_labels;
-use replace_cartesian_with_hash_join::replace_cartesian_with_hash_join;
-use replace_cartesian_with_index_seek::replace_cartesian_with_index_seek;
-use select_scan_node::select_scan_node;
-use utilize_index::utilize_index;
-use utilize_node_by_id::utilize_node_by_id;
-
-/// Collects all variable IDs referenced in an expression tree.
-pub(crate) fn collect_expr_variables(expr: &DynTree<ExprIR<Variable>>) -> HashSet<u32> {
-    let mut vars = HashSet::new();
-    for idx in expr.root().indices::<Bfs>() {
-        if let ExprIR::Variable(var) = expr.node(idx).data() {
-            vars.insert(var.id);
+impl Optimizer {
+    /// Collects all variable IDs referenced in an expression tree, walking
+    /// with the optimizer's traverser so a pass that calls it per conjunct
+    /// reuses one queue instead of allocating one per call — the reuse
+    /// orx-tree documents for repeated walks (`walk_with`).
+    fn collect_expr_variables(
+        &mut self,
+        expr: &DynTree<ExprIR<Variable>>,
+    ) -> HashSet<u32> {
+        let mut vars = HashSet::new();
+        for data in expr.root().walk_with(&mut self.traverser) {
+            if let ExprIR::Variable(var) = data {
+                vars.insert(var.id);
+            }
         }
+        vars
     }
-    vars
 }
 
 /// Collects the `VarKey` of every variable an expression references.
@@ -219,37 +211,66 @@ pub fn optimize(
         }
         return root;
     }
-    let mut optimized_plan = plan.clone();
+    Optimizer::new(plan.clone()).run(graph, params)
+}
 
-    reduce_count(&mut optimized_plan, graph);
-    reduce_expand_into(&mut optimized_plan);
-    reduce_var_len_path(&mut optimized_plan);
-    eliminate_true_filters(&mut optimized_plan, params);
-    select_scan_node(&mut optimized_plan, graph);
-    push_filters_down(&mut optimized_plan, params);
-    fuse_anonymous_traverse(&mut optimized_plan);
-    replace_cartesian_with_index_seek(&mut optimized_plan, graph, params);
-    replace_cartesian_with_hash_join(&mut optimized_plan);
-    absorb_edge_filters_into_vlt(&mut optimized_plan);
-    // Re-run path reduction: folding an edge-only filter into a
-    // CondVarLenTraverse can remove the last ancestor that consumed the path
-    // alias, so a path kept by the first pass may now be skippable. Safe here
-    // because `ir_references_variable` inspects `ValueHashJoin` keys, the only
-    // path consumer `replace_cartesian_with_hash_join` adds in between.
-    reduce_var_len_path(&mut optimized_plan);
-    utilize_index(&mut optimized_plan, graph);
-    utilize_node_by_id(&mut optimized_plan);
+/// One `optimize()` call: the plan being rewritten and the traverser every
+/// walk reuses. Each pass is a `&mut self` method; the graph and the query
+/// parameters are arguments of the passes that read them, so a unit test can
+/// run a pass that reads neither without a graph.
+struct Optimizer {
+    plan: DynTree<IR>,
+    // orx-tree's `indices::<Bfs>()` / `walk::<Bfs>()` build a fresh traverser,
+    // and so a fresh queue, on every walk, while `indices_with` / `walk_with`
+    // reuse this one's. The passes walk the plan, and every expression they
+    // inspect, many times over, and `optimize()` runs on every execution — a
+    // plan-cache hit included.
+    traverser: Bfs,
+}
 
-    reorder_labels(&mut optimized_plan, graph);
+impl Optimizer {
+    fn new(plan: DynTree<IR>) -> Self {
+        Self {
+            plan,
+            traverser: Traversal.bfs(),
+        }
+    }
 
-    // Runs last so no earlier pass has to reason about optional traverses.
-    fuse_optional_traverse(&mut optimized_plan);
+    fn run(
+        mut self,
+        graph: &Graph,
+        params: &HashMap<String, Value>,
+    ) -> DynTree<IR> {
+        self.reduce_count(graph);
+        self.reduce_expand_into();
+        self.reduce_var_len_path();
+        self.eliminate_true_filters(params);
+        self.select_scan_node(graph);
+        self.push_filters_down(params);
+        self.fuse_anonymous_traverse();
+        self.replace_cartesian_with_index_seek(graph, params);
+        self.replace_cartesian_with_hash_join();
+        self.absorb_edge_filters_into_vlt();
+        // Re-run path reduction: folding an edge-only filter into a
+        // CondVarLenTraverse can remove the last ancestor that consumed the path
+        // alias, so a path kept by the first pass may now be skippable. Safe here
+        // because `ir_references_variable` inspects `ValueHashJoin` keys, the only
+        // path consumer `replace_cartesian_with_hash_join` adds in between.
+        self.reduce_var_len_path();
+        self.utilize_index(graph);
+        self.utilize_node_by_id();
 
-    // After every pass that rebuilds a CondTraverse or moves its ancestors, so
-    // the "does anything read this edge" answer is the final plan's.
-    reduce_bound_edge(&mut optimized_plan);
+        self.reorder_labels(graph);
 
-    optimized_plan
+        // Runs last so no earlier pass has to reason about optional traverses.
+        self.fuse_optional_traverse();
+
+        // After every pass that rebuilds a CondTraverse or moves its ancestors, so
+        // the "does anything read this edge" answer is the final plan's.
+        self.reduce_bound_edge();
+
+        self.plan
+    }
 }
 
 /// The top-level conjuncts of `expr`: the children of an `AND`, or `expr`

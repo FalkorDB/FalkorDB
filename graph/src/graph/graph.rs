@@ -2367,12 +2367,6 @@ impl Graph {
             .release(deleted_nodes, deleted_nodes)
             .map_err(NodeOpError::node)?;
 
-        // After the release, so a refused delete leaves the index untouched too, and before
-        // the teardown below, while the labels and attributes are still readable.
-        #[cfg(feature = "index-falkordb")]
-        docs.native
-            .extend(graph_writes::nodes_deleted(self, deleted_nodes));
-
         // Every removal below is a per-entity tombstone, and every lookup below
         // is a row seek. Nothing here touches an entry that does not belong to a
         // deleted node, so the cost is O(|deleted|) rather than O(graph).
@@ -2418,6 +2412,13 @@ impl Graph {
                 );
             }
         }
+
+        // After the release, so a refused delete leaves the index untouched too, and before
+        // the teardown below, while the attributes are still readable. It takes the pairs just
+        // collected rather than reading each node's labels again.
+        #[cfg(feature = "index-falkordb")]
+        docs.native
+            .extend(graph_writes::nodes_deleted(self, &pairs));
 
         for &DeletedNodeLabel {
             node: node_id,

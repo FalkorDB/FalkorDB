@@ -8,41 +8,46 @@
 use arcstr::ArcStr;
 use std::sync::Arc;
 
-use orx_tree::{Bfs, DynTree, NodeIdx, NodeRef};
+use orx_tree::{NodeIdx, NodeRef};
 
 use crate::{graph::graph::Graph, parser::ast::QueryNode, runtime::orderset::OrderSet};
 
 use super::super::IR;
+use super::Optimizer;
 
-pub fn reorder_labels(
-    plan: &mut DynTree<IR>,
-    graph: &Graph,
-) {
-    let indices: Vec<NodeIdx<_>> = plan.root().indices::<Bfs>().collect();
-    for idx in indices {
-        if let IR::NodeByLabelScan { node } = plan.node(idx).data() {
-            let mut labeled: Vec<(ArcStr, usize)> = node
-                .labels
-                .iter()
-                .map(|l| {
-                    let id = graph.get_label_id(l).map_or(usize::MAX, |lid| lid.0);
-                    (l.clone(), id)
-                })
-                .collect();
-            // Stable sort by id; ties keep input order.
-            labeled.sort_by_key(|(_, id)| *id);
-            let sorted: Vec<ArcStr> = labeled.into_iter().map(|(l, _)| l).collect();
-            let same = sorted.iter().zip(node.labels.iter()).all(|(a, b)| a == b)
-                && sorted.len() == node.labels.len();
-            if same {
-                continue;
+impl Optimizer {
+    pub(super) fn reorder_labels(
+        &mut self,
+        graph: &Graph,
+    ) {
+        let plan = &mut self.plan;
+        let traverser = &mut self.traverser;
+        let indices: Vec<NodeIdx<_>> = plan.root().indices_with(traverser).collect();
+        for idx in indices {
+            if let IR::NodeByLabelScan { node } = plan.node(idx).data() {
+                let mut labeled: Vec<(ArcStr, usize)> = node
+                    .labels
+                    .iter()
+                    .map(|l| {
+                        let id = graph.get_label_id(l).map_or(usize::MAX, |lid| lid.0);
+                        (l.clone(), id)
+                    })
+                    .collect();
+                // Stable sort by id; ties keep input order.
+                labeled.sort_by_key(|(_, id)| *id);
+                let sorted: Vec<ArcStr> = labeled.into_iter().map(|(l, _)| l).collect();
+                let same = sorted.iter().zip(node.labels.iter()).all(|(a, b)| a == b)
+                    && sorted.len() == node.labels.len();
+                if same {
+                    continue;
+                }
+                let new_node = Arc::new(QueryNode::new(
+                    node.alias.clone(),
+                    OrderSet::from_vec(sorted),
+                    node.attrs.clone(),
+                ));
+                *plan.node_mut(idx).data_mut() = IR::NodeByLabelScan { node: new_node };
             }
-            let new_node = Arc::new(QueryNode::new(
-                node.alias.clone(),
-                OrderSet::from_vec(sorted),
-                node.attrs.clone(),
-            ));
-            *plan.node_mut(idx).data_mut() = IR::NodeByLabelScan { node: new_node };
         }
     }
 }
