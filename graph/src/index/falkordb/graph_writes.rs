@@ -52,20 +52,21 @@ use super::versioned::IndexId;
 struct Staging<'g> {
     g: &'g Graph,
     entity: EntityType,
-    /// Per label or type id: 0 not asked yet, 1 no column, 2 some column.
-    indexed: RefCell<Vec<u8>>,
+    /// The answer for each label or type id this call has asked about: a handful per write,
+    /// whatever ids the schema has reached.
+    indexed: RefCell<FxHashMap<usize, bool>>,
     changes: IndexChanges,
 }
 
 impl<'g> Staging<'g> {
-    const fn new(
+    fn new(
         g: &'g Graph,
         entity: EntityType,
     ) -> Self {
         Self {
             g,
             entity,
-            indexed: RefCell::new(Vec::new()),
+            indexed: RefCell::new(FxHashMap::default()),
             changes: IndexChanges::new(entity),
         }
     }
@@ -75,22 +76,15 @@ impl<'g> Staging<'g> {
         &self,
         id: usize,
     ) -> bool {
-        let mut known = self.indexed.borrow_mut();
-        if let Some(&answer @ 1..) = known.get(id) {
-            return answer == 2;
-        }
-        let names = match self.entity {
-            EntityType::Node => self.g.get_labels(),
-            EntityType::Relationship => self.g.get_types(),
-        };
-        let indexed = names
-            .get(id)
-            .is_some_and(|name| self.g.falkordb_index.label_indexed(self.entity, name));
-        if known.len() <= id {
-            known.resize(id + 1, 0);
-        }
-        known[id] = if indexed { 2 } else { 1 };
-        indexed
+        *self.indexed.borrow_mut().entry(id).or_insert_with(|| {
+            let names = match self.entity {
+                EntityType::Node => self.g.get_labels(),
+                EntityType::Relationship => self.g.get_types(),
+            };
+            names
+                .get(id)
+                .is_some_and(|name| self.g.falkordb_index.label_indexed(self.entity, name))
+        })
     }
 
     /// The name of label or type `id`.
