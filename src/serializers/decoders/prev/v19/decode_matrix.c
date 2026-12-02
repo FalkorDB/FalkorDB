@@ -502,6 +502,11 @@ void RdbLoadLblsMatrix_v19
 
 	Delta_Matrix lbl = Graph_GetNodeLabelMatrix(g);
 
-	// nodes x labels: only the rows count nodes, the label columns are kept
-	_Decode_Delta_Matrix(rdb, lbl, Graph_RequiredMatrixDim (g), GrB_INDEX_MAX);
+	// nodes x labels: the rows count nodes, the columns are label ids. a column
+	// axis longer than both the node capacity (the dimension C gives this
+	// matrix) and the label count holds nothing, so it is cut like a node axis,
+	// but never below the label count, or the labels past it would be lost
+	GrB_Index n = Graph_RequiredMatrixDim (g) ;
+	GrB_Index labels = Graph_LabelTypeCount (g) ;
+	_Decode_Delta_Matrix(rdb, lbl, n, n > labels ? n : labels);
 }
