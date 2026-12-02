@@ -517,3 +517,53 @@ class test_encode_decode(FlowTestsBase):
         self.graph.query("MATCH (a:A {v: 0}) CREATE (a)-[:R]->(:B {v: 9})")
         res = self.graph.query("MATCH (:A {v: 0})-[:R]->(b:B) RETURN b.v ORDER BY b.v")
         self.env.assertEquals(res.result_set, [[1], [9]])
+
+    def test_20_load_matrices_smaller_than_the_node_capacity(self):
+        # The opposite of test_19: a dump whose matrices are shorter than the
+        # loader's node capacity. They are left alone at load, and grown to the
+        # capacity the first time a query or a write needs them, so the graph
+        # must answer the same before and after it outgrows the dimension it
+        # was loaded with.
+        self.redis_con.flushall()
+        self.env.stop()
+
+        self.env, self.db = Env(
+            moduleArgs="NODE_CREATION_BUFFER 128", enableDebugCommand=True
+        )
+        writer = self.env.getConnection()
+        writer_graph = self.db.select_graph("undersized")
+        writer_graph.query(
+            "CREATE (:A {v: 0})-[:R]->(:B {v: 1}), (:A {v: 2})-[:R]->(:B {v: 3})"
+        )
+        payload = writer.dump("undersized")
+        # flush before stopping: a graph still in the keyspace at shutdown is
+        # reported as a leak by the sanitizer build
+        writer.flushall()
+        self.env.stop()
+
+        # the loader's capacity is a 16384-node block, the dump's matrices 128
+        self.env, self.db = Env(
+            moduleArgs="NODE_CREATION_BUFFER 16384", enableDebugCommand=True
+        )
+        self.redis_con = self.env.getConnection()
+        self.redis_con.restore("undersized", 0, payload)
+        self.graph = self.db.select_graph("undersized")
+
+        queries = (
+            ("MATCH (a:A)-[:R]->(b:B) RETURN a.v, b.v ORDER BY a.v", [[0, 1], [2, 3]]),
+            ("MATCH (a:A)-[]->(b) RETURN a.v, b.v ORDER BY a.v", [[0, 1], [2, 3]]),
+            ("MATCH (b:B)<-[:R]-(a:A) RETURN a.v, b.v ORDER BY a.v", [[0, 1], [2, 3]]),
+        )
+        for query, expected in queries:
+            self.env.assertEquals(self.graph.query(query).result_set, expected)
+
+        # grow well past the dimension the matrices were loaded with, then
+        # connect a node from each side of it
+        self.graph.query("UNWIND range(1, 40000) AS i CREATE (:A {v: 100000 + i})")
+        self.graph.query(
+            "MATCH (a:A {v: 140000}), (b:B {v: 1}) CREATE (a)-[:R]->(b)"
+        )
+        for query, expected in queries:
+            self.env.assertEquals(self.graph.query(query).result_set[:2], expected)
+        res = self.graph.query("MATCH (:A)-[e:R]->(:B {v: 1}) RETURN count(e)")
+        self.env.assertEquals(res.result_set, [[2]])
