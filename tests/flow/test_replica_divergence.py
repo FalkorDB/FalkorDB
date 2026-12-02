@@ -434,6 +434,19 @@ class testMidStreamRefusal():
                                  enableDebugCommand=True,
                                  moduleArgs='EFFECTS_THRESHOLD 0 EFFECTS_VERSION 3')
 
+        # THIS CLASS READS THE REPLICA'S LOG, so a run that writes no log file
+        # cannot produce the evidence and is skipped rather than failed. The
+        # condition is RLTest's own, not a guess: redis_std.py:217 passes
+        # --logfile only when outputFilesFormat is set and noCatch is false,
+        # and noLog redirects it to /dev/null outright. Running with -s /
+        # --no-output-catch is therefore a complete answer to "why did this
+        # skip", and distinguishes it from the log being there and silent,
+        # which _replica_log still raises on.
+        runner = self.env.envRunner
+        if (getattr(runner, "noLog", False) or getattr(runner, "noCatch", False)
+                or getattr(runner, "outputFilesFormat", None) is None):
+            Environment.skip(None)
+
     @staticmethod
     def _replica_log(env):
         """Every slave log in this env's log dir, concatenated.
@@ -449,6 +462,26 @@ class testMidStreamRefusal():
                 with open(os.path.join(env.logDir, name),
                           errors="replace") as f:
                     parts.append(f.read())
+
+        # AND SAY SO WHEN THERE ARE NONE, rather than returning "". The
+        # docstring above promises this helper distinguishes "the line is not
+        # there" from "I looked in the wrong file", and returning an empty
+        # string for an empty directory breaks that promise in the quietest
+        # possible way: the caller's regex finds nothing and reports that the
+        # payload was never refused.
+        #
+        # It is reachable. RLTest only passes --logfile when outputFilesFormat
+        # is set AND noCatch is false (redis_std.py:217), so a run with output
+        # catching off writes .rdb files and no .log files at all, and every
+        # assertion here then fails for a reason that has nothing to do with
+        # the engine.
+        if not parts:
+            raise AssertionError(
+                    f"no slave '*.log' files in {env.logDir} -- this run wrote "
+                    f"no replica log, so nothing below is evidence about the "
+                    f"applier. Re-run with RLTest output catching ON (no -s / "
+                    f"--no-output-catch).")
+
         return "\n".join(parts)
 
     def test_partial_apply_still_reaches_the_guard(self):
@@ -583,6 +616,14 @@ class testMidStreamRefusal():
         # (3) the repair worked. Deliberately last and deliberately weakest:
         # a resync converges whether or not the mechanism under test did
         # anything, so this confirms the outcome and cannot establish the cause
+        #
+        # WAIT first. sync_full rises when the master STARTS the full sync, and
+        # connected_slaves is already non-zero by then, so the loop above can
+        # fall through while the replica is still loading the RDB. Reading it
+        # in that window answers -LOADING, which redis-py raises, failing this
+        # test for a reason that is not the one it is about.
+        master.execute_command("WAIT", "1", "5000")
+
         expected = master_graph.query(
             "MATCH (n) RETURN labels(n), n.v ORDER BY id(n)").result_set
         actual = replica_graph.ro_query(
