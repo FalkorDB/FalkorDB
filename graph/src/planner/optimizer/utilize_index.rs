@@ -92,8 +92,7 @@ type Scan<T> = Option<(T, ArcStr, IndexQuery<QueryExpr<Variable>>)>;
 /// Shared interface for the two pattern kinds that can back an index
 /// scan (node labels and relationship types). Every kind-specific
 /// decision in the utilization passes — which IR variant to match,
-/// which IR variant to emit, which indexer to query, and whether
-/// function-based predicates like `distance()` are supported — lives
+/// which IR variant to emit, and which indexer to query — lives
 /// here so the passes themselves are uniform.
 trait IndexSubject: Clone {
     /// Kind-specific metadata threaded through a rewrite: `()` for
@@ -113,19 +112,6 @@ trait IndexSubject: Clone {
         attr: &ArcStr,
         ty: IndexType,
     ) -> bool;
-
-    /// Subject-specific hook for function-based predicates. Node impl
-    /// delegates to `try_distance_index_scan`; edge impl returns `None`
-    /// (no edge-distance path is exercised today).
-    fn try_func_scan(
-        optimizer: &mut Optimizer,
-        subject: &Self,
-        attr: &ArcStr,
-        filter: &DynTree<ExprIR<Variable>>,
-        attr_side: NodeIdx<Dyn<ExprIR<Variable>>>,
-        constant_node: DynTree<ExprIR<Variable>>,
-        label: ArcStr,
-    ) -> Scan<Self>;
 
     /// Recognize the IR variant that's a candidate for an index scan
     /// (`NodeByLabelScan` for nodes, `CondTraverse` for edges). Returns
@@ -167,17 +153,6 @@ impl IndexSubject for Arc<QueryNode<ArcStr, Variable>> {
         ty: IndexType,
     ) -> bool {
         graph.is_indexed(label, attr, &ty)
-    }
-    fn try_func_scan(
-        optimizer: &mut Optimizer,
-        subject: &Self,
-        attr: &ArcStr,
-        filter: &DynTree<ExprIR<Variable>>,
-        attr_side: NodeIdx<Dyn<ExprIR<Variable>>>,
-        constant_node: DynTree<ExprIR<Variable>>,
-        label: ArcStr,
-    ) -> Scan<Self> {
-        optimizer.try_distance_index_scan(subject, attr, filter, attr_side, constant_node, label)
     }
     fn match_scan_source(ir: &IR) -> Option<(Self, Self::Metadata)> {
         let IR::NodeByLabelScan { node } = ir else {
@@ -235,17 +210,6 @@ impl IndexSubject for Arc<QueryRelationship<ArcStr, ArcStr, Variable>> {
         ty: IndexType,
     ) -> bool {
         graph.is_edge_indexed(label, attr, &ty)
-    }
-    fn try_func_scan(
-        _optimizer: &mut Optimizer,
-        _subject: &Self,
-        _attr: &ArcStr,
-        _filter: &DynTree<ExprIR<Variable>>,
-        _attr_side: NodeIdx<Dyn<ExprIR<Variable>>>,
-        _constant_node: DynTree<ExprIR<Variable>>,
-        _label: ArcStr,
-    ) -> Scan<Self> {
-        None
     }
     fn match_scan_source(ir: &IR) -> Option<(Self, Self::Metadata)> {
         let IR::CondTraverse {
@@ -447,16 +411,22 @@ impl Optimizer {
         }
     }
 
-    /// Builds an index scan for a distance filter (e.g. `distance(n.loc, point(...)) < 100`).
-    fn try_distance_index_scan(
+    /// Builds an index scan for a distance filter (e.g. `distance(n.loc, point(...)) < 100`),
+    /// for a node label or a relationship type alike.
+    ///
+    /// The argument read from the index must be the subject's property itself. An expression
+    /// over it (`distance(coalesce(n.loc, p), c) < r`) can be near the centre where the property
+    /// is not, or where the entity has none, and the index holds only the property: those rows
+    /// would be lost, and the retained filter cannot add them back.
+    fn try_distance_index_scan<T: IndexSubject>(
         &mut self,
-        node: &Arc<QueryNode<ArcStr, Variable>>,
+        subject: &T,
         attr: &ArcStr,
         filter: &DynTree<ExprIR<Variable>>,
         attribute_side: NodeIdx<Dyn<ExprIR<Variable>>>,
         constant_node: DynTree<ExprIR<Variable>>,
         label: ArcStr,
-    ) -> Scan<Arc<QueryNode<ArcStr, Variable>>> {
+    ) -> Scan<T> {
         let operand = filter.root().data();
         // distance() must be on the "less than" side of the comparison:
         // distance(...) < x  or  distance(...) <= x  (attribute_side == child(0))
@@ -480,24 +450,34 @@ impl Optimizer {
             self.extract_attribute_from_subtree(filter, child_0_idx),
             self.extract_attribute_from_subtree(filter, child_1_idx),
         ) {
-            (Some(_), None) => Some((
-                node.clone(),
-                label,
-                IndexQuery::Point {
-                    key: attr.clone(),
-                    point: Arc::new(filter.node(child_1_idx).clone_as_tree()),
-                    radius: Arc::new(constant_node),
-                },
-            )),
-            (None, Some(_)) => Some((
-                node.clone(),
-                label,
-                IndexQuery::Point {
-                    key: attr.clone(),
-                    point: Arc::new(filter.node(child_0_idx).clone_as_tree()),
-                    radius: Arc::new(constant_node),
-                },
-            )),
+            (Some(_), None)
+                if bare_property_of(filter, child_0_idx, subject.alias()).as_ref()
+                    == Some(attr) =>
+            {
+                Some((
+                    subject.clone(),
+                    label,
+                    IndexQuery::Point {
+                        key: attr.clone(),
+                        point: Arc::new(filter.node(child_1_idx).clone_as_tree()),
+                        radius: Arc::new(constant_node),
+                    },
+                ))
+            }
+            (None, Some(_))
+                if bare_property_of(filter, child_1_idx, subject.alias()).as_ref()
+                    == Some(attr) =>
+            {
+                Some((
+                    subject.clone(),
+                    label,
+                    IndexQuery::Point {
+                        key: attr.clone(),
+                        point: Arc::new(filter.node(child_0_idx).clone_as_tree()),
+                        radius: Arc::new(constant_node),
+                    },
+                ))
+            }
             _ => None,
         }
     }
@@ -720,8 +700,7 @@ impl Optimizer {
         match filter.node(attr_side).data() {
             ExprIR::FuncInvocation(func) if func.name.as_str() == "distance" => {
                 let constant_node = filter.node(constant_side).clone_as_tree();
-                T::try_func_scan(
-                    self,
+                self.try_distance_index_scan(
                     subject,
                     &attr,
                     filter,

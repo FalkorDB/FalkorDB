@@ -1752,6 +1752,128 @@ class testIndexScanFlow():
             self.env.assertEqual(g.query(q).result_set, [[count]], message=q)
         g.delete()
 
+    def test_48_point_predicates_match_a_scan(self):
+        # Every point predicate the index serves must return what a scan
+        # does: a point range (answered with every point, the filter narrows
+        # it), a zero radius (the centre itself), a point inside an IN list,
+        # and a NULL centre or radius (no rows, not an error).
+        queries = [
+            "MATCH (n:L) WHERE n.loc > point({latitude: 2, longitude: 2}) RETURN n.loc ORDER BY n.loc.latitude",
+            "MATCH (n:L) WHERE distance(n.loc, point({latitude: 1, longitude: 1})) <= 0 RETURN n.loc",
+            "MATCH (n:L) WHERE n.loc IN [1, point({latitude: 5, longitude: 5})] RETURN n.loc ORDER BY toString(n.loc)",
+            "MATCH (n:L) WHERE distance(n.loc, null) < 100 RETURN n.loc",
+            "MATCH (n:L) WHERE distance(n.loc, point({latitude: 1, longitude: 1})) < null RETURN n.loc",
+        ]
+        # Points only: `distance()` over a non-point is a type error, with or
+        # without the index. The `1` in the IN list still has to reach the
+        # index beside the point.
+        create = ("CREATE (:L {loc: point({latitude: 1, longitude: 1})}), "
+                  "(:L {loc: point({latitude: 5, longitude: 5})})")
+
+        truth = self.db.select_graph('point_predicates_scan')
+        truth.query(create)
+        expected = [truth.query(q).result_set for q in queries]
+        truth.delete()
+
+        g = self.db.select_graph('point_predicates_index')
+        g.create_node_range_index('L', 'loc')
+        wait_for_indices_to_sync(g)
+        g.query(create)
+        # Only the native index is held to this: RediSearch still drops a
+        # point from an IN list and misses a point range.
+        try:
+            g.query("MATCH (n:L) WHERE n.loc = 1 OR n.loc > 7 RETURN n")
+            g.delete()
+            return
+        except ResponseError as e:
+            self.env.assertContains("native index cannot serve", str(e))
+        for q, want in zip(queries, expected):
+            self.env.assertContains('Node By Index Scan', str(g.explain(q)), message=q)
+            self.env.assertEqual(g.query(q).result_set, want, message=q)
+        g.delete()
+
+        # An IN list holding a member no kind holds (a date) beside a point must
+        # not lose the date's rows: the list is kept whole and the query scans.
+        q = ("MATCH (n:D) WHERE n.v IN [point({latitude: 5, longitude: 5}), "
+             "date('2020-01-01')] RETURN toString(n.v) ORDER BY toString(n.v)")
+        create = ("CREATE (:D {v: point({latitude: 5, longitude: 5})}), "
+                  "(:D {v: date('2020-01-01')}), (:D {v: 3})")
+        truth = self.db.select_graph('point_date_in_scan')
+        truth.query(create)
+        want = truth.query(q).result_set
+        truth.delete()
+        self.env.assertEqual(len(want), 2)
+        g = self.db.select_graph('point_date_in_index')
+        g.create_node_range_index('D', 'v')
+        wait_for_indices_to_sync(g)
+        g.query(create)
+        self.env.assertEqual(g.query(q).result_set, want, message=q)
+        g.delete()
+
+    def test_49_point_predicates_match_a_scan_on_either_build(self):
+        # Every point predicate on an indexed label answers what a scan does,
+        # on the RediSearch build and the native one alike: a point equality
+        # or range (RediSearch holds no point keys, so it scans there), a
+        # distance over an expression of the property (only the property
+        # itself is read from the index), a circle reaching past RediSearch's
+        # latitude range (|lat| > 85.05), and a radius below RediSearch's
+        # cell size.
+        create = ("CREATE (:L {i: 0, loc: point({latitude: 1, longitude: 1})}), "
+                  "(:L {i: 1, loc: point({latitude: 5, longitude: 5})}), "
+                  "(:L {i: 2, loc: point({latitude: 89, longitude: 10})}), "
+                  "(:L {i: 3, loc: point({latitude: -88, longitude: 10})}), "
+                  "(:L {i: 4})")
+        origin = "point({latitude: 0, longitude: 0})"
+        queries = [
+            "MATCH (n:L) WHERE n.loc = point({latitude: 1, longitude: 1}) RETURN n.i",
+            "WITH point({latitude: 1, longitude: 1}) AS p MATCH (n:L) WHERE n.loc = p RETURN n.i",
+            "MATCH (n:L) WHERE n.loc < point({latitude: 2, longitude: 2}) RETURN n.i",
+            f"MATCH (n:L) WHERE distance(coalesce(n.loc, {origin}), {origin}) < 100 RETURN n.i",
+            "MATCH (n:L) WHERE distance(n.loc, point({latitude: 89, longitude: 10})) < 1000 RETURN n.i",
+            "MATCH (n:L) WHERE distance(n.loc, point({latitude: -88, longitude: 10})) < 1000 RETURN n.i",
+            "MATCH (n:L) WHERE distance(n.loc, point({latitude: 1, longitude: 1})) < 0.0001 RETURN n.i",
+        ]
+        g = self.db.select_graph('point_predicates_either_build')
+        g.query(create)
+        expected = [g.query(q).result_set for q in queries]
+        for q, e in zip(queries, expected):
+            self.env.assertEqual(len(e), 1, message=q)
+        g.create_node_range_index('L', 'loc')
+        wait_for_indices_to_sync(g)
+        for q, want in zip(queries, expected):
+            self.env.assertEqual(g.query(q).result_set, want, message=q)
+        g.delete()
+
+    def test_50_range_index_after_a_fulltext_index_on_the_same_property(self):
+        # A full-text index created on a property before its range index must
+        # not capture the range queries. On the RediSearch build both are
+        # fields of one index, and every range-family query used to take the
+        # property's first field, the full-text one, and match nothing
+        # (W4-index-1): equality, ranges, IN and distance() all returned [].
+        g = self.db.select_graph('range_after_fulltext')
+        g.query("UNWIND range(0, 9) AS i CREATE (:L {s: 'v' + toString(i), n: i, "
+                "loc: point({latitude: 1.0 + i * 0.001, longitude: 2.0})})")
+        origin = "point({latitude: 1.0, longitude: 2.0})"
+        queries = [
+            "MATCH (x:L) WHERE x.s = 'v3' RETURN x.n ORDER BY x.n",
+            "MATCH (x:L) WHERE x.s > 'v7' RETURN x.n ORDER BY x.n",
+            "MATCH (x:L) WHERE x.n >= 8 RETURN x.n ORDER BY x.n",
+            "MATCH (x:L {n: 4}) RETURN x.n",
+            "MATCH (x:L) WHERE x.s IN ['v1', 'v2'] RETURN x.n ORDER BY x.n",
+            f"MATCH (x:L) WHERE distance(x.loc, {origin}) < 500 RETURN x.n ORDER BY x.n",
+            f"MATCH (x:L) WHERE x.loc = {origin} RETURN x.n",
+        ]
+        expected = [g.query(q).result_set for q in queries]
+        for q, e in zip(queries, expected):
+            self.env.assertGreater(len(e), 0, message=q)
+        g.query("CREATE FULLTEXT INDEX FOR (x:L) ON (x.s, x.n, x.loc)")
+        g.create_node_range_index('L', 's', 'n', 'loc')
+        wait_for_indices_to_sync(g)
+        for q, want in zip(queries, expected):
+            self.env.assertIn("Index Scan", str(g.explain(q)), message=q)
+            self.env.assertEqual(g.query(q).result_set, want, message=q)
+        g.delete()
+
     def test_36_scalar_array_scalar_round_trip(self):
         # A property changing kind — scalar -> array -> scalar — must re-index
         # cleanly each time.

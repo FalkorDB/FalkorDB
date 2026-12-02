@@ -4,7 +4,7 @@
 use rustc_hash::FxHashSet;
 
 use super::data_structures::cow_btree::StrRanges;
-use super::numeric::{TreeIter, UnionIter};
+use super::numeric::{TreeIter, UnionIter, WindowIter};
 
 /// Lazy iterator of matching entity ids.
 ///
@@ -19,6 +19,8 @@ use super::numeric::{TreeIter, UnionIter};
 pub enum DocIter {
     One(TreeIter),
     Many(UnionIter),
+    /// A cursor per key window, chained: a geo cell cover.
+    Windows(WindowIter),
     /// An already-materialised doc set — an intersection, which cannot be produced lazily from
     /// value-ordered streams. Distinct by construction.
     Set(std::collections::hash_set::IntoIter<u64>),
@@ -38,6 +40,7 @@ impl Iterator for DocIter {
         match self {
             Self::One(it) => it.next(),
             Self::Many(it) => it.next(),
+            Self::Windows(it) => it.next(),
             Self::Set(it) => it.next(),
             Self::Distinct(it) => it.next(),
             Self::Strings(it) => it.next(),

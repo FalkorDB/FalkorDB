@@ -70,8 +70,8 @@ graph/src/runtime/eval.rs	ExprEval::eval_shortest_path	1407	PROVEN	EvalSP.evalSP
 graph/src/runtime/eval.rs	ExprEval::bfs_shortest_path	1492	PROVEN	BidirBfs.bspNodes (bidirectional level-synchronised BFS, maps as newest-first lists, fuelled loop): bspNodes_spec (src = dst gives Null; otherwise Null only when no walk of <= max_level edges exists: the stop rule is complete; a returned node list is the node sequence of a SHORTEST walk src->dst along the forward rows, <= max_level long, distinct nodes) from bbLoop_spec (invariants: both sides' seen sets = nodes within their depth, frontiers = exact depth, disjoint until the first meeting, expand_spec/step_gen, meet_min = min other-side depth in the final level gives the true distance); BspWire.bfsSV_spec adds the min_hops filter. Scope: the backward rows are the converse of the forward rows (hrv1/hrv2: a property of the matrices NeighborIter reads); the post-hoc relationship lookup (get_src_dest_relationships) is not modelled, only the node sequence
 graph/src/runtime/ops/node_by_index_scan.rs	NodeByIndexScanOp::new	59	PROVEN	IndexScan.IxSt.new/extraLabels: ixNew_spec
 graph/src/runtime/ops/node_by_index_scan.rs	NodeByIndexScanOp::evaluate_index_query	101	PROVEN	IndexScan.evalIQ: evalIQ_eq, evalIQ_inList (one InList since #2383), evalIQ_inList_err (W2-index-3, still open)
-graph/src/runtime/ops/node_by_index_scan.rs	NodeByIndexScanOp::can_utilize_index	254	PROVEN	IndexScan.canUse: canUse_spec, canUseL_iff; InList arm (#2383): canUse_inListV_eq_or, canUse_inListV_empty, canUse_inList_nonlist
-graph/src/runtime/ops/node_by_index_scan.rs	is_indexable	257	PROVEN	IndexScan.indexable/losesPrecision: canUse_spec
+graph/src/runtime/ops/node_by_index_scan.rs	NodeByIndexScanOp::can_utilize_index	264	PROVEN	IndexScan.canUse: canUse_spec, canUseL_iff; InList arm (#2383): canUse_inListV_eq_or, canUse_inListV_empty, canUse_inList_nonlist; point arms (#2527): canUse_pt (a radius is served iff servesRadius), canUse_point
+graph/src/runtime/ops/node_by_index_scan.rs	is_indexable	267	PROVEN	IndexScan.indexable/losesPrecision: canUse_spec; a point is holds_point_keys() = false in the RediSearch build: canUse_point
 graph/src/runtime/ops/node_by_vector_scan.rs	NodeByVectorScanOp::new	48	PROVEN	IndexScan.VecSt.new: vecNew_spec
 graph/src/runtime/ops/node_by_vector_scan.rs	NodeByVectorScanOp::next	84	PROVEN	IndexScan.vecRow: vecRow_spec, scans_stream
 graph/src/runtime/ops/node_by_vector_scan.rs	eval_vector_args	121	PROVEN	IndexScan.vecArgs: vecArgs_ok, vecArgs_bad_k
@@ -81,8 +81,12 @@ graph/src/runtime/ops/edge_by_fulltext_scan.rs	EdgeByFulltextScanOp::new	47	PROV
 graph/src/runtime/ops/edge_by_fulltext_scan.rs	EdgeByFulltextScanOp::next	78	PROVEN	IndexScan.ftArgs (fulltext index = FFI): ftArgs_spec, ftArgs_ok_iff, ftArgs_nonstring_empty, scans_stream
 graph/src/runtime/ops/edge_by_vector_scan.rs	EdgeByVectorScanOp::new	40	PROVEN	IndexScan.ftNew/VecSt.new: ftNew_spec
 graph/src/runtime/ops/edge_by_vector_scan.rs	EdgeByVectorScanOp::next	75	PROVEN	IndexScan.edgeVecRow/vecArgs: edgeVecRow_spec, vecArgs_ok
-graph/src/runtime/ops/edge_by_index_scan.rs	EdgeByIndexScanOp::new	81	PROVEN	IndexScan.edgeIxNew: edgeIxNew_spec
-graph/src/runtime/ops/edge_by_index_scan.rs	EdgeByIndexScanOp::evaluate_index_query	119	PROVEN	IndexScan.evalIQ (identical to node version): evalIQ_eq, evalIQ_inList, evalIQ_inList_err
-graph/src/runtime/ops/edge_by_index_scan.rs	EdgeByIndexScanOp::can_utilize_index	268	PROVEN	IndexScan.canUseE: canUseE_spec; InList arm (#2383): canUseE_inListV_eq_or
-graph/src/runtime/ops/edge_by_index_scan.rs	is_indexable	271	PROVEN	IndexScan.indexable: canUse_spec, canUseE_spec
-graph/src/runtime/ops/edge_by_index_scan.rs	EdgeByIndexScanOp::next	319	PROVEN	IndexScan.edgeRow/orient: edgeRow_sound, orient_mem, orient_length (undirected: both orientations, self-loop once, since #3081 ff3d24ba7), scans_stream
+graph/src/runtime/ops/edge_by_index_scan.rs	EdgeByIndexScanOp::new	82	PROVEN	IndexScan.edgeIxNew: edgeIxNew_spec
+graph/src/runtime/ops/edge_by_index_scan.rs	EdgeByIndexScanOp::evaluate_index_query	120	PROVEN	IndexScan.evalIQ (identical to node version): evalIQ_eq, evalIQ_inList, evalIQ_inList_err
+graph/src/runtime/ops/edge_by_index_scan.rs	EdgeByIndexScanOp::can_utilize_index	279	PROVEN	IndexScan.canUseE: canUseE_spec; InList arm (#2383): canUseE_inListV_eq_or; Point arm (#2527): canUseE_pt
+graph/src/runtime/ops/edge_by_index_scan.rs	is_indexable	282	PROVEN	IndexScan.indexable: canUse_spec, canUseE_spec; point = holds_point_keys(): canUse_point
+graph/src/index/mod.rs	Index::holds_point_keys	1420	PROVEN	(support) IndexScan.indexable (.point → false: the default RediSearch build): canUse_point
+graph/src/index/mod.rs	Index::serves_radius	1432	PROVEN	(support) IndexScan.servesRadius (a non-point centre or a non-number radius is served; else served iff the circle stays inside ±85.05°, pastMercator abstract): canUse_pt
+graph/src/index/mod.rs	Index::radius_m	1455	NOT COVERED	float radius conversion, folded into the abstract IndexScan.pastMercator
+graph/src/index/mod.rs	search_radius	575	NOT COVERED	float geodesy (radius slack, mul_add; renamed from Index::redisearch_radius, now shared with the geo kind's bounding_rect), folded into IndexScan.pastMercator and optimizer_scan's abstract geoHit
+graph/src/runtime/ops/edge_by_index_scan.rs	EdgeByIndexScanOp::next	328	PROVEN	IndexScan.edgeRow/orient: edgeRow_sound, orient_mem, orient_length (undirected: both orientations, self-loop once, since #3081 ff3d24ba7), scans_stream
