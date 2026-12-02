@@ -217,7 +217,7 @@ pub enum IndexQuery<T> {
     },
 }
 
-impl IndexQuery<Value> {
+impl<T> IndexQuery<T> {
     /// Every attribute name the query reads, so a scan can resolve each to its id once rather than
     /// once per row.
     pub fn keys(
@@ -241,7 +241,9 @@ impl IndexQuery<Value> {
             }
         }
     }
+}
 
+impl IndexQuery<Value> {
     /// Whether an entity whose attributes `get` reads satisfies this query, by the same rules the
     /// `Filter` it was pushed down from applies: Cypher `=`, `<`/`<=`, `IN` and `distance()`. A
     /// comparison that is `null` (a missing attribute, disjoint types, NaN) does not hold.

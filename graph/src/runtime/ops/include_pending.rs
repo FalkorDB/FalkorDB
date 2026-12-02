@@ -21,8 +21,16 @@ use crate::runtime::{
     runtime::Runtime,
     value::Value,
 };
-use orx_tree::{Dyn, NodeIdx};
+use orx_tree::{Dyn, NodeIdx, NodeRef};
 use roaring::RoaringTreemap;
+
+/// What the scan [`IncludePendingOp`] wraps reads from the committed graph: see
+/// [`IncludePendingOp::committed_reads`].
+enum CommittedReads {
+    Nothing,
+    Keys(Vec<ArcStr>),
+    IndexedColumns,
+}
 
 pub struct IncludePendingOp<'a> {
     pub(crate) runtime: &'a Runtime<'a>,
@@ -102,15 +110,18 @@ impl<'a> IncludePendingOp<'a> {
 
         let pending_nodes = if label_ids.len() == self.node_pattern.labels.len() {
             // A committed node whose attributes were set earlier in the query is a candidate only
-            // when one of them is indexed under a pattern label: otherwise the index hit for it
-            // is not stale.
+            // when the wrapped scan reads one of them from the committed graph: otherwise the scan
+            // either returns it anyway or never could.
+            let read = self.committed_reads();
             let labels = &self.node_pattern.labels;
             pending.get_pending_nodes_with_labels(&label_ids, &g, |attrs| {
                 attrs.iter().any(|(attr, _)| {
-                    g.node_attr_name(*attr).is_some_and(|name| {
-                        labels.iter().any(|label| {
+                    g.node_attr_name(*attr).is_some_and(|name| match &read {
+                        CommittedReads::Nothing => false,
+                        CommittedReads::Keys(keys) => keys.contains(&name),
+                        CommittedReads::IndexedColumns => labels.iter().any(|label| {
                             g.falkordb_index.has_column(EntityType::Node, label, &name)
-                        })
+                        }),
                     })
                 })
             })
@@ -122,6 +133,26 @@ impl<'a> IncludePendingOp<'a> {
         drop(g);
 
         self.extra_nodes = pending_nodes;
+    }
+
+    /// The attributes the wrapped scan reads from the committed graph, where a staged write makes
+    /// it miss a node: an index scan's query keys. A label or all-node scan reads none (it returns
+    /// every node the pattern's labels hold, whatever its attributes). Any other scan is assumed to
+    /// read every indexed column.
+    fn committed_reads(&self) -> CommittedReads {
+        let node = self.runtime.plan.node(self.idx);
+        if node.num_children() != 1 {
+            return CommittedReads::IndexedColumns;
+        }
+        match node.child(0).data() {
+            IR::NodeByIndexScan { query, .. } => {
+                let mut keys = Vec::new();
+                query.keys(&mut keys);
+                CommittedReads::Keys(keys)
+            }
+            IR::NodeByLabelScan { .. } | IR::AllNodeScan(_) => CommittedReads::Nothing,
+            _ => CommittedReads::IndexedColumns,
+        }
     }
 
     /// Emit a batch from pending_extra nodes.

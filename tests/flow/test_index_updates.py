@@ -559,6 +559,38 @@ class testIndexUpdatesFlow(FlowTestsBase):
         self.env.assertEqual(actual, expected)
         self.env.assertEqual(expected[2], [[1]])
 
+    def test20_merge_after_set_enumerates_only_the_columns_it_scans(self):
+        # A node SET earlier in the query is re-offered to a later MERGE's index scan only when the
+        # scan looks it up by an attribute that was written: its committed value there is stale.
+        # A write to another indexed attribute leaves the lookup right, and re-offering every such
+        # node to every MERGE row made the batch quadratic.
+        n = 50
+        queries = [
+            f"UNWIND range(1, {n}) AS i MATCH (n:PK {{id: i}}) SET n.v = n.v + 1 "
+            "MERGE (m:PK {id: i}) RETURN count(m), sum(m.v)",
+            "MATCH (n:PK {id: 1}) SET n.id = 100 MERGE (m:PK {id: 100}) RETURN count(m)",
+            "MATCH (n:PK) RETURN count(n), sum(n.v)",
+        ]
+        data = f"UNWIND range(1, {n}) AS i CREATE (:PK {{id: i, v: 0}})"
+        results = []
+        for indexed in (False, True):
+            g = self.db.select_graph(f'merge_after_set_{indexed}')
+            if indexed:
+                create_node_range_index(g, 'PK', 'id', sync=True)
+                create_node_range_index(g, 'PK', 'v', sync=True)
+            g.query(data)
+            if indexed:
+                # One record per MERGE row, not one per row per updated node.
+                pending = g.profile(queries[0]).collect_operations("Include Pending")
+                self.env.assertEqual([op.records_produced for op in pending], [n])
+            else:
+                g.query(queries[0])
+            results.append([g.query(q).result_set for q in queries])
+            g.delete()
+        self.env.assertEqual(results[1], results[0])
+        # No MERGE created a node: each matched the one SET before it.
+        self.env.assertEqual(results[0][2][0][0], n)
+
     def test19_distance_type_error_survives_a_null_operand(self):
         # A NULL or missing operand makes `distance()` null, but the other operand's type error
         # is raised first, with or without an index: an integer centre over a missing property,
