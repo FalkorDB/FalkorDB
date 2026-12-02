@@ -276,35 +276,41 @@ static GrB_Matrix _Decode_GrB_Matrix
 }
 
 // a loaded matrix keeps the dimensions its writer gave it, and every reader of
-// the graph assumes none is larger than Graph_RequiredMatrixDim: a traversal
-// multiplies a frontier of exactly that size by the matrix, GraphBLAS rejects
-// a larger operand with GrB_DIMENSION_MISMATCH, and a release build does not
-// check it, so the traversal finds nothing and logs nothing
+// the graph assumes a node axis is no longer than Graph_RequiredMatrixDim: a
+// traversal multiplies a frontier of exactly that size by the matrix, GraphBLAS
+// rejects a larger operand with GrB_DIMENSION_MISMATCH, and a release build
+// does not check it, so the traversal finds nothing and logs nothing
 //
 // a writer other than this implementation can size its capacity differently
-// (a Rust master grows it in 25% steps), so cut any axis longer than the node
-// capacity. entries are indexed by node id and every id is below the capacity,
-// so none is dropped. a shorter matrix is grown by the synchronization policy
-static void _ClampToNodeCap
+// (a Rust master grows it in 25% steps), so cut a node axis that is longer than
+// the node capacity. entries are indexed by node id and every id is below the
+// capacity, so none is dropped. a shorter matrix is grown by the
+// synchronization policy
+//
+// the axes are limited separately because not every axis counts nodes: the
+// columns of the node-labels matrix are label ids, and cutting them to the node
+// capacity would drop the labels of a graph with more labels than that
+static void _ClampDimensions
 (
-	SerializerIO rdb,  // RDB
-	const Graph *g,    // graph the matrix belongs to
-	Delta_Matrix D     // loaded delta matrix
+	SerializerIO rdb,    // RDB
+	Delta_Matrix D,      // loaded delta matrix
+	GrB_Index max_rows,  // longest row axis kept
+	GrB_Index max_cols   // longest column axis kept
 ) {
 	GrB_Index nrows = 0 ;
 	GrB_Index ncols = 0 ;
-	GrB_Index n     = Graph_RequiredMatrixDim (g) ;
 
 	GrB_Info info = Delta_Matrix_nrows (&nrows, D) ;
 	ASSERT (info == GrB_SUCCESS) ;
 	info = Delta_Matrix_ncols (&ncols, D) ;
 	ASSERT (info == GrB_SUCCESS) ;
 
-	if (nrows <= n && ncols <= n) {
+	if (nrows <= max_rows && ncols <= max_cols) {
 		return ;
 	}
 
-	info = Delta_Matrix_resize (D, nrows < n ? nrows : n, ncols < n ? ncols : n) ;
+	info = Delta_Matrix_resize (D, nrows < max_rows ? nrows : max_rows,
+			ncols < max_cols ? ncols : max_cols) ;
 	if (info != GrB_SUCCESS) {
 		SerializerIO_SetError (rdb,
 				EMSG_DECODE_GRB, "resizing a delta matrix", (int) info) ;
@@ -314,9 +320,10 @@ static void _ClampToNodeCap
 // decode matrix
 static void _Decode_Delta_Matrix
 (
-	SerializerIO rdb,  // RDB
-	const Graph *g,    // graph the matrix belongs to
-	Delta_Matrix D     // delta matrix to populate
+	SerializerIO rdb,    // RDB
+	Delta_Matrix D,      // delta matrix to populate
+	GrB_Index max_rows,  // longest row axis kept
+	GrB_Index max_cols   // longest column axis kept
 ) {
 	// format:
 	//  M
@@ -349,7 +356,7 @@ static void _Decode_Delta_Matrix
 		return ;
 	}
 
-	_ClampToNodeCap (rdb, g, D) ;
+	_ClampDimensions (rdb, D, max_rows, max_cols) ;
 }
 
 // decode label matrices from rdb
@@ -399,7 +406,8 @@ void RdbLoadLabelMatrices_v19
 			return;
 		}
 
-		_Decode_Delta_Matrix(rdb, g, lbl);
+		_Decode_Delta_Matrix(rdb, lbl, Graph_RequiredMatrixDim (g),
+				Graph_RequiredMatrixDim (g));
 	}
 }
 
@@ -445,7 +453,8 @@ void RdbLoadRelationMatrices_v19
 			return ;
 		}
 
-		_Decode_Delta_Matrix(rdb, g, DR);
+		_Decode_Delta_Matrix(rdb, DR, Graph_RequiredMatrixDim (g),
+				Graph_RequiredMatrixDim (g));
 
 		// decode tensors
 		uint64_t n_elem    = 0;  // number of tensor edges
@@ -475,7 +484,8 @@ void RdbLoadAdjMatrix_v19
 	ASSERT(rdb != NULL);
 
 	Delta_Matrix adj = Graph_GetAdjacencyMatrix(g, false);
-	_Decode_Delta_Matrix(rdb, g, adj);
+	_Decode_Delta_Matrix(rdb, adj, Graph_RequiredMatrixDim (g),
+			Graph_RequiredMatrixDim (g));
 }
 
 // decode labels matrix
@@ -491,5 +501,7 @@ void RdbLoadLblsMatrix_v19
 	ASSERT(rdb != NULL);
 
 	Delta_Matrix lbl = Graph_GetNodeLabelMatrix(g);
-	_Decode_Delta_Matrix(rdb, g, lbl);
+
+	// nodes x labels: only the rows count nodes, the label columns are kept
+	_Decode_Delta_Matrix(rdb, lbl, Graph_RequiredMatrixDim (g), GrB_INDEX_MAX);
 }
