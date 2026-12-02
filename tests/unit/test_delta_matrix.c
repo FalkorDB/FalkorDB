@@ -1873,9 +1873,70 @@ void test_RGMatrix_setMatrices_preserves_deltas() {
 	TEST_ASSERT(B == NULL);
 }
 
+// Delta_Matrix_setMatrices holds the matrices it installs to the dimensions of
+// the delta matrix they replace, in each axis on its own: a dump written under
+// another node capacity carries other dimensions, and a matrix longer than the
+// graph's required dimension makes every traversal over it find nothing
+void test_RGMatrix_setMatrices_matches_dimensions() {
+	GrB_Type t = GrB_UINT64;
+
+	// destination rows, columns and the loaded matrices' rows, columns
+	GrB_Index cases[][4] = {
+		{100, 100, 300, 300},  // longer in both axes: cut
+		{100, 100,  40,  40},  // shorter in both axes: grown
+		{100,  40, 130,  60},  // not square, longer in both axes
+		{100,  40,  60, 130},  // not square, one axis shorter and one longer
+	};
+
+	for(int i = 0; i < 4; i++) {
+		GrB_Index nrows = cases[i][0], ncols = cases[i][1];
+		GrB_Index lrows = cases[i][2], lcols = cases[i][3];
+
+		Delta_Matrix B = NULL;
+		TEST_ASSERT(Delta_Matrix_new(&B, t, nrows, ncols, true) == GrB_SUCCESS);
+
+		GrB_Matrix M, DP, DM;
+		TEST_ASSERT(GrB_Matrix_new(&M,  t, lrows, lcols) == GrB_SUCCESS);
+		TEST_ASSERT(GrB_Matrix_new(&DP, t, lrows, lcols) == GrB_SUCCESS);
+		TEST_ASSERT(GrB_Matrix_new(&DM, GrB_BOOL, lrows, lcols) == GrB_SUCCESS);
+
+		// an entry inside both the destination's and the loaded dimensions
+		TEST_ASSERT(GrB_Matrix_setElement_UINT64(M, 7, 3, 4) == GrB_SUCCESS);
+		TEST_ASSERT(GrB_Matrix_wait(M, GrB_MATERIALIZE) == GrB_SUCCESS);
+
+		TEST_ASSERT(Delta_Matrix_setMatrices(B, &M, &DP, &DM) == GrB_SUCCESS);
+
+		GrB_Index r, c;
+		TEST_ASSERT(Delta_Matrix_nrows(&r, B) == GrB_SUCCESS);
+		TEST_ASSERT(Delta_Matrix_ncols(&c, B) == GrB_SUCCESS);
+		TEST_ASSERT(r == nrows && c == ncols);
+
+		// every layer, and the cached transpose, follow the destination
+		GrB_Matrix layers[3] = {DELTA_MATRIX_M(B), DELTA_MATRIX_DELTA_PLUS(B),
+			DELTA_MATRIX_DELTA_MINUS(B)};
+		for(int k = 0; k < 3; k++) {
+			TEST_ASSERT(GrB_Matrix_nrows(&r, layers[k]) == GrB_SUCCESS);
+			TEST_ASSERT(GrB_Matrix_ncols(&c, layers[k]) == GrB_SUCCESS);
+			TEST_ASSERT(r == nrows && c == ncols);
+		}
+
+		Delta_Matrix BT = Delta_Matrix_getTranspose(B);
+		TEST_ASSERT(Delta_Matrix_nrows(&r, BT) == GrB_SUCCESS);
+		TEST_ASSERT(Delta_Matrix_ncols(&c, BT) == GrB_SUCCESS);
+		TEST_ASSERT(r == ncols && c == nrows);
+
+		// the entry survived, in the matrix and in its transpose
+		TEST_ASSERT(Delta_Matrix_isStoredElement(B,  3, 4) == GrB_SUCCESS);
+		TEST_ASSERT(Delta_Matrix_isStoredElement(BT, 4, 3) == GrB_SUCCESS);
+
+		Delta_Matrix_free(&B);
+	}
+}
+
 TEST_LIST = {
 	{"RGMatrix_new", test_RGMatrix_new},
 	{"RGMatrix_setMatrices_preserves_deltas", test_RGMatrix_setMatrices_preserves_deltas},
+	{"RGMatrix_setMatrices_matches_dimensions", test_RGMatrix_setMatrices_matches_dimensions},
 	{"RGMatrix_simple_set", test_RGMatrix_simple_set},
 	{"RGMatrix_del", test_RGMatrix_del},
 	{"RGMatrix_del_entry", test_RGMatrix_del_entry},
