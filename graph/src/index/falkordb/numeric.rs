@@ -134,16 +134,16 @@ impl KeySet {
     /// What any of `sets` selects, normalised once however many there are: uniting them one pair
     /// at a time would rebuild and re-sort the accumulated windows per member.
     pub fn or_all(sets: impl IntoIterator<Item = Self>) -> Self {
-        let mut windows: Vec<(u64, u64)> = sets
-            .into_iter()
-            .flat_map(|set| match set {
-                Self::Empty => Vec::new(),
-                Self::Point(key) => vec![(key, key)],
-                Self::Range(lo, hi) => vec![(lo, hi)],
-                Self::Keys(keys) => keys.into_iter().map(|key| (key, key)).collect(),
-                Self::Windows(windows) => windows,
-            })
-            .collect();
+        let mut windows: Vec<(u64, u64)> = Vec::new();
+        for set in sets {
+            match set {
+                Self::Empty => {}
+                Self::Point(key) => windows.push((key, key)),
+                Self::Range(lo, hi) => windows.push((lo, hi)),
+                Self::Keys(keys) => windows.extend(keys.into_iter().map(|key| (key, key))),
+                Self::Windows(more) => windows.extend(more),
+            }
+        }
         if windows.iter().all(|&(lo, hi)| lo == hi) {
             return Self::of_keys(windows.into_iter().map(|(key, _)| key).collect());
         }

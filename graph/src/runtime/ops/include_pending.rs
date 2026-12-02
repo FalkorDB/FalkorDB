@@ -114,15 +114,13 @@ impl<'a> IncludePendingOp<'a> {
             // either returns it anyway or never could.
             let read = self.committed_reads();
             let labels = &self.node_pattern.labels;
-            pending.get_pending_nodes_with_labels(&label_ids, &g, |attrs| {
-                attrs.iter().any(|(attr, _)| {
-                    g.node_attr_name(*attr).is_some_and(|name| match &read {
-                        CommittedReads::Nothing => false,
-                        CommittedReads::Keys(keys) => keys.contains(&name),
-                        CommittedReads::IndexedColumns => labels.iter().any(|label| {
-                            g.falkordb_index.has_column(EntityType::Node, label, &name)
-                        }),
-                    })
+            pending.get_pending_nodes_with_labels(&label_ids, &g, |attr| {
+                g.node_attr_name(attr).is_some_and(|name| match &read {
+                    CommittedReads::Nothing => false,
+                    CommittedReads::Keys(keys) => keys.contains(&name),
+                    CommittedReads::IndexedColumns => labels
+                        .iter()
+                        .any(|label| g.falkordb_index.has_column(EntityType::Node, label, &name)),
                 })
             })
         } else {

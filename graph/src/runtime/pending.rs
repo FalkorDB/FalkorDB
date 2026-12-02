@@ -323,6 +323,11 @@ pub struct Pending {
     pub(crate) new_nodes_attrs: FxHashMap<u64, Vec<(u16, Value)>>,
     /// Property updates for existing nodes (full merge path)
     pub(crate) existing_nodes_attrs: FxHashMap<u64, Vec<(u16, Value)>>,
+    /// The existing nodes each attribute was set on in this segment: a superset of the keys of
+    /// [`Self::existing_nodes_attrs`] holding that attribute (a node whose attributes were
+    /// cleared since stays listed). [`Self::get_pending_nodes_with_labels`] reads the attributes
+    /// that matter to a scan from here rather than walking every updated node per batch.
+    existing_nodes_by_attr: FxHashMap<u16, RoaringTreemap>,
     /// Property updates for newly created relationships (fast path)
     pub(crate) new_relationships_attrs: FxHashMap<u64, Vec<(u16, Value)>>,
     /// Property updates for existing relationships (full merge path)
@@ -484,6 +489,7 @@ impl Pending {
             cancelled_relationships: Vec::new(),
             new_nodes_attrs: FxHashMap::default(),
             existing_nodes_attrs: FxHashMap::default(),
+            existing_nodes_by_attr: FxHashMap::default(),
             new_relationships_attrs: FxHashMap::default(),
             existing_relationships_attrs: FxHashMap::default(),
             set_labels: FxHashMap::default(),
@@ -544,6 +550,12 @@ impl Pending {
         if is_new {
             self.new_nodes_attrs.insert(id.into(), attrs);
         } else {
+            for &(attr_id, _) in &attrs {
+                self.existing_nodes_by_attr
+                    .entry(attr_id)
+                    .or_default()
+                    .insert(id.into());
+            }
             self.existing_nodes_attrs.insert(id.into(), attrs);
         }
         Ok(())
@@ -559,6 +571,10 @@ impl Pending {
         let map = if self.created_nodes.contains(id.into()) {
             &mut self.new_nodes_attrs
         } else {
+            self.existing_nodes_by_attr
+                .entry(attr_id)
+                .or_default()
+                .insert(id.into());
             &mut self.existing_nodes_attrs
         };
         let entry = map.entry(id.into()).or_default();
@@ -1102,7 +1118,7 @@ impl Pending {
         &self,
         label_ids: &[LabelId],
         g: &Graph,
-        attrs_matter: impl Fn(&[(u16, Value)]) -> bool,
+        attr_matters: impl Fn(u16) -> bool,
     ) -> RoaringTreemap {
         if label_ids.is_empty() {
             return self.created_nodes.clone();
@@ -1132,12 +1148,19 @@ impl Pending {
         // A committed node whose attributes were set in this query: an index (and any scan that
         // reads the committed graph) still sees its old values, so a lookup on the new ones
         // misses it. It is enumerated here and the caller's filter, which reads the staged
-        // values, decides. Only those whose written attributes `attrs_matter` (an indexed one):
-        // enumerating every updated node would pair each with every later row.
-        for (&node_id, attrs) in &self.existing_nodes_attrs {
+        // values, decides. Only those with a written attribute that `attr_matters` (an indexed
+        // one): enumerating every updated node would pair each with every later row. They are
+        // found per attribute, so a batch costs the nodes that matter, not every updated node.
+        let mut updated = RoaringTreemap::new();
+        for (&attr_id, nodes) in &self.existing_nodes_by_attr {
+            if attr_matters(attr_id) {
+                updated |= nodes;
+            }
+        }
+        for node_id in updated {
             if self.deleted_nodes.contains(node_id)
                 || result.contains(node_id)
-                || !attrs_matter(attrs)
+                || !self.existing_nodes_attrs.contains_key(&node_id)
             {
                 continue;
             }
@@ -1925,6 +1948,7 @@ impl Pending {
             self.remove_labels.clear();
             self.created_rels_by_type.clear();
         }
+        self.existing_nodes_by_attr.clear();
         self.created_nodes.clear();
         self.created_rel_types.clear();
 
