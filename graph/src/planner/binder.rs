@@ -2599,11 +2599,18 @@ impl Binder {
             | ExprIR::Pattern(_)
             | ExprIR::CompiledRegex(_) => true,
 
-            // Non-boolean: literals, unary arithmetic, slice, list comprehension
+            // Negation is runtime-typed like arithmetic: its result is Null
+            // when its operand is Null. Only a non-null constant operand is
+            // known never to produce a valid Boolean operand.
+            ExprIR::Negate => !matches!(
+                node.get_child(0).map(|child| child.data()),
+                Some(ExprIR::Constant(v)) if !matches!(v, Value::Null)
+            ),
+
+            // Non-boolean: literals, slice, list comprehension
             ExprIR::List
             | ExprIR::Map
             | ExprIR::MapProjection
-            | ExprIR::Negate
             | ExprIR::Length
             | ExprIR::GetElements
             | ExprIR::ListComprehension(_)
@@ -3014,6 +3021,15 @@ mod tests {
     use crate::parser::{ast::Alias, cypher::Parser};
     use std::collections::HashMap;
 
+    fn bind_result(query: &str) -> Result<(), String> {
+        // Binding a call resolves it against the process-global registry.
+        let _ = crate::runtime::functions::init_functions();
+        let mut parser = Parser::new(query);
+        parser.parse_parameters().expect("parse parameters");
+        let raw = parser.parse().expect("parse");
+        Binder::default().bind(raw).map(|_| ())
+    }
+
     /// The bound IR of `query`, rendered with `Debug`.
     fn bound(query: &str) -> String {
         // Binding a call resolves it against the process-global registry.
@@ -3217,6 +3233,32 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn negation_of_a_nullable_expression_may_be_a_boolean_operand() {
+        for query in [
+            "RETURN true AND -null",
+            "RETURN NOT -null",
+            "RETURN -$p OR false",
+        ] {
+            assert!(bind_result(query).is_ok(), "{query}");
+        }
+    }
+
+    #[test]
+    fn negation_of_a_non_null_constant_is_not_a_boolean_operand() {
+        for query in [
+            "RETURN true AND -1",
+            "RETURN true AND -1.5",
+            "RETURN true AND -'a'",
+        ] {
+            let err = bind_result(query).expect_err(query);
+            assert!(
+                err.contains("Type mismatch: expected Boolean"),
+                "{query}: {err}"
+            );
         }
     }
 }

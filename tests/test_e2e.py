@@ -2077,6 +2077,13 @@ def test_not_not_type_checks_its_operand():
     assert res.result_set == [[True, False, None]]
 
 
+def test_unary_negation_can_be_a_null_boolean_operand_4042():
+    assert query("RETURN true AND -null").result_set == [[None]]
+    assert query("RETURN NOT -null").result_set == [[None]]
+    assert query("RETURN -$p OR false", params={"p": None}).result_set == [[None]]
+    query_exception("RETURN true AND -1", "Type mismatch: expected Boolean")
+
+
 def test_boolean_operator_type_mismatch_names_the_type():
     # The operand's type in the engine's own vocabulary, as C words it — not
     # Rust's Debug form (`Int(3)`, `String("a")`).
