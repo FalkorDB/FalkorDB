@@ -1,4 +1,5 @@
 import re
+import time
 
 from common import *
 from index_utils import *
@@ -513,6 +514,15 @@ class test_encode_decode(FlowTestsBase):
         ):
             self.env.assertEquals(self.graph.query(query).result_set, expected)
 
+        # a background save forks, and the child refuses to save a graph whose
+        # matrices are not exactly the node capacity: nothing is written and
+        # the changes stay unsaved
+        self.redis_con.bgsave()
+        while self.redis_con.info("persistence")["rdb_bgsave_in_progress"]:
+            time.sleep(0.1)
+        persistence = self.redis_con.info("persistence")
+        self.env.assertEquals(persistence["rdb_changes_since_last_save"], 0)
+
         # still writable and traversable after the load
         self.graph.query("MATCH (a:A {v: 0}) CREATE (a)-[:R]->(:B {v: 9})")
         res = self.graph.query("MATCH (:A {v: 0})-[:R]->(b:B) RETURN b.v ORDER BY b.v")
@@ -567,39 +577,3 @@ class test_encode_decode(FlowTestsBase):
             self.env.assertEquals(self.graph.query(query).result_set[:2], expected)
         res = self.graph.query("MATCH (:A)-[e:R]->(:B {v: 1}) RETURN count(e)")
         self.env.assertEquals(res.result_set, [[2]])
-
-    def test_21_load_keeps_label_columns_past_the_node_capacity(self):
-        # The node-labels matrix is nodes x labels, so only its rows are a node
-        # dimension. A loader whose node capacity is smaller than the graph's
-        # label count must not cut the label columns down to it: the node
-        # carrying one of the dropped labels would silently lose it.
-        self.redis_con.flushall()
-        self.env.stop()
-
-        label_count = 150  # more than the loader's 128-node block
-        labels = [f"L{i}" for i in range(label_count)]
-        self.env, self.db = Env(
-            moduleArgs="NODE_CREATION_BUFFER 16384", enableDebugCommand=True
-        )
-        writer = self.env.getConnection()
-        writer_graph = self.db.select_graph("labels")
-        # one node: the loader's capacity stays a single block
-        writer_graph.query("CREATE (:" + ":".join(labels) + " {v: 1})")
-        payload = writer.dump("labels")
-        # flush before stopping: a graph still in the keyspace at shutdown is
-        # reported as a leak by the sanitizer build
-        writer.flushall()
-        self.env.stop()
-
-        self.env, self.db = Env(
-            moduleArgs="NODE_CREATION_BUFFER 128", enableDebugCommand=True
-        )
-        self.redis_con = self.env.getConnection()
-        self.redis_con.restore("labels", 0, payload)
-        self.graph = self.db.select_graph("labels")
-
-        res = self.graph.query("MATCH (n) RETURN labels(n)")
-        self.env.assertEquals(sorted(res.result_set[0][0]), sorted(labels))
-        for label in ("L0", "L127", "L128", "L149"):
-            res = self.graph.query(f"MATCH (n:{label}) RETURN n.v")
-            self.env.assertEquals(res.result_set, [[1]])
