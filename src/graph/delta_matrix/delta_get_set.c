@@ -9,6 +9,16 @@
 
 // Set the internal matricies of C
 // the operation can only succeed if C's internal matrices are all empty
+//
+// the new matrices are set to C's dimensions, longer axes cut and shorter ones
+// grown: C was sized by the graph for its node capacity, and every reader of
+// the graph assumes that size (a traversal multiplies a frontier of exactly
+// that size by the matrix, GraphBLAS rejects any other with
+// GrB_DIMENSION_MISMATCH, and a release build does not check it, so the
+// traversal finds nothing and logs nothing). a dump written by an
+// implementation that sizes its capacity differently, e.g. a Rust master's
+// 25% growth steps, carries other dimensions. a cut drops no entry: they are
+// indexed by node id, all below the capacity
 GrB_Info Delta_Matrix_setMatrices
 (
 	Delta_Matrix C,  // delta matrix
@@ -31,6 +41,12 @@ GrB_Info Delta_Matrix_setMatrices
 	Delta_Matrix_nvals(&nvals, C);
 	ASSERT(nvals == 0);
 
+	// C's dimensions, read before its matrices are freed
+	GrB_Index nrows = 0 ;
+	GrB_Index ncols = 0 ;
+	GrB_OK (Delta_Matrix_nrows (&nrows, C)) ;
+	GrB_OK (Delta_Matrix_ncols (&ncols, C)) ;
+
 	GrB_OK(GrB_free(&DELTA_MATRIX_M(C)));
 	GrB_OK(GrB_free(&DELTA_MATRIX_DELTA_PLUS(C)));
 	GrB_OK(GrB_free(&DELTA_MATRIX_DELTA_MINUS(C)));
@@ -38,6 +54,11 @@ GrB_Info Delta_Matrix_setMatrices
 	DELTA_MATRIX_M(C)           = *M;
 	DELTA_MATRIX_DELTA_PLUS(C)  = *DP;
 	DELTA_MATRIX_DELTA_MINUS(C) = *DM;
+
+	// hold the new matrices to C's dimensions, the transpose below follows them
+	GrB_OK (GrB_Matrix_resize (*M,  nrows, ncols)) ;
+	GrB_OK (GrB_Matrix_resize (*DP, nrows, ncols)) ;
+	GrB_OK (GrB_Matrix_resize (*DM, nrows, ncols)) ;
 	GrB_OK (GrB_Matrix_wait(*M, GrB_MATERIALIZE));
 
 	// Set correct sparcity controls
