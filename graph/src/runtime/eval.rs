@@ -57,7 +57,7 @@ use crate::{
     graph::graph::NodeId,
     parser::ast::{ExprIR, QuantifierType, RegexFn, RegexFnKind, Variable},
     runtime::{
-        batch::{Batch, BatchRow, Column, FloatLane, NullBitmap, classify_numeric},
+        batch::{BATCH_SIZE, Batch, BatchRow, Column, FloatLane, NullBitmap, classify_numeric},
         functions::{FnType, Type, apply_pow, regex_captures_list},
         ops::batched_result_emitter::RowIter,
         ordermap::OrderMap,
@@ -268,9 +268,9 @@ impl NeighborIter {
 pub type ExprNode<'t> = DynNode<'t, ExprIR<Variable>>;
 
 /// Elements a list comprehension / quantifier body is evaluated over at a
-/// time. Bounds the scratch columns of the columnar path (a few KB each, so
-/// they stay in cache) whatever the list length.
-const LIST_LOOP_CHUNK: usize = 1024;
+/// time: one batch, since the columnar path evaluates each chunk as a
+/// [`Batch`]. Bounds its scratch columns whatever the list length.
+const LIST_LOOP_CHUNK: usize = BATCH_SIZE;
 
 /// Smallest chunk the columnar path is tried on. Below it, building a batch
 /// costs more than the per-element tree walks it saves.
@@ -288,13 +288,13 @@ const LIST_LOOP_VECTOR_MIN: usize = 16;
 /// comparison one typed pass, instead of a full tree walk, a row write and a
 /// `Value` round trip per element. Everything else runs per element through
 /// an owned [`Row`], as before.
-struct ListLoop<'v, 't> {
-    var: &'v Variable,
+struct ListLoop<'a> {
+    var: &'a Variable,
     /// `None` for the always-true `WHERE` the parser supplies when absent.
-    predicate: Option<ExprNode<'t>>,
+    predicate: Option<ExprNode<'a>>,
     /// `None` for the identity projection (`[x IN l WHERE p]`) — and for a
     /// quantifier, which has none.
-    projection: Option<ExprNode<'t>>,
+    projection: Option<ExprNode<'a>>,
     /// The per-element row, snapshotted from the environment on first use.
     row: Option<Row>,
     /// `None`: not yet decided. `Some(None)`: the body must run per element.
@@ -325,11 +325,11 @@ pub(crate) fn counts_comprehension(node: &ExprNode<'_>) -> bool {
         && matches!(node.data(), ExprIR::FuncInvocation(func) if func.name == "size")
 }
 
-impl<'v, 't> ListLoop<'v, 't> {
+impl<'a> ListLoop<'a> {
     fn new(
-        var: &'v Variable,
-        predicate: Option<ExprNode<'t>>,
-        projection: Option<ExprNode<'t>>,
+        var: &'a Variable,
+        predicate: Option<ExprNode<'a>>,
+        projection: Option<ExprNode<'a>>,
     ) -> Self {
         let predicate =
             predicate.filter(|p| !matches!(p.data(), ExprIR::Constant(Value::Bool(true))));
@@ -1523,7 +1523,7 @@ impl<'a> ExprEval<'a> {
     #[inline]
     fn list_loop_chunk<R: RowView + ?Sized>(
         &self,
-        lp: &mut ListLoop<'_, '_>,
+        lp: &mut ListLoop<'_>,
         env: &R,
         agg_group_key: Option<u64>,
         chunk: &[Value],
