@@ -20,6 +20,6 @@ OpBase *NewJoinOp(const ExecutionPlan *plan);
 
 bool JoinGetUpdateColumnMap(const OpBase *op);
 
-// set whether the Join op maps the result-set columns
-// embedded joins (e.g. UNION within a CALL {} sub-query) must not
+// set whether the Join op updates the result-set column mapping
+// embedded joins (UNION within a CALL {} sub-query) must not update it
 void JoinSetUpdateColumnMap(OpBase *op, bool update);
