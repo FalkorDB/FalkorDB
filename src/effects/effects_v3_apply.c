@@ -371,6 +371,7 @@ static bool _VerifyAttrIds
 // T_NULL is legal and means REMOVE THIS ATTRIBUTE - FalkorDB never stores a
 // null property, so SET n.x = NULL replicates as a null in a value slot. A
 // reader that rejected or filtered nulls would turn every removal into a no-op.
+// In a create record it means there is no such attribute, see _RowAttributes.
 static bool _VerifyValues
 (
 	const SIValue *values,
@@ -556,6 +557,14 @@ static bool _ApplyAddAttribute
 //
 // values are CLONED: the record owns its SIValues and frees them, while the
 // attribute set takes ownership of what it is given
+//
+// A NULL VALUE IS NOT AN ATTRIBUTE. FalkorDB never stores a null property, and
+// a sender can still put one in a create record (a Rust master writes
+// CREATE (:T {a: 1, t: null}) as a row holding a and t, where a C master
+// leaves t out). AttributeSet_Add only checks that a value is a valid property
+// type under RG_DEBUG, so a release build stored the null, and the replica's
+// next RDB was one its own loader refuses: it did not come back from a restart.
+// Skip them here, as a query does, so the row holds what the master's node holds
 static AttributeSet _RowAttributes
 (
 	const AttributeID *attr_ids,
@@ -568,12 +577,25 @@ static AttributeSet _RowAttributes
 		return set ;
 	}
 
-	SIValue vals[n_attrs] ;
+	AttributeID ids  [n_attrs] ;
+	SIValue     vals [n_attrs] ;
+	uint16_t    n = 0 ;
+
 	for (uint16_t a = 0; a < n_attrs; a++) {
-		vals[a] = SI_CloneValue (values[k * n_attrs + a]) ;
+		const SIValue v = values[k * n_attrs + a] ;
+		if (SI_TYPE (v) == T_NULL) {
+			continue ;
+		}
+
+		ids  [n] = attr_ids[a] ;
+		vals [n] = SI_CloneValue (v) ;
+		n++ ;
 	}
 
-	AttributeSet_Add (&set, attr_ids, vals, n_attrs, false) ;
+	if (n > 0) {
+		AttributeSet_Add (&set, ids, vals, n, false) ;
+	}
+
 	return set ;
 }
 
