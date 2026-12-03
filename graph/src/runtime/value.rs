@@ -2232,7 +2232,9 @@ fn decode_value(
         }
         si_type::T_ARRAY => {
             let len = r.read_unsigned()?;
-            let mut items = ThinVec::with_capacity(len as usize);
+            // Not sized by `len`: it comes off the wire before anything checks it, and a
+            // payload that claims `u64::MAX` elements must end in an error, not an allocation.
+            let mut items = ThinVec::new();
             for _ in 0..len {
                 items.push(decode_value(r, depth + 1)?);
             }

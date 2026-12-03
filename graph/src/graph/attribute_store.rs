@@ -2084,6 +2084,25 @@ mod tests {
         assert!(store.decode_with_count(&mut r, 1, dict.len()).is_err());
     }
 
+    /// The same for a list-valued property: its length is read before its elements, and one the
+    /// stream cannot back has to end in an error, not in a reservation for that many.
+    #[test]
+    fn decode_with_count_refuses_a_list_length_the_stream_cannot_back() {
+        let mut store = AttributeStore::default();
+        let mut rec = Recorder::default();
+        rec.write_unsigned(3); // entity id
+        rec.write_unsigned(1); // one attribute
+        rec.write_unsigned(0); // attribute id
+        rec.write_unsigned(crate::graph::graphblas::serialization::si_type::T_ARRAY);
+        rec.write_unsigned(u64::MAX); // elements, and none follow
+        let mut r = Replay {
+            ops: rec.ops.into(),
+        };
+        let mut dict = AttrNameMap::PropertyKeys(NameList::default());
+        dict.insert(&ArcStr::from("a"));
+        assert!(store.decode_with_count(&mut r, 1, dict.len()).is_err());
+    }
+
     #[test]
     fn decode_with_count_rejects_ids_too_large_for_u16() {
         let mut store = AttributeStore::default();
