@@ -1819,7 +1819,10 @@ class testMultiDb():
             time.sleep(0.2)
         self.env.assertEqual(status, b"OPERATIONAL")
 
-        with open(self.env.log_path) as f:
-            log = f.read()
-        self.env.assertContains("no key holding graph", log)
+        # CI's services mode has no log the test process can read (log_path is
+        # None), so there only the outcome above is checked.
+        if self.env.log_path is not None:
+            with open(self.env.log_path) as f:
+                log = f.read()
+            self.env.assertContains("no key holding graph", log)
         self.assert_alive()
