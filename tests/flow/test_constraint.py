@@ -1255,8 +1255,12 @@ class testConstraintReplication():
         g = self.db.select_graph(graph_id)
         replica = Graph(self.replica, graph_id)
 
-        g.query("UNWIND range(0, 1000000) AS x CREATE (:Dropped {k: x})")
-        g.query("UNWIND range(0, 500000) AS x CREATE ()-[:Dropped {k: x}]->()")
+        # sanitizer builds are an order of magnitude slower, a smaller graph
+        # still keeps validation running when the DROP lands
+        n_nodes = 100000 if SANITIZER else 1000000
+        n_edges = 50000  if SANITIZER else 500000
+        g.query(f"UNWIND range(0, {n_nodes}) AS x CREATE (:Dropped {{k: x}})")
+        g.query(f"UNWIND range(0, {n_edges}) AS x CREATE ()-[:Dropped {{k: x}}]->()")
         self.source.execute_command("WAIT", 1, 0)
 
         cases = (
