@@ -381,15 +381,18 @@ class testGraphMultiPatternQueryFlow(FlowTestsBase):
         # own entries, so `b.v = a.v` (or `b.w = 1`) was never checked.
         g = self.db.select_graph("multi_pattern_repeated_node_attrs")
         self.env.cmd("DEL", g.name)
+        # The first B also has an S edge: the two edges at `b` in case 4 must be
+        # distinct (relationship uniqueness), so they are of different types.
         g.query("""CREATE (:A {v:1}),
-                          (:B {v:1, w:1})-[:R]->(:C),
+                          (b1:B {v:1, w:1})-[:R]->(:C),
+                          (b1)-[:S]->(:C),
                           (:B {v:2, w:1})-[:R]->(:C),
                           (:B {v:1, w:2})-[:R]->(:C)""")
         cases = [
             ("MATCH (a:A), (b:B {v:a.v}), (b {w:1})-[:R]->(c) RETURN b.v, b.w", [[1, 1]]),
             ("MATCH (a:A), (b {w:1})-[:R]->(c), (b:B {v:a.v}) RETURN b.v, b.w", [[1, 1]]),
             ("MATCH (a:A), (b:B {v:a.v})-[:R]->(c), (b {w:1}) RETURN b.v, b.w", [[1, 1]]),
-            ("MATCH (a:A), (b {v:a.v})-[:R]->(c), (b:B {w:1})-[:R]->(d) RETURN b.v, b.w", [[1, 1]]),
+            ("MATCH (a:A), (b {v:a.v})-[:R]->(c), (b:B {w:1})-[:S]->(d) RETURN b.v, b.w", [[1, 1]]),
             ("MATCH (b:B {w:1}), (b {v:1})-[:R]->(c) RETURN b.v, b.w", [[1, 1]]),
             ("MATCH (b {v:1})-[:R]->(c), (b {w:2}) RETURN b.v, b.w", [[1, 2]]),
         ]

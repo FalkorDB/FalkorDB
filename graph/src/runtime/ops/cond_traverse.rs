@@ -197,7 +197,7 @@ fn untyped_traversal_matrix(g: &crate::graph::graph::Graph) -> TraversalMatrix {
 /// point query must not pay.
 fn parallel_surplus(
     g: &crate::graph::graph::Graph,
-    types: &[Arc<String>],
+    types: &[ArcStr],
     back: bool,
 ) -> Vec<Matrix<u64>> {
     let tensors: Vec<&Tensor> = if types.is_empty() {
@@ -518,7 +518,7 @@ struct SiblingEnds {
 /// and none is left comparing ids against an edge another left unbound.
 fn node_comparable_siblings(
     runtime: &Runtime,
-    rp: &QueryRelationship<Arc<String>, Arc<String>, Variable>,
+    rp: &QueryRelationship<ArcStr, ArcStr, Variable>,
     sibling_edges: &[u32],
 ) -> Option<Vec<SiblingEnds>> {
     if sibling_edges.len() < 2 || rp.types.len() != 1 {

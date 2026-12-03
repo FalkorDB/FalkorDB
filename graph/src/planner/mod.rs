@@ -575,10 +575,10 @@ pub(super) fn inline_attrs_to_filter(
 /// physical edge: both are fixed-length and their type sets overlap (an empty
 /// set matches every type).
 fn may_share_edge(
-    a: &QueryRelationship<Arc<String>, Arc<String>, Variable>,
-    b: &QueryRelationship<Arc<String>, Arc<String>, Variable>,
+    a: &QueryRelationship<ArcStr, ArcStr, Variable>,
+    b: &QueryRelationship<ArcStr, ArcStr, Variable>,
 ) -> bool {
-    let fixed = |r: &QueryRelationship<Arc<String>, Arc<String>, Variable>| {
+    let fixed = |r: &QueryRelationship<ArcStr, ArcStr, Variable>| {
         r.min_hops.is_none() && r.all_shortest_paths == AllShortestPaths::No
     };
     fixed(a)
@@ -2353,7 +2353,7 @@ impl Planner {
             // must not compare ids against the set either: an operator that
             // binds no real id for its anonymous edge leaves a placeholder
             // there, which would reject a real edge that happens to have it.
-            let siblings_of = |rel: &QueryRelationship<Arc<String>, Arc<String>, Variable>| {
+            let siblings_of = |rel: &QueryRelationship<ArcStr, ArcStr, Variable>| {
                 if component_siblings.contains(&rel.alias.id) {
                     component_siblings.clone()
                 } else {
