@@ -576,24 +576,37 @@ theorem initCeiling_cases :
 `parent_rows` afterwards. `start_batch`/`drain_pending_entry` push the parent row of every packed
 item into `indices` when `should_expand || record_parent_rows`; `finish_batch` still gathers on
 `should_expand` alone, so the batch is the one `emit` gives; with the flag set `parent_rows`
-becomes `indices` (empty when nothing was packed), else it keeps its previous value. -/
+becomes `indices` (empty when nothing was packed), else it keeps its previous value. The
+unseeded early return (`batch.is_none()`, i.e. `unprimed` on `Wf` states) leaves `parent_rows`
+untouched too. -/
 def emitRec (f : Nat → Option (RowIter β)) (record : Bool) (prev : List Nat) (s : St β) :
     Option (List (Nat × β)) × St β × List Nat :=
   let r := emit f s
-  (r.1, r.2, if record then (r.1.getD []).map Prod.fst else prev)
+  (r.1, r.2, if record && !unprimed s then (r.1.getD []).map Prod.fst else prev)
 
 /-- **PROVEN**: recording parent rows never changes what `emit_lazy` emits or its state. -/
 theorem emitRec_emit (f : Nat → Option (RowIter β)) (record : Bool) (prev : List Nat) (s : St β) :
     (emitRec f record prev s).1 = (emit f s).1 ∧ (emitRec f record prev s).2.1 = (emit f s).2 :=
   ⟨rfl, rfl⟩
 
-/-- **PROVEN**: with the flag set, `parent_rows` is, row for row, the parent row of each item of
-the emitted batch (so it has the batch's length); without it, `parent_rows` is untouched. -/
+/-- **PROVEN**: with the flag set, whenever `emit_lazy` returns a batch, `parent_rows` is, row
+for row, the parent row of each of its items (so it has the batch's length); on a seeded
+emitter it is exactly that (empty when nothing was packed); the unseeded early return and a
+cleared flag leave it untouched. -/
 theorem emitRec_parents (f : Nat → Option (RowIter β)) (prev : List Nat) (s : St β) :
-    (emitRec f true prev s).2.2 = ((emit f s).1.getD []).map Prod.fst ∧
-    (emitRec f true prev s).2.2.length = ((emit f s).1.getD []).length ∧
+    (∀ out, (emit f s).1 = some out →
+      (emitRec f true prev s).2.2 = out.map Prod.fst ∧
+      (emitRec f true prev s).2.2.length = out.length) ∧
+    (unprimed s = false → (emitRec f true prev s).2.2 = ((emit f s).1.getD []).map Prod.fst) ∧
+    (unprimed s = true → (emitRec f true prev s).2.2 = prev) ∧
     (emitRec f false prev s).2.2 = prev := by
-  simp [emitRec]
+  refine ⟨fun out h => ?_, fun h => by simp [emitRec, h], fun h => by simp [emitRec, h],
+    by simp [emitRec]⟩
+  have hu : unprimed s = false := by
+    cases hu : unprimed s
+    · rfl
+    · simp [emit, hu] at h
+  simp [emitRec, hu, h]
 
 /-- The parent rows of a seeded batch's expansion are runs: row `r` repeated once per result,
 rows in order. -/
