@@ -922,6 +922,114 @@ class testEdgeByIndexScanRegressionsFlow(FlowTestsBase):
         finally:
             g.delete()
 
+    def test30_distance_uses_edge_index(self):
+        """
+        `distance(r.v, point) < radius` on an indexed relationship type
+        is served by an Edge By Index Scan, as on a node label (and as
+        in C). The rows must equal a scan's: points inside and outside
+        the radius, a missing value, either argument
+        order and either comparison direction.
+        """
+        g = self.db.select_graph("edge_index_distance")
+        try:
+            g.query("""UNWIND range(0, 99) AS i
+                       CREATE (:A)-[:T {v: point({latitude: 30.0 + (i % 10) / 100.0,
+                                                  longitude: 30.0 + (i / 10) / 100.0}),
+                                        i: i}]->(:B)""")
+            g.query("CREATE (:A)-[:T {i: 100}]->(:B)")
+
+            p = "point({latitude: 30.03, longitude: 30.04})"
+            queries = [
+                f"MATCH ()-[r:T]->() WHERE distance(r.v, {p}) < 3000 RETURN r.i ORDER BY r.i",
+                f"MATCH ()-[r:T]->() WHERE distance({p}, r.v) <= 3000 RETURN r.i ORDER BY r.i",
+                f"MATCH ()-[r:T]->() WHERE 2000 > distance(r.v, {p}) RETURN r.i ORDER BY r.i",
+                f"MATCH ()-[r:T]->() WHERE 2000 >= distance({p}, r.v) RETURN r.i ORDER BY r.i",
+                f"MATCH (a:A)-[r:T]->(b:B) WHERE distance(r.v, {p}) < 1500 RETURN r.i ORDER BY r.i",
+                f"MATCH ()-[r:T]->() WHERE distance(r.v, {p}) < $d RETURN r.i ORDER BY r.i",
+                f"MATCH ()-[r:T]-() WHERE distance(r.v, {p}) < 3000 RETURN r.i ORDER BY r.i",
+            ]
+            params = {"d": 2500}
+            expected = [g.query(q, params).result_set for q in queries]
+            for e in expected:
+                self.env.assertTrue(0 < len(e) < 100)
+
+            create_edge_range_index(g, "T", "v", sync=True)
+
+            for q, want in zip(queries, expected):
+                self.env.assertContains("Edge By Index Scan", str(g.explain(q, params)))
+                self.env.assertEqual(g.query(q, params).result_set, want)
+        finally:
+            g.delete()
+
+    def test31_point_predicates_match_a_scan_on_either_build(self):
+        """
+        Every point predicate on an indexed relationship answers what a
+        scan does, on the RediSearch build and the native one alike:
+        a point equality or range (RediSearch holds no point keys, so
+        it scans there), a distance over an expression of the property
+        (only the property itself is read from the index), a circle
+        reaching past RediSearch's latitude range (|lat| > 85.05), and
+        a radius below RediSearch's cell size.
+        """
+        g = self.db.select_graph("edge_index_point_predicates")
+        try:
+            g.query("""CREATE (:A)-[:T {i: 0, v: point({latitude: 1, longitude: 1})}]->(:B),
+                              (:A)-[:T {i: 1, v: point({latitude: 5, longitude: 5})}]->(:B),
+                              (:A)-[:T {i: 2, v: point({latitude: 89, longitude: 10})}]->(:B),
+                              (:A)-[:T {i: 3, v: point({latitude: -88, longitude: 10})}]->(:B),
+                              (:A)-[:T {i: 4}]->(:B)""")
+            origin = "point({latitude: 0, longitude: 0})"
+            queries = [
+                "MATCH ()-[r:T]->() WHERE r.v = point({latitude: 1, longitude: 1}) RETURN r.i ORDER BY r.i",
+                "MATCH ()-[r:T]->() WHERE r.v < point({latitude: 2, longitude: 2}) RETURN r.i ORDER BY r.i",
+                f"MATCH ()-[r:T]->() WHERE distance(coalesce(r.v, {origin}), {origin}) < 100 RETURN r.i ORDER BY r.i",
+                "MATCH ()-[r:T]->() WHERE distance(r.v, point({latitude: 89, longitude: 10})) < 1000 RETURN r.i ORDER BY r.i",
+                "MATCH ()-[r:T]->() WHERE distance(r.v, point({latitude: -88, longitude: 10})) < 1000 RETURN r.i ORDER BY r.i",
+                "MATCH ()-[r:T]->() WHERE distance(r.v, point({latitude: 1, longitude: 1})) < 0.0001 RETURN r.i ORDER BY r.i",
+            ]
+            expected = [g.query(q).result_set for q in queries]
+            for q, e in zip(queries, expected):
+                self.env.assertEqual(len(e), 1, message=q)
+
+            create_edge_range_index(g, "T", "v", sync=True)
+
+            for q, want in zip(queries, expected):
+                self.env.assertEqual(g.query(q).result_set, want, message=q)
+        finally:
+            g.delete()
+
+    def test32_range_index_after_a_fulltext_index_on_the_same_property(self):
+        """
+        A full-text index created on a relationship property before its
+        range index must not capture the range queries: on the RediSearch
+        build they used to target the property's first field, the full-text
+        one, and match nothing (W4-index-1).
+        """
+        g = self.db.select_graph("edge_range_after_fulltext")
+        try:
+            g.query("""UNWIND range(0, 9) AS i
+                       CREATE (:A)-[:T {s: 'v' + toString(i), n: i,
+                                        v: point({latitude: 1.0 + i * 0.001, longitude: 2.0})}]->(:B)""")
+            origin = "point({latitude: 1.0, longitude: 2.0})"
+            queries = [
+                "MATCH ()-[r:T]->() WHERE r.s = 'v3' RETURN r.n ORDER BY r.n",
+                "MATCH ()-[r:T]->() WHERE r.n >= 8 RETURN r.n ORDER BY r.n",
+                "MATCH ()-[r:T]->() WHERE r.s IN ['v1', 'v2'] RETURN r.n ORDER BY r.n",
+                f"MATCH ()-[r:T]->() WHERE distance(r.v, {origin}) < 500 RETURN r.n ORDER BY r.n",
+            ]
+            expected = [g.query(q).result_set for q in queries]
+            for q, e in zip(queries, expected):
+                self.env.assertGreater(len(e), 0, message=q)
+
+            g.query("CREATE FULLTEXT INDEX FOR ()-[r:T]-() ON (r.s, r.n, r.v)")
+            create_edge_range_index(g, "T", "s", "n", "v", sync=True)
+
+            for q, want in zip(queries, expected):
+                self.env.assertIn("Index Scan", str(g.explain(q)), message=q)
+                self.env.assertEqual(g.query(q).result_set, want, message=q)
+        finally:
+            g.delete()
+
     def test24_multi_edge_populate(self):
         """
         Regression for the BatchCursor edge_id tracking:
@@ -952,6 +1060,25 @@ class testEdgeByIndexScanRegressionsFlow(FlowTestsBase):
         finally:
             g.delete()
 
+    def test29_range_index_beside_fulltext_index(self):
+        # A range index on an attribute that already has a fulltext index
+        # must be queried through its own (range) field.
+        g = self.db.select_graph("edge_range_beside_fulltext")
+        try:
+            g.query("CREATE ()-[:T {s:'foo', v:1}]->(), ()-[:T {s:'bar', v:2}]->(), ()-[:T {s:'dog', v:3}]->()")
+            create_edge_fulltext_index(g, 'T', 's', 'v', sync=True)
+            create_edge_range_index(g, 'T', 's', 'v', sync=True)
+            for q, expected in [
+                    ("MATCH ()-[r:T]->() WHERE r.s = 'foo' RETURN r.s", [['foo']]),
+                    ("MATCH ()-[r:T]->() WHERE r.s > 'c' RETURN r.s", [['dog'], ['foo']]),
+                    ("MATCH ()-[r:T {s:'bar'}]->() RETURN r.s", [['bar']]),
+                    ("MATCH ()-[r:T]->() WHERE r.s IN ['foo', 'dog'] RETURN r.s", [['dog'], ['foo']]),
+                    ("MATCH ()-[r:T]->() WHERE r.v = 2 RETURN r.s", [['bar']]),
+                    ("MATCH ()-[r:T]->() WHERE r.v >= 2 RETURN r.s", [['bar'], ['dog']])]:
+                self.env.assertContains('Edge By Index Scan', str(g.explain(q)))
+                self.env.assertEqual(sorted(g.query(q).result_set), expected, message=q)
+        finally:
+            g.delete()
 
 # RDB round-trip regression for edge indexes. Needs DEBUG RELOAD so it
 # lives in its own class with `enableDebugCommand=True`. Matches

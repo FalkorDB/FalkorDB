@@ -3,11 +3,14 @@
 
 * `optimize_sound`: if every pass preserves a relation `R` (reflexive,
   transitive), so does `optimize`; `optimize_nested` — each nested plan is
-  optimized independently; `passes_order` — the exact order (reduce_var_len_path twice).
+  optimized independently; `passes_order` — the exact order (reduce_var_len_path twice);
+  `passes_index_seek_before_hash_join` (#3889).
 * `rebuildHJ_id` (no rewrite: a plain copy) and `rebuildHJ_sound` (a
   congruence `R` + sound local rewrites ⇒ the rebuilt tree is `R`-equal);
-  `rebuildHJ_guard_sound`, `guardHJ_argument`: the #2981 guard (no rewrite over a
-  CartesianProduct with an `Argument` below) only removes rewrites.
+  `rebuildHJ_fires`: the rewrite is applied wherever it fires, also over a
+  CartesianProduct with an `Argument` below (no guard since #3930).
+* `replaceHJ_eq` (#3468): returning early when `has_filter_over_cartesian` (`hasFOC`) is
+  false gives the same plan as the rebuild (`rebuildHJ_noFOC`).
 * `rebuildCP_*`: identity off the target; at the target the CartesianProduct
   children are permuted (`splitCP_perm`) with the conjunct over the extracted ones.
 * `findVlt_spec`, `absorb_correct`: under the per-edge reading of an edge-only
@@ -22,22 +25,31 @@ namespace Falkor.Opt.Seq
 
 inductive Pass
   | reduceCount | reduceExpandInto | reduceVarLenPath | eliminateTrueFilters | selectScanNode
-  | pushFiltersDown | fuseAnonymousTraverse | replaceCartesianWithHashJoin | absorbEdgeFiltersIntoVlt
+  | pushFiltersDown | fuseAnonymousTraverse | replaceCartesianWithIndexSeek | replaceCartesianWithHashJoin
+  | absorbEdgeFiltersIntoVlt
   | utilizeIndex | utilizeNodeById | reorderLabels | fuseOptionalTraverse | reduceBoundEdge
   deriving DecidableEq, Repr
 
-/-- mod.rs, in order. -/
+/-- `Optimizer::run` (mod.rs, #3468), in order. -/
 def passes : List Pass :=
   [.reduceCount, .reduceExpandInto, .reduceVarLenPath, .eliminateTrueFilters, .selectScanNode,
-   .pushFiltersDown, .fuseAnonymousTraverse, .replaceCartesianWithHashJoin, .absorbEdgeFiltersIntoVlt,
+   .pushFiltersDown, .fuseAnonymousTraverse, .replaceCartesianWithIndexSeek,
+   .replaceCartesianWithHashJoin, .absorbEdgeFiltersIntoVlt,
    .reduceVarLenPath, .utilizeIndex, .utilizeNodeById, .reorderLabels, .fuseOptionalTraverse,
    .reduceBoundEdge]
 
 theorem passes_order :
-    passes.length = 15 ∧ passes.count .reduceVarLenPath = 2 ∧
+    passes.length = 16 ∧ passes.count .reduceVarLenPath = 2 ∧
     passes.head? = some .reduceCount ∧ passes.getLast? = some .reduceBoundEdge ∧
-    passes.idxOf .absorbEdgeFiltersIntoVlt < 9 ∧ passes[9]? = some .reduceVarLenPath ∧
-    passes.idxOf .fuseOptionalTraverse = 13 := by decide
+    passes.idxOf .absorbEdgeFiltersIntoVlt < 10 ∧ passes[10]? = some .reduceVarLenPath ∧
+    passes.idxOf .fuseOptionalTraverse = 14 := by decide
+
+/-- #3889: `replace_cartesian_with_index_seek` runs once, right before
+`replace_cartesian_with_hash_join`. -/
+theorem passes_index_seek_before_hash_join :
+    passes.count .replaceCartesianWithIndexSeek = 1 ∧
+    passes.idxOf .replaceCartesianWithIndexSeek + 1 = passes.idxOf .replaceCartesianWithHashJoin := by
+  decide
 
 /-- A plan tree whose root may be `NestedPlans`. -/
 inductive OPlan (P : Type)
@@ -80,10 +92,6 @@ inductive T (D : Type)
   | node (d : D) (cs : List (T D))
 
 variable {D : Type}
-
-/-- Does some node of the tree satisfy `f` (a BFS `walk().any`)? -/
-def T.anyD (f : D → Bool) : T D → Bool
-  | .node d cs => f d || cs.attach.any fun ⟨c, _⟩ => T.anyD f c
 
 /-- Bottom-up copy; at a `Filter(CartesianProduct)` the local rewrite `rw` is
 tried and, if it fires, the result is processed again (fuel bounds the
@@ -135,39 +143,62 @@ decreasing_by
   · simp_wf; have := List.sizeOf_lt_of_mem ‹_ ∈ cs›; right; omega
   · simp_wf; omega
 
-/-- The local rewrite Rust tries (replace_cartesian_with_hash_join.rs, #2981): the
-`try_hash_join_rewrite` step `rw` is attempted only when no node of the CartesianProduct
-`cp` (the Filter's child) is an `Argument` (`reads_argument_rows`, :105-109), i.e. no branch
-is re-run per outer row of an enclosing `Apply`/`Optional`. -/
-def guardHJ (isCP : D → Bool) (isArg : D → Bool) (rw : T D → Option (T D)) : T D → Option (T D)
-  | .node d [.node cd ccs] =>
-    if isCP cd && T.anyD isArg (.node cd ccs) then none else rw (.node d [.node cd ccs])
-  | t => rw t
+/-- The local rewrite fires wherever `try_hash_join_rewrite` (`rw`) does, also over a
+CartesianProduct with an `Argument` below (#3930 dropped the `reads_argument_rows` guard): the
+result is processed again. Under a batched Apply/Optional/`CALL {}` the per-origin join keeps
+outer rows apart (ops_apply `VhjSep.vhjPO_sepT`, `applyBatched_vhjPO`), so `rw` stays sound there. -/
+theorem rebuildHJ_fires (rw : T D → Option (T D)) (fuel : Nat) (t t' : T D) (h : rw t = some t') :
+    rebuildHJ rw (fuel + 1) t = rebuildHJ rw fuel t' := by
+  cases t with
+  | node d cs => rw [rebuildHJ, h]
 
-/-- A guarded rewrite fires only where the unguarded one does, with the same result. -/
-theorem guardHJ_sub (isCP isArg : D → Bool) (rw : T D → Option (T D)) (t t' : T D)
-    (h : guardHJ isCP isArg rw t = some t') : rw t = some t' := by
-  unfold guardHJ at h
-  split at h
-  · split at h
-    · exact absurd h (by simp)
-    · exact h
-  · exact h
+/-! ## `replace_cartesian_with_hash_join`'s early return (#3468) -/
 
-/-- `rebuildHJ_sound` for the guarded pass: the guard only removes rewrites. -/
-theorem rebuildHJ_guard_sound (isCP isArg : D → Bool) (rw : T D → Option (T D)) (R : T D → T D → Prop)
-    (hrefl : ∀ t, R t t) (htrans : ∀ a b c, R a b → R b c → R a c)
-    (hcong : ∀ d (cs cs' : List (T D)), cs.length = cs'.length →
-      (∀ i (h1 : i < cs.length) (h2 : i < cs'.length), R cs[i] cs'[i]) → R (.node d cs) (.node d cs'))
-    (hrw : ∀ t t', rw t = some t' → R t t') (fuel : Nat) (t : T D) :
-    R t (rebuildHJ (guardHJ isCP isArg rw) fuel t) :=
-  rebuildHJ_sound _ R hrefl htrans hcong (fun t t' h => hrw t t' (guardHJ_sub isCP isArg rw t t' h)) fuel t
+/-- `rebuild_with_hash_joins` tries `try_hash_join_rewrite` (`tj`) only at a node `foc`
+accepts (a `Filter` whose child 0 is a `CartesianProduct`). -/
+def gateHJ (foc : T D → Bool) (tj : T D → Option (T D)) (t : T D) : Option (T D) :=
+  if foc t then tj t else none
 
-/-- A Filter over a CartesianProduct with an `Argument` below is left alone. -/
-theorem guardHJ_argument (isCP isArg : D → Bool) (rw : T D → Option (T D)) (d cd : D) (ccs : List (T D))
-    (hcp : isCP cd = true) (ha : T.anyD isArg (.node cd ccs) = true) :
-    guardHJ isCP isArg rw (.node d [.node cd ccs]) = none := by
-  simp [guardHJ, hcp, ha]
+/-- `has_filter_over_cartesian`: some node of the subtree, the root included, is `foc`. -/
+def hasFOC (foc : T D → Bool) : T D → Bool
+  | .node d cs => foc (.node d cs) || cs.attach.any fun ⟨c, _⟩ => hasFOC foc c
+termination_by t => sizeOf t
+decreasing_by simp_wf; have := List.sizeOf_lt_of_mem ‹_ ∈ cs›; omega
+
+/-- With no `Filter -> CartesianProduct` anywhere, the rebuild is a plain copy. -/
+theorem rebuildHJ_noFOC (foc : T D → Bool) (tj : T D → Option (T D)) :
+    ∀ fuel t, hasFOC foc t = false → rebuildHJ (gateHJ foc tj) fuel t = t
+  | 0, t, _ => by rw [rebuildHJ]
+  | fuel + 1, .node d cs, h => by
+    rw [hasFOC] at h
+    simp only [Bool.or_eq_false_iff, List.any_eq_false] at h
+    have hcs : ∀ c ∈ cs, hasFOC foc c = false := fun c hc => by
+      have := h.2 ⟨c, hc⟩ (List.mem_attach _ _)
+      simpa using this
+    have ih : ∀ c ∈ cs, rebuildHJ (gateHJ foc tj) (fuel + 1) c = c := fun c hc =>
+      rebuildHJ_noFOC foc tj (fuel + 1) c (hcs c hc)
+    have hn : gateHJ foc tj (.node d cs) = none := by simp [gateHJ, h.1]
+    rw [rebuildHJ, hn]
+    simp only
+    congr 1
+    rw [List.attach_map_val (f := fun x => rebuildHJ (gateHJ foc tj) (fuel + 1) x),
+      List.map_congr_left ih, List.map_id']
+termination_by fuel t => (fuel, sizeOf t)
+decreasing_by simp_wf; have := List.sizeOf_lt_of_mem ‹_ ∈ cs›; right; omega
+
+/-- `replace_cartesian_with_hash_join`: return early when `has_filter_over_cartesian` is false,
+else rebuild. -/
+def replaceHJ (foc : T D → Bool) (tj : T D → Option (T D)) (fuel : Nat) (t : T D) : T D :=
+  if hasFOC foc t then rebuildHJ (gateHJ foc tj) fuel t else t
+
+/-- The early return (#3468) changes nothing: the pass equals the unconditional rebuild, so
+`rebuildHJ_sound` / `rebuildHJ_fires` carry over unchanged. -/
+theorem replaceHJ_eq (foc : T D → Bool) (tj : T D → Option (T D)) (fuel : Nat) (t : T D) :
+    replaceHJ foc tj fuel t = rebuildHJ (gateHJ foc tj) fuel t := by
+  unfold replaceHJ
+  cases h : hasFOC foc t with
+  | true => rfl
+  | false => exact (rebuildHJ_noFOC foc tj fuel t h).symm
 
 /-! ## `rebuild_with_cp_split` -/
 

@@ -14,6 +14,7 @@
 //!             │ IndexQuery::    │
 //!             │  Equal          │  key = value
 //!             │  Range          │  min <= key <= max
+//!             │  Point          │  within radius of point
 //!             │  And([...])     │  conjunction of the above
 //!             └────────┬────────┘
 //!                      │
@@ -22,12 +23,11 @@
 //!             output rows with edge + endpoint IDs
 //! ```
 
+use arcstr::ArcStr;
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::graph::graph::{NodeId, RelationshipId};
-#[cfg(feature = "index-falkordb")]
-use crate::index::falkordb::unsupported_by_native_index;
 use crate::index::indexer::IndexQuery;
 use crate::parser::ast::{ExprIR, QueryExpr, QueryRelationship, Variable};
 use crate::planner::IR;
@@ -104,7 +104,7 @@ fn query_is_row_invariant(q: &IndexQuery<QueryExpr<Variable>>) -> bool {
 /// later scan of the operator.
 fn scan_type<'r>(
     runtime: &'r Runtime,
-    label: &Arc<String>,
+    label: &ArcStr,
     cache: &std::cell::RefCell<Option<Arc<Vec<EdgeHit>>>>,
 ) -> Box<dyn Iterator<Item = EdgeHit> + 'r> {
     let cached = {
@@ -126,62 +126,46 @@ fn scan_type<'r>(
     }))
 }
 
-/// The edges the index returns for `q` (which `can_utilize_index` accepted), in graph
-/// order `(src, dst, edge)`.
-#[cfg_attr(
-    feature = "index-falkordb",
-    allow(
-        clippy::needless_pass_by_value,
-        reason = "the native index only borrows the query; the default index consumes it"
-    )
-)]
-#[cfg_attr(
-    not(feature = "index-falkordb"),
-    allow(
-        clippy::unnecessary_wraps,
-        reason = "only the native index can refuse a query, but both builds share the signature"
-    )
-)]
+/// What the index answers for `q`, `(src, dst, edge)` in graph order, or, for a scan that
+/// checks the predicate itself, the type's edges `q` holds for: a value no index lookup
+/// answers exactly, or a shape the native index declines. Mirrors `NodeByIndexScanOp`.
 fn indexed_edges<'r>(
     runtime: &'r Runtime,
-    label: &Arc<String>,
+    label: &ArcStr,
     all_edges_cache: &std::cell::RefCell<Option<Arc<Vec<EdgeHit>>>>,
     q: IndexQuery<Value>,
-) -> Result<Box<dyn Iterator<Item = EdgeHit> + 'r>, String> {
+    usable: bool,
+) -> Box<dyn Iterator<Item = EdgeHit> + 'r> {
     let g = runtime.graph();
-    // Edge index: a numeric Equal/Range on a column we own is served
-    // by the CoW B-tree (endpoints recovered from the graph's reverse index);
-    // anything else is an error under the flag. #51, mirrors
-    // `NodeByIndexScanOp`.
-    #[cfg(feature = "index-falkordb")]
-    let it: Box<dyn Iterator<Item = EdgeHit> + 'r> = match g.query_index_edges(label, &q) {
-        Some(Ok(rows)) => Box::new(rows),
-        // Still building: scan the type for what the column will answer,
-        // checking the predicate the planner dropped. See `NodeByIndexScanOp`.
-        Some(Err(scan_filter)) => {
-            // Resolved once per scan. No edge holds a name the graph has never seen.
-            match scan_filter.resolve(|attr| {
-                g.get_relationship_attribute_id(attr)
-                    .map(|attr| attr as u16)
-            }) {
-                Some(scan_filter) => Box::new(scan_type(runtime, label, all_edges_cache).filter(
-                    move |&(_, _, edge)| runtime.graph().relationship_matches(edge, &scan_filter),
-                )),
-                None => Box::new(std::iter::empty()),
+    if usable {
+        // Served by the native index's columns, endpoints recovered from the graph's
+        // reverse index.
+        match g.query_index_edges(label, &q) {
+            Some(Ok(rows)) => return Box::new(rows),
+            // Still building: scan the type for what the column will answer, checking
+            // the predicate the planner dropped.
+            Some(Err(scan_filter)) => {
+                // Resolved once per scan. No edge holds a name the graph has never seen.
+                return match scan_filter.resolve(|attr| {
+                    g.get_relationship_attribute_id(attr)
+                        .map(|attr| attr as u16)
+                }) {
+                    Some(scan_filter) => Box::new(
+                        scan_type(runtime, label, all_edges_cache).filter(move |&(_, _, edge)| {
+                            runtime.graph().relationship_matches(edge, &scan_filter)
+                        }),
+                    ),
+                    None => Box::new(std::iter::empty()),
+                };
             }
+            None => {}
         }
-        None => {
-            // See node_by_index_scan: native is the only index under this flag, so an
-            // unserviceable predicate is a loud error.
-            return Err(unsupported_by_native_index("relationship", label, &q));
-        }
-    };
-    #[cfg(not(feature = "index-falkordb"))]
-    let it: Box<dyn Iterator<Item = EdgeHit> + 'r> = {
-        let _ = all_edges_cache;
-        Box::new(g.get_indexed_edges(label, q))
-    };
-    Ok(it)
+    }
+    let attrs = runtime.resolve_relationship_query_attrs(&q);
+    Box::new(
+        scan_type(runtime, label, all_edges_cache)
+            .filter(move |&(_, _, edge)| runtime.relationship_holds(edge, &q, &attrs)),
+    )
 }
 
 /// Most hits (both orientations of an undirected pattern counted) a hit cache may
@@ -243,31 +227,32 @@ impl HitCache {
     fn lookup(
         &self,
         runtime: &Runtime,
-        label: &Arc<String>,
+        label: &ArcStr,
         all_edges_cache: &std::cell::RefCell<Option<Arc<Vec<EdgeHit>>>>,
         q: &mut Option<IndexQuery<Value>>,
         bound_from: Option<NodeId>,
         bound_to: Option<NodeId>,
-    ) -> Result<Option<Bucket>, String> {
+    ) -> Option<Bucket> {
         if runtime.write
             || !self.row_invariant
             || self.over_budget.get()
             || (bound_from.is_none() && bound_to.is_none())
         {
-            return Ok(None);
+            return None;
         }
         let seen = self.bound_rows.get();
         self.bound_rows.set(seen + 1);
         if seen == 0 {
-            return Ok(None);
+            return None;
         }
         let transposed = self.transposed;
         let bidirectional = self.bidirectional;
         let mut slot = self.hits.borrow_mut();
         if slot.is_none() {
             let built = q.take().expect("held until built");
+            let usable = EdgeByIndexScanOp::can_utilize_index(&built);
             let Some(all) = collect_hits(
-                indexed_edges(runtime, label, all_edges_cache, built.clone())?,
+                indexed_edges(runtime, label, all_edges_cache, built.clone(), usable),
                 bidirectional,
                 MAX_CACHED_HITS,
             ) else {
@@ -275,7 +260,7 @@ impl HitCache {
                 // streaming the index per row, so its memory stays that of a scan.
                 self.over_budget.set(true);
                 *q = Some(built);
-                return Ok(None);
+                return None;
             };
             *slot = Some(Arc::new(IndexedHits {
                 all,
@@ -292,7 +277,7 @@ impl HitCache {
         let (map, key) = match (bound_from, bound_to) {
             (Some(id), _) => (&hits.by_from, (id, true)),
             (None, Some(id)) => (&hits.by_to, (id, false)),
-            (None, None) => return Ok(None),
+            (None, None) => return None,
         };
         let map = map.get_or_init(|| {
             let mut m: HashMap<u64, Vec<EdgeHit>> = HashMap::new();
@@ -301,10 +286,10 @@ impl HitCache {
             }
             m.into_iter().map(|(k, v)| (k, Arc::from(v))).collect()
         });
-        Ok(Some(Bucket {
+        Some(Bucket {
             items: map.get(&u64::from(key.0)).cloned(),
             pos: 0,
-        }))
+        })
     }
 }
 
@@ -321,7 +306,7 @@ impl HitCache {
 pub struct EdgeByIndexScanOp<'a> {
     pub(crate) runtime: &'a Runtime<'a>,
     pub(crate) child: Box<BatchOp<'a>>,
-    relationship_pattern: &'a QueryRelationship<Arc<String>, Arc<String>, Variable>,
+    relationship_pattern: &'a QueryRelationship<ArcStr, ArcStr, Variable>,
     query: &'a IndexQuery<QueryExpr<Variable>>,
     transposed: bool,
     /// Holds the parent batch being expanded and the per-row edge iterators, and
@@ -346,7 +331,7 @@ impl<'a> EdgeByIndexScanOp<'a> {
     pub fn new(
         runtime: &'a Runtime<'a>,
         child: Box<BatchOp<'a>>,
-        relationship_pattern: &'a QueryRelationship<Arc<String>, Arc<String>, Variable>,
+        relationship_pattern: &'a QueryRelationship<ArcStr, ArcStr, Variable>,
         query: &'a IndexQuery<QueryExpr<Variable>>,
         transposed: bool,
         idx: NodeIdx<Dyn<IR>>,
@@ -515,13 +500,23 @@ impl<'a> EdgeByIndexScanOp<'a> {
                     // Kept as one `InList`, as in `NodeByIndexScanOp`: one attribute by
                     // construction, and RediSearch builds the same union from either shape.
                     Value::List(items) => {
+                        // The native index also holds points (its geo kind). Dropping one here
+                        // would lose the rows holding it: the retained filter can only remove
+                        // rows, never add them back.
                         let keep = |v: &Value| {
                             matches!(
                                 v,
                                 Value::Int(_) | Value::Float(_) | Value::String(_) | Value::Bool(_)
-                            )
+                            ) || matches!(v, Value::Point(_))
                         };
-                        let items = if items.iter().all(keep) {
+                        // A member no kind holds (a date, a map) keeps the list
+                        // whole: `can_utilize_index` then sends the query to a scan, whose retained
+                        // filter checks every member. Dropping it would lose the rows holding it,
+                        // which the filter cannot add back. A `NULL` member matches nothing, and
+                        // is dropped only when the rest of the list is servable.
+                        let unservable =
+                            items.iter().any(|v| !keep(v) && !matches!(v, Value::Null));
+                        let items = if unservable || items.iter().all(keep) {
                             items
                         } else {
                             Arc::new(items.iter().filter(|v| keep(v)).cloned().collect())
@@ -547,8 +542,8 @@ impl<'a> EdgeByIndexScanOp<'a> {
                 Value::Float(_)
                 | Value::String(_)
                 | Value::Bool(_)
-                | Value::Point(_)
-                | Value::Null => true,
+                | Value::Null
+                | Value::Point(_) => true,
                 _ => false,
             }
         }
@@ -581,7 +576,13 @@ impl<'a> EdgeByIndexScanOp<'a> {
                 Value::Float(_) | Value::String(_) | Value::Bool(_) => true,
                 _ => false,
             },
-            IndexQuery::Point { .. } => true,
+            // A centre that is not a point, or a radius that is not a number (`NULL` included),
+            // selects nothing, but a property `distance()` rejects must still raise its type
+            // error, so it takes the checked scan like any other shape the index declines.
+            IndexQuery::Point { point, radius, .. } => {
+                matches!(point, Value::Point(_))
+                    && matches!(radius, Value::Int(_) | Value::Float(_))
+            }
         }
     }
 }
@@ -623,11 +624,9 @@ impl<'a> Iterator for EdgeByIndexScanOp<'a> {
                 let cache = &self.all_edges_cache;
                 // The hit cache takes the query only when it returns hits.
                 let mut q = Some(q);
-                let usable = Self::can_utilize_index(q.as_ref().expect("just set"));
-                if usable
-                    && let Some(hits) = self
-                        .hit_cache
-                        .lookup(runtime, label, cache, &mut q, bound_from, bound_to)?
+                if let Some(hits) = self
+                    .hit_cache
+                    .lookup(runtime, label, cache, &mut q, bound_from, bound_to)
                 {
                     return Ok(Some(RowIter::many(Box::new(hits.filter(
                         move |(src, dst, _)| {
@@ -643,13 +642,8 @@ impl<'a> Iterator for EdgeByIndexScanOp<'a> {
                     )))));
                 }
                 let q = q.expect("a query that produced no hits is still held");
-                // An index-unshaped predicate is scanned instead; the planner keeps a
-                // filter for it. Mirrors `NodeByIndexScanOp`.
-                let base: Box<dyn Iterator<Item = EdgeHit>> = if usable {
-                    indexed_edges(runtime, label, cache, q)?
-                } else {
-                    scan_type(runtime, label, cache)
-                };
+                let usable = Self::can_utilize_index(&q);
+                let base = indexed_edges(runtime, label, cache, q, usable);
 
                 // An undirected pattern matches each edge in both
                 // orientations (a self-loop once), as `CondTraverse` does;
@@ -708,8 +702,8 @@ impl<'a> Iterator for EdgeByIndexScanOp<'a> {
 mod tests {
     use super::*;
 
-    fn key() -> Arc<String> {
-        Arc::new("v".to_string())
+    fn key() -> ArcStr {
+        ArcStr::from("v")
     }
 
     fn in_list(values: &[Value]) -> IndexQuery<Value> {
@@ -771,10 +765,7 @@ mod tests {
         let lossy = Value::Int(9_007_199_254_740_993);
         let cases: [(&[Value], bool); 5] = [
             (&[Value::Int(1), Value::Float(2.5), Value::Bool(true)], true),
-            (
-                &[Value::Int(1), Value::String(Arc::new("a".to_string()))],
-                true,
-            ),
+            (&[Value::Int(1), Value::String(ArcStr::from("a"))], true),
             (&[], false),
             (&[Value::Int(1), lossy.clone()], false),
             (&[lossy], false),
