@@ -51,6 +51,8 @@ RUST_PR = ".github/workflows/rust-pr.yml"
 # build-rc-image jobs, matched as path segments so a deeper or shallower nesting still matches,
 # and neither build-rc-asan-image nor Redis's leg (whose images are not measured).
 BUILD_JOB = re.compile(r"(^|/ )image-valkey / build-rc-image / ")
+# The job that pushes rc-pr-<N>-valkey, combining the per-arch tags the build jobs pushed.
+MANIFEST_JOB = re.compile(r"/ build-rc-image / manifest$")
 ACTIVE = ("queued", "in_progress", "waiting", "requested", "pending")
 # perf-comment.yml's job that calls perf-nightly.yml: its jobs show as "measure / <job>".
 MEASURE_JOB = re.compile(r"measure( / |$)")
@@ -380,6 +382,14 @@ def build_state(gh: GitHub, pr: int, sha: str) -> Build:
         return Build("missing", detail)
     if "pending" in states:
         return Build("building", detail)
+    if all(state == "success" for state in states) and not any(
+        MANIFEST_JOB.search(str(job.get("name", ""))) for job in jobs
+    ):
+        # The build jobs push per-arch tags; rc-pr-<N>-valkey is only pushed by the manifest job,
+        # which does not exist until they all succeed. Until it is listed the tag is the last build's.
+        if newest.get("status") == "completed":
+            return Build("failed", f"{detail} (no manifest job: rc-pr-{pr}-valkey was not pushed)")
+        return Build("building", f"{detail}, manifest not scheduled")
     if all(state == "success" for state in states):
         finished = max(str(job.get("completed_at") or "") for job in jobs)
         return Build("built", detail, newest["id"], finished)

@@ -33,6 +33,9 @@ TITLE = f"/perf on #{PR}"
 BUILD_JOBS = [
     f"ci-pipeline / image-valkey / build-rc-image / build ({arch})" for arch in ("x64", "arm64v8")
 ]
+# The job that pushes rc-pr-<N>-valkey; a build is done only once it succeeded.
+MANIFEST_JOB = "ci-pipeline / image-valkey / build-rc-image / manifest"
+BUILD_AND_MANIFEST = [*BUILD_JOBS, MANIFEST_JOB]
 
 
 def registry_json() -> str:
@@ -117,7 +120,10 @@ def fake() -> Fake:
         "workflow_runs": [rust_pr_run()]
     }
     f.api[f"repos/{REPO}/actions/runs/900/jobs"] = {
-        "jobs": [{"name": n, "conclusion": "success", "completed_at": BUILT_AT} for n in BUILD_JOBS]
+        "jobs": [
+            {"name": n, "conclusion": "success", "completed_at": BUILT_AT}
+            for n in BUILD_AND_MANIFEST
+        ]
         + [{"name": "ci-pipeline / image-redis / build-rc-image / build (x64)", "conclusion": None}]
     }
     # The pull request's branch: this commit's run, and an older commit's whose build came first.
@@ -464,13 +470,43 @@ def test_a_push_while_waiting_moves_the_wait_to_the_new_head(fake):
         "workflow_runs": [rust_pr_run(901, sha=NEW_SHA, number=11)]
     }
     fake.api[f"repos/{REPO}/actions/runs/901/jobs"] = {
-        "jobs": [{"name": n, "conclusion": "success", "completed_at": BUILT_AT} for n in BUILD_JOBS]
+        "jobs": [
+            {"name": n, "conclusion": "success", "completed_at": BUILT_AT}
+            for n in BUILD_AND_MANIFEST
+        ]
     }
     fake.api[BRANCH_RUNS]["workflow_runs"].insert(0, rust_pr_run(901, sha=NEW_SHA, number=11))
     clock = Clock([lambda: fake.api.update({f"repos/{REPO}/pulls/{PR}": pull(sha=NEW_SHA)})])
     outcome = resolve(fake, "/perf pokec", clock)
     assert outcome.go, outcome
     assert outcome.outputs["candidate_commit"] == NEW_SHA
+
+
+def test_built_needs_the_manifest_job_that_pushes_the_tag(fake):
+    """The build jobs push per-arch tags only; before the manifest job is listed the tag is still
+    the previous commit's, so four successful builds are not yet a built image."""
+    fake.api[JOBS]["jobs"] = [
+        {"name": n, "conclusion": "success", "completed_at": BUILT_AT} for n in BUILD_JOBS
+    ]
+    assert pc.build_state(pc.GitHub(REPO, fake), PR, SHA).state == "building"
+    clock = Clock(
+        [
+            lambda: fake.api[JOBS]["jobs"].append(
+                {"name": MANIFEST_JOB, "conclusion": "success", "completed_at": BUILT_AT}
+            )
+        ]
+    )
+    waits: list[str] = []
+    outcome = resolve(fake, "/perf pokec", clock, waits)
+    assert outcome.go and clock.sleeps == 1 and len(waits) == 1
+
+
+def test_a_completed_run_with_no_manifest_job_never_pushed_the_tag(fake):
+    fake.api[JOBS]["jobs"] = [
+        {"name": n, "conclusion": "success", "completed_at": BUILT_AT} for n in BUILD_JOBS
+    ]
+    fake.api[RUNS]["workflow_runs"][0]["status"] = "completed"
+    assert pc.build_state(pc.GitHub(REPO, fake), PR, SHA).state == "failed"
 
 
 def test_a_run_that_ended_without_a_build_is_not_waited_for(fake):
@@ -497,7 +533,10 @@ def test_a_build_cancelled_by_a_push_follows_the_push(fake):
         "workflow_runs": [rust_pr_run(901, sha=NEW_SHA, number=11)]
     }
     fake.api[f"repos/{REPO}/actions/runs/901/jobs"] = {
-        "jobs": [{"name": n, "conclusion": "success", "completed_at": BUILT_AT} for n in BUILD_JOBS]
+        "jobs": [
+            {"name": n, "conclusion": "success", "completed_at": BUILT_AT}
+            for n in BUILD_AND_MANIFEST
+        ]
     }
     fake.api[BRANCH_RUNS]["workflow_runs"].insert(0, rust_pr_run(901, sha=NEW_SHA, number=11))
     fake.api[JOBS]["jobs"][1]["conclusion"] = "cancelled"
