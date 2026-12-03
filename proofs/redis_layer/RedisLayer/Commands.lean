@@ -73,14 +73,20 @@ def debugMvccStats (rest : List String) (c : Counts) : Res × Counts :=
 
 /-- `debug_index_build` (`GRAPH.DEBUG INDEX_BUILD <batch> <delay_ms>`): `parseU` is
 `ValkeyString::parse_unsigned_integer` (`next_u64`); the three `next`s run in order, so exactly two
-arguments both parsing, else the usage error (`usize::try_from(u64)` holds on 64-bit). `some (b, d)`
-is the `set_test_sizing(b, d)` call. -/
+arguments both parsing and `delay_ms` at most `MAX_BUILD_DELAY_MS`, else the usage error
+(`usize::try_from(u64)` holds on 64-bit). `some (b, d)` is the `set_test_sizing(b, d)` call. -/
+def maxBuildDelayMs : Nat := 1000
+
+def debugIndexBuildUsage : String :=
+  "Usage: GRAPH.DEBUG INDEX_BUILD <batch> <delay_ms>, delay_ms at most 1000"
+
 def debugIndexBuild (parseU : String → Option Nat) (rest : List String) : Res × Option (Nat × Nat) :=
   match rest with
   | [b, d] => match parseU b, parseU d with
-    | some b, some d => (.ok, some (b, d))
-    | _, _ => (.err "Usage: GRAPH.DEBUG INDEX_BUILD <batch> <delay_ms>", none)
-  | _ => (.err "Usage: GRAPH.DEBUG INDEX_BUILD <batch> <delay_ms>", none)
+    | some b, some d =>
+      if d > maxBuildDelayMs then (.err debugIndexBuildUsage, none) else (.ok, some (b, d))
+    | _, _ => (.err debugIndexBuildUsage, none)
+  | _ => (.err debugIndexBuildUsage, none)
 
 /-- `graph_debug`: result and whether the command is replicated (`debug_aux` replicates verbatim on
 every path past its action, the unknown-action error included; `next_str` with no action is
@@ -128,8 +134,27 @@ theorem debug_mvcc_stats_bad (a b : String) (rest : List String) (c : Counts) :
     (debugMvccStats (a :: b :: rest) c).2 = c := rfl
 
 theorem debug_index_build_ok (parseU : String → Option Nat) (b d : String) (nb nd : Nat)
-    (hb : parseU b = some nb) (hd : parseU d = some nd) :
-    debugIndexBuild parseU [b, d] = (.ok, some (nb, nd)) := by simp [debugIndexBuild, hb, hd]
+    (hb : parseU b = some nb) (hd : parseU d = some nd) (hcap : nd ≤ maxBuildDelayMs) :
+    debugIndexBuild parseU [b, d] = (.ok, some (nb, nd)) := by
+  simp [debugIndexBuild, hb, hd, Nat.not_lt.mpr hcap]
+
+/-- A `delay_ms` past `MAX_BUILD_DELAY_MS` is the usage error and sets nothing (#4133). -/
+theorem debug_index_build_delay_capped (parseU : String → Option Nat) (b d : String) (nb nd : Nat)
+    (hb : parseU b = some nb) (hd : parseU d = some nd) (hcap : maxBuildDelayMs < nd) :
+    debugIndexBuild parseU [b, d] = (.err debugIndexBuildUsage, none) := by
+  simp [debugIndexBuild, hb, hd, hcap]
+
+/-- Whatever `debug_index_build` sets, its delay is at most `MAX_BUILD_DELAY_MS`. -/
+theorem debug_index_build_delay_le (parseU : String → Option Nat) (rest : List String) (nb nd : Nat)
+    (h : (debugIndexBuild parseU rest).2 = some (nb, nd)) : nd ≤ maxBuildDelayMs := by
+  unfold debugIndexBuild at h
+  split at h
+  · split at h
+    · split at h
+      · simp at h
+      · simp at h; omega
+    · simp at h
+  · simp at h
 
 /-- Anything but exactly two numbers sets nothing. -/
 theorem debug_index_build_bad (parseU : String → Option Nat) (rest : List String)

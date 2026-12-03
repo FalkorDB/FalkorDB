@@ -118,9 +118,9 @@ src/graph_core.rs	profile_mut	1488	PROVEN	GraphCore.profileOutcome/dispatch (adm
 src/graph_core.rs	finish_write	1660	PROVEN	GraphCore.writeSteps (commit if escalated, else nothing: the version drops with the runtime, #3657; escalated: published under GraphCore.keyOfWrite's key, or refused, #3850/#3851): reply_after_commit, reply_only_after_commit, unkeyed_refused, unescalated_silent; #4133 concurrent writer through publish_concurrent: GraphCore.writeStepsConc: conc_reply_only_after_commit, conc_ok_eq_writer, conc_refused_no_commit
 src/graph_core.rs	abandon_write	1702	PROVEN	GraphCore.abandonSteps (resync only if version_is_current, nothing to release, #3657): failed_no_commit, stale_run_silent
 src/graph_core.rs	commit_and_replicate	1724	PROVEN	GraphCore.commitSteps: modified_replicates_or_warns, unmodified_silent; replicated key bytes = utf8(lossy(key)): KeyName.bug2653_nonutf8_key_mangled (#2653); #4133 returns Result, concurrent stale/RediSearch-index refusal before commit: GraphCore.commitStepsC: commitStepsC_writer (= commitStepsV when not concurrent), commitStepsC_stale
-src/graph_core.rs	process_write_queued_query	1820	PROVEN	GraphCore.loopExit: loopExit_safe (no stranded message on exit); slot dropped on dequeue: SearchConcurrency Pool.paths_release_once
-src/graph_core.rs	CtxSink::replicate	1968	PROVEN	GraphCore.replicateArgv: replicateArgv_shape
-src/graph_core.rs	graph_free	1981	PROVEN	GraphCore.free: free_unregisters, free_keeps_others; Telemetry.graphFree (#3844 queues the freed keys' streams): graphFree_registry, graphFree_queues, freed_stream_stripped
+src/graph_core.rs	process_write_queued_query	1827	PROVEN	GraphCore.loopExit: loopExit_safe (no stranded message on exit); slot dropped on dequeue: SearchConcurrency Pool.paths_release_once
+src/graph_core.rs	CtxSink::replicate	1975	PROVEN	GraphCore.replicateArgv: replicateArgv_shape
+src/graph_core.rs	graph_free	1988	PROVEN	GraphCore.free: free_unregisters, free_keeps_others; Telemetry.graphFree (#3844 queues the freed keys' streams): graphFree_registry, graphFree_queues, freed_stream_stripped
 src/query_session.rs	QuerySession::begin	212	PROVEN	QuerySession.begin: escalate_order
 src/query_session.rs	QuerySession::begin_with	219	PROVEN	QuerySession.beginWith/readPastGate (#3816: past the WriterGate first; facts parameter): beginWith_open, beginWith_nowait, readPastGate_ends_reading, upgrade_unregistered, reauth_replay
 src/query_session.rs	QuerySession::begin_writer	240	PROVEN	QuerySession.beginWriter: writer_holds_gil, release_order
@@ -277,10 +277,10 @@ src/commands/copy.rs	fork	20	AXIOMATISED	libc fork(2)
 src/commands/copy.rs	_exit	21	AXIOMATISED	libc _exit(2)
 src/commands/copy.rs	waitpid	22	AXIOMATISED	libc waitpid(2)
 src/commands/copy.rs	graph_copy	29	PROVEN	Commands.copyOut/tz/exitCode: copy_ok_iff, exited_iff (trailing_zeros>=7 = WIFEXITED); replica gets GRAPH.RESTORE of VecWriter bytes: BufferedIO.vec_roundtrip
-src/commands/debug.rs	graph_debug	28	PROVEN	Commands.debugCmd (#4133: arity floor 2, AUX with no action WrongArity from next_str, MVCC_STATS / INDEX_BUILD never replicated): debug_start, debug_aux_no_action, debug_new_not_replicated
-src/commands/debug.rs	debug_aux	48	PROVEN	Commands.debugCmd: debug_bad_action_replicated
-src/commands/debug.rs	debug_mvcc_stats	70	PROVEN	Commands.debugMvccStats (#4133): debug_mvcc_stats_read, debug_mvcc_stats_reset, debug_mvcc_stats_bad
-src/commands/debug.rs	debug_index_build	93	PROVEN	Commands.debugIndexBuild (#4133; parse_unsigned_integer a parameter): debug_index_build_ok, debug_index_build_bad
+src/commands/debug.rs	graph_debug	30	PROVEN	Commands.debugCmd (#4133: arity floor 2, AUX with no action WrongArity from next_str, MVCC_STATS / INDEX_BUILD never replicated): debug_start, debug_aux_no_action, debug_new_not_replicated
+src/commands/debug.rs	debug_aux	50	PROVEN	Commands.debugCmd: debug_bad_action_replicated
+src/commands/debug.rs	debug_mvcc_stats	72	PROVEN	Commands.debugMvccStats (#4133): debug_mvcc_stats_read, debug_mvcc_stats_reset, debug_mvcc_stats_bad
+src/commands/debug.rs	debug_index_build	98	PROVEN	Commands.debugIndexBuild (#4133; parse_unsigned_integer a parameter; delay_ms capped at MAX_BUILD_DELAY_MS = 1000): debug_index_build_ok, debug_index_build_bad, debug_index_build_delay_capped, debug_index_build_delay_le
 graph/src/mvcc_stats.rs	Event::name	76	PROVEN	Commands.eventNames (#4133, over Event::ALL): eventNames_nodup, eventNames_length
 graph/src/mvcc_stats.rs	record	101	PROVEN	Commands.statsRecord (one relaxed fetch_add): statsRecord_get
 graph/src/mvcc_stats.rs	snapshot	107	PROVEN	Commands.statsSnapshot: statsSnapshot_names
@@ -312,6 +312,6 @@ src/commands/udf.rs	udf_delete	141	PROVEN	Commands.udfCmd DELETE: udf_delete_one
 src/commands/udf.rs	udf_flush	170	PROVEN	Commands.udfCmd FLUSH: udf_flush_noargs
 src/commands/udf.rs	udf_list	189	PROVEN	Commands.udfListArgs: udf_list_two_filters, udf_list_withcode_anywhere
 # Online index build (#2355): fns the background builder added, not modelled yet.
-src/graph_core.rs	RedisBuildHost::publish	1803	PROVEN	EnvBuild.publish: publish_holds (the GIL is held while f runs), publish_nested (already holding: no lock events), publish_log (else gilLock, f's events, gilUnlock and no context left)
-src/graph_core.rs	RedisBuildHost::warn	1812	PROVEN	EnvBuild.warn: warn_appends (log_warning appends exactly the message)
+src/graph_core.rs	RedisBuildHost::publish	1810	PROVEN	EnvBuild.publish: publish_holds (the GIL is held while f runs), publish_nested (already holding: no lock events), publish_log (else gilLock, f's events, gilUnlock and no context left)
+src/graph_core.rs	RedisBuildHost::warn	1819	PROVEN	EnvBuild.warn: warn_appends (log_warning appends exactly the message)
 src/query_session.rs	QuerySession::begin_writer_checked	271	PROVEN	QuerySession.beginWriterChecked (#3559, begin_with then escalate): beginWriterChecked_refusal (same refusal as upgrade_to_write), beginWriterChecked_ok, beginWriterChecked_refused_releases, writer_never_stale

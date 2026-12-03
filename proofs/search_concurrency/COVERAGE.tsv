@@ -11,7 +11,7 @@ graph/src/threadpool.rs	shutdown	216	PROVEN	Pool.global_spec (gShutdown no-op un
 graph/src/threadpool.rs	try_acquire	245	PROVEN	Pool.acquireLoop on QUEUED_QUERIES: acquire_bounded, acquire_full; Locks.inv3014_step (count ≤ MAX_QUEUED_QUERIES)
 graph/src/threadpool.rs	try_acquire_in	249	PROVEN	Pool.acquireLoop (CAS loop vs any interleaving): acquire_bounded (count after admission ≤ max), acquire_full (refusal writes nothing, never waits)
 graph/src/threadpool.rs	drop	265	PROVEN	Pool.tr/follow/Sys: release_exactly_once, paths_release_once (every #3014 path), count_eq_live (count = live slots ⇒ prev > 0)
-graph/src/locks.rs	upgrade_to_write	71	PROVEN	Locks.all_programs_ordered/no_cycle (trait contract: escalation order); takes the fork as `&mut Graph` since #3578 (the host checks it: Session.checkFork); #4133 `shared` flag: shared=false may keep a concurrent writer on its read lock, then publish_concurrent: Locks.concurrent_writer_ordered, concurrent_writer_noReacquire
+graph/src/locks.rs	upgrade_to_write	74	PROVEN	Locks.all_programs_ordered/no_cycle (trait contract: escalation order); takes the fork as `&mut Graph` since #3578 (the host checks it: Session.checkFork); #4133 `shared` flag: shared=false may keep a concurrent writer on its read lock, then publish_concurrent: Locks.concurrent_writer_ordered, concurrent_writer_noReacquire
 graph/src/thread_id.rs	set_main_thread	15	PROVEN	Once.thread_id_spec
 graph/src/thread_id.rs	is_main_thread	23	PROVEN	Once.thread_id_spec
 graph/src/thread_id.rs	set_pool_thread	37	PROVEN	Once.setPoolThread: pool_thread_spec
