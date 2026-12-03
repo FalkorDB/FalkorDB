@@ -1821,5 +1821,5 @@ class testMultiDb():
 
         with open(self.env.log_path) as f:
             log = f.read()
-        self.env.assertTrue("no key holding graph" in log)
+        self.env.assertContains("no key holding graph", log)
         self.assert_alive()
