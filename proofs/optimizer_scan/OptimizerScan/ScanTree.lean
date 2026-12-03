@@ -7,20 +7,20 @@ path (child indices from the root), which is exactly what `node_path` computes.
 | here | there |
 | --- | --- |
 | `IRk`, `PT`, `getAt` | `IR`, `DynTree<IR>`, `plan.node(idx)` |
-| `scoreEndpoint`, `startKeyLt` | `score_endpoint` 110, the start-point comparator in `select_scan_node` 911-931 |
-| `Ex`, `exprVars`, `propertyVar`, `collectEqualities` | `collect_equalities` 170 (#3821) |
-| `collectFilteredVars`, `spineVars`, `eqLoop`, `spineEqs`, `filteredVars` | `collect_filtered_vars` 210 (`above` / `all` / `equality`), its `collect` 214 (= `filterVars`, `filterEqOf`) |
-| `makeScanSubtree`, `filtersOf` | `make_scan_subtree` 276 (argument a whole `DynTree` since #3594), `filters_of` 312 |
-| `argumentLeafOf` | `argument_leaf_of` 343 |
-| `scanInputOf` | `scan_input_of` 366 (#3099) |
-| `inMergeMatchBranch` | `in_merge_match_branch` 377 |
-| `scanDepth`, `isPlannerScan`, `plannerScanAlias`, `plannerScanIdx` | `is_planner_scan_subtree` 397, `planner_scan_alias` 416, `planner_scan_idx` 437 |
-| `projectedOutputs`, `copiesOf`, `collectOutputPairs`, `collectOutputAliases` | `projected_outputs` 479, `collect_output_pairs` 504, `collect_output_aliases` 522 (#3594) |
-| `nodePath`, `resolvePath` | `node_path` 562, `resolve_path` 579 |
-| `childSubtreeBinds` | `child_subtree_binds` 595 |
-| `vlNonLeaf`, `vlLeaf`, `reach`, `vl_reverse_sound` | `select_var_len_scan_node` 645; `subtreeMayBind`: `subtree_may_bind` 622 |
+| `scoreEndpoint`, `startKeyLt` | `score_endpoint` 114, the start-point comparator in `select_scan_node` 911-931 |
+| `Ex`, `exprVars`, `propertyVar`, `collectEqualities` | `collect_equalities` 166 (#3821) |
+| `collectFilteredVars`, `spineVars`, `eqLoop`, `spineEqs`, `filteredVars` | `collect_filtered_vars` 223 (`above` / `all` / `equality`), its `collect` 209 (= `filterVars`, `filterEqOf`) |
+| `makeScanSubtree`, `filtersOf` | `make_scan_subtree` 287 (argument a whole `DynTree` since #3594), `filters_of` 323 |
+| `argumentLeafOf` | `argument_leaf_of` 354 |
+| `scanInputOf` | `scan_input_of` 377 (#3099) |
+| `inMergeMatchBranch` | `in_merge_match_branch` 388 |
+| `scanDepth`, `isPlannerScan`, `plannerScanAlias`, `plannerScanIdx` | `is_planner_scan_subtree` 408, `planner_scan_alias` 427, `planner_scan_idx` 448 |
+| `projectedOutputs`, `copiesOf`, `collectOutputPairs`, `collectOutputAliases` | `projected_outputs` 490, `collect_output_pairs` 515, `collect_output_aliases` 533 (#3594) |
+| `nodePath`, `resolvePath` | `node_path` 573, `resolve_path` 590 |
+| `childSubtreeBinds` | `child_subtree_binds` 607 |
+| `vlNonLeaf`, `vlLeaf`, `reach`, `vl_reverse_sound` | `select_var_len_scan_node` 659; `subtreeMayBind`: `subtree_may_bind` 635 |
 
-Table lines re-mapped to PR #3099 (c95d476e9), which adds `scan_input_of` (#3821 added
+Table lines re-mapped to PR #3099 (f6925d05c), which adds `scan_input_of` (#3821 added
 `collect_equalities` and the `has_equality` tie-break); line ranges inside older docstrings cite the revision they were written for.
 -/
 namespace OptimizerScan.ScanTree
