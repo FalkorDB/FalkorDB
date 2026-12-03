@@ -124,11 +124,12 @@ The lakefile has no path dependencies. `IdRust.lean` copies `proofs/id_space`'s 
 | NOT COVERED | 16 |
 
 - **CONDITIONAL:** `first_node_with_relationships`, on `AdjExact` (above).
+- **NOT COVERED:** the index-versioning functions of #3680 (`populate_owed_index`, `publish_indexes`): starting owed populations after publish (`populate_index_batch` is `Tickets.batch` in `proofs/search_concurrency`). `create_index` / `drop_index` are PROVEN again: `Index.createIndex_node_spec` (the indexer answer is a parameter) and `Index.dropIndex_protects` / `dropIndex_none_noattr` / `dropIndex_indexer` (the indexer answer is now a `Result`).
 - **AXIOMATISED:** functions that only hand off to code outside this project:
   - GraphBLAS fold and wait (`flush_for_bulk`, `fold_oversized_deltas`, `wait_all`; `proofs/versioned_matrix` proves folds keep the logical content);
   - RediSearch delegations (`is_indexed`, `is_edge_indexed`, `fulltext_query_nodes`, `fulltext_query_edges`, `cancel_indexing`);
   - mutex plumbing (`index_locks`, `set_indexer_graph`).
-- **NOT COVERED (#3751):** functions whose bodies the native-index default rewrote, waiting for their models to be re-targeted: `new`, `new_version`, the attribute and label writers (`set_nodes_attributes_rows_of_labels`, `import_node_attrs_resolved`, `import_relationship_attrs_resolved`, `set_node_labels_product`, `set_nodes_labels_bulk`, `remove_nodes_labels`, `set_relationships_attributes_of_type`, `delete_relationships`) and the index lifecycle (`create_index`, `create_index_sync`, `populate_indexes_sync`, `drop_index`, `index_info`, `memory_usage_report`).
+- **NOT COVERED (#3751):** functions whose bodies the native-index default rewrote, waiting for their models to be re-targeted: `new`, `new_version`, the attribute and label writers (`set_nodes_attributes_rows_of_labels`, `import_node_attrs_resolved`, `import_relationship_attrs_resolved`, `set_node_labels_product`, `set_nodes_labels_bulk`, `remove_nodes_labels`, `set_relationships_attributes_of_type`, `delete_relationships`) and the index lifecycle (`create_index_sync`, `populate_indexes_sync`, `index_info`, `memory_usage_report`; `create_index` / `drop_index` are PROVEN again, see above).
 
 ## What the model does not cover
 
