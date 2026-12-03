@@ -406,40 +406,6 @@ def indexHit (fields : Attr → Bool) (p : Props) (q : IQ) : Bool :=
   | some n => rsMatch (docOf fields p) n
   | none => false
 
-/-! ## The runtime side (`runtime/ops/node_by_index_scan.rs`) -/
-
-/-- `IndexQuery::InList` expansion at `node_by_index_scan.rs`: keep
-only `Int|Float|String|Bool` items. -/
-def expandIn (k : Attr) : Val → Option IQ
-  | .list xs => some (.or ((xs.filter fun
-      | .int _ | .flt _ | .str _ | .bool _ => true
-      | _ => false).map (IQ.equal k)))
-  | _ => none
-
-/-- `is_indexable` (`node_by_index_scan.rs`). A point is `Index::holds_point_keys()` (#2527): false
-in this (RediSearch) build, whose GEO field answers only a radius, so a point equality or range
-scans. -/
-def indexable : Val → Bool
-  | .int i => !intLosesPrecision i
-  | .flt _ | .str _ | .bool _ | .null => true
-  | _ => false
-
-/-- `can_utilize_index` (`node_by_index_scan.rs`). -/
-def canUtilize : IQ → Bool
-  | .equal _ v => indexable v
-  | .range _ mn mx _ _ => (mn.all indexable) && (mx.all indexable)
-  | .and qs => !qs.isEmpty && qs.attach.all fun ⟨q, _⟩ => canUtilize q
-  | .or qs => !qs.isEmpty && qs.attach.all fun ⟨q, _⟩ => canUtilize q
-  | .arrayContains _ v => match v with
-      | .int _ | .flt _ | .str _ | .bool _ => true
-      | _ => false
-  | _ => true
-
-/-- What `NodeByIndexScanOp` emits for one entity of the label, followed by
-the post-filter when the optimizer kept it (`keep`). -/
-def scanEmits (fields : Attr → Bool) (keep : Bool) (p : Props) (q : IQ) : Bool :=
-  (if canUtilize q then indexHit fields p q else true) && (!keep || holds p q)
-
 /-! ## Pending population tickets (`mod.rs` `PendingSlots`, `mod.rs`) -/
 
 structure Slots where

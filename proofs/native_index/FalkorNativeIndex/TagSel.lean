@@ -1,5 +1,6 @@
 import FalkorNativeIndex.Tag
 import FalkorNativeIndex.Rows
+import FalkorNativeIndex.StrSel
 set_option linter.unusedSimpArgs false
 
 /-!
@@ -33,167 +34,7 @@ empty on a non-list (`StrsOk`). The string trees themselves (`StrTree`, `StrRang
 namespace NI
 namespace Tag
 
-/-! ## `StrSel` (`tag.rs`) -/
-
-/-- One end of a string window: `Bound<Arc<String>>`. -/
-inductive Bnd where
-  | unb
-  | incl (s : String)
-  | excl (s : String)
-deriving DecidableEq, Repr
-
-/-- `s` is at or past a lower end. -/
-def Bnd.loOk : Bnd → String → Bool
-  | .unb, _ => true
-  | .incl b, s => decide (b ≤ s)
-  | .excl b, s => decide (b < s)
-
-/-- `s` is at or before an upper end. -/
-def Bnd.hiOk : Bnd → String → Bool
-  | .unb, _ => true
-  | .incl b, s => decide (s ≤ b)
-  | .excl b, s => decide (s < b)
-
-/-- `StrSel`: a set of strings (`Set`, sorted and distinct; `binary_search` on it is membership), or a
-    window (`Window`). -/
-inductive StrSel where
-  | set (ss : List String)
-  | window (lo hi : Bnd)
-deriving DecidableEq, Repr
-
-/-- `StrSel::none`. -/
-def StrSel.none : StrSel := .set []
-
-/-- `StrSel::window`: `None` leaves a side open. -/
-def StrSel.ofBounds (mn mx : Option String) (incMin incMax : Bool) : StrSel :=
-  let bnd := fun (v : Option String) (inc : Bool) => match v with
-    | Option.none => Bnd.unb
-    | Option.some v => if inc then Bnd.incl v else Bnd.excl v
-  .window (bnd mn incMin) (bnd mx incMax)
-
-/-- `StrSel::contains`. -/
-def StrSel.contains : StrSel → String → Bool
-  | .set ss, s => decide (s ∈ ss)
-  | .window lo hi, s => lo.loOk s && hi.hiOk s
-
-/-- `is_empty_window`. -/
-def emptyWindow : Bnd → Bnd → Bool
-  | .incl lo, .incl hi => decide (hi < lo)
-  | .incl lo, .excl hi | .excl lo, .incl hi | .excl lo, .excl hi => decide (hi ≤ lo)
-  | _, _ => false
-
-/-- `StrSel::is_empty`. -/
-def StrSel.isEmpty : StrSel → Bool
-  | .set ss => ss.isEmpty
-  | .window lo hi => emptyWindow lo hi
-
-/-- `cmp_lo(a, b) == Greater`: `a` starts later than `b`. -/
-def loGt : Bnd → Bnd → Bool
-  | .unb, _ => false
-  | _, .unb => true
-  | .incl x, .incl y | .excl x, .excl y | .incl x, .excl y => decide (y < x)
-  | .excl x, .incl y => decide (y ≤ x)
-
-/-- `cmp_hi(a, b) == Less`: `a` ends earlier than `b`. -/
-def hiLt : Bnd → Bnd → Bool
-  | .unb, _ => false
-  | _, .unb => true
-  | .incl x, .incl y | .excl x, .excl y | .incl x, .excl y => decide (x < y)
-  | .excl x, .incl y => decide (x ≤ y)
-
-/-- `cmp::max_by(a, b, cmp_lo)` (the second on a tie). -/
-def Bnd.maxLo (a b : Bnd) : Bnd := if loGt a b then a else b
-/-- `cmp::min_by(a, b, cmp_hi)` (the first on a tie). -/
-def Bnd.minHi (a b : Bnd) : Bnd := if hiLt b a then b else a
-
-/-- `StrSel::intersect`. -/
-def StrSel.intersect : StrSel → StrSel → StrSel
-  | .set a, b => .set (a.filter b.contains)
-  | b, .set a => .set (a.filter b.contains)
-  | .window alo ahi, .window blo bhi => .window (alo.maxLo blo) (ahi.minHi bhi)
-
-theorem loGt_true (a b : Bnd) (h : loGt a b = true) (s : String) (ha : a.loOk s = true) : b.loOk s = true := by
-  cases a <;> cases b <;> simp_all [loGt, Bnd.loOk]
-  · exact Std.le_trans (Std.le_of_lt h) ha
-  · exact Std.lt_of_lt_of_le h ha
-  · exact Std.le_trans h (Std.le_of_lt ha)
-  · exact Std.lt_trans h ha
-
-theorem loGt_false (a b : Bnd) (h : loGt a b = false) (s : String) (hb : b.loOk s = true) : a.loOk s = true := by
-  cases a <;> cases b <;> simp_all [loGt, Bnd.loOk]
-  · exact Std.le_trans (Std.not_lt.1 h) hb
-  · exact Std.le_of_lt (Std.lt_of_le_of_lt (Std.not_lt.1 h) hb)
-  · exact Std.lt_of_lt_of_le (Std.not_le.1 h) hb
-  · exact Std.lt_of_le_of_lt (Std.not_lt.1 h) hb
-
-theorem hiLt_true (a b : Bnd) (h : hiLt a b = true) (s : String) (ha : a.hiOk s = true) : b.hiOk s = true := by
-  cases a <;> cases b <;> simp_all [hiLt, Bnd.hiOk]
-  · exact Std.le_trans ha (Std.le_of_lt h)
-  · exact Std.lt_of_le_of_lt ha h
-  · exact Std.le_trans (Std.le_of_lt ha) h
-  · exact Std.lt_trans ha h
-
-theorem hiLt_false (a b : Bnd) (h : hiLt a b = false) (s : String) (hb : b.hiOk s = true) : a.hiOk s = true := by
-  cases a <;> cases b <;> simp_all [hiLt, Bnd.hiOk]
-  · exact Std.le_trans hb (Std.not_lt.1 h)
-  · exact Std.le_of_lt (Std.lt_of_lt_of_le hb (Std.not_lt.1 h))
-  · exact Std.lt_of_le_of_lt hb (Std.not_le.1 h)
-  · exact Std.lt_of_lt_of_le hb (Std.not_lt.1 h)
-
-/-- The later of two lower ends admits exactly what both admit. -/
-theorem maxLo_loOk (a b : Bnd) (s : String) : (a.maxLo b).loOk s = (a.loOk s && b.loOk s) := by
-  unfold Bnd.maxLo
-  cases h : loGt a b
-  · simp only [Bool.false_eq_true, ite_false]
-    cases hb : b.loOk s
-    · simp
-    · simp [loGt_false a b h s hb]
-  · simp only [ite_true]
-    cases ha : a.loOk s
-    · simp
-    · simp [loGt_true a b h s ha]
-
-/-- The earlier of two upper ends admits exactly what both admit. -/
-theorem minHi_hiOk (a b : Bnd) (s : String) : (a.minHi b).hiOk s = (a.hiOk s && b.hiOk s) := by
-  unfold Bnd.minHi
-  cases h : hiLt b a
-  · simp only [Bool.false_eq_true, ite_false]
-    cases ha : a.hiOk s
-    · simp
-    · simp [hiLt_false b a h s ha]
-  · simp only [ite_true]
-    cases hb : b.hiOk s
-    · simp
-    · simp [hiLt_true b a h s hb]
-
-/-- **`StrSel::intersect` selects what both select** (a conjunction of string predicates). -/
-theorem intersect_contains (a b : StrSel) (s : String) :
-    (a.intersect b).contains s = (a.contains s && b.contains s) := by
-  cases a with
-  | set ss =>
-    simp only [StrSel.intersect, StrSel.contains, List.mem_filter]
-    by_cases h : s ∈ ss <;> simp [h]
-  | window alo ahi =>
-    cases b with
-    | set ss =>
-      simp only [StrSel.intersect, StrSel.contains, List.mem_filter]
-      by_cases h : s ∈ ss <;> simp [h, Bool.and_comm]
-    | window blo bhi =>
-      simp only [StrSel.intersect, StrSel.contains, maxLo_loOk, minHi_hiOk]
-      cases alo.loOk s <;> cases ahi.hiOk s <;> cases blo.loOk s <;> cases bhi.hiOk s <;> rfl
-
-/-- **`is_empty` is sound**: a window it calls empty holds no string, so answering it without a cursor
-    (and emptying a conjunction with it) loses nothing. -/
-theorem isEmpty_contains (t : StrSel) (h : t.isEmpty = true) (s : String) : t.contains s = false := by
-  cases t with
-  | set ss => cases ss <;> simp_all [StrSel.isEmpty, StrSel.contains]
-  | window lo hi =>
-    simp only [StrSel.contains]
-    cases lo <;> cases hi <;> simp_all [StrSel.isEmpty, emptyWindow, Bnd.loOk, Bnd.hiOk]
-    · intro h1 h2; exact Std.lt_irrefl (Std.lt_of_le_of_lt (Std.le_trans h1 h2) h)
-    · intro h1 h2; exact Std.lt_irrefl (Std.lt_of_le_of_lt h1 (Std.lt_of_lt_of_le h2 h))
-    · intro h1 h2; exact Std.lt_irrefl (Std.lt_of_lt_of_le h1 (Std.le_trans h2 h))
-    · intro h1 h2; exact Std.lt_irrefl (Std.lt_trans h1 (Std.lt_of_lt_of_le h2 h))
+/-! ## `StrSel` (`tag.rs`): see StrSel.lean -/
 
 /-! ## `Scalars` and `Selection` (`range.rs`) -/
 
@@ -202,7 +43,7 @@ structure Scalars where
   numeric : KeySet
   tag : StrSel
   geo : KeySet
-deriving DecidableEq, Repr
+deriving Repr
 
 /-- `Scalars::none`. -/
 def Scalars.none : Scalars := ⟨.empty, StrSel.none, .empty⟩
@@ -230,7 +71,7 @@ def Scalars.and (a b : Scalars) : Scalars := ⟨a.numeric.and b.numeric, a.tag.i
 inductive SelT where
   | scalars (sc : Scalars)
   | listsHolding (first : ColumnKey) (rest : List ColumnKey)
-deriving DecidableEq, Repr
+deriving Repr
 
 /-- `Selection::empty`. -/
 def SelT.empty : SelT := .scalars Scalars.none

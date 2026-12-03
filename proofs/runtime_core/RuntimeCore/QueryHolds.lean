@@ -1,0 +1,97 @@
+import RuntimeCore.Accessors
+
+/-
+# `resolve_*_query_attrs`, `node_holds`, `relationship_holds` (runtime.rs, #3751)
+
+An index scan that the index does not serve (a value no index answers exactly, a shape the native
+index declines) scans the label or relationship type and keeps what `IndexQuery::holds` accepts.
+
+| here | there |
+| --- | --- |
+| `resolveAttrs`                    | `Runtime::resolve_node_query_attrs`, `resolve_relationship_query_attrs`: each key the query reads, resolved once through the memoized attribute-id lookup (`Accessors.attrIdM`) |
+| `holdsGet`                        | the `get` closure of `Runtime::node_holds` / `relationship_holds`: the staged value first, then the committed one |
+| `nodeHolds`, `relationshipHolds`  | `Runtime::node_holds`, `Runtime::relationship_holds`: `IndexQuery::holds` over `holdsGet` |
+
+`IndexQuery::keys` (the key list) and `IndexQuery::holds` (the predicate over a getter) are other
+functions (index_layer): here they are parameters, and what is proved is what these four methods add:
+the ids are the name table's (`resolveAttrs_spec`), and the getter reads exactly this query's view of
+the attribute (`holdsGet_*`): its staged write, else the committed value, `null` for a name no entity has.
+-/
+namespace RuntimeCore.QueryHolds
+open RuntimeCore.Accessors
+
+/-- `resolve_node_query_attrs` / `resolve_relationship_query_attrs`: `keys` are the attribute names
+(pointers into the memo, `Accessors.attrIdM`); each is resolved once, the memo threaded through. -/
+def resolveAttrs (nameOf : Nat → String) (attrId : String → Option Nat) :
+    List (Nat × Nat) → List Nat → List (Nat × Option Nat) × List (Nat × Nat)
+  | memo, [] => ([], memo)
+  | memo, k :: ks =>
+    let r := attrIdM nameOf attrId memo k
+    let rest := resolveAttrs nameOf attrId r.2 ks
+    ((k, r.1) :: rest.1, rest.2)
+
+/-- **The resolved ids are the name table's**: one `(key, id)` per key in order, `id` the table's lookup
+of the key's name (`None` for a name no entity has), and the memo stays valid. -/
+theorem resolveAttrs_spec (nameOf : Nat → String) (attrId : String → Option Nat) :
+    ∀ (keys : List Nat) (memo : List (Nat × Nat)), MemoOk nameOf attrId memo →
+      (resolveAttrs nameOf attrId memo keys).1 = keys.map (fun k => (k, attrId (nameOf k))) ∧
+      MemoOk nameOf attrId (resolveAttrs nameOf attrId memo keys).2
+  | [], memo, h => ⟨rfl, h⟩
+  | k :: ks, memo, h => by
+    obtain ⟨h1, h2⟩ := attrIdM_correct nameOf attrId memo k h
+    obtain ⟨r1, r2⟩ := resolveAttrs_spec nameOf attrId ks _ h2
+    simp only [resolveAttrs, List.map_cons, h1, r1]
+    exact ⟨trivial, r2⟩
+
+/-- The `get` closure of `node_holds` / `relationship_holds`: the key's entry in `attrs` (first match),
+its attribute id (an unresolved name reads nothing), then the staged value cloned, `or_else` the
+committed value by index. -/
+def holdsGet (w : W) (attrs : List (Nat × Option Nat)) (id key : Nat) : Option Val :=
+  match attrs.find? (fun p => p.1 = key) with
+  | none => none
+  | some (_, none) => none
+  | some (_, some a) => (pendingGet w id a).or (w.committed id a)
+
+/-- `Runtime::node_holds` (`relationship_holds` is the same over the relationship stores): the query's
+predicate over `holdsGet`. -/
+def nodeHolds (holds : (Nat → Option Val) → Bool) (w : W) (attrs : List (Nat × Option Nat))
+    (id : Nat) : Bool :=
+  holds (holdsGet w attrs id)
+
+theorem holdsGet_unknown (w : W) (attrs : List (Nat × Option Nat)) (id key : Nat)
+    (h : ∀ p ∈ attrs, p.1 ≠ key) : holdsGet w attrs id key = none := by
+  have : attrs.find? (fun p => p.1 = key) = none := by
+    rw [List.find?_eq_none]; intro p hp; simpa using h p hp
+  simp [holdsGet, this]
+
+/-- A name no entity has (`None` id) reads nothing, whatever is staged. -/
+theorem holdsGet_unresolved (w : W) (attrs : List (Nat × Option Nat)) (id key : Nat)
+    (h : attrs.find? (fun p => p.1 = key) = some (key, none)) : holdsGet w attrs id key = none := by
+  simp [holdsGet, h]
+
+/-- **A staged write is what this query sees**, over the committed value. -/
+theorem holdsGet_staged (w : W) (attrs : List (Nat × Option Nat)) (id key a : Nat) (v : Val)
+    (h : attrs.find? (fun p => p.1 = key) = some (key, some a)) (hp : pendingGet w id a = some v) :
+    holdsGet w attrs id key = some v := by
+  simp [holdsGet, h, hp]
+
+/-- With nothing staged for the attribute, the committed value. -/
+theorem holdsGet_committed (w : W) (attrs : List (Nat × Option Nat)) (id key a : Nat)
+    (h : attrs.find? (fun p => p.1 = key) = some (key, some a)) (hp : pendingGet w id a = none) :
+    holdsGet w attrs id key = w.committed id a := by
+  simp [holdsGet, h, hp]
+
+/-- With the id resolved from the entity's name table, the read is the runtime's own attribute read
+without the deleted-snapshot check (`Accessors.noDelete`): the query sees staged writes, as a later
+`MATCH`/`WHERE` does. -/
+theorem holdsGet_eq_noDelete (w : W) (attrs : List (Nat × Option Nat)) (id key : Nat) (name : String)
+    (a : Option Nat) (h : attrs.find? (fun p => p.1 = key) = some (key, a)) (ha : a = w.attrId name) :
+    holdsGet w attrs id key = noDelete w id name := by
+  subst ha
+  cases hid : w.attrId name with
+  | none => simp [holdsGet, noDelete, h, hid]
+  | some i =>
+    simp only [holdsGet, noDelete, h, hid]
+    cases pendingGet w id i <;> rfl
+
+end RuntimeCore.QueryHolds

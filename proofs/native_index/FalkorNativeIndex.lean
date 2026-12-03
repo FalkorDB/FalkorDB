@@ -13,6 +13,7 @@ import FalkorNativeIndex.Build
 import FalkorNativeIndex.Ddl
 import FalkorNativeIndex.Scan
 import FalkorNativeIndex.Unique
+import FalkorNativeIndex.UniqueCheck
 import FalkorNativeIndex.Decline
 import FalkorNativeIndex.Batch
 import FalkorNativeIndex.Rebase
@@ -34,6 +35,15 @@ import FalkorNativeIndex.TagSel
 import FalkorNativeIndex.RangeKinds
 import FalkorNativeIndex.DistinctDisjoint
 import FalkorNativeIndex.Indexed
+import FalkorNativeIndex.StrSel
+import FalkorNativeIndex.KeySetOr
+import FalkorNativeIndex.Disj
+import FalkorNativeIndex.OfFull
+import FalkorNativeIndex.Geo
+import FalkorNativeIndex.TagIndex
+import FalkorNativeIndex.Labels
+import FalkorNativeIndex.Staging
+import FalkorNativeIndex.ScanNew
 
 /-
 # `native_index`: the FalkorDB native numeric index (`graph/src/index/falkordb/**`)

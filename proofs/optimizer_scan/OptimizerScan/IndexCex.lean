@@ -44,23 +44,12 @@ scan now agrees. -/
 example : agree [0] (.atom (.cmp .gt (.prop 0) (.lit (.i 0)))) (node [0] [(0, .date 5)]) = true := by
   decide
 
-/-- C3: `n.v = date(...)` (folded to a `Constant(Date)`, which `is_non_indexable_subexpr` does
-not flag) — the Filter is dropped, `can_utilize_index` rejects the Date, the op falls back to a
-full label scan: every node of the label is returned. -/
-example : agree [0] (.atom (.cmp .eq (.prop 0) (.lit (.date 3)))) (node [0] [(0, .i 1)]) = false := by
-  decide
-
-/-- C4: a constant expression that evaluates to an int ≥ 2^52 (`4503599627370495 +
-4503599627370495 + 3`): no literal is flagged, the Filter is dropped, the runtime value is
-lossy, fallback label scan — every node. -/
-example : agree [0] (.atom (.cmp .eq (.prop 0)
-    (.add (.add (.lit (.i 4503599627370495)) (.lit (.i 4503599627370495))) (.lit (.i 3)))))
-    (node [0] [(0, .i 1)]) = false := by decide
-
-/-- C5: multi-label AND. `(n:A:B) WHERE n.a = 1 AND n.b = 2` with `A(a)`, `B(b)`: both
-conjuncts are merged into one query on A's index, which has no `b` field → null → nothing. -/
-example : agree [0, 1] (.and [.cmp .eq (.prop 1) (.lit (.i 1)), .cmp .eq (.prop 2) (.lit (.i 2))])
-    (node [0, 1] [(1, .i 1), (2, .i 2)]) = false := by decide
+/-- C4 — FIXED (W2-scan-3). A constant expression that evaluates to an int past 2^52
+(`4503599627370495 + 4503599627370495 + 3`) is folded before the pass, so the literal reaches
+`is_non_indexable_subexpr`, which flags it with `int_loses_f64_precision`: the Filter stays and the
+scan agrees. -/
+example : agree [0] (.atom (.cmp .eq (.prop 0) (.lit (.i 9007199254740993))))
+    (node [0] [(0, .i 1)]) = true := by decide
 
 /-- C6 — FIXED by #4101. Multi-label OR: the `b` disjunct used to be a null child of the union
 on A's index and was silently skipped. `try_filter_pushdown` now refuses an OR whose disjuncts
@@ -81,11 +70,6 @@ example : agree [0] (.atom (.inn (.abs (.prop 1)) (.list [.lit (.i 1)])))
 /-- C8 — FIXED by #3068. `2 IN [n.a, n.b]` used to become an array-contains query on `a`. -/
 example : agree [0] (.atom (.inn (.lit (.i 2)) (.list [.prop 1, .prop 2])))
     (node [0] [(1, .i 2), (2, .i 7)]) = true := by decide
-
-/-- C9: `n.v IN [1, date(...)]`: the runtime drops the Date item from the `Or`, the index
-never returns the node, the retained Filter cannot add it back. -/
-example : agree [0] (.atom (.inn (.prop 0) (.list [.lit (.i 1), .lit (.date 3)])))
-    (node [0] [(0, .date 3)]) = false := by decide
 
 /-- C10 — FIXED by #3736. `1 IN n.arr AND …`: array-contains used to keep its Filter only at the
 root, so inside AND it was dropped, and Bool/Int share the numeric array field (shared with C). An

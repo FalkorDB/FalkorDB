@@ -612,7 +612,7 @@ label changes nothing but still trips it. -/
 theorem nodeHasChanges_overapprox :
     ∃ p : P, nodeHasChanges p 0 = true ∧
       ∀ l, Labels.overlay (fun _ => true) ⟨(fget p.setL 0).getD [], (fget p.remL 0).getD []⟩ l = true := by
-  refine ⟨(⟨[], [], [], [], [], [], [], [], [], [], [], [], [(0, [1])], [], 0⟩ : P), by decide, ?_⟩
+  refine ⟨(⟨[], [], [], [], [], [], [], [], [], [], [], [], [(0, [1])], [], 0, []⟩ : P), by decide, ?_⟩
   intro l; simp [Labels.overlay, fget]
 
 /-- `(fget m id).isSome` is key membership. -/

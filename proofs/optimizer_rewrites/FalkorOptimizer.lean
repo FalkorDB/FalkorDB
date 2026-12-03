@@ -17,3 +17,6 @@ import FalkorOptimizer.AndOf
 import FalkorOptimizer.Implied
 import FalkorOptimizer.PushPlan
 import FalkorOptimizer.IndexSeek
+import FalkorOptimizer.SeekSyntax
+import FalkorOptimizer.SeekRows
+import FalkorOptimizer.SeekRewrite

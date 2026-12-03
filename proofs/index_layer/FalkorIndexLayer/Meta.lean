@@ -59,56 +59,37 @@ structure Field where
   ty : IType
   options : Option TextOpts
   vopts : Option VecOpts
-  numArr : Option String
-  strArr : Option String
   deriving DecidableEq, Repr
 
-/-- `Field::make_arr_names` (`mod.rs`). The `name` is a `CString` built from
-a Rust `String`, so `to_str()` succeeds and `format!` adds no NUL: both
-`CString::new(..).ok()` are `Some`. -/
-def makeArrNames (name : String) (ty : IType) : Option String × Option String :=
-  if ty = .range then (some (name ++ ":numeric:arr"), some (name ++ ":string:arr")) else (none, none)
+/- #3751 removed `Field::make_arr_names` and the array sub-field names: RediSearch holds no Range
+field, so a `Field` is its name, type and the two option records. -/
 
 /-- `Field::new` (`mod.rs`). -/
 def Field.new (name : String) (ty : IType) (o : Option TextOpts) : Field :=
-  { name, ty, options := o, vopts := none,
-    numArr := (makeArrNames name ty).1, strArr := (makeArrNames name ty).2 }
+  { name, ty, options := o, vopts := none }
 
 /-- `Field::new_with_vector_options` (`mod.rs`). -/
 def Field.newVec (name : String) (ty : IType) (v : VecOpts) : Field :=
-  { name, ty, options := none, vopts := some v,
-    numArr := (makeArrNames name ty).1, strArr := (makeArrNames name ty).2 }
+  { name, ty, options := none, vopts := some v }
 
 /-- `PartialEq for Field` (`mod.rs`): name and type only. -/
 def Field.beqF (a b : Field) : Bool := a.name == b.name && a.ty == b.ty
 /-- `Hash for Field` (`mod.rs`): hashes the name only (`H` = any hasher). -/
 def Field.hashF (H : String → Nat) (f : Field) : Nat := H f.name
 
-theorem makeArrNames_range (n : String) :
-    makeArrNames n .range = (some (n ++ ":numeric:arr"), some (n ++ ":string:arr")) := rfl
-theorem makeArrNames_other (n : String) (t : IType) (h : t ≠ .range) :
-    makeArrNames n t = (none, none) := by simp [makeArrNames, h]
-
-/-- `Field::new`: name/type/options kept, no vector options, array sub-field
-names present exactly for Range fields. -/
+/-- `Field::new`: name/type/options kept, no vector options. -/
 theorem Field.new_spec (n : String) (t : IType) (o : Option TextOpts) :
     (Field.new n t o).name = n ∧ (Field.new n t o).ty = t ∧ (Field.new n t o).options = o ∧
-    (Field.new n t o).vopts = none ∧
-    ((Field.new n t o).numArr.isSome ↔ t = .range) ∧ ((Field.new n t o).strArr.isSome ↔ t = .range) := by
-  by_cases h : t = .range <;> simp [Field.new, makeArrNames, h]
+    (Field.new n t o).vopts = none := ⟨rfl, rfl, rfl, rfl⟩
 
 theorem Field.newVec_spec (n : String) (t : IType) (v : VecOpts) :
     (Field.newVec n t v).name = n ∧ (Field.newVec n t v).ty = t ∧ (Field.newVec n t v).options = none ∧
-    (Field.newVec n t v).vopts = some v ∧
-    ((Field.newVec n t v).numArr.isSome ↔ t = .range) ∧ ((Field.newVec n t v).strArr.isSome ↔ t = .range) := by
-  by_cases h : t = .range <;> simp [Field.newVec, makeArrNames, h]
+    (Field.newVec n t v).vopts = some v := ⟨rfl, rfl, rfl, rfl⟩
 
-/-- Accessors `options`/`vector_options`/`numeric_arr_name`/`string_arr_name`
-(`mod.rs`) return the stored components. -/
-theorem Field.accessors (n : String) (t : IType) (o : Option TextOpts) (v : Option VecOpts)
-    (na sa : Option String) :
-    let f : Field := ⟨n, t, o, v, na, sa⟩
-    f.options = o ∧ f.vopts = v ∧ f.numArr = na ∧ f.strArr = sa := ⟨rfl, rfl, rfl, rfl⟩
+/-- Accessors `options`/`vector_options` (`mod.rs`) return the stored components. -/
+theorem Field.accessors (n : String) (t : IType) (o : Option TextOpts) (v : Option VecOpts) :
+    let f : Field := ⟨n, t, o, v⟩
+    f.options = o ∧ f.vopts = v := ⟨rfl, rfl⟩
 
 /-- `Eq`/`Hash` consistency (the `HashMap`/`HashSet` contract): equal fields hash equal. -/
 theorem Field.eq_hash (H : String → Nat) (a b : Field) (h : a.beqF b = true) :

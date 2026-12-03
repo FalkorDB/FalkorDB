@@ -103,16 +103,16 @@ The lakefile builds three libraries, `FalkorEndpointIndex`, `EndpointPaged` and 
 
 ## Coverage
 
-`COVERAGE.tsv` has 69 rows: 66 in `endpoint_index.rs` and 3 in `graph.rs` (`restore`, `delete_implicit_edges`, `clear_edge_endpoint`).
+`COVERAGE.tsv` has 74 rows: 71 in `endpoint_index.rs` and 3 in `graph.rs` (`restore`, `delete_implicit_edges`, `clear_edge_endpoint`).
 
 | Bucket | Rows |
 |---|---|
-| PROVEN | 54 |
+| PROVEN | 56 |
 | MODELLED | 0 |
-| NOT COVERED | 15 |
+| NOT COVERED | 18 |
 
 - **Formerly MODELLED, now PROVEN:** `Graph::restore` and `Graph::delete_implicit_edges` (`EndpointGraph.lean`). What they hand to other stores (`IdSpace::restored`/`release`, `AttributeStore::remove_all`, the GraphBLAS masks and `Tensor::remove_all` itself) is those functions' own rows in other projects.
-- **NOT COVERED:** all 15 are `#[cfg(test)]` unit tests and test helpers in `endpoint_index.rs`, not engine code.
+- **NOT COVERED:** all 18 are `#[cfg(test)]` unit tests and test helpers in `endpoint_index.rs`, not engine code.
 - The two `Endpoint` trait declarations have no body. They are PROVEN through `get_put_contract` and `u24_get_put`, which hold for all four impls.
 
 ## What the model does not cover
