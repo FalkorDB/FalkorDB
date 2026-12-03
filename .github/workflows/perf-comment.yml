@@ -10,12 +10,16 @@
 #
 #   resolve  Who asked (write, maintain or admin access; bots are ignored), on which
 #            pull request (this repository's, open), whether a /perf run on it is
-#            still going (then it refuses: one at a time), and its head commit. The
-#            candidate is rc-pr-<N>-valkey, pinned by digest, and only when rust-pr.yml's
-#            build-rc-image succeeded for that commit and the head did not move while
-#            the image was pinned. A release baseline is pinned here; `main` by the
+#            still going or waiting for its image (then it refuses: one at a time), and its
+#            head commit. The candidate is rc-pr-<N>-valkey, pinned by digest, and only
+#            when rust-pr.yml's build-rc-image succeeded for that commit and the head did
+#            not move while the image was pinned. An image that is not built yet (no
+#            rust-pr.yml run, or its build still going) is waited for, polling for up to
+#            30 minutes: the request gets an eyes reaction while it waits, and a push
+#            meanwhile moves the wait to the new head. A build that failed, or a wait past
+#            the limit, is a reply. A release baseline is pinned here; `main` by the
 #            nightly's own walk in the called workflow. A refusal is a reply; a request
-#            that runs gets a reaction.
+#            that runs gets a rocket reaction.
 #   measure  perf-nightly.yml, called: the nightly's resolve -> checks -> merge path,
 #            with these images and checks. A call posts nothing to Chat, reads no earlier
 #            nights, and is no night: the skip rule and the previous green commit read only
@@ -58,7 +62,8 @@ jobs:
       && github.event.comment.user.type != 'Bot'
       && startsWith(github.event.comment.body, '/perf')
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # The wait for the image (30 minutes at most) and the checks around it.
+    timeout-minutes: 40
     permissions:
       contents: read
       # This workflow's other runs, and rust-pr.yml's runs and jobs.

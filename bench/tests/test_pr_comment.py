@@ -147,9 +147,33 @@ def context(body: str, actor="dvir", actor_type="User") -> pc.Context:
     return pc.Context(REPO, PR, actor, actor_type, body, RUN_ID, valid=VALID)
 
 
-def resolve(fake: Fake, body: str, **kw) -> pc.Outcome:
+class Clock:
+    """Time that only `sleep` moves, and `after_sleep[n]` (the n-th sleep, from 0) acts on."""
+
+    def __init__(self, after_sleep=()):
+        self.now = 0.0
+        self.sleeps = 0
+        self.after_sleep = list(after_sleep)
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+        if self.sleeps < len(self.after_sleep):
+            self.after_sleep[self.sleeps]()
+        self.sleeps += 1
+
+
+def resolve(fake: Fake, body: str, clock: Clock | None = None, waits=None, **kw) -> pc.Outcome:
+    """`waits` collects what on_wait was told."""
     gh = pc.GitHub(REPO, fake, delays=(0.0, 0.0))
-    return pc.resolve(context(body, **kw), gh, lambda ref: pc.image_digest(ref, fake))
+    clock = clock or Clock()
+    return pc.resolve(
+        context(body, **kw),
+        gh,
+        lambda ref: pc.image_digest(ref, fake),
+        on_wait=(waits if waits is not None else []).append,
+        sleep=clock.sleep,
+        clock=lambda: clock.now,
+    )
 
 
 # --- the command ----------------------------------------------------------------------
@@ -350,7 +374,6 @@ def test_a_second_request_while_one_measures_is_refused_with_its_link(fake):
 @pytest.mark.parametrize(
     "jobs",
     [
-        [("resolve", None)],  # still resolving: the measure job's concurrency group queues them
         [("resolve", "success"), ("measure", "skipped"), ("answer", "skipped")],  # refused
         [("resolve", "success")],  # not the command, or a refusal
         [("measurement", None)],  # a job merely named alike
@@ -380,32 +403,136 @@ def test_other_runs_do_not_make_a_request_wait(fake, others):
     assert resolve(fake, "/perf pokec").go
 
 
-@pytest.mark.parametrize(
-    ("change", "said"),
-    [
-        ("no-run", "is not built yet"),
-        ("other-pr", "is not built yet"),
-        ("pending", "is still being built"),
-        ("failure", "did not build"),
-        ("skipped", "did not build"),
-        ("no-jobs", "is not built yet"),
-    ],
-)
-def test_the_head_image_is_used_only_when_built_for_that_commit(fake, change, said):
-    runs = f"repos/{REPO}/actions/runs?head_sha={SHA}&event=pull_request"
-    jobs = f"repos/{REPO}/actions/runs/900/jobs"
-    if change == "no-run":
-        fake.api[runs] = {"workflow_runs": []}
-    elif change == "other-pr":
-        fake.api[runs] = {"workflow_runs": [rust_pr_run(pr=PR + 1)]}
-    elif change == "no-jobs":
-        fake.api[jobs] = {"jobs": [{"name": "lint", "conclusion": "success"}]}
-    else:
-        fake.api[jobs]["jobs"][1]["conclusion"] = None if change == "pending" else change
+def test_a_run_that_is_still_resolving_counts_as_going(fake):
+    """It may be waiting for its image: a second request is refused, as while one measures."""
+    fake.api[f"repos/{REPO}/actions/workflows/77/runs?status=in_progress"] = {
+        "workflow_runs": [{"id": RUN_ID - 3, "display_title": TITLE}]
+    }
+    jobs_of(fake, RUN_ID - 3, ("resolve", None))
     outcome = resolve(fake, "/perf pokec")
+    assert not outcome.go and "still going" in outcome.reply
+
+
+@pytest.mark.parametrize("change", ["failure", "skipped"])
+def test_the_head_image_is_used_only_when_built_for_that_commit(fake, change):
+    fake.api[f"repos/{REPO}/actions/runs/900/jobs"]["jobs"][1]["conclusion"] = change
+    waits: list[str] = []
+    outcome = resolve(fake, "/perf pokec", waits=waits)
     assert not outcome.go
-    assert f"`{SHA[:9]}`" in outcome.reply and said in outcome.reply
-    assert fake.inspected == []  # no image is pinned for a commit whose build did not pass
+    assert f"`{SHA[:9]}`" in outcome.reply and "did not build" in outcome.reply
+    assert fake.inspected == [] and waits == []  # no wait for a build that is over
+
+
+RUNS = f"repos/{REPO}/actions/runs?head_sha={SHA}&event=pull_request"
+JOBS = f"repos/{REPO}/actions/runs/900/jobs"
+
+
+def building(fake: Fake) -> None:
+    fake.api[JOBS]["jobs"][1]["conclusion"] = None
+
+
+def test_a_request_waits_for_a_building_image_and_then_runs(fake):
+    building(fake)
+    clock = Clock([lambda: None, lambda: fake.api[JOBS]["jobs"][1].update(conclusion="success")])
+    waits: list[str] = []
+    outcome = resolve(fake, "/perf pokec", clock, waits)
+    assert outcome.go, outcome
+    assert clock.sleeps == 2 and len(waits) == 1 and "waiting for the image" in waits[0]
+    assert outcome.outputs["candidate_image"] == f"{pc.CANDIDATE_REPO}@{PR_DIGEST}"
+
+
+def test_a_build_that_fails_while_waiting_is_a_reply(fake):
+    building(fake)
+    clock = Clock([lambda: fake.api[JOBS]["jobs"][1].update(conclusion="failure")])
+    outcome = resolve(fake, "/perf pokec", clock)
+    assert not outcome.go and "did not build" in outcome.reply
+    assert fake.inspected == []
+
+
+def test_a_request_waits_for_a_build_that_has_not_started(fake):
+    good = fake.api[RUNS]
+    fake.api[RUNS] = {"workflow_runs": []}
+    clock = Clock([lambda: fake.api.update({RUNS: good})])
+    waits: list[str] = []
+    assert resolve(fake, "/perf pokec", clock, waits).go
+    assert "no rust-pr.yml run" in waits[0]
+
+
+def test_a_push_while_waiting_moves_the_wait_to_the_new_head(fake):
+    building(fake)
+    fake.api[f"repos/{REPO}/actions/runs?head_sha={NEW_SHA}&event=pull_request"] = {
+        "workflow_runs": [rust_pr_run(901, sha=NEW_SHA, number=11)]
+    }
+    fake.api[f"repos/{REPO}/actions/runs/901/jobs"] = {
+        "jobs": [{"name": n, "conclusion": "success", "completed_at": BUILT_AT} for n in BUILD_JOBS]
+    }
+    fake.api[BRANCH_RUNS]["workflow_runs"].insert(0, rust_pr_run(901, sha=NEW_SHA, number=11))
+    clock = Clock([lambda: fake.api.update({f"repos/{REPO}/pulls/{PR}": pull(sha=NEW_SHA)})])
+    outcome = resolve(fake, "/perf pokec", clock)
+    assert outcome.go, outcome
+    assert outcome.outputs["candidate_commit"] == NEW_SHA
+
+
+def test_a_run_that_ended_without_a_build_is_not_waited_for(fake):
+    """CI failed before build-rc-image was scheduled: no image will come."""
+    fake.api[JOBS] = {"jobs": [{"name": "lint", "conclusion": "failure"}]}
+    fake.api[RUNS]["workflow_runs"][0]["status"] = "completed"
+    waits: list[str] = []
+    outcome = resolve(fake, "/perf pokec", waits=waits)
+    assert not outcome.go and "did not build" in outcome.reply and waits == []
+
+
+@pytest.mark.parametrize("answer", [[], [rust_pr_run(pr=PR + 1)]])
+def test_only_this_pull_requests_run_ends_the_wait(fake, answer):
+    fake.api[RUNS] = {"workflow_runs": answer}
+    waits: list[str] = []
+    outcome = resolve(fake, "/perf pokec", Clock(), waits)
+    assert not outcome.go and "still not built" in outcome.reply
+    assert len(waits) == 1  # told once, not on every poll
+
+
+def test_a_build_cancelled_by_a_push_follows_the_push(fake):
+    """A push cancels the old head's run (failed to build_state): the wait moves to the new head."""
+    fake.api[f"repos/{REPO}/actions/runs?head_sha={NEW_SHA}&event=pull_request"] = {
+        "workflow_runs": [rust_pr_run(901, sha=NEW_SHA, number=11)]
+    }
+    fake.api[f"repos/{REPO}/actions/runs/901/jobs"] = {
+        "jobs": [{"name": n, "conclusion": "success", "completed_at": BUILT_AT} for n in BUILD_JOBS]
+    }
+    fake.api[BRANCH_RUNS]["workflow_runs"].insert(0, rust_pr_run(901, sha=NEW_SHA, number=11))
+    fake.api[JOBS]["jobs"][1]["conclusion"] = "cancelled"
+    fake.pull_answers = [pull(), pull(sha=NEW_SHA), pull(sha=NEW_SHA)]
+    outcome = resolve(fake, "/perf pokec")
+    assert outcome.go, outcome
+    assert outcome.outputs["candidate_commit"] == NEW_SHA
+
+
+def test_a_pull_request_closed_while_waiting_is_a_reply(fake):
+    building(fake)
+    clock = Clock([lambda: fake.api.update({f"repos/{REPO}/pulls/{PR}": pull(state="closed")})])
+    outcome = resolve(fake, "/perf pokec", clock)
+    assert not outcome.go and "not open" in outcome.reply
+
+
+def test_a_wait_past_the_limit_is_a_reply(fake):
+    building(fake)
+    clock = Clock()
+    outcome = resolve(fake, "/perf pokec", clock)
+    assert not outcome.go
+    assert "still not built after 30 minutes" in outcome.reply and f"`{SHA[:9]}`" in outcome.reply
+    assert clock.now <= pc.WAIT_LIMIT and fake.inspected == []
+
+
+def test_a_built_image_runs_at_once(fake):
+    clock = Clock()
+    waits: list[str] = []
+    assert resolve(fake, "/perf pokec", clock, waits).go
+    assert clock.sleeps == 0 and waits == []
+
+
+def test_the_wait_fits_in_the_resolve_job():
+    minutes = comment_workflow()["jobs"]["resolve"]["timeout-minutes"]
+    assert minutes * 60 >= pc.WAIT_LIMIT + 5 * 60
 
 
 def test_the_newest_rust_pr_run_of_the_commit_decides(fake):
@@ -500,6 +627,29 @@ def test_a_request_that_runs_gets_a_reaction_and_its_outputs(fake, tmp_path):
     got = outputs(tmp_path)
     assert got["go"] == "true" and got["checks"] == "micro-hw"
     assert fake.posts == [(f"repos/{REPO}/issues/comments/42/reactions", {"content": "rocket"})]
+
+
+def test_a_waiting_request_gets_eyes_then_rocket(fake, tmp_path, monkeypatch):
+    building(fake)
+    monkeypatch.setattr(
+        pc.time, "sleep", lambda s: fake.api[JOBS]["jobs"][1].update(conclusion="success")
+    )
+    env = environ(tmp_path, "/perf micro-hw")
+    assert pc.main(["resolve", "--github-output", env["GITHUB_OUTPUT"]], env, run=fake) == 0
+    reactions = f"repos/{REPO}/issues/comments/42/reactions"
+    assert fake.posts == [(reactions, {"content": "eyes"}), (reactions, {"content": "rocket"})]
+    assert outputs(tmp_path)["go"] == "true"
+
+
+def test_a_waiting_dry_run_reacts_to_nothing(fake, tmp_path, monkeypatch):
+    building(fake)
+    monkeypatch.setattr(
+        pc.time, "sleep", lambda s: fake.api[JOBS]["jobs"][1].update(conclusion="success")
+    )
+    env = environ(tmp_path, "/perf micro-hw")
+    pc.main(["resolve", "--github-output", env["GITHUB_OUTPUT"], "--dry-run"], env, run=fake)
+    assert fake.posts == []
+    assert "The request is waiting for the image" in (tmp_path / "summary").read_text()
 
 
 def test_a_refusal_is_one_reply_on_the_pull_request(fake, tmp_path):

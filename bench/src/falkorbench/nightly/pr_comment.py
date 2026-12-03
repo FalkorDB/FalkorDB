@@ -54,6 +54,7 @@ BUILD_JOB = re.compile(r"(^|/ )image-valkey / build-rc-image / ")
 ACTIVE = ("queued", "in_progress", "waiting", "requested", "pending")
 # perf-comment.yml's job that calls perf-nightly.yml: its jobs show as "measure / <job>".
 MEASURE_JOB = re.compile(r"measure( / |$)")
+RESOLVE_JOB = "resolve"
 MAIN = "main"
 VERSION = re.compile(r"(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})")
 # A name the reply may quote back: anything else is described, not echoed.
@@ -62,6 +63,13 @@ RELEASES_SHOWN = 6
 PAGES = 10
 # Seconds before each retry of a GET that failed without an answer. Tests pass ().
 GET_RETRY_DELAYS = (2.0, 5.0)
+# A request whose head image is not built yet waits for it: polls every WAIT_POLL seconds (3 API
+# calls a poll: the pull request, the runs, the jobs), for at most WAIT_LIMIT. rust-pr.yml's Valkey
+# images were built 7 to 10 minutes after the run started (one in 14, while the runners were busy;
+# 11 runs on 2026-12-03), so the limit is twice the slowest. perf-comment.yml's resolve job times
+# out after the limit plus the checks around it.
+WAIT_POLL = 60.0
+WAIT_LIMIT = 30 * 60.0
 
 
 class Refusal(Exception):
@@ -286,13 +294,14 @@ def role_of(gh: GitHub, actor: str) -> tuple[str, bool]:
 
 
 def busy_with(gh: GitHub, run_id: int) -> list[int]:
-    """Earlier runs of this workflow for the same pull request that are measuring.
+    """Earlier runs of this workflow for the same pull request that are waiting or measuring.
 
     The workflow's run-name is "/perf on #<N>" for anything that starts like the command, so
     the same title is the same pull request; an earlier run id is the one that came first.
-    Only a run that reached its measure job counts: a comment that is refused, or is not the
-    command at all, never blocks a real request. Two requests that both pass resolve at once
-    queue on the measure job's concurrency group instead.
+    A run counts while its resolve job is still going (it may be waiting for the image) and
+    once it reached its measure job; a run whose resolve finished without one (a refusal) never
+    blocks a real request, and a comment that is not the command has another title. Two
+    requests that both pass resolve at once queue on the measure job's concurrency group.
     """
     me = gh.get(f"repos/{gh.repo}/actions/runs/{run_id}")
     me = me if isinstance(me, dict) else {}
@@ -317,8 +326,10 @@ def busy_with(gh: GitHub, run_id: int) -> list[int]:
         jobs = gh.get_all(f"repos/{gh.repo}/actions/runs/{other}/jobs", "jobs")
         if any(
             isinstance(job, dict)
-            and MEASURE_JOB.match(str(job.get("name", "")))
-            and job.get("conclusion") != "skipped"
+            and (
+                (MEASURE_JOB.match(str(job.get("name", ""))) and job.get("conclusion") != "skipped")
+                or (job.get("name") == RESOLVE_JOB and job.get("conclusion") is None)
+            )
             for job in jobs
         ):
             measuring.append(other)
@@ -363,6 +374,9 @@ def build_state(gh: GitHub, pr: int, sha: str) -> Build:
         f"rust-pr.yml run {newest['id']}: build-rc-image {', '.join(states) or 'not scheduled'}"
     )
     if not states:
+        if newest.get("status") == "completed":
+            # The run ended without ever scheduling the build (CI failed before it): none will come.
+            return Build("failed", f"rust-pr.yml run {newest['id']} ended without an image build")
         return Build("missing", detail)
     if "pending" in states:
         return Build("building", detail)
@@ -425,8 +439,29 @@ def release_list(gh: GitHub) -> str:
     return f" Newest releases: {shown}." if shown else ""
 
 
-def resolve(ctx: Context, gh: GitHub, digest_of: Callable[[str], str | None]) -> Outcome:
-    """Who asked, for what, on which commit; the images to measure, or why not."""
+def current_head(gh: GitHub, pr: int) -> str | None:
+    """The pull request's head commit now; None when it cannot be read as one."""
+    pull = gh.get(f"repos/{gh.repo}/pulls/{pr}")
+    head = pull.get("head") if isinstance(pull, dict) else None
+    sha = head.get("sha") if isinstance(head, dict) else None
+    return sha if isinstance(sha, str) and contract.COMMIT_RE.fullmatch(sha) else None
+
+
+def resolve(
+    ctx: Context,
+    gh: GitHub,
+    digest_of: Callable[[str], str | None],
+    *,
+    on_wait: Callable[[str], None] = lambda detail: None,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+    limit: float = WAIT_LIMIT,
+    poll: float = WAIT_POLL,
+) -> Outcome:
+    """Who asked, for what, on which commit; the images to measure, or why not.
+
+    A head whose image is missing or still being built is waited for (`on_wait` is told once, when
+    the wait starts), for at most `limit` seconds; a push meanwhile moves the wait to the new head."""
     text = command_text(ctx.body)
     if text is None:
         return Outcome(False, why="not a /perf command")
@@ -472,16 +507,45 @@ def resolve(ctx: Context, gh: GitHub, digest_of: Callable[[str], str | None]) ->
             why=f"busy with run {earlier[0]}",
         )
 
-    build = build_state(gh, ctx.pr, sha)
-    if build.state != "built":
-        why = {
-            "missing": "is not built yet",
-            "building": "is still being built",
-            "failed": "did not build",
-        }[build.state]
+    deadline = clock() + limit
+    waiting = False
+    while True:
+        build = build_state(gh, ctx.pr, sha)
+        if build.state == "failed":
+            # A push cancels the old head's run, which reads as failed: follow the push instead.
+            moved = current_head(gh, ctx.pr)
+            if moved is None or moved == sha:
+                break
+            print(f"the head moved {sha} -> {moved}; waiting for its image")
+            sha = moved
+            continue
+        if build.state not in ("missing", "building"):
+            break
+        if not waiting:
+            waiting = True
+            on_wait(f"waiting for the image of `{sha[:9]}`: {build.detail}")
+        if clock() + poll > deadline:
+            return Outcome(
+                False,
+                f"Not started: the image for `{sha[:9]}` (the head of this pull request) was still "
+                f"not built after {int(limit // 60)} minutes ({build.detail}). Ask again once "
+                "rust-pr.yml's build-rc-image succeeded for it.",
+                why=f"{sha}: gave up waiting: {build.detail}",
+            )
+        sleep(poll)
+        pull = gh.get(f"repos/{gh.repo}/pulls/{ctx.pr}")
+        pull = pull if isinstance(pull, dict) else {}
+        if pull.get("state") != "open":
+            return Outcome(False, "This pull request is not open.", why="closed while waiting")
+        head = pull.get("head") if isinstance(pull.get("head"), dict) else {}
+        pushed = head.get("sha")
+        if isinstance(pushed, str) and contract.COMMIT_RE.fullmatch(pushed) and pushed != sha:
+            print(f"the head moved {sha} -> {pushed} while waiting; waiting for its image")
+            sha = pushed
+    if build.state == "failed":
         return Outcome(
             False,
-            f"Not started: the image for `{sha[:9]}` (the head of this pull request) {why} "
+            f"Not started: the image for `{sha[:9]}` (the head of this pull request) did not build "
             f"({build.detail}). Ask again once rust-pr.yml's build-rc-image succeeded for it.",
             why=f"{sha}: {build.detail}",
         )
@@ -707,8 +771,24 @@ def cmd_resolve(
     )
     gh = GitHub(ctx.repo, run)
     write_outputs(args.github_output, {"go": "false"})
+    comment = environ.get("COMMENT_ID", "")
+
+    def show_waiting(detail: str) -> None:
+        """The request was accepted and waits for its image: an eyes reaction (rocket follows)."""
+        print(detail)
+        if args.dry_run:
+            summarise(f"Dry run: no reaction. The request is {detail}", environ)
+        elif comment.isdigit():
+            gh.post(f"repos/{ctx.repo}/issues/comments/{comment}/reactions", {"content": "eyes"})
+
     try:
-        outcome = resolve(ctx, gh, lambda ref: image_digest(ref, run))
+        outcome = resolve(
+            ctx,
+            gh,
+            lambda ref: image_digest(ref, run),
+            on_wait=show_waiting,
+            sleep=time.sleep,
+        )
     except (GitHubError, ValueError) as err:
         print(f"::error::{err}", file=sys.stderr)
         say(
@@ -727,7 +807,6 @@ def cmd_resolve(
     if not outcome.go:
         return 0
     write_outputs(args.github_output, {**outcome.outputs, "go": "true"})
-    comment = environ.get("COMMENT_ID", "")
     if args.dry_run:
         summarise(
             f"Dry run: no reaction. Measuring `{outcome.outputs['request']}` on `{outcome.outputs['head_sha']}`.",

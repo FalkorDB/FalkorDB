@@ -495,9 +495,14 @@ X >= 5 (`falkordb/falkordb-server:X.Y.Z`), or a C engine release `4.Y.Z`
 `bench nightly pr-comment resolve` decides whether it runs, and replies when it does
 not: only people with write, maintain or admin access (bots are ignored), only a
 pull request from this repository that is open, one `/perf` run per pull request at
-a time, and the candidate only when `rust-pr.yml`'s Valkey `build-rc-image` succeeded
-for the head commit, pinned by digest, with the head re-read after pinning (a head
-that moved is refused). A request that runs gets a 🚀 reaction. When it ends,
+a time (a request that is waiting for its image counts as running), and the candidate
+only when `rust-pr.yml`'s Valkey `build-rc-image` succeeded for the head commit, pinned
+by digest, with the head re-read after pinning (a head that moved is refused). An image
+that is not built yet (no `rust-pr.yml` run, or its build still going) is waited for,
+polled every minute for up to 30 minutes (the builds took 7 to 14 minutes): the
+request gets a 👀 reaction while it waits, a push meanwhile moves the wait to the new
+head, a build that failed or a wait past the limit is a reply. A request that runs gets
+a 🚀 reaction. When it ends,
 `bench nightly pr-comment answer` posts one comment: each check's verdict, both
 images and commits, the run, and the run's own dashboard (`bench nightly store` +
 `bench nightly dashboard`, uploaded as the run's `perf-dashboard` artifact: open its
