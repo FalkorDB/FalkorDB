@@ -974,7 +974,9 @@ const LEVELS_PER_CP_BRANCH: usize = 3;
 /// deepens a plan, so the bound is the input's height plus
 /// [`LEVELS_PER_CP_BRANCH`] levels for each branch of the `CartesianProduct`s
 /// and one level for each conjunct after the first of the `Filter`s on the
-/// deepest root-to-leaf path. Sibling subtrees (the branches of a `UNION`, the
+/// deepest root-to-leaf path, but no more per `Filter` than it has levels
+/// below it to land on: the pass merges stacked filters, so a path gets at most
+/// one split-off filter per level under the split one. Sibling subtrees (the branches of a `UNION`, the
 /// sub-plans of an `Apply`) are independent, so only the worst of them counts,
 /// and a plan that is wide for any other reason stays as short as it is. The
 /// walk is iterative.
@@ -982,16 +984,20 @@ fn optimizer_depth_bound(plan: &DynTree<IR>) -> usize {
     // Pre-order (by pop), so every node comes after its parent; `parent[i]` is
     // the position of node `i`'s parent.
     let mut parent: Vec<usize> = Vec::new();
-    let mut extra: Vec<usize> = Vec::new();
+    let mut cp_extra: Vec<usize> = Vec::new();
+    let mut split_extra: Vec<usize> = Vec::new();
     let mut leaf: Vec<bool> = Vec::new();
     let mut stack = vec![(plan.root().idx(), usize::MAX)];
     while let Some((idx, parent_pos)) = stack.pop() {
         let node = plan.node(idx);
         let n = node.num_children();
-        let pos = extra.len();
+        let pos = cp_extra.len();
         parent.push(parent_pos);
-        extra.push(match node.data() {
+        cp_extra.push(match node.data() {
             IR::CartesianProduct => LEVELS_PER_CP_BRANCH * n,
+            _ => 0,
+        });
+        split_extra.push(match node.data() {
             // Splits like `push_filters_down` does: the children of a top-level `And`.
             IR::Filter(expr) => {
                 let root = expr.root();
@@ -1009,9 +1015,13 @@ fn optimizer_depth_bound(plan: &DynTree<IR>) -> usize {
         }
     }
     // Children before parents: fold each subtree's worst path into its parent.
-    let mut below = vec![0usize; extra.len()];
-    for i in (0..extra.len()).rev() {
-        let depth = extra[i] + if leaf[i] { 0 } else { 1 + below[i] };
+    let mut below = vec![0usize; cp_extra.len()];
+    for i in (0..cp_extra.len()).rev() {
+        // Stacked filters are merged, so a path gets at most one new filter
+        // for each place under the split one where it can land: the split
+        // adds at most `below + 1` levels, however many conjuncts it has.
+        let extra = cp_extra[i] + split_extra[i].min(below[i] + 1);
+        let depth = extra + if leaf[i] { 0 } else { 1 + below[i] };
         if parent[i] == usize::MAX {
             return depth;
         }
@@ -4079,6 +4089,37 @@ mod stack_tests {
         if let (Some(before), Some(during)) = (before, during) {
             assert!(during <= before, "ran on a new stack: {during} > {before}");
         }
+    }
+
+    /// `Filter(AND(true, ..., true))` with `conjuncts` conjuncts over a chain of
+    /// `levels` unary operators ending in a leaf.
+    fn filter_over_chain(
+        conjuncts: usize,
+        levels: usize,
+    ) -> DynTree<IR> {
+        let mut plan = tree!(IR::Argument(None));
+        for _ in 0..levels {
+            plan = tree!(IR::Distinct, plan);
+        }
+        let and = ExprIR::and_of(
+            (0..conjuncts).map(|_| DynTree::new(ExprIR::Constant(Value::Bool(true)))),
+        );
+        tree!(IR::Filter(Arc::new(and)), plan)
+    }
+
+    #[test]
+    fn a_split_filter_adds_no_more_levels_than_it_has_below_it() {
+        // The pass merges stacked filters, so a filter with 9900 conjuncts over
+        // a 150-level chain can become at most 150 filters, not 9900.
+        let plan = filter_over_chain(9900, 150);
+        let height = plan.root().height();
+        let bound = optimizer_depth_bound(&plan);
+        assert!(bound >= height, "{bound} < {height}");
+        assert!(bound <= 2 * height + 2, "{bound} for height {height}");
+        assert!(Planner::check_depth(&plan).is_ok());
+        // With room below it, every conjunct can still land on its own level.
+        let plan = filter_over_chain(100, 150);
+        assert_eq!(optimizer_depth_bound(&plan), 150 + 99 + 1);
     }
 
     #[test]

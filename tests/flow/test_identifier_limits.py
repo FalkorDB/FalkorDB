@@ -336,3 +336,13 @@ class testLongClauseChains:
         for _ in range(3):
             self.env.assertEqual(self.graph.query(q).result_set, [[1]])
         self.server_is_up()
+
+    def test11_huge_where_above_a_barrier_is_not_a_tall_plan(self):
+        # The filter sits above a projection, so its conjuncts cannot be split
+        # into more levels: the depth check must not count each of them.
+        pre = long_chain_unwinds(150)
+        for n in (9800, 9900, 20000):
+            where = " AND ".join(["x149 > 0"] * n)
+            res = self.graph.query(f"{pre} WITH x149 WHERE {where} RETURN x149")
+            self.env.assertEqual(res.result_set, [[1]], message=f"{n} conjuncts")
+        self.server_is_up()
