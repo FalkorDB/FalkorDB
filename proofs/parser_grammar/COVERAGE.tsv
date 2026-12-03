@@ -35,7 +35,7 @@ graph/src/parser/cypher.rs	Parser::parse_with_clause	1304	PROVEN	C.ClausesG with
 graph/src/parser/cypher.rs	Parser::parse_return_clause	1334	PROVEN	C.ClausesG returnP_sound (GProj), np_returnP
 graph/src/parser/cypher.rs	Parser::add_pattern_node	1370	PROVEN	C.Fmt addPatNode_spec; PatternBugs fixed3303_anon_name_distinct (W4-parse-1 fixed by #3303: aliases are `Alias`, an unnamed one never equals a written name)
 graph/src/parser/cypher.rs	Parser::add_pattern_relationship	1389	PROVEN	C.PatternG2 relOk_of (chainA_sound/chainN_sound/aspLoop_sound: a repeated alias fails, so every accepted relationship is fresh, in every clause; #3289), PatternBugs create_named_path_dup_rel_rejected, merge_dup_rel_rejected; C.ExprC2 pcChain (the pattern-comprehension caller keeps the first repeat as the `repeated` flag) with PatComp GPcChain, ClauseBugs pattern_comprehension_repeated_rel_refused
-graph/src/parser/cypher.rs	Parser::parse_pattern	1411	NOT COVERED	(#3460): body changed by this PR; was PROVEN: C.PatternG2 patternP_sound (GPat/GPart/GChainA/GChainN/GAsp), np_patternP; C.Pattern aspRel_same_alias (#3112 is_incoming); C.PatternG2 relOk_of / GExt.rust = GExt.g4 (#3289: a repeated relationship alias fails in every clause); PatternBugs create_named_path_dup_rel_rejected, merge_dup_rel_rejected, create_anon_path_dup_rel_rejected (W4-parse-2/3 fixed by #3289), fixed3303_anon_name_distinct (W4-parse-1 fixed by #3303); #2981 sepP continues only on ',' (MATCH a MATCH b no longer folded, GExt.rust = ⟨false, true⟩): PredicateBugs.fixed2502_pred_stops_at_match, fixed2502_where_match_split
+graph/src/parser/cypher.rs	Parser::parse_pattern	1411	PROVEN	C.PatternG2 patternP_sound (GPat/GPart/GChainA/GChainN/GAsp; named paths carry QueryPath::incoming, #3460), np_patternP; C.Pattern aspRel_same_alias (#3112 is_incoming, now the flag parse_relationship_pattern returns: aspRel r la r.wIn), aspRel_wIn; C.PatternG2 relOk_of / GExt.rust = GExt.g4 (#3289: a repeated relationship alias fails in every clause); PatternBugs create_named_path_dup_rel_rejected, merge_dup_rel_rejected, create_anon_path_dup_rel_rejected (W4-parse-2/3 fixed by #3289), fixed3303_anon_name_distinct (W4-parse-1 fixed by #3303); #2981 sepP continues only on ',' (MATCH a MATCH b no longer folded, GExt.rust = ⟨false, true⟩): PredicateBugs.fixed2502_pred_stops_at_match, fixed2502_where_match_split
 graph/src/parser/cypher.rs	Parser::parse_case_expression	1604	PROVEN	C.ExprC caseP_sound (GCase/GAlts), np_caseP
 graph/src/parser/cypher.rs	Parser::parse_quantifier_expr	1636	PROVEN	C.ExprC quantP_sound (GQuant), quantP_np (unreachable! guarded)
 graph/src/parser/cypher.rs	Parser::parse_reduce_expr	1695	PROVEN	C.ExprC reduceP_sound (GReduce), np_reduceP
@@ -56,13 +56,13 @@ graph/src/parser/cypher.rs	Parser::reject_forbidden_pattern_comprehension	2816	P
 graph/src/parser/cypher.rs	Parser::parse_list_literal_or_comprehension	2831	PROVEN	C.ExprC3 listLitP_sound (GBracket; merged #3104 model with gate + memo, any memo answer), C.ExprC4 np_listLitP; C.ListGate listLitP_eq_ungated (= pre-#3104 parse, CONDITIONAL on Oracle.Bal + MemoSound; Oracle.Bal no longer refuted since #3041: fragment bounded_bal), memoRun_nodup, failed_attempts_linear; Model listLit_ok
 graph/src/parser/cypher.rs	Parser::list_has_top_level_pipe	2908	PROVEN	C.ExprC2 pipeScan; C.ListGate pipeScan_exact/pipeScan_exact0 (= kind-matched bracket stack on well-bracketed input), pipeScan_mismatch, patCompP_pipe
 graph/src/parser/cypher.rs	Parser::parse_list_comprehension	2931	PROVEN	C.ExprC listCompP_sound (GListComp), np_listCompP
-graph/src/parser/cypher.rs	Parser::parse_pattern_comprehension	2974	NOT COVERED	(#3460): body changed by this PR; was PROVEN: C.ExprC3 patCompP_sound (GPatComp/GPcChain), C.ExprC4 np_patCompP
+graph/src/parser/cypher.rs	Parser::parse_pattern_comprehension	2974	PROVEN	C.ExprC3 patCompP_sound (GPatComp/GPcChain), C.ExprC4 np_patCompP; the path stub (QueryPath with the incoming flags, #3460) is not part of the modelled tree, each relationship carries its flag (relP wIn)
 graph/src/parser/cypher.rs	Parser::parse_inline_properties	3036	PROVEN	C.ExprC2 inlineErr_spec; C.PatternG propsP_sound
 graph/src/parser/cypher.rs	Parser::next_unnamed	3053	PROVEN	C.Pattern anonFresh (Alias.anon counter, counter+1); C.PatternG GOptVar.anon; C.ClausesNP np_anonFresh; C.ListGate cn_anonFresh
 graph/src/parser/cypher.rs	Parser::parse_alias_or_unnamed	3060	PROVEN	C.Pattern aliasOr; C.PatternG optVar_sound (GOptVar); C.ClausesNP np_aliasOr; C.ListGate cn_aliasOr
 graph/src/parser/cypher.rs	Parser::parse_node_pattern	3065	PROVEN	C.PatternG nodeP_sound (GNode), np_nodeP
 graph/src/parser/cypher.rs	Parser::parse_relationship_types	3084	PROVEN	C.Pattern typesP / C.ExprC2 spTypes (`:` alone no longer continues, #3300): C.PatternG typesP_sound, typesP_colon_refused, C.ExprC5 spTypes_sound, np_typesP, cn_typesP; PatternBugs type_colon_refused
-graph/src/parser/cypher.rs	Parser::parse_relationship_pattern	3096	NOT COVERED	(#3460): body changed by this PR; was PROVEN: C.PatternG relP_sound (GRel/GDetail/GTypes/GRange), np_relP; PatternBugs type_colon_refused (W4-parse-4 fixed by #3300); hop casts `i as u32`: proofs/lexer hop_truncation_bug
+graph/src/parser/cypher.rs	Parser::parse_relationship_pattern	3096	PROVEN	C.PatternG relP_sound (GRel/GDetail/GTypes/GRange), np_relP; returned flag = written_incoming = is_incoming && !is_outgoing: C.Pattern relP_wIn (#3460); PatternBugs type_colon_refused (W4-parse-4 fixed by #3300); hop casts `i as u32`: proofs/lexer hop_truncation_bug
 graph/src/parser/cypher.rs	Parser::parse_labels	3231	PROVEN	C.PatternG labelsP_sound (GLabels); Model labels_np
 graph/src/parser/cypher.rs	Parser::parse_map	3240	PROVEN	parseMap/mapBody, parseMap_ok (oracle o.pmap at clause level)
 graph/src/parser/cypher.rs	Parser::parse_map_projection	3272	PROVEN	mapProj/mapProjBody/mapProjItem, mapProj_ok
@@ -88,9 +88,9 @@ graph/src/parser/ast.rs	is_aggregation(DynTree<Variable>)	618	PROVEN	C.IR isAggr
 graph/src/parser/ast.rs	is_aggregation(DynTree<Arc<String>>)	629	PROVEN	C.IR isAggregation_spec
 graph/src/parser/ast.rs	QueryNode::new	667	PROVEN	C.Graph QNode.new_spec
 graph/src/parser/ast.rs	QueryRelationship::fmt	718	PROVEN	C.Fmt fmtRel_untyped_undirected
-graph/src/parser/ast.rs	QueryRelationship::new	746	NOT COVERED	(#3460): body changed by this PR; was PROVEN: C.Graph QRel.new_spec (all_shortest_paths = No)
-graph/src/parser/ast.rs	QueryPath::is_incoming	789	PROVEN	C.Graph QPath.isIncoming: isIncoming_rel (rel k at 2k+1 reads incoming[k]), isIncoming_out (no flag: false)
-graph/src/parser/ast.rs	QueryPath::new	790	NOT COVERED	(#3460): body changed by this PR; was PROVEN: C.Graph QPath.new_spec
+graph/src/parser/ast.rs	QueryRelationship::new	746	PROVEN	C.Graph QRel.new_spec (all_shortest_paths = No, written_incoming = false)
+graph/src/parser/ast.rs	QueryPath::is_incoming	804	PROVEN	C.Graph QPath.isIncoming: isIncoming_rel (rel k at 2k+1 reads incoming[k]), isIncoming_out (no flag: false)
+graph/src/parser/ast.rs	QueryPath::new	790	PROVEN	C.Graph QPath.new_spec (var, vars, incoming)
 graph/src/parser/ast.rs	QueryGraph::add_node	881	PROVEN	C.Graph QG.addNode_spec, QG.addNode_distinct
 graph/src/parser/ast.rs	QueryGraph::replace_node	919	PROVEN	C.Graph QG.replaceNode_spec
 graph/src/parser/ast.rs	QueryGraph::add_relationship	929	PROVEN	C.Graph QG.addRel_spec, QG.addRel_distinct
