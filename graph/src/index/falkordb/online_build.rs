@@ -30,13 +30,14 @@
 //! [`MvccGraph::commit`]: crate::graph::mvcc_graph::MvccGraph::commit
 //! [`MvccGraph::commit_indexer_batch`]: crate::graph::mvcc_graph::MvccGraph::commit_indexer_batch
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
-use super::versioned::{Discarded, IndexId, IndexerCommit, PreparedBatch};
+use super::versioned::{CatchUp, Discarded, IndexId, IndexerCommit, PreparedBatch};
 use crate::graph::graph::Graph;
 use crate::graph::mvcc_graph::{CommitError, MvccGraph};
+use crate::mvcc_stats::{self, Event};
 use crate::threadpool::ThreadPool;
 #[cfg(test)]
 use parking_lot::{FairMutex, FairMutexGuard, Mutex};
@@ -131,6 +132,31 @@ pub(crate) const SIZING: Sizing = Sizing {
     catch_up_max: 10_000,
 };
 
+/// The batch size every builder uses instead of its own sizing, or 0 for its own
+/// ([`set_test_sizing`]).
+static TEST_BATCH: AtomicUsize = AtomicUsize::new(0);
+
+/// How long each batch holds its read before it publishes, in milliseconds ([`set_test_sizing`]).
+static TEST_BATCH_DELAY_MS: AtomicU64 = AtomicU64::new(0);
+
+/// Make every batch read `batch` entities and then sleep `delay_ms` before it publishes, or with
+/// a `batch` of 0 go back to the builder's own sizing (and no sleep).
+///
+/// For a concurrency test of a whole server (`GRAPH.DEBUG INDEX_BUILD`). A graph small enough
+/// for a test builds in one batch of [`SIZING`]'s floor, so no write ever lands between two of
+/// its batches; small batches put many writes between them. The sleep is a large batch's read
+/// time: the batch holds the version it read, no lock, while writers commit and the index is
+/// dropped or created again, which its publish then catches up on or finds gone. Slower builds
+/// are all it costs: every size keeps the index right, which is what the builder's own tests
+/// check over sizes ([`Sizing::fixed`]).
+pub fn set_test_sizing(
+    batch: usize,
+    delay_ms: u64,
+) {
+    TEST_BATCH.store(batch, Ordering::Relaxed);
+    TEST_BATCH_DELAY_MS.store(if batch == 0 { 0 } else { delay_ms }, Ordering::Relaxed);
+}
+
 impl Sizing {
     /// How many entities a batch reads, when its index's batches have read `read` and its job's
     /// [`Job::limit`] is `limit`: `read`, between `floor` and `limit`.
@@ -210,6 +236,15 @@ impl Builder {
             #[cfg(test)]
             refuse_publish: AtomicBool::new(false),
         })
+    }
+
+    /// The sizing a batch uses now: the test's ([`set_test_sizing`]) while one is set, otherwise
+    /// the builder's own.
+    fn sizing(&self) -> Sizing {
+        match TEST_BATCH.load(Ordering::Relaxed) {
+            0 => self.sizing,
+            batch => Sizing::fixed(batch),
+        }
     }
 
     /// Start the pool with `threads` workers (at least one). Once: a later start does nothing, and
@@ -334,7 +369,7 @@ impl Job {
     /// batch larger than the floor publishes nothing if its commit would catch up on more than
     /// [`Sizing::catch_up_max`] of writers' changes ([`Step::TooLarge`]).
     pub(crate) fn step(&mut self) -> Step {
-        let sizing = self.builder.sizing;
+        let sizing = self.builder.sizing();
         let Read {
             mvcc,
             prepared,
@@ -374,7 +409,18 @@ impl Job {
                 return;
             };
             _replaced = Some(mvcc.read());
-            step = match builder.commit(&mvcc, prepared, &batch) {
+            let committed = builder.commit(&mvcc, prepared, &batch);
+            mvcc_stats::record(match &committed {
+                Ok(IndexerCommit::Same) => Event::BatchSame,
+                Ok(IndexerCommit::Swap) => Event::BatchSwap,
+                Ok(IndexerCommit::CatchUp(CatchUp::Refresh)) => Event::BatchCatchUpRefresh,
+                Ok(IndexerCommit::CatchUp(CatchUp::Insert)) => Event::BatchCatchUpInsert,
+                Ok(IndexerCommit::Discarded(Discarded::Gone)) => Event::BatchGone,
+                Ok(IndexerCommit::Discarded(Discarded::AnotherBatch)) => Event::BatchAnotherBatch,
+                Ok(IndexerCommit::Discarded(Discarded::CatchUpTooLarge)) => Event::BatchTooLarge,
+                Err(_) => Event::BatchFailed,
+            });
+            step = match committed {
                 Ok(IndexerCommit::Discarded(Discarded::CatchUpTooLarge)) => Step::TooLarge,
                 Ok(_) => standing(&mvcc.read(), id, generation).unwrap_or(Step::More),
                 // Validation refused the version, or another was published while this commit ran,
@@ -400,7 +446,7 @@ impl Job {
     /// The batch's read, with no lock of the host's held, or what the job does instead if there is
     /// nothing to read.
     fn read(&self) -> Result<Read, Step> {
-        let sizing = self.builder.sizing;
+        let sizing = self.builder.sizing();
         if self.builder.stopped() {
             return Err(Step::Cancelled);
         }
@@ -412,7 +458,9 @@ impl Job {
             return Err(step);
         }
         let read = prepared.index_build_read(&self.id).unwrap_or(0);
-        let entities = sizing.batch(read, self.limit);
+        // The cap too: a test's sizing ([`set_test_sizing`]) can be smaller than the limit the job
+        // grew to under another.
+        let entities = sizing.batch(read, self.limit.min(sizing.cap));
         // Never `None`: the index is `Building` in this version.
         let Some(mut batch) = prepared.indexer_prepare(&self.id, entities) else {
             return Err(Step::Cancelled);
@@ -420,6 +468,10 @@ impl Job {
         // A batch at the floor catches up on whatever writers changed: none can be smaller.
         if entities > sizing.floor {
             batch.limit_catch_up(sizing.catch_up_max);
+        }
+        let delay_ms = TEST_BATCH_DELAY_MS.load(Ordering::Relaxed);
+        if delay_ms > 0 {
+            std::thread::sleep(Duration::from_millis(delay_ms));
         }
         #[cfg(test)]
         let hold = self.builder.while_reading.lock().take();
@@ -505,10 +557,9 @@ pub(crate) fn enqueue(
     }
 }
 
-#[cfg(test)]
 impl Sizing {
     /// Every batch reads `n` entities, and none limits its catch-up: for tests that set where
-    /// batches stop.
+    /// batches stop ([`set_test_sizing`] too).
     pub(crate) const fn fixed(n: usize) -> Self {
         Self {
             floor: n,

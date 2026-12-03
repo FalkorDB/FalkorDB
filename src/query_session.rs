@@ -63,6 +63,7 @@ use crate::config::WRITE_LOCK_POLL_INTERVAL;
 use crate::graph_core::{ThreadedGraph, ffi, graph_is_registered};
 use graph::graph::{graph::Graph, mvcc_graph::CommitError};
 use graph::locks::WriteEscalation;
+use graph::mvcc_stats::{self, Event};
 use graph::thread_id::{is_main_thread, is_pool_thread};
 use parking_lot::{ArcRwLockReadGuard, ArcRwLockWriteGuard, RawRwLock, RwLock, RwLockWriteGuard};
 use std::{
@@ -489,6 +490,7 @@ impl QuerySession {
                     unreachable!("matched a reader above");
                 };
                 *mode = Some(Mode::ConcurrentWriter(guard));
+                mvcc_stats::record(Event::ConcurrentWriter);
                 true
             }
             _ => false,
@@ -566,6 +568,7 @@ impl QuerySession {
         }) {
             Ok((guard, gil)) => {
                 *mode = Some(Mode::Writer { guard, _gil: gil });
+                mvcc_stats::record(Event::LockedEscalation);
                 Ok(true)
             }
             Err(abort) => {

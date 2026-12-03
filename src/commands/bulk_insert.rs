@@ -10,6 +10,7 @@ use crate::{
     telemetry,
 };
 use arcstr::ArcStr;
+use graph::mvcc_stats::{self, Event};
 use graph::{
     graph::graph::{Graph, NodeId, RelationshipId},
     identifier_limits::validate_identifier_len,
@@ -1035,6 +1036,7 @@ pub fn graph_bulk_insert(
                     // published, so build again on top of its version.
                     if session.is_stale() {
                         stale_runs += 1;
+                        mvcc_stats::record(Event::StaleRerun);
                         as_writer = stale_runs >= MAX_STALE_RETRIES
                             || attempt_start.elapsed() >= SLOW_STALE_RUN;
                         continue 'phase;

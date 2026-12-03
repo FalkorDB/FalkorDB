@@ -90,6 +90,7 @@ use crate::index::falkordb::{
     graph_writes,
 };
 use crate::index::index_docs::IndexDocs;
+use crate::mvcc_stats::{self, Event};
 use crate::{
     entity_type::EntityType,
     graph::{
@@ -4152,9 +4153,25 @@ impl Graph {
         index_type: &IndexType,
     ) -> bool {
         if *index_type == IndexType::Range {
-            return self.falkordb_index.is_ready(EntityType::Node, label, field);
+            return self.native_column_ready(EntityType::Node, label, field);
         }
         self.node_indexer.is_label_indexed(label, field, index_type)
+    }
+
+    /// Whether the native column `(entity, label, field)` serves reads in this version, counting
+    /// a column the planner passes over because it is still being built
+    /// ([`Event::BuildingIndexPlan`]).
+    fn native_column_ready(
+        &self,
+        entity: EntityType,
+        label: &ArcStr,
+        field: &ArcStr,
+    ) -> bool {
+        let ready = self.falkordb_index.is_ready(entity, label, field);
+        if !ready && self.falkordb_index.has_column(entity, label, field) {
+            mvcc_stats::record(Event::BuildingIndexPlan);
+        }
+        ready
     }
 
     /// Node ids for `query` from the native index column. Wraps [`FalkorDbIndex::query_column`],
@@ -4167,9 +4184,13 @@ impl Graph {
         label: &ArcStr,
         query: &IndexQuery<Value>,
     ) -> Option<Result<impl Iterator<Item = NodeId> + use<>, ScanFilter>> {
-        self.falkordb_index
-            .query_column(EntityType::Node, label, query)
-            .map(|answer| answer.map(|rows| rows.map(NodeId)))
+        let answer = self
+            .falkordb_index
+            .query_column(EntityType::Node, label, query)?;
+        if answer.is_err() {
+            mvcc_stats::record(Event::BuildingIndexScan);
+        }
+        Some(answer.map(|rows| rows.map(NodeId)))
     }
 
     /// Answer an EDGE query from the native index columns for `type_name`
@@ -4188,6 +4209,9 @@ impl Graph {
         let answer =
             self.falkordb_index
                 .query_column(EntityType::Relationship, type_name, query)?;
+        if answer.is_err() {
+            mvcc_stats::record(Event::BuildingIndexScan);
+        }
         // Own the reverse index rather than borrowing `self`, so the iterator stays lazy: the
         // signature is `+ use<>` (captures no lifetime), which is why this used to `collect()`
         // into a Vec. `edge_endpoints` is an `Arc`, so cloning is a refcount bump, and `get` is
@@ -4238,9 +4262,7 @@ impl Graph {
         index_type: &IndexType,
     ) -> bool {
         if *index_type == IndexType::Range {
-            return self
-                .falkordb_index
-                .is_ready(EntityType::Relationship, label, field);
+            return self.native_column_ready(EntityType::Relationship, label, field);
         }
         self.edge_indexer.is_label_indexed(label, field, index_type)
     }

@@ -45,6 +45,7 @@ use crossfire::{
     mpsc::{List, unbounded_blocking},
 };
 use graph::index::falkordb::online_build::BuildHost;
+use graph::mvcc_stats::{self, Event};
 use graph::{
     effects::payload::take_effects_buffer,
     effects::{EffectsBuffer, ReplicationSink},
@@ -825,7 +826,9 @@ pub fn execute_query_write(
         match r {
             Err(WriteAttempt::Stale) => {
                 stale_runs += 1;
+                mvcc_stats::record(Event::StaleRerun);
                 session = if stale_runs >= MAX_STALE_RETRIES || wasted >= SLOW_STALE_RUN {
+                    mvcc_stats::record(Event::StaleRerunAsWriter);
                     QuerySession::begin_writer_checked(&graph, facts).map_err(|e| e.to_string())?
                 } else {
                     QuerySession::begin_with(&graph, facts)
@@ -1748,8 +1751,15 @@ fn commit_and_replicate(
         g.graph.commit(fork)
     });
     match published {
-        Ok(()) => {}
-        Err(CommitError::Stale) if concurrent => return Err(WriteAbort::Stale),
+        Ok(()) => {
+            if concurrent {
+                mvcc_stats::record(Event::ConcurrentPublish);
+            }
+        }
+        Err(CommitError::Stale) if concurrent => {
+            mvcc_stats::record(Event::ConcurrentPublishRefused);
+            return Err(WriteAbort::Stale);
+        }
         Err(e) => unreachable!("a write query's version is current and verified by now: {e}"),
     }
     // Signal the key as modified so WATCH gets triggered.
