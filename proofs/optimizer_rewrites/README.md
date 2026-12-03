@@ -88,7 +88,8 @@ Several passes collapse an edge, a bound edge or a variable-length path when nob
 | `add_implied_sound`, `implied_holds`, `implied_total`, `implied_reads` | Appending a disjunction's implied restriction (#4101) keeps the Filter's verdict, errors included; the restriction never fails and reads only its input | `Implied.lean` |
 | `refsNew_complete`, `refsNew_sound` | The "is this variable read?" oracle is exact per operator | `References.lean` |
 | `fuse_unread_sound` | Fusion's whole-plan check sees every reader | `References2.lean` |
-| `mem_unreadByAncestors` | `unread_by_ancestors` (#3468, shared by the three `reduce_*` passes) picks exactly the nodes whose alias no ancestor reads | `References2.lean` |
+| `mem_unreadByAncestors` | `unread_by_ancestors` (#3468, the ancestors-only walk before #2918) picked exactly the nodes whose alias no ancestor reads | `References2.lean` |
+| `mem_unreadOutsideSubtree` | `unread_outside_subtree` (#2918, shared by the three `reduce_*` passes) picks exactly the nodes whose alias `variableReadOutside` does not see read | `References2.lean` |
 | `idFilter_correct`, `step_no_wrap`, `idFilter_nonint` | The id seek is exact for every integer bound; a non-integer one matches nothing | `Passes.lean` |
 | `vhj_correct` | The hash join equals Filter(=) over CP when key equality is `=` | `Passes.lean` |
 | `fuse_same_support`, `fuse_optional_correct` | Traversal fusion keeps the rows | `Passes.lean` |
@@ -153,7 +154,7 @@ The project has no Lake dependencies.
 | NOT COVERED | 56 |
 
 - **PROVEN:** every production function in the optimizer files this project owns. The five planner helpers in `optimizer/mod.rs` added by the var-length anchor change (#2558: `collect_expr_scoped_variables`, `collect_single_variable_conjuncts`, `walk`, `endpoint_scan_score`, `walk_scans_to_endpoint`) are proven in `planner_build` (`Anchor.lean`), next to the `plan_match` model that uses them.
-- **NOT COVERED:** the plan rewrite of `replace_cartesian_with_index_seek.rs` (#3889: `try_seek_rewrite` and its helpers; only `unwound_len` is proven, `IndexSeek.lean`), the #2918 walk helpers `unread_outside_subtree`, `variable_read_outside` and `subtree_reads_variable` (they take the optimizer's traverser since #3468; the model in `References2.lean` is of the earlier shape until re-proved), and test or benchmark code. 16 rows are `#[cfg(test)]` plan-shape unit tests in `reduce_bound_edge.rs` and `reduce_var_len_path.rs`. 26 rows are the GraphBLAS `*_bench.rs` harnesses, listed here only so `bash proofs/coverage.sh` can exclude them.
+- **NOT COVERED:** the plan rewrite of `replace_cartesian_with_index_seek.rs` (#3889: `try_seek_rewrite` and its helpers; only `unwound_len` is proven, `IndexSeek.lean`), and test or benchmark code. 16 rows are `#[cfg(test)]` plan-shape unit tests in `reduce_bound_edge.rs` and `reduce_var_len_path.rs`. 26 rows are the GraphBLAS `*_bench.rs` harnesses, listed here only so `bash proofs/coverage.sh` can exclude them.
 
 ## Open PRs touching these files
 

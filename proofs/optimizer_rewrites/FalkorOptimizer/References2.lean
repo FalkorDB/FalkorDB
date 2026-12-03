@@ -9,7 +9,8 @@ modelled as `variableReadOutside`: `stackLoop_iff`, `variableReadOutside_iff` (a
 the visible operators of every branch that receives the traverse's rows), `_sound` (only
 operators outside the subtree), `_complete`, `ancestors_le_variableReadOutside`,
 `call_sibling_read_seen` (#2896's sibling case, fixed), `union_branch_not_read`,
-`union_body_own_branch_skipped`, `apply_input_not_reached`.
+`union_body_own_branch_skipped`, `apply_input_not_reached`; `mem_unreadOutsideSubtree`
+(`unread_outside_subtree`, the shared recursion).
 -/
 import FalkorOptimizer.References
 
@@ -471,6 +472,79 @@ theorem mem_unreadByAncestors (aliasOf : IR → Option Var) (refs : IR → Var �
   rw [unreadByAncestors_eq, List.mem_filter]
   apply and_congr_right; intro _
   unfold unreadAt
+  cases aliasOf q.2 <;> simp
+
+/-! ## `references::unread_outside_subtree` (#2918)
+
+The same recursion as `unread_by_ancestors`, with each node's test now
+`!variable_read_outside(plan, idx, alias)`. A child's frame records the children before and after
+it, so `variableReadOutside` can tell the input child (`before = []`). -/
+
+mutual
+/-- `unread_outside_subtree(node, alias_of, ..)`: the node itself, then each child in order. -/
+def unreadOutsideSubtree (aliasOf : IR → Option Var) (refs : IR → Var → Bool) :
+    List PFrame → Plan → List (List PFrame × IR)
+  | ctx, .node ir cs =>
+    (match aliasOf ir with
+     | some v => if variableReadOutside refs ctx v then [] else [(ctx, ir)]
+     | none => []) ++ unreadOutsideKids aliasOf refs ctx ir [] cs
+/-- `for i in 0..num_children()`; `pre` are the children already visited. -/
+def unreadOutsideKids (aliasOf : IR → Option Var) (refs : IR → Var → Bool) :
+    List PFrame → IR → List Plan → List Plan → List (List PFrame × IR)
+  | _, _, _, [] => []
+  | ctx, ir, pre, c :: post =>
+    unreadOutsideSubtree aliasOf refs (⟨ir, pre, post⟩ :: ctx) c ++
+      unreadOutsideKids aliasOf refs ctx ir (pre ++ [c]) post
+end
+
+mutual
+/-- Every node of the plan with its (before/after) context. -/
+def positionsP : List PFrame → Plan → List (List PFrame × IR)
+  | ctx, .node ir cs => (ctx, ir) :: positionsPKids ctx ir [] cs
+def positionsPKids : List PFrame → IR → List Plan → List Plan → List (List PFrame × IR)
+  | _, _, _, [] => []
+  | ctx, ir, pre, c :: post =>
+    positionsP (⟨ir, pre, post⟩ :: ctx) c ++ positionsPKids ctx ir (pre ++ [c]) post
+end
+
+/-- The per-node test: `alias_of` names `v` and `!variable_read_outside(.., v)`. -/
+def unreadOutsideAt (aliasOf : IR → Option Var) (refs : IR → Var → Bool)
+    (p : List PFrame × IR) : Bool :=
+  match aliasOf p.2 with
+  | some v => !variableReadOutside refs p.1 v
+  | none => false
+
+mutual
+theorem unreadOutsideSubtree_eq (aliasOf : IR → Option Var) (refs : IR → Var → Bool) :
+    ∀ (ctx : List PFrame) (p : Plan),
+      unreadOutsideSubtree aliasOf refs ctx p =
+        (positionsP ctx p).filter (unreadOutsideAt aliasOf refs)
+  | ctx, .node ir cs => by
+    rw [unreadOutsideSubtree, positionsP, List.filter_cons,
+      unreadOutsideKids_eq aliasOf refs ctx ir [] cs]
+    cases h : aliasOf ir with
+    | none => simp [unreadOutsideAt, h]
+    | some v => cases ha : variableReadOutside refs ctx v <;> simp [unreadOutsideAt, h, ha]
+theorem unreadOutsideKids_eq (aliasOf : IR → Option Var) (refs : IR → Var → Bool) :
+    ∀ (ctx : List PFrame) (ir : IR) (pre cs : List Plan),
+      unreadOutsideKids aliasOf refs ctx ir pre cs =
+        (positionsPKids ctx ir pre cs).filter (unreadOutsideAt aliasOf refs)
+  | _, _, _, [] => by simp [unreadOutsideKids, positionsPKids]
+  | ctx, ir, pre, c :: post => by
+    rw [unreadOutsideKids, positionsPKids, List.filter_append,
+      unreadOutsideSubtree_eq aliasOf refs _ c,
+      unreadOutsideKids_eq aliasOf refs ctx ir (pre ++ [c]) post]
+end
+
+/-- **`unread_outside_subtree` collects exactly the nodes whose alias no operator outside their
+subtree reads** (`variableReadOutside`); the visit order does not change any node's answer. -/
+theorem mem_unreadOutsideSubtree (aliasOf : IR → Option Var) (refs : IR → Var → Bool)
+    (ctx : List PFrame) (p : Plan) (q : List PFrame × IR) :
+    q ∈ unreadOutsideSubtree aliasOf refs ctx p ↔
+      q ∈ positionsP ctx p ∧ ∃ v, aliasOf q.2 = some v ∧ variableReadOutside refs q.1 v = false := by
+  rw [unreadOutsideSubtree_eq, List.mem_filter]
+  apply and_congr_right; intro _
+  unfold unreadOutsideAt
   cases aliasOf q.2 <;> simp
 
 end Falkor.Opt.Refs
