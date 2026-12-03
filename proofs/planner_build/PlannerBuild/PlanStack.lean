@@ -48,12 +48,15 @@ def levelsPerCpBranch : Nat := 3
 
 mutual
 /-- `optimizer_depth_bound`: `extra + (if leaf then 0 else 1 + below)`, `extra` being
-`LEVELS_PER_CP_BRANCH * n` on a `CartesianProduct` of `n` children, `fx` (conjuncts after
-the first of a top-level `And`) on a `Filter`, `below` the worst child. -/
+`LEVELS_PER_CP_BRANCH * n` on a `CartesianProduct` of `n` children plus
+`min fx (below + 1)` (`fx`: conjuncts after the first of a top-level `And` on a `Filter`;
+stacked filters merge, so at most one split-off filter per level below), `below` the worst
+child (0 on a leaf). -/
 def PT.bound : PT → Nat
-  | .node _ fx [] => fx
+  | .node _ fx [] => min fx 1
   | .node cp fx (c :: cs) =>
-    ((if cp then levelsPerCpBranch * (c :: cs).length else 0) + fx) + (1 + PT.boundL (c :: cs))
+    ((if cp then levelsPerCpBranch * (c :: cs).length else 0) +
+        min fx (PT.boundL (c :: cs) + 1)) + (1 + PT.boundL (c :: cs))
 def PT.boundL : List PT → Nat
   | [] => 0
   | c :: cs => max (PT.bound c) (PT.boundL cs)
@@ -249,16 +252,43 @@ theorem checkDepth_ok_iff (instr : Bool) (t : PT) (hf : t.fxSum ≤ 9492) :
     simp [h1, h2] <;> first | omega | skip
   all_goals (unfold shallowPlan maxPlanDepth at *; cases instr <;> simp at * <;> omega)
 
-/-- The shortcut is not sound for the bound in general: a two-node plan (a `Filter` whose
-`And` has 10002 conjuncts over a leaf) skips the walk although its bound is past
-`MAX_PLAN_DEPTH`. Harmless for the stack (`push_filters_down` places at most one filter per
-operator, so the real growth is bounded by the node count), but the same `Filter` in a plan
-of more than `SHALLOW_PLAN` nodes is rejected as too deep. -/
+/-- `k` stacked `Filter`s, each over an `And` of 10002 conjuncts, above a leaf. -/
+def filterChain : Nat → PT
+  | 0 => PT.node false 0 []
+  | k + 1 => PT.node false 10001 [filterChain k]
+
+theorem filterChain_bound : ∀ k, k ≤ 13 → (filterChain k).bound = 2 ^ (k + 1) - 2
+  | 0, _ => by simp [filterChain, PT.bound]
+  | k + 1, h => by
+    have ih := filterChain_bound k (by omega)
+    have hp : 2 ≤ 2 ^ (k + 1) := Nat.le_self_pow (by omega) 2
+    have e : 2 ^ (k + 1 + 1) = 2 ^ (k + 1) * 2 := Nat.pow_succ ..
+    have hb : 2 ^ (k + 1) ≤ 2 ^ 13 := Nat.pow_le_pow_right (by omega) (by omega)
+    simp only [filterChain, PT.bound, PT.boundL, ih, Bool.false_eq_true, ite_false]
+    rw [e]
+    generalize 2 ^ (k + 1) = x at *
+    omega
+
+theorem filterChain_size : ∀ k, (filterChain k).size = k + 1
+  | 0 => by simp [filterChain, PT.size, PT.sizeL]
+  | k + 1 => by simp [filterChain, PT.size, PT.sizeL, filterChain_size k]; omega
+
+/-- The shortcut is not sound for the bound in general: a 14-node plan (`filterChain 13`)
+skips the walk although its bound, `2 ^ 14 - 2`, is past `MAX_PLAN_DEPTH`; the same chain in
+a plan of more than `SHALLOW_PLAN` nodes is rejected as too deep. -/
 theorem checkDepth_shortcut_skips_filter (instr : Bool) :
-    let t := PT.node false 10001 [PT.node false 0 []]
+    let t := filterChain 13
     checkDepth instr t = .ok () ∧ maxPlanDepth < t.bound := by
-  cases instr <;> simp [checkDepth, PT.size, PT.sizeL, PT.bound, PT.boundL, shallowPlan,
-    maxPlanDepth]
+  intro t
+  have hb : t.bound = 16382 := filterChain_bound 13 (by omega)
+  have hs : t.size = 14 := filterChain_size 13
+  refine ⟨?_, by rw [hb]; decide⟩
+  cases instr <;> simp [checkDepth, hs, shallowPlan]
+
+/-- The `min (below + 1)` cap: a `Filter` over a 10002-conjunct `And` on a leaf adds one
+level, not 10001. -/
+theorem bound_filter_leaf_capped : (PT.node false 10001 [PT.node false 0 []]).bound = 2 := by
+  simp [PT.bound, PT.boundL]
 
 mutual
 theorem PT.height_lt_size : ∀ t : PT, t.height < t.size

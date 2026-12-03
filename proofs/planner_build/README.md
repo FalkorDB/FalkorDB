@@ -68,7 +68,7 @@ The planner plans each clause on its own, then stitches the plans in reverse: th
 | `selfLoops_perm`, `deferred_after_binder`, `eq_reference` | The hop order keeps every hop and places a self-loop after its binder | `HopOrder.lean` |
 | `lowerInline_once`, `planMatch_stripped` | Inline maps become one Filter each, and no operator keeps one | `PlanMatch.lean`, `PlanMatch2.lean` |
 | `rebuild_keeps_where` | The previous MATCH's WHERE survives the scan rebuild | `Match.lean` |
-| `checkDepth_ok_iff_walked`, `checkDepth_ok_iff`, `optStack_spec` | `check_depth` rejects exactly the plans the optimizer could grow past `MAX_PLAN_DEPTH` (the `len()` shortcut is sound while the `Filter`-split allowance stays under 9492; `checkDepth_shortcut_skips_filter`: a 2-node plan over a 10002-conjunct `And` skips it); an accepted plan's optimizer stack covers every level it can reach | `PlanStack.lean` |
+| `checkDepth_ok_iff_walked`, `checkDepth_ok_iff`, `optStack_spec` | `check_depth` rejects exactly the plans the optimizer could grow past `MAX_PLAN_DEPTH` (the `len()` shortcut is sound while the `Filter`-split allowance stays under 9492; `checkDepth_shortcut_skips_filter`: a 14-node chain of `Filter`s over 10002-conjunct `And`s skips it; `bound_filter_leaf_capped`: the split allowance is capped at the levels below); an accepted plan's optimizer stack covers every level it can reach | `PlanStack.lean` |
 
 ### How `query_correct` is proved
 
