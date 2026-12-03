@@ -351,6 +351,22 @@ impl Binder {
         }
     }
 
+    /// Whether the variable `key` still holds `label`: it is in the labels
+    /// accumulated for it and no REMOVE stripped it since it was written.
+    fn label_held(
+        &self,
+        key: VarKey,
+        accumulated: &OrderSet<ArcStr>,
+        label: &ArcStr,
+    ) -> bool {
+        accumulated.contains(label)
+            && (!self.removed_labels.contains(label)
+                || self
+                    .reasserted_labels
+                    .get(&key)
+                    .is_some_and(|r| r.contains(label)))
+    }
+
     /// `node_labels` without the labels a REMOVE stripped.
     fn held_node_labels(&self) -> HashMap<VarKey, OrderSet<ArcStr>> {
         self.node_labels
@@ -646,7 +662,7 @@ impl Binder {
                         let key = existing.key();
                         if let Some(existing_labels) = self.node_labels.get(&key) {
                             for label in node.labels.iter() {
-                                if !existing_labels.contains(label) {
+                                if !self.label_held(key, existing_labels, label) {
                                     return Err(format!(
                                         "Variable `{}` can't be redeclared in a MERGE clause",
                                         node.alias
@@ -670,7 +686,7 @@ impl Binder {
                             let key = existing.key();
                             if let Some(existing_labels) = self.node_labels.get(&key) {
                                 for label in endpoint.labels.iter() {
-                                    if !existing_labels.contains(label) {
+                                    if !self.label_held(key, existing_labels, label) {
                                         return Err(format!(
                                             "Variable `{}` can't be redeclared in a MERGE clause",
                                             endpoint.alias
@@ -752,12 +768,14 @@ impl Binder {
                 for item in &items {
                     if let SetItem::Label { var, labels } = item {
                         for l in labels.iter().filter(|l| self.removed_labels.contains(*l)) {
-                            // Also in `node_labels`: a projection since the
-                            // REMOVE no longer lists it there.
-                            self.node_labels
-                                .entry(var.key())
-                                .or_default()
-                                .insert(l.clone());
+                            // Also in `node_labels` when the variable has an
+                            // entry: a projection since the REMOVE no longer
+                            // lists it there. No entry is made, since one
+                            // holding only `L` would read as the node's
+                            // complete label set.
+                            if let Some(held) = self.node_labels.get_mut(&var.key()) {
+                                held.insert(l.clone());
+                            }
                             self.reasserted_labels
                                 .entry(var.key())
                                 .or_default()

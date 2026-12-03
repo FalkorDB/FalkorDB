@@ -123,13 +123,14 @@ The project has no Lake dependencies.
 
 ## Coverage
 
-`COVERAGE.tsv` has 71 rows:
+`COVERAGE.tsv` has 72 rows:
 
 | Bucket | Rows |
 |---|---|
-| PROVEN | 71 |
+| PROVEN | 70 |
+| NOT COVERED | 2 |
 
-Every function in `binder.rs` is PROVEN. "PROVEN" here means the function's model has theorems stating what it does; for the functions involved in the bugs above, those theorems include the counterexamples.
+Every function in `binder.rs` is PROVEN except `bind_ir` and `label_held` (#3450: the MERGE arm checks a label with `label_held`, not modelled yet). "PROVEN" here means the function's model has theorems stating what it does; for the functions involved in the bugs above, those theorems include the counterexamples.
 
 ## Spec vs C disagreements (not Rust-vs-C bugs)
 

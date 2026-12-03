@@ -255,6 +255,27 @@ class testLabelUpdate():
         res = self.query_master_and_wait(q)
         self.env.assertEqual(res.result_set, [[["A"]]], message=q)
 
+        # a SET on a variable whose projections kept no label entry makes
+        # none: the other labels it holds are not redeclared
+        self.query_master_and_wait("MATCH (n) DETACH DELETE n")
+        self.query_master_and_wait("CREATE (:A:B)-[:R]->(:B)")
+        q = "MATCH (a:A:B) WITH a WITH a REMOVE a:A SET a:A MERGE (a:B)-[:R]->(b) RETURN labels(a)"
+        res = self.query_master_and_wait(q)
+        self.env.assertEqual(len(res.result_set), 1, message=q)
+
+        # an explicit label the node lost is a redeclaration, not a MERGE
+        # that creates a duplicate relationship
+        self.query_master_and_wait("MATCH (n) DETACH DELETE n")
+        self.query_master_and_wait("CREATE (:A)-[:R]->(:B)")
+        q = "MATCH (a:A), (b:B) REMOVE a:A MERGE (a:A)-[:R]->(b) RETURN labels(a)"
+        try:
+            self.query_master_and_wait(q)
+            self.env.assertTrue(False, message=q)
+        except ResponseError as e:
+            self.env.assertContains("can't be redeclared", str(e), message=q)
+        res = self.query_master_and_wait("MATCH ()-[r:R]->() RETURN count(r)")
+        self.env.assertEqual(res.result_set, [[1]])
+
         # a SET in a FOREACH body that never runs gives nothing back
         self.query_master_and_wait("MATCH (n) DETACH DELETE n")
         self.query_master_and_wait("CREATE (:A)-[:R]->(:B)")
