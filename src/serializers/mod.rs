@@ -186,7 +186,9 @@ impl Decode<19> for Header {
         let label_count = r.read_unsigned()?;
         let relationship_count = r.read_unsigned()?;
 
-        let mut multi_edge = Vec::with_capacity(relationship_count as usize);
+        // Grown as flags are read, not sized by the count: it comes off the wire before
+        // anything checks it, and a short payload ends the loop with an error.
+        let mut multi_edge = Vec::new();
         for _ in 0..relationship_count {
             let flag = r.read_unsigned()?;
             multi_edge.push(flag != 0);
@@ -480,8 +482,12 @@ fn encode_constraint_block(
 impl Decode<19> for Schema {
     fn decode(r: &mut dyn Reader) -> Result<Self, String> {
         // --- Attribute keys ---
+        // THE VECTORS BELOW ARE NOT SIZED BY THEIR COUNT. Each count comes off the wire before
+        // anything checks it, and a client can send any `GRAPH.RESTORE` payload: reserving for
+        // `u64::MAX` entries aborted the server. They grow as entries are read, so a short
+        // payload ends the loop with an error.
         let attr_count = r.read_unsigned()?;
-        let mut attribute_names = Vec::with_capacity(attr_count as usize);
+        let mut attribute_names = Vec::new();
         for _ in 0..attr_count {
             let buf = r.read_buffer()?;
             attribute_names.push(ArcStr::from(strip_null_terminator(&buf)));
@@ -489,7 +495,7 @@ impl Decode<19> for Schema {
 
         // --- Node schemas ---
         let node_schema_count = r.read_unsigned()?;
-        let mut node_labels = Vec::with_capacity(node_schema_count as usize);
+        let mut node_labels = Vec::new();
         let mut indexes = Vec::new();
         let mut constraints = Vec::new();
         for _ in 0..node_schema_count {
@@ -513,7 +519,7 @@ impl Decode<19> for Schema {
         // `rebuild_indexes` calls `create_index_sync` with the right
         // entity type.
         let rel_schema_count = r.read_unsigned()?;
-        let mut relationship_types = Vec::with_capacity(rel_schema_count as usize);
+        let mut relationship_types = Vec::new();
         for _ in 0..rel_schema_count {
             let (type_name, info, mut schema_constraints) =
                 decode_schema_entry(r, &attribute_names)?;
@@ -555,7 +561,7 @@ fn decode_schema_entry(
         let language = strip_null_terminator(&lang_buf);
 
         let sw_count = r.read_unsigned()?;
-        let mut stopwords = Vec::with_capacity(sw_count as usize);
+        let mut stopwords = Vec::new();
         for _ in 0..sw_count {
             let sw_buf = r.read_buffer()?;
             stopwords.push(ArcStr::from(strip_null_terminator(&sw_buf)));
@@ -599,7 +605,7 @@ fn decode_schema_entry(
     };
 
     let constraint_count = r.read_unsigned()?;
-    let mut constraints = Vec::with_capacity(constraint_count as usize);
+    let mut constraints = Vec::new();
     for _ in 0..constraint_count {
         let constraint_type_id = r.read_unsigned()?;
         let ct = match constraint_type_id {
@@ -609,7 +615,7 @@ fn decode_schema_entry(
         // No status field: see `encode_constraint_block`. Both engines write only active
         // constraints, so anything present here is operational by construction.
         let fields_count = r.read_unsigned()?;
-        let mut properties = Vec::with_capacity(fields_count as usize);
+        let mut properties = Vec::new();
         for _ in 0..fields_count {
             let attr_id = r.read_unsigned()? as usize;
             let prop_name = if attr_id < attribute_names.len() {
@@ -760,6 +766,98 @@ mod tests {
     };
 
     const RANGE: u64 = INDEX_FLD_NUMERIC | INDEX_FLD_GEO | INDEX_FLD_STR;
+
+    /// A reader over a byte slice has no Redis handle, so a payload that ends between two values
+    /// has to be an error at the next read. It used to ask Redis for another chunk through a
+    /// null pointer, which killed the server: any `GRAPH.RESTORE` payload cut on a value
+    /// boundary did it.
+    #[test]
+    fn a_slice_that_ends_between_two_values_is_an_error_not_a_crash() {
+        let mut w = VecWriter::new();
+        w.write_unsigned(7);
+        let bytes = w.into_vec();
+
+        let mut r = BufferedReader::from_slice(&bytes);
+        assert_eq!(r.read_unsigned().unwrap(), 7);
+        let err = r.read_unsigned().unwrap_err();
+        assert!(
+            err.contains("payload ends at 9 bytes"),
+            "unexpected error: {err}"
+        );
+        assert!(BufferedReader::from_slice(&[]).read_buffer().is_err());
+    }
+
+    /// The counts in a schema come off the wire before anything checks them, and a client can
+    /// send any `GRAPH.RESTORE` payload: a count of `u64::MAX` has to end in an error when the
+    /// entries are missing, not in a reservation for that many.
+    #[test]
+    fn schema_counts_that_the_payload_cannot_back_are_refused() {
+        // Each case is the start of a schema ending in a count of `u64::MAX` and nothing after it.
+        let counts_then_nothing = |words: &[u64]| {
+            let mut w = VecWriter::new();
+            for &word in words {
+                w.write_unsigned(word);
+            }
+            w.into_vec()
+        };
+        // a node schema entry with an index, up to the point its stopword count is read
+        let with_index_entry = |tail: &dyn Fn(&mut VecWriter)| {
+            let mut w = VecWriter::new();
+            w.write_unsigned(0); // attribute count
+            w.write_unsigned(1); // node schema count
+            w.write_unsigned(0); // schema id
+            w.write_buffer(b"L\0");
+            w.write_unsigned(1); // has an index
+            w.write_buffer(b"english\0");
+            tail(&mut w);
+            w.into_vec()
+        };
+        // a node schema entry without one, up to the constraint count
+        let with_constraint_entry = |tail: &dyn Fn(&mut VecWriter)| {
+            let mut w = VecWriter::new();
+            w.write_unsigned(0); // attribute count
+            w.write_unsigned(1); // node schema count
+            w.write_unsigned(0); // schema id
+            w.write_buffer(b"L\0");
+            w.write_unsigned(0); // no index
+            tail(&mut w);
+            w.into_vec()
+        };
+
+        let cases: Vec<(&str, Vec<u8>)> = vec![
+            ("attribute count", counts_then_nothing(&[u64::MAX])),
+            ("node schema count", counts_then_nothing(&[0, u64::MAX])),
+            (
+                "relationship schema count",
+                counts_then_nothing(&[0, 0, u64::MAX]),
+            ),
+            (
+                "stopword count",
+                with_index_entry(&|w| w.write_unsigned(u64::MAX)),
+            ),
+            (
+                "constraint count",
+                with_constraint_entry(&|w| w.write_unsigned(u64::MAX)),
+            ),
+            (
+                "constraint field count",
+                with_constraint_entry(&|w| {
+                    w.write_unsigned(1); // one constraint
+                    w.write_unsigned(0); // of type unique
+                    w.write_unsigned(u64::MAX); // fields
+                }),
+            ),
+        ];
+        for (what, bytes) in cases {
+            let err = Schema::decode(&mut BufferedReader::from_slice(&bytes))
+                .err()
+                .unwrap_or_else(|| panic!("a {what} the payload cannot back was accepted"));
+            assert!(
+                err.contains("payload ends at"),
+                "{what}: unexpected error: {err}"
+            );
+        }
+    }
 
     /// One field entry as C's `_RdbSaveIndexField` writes it.
     fn write_c_field(

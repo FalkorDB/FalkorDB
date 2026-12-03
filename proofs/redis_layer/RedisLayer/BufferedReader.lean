@@ -4,8 +4,7 @@ import RedisLayer.BufferedIO
 
 `BufferedReader` (`buffered_io.rs`) and `PipeReader` share their
 read logic and differ only in where a chunk comes from: `Src.load` is `load_chunk`
-( /) and `Src.blob` is the `TYPE_BLOB` arm of `read_buffer` ( /). `Res.crash` is a Rust panic or UB (indexing `buf[pos]` of an empty chunk,
-`load_string_buffer(NULL)`).
+( /) and `Src.blob` is the `TYPE_BLOB` arm of `read_buffer` ( /). `Res.crash` is a Rust panic or UB (indexing `buf[pos]` of an empty chunk).
 -/
 namespace RedisLayer.BufferedIO
 
@@ -74,10 +73,10 @@ def readSeq : List W → Rd σ → Res (List W × Rd σ)
 /-! ## Sources -/
 
 /-- `BufferedReader::new` (`rdb` live) / `from_slice` (`rdb` NULL): chunks are the RDB's
-string buffers. `load_string_buffer(NULL)` is UB (`crash`); the blob arm checks NULL first
-and errors. -/
+string buffers. `load_chunk` and the blob arm both check NULL first and error (#4120: the
+load arm used to call `load_string_buffer(NULL)`, #2537). -/
 def listSrc (null : Bool) : Src (List Bytes) where
-  load := fun l => if null then .crash else match l with
+  load := fun l => if null then .err else match l with
     | [] => .err
     | c :: cs => .ok (c, cs)
   blob := fun l => if null then .err else match l with

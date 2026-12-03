@@ -68,7 +68,7 @@ A header that names a property twice (`p,q,p`) still gives each record one entry
 Yes:
 
 - `writeAll_flatten`: buffered writes equal the concatenation of the logical writes for every buffer size, so the flush points are invisible;
-- `roundtrip`: anything written reads back exactly, for any chunk source that honours the load contract. `rdb_roundtrip` (RDB string buffers), `pipe_roundtrip` (`GRAPH.COPY`) and `vec_roundtrip` (`GRAPH.RESTORE`) are instances. `i64` and the f64/f32 bit patterns are exact;
+- `roundtrip`: anything written reads back exactly, for any chunk source that honours the load contract. `rdb_roundtrip` (RDB string buffers), `pipe_roundtrip` (`GRAPH.COPY`) and `vec_roundtrip` (`GRAPH.RESTORE`) are instances. A `from_slice` reader past its last byte returns `Err` (`from_slice_past_end`) and never crashes (`from_slice_no_crash`; #2537, fixed by #4120). C's untagged `GRAPH.COPY` layout reads back through `StreamReader` (`Stream.stream_roundtrip`, `stream_no_crash`); `is_tagged_restore_payload` takes every Rust payload as tagged (`isTagged_vecWrite`) and a C payload as untagged unless its name is 256·k bytes and starts with a NUL byte (`isTagged_stream`, `isTagged_stream_nul_name`: that one is refused with an error). `i64` and the f64/f32 bit patterns are exact;
 - `decH_encH`, `decSchema_encSchema`: the graph header and schema blocks round-trip, the schema up to an explicit normal form (`normSchema`). An index field named `range:x` keeps its name (`field_name_kept`).
 
 `graph_persist` uses the header and schema results as hypotheses.
@@ -111,7 +111,6 @@ All confirmed live against C (`repro_live.py` in this folder, and the scripts na
 |---|---|---|---|
 | 5 | `slot_len_truncates` | `Slot.len = n as u16`: 65,536 properties on one entity vanish | **Open**, model-only. Reachable from a malformed RDB: `AttributeStore::decode_with_count` (`attribute_store.rs`) reads the per-entity attribute count from the stream with no bound below 65,536, does not deduplicate ids, and passes the whole vector to `set_span`, whose `n as u16` wraps the stored length. Not reachable from `GRAPH.BULK` (deduplicated, `Bulk.lean`) |
 | 10 | `leading_space_divergence` | `CACHE_SIZE " 10"` and `GRAPH.CONFIG SET RESULTSET_SIZE " 5"` succeed on C and are refused by Rust | **Open** (confirmed live, not filed) |
-| 11 | `from_slice_past_end` | Any truncated `GRAPH.RESTORE` payload calls `RedisModule_LoadStringBuffer(NULL)`; a cut at a record boundary SIGSEGVs. C crashes too | **Open** (#2537; external PR #3167) |
 | 13 | none | `CREATE (a:A) DELETE a` reports no node stats in the verbose format (minor) | **Open**, not filed |
 | 14 | `bug2782_same_name_other_db_aborts`, `bug2782_invariant_broken` (`MultiDb.lean`) | `GRAPH_REGISTRY` is keyed by name only, so creating `shared` in db1 displaces db0's `shared`; the next write to db0's graph aborts ("graph was deleted or replaced…"; debug build: assert). Property `KeyspaceRegistered` / `WritesSucceed` | **Open** (#2782) |
 | 15 | `bug2653_nonutf8_key_mangled` (`KeyName.lean`) | A non-UTF-8 graph key is replicated and signalled under its `from_utf8_lossy` form: `\xc3(bin` → `\xef\xbf\xbd(bin`, so the replica writes a different key. Property `ReplicatedKeyIsStored` (C: `c_ok`) | **Open** (#2653) |
@@ -137,6 +136,7 @@ C-side bugs seen along the way: C crashes on some malformed bulk tokens, and cou
 | `RoQuery.lean` | The `RO_QUERY` write guard |
 | `Bulk.lean` | The `GRAPH.BULK` binary format: property reader, records, header columns (`PropColumns`), counts, the `as u16` span length |
 | `BufferedIO.lean`, `BufferedReader.lean`, `RoundTrip.lean` | `buffered_io.rs`: the type-tagged byte layer, its readers, the write→read round trip |
+| `StreamReader.lean` | `buffered_io.rs` `StreamReader`, `is_tagged_restore_payload`: C's untagged `GRAPH.RESTORE` layout (#4120) |
 | `Serial.lean`, `SerialSchema.lean`, `SerialEntry.lean`, `SerialProof.lean` | `serializers/mod.rs`: graph header, schema blocks, index fields, constraints, and their round trip |
 | `QuerySession.lean` | The per-query lock and GIL protocol in `query_session.rs` |
 | `GraphCore.lean` | `graph_core.rs`: names, registry, write commit, dispatch, queue admission |
