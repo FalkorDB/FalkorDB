@@ -131,13 +131,13 @@ The project imports `proofs/graphblas_wrappers` and `proofs/versioned_matrix` (t
 
 Line numbers are pinned to main 5e475e6c9. No traversal operator changed since fb3d516d0; #2383 changed the index scans (a list now reaches the index as one `InList`, `canUse_inListV_eq_or`), #3436 only replaced `g.borrow()` with `graph()`, and #2899 / #2954 shifted the `eval.rs` rows.
 
-`COVERAGE.tsv` has 93 rows:
+`COVERAGE.tsv` has 99 rows:
 
 | Bucket | Rows |
 |---|---|
-| PROVEN | 82 |
+| PROVEN | 80 |
 | CONDITIONAL | 2 |
-| NOT COVERED | 9 |
+| NOT COVERED | 17 |
 
 The operator files under `runtime/ops/` in scope are PROVEN except the rows named in COVERAGE.tsv as CONDITIONAL (`expand_batch`, `expand_batch_rows`: no-overflow of the `u64` counts) or NOT COVERED (including `count_lmxm_into`, whose `BoolUnion` arm and counted helper calls are not modelled). No FFI rows are left since #3492: `delta_lmxm_into` and the iterator builders are modelled. The rest:
 
