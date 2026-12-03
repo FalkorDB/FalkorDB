@@ -107,13 +107,17 @@ def take1 : Env → Name → Option (Var × Env)
     | some (w, r') => some (w, (k, v) :: r')
     | none => none
 
-/-- `Binder::hide_names` (binder.rs): each name present is removed (`Scope::remove`) and its
-variable pushed to the unnamed list (`Scope::push_unnamed`), so no name reaches it but it still
-counts toward `len()`. -/
+/-- `Scope::holds_id` (binder.rs): some entry, named or not, has id `i`. -/
+def holdsId (e : Env) (i : Nat) : Bool := e.any (·.2.id == i)
+
+/-- `Binder::hide_names` (binder.rs): each name present is removed (`Scope::remove`); its
+variable is pushed to the unnamed list (`Scope::push_unnamed`), so no name reaches it but it still
+counts toward `len()` — unless the rest of the table already holds its id (`Scope::holds_id`), in
+which case it is dropped. -/
 def hide (e : Env) : List Name → Env
   | [] => e
   | n :: ns => match take1 e n with
-    | some (v, r) => hide (r ++ [(.un, v)]) ns
+    | some (v, r) => if r.holdsId v.id then hide r ns else hide (r ++ [(.un, v)]) ns
     | none => hide e ns
 
 /-- Every id in the table is below its size: minting at `len()` is fresh. -/
@@ -207,10 +211,35 @@ theorem Env.take1_spec (e : Env) (n : Name) (v : Var) (r : Env) (h : Env.take1 e
           | nm m => simpa [Env.unnamed] using h4
           | un => simp [Env.unnamed] at h4 ⊢; exact h4
 
-/-- `hide_names` keeps the table's size: every hidden variable still counts toward `len()`. -/
-theorem Env.hide_length (e : Env) (ns : List Name) : (e.hide ns).length = e.length := by
+/-- `take1` takes one entry out: the ids are those of the rest plus the taken one. -/
+theorem Env.take1_perm (e : Env) (n : Name) (v : Var) (r : Env) (h : Env.take1 e n = some (v, r)) :
+    e.ids.Perm (v.id :: r.ids) := by
+  induction e generalizing r with
+  | nil => simp [Env.take1] at h
+  | cons p rest ih =>
+    obtain ⟨k, w⟩ := p
+    simp only [Env.take1] at h
+    split at h
+    · simp only [Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨rfl, rfl⟩ := h
+      simp [Env.ids]
+    · cases ht : Env.take1 rest n with
+      | none => simp [ht] at h
+      | some q =>
+        obtain ⟨w', r'⟩ := q
+        simp only [ht, Option.some.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl⟩ := h
+        have := ih r' ht
+        simp only [Env.ids, List.map_cons] at this ⊢
+        exact (List.Perm.cons _ this).trans (List.Perm.swap _ _ _)
+
+theorem Env.holdsId_iff (e : Env) (i : Nat) : e.holdsId i = true ↔ i ∈ e.ids := by
+  simp [Env.holdsId, Env.ids]
+
+/-- `hide_names` never grows the table. -/
+theorem Env.hide_length_le (e : Env) (ns : List Name) : (e.hide ns).length ≤ e.length := by
   induction ns generalizing e with
-  | nil => rfl
+  | nil => exact Nat.le_refl _
   | cons n ns ih =>
     simp only [Env.hide]
     cases ht : Env.take1 e n with
@@ -218,7 +247,39 @@ theorem Env.hide_length (e : Env) (ns : List Name) : (e.hide ns).length = e.leng
     | some q =>
       obtain ⟨v, r⟩ := q
       have := (Env.take1_spec e n v r ht).1
-      rw [ih]; simp; omega
+      simp only
+      split
+      · have := ih r; omega
+      · have := ih (r ++ [(.un, v)]); simp at this; omega
+
+/-- On a table with one entry per id (`scope_tables_hold_one_entry_per_slot…`), `hide_names`
+keeps the size — every hidden variable still counts toward `len()` — and one entry per id. -/
+theorem Env.hide_length_of_nodup (e : Env) (ns : List Name) (hn : e.ids.Nodup) :
+    (e.hide ns).length = e.length ∧ (e.hide ns).ids.Nodup := by
+  induction ns generalizing e with
+  | nil => exact ⟨rfl, hn⟩
+  | cons n ns ih =>
+    simp only [Env.hide]
+    cases ht : Env.take1 e n with
+    | none => exact ih e hn
+    | some q =>
+      obtain ⟨v, r⟩ := q
+      have hl := (Env.take1_spec e n v r ht).1
+      have hp := Env.take1_perm e n v r ht
+      have hn' : (v.id :: r.ids).Nodup := hp.nodup_iff.1 hn
+      have hnot : r.holdsId v.id = false := by
+        have : v.id ∉ r.ids := (List.nodup_cons.1 hn').1
+        cases hh : r.holdsId v.id
+        · rfl
+        · exact absurd ((Env.holdsId_iff r v.id).1 hh) this
+      simp only [hnot, Bool.false_eq_true, ite_false]
+      have hn2 : (r ++ [(.un, v)] : Env).ids.Nodup := by
+        have : (r ++ [(.un, v)] : Env).ids = r.ids ++ [v.id] := by simp [Env.ids]
+        rw [this]
+        exact (List.perm_append_singleton v.id r.ids).nodup_iff.2 hn'
+      obtain ⟨h1, h2⟩ := ih _ hn2
+      refine ⟨?_, h2⟩
+      rw [h1]; simp; omega
 
 /-- … and every id it holds was held before. -/
 theorem Env.hide_ids (e : Env) (ns : List Name) : ∀ i ∈ (e.hide ns).ids, i ∈ e.ids := by
@@ -231,20 +292,43 @@ theorem Env.hide_ids (e : Env) (ns : List Name) : ∀ i ∈ (e.hide ns).ids, i �
     | some q =>
       obtain ⟨v, r⟩ := q
       obtain ⟨-, h2, h3, -⟩ := Env.take1_spec e n v r ht
-      intro i hi
-      have := ih _ i hi
-      simp only [Env.ids, List.map_append, List.mem_append, List.mem_map, List.map_cons,
-        List.map_nil, List.mem_singleton] at this ⊢
-      rcases this with ⟨p, hp, rfl⟩ | rfl
-      · exact ⟨p, h2 p hp, rfl⟩
-      · exact ⟨_, h3, rfl⟩
+      simp only
+      split
+      · intro i hi
+        have := ih _ i hi
+        simp only [Env.ids, List.mem_map] at this ⊢
+        obtain ⟨p, hp, rfl⟩ := this
+        exact ⟨p, h2 p hp, rfl⟩
+      · intro i hi
+        have := ih _ i hi
+        simp only [Env.ids, List.map_append, List.mem_append, List.mem_map, List.map_cons,
+          List.map_nil, List.mem_singleton] at this ⊢
+        rcases this with ⟨p, hp, rfl⟩ | rfl
+        · exact ⟨p, h2 p hp, rfl⟩
+        · exact ⟨_, h3, rfl⟩
 
-/-- So `hide_names` keeps a covering table covering (where removing the names did not:
-`Scope::remove` before #3062 freed ids the plan still used). -/
-theorem hide_covers {e : Env} (h : e.Covers) (ns : List Name) : (e.hide ns).Covers := by
+/-- So `hide_names` keeps a covering table with one entry per id covering (where removing the
+names did not: `Scope::remove` before #3062 freed ids the plan still used). -/
+theorem hide_covers_of_nodup {e : Env} (h : e.Covers) (hn : e.ids.Nodup) (ns : List Name) :
+    (e.hide ns).Covers := by
   intro i hi
-  rw [Env.hide_length]
+  rw [(Env.hide_length_of_nodup e ns hn).1]
   exact h i (Env.hide_ids e ns i hi)
+
+/-- The statement `hide_covers` proved for `hide_names` before #3062's last commit (which pushed
+every hidden variable to the unnamed list): hiding keeps every covering table covering, and its
+size. -/
+def HideKeepsCovers : Prop :=
+  ∀ (e : Env) (ns : List Name), e.Covers → (e.hide ns).Covers ∧ (e.hide ns).length = e.length
+
+/-- **Refuted** by the `holds_id` drop: a table holding id 1 under two keys (`a`, and `x`
+injected over it) covers its ids, but hiding `x` drops that entry, the table shrinks to size 1
+and still holds id 1, so the next variable is minted with id 1. -/
+theorem hide_covers_refuted : ¬ HideKeepsCovers := by
+  intro h
+  have := (h [(.nm "a", ⟨"a", 1, 0, .any, none⟩), (.nm "x", ⟨"x", 1, 0, .any, none⟩)] ["x"]
+    (by intro i hi; simp [Env.ids] at hi; subst hi; decide)).1
+  exact absurd (this 1 (by decide)) (by decide)
 
 /-- The unnamed list only grows at its end under `hide_names`. -/
 theorem Env.hide_unnamed (e : Env) (ns : List Name) : ∃ l, (e.hide ns).unnamed = e.unnamed ++ l := by
@@ -257,9 +341,13 @@ theorem Env.hide_unnamed (e : Env) (ns : List Name) : ∃ l, (e.hide ns).unnamed
     | some q =>
       obtain ⟨v, r⟩ := q
       obtain ⟨-, -, -, h4⟩ := Env.take1_spec e n v r ht
-      obtain ⟨l, hl⟩ := ih (r ++ [(.un, v)])
-      refine ⟨v :: l, ?_⟩
-      rw [hl]; simp [Env.unnamed, List.filterMap_append] at h4 ⊢; rw [h4]
+      simp only
+      split
+      · obtain ⟨l, hl⟩ := ih r
+        exact ⟨l, by rw [hl, h4]⟩
+      · obtain ⟨l, hl⟩ := ih (r ++ [(.un, v)])
+        refine ⟨v :: l, ?_⟩
+        rw [hl]; simp [Env.unnamed, List.filterMap_append] at h4 ⊢; rw [h4]
 
 theorem Env.lookupAnon_hide (e : Env) (ns : List Name) (k : Nat) (v : Var)
     (h : e.lookupAnon k = some v) : (e.hide ns).lookupAnon k = some v := by
@@ -483,7 +571,8 @@ theorem withScope_covers : withScope.Covers := by
 theorem hide_keeps_where_copy :
     withScope.Covers ∧ 1 ∈ withScope.ids ∧ withScopeAfter.keys = ["k"] ∧
     withScopeAfter.Covers ∧ (freshVar withScopeAfter "x" .node 1).id = 2 := by
-  exact ⟨withScope_covers, by decide, by decide, hide_covers withScope_covers _, by decide⟩
+  exact ⟨withScope_covers, by decide, by decide, hide_covers_of_nodup withScope_covers (by decide) _,
+    by decide⟩
 
 /-! ## The `aliased` counter: `Scope::len`, `insert_alias`, `remove_alias` (#3062)
 

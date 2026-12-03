@@ -102,7 +102,7 @@ theorem comprehension_cleanup_keeps_ids :
   have hc : compScope.Covers := by
     intro i hi; simp [compScope, Env.ids] at hi; rcases hi with rfl | rfl | rfl <;> decide
   refine ⟨hc, by decide, by decide, ?_⟩
-  intro i hi; rw [compCleaned, Env.hide_length]; exact hc i hi
+  intro i hi; rw [compCleaned, (Env.hide_length_of_nodup _ _ (by decide)).1]; exact hc i hi
 
 /-! ## `CALL { … UNION … }` scope numbering (`bind_call_body`, binder.rs) -/
 

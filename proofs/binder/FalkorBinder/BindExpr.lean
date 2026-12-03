@@ -8,7 +8,8 @@ node/relationship order). The constant fold and call rewrites are Fold.lean;
 labels are Scopes.lean.
 
 Theorems: `reserve_covers` / `bindNode_covers` (every reservation keeps the
-table covering; the pattern cleanup hides names and keeps it too — `cleanup_covers`),
+table covering; the pattern cleanup hides names and keeps a table with one entry per id covering —
+`cleanup_covers_of_nodup`; a pattern in a comprehension body breaks it — `nested_pattern_breaks_covers`),
 `bind_iterable_outer` (a comprehension's list is bound before its variable),
 `loop_var_shadows`, `reduce_same_name`, `prop_on_path`, `exists_pattern`,
 `func_arg_mismatch`, `bindExpr_eq`, `bindSetItems_*`, `selfRef_iff`.
@@ -121,11 +122,25 @@ in the snapshot `outer` is hidden (`hide_names`), so its id stays counted; unnam
 entered in the table, so dropping them is discarding `al` (`Env.dropAliases_withAliases`). -/
 def cleanup (outer : List Name) (e : Env) : Env := e.hide (e.keys.filter fun k => !outer.contains k)
 
-/-- The cleanup keeps the table covering and its size (the fix of `comprehension_cleanup_breaks`,
-W2-binder-3). -/
-theorem cleanup_covers (outer : List Name) {e : Env} (h : e.Covers) :
+/-- The statement `cleanup_covers` proved while `hide_names` pushed every hidden variable to the
+unnamed list: the cleanup keeps any covering table covering, and its size (the fix of
+`comprehension_cleanup_breaks`, W2-binder-3). Refuted since `hide_names` drops a variable whose id
+the table holds under another key (`cleanup_covers_refuted`, `nested_pattern_breaks_covers`). -/
+def CleanupCovers : Prop :=
+  ∀ (outer : List Name) (e : Env), e.Covers → (cleanup outer e).Covers ∧ (cleanup outer e).length = e.length
+
+/-- On a table with one entry per id the cleanup keeps it covering and keeps its size. -/
+theorem cleanup_covers_of_nodup (outer : List Name) {e : Env} (h : e.Covers) (hn : e.ids.Nodup) :
     (cleanup outer e).Covers ∧ (cleanup outer e).length = e.length :=
-  ⟨hide_covers h _, Env.hide_length _ _⟩
+  ⟨hide_covers_of_nodup h hn _, (Env.hide_length_of_nodup _ _ hn).1⟩
+
+/-- **`CleanupCovers` fails**: `x` injected over the reservation `_lc_` (same id 1) is dropped,
+not hidden, and the table shrinks below an id it holds. -/
+theorem cleanup_covers_refuted : ¬ CleanupCovers := by
+  intro h
+  have := (h ["_lc_"] [(.nm "_lc_", ⟨"x", 1, 0, .any, none⟩), (.nm "x", ⟨"x", 1, 0, .any, none⟩)]
+    (by intro i hi; simp [Env.ids] at hi; subst hi; decide)).1
+  exact absurd (this 1 (by decide)) (by decide)
 
 def firstVar : List BE → Option Var
   | BE.var v :: _ => some v
@@ -784,5 +799,54 @@ theorem pattern_pred_renamed_parent :
     resolveName, resolve, lookupLocals, injectLocals, bindNames, defineAlias,
     Env.find?, freshAnon, Env.insert, Env.has, Env.pushUnnamed, Env.keys,
     Env.lookupAnon, Env.unnamed, cleanup, Env.hide, List.lookup, List.filter, List.filterMap]
+
+/-! ## A pattern inside a comprehension body: the cleanup shrinks the table (#3062, last commit)
+
+The comprehension variable is reserved under `_lc_…` and then injected under its own name while
+the pattern binds (`insert`, a new key, so `len()` grows by one and the pattern's entities are
+minted one higher). `hide_new_names` hides that name; since `holds_id` finds the reservation it is
+dropped, `len()` falls back by one, and the pattern's last entity holds the id `len()` hands out
+next. -/
+
+/-- A context with one reservation key, `_lc_`. -/
+def ctxN : Ctx := { rkey := fun _ _ _ => "_lc_", mayBool := fun _ => true, varlen := [],
+                    compat := fun _ _ => true }
+
+def nN : Var := ⟨"n", 0, 0, .node, none⟩
+
+/-- `MATCH (n)`: scope 0 `{n ↦ 0}`. -/
+def stN : St := { cur := [("n", nN)], parent := [], depth := 0, useParent := false, p2c := [], cfp := [] }
+
+/-- `[x IN [1] | [(n)-->() | x]]`: iterable, the default `WHERE true`, then the body; the pattern
+is `n`, the anonymous node and the anonymous relationship (`bind_graph` binds nodes first). -/
+def exprN : NE :=
+  .listComp "x" [.other 0 [], .other 1 [], .patComp [.named "n", .anon 0, .anon 1] [.var "x"]]
+
+/-- **`MATCH (n) RETURN [x IN [1] | [(n)-->() | x]]`**: from the covering table `{n ↦ 0}` the
+comprehension leaves scope 0 with 4 entries holding ids 0, 1 (`x`), 3 and 4 (the pattern's
+anonymous node and relationship). It does not cover id 4, so the next id minted in scope 0 — the
+planner's result variable for this very comprehension, or a later variable of the scope — is 4,
+the relationship's slot (`mint_fresh_iff`). -/
+theorem nested_pattern_breaks_covers :
+    stN.cur.Covers ∧ stN.cur.ids.Nodup ∧
+    (∃ b st', bindNode ctxN stN [] exprN = .ok (b, st') ∧
+      st'.cur.ids = [0, 1, 3, 4] ∧ st'.cur.length = 4 ∧ ¬ st'.cur.Covers ∧
+      (freshVar st'.cur "y" .any 0).id ∈ st'.cur.ids) ∧
+    ¬ CleanupCovers := by
+  refine ⟨by intro i hi; simp [stN, nN, Env.ids] at hi; subst hi; decide, by decide, ?_,
+    cleanup_covers_refuted⟩
+  have hb : bindNode ctxN stN [] exprN =
+      .ok (.listComp ⟨"x", 1, 0, .any, none⟩
+            [.other 0 [], .other 1 [], .patComp [nN, ⟨none, 3, 0, .any, some 0⟩, ⟨none, 4, 0, .any, some 1⟩]
+              [.var ⟨"x", 1, 0, .any, none⟩]],
+           { stN with cur := [("n", nN), ("_lc_", ⟨"x", 1, 0, .any, none⟩),
+                              (.un, ⟨none, 3, 0, .any, some 0⟩), (.un, ⟨none, 4, 0, .any, some 1⟩)] }) := by
+    simp (config := { decide := true }) [exprN, bindNode, bindL, reserve, ctxN, stN, nN, importParent,
+      resolve, lookupLocals, injectLocals, bindNames, defineAlias, defineName, Env.find?, freshVar,
+      freshAnon, Env.insert, Env.has, Env.pushUnnamed, Env.keys, Env.lookupAnon, Env.unnamed,
+      cleanup, Env.hide, Env.take1, List.lookup, List.filter, List.filterMap]
+  refine ⟨_, _, hb, by decide, by decide, ?_, by decide⟩
+  intro h
+  exact absurd (h 4 (by decide)) (by decide)
 
 end FalkorBinder

@@ -138,10 +138,14 @@ theorem where_copy_id_fresh :
       (fun st => (freshVar st.cur "x" .node st.depth).id)) = .ok 2 := by
   decide
 
-/-- Step 7 never shrinks the table: hiding the WHERE-only copies keeps every id below `len()`. -/
-theorem hideFilterOnly_covers (e : Env) (h : e.Covers) (filterOnly : List Name) :
-    (e.hide filterOnly).Covers ∧ (e.hide filterOnly).length = e.length :=
-  ⟨hide_covers h _, Env.hide_length _ _⟩
+/-- Step 7 never shrinks the table: hiding the WHERE-only copies keeps every id below `len()`.
+Each copy has an id of its own (`resolve_name` mints it at `len()`), so `holds_id` never drops one
+from a table with one entry per id (`Env.hide_length_of_nodup`); on a table holding an id twice the
+statement fails (`hide_covers_refuted`, `BindExpr.nested_pattern_breaks_covers`). -/
+theorem hideFilterOnly_covers (e : Env) (h : e.Covers) (hn : e.ids.Nodup) (filterOnly : List Name) :
+    (e.hide filterOnly).Covers ∧ (e.hide filterOnly).length = e.length ∧
+      (e.hide filterOnly).ids.Nodup :=
+  ⟨hide_covers_of_nodup h hn _, Env.hide_length_of_nodup _ _ hn⟩
 
 /-- A bare-variable item records `parent_to_child_scope`, so an ORDER BY on
 the *old* name resolves to the projected variable and makes no copy:

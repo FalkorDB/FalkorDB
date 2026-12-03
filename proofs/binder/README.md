@@ -14,7 +14,7 @@ The Rust code is `graph/src/planner/binder.rs`, plus the id-minting side of `gra
 Every variable id is minted as the **current size of its scope table**. The binder's `fresh_var`, the parent copy in `resolve_name`, and the planner's own `fresh_var` all hand out `len()`, `len()+1`, …. That is collision-free only if every id the bound plan uses is below `len()`. In Lean, a table that satisfies this is `Env.Covers`.
 
 - Adding a name keeps it (`mint_new_covers`, `resolve_covers`, `projectName_new_covers`, `foreachRestore_covers`, `mergeSV_covers`).
-- **Hiding** a name keeps it: since #3062 the binder never removes a name whose id the plan may still use; it moves the entry to the unnamed list (`hide_names`), which still counts toward `len()` (`hide_covers`, `cleanup_covers`, `hide_keeps_where_copy`, `where_copy_id_fresh`, `comprehension_cleanup_keeps_ids`).
+- **Hiding** a name keeps it: since #3062 the binder never removes a name whose id the plan may still use; it moves the entry to the unnamed list (`hide_names`), which still counts toward `len()` (`hide_covers_of_nodup`, `cleanup_covers_of_nodup`, `hide_keeps_where_copy`, `where_copy_id_fresh`, `comprehension_cleanup_keeps_ids`). A variable the table already holds under another key is dropped instead (`Scope::holds_id`), which breaks covering for a pattern inside a comprehension body (`nested_pattern_breaks_covers`, open).
 - A second name `import_parent_names` enters for a renamed parent variable takes no id: `Scope::len` subtracts the `aliased` count (`Env.withAliases_len`), and `drop_aliases` restores the scope (`Env.dropAliases_withAliases`).
 
 ## The questions this project answers
@@ -23,7 +23,7 @@ Every variable id is minted as the **current size of its scope table**. The bind
 
 `mint_fresh_iff` proves the planner's ids `len, len+1, …` avoid every id the bound plan uses **if and only if** every used id is below `len`. So `Env.Covers` on the table is not enough by itself: an id that was removed from the table but is still read by a Filter breaks the condition.
 
-- **Yes, since #3062.** After `MATCH (n) WITH n.v AS k WHERE n.v = 0`, the WITH scope is `{k ↦ 0, n ↦ 1}` (`n` is copied for the WHERE), then `n` is hidden, not removed. The next `MATCH (x)-->(y)` gives `x` id 2, not the slot 1 the Filter reads (`hide_keeps_where_copy`, `where_copy_id_fresh`). Comprehension and pattern-predicate locals are hidden the same way (`comprehension_cleanup_keeps_ids`, `cleanup_covers`).
+- **Yes since #3062, but for a pattern inside a comprehension body.** After `MATCH (n) WITH n.v AS k WHERE n.v = 0`, the WITH scope is `{k ↦ 0, n ↦ 1}` (`n` is copied for the WHERE), then `n` is hidden, not removed. The next `MATCH (x)-->(y)` gives `x` id 2, not the slot 1 the Filter reads (`hide_keeps_where_copy`, `where_copy_id_fresh`). Comprehension and pattern-predicate locals are hidden the same way (`comprehension_cleanup_keeps_ids`, `cleanup_covers_of_nodup`), except a pattern inside a comprehension body (`nested_pattern_breaks_covers`).
 
 **2. Does `resolve_name` find exactly the names that are in scope?**
 
@@ -74,10 +74,10 @@ openCypher binds a pattern left to right, clause by clause.
 
 ### How `mint_fresh_iff` and the covering lemmas fit together
 
-1. **Model the table.** `Env` is a list of `(name, Var)` pairs standing for the Rust `HashMap<Arc<String>, Variable>`. `Env.insert`, `Env.erase` and `Env.hide` (`hide_names`: remove, then push to the unnamed list) are the mutations; the second names of `import_parent_names` are kept beside the table (`RScope`, `Env.withAliases`). `freshVar` is `Binder::fresh_var`: the new id is `e.length`.
+1. **Model the table.** `Env` is a list of `(name, Var)` pairs standing for the Rust `HashMap<Arc<String>, Variable>`. `Env.insert`, `Env.erase` and `Env.hide` (`hide_names`: remove, then push to the unnamed list unless `holds_id`) are the mutations; the second names of `import_parent_names` are kept beside the table (`RScope`, `Env.withAliases`). `freshVar` is `Binder::fresh_var`: the new id is `e.length`.
 2. **State the invariant.** `Env.Covers e` says every id in `e` is below `e.length`. `fresh_not_used` follows directly: `e.length` is not among the ids.
 3. **Check every mutation.** Each place the binder inserts under a new key has a `_covers` theorem. Re-inserting an existing key with a smaller id is `reinsert_covers`.
-4. **Link to the planner.** `mint_fresh_iff` is pure arithmetic: ids `len + j` miss a set `H` for every `j` exactly when every element of `H` is below `len`. The binder bug W2-binder-3 (fixed by #3062) was the case where `H` (ids the plan still reads) contained an id that a removal dropped from the table, so it was no longer below `len`; `hide` keeps the length and the ids (`Env.hide_length`, `Env.hide_ids`).
+4. **Link to the planner.** `mint_fresh_iff` is pure arithmetic: ids `len + j` miss a set `H` for every `j` exactly when every element of `H` is below `len`. The binder bug W2-binder-3 (fixed by #3062) was the case where `H` (ids the plan still reads) contained an id that a removal dropped from the table, so it was no longer below `len`; `hide` keeps the length and the ids on a table with one entry per id (`Env.hide_length_of_nodup`, `Env.hide_ids`).
 5. **Hypotheses.** `bindNode_covers` assumes `KeysFresh`: the reserved internal names (`_quant_`, `_lc_`, `_reduce_`, …) never clash with a name already in the table. This is a property of how the Rust formats those names, stated rather than proven.
 
 ## Bugs found
@@ -86,6 +86,7 @@ Each bug has a Rust repro (`cargo test -p graph --test lean_binder`, not committ
 
 | # | Theorem (counterexample) | What it means | Status |
 |---|---|---|---|
+| W2-binder-3 (nested pattern) | `nested_pattern_breaks_covers`, `cleanup_covers_refuted`, `hide_covers_refuted` (properties `CleanupCovers`, `HideKeepsCovers`) | A pattern in a comprehension body: the comprehension variable, injected under its name while the pattern binds, is dropped by `hide_names` (`holds_id`), so the table ends one shorter than the pattern's last id. `MATCH (n) RETURN [x IN [1] \| [(n)-->() \| x]]` leaves ids 0, 1, 3, 4 in a table of size 4 | **Open** (Lean-only; #3062's last commit) |
 | W2-binder-5 | `orderBy_leaks` | ORDER BY copies leak past WITH/RETURN: a spurious "already declared", and `RETURN *` returns ORDER BY-only variables | **Open** (PR #3016 not merged) |
 | W4-plan-2 | `negate_rejected` | `RETURN true AND -null` → Rust "Type mismatch", C `null`; `Length`, `ListComprehension`, `MapProjection` are rejected the same way | **Open** |
 | #1334 | `bug1334_pattern_predicate_declares_var` (property `PatternPredDeclaresNothing`) | A WHERE pattern predicate may mint a new named variable: `MATCH (n0) WITH * WHERE () -- (n1) RETURN *` binds and returns every `n0`; C rejects it (issue #1334; the C error message is not recorded here) | **Open** |
