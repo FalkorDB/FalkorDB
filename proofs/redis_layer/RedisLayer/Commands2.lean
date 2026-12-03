@@ -193,49 +193,98 @@ the retry loop must not spend its whole budget on a permanent engine fault. -/
 theorem attempt_invalid : attempt false none (some .invalid) = some .invalid := rfl
 theorem attempt_stale : attempt false none (some .stale) = some .stale := rfl
 
-/-- Where `attempt_settle` announces (#2782): `(database, key)`. The detached context starts in
-`orig`; `loc` is `registered_location(graph)`, `selOk` whether `SelectDb` into its database
-succeeded, `holds k` whether key `k` (in the selected database) holds the graph. The
-database is the graph's own when it could be selected; the key is the command's `key`
-unless it no longer holds the graph and the registered name does. -/
-def announceTarget (orig : Nat) (loc : Option (Nat × List Char)) (selOk : Bool)
-    (holds : List Char → Bool) (key : List Char) : Nat × List Char :=
+/-- Where `attempt_settle` announces (#2782): `some (database, key)`, or `none` when the settled
+status is kept local (a warning is logged instead of `buf.replicate`). `loc` is
+`registered_location(graph)`, `selOk` whether `SelectDb` into its database succeeded, `holds k`
+whether key `k` (in the selected database) holds the graph. The database is always the graph's
+own; the key is the command's `key` while it holds the graph, else the registered name when that
+does, else nothing is announced (since a175f18aa: no effect reaches a key not holding the graph). -/
+def announceTarget (loc : Option (Nat × List Char)) (selOk : Bool)
+    (holds : List Char → Bool) (key : List Char) : Option (Nat × List Char) :=
   match loc with
   | some (db, name) =>
     if selOk then
-      if !holds key && holds name then (db, name) else (db, key)
-    else (orig, key)
-  | none => (orig, key)
+      if holds key then some (db, key)
+      else if holds name then some (db, name)
+      else none
+    else none
+  | none => none
 
-/-- A registered graph whose database could be selected is announced in that database —
-not in the context's default database 0. -/
-theorem announce_in_graph_db (orig db : Nat) (name key : List Char) (holds : List Char → Bool) :
-    (announceTarget orig (some (db, name)) true holds key).1 = db := by
-  simp only [announceTarget, if_true]; split <;> rfl
+/-- A graph is only ever announced in its registered database, and only after that database
+was selected — never in the detached context's default database 0. -/
+theorem announce_in_graph_db (loc : Option (Nat × List Char)) (ok : Bool)
+    (holds : List Char → Bool) (key : List Char) (t : Nat × List Char)
+    (h : announceTarget loc ok holds key = some t) :
+    ok = true ∧ ∃ name, loc = some (t.1, name) := by
+  unfold announceTarget at h
+  rcases loc with _ | ⟨db, name⟩
+  · cases h
+  · cases ok
+    · cases h
+    · simp only [ite_true] at h
+      split at h
+      · cases h; exact ⟨rfl, name, rfl⟩
+      · split at h
+        · cases h; exact ⟨rfl, name, rfl⟩
+        · cases h
 
-/-- A key that still holds the graph is never replaced (a lossy name cannot steal it). -/
-theorem announce_keeps_holding_key (orig : Nat) (loc : Option (Nat × List Char)) (ok : Bool)
-    (holds : List Char → Bool) (key : List Char) (h : holds key = true) :
-    (announceTarget orig loc ok holds key).2 = key := by
-  unfold announceTarget; split
-  · split
-    · simp [h]
-    · rfl
-  · rfl
+/-- A key that still holds the graph is never replaced (a lossy name cannot steal it), and a
+registered graph whose database was selected is then announced there under that key. -/
+theorem announce_keeps_holding_key (loc : Option (Nat × List Char)) (ok : Bool)
+    (holds : List Char → Bool) (key : List Char) (h : holds key = true) (t : Nat × List Char)
+    (ht : announceTarget loc ok holds key = some t) : t.2 = key := by
+  unfold announceTarget at ht
+  rcases loc with _ | ⟨db, name⟩
+  · cases ht
+  · cases ok
+    · cases ht
+    · simp only [ite_true, h] at ht; cases ht; rfl
+
+theorem announce_holding_key (db : Nat) (name : List Char) (holds : List Char → Bool)
+    (key : List Char) (h : holds key = true) :
+    announceTarget (some (db, name)) true holds key = some (db, key) := by
+  simp [announceTarget, h]
+
+/-- **a175f18aa**: whatever key is announced holds the graph — the captured key included. -/
+theorem announce_holds (loc : Option (Nat × List Char)) (ok : Bool)
+    (holds : List Char → Bool) (key : List Char) (t : Nat × List Char)
+    (ht : announceTarget loc ok holds key = some t) : holds t.2 = true := by
+  unfold announceTarget at ht
+  rcases loc with _ | ⟨db, name⟩
+  · cases ht
+  · cases ok
+    · cases ht
+    · simp only [ite_true] at ht
+      by_cases hk : holds key = true
+      · simp only [hk, ite_true] at ht; cases ht; exact hk
+      · simp only [hk] at ht
+        by_cases hn : holds name = true
+        · simp only [hn, ite_true] at ht; cases ht; exact hn
+        · simp only [hn] at ht; cases ht
 
 /-- The announced key is replaced only by one that holds the graph. -/
-theorem announce_replaced_holds (orig : Nat) (loc : Option (Nat × List Char)) (ok : Bool)
-    (holds : List Char → Bool) (key : List Char)
-    (h : (announceTarget orig loc ok holds key).2 ≠ key) :
-    holds (announceTarget orig loc ok holds key).2 = true := by
-  unfold announceTarget at *
+theorem announce_replaced_holds (loc : Option (Nat × List Char)) (ok : Bool)
+    (holds : List Char → Bool) (key : List Char) (t : Nat × List Char)
+    (ht : announceTarget loc ok holds key = some t) (_h : t.2 ≠ key) :
+    holds t.2 = true := announce_holds loc ok holds key t ht
+
+/-- **a175f18aa**: the settle is kept local exactly when the graph is unregistered, its database
+cannot be selected, or neither the captured key nor the registered name holds it. -/
+theorem announce_none_iff (loc : Option (Nat × List Char)) (ok : Bool)
+    (holds : List Char → Bool) (key : List Char) :
+    announceTarget loc ok holds key = none ↔
+      loc = none ∨ ok = false ∨
+        ∃ db name, loc = some (db, name) ∧ holds key = false ∧ holds name = false := by
+  unfold announceTarget
   rcases loc with _ | ⟨db, name⟩
-  · exact absurd rfl h
+  · simp
   · cases ok
-    · exact absurd rfl h
-    · by_cases hc : (!holds key && holds name) = true
-      · simp only [if_true, hc]; simp at hc; exact hc.2
-      · simp only [if_true, hc] at h; exact absurd rfl h
+    · simp
+    · by_cases hk : holds key = true
+      · simp [hk]
+      · by_cases hn : holds name = true
+        · simp [hk, hn]
+        · simp only [Bool.not_eq_true] at hk hn; simp [hk, hn]; exact ⟨db, name, ⟨rfl, rfl⟩, hn⟩
 
 /-- `SelectedDb` puts the context's database back when the attempt ends. -/
 def announceRestores (orig : Nat) (ok : Bool) : Nat := (Telemetry.inDb orig ok ()).2

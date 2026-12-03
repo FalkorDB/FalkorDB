@@ -161,7 +161,7 @@ src/module_init.rs	info_func	515	PROVEN	ModuleInit.infoSections: info_normal
 src/module_init.rs	on_flush	532	PROVEN	ModuleInit.onFlush (#3844 FLUSH_IN_PROGRESS): onFlush_start, onFlush_end
 src/module_init.rs	on_shutdown	546	NOT COVERED	(#3751): body changed by this PR; was PROVEN: ModuleInit.onShutdown: onShutdown_flusher_first, onShutdown_no_teardown_under_a_left_worker, onShutdown_without_native_index
 src/module_init.rs	on_role_change	567	PROVEN	ModuleInit.onRoleChange (no replica flag since #3844): onRoleChange_promote, onRoleChange_demote
-src/module_init.rs	enforce_pending_constraints_after_promotion	596	NOT COVERED	(#3424): body changed by this PR; was PROVEN: ModuleInit.pendingPerGraph: pending_only_uc
+src/module_init.rs	enforce_pending_constraints_after_promotion	596	PROVEN	ModuleInit.pendingPerGraph (registry entries' (name, graph), #3424): pending_only_uc
 src/module_init.rs	on_replica_change	664	PROVEN	ModuleInit.onReplicaChange: onReplicaChange_latches
 src/module_init.rs	on_loading	676	PROVEN	ModuleInit.onLoading: onLoading_only_end
 src/module_init.rs	on_keyspace_event	741	PROVEN	ModuleInit.onKeyspace (#3424: rename_to/move_to relocate by graph id): from_events_noop, rename_to_alone, rename_pair, move_to_moves, move_to_plain, other_event
@@ -265,8 +265,8 @@ src/commands/constraint.rs	is_valid_identifier	28	PROVEN	Commands.validIdent: va
 src/commands/constraint.rs	register_constraint_schema	72	PROVEN	Commands.registerSchema: registerSchema_contains
 src/commands/constraint.rs	find_status	91	PROVEN	Commands.findStatus: findStatus_none
 src/commands/constraint.rs	settle_constraint	180	PROVEN	Commands.settle (Stale/paused transient, Invalid permanent; #3657 dropped WriteSlotBusy): settle_bounded, settle_permanent, settle_stale_retries
-src/commands/constraint.rs	attempt_settle	317	NOT COVERED	(#3424): body changed by this PR; was PROVEN: Commands.attempt (commit refusal passed on by `?` through From<CommitError>; #3657): attempt_nothing, attempt_ok, attempt_upgrade_fail, attempt_stale, attempt_invalid; Commands.announceTarget (#3424: announced in the graph's db, key replaced only by one holding the graph): announce_in_graph_db, announce_keeps_holding_key, announce_replaced_holds, announce_restores
-src/commands/constraint.rs	graph_constraint	440	NOT COVERED	(#3424): body changed by this PR; was PROVEN: Commands.consArgs/string2ll: consArgs_ok, cons_label_refused, cons_edge_refused, cons_count_noncanonical, cons_node_ok (#3053); pool path Commands.consWorker: consWorker_announce, consWorker_signal, consWorker_key_gone (#3819)
+src/commands/constraint.rs	attempt_settle	317	PROVEN	Commands.attempt (commit refusal passed on by `?` through From<CommitError>; #3657): attempt_nothing, attempt_ok, attempt_upgrade_fail, attempt_stale, attempt_invalid; Commands.announceTarget (#3424: Option, announced only in the graph's selected db under a key that holds the graph, else kept local with a warning): announce_in_graph_db, announce_keeps_holding_key, announce_holding_key, announce_replaced_holds, announce_holds, announce_none_iff, announce_restores
+src/commands/constraint.rs	graph_constraint	455	PROVEN	Commands.consArgs/string2ll: consArgs_ok, cons_label_refused, cons_edge_refused, cons_count_noncanonical, cons_node_ok (#3053); pool path Commands.consWorker: consWorker_announce, consWorker_signal, consWorker_key_gone (#3819); registration = GraphCore.register on the selected db (#3424)
 src/commands/constraint.rs	apply_constraint	655	PROVEN	Commands.applyCons: applyCons_replayed_silent, applyCons_commit_refused, applyCons_aof_duplicate, applyCons_ok (#3819; create_constraint/drop_constraint/commit/find_status/build_constraint results are inputs)
 src/commands/copy.rs	pipe	19	AXIOMATISED	libc pipe(2)
 src/commands/copy.rs	fork	20	AXIOMATISED	libc fork(2)
@@ -316,7 +316,7 @@ src/module_init.rs	on_swapdb	722	PROVEN	ModuleInit.onSwapdb: onSwapdb_follows, o
 src/telemetry.rs	strip_stream_in_db	390	PROVEN	Telemetry.inDb (strip_stream in db under RestoreSelectedDb, skipped if unselectable): inDb_restores, inDb_runs, inDb_refused
 src/telemetry.rs	delete_stream_if_stream	553	PROVEN	Telemetry.deleteIfStream (DEL only when TYPE is stream): deleteIfStream_iff, deleteIfStream_key
 src/telemetry.rs	delete_stream_in_db	601	PROVEN	Telemetry.inDb + deleteIfStream: inDb_restores, inDb_runs, inDb_refused, deleteIfStream_iff
-src/commands/constraint.rs	SelectedDb::of	289	AXIOMATISED	single FFI call RedisModule_GetSelectedDb (orig of Commands.announceTarget)
+src/commands/constraint.rs	SelectedDb::of	289	AXIOMATISED	single FFI call RedisModule_GetSelectedDb (orig of Commands.announceRestores)
 src/commands/constraint.rs	SelectedDb::select	297	AXIOMATISED	single FFI call RedisModule_SelectDb == OK (selOk of Commands.announceTarget)
 src/commands/constraint.rs	SelectedDb::drop	308	AXIOMATISED	single FFI call RedisModule_SelectDb(orig) (Commands.announce_restores)
 src/telemetry.rs	RestoreSelectedDb::select	578	PROVEN	Telemetry.restoreSelect: inDb_restores, inDb_runs, inDb_refused
