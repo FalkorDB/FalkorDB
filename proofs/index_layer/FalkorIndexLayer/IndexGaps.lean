@@ -78,14 +78,38 @@ theorem x0Of_stop (E : Env) (ex : Option Idx) (share : Bool) :
   | none => simp [x0Of, Idx.default]
   | some y => cases share <;> simp [x0Of, Idx.forkForDdl, Idx.bumpId]
 
+/-- A statement that passes `preCheck` for a non-fulltext index carries no stopword list
+(text options are refused on it). -/
+theorem preCheck_stop (ex : Option Idx) (t : IType) (l : String) (lower : String → String)
+    (o : Option IdxOptions) (h : preCheck ex t l (optParts lower o) = .ok ()) (ht : t ≠ .fulltext) :
+    (optParts lower o).2.1 = none := by
+  cases o with
+  | none => rfl
+  | some o =>
+    cases o with
+    | vector v => rfl
+    | text to =>
+      exfalso
+      unfold preCheck at h
+      by_cases c1 : (ex.any (·.hasFulltextField) && (optParts lower (some (.text to))).1.isSome) = true
+      · simp only [c1, ↓reduceIte] at h; cases h
+      simp only [c1] at h
+      by_cases c2 : (ex.any (·.hasFulltextField) && (optParts lower (some (.text to))).2.1.isSome) = true
+      · simp only [c2, ↓reduceIte] at h; cases h
+      simp only [c2] at h
+      have c3 : ((optParts lower (some (.text to))).2.2.1.isSome && t != .fulltext) = true := by
+        cases t <;> simp_all [optParts]
+      simp only [c3, ↓reduceIte] at h; cases h
+
 /-- **#3166 fixed by #3680.** `create_index` keeps the stopwords the label reports equal
 to the ones its spec applies: a statement with a stopword list builds a fresh spec with
 it (`shareSpec` is false), and a statement that shares the spec records no new list. -/
 theorem createIndex_keeps_stopwords (E : Env) : CreateIndexKeepsStopwords E := by
-  intro I t l as tot o owes I' x hpre h hx _
+  intro I t l as tot o owes I' x hpre h hx hrsx
   unfold createIndex at h
   simp only at h
   split at h; · cases h
+  next hpc =>
   split at h; · cases h
   unfold build at h
   simp only at h
@@ -102,9 +126,37 @@ theorem createIndex_keeps_stopwords (E : Env) : CreateIndexKeepsStopwords E := b
   rw [os, ors, f1, f2]
   generalize hsh : shareSpec owes (I.map.get l) t (optParts E.lower o).1 (optParts E.lower o).2.1 = sh at hr1 hx2 st1 rs1
   unfold specStep at hx2
+  by_cases ht : t = .range
+  · -- #3751: a Range statement touches no spec and carries no stopword list
+    subst ht
+    simp only [ite_true] at hx2; cases hx2
+    rw [preCheck_stop _ _ _ _ _ hpc (by decide)]
+    simp only [Option.isSome_none, Bool.false_eq_true, ite_false]
+    cases sh with
+    | true =>
+      obtain ⟨hr, -⟩ := shareSpec_rs _ _ _ _ _ hsh
+      cases hex : I.map.get l with
+      | none => rw [hex] at hr; cases hr
+      | some y =>
+        have hy := hpre y hex
+        rw [hex] at hr st1 rs1
+        have hrs : y.hasRsIndex = true := by simpa [Idx.hasRsIndex] using hr
+        have := (x0Of_stop E (some y) true).2 rfl y rfl
+        rw [rs1, this, st1, (x0Of_stop E (some y) true).1]
+        exact hy hrs
+    | false =>
+      exfalso
+      obtain ⟨-, -, sp1⟩ := addAttrs_stop _ _ _ _ _ _ _ _ hr1
+      have h0 : x1.spec = none := by rw [sp1, (x0Of_share E _ _).1]; rfl
+      obtain ⟨-, fs, -⟩ := finish_fields .range (optParts E.lower o).1 (optParts E.lower o).2.1 tot x1
+      obtain ⟨-, os', -⟩ := owe_fields owes (finish .range (optParts E.lower o).1 (optParts E.lower o).2.1 tot x1)
+      simp [Idx.hasRsIndex, os', fs, h0] at hrsx
+  simp only [ht, ↓reduceIte] at hx2
   cases sh with
   | true =>
-    obtain ⟨-, -, -, hst, hr⟩ := shareSpec_rs _ _ _ _ _ hsh
+    obtain ⟨-, hrest⟩ := shareSpec_rs _ _ _ _ _ hsh
+    have hst := (hrest ht).2.2.2
+    obtain ⟨hr, -⟩ := shareSpec_rs _ _ _ _ _ hsh
     simp only [ite_true] at hx2; cases hx2
     cases hex : I.map.get l with
     | none => rw [hex] at hr; cases hr
@@ -156,7 +208,7 @@ on the range index's spec (created with RediSearch's default list) and the label
 reported `['router']` while 'router' still matched (Rust 1 row, C 0). Now the second
 call builds a fresh spec with `['router']`, and the label reports the same list. -/
 theorem fix3166_stopwords_applied :
-    obs3166 step1_3166 = some (true, none, none) ∧
+    obs3166 step1_3166 = some (false, none, none) ∧
     obs3166 step2_3166 = some (true, some ["router"], some ["router"]) := by decide
 
 /-! ## A vector query answers while the index is UNDER CONSTRUCTION -/

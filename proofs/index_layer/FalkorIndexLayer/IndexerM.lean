@@ -113,13 +113,15 @@ def preCheck (existing : Option Idx) (t : IType) (label : String)
   else if p.2.2.1.isSome && t != .fulltext then .error "Text index options are only valid for fulltext indexes"
   else .ok ()
 
-/-- `share_spec` (#3680, `indexer.rs:357-361`): a statement that only adds fields to a
+/-- `share_spec` (#3680, `indexer.rs:360-365`): a statement that only adds fields to a
 label whose index has a spec shares that spec (the fields are registered into it at
 publish); a vector field, a language or stopword list, or a synchronous caller
-(`owes = false`) gets a fresh spec. -/
+(`owes = false`) gets a fresh spec. A Range statement always keeps the label's spec
+(#3751: RediSearch holds no Range field). -/
 def shareSpec (owes : Bool) (existing : Option Idx) (t : IType) (language : Option String)
     (stopwords : Option (List String)) : Bool :=
-  owes && t != .vector && language.isNone && stopwords.isNone && existing.any (·.hasRsIndex)
+  existing.any (·.hasRsIndex) &&
+    (t == .range || (owes && t != .vector && language.isNone && stopwords.isNone))
 
 /-- The private copy `create_index` mutates (`indexer.rs:362-363`): `fork_for_ddl` of the
 existing entry (new generation `regenTo`), or `Index::default` for a new label. -/
@@ -128,13 +130,15 @@ def x0Of (E : Env) (existing : Option Idx) (share : Bool) : Idx :=
   | some x => x.forkForDdl share E.regenTo
   | none => Idx.default E.freshId
 
-/-- The RS spec step of `create_index` (#3680, `indexer.rs:397-412`): when shared, the new
-fields are deferred to publish; otherwise a fresh spec (the statement's stopwords and
-language, else the entry's) with every field registered in declaration order. -/
-def specStep (E : Env) (label : String) (share : Bool) (language : Option String)
+/-- The RS spec step of `create_index` (#3680, `indexer.rs:404-421`): a Range statement
+touches no spec (#3751); otherwise, when shared, the new fields are deferred to publish;
+otherwise a fresh spec (the statement's stopwords and language, else the entry's) with
+every field registered in declaration order. -/
+def specStep (E : Env) (label : String) (t : IType) (share : Bool) (language : Option String)
     (stopwords : Option (List String)) (fo : Option TextOpts) (x1 : Idx) (nf : AMap (List Field)) :
     Except String Idx :=
-  if share then .ok (x1.deferFields nf fo)
+  if t = .range then .ok x1
+  else if share then .ok (x1.deferFields nf fo)
   else match x1.createRsIndex label (stopwords.or x1.stopwords) (language.or x1.language) E.langOk E.fresh with
     | .error e => .error e
     | .ok x' => x'.registerAllFields E.tieredOk
@@ -159,7 +163,7 @@ def build (E : Env) (I : Ixr) (owes : Bool) (t : IType) (label : String) (attrs 
   let share := shareSpec owes (I.map.get label) t p.1 p.2.1
   match addAttrs t p.2.2.1 p.2.2.2 (x0Of E (I.map.get label) share) [] attrs with
   | .error e => .error e
-  | .ok (x1, nf) => match specStep E label share p.1 p.2.1 p.2.2.1 x1 nf with
+  | .ok (x1, nf) => match specStep E label t share p.1 p.2.1 p.2.2.1 x1 nf with
     | .error e => .error e
     | .ok x2 => .ok { I with map := I.map.upd label (owe owes (finish t p.1 p.2.1 total x2)) }
 
@@ -169,19 +173,22 @@ theorem finish_fields (t : IType) (l : Option String) (s : Option (List String))
   simp only [finish]; repeat' split
   all_goals simp [Idx.setLanguage, Idx.setStopwords, Idx.setProgress, Idx.progressOf]
 
-theorem specStep_ok (E : Env) (label : String) (share : Bool) (la : Option String) (st : Option (List String))
-    (fo : Option TextOpts) (x1 : Idx) (nf : AMap (List Field)) (x2 : Idx)
+theorem specStep_ok (E : Env) (label : String) (t : IType) (share : Bool) (la : Option String)
+    (st : Option (List String)) (fo : Option TextOpts) (x1 : Idx) (nf : AMap (List Field)) (x2 : Idx)
     (hs : share = true → x1.hasRsIndex = true)
-    (h : specStep E label share la st fo x1 nf = .ok x2) : x2.fields = x1.fields ∧ x2.hasRsIndex = true := by
+    (h : specStep E label t share la st fo x1 nf = .ok x2) :
+    x2.fields = x1.fields ∧ (t ≠ .range → x2.hasRsIndex = true) ∧ (t = .range → x2 = x1) := by
   unfold specStep at h
   split at h
-  · next hsh => cases h; exact ⟨rfl, hs hsh⟩
+  · next ht => cases h; exact ⟨rfl, fun h' => absurd ht h', fun _ => rfl⟩
+  split at h
+  · next hsh => cases h; exact ⟨rfl, fun _ => hs hsh, fun h' => (by contradiction)⟩
   · split at h
     · cases h
     · next x' hx' =>
       obtain ⟨s1, -, f1, -⟩ := Idx.createRsIndex_ok _ _ _ _ _ _ _ hx'
       obtain ⟨s2, f2, -⟩ := Idx.registerAllFields_ok _ _ _ h
-      exact ⟨f2.trans f1, by simp [Idx.hasRsIndex, s2, s1]⟩
+      exact ⟨f2.trans f1, fun _ => by simp [Idx.hasRsIndex, s2, s1], fun h' => by contradiction⟩
 
 /-- `Indexer::create_index` (`indexer.rs:262`); `owes` is `owes_population` (#3680). -/
 def createIndex (E : Env) (I : Ixr) (t : IType) (label : String) (attrs : List String) (total : Nat)
@@ -398,20 +405,27 @@ theorem x0Of_share (E : Env) (ex : Option Idx) (share : Bool) :
 
 theorem shareSpec_rs (owes : Bool) (ex : Option Idx) (t : IType) (la : Option String)
     (st : Option (List String)) (h : shareSpec owes ex t la st = true) :
-    owes = true ∧ t ≠ .vector ∧ la = none ∧ st = none ∧ (ex.bind (·.spec)).isSome := by
+    (ex.bind (·.spec)).isSome ∧ (t ≠ .range → owes = true ∧ t ≠ .vector ∧ la = none ∧ st = none) := by
   unfold shareSpec at h
   cases ex with
   | none => simp at h
   | some x => cases la <;> cases st <;> cases t <;> simp_all [Idx.hasRsIndex]
 
+/-- A Range statement shares the label's spec exactly when it has one (#3751). -/
+theorem shareSpec_range (owes : Bool) (ex : Option Idx) (la : Option String)
+    (st : Option (List String)) : shareSpec owes ex .range la st = ex.any (·.hasRsIndex) := by
+  simp [shareSpec]
+
 /-- **`create_index` success**: only the target label's entry changes; it now
 has a field of the requested type for every requested attribute, its progress
-is `(0, total)`, and it has a RediSearch spec. -/
+is `(0, total)`, and a Fulltext or Vector index has a RediSearch spec. A Range index
+(#3751: held by the native index alone) has one exactly when the label already had. -/
 theorem createIndex_ok (E : Env) (I : Ixr) (t : IType) (l : String) (as : List String) (tot : Nat)
     (o : Option IdxOptions) (owes : Bool) (I' : Ixr) (h : createIndex E I t l as tot o owes = .ok I') :
     (∀ l', l' ≠ l → I'.map.get l' = I.map.get l') ∧
     ∃ x, I'.map.get l = some x ∧ (∀ a ∈ as, x.hasFieldWithType a t = true) ∧
-      x.progressOf = (0, tot) ∧ x.hasRsIndex = true := by
+      x.progressOf = (0, tot) ∧ (t ≠ .range → x.hasRsIndex = true) ∧
+      (t = .range → x.hasRsIndex = (I.map.get l).any (·.hasRsIndex)) := by
   unfold createIndex at h
   simp only at h
   split at h; · cases h
@@ -427,15 +441,25 @@ theorem createIndex_ok (E : Env) (I : Ixr) (t : IType) (l : String) (as : List S
   have hs : shareSpec owes (I.map.get l) t (optParts E.lower o).1 (optParts E.lower o).2.1 = true →
       x1.hasRsIndex = true := by
     intro hsh
-    obtain ⟨-, -, -, -, hr⟩ := shareSpec_rs _ _ _ _ _ hsh
+    obtain ⟨hr, -⟩ := shareSpec_rs _ _ _ _ _ hsh
     rw [Idx.hasRsIndex, sp1, (x0Of_share E _ _).1, hsh]; simpa using hr
-  obtain ⟨hf2, hs2⟩ := specStep_ok _ _ _ _ _ _ _ _ _ hs hx2
+  obtain ⟨hf2, hs2, hr2⟩ := specStep_ok _ _ _ _ _ _ _ _ _ _ hs hx2
   cases h
   obtain ⟨ff, fs, fp⟩ := finish_fields t (optParts E.lower o).1 (optParts E.lower o).2.1 tot x2
   obtain ⟨of, os, op, -⟩ := owe_fields owes (finish t (optParts E.lower o).1 (optParts E.lower o).2.1 tot x2)
   refine ⟨fun l' hl' => by simp [AMap.get_upd, hl'], _, by simp [AMap.get_upd], fun a ha => ?_, op.trans fp, ?_⟩
   · rw [hft_fields x1 _ (of.trans (ff.trans hf2))]; exact hadd a ha
-  · simp only [Idx.hasRsIndex, os, fs]; exact hs2
+  refine ⟨fun ht => ?_, fun ht => ?_⟩
+  · simp only [Idx.hasRsIndex, os, fs]; exact hs2 ht
+  · subst ht
+    rw [Idx.hasRsIndex, os, fs, hr2 rfl, sp1, (x0Of_share E _ _).1, shareSpec_range]
+    cases I.map.get l with
+    | none => simp [Idx.hasRsIndex]
+    | some z =>
+      simp only [Idx.hasRsIndex, Option.any_some, Option.bind_some]
+      have key : ∀ q : Option Nat, (if q.isSome = true then q else none).isSome = q.isSome := by
+        intro q; cases q <;> rfl
+      exact key z.spec
 
 /-! ## `drop_index`: never leaves an attribute with an empty field list -/
 
@@ -552,7 +576,7 @@ theorem dropIndex_spec (E : Env) (I : Ixr) (l : String) (as : List String) (t : 
         · cases h
         · next y hy =>
           cases h
-          obtain ⟨-, fy, -⟩ := Idx.recreateIndex_ok _ _ _ _ _ _ _ hy
+          obtain ⟨fy, -⟩ := Idx.recreateIndex_ok _ _ _ _ _ _ _ hy
           refine ⟨by simp [h0], fun l' hl' => by simp [AMap.get_upd, hl'], fun x hx hwx => Or.inr ⟨(y.setProgress 0 tot).owePopulation, by simp [AMap.get_upd], ?_, ?_⟩⟩
           · intro a gs hg
             exact hw x hx hwx a gs (by
@@ -563,13 +587,15 @@ theorem dropIndex_spec (E : Env) (I : Ixr) (l : String) (as : List String) (t : 
             simp [this, hb]
 
 /-- **`drop_index` rebuilds** (#3680): when the label keeps fields, its new entry has a
-fresh spec (built over the remaining fields), generation `bumpTo`, exactly one pending
+fresh spec (built over the remaining fields) when a Fulltext or Vector field is left, no
+spec when only Range fields are (#3751), generation `bumpTo`, exactly one pending
 ticket of it (the owed population), progress `(0, total)`, and owes its population; the
 published entry (its spec and counters) is not touched (the map is a new value). -/
 theorem dropIndex_rebuilt (E : Env) (I : Ixr) (l : String) (as : List String) (t : IType) (tot : Nat)
     (r : Option (Nat × Nat) × Ixr) (h : I.dropIndex E l as t tot = .ok r) (y : Idx)
     (hy : r.2.map.get l = some y) (hne : r.2.map.get l ≠ I.map.get l) :
-    y.spec = some E.fresh ∧ y.id = E.bumpTo ∧ y.slots = ⟨E.bumpTo, 1, 0⟩ ∧ y.owed = true ∧
+    (y.needsRs = true → y.spec = some E.fresh) ∧ (y.needsRs = false → y.spec = none) ∧
+      y.id = E.bumpTo ∧ y.slots = ⟨E.bumpTo, 1, 0⟩ ∧ y.owed = true ∧
       y.progressOf = (0, tot) := by
   unfold dropIndex at h
   split at h
@@ -591,8 +617,14 @@ theorem dropIndex_rebuilt (E : Env) (I : Ixr) (l : String) (as : List String) (t
         · next y0 hy0 =>
           cases h
           simp [AMap.get_upd] at hy; subst hy
-          obtain ⟨s0, -, -, i0, sl0, -⟩ := Idx.recreateIndex_ok _ _ _ _ _ _ _ hy0
-          simp [Idx.owePopulation, Idx.setProgress, Idx.progressOf, s0, i0, sl0, hsl, Slots.bump, Slots.inc]
+          obtain ⟨f0, -, i0, sl0, sn, ss⟩ := Idx.recreateIndex_ok _ _ _ _ _ _ _ hy0
+          have hn : ((y0.setProgress 0 tot).owePopulation).needsRs = x'.needsRs := by
+            simp [Idx.needsRs, Idx.allFields, Idx.owePopulation, Idx.setProgress, f0]
+          rw [hn]
+          refine ⟨fun h1 => ?_, fun h1 => ?_, ?_⟩
+          · simp [Idx.owePopulation, Idx.setProgress, (ss h1).1]
+          · simp [Idx.owePopulation, Idx.setProgress, sn h1]
+          · simp [Idx.owePopulation, Idx.setProgress, Idx.progressOf, i0, sl0, hsl, Slots.bump, Slots.inc]
 
 theorem lookups (I : Ixr) (l a : String) (t : IType) :
     I.hasFieldForLabel l a t = (I.map.get l).any (·.hasFieldWithType a t) ∧
@@ -697,11 +729,13 @@ theorem registerAllFields_id (x : Idx) (tk : Bool) (y : Idx)
 
 /-- The RS step keeps the generation and its counters (#3680: a vector field no longer
 recreates an existing spec here: the fork has none, `fork_for_ddl(false)`). -/
-theorem specStep_slots (E : Env) (label : String) (share : Bool) (la : Option String)
+theorem specStep_slots (E : Env) (label : String) (t : IType) (share : Bool) (la : Option String)
     (st : Option (List String)) (fo : Option TextOpts) (x1 : Idx) (nf : AMap (List Field)) (x2 : Idx)
-    (h : specStep E label share la st fo x1 nf = .ok x2) :
+    (h : specStep E label t share la st fo x1 nf = .ok x2) :
     x2.slots = x1.slots ∧ x2.id = x1.id := by
   unfold specStep at h
+  split at h
+  · cases h; exact ⟨rfl, rfl⟩
   split at h
   · cases h; exact ⟨rfl, rfl⟩
   · split at h
@@ -734,7 +768,7 @@ theorem createIndex_entry (E : Env) (I : Ixr) (t : IType) (l : String) (as : Lis
   split at h; · cases h
   next x2 hx2 =>
   cases h
-  obtain ⟨sl2, i2⟩ := specStep_slots _ _ _ _ _ _ _ _ _ hx2
+  obtain ⟨sl2, i2⟩ := specStep_slots _ _ _ _ _ _ _ _ _ _ hx2
   obtain ⟨sl3, i3⟩ := finish_slots t (optParts E.lower o).1 (optParts E.lower o).2.1 tot x2
   refine ⟨owe owes (finish t (optParts E.lower o).1 (optParts E.lower o).2.1 tot x2), by simp [AMap.get_upd], ?_, ?_⟩
   · rw [(owe_fields _ _).2.2.2.1, i3, i2, i1]

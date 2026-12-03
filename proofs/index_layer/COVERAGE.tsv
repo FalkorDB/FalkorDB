@@ -74,7 +74,7 @@ graph/src/index/mod.rs	stopwords	1820	PROVEN	Meta.Idx.setters, accessors
 graph/src/index/mod.rs	set_stopwords	1825	PROVEN	Meta.Idx.setters, accessors
 graph/src/index/mod.rs	memory_usage	1836	PROVEN	Meta.Idx.memoryUsage_spec (RediSearch_MemUsage passthrough)
 graph/src/index/mod.rs	index_count	1846	PROVEN	Meta.Idx.indexCount_eq
-graph/src/index/mod.rs	recreate_index	1850	PROVEN	Meta.Idx.recreateIndex_ok, recreateIndex_ok_all, orderedFields_complete (#3680: fields registered through register_all_fields)
+graph/src/index/mod.rs	recreate_index	1850	PROVEN	Meta.Idx.recreateIndex_ok, recreateIndex_ok_needsRs, recreateIndex_ok_all, recreateIndex_range_only, orderedFields_complete (#3680: fields registered through register_all_fields; #3751: no spec when only Range fields are left, needsRs)
 graph/src/index/mod.rs	IndexQuery::keys	223	NOT COVERED	(#3751): not modelled yet
 graph/src/index/mod.rs	IndexQuery::holds	257	NOT COVERED	(#3751): not modelled yet
 graph/src/index/mod.rs	IndexQuery::raises	270	NOT COVERED	(#3751): not modelled yet
@@ -87,7 +87,7 @@ graph/src/index/indexer.rs	field_options	128	PROVEN	Meta.IdxOptions.spec
 graph/src/index/indexer.rs	vector_options	148	PROVEN	Meta.IdxOptions.spec
 graph/src/index/indexer.rs	has_indices	254	PROVEN	Meta.Ixr.hasIndices_iff
 graph/src/index/indexer.rs	memory_usage	259	PROVEN	Meta.Ixr.memoryUsage_spec
-graph/src/index/indexer.rs	drop_index	467	PROVEN	Meta.Ixr.dropIndex_spec, dropIndex_rebuilt, dropAttrs_wf, dropAttrs_slots (#3680: fork-private: the label leaves the map, or a fresh spec is rebuilt over the remaining fields, owing its population)
+graph/src/index/indexer.rs	drop_index	467	PROVEN	Meta.Ixr.dropIndex_spec, dropIndex_rebuilt, dropAttrs_wf, dropAttrs_slots (#3680: fork-private: the label leaves the map, or a fresh spec is rebuilt over the remaining fields, none when only Range fields are left (#3751), owing its population)
 graph/src/index/indexer.rs	has_field_for_label	593	PROVEN	Meta.Ixr.lookups, isLabelIndexed_imp; Iter.queryN_mem/queryE_mem
 graph/src/index/indexer.rs	is_label_indexed	606	PROVEN	Meta.Ixr.lookups, isLabelIndexed_imp; Iter.queryN_mem/queryE_mem
 graph/src/index/indexer.rs	is_attr_indexed	621	PROVEN	Meta.Ixr.lookups, isLabelIndexed_imp; Iter.queryN_mem/queryE_mem

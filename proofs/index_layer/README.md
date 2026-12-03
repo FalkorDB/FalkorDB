@@ -95,7 +95,7 @@ C-only, not a Rust bug: C crashes on `distance(n.v, point(…)) <= 0` with a ran
 | `Bugs.lean` | Counterexamples 1-10 and the `pre…`/`fixed…` pairs for the fixed ones |
 | `SetVector.lean` | The vector arm of `Document::set`: `setVector_sound` |
 | `Meta.lean`, `IndexM.lean` | `Field` and `Index` metadata, the RediSearch spec lifecycle |
-| `IndexerM.lean` | `Indexer`: create, drop, lookups, `index_info`; `createIndex_ok`, `dropIndex_spec`, `dropIndex_rebuilt`, the per-version entry of #3086/#3680 (`createIndex_regen`), `fixed_range_after_fulltext` (W4-index-1, fixed by #2527) |
+| `IndexerM.lean` | `Indexer`: create, drop, lookups, `index_info`; `createIndex_ok`, `dropIndex_spec`, `dropIndex_rebuilt`, the per-version entry of #3086/#3680 (`createIndex_regen`), Range fields outside RediSearch (#3751: `shareSpec`, `specStep` and `Idx.recreateIndex` create no spec for them, `registerOne_range`, `recreateIndex_range_only`), `fixed_range_after_fulltext` (W4-index-1, fixed by #2527) |
 | `IndexGaps.lean` | Gaps closed 2026-10-20: the stopwords the RediSearch spec applies (`Idx.rsStop`; #3166, fixed by #3680: `createIndex_keeps_stopwords`, `fix3166_stopwords_applied`) and the vector query's OPERATIONAL gate |
 | `EdgeResync.lean` | Gap closed 2026-10-20: the edge arm of `resync_published_indexes` with documents keyed by `(src, dst, id)` (#2781) |
 | `Iter.lean` | Result iterators, RediSearch refcounts (`RC.not_freed`), and the bridges `query_eq_scan_filter`, `queryE_eq_scan_filter`, `fulltextQ_exact`, `vectorQ_sound` |

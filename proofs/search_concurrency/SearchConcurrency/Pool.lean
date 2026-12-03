@@ -116,6 +116,14 @@ theorem tp_new_spec (n : Nat) : (TP.new n).pool = PoolS.new n ∧ (TP.new n).clo
 /-- `shutdown`/`shutdown_within` queue the same sentinels as before `close` existed. -/
 theorem close_pool (t : TP) : t.close.pool = t.pool.shutdownSend ∧ t.close.closing = true := ⟨rfl, rfl⟩
 
+/-- **`shutdown` drains** (#3680, `threadpool.rs:183`): through `close` it still runs every
+queued job exactly once, in order, then every worker exits (`shutdown_drains`); and from
+then on `try_spawn` hands its job back. -/
+theorem close_drains (q : List Nat) (n : Nat) (e : List Nat) (c : Bool) (j : Nat) (hn : 0 < n) :
+    run (q.length + n) (TP.mk ⟨q.map some, n, e, n⟩ c).close.pool = ⟨[], 0, e ++ q, n⟩ ∧
+    (TP.mk ⟨q.map some, n, e, n⟩ c).close.trySpawn j = .error j :=
+  ⟨shutdown_drains q n e hn, rfl⟩
+
 /-- **A `try_spawn` job is never lost** (#3680): accepted before `close`, it is queued ahead of
 the sentinels, so the shutdown drain runs it after the jobs already queued, and every worker
 exits; once `close` ran, it is handed back as `Err` (contrast `PoolWithin.late_job_lost`, which
