@@ -218,6 +218,14 @@ That covers same-repo PRs only: for a PR from a fork the bot reports which
 verified functions changed but neither re-proves them nor applies a patch, so a
 maintainer updates those proofs by hand (or from a same-repo branch).
 
+## Reviewing
+
+A review of a diff (`/code-review`, or a review subagent before a push) also
+applies `REVIEW.md`. A PR description includes a short "Local review" note:
+what the review found, what was fixed, what was declined and why. A correction
+to a review goes in that note (or in the reply that declines a bot finding),
+not into `REVIEW.md`.
+
 ## Code Style
 
 - Uses `rustfmt` with vertical function parameter layout (`fn_params_layout = "Vertical"`)
