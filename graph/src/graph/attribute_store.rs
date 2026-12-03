@@ -2081,7 +2081,11 @@ mod tests {
         };
         let mut dict = AttrNameMap::PropertyKeys(NameList::default());
         dict.insert(&ArcStr::from("a"));
-        assert!(store.decode_with_count(&mut r, 1, dict.len()).is_err());
+        // the stream ends where the first attribute should start: that is what refused it
+        assert_eq!(
+            store.decode_with_count(&mut r, 1, dict.len()).unwrap_err(),
+            "replay: end"
+        );
     }
 
     /// The same for a list-valued property: its length is read before its elements, and one the
@@ -2100,7 +2104,11 @@ mod tests {
         };
         let mut dict = AttrNameMap::PropertyKeys(NameList::default());
         dict.insert(&ArcStr::from("a"));
-        assert!(store.decode_with_count(&mut r, 1, dict.len()).is_err());
+        // the stream ends where the first element should start: that is what refused it
+        assert_eq!(
+            store.decode_with_count(&mut r, 1, dict.len()).unwrap_err(),
+            "replay: end"
+        );
     }
 
     #[test]

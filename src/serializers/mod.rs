@@ -792,18 +792,70 @@ mod tests {
     /// entries are missing, not in a reservation for that many.
     #[test]
     fn schema_counts_that_the_payload_cannot_back_are_refused() {
-        // node, relationship and attribute counts, each on its own
-        for position in 0..3 {
+        // Each case is the start of a schema ending in a count of `u64::MAX` and nothing after it.
+        let counts_then_nothing = |words: &[u64]| {
             let mut w = VecWriter::new();
-            for slot in 0..3 {
-                w.write_unsigned(if slot == position { u64::MAX } else { 0 });
-                if slot == position {
-                    break; // nothing follows the count
-                }
+            for &word in words {
+                w.write_unsigned(word);
             }
-            let bytes = w.into_vec();
-            let result = Schema::decode(&mut BufferedReader::from_slice(&bytes));
-            assert!(result.is_err(), "count #{position} was accepted");
+            w.into_vec()
+        };
+        // a node schema entry with an index, up to the point its stopword count is read
+        let with_index_entry = |tail: &dyn Fn(&mut VecWriter)| {
+            let mut w = VecWriter::new();
+            w.write_unsigned(0); // attribute count
+            w.write_unsigned(1); // node schema count
+            w.write_unsigned(0); // schema id
+            w.write_buffer(b"L\0");
+            w.write_unsigned(1); // has an index
+            w.write_buffer(b"english\0");
+            tail(&mut w);
+            w.into_vec()
+        };
+        // a node schema entry without one, up to the constraint count
+        let with_constraint_entry = |tail: &dyn Fn(&mut VecWriter)| {
+            let mut w = VecWriter::new();
+            w.write_unsigned(0); // attribute count
+            w.write_unsigned(1); // node schema count
+            w.write_unsigned(0); // schema id
+            w.write_buffer(b"L\0");
+            w.write_unsigned(0); // no index
+            tail(&mut w);
+            w.into_vec()
+        };
+
+        let cases: Vec<(&str, Vec<u8>)> = vec![
+            ("attribute count", counts_then_nothing(&[u64::MAX])),
+            ("node schema count", counts_then_nothing(&[0, u64::MAX])),
+            (
+                "relationship schema count",
+                counts_then_nothing(&[0, 0, u64::MAX]),
+            ),
+            (
+                "stopword count",
+                with_index_entry(&|w| w.write_unsigned(u64::MAX)),
+            ),
+            (
+                "constraint count",
+                with_constraint_entry(&|w| w.write_unsigned(u64::MAX)),
+            ),
+            (
+                "constraint field count",
+                with_constraint_entry(&|w| {
+                    w.write_unsigned(1); // one constraint
+                    w.write_unsigned(0); // of type unique
+                    w.write_unsigned(u64::MAX); // fields
+                }),
+            ),
+        ];
+        for (what, bytes) in cases {
+            let err = Schema::decode(&mut BufferedReader::from_slice(&bytes))
+                .err()
+                .unwrap_or_else(|| panic!("a {what} the payload cannot back was accepted"));
+            assert!(
+                err.contains("payload ends at"),
+                "{what}: unexpected error: {err}"
+            );
         }
     }
 

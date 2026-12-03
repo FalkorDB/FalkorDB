@@ -400,7 +400,8 @@ class testGraphCopy():
                 self.conn.execute_command("GRAPH.RESTORE", "undecodable", payload)
                 self.env.assertTrue(False, message="the payload was accepted")
             except ResponseError:
-                pass
+                # the refusal this test is after; the next payload
+                continue
 
         self.env.assertEquals(self.conn.exists("undecodable"), 0)
         self.env.assertTrue(self.conn.ping())
