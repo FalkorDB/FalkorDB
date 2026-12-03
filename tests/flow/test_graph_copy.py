@@ -1,9 +1,11 @@
 import os
+import socket
+import threading
 import time
 from graph_utils import graph_eq
 from redis import BusyLoadingError, ResponseError
 from constraint_utils import create_constraint
-from common import Env, FalkorDB, SANITIZER
+from common import Env, Environment, FalkorDB, SANITIZER
 from random_graph import create_random_schema, create_random_graph
 
 GRAPH_ID = "graph_copy"
@@ -387,8 +389,8 @@ class testGraphCopy():
         self.conn.flushall()
 
     def test_11_a_client_restore_that_cannot_be_decoded_is_only_refused(self):
-        # A GRAPH.RESTORE a replica cannot decode forces a full resync when it
-        # was replicated, because the master already made the copy and the
+        # A GRAPH.RESTORE that a replica cannot decode forces a full resync when
+        # it was replicated, because the master already made the copy and the
         # replica would silently go without it. A client sends the same command
         # to any server, so there it has to be an error and nothing more: no
         # resync, no shutdown.
@@ -405,3 +407,118 @@ class testGraphCopy():
 
         self.env.assertEquals(self.conn.exists("undecodable"), 0)
         self.env.assertTrue(self.conn.ping())
+
+
+# A REPLICA THAT CANNOT DECODE A REPLICATED GRAPH.RESTORE has to ask its master
+# for a full resync. The master already made the copy before it replicated the
+# command, and Redis does not break the link over a module command's error
+# reply, so without the resync the replica goes on without the key and nothing
+# says so. A real master cannot produce an undecodable payload (a Rust master
+# writes what a Rust replica reads, and no C master is available here), so this
+# is a stand-in that speaks just enough of the replication protocol: it answers
+# the handshake, hands over an empty RDB and streams one undecodable
+# GRAPH.RESTORE. A replica that resyncs comes back with a PSYNC that does not
+# continue the master's replication stream.
+EMPTY_RDB = bytes.fromhex(
+    "524544495330303131fa0972656469732d76657205372e322e30fa0a72656469732d62697473"
+    "c040fa056374696d65c26d08bc65fa08757365642d6d656dc2b0c41000fa08616f662d626173"
+    "65c000fff06e3bfec0ff5aa2")
+
+
+class FakeMaster():
+    def __init__(self, restore_payload):
+        self.restore_payload = restore_payload
+        self.psyncs = []  # the arguments of every PSYNC a replica sent
+        self.sock = socket.socket()
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(5)
+        self.port = self.sock.getsockname()[1]
+        self.stopped = False
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def stop(self):
+        self.stopped = True
+        self.sock.close()
+
+    def _accept(self):
+        while not self.stopped:
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
+
+    @staticmethod
+    def _command(stream):
+        line = stream.readline()
+        if not line:
+            return None
+        args = []
+        for _ in range(int(line[1:])):
+            length = int(stream.readline()[1:])
+            args.append(stream.read(length))
+            stream.read(2)
+        return args
+
+    def _serve(self, conn):
+        stream = conn.makefile("rb")
+        try:
+            while True:
+                args = self._command(stream)
+                if args is None:
+                    return
+                name = args[0].upper()
+                if name == b"PING":
+                    conn.sendall(b"+PONG\r\n")
+                elif name == b"REPLCONF":
+                    # ACK and GETACK take no reply: an answer would be read as
+                    # a command of the stream
+                    if args[1].upper() not in (b"ACK", b"GETACK"):
+                        conn.sendall(b"+OK\r\n")
+                elif name == b"PSYNC":
+                    first = len(self.psyncs) == 0
+                    self.psyncs.append([a.decode() for a in args[1:]])
+                    conn.sendall(b"+FULLRESYNC " + b"a" * 40 + b" 0\r\n")
+                    conn.sendall(b"$%d\r\n" % len(EMPTY_RDB) + EMPTY_RDB)
+                    if first:
+                        time.sleep(0.5)
+                        conn.sendall(
+                            b"*3\r\n$13\r\nGRAPH.RESTORE\r\n$1\r\ng\r\n$%d\r\n%s\r\n"
+                            % (len(self.restore_payload), self.restore_payload))
+        except (OSError, ValueError):
+            return
+
+
+class testGraphRestoreResync():
+    def __init__(self):
+        if SANITIZER:
+            Environment.skip(None)  # replication under a sanitizer is not reliable
+        self.env, self.db = Env(env='oss')
+        self.conn = self.env.getConnection()
+
+    def test01_an_undecodable_replicated_restore_forces_a_full_resync(self):
+        # a payload no reader can decode: the first byte is a name length, and
+        # the payload ends right after it
+        master = FakeMaster(b"\x11" + b"\x00" * 40)
+        try:
+            self.conn.execute_command("REPLICAOF", "127.0.0.1", master.port)
+
+            # the replica attaches, takes the restore, cannot decode it and
+            # reattaches after REPLICAOF NO ONE, which drops the replication id
+            # it had from this master
+            deadline = time.time() + 30
+            while time.time() < deadline and len(master.psyncs) < 2:
+                time.sleep(0.2)
+
+            self.env.assertGreaterEqual(len(master.psyncs), 2,
+                    message="the replica never asked again: it went on without "
+                            "the key")
+            # a partial resync would continue the stream the replica just
+            # diverged from: it would name this master's replication id. The
+            # reconnect names a different one (its own) or none, which this
+            # master can only answer with a full resync.
+            self.env.assertNotEqual(master.psyncs[1][0], "a" * 40)
+        finally:
+            self.conn.execute_command("REPLICAOF", "NO", "ONE")
+            master.stop()

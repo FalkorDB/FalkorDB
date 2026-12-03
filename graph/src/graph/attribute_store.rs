@@ -2111,6 +2111,28 @@ mod tests {
         );
     }
 
+    /// A vector property carries its dimension in the first four bytes of its buffer, read before
+    /// the elements: one the buffer cannot back has to be refused, not reserved for.
+    #[test]
+    fn decode_with_count_refuses_a_vector_dimension_the_buffer_cannot_back() {
+        let mut store = AttributeStore::default();
+        let mut rec = Recorder::default();
+        rec.write_unsigned(3); // entity id
+        rec.write_unsigned(1); // one attribute
+        rec.write_unsigned(0); // attribute id
+        rec.write_unsigned(crate::graph::graphblas::serialization::si_type::T_VECTOR_F32);
+        rec.write_buffer(&u32::MAX.to_le_bytes()); // dimension, and no element follows
+        let mut r = Replay {
+            ops: rec.ops.into(),
+        };
+        let mut dict = AttrNameMap::PropertyKeys(NameList::default());
+        dict.insert(&ArcStr::from("a"));
+        assert_eq!(
+            store.decode_with_count(&mut r, 1, dict.len()).unwrap_err(),
+            "vector data truncated"
+        );
+    }
+
     #[test]
     fn decode_with_count_rejects_ids_too_large_for_u16() {
         let mut store = AttributeStore::default();

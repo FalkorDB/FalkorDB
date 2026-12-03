@@ -2254,6 +2254,11 @@ fn decode_value(
                 return Err("vector buffer too short".into());
             }
             let dim = u32::from_le_bytes(bytes[0..4].try_into().unwrap()) as usize;
+            // The dimension comes off the wire before anything checks it: a 4-byte buffer
+            // saying `u32::MAX` must be refused before room is reserved for that many.
+            if dim > (bytes.len() - 4) / 4 {
+                return Err("vector data truncated".into());
+            }
             let mut v = ThinVec::with_capacity(dim);
             for i in 0..dim {
                 let off = 4 + i * 4;
