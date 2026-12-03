@@ -27,7 +27,8 @@ TAG_SHA = "a" * 40
 PR_DIGEST = "sha256:" + "f" * 64
 C_DIGEST = "sha256:" + "c" * 64
 RUST_DIGEST = "sha256:" + "6" * 64
-VALID = ["micro-hw", "pokec", "ldbc", "soak-a", "soak-b", "fuzz"]
+# bench/checks.yaml's checks after #4078 (one soak check per scenario), micro-hw first
+VALID = ["micro-hw", "pokec", "ldbc", *(f"soak-s{n:02d}" for n in range(1, 13)), "fuzz"]
 TITLE = f"/perf on #{PR}"
 BUILD_JOBS = [
     f"ci-pipeline / image-valkey / build-rc-image / build ({arch})" for arch in ("x64", "arm64v8")

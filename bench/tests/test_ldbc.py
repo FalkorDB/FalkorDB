@@ -1379,3 +1379,15 @@ def test_a_regression_that_was_also_cut_short_says_so_in_the_summary(tmp_path):
     assert result["verdict"] == "regression" and result["error"] is None
     assert "also not fully measured: the 35 min deadline passed" in result["summary"]
     assert_valid(result)
+
+
+def test_a_result_with_more_findings_than_it_lists_says_so(tmp_path):
+    """kit.result applies the 50-finding cap itself, so `incomplete` says what was cut."""
+    check = scripted_check(tmp_path, _ok(), _ok(), names=("IC2",))
+    check.findings = [
+        kit.finding(f"IC{i} p50", "p50_ms", 30.0, 10.0, "regression") for i in range(48)
+    ] + [kit.finding(f"IC{i} p95", "p95_ms", 5.0, 10.0, "improvement") for i in range(4)]
+    result = check.result()
+    assert len(result["findings"]) == 50
+    assert result["incomplete"] == "findings truncated: 50 of 52 kept"
+    assert_valid(result)

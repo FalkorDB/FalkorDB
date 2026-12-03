@@ -519,6 +519,19 @@ class RunPage(Workspace):
         self.assertIn("| pokec | error | no result.json |", summary)
         self.assertIn("| soak-a | error | server did not start |", summary)
 
+    def test_a_red_check_that_left_parts_unmeasured_says_so(self):
+        """A regression outranks an error, so `incomplete` is the only place a red check
+        says what it did not measure; the run page shows it beside the summary."""
+        red = result("soak-a", "regression", [finding("s03 ingest", "p50_ms", 9, 3, 3.0, 2.0)])
+        red["incomplete"] = "s09 did not complete; findings truncated: 50 of 61 kept"
+        _, _, summary = self.summary(nightly("red", [red]))
+        self.assertIn(
+            "(incomplete: s09 did not complete; findings truncated: 50 of 61 kept) |", summary
+        )
+        red["summary"] = "a long summary " * 30  # 450 characters, as kit allows up to 500
+        _, _, summary = self.summary(nightly("red", [red]))
+        self.assertIn("(incomplete: s09 did not complete;", summary)
+
     def test_a_red_check_lists_its_worst_regression_rows(self):
         rows = [
             finding(f"query {index}", "instructions", 47_190_000, 39_250_000, 1.2023, 1.05)
