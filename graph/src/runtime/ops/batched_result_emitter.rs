@@ -756,12 +756,7 @@ impl<'a, I: GatherItem> BatchedResultEmitter<'a, I> {
             }
             self.drain_pending_entry(&mut indices, &mut lanes, &mut count, should_expand);
         }
-        // Grow only after a batch was actually emitted: operators call this
-        // before seeding their first input, and that empty call must not
-        // spend the small first batch.
-        if count > 0 {
-            self.pack_ceiling = self.pack_ceiling.saturating_mul(2).min(BATCH_SIZE);
-        }
+        self.pack_ceiling = self.pack_ceiling.saturating_mul(2).min(BATCH_SIZE);
         Ok(self.finish_batch(&indices, lanes, count, should_expand))
     }
 

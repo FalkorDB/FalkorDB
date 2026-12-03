@@ -8,7 +8,7 @@
 | `initCeiling`             | `with_binding` |
 | `refill`                  | `refill_from_cursor` |
 | `drain`                   | `drain_pending_entry` |
-| `loop`, `emit`            | `emit_lazy` (loop + ceiling doubling after a non-empty batch) |
+| `loop`, `emit`            | `emit_lazy` (loop + ceiling doubling) |
 | `lift`                    | `lift_pack_ceiling` |
 | `seed`, `reset`           | `seed`; `reset` |
 | `drive`                   | the operator's pull loop: `emit_lazy` until `None`, then pull the next child batch and `seed` (e.g. `ExpandIntoOp::next`, `ops/expand_into.rs`) |
@@ -125,7 +125,7 @@ operator's priming call); else pack, double the ceiling, `None` when nothing was
 def emit (f : Nat → Option (RowIter β)) (s : St β) : Option (List (Nat × β)) × St β :=
   if unprimed s then (none, s) else
   let r := loop f s.ceiling (2 * s.rows.length + 2) 0 [] s
-  let s' := { r.2 with ceiling := if r.1 = [] then s.ceiling else min (s.ceiling * 2) BATCH_SIZE }
+  let s' := { r.2 with ceiling := min (s.ceiling * 2) BATCH_SIZE }
   (if r.1 = [] then none else some r.1, s')
 
 /-- `lift_pack_ceiling`: full batches from now on. -/
@@ -516,7 +516,7 @@ theorem remaining_seed (f : Nat → Option (RowIter β)) (s : St β) (b : List N
 /-- **PROVEN** (headline, emitter correctness): the batches an emitter-driven operator
 yields, concatenated, are exactly the per-row expansions of every active input row, in
 order — for any initial `record_cap`. So the pack ceiling is only a batch-size hint and
-cannot change a query's rows (the hard stops use `Budget.hardRecordCap` instead). -/
+cannot change a query's rows (contrast `Budget.hard_cap_unsound_*`). -/
 theorem drive_flatten (f : Nat → Option (RowIter β)) :
     ∀ (fuel : Nat) (s : St β) (bs : List (List Nat)),
       1 ≤ s.ceiling → s.ceiling ≤ BATCH_SIZE →
