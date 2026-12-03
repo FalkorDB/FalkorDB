@@ -56,7 +56,7 @@ pub use vector_index_options::VectorIndexOptions;
 
 use std::{
     collections::HashMap,
-    ffi::{CStr, CString},
+    ffi::CString,
     hash::Hash,
     os::raw::{c_char, c_int, c_void},
     ptr::null_mut,
@@ -72,19 +72,17 @@ use crate::runtime::value::Value;
 
 use redisearch::{
     DEFAULT_BLOCK_SIZE, GC_POLICY_FORK, HNSW_DEFAULT_EPSILON, HNSWParams, REDISEARCH_ADD_REPLACE,
-    RSDoc, RSFLDOPT_NONE, RSFLDOPT_TXTNOSTEM, RSFLDOPT_TXTPHONETIC, RSFLDTYPE_FULLTEXT,
-    RSFLDTYPE_TAG, RSFLDTYPE_VECTOR, RSIndex, RSResultsIterator, RediSearch_CreateDocument2,
-    RediSearch_CreateField, RediSearch_CreateIndex, RediSearch_CreateIndexOptions,
-    RediSearch_CreateVecSimNode, RediSearch_DeleteDocument, RediSearch_DocumentAddFieldString,
+    RSDoc, RSFLDOPT_NONE, RSFLDTYPE_TAG, RSFLDTYPE_VECTOR, RSIndex, RSResultsIterator,
+    RediSearch_CreateDocument2, RediSearch_CreateField, RediSearch_CreateIndex,
+    RediSearch_CreateIndexOptions, RediSearch_CreateVecSimNode, RediSearch_DeleteDocument,
     RediSearch_DocumentAddFieldVector, RediSearch_DropIndex, RediSearch_FreeDocument,
     RediSearch_FreeIndexOptions, RediSearch_GetResultsIterator, RediSearch_IndexAddDocument,
     RediSearch_IndexClone, RediSearch_IndexOptionsSetGCPolicy, RediSearch_IndexOptionsSetLanguage,
-    RediSearch_IndexOptionsSetStopwords, RediSearch_IndexRelease, RediSearch_IterateQuery,
-    RediSearch_MemUsage, RediSearch_ResultsIteratorFree, RediSearch_ResultsIteratorGetScore,
+    RediSearch_IndexOptionsSetStopwords, RediSearch_IndexRelease, RediSearch_MemUsage,
+    RediSearch_ResultsIteratorFree, RediSearch_ResultsIteratorGetScore,
     RediSearch_ResultsIteratorNext, RediSearch_TagFieldSetCaseSensitive,
-    RediSearch_TagFieldSetSeparator, RediSearch_TextFieldSetWeight,
-    RediSearch_VecSimTieredParams_Init, RediSearch_VectorFieldSetParams, VecSimAlgo, VecSimMetric,
-    VecSimParams, VecSimType,
+    RediSearch_TagFieldSetSeparator, RediSearch_VecSimTieredParams_Init,
+    RediSearch_VectorFieldSetParams, VecSimAlgo, VecSimMetric, VecSimParams, VecSimType,
 };
 
 /// Type of index for a property.
@@ -721,53 +719,36 @@ impl Document {
         self.id
     }
 
-    #[allow(
-        clippy::match_same_arms,
-        reason = "temporal values and vectors are skipped for different reasons, each commented"
-    )]
     pub fn set(
         &mut self,
         field: &Field,
         value: &Value,
     ) {
-        unsafe {
-            // Vector fields only accept VecF32 values of the index's dimension;
-            // skip everything else, including a field whose dimension is unknown
-            // (no vector options, or dimension 0): such a field is created in
-            // RediSearch without vector params. RediSearch rejects a whole
-            // document whose vector it cannot index, so adding it would drop the
-            // entity from every other index on the label too (C skips it the
-            // same way: `index.c` "vector dimension mis-match, can't index this
-            // vector").
-            if field.ty == IndexType::Vector {
-                if let Value::VecF32(vec) = value
-                    && field
-                        .vector_options
-                        .as_ref()
-                        .is_some_and(|o| o.dimension != 0 && o.dimension == vec.len() as u64)
-                {
-                    RediSearch_DocumentAddFieldVector(
-                        self.rs_doc,
-                        field.name.as_ptr().cast::<c_char>(),
-                        vec.as_ptr().cast::<c_char>(),
-                        vec.len() * std::mem::size_of::<f32>(),
-                    );
-                }
-                return;
-            }
-            // Fulltext fields only accept String values. Range fields never get here: the native
-            // index holds them, and `redisearch_fields` keeps them out of every document.
-            debug_assert!(
-                field.ty == IndexType::Fulltext,
-                "a Range field reached RediSearch"
-            );
-            if let Value::String(s) = value {
-                RediSearch_DocumentAddFieldString(
+        // Range and Fulltext fields never get here: the native index holds them, and
+        // `redisearch_fields` keeps them out of every document.
+        debug_assert_eq!(
+            field.ty,
+            IndexType::Vector,
+            "a non-vector field reached RediSearch"
+        );
+        // Vector fields only accept VecF32 values of the index's dimension; skip everything else,
+        // including a field whose dimension is unknown (no vector options, or dimension 0): such
+        // a field is created in RediSearch without vector params. RediSearch rejects a whole
+        // document whose vector it cannot index, so adding it would drop the entity from every
+        // other index on the label too (C skips it the same way: `index.c` "vector dimension
+        // mis-match, can't index this vector").
+        if let Value::VecF32(vec) = value
+            && field
+                .vector_options
+                .as_ref()
+                .is_some_and(|o| o.dimension != 0 && o.dimension == vec.len() as u64)
+        {
+            unsafe {
+                RediSearch_DocumentAddFieldVector(
                     self.rs_doc,
-                    field.name.as_ptr(),
-                    s.as_ptr().cast::<c_char>(),
-                    s.len(),
-                    RSFLDTYPE_FULLTEXT,
+                    field.name.as_ptr().cast::<c_char>(),
+                    vec.as_ptr().cast::<c_char>(),
+                    vec.len() * std::mem::size_of::<f32>(),
                 );
             }
         }
@@ -1093,7 +1074,6 @@ impl Index {
     pub fn register_fields(
         &self,
         fields: &HashMap<ArcStr, Vec<Arc<Field>>>,
-        field_options: Option<&TextIndexOptions>,
     ) -> Result<(), String> {
         unsafe {
             // Requires the global lock, like `create_rs_index` and for the same
@@ -1103,35 +1083,9 @@ impl Index {
             // builds, where the window is 10-100× wider).
             for field in fields.values().flat_map(|f| f.iter()) {
                 match field.ty {
-                    // The native index holds Range fields; RediSearch gets no schema for them.
-                    IndexType::Range => {}
-                    IndexType::Fulltext => {
-                        let mut field_options_flag = RSFLDOPT_NONE;
-                        let mut weight = 1.0;
-                        let effective_options = field_options.or_else(|| field.options());
-                        if let Some(options) = effective_options {
-                            weight = options.weight.unwrap_or(1.0);
-                            if options.nostem.unwrap_or(false) {
-                                field_options_flag |= RSFLDOPT_TXTNOSTEM;
-                            }
-                            // Any code but empty or C's "no" turns phonetic
-                            // matching on. RediSearch takes a flag, not an
-                            // algorithm, so which code it is cannot reach it —
-                            // see `TextIndexOptions::phonetic`.
-                            if options.phonetic_enabled() {
-                                field_options_flag |= RSFLDOPT_TXTPHONETIC;
-                            }
-                        }
-
-                        let field_id = RediSearch_CreateField(
-                            self.rs_ptr(),
-                            field.name.as_ptr(),
-                            RSFLDTYPE_FULLTEXT,
-                            field_options_flag,
-                        );
-
-                        RediSearch_TextFieldSetWeight(self.rs_ptr(), field_id, weight);
-                    }
+                    // The native index holds Range and Fulltext fields; RediSearch gets no schema
+                    // for them.
+                    IndexType::Range | IndexType::Fulltext => {}
                     IndexType::Vector => {
                         let field_id = RediSearch_CreateField(
                             self.rs_ptr(),
@@ -1230,57 +1184,6 @@ impl Index {
         i.unsigned_abs() & 0x7FF0_0000_0000_0000 != 0
     }
 
-    /// Execute a fulltext query and return matching entity IDs with scores.
-    pub fn fulltext_query(
-        &self,
-        query: &str,
-    ) -> Result<ScoredIdIter, String> {
-        let cstr = CString::new(query).map_err(|e| e.to_string())?;
-        let Some(index) = self.spec.as_ref().and_then(|h| h.try_clone_ref()) else {
-            return Ok(IndexResultsIter::empty_scored());
-        };
-        let mut err: *mut c_char = null_mut();
-        unsafe {
-            let iter =
-                RediSearch_IterateQuery(index.as_ptr(), cstr.as_ptr(), query.len(), &raw mut err);
-            if !err.is_null() {
-                let msg = CStr::from_ptr(err).to_string_lossy().into_owned();
-                drop(CString::from_raw(err));
-                return Err(msg);
-            }
-            Ok(IndexResultsIter::new(iter, Some(index), |iter, id| {
-                let score = RediSearch_ResultsIteratorGetScore(iter);
-                (id, score)
-            }))
-        }
-    }
-
-    /// Execute a fulltext query on an *edge* index and return matching
-    /// `(src, dst, edge_id, score)` tuples. Mirrors [`fulltext_query`],
-    /// but reads the 24-byte `[u64; 3]` key written by
-    /// `Document::new_edge` instead of treating the result as an 8-byte
-    /// entity id. Should only be called on edge indexes.
-    pub fn fulltext_query_edges(
-        &self,
-        query: &str,
-    ) -> Result<ScoredEdgeTripleIter, String> {
-        let cstr = CString::new(query).map_err(|e| e.to_string())?;
-        let Some(index) = self.spec.as_ref().and_then(|h| h.try_clone_ref()) else {
-            return Ok(ScoredEdgeTripleIter::empty());
-        };
-        let mut err: *mut c_char = null_mut();
-        unsafe {
-            let iter =
-                RediSearch_IterateQuery(index.as_ptr(), cstr.as_ptr(), query.len(), &raw mut err);
-            if !err.is_null() {
-                let msg = CStr::from_ptr(err).to_string_lossy().into_owned();
-                drop(CString::from_raw(err));
-                return Err(msg);
-            }
-            Ok(ScoredEdgeTripleIter::new(iter, Some(index)))
-        }
-    }
-
     /// Execute a KNN vector query and yield `(entity_id, score)`
     /// pairs in HNSW iteration order. The yielded `score` is the
     /// raw RediSearch relevance score read via
@@ -1357,8 +1260,8 @@ impl Index {
     /// Like [`vector_query`], but for *edge* indexes: yields
     /// `(src, dst, edge_id, score)` tuples — same caveat applies,
     /// `score` is the raw RediSearch score, not the metric distance.
-    /// Mirrors [`fulltext_query_edges`] in how the 24-byte `[u64; 3]`
-    /// key is read. Should only be called on edge indexes.
+    /// Reads the 24-byte `[u64; 3]` key written by
+    /// `Document::new_edge`. Should only be called on edge indexes.
     pub fn vector_query_edges(
         &self,
         field: &str,
@@ -1740,18 +1643,18 @@ impl Index {
         // in-flight readers keeps it alive until then. `create_rs_index`
         // below installs a fresh `self.spec`.
         self.spec = None;
-        // RediSearch holds only Fulltext and Vector fields, so a label left with only Range
+        // RediSearch holds only Vector fields, so a label left with only Range or Fulltext
         // fields gets no spec back (as on create): the native index serves them.
         if self
             .fields
             .values()
             .flatten()
-            .any(|f| f.ty != IndexType::Range)
+            .any(|f| f.ty == IndexType::Vector)
         {
             let stopwords = self.stopwords.clone();
             let language = self.language.clone();
             self.create_rs_index(label, stopwords.as_ref(), language.as_ref())?;
-            self.register_fields(self.fields(), None)?;
+            self.register_fields(self.fields())?;
         }
         // Bump id so any background populate still running against the
         // previous rs_idx detects the recreation and bails out. Pending is

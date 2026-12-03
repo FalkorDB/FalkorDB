@@ -1,0 +1,7 @@
+work/
+.venv/
+__pycache__/
+# The final round is kept: docs/native-fulltext-handover.md cites it.
+!results/
+results/*
+!results/round6/

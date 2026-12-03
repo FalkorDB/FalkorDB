@@ -39,7 +39,7 @@
 //!
 //! # Concurrency
 //!
-//! Read-side queries (`query`, `fulltext_query`, `is_label_indexed`, ...)
+//! Read-side queries (`query`, `is_label_indexed`, ...)
 //! `load()` the current map snapshot without locking. Schema mutations
 //! (`create_index`, `drop_index`, ...) publish a new map via clone-and-swap
 //! while holding `write_lock`; per-document mutations (`commit`, ...) call
@@ -236,6 +236,21 @@ impl Indexer {
             }
         }
 
+        // What RediSearch refused when it built the index, refused here before anything is
+        // published, with its messages: the native text column takes these settings.
+        if let Some(lang) = &language
+            && !crate::index::falkordb::text::analyzer::is_supported_language(lang)
+        {
+            return Err(format!("Language is not supported: {lang}"));
+        }
+        if let Some(words) = &stopwords
+            && let Some(pos) = words.iter().find_map(|w| w.find('\0'))
+        {
+            return Err(format!(
+                "nul byte found in provided data at position: {pos}"
+            ));
+        }
+
         // For now, field_options is match against full text indexes only
         if field_options.is_some() && *index_type != IndexType::Fulltext {
             return Err("Text index options are only valid for fulltext indexes".into());
@@ -298,9 +313,9 @@ impl Indexer {
                 label_indexes.insert_field(attr.clone(), field);
             }
         }
-        // RediSearch holds only Fulltext and Vector fields; a Range field lives in the native index
-        // alone. So a Range index creates no RediSearch spec, and adds no field to one.
-        if *index_type != IndexType::Range {
+        // RediSearch holds only Vector fields; Range and Fulltext fields live in the native index
+        // alone. So neither creates a RediSearch spec, nor adds a field to one.
+        if *index_type == IndexType::Vector {
             if label_indexes.has_rs_index() {
                 // Adding fields to an existing RediSearch index. For most
                 // field types we append to the live spec, but adding a
@@ -314,7 +329,7 @@ impl Indexer {
                 if adds_vector {
                     label_indexes.recreate_index(label)?;
                 } else {
-                    label_indexes.register_fields(&new_fields, field_options.as_ref())?;
+                    label_indexes.register_fields(&new_fields)?;
                 }
             } else {
                 let effective_stopwords = stopwords
@@ -328,7 +343,7 @@ impl Indexer {
                     effective_stopwords.as_ref(),
                     effective_language.as_ref(),
                 )?;
-                label_indexes.register_fields(&new_fields, field_options.as_ref())?;
+                label_indexes.register_fields(&new_fields)?;
             }
         }
 
@@ -488,31 +503,6 @@ impl Indexer {
             return index.contains_field(field);
         }
         false
-    }
-
-    pub fn fulltext_query(
-        &self,
-        label: &ArcStr,
-        query: &str,
-    ) -> Result<ScoredIdIter, String> {
-        if let Some(index) = self.index.load().get(label) {
-            return index.fulltext_query(query);
-        }
-        Ok(IndexResultsIter::empty_scored())
-    }
-
-    /// Like [`fulltext_query`], but for *edge* indexes: yields
-    /// `(src, dst, edge_id, score)` tuples read from the 24-byte
-    /// document key plus the RediSearch relevance score.
-    pub fn fulltext_query_edges(
-        &self,
-        label: &ArcStr,
-        query: &str,
-    ) -> Result<super::ScoredEdgeTripleIter, String> {
-        if let Some(index) = self.index.load().get(label) {
-            return index.fulltext_query_edges(query);
-        }
-        Ok(super::ScoredEdgeTripleIter::empty())
     }
 
     /// Whether the index on `label` has no pending changes. A label with no
@@ -778,6 +768,18 @@ impl Indexer {
             }
             edges.clear();
         }
+    }
+
+    /// The language and stop words of `label`'s index: what its fulltext fields are analyzed
+    /// with. `None` for each one the index has not set.
+    #[must_use]
+    pub fn text_settings(
+        &self,
+        label: &ArcStr,
+    ) -> (Option<ArcStr>, Option<Vec<ArcStr>>) {
+        self.index.load().get(label).map_or((None, None), |index| {
+            (index.language().cloned(), index.stopwords().cloned())
+        })
     }
 
     #[must_use]

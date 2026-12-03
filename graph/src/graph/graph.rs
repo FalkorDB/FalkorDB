@@ -88,6 +88,7 @@ use crate::index::falkordb::{
     cch::{CchError, CchIndex, CchIndexDef},
     falkordb_index::{BuildCursor, FalkorDbIndex},
     graph_writes,
+    text::{self, TextConfig},
 };
 use crate::index::index_docs::IndexDocs;
 use crate::{
@@ -116,21 +117,22 @@ use crate::{
     threadpool::spawn,
 };
 
-/// The index fields RediSearch is fed: Fulltext and Vector. Range fields are the native index's.
+/// The index fields RediSearch is fed: Vector only. Range and Fulltext fields are the native
+/// index's (Fulltext as text columns, [`crate::index::falkordb::text`]).
 ///
 /// Every path that fills RediSearch goes through it: the per-write commits
 /// (`commit_index_kind`, `commit_edge_index_locked`), the build after `CREATE INDEX`
 /// (`populate_index`) and the build after an RDB load (`Graph::populate_indexes_sync`).
 ///
-/// It is per **field**, not per index, so a label carrying both a Range and a Fulltext index keeps
-/// the Fulltext half.
+/// It is per **field**, not per index, so a label carrying both a Fulltext and a Vector index keeps
+/// the Vector half.
 fn redisearch_fields(fields: HashMap<ArcStr, Vec<Arc<Field>>>) -> HashMap<ArcStr, Vec<Arc<Field>>> {
     fields
         .into_iter()
         .filter_map(|(key, fields)| {
             let kept: Vec<Arc<Field>> = fields
                 .into_iter()
-                .filter(|f| !matches!(f.ty, IndexType::Range))
+                .filter(|f| matches!(f.ty, IndexType::Vector))
                 .collect();
             (!kept.is_empty()).then_some((key, kept))
         })
@@ -4249,33 +4251,68 @@ impl Graph {
             })
     }
 
+    /// How `attr`'s text column on `label` analyzes and scores: the index's language and stop
+    /// words, and the field's weight, stemming and phonetic options.
+    #[must_use]
+    pub(crate) fn text_config(
+        &self,
+        entity: EntityType,
+        label: &ArcStr,
+        attr: &ArcStr,
+    ) -> Arc<TextConfig> {
+        let indexer = match entity {
+            EntityType::Node => &self.node_indexer,
+            EntityType::Relationship => &self.edge_indexer,
+        };
+        let (language, stopwords) = indexer.text_settings(label);
+        let options = indexer.get_fields(label).get(attr).and_then(|fields| {
+            fields
+                .iter()
+                .find(|f| f.ty == IndexType::Fulltext)
+                .and_then(|f| f.options().cloned())
+        });
+        let options = options.unwrap_or_default();
+        Arc::new(TextConfig::new(
+            language.as_deref(),
+            stopwords.as_deref(),
+            options.weight,
+            options.nostem,
+            options.phonetic_enabled(),
+        ))
+    }
+
     pub fn fulltext_query_nodes(
         &self,
         label: &ArcStr,
         query: &str,
     ) -> Result<impl Iterator<Item = (NodeId, f64)> + use<>, String> {
-        self.node_indexer
-            .fulltext_query(label, query)
-            .map(|r| r.map(|(id, score)| (NodeId(id), score)))
+        let hits = self
+            .falkordb_index
+            .fulltext_search(EntityType::Node, label, query)
+            .transpose()?
+            .unwrap_or_default();
+        Ok(hits.into_iter().map(|(id, score)| (NodeId(id), score)))
     }
 
     /// Execute a fulltext query against an *edge* index, yielding
     /// `(src, dst, edge_id, score)` tuples. Mirrors
-    /// [`fulltext_query_nodes`] but goes through the `edge_indexer`
-    /// and reads the 24-byte edge-index key produced by
-    /// `Document::new_edge`.
+    /// [`fulltext_query_nodes`]; an edge's endpoints come from `edge_endpoints`.
     pub fn fulltext_query_edges(
         &self,
         label: &ArcStr,
         query: &str,
     ) -> Result<impl Iterator<Item = (NodeId, NodeId, RelationshipId, f64)> + use<>, String> {
-        self.edge_indexer
-            .fulltext_query_edges(label, query)
-            .map(|r| {
-                r.map(|(src, dst, eid, score)| {
-                    (NodeId(src), NodeId(dst), RelationshipId(eid), score)
-                })
-            })
+        let hits = self
+            .falkordb_index
+            .fulltext_search(EntityType::Relationship, label, query)
+            .transpose()?
+            .unwrap_or_default();
+        let endpoints = Arc::clone(&self.edge_endpoints);
+        Ok(hits.into_iter().filter_map(move |(eid, score)| {
+            endpoints
+                .get(eid)
+                .map(|(src, dst)| (NodeId(src), NodeId(dst), RelationshipId(eid), score))
+        }))
     }
 
     /// Execute a KNN vector query against a node label's index,
@@ -4443,16 +4480,28 @@ impl Graph {
     ) {
         let mut building: Option<(i32, u64)> = None;
         for attr in &info.field_order {
-            let range = info
-                .fields
-                .get(attr)
-                .is_some_and(|fields| fields.iter().any(|f| f.ty == IndexType::Range));
-            if range
-                && let Some(read) = self.falkordb_index.building_read(entity, &info.label, attr)
-            {
-                building = Some(
-                    building.map_or((1, read), |(columns, least)| (columns + 1, least.min(read))),
-                );
+            let Some(fields) = info.fields.get(attr) else {
+                continue;
+            };
+            // A Range field's column is keyed by the attribute, a Fulltext field's by its
+            // namespaced form.
+            let keys = [
+                fields
+                    .iter()
+                    .any(|f| f.ty == IndexType::Range)
+                    .then(|| attr.clone()),
+                fields
+                    .iter()
+                    .any(|f| f.ty == IndexType::Fulltext)
+                    .then(|| text::column_attr(attr)),
+            ];
+            for key in keys.into_iter().flatten() {
+                if let Some(read) = self.falkordb_index.building_read(entity, &info.label, &key) {
+                    building = Some(
+                        building
+                            .map_or((1, read), |(columns, least)| (columns + 1, least.min(read))),
+                    );
+                }
             }
         }
         let Some((columns, least)) = building else {

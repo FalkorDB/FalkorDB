@@ -65,6 +65,17 @@ crc32fast = "1.4"
 # off, since the kind uses none of them.
 geo = { version = "0.33", default-features = false }
 stacker = "0.1.25"
+# Native fulltext (`index::falkordb::text`): tantivy supplies the analysis chain
+# (tokenizer API, lowercasing, stop words) and the Lucene query grammar the
+# RediSearch query converter targets; postings live in the native CoW index.
+# rust-stemmers supplies the Snowball stemmers: the same generation as the
+# Snowball 2.1 RediSearch bundles (tantivy's own, newer, stems some English words
+# differently). rphonetic supplies Double Metaphone for `phonetic: 'dm:*'` fields.
+tantivy = { version = "0.27", default-features = false }
+tantivy-query-grammar = "0.27"
+rphonetic = "4"
+levenshtein_automata = "0.2"
+rust-stemmers = "1.2"
 
 [build-dependencies]
 native-deps = { path = "../native-deps" }

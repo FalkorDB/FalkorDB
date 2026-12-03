@@ -508,7 +508,7 @@ mod tests {
             neighbors: vec![1, 2, 0],
         };
         assert_eq!(csr.row(0), &[1, 2]);
-        assert_eq!(csr.row(1), []);
+        assert!(csr.row(1).is_empty(), "node 1 has no neighbours");
         assert_eq!(csr.row(2), &[0]);
         assert!(std::panic::catch_unwind(|| csr.row(3).len()).is_err());
     }

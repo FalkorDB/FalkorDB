@@ -45,6 +45,22 @@ pub(super) struct Split<P: Page, const BRANCH_MAX: usize> {
 fn pack_branches<P: Page, const BRANCH_MAX: usize>(
     children: &[Node<P, BRANCH_MAX>]
 ) -> Vec<Node<P, BRANCH_MAX>> {
+    pack_branches_with(children, &[])
+}
+
+/// [`pack_branches`], with `known[i]` (where it is `Some`) a separator already known to bound
+/// `children[i]` from below: `max(children[i - 1]) < known[i] <= min(children[i])`. Only the other
+/// children's minima are computed — a string page's minimum is decoded and allocated, so repacking
+/// a wide branch for one touched child would otherwise pay that for every child.
+fn pack_branches_with<P: Page, const BRANCH_MAX: usize>(
+    children: &[Node<P, BRANCH_MAX>],
+    known: &[Option<Tuple<P::Key>>],
+) -> Vec<Node<P, BRANCH_MAX>> {
+    let sep_of = |i: usize| match known.get(i) {
+        Some(Some(sep)) => sep.clone(),
+        _ => children[i].min(),
+    };
+    let mut first = 0usize;
     // One branch per chunk of up to `BRANCH_MAX` children, so the count is known up front.
     let mut packed = Vec::with_capacity(children.len().div_ceil(BRANCH_MAX));
     let mut rest = children;
@@ -62,9 +78,10 @@ fn pack_branches<P: Page, const BRANCH_MAX: usize>(
             "pack_branches must not emit a single-child branch"
         );
         let (chunk, remaining) = rest.split_at(take);
-        // Each separator is the right child's minimum `(key, doc)` — a single B+-tree boundary point,
-        // NOT a `(min, max)` range: everything in `children[i]` is `< seps[i] == min(children[i + 1])`.
-        let seps: Vec<Tuple<P::Key>> = chunk[1..].iter().map(Node::min).collect();
+        // Each separator is a lower bound of the right child — a single B+-tree boundary point, NOT
+        // a `(min, max)` range: everything in `children[i]` is `< seps[i] <= min(children[i + 1])`.
+        let seps: Vec<Tuple<P::Key>> = (first + 1..first + take).map(sep_of).collect();
+        first += take;
         packed.push(Node::Branch(Arc::new(Branch {
             seps,
             children: chunk.to_vec(),
@@ -269,6 +286,11 @@ impl<P: Page, const BRANCH_MAX: usize> Node<P, BRANCH_MAX> {
             Self::Branch(branch) => {
                 // At least one replacement child per existing child (a touched one may split into more).
                 let mut new_children = Vec::with_capacity(branch.children.len());
+                // The separator each new child already has: the old one before an untouched child,
+                // and before a touched child's first fragment, still bounds it — the batch entries
+                // routed to the child are at or above it, and those routed left of it below it.
+                let mut known = Vec::with_capacity(branch.children.len());
+                let old_sep = |i: usize| (i > 0).then(|| branch.seps[i - 1].clone());
                 // Split the sorted `batch` across the children with a single linear sweep — a merge of the
                 // sorted batch against the sorted separators. `cursor` only ever advances, so a child that
                 // receives nothing costs one comparison, not a binary search over the whole remaining batch:
@@ -296,11 +318,15 @@ impl<P: Page, const BRANCH_MAX: usize> Node<P, BRANCH_MAX> {
                     let for_child = &batch[start..cursor];
                     if for_child.is_empty() {
                         new_children.push(child.clone()); // nothing routes here ⇒ share the page
+                        known.push(old_sep(child_idx));
                     } else {
-                        new_children.extend(child.apply_batch(for_child));
+                        for (k, fragment) in child.apply_batch(for_child).into_iter().enumerate() {
+                            new_children.push(fragment);
+                            known.push(if k == 0 { old_sep(child_idx) } else { None });
+                        }
                     }
                 }
-                pack_branches(&new_children)
+                pack_branches_with(&new_children, &known)
             }
         }
     }

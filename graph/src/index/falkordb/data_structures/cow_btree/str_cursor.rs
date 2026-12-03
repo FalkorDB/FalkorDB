@@ -102,23 +102,33 @@ impl<const BRANCH_MAX: usize> StrRange<BRANCH_MAX> {
         page: StrLeaf,
     ) {
         let h = Header::read(&page.blob);
+        // Keep the string buffer: a seeking reader enters many pages.
+        let mut key = std::mem::take(&mut self.at.key);
+        key.clear();
         self.at = PagePos {
             pos: h.data(),
             groups_left: h.groups,
+            key,
             ..PagePos::default()
         };
         self.page = Some(page);
     }
 
-    /// Move the cursor, just entered into a page, to the last restart whose string comes before
-    /// `lo`: the strings from there to the first one at or after `lo` are fewer than a restart
-    /// interval.
+    /// Move the cursor to the last restart of its page whose string comes before `lo`, when that
+    /// restart is ahead of it: the strings from there to the first one at or after `lo` are fewer
+    /// than a restart interval. A cursor already past that restart stays, nearer still.
     fn seek_restart(
         &mut self,
         before_lo: impl Fn(&[u8]) -> bool,
     ) {
         let blob = &self.page.as_ref().expect("a cursor in a page").blob;
         let h = Header::read(blob);
+        // A target before the restart after the cursor is nearer by decoding on: one comparison
+        // rather than the search. (The restart of the group the cursor is in may lie behind it.)
+        let next = (h.groups - self.at.groups_left) / RESTART_EVERY + 1;
+        if self.at.pos > h.data() && next < h.restarts() && !before_lo(restart_key(blob, h, next)) {
+            return;
+        }
         // The restarts whose string comes before `lo` are a prefix of them.
         let (mut lo, mut hi) = (0, h.restarts());
         while lo < hi {
@@ -131,9 +141,13 @@ impl<const BRANCH_MAX: usize> StrRange<BRANCH_MAX> {
         }
         if lo > 1 {
             let r = lo - 1;
-            self.at.pos = h.data() + Header::restart_offset(blob, r);
-            self.at.groups_left = h.groups - r * RESTART_EVERY;
-            self.at.key.clear();
+            let pos = h.data() + Header::restart_offset(blob, r);
+            if pos > self.at.pos {
+                self.at.pos = pos;
+                self.at.groups_left = h.groups - r * RESTART_EVERY;
+                self.at.docs_left = 0;
+                self.at.key.clear();
+            }
         }
     }
 
@@ -172,7 +186,15 @@ impl<const BRANCH_MAX: usize> StrRange<BRANCH_MAX> {
         let at = &mut self.at;
         let head = read_group_head(blob, &mut at.pos);
         at.key.truncate(head.shared);
-        at.key.extend_from_slice(&blob[head.suffix]);
+        let suffix = &blob[head.suffix];
+        if suffix.len() <= 16 {
+            // A short suffix (most are) copies faster byte by byte than through a `memcpy` call.
+            for &b in suffix {
+                at.key.push(b);
+            }
+        } else {
+            at.key.extend_from_slice(suffix);
+        }
         at.docs_left = head.docs;
         at.prev_doc = 0;
         at.groups_left -= 1;
@@ -187,6 +209,209 @@ impl<const BRANCH_MAX: usize> StrRange<BRANCH_MAX> {
         }
         self.at.docs_left = 0;
         self.load_group()
+    }
+
+    /// The string of the tuple [`next`](Iterator::next) last yielded: a doc's own key, for a
+    /// reader that keeps data in the key (the text kind keeps a term's frequencies there).
+    #[must_use]
+    pub fn current_key(&self) -> &[u8] {
+        &self.at.key
+    }
+
+    /// Skip the docs left under the current string: the next [`next`](Iterator::next) yields the
+    /// first doc of the string after it. Lets a reader walk the distinct strings of a range (the
+    /// text kind's fuzzy match tests each term once) without decoding every doc.
+    pub fn skip_current_group(&mut self) {
+        if let Some(page) = self.page.as_ref() {
+            for _ in 0..self.at.docs_left {
+                get_varint(&page.blob, &mut self.at.pos);
+            }
+        }
+        self.at.docs_left = 0;
+    }
+
+    /// Move forward to the first tuple whose string is at or after `lo`, as a new cursor from `lo`
+    /// would start, but reusing this one: only the levels below where `lo` leaves the current path
+    /// are descended again, and a `lo` in the current page does not leave it. `lo` must come after
+    /// the current string. Bytes, not a string: a bound need not be valid UTF-8.
+    pub fn seek(
+        &mut self,
+        lo: &[u8],
+    ) {
+        self.seek_tuple(lo, 0);
+    }
+
+    /// [`seek`](Self::seek) to the first tuple at or after `(lo, doc)`: within string `lo`, past
+    /// its docs below `doc`. `(lo, doc)` must come after the current tuple.
+    pub fn seek_tuple(
+        &mut self,
+        lo: &[u8],
+        doc: u64,
+    ) {
+        if self.done {
+            return;
+        }
+        let child_for = |branch: &Branch<StrLeaf, BRANCH_MAX>| {
+            branch
+                .seps
+                .partition_point(|(k, d)| (k.as_bytes(), *d) <= (lo, doc))
+        };
+        // The target comes after the current tuple, so it is in the current page when it comes
+        // before the page's right separator: no level needs checking.
+        let in_page = self.path.last().is_none_or(|(branch, c)| {
+            branch
+                .seps
+                .get(*c)
+                .is_some_and(|(k, d)| (lo, doc) < (k.as_bytes(), *d))
+        });
+        if in_page && doc > 0 && self.at.docs_left > 0 && self.at.key == lo {
+            // Already in `lo`'s group and the target is ahead in it or past it: skip forward
+            // from here rather than decode the group again from its start.
+            self.skip_docs_below(doc);
+            return;
+        }
+        let leaves = if in_page {
+            None
+        } else {
+            self.path
+                .iter()
+                .position(|(branch, c)| child_for(branch) != *c)
+        };
+        match leaves {
+            // In the page: decode on from where the cursor is, or from a restart ahead of it.
+            None => {}
+            Some(level) => {
+                self.path.truncate(level + 1);
+                let (branch, c) = self.path.last_mut().expect("a level");
+                *c = child_for(branch);
+                let mut node = branch.children[*c].clone();
+                loop {
+                    match node {
+                        Node::Leaf(page) => {
+                            self.enter(page);
+                            break;
+                        }
+                        Node::Branch(branch) => {
+                            let c = child_for(&branch);
+                            let child = branch.children[c].clone();
+                            self.path.push((branch, c));
+                            node = child;
+                        }
+                    }
+                }
+            }
+        }
+        let before_lo = |key: &[u8]| key < lo;
+        self.seek_restart(before_lo);
+        // A group at or after `lo` with docs left is where the target is (or is past it);
+        // otherwise the rest of the current group, if any, is before it.
+        if self.at.docs_left == 0 || before_lo(&self.at.key) {
+            if !self.skip_group() {
+                self.done = true;
+                return;
+            }
+            while before_lo(&self.at.key) {
+                if !self.skip_group() {
+                    self.done = true;
+                    return;
+                }
+            }
+        }
+        if doc > 0 && self.at.key == lo {
+            self.skip_docs_below(doc);
+        } else if self.past_hi() {
+            self.done = true;
+        }
+    }
+
+    /// Past the current group's docs below `doc`, leaving the first one at or above it unread.
+    /// The page holds every doc of the group's string below the next page's separator, so if
+    /// none here is at or above `doc`, the next group (or page) starts after the target.
+    fn skip_docs_below(
+        &mut self,
+        doc: u64,
+    ) {
+        let blob = &self.page.as_ref().expect("a cursor in a page").blob;
+        while self.at.docs_left > 0 {
+            let mut pos = self.at.pos;
+            let d = self.at.prev_doc + get_varint(blob, &mut pos);
+            if d >= doc {
+                break;
+            }
+            (self.at.pos, self.at.prev_doc) = (pos, d);
+            self.at.docs_left -= 1;
+        }
+        if self.at.docs_left == 0 && !self.load_group() {
+            self.done = true;
+            return;
+        }
+        if self.past_hi() {
+            self.done = true;
+        }
+    }
+
+    /// Whether the next tuple's string is `key`: the cursor is in `key`'s run with docs of it
+    /// left to read.
+    #[must_use]
+    pub fn at_key(
+        &self,
+        key: &[u8],
+    ) -> bool {
+        !self.done && self.at.docs_left > 0 && self.at.key == key
+    }
+
+    /// The docs of the current string not yet read, through `f`, in order: the rest of its run,
+    /// across pages. Strings are compared only where a page's group of it ends, not per doc. Leaves
+    /// the cursor at the next string's first tuple, unread.
+    pub fn drain_run(
+        &mut self,
+        mut f: impl FnMut(u64),
+    ) {
+        if self.done {
+            return;
+        }
+        let run = self.at.key.clone();
+        loop {
+            let blob = &self.page.as_ref().expect("a cursor in a page").blob;
+            while self.at.docs_left > 0 {
+                self.at.prev_doc += get_varint(blob, &mut self.at.pos);
+                self.at.docs_left -= 1;
+                f(self.at.prev_doc);
+            }
+            if !self.load_group() {
+                self.done = true;
+                return;
+            }
+            if self.at.key != run {
+                self.done = self.past_hi();
+                return;
+            }
+        }
+    }
+
+    /// How many docs of the current string are not yet read, the rest of its run, counted from
+    /// the page headers its run spans: no doc is decoded. Spends the cursor.
+    #[must_use]
+    pub fn count_run(mut self) -> usize {
+        if self.done {
+            return 0;
+        }
+        let mut n = self.at.docs_left;
+        let run = std::mem::take(&mut self.at.key);
+        // A run that is not its page's last group ends in that page; one that is may go on as the
+        // next page's first group.
+        while self.at.groups_left == 0 && self.next_page() {
+            let blob = &self.page.as_ref().expect("a cursor in a page").blob;
+            let head = read_group_head(blob, &mut self.at.pos);
+            // A page's first group is a restart: its string is stored whole.
+            if blob[head.suffix] != run[..] {
+                break;
+            }
+            n += head.docs;
+            self.at.groups_left -= 1;
+            self.at.pos = blob.len(); // nothing more of this page is read
+        }
+        n
     }
 
     fn past_hi(&self) -> bool {
@@ -462,6 +687,48 @@ mod tests {
                 let hi = bound(&mut rng, k);
                 let got: Vec<u64> = tree.range(&lo, hi.clone()).collect();
                 assert_eq!(got, model_range(&model, &lo, &hi), "round {round}");
+            }
+            // A cursor seeking forward reads as a fresh one from the same bound.
+            let mut cur = tree.range(&Bound::Unbounded, Bound::Unbounded);
+            for _ in 0..10 {
+                for _ in 0..rng.random_range(0..5) {
+                    cur.next();
+                }
+                let k = key(rng.random_range(0..5000));
+                if k.as_bytes() <= cur.current_key() {
+                    continue;
+                }
+                let doc = rng.random_range(0..50_000);
+                cur.seek_tuple(k.as_bytes(), doc);
+                let want: Vec<u64> = model
+                    .range((k.clone(), doc)..)
+                    .take(30)
+                    .map(|(_, d)| *d)
+                    .collect();
+                let got: Vec<u64> = cur.by_ref().take(30).collect();
+                assert_eq!(got, want, "round {round} seek ({k}, {doc})");
+            }
+            // A string's run, drained and counted, is its docs.
+            for k in [key(3), key(rng.random_range(0..5000))] {
+                let want: Vec<u64> = model
+                    .iter()
+                    .filter(|(mk, _)| *mk == k)
+                    .map(|(_, d)| *d)
+                    .collect();
+                let lo = Bound::Included(ArcStr::from(k.as_str()));
+                let mut cur = tree.range(&lo, Bound::Unbounded);
+                let mut got = Vec::new();
+                if cur.at_key(k.as_bytes()) {
+                    cur.drain_run(|d| got.push(d));
+                }
+                assert_eq!(got, want, "round {round} drain {k}");
+                let cur = tree.range(&lo, Bound::Unbounded);
+                let n = if cur.at_key(k.as_bytes()) {
+                    cur.count_run()
+                } else {
+                    0
+                };
+                assert_eq!(n, want.len(), "round {round} count {k}");
             }
             let k = key(rng.random_range(0..5000));
             let want: Vec<u64> = model

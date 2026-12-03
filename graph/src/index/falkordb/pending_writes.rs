@@ -16,6 +16,7 @@ use crate::{entity_type::EntityType, runtime::value::Value};
 
 use super::encode::{ColumnKey, KeyKind};
 use super::falkordb_index::{FalkorDbIndex, IndexKey};
+use super::text;
 use super::tuples::EncodedTuples;
 
 /// Per column, its staged changes in the order they were made.
@@ -104,6 +105,16 @@ impl IndexChanges {
                 IndexWrite { key, id, kind, add },
             ));
         });
+        // The attribute's text column, if it has one, under its own key.
+        if index.has_text_columns() && matches!(value, Value::String(_)) {
+            let text_attr = text::column_attr(attr);
+            index.for_each_stored_key(self.entity, label, &text_attr, value, |kind, key| {
+                changes.push((
+                    (label.clone(), text_attr.clone()),
+                    IndexWrite { key, id, kind, add },
+                ));
+            });
+        }
     }
 }
 
