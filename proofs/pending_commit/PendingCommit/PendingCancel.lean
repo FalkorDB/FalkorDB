@@ -46,20 +46,33 @@ structure RegSpec {Gr : Type} (types freeN freeR : Gr → List Nat) (regT : Gr �
 def KeepsTypes {Gr : Type} (types : Gr → List Nat) (cancel : Gr → Nat → Option Gr) : Prop :=
   ∀ g id g', cancel g id = some g' → ∀ y ∈ types g, y ∈ types g'
 
-/-- `remove_pending_relationships_for_node` (:902): the second loop (:925-955),
-each iteration the `Pending` removals (`rmStep`) then
-`g.cancel_relationship_id(rel_id)?` (:947) then, since #3641, `g.get_type_id_mut(&type_name)`
-(:974; the result is discarded: `regT`). -/
+/-- The type names of a collected list. -/
+def Tys (L : List ((Nat × Nat × Nat) × Nat)) : List Nat := L.map (·.2)
+
+/-- `remove_pending_relationships_for_node`: one iteration of the second loop,
+the `Pending` removals (`rmStep`) then
+`g.cancel_relationship_id(rel_id)?` then, since #3641, `g.get_type_id_mut(&type_name)`
+(the result is discarded: `regT`). -/
 def rmStepG {Gr : Type} (cancelR : Gr → Nat → Option Gr) (regT : Gr → Nat → Gr) (pg : P × Gr)
     (x : (Nat × Nat × Nat) × Nat) : Option (P × Gr) :=
   (cancelR pg.2 x.1.1).map (fun g' => (rmStep pg.1 x, regT g' x.2))
 
-def removeRelsG {Gr : Type} (cancelR : Gr → Nat → Option Gr) (regT : Gr → Nat → Gr) (p : P) (g : Gr)
-    (id : Nat) : Option (P × Gr) :=
-  (collect p id).foldlM (rmStepG cancelR regT) (p, g)
+/-- `remove_pending_relationships_for_node`: since #3967 the cascaded edges' type names are first
+checked as a group, `g.relationship_types_fit(..)?` (`fit`: `true` = `Ok`), before anything is
+undone; then the loop. -/
+def removeRelsG {Gr : Type} (fit : Gr → List Nat → Bool) (cancelR : Gr → Nat → Option Gr)
+    (regT : Gr → Nat → Gr) (p : P) (g : Gr) (id : Nat) : Option (P × Gr) :=
+  if fit g (Tys (collect p id)) then (collect p id).foldlM (rmStepG cancelR regT) (p, g) else none
 
-/-- The type names of a collected list. -/
-def Tys (L : List ((Nat × Nat × Nat) × Nat)) : List Nat := L.map (·.2)
+/-- A successful `removeRelsG` passed the type check and ran the loop. -/
+theorem removeRelsG_foldlM {Gr : Type} {fit : Gr → List Nat → Bool} {cancelR : Gr → Nat → Option Gr}
+    {regT : Gr → Nat → Gr} {p : P} {g : Gr} {id : Nat} {r : P × Gr}
+    (h : removeRelsG fit cancelR regT p g id = some r) :
+    (collect p id).foldlM (rmStepG cancelR regT) (p, g) = some r := by
+  unfold removeRelsG at h
+  split at h
+  · exact h
+  · cases h
 
 theorem foldlM_rmStepG {Gr : Type} (types freeN freeR : Gr → List Nat) (cancelR : Gr → Nat → Option Gr)
     (regT : Gr → Nat → Gr) (hc : CancelSpec freeR freeN cancelR) (hg : RegSpec types freeN freeR regT)
@@ -104,13 +117,15 @@ theorem foldl_rmStep_taken : ∀ (L : List ((Nat × Nat × Nat) × Nat)) (p : P)
 `removeRels`, every cascaded relationship id is free in the graph's
 relationship space (and nothing free in either space is lost), and (#3641) every cascaded edge's
 type is registered in the graph. -/
-theorem removeRelsG_spec {Gr : Type} (types freeN freeR : Gr → List Nat) (cancelR : Gr → Nat → Option Gr)
+theorem removeRelsG_spec {Gr : Type} (types freeN freeR : Gr → List Nat) (fit : Gr → List Nat → Bool)
+    (cancelR : Gr → Nat → Option Gr)
     (regT : Gr → Nat → Gr) (hc : CancelSpec freeR freeN cancelR) (hg : RegSpec types freeN freeR regT)
     (hk : KeepsTypes types cancelR) (p : P) (g : Gr) (id : Nat) (p' : P) (g' : Gr)
-    (h : removeRelsG cancelR regT p g id = some (p', g')) :
+    (h : removeRelsG fit cancelR regT p g id = some (p', g')) :
     p' = removeRels p id ∧ (∀ r ∈ Rids (collect p id), r ∈ freeR g' ∧ r ∉ p'.taken) ∧
     (∀ x ∈ freeR g, x ∈ freeR g') ∧ (∀ x ∈ freeN g, x ∈ freeN g') ∧
     (∀ t ∈ Tys (collect p id), t ∈ types g') := by
+  replace h := removeRelsG_foldlM h
   obtain ⟨e1, e2, e3, e4, e5, -⟩ := foldlM_rmStepG types freeN freeR cancelR regT hc hg hk _ p g p' g' h
   refine ⟨e1, fun r hr => ⟨e2 r hr, ?_⟩, e3, e4, e5⟩
   rw [e1]; rw [foldl_rmStep_taken]
@@ -132,12 +147,19 @@ def takeAttrs (p : P) (id : Nat) : P :=
   | none => { p with existN := frem p.existN id,
                      cancelledP := p.cancelledP + countSet ((fget p.existN id).getD []) }
 
+/-- **#3967: a cascade whose types do not fit is refused before anything is undone** (the graph
+and `Pending` are left as they were: nothing is returned but the refusal). -/
+theorem removeRelsG_type_refused {Gr : Type} (fit : Gr → List Nat → Bool) (cancelR : Gr → Nat → Option Gr)
+    (regT : Gr → Nat → Gr) (p : P) (g : Gr) (id : Nat) (h : fit g (Tys (collect p id)) = false) :
+    removeRelsG fit cancelR regT p g id = none := by
+  simp [removeRelsG, h]
+
 /-- `delete_pending_node` (pending.rs), its effect on `Pending` and the graph: `dropNode`, the
 staged attrs taken and counted (`takeAttrs`), `remove_pending_relationships_for_node(id, g)?`,
 `cancelled_nodes.insert(id)`, `g.cancel_node_id(id)?`. -/
-def deletePendingNode {Gr : Type} (cancelN cancelR : Gr → Nat → Option Gr) (regT : Gr → Nat → Gr)
+def deletePendingNode {Gr : Type} (fit : Gr → List Nat → Bool) (cancelN cancelR : Gr → Nat → Option Gr) (regT : Gr → Nat → Gr)
     (p : P) (g : Gr) (id : Nat) : Option (P × Gr) :=
-  match removeRelsG cancelR regT (takeAttrs (dropNode p id) id) g id with
+  match removeRelsG fit cancelR regT (takeAttrs (dropNode p id) id) g id with
   | none => none
   | some (p3, g3) =>
     let p4 : P := { p3 with cancelledN := sins p3.cancelledN id }
@@ -156,12 +178,12 @@ is recorded as cancelled, its id is free in the graph's node space, every
 cascaded relationship id is free in its relationship space and no longer `taken`
 — the unwind is never half-done — and nothing free in either space is lost. Since #3641 every
 cascaded edge's type is also registered in the graph (`hty`: the node cancel drops no type). -/
-theorem deletePendingNode_spec {Gr : Type} (types freeN freeR : Gr → List Nat)
+theorem deletePendingNode_spec {Gr : Type} (types freeN freeR : Gr → List Nat) (fit : Gr → List Nat → Bool)
     (cancelN cancelR : Gr → Nat → Option Gr) (regT : Gr → Nat → Gr)
     (hn : CancelSpec freeN freeR cancelN) (hr : CancelSpec freeR freeN cancelR)
     (hg : RegSpec types freeN freeR regT) (hkr : KeepsTypes types cancelR)
     (hty : KeepsTypes types cancelN) (p : P) (g : Gr) (id : Nat)
-    (p' : P) (g' : Gr) (h : deletePendingNode cancelN cancelR regT p g id = some (p', g')) :
+    (p' : P) (g' : Gr) (h : deletePendingNode fit cancelN cancelR regT p g id = some (p', g')) :
     id ∉ p'.created ∧ id ∈ p'.cancelledN ∧ id ∈ freeN g' ∧
     (∀ r ∈ Rids (collect p id), r ∈ freeR g' ∧ r ∉ p'.taken) ∧
     (∀ x ∈ freeN g, x ∈ freeN g') ∧ (∀ x ∈ freeR g, x ∈ freeR g') ∧
@@ -176,7 +198,7 @@ theorem deletePendingNode_spec {Gr : Type} (types freeN freeR : Gr → List Nat)
     | some g4 =>
       simp only [hcn, Option.map_some, Option.some.injEq, Prod.mk.injEq] at h
       obtain ⟨rfl, rfl⟩ := h
-      obtain ⟨e1, e2, e3, e4, e5⟩ := removeRelsG_spec types freeN freeR cancelR regT hr hg hkr _ g id p3 g3 hrm
+      obtain ⟨e1, e2, e3, e4, e5⟩ := removeRelsG_spec types freeN freeR fit cancelR regT hr hg hkr _ g id p3 g3 hrm
       obtain ⟨c1, c2, c3⟩ := hn.ok _ _ _ hcn
       have hcol : ∀ q : P, q.relsByType = p.relsByType → collect q id = collect p id :=
         fun q hq => collect_congr q p hq id
@@ -190,12 +212,12 @@ theorem deletePendingNode_spec {Gr : Type} (types freeN freeR : Gr → List Nat)
       simp only [e1, hcr, List.mem_filter]; simp
 
 /-- **`deletePendingNode_refused`**: a refused node cancel fails the unwind. -/
-theorem deletePendingNode_refused {Gr : Type} (cancelN cancelR : Gr → Nat → Option Gr) (regT : Gr → Nat → Gr)
+theorem deletePendingNode_refused {Gr : Type} (fit : Gr → List Nat → Bool) (cancelN cancelR : Gr → Nat → Option Gr) (regT : Gr → Nat → Gr)
     (p : P) (g : Gr)
     (id : Nat) (p3 : P) (g3 : Gr)
-    (hrm : removeRelsG cancelR regT (takeAttrs (dropNode p id) id) g id = some (p3, g3))
+    (hrm : removeRelsG fit cancelR regT (takeAttrs (dropNode p id) id) g id = some (p3, g3))
     (hcn : cancelN g3 id = none) :
-    deletePendingNode cancelN cancelR regT p g id = none := by
+    deletePendingNode fit cancelN cancelR regT p g id = none := by
   unfold deletePendingNode; rw [hrm]; simp [hcn]
 
 /-! ## `cancelled_properties` (#3030) -/
@@ -283,10 +305,10 @@ exactly the `count_set` of the node's staged attrs plus that of every cascaded e
 (`relProps`), i.e. what `import_attrs` would have counted for them (`countSet_eq_import`), and
 records the node as cancelled — so commit, which adds `cancelled_properties` to `properties_set`
 (`PC.commit_spec`), counts the properties of an entity created and deleted in one segment. -/
-theorem deletePendingNode_cancelledP {Gr : Type} (cancelN cancelR : Gr → Nat → Option Gr)
+theorem deletePendingNode_cancelledP {Gr : Type} (fit : Gr → List Nat → Bool) (cancelN cancelR : Gr → Nat → Option Gr)
     (regT : Gr → Nat → Gr) (p : P) (hinv : RelInv p) (hk : (p.relsByType.map (·.1)).Nodup)
     (g : Gr) (id : Nat) (p' : P) (g' : Gr)
-    (h : deletePendingNode cancelN cancelR regT p g id = some (p', g')) :
+    (h : deletePendingNode fit cancelN cancelR regT p g id = some (p', g')) :
     p'.cancelledP = p.cancelledP + countSet (nodeAttrs p id) + ((collect p id).map (relProps p)).sum ∧
       id ∈ p'.cancelledN := by
   unfold deletePendingNode at h
@@ -298,7 +320,7 @@ theorem deletePendingNode_cancelledP {Gr : Type} (cancelN cancelR : Gr → Nat �
     | some g4 =>
       simp only [hcn, Option.map_some, Option.some.injEq, Prod.mk.injEq] at h
       obtain ⟨rfl, rfl⟩ := h
-      have hp3 := foldlM_rmStepG_pure cancelR regT _ _ _ _ _ hrm
+      have hp3 := foldlM_rmStepG_pure cancelR regT _ _ _ _ _ (removeRelsG_foldlM hrm)
       have hq : (takeAttrs (dropNode p id) id).relsByType = p.relsByType ∧
           (takeAttrs (dropNode p id) id).newR = p.newR ∧
           (takeAttrs (dropNode p id) id).cancelledP = p.cancelledP + countSet (nodeAttrs p id) := by

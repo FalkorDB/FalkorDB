@@ -26,6 +26,8 @@ their `sel` agree on every node of the graph.
 | `trySingle`                | `try_single_filter_scan` + `try_in_filter_scan` (+ `bare_property_of`) + `extract_attribute_and_expression_from_filter`, `utilize_index.rs` |
 | `mergeRange`               | `merge_range_queries`, `utilize_index.rs` |
 | `tryPushdown`              | `try_filter_pushdown`, `utilize_index.rs` |
+| `canSeek`                  | `can_seek_index`, `utilize_index.rs` |
+| `seekLabel`                | `seek_index_label`, `utilize_index.rs` |
 | `utilize`                  | `apply_filter_pushdown` + `try_index_rewrite`, `utilize_index.rs` |
 | `Plan.idxScan` sel         | `NodeByIndexScanOp::next` (index or label-scan fallback, then extra labels), `node_by_index_scan.rs` |
 -/
@@ -299,6 +301,9 @@ inductive A
   | cmp (op : Op) (l r : T)
   | inn (l : T) (r : R)
   | opq (id : Nat)              -- any conjunct the pass cannot index (e.g. `n.k > 0` on an unindexed key)
+  /-- an `OR` conjunct of an `AND` (`ExprIR::Or`), which the AND branch may serve from the index
+  since #4101 (`served_disjunction`); everywhere else it is a conjunct the pass cannot index -/
+  | disj (as : List A)
   deriving Repr
 
 inductive F | atom (a : A) | and (as : List A) | or (as : List A)
@@ -317,6 +322,7 @@ def evalT (n : Node) : T → V
 
 def inList (x : V) (ys : List V) : Bool := ys.any (fun y => eq3 x y == some true)
 
+mutual
 def evalA (opq : Nat → Node → Bool) (n : Node) : A → Bool
   | .cmp op l r => op.holds (evalT n l) (evalT n r)
   | .inn l (.list ts) => inList (evalT n l) (ts.map (evalT n))
@@ -324,6 +330,22 @@ def evalA (opq : Nat → Node → Bool) (n : Node) : A → Bool
     | .arr xs => inList (evalT n l) (xs.map P.toV)
     | _ => false
   | .opq i => opq i n
+  | .disj as => evalAs opq n as
+/-- The disjuncts of an `OR` conjunct. -/
+def evalAs (opq : Nat → Node → Bool) (n : Node) : List A → Bool
+  | [] => false
+  | a :: as => evalA opq n a || evalAs opq n as
+end
+
+theorem evalAs_eq (opq : Nat → Node → Bool) (n : Node) (as : List A) :
+    evalAs opq n as = as.any (evalA opq n) := by
+  induction as with
+  | nil => rfl
+  | cons a as ih => simp [evalAs, ih]
+
+theorem evalA_disj (opq : Nat → Node → Bool) (n : Node) (as : List A) :
+    evalA opq n (.disj as) = as.any (evalA opq n) := by
+  simp [evalA, evalAs_eq]
 
 def evalF (opq : Nat → Node → Bool) (n : Node) : F → Bool
   | .atom a => evalA opq n a
@@ -370,10 +392,25 @@ def nonIdxR : R → Bool
   | .list _ => true
   | .term t => nonIdxT t
 
+mutual
+/-- `needs_post_filter` walks the whole conjunct, an `OR` conjunct's disjuncts included. -/
 def nonIdxA : A → Bool
   | .cmp _ l r => nonIdxT l || nonIdxT r
   | .inn l r => nonIdxT l || nonIdxR r
   | .opq _ => false
+  | .disj as => nonIdxAs as
+def nonIdxAs : List A → Bool
+  | [] => false
+  | a :: as => nonIdxA a || nonIdxAs as
+end
+
+theorem nonIdxAs_eq (as : List A) : nonIdxAs as = as.any nonIdxA := by
+  induction as with
+  | nil => rfl
+  | cons a as ih => simp [nonIdxAs, ih]
+
+theorem nonIdxA_disj (as : List A) : nonIdxA (.disj as) = as.any nonIdxA := by
+  simp [nonIdxA, nonIdxAs_eq]
 
 def scalarLit : T → Bool
   | .lit (.i x) => !lossy x
@@ -448,6 +485,7 @@ def trySingle (idx : Nat → List Nat) (ls : List Nat) : A → Option (Nat × IQ
       | _ => none
     | _, _ => none
   | .opq _ => none
+  | .disj _ => none              -- an `OR` is not a comparison
 
 /-- `merge_range_queries` (`utilize_index.rs`). -/
 def mergeRange : IQ → IQ → IQ
@@ -475,29 +513,81 @@ def isArrayContains : A → Bool
   | .inn l r => !hasT l && hasR r
   | _ => false
 
-/-- The AND branch of `try_filter_pushdown` (`utilize_index.rs`). A pushed
-array-contains conjunct also stays among the leftovers, as it does on its own. -/
-def pushAnd (idx : Nat → List Nat) (ls : List Nat) :
-    List A → Option (Nat × IQ) → List A → Option (Nat × IQ) × List A
-  | [], m, rem => (m, rem)
-  | a :: as, m, rem =>
-    match trySingle idx ls a with
-    | some (L, q) =>
-      pushAnd idx ls as (mergeInto m L q) (if isArrayContains a then rem ++ [a] else rem)
-    | none => pushAnd idx ls as m (rem ++ [a])
-
-/-- The OR branch: every disjunct must convert (`utilize_index.rs`). -/
+/-- The OR branch: every disjunct must convert, and (since #4101) all on one label, the
+first disjunct's (`utilize_index.rs`, `Some(first) if *first != label => return None`). -/
 def pushOr (idx : Nat → List Nat) (ls : List Nat) : List A → Option (Option Nat × List IQ)
   | [] => some (none, [])
   | a :: as => match trySingle idx ls a, pushOr idx ls as with
-    | some (L, q), some (_, qs) => some (some L, q :: qs)   -- label of the first disjunct
+    | some (L, q), some (lab, qs) =>
+      if lab.all (· == L) then some (some L, q :: qs) else none
     | _, _ => none
+
+/-- The attribute an index query branch reads (`served_disjunction`'s `attribute`). -/
+def iqKey : IQ → Option Nat
+  | .eq k _ | .range k _ _ _ _ | .inList k _ | .contains k _ => some k
+  | .and _ | .or _ => none
+
+/-- `served_disjunction` (`utilize_index.rs`, #4101): the index query for an `OR` conjunct of an
+AND, `try_filter_pushdown` of the OR itself, only when no disjunct is an array-contains and every
+disjunct's query reads one attribute. -/
+def servedDisj (idx : Nat → List Nat) (ls : List Nat) (bs : List A) : Option (Nat × IQ) :=
+  if bs.any isArrayContains then none else
+  match pushOr idx ls bs with
+  | some (some L, q :: qs) =>
+    match iqKey q with
+    | some k => if (q :: qs).all (fun q' => iqKey q' == some k) then some (L, .or (q :: qs)) else none
+    | none => none
+  | _ => none
+
+def isDisj : A → Bool
+  | .disj _ => true
+  | _ => false
+
+/-- The scan one conjunct of an AND contributes, given the query merged so far: an `OR`
+conjunct joins only the label already chosen (`utilize_index.rs`, `.filter(|(label, _)| ..)`). -/
+def conjScan (idx : Nat → List Nat) (ls : List Nat) (m : Option (Nat × IQ)) : A → Option (Nat × IQ)
+  | .disj bs =>
+    match servedDisj idx ls bs with
+    | some (L, q) =>
+      if (match m with | none => true | some (L0, _) => L0 == L) then some (L, q) else none
+    | none => none
+  | a => trySingle idx ls a
+
+/-- The AND branch of `try_filter_pushdown` (`utilize_index.rs`), over the conjuncts tagged with
+their position. A pushed array-contains conjunct also stays among the leftovers, as it does on
+its own. -/
+def pushAnd (idx : Nat → List Nat) (ls : List Nat) :
+    List (Nat × A) → Option (Nat × IQ) → List (Nat × A) → Option (Nat × IQ) × List (Nat × A)
+  | [], m, rem => (m, rem)
+  | (i, a) :: as, m, rem =>
+    match conjScan idx ls m a with
+    | some (L, q) =>
+      pushAnd idx ls as (mergeInto m L q) (if isArrayContains a then rem ++ [(i, a)] else rem)
+    | none => pushAnd idx ls as m (rem ++ [(i, a)])
+
+/-- `.enumerate()`. -/
+def tagged : Nat → List A → List (Nat × A)
+  | _, [] => []
+  | i, a :: as => (i, a) :: tagged (i + 1) as
+
+/-- `sort_by_key(|(_, c)| matches!(c, Or))`, a stable sort: the `OR` conjuncts last. -/
+def orsLast (ps : List (Nat × A)) : List (Nat × A) :=
+  ps.filter (fun p => !isDisj p.2) ++ ps.filter (fun p => isDisj p.2)
+
+def insPos (p : Nat × A) : List (Nat × A) → List (Nat × A)
+  | [] => [p]
+  | q :: qs => if p.1 ≤ q.1 then p :: q :: qs else q :: insPos p qs
+
+/-- `remaining.sort_by_key(|(position, _)| *position)` (positions are distinct). -/
+def sortPos : List (Nat × A) → List (Nat × A)
+  | [] => []
+  | p :: ps => insPos p (sortPos ps)
 
 /-- `try_filter_pushdown` (`utilize_index.rs`). -/
 def tryPushdown (idx : Nat → List Nat) (ls : List Nat) : F → Option (Nat × IQ × List A)
   | .and as =>
-    match pushAnd idx ls as none [] with
-    | (some (L, q), rem) => some (L, q, rem)
+    match pushAnd idx ls (orsLast (tagged 0 as)) none [] with
+    | (some (L, q), rem) => some (L, q, (sortPos rem).map Prod.snd)
     | (none, _) => none
   | .or as =>
     match pushOr idx ls as with
@@ -507,6 +597,101 @@ def tryPushdown (idx : Nat → List Nat) (ls : List Nat) : F → Option (Nat × 
     match trySingle idx ls a with
     | some (L, q) => some (L, q, if isArrayContains a then [a] else [])
     | none => none
+
+/-- `can_seek_index` (`utilize_index.rs`, #3889): `try_filter_pushdown(..).is_some()`. -/
+def canSeek (idx : Nat → List Nat) (ls : List Nat) (f : F) : Bool := (tryPushdown idx ls f).isSome
+
+/-- **PROVEN**: `can_seek_index` holds exactly when `try_filter_pushdown` yields a rewrite. -/
+theorem canSeek_iff (idx : Nat → List Nat) (ls : List Nat) (f : F) :
+    canSeek idx ls f = true ↔ ∃ r, tryPushdown idx ls f = some r := by
+  unfold canSeek; cases tryPushdown idx ls f <;> simp
+
+/-- `seek_index_label` (`utilize_index.rs`, #3889): the label `try_filter_pushdown`
+serves `f` from; for an OR, every disjunct's label, which must all be the same
+(`labels.next()??`: an empty OR has none). -/
+def seekLabel (idx : Nat → List Nat) (ls : List Nat) : F → Option Nat
+  | .or as =>
+    match as.map (fun a => (tryPushdown idx ls (.atom a)).map (·.1)) with
+    | [] => none
+    | first :: rest =>
+      match first with
+      | some L => if rest.all (· == some L) then some L else none
+      | none => none
+  | f => (tryPushdown idx ls f).map (·.1)
+
+private theorem tp_atom_label {idx : Nat → List Nat} {ls : List Nat} {a : A} {L : Nat}
+    (h : (tryPushdown idx ls (.atom a)).map (·.1) = some L) :
+    ∃ q, trySingle idx ls a = some (L, q) := by
+  simp only [tryPushdown] at h
+  cases hs : trySingle idx ls a with
+  | none => simp [hs] at h
+  | some r => obtain ⟨L', q⟩ := r; simp [hs] at h; exact ⟨q, by rw [h]⟩
+
+private theorem pushOr_label (idx : Nat → List Nat) (ls : List Nat) (L : Nat) :
+    ∀ (a : A) (as : List A),
+      (tryPushdown idx ls (.atom a)).map (·.1) = some L →
+      (∀ b ∈ as, (tryPushdown idx ls (.atom b)).map (·.1) = some L) →
+      ∃ qs, pushOr idx ls (a :: as) = some (some L, qs)
+  | a, [], ha, _ => by
+    obtain ⟨q, hq⟩ := tp_atom_label ha
+    exact ⟨[q], by simp [pushOr, hq]⟩
+  | a, b :: bs, ha, hall => by
+    obtain ⟨q, hq⟩ := tp_atom_label ha
+    obtain ⟨qs, hqs⟩ := pushOr_label idx ls L b bs (hall b (by simp))
+      (fun c hc => hall c (by simp [hc]))
+    exact ⟨q :: qs, by simp only [pushOr] at hqs ⊢; rw [hq, hqs]; simp⟩
+
+/-- **PROVEN**: the label `seek_index_label` reports is the one `try_filter_pushdown`
+(hence `utilize_index`) serves the filter from; in particular `can_seek_index` holds. -/
+theorem seekLabel_sound (idx : Nat → List Nat) (ls : List Nat) (f : F) (L : Nat)
+    (h : seekLabel idx ls f = some L) : ∃ q rem, tryPushdown idx ls f = some (L, q, rem) := by
+  cases f with
+  | or as =>
+    cases as with
+    | nil => simp [seekLabel] at h
+    | cons a as =>
+      simp only [seekLabel, List.map_cons] at h
+      cases ha : (tryPushdown idx ls (.atom a)).map (·.1) with
+      | none => rw [ha] at h; simp at h
+      | some L0 =>
+        rw [ha] at h
+        dsimp only at h
+        by_cases hall : (as.map (fun a => (tryPushdown idx ls (.atom a)).map (·.1))).all
+            (· == some L0) = true
+        · simp only [hall, ↓reduceIte] at h
+          have hL : L0 = L := Option.some.inj h
+          subst hL
+          have hall' : ∀ b ∈ as, (tryPushdown idx ls (.atom b)).map (·.1) = some L0 := by
+            intro b hb
+            have := List.all_eq_true.mp hall _ (List.mem_map_of_mem hb)
+            simpa using this
+          obtain ⟨qs, hqs⟩ := pushOr_label idx ls L0 a as ha hall'
+          exact ⟨.or qs, [], by simp [tryPushdown, hqs]⟩
+        · simp [hall] at h
+  | and as =>
+    simp only [seekLabel] at h
+    cases ht : tryPushdown idx ls (.and as) with
+    | none => rw [ht] at h; simp at h
+    | some r => obtain ⟨L', q, rem⟩ := r; rw [ht] at h; simp at h; exact ⟨q, rem, by rw [h]⟩
+  | atom a =>
+    simp only [seekLabel] at h
+    cases ht : tryPushdown idx ls (.atom a) with
+    | none => rw [ht] at h; simp at h
+    | some r => obtain ⟨L', q, rem⟩ := r; rw [ht] at h; simp at h; exact ⟨q, rem, by rw [h]⟩
+
+theorem seekLabel_canSeek (idx : Nat → List Nat) (ls : List Nat) (f : F) (L : Nat)
+    (h : seekLabel idx ls f = some L) : canSeek idx ls f = true := by
+  obtain ⟨q, rem, hq⟩ := seekLabel_sound idx ls f L h
+  exact (canSeek_iff idx ls f).mpr ⟨_, hq⟩
+
+/-- An OR whose disjuncts are served from different labels' indexes has no seek label,
+though `try_filter_pushdown` would serve it from the first disjunct's label. -/
+theorem seekLabel_or_needs_one_label (idx : Nat → List Nat) (ls : List Nat) (a b : A)
+    (La Lb : Nat) (hab : La ≠ Lb)
+    (ha : (tryPushdown idx ls (.atom a)).map (·.1) = some La)
+    (hb : (tryPushdown idx ls (.atom b)).map (·.1) = some Lb) :
+    seekLabel idx ls (.or [a, b]) = none := by
+  simp [seekLabel, ha, hb, hab.symm]
 
 /-! ## Plans and their semantics -/
 

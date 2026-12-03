@@ -111,20 +111,15 @@ Path dependencies (`lakefile.toml`): [`../runtime_core`](../runtime_core), for t
 
 ## Coverage
 
-`COVERAGE.tsv` has 188 rows: all of `attribute_store.rs` (66) and `pending.rs` (72), plus 21 `graph.rs` functions and 29 operator functions (`ops/{commit,create,set,delete,remove}.rs`).
+`COVERAGE.tsv` has 155 rows: `attribute_store.rs` (61), `pending.rs` (69), `schema.rs` (18), 4 `graph.rs` functions and 3 more (`ops/commit.rs`, `ops/delete.rs`, `serialization.rs`).
 
 | Bucket | Rows |
 |---|---|
-| PROVEN | 143 |
-| MODELLED | 12 |
-| NOT COVERED | 27 |
-| AXIOMATISED | 3 |
-| CONDITIONAL | 3 |
+| PROVEN | 140 |
+| NOT COVERED | 15 |
 
-- **All of `attribute_store.rs` is PROVEN**, and 70 of 72 `pending.rs` functions; the other two are the CONDITIONAL constraint checks.
-- **AXIOMATISED:** `set_node_labels_product`, `set_nodes_labels_bulk`, `remove_nodes_labels`. They call GraphBLAS on the label matrices, which is assumed to behave as set insert and delete, so commit is `(C ∪ set) \ remove`.
-- **MODELLED:** operator and graph functions whose effect is modelled here but proven elsewhere or only as part of a larger step: `create_batch`, `set_batch`, `set_inner`, the delete paths, `remove`, `create_nodes` and the id bounds (proven in `graph_queries`), `delete_nodes`, `import_node_attrs_resolved`.
-- **NOT COVERED:** operator plumbing (`new`, `next`, pattern and attribute resolution), the relationship tensor (`create_relationships_bulk`, `delete_relationships`, `delete_implicit_edges`, proven in `versioned_matrix`), name interning, and the RediSearch commit boundary.
+- **All of `attribute_store.rs` and `schema.rs` is PROVEN**, and 58 of 69 `pending.rs` functions.
+- **NOT COVERED (#3751):** the bodies this PR changed and the proofs do not model yet: in `pending.rs`, `new`, `set_node_attribute(s)` (they also record which existing nodes each attribute was set on), `get_pending_nodes_with_labels` (it also yields committed nodes whose indexed attributes were set), `check_node_constraint`, `check_edge_constraint`, `absorb` and `end_segment`, plus (#3030, whose `cancelled_properties` accounting changes them on top of #3967's type check) `delete_pending_node`, `remove_pending_relationships_for_node` and `commit`; in `graph.rs`, the attribute writers and importers (`set_nodes_attributes`, `set_relationships_attributes`, `import_node_attrs`, `import_relationship_attrs`). Each row keeps the proof it had before (the constraint checks were CONDITIONAL).
 
 `bash proofs/coverage.sh` counts each function once, in its best bucket across projects.
 
