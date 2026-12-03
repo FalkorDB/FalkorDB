@@ -5,7 +5,8 @@ Index and vector scans (graph/src/runtime/ops/node_by_index_scan.rs, node_by_vec
 | here | there |
 | --- | --- |
 | `IQ`, `evalIQ`        | `IndexQuery`, `NodeByIndexScanOp::evaluate_index_query` (node_by_index_scan.rs) |
-| `indexable`, `canUse` | `can_utilize_index` (:250) and its inner `is_indexable` (:253) |
+| `indexable`, `canUse` | `can_utilize_index` (:264) and its inner `is_indexable` (:267) |
+| `servesRadius`        | `Index::serves_radius` (index/mod.rs, default build) |
 | `extraLabels`, `IxSt.new` | `NodeByIndexScanOp::new` (:56) |
 | `scanRow`             | the per-row closure of `NodeByIndexScanOp::next` (:293) |
 | `vecArgs`             | `eval_vector_args` (node_by_vector_scan.rs) |
@@ -67,11 +68,26 @@ where
 (conservative: any |i| ≥ 2^52 except 2^63 falls back). -/
 def losesPrecision (i : Int) : Bool := (i.natAbs &&& 0x7FF0000000000000) != 0
 
-/-- node_by_index_scan.rs -/
+/-- node_by_index_scan.rs. A point is `Index::holds_point_keys()` (#2527): false in the default
+(RediSearch) build modelled here, whose GEO field answers only a radius. -/
 def indexable : V → Bool
   | .int i => !losesPrecision i
-  | .float | .str _ | .bool _ | .point | .null => true
+  | .float | .str _ | .bool _ | .null => true
   | _ => false
+
+/-- Whether RediSearch's circle around a point centre reaches past its ±85.05112878° latitude
+limit (`|lat| + degrees(search_radius(r) / Point::EARTH_RADIUS) >= GEO_LAT_MAX`, the circle
+`distance()` accepts, on its own 6378140 m sphere, widened by the slack). Float geodesy over
+coordinates `V` does not keep: left abstract. -/
+opaque pastMercator : V → V → Bool
+
+/-- `Index::serves_radius` (index/mod.rs, default build, #2527): a point centre with a numeric radius
+is served unless the circle reaches past the latitudes RediSearch indexes; any other centre or
+radius (`NULL`, not a number) is served, the index answering empty. -/
+def servesRadius (c r : V) : Bool :=
+  match c, r with
+  | .point, .int _ | .point, .float => !pastMercator c r
+  | _, _ => true
 
 /-- node_by_index_scan.rs -/
 def canUse : IQ V → Bool
@@ -84,7 +100,8 @@ def canUse : IQ V → Bool
   | .inListV _ items => !items.isEmpty && items.all indexable
   -- an `InList` whose payload is not a list never reaches the index
   | .inList _ _ => false
-  | _ => true
+  -- #2527: `IndexQuery::Point { point, radius, .. } => Index::serves_radius(point, radius)`
+  | .pt _ p r => servesRadius p r
 where
   canUseL : List (IQ V) → Bool
   | [] => true
@@ -120,6 +137,26 @@ theorem canUse_inListV_eq_or (k : String) (items : List V) :
   rfl
 
 theorem canUse_inListV_empty (k : String) : canUse (.inListV k []) = false := rfl
+
+/-- **A point equality, range or `IN` list is not sent to the index** (#2527; was W2-index-2): RediSearch
+holds no point keys, so `n.loc = point(..)` scans the label and the retained `Filter` decides. Before,
+the index was asked and answered nothing. -/
+theorem canUse_point (k : String) (lo hi : Option V) (a b : Bool) (items : List V) :
+    canUse (.eq k .point) = false ∧ canUse (.range k (some .point) hi a b) = false ∧
+    canUse (.range k lo (some .point) a b) = false ∧ (.point ∈ items → canUse (.inListV k items) = false) := by
+  refine ⟨rfl, by simp [canUse, indexable], by simp [canUse, indexable], fun h => ?_⟩
+  simp only [canUse, Bool.and_eq_false_iff, List.all_eq_false]
+  exact Or.inr ⟨_, h, by simp [indexable]⟩
+
+/-- **A radius query is sent to the index exactly when `serves_radius`** (#2527): a non-point or
+`NULL` centre, or a non-numeric radius, always; a point centre with a numeric radius unless the
+circle passes RediSearch's latitude limit. The edge op decides alike (`canUseE_pt`). -/
+theorem canUse_pt (k : String) (c r : V) :
+    canUse (.pt k c r) = servesRadius c r ∧
+    (c ≠ .point → servesRadius c r = true) ∧ servesRadius .point .null = true ∧
+    (∀ i, servesRadius .point (.int i) = !pastMercator .point (.int i)) := by
+  refine ⟨rfl, fun h => ?_, rfl, fun _ => rfl⟩
+  cases c <;> simp_all [servesRadius]
 
 theorem canUse_inList_nonlist (k : String) (v : V) : canUse (.inList k v) = false := rfl
 
@@ -257,7 +294,7 @@ def canUseE : IQ V → Bool
   | .or qs => !qs.isEmpty && canUseEL qs
   | .eq k v => canUse (.eq k v)
   | .range k lo hi a b => canUse (.range k lo hi a b)
-  | .pt _ _ _ => true
+  | .pt _ p r => servesRadius p r   -- #2527, as the node op
   | .inListV _ items => !items.isEmpty && items.all indexable   -- #2383, as the node op
   | .inList _ _ => false
 where
@@ -278,6 +315,8 @@ theorem canUseE_spec (k : String) (v : V) (lo hi : Option V) (a b : Bool) :
     canUseE (.eq k v) = canUse (.eq k v) ∧ canUseE (.range k lo hi a b) = canUse (.range k lo hi a b) ∧
     canUseE (.arr k (.int (2 ^ 60))) = false ∧ canUse (.arr k (.int (2 ^ 60))) = true := by
   refine ⟨by simp [canUseE], by simp [canUseE], by simp only [canUseE]; decide, rfl⟩
+
+theorem canUseE_pt (k : String) (c r : V) : canUseE (.pt k c r) = canUse (.pt k c r) := rfl
 
 /-- edge_by_index_scan.rs: `to` is not bound separately for a self-loop alias. -/
 structure EdgeCfg where
