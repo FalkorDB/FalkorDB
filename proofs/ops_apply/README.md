@@ -129,13 +129,15 @@ The project has no dependencies beyond Lean core. The id-space `reserve` it call
 
 ## Coverage
 
-`COVERAGE.tsv` has 77 rows:
+`COVERAGE.tsv` has 82 rows:
 
 | Bucket | Rows |
 |---|---|
-| PROVEN | 71 |
+| PROVEN | 74 |
 | CONDITIONAL | 6 |
+| NOT COVERED | 2 |
 
+- **NOT COVERED:** the container arms of `JoinKey::hash` and `same_build_key` (#3034): `CartVhj` models List/Path/Map/VecF32/Point keys as the abstract `K.other`, so Eq implies equal Hash is proved for the scalar arms only.
 - **CONDITIONAL:** `ApplyOp::next_batched`, `OptionalOp::next_batched`, `SemiApplyOp::next`, `OrApplyMultiplexerOp::next`, all resting on the `Adm` hypothesis above, and the dispatchers `ApplyOp::next` and `OptionalOp::next` that call `next_batched`.
 - **Formerly MODELLED / AXIOMATISED, now PROVEN (`BatchRows`, `MergeSlot`):** `clone_active_rows_seq_origin` (`cloneSeq_spec`, `cloneSeq_tag` = `Correlated.tag`), `merge_over_input` (`mergeOverInput_row`: bound slots equal `Row::merge`'s; only a slot unbound on both sides differs), `origin_row`, `gather`, `BatchRow::to_owned_row` (`ofCells_slot`: one slot per column, trailing `Unbound` kept in scope), `BatchOp::set_argument_batch` (`slots_setArg`: every `Argument` leaf holds the batch, compacted below a join's right child; `per_origin = len > 1`).
 
