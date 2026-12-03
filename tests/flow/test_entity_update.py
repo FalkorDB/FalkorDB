@@ -804,6 +804,17 @@ class testEntityUpdate():
         res = self.graph.query("MATCH (n:A) RETURN n.v[0], n.v[1] <> n.v[1]")
         self.env.assertEqual(res.result_set[0], [1.5, True])
 
+        # the same array holding NaN is not a change
+        res = self.graph.query("MATCH (n:A) SET n.v = [1.5, sqrt(-1)]")
+        self.env.assertEqual(res.properties_set, 0)
+
+        # a point with a NaN coordinate replaces a point
+        self.graph.query("CREATE (:P {v: point({latitude: 1, longitude: 2})})")
+        res = self.graph.query("MATCH (n:P) SET n.v = point({latitude: sqrt(-1), longitude: 2})")
+        self.env.assertEqual(res.properties_set, 1)
+        res = self.graph.query("MATCH (n:P) SET n.v = point({latitude: sqrt(-1), longitude: 2})")
+        self.env.assertEqual(res.properties_set, 0)
+
 class testEntityUpdateReplication():
     def __init__(self):
         self.env, self.db = Env(env='oss', useSlaves=True)
