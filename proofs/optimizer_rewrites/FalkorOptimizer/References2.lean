@@ -4,9 +4,9 @@
 Theorems: `anyRead_iff`, `readOutside_iff` (the PR's walk is exactly "some operator outside the
 subtree reads v"), `anyRead_plug` (whole plan = subtree ∪ outside), `wholeRead_covers` (the
 fusion check sees every reader anywhere, hence `fuse_unread_sound` with `refsNew_complete`),
-`ancestors_le_outside`, `mem_unreadByAncestors` (#3468 `unread_by_ancestors`); still open: `main_misses_call_sibling` (#2896's sibling case: the three
-`reduce_*` passes still walk ancestors only — live `MATCH (a)-[r]->(b) CALL { WITH r RETURN r.w AS w }
-RETURN w` → Rust 1 row, C 3).
+`ancestors_le_outside`, `mem_unreadByAncestors` (`unread_by_ancestors`, #3468; since #3639 a
+read in any other node of the plan keeps the node: `otherRead_iff`), `unread_call_sibling_kept`
+(#2896's sibling case, fixed by #3639: `MATCH (a)-[r]->(b) CALL { WITH r RETURN r.w AS w } RETURN w`).
 -/
 import FalkorOptimizer.References
 
@@ -138,33 +138,34 @@ body's projection, in Apply's right child — a *sibling* of the traverse. -/
 def wV : Var := ⟨7, 0⟩
 def callCtx : Ctx := [⟨.apply, [.node (.project [(wV, [r])] []) [.node .argument []]]⟩, ⟨.commit, []⟩]
 
-/-- **#2896, sibling case — still present on 8743953a8.** The per-operator oracle is now
-complete, but `reduce_expand_into` / `reduce_bound_edge` / `reduce_var_len_path` still walk
-ancestors only, so the reader in the sibling subtree is missed and `r` collapses (live: Rust
-`w = 1` only, C 1, 2, 3; pattern comprehension `[(a)-->(b) | r.w]` likewise). -/
-theorem main_misses_call_sibling :
-    ancestorsRead refsNew callCtx r = false ∧ readOutside refsNew callCtx r = true := by
-  refine ⟨rfl, (readOutside_iff refsNew callCtx r).2 ⟨.project [(wV, [r])] [], ?_, ?_⟩⟩
-  · simp [outsideOps, callCtx, Plan.ops]
-  · decide
-
-/-! ## `references::unread_by_ancestors` (#3468)
+/-! ## `references::unread_by_ancestors` (#3468; #3639 reads anywhere in the plan)
 
 The shared walk of `reduce_expand_into` / `reduce_var_len_path` / `reduce_bound_edge`: recursion
-over `children()`, pushing every node whose `alias_of` names a variable no ancestor reads. Nodes
-are identified by their zipper context. -/
+over `children()`, pushing every node whose `alias_of` names a variable no other node of the plan
+reads: first the ancestor walk, then (#3639) a `Bfs` over the whole plan skipping the node itself,
+i.e. its ancestors, the sibling subtrees along the way (`readOutside`) and its own descendants.
+Nodes are identified by their zipper context and subtree. -/
+
+/-- The `Bfs` over every node of the plan but this one: everything outside the node's subtree
+(`readOutside`), and the node's descendants. -/
+def otherRead (refs : IR → Var → Bool) (ctx : Ctx) (cs : List Plan) (v : Var) : Bool :=
+  readOutside refs ctx v || cs.any (fun c => c.anyRead v refs)
+
+/-- The `referenced` flag: the ancestor walk, then (if still false) the whole-plan walk. -/
+def referenced (refs : IR → Var → Bool) (ctx : Ctx) (cs : List Plan) (v : Var) : Bool :=
+  ancestorsRead refs ctx v || otherRead refs ctx cs v
 
 mutual
 /-- `unread_by_ancestors(node, alias_of, ..)`: the node itself, then each child in order. -/
 def unreadByAncestors (aliasOf : IR → Option Var) (refs : IR → Var → Bool) :
-    Ctx → Plan → List (Ctx × IR)
+    Ctx → Plan → List (Ctx × Plan)
   | ctx, .node ir cs =>
     (match aliasOf ir with
-     | some v => if ancestorsRead refs ctx v then [] else [(ctx, ir)]
+     | some v => if referenced refs ctx cs v then [] else [(ctx, .node ir cs)]
      | none => []) ++ unreadKids aliasOf refs ctx ir [] cs
 /-- `for child in node.children()`; `pre` are the children already visited. -/
 def unreadKids (aliasOf : IR → Option Var) (refs : IR → Var → Bool) :
-    Ctx → IR → List Plan → List Plan → List (Ctx × IR)
+    Ctx → IR → List Plan → List Plan → List (Ctx × Plan)
   | _, _, _, [] => []
   | ctx, ir, pre, c :: post =>
     unreadByAncestors aliasOf refs (⟨ir, pre ++ post⟩ :: ctx) c ++
@@ -174,19 +175,21 @@ end
 mutual
 /-- Every node of the plan with its context (the old `indices_with(traverser)` collect, up to
 order). -/
-def positions : Ctx → Plan → List (Ctx × IR)
-  | ctx, .node ir cs => (ctx, ir) :: positionsKids ctx ir [] cs
-def positionsKids : Ctx → IR → List Plan → List Plan → List (Ctx × IR)
+def positions : Ctx → Plan → List (Ctx × Plan)
+  | ctx, .node ir cs => (ctx, .node ir cs) :: positionsKids ctx ir [] cs
+def positionsKids : Ctx → IR → List Plan → List Plan → List (Ctx × Plan)
   | _, _, _, [] => []
   | ctx, ir, pre, c :: post =>
     positions (⟨ir, pre ++ post⟩ :: ctx) c ++ positionsKids ctx ir (pre ++ [c]) post
 end
 
-/-- The per-node test the pre-#3468 loop ran on each collected index. -/
-def unreadAt (aliasOf : IR → Option Var) (refs : IR → Var → Bool) (p : Ctx × IR) : Bool :=
-  match aliasOf p.2 with
-  | some v => !ancestorsRead refs p.1 v
-  | none => false
+/-- The per-node test, run on each position. -/
+def unreadAt (aliasOf : IR → Option Var) (refs : IR → Var → Bool) (p : Ctx × Plan) : Bool :=
+  match p.2 with
+  | .node ir cs =>
+    match aliasOf ir with
+    | some v => !referenced refs p.1 cs v
+    | none => false
 
 mutual
 theorem unreadByAncestors_eq (aliasOf : IR → Option Var) (refs : IR → Var → Bool) :
@@ -196,7 +199,7 @@ theorem unreadByAncestors_eq (aliasOf : IR → Option Var) (refs : IR → Var �
     rw [unreadByAncestors, positions, List.filter_cons, unreadKids_eq aliasOf refs ctx ir [] cs]
     cases h : aliasOf ir with
     | none => simp [unreadAt, h]
-    | some v => cases ha : ancestorsRead refs ctx v <;> simp [unreadAt, h, ha]
+    | some v => cases ha : referenced refs ctx cs v <;> simp [unreadAt, h, ha]
 theorem unreadKids_eq (aliasOf : IR → Option Var) (refs : IR → Var → Bool) :
     ∀ (ctx : Ctx) (ir : IR) (pre cs : List Plan),
       unreadKids aliasOf refs ctx ir pre cs =
@@ -207,16 +210,74 @@ theorem unreadKids_eq (aliasOf : IR → Option Var) (refs : IR → Var → Bool)
       unreadByAncestors_eq aliasOf refs _ c, unreadKids_eq aliasOf refs ctx ir (pre ++ [c]) post]
 end
 
-/-- **`unread_by_ancestors` collects exactly the nodes the old per-index loop rewrote**: a node
-is pushed iff `alias_of` names a variable `v` and no ancestor reads `v` (the visit order, and
-the rewrites of the flags no oracle reads, do not change any node's answer). -/
+/-- **The `referenced` flag is exactly the specification** "some operator of the plan other than
+the node reads `v`": an operator outside the node's subtree, or one of its descendants. -/
+theorem otherRead_iff (refs : IR → Var → Bool) (ctx : Ctx) (cs : List Plan) (v : Var) :
+    referenced refs ctx cs v = true ↔
+      ∃ ir ∈ outsideOps ctx ++ cs.flatMap Plan.ops, refs ir v = true := by
+  have hanc : referenced refs ctx cs v = otherRead refs ctx cs v := by
+    unfold referenced
+    cases h : ancestorsRead refs ctx v
+    · simp
+    · simp [otherRead, ancestors_le_outside refs ctx v h]
+  rw [hanc, otherRead, Bool.or_eq_true, readOutside_iff]
+  simp only [List.any_eq_true, List.mem_append, List.mem_flatMap]
+  constructor
+  · rintro (⟨ir, h1, h2⟩ | ⟨c, hc, hr⟩)
+    · exact ⟨ir, Or.inl h1, h2⟩
+    · obtain ⟨ir, h1, h2⟩ := (anyRead_iff refs v c).1 hr
+      exact ⟨ir, Or.inr ⟨c, hc, h1⟩, h2⟩
+  · rintro ⟨ir, h1 | ⟨c, hc, h1⟩, h2⟩
+    · exact Or.inl ⟨ir, h1, h2⟩
+    · exact Or.inr ⟨c, hc, (anyRead_iff refs v c).2 ⟨ir, h1, h2⟩⟩
+
+/-- **`unread_by_ancestors` collects exactly the nodes whose alias no other operator of the plan
+reads** (#3639; before it, no ancestor): a node is pushed iff `alias_of` names a variable `v`
+and no operator outside its subtree nor below it reads `v` (the visit order, and the rewrites of
+the flags no oracle reads, do not change any node's answer). -/
 theorem mem_unreadByAncestors (aliasOf : IR → Option Var) (refs : IR → Var → Bool)
-    (ctx : Ctx) (p : Plan) (q : Ctx × IR) :
+    (ctx : Ctx) (p : Plan) (q : Ctx × Plan) :
     q ∈ unreadByAncestors aliasOf refs ctx p ↔
-      q ∈ positions ctx p ∧ ∃ v, aliasOf q.2 = some v ∧ ancestorsRead refs q.1 v = false := by
+      q ∈ positions ctx p ∧ ∃ ir cs v, q.2 = .node ir cs ∧ aliasOf ir = some v ∧
+        ∀ op ∈ outsideOps q.1 ++ cs.flatMap Plan.ops, refs op v = false := by
   rw [unreadByAncestors_eq, List.mem_filter]
   apply and_congr_right; intro _
-  unfold unreadAt
-  cases aliasOf q.2 <;> simp
+  obtain ⟨c, ⟨ir, cs⟩⟩ := q
+  simp only [unreadAt, Plan.node.injEq]
+  cases h : aliasOf ir with
+  | none => simp [h]
+  | some v =>
+    simp only [Bool.not_eq_true']
+    constructor
+    · intro hr
+      refine ⟨ir, cs, v, ⟨rfl, rfl⟩, h, fun op hop => ?_⟩
+      cases hx : refs op v
+      · rfl
+      · have := (otherRead_iff refs c cs v).2 ⟨op, hop, hx⟩
+        rw [hr] at this; cases this
+    · rintro ⟨ir', cs', v', ⟨rfl, rfl⟩, hv, hall⟩
+      rw [h] at hv; cases hv
+      cases hx : referenced refs c cs v
+      · rfl
+      · obtain ⟨op, hop, h2⟩ := (otherRead_iff refs c cs v).1 hx
+        rw [hall op hop] at h2; cases h2
+
+/-- The traverse binding `r` in `MATCH (a)-[r]->(b) CALL { WITH r RETURN r.w AS w } RETURN w`. -/
+def rRel : QRel := ⟨r, [], nd ⟨5, 0⟩, nd ⟨6, 0⟩⟩
+def travAlias : IR → Option Var
+  | .condTraverse q _ _ => some q.alias
+  | _ => none
+
+/-- **#2896, sibling case — fixed by #3639.** The reader of `r` is the CALL body's projection in
+Apply's right child, not an ancestor of the traverse: no ancestor reads `r`, but the whole-plan
+walk finds it, so `unread_by_ancestors` keeps the traverse and `r` is not collapsed. -/
+theorem unread_call_sibling_kept :
+    ancestorsRead refsNew callCtx r = false ∧
+    unreadByAncestors travAlias refsNew callCtx (.node (.condTraverse rRel [] []) []) = [] := by
+  refine ⟨rfl, ?_⟩
+  have : referenced refsNew callCtx [] r = true :=
+    (otherRead_iff refsNew callCtx [] r).2 ⟨.project [(wV, [r])] [], by
+      simp [outsideOps, callCtx, Plan.ops], by decide⟩
+  simp [unreadByAncestors, unreadKids, travAlias, rRel, this]
 
 end Falkor.Opt.Refs

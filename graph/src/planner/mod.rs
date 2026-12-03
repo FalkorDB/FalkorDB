@@ -571,6 +571,21 @@ pub(super) fn inline_attrs_to_filter(
     }
 }
 
+/// Whether two relationship patterns of one component can bind the same
+/// physical edge: both are fixed-length and their type sets overlap (an empty
+/// set matches every type).
+fn may_share_edge(
+    a: &QueryRelationship<ArcStr, ArcStr, Variable>,
+    b: &QueryRelationship<ArcStr, ArcStr, Variable>,
+) -> bool {
+    let fixed = |r: &QueryRelationship<ArcStr, ArcStr, Variable>| {
+        r.min_hops.is_none() && r.all_shortest_paths == AllShortestPaths::No
+    };
+    fixed(a)
+        && fixed(b)
+        && (a.types.is_empty() || b.types.is_empty() || a.types.iter().any(|t| b.types.contains(t)))
+}
+
 /// Splits an inline-attribute map into the entries that may be checked where
 /// `alias` is matched and the rest, returned as an equality filter.
 ///
@@ -2316,15 +2331,36 @@ impl Planner {
                         .iter()
                         .any(|p| p.vars.iter().any(|v| v.id == rel.alias.id))
             };
-            // Collect edge alias IDs for relationship uniqueness checking.
-            // Only named (non-anonymous) edges participate in uniqueness constraints;
-            // unnamed edges are excluded so the same physical edge
-            // can be traversed by different anonymous bindings (matches FalkorDB C).
-            let sibling_edges: Vec<u32> = relationships
+            // Collect edge alias IDs for relationship uniqueness checking. A
+            // named edge always takes part. An anonymous edge takes part when
+            // another fixed-length edge of this component can bind the same
+            // physical edge (their type sets overlap), so the result does not
+            // depend on whether the edges were named. A lone anonymous edge, or
+            // anonymous edges of disjoint types, stay out: nothing can collide
+            // and they keep the collapsed fast paths.
+            let component_siblings: Vec<u32> = relationships
                 .iter()
-                .filter(|r| !r.alias.is_unnamed())
+                .filter(|r| {
+                    !r.alias.is_unnamed()
+                        || relationships
+                            .iter()
+                            .any(|o| o.alias.id != r.alias.id && may_share_edge(r, o))
+                })
                 .map(|r| r.alias.id)
                 .collect();
+            // An edge outside that set (anonymous, types disjoint from every
+            // other edge) can collide with none of them, so it checks none. It
+            // must not compare ids against the set either: an operator that
+            // binds no real id for its anonymous edge leaves a placeholder
+            // there, which would reject a real edge that happens to have it.
+            let siblings_of = |rel: &QueryRelationship<ArcStr, ArcStr, Variable>| {
+                if component_siblings.contains(&rel.alias.id) {
+                    component_siblings.clone()
+                } else {
+                    Vec::new()
+                }
+            };
+            let sibling_edges = siblings_of(relationship);
             // Inline attrs are lowered to Filters below; the operator embeds the
             // stripped pattern so the predicate has one representation only.
             // A var-length walk is the exception for its edge's own attrs: it
@@ -2403,7 +2439,7 @@ impl Planner {
                     tree!(IR::ExpandInto {
                         relationship: rel,
                         emit_relationship: emit_rel(relationship) || edge_pred.is_some(),
-                        sibling_edges: sibling_edges.clone(),
+                        sibling_edges,
                     })
                 } else {
                     let scan = if rel.from.clone().labels.is_empty() {
@@ -2417,7 +2453,7 @@ impl Planner {
                         IR::ExpandInto {
                             relationship: rel,
                             emit_relationship: emit_rel(relationship) || edge_pred.is_some(),
-                            sibling_edges: sibling_edges.clone(),
+                            sibling_edges,
                         },
                         scan
                     )
@@ -2431,13 +2467,13 @@ impl Planner {
                 tree!(IR::ExpandInto {
                     relationship: rel,
                     emit_relationship: emit_rel(relationship) || edge_pred.is_some(),
-                    sibling_edges: sibling_edges.clone(),
+                    sibling_edges,
                 })
             } else {
                 tree!(IR::CondTraverse {
                     relationship: rel,
                     emit_relationship: emit_rel(relationship) || edge_pred.is_some(),
-                    sibling_edges: sibling_edges.clone(),
+                    sibling_edges,
                     transposed: false,
                     chain: Vec::new(),
                     optional: false,
@@ -2485,6 +2521,7 @@ impl Planner {
             // Chain remaining relationships in the component, each one
             // stacking on top of the previous result using the same logic.
             for relationship in iter {
+                let sibling_edges = siblings_of(relationship);
                 // As above: a walk keeps its edge's own attrs on the pattern.
                 let is_walk = relationship.all_shortest_paths != AllShortestPaths::No
                     || relationship.min_hops.is_some();
@@ -2521,7 +2558,7 @@ impl Planner {
                             IR::ExpandInto {
                                 relationship: rel,
                                 emit_relationship: emit_rel(relationship) || edge_pred.is_some(),
-                                sibling_edges: sibling_edges.clone(),
+                                sibling_edges,
                             },
                             res
                         )
@@ -2543,7 +2580,7 @@ impl Planner {
                             IR::ExpandInto {
                                 relationship: rel,
                                 emit_relationship: emit_rel(relationship) || edge_pred.is_some(),
-                                sibling_edges: sibling_edges.clone(),
+                                sibling_edges,
                             },
                             scan
                         )
@@ -2555,7 +2592,7 @@ impl Planner {
                         IR::ExpandInto {
                             relationship: rel,
                             emit_relationship: emit_rel(relationship) || edge_pred.is_some(),
-                            sibling_edges: sibling_edges.clone(),
+                            sibling_edges,
                         },
                         res
                     )
@@ -2564,7 +2601,7 @@ impl Planner {
                         IR::CondTraverse {
                             relationship: rel,
                             emit_relationship: emit_rel(relationship) || edge_pred.is_some(),
-                            sibling_edges: sibling_edges.clone(),
+                            sibling_edges,
                             transposed: false,
                             chain: Vec::new(),
                             optional: false,

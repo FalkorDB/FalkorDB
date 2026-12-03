@@ -168,9 +168,9 @@ src/module_init.rs	on_keyspace_event	674	PROVEN	ModuleInit.onKeyspace: rename_pa
 src/banner/mod.rs	style	45	PROVEN	Banner.style: style_none_iff, style_textOnly, style_logo_needs_utf8, style_no_color, style_trueColor_iff, locale_lc_all
 src/banner/mod.rs	render	69	PROVEN	Banner.render (logo files = Logos): render_logo, render_textOnly_no_esc, render_plain_no_esc
 src/banner/mod.rs	print	107	AXIOMATISED	stdout isatty, std::env::var and terminal I/O; composes style, render and write_bounded (proven)
-src/banner/mod.rs	write_bounded	126	PROVEN	Banner.writeBounded (write_all && drained = ok i): wb_true_iff, wb_attempted_prefix, wb_stops, wb_true_all
-src/banner/mod.rs	drained	136	AXIOMATISED	libc ioctl(TIOCOUTQ) polling against the clock (OS terminal I/O)
-src/banner/mod.rs	reopen_nonblocking	160	AXIOMATISED	libc ttyname_r and open(O_NONBLOCK|O_NOCTTY) (OS I/O)
+src/banner/mod.rs	write_bounded	130	PROVEN	Banner.writeBounded (write_all && drained = ok i): wb_true_iff, wb_attempted_prefix, wb_stops, wb_true_all
+src/banner/mod.rs	drained	140	AXIOMATISED	libc ioctl(TIOCOUTQ) polling against the clock (OS terminal I/O)
+src/banner/mod.rs	reopen_nonblocking	164	AXIOMATISED	libc ttyname_r and open(O_NONBLOCK|O_NOCTTY) (OS I/O)
 src/telemetry.rs	truncate	34	PROVEN	Telemetry.truncate: truncate_short, truncate_len, truncate_prefix
 src/telemetry.rs	truncate_arc	50	PROVEN	Telemetry.truncateArc: truncateArc_eq
 src/telemetry.rs	stream_name	66	PROVEN	Telemetry.streamName: streamName_key_name, streamName_inj, streamName_nul, stream_same_slot, stream_other_slot
