@@ -33,19 +33,24 @@
 //!   variables from the left branch (propagated via Argument) are included
 //!   in the available variable set so that filters can be pushed down into
 //!   sub-plans that receive those variables through Argument leaves.
+//! - **Disjunction restrictions**: what a disjunction left above an operator
+//!   implies for one of its inputs alone moves down to that input; see
+//!   `add_implied_restrictions`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use orx_tree::{Bfs, DynTree, NodeRef};
+use orx_tree::{Dyn, DynNode, DynTree, NodeIdx, NodeRef, Traversal, Traverser};
 
 use crate::{
     parser::ast::{ExprIR, Variable},
+    runtime::{functions::Type, value::Value},
     tree,
 };
 
 use super::super::{IR, subtree_contains};
-use super::{collect_expr_variables, collect_subtree_variables};
+use super::Optimizer;
+use super::{collect_subtree_variables, conjuncts};
 
 /// Variables a filter hoisted directly above `node` is allowed to reference,
 /// for the env-resetting operators only.
@@ -159,312 +164,483 @@ const fn is_write(ir: &IR) -> bool {
 /// Each conjunct is routed to the child whose variables fully cover the
 /// conjunct's referenced variables. Conjuncts that span multiple children
 /// remain at the current level.
-pub(super) fn push_filters_down(optimized_plan: &mut DynTree<IR>) {
-    loop {
-        let mut changed = false;
-        let indices = optimized_plan.root().indices::<Bfs>().collect::<Vec<_>>();
-        for idx in indices {
-            let IR::Filter(filter) = optimized_plan.node(idx).data() else {
-                continue;
-            };
+///
+impl Optimizer {
+    pub(super) fn push_filters_down(
+        &mut self,
+        params: &HashMap<String, Value>,
+    ) {
+        self.push_conjuncts_down();
+        if self.add_implied_restrictions(params) {
+            self.push_conjuncts_down();
+        }
+    }
+}
 
-            // Merge stacked filters: if this filter's child is also a filter,
-            // combine their conjuncts into a single AND filter.
-            if let Some(child) = optimized_plan.node(idx).get_child(0)
-                && let IR::Filter(child_filter) = child.data()
-            {
-                let child_filter = child_filter.clone();
-                let filter = filter.clone();
-                let child_idx = child.idx();
-
-                // Flatten conjuncts from both filters. The child's conjuncts run first:
-                // it was evaluated first before the merge, and `And` stops at
-                // the first false conjunct, so a conjunct pushed down onto it
-                // must still be guarded by it (`n.v <> 1` before
-                // `1 / (n.v - 1) = 0`, or the merge raises "Division by zero").
-                // A `null` verdict does not stop `And`, here or in a single
-                // `WHERE a AND b`: the merged filter behaves like that one.
-                let mut conjuncts: Vec<DynTree<ExprIR<Variable>>> = vec![];
-                for f in [&child_filter, &filter] {
-                    if matches!(f.root().data(), ExprIR::And) {
-                        conjuncts.extend(f.root().children().map(|c| c.clone_as_tree()));
-                    } else {
-                        conjuncts.push((**f).clone());
-                    }
-                }
-
-                let merged = Arc::new(ExprIR::and_of(conjuncts));
-                *optimized_plan.node_mut(idx).data_mut() = IR::Filter(merged);
-                optimized_plan.node_mut(child_idx).take_out();
-
-                changed = true;
-                break;
-            }
-
-            if !optimized_plan
-                .node(idx)
-                .children()
-                .any(|c| c.num_children() > 0)
-            {
-                continue; // Skip if filter already is downstream
-            }
-            let filter = filter.clone();
-
-            // Split filter into individual conjuncts
-            let conjuncts: Vec<DynTree<ExprIR<Variable>>> =
-                if matches!(filter.root().data(), ExprIR::And) {
-                    filter
-                        .root()
-                        .children()
-                        .map(|c| c.clone_as_tree())
-                        .collect()
-                } else {
-                    vec![(*filter).clone()]
+impl Optimizer {
+    /// Moves every conjunct as far down as the variables it reads allow, until no
+    /// conjunct can move.
+    fn push_conjuncts_down(&mut self) {
+        loop {
+            let mut changed = false;
+            let indices = self
+                .plan
+                .root()
+                .indices_with(&mut self.traverser)
+                .collect::<Vec<_>>();
+            for idx in indices {
+                let IR::Filter(filter) = self.plan.node(idx).data() else {
+                    continue;
                 };
 
-            // Collect children and the variables they provide
-            let mut children = Vec::new();
-            for child in optimized_plan.node(idx).children().filter(|c| {
-                c.num_children() > 0
-                    && !matches!(
-                        c.data(),
-                        IR::Project { .. }
-                            | IR::Aggregate { .. }
-                            | IR::Merge { .. }
-                            | IR::Create(_)
-                            | IR::Delete { .. }
-                            | IR::Set(_)
-                            | IR::Remove(_)
-                            | IR::Commit
-                            | IR::ForEach { .. }
-                            | IR::Argument(_)
-                            | IR::IncludePending { .. }
-                            | IR::SemiApply
-                            | IR::AntiSemiApply
-                            | IR::OrApplyMultiplexer(_)
-                            | IR::Optional(_)
-                    )
-            }) {
-                for grandchild in child.children() {
-                    // `resets_env` branches expose only their named outputs, so
-                    // they must not inherit Argument-propagated variables below.
-                    let (vars, resets_env) = branch_output_variables(&grandchild, true)
-                        .map_or_else(
-                            || (collect_subtree_variables(&grandchild), false),
-                            |outputs| (outputs, true),
-                        );
-                    children.push((grandchild.idx(), vars, resets_env));
-                }
-            }
+                // Merge stacked filters: if this filter's child is also a filter,
+                // combine their conjuncts into a single AND filter.
+                if let Some(child) = self.plan.node(idx).get_child(0)
+                    && let IR::Filter(child_filter) = child.data()
+                {
+                    let child_filter = child_filter.clone();
+                    let filter = filter.clone();
+                    let child_idx = child.idx();
 
-            // A branch is locked when a sibling subtree writes: filtering that
-            // branch would starve the write of rows it must see (an `Apply`
-            // runs its right side once per left row), e.g. `CALL { CREATE () }
-            // MATCH () WHERE false` must still create its node.
-            let holds_write: Vec<bool> = children
-                .iter()
-                .map(|(i, ..)| subtree_contains(optimized_plan, *i, is_write))
-                .collect();
-            let locked: Vec<bool> = (0..children.len())
-                .map(|i| holds_write.iter().enumerate().any(|(j, w)| *w && j != i))
-                .collect();
-
-            // Compute inherited variables from Apply context.
-            // When Apply propagates bound variables via Argument leaves,
-            // the right branch effectively has access to the left branch's
-            // variables. We augment variable sets accordingly so filters
-            // referencing bound variables can be pushed down.
-            let mut inherited = HashSet::new();
-
-            // Case 1: Filter's child is Apply — left branch vars are
-            // available in the right branch via Argument.
-            if let Some(child) = optimized_plan.node(idx).get_child(0)
-                && matches!(child.data(), IR::Apply)
-                && let Some((_, left_vars, _)) = children.first()
-            {
-                inherited.extend(left_vars.iter());
-            }
-
-            // Case 2: Filter is inside the right branch of an Apply or an
-            // Optional (both feed their left branch's rows to the right one
-            // through Argument). The left branch's variables are available
-            // in the right branch. Only applies when the filter is actually
-            // in the right subtree (not the left subtree itself). The walk
-            // stops at the nearest such operator: an outer one's variables
-            // only reach this branch through the inner one's left branch, and
-            // ids are per scope, so inheriting them directly would let a
-            // `CALL {}` body variable pass for an outer one with the same id.
-            // When the left branch is a `Project`/`Aggregate` (a `CALL {}`
-            // import), only the variables it names are inherited.
-            // Stop the ancestor walk at Merge nodes — Merge's internal
-            // match sub-plan has its own Argument leaves that receive
-            // variables from Merge's input, not from an enclosing Apply.
-            {
-                let mut ancestor = idx;
-                while let Some(parent) = optimized_plan.node(ancestor).parent() {
-                    // A single-child `Optional` takes no input of its own: the
-                    // `Apply` above it feeds the row through, so keep walking.
-                    if matches!(parent.data(), IR::Apply)
-                        || (matches!(parent.data(), IR::Optional(_)) && parent.num_children() > 1)
-                    {
-                        // Only inherit left-branch variables if the filter
-                        // is NOT inside the left branch (child 0) itself.
-                        let left_child_idx = parent.child(0).idx();
-                        let filter_in_left = {
-                            let mut cur = idx;
-                            loop {
-                                if cur == left_child_idx {
-                                    break true;
-                                }
-                                if let Some(p) = optimized_plan.node(cur).parent() {
-                                    if p.idx() == parent.idx() {
-                                        break false;
-                                    }
-                                    cur = p.idx();
-                                } else {
-                                    break false;
-                                }
-                            }
-                        };
-                        if !filter_in_left {
-                            let left = parent.child(0);
-                            inherited.extend(branch_visible_variables(&left));
+                    // Flatten conjuncts from both filters. The child's conjuncts run first:
+                    // it was evaluated first before the merge, and `And` stops at
+                    // the first false conjunct, so a conjunct pushed down onto it
+                    // must still be guarded by it (`n.v <> 1` before
+                    // `1 / (n.v - 1) = 0`, or the merge raises "Division by zero").
+                    // A `null` verdict does not stop `And`, here or in a single
+                    // `WHERE a AND b`: the merged filter behaves like that one.
+                    let mut conjuncts: Vec<DynTree<ExprIR<Variable>>> = vec![];
+                    for f in [&child_filter, &filter] {
+                        if matches!(f.root().data(), ExprIR::And) {
+                            conjuncts.extend(f.root().children().map(|c| c.clone_as_tree()));
+                        } else {
+                            conjuncts.push((**f).clone());
                         }
-                        break;
                     }
-                    if matches!(parent.data(), IR::Merge { .. }) {
-                        break;
-                    }
-                    ancestor = parent.idx();
-                }
-            }
 
-            // Augment variable sets for subtrees containing Argument leaves.
-            if !inherited.is_empty() {
-                for (child_idx, vars, resets_env) in &mut children {
-                    if !*resets_env
-                        && subtree_contains(optimized_plan, *child_idx, |ir| {
-                            matches!(ir, IR::Argument(_))
-                        })
-                    {
-                        vars.extend(&inherited);
-                    }
-                }
-            }
-
-            // Route each conjunct to the child that provides all its variables
-            let mut child_conjuncts: Vec<Vec<DynTree<ExprIR<Variable>>>> =
-                vec![vec![]; children.len()];
-            let mut remaining: Vec<DynTree<ExprIR<Variable>>> = vec![];
-
-            for conjunct in conjuncts {
-                let conj_vars = collect_expr_variables(&conjunct);
-                let mut matched_any = false;
-                for (i, (_, child_vars, _)) in children.iter().enumerate() {
-                    if !locked[i] && conj_vars.iter().all(|v| child_vars.contains(v)) {
-                        child_conjuncts[i].push(conjunct.clone());
-                        matched_any = true;
-                    }
-                }
-                if !matched_any {
-                    remaining.push(conjunct);
-                }
-            }
-
-            // Try CP splitting for remaining cross-branch conjuncts.
-            // When a conjunct references variables from a proper subset of CP
-            // branches (>=2 but < all), extract those branches into an inner
-            // CP wrapped with that conjunct as a filter.
-            if !remaining.is_empty()
-                && child_conjuncts.iter().all(Vec::is_empty)
-                && !holds_write.contains(&true)
-                && let Some(filter_child) = optimized_plan.node(idx).get_child(0)
-                && matches!(filter_child.data(), IR::CartesianProduct)
-                && filter_child.num_children() > 2
-            {
-                let total_children = children.len();
-                let mut split_idx = None;
-
-                for (ci, conjunct) in remaining.iter().enumerate() {
-                    let conj_vars = collect_expr_variables(conjunct);
-                    // Find solving branches: children that contribute >=1
-                    // variable referenced by this conjunct.
-                    let solving: Vec<usize> = children
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, (_, child_vars, _))| {
-                            conj_vars.iter().any(|v| child_vars.contains(v))
-                        })
-                        .map(|(i, _)| i)
-                        .collect();
-
-                    if solving.len() >= 2 && solving.len() < total_children {
-                        split_idx = Some((ci, solving));
-                        break;
-                    }
-                }
-
-                if let Some((ci, solving)) = split_idx {
-                    // Rebuild the entire plan using a recursive approach
-                    // to avoid in-place tree mutation issues with prune.
-                    let split_filter_idx = idx;
-                    let conjunct_to_split = remaining[ci].clone();
-                    let solving_set: HashSet<usize> = solving.iter().copied().collect();
-                    let mut remaining_conjuncts = remaining.clone();
-                    remaining_conjuncts.remove(ci);
-
-                    *optimized_plan = rebuild_with_cp_split(
-                        optimized_plan,
-                        split_filter_idx,
-                        &conjunct_to_split,
-                        &solving_set,
-                        &remaining_conjuncts,
-                    );
+                    let merged = Arc::new(ExprIR::and_of(conjuncts));
+                    *self.plan.node_mut(idx).data_mut() = IR::Filter(merged);
+                    self.plan.node_mut(child_idx).take_out();
 
                     changed = true;
                     break;
                 }
-            }
 
-            // Skip if nothing can be pushed down
-            if child_conjuncts.iter().all(Vec::is_empty) {
-                continue;
-            }
+                if !self.plan.node(idx).children().any(|c| c.num_children() > 0) {
+                    continue; // Skip if filter already is downstream
+                }
+                let filter = filter.clone();
 
-            // For each child with matching conjuncts: add a Filter-wrapped
-            // clone as a sibling, then prune the original.
-            for (i, conjuncts) in child_conjuncts.into_iter().enumerate() {
-                if conjuncts.is_empty() {
+                // Split filter into individual conjuncts
+                let conjuncts: Vec<DynTree<ExprIR<Variable>>> =
+                    if matches!(filter.root().data(), ExprIR::And) {
+                        filter
+                            .root()
+                            .children()
+                            .map(|c| c.clone_as_tree())
+                            .collect()
+                    } else {
+                        vec![(*filter).clone()]
+                    };
+
+                let targets = routing_targets(&self.plan, idx);
+
+                // Route each conjunct to the child that provides all its variables
+                let mut child_conjuncts: Vec<Vec<DynTree<ExprIR<Variable>>>> =
+                    vec![vec![]; targets.len()];
+                let mut remaining: Vec<DynTree<ExprIR<Variable>>> = vec![];
+
+                for conjunct in conjuncts {
+                    let conj_vars = self.collect_expr_variables(&conjunct);
+                    let mut matched_any = false;
+                    for (i, target) in targets.iter().enumerate() {
+                        if !target.locked && conj_vars.iter().all(|v| target.vars.contains(v)) {
+                            child_conjuncts[i].push(conjunct.clone());
+                            matched_any = true;
+                        }
+                    }
+                    if !matched_any {
+                        remaining.push(conjunct);
+                    }
+                }
+
+                // Try CP splitting for remaining cross-branch conjuncts.
+                // When a conjunct references variables from a proper subset of CP
+                // branches (>=2 but < all), extract those branches into an inner
+                // CP wrapped with that conjunct as a filter.
+                if !remaining.is_empty()
+                    && child_conjuncts.iter().all(Vec::is_empty)
+                    && !targets.iter().any(|target| target.writes)
+                    && let Some(filter_child) = self.plan.node(idx).get_child(0)
+                    && matches!(filter_child.data(), IR::CartesianProduct)
+                    && filter_child.num_children() > 2
+                {
+                    let total_children = targets.len();
+                    let mut split_idx = None;
+
+                    for (ci, conjunct) in remaining.iter().enumerate() {
+                        let conj_vars = self.collect_expr_variables(conjunct);
+                        // Find solving branches: children that contribute >=1
+                        // variable referenced by this conjunct.
+                        let solving: Vec<usize> = targets
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, target)| conj_vars.iter().any(|v| target.vars.contains(v)))
+                            .map(|(i, _)| i)
+                            .collect();
+
+                        if solving.len() >= 2 && solving.len() < total_children {
+                            split_idx = Some((ci, solving));
+                            break;
+                        }
+                    }
+
+                    if let Some((ci, solving)) = split_idx {
+                        // Rebuild the entire plan using a recursive approach
+                        // to avoid in-place tree mutation issues with prune.
+                        let split_filter_idx = idx;
+                        let conjunct_to_split = remaining[ci].clone();
+                        let solving_set: HashSet<usize> = solving.iter().copied().collect();
+                        let mut remaining_conjuncts = remaining.clone();
+                        remaining_conjuncts.remove(ci);
+
+                        self.plan = rebuild_with_cp_split(
+                            &self.plan,
+                            split_filter_idx,
+                            &conjunct_to_split,
+                            &solving_set,
+                            &remaining_conjuncts,
+                        );
+
+                        changed = true;
+                        break;
+                    }
+                }
+
+                // Skip if nothing can be pushed down
+                if child_conjuncts.iter().all(Vec::is_empty) {
                     continue;
                 }
 
-                let child_idx = children[i].0;
+                // For each child with matching conjuncts: add a Filter-wrapped
+                // clone as a sibling, then prune the original.
+                for (i, conjuncts) in child_conjuncts.into_iter().enumerate() {
+                    if conjuncts.is_empty() {
+                        continue;
+                    }
 
-                // Build the filter expression for this child
-                let filter_expr = Arc::new(ExprIR::and_of(conjuncts));
+                    let child_idx = targets[i].idx;
 
-                // Insert the new filter node above the child
-                optimized_plan
-                    .node_mut(child_idx)
-                    .push_parent(IR::Filter(filter_expr));
+                    // Build the filter expression for this child
+                    let filter_expr = Arc::new(ExprIR::and_of(conjuncts));
+
+                    // Insert the new filter node above the child
+                    self.plan
+                        .node_mut(child_idx)
+                        .push_parent(IR::Filter(filter_expr));
+                }
+
+                // Update or remove the original Filter
+                if remaining.is_empty() {
+                    self.plan.node_mut(idx).take_out();
+                } else {
+                    *self.plan.node_mut(idx).data_mut() =
+                        IR::Filter(Arc::new(ExprIR::and_of(remaining)));
+                }
+
+                changed = true;
+                break; // Restart traversal after structural modification
             }
 
-            // Update or remove the original Filter
-            if remaining.is_empty() {
-                optimized_plan.node_mut(idx).take_out();
-            } else {
-                *optimized_plan.node_mut(idx).data_mut() =
-                    IR::Filter(Arc::new(ExprIR::and_of(remaining)));
+            if !changed {
+                break;
             }
-
-            changed = true;
-            break; // Restart traversal after structural modification
-        }
-
-        if !changed {
-            break;
         }
     }
+}
+
+/// A subtree the conjuncts of a `Filter` can move into: an input of the
+/// operator directly beneath the `Filter`.
+struct RoutingTarget {
+    idx: NodeIdx<Dyn<IR>>,
+    /// The variables the subtree's rows carry, including those an enclosing
+    /// `Apply` feeds it through `Argument`.
+    vars: HashSet<u32>,
+    /// The subtree holds a write.
+    writes: bool,
+    /// A sibling subtree writes, so this one must not be filtered: that would
+    /// starve the write of rows it must see.
+    locked: bool,
+}
+
+/// The subtrees the conjuncts of the `Filter` at `idx` can move into, with the
+/// variables each one binds.
+fn routing_targets(
+    plan: &DynTree<IR>,
+    idx: NodeIdx<Dyn<IR>>,
+) -> Vec<RoutingTarget> {
+    // Collect children and the variables they provide
+    let mut children = Vec::new();
+    for child in plan.node(idx).children().filter(|c| {
+        c.num_children() > 0
+            && !matches!(
+                c.data(),
+                IR::Project { .. }
+                    | IR::Aggregate { .. }
+                    | IR::Merge { .. }
+                    | IR::Create(_)
+                    | IR::Delete { .. }
+                    | IR::Set(_)
+                    | IR::Remove(_)
+                    | IR::Commit
+                    | IR::ForEach { .. }
+                    | IR::Argument(_)
+                    | IR::IncludePending { .. }
+                    | IR::SemiApply
+                    | IR::AntiSemiApply
+                    | IR::OrApplyMultiplexer(_)
+                    | IR::Optional(_)
+            )
+    }) {
+        for grandchild in child.children() {
+            // `resets_env` branches expose only their named outputs, so
+            // they must not inherit Argument-propagated variables below.
+            let (vars, resets_env) = branch_output_variables(&grandchild, true).map_or_else(
+                || (collect_subtree_variables(&grandchild), false),
+                |outputs| (outputs, true),
+            );
+            children.push((grandchild.idx(), vars, resets_env));
+        }
+    }
+
+    // A branch is locked when a sibling subtree writes: filtering that
+    // branch would starve the write of rows it must see (an `Apply`
+    // runs its right side once per left row), e.g. `CALL { CREATE () }
+    // MATCH () WHERE false` must still create its node.
+    let holds_write: Vec<bool> = children
+        .iter()
+        .map(|(i, ..)| subtree_contains(plan, *i, is_write))
+        .collect();
+
+    // Compute inherited variables from Apply context.
+    // When Apply propagates bound variables via Argument leaves,
+    // the right branch effectively has access to the left branch's
+    // variables. We augment variable sets accordingly so filters
+    // referencing bound variables can be pushed down.
+    let mut inherited = HashSet::new();
+
+    // Case 1: Filter's child is Apply — left branch vars are
+    // available in the right branch via Argument.
+    if let Some(child) = plan.node(idx).get_child(0)
+        && matches!(child.data(), IR::Apply)
+        && let Some((_, left_vars, _)) = children.first()
+    {
+        inherited.extend(left_vars.iter());
+    }
+
+    // Case 2: Filter is inside the right branch of an Apply or an
+    // Optional (both feed their left branch's rows to the right one
+    // through Argument). The left branch's variables are available
+    // in the right branch. Only applies when the filter is actually
+    // in the right subtree (not the left subtree itself). The walk
+    // stops at the nearest such operator: an outer one's variables
+    // only reach this branch through the inner one's left branch, and
+    // ids are per scope, so inheriting them directly would let a
+    // `CALL {}` body variable pass for an outer one with the same id.
+    // When the left branch is a `Project`/`Aggregate` (a `CALL {}`
+    // import), only the variables it names are inherited.
+    // Stop the ancestor walk at Merge nodes — Merge's internal
+    // match sub-plan has its own Argument leaves that receive
+    // variables from Merge's input, not from an enclosing Apply.
+    {
+        let mut ancestor = idx;
+        while let Some(parent) = plan.node(ancestor).parent() {
+            // A single-child `Optional` takes no input of its own: the
+            // `Apply` above it feeds the row through, so keep walking.
+            if matches!(parent.data(), IR::Apply)
+                || (matches!(parent.data(), IR::Optional(_)) && parent.num_children() > 1)
+            {
+                // Only inherit left-branch variables if the filter
+                // is NOT inside the left branch (child 0) itself.
+                let left_child_idx = parent.child(0).idx();
+                let filter_in_left = {
+                    let mut cur = idx;
+                    loop {
+                        if cur == left_child_idx {
+                            break true;
+                        }
+                        if let Some(p) = plan.node(cur).parent() {
+                            if p.idx() == parent.idx() {
+                                break false;
+                            }
+                            cur = p.idx();
+                        } else {
+                            break false;
+                        }
+                    }
+                };
+                if !filter_in_left {
+                    let left = parent.child(0);
+                    inherited.extend(branch_visible_variables(&left));
+                }
+                break;
+            }
+            if matches!(parent.data(), IR::Merge { .. }) {
+                break;
+            }
+            ancestor = parent.idx();
+        }
+    }
+
+    // Augment variable sets for subtrees containing Argument leaves.
+    if !inherited.is_empty() {
+        for (child_idx, vars, resets_env) in &mut children {
+            if !*resets_env
+                && subtree_contains(plan, *child_idx, |ir| matches!(ir, IR::Argument(_)))
+            {
+                vars.extend(&inherited);
+            }
+        }
+    }
+
+    children
+        .into_iter()
+        .enumerate()
+        .map(|(i, (idx, vars, _))| RoutingTarget {
+            idx,
+            vars,
+            writes: holds_write[i],
+            locked: holds_write.iter().enumerate().any(|(j, w)| *w && j != i),
+        })
+        .collect()
+}
+
+impl Optimizer {
+    /// Adds to each `Filter` what its disjunctions imply for each input beneath it
+    /// alone, for `push_conjuncts_down` to move there: `(a.id = 1 AND b.id = 2) OR
+    /// (a.id = 2 AND b.id = 1)` waits for `b`, but `a.id = 1 OR a.id = 2` can
+    /// filter `a`, or seek its index, as soon as `a` is bound (#4079). An input
+    /// below a `Skip` or `Limit` gets nothing, as the restriction would cross it,
+    /// and neither do the inputs of a `CartesianProduct` that a conjunct joins,
+    /// whose reads the join rewrites choose. Returns whether it added any.
+    fn add_implied_restrictions(
+        &mut self,
+        params: &HashMap<String, Value>,
+    ) -> bool {
+        let mut added = false;
+        for idx in self
+            .plan
+            .root()
+            .indices_with(&mut self.traverser)
+            .collect::<Vec<_>>()
+        {
+            let IR::Filter(filter) = self.plan.node(idx).data() else {
+                continue;
+            };
+            let filter = filter.clone();
+            let conjuncts = conjuncts(&filter);
+            let (disjunctions, others): (Vec<_>, Vec<_>) = conjuncts
+                .iter()
+                .partition(|conjunct| matches!(conjunct.data(), ExprIR::Or));
+            let joined = !others.is_empty()
+                && matches!(self.plan.node(idx).child(0).data(), IR::CartesianProduct);
+            if disjunctions.is_empty() || joined {
+                continue;
+            }
+            let mut restrictions = Vec::new();
+            for target in routing_targets(&self.plan, idx) {
+                if target.locked
+                    || subtree_contains(&self.plan, target.idx, |ir| {
+                        matches!(ir, IR::Skip(_) | IR::Limit(_))
+                    })
+                {
+                    continue;
+                }
+                restrictions.extend(disjunctions.iter().filter_map(|disjunction| {
+                    self.implied_restriction(disjunction, &target.vars, params)
+                }));
+            }
+            if !restrictions.is_empty() {
+                let restricted = conjuncts
+                    .iter()
+                    .map(NodeRef::clone_as_tree)
+                    .chain(restrictions);
+                *self.plan.node_mut(idx).data_mut() =
+                    IR::Filter(Arc::new(ExprIR::and_of(restricted)));
+                added = true;
+            }
+        }
+        added
+    }
+
+    /// What `disjunction` implies for rows that carry only `vars`: each disjunct
+    /// keeps the conjuncts that read nothing else and cannot fail, and there is
+    /// nothing to imply when one keeps none. The restriction runs on rows the
+    /// disjunction never sees, so it must not fail where the disjunction would not.
+    fn implied_restriction(
+        &mut self,
+        disjunction: &DynNode<ExprIR<Variable>>,
+        vars: &HashSet<u32>,
+        params: &HashMap<String, Value>,
+    ) -> Option<DynTree<ExprIR<Variable>>> {
+        let mut reads_only_vars = |conjunct: &DynNode<ExprIR<Variable>>| {
+            conjunct
+                .walk_with(&mut self.traverser)
+                .all(|expr| !matches!(expr, ExprIR::Variable(var) if !vars.contains(&var.id)))
+        };
+        disjunction
+            .children()
+            .map(|disjunct| {
+                let conjuncts = if matches!(disjunct.data(), ExprIR::And) {
+                    disjunct.children().collect()
+                } else {
+                    vec![disjunct]
+                };
+                let kept = conjuncts
+                    .iter()
+                    .filter(|conjunct| cannot_fail(conjunct, params) && reads_only_vars(conjunct))
+                    .map(NodeRef::clone_as_tree)
+                    .collect::<Vec<_>>();
+                (!kept.is_empty()).then(|| ExprIR::and_of(kept))
+            })
+            .collect::<Option<Vec<_>>>()
+            .map(ExprIR::or_of)
+    }
+}
+
+/// Whether `predicate` cannot fail: comparisons, and `IN` a list, of literals,
+/// supplied parameters, variables and node or relationship properties, under
+/// `AND`, `OR` and `NOT`. A variable-length relationship is left out, as
+/// `absorb_edge_filters_into_vlt` would read it as a single relationship.
+fn cannot_fail(
+    predicate: &DynNode<ExprIR<Variable>>,
+    params: &HashMap<String, Value>,
+) -> bool {
+    let is_comparison = |expr: &ExprIR<Variable>| {
+        matches!(
+            expr,
+            ExprIR::Eq | ExprIR::Neq | ExprIR::Lt | ExprIR::Le | ExprIR::Gt | ExprIR::Ge
+        )
+    };
+    let is_predicate = |expr: &ExprIR<Variable>| {
+        is_comparison(expr) || matches!(expr, ExprIR::And | ExprIR::Or | ExprIR::Not | ExprIR::In)
+    };
+    is_predicate(predicate.data())
+        && predicate
+            .walk_with(&mut Traversal.bfs().over_nodes())
+            .all(|node| match node.data() {
+                ExprIR::And | ExprIR::Or | ExprIR::Not => {
+                    node.children().all(|child| is_predicate(child.data()))
+                }
+                ExprIR::In => matches!(node.child(1).data(), ExprIR::List),
+                ExprIR::Parameter(name) => params.contains_key(name),
+                ExprIR::Variable(var) => var.ty != Type::Path,
+                ExprIR::Property(_) => matches!(
+                    node.child(0).data(),
+                    ExprIR::Variable(var) if matches!(var.ty, Type::Node | Type::Relationship)
+                ),
+                expr => is_comparison(expr) || matches!(expr, ExprIR::List | ExprIR::Constant(_)),
+            })
 }
 
 /// Rebuilds the plan tree, splitting one CP node at the given filter index.
@@ -549,9 +725,12 @@ fn rebuild_with_cp_split(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use orx_tree::{Bfs, Dfs, DynTree, NodeRef};
 
-    use super::push_filters_down;
+    use super::super::Optimizer;
+    use crate::graph::{graph::Graph, graphblas::test_init::ensure_init};
     use crate::parser::ast::{ExprIR, Variable};
     use crate::parser::cypher::Parser;
     use crate::planner::{IR, Planner, binder::Binder};
@@ -579,8 +758,9 @@ mod tests {
         parser.parse_parameters().expect("parse parameters");
         let raw = parser.parse().expect("parse");
         let (ir, scope_vars) = Binder::default().bind(raw).expect("bind");
-        let mut plan = Planner::new(scope_vars).plan(ir);
-        push_filters_down(&mut plan);
+        let mut optimizer = Optimizer::new(Planner::new(scope_vars).plan(ir));
+        optimizer.push_filters_down(&HashMap::new());
+        let plan = optimizer.plan;
 
         plan.root()
             .indices::<Bfs>()
@@ -643,8 +823,9 @@ mod tests {
             parser.parse_parameters().expect("parse parameters");
             let raw = parser.parse().expect("parse");
             let (ir, scope_vars) = Binder::default().bind(raw).expect("bind");
-            let mut plan = Planner::new(scope_vars).plan(ir);
-            push_filters_down(&mut plan);
+            let mut optimizer = Optimizer::new(Planner::new(scope_vars).plan(ir));
+            optimizer.push_filters_down(&HashMap::new());
+            let plan = optimizer.plan;
 
             for idx in plan.root().indices::<Bfs>() {
                 let node = plan.node(idx);
@@ -665,5 +846,121 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// `query` planned on an empty graph up to and through the push-down, with
+    /// its scans in place and no index seeks yet.
+    fn pushed_down(query: &str) -> DynTree<IR> {
+        ensure_init();
+        let _ = crate::runtime::functions::init_functions();
+        let mut parser = Parser::new(query);
+        let (params, _) = parser.parse_parameters().expect("parse parameters");
+        let raw = parser.parse().expect("parse");
+        let (ir, scope_vars) = Binder::default().bind(raw).expect("bind");
+        let mut optimizer = Optimizer::new(Planner::new(scope_vars).plan(ir));
+        optimizer.select_scan_node(&Graph::new(16, 16, 0, 0, "push_filters_down"));
+        optimizer.push_filters_down(&params);
+        optimizer.plan
+    }
+
+    /// The sorted conjuncts of the `Filter` directly above the operator shown
+    /// as `operator`; panics when `plan` has no such operator.
+    fn filter_on(
+        plan: &DynTree<IR>,
+        operator: &str,
+    ) -> Vec<String> {
+        let idx = plan
+            .root()
+            .indices::<Bfs>()
+            .find(|&idx| plan.node(idx).data().to_string() == operator)
+            .unwrap_or_else(|| panic!("no `{operator}` in the plan"));
+        let Some(IR::Filter(filter)) = plan.node(idx).parent().map(|parent| parent.data()) else {
+            return vec![];
+        };
+        let mut conjuncts = super::conjuncts(filter)
+            .iter()
+            .map(|c| render(&c.clone_as_tree()))
+            .collect::<Vec<_>>();
+        conjuncts.sort();
+        conjuncts
+    }
+
+    const SCAN_A: &str = "Node By Label Scan | (a:L)";
+    const DISJUNCTION: &str =
+        "or() and() = property(p) a 1 = property(p) b 2 and() = property(p) a 2 = property(p) b 1";
+
+    #[test]
+    fn a_disjunction_restricts_the_node_bound_before_it() {
+        let plan = pushed_down(
+            "MATCH (a:L)-[:R]->(b:L) WHERE (a.p = 1 AND b.p = 2) OR (a.p = 2 AND b.p = 1) RETURN 0",
+        );
+        assert_eq!(
+            filter_on(&plan, SCAN_A),
+            vec!["or() = property(p) a 1 = property(p) a 2"]
+        );
+        assert_eq!(
+            filter_on(&plan, "Conditional Traverse | (a)->(b:L)"),
+            vec![DISJUNCTION]
+        );
+    }
+
+    #[test]
+    fn a_disjunction_restricts_each_input_of_a_cartesian_product() {
+        let plan = pushed_down(
+            "MATCH (a:L), (b:L) WHERE (a.p = 1 AND b.p = 2) OR (a.p = 2 AND b.p = 1) RETURN 0",
+        );
+        assert_eq!(
+            filter_on(&plan, SCAN_A),
+            vec!["or() = property(p) a 1 = property(p) a 2"]
+        );
+        assert_eq!(
+            filter_on(&plan, "Node By Label Scan | (b:L)"),
+            vec!["or() = property(p) b 2 = property(p) b 1"]
+        );
+        assert_eq!(filter_on(&plan, "Cartesian Product"), vec![DISJUNCTION]);
+    }
+
+    /// No restriction when a disjunct says nothing about `a`, when one can
+    /// fail (`1 / 0`, `x.p` of an integer, `IN` a non-list, `NOT` a non-boolean,
+    /// an unsupplied `$x`; `b.p = 3` is
+    /// false first on every row the disjunction sees), or when moving it would
+    /// cross a `LIMIT` or `SKIP`, or take a joined input from the join rewrites.
+    #[test]
+    fn no_restriction_where_it_is_not_implied_or_not_safe() {
+        for query in [
+            "MATCH (a:L)-[:R]->(b:L) WHERE (a.p = 1 AND b.p = 2) OR b.p = 1 RETURN 0",
+            "MATCH (a:L)-[:R]->(b:L) WHERE (b.p = 2 AND a.p = 1) OR (b.p = 3 AND a.p = 1 / 0) RETURN 0",
+            "WITH 5 AS x MATCH (a:L)-[:R]->(b:L) WHERE (b.p = 2 AND a.p = 1) OR (b.p = 3 AND a.p = x.p) RETURN 0",
+            "MATCH (a:L)-[:R]->(b:L) WHERE (b.p = 2 AND a.p = 1) OR (b.p = 3 AND a.p IN a.q) RETURN 0",
+            "MATCH (a:L)-[:R]->(b:L) WHERE (b.p = 2 AND a.p = 1) OR (b.p = 3 AND NOT a.p) RETURN 0",
+            "MATCH (a:L)-[:R]->(b:L) WHERE (b.p = 2 AND a.p = 1) OR (b.p = 3 AND a.p = $x) RETURN 0",
+            "MATCH (a:L) WITH * LIMIT 1 MATCH (a)-[:R]->(b:L) WHERE (a.p = 1 AND b.p = 2) OR (a.p = 2 AND b.p = 1) RETURN 0",
+            "MATCH (a:L) WITH * SKIP 1 MATCH (a)-[:R]->(b:L) WHERE (a.p = 1 AND b.p = 2) OR (a.p = 2 AND b.p = 1) RETURN 0",
+            "MATCH (a:L), (b:L) WHERE a.q = b.q AND ((a.p = 1 AND b.p = 2) OR (a.p = 2 AND b.p = 1)) RETURN 0",
+        ] {
+            let plan = pushed_down(query);
+            let filters = plan
+                .root()
+                .walk::<Bfs>()
+                .filter(|ir| matches!(ir, IR::Filter(_)));
+            assert_eq!(filters.count(), 1, "{query}");
+        }
+        // A variable-length `r` would be read per hop once on its traverse.
+        let plan = pushed_down(
+            "CYPHER x=1 MATCH (a:L {k: 0})-[r:R*1..2]->(b)-[:R]->(c) \
+             WHERE (r <> $x AND c.p = 1) OR (r = $x AND c.p = 2) RETURN 0",
+        );
+        assert_eq!(
+            filter_on(
+                &plan,
+                "Conditional Variable Length Traverse | (a)-[r:R*1..2]->(b)"
+            ),
+            Vec::<String>::new()
+        );
+        let query = "CYPHER x=5 MATCH (a:L)-[:R]->(b:L) WHERE (b.p = 2 AND a.p = 1) OR (b.p = 3 AND a.p = $x) RETURN 0";
+        assert_eq!(
+            filter_on(&pushed_down(query), SCAN_A),
+            vec!["or() = property(p) a 1 = property(p) a @x"]
+        );
     }
 }
