@@ -568,6 +568,59 @@ theorem commit_cancelled_props (o : GOps G) (p : P) (g0 : G) (s0 : Stats) (r : P
   · cases h6; simp only at e1 e2 e3 z ⊢; rw [e5, e4, e3, e2, e1, z]
   · cases h6
 
+/-- The `properties_set` the four attribute stages of `Pending::commit` add, computed from the graph
+alone: `import_node_attrs`' count, `set_nodes_attributes`' set count, `import_relationship_attrs`'
+count, `set_relationships_attributes`' set count, each 0 when its map is empty (`none` = an `Err`). -/
+def attrsSet (o : GOps G) (p : P) (g : G) : Option Nat :=
+  let a : G × Nat := if p.newN = [] then (g, 0) else o.importNodeAttrs g p.newN
+  (if p.existN = [] then some (a.1, 0) else (o.setNodeAttrs a.1 p.existN).map fun r => (r.1, r.2.2)).bind
+    fun b =>
+      let c : G × Nat := if p.newR = [] then (b.1, 0) else o.importRelAttrs b.1 p.newR
+      (if p.existR = [] then some 0 else (o.setRelAttrs c.1 p.existR).map (·.2.2)).map
+        fun d => a.2 + b.2 + c.2 + d
+
+theorem stAttrs_props (o : GOps G) (p : P) (c c' : CS G) (h : stAttrs o p c = some c') :
+    attrsSet o p c.g = some (c'.s.propsSet - c.s.propsSet) ∧ c.s.propsSet ≤ c'.s.propsSet := by
+  unfold stAttrs at h
+  obtain ⟨c6, h6, h7⟩ := Option.bind_eq_some_iff.1 h
+  unfold attrsSet
+  by_cases hn : p.newN = [] <;> by_cases he : p.existN = [] <;> by_cases hr : p.newR = [] <;>
+    by_cases hx : p.existR = [] <;>
+    simp only [stNewN, stExistN, stNewR, stExistR, hn, he, hr, hx, ite_true, ite_false,
+      Option.some.injEq, Option.map_eq_some_iff] at h6 h7 ⊢ <;>
+    first
+    | (obtain ⟨r6, e6, rfl⟩ := h6) | (subst h6) | skip
+  all_goals first
+    | (obtain ⟨r7, e7, rfl⟩ := h7) | (subst h7) | skip
+  all_goals simp_all [Option.bind] <;> omega
+
+/-- **`commit_props_spec`** (#3030): `Properties set` is additive. A successful commit reports the
+stats' `properties_set`, plus `cancelled_properties` when any node or relationship was cancelled
+(the guard of the first block), plus exactly what the four attribute stages count (`attrsSet`, a
+function of the graph alone), whatever other attribute writes the commit carries. -/
+theorem commit_props_spec (o : GOps G) (p : P) (g0 : G) (s0 : Stats) (r : P × G × Stats)
+    (h : commit o p g0 s0 = some r) :
+    ∃ g3 k, attrsSet o p g3 = some k ∧
+      r.2.2.propsSet = s0.propsSet + (if p.cancelledN = [] ∧ p.cancelledR = [] then 0 else p.cancelledP) + k := by
+  unfold commit at h
+  obtain ⟨c1, h1, h⟩ := Option.bind_eq_some_iff.1 h
+  obtain ⟨c2, h2, h⟩ := Option.bind_eq_some_iff.1 h
+  obtain ⟨c3, h3, h⟩ := Option.bind_eq_some_iff.1 h
+  obtain ⟨c4, h4, h⟩ := Option.bind_eq_some_iff.1 h
+  obtain ⟨c5, h5, h6⟩ := Option.bind_eq_some_iff.1 h
+  have z := (stCancelled_s p (⟨g0, s0, [], []⟩ : CS G)).2.2.2.2.2.1
+  have e1 := congrArg Stats.propsSet (stCreate_s o p _ c1 h1).1
+  have e2 := congrArg Stats.propsSet (stRels_s o p _ c2 h2).1
+  have e3 := congrArg Stats.propsSet (stLabels_s o p _ c3 h3).1
+  simp only [stCancelTypes] at e3
+  obtain ⟨ha, hle⟩ := stAttrs_props o p c3 c4 h4
+  have e5 := stDelete_props o p _ c5 h5
+  refine ⟨c3.g, _, ha, ?_⟩
+  unfold finish at h6; dsimp only at h6
+  split at h6
+  · cases h6; simp only at e1 e2 e3 z ⊢; rw [e5]; rw [e3, e2, e1, z] at hle ⊢; omega
+  · cases h6
+
 theorem mem_foldl_cancelledTypes (l : List (Nat × Nat × Nat × Nat)) (seen : List Nat) (t : Nat) :
     t ∈ l.foldl (fun seen c => if c.2.1 ∈ seen then seen else seen ++ [c.2.1]) seen ↔
       t ∈ seen ∨ ∃ c ∈ l, c.2.1 = t := by
