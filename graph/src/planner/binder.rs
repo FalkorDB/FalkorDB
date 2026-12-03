@@ -2187,9 +2187,9 @@ impl Binder {
                     .collect::<Result<Vec<_>, _>>()?;
 
                 // Remove pattern-local aliases so they don't leak into outer scope.
-                // Keep anonymous variables (_anon_*) since they are always created
-                // fresh and their IDs must be visible to scope_vars so the planner
-                // can avoid ID collisions.
+                // Unnamed pattern entities stay in the scope's unnamed list: they
+                // are always created fresh and their IDs must be visible to
+                // scope_vars so the planner can avoid ID collisions.
                 self.hide_names_except(&outer_scope_names);
                 self.restore_shadowed(shadowed);
 
@@ -2363,8 +2363,9 @@ impl Binder {
                         self.node_labels = saved_labels;
 
                         // Remove pattern-local aliases so they don't leak into
-                        // the outer scope.  Keep anonymous variables (_anon_*)
-                        // since their IDs must remain visible in scope_vars.
+                        // the outer scope.  Unnamed pattern entities stay in the
+                        // scope's unnamed list: their IDs must remain visible in
+                        // scope_vars.
                         self.hide_names_except(&outer_scope_names);
                         self.restore_shadowed(shadowed);
 
