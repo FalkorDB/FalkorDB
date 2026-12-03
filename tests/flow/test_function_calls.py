@@ -1897,6 +1897,13 @@ class testFunctionCallsFlow(FlowTestsBase):
         }
         for query, expected_result in query_to_expected_result.items():
             self.get_res_and_assertEquals(query, expected_result)
+
+        # a vector argument is reported with C's type name, Vectorf32
+        try:
+            self.graph.query("RETURN trim(vecf32([1.0, 2.0]))")
+            self.env.assertTrue(False)
+        except ResponseError as e:
+            self.env.assertContains("Type mismatch: expected String or Null but was Vectorf32", str(e))
     
     def test65_ToLower(self):
         query_to_expected_result = {
@@ -1937,6 +1944,13 @@ class testFunctionCallsFlow(FlowTestsBase):
         # character and produces invalid UTF-8.)
         self.get_res_and_assertEquals("RETURN toUpper('a�B')", [["A�B"]])
         self.get_res_and_assertEquals('RETURN toUpper(replace("�", "", " "))', [[" � "]])
+
+        # a vector argument is reported with C's type name, Vectorf32
+        try:
+            self.graph.query("RETURN toUpper(vecf32([1.0, 2.0]))")
+            self.env.assertTrue(False)
+        except ResponseError as e:
+            self.env.assertContains("Type mismatch: expected String or Null but was Vectorf32", str(e))
     
     def test67_Exists(self):
         query_to_expected_result = {
