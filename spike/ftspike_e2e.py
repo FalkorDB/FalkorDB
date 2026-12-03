@@ -139,7 +139,7 @@ def main():
         ['redis-server', '--port', str(a.port), '--save', '', '--dir', str(work),
          '--loadmodule', module, 'THREAD_COUNT', str(a.threads)],
         stdout=log, stderr=subprocess.STDOUT, env=env)
-    r = redis.Redis(port=a.port)
+    r = redis.Redis(port=a.port, socket_timeout=None, retry_on_timeout=False, retry=redis.retry.Retry(redis.backoff.NoBackoff(), 0))
     for _ in range(100):
         try:
             r.ping()
@@ -159,10 +159,6 @@ def main():
             q(r, f'UNWIND {lit} AS t CREATE (:Doc {{text: t}})')
         load_s = time.time() - t0
         print(f'loaded {a.docs} docs in {load_s:.0f}s', flush=True)
-        time.sleep(2)
-        mem0 = {'footprint_mb': footprint_mb(proc.pid), 'heap_mb': heap_mb(proc.pid)}
-        print('memory before index', mem0, flush=True)
-
         def updates(n, phase):
             lat, internal = [], []
             ids = rng.integers(0, a.docs, n)
@@ -182,6 +178,10 @@ def main():
             results['phases'].append(summary(phase, lat, internal))
 
         updates(min(a.updates, 5000), 'update_no_index')
+        time.sleep(2)
+        mem0 = {'footprint_mb': footprint_mb(proc.pid), 'heap_mb': heap_mb(proc.pid)}
+        print('memory before index', mem0, flush=True)
+
 
         t0 = time.time()
         if a.engine == 'rust':

@@ -1,0 +1,12 @@
+[hybrid] index after build: 303.7 MB = 303.7 B/doc (segments 274.0 B/doc, maps 29.7 B/doc)
+[hybrid] warm: 327 writes, head 16350 tokens / 327 docs
+[hybrid] seal=16384 writes=19939 apply us: p50 50.3 p90 63.5 p99 98.6 p99.9 217.7 max 382.8 mean 53.1 | drop us: p50 14.4 p99 50.4 | seals 61 p50 2341 us max 3650 us
+[hybrid] head near seal point: 3.05 MB above the built index, of which 0.28 MB new segments and delete sets; the rest 8469 B/head doc; segments now 62; live 1000000
+[hybrid] index after build: 303.7 MB = 303.7 B/doc (segments 274.0 B/doc, maps 29.7 B/doc)
+[hybrid] warm: 1310 writes, head 65500 tokens / 1310 docs
+[hybrid] seal=65536 writes=19984 apply us: p50 49.7 p90 56.6 p99 68.7 p99.9 88.3 max 134.0 mean 50.4 | drop us: p50 16.1 p99 21.8 | seals 16 p50 8028 us max 8689 us
+[hybrid] head near seal point: 9.75 MB above the built index, of which 0.95 MB new segments and delete sets; the rest 6716 B/head doc; segments now 17; live 1000000
+[hybrid] index after build: 303.7 MB = 303.7 B/doc (segments 274.0 B/doc, maps 29.7 B/doc)
+[hybrid] warm: 5254 writes, head 262100 tokens / 5242 docs
+[hybrid] seal=262144 writes=19996 apply us: p50 58.7 p90 67.3 p99 82.8 p99.9 107.2 max 143.5 mean 58.8 | drop us: p50 18.2 p99 27.6 | seals 4 p50 30096 us max 30278 us
+[hybrid] head near seal point: 31.98 MB above the built index, of which 3.08 MB new segments and delete sets; the rest 5513 B/head doc; segments now 5; live 1000000

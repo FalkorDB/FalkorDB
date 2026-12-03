@@ -1,0 +1,4 @@
+[hybrid] index after build: 46.4 MB = 464.3 B/doc (segments 318.7 B/doc, maps 145.6 B/doc)
+[hybrid] seal=65536 writes=19984 apply us: p50 47.9 p90 56.2 p99 69.5 p99.9 90.8 max 114.2 mean 49.0 | drop us: p50 15.8 p99 23.4 | seals 16 p50 7477 us max 8334 us
+[hybrid] index after build: 104.2 MB = 347.4 B/doc (segments 286.2 B/doc, maps 61.1 B/doc)
+[hybrid] seal=65536 writes=19984 apply us: p50 46.9 p90 53.2 p99 66.2 p99.9 80.8 max 124.5 mean 47.6 | drop us: p50 15.7 p99 22.8 | seals 16 p50 7427 us max 7977 us

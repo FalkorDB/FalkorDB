@@ -1,0 +1,42 @@
+  main()
+loaded 1000000 docs in 6s
+{"phase": "update_no_index", "n": 5000, "p50_ms": 0.07137499051168561, "p90_ms": 0.09733298793435097, "p99_ms": 0.5194999976083636, "p999_ms": 0.5622080061584711, "max_ms": 2.0301659824326634, "mean_ms": 0.08586020901566371, "int_p50_ms": 0.006167, "int_p99_ms": 0.450333, "int_max_ms": 1.486583}
+memory before index {'footprint_mb': 751.0483169555664, 'heap_mb': 560.4526214599609}
+index ready in 14s; probe count [[[3, 982934]]]
+memory after index {'footprint_mb': 2935.6607818603516, 'heap_mb': 856.2234191894531}
+{"before": {"footprint_mb": 751.0483169555664, "heap_mb": 560.4526214599609}, "after_index": {"footprint_mb": 2935.6607818603516, "heap_mb": 856.2234191894531}, "index_heap_bytes_per_doc": 310.13816, "index_footprint_bytes_per_doc": 2290.7322}
+{"phase": "update_indexed", "n": 20000, "p50_ms": 0.17025001579895616, "p90_ms": 0.18916698172688484, "p99_ms": 0.6119160098023713, "p999_ms": 0.6853750091977417, "max_ms": 13.160415983293205, "mean_ms": 0.1902491525892401, "int_p50_ms": 0.080083, "int_p99_ms": 0.518, "int_max_ms": 10.575958}
+{"phase": "create_indexed", "n": 10000, "p50_ms": 0.13225001748651266, "p90_ms": 0.14354201266542077, "p99_ms": 0.188250036444515, "p999_ms": 0.36729202838614583, "max_ms": 11.397624970413744, "mean_ms": 0.14281572547042742, "int_p50_ms": 0.055625, "int_p99_ms": 0.083375, "int_max_ms": 8.930916}
+memory after writes {'footprint_mb': 2966.9264755249023, 'heap_mb': 892.1744079589844}
+{"cura": "[[[3, 992743]]]", "rxtjzk": "[[[3, 302607]]]", "dznmmb": "[[[3, 3863]]]", "hnqczvc": "[[[3, 81]]]"}
+0 tokens / 1201 docs, 10 segments)
+[ftspike] commit with seal: 8782 us (head now 0 tokens / 0 docs, 11 segments)
+[ftspike] last 1000 commits apply us: p50 62.5 p99 84.0 max 96.8 (head 44500 tokens / 890 docs, 11 segments)
+[ftspike] commit with seal: 9122 us (head now 0 tokens / 0 docs, 12 segments)
+[ftspike] last 1000 commits apply us: p50 62.7 p99 82.0 max 94.6 (head 28950 tokens / 579 docs, 12 segments)
+[ftspike] commit with seal: 8986 us (head now 0 tokens / 0 docs, 13 segments)
+[ftspike] last 1000 commits apply us: p50 63.9 p99 82.7 max 97.6 (head 13450 tokens / 269 docs, 13 segments)
+[ftspike] last 1000 commits apply us: p50 64.9 p99 84.6 max 93.4 (head 63450 tokens / 1269 docs, 13 segments)
+[ftspike] commit with seal: 9055 us (head now 0 tokens / 0 docs, 14 segments)
+[ftspike] last 1000 commits apply us: p50 62.4 p99 85.9 max 106.1 (head 47950 tokens / 959 docs, 14 segments)
+[ftspike] commit with seal: 9072 us (head now 0 tokens / 0 docs, 15 segments)
+[ftspike] last 1000 commits apply us: p50 62.8 p99 83.6 max 99.6 (head 32400 tokens / 648 docs, 15 segments)
+[ftspike] commit with seal: 8871 us (head now 0 tokens / 0 docs, 16 segments)
+[ftspike] last 1000 commits apply us: p50 64.7 p99 88.4 max 106.5 (head 16850 tokens / 337 docs, 16 segments)
+[ftspike] commit with seal: 8463 us (head now 0 tokens / 0 docs, 17 segments)
+[ftspike] last 1000 commits apply us: p50 41.0 p99 55.5 max 64.0 (head 1350 tokens / 27 docs, 17 segments)
+[ftspike] last 1000 commits apply us: p50 38.7 p99 54.1 max 68.1 (head 51350 tokens / 1027 docs, 17 segments)
+[ftspike] commit with seal: 8448 us (head now 0 tokens / 0 docs, 18 segments)
+[ftspike] last 1000 commits apply us: p50 38.8 p99 54.5 max 65.3 (head 35850 tokens / 717 docs, 18 segments)
+[ftspike] commit with seal: 8515 us (head now 0 tokens / 0 docs, 19 segments)
+[ftspike] last 1000 commits apply us: p50 39.5 p99 55.5 max 70.2 (head 20350 tokens / 407 docs, 19 segments)
+[ftspike] commit with seal: 8692 us (head now 0 tokens / 0 docs, 20 segments)
+[ftspike] last 1000 commits apply us: p50 40.5 p99 56.8 max 90.0 (head 4850 tokens / 97 docs, 20 segments)
+[ftspike] last 1000 commits apply us: p50 39.0 p99 53.3 max 67.0 (head 54850 tokens / 1097 docs, 20 segments)
+[ftspike] commit with seal: 8742 us (head now 0 tokens / 0 docs, 21 segments)
+[ftspike] last 1000 commits apply us: p50 38.6 p99 53.0 max 67.2 (head 39350 tokens / 787 docs, 21 segments)
+[ftspike] commit with seal: 8869 us (head now 0 tokens / 0 docs, 22 segments)
+[ftspike] last 1000 commits apply us: p50 38.8 p99 53.7 max 63.8 (head 23850 tokens / 477 docs, 22 segments)
+[ftspike] commit with seal: 8858 us (head now 0 tokens / 0 docs, 23 segments)
+[ftspike] last 1000 commits apply us: p50 39.9 p99 53.6 max 63.8 (head 8350 tokens / 167 docs, 23 segments)
+5209:signal-handler (1796263417) Received SIGTERM scheduling shutdown...

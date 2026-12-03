@@ -1,0 +1,54 @@
+[imbl] docs=1000000 words=50 vocab=200000 terms=200000 analyse=9.0s build=2.6s (docs alive 2748 MB)
+[imbl] index after build: 328.5 MB = 328.5 B/doc (segments 274.0 B/doc, maps 54.5 B/doc)
+[imbl] warm: 327 writes, head 16350 tokens / 327 docs
+[imbl] seal=16384 writes=19939 apply us: p50 43.7 p90 48.0 p99 55.3 p99.9 69.2 max 112.7 mean 44.0 | drop us: p50 14.3 p99 19.8 | seals 61 p50 1532 us max 2382 us
+[imbl] head near seal point: 3.05 MB above the built index, of which 0.28 MB new segments and delete sets; the rest 8468 B/head doc; segments now 62; live 1000000
+[imbl] query(rank-1 term): 983038 hits
+[rpds] docs=1000000 words=50 vocab=200000 terms=200000 analyse=9.5s build=2.8s (docs alive 2748 MB)
+[rpds] index after build: 375.3 MB = 375.3 B/doc (segments 274.0 B/doc, maps 101.3 B/doc)
+[rpds] warm: 327 writes, head 16350 tokens / 327 docs
+[rpds] seal=16384 writes=19939 apply us: p50 97.6 p90 112.5 p99 298.5 p99.9 436.5 max 686.7 mean 103.9 | drop us: p50 26.9 p99 130.5 | seals 61 p50 1984 us max 4095 us
+[rpds] head near seal point: 2.49 MB above the built index, of which 0.28 MB new segments and delete sets; the rest 6759 B/head doc; segments now 62; live 1000000
+[rpds] query(rank-1 term): 983038 hits
+[cow] docs=1000000 words=50 vocab=200000 terms=200000 analyse=9.0s build=2.4s (docs alive 2748 MB)
+[cow] index after build: 292.7 MB = 292.7 B/doc (segments 274.0 B/doc, maps 18.7 B/doc)
+[cow] warm: 327 writes, head 16350 tokens / 327 docs
+[cow] seal=16384 writes=19939 apply us: p50 1470.0 p90 1582.6 p99 1675.2 p99.9 1745.6 max 1896.2 mean 1471.0 | drop us: p50 5.9 p99 7.1 | seals 61 p50 3599 us max 4162 us
+[cow] head near seal point: 1.64 MB above the built index, of which 0.28 MB new segments and delete sets; the rest 4150 B/head doc; segments now 62; live 1000000
+[cow] query(rank-1 term): 983038 hits
+[imbl] docs=1000000 words=50 vocab=200000 terms=200000 analyse=9.2s build=2.8s (docs alive 2748 MB)
+[imbl] index after build: 328.5 MB = 328.5 B/doc (segments 274.0 B/doc, maps 54.5 B/doc)
+[imbl] warm: 1310 writes, head 65500 tokens / 1310 docs
+[imbl] seal=65536 writes=19984 apply us: p50 48.8 p90 56.0 p99 75.0 p99.9 227.3 max 1340.6 mean 50.2 | drop us: p50 16.3 p99 24.5 | seals 16 p50 5514 us max 6541 us
+[imbl] head near seal point: 9.75 MB above the built index, of which 0.95 MB new segments and delete sets; the rest 6715 B/head doc; segments now 17; live 1000000
+[imbl] query(rank-1 term): 983040 hits
+[rpds] docs=1000000 words=50 vocab=200000 terms=200000 analyse=9.0s build=2.8s (docs alive 2748 MB)
+[rpds] index after build: 375.3 MB = 375.3 B/doc (segments 274.0 B/doc, maps 101.3 B/doc)
+[rpds] warm: 1310 writes, head 65500 tokens / 1310 docs
+[rpds] seal=65536 writes=19984 apply us: p50 103.3 p90 117.2 p99 134.2 p99.9 159.1 max 270.9 mean 104.1 | drop us: p50 28.1 p99 36.0 | seals 16 p50 6964 us max 7307 us
+[rpds] head near seal point: 9.01 MB above the built index, of which 0.95 MB new segments and delete sets; the rest 6154 B/head doc; segments now 17; live 1000000
+[rpds] query(rank-1 term): 983040 hits
+[cow] docs=1000000 words=50 vocab=200000 terms=200000 analyse=9.0s build=3.0s (docs alive 2748 MB)
+[cow] index after build: 292.7 MB = 292.7 B/doc (segments 274.0 B/doc, maps 18.7 B/doc)
+[cow] warm: 1310 writes, head 65500 tokens / 1310 docs
+[cow] seal=65536 writes=19984 apply us: p50 1467.1 p90 1602.0 p99 1771.1 p99.9 2185.5 max 16607.4 mean 1476.6 | drop us: p50 6.5 p99 11.0 | seals 16 p50 9270 us max 10172 us
+[cow] head near seal point: 5.32 MB above the built index, of which 0.95 MB new segments and delete sets; the rest 3340 B/head doc; segments now 17; live 1000000
+[cow] query(rank-1 term): 983040 hits
+[imbl] docs=1000000 words=50 vocab=200000 terms=200000 analyse=9.3s build=2.7s (docs alive 2748 MB)
+[imbl] index after build: 328.5 MB = 328.5 B/doc (segments 274.0 B/doc, maps 54.5 B/doc)
+[imbl] warm: 5254 writes, head 262100 tokens / 5242 docs
+[imbl] seal=262144 writes=19996 apply us: p50 55.3 p90 62.8 p99 74.4 p99.9 101.4 max 473.2 mean 55.5 | drop us: p50 18.4 p99 25.1 | seals 4 p50 21433 us max 21889 us
+[imbl] head near seal point: 31.98 MB above the built index, of which 3.08 MB new segments and delete sets; the rest 5513 B/head doc; segments now 5; live 1000000
+[imbl] query(rank-1 term): 983044 hits
+[rpds] docs=1000000 words=50 vocab=200000 terms=200000 analyse=9.4s build=3.1s (docs alive 2748 MB)
+[rpds] index after build: 375.3 MB = 375.3 B/doc (segments 274.0 B/doc, maps 101.3 B/doc)
+[rpds] warm: 5254 writes, head 262100 tokens / 5242 docs
+[rpds] seal=262144 writes=19996 apply us: p50 123.7 p90 147.5 p99 184.3 p99.9 241.9 max 326.0 mean 123.8 | drop us: p50 30.2 p99 42.2 | seals 4 p50 27000 us max 27262 us
+[rpds] head near seal point: 35.01 MB above the built index, of which 3.08 MB new segments and delete sets; the rest 6091 B/head doc; segments now 5; live 1000000
+[rpds] query(rank-1 term): 983044 hits
+[cow] docs=1000000 words=50 vocab=200000 terms=200000 analyse=9.6s build=2.7s (docs alive 2748 MB)
+[cow] index after build: 292.7 MB = 292.7 B/doc (segments 274.0 B/doc, maps 18.7 B/doc)
+[cow] warm: 5254 writes, head 262100 tokens / 5242 docs
+[cow] seal=262144 writes=19996 apply us: p50 1438.0 p90 1567.4 p99 1907.0 p99.9 2439.2 max 3006.4 mean 1451.3 | drop us: p50 8.1 p99 14.6 | seals 4 p50 30368 us max 40320 us
+[cow] head near seal point: 19.23 MB above the built index, of which 3.08 MB new segments and delete sets; the rest 3080 B/head doc; segments now 5; live 1000000
+[cow] query(rank-1 term): 983044 hits

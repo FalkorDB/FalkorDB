@@ -1,0 +1,80 @@
+{
+ "args": {
+  "engine": "c",
+  "module": "/Users/gabriel/work/Falkor-dev/bin/macos-arm64v8-release/falkordb.so",
+  "backend": "imbl",
+  "seal": 65536,
+  "docs": 1000000,
+  "words": 50,
+  "vocab": 200000,
+  "updates": 20000,
+  "creates": 10000,
+  "port": 6441,
+  "out": ".handover/results/e2e_c.json",
+  "threads": 4
+ },
+ "phases": [
+  {
+   "phase": "update_no_index",
+   "n": 5000,
+   "p50_ms": 0.10000000474974513,
+   "p90_ms": 0.11262501357123256,
+   "p99_ms": 0.1450830022804439,
+   "p999_ms": 1.350124948658049,
+   "max_ms": 18.239290977362543,
+   "mean_ms": 0.11178700682939961,
+   "int_p50_ms": 0.053883,
+   "int_p99_ms": 0.072002,
+   "int_max_ms": 17.955065
+  },
+  {
+   "phase": "update_indexed",
+   "n": 20000,
+   "p50_ms": 0.12612499995157123,
+   "p90_ms": 0.14662503963336349,
+   "p99_ms": 0.21883402951061726,
+   "p999_ms": 0.3557089949026704,
+   "max_ms": 0.5349169950932264,
+   "mean_ms": 0.13097701123624575,
+   "int_p50_ms": 0.078917,
+   "int_p99_ms": 0.128984,
+   "int_max_ms": 0.397205
+  },
+  {
+   "phase": "create_indexed",
+   "n": 10000,
+   "p50_ms": 0.1051250146701932,
+   "p90_ms": 0.11558295227587223,
+   "p99_ms": 0.1330419909209013,
+   "p999_ms": 0.16566598787903786,
+   "max_ms": 1.173541008029133,
+   "mean_ms": 0.10648326818482019,
+   "int_p50_ms": 0.060081,
+   "int_p99_ms": 0.077963,
+   "int_max_ms": 0.127077
+  }
+ ],
+ "memory": {
+  "before": {
+   "footprint_mb": 703.0484313964844,
+   "heap_mb": 534.6286315917969
+  },
+  "after_index": {
+   "footprint_mb": 1261.0019454956055,
+   "heap_mb": 1059.7589721679688
+  },
+  "index_heap_bytes_per_doc": 550.639072,
+  "index_footprint_bytes_per_doc": 585.056664,
+  "after_writes": {
+   "footprint_mb": 1274.033218383789,
+   "heap_mb": 1076.3619232177734
+  }
+ },
+ "build_s": 17.228177070617676,
+ "counts": {
+  "cura": "[[[3, 992743]]]",
+  "rxtjzk": "[[[3, 302607]]]",
+  "dznmmb": "[[[3, 3863]]]",
+  "hnqczvc": "[[[3, 81]]]"
+ }
+}

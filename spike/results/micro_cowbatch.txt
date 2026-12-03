@@ -1,0 +1,12 @@
+[cowbatch] index after build: 292.7 MB = 292.7 B/doc (segments 274.0 B/doc, maps 18.7 B/doc)
+[cowbatch] warm: 327 writes, head 16350 tokens / 327 docs
+[cowbatch] seal=16384 writes=19939 apply us: p50 1081.1 p90 1205.0 p99 1324.6 p99.9 1481.7 max 9216.2 mean 1083.9 | drop us: p50 10.8 p99 18.5 | seals 61 p50 3318 us max 3977 us
+[cowbatch] head near seal point: 1.64 MB above the built index, of which 0.28 MB new segments and delete sets; the rest 4153 B/head doc; segments now 62; live 1000000
+[cowbatch] index after build: 292.7 MB = 292.7 B/doc (segments 274.0 B/doc, maps 18.7 B/doc)
+[cowbatch] warm: 1310 writes, head 65500 tokens / 1310 docs
+[cowbatch] seal=65536 writes=19984 apply us: p50 1099.7 p90 1214.1 p99 1433.9 p99.9 4867.4 max 16877.9 mean 1115.1 | drop us: p50 12.0 p99 24.0 | seals 16 p50 9098 us max 17975 us
+[cowbatch] head near seal point: 5.33 MB above the built index, of which 0.95 MB new segments and delete sets; the rest 3342 B/head doc; segments now 17; live 1000000
+[cowbatch] index after build: 292.7 MB = 292.7 B/doc (segments 274.0 B/doc, maps 18.7 B/doc)
+[cowbatch] warm: 5254 writes, head 262100 tokens / 5242 docs
+[cowbatch] seal=262144 writes=19996 apply us: p50 1106.1 p90 1232.6 p99 1562.0 p99.9 3074.2 max 10354.9 mean 1121.9 | drop us: p50 15.8 p99 38.5 | seals 4 p50 30851 us max 34330 us
+[cowbatch] head near seal point: 19.24 MB above the built index, of which 3.08 MB new segments and delete sets; the rest 3082 B/head doc; segments now 5; live 1000000
