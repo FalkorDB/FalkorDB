@@ -102,12 +102,13 @@ jobs:
         with:
           sparse-checkout: tests/jepsen
           persist-credentials: false
-      - name: Install Leiningen and Graphviz
-        # Elle draws each anomaly it finds with Graphviz's dot; without it the
-        # analysis fails and the run says :unknown instead of naming the anomaly.
+      - name: Install Leiningen, Graphviz and gnuplot
+        # Elle draws each anomaly it finds with Graphviz's dot, and the perf
+        # checker its latency and rate plots with gnuplot. Without either the
+        # checker errors and the run's verdict is :unknown (exit 2).
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq leiningen graphviz
+          sudo apt-get install -y -qq leiningen graphviz gnuplot-nox
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
         with:
           path: ~/.m2/repository
@@ -147,13 +148,19 @@ jobs:
             [ -f "$r" ] && grep -E ':valid\?|:anomaly-types|:(ok|info|fail)-count|:multi-row-txns|:duplicate-keys' "$r" | head -40
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+      # Jepsen names a run's directory by its start time, colons included, which
+      # upload-artifact refuses in a path; so the store goes up as one tarball.
+      # store/latest and store/current are symlinks to the run's directory.
+      - name: Pack the store
+        if: ${{ !cancelled() }}
+        run: |
+          shopt -s nullglob
+          tar -czf jepsen-store.tgz store/falkordb-* data/server.log || true
       - name: Upload the store
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: jepsen-${{ strategy.job-index }}-${{ github.run_attempt }}
-          # The run's own directory: store/latest and store/current are symlinks to it.
-          path: |
-            tests/jepsen/store/falkordb-*/
-            tests/jepsen/data/server.log
+          path: tests/jepsen/jepsen-store.tgz
+          if-no-files-found: warn
           retention-days: 14

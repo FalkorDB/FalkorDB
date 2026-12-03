@@ -30,7 +30,7 @@ Extra checks run after the workload:
 
 ## Run
 
-You need Leiningen, Java 17 or later, and Graphviz. Elle uses Graphviz's `dot` to draw each anomaly it finds; without it the analysis fails, and the run reports `:unknown` instead of naming the anomaly.
+You need Leiningen, Java 17 or later, Graphviz and gnuplot. Elle uses Graphviz's `dot` to draw each anomaly it finds, and the perf checker uses gnuplot to plot latency and rate. Without either one, that checker errors and the run reports `:unknown`.
 
 ```bash
 # A published image, as CI runs it:
