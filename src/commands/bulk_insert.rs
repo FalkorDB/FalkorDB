@@ -1039,6 +1039,9 @@ pub fn graph_bulk_insert(
                         mvcc_stats::record(Event::StaleRerun);
                         as_writer = stale_runs >= MAX_STALE_RETRIES
                             || attempt_start.elapsed() >= SLOW_STALE_RUN;
+                        if as_writer {
+                            mvcc_stats::record(Event::StaleRerunAsWriter);
+                        }
                         continue 'phase;
                     }
                     break 'phase Err(e.to_string());

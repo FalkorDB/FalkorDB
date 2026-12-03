@@ -17,7 +17,6 @@ import subprocess
 import time
 
 import pytest
-from redis import Redis
 
 import common
 import mvcc_history as mh
@@ -151,6 +150,8 @@ class Server:
                 break
             except Exception:
                 if time.monotonic() > deadline or self.proc.poll() is not None:
+                    self.proc.kill()
+                    self.proc.wait()
                     raise RuntimeError(f"server on {self.port} did not start; see {self.dir}/server.log")
                 time.sleep(0.05)
 
@@ -158,6 +159,8 @@ class Server:
         try:
             self.conn.shutdown(nosave=True)
         except Exception:
+            # Best effort: a server that already exited, or closes the connection as it shuts
+            # down, raises here; the wait below (and the kill after it) is what counts.
             pass
         try:
             self.proc.wait(timeout=30)
@@ -283,8 +286,9 @@ def test_mvcc_replica_matches_master(tmp_path):
     indexes built and dropped) ends equal to the master, and its own indexes, built from the
     replicated DDL, answer what the master's replay does."""
     master = Server(tmp_path / "master")
-    replica = Server(tmp_path / "replica", "--replicaof", "127.0.0.1", str(master.port))
+    replica = None
     try:
+        replica = Server(tmp_path / "replica", "--replicaof", "127.0.0.1", str(master.port))
         deadline = time.monotonic() + 30
         while replica.conn.info("replication")["master_link_status"] != "up":
             assert time.monotonic() < deadline, "replica never linked"
@@ -301,5 +305,6 @@ def test_mvcc_replica_matches_master(tmp_path):
         oracle.indexed_reads(random.Random(11), 10, graph=LIVE, conn=replica.conn, check_plan=False)
         assert not oracle.mismatches, mh.report(run.w.seed, run, oracle, [])
     finally:
-        replica.stop()
+        if replica:
+            replica.stop()
         master.stop()

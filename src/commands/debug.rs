@@ -15,7 +15,9 @@
 //!   read `delay_ms` before it publishes, as a large batch's read would; `0 0` goes back to the
 //!   builder's own sizing ([`online_build::set_test_sizing`]). For concurrency tests: a
 //!   test-sized graph otherwise builds in one batch. It only slows builds; every size builds the
-//!   same index.
+//!   same index. `delay_ms` is at most [`MAX_BUILD_DELAY_MS`], so a stray call slows builds
+//!   but cannot stall them; like `GRAPH.CONFIG SET`, it is an operator's command, which ACLs
+//!   can deny other users.
 //!
 //! `MVCC_STATS` and `INDEX_BUILD` are this instance's own state, so neither is replicated.
 
@@ -90,11 +92,17 @@ fn debug_mvcc_stats(mut args: impl Iterator<Item = ValkeyString>) -> ValkeyResul
     }
 }
 
+/// The longest `GRAPH.DEBUG INDEX_BUILD` lets a batch hold its read.
+const MAX_BUILD_DELAY_MS: u64 = 1000;
+
 fn debug_index_build(mut args: impl Iterator<Item = ValkeyString>) -> ValkeyResult {
-    const USAGE: &str = "Usage: GRAPH.DEBUG INDEX_BUILD <batch> <delay_ms>";
+    const USAGE: &str = "Usage: GRAPH.DEBUG INDEX_BUILD <batch> <delay_ms>, delay_ms at most 1000";
     let (Ok(batch), Ok(delay_ms), None) = (args.next_u64(), args.next_u64(), args.next()) else {
         return Err(ValkeyError::Str(USAGE));
     };
+    if delay_ms > MAX_BUILD_DELAY_MS {
+        return Err(ValkeyError::Str(USAGE));
+    }
     let Ok(batch) = usize::try_from(batch) else {
         return Err(ValkeyError::Str(USAGE));
     };

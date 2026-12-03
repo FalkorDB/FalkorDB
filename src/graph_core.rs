@@ -1731,16 +1731,23 @@ fn commit_and_replicate(
 ) -> Result<(), WriteAbort> {
     // Index document changes were already applied by each `CommitOp` while this
     // query held the write lock (so a later operator in the same query could see
-    // them); nothing left to publish but the matrix version.
-    // `commit` checks the version before publishing it, and cannot refuse one
-    // from here. Not stale: the session forked under the write lock, or found
-    // its fork current on escalation, and has held the lock since. Not
-    // invalid: every write query ends its last segment through
-    // `Pending::end_segment`, which verifies the batch and rolls it over, so the
-    // batch reaching this point is empty and passes trivially. A query with no
-    // `Commit` operator at all — index DDL — creates no ids and passes for the
-    // same reason. There is also nothing this could do about a refusal: the
-    // query has already succeeded and its reply is about to be serialized.
+    // them); nothing left to publish but the matrix version. A concurrent writer
+    // has none: it became one only because it had no document to publish.
+    //
+    // `commit` checks the version before publishing it.
+    // - A locked writer's cannot be refused here. Not stale: the session forked
+    //   under the write lock, or found its fork current on escalation, and has
+    //   held the lock since. Not invalid: every write query ends its last segment
+    //   through `Pending::end_segment`, which verifies the batch and rolls it over,
+    //   so the batch reaching this point is empty and passes trivially. A query
+    //   with no `Commit` operator at all — index DDL — creates no ids and passes
+    //   for the same reason. There is also nothing this could do about a refusal:
+    //   the query has already succeeded and its reply is about to be serialized.
+    // - A concurrent writer (`concurrent`) holds no write lock, so another writer
+    //   may have published since it forked, or a Fulltext or Vector index appeared
+    //   that its version did not maintain. The closure checks both first and
+    //   refuses the version (`WriteAbort::Stale`): the query runs again, its reply
+    //   not sent yet.
     let published = runtime.publish(|mut fork| {
         if concurrent {
             if g.graph.is_stale(&fork) || g.graph.read().has_redisearch_indexes() {
