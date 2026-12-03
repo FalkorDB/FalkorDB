@@ -61,7 +61,7 @@ graph/src/planner/binder.rs	merge_scope_vars	3177	PROVEN	mergeSV_ge, mergeSV_cov
 graph/src/planner/binder.rs	Binder::with_node_labels_rolled_back	1727	PROVEN	Scopes.accumulateFrom (create: keep_new, comprehension: !keep_new): accumulate_bound_match_only, labels_leak_fixed, create_new_keeps_labels
 graph/src/planner/binder.rs	constants_equal	3058	PROVEN	AggEq.constEq (Int/Float exact via fint, else Value == = compare_value): constEq_refl, constEq_symm, int_float_iff
 graph/src/planner/binder.rs	Binder::validate_order_by_boolean_operands	2550	PROVEN	Types.validateOrderBy (= validate false false, #3605): orderBy_checks, orderBy_func_rejected, orderBy_operand_sound
-graph/src/planner/binder.rs	Binder::non_boolean_operand_type	2620	PROVEN	Types.nonBool (TK.negate/arith carry cv, the kind constant_value computes): nonBool_sound, nonBool_mayBool, arith_const_rejected
+graph/src/planner/binder.rs	Binder::non_boolean_operand_type	2620	CONDITIONAL	Types.nonBool (TK.negate/arith carry cv, the kind constant_value computes): nonBool_sound, nonBool_mayBool, arith_const_rejected || CONDITIONAL on the contract that constant_value/constant_arithmetic return the same value kind as runtime evaluation (the cv annotation nonBool and canBN trust; those helpers are NOT COVERED)
 graph/src/planner/binder.rs	Binder::type_name	2649	NOT COVERED	(#3605): error-message spelling only; the models return Ok/Err
 graph/src/planner/binder.rs	Binder::constant_value	2673	NOT COVERED	(#3605): Value evaluation not modelled; abstracted to its result kind (TK.negate/arith cv) in Types.nonBool
 graph/src/planner/binder.rs	Binder::constant_arithmetic	2712	NOT COVERED	(#3605): Value arithmetic (Add/Sub/…/apply_pow) not modelled; abstracted to its result kind (TK.arith cv) in Types.nonBool
