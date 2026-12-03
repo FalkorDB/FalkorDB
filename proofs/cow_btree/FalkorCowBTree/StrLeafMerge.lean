@@ -207,6 +207,39 @@ structure SinkLaws {S : Type} (O : Sink S) (rel : S → List Tup → Prop)
     (∀ t ∈ em, ∀ d ∈ ds, LeK t k d) →
     opn (O.extend s k n deltas (lastD ds)) (em ++ ds.map (fun d => (k, d))) k (lastD ds)
 
+/-- `SinkLaws` for a sink that also knows when it can take a new string without starting a second group
+    of the same string. `rdy s k`: the sink may be handed a tuple of string `k` (everything it holds sorts
+    strictly below `k`, or the group of `k` is the open one). `group` / `open_` start a new group, so they
+    need every held string strictly below `k`; `tuple` needs `rdy`. -/
+structure SinkLawsK {S : Type} (O : Sink S) (rel : S → List Tup → Prop)
+    (opn : S → List Tup → Bytes → Nat → Prop) (rdy : S → Bytes → Prop) : Prop where
+  opn_rel : ∀ s em k d, opn s em k d → rel s em
+  opn_rdy : ∀ s em k d, opn s em k d → rdy s k
+  rdy_mono : ∀ s k k', rdy s k → lexLt k k' = true → rdy s k'
+  rdy_lt : ∀ s em k, rel s em → (∀ t ∈ em, lexLt t.1 k = true) → rdy s k
+  tuple : ∀ s em k d, rel s em → rdy s k → (∀ t ∈ em, TupLt t (k, d)) →
+    opn (O.tuple s k d) (em ++ [(k, d)]) k d
+  group : ∀ s em k ds n deltas, rel s em → (∀ t ∈ em, lexLt t.1 k = true) → PW.Stored 0 ds n deltas →
+    (∀ t ∈ em, ∀ d ∈ ds, LeK t k d) → rel (O.group s k n deltas) (em ++ ds.map (fun d => (k, d)))
+  open_ : ∀ s em k ds n deltas, rel s em → (∀ t ∈ em, lexLt t.1 k = true) → PW.Stored 0 ds n deltas →
+    (∀ t ∈ em, ∀ d ∈ ds, LeK t k d) →
+    opn (O.open_ s k n deltas (lastD ds)) (em ++ ds.map (fun d => (k, d))) k (lastD ds)
+  extend : ∀ s em k b ds n deltas, opn s em k b → PW.Stored b ds n deltas →
+    (∀ t ∈ em, ∀ d ∈ ds, LeK t k d) →
+    opn (O.extend s k n deltas (lastD ds)) (em ++ ds.map (fun d => (k, d))) k (lastD ds)
+
+/-- The old laws give the new ones with the trivial readiness. -/
+theorem SinkLaws.toK {S : Type} {O : Sink S} {rel opn} (h : SinkLaws O rel opn) :
+    SinkLawsK O rel opn (fun _ _ => True) where
+  opn_rel := h.opn_rel
+  opn_rdy := fun _ _ _ _ _ => trivial
+  rdy_mono := fun _ _ _ _ _ => trivial
+  rdy_lt := fun _ _ _ _ _ => trivial
+  tuple := fun s em k d hr _ hl => h.tuple s em k d hr hl
+  group := fun s em k ds n deltas hr _ hs hl => h.group s em k ds n deltas hr hs hl
+  open_ := fun s em k ds n deltas hr _ hs hl => h.open_ s em k ds n deltas hr hs hl
+  extend := h.extend
+
 /-- The `PageWriter` sink. -/
 def pwSink : Sink PW := ⟨PW.tuple, PW.group, PW.open_, PW.extend⟩
 
@@ -546,6 +579,15 @@ theorem nextOp_cons (o : Tup) (r : List Tup) : nextOp (o :: r) = some (o, r.drop
 theorem dropWhile_length_le {p : Tup → Bool} (l : List Tup) : (l.dropWhile p).length ≤ l.length :=
   (List.dropWhile_sublist p).length_le
 
+/-- After a tuple `(k, d)` the sink is ready for every string of a batch that sorts after it. -/
+theorem rdy_next {S : Type} {O : Sink S} {rel opn rdy} (hL : SinkLawsK O rel opn rdy) {s : S} {em : List Tup}
+    {k : Bytes} {d : Nat} (hop : opn s em k d) {ops : List Tup} (h : ∀ x ∈ ops, TupLt (k, d) x) :
+    ∀ x ∈ ops, rdy s x.1 := by
+  intro x hx
+  rcases h x hx with h1 | ⟨h1, _⟩
+  · exact hL.rdy_mono _ _ _ (hL.opn_rdy _ _ _ _ hop) h1
+  · simp only at h1; rw [← h1]; exact hL.opn_rdy _ _ _ _ hop
+
 theorem tailOps_false {S : Type} (O : Sink S) : ∀ (f : Nat) (ops : List Tup) (ch : Bool) (s : S),
     tailOps O false f ops ch s = (ch, s) := by
   intro f
@@ -558,14 +600,14 @@ theorem tailOps_false {S : Type} (O : Sink S) : ∀ (f : Nat) (ops : List Tup) (
     | cons o r => simp [tailOps, nextOp_cons, ih]
 
 /-- **`tail_ops`**: the batch past the last group, tuple by tuple (nothing for a removal). -/
-theorem tailOps_spec {S : Type} {O : Sink S} {rel opn} (hL : SinkLaws O rel opn) (add : Bool) :
+theorem tailOps_spec {S : Type} {O : Sink S} {rel opn rdy} (hL : SinkLawsK O rel opn rdy) (add : Bool) :
     ∀ (f : Nat) (ops : List Tup), ops.length ≤ f → SB ops → ∀ (ch : Bool) (s : S) (em : List Tup),
-    rel s em → (∀ t ∈ em, ∀ x ∈ ops, TupLt t x) →
+    rel s em → (∀ x ∈ ops, rdy s x.1) → (∀ t ∈ em, ∀ x ∈ ops, TupLt t x) →
     ∃ R, IsMerge add [] ops R ∧ rel (tailOps O add f ops ch s).2 (em ++ R) ∧
       ((tailOps O add f ops ch s).1 = true ↔ (ch = true ∨ Changed add [] ops)) := by
   cases add with
   | false =>
-    intro f ops _ _ ch s em hr _
+    intro f ops _ _ ch s em hr _ _
     refine ⟨[], ⟨List.Pairwise.nil, fun x => by simp⟩, ?_, ?_⟩
     · simpa [tailOps_false] using hr
     · simp [tailOps_false, Changed]
@@ -573,14 +615,14 @@ theorem tailOps_spec {S : Type} {O : Sink S} {rel opn} (hL : SinkLaws O rel opn)
     intro f
     induction f with
     | zero =>
-      intro ops hl _ ch s em hr _
+      intro ops hl _ ch s em hr _ _
       have : ops = [] := List.eq_nil_of_length_eq_zero (by omega)
       subst this
       refine ⟨[], isMerge_nil true, ?_, ?_⟩
       · simpa [tailOps] using hr
       · simp [tailOps, changed_nil_iff]
     | succ f ih =>
-      intro ops hl hsb ch s em hr hfr
+      intro ops hl hsb ch s em hr hrd hfr
       cases ops with
       | nil =>
         refine ⟨[], isMerge_nil true, ?_, ?_⟩
@@ -591,9 +633,10 @@ theorem tailOps_spec {S : Type} {O : Sink S} {rel opn} (hL : SinkLaws O rel opn)
         have hlen : (r.dropWhile (fun x => decide (x = o))).length ≤ f := by
           have := dropWhile_length_le (p := fun x => decide (x = o)) r
           simp at hl; omega
-        have hop := hL.tuple s em o.1 o.2 hr (fun t ht => hfr t ht o (by simp))
+        have hop := hL.tuple s em o.1 o.2 hr (hrd o (by simp)) (fun t ht => hfr t ht o (by simp))
         have hrel1 := hL.opn_rel _ _ _ _ hop
         obtain ⟨R, hR, hrel, hch⟩ := ih _ hlen hd3 true (O.tuple s o.1 o.2) (em ++ [(o.1, o.2)]) hrel1
+          (rdy_next hL hop (fun x hx => hd1 x hx))
           (by
             intro t ht x hx
             rcases List.mem_append.1 ht with ht | ht
@@ -649,9 +692,9 @@ theorem dd_split (o : Tup) (r : List Tup) :
 
 /-- **The first loop of `merge`**: the batch tuples whose string sorts before the group's string go
     to the sink (additions) or are dropped (removals: they cannot be in the page). -/
-theorem lessOps_spec {S : Type} {O : Sink S} {rel opn} (hL : SinkLaws O rel opn) (add : Bool) (key : Bytes) :
+theorem lessOps_spec {S : Type} {O : Sink S} {rel opn rdy} (hL : SinkLawsK O rel opn rdy) (add : Bool) (key : Bytes) :
     ∀ (f : Nat) (ops : List Tup), ops.length ≤ f → SB ops → ∀ (ch : Bool) (s : S) (em : List Tup),
-    rel s em → (∀ t ∈ em, ∀ x ∈ ops, TupLt t x) →
+    rel s em → (∀ x ∈ ops, rdy s x.1) → (∀ t ∈ em, ∀ x ∈ ops, TupLt t x) →
     ∃ L RL, ops = L ++ (lessOps O add key f ops ch s).1 ∧ (∀ x ∈ L, lexLt x.1 key = true) ∧
       (∀ x ∈ (lessOps O add key f ops ch s).1, lexLt x.1 key = false) ∧ IsMerge add [] L RL ∧
       rel (lessOps O add key f ops ch s).2.2 (em ++ RL) ∧
@@ -659,14 +702,14 @@ theorem lessOps_spec {S : Type} {O : Sink S} {rel opn} (hL : SinkLaws O rel opn)
   intro f
   induction f with
   | zero =>
-    intro ops hl _ ch s em hr _
+    intro ops hl _ ch s em hr _ _
     have : ops = [] := List.eq_nil_of_length_eq_zero (by omega)
     subst this
     refine ⟨[], [], by simp [lessOps], by simp, by simp [lessOps], isMerge_nil add, ?_, ?_⟩
     · simpa [lessOps] using hr
     · simp [lessOps, changed_nil_iff]
   | succ f ih =>
-    intro ops hl hsb ch s em hr hfr
+    intro ops hl hsb ch s em hr hrd hfr
     cases ops with
     | nil =>
       refine ⟨[], [], by simp [lessOps], by simp, by simp [lessOps], isMerge_nil add, ?_, ?_⟩
@@ -685,6 +728,7 @@ theorem lessOps_spec {S : Type} {O : Sink S} {rel opn} (hL : SinkLaws O rel opn)
         | false =>
           simp only [lessOps, hk, ↓reduceIte, nextOp_cons, Bool.false_eq_true]
           obtain ⟨L', RL', h1, h2, h3, h4, h5, h6⟩ := ih _ hlen hd3 ch s em hr
+            (fun x hx => hrd x (List.mem_cons.2 (Or.inr ((List.dropWhile_sublist _).subset hx))))
             (fun t ht x hx => hfr t ht x (List.mem_cons.2 (Or.inr ((List.dropWhile_sublist _).subset hx))))
           refine ⟨(k, d) :: (T ++ L'), [], ?_, ?_, h3, ⟨List.Pairwise.nil, fun x => by simp⟩, by simpa [isMerge_false_nil h4] using h5, ?_⟩
           · rw [List.cons_append, List.append_assoc, ← h1, ← hT]
@@ -697,9 +741,10 @@ theorem lessOps_spec {S : Type} {O : Sink S} {rel opn} (hL : SinkLaws O rel opn)
           · simpa [Changed] using h6
         | true =>
           simp only [lessOps, hk, ↓reduceIte, nextOp_cons]
-          have hop := hL.tuple s em k d hr (fun t ht => hfr t ht (k, d) (by simp))
+          have hop := hL.tuple s em k d hr (hrd (k, d) (by simp)) (fun t ht => hfr t ht (k, d) (by simp))
           have hrel1 := hL.opn_rel _ _ _ _ hop
           obtain ⟨L', RL', h1, h2, h3, h4, h5, h6⟩ := ih _ hlen hd3 true (O.tuple s k d) (em ++ [(k, d)]) hrel1
+            (rdy_next hL hop (fun x hx => hd1 x hx))
             (by
               intro t ht x hx
               rcases List.mem_append.1 ht with ht | ht
@@ -751,19 +796,28 @@ def gt (k : Bytes) (ds : List Nat) : List Tup := ds.map (fun d => (k, d))
 /-- The sink side of a touched group's loop invariant: `Fresh` (nothing of the group written, the reader
     at its start), `InStep` (the group open in the sink, its last doc the reader's), `Shifted`
     (the sink holds the tuples, the group's next doc must be re-encoded). -/
-def SOK {S : Type} (rel : S → List Tup → Prop) (opn : S → List Tup → Bytes → Nat → Prop) :
+def SOK {S : Type} (rel : S → List Tup → Prop) (opn : S → List Tup → Bytes → Nat → Prop)
+    (rdy : S → Bytes → Prop) :
     Carry → S → List Tup → Bytes → Nat → Prop
-  | .fresh, s, em, _, doc => rel s em ∧ doc = 0
+  | .fresh, s, em, k, doc => rel s em ∧ doc = 0 ∧ ∀ t ∈ em, lexLt t.1 k = true
   | .inStep, s, em, k, doc => opn s em k doc
-  | .shifted, s, em, _, _ => rel s em
+  | .shifted, s, em, k, _ => rel s em ∧ rdy s k
 
 theorem SOK_rel {S : Type} {rel : S → List Tup → Prop} {opn : S → List Tup → Bytes → Nat → Prop}
+    {rdy : S → Bytes → Prop}
     (hopn : ∀ s em k d, opn s em k d → rel s em) {st : Carry} {s : S} {em : List Tup} {k : Bytes} {doc : Nat}
-    (h : SOK rel opn st s em k doc) : rel s em := by
+    (h : SOK rel opn rdy st s em k doc) : rel s em := by
   cases st
   · exact h.1
   · exact hopn _ _ _ _ h
-  · exact h
+  · exact h.1
+
+theorem SOK_rdy {S : Type} {O : Sink S} {rel opn rdy} (hL : SinkLawsK O rel opn rdy) {st : Carry} {s : S}
+    {em : List Tup} {k : Bytes} {doc : Nat} (h : SOK rel opn rdy st s em k doc) : rdy s k := by
+  cases st
+  · exact hL.rdy_lt _ _ _ h.1 h.2.2
+  · exact hL.opn_rdy _ _ _ _ h
+  · exact h.2
 
 theorem takeWhile_cons_of {p : Nat → Bool} {d : Nat} (ds : List Nat) (h : p d = true) :
     (d :: ds).takeWhile p = d :: ds.takeWhile p := by simp [List.takeWhile_cons, h]
@@ -787,10 +841,10 @@ theorem getLastD_eq_lastD {ds : List Nat} (b : Nat) (h : ds ≠ []) : ds.getLast
   | none => simp at hl; exact absurd hl h
   | some x => simp
 
-theorem carryTail_spec {S : Type} {O : Sink S} {rel opn} (hL : SinkLaws O rel opn)
+theorem carryTail_spec {S : Type} {O : Sink S} {rel opn rdy} (hL : SinkLawsK O rel opn rdy)
     (k : Bytes) (bound : Option Nat) (st : Carry) (hst : st ≠ .shifted) {p : PT} {base : Nat}
     {ds : List Nat} {e : Enc} {gs : List Group} (hr : Rep p base ds e gs) (hi : Inc base ds)
-    (hk : p.key = k) (s : S) (em : List Tup) (hs : SOK rel opn st s em k base)
+    (hk : p.key = k) (s : S) (em : List Tup) (hs : SOK rel opn rdy st s em k base)
     (hfr : ∀ t ∈ em, ∀ d ∈ ds, LeK t k d) :
     CarryPost opn k bound st base ds e gs s em (carryTail O p bound st s) := by
   have hdb := docsBelow_rep bound hi hr
@@ -820,12 +874,12 @@ theorem carryTail_spec {S : Type} {O : Sink S} {rel opn} (hL : SinkLaws O rel op
     have hmatch : ∀ P : List Nat → Prop, P ds1 → P (d :: ds') := by intro P h; rw [hd] at h; exact h
     cases st with
     | fresh =>
-      obtain ⟨hrel, hdoc⟩ := hs
+      obtain ⟨hrel, hdoc, hstr⟩ := hs
       have hb0 : base = 0 := hdoc
       have hst0 : PW.Stored 0 ds1 n deltas := by
         refine ⟨hne, ?_, by omega, by rw [h2, hb0]⟩
         rw [hb0] at hinc1; exact hinc1
-      have := hL.open_ s em k ds1 n deltas hrel hst0 hfr1
+      have := hL.open_ s em k ds1 n deltas hrel hstr hst0 hfr1
       rw [hkey, hlast]
       refine ⟨lastD ds1, h4, ?_⟩
       rw [hd]
@@ -842,10 +896,10 @@ theorem carryTail_spec {S : Type} {O : Sink S} {rel opn} (hL : SinkLaws O rel op
 /-- **`carry_below`**: it writes the group's docs below `bound` to the sink (as stored where the state
     allows, else the first re-encoded), and leaves the reader at the first doc not below it. If it
     wrote something the group is `InStep`; otherwise nothing changed. -/
-theorem carryBelow_spec {S : Type} {O : Sink S} {rel opn} (hL : SinkLaws O rel opn)
+theorem carryBelow_spec {S : Type} {O : Sink S} {rel opn rdy} (hL : SinkLawsK O rel opn rdy)
     (k : Bytes) (bound : Option Nat) (st : Carry) {p : PT} {base : Nat} {ds : List Nat} {e : Enc}
     {gs : List Group} (hr : Rep p base ds e gs) (hi : Inc base ds) (hk : p.key = k)
-    (s : S) (em : List Tup) (hs : SOK rel opn st s em k base)
+    (s : S) (em : List Tup) (hs : SOK rel opn rdy st s em k base)
     (hfr : ∀ t ∈ em, ∀ d ∈ ds, TupLt t (k, d)) :
     CarryPost opn k bound st base ds e gs s em (carryBelow O p bound st s) := by
   cases st with
@@ -873,8 +927,8 @@ theorem carryBelow_spec {S : Type} {O : Sink S} {rel opn} (hL : SinkLaws O rel o
         have hbd : base ≤ d := hi.1 d (by simp)
         obtain ⟨hd1, hd2, hd3⟩ := groupDoc_rep p base d ds' e gs hbd hr
         have hk1 : (p.groupDoc).2.key = k := by rw [hd3, hk]
-        have hrel : rel s em := hs
-        have hop := hL.tuple s em k d hrel (fun t ht => hfr t ht d (by simp))
+        have hrel : rel s em := hs.1
+        have hop := hL.tuple s em k d hrel hs.2 (fun t ht => hfr t ht d (by simp))
         have hinc' : Inc d ds' := ⟨fun x hx => (List.pairwise_cons.1 hi.2).1 x hx, (List.pairwise_cons.1 hi.2).2⟩
         have := carryTail_spec hL k bound .inStep (by simp) hd2 hinc' hk1 (O.tuple s k d) (em ++ [(k, d)])
           (by simpa [SOK] using hop)
@@ -1026,12 +1080,12 @@ theorem dropWhile_below_none (ds : List Nat) : ds.dropWhile (below none) = [] :=
   | nil => rfl
   | cons d ds ih => simp [List.dropWhile_cons, below_none, ih]
 
-theorem carryPost_sok {S : Type} {rel : S → List Tup → Prop} {opn : S → List Tup → Bytes → Nat → Prop}
+theorem carryPost_sok {S : Type} {rel : S → List Tup → Prop} {opn : S → List Tup → Bytes → Nat → Prop} {rdy : S → Bytes → Prop}
     {k : Bytes} {bound : Option Nat} {st : Carry} {base : Nat} {ds : List Nat} {e : Enc}
     {gs : List Group} {s : S} {em : List Tup} {res : Carry × PT × S}
-    (h : CarryPost opn k bound st base ds e gs s em res) (hs : SOK rel opn st s em k base) :
+    (h : CarryPost opn k bound st base ds e gs s em res) (hs : SOK rel opn rdy st s em k base) :
     ∃ base1, Rep res.2.1 base1 (ds.dropWhile (below bound)) e gs ∧
-      SOK rel opn res.1 res.2.2 (em ++ gt k (ds.takeWhile (below bound))) k base1 := by
+      SOK rel opn rdy res.1 res.2.2 (em ++ gt k (ds.takeWhile (below bound))) k base1 := by
   obtain ⟨base1, hr, hp⟩ := h
   refine ⟨base1, hr, ?_⟩
   cases hc : ds.takeWhile (below bound) with
@@ -1332,13 +1386,13 @@ theorem split_ops (key : Bytes) : ∀ ops : List Tup, SB ops → (∀ x ∈ ops,
     group's string are applied to the group's docs `ds`, and what the sink receives is `RKd`, the
     sorted union or difference, with the group's docs copied as stored wherever the carry state
     allows. The batch past the group (`ops2`) is left alone. -/
-theorem touched_spec {S : Type} {O : Sink S} {rel opn} (hL : SinkLaws O rel opn) (add : Bool)
+theorem touched_spec {S : Type} {O : Sink S} {rel opn rdy} (hL : SinkLawsK O rel opn rdy) (add : Bool)
     (k : Bytes) :
     ∀ (f : Nat) (Ed : List Nat) (ops2 : List Tup), Ed.length + 1 ≤ f → Ed.Pairwise (· ≤ ·) →
     (∀ x ∈ ops2, lexLt k x.1 = true) →
     ∀ (p : PT) (base : Nat) (ds : List Nat) (e : Enc) (gs : List Group) (st : Carry) (ch : Bool) (s : S)
       (em : List Tup), Rep p base ds e gs → Inc base ds → ds.Pairwise (· < ·) → p.key = k →
-      SOK rel opn st s em k base → (∀ t ∈ em, ∀ d ∈ ds ++ Ed, TupLt t (k, d)) →
+      SOK rel opn rdy st s em k base → (∀ t ∈ em, ∀ d ∈ ds ++ Ed, TupLt t (k, d)) →
     ∃ RKd base', IsMergeD add ds Ed RKd ∧ (touched O add f p (gt k Ed ++ ops2) st ch s).2.1 = ops2 ∧
       Rep (touched O add f p (gt k Ed ++ ops2) st ch s).1 base' [] e gs ∧
       rel (touched O add f p (gt k Ed ++ ops2) st ch s).2.2.2 (em ++ gt k RKd) ∧
@@ -1418,6 +1472,7 @@ theorem touched_spec {S : Type} {O : Sink S} {rel opn} (hL : SinkLaws O rel opn)
           obtain ⟨rfl, hb⟩ := h
           exact TupLt_same_key.2 (hlt1 b hb)
       have hrelS := SOK_rel hL.opn_rel hsok
+      have hrdyS := SOK_rdy hL hsok
       have hge' : ∀ x ∈ Ed', doc < x := hEd'1
       have hEdall : ∀ x, x ∈ doc :: Ed1 ↔ x = doc ∨ x ∈ T ∨ x ∈ Ed' := by
         intro x
@@ -1470,10 +1525,10 @@ theorem touched_spec {S : Type} {O : Sink S} {rel opn} (hL : SinkLaws O rel opn)
           · rw [hch, hst.2]; simp
         · simp only [↓reduceIte]
           have hop : opn (O.tuple s1 p1.key doc) (em ++ gt k ds1 ++ [(k, doc)]) k doc := by
-            rw [hk1]; exact hL.tuple s1 (em ++ gt k ds1) k doc hrelS hem'
+            rw [hk1]; exact hL.tuple s1 (em ++ gt k ds1) k doc hrelS hrdyS hem'
           obtain ⟨RKd', base', hM, hops, hrepF, hrel, hch⟩ := ih Ed' ops2 hlen' hEd'2 hops2 p1 base1
             ds23 e gs .shifted (ch || !false) (O.tuple s1 p1.key doc) (em ++ gt k ds1 ++ [(k, doc)]) hrep hI hs23 hk1
-            (hL.opn_rel _ _ _ _ hop)
+            ⟨hL.opn_rel _ _ _ _ hop, hL.opn_rdy _ _ _ _ hop⟩
             (fun t ht d hd => by
               rcases List.mem_append.1 hd with h | h
               · exact hfrB t ht d (hgtall d h)
@@ -1495,7 +1550,7 @@ theorem touched_spec {S : Type} {O : Sink S} {rel opn} (hL : SinkLaws O rel opn)
         cases add
         · simp only [Bool.false_eq_true, ↓reduceIte]
           obtain ⟨RKd', base', hM, hops, hrepF, hrel, hch⟩ := ih Ed' ops2 hlen' hEd'2 hops2
-            p1.groupDoc.snd doc ds3 e gs .shifted true s1 (em ++ gt k ds1) hg2 hI3 hs3 hkk hrelS
+            p1.groupDoc.snd doc ds3 e gs .shifted true s1 (em ++ gt k ds1) hg2 hI3 hs3 hkk ⟨hrelS, hrdyS⟩
             (fun t ht d hd => by
               rcases List.mem_append.1 hd with h | h
               · exact hfrA t ht d (hds3 d h)
@@ -1507,7 +1562,7 @@ theorem touched_spec {S : Type} {O : Sink S} {rel opn} (hL : SinkLaws O rel opn)
           · rw [hch, hst.2]; simp
         · simp only [↓reduceIte]
           have hop : opn (O.tuple s1 p1.groupDoc.snd.key doc) (em ++ gt k ds1 ++ [(k, doc)]) k doc := by
-            have := hL.tuple s1 (em ++ gt k ds1) k doc hrelS hem'
+            have := hL.tuple s1 (em ++ gt k ds1) k doc hrelS hrdyS hem'
             rw [hkk]; exact this
           obtain ⟨RKd', base', hM, hops, hrepF, hrel, hch⟩ := ih Ed' ops2 hlen' hEd'2 hops2
             p1.groupDoc.snd doc ds3 e gs .inStep (ch || !true) (O.tuple s1 p1.groupDoc.snd.key doc)
@@ -1603,11 +1658,11 @@ theorem step_comb {add : Bool} {k : Bytes} {L RL PG E RG Q B2 R2 : List Tup}
 /-- **The outer loop of `merge`** over a group list `gs` the reader is positioned at: the batch is split
     into `B1` (consumed here) and the rest (strictly past every group's string); the sink gets the
     sorted merge `R` of `flat gs` with `B1`. -/
-theorem mergeGroups_spec {S : Type} {O : Sink S} {rel opn} (hL : SinkLaws O rel opn) (add : Bool) :
+theorem mergeGroups_spec {S : Type} {O : Sink S} {rel opn rdy} (hL : SinkLawsK O rel opn rdy) (add : Bool) :
     ∀ (gs : List Group) (f : Nat), gs.length ≤ f → GWF gs →
     ∀ (p : PT) (base : Nat) (e : Enc) (ops : List Tup) (ch : Bool) (s : S) (em : List Tup),
     Rep p base [] e gs → SB ops → rel s em → (∀ t ∈ em, ∀ x ∈ ops, TupLt t x) →
-    (∀ t ∈ em, ∀ g ∈ gs, lexLt t.1 g.key = true) →
+    (∀ t ∈ em, ∀ g ∈ gs, lexLt t.1 g.key = true) → (∀ t ∈ em, ∀ x ∈ ops, lexLt t.1 x.1 = true) →
     ∃ B1 R, ops = B1 ++ (mergeGroups O add f p ops ch s).1 ∧ IsMerge add (flat gs) B1 R ∧
       rel (mergeGroups O add f p ops ch s).2.2 (em ++ R) ∧
       ((mergeGroups O add f p ops ch s).2.1 = true ↔ (ch = true ∨ Changed add (flat gs) B1)) ∧
@@ -1616,7 +1671,7 @@ theorem mergeGroups_spec {S : Type} {O : Sink S} {rel opn} (hL : SinkLaws O rel 
   intro gs
   induction gs with
   | nil =>
-    intro f _ _ p base e ops ch s em hr hsb hrel _ _
+    intro f _ _ p base e ops ch s em hr hsb hrel _ _ _
     have hg0 : p.groupsLeft = 0 := hr.2.2.1
     have hmg : mergeGroups O add f p ops ch s = (ops, ch, s) := by
       cases f with
@@ -1626,7 +1681,7 @@ theorem mergeGroups_spec {S : Type} {O : Sink S} {rel opn} (hL : SinkLaws O rel 
     refine ⟨[], [], by simp, by simpa [flat] using isMerge_nil add, by simpa using hrel, ?_, by simp, by simp⟩
     simp [flat, changed_nil_iff]
   | cons g gs' ih =>
-    intro f hf hwf p base e ops ch s em hr hsb hrel hemops hemkey
+    intro f hf hwf p base e ops ch s em hr hsb hrel hemops hemkey hemk
     cases f with
     | zero => simp at hf
     | succ f =>
@@ -1642,7 +1697,8 @@ theorem mergeGroups_spec {S : Type} {O : Sink S} {rel opn} (hL : SinkLaws O rel 
     have hgs' : GWF gs' := ⟨(List.pairwise_cons.1 hlk).2, fun g' hg' => hgood g' (List.mem_cons_of_mem _ hg')⟩
     have hgd := hgood g (by simp)
     obtain ⟨L, RL, hopsL, hLk, hge1, hML, hrel1, hch1⟩ :=
-      lessOps_spec hL add g.key (ops.length + 1) ops (by omega) hsb ch s em hrel hemops
+      lessOps_spec hL add g.key (ops.length + 1) ops (by omega) hsb ch s em hrel
+        (fun x hx => hL.rdy_lt _ _ _ hrel (fun t ht => hemk t ht x hx)) hemops
     rcases hl : lessOps O add g.key (ops.length + 1) ops ch s with ⟨ops1, ch1, s1⟩
     rw [hl] at hopsL hge1 hrel1 hch1
     simp only at hopsL hge1 hrel1 hch1 ⊢
@@ -1698,7 +1754,7 @@ theorem mergeGroups_spec {S : Type} {O : Sink S} {rel opn} (hL : SinkLaws O rel 
       obtain ⟨dl, p2⟩ := SK
       simp only at hs1 hs2
       have hrelG : rel (O.group s1 g.key g.docs.length dl) (em ++ RL ++ gt g.key g.docs) :=
-        hL.group s1 (em ++ RL) g.key g.docs g.docs.length dl hrel1' ⟨hgd.1, hI0, rfl, hs1⟩
+        hL.group s1 (em ++ RL) g.key g.docs g.docs.length dl hrel1' hem1key ⟨hgd.1, hI0, rfl, hs1⟩
           (fun t ht d _ => Or.inl (hem1key t ht))
       obtain ⟨B2, R2, hops, hM2, hrel2, hch2, hlast2, hB2'⟩ := ih f hf' hgs' p2 0 (e.step g) ops1 ch1
         (O.group s1 g.key g.docs.length dl) (em ++ RL ++ gt g.key g.docs) hs2 hsb1 hrelG
@@ -1714,6 +1770,13 @@ theorem mergeGroups_spec {S : Type} {O : Sink S} {rel opn} (hL : SinkLaws O rel 
             · exact hemkey t h g' (List.mem_cons_of_mem _ hg')
             · exact lexLt_trans _ _ _ (hRLsub t h) ((List.pairwise_cons.1 hlk).1 g' hg')
           · rw [(mem_gt'.1 h).1]; exact (List.pairwise_cons.1 hlk).1 g' hg')
+        (by
+          intro t ht x hx
+          rcases List.mem_append.1 ht with h | h
+          · rcases List.mem_append.1 h with h | h
+            · exact hemk t h x (by rw [hopsL]; exact List.mem_append_right _ hx)
+            · exact lexLt_of_ge (hRLsub t h) (hge1 x hx)
+          · rw [(mem_gt'.1 h).1]; exact hops2' x hx)
       have hB2k : ∀ y ∈ B2, lexLt g.key y.1 = true := fun y hy => hops2' y (by rw [hops]; exact List.mem_append_left _ hy)
       have hsc := step_comb (add := add) (k := g.key) hML hMG0 hM2 hLk hgtk (by simp) hgtk
         (fun x hx => hflatk x hx) hB2k
@@ -1745,7 +1808,7 @@ theorem mergeGroups_spec {S : Type} {O : Sink S} {rel opn} (hL : SinkLaws O rel 
       obtain ⟨RKd, base', hMD, hopsT, hrepT, hrelT, hchT⟩ :=
         touched_spec hL add g.key ((gt g.key (d :: Ed1) ++ ops2).length + 1) (d :: Ed1) ops2
           (by simp [gt]) hEd hops2 p1 0 g.docs (e.step g) gs' .fresh ch1 s1 (em ++ RL) hn2 hI0 hstrict
-          hn3 ⟨hrel1', rfl⟩ hfr
+          hn3 ⟨hrel1', rfl, hem1key⟩ hfr
       generalize touched O add ((gt g.key (d :: Ed1) ++ ops2).length + 1) p1 (gt g.key (d :: Ed1) ++ ops2)
         .fresh ch1 s1 = T at hopsT hrepT hrelT hchT ⊢
       obtain ⟨p2, ops2', ch2, s2⟩ := T
@@ -1766,6 +1829,13 @@ theorem mergeGroups_spec {S : Type} {O : Sink S} {rel opn} (hL : SinkLaws O rel 
             · exact hemkey t h g' (List.mem_cons_of_mem _ hg')
             · exact lexLt_trans _ _ _ (hRLsub t h) ((List.pairwise_cons.1 hlk).1 g' hg')
           · rw [(mem_gt'.1 h).1]; exact (List.pairwise_cons.1 hlk).1 g' hg')
+        (by
+          intro t ht x hx
+          rcases List.mem_append.1 ht with h | h
+          · rcases List.mem_append.1 h with h | h
+            · exact hemk t h x (by rw [hopsL]; exact List.mem_append_right _ (List.mem_append_right _ hx))
+            · exact lexLt_of_ge (hRLsub t h) (hge1 x (List.mem_append_right _ hx))
+          · rw [(mem_gt'.1 h).1]; exact hops2 x hx)
       have hB2k : ∀ y ∈ B2, lexLt g.key y.1 = true := fun y hy => hops2 y (by rw [hops]; exact List.mem_append_left _ hy)
       have hMG := isMerge_of_D (k := g.key) hMD
       have hsc := step_comb (add := add) (k := g.key) hML hMG hM2 hLk hgtk
@@ -1792,7 +1862,7 @@ theorem mergeGroups_spec {S : Type} {O : Sink S} {rel opn} (hL : SinkLaws O rel 
 /-- **`merge`** (`str_leaf.rs`) on the page `encodePage gs`: whatever sink it is run into ends up holding
     exactly `R`, the strictly sorted union (add) or difference (remove) of the page's tuples and the
     batch, and it reports a change exactly when the batch adds a tuple not there / removes one that is. -/
-theorem merge_spec {S : Type} {O : Sink S} {rel opn} (hL : SinkLaws O rel opn) (add : Bool)
+theorem merge_spec {S : Type} {O : Sink S} {rel opn rdy} (hL : SinkLawsK O rel opn rdy) (add : Bool)
     (gs : List Group) (hwf : GWF gs) (ht : tot gs < 65536) (hn : gs.length < 65536)
     (batch : List Tup) (hsb : SB batch) (s : S) (hs : rel s []) :
     ∃ R, IsMerge add (flat gs) batch R ∧ rel (merge O add (encodePage gs) batch s).2 R ∧
@@ -1809,26 +1879,27 @@ theorem merge_spec {S : Type} {O : Sink S} {rel opn} (hL : SinkLaws O rel opn) (
   obtain ⟨hrep, hgl⟩ := hrepgl
   obtain ⟨B1, R1, hops, hM1, hrel1, hch1, hlast, hB1⟩ :=
     mergeGroups_spec hL add gs gs.length (Nat.le_refl _) hwf _ 0 Enc.init batch false s [] hrep hsb hs
-      (by simp) (by simp)
+      (by simp) (by simp) (by simp)
   unfold merge
   simp only [hgl]
   rcases hm : mergeGroups O add gs.length (PT.new (encodePage gs)) batch false s with ⟨rest, ch, s1⟩
   rw [hm] at hops hrel1 hch1 hlast
   simp only at hops hrel1 hch1 hlast ⊢
   have hsbr : SB rest := by rw [hops] at hsb; exact List.Pairwise.sublist (by simp) hsb
-  have hsepR : ∀ t ∈ [] ++ R1, ∀ x ∈ rest, TupLt t x := by
+  have hsepK : ∀ t ∈ [] ++ R1, ∀ x ∈ rest, lexLt t.1 x.1 = true := by
     intro t ht' x hx
     simp only [List.nil_append] at ht'
     rcases isMerge_sub hM1 t ht' with h | h
     · simp only [flat, List.mem_flatMap, List.mem_map] at h
       obtain ⟨g, hg, d, _, rfl⟩ := h
-      exact Or.inl (hlast x hx g hg)
+      exact hlast x hx g hg
     · obtain ⟨g, hg, h'⟩ := hB1 t h
       rcases h' with h' | h'
-      · exact Or.inl (lexLt_trans _ _ _ h' (hlast x hx g hg))
-      · exact Or.inl (by rw [h']; exact hlast x hx g hg)
+      · exact lexLt_trans _ _ _ h' (hlast x hx g hg)
+      · rw [h']; exact hlast x hx g hg
+  have hsepR : ∀ t ∈ [] ++ R1, ∀ x ∈ rest, TupLt t x := fun t ht x hx => Or.inl (hsepK t ht x hx)
   obtain ⟨R2, hM2, hrel2, hch2⟩ := tailOps_spec hL add (rest.length + 1) rest (by omega) hsbr ch s1 ([] ++ R1)
-    (by simpa using hrel1) hsepR
+    (by simpa using hrel1) (fun x hx => hL.rdy_lt _ _ _ (by simpa using hrel1) (fun t ht => hsepK t ht x hx)) hsepR
   have hsep : Sep (flat gs ++ B1 ++ R1) ([] ++ rest ++ R2) := by
     have hlt : ∀ y ∈ rest, ∀ x ∈ flat gs ++ B1 ++ R1, TupLt x y := by
       intro y hy x hx

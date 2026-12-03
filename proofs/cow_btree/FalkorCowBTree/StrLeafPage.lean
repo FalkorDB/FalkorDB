@@ -142,7 +142,7 @@ theorem added_spec {blob : List Nat} {ts : List Tup} (hv : Valid blob ts) {batch
     ∀ ps, added blob batch = some ps → ∃ R, IsMerge true ts batch R ∧ ps.flatMap entries = R ∧
       ∀ b ∈ ps, ∃ t, GoodPg b t := by
   obtain ⟨gs, hw, ht, hn, rfl, rfl⟩ := hv
-  obtain ⟨R, hM, hrel, hch⟩ := merge_spec pkSink_laws true gs hw ht hn batch hsb {} pk_empty
+  obtain ⟨R, hM, hrel, hch⟩ := merge_spec pkSink_laws.toK true gs hw ht hn batch hsb {} pk_empty
   unfold added
   rcases hm : merge pkSink true (encodePage gs) batch {} with ⟨ch, pk⟩
   rw [hm] at hrel hch
@@ -164,7 +164,7 @@ theorem removed_spec {blob : List Nat} {ts : List Tup} (hv : Valid blob ts) {bat
     (removed blob batch = none ↔ ¬ Changed false ts batch) ∧
     ∀ p, removed blob batch = some p → ∃ R, IsMerge false ts batch R ∧ Pg p R := by
   obtain ⟨gs, hw, ht, hn, rfl, rfl⟩ := hv
-  obtain ⟨R, hM, hrel, hch⟩ := merge_spec pwSink_laws false gs hw ht hn batch hsb {} pw_empty
+  obtain ⟨R, hM, hrel, hch⟩ := merge_spec pwSink_laws.toK false gs hw ht hn batch hsb {} pw_empty
   unfold removed
   rcases hm : merge pwSink false (encodePage gs) batch {} with ⟨ch, w⟩
   rw [hm] at hrel hch

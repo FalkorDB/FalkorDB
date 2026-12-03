@@ -74,6 +74,8 @@ With the feature, RediSearch gets every field except Range: `redisearchFields_no
 
 `equalCandidates_some` / `_none`: a lookup is made exactly when there is a column, it is not `Building` (it has not seen every entity) and its kind indexes the value; an empty answer from a `Ready` column really means no entity holds the value (`equalCandidates_complete`, `rows_mem`). `nativeUniqueQuery_none_iff`: no lookups exactly when no column can answer exactly. `fewest_eq_minRow`, `fewest_mem`, `fewest_minimal`: the round-robin loop returns the first shortest lookup. `readOnce_first`, `readOnce_repeat`, `readOnce_skip_sound`: a lookup set is read once and a repeat reads nothing (the same ids give the same rows, `rows_eq_of_id_eq`).
 
+**4f. Does the unique-constraint check use this pair correctly? (`UniqueCheck.lean`, `check_node_constraint` / `check_edge_constraint`)** `pending_commit` proves `unique_violated` against an abstract lookup contract `hIdx`; here the pair is the real one (`nativeQuery` = `native_unique_query`, stateful `ReadOnce::candidates`). The abstract `hIdx` is false of it (a skipped repeat returns nothing); `readRows_cover` is what holds: every entity in every row list of a gathered lookup set is among the rows read, read or skipped (`candidates_step`, `readRows_complete`). Unconditionally: `uniqueViolatedN_sound` (a rejection is a real violation, so the check never rejects a valid commit, whatever the index or label matrix holds), `uniqueViolatedN_declined` (a declined member sends the set to the scan; verdict = `UQ.uniqueViolated` over the scan listing for every index), `uniqueViolatedN_exact` (verdict = two members share a key or a row read collides). `uniqueViolatedN_iff`, `checkNodeN_unique_iff`, `checkEdgeN_unique_iff` (= `UQ.uniqueViolated_spec`, never misses a violation) take the two store invariants the Rust relies on and this project does not close: a column that answers holds every live unaffected entity carrying the value (`ColumnCovers`), and the label matrix / relationship tensor lists every live member (`ScanCovers`; an RDB load reads the matrices unchecked).
+
 **5. Do `SET`, `DELETE` and label changes keep the index in step?**
 
 Yes. Every staging function in `graph_writes.rs` is proven to stage exactly its ops (`nodeAttrsSet_changes` and the other `*_changes` theorems). `lastOp_ops` then says what one unit of work does to any index entry: the last op for that `(id, attribute)` decides. Per path:
@@ -178,11 +180,11 @@ Path dependencies (`lakefile.toml`): [`../cow_btree`](../cow_btree) for the entr
 
 ## Coverage
 
-`COVERAGE.tsv` has 190 function rows (plus one header row):
+`COVERAGE.tsv` has 192 function rows (plus one header row):
 
 | Bucket | Rows |
 |---|---|
-| PROVEN | 187 |
+| PROVEN | 189 |
 | CONDITIONAL | 3 |
 
 - The 13 rows that read or write the tree (`from_entries` (test-only since #2351), `add`, `remove`, `add_batch`, `remove_batch`, `add_encoded`, `remove_encoded`, `is_empty`, `point`, `range`, `empty`, and `FalkorDbIndex::apply` / `apply_writes`) are PROVEN: `cow_btree` proves every reachable tree is well-formed, and `Contract.lean` ties each operation to its model.

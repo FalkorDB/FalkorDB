@@ -35,9 +35,12 @@ Modelling:
   theorems that compare with a specification take, as explicit hypotheses, the contract the
   Rust doc comment states: a lookup only has to return a superset (`hIdx`: for a query the
   member's key gets, every live candidate *not* written in this commit carrying that key is
-  returned), and the scan lists every live candidate (`hScan`). Both are undischarged here:
-  `hIdx` is the native column's contract (proofs/native_index, which cannot be imported back),
-  `hScan` is the label matrix / relationship tensor listing every live member.
+  returned), and the scan lists every live candidate (`hScan`). Neither is discharged here (this project
+  cannot import `native_index`); the final theorems for the Rust fns `check_node_constraint` /
+  `check_edge_constraint` are in `proofs/native_index` (`UniqueCheck.lean`), over the real model of the
+  native pair. They show `hIdx` as stated is false of the stateful `ReadOnce::candidates` (a skipped
+  repeat returns nothing) and replace it by the cover theorem `readRows_cover`; what remains as store
+  invariants are the column's and the label matrix's / tensor's coverage of the live members.
 
 Results:
 * `uniqueViolated_spec` — `unique_violated` is `true` iff two members share a full key,

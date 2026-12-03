@@ -23,6 +23,13 @@ import FalkorCowBTree.StrLeafPacker
 import FalkorCowBTree.StrLeafPage
 import FalkorCowBTree.StrLeafRestart
 import FalkorCowBTree.StrLeafCursor
+import FalkorCowBTree.StrLeafValid
+import FalkorCowBTree.StrTreeRemoveBatch
+import FalkorCowBTree.StrTreeRemove
+import FalkorCowBTree.StrTreeBatch
+import FalkorCowBTree.StrTreeLeafOK
+import FalkorCowBTree.StrTreeInv
+import FalkorCowBTree.StrTreeModel
 
 /-!
 # `cow_btree`: Lean 4 model and proofs

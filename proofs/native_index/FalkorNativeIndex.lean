@@ -13,6 +13,7 @@ import FalkorNativeIndex.Build
 import FalkorNativeIndex.Ddl
 import FalkorNativeIndex.Scan
 import FalkorNativeIndex.Unique
+import FalkorNativeIndex.UniqueCheck
 import FalkorNativeIndex.Decline
 import FalkorNativeIndex.Batch
 import FalkorNativeIndex.Rebase

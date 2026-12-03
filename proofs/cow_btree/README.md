@@ -130,7 +130,7 @@ No path dependencies. [`../native_index`](../native_index) imports this project'
 | NOT COVERED | 0 |
 
 
-- **CONDITIONAL (17 rows, string tree):** the page ops and cursor theorems assume the page is a canonical GWF page (`Valid`) or the tree is `TWF`. Not proved: that `PageWriter`/`Packer` output never has two adjacent groups of one string (outputs are only `Pg`), that the str-tree write paths preserve `TWF`, and `build`'s adjacent-repeat skip on non-strictly-sorted input (`build_spec` covers strictly sorted input).
+- **CONDITIONAL (17 rows, string tree):** the page ops and cursor theorems assume the page is `Valid` / the tree is `TWF`. Now proved: every page the writer, packer, combine and build emit is `Valid` (`StrLeafValid.lean`, incl. `build` on sorted input with repeats), and empty, `from_sorted`, `insert`, `insert_batch` and `remove_batch` preserve the tree invariant `TInvL` (`StrTreeModel/LeafOK/Batch/RemoveBatch.lean`). Still open: the single-key `remove` needs two tree invariants, `Fan2` (every branch has at least 2 children, preserved by insert/build but not yet proved for `remove_batch`) and `Reg` (combining an emptied leaf with its sibling always finds a fitting split, a byte-size fact); `StrTreeRemove.lean` proves `remove_spec` under them.
 
 `bash proofs/coverage.sh` counts each function once, in its best bucket across projects, so these rows count as PROVEN repo-wide.
 

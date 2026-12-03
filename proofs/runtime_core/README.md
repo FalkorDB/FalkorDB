@@ -52,7 +52,7 @@ A read sees three layers, in order: the snapshot of an entity this query deleted
 - `n:L` is exactly `L IN labels(n)`, with no assumption on the staged add/remove sets (`hasLabelId_iff`);
 - degrees never underflow and count exactly the live committed edges plus the edges this query created (`degree_exact`).
 
-Several of these rest on store contracts the project can't see; see the CONDITIONAL rows below.
+Several of these rest on store contracts the project can't see; see the accessor section below.
 
 ## The headline theorems
 
@@ -94,7 +94,7 @@ Each bug was compared against C. The live repro for B1/B2 is `repro_limit.py POR
 | — | `Accessors.reuse_diverges` | With a node id present in both pending attribute maps, `n.a` falls through `new_nodes_attrs` to `existing_nodes_attrs` while `properties(n)` reads only `new_nodes_attrs`. Only reachable via deleted-id reuse (#2876), where `deleted_nodes` shadows both anyway | Suspected |
 | — | `checkMem_wrap` | `usage_fn() as i64` wraps at 2⁶³, so the memory cap never fires past 8 EiB | Latent |
 
-**CONDITIONAL rows (4).** `get_node_attribute`, `get_node_attribute_no_delete_check`, `get_node_attrs` and `get_relationship_attrs` are proven under two facts about the pending attribute maps: `hdisj` (a node is in at most one pending attribute map) and `huniq` (each staged list has distinct keys). `proofs/pending_commit` proves both for every reachable `Pending` state (`PendingCommit/AttrInv.lean` `PA.inv_hdisj`, `PA.inv_huniq`; `AccessorBridge.lean` instantiates these accessors' theorems with them). The rows stay CONDITIONAL because that proof assumes SET/REMOVE only stage attributes on a live entity, the deleted-entity guard `proofs/ops_apply` proves, and the two are not linked. The store contracts `hc`, `hbg` and `hName` are discharged in `Discharge.lean`.
+**CONDITIONAL rows (4).** `get_node_attribute`, `get_node_attribute_no_delete_check`, `get_node_attrs` and `get_relationship_attrs` are proven under two facts about the pending attribute maps, `hdisj` (an entity is in at most one pending attribute map) and `huniq` (each staged list has distinct keys), both of which `proofs/pending_commit` proves for every reachable `Pending` state (`PendingCommit/AttrInv.lean` `PA.inv_hdisj`, `PA.inv_huniq`; `AccessorBridge.lean` instantiates these accessors' theorems with them). The guard side of the last premise, that SET/REMOVE only stage attributes on a live entity (`AttrAlloc.exLive_stageEx`), is discharged from `proofs/ops_apply`'s `SetRemove` model in `PendingCommit/AttrLive.lean` (`exLive_setStage`, `exLive_removeStage`). The rows stay CONDITIONAL on `hbound` alone: the entity ids a row carries are live or freed this segment (needed where `skip_delete_checks` is true and in remove.rs's unguarded relationship arm), a fact about the read pipeline that is not proved. The W2-pending-3 write to a deleted relationship does not break it (`exLive_stageEx_freed`). The store contracts `hc`, `hbg` and `hName` are discharged in `Discharge.lean`.
 
 ## Files
 
@@ -123,7 +123,7 @@ Its `lakefile.toml` requires [`../redis_layer`](../redis_layer) (for `Reuse.lean
 | PROVEN | 64 |
 | CONDITIONAL | 4 |
 
-- **CONDITIONAL:** the four attribute accessors listed above (`get_node_attribute`, `get_node_attribute_no_delete_check`, `get_node_attrs`, `get_relationship_attrs`).
+- **CONDITIONAL:** the four attribute accessors above, on `hbound`.
 - **Not rows of this ledger:** the `GatherItem` typed-lane methods, which are proven once, generically, in `columnar` (`gather_spec`).
 
 `bash proofs/coverage.sh` counts each function once, in its best bucket across all projects.
@@ -135,7 +135,7 @@ Its `lakefile.toml` requires [`../redis_layer`](../redis_layer) (for `Reuse.lean
 - **Operator construction.** `build_batch_op`'s per-variant constructor arguments are an abstract `mk`, so `runBatch_eq_rec` holds for every operator but says nothing about any one of them.
 - **Profiling and indexes.** Profiling and inspection output, and index resync, aren't modelled.
 - **Time.** `Instant` arithmetic is a plain `Nat`.
-- **Graph stores.** The graph stores underneath the accessors are hypotheses (the CONDITIONAL rows), not models.
+- **Graph stores.** The graph stores underneath the accessors are hypotheses discharged from the name-table/store models and `pending_commit`, not modelled.
 
 ## Build and check
 
@@ -151,4 +151,4 @@ bash proofs/coverage.sh                 # repo-wide coverage report
 2. Update its Lean model to match.
 3. Re-run the build.
 
-A change to which IR variants `effective_limit` or `effective_skip` walk through changes `Anc` and the budget theorems. Fixing B1/B2 should replace the `hard_cap_unsound_*` counterexamples with a proof of the new budget against `need` (no `pre<PR>_` history is kept). Fixing #2876 should discharge `hdisj` and move the attribute rows from CONDITIONAL to PROVEN.
+A change to which IR variants `effective_limit` or `effective_skip` walk through changes `Anc` and the budget theorems. Fixing B1/B2 should replace the `hard_cap_unsound_*` counterexamples with a proof of the new budget against `need` (no `pre<PR>_` history is kept). A change to the id-reuse rules (#2876) changes `hdisj`, proved in `pending_commit`.

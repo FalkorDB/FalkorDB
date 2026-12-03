@@ -32,7 +32,12 @@ No, provided the capacity it starts from is itself at most `GrB_INDEX_MAX` (an a
 
 **4. Does `first_node_with_relationships` find the right node?**
 
-`firstNodeWithRels_spec` proves it returns exactly the lowest node of the set with a relationship in either direction. Every early `None` is sound. This is **CONDITIONAL**: it assumes the adjacency matrix is exactly the union of the relationship tensors (`AdjExact`). The mutators are meant to keep that true, but this project does not prove they do.
+Yes, for every graph the engine builds. Two layers:
+
+- `firstNodeWithRels_reads` (**no hypothesis on the graph**) says what the code computes from the matrices it reads: for any `nodes` the result is `None` when the adjacency matrix is empty, else the first id of the `take_while(id < nrows)` prefix of `nodes` whose adjacency row is non-empty or that has an entry in some tensor's backward matrix (`hasRead`). The GraphBLAS calls are the hypothesis structure `BulkOps`.
+- `AdjExact` (the adjacency matrix is exactly the union of the relationship tensors, every endpoint a row) turns "read as having a relationship" into "has an edge": `firstNodeWithRels_spec` returns exactly the lowest node of the set with a relationship in either direction, and every early `None` is sound. `AdjInv.lean` proves `AdjExact` (inside the invariant `GInv`, which also carries "adjacency is `node_cap × node_cap`" and "every tensor edge is in the endpoint index with its own endpoints and type") holds for `Graph::new` (`GInv_newG`) and is kept by every mutator that touches the adjacency matrix or a tensor: `GInv_createRelsBulk`, `GInvX_deleteRels`, `GInv_commitDeletes` (`delete_implicit_edges` then `delete_relationships`; between the two the matrix is exact except for edges between two deleted nodes, which `GInvX` tracks, and the explicit pass removes them), `GInv_resize` / `GInv_growForNodes` / `GInv_createNodes`, `GInv_getRelMatMut`, `GInv_deleteNodes`. `Built_inv` closes it: every graph built by a sequence of these steps has `GInv`, so `firstNodeWithRels_built` states the result for it.
+
+Two premises of the create step are discharged by its callers, not here: every endpoint is a node row (`require_live` in the effects apply, `validate` at commit) and a created id is not already in a tensor (`IdSpace::create` refuses a live id). **Trusted:** a graph decoded from an RDB. `Graph::restore` takes the adjacency matrix as decoded and nothing compares it with the tensors, so a corrupt file can break `AdjExact` (`GInv_rebuildNodeMs` proves the post-load resize keeps the invariant if the decoded graph has it). `delete_implicit_edges`' model clears a pair of two deleted nodes even when an explicit same-type edge still holds it in its tensor; Rust leaves it for the explicit pass, which clears it, so the matrix after the commit is the same.
 
 **5. Do labels stay consistent?**
 
@@ -62,7 +67,9 @@ No. `cmatches_iff` proves constraint matching is plain equality of the property 
 | `markNodesLive_spec`, `rollIdBatches_spec`, `newVersion_spec` | Creating nodes, rolling batches and opening a version move the ids exactly as intended | `Ids.lean` |
 | `rustIdOps_contract` | The Rust `IdSpace` mutators satisfy the contract the theorems above assume | `IdRust.lean` |
 | `growCap_le_max`, `growCap_ge_needed`, `growCap_chunked` | `grow_cap` always terminates, never passes `GrB_INDEX_MAX` (from a start at or below it), and reaches every legal size | `Schema.lean` |
-| `firstNodeWithRels_spec` | `first_node_with_relationships` returns the lowest node with a relationship (CONDITIONAL on `AdjExact`) | `FirstRel.lean` |
+| `firstNodeWithRels_reads` | `first_node_with_relationships` returns the lowest in-range node its matrices mark as having a relationship, for any graph | `FirstRel.lean` |
+| `firstNodeWithRels_spec`, `firstNodeWithRels_built` | …which is the lowest node with a relationship, under `AdjExact` / for every graph the mutators build | `FirstRel.lean`, `AdjInv.lean` |
+| `GInv_createRelsBulk`, `GInvX_deleteRels`, `GInv_commitDeletes`, `Built_inv` | The adjacency matrix stays exactly the union of the tensors through every mutator | `AdjInv.lean` |
 | `deleteImplicit_no_dangling`, `deleteImplicit_freed` | `DETACH DELETE` leaves no (non-explicit) edge touching a deleted node, and every edge it removes ends up in the recycle bin | `Delete.lean` |
 | `createRelsBulk_endpoints`, `createRelsBulk_ragged`, `createRelsBulk_dup` | Bulk relationship creation records the right endpoints and refuses malformed batches (#2846) | `Delete.lean` |
 | `setLabelsProduct_spec`, `deleteNodes_spec` | Label writes and node deletes keep the label matrices consistent | `Labels.lean` |
@@ -88,8 +95,6 @@ Each bug was reproduced against a live server and compared with C before it was 
 
 Also recorded, not a bug in this project's sense: `CREATE INDEX` on a new label reports `Labels added: 1` in Rust but not in C, because the label is interned before the indexer can refuse. C itself refuses `GRAPH.CONSTRAINT DROP … (b,a)` after reporting `(a,b)` exists. UDF `node.getNeighbors()` with no argument errors in Rust ("Error converting from js 'undefined' into type 'object'") while C answers (`udf/js_classes.rs`, outside this project).
 
-**CONDITIONAL row:** `first_node_with_relationships` rests on `AdjExact` (the adjacency matrix is exactly the union of the relationship tensors). The graph's mutators are designed to keep it, but no theorem here proves they do.
-
 ## Files
 
 | File | What's in it |
@@ -107,7 +112,8 @@ Also recorded, not a bug in this project's sense: `CREATE INDEX` on a new label 
 | `Index.lean` | Index glue, `index_info` with the native build pass, memory report, payload dispatch, plan cache |
 | `Constraints.lean` | `constraint.rs` and constraint management; bug W4-graph-3 |
 | `Accessors.lean` | Projections, newtypes, attribute getters |
-| `FirstRel.lean` | `first_node_with_relationships` (#3022) |
+| `FirstRel.lean` | `first_node_with_relationships` (#3022): the unconditional `firstNodeWithRels_reads` and the `AdjExact` spec |
+| `AdjInv.lean` | `GInv` (`AdjExact` + dimensions + endpoint-index agreement) through every mutator; `Built_inv` |
 | `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
 
 The lakefile has no path dependencies. `IdRust.lean` copies `proofs/id_space`'s model into list form rather than importing it.
@@ -118,11 +124,10 @@ The lakefile has no path dependencies. `IdRust.lean` copies `proofs/id_space`'s 
 
 | Bucket | Rows |
 |---|---|
-| PROVEN | 178 |
-| CONDITIONAL | 1 |
+| PROVEN | 179 |
+| CONDITIONAL | 0 |
 | AXIOMATISED | 10 |
 
-- **CONDITIONAL:** `first_node_with_relationships`, on `AdjExact` (above).
 - **AXIOMATISED:** functions that only hand off to code outside this project:
   - GraphBLAS fold and wait (`flush_for_bulk`, `fold_oversized_deltas`, `wait_all`; `proofs/versioned_matrix` proves folds keep the logical content);
   - RediSearch delegations (`is_indexed`, `is_edge_indexed`, `fulltext_query_nodes`, `fulltext_query_edges`, `cancel_indexing`);
