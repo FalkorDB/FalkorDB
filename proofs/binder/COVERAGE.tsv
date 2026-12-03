@@ -43,8 +43,8 @@ graph/src/planner/binder.rs	Binder::fresh_var	2487	PROVEN	Table.freshVar, freshA
 graph/src/planner/binder.rs	Binder::ensure_type	2503	PROVEN	ensureType_table, ensureType_accepts_any_binding
 graph/src/planner/binder.rs	Binder::validate_boolean_operands	2524	PROVEN	Types.validate_logical, validate_nonlogical
 graph/src/planner/binder.rs	Binder::validate_boolean_operands_impl	2528	PROVEN	Types.validate (recursive), validate_logical/nonlogical
-graph/src/planner/binder.rs	Binder::expr_may_return_boolean	2550	PROVEN	Types.mayBool_sound_except; getElement_accepted, getElement_and_validates (#3270: GetElement is runtime-typed), negate_rejected, arith_accepted; Paren arm is unreachable! since #3335 (bound trees have none: BindExpr.bind_paren, TK has no paren)
-graph/src/planner/binder.rs	Binder::expr_may_return_entity	2618	PROVEN	Types.mayEntity_eq (= reference canEnt); Paren arm unreachable! since #3335 (TK has no paren)
+graph/src/planner/binder.rs	Binder::expr_may_return_boolean	2550	PROVEN	Types.mayBool_sound_except; getElement_accepted, getElement_and_validates (#3270: GetElement is runtime-typed), negate_rejected, arith_accepted; Paren arm is unreachable! since #3335 (bound trees have none: BindExpr.bind_paren, TK has no paren); AggOrderByPlaceholder arm (#3011, false) is never reached: the binder turns the slot into a variable (BindExpr.bindNode_aggSlot)
+graph/src/planner/binder.rs	Binder::expr_may_return_entity	2618	PROVEN	Types.mayEntity_eq (= reference canEnt); Paren arm unreachable! since #3335 (TK has no paren); AggOrderByPlaceholder arm (#3011, false) never reached: bound trees have none (BindExpr.bindNode_aggSlot)
 graph/src/planner/binder.rs	expr_tree_to_value	2692	PROVEN	Fold.exprTreeToValue = nodeToValue: nodeToValue_sound, nodeToValue_complete, fold_dup_key
 graph/src/planner/binder.rs	expr_tree_to_value::node_to_value	2694	PROVEN	Fold.nodeToValue_sound (folded value = runtime value), nodeToValue_complete
 graph/src/planner/binder.rs	collect_constant_args	2723	PROVEN	Fold.collectConstArgs_spec, foldCall_sound
