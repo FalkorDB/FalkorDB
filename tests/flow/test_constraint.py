@@ -1269,6 +1269,7 @@ class testConstraintReplication():
             (create_mandatory_edge_constraint, drop_mandatory_edge_constraint),
             (create_unique_edge_constraint,    drop_unique_edge_constraint))
 
+        marker = 0
         for create, drop in cases:
             create(g, 'Dropped', 'k')
             c = list_constraints(g)
@@ -1278,17 +1279,15 @@ class testConstraintReplication():
             drop(g, 'Dropped', 'k')
             self.env.assertEqual(len(list_constraints(g)), 0)
 
-            # the aborted validation ends on its own and the dropped
-            # constraint used to be announced again at that point, there is
-            # no event to wait on, so watch both sides until neither lists a
-            # constraint for 3 seconds in a row (20 seconds at most)
-            quiet_since = time.time()
-            deadline    = quiet_since + 20
-            while time.time() < deadline and time.time() - quiet_since < 3:
-                self.source.execute_command("WAIT", 1, 0)
-                if len(list_constraints(g)) + len(list_constraints(replica)) > 0:
-                    break
-                time.sleep(0.5)
+            # the indexer is a single worker draining a FIFO queue, the aborted
+            # validation is queued ahead of anything created from now on, and
+            # the dropped constraint used to be announced again when it ran.
+            # an index on a fresh label is populated by that same worker, so
+            # once it is operational the aborted validation, and any
+            # re-announce, are done
+            create_node_range_index(g, f'Marker{marker}', 'v', sync=True)
+            marker += 1
+            self.source.execute_command("WAIT", 1, 0)
 
             self.env.assertEqual(len(list_constraints(g)), 0)
             self.env.assertEqual(len(list_constraints(replica)), 0)
