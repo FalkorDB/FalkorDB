@@ -287,6 +287,21 @@ def test_temporal_map_components_are_validated():
         ("duration({days: null, foo: 1})", numeric.format("days")),
         ("duration({days: '1', Days: 2})", numeric.format("days")),
         ("date({year: 2020, month: 1.5, foo: 1})", integer.format("month")),
+        # several bad components: C overwrites one error slot while checking
+        # them in a fixed order, so the last bad one wins, whatever the order
+        # the keys were written in
+        ("localtime({hour: 1, millisecond: null, nanosecond: null})", integer.format("nanosecond")),
+        ("localtime({hour: 1, nanosecond: null, millisecond: null})", integer.format("nanosecond")),
+        ("localdatetime({year: 2020, millisecond: null, nanosecond: null})", integer.format("nanosecond")),
+        ("localdatetime({year: 2020, nanosecond: null, microsecond: null})", integer.format("nanosecond")),
+        ("localdatetime({year: null, hour: null})", integer.format("hour")),
+        ("localdatetime({hour: null, year: null})", integer.format("hour")),
+        ("localdatetime({year: null, month: null})", integer.format("month")),
+        ("date({week: null, year: null, dayOfWeek: null})", integer.format("dayOfWeek")),
+        ("date({quarter: null, dayOfQuarter: null, day: null})", integer.format("day")),
+        ("duration({days: 'a', years: 'b'})", numeric.format("days")),
+        ("duration({years: 'b', days: 'a'})", numeric.format("days")),
+        ("duration({days: 'a', years: 'b', foo: 1})", numeric.format("days")),
         # an integer that does not fit the component is not truncated
         ("localtime({hour: 4294967297})", "Invalid time"),
         ("localtime({hour: 1, minute: 4294967296})", "Invalid time"),
