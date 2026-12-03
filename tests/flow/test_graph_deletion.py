@@ -1793,3 +1793,33 @@ class testMultiDb():
         self.env.assertEqual(self.con(0).exists(stream), 0)
         self.assert_writable(0, "new", "R")
         self.assert_alive()
+
+    def test12_settled_constraint_is_not_announced_to_a_key_that_does_not_hold_the_graph(self):
+        # A constraint settles on a background thread and announces its final
+        # status under the key holding the graph. A RENAME to a name that is not
+        # valid UTF-8 leaves no key the registry can name, and the key the command
+        # captured no longer holds the graph: replicating there would reach an
+        # absent or unrelated key on the replica. Not announcing is the safe
+        # outcome, and the primary still settles.
+        con = self.con(1)
+        key = "settling"
+        self.query(1, key, "CREATE INDEX FOR (p:P) ON (p.id)")
+        self.query(1, key, "UNWIND range(1, 2000000) AS x CREATE (:P {id: x})")
+        con.execute_command("GRAPH.CONSTRAINT", "CREATE", key, "UNIQUE", "NODE", "P", "PROPERTIES", "1", "id")
+        renamed = b"settling\xff"
+        self.env.assertEqual(con.rename(key, renamed), True)
+
+        deadline = time.time() + 120
+        status = None
+        while time.time() < deadline:
+            rows = con.execute_command("GRAPH.QUERY", renamed, "CALL db.constraints()")[1]
+            status = rows[0][4] if rows else None
+            if status == b"OPERATIONAL":
+                break
+            time.sleep(0.2)
+        self.env.assertEqual(status, b"OPERATIONAL")
+
+        with open(self.env.log_path) as f:
+            log = f.read()
+        self.env.assertTrue("no key holding graph" in log)
+        self.assert_alive()

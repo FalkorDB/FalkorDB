@@ -351,21 +351,25 @@ fn attempt_settle(
     // `RENAME` cannot move it in between. `key` is where the command found the
     // graph when validation began, so it is replaced by the registered name when it
     // no longer holds the graph there (a lossy name never replaces a key that still
-    // does). The context's database is put back when this attempt ends, whatever
+    // does), and when neither does the settle is not announced at all, so no effect
+    // reaches a key that does not hold this graph. The context's database is put back when this attempt ends, whatever
     // the next attempt finds.
     let restore_db = SelectedDb::of(ctx);
-    let mut announce_key = key;
-    let registered_name;
-    if let Some((db, name)) = registered_location(graph)
-        && restore_db.select(db)
-        && !key_holds_graph(ctx, key, graph)
-    {
-        registered_name = name;
-        if key_holds_graph(ctx, registered_name.as_bytes(), graph) {
-            announce_key = registered_name.as_bytes();
+    // `None` when no key can be shown to hold the graph (a `RENAME` to a name that is
+    // not valid UTF-8, which the registry renders lossily): announcing under `key`
+    // then would send the effect to an absent or unrelated key on the replica.
+    let announce_key: Option<Vec<u8>> = match registered_location(graph) {
+        Some((db, name)) if restore_db.select(db) => {
+            if key_holds_graph(ctx, key, graph) {
+                Some(key.to_vec())
+            } else if key_holds_graph(ctx, name.as_bytes(), graph) {
+                Some(name.into_bytes())
+            } else {
+                None
+            }
         }
-    }
-    let key = announce_key;
+        _ => None,
+    };
     // A refusal from `commit` comes back as the `WriteAbort` it maps to, not
     // flattened: the retry loop treats a stale version (retry) and an invalid
     // one (permanent) as opposites. Answering one bool for refusals once made
@@ -410,7 +414,18 @@ fn attempt_settle(
                     },
                     &SchemaBaseline::of(&g),
                 ) {
-                    Ok(()) => buf.replicate(&CtxSink(ctx), key),
+                    Ok(()) => match &announce_key {
+                        Some(announce_key) => buf.replicate(&CtxSink(ctx), announce_key),
+                        // The settled status stays local: say so, as for a failed build.
+                        None => log_warning(format!(
+                            "constraint on {:?} {} settled locally but no key holding graph \
+                             '{key_display}' could be verified (it was renamed to a name that \
+                             is not valid UTF-8, or the key changed); replicas will keep \
+                             reporting it UNDER CONSTRUCTION. Recover with GRAPH.CONSTRAINT \
+                             DROP followed by CREATE.",
+                            c.entity_type, c.label,
+                        )),
+                    },
                     // Swallowing this left the replica's constraint UNDER
                     // CONSTRUCTION permanently: the master has settled it, the
                     // announcement that would carry that never went out, and
