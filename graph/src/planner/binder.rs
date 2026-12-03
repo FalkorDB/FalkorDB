@@ -96,6 +96,14 @@ impl Scope {
             .find(|v| v.alias == Some(Alias::Anon(id)))
     }
 
+    /// Whether some variable here, named or not, has id `id`.
+    fn holds_id(
+        &self,
+        id: u32,
+    ) -> bool {
+        self.values().any(|v| v.id == id)
+    }
+
     /// Adds a variable no name refers to.
     fn push_unnamed(
         &mut self,
@@ -2437,8 +2445,13 @@ impl Binder {
                 continue;
             };
             // Moved to the unnamed list, which no name reaches but which
-            // still counts toward the scope's size.
-            self.current_env_mut().push_unnamed(var);
+            // still counts toward the scope's size. A variable the scope holds
+            // under another key (a comprehension variable injected under its
+            // own name while a nested pattern binds) is dropped instead:
+            // listing it again would give one slot two entries.
+            if !self.current_env().holds_id(var.id) {
+                self.current_env_mut().push_unnamed(var);
+            }
         }
     }
 
@@ -3121,6 +3134,30 @@ mod tests {
         let raw = parser.parse().expect("parse");
         let (ir, _) = Binder::default().bind(raw).expect("bind");
         format!("{ir:?}")
+    }
+
+    /// A pattern inside a comprehension body must leave the scope table with at
+    /// most one entry per record slot: the comprehension's own variable is reachable
+    /// under two keys while the pattern binds, and hiding the pattern's names
+    /// must not list it a second time.
+    #[test]
+    fn scope_tables_hold_one_entry_per_slot_after_a_nested_pattern() {
+        let _ = crate::runtime::functions::init_functions();
+        for query in [
+            "MATCH (n) RETURN [x IN [1] | [(n)-->() | x]]",
+            "MATCH (n) WHERE any(x IN [1] WHERE size([(n)-->() | x]) > 0) RETURN n",
+            "MATCH (n) WITH n AS m WHERE all(x IN [1] WHERE size([(n)-->() | x]) > 0) RETURN m",
+            "MATCH (n) RETURN reduce(a = 0, i IN [1] | a + size([(n)-->() | i]))",
+        ] {
+            let mut parser = Parser::new(query);
+            parser.parse_parameters().expect("parse parameters");
+            let raw = parser.parse().expect("parse");
+            let (_, scope_vars) = Binder::default().bind(raw).expect("bind");
+            for vars in scope_vars {
+                let ids: Vec<u32> = vars.iter().map(|v| v.id).collect();
+                assert!(ids.windows(2).all(|w| w[0] < w[1]), "{query}: {ids:?}");
+            }
+        }
     }
 
     /// Parentheses group the parse; once bound, `(x)` is the same tree as
