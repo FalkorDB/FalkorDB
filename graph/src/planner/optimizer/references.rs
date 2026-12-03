@@ -23,14 +23,14 @@ use super::Optimizer;
 
 impl Optimizer {
     /// Pushes onto `out` every node of `idx`'s subtree for which `alias_of`
-    /// names a variable that no ancestor reads (`ir_references_variable`): the
+    /// names a variable that no other node of the plan reads (`ir_references_variable`): the
     /// question `reduce_expand_into`, `reduce_var_len_path` and
     /// `reduce_bound_edge` each ask before dropping what a node emits.
     ///
     /// The plan is walked by recursion over the children of `idx`, which needs
-    /// no traverser, because each candidate's ancestor check walks with the
-    /// optimizer's. Each node's answer depends only on its ancestors, so the
-    /// visit order does not matter.
+    /// no traverser, because each candidate's reader check walks with the
+    /// optimizer's. Each node's answer depends only on the plan, which this
+    /// does not change, so the visit order does not matter.
     pub(super) fn unread_by_ancestors(
         &mut self,
         idx: NodeIdx<Dyn<IR>>,
@@ -47,6 +47,22 @@ impl Optimizer {
                     break;
                 }
                 ancestor = parent.parent();
+            }
+            // A reader need not be an ancestor: `CALL { WITH r ... }` reads `r`
+            // from the right branch of an `Apply` whose left branch binds it.
+            if !referenced {
+                referenced = self
+                    .plan
+                    .root()
+                    .indices::<Bfs>()
+                    .filter(|other| *other != idx)
+                    .any(|other| {
+                        ir_references_variable(
+                            self.plan.node(other).data(),
+                            alias,
+                            &mut self.traverser,
+                        )
+                    });
             }
             if !referenced {
                 out.push(idx);

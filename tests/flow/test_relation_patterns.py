@@ -621,3 +621,13 @@ class testRelationPattern(FlowTestsBase):
         self.env.assertEqual(sorted(res.result_set), sorted([[2, 0]] * 2 + [[2, 1]] * 2))
         res = g.query("MATCH (a:P {id: 2})-[:T]-(m)-[:R]-(b) RETURN count(*)")
         self.env.assertEqual(res.result_set, [[4]])
+
+    # A relationship read only by a `CALL { WITH r ... }` subquery (a sibling
+    # branch of the Apply, not an ancestor of the traverse) must stay bound.
+    def test26_edge_read_by_call_subquery_stays_bound(self):
+        g = self.db.select_graph("edge_read_by_subquery")
+        g.query("CREATE (:Z)-[:X]->(:Z), (:A)-[:R]->(:M)-[:R]->(:C)")
+        for q in ["MATCH (a:A)-[r:R]->(m:M)-[s:R]->(c:C) CALL { WITH r RETURN id(r) AS rid } RETURN rid",
+                  "MATCH (a:A)-[r:R]->(m:M) CALL { WITH r RETURN id(r) AS rid } RETURN rid"]:
+            res = g.query(q)
+            self.env.assertEqual(res.result_set, [[1]], message=q)
