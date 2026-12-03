@@ -30,6 +30,13 @@ import FalkorCowBTree.StrTreeBatch
 import FalkorCowBTree.StrTreeLeafOK
 import FalkorCowBTree.StrTreeInv
 import FalkorCowBTree.StrTreeModel
+import FalkorCowBTree.StrTreeRegCutsD
+import FalkorCowBTree.StrTreeRegCutsC
+import FalkorCowBTree.StrTreeRegCutsB
+import FalkorCowBTree.StrTreeRegCutsA
+import FalkorCowBTree.StrTreeRegData
+import FalkorCowBTree.StrTreeReg
+import FalkorCowBTree.StrTreeFan2
 
 /-!
 # `cow_btree`: Lean 4 model and proofs
