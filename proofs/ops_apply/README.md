@@ -55,7 +55,7 @@ Yes:
 - CREATE binds one fresh node per active row and logs it (`createNode_spec`); relationships take each row's endpoints and refuse deleted ones (`createRel_spec`, `createRel_gone`).
 - DELETE leaves every bound node and relationship gone (`deleteBatch_vars`, `delNodesBulk_spec`, `delRelsBulk_spec`). The id-space unwinds can fail; `deleteBatchE_ok` proves the fallible model equals the infallible one when they succeed, and `delNodeE_refusedP`/`delNodeE_refusedC` prove a refusal becomes the operator's error.
 - `SET e = src` leaves exactly the source's keys, for every target and source shape (`setFrom_replace`, `setAttrItem_replace_shapes`).
-- SET and REMOVE skip a relationship the query deleted, including one cascaded by `DETACH DELETE` (`fixedW2p3_set_deleted_rel`, `fixedW2p3_remove_deleted_rel`), but not one it created on a recycled id (`fixed3051_relGone_live`, `fixed3051_set_created_rel`, `fixed3051_remove_created_rel`).
+- SET and REMOVE skip a relationship the query deleted, including one cascaded by `DETACH DELETE` (`fixedW2p3_set_deleted_rel`, conditional on two invariants of `Pending` (`hs`, `hgd`) that this project does not discharge; `fixedW2p3_remove_deleted_rel`, unconditional), but not one it created on a recycled id (`fixed3051_relGone_live`, `fixed3051_set_created_rel`, `fixed3051_remove_created_rel`).
 
 ## The headline theorems
 
