@@ -200,9 +200,8 @@ impl Parallel<'_> {
             return false;
         };
         let edge_tidx = || {
-            g.relationship_type_matrix_iter(raw, raw)
-                .next()
-                .map(|(_, tidx)| tidx as usize)
+            // The edge exists: `endpoints_for_edge` found it above.
+            Some(g.get_relationship_type_id(RelationshipId::from(raw)).0)
         };
         let all = g.relationship_tensors().len();
         let matches = |tidx: usize, own_tidx: Option<usize>| match types {
@@ -234,9 +233,11 @@ impl Parallel<'_> {
             let bound_tidx = if bound == edge_id {
                 own_tidx
             } else {
-                g.relationship_type_matrix_iter(bound_raw, bound_raw)
-                    .next()
-                    .map(|(_, tidx)| tidx as usize)
+                // Its endpoints were just read, so the edge exists.
+                Some(
+                    g.get_relationship_type_id(RelationshipId::from(bound_raw))
+                        .0,
+                )
             };
             if bound_tidx.is_some_and(|t| matches(t, own_tidx)) {
                 taken += 1;
@@ -312,9 +313,8 @@ impl Parallel<'_> {
             return false;
         };
         let tidx_of = |id: u64| {
-            g.relationship_type_matrix_iter(id, id)
-                .next()
-                .map(|(_, tidx)| tidx as usize)
+            // Only called for edges whose endpoints were found.
+            Some(g.get_relationship_type_id(RelationshipId::from(id)).0)
         };
         let Some(own_tidx) = tidx_of(raw) else {
             return false;

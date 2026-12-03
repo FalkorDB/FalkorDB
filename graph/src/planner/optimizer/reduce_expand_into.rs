@@ -11,15 +11,16 @@
 //! whether any expression references the edge alias. If the edge is never
 //! consumed, `emit_relationship` is set to false.
 
-use orx_tree::{Bfs, Dyn, DynTree, NodeIdx, NodeRef};
+use orx_tree::{Dyn, DynTree, NodeIdx, NodeRef};
 
 use super::super::IR;
-use super::references::ir_references_variable;
+use super::Optimizer;
 use crate::runtime::ops::{COLLAPSED_SIBLING, COLLAPSED_SIBLING_ANY_TYPE};
 
-/// An edge collapsed by [`reduce_expand_into`]: its alias `(id, scope_id)`, the
-/// flag its entry in the sibling lists carries (`None` when its types cannot be
-/// told apart at run time), and the root of the branch it belongs to.
+/// An edge collapsed by [`Optimizer::reduce_expand_into`]: its alias
+/// `(id, scope_id)`, the flag its entry in the sibling lists carries (`None`
+/// when its types cannot be told apart at run time), and the root of the branch
+/// it belongs to.
 struct Collapsed {
     edge_id: u32,
     edge_scope_id: u32,
@@ -27,71 +28,73 @@ struct Collapsed {
     branch: NodeIdx<Dyn<IR>>,
 }
 
-pub(super) fn reduce_expand_into(plan: &mut DynTree<IR>) {
-    let indices: Vec<_> = plan.root().indices::<Bfs>().collect();
-    let mut collapsed = vec![];
-    for idx in indices {
-        let (edge, flag) = match plan.node(idx).data() {
-            IR::ExpandInto {
-                emit_relationship: true,
-                relationship,
-                sibling_edges,
-                ..
-            }
-            | IR::CondTraverse {
-                emit_relationship: true,
-                relationship,
-                sibling_edges,
-                ..
-            } => (
-                relationship.alias.key(),
-                match relationship.types.len() {
-                    0 => Some(COLLAPSED_SIBLING_ANY_TYPE),
-                    1 => Some(COLLAPSED_SIBLING),
+impl Optimizer {
+    pub(super) fn reduce_expand_into(&mut self) {
+        let mut unread = Vec::new();
+        self.unread_by_ancestors(
+            self.plan.root().idx(),
+            &|ir| match ir {
+                IR::ExpandInto {
+                    emit_relationship: true,
+                    relationship,
+                    sibling_edges,
+                    ..
+                }
+                | IR::CondTraverse {
+                    emit_relationship: true,
+                    relationship,
+                    sibling_edges,
+                    ..
+                } => {
                     // A hop over several (not all) types cannot be flagged: the
                     // runtime has no way to tell which tensors it spans, so a
                     // third hop cannot tell that two siblings already hold the
                     // pair's edges. With three or more hops it keeps emitting
                     // every edge instead of collapsing.
-                    _ if sibling_edges.len() > 2 => continue,
-                    _ => None,
-                },
-            ),
-            _ => continue,
-        };
-
-        // Walk ancestors to check if the edge variable is referenced.
-        let mut referenced = false;
-        let mut cur = idx;
-        while let Some(parent) = plan.node(cur).parent() {
-            if ir_references_variable(parent.data(), edge) {
-                referenced = true;
-                break;
-            }
-            cur = parent.idx();
-        }
-
-        if !referenced {
-            match plan.node_mut(idx).data_mut() {
+                    if relationship.types.len() > 1 && sibling_edges.len() > 2 {
+                        None
+                    } else {
+                        Some(relationship.alias.key())
+                    }
+                }
+                _ => None,
+            },
+            &mut unread,
+        );
+        let mut collapsed = vec![];
+        for idx in unread {
+            let (edge, flag) = match self.plan.node_mut(idx).data_mut() {
                 IR::ExpandInto {
-                    emit_relationship, ..
+                    emit_relationship,
+                    relationship,
+                    ..
                 }
                 | IR::CondTraverse {
-                    emit_relationship, ..
+                    emit_relationship,
+                    relationship,
+                    ..
                 } => {
                     *emit_relationship = false;
+                    (
+                        relationship.alias.key(),
+                        match relationship.types.len() {
+                            0 => Some(COLLAPSED_SIBLING_ANY_TYPE),
+                            1 => Some(COLLAPSED_SIBLING),
+                            _ => None,
+                        },
+                    )
                 }
-                _ => {}
-            }
+                _ => continue,
+            };
             collapsed.push(Collapsed {
                 edge_id: edge.id,
                 edge_scope_id: edge.scope_id,
                 flag,
-                branch: branch_root(plan, idx),
+                branch: branch_root(&self.plan, idx),
             });
         }
+        flag_collapsed_siblings(&mut self.plan, &collapsed);
     }
-    flag_collapsed_siblings(plan, &collapsed);
 }
 
 /// Is `child` the root of a plan of its own below `parent`? A `Union` branch,
