@@ -34,7 +34,7 @@ The leaves are proven separately:
 
 The decoder notices instead of inventing data. `load_encode` also proves that cutting the payload at *any* word boundary makes the decoder ask for one more word, rather than returning a smaller graph (`truncated_payload_eof`, `empty_payload_eof`).
 
-That is the decoder's own logic. The live server still crashes on one kind of truncated `GRAPH.RESTORE`, inside the Redis module API (#2537, see [Bugs found](#bugs-found)).
+That is the decoder's own logic. Behind `GRAPH.RESTORE` (`vec_load_graph`) that extra read is an `Err` (redis_layer `from_slice_past_end`, `stream_no_crash`; #2537 fixed by #4120).
 
 **3. Does a graph split over several keys load correctly, whatever order Redis loads the keys in?**
 
@@ -115,7 +115,6 @@ All confirmed against live Rust and C servers (see [`../FINDINGS.md`](../FINDING
 |---|---|---|---|
 | 1 | `rust_C_unique_disagree`, `disagreement_two_sided` | The UNIQUE key is type-tagged (`format!("{v:?}")` in `build_composite_key`). `{v:1}` and `{v:1.0}`, `{v:0.0}` and `{v:-0.0}`, `{v:1}` and `{v:true}` are all admitted (C rejects); duplicate lists, points, dates and vectors are rejected (C admits). Same through `SET` and on edges | **Open** (#2774) |
 | 2 | `constraint_creation_diverges` | A consequence of 1: creating a UNIQUE constraint over data that already violates it under C's rules reports OPERATIONAL (C: FAILED) | **Open** |
-| 5 | none (the crash is inside the Redis module API) | `GRAPH.RESTORE` with a payload cut at a record boundary SIGSEGVs in `RM_LoadStringBuffer`; a cut inside a record errors cleanly. C crashes on both | **Open** (#2537; external PR #3167) |
 
 Recorded but not bugs:
 
