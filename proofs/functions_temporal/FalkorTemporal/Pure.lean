@@ -37,7 +37,7 @@ def midnight (d : Int) : Int := d * 86400
 /-- `date_pure` (temporal.rs). -/
 def datePure : List (TV F) → Res (TV F)
   | .map m :: _ => ofExcept (fun d => .date (midnight d))
-      (match mapComponents m dateSlots [] false with
+      (match mapComponents m dateSlots [] false dateOrder with
        | .error e => .error e
        | .ok vals => dateFromValues dfc vals)
   | .str s :: _ => ofExcept (fun d => .date (midnight d)) (parseDate C s)
@@ -47,7 +47,7 @@ def datePure : List (TV F) → Res (TV F)
 /-- `localtime_pure` (temporal.rs): the time on 1970-01-01, i.e. its second of day. -/
 def localtimePure : List (TV F) → Res (TV F)
   | .map m :: _ => ofExcept (fun (t : Nat) => TV.time (t : Int))
-      (match mapComponents m localtimeSlots subsecondKeys false with
+      (match mapComponents m localtimeSlots subsecondKeys false localtimeOrder with
        | .error e => .error e
        | .ok vals => timeFromValues vals)
   | .str s :: _ => ofExcept (fun (t : Nat) => TV.time (t : Int)) (parseTime C s)
@@ -58,10 +58,10 @@ def localtimePure : List (TV F) → Res (TV F)
 (`int_components`) before the date and the time are built. -/
 def localdatetimePure : List (TV F) → Res (TV F)
   | .map m :: _ =>
-    match mapComponents m localdatetimeSlots subsecondKeys false with
+    match mapComponents m localdatetimeSlots subsecondKeys false localdatetimeOrder with
     | .error e => .err e
     | .ok vals =>
-      match intComponents vals localdatetimeSlots with
+      match intComponents vals localdatetimeSlots localdatetimeOrder with
       | .error e => .err e
       | .ok c =>
         match dfc (c 0) (c 1) (c 2) (c 3) (c 4) (c 5) (c 6) with
@@ -75,22 +75,28 @@ def localdatetimePure : List (TV F) → Res (TV F)
 /-- The seven duration fields, in `DURATION_SLOTS` order. -/
 def durKeys : List String := ["years", "months", "weeks", "days", "hours", "minutes", "seconds"]
 
+/-- `DURATION_ORDER` (temporal.rs). -/
+def durOrder : List Nat := [0, 1, 2, 3, 4, 5, 6]
+
 def upd {α : Type} (f : Nat → α) (i : Nat) (x : α) : Nat → α := fun j => if j = i then x else f j
 
-/-- The loop of `duration_from_values` (temporal.rs): `ints`, `floats`, `any_float`. -/
+/-- The loop of `duration_from_values` (temporal.rs): `ints`, `floats`, `any_float`, and
+`bad`, the last non-numeric component (C overwrites its error slot). -/
 def dvLoop (vals : Nat → Option (TV F)) : List String → Nat → (Nat → Int) → (Nat → F) → Bool →
-    Except String ((Nat → Int) × (Nat → F) × Bool)
-  | [], _, ints, fl, af => .ok (ints, fl, af)
-  | key :: ks, i, ints, fl, af =>
+    Option String → Except String ((Nat → Int) × (Nat → F) × Bool)
+  | [], _, ints, fl, af, bad => match bad with
+    | some e => .error e
+    | none => .ok (ints, fl, af)
+  | key :: ks, i, ints, fl, af, bad =>
     match vals i with
-    | none => dvLoop vals ks (i + 1) ints fl af
-    | some (.int n) => dvLoop vals ks (i + 1) (upd ints i n) (upd fl i (N.ofInt n)) af
-    | some (.float f) => dvLoop vals ks (i + 1) ints (upd fl i f) true
-    | some _ => .error s!"{key} must be a numerical value"
+    | none => dvLoop vals ks (i + 1) ints fl af bad
+    | some (.int n) => dvLoop vals ks (i + 1) (upd ints i n) (upd fl i (N.ofInt n)) af bad
+    | some (.float f) => dvLoop vals ks (i + 1) ints (upd fl i f) true bad
+    | some _ => dvLoop vals ks (i + 1) ints fl af (some s!"{key} must be a numerical value")
 
 /-- `duration_from_values` (temporal.rs). -/
 def durationFromValues (cds : CDS) (cdsF : CDSF F) (vals : Nat → Option (TV F)) : Res (TV F) :=
-  match dvLoop N vals durKeys 0 (fun _ => 0) (fun _ => N.ofInt 0) false with
+  match dvLoop N vals durKeys 0 (fun _ => 0) (fun _ => N.ofInt 0) false none with
   | .error e => .err e
   | .ok (ints, fl, af) =>
     ofExcept .duration
@@ -100,7 +106,7 @@ def durationFromValues (cds : CDS) (cdsF : CDSF F) (vals : Nat → Option (TV F)
 /-- `duration_pure` (temporal.rs). -/
 def durationPure (cds : CDS) (cdsF : CDSF F) : List (TV F) → Res (TV F)
   | .map m :: _ =>
-    match mapComponents m durKeys [] true with
+    match mapComponents m durKeys [] true durOrder with
     | .error e => .err e
     | .ok vals => durationFromValues N cds cdsF vals
   | .str s :: _ =>
@@ -117,20 +123,20 @@ def durationStructPure (cds : CDS) (cdsF : CDSF F) (args : List (TV F)) : Res (T
 /-- `date_struct_pure` (temporal.rs). -/
 def dateStructPure (args : List (TV F)) : Res (TV F) :=
   ofExcept (fun d => .date (midnight d))
-    (match structInts args dateSlots with
+    (match structInts args dateSlots dateOrder with
      | .error e => .error e
      | .ok c => dfc (c 0) (c 1) (c 2) (c 3) (c 4) (c 5) (c 6))
 
 /-- `localtime_struct_pure` (temporal.rs). -/
 def localtimeStructPure (args : List (TV F)) : Res (TV F) :=
   ofExcept (fun (t : Nat) => TV.time (t : Int))
-    (match structInts args localtimeSlots with
+    (match structInts args localtimeSlots localtimeOrder with
      | .error e => .error e
      | .ok c => timeFromComponents (c 0) (c 1) (c 2))
 
 /-- `localdatetime_struct_pure` (temporal.rs): all ten components validated first. -/
 def localdatetimeStructPure (args : List (TV F)) : Res (TV F) :=
-  match structInts args localdatetimeSlots with
+  match structInts args localdatetimeSlots localdatetimeOrder with
   | .error e => .err e
   | .ok c =>
     match dfc (c 0) (c 1) (c 2) (c 3) (c 4) (c 5) (c 6) with
@@ -238,32 +244,37 @@ theorem structComponents_rewrite (keys : List String) (m : List (String × TV F)
   | none => simp
   | some s => cases h : m.lookup s <;> simp [h]
 
-theorem siLoop_eq_icLoop (xs : List (TV F)) (k : Int) :
-    ∀ (keys : List String) (i : Nat) (out : Nat → Option Int), i + keys.length ≤ xs.length →
-      siLoop (xs ++ [.int k]) k keys i out = icLoop (structComponents (xs ++ [.int k])) keys i out
+theorem siLoop_eq_icLoop (xs : List (TV F)) (k : Int) (keys : List String) :
+    ∀ (order : List Nat) (out : Nat → Option Int) (bad : Option String),
+      (∀ i ∈ order, i < xs.length) →
+      siLoop (xs ++ [.int k]) k keys order out bad =
+        icLoop (structComponents (xs ++ [.int k])) keys order out bad
   | [], _, _, _ => rfl
-  | key :: ks, i, out, h => by
-    simp only [List.length_cons] at h
-    have hi : i < xs.length := by omega
+  | i :: is, out, bad, h => by
+    have hi : i < xs.length := h i (by simp)
+    have hr : ∀ j ∈ is, j < xs.length := fun j hj => h j (by simp [hj])
     have hg : (xs ++ [TV.int k]).getD i .null = xs[i] := by
       simp [List.getD, List.getElem?_append_left hi, List.getElem?_eq_getElem hi]
     simp only [siLoop, icLoop, structComponents, splitMask_append, hg]
     cases hb : bitAt k i with
     | false =>
       simp only [Bool.false_eq_true, ↓reduceIte]
-      exact siLoop_eq_icLoop xs k ks (i + 1) out (by omega)
+      exact siLoop_eq_icLoop xs k keys is out bad hr
     | true =>
       simp only [↓reduceIte, List.getElem?_eq_getElem hi]
-      cases intComponent xs[i] key with
-      | error e => rfl
-      | ok n => exact siLoop_eq_icLoop xs k ks (i + 1) _ (by omega)
+      cases intComponent xs[i] (keys.getD i "") with
+      | error e => exact siLoop_eq_icLoop xs k keys is out _ hr
+      | ok n => exact siLoop_eq_icLoop xs k keys is _ bad hr
 
-/-- `struct_ints` is `int_components` of `struct_components` (the fused per-row path). -/
-theorem structInts_rewrite (keys : List String) (m : List (String × TV F)) :
-    structInts (rewriteArgs keys m) keys = intComponents (fun i => keys[i]?.bind (List.lookup · m)) keys := by
+/-- `struct_ints` is `int_components` of `struct_components` (the fused per-row path), for
+any check `order` of slot indices. -/
+theorem structInts_rewrite (keys : List String) (order : List Nat)
+    (ho : ∀ i ∈ order, i < keys.length) (m : List (String × TV F)) :
+    structInts (rewriteArgs keys m) keys order =
+      intComponents (fun i => keys[i]?.bind (List.lookup · m)) keys order := by
   rw [← structComponents_rewrite keys m]
   simp only [structInts, intComponents, rewriteArgs, lastMask_append]
-  exact siLoop_eq_icLoop _ _ keys 0 _ (by simp)
+  exact siLoop_eq_icLoop _ _ keys order _ _ (by simpa using ho)
 
 theorem position_of_mem (k : String) :
     ∀ (keys : List String), k ∈ keys → (∀ a ∈ keys, ieq a k = true → a = k) →
@@ -315,11 +326,12 @@ theorem getElem?_inj_of_nodup {α : Type} :
 
 /-- The `map_components` loop on a map whose keys are distinct slot names. -/
 theorem mcLoop_exact (keys extra : List String) (hkn : keys.Nodup)
-    (hdist : ∀ a ∈ keys, ∀ b ∈ keys, ieq a b = true → a = b) (seen : Nat → Bool) :
+    (hdist : ∀ a ∈ keys, ∀ b ∈ keys, ieq a b = true → a = b) (ext : Nat → Option (TV F)) :
     ∀ (m : List (String × TV F)) (out : Nat → Option (TV F)),
       (m.map Prod.fst).Nodup → (∀ k ∈ m.map Prod.fst, k ∈ keys) →
       (∀ j k, keys[j]? = some k → k ∈ m.map Prod.fst → out j = none) →
-      mcLoop keys extra m out false seen = .ok (fun j => (keys[j]?.bind (List.lookup · m)).or (out j), false)
+      mcLoop keys extra m out false ext =
+        (fun j => (keys[j]?.bind (List.lookup · m)).or (out j), false, ext)
   | [], out, _, _, _ => by simp [mcLoop]
   | (k, v) :: kvs, out, hnd, hk, hout => by
     simp only [List.map_cons, List.nodup_cons] at hnd
@@ -327,9 +339,9 @@ theorem mcLoop_exact (keys extra : List String) (hkn : keys.Nodup)
     obtain ⟨i, hp, hi⟩ := position_of_mem k keys hkk (fun a ha => hdist a ha k hkk)
     have hoi : out i = none := hout i k hi (by simp)
     simp only [mcLoop, hp, hoi]
-    rw [mcLoop_exact keys extra hkn hdist seen kvs (setAt out i v) hnd.2
+    rw [mcLoop_exact keys extra hkn hdist ext kvs (setAt out i v) hnd.2
       (fun k' hk' => hk k' (by simp [hk']))]
-    · congr 1; congr 1
+    · congr 1
       funext j
       by_cases hj : j = i
       · subst hj
@@ -349,14 +361,21 @@ theorem mcLoop_exact (keys extra : List String) (hkn : keys.Nodup)
         rw [hi] at hj; cases hj; exact absurd hk' hnd.1
       · exact hout j k' hj (by simp [hk'])
 
+/-- No sub-second key written: the sub-second scan finds nothing. -/
+theorem extraBad_none :
+    ∀ (ks : List String) (i : Nat) (bad : Option String),
+      extraBad (fun _ => (none : Option (TV F))) ks i bad = bad
+  | [], _, _ => rfl
+  | _ :: ks, i, bad => by simp only [extraBad]; exact extraBad_none ks (i + 1) bad
+
 /-- `map_components` on such a map: no error, slot `i` holds `map[keys[i]]`. -/
-theorem mapComponents_exact (keys extra : List String) (numeric : Bool) (hkn : keys.Nodup)
-    (hdist : ∀ a ∈ keys, ∀ b ∈ keys, ieq a b = true → a = b)
+theorem mapComponents_exact (keys extra : List String) (numeric : Bool) (order : List Nat)
+    (hkn : keys.Nodup) (hdist : ∀ a ∈ keys, ∀ b ∈ keys, ieq a b = true → a = b)
     (m : List (String × TV F)) (hnd : (m.map Prod.fst).Nodup) (hk : ∀ k ∈ m.map Prod.fst, k ∈ keys) :
-    mapComponents m keys extra numeric = .ok fun i => keys[i]?.bind (List.lookup · m) := by
+    mapComponents m keys extra numeric order = .ok fun i => keys[i]?.bind (List.lookup · m) := by
   unfold mapComponents
   rw [mcLoop_exact keys extra hkn hdist _ m _ hnd hk (fun _ _ _ _ => rfl)]
-  simp
+  simp [extraBad_none]
 
 theorem dateSlots_wf : dateSlots.Nodup ∧ ∀ a ∈ dateSlots, ∀ b ∈ dateSlots, ieq a b = true → a = b := by
   decide
@@ -375,15 +394,18 @@ rewritten call (slots + presence mask) gives the map call's value or error. -/
 theorem dateStruct_eq_map (m : List (String × TV F)) (hnd : (m.map Prod.fst).Nodup)
     (hk : ∀ k ∈ m.map Prod.fst, k ∈ dateSlots) :
     datePure C dfc [.map m] = dateStructPure dfc (rewriteArgs dateSlots m) := by
-  simp only [datePure, dateStructPure, structInts_rewrite,
-    mapComponents_exact dateSlots [] false dateSlots_wf.1 dateSlots_wf.2 m hnd hk, dateFromValues]
+  simp only [datePure, dateStructPure, structInts_rewrite dateSlots dateOrder (by decide),
+    mapComponents_exact dateSlots [] false dateOrder dateSlots_wf.1 dateSlots_wf.2 m hnd hk,
+    dateFromValues]
   rfl
 
 theorem localtimeStruct_eq_map (m : List (String × TV F)) (hnd : (m.map Prod.fst).Nodup)
     (hk : ∀ k ∈ m.map Prod.fst, k ∈ localtimeSlots) :
     localtimePure C [.map m] = localtimeStructPure (rewriteArgs localtimeSlots m) := by
-  simp only [localtimePure, localtimeStructPure, structInts_rewrite,
-    mapComponents_exact localtimeSlots subsecondKeys false localtimeSlots_wf.1 localtimeSlots_wf.2
+  simp only [localtimePure, localtimeStructPure,
+    structInts_rewrite localtimeSlots localtimeOrder (by decide),
+    mapComponents_exact localtimeSlots subsecondKeys false localtimeOrder localtimeSlots_wf.1
+      localtimeSlots_wf.2
       m hnd hk, timeFromValues]
   rfl
 
@@ -393,7 +415,7 @@ theorem durationStruct_eq_map (cds : CDS) (cdsF : CDSF F) (m : List (String × T
     (hnd : (m.map Prod.fst).Nodup) (hk : ∀ k ∈ m.map Prod.fst, k ∈ durKeys) :
     durationPure N C cds cdsF [.map m] = durationStructPure N cds cdsF (rewriteArgs durKeys m) := by
   simp only [durationPure, durationStructPure, structComponents_rewrite,
-    mapComponents_exact durKeys [] true durKeys_wf.1 durKeys_wf.2 m hnd hk]
+    mapComponents_exact durKeys [] true durOrder durKeys_wf.1 durKeys_wf.2 m hnd hk]
 
 /-- Integer components keep the integer path: `duration_from_values` on written `Int`s
 calls `construct_duration_secs` with them (absent = 0). -/
@@ -417,8 +439,10 @@ theorem date_unknown_key_errors :
 theorem localdatetimeStruct_eq_map (m : List (String × TV F)) (hnd : (m.map Prod.fst).Nodup)
     (hk : ∀ k ∈ m.map Prod.fst, k ∈ localdatetimeSlots) :
     localdatetimePure C dfc [.map m] = localdatetimeStructPure dfc (rewriteArgs localdatetimeSlots m) := by
-  simp only [localdatetimePure, localdatetimeStructPure, structInts_rewrite,
-    mapComponents_exact localdatetimeSlots subsecondKeys false localdatetimeSlots_wf.1
+  simp only [localdatetimePure, localdatetimeStructPure,
+    structInts_rewrite localdatetimeSlots localdatetimeOrder (by decide),
+    mapComponents_exact localdatetimeSlots subsecondKeys false localdatetimeOrder
+      localdatetimeSlots_wf.1
       localdatetimeSlots_wf.2 m hnd hk]
 
 /-- The map `{month: 13, hour: null}`. -/
@@ -431,6 +455,28 @@ theorem ldt_hour_error_first :
     localdatetimeStructPure dfc (rewriteArgs localdatetimeSlots (ldtMap : List (String × TV F))) =
       .err "hour must be an integer value" := by
   constructor <;> rfl
+
+/-- #3607: with several bad components the error is the last one in C's check order,
+whatever order the map was written in (tests/test_functions.py), on the map and slot forms. -/
+theorem last_bad_component_wins (cds : CDS) (cdsF : CDSF F) :
+    datePure C dfc [.map [("week", (.null : TV F)), ("year", .null), ("dayOfWeek", .null)]] =
+      .err "dayOfWeek must be an integer value" ∧
+    datePure C dfc [.map [("quarter", (.null : TV F)), ("dayOfQuarter", .null), ("day", .null)]] =
+      .err "day must be an integer value" ∧
+    dateStructPure dfc (rewriteArgs dateSlots
+      [("week", (.null : TV F)), ("year", .null), ("dayOfWeek", .null)]) =
+      .err "dayOfWeek must be an integer value" ∧
+    localdatetimePure C dfc [.map [("hour", (.null : TV F)), ("year", .null)]] =
+      .err "hour must be an integer value" ∧
+    localdatetimeStructPure dfc (rewriteArgs localdatetimeSlots
+      [("hour", (.null : TV F)), ("year", .null)]) = .err "hour must be an integer value" ∧
+    localtimePure C [.map [("hour", (.int 1 : TV F)), ("nanosecond", .null), ("millisecond", .null)]] =
+      .err "nanosecond must be an integer value" ∧
+    durationPure N C cds cdsF [.map [("years", (.str "b" : TV F)), ("days", .str "a")]] =
+      .err "days must be a numerical value" ∧
+    durationPure N C cds cdsF [.map [("days", (.str "a" : TV F)), ("years", .str "b"), ("foo", .int 1)]] =
+      .err "days must be a numerical value" := by
+  refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-! ### Clock-reading functions (temporal.rs) -/
 
