@@ -20,9 +20,9 @@
 use super::records::IndexFieldOptions;
 use crate::index::indexer::IndexOptions as EngineIndexOptions;
 use crate::runtime::runtime::map_to_index_options;
+use arcstr::ArcStr;
 use roaring::RoaringTreemap;
 use rustc_hash::FxHashMap;
-use std::sync::Arc;
 
 use crate::{
     effects::EffectWrite,
@@ -201,7 +201,7 @@ fn encode_all<W: EffectWrite + ?Sized>(
 
 /// `IndexFieldType` is a bit flag set rather than a discriminant, so this is a
 /// union not a cast. The inverse is `apply::index_type_of`.
-const fn index_field_flags(t: &IndexType) -> u32 {
+const fn index_field_flags(t: IndexType) -> u32 {
     match t {
         IndexType::Range => v3::INDEX_FLD_RANGE,
         IndexType::Fulltext => v3::INDEX_FLD_FULLTEXT,
@@ -278,7 +278,7 @@ pub fn build_index_buffer<W: EffectWrite + ?Sized>(
         Record::CreateIndex {
             schema_type: ix.entity_type,
             schemas,
-            field_type: index_field_flags(ix.index_type),
+            field_type: index_field_flags(*ix.index_type),
             fields,
             options: wire_index_options(ix),
         }
@@ -286,7 +286,7 @@ pub fn build_index_buffer<W: EffectWrite + ?Sized>(
         Record::DropIndex {
             schema_type: ix.entity_type,
             schemas,
-            field_type: index_field_flags(ix.index_type),
+            field_type: index_field_flags(*ix.index_type),
             fields,
         }
     };
@@ -439,19 +439,19 @@ fn digest_cancelled(
     // Grouped by type, because `CreateEdge` states one relationship id for the
     // whole record.
     let graph = g;
-    let mut by_type: FxHashMap<Arc<String>, Vec<&CancelledRelationship>> = FxHashMap::default();
+    let mut by_type: FxHashMap<ArcStr, Vec<&CancelledRelationship>> = FxHashMap::default();
     for r in &p.cancelled_relationships {
-        by_type.entry(Arc::clone(&r.type_name)).or_default().push(r);
+        by_type
+            .entry(ArcStr::clone(&r.type_name))
+            .or_default()
+            .push(r);
     }
     let mut pairs: Vec<(u32, IdList, IdList, IdList)> = Vec::with_capacity(by_type.len());
     for (type_name, mut rels) in by_type {
-        // A type whose every edge was cancelled was never registered on this
-        // graph — nothing of it reached `create_relationships_bulk` — so there
-        // is no id to state and no `ADD_SCHEMA` announcing one. Skipped rather
-        // than invented: a made-up id would index the pair under some other
-        // type. The reservation those ids came from is still the master's, so
-        // this case leaves the two relationship bounds apart. It cannot be
-        // closed with the records this format has.
+        // `Pending::commit` registers the type of every cancelled edge, so the
+        // id is there and `emit_schema_additions` has announced it. Skipped
+        // rather than invented if it ever is not: a made-up id would index the
+        // pair under some other type.
         let Some(relation_id) = graph.get_type_id(&type_name).map(|t| schema_id(t.0)) else {
             continue;
         };
@@ -602,8 +602,7 @@ fn digest_created_edges(
             let attr_ids: Vec<u16> = p
                 .new_relationships_attrs
                 .get(&id)
-                .map(|a| a.iter().map(|(aid, _)| *aid).collect())
-                .unwrap_or_default();
+                .map_or_default(|a| a.iter().map(|(aid, _)| *aid).collect());
             groups
                 .entry(attr_ids)
                 .or_default()
@@ -960,7 +959,7 @@ mod tests {
     };
     use crate::entity_type::EntityType;
     use crate::runtime::pending::Pending;
-    use atomic_refcell::AtomicRefCell;
+
     // The module itself no longer needs these — the announced types moved to
     // `effects::announce` — but the tests still build the values they carry.
     use std::sync::Arc;
@@ -968,7 +967,7 @@ mod tests {
     /// The `AnnouncedIndex` the two index tests announce.
     fn announced<'a>(
         label: &'a str,
-        fields: &'a [Arc<String>],
+        fields: &'a [ArcStr],
         index_type: &'a IndexType,
         options: Option<&'a Value>,
     ) -> AnnouncedIndex<'a> {
@@ -989,13 +988,12 @@ mod tests {
             let mut graph = g.borrow_mut();
             graph.get_label_id_mut("D");
         }
-        let fields = vec![Arc::new(String::from("body"))];
+        let fields = vec![ArcStr::from("body")];
         let options = Value::Map(Arc::new(
-            [(
-                Arc::new(String::from("language")),
-                Value::String(Arc::new(String::from("german"))),
-            )]
-            .into_iter()
+            std::iter::once((
+                ArcStr::from("language"),
+                Value::String(ArcStr::from("german")),
+            ))
             .collect(),
         ));
         let mut buf = v3::new_buffer();
@@ -1036,7 +1034,10 @@ mod tests {
         // this is the assertion the old `matches!(Some(Value::Map(_)))` could
         // not make: it proved a map was present, not that its contents
         // survived.
-        assert_eq!(o.text.language.as_ref().map(|l| l.as_str()), Some("german"));
+        assert_eq!(
+            o.text.language.as_ref().map(arcstr::ArcStr::as_str),
+            Some("german")
+        );
         // And the keys the statement omitted travel as omitted. Filling them
         // with the RDB's defaults here is what diverged a replica: applying
         // `language` a second time is refused once one is set for the label,
@@ -1059,7 +1060,7 @@ mod tests {
         // A bare id on the wire is only safe if the replica agrees on the
         // numbering, so an unresolvable name must not become a guessed id.
         let g = graph();
-        let fields = vec![Arc::new(String::from("nope"))];
+        let fields = vec![ArcStr::from("nope")];
         let mut buf = v3::new_buffer();
         let err = build_index_buffer(
             &Pending::default(),
@@ -1784,7 +1785,7 @@ mod cancelled {
             unreachable!()
         };
         assert_eq!(ids.iter().collect::<Vec<_>>(), vec![0]);
-        assert!(labels.is_empty());
+        assert_eq!(labels.as_slice(), []);
     }
 
     #[test]
@@ -1816,9 +1817,9 @@ mod cancelled {
         for id in 0..4u64 {
             p.stage_created_node(id, &[0], &[]);
         }
-        let t = Arc::new(String::from("R"));
+        let t = ArcStr::from("R");
         p.created_rels_by_type
-            .entry(Arc::clone(&t))
+            .entry(ArcStr::clone(&t))
             .or_default()
             .push((
                 crate::graph::graph::RelationshipId::from(0_u64),
@@ -1885,7 +1886,7 @@ mod cancelled {
             graph.get_type_id_mut("R");
         }
         let records = digest(&cancelled_with_edges(&g), &g);
-        let pos = |f: &dyn Fn(&Record) -> bool| records.iter().position(|r| f(r)).unwrap();
+        let pos = |f: &dyn Fn(&Record) -> bool| records.iter().position(f).unwrap();
 
         let node_create =
             pos(&|r| matches!(r, Record::CreateNode { labels, .. } if labels.is_empty()));
@@ -1950,7 +1951,7 @@ mod cancelled {
         let mut p = Pending::default();
         p.set_schema_baseline(&g.borrow());
         p.stage_created_node(1, &[0], &[]);
-        let t = Arc::new(String::from("R"));
+        let t = ArcStr::from("R");
         p.created_rels_by_type.entry(t).or_default().push((
             crate::graph::graph::RelationshipId::from(0_u64),
             NodeId::from(0_u64),
@@ -2020,9 +2021,9 @@ mod cascade {
     use super::*;
     use crate::effects::v3::staging::StagePending;
     use crate::effects::v3::test_aux::{digest, graph_cell};
+    use crate::graph::endpoint_index::MAX_TYPE_ID;
     use crate::graph::graph::{NodeId, RelationshipId};
     use crate::runtime::pending::Pending;
-    use std::sync::Arc;
 
     /// `CREATE (a)-[:R]->(b) DELETE a` — the delete cascades to the edge before
     /// either reaches the graph.
@@ -2037,7 +2038,7 @@ mod cascade {
             RelationshipId::from(0_u64),
             NodeId::from(0_u64),
             NodeId::from(1_u64),
-            Arc::new("R".to_owned()),
+            ArcStr::from("R"),
         );
         p.remove_pending_relationships_for_node(NodeId::from(0_u64), &mut g.borrow_mut())
             .expect("a consistent space");
@@ -2058,6 +2059,136 @@ mod cascade {
         );
     }
 
+    /// `CREATE (a)-[:T]->(b) DETACH DELETE a` with `existing` relationship
+    /// types already registered and `T` a new one: the cascade's result.
+    fn cascade_new_type_after(
+        existing: usize
+    ) -> (Result<(), crate::graph::graph::NodeOpError>, Pending, usize) {
+        let g = graph_cell();
+        {
+            let mut graph = g.borrow_mut();
+            for i in 0..existing {
+                graph.get_type_id_mut(&format!("R{i}"));
+            }
+        }
+        let mut p = Pending::default();
+        p.stage_created_node(0, &[], &[]);
+        p.stage_created_node(1, &[], &[]);
+        p.created_relationship(
+            RelationshipId::from(0_u64),
+            NodeId::from(0_u64),
+            NodeId::from(1_u64),
+            ArcStr::from("T"),
+        );
+        let res = p
+            .remove_pending_relationships_for_node(NodeId::from(0_u64), &mut g.borrow_mut())
+            .map(drop);
+        let types = g.borrow().get_types().len();
+        (res, p, types)
+    }
+
+    #[test]
+    fn a_cancelled_edge_whose_type_does_not_fit_is_refused_before_anything_changes() {
+        // A cancelled edge registers its type and replicates as a create/delete
+        // pair, which the replica applies through `create_relationships_bulk`.
+        // Letting the primary register a type past the limit here would ship a
+        // pair the replica refuses, so the cascade refuses it first.
+        let (res, p, types) = cascade_new_type_after(MAX_TYPE_ID + 1);
+        assert!(
+            matches!(
+                res,
+                Err(crate::graph::graph::NodeOpError::TooManyRelationshipTypes { ref name, .. })
+                    if name == "T"
+            ),
+            "{res:?}"
+        );
+        assert_eq!(types, MAX_TYPE_ID + 1, "T was not registered");
+        assert!(p.cancelled_relationships.is_empty(), "nothing was undone");
+        assert_eq!(p.created_rels_by_type.len(), 1, "the edge is still staged");
+    }
+
+    #[test]
+    fn two_new_types_cannot_share_the_last_slot() {
+        // `CREATE (a)-[:X]->(b), (a)-[:Y]->(b) DETACH DELETE a` with one slot
+        // free: each type alone fits, but registering both would put Y past
+        // the limit.
+        let g = graph_cell();
+        {
+            let mut graph = g.borrow_mut();
+            for i in 0..MAX_TYPE_ID {
+                graph.get_type_id_mut(&format!("R{i}"));
+            }
+        }
+        let mut p = Pending::default();
+        p.stage_created_node(0, &[], &[]);
+        p.stage_created_node(1, &[], &[]);
+        for (id, ty) in [(0_u64, "X"), (1, "Y")] {
+            p.created_relationship(
+                RelationshipId::from(id),
+                NodeId::from(0_u64),
+                NodeId::from(1_u64),
+                ArcStr::from(ty),
+            );
+        }
+        let res = p.remove_pending_relationships_for_node(NodeId::from(0_u64), &mut g.borrow_mut());
+        assert!(
+            matches!(
+                res,
+                Err(crate::graph::graph::NodeOpError::TooManyRelationshipTypes { .. })
+            ),
+            "{res:?}"
+        );
+        assert_eq!(
+            g.borrow().get_types().len(),
+            MAX_TYPE_ID,
+            "nothing registered"
+        );
+        assert!(p.cancelled_relationships.is_empty(), "nothing was undone");
+    }
+
+    #[test]
+    fn a_registered_type_past_the_limit_is_refused_too() {
+        // Types without edges can be registered past the limit (index,
+        // constraint, replica schema). One of them on a cancelled edge must be
+        // refused like a new one, since the replica refuses its create.
+        let g = graph_cell();
+        {
+            let mut graph = g.borrow_mut();
+            for i in 0..=MAX_TYPE_ID {
+                graph.get_type_id_mut(&format!("R{i}"));
+            }
+        }
+        let past = format!("R{}", MAX_TYPE_ID + 1);
+        g.borrow_mut().get_type_id_mut(&past);
+        let mut p = Pending::default();
+        p.stage_created_node(0, &[], &[]);
+        p.stage_created_node(1, &[], &[]);
+        p.created_relationship(
+            RelationshipId::from(0_u64),
+            NodeId::from(0_u64),
+            NodeId::from(1_u64),
+            ArcStr::from(past.as_str()),
+        );
+        let res = p.remove_pending_relationships_for_node(NodeId::from(0_u64), &mut g.borrow_mut());
+        assert!(
+            matches!(
+                res,
+                Err(crate::graph::graph::NodeOpError::TooManyRelationshipTypes { ref name, .. })
+                    if *name == past
+            ),
+            "{res:?}"
+        );
+        assert!(p.cancelled_relationships.is_empty(), "nothing was undone");
+    }
+
+    #[test]
+    fn a_cancelled_edge_of_the_last_type_that_fits_is_cancelled() {
+        let (res, p, types) = cascade_new_type_after(MAX_TYPE_ID);
+        assert!(res.is_ok(), "{res:?}");
+        assert_eq!(types, MAX_TYPE_ID + 1, "T took the last slot");
+        assert_eq!(p.cancelled_relationships.len(), 1);
+    }
+
     #[test]
     fn an_unregistered_type_is_dropped_rather_than_panicking() {
         // The emitter's own guard, tested against the state the cascade used
@@ -2065,8 +2196,7 @@ mod cascade {
         // must be registered" on a legitimate query.
         let g = graph_cell();
         let mut p = cascaded();
-        p.created_rels_by_type
-            .insert(Arc::new("R".to_owned()), Vec::new());
+        p.created_rels_by_type.insert(ArcStr::from("R"), Vec::new());
 
         let records = digest(&p, &g);
         assert!(

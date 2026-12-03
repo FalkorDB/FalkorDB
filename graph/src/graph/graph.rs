@@ -30,8 +30,8 @@
 //! │                          │ (supports multiple edges between same    │
 //! │                          │  src/dst pair via 3rd dimension)         │
 //! ├──────────────────────────┼───────────────────────────────────────────┤
-//! │ relationship_type_matrix │ Matrix: edge_id x type_id -> bool        │
-//! │                          │ (maps each edge to its type)             │
+//! │ edge_endpoints           │ edge_id -> (src, dst, type_id)           │
+//! │                          │ (paged reverse index, O(1) per edge)     │
 //! ├──────────────────────────┼───────────────────────────────────────────┤
 //! │ node_attrs               │ AttributeStore: node properties          │
 //! │ relationship_attrs       │ AttributeStore: edge properties          │
@@ -61,6 +61,7 @@
 //! the plan is returned directly without reparsing. The cache key is the
 //! raw query string. Plans are invalidated when the UDF version changes.
 
+use arcstr::ArcStr;
 use std::{
     collections::HashMap,
     hash::Hash,
@@ -74,18 +75,15 @@ use std::{
 
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
-use atomic_refcell::AtomicRefCell;
 use lru::LruCache;
 use orx_tree::DynTree;
 use parking_lot::{Mutex, MutexGuard};
 use roaring::RoaringTreemap;
 use thiserror::Error;
 
-#[cfg(feature = "index-falkordb")]
 use crate::index::falkordb::falkordb_index::ScanFilter;
-#[cfg(all(test, feature = "index-falkordb"))]
+#[cfg(test)]
 use crate::index::falkordb::versioned::IndexId;
-#[cfg(feature = "index-falkordb")]
 use crate::index::falkordb::{
     cch::{CchError, CchIndex, CchIndexDef},
     falkordb_index::{BuildCursor, FalkorDbIndex},
@@ -97,15 +95,16 @@ use crate::{
     graph::{
         attribute_store::{AttrNameMap, AttributeStore},
         constraint::{Constraint, ConstraintStatus, ConstraintType},
-        endpoint_index::EndpointIndex,
+        endpoint_index::{EndpointIndex, MAX_TYPE_ID},
         graphblas::{
             matrix::{Descriptor, Dup, Matrix},
             serialization::{Encode, EncodeState, PayloadEntry, Writer},
             tensor::{GrB_INDEX_MAX, Tensor},
             vector::Vector,
-            versioned_matrix::{self, VersionedMatrix},
+            versioned_matrix::VersionedMatrix,
         },
         id_space::{IdSpace, IdSpaceError},
+        schema::{NameMap, Schema},
     },
     index::{
         Field,
@@ -117,41 +116,15 @@ use crate::{
     threadpool::spawn,
 };
 
-/// The index fields that still need feeding to RediSearch in this build.
+/// The index fields RediSearch is fed: Fulltext and Vector. Range fields are the native index's.
 ///
 /// Every path that fills RediSearch goes through it: the per-write commits
 /// (`commit_index_kind`, `commit_edge_index_locked`), the build after `CREATE INDEX`
 /// (`populate_index`) and the build after an RDB load (`Graph::populate_indexes_sync`).
 ///
-/// Without `index-falkordb` this is the identity function: RediSearch owns every kind.
-///
-/// With it, the native index owns every **Range** column. The scan ops route Range predicates to
-/// it, and unique constraints ask it for duplicates. Their calls to `get_indexed_nodes` /
-/// `get_indexed_edges`, RediSearch's only Range readers, are compiled only without the flag, so
-/// nothing in this build reads Range data from RediSearch. The two functions themselves are still
-/// compiled in: a caller added under the flag would read a RediSearch copy that writes no longer
-/// reach.
-///
-/// Dropping it is not just about the wasted write. A second copy of the data is what would let a
-/// native-index maintenance bug pass every test: the flag exists so that a gap *surfaces*, and a
-/// silent shadow copy in RediSearch is exactly the thing that stops it surfacing. It also makes
-/// the write path measurable — while both engines were fed, any write benchmark was timing the
-/// double-write rather than the native index.
-///
-/// Fulltext and Vector fields are untouched. They have no native equivalent, and their procedures
-/// still query RediSearch, so they are fed exactly as before. This is per **field**, not per
-/// index, so a label carrying both a Range and a Fulltext index keeps the Fulltext half.
-#[cfg(not(feature = "index-falkordb"))]
-fn redisearch_fields(
-    fields: HashMap<Arc<String>, Vec<Arc<Field>>>
-) -> HashMap<Arc<String>, Vec<Arc<Field>>> {
-    fields
-}
-
-#[cfg(feature = "index-falkordb")]
-fn redisearch_fields(
-    fields: HashMap<Arc<String>, Vec<Arc<Field>>>
-) -> HashMap<Arc<String>, Vec<Arc<Field>>> {
+/// It is per **field**, not per index, so a label carrying both a Range and a Fulltext index keeps
+/// the Fulltext half.
+fn redisearch_fields(fields: HashMap<ArcStr, Vec<Arc<Field>>>) -> HashMap<ArcStr, Vec<Arc<Field>>> {
     fields
         .into_iter()
         .filter_map(|(key, fields)| {
@@ -287,10 +260,12 @@ pub struct MemoryUsageReport {
     pub label_matrices_sz: usize,
     pub relation_matrices_sz: usize,
     pub node_block_storage_sz: usize,
-    pub node_attr_by_label: Vec<(Arc<String>, usize)>,
+    pub node_attr_by_label: Vec<(ArcStr, usize)>,
     pub unlabeled_node_attr_sz: usize,
     pub edge_block_storage_sz: usize,
-    pub edge_attr_by_type: Vec<(Arc<String>, usize)>,
+    pub edge_attr_by_type: Vec<(ArcStr, usize)>,
+    /// RediSearch's own estimate of its (Fulltext and Vector) indexes, plus the native index's
+    /// columns.
     pub indices_sz: usize,
 }
 
@@ -374,6 +349,16 @@ pub enum NodeOpError {
          with the query — please report it"
     )]
     DanglingRelationship { id: u64 },
+
+    /// A relationship would get a type id past what the endpoint index's type
+    /// column can store. Types can still be registered past the limit (by an
+    /// index, a constraint or a replica's schema); only creating an edge of one
+    /// is refused, before anything is written.
+    #[error(
+        "cannot create a relationship of type '{name}': a graph supports at most {max} \
+         relationship types with relationships"
+    )]
+    TooManyRelationshipTypes { name: String, max: usize },
 }
 
 impl NodeOpError {
@@ -436,8 +421,6 @@ pub struct Graph {
     adjacancy_matrix: VersionedMatrix<bool>,
     /// Matrix mapping nodes to their labels
     node_labels_matrix: VersionedMatrix<bool>,
-    /// Matrix mapping relationships to their types
-    relationship_type_matrix: VersionedMatrix<bool>,
     /// Per-label matrices (label ID → node membership)
     labels_matices: Vec<VersionedMatrix<bool>>,
     /// Per-type relationship tensors (type ID → src×dst×edge_id)
@@ -455,16 +438,9 @@ pub struct Graph {
     /// and it has no ceiling, where the previous `(src << 32) | dst` packing
     /// refused any node id past 2^32.
     edge_endpoints: Arc<EndpointIndex>,
-    /// The graph's one attribute-name dictionary: name → id and id → name, shared by
-    /// both stores below so an id means the same attribute everywhere it appears — in a
-    /// span, the RDB, a `GRAPH.EFFECT`, or a compact reply.
-    ///
-    /// Deliberately *not* per store. Two dictionaries numbered the same name
-    /// differently for nodes and relationships, and because effects put a bare id on
-    /// the wire, an RDB-seeded replica resolved it against different numbering and wrote
-    /// to the wrong attribute (#2457). C has the same shape: one `attributes` array on
-    /// `GraphContext`, two `DataBlock`s.
-    attrs_name: AttrNameMap,
+    /// The label, relationship-type and property-key names. The property keys are one
+    /// dictionary shared by both stores below (see [`Schema::property_keys`]).
+    schema: Schema,
     /// Node property storage
     node_attrs: AttributeStore,
     /// Relationship property storage
@@ -473,18 +449,6 @@ pub struct Graph {
     node_indexer: Indexer,
     /// Index manager for edge property indexes
     edge_indexer: Indexer,
-    /// Label names (ID → name mapping)
-    node_labels: Vec<Arc<String>>,
-    /// Label name → ID, the reverse of `node_labels`.
-    ///
-    /// A label test is a per-row operation (`n:Person` for every row of a scan),
-    /// so resolving the name must not walk the whole schema: with 500 labels
-    /// registered, `MATCH (n) WHERE n:Person RETURN count(n)` over 10k nodes
-    /// measured 2.1x the same query on a one-label schema, all of it in the
-    /// walk. Maintained only by `intern_label`, so it cannot drift.
-    node_labels_index: FxHashMap<String, LabelId>,
-    /// Relationship type names (ID → name mapping)
-    relationship_types: Vec<Arc<String>>,
     /// LRU cache for query plans
     cache: Arc<Mutex<LruCache<String, Arc<PlanTree>>>>,
     /// Graph constraints (unique, mandatory)
@@ -499,7 +463,6 @@ pub struct Graph {
     ///
     /// `pub(crate)` for `index::falkordb`: `graph_writes` reads it to stage changes and to read
     /// build batches, and `FalkorDbIndex::apply` updates it.
-    #[cfg(feature = "index-falkordb")]
     pub(crate) falkordb_index: FalkorDbIndex,
 }
 
@@ -559,7 +522,7 @@ struct BatchCursor {
 
 fn populate_index(
     kind: IndexKind,
-    label: Arc<String>,
+    label: ArcStr,
     indexer: Indexer,
 ) {
     // Capture the field snapshot and ticket in one read-side critical
@@ -593,9 +556,9 @@ fn populate_index(
 /// which attribute store we read.
 fn populate_index_batch(
     kind: IndexKind,
-    label: Arc<String>,
+    label: ArcStr,
     indexer: Indexer,
-    attrs: HashMap<Arc<String>, Vec<Arc<Field>>>,
+    attrs: HashMap<ArcStr, Vec<Arc<Field>>>,
     mut progress: u64,
     cursor: BatchCursor,
     ticket: crate::index::indexer::PopulationTicket,
@@ -666,18 +629,15 @@ fn populate_index_batch(
                 let edge_triples: Vec<(u64, u64, u64)>;
                 let scanned_count: usize;
                 {
-                    let g = graph.borrow();
+                    let g = &*graph;
                     match kind {
                         IndexKind::Node => {
-                            ids = g
-                                .get_label_matrix(&label)
-                                .map(|lm| {
-                                    lm.iter(cursor.row, u64::MAX)
-                                        .take(BATCH_SIZE)
-                                        .map(|(n, _)| n)
-                                        .collect()
-                                })
-                                .unwrap_or_default();
+                            ids = g.get_label_matrix(&label).map_or_default(|lm| {
+                                lm.iter(cursor.row, u64::MAX)
+                                    .take(BATCH_SIZE)
+                                    .map(|(n, _)| n)
+                                    .collect()
+                            });
                             edge_triples = Vec::new();
                             scanned_count = ids.len();
                         }
@@ -685,9 +645,8 @@ fn populate_index_batch(
                             let skip_src = cursor.row;
                             let skip_dst = cursor.within_row_dst;
                             let skip_eid = cursor.within_pair_edge_id;
-                            let triples: Vec<(u64, u64, u64)> = g
-                                .get_relationship_matrix(&label)
-                                .map(|t| {
+                            let triples: Vec<(u64, u64, u64)> =
+                                g.get_relationship_matrix(&label).map_or_default(|t| {
                                     t.iter(cursor.row, u64::MAX, false)
                                         .filter(|(src, dst, eid)| {
                                             // Row mismatch: past the resume
@@ -708,8 +667,7 @@ fn populate_index_batch(
                                         })
                                         .take(BATCH_SIZE)
                                         .collect()
-                                })
-                                .unwrap_or_default();
+                                });
                             ids = Vec::new();
                             scanned_count = triples.len();
                             edge_triples = triples;
@@ -753,8 +711,7 @@ fn populate_index_batch(
                     IndexKind::Node => {
                         let last_id = ids.last().copied();
                         for id in ids {
-                            let g = graph.borrow();
-                            if let Some(doc) = build_doc(id, false, &g, &|| Document::new(id)) {
+                            if let Some(doc) = build_doc(id, false, &graph, &|| Document::new(id)) {
                                 batch.push(doc);
                             }
                         }
@@ -769,9 +726,8 @@ fn populate_index_batch(
                     IndexKind::Edge => {
                         let last_pos = edge_triples.last().map(|(s, d, e)| (*s, *d, *e));
                         for (src, dst, eid) in edge_triples {
-                            let g = graph.borrow();
                             if let Some(doc) =
-                                build_doc(eid, true, &g, &|| Document::new_edge(src, dst, eid))
+                                build_doc(eid, true, &graph, &|| Document::new_edge(src, dst, eid))
                             {
                                 batch.push(doc);
                             }
@@ -817,13 +773,13 @@ fn populate_index_batch(
 }
 
 fn drop_index_bg(
-    label: Arc<String>,
+    label: ArcStr,
     node_indexer: Indexer,
 ) {
     spawn(
         move || {
-            // Indexer lock only, never the global lock: `Indexer::remove` swaps the
-            // index map, and the `Index` it drops takes no lock either. Reaching for
+            // Indexer lock only, never the global lock: `Indexer::remove_if_empty` swaps
+            // the index map, and the `Index` it drops takes no lock either. Reaching for
             // the global lock *under* the indexer lock is the AB-BA that hung
             // `test_index_create` for six hours (issue #726).
             //
@@ -831,7 +787,7 @@ fn drop_index_bg(
             // a whole batch, so the populate worker can't be mid-batch here.
             let lock = node_indexer.write_lock();
             let _guard = lock.lock();
-            node_indexer.remove(&label);
+            node_indexer.remove_if_empty(&label);
         },
         Some(0),
     );
@@ -848,6 +804,16 @@ pub const DEFAULT_NODE_CREATION_BUFFER: u64 = 16384;
 /// Set once at module init from the normalized config (power of two, >= 128);
 /// immutable afterwards.
 pub static NODE_CREATION_BUFFER: AtomicU64 = AtomicU64::new(DEFAULT_NODE_CREATION_BUFFER);
+
+/// A type index as stored in the endpoint index's type column, or `None` past
+/// [`MAX_TYPE_ID`]: the column reserves `u16::MAX` as its empty marker, so
+/// 65,535 relationship types can carry edges.
+#[must_use]
+pub fn edge_type_slot(type_idx: usize) -> Option<u16> {
+    u16::try_from(type_idx)
+        .ok()
+        .filter(|&t| usize::from(t) <= MAX_TYPE_ID)
+}
 
 /// Capacity growth step for entity matrices. Sparse matrices carry a
 /// row-pointer array sized by the matrix dimension, so doubling the
@@ -895,25 +861,20 @@ impl Graph {
             zero_matrix: VersionedMatrix::<bool>::new(0, 0),
             adjacancy_matrix: VersionedMatrix::<bool>::new(n, n),
             node_labels_matrix: VersionedMatrix::<bool>::new(0, 0),
-            relationship_type_matrix: VersionedMatrix::<bool>::new(0, 0),
             labels_matices: Vec::new(),
             relationship_matrices: Vec::new(),
             edge_endpoints: Arc::new(EndpointIndex::default()),
-            attrs_name: AttrNameMap::default(),
+            schema: Schema::default(),
             node_attrs: AttributeStore::new(),
             relationship_attrs: AttributeStore::new(),
             node_indexer: Indexer::default(),
             edge_indexer: Indexer::default(),
-            node_labels: Vec::new(),
-            node_labels_index: FxHashMap::default(),
-            relationship_types: Vec::new(),
             cache: Arc::new(Mutex::new(LruCache::new(
                 NonZeroUsize::new(cache_size.max(1)).expect("cache_size.max(1) is always >= 1"),
             ))),
             constraints: Vec::new(),
             version,
             schema_version: 0,
-            #[cfg(feature = "index-falkordb")]
             falkordb_index: FalkorDbIndex::new(),
         }
     }
@@ -933,11 +894,10 @@ impl Graph {
         deleted_relationships: RoaringTreemap,
         adjacancy_matrix: VersionedMatrix<bool>,
         node_labels_matrix: VersionedMatrix<bool>,
-        relationship_type_matrix: VersionedMatrix<bool>,
         labels_matices: Vec<VersionedMatrix<bool>>,
         relationship_matrices: Vec<Tensor>,
-        node_labels: Vec<Arc<String>>,
-        relationship_types: Vec<Arc<String>>,
+        node_labels: Vec<ArcStr>,
+        relationship_types: Vec<ArcStr>,
         attrs_name: AttrNameMap,
         node_attrs: AttributeStore,
         relationship_attrs: AttributeStore,
@@ -983,9 +943,16 @@ impl Graph {
         let to_slot = |v: u64| usize::try_from(v).expect("edge id exceeds usize");
         let mut edge_endpoints = EndpointIndex::default();
         edge_endpoints.prepare_tiers(starts.map(to_slot), to_slot(len));
-        for tensor in &relationship_matrices {
+        for (type_idx, tensor) in relationship_matrices.iter().enumerate() {
+            if tensor.edge_count() == 0 {
+                continue;
+            }
+            // The decoder refuses a snapshot with edges past the limit, and
+            // creation refuses them, so every tensor with edges fits.
+            let type_id = edge_type_slot(type_idx)
+                .expect("the decoder refuses relationships past the type limit");
             for (src, dst, edge_id) in tensor.iter_edges() {
-                edge_endpoints.set(edge_id, src, dst);
+                edge_endpoints.set(edge_id, src, dst, type_id);
             }
         }
 
@@ -1004,22 +971,23 @@ impl Graph {
             zero_matrix: VersionedMatrix::<bool>::new(0, 0),
             adjacancy_matrix,
             node_labels_matrix,
-            relationship_type_matrix,
             labels_matices,
             relationship_matrices,
             edge_endpoints: Arc::new(edge_endpoints),
-            attrs_name,
+            // The lookups and the hash chains are rebuilt from the lists: the RDB
+            // carries neither.
+            schema: Schema {
+                labels: NameMap::from_names(NameMap::Labels, node_labels),
+                relationship_types: NameMap::from_names(
+                    NameMap::RelationshipTypes,
+                    relationship_types,
+                ),
+                property_keys: attrs_name,
+            },
             node_attrs,
             relationship_attrs,
             node_indexer: Indexer::default(),
             edge_indexer: Indexer::default(),
-            node_labels_index: node_labels
-                .iter()
-                .enumerate()
-                .map(|(i, l)| (l.as_str().to_string(), LabelId(i)))
-                .collect(),
-            node_labels,
-            relationship_types,
             cache: Arc::new(Mutex::new(LruCache::new(
                 NonZeroUsize::new(cache_size.max(1)).expect("cache_size.max(1) is always >= 1"),
             ))),
@@ -1028,15 +996,13 @@ impl Graph {
             schema_version,
             // Empty on restore: the RDB does not carry the index, so the
             // populate path rebuilds it.
-            #[cfg(feature = "index-falkordb")]
             falkordb_index: FalkorDbIndex::new(),
         }
     }
 
-    /// Rebuild derived matrices after RDB load.
-    ///
-    /// - `relationship_type_matrix`: `(edge_id, type_index) = true` for all edges
-    /// - Tensor backward (`mt`): transpose of forward (`m`)
+    /// Rebuild derived matrices after RDB load: each tensor's backward (`mt`)
+    /// matrix, the transpose of its forward (`m`). Edge types need no rebuild:
+    /// [`Self::restore`] records them in `edge_endpoints` with the endpoints.
     pub fn rebuild_derived_matrices(&mut self) {
         // Decoded matrices keep the saving server's node_cap, which `grow_cap`
         // leaves up to 25% past the highest node id, while `restore` sets
@@ -1056,34 +1022,35 @@ impl Graph {
             .unwrap_or(0);
         self.node_cap = self.node_cap.max(saved);
         self.resize_node_matrices();
-        let rc = self.relationship_cap;
-        self.relationship_type_matrix
-            .resize(rc, self.relationship_types.len() as u64);
-
-        // Rebuild relationship_type_matrix and tensor backward matrices
-        for (type_idx, tensor) in self.relationship_matrices.iter_mut().enumerate() {
-            // Rebuild backward (transpose) matrix from forward matrix in one operation
+        for tensor in &mut self.relationship_matrices {
             tensor.rebuild_backward();
-
-            // Iterate edges matrix to rebuild relationship_type_matrix
-            for (_, _, edge_id) in tensor.iter(0, u64::MAX, false) {
-                self.relationship_type_matrix
-                    .set(edge_id, type_idx as u64, true);
-            }
         }
     }
 
+    /// Everything a version does once, after its last mutation and before it is
+    /// published. Called once at MVCC commit; add new end-of-version cleanups
+    /// here rather than at the call site.
+    pub fn finish_version(&mut self) {
+        self.trim_attr_stores();
+        self.end_id_quarantine();
+    }
+
     /// Reclaim attribute-arena growth slop on blocks touched by this version.
-    /// Called once at MVCC commit.
-    pub fn trim_attr_stores(&mut self) {
+    fn trim_attr_stores(&mut self) {
         self.node_attrs.trim();
         self.relationship_attrs.trim();
     }
 
+    /// The query that owned this version is done: ids it freed may be handed out
+    /// again by the next one, and the set that held them back is not carried
+    /// into a published version. Called once at MVCC commit.
+    fn end_id_quarantine(&mut self) {
+        self.node_ids.end_quarantine();
+        self.relationship_ids.end_quarantine();
+    }
+
     #[must_use]
     pub fn new_version(&self) -> Self {
-        // One dictionary clone per version instead of the two the split tables cost.
-        let attrs_name = self.attrs_name.clone();
         let node_attrs = self.node_attrs.new_version();
         let relationship_attrs = self.relationship_attrs.new_version();
 
@@ -1106,7 +1073,6 @@ impl Graph {
             zero_matrix: self.zero_matrix.dup(),
             adjacancy_matrix: self.adjacancy_matrix.dup(),
             node_labels_matrix: self.node_labels_matrix.dup(),
-            relationship_type_matrix: self.relationship_type_matrix.dup(),
             labels_matices: self
                 .labels_matices
                 .iter()
@@ -1114,19 +1080,16 @@ impl Graph {
                 .collect(),
             relationship_matrices,
             edge_endpoints: self.edge_endpoints.clone(),
-            attrs_name,
+            // One property-key dictionary per version, not the two the split tables cost.
+            schema: self.schema.clone(),
             node_attrs,
             relationship_attrs,
             node_indexer: self.node_indexer.clone(),
             edge_indexer: self.edge_indexer.clone(),
-            node_labels: self.node_labels.clone(),
-            node_labels_index: self.node_labels_index.clone(),
-            relationship_types: self.relationship_types.clone(),
             cache: self.cache.clone(),
             constraints: self.constraints.clone(),
             version: self.version + 1,
             schema_version: self.schema_version,
-            #[cfg(feature = "index-falkordb")]
             falkordb_index: self.falkordb_index.clone(),
         }
     }
@@ -1134,7 +1097,6 @@ impl Graph {
     /// A new version for an indexer batch: [`Self::new_version`], but at the same data version,
     /// since a batch changes no data. The batch's index tells what it changed (its
     /// `indexer_commits`).
-    #[cfg(feature = "index-falkordb")]
     #[must_use]
     pub fn new_build_version(&self) -> Self {
         let mut version = self.new_version();
@@ -1195,7 +1157,7 @@ impl Graph {
     /// became the same table twice.
     #[must_use]
     pub const fn property_key_count(&self) -> usize {
-        self.attrs_name.len()
+        self.schema.property_keys.len()
     }
 
     #[must_use]
@@ -1205,33 +1167,33 @@ impl Graph {
 
     #[must_use]
     pub const fn labels_count(&self) -> usize {
-        self.node_labels.len()
+        self.schema.labels.len()
     }
 
     #[must_use]
-    pub fn get_labels(&self) -> &[Arc<String>] {
-        &self.node_labels
+    pub fn get_labels(&self) -> &[ArcStr] {
+        self.schema.labels.names()
     }
 
     #[must_use]
     pub fn get_label_by_id(
         &self,
         id: LabelId,
-    ) -> Arc<String> {
-        self.node_labels[id.0].clone()
+    ) -> ArcStr {
+        self.schema.labels[id.0].clone()
     }
 
     #[must_use]
-    pub fn get_types(&self) -> &[Arc<String>] {
-        &self.relationship_types
+    pub fn get_types(&self) -> &[ArcStr] {
+        self.schema.relationship_types.names()
     }
 
     #[must_use]
     pub fn get_type(
         &self,
         id: TypeId,
-    ) -> Option<Arc<String>> {
-        self.relationship_types.get(id.0).cloned()
+    ) -> Option<ArcStr> {
+        self.schema.relationship_types.get(id.0).cloned()
     }
 
     /// The graph's attribute names in id order; position is the id.
@@ -1239,24 +1201,35 @@ impl Graph {
     /// Was a deduplicated union of two per-store tables, walked once per property on the
     /// relationship reply path. With one dictionary it is a plain iteration and the
     /// per-call `HashSet` is gone.
-    pub fn get_attrs(&self) -> impl Iterator<Item = &Arc<String>> + '_ {
-        self.attrs_name.iter()
+    pub fn get_attrs(&self) -> impl Iterator<Item = &ArcStr> + '_ {
+        self.schema.property_keys.iter()
     }
 
-    /// Register `label`, or return the id it already has. The only writer of
-    /// `node_labels` and `node_labels_index`, so the two stay in step.
+    /// This version's label, relationship-type and property-key names.
+    #[must_use]
+    pub const fn schema(&self) -> &Schema {
+        &self.schema
+    }
+
+    /// The schema hash of this version: one value for [`Self::get_labels`],
+    /// [`Self::get_types`] and [`Self::get_attrs`], in id order. See
+    /// [`crate::graph::schema_hash`].
+    #[must_use]
+    pub const fn schema_hash(&self) -> u64 {
+        self.schema.hash()
+    }
+
+    /// Register `label`, or return the id it already has.
     fn intern_label(
         &mut self,
-        label: &Arc<String>,
+        label: &ArcStr,
     ) -> LabelId {
-        if let Some(&id) = self.node_labels_index.get(label.as_str()) {
-            return id;
-        }
-        let id = LabelId(self.node_labels.len());
-        self.node_labels.push(label.clone());
-        self.node_labels_index
-            .insert(label.as_str().to_string(), id);
-        id
+        LabelId(
+            self.schema
+                .labels
+                .get_or_insert(label)
+                .expect("label ids never run out"),
+        )
     }
 
     pub fn get_label_id_mut(
@@ -1267,7 +1240,7 @@ impl Graph {
             return id;
         }
 
-        let id = self.intern_label(&Arc::new(label.to_string()));
+        let id = self.intern_label(&ArcStr::from(label));
         self.labels_matices
             .push(VersionedMatrix::<bool>::new(self.node_cap, self.node_cap));
         // Registering a label changes a matrix dimension — `node_labels_matrix`
@@ -1283,16 +1256,63 @@ impl Graph {
         &self,
         label: &str,
     ) -> Option<LabelId> {
-        self.node_labels_index.get(label).copied()
+        self.schema.labels.id_of(label).map(LabelId)
+    }
+
+    /// The endpoint index's type-column slot that `type_name` has, or would
+    /// get if it were registered now. Refused past [`MAX_TYPE_ID`]: every path
+    /// that gives an edge a type checks this before writing anything, so an
+    /// edge whose type does not fit is never created (nor replicated).
+    pub fn relationship_type_slot(
+        &self,
+        type_name: &str,
+    ) -> Result<u16, NodeOpError> {
+        let type_idx = self
+            .get_type_id(type_name)
+            .map_or(self.schema.relationship_types.len(), |t| t.0);
+        edge_type_slot(type_idx).ok_or_else(|| NodeOpError::TooManyRelationshipTypes {
+            name: type_name.to_string(),
+            max: MAX_TYPE_ID + 1,
+        })
+    }
+
+    /// Like [`Self::relationship_type_slot`] for several types registered
+    /// together: each unregistered name takes the next id in turn, so they are
+    /// checked as a group rather than each against today's type count.
+    pub fn relationship_types_fit<'a>(
+        &self,
+        names: impl IntoIterator<Item = &'a str>,
+    ) -> Result<(), NodeOpError> {
+        let registered = self.schema.relationship_types.len();
+        let mut new: FxHashSet<&str> = FxHashSet::default();
+        for name in names {
+            // A registered type already has its id, which may itself be past
+            // the limit: types without edges can be registered beyond it.
+            let idx = if let Some(t) = self.get_type_id(name) {
+                t.0
+            } else if new.insert(name) {
+                // The i-th distinct new name takes id `registered + i`.
+                registered + new.len() - 1
+            } else {
+                continue;
+            };
+            if edge_type_slot(idx).is_none() {
+                return Err(NodeOpError::TooManyRelationshipTypes {
+                    name: name.to_string(),
+                    max: MAX_TYPE_ID + 1,
+                });
+            }
+        }
+        Ok(())
     }
 
     pub fn get_type_id(
         &self,
         relationship_type: &str,
     ) -> Option<TypeId> {
-        self.relationship_types
-            .iter()
-            .position(|t| t.as_str() == relationship_type)
+        self.schema
+            .relationship_types
+            .id_of(relationship_type)
             .map(TypeId)
     }
 
@@ -1329,11 +1349,20 @@ impl Graph {
         edge_id: RelationshipId,
         type_name: &str,
     ) -> bool {
-        self.get_type_id(type_name).is_some_and(|type_id| {
-            self.relationship_type_matrix
-                .get(edge_id.0, type_id.0 as u64)
-                .is_some()
-        })
+        self.get_type_id(type_name)
+            .is_some_and(|type_id| self.edge_has_type_id(edge_id, type_id))
+    }
+
+    /// Check if an edge has a specific relationship type by id (no string lookup).
+    #[must_use]
+    pub fn edge_has_type_id(
+        &self,
+        edge_id: RelationshipId,
+        type_id: TypeId,
+    ) -> bool {
+        self.edge_endpoints
+            .get_type(edge_id.0)
+            .is_some_and(|t| usize::from(t) == type_id.0)
     }
 
     /// Get-or-create a relationship type by name, returning its `TypeId`.
@@ -1341,34 +1370,35 @@ impl Graph {
         &mut self,
         relationship_type: &str,
     ) -> TypeId {
-        if let Some(pos) = self
-            .relationship_types
-            .iter()
-            .position(|t| t.as_str() == relationship_type)
-            .map(TypeId)
-        {
-            return pos;
+        if let Some(id) = self.get_type_id(relationship_type) {
+            return id;
         }
 
-        self.register_relationship_type(Arc::new(relationship_type.to_string()))
+        self.register_relationship_type(&ArcStr::from(relationship_type))
     }
 
-    /// Append a new relationship type: its name, its tensor, and the extra
-    /// column in `relationship_type_matrix` (relationships x types). Every
-    /// registration goes through here so none can skip the resize: a type
-    /// registered with no edge (a constraint, a replica's `ADD_SCHEMA`) used to
-    /// leave the matrix a column short, and every later edge delete built a
-    /// removal mask the matrix refused, keeping the deleted edge's type (#3244).
+    /// Append a new relationship type: its name and its tensor. Every
+    /// registration goes through here so none can skip the resize.
+    ///
+    /// A type already registered gets its id back and nothing else, so its tensor
+    /// is never displaced.
     fn register_relationship_type(
         &mut self,
-        relationship_type: Arc<String>,
+        relationship_type: &ArcStr,
     ) -> TypeId {
-        self.relationship_types.push(relationship_type);
-        let id = self.relationship_types.len() - 1;
-        self.relationship_matrices
-            .insert(id, Tensor::new(self.node_cap, self.node_cap));
-        self.resize();
-        TypeId(id)
+        let known = self.schema.relationship_types.len();
+        let id = TypeId(
+            self.schema
+                .relationship_types
+                .get_or_insert(relationship_type)
+                .expect("relationship type ids never run out"),
+        );
+        if self.schema.relationship_types.len() > known {
+            self.relationship_matrices
+                .insert(id.0, Tensor::new(self.node_cap, self.node_cap));
+            self.resize();
+        }
+        id
     }
 
     pub fn get_plan(
@@ -1452,7 +1482,7 @@ impl Graph {
 
     fn get_label_matrix_mut(
         &mut self,
-        label: &Arc<String>,
+        label: &ArcStr,
     ) -> &mut VersionedMatrix<bool> {
         let id = self.intern_label(label);
         if id.0 == self.labels_matices.len() {
@@ -1465,53 +1495,42 @@ impl Graph {
 
     fn get_relationship_matrix_mut(
         &mut self,
-        relationship_type: &Arc<String>,
+        relationship_type: &ArcStr,
     ) -> &mut Tensor {
-        if !self.relationship_types.contains(relationship_type) {
-            self.register_relationship_type(relationship_type.clone());
-        }
-
-        self.relationship_types
-            .iter()
-            .position(|l| l.as_str() == relationship_type.as_str())
-            .map(|i| &mut self.relationship_matrices[i])
-            .expect("relationship type was just inserted")
+        let id = self
+            .get_type_id(relationship_type)
+            .unwrap_or_else(|| self.register_relationship_type(relationship_type));
+        &mut self.relationship_matrices[id.0]
     }
 
     #[must_use]
     pub fn get_relationship_matrix(
         &self,
-        relationship_type: &Arc<String>,
+        relationship_type: &ArcStr,
     ) -> Option<&Tensor> {
-        if !self.relationship_types.contains(relationship_type) {
-            return None;
-        }
-
-        self.relationship_types
-            .iter()
-            .position(|l| l.as_str() == relationship_type.as_str())
-            .map(|i| &self.relationship_matrices[i])
+        self.get_type_id(relationship_type)
+            .map(|id| &self.relationship_matrices[id.0])
     }
 
     #[must_use]
     pub fn get_node_attribute_id(
         &self,
-        attr: &Arc<String>,
+        attr: &ArcStr,
     ) -> Option<usize> {
-        self.attrs_name.get_index_of(attr)
+        self.schema.property_keys.get_index_of(attr)
     }
 
     #[must_use]
     pub const fn node_attribute_count(&self) -> usize {
-        self.attrs_name.len()
+        self.schema.property_keys.len()
     }
 
     #[must_use]
     pub fn get_relationship_attribute_id(
         &self,
-        attr: &Arc<String>,
+        attr: &ArcStr,
     ) -> Option<usize> {
-        self.attrs_name.get_index_of(attr)
+        self.schema.property_keys.get_index_of(attr)
     }
 
     /// The id for `attr`, or `None` if this graph has never seen the name.
@@ -1522,9 +1541,9 @@ impl Graph {
     #[must_use]
     pub fn get_global_attribute_id(
         &self,
-        attr: &Arc<String>,
+        attr: &ArcStr,
     ) -> Option<usize> {
-        self.attrs_name.get_index_of(attr)
+        self.schema.property_keys.get_index_of(attr)
     }
 
     /// Hand a reserved node id back, unused.
@@ -1586,6 +1605,17 @@ impl Graph {
             .open_batch()
             .map_err(NodeOpError::relationship)?;
         Ok(())
+    }
+
+    /// Test stand-in for one whole query starting: open its batch and let
+    /// what an earlier query freed be reissued, as `MvccGraph` does when it
+    /// publishes. Not folded into [`Self::open_id_batches`]: that also runs
+    /// mid-query (via [`Self::roll_id_batches`]), where ending the quarantine
+    /// would let the same query reuse an id it freed.
+    #[cfg(test)]
+    fn begin_query_ids(&mut self) {
+        self.open_id_batches().expect("a consistent space");
+        self.end_id_quarantine();
     }
 
     /// Close the open batch and begin the next one where it left the boundary.
@@ -1822,7 +1852,6 @@ impl Graph {
     ) -> Result<(usize, usize), String> {
         let index_add_docs = &mut docs.node_adds;
         // Before the overwrite, while the old values are still readable.
-        #[cfg(feature = "index-falkordb")]
         docs.native.extend(graph_writes::node_rows_set(
             self, ids, label_ids, attr_ids, rows,
         ));
@@ -1830,13 +1859,14 @@ impl Graph {
 
         if self.node_indexer.has_indices() {
             for &label_id in label_ids {
-                let Some(label) = self.node_labels.get(label_id as usize) else {
+                let Some(label) = self.schema.labels.get(label_id as usize) else {
                     continue;
                 };
                 // Once per (label, attribute) for the whole record, rather than
                 // once per (node, label, attribute).
                 let indexed = attr_ids.iter().any(|&attr_id| {
-                    self.attrs_name
+                    self.schema
+                        .property_keys
                         .get(attr_id as usize)
                         .is_some_and(|key| self.node_indexer.has_indexed_attr(label, key))
                 });
@@ -1856,7 +1886,6 @@ impl Graph {
     ) -> Result<(usize, usize), String> {
         let index_add_docs = &mut docs.node_adds;
         // Before the overwrite, while the old values are still readable.
-        #[cfg(feature = "index-falkordb")]
         docs.native
             .extend(graph_writes::node_attrs_set(self, attrs));
         let (nremoved, nset) = self.node_attrs.insert_attrs(attrs)?;
@@ -1864,9 +1893,9 @@ impl Graph {
         if self.node_indexer.has_indices() {
             for (id, attrs) in attrs {
                 for (_, label_id) in self.node_labels_matrix.iter(*id, *id) {
-                    let label = &self.node_labels[label_id as usize];
+                    let label = &self.schema.labels[label_id as usize];
                     for (attr_id, _) in attrs {
-                        let Some(key) = self.attrs_name.get(*attr_id as usize) else {
+                        let Some(key) = self.schema.property_keys.get(*attr_id as usize) else {
                             continue;
                         };
                         if self.node_indexer.has_indexed_attr(label, key) {
@@ -1895,7 +1924,6 @@ impl Graph {
         let index_add_docs = &mut docs.node_adds;
         let nset = self.node_attrs.import_attrs(attrs);
 
-        #[cfg(feature = "index-falkordb")]
         docs.native
             .extend(graph_writes::new_node_attrs(self, attrs, new_labels));
 
@@ -1905,9 +1933,9 @@ impl Graph {
                     continue;
                 };
                 for &label_id in label_ids {
-                    let label = &self.node_labels[label_id as usize];
+                    let label = &self.schema.labels[label_id as usize];
                     for (attr_id, _) in attrs {
-                        let Some(key) = self.attrs_name.get(*attr_id as usize) else {
+                        let Some(key) = self.schema.property_keys.get(*attr_id as usize) else {
                             continue;
                         };
                         if self.node_indexer.has_indexed_attr(label, key) {
@@ -1941,16 +1969,15 @@ impl Graph {
         docs: &mut IndexDocs,
     ) -> usize {
         let index_add_docs = &mut docs.node_adds;
-        #[cfg(feature = "index-falkordb")]
         docs.native
             .extend(graph_writes::bulk_node_attrs(self, data, label_ids));
 
         if self.node_indexer.has_indices() {
             for (id, attrs) in data.iter() {
                 for label_id in label_ids {
-                    let label = &self.node_labels[label_id.0];
+                    let label = &self.schema.labels[label_id.0];
                     for (attr_id, _) in attrs {
-                        let Some(key) = self.attrs_name.get(*attr_id as usize) else {
+                        let Some(key) = self.schema.property_keys.get(*attr_id as usize) else {
                             continue;
                         };
                         if self.node_indexer.has_indexed_attr(label, key) {
@@ -1969,18 +1996,21 @@ impl Graph {
     /// Resolve a node attribute name to its index, creating if needed.
     pub fn get_or_create_node_attr_id(
         &mut self,
-        attr: &Arc<String>,
+        attr: &ArcStr,
     ) -> u16 {
-        self.attrs_name.get_or_create(attr)
+        self.schema.property_keys.get_or_create(attr)
     }
 
     /// Resolve a node attribute name to its index, if it exists.
     #[must_use]
     pub fn get_node_attr_id(
         &self,
-        attr: &Arc<String>,
+        attr: &ArcStr,
     ) -> Option<u16> {
-        self.attrs_name.get_index_of(attr).map(|i| i as u16)
+        self.schema
+            .property_keys
+            .get_index_of(attr)
+            .map(|i| i as u16)
     }
 
     /// Node attribute name for an index.
@@ -1988,17 +2018,20 @@ impl Graph {
     pub fn node_attr_name(
         &self,
         attr_id: u16,
-    ) -> Option<Arc<String>> {
-        self.attrs_name.get(attr_id as usize).cloned()
+    ) -> Option<ArcStr> {
+        self.schema.property_keys.get(attr_id as usize).cloned()
     }
 
     /// Resolve a relationship attribute name to its index, if it exists.
     #[must_use]
     pub fn get_rel_attr_id(
         &self,
-        attr: &Arc<String>,
+        attr: &ArcStr,
     ) -> Option<u16> {
-        self.attrs_name.get_index_of(attr).map(|i| i as u16)
+        self.schema
+            .property_keys
+            .get_index_of(attr)
+            .map(|i| i as u16)
     }
 
     /// Relationship attribute name for an index.
@@ -2006,8 +2039,8 @@ impl Graph {
     pub fn rel_attr_name(
         &self,
         attr_id: u16,
-    ) -> Option<Arc<String>> {
-        self.attrs_name.get(attr_id as usize).cloned()
+    ) -> Option<ArcStr> {
+        self.schema.property_keys.get(attr_id as usize).cloned()
     }
 
     /// Import pre-resolved relationship attributes directly into the cache.
@@ -2023,7 +2056,6 @@ impl Graph {
         docs: &mut IndexDocs,
     ) -> usize {
         let index_add_edge_docs = &mut docs.edge_adds;
-        #[cfg(feature = "index-falkordb")]
         docs.native
             .extend(graph_writes::bulk_edge_attrs(self, data, type_id));
 
@@ -2038,9 +2070,9 @@ impl Graph {
     /// Resolve a relationship attribute name to its index, creating if needed.
     pub fn get_or_create_rel_attr_id(
         &mut self,
-        attr: &Arc<String>,
+        attr: &ArcStr,
     ) -> u16 {
-        self.attrs_name.get_or_create(attr)
+        self.schema.property_keys.get_or_create(attr)
     }
 
     pub fn import_relationship_attrs(
@@ -2051,7 +2083,6 @@ impl Graph {
         let index_add_edge_docs = &mut docs.edge_adds;
         let nset = self.relationship_attrs.import_attrs(attrs);
 
-        #[cfg(feature = "index-falkordb")]
         docs.native
             .extend(graph_writes::new_edge_attrs(self, attrs));
 
@@ -2065,10 +2096,7 @@ impl Graph {
     /// As [`track_edge_index_updates`](Self::track_edge_index_updates), for a caller that
     /// already knows the type every edge in `attrs` carries — a bulk token has exactly one.
     ///
-    /// `get_relationship_type_id` iterates `relationship_type_matrix`, and `iter` waits on the
-    /// matrix, forcing a pending-delta merge. Doing that once per edge right after
-    /// `create_relationships_bulk` enqueued a large delta is the per-entity overhead the bulk
-    /// path exists to avoid, so the type is resolved once by the caller instead.
+    /// The type is resolved once by the caller instead of per edge.
     fn track_edge_index_updates_of_type<'a>(
         &self,
         type_id: TypeId,
@@ -2078,10 +2106,10 @@ impl Graph {
         if !self.edge_indexer.has_indices() {
             return;
         }
-        let type_name = &self.relationship_types[type_id.0];
+        let type_name = &self.schema.relationship_types[type_id.0];
         for (id, attrs) in attrs {
             for (attr_id, _) in attrs {
-                let Some(key) = self.attrs_name.get(*attr_id as usize) else {
+                let Some(key) = self.schema.property_keys.get(*attr_id as usize) else {
                     continue;
                 };
                 if self.edge_indexer.has_indexed_attr(type_name, key) {
@@ -2104,9 +2132,9 @@ impl Graph {
         }
         for (id, attrs) in attrs {
             let type_id = self.get_relationship_type_id(RelationshipId(*id));
-            let type_name = &self.relationship_types[type_id.0];
+            let type_name = &self.schema.relationship_types[type_id.0];
             for (attr_id, _) in attrs {
-                let Some(key) = self.attrs_name.get(*attr_id as usize) else {
+                let Some(key) = self.schema.property_keys.get(*attr_id as usize) else {
                     continue;
                 };
                 if self.edge_indexer.has_indexed_attr(type_name, key) {
@@ -2137,24 +2165,24 @@ impl Graph {
         all_new: bool,
     ) {
         let index_add_docs = &mut docs.node_adds;
-        #[cfg(feature = "index-falkordb")]
         docs.native
             .extend(graph_writes::labels_product_added(self, ids, label_ids));
 
         // Which labels are indexed, decided once per label rather than once per
         // pair. Collected before the mutations below so the immutable borrows
-        // of `node_labels` and `node_indexer` end first.
+        // of `schema` and `node_indexer` end first.
         let indexed: Vec<u64> = label_ids
             .iter()
             .copied()
             .filter(|&lid| {
-                self.node_labels
+                self.schema
+                    .labels
                     .get(lid as usize)
                     .is_some_and(|label| self.node_indexer.has_index(label))
             })
             .collect();
         for lid in indexed {
-            let label = self.node_labels[lid as usize].clone();
+            let label = self.schema.labels[lid as usize].clone();
             for &id in ids {
                 // The node has to hold an attribute this label *indexes*, not
                 // merely some attribute.
@@ -2218,7 +2246,6 @@ impl Graph {
         let index_add_docs = &mut docs.node_adds;
         self.resize();
 
-        #[cfg(feature = "index-falkordb")]
         docs.native
             .extend(graph_writes::labels_added(self, label_rows, label_cols));
 
@@ -2229,7 +2256,7 @@ impl Graph {
         for (&id, &label_id) in label_rows.iter().zip(label_cols.iter()) {
             by_label[label_id as usize].push(id);
 
-            let label = &self.node_labels[label_id as usize];
+            let label = &self.schema.labels[label_id as usize];
             if self.node_indexer.has_index(label) && self.node_attrs.has_attributes(id) {
                 index_add_docs.entry(label_id).or_default().insert(id);
             }
@@ -2263,14 +2290,13 @@ impl Graph {
         let remove_docs = &mut docs.node_removes;
         self.resize();
 
-        #[cfg(feature = "index-falkordb")]
         docs.native
             .extend(graph_writes::labels_removed(self, label_rows, label_cols));
 
         for (&id, &label_id) in label_rows.iter().zip(label_cols.iter()) {
             self.node_labels_matrix.remove(id, label_id);
             self.labels_matices[label_id as usize].remove(id, id);
-            let label = &self.node_labels[label_id as usize];
+            let label = &self.schema.labels[label_id as usize];
             if self.node_indexer.has_index(label) {
                 remove_docs.entry(label_id).or_default().insert(id);
             }
@@ -2300,12 +2326,6 @@ impl Graph {
         self.node_ids
             .release(deleted_nodes, deleted_nodes)
             .map_err(NodeOpError::node)?;
-
-        // After the release, so a refused delete leaves the index untouched too, and before
-        // the teardown below, while the labels and attributes are still readable.
-        #[cfg(feature = "index-falkordb")]
-        docs.native
-            .extend(graph_writes::nodes_deleted(self, deleted_nodes));
 
         // Every removal below is a per-entity tombstone, and every lookup below
         // is a row seek. Nothing here touches an entry that does not belong to a
@@ -2353,6 +2373,12 @@ impl Graph {
             }
         }
 
+        // After the release, so a refused delete leaves the index untouched too, and before
+        // the teardown below, while the labels and attributes are still readable. Handed the
+        // pairs just collected, so it reads no label matrix of its own.
+        docs.native
+            .extend(graph_writes::nodes_deleted(self, &pairs));
+
         for &DeletedNodeLabel {
             node: node_id,
             label: label_id,
@@ -2360,7 +2386,7 @@ impl Graph {
         {
             let lid = label_id as usize;
 
-            let label = &self.node_labels[lid];
+            let label = &self.schema.labels[lid];
             if self.node_indexer.has_index(label) {
                 for attr in self.attr_names(&self.node_attrs, node_id) {
                     if self.node_indexer.has_indexed_attr(label, &attr) {
@@ -2384,12 +2410,15 @@ impl Graph {
     ) -> impl Iterator<Item = (NodeId, NodeId, RelationshipId)> + '_ {
         self.relationship_matrices
             .iter()
-            .flat_map(move |m| m.iter(id.0, id.0, false).chain(m.iter(id.0, id.0, true)))
-            .map(|(src, dest, id)| {
-                let src_node = NodeId(src);
-                let dest_node = NodeId(dest);
-                (src_node, dest_node, RelationshipId(id))
+            .flat_map(move |m| {
+                // A self-loop is on the diagonal of both halves; take it from
+                // the outgoing one only.
+                let incoming = m
+                    .iter(id.0, id.0, true)
+                    .filter(|&(src, dest, _)| src != dest);
+                m.iter(id.0, id.0, false).chain(incoming)
             })
+            .map(|(src, dest, id)| (NodeId(src), NodeId(dest), RelationshipId(id)))
     }
 
     /// The lowest of `nodes` that still has a relationship, in either direction.
@@ -2463,24 +2492,28 @@ impl Graph {
     pub fn get_node_relationships_by_type(
         &self,
         id: NodeId,
-        types: &[Arc<String>],
+        types: &[ArcStr],
         direction: EdgeDirection,
     ) -> impl Iterator<Item = (NodeId, NodeId, RelationshipId)> + '_ {
-        let matrices: Vec<&Tensor> = if types.is_empty() {
-            self.relationship_matrices.iter().collect()
-        } else {
-            types
-                .iter()
-                .filter_map(|t| self.get_relationship_matrix(t))
-                .collect()
-        };
+        // The all-types case walks the matrices in place (it runs once per
+        // visited node in graph.traverse, so it must not allocate); only a
+        // typed lookup gathers its matrices, and an empty `Vec` costs nothing.
+        let all_types = types
+            .is_empty()
+            .then(|| self.relationship_matrices.iter())
+            .into_iter()
+            .flatten();
+        let matrices: Vec<&Tensor> = types
+            .iter()
+            .filter_map(|t| self.get_relationship_matrix(t))
+            .collect();
         let (with_outgoing, with_incoming) = match direction {
             EdgeDirection::Outgoing => (true, false),
             EdgeDirection::Incoming => (false, true),
             EdgeDirection::Both => (true, true),
         };
-        matrices
-            .into_iter()
+        all_types
+            .chain(matrices)
             .flat_map(move |m| {
                 let outgoing = with_outgoing
                     .then(|| m.iter(id.0, id.0, false))
@@ -2517,7 +2550,7 @@ impl Graph {
     pub fn get_node_indegree_by_type(
         &self,
         id: NodeId,
-        types: &[Arc<String>],
+        types: &[ArcStr],
     ) -> usize {
         types
             .iter()
@@ -2543,7 +2576,7 @@ impl Graph {
     pub fn get_node_outdegree_by_type(
         &self,
         id: NodeId,
-        types: &[Arc<String>],
+        types: &[ArcStr],
     ) -> usize {
         types
             .iter()
@@ -2552,10 +2585,9 @@ impl Graph {
             .sum()
     }
 
-    #[must_use]
     pub fn get_nodes(
         &self,
-        labels: &OrderSet<Arc<String>>,
+        labels: &OrderSet<ArcStr>,
         min_row: u64,
     ) -> Box<dyn Iterator<Item = NodeId>> {
         if labels.is_empty() {
@@ -2630,16 +2662,16 @@ impl Graph {
     pub fn get_node_labels(
         &self,
         id: NodeId,
-    ) -> impl Iterator<Item = Arc<String>> {
+    ) -> impl Iterator<Item = ArcStr> {
         self.get_node_label_ids(id)
-            .map(move |label_id| self.node_labels[label_id.0].clone())
+            .map(move |label_id| self.schema.labels[label_id.0].clone())
     }
 
     #[must_use]
     pub fn get_node_attribute(
         &self,
         id: NodeId,
-        attr: &Arc<String>,
+        attr: &ArcStr,
     ) -> Option<Value> {
         self.attr_by_name(&self.node_attrs, id.0, attr)
     }
@@ -2684,7 +2716,7 @@ impl Graph {
     /// it — the relationship counterpart of what [`Self::create_nodes`] refuses.
     pub fn create_relationships_bulk(
         &mut self,
-        type_name: &Arc<String>,
+        type_name: &ArcStr,
         srcs: &[u64],
         dsts: &[u64],
         rel_ids: &[u64],
@@ -2720,6 +2752,10 @@ impl Graph {
                 ids.len()
             )));
         }
+        // Before anything is written: the id this type has or would get must
+        // fit the endpoint index's type column.
+        let type_slot = self.relationship_type_slot(type_name)?;
+
         self.relationship_ids
             .create(&ids)
             .map_err(NodeOpError::relationship)?;
@@ -2728,16 +2764,11 @@ impl Graph {
             let needed = max_id + 1;
             if needed > self.relationship_cap {
                 self.relationship_cap = grow_cap(self.relationship_cap, needed);
-                self.resize_relationship_matrices();
             }
         }
 
         self.get_relationship_matrix_mut(type_name);
-        let type_idx = self
-            .relationship_types
-            .iter()
-            .position(|t| t.as_str() == type_name.as_str())
-            .unwrap();
+        let type_idx = self.get_type_id(type_name).unwrap().0;
 
         self.resize();
 
@@ -2755,17 +2786,13 @@ impl Graph {
         ) {
             endpoints.prepare(max_id, max_endpoint);
         }
+        debug_assert_eq!(edge_type_slot(type_idx), Some(type_slot));
         for ((&src, &dst), &id) in srcs.iter().zip(dsts.iter()).zip(rel_ids.iter()) {
-            endpoints.set(id, src, dst);
+            endpoints.set(id, src, dst, type_slot);
         }
 
         self.adjacancy_matrix
             .set_all::<false>(srcs.iter().copied().zip(dsts.iter().copied()));
-
-        let type_id = type_idx as u64;
-        let type_ids: Vec<u64> = vec![type_id; rel_ids.len()];
-        self.relationship_type_matrix
-            .set_all::<true>(rel_ids.iter().copied().zip(type_ids.iter().copied()));
         Ok(())
     }
 
@@ -2781,7 +2808,6 @@ impl Graph {
             m.fold_latched();
         }
         self.adjacancy_matrix.fold_latched();
-        self.relationship_type_matrix.fold_latched();
         for t in &mut self.relationship_matrices {
             t.fold_latched();
         }
@@ -2806,8 +2832,6 @@ impl Graph {
         self.adjacancy_matrix.wait_base();
         self.node_labels_matrix.fold_oversized();
         self.node_labels_matrix.wait_base();
-        self.relationship_type_matrix.fold_oversized();
-        self.relationship_type_matrix.wait_base();
         for m in &mut self.labels_matices {
             m.fold_oversized();
             m.wait_base();
@@ -2825,7 +2849,6 @@ impl Graph {
         self.zero_matrix.wait_all();
         self.adjacancy_matrix.wait_all();
         self.node_labels_matrix.wait_all();
-        self.relationship_type_matrix.wait_all();
         for m in &self.labels_matices {
             m.wait_all();
         }
@@ -2843,7 +2866,6 @@ impl Graph {
         self.zero_matrix.is_synced()
             && self.adjacancy_matrix.is_synced()
             && self.node_labels_matrix.is_synced()
-            && self.relationship_type_matrix.is_synced()
             && self.labels_matices.iter().all(VersionedMatrix::is_synced)
             && self.relationship_matrices.iter().all(Tensor::is_synced)
     }
@@ -2855,7 +2877,6 @@ impl Graph {
     ) -> Result<(usize, usize), String> {
         let index_add_edge_docs = &mut docs.edge_adds;
         // Before the overwrite, while the old values are still readable.
-        #[cfg(feature = "index-falkordb")]
         docs.native
             .extend(graph_writes::edge_attrs_set(self, attrs));
         let (nremoved, nset) = self.relationship_attrs.insert_attrs(attrs)?;
@@ -2867,10 +2888,8 @@ impl Graph {
     /// share one type.
     ///
     /// The difference is entirely in the index bookkeeping: the general form
-    /// calls `get_relationship_type_id` per edge, and that is a
-    /// `relationship_type_matrix.iter(id, id)` each time — the per-entity delta
-    /// iteration `import_node_attrs` documents as O(accumulated delta). Every
-    /// caller that already knows the type should state it.
+    /// calls `get_relationship_type_id` per edge. Every caller that already
+    /// knows the type should state it.
     ///
     /// The v3 `UPDATE_EDGE` record does, since #2570: its group key is the
     /// relationship type, so one record is one type by construction.
@@ -2882,7 +2901,6 @@ impl Graph {
     ) -> Result<(usize, usize), String> {
         let index_add_edge_docs = &mut docs.edge_adds;
         // Before the overwrite, while the old values are still readable.
-        #[cfg(feature = "index-falkordb")]
         docs.native
             .extend(graph_writes::edge_attrs_set_of_type(self, type_id, attrs));
         let (nremoved, nset) = self.relationship_attrs.insert_attrs(attrs)?;
@@ -2953,28 +2971,21 @@ impl Graph {
         let num_types = self.relationship_matrices.len();
 
         // --- Phase 1: resolve (type, src, dst) per edge without mutating state ---
-        // Endpoints come from the graph-wide reverse index (O(1)); the type from
-        // a single re-seekable iterator over `relationship_type_matrix`. Walking
-        // `rels` (O(deleted)) with per-edge seeks avoids scanning every edge in
-        // the [min, max] id range. Only edges that resolve to both endpoints and
-        // a type are recorded in `resolved`; stale/non-existent ids are skipped
-        // so they can't corrupt counters or bitmaps in phase 2.
+        // Endpoints and type both come from the graph-wide reverse index, O(1)
+        // per edge. Only edges that resolve to both are recorded in `resolved`;
+        // stale/non-existent ids are skipped so they can't corrupt counters or
+        // bitmaps in phase 2.
         let mut by_type: Vec<Vec<(u64, u64, u64)>> = vec![Vec::new(); num_types];
         let mut resolved = RoaringTreemap::new();
-        {
-            let min_id = rels.min().expect("rels is non-empty");
-            let mut type_iter = self.relationship_type_matrix.iter(min_id, min_id);
-            #[allow(clippy::cast_possible_truncation)]
-            for edge_id in rels {
-                let Some((src, dst)) = self.endpoints_for_edge(edge_id) else {
-                    continue;
-                };
-                type_iter.seek(edge_id, edge_id);
-                if let Some((_, type_idx)) = type_iter.next() {
-                    by_type[type_idx as usize].push((edge_id, src, dst));
-                    resolved.insert(edge_id);
-                }
-            }
+        for edge_id in rels {
+            let (Some((src, dst)), Some(type_idx)) = (
+                self.edge_endpoints.get(edge_id),
+                self.edge_endpoints.get_type(edge_id),
+            ) else {
+                continue;
+            };
+            by_type[usize::from(type_idx)].push((edge_id, src, dst));
+            resolved.insert(edge_id);
         }
 
         // --- Phase 2: mutate state for the actually-resolved edges only ---
@@ -2987,16 +2998,12 @@ impl Graph {
 
         // After the release, so a refused delete leaves the index untouched too, and before
         // the teardown below, while the attributes and types are still readable.
-        #[cfg(feature = "index-falkordb")]
         docs.native
             .extend(graph_writes::edges_deleted(self, &resolved));
 
         self.relationship_attrs.remove_all(&resolved);
 
         let mut endpoints: Vec<DeletedEdge> = Vec::with_capacity(resolved.len() as usize);
-        // (edge_id, type_id) pairs for a single bulk removal from the type matrix.
-        let mut tm_rows: Vec<u64> = Vec::with_capacity(endpoints.capacity());
-        let mut tm_cols: Vec<u64> = Vec::with_capacity(endpoints.capacity());
         // (src, dst) pairs emptied from a tensor — candidates for adjacency removal.
         let mut adj_candidates: Vec<(u64, u64)> = Vec::new();
 
@@ -3009,7 +3016,7 @@ impl Graph {
             // Stage index document removals for indexed relationship types.
             if self
                 .edge_indexer
-                .has_index(&self.relationship_types[type_idx])
+                .has_index(&self.schema.relationship_types[type_idx])
             {
                 let docs = index_remove_edge_docs.entry(type_id).or_default();
                 for &(edge_id, src, dst) in type_rels {
@@ -3018,8 +3025,6 @@ impl Graph {
             }
 
             for &(edge_id, src, dst) in type_rels {
-                tm_rows.push(edge_id);
-                tm_cols.push(type_id);
                 endpoints.push(DeletedEdge {
                     id: RelationshipId(edge_id),
                     type_id,
@@ -3030,14 +3035,6 @@ impl Graph {
             }
 
             adj_candidates.extend(self.relationship_matrices[type_idx].remove_all(type_rels));
-        }
-
-        // Remove every deleted edge from relationship_type_matrix in one masked op.
-        if !tm_rows.is_empty() {
-            let mut type_mask =
-                Matrix::<bool>::new(self.relationship_cap, self.relationship_types.len() as u64);
-            type_mask.build(&tm_rows, &tm_cols);
-            self.relationship_type_matrix.remove_mask(&type_mask);
         }
 
         // Update adjacancy_matrix for pairs that lost all edges.
@@ -3140,16 +3137,9 @@ impl Graph {
                 continue;
             }
 
-            // Batch remove from relationship_type_matrix using bulk mask
             let type_id = type_idx as u64;
-            let tm_rows: Vec<u64> = rels.iter().map(|&(id, _, _)| id).collect();
-            let tm_cols: Vec<u64> = vec![type_id; rels.len()];
-            let mut type_mask =
-                Matrix::<bool>::new(self.relationship_cap, self.relationship_types.len() as u64);
-            type_mask.build(&tm_rows, &tm_cols);
-
             let del_keys: RoaringTreemap = rels.iter().map(|&(id, _, _)| id).collect();
-            let type_name = &self.relationship_types[type_idx];
+            let type_name = &self.schema.relationship_types[type_idx];
             let is_indexed = self.edge_indexer.has_index(type_name);
             for &(edge_id, src, dst) in &rels {
                 all_implicit.push(DeletedEdge {
@@ -3170,13 +3160,11 @@ impl Graph {
                 }
             }
             // Before the type matrix and attributes are torn down below.
-            #[cfg(feature = "index-falkordb")]
             docs.native
                 .extend(graph_writes::edges_deleted(self, del_keys.iter()));
-            self.relationship_type_matrix.remove_mask(&type_mask);
             self.relationship_attrs.remove_all(&del_keys);
 
-            // Drop deleted edges from the graph-wide reverse index.
+            // Drop deleted edges (endpoints and type) from the reverse index.
             for &(edge_id, _, _) in &rels {
                 self.clear_edge_endpoint(edge_id);
             }
@@ -3263,10 +3251,10 @@ impl Graph {
         &self,
         src: NodeId,
         dest: NodeId,
-        types: &[Arc<String>],
+        types: &[ArcStr],
     ) -> impl Iterator<Item = RelationshipId> + use<> {
         let iters: Vec<_> = if types.is_empty() {
-            &self.relationship_types
+            self.schema.relationship_types.names()
         } else {
             types
         }
@@ -3285,7 +3273,7 @@ impl Graph {
     #[must_use]
     pub fn build_relationship_matrix_unrestricted(
         &self,
-        types: &[Arc<String>],
+        types: &[ArcStr],
     ) -> Option<Matrix<bool>> {
         let matrices = types
             .iter()
@@ -3307,7 +3295,7 @@ impl Graph {
             m.set_pattern(
                 Some(relationship_matrix.fwd_dm()),
                 relationship_matrix.fwd_m(),
-                Some(Descriptor::C),
+                Some(Descriptor::SC),
             );
             m.set_pattern(None, relationship_matrix.fwd_dp(), None);
         }
@@ -3319,7 +3307,7 @@ impl Graph {
     #[must_use]
     pub fn resolve_label_ids(
         &self,
-        labels: &OrderSet<Arc<String>>,
+        labels: &OrderSet<ArcStr>,
     ) -> Option<Vec<LabelId>> {
         labels.iter().map(|l| self.get_label_id(l)).collect()
     }
@@ -3329,9 +3317,9 @@ impl Graph {
     #[must_use]
     pub fn build_relationship_matrix(
         &self,
-        types: &[Arc<String>],
-        src_labels: &OrderSet<Arc<String>>,
-        dest_labels: &OrderSet<Arc<String>>,
+        types: &[ArcStr],
+        src_labels: &OrderSet<ArcStr>,
+        dest_labels: &OrderSet<ArcStr>,
     ) -> Matrix<bool> {
         let matrices = types
             .iter()
@@ -3397,9 +3385,9 @@ impl Graph {
     /// Convenience wrapper: build the matrix and iterate it in one call.
     pub fn get_relationships(
         &self,
-        types: &[Arc<String>],
-        src_labels: &OrderSet<Arc<String>>,
-        dest_labels: &OrderSet<Arc<String>>,
+        types: &[ArcStr],
+        src_labels: &OrderSet<ArcStr>,
+        dest_labels: &OrderSet<ArcStr>,
         from_id: Option<NodeId>,
         to_id: Option<NodeId>,
     ) -> impl Iterator<Item = (NodeId, NodeId)> + use<> {
@@ -3415,12 +3403,11 @@ impl Graph {
         &self,
         id: RelationshipId,
     ) -> TypeId {
-        #[allow(clippy::cast_possible_truncation)]
-        self.relationship_type_matrix
-            .iter(id.0, id.0)
-            .map(|(_, l)| TypeId(l as usize))
-            .next()
-            .expect("relationship must have a type in type_matrix")
+        TypeId(usize::from(
+            self.edge_endpoints
+                .get_type(id.0)
+                .expect("relationship must have a type"),
+        ))
     }
 
     /// Decode the (src, dst) endpoints for an edge from the graph-wide reverse
@@ -3456,22 +3443,11 @@ impl Graph {
         panic!("relationship {} not found", id.0);
     }
 
-    /// Iterate the relationship type matrix over a range of edge IDs.
-    /// Returns `(edge_id, type_index)` pairs.
-    #[must_use]
-    pub fn relationship_type_matrix_iter(
-        &self,
-        min_edge_id: u64,
-        max_edge_id: u64,
-    ) -> versioned_matrix::Iter {
-        self.relationship_type_matrix.iter(min_edge_id, max_edge_id)
-    }
-
     #[must_use]
     pub fn get_relationship_attribute(
         &self,
         id: RelationshipId,
-        attr: &Arc<String>,
+        attr: &ArcStr,
     ) -> Option<Value> {
         self.attr_by_name(&self.relationship_attrs, id.0, attr)
     }
@@ -3527,11 +3503,6 @@ impl Graph {
         }
     }
 
-    fn resize_relationship_matrices(&mut self) {
-        self.relationship_type_matrix
-            .resize(self.relationship_cap, self.relationship_types.len() as u64);
-    }
-
     fn resize(&mut self) {
         if self.node_ids.live() > self.node_cap {
             self.node_cap = grow_cap(self.node_cap, self.node_ids.live());
@@ -3545,12 +3516,6 @@ impl Graph {
 
         if self.relationship_ids.live() > self.relationship_cap {
             self.relationship_cap = grow_cap(self.relationship_cap, self.relationship_ids.live());
-            self.resize_relationship_matrices();
-        }
-
-        if self.relationship_types.len() as u64 > self.relationship_type_matrix.ncols() {
-            self.relationship_type_matrix
-                .resize(self.relationship_cap, self.relationship_types.len() as u64);
         }
     }
 
@@ -3566,9 +3531,9 @@ impl Graph {
         &self,
         store: &AttributeStore,
         key: u64,
-        attr: &Arc<String>,
+        attr: &ArcStr,
     ) -> Option<Value> {
-        let idx = self.attrs_name.get_index_of(attr)? as u16;
+        let idx = self.schema.property_keys.get_index_of(attr)? as u16;
         store.get_attr_by_idx(key, idx)
     }
 
@@ -3577,10 +3542,10 @@ impl Graph {
         &'a self,
         store: &'a AttributeStore,
         key: u64,
-    ) -> impl Iterator<Item = Arc<String>> + 'a {
+    ) -> impl Iterator<Item = ArcStr> + 'a {
         store
             .get_attr_ids(key)
-            .filter_map(move |id| self.attrs_name.get(id as usize).cloned())
+            .filter_map(move |id| self.schema.property_keys.get(id as usize).cloned())
     }
 
     /// Name/value pairs for an entity in `store`, in one storage pass.
@@ -3588,18 +3553,21 @@ impl Graph {
         &'a self,
         store: &'a AttributeStore,
         key: u64,
-    ) -> impl Iterator<Item = (Arc<String>, Value)> + 'a {
+    ) -> impl Iterator<Item = (ArcStr, Value)> + 'a {
         store
             .get_all_attrs_by_id(key)
             .filter_map(move |(id, value)| {
-                self.attrs_name.get(id as usize).map(|n| (n.clone(), value))
+                self.schema
+                    .property_keys
+                    .get(id as usize)
+                    .map(|n| (n.clone(), value))
             })
     }
 
     pub fn get_node_attrs(
         &self,
         id: NodeId,
-    ) -> impl Iterator<Item = Arc<String>> + '_ {
+    ) -> impl Iterator<Item = ArcStr> + '_ {
         self.attr_names(&self.node_attrs, id.0)
     }
 
@@ -3607,7 +3575,7 @@ impl Graph {
     pub fn get_node_all_attrs(
         &self,
         id: NodeId,
-    ) -> impl Iterator<Item = (Arc<String>, Value)> + '_ {
+    ) -> impl Iterator<Item = (ArcStr, Value)> + '_ {
         self.attr_pairs(&self.node_attrs, id.0)
     }
 
@@ -3630,7 +3598,7 @@ impl Graph {
     pub fn get_relationship_attrs(
         &self,
         id: RelationshipId,
-    ) -> impl Iterator<Item = Arc<String>> + '_ {
+    ) -> impl Iterator<Item = ArcStr> + '_ {
         self.attr_names(&self.relationship_attrs, id.0)
     }
 
@@ -3638,7 +3606,7 @@ impl Graph {
     pub fn get_relationship_all_attrs(
         &self,
         id: RelationshipId,
-    ) -> impl Iterator<Item = (Arc<String>, Value)> + '_ {
+    ) -> impl Iterator<Item = (ArcStr, Value)> + '_ {
         self.attr_pairs(&self.relationship_attrs, id.0)
     }
 
@@ -3662,8 +3630,8 @@ impl Graph {
         &mut self,
         index_type: &IndexType,
         entity_type: &EntityType,
-        label: &Arc<String>,
-        attrs: &Vec<Arc<String>>,
+        label: &ArcStr,
+        attrs: &Vec<ArcStr>,
         options: Option<IndexOptions>,
     ) -> Result<(), String> {
         match entity_type {
@@ -3691,7 +3659,6 @@ impl Graph {
                 populate_index(IndexKind::Edge, label.clone(), self.edge_indexer.clone());
             }
         }
-        #[cfg(feature = "index-falkordb")]
         graph_writes::create_index(self, index_type, *entity_type, label, attrs);
         Ok(())
     }
@@ -3709,8 +3676,8 @@ impl Graph {
         &mut self,
         index_type: &IndexType,
         entity_type: &EntityType,
-        label: &Arc<String>,
-        attrs: &Vec<Arc<String>>,
+        label: &ArcStr,
+        attrs: &Vec<ArcStr>,
         options: Option<IndexOptions>,
     ) -> Result<(), String> {
         match entity_type {
@@ -3720,9 +3687,8 @@ impl Graph {
                     .create_index(index_type, label, attrs, len, options)?;
                 // Same bookkeeping as `create_index`: surface the
                 // indexed attr names in `db.propertyKeys()` even if no
-                // entity has yet written to them. Critical for
-                // RDB-load and EFFECT_CREATE_INDEX (replica) paths,
-                // which go through this sync variant.
+                // entity has yet written to them. Critical for the
+                // RDB-load path, which goes through this sync variant.
                 for attr in attrs {
                     self.add_node_attribute_name(attr);
                 }
@@ -3741,7 +3707,6 @@ impl Graph {
             }
         }
         // The native columns start empty too; `populate_indexes_sync` builds them.
-        #[cfg(feature = "index-falkordb")]
         self.falkordb_index
             .create_unpopulated(index_type, *entity_type, label, attrs);
         Ok(())
@@ -3750,13 +3715,12 @@ impl Graph {
     /// Synchronously populate all pending indexes.
     /// Used after RDB load when the graph is fully constructed.
     ///
-    /// RediSearch gets only the fields [`redisearch_fields`] keeps; under `index-falkordb` the
-    /// native columns are built from every field.
+    /// RediSearch gets only the fields [`redisearch_fields`] keeps; the native columns are built
+    /// from the Range fields.
     pub fn populate_indexes_sync(&mut self) {
         let node_snapshots = self.node_indexer.acquire_population_snapshots();
         for snapshot in node_snapshots {
             let label = snapshot.ticket.label().clone();
-            #[cfg(feature = "index-falkordb")]
             let native_attrs = snapshot.fields.clone();
             let attrs = redisearch_fields(snapshot.fields);
             if !attrs.is_empty()
@@ -3797,7 +3761,6 @@ impl Graph {
             }
             self.node_indexer
                 .release_population_ticket(&snapshot.ticket);
-            #[cfg(feature = "index-falkordb")]
             graph_writes::populate(self, EntityType::Node, &label, &native_attrs);
         }
 
@@ -3811,7 +3774,6 @@ impl Graph {
         let edge_snapshots = self.edge_indexer.acquire_population_snapshots();
         for snapshot in edge_snapshots {
             let type_name = snapshot.ticket.label().clone();
-            #[cfg(feature = "index-falkordb")]
             let native_attrs = snapshot.fields.clone();
             let attrs = redisearch_fields(snapshot.fields);
             if !attrs.is_empty()
@@ -3844,18 +3806,17 @@ impl Graph {
             }
             self.edge_indexer
                 .release_population_ticket(&snapshot.ticket);
-            #[cfg(feature = "index-falkordb")]
             graph_writes::populate(self, EntityType::Relationship, &type_name, &native_attrs);
         }
     }
 
     /// The indexer serialization locks, cloned so a caller can take them **before**
-    /// borrowing the graph.
+    /// borrowing the graph, and hold both across several index writes — the index undo
+    /// path, which writes node and edge documents through the published version.
     ///
     /// That is the order `populate_index_batch` uses (indexer lock held across its
-    /// graph borrow), so anything that needs a *mutable* borrow of the same version —
-    /// the index undo path — must take these first or the two collide, which
-    /// `AtomicRefCell` reports by panicking.
+    /// graph borrow). Every borrow involved is immutable, since index writes take
+    /// `&self`, so the order is kept for uniformity rather than to avoid a collision.
     #[must_use]
     pub fn index_locks(&self) -> (Arc<Mutex<()>>, Arc<Mutex<()>>) {
         (
@@ -3864,31 +3825,29 @@ impl Graph {
         )
     }
 
+    /// Where entity `id` sits in this version's build order ([`BuildCursor::from_id`]): a node by
+    /// its id, an edge by its endpoints. `None` for an edge this version does not have.
+    pub(crate) fn build_place(
+        &self,
+        entity: EntityType,
+        id: u64,
+    ) -> Option<BuildCursor> {
+        BuildCursor::from_id(entity, id, &self.edge_endpoints)
+    }
+
     /// Apply a unit of work's staged native-index changes (`docs.native`) to this version's index.
-    /// A no-op without the `index-falkordb` feature, which has no native index. `self` must be the
-    /// private version the changes were staged against.
+    /// `self` must be the private version the changes were staged against.
     pub fn apply_index_writes(
         &mut self,
         docs: &mut IndexDocs,
     ) {
-        #[cfg(feature = "index-falkordb")]
         {
-            // A `Building` column asks where a written entity sits in build order: a node by its
-            // id, an edge by its endpoints, which an edge this unit deleted no longer has.
+            // A `Building` column asks where a written entity sits in build order.
             let endpoints = &self.edge_endpoints;
-            self.falkordb_index
-                .apply(&mut docs.native, |entity, id| match entity {
-                    EntityType::Node => Some(BuildCursor::Node(NodeId::from(id))),
-                    EntityType::Relationship => {
-                        endpoints.get(id).map(|(src, dst)| BuildCursor::Edge {
-                            src: NodeId::from(src),
-                            dst: NodeId::from(dst),
-                        })
-                    }
-                });
+            self.falkordb_index.apply(&mut docs.native, |entity, id| {
+                BuildCursor::from_id(entity, id, endpoints)
+            });
         }
-        #[cfg(not(feature = "index-falkordb"))]
-        let _ = docs;
     }
 
     /// Commit a unit of work's index changes into this version: the native index's staged changes,
@@ -3913,7 +3872,7 @@ impl Graph {
 
     /// Write node index documents to RediSearch, taking the node indexer lock.
     pub fn commit_index(
-        &mut self,
+        &self,
         index_add_docs: &mut FxHashMap<u64, RoaringTreemap>,
         remove_docs: &mut FxHashMap<u64, RoaringTreemap>,
     ) {
@@ -3926,7 +3885,7 @@ impl Graph {
     /// lock from [`Self::index_locks`] — which it must, to have borrowed the graph in
     /// the sanctioned order.
     pub fn commit_index_locked(
-        &mut self,
+        &self,
         guard: &MutexGuard<'_, ()>,
         index_add_docs: &mut FxHashMap<u64, RoaringTreemap>,
         remove_docs: &mut FxHashMap<u64, RoaringTreemap>,
@@ -3936,7 +3895,7 @@ impl Graph {
 
     /// Write edge index documents to RediSearch, taking the edge indexer lock.
     pub fn commit_edge_index(
-        &mut self,
+        &self,
         index_add_edge_docs: &mut FxHashMap<u64, RoaringTreemap>,
         remove_edge_docs: &mut FxHashMap<u64, FxHashMap<u64, (u64, u64)>>,
     ) {
@@ -3948,7 +3907,7 @@ impl Graph {
     /// As [`Self::commit_edge_index`], for a caller already holding the edge indexer
     /// lock from [`Self::index_locks`].
     pub fn commit_edge_index_locked(
-        &mut self,
+        &self,
         _guard: &MutexGuard<'_, ()>,
         index_add_edge_docs: &mut FxHashMap<u64, RoaringTreemap>,
         remove_edge_docs: &mut FxHashMap<u64, FxHashMap<u64, (u64, u64)>>,
@@ -3959,9 +3918,9 @@ impl Graph {
 
         let indexer = &self.edge_indexer;
 
-        let mut add_docs: HashMap<Arc<String>, Vec<Document>> = HashMap::new();
+        let mut add_docs: HashMap<ArcStr, Vec<Document>> = HashMap::new();
         for (type_id, ids) in index_add_edge_docs.drain() {
-            let name = &self.relationship_types[type_id as usize];
+            let name = &self.schema.relationship_types[type_id as usize];
             let fields = redisearch_fields(indexer.get_fields(name));
             if fields.is_empty() {
                 // Every field is served natively. Skipping here also skips the endpoint
@@ -4015,9 +3974,9 @@ impl Graph {
         // reconstruct the 24-byte `[src, dst, edge_id]` RediSearch key
         // — matches FalkorDB C's `Index_RemoveEdge` in
         // `src/index/index_edge.c`.
-        let mut remove: HashMap<Arc<String>, HashMap<u64, (u64, u64)>> = HashMap::new();
+        let mut remove: HashMap<ArcStr, HashMap<u64, (u64, u64)>> = HashMap::new();
         for (type_id, edges) in remove_edge_docs.drain() {
-            let name = &self.relationship_types[type_id as usize];
+            let name = &self.schema.relationship_types[type_id as usize];
             remove.insert(name.clone(), edges.into_iter().collect());
         }
 
@@ -4029,7 +3988,7 @@ impl Graph {
     /// matching attribute store, then hand them to the underlying
     /// `Indexer::commit`.
     fn commit_index_kind(
-        &mut self,
+        &self,
         _guard: &MutexGuard<'_, ()>,
         kind: IndexKind,
         index_add_docs: &mut FxHashMap<u64, RoaringTreemap>,
@@ -4040,7 +3999,11 @@ impl Graph {
         }
 
         let (indexer, names, attr_store) = match kind {
-            IndexKind::Node => (&self.node_indexer, &self.node_labels, &self.node_attrs),
+            IndexKind::Node => (
+                &self.node_indexer,
+                self.schema.labels.names(),
+                &self.node_attrs,
+            ),
             IndexKind::Edge => unreachable!("use commit_edge_index for edges"),
         };
 
@@ -4079,8 +4042,8 @@ impl Graph {
         &mut self,
         index_type: &IndexType,
         entity_type: &EntityType,
-        label: &Arc<String>,
-        attrs: &[Arc<String>],
+        label: &ArcStr,
+        attrs: &[ArcStr],
     ) -> Result<usize, String> {
         // Expand an empty `attrs` to the full set of fields of `index_type`
         // (matches the `target_attrs` derivation in `Indexer::drop_index`);
@@ -4089,7 +4052,7 @@ impl Graph {
             EntityType::Node => &self.node_indexer,
             EntityType::Relationship => &self.edge_indexer,
         };
-        let effective_attrs: Vec<Arc<String>> = if attrs.is_empty() {
+        let effective_attrs: Vec<ArcStr> = if attrs.is_empty() {
             indexer
                 .get_fields(label)
                 .into_iter()
@@ -4134,7 +4097,6 @@ impl Graph {
                 // Doing it earlier meant the `no such index` arm below could leave RediSearch
                 // holding the index while the native columns were already gone — DROP INDEX
                 // reports failure but half the state is destroyed.
-                #[cfg(feature = "index-falkordb")]
                 self.falkordb_index
                     .drop_index(index_type, *entity_type, label, &effective_attrs);
                 if remaining > 0 {
@@ -4150,7 +4112,7 @@ impl Graph {
                 // drops don't silently trim the list in the error.
                 let attr_list = attrs
                     .iter()
-                    .map(|a| a.as_str())
+                    .map(arcstr::ArcStr::as_str)
                     .collect::<Vec<_>>()
                     .join(", ");
                 // `db.idx.fulltext.drop('L')` names no attribute: `:L`, as C.
@@ -4166,57 +4128,56 @@ impl Graph {
         }
     }
 
+    /// Whether the planner may answer `label.field` from an index of `index_type`.
+    ///
+    /// A Range lookup is the native column's alone, and the column is part
+    /// of this version: it serves once its build is done. RediSearch's readiness lives in its
+    /// index map, which every version shares, so it says nothing about this version's column, and
+    /// a version without the column must not plan a lookup it cannot answer.
     #[must_use]
     pub fn is_indexed(
         &self,
-        label: &Arc<String>,
-        field: &Arc<String>,
+        label: &ArcStr,
+        field: &ArcStr,
         index_type: &IndexType,
     ) -> bool {
+        if *index_type == IndexType::Range {
+            return self.falkordb_index.is_ready(EntityType::Node, label, field);
+        }
         self.node_indexer.is_label_indexed(label, field, index_type)
     }
 
-    pub fn get_indexed_nodes(
-        &self,
-        label: &Arc<String>,
-        query: IndexQuery<Value>,
-    ) -> impl Iterator<Item = NodeId> + use<> {
-        self.node_indexer.query(label, query).map(NodeId)
-    }
-
-    /// Node ids for `query` from the index numeric column. Wraps [`FalkorDbIndex::query_numeric`],
+    /// Node ids for `query` from the native index column. Wraps [`FalkorDbIndex::query_column`],
     /// mapping raw docs to `NodeId` (whose constructor is module-private) and preserving its
     /// three-way answer: `Ok(rows)`, `Err(scan_filter)` (column still building — scan), or `None`
     /// (cannot be served). `use<>` keeps the returned iterator free of the `&self` borrow — it
     /// owns its tree snapshot, so it outlives this borrow.
-    #[cfg(feature = "index-falkordb")]
-    pub fn query_index_numeric_nodes(
+    pub fn query_index_nodes(
         &self,
-        label: &Arc<String>,
+        label: &ArcStr,
         query: &IndexQuery<Value>,
     ) -> Option<Result<impl Iterator<Item = NodeId> + use<>, ScanFilter>> {
         self.falkordb_index
-            .query_numeric(EntityType::Node, label, query)
+            .query_column(EntityType::Node, label, query)
             .map(|answer| answer.map(|rows| rows.map(NodeId)))
     }
 
-    /// Answer an EDGE numeric query from the index column for `type_name`: an `Equal`, a `Range`,
-    /// an `IN` list, or an `OR` of equalities and `IN` lists on one attribute. Yields
+    /// Answer an EDGE query from the native index columns for `type_name`
+    /// ([`FalkorDbIndex::query_column`]). Yields
     /// `(src, dst, edge_id)`, with endpoints recovered from the graph's `edge_id → (src, dst)`
     /// reverse index (`endpoints_for_edge`), like RediSearch's edge read (which instead reads them
     /// from its 24-byte key). The iterator owns what it reads rather than borrowing `self`, because
     /// the edge scan op only holds a temporary graph borrow. Three-way answer as for nodes:
     /// `Ok(rows)`, `Err(scan_filter)` (still building — scan), `None` (not servable).
-    #[cfg(feature = "index-falkordb")]
-    pub fn query_index_numeric_edges(
+    pub fn query_index_edges(
         &self,
-        type_name: &Arc<String>,
+        type_name: &ArcStr,
         query: &IndexQuery<Value>,
     ) -> Option<Result<impl Iterator<Item = (NodeId, NodeId, RelationshipId)> + use<>, ScanFilter>>
     {
         let answer =
             self.falkordb_index
-                .query_numeric(EntityType::Relationship, type_name, query)?;
+                .query_column(EntityType::Relationship, type_name, query)?;
         // Own the reverse index rather than borrowing `self`, so the iterator stays lazy: the
         // signature is `+ use<>` (captures no lifetime), which is why this used to `collect()`
         // into a Vec. `edge_endpoints` is an `Arc`, so cloning is a refcount bump, and `get` is
@@ -4233,64 +4194,51 @@ impl Graph {
         }))
     }
 
-    /// Whether the scan standing in for a column still building keeps node `id`: whether its value
-    /// of `attr` matches `scan_filter`, so the built column would answer the query with it. `attr`
-    /// is the filter's attribute as [`Self::get_node_attribute_id`] resolves it, once per scan
-    /// rather than once per node. Reads the committed value, which is the one the column indexes.
-    #[cfg(feature = "index-falkordb")]
+    /// Whether the scan standing in for columns still building keeps node `id`: whether its values
+    /// match `scan_filter`, so the built columns would answer the query with it. `scan_filter`'s
+    /// attributes are resolved by [`Self::get_node_attribute_id`] ([`ScanFilter::resolve`]), once
+    /// per scan rather than once per node. Reads the committed values, which are the ones the
+    /// columns index.
     #[must_use]
     pub fn node_matches(
         &self,
         id: NodeId,
-        attr: u16,
-        scan_filter: &ScanFilter,
+        scan_filter: &ScanFilter<u16>,
     ) -> bool {
-        self.get_node_attribute_by_idx(id, attr)
-            .is_some_and(|value| scan_filter.matches(&value))
+        scan_filter.matches(|&attr| self.get_node_attribute_by_idx(id, attr))
     }
 
-    /// [`Self::node_matches`] for relationship `id`, with `attr` resolved by
+    /// [`Self::node_matches`] for relationship `id`, with `scan_filter`'s attributes resolved by
     /// [`Self::get_relationship_attribute_id`].
-    #[cfg(feature = "index-falkordb")]
     #[must_use]
     pub fn relationship_matches(
         &self,
         id: RelationshipId,
-        attr: u16,
-        scan_filter: &ScanFilter,
+        scan_filter: &ScanFilter<u16>,
     ) -> bool {
-        self.get_relationship_attribute_by_idx(id, attr)
-            .is_some_and(|value| scan_filter.matches(&value))
+        scan_filter.matches(|&attr| self.get_relationship_attribute_by_idx(id, attr))
     }
 
+    /// The relationship counterpart of [`Self::is_indexed`].
     #[must_use]
     pub fn is_edge_indexed(
         &self,
-        label: &Arc<String>,
-        field: &Arc<String>,
+        label: &ArcStr,
+        field: &ArcStr,
         index_type: &IndexType,
     ) -> bool {
+        if *index_type == IndexType::Range {
+            return self
+                .falkordb_index
+                .is_ready(EntityType::Relationship, label, field);
+        }
         self.edge_indexer.is_label_indexed(label, field, index_type)
-    }
-
-    pub fn get_indexed_edges(
-        &self,
-        label: &Arc<String>,
-        query: IndexQuery<Value>,
-    ) -> impl Iterator<Item = (NodeId, NodeId, RelationshipId)> + use<> {
-        // Edge index documents carry `(src, dst, edge_id)` in their
-        // 24-byte key (set by `Document::new_edge`), so the result
-        // iterator materializes endpoints directly — no relationship
-        // tensor scan. Matches FalkorDB C's `EdgeIndexKey` layout.
-        self.edge_indexer
-            .query_edges(label, query)
-            .map(|(src, dst, eid)| (NodeId(src), NodeId(dst), RelationshipId(eid)))
     }
 
     /// Get all edges of a given type (fallback when index can't be utilized).
     pub fn get_all_edges(
         &self,
-        label: &Arc<String>,
+        label: &ArcStr,
     ) -> Vec<(NodeId, NodeId, RelationshipId)> {
         self.get_relationship_matrix(label)
             .map_or_else(std::vec::Vec::new, |tensor| {
@@ -4303,7 +4251,7 @@ impl Graph {
 
     pub fn fulltext_query_nodes(
         &self,
-        label: &Arc<String>,
+        label: &ArcStr,
         query: &str,
     ) -> Result<impl Iterator<Item = (NodeId, f64)> + use<>, String> {
         self.node_indexer
@@ -4318,7 +4266,7 @@ impl Graph {
     /// `Document::new_edge`.
     pub fn fulltext_query_edges(
         &self,
-        label: &Arc<String>,
+        label: &ArcStr,
         query: &str,
     ) -> Result<impl Iterator<Item = (NodeId, NodeId, RelationshipId, f64)> + use<>, String> {
         self.edge_indexer
@@ -4342,12 +4290,19 @@ impl Graph {
     /// `Vec` so the caller can drop the graph borrow before iterating.
     pub fn vector_query_nodes(
         &self,
-        label: &Arc<String>,
+        label: &ArcStr,
         field: &str,
         vector: Arc<thin_vec::ThinVec<f32>>,
         k: usize,
     ) -> Result<impl Iterator<Item = (NodeId, f64)> + use<>, String> {
-        let attr = Arc::new(field.to_string());
+        // Like C, refuse to answer from a half-built index (#3382). C reports
+        // its generic "Invalid arguments for procedure"; this names the cause.
+        if !self.node_indexer.is_operational(label) {
+            return Err(format!(
+                "The vector index on '{label}' is under construction"
+            ));
+        }
+        let attr = ArcStr::from(field);
         if let Some(expected) = self.node_indexer.get_vector_dimension(label, &attr)
             && expected as usize != vector.len()
         {
@@ -4402,12 +4357,19 @@ impl Graph {
     /// [`vector_query_nodes`] for why.
     pub fn vector_query_edges(
         &self,
-        label: &Arc<String>,
+        label: &ArcStr,
         field: &str,
         vector: Arc<thin_vec::ThinVec<f32>>,
         k: usize,
     ) -> Result<impl Iterator<Item = (NodeId, NodeId, RelationshipId, f64)> + use<>, String> {
-        let attr = Arc::new(field.to_string());
+        // Like C, refuse to answer from a half-built index (#3382). C reports
+        // its generic "Invalid arguments for procedure"; this names the cause.
+        if !self.edge_indexer.is_operational(label) {
+            return Err(format!(
+                "The vector index on '{label}' is under construction"
+            ));
+        }
+        let attr = ArcStr::from(field);
         if let Some(expected) = self.edge_indexer.get_vector_dimension(label, &attr)
             && expected as usize != vector.len()
         {
@@ -4457,13 +4419,72 @@ impl Graph {
         let mut infos = self.node_indexer.index_info();
         for info in &mut infos {
             info.entity_type = String::from("NODE");
+            self.add_native_build(EntityType::Node, info);
         }
         let mut edge_infos = self.edge_indexer.index_info();
         for info in &mut edge_infos {
             info.entity_type = String::from("RELATIONSHIP");
+            self.add_native_build(EntityType::Relationship, info);
         }
         infos.extend(edge_infos);
         infos
+    }
+
+    /// `info`'s label is under construction while any of its Range
+    /// attributes' native columns is `Building` in this version: each such column counts as
+    /// pending. The progress shown is the label's build as a whole, out of the label's or type's
+    /// entities, as C shows it: the least any of those columns has read, or what RediSearch has
+    /// populated of another of the label's fields (a fulltext or vector one) if that is less. The
+    /// label's or type's entities are counted once, and only while one of its columns builds.
+    fn add_native_build(
+        &self,
+        entity: EntityType,
+        info: &mut IndexInfo,
+    ) {
+        let mut building: Option<(i32, u64)> = None;
+        for attr in &info.field_order {
+            let range = info
+                .fields
+                .get(attr)
+                .is_some_and(|fields| fields.iter().any(|f| f.ty == IndexType::Range));
+            if range
+                && let Some(read) = self.falkordb_index.building_read(entity, &info.label, attr)
+            {
+                building = Some(
+                    building.map_or((1, read), |(columns, least)| (columns + 1, least.min(read))),
+                );
+            }
+        }
+        let Some((columns, least)) = building else {
+            return;
+        };
+        let total = self.native_build_total(entity, &info.label);
+        let done = least.min(total);
+        // RediSearch reports what it has populated while it has a field pending.
+        info.progress = if info.pending > 0 {
+            done.min(info.progress)
+        } else {
+            done
+        };
+        info.pending += columns;
+        info.total = total;
+    }
+
+    /// The entities of `label`, or of relationship type `label`: what a build's progress is out of.
+    fn native_build_total(
+        &self,
+        entity: EntityType,
+        label: &ArcStr,
+    ) -> u64 {
+        match entity {
+            EntityType::Node => self.get_label_matrix(label).map_or(
+                0,
+                super::graphblas::versioned_matrix::VersionedMatrix::nvals,
+            ),
+            EntityType::Relationship => self
+                .get_relationship_matrix(label)
+                .map_or(0, super::graphblas::tensor::Tensor::edge_count),
+        }
     }
 
     // ── Constraint management ─────────────────────────────────────────
@@ -4490,8 +4511,8 @@ impl Graph {
         &mut self,
         ct: ConstraintType,
         entity_type: EntityType,
-        label: &Arc<String>,
-        properties: &[Arc<String>],
+        label: &ArcStr,
+        properties: &[ArcStr],
     ) -> Result<bool, String> {
         if ct == ConstraintType::Unique
             && !self.has_supporting_index(&entity_type, label, properties)
@@ -4560,8 +4581,8 @@ impl Graph {
         &mut self,
         ct: ConstraintType,
         entity_type: EntityType,
-        label: &Arc<String>,
-        properties: &[Arc<String>],
+        label: &ArcStr,
+        properties: &[ArcStr],
         status: ConstraintStatus,
     ) {
         if let Some(existing) = self.constraints.iter_mut().find(|c| {
@@ -4680,7 +4701,6 @@ impl Graph {
                         }
                     }
                 }
-                true
             }
             EntityType::Relationship => {
                 let Some(tensor) = self.get_relationship_matrix(&constraint.label) else {
@@ -4696,9 +4716,9 @@ impl Graph {
                         }
                     }
                 }
-                true
             }
         }
+        true
     }
 
     fn validate_unique_constraint(
@@ -4724,7 +4744,6 @@ impl Graph {
                         return false;
                     }
                 }
-                true
             }
             EntityType::Relationship => {
                 let Some(tensor) = self.get_relationship_matrix(&constraint.label) else {
@@ -4744,9 +4763,9 @@ impl Graph {
                         return false;
                     }
                 }
-                true
             }
         }
+        true
     }
 
     /// Build the composite unique-constraint key for `properties`.
@@ -4758,8 +4777,8 @@ impl Graph {
     /// constraint" and skip it.
     #[must_use]
     pub fn build_composite_key(
-        properties: &[Arc<String>],
-        mut get: impl FnMut(&Arc<String>) -> Option<Value>,
+        properties: &[ArcStr],
+        mut get: impl FnMut(&ArcStr) -> Option<Value>,
     ) -> Vec<u8> {
         let mut key = Vec::new();
         for prop in properties {
@@ -4780,7 +4799,7 @@ impl Graph {
         ct: &ConstraintType,
         entity_type: &EntityType,
         label: &str,
-        properties: &[Arc<String>],
+        properties: &[ArcStr],
     ) -> Result<(), String> {
         let idx = self
             .constraints
@@ -4801,8 +4820,8 @@ impl Graph {
     pub fn has_supporting_index(
         &self,
         entity_type: &EntityType,
-        label: &Arc<String>,
-        properties: &[Arc<String>],
+        label: &ArcStr,
+        properties: &[ArcStr],
     ) -> bool {
         let indexer = match entity_type {
             EntityType::Node => &self.node_indexer,
@@ -4820,8 +4839,8 @@ impl Graph {
     pub fn constraint_depends_on_index(
         &self,
         entity_type: &EntityType,
-        label: &Arc<String>,
-        attr: &Arc<String>,
+        label: &ArcStr,
+        attr: &ArcStr,
         index_type: &IndexType,
     ) -> bool {
         // Only Range indexes support UNIQUE constraints
@@ -4841,16 +4860,12 @@ impl Graph {
         self.edge_indexer.cancel();
     }
 
-    /// Takes `&self` (not `&mut self`): it only publishes the graph
-    /// reference into the node/edge indexers' own `Mutex`-guarded fields,
-    /// via `Indexer::set_graph`. This lets `MvccGraph::commit()` call it
-    /// through an immutable borrow of the graph, so the background index
-    /// population thread's own immutable borrows of the same
-    /// `AtomicRefCell<Graph>` are never blocked by (or racing against) a
-    /// concurrent mutable borrow here -- see `MvccGraph::commit()`.
+    /// Hand the published version `graph` (which is `self`) to the node and
+    /// edge indexers, for background population to read. Called by
+    /// `MvccGraph::commit` once it published `graph`.
     pub fn set_indexer_graph(
         &self,
-        graph: Arc<AtomicRefCell<Self>>,
+        graph: Arc<Self>,
     ) {
         self.node_indexer.set_graph(graph.clone());
         self.edge_indexer.set_graph(graph);
@@ -4862,7 +4877,7 @@ impl Graph {
     #[must_use]
     pub fn build_adjacency_matrix(
         &self,
-        rel_types: &[Arc<String>],
+        rel_types: &[ArcStr],
     ) -> Matrix<bool> {
         if rel_types.is_empty() {
             self.adjacancy_matrix.extract()
@@ -4890,7 +4905,7 @@ impl Graph {
     #[must_use]
     pub fn build_symmetric_adjacency_matrix(
         &self,
-        rel_types: &[Arc<String>],
+        rel_types: &[ArcStr],
     ) -> Matrix<bool> {
         let a = self.build_adjacency_matrix(rel_types);
         let at = a.transpose();
@@ -4940,16 +4955,15 @@ impl Graph {
             self.node_attrs.structural_memory_usage() + self.node_ids.recycled().serialized_size();
 
         // --- edge block storage ---
-        // Mirrors the node side: the matrix recording each edge's existence and
-        // type, plus the graph-wide edge_id → endpoint reverse index (one slot
-        // per edge id, 4, 6, 8 or 16 bytes wide depending on the tier).
-        let edge_block_storage_sz: usize = self.relationship_type_matrix.memory_usage()
-            + self.relationship_attrs.structural_memory_usage()
+        // Mirrors the node side, plus the graph-wide edge_id → (endpoints, type)
+        // reverse index: per edge id, a 4/6/8/16-byte endpoint slot depending on
+        // the tier and a 2-byte type id.
+        let edge_block_storage_sz: usize = self.relationship_attrs.structural_memory_usage()
             + self.relationship_ids.recycled().serialized_size()
             + self.edge_endpoints.memory_usage();
 
         // --- node attributes by label (sampling) ---
-        let mut node_attr_by_label: Vec<(Arc<String>, usize)> = Vec::new();
+        let mut node_attr_by_label: Vec<(ArcStr, usize)> = Vec::new();
 
         // Track processed node IDs (deduplicated) so that multi-label nodes are
         // counted once, under their first (lowest-index) label — matching the C
@@ -4963,7 +4977,7 @@ impl Graph {
         let mut seen = vec![false; self.node_cap() as usize];
         let mut total_labeled: u64 = 0;
 
-        for (label_idx, label_name) in self.node_labels.iter().enumerate() {
+        for (label_idx, label_name) in self.schema.labels.iter().enumerate() {
             let label_matrix = &self.labels_matices[label_idx];
             let total_for_label = label_matrix.nvals();
             if total_for_label == 0 {
@@ -5027,8 +5041,8 @@ impl Graph {
         };
 
         // --- edge attributes by type (sampling) ---
-        let mut edge_attr_by_type: Vec<(Arc<String>, usize)> = Vec::new();
-        for (type_idx, type_name) in self.relationship_types.iter().enumerate() {
+        let mut edge_attr_by_type: Vec<(ArcStr, usize)> = Vec::new();
+        for (type_idx, type_name) in self.schema.relationship_types.iter().enumerate() {
             let tensor = &self.relationship_matrices[type_idx];
             let total_for_type = tensor.edge_count();
             if total_for_type == 0 {
@@ -5055,7 +5069,11 @@ impl Graph {
         }
 
         // --- indices ---
+        // RediSearch's own estimate, as C reports it. The native columns hold the Range fields
+        // and RediSearch the rest, so both count: this version's pages, including those it shares
+        // with another version.
         let indices_sz = self.node_indexer.memory_usage() + self.edge_indexer.memory_usage();
+        let indices_sz = indices_sz + self.falkordb_index.memory_usage();
 
         MemoryUsageReport {
             label_matrices_sz,
@@ -5135,14 +5153,14 @@ impl Graph {
 
     /// Get node attribute names.
     #[must_use]
-    pub fn get_node_attribute_names(&self) -> Vec<Arc<String>> {
-        self.attrs_name.iter().cloned().collect()
+    pub fn get_node_attribute_names(&self) -> Vec<ArcStr> {
+        self.schema.property_keys.iter().cloned().collect()
     }
 
     /// Get relationship attribute names.
     #[must_use]
-    pub fn get_relationship_attribute_names(&self) -> Vec<Arc<String>> {
-        self.attrs_name.iter().cloned().collect()
+    pub fn get_relationship_attribute_names(&self) -> Vec<ArcStr> {
+        self.schema.property_keys.iter().cloned().collect()
     }
 
     /// Register a node attribute name (get-or-create). Used by effect
@@ -5151,9 +5169,9 @@ impl Graph {
         &mut self,
         name: &str,
     ) {
-        let arc = Arc::new(name.to_string());
-        if self.attrs_name.get_index_of(&arc).is_none() {
-            self.attrs_name.insert(arc);
+        let arc = ArcStr::from(name);
+        if self.schema.property_keys.get_index_of(&arc).is_none() {
+            self.schema.property_keys.insert(&arc);
         }
     }
 
@@ -5167,7 +5185,7 @@ impl Graph {
         // are kept because the effects wire still carries an ATTR_NODE/ATTR_REL
         // discriminator, which is vestigial from here on and is removed with the
         // `EFFECTS_VERSION` bump in #2419.
-        self.attrs_name.insert(Arc::new(name.to_string()));
+        self.schema.property_keys.insert(&ArcStr::from(name));
     }
 
     /// The graph's attribute names, in id order — index *is* the id.
@@ -5175,12 +5193,12 @@ impl Graph {
     /// Was a node ∪ relationship union over two dictionaries; with one dictionary it is
     /// simply that dictionary's contents, and the RDB's flat table is the same list.
     #[must_use]
-    pub fn build_global_attrs(&self) -> Vec<Arc<String>> {
-        self.attrs_name.iter().cloned().collect()
+    pub fn build_global_attrs(&self) -> Vec<ArcStr> {
+        self.schema.property_keys.iter().cloned().collect()
     }
 
     /// [`Self::indexer_prepare`] of the first `Building` column. For tests of one column.
-    #[cfg(all(test, feature = "index-falkordb"))]
+    #[cfg(test)]
     pub(crate) fn index_next_batch(
         &mut self,
         entities: usize,
@@ -5198,7 +5216,6 @@ impl Graph {
 /// ([`FalkorDbIndex`]'s CCH methods), so they share its feature gate. What needs the graph
 /// (building a hierarchy) is done here, from `&self`, before the result is handed to the
 /// index.
-#[cfg(feature = "index-falkordb")]
 impl Graph {
     /// Build a CCH index for `def` and hold it on this version of the graph. Synchronous:
     /// unlike the RediSearch indexes there is no background population pass.
@@ -5269,8 +5286,8 @@ mod attr_id_space_tests {
     use super::super::graphblas::test_init::ensure_init;
     use super::*;
 
-    fn attr(s: &str) -> Arc<String> {
-        Arc::new(s.to_string())
+    fn attr(s: &str) -> ArcStr {
+        ArcStr::from(s)
     }
 
     /// A name has one id, whichever kind of entity introduced it.
@@ -5333,7 +5350,7 @@ mod attr_id_space_tests {
         // same name in the list a replica is seeded from. Split numbering broke exactly
         // this — `since` was relationship-local 0, and position 0 of the list is `a`.
         assert_eq!(
-            list.get(since as usize).map(|s| s.as_str()),
+            list.get(since as usize).map(arcstr::ArcStr::as_str),
             Some("since"),
             "the id put on the wire does not index its own name in the RDB list"
         );
@@ -5356,7 +5373,7 @@ mod composite_key_tests {
         props: &[&str],
         present: &[(&str, Value)],
     ) -> Vec<u8> {
-        let props: Vec<Arc<String>> = props.iter().map(|p| Arc::new((*p).to_string())).collect();
+        let props: Vec<ArcStr> = props.iter().map(|p| ArcStr::from(*p)).collect();
         Graph::build_composite_key(&props, |p| {
             present
                 .iter()
@@ -5369,7 +5386,7 @@ mod composite_key_tests {
     #[test]
     fn complete_key_is_built_and_discriminates() {
         let a = key(&["a", "b"], &[("a", Value::Int(1)), ("b", Value::Int(2))]);
-        assert!(!a.is_empty());
+        assert_ne!(a, [] as [u8; 0]);
         assert_eq!(
             a,
             key(&["a", "b"], &[("a", Value::Int(1)), ("b", Value::Int(2))])
@@ -5384,26 +5401,32 @@ mod composite_key_tests {
     /// is vacuously unique — regardless of which component it is.
     #[test]
     fn any_null_component_yields_empty_key() {
-        assert!(key(&["a", "b"], &[("a", Value::Int(1))]).is_empty());
-        assert!(key(&["a", "b"], &[("b", Value::Int(2))]).is_empty());
-        assert!(key(&["a", "b"], &[]).is_empty());
-        assert!(key(&["a", "b"], &[("a", Value::Int(1)), ("b", Value::Null)]).is_empty());
-        assert!(key(&["a", "b"], &[("a", Value::Null), ("b", Value::Int(2))]).is_empty());
-        assert!(
+        assert_eq!(key(&["a", "b"], &[("a", Value::Int(1))]), [] as [u8; 0]);
+        assert_eq!(key(&["a", "b"], &[("b", Value::Int(2))]), [] as [u8; 0]);
+        assert_eq!(key(&["a", "b"], &[]), [] as [u8; 0]);
+        assert_eq!(
+            key(&["a", "b"], &[("a", Value::Int(1)), ("b", Value::Null)]),
+            [] as [u8; 0]
+        );
+        assert_eq!(
+            key(&["a", "b"], &[("a", Value::Null), ("b", Value::Int(2))]),
+            [] as [u8; 0]
+        );
+        assert_eq!(
             key(
                 &["a", "b", "c"],
                 &[("a", Value::Int(1)), ("c", Value::Int(3))]
-            )
-            .is_empty()
+            ),
+            [] as [u8; 0]
         );
     }
 
     /// For a single property ALL and ANY coincide, so behaviour is unchanged.
     #[test]
     fn single_property_is_unaffected() {
-        assert!(!key(&["a"], &[("a", Value::Int(1))]).is_empty());
-        assert!(key(&["a"], &[]).is_empty());
-        assert!(key(&["a"], &[("a", Value::Null)]).is_empty());
+        assert_ne!(key(&["a"], &[("a", Value::Int(1))]), [] as [u8; 0]);
+        assert_eq!(key(&["a"], &[]), [] as [u8; 0]);
+        assert_eq!(key(&["a"], &[("a", Value::Null)]), [] as [u8; 0]);
     }
 }
 
@@ -5434,7 +5457,7 @@ mod reservation_tests {
     impl Query {
         /// Opening a query opens the graph's batch, exactly as `Commit` does.
         fn new(g: &mut Graph) -> Self {
-            g.open_id_batches().expect("a consistent space");
+            g.begin_query_ids();
             Self {
                 created: RoaringTreemap::new(),
                 cancelled: RoaringTreemap::new(),
@@ -5443,7 +5466,7 @@ mod reservation_tests {
 
         fn reserve(
             &mut self,
-            g: &mut Graph,
+            g: &Graph,
             n: usize,
         ) -> Vec<u64> {
             let before = &self.created | &self.cancelled;
@@ -5547,7 +5570,7 @@ mod reservation_tests {
 
         let mut all = Vec::new();
         for _ in 0..5 {
-            all.extend(q.reserve(&mut g, 1024));
+            all.extend(q.reserve(&g, 1024));
         }
 
         assert_eq!(all, (0..5120).collect::<Vec<_>>(), "dense and in order");
@@ -5560,14 +5583,14 @@ mod reservation_tests {
     fn reclaims_from_the_bin_before_allocating_fresh() {
         let mut g = graph();
         let mut q = Query::new(&mut g);
-        q.reserve(&mut g, 10);
+        q.reserve(&g, 10);
         q.commit(&mut g);
         delete(&mut g, &[2, 5, 7]);
 
         let mut q = Query::new(&mut g);
-        assert_eq!(q.reserve(&mut g, 2), vec![2, 5]);
-        assert_eq!(q.reserve(&mut g, 1), vec![7], "then the last freed id");
-        assert_eq!(q.reserve(&mut g, 2), vec![10, 11], "then fresh");
+        assert_eq!(q.reserve(&g, 2), vec![2, 5]);
+        assert_eq!(q.reserve(&g, 1), vec![7], "then the last freed id");
+        assert_eq!(q.reserve(&g, 2), vec![10, 11], "then fresh");
         q.commit(&mut g);
         assert_dense(&g, 12);
     }
@@ -5579,14 +5602,14 @@ mod reservation_tests {
     fn one_batch_spanning_the_bin_and_fresh_ids() {
         let mut g = graph();
         let mut q = Query::new(&mut g);
-        q.reserve(&mut g, 10);
+        q.reserve(&g, 10);
         q.commit(&mut g);
         delete(&mut g, &[3]);
 
         // 9 live (0..10 minus 3), one in the bin, so 10 ids handed out.
         let mut q = Query::new(&mut g);
         assert_eq!(
-            q.reserve(&mut g, 3),
+            q.reserve(&g, 3),
             vec![3, 10, 11],
             "the freed id, then above the boundary"
         );
@@ -5601,7 +5624,7 @@ mod reservation_tests {
     fn a_cancelled_reservation_returns_to_the_bin() {
         let mut g = graph();
         let mut q = Query::new(&mut g);
-        let ids = q.reserve(&mut g, 2);
+        let ids = q.reserve(&g, 2);
         assert_eq!(ids, vec![0, 1]);
         q.cancel(&mut g, 1);
         q.commit(&mut g);
@@ -5613,7 +5636,7 @@ mod reservation_tests {
         // A *later* query does hand it back out — by then it is a different
         // effects buffer, where recreating a recycled id is ordinary.
         let mut q = Query::new(&mut g);
-        assert_eq!(q.reserve(&mut g, 1), vec![1]);
+        assert_eq!(q.reserve(&g, 1), vec![1]);
         q.commit(&mut g);
         assert_dense(&g, 2);
     }
@@ -5624,7 +5647,7 @@ mod reservation_tests {
     fn reserving_after_a_cancellation_in_the_same_query() {
         let mut g = graph();
         let mut q = Query::new(&mut g);
-        q.reserve(&mut g, 3);
+        q.reserve(&g, 3);
         q.cancel(&mut g, 1);
 
         // Id 1 is back in the bin, but this query has already had it, so it is
@@ -5632,7 +5655,7 @@ mod reservation_tests {
         // put the same id in two records of one effects buffer: the cancelled
         // node's own create/delete pair, and the real create that reused it.
         // A replica refuses that buffer as `AlreadyLive`, measured.
-        let next = q.reserve(&mut g, 2);
+        let next = q.reserve(&g, 2);
         assert_eq!(next, vec![3, 4], "not 1 again, even though it is free");
         q.commit(&mut g);
 
@@ -5647,10 +5670,10 @@ mod reservation_tests {
     fn relationship_ids_reclaim_then_allocate_fresh() {
         let mut g = graph();
         let mut q = Query::new(&mut g);
-        q.reserve(&mut g, 4);
+        q.reserve(&g, 4);
         q.commit(&mut g);
 
-        let type_name = Arc::new("R".to_owned());
+        let type_name = ArcStr::from("R");
         let ids = g
             .relationship_id_space()
             .reserve(3, &RoaringTreemap::new())
@@ -5667,6 +5690,7 @@ mod reservation_tests {
         // One in the bin, two live, so three ids handed out.
         // A fresh batch, so nothing is outstanding: the first one committed.
         g.open_id_batches().expect("a consistent space");
+        g.end_id_quarantine();
         let ids = g
             .relationship_id_space()
             .reserve(2, &RoaringTreemap::new())
@@ -5688,7 +5712,7 @@ mod reservation_tests {
     fn bulk_relationship_create_refuses_slices_that_disagree() {
         let mut g = graph();
         g.open_id_batches().expect("a consistent space");
-        let type_name = Arc::new("R".to_owned());
+        let type_name = ArcStr::from("R");
 
         let duplicated = g
             .create_relationships_bulk(&type_name, &[0, 0], &[1, 1], &[0, 0])
@@ -5717,19 +5741,15 @@ mod reservation_tests {
     fn outstanding_covers_ids_reclaimed_by_an_earlier_batch() {
         let mut g = graph();
         let mut q = Query::new(&mut g);
-        q.reserve(&mut g, 8);
+        q.reserve(&g, 8);
         q.commit(&mut g);
         delete(&mut g, &[0, 1, 2, 3, 4, 5]);
 
         let mut q = Query::new(&mut g);
-        assert_eq!(q.reserve(&mut g, 2), vec![0, 1]);
-        assert_eq!(q.reserve(&mut g, 2), vec![2, 3], "not 0 and 1 again");
-        assert_eq!(q.reserve(&mut g, 2), vec![4, 5]);
-        assert_eq!(
-            q.reserve(&mut g, 2),
-            vec![8, 9],
-            "bin exhausted, then fresh"
-        );
+        assert_eq!(q.reserve(&g, 2), vec![0, 1]);
+        assert_eq!(q.reserve(&g, 2), vec![2, 3], "not 0 and 1 again");
+        assert_eq!(q.reserve(&g, 2), vec![4, 5]);
+        assert_eq!(q.reserve(&g, 2), vec![8, 9], "bin exhausted, then fresh");
         q.commit(&mut g);
         assert_dense(&g, 10);
     }
@@ -5762,13 +5782,8 @@ mod adjacency_cascade_tests {
                 .relationship_id_space()
                 .reserve(1, &RoaringTreemap::new())
                 .unwrap()[0];
-            g.create_relationships_bulk(
-                &Arc::new(type_name.to_string()),
-                &[src],
-                &[dst],
-                &[rel_id],
-            )
-            .unwrap();
+            g.create_relationships_bulk(&ArcStr::from(type_name), &[src], &[dst], &[rel_id])
+                .unwrap();
         }
         g
     }
@@ -5884,7 +5899,7 @@ mod adjacency_cascade_tests {
 
         // And deleting both endpoints clears it, S edge included.
         delete_nodes_cascade(&mut g, &[0, 1]);
-        assert!(adjacency_entries(&g).is_empty());
+        assert_eq!(adjacency_entries(&g), [] as [(u64, u64); 0]);
     }
 }
 
@@ -5913,7 +5928,7 @@ mod relationship_liveness_tests {
             .reserve(pairs.len(), &RoaringTreemap::new())
             .expect("reserved");
         let (src, dst): (Vec<u64>, Vec<u64>) = pairs.iter().copied().unzip();
-        g.create_relationships_bulk(&Arc::new(ty.to_owned()), &src, &dst, &ids)
+        g.create_relationships_bulk(&ArcStr::from(ty), &src, &dst, &ids)
             .expect("created");
     }
 
@@ -6054,13 +6069,13 @@ mod grow_cap_tests {
     }
 }
 
-#[cfg(all(test, feature = "index-falkordb"))]
+#[cfg(test)]
 mod falkordb_index_tests;
 
 #[cfg(test)]
 mod restore_tests {
     use super::*;
-    use crate::graph::graphblas::test_init::ensure_init;
+    use crate::graph::{graphblas::test_init::ensure_init, schema::NameList};
 
     /// A load must not shrink the matrices it decodes (#3246).
     ///
@@ -6071,10 +6086,10 @@ mod restore_tests {
     /// tensor shrink is where `me` kept the ids of pairs it cut off.
     #[test]
     fn restore_never_shrinks_the_saved_matrices() {
-        ensure_init();
         // Two nodes, saved by a server whose node_cap had grown to 40,960:
         // restore rounds two nodes up to one 16,384 chunk.
         const SAVED: u64 = 40_960;
+        ensure_init();
         let mut tensor = Tensor::new(SAVED, SAVED);
         tensor.set_all_from_slices(&[0, 0], &[1, 1], &[0, 1]);
         tensor.flush();
@@ -6087,12 +6102,11 @@ mod restore_tests {
             RoaringTreemap::new(),
             VersionedMatrix::<bool>::new(SAVED, SAVED),
             VersionedMatrix::<bool>::new(SAVED, 1),
-            VersionedMatrix::<bool>::new(0, 0),
             vec![VersionedMatrix::<bool>::new(SAVED, SAVED)],
             vec![tensor],
-            vec![Arc::new("L".to_string())],
-            vec![Arc::new("R".to_string())],
-            AttrNameMap::default(),
+            vec![ArcStr::from("L")],
+            vec![ArcStr::from("R")],
+            AttrNameMap::PropertyKeys(NameList::default()),
             AttributeStore::new(),
             AttributeStore::new(),
         );
@@ -6127,5 +6141,106 @@ mod restore_tests {
         let mut edges: Vec<_> = t.iter_edges().collect();
         edges.sort_unstable();
         assert_eq!(edges, vec![(0, 1, 0), (0, 1, 1)]);
+    }
+
+    /// Each list's writer extends its schema-hash chain, a version carries its own hash,
+    /// and an RDB load rebuilds the same value, so a restart or a full sync never
+    /// changes it (#3757).
+    #[test]
+    fn schema_hash_follows_the_name_lists() {
+        ensure_init();
+        let mut g = Graph::new(16, 16, 1, 0, "schema_hash");
+        assert_eq!(g.schema_hash(), 0, "an empty schema hashes to 0");
+
+        // Interleaved across the three lists, through every writer.
+        g.get_label_id_mut("Person");
+        g.get_or_create_node_attr_id(&ArcStr::from("name"));
+        g.get_type_id_mut("LIVES_IN");
+        g.get_label_id_mut("City");
+        g.add_rel_attribute_name("age");
+        // Names already interned extend nothing.
+        g.get_label_id_mut("Person");
+        g.get_type_id_mut("LIVES_IN");
+        g.add_node_attribute_name("name");
+        // The value `schema_hash::tests::golden_values` pins for these lists.
+        assert_eq!(g.schema_hash(), 17_300_287_264_737_141_393);
+
+        let mut next = g.new_version();
+        assert_eq!(next.schema_hash(), g.schema_hash());
+        next.get_label_id_mut("Extra");
+        assert_ne!(next.schema_hash(), g.schema_hash());
+        assert_eq!(
+            g.schema_hash(),
+            17_300_287_264_737_141_393,
+            "a later version's name changed an earlier version's hash"
+        );
+
+        let mut attrs = AttrNameMap::PropertyKeys(NameList::default());
+        for name in g.get_attrs() {
+            attrs.insert(name);
+        }
+        let restored = Graph::restore(
+            "schema_hash",
+            1,
+            0,
+            0,
+            RoaringTreemap::new(),
+            RoaringTreemap::new(),
+            VersionedMatrix::<bool>::new(16, 16),
+            VersionedMatrix::<bool>::new(16, 2),
+            vec![
+                VersionedMatrix::<bool>::new(16, 16),
+                VersionedMatrix::<bool>::new(16, 16),
+            ],
+            vec![Tensor::new(16, 16)],
+            g.get_labels().to_vec(),
+            g.get_types().to_vec(),
+            attrs,
+            AttributeStore::new(),
+            AttributeStore::new(),
+        );
+        assert_eq!(restored.schema_hash(), g.schema_hash());
+    }
+
+    /// Registering a type that is already there hands its id back and adds no tensor,
+    /// so no type's edges move to another type's id.
+    #[test]
+    fn registering_a_known_type_keeps_every_tensor_in_place() {
+        ensure_init();
+        let mut g = Graph::new(16, 16, 1, 0, "register_twice");
+        let r = ArcStr::from("R");
+        let s = ArcStr::from("S");
+        assert_eq!(g.register_relationship_type(&r), TypeId(0));
+        assert_eq!(g.register_relationship_type(&s), TypeId(1));
+        assert_eq!(g.register_relationship_type(&r), TypeId(0));
+        assert_eq!(g.get_types().len(), 2);
+        assert_eq!(g.relationship_matrices.len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod edge_type_slot_tests {
+    use super::{MAX_TYPE_ID, NodeOpError, edge_type_slot};
+
+    #[test]
+    fn type_ids_up_to_the_limit_fit_and_the_next_is_refused() {
+        assert_eq!(edge_type_slot(0), Some(0));
+        assert_eq!(edge_type_slot(MAX_TYPE_ID), Some(u16::MAX - 1));
+        assert_eq!(
+            edge_type_slot(MAX_TYPE_ID + 1),
+            None,
+            "u16::MAX is the empty marker"
+        );
+        assert_eq!(edge_type_slot(usize::MAX), None);
+    }
+
+    #[test]
+    fn the_refusal_names_the_type_and_the_limit() {
+        let e = NodeOpError::TooManyRelationshipTypes {
+            name: "R65536".into(),
+            max: MAX_TYPE_ID + 1,
+        };
+        let msg = e.to_string();
+        assert!(msg.contains("'R65536'") && msg.contains("65535"), "{msg}");
     }
 }

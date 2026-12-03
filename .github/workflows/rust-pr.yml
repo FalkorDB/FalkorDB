@@ -44,12 +44,26 @@ jobs:
       file_changed: ${{ steps.check.outputs.changed }}
       # One key for every per-run tag: `pr-<N>` on a pull request (byte-identical
       # to what this workflow produced before) and `mg-<sha>` in the queue. The
-      # runtime images are `rc-<ci_key>`, the toolchain is `<ci_key>`.
+      # runtime images are `rc-<ci_key>-<server>`, the toolchain is `<ci_key>`.
       ci_key: ${{ steps.key.outputs.ci_key }}
       # Resolved once, read everywhere. This expression used to be repeated at
       # eleven call sites; a missed one fails closed in the ugliest way — a PR
       # that mostly works.
       toolchain_tag: ${{ steps.toolchain.outputs.tag }}
+      # X.Y+1.0 in the merge queue of version branch X.Y, else empty: the release
+      # gate runs only when it is set (the `perf` and `perf-cov` jobs).
+      perf_below: ${{ steps.key.outputs.perf_below }}
+      # The browser the `full` images bundle, and what browser-check does with
+      # it (_image-leg.yml): a version branch X.Y bundles the released
+      # falkordb-browser:latest and blocks on a failure in its merge queue;
+      # anything else bundles :edge and only reports one, from main's queue. A
+      # pull request does not run the check.
+      browser_tag: ${{ steps.key.outputs.browser_tag }}
+      browser_check: ${{ steps.key.outputs.browser_check }}
+      # 'true' when the pull request (the queued one, under merge_group) comes
+      # from this repository: the release gate runs only for those, since its
+      # VM gets compute write access.
+      same_repo: ${{ steps.fork.outputs.same_repo }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -62,6 +76,8 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           PR_NUM: ${{ github.event.pull_request.number }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          QUEUE_BASE_REF: ${{ github.event.merge_group.base_ref }}
         run: |
           set -euo pipefail
           if [ "$EVENT" = "merge_group" ]; then
@@ -69,6 +85,24 @@ jobs:
           else
             echo "ci_key=pr-${PR_NUM}" >> "$GITHUB_OUTPUT"
           fi
+          # In the merge queue of version branch X.Y, the release gate's baseline
+          # is the newest release below X.Y+1.0: the newest X.Y.z, or the line
+          # before when X.Y has none yet. A pull request and main's queue get
+          # no gate.
+          queue_branch=${QUEUE_BASE_REF#refs/heads/}
+          if [[ $EVENT == merge_group && $queue_branch =~ ^([0-9]+)\.([0-9]+)$ ]]; then
+            echo "perf_below=${BASH_REMATCH[1]}.$((BASH_REMATCH[2] + 1)).0" >> "$GITHUB_OUTPUT"
+          fi
+          if [ "$EVENT" = merge_group ]; then base=$queue_branch; else base=$PR_BASE_REF; fi
+          if [[ $base =~ ^[0-9]+\.[0-9]+$ ]]; then
+            echo "browser_tag=latest" >> "$GITHUB_OUTPUT"
+            mode=block
+          else
+            echo "browser_tag=edge" >> "$GITHUB_OUTPUT"
+            mode=report
+          fi
+          if [ "$EVENT" != merge_group ]; then mode=off; fi
+          echo "browser_check=$mode" >> "$GITHUB_OUTPUT"
           cat "$GITHUB_OUTPUT"
 
       - name: Check if specific file changed
@@ -87,7 +121,7 @@ jobs:
         #     stack rebuilds the tag for this PR.
         run: |
           set -euo pipefail
-          PATTERN="^(build/Dockerfile|build/libomp\.sh|build/graphblas/.*|native-deps/.*|deps/native-deps\.lock|deps/(GraphBLAS|LAGraph|RediSearch)|\.gitmodules|\.dockerignore|\.github/workflows/build-toolchain\.yml)$"
+          PATTERN="^(build/Dockerfile|build/build-server\.sh|build/libomp\.sh|build/graphblas/.*|native-deps/.*|deps/native-deps\.lock|deps/(GraphBLAS|LAGraph|RediSearch)|\.gitmodules|\.dockerignore|\.github/workflows/build-toolchain\.yml)$"
           if [ "$EVENT" = "merge_group" ]; then
             RANGE="HEAD~1 HEAD"
           else
@@ -131,7 +165,15 @@ jobs:
       # absent under merge_group, so the queued pull request is resolved from
       # the ref — gh-readonly-queue/<base>/pr-<N>-<sha> — and its head repo
       # checked. Anything unresolvable fails closed.
+      #
+      # It also says whether the code under test comes only from this
+      # repository's pull requests (same_repo): the release gate runs it on a GCE
+      # VM with compute write access, so it runs only then. In a version branch's
+      # queue that means every pull request in the merge group, since a group
+      # holds the entries queued ahead of this one too; a pull request that
+      # cannot be looked up counts as a fork.
       - name: Refuse fork changes to build or CI infrastructure
+        id: fork
         if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
@@ -139,8 +181,11 @@ jobs:
           PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           REF: ${{ github.ref }}
           PATTERN: ${{ steps.check.outputs.pattern }}
+          PERF_BELOW: ${{ steps.key.outputs.perf_below }}
+          QUEUE_BASE_REF: ${{ github.event.merge_group.base_ref }}
         run: |
           set -euo pipefail
+          not_ours=""
           if [ "$EVENT" = "merge_group" ]; then
             N=$(printf '%s' "$REF" | sed -n 's|.*/pr-\([0-9]\+\)-[0-9a-f]*$|\1|p')
             if [ -z "$N" ]; then
@@ -151,6 +196,48 @@ jobs:
             if [ -z "$PR_HEAD_REPO" ]; then
               echo "::error::could not resolve the head repository of queued PR #${N}"
               exit 1
+            fi
+            if [ -n "$PERF_BELOW" ]; then
+              # The group's pull requests: one first-parent commit each between the
+              # base branch's tip and HEAD ("Merge pull request #N from ..." or a
+              # squash "... (#N)"). merge_group.base_sha will not do: it is the
+              # previous entry's head, so the range would hold this entry alone.
+              # Only first parents: a merged branch's own commits (cherry-picks)
+              # name other pull requests. A subject can match both forms (a squashed
+              # title that starts "Merge pull request #M", or a merged branch named
+              # "x(#M)"), and either number may be the one a fork wrote: every
+              # number it names is checked, so a spoof can only skip the gate.
+              base=${QUEUE_BASE_REF#refs/heads/}
+              merged='^Merge pull request #([0-9]+) '
+              squashed='\(#([0-9]+)\)$'
+              prs=""
+              if git fetch --no-tags --quiet origin "$base" \
+                && subjects=$(git log --first-parent --format=%s "origin/$base..HEAD"); then
+                while IFS= read -r subject; do
+                  named=""
+                  if [[ $subject =~ $merged ]]; then named="${BASH_REMATCH[1]}"; fi
+                  if [[ $subject =~ $squashed ]]; then named="$named ${BASH_REMATCH[1]}"; fi
+                  if [ -n "$named" ]; then
+                    prs="$prs $named"
+                  else
+                    not_ours="$not_ours (a commit naming no pull request: ${subject:0:60})"
+                  fi
+                done <<< "$subjects"
+              else
+                not_ours=" (the group's commits could not be listed)"
+              fi
+              for pr in $prs; do
+                repo=$(gh api "/repos/${GITHUB_REPOSITORY}/pulls/${pr}" --jq '.head.repo.full_name // empty') || repo=""
+                [ "$repo" = "$GITHUB_REPOSITORY" ] || not_ours="$not_ours #$pr"
+              done
+            fi
+          fi
+          if [ "$PR_HEAD_REPO" = "$GITHUB_REPOSITORY" ] && [ -z "$not_ours" ]; then
+            echo "same_repo=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "same_repo=false" >> "$GITHUB_OUTPUT"
+            if [ -n "$PERF_BELOW" ]; then
+              echo "::warning::The release gate (perf, perf-cov) does not run: not every pull request in this merge group is known to come from this repository:${not_ours:- #${N:-?}}. A maintainer takes a fork's branch over to have the gate run."
             fi
           fi
           if [ "$PR_HEAD_REPO" = "$GITHUB_REPOSITORY" ]; then
@@ -244,6 +331,9 @@ jobs:
       # The image vehicle only in the queue, and only from a branch that can
       # push. A fork pull request runs the artifact vehicle and nothing else.
       use_image: ${{ github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository }}
+      redis_leg: ${{ github.event_name == 'merge_group' || contains(github.event.pull_request.labels.*.name, 'ci-both-servers') }}
+      browser_tag: ${{ needs.check-files.outputs.browser_tag }}
+      browser_check: ${{ needs.check-files.outputs.browser_check }}
     secrets: inherit
 
   lint:
@@ -265,12 +355,15 @@ jobs:
       - name: Format
         run: cargo fmt --all --check
       - name: Lint
+        # The lint set (pedantic, nursery, cargo) is Cargo.toml's
+        # [workspace.lints]; -D warnings fails the job on any of them.
+        # --workspace, so graph's tests and build script are linted too.
         run: |
-          CXX=clang++-23 cargo clippy --all-targets
+          CXX=clang++-23 cargo clippy --workspace --all-targets -- -D warnings
       - name: Format (native-deps)
         run: cargo fmt --all --check --manifest-path native-deps/Cargo.toml
       - name: Lint (native-deps)
-        run: cargo clippy --all-targets --manifest-path native-deps/Cargo.toml
+        run: cargo clippy --all-targets --manifest-path native-deps/Cargo.toml -- -D warnings
       - name: deps/native-deps.lock is in step with the gitlinks
         # `lock --check` reads the gitlinks with `git ls-files`. This job runs in
         # a container whose user differs from the checkout's owner, so git refuses
@@ -278,38 +371,8 @@ jobs:
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           cargo run --locked --manifest-path native-deps/Cargo.toml -- lock --check
-  native-index:
-    # The native index (`index-falkordb`) is off by default, so `lint` and
-    # `coverage` never compile it: its unit tests and its lints run only here.
-    # The flow suites under the flag run in ci-pipeline's `nextgen-index-ledger`.
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    container: ${{ needs.check-files.outputs.toolchain_tag }}
-    needs:
-      - check-files
-      - docker
-    if: ${{ !cancelled() && (needs.docker.result == 'success' || needs.docker.result == 'skipped') }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: rustup default stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: "native-index"
-      - name: Lint
-        # Both packages by name: with none selected, clippy lints only the root
-        # package's targets, and graph's tests are where most of the index's
-        # code under the flag lives.
-        run: |
-          CXX=clang++-23 cargo clippy -p falkordb-rs -p graph --all-targets --features index-falkordb
-      - name: Unit tests
-        # The doctests link GraphBLAS's bundled zstd and the zstd-sys crate together, and
-        # both define the zstd error helpers: the same link flag `coverage` and `fuzz` pass.
-        env:
-          RUSTFLAGS: "-C link-arg=-Wl,--allow-multiple-definition"
-          RUSTDOCFLAGS: "-C link-arg=-Wl,--allow-multiple-definition"
-        run: cargo test -p graph --features index-falkordb
+      - name: Server pins agree across Dockerfiles
+        run: build/check-server-pins.sh
   coverage:
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -333,6 +396,8 @@ jobs:
         run: |
           RUSTFLAGS="-C instrument-coverage -C link-arg=-Wl,--allow-multiple-definition" cargo build
           RUSTDOCFLAGS="-C instrument-coverage -C link-arg=-Wl,--allow-multiple-definition" RUSTFLAGS="-C instrument-coverage -C link-arg=-Wl,--allow-multiple-definition" cargo test -p graph
+          # The root crate's own unit tests (src/), which `-p graph` skips.
+          RUSTFLAGS="-C instrument-coverage -C link-arg=-Wl,--allow-multiple-definition" cargo test -p falkordb-rs --lib
           # `cargo build` only produces libfalkordb.so's coverage map, which is
           # blind to code with no caller reachable from the cdylib (e.g.
           # graph/src/index/falkordb's cow_btree, not wired into the runtime
@@ -341,10 +406,10 @@ jobs:
           # anything) so llvm-cov can also credit coverage recorded by
           # test-only call paths, not just the shared library's. Cargo prints
           # "  Executable <target> (<path>)" to stderr for every test binary
-          # it builds (one per test target; today that's just the lib's own
+          # it builds (one per test target: graph's lib and the root crate's lib
           # unit tests) — no jq/python needed to find it.
           TEST_OBJECTS=""
-          for bin in $(RUSTFLAGS="-C instrument-coverage -C link-arg=-Wl,--allow-multiple-definition" cargo test -p graph --no-run 2>&1 | grep -w Executable | grep -oE 'target/debug/deps/[^)]+'); do
+          for bin in $( (RUSTFLAGS="-C instrument-coverage -C link-arg=-Wl,--allow-multiple-definition" cargo test -p graph --no-run && RUSTFLAGS="-C instrument-coverage -C link-arg=-Wl,--allow-multiple-definition" cargo test -p falkordb-rs --lib --no-run) 2>&1 | grep -w Executable | grep -oE 'target/debug/[^)]+'); do
             TEST_OBJECTS="$TEST_OBJECTS -object $bin"
           done
           echo "Additional coverage objects: $TEST_OBJECTS"
@@ -372,6 +437,18 @@ jobs:
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           flags: e2e-tck
+
+  # The macOS module, falkordb-macos-arm64v8.so: built natively, checked to
+  # stand alone, tested, and uploaded. In the merge queue, so every commit that
+  # lands on a trunk has one, and a release publishes that file instead of
+  # rebuilding it (#3893). A pull request runs it only when
+  # labelled `ci-macos` (read from the event, so push after adding the label).
+  macos:
+    if: ${{ github.event_name == 'merge_group' || contains(github.event.pull_request.labels.*.name, 'ci-macos') }}
+    uses: ./.github/workflows/_build-macos.yml
+    permissions:
+      contents: read
+
   fuzz:
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -448,6 +525,126 @@ jobs:
             echo "No fuzz artifacts found or directory is empty"           
           fi                                                                
 
+  # The release gate (#4004), in two parts, only in the merge queue of a version
+  # branch X.Y (a release is one pull request into X.Y that cherry-picks from
+  # main, and that pull request is the release candidate), after its CI suites
+  # passed. `perf`: the nightly flow (perf-nightly.yml, `nightly` mode: every
+  # registered check, gated, with the re-runs a night has) on the queue's image
+  # rc-mg-<sha>-valkey, against the newest release on that line. `perf-cov`
+  # (benchmark-cov.yml): callgrind instructions and allocated bytes of the same
+  # image against the same line. ci-gate requires both there and accepts
+  # `skipped` everywhere else: nothing runs on a pull request or on main's
+  # queue, and nothing at tagging.
+  #
+  # The queue's required-check timeout must cover this run's CI and the
+  # nightly together: about 60 minutes with the VM legs capped at 8. CI took
+  # 20 (run 45357512317) and perf-cov 15 beside the nightly; the 12 soak legs
+  # took 32 (run 45873165600), and pokec, ldbc and fuzz fit the same two
+  # waves (about 35, estimated from their legs' times). A confirming re-run
+  # adds about its scenario's length again. An admin sets it in the version
+  # branch's ruleset.
+  #
+  # The perf code lives only on main, so a version branch runs main's workflows
+  # (@main) and carries only these jobs and ci-gate's rule. An infrastructure
+  # error fails the gate too; "Re-run all jobs" clears it
+  # (tests/perf/vm/README.md says why not "failed").
+  #
+  # Only for a pull request from this repository: the gate runs the queued
+  # engine code on a GCE VM whose service account has compute write access. A
+  # fork's queued pull request skips both jobs, and ci-gate does not require them.
+  perf-cov:
+    needs: [check-files, ci-pipeline]
+    if: ${{ !cancelled() && needs.check-files.outputs.perf_below != '' && needs.check-files.outputs.same_repo == 'true' && needs.ci-pipeline.result == 'success' }}
+    permissions:
+      contents: read
+      # benchmark-cov's comment on the pull request
+      pull-requests: write
+      packages: write
+    # As `perf` below: `./` on main, @main in a version branch's copy.
+    uses: ./.github/workflows/benchmark-cov.yml
+    with:
+      candidate_image: ghcr.io/falkordb/falkordb-server:rc-${{ needs.check-files.outputs.ci_key }}-valkey
+      baseline_below: ${{ needs.check-files.outputs.perf_below }}
+
+  perf:
+    needs: [check-files, ci-pipeline]
+    if: ${{ !cancelled() && needs.check-files.outputs.perf_below != '' && needs.check-files.outputs.same_repo == 'true' && needs.ci-pipeline.result == 'success' }}
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    # Main holds the perf code, so main's copy names `./`. A version branch has
+    # none: its copy of this job (the backport) names
+    # FalkorDB/FalkorDB/.github/workflows/perf-nightly.yml@main instead.
+    uses: ./.github/workflows/perf-nightly.yml
+    with:
+      candidate_image: ghcr.io/falkordb/falkordb-server:rc-${{ needs.check-files.outputs.ci_key }}-valkey
+      baseline_below: ${{ needs.check-files.outputs.perf_below }}
+      mode: nightly
+      # the release gate's rule: block only what the candidate introduced (#4065)
+      gate: true
+    secrets: inherit
+
+  # One Chat line per merge-queue run in which the bundled browser failed: the
+  # image legs' browser-check cells (_image-leg.yml) each record a result.
+  # Deliberately not one of ci-gate's needs, so reporting can never block a
+  # merge; a version branch's failure blocks through its image leg instead.
+  browser-report:
+    needs: [check-files, ci-pipeline]
+    if: ${{ !cancelled() && needs.check-files.outputs.browser_check != 'off' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: build
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          pattern: browser-check-*
+          path: ${{ runner.temp }}/results
+          merge-multiple: true
+
+      - name: Post the failures to Chat
+        env:
+          PERF_CHAT_WEBHOOK: ${{ secrets.PERF_CHAT_WEBHOOK }}
+          MODE: ${{ needs.check-files.outputs.browser_check }}
+          BROWSER_TAG: ${{ needs.check-files.outputs.browser_tag }}
+          BRANCH: ${{ github.event.merge_group.base_ref }}
+          PIPELINE: ${{ needs.ci-pipeline.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          # When ci-pipeline passed, both legs built their images and all four
+          # cells ran, so a missing result is a failure whose upload or
+          # download was lost. When it failed, a cell may never have run
+          # because its leg's image build failed, so only recorded failures
+          # are reported.
+          cells=()
+          if [ "$PIPELINE" = success ]; then cells=(valkey/x64 valkey/arm64v8 redis/x64 redis/arm64v8); fi
+          out=$(build/browser-results.sh "$RUNNER_TEMP/results" ${cells[@]+"${cells[@]}"})
+          problems=$(sed -n 1p <<< "$out")
+          versions=$(sed -n 2p <<< "$out")
+          if [ -z "$problems" ]; then
+            echo "No browser-check cell recorded a failure."
+            exit 0
+          fi
+          if [ "$MODE" = block ]; then
+            outcome="this blocks the merge"
+          elif [ "$PIPELINE" = success ]; then
+            outcome="reported only: the merge goes ahead and its image becomes :edge"
+          else
+            outcome="reported only; this entry also failed elsewhere and does not merge"
+          fi
+          text="Browser: in the merge queue of ${BRANCH#refs/heads/}, $problems (falkordb-browser:$BROWSER_TAG, ${versions:-version unknown}); $outcome."
+          echo "$text" | tee -a "$GITHUB_STEP_SUMMARY"
+          # A failed post only warns: release-tag.yml takes the macOS module
+          # from a queue run that concluded `success`.
+          build/chat-post.sh "$text <$RUN_URL|Run>" \
+            || echo "::warning::The browser failure could not be posted to Chat."
+
   # THE required status check. This is the one name to put in the ruleset; it
   # covers branch protection and the merge queue together, because GitHub keeps
   # a single required-check list for both ("merge queue and pull requests checks
@@ -461,6 +658,9 @@ jobs:
   # It must also keep reporting on BOTH events — a required check that the
   # merge_group run never reports fails the merge on a status that never
   # arrives. Hence `if: !cancelled()`.
+  #
+  # Both servers are covered through ci-pipeline: its image-valkey and
+  # image-redis legs fail it.
   ci-gate:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -471,24 +671,35 @@ jobs:
       - flow-test-matrix
       - ci-pipeline
       - lint
-      - native-index
       - coverage
       - fuzz
+      - macos
+      - perf
+      - perf-cov
     steps:
       - name: Assert every prerequisite actually succeeded
         env:
           RESULTS: ${{ toJSON(needs) }}
+          EVENT: ${{ github.event_name }}
+          PERF_REQUIRED: ${{ needs.check-files.outputs.perf_below != '' && needs.check-files.outputs.same_repo == 'true' }}
         run: |
           set -euo pipefail
           echo "$RESULTS" | jq .
           # Not `all(success or skipped)`. That is how a gate goes green while
           # nothing ran: one prerequisite fails, everything downstream skips,
-          # and the assertion sees nothing wrong. `docker` is the only job with
-          # a legitimate skip — it runs only when the toolchain changed — so it
-          # is the only one allowed to report anything but success.
-          echo "$RESULTS" | jq -e '
+          # and the assertion sees nothing wrong. Two jobs have a legitimate
+          # skip: `docker` runs only when the toolchain changed, and `macos`
+          # runs on a pull request only when labelled. In the merge queue
+          # `macos` must succeed: the release publishes the file it uploads.
+          # `perf` and `perf-cov` (the release gate) must succeed in the merge
+          # queue of a version branch for a pull request from this repository,
+          # and are skipped everywhere else (a fork's queued pull request too).
+          echo "$RESULTS" | jq -e --arg event "$EVENT" --arg perf "$PERF_REQUIRED" '
             (.docker.result | . == "success" or . == "skipped")
+            and (.macos.result | . == "success" or (. == "skipped" and $event != "merge_group"))
+            and ([.perf.result, .["perf-cov"].result]
+                 | all(. == "success" or (. == "skipped" and $perf != "true")))
             and (to_entries
-                 | map(select(.key != "docker"))
+                 | map(select(.key | IN("docker", "macos", "perf", "perf-cov") | not))
                  | all(.value.result == "success"))
           ' > /dev/null

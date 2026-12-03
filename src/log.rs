@@ -1,7 +1,7 @@
 //! Encode log text so the pinned redis-module logger cannot panic on NUL.
 
-use redis_module::Context;
-use redis_module::logging::{log_notice, log_warning};
+use valkey_module::Context;
+use valkey_module::logging::{log_notice, log_warning};
 use std::borrow::Cow;
 
 /// RedisModule_Log takes a C string. The pinned `redis-module` crate converts

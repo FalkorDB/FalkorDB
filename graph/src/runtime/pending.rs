@@ -24,23 +24,17 @@
 //!
 //! On error or ROLLBACK, the Pending is simply dropped without applying.
 
-use std::{cell::RefCell, sync::Arc};
+use arcstr::ArcStr;
+use std::cell::RefCell;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use atomic_refcell::AtomicRefCell;
 use roaring::RoaringTreemap;
 
 use crate::graph::graph::{DeletedEdge, DeletedNodeLabel};
-#[cfg(feature = "index-falkordb")]
 use crate::index::falkordb::{
     falkordb_index::EqualCandidates,
     unique::{ReadOnce, native_unique_query},
-};
-#[cfg(not(feature = "index-falkordb"))]
-use crate::index::{
-    Index,
-    indexer::{IndexQuery, IndexType},
 };
 
 use crate::{
@@ -76,7 +70,7 @@ const INVALID_PROPERTY_MSG: &str =
 
 /// Whether a non-list value is a valid property: a primitive, or NULL when
 /// `allow_null`. Lists are checked by [`validate_list_property`].
-fn is_valid_property(
+const fn is_valid_property(
     value: &Value,
     allow_null: bool,
 ) -> bool {
@@ -151,49 +145,6 @@ fn lookup_sorted(
         .map(|pos| &attrs[pos].1)
 }
 
-/// Whether the supporting index's exact match on `value` returns every entity
-/// whose composite-key component equals it. Other values (large integers the
-/// index stores rounded, NaN, the empty string, and any type it does not index)
-/// are checked by a scan instead. A string containing NUL is fine: the tag
-/// encoding escapes it to `_00` on both the write and the query path.
-#[cfg(not(feature = "index-falkordb"))]
-fn is_value_valid_for_index_lookup(value: &Value) -> bool {
-    match value {
-        Value::Int(i) => !Index::int_loses_f64_precision(*i),
-        Value::Float(f) => !f.is_nan(),
-        Value::Bool(_) => true,
-        Value::String(s) => !s.is_empty(),
-        _ => false,
-    }
-}
-
-/// The RediSearch lookup for one member of a unique constraint: an equality on
-/// every constrained property, when each is Range-indexed (`indexed`) and each
-/// value is one the index matches exactly.
-#[cfg(not(feature = "index-falkordb"))]
-fn redisearch_unique_query(
-    indexed: bool,
-    properties: &[Arc<String>],
-    values: Vec<Value>,
-) -> Option<IndexQuery<Value>> {
-    if !indexed || !values.iter().all(is_value_valid_for_index_lookup) {
-        return None;
-    }
-    let mut eqs = properties
-        .iter()
-        .zip(values)
-        .map(|(key, value)| IndexQuery::Equal {
-            key: key.clone(),
-            value,
-        })
-        .collect::<Vec<_>>();
-    Some(if eqs.len() == 1 {
-        eqs.pop().unwrap()
-    } else {
-        IndexQuery::And(eqs)
-    })
-}
-
 /// Whether a unique constraint is violated by this commit, given `members`: the
 /// affected entities (a subset of `affected`) carrying the constrained label or
 /// type.
@@ -215,10 +166,10 @@ fn redisearch_unique_query(
 /// live member of the label or type.
 #[allow(clippy::too_many_arguments)]
 fn unique_violated<Id, Q, L, S>(
-    properties: &[Arc<String>],
+    properties: &[ArcStr],
     members: impl Iterator<Item = Id>,
     affected: &RoaringTreemap,
-    attr: impl Fn(Id, &Arc<String>) -> Option<Value>,
+    attr: impl Fn(Id, &ArcStr) -> Option<Value>,
     is_candidate: impl Fn(Id) -> bool,
     query_for: impl Fn(Vec<Value>) -> Option<Q>,
     lookup: impl Fn(Q) -> L,
@@ -288,7 +239,7 @@ where
 #[derive(Debug, Clone)]
 pub(crate) struct CancelledRelationship {
     pub(crate) id: u64,
-    pub(crate) type_name: Arc<String>,
+    pub(crate) type_name: ArcStr,
     pub(crate) src: u64,
     pub(crate) dst: u64,
 }
@@ -314,9 +265,9 @@ pub struct Pending {
     /// them again would count one id twice and leave a gap the batch never
     /// fills.
     pub(crate) created_nodes: RoaringTreemap,
-    pub(crate) created_rels_by_type: FxHashMap<Arc<String>, Vec<(RelationshipId, NodeId, NodeId)>>,
+    pub(crate) created_rels_by_type: FxHashMap<ArcStr, Vec<(RelationshipId, NodeId, NodeId)>>,
     /// Reverse index: rel_id → type_name for O(1) existence/type lookups
-    pub(crate) created_rel_types: FxHashMap<RelationshipId, Arc<String>>,
+    pub(crate) created_rel_types: FxHashMap<RelationshipId, ArcStr>,
     /// The relationship ids this batch has reserved and not yet cancelled — the
     /// mirror of `created_nodes`.
     ///
@@ -372,14 +323,26 @@ pub struct Pending {
     pub(crate) new_nodes_attrs: FxHashMap<u64, Vec<(u16, Value)>>,
     /// Property updates for existing nodes (full merge path)
     pub(crate) existing_nodes_attrs: FxHashMap<u64, Vec<(u16, Value)>>,
+    /// The existing nodes each attribute was set on in this segment: a superset of the keys of
+    /// [`Self::existing_nodes_attrs`] holding that attribute (a node whose attributes were
+    /// cleared since stays listed). [`Self::get_pending_nodes_with_labels`] reads the attributes
+    /// that matter to a scan from here rather than walking every updated node per batch.
+    existing_nodes_by_attr: FxHashMap<u16, RoaringTreemap>,
     /// Property updates for newly created relationships (fast path)
     pub(crate) new_relationships_attrs: FxHashMap<u64, Vec<(u16, Value)>>,
     /// Property updates for existing relationships (full merge path)
     pub(crate) existing_relationships_attrs: FxHashMap<u64, Vec<(u16, Value)>>,
     /// Labels to add: node_id → [label_ids]
     pub(crate) set_labels: FxHashMap<u64, Vec<u64>>,
-    /// Labels to remove: node_id → [label_ids]
+    /// Labels to remove: node_id → [label_ids]. Only labels the committed
+    /// node carries: a removal of a label this query staged itself just
+    /// cancels the add (see [`Self::remove_node_labels`]), so no created or
+    /// cancelled node ever has an entry here.
     pub(crate) remove_labels: FxHashMap<u64, Vec<u64>>,
+    /// Removals that cancelled an add staged by this query rather than staging
+    /// a removal. They change nothing at commit, but C counts them in
+    /// `Labels removed`, and so does this.
+    pub(crate) staged_labels_removed: usize,
     /// Index documents this `Commit` produced.
     pub(crate) index_docs: IndexDocs,
     /// Index documents accumulated across the query's commits, applied only
@@ -428,7 +391,6 @@ impl IndexDocs {
     ) {
         // The native index's changes are applied to the private version before a commit's
         // documents are folded for publishing; anything still here would be dropped.
-        #[cfg(feature = "index-falkordb")]
         debug_assert!(
             other.native.is_empty(),
             "native index writes must be applied before the documents are folded"
@@ -498,9 +460,8 @@ impl IndexDocs {
         &mut self,
         g: &mut Graph,
     ) {
-        // This is the query's own private version, which nothing else can borrow, so
-        // graph-then-indexer is safe here — see `Pending::resync_published_indexes`
-        // for the published version, where the order has to be the other way round.
+        // Each call takes its own indexer lock. `Pending::resync_published_indexes`
+        // holds both across its writes instead.
         g.commit_index(&mut self.node_adds, &mut self.node_removes);
         g.commit_edge_index(&mut self.edge_adds, &mut self.edge_removes);
     }
@@ -528,10 +489,12 @@ impl Pending {
             cancelled_relationships: Vec::new(),
             new_nodes_attrs: FxHashMap::default(),
             existing_nodes_attrs: FxHashMap::default(),
+            existing_nodes_by_attr: FxHashMap::default(),
             new_relationships_attrs: FxHashMap::default(),
             existing_relationships_attrs: FxHashMap::default(),
             set_labels: FxHashMap::default(),
             remove_labels: FxHashMap::default(),
+            staged_labels_removed: 0,
             index_docs: IndexDocs::default(),
             published: IndexDocs::default(),
             deferred_docs: IndexDocs::default(),
@@ -587,6 +550,12 @@ impl Pending {
         if is_new {
             self.new_nodes_attrs.insert(id.into(), attrs);
         } else {
+            for &(attr_id, _) in &attrs {
+                self.existing_nodes_by_attr
+                    .entry(attr_id)
+                    .or_default()
+                    .insert(id.into());
+            }
             self.existing_nodes_attrs.insert(id.into(), attrs);
         }
         Ok(())
@@ -602,6 +571,10 @@ impl Pending {
         let map = if self.created_nodes.contains(id.into()) {
             &mut self.new_nodes_attrs
         } else {
+            self.existing_nodes_by_attr
+                .entry(attr_id)
+                .or_default()
+                .insert(id.into());
             &mut self.existing_nodes_attrs
         };
         let entry = map.entry(id.into()).or_default();
@@ -662,7 +635,7 @@ impl Pending {
     pub fn update_node_attrs(
         &self,
         id: NodeId,
-        attrs: &mut OrderMap<Arc<String>, Value>,
+        attrs: &mut OrderMap<ArcStr, Value>,
         g: &Graph,
     ) {
         let added = self
@@ -726,22 +699,38 @@ impl Pending {
     /// Stage label removals for `id`, cancelling any add of those same labels
     /// staged earlier in this query — the mirror image of
     /// [`Self::stage_node_labels`], keeping the two sets disjoint per node.
+    ///
+    /// `labels` must all be on the node as this query sees it. A label the
+    /// query only staged (any label of a created node, or a `SET n:L` of a
+    /// label the committed node lacks) has nothing to remove at commit, so
+    /// cancelling the add is the whole effect: staging a removal too would
+    /// ship a `RemoveLabels` for a node the replica may not have yet.
     pub fn remove_node_labels(
         &mut self,
         id: NodeId,
         labels: &[LabelId],
+        g: &Graph,
     ) {
         let raw_id: u64 = id.into();
         for label in labels {
             let label_id = usize::from(*label) as u64;
             // Remove from pending set labels
+            let mut was_staged = false;
             if let Some(set) = self.set_labels.get_mut(&raw_id) {
+                let len = set.len();
                 set.retain(|&l| l != label_id);
+                was_staged = set.len() != len;
                 if set.is_empty() {
                     self.set_labels.remove(&raw_id);
                 }
             }
-            self.remove_labels.entry(raw_id).or_default().push(label_id);
+            if was_staged
+                && (self.created_nodes.contains(raw_id) || !g.node_has_label_id(id, *label))
+            {
+                self.staged_labels_removed += 1;
+            } else {
+                self.remove_labels.entry(raw_id).or_default().push(label_id);
+            }
         }
     }
 
@@ -752,6 +741,7 @@ impl Pending {
     /// `set_labels` and `remove_labels` are disjoint per node (see
     /// [`Self::stage_node_labels`]), so at most one of the two branches below can
     /// match and the order they are consulted in carries no meaning.
+    #[must_use]
     pub fn node_has_label(
         &self,
         id: NodeId,
@@ -860,7 +850,7 @@ impl Pending {
                 RelationshipId,
                 NodeId,
                 NodeId,
-                Arc<String>,
+                ArcStr,
                 Option<Vec<(u16, Value)>>,
             )>,
         ),
@@ -871,6 +861,7 @@ impl Pending {
         let mut label_ids = OrderSet::default();
         self.update_node_labels(id, &mut label_ids);
         self.set_labels.remove(&id.into());
+        self.remove_labels.remove(&id.into());
 
         // Collect pending attrs
         let attrs = self
@@ -908,7 +899,7 @@ impl Pending {
             RelationshipId,
             NodeId,
             NodeId,
-            Arc<String>,
+            ArcStr,
             Option<Vec<(u16, Value)>>,
         )>,
         NodeOpError,
@@ -922,16 +913,21 @@ impl Pending {
             }
         }
 
+        // A cancelled edge still registers its type and reaches the replica as
+        // a create/delete pair, so its type must fit the endpoint index's type
+        // column exactly as a committed edge's does. Checked as a group, since
+        // each new type takes the next id, and before anything is undone, so a
+        // refusal leaves both sides as they were.
+        g.relationship_types_fit(rels.iter().map(|(_, _, _, t)| t.as_str()))?;
+
         let mut result = Vec::with_capacity(rels.len());
         for (rel_id, from, to, type_name) in rels {
             self.created_rel_types.remove(&rel_id);
             if let Some(entries) = self.created_rels_by_type.get_mut(&type_name) {
                 entries.retain(|(rid, _, _)| *rid != rel_id);
-                // And drop the group once it is empty. A type whose every edge
-                // was cascaded away was never registered on the graph — nothing
-                // of that type reached `create_relationships_bulk` — so leaving
-                // the key behind hands the effects emitter a type name it
-                // cannot resolve.
+                // And drop the group once it is empty, so commit creates no
+                // edges for it. The type itself is still registered at commit,
+                // from `cancelled_relationships`.
                 if entries.is_empty() {
                     self.created_rels_by_type.remove(&type_name);
                 }
@@ -945,6 +941,13 @@ impl Pending {
             // The graph's half of the same event. Paired here so a caller cannot
             // unwind the pending side and leave the id unreturned.
             g.cancel_relationship_id(rel_id)?;
+            // The id stays held back for the rest of the query, so a later
+            // relationship takes the next one. The replica is told about the
+            // cancelled id as a create/delete pair of its type, which needs the
+            // type to exist: a type whose every edge was cancelled would
+            // otherwise never be registered and the pair skipped, leaving a
+            // hole before the next id that the replica refuses.
+            g.get_type_id_mut(&type_name);
             // The one durable record that this id was ever handed out, the same
             // role `cancelled_nodes` plays for the node above.
             self.cancelled_relationships.push(CancelledRelationship {
@@ -964,7 +967,7 @@ impl Pending {
         id: RelationshipId,
         from: NodeId,
         to: NodeId,
-        type_name: Arc<String>,
+        type_name: ArcStr,
     ) {
         self.created_rels_by_type
             .entry(type_name.clone())
@@ -1044,7 +1047,7 @@ impl Pending {
     pub fn update_relationship_attrs(
         &self,
         id: RelationshipId,
-        attrs: &mut OrderMap<Arc<String>, Value>,
+        attrs: &mut OrderMap<ArcStr, Value>,
         g: &Graph,
     ) {
         let added = self
@@ -1085,7 +1088,7 @@ impl Pending {
     pub fn get_relationship_type(
         &self,
         id: RelationshipId,
-    ) -> Option<Arc<String>> {
+    ) -> Option<ArcStr> {
         self.created_rel_types.get(&id).cloned()
     }
 
@@ -1115,6 +1118,7 @@ impl Pending {
         &self,
         label_ids: &[LabelId],
         g: &Graph,
+        attr_matters: impl Fn(u16) -> bool,
     ) -> RoaringTreemap {
         if label_ids.is_empty() {
             return self.created_nodes.clone();
@@ -1138,6 +1142,37 @@ impl Pending {
                 committed || staged.contains(&lid)
             });
             if matches && !all_committed {
+                result.insert(node_id);
+            }
+        }
+        // A committed node whose attributes were set in this query: an index (and any scan that
+        // reads the committed graph) still sees its old values, so a lookup on the new ones
+        // misses it. It is enumerated here and the caller's filter, which reads the staged
+        // values, decides. Only those with a written attribute that `attr_matters` (an indexed
+        // one): enumerating every updated node would pair each with every later row. They are
+        // found per attribute, so a batch costs the nodes that matter, not every updated node.
+        let mut updated = RoaringTreemap::new();
+        for (&attr_id, nodes) in &self.existing_nodes_by_attr {
+            if attr_matters(attr_id) {
+                updated |= nodes;
+            }
+        }
+        for node_id in updated {
+            if self.deleted_nodes.contains(node_id)
+                || result.contains(node_id)
+                || !self.existing_nodes_attrs.contains_key(&node_id)
+            {
+                continue;
+            }
+            let removed = self.remove_labels.get(&node_id);
+            let staged = self.set_labels.get(&node_id);
+            let has_labels = label_ids.iter().all(|&label| {
+                let lid = usize::from(label) as u64;
+                staged.is_some_and(|s| s.contains(&lid))
+                    || (!removed.is_some_and(|r| r.contains(&lid))
+                        && g.node_has_label_id(NodeId::from(node_id), label))
+            });
+            if has_labels {
                 result.insert(node_id);
             }
         }
@@ -1231,7 +1266,7 @@ impl Pending {
     pub fn pending_indegree(
         &self,
         node_id: NodeId,
-        types: &[Arc<String>],
+        types: &[ArcStr],
     ) -> usize {
         if types.is_empty() {
             self.created_rels_by_type
@@ -1257,7 +1292,7 @@ impl Pending {
     pub fn pending_outdegree(
         &self,
         node_id: NodeId,
-        types: &[Arc<String>],
+        types: &[ArcStr],
     ) -> usize {
         if types.is_empty() {
             self.created_rels_by_type
@@ -1284,7 +1319,7 @@ impl Pending {
     pub fn pending_deleted_indegree(
         &self,
         node_id: NodeId,
-        types: &[Arc<String>],
+        types: &[ArcStr],
         g: &Graph,
     ) -> usize {
         self.deleted_relationships
@@ -1314,7 +1349,7 @@ impl Pending {
     pub fn pending_deleted_outdegree(
         &self,
         node_id: NodeId,
-        types: &[Arc<String>],
+        types: &[ArcStr],
         g: &Graph,
     ) -> usize {
         self.deleted_relationships
@@ -1360,6 +1395,18 @@ impl Pending {
                     .map_err(|e| e.to_string())?;
             }
         }
+        // A type whose every edge a cascade cancelled never reached the loop
+        // above, yet it was named by this segment: the snapshot a reply reads
+        // states it by id, and so does the cancelled pair the effects carry to
+        // the replica. Register it, as C does when the edge is created.
+        // Once per type: a bulk cascade cancels many edges of the same few
+        // types, and each lookup scans the schema.
+        let mut cancelled_types: FxHashSet<&ArcStr> = FxHashSet::default();
+        for r in &self.cancelled_relationships {
+            if cancelled_types.insert(&r.type_name) {
+                g.get_type_id_mut(&r.type_name);
+            }
+        }
         if !self.set_labels.is_empty() {
             let (rows, cols) = flatten_label_map(&self.set_labels);
             // Pairs for nodes created in this transaction cannot already be
@@ -1371,6 +1418,7 @@ impl Pending {
                 .all(|id| self.created_nodes.contains(*id));
             g.set_nodes_labels_bulk(&rows, &cols, &mut self.index_docs, all_new);
         }
+        stats.borrow_mut().labels_removed += self.staged_labels_removed;
         if !self.remove_labels.is_empty() {
             let (rows, cols) = flatten_label_map(&self.remove_labels);
             stats.borrow_mut().labels_removed += rows.len();
@@ -1526,9 +1574,18 @@ impl Pending {
             affected_edge_ids.remove(rel_id);
         }
 
-        // Check each OPERATIONAL constraint
+        // Check each constraint that has not failed: one UNDER CONSTRUCTION
+        // binds writes too, as in C (`Schema_EnforceConstraints` skips only
+        // `CT_FAILED`). The settle validates the version it read and publishes
+        // the result on whatever version is current by then, without looking
+        // at what was committed in between. Enforced only once OPERATIONAL, a
+        // write that committed in that window was checked by neither side, and
+        // the constraint went OPERATIONAL over data that violates it — 17 of
+        // 20 tries with a million-node label, never on C. Enforcing from
+        // creation closes the window from the writer's side, so the settle
+        // has only the data that predates the constraint left to judge.
         for constraint in constraints {
-            if constraint.status != ConstraintStatus::Operational {
+            if constraint.status == ConstraintStatus::Failed {
                 continue;
             }
 
@@ -1609,10 +1666,8 @@ impl Pending {
                 }
             }
             ConstraintType::Unique => {
-                // Under `index-falkordb` the native index answers, and RediSearch is not asked.
-                #[cfg(feature = "index-falkordb")]
+                // The native index answers; RediSearch holds no Range field.
                 let read_once = ReadOnce::default();
-                #[cfg(feature = "index-falkordb")]
                 let (query_for, lookup) = (
                     |values: Vec<Value>| {
                         native_unique_query(
@@ -1624,22 +1679,9 @@ impl Pending {
                         )
                     },
                     |candidates: Vec<EqualCandidates<'_>>| {
-                        read_once.candidates(candidates).map(NodeId::from)
+                        read_once.candidates(&candidates).map(NodeId::from)
                     },
                 );
-                #[cfg(not(feature = "index-falkordb"))]
-                let (query_for, lookup) = {
-                    let indexed = constraint
-                        .properties
-                        .iter()
-                        .all(|prop| g.is_indexed(label, prop, &IndexType::Range));
-                    (
-                        move |values| {
-                            redisearch_unique_query(indexed, &constraint.properties, values)
-                        },
-                        |query| g.get_indexed_nodes(label, query),
-                    )
-                };
                 let violated = unique_violated(
                     &constraint.properties,
                     members.map(NodeId::from),
@@ -1682,10 +1724,10 @@ impl Pending {
             // would materialize the delta's pending tuples on every commit.
             // An edge's type never changes, so created under a different
             // type means not a member.
-            match self.created_rel_types.get(&edge_id.into()) {
-                Some(created_type) => created_type.as_str() == type_name.as_str(),
-                None => g.edge_has_type(edge_id.into(), type_name),
-            }
+            self.created_rel_types.get(&edge_id.into()).map_or_else(
+                || g.edge_has_type(edge_id.into(), type_name),
+                |created_type| created_type.as_str() == type_name.as_str(),
+            )
         });
 
         match constraint.ct {
@@ -1705,9 +1747,7 @@ impl Pending {
             }
             ConstraintType::Unique => {
                 // As for nodes. An edge column's ids are `edge_id`s.
-                #[cfg(feature = "index-falkordb")]
                 let read_once = ReadOnce::default();
-                #[cfg(feature = "index-falkordb")]
                 let (query_for, lookup) = (
                     |values: Vec<Value>| {
                         native_unique_query(
@@ -1719,25 +1759,9 @@ impl Pending {
                         )
                     },
                     |candidates: Vec<EqualCandidates<'_>>| {
-                        read_once.candidates(candidates).map(RelationshipId::from)
+                        read_once.candidates(&candidates).map(RelationshipId::from)
                     },
                 );
-                #[cfg(not(feature = "index-falkordb"))]
-                let (query_for, lookup) = {
-                    let indexed = constraint
-                        .properties
-                        .iter()
-                        .all(|prop| g.is_edge_indexed(type_name, prop, &IndexType::Range));
-                    (
-                        move |values| {
-                            redisearch_unique_query(indexed, &constraint.properties, values)
-                        },
-                        |query| {
-                            g.get_indexed_edges(type_name, query)
-                                .map(|(_, _, edge_id)| edge_id)
-                        },
-                    )
-                };
                 let violated = unique_violated(
                     &constraint.properties,
                     members.map(RelationshipId::from),
@@ -1785,10 +1809,14 @@ impl Pending {
     /// edge's document key comes from there, since committed state no longer has the
     /// edge at all.
     ///
+    /// `committed` is only read: RediSearch's documents live behind the
+    /// indexer, which every version shares, so rewriting them changes no version, and
+    /// a reader of `committed` is never disturbed.
+    ///
     /// Writer mode only, and before the write lock is released.
     pub fn resync_published_indexes(
         &mut self,
-        committed: &AtomicRefCell<Graph>,
+        committed: &Graph,
         private: &Graph,
     ) {
         let (nodes, edges) = std::mem::take(&mut self.published).ids_by_slot();
@@ -1801,7 +1829,7 @@ impl Pending {
         let mut edge_adds: FxHashMap<u64, RoaringTreemap> = FxHashMap::default();
         let mut edge_removes: FxHashMap<u64, FxHashMap<u64, (u64, u64)>> = FxHashMap::default();
         {
-            let g = committed.borrow();
+            let g = committed;
             for (slot, ids) in &nodes {
                 for id in ids {
                     if g.node_has_label_id(NodeId::from(id), LabelId(*slot as usize)) {
@@ -1827,15 +1855,14 @@ impl Pending {
             }
         }
 
-        // Indexer locks *before* the graph borrow — the order `populate_index_batch`
-        // uses, and the only one that keeps this mutable borrow of the published
-        // version from colliding with a populate batch reading it (`AtomicRefCell`
-        // reports that collision by panicking). Concurrent *readers* are excluded
-        // instead by the write lock this query holds.
-        let (node_lock, edge_lock) = committed.borrow().index_locks();
+        // Indexer locks before the graph borrow, the order `populate_index_batch` uses;
+        // they keep its batches out of RediSearch while both kinds are rewritten.
+        // Concurrent readers are kept out of RediSearch by the write lock this query
+        // holds.
+        let (node_lock, edge_lock) = committed.index_locks();
         let node_guard = node_lock.lock();
         let edge_guard = edge_lock.lock();
-        let mut g = committed.borrow_mut();
+        let g = committed;
         g.commit_index_locked(&node_guard, &mut node_adds, &mut node_removes);
         g.commit_edge_index_locked(&edge_guard, &mut edge_adds, &mut edge_removes);
     }
@@ -1921,6 +1948,7 @@ impl Pending {
             self.remove_labels.clear();
             self.created_rels_by_type.clear();
         }
+        self.existing_nodes_by_attr.clear();
         self.created_nodes.clear();
         self.created_rel_types.clear();
 
@@ -1929,13 +1957,13 @@ impl Pending {
         self.deleted_endpoints.clear();
         self.deleted_node_labels.clear();
         self.cancelled_nodes.clear();
+        self.staged_labels_removed = 0;
         self.taken_relationship_ids.clear();
         self.cancelled_relationships.clear();
         self.index_docs.node_adds.clear();
         self.index_docs.node_removes.clear();
         self.index_docs.edge_adds.clear();
         self.index_docs.edge_removes.clear();
-        #[cfg(feature = "index-falkordb")]
         self.index_docs.native.clear();
 
         // Close this segment's batch and open the next at the boundary the
@@ -1960,6 +1988,11 @@ impl Pending {
             + self.created_rel_types.len() as u64
             + self.deleted_nodes.len()
             + self.deleted_relationships.len()
+            // A cancelled entity is emitted as a create and a delete, and its
+            // type (registered at commit) as a schema addition: a commit holding
+            // nothing else must still build its buffer.
+            + 2 * self.cancelled_nodes.len()
+            + 2 * self.cancelled_relationships.len() as u64
             + self.new_nodes_attrs.len() as u64
             + self.existing_nodes_attrs.len() as u64
             + self.new_relationships_attrs.len() as u64
@@ -1974,6 +2007,9 @@ impl Pending {
                 .values()
                 .map(|v| v.len() as u64)
                 .sum::<u64>()
+            // No record of its own, but the cancelled add may have registered
+            // its label, and the buffer that ships that is gated on this count.
+            + self.staged_labels_removed as u64
     }
 }
 
@@ -1990,15 +2026,12 @@ mod label_effect_tests {
     /// A graph whose only labels are `names`, and a `Pending` that has already
     /// taken its schema baseline — so the emitter announces no schema, and the
     /// label records are the whole of what it produces.
-    fn fixture(names: &[&str]) -> (AtomicRefCell<Graph>, Vec<LabelId>, Pending) {
+    fn fixture(names: &[&str]) -> (Graph, Vec<LabelId>, Pending) {
         ensure_init();
-        let g = AtomicRefCell::new(Graph::new(16, 16, 1, 0, "label_effects"));
-        let labels: Vec<LabelId> = {
-            let mut graph = g.borrow_mut();
-            names.iter().map(|n| graph.get_label_id_mut(n)).collect()
-        };
+        let mut g = Graph::new(16, 16, 1, 0, "label_effects");
+        let labels: Vec<LabelId> = names.iter().map(|n| g.get_label_id_mut(n)).collect();
         let mut pending = Pending::new();
-        pending.set_schema_baseline(&g.borrow());
+        pending.set_schema_baseline(&g);
         (g, labels, pending)
     }
 
@@ -2010,10 +2043,10 @@ mod label_effect_tests {
     /// tightly, which is the half that matters here.
     fn records(
         pending: &Pending,
-        g: &AtomicRefCell<Graph>,
+        g: &Graph,
     ) -> Vec<Record> {
         let mut out = Vec::new();
-        for_each_record(pending, &g.borrow(), |r| out.push(r));
+        for_each_record(pending, g, |r| out.push(r));
         out
     }
 
@@ -2023,7 +2056,7 @@ mod label_effect_tests {
         add: bool,
         labels: &[LabelId],
     ) -> Record {
-        let ids: IdList = [NODE].into_iter().collect();
+        let ids: IdList = std::iter::once(NODE).collect();
         let mut shape: Vec<u32> = labels.iter().map(|l| usize::from(*l) as u32).collect();
         shape.sort_unstable();
         shape.dedup();
@@ -2043,7 +2076,7 @@ mod label_effect_tests {
         let (g, labels, mut pending) = fixture(&["L"]);
         let l = labels[0];
 
-        pending.set_node_labels(NODE.into(), &[l].into_iter().collect());
+        pending.set_node_labels(NODE.into(), &std::iter::once(l).collect());
 
         assert_eq!(records(&pending, &g), vec![labelled(true, &[l])]);
     }
@@ -2055,13 +2088,13 @@ mod label_effect_tests {
         let (g, labels, mut pending) = fixture(&["L"]);
         let l = labels[0];
 
-        pending.remove_node_labels(NODE.into(), &[l]);
+        pending.remove_node_labels(NODE.into(), &[l], &g);
 
         assert_eq!(records(&pending, &g), vec![labelled(false, &[l])]);
     }
 
-    /// `SET n:L REMOVE n:L`: the removal cancels the staged add, and the
-    /// emptied `set_labels` entry goes with it.
+    /// `SET n:L REMOVE n:L` on a node without a committed `L`: the removal
+    /// cancels the staged add, and the emptied `set_labels` entry goes with it.
     ///
     /// Two layers keep the cancelled add off the wire, and this checks both.
     /// The map assertion is the one this fix owns: dropping the emptied entry
@@ -2069,24 +2102,32 @@ mod label_effect_tests {
     /// assertion is the outcome, which `digest_labels` also defends by
     /// suppressing an empty label set — so it holds even if the cleanup here
     /// regresses, and only the map assertion would catch that.
+    ///
+    /// Nor is a removal staged (#3448): there is no committed `L` to remove,
+    /// and a `RemoveLabels` for a node the replica lacks is refused.
     #[test]
     fn cancelled_add_emits_no_set_labels() {
         let (g, labels, mut pending) = fixture(&["L"]);
         let l = labels[0];
 
-        pending.set_node_labels(NODE.into(), &[l].into_iter().collect());
-        pending.remove_node_labels(NODE.into(), &[l]);
+        pending.set_node_labels(NODE.into(), &std::iter::once(l).collect());
+        pending.remove_node_labels(NODE.into(), &[l], &g);
 
         assert!(
             !pending.set_labels.contains_key(&NODE),
             "the emptied set_labels entry must be dropped, not left empty"
         );
+        assert!(
+            !pending.remove_labels.contains_key(&NODE),
+            "a label that was only staged must not be staged for removal"
+        );
         assert_eq!(
             records(&pending, &g),
-            vec![labelled(false, &[l])],
-            "the cancelled add must leave no SetLabels behind"
+            vec![],
+            "the cancelled add must leave no label record behind"
         );
-        assert_eq!(pending.node_has_label(NODE.into(), l), Some(false));
+        assert_eq!(pending.node_has_label(NODE.into(), l), None);
+        assert_eq!(pending.staged_labels_removed, 1);
     }
 
     /// `REMOVE n:L SET n:L`, the mirror direction and the #2777 report: the add
@@ -2097,8 +2138,8 @@ mod label_effect_tests {
         let (g, labels, mut pending) = fixture(&["L"]);
         let l = labels[0];
 
-        pending.remove_node_labels(NODE.into(), &[l]);
-        pending.set_node_labels(NODE.into(), &[l].into_iter().collect());
+        pending.remove_node_labels(NODE.into(), &[l], &g);
+        pending.set_node_labels(NODE.into(), &std::iter::once(l).collect());
 
         assert!(
             !pending.remove_labels.contains_key(&NODE),
@@ -2124,13 +2165,10 @@ mod label_effect_tests {
         let (l, m) = (labels[0], labels[1]);
 
         pending.set_node_labels(NODE.into(), &[l, m].into_iter().collect());
-        pending.remove_node_labels(NODE.into(), &[l]);
+        pending.remove_node_labels(NODE.into(), &[l], &g);
 
         assert_eq!(pending.node_has_label(NODE.into(), m), Some(true));
-        assert_eq!(
-            records(&pending, &g),
-            vec![labelled(true, &[m]), labelled(false, &[l])]
-        );
+        assert_eq!(records(&pending, &g), vec![labelled(true, &[m])]);
     }
 }
 
@@ -2194,20 +2232,22 @@ mod property_nesting_tests {
     }
 }
 
-/// Unique constraints under `index-falkordb`: the native index answers a member's lookup when it
+/// Unique constraints: the native index answers a member's lookup when it
 /// can, and the label or type scan answers when it cannot. Each test checks the path a member
 /// takes (`native_unique_query`) as well as the verdict (`check_*_constraint`), because a verdict
 /// alone is the same whichever path reached it.
-#[cfg(all(test, feature = "index-falkordb"))]
+#[cfg(test)]
 mod native_unique_tests {
     use super::*;
     use crate::graph::constraint::Constraint;
     use crate::graph::graphblas::test_init::ensure_init;
     use crate::index::falkordb::unique::fewest_candidates;
     use crate::index::index_docs::IndexDocs;
+    use std::iter::once;
+    use std::sync::Arc;
 
-    fn arc(s: &str) -> Arc<String> {
-        Arc::new(s.to_string())
+    fn arc(s: &str) -> ArcStr {
+        ArcStr::from(s)
     }
 
     fn string(s: &str) -> Value {
@@ -2275,7 +2315,7 @@ mod native_unique_tests {
         props: &[&str],
         values: &[Value],
     ) -> bool {
-        let props: Vec<Arc<String>> = props.iter().map(|p| arc(p)).collect();
+        let props: Vec<ArcStr> = props.iter().map(|p| arc(p)).collect();
         native_unique_query(&g.falkordb_index, entity, &arc(label), &props, values).is_some()
     }
 
@@ -2284,7 +2324,7 @@ mod native_unique_tests {
     fn a_numeric_duplicate_is_found_by_the_native_lookup() {
         let mut g = graph();
         g.falkordb_index
-            .create_numeric(EntityType::Node, &arc("U"), &arc("id"));
+            .create_column(EntityType::Node, &arc("U"), &arc("id"));
         let ids = nodes(
             &mut g,
             &[
@@ -2308,13 +2348,12 @@ mod native_unique_tests {
         );
     }
 
-    /// A numeric column does not index strings. It must decline one rather than answer "no
-    /// rows", which would accept the duplicate; the scan finds it.
+    /// A string is looked up in the column's tag kind, and the lookup finds the duplicate.
     #[test]
-    fn a_string_duplicate_on_a_numeric_column_is_found_by_the_scan() {
+    fn a_string_duplicate_is_found_by_the_native_lookup() {
         let mut g = graph();
         g.falkordb_index
-            .create_numeric(EntityType::Node, &arc("U"), &arc("id"));
+            .create_column(EntityType::Node, &arc("U"), &arc("id"));
         let ids = nodes(
             &mut g,
             &[
@@ -2323,7 +2362,7 @@ mod native_unique_tests {
                 &[("id", string("b"))],
             ],
         );
-        assert!(!looked_up(
+        assert!(looked_up(
             &g,
             EntityType::Node,
             "U",
@@ -2367,7 +2406,7 @@ mod native_unique_tests {
         let mut g = graph();
         for attr in ["s", "n"] {
             g.falkordb_index
-                .create_numeric(EntityType::Node, &arc("U"), &arc(attr));
+                .create_column(EntityType::Node, &arc("U"), &arc(attr));
         }
         let ids = nodes(
             &mut g,
@@ -2401,7 +2440,7 @@ mod native_unique_tests {
         let mut g = graph();
         for attr in ["tenant", "id"] {
             g.falkordb_index
-                .create_numeric(EntityType::Node, &arc("U"), &arc(attr));
+                .create_column(EntityType::Node, &arc("U"), &arc(attr));
         }
         // 50 nodes of one tenant, then a duplicate of node 3's key.
         let rows: Vec<[(&str, Value); 2]> = (0..50)
@@ -2413,7 +2452,7 @@ mod native_unique_tests {
             &rows.iter().map(<[_; 2]>::as_slice).collect::<Vec<_>>(),
         );
         let read = |props: &[&str], values: &[Value]| -> usize {
-            let props: Vec<Arc<String>> = props.iter().map(|p| arc(p)).collect();
+            let props: Vec<ArcStr> = props.iter().map(|p| arc(p)).collect();
             let lookups = native_unique_query(
                 &g.falkordb_index,
                 EntityType::Node,
@@ -2422,7 +2461,7 @@ mod native_unique_tests {
                 values,
             )
             .expect("both columns answer");
-            fewest_candidates(lookups).count()
+            fewest_candidates(&lookups).count()
         };
         let (tenant, three, absent) = (Value::Int(7), Value::Int(3), Value::Int(99));
         assert_eq!(
@@ -2449,21 +2488,22 @@ mod native_unique_tests {
     }
 
     /// Members whose lookups are the same read them once per check. No column answers for a
-    /// string today, so every member of a `(tenant, id)` key with string ids looks up only the
+    /// list as a scalar, so every member of a `(tenant, id)` key with list ids looks up only the
     /// tenant, whose column holds the whole label. The check compares each candidate with every
     /// member's key, so reading the tenant once covers them all.
     #[test]
     fn members_with_the_same_lookups_read_them_once() {
+        let list_id = |id: &str| Value::List(Arc::new(once(string(id)).collect()));
         let mut g = graph();
         for attr in ["tenant", "id"] {
             g.falkordb_index
-                .create_numeric(EntityType::Node, &arc("U"), &arc(attr));
+                .create_column(EntityType::Node, &arc("U"), &arc(attr));
         }
         // 50 nodes of tenant 7, a duplicate of the key of node 3, and one node of tenant 8.
         let rows: Vec<[(&str, Value); 2]> = (0..50)
             .chain([3])
-            .map(|i| [("tenant", Value::Int(7)), ("id", string(&format!("u{i}")))])
-            .chain([[("tenant", Value::Int(8)), ("id", string("u0"))]])
+            .map(|i| [("tenant", Value::Int(7)), ("id", list_id(&format!("u{i}")))])
+            .chain([[("tenant", Value::Int(8)), ("id", list_id("u0"))]])
             .collect();
         let ids = nodes(
             &mut g,
@@ -2476,23 +2516,23 @@ mod native_unique_tests {
                 EntityType::Node,
                 &arc("U"),
                 &props,
-                &[Value::Int(tenant), string(id)],
+                &[Value::Int(tenant), list_id(id)],
             )
             .expect("the tenant's column answers")
         };
         let once = ReadOnce::default();
         assert_eq!(
-            once.candidates(lookups(7, "u1")).count(),
+            once.candidates(&lookups(7, "u1")).count(),
             51,
             "the first member reads the tenant"
         );
         assert_eq!(
-            once.candidates(lookups(7, "u2")).count(),
+            once.candidates(&lookups(7, "u2")).count(),
             0,
             "a member with the same lookups reads nothing more"
         );
         assert_eq!(
-            once.candidates(lookups(8, "u9")).count(),
+            once.candidates(&lookups(8, "u9")).count(),
             1,
             "another tenant is another lookup"
         );
@@ -2504,13 +2544,50 @@ mod native_unique_tests {
         );
     }
 
+    /// While one of a composite key's columns is `Building`, as the background builder leaves a
+    /// new one, the key reads its other column: a building column has not seen every entity, so it
+    /// cannot rule a duplicate out, but a `Ready` one can. Here `tenant`'s column is created after
+    /// the nodes and never built, so it holds none of them.
+    #[test]
+    fn a_composite_key_with_a_building_column_reads_its_ready_one() {
+        let mut g = graph();
+        g.falkordb_index
+            .create_column(EntityType::Node, &arc("U"), &arc("id"));
+        let ids = nodes(
+            &mut g,
+            &[
+                &[("tenant", Value::Int(7)), ("id", Value::Int(1))],
+                &[("tenant", Value::Int(7)), ("id", Value::Int(2))],
+                &[("tenant", Value::Int(7)), ("id", Value::Int(1))],
+            ],
+        );
+        g.falkordb_index
+            .create_building(EntityType::Node, &arc("U"), &arc("tenant"));
+        let lookups = native_unique_query(
+            &g.falkordb_index,
+            EntityType::Node,
+            &arc("U"),
+            &[arc("tenant"), arc("id")],
+            &[Value::Int(7), Value::Int(1)],
+        )
+        .expect("id's column answers");
+        assert_eq!(lookups.len(), 1, "the Building column declines");
+        assert_eq!(
+            fewest_candidates(&lookups).count(),
+            2,
+            "the two holding id 1"
+        );
+        assert!(check_nodes(&g, &["tenant", "id"], ids[2]).is_err());
+        assert_eq!(check_nodes(&g, &["tenant", "id"], ids[1]), Ok(()));
+    }
+
     /// The same lookup for an edge constraint, where a column's ids are `edge_id`s.
     #[test]
     fn an_edge_duplicate_is_found_by_the_native_lookup() {
         let mut g = graph();
         let ty = arc("R");
         g.falkordb_index
-            .create_numeric(EntityType::Relationship, &ty, &arc("id"));
+            .create_column(EntityType::Relationship, &ty, &arc("id"));
         let ends = g
             .node_id_space()
             .reserve(2, &RoaringTreemap::new())
