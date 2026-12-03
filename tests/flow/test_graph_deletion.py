@@ -1804,7 +1804,10 @@ class testMultiDb():
         con = self.con(1)
         key = "settling"
         self.query(1, key, "CREATE INDEX FOR (p:P) ON (p.id)")
-        self.query(1, key, "UNWIND range(1, 2000000) AS x CREATE (:P {id: x})")
+        # Above the 10,000-entity threshold, so validation runs in the background;
+        # in batches so that a slow (coverage) build stays under the client timeout.
+        for start in range(0, 300000, 50000):
+            self.query(1, key, f"UNWIND range({start}, {start + 49999}) AS x CREATE (:P {{id: x}})")
         con.execute_command("GRAPH.CONSTRAINT", "CREATE", key, "UNIQUE", "NODE", "P", "PROPERTIES", "1", "id")
         renamed = b"settling\xff"
         self.env.assertEqual(con.rename(key, renamed), True)
