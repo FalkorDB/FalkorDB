@@ -151,6 +151,18 @@ pub struct Binder {
     /// n's `VarKey` → {N, O} so the planner can create a single
     /// NodeByLabelScan with the full label set.
     node_labels: HashMap<VarKey, OrderSet<ArcStr>>,
+    /// Labels a `REMOVE n:L` earlier in the query stripped. They stay in
+    /// `node_labels`, whose full set is stamped on the MATCH before the
+    /// REMOVE, but are not carried to a projected variable: the WITH commits
+    /// the REMOVE, so a MATCH after it must not assume `L`. Kept per label
+    /// rather than per variable, since `n` may be reachable under other names
+    /// (`WITH n AS a, n AS b`, a CALL body's import).
+    removed_labels: OrderSet<ArcStr>,
+    /// Labels a clause wrote or matched on a variable after a `REMOVE` of the
+    /// same label: that variable holds them again, so `removed_labels` must
+    /// not strip them when it is projected (`CREATE (b:A) WITH b`). A later
+    /// `REMOVE` of the label clears the entry.
+    reasserted_labels: HashMap<VarKey, OrderSet<ArcStr>>,
     /// Variables bound from variable-length relationship patterns (e.g. `[r*]`).
     /// These are typed as `Type::Path` but represent a list of edges, so
     /// property access like `r.prop` is allowed (per-edge predicate)
@@ -177,6 +189,8 @@ impl Default for Binder {
             parent_to_child_scope: HashMap::new(),
             copy_from_parent: HashMap::new(),
             node_labels: HashMap::new(),
+            removed_labels: OrderSet::default(),
+            reasserted_labels: HashMap::new(),
             varlen_rel_var_ids: std::collections::HashSet::new(),
             match_rel_vars: std::collections::HashSet::new(),
             retired_scope_vars: vec![],
@@ -190,6 +204,31 @@ enum ProjectionKind {
     With,
     Return,
 }
+
+/// The labels of a bound `REMOVE n:L1:L2` item, or `None` for a property
+/// removal.
+#[must_use]
+pub(crate) fn removed_node_labels(item: &QueryExpr<Variable>) -> Option<Vec<ArcStr>> {
+    let root = item.root();
+    match root.data() {
+        ExprIR::FuncInvocation(func) if func.name == "hasLabels" => Some(
+            root.get_child(1)?
+                .children()
+                .filter_map(|c| match c.data() {
+                    ExprIR::Constant(Value::String(label)) => Some(label.clone()),
+                    _ => None,
+                })
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
+/// `node_labels` and `reasserted_labels`, as saved around a clause-local binding.
+type LabelSnapshot = (
+    HashMap<VarKey, OrderSet<ArcStr>>,
+    HashMap<VarKey, OrderSet<ArcStr>>,
+);
 
 impl Binder {
     /// Binds a raw query IR, resolving all variable references.
@@ -227,10 +266,27 @@ impl Binder {
             QueryIR::Match {
                 pattern, optional, ..
             } => {
-                Self::update_graph_labels(pattern, &self.node_labels, *optional);
+                if self.removed_labels.is_empty() {
+                    Self::update_graph_labels(pattern, &self.node_labels, *optional);
+                } else {
+                    // The accumulated set holds labels a later clause matched
+                    // or a REMOVE stripped in between; stamp what the node
+                    // still holds on top of the clause's own labels.
+                    Self::update_graph_labels(pattern, &self.held_node_labels(), true);
+                }
             }
             QueryIR::Create(graph) | QueryIR::Merge { pattern: graph, .. } => {
-                Self::update_graph_labels(graph, &self.node_labels, false);
+                if self.removed_labels.is_empty() {
+                    Self::update_graph_labels(graph, &self.node_labels, false);
+                } else {
+                    // A label a REMOVE stripped is stamped on the clauses that
+                    // match the node, not on a CREATE/MERGE that may run after
+                    // the removal (`drop_removed_labels` left only what the
+                    // clause writes), so the stamp adds to the clause's own
+                    // labels without the removed ones.
+                    let held = self.held_node_labels();
+                    Self::update_graph_labels(graph, &held, true);
+                }
             }
             QueryIR::Query { clauses, .. } => {
                 for clause in clauses {
@@ -251,6 +307,114 @@ impl Binder {
             // avoid overwriting inner labels with colliding outer scope IDs.
             _ => {}
         }
+    }
+
+    /// A REMOVE (or a UNION branch's) stripped `labels`: no variable holds them
+    /// any more, whatever a clause wrote earlier.
+    fn record_removed_labels(
+        &mut self,
+        labels: Vec<ArcStr>,
+    ) {
+        for held in self.reasserted_labels.values_mut() {
+            *held = held
+                .iter()
+                .filter(|l| !labels.contains(*l))
+                .cloned()
+                .collect();
+        }
+        self.removed_labels.extend(labels);
+    }
+
+    /// The body of a FOREACH may run zero times: a label it gave back to a
+    /// variable (`SET n:L` after a REMOVE) is not held after it, but a REMOVE in
+    /// the body stays. Keeps only the label facts `before` the body also holds.
+    fn keep_only_body_removals(
+        &mut self,
+        (node_labels, reasserted_labels): &LabelSnapshot,
+    ) {
+        for (key, held) in &mut self.reasserted_labels {
+            *held = held
+                .iter()
+                .filter(|l| reasserted_labels.get(key).is_some_and(|b| b.contains(*l)))
+                .cloned()
+                .collect();
+        }
+        for (key, labels) in &mut self.node_labels {
+            let Some(before) = node_labels.get(key) else {
+                continue;
+            };
+            *labels = labels
+                .iter()
+                .filter(|l| before.contains(*l) || !self.removed_labels.contains(*l))
+                .cloned()
+                .collect();
+        }
+    }
+
+    /// Whether the variable `key` still holds `label`: it is in the labels
+    /// accumulated for it and no REMOVE stripped it since it was written.
+    fn label_held(
+        &self,
+        key: VarKey,
+        accumulated: &OrderSet<ArcStr>,
+        label: &ArcStr,
+    ) -> bool {
+        accumulated.contains(label)
+            && (!self.removed_labels.contains(label)
+                || self
+                    .reasserted_labels
+                    .get(&key)
+                    .is_some_and(|r| r.contains(label)))
+    }
+
+    /// `node_labels` without the labels a REMOVE stripped.
+    fn held_node_labels(&self) -> HashMap<VarKey, OrderSet<ArcStr>> {
+        self.node_labels
+            .iter()
+            .map(|(key, labels)| {
+                let kept = labels
+                    .iter()
+                    .filter(|l| !self.removed_labels.contains(*l))
+                    .cloned()
+                    .collect();
+                (*key, kept)
+            })
+            .collect()
+    }
+
+    /// A MERGE after `REMOVE n:L` matches the node as it is now: the bound
+    /// pattern carries the labels accumulated for `n`, `L` among them, which
+    /// would be checked against a node that no longer has it. Drop the removed
+    /// labels from the bound pattern unless this clause writes them itself.
+    fn drop_removed_labels(
+        &self,
+        bound: &mut QueryGraph<ArcStr, ArcStr, Variable>,
+        raw: &QueryGraph<ArcStr, ArcStr, ArcStr>,
+    ) {
+        if self.removed_labels.is_empty() {
+            return;
+        }
+        let written = Self::written_labels(raw);
+        let mut kept: HashMap<VarKey, OrderSet<ArcStr>> = HashMap::new();
+        let bound_nodes = bound.nodes().iter().map(AsRef::as_ref).chain(
+            bound
+                .relationships()
+                .iter()
+                .flat_map(|r| [r.from.as_ref(), r.to.as_ref()]),
+        );
+        for node in bound_nodes {
+            let own = node.alias.alias.as_ref().and_then(|a| written.get(a));
+            let labels = node
+                .labels
+                .iter()
+                .filter(|l| {
+                    !self.removed_labels.contains(*l) || own.is_some_and(|w| w.contains(*l))
+                })
+                .cloned()
+                .collect();
+            kept.insert(node.alias.key(), labels);
+        }
+        Self::update_graph_labels(bound, &kept, false);
     }
 
     /// Replace QueryNode labels in the graph with the full accumulated set.
@@ -434,11 +598,7 @@ impl Binder {
                 // Labels appearing in an OPTIONAL MATCH constrain the alias
                 // only within the optional clause; they must not leak into
                 // the global accumulation and tighten earlier mandatory scans.
-                let saved_labels = if optional {
-                    Some(self.node_labels.clone())
-                } else {
-                    None
-                };
+                let saved_labels = optional.then(|| self.label_snapshot());
                 for rel in pattern.relationships() {
                     if let Some(name) = rel.alias.name()
                         && let Some(var) = self.current_env().get(name)
@@ -452,9 +612,13 @@ impl Binder {
                 }
                 let pattern_result = self.bind_graph(&pattern, false, true);
                 if let Some(saved) = saved_labels {
-                    self.node_labels = saved;
+                    self.restore_labels(saved);
                 }
-                let pattern = pattern_result?;
+                let mut bound_pattern = pattern_result?;
+                // A MATCH after `REMOVE n:L` matches the node as it is now:
+                // the accumulated `L` is not a constraint it writes.
+                self.drop_removed_labels(&mut bound_pattern, &pattern);
+                let pattern = bound_pattern;
                 for rel in pattern.relationships() {
                     if !rel.alias.is_unnamed() {
                         self.match_rel_vars.insert(rel.alias.key());
@@ -498,7 +662,7 @@ impl Binder {
                         let key = existing.key();
                         if let Some(existing_labels) = self.node_labels.get(&key) {
                             for label in node.labels.iter() {
-                                if !existing_labels.contains(label) {
+                                if !self.label_held(key, existing_labels, label) {
                                     return Err(format!(
                                         "Variable `{}` can't be redeclared in a MERGE clause",
                                         node.alias
@@ -522,7 +686,7 @@ impl Binder {
                             let key = existing.key();
                             if let Some(existing_labels) = self.node_labels.get(&key) {
                                 for label in endpoint.labels.iter() {
-                                    if !existing_labels.contains(label) {
+                                    if !self.label_held(key, existing_labels, label) {
                                         return Err(format!(
                                             "Variable `{}` can't be redeclared in a MERGE clause",
                                             endpoint.alias
@@ -534,7 +698,9 @@ impl Binder {
                     }
                 }
 
-                let pattern = self.bind_graph(&pattern, false, false)?;
+                let mut bound_pattern = self.bind_graph(&pattern, false, false)?;
+                self.drop_removed_labels(&mut bound_pattern, &pattern);
+                let pattern = bound_pattern;
                 let on_create = self.bind_set_items(on_create)?;
                 let on_match = self.bind_set_items(on_match)?;
                 Ok(QueryIR::Merge {
@@ -596,12 +762,39 @@ impl Binder {
                 }
                 Ok(QueryIR::Delete { exprs, detach })
             }
-            QueryIR::Set(items) => Ok(QueryIR::Set(self.bind_set_items(items)?)),
+            QueryIR::Set(items) => {
+                let items = self.bind_set_items(items)?;
+                // `SET n:L` after a `REMOVE n:L` gives the node `L` again.
+                for item in &items {
+                    if let SetItem::Label { var, labels } = item {
+                        for l in labels.iter().filter(|l| self.removed_labels.contains(*l)) {
+                            // Also in `node_labels` when the variable has an
+                            // entry: a projection since the REMOVE no longer
+                            // lists it there. No entry is made, since one
+                            // holding only `L` would read as the node's
+                            // complete label set.
+                            if let Some(held) = self.node_labels.get_mut(&var.key()) {
+                                held.insert(l.clone());
+                            }
+                            self.reasserted_labels
+                                .entry(var.key())
+                                .or_default()
+                                .insert(l.clone());
+                        }
+                    }
+                }
+                Ok(QueryIR::Set(items))
+            }
             QueryIR::Remove(items) => {
                 let items = items
                     .iter()
                     .map(|expr| self.bind_expr(expr))
                     .collect::<Result<Vec<_>, _>>()?;
+                for item in &items {
+                    if let Some(labels) = removed_node_labels(item) {
+                        self.record_removed_labels(labels);
+                    }
+                }
                 Ok(QueryIR::Remove(items))
             }
             QueryIR::LoadCsv {
@@ -804,10 +997,12 @@ impl Binder {
                 // leak into subsequent clauses after the FOREACH.
                 let saved_env = self.current_env().clone();
                 let var = self.define_name_in_scope(var_name, Type::Any, true)?;
+                let before_body = self.label_snapshot();
                 let mut bound_body = Vec::with_capacity(body.len());
                 for clause in body {
                     bound_body.push(self.bind_ir(clause)?);
                 }
+                self.keep_only_body_removals(&before_body);
                 // Restore the outer scope, but keep every ID slot allocated
                 // inside the FOREACH reserved under a unique key.  IDs are
                 // handed out as `env.len()`, so dropping those entries would
@@ -1053,6 +1248,8 @@ impl Binder {
                         parent_to_child_scope: HashMap::new(),
                         copy_from_parent: HashMap::new(),
                         node_labels: HashMap::new(),
+                        removed_labels: OrderSet::default(),
+                        reasserted_labels: HashMap::new(),
                         varlen_rel_var_ids: std::collections::HashSet::new(),
                         match_rel_vars: std::collections::HashSet::new(),
                         retired_scope_vars: vec![],
@@ -1104,6 +1301,9 @@ impl Binder {
                     let mut branch_scope_vars = binder.scope_vars();
                     merge_scope_vars(&mut branch_scope_vars, binder.retired_scope_vars.clone());
                     merge_scope_vars(&mut self.retired_scope_vars, branch_scope_vars);
+                    // A label a branch removed is gone for the clauses after the
+                    // whole UNION, whichever branch ran.
+                    self.record_removed_labels(binder.removed_labels.iter().cloned().collect());
                     // Capture the binder's final env (RETURN-projected vars)
                     last_binder_env = Some(binder.current_env().clone());
                     bound_branches.push(bound);
@@ -1126,6 +1326,35 @@ impl Binder {
         }
     }
 
+    /// Give the projected variable `to` the labels `from` still holds: the
+    /// accumulated ones minus any a REMOVE stripped.
+    fn carry_node_labels(
+        &mut self,
+        from: &Variable,
+        to: &Variable,
+    ) {
+        let Some(labels) = self.node_labels.get(&from.key()) else {
+            return;
+        };
+        let reasserted = self.reasserted_labels.get(&from.key());
+        let held: OrderSet<ArcStr> = labels
+            .iter()
+            .filter(|l| {
+                !self.removed_labels.contains(*l) || reasserted.is_some_and(|r| r.contains(*l))
+            })
+            .cloned()
+            .collect();
+        if let Some(reasserted) = reasserted {
+            let carried: OrderSet<ArcStr> = reasserted
+                .iter()
+                .filter(|l| held.contains(*l))
+                .cloned()
+                .collect();
+            self.reasserted_labels.insert(to.key(), carried);
+        }
+        self.node_labels.insert(to.key(), held);
+    }
+
     /// Build projection pairs that map outer variables to fresh inner variables.
     /// For each imported variable, allocates a fresh inner ID via `project_name`
     /// and creates `(inner_var, ExprIR::Variable(outer_var))` pairs.
@@ -1138,10 +1367,8 @@ impl Binder {
         for (name, outer_var) in imported {
             let inner_var = self.project_name(name, outer_var.ty.clone());
             // Carry forward node_labels for Node-typed imports
-            if outer_var.ty == Type::Node
-                && let Some(labels) = self.node_labels.get(&outer_var.key()).cloned()
-            {
-                self.node_labels.insert(inner_var.key(), labels);
+            if outer_var.ty == Type::Node {
+                self.carry_node_labels(outer_var, &inner_var);
             }
             let outer_expr = Arc::new(DynTree::new(ExprIR::Variable(outer_var.clone())));
             projections.push((inner_var, outer_expr));
@@ -1254,10 +1481,8 @@ impl Binder {
                 }
                 let bound_var = self.project_name(&name, var.ty.clone());
                 // Carry forward labels for projected node variables.
-                if var.ty == Type::Node
-                    && let Some(labels) = self.node_labels.get(&var.key()).cloned()
-                {
-                    self.node_labels.insert(bound_var.key(), labels);
+                if var.ty == Type::Node {
+                    self.carry_node_labels(&var, &bound_var);
                 }
                 let expr = Arc::new(DynTree::new(ExprIR::Variable(var)));
                 projected.push((bound_var, expr));
@@ -1280,10 +1505,8 @@ impl Binder {
                     self.parent_to_child_scope
                         .insert(var_name.name().unwrap().clone(), bound_var.clone());
                     // Carry forward node_labels for projected node variables.
-                    if var_name.ty == Type::Node
-                        && let Some(labels) = self.node_labels.get(&var_name.key()).cloned()
-                    {
-                        self.node_labels.insert(bound_var.key(), labels);
+                    if var_name.ty == Type::Node {
+                        self.carry_node_labels(var_name, &bound_var);
                     }
                 }
                 projected.push((bound_var, expr));
@@ -1303,10 +1526,8 @@ impl Binder {
                     self.parent_to_child_scope
                         .insert(var_name.name().unwrap().clone(), bound_var.clone());
                     // Carry forward node_labels for projected node variables.
-                    if var_name.ty == Type::Node
-                        && let Some(labels) = self.node_labels.get(&var_name.key()).cloned()
-                    {
-                        self.node_labels.insert(bound_var.key(), labels);
+                    if var_name.ty == Type::Node {
+                        self.carry_node_labels(var_name, &bound_var);
                     }
                 }
                 projected.push((bound_var, expr));
@@ -1711,7 +1932,57 @@ impl Binder {
             bound.add_path(Arc::new(QueryPath::new(alias, vars)));
         }
 
+        self.note_reasserted_labels(&bound, graph);
         Ok(bound)
+    }
+
+    /// After a `REMOVE n:L`, a clause that writes or matches `L` on a variable
+    /// gives that variable `L` again: record it so a projection keeps it.
+    fn note_reasserted_labels(
+        &mut self,
+        bound: &QueryGraph<ArcStr, ArcStr, Variable>,
+        raw: &QueryGraph<ArcStr, ArcStr, ArcStr>,
+    ) {
+        if self.removed_labels.is_empty() {
+            return;
+        }
+        let written = Self::written_labels(raw);
+        let bound_nodes = bound.nodes().iter().map(AsRef::as_ref).chain(
+            bound
+                .relationships()
+                .iter()
+                .flat_map(|r| [r.from.as_ref(), r.to.as_ref()]),
+        );
+        for node in bound_nodes {
+            let Some(own) = node.alias.alias.as_ref().and_then(|a| written.get(a)) else {
+                continue;
+            };
+            for l in own.iter().filter(|l| self.removed_labels.contains(*l)) {
+                self.reasserted_labels
+                    .entry(node.alias.key())
+                    .or_default()
+                    .insert(l.clone());
+            }
+        }
+    }
+
+    /// The labels a raw pattern writes on each alias.
+    fn written_labels(
+        raw: &QueryGraph<ArcStr, ArcStr, ArcStr>
+    ) -> HashMap<Alias, OrderSet<ArcStr>> {
+        let mut written: HashMap<Alias, OrderSet<ArcStr>> = HashMap::new();
+        let raw_nodes = raw.nodes().iter().map(|n| (&n.alias, &n.labels)).chain(
+            raw.relationships()
+                .iter()
+                .flat_map(|r| [(&r.from.alias, &r.from.labels), (&r.to.alias, &r.to.labels)]),
+        );
+        for (alias, labels) in raw_nodes {
+            written
+                .entry(alias.clone())
+                .or_default()
+                .extend(labels.iter().cloned());
+        }
+        written
     }
 
     /// Runs `bind`, then puts `node_labels` back as it was before the call, so
@@ -1725,7 +1996,7 @@ impl Binder {
         keep_new: bool,
         bind: impl FnOnce(&mut Self) -> T,
     ) -> T {
-        let mut saved = self.node_labels.clone();
+        let (mut saved, mut saved_reasserted) = self.label_snapshot();
         let in_scope: HashSet<VarKey> = self.current_env().values().map(Variable::key).collect();
         let result = bind(self);
         if keep_new {
@@ -1734,9 +2005,27 @@ impl Binder {
                     saved.entry(key).or_insert(labels);
                 }
             }
+            for (key, labels) in self.reasserted_labels.drain() {
+                if !in_scope.contains(&key) {
+                    saved_reasserted.entry(key).or_insert(labels);
+                }
+            }
         }
-        self.node_labels = saved;
+        self.restore_labels((saved, saved_reasserted));
         result
+    }
+
+    /// The label facts a clause-local binding must not leave behind.
+    fn label_snapshot(&self) -> LabelSnapshot {
+        (self.node_labels.clone(), self.reasserted_labels.clone())
+    }
+
+    fn restore_labels(
+        &mut self,
+        (node_labels, reasserted_labels): LabelSnapshot,
+    ) {
+        self.node_labels = node_labels;
+        self.reasserted_labels = reasserted_labels;
     }
 
     fn bind_graph_create(
@@ -2284,9 +2573,9 @@ impl Binder {
                         // Save node_labels so labels from pattern predicates
                         // (e.g. in WHERE clause OR branches) don't leak into
                         // the outer MATCH pattern's label accumulation.
-                        let saved_labels = self.node_labels.clone();
+                        let saved_labels = self.label_snapshot();
                         let result = self.bind_graph(&pattern, false, true);
-                        self.node_labels = saved_labels;
+                        self.restore_labels(saved_labels);
 
                         // Remove pattern-local aliases so they don't leak into
                         // the outer scope.  Unnamed variables stay, since their

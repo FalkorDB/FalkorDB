@@ -181,6 +181,158 @@ class testLabelUpdate():
 
         self.env.assertTrue(graph_eq(self.master_graph, self.replica_graph))
 
+    def test_match_after_remove_label_and_with(self):
+        # Regression for #3450: WITH commits the REMOVE, so a MATCH after it
+        # sees the node without the removed label. Neither the label the
+        # binder accumulated for the variable nor the one the planner had
+        # already verified may survive the REMOVE.
+        # the unlabeled MATCH must not be tightened to (a:A)
+        unlabeled = [
+            "MATCH (a:A) REMOVE a:A WITH a MATCH (a)-[:R]->(b) RETURN labels(a), labels(b)",
+            "MATCH (a:A) REMOVE a:A WITH * MATCH (a)-[:R]->(b) RETURN labels(a), labels(b)",
+            "MATCH (a:A) REMOVE a:A WITH a CALL { WITH a MATCH (a)-[:R]->(b) RETURN b } RETURN labels(a), labels(b)",
+            "MATCH (a:A) CALL { WITH a REMOVE a:A } WITH a MATCH (a)-[:R]->(b) RETURN labels(a), labels(b)",
+            "MATCH (n:A) WITH n AS a, n AS c REMOVE c:A WITH a MATCH (a)-[:R]->(b) RETURN labels(a), labels(b)",
+        ]
+        # the explicit :A must be checked, not taken as already verified
+        labeled = [
+            "MATCH (a:A), (b:B) REMOVE a:A WITH a, b MATCH (a:A)-[:R]->(b) RETURN labels(a), labels(b)",
+            "MATCH (n:A), (b:B) WITH n AS a, n AS c, b REMOVE c:A WITH a, b MATCH (a:A)-[:R]->(b) RETURN labels(a), labels(b)",
+        ]
+
+        for q, expected in [(q, [[[], ['B']]]) for q in unlabeled] + [(q, []) for q in labeled]:
+            self.query_master_and_wait("MATCH (n) DETACH DELETE n")
+            self.query_master_and_wait("CREATE (:A)-[:R]->(:B)")
+            res = self.query_master_and_wait(q)
+            self.env.assertEqual(res.labels_removed, 1, message=q)
+            self.env.assertEqual(res.result_set, expected, message=q)
+
+        self.env.assertTrue(graph_eq(self.master_graph, self.replica_graph))
+
+    def test_merge_after_remove_label_matches_existing(self):
+        # A MERGE after REMOVE a:A (no WITH between) must match the edge that
+        # exists, not be tightened to (a:A) and create a duplicate.
+        q = "MATCH (a:A), (b:B) REMOVE a:A MERGE (a)-[:R]->(b) RETURN labels(a)"
+        self.query_master_and_wait("MATCH (n) DETACH DELETE n")
+        self.query_master_and_wait("CREATE (:A)-[:R]->(:B)")
+        res = self.query_master_and_wait(q)
+        self.env.assertEqual(res.labels_removed, 1, message=q)
+        self.env.assertEqual(res.relationships_created, 0, message=q)
+        self.env.assertEqual(res.result_set, [[[]]], message=q)
+        res = self.query_master_and_wait("MATCH ()-[r:R]->() RETURN count(r)")
+        self.env.assertEqual(res.result_set, [[1]])
+
+        self.env.assertTrue(graph_eq(self.master_graph, self.replica_graph))
+
+    def test_label_written_after_remove_survives_projection(self):
+        # A label a CREATE, MERGE or MATCH puts on a variable after a REMOVE of
+        # the same label is held by that variable: the WITH that commits the
+        # REMOVE must not strip it, or a MERGE that writes it again is rejected
+        # as a redeclaration.
+        queries = [
+            "MATCH (a:A) REMOVE a:A WITH a CREATE (b:A) WITH b MERGE (b:A)-[:R]->(c) RETURN labels(b)",
+            "MATCH (a:A) REMOVE a:A WITH a MERGE (b:A) WITH b MERGE (b:A)-[:R]->(c) RETURN labels(b)",
+        ]
+        for q in queries:
+            self.query_master_and_wait("MATCH (n) DETACH DELETE n")
+            self.query_master_and_wait("CREATE (:A)-[:R]->(:B)")
+            res = self.query_master_and_wait(q)
+            self.env.assertEqual(res.labels_removed, 1, message=q)
+            self.env.assertEqual(len(res.result_set), 1, message=q)
+            self.env.assertContains("A", res.result_set[0][0], message=q)
+
+        # SET n:A after the REMOVE gives the node the label again
+        self.query_master_and_wait("MATCH (n) DETACH DELETE n")
+        self.query_master_and_wait("CREATE (:A)-[:R]->(:B)")
+        q = "MATCH (a:A) REMOVE a:A SET a:A WITH a MERGE (a:A)-[:R]->(b) RETURN labels(a)"
+        res = self.query_master_and_wait(q)
+        self.env.assertEqual(res.result_set, [[["A"]]], message=q)
+
+        # also when the projection in between already dropped it
+        self.query_master_and_wait("MATCH (n) DETACH DELETE n")
+        self.query_master_and_wait("CREATE (:A)-[:R]->(:B)")
+        q = "MATCH (a:A) REMOVE a:A WITH a SET a:A WITH a MERGE (a:A)-[:R]->(b) RETURN labels(a)"
+        res = self.query_master_and_wait(q)
+        self.env.assertEqual(res.result_set, [[["A"]]], message=q)
+
+        # a SET on a variable whose projections kept no label entry makes
+        # none: the other labels it holds are not redeclared
+        self.query_master_and_wait("MATCH (n) DETACH DELETE n")
+        self.query_master_and_wait("CREATE (:A:B)-[:R]->(:B)")
+        q = "MATCH (a:A:B) WITH a WITH a REMOVE a:A SET a:A MERGE (a:B)-[:R]->(b) RETURN labels(a)"
+        res = self.query_master_and_wait(q)
+        self.env.assertEqual(len(res.result_set), 1, message=q)
+
+        # an explicit label the node lost is a redeclaration, not a MERGE
+        # that creates a duplicate relationship
+        self.query_master_and_wait("MATCH (n) DETACH DELETE n")
+        self.query_master_and_wait("CREATE (:A)-[:R]->(:B)")
+        q = "MATCH (a:A), (b:B) REMOVE a:A MERGE (a:A)-[:R]->(b) RETURN labels(a)"
+        try:
+            self.query_master_and_wait(q)
+            self.env.assertTrue(False, message=q)
+        except ResponseError as e:
+            self.env.assertContains("can't be redeclared", str(e), message=q)
+        res = self.query_master_and_wait("MATCH ()-[r:R]->() RETURN count(r)")
+        self.env.assertEqual(res.result_set, [[1]])
+
+        # a SET in a FOREACH body that never runs gives nothing back
+        self.query_master_and_wait("MATCH (n) DETACH DELETE n")
+        self.query_master_and_wait("CREATE (:A)-[:R]->(:B)")
+        q = "MATCH (a:A), (b:B) REMOVE a:A FOREACH (i IN [] | SET a:A) WITH * MERGE (a:A)-[:R]->(b) RETURN labels(a)"
+        try:
+            self.query_master_and_wait(q)
+            self.env.assertTrue(False, message=q)
+        except ResponseError as e:
+            self.env.assertContains("can't be redeclared", str(e), message=q)
+
+        # a variable that really lost the label still cannot redeclare it
+        self.query_master_and_wait("MATCH (n) DETACH DELETE n")
+        self.query_master_and_wait("CREATE (:A)-[:R]->(:B)")
+        q = "MATCH (a:A) REMOVE a:A WITH a MERGE (a:A)-[:R]->(c) RETURN labels(a)"
+        try:
+            self.query_master_and_wait(q)
+            self.env.assertTrue(False, message=q)
+        except ResponseError as e:
+            self.env.assertContains("can't be redeclared", str(e), message=q)
+
+        self.env.assertTrue(graph_eq(self.master_graph, self.replica_graph))
+
+    def test_comprehension_does_not_restore_removed_label(self):
+        # A pattern comprehension may not match, so it is not a guarantee that
+        # the variable holds the label again: the WITH still drops the removed
+        # label and a MERGE that writes it is a redeclaration.
+        self.query_master_and_wait("MATCH (n) DETACH DELETE n")
+        self.query_master_and_wait("CREATE (:A)-[:R]->(:B)")
+        q = ("MATCH (a:A) CALL { WITH a REMOVE a:A RETURN 0 AS x UNION ALL WITH a RETURN 1 AS x } "
+             "WITH a, [(a:A)-[:Missing]->(x) | x] AS xs MERGE (a:A)-[:R]->(c) RETURN labels(a)")
+        try:
+            self.query_master_and_wait(q)
+            self.env.assertTrue(False, message=q)
+        except ResponseError as e:
+            self.env.assertContains("can't be redeclared", str(e), message=q)
+
+    def test_match_after_union_branch_removes_label(self):
+        # A label a CALL {} UNION branch removed is gone for the clauses after
+        # it, whichever branch ran.
+        call = "CALL { WITH a REMOVE a:A RETURN 0 AS x UNION ALL WITH a RETURN 1 AS x }"
+        row = [[], ['B']]
+        cases = [
+            # unlabeled MATCH must not be tightened to (a:A)
+            (f"MATCH (a:A) {call} WITH a MATCH (a)-[:R]->(b) RETURN labels(a), labels(b)", [row, row]),
+            # the explicit :A must be checked, not taken as already verified
+            (f"MATCH (a:A), (b:B) {call} WITH a, b MATCH (a:A)-[:R]->(b) RETURN labels(a), labels(b)", []),            # no WITH after the CALL: the next MATCH sees the node as it is now
+            (f"MATCH (a:A), (b:B) {call} MATCH (a)-[:R]->(b) RETURN labels(a), labels(b)", [row, row]),
+            (f"MATCH (a:A), (b:B) {call} MATCH (a:A)-[:R]->(b) RETURN labels(a), labels(b)", []),
+        ]
+        for q, expected in cases:
+            self.query_master_and_wait("MATCH (n) DETACH DELETE n")
+            self.query_master_and_wait("CREATE (:A)-[:R]->(:B)")
+            res = self.query_master_and_wait(q)
+            self.env.assertEqual(res.result_set, expected, message=q)
+
+        self.env.assertTrue(graph_eq(self.master_graph, self.replica_graph))
+
     def test_constraint_violation_rollback(self):
         # A unique-constraint violation raised inside _LabelNodes_Single must
         # cause a full rollback: no labels are permanently added to any node
