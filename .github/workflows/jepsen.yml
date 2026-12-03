@@ -1,0 +1,159 @@
+# Jepsen tests of MVCC (tests/jepsen/README.md): Elle list-append over Cypher,
+# checked for strict serializability, against a published server image run in
+# Docker, so what is tested is what ships.
+#
+# Two legs:
+#   index             index faults under heavy contention: Range builds beside
+#                     the writers, Fulltext turning the write lock on and off,
+#                     half the writes inline in MULTI (the re-run path)
+#   index,pause,kill  the same index faults, plus docker pause and kill -9; a
+#                     killed server restarts from its AOF (appendfsync always),
+#                     and every acknowledged write must survive
+#
+# A night tests main's newest image, edge-rs-valkey, which rust-push.yml moves
+# to the image the merge queue built and tested; it is pinned by digest before
+# the legs start, so both test the same image. A pull request that changes the
+# test or this file calls it (rust-pr.yml, job `jepsen`) with its own rc image
+# and a shorter run.
+#
+# A leg fails when Elle finds an anomaly or cannot decide (`lein run test` exits
+# non-zero), or when a transaction sees a key held by more than one node. Its
+# store/ directory (history, Elle's anomaly plots, the timeline, results.edn with
+# the server's MVCC_STATS counters) and the server's log are uploaded either way.
+
+name: Jepsen
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+    inputs:
+      image:
+        description: "Server image (tag or digest); empty = main's newest, edge-rs-valkey"
+        type: string
+        default: ""
+      seconds:
+        description: "Workload length of each leg, in seconds"
+        type: number
+        default: 300
+  workflow_call:
+    inputs:
+      image:
+        description: "Server image (tag or digest)"
+        type: string
+        required: true
+      seconds:
+        description: "Workload length of each leg, in seconds"
+        type: number
+        default: 60
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    if: ${{ github.event_name != 'schedule' || github.repository == 'FalkorDB/FalkorDB' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      packages: read
+    outputs:
+      image: ${{ steps.pin.outputs.image }}
+    steps:
+      - name: Login to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Pin the image by digest
+        id: pin
+        env:
+          IMAGE: ${{ inputs.image || 'ghcr.io/falkordb/falkordb-server:edge-rs-valkey' }}
+        run: |
+          set -euo pipefail
+          case "$IMAGE" in
+            *@sha256:*) pinned="$IMAGE" ;;
+            *) pinned="${IMAGE%:*}@$(docker buildx imagetools inspect "$IMAGE" --format '{{json .Manifest}}' | jq -r .digest)" ;;
+          esac
+          echo "$IMAGE -> $pinned"
+          echo "image=$pinned" >> "$GITHUB_OUTPUT"
+
+  jepsen:
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - faults: index
+            args: --concurrency 20 --rate 2000 --multi-fraction 0.5
+          - faults: index,pause,kill
+            args: --concurrency 10
+    name: jepsen (${{ matrix.faults }})
+    defaults:
+      run:
+        working-directory: tests/jepsen
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: tests/jepsen
+          persist-credentials: false
+      - name: Install Leiningen and Graphviz
+        # Elle draws each anomaly it finds with Graphviz's dot; without it the
+        # analysis fails and the run says :unknown instead of naming the anomaly.
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq leiningen graphviz
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
+        with:
+          path: ~/.m2/repository
+          key: jepsen-m2-${{ hashFiles('tests/jepsen/project.clj') }}
+      - name: Login to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Pull the image
+        env:
+          IMAGE: ${{ needs.resolve.outputs.image }}
+        run: docker pull -q "$IMAGE"
+      - name: Run Jepsen
+        env:
+          IMAGE: ${{ needs.resolve.outputs.image }}
+          RUN_SECONDS: ${{ inputs.seconds || 300 }}
+          FAULTS: ${{ matrix.faults }}
+          ARGS: ${{ matrix.args }}
+        run: |
+          # The runner's default Java is 17; Jepsen is developed on 21.
+          export JAVA_HOME="${JAVA_HOME_21_X64:-$JAVA_HOME}"
+          # shellcheck disable=SC2086
+          lein run test --image "$IMAGE" --time-limit "$RUN_SECONDS" --faults "$FAULTS" $ARGS
+      - name: Summary
+        if: ${{ !cancelled() }}
+        env:
+          FAULTS: ${{ matrix.faults }}
+          IMAGE: ${{ needs.resolve.outputs.image }}
+        run: |
+          r=store/latest/results.edn
+          {
+            echo "### Jepsen ($FAULTS)"
+            echo "image: \`$IMAGE\`"
+            echo '```'
+            [ -f "$r" ] && grep -E ':valid\?|:anomaly-types|:(ok|info|fail)-count|:multi-row-txns|:duplicate-keys' "$r" | head -40
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the store
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: jepsen-${{ strategy.job-index }}-${{ github.run_attempt }}
+          # The run's own directory: store/latest and store/current are symlinks to it.
+          path: |
+            tests/jepsen/store/falkordb-*/
+            tests/jepsen/data/server.log
+          retention-days: 14
