@@ -123,13 +123,14 @@ The project has no Lake dependencies.
 
 ## Coverage
 
-`COVERAGE.tsv` has 44 rows: 43 for functions of `binder.rs` and 1 (`Planner::fresh_var`) for `planner/mod.rs`:
+`COVERAGE.tsv` has 67 rows:
 
 | Bucket | Rows |
 |---|---|
-| PROVEN | 44 |
+| PROVEN | 60 |
+| NOT COVERED | 7 |
 
-Every function in `binder.rs` (and `Planner::fresh_var`) is PROVEN. "PROVEN" here means the function's model has theorems stating what it does; for the functions involved in the bugs above, those theorems include the counterexamples.
+The 7 NOT COVERED rows are `binder.rs` functions #3450 changed or added after the `RemoveLabels` model (`carry_node_labels`, `update_all_node_labels`, `bind_ir`, `bind_graph`, `held_node_labels`, `note_reasserted_labels`, `written_labels`): a label a variable regains after a `REMOVE` is held by it, and a MATCH after a `REMOVE` drops the removed labels like a MERGE. Every other function in `binder.rs` is PROVEN. "PROVEN" here means the function's model has theorems stating what it does; for the functions involved in the bugs above, those theorems include the counterexamples.
 
 ## Spec vs C disagreements (not Rust-vs-C bugs)
 
