@@ -8,36 +8,39 @@
 //! actually consuming it (e.g. `MATCH (a)-[e]->(b) RETURN a, b`).
 //!
 //! The edge counts as read when any operator that can see the traverse's
-//! output references it — see [`variable_read_outside`]. That is not only the
+//! output references it — see `variable_read_outside`. That is not only the
 //! traverse's ancestors: the body of `CALL {}`, the right side of an
 //! `OPTIONAL MATCH` or pattern-predicate Apply, a pattern comprehension and a
 //! `FOREACH` body are sibling branches that receive every row as their
 //! argument. If the edge is never read, `emit_relationship` is set to false.
 
-use orx_tree::{Bfs, DynTree, NodeRef};
-
 use super::super::IR;
-use super::references::variable_read_outside;
+use orx_tree::NodeRef;
 
-pub(super) fn reduce_expand_into(plan: &mut DynTree<IR>) {
-    let indices: Vec<_> = plan.root().indices::<Bfs>().collect();
-    for idx in indices {
-        let edge = match plan.node(idx).data() {
-            IR::ExpandInto {
-                emit_relationship: true,
-                relationship,
-                ..
-            }
-            | IR::CondTraverse {
-                emit_relationship: true,
-                relationship,
-                ..
-            } => relationship.alias.key(),
-            _ => continue,
-        };
+use super::Optimizer;
 
-        if !variable_read_outside(plan, idx, edge) {
-            match plan.node_mut(idx).data_mut() {
+impl Optimizer {
+    pub(super) fn reduce_expand_into(&mut self) {
+        let mut unread = Vec::new();
+        self.unread_outside_subtree(
+            self.plan.root().idx(),
+            &|ir| match ir {
+                IR::ExpandInto {
+                    emit_relationship: true,
+                    relationship,
+                    ..
+                }
+                | IR::CondTraverse {
+                    emit_relationship: true,
+                    relationship,
+                    ..
+                } => Some(relationship.alias.key()),
+                _ => None,
+            },
+            &mut unread,
+        );
+        for idx in unread {
+            match self.plan.node_mut(idx).data_mut() {
                 IR::ExpandInto {
                     emit_relationship, ..
                 }
@@ -56,7 +59,7 @@ pub(super) fn reduce_expand_into(plan: &mut DynTree<IR>) {
 mod tests {
     use orx_tree::{Bfs, DynTree, NodeRef};
 
-    use super::reduce_expand_into;
+    use super::super::Optimizer;
     use crate::parser::cypher::Parser;
     use crate::planner::{IR, Planner, binder::Binder};
     use crate::runtime::functions::init_functions;
@@ -73,8 +76,9 @@ mod tests {
         parser.parse_parameters().expect("parse parameters");
         let raw = parser.parse().expect("parse");
         let (ir, scope_vars) = Binder::default().bind(raw)?;
-        let mut plan: DynTree<IR> = Planner::new(scope_vars).plan(ir);
-        reduce_expand_into(&mut plan);
+        let mut optimizer = Optimizer::new(Planner::new(scope_vars).plan(ir));
+        optimizer.reduce_expand_into();
+        let plan: DynTree<IR> = optimizer.plan;
         Ok(plan
             .root()
             .indices::<Bfs>()

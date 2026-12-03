@@ -11,7 +11,7 @@
 //! Note that `Variable`'s `PartialEq` compares ids only, so `==` on two
 //! variables is the wrong test here.
 
-use std::sync::Arc;
+use arcstr::ArcStr;
 
 use orx_tree::{Bfs, Dyn, DynNode, DynTree, NodeIdx, NodeRef};
 
@@ -19,6 +19,39 @@ use crate::index::indexer::IndexQuery;
 use crate::parser::ast::{ExprIR, QueryExpr, QueryGraph, SetItem, VarKey, Variable};
 
 use super::super::IR;
+use super::Optimizer;
+
+impl Optimizer {
+    /// Pushes onto `out` every node of `idx`'s subtree for which `alias_of`
+    /// names a variable that no operator reads (see `variable_read_outside`: the
+    /// ancestors and their other branches, such as a `CALL {}` body): the
+    /// question `reduce_expand_into`, `reduce_var_len_path` and
+    /// `reduce_bound_edge` each ask before dropping what a node emits.
+    ///
+    /// The plan is walked by recursion over the children of `idx`, which needs
+    /// no traverser, because each candidate's read check walks with the
+    /// optimizer's. Each node's answer depends only on the plan, which this
+    /// does not change, so the visit order does not matter.
+    pub(super) fn unread_outside_subtree(
+        &mut self,
+        idx: NodeIdx<Dyn<IR>>,
+        alias_of: &impl Fn(&IR) -> Option<VarKey>,
+        out: &mut Vec<NodeIdx<Dyn<IR>>>,
+    ) {
+        let node = self.plan.node(idx);
+        if let Some(alias) = alias_of(node.data())
+            && !variable_read_outside(&self.plan, idx, alias, &mut self.traverser)
+        {
+            out.push(idx);
+        }
+        // By position, not `children()`: the recursive call needs `&mut self`,
+        // which a live iterator over `self.plan` would hold borrowed.
+        for i in 0..self.plan.node(idx).num_children() {
+            let child = self.plan.node(idx).child(i).idx();
+            self.unread_outside_subtree(child, alias_of, out);
+        }
+    }
+}
 
 /// Check if any expression in an IR node references the variable `key`.
 ///
@@ -41,18 +74,21 @@ use super::super::IR;
 pub(in crate::planner) fn ir_references_variable(
     ir: &IR,
     key: VarKey,
+    traverser: &mut Bfs,
 ) -> bool {
     match ir {
         IR::Project { exprs, copies } => {
             exprs
                 .iter()
-                .any(|(_, expr)| expr_references_variable(expr, key))
+                .any(|(_, expr)| expr_references_variable(expr, key, traverser))
                 || copies.iter().any(|(v, _)| v.key() == key)
         }
-        IR::Filter(expr) | IR::Skip(expr) | IR::Limit(expr) => expr_references_variable(expr, key),
+        IR::Filter(expr) | IR::Skip(expr) | IR::Limit(expr) => {
+            expr_references_variable(expr, key, traverser)
+        }
         IR::Sort(exprs) => exprs
             .iter()
-            .any(|(expr, _)| expr_references_variable(expr, key)),
+            .any(|(expr, _)| expr_references_variable(expr, key, traverser)),
         IR::Aggregate {
             keys,
             aggregations,
@@ -60,10 +96,10 @@ pub(in crate::planner) fn ir_references_variable(
             ..
         } => {
             keys.iter()
-                .any(|(_, expr)| expr_references_variable(expr, key))
+                .any(|(_, expr)| expr_references_variable(expr, key, traverser))
                 || aggregations
                     .iter()
-                    .any(|(_, expr)| expr_references_variable(expr, key))
+                    .any(|(_, expr)| expr_references_variable(expr, key, traverser))
                 // Variables carried through from the input. Both sides are
                 // counted: over-reporting a reader only makes a caller keep
                 // something it could have dropped.
@@ -74,18 +110,20 @@ pub(in crate::planner) fn ir_references_variable(
         }
         IR::PathBuilder(paths) => paths.iter().any(|p| p.vars.iter().any(|v| v.key() == key)),
         // The list they iterate is read; `UNWIND [e] AS x` reads `e`.
-        IR::Unwind { expr: list, var } => expr_references_variable(list, key) || var.key() == key,
+        IR::Unwind { expr: list, var } => {
+            expr_references_variable(list, key, traverser) || var.key() == key
+        }
         // The loop variable is not a read: it is bound only into the body's
         // own environment (the operator outputs its input rows), and `FOREACH
         // (r IN [1] | ...)` may reuse an outer edge's name, so a body that
         // never reads it must not keep that edge per-edge. A body read of it
         // shares the outer edge's `VarKey` and is conservatively
         // treated as an edge read.
-        IR::ForEach { list, .. } => expr_references_variable(list, key),
-        IR::Delete { exprs, .. } | IR::Remove(exprs) => {
-            exprs.iter().any(|expr| expr_references_variable(expr, key))
-        }
-        IR::Set(items) => set_items_reference_variable(items, key),
+        IR::ForEach { list, .. } => expr_references_variable(list, key, traverser),
+        IR::Delete { exprs, .. } | IR::Remove(exprs) => exprs
+            .iter()
+            .any(|expr| expr_references_variable(expr, key, traverser)),
+        IR::Set(items) => set_items_reference_variable(items, key, traverser),
         // The pattern's property expressions are read too:
         // `MERGE (x {w: e.w})` reads `e`, as `CREATE` does below.
         IR::Merge {
@@ -93,23 +131,24 @@ pub(in crate::planner) fn ir_references_variable(
             on_create,
             on_match,
         } => {
-            query_graph_references_variable(pattern, key)
-                || set_items_reference_variable(on_create, key)
-                || set_items_reference_variable(on_match, key)
+            query_graph_references_variable(pattern, key, traverser)
+                || set_items_reference_variable(on_create, key, traverser)
+                || set_items_reference_variable(on_match, key, traverser)
         }
         IR::ValueHashJoin { lhs_exp, rhs_exp } => {
-            expr_references_variable(lhs_exp, key) || expr_references_variable(rhs_exp, key)
+            expr_references_variable(lhs_exp, key, traverser)
+                || expr_references_variable(rhs_exp, key, traverser)
         }
-        IR::ProcedureCall { args, .. } => {
-            args.iter().any(|expr| expr_references_variable(expr, key))
-        }
+        IR::ProcedureCall { args, .. } => args
+            .iter()
+            .any(|expr| expr_references_variable(expr, key, traverser)),
         // Predicates relocated out of a Filter by an optimizer pass.
         IR::NodeByIndexScan { query, .. } | IR::EdgeByIndexScan { query, .. } => {
-            index_query_references_variable(query, key)
+            index_query_references_variable(query, key, traverser)
         }
         IR::NodeByLabelAndIdScan { filter, .. } | IR::NodeByIdSeek { filter, .. } => filter
             .iter()
-            .any(|(expr, _)| expr_references_variable(expr, key)),
+            .any(|(expr, _)| expr_references_variable(expr, key, traverser)),
         // A walk prunes per edge on its pattern's own attrs (`-[:R* {w: p.v}]->`
         // reads `p`) and, for CVLT, on a WHERE predicate absorbed into
         // `edge_filter`.
@@ -119,16 +158,19 @@ pub(in crate::planner) fn ir_references_variable(
             path_var,
             ..
         } => {
-            expr_references_variable(&relationship.attrs, key)
+            expr_references_variable(&relationship.attrs, key, traverser)
                 || edge_filter
                     .as_ref()
-                    .is_some_and(|f| expr_references_variable(f, key))
+                    .is_some_and(|f| expr_references_variable(f, key, traverser))
                 || path_var.as_ref().is_some_and(|v| v.key() == key)
         }
-        IR::AllShortestPaths(relationship) => expr_references_variable(&relationship.attrs, key),
+        IR::AllShortestPaths(relationship) => {
+            expr_references_variable(&relationship.attrs, key, traverser)
+        }
         IR::NodeByFulltextScan { label, query, .. }
         | IR::EdgeByFulltextScan { label, query, .. } => {
-            expr_references_variable(label, key) || expr_references_variable(query, key)
+            expr_references_variable(label, key, traverser)
+                || expr_references_variable(query, key, traverser)
         }
         IR::NodeByVectorScan {
             label,
@@ -144,18 +186,21 @@ pub(in crate::planner) fn ir_references_variable(
             vector,
             ..
         } => {
-            expr_references_variable(label, key)
-                || expr_references_variable(attr, key)
-                || expr_references_variable(k, key)
-                || expr_references_variable(vector, key)
+            expr_references_variable(label, key, traverser)
+                || expr_references_variable(attr, key, traverser)
+                || expr_references_variable(k, key, traverser)
+                || expr_references_variable(vector, key, traverser)
         }
         IR::LoadCsv {
             file_path,
             delimiter,
             ..
-        } => expr_references_variable(file_path, key) || expr_references_variable(delimiter, key),
+        } => {
+            expr_references_variable(file_path, key, traverser)
+                || expr_references_variable(delimiter, key, traverser)
+        }
         // Constructor patterns: `CREATE (n {p: x})` reads `x`.
-        IR::Create(pattern) => query_graph_references_variable(pattern, key),
+        IR::Create(pattern) => query_graph_references_variable(pattern, key, traverser),
         // Structural or variable-free: they bind and route rows, and hold no
         // expression that could name this variable.
         IR::Argument(_)
@@ -228,12 +273,13 @@ fn subtree_reads_variable(
     plan: &DynTree<IR>,
     idx: NodeIdx<Dyn<IR>>,
     key: VarKey,
+    traverser: &mut Bfs,
 ) -> bool {
     // An explicit stack: plans nest as deep as the query's subqueries do.
     let mut pending = vec![idx];
     while let Some(idx) = pending.pop() {
         let node = plan.node(idx);
-        if ir_references_variable(node.data(), key) {
+        if ir_references_variable(node.data(), key, traverser) {
             return true;
         }
         let is_union = matches!(node.data(), IR::Union);
@@ -260,19 +306,22 @@ fn subtree_reads_variable(
 /// receive the row count (see [`row_reaches_siblings`]): the other side of a
 /// `Union` or `CartesianProduct`, or an `Apply` input reached from its body,
 /// never sees it.
-pub(super) fn variable_read_outside(
+fn variable_read_outside(
     plan: &DynTree<IR>,
     idx: NodeIdx<Dyn<IR>>,
     key: VarKey,
+    traverser: &mut Bfs,
 ) -> bool {
     let mut cur = plan.node(idx);
     while let Some(parent) = cur.parent() {
-        if ir_references_variable(parent.data(), key) {
+        if ir_references_variable(parent.data(), key, traverser) {
             return true;
         }
         if row_reaches_siblings(parent.data(), parent.child(0).idx() == cur.idx()) {
             for sibling in parent.children() {
-                if sibling.idx() != cur.idx() && subtree_reads_variable(plan, sibling.idx(), key) {
+                if sibling.idx() != cur.idx()
+                    && subtree_reads_variable(plan, sibling.idx(), key, traverser)
+                {
                     return true;
                 }
             }
@@ -289,8 +338,9 @@ pub(super) fn variable_read_outside(
 pub(super) fn index_query_references_variable(
     query: &IndexQuery<QueryExpr<Variable>>,
     key: VarKey,
+    traverser: &mut Bfs,
 ) -> bool {
-    let refs = |e: &QueryExpr<Variable>| expr_references_variable(e, key);
+    let mut refs = |e: &QueryExpr<Variable>| expr_references_variable(e, key, traverser);
     // An explicit stack rather than recursion: `And` and `Or` nest to whatever
     // depth the query's predicates do.
     let mut pending = vec![query];
@@ -301,7 +351,7 @@ pub(super) fn index_query_references_variable(
             }
             IndexQuery::InList { list, .. } => refs(list),
             IndexQuery::Range { min, max, .. } => {
-                min.as_ref().is_some_and(&refs) || max.as_ref().is_some_and(&refs)
+                min.as_ref().is_some_and(&mut refs) || max.as_ref().is_some_and(&mut refs)
             }
             IndexQuery::Point { point, radius, .. } => refs(point) || refs(radius),
             IndexQuery::And(qs) | IndexQuery::Or(qs) => {
@@ -318,26 +368,29 @@ pub(super) fn index_query_references_variable(
 
 /// Whether a CREATE/MERGE pattern's inline attributes reference the variable.
 fn query_graph_references_variable(
-    pattern: &QueryGraph<Arc<String>, Arc<String>, Variable>,
+    pattern: &QueryGraph<ArcStr, ArcStr, Variable>,
     key: VarKey,
+    traverser: &mut Bfs,
 ) -> bool {
     pattern
         .nodes()
         .iter()
-        .any(|n| expr_references_variable(&n.attrs, key))
+        .any(|n| expr_references_variable(&n.attrs, key, traverser))
         || pattern
             .relationships()
             .iter()
-            .any(|r| expr_references_variable(&r.attrs, key))
+            .any(|r| expr_references_variable(&r.attrs, key, traverser))
 }
 
 fn set_items_reference_variable(
-    items: &[SetItem<Arc<String>, Variable>],
+    items: &[SetItem<ArcStr, Variable>],
     key: VarKey,
+    traverser: &mut Bfs,
 ) -> bool {
     items.iter().any(|item| match item {
         SetItem::Attribute { target, value, .. } => {
-            expr_references_variable(target, key) || expr_references_variable(value, key)
+            expr_references_variable(target, key, traverser)
+                || expr_references_variable(value, key, traverser)
         }
         SetItem::Label { var, .. } => var.key() == key,
     })
@@ -347,8 +400,9 @@ fn set_items_reference_variable(
 pub(super) fn expr_references_variable(
     expr: &DynTree<ExprIR<Variable>>,
     key: VarKey,
+    traverser: &mut Bfs,
 ) -> bool {
-    subtree_references_variable(&expr.root(), key)
+    subtree_references_variable(&expr.root(), key, traverser)
 }
 
 /// The same question for one subtree of an expression — `utilize_node_by_id`
@@ -356,16 +410,18 @@ pub(super) fn expr_references_variable(
 pub(super) fn subtree_references_variable(
     node: &DynNode<ExprIR<Variable>>,
     key: VarKey,
+    traverser: &mut Bfs,
 ) -> bool {
-    node.walk::<Bfs>()
+    node.walk_with(traverser)
         .any(|e| matches!(e, ExprIR::Variable(v) if v.key() == key))
 }
 
 #[cfg(test)]
 mod tests {
+    use arcstr::ArcStr;
     use std::sync::Arc;
 
-    use orx_tree::DynTree;
+    use orx_tree::{DynTree, Traversal};
 
     use super::index_query_references_variable;
     use crate::index::indexer::IndexQuery;
@@ -393,7 +449,7 @@ mod tests {
 
     fn eq(value: QueryExpr<Variable>) -> IndexQuery<QueryExpr<Variable>> {
         IndexQuery::Equal {
-            key: Arc::new("k".to_string()),
+            key: ArcStr::from("k"),
             value,
         }
     }
@@ -409,12 +465,24 @@ mod tests {
                 IndexQuery::And(vec![eq(var(3, 0)), eq(var(7, 1))]),
             ]),
         ]);
-        assert!(index_query_references_variable(&deep, key(7, 1)));
-        assert!(index_query_references_variable(&deep, key(1, 0)));
+        assert!(index_query_references_variable(
+            &deep,
+            key(7, 1),
+            &mut Traversal.bfs()
+        ));
+        assert!(index_query_references_variable(
+            &deep,
+            key(1, 0),
+            &mut Traversal.bfs()
+        ));
         assert!(
-            !index_query_references_variable(&deep, key(7, 0)),
+            !index_query_references_variable(&deep, key(7, 0), &mut Traversal.bfs()),
             "same id, other scope"
         );
-        assert!(!index_query_references_variable(&deep, key(9, 0)));
+        assert!(!index_query_references_variable(
+            &deep,
+            key(9, 0),
+            &mut Traversal.bfs()
+        ));
     }
 }

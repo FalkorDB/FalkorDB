@@ -190,6 +190,26 @@ theorem newUdf_fields (n : String) :
 /-- `GraphFn::is_aggregate` (mod.rs). -/
 def GraphFn.isAggregate (g : GraphFn S) : Bool := g.fnType.tag = 3
 
+/-- `GraphFn::is_deterministic` (mod.rs): `!non_deterministic && !matches!(fn_type, Udf)`. -/
+def GraphFn.isDeterministic (g : GraphFn S) : Bool :=
+  !g.nonDet && !(match g.fnType with | .udf => true | _ => false)
+
+/-- A UDF is never deterministic, although `new_udf` leaves `non_deterministic` false. -/
+theorem newUdf_not_deterministic (n : String) :
+    (GraphFn.newUdf S n).nonDet = false ∧ (GraphFn.newUdf S n).isDeterministic = false :=
+  ⟨rfl, rfl⟩
+
+/-- A built-in (`GraphFn::new`) is deterministic exactly when it is not flagged volatile. -/
+theorem new_isDeterministic (name : String) (f : S.Rt → List S.V → Except String S.V) (write nonDet : Bool)
+    (args : FnArgs) (ft : FnType) (ret : Ty) (hft : ft.tag ≠ 4) :
+    (GraphFn.new S name f write nonDet args ft ret).isDeterministic = !nonDet := by
+  cases ft <;> simp_all [GraphFn.new, GraphFn.isDeterministic, FnType.tag]
+
+theorem isDeterministic_iff (g : GraphFn S) :
+    g.isDeterministic = true ↔ g.nonDet = false ∧ g.fnType.tag ≠ 4 := by
+  unfold GraphFn.isDeterministic
+  cases g.fnType <;> simp [FnType.tag]
+
 /-- `Debug for GraphFn` (mod.rs): `debug_struct` over six fields, non-exhaustive. -/
 def GraphFn.dbg (dS : String → String) (dB : Bool → String) (dA : FnArgs → String)
     (dT : Ty → String) (g : GraphFn S) : String :=
