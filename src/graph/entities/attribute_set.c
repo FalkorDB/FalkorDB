@@ -380,6 +380,27 @@ static void AttributeSet_RemoveIdx
 	*set = rm_realloc (_set, ATTRIBUTESET_BYTE_SIZE (_set)) ;
 }
 
+// returns true if value is a NaN double or an array containing one
+static bool _ContainsNaN
+(
+	SIValue v
+) {
+	if (SI_TYPE (v) == T_DOUBLE) {
+		return isnan (v.doubleval) ;
+	}
+
+	if (SI_TYPE (v) == T_ARRAY) {
+		uint32_t n = SIArray_Length (v) ;
+		for (uint32_t i = 0; i < n; i++) {
+			if (_ContainsNaN (SIArray_Get (v, i))) {
+				return true ;
+			}
+		}
+	}
+
+	return false ;
+}
+
 // replace the ith attribute with value
 static bool AttributeSet_Replace
 (
@@ -397,14 +418,17 @@ static bool AttributeSet_Replace
 	AttributeSet_GetIdx (set, i, &attr_id, &current) ;
 
 	// compare current value to new value, only update if current != new
-	// a NaN operand makes the comparison report 0 (equal), but only through
-	// the out-parameter, treat it as a change unless both sides are NaN
+	// a NaN operand makes the comparison report 0 (equal), the NaN is signaled
+	// only through the out-parameter (and not at all for arrays)
+	// treat NaN as a change unless both sides are the same scalar NaN
 	int disjointOrNull = 0 ;
 	int cmp = SIValue_Compare (current, *value, &disjointOrNull) ;
-	bool both_nan = SI_TYPE (current) == T_DOUBLE &&
-					SI_TYPE (*value)  == T_DOUBLE &&
-					isnan (current.doubleval) && isnan (value->doubleval) ;
-	if (unlikely (cmp == 0 && (disjointOrNull != COMPARED_NAN || both_nan))) {
+	bool unchanged = (cmp == 0) && (disjointOrNull != COMPARED_NAN) &&
+		!_ContainsNaN (current) && !_ContainsNaN (*value) ;
+	bool both_nan  = SI_TYPE (current) == T_DOUBLE &&
+					 SI_TYPE (*value)  == T_DOUBLE &&
+					 isnan (current.doubleval) && isnan (value->doubleval) ;
+	if (unlikely (unchanged || both_nan)) {
 		return false ;
 	}
 
