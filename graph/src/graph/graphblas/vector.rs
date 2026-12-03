@@ -214,6 +214,9 @@ impl Vector<bool> {
     }
 }
 
+/// `GxB_VERSION(7, 2, 0)`: the last release whose blobs have 64-bit pointers only.
+const LEGACY_VERSION_MAX: i64 = 7_002_000;
+
 /// Bytes in the header of a GraphBLAS serialized blob (`GB_BLOB_HEADER_SIZE`).
 const BLOB_HEADER_SIZE: usize = 160;
 
@@ -221,6 +224,7 @@ const BLOB_HEADER_SIZE: usize = 160;
 /// reads them in this order).
 mod blob_at {
     pub const ENCODING: usize = 8;
+    pub const VERSION: usize = 12;
     pub const VLEN: usize = 16;
     pub const VDIM: usize = 24;
     pub const NVEC: usize = 32;
@@ -324,6 +328,18 @@ fn check_blob_header(blob: &[u8]) -> Result<u64, String> {
         }
     };
     let (pw, jw, iw) = (width(12), width(8), width(4));
+    // `GB_deserialize` reads `Cp[nvec]` as a 64-bit pointer for a blob written
+    // by GraphBLAS 7.2.0 or earlier, which only had 64-bit pointers. A blob that
+    // claims such a version and 32-bit pointers has a `Cp` half the size that
+    // read assumes, so it is refused before GraphBLAS reads it.
+    let version = i32::from_le_bytes(
+        blob[blob_at::VERSION..blob_at::VERSION + 4]
+            .try_into()
+            .expect("4 bytes"),
+    );
+    if i64::from(version) <= LEGACY_VERSION_MAX && pw != 8 {
+        return Err("a legacy blob version cannot have 32-bit pointers".to_string());
+    }
     let sparsity_iso = i32::from_le_bytes(
         blob[blob_at::SPARSITY_ISO_CSC..blob_at::SPARSITY_ISO_CSC + 4]
             .try_into()
@@ -1147,6 +1163,25 @@ mod decode_tests {
         // The size in the header disagreeing with the blob's.
         let err = patch(0, &1u64.to_le_bytes());
         assert!(err.contains("size"), "{err}");
+    }
+
+    /// For a blob written by GraphBLAS 7.2.0 or earlier, `GB_deserialize` reads
+    /// `Cp[nvec]` as a 64-bit pointer whatever the blob's encoding says. A blob
+    /// that claims such a version and 32-bit pointers has a `Cp` half that size,
+    /// and the read runs past it.
+    #[test]
+    fn decode_blob_rejects_a_legacy_version_with_32_bit_pointers() {
+        let mut blob = blob_of_a_vector();
+        let at = super::blob_at::ENCODING;
+        let mut encoding = u32::from_le_bytes(blob[at..at + 4].try_into().unwrap());
+        encoding = (encoding & !(0xF << 12)) | (1 << 12);
+        blob[at..at + 4].copy_from_slice(&encoding.to_le_bytes());
+        let at = super::blob_at::VERSION;
+        blob[at..at + 4].copy_from_slice(&7_002_000i32.to_le_bytes());
+        let err = decode_blob_of(blob)
+            .err()
+            .expect("a legacy version with 32-bit pointers was accepted");
+        assert!(err.contains("legacy"), "{err}");
     }
 
     /// A vector holds edge ids, each once, so a blob for a graph with two edge ids
