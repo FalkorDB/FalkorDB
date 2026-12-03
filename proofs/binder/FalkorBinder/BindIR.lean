@@ -1,5 +1,6 @@
 import FalkorBinder.BindExpr
 import FalkorBinder.Scopes
+import FalkorBinder.RemoveLabels
 /-
 # `bind_ir`: the per-clause checks, CALL {} and CREATE
 -/
@@ -90,6 +91,50 @@ theorem mergeOk_unbound (env : Env) (lab : LabelsOf) (nodes : List (Name × List
     (rels : List (Name × (Name × List Name) × (Name × List Name)))
     (h : ∀ n, env.has n = false) : mergeOk env lab nodes rels = true := by
   simp [mergeOk, h]
+
+/-- The `LabelsOf` the MERGE arm checks against since #3457 (binder.rs `label_held`): a bound
+node's accumulated labels (`node_labels[key]`) that are held, i.e. not removed or regained since
+(`carriedLabels`). `key` gives the variable key of a bound name (`lookup_alias(..).key()`). -/
+def heldLabelsOf (key : Name → Option VKey) (nl re : LMap) (removed : List Name) : LabelsOf :=
+  fun n => (key n).bind fun k => (nl.lookup k).map (carriedLabels removed (re.get k))
+
+/-- The MERGE arm's check on a bound node is `mergeOk` over `heldLabelsOf`: its per-label test
+is `label_held`. -/
+theorem heldLabelsOf_check (key : Name → Option VKey) (nl re : LMap) (removed : List Name)
+    (n : Name) (k : VKey) (acc ls : List Name) (hk : key n = some k) (ha : nl.lookup k = some acc) :
+    heldLabelsOf key nl re removed n = some (carriedLabels removed (re.get k) acc) ∧
+      ls.all (carriedLabels removed (re.get k) acc).contains =
+        ls.all (labelHeld removed re k acc) := by
+  refine ⟨by simp [heldLabelsOf, hk, ha], ?_⟩
+  have h : ∀ l, (carriedLabels removed (re.get k) acc).contains l = labelHeld removed re k acc l := by
+    intro l
+    rw [Bool.eq_iff_iff, List.contains_iff_mem, labelHeld_iff]
+  exact congrArg ls.all (funext h)
+
+/-- Without a REMOVE the check is the pre-#3457 one on the accumulated labels. -/
+theorem heldLabelsOf_no_remove (key : Name → Option VKey) (nl re : LMap) :
+    heldLabelsOf key nl re [] = fun n => (key n).bind fun k => nl.lookup k := by
+  funext n
+  unfold heldLabelsOf
+  congr 1
+  funext k
+  cases nl.lookup k <;> simp [carriedLabels_no_remove]
+
+/-- **MERGE after `REMOVE n:L`** (#3457): a bound node may not redeclare a label a REMOVE
+stripped unless it regained it (`MATCH (a:A), (b:B) REMOVE a:A MERGE (a:A)-[:R]->(b)` is
+rejected, `... REMOVE a:A SET a:A MERGE (a:A)-[:R]->(b)` is not). -/
+theorem merge_removed_label_rejected (env : Env) (key : Name → Option VKey) (nl re : LMap)
+    (removed : List Name) (n : Name) (k : VKey) (acc ls : List Name) (l : Name)
+    (rest : List (Name × List Name)) (rels : List _) (hb : env.has n = true)
+    (hk : key n = some k) (ha : nl.lookup k = some acc) (hm : l ∈ ls) (hr : l ∈ removed)
+    (hre : l ∉ re.get k) :
+    mergeOk env (heldLabelsOf key nl re removed) ((n, ls) :: rest) rels = false :=
+  mergeOk_new_label env _ n ls _ l rest rels hb (heldLabelsOf_check key nl re removed n k acc ls hk ha).1 hm
+    (fun h => by
+      have := (mem_carriedLabels _ _ _ _).1 h
+      rcases this.2 with h1 | h1
+      · exact h1 hr
+      · exact hre h1)
 
 /-! ## DELETE, RETURN * -/
 

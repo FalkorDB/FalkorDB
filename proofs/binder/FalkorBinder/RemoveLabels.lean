@@ -29,9 +29,10 @@ Rust source of truth: `graph/src/planner/binder.rs` (PR #3457).
 is guaranteed to carry (`heldAll`), with the invariant `VS.Inv` (`run_Inv`): a label in
 `node_labels[v]` that was not removed, or that `v` regained, is held. So a MERGE on `v` after a
 projection is accepted only with labels `v` holds (`carried_labels_held`), and the MATCH stamp
-is held (`stampAfter_held`). Not modelled: nested FOREACH bodies, and a MERGE that writes labels
-on a bound variable in the scope of its REMOVE (accepted because `node_labels[v]` still lists
-them, as before #3457; it records them as regained without the node carrying them).
+is held (`stampAfter_held`). In the scope of the REMOVE, the MERGE arm's redeclaration check
+`label_held` (`labelHeld`, `labelHeld_iff`) accepts a label on a bound variable only if it was not
+removed or the variable regained it (`BindIR.merge_removed_label_rejected`). Not modelled in `VS`:
+nested FOREACH bodies, and the MERGE step itself.
 
 `rsStamp before own extra` (`stampAfter`) is the label set stamped on the node of the first MATCH
 after the `WITH`: `before` are the clauses ahead of the `WITH` (as seen by this variable), `own` the
@@ -373,6 +374,38 @@ def heldNodeLabels (removed : List Name) (nl : LMap) : LMap :=
 theorem lookup_heldNodeLabels (removed : List Name) (nl : LMap) (k : VKey) :
     (heldNodeLabels removed nl).lookup k = (nl.lookup k).map (heldLabels removed) :=
   lookup_mapv nl (fun _ v => heldLabels removed v) k
+
+/-! ## `label_held` (the MERGE arm of `bind_ir`) -/
+
+/-- `label_held key accumulated label`: `label` is in the accumulated set and either no REMOVE
+stripped it or the variable regained it since (`reasserted_labels[key]`). -/
+def labelHeld (removed : List Name) (re : LMap) (k : VKey) (acc : List Name) (l : Name) : Bool :=
+  acc.contains l && (!removed.contains l || (re.get k).contains l)
+
+/-- `label_held` accepts exactly the labels `carry_node_labels` would carry. -/
+theorem labelHeld_iff (removed : List Name) (re : LMap) (k : VKey) (acc : List Name) (l : Name) :
+    labelHeld removed re k acc l = true ↔ l ∈ carriedLabels removed (re.get k) acc := by
+  rw [mem_carriedLabels]
+  by_cases h : l ∈ removed <;> by_cases h' : l ∈ re.get k <;> simp [labelHeld, h, h']
+
+/-- Without a REMOVE, `label_held` is the pre-#3457 `existing_labels.contains(label)`. -/
+theorem labelHeld_no_remove (re : LMap) (k : VKey) (acc : List Name) (l : Name) :
+    labelHeld [] re k acc l = acc.contains l := by simp [labelHeld]
+
+/-- A removed label the variable did not regain is not held. -/
+theorem labelHeld_removed (removed : List Name) (re : LMap) (k : VKey) (acc : List Name)
+    (l : Name) (hr : l ∈ removed) (hre : l ∉ re.get k) : labelHeld removed re k acc l = false := by
+  simp [labelHeld, hr, hre]
+
+/-- A label that is not accumulated is never held. -/
+theorem labelHeld_acc (removed : List Name) (re : LMap) (k : VKey) (acc : List Name) (l : Name)
+    (h : labelHeld removed re k acc l = true) : l ∈ acc :=
+  ((mem_carriedLabels _ _ _ _).1 ((labelHeld_iff _ _ _ _ _).1 h)).1
+
+theorem labelHeld_examples :
+    labelHeld ["A"] [] (0, 0) ["A"] "A" = false ∧
+    labelHeld ["A"] [((0, 0), ["A"])] (0, 0) ["A"] "A" = true ∧
+    labelHeld ["A"] [] (0, 0) ["A", "B"] "B" = true := by decide
 
 /-! ## `label_snapshot`, `restore_labels`, `keep_only_body_removals` -/
 

@@ -109,7 +109,7 @@ There are no CONDITIONAL rows in this project.
 | `Projection.lean` | `bindProjection` (WITH/RETURN), `projectItems`, the ORDER BY and WHERE-copy counterexamples |
 | `Pattern.lean` | Nodes-first `rustBind` vs textual `specBind` |
 | `Scopes.lean` | `mergeSV`, `foreachRestore`, comprehension cleanup, `callBodyScope`, label accumulation, `unionCheck`, `validateImport` |
-| `RemoveLabels.lean` | #3450/#3457: `removedNodeLabels`, `recordRemoved`, `unionRemoved`, `recordRemovedLabels`, `carryNodeLabels`/`carriedLabels`, `reasserted_labels` (`setReassert`, `noteReasserted`, `LSt` snapshot/rollback/`keepOnly`), `held` (point-in-time label set, REMOVE clears), per-variable model `VS`/`heldAll`, `stampAfter`/`rsStamp`, property `StampedLabelsHeld`; MATCH/MERGE after REMOVE (`dropLabels`, `cmStamp`, `matchStamp`) |
+| `RemoveLabels.lean` | #3450/#3457: `removedNodeLabels`, `labelHeld` (`label_held`), `recordRemoved`, `unionRemoved`, `recordRemovedLabels`, `carryNodeLabels`/`carriedLabels`, `reasserted_labels` (`setReassert`, `noteReasserted`, `LSt` snapshot/rollback/`keepOnly`), `held` (point-in-time label set, REMOVE clears), per-variable model `VS`/`heldAll`, `stampAfter`/`rsStamp`, property `StampedLabelsHeld`; MATCH/MERGE after REMOVE (`dropLabels`, `cmStamp`, `matchStamp`) |
 | `Stack.lean` | The scope stack `BSt`, `sortedScopeVars`, label updates (`updNode`) |
 | `BindExpr.lean` | Expression binding (`NE`, `BE`, `bindNode`), comprehension locals, AND/OR flattening, `bindSetItems`, self-reference checks |
 | `BindIR.lean` | Per-clause rules of `bind_ir` (`RC`, `bindIR`): shortestPath, MERGE, YIELD, `CALL {}` subqueries, CREATE |
@@ -127,10 +127,9 @@ The project has no Lake dependencies.
 
 | Bucket | Rows |
 |---|---|
-| PROVEN | 70 |
-| NOT COVERED | 2 |
+| PROVEN | 72 |
 
-Every function in `binder.rs` is PROVEN except `bind_ir` and `label_held` (#3450: the MERGE arm checks a label with `label_held`, not modelled yet). "PROVEN" here means the function's model has theorems stating what it does; for the functions involved in the bugs above, those theorems include the counterexamples.
+Every function in `binder.rs` (and `Planner::fresh_var`) is PROVEN; the MERGE arm's `label_held` check is `RemoveLabels.labelHeld`, plugged into `BindIR.mergeOk` as `heldLabelsOf`. "PROVEN" here means the function's model has theorems stating what it does; for the functions involved in the bugs above, those theorems include the counterexamples.
 
 ## Spec vs C disagreements (not Rust-vs-C bugs)
 
