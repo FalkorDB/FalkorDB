@@ -16,6 +16,7 @@ the tree walk around them:
 | `propertyValues` | `property_values` (:357) |
 | `hasLabels` | `eval_has_labels` (:642) |
 | `perRow` | `eval_per_row` (:706) |
+| `rowIndep`, `rowOnce` | `is_row_independent` and the `Map \| List` arm (#2527): one `eval_node` on `rows[0]`, a `Scalar` |
 | `VectorEval.new` | `new` (:202) |
 
 **`eval_sound`** (main theorem): if every arm is sound *given sound children* — which is
@@ -50,7 +51,7 @@ inductive Kind (Val : Type) where
   | case (hasSubject : Bool)
   | eq | neq | lt | le | gt | ge
   | func (name : String) (aggregation structFn write : Bool)
-  | list | distinct
+  | map | list | distinct
   | other (tag : Nat)
 
 inductive Node (Val : Type) where
@@ -93,6 +94,8 @@ theorem flip_sem (op : CmpOp) (o : Ordering) : opSem op.flip o.swap = opSem op o
 /-- Everything `eval` delegates to. `C` = `ExprColumn`; `Row` = a row index. Arms that
 recurse receive the recursive evaluator restricted to the node's children. -/
 structure Arms (Val C : Type) where
+  rowIndep : Node Val → Bool
+  rowOnce : Node Val → List Nat → Except String C
   scalar : Val → C
   params : String → Option Val
   evalVariable : Nat → List Nat → C
@@ -145,6 +148,7 @@ noncomputable def eval : Node Val → List Nat → Except String C
        | [c] => do let x ← sub c rows; A.negate x len
        | _ => A.perRow n rows)
     | .case hs => A.case sub hs n rows
+    | .map | .list => if 0 < len && A.rowIndep n then A.rowOnce n rows else A.perRow n rows
     | .func name agg sf w =>
       if !agg && !sf && !w && !cs.any isDistinct then
         if name = "hasLabels" then
@@ -183,6 +187,7 @@ def SubSound (n : Node Val) (ev : Node Val → List Nat → Except String C) : P
 /-- What the leaves and lanes guarantee (each proved in its own module, or by the runtime
 contract for parameters / property reads). -/
 structure Lawful : Prop where
+  rowOnce : ∀ n rows col, rows ≠ [] → A.rowIndep n = true → A.rowOnce n rows = .ok col → Sound S n rows col
   scalar : ∀ v n rows, (∀ r ∈ rows, S.rowEval n r = .ok v) → Sound S n rows (A.scalar v)
   const : ∀ v cs r, S.rowEval (.mk (.const v) cs) r = .ok v
   param : ∀ name v cs r, A.params name = some v → S.rowEval (.mk (.param name) cs) r = .ok v
@@ -255,7 +260,14 @@ theorem eval_sound (L : Lawful A S) : ∀ (n : Node Val) (rows : List Nat) (col 
           · exact L.func _ _ rows col sub_sound h
         · exact L.func _ _ rows col sub_sound h
       · exact L.perRow _ rows col h
-    | paren | list | distinct | other _ | add | sub | mul | div | modulo | eq | neq | lt | le | gt | ge =>
+    | map | list =>
+      simp only at h
+      split at h
+      · rename_i hg
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at hg
+        exact L.rowOnce _ rows col (List.ne_nil_of_length_pos hg.1) hg.2 h
+      · exact L.perRow _ rows col h
+    | paren | distinct | other _ | add | sub | mul | div | modulo | eq | neq | lt | le | gt | ge =>
       simp only at h
       split at h
       · rename_i l r

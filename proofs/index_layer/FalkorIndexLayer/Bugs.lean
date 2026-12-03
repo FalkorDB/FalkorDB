@@ -49,13 +49,19 @@ theorem bug_folded_temporal_constant :
     scanEmits allF false (one (.int 7)) (.equal 0 (.temporal 0 5)) = true ∧
     holds (one (.int 7)) (.equal 0 (.temporal 0 5)) = false := by bugsimp
 
-/-- [point_equality_empty] `is_indexable(Point) = true` but
-`build_query_node` has no `Equal`-`Point` arm (`mod.rs` → null), so
-`n.p = point(...)` returns nothing even with the filter kept. (C: correct.) -/
-theorem bug_point_equality :
-    canUtilize (.equal 0 (.point 1 2)) = true ∧
-    scanEmits allF true (one (.point 1 2)) (.equal 0 (.point 1 2)) = false ∧
+/-- [point_equality_empty] Since #2527 `is_indexable(Point)` is `holds_point_keys()`, false with
+RediSearch: `n.p = point(...)` is not sent to the index (which has no `Equal`-`Point` arm) but
+scans the label, and the kept filter returns exactly the equal points, as C does. -/
+theorem fixed2527_point_equality :
+    canUtilize (.equal 0 (.point 1 2)) = false ∧
+    scanEmits allF true (one (.point 1 2)) (.equal 0 (.point 1 2)) = true ∧
     holds (one (.point 1 2)) (.equal 0 (.point 1 2)) = true := by bugsimp
+
+/-- **The point-equality scan is exact**: with the filter kept, an entity is emitted iff its value
+equals the point (any stored value, any point). -/
+theorem point_equality_exact (fields : Attr → Bool) (p : Props) (k : Attr) (la lo : Int) :
+    scanEmits fields true p (.equal k (.point la lo)) = holds p (.equal k (.point la lo)) := by
+  simp [scanEmits, canUtilize, indexable]
 
 /-- [in_list_drops_temporal_item] the `InList` expansion silently drops list
 items that are not Int/Float/String/Bool (`node_by_index_scan.rs`), so

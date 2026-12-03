@@ -4,7 +4,7 @@
 Theorems: `anyRead_iff`, `readOutside_iff` (the PR's walk is exactly "some operator outside the
 subtree reads v"), `anyRead_plug` (whole plan = subtree ∪ outside), `wholeRead_covers` (the
 fusion check sees every reader anywhere, hence `fuse_unread_sound` with `refsNew_complete`),
-`ancestors_le_outside`; still open: `main_misses_call_sibling` (#2896's sibling case: the three
+`ancestors_le_outside`, `mem_unreadByAncestors` (#3468 `unread_by_ancestors`); still open: `main_misses_call_sibling` (#2896's sibling case: the three
 `reduce_*` passes still walk ancestors only — live `MATCH (a)-[r]->(b) CALL { WITH r RETURN r.w AS w }
 RETURN w` → Rust 1 row, C 3).
 -/
@@ -147,5 +147,76 @@ theorem main_misses_call_sibling :
   refine ⟨rfl, (readOutside_iff refsNew callCtx r).2 ⟨.project [(wV, [r])] [], ?_, ?_⟩⟩
   · simp [outsideOps, callCtx, Plan.ops]
   · decide
+
+/-! ## `references::unread_by_ancestors` (#3468)
+
+The shared walk of `reduce_expand_into` / `reduce_var_len_path` / `reduce_bound_edge`: recursion
+over `children()`, pushing every node whose `alias_of` names a variable no ancestor reads. Nodes
+are identified by their zipper context. -/
+
+mutual
+/-- `unread_by_ancestors(node, alias_of, ..)`: the node itself, then each child in order. -/
+def unreadByAncestors (aliasOf : IR → Option Var) (refs : IR → Var → Bool) :
+    Ctx → Plan → List (Ctx × IR)
+  | ctx, .node ir cs =>
+    (match aliasOf ir with
+     | some v => if ancestorsRead refs ctx v then [] else [(ctx, ir)]
+     | none => []) ++ unreadKids aliasOf refs ctx ir [] cs
+/-- `for child in node.children()`; `pre` are the children already visited. -/
+def unreadKids (aliasOf : IR → Option Var) (refs : IR → Var → Bool) :
+    Ctx → IR → List Plan → List Plan → List (Ctx × IR)
+  | _, _, _, [] => []
+  | ctx, ir, pre, c :: post =>
+    unreadByAncestors aliasOf refs (⟨ir, pre ++ post⟩ :: ctx) c ++
+      unreadKids aliasOf refs ctx ir (pre ++ [c]) post
+end
+
+mutual
+/-- Every node of the plan with its context (the old `indices_with(traverser)` collect, up to
+order). -/
+def positions : Ctx → Plan → List (Ctx × IR)
+  | ctx, .node ir cs => (ctx, ir) :: positionsKids ctx ir [] cs
+def positionsKids : Ctx → IR → List Plan → List Plan → List (Ctx × IR)
+  | _, _, _, [] => []
+  | ctx, ir, pre, c :: post =>
+    positions (⟨ir, pre ++ post⟩ :: ctx) c ++ positionsKids ctx ir (pre ++ [c]) post
+end
+
+/-- The per-node test the pre-#3468 loop ran on each collected index. -/
+def unreadAt (aliasOf : IR → Option Var) (refs : IR → Var → Bool) (p : Ctx × IR) : Bool :=
+  match aliasOf p.2 with
+  | some v => !ancestorsRead refs p.1 v
+  | none => false
+
+mutual
+theorem unreadByAncestors_eq (aliasOf : IR → Option Var) (refs : IR → Var → Bool) :
+    ∀ (ctx : Ctx) (p : Plan),
+      unreadByAncestors aliasOf refs ctx p = (positions ctx p).filter (unreadAt aliasOf refs)
+  | ctx, .node ir cs => by
+    rw [unreadByAncestors, positions, List.filter_cons, unreadKids_eq aliasOf refs ctx ir [] cs]
+    cases h : aliasOf ir with
+    | none => simp [unreadAt, h]
+    | some v => cases ha : ancestorsRead refs ctx v <;> simp [unreadAt, h, ha]
+theorem unreadKids_eq (aliasOf : IR → Option Var) (refs : IR → Var → Bool) :
+    ∀ (ctx : Ctx) (ir : IR) (pre cs : List Plan),
+      unreadKids aliasOf refs ctx ir pre cs =
+        (positionsKids ctx ir pre cs).filter (unreadAt aliasOf refs)
+  | _, _, _, [] => by simp [unreadKids, positionsKids]
+  | ctx, ir, pre, c :: post => by
+    rw [unreadKids, positionsKids, List.filter_append,
+      unreadByAncestors_eq aliasOf refs _ c, unreadKids_eq aliasOf refs ctx ir (pre ++ [c]) post]
+end
+
+/-- **`unread_by_ancestors` collects exactly the nodes the old per-index loop rewrote**: a node
+is pushed iff `alias_of` names a variable `v` and no ancestor reads `v` (the visit order, and
+the rewrites of the flags no oracle reads, do not change any node's answer). -/
+theorem mem_unreadByAncestors (aliasOf : IR → Option Var) (refs : IR → Var → Bool)
+    (ctx : Ctx) (p : Plan) (q : Ctx × IR) :
+    q ∈ unreadByAncestors aliasOf refs ctx p ↔
+      q ∈ positions ctx p ∧ ∃ v, aliasOf q.2 = some v ∧ ancestorsRead refs q.1 v = false := by
+  rw [unreadByAncestors_eq, List.mem_filter]
+  apply and_congr_right; intro _
+  unfold unreadAt
+  cases aliasOf q.2 <;> simp
 
 end Falkor.Opt.Refs
