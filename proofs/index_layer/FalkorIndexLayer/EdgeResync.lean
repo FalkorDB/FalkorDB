@@ -1,6 +1,6 @@
 import FalkorIndexLayer.Iter
 /-
-# Gap closed 2026-10-20 (#2781, open): rolling back edge-index documents
+# Gap closed 2026-10-20 (#2781, closed by #3751): rolling back edge-index documents
 
 Edge documents are keyed `(src, dst, edge_id)` (`Document::new_edge` `mod.rs`,
 `ETable` here), but the rollback of a failed multi-`Commit` query decides each
@@ -104,66 +104,14 @@ def RollbackRestoresEdgeIndex (resync : Ep → Ep → List Nat → ETable → ET
   ∀ committed priv pub t0 t1, EdgeIndexMatches committed t0 →
     PublishedBy committed priv pub t0 t1 → EdgeIndexMatches committed (resync committed priv pub t1)
 
-/-! ## The live repro -/
+/-! ## What a fix can prove
 
-/-- `CREATE (:A)-[:R {w:1}]->(:B), (:C), (:D)`: nodes a=0, b=1, c=2, d=3, edge 0 = a→b. -/
-def committed2781 : Ep := fun e => if e = 0 then some (0, 1) else none
-/-- The failed query's private version: `MATCH ()-[r:R]->() DELETE r WITH 1 AS x
-MATCH (c:C), (d:D) CREATE (c)-[:R {w:1}]->(d) WITH 1 AS x RETURN 1/0` reuses id 0 for c→d. -/
-def private2781 : Ep := fun e => if e = 0 then some (2, 3) else none
-def doc0 : Doc := fun _ _ => []
-/-- Before the query: the index holds the committed edge's document. -/
-def t0_2781 : ETable := fun k => if k = (0, 1, 0) then some doc0 else none
-/-- After its two `Commit`s: the first deleted `(0,1,0)`, the second added `(2,3,0)`. -/
-def t1_2781 : ETable := fun k => if k = (2, 3, 0) then some doc0 else none
-
-theorem t0_2781_matches : EdgeIndexMatches committed2781 t0_2781 := by
-  intro s d e
-  by_cases he : e = 0
-  · subst he; by_cases h : (s, d) = (0, 1)
-    · simp only [Prod.mk.injEq] at h; obtain ⟨rfl, rfl⟩ := h; decide
-    · have h' : ¬ ((s, d, 0) = ((0 : Nat), (1 : Nat), (0 : Nat))) := by
-        intro hh; apply h; simp only [Prod.mk.injEq] at hh ⊢; exact ⟨hh.1, hh.2.1⟩
-      simp [t0_2781, committed2781, h', Ne.symm h]
-  · have h' : ¬ ((s, d, e) = ((0 : Nat), (1 : Nat), (0 : Nat))) := by
-      intro hh; simp only [Prod.mk.injEq] at hh; exact he hh.2.2
-    simp [t0_2781, committed2781, h', he]
-
-theorem t1_2781_published : PublishedBy committed2781 private2781 [0] t0_2781 t1_2781 := by
-  refine ⟨fun s d e he => ?_, fun s d e he hs => ?_⟩
-  · have he' : e ≠ 0 := by simpa using he
-    have h1 : ¬ ((s, d, e) = ((2 : Nat), (3 : Nat), (0 : Nat))) := by
-      intro hh; simp only [Prod.mk.injEq] at hh; exact he' hh.2.2
-    have h0 : ¬ ((s, d, e) = ((0 : Nat), (1 : Nat), (0 : Nat))) := by
-      intro hh; simp only [Prod.mk.injEq] at hh; exact he' hh.2.2
-    simp [t1_2781, t0_2781, h1, h0]
-  · have he' : e = 0 := by simpa using he
-    subst he'
-    by_cases h : (s, d, 0) = ((2 : Nat), (3 : Nat), (0 : Nat))
-    · simp only [Prod.mk.injEq] at h; obtain ⟨rfl, rfl, -⟩ := h; right; rfl
-    · simp [t1_2781, h] at hs
-
-/-- **BUG #2781.** After main's rollback the index holds a document under the
-committed key `(a, b, 0)` **and** the orphan `(c, d, 0)` published under the rolled-back
-endpoints; edge 0 is live in committed, so the rollback only re-adds it and never
-deletes the private key. Live (port 6640 Rust main 9d3869aa8):
-`MATCH (s)-[r:R]->(t) WHERE r.w = 1` through the index → `(c,0,d)` and `(a,0,b)`,
-a full scan → `(a,0,b)` only; C (6641) → `(a,0,b)` both ways. -/
-theorem bug2781_orphan_edge_doc (build : Nat × Nat × Nat → Doc) :
-    (resyncEdges build committed2781 private2781 [0] t1_2781 (2, 3, 0)).isSome = true ∧
-    (resyncEdges build committed2781 private2781 [0] t1_2781 (0, 1, 0)).isSome = true ∧
-    committed2781 0 = some (0, 1) := by
-  refine ⟨?_, ?_, rfl⟩ <;>
-    simp [resyncEdges, commitEdge_lookup, resyncEdgeKeys, committed2781, private2781, t1_2781]
-
-theorem bug2781_rollback_not_restored (build : Nat × Nat × Nat → Doc) :
-    ¬ RollbackRestoresEdgeIndex (resyncEdges build) := by
-  intro hP
-  have := (hP committed2781 private2781 [0] t0_2781 t1_2781 t0_2781_matches t1_2781_published 2 3 0).mp
-    (bug2781_orphan_edge_doc build).1
-  simp [committed2781] at this
-
-/-! ## What a fix can prove -/
+#2781 (a failed query that deletes an edge and reuses its id leaves an orphan `(c, d, id)` document) is closed
+by #3751: the Range edge index it was reproduced on is now native, and the flow test
+`test12_failed_edge_id_reuse_leaves_no_index_entry` passes. The rule `resyncEdgeKeys` models is unchanged for the
+Fulltext/Vector edge documents RediSearch still holds, where it was not reproducible live either (2026-12-03,
+fulltext edge index, Rust main add693e1a: one hit, the committed edge). The counterexample
+(`bug2781_*`) is removed; `resyncEdgesFixed_restores` states the property the rule would need to guarantee. -/
 
 /-- A fix: when the private endpoints of a published id differ from the committed
 ones (or the id is gone from committed), delete the private key; re-add under the

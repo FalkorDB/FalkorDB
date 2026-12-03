@@ -28,6 +28,7 @@ def evalG (look : Var → Except Err Val) : Expr → Except Err Val
   | .sub a b => do let x ← evalG look a; let y ← evalG look b; subV x y
   | .div a b => do let x ← evalG look a; let y ← evalG look b; divV x y
   | .and a b => andStep (evalG look a) (fun _ => evalG look b)
+  | .or a b => orStep (evalG look a) (fun _ => evalG look b)
   | .pow a b => do let x ← evalG look a; let y ← evalG look b; powV x y
 
 /-- The runtime evaluator is `evalG` reading the row. -/
@@ -36,7 +37,7 @@ theorem eval_eq_evalG (r : Row) (e : Expr) : eval r e = evalG (fun v => .ok (r.g
   | lit => rfl
   | var => rfl
   | eq a b iha ihb | neq a b iha ihb | lt a b iha ihb | gt a b iha ihb
-  | sub a b iha ihb | div a b iha ihb | and a b iha ihb | pow a b iha ihb =>
+  | sub a b iha ihb | div a b iha ihb | and a b iha ihb | or a b iha ihb | pow a b iha ihb =>
     simp only [eval, evalG, iha, ihb]
 
 /-- The plan-time constant evaluator: no row, every variable is an error. -/
@@ -78,6 +79,27 @@ theorem constEval_sound (look : Var → Except Err Val) :
         cases bx with
         | false => exact h
         | true =>
+          exact ihb v h
+      | null =>
+        cases hb : evalG (fun _ => .error .notFound) b with
+        | error e => rw [hb] at h; cases h
+        | ok y => rw [hb] at h; rw [ihb y hb]; exact h
+      | int => exact h
+      | str => exact h
+  | or a b iha ihb =>
+    intro v h
+    simp only [constEval, evalG] at h ⊢
+    unfold orStep at h ⊢
+    cases ha : evalG (fun _ => .error .notFound) a with
+    | error e => rw [ha] at h; cases h
+    | ok x =>
+      rw [ha] at h
+      rw [iha x ha]
+      cases x with
+      | bool bx =>
+        cases bx with
+        | true => exact h
+        | false =>
           exact ihb v h
       | null =>
         cases hb : evalG (fun _ => .error .notFound) b with
@@ -154,6 +176,7 @@ def substP (pv : Var → Option String) (ps : List (String × Val)) : Expr → E
   | .sub a b => .sub (substP pv ps a) (substP pv ps b)
   | .div a b => .div (substP pv ps a) (substP pv ps b)
   | .and a b => .and (substP pv ps a) (substP pv ps b)
+  | .or a b => .or (substP pv ps a) (substP pv ps b)
   | .pow a b => .pow (substP pv ps a) (substP pv ps b)
 
 /-- The runtime lookup of a row with parameters: a parameter reads `ps` (missing: error),
@@ -185,7 +208,7 @@ theorem substP_evalG (pv : Var → Option String) (ps : List (String × Val))
       | none => simp [substP, hp, hl]
       | some val => simp [substP, hp, hl, evalG, h v n val hp hl]
   | eq a b iha ihb | neq a b iha ihb | lt a b iha ihb | gt a b iha ihb
-  | sub a b iha ihb | div a b iha ihb | and a b iha ihb | pow a b iha ihb =>
+  | sub a b iha ihb | div a b iha ihb | and a b iha ihb | or a b iha ihb | pow a b iha ihb =>
     simp only [substP, evalG, iha, ihb]
 
 /-- **`is_constant_true`, slow path**: if the constant evaluator accepts the

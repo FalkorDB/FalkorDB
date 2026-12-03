@@ -38,17 +38,6 @@ theorem fixed3076_temporal_in_numeric_range :
     indexHit allF (one (.temporal 0 5)) (.range 0 (some (.int 0)) none false false) = false ∧
     holds (one (.temporal 0 5)) (.range 0 (some (.int 0)) none false false) = false := by bugsimp
 
-/-- [folded_temporal_constant_drops_filter] a temporal *constant*
-(constant-folded `date(...)`) is not `can_utilize_index`
-(`node_by_index_scan.rs`), so the scan falls back to a label scan; but
-`is_non_indexable_subexpr` (`utilize_index.rs`) only flags
-`Constant(Int)` among constants, so no post-filter is kept: every node of
-the label is returned. -/
-theorem bug_folded_temporal_constant :
-    canUtilize (.equal 0 (.temporal 0 5)) = false ∧
-    scanEmits allF false (one (.int 7)) (.equal 0 (.temporal 0 5)) = true ∧
-    holds (one (.int 7)) (.equal 0 (.temporal 0 5)) = false := by bugsimp
-
 /-- [point_equality_empty] Since #2527 `is_indexable(Point)` is `holds_point_keys()`, false with
 RediSearch: `n.p = point(...)` is not sent to the index (which has no `Equal`-`Point` arm) but
 scans the label, and the kept filter returns exactly the equal points, as C does. -/
@@ -62,14 +51,6 @@ equals the point (any stored value, any point). -/
 theorem point_equality_exact (fields : Attr → Bool) (p : Props) (k : Attr) (la lo : Int) :
     scanEmits fields true p (.equal k (.point la lo)) = holds p (.equal k (.point la lo)) := by
   simp [scanEmits, canUtilize, indexable]
-
-/-- [in_list_drops_temporal_item] the `InList` expansion silently drops list
-items that are not Int/Float/String/Bool (`node_by_index_scan.rs`), so
-the node whose value is the dropped item is never produced. -/
-theorem bug_in_list_drops_item :
-    expandIn 0 (.list [.temporal 0 5, .int 2]) = some (.or [.equal 0 (.int 2)]) ∧
-    scanEmits allF true (one (.temporal 0 5)) (.or [.equal 0 (.int 2)]) = false ∧
-    holds (one (.temporal 0 5)) (.inList 0 (.list [.temporal 0 5, .int 2])) = true := by bugsimp
 
 /-- [empty_string_not_indexed] RediSearch does not index an empty TAG value
 (`rsStore`), so `n.v = ''` misses it. (C: same.) -/
@@ -112,18 +93,10 @@ theorem fixed3081_open_bound_includes_inf :
     indexHit allF (one (.flt .negInf)) (.range 0 none (some (.int 0)) false false) = true ∧
     holds (one (.flt .negInf)) (.range 0 none (some (.int 0)) false false) = true := by bugsimp
 
-/-- [multilabel_and] `try_filter_pushdown` merges conjuncts found on
-*different* labels into one query against the *first* label's index
-(`utilize_index.rs`); `build_query_node` returns null for the unknown
-field and the whole AND becomes empty (`mod.rs`). (C: correct.) -/
-theorem bug_multilabel_and :
-    indexHit fieldsA both (.and [.equal 0 (.int 1), .equal 1 (.int 2)]) = false ∧
-    holds both (.and [.equal 0 (.int 1), .equal 1 (.int 2)]) = true := by bugsimp
-
-/-- [multilabel_or] same for OR (`utilize_index.rs`); the unknown-field
-branch is dropped from the union (`mod.rs`) and the filter is gone. -/
-theorem bug_multilabel_or :
-    indexHit fieldsB both' (.or [.equal 1 (.int 2), .equal 0 (.int 1)]) = false ∧
-    holds both' (.or [.equal 1 (.int 2), .equal 0 (.int 1)]) = true := by bugsimp
+/- Removed 2026-12-03 (#3751, origin/main add693e1a; re-run live, Rust = C): `bug_folded_temporal_constant`,
+`bug_in_list_drops_item`, `bug_multilabel_and`, `bug_multilabel_or`. They were bugs of the RediSearch Range
+query path (`build_query_node`, the `IN` expansion, the cross-label pushdown), which no longer exists:
+Range is served by the native index, and a query it cannot answer exactly falls back to the checked
+label scan whose predicate is `IndexQuery::holds` (`Holds.lean`: `holdsValues_and`/`_or`, `holdsValues_inList`). -/
 
 end IndexLayer

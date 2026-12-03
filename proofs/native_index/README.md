@@ -1,6 +1,6 @@
 # native_index: the native numeric index answers like a label scan plus a filter
 
-This project proves that the native numeric index (#2350, with writes batched by #3307 and a build state with indexer batches since #2351) returns exactly the rows a full label scan plus a `WHERE` filter would return, and models the graph-write staging paths (what each write stages for the index) under the caller premises (`*_hit`: unique attribute ids) and the tree contract documented below; the graph store's own mutation is not modelled. The index is built only with `--features index-falkordb` (off by default in the shipped module); when it is on, it is the **only** Range index (#3547, #2386): RediSearch is not fed Range fields and there is no fallthrough to it. It serves range and equality predicates, `IN` lists and same-attribute `OR`s on indexed numeric properties, answers a read on a column still being built by scanning, and raises an error for any predicate it cannot serve:
+This project proves that the native numeric index (#2350, with writes batched by #3307 and a build state with indexer batches since #2351) returns exactly the rows a full label scan plus a `WHERE` filter would return, and models the graph-write staging paths (what each write stages for the index) under the caller premises (`*_hit`: unique attribute ids) and the tree contract documented below; the graph store's own mutation is not modelled. Since #3751 the native Range index is the default; RediSearch keeps only Fulltext and Vector, and Range fields are not fed to it. It serves range and equality predicates, `IN` lists and same-attribute `OR`s on indexed numeric properties, answers a read on a column still being built by scanning, and, since #3751, a predicate it cannot serve is not an error: the scan op falls back to a label scan filtered by `IndexQuery::holds` (`ScanNew.lean`: `scanOpH_declined`). The `*_error_iff` theorems below describe the pre-#3751 error contract and are kept as the statement of *when the index declines*:
 
 ```cypher
 CREATE INDEX FOR (p:Person) ON (p.age)
@@ -218,3 +218,21 @@ bash proofs/coverage.sh                # repo-wide coverage report
 3. Re-run the build.
 
 If you change the encoding or the precision guard, re-check `filter_iff_key`; it is the theorem that justifies having no post-filter. If you change `cow_btree`, rebuild this project too, since it imports `cow_btree`. If a theorem stops holding, either the change introduced a bug or the theorem needs a new hypothesis. Either way, say which in the PR.
+
+
+## Wave 1203 additions (re-target to main @ add693e1a)
+
+| Module | Models | Headline theorems |
+|---|---|---|
+| `StrSel.lean` | `tag.rs` `StrSel` (nested `Set`/`Window`/`Any`), `ranges`, `merge_ranges`, `intersect_ranges`, `intersect`, `or`/`or_all`, `is_empty` | `ranges_spec`, `mergeRanges_spec`, `mergeRanges_ord`, `intersectRanges_spec`, `intersect_contains`, `orAll_contains`, `isEmpty_contains` |
+| `KeySetOr.lean` | `numeric.rs` `KeySet::or`/`or_all`, `Scalars::or_all` | `KeySet.orAll_contains` (WF members), `Scalars.orAll_kinds/_tag/_numeric/_geo` |
+| `Disj.lean` | `Selection::disjunction` (member selection parameterised) | `disjunctionWith_spec`, `disjunctionWith_matches` |
+| `TagIndex.lean` | `TagIndex` (scalar and array string trees, content model) | `tree_spec`, `rowsAt_mem`, `addEncoded_spec`, `removeEncoded_spec`, `scalars_mem`, `listsHolding_mem`, `isEmpty_iff` |
+| `Labels.lean` | `FalkorDbIndex` label counts, `insert_column`/`drop_column`/`label_indexed` | `inv_insert`, `inv_drop`, `labelIndexed_iff` |
+| `Staging.lean` | `graph_writes.rs` `Staging` (cached `label_indexed`) | `ask_spec`, `fresh_iff`, `add_spec`, `remove_spec` |
+| `ScanNew.lean` | post-#3751 `NodeByIndexScanOp::next` | `scanOpH_declined`, `scanOpH_served`, `scanOpH_of_scanOp` |
+
+| `OfFull.lean` | `Selection::of` with the recursion through nested `AND`/`OR` unrolled (`ofF` with fuel, `ofFull`), `Selection::conjunction` generic in `of` | `ofFull_or`, `ofFull_and`, `ofF_fuel` (fuel never runs out), `atoms_sizeOf`, `conjunctionWith_matches`, `ofFull_and_matches` |
+| `Geo.lean` | `geo.rs`: `spread`/`morton` on `BitVec`, quadtree `Cell` (`rect`, `interval`), BFS `cover` with the `MAX_RANGES` budget and the coalescing pass, `quantise`/`bounding_rect`/`cover_of` over abstract `f64` (`Ieee`, satisfiable by `Ieee.nat`; geodesy is the oracle `Edges`) | `spread_even/odd`, `morton_toNat`, `mortonN_split`, `Cell.interval_sound`, `coverGo_some`, `cover_superset`, `quantise_mono`, `boundingRect_widen`, `coverOf_superset` |
+
+Known gaps: `TagSel.ofT`/`disjunctionT` (older, `=`/`IN`-only members) remain as lemmas about leaves; the rows `Selection::of`/`conjunction`/`disjunction` now cite `OfFull`/`Disj`. `cover`'s output is proved a superset of the box; its disjointness/sortedness (doc comment) is not proved. The float geodesy of `bounding_rect` is an oracle, so that the box contains the disk is not proved (only what is done with the box).

@@ -73,14 +73,10 @@ Each was reproduced live with `proofs/index_layer/repro.py`, which runs each que
 
 | # | Theorem (counterexample) | What it means | Status |
 |---|---|---|---|
-| 1 (W2-index-1) | `bug_folded_temporal_constant` | `n.v = date('2020-01-01')` returns **every** node of the label: the constant is folded and treated as indexable, the filter is dropped, then the index refuses it and falls back to a label scan. C correct | **Open** |
-| 3 (W2-index-3) | `bug_in_list_drops_item` | `n.v IN [date('2020-01-01'), 2]` drops the date row. C correct | **Open** |
-| 4 (W2-index-4) | `bug_multilabel_and` | On `(n:A:B)` with A indexing `x` and B indexing `y`, `n.x = 1 AND n.y = 2` returns `[]`. C correct. (The `OR` half, `bug_multilabel_or`, no longer reaches the index: #4101 refuses an OR over two labels, `optimizer_scan` `tryPushdown_or_one_label`.) | **Open** |
 | 7 | `tagEnc_not_monotone`, `bug_string_range_order`, `bug_string_range_order_gt` | The TAG encoding does not preserve order, so string ranges over strings with a byte ≤ 0x20, `\` or `_` are wrong both ways: `n.v < 'JohnA'` misses `'John Smith'` | **Open**. C is also wrong, differently |
 | 8 | `bug_bool_eq_int` | `n.v = 1` also returns `v = true`, and the reverse | **Open**. C has the same bug |
 | 10 | `bug_empty_string_not_indexed` | `n.v = ''` returns `[]`, and `n.v < 'a'` misses `''` | **Open**. C has the same bug |
-| #3166 | `bug3166_stopwords_not_applied`, `bug3166_violates` (property `StopwordsAgree` / `CreateIndexKeepsStopwords`) | A range index first, then `CREATE FULLTEXT INDEX … OPTIONS {stopwords: ['router']}`: the label reports `['router']`, but its RediSearch spec keeps the default list, because the second call only registers the new field on the existing spec. `queryNodes('L', 'router')` returns 1 row; C returns 0. `createIndex_fresh_stopwords_agree` proves the new-label path agrees | **Open** |
-| #2781 | `bug2781_orphan_edge_doc`, `bug2781_rollback_not_restored` (property `RollbackRestoresEdgeIndex`) | A failed query that deletes edge 0 and reuses id 0 for `c→d` leaves the orphan document `(c, d, 0)` after rollback, beside the restored `(a, b, 0)`. The index scan returns both; a full scan and C return only `a→b`. `resyncEdgesFixed_restores` proves the fix: also delete the private key when the endpoints changed | **Open** |
+| #3166 | `bug3166_stopwords_not_applied`, `bug3166_violates` (property `StopwordsAgree` / `CreateIndexKeepsStopwords`) | After #3751 a Range index no longer creates the RediSearch spec, so the old range-first sequence is fixed (`createIndex_fresh_stopwords_agree`). A second `OPTIONS` override on an existing *fulltext* index is now refused ("Can not override index configuration"), but the case here is still reachable (re-checked live 2026-12-03, vector index first, fulltext second, which is accepted): then `CREATE FULLTEXT INDEX … OPTIONS {stopwords: ['router']}`: the label reports `['router']`, but its RediSearch spec keeps the default list, because the second call only registers the new field on the existing spec. `queryNodes('L', 'router')` returns 1 row on Rust at add693e1a; C returns 0 (re-run live 2026-12-03) | **Open** |
 
 C-only, not a Rust bug: C crashes on `distance(n.v, point(…)) <= 0` with a range index; Rust returns the right result.
 
@@ -98,7 +94,9 @@ C-only, not a Rust bug: C crashes on `distance(n.v, point(…)) <= 0` with a ran
 | `Meta.lean`, `IndexM.lean` | `Field` and `Index` metadata, the RediSearch spec lifecycle |
 | `IndexerM.lean` | `Indexer`: create, drop, lookups, `index_info`; `createIndex_ok`, `dropIndex_spec`, the generation bump (`createIndex_regen`), `fixed_range_after_fulltext` (W4-index-1, fixed by #2527) |
 | `IndexGaps.lean` | Gaps closed 2026-10-20: the stopwords the RediSearch spec applies (`Idx.rsStop`, #3166) and the vector query's OPERATIONAL gate |
-| `EdgeResync.lean` | Gap closed 2026-10-20: the edge arm of `resync_published_indexes` with documents keyed by `(src, dst, id)` (#2781) |
+| `Documents.lean` | `add_document`, `delete_document`, `delete_edge_document` and their no-spec guards (#3751) |
+| `Holds.lean` | `IndexQuery::keys`/`holds`/`raises`/`holds_values`, the checked scan's predicate (#3751) |
+| `EdgeResync.lean` | Gap closed 2026-10-20: the edge arm of `resync_published_indexes` with documents keyed by `(src, dst, id)` (#2781, closed) |
 | `Iter.lean` | Result iterators, RediSearch refcounts (`RC.not_freed`), and the bridges `query_eq_scan_filter`, `queryE_eq_scan_filter`, `fulltextQ_exact`, `vectorQ_sound` |
 | `LeafBytes.lean` | Byte helpers of the leaf pages, `read_width` (`readWidth_admitted`) |
 | `LeafAos.lean`, `LeafAosD.lean` | The AoS page at `DOC_BYTES = 8` and at any width |
@@ -120,12 +118,12 @@ No path dependencies.
 
 | Bucket | Rows |
 |---|---|
-| PROVEN | 173 |
+| PROVEN | 184 |
 | AXIOMATISED | 82 |
-| NOT COVERED | 11 |
+| NOT COVERED | 0 |
 
-- **Formerly MODELLED, now PROVEN:** the two #2781 rows. `resyncEdgeKeys_spec`/`resyncEdgeKeys_disjoint` state exactly what the edge arm of the rollback re-adds and deletes, and `commitEdgeAddKeys_mem` what `commit_edge_index_locked` writes; the rollback property itself stays refuted (`bug2781_rollback_not_restored`, open), and the only positive result for it is the fix shape `resyncEdgesFixed_restores` (`proofs/pending_commit`'s `PD.resync_spec` is keyed by id and cannot express the mismatch; it covers the node arm).
-- **NOT COVERED (#3751):** with the native index the default, RediSearch keeps only Fulltext and Vector fields: the Range query builders and array sub-fields are gone (their rows with them), and the functions whose bodies that rewrote (`Field::new`, `Index::new`/`new_edge`, `register_fields`, `add_document`, `delete_document`, `delete_edge_document`, `recreate_index`, `Document::new`) wait for their models to be re-targeted; `IndexQuery::keys`/`holds`/`raises`/`holds_values` (the checked scan's predicate) are new and not modelled yet.
+- **Formerly MODELLED, now PROVEN:** the two #2781 rows. `resyncEdgeKeys_spec`/`resyncEdgeKeys_disjoint` state exactly what the edge arm of the rollback re-adds and deletes, and `commitEdgeAddKeys_mem` what `commit_edge_index_locked` writes; #2781 is closed by #3751 (the Range edge index it was reproduced on is native; counterexample removed, `test12_failed_edge_id_reuse_leaves_no_index_entry`), and `resyncEdgesFixed_restores` states the rollback property (`proofs/pending_commit`'s `PD.resync_spec` is keyed by id and cannot express the mismatch; it covers the node arm).
+- **Re-targeted to #3751 (11 rows, now PROVEN):** with the native index the default, RediSearch keeps only Fulltext and Vector fields. `Meta`/`IndexM` drop the array sub-field names; `registerOne` for Range is `ok []`; `IndexerM.specStep` skips Range (a Range-only label has no RediSearch spec). `Index::new`/`new_edge` are `nodeKey`/`edgeKey` (`Document::new`-style keys); `Documents.lean` models `add_document` (no spec: dropped and not consumed; spec: ADD_REPLACE and consumed), `delete_document` and `delete_edge_document` (no-ops without a spec); `Idx.recreateIndex` models `recreate_index`; `Holds.lean` models `IndexQuery::keys`/`holds`/`raises`/`holds_values` with the evaluator primitives as universally quantified parameters (`Q.mem_keys`, `Q.nodup_keys`, `holdsValues_and`/`_or` = all/any, `holds_raises`: a raising member keeps the entity, `holdsValues_missing`, `holdsValues_point*`, `holdsValues_arrayContains`, `arrayContains_scalar_kept`).
 - **AXIOMATISED:** the 82 functions of `index/redisearch/mod.rs` are the RediSearch LLAPI FFI bindings; their specification is `rsMatch`/`rsStore` in `Model.lean`.
 
 ## Differential coverage and suspicions
@@ -158,3 +156,5 @@ bash proofs/coverage.sh                # repo-wide coverage report
 3. Re-run the build, and re-run `proofs/index_layer/repro.py` against live servers for a query-building change.
 
 If a theorem stops holding, either the change introduced a bug or the theorem needs a new hypothesis. Either way, say which in the PR. When you fix one of the open bugs above, keep its counterexample as a `pre<PR>_` theorem and add the `fixed<PR>_` or exactness theorem next to it.
+
+**Fixed on main (counterexamples removed 2026-12-03):** W2-index-1 (folded temporal constant), W2-index-3 (`IN` list drops an item), W2-index-4 and its OR twin (multi-label pushdown) were bugs of the RediSearch Range query path that #3751 removed; re-run live on add693e1a, Rust returns the Cypher answer. The correctness statements now are the checked-scan theorems in `Holds.lean`. Bugs 7, 8 and 10 (TAG encoding of the old RediSearch Range path) were not re-checked and stay as listed.

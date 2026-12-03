@@ -417,13 +417,50 @@ def scalarLit : T → Bool
   | .lit (.b _) | .lit (.s _) => true
   | _ => false
 
-/-- `needs_post_filter` (`utilize_index.rs`). -/
-def needsPost : F → Bool
+/-- The scalar-literal whitelist and the structural walk of `needs_post_filter`
+(`utilize_index.rs`): the part after the `OR` array-probe check. -/
+def needsPostBase : F → Bool
   | .atom (.inn (.prop _) (.list ts)) =>
     if !ts.isEmpty && ts.all scalarLit then false else true
   | .atom a => nonIdxA a
   | .and as => as.any nonIdxA
   | .or as => as.any nonIdxA
+
+/-- An `OR` node in the atom: only a disjunction conjunct (an atom is otherwise `Or`-free). -/
+def orA : A → Bool
+  | .disj _ => true
+  | _ => false
+
+mutual
+/-- An `In` node whose right side holds a `Property` (an array probe `x IN n.prop`), anywhere in
+the atom, an `OR` conjunct's disjuncts included. -/
+def probeA : A → Bool
+  | .inn _ r => hasR r
+  | .disj as => probeAs as
+  | _ => false
+def probeAs : List A → Bool
+  | [] => false
+  | a :: as => probeA a || probeAs as
+end
+
+theorem probeAs_eq (as : List A) : probeAs as = as.any probeA := by
+  induction as with
+  | nil => rfl
+  | cons a as ih => simp [probeAs, ih]
+
+/-- `has_or && an In node with a Property under its right child`: an `OR` holding an array probe
+can be declined by the index and its fallback scan accepts a scalar `n.prop` as "holds nothing",
+so the filter has to stay to raise the List type error (#3751). -/
+def orProbe : F → Bool
+  | .atom a => orA a && probeA a
+  | .and as => as.any orA && as.any probeA
+  | .or as => as.any probeA
+
+/-- `needs_post_filter` (`utilize_index.rs`). -/
+def needsPost (f : F) : Bool := orProbe f || needsPostBase f
+
+theorem needsPost_false {f : F} (h : needsPost f = false) : needsPostBase f = false := by
+  simp only [needsPost, Bool.or_eq_false_iff] at h; exact h.2
 
 /-- Unevaluated index queries (`IndexQuery<QueryExpr<Variable>>`). -/
 inductive IQ

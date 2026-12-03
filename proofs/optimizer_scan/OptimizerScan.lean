@@ -8,6 +8,7 @@ proves each rewrite selects the nodes the plain `Filter -> scan` plan selects.
 See README.md for the theorems, open bugs and gaps; COVERAGE.tsv for the per-fn map.
 -/
 import OptimizerScan.IdSeek
+import OptimizerScan.FloatBounds
 import OptimizerScan.Index
 import OptimizerScan.IndexCex
 import OptimizerScan.IndexSound

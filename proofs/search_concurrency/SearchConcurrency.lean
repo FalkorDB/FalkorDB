@@ -1,7 +1,7 @@
 /-
 # Search layer and concurrency
 
-Models the RediSearch-facing search layer (`Document::set`, index options, KNN `k`), index-population
+Models the RediSearch-facing search layer (`Document::set`, `Field::new`, `Indexer::create_index`'s RediSearch step, index options, KNN `k`), index-population
 tickets, MVCC publish/fork/commit with the GIL, lock order and the `write_loop` hand-off, the
 thread pool and admission, and the query-session glue (`graph_core.rs`, `query_session.rs`,
 `threadpool.rs`, `mvcc_graph.rs`, `graph/src/index/`). Live repros are in `repro/`.
@@ -25,7 +25,7 @@ import SearchConcurrency.Session
 #print axioms SC.Locks.drain_no_lost_message
 #print axioms SC.Search.doc_always_accepted
 #print axioms SC.Search.other_fields_never_dropped
-#print axioms SC.Search.vector_dim_mismatch_keeps_range_entry
+#print axioms SC.Search.vector_dim_mismatch_keeps_text_entry
 #print axioms SC.Tickets.main_operational_complete
 #print axioms SC.Knn.alloc_bounded
 #print axioms SC.Knn.rows_length_topk

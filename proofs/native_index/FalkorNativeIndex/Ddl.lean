@@ -594,12 +594,14 @@ theorem queryIndexNumericEdges_none (g : G) (ep : Nat → Option (Nat × Nat)) (
 
 /-! ## The scan ops (`node_by_index_scan.rs`, `edge_by_index_scan.rs`)
 
-Under `index-falkordb` the index branch of `next` is: `can_utilize_index(q)` false → scan (the planner
-kept a filter); else the three-way answer: rows, or the scan the `ScanFilter` describes, or the error
-`unsupported_by_native_index`. There is no RediSearch branch. -/
+Historical (pre-#3751, feature-gated) shape of the index branch of `next`: `can_utilize_index(q)` false →
+scan; else rows, the scan the `ScanFilter` describes, or the error `unsupported_by_native_index`. On main
+(#3751) a decline is no longer an error: it is a label scan filtered by `IndexQuery::holds`; see
+`ScanNew.lean` (`scanOpH`). This section is kept because `none` still marks exactly the declined shapes. -/
 
-/-- The index branch of `NodeByIndexScanOp::next` / `EdgeByIndexScanOp::next`. `none` is the
-    `Err(unsupported_by_native_index(..))` the op returns; `scanAll` is the op's plain scan (the label,
+/-- The pre-#3751 index branch of `NodeByIndexScanOp::next` / `EdgeByIndexScanOp::next`; main's is
+    `scanOpH` (`ScanNew.lean`). `none` is the `Err(unsupported_by_native_index(..))` the op then returned
+    (on main it is the filtered label scan); `scanAll` is the op's plain scan (the label,
     or the type's cached edge list); `filtered f` is the scan standing in for a building column. -/
 def scanOp {α} (utilize : Bool) (answer : Option (Except (ScanFilter String) (List α))) (scanAll : List α)
     (filtered : ScanFilter String → List α) : Option (List α) :=

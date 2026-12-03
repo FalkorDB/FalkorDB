@@ -81,7 +81,7 @@ The Rust repros are in `graph/tests/lean_pending_commit.rs` (run locally, not co
 
 Also confirmed live: property counters are net at commit in Rust and per clause in C (`CREATE (n {v:1}) SET n.v = 2`: Rust set 1, C set 2 / removed 1). That is a policy question, not a bug, and is recorded in `FINDINGS.md`. W4-fn-1 (labels staged before a `DELETE` are missing from the deleted snapshot) is also in that area; it was confirmed by another project and its repro tests are in the same test file.
 
-**CONDITIONAL rows.** `check_node_constraint` and `check_edge_constraint` rest on the index contract the Rust documents (hypotheses `hIdx`/`hScan` in `UniqueIndex.lean`): the supporting index returns every live label member not written by this commit whose key values can be matched exactly, and the label matrix (or tensor) lists every live member. The RediSearch side is FFI, so this is not proven here.
+**CONDITIONAL rows.** `check_node_constraint` and `check_edge_constraint` rest on the index contract the Rust documents (hypotheses `hIdx`/`hScan` in `UniqueIndex.lean`): the supporting index returns every live label member not written by this commit whose key values can be matched exactly, and the label matrix (or tensor) lists every live member. Since #3751 the lookup is the native index's alone (`native_unique_query`, proofs/native_index, which imports this project, so the contract cannot be discharged from here).
 
 ## Files
 
@@ -99,7 +99,7 @@ Also confirmed live: property counters are net at commit in Rust and per clause 
 | `Props.lean` | Staged properties: `stage_sorted_lastWrite`, `read_your_writes_*`, `replace_reads_src` |
 | `Snapshot.lean` | Deleted-entity snapshots and id reuse: `sound_under_Good`, `createRust_preserves_Good` |
 | `Stats.lean` | Write statistics: `c_eq_rust_plus_cancelled`, `cancel_example` |
-| `PendingAttrs.lean`, `PendingState.lean`, `PendingRels.lean`, `PendingDeg.lean`, `PendingDocs.lean` | All of `pending.rs`: validation, staging, reads, created relationships, degrees (`fixed2769_created_deleted`, `deletedDeg_skips_created`, `pendingDeg_skips_deleted`), `IndexDocs`, `clear`, `effects_count` |
+| `PendingAttrs.lean`, `PendingState.lean`, `PendingRels.lean`, `PendingDeg.lean`, `PendingDocs.lean` | All of `pending.rs`: validation, staging, reads, created relationships, degrees (`fixed2769_created_deleted`, `deletedDeg_skips_created`, `pendingDeg_skips_deleted`), the `existing_nodes_by_attr` index and the pending-node scan (`setNodeAttrs_inv`, `pendingWithLabelsA_staged`), `IndexDocs`, `clear`, `effects_count` |
 | `PendingCommitOp.lean` | `Pending::commit` and constraint enforcement: `commit_spec`, `check_spec`, `enforce_spec` |
 | `UniqueIndex.lean` | The index-lookup UNIQUE check: `uniqueViolated_spec`, `uniqueViolated_agrees`, `checkUnique_spec` |
 | `PendingCancel.lean`, `CancelRust.lean` | Unwinding a pending node and handing ids back to the graph: `deletePendingNode_spec_rust`, `cancelN_spec` |
@@ -116,11 +116,12 @@ Path dependencies (`lakefile.toml`): [`../runtime_core`](../runtime_core), for t
 
 | Bucket | Rows |
 |---|---|
-| PROVEN | 142 |
-| NOT COVERED | 12 |
+| PROVEN | 152 |
+| CONDITIONAL | 2 |
 
-- **All of `attribute_store.rs` and `schema.rs` is PROVEN**, and 60 of 68 `pending.rs` functions.
-- **NOT COVERED (#3751):** the bodies this PR changed and the proofs do not model yet: in `pending.rs`, `new`, `set_node_attribute(s)` (they also record which existing nodes each attribute was set on), `get_pending_nodes_with_labels` (it also yields committed nodes whose indexed attributes were set), `check_node_constraint`, `check_edge_constraint`, `absorb` and `end_segment`; in `graph.rs`, the attribute writers and importers (`set_nodes_attributes`, `set_relationships_attributes`, `import_node_attrs`, `import_relationship_attrs`). Each row keeps the proof it had before (the constraint checks were CONDITIONAL).
+- **All of `attribute_store.rs` and `schema.rs` is PROVEN**, and 66 of 68 `pending.rs` functions.
+- **CONDITIONAL:** `check_node_constraint` and `check_edge_constraint` (see above).
+- **#3751 changes, modelled:** `set_node_attribute(s)` also record which existing nodes each attribute was set on (`existing_nodes_by_attr`: `setNodeAttrs`, `setNodeAttr`, with the superset invariant `ByAttrInv` they keep); `get_pending_nodes_with_labels` also yields committed nodes whose attributes that matter to the scan were set (`pendingWithLabelsA_spec`, `pendingWithLabelsA_staged`); `new`/`end_segment` start and empty the index; the RediSearch unique-constraint path (`redisearch_unique_query`, `get_indexed_nodes`) is gone from the Rust, so its model (`UniqueQuery.lean`) is deleted.
 
 `bash proofs/coverage.sh` counts each function once, in its best bucket across projects.
 

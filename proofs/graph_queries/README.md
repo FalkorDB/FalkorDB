@@ -104,7 +104,7 @@ Also recorded, not a bug in this project's sense: `CREATE INDEX` on a new label 
 | `Queries.lean` | Incident edges, degrees, `get_nodes`, label lookups, matrix builders |
 | `Delete.lean` | `delete_relationships`, `delete_implicit_edges`, `create_relationships_bulk` |
 | `Labels.lean` | Label writes and `delete_nodes` |
-| `Index.lean` | Index glue, memory report, payload dispatch, plan cache |
+| `Index.lean` | Index glue, `index_info` with the native build pass, memory report, payload dispatch, plan cache |
 | `Constraints.lean` | `constraint.rs` and constraint management; bug W4-graph-3 |
 | `Accessors.lean` | Projections, newtypes, attribute getters |
 | `FirstRel.lean` | `first_node_with_relationships` (#3022) |
@@ -118,23 +118,22 @@ The lakefile has no path dependencies. `IdRust.lean` copies `proofs/id_space`'s 
 
 | Bucket | Rows |
 |---|---|
-| PROVEN | 162 |
+| PROVEN | 178 |
 | CONDITIONAL | 1 |
 | AXIOMATISED | 10 |
-| NOT COVERED | 16 |
 
 - **CONDITIONAL:** `first_node_with_relationships`, on `AdjExact` (above).
 - **AXIOMATISED:** functions that only hand off to code outside this project:
   - GraphBLAS fold and wait (`flush_for_bulk`, `fold_oversized_deltas`, `wait_all`; `proofs/versioned_matrix` proves folds keep the logical content);
   - RediSearch delegations (`is_indexed`, `is_edge_indexed`, `fulltext_query_nodes`, `fulltext_query_edges`, `cancel_indexing`);
   - mutex plumbing (`index_locks`, `set_indexer_graph`).
-- **NOT COVERED (#3751):** functions whose bodies the native-index default rewrote, waiting for their models to be re-targeted: `new`, `new_version`, the attribute and label writers (`set_nodes_attributes_rows_of_labels`, `import_node_attrs_resolved`, `import_relationship_attrs_resolved`, `set_node_labels_product`, `set_nodes_labels_bulk`, `remove_nodes_labels`, `set_relationships_attributes_of_type`, `delete_relationships`) and the index lifecycle (`create_index`, `create_index_sync`, `populate_indexes_sync`, `drop_index`, `index_info`, `memory_usage_report`).
+- **#3751:** the native Range index became unconditional. The rows whose bodies it touched (`new`, `new_version`, the attribute and label writers, `delete_relationships`, `create_index`, `create_index_sync`, `populate_indexes_sync`, `drop_index`, `index_info`, `memory_usage_report`) keep their models: the native index's staged changes (`docs.native`) and its column state are `proofs/native_index`'s and sit beside the modelled effects. `index_info` now passes every info through `add_native_build` (`indexInfo_spec`, `indexInfo_progress_le`).
 
 ## What the model does not cover
 
 - Matrix dimensions are modelled only where they matter (`Mat.get`, `Mat.removeMask`); elsewhere a matrix is its coordinate set.
 - Attribute *store* internals are abstract (they belong to `proofs/pending_commit` and `proofs/columnar`); attribute values are an abstract type `V`.
-- The indexer is a parameter: index theorems hold for any indexer behaviour, and the native-index plumbing belongs to `proofs/index_layer`.
+- The indexer is a parameter: index theorems hold for any indexer behaviour, and the native-index plumbing belongs to `proofs/native_index` and `proofs/index_layer`.
 - `first_node_with_relationships` takes the GraphBLAS `mxv`/iterator spec as the hypothesis `BulkOps` (`proofs/graphblas_wrappers` proves `count_in_rows` against it).
 - Concurrency is not modelled.
 

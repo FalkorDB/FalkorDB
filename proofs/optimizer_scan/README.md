@@ -57,6 +57,8 @@ A plan is a membership test on nodes: each scan yields a node at most once, and 
 | `overPending_sound` | Over `IncludePending` the kept Filter makes the index scan exact for any set of pending writes | `Cleanup.lean` |
 | `prune_sound` | Dropping the AllNodeScan child of an edge index scan keeps the edges | `Cleanup.lean` |
 | `seek_sound` | NodeByIdSeek equals the id filter on every well-formed graph (empty included), for every bound | `IdSeek.lean` |
+| `needsPost_or_ac`, `tryPushdown_or_ac_keeps_filter` | An `OR` holding an array probe `x IN n.prop` keeps the Filter (`needs_post_filter`, #3751; W9-scan-1 fixed) | `IndexArray.lean`, `Index.lean` |
+| `firstIdGe_spec`, `lastIdLe_spec` | `first_id_ge` / `last_id_le`: `(i as f64) >= f ↔ first_id_ge(f) <= i` and `(i as f64) <= f ↔ i <= last_id_le(f)` for every `i64` id and every (non-NaN, for `last_id_le`) `f64`, fast path and search alike; the IEEE facts are the hypothesis structure `Ieee` | `FloatBounds.lean` |
 | `firstIdWhere_spec` | `first_id_where` finds the least id where a monotone predicate holds | `IdSeek.lean` |
 | `empty_graph_seek_none` | A graph that never held a node seeks nothing | `IdSeek.lean` |
 | `order_sound`, `run_perm`, `swap_holds` | Hop ordering and orientation keep the rows | `ScanOrder.lean` |
@@ -79,11 +81,9 @@ Each bug has a Rust repro (`cargo test -p graph --test lean_optimizer_scan`, not
 
 | # | Counterexample | What it means | Status |
 |---|---|---|---|
-| W2-scan-3 | `IndexCex` C4 | A computed constant ≥ 2⁵² (`n.v = 4503599627370495 + 4503599627370495 + 3`): the Filter is dropped and the op falls back to a label scan, returning every node (C: 0) | **Open** |
 | W2-scan-6 (#2972) | `Salvage.premise_fails`, `salvage_loses_row`, `rebuilt_drops_unwind` | The pass prunes a planner scan whole but salvages only its `Filter`s and `Argument` leaf, so an `Unwind`/`WITH` child is lost: `WITH 1 AS k MATCH (b:B) WHERE b.v = k MATCH (b)-[:H]->(c:C) RETURN count(*)` returns 0 (C 1); `UNWIND [1,1] AS k MATCH (b:B) WHERE b.v = 1 MATCH (b)-[:H]->(c:C) RETURN count(*)` returns 1 (C 2) | **Open**, fix in PR #3099 |
-| W2-scan-7 | `IndexArray.tryPushdown_or_ac_drops_filter`, `Cex C12` | The OR branch of `try_filter_pushdown` keeps no filter for an array-contains disjunct (the same family as #3736, which fixed AND and the single atom): `MATCH (n:L) WHERE 1 IN n.arr OR n.k = 9` on an index over `(arr, k)` also returns `{arr:[true], k:0}`, because Bool and Int share the numeric key. Rust with index and C with index return it; openCypher and Rust without an index do not. Fix: keep the filter whenever an OR branch `is_array_contains` | **Open** |
 
-The `IndexCex.lean` examples also reproduce bugs owned by [`../index_layer`](../index_layer): a folded `date()` constant returns every node (C3); `IN [.., date()]` drops the item (C9); multi-label AND (C5; the OR half, C6, is fixed by #4101); Bool/Int conflation (C1, shared with C).
+The `IndexCex.lean` examples also reproduce bugs owned by [`../index_layer`](../index_layer) (the folded `date()`, `IN [.., date()]` and multi-label AND cases, formerly C3/C5/C9, are fixed by #3751 and their counterexamples removed; C6 fixed by #4101); Bool/Int conflation (C1, shared with C).
 
 - `evaluate_id_filter` stops at the first empty conjunct, so an evaluation error in a later conjunct's expression is masked (not modelled: the model's operands are already evaluated). A non-integer bound no longer errors (#3017).
 
@@ -112,11 +112,11 @@ The project has no Lake dependencies.
 
 ## Coverage
 
-`COVERAGE.tsv` has 76 rows: `select_scan_node.rs`, `utilize_index.rs`, `utilize_node_by_id.rs`, `reorder_labels.rs`, `node_by_index_scan.rs`, one function of `runtime.rs` and one of `index/mod.rs`.
+`COVERAGE.tsv` has 75 rows: `select_scan_node.rs`, `utilize_index.rs`, `utilize_node_by_id.rs`, `reorder_labels.rs`, `node_by_index_scan.rs`, one function of `runtime.rs` and one of `index/mod.rs`.
 
 | Bucket | Rows |
 |---|---|
-| PROVEN | 76 |
+| PROVEN | 75 |
 
 - `Index::build_query_node` in `index/mod.rs`, a support function, not a target file. The RediSearch semantics of its query nodes are definitions here (`build`), used by `sel_eq`, `sel_range` and `sel_and2`.
 

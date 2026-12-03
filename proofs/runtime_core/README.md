@@ -69,7 +69,8 @@ Several of these rest on store contracts the project can't see; see the CONDITIO
 | `attrs_agree`, `materialize_eq` | `properties(n).k`, `n.k` and the bulk column read agree | `Accessors.lean` |
 | `hasLabelId_iff`, `hasLabel_iff` | `n:L` is exactly `L ∈ labels(n)`, by id or by name | `Accessors.lean` |
 | `degree_exact` | Degrees never underflow and count live edges exactly | `Accessors.lean` |
-| `checkTimeout_spec`, `checkMem_spec` | The timeout fires iff now ≥ deadline; for usage < 2⁶³, the memory cap fires iff 0 < cap < usage | `Misc.lean` |
+| `checkTimeout_spec`, `checkMem_spec` | The timeout fires iff now ≥ deadline; for usage < 2⁶³, the memory cap fires iff 0 < cap < usage | `QueryHolds.lean` | #3751's index-scan filter: `resolve_node_query_attrs` / `resolve_relationship_query_attrs` (`resolveAttrs_spec`) and `node_holds` / `relationship_holds` (`nodeHolds`, `holdsGet_staged`, `holdsGet_committed`, `holdsGet_eq_noDelete`) |
+| `Misc.lean` |
 | `vector_requires_dimension`, `vector_requires_similarity`, `fulltextUnknown_none_iff` | Index OPTIONS validation as in C (#3094) | `Misc.lean` |
 
 ### How `need_sound` is proved (and why `record_cap` fails it)
@@ -115,11 +116,11 @@ Its `lakefile.toml` requires [`../redis_layer`](../redis_layer) (for `Reuse.lean
 
 ## Coverage
 
-`COVERAGE.tsv` has 64 rows: 52 in `runtime.rs`, 11 in `batched_result_emitter.rs` and 1 in `ops/mod.rs`.
+`COVERAGE.tsv` has 68 rows: 56 in `runtime.rs`, 11 in `batched_result_emitter.rs` and 1 in `ops/mod.rs`.
 
 | Bucket | Rows |
 |---|---|
-| PROVEN | 60 |
+| PROVEN | 64 |
 | CONDITIONAL | 4 |
 
 - **CONDITIONAL:** the four attribute accessors listed above (`get_node_attribute`, `get_node_attribute_no_delete_check`, `get_node_attrs`, `get_relationship_attrs`).

@@ -30,7 +30,6 @@ import PendingCommit.PendingDeg
 import PendingCommit.PendingDocs
 import PendingCommit.PendingCommitOp
 import PendingCommit.UniqueIndex
-import PendingCommit.UniqueQuery
 import PendingCommit.PendingCancel
 import PendingCommit.CancelRust
 import PendingCommit.CommitOpNext

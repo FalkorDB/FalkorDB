@@ -406,7 +406,10 @@ theorem edgeScan_building_agrees (g : G) (ep : Nat → Option (Nat × Nat)) (t :
 /-! ## The scan ops under `index-falkordb` -/
 
 /-- `NodeByIndexScanOp::next`'s source of nodes for one row (`node_by_index_scan.rs`):
-    `can_utilize_index` false → the label scan; else rows, the filtered scan, or the error (`none`). -/
+    `can_utilize_index` false → the label scan; else rows, the filtered scan, or `none` = the native index
+    declined the predicate. This is the PRE-#3751 contract (the op returned an error on `none`); on main a
+    decline becomes a label scan filtered by `IndexQuery::holds` (`ScanNew.lean`: `nodeScanOpH`,
+    `scanOpH_declined`). Kept as the statement of *when the index declines*. -/
 def nodeScanOp (g : G) (utilize : Bool) (label : String) (q : IndexQuery) : Option (List Nat) :=
   scanOp utilize (queryIndexNumericNodes g label q) ((g.labelNodes label).getD []) (nodeFilteredScan g label)
 
@@ -443,8 +446,9 @@ theorem edgeScanOp_range_served (g : G) (ep : Nat → Option (Nat × Nat)) (t ke
   | none => exact absurd hq hn
   | some a' => cases a' <;> simp [scanOp]
 
-/-- The op errors (`unsupported_by_native_index`) exactly when the native index declines the predicate
-    (no column, or a shape no kind serves): never because a column is building. -/
+/-- The native index declines (`none`) exactly when it has no column or no kind serves the shape: never
+    because a column is building. Pre-#3751 the op errored (`unsupported_by_native_index`) on this; on main
+    the decline is served by the filtered label scan of `ScanNew.lean`. -/
 theorem nodeScanOp_error_iff (g : G) (label : String) (q : IndexQuery) :
     nodeScanOp g true label q = none ↔ g.idx.queryColumn .node label q = none := by
   unfold nodeScanOp

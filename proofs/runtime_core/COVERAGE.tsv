@@ -51,10 +51,10 @@ graph/src/runtime/runtime.rs	get_node_indegree	2069	PROVEN	Accessors.degree_exac
 graph/src/runtime/runtime.rs	get_node_indegree_by_type	2086	PROVEN	Accessors.degree_exact (endp = dst)
 graph/src/runtime/runtime.rs	get_node_outdegree	2104	PROVEN	Accessors.degree_exact (endp = src, types = [])
 graph/src/runtime/runtime.rs	get_node_outdegree_by_type	2121	PROVEN	Accessors.degree_exact (endp = src)
-graph/src/runtime/runtime.rs	Runtime::resolve_node_query_attrs	1638	NOT COVERED	(#3751): not modelled yet
-graph/src/runtime/runtime.rs	Runtime::resolve_relationship_query_attrs	1655	NOT COVERED	(#3751): not modelled yet
-graph/src/runtime/runtime.rs	Runtime::node_holds	1673	NOT COVERED	(#3751): not modelled yet
-graph/src/runtime/runtime.rs	Runtime::relationship_holds	1692	NOT COVERED	(#3751): not modelled yet
+graph/src/runtime/runtime.rs	Runtime::resolve_node_query_attrs	1638	PROVEN	QueryHolds.resolveAttrs, resolveAttrs_spec (each query attribute name resolved to its id or none)
+graph/src/runtime/runtime.rs	Runtime::resolve_relationship_query_attrs	1655	PROVEN	QueryHolds.resolveAttrs, resolveAttrs_spec (same body over the relationship attribute table)
+graph/src/runtime/runtime.rs	Runtime::node_holds	1673	PROVEN	QueryHolds.nodeHolds, holdsGet_unknown, holdsGet_unresolved, holdsGet_staged, holdsGet_committed, holdsGet_eq_noDelete
+graph/src/runtime/runtime.rs	Runtime::relationship_holds	1692	PROVEN	QueryHolds.nodeHolds (same shape over relationship attributes), holdsGet_staged, holdsGet_committed
 graph/src/runtime/ops/mod.rs	edge_already_used	155	PROVEN	Misc.edgeAlreadyUsed_iff
 graph/src/runtime/ops/batched_result_emitter.rs	one	458	PROVEN	Emitter.RowIter.one; reused: proofs/columnar Gather.RowIter.one: rowIter_spec
 graph/src/runtime/ops/batched_result_emitter.rs	spread	464	PROVEN	Emitter.RowIter.spread; reused: proofs/columnar Gather.RowIter.spread: rowIter_spec

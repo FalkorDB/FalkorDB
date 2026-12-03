@@ -80,7 +80,12 @@ DNS resolution and path canonicalisation are parameters of the model, not proven
 | `validateRemote_spec`, `erRun_le`, `resolvePath_spec` | LOAD CSV: public addresses only, byte cap, path containment | `LoadCsv.lean` |
 | `fixed3443_eachHopValidated` | For a successful `loadRemote` (https_only, no redirects, pinned resolver) every connection is https to an address validated for its own host. A 3xx reply makes `loadRemote` an error without a connection list, so that trace is covered by `noRedirect_single` (the `fetch` trace) and `fixed3443_redirect_is_error` | `LoadCsvRedirect.lean` |
 | `fixed_eachHopValidated` | The general fix shape: with `https_only` and a resolver that validates and pins per request, every hop of any redirect chain is https and goes to an address validated for its own host | `LoadCsvRedirect.lean` |
-| `includePendingMain_exact` | main's `IncludePendingOp` (Phase 1 skipping deleted, label-removed and `extra_nodes`, Phase 2 emitting `extra_nodes`) shows MERGE's node scan each live matching node exactly once, for a non-empty pattern, an uncorrelated scan, and these hypotheses about `Pending`, not discharged here: committed node ids distinct, created ids apart from them, `set_labels`/`remove_labels` keyed uniquely, `set_labels` naming only committed-or-created nodes | `IncludePendingExact.lean` |
+| `includePendingMain_exact` | main's `IncludePendingOp` (with #3751's extra reads: nodes whose watched attribute was updated also count as pending; `initPending_extra_reads`) (Phase 1 skipping deleted, label-removed and `extra_nodes`, Phase 2 emitting `extra_nodes`) shows MERGE's node scan each live matching node exactly once, for a non-empty pattern, an uncorrelated scan, and these hypotheses about `Pending`, not discharged here: committed node ids distinct, created ids apart from them, `set_labels`/`remove_labels` keyed uniquely, `set_labels` naming only committed-or-created nodes | `ImplicitKeys.lean` | `implicit_keys`, `slot_read`, `replace_with_slots` (#3579): keys sound and complete, lazy vars, fresh slot ids, the reads of the rewritten items |
+| `TopKKeys.lean` | #4012's bulk sort-key fetch in `build_top_k` against per-row evaluation: `newKey_eq_oldKey`, `topk_bulk_eq_take_sort` |
+| `IncludePendingReads.lean` | `committed_reads` and the committed nodes an attribute update pulls into the pending set (`committedReads_spec`, `updatedNodes_mem`, `updatedNodes_nodup`) |
+| `IncludePendingExact.lean` |
+| `sound_visit`, `resid_visit`, `repl_reads` | Each implicit grouping key is aggregate-free, reads a variable and is not loop-bound; no outer read escapes the keys; the rewritten item reads only what it read plus the new slots (#3579) | `ImplicitKeys.lean` |
+| `topk_bulk_eq_take_sort` | The top-k keys fetched in bulk per batch (#4012) give the same result as per-row evaluation | `TopKKeys.lean` |
 | `finishGroup_keys_bound`, `keysBound_main`, `fixed3522_null_key_bound` | `AggregateOp::next` starts the emitted row from the key row and writes no accumulator (#3579; #3522 before it), so every grouping key stays bound, a null key included | `AggNext.lean`, `SlotReuse.lean` |
 
 ### How `vectorized_eq_rowwise` is proved
@@ -140,16 +145,14 @@ This project depends on [`../value_order`](../value_order) (a Lake path dependen
 
 ## Coverage
 
-`COVERAGE.tsv` has 155 rows:
+`COVERAGE.tsv` has 86 rows of its own (all PROVEN) plus comment lines recording rows that `columnar` and `value_order` own:
 
 | Bucket | Rows |
 |---|---|
-| PROVEN | 85 |
-| CONDITIONAL | 1 |
-| MODELLED | 13 |
-| NOT COVERED | 56 |
+| PROVEN | 86 |
+| NOT COVERED | 0 |
 
-All operator files (`aggregate.rs`, `sort.rs`, `limit.rs`, `skip.rs`, `distinct.rs`, `project.rs`, `unwind.rs`, `load_csv.rs`, `filter.rs`, `include_pending.rs`, `procedure_call.rs`, `commit.rs`) are fully PROVEN, except the implicit-grouping-key helpers #3579 added to `aggregate.rs` (`implicit_keys` and `replace_with_slots`), which are NOT COVERED: they walk the full `ExprIR` (CASE, AND/OR/XOR, map projections, quantifiers, `reduce`, maps) and identify subtrees by `orx_tree` node index, none of which the `Ex` model has. `max_variable_id` is PROVEN (`slot_fresh`), and `free_variables` (`freeVars_mem`, `freeVars_nodup`). The rest:
+All operator files (`aggregate.rs`, `sort.rs`, `limit.rs`, `skip.rs`, `distinct.rs`, `project.rs`, `unwind.rs`, `load_csv.rs`, `filter.rs`, `include_pending.rs`, `procedure_call.rs`, `commit.rs`) are fully PROVEN. The implicit-grouping-key helpers #3579 added to `aggregate.rs` are proven in `ImplicitKeys.lean` over an `IT` model of the `ExprIR` shapes the walk looks at (a node's path stands for the `orx_tree` node index): `implicit_keys` (`sound_visit`, `resid_visit`, `lazyVars_mem`, `assign_ids`, `slots_fresh`), `slot_read` (`slotRead_reads`, `slotRead_guarded`) and `replace_with_slots` (`repl_key_unguarded`, `repl_key_guarded`, `repl_reads`). #4012's bulk sort-key fetch in `build_top_k` is proven equal to per-row evaluation (`TopKKeys.topk_bulk_eq_take_sort`), and #3751's `committed_reads` and the extra pending nodes of `init_pending_state` in `IncludePendingReads.lean` / `IncludePendingExact.lean`. `max_variable_id` is PROVEN (`slot_fresh`), and `free_variables` (`freeVars_mem`, `freeVars_nodup`). The rest, which other projects own:
 
 - **NOT COVERED, `batch.rs` (47 rows):** the model treats a batch as its list of active rows, so the typed columns, builders, `concat` and `gather` are abstracted away. `compare_at` and `compare_rows_at` are proven in `value_order` and `columnar` instead.
 - **MODELLED, `batch.rs` (11 rows):** accessors such as `active_indices`, `value_at` and the row iterators are what "a batch is its active rows" stands for; the `agrees_*` Rust tests exercise them.

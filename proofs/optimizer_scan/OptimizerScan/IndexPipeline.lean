@@ -378,8 +378,8 @@ values are Null/Int/String, for filters built from `n.k op literal`, `literal op
 `n.k IN [literals]` (non-lossy Int or String literals) and unindexable conjuncts, combined by
 AND (no strict string bound) or OR, the rewritten plan selects exactly the nodes the original
 `Filter → NodeByLabelScan` does. Every counterexample in `IndexCex` breaks one hypothesis:
-two labels (C5; C6 fixed by #4101, `tryPushdown_or_one_label`), a Bool value (C1; C2, temporal, fixed by #3076), a Date literal or computed
-constant (C3, C4), a computed attribute side (C7, C7', C8: fixed by #3068, now agree), a Date inside IN (C9), array-contains
+two labels (C6 fixed by #4101, `tryPushdown_or_one_label`), a Bool value (C1; C2, temporal, fixed by #3076), a Date literal or computed
+constant (C4), a computed attribute side (C7, C7', C8: fixed by #3068, now agree), array-contains
 (C10, the hypothesis only: array-contains in an AND keeps its filter since #3736); C11 (strict
 string bound in an AND) was fixed by #3072. -/
 theorem utilize_sound (opq : Nat → Node → Bool) (f : F) (hf : goodF f = true)
@@ -449,7 +449,8 @@ theorem utilize_sound (opq : Nat → Node → Bool) (f : F) (hf : goodF f = true
             · match a, hf, hia with
               | .inn (.prop k) (.list ts), hg, _ =>
                 rw [hin ts k rfl]
-                simp only [needsPost] at hk
+                replace hk := needsPost_false hk
+                simp only [needsPostBase] at hk
                 split at hk
                 · next hc =>
                   simp only [Bool.and_eq_true, Bool.not_eq_true', List.isEmpty_eq_false_iff] at hc
@@ -466,7 +467,8 @@ theorem utilize_sound (opq : Nat → Node → Bool) (f : F) (hf : goodF f = true
             rw [h2, all_rem]
             simpa [mSem, evalF, all_conjs] using this
           · refine hcu (mem_conjs innFree as ?_) (by simp) L' q h1
-            simp only [needsPost, List.any_eq_false, Bool.not_eq_true] at hk
+            replace hk := needsPost_false hk
+            simp only [needsPostBase, List.any_eq_false, Bool.not_eq_true] at hk
             exact List.all_eq_true.mpr (fun a ha =>
               innFree_of_good a (List.all_eq_true.mp hf a ha) (hk a ha))
         | or as =>
@@ -491,7 +493,8 @@ theorem utilize_sound (opq : Nat → Node → Bool) (f : F) (hf : goodF f = true
             · cases hi : isInn a
               · rfl
               · have := needsPost_inn a (List.all_eq_true.mp hf a ha) hi
-                simp only [needsPost, List.any_eq_false, Bool.not_eq_true] at hk
+                replace hk := needsPost_false hk
+                simp only [needsPostBase, List.any_eq_false, Bool.not_eq_true] at hk
                 exact absurd this (by simpa using hk a ha)
       obtain ⟨rfl, hsem, hcu⟩ := key
       have hs := hsem n hn hL

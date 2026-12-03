@@ -15,6 +15,9 @@ import FalkorAggOps.SlotReuse
 import FalkorAggOps.LoadCsvRedirect
 import FalkorAggOps.IncludePendingExact
 import FalkorAggOps.MaxScalar
+import FalkorAggOps.TopKKeys
+import FalkorAggOps.IncludePendingReads
+import FalkorAggOps.ImplicitKeys
 
 /-
 # ops_aggregate
