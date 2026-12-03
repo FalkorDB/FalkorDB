@@ -1477,6 +1477,15 @@ impl Index {
 
     // --- fields ---
 
+    /// Whether RediSearch holds any field of this index: a Fulltext or Vector one. A Range field
+    /// is the native index's, so an index of Range fields only has nothing in RediSearch.
+    #[must_use]
+    pub fn has_redisearch_field(&self) -> bool {
+        self.fields
+            .values()
+            .any(|fields| fields.iter().any(|f| f.ty != IndexType::Range))
+    }
+
     /// Check if any field has the Fulltext index type.
     #[must_use]
     pub fn has_fulltext_field(&self) -> bool {

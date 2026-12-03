@@ -92,13 +92,15 @@ impl<'a> Iterator for CommitOp<'a> {
             }
             // Publishing index documents *is* a mutation of shared, non-MVCC state,
             // so become a writer first — sticky for the rest of the query, and
-            // idempotent, so nested Commits after the first are free.
-            if let Err(e) = self.runtime.upgrade_to_write() {
+            // idempotent, so nested Commits after the first are free. With no
+            // RediSearch document to publish the host may keep this query beside the
+            // readers until it publishes its version.
+            if let Err(e) = self.runtime.upgrade_to_commit() {
                 return Some(Err(e));
             }
             // Publish index documents now, so an operator above us can scan what an
             // earlier subquery wrote (`CREATE (n:L) WITH n MATCH (m:L) ...`). Readers
-            // are excluded by the write lock; a later failure is undone by
+            // are excluded by the write lock whenever there are any; a later failure is undone by
             // `resync_published_indexes`, C's undo-log guarantee.
             self.runtime.commit_deferred_indexes();
             // Commit succeeded — build effects buffer from pending data, then clear.

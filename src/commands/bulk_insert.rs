@@ -10,6 +10,7 @@ use crate::{
     telemetry,
 };
 use arcstr::ArcStr;
+use graph::mvcc_stats::{self, Event};
 use graph::{
     graph::graph::{Graph, NodeId, RelationshipId},
     identifier_limits::validate_identifier_len,
@@ -1030,13 +1031,17 @@ pub fn graph_bulk_insert(
                 // Phase 2: commit + replicate as a writer, so the commit Arc-swap
                 // happens under the GIL and stays fork-safe (#452). Escalation takes
                 // the global lock before the write lock, never the reverse (#726).
-                if let Err(e) = session.upgrade_to_write(Some(&mut fork)) {
+                if let Err(e) = session.upgrade_to_write(Some(&mut fork), true) {
                     // An inline writer committed while phase 1 built: nothing was
                     // published, so build again on top of its version.
                     if session.is_stale() {
                         stale_runs += 1;
+                        mvcc_stats::record(Event::StaleRerun);
                         as_writer = stale_runs >= MAX_STALE_RETRIES
                             || attempt_start.elapsed() >= SLOW_STALE_RUN;
+                        if as_writer {
+                            mvcc_stats::record(Event::StaleRerunAsWriter);
+                        }
                         continue 'phase;
                     }
                     break 'phase Err(e.to_string());

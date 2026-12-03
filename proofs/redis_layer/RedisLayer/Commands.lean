@@ -11,23 +11,161 @@ def up (s : String) : String := String.ofList (s.toList.map Char.toUpper)
 /-! ## GRAPH.DEBUG -/
 
 inductive Res | int (i : Int) | ok | err (s : String) | wrongArity | noReply
+  | stats (xs : List (String × Nat))
   deriving DecidableEq, Repr
 
-/-- Result and whether the command is replicated (`debug_aux` replicates verbatim on every
-path, the unknown-action error included). -/
+/-! ### `mvcc_stats.rs` (#4133): process-wide counters, one per `Event`
+
+`Event::ALL` in order with `Event::name`; the counts are a list in that order (`COUNTS`, one relaxed
+atomic each: a `record` is one indivisible add, so the list is the state between any two calls). -/
+
+/-- `Event::name` over `Event::ALL` (the `Event` discriminant is its index). -/
+def eventNames : List String :=
+  ["stale_rerun", "stale_rerun_as_writer", "locked_escalation", "concurrent_writer",
+   "concurrent_publish", "concurrent_publish_refused", "batch_same", "batch_swap",
+   "batch_catch_up_refresh", "batch_catch_up_insert", "batch_gone", "batch_another_batch",
+   "batch_too_large", "batch_failed", "building_index_scan", "building_index_plan"]
+
+/-- `COUNTS`. -/
+abbrev Counts := List Nat
+
+def countsZero : Counts := List.replicate eventNames.length 0
+
+/-- `record(event)`: `fetch_add(1)` on the event's counter. -/
+def statsRecord (e : Nat) (c : Counts) : Counts := c.modify e (· + 1)
+
+/-- `reset`: every count stored 0. -/
+def statsReset (c : Counts) : Counts := c.map (fun _ => 0)
+
+/-- `snapshot`: `(name, count)` for every event, in `Event::ALL` order. -/
+def statsSnapshot (c : Counts) : List (String × Nat) := eventNames.zip c
+
+theorem eventNames_nodup : eventNames.Nodup := by decide
+
+theorem eventNames_length : eventNames.length = 16 := rfl
+
+/-- A `record` adds one to its own event's count and changes no other. -/
+theorem statsRecord_get (e i : Nat) (c : Counts) :
+    (statsRecord e c)[i]? = if e = i then (c[i]?).map (· + 1) else c[i]? := by
+  simp only [statsRecord, List.getElem?_modify]
+  split <;> simp
+
+/-- After `reset` every count the snapshot lists is 0. -/
+theorem statsReset_snapshot (c : Counts) : ∀ p ∈ statsSnapshot (statsReset c), p.2 = 0 := by
+  intro ⟨n, v⟩ hp
+  have h2 := (List.of_mem_zip hp).2
+  simp only [statsReset, List.mem_map] at h2
+  obtain ⟨_, _, h⟩ := h2
+  exact h.symm
+
+/-- The snapshot of the counters lists every event once, by name, in order. -/
+theorem statsSnapshot_names (c : Counts) (hc : c.length = eventNames.length) :
+    (statsSnapshot c).map (·.1) = eventNames := by
+  simp [statsSnapshot, List.map_fst_zip, hc]
+
+/-- `debug_mvcc_stats` (`GRAPH.DEBUG MVCC_STATS [RESET]`) on the arguments after the subcommand:
+the reply and the counters after. `RESET` is matched with `eq_ignore_ascii_case` (= `up`, ASCII). -/
+def debugMvccStats (rest : List String) (c : Counts) : Res × Counts :=
+  match rest with
+  | [] => (.stats (statsSnapshot c), c)
+  | [a] => if up a = "RESET" then (.ok, statsReset c) else (.err "Usage: GRAPH.DEBUG MVCC_STATS [RESET]", c)
+  | _ => (.err "Usage: GRAPH.DEBUG MVCC_STATS [RESET]", c)
+
+/-- `debug_index_build` (`GRAPH.DEBUG INDEX_BUILD <batch> <delay_ms>`): `parseU` is
+`ValkeyString::parse_unsigned_integer` (`next_u64`); the three `next`s run in order, so exactly two
+arguments both parsing and `delay_ms` at most `MAX_BUILD_DELAY_MS`, else the usage error
+(`usize::try_from(u64)` holds on 64-bit). `some (b, d)` is the `set_test_sizing(b, d)` call. -/
+def maxBuildDelayMs : Nat := 1000
+
+def debugIndexBuildUsage : String :=
+  "Usage: GRAPH.DEBUG INDEX_BUILD <batch> <delay_ms>, delay_ms at most 1000"
+
+def debugIndexBuild (parseU : String → Option Nat) (rest : List String) : Res × Option (Nat × Nat) :=
+  match rest with
+  | [b, d] => match parseU b, parseU d with
+    | some b, some d =>
+      if d > maxBuildDelayMs then (.err debugIndexBuildUsage, none) else (.ok, some (b, d))
+    | _, _ => (.err debugIndexBuildUsage, none)
+  | _ => (.err debugIndexBuildUsage, none)
+
+/-- `graph_debug`: result and whether the command is replicated (`debug_aux` replicates verbatim on
+every path past its action, the unknown-action error included; `next_str` with no action is
+`WrongArity`, before the replicate). Since #4133 the arity floor is 2 and `MVCC_STATS` /
+`INDEX_BUILD` (`debugMvccStats` / `debugIndexBuild`, this instance's own state) are never
+replicated. -/
 def debugCmd (args : List String) : Res × Bool :=
-  if args.length < 3 then (.wrongArity, false) else
+  if args.length < 2 then (.wrongArity, false) else
   match args with
-  | _ :: sub :: act :: _ =>
+  | _ :: sub :: rest =>
     if up sub = "AUX" then
-      if up act = "START" then (.int 1, true)
-      else if up act = "END" then (.int 0, true)
-      else (.err ("Unknown AUX action: " ++ act), true)
+      match rest with
+      | [] => (.wrongArity, false)
+      | act :: _ =>
+        if up act = "START" then (.int 1, true)
+        else if up act = "END" then (.int 0, true)
+        else (.err ("Unknown AUX action: " ++ act), true)
+    else if up sub = "MVCC_STATS" then (.noReply, false)
+    else if up sub = "INDEX_BUILD" then (.noReply, false)
     else (.err ("Unknown DEBUG subcommand: " ++ sub), false)
   | _ => (.wrongArity, false)
 
 theorem debug_start : debugCmd ["GRAPH.DEBUG", "aux", "start"] = (.int 1, true) := by decide
 theorem debug_bad_action_replicated : (debugCmd ["GRAPH.DEBUG", "AUX", "x"]).2 = true := by decide
+
+/-- `GRAPH.DEBUG AUX` with no action is still `WrongArity`, and not replicated (now from
+`next_str`, no longer the arity floor). -/
+theorem debug_aux_no_action : debugCmd ["GRAPH.DEBUG", "AUX"] = (.wrongArity, false) := by decide
+
+/-- The two #4133 subcommands are never replicated (their replies: `debugMvccStats`,
+`debugIndexBuild`). -/
+theorem debug_new_not_replicated (rest : List String) :
+    (debugCmd ("GRAPH.DEBUG" :: "MVCC_STATS" :: rest)).2 = false ∧
+    (debugCmd ("GRAPH.DEBUG" :: "INDEX_BUILD" :: rest)).2 = false := by
+  constructor <;> simp [debugCmd, up] <;> split <;> rfl
+
+theorem debug_mvcc_stats_reset (c : Counts) :
+    debugMvccStats ["reset"] c = (.ok, statsReset c) := by
+  rw [debugMvccStats, if_pos (by decide)]
+
+theorem debug_mvcc_stats_read (c : Counts) : debugMvccStats [] c = (.stats (statsSnapshot c), c) := rfl
+
+/-- A usage error leaves the counters alone. -/
+theorem debug_mvcc_stats_bad (a b : String) (rest : List String) (c : Counts) :
+    (debugMvccStats (a :: b :: rest) c).2 = c := rfl
+
+theorem debug_index_build_ok (parseU : String → Option Nat) (b d : String) (nb nd : Nat)
+    (hb : parseU b = some nb) (hd : parseU d = some nd) (hcap : nd ≤ maxBuildDelayMs) :
+    debugIndexBuild parseU [b, d] = (.ok, some (nb, nd)) := by
+  simp [debugIndexBuild, hb, hd, Nat.not_lt.mpr hcap]
+
+/-- A `delay_ms` past `MAX_BUILD_DELAY_MS` is the usage error and sets nothing (#4133). -/
+theorem debug_index_build_delay_capped (parseU : String → Option Nat) (b d : String) (nb nd : Nat)
+    (hb : parseU b = some nb) (hd : parseU d = some nd) (hcap : maxBuildDelayMs < nd) :
+    debugIndexBuild parseU [b, d] = (.err debugIndexBuildUsage, none) := by
+  simp [debugIndexBuild, hb, hd, hcap]
+
+/-- Whatever `debug_index_build` sets, its delay is at most `MAX_BUILD_DELAY_MS`. -/
+theorem debug_index_build_delay_le (parseU : String → Option Nat) (rest : List String) (nb nd : Nat)
+    (h : (debugIndexBuild parseU rest).2 = some (nb, nd)) : nd ≤ maxBuildDelayMs := by
+  unfold debugIndexBuild at h
+  split at h
+  · split at h
+    · split at h
+      · simp at h
+      · simp at h; omega
+    · simp at h
+  · simp at h
+
+/-- Anything but exactly two numbers sets nothing. -/
+theorem debug_index_build_bad (parseU : String → Option Nat) (rest : List String)
+    (h : rest.length ≠ 2 ∨ ∃ b d, rest = [b, d] ∧ (parseU b = none ∨ parseU d = none)) :
+    (debugIndexBuild parseU rest).2 = none := by
+  rcases h with h | ⟨b, d, rfl, h⟩
+  · match rest, h with
+    | [], _ => rfl
+    | [_], _ => rfl
+    | _ :: _ :: _ :: _, _ => rfl
+  · rcases h with h | h <;> simp [debugIndexBuild, h] <;> split <;> simp_all
 
 /-! ## GRAPH.DELETE -/
 

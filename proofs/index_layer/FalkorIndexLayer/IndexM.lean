@@ -437,5 +437,35 @@ theorem recreateIndex_ok (x : Idx) (label : String) (langOk : String → Bool) (
         obtain ⟨rf, h1, h2⟩ := a3 f this
         exact ⟨rf, h1, fun g hg => by simp only [bumpId]; exact h2 g hg⟩
 
+/-! ### `has_redisearch_field` (#4133) -/
+
+/-- `has_redisearch_field`: some field is not `Range` (Fulltext or Vector: the fields
+RediSearch holds documents for; Range is the native index's). -/
+def hasRedisearchField (x : Idx) : Bool := x.fields.any (·.2.any (·.ty != .range))
+
+theorem hasRedisearchField_iff (x : Idx) :
+    x.hasRedisearchField = true ↔
+      ∃ p ∈ x.fields, ∃ f ∈ p.2, f.ty = .fulltext ∨ f.ty = .vector := by
+  simp only [hasRedisearchField, List.any_eq_true, bne_iff_ne, ne_eq]
+  constructor
+  · rintro ⟨p, hp, f, hf, ht⟩
+    exact ⟨p, hp, f, hf, by cases h : f.ty <;> simp_all⟩
+  · rintro ⟨p, hp, f, hf, ht⟩
+    exact ⟨p, hp, f, hf, by rcases ht with h | h <;> simp [h]⟩
+
+/-- A Fulltext field is a RediSearch field. -/
+theorem hasRedisearchField_of_fulltext (x : Idx) (h : x.hasFulltextField = true) :
+    x.hasRedisearchField = true := by
+  obtain ⟨p, hp, f, hf, ht⟩ := (hasFulltextField_iff x).1 h
+  exact (hasRedisearchField_iff x).2 ⟨p, hp, f, hf, .inl ht⟩
+
+/-- An index of Range fields only holds nothing in RediSearch. -/
+theorem hasRedisearchField_range_only (x : Idx) (h : ∀ p ∈ x.fields, ∀ f ∈ p.2, f.ty = .range) :
+    x.hasRedisearchField = false := by
+  cases e : x.hasRedisearchField
+  · rfl
+  · obtain ⟨p, hp, f, hf, ht⟩ := (hasRedisearchField_iff x).1 e
+    rw [h p hp f hf] at ht; simp at ht
+
 end Idx
 end IndexLayer.Meta

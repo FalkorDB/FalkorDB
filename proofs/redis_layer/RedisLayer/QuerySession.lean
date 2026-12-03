@@ -63,7 +63,9 @@ theorem gil_out_of_order (t : Th) (hm : t.main = false) (hc : t.ctx = false) :
     (gilDrop o t2).ctx = false := by
   simp [gilAcquire, holdsGil, gilDrop, hm, hc]
 
-inductive Mode | reader | writer (needRelease : Bool)
+/-- `concWriter` (#4133): `Mode::ConcurrentWriter(guard)`, a write that runs beside the readers
+holding only the read lock, until `publish_concurrent`. -/
+inductive Mode | reader | writer (needRelease : Bool) | concWriter
   deriving DecidableEq, Repr
 
 structure S where
@@ -82,6 +84,7 @@ def dropMode (m : Option Mode) (t : Th) : Th :=
   match m with
   | none => t
   | some .reader => { t with log := t.log ++ [.readUnlock] }
+  | some .concWriter => { t with log := t.log ++ [.readUnlock] }
   | some (.writer nr) => gilDrop nr { t with log := t.log ++ [.writeUnlock] }
 
 def release (s : S) : S := ⟨none, dropMode s.mode s.th⟩
@@ -673,5 +676,140 @@ theorem ofCommit_invalid (m : String) : WriteAbort.ofCommit (.invalid m) = .inva
 /-- The two refusals map to different aborts, which the retry loops tell apart. -/
 theorem ofCommit_ne (m : String) : WriteAbort.ofCommit .stale ≠ WriteAbort.ofCommit (.invalid m) := by
   simp [WriteAbort.ofCommit]
+
+/-! ## Concurrent writers (#4133)
+
+`try_query_write` calls `allow_concurrent_write` for a write off the GIL that creates or drops
+no index (`allow`). `upgrade_to_write(fork, shared)` with `shared = false` (a `Commit` with no
+RediSearch document to publish, `Runtime::upgrade_to_commit`) first tries
+`become_concurrent_writer`: a reader allowed to, whose graph has no Fulltext or Vector index
+(`noRS`, `!fork.has_redisearch_indexes()`; `false` with no fork), becomes a concurrent writer
+keeping its read lock and taking nothing else. Otherwise, and always with `shared`, the
+escalation above runs unchanged. -/
+
+/-- `become_concurrent_writer`: `some s'` = `true` with the new state. -/
+def becomeConcurrent (allow noRS : Bool) (s : S) : Option S :=
+  match s.mode with
+  | some .concWriter => some s
+  | some .reader => if allow && noRS then some ⟨some .concWriter, s.th⟩ else none
+  | _ => none
+
+/-- `upgrade_to_write(fork, shared)` up to `check_fork`. -/
+def upgradeC (shared allow noRS : Bool) (s : S) (i : Int) (ws : List World) (f : Facts) :
+    Option (Option WriteAbort × S) :=
+  if !shared then
+    match becomeConcurrent allow noRS s with
+    | some s' => some (none, s')
+    | none => upgrade s i ws f
+  else upgrade s i ws f
+
+/-- `is_concurrent_writer`. -/
+def isConcurrentWriter (s : S) : Bool := s.mode == some .concWriter
+
+/-- With `shared` (every caller but `upgrade_to_commit`, and that one when it has RediSearch
+documents) the escalation is exactly the old one. -/
+theorem upgradeC_shared (a n : Bool) (s : S) (i : Int) (ws : List World) (f : Facts) :
+    upgradeC true a n s i ws f = upgrade s i ws f := rfl
+
+/-- A session not allowed to (`allow_concurrent_write` not called: on the GIL, or index DDL)
+never becomes a concurrent writer from a reader. -/
+theorem becomeConcurrent_not_allowed (n : Bool) (s : S) (h : s.mode ≠ some .concWriter) :
+    becomeConcurrent false n s = none := by
+  unfold becomeConcurrent; split <;> simp_all
+
+/-- Nor on a graph with a Fulltext or Vector index. -/
+theorem becomeConcurrent_rs (a : Bool) (s : S) (h : s.mode ≠ some .concWriter) :
+    becomeConcurrent a false s = none := by
+  unfold becomeConcurrent; split <;> simp_all
+
+/-- Becoming a concurrent writer takes no lock and no GIL (the log is untouched); only a
+reader allowed to on a graph with no RediSearch index, or a concurrent writer, does. -/
+theorem becomeConcurrent_spec (a n : Bool) (s s' : S) (h : becomeConcurrent a n s = some s') :
+    s'.th = s.th ∧ s'.mode = some .concWriter ∧
+      (s.mode = some .concWriter ∨ (s.mode = some .reader ∧ a = true ∧ n = true)) := by
+  unfold becomeConcurrent at h
+  split at h
+  · rename_i hm; cases h; exact ⟨rfl, hm, .inl hm⟩
+  · rename_i hm; split at h
+    · rename_i hc; cases h; simp at hc; exact ⟨rfl, rfl, .inr ⟨hm, hc⟩⟩
+    · cases h
+  · cases h
+
+/-- A concurrent-writer upgrade succeeds holding the read lock only. -/
+theorem upgradeC_concurrent (a n : Bool) (s s' : S) (i : Int) (ws : List World) (f : Facts)
+    (h : becomeConcurrent a n s = some s') :
+    upgradeC false a n s i ws f = some (none, s') ∧ s'.th = s.th ∧ isConcurrentWriter s' = true := by
+  have := becomeConcurrent_spec a n s s' h
+  refine ⟨by simp [upgradeC, h], this.1, by simp [isConcurrentWriter, this.2.1]⟩
+
+/-- Declined, it is the old escalation. -/
+theorem upgradeC_declined (a n : Bool) (s : S) (i : Int) (ws : List World) (f : Facts)
+    (h : becomeConcurrent a n s = none) : upgradeC false a n s i ws f = upgrade s i ws f := by
+  simp [upgradeC, h]
+
+/-- Idempotent: a concurrent writer asked again stays one, taking nothing. -/
+theorem upgradeC_concurrent_twice (a n : Bool) (t : Th) (i : Int) (ws : List World) (f : Facts) :
+    upgradeC false a n ⟨some .concWriter, t⟩ i ws f = some (none, ⟨some .concWriter, t⟩) := by
+  simp [upgradeC, becomeConcurrent]
+
+/-- A concurrent writer may read the graph (`with_graph`) but not mutate it
+(`with_graph_mut` is `None`): it changes only its own version. -/
+theorem concWriter_graph (t : Th) :
+    withGraph ⟨some .concWriter, t⟩ = some () ∧ withGraphMut ⟨some .concWriter, t⟩ = false :=
+  ⟨rfl, rfl⟩
+
+/-- A concurrent writer that must escalate after all (a later `shared` upgrade) does so like a
+reader: the read lock goes first, then the GIL, then the write lock. -/
+theorem escalate_concWriter_order (t : Th) (hm : t.main = false) (hc : t.ctx = false) (i : Int)
+    (rest : List Att) :
+    (escalate ⟨some .concWriter, t⟩ i (⟨none, true⟩ :: rest)).map (·.2.th.log) =
+      some (t.log ++ [.readUnlock, .gilLock, .writeLock]) := by
+  by_cases hi : i ≤ 0 <;>
+    simp [escalate, dropMode, acquireWrite, pollLoop, gilAcquire, holdsGil, openGate, hm, hc, hi]
+
+/-- `publish_concurrent`: take the concurrent writer's read guard and drop it, take the GIL,
+take the read lock back, run `authorize_write` and only if it passes `publish` (the stale check,
+commit, WATCH and replication: `GraphCore.commitStepsC`), give the GIL back, and stay a reader
+holding the read lock whatever the result. `none`: the panic on a session that is not a
+concurrent writer. -/
+def publishConcurrent {R : Type} (registered : Bool) (ctx : Option (Bool × Bool)) (f : Facts)
+    (publish : Except WriteAbort R) (s : S) : Option (Except WriteAbort R × S) :=
+  match s.mode with
+  | some .concWriter =>
+    let t0 := { s.th with log := s.th.log ++ [.readUnlock] }
+    let (nr, t1) := gilAcquire t0
+    let t2 := { t1 with log := t1.log ++ [.readLock] }
+    let r : Except WriteAbort R :=
+      match authorize registered ctx f with
+      | some e => .error e
+      | none => publish
+    some (r, ⟨some .reader, gilDrop nr t2⟩)
+  | _ => none
+
+/-- **The publish takes the GIL holding no graph lock** (#726 order), takes the read lock back
+under it, and leaves holding the read lock but not the GIL. -/
+theorem publishConcurrent_order {R : Type} (reg : Bool) (c : Option (Bool × Bool)) (f : Facts)
+    (p : Except WriteAbort R) (t : Th) (hm : t.main = false) (hc : t.ctx = false) :
+    (publishConcurrent reg c f p ⟨some .concWriter, t⟩).map (fun r => (r.2.mode, r.2.th.ctx, r.2.th.log)) =
+      some (some .reader, false, t.log ++ [.readUnlock, .gilLock, .readLock, .gilUnlock]) := by
+  simp [publishConcurrent, gilAcquire, holdsGil, gilDrop, hm, hc]
+
+/-- A refused authorization (graph deleted, replica paused, demoted) publishes nothing. -/
+theorem publishConcurrent_refused {R : Type} (reg : Bool) (c : Option (Bool × Bool)) (f : Facts)
+    (p : Except WriteAbort R) (t : Th) (e : WriteAbort) (h : authorize reg c f = some e) :
+    (publishConcurrent reg c f p ⟨some .concWriter, t⟩).map (·.1) = some (.error e) := by
+  simp [publishConcurrent, h]
+
+/-- Authorized, the result is `publish`'s. -/
+theorem publishConcurrent_ok {R : Type} (reg : Bool) (c : Option (Bool × Bool)) (f : Facts)
+    (p : Except WriteAbort R) (t : Th) (h : authorize reg c f = none) :
+    (publishConcurrent reg c f p ⟨some .concWriter, t⟩).map (·.1) = some p := by
+  simp [publishConcurrent, h]
+
+/-- Only a concurrent writer publishes this way; anything else panics. -/
+theorem publishConcurrent_panics {R : Type} (reg : Bool) (c : Option (Bool × Bool)) (f : Facts)
+    (p : Except WriteAbort R) (s : S) (h : s.mode ≠ some .concWriter) :
+    publishConcurrent reg c f p s = none := by
+  unfold publishConcurrent; split <;> simp_all
 
 end RedisLayer.QuerySession

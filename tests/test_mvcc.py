@@ -1,13 +1,50 @@
+"""MVCC: snapshot reads, concurrent writers, and the native index's background build.
+
+Each history test runs concurrent clients against a graph and checks every read and the final
+state against a serial replay of the committed writes (see `mvcc_history`). It runs until the
+server's counters show the interleavings it is about, and fails if they never happen.
+
+Knobs, all optional: MVCC_SEED, MVCC_NODES, MVCC_WRITERS, MVCC_READERS, MVCC_MIN_SECONDS,
+MVCC_MAX_SECONDS. A soak is the same tests with a larger MVCC_MIN_SECONDS, run in a loop.
+"""
+
+import os
+import platform
+import random
+import shutil
+import socket
+import subprocess
+import time
+
+import pytest
+
 import common
-from falkordb import FalkorDB
-from multiprocessing import Pool
+import mvcc_history as mh
+
+HOST = os.environ.get("FALKORDB_HOST", "localhost")
+PORT = int(os.environ.get("FALKORDB_PORT", os.environ.get("PORT", "6379")))
+
+LIVE = "mvcc"
+SHADOW = "mvcc_shadow"
+
+# What a history run must reach before its result means anything. `a|b` needs either.
+CONCURRENT = [
+    "concurrent_writer",
+    "concurrent_publish",
+    "concurrent_publish_refused",  # a version overtaken by another writer, refused at its publish
+    "stale_rerun",
+    "inline_write",
+    "building_index_plan",  # a query ran beside a build, planned without its index
+    "batch_same|batch_swap",
+    "batch_catch_up_refresh|batch_catch_up_insert",  # a batch caught up on writers' changes
+    "batch_gone",  # an index dropped while a batch read it
+    "failed_write",
+    "long_read_span",  # a long read stayed on its snapshot while others committed
+    "versions_read>=20",
+]
 
 
 def setup_module(module):
-    global is_extra
-    from conftest import pytest_config
-
-    is_extra = "extra" in pytest_config.getoption("-m")
     common.start_redis()
 
 
@@ -20,131 +57,8 @@ def setup_function(function):
         common.g.delete()
 
 
-def run_write_attribute(id):
-    db = common.falkordb()
-    g = db.select_graph("test")
-    if id % 2 == 0:
-        res = g.query("MATCH (n:Node) WHERE n.id = $id SET n.id = 0", params={"id": id})
-    else:
-        res = g.query("MATCH (n:Node) WHERE n.id = $id REMOVE n.id", params={"id": id})
-    version = int(res._raw_stats[-1][15:])
-    return (id, version)
-
-
-def run_read_attribute(id):
-    db = common.falkordb()
-    g = db.select_graph("test")
-    res = g.query("MATCH (n) RETURN n.id")
-    version = int(res._raw_stats[2][15:])
-    return (id, res.result_set, version)
-
-def run_read_indexed_attribute(id):
-    db = common.falkordb()
-    g = db.select_graph("test")
-    res = g.query("MATCH (n:Node) WHERE n.id >= 0 RETURN n.id")
-    version = int(res._raw_stats[2][15:])
-    return (id, res.result_set, version)
-
-
-def run_write_label(id):
-    db = common.falkordb()
-    g = db.select_graph("test")
-    if id % 2 == 0:
-        res = g.query("MATCH (n:Node) WHERE n.id = $id SET n:L", params={"id": id})
-    else:
-        res = g.query(
-            "MATCH (n:Node) WHERE n.id = $id REMOVE n:Node", params={"id": id}
-        )
-    version = int(res._raw_stats[-1][15:])
-    return (id, version)
-
-
-def run_read_label(id):
-    db = common.falkordb()
-    g = db.select_graph("test")
-    res = g.query("MATCH (n) RETURN labels(n)")
-    version = int(res._raw_stats[-1][15:])
-    return (id, res.result_set, version)
-
-
-def run_write_relationship(id):
-    db = common.falkordb()
-    g = db.select_graph("test")
-    if id % 2 == 0:
-        res = g.query(
-            "MATCH (n:Node) WHERE id(n) = 0 WITH n MATCH (m:Node) WHERE id(m) = 1 CREATE (n)-[:RELATES_TO {id: 0}]->(m)",
-            params={"id": id},
-        )
-        assert res.relationships_created == 1
-    else:
-        res = g.query(
-            "MATCH (n)-[r:RELATES_TO {id: $id}]->(m) DELETE r",
-            params={"id": id},
-        )
-        assert res.relationships_deleted == 1
-    version = int(res._raw_stats[-1][15:])
-    return (id, version)
-
-
-def run_read_relationship(id):
-    db = common.falkordb()
-    g = db.select_graph("test")
-    res = g.query("MATCH (n)-[r]->(m) RETURN r.id")
-    version = int(res._raw_stats[2][15:])
-    return (id, res.result_set, version)
-
-
-GEO_CENTRE = "point({latitude: 0, longitude: 0})"
-GEO_NEAR = "distance(n.loc, " + GEO_CENTRE + ") < 50000"
-
-
-def geo_starts_inside(i):
-    """whether node `i` starts within 50 km of the centre: two in three do"""
-    return i % 3 != 0
-
-
-def geo_inside_at(i, version, written):
-    """whether node `i` is within 50 km of the centre at graph `version`, given the version each
-       write committed (`written`): write `i` moves an inside node out (sets it far away, or
-       removes it) and an outside node in"""
-    return geo_starts_inside(i) != (i in written and written[i] <= version)
-
-
-def run_write_geo(id):
-    db = common.falkordb()
-    g = db.select_graph("test")
-    if not geo_starts_inside(id):
-        q = "MATCH (n:Node) WHERE n.id = $id SET n.loc = point({latitude: 0.0001 * $id, longitude: 0})"
-    elif id % 2 == 0:
-        q = "MATCH (n:Node) WHERE n.id = $id SET n.loc = point({latitude: 50, longitude: 50})"
-    else:
-        q = "MATCH (n:Node) WHERE n.id = $id REMOVE n.loc"
-    res = g.query(q, params={"id": id})
-    version = int(res._raw_stats[-1][15:])
-    return (id, version)
-
-
-def run_read_geo(id):
-    db = common.falkordb()
-    g = db.select_graph("test")
-    res = g.query(f"MATCH (n:Node) WHERE {GEO_NEAR} RETURN n.id ORDER BY n.id")
-    version = int(res._raw_stats[2][15:])
-    return (id, res.result_set, version)
-
-
-def mvcc(data_query, run_write, run_read):
-    common.g.query(data_query)
-
-    pool1 = Pool(1)
-    pool8 = Pool(8)
-
-    res_write = pool1.map_async(run_write, range(1, 101))
-    res_read = pool8.map_async(run_read, range(1, 101))
-
-    res_write.wait()
-    res_read.wait()
-
-    return (res_write.get(), res_read.get())
+def conn():
+    return mh.no_retry_client(HOST, PORT)
 
 
 def test_mvcc_version_discard_on_error():
@@ -160,165 +74,237 @@ def test_mvcc_version_discard_on_error():
     assert res.result_set == [[x] for x in range(1, 1001)]
 
 
-def test_mvcc_attribute():
-    res_write, res_read = mvcc(
-        "UNWIND range(1, 1000) AS x CREATE (:Node {id: x})",
-        run_write_attribute,
-        run_read_attribute,
-    )
-
-    res = common.g.query("MATCH (n) RETURN n.id")
-    assert res.result_set == [
-        [0 if i < 101 and i % 2 == 0 else None if i < 101 and i % 2 == 1 else i]
-        for i in range(1, 1001)
-    ]
-
-    assert res_write == [(x, x + 1) for x in range(1, 101)]
-
-    for r in res_read:
-        version = r[2]
-        res = r[1]
-        assert res == [
-            [
-                (
-                    0
-                    if i < version and i % 2 == 0
-                    else None if i < version and i % 2 == 1 else i
-                )
-            ]
-            for i in range(1, 1001)
-        ]
+def test_mvcc_history_concurrent_writers():
+    """Queued writers beside readers and an index builder, overtaken by an inline writer, with
+    native indexes created and dropped throughout: every read equals the serial replay at its
+    version, and the final graph and every index equal it too."""
+    c = conn()
+    try:
+        mh.check_run(c, HOST, PORT, LIVE, SHADOW, required=CONCURRENT)
+    finally:
+        c.delete(LIVE, SHADOW)
 
 
-def test_mvcc_label():
-    res_write, res_read = mvcc(
-        "UNWIND range(1, 1000) AS x CREATE (:Node {id: x})",
-        run_write_label,
-        run_read_label,
-    )
-
-    res = common.g.query("MATCH (n) RETURN labels(n)")
-    assert res.result_set == [
-        [
-            (
-                ["Node", "L"]
-                if i < 101 and i % 2 == 0
-                else [] if i < 101 and i % 2 == 1 else ["Node"]
-            )
-        ]
-        for i in range(1, 1001)
-    ]
-
-    assert res_write == [(x, x + 1) for x in range(1, 101)]
-
-    for r in res_read:
-        version = r[2]
-        res = r[1]
-        assert res == [
-            [
-                (
-                    ["Node", "L"]
-                    if i < version and i % 2 == 0
-                    else [] if i < version and i % 2 == 1 else ["Node"]
-                )
-            ]
-            for i in range(1, 1001)
-        ]
+def test_mvcc_history_fulltext_turns_the_lock_on():
+    """The same, while a Fulltext index comes and goes: with it, writes take the write lock;
+    without it, they run beside the readers; a write that began without it and publishes after
+    it appeared runs again under the lock. Both modes in one history, checked the same way."""
+    c = conn()
+    try:
+        mh.check_run(c, HOST, PORT, LIVE, SHADOW, fulltext=True, required=[
+            "locked_escalation",
+            "concurrent_publish",
+            "concurrent_publish_refused",
+            "stale_rerun",
+            "building_index_plan",
+            "failed_write",
+            "versions_read>=20",
+        ])
+    finally:
+        c.delete(LIVE, SHADOW)
 
 
-def test_mvcc_relationship():
-    res_write, res_read = mvcc(
-        "CREATE (a:Node {id: 0}), (b:Node {id: 1}) WITH a, b UNWIND range(1, 1000) AS x CREATE (a)-[:RELATES_TO {id: x}]->(b)",
-        run_write_relationship,
-        run_read_relationship,
-    )
+# --------------------------------------------------------------------------------------------
+# Tests on servers of their own: persistence and replication
+# --------------------------------------------------------------------------------------------
 
-    res = common.g.query("MATCH (n)-[r]->(m) RETURN r.id")
-    assert res.result_set == [
-        [i if i < 101 and i % 2 == 0 else 0 if i < 101 and i % 2 == 1 else i]
-        for i in range(1, 1001)
-    ]
-
-    assert res_write == [(x, x + 1) for x in range(1, 101)]
-
-    for r in res_read:
-        version = r[2]
-        res = r[1]
-        assert res == [
-            [
-                (
-                    i
-                    if i < version and i % 2 == 0
-                    else 0 if i < version and i % 2 == 1 else i
-                )
-            ]
-            for i in range(1, 1001)
-            if version % 2 == 1 or i != version - 1
-        ]
-
-def test_mvcc_geo_index():
-    # A read served by the geo index sees exactly the points of its own version: a point a
-    # concurrent write moves out, removes, or moves in is in the result iff that write is in the
-    # reader's snapshot.
-    common.g.query("CREATE INDEX FOR (n:Node) ON (n.loc)")
-    q = f"MATCH (n:Node) WHERE {GEO_NEAR} RETURN n.id ORDER BY n.id"
-
-    res_write, res_read = mvcc(
-        "UNWIND range(1, 1000) AS x CREATE (:Node {id: x, loc: CASE WHEN x % 3 = 0 "
-        "THEN point({latitude: 50, longitude: 50}) "
-        "ELSE point({latitude: 0.0001 * x, longitude: 0}) END})",
-        run_write_geo,
-        run_read_geo,
-    )
-
-    # one writer: each write commits the next version
-    written = dict(res_write)
-    first = written[1]
-    assert res_write == [(x, first + x - 1) for x in range(1, 101)]
-
-    assert "Node By Index Scan" in str(common.g.explain(q))
-    final = common.g.query(q).result_set
-    assert final == [[i] for i in range(1, 1001) if geo_inside_at(i, written[100], written)]
-    # what the index answers is what a scan answers: `+ 0` keeps the predicate off the index
-    scan_q = f"MATCH (n:Node) WHERE distance(n.loc, {GEO_CENTRE}) + 0 < 50000 RETURN n.id ORDER BY n.id"
-    assert "Node By Index Scan" not in str(common.g.explain(scan_q))
-    assert common.g.query(scan_q).result_set == final
-
-    versions = set()
-    for _, res, version in res_read:
-        versions.add(version)
-        assert res == [[i] for i in range(1, 1001) if geo_inside_at(i, version, written)], version
-    # the readers overlapped the writer, so more than one version was read
-    assert len(versions) > 1, versions
+def module_path():
+    target = "target/debug/libfalkordb.so"
+    if platform.system() == "Darwin":
+        target = target.replace(".so", ".dylib")
+    if os.environ.get("RELEASE", "").lower() == "1":
+        target = target.replace("debug", "release")
+    return os.path.abspath(os.environ.get("TARGET", target))
 
 
-# def test_mvcc_index():
-#     common.g.query("CREATE INDEX ON :Node(id)")
+def can_spawn():
+    return (os.environ.get("EXISTING_ENV", "").lower() != "1"
+            and os.path.exists(common.server_binary()) and os.path.exists(module_path()))
 
-#     res_write, res_read = mvcc(
-#         "UNWIND range(1, 1000) AS x CREATE (:Node {id: x})",
-#         run_write_attribute,
-#         run_read_indexed_attribute,
-#     )
 
-#     res = common.g.query("MATCH (n) RETURN n.id ORDER BY n.id")
-#     assert res.result_set == [
-#         [0 if i < 101 and i % 2 == 0 else None if i < 101 and i % 2 == 1 else i]
-#         for i in range(1, 1001)
-#     ]
+needs_own_server = pytest.mark.skipif(
+    not can_spawn(), reason="starts servers of its own: needs a local server binary and module")
 
-#     assert res_write == [(x, x + 1) for x in range(1, 101)]
 
-#     for r in res_read:
-#         version = r[2]
-#         res = r[1]
-#         assert res == [
-#             [
-#                 (
-#                     0
-#                     if i < version and i % 2 == 0
-#                     else None if i < version and i % 2 == 1 else i
-#                 )
-#             ]
-#             for i in range(1, 1001)
-#         ]
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class Server:
+    def __init__(self, workdir, *extra):
+        self.port = free_port()
+        self.dir = str(workdir)
+        os.makedirs(self.dir, exist_ok=True)
+        self.proc = subprocess.Popen(
+            [common.server_binary(), "--port", str(self.port), "--dir", self.dir, "--save", "",
+             "--enable-debug-command", "yes", "--logfile", "server.log",
+             "--loadmodule", module_path(), *extra],
+            stdout=subprocess.DEVNULL)
+        self.conn = mh.no_retry_client("127.0.0.1", self.port)
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                self.conn.ping()
+                break
+            except Exception:
+                if time.monotonic() > deadline or self.proc.poll() is not None:
+                    self.proc.kill()
+                    self.proc.wait()
+                    raise RuntimeError(f"server on {self.port} did not start; see {self.dir}/server.log")
+                time.sleep(0.05)
+
+    def stop(self):
+        try:
+            self.conn.shutdown(nosave=True)
+        except Exception:
+            # Best effort: a server that already exited, or closes the connection as it shuts
+            # down, raises here; the wait below (and the kill after it) is what counts.
+            pass
+        try:
+            self.proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+
+
+def checksum(c, graph):
+    return mh.parse_reply(c.execute_command("GRAPH.RO_QUERY", graph, mh.CHECKSUM))[0]
+
+
+def dump(c, graph):
+    return [mh.canonical(mh.parse_reply(c.execute_command("GRAPH.RO_QUERY", graph, q))[0])
+            for q in (mh.DUMP_NODES, mh.DUMP_EDGES)]
+
+
+@needs_own_server
+def test_mvcc_index_build_survives_rdb_snapshot_and_reload(tmp_path):
+    """A BGSAVE taken while writers publish beside the readers and indexes are mid-build holds
+    exactly one committed version; and a reload mid-build loads every index built, equal to a
+    scan. Then the reloaded server takes a whole history run."""
+    srv = Server(tmp_path / "server")
+    c = srv.conn
+    try:
+        seed = mh.env_int("MVCC_SEED", random.randrange(1 << 30))
+        w = mh.Workload(seed, mh.env_int("MVCC_NODES", 300) * 6)
+        w.load(c, LIVE)
+        spin = mh.calibrate_spin(c, LIVE)
+        # Slow builds, so every index is still building at the snapshot and the reload.
+        c.execute_command("GRAPH.DEBUG", "INDEX_BUILD", 2, 4)
+        for _, create, _ in mh.INDEX_SPECS:
+            c.execute_command("GRAPH.QUERY", LIVE, create)
+        c.execute_command("GRAPH.DEBUG", "MVCC_STATS", "RESET")
+        run = mh.Run("127.0.0.1", srv.port, LIVE, w, writers=4, readers=4, ddl_specs=[])
+        snapshot = {}
+
+        async def bgsave_mid_run():
+            import asyncio
+            ac = run.client()
+            await asyncio.sleep(1.5)
+            snapshot["after_at_least"] = run.max_committed
+            await ac.execute_command("BGSAVE")
+            snapshot["before_at_most"] = run.max_committed
+            while (await ac.info("persistence"))["rdb_bgsave_in_progress"]:
+                await asyncio.sleep(0.05)
+            await asyncio.sleep(0.5)
+            run.stop.set()
+            await ac.aclose()
+
+        async def go():
+            import asyncio
+            await asyncio.gather(run.go(["concurrent_publish", "building_index_plan"], 1, 60, spin),
+                                 bgsave_mid_run())
+
+        import asyncio
+        asyncio.run(go())
+        run.counters = mh.sync_stats(c)
+        assert mh.building(c, LIVE), "every index finished before the reload: nothing was mid-build"
+        shutil.copy(os.path.join(srv.dir, "dump.rdb"), tmp_path / "snapshot.rdb")
+
+        oracle = mh.Oracle(c, LIVE, SHADOW, w)
+        # The snapshot must equal the replay at one committed version, from around the BGSAVE.
+        os.makedirs(tmp_path / "snap")
+        shutil.copy(tmp_path / "snapshot.rdb", tmp_path / "snap" / "snapshot.rdb")
+        snap = Server(tmp_path / "snap", "--dbfilename", "snapshot.rdb")
+        try:
+            snap_dump = dump(snap.conn, LIVE)
+            snap_sum = checksum(snap.conn, LIVE)
+            # Loaded indexes are built in the load, whatever their state at the fork.
+            assert not mh.building(snap.conn, LIVE)
+        finally:
+            snap.stop()
+        lo = snapshot["after_at_least"]
+        matched = []
+
+        def probe(version):
+            if version >= lo and not matched and checksum(c, SHADOW) == snap_sum \
+                    and dump(c, SHADOW) == snap_dump:
+                matched.append(version)
+
+        replay_with_probe(oracle, run, probe)
+        oracle.final_state()
+        assert matched, mh.report(seed, run, oracle, [], {
+            "bgsave": f"the snapshot equals no committed version at or after {lo}"})
+        assert not (run.errors or oracle.mismatches), mh.report(seed, run, oracle, [])
+        assert run.counters["batch_failed"] == 0
+
+        before = dump(c, LIVE)
+        assert mh.building(c, LIVE)
+        c.execute_command("DEBUG", "RELOAD")
+        # An RDB load builds each index in one pass, before the graph is served.
+        assert not mh.building(c, LIVE), "an index was still building after the RDB load"
+        assert dump(c, LIVE) == before
+        oracle.indexed_reads(random.Random(seed + 3), 10)
+        assert not oracle.mismatches, mh.report(seed, run, oracle, [])
+
+        # The reloaded server: a whole history run, builder and writers included.
+        mh.check_run(c, "127.0.0.1", srv.port, LIVE, SHADOW, seed=seed + 7, required=[
+            "concurrent_publish", "concurrent_publish_refused", "building_index_plan",
+            "batch_same|batch_swap", "failed_write", "versions_read>=20"], min_s=3)
+    finally:
+        srv.stop()
+
+
+def replay_with_probe(oracle, run, probe):
+    """`Oracle.replay`, calling `probe(version)` after each write is applied."""
+    apply = oracle.apply
+
+    def apply_then_probe(w):
+        apply(w)
+        probe(w["version"])
+
+    oracle.apply = apply_then_probe
+    try:
+        oracle.replay(run)
+    finally:
+        oracle.apply = apply
+
+
+@needs_own_server
+def test_mvcc_replica_matches_master(tmp_path):
+    """A replica of a master taking a concurrent history (writers beside readers, re-runs,
+    indexes built and dropped) ends equal to the master, and its own indexes, built from the
+    replicated DDL, answer what the master's replay does."""
+    master = Server(tmp_path / "master")
+    replica = None
+    try:
+        replica = Server(tmp_path / "replica", "--replicaof", "127.0.0.1", str(master.port))
+        deadline = time.monotonic() + 30
+        while replica.conn.info("replication")["master_link_status"] != "up":
+            assert time.monotonic() < deadline, "replica never linked"
+            time.sleep(0.05)
+        run, oracle = mh.check_run(master.conn, "127.0.0.1", master.port, LIVE, SHADOW, required=[
+            "concurrent_publish", "concurrent_publish_refused", "stale_rerun",
+            "building_index_plan", "batch_catch_up_refresh|batch_catch_up_insert",
+            "failed_write", "versions_read>=20"], min_s=4)
+        acked = master.conn.execute_command("WAIT", 1, 30000)
+        assert acked == 1, f"replica acknowledged {acked} of 1"
+        mh.wait_operational(replica.conn, LIVE)
+        assert dump(replica.conn, LIVE) == dump(master.conn, LIVE), \
+            "the replica's graph differs from the master's"
+        oracle.indexed_reads(random.Random(11), 10, graph=LIVE, conn=replica.conn, check_plan=False)
+        assert not oracle.mismatches, mh.report(run.w.seed, run, oracle, [])
+    finally:
+        if replica:
+            replica.stop()
+        master.stop()

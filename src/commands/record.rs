@@ -58,6 +58,11 @@ fn record_mut(
     // caller (MULTI / replication stream, on the main thread) reaches the same check but
     // returns early from it, because the main thread holds the GIL implicitly and there
     // is no window to re-check.
+    //
+    // Never a concurrent writer (`QuerySession::allow_concurrent_write`): one is refused
+    // at its publish when another writer published first, and must then run again, as
+    // `execute_query_write` does. RECORD runs once, with its trace, so it keeps the
+    // write lock from its first `Commit` and finds a stale version there instead.
     let session = QuerySession::begin(graph);
     let Plan {
         plan, parameters, ..
