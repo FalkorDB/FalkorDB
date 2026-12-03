@@ -157,8 +157,9 @@ inductive SibFlag where
   | anyType
 deriving DecidableEq
 
-/-- The `match relationship.types.len()` of `reduce_expand_into`: `none` = the edge is
-skipped (`continue`: never collapsed), `some f` = it may collapse, flagged `f` (`none`:
+/-- The type guard of `reduce_expand_into`: `none` = the edge is never collapsed (the
+`alias_of` closure returns `None` for `types.len() > 1 && sibling_edges.len() > 2`),
+`some f` = it may collapse, flagged `f` by `match relationship.types.len()` (`none`:
 unflagged, a multi-type hop among at most two siblings). -/
 def collapseFlag (ntypes nsibs : Nat) : Option (Option SibFlag) :=
   match ntypes with
@@ -309,5 +310,52 @@ theorem mem_unreadByAncestors (aliasOf : IR → Option Var) (refs : IR → Var �
   apply and_congr_right; intro _
   unfold unreadAt
   cases aliasOf q.2 <;> simp
+
+/-- The `alias_of` closure `reduce_expand_into` passes to `unread_by_ancestors` since #3054:
+`edge ir` is `(alias, types.len(), sibling_edges.len())` of an emitting `ExpandInto` /
+`CondTraverse` (`none` for any other operator); a multi-type hop among three or more
+siblings is no candidate. -/
+def expandIntoAlias (edge : IR → Option (Var × Nat × Nat)) (ir : IR) : Option Var :=
+  match edge ir with
+  | some (v, nt, ns) => if nt > 1 && ns > 2 then none else some v
+  | none => none
+
+/-- **PROVEN**: the operators `reduce_expand_into` collapses (the `unread` list it sets
+`emit_relationship = false` on) are exactly the emitting traverses for which `collapses`
+holds: the type guard lets them through and no ancestor reads the edge. -/
+theorem mem_reduceExpandInto (edge : IR → Option (Var × Nat × Nat)) (refs : IR → Var → Bool)
+    (ctx : Ctx) (p : Plan) (q : Ctx × IR) :
+    q ∈ unreadByAncestors (expandIntoAlias edge) refs ctx p ↔
+      q ∈ positions ctx p ∧
+        ∃ v nt ns, edge q.2 = some (v, nt, ns) ∧ collapses refs q.1 v nt ns = true := by
+  rw [mem_unreadByAncestors]
+  apply and_congr_right; intro _
+  unfold expandIntoAlias
+  cases edge q.2 with
+  | none => simp
+  | some t =>
+    obtain ⟨v, nt, ns⟩ := t
+    have hg : (collapseFlag nt ns).isSome = !(decide (nt > 1) && decide (ns > 2)) := by
+      unfold collapseFlag
+      match nt with
+      | 0 => simp
+      | 1 => simp
+      | k + 2 => by_cases h : ns > 2 <;> simp [h]
+    by_cases hc : nt > 1 ∧ ns > 2
+    · have hf : (collapseFlag nt ns).isSome = false := by simp [hg, hc.1, hc.2]
+      simp [collapses, hf, hc.1, hc.2]
+    · have hf : (collapseFlag nt ns).isSome = true := by
+        rw [hg]; by_cases h1 : nt > 1 <;> simp_all <;> omega
+      have hi : (if (decide (nt > 1) && decide (ns > 2)) = true then none else some v) =
+          some v := by
+        by_cases h1 : nt > 1 <;> simp_all <;> omega
+      dsimp only
+      rw [hi]
+      constructor
+      · rintro ⟨w, h, hr⟩; cases h; exact ⟨_, nt, ns, rfl, by simp [collapses, hf, hr]⟩
+      · rintro ⟨w, a, b, h, hr⟩
+        cases h
+        simp only [collapses, Bool.and_eq_true, Bool.not_eq_true'] at hr
+        exact ⟨_, rfl, hr.2⟩
 
 end Falkor.Opt.Refs
