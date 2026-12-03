@@ -30,33 +30,33 @@ graph/src/planner/binder.rs	Binder::bind_set_items	1964	PROVEN	BindExpr.bindSetI
 graph/src/planner/binder.rs	Binder::bind_expr	1989	PROVEN	BindExpr.bindExpr_eq (= bind_expr_node with no locals)
 graph/src/planner/binder.rs	Binder::bind_expr_with_locals	1996	PROVEN	BindExpr.bindExprLocals (= bind_expr_node with locals)
 graph/src/planner/binder.rs	Binder::bind_expr_node	2010	PROVEN	BindExpr.bindNode: bindNode_covers (pattern-free exprs keep table covering), reserveLoop_covers, reserveLoop_frame, bind_aggPlaceholder (#3016 AggOrderPlaceholder arm), hideExcept_find, loop_var_shadows, bind_iterable_outer, reduce_same_name, prop_on_path, exists_pattern, func_arg_mismatch; Scopes.comprehension_cleanup_covers (#3016: pattern cleanup hides, keeping slots); Fold.foldCall_sound; #3335: NE.paren/andOr, flatB - bind_paren, prop_on_paren_path, bind_andOr_paren + flatB_assoc, flatB_eq_body, flatB_many, spliceB_other, bindL_append; #3303 pattern arm over Alias (defineAlias; cleanup = liftLocals, hideExcept, restoreShadowed); PatternPredDeclaresNothing refuted by bug1334_pattern_predicate_declares_var (BUG #1334)
-graph/src/planner/binder.rs	Binder::define_name_in_scope	2421	PROVEN	Resolve.defineName: defineName_reuse, defineName_noreuse, defineName_fresh, defineName_covers, defineName_ignores_parent; ensureType_table
-graph/src/planner/binder.rs	Binder::define_alias_in_scope	2447	PROVEN	Resolve.defineAlias: defineAlias_anon_fresh, defineAlias_anon_reuse, defineAlias_anon_covers, defineAlias_named_anon_spelling, lookupAlias_defineAlias
-graph/src/planner/binder.rs	Binder::lookup_alias	2468	PROVEN	Resolve.lookupAlias: lookupAlias_defineAlias, defineAlias_anon_fresh
-graph/src/planner/binder.rs	Binder::resolve_alias	2480	PROVEN	Resolve.resolveAlias: resolveAlias_of_lookup, defineAlias_anon_fresh (an unnamed entity resolves through the scope that bound it)
-graph/src/planner/binder.rs	Binder::project_name	2494	PROVEN	projectName_new_covers, projectName_present_uncovered
-graph/src/planner/binder.rs	Binder::resolve_name	2508	PROVEN	Resolve.resolveName (= resolve, no special name since #3016): resolve_ok_iff, resolve_innermost, resolve_covers, resolveName_other, resolveName_placeholder_spelling, isSpecial_placeholder_name
-graph/src/planner/binder.rs	Binder::fresh_var	2555	PROVEN	Table.freshVar, freshAnon: fresh_not_used, mint_new_covers, reserve_covers, reserveAnon_covers, defineAlias_anon_fresh
-graph/src/planner/binder.rs	Binder::ensure_type	2571	PROVEN	ensureType_table, ensureType_accepts_any_binding
-graph/src/planner/binder.rs	Binder::validate_boolean_operands	2592	PROVEN	Types.validate_logical, validate_nonlogical
-graph/src/planner/binder.rs	Binder::validate_boolean_operands_impl	2596	PROVEN	Types.validate (recursive), validate_logical/nonlogical
-graph/src/planner/binder.rs	Binder::expr_may_return_boolean	2618	PROVEN	Types.mayBool_sound_except; getElement_accepted, getElement_and_validates (#3270: GetElement is runtime-typed), negate_rejected, arith_accepted; Paren arm is unreachable! since #3335 (bound trees have none: BindExpr.bind_paren, TK has no paren)
-graph/src/planner/binder.rs	Binder::expr_may_return_entity	2687	PROVEN	Types.mayEntity_eq (= reference canEnt); Paren arm unreachable! since #3335 (TK has no paren)
-graph/src/planner/binder.rs	expr_tree_to_value	2763	PROVEN	Fold.exprTreeToValue = nodeToValue: nodeToValue_sound, nodeToValue_complete, fold_dup_key
-graph/src/planner/binder.rs	expr_tree_to_value::node_to_value	2765	PROVEN	Fold.nodeToValue_sound (folded value = runtime value), nodeToValue_complete
-graph/src/planner/binder.rs	collect_constant_args	2794	PROVEN	Fold.collectConstArgs_spec, foldCall_sound
-graph/src/planner/binder.rs	rewrite_struct_constructor	2812	PROVEN	Fold.rewriteStruct_shape, rewriteStruct_slots, rewriteStruct_unknown
-graph/src/planner/binder.rs	rewrite_compiled_regex	2877	PROVEN	Fold.rewriteRegex_spec, rewriteRegex_bad
-graph/src/planner/binder.rs	replace_agg_subtrees	2911	PROVEN	AggEq.replaceAgg_id, replaceAgg_root, matchItem_spec
-graph/src/planner/binder.rs	raw_exprs_structurally_equal	2960	PROVEN	AggEq.structEq: nodesEq_refl, nodesEq_symm, order_by_float_rejected, order_by_float_equal, order_by_int_distinguished (W4-plan-3 fixed by #3254)
-graph/src/planner/binder.rs	raw_exprs_structurally_equal::is_agg_placeholder	2964	PROVEN	AggEq.isAggPlaceholder_iff, isAggPlaceholder_var (RD.aggPh, #3016)
-graph/src/planner/binder.rs	raw_exprs_structurally_equal::nodes_eq	2968	PROVEN	AggEq.eqS/strip (placeholder filter at every level), eqS_refl, eqS_symm
-graph/src/planner/binder.rs	raw_exprs_structurally_equal::expr_ir_eq	2998	PROVEN	AggEq.exprIrEq_refl, exprIrEq_symm, exprIrEq_exact, exprIrEq_exact_any_kind, const_kinds_distinguished, patterns_by_variant
-graph/src/planner/binder.rs	denotes	3049	PROVEN	Resolve.denotes: denotes_freshVar, denotes_freshAnon, denotes_anon_iff, denotes_exclusive (no name denotes an unnamed variable)
-graph/src/planner/binder.rs	sorted_scope_vars	3056	PROVEN	Stack.sortedScopeVars_spec (permutation of the table, sorted by id, same length)
-graph/src/planner/binder.rs	merge_scope_vars	3064	PROVEN	mergeSV_ge, mergeSV_covers
+graph/src/planner/binder.rs	Binder::define_name_in_scope	2422	PROVEN	Resolve.defineName: defineName_reuse, defineName_noreuse, defineName_fresh, defineName_covers, defineName_ignores_parent; ensureType_table
+graph/src/planner/binder.rs	Binder::define_alias_in_scope	2448	PROVEN	Resolve.defineAlias: defineAlias_anon_fresh, defineAlias_anon_reuse, defineAlias_anon_covers, defineAlias_named_anon_spelling, lookupAlias_defineAlias
+graph/src/planner/binder.rs	Binder::lookup_alias	2469	PROVEN	Resolve.lookupAlias: lookupAlias_defineAlias, defineAlias_anon_fresh
+graph/src/planner/binder.rs	Binder::resolve_alias	2481	PROVEN	Resolve.resolveAlias: resolveAlias_of_lookup, defineAlias_anon_fresh (an unnamed entity resolves through the scope that bound it)
+graph/src/planner/binder.rs	Binder::project_name	2495	PROVEN	projectName_new_covers, projectName_present_uncovered
+graph/src/planner/binder.rs	Binder::resolve_name	2509	PROVEN	Resolve.resolveName (= resolve, no special name since #3016): resolve_ok_iff, resolve_innermost, resolve_covers, resolveName_other, resolveName_placeholder_spelling, isSpecial_placeholder_name
+graph/src/planner/binder.rs	Binder::fresh_var	2556	PROVEN	Table.freshVar, freshAnon: fresh_not_used, mint_new_covers, reserve_covers, reserveAnon_covers, defineAlias_anon_fresh
+graph/src/planner/binder.rs	Binder::ensure_type	2572	PROVEN	ensureType_table, ensureType_accepts_any_binding
+graph/src/planner/binder.rs	Binder::validate_boolean_operands	2593	PROVEN	Types.validate_logical, validate_nonlogical
+graph/src/planner/binder.rs	Binder::validate_boolean_operands_impl	2597	PROVEN	Types.validate (recursive), validate_logical/nonlogical
+graph/src/planner/binder.rs	Binder::expr_may_return_boolean	2619	PROVEN	Types.mayBool_sound_except; getElement_accepted, getElement_and_validates (#3270: GetElement is runtime-typed), negate_rejected, arith_accepted; Paren arm is unreachable! since #3335 (bound trees have none: BindExpr.bind_paren, TK has no paren)
+graph/src/planner/binder.rs	Binder::expr_may_return_entity	2688	PROVEN	Types.mayEntity_eq (= reference canEnt); Paren arm unreachable! since #3335 (TK has no paren)
+graph/src/planner/binder.rs	expr_tree_to_value	2764	PROVEN	Fold.exprTreeToValue = nodeToValue: nodeToValue_sound, nodeToValue_complete, fold_dup_key
+graph/src/planner/binder.rs	expr_tree_to_value::node_to_value	2766	PROVEN	Fold.nodeToValue_sound (folded value = runtime value), nodeToValue_complete
+graph/src/planner/binder.rs	collect_constant_args	2795	PROVEN	Fold.collectConstArgs_spec, foldCall_sound
+graph/src/planner/binder.rs	rewrite_struct_constructor	2813	PROVEN	Fold.rewriteStruct_shape, rewriteStruct_slots, rewriteStruct_unknown
+graph/src/planner/binder.rs	rewrite_compiled_regex	2878	PROVEN	Fold.rewriteRegex_spec, rewriteRegex_bad
+graph/src/planner/binder.rs	replace_agg_subtrees	2912	PROVEN	AggEq.replaceAgg_id, replaceAgg_root, matchItem_spec
+graph/src/planner/binder.rs	raw_exprs_structurally_equal	2961	PROVEN	AggEq.structEq: nodesEq_refl, nodesEq_symm, order_by_float_rejected, order_by_float_equal, order_by_int_distinguished (W4-plan-3 fixed by #3254)
+graph/src/planner/binder.rs	raw_exprs_structurally_equal::is_agg_placeholder	2965	PROVEN	AggEq.isAggPlaceholder_iff, isAggPlaceholder_var (RD.aggPh, #3016)
+graph/src/planner/binder.rs	raw_exprs_structurally_equal::nodes_eq	2969	PROVEN	AggEq.eqS/strip (placeholder filter at every level), eqS_refl, eqS_symm
+graph/src/planner/binder.rs	raw_exprs_structurally_equal::expr_ir_eq	2999	PROVEN	AggEq.exprIrEq_refl, exprIrEq_symm, exprIrEq_exact, exprIrEq_exact_any_kind, const_kinds_distinguished, patterns_by_variant
+graph/src/planner/binder.rs	denotes	3050	PROVEN	Resolve.denotes: denotes_freshVar, denotes_freshAnon, denotes_anon_iff, denotes_exclusive (no name denotes an unnamed variable)
+graph/src/planner/binder.rs	sorted_scope_vars	3057	PROVEN	Stack.sortedScopeVars_spec (permutation of the table, sorted by id, same length)
+graph/src/planner/binder.rs	merge_scope_vars	3065	PROVEN	mergeSV_ge, mergeSV_covers
 graph/src/planner/binder.rs	Binder::with_node_labels_rolled_back	1798	PROVEN	Scopes.accumulateFrom (create: keep_new, comprehension: !keep_new): accumulate_bound_match_only, labels_leak_fixed, create_new_keeps_labels
-graph/src/planner/binder.rs	constants_equal	2945	PROVEN	AggEq.constEq (Int/Float exact via fint, else Value == = compare_value): constEq_refl, constEq_symm, int_float_iff
+graph/src/planner/binder.rs	constants_equal	2946	PROVEN	AggEq.constEq (Int/Float exact via fint, else Value == = compare_value): constEq_refl, constEq_symm, int_float_iff
 graph/src/planner/binder.rs	Scope::reserve	102	PROVEN	Table.Env.reserve: Env.reserve_eq_append, reserve_dup, reserve_length, reserve_find, reserve_keeps_unnamed, reserve_views, reserve_covers, reserveAnon_covers
 graph/src/planner/binder.rs	Scope::unreserve	112	PROVEN	Table.Env.unreserve (filter out the unnamed entries of that id); used by Env.lift; BindExpr.bug1334_pattern_predicate_declares_var
 graph/src/planner/binder.rs	Scope::lift	125	PROVEN	Table.Env.lift (unreserve, then insert under the name); BindExpr.liftOne, liftLocals
