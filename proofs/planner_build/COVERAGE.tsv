@@ -63,7 +63,7 @@ graph/src/parser/ast.rs	ExprIR::fmt	509	PROVEN	Ast2.exprFmt (every variant), exp
 graph/src/parser/ast.rs	QuantifierType::fmt	604	PROVEN	Ast2.quantFmt, quantFmt_injective
 graph/src/parser/ast.rs	SupportAggregation::is_aggregation	621	PROVEN	Ast.isAggregation (trait method = any aggregate call in the tree): isAggregation_root/_child/_leaf
 graph/src/parser/ast.rs	is_aggregation	625	PROVEN	Ast.isAggregation: isAggregation_root, isAggregation_child, isAggregation_leaf
-graph/src/parser/ast.rs	is_aggregation	625	PROVEN	Ast.isAggregation (raw-name impl, same DFS any)
+graph/src/parser/ast.rs	is_aggregation	636	PROVEN	Ast.isAggregation (raw-name impl, same DFS any)
 graph/src/parser/ast.rs	QueryNode::fmt	661	PROVEN	Ast.fmtNode, fmtNode_plain
 graph/src/parser/ast.rs	QueryGraph::default	810	PROVEN	Ast.new_spec (empty nodes/rels/paths)
 graph/src/parser/ast.rs	QueryGraph::fmt	823	PROVEN	Ast.fmtGraph, fmtGraph_empty

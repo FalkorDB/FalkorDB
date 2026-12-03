@@ -85,7 +85,7 @@ graph/src/parser/ast.rs	Variable::fmt	174	PROVEN	C.Graph Var.fmt (alias: `@anon_
 graph/src/parser/ast.rs	Variable::hash	197	PROVEN	C.Graph Var.hash_eq (equal variables hash alike)
 graph/src/parser/ast.rs	Variable::name	225	PROVEN	C.Graph Var.name, Var.name_spec (alias.and_then(Alias::name))
 graph/src/parser/ast.rs	is_aggregation(DynTree<Variable>)	625	PROVEN	C.IR isAggregation_spec
-graph/src/parser/ast.rs	is_aggregation(DynTree<Arc<String>>)	625	PROVEN	C.IR isAggregation_spec
+graph/src/parser/ast.rs	is_aggregation(DynTree<Arc<String>>)	636	PROVEN	C.IR isAggregation_spec
 graph/src/parser/ast.rs	QueryNode::new	674	PROVEN	C.Graph QNode.new_spec
 graph/src/parser/ast.rs	QueryRelationship::fmt	722	PROVEN	C.Fmt fmtRel_untyped_undirected
 graph/src/parser/ast.rs	QueryRelationship::new	750	PROVEN	C.Graph QRel.new_spec (all_shortest_paths = No)
