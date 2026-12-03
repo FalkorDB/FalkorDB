@@ -14,4 +14,6 @@ import FalkorOptimizer.Helpers
 import FalkorOptimizer.Sequence
 import FalkorOptimizer.CallBoundary
 import FalkorOptimizer.AndOf
+import FalkorOptimizer.Implied
 import FalkorOptimizer.PushPlan
+import FalkorOptimizer.IndexSeek
