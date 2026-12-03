@@ -89,6 +89,7 @@ graph/src/parser/ast.rs	is_aggregation(DynTree<Arc<String>>)	629	PROVEN	C.IR isA
 graph/src/parser/ast.rs	QueryNode::new	667	PROVEN	C.Graph QNode.new_spec
 graph/src/parser/ast.rs	QueryRelationship::fmt	718	PROVEN	C.Fmt fmtRel_untyped_undirected
 graph/src/parser/ast.rs	QueryRelationship::new	746	NOT COVERED	(#3460): body changed by this PR; was PROVEN: C.Graph QRel.new_spec (all_shortest_paths = No)
+graph/src/parser/ast.rs	QueryPath::is_incoming	789	PROVEN	C.Graph QPath.isIncoming: isIncoming_rel (rel k at 2k+1 reads incoming[k]), isIncoming_out (no flag: false)
 graph/src/parser/ast.rs	QueryPath::new	790	NOT COVERED	(#3460): body changed by this PR; was PROVEN: C.Graph QPath.new_spec
 graph/src/parser/ast.rs	QueryGraph::add_node	881	PROVEN	C.Graph QG.addNode_spec, QG.addNode_distinct
 graph/src/parser/ast.rs	QueryGraph::replace_node	919	PROVEN	C.Graph QG.replaceNode_spec
