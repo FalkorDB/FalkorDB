@@ -26,6 +26,47 @@ def gid : List K → K → Nat
   | [], _ => 0
   | x :: xs, k => if x = k then 0 else 1 + gid xs k
 
+/-- A present key's id is below `groups.len()`, so the per-row CALL {} reset
+(`Ops.scopedClear` with `cnt` = the largest `groups.len()`, #2968) covers every group id the
+sub-plan's aggregate used. -/
+theorem gid_lt_length (gs : List K) (k : K) (h : k ∈ gs) : gid gs k < gs.length := by
+  induction gs with
+  | nil => simp at h
+  | cons x xs ih =>
+    simp only [gid, List.length_cons]
+    split
+    · omega
+    · rename_i hx
+      have : k ∈ xs := by
+        rcases List.mem_cons.mp h with e | e
+        · exact absurd e.symm hx
+        · exact e
+      have := ih this; omega
+
+/-- The end of `consume_input_vectorized` / `consume_input_per_row` (aggregate.rs, #2968):
+`aggregate_group_counts.entry(idx).and_modify(|n| *n = max(*n, groups.len())).or_insert(groups.len())`,
+with the map as a function (`0` = absent). -/
+def recordCount (cnt : Nat → Nat) (idx len : Nat) : Nat → Nat :=
+  fun i => if i = idx then max (cnt idx) len else cnt i
+
+/-- After recording, every group id the instance used is below the recorded count, so
+`Ops.scopedClear` with that count drops every `(distinct node, group id)` entry it made; the
+counts of other aggregate nodes are untouched. -/
+theorem recordCount_covers (cnt : Nat → Nat) (idx : Nat) (gs : List K) (k : K) (h : k ∈ gs) :
+    gid gs k < recordCount cnt idx gs.length idx ∧
+    ∀ i, i ≠ idx → recordCount cnt idx gs.length i = cnt i := by
+  refine ⟨?_, fun i hi => by simp [recordCount, hi]⟩
+  have := gid_lt_length gs k h
+  simp [recordCount]; omega
+
+/-- The count only grows: a later, smaller instance of the same aggregate never shrinks what
+an earlier one recorded before the reset ran. -/
+theorem recordCount_mono (cnt : Nat → Nat) (idx len i : Nat) : cnt i ≤ recordCount cnt idx len i := by
+  unfold recordCount
+  by_cases h : i = idx
+  · subst h; simp only [if_pos rfl]; exact Nat.le_max_left _ _
+  · simp [h]
+
 theorem gid_append_mem (a b : List K) (k : K) (h : k ∈ a) : gid (a ++ b) k = gid a k := by
   induction a with
   | nil => simp at h
