@@ -1,0 +1,15 @@
+words 92239 (ascii 92239)
+
+rphonetic: primary mismatches 0 (ascii 0), secondary mismatches 54, panics 0
+  baj: C=PJ/P rust=PJ/P  [secondary]
+  bajaj: C=PJJ/PH rust=PJJ/PH  [secondary]
+  berishaj: C=PRXJ/PRX rust=PRXJ/PRX  [secondary]
+  bhardwaj: C=PRTJ/PRT rust=PRTJ/PRT  [secondary]
+  camaj: C=KMJ/KM rust=KMJ/KM  [secondary]
+  chaligoj: C=XLKJ/XLK rust=XLKJ/XLK  [secondary]
+  chudej: C=XTJ/XT rust=XTJ/XT  [secondary]
+  cukaj: C=KKJ/KK rust=KKJ/KK  [secondary]
+  czekaj: C=SKJ/XK rust=SKJ/XK  [secondary]
+  dedaj: C=TTJ/TT rust=TTJ/TT  [secondary]
+
+verbora-phonetics: primary mismatches 0 (ascii 0), secondary mismatches 0, panics 0

@@ -1,0 +1,15 @@
+words 59 (ascii 48)
+
+rphonetic: primary mismatches 8 (ascii 0), secondary mismatches 8, panics 3
+  façade: C=FT/FT rust=FST/FST
+  garçon: C=KRN/KRN rust=KRSN/KRSN
+  gómez: C=KMS/KMS rust=<PANIC>/<PANIC>
+  niño: C=N/N rust=NN/NN
+  señor: C=SR/SR rust=<PANIC>/<PANIC>
+  straße: C=STR/STR rust=STRS/STRS
+  zoë: C=S/S rust=<PANIC>/<PANIC>
+  çelik: C=LK/LK rust=SLK/SLK
+
+verbora-phonetics: primary mismatches 2 (ascii 1), secondary mismatches 2, panics 0
+  _x: C=KS/KS rust=S/S
+  çelik: C=LK/LK rust=ALK/ALK

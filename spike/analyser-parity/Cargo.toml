@@ -1,0 +1,20 @@
+[package]
+name = "analyser-parity"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Throwaway spike (S2): never part of the engine workspace.
+[workspace]
+
+[dependencies]
+rust-stemmers = "=1.2.0"
+waken_snowball = "=0.1.0"
+frostem = { version = "=2.20261016.6", features = ["all"] }
+structured-stemmers = "=1.2.1"
+snowball_stemmers_rs = "=1.1.0"
+rphonetic = "=4.0.2"
+verbora-phonetics = "=0.2.0"
+
+[build-dependencies]
+cc = "1"

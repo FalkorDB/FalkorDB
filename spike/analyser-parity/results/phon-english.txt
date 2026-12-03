@@ -1,0 +1,14 @@
+words 42649 (ascii 42649)
+
+rphonetic: primary mismatches 0 (ascii 0), secondary mismatches 3, panics 0
+  angiers: C=ANJR/ANKR rust=ANJR/ANJR [secondary]
+  kj: C=KJ/K rust=KJ/K  [secondary]
+  rj: C=RJ/R rust=RJ/R  [secondary]
+
+verbora-phonetics: primary mismatches 6 (ascii 6), secondary mismatches 6, panics 0
+  'a: C=/ rust=A/A
+  'a': C=/ rust=A/A
+  'aa: C=/ rust=A/A
+  'aa': C=/ rust=A/A
+  'as: C=S/S rust=AS/AS
+  'as': C=S/S rust=AS/AS

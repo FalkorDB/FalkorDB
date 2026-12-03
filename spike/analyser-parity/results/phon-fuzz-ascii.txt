@@ -1,0 +1,27 @@
+words 1348292 (ascii 1348292)
+
+rphonetic: primary mismatches 12 (ascii 12), secondary mismatches 23533, panics 0
+  wicz: C=ATS/FFX rust=AKS/FKTS
+  wiczcu: C=ATSK/FFXK rust=AKSK/FKTS
+  wiczcwqfif: C=ATSK/FFXK rust=AKSK/FKTS
+  wiczezng: C=ATSS/FFXT rust=AKSS/FKTS
+  wiczjkjbco: C=ATSK/FFXK rust=AKSK/FKTS
+  wiczo: C=ATS/FFX rust=AKS/FKTS
+  wiczpzqt: C=ATSP/FFXP rust=AKSP/FKTS
+  wiczsewtm: C=ATSS/FFXS rust=AKSS/FKTS
+  wicztv: C=ATST/FFXT rust=AKST/FKTS
+  wiczvexc: C=ATSF/FFXF rust=AKSF/FKTS
+  wiczweum: C=ATSM/FFXM rust=AKSM/FKTS
+  wiczxxzcz: C=ATSK/FFXK rust=AKSK/FKTS
+  aaaaaj: C=AJ/A rust=AJ/A  [secondary]
+  aaacvj: C=AKFJ/AKF rust=AKFJ/AKF  [secondary]
+  aaagj: C=AKJ/AK rust=AKJ/AK  [secondary]
+  aaaihmgewj: C=AMJJ/AMK rust=AMJJ/AMK  [secondary]
+  aaalj: C=ALJ/AL rust=ALJ/AL  [secondary]
+  aaaocegj: C=ASKJ/ASK rust=ASKJ/ASK  [secondary]
+  aaapuj: C=APJ/AP rust=APJ/AP  [secondary]
+  aaatj: C=ATJ/AT rust=ATJ/AT  [secondary]
+  aaccj: C=AKJ/AK rust=AKJ/AK  [secondary]
+  aaceedj: C=ASTJ/AST rust=ASTJ/AST  [secondary]
+
+verbora-phonetics: primary mismatches 0 (ascii 0), secondary mismatches 0, panics 0

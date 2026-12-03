@@ -1,0 +1,70 @@
+words 232625 (ascii 202037)
+
+rphonetic: primary mismatches 15147 (ascii 0), secondary mismatches 18415, panics 15147
+  00b29améh1: C=PM/PM rust=<PANIC>/<PANIC>
+  00i17hhsé: C=S/S rust=<PANIC>/<PANIC>
+  00éc8mke: C=KMK/KMK rust=<PANIC>/<PANIC>
+  013mci6kté: C=MSKT/MSKT rust=<PANIC>/<PANIC>
+  0194cégs: C=KKS/KKS rust=<PANIC>/<PANIC>
+  01rylmésb: C=RLMS/RLMS rust=<PANIC>/<PANIC>
+  01éxwk: C=KSK/KSK rust=<PANIC>/<PANIC>
+  02_iéj: C=J/ rust=<PANIC>/<PANIC>
+  02_pé: C=P/P rust=<PANIC>/<PANIC>
+  02cuévhv0l: C=KFFL/KFFL rust=<PANIC>/<PANIC>
+  00_leoj: C=LJ/L rust=LJ/L  [secondary]
+  00oj: C=J/ rust=J/  [secondary]
+  018w1_npj: C=NPJ/NP rust=NPJ/NP  [secondary]
+  01e_rmj: C=RMJ/RM rust=RMJ/RM  [secondary]
+  02r0ghj: C=RKJ/RK rust=RKJ/RK  [secondary]
+  034s1j: C=SJ/S rust=SJ/S  [secondary]
+  04aqj: C=KJ/K rust=KJ/K  [secondary]
+  04decoj: C=TKJ/TK rust=TKJ/TK  [secondary]
+  04ee3anj: C=NJ/N rust=NJ/N  [secondary]
+  05wj: C=J/ rust=J/  [secondary]
+
+verbora-phonetics: primary mismatches 35872 (ascii 29230), secondary mismatches 38741, panics 0
+  005a: C=/ rust=A/A
+  006ag9i4a: C=K/K rust=AJ/AK
+  007xe: C=KS/KS rust=S/S
+  008yqo: C=K/K rust=AK/AK
+  00a: C=/ rust=A/A
+  00a4h: C=/ rust=A/A
+  00a8e: C=/ rust=A/A
+  00ag: C=K/K rust=AK/AK
+  00apo: C=P/P rust=AP/AP
+  00c4c: C=KK/KK rust=K/K
+  00e: C=/ rust=A/A
+  00e4aq882: C=K/K rust=AK/AK
+  00e5c: C=K/K rust=AK/AK
+  00e8y4r3yi: C=R/R rust=AR/AR
+  00eds53: C=TS/TS rust=ATS/ATS
+  00egga: C=K/K rust=AK/AK
+  00egum: C=KM/KM rust=AKM/AKM
+  00eh: C=/ rust=A/A
+  00ejj31p1g: C=JPK/JPK rust=AJPK/AJPK
+  00ektiia: C=KT/KT rust=AKT/AKT
+  00et0ve3l: C=TFL/TFL rust=ATFL/ATFL
+  00g490iz4l: C=KSL/KSL rust=JSL/KSL
+  00h3ufo: C=F/F rust=HF/HF
+  00i: C=/ rust=A/A
+  00i6q: C=K/K rust=AK/AK
+  008o8lé: C=L/L rust=AL/AL
+  009é_eias: C=S/S rust=AS/AS
+  00i17hhsé: C=S/S rust=AS/AS
+  00ié: C=/ rust=A/A
+  00é4e9: C=/ rust=A/A
+  00éoikg_a: C=KK/KK rust=AKK/AKK
+  016wyégp: C=KP/KP rust=AKP/FKP
+  017uélspic: C=LSPK/LSPK rust=ALSP/ALSP
+  0194cégs: C=KKS/KKS rust=KS/KS
+  019oiép3: C=P/P rust=AP/AP
+  004jcbb82: C=JKP/JKP rust=JKP/AKP [secondary]
+  009sl2auhh: C=SL/SL rust=SL/XL [secondary]
+  00_ju1z: C=JS/JS rust=JS/AS [secondary]
+  013ze5k7: C=SK/TSK rust=SK/SK [secondary]
+  01j1a4k: C=JK/JK rust=JK/AK [secondary]
+  026jyoi269: C=J/J rust=J/A [secondary]
+  02j3wgo: C=JK/JK rust=JK/AK [secondary]
+  02jhk: C=JK/JK rust=JK/AK [secondary]
+  02qofjaw2: C=KFJ/KFJ rust=KFJ/KFJF [secondary]
+  02zcumfkk: C=SKMF/TSKM rust=SKMF/SKMF [secondary]

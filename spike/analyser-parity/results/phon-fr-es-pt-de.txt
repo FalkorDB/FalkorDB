@@ -1,0 +1,39 @@
+words 109066 (ascii 83530)
+
+rphonetic: primary mismatches 15342 (ascii 0), secondary mismatches 15413, panics 14474
+  abaeté: C=APT/APT rust=<PANIC>/<PANIC>
+  abaissé: C=APS/APS rust=<PANIC>/<PANIC>
+  abarcará: C=APRK/APRK rust=<PANIC>/<PANIC>
+  abarcarán: C=APRK/APRK rust=<PANIC>/<PANIC>
+  abarcaría: C=APRK/APRK rust=<PANIC>/<PANIC>
+  abarcó: C=APRK/APRK rust=<PANIC>/<PANIC>
+  abarrotó: C=APRT/APRT rust=<PANIC>/<PANIC>
+  abatió: C=APT/APT rust=<PANIC>/<PANIC>
+  abdicação: C=APTK/APTK rust=<PANIC>/<PANIC>
+  abdômen: C=APTM/APTM rust=<PANIC>/<PANIC>
+  banerj: C=PNRJ/PNR rust=PNRJ/PNR  [secondary]
+  begierde: C=PJRT/PKRT rust=PJRT/PJRT [secondary]
+  begierden: C=PJRT/PKRT rust=PJRT/PJRT [secondary]
+  begierig: C=PJRK/PKRK rust=PJRK/PJRK [secondary]
+  begierigen: C=PJRJ/PKRK rust=PJRJ/PJRK [secondary]
+  begieriger: C=PJRJ/PKRK rust=PJRJ/PJRK [secondary]
+  blutgieriges: C=PLTJ/PLTK rust=PLTJ/PLTJ [secondary]
+  bvrj: C=PFRJ/PFR rust=PFRJ/PFR  [secondary]
+  crj: C=KRJ/KR rust=KRJ/KR  [secondary]
+  delegieren: C=TLJR/TLKR rust=TLJR/TLJR [secondary]
+
+verbora-phonetics: primary mismatches 1220 (ascii 4), secondary mismatches 1169, panics 0
+  c'est: C=KST/KST rust=SST/SST
+  d'angers: C=TNKR/TNJR rust=TNJR/TNKR
+  dj's: C=TJS/TJS rust=TS/TS
+  l'la: C=LL/LL rust=L/L
+  abrahão: C=APR/APR rust=APRH/APRH
+  accroché: C=AKRX/AKRK rust=AKRK/AKRK
+  accusés: C=AKSS/AKSS rust=AKS/AKS
+  achá: C=AX/AK rust=AK/AK
+  achète: C=AXT/AKT rust=AKT/AKT
+  achèterons: C=AXTR/AKTR rust=AKTR/AKTR
+  achètes: C=AXTS/AKTS rust=AKTS/AKTS
+  achève: C=AXF/AKF rust=AKF/AKF
+  achèvement: C=AXFM/AKFM rust=AKFM/AKFM
+  achèvera: C=AXFR/AKFR rust=AKFR/AKFR
