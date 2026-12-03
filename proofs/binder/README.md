@@ -91,7 +91,7 @@ Each bug has a Rust repro (`cargo test -p graph --test lean_binder`, not committ
 | W4-plan-2 | `negate_rejected` | `RETURN true AND -null` → Rust "Type mismatch", C `null`; `Length`, `ListComprehension`, `MapProjection` are rejected the same way | **Open** |
 | #1334 | `bug1334_pattern_predicate_declares_var` (property `PatternPredDeclaresNothing`) | A WHERE pattern predicate may mint a new named variable: `MATCH (n0) WITH * WHERE () -- (n1) RETURN *` binds and returns every `n0`; C rejects it (issue #1334; the C error message is not recorded here) | **Open** |
 
-**Gap closed 2026-10-22; #3450 fixed by #3457.** `StampedLabelsHeld` (in `RemoveLabels.lean`) states that a label stamped on a MATCH node after `WITH` is one that MATCH wrote or one the node still carries (`held`: REMOVE clears); `rsStamp_held` proves it for the fixed `carry_node_labels` (accumulated labels minus the binder-wide `removed_labels`), and `merge_removed_label_written` that a MERGE after the REMOVE is stamped with a removed label only if it writes it. The planner's half (`verified_labels`) is in [`../planner_build`](../planner_build).
+**Gap closed 2026-10-22; #3450 fixed by #3457.** `StampedLabelsHeld` (in `RemoveLabels.lean`) states that a label stamped on a MATCH node after `WITH` is one that MATCH wrote or one the node still carries (`held`: REMOVE clears); `rsStamp_held` proves it for the fixed `carry_node_labels` (accumulated labels minus the binder-wide `removed_labels`), and `merge_removed_label_written` / `match_removed_label_written` that a MERGE or MATCH after the REMOVE is stamped with a removed label only if it writes it. Labels a variable regains after the REMOVE (`reasserted_labels`: `SET`, a MATCH/CREATE writing them) are followed per variable (`VS.run`, invariant `run_Inv`): the MATCH stamp is held (`stampAfter_held`) and a variable carries across `WITH` only labels it holds (`carried_labels_held`). The planner's half (`verified_labels`) is in [`../planner_build`](../planner_build).
 
 **Gap closed 2026-10-20.** `PatternPredDeclaresNothing` (in `BindExpr.lean`) states that an accepted pattern predicate names only variables that are already visible; `bug1334_pattern_predicate_declares_var` refutes it on main. The slot-reuse family (#3333, #3369, #3375, #3368) comes from this binder's per-scope numbering, but it is modelled and refuted in [`../ops_aggregate`](../ops_aggregate) (`SlotReuse.lean`), where the colliding ids are consumed.
 
@@ -109,7 +109,7 @@ There are no CONDITIONAL rows in this project.
 | `Projection.lean` | `bindProjection` (WITH/RETURN), `projectItems`, the ORDER BY and WHERE-copy counterexamples |
 | `Pattern.lean` | Nodes-first `rustBind` vs textual `specBind` |
 | `Scopes.lean` | `mergeSV`, `foreachRestore`, comprehension cleanup, `callBodyScope`, label accumulation, `unionCheck`, `validateImport` |
-| `RemoveLabels.lean` | #3450/#3457: `removedNodeLabels`, `recordRemoved`, `unionRemoved`, `carryNodeLabels`, `held` (point-in-time label set, REMOVE clears), `rsStamp`, property `StampedLabelsHeld`; MERGE after REMOVE (`dropLabels`, `cmStamp`) |
+| `RemoveLabels.lean` | #3450/#3457: `removedNodeLabels`, `recordRemoved`, `unionRemoved`, `recordRemovedLabels`, `carryNodeLabels`/`carriedLabels`, `reasserted_labels` (`setReassert`, `noteReasserted`, `LSt` snapshot/rollback/`keepOnly`), `held` (point-in-time label set, REMOVE clears), per-variable model `VS`/`heldAll`, `stampAfter`/`rsStamp`, property `StampedLabelsHeld`; MATCH/MERGE after REMOVE (`dropLabels`, `cmStamp`, `matchStamp`) |
 | `Stack.lean` | The scope stack `BSt`, `sortedScopeVars`, label updates (`updNode`) |
 | `BindExpr.lean` | Expression binding (`NE`, `BE`, `bindNode`), comprehension locals, AND/OR flattening, `bindSetItems`, self-reference checks |
 | `BindIR.lean` | Per-clause rules of `bind_ir` (`RC`, `bindIR`): shortestPath, MERGE, YIELD, `CALL {}` subqueries, CREATE |
@@ -127,10 +127,9 @@ The project has no Lake dependencies.
 
 | Bucket | Rows |
 |---|---|
-| PROVEN | 57 |
-| NOT COVERED | 14 |
+| PROVEN | 71 |
 
-The 14 NOT COVERED rows are `binder.rs` functions #3450 changed or added after the `RemoveLabels` model (`carry_node_labels`, `update_all_node_labels`, `bind_ir`, `bind_graph`, `bind_call_body`, `bind_expr_node`, `with_node_labels_rolled_back`, `held_node_labels`, `note_reasserted_labels`, `written_labels`, `record_removed_labels`, `label_snapshot`, `restore_labels`, `keep_only_body_removals`): a label a variable regains after a `REMOVE` is held by it, and a MATCH after a `REMOVE` drops the removed labels like a MERGE. Every other function in `binder.rs` is PROVEN. "PROVEN" here means the function's model has theorems stating what it does; for the functions involved in the bugs above, those theorems include the counterexamples.
+Every function in `binder.rs` is PROVEN. "PROVEN" here means the function's model has theorems stating what it does; for the functions involved in the bugs above, those theorems include the counterexamples.
 
 ## Spec vs C disagreements (not Rust-vs-C bugs)
 
