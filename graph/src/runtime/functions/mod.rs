@@ -784,6 +784,15 @@ impl GraphFn {
         matches!(self.fn_type, FnType::Aggregation { .. })
     }
 
+    /// Whether equal arguments are known to give an equal result with no other effect, so a
+    /// call can be made once and its result reused (once per batch in the vectorized evaluator).
+    /// A UDF is user JavaScript: it may keep state between calls, so it never is, although
+    /// `new_udf` leaves `non_deterministic` false.
+    #[must_use]
+    pub const fn is_deterministic(&self) -> bool {
+        !self.non_deterministic && !matches!(self.fn_type, FnType::Udf)
+    }
+
     pub fn validate(
         &self,
         args: usize,
