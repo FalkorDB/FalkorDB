@@ -396,7 +396,14 @@ static bool AttributeSet_Replace
 	AttributeSet_GetIdx (set, i, &attr_id, &current) ;
 
 	// compare current value to new value, only update if current != new
-	if (unlikely (SIValue_Compare (current, *value, NULL) == 0)) {
+	// a NaN operand makes the comparison report 0 (equal), but only through
+	// the out-parameter, treat it as a change unless both sides are NaN
+	int disjointOrNull = 0 ;
+	int cmp = SIValue_Compare (current, *value, &disjointOrNull) ;
+	bool both_nan = SI_TYPE (current) == T_DOUBLE &&
+					SI_TYPE (*value)  == T_DOUBLE &&
+					isnan (current.doubleval) && isnan (value->doubleval) ;
+	if (unlikely (cmp == 0 && (disjointOrNull != COMPARED_NAN || both_nan))) {
 		return false ;
 	}
 

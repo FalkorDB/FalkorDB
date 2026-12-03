@@ -776,6 +776,23 @@ class testEntityUpdate():
         self.env.assertEqual(actual_node.properties['a'], 4)
         self.env.assertEqual(actual_node.properties['c'], 'str')
 
+    # overwriting a float with NaN must store the NaN (#4148)
+    def test40_overwrite_with_nan(self):
+        self.graph.delete()
+        self.graph.query("CREATE (:T {v: 1.5}), (:T {v: 1.0/0}), (:T {v: -1.0/0})")
+        res = self.graph.query("MATCH (n:T) SET n.v = sqrt(-1)")
+        self.env.assertEqual(res.properties_set, 3)
+        res = self.graph.query("MATCH (n:T) RETURN count(n) , sum(CASE WHEN n.v <> n.v THEN 1 ELSE 0 END)")
+        self.env.assertEqual(res.result_set[0], [3, 3])
+
+        # NaN over NaN is not a change
+        res = self.graph.query("MATCH (n:T) SET n.v = sqrt(-1)")
+        self.env.assertEqual(res.properties_set, 0)
+
+        # NaN over a number
+        res = self.graph.query("MATCH (n:T) SET n.v = 2.5")
+        self.env.assertEqual(res.properties_set, 3)
+
 class testEntityUpdateReplication():
     def __init__(self):
         self.env, self.db = Env(env='oss', useSlaves=True)
@@ -956,3 +973,14 @@ class testEntityUpdateReplication():
             count = self.replica_graph.ro_query(q).result_set[0][0]
             self.env.assertEqual(count, 2)
 
+    # NaN overwrite replicates to the replica (#4148)
+    def test02_overwrite_with_nan(self):
+        self.master_graph.delete()
+        self.master_graph.query("CREATE (:T {v: 1.5})")
+        res = self.master_graph.query("MATCH (n:T) SET n.v = sqrt(-1)")
+        self.env.assertEqual(res.properties_set, 1)
+
+        self.master.wait(1, 0)
+        q = "MATCH (n:T) RETURN n.v <> n.v"
+        self.env.assertEqual(self.master_graph.query(q).result_set[0][0], True)
+        self.env.assertEqual(self.replica_graph.ro_query(q).result_set[0][0], True)
