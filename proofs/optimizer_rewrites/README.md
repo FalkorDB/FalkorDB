@@ -92,6 +92,7 @@ Several passes collapse an edge, a bound edge or a variable-length path when nob
 | `idFilter_correct`, `step_no_wrap`, `idFilter_nonint` | The id seek is exact for every integer bound; a non-integer one matches nothing | `Passes.lean` |
 | `vhj_correct` | The hash join equals Filter(=) over CP when key equality is `=` | `Passes.lean` |
 | `fuse_same_support`, `fuse_optional_correct` | Traversal fusion keeps the rows | `Passes.lean` |
+| `fusesD_spec`, `fuse_same_support_nil`, `fusedP_sees_deleted_middle` | Fusion is skipped in a plan with a `Delete` (#3577), so it only runs where nothing is pending and keeps the rows; a fused chain would reach past a pending-deleted intermediate | `FuseDelete.lean` |
 | `reorder_preserves`, `reduce_count_correct` | `reorder_labels` and `reduce_count` are exact | `Passes.lean` |
 | `routesScoped_sound` | Push-down routing by `(id, scope)` only pushes where the variable is bound | `Passes.lean` |
 | `applyAll_sound` | Pass-by-pass correctness gives correctness of `optimize` | `Sequence.lean` |
@@ -133,6 +134,7 @@ Shared with C, not Rust regressions: `reduce_count` bakes the count at plan time
 | `Implied.lean` | `add_implied_restrictions` / `implied_restriction` / `cannot_fail` (#4101): the implied restriction of an `OR` for one input |
 | `Helpers.lean` | Syntactic helpers: parameters, variable references, count extraction, fusion preconditions, Project/Aggregate outputs |
 | `Passes.lean` | Fusion, optional fusion, the id seek, `reduce_count`, `reorder_labels`, hash join, push-down routing and the exclusion list |
+| `FuseDelete.lean` | The `Delete` guard of `fuse_anonymous_traverse` (#3577) and pending-aware fused/unfused chains |
 | `References.lean` | The "is this variable read?" oracle (`refsNew`) and the PR #2918 walk |
 | `References2.lean` | The tree walks: ancestors only for the `reduce_*` passes, whole plan for fusion |
 | `Sequence.lean` | `optimize` sequencing, the tree rebuilds (`rebuild_with_hash_joins`), edge-filter absorption |
