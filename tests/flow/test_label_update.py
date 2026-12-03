@@ -248,6 +248,23 @@ class testLabelUpdate():
         res = self.query_master_and_wait(q)
         self.env.assertEqual(res.result_set, [[["A"]]], message=q)
 
+        # also when the projection in between already dropped it
+        self.query_master_and_wait("MATCH (n) DETACH DELETE n")
+        self.query_master_and_wait("CREATE (:A)-[:R]->(:B)")
+        q = "MATCH (a:A) REMOVE a:A WITH a SET a:A WITH a MERGE (a:A)-[:R]->(b) RETURN labels(a)"
+        res = self.query_master_and_wait(q)
+        self.env.assertEqual(res.result_set, [[["A"]]], message=q)
+
+        # a SET in a FOREACH body that never runs gives nothing back
+        self.query_master_and_wait("MATCH (n) DETACH DELETE n")
+        self.query_master_and_wait("CREATE (:A)-[:R]->(:B)")
+        q = "MATCH (a:A), (b:B) REMOVE a:A FOREACH (i IN [] | SET a:A) WITH * MERGE (a:A)-[:R]->(b) RETURN labels(a)"
+        try:
+            self.query_master_and_wait(q)
+            self.env.assertTrue(False, message=q)
+        except ResponseError as e:
+            self.env.assertContains("can't be redeclared", str(e), message=q)
+
         # a variable that really lost the label still cannot redeclare it
         self.query_master_and_wait("MATCH (n) DETACH DELETE n")
         self.query_master_and_wait("CREATE (:A)-[:R]->(:B)")

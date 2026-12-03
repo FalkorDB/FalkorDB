@@ -123,14 +123,14 @@ The project has no Lake dependencies.
 
 ## Coverage
 
-`COVERAGE.tsv` has 70 rows:
+`COVERAGE.tsv` has 71 rows:
 
 | Bucket | Rows |
 |---|---|
 | PROVEN | 57 |
-| NOT COVERED | 13 |
+| NOT COVERED | 14 |
 
-The 13 NOT COVERED rows are `binder.rs` functions #3450 changed or added after the `RemoveLabels` model (`carry_node_labels`, `update_all_node_labels`, `bind_ir`, `bind_graph`, `bind_call_body`, `bind_expr_node`, `with_node_labels_rolled_back`, `held_node_labels`, `note_reasserted_labels`, `written_labels`, `record_removed_labels`, `label_snapshot`, `restore_labels`): a label a variable regains after a `REMOVE` is held by it, and a MATCH after a `REMOVE` drops the removed labels like a MERGE. Every other function in `binder.rs` is PROVEN. "PROVEN" here means the function's model has theorems stating what it does; for the functions involved in the bugs above, those theorems include the counterexamples.
+The 14 NOT COVERED rows are `binder.rs` functions #3450 changed or added after the `RemoveLabels` model (`carry_node_labels`, `update_all_node_labels`, `bind_ir`, `bind_graph`, `bind_call_body`, `bind_expr_node`, `with_node_labels_rolled_back`, `held_node_labels`, `note_reasserted_labels`, `written_labels`, `record_removed_labels`, `label_snapshot`, `restore_labels`, `keep_only_body_removals`): a label a variable regains after a `REMOVE` is held by it, and a MATCH after a `REMOVE` drops the removed labels like a MERGE. Every other function in `binder.rs` is PROVEN. "PROVEN" here means the function's model has theorems stating what it does; for the functions involved in the bugs above, those theorems include the counterexamples.
 
 ## Spec vs C disagreements (not Rust-vs-C bugs)
 

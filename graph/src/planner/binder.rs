@@ -325,6 +325,32 @@ impl Binder {
         self.removed_labels.extend(labels);
     }
 
+    /// The body of a FOREACH may run zero times: a label it gave back to a
+    /// variable (`SET n:L` after a REMOVE) is not held after it, but a REMOVE in
+    /// the body stays. Keeps only the label facts `before` the body also holds.
+    fn keep_only_body_removals(
+        &mut self,
+        (node_labels, reasserted_labels): &LabelSnapshot,
+    ) {
+        for (key, held) in &mut self.reasserted_labels {
+            *held = held
+                .iter()
+                .filter(|l| reasserted_labels.get(key).is_some_and(|b| b.contains(*l)))
+                .cloned()
+                .collect();
+        }
+        for (key, labels) in &mut self.node_labels {
+            let Some(before) = node_labels.get(key) else {
+                continue;
+            };
+            *labels = labels
+                .iter()
+                .filter(|l| before.contains(*l) || !self.removed_labels.contains(*l))
+                .cloned()
+                .collect();
+        }
+    }
+
     /// `node_labels` without the labels a REMOVE stripped.
     fn held_node_labels(&self) -> HashMap<VarKey, OrderSet<ArcStr>> {
         self.node_labels
@@ -726,6 +752,12 @@ impl Binder {
                 for item in &items {
                     if let SetItem::Label { var, labels } = item {
                         for l in labels.iter().filter(|l| self.removed_labels.contains(*l)) {
+                            // Also in `node_labels`: a projection since the
+                            // REMOVE no longer lists it there.
+                            self.node_labels
+                                .entry(var.key())
+                                .or_default()
+                                .insert(l.clone());
                             self.reasserted_labels
                                 .entry(var.key())
                                 .or_default()
@@ -947,10 +979,12 @@ impl Binder {
                 // leak into subsequent clauses after the FOREACH.
                 let saved_env = self.current_env().clone();
                 let var = self.define_name_in_scope(var_name, Type::Any, true)?;
+                let before_body = self.label_snapshot();
                 let mut bound_body = Vec::with_capacity(body.len());
                 for clause in body {
                     bound_body.push(self.bind_ir(clause)?);
                 }
+                self.keep_only_body_removals(&before_body);
                 // Restore the outer scope, but keep every ID slot allocated
                 // inside the FOREACH reserved under a unique key.  IDs are
                 // handed out as `env.len()`, so dropping those entries would
