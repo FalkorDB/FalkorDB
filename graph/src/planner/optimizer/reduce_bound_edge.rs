@@ -1,5 +1,5 @@
 //! Reduces `CondTraverse`'s `bind_relationship` to false when the edge alias
-//! is not consumed by any ancestor operator.
+//! is not read by any operator (see `variable_read_outside`).
 //!
 //! A chain-less `CondTraverse` binds its edge alias to a representative edge
 //! id, and finding one costs a tensor lookup per surviving row — up to three
@@ -30,7 +30,7 @@ use super::Optimizer;
 impl Optimizer {
     pub(super) fn reduce_bound_edge(&mut self) {
         let mut unread = Vec::new();
-        self.unread_by_ancestors(
+        self.unread_outside_subtree(
             self.plan.root().idx(),
             &|ir| match ir {
                 // A fused chain binds no edge at all, so there is nothing to
@@ -144,6 +144,14 @@ mod tests {
     #[test]
     fn edge_read_after_a_with_barrier_is_bound() {
         let plan = optimized_plan("MATCH (a:N)-[r:R]->(b:N) WITH r AS e RETURN e");
+        assert_eq!(bound_edges(&plan), vec![true]);
+    }
+
+    #[test]
+    fn edge_read_inside_a_call_subquery_is_bound() {
+        // The CALL body is a sibling branch of the traverse, not an ancestor.
+        let plan =
+            optimized_plan("MATCH (a:N)-[r:R]->(b:N) CALL { WITH r RETURN id(r) AS i } RETURN i");
         assert_eq!(bound_edges(&plan), vec![true]);
     }
 

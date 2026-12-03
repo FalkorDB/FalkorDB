@@ -1,5 +1,5 @@
 //! Reduces `CondVarLenTraverse`'s `emit_path` to false when the path /
-//! relationship-list variable is not consumed by any ancestor operator.
+//! relationship-list variable is not read by any operator.
 //!
 //! `CondVarLenTraverse` binds its relationship alias to a `Value::Path` (the
 //! alternating `[Node, Rel, Node, ...]` element list). Materializing that path
@@ -7,15 +7,17 @@
 //! every emitted row — wasted work when the query never reads the path
 //! (e.g. `MATCH (a)-[:R*2..3]->(b) RETURN b.id`).
 //!
-//! This pass walks ancestors of each `CondVarLenTraverse` to check whether any
-//! expression references the path alias. If it is never consumed, `emit_path`
-//! is set to false and the operator skips path materialization.
+//! This pass checks every operator that can see a `CondVarLenTraverse`'s
+//! output (see `variable_read_outside`: its ancestors and their other branches,
+//! such as a `CALL {}` body) for an expression referencing the path alias. If
+//! it is never consumed, `emit_path` is set to false and the operator skips
+//! path materialization.
 //!
 //! It runs twice. The first run (before the filter-movement passes) sees every
-//! original path consumer (Project/Filter/Sort/Aggregate/PathBuilder/...) as a
-//! direct ancestor. A second run after `absorb_edge_filters_into_vlt` catches
-//! paths whose last consumer was an edge-only filter that the absorption pass
-//! folded into the traversal. The second run is safe because
+//! original path consumer (Project/Filter/Sort/Aggregate/PathBuilder/...). A
+//! second run after `absorb_edge_filters_into_vlt` catches paths whose last
+//! consumer was an edge-only filter that the absorption pass folded into the
+//! traversal. The second run is safe because
 //! `ir_references_variable` inspects `ValueHashJoin` keys — the only new path
 //! consumer `replace_cartesian_with_hash_join` can introduce in between.
 
@@ -27,7 +29,7 @@ use super::Optimizer;
 impl Optimizer {
     pub(super) fn reduce_var_len_path(&mut self) {
         let mut unread = Vec::new();
-        self.unread_by_ancestors(
+        self.unread_outside_subtree(
             self.plan.root().idx(),
             &|ir| match ir {
                 IR::CondVarLenTraverse {
@@ -122,5 +124,18 @@ mod tests {
         let paths = emit_paths(&plan);
         assert_eq!(paths.len(), 2, "expected two CondVarLenTraverse nodes");
         assert!(paths.into_iter().all(|kept| kept));
+    }
+
+    #[test]
+    fn path_read_outside_the_ancestors_is_kept() {
+        // Each query reads `p` only from a sibling branch of the traverse's
+        // ancestors (a `CALL {}` body, the right side of an OPTIONAL MATCH).
+        for query in [
+            "MATCH (a)-[p:R*1..2]->(b) CALL { WITH p RETURN length(p) AS s } RETURN s",
+            "MATCH (a)-[p:R*1..2]->(b) OPTIONAL MATCH (c) WHERE length(p) = 1 RETURN count(c)",
+        ] {
+            let paths = emit_paths(&optimized_varlen_plan(query));
+            assert_eq!(paths, vec![true], "{query}");
+        }
     }
 }
