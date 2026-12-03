@@ -72,6 +72,14 @@ theorem levels_dir_indep (a aT : Nat → Nat → Bool) (hT : ∀ i j, aT j i = a
     levels a aT n src maxLevel d1 fuel = levels a aT n src maxLevel d2 fuel :=
   loop_dir_indep a aT hT n maxLevel d1 d2 fuel _ _ _
 
+/-- The levels equal those of the push-only loop, the one LAGraph's BFS runs on
+an `LAGraph_Graph` from `create_lagraph_graph` (no cached `AT`/`out_degree`, so
+`push_pull = false`; LAGraph's extra `nvisited < n` stop is not modelled). -/
+theorem levels_eq_push_only (a aT : Nat → Nat → Bool) (hT : ∀ i j, aT j i = a i j) (n src : Nat)
+    (maxLevel : Int) (dir : Nat → Bool) (fuel : Nat) :
+    levels a aT n src maxLevel dir fuel = levels a aT n src maxLevel (fun _ => true) fuel :=
+  levels_dir_indep a aT hT n src maxLevel dir _ fuel
+
 /-- A level once set is never overwritten (the `¬s(v)` mask). -/
 theorem loop_keeps (a aT : Nat → Nat → Bool) (n : Nat) (maxLevel : Int) (dir : Nat → Bool) :
     ∀ fuel k lv q (j l : Nat), lv j = some l → loop a aT n maxLevel dir fuel k lv q j = some l := by
