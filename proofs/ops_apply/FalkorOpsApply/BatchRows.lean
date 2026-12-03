@@ -335,7 +335,8 @@ example : let self : Bat Nat := ⟨fun _ => .vals [7], 1, fun _ => true, 1, none
 
 The operator tree is modelled by what the dispatch does to it: an `Argument` leaf stores the batch,
 `Once` ignores it, every other operator resets its queued state (`emitter.reset()`,
-`pending_batches.clear()`, `hash_table = None`, …: the `reset` mark), a `ValueHashJoin` also sets
+`pending_batches.clear()`, CondTraverse's `clear_bidir_dedup()`, `hash_table = None`, …: the
+`reset` mark), a `ValueHashJoin` also sets
 `per_origin := len batch > 1`, a `CartesianProduct` / `ValueHashJoin` hands its right children the
 *compacted* batch (`batch.clone().into_compacted()`), and the main child gets the batch itself.
 `Sort`/`Aggregate`/`Commit` skip a missing child (`if let Some`). -/
