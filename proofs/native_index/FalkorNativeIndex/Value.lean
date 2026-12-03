@@ -6,8 +6,13 @@ set_option linter.unusedSimpArgs false
 
 `Value` keeps every variant the index path can meet with its real payload: `Int` (an `i64`), `Float`
 (the `f64` bits, so `-0.0` and every NaN payload are distinct values), `Bool`, the four temporals
-(raw `i64`), `String`, `Null`, and `other` for the variants no numeric index ever stores or queries
-(List/Map/Path/Node/Relationship/Point/VecF32, `tag` = their `order()`).
+(raw `i64`), `String`, `Null`, `point` (#2527: only what the geo kind reads of it, its Morton key
+`GeoIndex::key_of`, `none` for a `NaN` coordinate), and `other` for the variants no index ever stores or
+queries (List/Map/Path/Node/Relationship/VecF32, `tag` = their `order()`).
+
+`compareValue` on two points (longitude, then latitude) is not modelled: the model keeps no
+coordinates, so two points fall into the last arm. No theorem relates a point comparison to the index:
+the geo kind answers only supersets, under a Filter the planner always retains over a point operand.
 
 `compareValue` is `CompareValue::compare_value` (`value.rs`) on these variants;
 `cmpPred` is the Filter's `<`/`>`/`<=`/`>=` (`eval.rs`) and `=` (`all_equals`,
@@ -29,6 +34,8 @@ inductive Value where
   /-- `List`: only what the index reads of an element is kept, its `encode_numeric` (`for_each_stored_key`
       is `items.iter().filter_map(encode_numeric)`): `some key`, or `none` for an element no tree holds. -/
   | list (elems : List (Option Nat))
+  /-- `Point`: its Morton key (`GeoIndex::key_of`, `geo.rs`), `none` for a `NaN` coordinate. -/
+  | point (key : Option Nat)
   | other (tag : Nat)
 deriving DecidableEq, Repr
 
@@ -42,7 +49,7 @@ def Value.WF : Value → Prop
 def Value.order : Value → Nat
   | .null => 2 ^ 15 | .bool _ => 2 ^ 12 | .int _ => 2 ^ 13 | .float _ => 2 ^ 14
   | .string _ => 2 ^ 11 | .datetime _ => 2 ^ 6 | .date _ => 2 ^ 7 | .time _ => 2 ^ 8
-  | .duration _ => 2 ^ 10 | .list _ => 2 ^ 3 | .other t => t
+  | .duration _ => 2 ^ 10 | .list _ => 2 ^ 3 | .point _ => 2 ^ 5 | .other t => t
 
 /-- `DisjointOrNull` (`value.rs`). -/
 inductive Flag where
