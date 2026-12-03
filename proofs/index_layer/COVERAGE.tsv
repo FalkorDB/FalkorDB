@@ -115,7 +115,7 @@ graph/src/index/indexer.rs	has_index	845	PROVEN	Meta.Ixr.lookups, isLabelIndexed
 graph/src/index/indexer.rs	has_indexed_attr	881	PROVEN	Meta.Ixr.lookups, isLabelIndexed_imp; Iter.queryN_mem/queryE_mem
 graph/src/index/indexer.rs	has_redisearch_index	855	PROVEN	Meta.Ixr.hasRedisearchIndex (#4133): hasRedisearchIndex_spec, hasRedisearchIndex_imp (implies has_index)
 graph/src/index/indexer.rs	has_redisearch_attr	868	PROVEN	Meta.Ixr.hasRedisearchAttr (#4133): hasRedisearchAttr_spec (= has_field_for_label Fulltext || Vector; any_not_range), hasRedisearchAttr_imp (implies has_indexed_attr)
-graph/src/graph/graph.rs	has_redisearch_indexes	4145	PROVEN	Meta.Ixr.graphHasRedisearchIndexes (#4133, node || edge indexer): graphHasRedisearchIndexes_iff, hasRedisearchIndexes_iff
+graph/src/graph/graph.rs	has_redisearch_indexes	4137	PROVEN	Meta.Ixr.graphHasRedisearchIndexes (#4133, node || edge indexer): graphHasRedisearchIndexes_iff, hasRedisearchIndexes_iff
 graph/src/index/indexer.rs	update_progress	892	PROVEN	Meta.Ixr.updateProgress_spec
 graph/src/index/indexer.rs	write_lock	909	PROVEN	Meta.Ixr.misc
 graph/src/index/indexer.rs	cancel	913	PROVEN	Meta.Ixr.misc
@@ -256,7 +256,7 @@ graph/src/index/falkordb/data_structures/cow_btree/leaf/compact_indexed.rs	splic
 graph/src/index/falkordb/data_structures/cow_btree/leaf/compact_indexed.rs	merge	283	PROVEN	Leaf.ciMerge_spec, slotOf_spec
 graph/src/index/falkordb/data_structures/cow_btree/leaf/compact_indexed.rs	block_copy_merge	370	PROVEN	Leaf.ciBcm_spec, bcmL_eq_merge, bcmL_spec
 graph/src/runtime/pending.rs	resync_published_indexes	1817	PROVEN	edge arm keyed by (src, dst, id): EdgeResync.resyncEdgeKeys_spec (re-add iff live in committed under the committed endpoints; delete iff gone from committed and known to private, under the private endpoints), resyncEdgeKeys_disjoint, resyncEdges; the property RollbackRestoresEdgeIndex is refuted by bug2781_rollback_not_restored / bug2781_orphan_edge_doc (OPEN, #2781 still open at 256ab4d3f); fix shape resyncEdgesFixed_restores (node arm and full spec: proofs/pending_commit)
-graph/src/graph/graph.rs	commit_edge_index_locked	3915	PROVEN	re-add key re-resolved from the committed tensor, missing ids skipped: EdgeResync.commitEdgeAddKeys_mem, commitEdgeAddKeys_missing (= resyncEdgeKeys .1); also proofs/graph_queries Index.commitEdgeDocs_mem
+graph/src/graph/graph.rs	commit_edge_index_locked	3907	PROVEN	re-add key re-resolved from the committed tensor, missing ids skipped: EdgeResync.commitEdgeAddKeys_mem, commitEdgeAddKeys_missing (= resyncEdgeKeys .1); also proofs/graph_queries Index.commitEdgeDocs_mem
 graph/src/index/falkordb/data_structures/cow_btree/leaf/mod.rs	Leaf::empty	515	PROVEN	<Leaf as Page>::empty = from_pairs(&[]) under the const assert: Leaf.fromPairs_roundtrip; the assert: cow_btree Assert.constAssert; tree level `.leaf []` (cow_btree Page.lean)
 graph/src/index/falkordb/data_structures/cow_btree/leaf/mod.rs	Leaf::build	521	PROVEN	<Leaf as Page>::build = chunks(LEAF_MAX).map(from_pairs): Leaf.fromPairs_roundtrip; tree level cow_btree fromSorted_wf (Page.lean)
 graph/src/index/falkordb/data_structures/cow_btree/leaf/mod.rs	Leaf::count	526	PROVEN	<Leaf as Page>::count = Leaf::count: Leaf.dispatch_spec, aos_roundtrip/cBuild_roundtrip/ciRead
