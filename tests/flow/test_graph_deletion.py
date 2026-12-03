@@ -1808,9 +1808,14 @@ class testMultiDb():
         # in batches so that a slow (coverage) build stays under the client timeout.
         for start in range(0, 300000, 50000):
             self.query(1, key, f"UNWIND range({start}, {start + 49999}) AS x CREATE (:P {{id: x}})")
-        con.execute_command("GRAPH.CONSTRAINT", "CREATE", key, "UNIQUE", "NODE", "P", "PROPERTIES", "1", "id")
         renamed = b"settling\xff"
-        self.env.assertEqual(con.rename(key, renamed), True)
+        # One transaction: the settle thread cannot take the GIL until the RENAME
+        # has run, so it never settles before the key has moved.
+        pipe = con.pipeline(transaction=True)
+        pipe.execute_command("GRAPH.CONSTRAINT", "CREATE", key, "UNIQUE", "NODE", "P", "PROPERTIES", "1", "id")
+        pipe.rename(key, renamed)
+        created, moved = pipe.execute()
+        self.env.assertEqual(moved, True)
 
         deadline = time.time() + 120
         status = None
