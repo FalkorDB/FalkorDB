@@ -1,0 +1,83 @@
+{
+  "schema": 1,
+  "check": "soak-s03",
+  "verdict": "regression",
+  "confirmed": true,
+  "summary": "1 of 1 scenarios measured, nightly (300 s per side); 1 pass/fail check(s) broken on the candidate: s03 in-load: updated_ann_miss_top10 == 0 (baseline too: yes, #3886); fixed on the candidate (the baseline breaks it): s03 range index finds chunks by cid (0, 1, mid, last), s03 range index finds every initial chunk",
+  "candidate": {
+    "image": "ghcr.io/falkordb/falkordb-server@sha256:4d227dcff62d3a3f401ce3438b1f263dd5a8685a96c9b29af2662c68b5c8ecd4",
+    "commit": "b182e7f2ff29ec607dde084df510361eb40cc3a7",
+    "label": "main@b182e7f"
+  },
+  "baseline": {
+    "image": "falkordb/falkordb-server@sha256:a8fb264e6b90db5c1e6e3a42af5128efcc13590ce2ca8e65d870b456806f24de",
+    "commit": "617955cf660770f33e69fb9765e8b75df03636c1",
+    "label": "6.2.1"
+  },
+  "machine": {
+    "runner": "gce",
+    "type": "n4-standard-16",
+    "cpu": "INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.10GHz",
+    "cores": 16
+  },
+  "started": "2026-12-03T00:44:20Z",
+  "finished": "2026-12-03T00:56:29Z",
+  "findings": [
+    {
+      "name": "s03 in-load: updated_ann_miss_top10 == 0",
+      "metric": "invariant",
+      "candidate": 0,
+      "baseline": 0,
+      "ratio": null,
+      "threshold": null,
+      "direction": "lower_is_worse",
+      "status": "regression"
+    },
+    {
+      "name": "s03 range index finds chunks by cid (0, 1, mid, last)",
+      "metric": "invariant",
+      "candidate": 1,
+      "baseline": 0,
+      "ratio": null,
+      "threshold": null,
+      "direction": "lower_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "s03 range index finds every initial chunk",
+      "metric": "invariant",
+      "candidate": 1,
+      "baseline": 0,
+      "ratio": null,
+      "threshold": null,
+      "direction": "lower_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "s03 setup wall time",
+      "metric": "p50_ms",
+      "candidate": 24000.0,
+      "baseline": 47900.0,
+      "ratio": 0.501044,
+      "threshold": 1.5,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    }
+  ],
+  "error": null,
+  "incomplete": null,
+  "broken": [
+    {
+      "name": "s03 in-load: updated_ann_miss_top10 == 0",
+      "baseline_too": true,
+      "issue": 3886,
+      "introduced": false
+    }
+  ],
+  "artifacts": [
+    "raw/rows.csv",
+    "raw/runs.csv",
+    "raw/s03_graphrag_vector",
+    "raw/servers.json"
+  ]
+}

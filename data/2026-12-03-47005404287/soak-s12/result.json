@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "check": "soak-s12",
+  "verdict": "pass",
+  "confirmed": false,
+  "summary": "1 of 1 scenarios measured, nightly (300 s per side); no regression; 1 p99 shift(s) reported, not gated (largest s12 retention_delete 0.43x)",
+  "candidate": {
+    "image": "ghcr.io/falkordb/falkordb-server@sha256:4d227dcff62d3a3f401ce3438b1f263dd5a8685a96c9b29af2662c68b5c8ecd4",
+    "commit": "b182e7f2ff29ec607dde084df510361eb40cc3a7",
+    "label": "main@b182e7f"
+  },
+  "baseline": {
+    "image": "falkordb/falkordb-server@sha256:a8fb264e6b90db5c1e6e3a42af5128efcc13590ce2ca8e65d870b456806f24de",
+    "commit": "617955cf660770f33e69fb9765e8b75df03636c1",
+    "label": "6.2.1"
+  },
+  "machine": {
+    "runner": "gce",
+    "type": "n4-standard-16",
+    "cpu": "INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.10GHz",
+    "cores": 16
+  },
+  "started": "2026-12-03T01:12:35Z",
+  "finished": "2026-12-03T01:22:52Z",
+  "findings": [
+    {
+      "name": "s12 ingest_batch",
+      "metric": "p50_ms",
+      "candidate": 1.909702,
+      "baseline": 6.518928,
+      "ratio": 0.292947,
+      "threshold": 2.0,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "s12 retention_delete (p99 shift, not gated)",
+      "metric": "p99_ms",
+      "candidate": 10.694992,
+      "baseline": 25.060392,
+      "ratio": 0.426769,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    }
+  ],
+  "error": null,
+  "incomplete": null,
+  "broken": [],
+  "artifacts": [
+    "raw/rows.csv",
+    "raw/runs.csv",
+    "raw/s12_iot_retention",
+    "raw/servers.json"
+  ]
+}
