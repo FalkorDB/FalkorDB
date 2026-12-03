@@ -1245,6 +1245,36 @@ class testConstraintReplication():
         replica_result = replica.ro_query(q).result_set
         self.env.assertEqual(replica_result, result)
 
+    def test_03_dropped_while_validating_is_not_reannounced(self):
+        # a constraint dropped while its background validation is still
+        # running must not come back on the replica: validation used to mark
+        # the dropped constraint ACTIVE and re-announce it (#4150)
+        # own graph, so constraints left by earlier tests don't interfere
+        graph_id = 'dropped_while_validating'
+        self.source.delete(graph_id)
+        g = self.db.select_graph(graph_id)
+        g.query("UNWIND range(0, 1000000) AS x CREATE (:Dropped {k: x})")
+        self.source.execute_command("WAIT", 1, 0)
+
+        for create, drop in ((create_mandatory_node_constraint, drop_mandatory_node_constraint),
+                             (create_unique_node_constraint,    drop_unique_node_constraint)):
+            create(g, 'Dropped', 'k')
+            c = list_constraints(g)
+            self.env.assertEqual(len(c), 1)
+            self.env.assertEqual(c[0].status, "UNDER CONSTRUCTION")
+
+            drop(g, 'Dropped', 'k')
+            self.env.assertEqual(len(list_constraints(g)), 0)
+
+            # give the aborted validation time to finish, then sync
+            time.sleep(5)
+            self.source.execute_command("WAIT", 1, 0)
+
+            replica = Graph(self.replica, graph_id)
+            self.env.assertEqual(len(list_constraints(replica)), 0)
+            self.env.assertEqual(len(list_constraints(g)), 0)
+
+
 class testConstraintAOF():
     def __init__(self):
         self.env, self.db = Env(useAof=True)
