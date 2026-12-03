@@ -148,6 +148,98 @@ theorem main_misses_call_sibling :
   · simp [outsideOps, callCtx, Plan.ops]
   · decide
 
+/-! ## `reduce_expand_into` since #3054: which edges collapse, and their sibling flag -/
+
+/-- The flag a collapsed edge gets in its siblings' lists (`COLLAPSED_SIBLING` /
+`COLLAPSED_SIBLING_ANY_TYPE`, `runtime/ops/mod.rs`). -/
+inductive SibFlag where
+  | single
+  | anyType
+deriving DecidableEq
+
+/-- The type guard of `reduce_expand_into`: `none` = the edge is never collapsed (the
+`alias_of` closure returns `None` for `types.len() > 1 && sibling_edges.len() > 2`),
+`some f` = it may collapse, flagged `f` by `match relationship.types.len()` (`none`:
+unflagged, a multi-type hop among at most two siblings). -/
+def collapseFlag (ntypes nsibs : Nat) : Option (Option SibFlag) :=
+  match ntypes with
+  | 0 => some (some .anyType)
+  | 1 => some (some .single)
+  | _ => if nsibs > 2 then none else some none
+
+/-- `reduce_expand_into`: the edge `v` (with `ntypes` types and `nsibs` sibling entries)
+is collapsed iff the type guard lets it through and no ancestor reads it. -/
+def collapses (refs : IR → Var → Bool) (ctx : Ctx) (v : Var) (ntypes nsibs : Nat) : Bool :=
+  (collapseFlag ntypes nsibs).isSome && !ancestorsRead refs ctx v
+
+/-- **PROVEN**: #3054 only removes collapses: an edge is still collapsed only when the
+ancestor walk finds no reader, so every theorem about `ancestorsRead` carries over. -/
+theorem collapses_imp_unread (refs : IR → Var → Bool) (ctx : Ctx) (v : Var) (nt ns : Nat)
+    (h : collapses refs ctx v nt ns = true) : ancestorsRead refs ctx v = false := by
+  simp only [collapses, Bool.and_eq_true, Bool.not_eq_true'] at h; exact h.2
+
+/-- **PROVEN**: an untyped or single-type edge collapses exactly as before #3054. -/
+theorem collapses_le_one_type (refs : IR → Var → Bool) (ctx : Ctx) (v : Var) (nt ns : Nat)
+    (hn : nt ≤ 1) : collapses refs ctx v nt ns = !ancestorsRead refs ctx v := by
+  rcases Nat.le_one_iff_eq_zero_or_eq_one.1 hn with rfl | rfl <;> simp [collapses, collapseFlag]
+
+/-- **PROVEN**: a hop over several types among three or more siblings is never collapsed
+(its types cannot be told apart at run time). -/
+theorem multi_type_many_siblings_emits (refs : IR → Var → Bool) (ctx : Ctx) (v : Var)
+    (nt ns : Nat) (hn : 2 ≤ nt) (hs : 2 < ns) : collapses refs ctx v nt ns = false := by
+  obtain ⟨k, rfl⟩ : ∃ k, nt = k + 2 := ⟨nt - 2, by omega⟩
+  simp [collapses, collapseFlag, hs]
+
+/-- The untyped `r` of `main_misses_call_sibling` still collapses after #3054 (bug 7 open). -/
+theorem main_misses_call_sibling_collapses : collapses refsNew callCtx r 0 0 = true := by
+  rw [collapses_le_one_type _ _ _ _ _ (by decide), main_misses_call_sibling.1]; rfl
+
+/-- `starts_plan`: is the child at position `pos` of `parent` the root of a plan of its own? -/
+def startsPlan : IR → Nat → Bool
+  | .union, _ | .nestedPlans, _ => true
+  | .apply, pos | .semiApply, pos | .antiSemiApply, pos | .orApplyMultiplexer, pos => decide (0 < pos)
+  | _, _ => false
+
+/-- **PROVEN**: a plan starts below a `Union` or `NestedPlans`, and below every child of an
+apply but the first (the one feeding it). -/
+theorem startsPlan_spec (ir : IR) (pos : Nat) :
+    startsPlan ir pos = true ↔
+      (ir = .union ∨ ir = .nestedPlans) ∨
+      ((ir = .apply ∨ ir = .semiApply ∨ ir = .antiSemiApply ∨ ir = .orApplyMultiplexer) ∧
+        0 < pos) := by
+  cases ir <;> simp [startsPlan]
+
+/-- `branch_root`: the ancestors of the operator, innermost first, each as the parent and
+the position of the child the walk comes from (`sibling_idx`). The result is the number of
+steps the `while let` loop climbs before `starts_plan` breaks it or the root is reached. -/
+def branchDepth : List (IR × Nat) → Nat
+  | [] => 0
+  | (p, pos) :: fs => if startsPlan p pos then 0 else branchDepth fs + 1
+
+/-- **PROVEN**: `branch_root` climbs over exactly the parents that do not start a plan:
+none of the frames it crosses starts one, and it stops either at the plan's root or at a
+frame that does. -/
+theorem branchDepth_spec :
+    ∀ fs : List (IR × Nat),
+      (∀ f ∈ fs.take (branchDepth fs), startsPlan f.1 f.2 = false) ∧
+      (branchDepth fs = fs.length ∨
+        ∃ f, fs[branchDepth fs]? = some f ∧ startsPlan f.1 f.2 = true)
+  | [] => by simp [branchDepth]
+  | (p, pos) :: fs => by
+    obtain ⟨ih1, ih2⟩ := branchDepth_spec fs
+    by_cases h : startsPlan p pos = true
+    · simp [branchDepth, h]
+    · simp only [Bool.not_eq_true] at h
+      simp only [branchDepth, h, Bool.false_eq_true, ite_false, List.take_succ_cons,
+        List.mem_cons, List.length_cons, List.getElem?_cons_succ]
+      refine ⟨?_, ?_⟩
+      · rintro f (rfl | hf)
+        · exact h
+        · exact ih1 f hf
+      · rcases ih2 with h2 | h2
+        · exact Or.inl (by omega)
+        · exact Or.inr h2
+
 /-! ## `references::unread_by_ancestors` (#3468)
 
 The shared walk of `reduce_expand_into` / `reduce_var_len_path` / `reduce_bound_edge`: recursion
@@ -218,5 +310,52 @@ theorem mem_unreadByAncestors (aliasOf : IR → Option Var) (refs : IR → Var �
   apply and_congr_right; intro _
   unfold unreadAt
   cases aliasOf q.2 <;> simp
+
+/-- The `alias_of` closure `reduce_expand_into` passes to `unread_by_ancestors` since #3054:
+`edge ir` is `(alias, types.len(), sibling_edges.len())` of an emitting `ExpandInto` /
+`CondTraverse` (`none` for any other operator); a multi-type hop among three or more
+siblings is no candidate. -/
+def expandIntoAlias (edge : IR → Option (Var × Nat × Nat)) (ir : IR) : Option Var :=
+  match edge ir with
+  | some (v, nt, ns) => if nt > 1 && ns > 2 then none else some v
+  | none => none
+
+/-- **PROVEN**: the operators `reduce_expand_into` collapses (the `unread` list it sets
+`emit_relationship = false` on) are exactly the emitting traverses for which `collapses`
+holds: the type guard lets them through and no ancestor reads the edge. -/
+theorem mem_reduceExpandInto (edge : IR → Option (Var × Nat × Nat)) (refs : IR → Var → Bool)
+    (ctx : Ctx) (p : Plan) (q : Ctx × IR) :
+    q ∈ unreadByAncestors (expandIntoAlias edge) refs ctx p ↔
+      q ∈ positions ctx p ∧
+        ∃ v nt ns, edge q.2 = some (v, nt, ns) ∧ collapses refs q.1 v nt ns = true := by
+  rw [mem_unreadByAncestors]
+  apply and_congr_right; intro _
+  unfold expandIntoAlias
+  cases edge q.2 with
+  | none => simp
+  | some t =>
+    obtain ⟨v, nt, ns⟩ := t
+    have hg : (collapseFlag nt ns).isSome = !(decide (nt > 1) && decide (ns > 2)) := by
+      unfold collapseFlag
+      match nt with
+      | 0 => simp
+      | 1 => simp
+      | k + 2 => by_cases h : ns > 2 <;> simp [h]
+    by_cases hc : nt > 1 ∧ ns > 2
+    · have hf : (collapseFlag nt ns).isSome = false := by simp [hg, hc.1, hc.2]
+      simp [collapses, hf, hc.1, hc.2]
+    · have hf : (collapseFlag nt ns).isSome = true := by
+        rw [hg]; by_cases h1 : nt > 1 <;> simp_all <;> omega
+      have hi : (if (decide (nt > 1) && decide (ns > 2)) = true then none else some v) =
+          some v := by
+        by_cases h1 : nt > 1 <;> simp_all <;> omega
+      dsimp only
+      rw [hi]
+      constructor
+      · rintro ⟨w, h, hr⟩; cases h; exact ⟨_, nt, ns, rfl, by simp [collapses, hf, hr]⟩
+      · rintro ⟨w, a, b, h, hr⟩
+        cases h
+        simp only [collapses, Bool.and_eq_true, Bool.not_eq_true'] at hr
+        exact ⟨_, rfl, hr.2⟩
 
 end Falkor.Opt.Refs
