@@ -20,11 +20,10 @@
 //!             output rows with node IDs
 //! ```
 
+use arcstr::ArcStr;
 use std::sync::Arc;
 
 use crate::graph::graph::NodeId;
-#[cfg(feature = "index-falkordb")]
-use crate::index::falkordb::unsupported_by_native_index;
 use crate::index::indexer::IndexQuery;
 use crate::parser::ast::{QueryExpr, QueryNode, Variable};
 use crate::planner::IR;
@@ -41,13 +40,13 @@ use super::batched_result_emitter::{BatchedResultEmitter, RowIter};
 pub struct NodeByIndexScanOp<'a> {
     pub(crate) runtime: &'a Runtime<'a>,
     pub(crate) child: Box<BatchOp<'a>>,
-    node_pattern: &'a QueryNode<Arc<String>, Variable>,
-    index: &'a Arc<String>,
+    node_pattern: &'a QueryNode<ArcStr, Variable>,
+    index: &'a ArcStr,
     query: &'a IndexQuery<QueryExpr<Variable>>,
     /// Additional labels (beyond the index's primary label) that must be
     /// verified post-hoc, since the index only filters on the primary. Computed
     /// once; folded into each row's iterator as a `filter`.
-    extra_labels: Option<Vec<Arc<String>>>,
+    extra_labels: Option<Vec<ArcStr>>,
     /// Holds the parent batch being expanded and the per-row node iterators, and
     /// performs the shared pack-and-gather emit.
     emitter: BatchedResultEmitter<'a, NodeId>,
@@ -58,8 +57,8 @@ impl<'a> NodeByIndexScanOp<'a> {
     pub fn new(
         runtime: &'a Runtime<'a>,
         child: Box<BatchOp<'a>>,
-        node_pattern: &'a QueryNode<Arc<String>, Variable>,
-        index: &'a Arc<String>,
+        node_pattern: &'a QueryNode<ArcStr, Variable>,
+        index: &'a ArcStr,
         query: &'a IndexQuery<QueryExpr<Variable>>,
         idx: NodeIdx<Dyn<IR>>,
         // Kept in the signature, unused for now: see the emitter below.
@@ -224,13 +223,23 @@ impl<'a> NodeByIndexScanOp<'a> {
                     // attribute by construction, and RediSearch builds the same union from either
                     // shape (`build_query_node`). Only the members kept here reach the index.
                     Value::List(items) => {
+                        // The native index also holds points (its geo kind). Dropping one here
+                        // would lose the rows holding it: the retained filter can only remove
+                        // rows, never add them back.
                         let keep = |v: &Value| {
                             matches!(
                                 v,
                                 Value::Int(_) | Value::Float(_) | Value::String(_) | Value::Bool(_)
-                            )
+                            ) || matches!(v, Value::Point(_))
                         };
-                        let items = if items.iter().all(keep) {
+                        // A member no kind holds (a date, a map) keeps the list
+                        // whole: `can_utilize_index` then sends the query to a scan, whose retained
+                        // filter checks every member. Dropping it would lose the rows holding it,
+                        // which the filter cannot add back. A `NULL` member matches nothing, and
+                        // is dropped only when the rest of the list is servable.
+                        let unservable =
+                            items.iter().any(|v| !keep(v) && !matches!(v, Value::Null));
+                        let items = if unservable || items.iter().all(keep) {
                             items
                         } else {
                             Arc::new(items.iter().filter(|v| keep(v)).cloned().collect())
@@ -259,8 +268,8 @@ impl<'a> NodeByIndexScanOp<'a> {
                 Value::Float(_)
                 | Value::String(_)
                 | Value::Bool(_)
-                | Value::Point(_)
-                | Value::Null => true,
+                | Value::Null
+                | Value::Point(_) => true,
                 _ => false, // List, Map, Node, Relationship, Path, etc.
             }
         }
@@ -291,7 +300,13 @@ impl<'a> NodeByIndexScanOp<'a> {
                     Value::Int(_) | Value::Float(_) | Value::String(_) | Value::Bool(_)
                 )
             }
-            _ => true,
+            // A centre that is not a point, or a radius that is not a number (`NULL` included),
+            // selects nothing, but a property `distance()` rejects must still raise its type
+            // error, so it takes the checked scan like any other shape the index declines.
+            IndexQuery::Point { point, radius, .. } => {
+                matches!(point, Value::Point(_))
+                    && matches!(radius, Value::Int(_) | Value::Float(_))
+            }
         }
     }
 }
@@ -311,61 +326,54 @@ impl<'a> Iterator for NodeByIndexScanOp<'a> {
                 let view = BatchRow::new(b, row);
                 let q = Self::evaluate_index_query(self.runtime, self.query, &view)?;
 
-                // Check if the index can satisfy this query. `None` here means "scan instead":
-                // the predicate is not index-shaped (e.g. non-indexable value types), which the
-                // planner keeps a filter for. That is not a capability gap, so it may not error
-                // even under the no-fallback flag.
-                let indexed: Option<Box<dyn Iterator<Item = NodeId>>> =
+                // What the index answers: its rows, or `None` for a scan that checks the
+                // predicate itself. That covers a value of a type no index lookup answers exactly
+                // (a date, an integer past 2^53), which the planner keeps a filter for only when
+                // it can see it coming, not when a constant folds to one (#2958), and a shape the
+                // native index declines (one spanning attributes it cannot combine, or an
+                // attribute with no column in this version), whose filter the planner dropped.
+                let g = self.runtime.graph();
+                let served: Option<Box<dyn Iterator<Item = NodeId>>> =
                     if Self::can_utilize_index(&q) {
-                        let g = self.runtime.graph();
-                        // Under `index-falkordb` the native index is the ONLY index: a predicate
-                        // it cannot serve is an error, not a quiet detour to RediSearch. Falling
-                        // back would hide every unimplemented kind behind correct-looking
-                        // results, which is exactly what the xfail ledger exists to prevent — a
-                        // gap has to be visible to be closed. The message names the predicate so
-                        // the failure is diagnosable rather than a bare "no rows".
-                        #[cfg(feature = "index-falkordb")]
-                        let it: Option<Box<dyn Iterator<Item = NodeId>>> = match g
-                            .query_index_numeric_nodes(self.index, &q)
-                        {
+                        match g.query_index_nodes(self.index, &q) {
                             Some(Ok(rows)) => Some(Box::new(rows)),
-                            // The column exists and will serve this once its build reaches
-                            // every entity. Until then scan the label for what it will answer:
-                            // the planner dropped the predicate it handed this op, so the scan
-                            // must check it itself.
+                            // The column exists and will serve this once its build reaches every
+                            // entity. Until then scan the label for what it will answer: the planner
+                            // dropped the predicate it handed this op, so the scan must check it
+                            // itself.
                             Some(Err(scan_filter)) => {
                                 let runtime = self.runtime;
-                                // Resolved once per scan. No node holds a name the graph has
-                                // never seen.
-                                let nodes: Box<dyn Iterator<Item = NodeId>> = match g
-                                    .get_node_attribute_id(scan_filter.attribute())
-                                {
-                                    Some(attr) => {
-                                        let attr = attr as u16;
-                                        Box::new(g.get_nodes(&self.node_pattern.labels, 0).filter(
-                                            move |&id| {
-                                                runtime.graph().node_matches(id, attr, &scan_filter)
-                                            },
-                                        ))
-                                    }
-                                    None => Box::new(std::iter::empty()),
-                                };
-                                Some(nodes)
+                                // Resolved once per scan. No node holds a name the graph has never
+                                // seen.
+                                Some(
+                                    match scan_filter.resolve(|attr| {
+                                        g.get_node_attribute_id(attr).map(|attr| attr as u16)
+                                    }) {
+                                        Some(scan_filter) => Box::new(
+                                            g.get_nodes(&self.node_pattern.labels, 0).filter(
+                                                move |&id| {
+                                                    runtime.graph().node_matches(id, &scan_filter)
+                                                },
+                                            ),
+                                        ),
+                                        None => Box::new(std::iter::empty()),
+                                    },
+                                )
                             }
-                            None => {
-                                return Err(unsupported_by_native_index("node", self.index, &q));
-                            }
-                        };
-                        #[cfg(not(feature = "index-falkordb"))]
-                        let it: Option<Box<dyn Iterator<Item = NodeId>>> =
-                            Some(Box::new(g.get_indexed_nodes(self.index, q)));
-                        it
+                            None => None,
+                        }
                     } else {
                         None
                     };
-                let base: Box<dyn Iterator<Item = NodeId>> = match indexed {
-                    Some(it) => it,
-                    None => Box::new(self.runtime.graph().get_nodes(&self.node_pattern.labels, 0)),
+                let base: Box<dyn Iterator<Item = NodeId>> = if let Some(rows) = served {
+                    rows
+                } else {
+                    let runtime = self.runtime;
+                    let attrs = runtime.resolve_node_query_attrs(&q);
+                    Box::new(
+                        g.get_nodes(&self.node_pattern.labels, 0)
+                            .filter(move |&id| runtime.node_holds(id, &q, &attrs)),
+                    )
                 };
                 let iter: Box<dyn Iterator<Item = NodeId> + 'a> = match &self.extra_labels {
                     Some(extra) => {
@@ -395,8 +403,8 @@ impl<'a> Iterator for NodeByIndexScanOp<'a> {
 mod tests {
     use super::*;
 
-    fn key() -> Arc<String> {
-        Arc::new("v".to_string())
+    fn key() -> ArcStr {
+        ArcStr::from("v")
     }
 
     fn in_list(values: &[Value]) -> IndexQuery<Value> {
@@ -427,10 +435,7 @@ mod tests {
         let lossy = Value::Int(9_007_199_254_740_993);
         let cases: [(&[Value], bool); 5] = [
             (&[Value::Int(1), Value::Float(2.5), Value::Bool(true)], true),
-            (
-                &[Value::Int(1), Value::String(Arc::new("a".to_string()))],
-                true,
-            ),
+            (&[Value::Int(1), Value::String(ArcStr::from("a"))], true),
             (&[], false),
             (&[Value::Int(1), lossy.clone()], false),
             (&[lossy], false),

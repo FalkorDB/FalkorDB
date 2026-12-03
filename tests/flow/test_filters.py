@@ -262,3 +262,179 @@ class testFilters():
             "MATCH (n:K) RETURN head([CASE n.missing WHEN null THEN 'matched' ELSE 'else' END]) AS v")
         self.env.assertEqual(columnar.result_set, per_row.result_set)
         self.env.assertEqual(columnar.result_set, [['else']] * 5)
+
+    def test10_subscript_as_predicate(self):
+        # a subscript returns whatever the element is, so it is accepted as a
+        # predicate and its type is checked at runtime, as in C
+        # https://github.com/FalkorDB/FalkorDB/issues/3261
+        g = self.db.select_graph("subscript_predicate")
+        g.query("CREATE (:N {flags: [true, false]}), (:N {flags: [false]}), (:N)")
+
+        for query, expected in [
+            ("MATCH (n:N) WHERE n.flags[0] RETURN count(n)", [[1]]),
+            ("MATCH (n:N) WHERE NOT n.flags[0] RETURN count(n)", [[1]]),
+            ("WITH [true] AS l WHERE true AND l[0] RETURN 1", [[1]]),
+            ("WITH {a: true} AS m WHERE m['a'] RETURN 1", [[1]]),
+            ("WITH [null] AS l WHERE l[0] RETURN count(*)", [[0]]),
+        ]:
+            self.env.assertEqual(g.query(query).result_set, expected, depth=1)
+
+        for query, error in [
+            # a non-boolean element is a runtime type error
+            ("WITH [1] AS l WHERE l[0] RETURN 1",
+             "Type mismatch: expected Boolean but was Integer"),
+            # a comprehension's predicate is checked the same way, not skipped
+            ("WITH [[1]] AS lists RETURN [l IN lists WHERE l[0] | l]",
+             "Type mismatch: expected Boolean but was Integer"),
+            # a slice is always a list, never a predicate
+            ("WITH [true] AS l WHERE l[0..1] RETURN 1",
+             "Expected boolean predicate"),
+        ]:
+            try:
+                g.query(query)
+                self.env.assertTrue(False, depth=1)
+            except redis.ResponseError as e:
+                self.env.assertContains(error, str(e), depth=1)
+
+    def test11_filter_after_with_keeps_its_own_variables(self):
+        # Variable ids restart after a WITH, so a variable of the new scope
+        # can share its id with one hidden below the WITH. That one must not
+        # count as bound: the filter on `m` was pushed below the traverse
+        # that binds `m` and dropped every row (#2557).
+        g = self.db.select_graph("filter_after_with")
+        g.query("""CREATE (p:Person {id:1}), (f:Person {id:2}), (p)-[:KNOWS]->(f),
+                          (m1:Post {id:10}), (m2:Post {id:11}),
+                          (m1)-[:HAS_CREATOR]->(f), (m2)-[:HAS_CREATOR]->(f)""")
+
+        for pred, expected in [("m.id < 999", 2), ("m.id = 10", 1),
+                               ("999 > m.id", 2), ("m.id <> 5", 2)]:
+            res = g.query(f"""MATCH (root:Person {{id:1}})-[:KNOWS]-(friend:Person)
+                              WITH collect(friend) AS friends
+                              UNWIND friends AS f
+                              MATCH (f)<-[:HAS_CREATOR]-(m:Post)
+                              WHERE {pred}
+                              RETURN count(m)""")
+            self.env.assertEqual(res.result_set, [[expected]], depth=1)
+
+        # The same collision through an Apply: the WHERE of an OPTIONAL MATCH
+        # after an aggregating WITH must stay above the traverse binding `r`.
+        g.query("CREATE (:Rule {status:'revoked'})-[:SCOPED_TO]->(:Person {id:3})")
+        res = g.query("""MATCH (p:Person {id:3})
+                         OPTIONAL MATCH (r0:Rule)-[:SCOPED_TO]->(p)
+                         WITH p, count(r0) AS n
+                         OPTIONAL MATCH (r:Rule)-[:SCOPED_TO]->(p)
+                         WHERE r.status = 'revoked'
+                         RETURN n, r.status""")
+        self.env.assertEqual(res.result_set, [[1, 'revoked']])
+
+    def test11_optional_match_degrees_across_with(self):
+        # Outer-join aggregations chained through WITH reuse variable ids
+        # (u, v, du, ... restart after every WITH), so a filter of a later
+        # OPTIONAL MATCH was pushed below the traverse binding its variable and
+        # the sums came out as -12 instead of 25 (#3371). Expected values are
+        # what C returns: central_sum - 3 * triangles = simple 4-node paths.
+        cases = [
+            ([(1, 2)], [[1, 2, 0, 0, 0]], 0, 0, 0),
+            ([(1, 2), (2, 3), (3, 4)],
+             [[1, 2, 0, 1, 0], [2, 3, 1, 1, 1], [3, 4, 1, 0, 0]], 1, 0, 1),
+            ([(1, 2), (1, 3), (2, 3)],
+             [[1, 2, 1, 1, 1], [1, 3, 1, 1, 1], [2, 3, 1, 1, 1]], 3, 1, 0),
+            ([(1, 2), (1, 3), (1, 4), (2, 3), (2, 4), (3, 4), (1, 5), (2, 6)],
+             [[1, 2, 3, 3, 9], [1, 3, 3, 2, 6], [1, 4, 3, 2, 6],
+              [1, 5, 3, 0, 0], [2, 3, 3, 2, 6], [2, 4, 3, 2, 6],
+              [2, 6, 3, 0, 0], [3, 4, 2, 2, 4]], 37, 4, 25),
+        ]
+        degrees = """MATCH (u:MT04)-[:E04]-(v:MT04) WHERE u.id<v.id
+                     OPTIONAL MATCH (u)-[ru:E04]-(nu:MT04) WHERE nu<>v
+                     WITH u,v,count(ru) AS du
+                     OPTIONAL MATCH (v)-[rv:E04]-(nv:MT04) WHERE nv<>u
+                     WITH u,v,du,count(rv) AS dv """
+        for i, (edges, per_edge, central, triangles, paths) in enumerate(cases):
+            g = self.db.select_graph(f"degrees_across_with_{i}")
+            nodes = sorted({n for e in edges for n in e})
+            pattern = [f"(v{n}:MT04 {{id: {n}}})" for n in nodes]
+            pattern += [f"(v{a})-[:E04]->(v{b})" for a, b in edges]
+            g.query("CREATE " + ", ".join(pattern))
+
+            res = g.query(degrees + "RETURN u.id,v.id,du,dv,du*dv ORDER BY u.id,v.id")
+            self.env.assertEqual(res.result_set, per_edge, depth=1)
+
+            res = g.query(degrees + """WITH sum(du*dv) AS central_sum
+                OPTIONAL MATCH p=(a:MT04)-[:E04]-(b:MT04)-[:E04]-(c:MT04)-[:E04]-(a)
+                WHERE a.id<b.id AND b.id<c.id
+                WITH central_sum, count(p) AS triangles
+                RETURN central_sum, triangles, central_sum-3*triangles""")
+            self.env.assertEqual(res.result_set, [[central, triangles, paths]], depth=1)
+
+    def test12_filter_after_unwind_stays_above_the_unwind(self):
+        # `x` (bound by the UNWIND) shared an id with a variable inside the
+        # CALL {} body below it, so `WHERE x = 2` was pushed below the UNWIND
+        # and rejected every row. C returns 2.
+        g = self.db.select_graph("filter_above_unwind")
+        g.query("CREATE (:A), (:A)")
+        res = g.query("""CALL { CREATE () } UNWIND [1, 2] AS x
+                         MATCH (n:A) WHERE x = 2 RETURN count(*)""")
+        self.env.assertEqual(res.result_set, [[2]])
+
+    def test13_filter_after_hidden_scope_variables(self):
+        # What a plan subtree binds is what leaves its `WITH` / existence
+        # check, not the variables hidden below them: the copy a WITH keeps
+        # for its ORDER BY is reported under its output variable, and the
+        # branch of a pattern predicate under a SemiApply is not reported at
+        # all. Ids restart per scope, so a hidden one must not pass for the
+        # variable a later MATCH reuses it for (#2557).
+        g = self.db.select_graph("filter_after_hidden_scope")
+        g.query("""CREATE (a:A {w:1, p:1}), (b:B {p:1, w:2}), (a)-[:R]->(b),
+                          (b)-[:R]->(:C {p:1}), (:D {p:1})""")
+        for q, expected in [
+            ("""MATCH (a:A)-[:R]->(b) WITH a.w AS w ORDER BY b.w, a.p
+                MATCH (x)-[:R]->(y) WHERE y.p = 1 AND x.p = 1 RETURN count(*)""", 2),
+            ("""MATCH (a) WHERE (a)-[:R]->(:B) WITH a.p AS p ORDER BY a.w
+                MATCH (m)-[:R]->(n) WHERE n.p = 1 RETURN count(*)""", 2),
+            ("""MATCH (a) WHERE NOT (a)-[:R]->() OR (a)-[:R]->(:B)
+                WITH a.p AS p ORDER BY a.w
+                MATCH (m)-[:R]->(n) WHERE n.p = 1 RETURN count(*)""", 6),
+            ("""MATCH (a) WHERE (a)-[:R]->(:B) WITH a.p AS p, count(*) AS c ORDER BY p
+                MATCH (m)-[:R]->(n) WHERE n.p = 1 RETURN count(*)""", 2),
+        ]:
+            res = g.query(q)
+            self.env.assertEqual(res.result_set, [[expected]], depth=1)
+
+    def test14_literal_maps_and_lists_in_a_filter(self):
+        # A map or list literal that reads nothing from the row is built once
+        # per batch, and a function over it is called once. That must not
+        # change an answer: a literal is the parameter it could have been, a
+        # literal that reads the row stays per row, and `rand()` inside one is
+        # still drawn per row.
+        g = self.db.select_graph("filter_literal_maps")
+        g.query("""UNWIND range(1, 1000) AS i
+                   CREATE (:N {v: i, loc: point({latitude: i / 100.0, longitude: 0})})""")
+        pairs = [
+            ("MATCH (n:N) WHERE distance(n.loc, point({latitude: 5, longitude: 0})) < 100000 RETURN count(n)",
+             "MATCH (n:N) WHERE distance(n.loc, point($c)) < 100000 RETURN count(n)"),
+            # `-0.5` is an operator over a constant, and so is the CASE
+            ("MATCH (n:N) WHERE distance(n.loc, point({latitude: CASE WHEN 1 > 0 THEN 5 ELSE 6 END, "
+             "longitude: -0.5})) < 100000 RETURN count(n)",
+             "MATCH (n:N) WHERE distance(n.loc, point($c2)) < 100000 RETURN count(n)"),
+            ("MATCH (n:N) WHERE n.v IN [1, 2, 3 + 4, toInteger('500')] RETURN count(n)",
+             "MATCH (n:N) WHERE n.v IN $l RETURN count(n)"),
+            ("MATCH (n:N) WHERE size(keys({a: 1, b: [2, 3]})) + n.v > 998 RETURN count(n)",
+             "MATCH (n:N) WHERE $two + n.v > 998 RETURN count(n)"),
+        ]
+        params = {"c": {"latitude": 5, "longitude": 0}, "c2": {"latitude": 5, "longitude": -0.5},
+                  "l": [1, 2, 7, 500], "two": 2}
+        for literal, param in pairs:
+            want = g.query(param, params).result_set
+            self.env.assertGreater(want[0][0], 0, message=param)
+            self.env.assertEqual(g.query(literal).result_set, want, message=literal)
+
+        # reads the row: per row
+        res = g.query("MATCH (n:N) WHERE {a: n.v}.a > 500 AND [n.v][0] <= 600 RETURN count(n)")
+        self.env.assertEqual(res.result_set, [[100]])
+        # rand() is per row, inside a literal too: a single draw would keep
+        # all 1000 rows or none
+        for q in ["MATCH (n:N) WHERE {r: rand()}.r < 0.5 RETURN count(n)",
+                  "MATCH (n:N) WHERE [rand()][0] < 0.5 RETURN count(n)"]:
+            count = g.query(q).result_set[0][0]
+            self.env.assertTrue(0 < count < 1000, message=f"{q}: {count}")
+        g.delete()

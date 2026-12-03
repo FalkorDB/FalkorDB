@@ -19,38 +19,30 @@
 //! `ir_references_variable` inspects `ValueHashJoin` keys — the only new path
 //! consumer `replace_cartesian_with_hash_join` can introduce in between.
 
-use orx_tree::{Bfs, DynTree, NodeRef};
-
 use super::super::IR;
-use super::references::ir_references_variable;
+use orx_tree::NodeRef;
 
-pub(super) fn reduce_var_len_path(plan: &mut DynTree<IR>) {
-    let indices: Vec<_> = plan.root().indices::<Bfs>().collect();
-    for idx in indices {
-        let (alias_id, alias_scope_id) = match plan.node(idx).data() {
-            IR::CondVarLenTraverse {
-                emit_path: true,
-                relationship,
-                ..
-            } => (relationship.alias.id, relationship.alias.scope_id),
-            _ => continue,
-        };
+use super::Optimizer;
 
-        // Walk ancestors to check if the path alias is referenced.
-        let mut referenced = false;
-        let mut cur = idx;
-        while let Some(parent) = plan.node(cur).parent() {
-            if ir_references_variable(parent.data(), alias_id, alias_scope_id) {
-                referenced = true;
-                break;
+impl Optimizer {
+    pub(super) fn reduce_var_len_path(&mut self) {
+        let mut unread = Vec::new();
+        self.unread_by_ancestors(
+            self.plan.root().idx(),
+            &|ir| match ir {
+                IR::CondVarLenTraverse {
+                    emit_path: true,
+                    relationship,
+                    ..
+                } => Some(relationship.alias.key()),
+                _ => None,
+            },
+            &mut unread,
+        );
+        for idx in unread {
+            if let IR::CondVarLenTraverse { emit_path, .. } = self.plan.node_mut(idx).data_mut() {
+                *emit_path = false;
             }
-            cur = parent.idx();
-        }
-
-        if !referenced
-            && let IR::CondVarLenTraverse { emit_path, .. } = plan.node_mut(idx).data_mut()
-        {
-            *emit_path = false;
         }
     }
 }
@@ -59,9 +51,7 @@ pub(super) fn reduce_var_len_path(plan: &mut DynTree<IR>) {
 mod tests {
     use orx_tree::{Bfs, DynTree, NodeRef};
 
-    use super::super::absorb_edge_filters_into_vlt::absorb_edge_filters_into_vlt;
-    use super::super::replace_cartesian_with_hash_join::replace_cartesian_with_hash_join;
-    use super::reduce_var_len_path;
+    use super::super::Optimizer;
     use crate::parser::cypher::Parser;
     use crate::planner::{IR, Planner, binder::Binder};
 
@@ -75,13 +65,12 @@ mod tests {
         parser.parse_parameters().expect("parse parameters");
         let raw = parser.parse().expect("parse");
         let (ir, scope_vars) = Binder::default().bind(raw).expect("bind");
-        let mut plan = Planner::new(scope_vars).plan(ir);
-
-        reduce_var_len_path(&mut plan);
-        replace_cartesian_with_hash_join(&mut plan);
-        absorb_edge_filters_into_vlt(&mut plan);
-        reduce_var_len_path(&mut plan);
-        plan
+        let mut optimizer = Optimizer::new(Planner::new(scope_vars).plan(ir));
+        optimizer.reduce_var_len_path();
+        optimizer.replace_cartesian_with_hash_join();
+        optimizer.absorb_edge_filters_into_vlt();
+        optimizer.reduce_var_len_path();
+        optimizer.plan
     }
 
     fn emit_paths(plan: &DynTree<IR>) -> Vec<bool> {

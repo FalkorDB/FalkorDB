@@ -174,7 +174,7 @@ fn first_doc_matches_reference_across_configs() {
     assert_first_doc_matches(&CowBTree::<4, 4, 8>::new(), &BTreeSet::new());
     let mut one = CowBTree::<4, 4, 4>::new();
     one.insert(7, 42);
-    assert_first_doc_matches(&one, &[(7u64, 42u64)].into_iter().collect());
+    assert_first_doc_matches(&one, &std::iter::once((7u64, 42u64)).collect());
 
     // Small fan-out => deep trees with many leaf/branch boundaries; heavy key
     // collisions => multi-doc keys; docs strictly > 0 to exercise the case where
@@ -346,16 +346,21 @@ fn snapshot_is_isolated_from_a_concurrent_writer() {
 
     let done = Arc::new(AtomicBool::new(false));
     let done_reader = Arc::clone(&done);
+    // Set once the reader has read the snapshot whole. The writer waits for it: on a loaded machine
+    // the reader thread could otherwise first run after the writer had finished, and test nothing.
+    let reading = Arc::new(AtomicBool::new(false));
+    let reading_reader = Arc::clone(&reading);
     let reader = thread::spawn(move || {
         // Re-read the whole snapshot for as long as the writer is mutating; it must never change.
         let mut reads = 0u64;
-        while !done_reader.load(Ordering::Relaxed) {
+        while reads == 0 || !done_reader.load(Ordering::Relaxed) {
             assert_eq!(
                 snapshot.range(0, u64::MAX).collect::<Vec<_>>(),
                 expected,
                 "snapshot observed a concurrent writer's mutation"
             );
             reads += 1;
+            reading_reader.store(true, Ordering::Release);
         }
         assert_eq!(snapshot.range(0, u64::MAX).collect::<Vec<_>>(), expected);
         reads
@@ -365,6 +370,9 @@ fn snapshot_is_isolated_from_a_concurrent_writer() {
     // disjoint range. Each step path-copies through pages the snapshot still holds — exercising
     // copy-on-write path-copying against a live reader.
     let mut writer = base;
+    while !reading.load(Ordering::Acquire) {
+        std::hint::spin_loop();
+    }
     for i in 0..n {
         writer.remove(i, i);
     }
@@ -1292,7 +1300,7 @@ fn check_invariants<const L: usize, const B: usize, const DOC_BYTES: usize>(
     use super::node::Node;
     // Returns (subtree min (key,doc), subtree max (key,doc), depth, entry count).
     fn walk<const L: usize, const B: usize, const DOC_BYTES: usize>(
-        node: &Node<L, B, DOC_BYTES>,
+        node: &Node<Leaf<L, DOC_BYTES>, B>,
         is_root: bool,
         min_fill: bool,
     ) -> ((u64, u64), (u64, u64), usize, usize) {
@@ -1620,7 +1628,7 @@ fn insert_batch_handles_the_maximal_tuple() {
     );
 
     t.insert_batch(&[(u64::MAX, u64::MAX)]);
-    let mut expected = base.clone();
+    let mut expected = base;
     expected.push((u64::MAX, u64::MAX));
     assert_eq!(
         tree_pairs(&t),
