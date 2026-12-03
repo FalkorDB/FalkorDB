@@ -220,14 +220,14 @@ class testEffects_04_NothingSurvives(_EffectsBase):
 
     `CREATE (a:A {p:1}) DELETE a` leaves no entity behind, but registers `A`
     and `p` and hands out (then recycles) node id 0; `OPTIONAL MATCH (n:Nope)
-    SET n:L` registers `L` and touches nothing. Both used to ship no payload
-    at all: the commit only built one when `Pending::effects_count` was
-    non-zero, and that count includes cancelled entities but not the names a
-    write registers (`A`, `p`, `L`), so a write holding only schema additions
-    built nothing. The replica then refused the next payload's
-    `ADD_SCHEMA` (it would number the label differently) and was forced into
-    a full resync — or, for a cancelled edge attribute, silently kept a
-    shorter attribute dictionary than its primary.
+    SET n:L` registers `L` and touches nothing. Only the second used to ship
+    no payload: the commit built one only when `Pending::effects_count` was
+    non-zero, and that count includes cancelled entities (the first write
+    always shipped) but not the names a write registers (`L`), so a write
+    holding only schema additions built nothing. The replica then refused the
+    next payload's `ADD_SCHEMA` (it would number the label differently) and
+    was forced into a full resync. The cancelled writes stay as coverage of
+    what the commit now builds for them.
     """
 
     GRAPH_ID = "effects_nothing_survives"

@@ -75,13 +75,14 @@ class testAOFReplay():
 
     def test02_cancelled_write_survives_aof_replay(self):
         # A write whose every entity is created and deleted in the same query
-        # (`CREATE (a:A {p:1}) DELETE a`) still registers `A` and `p` and moves
-        # the node id space. `Pending::effects_count` does count the cancelled
-        # entity, but not the schema additions (`A`, `p`, and `L6` below), so a
-        # write holding only those put nothing in the AOF. The next write's
-        # payload then announced label `B` at id 1 to a replay that would
-        # assign it 0, the replay refused it, and a refused payload during AOF
-        # load shuts the server down.
+        # (`CREATE (a:A {p:1}) DELETE a`) registers `A` and `p` and moves the
+        # node id space; `Pending::effects_count` counts the cancelled node, so
+        # that write was always in the AOF. The write that put nothing there is
+        # the schema-only `OPTIONAL MATCH (n:Nope) SET n:L6`: it registers `L6`
+        # (label id 1) and touches no entity, so `effects_count` is 0. The next
+        # write's payload then announced label `B` at id 2 to a replay that had
+        # only seen `A` and would assign it 1, the replay refused it, and a
+        # refused payload during AOF load shuts the server down.
         self.conn.flushall()
         self.conn.config_set("appendonly", "no")
         self.conn.config_set("appendonly", "yes")
