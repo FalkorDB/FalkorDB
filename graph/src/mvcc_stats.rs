@@ -53,7 +53,7 @@ pub enum Event {
     /// version it replaced. Counted once for each of the two maps that changed, not per
     /// statement, and for DDL of any index kind.
     IndexDdlPublish,
-    /// A published version's new or rebuilt Fulltext or Vector index started its first
+    /// A published version's new or rebuilt Vector index started its first
     /// population, which only the publish may start.
     IndexPopulationStarted,
     /// A population batch found its index replaced or dropped since the population began, and

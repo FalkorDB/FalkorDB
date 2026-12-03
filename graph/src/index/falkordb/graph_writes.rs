@@ -38,6 +38,7 @@ use crate::runtime::value::Value;
 
 use super::falkordb_index::{BuildCursor, IndexColumn, IndexKey};
 use super::pending_writes::IndexChanges;
+use super::text;
 use super::tuples::EncodedTuples;
 use super::versioned::IndexId;
 
@@ -570,10 +571,20 @@ pub fn create_index(
     label: &ArcStr,
     attrs: &[ArcStr],
 ) {
-    if *index_type == IndexType::Range {
-        for attr in attrs {
-            g.falkordb_index.create_building(entity, label, attr);
+    match index_type {
+        IndexType::Range => {
+            for attr in attrs {
+                g.falkordb_index.create_building(entity, label, attr);
+            }
         }
+        IndexType::Fulltext => {
+            for attr in attrs {
+                let config = g.text_config(entity, label, attr);
+                g.falkordb_index
+                    .create_text_building(entity, label, attr, config);
+            }
+        }
+        IndexType::Vector => {}
     }
 }
 
@@ -622,6 +633,7 @@ pub(crate) fn entity_tuples(
     column: &IndexColumn,
     out: &mut EncodedTuples,
 ) {
+    let attr = &text::attribute_of(attr);
     match entity {
         EntityType::Node => {
             let (Some(label_id), Some(idx)) =
@@ -676,6 +688,15 @@ pub fn populate(
         if attr_fields.iter().any(|f| f.ty == IndexType::Range) {
             build_in_one_batch(g, entity, label, attr);
         }
+        if attr_fields.iter().any(|f| f.ty == IndexType::Fulltext) {
+            let config = g.text_config(entity, label, attr);
+            g.falkordb_index
+                .create_text_building(entity, label, attr, config);
+            let _ = g.indexer_prepare(
+                &IndexId::Column(entity, (label.clone(), text::column_attr(attr))),
+                usize::MAX,
+            );
+        }
     }
 }
 
@@ -713,6 +734,7 @@ pub(super) fn scan(
     entities: usize,
     column: &IndexColumn,
 ) -> (EncodedTuples, Option<BuildCursor>) {
+    let attr = &text::attribute_of(attr);
     let mut tuples = EncodedTuples::default();
     let next = match from {
         BuildCursor::Node(from) => {

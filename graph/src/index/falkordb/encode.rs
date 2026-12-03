@@ -68,6 +68,10 @@ pub enum KeyKind {
     TagArray,
     /// A point value: its Morton code on the geo grid.
     Geo,
+    /// A text column's posting key ([`text`](super::text)): a term with its frequencies, in a
+    /// string-keyed tree. Never in a Range column, so not in [`Self::ALL`], whose kinds are the
+    /// Range column's trees.
+    Text,
 }
 
 /// The key a value takes in one tree: a number's encoding, or a string itself.
@@ -80,7 +84,7 @@ pub enum ColumnKey {
 }
 
 impl KeyKind {
-    /// Every kind, in order.
+    /// Every kind a Range column has, in order.
     pub const ALL: [Self; 5] = [
         Self::Scalar,
         Self::Array,

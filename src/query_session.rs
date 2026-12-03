@@ -44,7 +44,7 @@
 //! indexes, which a write changes in place and readers query directly. Everything
 //! else a write changes — matrices, attributes, the native Range index — is in the
 //! private version it builds ([`QuerySession::write_version`]). So on a graph with
-//! no Fulltext or Vector index a write does not need to wait for the reads already
+//! no Vector index a write does not need to wait for the reads already
 //! running, nor hold new ones back: it becomes a concurrent writer, keeps the read
 //! lock it matched under, and publishes its version under the GIL alone. The GIL
 //! still orders every publish, so the version is checked there: if another writer
@@ -116,11 +116,11 @@ pub enum WriteAbort {
     /// again from the start.
     #[error("Write query aborted: the graph was written while this query was matching")]
     Stale,
-    /// A concurrent writer found the graph with a Fulltext or Vector index at its publish, which
+    /// A concurrent writer found the graph with a Vector index at its publish, which
     /// its version did not maintain: RediSearch's documents are not versioned, so such a graph
     /// is written only under the write lock. Nothing was published: the caller runs the write
     /// again, which takes the lock this time ([`QuerySession::upgrade_to_write`]).
-    #[error("Write query aborted: a Fulltext or Vector index was created while this query ran")]
+    #[error("Write query aborted: a Vector index was created while this query ran")]
     NeedsWriteLock,
     /// The version this write produced failed `Graph::validate`, so it was not
     /// published. An engine fault rather than a reason to retry.
@@ -259,7 +259,7 @@ impl QuerySession {
     }
 
     /// Let this session become a concurrent writer on its first mutation, if the
-    /// graph has no Fulltext or Vector index then (see the module docs).
+    /// graph has no Vector index then (see the module docs).
     ///
     /// For a write that runs on a worker thread and creates or drops no index: index
     /// DDL changes RediSearch's state, and a thread holding the GIL cannot let it go
@@ -426,7 +426,7 @@ impl QuerySession {
     ///
     /// `shared` is whether the caller is about to change state outside `fork`. When
     /// it is not, a session allowed to ([`Self::allow_concurrent_write`]) on a graph
-    /// with no Fulltext or Vector index becomes a concurrent writer instead, and
+    /// with no Vector index becomes a concurrent writer instead, and
     /// takes no lock at all: its version is checked when it is published.
     ///
     /// Refused before the lock is taken, the session is a reader again, so
@@ -453,7 +453,7 @@ impl QuerySession {
     /// Become a concurrent writer, or stay one: `true` if this session is one now.
     ///
     /// Only a reader allowed to ([`Self::allow_concurrent_write`]) becomes one, and
-    /// only while the graph has no Fulltext or Vector index. The index map is shared
+    /// only while the graph has no Vector index. The index map is shared
     /// by every version, so `fork` answers for the graph as it is now. It keeps the
     /// read lock it holds; the readers it shares the graph with keep theirs.
     fn become_concurrent_writer(
@@ -483,7 +483,7 @@ impl QuerySession {
     /// per-graph lock is held (#726). Under the GIL the write is authorized again,
     /// as an escalation would ([`authorize_write`]): the graph may have been deleted,
     /// or the instance paused or demoted, while it ran. Then it takes the read lock
-    /// back to reach the graph and checks the graph still has no Fulltext or Vector
+    /// back to reach the graph and checks the graph still has no Vector
     /// index, whose documents the write did not maintain ([`WriteAbort::NeedsWriteLock`]):
     /// a fork's own map is as of its fork, so only a look at the committed graph's map now
     /// can tell. `publish` does the rest — the stale check, the swap, WATCH and

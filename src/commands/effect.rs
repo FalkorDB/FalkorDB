@@ -115,7 +115,7 @@ fn apply_beside_readers(
 }
 
 /// Apply `buf` holding the write lock: a buffer that changes an index or a constraint, which
-/// every version shares, or any buffer on a graph with a Fulltext or Vector index, whose
+/// every version shares, or any buffer on a graph with a Vector index, whose
 /// documents RediSearch changes in place.
 fn apply_locked(
     graph: &Arc<RwLock<ThreadedGraph>>,

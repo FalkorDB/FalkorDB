@@ -11,6 +11,7 @@
 
 use arcstr::ArcStr;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use roaring::RoaringTreemap;
 use rustc_hash::FxHashSet;
@@ -27,6 +28,7 @@ use super::encode::{ColumnKey, KeyKind};
 use super::graph_writes;
 use super::pending_writes::{IndexWrite, PendingIndexWrites, last_write_wins};
 use super::range::{RangeIndex, Selection, attributes_of};
+use super::text::{self, TextConfig, TextIndex};
 use super::tuples::EncodedTuples;
 use super::versioned::{BuildState, IndexEntry, VersionedIndex};
 
@@ -42,10 +44,13 @@ pub type IndexKey = (ArcStr, ArcStr);
 /// `Box<dyn>`, no boxed iterators, and exhaustive matching forces every kind to
 /// be handled (an unimplemented kind fails loudly, never silently). A Range column
 /// ([`RangeIndex`]) holds the kinds of one attribute together, as a RediSearch Range field
-/// does: numeric and tag so far. More variants (Text, Vector) land with their kinds.
+/// does: numeric, tag and geo. A Text column ([`TextIndex`]) is a Fulltext field: the postings
+/// of one attribute. The two never share a key: a text column's attribute is namespaced
+/// ([`text::column_attr`]), so an attribute can have both.
 #[derive(Clone)]
 pub enum IndexColumn {
     Range(RangeIndex),
+    Text(TextIndex),
 }
 
 impl IndexColumn {
@@ -58,6 +63,11 @@ impl IndexColumn {
     ) {
         match self {
             Self::Range(idx) => idx.add(value, id),
+            Self::Text(idx) => {
+                let mut t = EncodedTuples::default();
+                idx.push_encoded(value, id, &mut t);
+                idx.add_encoded(&t);
+            }
         }
     }
 
@@ -69,6 +79,11 @@ impl IndexColumn {
     ) {
         match self {
             Self::Range(idx) => idx.remove(value, id),
+            Self::Text(idx) => {
+                let mut t = EncodedTuples::default();
+                idx.push_encoded(value, id, &mut t);
+                idx.remove_encoded(&t);
+            }
         }
     }
 
@@ -80,6 +95,13 @@ impl IndexColumn {
     ) {
         match self {
             Self::Range(idx) => idx.add_batch(entries, scratch),
+            Self::Text(idx) => {
+                scratch.clear();
+                for (value, id) in entries {
+                    idx.push_encoded(&value, id, scratch);
+                }
+                idx.add_encoded(scratch);
+            }
         }
     }
 
@@ -91,6 +113,13 @@ impl IndexColumn {
     ) {
         match self {
             Self::Range(idx) => idx.remove_batch(entries, scratch),
+            Self::Text(idx) => {
+                scratch.clear();
+                for (value, id) in entries {
+                    idx.push_encoded(&value, id, scratch);
+                }
+                idx.remove_encoded(scratch);
+            }
         }
     }
 
@@ -103,6 +132,7 @@ impl IndexColumn {
     ) -> Option<(KeyKind, ColumnKey)> {
         match self {
             Self::Range(idx) => idx.encode_value(value),
+            Self::Text(_) => None,
         }
     }
 
@@ -115,6 +145,7 @@ impl IndexColumn {
     ) {
         match self {
             Self::Range(idx) => idx.for_each_stored_key(value, emit),
+            Self::Text(idx) => idx.for_each_stored_key(value, emit),
         }
     }
 
@@ -129,6 +160,7 @@ impl IndexColumn {
     ) {
         match self {
             Self::Range(idx) => idx.push_encoded(value, id, out),
+            Self::Text(idx) => idx.push_encoded(value, id, out),
         }
     }
 
@@ -139,6 +171,7 @@ impl IndexColumn {
     ) {
         match self {
             Self::Range(idx) => idx.add_encoded(tuples),
+            Self::Text(idx) => idx.add_encoded(tuples),
         }
     }
 
@@ -149,6 +182,7 @@ impl IndexColumn {
     ) {
         match self {
             Self::Range(idx) => idx.remove_encoded(tuples),
+            Self::Text(idx) => idx.remove_encoded(tuples),
         }
     }
 
@@ -157,6 +191,7 @@ impl IndexColumn {
     pub fn is_empty(&self) -> bool {
         match self {
             Self::Range(idx) => idx.is_empty(),
+            Self::Text(idx) => idx.is_empty(),
         }
     }
 
@@ -170,6 +205,10 @@ impl IndexColumn {
     ) -> DocIter {
         match self {
             Self::Range(idx) => idx.rows_at(kind, key),
+            Self::Text(idx) => match key {
+                ColumnKey::Tag(key) => idx.rows_at(key),
+                ColumnKey::Encoded(_) => no_docs(),
+            },
         }
     }
 
@@ -181,6 +220,8 @@ impl IndexColumn {
     ) -> DocIter {
         match self {
             Self::Range(idx) => idx.lookup(selection),
+            // A Range selection never routes to a text column (their keys differ).
+            Self::Text(_) => no_docs(),
         }
     }
 
@@ -205,7 +246,7 @@ impl IndexColumn {
             return;
         }
         let (mut removes, mut adds) = (EncodedTuples::default(), EncodedTuples::default());
-        let attr = &key.1;
+        let attr = &text::attribute_of(&key.1);
         match entity {
             EntityType::Node => {
                 if let Some(idx) = from.get_node_attribute_id(attr) {
@@ -244,6 +285,11 @@ impl IndexColumn {
         self.remove_encoded(&mut removes);
         self.add_encoded(&mut adds);
     }
+}
+
+/// No docs.
+fn no_docs() -> DocIter {
+    DocIter::Set(std::collections::HashSet::new().into_iter())
 }
 
 /// The entities of `written` whose place in a column's build order, in `version`, is at or after
@@ -431,6 +477,7 @@ impl VersionedIndex for IndexColumn {
     fn memory_usage(&self) -> usize {
         match self {
             Self::Range(idx) => idx.memory_usage(),
+            Self::Text(idx) => idx.memory_usage(),
         }
     }
 }
@@ -606,6 +653,9 @@ pub struct FalkorDbIndex {
     edge_labels: HashMap<ArcStr, usize>,
     /// Indexes created in this version and those before it: the next one's generation.
     indexes_created: u64,
+    /// How many text columns there are, node and edge: a write stages for text columns only when
+    /// there is one.
+    text_columns: usize,
     /// Indexer batches published in this graph before this version, and this one if it is a
     /// batch's ([`Self::set_batches_published`]). It never falls and rises with every batch
     /// published, so between a version and a later published one with the same count, no batch
@@ -783,13 +833,96 @@ impl FalkorDbIndex {
     ) {
         self.indexes_created += 1;
         let generation = self.indexes_created;
+        let is_text = matches!(column, IndexColumn::Text(_));
         let replaced = self.columns_mut(entity).insert(
             (label.clone(), attr.clone()),
             IndexEntry::new(column, state, generation),
         );
         if replaced.is_none() {
             *self.labels_mut(entity).entry(label.clone()).or_default() += 1;
+            self.text_columns += usize::from(is_text);
         }
+    }
+
+    /// Create `attr`'s text column `Building`, replacing any there, for the background builder
+    /// to fill. Until it is `Ready` a query answers from what it holds so far, as RediSearch
+    /// answers while it populates.
+    pub fn create_text_building(
+        &mut self,
+        entity: EntityType,
+        label: &ArcStr,
+        attr: &ArcStr,
+        config: Arc<TextConfig>,
+    ) {
+        self.insert_column(
+            entity,
+            label,
+            &text::column_attr(attr),
+            IndexColumn::Text(TextIndex::new(config)),
+            BuildState::building(BuildCursor::new(entity)),
+        );
+    }
+
+    /// Drop `attr`'s text column.
+    pub fn drop_text_column(
+        &mut self,
+        entity: EntityType,
+        label: &ArcStr,
+        attr: &ArcStr,
+    ) {
+        self.drop_column(entity, label, &text::column_attr(attr));
+    }
+
+    /// Whether any text column exists.
+    #[must_use]
+    pub const fn has_text_columns(&self) -> bool {
+        self.text_columns > 0
+    }
+
+    /// The text columns of label (node) or type (edge) `label`, with the attributes they index.
+    #[must_use]
+    pub fn text_columns(
+        &self,
+        entity: EntityType,
+        label: &ArcStr,
+    ) -> Vec<(ArcStr, &TextIndex)> {
+        if self.text_columns == 0 || !self.label_indexed(entity, label) {
+            return Vec::new();
+        }
+        let mut cols: Vec<(ArcStr, &TextIndex)> = self
+            .columns(entity)
+            .iter()
+            .filter(|((l, _), _)| l == label)
+            .filter_map(|((_, attr), entry)| match &entry.index {
+                IndexColumn::Text(idx) => Some((text::attribute_of(attr), idx)),
+                IndexColumn::Range(_) => None,
+            })
+            .collect();
+        cols.sort_by(|a, b| a.0.cmp(&b.0));
+        cols
+    }
+
+    /// Run fulltext `query` (RediSearch syntax) over `label`'s text columns: `(doc, score)`
+    /// sorted by doc, or `None` when the label has no text column.
+    ///
+    /// # Errors
+    /// A query that does not parse.
+    #[must_use]
+    pub fn fulltext_search(
+        &self,
+        entity: EntityType,
+        label: &ArcStr,
+        query: &str,
+    ) -> Option<Result<text::query::Hits, String>> {
+        let cols = self.text_columns(entity, label);
+        if cols.is_empty() {
+            return None;
+        }
+        let columns: Vec<text::query::Column<'_>> = cols
+            .iter()
+            .map(|(attr, index)| text::query::Column { attr, index })
+            .collect();
+        Some(text::query::search(&columns, query))
     }
 
     /// Drop the column for `(entity, label, attr)` in `O(1)` — releases the tree `Arc`. DROP INDEX.
@@ -799,11 +932,11 @@ impl FalkorDbIndex {
         label: &ArcStr,
         attr: &ArcStr,
     ) {
-        if self
+        if let Some(removed) = self
             .columns_mut(entity)
             .remove(&(label.clone(), attr.clone()))
-            .is_some()
         {
+            self.text_columns -= usize::from(matches!(removed.index, IndexColumn::Text(_)));
             let labels = self.labels_mut(entity);
             if let Some(count) = labels.get_mut(label) {
                 *count -= 1;
@@ -840,10 +973,18 @@ impl FalkorDbIndex {
         label: &ArcStr,
         attrs: &[ArcStr],
     ) {
-        if *index_type == IndexType::Range {
-            for attr in attrs {
-                self.drop_column(entity, label, attr);
+        match index_type {
+            IndexType::Range => {
+                for attr in attrs {
+                    self.drop_column(entity, label, attr);
+                }
             }
+            IndexType::Fulltext => {
+                for attr in attrs {
+                    self.drop_text_column(entity, label, attr);
+                }
+            }
+            IndexType::Vector => {}
         }
     }
 
@@ -861,7 +1002,7 @@ impl FalkorDbIndex {
                 index: IndexColumn::Range(idx),
                 ..
             }) => Some(idx),
-            None => None,
+            _ => None,
         }
     }
 
@@ -880,7 +1021,7 @@ impl FalkorDbIndex {
                 index: IndexColumn::Range(idx),
                 ..
             }) => Some(idx),
-            None => None,
+            _ => None,
         }
     }
 

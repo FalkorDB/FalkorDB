@@ -124,7 +124,7 @@ fn apply_effects_with(
 }
 
 /// Whether `record` changes what every version of the graph shares rather than only the version
-/// it is applied to: the indexes (the indexer map, and RediSearch for a Fulltext or Vector one),
+/// it is applied to: the indexes (the indexer map, and RediSearch for a Vector one),
 /// and — kept with them, though the list is the version's own — the constraints.
 const fn changes_shared_state(record: &Record) -> bool {
     matches!(

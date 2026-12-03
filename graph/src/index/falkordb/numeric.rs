@@ -319,7 +319,7 @@ impl NumericIndex {
         match kind {
             KeyKind::Scalar => &mut self.tree,
             KeyKind::Array => &mut self.array_tree,
-            KeyKind::Tag | KeyKind::TagArray | KeyKind::Geo => {
+            KeyKind::Tag | KeyKind::TagArray | KeyKind::Geo | KeyKind::Text => {
                 unreachable!("the numeric kind holds only numeric trees")
             }
         }

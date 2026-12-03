@@ -1053,7 +1053,7 @@ pub fn graph_bulk_insert(
                     // under the GIL, for the publish alone, which `publish_concurrent`
                     // takes and re-authorizes the write under. `commit_concurrent`
                     // refuses the version if another writer published since phase 1
-                    // forked, or a Fulltext or Vector index appeared; the batch then
+                    // forked, or a Vector index appeared; the batch then
                     // builds again. Replicated under the same GIL hold, so no later
                     // write reaches a replica ahead of it.
                     fork.apply_index_writes(&mut docs);

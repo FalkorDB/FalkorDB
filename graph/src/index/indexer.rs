@@ -40,7 +40,7 @@
 //!
 //! # Concurrency
 //!
-//! Read-side queries (`query`, `fulltext_query`, `is_label_indexed`, ...)
+//! Read-side queries (`query`, `is_label_indexed`, ...)
 //! `load()` the version's map snapshot without locking. Schema mutations
 //! (`create_index`, `drop_index`) never touch anything another version can
 //! see: a changed label gets a new [`Index`] with its own RediSearch spec,
@@ -68,7 +68,7 @@ use parking_lot::Mutex;
 use roaring::RoaringTreemap;
 
 use super::Index;
-use super::redisearch::{SPEC_MAX_FIELD_ID, SPEC_WIDEFIELD_THRESHOLD};
+use super::falkordb::text::MAX_TEXT_FIELDS;
 pub use super::{
     Document, Field, IndexInfo, IndexQuery, IndexResultsIter, IndexType, ScoredIdIter,
     TextIndexOptions, VectorIndexOptions, VectorScoredEdgeTripleIter, VectorScoredIdIter,
@@ -257,7 +257,7 @@ impl Indexer {
         !self.index.is_empty()
     }
 
-    /// Whether any label (or type) has a Fulltext or Vector index: something RediSearch holds.
+    /// Whether any label (or type) has a Vector index: something RediSearch holds.
     /// Each version owns its map, so this is the state of the version it is asked of: a fork's
     /// is the committed map as it was when the fork was taken, plus the fork's own DDL. Ask the
     /// committed graph for the state now.
@@ -332,6 +332,21 @@ impl Indexer {
             }
         }
 
+        // What RediSearch refused when it built the index, refused here before anything is
+        // published, with its messages: the native text column takes these settings.
+        if let Some(lang) = &language
+            && !crate::index::falkordb::text::analyzer::is_supported_language(lang)
+        {
+            return Err(format!("Language is not supported: {lang}"));
+        }
+        if let Some(words) = &stopwords
+            && let Some(pos) = words.iter().find_map(|w| w.find('\0'))
+        {
+            return Err(format!(
+                "nul byte found in provided data at position: {pos}"
+            ));
+        }
+
         // For now, field_options is match against full text indexes only
         if field_options.is_some() && *index_type != IndexType::Fulltext {
             return Err("Text index options are only valid for fulltext indexes".into());
@@ -355,18 +370,17 @@ impl Indexer {
             }
         }
 
-        // Each fulltext field takes one of the spec's fulltext field ids, which its
-        // 128-bit field mask bounds. Past that RediSearch refuses the field; refuse the
-        // statement here, so it publishes nothing.
+        // A fulltext posting says which fields hold its term in a 128-bit mask at most. Refuse
+        // the statement here, so it publishes nothing.
         let fulltext_before = existing.map_or(0, Index::fulltext_field_count);
         let fulltext_after = if *index_type == IndexType::Fulltext {
             fulltext_before + attrs.len()
         } else {
             fulltext_before
         };
-        if fulltext_after > SPEC_MAX_FIELD_ID {
+        if fulltext_after > MAX_TEXT_FIELDS {
             return Err(format!(
-                "Can not create fulltext index: '{label}' would have {fulltext_after} fulltext fields, more than the {SPEC_MAX_FIELD_ID} supported"
+                "Can not create fulltext index: '{label}' would have {fulltext_after} fulltext fields, more than the {MAX_TEXT_FIELDS} supported"
             ));
         }
 
@@ -375,29 +389,11 @@ impl Indexer {
         // the published version's spec while the version is unpublished: a version that is
         // rolled back must leave it as it was.
         //
-        // A statement that only adds fields shares that spec (the fields go into it when
-        // the version is published), so the fields it already has stay queryable while the
-        // new ones populate. A caller that populates synchronously (RDB load) shares it too
-        // and registers the fields at once: no publish follows, and the spec is one an
-        // earlier field of the same load built, which no other version holds. Otherwise the
-        // copy gets a fresh spec. That is needed when a vector field is added (adding one to
-        // a live spec corrupts its HNSW state, see below), or when the statement sets a
-        // language or stopword list (a spec has them from its creation).
-        //
-        // Neither does a statement that takes a narrow spec past 32 fulltext fields: a
-        // spec holds more only with the wide encoding, which it has from its creation
-        // (`Index::create_rs_index` picks it from the field count). Once wide, a spec
-        // takes later fields as any other.
-        //
-        // A Range field adds nothing to RediSearch (the native index holds it), so the copy
-        // always keeps the spec its label already has, and registers nothing in it.
-        let share_spec = existing.is_some_and(Index::has_rs_index)
-            && (*index_type == IndexType::Range
-                || (*index_type != IndexType::Vector
-                    && language.is_none()
-                    && stopwords.is_none()
-                    && (fulltext_after <= SPEC_WIDEFIELD_THRESHOLD
-                        || existing.is_some_and(Index::has_wide_spec))));
+        // Only a vector field changes the RediSearch spec, and it gets a fresh one holding the
+        // label's vector fields: adding one to a live spec corrupts its HNSW state. Range and
+        // Fulltext fields are the native index's, so the copy keeps the spec its label has.
+        let share_spec =
+            *index_type != IndexType::Vector && existing.is_some_and(Index::has_rs_index);
         let mut label_indexes =
             existing.map_or_else(Index::default, |e| e.fork_for_ddl(share_spec));
 
@@ -435,27 +431,18 @@ impl Indexer {
                 label_indexes.insert_field(attr.clone(), field);
             }
         }
-        // RediSearch holds only Fulltext and Vector fields; a Range field lives in the native
-        // index alone. So a Range index creates no RediSearch spec, and adds no field to one.
-        if *index_type != IndexType::Range {
-            if share_spec && owes_population {
-                label_indexes.defer_fields(new_fields.clone(), field_options);
-            } else if share_spec {
-                label_indexes.register_fields(&new_fields, field_options.as_ref())?;
-            } else {
-                let effective_stopwords = stopwords
-                    .clone()
-                    .or_else(|| label_indexes.stopwords().cloned());
-                let effective_language = language
-                    .clone()
-                    .or_else(|| label_indexes.language().cloned());
-                label_indexes.create_rs_index(
-                    label,
-                    effective_stopwords.as_ref(),
-                    effective_language.as_ref(),
-                )?;
-                label_indexes.register_all_fields()?;
-            }
+        // RediSearch holds only Vector fields; Range and Fulltext fields live in the native index
+        // alone. So neither creates a RediSearch spec, nor adds a field to one. A vector field
+        // always gets a fresh spec (`share_spec` is false).
+        if *index_type == IndexType::Vector {
+            let stopwords = stopwords
+                .clone()
+                .or_else(|| label_indexes.stopwords().cloned());
+            let language = language
+                .clone()
+                .or_else(|| label_indexes.language().cloned());
+            label_indexes.create_rs_index(label, stopwords.as_ref(), language.as_ref())?;
+            label_indexes.register_all_fields()?;
         }
 
         // Record the settings the spec above was built with. An explicit language or
@@ -590,18 +577,6 @@ impl Indexer {
         changes
     }
 
-    /// Register the fields `label`'s index added to a spec it shares with the previous
-    /// version ([`Index::defer_fields`]). For the publisher, before it starts the
-    /// population that fills them.
-    pub fn register_deferred_fields(
-        &self,
-        label: &ArcStr,
-    ) {
-        if let Some(index) = self.index.get(label) {
-            index.register_deferred_fields();
-        }
-    }
-
     /// The field snapshot and ticket of the population `label`'s index owes,
     /// which the DDL statement already took the ticket of
     /// ([`Index::owe_population`]): no new ticket is acquired.
@@ -667,31 +642,6 @@ impl Indexer {
             return index.contains_field(field);
         }
         false
-    }
-
-    pub fn fulltext_query(
-        &self,
-        label: &ArcStr,
-        query: &str,
-    ) -> Result<ScoredIdIter, String> {
-        if let Some(index) = self.index.get(label) {
-            return index.fulltext_query(query);
-        }
-        Ok(IndexResultsIter::empty_scored())
-    }
-
-    /// Like [`fulltext_query`], but for *edge* indexes: yields
-    /// `(src, dst, edge_id, score)` tuples read from the 24-byte
-    /// document key plus the RediSearch relevance score.
-    pub fn fulltext_query_edges(
-        &self,
-        label: &ArcStr,
-        query: &str,
-    ) -> Result<super::ScoredEdgeTripleIter, String> {
-        if let Some(index) = self.index.get(label) {
-            return index.fulltext_query_edges(query);
-        }
-        Ok(super::ScoredEdgeTripleIter::empty())
     }
 
     /// Whether the index on `label` has no pending changes. A label with no
@@ -934,6 +884,18 @@ impl Indexer {
         }
     }
 
+    /// The language and stop words of `label`'s index: what its fulltext fields are analyzed
+    /// with. `None` for each one the index has not set.
+    #[must_use]
+    pub fn text_settings(
+        &self,
+        label: &ArcStr,
+    ) -> (Option<ArcStr>, Option<Vec<ArcStr>>) {
+        self.index.get(label).map_or((None, None), |index| {
+            (index.language().cloned(), index.stopwords().cloned())
+        })
+    }
+
     #[must_use]
     pub fn get_fields(
         &self,
@@ -989,8 +951,8 @@ impl Indexer {
         self.index.contains_key(label)
     }
 
-    /// Whether `label` has a Fulltext or Vector index: one RediSearch holds documents for. A
-    /// label indexed by Range alone has none, since the native index serves Range.
+    /// Whether `label` has a Vector index: one RediSearch holds documents for. The native index
+    /// serves Range and Fulltext.
     #[must_use]
     pub fn has_redisearch_index(
         &self,
@@ -1001,8 +963,8 @@ impl Indexer {
             .is_some_and(|index| index.has_redisearch_field())
     }
 
-    /// Whether `field` of `label` is in a Fulltext or Vector index, so writing it changes the
-    /// label's RediSearch document. A Range field is the native index's, so writing it does not.
+    /// Whether `field` of `label` is in a Vector index, so writing it changes the label's
+    /// RediSearch document. Range and Fulltext fields are the native index's.
     #[must_use]
     pub fn has_redisearch_attr(
         &self,
@@ -1012,7 +974,7 @@ impl Indexer {
         self.index.get(label).is_some_and(|index| {
             index
                 .get_fields(field)
-                .is_some_and(|fields| fields.iter().any(|f| f.ty != IndexType::Range))
+                .is_some_and(|fields| fields.iter().any(|f| f.ty == IndexType::Vector))
         })
     }
 

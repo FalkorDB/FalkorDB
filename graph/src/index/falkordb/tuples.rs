@@ -19,8 +19,9 @@ use super::encode::{ColumnKey, KeyKind};
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
 pub struct EncodedTuples {
     by_kind: [Vec<(u64, u64)>; KeyKind::ALL.len()],
-    /// `(string, doc)` tuples of [`KeyKind::Tag`] and [`KeyKind::TagArray`], in that order.
-    tags: [Vec<(ArcStr, u64)>; 2],
+    /// `(string, doc)` tuples of [`KeyKind::Tag`], [`KeyKind::TagArray`] and [`KeyKind::Text`], in
+    /// that order.
+    tags: [Vec<(ArcStr, u64)>; 3],
 }
 
 impl Index<KeyKind> for EncodedTuples {
@@ -72,7 +73,7 @@ impl EncodedTuples {
             (KeyKind::Scalar | KeyKind::Array | KeyKind::Geo, ColumnKey::Encoded(key)) => {
                 self[kind].push((key, doc));
             }
-            (KeyKind::Tag | KeyKind::TagArray, ColumnKey::Tag(s)) => {
+            (KeyKind::Tag | KeyKind::TagArray | KeyKind::Text, ColumnKey::Tag(s)) => {
                 self.tags[Self::tag_slot(kind)].push((s, doc));
             }
             _ => unreachable!("a key of the kind's own type"),
@@ -83,6 +84,7 @@ impl EncodedTuples {
         match kind {
             KeyKind::Tag => 0,
             KeyKind::TagArray => 1,
+            KeyKind::Text => 2,
             _ => unreachable!("only the tag kinds are carried by string"),
         }
     }

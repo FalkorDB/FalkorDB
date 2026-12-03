@@ -25,7 +25,7 @@
 //!
 //! The key design goal is predictable write ordering with high read throughput.
 //! Reads are lock-light and concurrent; writes are serialized through an explicit
-//! queue guarded by `write_loop`. On a graph with no Fulltext or Vector index a queued
+//! queue guarded by `write_loop`. On a graph with no Vector index a queued
 //! write also runs beside the reads, and takes the GIL only to publish its version
 //! (see `crate::query_session`). Every query runs under a
 //! [`crate::query_session::QuerySession`], which owns its locks and documents the
@@ -926,7 +926,7 @@ fn try_query_write(
         IR::Commit | IR::CreateIndex { .. } | IR::DropIndex { .. }
     )));
     // A write that creates or drops no index changes nothing but its own version until it
-    // publishes, unless the graph has a Fulltext or Vector index, which the session checks
+    // publishes, unless the graph has a Vector index, which the session checks
     // when the write escalates. On the main thread too (MULTI, Lua, AOF replay): it holds the
     // GIL for the whole command, so nothing else publishes before it does and its version is
     // never stale, and its publish takes no lock it could wait on, so the event loop no longer
@@ -1421,7 +1421,7 @@ fn query_sync(
         Ok(read_result) => {
             if read_result.is_write {
                 // Write path. Begun as a reader, as a queued write is: on a graph with
-                // no Fulltext or Vector index it runs beside the readers and publishes
+                // no Vector index it runs beside the readers and publishes
                 // without the write lock, so the main thread — and with it the whole
                 // server — does not wait for the reads running on the graph.
                 let write_start = Instant::now();
@@ -1737,7 +1737,7 @@ pub fn abandon_write(
 ///
 /// A `concurrent` write built its version beside the readers and every other
 /// publisher, so it is checked here: refused as [`WriteAbort::Stale`] when another
-/// writer published since it forked, or when a Fulltext or Vector index appeared
+/// writer published since it forked, or when a Vector index appeared
 /// (whose documents it did not write), and otherwise brought onto the index builder's
 /// batches published meanwhile.
 fn commit_and_replicate(
@@ -1765,7 +1765,7 @@ fn commit_and_replicate(
     // - A concurrent writer (`concurrent`) holds no write lock, so another writer
     //   may have published since it forked: `commit_concurrent` refuses the version
     //   (`WriteAbort::Stale`), and the query runs again, its reply not sent yet. A
-    //   Fulltext or Vector index that appeared meanwhile was refused before this, by
+    //   Vector index that appeared meanwhile was refused before this, by
     //   `publish_concurrent` (`WriteAbort::NeedsWriteLock`), and runs it again too.
     let published = runtime.publish(|fork| {
         if concurrent {

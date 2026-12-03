@@ -56,7 +56,7 @@ pub use vector_index_options::VectorIndexOptions;
 
 use std::{
     collections::HashMap,
-    ffi::{CStr, CString},
+    ffi::CString,
     hash::Hash,
     os::raw::{c_char, c_int, c_void},
     ptr::null_mut,
@@ -75,21 +75,17 @@ use crate::{
 
 use redisearch::{
     DEFAULT_BLOCK_SIZE, GC_POLICY_FORK, HNSW_DEFAULT_EPSILON, HNSWParams, REDISEARCH_ADD_REPLACE,
-    RSDoc, RSFIELD_INVALID, RSFLDOPT_NONE, RSFLDOPT_TXTNOSTEM, RSFLDOPT_TXTPHONETIC,
-    RSFLDTYPE_FULLTEXT, RSFLDTYPE_TAG, RSFLDTYPE_VECTOR, RSIDXOPT_WIDE_SCHEMA, RSIndex,
-    RSResultsIterator, RediSearch_CreateDocument2, RediSearch_CreateField, RediSearch_CreateIndex,
+    RSDoc, RSFLDOPT_NONE, RSFLDTYPE_TAG, RSFLDTYPE_VECTOR, RSIndex, RSResultsIterator,
+    RediSearch_CreateDocument2, RediSearch_CreateField, RediSearch_CreateIndex,
     RediSearch_CreateIndexOptions, RediSearch_CreateVecSimNode, RediSearch_DeleteDocument,
-    RediSearch_DocumentAddFieldString, RediSearch_DocumentAddFieldVector, RediSearch_DropIndex,
-    RediSearch_FreeDocument, RediSearch_FreeIndexOptions, RediSearch_GetResultsIterator,
-    RediSearch_IndexAddDocument, RediSearch_IndexClone, RediSearch_IndexHasWideSchema,
-    RediSearch_IndexOptionsSetFlags, RediSearch_IndexOptionsSetGCPolicy,
-    RediSearch_IndexOptionsSetLanguage, RediSearch_IndexOptionsSetStopwords,
-    RediSearch_IndexRelease, RediSearch_IterateQuery, RediSearch_MemUsage,
+    RediSearch_DocumentAddFieldVector, RediSearch_DropIndex, RediSearch_FreeDocument,
+    RediSearch_FreeIndexOptions, RediSearch_GetResultsIterator, RediSearch_IndexAddDocument,
+    RediSearch_IndexClone, RediSearch_IndexOptionsSetGCPolicy, RediSearch_IndexOptionsSetLanguage,
+    RediSearch_IndexOptionsSetStopwords, RediSearch_IndexRelease, RediSearch_MemUsage,
     RediSearch_ResultsIteratorFree, RediSearch_ResultsIteratorGetScore,
     RediSearch_ResultsIteratorNext, RediSearch_TagFieldSetCaseSensitive,
-    RediSearch_TagFieldSetSeparator, RediSearch_TextFieldSetWeight,
-    RediSearch_VecSimTieredParams_Init, RediSearch_VectorFieldSetParams, SPEC_MAX_FIELD_ID,
-    SPEC_WIDEFIELD_THRESHOLD, VecSimAlgo, VecSimMetric, VecSimParams, VecSimType,
+    RediSearch_TagFieldSetSeparator, RediSearch_VecSimTieredParams_Init,
+    RediSearch_VectorFieldSetParams, VecSimAlgo, VecSimMetric, VecSimParams, VecSimType,
 };
 
 /// Type of index for a property.
@@ -785,53 +781,36 @@ impl Document {
         self.id
     }
 
-    #[allow(
-        clippy::match_same_arms,
-        reason = "temporal values and vectors are skipped for different reasons, each commented"
-    )]
     pub fn set(
         &mut self,
         field: &Field,
         value: &Value,
     ) {
-        unsafe {
-            // Vector fields only accept VecF32 values of the index's dimension;
-            // skip everything else, including a field whose dimension is unknown
-            // (no vector options, or dimension 0): such a field is created in
-            // RediSearch without vector params. RediSearch rejects a whole
-            // document whose vector it cannot index, so adding it would drop the
-            // entity from every other index on the label too (C skips it the
-            // same way: `index.c` "vector dimension mis-match, can't index this
-            // vector").
-            if field.ty == IndexType::Vector {
-                if let Value::VecF32(vec) = value
-                    && field
-                        .vector_options
-                        .as_ref()
-                        .is_some_and(|o| o.dimension != 0 && o.dimension == vec.len() as u64)
-                {
-                    RediSearch_DocumentAddFieldVector(
-                        self.rs_doc,
-                        field.name.as_ptr().cast::<c_char>(),
-                        vec.as_ptr().cast::<c_char>(),
-                        vec.len() * std::mem::size_of::<f32>(),
-                    );
-                }
-                return;
-            }
-            // Fulltext fields only accept String values. Range fields never get here: the native
-            // index holds them, and `redisearch_fields` keeps them out of every document.
-            debug_assert!(
-                field.ty == IndexType::Fulltext,
-                "a Range field reached RediSearch"
-            );
-            if let Value::String(s) = value {
-                RediSearch_DocumentAddFieldString(
+        // Range and Fulltext fields never get here: the native index holds them, and
+        // `redisearch_fields` keeps them out of every document.
+        debug_assert_eq!(
+            field.ty,
+            IndexType::Vector,
+            "a non-vector field reached RediSearch"
+        );
+        // Vector fields only accept VecF32 values of the index's dimension; skip everything else,
+        // including a field whose dimension is unknown (no vector options, or dimension 0): such
+        // a field is created in RediSearch without vector params. RediSearch rejects a whole
+        // document whose vector it cannot index, so adding it would drop the entity from every
+        // other index on the label too (C skips it the same way: `index.c` "vector dimension
+        // mis-match, can't index this vector").
+        if let Value::VecF32(vec) = value
+            && field
+                .vector_options
+                .as_ref()
+                .is_some_and(|o| o.dimension != 0 && o.dimension == vec.len() as u64)
+        {
+            unsafe {
+                RediSearch_DocumentAddFieldVector(
                     self.rs_doc,
-                    field.name.as_ptr(),
-                    s.as_ptr().cast::<c_char>(),
-                    s.len(),
-                    RSFLDTYPE_FULLTEXT,
+                    field.name.as_ptr().cast::<c_char>(),
+                    vec.as_ptr().cast::<c_char>(),
+                    vec.len() * std::mem::size_of::<f32>(),
                 );
             }
         }
@@ -872,16 +851,7 @@ pub struct Index {
     /// the job. It stays set: later versions share this `Index`'s `Arc`, and
     /// `Indexer::changes_since` reports only an `Index` the published version lacks.
     population_owed: bool,
-    /// Fields added to a spec this `Index` shares with the published one
-    /// ([`Self::fork_for_ddl`] with `share_spec`), not yet registered in it.
-    /// Registering is a change to the spec the published version reads, so it waits
-    /// for the publish ([`Self::register_deferred_fields`]): a version that is rolled
-    /// back must leave the spec as it was. Until then the fields exist here only.
-    deferred_fields: Mutex<Vec<DeferredFields>>,
 }
-
-/// Fields to register in a live spec once the version that added them is published.
-type DeferredFields = (HashMap<ArcStr, Vec<Arc<Field>>>, Option<TextIndexOptions>);
 
 #[derive(Debug, Default)]
 struct PendingSlots {
@@ -1020,7 +990,6 @@ impl Default for Index {
             language: None,
             stopwords: None,
             population_owed: false,
-            deferred_fields: Mutex::new(Vec::new()),
         }
     }
 }
@@ -1059,10 +1028,8 @@ impl Index {
     ///
     /// The RediSearch spec is either not carried (`share_spec == false`: the statement
     /// builds a fresh spec, see [`Self::recreate_index`] and `Indexer::create_index`) or
-    /// shared, for a statement that only adds fields: the copy points at the same spec,
-    /// which keeps answering queries on the fields it has while the new ones are
-    /// populated, and the new fields are registered in it when the version is published
-    /// ([`Self::defer_fields`]).
+    /// shared, for a statement that adds only Range or Fulltext fields, which RediSearch does
+    /// not hold.
     #[must_use]
     pub fn fork_for_ddl(
         &self,
@@ -1083,38 +1050,9 @@ impl Index {
             language: self.language.clone(),
             stopwords: self.stopwords.clone(),
             population_owed: false,
-            deferred_fields: Mutex::new(if share_spec {
-                self.deferred_fields.lock().clone()
-            } else {
-                Vec::new()
-            }),
         };
         copy.bump_id();
         copy
-    }
-
-    /// Record fields this `Index` adds to the spec it shares: they are registered in it
-    /// by [`Self::register_deferred_fields`] once the version is published.
-    pub fn defer_fields(
-        &self,
-        fields: HashMap<ArcStr, Vec<Arc<Field>>>,
-        options: Option<TextIndexOptions>,
-    ) {
-        self.deferred_fields.lock().push((fields, options));
-    }
-
-    /// Register in the spec the fields [`Self::defer_fields`] recorded, in order. For the
-    /// publisher, before it starts the population that fills them.
-    pub fn register_deferred_fields(&self) {
-        let deferred = std::mem::take(&mut *self.deferred_fields.lock());
-        for (fields, options) in deferred {
-            // Fails for a vector field with an unknown similarity function, or a fulltext
-            // field the spec refuses. Neither reaches here: a vector field is never added
-            // to a shared spec (it rebuilds one), the options of every other kind are
-            // validated when the statement runs, and `Indexer::create_index` shares a
-            // spec only when it can take the fulltext fields added to it.
-            let _ = self.register_fields(&fields, options.as_ref());
-        }
     }
 
     /// Mark this `Index`, built by a DDL statement, as owing its first population:
@@ -1141,17 +1079,6 @@ impl Index {
     #[must_use]
     pub const fn has_rs_index(&self) -> bool {
         self.spec.is_some()
-    }
-
-    /// Whether the RediSearch spec was created wide, so it can take fulltext fields
-    /// past [`SPEC_WIDEFIELD_THRESHOLD`]. `false` if there is no spec.
-    #[must_use]
-    pub fn has_wide_spec(&self) -> bool {
-        // The flag is set when the spec is created and never changes, so reading it
-        // needs no lock.
-        self.spec
-            .as_ref()
-            .is_some_and(|h| unsafe { RediSearch_IndexHasWideSchema(h.as_ptr()) } != 0)
     }
 
     /// Raw spec handle for an FFI call (null if no index yet). Transient — the
@@ -1206,15 +1133,6 @@ impl Index {
             // RDB-load and replica-`GRAPH.EFFECT` paths — so it is not taken here.
             let options = RediSearch_CreateIndexOptions();
             RediSearch_IndexOptionsSetGCPolicy(options, GC_POLICY_FORK as _);
-            // A spec past 32 fulltext fields needs the wide encoding, and has to have
-            // it from its creation. Every field this spec holds is in `self.fields` by
-            // now, and a statement never adds fulltext fields beyond 32 to a shared
-            // narrow spec: it builds a fresh one (`Indexer::create_index`). Up to 32
-            // the spec stays narrow, its postings byte for byte what they were.
-            if self.fulltext_field_count() > SPEC_WIDEFIELD_THRESHOLD {
-                RediSearch_IndexOptionsSetFlags(options, RSIDXOPT_WIDE_SCHEMA);
-            }
-
             // `RediSearch_IndexOptionsSetStopwords` deep-copies via
             // `rm_strdup`, so our CStrings can drop as soon as the call
             // returns.
@@ -1271,7 +1189,7 @@ impl Index {
         for attr in &self.field_order {
             if let Some(fields) = self.fields.get(attr) {
                 let one = HashMap::from([(attr.clone(), fields.clone())]);
-                self.register_fields(&one, None)?;
+                self.register_fields(&one)?;
             }
         }
         Ok(())
@@ -1281,7 +1199,6 @@ impl Index {
     pub fn register_fields(
         &self,
         fields: &HashMap<ArcStr, Vec<Arc<Field>>>,
-        field_options: Option<&TextIndexOptions>,
     ) -> Result<(), String> {
         unsafe {
             // Requires the global lock, like `create_rs_index` and for the same
@@ -1291,44 +1208,9 @@ impl Index {
             // builds, where the window is 10-100× wider).
             for field in fields.values().flat_map(|f| f.iter()) {
                 match field.ty {
-                    // The native index holds Range fields; RediSearch gets no schema for them.
-                    IndexType::Range => {}
-                    IndexType::Fulltext => {
-                        let mut field_options_flag = RSFLDOPT_NONE;
-                        let mut weight = 1.0;
-                        let effective_options = field_options.or_else(|| field.options());
-                        if let Some(options) = effective_options {
-                            weight = options.weight.unwrap_or(1.0);
-                            if options.nostem.unwrap_or(false) {
-                                field_options_flag |= RSFLDOPT_TXTNOSTEM;
-                            }
-                            // Any code but empty or C's "no" turns phonetic
-                            // matching on. RediSearch takes a flag, not an
-                            // algorithm, so which code it is cannot reach it —
-                            // see `TextIndexOptions::phonetic`.
-                            if options.phonetic_enabled() {
-                                field_options_flag |= RSFLDOPT_TXTPHONETIC;
-                            }
-                        }
-
-                        let field_id = RediSearch_CreateField(
-                            self.rs_ptr(),
-                            field.name.as_ptr(),
-                            RSFLDTYPE_FULLTEXT,
-                            field_options_flag,
-                        );
-                        // Refused past the spec's fulltext field limit. `create_index`
-                        // refuses such a field first, so this is a backstop that keeps
-                        // the weight setter from asserting on the invalid id.
-                        if field_id == RSFIELD_INVALID {
-                            return Err(format!(
-                                "Fulltext field '{}' exceeds the limit of {SPEC_MAX_FIELD_ID} fulltext fields",
-                                field.name.to_string_lossy()
-                            ));
-                        }
-
-                        RediSearch_TextFieldSetWeight(self.rs_ptr(), field_id, weight);
-                    }
+                    // The native index holds Range and Fulltext fields; RediSearch gets no schema
+                    // for them.
+                    IndexType::Range | IndexType::Fulltext => {}
                     IndexType::Vector => {
                         let field_id = RediSearch_CreateField(
                             self.rs_ptr(),
@@ -1432,57 +1314,6 @@ impl Index {
         i.unsigned_abs() & 0xFFF0_0000_0000_0000 != 0
     }
 
-    /// Execute a fulltext query and return matching entity IDs with scores.
-    pub fn fulltext_query(
-        &self,
-        query: &str,
-    ) -> Result<ScoredIdIter, String> {
-        let cstr = CString::new(query).map_err(|e| e.to_string())?;
-        let Some(index) = self.spec.as_ref().and_then(|h| h.try_clone_ref()) else {
-            return Ok(IndexResultsIter::empty_scored());
-        };
-        let mut err: *mut c_char = null_mut();
-        unsafe {
-            let iter =
-                RediSearch_IterateQuery(index.as_ptr(), cstr.as_ptr(), query.len(), &raw mut err);
-            if !err.is_null() {
-                let msg = CStr::from_ptr(err).to_string_lossy().into_owned();
-                drop(CString::from_raw(err));
-                return Err(msg);
-            }
-            Ok(IndexResultsIter::new(iter, Some(index), |iter, id| {
-                let score = RediSearch_ResultsIteratorGetScore(iter);
-                (id, score)
-            }))
-        }
-    }
-
-    /// Execute a fulltext query on an *edge* index and return matching
-    /// `(src, dst, edge_id, score)` tuples. Mirrors [`fulltext_query`],
-    /// but reads the 24-byte `[u64; 3]` key written by
-    /// `Document::new_edge` instead of treating the result as an 8-byte
-    /// entity id. Should only be called on edge indexes.
-    pub fn fulltext_query_edges(
-        &self,
-        query: &str,
-    ) -> Result<ScoredEdgeTripleIter, String> {
-        let cstr = CString::new(query).map_err(|e| e.to_string())?;
-        let Some(index) = self.spec.as_ref().and_then(|h| h.try_clone_ref()) else {
-            return Ok(ScoredEdgeTripleIter::empty());
-        };
-        let mut err: *mut c_char = null_mut();
-        unsafe {
-            let iter =
-                RediSearch_IterateQuery(index.as_ptr(), cstr.as_ptr(), query.len(), &raw mut err);
-            if !err.is_null() {
-                let msg = CStr::from_ptr(err).to_string_lossy().into_owned();
-                drop(CString::from_raw(err));
-                return Err(msg);
-            }
-            Ok(ScoredEdgeTripleIter::new(iter, Some(index)))
-        }
-    }
-
     /// Execute a KNN vector query and yield `(entity_id, score)`
     /// pairs in HNSW iteration order. The yielded `score` is the
     /// raw RediSearch relevance score read via
@@ -1559,8 +1390,8 @@ impl Index {
     /// Like [`vector_query`], but for *edge* indexes: yields
     /// `(src, dst, edge_id, score)` tuples — same caveat applies,
     /// `score` is the raw RediSearch score, not the metric distance.
-    /// Mirrors [`fulltext_query_edges`] in how the 24-byte `[u64; 3]`
-    /// key is read. Should only be called on edge indexes.
+    /// Reads the 24-byte `[u64; 3]` key written by
+    /// `Document::new_edge`. Should only be called on edge indexes.
     pub fn vector_query_edges(
         &self,
         field: &str,
@@ -1679,13 +1510,13 @@ impl Index {
 
     // --- fields ---
 
-    /// Whether RediSearch holds any field of this index: a Fulltext or Vector one. A Range field
-    /// is the native index's, so an index of Range fields only has nothing in RediSearch.
+    /// Whether RediSearch holds any field of this index: a Vector one. Range and Fulltext fields
+    /// are the native index's.
     #[must_use]
     pub fn has_redisearch_field(&self) -> bool {
         self.fields
             .values()
-            .any(|fields| fields.iter().any(|f| f.ty != IndexType::Range))
+            .any(|fields| fields.iter().any(|f| f.ty == IndexType::Vector))
     }
 
     /// Check if any field has the Fulltext index type.
@@ -1696,8 +1527,7 @@ impl Index {
             .any(|fields| fields.iter().any(|f| f.ty == IndexType::Fulltext))
     }
 
-    /// Number of fulltext fields, one per attribute with a fulltext index: each takes
-    /// one of the spec's fulltext field ids.
+    /// Number of fulltext fields, one per attribute with a fulltext index.
     #[must_use]
     pub fn fulltext_field_count(&self) -> usize {
         self.fields
@@ -1962,13 +1792,13 @@ impl Index {
         // in-flight readers keeps it alive until then. `create_rs_index`
         // below installs a fresh `self.spec`.
         self.spec = None;
-        // RediSearch holds only Fulltext and Vector fields, so a label left with only Range
+        // RediSearch holds only Vector fields, so a label left with only Range or Fulltext
         // fields gets no spec back (as on create): the native index serves them.
         if self
             .fields
             .values()
             .flatten()
-            .any(|f| f.ty != IndexType::Range)
+            .any(|f| f.ty == IndexType::Vector)
         {
             let stopwords = self.stopwords.clone();
             let language = self.language.clone();
