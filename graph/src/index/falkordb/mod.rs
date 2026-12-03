@@ -16,6 +16,8 @@ pub mod encode;
 
 pub mod falkordb_index;
 
+pub mod ftspike;
+
 pub mod geo;
 
 pub mod graph_writes;

@@ -627,6 +627,8 @@ pub struct FalkorDbIndex {
     /// update an entry in place (`CchIndex`'s [`VersionedIndex`] lookup); everything else goes
     /// through the CCH methods below.
     pub(super) cch_indexes: BTreeMap<CchIndexDef, IndexEntry<CchIndex>>,
+    /// SPIKE S1: full-text indexes on the native index, by node label.
+    pub(crate) ftspike: BTreeMap<ArcStr, IndexEntry<super::ftspike::engine::SpikeIndex>>,
 }
 
 impl FalkorDbIndex {
@@ -1000,6 +1002,7 @@ impl FalkorDbIndex {
         if writes.is_empty() {
             return;
         }
+        self.apply_ftspike(&mut writes.ft);
         self.apply_writes(EntityType::Node, writes.drain(EntityType::Node), &place);
         self.apply_writes(
             EntityType::Relationship,

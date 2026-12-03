@@ -41,6 +41,8 @@ pub(crate) struct IndexWrite {
 pub struct IndexChanges {
     entity: EntityType,
     changes: Vec<(IndexKey, IndexWrite)>,
+    /// SPIKE S1: staged full-text documents.
+    pub(crate) ft: Vec<super::ftspike::engine::FtWrite>,
 }
 
 impl IndexChanges {
@@ -50,13 +52,14 @@ impl IndexChanges {
         Self {
             entity,
             changes: Vec::new(),
+            ft: Vec::new(),
         }
     }
 
     /// Whether the write changes nothing in the index.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.changes.is_empty()
+        self.changes.is_empty() && self.ft.is_empty()
     }
 
     /// `(value, id)` comes out of column `(label, attr)`, if `index` has that column and the
@@ -119,13 +122,15 @@ impl IndexChanges {
 pub struct PendingIndexWrites {
     nodes: ColumnWrites,
     edges: ColumnWrites,
+    /// SPIKE S1: staged full-text documents.
+    pub(crate) ft: Vec<super::ftspike::engine::FtWrite>,
 }
 
 impl PendingIndexWrites {
     /// Whether nothing is staged.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.nodes.is_empty() && self.edges.is_empty()
+        self.nodes.is_empty() && self.edges.is_empty() && self.ft.is_empty()
     }
 
     /// Take every staged change for `entity`, column by column, leaving none behind but keeping
@@ -144,6 +149,7 @@ impl PendingIndexWrites {
     pub fn clear(&mut self) {
         self.nodes.clear();
         self.edges.clear();
+        self.ft.clear();
     }
 
     /// Stage one write's changes after everything already staged, keeping their order.
@@ -151,6 +157,7 @@ impl PendingIndexWrites {
         &mut self,
         changes: IndexChanges,
     ) {
+        self.ft.extend(changes.ft);
         let columns = match changes.entity {
             EntityType::Node => &mut self.nodes,
             EntityType::Relationship => &mut self.edges,

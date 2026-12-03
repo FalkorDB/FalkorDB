@@ -3634,6 +3634,19 @@ impl Graph {
         attrs: &Vec<ArcStr>,
         options: Option<IndexOptions>,
     ) -> Result<(), String> {
+        // SPIKE S1: a node full-text index goes to the native spike index instead of RediSearch.
+        if *index_type == IndexType::Fulltext
+            && *entity_type == EntityType::Node
+            && crate::index::falkordb::ftspike::engine::backend().is_some()
+        {
+            self.get_label_matrix_mut(label);
+            for attr in attrs {
+                self.add_node_attribute_name(attr);
+            }
+            let entry = crate::index::falkordb::ftspike::engine::create(self, label, attrs);
+            self.falkordb_index.ftspike.insert(label.clone(), entry);
+            return Ok(());
+        }
         match entity_type {
             EntityType::Node => {
                 let len = self.get_label_matrix_mut(label).nvals();
@@ -4254,9 +4267,16 @@ impl Graph {
         label: &ArcStr,
         query: &str,
     ) -> Result<impl Iterator<Item = (NodeId, f64)> + use<>, String> {
+        // SPIKE S1: a single term, answered by the native spike index.
+        if let Some(entry) = self.falkordb_index.ftspike.get(label) {
+            let hits = entry.index.query_term(query.trim());
+            return Ok(itertools::Either::Left(
+                hits.into_iter().map(|(id, score)| (NodeId(id), score)),
+            ));
+        }
         self.node_indexer
             .fulltext_query(label, query)
-            .map(|r| r.map(|(id, score)| (NodeId(id), score)))
+            .map(|r| itertools::Either::Right(r.map(|(id, score)| (NodeId(id), score))))
     }
 
     /// Execute a fulltext query against an *edge* index, yielding

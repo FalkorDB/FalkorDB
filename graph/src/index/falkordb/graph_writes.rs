@@ -173,6 +173,15 @@ pub fn node_attrs_set(
     g: &Graph,
     attrs: &FxHashMap<u64, Vec<(u16, Value)>>,
 ) -> IndexChanges {
+    let mut c = node_attrs_set_columns(g, attrs);
+    super::ftspike::engine::stage_set_nodes(g, attrs, &mut c.ft);
+    c
+}
+
+fn node_attrs_set_columns(
+    g: &Graph,
+    attrs: &FxHashMap<u64, Vec<(u16, Value)>>,
+) -> IndexChanges {
     stage(g, EntityType::Node, |s| {
         let mut labels = Vec::new();
         for (&id, written) in attrs {
@@ -251,6 +260,16 @@ pub fn node_rows_set(
     reason = "every caller passes the graph's own maps"
 )]
 pub fn new_node_attrs(
+    g: &Graph,
+    attrs: &FxHashMap<u64, Vec<(u16, Value)>>,
+    new_labels: &FxHashMap<u64, Vec<u64>>,
+) -> IndexChanges {
+    let mut c = new_node_attrs_columns(g, attrs, new_labels);
+    super::ftspike::engine::stage_new_nodes(g, attrs, new_labels, &mut c.ft);
+    c
+}
+
+fn new_node_attrs_columns(
     g: &Graph,
     attrs: &FxHashMap<u64, Vec<(u16, Value)>>,
     new_labels: &FxHashMap<u64, Vec<u64>>,
@@ -375,6 +394,15 @@ pub fn labels_removed(
 /// for both and not again per node here. Called while the attributes are still there. A node none
 /// of whose labels is indexed is skipped without reading its attributes.
 pub fn nodes_deleted(
+    g: &Graph,
+    labels: &[DeletedNodeLabel],
+) -> IndexChanges {
+    let mut c = nodes_deleted_columns(g, labels);
+    super::ftspike::engine::stage_deleted_nodes(g, labels, &mut c.ft);
+    c
+}
+
+fn nodes_deleted_columns(
     g: &Graph,
     labels: &[DeletedNodeLabel],
 ) -> IndexChanges {

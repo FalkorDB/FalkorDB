@@ -65,6 +65,9 @@ crc32fast = "1.4"
 # off, since the kind uses none of them.
 geo = { version = "0.33", default-features = false }
 stacker = "0.1.25"
+imbl = "7.0.2"
+rpds = "1.2.1"
+archery = "1.2.3"
 
 [build-dependencies]
 native-deps = { path = "../native-deps" }
