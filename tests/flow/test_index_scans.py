@@ -1752,6 +1752,120 @@ class testIndexScanFlow():
             self.env.assertEqual(g.query(q).result_set, [[count]], message=q)
         g.delete()
 
+    def test_48_point_predicates_match_a_scan(self):
+        # Every point predicate the index serves must return what a scan
+        # does: a point range (answered with every point, the filter narrows
+        # it), a zero radius (the centre itself), a point inside an IN list,
+        # and a NULL centre or radius (no rows, not an error).
+        queries = [
+            "MATCH (n:L) WHERE n.loc > point({latitude: 2, longitude: 2}) RETURN n.loc ORDER BY n.loc.latitude",
+            "MATCH (n:L) WHERE distance(n.loc, point({latitude: 1, longitude: 1})) <= 0 RETURN n.loc",
+            "MATCH (n:L) WHERE n.loc IN [1, point({latitude: 5, longitude: 5})] RETURN n.loc ORDER BY toString(n.loc)",
+            "MATCH (n:L) WHERE distance(n.loc, null) < 100 RETURN n.loc",
+            "MATCH (n:L) WHERE distance(n.loc, point({latitude: 1, longitude: 1})) < null RETURN n.loc",
+        ]
+        # Points only: `distance()` over a non-point is a type error, with or
+        # without the index. The `1` in the IN list still has to reach the
+        # index beside the point.
+        create = ("CREATE (:L {loc: point({latitude: 1, longitude: 1})}), "
+                  "(:L {loc: point({latitude: 5, longitude: 5})})")
+
+        truth = self.db.select_graph('point_predicates_scan')
+        truth.query(create)
+        expected = [truth.query(q).result_set for q in queries]
+        truth.delete()
+
+        g = self.db.select_graph('point_predicates_index')
+        g.create_node_range_index('L', 'loc')
+        wait_for_indices_to_sync(g)
+        g.query(create)
+        for q, want in zip(queries, expected):
+            self.env.assertContains('Node By Index Scan', str(g.explain(q)), message=q)
+            self.env.assertEqual(g.query(q).result_set, want, message=q)
+        g.delete()
+
+        # An IN list holding a member no kind holds (a date) beside a point must
+        # not lose the date's rows: the list is kept whole and the query scans.
+        q = ("MATCH (n:D) WHERE n.v IN [point({latitude: 5, longitude: 5}), "
+             "date('2020-01-01')] RETURN toString(n.v) ORDER BY toString(n.v)")
+        create = ("CREATE (:D {v: point({latitude: 5, longitude: 5})}), "
+                  "(:D {v: date('2020-01-01')}), (:D {v: 3})")
+        truth = self.db.select_graph('point_date_in_scan')
+        truth.query(create)
+        want = truth.query(q).result_set
+        truth.delete()
+        self.env.assertEqual(len(want), 2)
+        g = self.db.select_graph('point_date_in_index')
+        g.create_node_range_index('D', 'v')
+        wait_for_indices_to_sync(g)
+        g.query(create)
+        self.env.assertEqual(g.query(q).result_set, want, message=q)
+        g.delete()
+
+    def test_49_point_predicates_match_a_scan_on_either_build(self):
+        # Every point predicate on an indexed label answers what a scan does,
+        # on the RediSearch build and the native one alike: a point equality
+        # or range (RediSearch holds no point keys, so it scans there), a
+        # distance over an expression of the property (only the property
+        # itself is read from the index), a circle reaching past RediSearch's
+        # latitude range (|lat| > 85.05), and a radius below RediSearch's
+        # cell size.
+        create = ("CREATE (:L {i: 0, loc: point({latitude: 1, longitude: 1})}), "
+                  "(:L {i: 1, loc: point({latitude: 5, longitude: 5})}), "
+                  "(:L {i: 2, loc: point({latitude: 89, longitude: 10})}), "
+                  "(:L {i: 3, loc: point({latitude: -88, longitude: 10})}), "
+                  "(:L {i: 4})")
+        origin = "point({latitude: 0, longitude: 0})"
+        queries = [
+            "MATCH (n:L) WHERE n.loc = point({latitude: 1, longitude: 1}) RETURN n.i",
+            "WITH point({latitude: 1, longitude: 1}) AS p MATCH (n:L) WHERE n.loc = p RETURN n.i",
+            "MATCH (n:L) WHERE n.loc < point({latitude: 2, longitude: 2}) RETURN n.i",
+            f"MATCH (n:L) WHERE distance(coalesce(n.loc, {origin}), {origin}) < 100 RETURN n.i",
+            "MATCH (n:L) WHERE distance(n.loc, point({latitude: 89, longitude: 10})) < 1000 RETURN n.i",
+            "MATCH (n:L) WHERE distance(n.loc, point({latitude: -88, longitude: 10})) < 1000 RETURN n.i",
+            "MATCH (n:L) WHERE distance(n.loc, point({latitude: 1, longitude: 1})) < 0.0001 RETURN n.i",
+        ]
+        g = self.db.select_graph('point_predicates_either_build')
+        g.query(create)
+        expected = [g.query(q).result_set for q in queries]
+        for q, e in zip(queries, expected):
+            self.env.assertEqual(len(e), 1, message=q)
+        g.create_node_range_index('L', 'loc')
+        wait_for_indices_to_sync(g)
+        for q, want in zip(queries, expected):
+            self.env.assertEqual(g.query(q).result_set, want, message=q)
+        g.delete()
+
+    def test_50_range_index_after_a_fulltext_index_on_the_same_property(self):
+        # A full-text index created on a property before its range index must
+        # not capture the range queries. On the RediSearch build both are
+        # fields of one index, and every range-family query used to take the
+        # property's first field, the full-text one, and match nothing
+        # (W4-index-1): equality, ranges, IN and distance() all returned [].
+        g = self.db.select_graph('range_after_fulltext')
+        g.query("UNWIND range(0, 9) AS i CREATE (:L {s: 'v' + toString(i), n: i, "
+                "loc: point({latitude: 1.0 + i * 0.001, longitude: 2.0})})")
+        origin = "point({latitude: 1.0, longitude: 2.0})"
+        queries = [
+            "MATCH (x:L) WHERE x.s = 'v3' RETURN x.n ORDER BY x.n",
+            "MATCH (x:L) WHERE x.s > 'v7' RETURN x.n ORDER BY x.n",
+            "MATCH (x:L) WHERE x.n >= 8 RETURN x.n ORDER BY x.n",
+            "MATCH (x:L {n: 4}) RETURN x.n",
+            "MATCH (x:L) WHERE x.s IN ['v1', 'v2'] RETURN x.n ORDER BY x.n",
+            f"MATCH (x:L) WHERE distance(x.loc, {origin}) < 500 RETURN x.n ORDER BY x.n",
+            f"MATCH (x:L) WHERE x.loc = {origin} RETURN x.n",
+        ]
+        expected = [g.query(q).result_set for q in queries]
+        for q, e in zip(queries, expected):
+            self.env.assertGreater(len(e), 0, message=q)
+        g.query("CREATE FULLTEXT INDEX FOR (x:L) ON (x.s, x.n, x.loc)")
+        g.create_node_range_index('L', 's', 'n', 'loc')
+        wait_for_indices_to_sync(g)
+        for q, want in zip(queries, expected):
+            self.env.assertIn("Index Scan", str(g.explain(q)), message=q)
+            self.env.assertEqual(g.query(q).result_set, want, message=q)
+        g.delete()
+
     def test_36_scalar_array_scalar_round_trip(self):
         # A property changing kind — scalar -> array -> scalar — must re-index
         # cleanly each time.
@@ -1812,3 +1926,172 @@ class testIndexScanFlow():
         self.graph.query("MATCH (n:rt) DELETE n")
         self.env.assertEqual(contains(4), 0)
         self.env.assertEqual(eq(9), 0)
+
+    def test_47_unservable_values_match_a_scan(self):
+        # A value no index lookup answers exactly (a date, an integer past 2^53)
+        # sends the scan op to a label scan, and the planner keeps a filter for
+        # it only when it can see the value coming, not when a constant folds to
+        # one. The scan must check the predicate itself, or it returns every
+        # node of the label (#2958).
+        queries = [
+            "MATCH (n:U) WHERE n.v = date('2020-01-01') RETURN n.k ORDER BY n.k",
+            "MATCH (n:U {v: date('2020-01-01')}) RETURN n.k ORDER BY n.k",
+            "MATCH (n:U) WHERE n.v > date('2019-01-01') RETURN n.k ORDER BY n.k",
+            "MATCH (n:U) WHERE n.v IN [date('2020-01-01'), 5] RETURN n.k ORDER BY n.k",
+            "MATCH (n:U) WHERE n.v = 4503599627370495 + 4503599627370495 + 3 RETURN n.k ORDER BY n.k",
+            "MATCH (n:U) WHERE n.v > 4503599627370495 * 2 RETURN n.k ORDER BY n.k",
+        ]
+        edge_queries = [
+            "MATCH ()-[n:UR]->() WHERE n.v = date('2020-01-01') RETURN n.k ORDER BY n.k",
+            "MATCH ()-[n:UR {v: date('2020-01-01')}]->() RETURN n.k ORDER BY n.k",
+            "MATCH ()-[n:UR]->() WHERE n.v > date('2019-01-01') RETURN n.k ORDER BY n.k",
+            "MATCH ()-[n:UR]->() WHERE n.v IN [date('2020-01-01'), 5] RETURN n.k ORDER BY n.k",
+            "MATCH ()-[n:UR]->() WHERE n.v = 4503599627370495 + 4503599627370495 + 3 RETURN n.k ORDER BY n.k",
+            "MATCH ()-[n:UR]->() WHERE n.v > 4503599627370495 * 2 RETURN n.k ORDER BY n.k",
+        ]
+        create = ("CREATE (:U {v: 5, k: 'int'}), (:U {v: date('2020-01-01'), k: 'date'}), "
+                  "(:U {v: 9007199254740993, k: 'big'}), "
+                  "()-[:UR {v: 5, k: 'int'}]->(), ()-[:UR {v: date('2020-01-01'), k: 'date'}]->(), "
+                  "()-[:UR {v: 9007199254740993, k: 'big'}]->()")
+
+        truth = self.db.select_graph('unservable_scan')
+        truth.query(create)
+        expected = [truth.query(q).result_set for q in queries + edge_queries]
+        truth.delete()
+
+        g = self.db.select_graph('unservable_index')
+        g.create_node_range_index('U', 'v')
+        g.create_edge_range_index('UR', 'v')
+        wait_for_indices_to_sync(g)
+        g.query(create)
+        for q, want in zip(queries + edge_queries, expected):
+            # The plan must be the index scan whose own fallback is under test: a plain label
+            # or relationship scan would pass on result parity alone.
+            plan = str(g.explain(q))
+            self.env.assertContains("Index Scan", plan, message=f"{q}\n{plan}")
+            self.env.assertEqual(g.query(q).result_set, want, message=f"{q}\n{plan}")
+        g.delete()
+
+    def test_46_declined_shapes_match_a_scan(self):
+        # Shapes the native index declines: a union across two indexed
+        # attributes, a conjunction holding a union across other attributes,
+        # and a union with a member on an attribute that has no index. (A union
+        # on one attribute with a range member is not one: the native index
+        # serves `n.a = 1 OR n.a > 7`.) Where the plan is an index scan, the
+        # planner has already dropped the filter it pushed down, so the scan op
+        # falls back to the label and checks the predicate itself. It has to
+        # keep exactly the rows a plain scan keeps, nodes and relationships
+        # alike. Each shape is paired with the scan the plan must start from,
+        # so the parity below is not between two plain scans.
+        node_shapes = [
+            ("MATCH (n:Q) WHERE n.a = 1 OR n.b = 1 RETURN n.a, n.b, n.c ORDER BY n.a, n.b, n.c",
+             "Node By Index Scan"),
+            ("MATCH (n:Q) WHERE n.a = 1 AND (n.b = 2 OR n.c = 3) RETURN n.a, n.b, n.c ORDER BY n.a, n.b, n.c",
+             "Node By Index Scan"),
+            ("MATCH (n:Q) WHERE n.a IN [1, 2] OR n.a >= 'x' RETURN n.a, n.b, n.c ORDER BY n.a, n.b, n.c",
+             "Node By Index Scan"),
+            ("MATCH (n:Q) WHERE n.a < 3 OR n.a = 'y' OR n.b = 5 RETURN n.a, n.b, n.c ORDER BY n.a, n.b, n.c",
+             "Node By Index Scan"),
+            ("MATCH (n:Q) WHERE n.a = 1 OR n.d = 4 RETURN n.a, n.b, n.c ORDER BY n.a, n.b, n.c",
+             "Node By Label Scan"),
+        ]
+        node_queries = [q for q, _ in node_shapes]
+        edge_queries = [q.replace("(n:Q)", "()-[n:QR]->()") for q in node_queries]
+        # An edge pattern with an unindexed member has no relationship scan to
+        # start from: it traverses out of every node.
+        scans = [scan for _, scan in node_shapes] + [
+            "Conditional Traverse" if "Label" in scan else scan.replace("Node", "Edge")
+            for _, scan in node_shapes
+        ]
+        create = ("UNWIND range(0, 9) AS i "
+                  "CREATE (x:Q {a: i, b: i % 3, c: i % 4, d: i % 5})"
+                  "-[:QR {a: i, b: i % 3, c: i % 4, d: i % 5}]->(x) "
+                  "WITH 1 AS one LIMIT 1 "
+                  "CREATE (:Q {a: 'x', b: 2}), (:Q {a: 'y', c: 3}), (:Q {a: 1.0}), (:Q {b: 5}), "
+                  "()-[:QR {a: 'x', b: 2}]->(), ()-[:QR {a: 'y', c: 3}]->(), ()-[:QR {a: 1.0}]->(), "
+                  "()-[:QR {b: 5}]->()")
+
+        truth = self.db.select_graph('declined_shapes_scan')
+        truth.query(create)
+        expected = [truth.query(q).result_set for q in node_queries + edge_queries]
+        truth.delete()
+
+        g = self.db.select_graph('declined_shapes_index')
+        for attr in ['a', 'b', 'c']:
+            g.create_node_range_index('Q', attr)
+            g.create_edge_range_index('QR', attr)
+        wait_for_indices_to_sync(g)
+        g.query(create)
+        for q, want, scan in zip(node_queries + edge_queries, expected, scans):
+            plan = str(g.explain(q))
+            self.env.assertContains(scan, plan, message=f"{q}\n{plan}")
+            self.env.assertEqual(g.query(q).result_set, want, message=f"{q}\n{plan}")
+        g.delete()
+
+    def test_47b_or_of_array_probes_on_a_scalar_raises_like_a_scan(self):
+        # `x IN n.prop` on a scalar property is a List type error under a plain
+        # scan. A union of such probes is declined by the native index, and the
+        # scan it falls back to must not turn the error into a row: the filter
+        # the planner pushed down has to stay to raise it. Nodes and
+        # relationships alike.
+        create = "CREATE (:AP {a: 3})-[:APR {a: 3}]->(:AP)"
+        queries = [
+            "MATCH (n:AP) WHERE 1 IN n.a OR 2 IN n.a RETURN n.a",
+            "MATCH ()-[r:APR]->() WHERE 1 IN r.a OR 2 IN r.a RETURN r.a",
+            "MATCH (n:AP) WHERE 1 IN (n.a + 0) OR 2 IN (n.a + 0) RETURN n.a",
+            "MATCH ()-[r:APR]->() WHERE 1 IN (r.a + 0) OR 2 IN (r.a + 0) RETURN r.a",
+        ]
+
+        def outcome(g, q):
+            try:
+                return g.query(q).result_set
+            except redis.ResponseError as e:
+                return str(e)
+
+        truth = self.db.select_graph('array_probe_scan')
+        truth.query(create)
+        expected = [outcome(truth, q) for q in queries]
+        truth.delete()
+        for want in expected:
+            self.env.assertContains("Type mismatch", want)
+
+        g = self.db.select_graph('array_probe_index')
+        g.create_node_range_index('AP', 'a')
+        g.create_edge_range_index('APR', 'a')
+        wait_for_indices_to_sync(g)
+        g.query(create)
+        # A probe of the bare property pushes down to the index scan, which stays under the
+        # retained Filter that raises the error. A probe of an expression that merely contains
+        # the property (`n.a + 0`) is not the indexed value, so the planner no longer pushes it:
+        # the label scan under the same Filter raises it.
+        scans = ["Node By Index Scan", "Edge By Index Scan", "Node By Label Scan", "Conditional Traverse"]
+        for q, want, scan in zip(queries, expected, scans):
+            plan = str(g.explain(q))
+            self.env.assertContains(scan, plan, message=f"{q}\n{plan}")
+            self.env.assertContains("Filter", plan, message=f"{q}\n{plan}")
+            self.env.assertEqual(outcome(g, q), want, message=q)
+        g.delete()
+
+    def test_48_range_index_beside_fulltext_index(self):
+        # A range index on an attribute that already has a fulltext index
+        # must be queried through its own (range) field, not the fulltext
+        # one that was registered first.
+        g = self.db.select_graph("range_beside_fulltext")
+        try:
+            g.query("CREATE (:L {s:'foo', v:1}), (:L {s:'bar', v:2}), (:L {s:'dog', v:3})")
+            create_node_fulltext_index(g, 'L', 's', 'v', sync=True)
+            create_node_range_index(g, 'L', 's', 'v', sync=True)
+            for q, expected in [
+                    ("MATCH (n:L) WHERE n.s = 'foo' RETURN n.s", [['foo']]),
+                    ("MATCH (n:L) WHERE n.s > 'c' RETURN n.s", [['dog'], ['foo']]),
+                    ("MATCH (n:L {s:'bar'}) RETURN n.s", [['bar']]),
+                    ("MATCH (n:L) WHERE n.s IN ['foo', 'dog'] RETURN n.s", [['dog'], ['foo']]),
+                    ("MATCH (n:L) WHERE n.v = 2 RETURN n.s", [['bar']]),
+                    ("MATCH (n:L) WHERE n.v >= 2 RETURN n.s", [['bar'], ['dog']])]:
+                self.env.assertContains('Node By Index Scan', str(g.explain(q)))
+                self.env.assertEqual(sorted(g.query(q).result_set), expected, message=q)
+            # The fulltext index still answers fulltext queries.
+            res = g.query("CALL db.idx.fulltext.queryNodes('L', 'foo') YIELD node RETURN node.s")
+            self.env.assertEqual(res.result_set, [['foo']])
+        finally:
+            g.delete()

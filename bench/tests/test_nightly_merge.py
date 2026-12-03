@@ -12,10 +12,12 @@ import math
 import re
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from falkorbench import contract
+from falkorbench import kit
 from falkorbench.nightly import merge
 
 HERE = Path(__file__).resolve().parent
@@ -218,6 +220,16 @@ def test_the_micro_call_runs_only_when_micro_hw_is_planned(select, run_micro):
         ({**HOSTED_ENTRY, "timeout_minutes": True}, "timeout_minutes True"),
         ({**HOSTED_ENTRY, "machine_type": "n4-standard-16"}, "only for runner: vm"),
         ({**HOSTED_ENTRY, "env": {}}, "unknown key(s) env"),
+        # plan.sh's machine-type rules, so a registry edit plan.sh refuses is reported
+        (
+            {**HOSTED_ENTRY, "runner": "vm", "machine_type": "C4 standard 16"},
+            "machine_type 'C4 standard 16' is not a GCE machine type name",
+        ),
+        (
+            {**HOSTED_ENTRY, "runner": "vm", "machine_type": "c4a-standard-16"},
+            "machine_type 'c4a-standard-16' is Arm",
+        ),
+        ({**HOSTED_ENTRY, "runner": "vm", "machine_type": "t2a-standard-8"}, "is Arm"),
     ],
 )
 def test_malformed_entry_is_planned_as_a_stub(entry, why):
@@ -524,14 +536,19 @@ def test_unplanned_and_internal_artifacts_are_ignored(tmp_path):
 def test_a_pass_from_a_check_that_crashed_is_not_green(tmp_path, ran, verdict, kept):
     """Exit 0 whenever result.json was written (contract §1): a non-zero exit
     or a timeout after writing it means the check crashed, so its `pass` is
-    not a measurement. A regression or error it wrote still stands."""
+    not a measurement. A regression or error it wrote still stands; a regression
+    says in `incomplete` that the run did not end cleanly (it may not have
+    measured everything)."""
     results = tmp_path / "results"
     put(results, "ldbc", result("ldbc", verdict))
     put(results, "ldbc", ran, name="perf-vm.json")
     _, nightly = run_merge(tmp_path, [{"check": "ldbc", "runner": "hosted"}])
     (entry,) = nightly["checks"]
     if kept:
-        assert entry == result("ldbc", verdict)
+        want = result("ldbc", verdict)
+        if verdict == "regression" and ran["command_exit"] != 0:
+            want["incomplete"] = "the run did not end cleanly: the check exited 1"
+        assert entry == want
     else:
         assert entry["verdict"] == "error"
         assert entry["error"].startswith("result.json says pass, but the check ")
@@ -709,10 +726,51 @@ def test_skip_reason_names_the_night_that_measured(tmp_path):
         ),
         history(night("green", commit=OLDER)),  # main moved
         history(night("green", base=OTHER_BASE)),  # a new release
+        # A red check that also left parts unmeasured (a regression outranks the error,
+        # so `incomplete` says it), or one whose run did not end cleanly: retry it.
+        history(
+            night(
+                "red",
+                checks=[
+                    {
+                        "check": "micro-hw",
+                        "verdict": "regression",
+                        "incomplete": "q7 did not answer; findings truncated: 50 of 61 kept",
+                    }
+                ],
+            ),
+            night("green"),
+        ),
+        history(
+            night(
+                "red",
+                checks=[
+                    {
+                        "check": "micro-hw",
+                        "verdict": "regression",
+                        "incomplete": "the run did not end cleanly: the check timed out",
+                    }
+                ],
+            ),
+            night("green"),
+        ),
     ],
 )
 def test_runs_when_anything_is_new_or_unsettled(nights):
     assert merge.skip_reason(nights, CANDIDATE, BASELINE, PLANNED) is None
+
+
+def test_a_red_night_that_only_cut_its_findings_counts_as_measured():
+    """The cap leaves findings unlisted, not unmeasured: kit.result's own note."""
+    regressions = [kit.finding(f"q{i}", "cycles", 3.0, 1.0, "regression") for i in range(52)]
+    args = SimpleNamespace(
+        candidate=CANDIDATE["image"], baseline=BASELINE["image"], mode="nightly", out="out"
+    )
+    measured = kit.result("micro-hw", args, started="2026-11-26T00:00:00Z", findings=regressions,
+                          summary="s", machine_info={})  # fmt: skip
+    assert measured["incomplete"] == "findings truncated: 50 of 52 kept"
+    nights = history(night("red", checks=[measured]), night("green"))
+    assert merge.skip_reason(nights, CANDIDATE, BASELINE, PLANNED) is not None
 
 
 def test_candidate_without_commit_never_skips():
@@ -1036,6 +1094,33 @@ def test_a_waived_regression_from_an_incomplete_result_is_not_waived():
         " everything (3 rows not measured)"
     )
     assert not any(line.startswith("waived") for line in lines)
+
+
+def test_a_cut_of_improvements_alone_does_not_block_a_waiver():
+    """The cap lists every regression before any other finding: a result that kept an
+    improvement cut no regression, so its truncation note hides nothing a waiver needs.
+    A result that kept only regressions may have cut one: that is never waived."""
+    waived = finding("cross product filter [reads]")
+    gains = [{**finding(f"q{i} [reads]"), "status": "improvement"} for i in range(49)]
+    cut = {
+        "check": "micro-hw",
+        "verdict": "regression",
+        "findings": [waived, *gains],
+        "incomplete": "findings truncated: 50 of 51 kept",
+    }
+    code, lines = decide(red_night(cut), waiver())
+    assert code == 0, lines
+    only_regressions = {
+        **cut,
+        "findings": [waived] * 50,
+        "incomplete": "findings truncated: 50 of 51 kept",
+    }
+    code, lines = decide(red_night(only_regressions), waiver())
+    assert code == 1
+    assert lines[-1].endswith("(findings truncated: 50 of 51 kept)")
+    # a part left unmeasured blocks whatever was kept
+    unmeasured = {**cut, "incomplete": "q7 did not answer; findings truncated: 50 of 51 kept"}
+    assert decide(red_night(unmeasured), waiver())[0] == 1
 
 
 def test_a_waived_regression_with_a_null_or_absent_incomplete_still_passes():
@@ -2065,7 +2150,8 @@ def test_only_the_queue_of_a_version_branch_gets_the_gate(
     (tmp_path / "bin").mkdir()
     out = tmp_path / "output"
     env = {"BIN": str(tmp_path / "bin"), "GITHUB_OUTPUT": str(out), "GITHUB_SHA": "a" * 40}
-    env = {**env, "EVENT": event, "PR_NUM": "7", "BASE_REF": pull_base, "QUEUE_BASE_REF": queue_ref}
+    env = {**env, "EVENT": event, "PR_NUM": "7", "QUEUE_BASE_REF": queue_ref}
+    env = {**env, "BASE_REF": pull_base, "PR_BASE_REF": pull_base}  # #4099 reads PR_BASE_REF
     run = run_step(step["run"], tmp_path, env)
     assert run.returncode == 0, run.stderr
     outputs = dict(line.split("=", 1) for line in out.read_text().splitlines())
@@ -2479,6 +2565,40 @@ def test_cov_gate_says_error_when_a_side_or_a_row_is_missing():
         cov_sources({"RETURN 1": 1.0}, {"RETURN 1": 1.0, "arithmetic": 5.0, "reduce": 5.0})
     )
     assert errors == ["2 callgrind row(s) measured on base, not on pr: arithmetic, reduce"]
+    # `bench callgrind` skips a query and still exits 0: a PR-only row has no baseline
+    _, errors = cov_gate.judge(
+        cov_sources({"RETURN 1": 1.0, "reduce": 9_000_000.0}, {"RETURN 1": 1.0})
+    )
+    assert errors == ["1 callgrind row(s) with no baseline instr: reduce"]
+    # ... unless the base's own failure explains it (then it is info, as answered() says)
+    _, errors = cov_gate.judge(
+        cov_sources(
+            {"RETURN 1": 1.0},
+            {"RETURN 1": 1.0},
+            {"RETURN 1": 1.0, "reduce": 5.0},
+            {"RETURN 1": 1.0},
+        ),
+        {"base": {"reduce": "ERR unknown function"}},
+    )
+    assert errors == []
+
+
+def test_cov_gate_does_not_compare_a_row_whose_prerequisite_failed_on_a_side():
+    """`edge create at 200k` needs `bulk edges 200k`: when the base failed to build the
+    200k edges, its row measured an edge create on a small graph, not the same work."""
+    alloc_pr = {"bulk edges 200k": 9e6, "edge create at 200k": 400_000.0}
+    alloc_base = {"edge create at 200k": 10_000.0}  # 40x less: no 200k edges there
+    sources = cov_sources({"RETURN 1": 1.0}, {"RETURN 1": 1.0}, alloc_pr, alloc_base)
+    findings, errors = cov_gate.judge(sources, {"base": {"bulk edges 200k": "ERR out of memory"}})
+    assert ("edge create at 200k [writes]", "alloc_bytes") not in by_name(findings)
+    # ... and is info, as a query only the base fails is: not an error, which a base that
+    # fails the prerequisite every time would make permanent for every later queue run
+    assert by_name(findings)[("edge create at 200k [writes]", "completed")] == "info"
+    assert errors == []
+    # failed on both sides, both measured the same small graph: the row is compared
+    both = {side: {"bulk edges 200k": "ERR out of memory"} for side in ("pr", "base")}
+    findings, errors = cov_gate.judge(sources, both)
+    assert by_name(findings)[("edge create at 200k [writes]", "alloc_bytes")] == "regression"
 
 
 def write_csv(path, column, values):
@@ -2774,10 +2894,14 @@ def test_a_query_no_side_answers_is_info_and_one_the_pr_broke_is_a_regression():
 
 
 def test_without_the_failed_records_the_same_rows_are_unmeasured():
+    """Nothing explains them: `MATCH all` was measured on the base only, and `reduce`
+    on the PR only (no baseline)."""
     sources, _ = failed_sources()
     _, errors = cov_gate.judge(sources)
     assert errors == [
+        "1 callgrind row(s) with no baseline instr: reduce",
         "1 callgrind row(s) measured on base, not on pr: MATCH all",
+        "1 measure row(s) with no baseline alloc_bytes: reduce",
         "1 measure row(s) measured on base, not on pr: MATCH all",
     ]
 

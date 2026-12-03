@@ -45,7 +45,7 @@ use orx_tree::{Bfs, Dfs, DynNode, DynTree, NodeRef, PostOrder};
 use crate::{
     graph::graph::Graph,
     parser::ast::{ExprIR, QueryExpr, QueryNode, Variable},
-    runtime::{functions::FnType, value::Value},
+    runtime::value::Value,
     tree,
 };
 
@@ -433,7 +433,7 @@ fn may_fail(expr: &DynTree<ExprIR<Variable>>) -> bool {
 fn has_non_deterministic(expr: &DynTree<ExprIR<Variable>>) -> bool {
     expr.root()
         .walk::<Bfs>()
-        .any(|data| matches!(data, ExprIR::FuncInvocation(f) if f.non_deterministic || matches!(f.fn_type, FnType::Udf)))
+        .any(|data| matches!(data, ExprIR::FuncInvocation(f) if !f.is_deterministic()))
 }
 
 /// Whether `expr` reads the node `p` other than through a property access

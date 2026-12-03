@@ -600,6 +600,10 @@ impl BuildCursor {
 pub struct FalkorDbIndex {
     node_columns: HashMap<IndexKey, IndexEntry<IndexColumn>>,
     edge_columns: HashMap<IndexKey, IndexEntry<IndexColumn>>,
+    /// How many columns each label (node) or type (edge) has, kept beside the column maps so a
+    /// write asks about the labels it touches rather than walking every column.
+    node_labels: HashMap<ArcStr, usize>,
+    edge_labels: HashMap<ArcStr, usize>,
     /// Indexes created in this version and those before it: the next one's generation.
     indexes_created: u64,
     /// Indexer batches published in this graph before this version, and this one if it is a
@@ -648,13 +652,15 @@ impl FalkorDbIndex {
         !self.columns(entity).is_empty()
     }
 
-    /// The labels (node) or types (edge) some column indexes an attribute of, once per column.
-    /// Lets a write skip an entity none of whose labels is indexed without reading its attributes.
-    pub fn indexed_labels(
+    /// Whether some column indexes an attribute of label (node) or type (edge) `label`. Lets a
+    /// write skip an entity none of whose labels is indexed without reading its attributes.
+    #[must_use]
+    pub fn label_indexed(
         &self,
         entity: EntityType,
-    ) -> impl Iterator<Item = &ArcStr> {
-        self.columns(entity).keys().map(|(label, _)| label)
+        label: &ArcStr,
+    ) -> bool {
+        self.labels(entity).contains_key(label)
     }
 
     /// Number of index columns (node + edge).
@@ -664,7 +670,7 @@ impl FalkorDbIndex {
     }
 
     /// Heap bytes every column holds in this version, node and edge
-    /// ([`VersionedIndex::memory_usage`]): what a build with `index-falkordb` adds to
+    /// ([`VersionedIndex::memory_usage`]): what the native index adds to
     /// `indices_sz_mb` in `GRAPH.MEMORY USAGE`. Walks every page of every column. The CCH
     /// indexes are not counted: their hierarchy holds no arrays until #3208 and #3209.
     #[must_use]
@@ -685,6 +691,26 @@ impl FalkorDbIndex {
         match entity {
             EntityType::Node => &self.node_columns,
             EntityType::Relationship => &self.edge_columns,
+        }
+    }
+
+    const fn labels(
+        &self,
+        entity: EntityType,
+    ) -> &HashMap<ArcStr, usize> {
+        match entity {
+            EntityType::Node => &self.node_labels,
+            EntityType::Relationship => &self.edge_labels,
+        }
+    }
+
+    const fn labels_mut(
+        &mut self,
+        entity: EntityType,
+    ) -> &mut HashMap<ArcStr, usize> {
+        match entity {
+            EntityType::Node => &mut self.node_labels,
+            EntityType::Relationship => &mut self.edge_labels,
         }
     }
 
@@ -757,10 +783,13 @@ impl FalkorDbIndex {
     ) {
         self.indexes_created += 1;
         let generation = self.indexes_created;
-        self.columns_mut(entity).insert(
+        let replaced = self.columns_mut(entity).insert(
             (label.clone(), attr.clone()),
             IndexEntry::new(column, state, generation),
         );
+        if replaced.is_none() {
+            *self.labels_mut(entity).entry(label.clone()).or_default() += 1;
+        }
     }
 
     /// Drop the column for `(entity, label, attr)` in `O(1)` — releases the tree `Arc`. DROP INDEX.
@@ -770,8 +799,19 @@ impl FalkorDbIndex {
         label: &ArcStr,
         attr: &ArcStr,
     ) {
-        self.columns_mut(entity)
-            .remove(&(label.clone(), attr.clone()));
+        if self
+            .columns_mut(entity)
+            .remove(&(label.clone(), attr.clone()))
+            .is_some()
+        {
+            let labels = self.labels_mut(entity);
+            if let Some(count) = labels.get_mut(label) {
+                *count -= 1;
+                if *count == 0 {
+                    labels.remove(label);
+                }
+            }
+        }
     }
 
     /// CREATE INDEX on the RDB-load path: create each attribute's column empty, if the index
@@ -994,8 +1034,7 @@ impl FalkorDbIndex {
     /// yet; what the predicate selects in a column is [`Selection::of`]'s business, since that
     /// depends on the operand's type and therefore on the kinds inside the column.
     ///
-    /// Three outcomes, and the caller must keep them apart, because the no-fallback build treats
-    /// each differently:
+    /// Three outcomes, and the caller must keep them apart, because it treats each differently:
     ///
     /// * `Some(Ok(rows))` — served here, from `Ready` columns. Possibly zero rows: a predicate
     ///   Cypher says cannot match (`n.v = null`, a comparison across types) is *answered*, not
@@ -1004,8 +1043,8 @@ impl FalkorDbIndex {
     ///   `Building`. The caller scans and keeps what the [`ScanFilter`] matches. This is a timing
     ///   state, not a capability gap, so it must never surface as an error.
     /// * `None` — no such column, or no kind in it serves this predicate (a value of a type no
-    ///   kind holds, a union mixing ranges in). Under `index-falkordb` there is no other index,
-    ///   and the caller turns this into an error.
+    ///   kind holds, a conjunction holding a union that spans attributes). There is no other
+    ///   index, so the caller scans and checks the predicate itself ([`IndexQuery::holds`]).
     #[must_use]
     pub fn query_column(
         &self,
@@ -1335,8 +1374,8 @@ mod tests {
             rows(idx.query_column(Node, &label, &eq(v)))
         };
         // A `ScanFilter`, specifically — not `None`. A `Building` column is a timing state and
-        // the caller scans; `None` means unservable, which the no-fallback build turns into a
-        // query error. Collapsing the two errored every read against a still-building index.
+        // the caller scans what the column will answer; `None` means unservable, which the caller
+        // answers by checking the whole predicate. Collapsing the two lost the distinction.
         let building = |idx: &FalkorDbIndex, v: i64| {
             matches!(idx.query_column(Node, &label, &eq(v)), Some(Err(_)))
         };
@@ -1617,6 +1656,31 @@ mod tests {
         let mut idx = with(&[(Node, 1_000), (Relationship, 3_000)]);
         idx.drop_column(Node, &label, &attr);
         assert_eq!(idx.memory_usage(), own(3_000));
+    }
+
+    #[test]
+    fn a_label_is_indexed_while_it_has_a_column() {
+        let (label, other) = (arc("L"), arc("M"));
+        let (a, b) = (arc("a"), arc("b"));
+        let mut idx = FalkorDbIndex::new();
+        assert!(!idx.label_indexed(Node, &label));
+
+        idx.create_column(Node, &label, &a);
+        idx.create_column(Node, &label, &b);
+        // Re-creating a column replaces it, and must not count it twice.
+        idx.create_column(Node, &label, &a);
+        assert!(idx.label_indexed(Node, &label));
+        assert!(!idx.label_indexed(Node, &other));
+        // Node labels and relationship types are separate namespaces.
+        assert!(!idx.label_indexed(Relationship, &label));
+
+        idx.drop_column(Node, &label, &a);
+        assert!(idx.label_indexed(Node, &label));
+        // Dropping a column that is not there changes nothing.
+        idx.drop_column(Node, &label, &a);
+        assert!(idx.label_indexed(Node, &label));
+        idx.drop_column(Node, &label, &b);
+        assert!(!idx.label_indexed(Node, &label));
     }
 
     /// A `Building` index also holds the entities writers changed since its last batch, until a

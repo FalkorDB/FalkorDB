@@ -114,19 +114,21 @@ The lakefile has no path dependencies. `IdRust.lean` copies `proofs/id_space`'s 
 
 ## Coverage
 
-`COVERAGE.tsv` has 198 rows (194 in `graph.rs`, 4 in `constraint.rs`):
+`COVERAGE.tsv` has 189 rows (181 in `graph.rs`, 4 in `constraint.rs`, 3 in `schema_hash.rs`, 1 in `schema.rs`):
 
 | Bucket | Rows |
 |---|---|
-| PROVEN | 185 |
+| PROVEN | 162 |
 | CONDITIONAL | 1 |
-| AXIOMATISED | 12 |
+| AXIOMATISED | 10 |
+| NOT COVERED | 16 |
 
 - **CONDITIONAL:** `first_node_with_relationships`, on `AdjExact` (above).
 - **AXIOMATISED:** functions that only hand off to code outside this project:
   - GraphBLAS fold and wait (`flush_for_bulk`, `fold_oversized_deltas`, `wait_all`; `proofs/versioned_matrix` proves folds keep the logical content);
-  - RediSearch delegations (`is_indexed`, `get_indexed_nodes`, `is_edge_indexed`, `get_indexed_edges`, `fulltext_query_nodes`, `fulltext_query_edges`, `cancel_indexing`);
+  - RediSearch delegations (`is_indexed`, `is_edge_indexed`, `fulltext_query_nodes`, `fulltext_query_edges`, `cancel_indexing`);
   - mutex plumbing (`index_locks`, `set_indexer_graph`).
+- **NOT COVERED (#3751):** functions whose bodies the native-index default rewrote, waiting for their models to be re-targeted: `new`, `new_version`, the attribute and label writers (`set_nodes_attributes_rows_of_labels`, `import_node_attrs_resolved`, `import_relationship_attrs_resolved`, `set_node_labels_product`, `set_nodes_labels_bulk`, `remove_nodes_labels`, `set_relationships_attributes_of_type`, `delete_relationships`) and the index lifecycle (`create_index`, `create_index_sync`, `populate_indexes_sync`, `drop_index`, `index_info`, `memory_usage_report`).
 
 ## What the model does not cover
 

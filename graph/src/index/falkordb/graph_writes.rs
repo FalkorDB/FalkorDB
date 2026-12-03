@@ -24,6 +24,7 @@
 //! lookup hides only edges that are deleted and not yet reused.
 
 use arcstr::ArcStr;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -41,16 +42,19 @@ use super::tuples::EncodedTuples;
 use super::versioned::IndexId;
 
 /// What one write call stages, made by [`stage`]: the changes so far, and which label (node) or
-/// type (edge) ids have some column, worked out once from the columns themselves (one id lookup
-/// per column).
+/// type (edge) ids have some column, asked of the index once per id the call touches.
 ///
 /// An entity under no indexed label then costs no attribute reads and no column lookups. Without
 /// it, a graph with one index anywhere pays, for every entity written, a column lookup per
-/// attribute and label that can only find nothing. Holds the graph for the length of the call.
+/// attribute and label that can only find nothing. Asking only about the ids the write touches
+/// keeps a small write's cost independent of how many columns other labels have. Holds the graph
+/// for the length of the call.
 struct Staging<'g> {
     g: &'g Graph,
     entity: EntityType,
-    indexed: Vec<bool>,
+    /// The answer for each label or type id this call has asked about: a handful per write,
+    /// whatever ids the schema has reached.
+    indexed: RefCell<FxHashMap<usize, bool>>,
     changes: IndexChanges,
 }
 
@@ -59,23 +63,10 @@ impl<'g> Staging<'g> {
         g: &'g Graph,
         entity: EntityType,
     ) -> Self {
-        let mut indexed = Vec::new();
-        for name in g.falkordb_index.indexed_labels(entity) {
-            let id = match entity {
-                EntityType::Node => g.get_label_id(name).map(|id| id.0),
-                EntityType::Relationship => g.get_type_id(name).map(|id| id.0),
-            };
-            if let Some(id) = id {
-                if indexed.len() <= id {
-                    indexed.resize(id + 1, false);
-                }
-                indexed[id] = true;
-            }
-        }
         Self {
             g,
             entity,
-            indexed,
+            indexed: RefCell::new(FxHashMap::default()),
             changes: IndexChanges::new(entity),
         }
     }
@@ -85,7 +76,15 @@ impl<'g> Staging<'g> {
         &self,
         id: usize,
     ) -> bool {
-        self.indexed.get(id).copied().unwrap_or(false)
+        *self.indexed.borrow_mut().entry(id).or_insert_with(|| {
+            let names = match self.entity {
+                EntityType::Node => self.g.get_labels(),
+                EntityType::Relationship => self.g.get_types(),
+            };
+            names
+                .get(id)
+                .is_some_and(|name| self.g.falkordb_index.label_indexed(self.entity, name))
+        })
     }
 
     /// The name of label or type `id`.

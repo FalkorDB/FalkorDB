@@ -346,16 +346,21 @@ fn snapshot_is_isolated_from_a_concurrent_writer() {
 
     let done = Arc::new(AtomicBool::new(false));
     let done_reader = Arc::clone(&done);
+    // Set once the reader has read the snapshot whole. The writer waits for it: on a loaded machine
+    // the reader thread could otherwise first run after the writer had finished, and test nothing.
+    let reading = Arc::new(AtomicBool::new(false));
+    let reading_reader = Arc::clone(&reading);
     let reader = thread::spawn(move || {
         // Re-read the whole snapshot for as long as the writer is mutating; it must never change.
         let mut reads = 0u64;
-        while !done_reader.load(Ordering::Relaxed) {
+        while reads == 0 || !done_reader.load(Ordering::Relaxed) {
             assert_eq!(
                 snapshot.range(0, u64::MAX).collect::<Vec<_>>(),
                 expected,
                 "snapshot observed a concurrent writer's mutation"
             );
             reads += 1;
+            reading_reader.store(true, Ordering::Release);
         }
         assert_eq!(snapshot.range(0, u64::MAX).collect::<Vec<_>>(), expected);
         reads
@@ -365,6 +370,9 @@ fn snapshot_is_isolated_from_a_concurrent_writer() {
     // disjoint range. Each step path-copies through pages the snapshot still holds — exercising
     // copy-on-write path-copying against a live reader.
     let mut writer = base;
+    while !reading.load(Ordering::Acquire) {
+        std::hint::spin_loop();
+    }
     for i in 0..n {
         writer.remove(i, i);
     }

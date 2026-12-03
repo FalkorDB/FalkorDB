@@ -47,6 +47,8 @@ pub enum KeySet {
     Range(u64, u64),
     /// Distinct keys, ascending: an `IN` list or a union of equalities.
     Keys(Vec<u64>),
+    /// Two or more disjoint inclusive windows, ascending and not adjacent: a geo cell cover.
+    Windows(Vec<(u64, u64)>),
 }
 
 impl KeySet {
@@ -83,6 +85,87 @@ impl KeySet {
             Self::Point(k) => *k == key,
             Self::Range(lo, hi) => (*lo..=*hi).contains(&key),
             Self::Keys(keys) => keys.binary_search(&key).is_ok(),
+            Self::Windows(windows) => {
+                // Sorted and disjoint: the only window that can hold `key` is the last one
+                // starting at or below it.
+                let after = windows.partition_point(|&(lo, _)| lo <= key);
+                after > 0 && key <= windows[after - 1].1
+            }
+        }
+    }
+
+    /// The keys in any of `windows`, given sorted and disjoint. Spelled one way per shape, as
+    /// [`of_keys`](Self::of_keys) does: none is [`Empty`](Self::Empty), one is a
+    /// [`Range`](Self::Range) (a [`Point`](Self::Point) if it holds one key).
+    #[must_use]
+    pub fn of_windows(mut windows: Vec<(u64, u64)>) -> Self {
+        debug_assert!(
+            windows.iter().all(|&(lo, hi)| lo <= hi) && windows.windows(2).all(|w| w[0].1 < w[1].0),
+            "windows are non-empty, sorted and disjoint: {windows:?}"
+        );
+        match windows.len() {
+            0 => Self::Empty,
+            1 => {
+                let (lo, hi) = windows.pop().expect("one window");
+                if lo == hi {
+                    Self::Point(lo)
+                } else {
+                    Self::Range(lo, hi)
+                }
+            }
+            _ => Self::Windows(windows),
+        }
+    }
+
+    /// The keys in either: two predicates on one scalar under `OR`. Every set is a set of key
+    /// windows (a key is a window of one), so the union is their windows merged where they overlap
+    /// or touch. A union of single keys stays a set of keys, read as points.
+    ///
+    /// The merged windows are disjoint, and a scalar has one key, so a lookup reads each entity
+    /// once however much the members overlapped: `v = 1 OR v < 5` reads key 1 once.
+    #[must_use]
+    pub fn or(
+        self,
+        other: Self,
+    ) -> Self {
+        Self::or_all([self, other])
+    }
+
+    /// What any of `sets` selects, normalised once however many there are: uniting them one pair
+    /// at a time would rebuild and re-sort the accumulated windows per member.
+    pub fn or_all(sets: impl IntoIterator<Item = Self>) -> Self {
+        let mut windows: Vec<(u64, u64)> = Vec::new();
+        for set in sets {
+            match set {
+                Self::Empty => {}
+                Self::Point(key) => windows.push((key, key)),
+                Self::Range(lo, hi) => windows.push((lo, hi)),
+                Self::Keys(keys) => windows.extend(keys.into_iter().map(|key| (key, key))),
+                Self::Windows(more) => windows.extend(more),
+            }
+        }
+        if windows.iter().all(|&(lo, hi)| lo == hi) {
+            return Self::of_keys(windows.into_iter().map(|(key, _)| key).collect());
+        }
+        windows.sort_unstable();
+        let mut merged: Vec<(u64, u64)> = Vec::with_capacity(windows.len());
+        for (lo, hi) in windows {
+            match merged.last_mut() {
+                Some((_, prev_hi)) if lo <= prev_hi.saturating_add(1) => {
+                    *prev_hi = (*prev_hi).max(hi);
+                }
+                _ => merged.push((lo, hi)),
+            }
+        }
+        Self::of_windows(merged)
+    }
+
+    /// The windows of a set of windows or of a range; `None` for any other set.
+    fn windows(&self) -> Option<Vec<(u64, u64)>> {
+        match self {
+            Self::Range(lo, hi) => Some(vec![(*lo, *hi)]),
+            Self::Windows(windows) => Some(windows.clone()),
+            _ => None,
         }
     }
 
@@ -120,6 +203,24 @@ impl KeySet {
                     .collect(),
             ),
             (Self::Empty, _) | (_, Self::Empty) => Self::Empty,
+            // What is left is two sets of windows (a range is one): the pairwise overlaps, which
+            // come out sorted and disjoint because both sides are.
+            (a, b) => {
+                let (a, b) = (
+                    a.windows().expect("a range or windows"),
+                    b.windows().expect("a range or windows"),
+                );
+                let mut out = Vec::new();
+                for &(alo, ahi) in &a {
+                    for &(blo, bhi) in &b {
+                        let (lo, hi) = (alo.max(blo), ahi.min(bhi));
+                        if lo <= hi {
+                            out.push((lo, hi));
+                        }
+                    }
+                }
+                Self::of_windows(out)
+            }
         }
     }
 }
@@ -153,6 +254,31 @@ impl Iterator for UnionIter {
             // Current member exhausted (or not started): descend for the next one. Keys are
             // distinct, so this advances — it cannot spin.
             self.current = Some(self.tree.point(self.keys.next()?));
+        }
+    }
+}
+
+/// The cursor chain behind a set of key windows.
+///
+/// [`UnionIter`] with a window per member rather than a key, and for the same reasons one cursor
+/// at a time over a pinned snapshot. Windows are disjoint, so a doc stored under one key is
+/// reached once.
+pub struct WindowIter {
+    tree: Tree,
+    windows: std::vec::IntoIter<(u64, u64)>,
+    current: Option<TreeIter>,
+}
+
+impl Iterator for WindowIter {
+    type Item = u64;
+
+    fn next(&mut self) -> Option<u64> {
+        loop {
+            if let Some(doc) = self.current.as_mut().and_then(Iterator::next) {
+                return Some(doc);
+            }
+            let (lo, hi) = self.windows.next()?;
+            self.current = Some(self.tree.range(lo, hi));
         }
     }
 }
@@ -193,7 +319,7 @@ impl NumericIndex {
         match kind {
             KeyKind::Scalar => &mut self.tree,
             KeyKind::Array => &mut self.array_tree,
-            KeyKind::Tag | KeyKind::TagArray => {
+            KeyKind::Tag | KeyKind::TagArray | KeyKind::Geo => {
                 unreachable!("the numeric kind holds only numeric trees")
             }
         }
@@ -379,6 +505,11 @@ pub(super) fn docs_in(
             keys: keys.into_iter(),
             current: None,
         }),
+        KeySet::Windows(windows) => DocIter::Windows(WindowIter {
+            tree: tree.clone(),
+            windows: windows.into_iter(),
+            current: None,
+        }),
     }
 }
 
@@ -434,8 +565,38 @@ mod tests {
     use arcstr::ArcStr;
     use std::iter::once;
 
+    /// Uniting many sets at once selects what folding the pairs does, in one normalisation: a left
+    /// fold over 4,000 equality members rebuilt the accumulated windows per member.
+    #[test]
+    fn or_all_matches_a_fold_of_pairs() {
+        let sets: Vec<KeySet> = (0..4000u64)
+            .map(|i| match i % 3 {
+                0 => KeySet::Point(i * 2),
+                1 => KeySet::Range(i * 2, i * 2 + 3),
+                _ => KeySet::of_keys(vec![i * 2, i * 2 + 9]),
+            })
+            .collect();
+        let all = KeySet::or_all(sets.clone());
+        let folded = sets.into_iter().fold(KeySet::Empty, KeySet::or);
+        for key in 0..8100 {
+            assert_eq!(all.contains(key), folded.contains(key), "key {key}");
+        }
+    }
+
     fn ids(it: DocIter) -> Vec<u64> {
         it.collect()
+    }
+
+    /// Every kind's encoded tuple lands in its own slot, geo included: `push` panicked on a
+    /// geo tuple, so writing or building any point under the native index crashed the server.
+    #[test]
+    fn push_routes_a_geo_tuple_to_the_geo_slot() {
+        let mut tuples = EncodedTuples::default();
+        tuples.push(KeyKind::Geo, ColumnKey::Encoded(7), 3);
+        tuples.push(KeyKind::Scalar, ColumnKey::Encoded(8), 4);
+        assert_eq!(tuples[KeyKind::Geo], vec![(7, 3)]);
+        assert_eq!(tuples[KeyKind::Scalar], vec![(8, 4)]);
+        assert_eq!(tuples[KeyKind::Array].len(), 0);
     }
 
     fn attr() -> ArcStr {
@@ -822,19 +983,21 @@ mod tests {
                 .is_none(),
             "an empty list member declines, as an empty list does on its own"
         );
-        assert!(
-            idx.query(&IndexQuery::Or(vec![
-                eq(10),
-                IndexQuery::Range {
-                    key: attr.clone(),
-                    min: Some(Value::Int(0)),
-                    max: None,
-                    include_min: true,
-                    include_max: true,
-                },
-            ]))
-            .is_none(),
-            "a range member is not this shape"
+        assert_eq!(
+            sorted(
+                idx.query(&IndexQuery::Or(vec![
+                    eq(10),
+                    IndexQuery::Range {
+                        key: attr.clone(),
+                        min: Some(Value::Int(25)),
+                        max: None,
+                        include_min: true,
+                        include_max: true,
+                    },
+                ]))
+                .expect("a range member is served: its window joins the union's keys")
+            ),
+            vec![0, 2]
         );
         assert!(
             idx.query(&IndexQuery::Or(vec![])).is_none(),
