@@ -53,6 +53,7 @@
 //! the map of the committed graph ([`IndexerHandle::get_graph`]) and uses
 //! `write_lock` to avoid racing with per-transaction commit calls.
 
+use arcstr::ArcStr;
 use std::{
     collections::{HashMap, HashSet},
     ffi::CString,
@@ -68,10 +69,10 @@ use roaring::RoaringTreemap;
 
 use super::Index;
 pub use super::{
-    Document, Field, IdIter, IndexInfo, IndexQuery, IndexResultsIter, IndexType, ScoredIdIter,
+    Document, Field, IndexInfo, IndexQuery, IndexResultsIter, IndexType, ScoredIdIter,
     TextIndexOptions, VectorIndexOptions, VectorScoredEdgeTripleIter, VectorScoredIdIter,
 };
-use crate::{graph::graph::Graph, runtime::value::Value};
+use crate::graph::graph::Graph;
 
 #[derive(Clone)]
 pub enum IndexOptions {
@@ -81,13 +82,13 @@ pub enum IndexOptions {
 
 #[derive(Clone, Debug)]
 pub struct PopulationTicket {
-    label: Arc<String>,
+    label: ArcStr,
     generation_id: u64,
 }
 
 #[derive(Clone, Debug)]
 pub struct PopulationSnapshot {
-    pub fields: HashMap<Arc<String>, Vec<Arc<Field>>>,
+    pub fields: HashMap<ArcStr, Vec<Arc<Field>>>,
     pub ticket: PopulationTicket,
 }
 
@@ -98,7 +99,7 @@ impl PopulationTicket {
     }
 
     #[must_use]
-    pub const fn label(&self) -> &Arc<String> {
+    pub const fn label(&self) -> &ArcStr {
         &self.label
     }
 }
@@ -106,7 +107,7 @@ impl PopulationTicket {
 impl IndexOptions {
     /// Extract language from the options (only applicable for Text index options).
     #[must_use]
-    pub const fn language(&self) -> &Option<Arc<String>> {
+    pub const fn language(&self) -> &Option<ArcStr> {
         match self {
             Self::Text(opts) => &opts.language,
             Self::Vector(_) => &None,
@@ -115,7 +116,7 @@ impl IndexOptions {
 
     /// Extract stopwords from the options (only applicable for Text index options).
     #[must_use]
-    pub const fn stopwords(&self) -> &Option<Vec<Arc<String>>> {
+    pub const fn stopwords(&self) -> &Option<Vec<ArcStr>> {
         match self {
             Self::Text(opts) => &opts.stopwords,
             Self::Vector(_) => &None,
@@ -152,7 +153,7 @@ impl IndexOptions {
     }
 }
 
-type IndexMap = HashMap<Arc<String>, Arc<Index>>;
+type IndexMap = HashMap<ArcStr, Arc<Index>>;
 
 /// What every version of one graph's `Indexer` shares.
 struct Shared {
@@ -235,7 +236,7 @@ impl IndexerHandle {
 pub struct IndexChanges {
     /// Labels whose index the version created or rebuilt and that still owe
     /// their first population: the publisher starts it.
-    pub owed: Vec<Arc<String>>,
+    pub owed: Vec<ArcStr>,
 }
 
 impl IndexChanges {
@@ -262,8 +263,8 @@ impl Indexer {
     pub fn create_index(
         &mut self,
         index_type: &IndexType,
-        label: &Arc<String>,
-        attrs: &Vec<Arc<String>>,
+        label: &ArcStr,
+        attrs: &Vec<ArcStr>,
         total: u64,
         options: Option<IndexOptions>,
         owes_population: bool,
@@ -286,7 +287,7 @@ impl Indexer {
                 let stopwords = text_opts.stopwords.as_ref().map(|words| {
                     words
                         .iter()
-                        .map(|w| Arc::new(w.to_lowercase()))
+                        .map(|w| ArcStr::from(w.to_lowercase()))
                         .collect::<Vec<_>>()
                 });
                 (language, stopwords, Some(text_opts), None)
@@ -353,21 +354,25 @@ impl Indexer {
         // when the statement sets a language or stopword list (a spec has them from its
         // creation), and for a caller that populates synchronously, which no publish
         // follows.
-        let share_spec = owes_population
-            && *index_type != IndexType::Vector
-            && language.is_none()
-            && stopwords.is_none()
-            && existing.is_some_and(Index::has_rs_index);
+        //
+        // A Range field adds nothing to RediSearch (the native index holds it), so the copy
+        // always keeps the spec its label already has, and registers nothing in it.
+        let share_spec = existing.is_some_and(Index::has_rs_index)
+            && (*index_type == IndexType::Range
+                || (owes_population
+                    && *index_type != IndexType::Vector
+                    && language.is_none()
+                    && stopwords.is_none()));
         let mut label_indexes =
             existing.map_or_else(Index::default, |e| e.fork_for_ddl(share_spec));
 
-        let mut new_fields: HashMap<Arc<String>, Vec<Arc<Field>>> = HashMap::new();
+        let mut new_fields: HashMap<ArcStr, Vec<Arc<Field>>> = HashMap::new();
 
         for attr in attrs {
             let field_name = match index_type {
-                IndexType::Range => Arc::new(format!("range:{attr}")),
+                IndexType::Range => ArcStr::from(format!("range:{attr}")),
                 IndexType::Fulltext => attr.clone(),
-                IndexType::Vector => Arc::new(format!("vector:{attr}")),
+                IndexType::Vector => ArcStr::from(format!("vector:{attr}")),
             };
 
             let field = if let Some(ref vopts) = vector_options {
@@ -395,21 +400,25 @@ impl Indexer {
                 label_indexes.insert_field(attr.clone(), field);
             }
         }
-        if share_spec {
-            label_indexes.defer_fields(new_fields.clone(), field_options);
-        } else {
-            let effective_stopwords = stopwords
-                .clone()
-                .or_else(|| label_indexes.stopwords().cloned());
-            let effective_language = language
-                .clone()
-                .or_else(|| label_indexes.language().cloned());
-            label_indexes.create_rs_index(
-                label,
-                effective_stopwords.as_ref(),
-                effective_language.as_ref(),
-            )?;
-            label_indexes.register_all_fields()?;
+        // RediSearch holds only Fulltext and Vector fields; a Range field lives in the native
+        // index alone. So a Range index creates no RediSearch spec, and adds no field to one.
+        if *index_type != IndexType::Range {
+            if share_spec {
+                label_indexes.defer_fields(new_fields.clone(), field_options);
+            } else {
+                let effective_stopwords = stopwords
+                    .clone()
+                    .or_else(|| label_indexes.stopwords().cloned());
+                let effective_language = language
+                    .clone()
+                    .or_else(|| label_indexes.language().cloned());
+                label_indexes.create_rs_index(
+                    label,
+                    effective_stopwords.as_ref(),
+                    effective_language.as_ref(),
+                )?;
+                label_indexes.register_all_fields()?;
+            }
         }
 
         // Record the settings the spec above was built with. An explicit language or
@@ -421,7 +430,7 @@ impl Indexer {
         if let Some(lang) = language {
             label_indexes.set_language(Some(lang));
         } else if label_indexes.language().is_none() && *index_type == IndexType::Fulltext {
-            label_indexes.set_language(Some(Arc::new(String::from("english"))));
+            label_indexes.set_language(Some(ArcStr::from("english")));
         }
         if stopwords.is_some() {
             label_indexes.set_stopwords(stopwords);
@@ -457,8 +466,8 @@ impl Indexer {
     /// unchanged.
     pub fn drop_index(
         &mut self,
-        label: &Arc<String>,
-        attrs: &[Arc<String>],
+        label: &ArcStr,
+        attrs: &[ArcStr],
         index_type: &IndexType,
         total: u64,
     ) -> Result<Option<(usize, usize)>, String> {
@@ -472,7 +481,7 @@ impl Indexer {
         // Empty `attrs` means "drop all fields of this index_type"
         // (e.g. db.idx.fulltext.drop('L') drops every fulltext field
         // on label L without requiring callers to enumerate them).
-        let target_attrs: Vec<Arc<String>> = if attrs.is_empty() {
+        let target_attrs: Vec<ArcStr> = if attrs.is_empty() {
             index
                 .fields()
                 .iter()
@@ -548,7 +557,7 @@ impl Indexer {
     /// population that fills them.
     pub fn register_deferred_fields(
         &self,
-        label: &Arc<String>,
+        label: &ArcStr,
     ) {
         if let Some(index) = self.index.get(label) {
             index.register_deferred_fields();
@@ -561,7 +570,7 @@ impl Indexer {
     #[must_use]
     pub fn owed_population_snapshot(
         &self,
-        label: &Arc<String>,
+        label: &ArcStr,
     ) -> Option<PopulationSnapshot> {
         let map = &self.index;
         let index = map.get(label)?;
@@ -583,8 +592,8 @@ impl Indexer {
     #[must_use]
     pub fn has_field_for_label(
         &self,
-        label: &Arc<String>,
-        field: &Arc<String>,
+        label: &ArcStr,
+        field: &ArcStr,
         index_type: &IndexType,
     ) -> bool {
         if let Some(index) = self.index.get(label) {
@@ -596,8 +605,8 @@ impl Indexer {
     #[must_use]
     pub fn is_label_indexed(
         &self,
-        label: &Arc<String>,
-        field: &Arc<String>,
+        label: &ArcStr,
+        field: &ArcStr,
         index_type: &IndexType,
     ) -> bool {
         if let Some(index) = self.index.get(label)
@@ -611,8 +620,8 @@ impl Indexer {
     #[must_use]
     pub fn is_attr_indexed(
         &self,
-        label: &Arc<String>,
-        field: &Arc<String>,
+        label: &ArcStr,
+        field: &ArcStr,
     ) -> bool {
         if let Some(index) = self.index.get(label)
             && index.is_operational()
@@ -622,35 +631,9 @@ impl Indexer {
         false
     }
 
-    #[must_use]
-    pub fn query(
-        &self,
-        label: &Arc<String>,
-        query: IndexQuery<Value>,
-    ) -> IdIter {
-        if let Some(index) = self.index.get(label) {
-            return index.query(query);
-        }
-        IndexResultsIter::empty()
-    }
-
-    /// Like `query`, but for edge indexes: yields `(src, dst, edge_id)`
-    /// triples read from the 24-byte document key.
-    #[must_use]
-    pub fn query_edges(
-        &self,
-        label: &Arc<String>,
-        query: IndexQuery<Value>,
-    ) -> super::EdgeTripleIter {
-        if let Some(index) = self.index.get(label) {
-            return index.query_edges(query);
-        }
-        super::EdgeTripleIter::empty()
-    }
-
     pub fn fulltext_query(
         &self,
-        label: &Arc<String>,
+        label: &ArcStr,
         query: &str,
     ) -> Result<ScoredIdIter, String> {
         if let Some(index) = self.index.get(label) {
@@ -664,7 +647,7 @@ impl Indexer {
     /// document key plus the RediSearch relevance score.
     pub fn fulltext_query_edges(
         &self,
-        label: &Arc<String>,
+        label: &ArcStr,
         query: &str,
     ) -> Result<super::ScoredEdgeTripleIter, String> {
         if let Some(index) = self.index.get(label) {
@@ -678,7 +661,7 @@ impl Indexer {
     #[must_use]
     pub fn is_operational(
         &self,
-        label: &Arc<String>,
+        label: &ArcStr,
     ) -> bool {
         self.index
             .get(label)
@@ -695,7 +678,7 @@ impl Indexer {
     /// [`super::Index::vector_query`].
     pub fn vector_query(
         &self,
-        label: &Arc<String>,
+        label: &ArcStr,
         field: &str,
         vector: Arc<thin_vec::ThinVec<f32>>,
         k: usize,
@@ -710,7 +693,7 @@ impl Indexer {
     /// `(src, dst, edge_id, distance)` tuples.
     pub fn vector_query_edges(
         &self,
-        label: &Arc<String>,
+        label: &ArcStr,
         field: &str,
         vector: Arc<thin_vec::ThinVec<f32>>,
         k: usize,
@@ -732,8 +715,8 @@ impl Indexer {
     #[must_use]
     pub fn get_vector_metric(
         &self,
-        label: &Arc<String>,
-        attr: &Arc<String>,
+        label: &ArcStr,
+        attr: &ArcStr,
     ) -> Option<String> {
         let guard = &self.index;
         let index = guard.get(label)?;
@@ -755,8 +738,8 @@ impl Indexer {
     #[must_use]
     pub fn get_vector_dimension(
         &self,
-        label: &Arc<String>,
-        attr: &Arc<String>,
+        label: &ArcStr,
+        attr: &ArcStr,
     ) -> Option<u64> {
         let guard = &self.index;
         let index = guard.get(label)?;
@@ -778,7 +761,7 @@ impl Indexer {
     #[must_use]
     pub fn acquire_population_ticket(
         &self,
-        label: &Arc<String>,
+        label: &ArcStr,
     ) -> Option<PopulationTicket> {
         let index = &self.index;
         let index = index.get(label)?;
@@ -796,7 +779,7 @@ impl Indexer {
     #[must_use]
     pub fn acquire_population_snapshot(
         &self,
-        label: &Arc<String>,
+        label: &ArcStr,
     ) -> Option<PopulationSnapshot> {
         let index = &self.index;
         let index = index.get(label)?;
@@ -872,7 +855,7 @@ impl Indexer {
     #[must_use]
     pub fn enabled(
         &self,
-        label: &Arc<String>,
+        label: &ArcStr,
     ) -> bool {
         if let Some(index) = self.index.get(label) {
             return index.pending_count() == 0;
@@ -882,8 +865,8 @@ impl Indexer {
 
     pub fn commit(
         &self,
-        add_docs: &mut HashMap<Arc<String>, Vec<Document>>,
-        remove_docs: &mut HashMap<Arc<String>, RoaringTreemap>,
+        add_docs: &mut HashMap<ArcStr, Vec<Document>>,
+        remove_docs: &mut HashMap<ArcStr, RoaringTreemap>,
     ) {
         let index = &self.index;
         for (label, add_docs) in add_docs {
@@ -912,8 +895,8 @@ impl Indexer {
     /// `Graph::commit_edge_index` before this call.
     pub fn commit_edge(
         &self,
-        add_docs: &mut HashMap<Arc<String>, Vec<Document>>,
-        remove_docs: &mut HashMap<Arc<String>, std::collections::HashMap<u64, (u64, u64)>>,
+        add_docs: &mut HashMap<ArcStr, Vec<Document>>,
+        remove_docs: &mut HashMap<ArcStr, std::collections::HashMap<u64, (u64, u64)>>,
     ) {
         let index = &self.index;
         for (label, add_docs) in add_docs {
@@ -938,8 +921,8 @@ impl Indexer {
     #[must_use]
     pub fn get_fields(
         &self,
-        label: &Arc<String>,
-    ) -> HashMap<Arc<String>, Vec<Arc<Field>>> {
+        label: &ArcStr,
+    ) -> HashMap<ArcStr, Vec<Arc<Field>>> {
         self.index
             .get(label)
             .map_or_default(|index| index.fields().clone())
@@ -947,7 +930,7 @@ impl Indexer {
 
     /// Get fields for all labels.
     #[must_use]
-    pub fn get_all_fields(&self) -> Vec<(Arc<String>, HashMap<Arc<String>, Vec<Arc<Field>>>)> {
+    pub fn get_all_fields(&self) -> Vec<(ArcStr, HashMap<ArcStr, Vec<Arc<Field>>>)> {
         self.index
             .iter()
             .filter(|(_, index)| !index.is_empty())
@@ -985,7 +968,7 @@ impl Indexer {
     #[must_use]
     pub fn has_index(
         &self,
-        label: &Arc<String>,
+        label: &ArcStr,
     ) -> bool {
         self.index.contains_key(label)
     }
@@ -993,8 +976,8 @@ impl Indexer {
     #[must_use]
     pub fn has_indexed_attr(
         &self,
-        label: &Arc<String>,
-        field: &Arc<String>,
+        label: &ArcStr,
+        field: &ArcStr,
     ) -> bool {
         if let Some(index) = self.index.get(label) {
             return index.contains_field(field);
@@ -1004,7 +987,7 @@ impl Indexer {
 
     pub fn update_progress(
         &self,
-        label: &Arc<String>,
+        label: &ArcStr,
         progress: u64,
     ) {
         if let Some(index) = self.index.get(label) {
@@ -1062,6 +1045,7 @@ mod tests {
     //! entries are `Index::default()`s put straight into a version's map.
 
     use super::{Index, IndexMap, Indexer};
+    use arcstr::ArcStr;
     use std::sync::Arc;
 
     fn put(
@@ -1071,7 +1055,7 @@ mod tests {
     ) -> Arc<Index> {
         let index = Arc::new(index);
         let mut map: IndexMap = (*indexer.index).clone();
-        map.insert(Arc::new(label.to_string()), index.clone());
+        map.insert(ArcStr::from(label), index.clone());
         indexer.index = Arc::new(map);
         index
     }
@@ -1084,8 +1068,8 @@ mod tests {
         put(&mut fork, "B", Index::default());
         fork.index = Arc::new(IndexMap::new());
 
-        assert!(committed.has_index(&Arc::new("A".to_string())));
-        assert!(!committed.has_index(&Arc::new("B".to_string())));
+        assert!(committed.has_index(&ArcStr::from("A")));
+        assert!(!committed.has_index(&ArcStr::from("B")));
         assert!(!fork.has_indices());
     }
 

@@ -1,7 +1,9 @@
+use arcstr::ArcStr;
 use std::{collections::HashSet, sync::Arc};
 
 use graph::entity_type::EntityType;
-use graph::graph::graph::Graph;
+use graph::graph::endpoint_index::MAX_TYPE_ID;
+use graph::graph::graph::{Graph, edge_type_slot};
 use graph::graph::graphblas::serialization::{Decode, Reader};
 use graph::graph::graphblas::tensor::Tensor;
 use graph::graph::graphblas::versioned_matrix::VersionedMatrix;
@@ -48,6 +50,34 @@ pub enum LoadedKey {
 ///
 /// # Errors
 /// A truncated stream, an unknown state, `Init`, `Final`, or a CCH index payload.
+/// Appends the next relationship type's tensor, refusing one that holds edges
+/// past [`MAX_TYPE_ID`]. Such a graph could be saved before edge types moved
+/// into the endpoint index; loading it now fails with this error instead of
+/// reaching the restore step, which assumes every edge's type fits.
+fn push_tensor(
+    tensors: &mut Vec<Tensor>,
+    tensor: Tensor,
+) -> Result<(), String> {
+    check_type_fits(tensors.len(), tensor.edge_count())?;
+    tensors.push(tensor);
+    Ok(())
+}
+
+/// Refuses relationship type `type_idx` when it holds edges and its id does not
+/// fit the endpoint index's type column.
+fn check_type_fits(
+    type_idx: usize,
+    edge_count: u64,
+) -> Result<(), String> {
+    if edge_count > 0 && edge_type_slot(type_idx).is_none() {
+        return Err(format!(
+            "relationship type #{type_idx} has edges, but at most {} relationship types can have edges",
+            MAX_TYPE_ID + 1
+        ));
+    }
+    Ok(())
+}
+
 fn decode_payload_directory(r: &mut dyn Reader) -> Result<Vec<(EncodeState, u64)>, String> {
     let payload_count = r.read_unsigned()?;
     // No capacity from `payload_count`: it is read from the stream, unchecked.
@@ -279,7 +309,7 @@ pub fn rdb_load_graph(
             EncodeState::RelationMatrices => {
                 for _ in 0..hdr.relationship_count {
                     let _relation_id = r.read_unsigned()?;
-                    relationship_tensors.push(Tensor::decode(&mut r)?);
+                    push_tensor(&mut relationship_tensors, Tensor::decode(&mut r)?)?;
                 }
             }
             EncodeState::AdjMatrix => {
@@ -301,7 +331,6 @@ pub fn rdb_load_graph(
         deleted_rels,
         adj_matrix,
         lbls_matrix,
-        VersionedMatrix::<bool>::new(0, 0),
         label_matrices,
         relationship_tensors,
         schema.node_labels,
@@ -356,7 +385,7 @@ fn decode_payloads_into_pending(
             EncodeState::RelationMatrices => {
                 for _ in 0..hdr.relationship_count {
                     let _relation_id = r.read_unsigned()?;
-                    pg.relationship_tensors.push(Tensor::decode(r)?);
+                    push_tensor(&mut pg.relationship_tensors, Tensor::decode(r)?)?;
                 }
             }
             EncodeState::AdjMatrix => {
@@ -386,7 +415,6 @@ pub fn finalize_pending_graph(pg: PendingGraph) -> Graph {
         pg.deleted_rels,
         pg.adj_matrix,
         pg.lbls_matrix,
-        VersionedMatrix::<bool>::new(0, 0),
         pg.label_matrices,
         pg.relationship_tensors,
         pg.schema.node_labels,
@@ -430,11 +458,11 @@ fn rebuild_indexes(
         // Every field of the label, in order. `create_index_sync` builds the label's spec anew
         // for each call, so consecutive fields of one type with the same options (every range
         // field has none) go in one call: a label with N such fields costs one spec, not N.
-        let mut pending: Vec<(Arc<String>, &Arc<graph::index::Field>)> = info
+        let mut pending: Vec<(ArcStr, &Arc<graph::index::Field>)> = info
             .field_order
             .iter()
             .filter_map(|attr_name| {
-                let attr = Arc::new(attr_name.to_string());
+                let attr = ArcStr::from(attr_name);
                 info.fields
                     .get(attr_name)
                     .map(|fields| fields.iter().map(move |f| (attr.clone(), f)))
@@ -445,7 +473,7 @@ fn rebuild_indexes(
 
         let create = |graph: &mut Graph,
                       field: &graph::index::Field,
-                      attrs: &Vec<Arc<String>>,
+                      attrs: &Vec<ArcStr>,
                       options: Option<graph::index::indexer::IndexOptions>| {
             graph.create_index_sync(&field.ty, &entity_type, &info.label, attrs, options)
         };
@@ -474,7 +502,7 @@ fn rebuild_indexes(
             // language and stopwords (the options it is created with are not its own).
             let mut attrs = vec![attr];
             if field.vector_options().is_none() && !carries_meta {
-                let mut seen: HashSet<Arc<String>> = attrs.iter().cloned().collect();
+                let mut seen: HashSet<ArcStr> = attrs.iter().cloned().collect();
                 while let Some((next, next_field)) = pending.last()
                     && next_field.ty == field.ty
                     && next_field.vector_options().is_none()
@@ -592,7 +620,7 @@ fn load_graph_from_reader(
             EncodeState::RelationMatrices => {
                 for _ in 0..hdr.relationship_count {
                     let _relation_id = r.read_unsigned()?;
-                    relationship_tensors.push(Tensor::decode(r)?);
+                    push_tensor(&mut relationship_tensors, Tensor::decode(r)?)?;
                 }
             }
             EncodeState::AdjMatrix => {
@@ -614,7 +642,6 @@ fn load_graph_from_reader(
         deleted_rels,
         adj_matrix,
         lbls_matrix,
-        VersionedMatrix::<bool>::new(0, 0),
         label_matrices,
         relationship_tensors,
         schema.node_labels,
@@ -638,6 +665,22 @@ fn load_graph_from_reader(
 mod tests {
     use super::*;
     use crate::serializers::buffered_io::VecWriter;
+
+    #[test]
+    fn a_snapshot_type_with_edges_past_the_limit_is_refused_not_restored() {
+        // A snapshot saved before edge types moved into the endpoint index can
+        // hold edges of any type id. One past the limit fails the load with an
+        // error rather than reaching `Graph::restore`, which assumes it fits.
+        assert_eq!(check_type_fits(0, 5), Ok(()));
+        assert_eq!(check_type_fits(MAX_TYPE_ID, 5), Ok(()));
+        let err = check_type_fits(MAX_TYPE_ID + 1, 1).expect_err("past the limit");
+        assert!(
+            err.contains("#65535") && err.contains("65535 relationship types"),
+            "{err}"
+        );
+        // A registered type with no edges needs no slot.
+        assert_eq!(check_type_fits(MAX_TYPE_ID + 1, 0), Ok(()));
+    }
     use graph::graph::graphblas::serialization::{Encode, Writer};
 
     fn directory(entries: &[(u64, u64)]) -> Vec<u8> {
@@ -707,7 +750,7 @@ mod tests {
     /// (`GRAPH.COPY`) and `rdb_load_graph` read the directory with the same function.
     #[test]
     fn a_v20_value_with_a_cch_index_is_refused_at_the_directory() {
-        let name = |s: &str| Arc::new(s.to_string());
+        let name = |s: &str| ArcStr::from(s);
         let mut w = VecWriter::new();
         Encode::<19>::encode(
             &Header {

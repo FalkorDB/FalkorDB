@@ -1,6 +1,6 @@
 # graph_queries: the graph's own bookkeeping (ids, labels, types, deletes, constraints)
 
-This project proves what `Graph` in `graph/src/graph/graph.rs` and `constraint.rs` promises about its own state, and shows with concrete counterexamples where it breaks. The graph keeps many structures that must agree with each other: the id spaces, the adjacency matrix, the per-type relationship tensors, the relationship-type matrix, the node×label matrix and the per-label diagonals. Several user-facing behaviours depend on that agreement:
+This project proves what `Graph` in `graph/src/graph/graph.rs` and `constraint.rs` promises about its own state, and shows with concrete counterexamples where it breaks. The graph keeps many structures that must agree with each other: the id spaces, the adjacency matrix, the per-type relationship tensors, each edge's type (kept in the endpoint index's type column since #3967), the node×label matrix and the per-label diagonals. Several user-facing behaviours depend on that agreement:
 
 - `DELETE` and `DETACH DELETE` (the entity disappears from every structure, its id is recycled);
 - `CREATE` reusing a deleted id (nothing of the old entity shows through);
@@ -15,9 +15,10 @@ The Lean↔Rust map is [`COVERAGE.tsv`](COVERAGE.tsv), and every file starts wit
 
 **1. Does deleting a relationship erase everything about it?**
 
-`deleteRels_clears` proves that it does, as long as the relationship-type matrix is as wide as the type table: every deleted edge loses its type entry, its endpoints and its tensor entry, and its id goes into the recycle bin.
+`deleteRels_clears` proves that it does: every deleted edge loses its type entry, its endpoints and its tensor entry, and its id goes into the recycle bin. `deleteRels_no_type` and `deleteImplicit_no_type` prove the type reads as absent afterwards.
 
-- `getTypeIdMut_width` proves registration keeps the width right, and `type_cleared_after_registration` proves a delete after a type registration still clears the type.
+- `type_cleared_after_registration` proves a delete after a type registration still clears the type (`getTypeIdMut_keeps_relTypes`: registration leaves every edge's type alone).
+- Since #3967 a graph holds at most 65,535 relationship types with relationships (`maxTypeId` = 65534, `u16::MAX` marks an empty slot). `createRelsBulk_type_refused` proves a create whose type has no slot is refused before any id is taken, and `createRelsBulk_types` that every created edge reads back its type.
 
 **2. Do the id spaces and the graph agree at commit?**
 
@@ -55,7 +56,8 @@ No. `cmatches_iff` proves constraint matching is plain equality of the property 
 |---|---|---|
 | `deleteRels_clears` | A deleted relationship loses its type entry, endpoints and tensor entry, and its id is recycled | `Delete.lean` |
 | `type_cleared_after_registration` | Registering a type (constraint creation, a replica's schema record) does not stop a later delete from clearing the type | `Delete.lean` |
-| `getTypeIdMut_width`, `registerRelType_width` | Registering a type resizes the type matrix to the new width | `Schema.lean` |
+| `getTypeIdMut_keeps_relTypes`, `registerRelType_keeps_relTypes` | Registering a type changes no edge's type | `Schema.lean` |
+| `createRelsBulk_types`, `createRelsBulk_type_refused`, `relTypesFit_full` | Each created edge reads back its type; a type past the 65,535-type limit is refused before anything changes (#3967) | `Delete.lean`, `Schema.lean` |
 | `validate_ok_iff`, `verifyCreatedRels_spec` | Commit validation accepts exactly two verified batches whose created relationships end at live nodes; an error names a real offender | `Ids.lean` |
 | `markNodesLive_spec`, `rollIdBatches_spec`, `newVersion_spec` | Creating nodes, rolling batches and opening a version move the ids exactly as intended | `Ids.lean` |
 | `rustIdOps_contract` | The Rust `IdSpace` mutators satisfy the contract the theorems above assume | `IdRust.lean` |
@@ -72,11 +74,9 @@ No. `cmatches_iff` proves constraint matching is plain equality of the property 
 
 1. **Model the type.** `G` (`Basic.lean`) is `struct Graph` with every GraphBLAS object replaced by its mathematical content. A matrix `Mat` is its dimensions plus a list of stored coordinates. A tensor `Ten` is a list of `(src, dst, edge_id)` triples. `proofs/versioned_matrix` proves this abstraction is sound (its `run_repr`).
 2. **Model the failure mode.** `Mat.removeMask` removes the masked coordinates only when the mask and the matrix have the same dimensions; otherwise it changes nothing. That is what the release build does, because the `GrB_DIMENSION_MISMATCH` is only `debug_assert`ed.
-3. **Model the function.** `deleteRels` follows `delete_relationships`. Phase 1 (`resolveRels`) finds each edge's type and endpoints without mutating. Phase 2 releases the ids through the id space `O`, filters the tensors, and removes the mask from the type matrix and the adjacency matrix.
+3. **Model the function.** `deleteRels` follows `delete_relationships`. Phase 1 (`resolveRels`) finds each edge's type and endpoints without mutating. Phase 2 releases the ids through the id space `O`, filters the tensors, clears each edge's type (`relTypes`, the endpoint index's type column) and removes the mask from the adjacency matrix.
 4. **Case structure.** There are three cases: an empty input, a refused release (`deleteRels_refused`: nothing changes), and success. In the success case each of the four facts follows from the definitions.
-5. **Hypotheses.** There are two:
-   - `hC : IdSpaceContract O` is discharged by `rustIdOps_contract`, so `deleteRels_clears_rust` holds with no assumption.
-   - `hw` says the type matrix is as wide as the type table. `deleteRels_stale` shows that without it the removal is a no-op.
+5. **Hypothesis.** `hC : IdSpaceContract O` is discharged by `rustIdOps_contract`, so `deleteRels_clears_rust` holds with no assumption. (Before #3967 a second hypothesis said the type matrix was as wide as the type table; the matrix is gone.)
 
 ## Bugs found
 
@@ -114,21 +114,22 @@ The lakefile has no path dependencies. `IdRust.lean` copies `proofs/id_space`'s 
 
 ## Coverage
 
-`COVERAGE.tsv` has 190 rows (182 in `graph.rs`, 4 in `constraint.rs`, 3 in `schema_hash.rs`, 1 in `schema.rs`):
+`COVERAGE.tsv` has 189 rows (181 in `graph.rs`, 4 in `constraint.rs`, 3 in `schema_hash.rs`, 1 in `schema.rs`):
 
 | Bucket | Rows |
 |---|---|
-| PROVEN | 175 |
+| PROVEN | 162 |
 | CONDITIONAL | 1 |
-| AXIOMATISED | 12 |
-| NOT COVERED | 2 |
+| AXIOMATISED | 10 |
+| NOT COVERED | 16 |
 
 - **CONDITIONAL:** `first_node_with_relationships`, on `AdjExact` (above).
 - **NOT COVERED:** the index-versioning functions of #3680 (`populate_owed_index`, `publish_indexes`): starting owed populations after publish (`populate_index_batch` is `Tickets.batch` in `proofs/search_concurrency`). `create_index` / `drop_index` are PROVEN again: `Index.createIndex_node_spec` (the indexer answer is a parameter) and `Index.dropIndex_protects` / `dropIndex_none_noattr` / `dropIndex_indexer` (the indexer answer is now a `Result`).
 - **AXIOMATISED:** functions that only hand off to code outside this project:
   - GraphBLAS fold and wait (`flush_for_bulk`, `fold_oversized_deltas`, `wait_all`; `proofs/versioned_matrix` proves folds keep the logical content);
-  - RediSearch delegations (`is_indexed`, `get_indexed_nodes`, `is_edge_indexed`, `get_indexed_edges`, `fulltext_query_nodes`, `fulltext_query_edges`, `cancel_indexing`);
+  - RediSearch delegations (`is_indexed`, `is_edge_indexed`, `fulltext_query_nodes`, `fulltext_query_edges`, `cancel_indexing`);
   - mutex plumbing (`index_locks`, `set_indexer_graph`).
+- **NOT COVERED (#3751):** functions whose bodies the native-index default rewrote, waiting for their models to be re-targeted: `new`, `new_version`, the attribute and label writers (`set_nodes_attributes_rows_of_labels`, `import_node_attrs_resolved`, `import_relationship_attrs_resolved`, `set_node_labels_product`, `set_nodes_labels_bulk`, `remove_nodes_labels`, `set_relationships_attributes_of_type`, `delete_relationships`) and the index lifecycle (`create_index_sync`, `populate_indexes_sync`, `index_info`, `memory_usage_report`; `create_index` / `drop_index` are PROVEN again, see above).
 
 ## What the model does not cover
 
