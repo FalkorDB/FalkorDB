@@ -122,7 +122,7 @@ theorem toEC_exact (vs : List (V F)) (len : Nat) (hl : vs.length = len) :
 /-! ## The arms and the per-row reference -/
 
 section
-variable (rt : RT F) (c : Compound (V F)) (b : Batch F)
+variable (rt : RT F) (c : Compound (V F)) (b : Batch F) (opTag : Nat → Bool)
 
 /-- The batch row as `ExprEval`'s environment (`BatchRow::new(batch, row)`). -/
 def env (r : Nat) : Option (Nat → Option (V F)) := some fun id => viewAt b r id
@@ -140,8 +140,22 @@ def rowSem : RowSem (V F) (EC F) where
 def perRow (e : E (V F)) (rows : List Nat) : Except String (EC F) :=
   (rows.mapM (rowEval rt c b e)).map EC.values
 
-/-- `VectorEval` over batch `b` (vector_expr.rs). -/
+/-- The `Map | List` fast arm (vector_expr.rs, #2527): `eval_node` on `BatchRow::new(batch, rows[0])`,
+one `Scalar`. -/
+def rowOnce (e : E (V F)) (rows : List Nat) : Except String (EC F) :=
+  (rowEval rt c b e (rows.headD 0)).map EC.scalar
+
+/-- `Constant(Value::String(_))` on a map-literal key. -/
+def keyStr : V F → Bool
+  | .str _ => true
+  | _ => false
+
+/-- `VectorEval` over batch `b` (vector_expr.rs); `opTag` = the compound tags `is_row_independent`
+lists as operators. -/
 def armsOf : Arms (V F) (EC F) where
+  keyStr := keyStr
+  opTag := opTag
+  rowOnce := rowOnce rt c b
   scalar := .scalar
   params := rt.params
   evalVariable id rows := (evalVariable b id rows).getD (.values [])
@@ -159,7 +173,7 @@ end
 /-! ## `Lawful` -/
 
 section
-variable (rt : RT F) (c : Compound (V F)) (b : Batch F)
+variable (rt : RT F) (c : Compound (V F)) (b : Batch F) (opTag : Nat → Bool)
 
 theorem soundEv_kid (Rows : Nat → Prop) (ev : E (V F) → List Nat → Except String (EC F)) (ch : E (V F))
     (h : SoundEv (rowSem rt c b) Rows ev ch) :
@@ -190,8 +204,21 @@ theorem binary_row (a b' : E (V F)) (rows : List Nat) (x y : EC F)
 `ExprEval` on the batch row, for variables in the batch's column space and rows of the batch,
 given the runtime's `PropReads`. -/
 theorem lawful (hwf : b.WF) (hp : PropReads rt) :
-    Lawful (armsOf rt c b) (rowSem rt c b) (fun id => id < b.cols.length) (fun r => r ∈ b.active)
+    Lawful (armsOf rt c b opTag) (rowSem rt c b) (fun id => id < b.cols.length) (fun r => r ∈ b.active)
       (FuncLane.HL rt) where
+  rowOnce e rows col hne hi _ h := by
+    simp only [armsOf, rowOnce, Except.map] at h hi
+    split at h
+    · simp at h
+    · rename_i v hv
+      simp only [Except.ok.injEq] at h; subst h
+      have hvars := VecEval.rowIndep_vars _ _ e hi
+      refine ⟨trivial, fun i hi' => ?_⟩
+      have hfr := FalkorExpr.Eval.evalNode_frame (coreOps rt) (Ev.fromRuntime rt.params) c
+        (fun id => viewAt b rows[i] id) (fun id => viewAt b (rows.headD 0) id) e
+        (by simp [FalkorExpr.Eval.Agree, hvars])
+      simp only [rowSem, rowEval, env, EC.get] at hv ⊢
+      rw [hfr, hv]
   scalar v e rows h := ⟨trivial, fun i hi => h _ (List.getElem_mem hi)⟩
   const v r := rfl
   param name v r h := by
@@ -324,10 +351,10 @@ the batch, for a tree whose variables are in the batch's column space and whose 
 calls satisfy `HL`, entry `i` is `eval_node` of the tree on the batch row `rows[i]`. -/
 theorem vec_sound (hwf : b.WF) (hp : PropReads rt) (e : E (V F)) (rows : List Nat) (col : EC F)
     (hsc : VecEval.InScope (fun id => id < b.cols.length) (FuncLane.HL rt) e)
-    (hrows : ∀ r ∈ rows, r ∈ b.active) (h : VecEval.eval (armsOf rt c b) e rows = .ok col) :
+    (hrows : ∀ r ∈ rows, r ∈ b.active) (h : VecEval.eval (armsOf rt c b opTag) e rows = .ok col) :
     col.WF rows.length ∧ ∀ i (hi : i < rows.length),
       evalNode (coreOps rt) (Ev.fromRuntime rt.params) c (env b rows[i]) e = .ok (col.get i) :=
-  VecEval.eval_sound (lawful rt c b hwf hp) e rows col hsc hrows h
+  VecEval.eval_sound (lawful rt c b opTag hwf hp) e rows col hsc hrows h
 end
 
 end Columnar.CoreBridge

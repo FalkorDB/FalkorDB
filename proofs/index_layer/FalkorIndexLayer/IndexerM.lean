@@ -732,9 +732,10 @@ theorem createIndex_new_entry (E : Env) (I : Ixr) (t : IType) (l : String) (as :
   · have : x1.hasRsIndex = false := by simp [Idx.hasRsIndex, sp1, Idx.default]
     rw [this] at hrs; cases hrs
 
-/-! ## BUG (new): a range index on an attribute that already has a fulltext
-index is never used correctly. `build_query_node` takes the attribute's *first*
-field (`queryField`), which is the fulltext field named `s`, not `range:s`. -/
+/-! ## W4-index-1 (fixed by #2527): a range index on an attribute that already has a
+fulltext index is queried through its Range field. `build_query_node` once took the
+attribute's *first* field, the fulltext `s`; `range_field` (`queryField`) picks the field
+whose type is `IndexType::Range`. -/
 
 def E0 : Env := { langOk := fun _ => true, tieredOk := true, fresh := 7, freshId := 1, bumpTo := 100,
                   regenTo := 101, lower := id }
@@ -747,12 +748,10 @@ def scenario : Option (Option Field) :=
     | .error _ => none
   | .error _ => none
 
-/-- Both `CREATE` calls succeed, the label reports a RANGE index on `s`, yet the
-field every range query is built against is the FULLTEXT one. Live:
-`CREATE FULLTEXT INDEX FOR (n:L) ON (n.s)` then `CREATE INDEX FOR (n:L) ON (n.s)`;
-`MATCH (n:L) WHERE n.s = 'foo'` → Rust `[]`, C `[2]` (also `>`, `IN`, inline `{s:..}`). -/
-theorem bug_range_after_fulltext :
-    scenario.map (·.map (fun f => (f.name, f.ty))) = some (some ("s", .fulltext)) := by
+/-- `CREATE FULLTEXT INDEX FOR (n:L) ON (n.s)` then `CREATE INDEX FOR (n:L) ON (n.s)`:
+both succeed and every range query on `n.s` is built against the RANGE field. -/
+theorem fixed_range_after_fulltext :
+    (scenario.map (·.map (fun f => f.ty))) = some (some .range) := by
   decide
 
 end Ixr
