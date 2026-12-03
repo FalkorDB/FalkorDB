@@ -40,7 +40,7 @@ graph/src/parser/cypher.rs	Parser::parse_case_expression	1595	PROVEN	C.ExprC cas
 graph/src/parser/cypher.rs	Parser::parse_quantifier_expr	1627	PROVEN	C.ExprC quantP_sound (GQuant), quantP_np (unreachable! guarded)
 graph/src/parser/cypher.rs	Parser::parse_reduce_expr	1686	PROVEN	C.ExprC reduceP_sound (GReduce), np_reduceP
 graph/src/parser/cypher.rs	Parser::parse_shortest_path_expr	1764	PROVEN	C.ExprC5 shortestP_sound (GShortest), C.ExprC4 np_shortestP, np_spFilterP; #3019 filter parsed by spFilterP ($p one token, {..} parse_map): C.ExprC2 shortestP_param_eof_err, shortestP_map_eof_err (W3-parser-1 fixed); hop casts `i as u32`: proofs/lexer hop_truncation_bug
-graph/src/parser/cypher.rs	Parser::parse_primary_expr	1924	PROVEN	C.PrimaryG primaryC_sound (GAtom, all tokens), C.Primary primaryC_np (#3011: an aggregate call gets an EOp.aggSlot child); Model primary/bounded_agree; PRIMARY_LEVELS premise: proofs/lexer primary_levels
+graph/src/parser/cypher.rs	Parser::parse_primary_expr	1924	NOT COVERED	(#?): body changed by this PR; was PROVEN: C.PrimaryG primaryC_sound (GAtom, all tokens), C.Primary primaryC_np; Model primary/bounded_agree; PRIMARY_LEVELS premise: proofs/lexer primary_levels
 graph/src/parser/cypher.rs	Parser::parse_list_operator_expression	2114	PROVEN	listOp (#3041: a bound that fails to parse is an error), listOp_ok, slice_bound_error_reported, slice_bounds_omitted, listOp_from_err, listOp_to_err, bounded_agree (no slice exception left) (#3036 fixed)
 graph/src/parser/cypher.rs	Parser::parse_property_lookup	2145	PROVEN	postLoop (.dot arm), postfix_tightest; C.ClausesG2 dotChain_sound
 graph/src/parser/cypher.rs	Parser::parse_expr	2162	PROVEN	parseExpr, parseExpr_no_panic
