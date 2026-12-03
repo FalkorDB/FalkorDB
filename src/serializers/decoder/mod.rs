@@ -807,13 +807,75 @@ mod tests {
         assert!(r.read_unsigned().is_err(), "past the end is an error");
     }
 
+    /// Every read of the stream layout checks what is left, so a payload cut anywhere is an
+    /// error naming how much was needed, never a panic.
+    #[test]
+    fn a_cut_stream_is_refused_at_every_kind_of_read() {
+        use graph::graph::graphblas::serialization::Reader;
+        let short = [1u8, 2, 3];
+        for err in [
+            StreamReader::new(&short).read_unsigned().unwrap_err(),
+            StreamReader::new(&short).read_signed().unwrap_err(),
+            StreamReader::new(&short).read_double().unwrap_err(),
+            StreamReader::new(&short).read_buffer().unwrap_err(),
+        ] {
+            assert!(
+                err.contains("need 8 bytes at pos 0") && err.contains("payload is 3 bytes"),
+                "unexpected error: {err}"
+            );
+        }
+        // a buffer whose length fits but whose bytes do not
+        let mut cut = 5u64.to_le_bytes().to_vec();
+        cut.extend_from_slice(b"ab");
+        let err = StreamReader::new(&cut).read_buffer().unwrap_err();
+        assert!(
+            err.contains("need 5 bytes at pos 8"),
+            "unexpected error: {err}"
+        );
+    }
+
+    /// A payload too short to hold a tag and a length, or not starting with the bytes tag, is
+    /// not the tagged layout.
+    #[test]
+    fn a_payload_that_cannot_be_tagged_is_not() {
+        assert!(!is_tagged_restore_payload(&[]));
+        assert!(!is_tagged_restore_payload(&[0]));
+        assert!(!is_tagged_restore_payload(&[0, 1, 0, 0, 0, 0, 0, 0]));
+        // a tag other than bytes
+        assert!(!is_tagged_restore_payload(&[4, 1, 0, 0, 0, 0, 0, 0, 0, 7]));
+        // the bytes tag and a length that fits
+        assert!(is_tagged_restore_payload(&[0, 1, 0, 0, 0, 0, 0, 0, 0, 7]));
+    }
+
+    /// The header's relationship count comes off the wire before anything checks it, so a
+    /// huge one on a short payload is an error, not a request for that much memory.
+    #[test]
+    fn a_header_claiming_an_enormous_relationship_count_is_refused() {
+        use crate::serializers::buffered_io::StreamWriter;
+        let mut w = StreamWriter::new();
+        w.write_buffer(b"g\0");
+        for count in [1, 0, 0, 0, 0] {
+            w.write_unsigned(count);
+        }
+        w.write_unsigned(u64::MAX); // relationships, and no flag follows
+        let bytes = w.into_vec();
+        let err = Header::decode(&mut StreamReader::new(&bytes))
+            .err()
+            .expect("a short payload cannot hold that many flags");
+        assert!(err.contains("need 8 bytes"), "unexpected error: {err}");
+    }
+
     /// A length that outruns the payload is an error, not an allocation of that size.
     #[test]
     fn a_stream_buffer_longer_than_the_payload_is_refused() {
         use graph::graph::graphblas::serialization::Reader;
         let mut bytes = u64::MAX.to_le_bytes().to_vec();
         bytes.extend_from_slice(b"abc");
-        assert!(StreamReader::new(&bytes).read_buffer().is_err());
+        let err = StreamReader::new(&bytes).read_buffer().unwrap_err();
+        assert!(
+            err.contains("need 18446744073709551615 bytes") && err.contains("payload is 11 bytes"),
+            "unexpected error: {err}"
+        );
     }
 
     /// A payload a Rust master writes (tagged) is told from one a C master writes (untagged),

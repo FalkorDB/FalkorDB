@@ -186,7 +186,9 @@ impl Decode<19> for Header {
         let label_count = r.read_unsigned()?;
         let relationship_count = r.read_unsigned()?;
 
-        let mut multi_edge = Vec::with_capacity(relationship_count as usize);
+        // Grown as flags are read, not sized by the count: it comes off the wire before
+        // anything checks it, and a short payload ends the loop with an error.
+        let mut multi_edge = Vec::new();
         for _ in 0..relationship_count {
             let flag = r.read_unsigned()?;
             multi_edge.push(flag != 0);

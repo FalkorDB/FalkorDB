@@ -385,3 +385,22 @@ class testGraphCopy():
 
         # clean up
         self.conn.flushall()
+
+    def test_11_a_client_restore_that_cannot_be_decoded_is_only_refused(self):
+        # A GRAPH.RESTORE a replica cannot decode forces a full resync when it
+        # was replicated, because the master already made the copy and the
+        # replica would silently go without it. A client sends the same command
+        # to any server, so there it has to be an error and nothing more: no
+        # resync, no shutdown.
+        self.conn = self.env.getConnection()
+        self.conn.flushall()
+
+        for payload in (b"", b"\x11" + b"\x00" * 40, b"\x00" * 8):
+            try:
+                self.conn.execute_command("GRAPH.RESTORE", "undecodable", payload)
+                self.env.assertTrue(False, message="the payload was accepted")
+            except ResponseError:
+                pass
+
+        self.env.assertEquals(self.conn.exists("undecodable"), 0)
+        self.env.assertTrue(self.conn.ping())
