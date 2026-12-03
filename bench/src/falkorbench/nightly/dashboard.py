@@ -41,11 +41,14 @@ SOAK_RULES = (
     "throughput below 0.7x, a scenario's setup wall time past 1.5x and by more than 5 s; each only "
     "when a re-run of the scenario, order swapped, crosses again. An op is compared once the "
     "baseline has 200 samples; its latency once the candidate has 20 too. At once, no re-run: a "
-    "correctness check broken on the candidate only, a crash, a scenario that did not complete; a "
-    "latency or resource check counts only when every run pair repeats it. Info, not gated: a "
+    "correctness check broken on the candidate, whether or not the baseline breaks it too or an "
+    "issue tracks it, a crash, a scenario that did not complete; a latency or resource check "
+    "broken on the candidate counts only when every run pair repeats it. Info, not gated: a "
     "p99 shift (past 2x and 10 ms, "
-    "with 1,000 baseline samples), a check broken on both sides, and a known flaky check while its "
-    "issue is open: #3095."
+    "with 1,000 baseline samples). Only the release gate leaves out a break the baseline shares, "
+    "and a known flaky check while its issue is open (#3095, #3512) unless the candidate broke it "
+    "every time it was checked (at least 10 times) in every run; a check recorded only when it "
+    "fails cannot show that."
 )
 RULES = {
     "micro-hw": (
@@ -53,14 +56,14 @@ RULES = {
         "writes) and one metric, compared by medians. It regresses when it rises past the "
         "threshold by more than the floor (or past the steep ratio by more than the smaller "
         "floor), both candidate readings sit above both baseline readings, and a re-run repeats "
-        "it; a query that errors on the candidate only is a regression at once. Rust: "
+        "it; a query that errors on the candidate is a regression at once, on both sides too. Rust: "
         "instructions +10% and 250,000; cycles +10% and 20,000,000, or 1.8x and 250,000; branch "
         "misses +25% and 12,000, or 2.8x and 2,000; L2 misses +25% and "
         "225,000, or 3.0x and 15,000; allocated bytes +10% and 65,536, or 8.0x and 4,096. "
         "C (either side): instructions +10% and 1,300,000; cycles +10% and 270,000; branch misses "
         "+25% and 40,000; L2 misses +25% and 665,000, or 3.1x and 15,000; allocated bytes +10% and "
-        "3,100,000, or 8.0x and 4,096. Info, not gated: a crossing the re-run did not repeat, a "
-        "query that errors on both sides, each class's median ratio and sign count."
+        "3,100,000, or 8.0x and 4,096. Info, not gated: a crossing the re-run did not repeat, "
+        "each class's median ratio and sign count."
     ),
     "pokec": (
         "The Pokec dataset, read-only and 5% writes, 3 runs a side. A latency row (p50, p95, p99 "
@@ -68,30 +71,32 @@ RULES = {
         "5 ms, p99 15 ms), in the first pass and again in a re-run of 2 runs a side; under writes "
         "only all queries and a read query's p50 gate. Throughput regresses when it drops past "
         "1.3x in both passes. At once, no re-run: a run that did not finish (it took 3x the other "
-        "side's slowest run, or its server stopped), an error reply; a query that times out in 2 "
+        "side's slowest run, or its server stopped), an error reply, whether or not the baseline "
+        "fails too; a query that times out in 2 "
         "runs, or a PING over 1,000 ms in 2 runs that is past 1.3x the baseline's. Info, not "
-        "gated: a crossing the re-run did not repeat, a failure on both sides, a freeze as long "
+        "gated: a crossing the re-run did not repeat, a freeze as long "
         "on the baseline."
     ),
     "ldbc": (
         "LDBC SNB interactive queries, each image its own server. A query's p50 or p95 latency "
         "regresses past 2x and by more than a floor (p50 0.5 ms, p95 2 ms), confirmed by a "
         "re-run of that query on both sides. At once: different rows returned, or a request the "
-        "candidate failed (error, timeout, server down) that the baseline finished. Info, not "
-        "gated: a crossing the re-run did not repeat, a query that fails on both sides."
+        "candidate failed (error, timeout, server down), whether or not the baseline failed it "
+        "too. Info, not gated: a crossing the re-run did not repeat, a query the baseline cannot "
+        "run at all."
     ),
-    "soak-a": SOAK_RULES,
-    "soak-b": SOAK_RULES,
+    # One check per soak scenario (bench/checks.yaml), all under the same rules.
+    **dict.fromkeys((f"soak-s{n:02d}" for n in range(1, 13)), SOAK_RULES),
     "fuzz": (
         "The control epoch (4 runs: candidate, baseline, baseline, candidate) checks invariants. "
         "A data invariant (writes add up, upsert edges complete) or a crash on the candidate "
-        "only is a regression at once; a timing invariant (no freeze: no PING later than 500 ms "
+        "is a regression at once, whether or not the baseline breaks it too; a timing invariant "
+        "(no freeze: no PING later than 500 ms "
         "while a plain server answered within 100 ms; no timeouts while waiting; writers don't "
-        "starve; quiet graphs stay fast; requests drain; no error replies) counts only when one "
-        "more pair repeats it. Graph build at scale 0.25: a node or edge phase regresses past "
+        "starve; quiet graphs stay fast; requests drain; no error replies) broken on the "
+        "candidate counts only when one more pair repeats it. Graph build at scale 0.25: a node or edge phase regresses past "
         "1.5x and by more than 500 ms, a wiring query past 1.5x and by more than 2 ms, in the "
-        "first runs and again in an extra pair. Info, not gated: an invariant broken on both "
-        "sides, a break that did not repeat."
+        "first runs and again in an extra pair. Info, not gated: a break that did not repeat."
     ),
 }
 
@@ -250,10 +255,11 @@ def table(head: list[str], rows: list[str]) -> str:
     return f"<div class=wide><table><tr>{cells}</tr>{''.join(rows)}</table></div>"
 
 
-def page(title: str, body: str, root: str = "") -> str:
+def page(title: str, body: str, root: str = "", noindex: bool = False) -> str:
+    robots = '<meta name="robots" content="noindex">' if noindex else ""
     return (
         "<!doctype html><html lang=en><head><meta charset=utf-8>"
-        "<meta name=viewport content='width=device-width,initial-scale=1'>"
+        f"<meta name=viewport content='width=device-width,initial-scale=1'>{robots}"
         f"<title>{esc(title)}</title><style>{STYLE}</style></head><body><header>"
         f"<strong>FalkorDB perf</strong><a href='{root}index.html'>Runs</a>"
         f"<a href='{root}trends.html'>Trends</a></header>{body}</body></html>\n"
@@ -282,20 +288,40 @@ def side(night: dict, which: str) -> str:
     )
 
 
+# How bad a verdict is, as the night's status ranks them: a regression (red) outranks an error.
+# Anything else is not a verdict the contract knows, and reads as an error.
+VERDICT_RANK = {"pass": 0, "error": 1, "regression": 2}
+
+
+def index_column(check: str) -> str:
+    """The runs index's column for a check. The soak runs as one check per scenario (soak-s01 ...
+    soak-s12; soak-a and soak-b on older nights): one column, `soak`, holds them all."""
+    return "soak" if check == "soak" or check.startswith("soak-") else check
+
+
+def index_cell(column: str, verdicts: list[tuple[str, object]]) -> str:
+    """One run's cell in one column: its check's verdict, or for a column that holds several
+    checks the worst of them, each check's verdict in the title."""
+    if not verdicts:
+        return "<td></td>"
+    worst = max((v for _, v in verdicts), key=lambda v: VERDICT_RANK.get(str(v), 1))
+    if [name for name, _ in verdicts] == [column]:
+        return f"<td class={state(worst)}>{esc(worst)}</td>"
+    each = ", ".join(f"{name} {verdict}" for name, verdict in sorted(verdicts, key=lambda e: e[0]))
+    return f"<td class={state(worst)} title='{esc(each)}'>{esc(worst)}</td>"
+
+
 def runs_page(runs: list[Run], scopes: list[str]) -> str:
     named = [
         [c for c in report.checks_of(run.night) if isinstance(c.get("check"), str)] for run in runs
     ]
-    checks = sorted({c["check"] for each in named for c in each})
+    checks = sorted({index_column(c["check"]) for each in named for c in each})
     lines = []
     for run, each in reversed(list(zip(runs, named, strict=True))):
-        verdicts = {c["check"]: c.get("verdict") for c in each}
-        cells = "".join(
-            f"<td class={state(verdicts[c])}>{esc(verdicts[c])}</td>"
-            if c in verdicts
-            else "<td></td>"
-            for c in checks
-        )
+        verdicts: dict[str, list[tuple[str, object]]] = {}
+        for c in each:
+            verdicts.setdefault(index_column(c["check"]), []).append((c["check"], c.get("verdict")))
+        cells = "".join(index_cell(c, verdicts.get(c, [])) for c in checks)
         lines.append(
             f"<tr data-scope=s{scopes.index(run.scope)}><td><a href='run/{run.folder}.html'>"
             f"{run.folder[:10]} · {run.folder[11:]}</a></td><td>{esc(run.scope)}</td><td>{esc(run.trigger)}</td>"
@@ -324,7 +350,7 @@ def as_list(value) -> list:
     return value if isinstance(value, list) else []
 
 
-def files_of(run: Run, check: dict, data_href: str, data: Path) -> str:
+def files_of(run: Run, check: dict, data_href: str, data: Path, up: str = "../") -> str:
     """Links to the check's own files as stored: result.json, the runner's record, its artifacts."""
     name = check.get("check")
     if not (isinstance(name, str) and CHECK_RE.fullmatch(name)):
@@ -339,7 +365,7 @@ def files_of(run: Run, check: dict, data_href: str, data: Path) -> str:
     ]
     if not found:
         return "<p class=muted>No files of this check are stored.</p>"
-    href = f"../{data_href}/{run.folder}/{name}/"
+    href = f"{up}{data_href}/{run.folder}/{name}/"
     shown = [link(href + urllib.parse.quote(p), p) for p in found]
     rest = f" <details><summary>{len(shown) - 4} more</summary>{' '.join(shown[4:])}</details>"
     return "<p>Files: " + " ".join(shown[:4]) + (rest if len(shown) > 4 else "") + "</p>"
@@ -367,6 +393,23 @@ def regressions(run: Run, check: dict) -> str:
     return table(head, lines) if lines else ""
 
 
+def broken_html(check: dict) -> str:
+    """The check's pass/fail checks broken on the candidate (#4065): baseline too, issue."""
+    repo = f"https://github.com/{report.DEFAULT_REPOSITORY}"
+    lines = []
+    for entry in report.broken_of(check):
+        issue = report.issue_of(entry)
+        lines.append(
+            f"<tr><td>{esc(report.one_line(entry.get('name'), 'unnamed'))}</td>"
+            f"<td>{'yes' if entry.get('baseline_too') is True else 'no'}</td>"
+            f"<td>{link(f'{repo}/issues/{issue}', f'#{issue}') if issue else 'none known'}</td></tr>"
+        )
+    if not lines:
+        return ""
+    head = ["pass/fail check broken on the candidate", "baseline too", "issue"]
+    return table(head, lines)
+
+
 def commits_html(night: dict) -> str:
     commits, why = report.commits_since_green(night)
     previous, candidate = night.get("previous_green_commit"), report.candidate_commit(night)
@@ -384,12 +427,16 @@ def commits_html(night: dict) -> str:
     return f"<p>Commits since the last green night ({len(commits)}):{compare}</p><ul>{items}</ul>"
 
 
-def run_page(run: Run, data_href: str, data: Path) -> str:
+def run_page(run: Run, data_href: str, data: Path, unlisted_root: str = "") -> str:
+    """One run's page, at run/<folder>.html; or, given `unlisted_root` (the path back to the
+    site's root), an unlisted page that is its own folder's index.html: noindex, and no link back
+    to the runs list (which does not list it either)."""
+    up = "" if unlisted_root else "../"
     night = run.night
     url = report.run_url_of(night, {})
     links = [link(url, "GitHub run")] if url else []
     if (data / run.folder / "nightly.json").is_file():
-        links.append(link(f"../{data_href}/{run.folder}/nightly.json", "nightly.json"))
+        links.append(link(f"{up}{data_href}/{run.folder}/nightly.json", "nightly.json"))
     notes = []
     if run.problems:
         notes.append(
@@ -416,22 +463,29 @@ def run_page(run: Run, data_href: str, data: Path) -> str:
             body.append(f"<p>{esc(report.one_line(check.get('summary'), ''))}</p>")
         if check.get("error"):
             body.append(f"<p class=error>error: {esc(report.one_line(check.get('error'), ''))}</p>")
+        if check.get("incomplete"):  # a regression outranks an error: its unmeasured parts are here
+            text = report.one_line(check.get("incomplete"), "")
+            style = "rules" if verdict == "pass" else "error"  # a pass only cut improvements
+            body.append(f"<p class={style}>incomplete: {esc(text)}</p>")
         if verdict in FAILING:
+            body.append(broken_html(check))
             body.append(regressions(run, check))
             if rules:
                 body.append(f"<p class=rules>What counts as a regression: {esc(rules)}</p>")
-        body.append(files_of(run, check, data_href, data))
+        body.append(files_of(run, check, data_href, data, up))
         cards.append(f"<section class=card>{''.join(body)}</section>")
     title = f"{run.folder[:10]} · {run.folder[11:]}"
+    back = "" if unlisted_root else "<p><a href='../index.html'>← Runs</a></p>"
     return page(
         f"Perf run {title}",
         (
-            f"<p><a href='../index.html'>← Runs</a></p><h1><span class={state(run.status)}>"
+            f"{back}<h1><span class={state(run.status)}>"
             f"{esc(run.status.upper())}</span> {esc(run.scope)} · {esc(run.trigger)} · {title}</h1>"
             f"<table>{side(night, 'candidate')}{side(night, 'baseline')}</table>"
             f"<p>{' · '.join(links)}</p>{''.join(notes)}{''.join(cards) or '<p>No checks ran.</p>'}"
         ),
-        root="../",
+        root=unlisted_root or "../",
+        noindex=bool(unlisted_root),
     )
 
 
@@ -555,3 +609,15 @@ def build(data: Path, out: Path) -> int:
             run_page(run, data_href, data), encoding="utf-8"
         )
     return len(runs)
+
+
+def build_unlisted(data: Path, folder: str, out: Path, root: str) -> Path:
+    """One run's unlisted page, <out>/index.html, over the run stored at <data>/<folder>/; `root`
+    is the path from <out> back to the site's root. Returns the page."""
+    [run] = [r for r in load(data) if r.folder == folder]
+    data_href = Path(os.path.relpath(data.resolve(), out.resolve())).as_posix()
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "index.html").write_text(
+        run_page(run, data_href, data, unlisted_root=root), encoding="utf-8"
+    )
+    return out / "index.html"

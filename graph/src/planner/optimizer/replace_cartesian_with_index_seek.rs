@@ -35,7 +35,9 @@
 //! into a `NodeByIdSeek` (or a `NodeByLabelAndIdScan`): a direct lookup that
 //! needs no index.
 
+use arcstr::ArcStr;
 use std::collections::{HashMap, HashSet};
+use std::mem;
 use std::sync::Arc;
 
 use orx_tree::{Bfs, Dfs, DynNode, DynTree, NodeRef, PostOrder};
@@ -43,15 +45,13 @@ use orx_tree::{Bfs, Dfs, DynNode, DynTree, NodeRef, PostOrder};
 use crate::{
     graph::graph::Graph,
     parser::ast::{ExprIR, QueryExpr, QueryNode, Variable},
-    runtime::{functions::FnType, value::Value},
+    runtime::value::Value,
     tree,
 };
 
 use super::super::IR;
-use super::eliminate_true_filters::substitute_params;
-use super::utilize_index::{can_seek_index, seek_index_label};
-use super::utilize_node_by_id::get_id_filter;
-use super::{collect_expr_variables, collect_subtree_variables, conjuncts, min_label_count};
+use super::Optimizer;
+use super::{collect_subtree_variables, conjuncts, min_label_count};
 
 /// What one index lookup costs, in nodes of a label scan. Measured on a 1M-node
 /// label: reading it once (the hash join's build side) takes about 52 ms, a
@@ -70,49 +70,56 @@ const ID_SEEK_COST_IN_SCANNED_NODES: f64 = 4.0;
 /// the scan reads the other branches' rows and the filter can become an index
 /// seek, wherever the label has an index for a predicate that reads them, or
 /// an id seek, wherever the predicate is `id(p) = ..` (on any node scan).
-pub(super) fn replace_cartesian_with_index_seek(
-    optimized_plan: &mut DynTree<IR>,
-    graph: &Graph,
-    params: &HashMap<String, Value>,
-) {
-    // In post-order: a later clause's product holds the earlier one, and the
-    // rows it is estimated to feed depend on whether the earlier clause's
-    // scan already became a lookup. A rewrite moves nodes, so the walk starts
-    // over after each one; a product left as it was is left again.
-    loop {
-        let rewrite = optimized_plan
-            .root()
-            .indices::<PostOrder>()
-            .find_map(|idx| {
-                try_rewrite_at(&optimized_plan.node(idx), graph, params).map(|tree| (idx, tree))
+impl Optimizer {
+    pub(super) fn replace_cartesian_with_index_seek(
+        &mut self,
+        graph: &Graph,
+        params: &HashMap<String, Value>,
+    ) {
+        // In post-order: a later clause's product holds the earlier one, and the
+        // rows it is estimated to feed depend on whether the earlier clause's
+        // scan already became a lookup. A rewrite moves nodes, so the walk starts
+        // over after each one; a product left as it was is left again.
+        loop {
+            // Out of `self` while it is searched: the search reads it through
+            // `&mut self` methods, and the walk stops at the first rewrite.
+            let plan = mem::take(&mut self.plan);
+            let rewrite = plan.root().indices::<PostOrder>().find_map(|idx| {
+                self.try_rewrite_at(&plan.node(idx), graph, params)
+                    .map(|tree| (idx, tree))
             });
-        let Some((idx, tree)) = rewrite else {
-            break;
-        };
-        // Dropping the walk over the replaced nodes removes them.
-        let _ = optimized_plan.node_mut(idx).replace_with::<Dfs, _>(tree);
+            self.plan = plan;
+            let Some((idx, tree)) = rewrite else {
+                break;
+            };
+            // Dropping the walk over the replaced nodes removes them.
+            let _ = self.plan.node_mut(idx).replace_with::<Dfs, _>(tree);
+        }
     }
 }
 
-/// The rewrite of `node`, when it is a `Filter` over a `CartesianProduct`
-/// that reads no `Argument` rows.
-fn try_rewrite_at(
-    node: &DynNode<IR>,
-    graph: &Graph,
-    params: &HashMap<String, Value>,
-) -> Option<DynTree<IR>> {
-    let IR::Filter(filter) = node.data() else {
-        return None;
-    };
-    let child = node.get_child(0)?;
-    if !matches!(child.data(), IR::CartesianProduct)
-        || child
-            .walk::<Bfs>()
-            .any(|data| matches!(data, IR::Argument(_)))
-    {
-        return None;
+impl Optimizer {
+    /// The rewrite of `node`, when it is a `Filter` over a `CartesianProduct`
+    /// that reads no `Argument` rows.
+    fn try_rewrite_at(
+        &mut self,
+        node: &DynNode<IR>,
+        graph: &Graph,
+        params: &HashMap<String, Value>,
+    ) -> Option<DynTree<IR>> {
+        let IR::Filter(filter) = node.data() else {
+            return None;
+        };
+        let child = node.get_child(0)?;
+        if !matches!(child.data(), IR::CartesianProduct)
+            || child
+                .walk_with(&mut self.traverser)
+                .any(|data| matches!(data, IR::Argument(_)))
+        {
+            return None;
+        }
+        self.try_seek_rewrite(filter, &child, graph, params)
     }
-    try_seek_rewrite(filter, &child, graph, params)
 }
 
 /// The `Filter*` chain above a childless `NodeByLabelScan` or `AllNodeScan`
@@ -123,7 +130,7 @@ fn scan_chain(
 ) -> Option<(
     Vec<QueryExpr<Variable>>,
     IR,
-    Arc<QueryNode<Arc<String>, Variable>>,
+    Arc<QueryNode<ArcStr, Variable>>,
 )> {
     let mut filters = Vec::new();
     let mut cur: DynTree<IR> = branch.clone_as_tree();
@@ -143,203 +150,212 @@ fn scan_chain(
     }
 }
 
-fn try_seek_rewrite(
-    filter: &QueryExpr<Variable>,
-    cp_node: &DynNode<IR>,
-    graph: &Graph,
-    params: &HashMap<String, Value>,
-) -> Option<DynTree<IR>> {
-    let conjuncts: Vec<DynTree<ExprIR<Variable>>> = conjuncts(filter)
-        .iter()
-        .map(NodeRef::clone_as_tree)
-        .collect();
-    let children: Vec<DynNode<IR>> = cp_node.children().collect();
-    if children.len() < 2 {
-        return None;
-    }
-    let child_vars: Vec<HashSet<u32>> = children.iter().map(collect_subtree_variables).collect();
-
-    for (bi, branch) in children.iter().enumerate() {
-        let Some((chain_filters, scan, scan_node)) = scan_chain(branch) else {
-            continue;
-        };
-        let p = scan_node.alias.id;
-        let others: HashSet<u32> = child_vars
+impl Optimizer {
+    fn try_seek_rewrite(
+        &mut self,
+        filter: &QueryExpr<Variable>,
+        cp_node: &DynNode<IR>,
+        graph: &Graph,
+        params: &HashMap<String, Value>,
+    ) -> Option<DynTree<IR>> {
+        let conjuncts: Vec<DynTree<ExprIR<Variable>>> = conjuncts(filter)
             .iter()
-            .enumerate()
-            .filter(|(i, _)| *i != bi)
-            .flat_map(|(_, v)| v.iter().copied())
+            .map(NodeRef::clone_as_tree)
             .collect();
-        // Conjuncts that read the scanned node and a variable of the other
-        // branches, and nothing else: they can be checked once the scan has
-        // the other branches' rows as its input.
-        let (moved, kept): (Vec<_>, Vec<_>) = conjuncts.iter().cloned().partition(|c| {
-            let vars = collect_expr_variables(c);
-            vars.contains(&p)
-                && vars.iter().any(|v| others.contains(v))
-                && vars.iter().all(|v| *v == p || others.contains(v))
-        });
-        if moved.is_empty() {
-            continue;
+        let children: Vec<DynNode<IR>> = cp_node.children().collect();
+        if children.len() < 2 {
+            return None;
         }
-        // A branch filter that is not deterministic would run once per input
-        // row instead of once per scanned node.
-        if chain_filters.iter().any(|f| has_non_deterministic(f)) {
-            continue;
-        }
-        // What the seek evaluates for a conjunct, before the scan: a key that
-        // is not deterministic would be evaluated by the scan and again by
-        // its retained filter. That runs before the branch's own filters, so
-        // a key that can fail stays behind them, and an `OR` is evaluated
-        // whole by the index query.
-        let safe_key = |c: &DynTree<ExprIR<Variable>>| {
-            !has_non_deterministic(c)
-                && !((!chain_filters.is_empty() || matches!(c.root().data(), ExprIR::Or))
-                    && may_fail(c))
-        };
-        // The key of `id(p) <op> key`, when the seek can evaluate it.
-        let safe_id_key = |c: &DynTree<ExprIR<Variable>>| {
-            get_id_filter(&c.root(), &scan_node.alias).filter(|(key, _)| safe_key(key))
-        };
-        // `id(p) = key` finds at most one node per input row, with no index:
-        // the `id()` comparisons are moved and `utilize_node_by_id` turns them
-        // into one lookup. Not on more than one label: that lookup intersects
-        // the label matrices for every row (`Graph::get_nodes`), which costs
-        // more than the hash join's one scan. Otherwise only the conjuncts one
-        // index serves are moved onto the scan; all must use the same label's
-        // index, as `utilize_index` merges them into one lookup, and a key
-        // that reads the scanned node itself cannot be evaluated before the
-        // scan. The other cross-branch conjuncts stay above the branch's own
-        // filters, where the hash-join plan evaluated them.
-        let by_id = scan_node.labels.len() <= 1
-            && moved
+        let child_vars: Vec<HashSet<u32>> =
+            children.iter().map(collect_subtree_variables).collect();
+
+        for (bi, branch) in children.iter().enumerate() {
+            let Some((chain_filters, scan, scan_node)) = scan_chain(branch) else {
+                continue;
+            };
+            let p = scan_node.alias.id;
+            let others: HashSet<u32> = child_vars
                 .iter()
-                .any(|c| matches!(safe_id_key(c), Some((_, ExprIR::Eq))));
-        let (moved, rest): (Vec<_>, Vec<_>) = if by_id {
-            moved.into_iter().partition(|c| safe_id_key(c).is_some())
-        } else {
-            let mut seek_label: Option<Arc<String>> = None;
-            moved.into_iter().partition(|c| {
-                if !safe_key(c) || reads_node_bare(c, p) {
-                    return false;
-                }
-                let Some(label) = seek_index_label(&scan_node, c, graph) else {
-                    return false;
-                };
-                match &seek_label {
-                    None => {
-                        seek_label = Some(label);
-                        true
-                    }
-                    Some(first) => *first == label,
-                }
-            })
-        };
-        if moved.is_empty() {
-            continue;
-        }
-        let kept: Vec<_> = kept.into_iter().chain(rest).collect();
-        let moved_filter = if moved.len() == 1 {
-            moved[0].clone()
-        } else {
-            ExprIR::and_of(moved)
-        };
-        if !by_id && !can_seek_index(&scan_node, &moved_filter, graph) {
-            continue;
-        }
-        let seek_cost = if by_id {
-            ID_SEEK_COST_IN_SCANNED_NODES
-        } else {
-            SEEK_COST_IN_SCANNED_NODES
-        };
-        let feeder_rows = children
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| *i != bi)
-            .map(|(_, c)| estimate_rows(c, graph, params))
-            .try_fold(1.0_f64, |acc, rows| rows.map(|r| acc * r));
-        // An estimate we cannot make is taken as a handful of rows, the
-        // shape of an OLTP lookup: the plan before consecutive MATCH clauses
-        // were kept apart always seeked.
-        let scanned = min_label_count(&scan_node, graph).unwrap_or_else(|| graph.node_count());
-        #[allow(clippy::cast_precision_loss, reason = "a row-count estimate")]
-        if feeder_rows.is_some_and(|rows| rows * seek_cost > scanned as f64) {
-            continue;
-        }
-
-        // Feed the scan with the other branches.
-        let mut feeders: Vec<DynTree<IR>> = children
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| *i != bi)
-            .map(|(_, c)| c.clone_as_tree())
-            .collect();
-        let feed = if feeders.len() == 1 {
-            feeders.remove(0)
-        } else {
-            tree!(IR::CartesianProduct; feeders)
-        };
-        let mut seek = DynTree::new(scan);
-        seek.root_mut().push_child_tree(feed);
-        // The moved predicate sits directly on the scan, where
-        // `utilize_index` and `utilize_node_by_id` look for it, below the
-        // branch's own filters.
-        let mut chain = tree!(IR::Filter(Arc::new(moved_filter)), seek);
-        for f in chain_filters.into_iter().rev() {
-            chain = tree!(IR::Filter(f), chain);
-        }
-        if !kept.is_empty() {
-            let kept_filter = Arc::new(ExprIR::and_of(kept));
-            chain = tree!(IR::Filter(kept_filter), chain);
-        }
-        return Some(chain);
-    }
-    None
-}
-
-/// Number of rows the plan below `node` is expected to produce, or `None`
-/// when it cannot be told from the plan, the graph and the parameters.
-///
-/// Only the operators that make a branch large are modelled: a list that is
-/// unwound, a scan of a label, and the product of branches. An index or id
-/// lookup counts as one row per input row and every other operator passes its input
-/// through, so the estimate is an upper bound for a selective clause and
-/// `None` for the rest (a traversal, a call).
-fn estimate_rows(
-    node: &DynNode<IR>,
-    graph: &Graph,
-    params: &HashMap<String, Value>,
-) -> Option<f64> {
-    let inputs = || -> Option<f64> {
-        node.children()
-            .map(|c| estimate_rows(&c, graph, params))
-            .try_fold(1.0_f64, |acc, rows| rows.map(|r| acc * r))
-    };
-    #[allow(clippy::cast_precision_loss, reason = "a row-count estimate")]
-    match node.data() {
-        IR::Unwind { expr, .. } => {
-            let expr = substitute_params(expr, params);
-            let len = unwound_len(&expr)?;
-            Some(inputs()? * len as f64)
-        }
-        IR::NodeByLabelScan { node: n } | IR::AllNodeScan(n) => {
-            // `utilize_index` and `utilize_node_by_id` run after this pass: a
-            // scan under a filter they will serve is a lookup, not a scan.
-            if let Some(parent) = node.parent()
-                && let IR::Filter(f) = parent.data()
-                && is_point_lookup(n, f, graph)
-            {
-                return inputs();
+                .enumerate()
+                .filter(|(i, _)| *i != bi)
+                .flat_map(|(_, v)| v.iter().copied())
+                .collect();
+            // Conjuncts that read the scanned node and a variable of the other
+            // branches, and nothing else: they can be checked once the scan has
+            // the other branches' rows as its input.
+            let (moved, kept): (Vec<_>, Vec<_>) = conjuncts.iter().cloned().partition(|c| {
+                let vars = self.collect_expr_variables(c);
+                vars.contains(&p)
+                    && vars.iter().any(|v| others.contains(v))
+                    && vars.iter().all(|v| *v == p || others.contains(v))
+            });
+            if moved.is_empty() {
+                continue;
             }
-            let nodes = min_label_count(n, graph).unwrap_or_else(|| graph.node_count());
-            Some(inputs()? * nodes as f64)
+            // A branch filter that is not deterministic would run once per input
+            // row instead of once per scanned node.
+            if chain_filters.iter().any(|f| has_non_deterministic(f)) {
+                continue;
+            }
+            // What the seek evaluates for a conjunct, before the scan: a key that
+            // is not deterministic would be evaluated by the scan and again by
+            // its retained filter. That runs before the branch's own filters, so
+            // a key that can fail stays behind them, and an `OR` is evaluated
+            // whole by the index query.
+            let safe_key = |c: &DynTree<ExprIR<Variable>>| {
+                !has_non_deterministic(c)
+                    && !((!chain_filters.is_empty() || matches!(c.root().data(), ExprIR::Or))
+                        && may_fail(c))
+            };
+            // The key of `id(p) <op> key`, when the seek can evaluate it.
+            let safe_id_key = |optimizer: &mut Self, c: &DynTree<ExprIR<Variable>>| {
+                optimizer
+                    .get_id_filter(&c.root(), &scan_node.alias)
+                    .filter(|(key, _)| safe_key(key))
+            };
+            // `id(p) = key` finds at most one node per input row, with no index:
+            // the `id()` comparisons are moved and `utilize_node_by_id` turns them
+            // into one lookup. Not on more than one label: that lookup intersects
+            // the label matrices for every row (`Graph::get_nodes`), which costs
+            // more than the hash join's one scan. Otherwise only the conjuncts one
+            // index serves are moved onto the scan; all must use the same label's
+            // index, as `utilize_index` merges them into one lookup, and a key
+            // that reads the scanned node itself cannot be evaluated before the
+            // scan. The other cross-branch conjuncts stay above the branch's own
+            // filters, where the hash-join plan evaluated them.
+            let by_id = scan_node.labels.len() <= 1
+                && moved
+                    .iter()
+                    .any(|c| matches!(safe_id_key(self, c), Some((_, ExprIR::Eq))));
+            let (moved, rest): (Vec<_>, Vec<_>) = if by_id {
+                moved
+                    .into_iter()
+                    .partition(|c| safe_id_key(self, c).is_some())
+            } else {
+                let mut seek_label: Option<ArcStr> = None;
+                moved.into_iter().partition(|c| {
+                    if !safe_key(c) || reads_node_bare(c, p) {
+                        return false;
+                    }
+                    let Some(label) = self.seek_index_label(&scan_node, c, graph) else {
+                        return false;
+                    };
+                    match &seek_label {
+                        None => {
+                            seek_label = Some(label);
+                            true
+                        }
+                        Some(first) => *first == label,
+                    }
+                })
+            };
+            if moved.is_empty() {
+                continue;
+            }
+            let kept: Vec<_> = kept.into_iter().chain(rest).collect();
+            let moved_filter = if moved.len() == 1 {
+                moved[0].clone()
+            } else {
+                ExprIR::and_of(moved)
+            };
+            if !by_id && !self.can_seek_index(&scan_node, &moved_filter, graph) {
+                continue;
+            }
+            let seek_cost = if by_id {
+                ID_SEEK_COST_IN_SCANNED_NODES
+            } else {
+                SEEK_COST_IN_SCANNED_NODES
+            };
+            let feeder_rows = children
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != bi)
+                .map(|(_, c)| self.estimate_rows(c, graph, params))
+                .try_fold(1.0_f64, |acc, rows| rows.map(|r| acc * r));
+            // An estimate we cannot make is taken as a handful of rows, the
+            // shape of an OLTP lookup: the plan before consecutive MATCH clauses
+            // were kept apart always seeked.
+            let scanned = min_label_count(&scan_node, graph).unwrap_or_else(|| graph.node_count());
+            #[allow(clippy::cast_precision_loss, reason = "a row-count estimate")]
+            if feeder_rows.is_some_and(|rows| rows * seek_cost > scanned as f64) {
+                continue;
+            }
+
+            // Feed the scan with the other branches.
+            let mut feeders: Vec<DynTree<IR>> = children
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != bi)
+                .map(|(_, c)| c.clone_as_tree())
+                .collect();
+            let feed = if feeders.len() == 1 {
+                feeders.remove(0)
+            } else {
+                tree!(IR::CartesianProduct; feeders)
+            };
+            let mut seek = DynTree::new(scan);
+            seek.root_mut().push_child_tree(feed);
+            // The moved predicate sits directly on the scan, where
+            // `utilize_index` and `utilize_node_by_id` look for it, below the
+            // branch's own filters.
+            let mut chain = tree!(IR::Filter(Arc::new(moved_filter)), seek);
+            for f in chain_filters.into_iter().rev() {
+                chain = tree!(IR::Filter(f), chain);
+            }
+            if !kept.is_empty() {
+                let kept_filter = Arc::new(ExprIR::and_of(kept));
+                chain = tree!(IR::Filter(kept_filter), chain);
+            }
+            return Some(chain);
         }
-        IR::NodeByIndexScan { .. }
-        | IR::Filter(_)
-        | IR::Project { .. }
-        | IR::Aggregate { .. }
-        | IR::CartesianProduct => inputs(),
-        _ => None,
+        None
+    }
+
+    /// Number of rows the plan below `node` is expected to produce, or `None`
+    /// when it cannot be told from the plan, the graph and the parameters.
+    ///
+    /// Only the operators that make a branch large are modelled: a list that is
+    /// unwound, a scan of a label, and the product of branches. An index or id
+    /// lookup counts as one row per input row and every other operator passes its input
+    /// through, so the estimate is an upper bound for a selective clause and
+    /// `None` for the rest (a traversal, a call).
+    fn estimate_rows(
+        &mut self,
+        node: &DynNode<IR>,
+        graph: &Graph,
+        params: &HashMap<String, Value>,
+    ) -> Option<f64> {
+        let inputs = |optimizer: &mut Self| -> Option<f64> {
+            node.children()
+                .map(|c| optimizer.estimate_rows(&c, graph, params))
+                .try_fold(1.0_f64, |acc, rows| rows.map(|r| acc * r))
+        };
+        #[allow(clippy::cast_precision_loss, reason = "a row-count estimate")]
+        match node.data() {
+            IR::Unwind { expr, .. } => {
+                let expr = self.substitute_params(expr, params);
+                let len = unwound_len(&expr)?;
+                Some(inputs(self)? * len as f64)
+            }
+            IR::NodeByLabelScan { node: n } | IR::AllNodeScan(n) => {
+                // `utilize_index` and `utilize_node_by_id` run after this pass: a
+                // scan under a filter they will serve is a lookup, not a scan.
+                if let Some(parent) = node.parent()
+                    && let IR::Filter(f) = parent.data()
+                    && self.is_point_lookup(n, f, graph)
+                {
+                    return inputs(self);
+                }
+                let nodes = min_label_count(n, graph).unwrap_or_else(|| graph.node_count());
+                Some(inputs(self)? * nodes as f64)
+            }
+            IR::NodeByIndexScan { .. }
+            | IR::Filter(_)
+            | IR::Project { .. }
+            | IR::Aggregate { .. }
+            | IR::CartesianProduct => inputs(self),
+            _ => None,
+        }
     }
 }
 
@@ -368,24 +384,28 @@ fn unwound_len(expr: &DynTree<ExprIR<Variable>>) -> Option<usize> {
     }
 }
 
-/// Whether the scan of `node` under `filter` becomes a lookup that the row
-/// estimate counts as one row per input row: one of the conjuncts is
-/// `id(node) = key`, or an index serves `filter` and one of its conjuncts is
-/// an equality the index serves. A range lookup can return the whole label,
-/// so it does not count.
-fn is_point_lookup(
-    node: &Arc<QueryNode<Arc<String>, Variable>>,
-    filter: &QueryExpr<Variable>,
-    graph: &Graph,
-) -> bool {
-    let conjuncts = conjuncts(filter);
-    conjuncts
-        .iter()
-        .any(|c| matches!(get_id_filter(c, &node.alias), Some((_, ExprIR::Eq))))
-        || (can_seek_index(node, filter, graph)
-            && conjuncts.iter().any(|c| {
-                matches!(c.data(), ExprIR::Eq) && can_seek_index(node, &c.clone_as_tree(), graph)
-            }))
+impl Optimizer {
+    /// Whether the scan of `node` under `filter` becomes a lookup that the row
+    /// estimate counts as one row per input row: one of the conjuncts is
+    /// `id(node) = key`, or an index serves `filter` and one of its conjuncts is
+    /// an equality the index serves. A range lookup can return the whole label,
+    /// so it does not count.
+    fn is_point_lookup(
+        &mut self,
+        node: &Arc<QueryNode<ArcStr, Variable>>,
+        filter: &QueryExpr<Variable>,
+        graph: &Graph,
+    ) -> bool {
+        let conjuncts = conjuncts(filter);
+        conjuncts
+            .iter()
+            .any(|c| matches!(self.get_id_filter(c, &node.alias), Some((_, ExprIR::Eq))))
+            || (self.can_seek_index(node, filter, graph)
+                && conjuncts.iter().any(|c| {
+                    matches!(c.data(), ExprIR::Eq)
+                        && self.can_seek_index(node, &c.clone_as_tree(), graph)
+                }))
+    }
 }
 
 /// Whether evaluating `expr` can raise an error (arithmetic on a value of the
@@ -413,7 +433,7 @@ fn may_fail(expr: &DynTree<ExprIR<Variable>>) -> bool {
 fn has_non_deterministic(expr: &DynTree<ExprIR<Variable>>) -> bool {
     expr.root()
         .walk::<Bfs>()
-        .any(|data| matches!(data, ExprIR::FuncInvocation(f) if f.non_deterministic || matches!(f.fn_type, FnType::Udf)))
+        .any(|data| matches!(data, ExprIR::FuncInvocation(f) if !f.is_deterministic()))
 }
 
 /// Whether `expr` reads the node `p` other than through a property access

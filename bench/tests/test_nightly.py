@@ -176,6 +176,39 @@ class Workspace(unittest.TestCase):
         return code, stdout.rstrip("\n"), path.read_text(encoding="utf-8")
 
 
+def broken_result(check: str, entries: list[tuple[str, bool, int | None]]) -> dict:
+    """A regression result whose pass/fail checks broke on the candidate (contract v1.14)."""
+    doc = result(
+        check,
+        "regression",
+        [
+            finding(name, "invariant", 0, 0 if too else 1, None, None)
+            | {"direction": "lower_is_worse"}
+            for name, too, _ in entries
+        ],
+    )
+    doc["broken"] = [
+        {"name": name, "baseline_too": too, "issue": issue, "introduced": not too}
+        for name, too, issue in entries
+    ]
+    return doc
+
+
+# The 25 Nov shards (run 45614251560) as #4065 judges them.
+SOAK_A = [
+    ("s03 in-load: updated_ann_miss_top10 == 0", True, 3886),
+    ("s03 range index finds chunks by cid (0, 1, mid, last)", True, 3512),
+    ("s03 range index finds every initial chunk", True, 3512),
+]
+SOAK_B = [
+    ("s10 after build person_age: indexed result == ground truth", True, 3512),
+    ("s10 Live: index-path count == scan-path count (same query)", False, 3095),
+    ("s11 CLIENT KILLed query is cancelled (CPU idle within 5s of the kill)", True, 4051),
+    ("s10 a check with no issue", True, None),
+]
+BROKEN = nightly("red", [broken_result("soak-a", SOAK_A), broken_result("soak-b", SOAK_B)])
+
+
 # ---------------------------------------------------------------------------
 # One line in Chat, and the exit code.
 
@@ -221,6 +254,32 @@ class ChatLineAndExitCode(Workspace):
         )
         self.assertTrue(line.endswith("|new issue>"), line)
 
+    def test_red_names_every_pass_fail_check_broken_on_the_candidate(self):
+        """#4065: each with whether the baseline breaks it too, and its issue where one exists."""
+        _, line, _ = self.summary(BROKEN)
+        self.assertTrue(line.startswith("Perf nightly 2026-11-24: RED (soak-a, soak-b; broken on "
+                                        "the candidate: soak-a: s03 in-load: updated_ann_miss_top10"
+                                        " == 0 (baseline too: yes, #3886); "), line)  # fmt: skip
+        for check, entries in (("soak-a", SOAK_A), ("soak-b", SOAK_B)):
+            for name, too, issue in entries:
+                said = f"{check}: {name} (baseline too: {'yes' if too else 'no'}"
+                said += f", #{issue})" if issue else ")"
+                self.assertIn(said, line)
+        self.assertNotIn("more, see run", line)
+
+    def test_a_list_past_chats_limit_ends_with_how_many_more(self):
+        many = [(f"s10 check number {i} " + "x" * 60, True, 3512) for i in range(80)]
+        _, line, _ = self.summary(nightly("red", [broken_result("soak-b", many)]))
+        self.assertLessEqual(len(line), report.CHAT_CHARACTERS)
+        shown = line.count("(baseline too: yes, #3512)")
+        self.assertGreater(shown, 10)
+        self.assertIn(f"; +{80 - shown} more, see run), main@4c10889 vs 6.2.0", line)
+        self.assertTrue(line.endswith("|new issue>"), line)
+
+    def test_a_night_without_broken_lists_still_names_its_checks(self):
+        _, line, _ = self.summary(RED)  # an older result: no `broken`
+        self.assertNotIn("broken on the candidate", line)
+
     def test_error_names_the_checks_that_could_not_measure(self):
         code, line, _ = self.summary(ERROR)
         self.assertEqual(
@@ -247,6 +306,109 @@ class ChatLineAndExitCode(Workspace):
         code, line, _ = self.summary(nightly("green", [result("micro-hw", "pass"), STUB]))
         self.assertEqual(code, 0)
         self.assertTrue(line.startswith("Perf nightly 2026-11-24: GREEN (2 checks)"), line)
+
+
+class DashboardLink(Workspace):
+    """A night the dashboard stores links its run page next to the run (perf-nightly.yml sets
+    PERF_ON_DASHBOARD for the schedule and a plain dispatch from the default branch)."""
+
+    PAGE = "https://falkordb.github.io/FalkorDB/run/2026-11-24-99.html"
+
+    def stored(self, event: str, **more: str) -> dict:
+        return {
+            "GITHUB_EVENT_NAME": event,
+            "GITHUB_RUN_ID": "99",
+            "PERF_ON_DASHBOARD": "true",
+            **more,
+        }
+
+    def test_a_scheduled_night_and_a_plain_dispatch_link_their_run_page(self):
+        for event in ("schedule", "workflow_dispatch"):
+            with self.subTest(event=event):
+                code, line, summary = self.summary(GREEN, self.stored(event))
+                self.assertEqual(code, 0)
+                self.assertTrue(
+                    line.endswith(f"· <{RUN_URL}|details> · <{self.PAGE}|dashboard>"), line
+                )
+                # The line itself says nothing about when the page appears; the summary does.
+                self.assertNotIn("minutes", line)
+                self.assertIn(
+                    f"[Dashboard page]({self.PAGE}) (appears within minutes of this run's end)",
+                    summary,
+                )
+
+    def test_a_custom_domain_comes_from_perf_pages_url(self):
+        _, line, _ = self.summary(
+            GREEN, self.stored("schedule", PERF_PAGES_URL="https://perf.example.com")
+        )
+        self.assertTrue(
+            line.endswith("· <https://perf.example.com/run/2026-11-24-99.html|dashboard>"), line
+        )
+
+    def test_a_run_the_dashboard_does_not_store_gets_no_dashboard_link(self):
+        for environ in (
+            {"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_RUN_ID": "99"},
+            {**self.stored("workflow_dispatch"), "PERF_ON_DASHBOARD": "false"},
+            {**self.stored("schedule"), "GITHUB_RUN_ID": "99?x=1"},
+        ):
+            with self.subTest(environ=environ):
+                _, line, summary = self.summary(GREEN, environ)
+                self.assertNotIn("dashboard", line)
+                self.assertNotIn("Dashboard page", summary)
+        night = {**GREEN, "date": "24 Nov"}
+        _, line, _ = self.summary(night, self.stored("schedule"))
+        self.assertNotIn("dashboard", line)
+
+    def test_a_red_night_with_a_long_list_stays_within_chats_limit(self):
+        names = [f"check-{index:02d}-{'x' * 60}" for index in range(30)]
+        night = nightly(
+            "red",
+            [result(name, "regression", [UNWIND], summary="s" * 290) for name in names],
+        )
+        night["candidate"]["label"] = "c" * 200
+        night["baseline"]["label"] = "b" * 200
+        _, line, _ = self.summary(night, self.stored("schedule"))
+        detail = line.removeprefix("Perf nightly 2026-11-24: RED (").split("), ")[0]
+        listed, more = detail.rsplit(", ", 1)
+        self.assertRegex(more, r"^\+\d+ more$")
+        self.assertEqual(listed.split(", "), names[: 30 - int(more.split()[0][1:])])
+        self.assertLessEqual(len(detail), report.TEXT_CHARACTERS)
+        self.assertIn(f"· <{RUN_URL}|details> · <{self.PAGE}|dashboard> · <https://", line)
+        self.assertTrue(line.endswith("|new issue>"), line[-60:])
+        self.assertLessEqual(len(line), 4096)  # Google Chat's limit on a message's text
+
+    def test_an_error_night_cuts_its_list_the_same_way(self):
+        checks = [result(f"check-{i:02d}-{'y' * 60}", "error", error="down") for i in range(10)]
+        _, line, _ = self.summary(nightly("error", checks))
+        detail = line.removeprefix("Perf nightly 2026-11-24: ERROR (").split("), ")[0]
+        self.assertRegex(detail, r", \+\d+ more$")
+        self.assertLessEqual(len(detail), report.TEXT_CHARACTERS)
+
+    def test_a_red_night_past_chats_limit_keeps_the_dashboard_link_and_the_cut(self):
+        """The broken-on-the-candidate list (#4065) and this link share Chat's limit: the link
+        sits in the line's tail, which the list's room already leaves out."""
+        many = [(f"s10 check number {i} " + "x" * 60, True, 3512) for i in range(80)]
+        night = nightly("red", [broken_result("soak-b", many)])
+        _, line, _ = self.summary(night, self.stored("schedule"))
+        self.assertLessEqual(len(line), report.CHAT_CHARACTERS)
+        shown = line.count("(baseline too: yes, #3512)")
+        self.assertGreater(shown, 10)
+        self.assertIn(f"; +{80 - shown} more, see run), main@4c10889 vs 6.2.0", line)
+        self.assertIn(f"· <{RUN_URL}|details> · <{self.PAGE}|dashboard> · <https://", line)
+        self.assertTrue(line.endswith("|new issue>"), line[-60:])
+
+    def test_a_perf_shaped_red_night_is_cut_the_same_and_links_no_dashboard(self):
+        many = [(f"s10 check number {i} " + "x" * 60, True, 3512) for i in range(80)]
+        night = nightly("red", [broken_result("soak-b", many)])
+        _, line, _ = self.summary(
+            night, {"GITHUB_EVENT_NAME": "issue_comment", "GITHUB_RUN_ID": "99"}
+        )
+        self.assertLessEqual(len(line), report.CHAT_CHARACTERS)
+        self.assertIn("more, see run), main@4c10889 vs 6.2.0", line)
+        self.assertNotIn("dashboard", line)
+        self.assertIn(
+            f"· <{RUN_URL}|details> · <https://github.com/FalkorDB/FalkorDB/issues/new?", line
+        )
 
 
 class NewIssueLink(Workspace):
@@ -357,6 +519,19 @@ class RunPage(Workspace):
         self.assertIn("| pokec | error | no result.json |", summary)
         self.assertIn("| soak-a | error | server did not start |", summary)
 
+    def test_a_red_check_that_left_parts_unmeasured_says_so(self):
+        """A regression outranks an error, so `incomplete` is the only place a red check
+        says what it did not measure; the run page shows it beside the summary."""
+        red = result("soak-a", "regression", [finding("s03 ingest", "p50_ms", 9, 3, 3.0, 2.0)])
+        red["incomplete"] = "s09 did not complete; findings truncated: 50 of 61 kept"
+        _, _, summary = self.summary(nightly("red", [red]))
+        self.assertIn(
+            "(incomplete: s09 did not complete; findings truncated: 50 of 61 kept) |", summary
+        )
+        red["summary"] = "a long summary " * 30  # 450 characters, as kit allows up to 500
+        _, _, summary = self.summary(nightly("red", [red]))
+        self.assertIn("(incomplete: s09 did not complete;", summary)
+
     def test_a_red_check_lists_its_worst_regression_rows(self):
         rows = [
             finding(f"query {index}", "instructions", 47_190_000, 39_250_000, 1.2023, 1.05)
@@ -376,6 +551,27 @@ class RunPage(Workspace):
         self.assertIn("- 2 more in the check's result.json", summary)
         self.assertNotIn("steady", summary)
         self.assertNotIn("None", summary)
+
+    def test_a_red_night_tables_every_broken_check_with_baseline_too_and_issue(self):
+        _, _, page = self.summary(BROKEN)
+        self.assertIn("| check | broken check | baseline too | issue |", page)
+        self.assertIn(
+            "| soak-b | s10 Live: index-path count == scan-path count (same query) | no "
+            "| [\\#3095](https://github.com/FalkorDB/FalkorDB/issues/3095) |",  # renders #3095
+            page,
+        )
+        self.assertIn("| soak-b | s10 a check with no issue | yes | none known |", page)
+        self.assertEqual(page.count("| soak-a | s03 "), 3)
+
+    def test_a_check_fixed_on_the_candidate_is_reported(self):
+        fixed = finding("s03 range index finds every initial chunk", "invariant", 1, 0, None, None,
+                        "improvement")  # fmt: skip
+        _, _, page = self.summary(nightly("green", [result("soak-a", "pass", [fixed])]))
+        self.assertIn(
+            "**Fixed on the candidate** (the baseline breaks it): soak-a: s03 range index finds "
+            "every initial chunk",
+            page,
+        )
 
     def test_only_a_red_night_ends_with_an_issue_link(self):
         _, _, summary = self.summary(RED)

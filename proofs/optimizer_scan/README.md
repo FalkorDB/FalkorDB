@@ -17,8 +17,8 @@ A plan is a membership test on nodes: each scan yields a node at most once, and 
 
 **1. Does an index scan return the same nodes as the filter it replaces?**
 
-- **On the shapes the proof covers, yes.** `utilize_sound` is the headline. It covers a single-label scan whose property values are Null, Int or String, and filters built from `n.k op literal`, `literal op n.k`, `n.k IN [literals]` and unindexable conjuncts, combined by AND or OR. For those, the rewritten plan selects exactly the nodes the original plan does.
-- The building blocks are proven one by one: `sel_eq` (equality), `sel_range` (one- and two-sided ranges), `sel_inList` (`IN`; the list reaches the index whole as `IndexQuery::InList`), `sel_and2` (an index AND is the intersection), `sel_merge` (merging range conditions), and `pushAnd_spec`/`pushOr_spec` (the AND and OR branches of `try_filter_pushdown`).
+- **On the shapes the proof covers, yes.** `utilize_sound` is the headline. It covers a single-label scan whose property values are Null, Int or String, and filters built from `n.k op literal`, `literal op n.k`, `n.k IN [literals]` and unindexable conjuncts, combined by AND or OR, including (since #4101) an OR of them as a conjunct of an AND, which `served_disjunction` adds to the index query. For those, the rewritten plan selects exactly the nodes the original plan does.
+- The building blocks are proven one by one: `sel_eq` (equality), `sel_range` (one- and two-sided ranges), `sel_inList` (`IN`; the list reaches the index whole as `IndexQuery::InList`), `sel_and2` (an index AND is the intersection), `sel_merge` (merging range conditions), and `pushAnd_spec`/`pushOr_spec` (the AND and OR branches of `try_filter_pushdown`), and `servedDisj_spec`/`conjScan_spec` (an OR conjunct of an AND, #4101). `tryPushdown_or_one_label` proves that an OR is served only when every disjunct is served on one label (#4101).
 - **Outside those shapes, no.** Each hypothesis of `utilize_sound` is there because the `IndexCex.lean` examples break the result without it: a computed constant ≥ 2⁵², a computed left side of `IN`, a list of properties on the right of `IN`, two labels, Bool or Date values. See [Bugs found](#bugs-found).
 
 **2. Does the id seek return the same nodes as `WHERE id(n) …`?**
@@ -49,9 +49,10 @@ A plan is a membership test on nodes: each scan yields a node at most once, and 
 |---|---|---|
 | `utilize_sound` | On single-label scans with Null/Int/String values and the listed filter shapes, the index rewrite selects exactly what the filter does | `IndexPipeline.lean` |
 | `sel_eq`, `sel_range`, `sel_inList`, `sel_and2`, `sel_merge` | The pieces: equality, ranges, `IN`, AND, merged ranges | `IndexSound.lean` |
-| `trySingle_spec`, `pushAnd_spec`, `pushOr_spec` | Each branch of the index pushdown selects the right condition | `IndexSound.lean`, `IndexPipeline.lean` |
+| `trySingle_spec`, `pushAnd_spec`, `pushOr_spec`, `servedDisj_spec`, `conjScan_spec` | Each branch of the index pushdown selects the right condition | `IndexSound.lean`, `IndexPipeline.lean` |
+| `tryPushdown_or_one_label` | An OR is served only when all its disjuncts are served on one label (#4101; fixes C6) | `IndexPipeline.lean` |
 | `edge_utilize_sound` | EdgeByIndexScan plus the bound-endpoint filter equals Filter → CondTraverse | `EdgeInline.lean` |
-| `distance_sound` | A `distance()` index scan is sound, and the Filter is always kept | `EdgeInline.lean` |
+| `distance_sound`, `distScan_bare` | A `distance()` index scan (node or edge, #2527) is sound, the Filter is always kept, and only the bare property is pushed | `EdgeInline.lean` |
 | `utilizeIndex_sound`, `tryIndexRewrite_sound` | The whole `utilize_index` driver, including its fixed-point loop, preserves results | `Cleanup.lean` |
 | `overPending_sound` | Over `IncludePending` the kept Filter makes the index scan exact for any set of pending writes | `Cleanup.lean` |
 | `prune_sound` | Dropping the AllNodeScan child of an edge index scan keeps the edges | `Cleanup.lean` |
@@ -68,7 +69,7 @@ A plan is a membership test on nodes: each scan yields a node at most once, and 
 
 1. **Model the values and the index.** A node has labels and properties. Values are Null, Int, String, plus Bool and Date for the counterexamples. `Faithful n` says every stored value is Null, Int or String. Literals must be `goodV`: a String, or an Int the index can store without losing precision (`lossy` excludes the large ones).
 2. **Model RediSearch as definitions.** `build` turns an index query into a node predicate: numeric range, exact tag, lexical range, union skips null, intersection is null on null. These are *definitions* of what RediSearch does, not proven against RediSearch.
-3. **Model the rewrite.** `utilize` follows `utilize_index.rs`: `trySingle` for one atom, `pushAnd` and `pushOr` for AND and OR, `mergeRange` for two bounds on one property. `reference` is the original `Filter → NodeByLabelScan`.
+3. **Model the rewrite.** `utilize` follows `utilize_index.rs`: `trySingle` for one atom, `pushAnd` and `pushOr` for AND and OR (`pushAnd` runs over the position-tagged conjuncts with ORs last and serves an OR conjunct through `servedDisj`, as #4101 does), `mergeRange` for two bounds on one property. `reference` is the original `Filter → NodeByLabelScan`.
 4. **Split on the filter shape.** `goodF` lists the allowed shapes; AND additionally excludes a strict string bound. For a node without the label both sides are false. For a node with it, each atom reduces to one of the `sel_*` lemmas, and AND and OR reduce to `pushAnd_spec` and `pushOr_spec`.
 5. **Hypotheses.** `goodF` and `Faithful` are real restrictions, and each one is needed: the counterexamples in `IndexCex.lean` break the theorem when it is dropped. The strict-string-bound exclusion could now be weakened.
 
@@ -82,7 +83,7 @@ Each bug has a Rust repro (`cargo test -p graph --test lean_optimizer_scan`, not
 | W2-scan-6 (#2972) | `Salvage.premise_fails`, `salvage_loses_row`, `rebuilt_drops_unwind` | The pass prunes a planner scan whole but salvages only its `Filter`s and `Argument` leaf, so an `Unwind`/`WITH` child is lost: `WITH 1 AS k MATCH (b:B) WHERE b.v = k MATCH (b)-[:H]->(c:C) RETURN count(*)` returns 0 (C 1); `UNWIND [1,1] AS k MATCH (b:B) WHERE b.v = 1 MATCH (b)-[:H]->(c:C) RETURN count(*)` returns 1 (C 2) | **Open**, fix in PR #3099 |
 | W2-scan-7 | `IndexArray.tryPushdown_or_ac_drops_filter`, `Cex C12` | The OR branch of `try_filter_pushdown` keeps no filter for an array-contains disjunct (the same family as #3736, which fixed AND and the single atom): `MATCH (n:L) WHERE 1 IN n.arr OR n.k = 9` on an index over `(arr, k)` also returns `{arr:[true], k:0}`, because Bool and Int share the numeric key. Rust with index and C with index return it; openCypher and Rust without an index do not. Fix: keep the filter whenever an OR branch `is_array_contains` | **Open** |
 
-The `IndexCex.lean` examples also reproduce bugs owned by [`../index_layer`](../index_layer): a folded `date()` constant returns every node (C3); `IN [.., date()]` drops the item (C9); multi-label AND/OR (C5, C6); Bool/Int conflation (C1, shared with C).
+The `IndexCex.lean` examples also reproduce bugs owned by [`../index_layer`](../index_layer): a folded `date()` constant returns every node (C3); `IN [.., date()]` drops the item (C9); multi-label AND (C5; the OR half, C6, is fixed by #4101); Bool/Int conflation (C1, shared with C).
 
 - `evaluate_id_filter` stops at the first empty conjunct, so an evaluation error in a later conjunct's expression is masked (not modelled: the model's operands are already evaluated). A non-integer bound no longer errors (#3017).
 
@@ -111,11 +112,11 @@ The project has no Lake dependencies.
 
 ## Coverage
 
-`COVERAGE.tsv` has 75 rows: `select_scan_node.rs`, `utilize_index.rs`, `utilize_node_by_id.rs`, `reorder_labels.rs`, `node_by_index_scan.rs`, one function of `runtime.rs` and one of `index/mod.rs`.
+`COVERAGE.tsv` has 76 rows: `select_scan_node.rs`, `utilize_index.rs`, `utilize_node_by_id.rs`, `reorder_labels.rs`, `node_by_index_scan.rs`, one function of `runtime.rs` and one of `index/mod.rs`.
 
 | Bucket | Rows |
 |---|---|
-| PROVEN | 75 |
+| PROVEN | 76 |
 
 - `Index::build_query_node` in `index/mod.rs`, a support function, not a target file. The RediSearch semantics of its query nodes are definitions here (`build`), used by `sel_eq`, `sel_range` and `sel_and2`.
 

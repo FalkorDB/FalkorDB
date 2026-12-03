@@ -43,6 +43,11 @@ RUNNERS = ("vm", "hosted")
 # tests/perf/vm/plan.sh refuses more than 300; the hosted job's limit is 360,
 # and 330 keeps run-check.sh's own `timeout` (and so the exit record) first.
 MAX_TIMEOUT = {"vm": 300, "hosted": 330}
+# tests/perf/vm/plan.sh's machine-type rules: a GCE machine type name, and not an Arm
+# family (create-vm.sh boots x86 Debian and an x64 runner). A type plan.sh would refuse
+# is refused here too, so the night reports it instead of moving the candidate commit.
+MACHINE_TYPE = re.compile(r"[a-z][a-z0-9-]*")
+ARM_FAMILIES = ("c4a-", "n4a-", "t2a-", "a4x-")
 
 
 NO_RESULT = "no result.json"
@@ -92,6 +97,12 @@ def registry_entry(name, entry):
         return invalid(f"machine_type {machine_type!r} is not a string")
     if machine_type and runner != "vm":
         return invalid("machine_type is only for runner: vm")
+    if machine_type and not MACHINE_TYPE.fullmatch(machine_type):
+        return invalid(f"machine_type {machine_type!r} is not a GCE machine type name")
+    if machine_type.startswith(ARM_FAMILIES):
+        return invalid(
+            f"machine_type {machine_type!r} is Arm; the VM image and runner are x86 only"
+        )
     return {
         "check": name,
         "runner": runner,
@@ -161,11 +172,17 @@ def build_plan(registry, select, registry_error=None):
 
 
 def matrix(plan, runner):
+    """One runner's job matrix. perf-nightly.yml caps how many VM legs run at
+    once, and GitHub queues the legs in matrix order, so the VM legs go
+    longest budget first (ties in plan order): a long leg left to the end
+    would stretch the run by its whole length."""
     rows = [
         {key: row[key] for key in ("check", "command", "timeout_minutes", "machine_type")}
         for row in plan
         if row["runner"] == runner
     ]
+    if runner == "vm":
+        rows.sort(key=lambda row: -row["timeout_minutes"])
     return rows
 
 
@@ -244,13 +261,44 @@ def usable(nightly):
     return nightly
 
 
+#: kit.incomplete's note on findings the 50-finding cap left out. A check that only cut
+#: its findings measured everything, so that note alone does not make a night unmeasured.
+TRUNCATED = re.compile(r"(?:^|; )findings truncated: \d+ of \d+ kept$")
+
+
+def unmeasured_part(check):
+    """What a check's `incomplete` says it left unmeasured ("" when nothing): a regression
+    outranks an error, so a red check's unmeasured parts are said there, not in `error`."""
+    note = check.get("incomplete")
+    return TRUNCATED.sub("", note).strip() if isinstance(note, str) else ""
+
+
+def untrusted(check):
+    """What in a check's `incomplete` makes its regressions unwaivable ("" when nothing):
+    a part it did not measure, or a cut by the cap that may have left out a regression.
+    kit.select lists every regression before any other finding, so a cut that kept a
+    non-regression finding left out no regression, only improvements or info."""
+    note = check.get("incomplete")
+    if not isinstance(note, str) or not note.strip():
+        return ""
+    if unmeasured_part(check):
+        return note
+    findings = check.get("findings") or []
+    kept_other = any(isinstance(f, dict) and f.get("status") != "regression" for f in findings)
+    return "" if kept_other else note
+
+
 def left_unmeasured(nightly):
-    """Whether any check of that night could not measure. A red night can hold
-    one too (a regression outranks an error in the status), and skipping after
-    it would leave that check unmeasured until main moves."""
+    """Whether any check of that night could not measure: an error, or a check whose
+    `incomplete` names parts it did not measure. A red night can hold either (a
+    regression outranks an error in the status), and skipping after it would leave
+    that check unmeasured until main moves."""
     if nightly["status"] == "error":
         return True
-    return any(not isinstance(c, dict) or c.get("verdict") == "error" for c in nightly["checks"])
+    return any(
+        not isinstance(c, dict) or c.get("verdict") == "error" or unmeasured_part(c)
+        for c in nightly["checks"]
+    )
 
 
 def _commit(value):
@@ -320,16 +368,22 @@ def skip_reason(history, candidate, baseline, planned):
 RUN_FACTS = "perf-vm.json"
 
 
+def run_facts(artifact):
+    """perf-vm.json as a dict, or None when it is missing or not an object."""
+    try:
+        facts = strict_load(artifact / RUN_FACTS)
+    except (OSError, ValueError):
+        return None
+    return facts if isinstance(facts, dict) else None
+
+
 def how_it_ended(artifact):
     """(clean, why): clean is True when perf-vm.json says the command exited 0
     in time, False when it says it did not, None when nothing says either (no
     file, or no exit status: the job was cancelled or killed first)."""
     unknown = None, "nothing records that the check's command finished (no exit status)"
-    try:
-        facts = strict_load(artifact / RUN_FACTS)
-    except (OSError, ValueError):
-        return unknown
-    if not isinstance(facts, dict):
+    facts = run_facts(artifact)
+    if facts is None:
         return unknown
     exit_status = facts.get("command_exit")
     if facts.get("create_error"):
@@ -343,6 +397,18 @@ def how_it_ended(artifact):
 
 def one_line(text):
     return " ".join(str(text).split())
+
+
+def fallback_note(artifact):
+    """What a result's summary says first when its VM was the fallback machine
+    type (perf-vm.json `fallback_used`), whose numbers do not line up with
+    other nights'; "" otherwise."""
+    facts = run_facts(artifact)
+    if facts is None or facts.get("fallback_used") is not True:
+        return ""
+    machine = facts.get("machine_type")
+    machine = one_line(machine) if isinstance(machine, str) and machine.strip() else "unknown"
+    return f"ran on {machine}, the fallback machine type: not comparable with other nights"
 
 
 def stub(check, reason):
@@ -401,9 +467,20 @@ def collect(check, artifact, pinned):
     # Every runner records the exit in perf-vm.json, and a `pass` needs that
     # record to say 0: a job cancelled mid-command uploads result.json with no
     # exit status at all.
-    # A regression or error the check wrote still stands.
+    # A regression or error the check wrote still stands, but a regression from a run
+    # that did not end cleanly may not have measured everything: its `incomplete` says
+    # so, so the night is not taken as measured and its waiver is refused.
     if result.get("verdict") == "pass" and clean is not True:
         return stub(check, f"result.json says pass, but {why}")
+    if result.get("verdict") == "regression" and clean is not True:
+        unclean = f"the run did not end cleanly: {why}"
+        result = {
+            **result,
+            "incomplete": "; ".join(filter(None, [result.get("incomplete"), unclean])),
+        }
+    note = fallback_note(artifact)
+    if note:
+        result["summary"] = f"{note}; {result['summary']}"
     return result
 
 
@@ -471,9 +548,11 @@ def unfinished(plan, results_dir, nightly):
 # How a night ends its workflow run: a green or skipped night succeeds, and a
 # red one whose every regression is waived. Any other red night, and an error
 # night (one that could not measure is not green), fails the run, so the list of
-# runs reads as a timeline, a failed scheduled run sends GitHub's email, and a
-# release gate (a call of the workflow) says no. A gate also fails a skipped
-# night: it measured nothing.
+# runs reads as a timeline, a failed scheduled run sends GitHub's email, and the
+# release gate says no. The gate also fails a skipped night (it measured
+# nothing), and keeps the rule older than #4065: a pass/fail break the
+# candidate did not introduce (result.json's `broken` says introduced: false:
+# the baseline breaks it too, or a known flaky check) is reported, not blocking.
 WAIVER_KEYS = ("check", "finding", "issue", "reason")
 WAIVER_OPTIONAL = ("metric", "max_ratio")
 
@@ -553,8 +632,10 @@ def conclude(nightly, waivers, gate=False, unfinished=None):
     metric and max_ratio (when given) hold; it is still reported. An error is
     never waived, nor a regression verdict with no regression finding to name,
     nor one from a run that did not finish (`unfinished`: {check: why}), nor one
-    from a result whose `incomplete` is not null (it left parts unmeasured or
-    cut its findings)."""
+    from a result whose `incomplete` says it left parts unmeasured, or that the cap
+    may have cut a regression (see untrusted()). The release gate (`gate`) does not
+    block on a finding its result's `broken` marks introduced: false; it says why
+    instead."""
     unfinished = unfinished or {}
     status = nightly.get("status") if isinstance(nightly, dict) else None
     if status == "green" or (status == "skipped" and not gate):
@@ -564,7 +645,7 @@ def conclude(nightly, waivers, gate=False, unfinished=None):
     checks = nightly.get("checks") if status in ("red", "error") else None
     if not isinstance(checks, list):
         return 1, [f"the night is {status}: the run fails"]
-    blocking, waived = [], []
+    blocking, waived, shared = [], [], []
     for entry in checks:
         entry = entry if isinstance(entry, dict) else {}
         check, verdict = entry.get("check"), entry.get("verdict")
@@ -578,10 +659,11 @@ def conclude(nightly, waivers, gate=False, unfinished=None):
                 f"{check}: regression from a run that did not finish ({unfinished[check]})"
             )
             continue
-        if entry.get("incomplete") is not None:
+        why = untrusted(entry)
+        if why:
             blocking.append(
                 f"{check}: regression from a result that did not measure everything"
-                f" ({one_line(str(entry['incomplete']))})"
+                f" ({one_line(why)})"
             )
             continue
         found = [
@@ -591,10 +673,19 @@ def conclude(nightly, waivers, gate=False, unfinished=None):
         ]
         if not found:
             blocking.append(f"{check}: regression with no finding to waive")
+        marks = gate_marks(entry) if gate else {}
         for finding in found:
-            said = (
-                f"{check}: {finding.get('name')} ({finding.get('metric')} {finding.get('ratio')}x)"
-            )
+            said = f"{check}: {finding.get('name')} ({finding.get('metric')} {said_value(finding)})"
+            mark = marks.get(id(finding))
+            if mark is not None and mark.get("introduced") is False:
+                why = (
+                    "the baseline breaks it too"
+                    if mark.get("baseline_too")
+                    else "not new by its check's rule"
+                )
+                tracked = f", #{mark['issue']}" if mark.get("issue") else ""
+                shared.append(f"{said}: {why}{tracked}")
+                continue
             issue = next((w.issue for w in waivers if w.covers(check, finding)), None)
             if issue is None:
                 blocking.append(said)
@@ -602,12 +693,44 @@ def conclude(nightly, waivers, gate=False, unfinished=None):
                 waived.append(f"{said} waived by #{issue}")
     # A red or error night with nothing to block on and nothing waived names no
     # reason to be what it is: it does not pass either.
-    code = 1 if blocking or not waived else 0
+    code = 1 if blocking or not (waived or shared) else 0
     verb = "fails" if code else "succeeds"
     lines = [f"the night is {status}: the run {verb}"]
     lines += [f"waived (reported, not gated): {line}" for line in waived]
+    lines += [f"not introduced (reported, the gate does not block): {line}" for line in shared]
     lines += [f"not waived: {line}" for line in blocking]
     return code, lines
+
+
+def gate_marks(entry):
+    """{id(finding): its `broken` entry} for a result's completed/invariant regression
+    findings. The contract pairs them in order, one entry each; names may repeat, so they
+    are paired by position, and a list that does not pair up marks nothing (every
+    regression then blocks, as for an older result without `broken`)."""
+    entries = entry.get("broken")
+    findings = [
+        f
+        for f in entry.get("findings") or []
+        if isinstance(f, dict)
+        and f.get("status") == "regression"
+        and f.get("metric") in contract.PASS_FAIL_METRICS
+    ]
+    if not isinstance(entries, list) or len(entries) != len(findings):
+        return {}
+    if any(
+        not isinstance(b, dict) or b.get("name") != f.get("name")
+        for b, f in zip(entries, findings, strict=True)
+    ):
+        return {}
+    return {id(f): b for f, b in zip(findings, entries, strict=True)}
+
+
+def said_value(finding):
+    """A finding's move in a few words: its ratio, or both sides' 0/1 values."""
+    ratio = finding.get("ratio")
+    if _is_number(ratio):
+        return f"{ratio}x"
+    return f"{finding.get('candidate')} vs {finding.get('baseline')}"
 
 
 # The release gate's baseline: the highest stable release strictly below a
@@ -769,7 +892,7 @@ def cmd_conclude(args):
     else:
         print(first)
     for line in rest:
-        level = "warning" if line.startswith("waived") else "error"
+        level = "warning" if line.startswith(("waived", "not introduced")) else "error"
         print(f"::{level}::{line}")
     return code
 
@@ -827,7 +950,11 @@ def main(argv=None):
     judged.add_argument("--result", help="one check's result.json, judged as a night of one")
     p.add_argument("--waivers", default="", help="bench/waivers.yaml converted to JSON")
     p.add_argument("--unfinished", default="", help="what `results --unfinished-out` wrote")
-    p.add_argument("--gate", action="store_true", help="a release gate: a skipped night fails")
+    p.add_argument(
+        "--gate",
+        action="store_true",
+        help="the release gate: a skipped night fails; a break not introduced does not (#4065)",
+    )
     p.set_defaults(func=cmd_conclude)
 
     p = sub.add_parser("release", help="release tags on stdin -> the highest below --below")

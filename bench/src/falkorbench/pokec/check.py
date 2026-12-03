@@ -334,6 +334,34 @@ def query_rows(
     return reply[1]
 
 
+#: The indexes the bulk load creates (`-i User:id -i User:age`); the workloads need both.
+LOAD_INDEXES = (("User", "id"), ("User", "age"))
+
+
+def load_indexes_ready(port: int) -> tuple[bool | None, str]:
+    """Whether the load's indexes are ready: (True, ""), (None, why) while one is still
+    building or the server does not answer, (False, why) when one does not exist. The
+    loader logs a failed CREATE INDEX and carries on, and it has exited by now, so a
+    missing index never comes."""
+    try:
+        rows = query_rows(
+            port,
+            "CALL db.indexes() YIELD label, properties, status "
+            "UNWIND properties AS property RETURN label, property, status",
+            timeout=5,
+        )
+        status = {(str(label), str(prop)): str(state) for label, prop, state in rows}
+    except (OSError, RespError, ValueError) as err:
+        return None, f"db.indexes() failed: {err}"
+    missing = [f"{label}:{prop}" for label, prop in LOAD_INDEXES if (label, prop) not in status]
+    if missing:
+        return False, f"the load created no index on {', '.join(missing)}"
+    building = {f"{label}:{prop}": status[label, prop] for label, prop in LOAD_INDEXES}
+    if all(state == "OPERATIONAL" for state in building.values()):
+        return True, ""
+    return None, f"indexes not operational: {building}"
+
+
 def query_scalar(port: int, query: str, *, timeout: float = 120.0) -> Any:
     """The first value of the first row."""
     rows = query_rows(port, query, timeout=timeout)
@@ -1099,8 +1127,12 @@ def analyse(
         for query in names:
             label = f"{hop_label(query)} [{where}]"
             broken = {}
+            ran = {}
             counts = {}
             for side, rs in side_runs.items():
+                # a side whose runs never got to this query (every load failed) did not
+                # complete it: unknown, not 1
+                ran[side] = any(r.finished or query in r.per_query or query in r.errors for r in rs)
                 failures = sum(r.errors.get(query, {}).get("failures", 0) for r in rs)
                 timeouts = sum(r.errors.get(query, {}).get("timeouts", 0) for r in rs)
                 timeout_runs = sum(1 for r in rs if r.errors.get(query, {}).get("timeouts", 0))
@@ -1108,19 +1140,24 @@ def analyse(
                 # An error reply is a correctness failure: at once. Timeouts are timing: they
                 # count once they happen in REPEAT_RUNS separate runs.
                 broken[side] = failures > 0 or timeout_runs >= REPEAT_RUNS
-            cand_ok, base_ok = int(not broken["candidate"]), int(not broken["baseline"])
+            cand_ok, base_ok = (
+                0 if broken[side] else 1 if ran[side] else None
+                for side in ("candidate", "baseline")
+            )
             status = kit.correctness_status(cand_ok, base_ok)
             detail = "; ".join(
                 f"{side}: {f} errors, {t} timeouts in {tr} of {n} runs"
                 for side, (f, t, tr, n) in counts.items()
             )
             sort = 9.0
-            # Timeouts in one candidate run: re-run to see whether they repeat. Also when the
-            # baseline timed out once too: only a repeat decides which side is broken.
+            # Timeouts in one candidate run: re-run to see whether they repeat, whatever the
+            # baseline did (#4065). Until a repeat decides, the row is not a fix either.
             _, t, tr, n = counts["candidate"]
-            if status == "ok" and tr == 1:
+            if cand_ok == 1 and tr == 1:
                 if (dataset, wl_key) not in rerun_done:
                     want_rerun((dataset, wl_key), f"{label}: timeouts in 1 candidate run")
+                    if status == "improvement":
+                        status = "info"
                 else:
                     status, sort = "info", 1.0
                     notes.append(f"{label}: {t} timeouts in 1 of {n} candidate runs, not repeated")
@@ -1163,13 +1200,10 @@ def analyse(
                     getter(r) for r in finished[side] if pass_no is None or r.pass_no == pass_no
                 )
 
-            cand, base = side_value("candidate", getter), side_value("baseline", getter)
-            first = crossed(
-                metric,
-                side_value("candidate", getter, 1),
-                side_value("baseline", getter, 1),
-                direction,
-            )
+            # The values reported are the first pass's medians, the ones `first` judged: a
+            # median over both passes can show a confirmed regression below 1x.
+            cand, base = side_value("candidate", getter, 1), side_value("baseline", getter, 1)
+            first = crossed(metric, cand, base, direction)
             # Only the full re-run confirms: one pair of an interrupted re-run is not it.
             # Every run of it must have measured this row: a median of the one run that did is
             # not the re-run (a run whose requests of the query all failed has no value).
@@ -1355,9 +1389,10 @@ def rank(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def describe(finding: dict[str, Any]) -> str:
     metric, cand, base = finding["metric"], finding["candidate"], finding["baseline"]
     if metric == "completed":
-        return (
-            f"{finding['name']} did not complete on the {'candidate' if cand == 0 else 'baseline'}"
-        )
+        if cand == 0:
+            both = " (baseline too)" if base == 0 else ""
+            return f"{finding['name']} did not complete on the candidate{both}"
+        return f"{finding['name']} did not complete on the baseline"
     unit = " ms" if metric.endswith("_ms") else " q/s" if metric == "throughput" else ""
     r = finding.get("ratio")
     return f"{finding['name']} {metric} {cand}{unit} vs {base}{unit}" + (f" ({r}x)" if r else "")
@@ -1380,20 +1415,10 @@ def summary_of(
     if verdict == "error":
         return " ".join(f"Could not measure: {error}".split())[:500]
     improvements = sum(1 for f in selected if f["status"] == "improvement")
-    both = [
-        f["name"]
-        for f in findings
-        if f["metric"] == "completed" and f["candidate"] == 0 and f["baseline"] == 0
-    ]
     text = (
         f"Pass ({mode_name}): {counts['runs']} runs, {counts['rows']} rows compared; no row regressed past "
         f"{RATIO_THRESHOLD}x after a re-run, every run finished, no new PING freeze"
         + (f"; {improvements} improvements" if improvements else "")
-        + (
-            f"; {len(both)} queries failed on both sides (not new): {', '.join(both[:3])}"
-            if both
-            else ""
-        )
         + "."
     )
     return " ".join(text.split())
@@ -1693,24 +1718,16 @@ class Check:
         if load.returncode != 0:
             run.stop_reason = f"bulk load exited {load.returncode}"
             return
-        statuses: list[str] = []
         deadline = time.monotonic() + dataset.load_timeout_s
         while True:
-            try:
-                statuses = [
-                    row[0]
-                    for row in query_rows(
-                        server.port, "CALL db.indexes() YIELD status RETURN status", timeout=5
-                    )
-                ]
-            except (OSError, RespError):
-                statuses = []
-            if statuses and all(s == "OPERATIONAL" for s in statuses):
+            ready, why = load_indexes_ready(server.port)
+            if ready:
                 break
+            if ready is False:
+                run.stop_reason = why
+                return
             if time.monotonic() > deadline:
-                run.stop_reason = (
-                    f"indexes not operational {dataset.load_timeout_s} s after the load: {statuses}"
-                )
+                run.stop_reason = f"{why}, {dataset.load_timeout_s} s after the load"
                 return
             time.sleep(0.5)
         nodes = query_scalar(server.port, "MATCH (n:User) RETURN count(n)")

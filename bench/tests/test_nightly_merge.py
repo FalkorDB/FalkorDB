@@ -10,11 +10,14 @@ import io
 import json
 import math
 import re
+import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from falkorbench import contract
+from falkorbench import kit
 from falkorbench.nightly import merge
 
 HERE = Path(__file__).resolve().parent
@@ -162,6 +165,26 @@ def test_registry_entries_become_matrix_rows():
     assert out["has_vm"] == out["has_hosted"] == "true"
 
 
+def test_vm_legs_start_longest_budget_first():
+    """Capped VM legs start in matrix order: the longest budget first, ties in registry
+    order; the plan itself and the hosted matrix keep registry order."""
+    entries = [
+        {**VM_ENTRY, "name": "short", "timeout_minutes": 40},
+        {**VM_ENTRY, "name": "tie-a", "timeout_minutes": 50},
+        {**HOSTED_ENTRY, "name": "hosted-short", "timeout_minutes": 5},
+        {**VM_ENTRY, "name": "long", "timeout_minutes": 90},
+        {**HOSTED_ENTRY, "name": "hosted-long", "timeout_minutes": 60},
+        {**VM_ENTRY, "name": "tie-b", "timeout_minutes": 50},
+    ]
+    plan = merge.build_plan(entries, "")
+    assert [row["check"] for row in plan] == ["micro-hw", *(e["name"] for e in entries)]
+    out = merge.plan_outputs(plan)
+    vm = [row["check"] for row in json.loads(out["vm_matrix"])]
+    hosted = [row["check"] for row in json.loads(out["hosted_matrix"])]
+    assert vm == ["long", "tie-a", "tie-b", "short"]
+    assert hosted == ["hosted-short", "hosted-long"]
+
+
 def test_selection_keeps_order_and_plans_unknown_names_as_stubs():
     plan = merge.build_plan([VM_ENTRY, HOSTED_ENTRY], " ldbc, typo ,micro-hw,ldbc")
     assert [row["check"] for row in plan] == ["ldbc", "typo", "micro-hw"]
@@ -197,6 +220,16 @@ def test_the_micro_call_runs_only_when_micro_hw_is_planned(select, run_micro):
         ({**HOSTED_ENTRY, "timeout_minutes": True}, "timeout_minutes True"),
         ({**HOSTED_ENTRY, "machine_type": "n4-standard-16"}, "only for runner: vm"),
         ({**HOSTED_ENTRY, "env": {}}, "unknown key(s) env"),
+        # plan.sh's machine-type rules, so a registry edit plan.sh refuses is reported
+        (
+            {**HOSTED_ENTRY, "runner": "vm", "machine_type": "C4 standard 16"},
+            "machine_type 'C4 standard 16' is not a GCE machine type name",
+        ),
+        (
+            {**HOSTED_ENTRY, "runner": "vm", "machine_type": "c4a-standard-16"},
+            "machine_type 'c4a-standard-16' is Arm",
+        ),
+        ({**HOSTED_ENTRY, "runner": "vm", "machine_type": "t2a-standard-8"}, "is Arm"),
     ],
 )
 def test_malformed_entry_is_planned_as_a_stub(entry, why):
@@ -442,6 +475,30 @@ def test_perf_vm_json_explains_a_missing_result(tmp_path, vm, reason):
     assert nightly["checks"] == [{"check": "pokec", "verdict": "error", "error": reason}]
 
 
+@pytest.mark.parametrize(
+    "facts, summary",
+    [
+        (
+            {**CLEAN_EXIT, "machine_type": "n2-standard-16", "fallback_used": True},
+            "ran on n2-standard-16, the fallback machine type: not comparable with other "
+            "nights; steady",
+        ),
+        ({**CLEAN_EXIT, "machine_type": "n4-standard-16", "fallback_used": False}, "steady"),
+        ({**CLEAN_EXIT, "fallback_used": "true"}, "steady"),  # not a JSON true: no claim
+        (CLEAN_EXIT, "steady"),
+    ],
+)
+def test_a_leg_on_the_fallback_machine_type_says_so_in_its_summary(tmp_path, facts, summary):
+    """The run summary, the new-issue link and the dashboard's run page show a result's summary:
+    a leg whose VM fell back (n4 -> n2) says so there, since its numbers are another machine's."""
+    results = tmp_path / "results"
+    put(results, "pokec", result("pokec", summary="steady"))
+    put(results, "pokec", facts, name="perf-vm.json")
+    _, nightly = run_merge(tmp_path, merge.build_plan([VM_ENTRY], "pokec"))
+    assert nightly["checks"][0]["summary"] == summary
+    assert nightly["checks"][0]["verdict"] == "pass"
+
+
 def test_planned_stub_keeps_its_reason(tmp_path):
     (tmp_path / "results").mkdir()
     plan = merge.build_plan([], "micro-hw,typo")
@@ -479,14 +536,19 @@ def test_unplanned_and_internal_artifacts_are_ignored(tmp_path):
 def test_a_pass_from_a_check_that_crashed_is_not_green(tmp_path, ran, verdict, kept):
     """Exit 0 whenever result.json was written (contract §1): a non-zero exit
     or a timeout after writing it means the check crashed, so its `pass` is
-    not a measurement. A regression or error it wrote still stands."""
+    not a measurement. A regression or error it wrote still stands; a regression
+    says in `incomplete` that the run did not end cleanly (it may not have
+    measured everything)."""
     results = tmp_path / "results"
     put(results, "ldbc", result("ldbc", verdict))
     put(results, "ldbc", ran, name="perf-vm.json")
     _, nightly = run_merge(tmp_path, [{"check": "ldbc", "runner": "hosted"}])
     (entry,) = nightly["checks"]
     if kept:
-        assert entry == result("ldbc", verdict)
+        want = result("ldbc", verdict)
+        if verdict == "regression" and ran["command_exit"] != 0:
+            want["incomplete"] = "the run did not end cleanly: the check exited 1"
+        assert entry == want
     else:
         assert entry["verdict"] == "error"
         assert entry["error"].startswith("result.json says pass, but the check ")
@@ -664,10 +726,51 @@ def test_skip_reason_names_the_night_that_measured(tmp_path):
         ),
         history(night("green", commit=OLDER)),  # main moved
         history(night("green", base=OTHER_BASE)),  # a new release
+        # A red check that also left parts unmeasured (a regression outranks the error,
+        # so `incomplete` says it), or one whose run did not end cleanly: retry it.
+        history(
+            night(
+                "red",
+                checks=[
+                    {
+                        "check": "micro-hw",
+                        "verdict": "regression",
+                        "incomplete": "q7 did not answer; findings truncated: 50 of 61 kept",
+                    }
+                ],
+            ),
+            night("green"),
+        ),
+        history(
+            night(
+                "red",
+                checks=[
+                    {
+                        "check": "micro-hw",
+                        "verdict": "regression",
+                        "incomplete": "the run did not end cleanly: the check timed out",
+                    }
+                ],
+            ),
+            night("green"),
+        ),
     ],
 )
 def test_runs_when_anything_is_new_or_unsettled(nights):
     assert merge.skip_reason(nights, CANDIDATE, BASELINE, PLANNED) is None
+
+
+def test_a_red_night_that_only_cut_its_findings_counts_as_measured():
+    """The cap leaves findings unlisted, not unmeasured: kit.result's own note."""
+    regressions = [kit.finding(f"q{i}", "cycles", 3.0, 1.0, "regression") for i in range(52)]
+    args = SimpleNamespace(
+        candidate=CANDIDATE["image"], baseline=BASELINE["image"], mode="nightly", out="out"
+    )
+    measured = kit.result("micro-hw", args, started="2026-11-26T00:00:00Z", findings=regressions,
+                          summary="s", machine_info={})  # fmt: skip
+    assert measured["incomplete"] == "findings truncated: 50 of 52 kept"
+    nights = history(night("red", checks=[measured]), night("green"))
+    assert merge.skip_reason(nights, CANDIDATE, BASELINE, PLANNED) is not None
 
 
 def test_candidate_without_commit_never_skips():
@@ -991,6 +1094,33 @@ def test_a_waived_regression_from_an_incomplete_result_is_not_waived():
         " everything (3 rows not measured)"
     )
     assert not any(line.startswith("waived") for line in lines)
+
+
+def test_a_cut_of_improvements_alone_does_not_block_a_waiver():
+    """The cap lists every regression before any other finding: a result that kept an
+    improvement cut no regression, so its truncation note hides nothing a waiver needs.
+    A result that kept only regressions may have cut one: that is never waived."""
+    waived = finding("cross product filter [reads]")
+    gains = [{**finding(f"q{i} [reads]"), "status": "improvement"} for i in range(49)]
+    cut = {
+        "check": "micro-hw",
+        "verdict": "regression",
+        "findings": [waived, *gains],
+        "incomplete": "findings truncated: 50 of 51 kept",
+    }
+    code, lines = decide(red_night(cut), waiver())
+    assert code == 0, lines
+    only_regressions = {
+        **cut,
+        "findings": [waived] * 50,
+        "incomplete": "findings truncated: 50 of 51 kept",
+    }
+    code, lines = decide(red_night(only_regressions), waiver())
+    assert code == 1
+    assert lines[-1].endswith("(findings truncated: 50 of 51 kept)")
+    # a part left unmeasured blocks whatever was kept
+    unmeasured = {**cut, "incomplete": "q7 did not answer; findings truncated: 50 of 51 kept"}
+    assert decide(red_night(unmeasured), waiver())[0] == 1
 
 
 def test_a_waived_regression_with_a_null_or_absent_incomplete_still_passes():
@@ -1500,6 +1630,124 @@ esac
     assert outputs["baseline_label"] == "6.2.1"
 
 
+def walk_fixture(tmp_path):
+    """main with three commits of which only the first has an rc-mg image, a fake docker
+    that also knows a pull request's digest, and the resolve step's environment."""
+    import os
+    import subprocess
+
+    git_env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@t",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@t",
+    }
+
+    def git(*args, cwd):
+        return subprocess.run(
+            ["git", *args], cwd=cwd, env=git_env, capture_output=True, text=True, check=True
+        ).stdout.strip()
+
+    origin, work = tmp_path / "origin.git", tmp_path / "work"
+    git("init", "--quiet", "--bare", "--initial-branch=main", str(origin), cwd=tmp_path)
+    git("clone", "--quiet", str(origin), str(work), cwd=tmp_path)
+    main = []
+    for n in range(3):
+        git("commit", "--quiet", "--allow-empty", "-m", f"main {n}", cwd=work)
+        main.append(git("rev-parse", "HEAD", cwd=work))
+    git("push", "--quiet", "origin", "HEAD:main", cwd=work)
+    bin_dir, temp = tmp_path / "bin", tmp_path / "temp"
+    bin_dir.mkdir()
+    temp.mkdir()
+    fake_tool(
+        bin_dir,
+        "docker",
+        f"""ref=$4
+case "$ref" in
+  *rc-mg-{main[0]}-valkey) echo '{{"digest": "sha256:{"a" * 64}"}}' ;;
+  *@sha256:{"b" * 64}) echo '{{"digest": "sha256:{"b" * 64}"}}' ;;
+  *) echo "ERROR: $ref: not found" >&2; exit 1 ;;
+esac
+""",
+    )
+    fake_tool(bin_dir, "gh", 'echo "unexpected gh $*" >&2; exit 9\n')
+    env = {
+        "BIN": str(bin_dir),
+        "RUNNER_TEMP": str(temp),
+        "GITHUB_OUTPUT": str(temp / "output"),
+        "GITHUB_STEP_SUMMARY": str(temp / "summary"),
+        "GITHUB_REPOSITORY": "o/r",
+        "WALK": "20",
+        "CANDIDATE_REPO": "ghcr.io/falkordb/falkordb-server",
+        "BASELINE_REPO": "falkordb/falkordb-server",
+        "CANDIDATE_INPUT": f"ghcr.io/falkordb/falkordb-server@sha256:{'b' * 64}",
+        "BASELINE_INPUT": "main",
+        "BASELINE_BELOW": "",
+    }
+    return work, main, env
+
+
+def test_a_main_baseline_is_found_by_the_candidates_walk(tmp_path):
+    """A /perf call names `main` for the baseline: main's newest rc-mg image, the same
+    walk (and fallback) a night uses for its candidate."""
+    work, main, env = walk_fixture(tmp_path)
+    run = run_step(step_script("resolve", "images"), work, env)
+    assert run.returncode == 0, run.stdout + run.stderr
+    outputs = dict(
+        line.split("=", 1) for line in Path(env["GITHUB_OUTPUT"]).read_text().splitlines()
+    )
+    assert outputs["baseline_image"] == f"ghcr.io/falkordb/falkordb-server@sha256:{'a' * 64}"
+    assert outputs["baseline_commit"] == main[0]
+    assert outputs["baseline_label"] == f"main@{main[0][:7]} (tip {main[2][:7]} has no image)"
+    assert f"::notice::baseline fallback: tip {main[2]}" in run.stdout
+    # The candidate was given by digest: no tag, so no label or commit of its own.
+    assert outputs["candidate_label"] == f"falkordb-server@{'b' * 12}"
+    assert outputs["candidate_commit"] == ""
+
+
+def test_the_callers_labels_and_commits_replace_the_derived_ones(tmp_path):
+    work, main, env = walk_fixture(tmp_path)
+    env.update(
+        CANDIDATE_LABEL_INPUT="pr-3967@727e385",
+        CANDIDATE_COMMIT_INPUT="7" * 40,
+        BASELINE_LABEL_INPUT="",
+        BASELINE_COMMIT_INPUT="",
+    )
+    run = run_step(step_script("resolve", "images"), work, env)
+    assert run.returncode == 0, run.stdout + run.stderr
+    outputs = dict(
+        line.split("=", 1) for line in Path(env["GITHUB_OUTPUT"]).read_text().splitlines()
+    )
+    assert (outputs["candidate_label"], outputs["candidate_commit"]) == (
+        "pr-3967@727e385",
+        "7" * 40,
+    )
+    # An empty one keeps what the step found.
+    assert outputs["baseline_commit"] == main[0]
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "said"),
+    [
+        ("CANDIDATE_LABEL_INPUT", "pr\nbaseline_image=evil", "the candidate label is not one line"),
+        ("BASELINE_LABEL_INPUT", "a\rb", "the baseline label is not one line"),
+        ("CANDIDATE_COMMIT_INPUT", "727e385", "the candidate commit '727e385' is not 40"),
+        ("BASELINE_COMMIT_INPUT", "A" * 40, f"the baseline commit '{'A' * 40}' is not 40"),
+    ],
+)
+def test_a_callers_label_or_commit_that_could_forge_an_output_is_refused(
+    tmp_path, name, value, said
+):
+    work, _, env = walk_fixture(tmp_path)
+    env[name] = value
+    run = run_step(step_script("resolve", "images"), work, env)
+    assert run.returncode != 0
+    assert f"::error::{said}" in run.stdout + run.stderr
+    # Refused before anything is written: no output line can be forged.
+    assert not Path(env["GITHUB_OUTPUT"]).exists()
+
+
 def test_every_upload_replaces_an_earlier_attempts_artifact():
     """upload-artifact refuses a name an earlier attempt of the same run already
     uploaded, so without `overwrite` a re-run's merge (or plan, or hosted check)
@@ -1621,7 +1869,8 @@ esac
 # --- the release gate's callers (#4004) ------------------------------------------
 
 
-GATE_CALLERS = {("rust-pr.yml", "perf"): "nightly"}
+# The release gate, and a /perf comment (perf-comment.yml), which calls the same path.
+GATE_CALLERS = {("rust-pr.yml", "perf"): "nightly", ("perf-comment.yml", "measure"): "nightly"}
 
 
 @pytest.mark.parametrize("caller, mode", GATE_CALLERS.items())
@@ -1665,11 +1914,214 @@ def test_every_job_runs_the_gate_workflows_own_commit():
     assert hardware["with"]["code_ref"] == "${{ inputs.code_ref }}"
 
 
-def test_a_call_concludes_as_a_gate_with_the_waivers():
+def test_the_gate_concludes_as_a_gate_with_the_waivers():
     conclude_step = workflow("perf-nightly.yml")["jobs"]["report"]["steps"][-1]
-    assert conclude_step["env"]["GATE_MODE"] == "${{ inputs.mode }}"
+    assert conclude_step["env"]["GATE"] == "${{ inputs.gate }}"
     assert "--waivers" in conclude_step["run"] and "--gate" in conclude_step["run"]
     assert "yq -o=json '.' bench/waivers.yaml" in conclude_step["run"]
+    declared = workflow("perf-nightly.yml")["on"]["workflow_call"]["inputs"]["gate"]
+    assert declared == {
+        "description": declared["description"],
+        "type": "boolean",
+        "default": False,
+    }
+    assert workflow("rust-pr.yml")["jobs"]["perf"]["with"]["gate"] is True
+
+
+# --- which caller gets what: the expressions, evaluated as GitHub does ------------
+
+
+def gha(text, context):
+    """A `${{ }}` expression's value, as GitHub Actions evaluates the subset these
+    workflows use: literals, context paths, !, ==, !=, &&, || (which return an
+    operand, JavaScript-like), parentheses and format(). Loose equality: strings
+    compare case-insensitively; other mixed types compare as numbers (null 0,
+    '' 0)."""
+    token = re.compile(r"\s*(\(|\)|,|!=|==|&&|\|\||!|'(?:[^']|'')*'|[A-Za-z_][\w.-]*|\d+)")
+    tokens, at = [], 0
+    while at < len(text.strip()):
+        m = token.match(text.strip(), at)
+        assert m, f"cannot read {text[at:]!r}"
+        tokens.append(m.group(1))
+        at = m.end()
+
+    def number(v):
+        if v is None or v == "":
+            return 0
+        if isinstance(v, bool):
+            return int(v)
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return math.nan
+
+    def equal(a, b):
+        if isinstance(a, str) and isinstance(b, str):
+            return a.lower() == b.lower()
+        if type(a) is type(b):
+            return a == b
+        return number(a) == number(b)
+
+    def truthy(v):
+        return v not in (None, False, "", 0) and not (isinstance(v, float) and math.isnan(v))
+
+    def primary(i):
+        t = tokens[i]
+        if t == "(":
+            v, i = either(i + 1)
+            assert tokens[i] == ")"
+            return v, i + 1
+        if t == "!":
+            v, i = primary(i + 1)
+            return not truthy(v), i
+        if t.startswith("'"):
+            return t[1:-1].replace("''", "'"), i + 1
+        if t.isdigit():
+            return int(t), i + 1
+        if t in ("true", "false", "null"):
+            return {"true": True, "false": False, "null": None}[t], i + 1
+        if t == "format" and tokens[i + 1] == "(":
+            args, i = [], i + 2
+            while tokens[i] != ")":
+                v, i = either(i)
+                args.append(v)
+                i += tokens[i] == ","
+            fmt = args[0]
+            for n, v in enumerate(args[1:]):
+                fmt = fmt.replace(f"{{{n}}}", "" if v is None else str(v))
+            return fmt, i + 1
+        value = context
+        for part in t.split("."):
+            value = value.get(part) if isinstance(value, dict) else None
+        return value, i + 1
+
+    def comparison(i):
+        a, i = primary(i)
+        while i < len(tokens) and tokens[i] in ("==", "!="):
+            op, (b, i) = tokens[i], primary(i + 1)
+            a = equal(a, b) if op == "==" else not equal(a, b)
+        return a, i
+
+    def both(i):
+        a, i = comparison(i)
+        while i < len(tokens) and tokens[i] == "&&":
+            b, i = comparison(i + 1)
+            a = b if truthy(a) else a
+        return a, i
+
+    def either(i):
+        a, i = both(i)
+        while i < len(tokens) and tokens[i] == "||":
+            b, i = both(i + 1)
+            a = a if truthy(a) else b
+        return a, i
+
+    value, end = either(0)
+    assert end == len(tokens), f"unread: {tokens[end:]}"
+    return value
+
+
+def interpolate(field, context):
+    """A workflow string with its `${{ }}` parts evaluated (null is '', booleans 'true'/'false')."""
+
+    def one(m):
+        v = gha(m.group(1), context)
+        return "" if v is None else str(v).lower() if isinstance(v, bool) else str(v)
+
+    return re.sub(r"\$\{\{(.*?)\}\}", one, field)
+
+
+@pytest.mark.parametrize(
+    "text, want",
+    [
+        ("inputs.mode && 'a' || 'b'", "b"),
+        ("inputs.mode == ''", True),  # null == '' (both 0)
+        ("format('x-{0}', github.run_id)", "x-7"),
+        ("!(github.event_name == 'SCHEDULE')", False),  # strings ignore case
+        ("inputs.gate", None),
+    ],
+)
+def test_the_expression_reader_follows_github(text, want):
+    assert gha(text, {"github": {"run_id": 7, "event_name": "schedule"}, "inputs": {}}) == want
+
+
+SECRET = "https://chat.example/hook"
+CALLERS = {
+    # a night: no inputs at all
+    "schedule": {"github": {"event_name": "schedule", "run_id": 1}, "inputs": {}},
+    # the release gate, from a version branch's merge queue (rust-pr.yml)
+    "gate": {
+        "github": {"event_name": "merge_group", "run_id": 2},
+        "inputs": {
+            "candidate_image": "ghcr.io/falkordb/falkordb-server:rc-mg-x-valkey",
+            "baseline_image": "",
+            "baseline_below": "6.3.0",
+            "mode": "nightly",
+            "gate": True,
+        },
+    },
+    # /perf (#4039): a call with `mode` and no `gate` (its default, false)
+    "/perf": {
+        "github": {"event_name": "issue_comment", "run_id": 3},
+        "inputs": {
+            "candidate_image": "ghcr.io/falkordb/falkordb-server:rc-pr-1-valkey",
+            "baseline_image": "",
+            "baseline_below": "",
+            "mode": "nightly",
+            "gate": False,
+        },
+    },
+}
+
+
+@pytest.mark.parametrize(
+    "caller, chat, history, may_skip, gate_rule, group",
+    [
+        ("schedule", SECRET, True, "true", False, "perf-nightly-schedule"),
+        ("gate", "", False, "false", True, "perf-gate-2"),
+        ("/perf", "", False, "false", False, "perf-gate-3"),
+    ],
+)
+def test_each_caller_gets_its_switches(tmp_path, caller, chat, history, may_skip, gate_rule, group):
+    """A call (`mode` set) posts nothing to Chat, reads no earlier nights, never skips and
+    has its own concurrency group; only `gate: true` gets the release gate's rule (#4065)."""
+    import shutil
+
+    context = {**CALLERS[caller], "secrets": {"PERF_CHAT_WEBHOOK": SECRET}}
+    doc = workflow("perf-nightly.yml")
+    assert interpolate(doc["concurrency"]["group"], context) == group
+    report = {s.get("name"): s for s in doc["jobs"]["report"]["steps"]}
+    post = report["Post the night's result"]["env"]["PERF_CHAT_WEBHOOK"]
+    assert interpolate(post, context) == chat
+    resolve = {s.get("name") or s.get("id"): s for s in doc["jobs"]["resolve"]["steps"]}
+    assert (
+        interpolate(resolve["Decide whether tonight runs"]["env"]["MAY_SKIP"], context) == may_skip
+    )
+
+    (tmp_path / "bin").mkdir()
+    calls = tmp_path / "calls"
+    for tool in ("gh", "yq", "uv"):  # record each call; gh lists no earlier runs
+        fake_tool(tmp_path / "bin", tool, f'echo "{tool} $*" >> "{calls}"\n')
+    step = resolve["Download the earlier nightlies"]
+    env = {k: interpolate(str(v), context) for k, v in step["env"].items()}
+    env.update(BIN=str(tmp_path / "bin"), HISTORY=str(tmp_path / "history"), GITHUB_RUN_ID="9")
+    env.update(GITHUB_REPOSITORY="FalkorDB/FalkorDB")
+    run = run_step(step["run"], tmp_path, env)
+    assert run.returncode == 0, run.stderr
+    read = calls.exists() and "gh api" in calls.read_text()
+    assert read is history
+
+    if shutil.which("bash") is None:
+        pytest.skip("bash is not installed")
+    calls.unlink(missing_ok=True)
+    step = report["Fail the run unless the night passes"]
+    env = {k: interpolate(str(v), context) for k, v in step["env"].items()}
+    env.update(BIN=str(tmp_path / "bin"), RUNNER_TEMP=str(tmp_path))
+    (tmp_path / "bench").mkdir(exist_ok=True)
+    run = run_step(step["run"], tmp_path, env)
+    assert run.returncode == 0, run.stderr
+    conclude = next(line for line in calls.read_text().splitlines() if "conclude" in line)
+    assert (" --gate" in conclude) is gate_rule
 
 
 @pytest.mark.parametrize(
@@ -1698,7 +2150,8 @@ def test_only_the_queue_of_a_version_branch_gets_the_gate(
     (tmp_path / "bin").mkdir()
     out = tmp_path / "output"
     env = {"BIN": str(tmp_path / "bin"), "GITHUB_OUTPUT": str(out), "GITHUB_SHA": "a" * 40}
-    env = {**env, "EVENT": event, "PR_NUM": "7", "BASE_REF": pull_base, "QUEUE_BASE_REF": queue_ref}
+    env = {**env, "EVENT": event, "PR_NUM": "7", "QUEUE_BASE_REF": queue_ref}
+    env = {**env, "BASE_REF": pull_base, "PR_BASE_REF": pull_base}  # #4099 reads PR_BASE_REF
     run = run_step(step["run"], tmp_path, env)
     assert run.returncode == 0, run.stderr
     outputs = dict(line.split("=", 1) for line in out.read_text().splitlines())
@@ -1772,6 +2225,269 @@ def test_the_perf_gate_runs_the_nightly_flow_on_the_queues_image():
         assert jobs[name]["with"]["baseline_below"] == "${{ needs.check-files.outputs.perf_below }}"
     # Nothing narrows the checks inside the called workflow either.
     assert "GATE_CHECKS" not in (WORKFLOWS / "perf-nightly.yml").read_text()
+
+
+GITHUB_EXPRESSION_TOKEN = re.compile(
+    r"'(?:[^']|'')*'|&&|\|\||==|!=|!|\(|\)|[A-Za-z_][\w.-]*\(\)|[A-Za-z_][\w.-]*"
+)
+
+
+def github_expression(expr, context):
+    """A GitHub Actions expression of the shapes these workflows use (&&, ||, ==, !=, !,
+    string literals, context paths, cancelled()), evaluated against `context` (nested
+    dicts; a missing path is ''). Python's `and`/`or` return an operand, as `&&`/`||` do."""
+    expr = expr.strip()
+    if expr.startswith("${{") and expr.endswith("}}"):
+        expr = expr[3:-2]
+    assert not GITHUB_EXPRESSION_TOKEN.sub("", expr).strip(), f"unsupported syntax: {expr}"
+    python = []
+    for token in GITHUB_EXPRESSION_TOKEN.findall(expr):
+        if token.startswith("'"):
+            python.append(repr(token[1:-1].replace("''", "'")))
+        elif token in ("==", "!=", "(", ")"):
+            python.append(token)
+        else:
+            python.append(
+                {"&&": " and ", "||": " or ", "!": " not ", "cancelled()": "False"}.get(
+                    token, f"_get({token!r})"
+                )
+            )
+
+    def _get(path):
+        value = context
+        for part in path.split("."):
+            value = value.get(part, "") if isinstance(value, dict) else ""
+        return value
+
+    return eval("".join(python), {"_get": _get, "__builtins__": {}})
+
+
+def in_env(value):
+    """An expression's value as `env` receives it: a boolean is 'true' or 'false'."""
+    return ("true" if value else "false") if isinstance(value, bool) else value
+
+
+@pytest.mark.parametrize(
+    "perf_below, same_repo, gate_runs",
+    [
+        ("6.3.0", "true", True),  # a version branch's queue, a pull request from this repository
+        ("6.3.0", "false", False),  # ... from a fork: no gate, and ci-gate does not require it
+        ("", "true", False),  # a pull request, or main's queue
+    ],
+)
+def test_the_release_gate_runs_only_for_a_pull_request_from_this_repository(
+    tmp_path, perf_below, same_repo, gate_runs
+):
+    import shutil
+
+    if shutil.which("jq") is None:
+        pytest.skip("jq is not installed")
+    jobs = workflow("rust-pr.yml")["jobs"]
+    assert jobs["check-files"]["outputs"]["same_repo"] == "${{ steps.fork.outputs.same_repo }}"
+    outputs = {"perf_below": perf_below, "same_repo": same_repo}
+    context = {"needs": {"check-files": {"outputs": outputs}, "ci-pipeline": {"result": "success"}}}
+    for name in ("perf", "perf-cov"):
+        assert bool(github_expression(jobs[name]["if"], context)) is gate_runs, name
+    gate = jobs["ci-gate"]
+    step = gate["steps"][0]
+    required = in_env(github_expression(step["env"]["PERF_REQUIRED"], context))
+    assert required == ("true" if gate_runs else "false")
+    (tmp_path / "bin").mkdir()
+
+    def ci_gate(perf_result):
+        results = {name: {"result": "success", "outputs": {}} for name in gate["needs"]}
+        results["perf"]["result"] = results["perf-cov"]["result"] = perf_result
+        env = {
+            "BIN": str(tmp_path / "bin"),
+            "RESULTS": json.dumps(results),
+            "EVENT": "merge_group",
+            "PERF_REQUIRED": required,
+        }
+        return run_step(step["run"], tmp_path, env).returncode == 0
+
+    if gate_runs:
+        assert ci_gate("success") and not ci_gate("skipped")
+    else:
+        assert ci_gate("skipped")  # a fork's queued pull request merges without the gate
+
+
+def _fork_step(tmp_path, cwd, event, head_repos, perf_below="", head_repo=""):
+    """check-files' fork step, run in `cwd` with a fake gh that knows the head repository
+    of each pull request in `head_repos` (any other lookup fails); its same_repo and stdout."""
+    steps = workflow("rust-pr.yml")["jobs"]["check-files"]["steps"]
+    step = next(s for s in steps if s.get("id") == "fork")
+    changed = tmp_path / "changed-files.txt"
+    changed.write_text("graph/src/lib.rs\n")  # no infrastructure path
+    script = step["run"].replace("/tmp/changed-files.txt", str(changed))
+    if subprocess.run(["sed", "--version"], capture_output=True, check=False).returncode:
+        script = script.replace("\\+", "\\{1,\\}")  # BSD sed (macOS): the POSIX spelling of \+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    known = "".join(
+        f"  /repos/FalkorDB/FalkorDB/pulls/{n}) echo {repo} ;;\n" for n, repo in head_repos.items()
+    )
+    fake_tool(bin_dir, "gh", f'case "$2" in\n{known}  *) echo "HTTP 404" >&2; exit 1 ;;\nesac\n')
+    out = tmp_path / "output"
+    env = {
+        "BIN": str(bin_dir),
+        "GITHUB_OUTPUT": str(out),
+        "GITHUB_REPOSITORY": "FalkorDB/FalkorDB",
+        "EVENT": event,
+        "PR_HEAD_REPO": head_repo,
+        "REF": "refs/heads/gh-readonly-queue/6.2/pr-7-" + "a" * 40,
+        "QUEUE_BASE_REF": "refs/heads/6.2",
+        "PATTERN": "^build/",
+        "PERF_BELOW": perf_below,
+    }
+    run = run_step(script, cwd, env)
+    assert run.returncode == 0, run.stdout + run.stderr
+    outputs = dict(line.split("=", 1) for line in out.read_text().splitlines())
+    return outputs["same_repo"], run.stdout
+
+
+@pytest.mark.parametrize(
+    "event, head_repo, same_repo",
+    [
+        ("merge_group", "FalkorDB/FalkorDB", "true"),  # main's queue: no gate, the PR alone
+        ("merge_group", "someone/FalkorDB", "false"),
+        ("pull_request", "FalkorDB/FalkorDB", "true"),
+        ("pull_request", "someone/FalkorDB", "false"),
+    ],
+)
+def test_check_files_says_whether_the_pull_request_is_from_this_repository(
+    tmp_path, event, head_repo, same_repo
+):
+    queued = {7: head_repo} if event == "merge_group" else {}
+    pull_head = head_repo if event == "pull_request" else ""
+    got, stdout = _fork_step(tmp_path, tmp_path, event, queued, head_repo=pull_head)
+    assert got == same_repo
+    assert "::warning::" not in stdout  # no gate where perf_below is empty, so none skipped
+
+
+def _git(work, *args):
+    return subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c",
+         "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
+        cwd=work, check=True, capture_output=True, text=True,
+    ).stdout.strip()  # fmt: skip
+
+
+def _queue(tmp_path, subjects):
+    """A checkout of a merge group in version branch 6.2's queue: origin has 6.2, and HEAD
+    is 6.2 plus one squash commit per subject, the entries queued ahead first."""
+    work, origin = tmp_path / "work", tmp_path / "origin.git"
+    work.mkdir()
+    _git(work, "init", "-q", "-b", "6.2")
+    _git(work, "commit", "-q", "--allow-empty", "-m", "Bump version to 6.2.1")
+    _git(tmp_path, "init", "-q", "--bare", str(origin))
+    _git(work, "remote", "add", "origin", str(origin))
+    _git(work, "push", "-q", "origin", "6.2")
+    _git(work, "checkout", "-q", "--detach")
+    for subject in subjects:
+        _git(work, "commit", "-q", "--allow-empty", "-m", subject)
+    return work
+
+
+def _queue_merge(tmp_path, subject, own):
+    """_queue with one merge-commit entry (how 6.2's queue merges): `own` are the merged
+    branch's own commits, `subject` the merge commit's."""
+    work = _queue(tmp_path, [])
+    base = _git(work, "rev-parse", "HEAD")
+    for message in own:
+        _git(work, "commit", "-q", "--allow-empty", "-m", message)
+    branch = _git(work, "rev-parse", "HEAD")
+    _git(work, "checkout", "-q", "--detach", base)
+    _git(work, "merge", "-q", "--no-ff", "-m", subject, branch)
+    return work
+
+
+GATE_SKIPPED = "::warning::The release gate (perf, perf-cov) does not run"
+
+
+@pytest.mark.parametrize(
+    "subjects, head_repos, same_repo, named",
+    [
+        # a fork's pull request queued ahead rides in this group: no gate
+        (["fix: a (#5)", "fix: b (#7)"], {5: "someone/FalkorDB", 7: "FalkorDB/FalkorDB"}, "false", "#5"),
+        # every pull request from this repository: the gate runs
+        (["fix: a (#6)", "fix: b (#7)"], {6: "FalkorDB/FalkorDB", 7: "FalkorDB/FalkorDB"}, "true", None),
+        # #5 cannot be looked up: counted as a fork, never run on a guess
+        (["fix: a (#5)", "fix: b (#7)"], {7: "FalkorDB/FalkorDB"}, "false", "#5"),
+        # a commit that names no pull request
+        (["wip", "fix: b (#7)"], {7: "FalkorDB/FalkorDB"}, "false", "a commit naming no pull request: wip"),
+        # the queued fork itself
+        (["fix: b (#7)"], {7: "someone/FalkorDB"}, "false", "#7"),
+        # a fork's squashed title spoofs the merge form, naming this repository's #6
+        (["Merge pull request #6 from FalkorDB/x (#5)", "fix: b (#7)"], {5: "someone/FalkorDB", 6: "FalkorDB/FalkorDB", 7: "FalkorDB/FalkorDB"}, "false", "#5"),
+        # a fork's merged branch, named x(#6), spoofs the squash form
+        (["Merge pull request #5 from someone/x(#6)", "fix: b (#7)"], {5: "someone/FalkorDB", 6: "FalkorDB/FalkorDB", 7: "FalkorDB/FalkorDB"}, "false", "#5"),
+    ],
+)  # fmt: skip
+def test_the_release_gate_skips_a_merge_group_holding_any_fork(
+    tmp_path, subjects, head_repos, same_repo, named
+):
+    work = _queue(tmp_path, subjects)
+    got, stdout = _fork_step(tmp_path, work, "merge_group", head_repos, perf_below="6.3.0")
+    assert got == same_repo
+    if named is None:
+        assert GATE_SKIPPED not in stdout
+    else:
+        assert GATE_SKIPPED in stdout and named in stdout
+
+
+def test_the_release_gate_reads_only_the_groups_own_merges(tmp_path):
+    """6.2's queue merges: a merged branch's own commits are cherry-picks that name other
+    pull requests (here a fork's, #99, merged into main long ago); only first parents count."""
+    work = _queue_merge(
+        tmp_path, "Merge pull request #7 from FalkorDB/backport/6.2", ["fix: x (#99)", "Bump"]
+    )
+    head_repos = {7: "FalkorDB/FalkorDB", 99: "someone/FalkorDB"}
+    got, stdout = _fork_step(tmp_path, work, "merge_group", head_repos, perf_below="6.3.0")
+    assert (got, GATE_SKIPPED in stdout) == ("true", False)
+
+
+def test_the_release_gate_skips_when_the_groups_commits_cannot_be_listed(tmp_path):
+    work = _queue(tmp_path, ["fix: b (#7)"])
+    _git(work, "remote", "set-url", "origin", str(tmp_path / "gone.git"))
+    got, stdout = _fork_step(
+        tmp_path, work, "merge_group", {7: "FalkorDB/FalkorDB"}, perf_below="6.3.0"
+    )
+    assert got == "false" and "the group's commits could not be listed" in stdout
+
+
+def test_every_perf_result_and_gate_upload_replaces_an_earlier_attempts_artifact():
+    """As in perf-nightly.yml: a re-run uploads each name again, which upload-artifact
+    refuses without `overwrite`, and the merge would keep the first attempt's result."""
+    for name in ("_perf-vm.yml", "benchmark-cov.yml"):
+        uploads = [
+            step
+            for spec in workflow(name)["jobs"].values()
+            for step in spec.get("steps", [])
+            if step.get("uses", "").startswith("actions/upload-artifact@")
+        ]
+        assert uploads, name
+        for step in uploads:
+            assert step["with"].get("overwrite") is True, (name, step["with"]["name"])
+
+
+@pytest.mark.parametrize(
+    "event, base_sha, base_ref",
+    [
+        (
+            {"merge_group": {"base_sha": "b" * 40, "base_ref": "refs/heads/6.2"}},
+            "b" * 40,
+            "refs/heads/6.2",
+        ),
+        ({"pull_request": {"base": {"sha": "c" * 40, "ref": "6.2"}}}, "c" * 40, "6.2"),
+    ],
+)
+def test_benchmark_cov_reads_the_base_of_a_merge_group_too(event, base_sha, base_ref):
+    """The gate's caller runs only in the merge queue, where there is no pull_request."""
+    steps = workflow("benchmark-cov.yml")["jobs"]["preflight"]["steps"]
+    env = next(step for step in steps if step.get("id") == "gate")["env"]
+    context = {"github": {"event": event}}
+    assert github_expression(env["BASE_SHA"], context) == base_sha
+    assert github_expression(env["BASE_REF"], context) == base_ref
 
 
 # --- benchmark-cov as the release gate (#4004) -----------------------------------
@@ -1849,6 +2565,40 @@ def test_cov_gate_says_error_when_a_side_or_a_row_is_missing():
         cov_sources({"RETURN 1": 1.0}, {"RETURN 1": 1.0, "arithmetic": 5.0, "reduce": 5.0})
     )
     assert errors == ["2 callgrind row(s) measured on base, not on pr: arithmetic, reduce"]
+    # `bench callgrind` skips a query and still exits 0: a PR-only row has no baseline
+    _, errors = cov_gate.judge(
+        cov_sources({"RETURN 1": 1.0, "reduce": 9_000_000.0}, {"RETURN 1": 1.0})
+    )
+    assert errors == ["1 callgrind row(s) with no baseline instr: reduce"]
+    # ... unless the base's own failure explains it (then it is info, as answered() says)
+    _, errors = cov_gate.judge(
+        cov_sources(
+            {"RETURN 1": 1.0},
+            {"RETURN 1": 1.0},
+            {"RETURN 1": 1.0, "reduce": 5.0},
+            {"RETURN 1": 1.0},
+        ),
+        {"base": {"reduce": "ERR unknown function"}},
+    )
+    assert errors == []
+
+
+def test_cov_gate_does_not_compare_a_row_whose_prerequisite_failed_on_a_side():
+    """`edge create at 200k` needs `bulk edges 200k`: when the base failed to build the
+    200k edges, its row measured an edge create on a small graph, not the same work."""
+    alloc_pr = {"bulk edges 200k": 9e6, "edge create at 200k": 400_000.0}
+    alloc_base = {"edge create at 200k": 10_000.0}  # 40x less: no 200k edges there
+    sources = cov_sources({"RETURN 1": 1.0}, {"RETURN 1": 1.0}, alloc_pr, alloc_base)
+    findings, errors = cov_gate.judge(sources, {"base": {"bulk edges 200k": "ERR out of memory"}})
+    assert ("edge create at 200k [writes]", "alloc_bytes") not in by_name(findings)
+    # ... and is info, as a query only the base fails is: not an error, which a base that
+    # fails the prerequisite every time would make permanent for every later queue run
+    assert by_name(findings)[("edge create at 200k [writes]", "completed")] == "info"
+    assert errors == []
+    # failed on both sides, both measured the same small graph: the row is compared
+    both = {side: {"bulk edges 200k": "ERR out of memory"} for side in ("pr", "base")}
+    findings, errors = cov_gate.judge(sources, both)
+    assert by_name(findings)[("edge create at 200k [writes]", "alloc_bytes")] == "regression"
 
 
 def write_csv(path, column, values):
@@ -2026,16 +2776,26 @@ BENCH_COV_RELEASES = [
 
 
 @pytest.mark.parametrize(
-    "baseline, base_sha, inspect, code, base_label",
+    "baseline, base_sha, inspect, code, base_label, base_ref",
     [
-        ("", "b" * 40, "found", 0, "6.2@bbbbbbb"),  # the base tip's queue image
-        ("", "b" * 40, "missing", 0, "6.2.1"),  # swept or never queued: the newest release
-        ("", "", "missing", 0, "6.2.1"),  # no base sha (a push caller): the release
-        ("", "b" * 40, "broken", 1, None),  # a registry error is not "no image"
-        ("falkordb/falkordb-server:6.2.0@sha256:" + "c" * 64, "b" * 40, "found", 0, "6.2.0"),
+        ("", "b" * 40, "found", 0, "6.2@bbbbbbb", "6.2"),  # the base tip's queue image
+        ("", "b" * 40, "found", 0, "6.2@bbbbbbb", "refs/heads/6.2"),  # the merge group's spelling
+        ("", "b" * 40, "missing", 0, "6.2.1", "6.2"),  # swept or never queued: the newest release
+        ("", "", "missing", 0, "6.2.1", "6.2"),  # no base sha (a push caller): the release
+        ("", "b" * 40, "broken", 1, None, "6.2"),  # a registry error is not "no image"
+        (
+            "falkordb/falkordb-server:6.2.0@sha256:" + "c" * 64,
+            "b" * 40,
+            "found",
+            0,
+            "6.2.0",
+            "6.2",
+        ),
     ],
 )
-def test_benchmark_cov_pins_the_gates_base(tmp_path, baseline, base_sha, inspect, code, base_label):
+def test_benchmark_cov_pins_the_gates_base(
+    tmp_path, baseline, base_sha, inspect, code, base_label, base_ref
+):
     """benchmark-cov's "Pin the gate's images" step, with fake docker, gh and uv."""
     import shutil
 
@@ -2083,7 +2843,7 @@ jq -r "$jqexpr" {temp / "releases.json"}
             "BASELINE": baseline,
             "BASELINE_BELOW": "6.3.0",
             "BASE_SHA": base_sha,
-            "BASE_REF": "6.2",
+            "BASE_REF": base_ref,
         },
     )
     assert run.returncode == code, run.stdout + run.stderr
@@ -2125,7 +2885,7 @@ def test_a_query_no_side_answers_is_info_and_one_the_pr_broke_is_a_regression():
     findings, errors = cov_gate.judge(sources, failed)
     got = {(f["name"], f["metric"]): (f["candidate"], f["baseline"], f["status"]) for f in findings}
     assert got == {
-        ("geo", "completed"): (0, 0, "info"),  # not supported on this branch
+        ("geo", "completed"): (None, 0, "info"),  # not supported on this branch: not judged
         ("MATCH all", "completed"): (0, 1, "regression"),  # answers on the base, not on the PR
         ("reduce [reads]", "completed"): (1, None, "info"),  # not measured on the base
     }
@@ -2134,10 +2894,14 @@ def test_a_query_no_side_answers_is_info_and_one_the_pr_broke_is_a_regression():
 
 
 def test_without_the_failed_records_the_same_rows_are_unmeasured():
+    """Nothing explains them: `MATCH all` was measured on the base only, and `reduce`
+    on the PR only (no baseline)."""
     sources, _ = failed_sources()
     _, errors = cov_gate.judge(sources)
     assert errors == [
+        "1 callgrind row(s) with no baseline instr: reduce",
         "1 callgrind row(s) measured on base, not on pr: MATCH all",
+        "1 measure row(s) with no baseline alloc_bytes: reduce",
         "1 measure row(s) measured on base, not on pr: MATCH all",
     ]
 
@@ -2248,3 +3012,134 @@ def test_a_failure_on_one_side_does_not_excuse_a_missing_reading_on_the_other():
     sources = cov_sources({"y": 1.0}, {"x": 5000.0, "y": 1.0}, {"x": 1.0}, {})
     _, errors = cov_gate.judge(sources, {"base": {"x": "timed out"}})
     assert any("measured on base, not on pr" in e and "x" in e for e in errors)
+
+
+# --- #4065: a night is green only when every pass/fail check passes on the candidate ---
+
+
+FLAKY = "Live (under writes) index == scan during build/after"  # soak KNOWN_FLAKY, #3095
+
+
+def soak_result(tmp_path, mode, candidate, baseline):
+    """`bench soak`'s result for one s10 run a side recording these checks."""
+    import argparse
+
+    from falkorbench.soak import check as soak
+
+    def run(side, checks):
+        # a flake breaks some of the scenario's many checks of it, never all
+        details = {n: "1 of 40 runs failed" for n, held in checks.items() if not held}
+        return soak.Run("s10_schema_under_load", side, 1, True, checks=checks, details=details)
+
+    sched = soak.Schedule(
+        runs={
+            "s10_schema_under_load": {
+                "candidate": [run("candidate", candidate)],
+                "baseline": [run("baseline", baseline)],
+            }
+        }
+    )
+    args = argparse.Namespace(
+        candidate=CAND, baseline=BASE, mode=mode, check="soak-b", candidate_label=None,
+        baseline_label=None, candidate_commit=MAIN, baseline_commit=RELEASE,
+    )  # fmt: skip
+    doc = soak.finish(
+        args, tmp_path, "2026-11-24T00:05:00Z", ["s10_schema_under_load"], sched, None, [],
+        soak.MODES[mode],
+    )  # fmt: skip
+    assert contract.validate_result(doc) == []
+    return doc
+
+
+@pytest.mark.parametrize("mode", ["queue", "nightly"])  # --mode is the length, never the rule
+@pytest.mark.parametrize(
+    "case, candidate, baseline, status, night_code, gate_code, said",
+    [
+        ("candidate only", {"x": False}, {"x": True}, "red", 1, 1, "not waived: soak-b: s10 x"),
+        ("both sides", {"x": False}, {"x": False}, "red", 1, 0,
+         "not introduced (reported, the gate does not block): soak-b: s10 x (invariant 0 vs 0): "
+         "the baseline breaks it too"),
+        ("known flaky", {FLAKY: False}, {FLAKY: True}, "red", 1, 0,
+         f"not introduced (reported, the gate does not block): soak-b: s10 {FLAKY} "
+         "(invariant 0 vs 1): not new by its check's rule, #3095"),
+        ("baseline only", {"x": True}, {"x": False}, "green", 0, 0, "the night is green"),
+    ],
+)  # fmt: skip
+def test_a_pass_fail_break_on_the_candidate_is_red_and_the_gate_keeps_its_rule(
+    tmp_path, mode, case, candidate, baseline, status, night_code, gate_code, said
+):
+    """Red on a night whatever the baseline did or whichever issue exists; the release gate
+    blocks only what the candidate introduced (KNOWN_FLAKY included); a break on the baseline
+    only is green and reported as fixed."""
+    doc = soak_result(tmp_path, mode, candidate, baseline)
+    night = {"status": merge.status_of([doc]), "checks": [doc]}
+    assert night["status"] == status
+    assert merge.conclude(night, [], gate=False)[0] == night_code
+    code, lines = merge.conclude(night, [], gate=True)
+    assert code == gate_code
+    assert any(line.startswith(said) for line in lines), lines
+    if case == "baseline only":
+        assert "fixed on the candidate (the baseline breaks it): s10 x" in doc["summary"]
+
+
+def test_a_regression_the_candidate_introduced_beside_a_shared_one_still_fails_the_gate(tmp_path):
+    doc = soak_result(tmp_path, "nightly", {"x": False, "y": False}, {"x": False, "y": True})
+    night = {"status": merge.status_of([doc]), "checks": [doc]}
+    code, lines = merge.conclude(night, [], gate=True)
+    assert code == 1
+    assert [line.split(": ")[0] for line in lines[1:]] == ["not introduced (reported, the gate does not block)", "not waived"]  # fmt: skip
+
+
+def shared_break(name="s10 x", metric="invariant"):
+    return {
+        "name": name, "metric": metric, "candidate": 0, "baseline": 0, "ratio": None,
+        "threshold": None, "direction": "lower_is_worse", "status": "regression",
+    }  # fmt: skip
+
+
+def test_the_gate_ignores_broken_marks_on_a_night():
+    """A nightly run (`gate` false) never reads `broken`: every regression counts."""
+    doc = result("soak-b", "regression")
+    doc["findings"] = [shared_break()]
+    doc["broken"] = [{"name": "s10 x", "baseline_too": True, "issue": None, "introduced": False}]
+    assert contract.validate_result(doc) == []
+    assert decide(red_night(doc), gate=False)[0] == 1
+    assert decide(red_night(doc), gate=True)[0] == 0
+
+
+def test_a_mark_never_excuses_a_latency_row_of_the_same_name():
+    """Pokec names a query's completed row and its latency rows alike: the shared break is
+    excused at the gate, the p50 regression is not."""
+    doc = result("pokec", "regression")
+    p50 = {**doc["findings"][0], "name": "2-hop [5% writes]", "metric": "p50_ms"}
+    doc["findings"] = [p50, shared_break("2-hop [5% writes]", "completed")]
+    doc["broken"] = [
+        {"name": "2-hop [5% writes]", "baseline_too": True, "issue": None, "introduced": False}
+    ]
+    assert contract.validate_result(doc) == []
+    code, lines = decide(red_night(doc), gate=True)
+    assert code == 1
+    assert "not waived: pokec: 2-hop [5% writes] (p50_ms 3.0x)" in lines
+
+
+def test_marks_pair_with_findings_by_position_when_names_repeat(tmp_path):
+    """LDBC adds a second `ICn completed` from the re-run: each keeps its own gate answer."""
+    from falkorbench import kit
+
+    own = {**shared_break("IC3 completed", "completed"), "baseline": 1}
+    shared = {**shared_break("IC3 completed", "completed"), kit.INTRODUCED: False}
+    for order in ([shared, own], [own, shared]):
+        args = type("A", (), {"candidate": CAND, "baseline": BASE, "mode": "nightly",
+                               "candidate_label": None, "baseline_label": None,
+                               "candidate_commit": MAIN, "baseline_commit": RELEASE})()  # fmt: skip
+        doc = kit.result("ldbc", args, started="2026-11-24T00:05:00Z", findings=order, summary="s")
+        assert contract.validate_result(doc) == []
+        assert all(kit.INTRODUCED not in f for f in doc["findings"])
+        assert [b["introduced"] for b in doc["broken"]] == [
+            f.get(kit.INTRODUCED, True) for f in order
+        ]
+        code, lines = decide(red_night(doc), gate=True)
+        assert code == 1 and any(line.startswith("not waived: ldbc: IC3") for line in lines)
+    # a list that does not pair up excuses nothing
+    doc["broken"] = doc["broken"][:1]
+    assert merge.gate_marks(doc) == {}

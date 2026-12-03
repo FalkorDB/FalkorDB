@@ -40,7 +40,7 @@
 //! AND 1 / p.zero = 1` would raise a division error on rows the per-row path
 //! never evaluates. `CASE` narrows the same way, one branch at a time.
 
-use std::sync::Arc;
+use arcstr::ArcStr;
 
 use crate::parser::ast::{ExprIR, Variable};
 use crate::runtime::batch::{Batch, BatchRow, Column, NullBitmap, classify_exact_column};
@@ -241,6 +241,17 @@ impl<'a> VectorEval<'a> {
                 arithmetic(op, lhs, rhs, len)
             }
             ExprIR::Case { has_subject } => self.eval_case(*has_subject, node, batch, rows),
+            // A map or list literal that reads nothing from the row is one value for the whole
+            // batch. Built once, it is a `Scalar`, so a function over it folds too
+            // ([`eval_function`](Self::eval_function)): `distance(n.loc, point({latitude: 37,
+            // longitude: -96}))` built the map and called `point()` on every row, which cost 2.6x
+            // the filter's time over 1M rows next to the same query with the point as `$c`.
+            ExprIR::Map | ExprIR::List if len > 0 && is_row_independent(node) => {
+                let view = BatchRow::new(batch, rows[0]);
+                let value =
+                    ExprEval::from_runtime(self.runtime).eval_node(node, Some(&view), None)?;
+                Ok(ExprColumn::Scalar(value))
+            }
             op if node.num_children() == 2 && CmpOp::from_expr_ir(op).is_some() => {
                 let cmp = CmpOp::from_expr_ir(op).expect("guarded by the match arm");
                 let lhs = self.eval(&node.child(0), batch, rows)?;
@@ -329,7 +340,7 @@ impl<'a> VectorEval<'a> {
     /// back to per-row evaluation.
     fn eval_property(
         &self,
-        attr: &Arc<String>,
+        attr: &ArcStr,
         child: &ExprNode<'_>,
         batch: &Batch<'_>,
         rows: &[usize],
@@ -352,7 +363,7 @@ impl<'a> VectorEval<'a> {
     /// falls back to per-row evaluation.
     fn property_values(
         &self,
-        attr: &Arc<String>,
+        attr: &ArcStr,
         child: &ExprNode<'_>,
         batch: &Batch<'_>,
         rows: &[usize],
@@ -582,27 +593,28 @@ impl<'a> VectorEval<'a> {
         // `split+trim+replace` benchmark row, 100 rows of exactly that:
         // 3,578 instructions per row in `split` alone before this.
         //
-        // Three guards, and only the first is load-bearing today.
+        // Three guards.
         //
-        // Requiring an argument is what actually keeps `rand()` and
-        // `randomUUID()` per row: they take none, so there would be nothing
-        // here to prove them constant from, and folding would hand every row
-        // in the batch one draw.
+        // Requiring an argument is what keeps `rand()` and `randomUUID()` per
+        // row: they take none, so there would be nothing here to prove them
+        // constant from, and folding would hand every row in the batch one draw.
         //
-        // `non_deterministic` is belt and braces on top of that. Every volatile
-        // function in the registry is zero-argument or is flagged only for its
-        // zero-argument "now" form — `date('2020-01-01')` answers the same
-        // thing however often it is asked — so removing this check changes no
-        // result today. It is here so that a volatile function which does take
-        // an argument (a seeded `rand`, a `now(tz)`) cannot be added later and
+        // `is_deterministic` is load-bearing for UDFs: a UDF is user JavaScript
+        // that may keep state between calls (a counter, say), so
+        // `lib.next(1)` must run once per row like any other call with effects.
+        // For built-ins it is belt and braces: every volatile one is
+        // zero-argument or is flagged only for its zero-argument "now" form —
+        // `date('2020-01-01')` answers the same thing however often it is
+        // asked. It is here so that a volatile built-in which does take an
+        // argument (a seeded `rand`, a `now(tz)`) cannot be added later and
         // silently start folding.
         //
-        // The empty-batch check is the same kind of guard: operators drop empty
-        // batches before reaching this, so a call that would raise is not
-        // reached at zero rows either way. Stating it here keeps that a
-        // property of this function rather than of every caller.
+        // The empty-batch check: operators drop empty batches before reaching
+        // this, so a call that would raise is not reached at zero rows either
+        // way. Stating it here keeps that a property of this function rather
+        // than of every caller.
         if len > 0
-            && !func.non_deterministic
+            && func.is_deterministic()
             && !columns.is_empty()
             && columns.iter().all(|c| matches!(c, ExprColumn::Scalar(_)))
         {
@@ -719,6 +731,54 @@ impl<'a> VectorEval<'a> {
             out.push(eval.eval_node(node, Some(&view), None)?);
         }
         Ok(ExprColumn::Values(out))
+    }
+}
+
+/// Whether `node` evaluates to the same value on every row: built only from constants, parameters,
+/// map and list literals, operators whose value is a function of their operands alone (`-96`,
+/// `3 + 4`, `CASE`), and calls that [`VectorEval::eval_function`] folds — deterministic,
+/// non-aggregating, non-writing, with at least one argument (which keeps `rand()` per row) — over
+/// such operands. Anything that reads a variable, a property or the graph is not.
+fn is_row_independent(node: &ExprNode<'_>) -> bool {
+    match node.data() {
+        ExprIR::Constant(_) | ExprIR::Parameter(_) => true,
+        ExprIR::Negate
+        | ExprIR::Add
+        | ExprIR::Sub
+        | ExprIR::Mul
+        | ExprIR::Div
+        | ExprIR::Pow
+        | ExprIR::Modulo
+        | ExprIR::Not
+        | ExprIR::And
+        | ExprIR::Or
+        | ExprIR::Xor
+        | ExprIR::Eq
+        | ExprIR::Neq
+        | ExprIR::Lt
+        | ExprIR::Gt
+        | ExprIR::Le
+        | ExprIR::Ge
+        | ExprIR::In
+        | ExprIR::GetElement
+        | ExprIR::GetElements
+        | ExprIR::Paren
+        | ExprIR::Case { .. } => node.children().all(|child| is_row_independent(&child)),
+        ExprIR::Map => node.children().all(|entry| {
+            matches!(entry.data(), ExprIR::Constant(Value::String(_)))
+                && entry.num_children() == 1
+                && is_row_independent(&entry.child(0))
+        }),
+        ExprIR::List => node.children().all(|item| is_row_independent(&item)),
+        ExprIR::FuncInvocation(func) => {
+            !matches!(func.fn_type, FnType::Aggregation { .. })
+                && func.struct_fn.is_none()
+                && !func.write
+                && func.is_deterministic()
+                && node.num_children() > 0
+                && node.children().all(|arg| is_row_independent(&arg))
+        }
+        _ => false,
     }
 }
 

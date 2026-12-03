@@ -14,6 +14,7 @@ import ast
 import asyncio
 import collections
 import io
+import itertools
 import json
 import os
 import random
@@ -23,6 +24,7 @@ import socket
 import subprocess
 import threading
 import time
+import types
 from argparse import Namespace
 from pathlib import Path
 
@@ -258,6 +260,12 @@ ANALYSE_CASES = [  # (id, check, pass, records, pings, window_s, quiet, ledger p
      [("duplicate", "g0 L11: 1 duplicated keys")], {}),
     ("no count, no word on timed-out writes", "timed_out_writes_leave_nothing", None, {}, None, None, False,
      [("harness", "end-of-epoch checks failed: ConnectionError")], {}),
+    ("a wrong count found before the queries failed", "writes_add_up", False, {}, None, None, False,
+     [("count", "g0 L0: 0 nodes, expected 5"), ("harness", "end-of-epoch checks failed: ConnectionError")],
+     {}),
+    ("a lost edge found before the queries failed", "upsert_edges_complete", False, {}, None, None,
+     False, [("missing", "g0 R0: 1 of 1 acknowledged new pairs have no edge"),
+             ("harness", "end-of-epoch checks failed: ConnectionError")], {}),
 ]
 # fmt: on
 
@@ -1044,26 +1052,70 @@ def test_writer_starvation_needs_every_client_to_get_replies(monkeypatch):
 
 
 # fmt: off
-JUDGE_REPEAT_CASES = [
-    (0, 1, 0, 1, (0, 1, "regression")),    # broke again, the baseline held again
-    (0, 1, 1, 1, (1, 1, "info")),          # held on the repeat
-    (0, 1, 0, 0, (0, 0, "info")),          # the baseline broke on the repeat: broken on both sides
-    (0, 1, 1, 0, (0, 0, "info")),
-    (0, 1, None, None, (None, 1, "info")),  # no repeat ran
-    (0, 1, 0, None, (None, 1, "info")),    # the baseline's repeat did not measure it
-    (0, 1, None, 1, (None, 1, "info")),
-    (0, None, 0, 1, (None, None, "info")),  # a break against an unmeasured baseline is not judged
-    (1, 1, None, None, (1, 1, "ok")),
-    (1, 0, None, None, (1, 0, "improvement")),
-    (0, 0, None, None, (0, 0, "info")),
-    (1, None, None, None, (1, None, "info")),  # baseline unmeasured: info, never ok
+JUDGE_REPEAT_CASES = [  # #4065: a candidate break counts once it repeats, whatever the baseline did;
+    # the last value is the release gate's (kit.introduced on the result): a repeated break the
+    # baseline did not show either time, or did not measure, as the older rule blocked it
+    (0, 1, 0, 1, (0, 1, "regression"), True),     # broke again, the baseline held again
+    (0, 1, 1, 1, (1, 1, "info"), False),          # held on the repeat
+    (0, 1, 0, 0, (0, 0, "regression"), False),    # the baseline broke on the repeat too
+    (0, 1, 1, 0, (1, 0, "info"), False),
+    (0, 1, None, None, (None, 1, "info"), False),  # no repeat ran
+    (0, 1, 0, None, (0, 1, "regression"), True),  # the baseline's repeat did not measure it
+    (0, 1, None, 1, (None, 1, "info"), False),
+    (0, None, 0, 1, (0, None, "regression"), True),  # the baseline's first runs did not measure it
+    (1, 1, None, None, (1, 1, "ok"), False),
+    (1, 0, None, None, (1, 0, "improvement"), False),  # fixed
+    (0, 0, None, None, (None, 0, "info"), False),  # broken on both sides: asks for the repeat
+    (0, 0, 0, 0, (0, 0, "regression"), False),    # broken on both sides, repeated
+    (0, 0, 1, 1, (1, 0, "info"), False),          # broken on both sides, held on the repeat
+    (1, None, None, None, (1, None, "info"), False),  # baseline unmeasured: info, never ok
 ]
 # fmt: on
 
 
-@pytest.mark.parametrize("first_c, first_b, rep_c, rep_b, want", JUDGE_REPEAT_CASES)
-def test_judge_repeat(first_c, first_b, rep_c, rep_b, want):
+@pytest.mark.parametrize("first_c, first_b, rep_c, rep_b, want, introduced", JUDGE_REPEAT_CASES)
+def test_judge_repeat(first_c, first_b, rep_c, rep_b, want, introduced):
     assert verdict.judge_repeat(first_c, first_b, rep_c, rep_b) == want
+    cand, base, status = want
+    assert (status == "regression" and kit.introduced(cand, base)) is introduced
+
+
+def test_a_timing_break_on_both_sides_asks_for_the_repeat_pair():
+    both = _first(cand={"writers_dont_starve": False}, base={"writers_dont_starve": False})
+    assert verdict.needs_confirmation(both) == ["writers_dont_starve"]
+    assert verdict.needs_confirmation(_first(base={"writers_dont_starve": False})) == []
+
+
+@pytest.mark.parametrize(
+    "base_first, base_rep, baseline_too, introduced",
+    [
+        ({}, {}, False, True),
+        ({"no_freeze": False}, {"no_freeze": False}, True, False),
+        # the baseline's repeat measured nothing: the candidate's break stands, and the gate
+        # blocks it, as the older rule's "not judged" error did
+        ({}, {"no_freeze": None}, False, True),
+    ],
+)
+def test_a_repeated_timing_break_tells_the_gate_whether_it_is_new(
+    base_first, base_rep, baseline_too, introduced
+):
+    runs = [
+        *_first(cand={"no_freeze": False}, base=base_first),
+        _run("baseline", 4, base_rep, True),
+        _run("candidate", 5, {"no_freeze": False}, True),
+    ]
+    findings, _notes = verdict.control_findings(runs, True)
+    doc = check.build_result(_args(), "2026-11-24T00:00:00Z", findings, [], [], None, MACHINE)
+    assert doc["verdict"] == "regression"
+    assert doc["broken"] == [
+        {
+            "name": "control no_freeze",
+            "baseline_too": baseline_too,
+            "issue": None,
+            "introduced": introduced,
+        }
+    ]
+    assert all(not k.startswith("_") for f in doc["findings"] for k in f)
 
 
 def _repeat(cand_first, cand_rep, base_rep=None):
@@ -1081,15 +1133,23 @@ CONTROL_CASES = [  # (id, runs, repeat pair ran, check, (candidate, baseline, st
     ("repeated", _repeat({"no_freeze": False}, {"no_freeze": False}), True, "no_freeze", (0, 1, "regression")),
     ("held on the repeat", _repeat({"no_freeze": False}, {}), True, "no_freeze", (1, 1, "info")),
     ("baseline broke on the repeat", _repeat({"no_freeze": False}, {"no_freeze": False}, {"no_freeze": False}), True,
-     "no_freeze", (0, 0, "info")),
+     "no_freeze", (0, 0, "regression")),
     ("no repeat ran", _first(cand={"no_freeze": False}), False, "no_freeze", (None, 1, "info")),
     ("baseline repeat unmeasured", _repeat({"no_freeze": False}, {"no_freeze": False}, {"no_freeze": None}), True,
-     "no_freeze", (None, 1, "info")),
+     "no_freeze", (0, 1, "regression")),
     ("a break seen only in the repeat", _repeat({"no_freeze": False}, {"no_freeze": False, "requests_drain": False}),
      True, "requests_drain", (1, 1, "info")),
     ("data break counts at once", _first(cand={"writes_add_up": False}), False, "writes_add_up", (0, 1, "regression")),
-    ("broken on both sides", _first(cand={"writers_dont_starve": False}, base={"writers_dont_starve": False}), False,
-     "writers_dont_starve", (0, 0, "info")),
+    ("broken on both sides, no repeat ran", _first(cand={"writers_dont_starve": False},
+                                                   base={"writers_dont_starve": False}), False,
+     "writers_dont_starve", (None, 0, "info")),
+    ("broken on both sides, repeated",
+     [*_first(cand={"writers_dont_starve": False}, base={"writers_dont_starve": False}),
+      _run("baseline", 4, {"writers_dont_starve": False}, True),
+      _run("candidate", 5, {"writers_dont_starve": False}, True)], True,
+     "writers_dont_starve", (0, 0, "regression")),
+    ("data break on both sides counts at once", _first(cand={"writes_add_up": False}, base={"writes_add_up": False}),
+     False, "writes_add_up", (0, 0, "regression")),
     ("baseline never started", [_run("candidate", 0, {"no_freeze": False}), _run("baseline", 1, {}, started=False),
                                 _run("baseline", 2, {}, started=False), _run("candidate", 3, {})], False,
      "no_freeze", (None, None, "info")),
@@ -1280,7 +1340,7 @@ LONG_CASES = [  # (id, hours, check, (candidate, baseline, status), something un
                                       _hour("baseline", {"x-h1-e1": {}}),
                                       _rep("baseline", {"x-h1-e1": {"no_freeze": False}}),
                                       _rep("candidate", {"x-h1-e1": {"no_freeze": False}})],
-     "no_freeze", (0, 0, "info"), False),
+     "no_freeze", (0, 0, "regression"), False),
     ("not replayed", [_hour("candidate", {"x-h1-e1": {"no_freeze": False}}), _hour("baseline", {"x-h1-e1": {}})],
      "no_freeze", (None, 1, "info"), True),
     ("a confirmed seed wins over one broken on both sides",
@@ -1288,9 +1348,19 @@ LONG_CASES = [  # (id, hours, check, (candidate, baseline, status), something un
       _hour("baseline", {"x-h1-e1": {}, "x-h1-e2": {"writers_dont_starve": False}}),
       _rep("baseline", {"x-h1-e1": {}}), _rep("candidate", {"x-h1-e1": {"writers_dont_starve": False}})],
      "writers_dont_starve", (0, 1, "regression"), False),
-    ("broken on both sides", [_hour("candidate", {"x-h1-e1": {"writers_dont_starve": False}}),
-                              _hour("baseline", {"x-h1-e1": {"writers_dont_starve": False}})],
-     "writers_dont_starve", (0, 0, "info"), False),
+    ("broken on both sides, not replayed", [_hour("candidate", {"x-h1-e1": {"writers_dont_starve": False}}),
+                                            _hour("baseline", {"x-h1-e1": {"writers_dont_starve": False}})],
+     "writers_dont_starve", (None, 0, "info"), True),
+    ("broken on both sides, replay repeats", [_hour("candidate", {"x-h1-e1": {"writers_dont_starve": False}}),
+                                              _hour("baseline", {"x-h1-e1": {"writers_dont_starve": False}}),
+                                              _rep("baseline", {"x-h1-e1": {"writers_dont_starve": False}}),
+                                              _rep("candidate", {"x-h1-e1": {"writers_dont_starve": False}})],
+     "writers_dont_starve", (0, 0, "regression"), False),
+    ("broken once on the candidate, both sides: not fixed",
+     [_hour("candidate", {"x-h1-e1": {"writers_dont_starve": False}, "x-h1-e2": {}}),
+      _hour("baseline", {"x-h1-e1": {"writers_dont_starve": False}, "x-h1-e2": {"writers_dont_starve": False}}),
+      _rep("baseline", {"x-h1-e1": {}}), _rep("candidate", {"x-h1-e1": {}})],
+     "writers_dont_starve", (1, 0, "info"), False),
     ("a crash counts at once", [_hour("candidate", {"x-h1-e1": {"server_stays_up": False}}),
                                 _hour("baseline", {"x-h1-e1": {}})], "server_stays_up", (0, 1, "regression"), False),
     ("a data break counts at once", [_hour("candidate", {"x-h1-e1": {"writes_add_up": False}}),
@@ -1354,14 +1424,15 @@ REPRO_CASES = [
     ([_repro("candidate", False), _repro("baseline", True), _repro("baseline", True, True),
       _repro("candidate", True, True)], (1, 1, "info")),
     ([_repro("candidate", False), _repro("baseline", True), _repro("baseline", False, True),
-      _repro("candidate", False, True)], (0, 0, "info")),
+      _repro("candidate", False, True)], (0, 0, "regression")),
+    ([_repro("candidate", False), _repro("baseline", False)], (None, 0, "info")),  # asks for the repeat
     ([_repro("candidate", False, crashed=True), _repro("baseline", True)], (0, 1, "regression")),
     ([_repro("candidate", False), _repro("baseline", True)], (None, 1, "info")),
     # a crash counts at once against the baseline's crashes, in the repeat too
     ([_repro("candidate", False), _repro("baseline", True), _repro("baseline", None, True),
       _repro("candidate", False, True, crashed=True)], (0, 1, "regression")),
     ([_repro("candidate", False, crashed=True), _repro("baseline", False)], (0, 1, "regression")),
-    ([_repro("candidate", False, crashed=True), _repro("baseline", False, crashed=True)], (0, 0, "info")),
+    ([_repro("candidate", False, crashed=True), _repro("baseline", False, crashed=True)], (0, 0, "regression")),
 ]
 # fmt: on
 
@@ -1652,3 +1723,137 @@ def test_a_repeat_that_measured_zero_is_not_unmeasured():
     runs += [_build("baseline", 4, 1.0, True), _build("candidate", 5, 0.0, True)]
     notes = verdict.build_findings(runs)[1]
     assert not any("no repeat ran" in n for n in notes) and check.unconfirmed_builds(notes) == []
+
+
+# --- fuzz harness: what an epoch found stays found ------------------------------------------------
+
+
+class _EndOfEpochConn:
+    """A server at the end of an epoch: g0 holds an index whose lookups disagree with scans,
+    g1 holds none to probe; the count queries answer `count` until `fail_after` of them ran."""
+
+    def __init__(self, count=0, fail_after=None):
+        self.count, self.fail_after, self.counted = count, fail_after, 0
+
+    def execute_command(self, *a):
+        if a[0] == "GRAPH.CONFIG":
+            return "OK"
+        graph, q = a[1], a[2]
+        if "CALL db.indexes()" in q:
+            index = [b"L9", [b"k"], {}, {}, {}, {}, b"NODE", b"OPERATIONAL"]
+            return [[], [index] if graph == harness.gname(0) else []]
+        if "CALL db." in q or "DROP" in q:
+            return [[], []]
+        if "+ 0 =" in q:  # the comparison's scan
+            return [[], [[2]]]
+        if "RETURN count(n)" in q:  # the comparison's index lookup
+            return [[], [[1]]]
+        self.counted += 1
+        if self.fail_after is not None and self.counted > self.fail_after:
+            raise ConnectionError("the server went away")
+        return [[], [[self.count]]]
+
+    def info(self, section):
+        return {"used_memory": 1, "used_memory_rss": 2}
+
+
+def test_index_mismatches_found_before_the_comparison_failed_still_fail_it():
+    n = model.label_sizes(0.01)
+    ep = {**model.control_params((0.01,))[1], "indexes": True}
+    out = harness.end_of_epoch(
+        _EndOfEpochConn(), ep, 2, [n, n], checks.Ledger([n, n]), [], time.monotonic()
+    )
+    assert out["ivs"] and all(p.endswith(": index 1, scan 2") for p in out["ivs"])
+    assert "g1 has no operational index to probe" in " ".join(out["notes"])
+    assert harness.index_check(ep, out["ivs"])["pass"] is False
+
+
+def test_ledger_problems_found_before_a_failed_query_stay():
+    n = model.label_sizes(0.01)
+    ep = {**model.control_params((0.01,))[1], "indexes": False, "constraints": False}
+    conn = _EndOfEpochConn(count=0, fail_after=1)  # the first label's count is wrong, then it fails
+    out = harness.end_of_epoch(conn, ep, 1, [n], checks.Ledger([n]), [], time.monotonic())
+    assert [kind for kind, _ in out["ledger_problems"]] == ["count", "harness"]
+    assert "the server went away" in out["ledger_problems"][1][1]
+
+
+def test_a_failure_found_after_a_lost_driver_file_stands():
+    found = {
+        "writes_add_up": {"pass": False, "problems": ["g0 L0: 1 duplicated keys"]},
+        "upsert_edges_complete": {"pass": True, "problems": []},
+        "timed_out_writes_leave_nothing": {"pass": None, "problems": []},
+    }
+    harness.counts_unknown(found)
+    assert found["writes_add_up"] == {"pass": False, "problems": ["g0 L0: 1 duplicated keys"]}
+    for k in ("upsert_edges_complete", "timed_out_writes_leave_nothing"):
+        assert found[k]["pass"] is None and "result file was lost" in found[k]["skipped"]
+
+
+def _bgsave_events(info, stop, monkeypatch, clock=None):
+    class Conn:
+        def execute_command(self, *a):
+            return "Background saving started"
+
+        def info(self, section):
+            return info
+
+    if clock is not None:
+        monkeypatch.setattr(harness, "now", lambda: next(clock))
+    events = []
+    harness.bgsave(Conn(), stop, lambda kind, **kw: events.append((kind, kw.get("why"))))
+    return events
+
+
+def test_a_background_save_still_running_when_the_wait_ends_is_unfinished(monkeypatch):
+    saving = {"rdb_bgsave_in_progress": 1, "rdb_last_bgsave_status": "ok"}  # the previous save's
+    stopped = threading.Event()
+    stopped.set()
+    assert _bgsave_events(saving, stopped, monkeypatch) == [
+        ("bgsave_unfinished", "the epoch ended")
+    ]
+    clock = itertools.chain([0.0, 0.0], itertools.repeat(301.0))  # one poll, then past 300 s
+    assert _bgsave_events(saving, _NeverSet(), monkeypatch, clock) == [
+        ("bgsave_stuck", "still saving after 300 s")
+    ]
+    # the epoch ends just after the 300 s limit did: the limit ended the wait, so stuck
+    late_stop = types.SimpleNamespace(wait=lambda timeout: False, is_set=lambda: True)
+    clock = itertools.chain([0.0, 0.0], itertools.repeat(301.0))
+    assert _bgsave_events(saving, late_stop, monkeypatch, clock) == [
+        ("bgsave_stuck", "still saving after 300 s")
+    ]
+    # the last wait starts before the limit and the stop ends it after: still stuck
+    stop_after_limit = types.SimpleNamespace(wait=lambda timeout: True, is_set=lambda: True)
+    clock = itertools.chain([0.0, 299.8], itertools.repeat(300.2))
+    assert _bgsave_events(saving, stop_after_limit, monkeypatch, clock) == [
+        ("bgsave_stuck", "still saving after 300 s")
+    ]
+    # ... and a stop that ends the wait before the limit: unfinished
+    clock = itertools.chain([0.0, 299.8], itertools.repeat(299.9))
+    assert _bgsave_events(saving, stop_after_limit, monkeypatch, clock) == [
+        ("bgsave_unfinished", "the epoch ended")
+    ]
+    done = {"rdb_bgsave_in_progress": 0, "rdb_last_bgsave_status": "ok"}
+    assert _bgsave_events(done, threading.Event(), monkeypatch) == [("bgsave_done", None)]
+
+
+class _NeverSet:
+    """A stop event the epoch never sets, whose wait returns at once."""
+
+    def wait(self, timeout):
+        return False
+
+    def is_set(self):
+        return False
+
+
+@pytest.mark.parametrize("event, fails", [("bgsave_stuck", True), ("bgsave_unfinished", False)])
+def test_a_stuck_background_save_is_an_unexpected_error(event, fails):
+    """Still saving after 300 s fails no_unexpected_errors; a save the epoch's end cut short
+    is the harness's doing, not the server's."""
+    hp, ep = model.control_params((1.0,))
+    cal = [{"lookup": 1.0, "filter-sort": 3.0, "distinct": 3.0, "scan-lookup": 200.0}] * hp[
+        "graphs"
+    ]
+    events = [{"t": 1.0, "event": event, "seconds": 300.0}]
+    got = checks.analyse(ep, hp, cal, _epoch_data(), _pings(1000), [], events, {}, [])
+    assert got["checks"]["no_unexpected_errors"]["pass"] is not fails

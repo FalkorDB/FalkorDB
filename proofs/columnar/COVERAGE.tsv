@@ -64,16 +64,17 @@ graph/src/runtime/vector_expr.rs	nulls_or_none	127	PROVEN	VExpr nullsOrNone_spec
 graph/src/runtime/vector_expr.rs	constant_nullness	139	PROVEN	VExpr constNull_spec
 graph/src/runtime/vector_expr.rs	is_null	150	PROVEN	VExpr EC.isNull_eq
 graph/src/runtime/vector_expr.rs	VectorEval::new	202	PROVEN	Dispatch VectorEval.new: new_runtime
-graph/src/runtime/vector_expr.rs	VectorEval::eval	211	PROVEN	VecEval.eval (over expr_semantics E, arms and guards in source order): eval_sound; CoreBridge.lawful (Lawful instance from the lane theorems), vec_sound (= ExprEval::eval_node per row; PropReads discharged by RuntimeReads.propReads); Dispatch eval: eval_sound, eval_cmp, eval_param_missing (Kind/Node model)
-graph/src/runtime/vector_expr.rs	VectorEval::eval_values	282	PROVEN	VecEval.evalValues: evalValues_sound; Dispatch evalValues: evalValues_sound
-graph/src/runtime/vector_expr.rs	eval_variable	306	PROVEN	Lanes evalVariable_agree, evalVariable_beyond; LaneWF evalVariable_wf; CoreBridge.lawful var field
-graph/src/runtime/vector_expr.rs	eval_property	330	PROVEN	CoreBridge.evalProperty/toEC: toEC_exact (classify_exact_column read back), lawful prop field (= per-row Property arm via RuntimeReads.matNode_eq); Column classifyExact_exact
-graph/src/runtime/vector_expr.rs	VectorEval::property_values	353	PROVEN	CoreBridge.propertyValues (bulk fetch = per-row read: RuntimeReads.matNode_eq/matRel_eq); Dispatch propertyValues: propertyValues_spec, propertyValues_none_iff
-graph/src/runtime/vector_expr.rs	eval_function	558	PROVEN	FuncLane.evalFunction (columns then foldCall of validate_args_type+call): evalFunction_sound; Lanes foldCall_agree
-graph/src/runtime/vector_expr.rs	VectorEval::eval_has_labels	645	PROVEN	FuncLane.hasLabelsLane: hasLabelsLane_sound (under HL; HasLabelsFn.hl_hasLabelsFn: the registry hasLabels satisfies HL); Dispatch hasLabels: hasLabels_sound, hasLabels_typecheck_first
-graph/src/runtime/vector_expr.rs	compare_columns	734	PROVEN	VExpr compareColumns_agree, typedLane_agree; LaneWF compareColumns_wf; CoreOps allEq_rowCmp/allNeq_rowCmp/cmpResult_rowCmp (= ExprEval comparison arms)
-graph/src/runtime/vector_expr.rs	negate_bools	857	PROVEN	Lanes negate_agree; LaneWF negate_wf; CoreOps notRow_eq (= ExprEval Not arm)
-graph/src/runtime/vector_expr.rs	arithmetic	881	PROVEN	Arith arithmetic_agree (intStage_agree, floatStage_agree, genericStage_agree); #3603 gate: div_min_neg_one, rem_min_neg_one (MIN % -1 = 0), intStage_min_div_neg_one, arithmetic_min_div_neg_one; LaneWF arithmetic_wf
+graph/src/runtime/vector_expr.rs	VectorEval::eval	211	PROVEN	VecEval.eval (over expr_semantics E, arms and guards in source order): eval_sound; CoreBridge.lawful (Lawful instance from the lane theorems), vec_sound (= ExprEval::eval_node per row; PropReads discharged by RuntimeReads.propReads); Dispatch eval: eval_sound, eval_cmp, eval_param_missing (Kind/Node model); Map | List arm (#2527, len > 0 && is_row_independent: eval_node on rows[0], one Scalar): VecEval.rowIndep, CoreBridge.rowOnce (lawful rowOnce field via rowIndep_vars + expr_semantics evalNode_frame), Dispatch rowOnce
+graph/src/runtime/vector_expr.rs	VectorEval::eval_values	293	PROVEN	VecEval.evalValues: evalValues_sound; Dispatch evalValues: evalValues_sound
+graph/src/runtime/vector_expr.rs	eval_variable	317	PROVEN	Lanes evalVariable_agree, evalVariable_beyond; LaneWF evalVariable_wf; CoreBridge.lawful var field
+graph/src/runtime/vector_expr.rs	eval_property	341	PROVEN	CoreBridge.evalProperty/toEC: toEC_exact (classify_exact_column read back), lawful prop field (= per-row Property arm via RuntimeReads.matNode_eq); Column classifyExact_exact
+graph/src/runtime/vector_expr.rs	VectorEval::property_values	364	PROVEN	CoreBridge.propertyValues (bulk fetch = per-row read: RuntimeReads.matNode_eq/matRel_eq); Dispatch propertyValues: propertyValues_spec, propertyValues_none_iff
+graph/src/runtime/vector_expr.rs	eval_function	569	PROVEN	FuncLane.evalFunction (columns then foldCall of validate_args_type+call): evalFunction_sound; Lanes foldCall_agree; fold guard func.is_deterministic() (#2527, Fn.isDeterministic): evalFunction_notDet_per_row, evalFunction_udf_per_row
+graph/src/runtime/vector_expr.rs	VectorEval::eval_has_labels	657	PROVEN	FuncLane.hasLabelsLane: hasLabelsLane_sound (under HL; HasLabelsFn.hl_hasLabelsFn: the registry hasLabels satisfies HL); Dispatch hasLabels: hasLabels_sound, hasLabels_typecheck_first
+graph/src/runtime/vector_expr.rs	is_row_independent	742	PROVEN	VecEval.rowIndep/rowIndepL/rowIndepKeys (arms in source order; a map key node only under Map): rowIndep_vars (no variable read), so evalNode_frame makes eval_node equal on every row: CoreBridge.lawful rowOnce field, vec_sound
+graph/src/runtime/vector_expr.rs	compare_columns	794	PROVEN	VExpr compareColumns_agree, typedLane_agree; LaneWF compareColumns_wf; CoreOps allEq_rowCmp/allNeq_rowCmp/cmpResult_rowCmp (= ExprEval comparison arms)
+graph/src/runtime/vector_expr.rs	negate_bools	917	PROVEN	Lanes negate_agree; LaneWF negate_wf; CoreOps notRow_eq (= ExprEval Not arm)
+graph/src/runtime/vector_expr.rs	arithmetic	941	PROVEN	Arith arithmetic_agree (intStage_agree, floatStage_agree, genericStage_agree); #3603 gate: div_min_neg_one, rem_min_neg_one (MIN % -1 = 0), intStage_min_div_neg_one, arithmetic_min_div_neg_one; LaneWF arithmetic_wf
 graph/src/runtime/ops/batched_result_emitter.rs	new_lanes	60	PROVEN	Gather.GI.newL + LawfulWith.new_ok (trait decl): gather_spec
 graph/src/runtime/ops/batched_result_emitter.rs	push_into	67	PROVEN	Gather.GI.push + LawfulWith.push_ok (trait decl): gather_spec
 graph/src/runtime/ops/batched_result_emitter.rs	finish	75	PROVEN	Gather.GI.finish + LawfulWith.finish_ok (trait decl): gather_spec, specFinish_get
@@ -103,5 +104,5 @@ graph/src/runtime/ops/batched_result_emitter.rs	with_binding	553	PROVEN	Emitter 
 graph/src/runtime/ops/batched_result_emitter.rs	refill_from_cursor	676	PROVEN	Emitter packRows_spec, stream_rows_active
 graph/src/runtime/ops/batched_result_emitter.rs	batch	759	PROVEN	Gather.emBatch: emNew_spec
 # runtime.rs attribute reads (RuntimeReads, 2026-10-21): the bulk fetch is the per-row read, with the graph batch / by-name reads modelled as their definitions (proofs/runtime_core models the same fns with hbg/hName as hypotheses).
-graph/src/runtime/runtime.rs	materialize_node_property_values	1702	PROVEN	RuntimeReads.matNode: matNode_eq (= get_node_attribute per id, fast and deleted/pending paths)
+graph/src/runtime/runtime.rs	materialize_node_property_values	1806	PROVEN	RuntimeReads.matNode: matNode_eq (= get_node_attribute per id, fast and deleted/pending paths)
 # eval.rs eval_batch (EvalBatch): expr_semantics BatchLaws discharged for the real batch and runtime.

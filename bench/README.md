@@ -140,7 +140,7 @@ locally against a real base build.
 
 ## Result contract (nightly perf checks)
 
-Each nightly perf check (micro-hw, pokec, soak-a, soak-b, fuzz, ldbc) compares a
+Each nightly perf check (micro-hw, pokec, soak-s01 … soak-s12, fuzz, ldbc) compares a
 candidate image with a baseline image and writes one `result.json`. The nightly
 merges them into one `nightly.json`, which the reporter posts.
 `src/falkorbench/contract.py` defines those two files and checks them: it
@@ -180,8 +180,19 @@ The rules the contract adds to "every field present and well formed"
   `error` carry none (a regression outranks an error); `error` has a reason and
   any other verdict has `error: null`;
 * a run that did not finish (`completed` 0) or a broken invariant (`invariant`
-  0) is a regression, unless the baseline broke too (then `info`); a `rows`
-  finding with direction `mismatch` whose sides differ is a regression;
+  0) on the candidate is a regression, whether or not the baseline broke it too
+  (v1.14, #4065: a night is green only when every pass/fail check holds on the
+  candidate); a `rows` finding with direction `mismatch` whose sides differ is a
+  regression;
+* a result without `broken` was written before v1.14 and is checked by the rule
+  then (0 on both sides is `info`), so a stored night stays valid;
+* `broken` is optional (v1.14; older results lack it): one entry per `completed`
+  or `invariant` regression finding, in the findings' order, with exactly `name`,
+  `baseline_too` (the finding's baseline is 0), `issue` (the open issue that tracks
+  it, a positive integer or null; reporting only, it never changes a verdict) and
+  `introduced` (the release gate's rule: false when the baseline broke it too, or
+  when the check's own rule says the candidate did not introduce it, such as a
+  known flaky check). A break the baseline shares is never `introduced`;
 * `incomplete` is optional: null, or a non-empty one-line string saying what was not
   measured or was cut (a regression outranks an error, so this is where a regressed
   result says its run was partial); validate checks only that it is a string or null;
@@ -237,7 +248,10 @@ namespace from `add_args`, or `types.SimpleNamespace(**kwargs)` in a click comma
   `$PERF_MACHINE_JSON`, else this host as `local`); `utc_now()`.
 * Findings: `finding(name, metric, candidate, baseline, status, *, direction,
   threshold, ratio)` (it computes the ratio and turns NaN into null);
-  `correctness_status(candidate, baseline)` (the 0/1 rule);
+  `correctness_status(candidate, baseline)` (the 0/1 rule: 0 on the candidate is a
+  regression, whatever the baseline did); `introduced(candidate, baseline)` (the
+  release gate's default: the candidate broke what the baseline did not), which a
+  check overrides per finding with the key `kit.INTRODUCED` (never written out);
   `crossed(candidate, baseline, threshold, floor, direction) -> +1 | -1 | 0`.
   A row crosses when worse/better > threshold *and* the difference > floor, both
   strict. `floor` is required: with a zero baseline the ratio is infinite, so the
@@ -246,7 +260,8 @@ namespace from `add_args`, or `types.SimpleNamespace(**kwargs)` in a click comma
   info rows, 50 in all, in the order given. `ok` rows stay in `raw/rows.csv`; a
   status the contract does not know raises. `verdict(findings, errors)` is
   regression > error > pass. `result(check, args, *, started, findings, summary,
-  errors, artifacts, machine_info)` also reports `input_errors`. Then
+  errors, artifacts, machine_info, issues)` also reports `input_errors`, and writes
+  `broken` from the kept findings (`issues`: finding name to issue number). Then
   `error_result(check, args, started, error)` and `write_result(out, result)`
   (temp file + rename).
 * Always a result: `run_check(check, args, work, build, cleanup=None)`.
@@ -348,10 +363,15 @@ green.
 
 * **Chat:** one line every night, posted to the incoming webhook in
   `$PERF_CHAT_WEBHOOK` when that is set, and printed to stdout, for example
-  `Perf nightly 2026-11-24: RED (micro-hw), main@4c10889 vs 6.2.0 · details · new issue`.
+  `Perf nightly 2026-11-24: RED (micro-hw), main@4c10889 vs 6.2.0 · details · dashboard · new issue`.
   The parentheses hold the regressed checks on a red night, the checks that could
-  not measure on an error night, the reason on a skipped night, and the number of
-  checks on a green night. "details" links to the run page. A red night also gets
+  not measure on an error night (either list cut at a whole name, `+N more`, to stay
+  under 300 characters), the reason on a skipped night, and the number of checks on a
+  green night. "details" links to the GitHub run. "dashboard" links the run's page on
+  the dashboard (`<site>/run/<date>-<run id>.html`, `$PERF_PAGES_URL` or the
+  repository's github.io site) for a run the dashboard stores: the schedule, and a
+  dispatch from the default branch that named no images (`$PERF_ON_DASHBOARD`). The
+  page appears within minutes of the run's end, as the step summary says. A red night also gets
   "new issue": a new GitHub issue pre-filled from nightly.json only (title
   `Perf regression <date>: <checks>`, labels `performance` and `perf-regression`, a
   plain-text body with candidate vs baseline, the run link and each regressed
@@ -413,14 +433,81 @@ uv run --project bench bench nightly report --nightly bench/tests/fixtures/valid
 `perf-dashboard.yml` runs when a `Perf nightly` run completes (`workflow_run`, from
 the default branch, with its own permissions: `perf-nightly.yml` is also the release
 gate's callee and holds no write grant). For a scheduled night, or a dispatch that
-named no image of its own, it downloads the run's artifacts, stores them at
-`data/<date>-<run id>/` on the `gh-pages` branch (the archive), rebuilds the site
-with `bench nightly dashboard` and deploys it with `actions/deploy-pages`. A push
+named no image of its own, it stores the run at `data/<date>-<run id>/` on the
+`gh-pages` branch (the archive) with `bench nightly store`, rebuilds the site with
+`bench nightly dashboard` and deploys it with `actions/deploy-pages`. A push
 with `GITHUB_TOKEN` does not start a Pages build, hence the explicit deploy. It
 never touches a night's verdict: the night has finished.
 
 One-time admin step: **Settings → Pages → Source: GitHub Actions** (not "deploy from
 a branch"), and let the `github-pages` environment accept the default branch.
+
+**`bench nightly store [--nightly <nightly.json>] --run-id <id> --data <dir> --trigger T
+--scope S [--full]`** downloads the run's `perf-nightly` artifact (unless `--nightly` is
+given) and each check's newest `perf-result-<check>` artifact (`gh`, under a timeout, tried
+again when a download stalls; after a re-run, the last attempt's) and writes
+`<dir>/<date>-<id>/`: `nightly.json`, `run.json` `{"trigger": T, "scope": S}`, and per
+check what its page reads or links: `result.json`, `raw/rows.csv` and `perf-vm.json` /
+`perf-hosted.json`, of types `.json`, `.csv`, `.txt`, `.log` only. That is about 0.5 MB of
+a full night's 80 MB (soak's per-scenario logs are most of it); the full files stay in the
+run's artifacts for 90 days. `--full` stores every file each check lists instead (relative
+paths only, none through `..`), for reading a run locally. A folder of the same run already
+there is replaced, except by a store that could not download a check the old folder has:
+then it changes nothing and exits 1. A `/perf` run lays out its own site with the same
+command.
+
+**Unlisted pages.** A dispatch that named its own images and a `/perf` run are not on the
+runs page. Every deploy also builds, with `bench nightly unlisted --out <site> --days 30`,
+one page for each such run created in the last 30 days, at `manual/<date>-<run id>/` and
+`pr/<N>/<date>-<run id>/`. Each page is the run's page itself, with `noindex`, over the run
+stored as above. No listed page links to them, and they are never stored on `gh-pages`: a
+page is gone at the first deploy after its run is 30 days old. A run a deploy cannot rebuild
+(a download that failed, or past the build's 20-minute budget) keeps the page the last deployed
+site had for it (that deploy's Pages artifact, kept 35 days), so a link lives its 30 days. `bench nightly unlisted url`
+prints a run's page address (`$PERF_PAGES_URL`, a repository variable for a custom domain,
+else `https://<owner>.github.io/<repo>/`). The `/perf` answer and a manual run's summary link it.
+
+**`bench nightly failures --data <dir> --run <date>-<run id> [--json]`** lists one stored
+run's failures: every regression (including rows a capped `result.json` left in
+`raw/rows.csv` only), every correctness check the candidate broke (also when it is broken on
+the baseline too, a known flaky check, or a timing check that broke in some runs: each says
+which), and every check that could not measure. Each is `new` or failing `since` a date
+against the scheduled nights stored before it, and the previous night's failures that are
+gone are listed as fixed. The core team's `/core:perf-run` skill (FalkorDB/handbook) uses it
+to read any run locally (a night, a manual run, a `/perf` run, a release-gate run) and drafts
+the missing issues; it posts nothing.
+
+## `/perf` on a pull request (#4037)
+
+A comment whose first line is
+
+```
+/perf <checks> [baseline <main | X.Y.Z>]      e.g. /perf micro-hw,pokec baseline 4.22.4
+```
+
+runs the nightly flow (`perf-nightly.yml`, called by `perf-comment.yml`) with the pull
+request's `rc-pr-<N>-valkey` image as the candidate. `<checks>` is `all` or a comma list
+of `micro-hw` and the names in `checks.yaml`. The baseline is `main` (main's newest
+`rc-mg` image, found by the nightly's own walk; the default), a release `X.Y.Z` with
+X >= 5 (`falkordb/falkordb-server:X.Y.Z`), or a C engine release `4.Y.Z`
+(`falkordb/falkordb-server:v4.Y.Z`).
+
+`bench nightly pr-comment resolve` decides whether it runs, and replies when it does
+not: only people with write, maintain or admin access (bots are ignored), only a
+pull request from this repository that is open, one `/perf` run per pull request at
+a time, and the candidate only when `rust-pr.yml`'s Valkey `build-rc-image` succeeded
+for the head commit, pinned by digest, with the head re-read after pinning (a head
+that moved is refused). A request that runs gets a 🚀 reaction. When it ends,
+`bench nightly pr-comment answer` posts one comment: each check's verdict, both
+images and commits, the run, and the run's own dashboard (`bench nightly store` +
+`bench nightly dashboard`, uploaded as the run's `perf-dashboard` artifact: open its
+`index.html`). A run that left no `nightly.json` is answered as an error, never green.
+
+A `/perf` run is a call, not a night: it posts nothing to Chat, never counts for the
+skip rule or the previous green commit (those read only scheduled runs of
+`perf-nightly.yml` itself), and never reaches the public dashboard
+(`perf-dashboard.yml` runs only on completed `Perf nightly` runs). The checks run
+from main's copy of the workflows and of `bench/`, as every `issue_comment` run does.
 
 ## Release gate (#4004)
 
@@ -433,12 +520,21 @@ that start after its CI suites pass:
 
 | job | runs | judges |
 | --- | --- | --- |
-| `perf` -> `perf-nightly.yml`, `nightly` mode | the nightly flow: every registered check, gated, with the re-runs a night has | the image against the newest stable release below X.Y+1.0 |
-| `perf-cov` -> `benchmark-cov.yml` | callgrind instructions and allocated bytes (`bench cov-gate`) | the same two images |
+| `perf` -> `perf-nightly.yml`, `nightly` mode, `gate: true` | the nightly flow: every registered check, gated, with the re-runs a night has | the image against the newest stable release below X.Y+1.0 |
+| `perf-cov` -> `benchmark-cov.yml` | callgrind instructions and allocated bytes (`bench cov-gate`) | the image against the base branch tip's queue image (`rc-mg-<merge group base sha>-valkey`), or the same release as `perf` when that image is gone |
 
-`ci-gate` requires both in the queue of a version branch and accepts `skipped`
-everywhere else. The queue's required-check timeout must cover the CI and the
-nightly together, about 180 minutes; an admin sets it in the branch's ruleset.
+`gate: true` is what makes a call the release gate: another caller of
+`perf-nightly.yml` (`/perf`) passes a `mode` too, but no `gate`, and is judged as a
+night is. `ci-gate` requires both in the queue of a version branch when every pull request in
+the merge group comes from this repository (the gate's VM gets compute write access, so a
+fork's code never runs there), and accepts `skipped` everywhere else; a fork in the group
+makes both skip, with a warning that names it. The queue's required-check timeout must cover
+the CI and the nightly together: about 60 minutes with the VM legs capped at 8
+(`tests/perf/vm/README.md`). CI took 20 minutes (run 45357512317) and `perf-cov`
+15 beside the nightly. The 12 soak legs took 32 (run 45873165600), and pokec, ldbc
+and fuzz fit the same two waves (about 35, estimated from their legs' times). A
+confirming re-run adds about its scenario's length again. An admin sets the timeout
+in the branch's ruleset.
 
 **`bench cov-gate`** turns benchmark-cov's PR-vs-base CSVs into a `result.json`
 (check `benchmark-cov`, findings named `<row> [<reads|writes>]`). Instructions
@@ -446,16 +542,19 @@ cross at > 1.10x with no floor: callgrind repeats to about 0.2%, so this is the
 instrument for #3996's class (1.30x on a query of about 240k instructions, under
 micro-hw's 250k hardware floor). Allocated bytes use micro-hw's Rust rule (> 1.10x
 and > 64 KiB per query, or > 8x and > 4 KiB). Both counters are deterministic for
-an image, so there is no re-run. A side with no rows, or a row measured on the
-base but not on the PR, is an error. On a run of an unchanged engine (benchmark-cov
+an image, so there is no re-run. A side with no rows, or a row measured on one side
+and not the other (unless that side's failed query explains it), is an error; a row
+whose prerequisite (`needs`) failed on a side is not compared. On a run of an unchanged engine (benchmark-cov
 run 45338149817, 111 callgrind rows, 373 allocation rows), instructions moved
 0.995x–1.008x and allocations at most 3.08x at +9 KB: nothing crossed. A call
 measures no C side and runs no coverage; the label's run on main is unchanged.
 
 **The decision** is `bench nightly merge conclude --gate --waivers <bench/waivers.yaml
 as JSON>` (on `nightly.json`, or `--result` on benchmark-cov's single result). It
-passes a green night and a red night whose every regression finding is waived,
-and fails everything else: an unwaived regression, any check that said `error`,
+passes a green night and a red night whose every regression finding is waived or,
+for a pass/fail check, was not introduced by the candidate (result.json's `broken`
+says `introduced: false`: the baseline breaks it too, or the check's own rule, such
+as a known flaky check; #4065), and fails everything else: an unwaived regression, any check that said `error`,
 a regression verdict with no finding to name, a regression from a check that did
 not finish cleanly (merge's `unfinished.json`: it may have measured nothing after
 the row it flagged), and a skipped night. A waiver names a check, a regex that
@@ -474,9 +573,11 @@ record is unmeasured, an error. `bench cov-gate` also writes `unfinished.json`
 when its reading is partial (a row the PR did not measure, or more regressions
 than result.json lists), so a waiver never passes it.
 
-A waiver never turns a night green when the result it would waive has a
-non-null `incomplete` (a regression that also left parts unmeasured, or whose
-findings the cap cut): that night fails, naming the check and the reason. A
+A waiver never turns a night green when the result it would waive has an
+`incomplete` that names a part it left unmeasured, or says the cap cut findings
+while every finding it kept is a regression (the cap lists regressions first, so
+only then can it have cut one): that night fails, naming the check and the reason.
+A cut that kept an improvement or info row left out only those. A
 result without the field (an older one) is judged as before.
 
 ## Nightly micro check (`micro-hw`)
@@ -526,10 +627,12 @@ needs every counter to read above 0; a host that cannot count one gives
   too; one that crossed once is `info`. A single query run alone would not
   rebuild the graph state the full set measured against. Improvements are
   reported as measured, not re-run, and never fail the run.
-- **A query that errors on the candidate in every pass and answers on the
-  baseline in every pass** is a regression at once (metric `completed`). One
-  that errors in some passes only, in either run, is `info`, and so is one the
-  baseline also fails sometimes. A pass in which every query errored still
+- **A query that errors on the candidate in every pass** is a regression at
+  once (metric `completed`), named `<query> [errors on candidate only]`, or
+  `<query> [errors on both sides]` when the baseline errs too, always or in some
+  passes (#4065: the release gate does not block on that one). One that errors
+  on the candidate in some passes only, in either run, is `info`, and so is one
+  only the baseline fails sometimes. A pass in which every query errored still
   counts as a pass. A row whose prerequisite (`needs`) errored on one side only,
   or in some passes, is not compared: the two sides measured different graphs.
 - **A gap is never a pass.** A missing pass, a row missing a reading in a pass
@@ -624,7 +727,7 @@ about 2.
 | `src/falkorbench/contract.py` | the nightly perf checks' `result.json` / `nightly.json` format and its checker (`bench validate`) |
 | `src/falkorbench/kit.py` | what the nightly perf checks share: flags, `result.json`, the threshold test, docker |
 | `src/falkorbench/pokec/` | `bench pokec`, the nightly Pokec check (FalkorDB/benchmark under concurrent writes); its README is there |
-| `src/falkorbench/nightly/` | `bench nightly`: the night's report (Chat line and run page) and the missed-run alarm |
+| `src/falkorbench/nightly/` | `bench nightly`: the night's bookkeeping, report (Chat line and run page), missed-run alarm, dashboard (`store`, `dashboard`) and the `/perf` comment (`pr-comment`) |
 | `src/falkorbench/coverage.py` | instrumented build, run the set once, report graph-crate line coverage |
 | `src/falkorbench/ldbc/` | LDBC SNB Interactive v1 — dataset fetch/prepare, loader, parameters, the nightly check, and the vendored query texts |
 | `Dockerfile` | the CI measurement image, `FROM …:edge-c` |
@@ -825,9 +928,9 @@ re-sends (redis-py's retries are off), with the query's server-side `TIMEOUT`.
 |---|---|---|
 | `IC3 p50`, `IC3 p95` | `p50_ms`, `p95_ms` | the ratio candidate/baseline over the requests both sides finished (the same parameter row in the same round) is more than 2x **and** the difference is more than 0.5 ms (p50) / 2 ms (p95). A crossing is measured again (two more swapped rounds); it is a `regression` only when the re-run crosses too; otherwise it is no finding, and `raw/rows.csv` keeps the re-run as "not repeated". A re-run that returns no rows, or does not time every row the main rounds timed, settles nothing and makes the result an `error`. Wall clock, hence the wide band. |
 | `IC9 rows` | `rows` (`mismatch`) | the two sides return a different number of rows for the same request (parameter row and round, re-runs included). A regression at once, and the query gets no latency finding: the two sides did different work (6.0.4's IC9 "ran" 93x faster by returning nothing, #2557). |
-| `IC3 completed` | `completed` | judged per request (parameter row and round): the candidate timing out, erroring or losing its server on a request the baseline finished is a regression at once; failures on both sides with no such request are `info`. A parameter row that timed out is skipped on both sides from then on, and a side stops a query after two timeouts. |
+| `IC3 completed` | `completed` | judged per request (parameter row and round): the candidate timing out, erroring or losing its server on a request is a regression at once, whether or not the baseline failed it too (#4065; baseline 0 then). The release gate counts it only on a request the baseline finished. A parameter row that timed out is skipped on both sides from then on, and a side stops a query after two timeouts. A query the baseline cannot run at all (a dialect gap) is left out: `info`, the candidate not judged (null). |
 | `server up` | `completed` | a server that went down at any point, also after its last reply (its container exited): the candidate's is a regression, the baseline's makes the result an `error`. |
-| `IC6 returns rows` | `invariant` | zero rows on every parameter row, on both sides: it measured nothing (`info`), and its latency is not compared. |
+| `IC6 returns rows` | `rows` (0 vs 0, `mismatch`) | zero rows on every parameter row, on both sides: it measured nothing (`info`), and its latency is not compared. |
 | `load` | `throughput` | entities loaded per second, per side: one sample each, so `info` only. |
 
 Row contents are not compared, only row counts. A digest of each request's

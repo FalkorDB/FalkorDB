@@ -33,12 +33,15 @@ ISSUE_URL_CHARACTERS = 2000
 
 TEXT_CHARACTERS = 300
 NAME_CHARACTERS = 80
+# Google Chat takes at most this many characters in one message.
+CHAT_CHARACTERS = 4096
 RUN_URL_CHARACTERS = 300  # a run link is about 70
 WORST_ROWS = 5
 COMMITS_SHOWN = 30
 TRAILING_PULL_REQUEST = re.compile(r"^(?P<title>.*?)\s*\(#(?P<number>\d+)\)\s*$")
 # A URL that can sit inside Chat's `<url|text>` and Markdown's `[text](url)` intact.
 SAFE_URL = re.compile(r"https?://[^\s<>|\"'`()\[\]]+")
+DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 # The checkout whose `git log` lists the commits since the last green night.
 CHECKOUT = Path(__file__).resolve().parent
@@ -53,6 +56,16 @@ HTTP_TIMEOUT_SECONDS = 20
 
 def shorten(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def listed(names: list[str], limit: int = TEXT_CHARACTERS) -> str:
+    """The names, comma-separated, cut at a whole name with "+N more" to fit `limit`."""
+    text = ", ".join(names)
+    for kept in range(len(names) - 1, 0, -1):
+        if len(text) <= limit:
+            break
+        text = f"{', '.join(names[:kept])}, +{len(names) - kept} more"
+    return text if len(text) <= limit else f"+{len(names)} more"
 
 
 def one_line(value: object, fallback: str, limit: int = TEXT_CHARACTERS) -> str:
@@ -94,6 +107,30 @@ def api_url(environ: Mapping[str, str]) -> str:
 
 def repository(environ: Mapping[str, str]) -> str:
     return environ.get("GITHUB_REPOSITORY") or DEFAULT_REPOSITORY
+
+
+def pages_url(repo: str, environ: Mapping[str, str]) -> str:
+    """The dashboard site's root, ending in `/`: $PERF_PAGES_URL (a repository variable, for a
+    custom domain), else GitHub's default for a project site, which is what the repository's
+    Pages API reports for it."""
+    given = (environ.get("PERF_PAGES_URL") or "").strip()
+    if given:
+        return given.rstrip("/") + "/"
+    owner, _, name = repo.partition("/")
+    return f"https://{owner.lower()}.github.io/{name}/"
+
+
+def dashboard_url(night: dict, environ: Mapping[str, str]) -> str:
+    """The run's page on the dashboard, `<site>/run/<date>-<run id>.html`, for a run that
+    perf-dashboard.yml stores ($PERF_ON_DASHBOARD is true: the schedule, or a dispatch from the
+    default branch that named no images); else "". It appears minutes after this run ends."""
+    date, run_id = night.get("date"), environ.get("GITHUB_RUN_ID") or ""
+    if environ.get("PERF_ON_DASHBOARD") != "true" or not run_id.isdigit():
+        return ""
+    if not (isinstance(date, str) and DATE.fullmatch(date)):
+        return ""
+    url = f"{pages_url(repository(environ), environ)}run/{date}-{run_id}.html"
+    return url if SAFE_URL.fullmatch(url) and len(url) <= RUN_URL_CHARACTERS else ""
 
 
 def github_token(environ: Mapping[str, str]) -> str:
@@ -192,6 +229,40 @@ def regressed_checks(night: dict) -> list[dict]:
     return [check for check in checks_of(night) if check.get("verdict") == "regression"]
 
 
+def broken_of(check: dict) -> list[dict]:
+    """The check's pass/fail checks broken on the candidate (result.json's `broken`, v1.14)."""
+    entries = check.get("broken")
+    if not isinstance(entries, list):
+        return []
+    return [b for b in entries if isinstance(b, dict) and isinstance(b.get("name"), str)]
+
+
+def issue_of(entry: dict) -> int | None:
+    issue = entry.get("issue")
+    return issue if isinstance(issue, int) and not isinstance(issue, bool) and issue > 0 else None
+
+
+def broken_label(entry: dict) -> str:
+    """`s03 range index finds every initial chunk (baseline too: yes, #3512)`."""
+    too = "yes" if entry.get("baseline_too") is True else "no"
+    issue = issue_of(entry)
+    return (
+        f"{one_line(entry.get('name'), 'unnamed', NAME_CHARACTERS)} "
+        f"(baseline too: {too}{f', #{issue}' if issue else ''})"
+    )
+
+
+def fixed_of(check: dict) -> list[str]:
+    """Pass/fail checks the baseline breaks and the candidate holds (0/1 improvements)."""
+    return [
+        one_line(f.get("name"), "unnamed", NAME_CHARACTERS)
+        for f in check.get("findings") or []
+        if isinstance(f, dict)
+        and f.get("status") == "improvement"
+        and f.get("metric") in contract.PASS_FAIL_METRICS
+    ]
+
+
 def issue_url(night: dict, environ: Mapping[str, str]) -> str:
     """A pre-filled new issue for a red night, built only from nightly.json, in plain text.
 
@@ -227,29 +298,61 @@ def issue_url(night: dict, environ: Mapping[str, str]) -> str:
 
 
 def chat_line(night: dict, status: str, reason: str, environ: Mapping[str, str]) -> str:
-    """Perf nightly 2026-11-24: RED (micro-hw, pokec), main@4c10889 vs 6.2.0 · details · new issue"""
+    """Perf nightly 2026-11-24: RED (micro-hw; soak-a: s03 x (baseline too: yes, #3512)),
+    main@4c10889 vs 6.2.0 · details · dashboard · new issue
+
+    A red night names every pass/fail check broken on the candidate, whatever the
+    baseline did (#4065), as far as Chat's limit allows; past it, "+N more, see run".
+    "dashboard" (a run the dashboard stores) sits in the tail, inside that limit."""
     date = one_line(night.get("date"), "date unknown", 20)
     checks = checks_of(night)
+    broken: list[str] = []
     if reason:
         detail = reason
     elif status == "red":
-        detail = ", ".join(
-            name_of(check) for check in checks if check.get("verdict") == "regression"
-        )
+        detail = listed([name_of(c) for c in checks if c.get("verdict") == "regression"])
+        broken = [
+            f"{name_of(check)}: {broken_label(entry)}"
+            for check in checks
+            for entry in broken_of(check)
+        ]
     elif status == "error":
-        detail = ", ".join(name_of(check) for check in checks if check.get("verdict") == "error")
+        detail = listed([name_of(c) for c in checks if c.get("verdict") == "error"])
     elif status == "skipped":
         detail = one_line(night.get("skip_reason"), "no reason given")
     else:
         detail = f"{len(checks)} {'check' if len(checks) == 1 else 'checks'}"
     versus = f"{label(night.get('candidate'))} vs {label(night.get('baseline'))}" if night else ""
-    text = chat_plain(f"Perf nightly {date}: {status.upper()} ({shorten(detail, TEXT_CHARACTERS)})")
-    text += chat_plain(f", {versus}") if versus else ""
+    head = f"Perf nightly {date}: {status.upper()} ({shorten(detail, TEXT_CHARACTERS)}"
+    tail = chat_plain(")" + (f", {versus}" if versus else ""))
     url = run_url_of(night, environ)
-    text += f" · {chat_link(url, 'details')}" if url else ""
+    tail += f" · {chat_link(url, 'details')}" if url else ""
+    page = dashboard_url(night, environ)
+    tail += f" · {chat_link(page, 'dashboard')}" if page else ""
     if status == "red" and not reason:
-        text += f" · {chat_link(issue_url(night, environ), 'new issue')}"
-    return text
+        tail += f" · {chat_link(issue_url(night, environ), 'new issue')}"
+    return (
+        chat_plain(head)
+        + broken_list(broken, CHAT_CHARACTERS - len(chat_plain(head)) - len(tail))
+        + tail
+    )
+
+
+def broken_list(entries: list[str], room: int) -> str:
+    """'; broken on the candidate: a; b', as many as fit in `room` characters, then
+    '; +N more, see run'."""
+    if not entries:
+        return ""
+    text, shown = "; broken on the candidate: ", 0
+    for entry in entries:
+        part = chat_plain(entry if not shown else f"; {entry}")
+        more = f"; +{len(entries) - shown - 1} more, see run" if shown + 1 < len(entries) else ""
+        if len(text) + len(part) + len(more) > room:
+            break
+        text, shown = text + part, shown + 1
+    if shown < len(entries):
+        text += f"{'; ' if shown else ''}+{len(entries) - shown} more, see run"
+    return text if len(text) <= room else ""
 
 
 # ---------------------------------------------------------------------------
@@ -381,6 +484,12 @@ def summary_markdown(night: dict, status: str, reason: str, environ: Mapping[str
     if night:
         versus = f"{markdown_plain(label(night.get('candidate')))} vs {markdown_plain(label(night.get('baseline')))}"
         lines += [versus + (f" · {markdown_link(url, 'run')}" if url else ""), ""]
+    page = dashboard_url(night, environ)
+    if page:
+        lines += [
+            f"{markdown_link(page, 'Dashboard page')} (appears within minutes of this run's end)",
+            "",
+        ]
     if status == "skipped":
         lines += [
             f"Skipped: {markdown_plain(one_line(night.get('skip_reason'), 'no reason given'))}",
@@ -390,11 +499,46 @@ def summary_markdown(night: dict, status: str, reason: str, environ: Mapping[str
         lines += ["| check | verdict | summary |", "| --- | --- | --- |"]
         for check in checks:
             text = check.get("error") if check.get("verdict") == "error" else check.get("summary")
+            cell = markdown_plain(one_line(text, ""))
+            # a regression outranks an error, so a red check's unmeasured parts (and a
+            # cut of its findings) are said only in `incomplete`; shortened on its own,
+            # so a long summary cannot push it out of the cell
+            if isinstance(check.get("incomplete"), str) and check["incomplete"].strip():
+                cell += f" (incomplete: {markdown_plain(one_line(check['incomplete'], ''))})"
             lines.append(
                 f"| {markdown_plain(name_of(check))} | {markdown_plain(one_line(check.get('verdict'), '?'))} "
-                f"| {markdown_plain(one_line(text, ''))} |"
+                f"| {cell} |"
             )
         lines.append("")
+    broken = [(check, entry) for check in checks for entry in broken_of(check)]
+    if broken:
+        heading = (
+            "**Pass/fail checks broken on the candidate** (each makes the night red, whatever "
+            "the baseline did; the issue is reporting only):"
+        )
+        lines += [
+            heading,
+            "",
+            "| check | broken check | baseline too | issue |",
+            "| --- | --- | --- | --- |",
+        ]
+        server, repo = server_url(environ), repository(environ)
+        for check, entry in broken:
+            issue = issue_of(entry)
+            lines.append(
+                f"| {markdown_plain(name_of(check))} "
+                f"| {markdown_plain(one_line(entry.get('name'), 'unnamed'))} "
+                f"| {'yes' if entry.get('baseline_too') is True else 'no'} "
+                f"| {markdown_link(f'{server}/{repo}/issues/{issue}', f'#{issue}') if issue else 'none known'} |"
+            )
+        lines.append("")
+    fixed = [(check, name) for check in checks for name in fixed_of(check)]
+    if fixed:
+        lines += [
+            "**Fixed on the candidate** (the baseline breaks it): "
+            + ", ".join(f"{markdown_plain(name_of(c))}: {markdown_plain(n)}" for c, n in fixed),
+            "",
+        ]
     for check in regressed_checks(night):
         lines += regression_lines(check)
     if status == "red":
