@@ -1253,11 +1253,19 @@ class testConstraintReplication():
         graph_id = 'dropped_while_validating'
         self.source.delete(graph_id)
         g = self.db.select_graph(graph_id)
+        replica = Graph(self.replica, graph_id)
+
         g.query("UNWIND range(0, 1000000) AS x CREATE (:Dropped {k: x})")
+        g.query("UNWIND range(0, 500000) AS x CREATE ()-[:Dropped {k: x}]->()")
         self.source.execute_command("WAIT", 1, 0)
 
-        for create, drop in ((create_mandatory_node_constraint, drop_mandatory_node_constraint),
-                             (create_unique_node_constraint,    drop_unique_node_constraint)):
+        cases = (
+            (create_mandatory_node_constraint, drop_mandatory_node_constraint),
+            (create_unique_node_constraint,    drop_unique_node_constraint),
+            (create_mandatory_edge_constraint, drop_mandatory_edge_constraint),
+            (create_unique_edge_constraint,    drop_unique_edge_constraint))
+
+        for create, drop in cases:
             create(g, 'Dropped', 'k')
             c = list_constraints(g)
             self.env.assertEqual(len(c), 1)
@@ -1266,13 +1274,20 @@ class testConstraintReplication():
             drop(g, 'Dropped', 'k')
             self.env.assertEqual(len(list_constraints(g)), 0)
 
-            # give the aborted validation time to finish, then sync
-            time.sleep(5)
-            self.source.execute_command("WAIT", 1, 0)
+            # the aborted validation ends on its own and the dropped
+            # constraint used to be announced again at that point, there is
+            # no event to wait on, so watch both sides until neither lists a
+            # constraint for 3 seconds in a row (20 seconds at most)
+            quiet_since = time.time()
+            deadline    = quiet_since + 20
+            while time.time() < deadline and time.time() - quiet_since < 3:
+                self.source.execute_command("WAIT", 1, 0)
+                if len(list_constraints(g)) + len(list_constraints(replica)) > 0:
+                    break
+                time.sleep(0.5)
 
-            replica = Graph(self.replica, graph_id)
-            self.env.assertEqual(len(list_constraints(replica)), 0)
             self.env.assertEqual(len(list_constraints(g)), 0)
+            self.env.assertEqual(len(list_constraints(replica)), 0)
 
 
 class testConstraintAOF():
