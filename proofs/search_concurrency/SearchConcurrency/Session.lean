@@ -353,4 +353,12 @@ theorem commitNext_escalates_in_order :
     okProg [] [.acq graphR, .rel graphR, .acq gil, .acq graphR, .acq indexer, .rel indexer,
       .rel graphR, .rel gil] = true := by decide
 
+open SC.Locks in
+/-- #4133: `CommitOp::next` with no RediSearch document (`upgrade_to_commit` passes
+`shared = false`) on a session the host lets run concurrently does not escalate; its whole lock
+path, through `publish_concurrent`, is `concurrentWriterProg`: ordered, no re-acquire. -/
+theorem commitNext_concurrent :
+    LockOrdered concurrentWriterProg ∧ noReacquire [] concurrentWriterProg = true :=
+  ⟨concurrent_writer_ordered, concurrent_writer_noReacquire⟩
+
 end SC.Session

@@ -116,6 +116,17 @@ def retryWriterProg : List Op :=
 
 theorem retry_writer_ordered : okProg [] retryWriterProg = true := by decide
 
+/-- #4133: a concurrent writer (a queued write off the GIL, no index DDL, on a graph with no
+Fulltext or Vector index) keeps its read lock through `CommitOp::next` (`upgrade_to_commit` with
+no RediSearch document: no escalation, no indexer lock) and takes the GIL only in
+`publish_concurrent`: drop the read lock, GIL, read lock back, `authorize_write`'s registry
+check, commit, GIL back; the read lock goes at `release_locks`. -/
+def concurrentWriterProg : List Op :=
+  [.acq graphR, .rel graphR, .acq gil, .acq graphR, .acq registry, .rel registry,
+   .rel gil, .rel graphR]
+
+theorem concurrent_writer_ordered : okProg [] concurrentWriterProg = true := by decide
+
 theorem bad_escalate_rejected : okProg [] badEscalateProg = false := by decide
 
 /-! ## Gap closed 2026-10-20 (#3226): the RediSearch locks an open index scan holds
@@ -163,6 +174,9 @@ once the RediSearch locks are in the model. `no_cycle`'s premise is `Ordered s` 
 `WaitState`; `okProg` on every program is what establishes it for the states those
 programs reach. -/
 abbrev LockOrdered (p : List Op) : Prop := okProg [] p = true
+
+/-- #4133: the concurrent writer never re-takes a lock it holds either. -/
+theorem concurrent_writer_noReacquire : noReacquire [] concurrentWriterProg = true := by decide
 
 /-- A read query's index scan, opened and drained under the per-graph read lock. -/
 def readerScanProg : List Op :=
