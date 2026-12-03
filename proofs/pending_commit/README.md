@@ -116,10 +116,11 @@ Path dependencies (`lakefile.toml`): [`../runtime_core`](../runtime_core), for t
 | Bucket | Rows |
 |---|---|
 | PROVEN | 140 |
-| NOT COVERED | 15 |
+| CONDITIONAL | 1 |
+| NOT COVERED | 14 |
 
-- **All of `attribute_store.rs` and `schema.rs` is PROVEN**, and 58 of 69 `pending.rs` functions.
-- **NOT COVERED (#3751):** the bodies this PR changed and the proofs do not model yet: in `pending.rs`, `new`, `set_node_attribute(s)` (they also record which existing nodes each attribute was set on), `get_pending_nodes_with_labels` (it also yields committed nodes whose indexed attributes were set), `check_node_constraint`, `check_edge_constraint`, `absorb` and `end_segment`, plus (#3030, whose `cancelled_properties` accounting changes them on top of #3967's type check) `delete_pending_node`, `remove_pending_relationships_for_node` and `commit`; in `graph.rs`, the attribute writers and importers (`set_nodes_attributes`, `set_relationships_attributes`, `import_node_attrs`, `import_relationship_attrs`). Each row keeps the proof it had before (the constraint checks were CONDITIONAL).
+- **All of `attribute_store.rs` and `schema.rs` is PROVEN**, and 59 of 69 `pending.rs` functions.
+- **NOT COVERED (#3751):** the bodies this PR changed and the proofs do not model yet: in `pending.rs`, `new`, `set_node_attribute(s)` (they also record which existing nodes each attribute was set on), `get_pending_nodes_with_labels` (it also yields committed nodes whose indexed attributes were set), `check_node_constraint`, `check_edge_constraint`, `absorb` and `end_segment`, plus (#3030's `cancelled_properties` accounting on top of #3967's type check) `delete_pending_node` and `remove_pending_relationships_for_node`; in `graph.rs`, the attribute writers and importers (`set_nodes_attributes`, `set_relationships_attributes`, `import_node_attrs`, `import_relationship_attrs`). Each row keeps the proof it had before (the constraint checks were CONDITIONAL).
 
 `bash proofs/coverage.sh` counts each function once, in its best bucket across projects.
 
