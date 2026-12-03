@@ -1465,7 +1465,9 @@ impl Decode<19> for AttributeStore {
             let entity_id = r.read_unsigned()?;
             let attr_count = r.read_unsigned()?;
 
-            let mut entries: Vec<(u16, Value)> = Vec::with_capacity(attr_count as usize);
+            // Not sized by `attr_count`: it comes off the wire before anything checks it, and a
+            // payload that claims `u64::MAX` of them must end in an error, not an allocation.
+            let mut entries: Vec<(u16, Value)> = Vec::new();
             for _ in 0..attr_count {
                 // Narrow with `try_from`, not `as`: the id is a u64 on the wire, and
                 // truncating first would turn an encoded 65_536 into 0, which then
@@ -2064,6 +2066,22 @@ mod tests {
         Replay {
             ops: rec.ops.into(),
         }
+    }
+
+    /// The attribute count of an entity comes off the wire before anything checks it: a count
+    /// the payload cannot back has to end in an error, not in a reservation for that many.
+    #[test]
+    fn decode_with_count_refuses_an_attribute_count_the_stream_cannot_back() {
+        let mut store = AttributeStore::default();
+        let mut rec = Recorder::default();
+        rec.write_unsigned(3); // entity id
+        rec.write_unsigned(u64::MAX); // attribute count, and no attribute follows
+        let mut r = Replay {
+            ops: rec.ops.into(),
+        };
+        let mut dict = AttrNameMap::PropertyKeys(NameList::default());
+        dict.insert(&ArcStr::from("a"));
+        assert!(store.decode_with_count(&mut r, 1, dict.len()).is_err());
     }
 
     #[test]

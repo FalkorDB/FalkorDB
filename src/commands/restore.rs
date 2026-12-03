@@ -52,12 +52,11 @@ pub fn graph_restore(
     let new_graph = match serializers::decoder::vec_load_graph(data, cache_size, graph_name) {
         Ok(graph) => graph,
         Err(e) => {
-            // A GRAPH.RESTORE the master replicated succeeded there, so one this replica
-            // cannot decode leaves it without the key and nothing would say so: Redis does
-            // not break the link over a module command's error reply. `on_failure` forces a
-            // full resync when the command was replicated or replayed, and does nothing for
-            // a client's, which only gets the error. No payload is logged: its description
-            // is for effects.
+            // The master made this copy before it replicated the command, so a replica that
+            // cannot decode it ends up without the key, and Redis does not break the link over
+            // a module command's error reply. `on_failure` forces a full resync when the
+            // command was replicated or replayed, and does nothing for a client's, which only
+            // gets the error. The payload is not logged: its description is for effects.
             divergence_guard::on_failure(ctx, dest_name, "GRAPH.RESTORE", &e, None);
             return Err(ValkeyError::String(e));
         }

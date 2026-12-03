@@ -210,6 +210,15 @@ impl BufferedReader {
 
     /// Load the next chunk from Redis.
     fn load_chunk(&mut self) -> Result<(), String> {
+        // A reader over a byte slice (`from_slice`) has no Redis handle: past its last byte there
+        // is nothing to load, and asking Redis through a null one killed the server on a
+        // `GRAPH.RESTORE` payload cut between two values.
+        if self.rdb.is_null() {
+            return Err(format!(
+                "BufferedReader: payload ends at {} bytes, more is needed",
+                self.buf.len()
+            ));
+        }
         let chunk = raw::load_string_buffer(self.rdb)
             .map_err(|e| format!("BufferedReader: load chunk: {e}"))?;
         self.buf = chunk.as_ref().to_vec();
