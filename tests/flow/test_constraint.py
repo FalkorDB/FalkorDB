@@ -1689,10 +1689,10 @@ class testUniqueConstraintLookup():
 
     def test05_values_the_index_cannot_match(self):
         g = self.g
-        # strings (NUL included) and booleans go through the index (`true` is
-        # left out: it equals the numeric id 1); large
-        # integers and the empty string are checked by a scan. Arrays and NaN
-        # are not enforced (C does not), see testUniqueConstraintValueEquality.
+        # strings (NUL included), booleans (`true` is left out: it equals the
+        # numeric id 1), large integers (keyed as f64, like C) and the empty
+        # string all go through the supporting index. Arrays and NaN are not
+        # enforced (C does not), see testUniqueConstraintValueEquality.
         for v in ["'abc'", "'a\\u0000b'", "'\\u0000'", "false",
                   "1152921504606846976", "''"]:
             g.query(f"CREATE (:U {{id: {v}}})")
