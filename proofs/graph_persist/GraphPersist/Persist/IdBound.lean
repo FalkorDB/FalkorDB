@@ -113,7 +113,7 @@ def gBig : G Unit Unit Unit Unit Unit :=
     lbls := (), multiEdge := [], sch := ⟨[], [], [], [], []⟩ }
 
 def CBig : Codecs Unit Unit Unit Unit Unit :=
-  ⟨kc (hdrOf gBig () 1), kc gBig.sch, kc (), kc (), ()⟩
+  ⟨kc (hdrOf gBig () 1), kc gBig.sch, kc (), kc (), fun _ => 0, ()⟩
 
 theorem gBig_WF : WF CBig gBig where
   hdr := rfl
@@ -127,6 +127,7 @@ theorem gBig_WF : WF CBig gBig where
     refine ⟨by decide, List.nodup_nil, fun _ h => ?_, fun _ _ h => ?_⟩ <;> simp [gBig] at h
   lm := ⟨by simp [gBig], by simp [gBig]⟩
   tn := ⟨by simp [gBig], by simp [gBig]⟩
+  tfit := by intro i t h; simp [gBig] at h
   mx := ⟨rfl, rfl⟩
 
 theorem gBig_past_cap : checkHeader (hdrOf gBig () 1) = false := by
