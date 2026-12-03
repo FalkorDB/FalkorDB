@@ -2256,8 +2256,14 @@ impl Graph {
         for (&id, &label_id) in label_rows.iter().zip(label_cols.iter()) {
             by_label[label_id as usize].push(id);
 
+            // The same test as `set_node_labels_product` and `delete_nodes`: the
+            // node holds an attribute this label keeps in RediSearch.
             let label = &self.schema.labels[label_id as usize];
-            if self.node_indexer.has_redisearch_index(label) && self.node_attrs.has_attributes(id) {
+            if self.node_indexer.has_redisearch_index(label)
+                && self
+                    .attr_names(&self.node_attrs, id)
+                    .any(|attr| self.node_indexer.has_redisearch_attr(label, &attr))
+            {
                 index_add_docs.entry(label_id).or_default().insert(id);
             }
         }

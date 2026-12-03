@@ -524,8 +524,13 @@ impl QuerySession {
         };
         drop(guard);
         let gil = Gil::acquire();
-        // Under the GIL no writer holds or waits for the write lock: every one takes
-        // the GIL first. So this takes the read lock without waiting on one.
+        // Under the GIL no writer holds or waits for the write lock: every one waits
+        // for it holding the GIL — a worker one slice at a time in `acquire_write`,
+        // giving the GIL back between slices, the main thread (`begin_writer`, inline
+        // RECORD/BULK/CONSTRAINT/EFFECT, RDB load) in one go. So this read lock waits
+        // on no one. It skips a closed writer gate, but only until the caller's
+        // `release_locks` right after the publish, which the gate's writer, asleep
+        // between slices, cannot be waiting on yet.
         let guard = RwLock::read_arc(&self.graph);
         let result = authorize_write(&self.graph, self.facts).and_then(|()| publish(&guard));
         drop(gil);

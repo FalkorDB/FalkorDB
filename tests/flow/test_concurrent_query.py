@@ -924,12 +924,28 @@ class testConcurrentWriteFlow(FlowTestsBase):
         pool = async_pool(self.env, max_connections, SOCKET_TIMEOUT)
         return pool, FalkorDB(connection_pool=pool).select_graph(GRAPH_ID)
 
-    def _inline_query(self, q):
-        # a write run inline on the main thread, as one in MULTI/EXEC is: it
-        # holds the GIL and the write lock for the whole query
+    def _inline_query(self, *qs):
+        # writes run inline on the main thread, as ones in MULTI/EXEC are: each
+        # holds the GIL and the write lock for the whole query, so the first
+        # waits for every read lock held, a concurrent writer's included.
+        # returns how long the transaction took
+        t0 = time.monotonic()
         pipe = self.conn.pipeline(transaction=True)
-        pipe.execute_command("GRAPH.QUERY", GRAPH_ID, q)
-        return pipe.execute()
+        for q in qs:
+            pipe.execute_command("GRAPH.QUERY", GRAPH_ID, q)
+        pipe.execute()
+        return time.monotonic() - t0
+
+    def _assert_ran_again(self, inline_sec, read_sec):
+        # the version published must come from a run after the inline write:
+        # each run counts the (:L) nodes its version holds, and only the inline
+        # write creates one. and the inline write waited for the read lock of
+        # a run already going, whose version, older than the inline write's,
+        # was then refused. so a run that saw no (:L) existed, and lost.
+        seen = self.graph.ro_query("MATCH (x:A) RETURN x.seen").result_set
+        self.env.assertEqual(seen, [[1]])
+        self.env.assertGreater(inline_sec, read_sec / 4,
+            message="inline write took %.3fs: it did not wait for the write" % inline_sec)
 
     def test_01_write_runs_beside_long_read(self):
         # a write sent behind a long read returns while the read is still
@@ -976,7 +992,8 @@ class testConcurrentWriteFlow(FlowTestsBase):
         # (which waits for the read lock the write holds) publishes first.
         self.graph.query("CREATE (:N {v:1})")  # calibrating reads the graph
         n, read_sec = calibrate_long_read(self.graph, 1.5)
-        slow_write = (f"CREATE (:A) WITH 1 AS one "
+        slow_write = (f"OPTIONAL MATCH (l:L) WITH count(l) AS seen "
+                      f"CREATE (:A {{seen: seen}}) WITH 1 AS one "
                       f"UNWIND range(0, {n}) AS a UNWIND range(0, {n}) AS b "
                       f"WITH a, b WHERE a + b < 0 RETURN count(a)")
 
@@ -986,16 +1003,17 @@ class testConcurrentWriteFlow(FlowTestsBase):
             write_task = asyncio.create_task(g.query(slow_write))
             await asyncio.sleep(min(0.5, read_sec / 3))
             self.env.assertFalse(write_task.done())
-            await loop.run_in_executor(None, self._inline_query, "CREATE (:L)")
+            inline_sec = await loop.run_in_executor(None, self._inline_query, "CREATE (:L)")
             res = await write_task
             await pool.aclose()
-            return res
+            return res, inline_sec
 
-        res = asyncio.run(run(self))
+        res, inline_sec = asyncio.run(run(self))
         self.env.assertEqual(res.result_set[0][0], 0)
         a = self.graph.ro_query("MATCH (x:A) RETURN count(x)").result_set[0][0]
         l = self.graph.ro_query("MATCH (x:L) RETURN count(x)").result_set[0][0]
         self.env.assertEqual((a, l), (1, 1))
+        self._assert_ran_again(inline_sec, read_sec)
 
     def test_03_fulltext_index_created_mid_write(self):
         # a Fulltext index created while a write runs beside the reads: the
@@ -1003,7 +1021,8 @@ class testConcurrentWriteFlow(FlowTestsBase):
         # and the run again maintains it under the write lock
         self.graph.query("CREATE (:N {v:1})")  # calibrating reads the graph
         n, read_sec = calibrate_long_read(self.graph, 1.5)
-        slow_write = (f"CREATE (:A {{name:'hello'}}) WITH 1 AS one "
+        slow_write = (f"OPTIONAL MATCH (l:L) WITH count(l) AS seen "
+                      f"CREATE (:A {{name:'hello', seen: seen}}) WITH 1 AS one "
                       f"UNWIND range(0, {n}) AS a UNWIND range(0, {n}) AS b "
                       f"WITH a, b WHERE a + b < 0 RETURN count(a)")
 
@@ -1013,12 +1032,16 @@ class testConcurrentWriteFlow(FlowTestsBase):
             write_task = asyncio.create_task(g.query(slow_write))
             await asyncio.sleep(min(0.5, read_sec / 3))
             self.env.assertFalse(write_task.done())
-            await loop.run_in_executor(None, self._inline_query,
-                                       "CREATE FULLTEXT INDEX FOR (x:A) ON (x.name)")
+            # the (:L) marks the versions from after the index, see _assert_ran_again
+            inline_sec = await loop.run_in_executor(
+                None, self._inline_query,
+                "CREATE FULLTEXT INDEX FOR (x:A) ON (x.name)", "CREATE (:L)")
             await write_task
             await pool.aclose()
+            return inline_sec
 
-        asyncio.run(run(self))
+        inline_sec = asyncio.run(run(self))
+        self._assert_ran_again(inline_sec, read_sec)
         wait_for_indices_to_sync(self.graph)
         a = self.graph.ro_query("MATCH (x:A) RETURN count(x)").result_set[0][0]
         found = self.graph.ro_query(
