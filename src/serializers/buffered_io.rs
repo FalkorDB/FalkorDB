@@ -568,14 +568,12 @@ impl PipeReader {
 ///
 /// Same tag format as `BufferedWriter` but no chunking and no BLOB sentinel
 /// (always inlines buffers as TYPE_BYTES). Readable by `BufferedReader::from_slice()`.
-/// This is the layout `GRAPH.RESTORE` carried before it moved to C's stream layout
-/// ([`StreamWriter`]); only tests write it now, to prove the old payloads still load.
-#[cfg(test)]
+/// This is the layout a Rust master replicates `GRAPH.RESTORE` in. C's own payload is the
+/// untagged one read by [`StreamReader`].
 pub struct VecWriter {
     buf: Vec<u8>,
 }
 
-#[cfg(test)]
 impl VecWriter {
     pub const fn new() -> Self {
         Self { buf: Vec::new() }
@@ -587,7 +585,6 @@ impl VecWriter {
     }
 }
 
-#[cfg(test)]
 impl Writer for VecWriter {
     fn write_unsigned(
         &mut self,
@@ -628,15 +625,17 @@ impl Writer for VecWriter {
 // C stream format, for GRAPH.RESTORE across engines
 // ---------------------------------------------------------------------------
 
-/// Writer for the payload of `GRAPH.RESTORE`, in the layout C's `SerializerIO_FromStream`
-/// writes: no type tags, every integer and double as 8 raw little-endian bytes, every
-/// buffer as an 8-byte length followed by its bytes (`src/serializers/serializer_io.c`,
-/// `Stream_Write*`). C's replica reads the payload of a `GRAPH.COPY` with its stream
-/// reader, which cannot skip a tag byte, so this is the contract between the engines.
+/// Writer for the layout C's `SerializerIO_FromStream` writes, which is the payload of a C master's
+/// `GRAPH.COPY`: no type tags, every integer and double as 8 raw little-endian bytes, every buffer
+/// as an 8-byte length followed by its bytes (`src/serializers/serializer_io.c`, `Stream_Write*`).
+/// Rust never sends this layout; the tests use it to write what a C master replicates, which
+/// [`StreamReader`] reads.
+#[cfg(test)]
 pub struct StreamWriter {
     buf: Vec<u8>,
 }
 
+#[cfg(test)]
 impl StreamWriter {
     pub const fn new() -> Self {
         Self { buf: Vec::new() }
@@ -647,6 +646,7 @@ impl StreamWriter {
     }
 }
 
+#[cfg(test)]
 impl Writer for StreamWriter {
     fn write_unsigned(
         &mut self,
@@ -679,7 +679,7 @@ impl Writer for StreamWriter {
     }
 }
 
-/// Reader for the layout [`StreamWriter`] writes, bounds-checked: a short or malformed
+/// Reader for the layout C's stream serializer writes (see [`StreamWriter`]), bounds-checked: a short or malformed
 /// payload is an error, never a panic or an allocation sized by garbage.
 pub struct StreamReader<'a> {
     data: &'a [u8],

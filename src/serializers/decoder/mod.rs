@@ -508,9 +508,9 @@ pub fn pipe_load_graph(
 
 /// Decode a graph from a byte buffer (for GRAPH.RESTORE on replicas).
 ///
-/// Reads C's stream layout, which `vec_save_graph` and C's `GRAPH.COPY` write. A payload in
-/// the tagged layout an earlier Rust wrote (a replication stream or AOF that predates this)
-/// is recognised and still read.
+/// Reads either layout a `GRAPH.RESTORE` payload comes in, told apart by its first bytes: the
+/// tagged one a Rust master writes (`vec_save_graph`), and the untagged one a C master's
+/// `GRAPH.COPY` writes, which has no type byte in front of a value.
 pub fn vec_load_graph(
     data: &[u8],
     cache_size: usize,
@@ -816,10 +816,10 @@ mod tests {
         assert!(StreamReader::new(&bytes).read_buffer().is_err());
     }
 
-    /// A payload written by an earlier Rust (tagged) is still read, so a replica upgraded
-    /// ahead of its master, or an AOF holding one, keeps loading.
+    /// A payload a Rust master writes (tagged) is told from one a C master writes (untagged),
+    /// including the C payload whose first byte is also zero.
     #[test]
-    fn the_tagged_layout_is_still_recognised() {
+    fn the_tagged_layout_is_told_from_the_stream_one() {
         let mut w = VecWriter::new();
         w.write_buffer(b"g\0");
         w.write_unsigned(7);
