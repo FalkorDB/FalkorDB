@@ -62,9 +62,11 @@ conjuncts are merged into one query on A's index, which has no `b` field → nul
 example : agree [0, 1] (.and [.cmp .eq (.prop 1) (.lit (.i 1)), .cmp .eq (.prop 2) (.lit (.i 2))])
     (node [0, 1] [(1, .i 1), (2, .i 2)]) = false := by decide
 
-/-- C6: multi-label OR: the `b` disjunct is a null child of the union and silently skipped. -/
+/-- C6 — FIXED by #4101. Multi-label OR: the `b` disjunct used to be a null child of the union
+on A's index and was silently skipped. `try_filter_pushdown` now refuses an OR whose disjuncts
+are served on different labels, so the Filter stays and the scan agrees. -/
 example : agree [0, 1] (.or [.cmp .eq (.prop 1) (.lit (.i 1)), .cmp .eq (.prop 2) (.lit (.i 9))])
-    (node [0, 1] [(1, .i 5), (2, .i 9)]) = false := by decide
+    (node [0, 1] [(1, .i 5), (2, .i 9)]) = true := by decide
 
 /-- C7 — FIXED by #3068. `n.a + 1 IN [2]` used to be pushed as `a IN [2]` (the IN path only
 asked that the left side *contain* a property). `bare_property_of` now requires `n.a` itself:
