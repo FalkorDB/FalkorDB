@@ -3,6 +3,7 @@
  * Licensed under the Server Side Public License v1 (SSPLv1).
  */
 
+#include <math.h>
 #include <limits.h>
 
 #include "RG.h"
