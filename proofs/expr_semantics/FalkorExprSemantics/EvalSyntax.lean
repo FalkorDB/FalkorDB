@@ -54,7 +54,8 @@ structure Ops (V : Type) where
 the fields `eval_node` and `VectorEval::eval` read: `call` is `func.func.call(rt, args)` with
 the runtime fixed, `validate` is `validate_args_type` (mod.rs), `structFn`/`structSlots`
 the positional struct-constructor form, `structMasked` (#3607) whether the rewrite appends
-a presence-mask child. Aggregations are not `func` nodes (see `E`). -/
+a presence-mask child, `udf` whether `fn_type` is `FnType::Udf`.
+Aggregations are not `func` nodes (see `E`). -/
 structure Fn (V : Type) where
   name : String
   write : Bool
@@ -64,6 +65,10 @@ structure Fn (V : Type) where
   structMasked : Bool := false
   validate : List V → Except String Unit
   call : List V → Except String V
+  udf : Bool := false
+
+/-- `GraphFn::is_deterministic` (functions/mod.rs): `!non_deterministic && !Udf`. -/
+def Fn.isDeterministic {V : Type} (f : Fn V) : Bool := !f.nonDeterministic && !f.udf
 
 /-- Expression trees (`ExprIR<Variable>`, parser/ast.rs). Every arm `eval_node` /
 `eval_compound` (eval.rs) treats specially that a list-comprehension body can reach

@@ -137,7 +137,7 @@ def evalRev (ev : Ev V) (c : Compound V) (env : Option (Nat → Option V)) :
     let r ← evalRev ev c env cs
     let v ← evalNode ev c env ch
     .ok (v :: r)
-/-- `Or` (eval.rs, `sc = true`) / `And` (:690-717, `sc = false`): children in order,
+/-- `eval_or` (eval.rs:556, `sc = true`) / `eval_and` (eval.rs:587, `sc = false`): children in order,
 the first `Bool(sc)` settles it (later children are not evaluated), `Null` is remembered,
 anything else is a type error. -/
 def andOrLoop (ev : Ev V) (c : Compound V) (env : Option (Nat → Option V)) (sc seenNull : Bool) :
@@ -149,7 +149,7 @@ def andOrLoop (ev : Ev V) (c : Compound V) (env : Option (Nat → Option V)) (sc
     | some (some b) => if b = sc then .ok (O.bool sc) else andOrLoop ev c env sc seenNull cs
     | some none => andOrLoop ev c env sc true cs
     | none => .error (boolMismatchMsg O v)
-/-- `Xor` (eval.rs): a `Null` child settles it as `Null`. -/
+/-- `eval_xor` (eval.rs:615): a `Null` child settles it as `Null`. -/
 def xorLoop (ev : Ev V) (c : Compound V) (env : Option (Nat → Option V)) (last : Option Bool) :
     List (E V) → Except String V
   | [] => .ok (O.bool (last.getD false))
