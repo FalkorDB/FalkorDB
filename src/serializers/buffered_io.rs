@@ -625,62 +625,11 @@ impl Writer for VecWriter {
 // C stream format, for GRAPH.RESTORE across engines
 // ---------------------------------------------------------------------------
 
-/// Writer for the layout C's `SerializerIO_FromStream` writes, which is the payload of a C master's
+/// Reader for the layout C's `SerializerIO_FromStream` writes, which is the payload of a C master's
 /// `GRAPH.COPY`: no type tags, every integer and double as 8 raw little-endian bytes, every buffer
 /// as an 8-byte length followed by its bytes (`src/serializers/serializer_io.c`, `Stream_Write*`).
-/// Rust never sends this layout; the tests use it to write what a C master replicates, which
-/// [`StreamReader`] reads.
-#[cfg(test)]
-pub struct StreamWriter {
-    buf: Vec<u8>,
-}
-
-#[cfg(test)]
-impl StreamWriter {
-    pub const fn new() -> Self {
-        Self { buf: Vec::new() }
-    }
-
-    pub fn into_vec(self) -> Vec<u8> {
-        self.buf
-    }
-}
-
-#[cfg(test)]
-impl Writer for StreamWriter {
-    fn write_unsigned(
-        &mut self,
-        val: u64,
-    ) {
-        self.buf.extend_from_slice(&val.to_le_bytes());
-    }
-
-    fn write_signed(
-        &mut self,
-        val: i64,
-    ) {
-        self.buf.extend_from_slice(&val.to_le_bytes());
-    }
-
-    fn write_double(
-        &mut self,
-        val: f64,
-    ) {
-        self.buf.extend_from_slice(&val.to_le_bytes());
-    }
-
-    fn write_buffer(
-        &mut self,
-        data: &[u8],
-    ) {
-        self.buf
-            .extend_from_slice(&(data.len() as u64).to_le_bytes());
-        self.buf.extend_from_slice(data);
-    }
-}
-
-/// Reader for the layout C's stream serializer writes (see [`StreamWriter`]), bounds-checked: a short or malformed
-/// payload is an error, never a panic or an allocation sized by garbage.
+/// Rust never writes this layout. Bounds-checked: a short or malformed payload is an error, never a
+/// panic or an allocation sized by garbage.
 pub struct StreamReader<'a> {
     data: &'a [u8],
     pos: usize,

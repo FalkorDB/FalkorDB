@@ -777,26 +777,19 @@ mod tests {
             "unexpected error: {err}"
         );
     }
-    /// C's stream layout, byte for byte as `Stream_Write*` in C's `serializer_io.c` writes it
-    /// (a captured `GRAPH.COPY` payload begins `11 00 00 00 00 00 00 00 "proto_copy283030\0"`):
-    /// no tags, 8 raw bytes per integer, a buffer as an 8-byte length then its bytes. A Rust
-    /// replica used to read the first byte as a tag and refuse every copy from C.
+    /// C's stream layout, byte for byte as `Stream_Write*` in C's `serializer_io.c` writes it:
+    /// no tags, 8 raw bytes per integer, a buffer as an 8-byte length then its bytes. The bytes
+    /// are the start of a payload captured from a C master's `GRAPH.COPY`: the destination's
+    /// name, then two counts. A Rust replica used to read the first byte as a tag and refuse
+    /// every copy from C.
     #[test]
-    fn the_stream_layout_is_what_c_writes_and_reads_back() {
-        use crate::serializers::buffered_io::StreamWriter;
+    fn the_stream_layout_is_what_c_writes() {
         use graph::graph::graphblas::serialization::Reader;
-        let mut w = StreamWriter::new();
-        w.write_buffer(b"proto_copy283030\0");
-        w.write_unsigned(2);
-        w.write_signed(-1);
-        w.write_double(1.5);
-        let bytes = w.into_vec();
-        let mut expected = 17u64.to_le_bytes().to_vec();
-        expected.extend_from_slice(b"proto_copy283030\0");
-        expected.extend_from_slice(&2u64.to_le_bytes());
-        expected.extend_from_slice(&(-1i64).to_le_bytes());
-        expected.extend_from_slice(&1.5f64.to_le_bytes());
-        assert_eq!(bytes, expected);
+        let mut bytes = vec![0x11, 0, 0, 0, 0, 0, 0, 0]; // length 17
+        bytes.extend_from_slice(b"proto_copy283030\0");
+        bytes.extend_from_slice(&[2, 0, 0, 0, 0, 0, 0, 0]); // 2 (unsigned)
+        bytes.extend_from_slice(&(-1i64).to_le_bytes()); // -1 (signed)
+        bytes.extend_from_slice(&1.5f64.to_le_bytes()); // 1.5 (double)
         assert!(!is_tagged_restore_payload(&bytes));
 
         let mut r = StreamReader::new(&bytes);
@@ -851,14 +844,12 @@ mod tests {
     /// huge one on a short payload is an error, not a request for that much memory.
     #[test]
     fn a_header_claiming_an_enormous_relationship_count_is_refused() {
-        use crate::serializers::buffered_io::StreamWriter;
-        let mut w = StreamWriter::new();
-        w.write_buffer(b"g\0");
-        for count in [1, 0, 0, 0, 0] {
-            w.write_unsigned(count);
+        // a name, five counts, then a relationship count and no flag after it
+        let mut bytes = 2u64.to_le_bytes().to_vec();
+        bytes.extend_from_slice(b"g\0");
+        for count in [1u64, 0, 0, 0, 0, u64::MAX] {
+            bytes.extend_from_slice(&count.to_le_bytes());
         }
-        w.write_unsigned(u64::MAX); // relationships, and no flag follows
-        let bytes = w.into_vec();
         let err = Header::decode(&mut StreamReader::new(&bytes))
             .err()
             .expect("a short payload cannot hold that many flags");
