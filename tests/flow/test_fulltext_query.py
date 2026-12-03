@@ -387,3 +387,17 @@ class testFulltextIndexQuery():
             CALL db.idx.fulltext.queryNodes(l, 'hello') YIELD node
             RETURN l, node.v""")
         self.env.assertEqual(result.result_set, [['L1', 'hello redis world']])
+
+    def test07_deleted_node_leaves_no_document(self):
+        # a node whose indexed attribute was removed before it was deleted:
+        # REMOVE republishes its document with no fields, so the delete must
+        # drop that document too, or a '*' query returns the deleted node
+        g = self.db.select_graph("fulltext_ghost")
+        g.query("CREATE FULLTEXT INDEX FOR (n:G) ON (n.name)")
+        wait_for_indices_to_sync(g)
+        g.query("CREATE (:G {name: 'x', age: 1}), (:G {name: 'y'})")
+        g.query("MATCH (n:G {name: 'x'}) REMOVE n.name")
+        g.query("MATCH (n:G) WHERE n.name IS NULL DELETE n")
+        res = g.query("CALL db.idx.fulltext.queryNodes('G', '*') YIELD node RETURN node.name")
+        self.env.assertEqual(res.result_set, [['y']])
+        g.delete()

@@ -2185,17 +2185,10 @@ impl Graph {
             let label = self.schema.labels[lid as usize].clone();
             for &id in ids {
                 // The node has to hold an attribute this label *indexes*, not
-                // merely some attribute.
-                //
-                // The point is symmetry with the remove side rather than a
-                // demonstrated leak. `delete_nodes` has always tested exactly
-                // this, so with the looser test here a node whose attributes
-                // are none of them indexed was added to the index and never
-                // matched by a removal. Whether RediSearch materializes a
-                // document for a node with no indexed field is not observable
-                // from outside the module — it is linked in, so `FT.INFO` is
-                // not reachable — so this makes the two predicates the same
-                // rather than fixing something measured.
+                // merely some attribute: a node with nothing to index gets no
+                // document. Removals (`delete_nodes`, `remove_nodes_labels`)
+                // tombstone under every RediSearch-indexed label regardless, so
+                // they reach any document that does exist.
                 if self
                     .attr_names(&self.node_attrs, id)
                     .any(|attr| self.node_indexer.has_redisearch_attr(&label, &attr))
@@ -2256,8 +2249,8 @@ impl Graph {
         for (&id, &label_id) in label_rows.iter().zip(label_cols.iter()) {
             by_label[label_id as usize].push(id);
 
-            // The same test as `set_node_labels_product` and `delete_nodes`: the
-            // node holds an attribute this label keeps in RediSearch.
+            // The same test as `set_node_labels_product`: the node holds an
+            // attribute this label keeps in RediSearch.
             let label = &self.schema.labels[label_id as usize];
             if self.node_indexer.has_redisearch_index(label)
                 && self
@@ -2393,13 +2386,12 @@ impl Graph {
             let lid = label_id as usize;
 
             let label = &self.schema.labels[lid];
+            // Under every label with a RediSearch index, whatever attributes the node
+            // holds now, as `remove_nodes_labels` does: a document can outlive its last
+            // indexed attribute (`REMOVE n.name` republishes it with no fields), and
+            // one left behind is a deleted node that `queryNodes(label, '*')` returns.
             if self.node_indexer.has_redisearch_index(label) {
-                for attr in self.attr_names(&self.node_attrs, node_id) {
-                    if self.node_indexer.has_redisearch_attr(label, &attr) {
-                        remove_docs.entry(label_id).or_default().insert(node_id);
-                        break;
-                    }
-                }
+                remove_docs.entry(label_id).or_default().insert(node_id);
             }
 
             self.labels_matices[lid].remove(node_id, node_id);
