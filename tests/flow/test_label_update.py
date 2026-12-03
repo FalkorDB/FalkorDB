@@ -241,6 +241,13 @@ class testLabelUpdate():
             self.env.assertEqual(len(res.result_set), 1, message=q)
             self.env.assertContains("A", res.result_set[0][0], message=q)
 
+        # SET n:A after the REMOVE gives the node the label again
+        self.query_master_and_wait("MATCH (n) DETACH DELETE n")
+        self.query_master_and_wait("CREATE (:A)-[:R]->(:B)")
+        q = "MATCH (a:A) REMOVE a:A SET a:A WITH a MERGE (a:A)-[:R]->(b) RETURN labels(a)"
+        res = self.query_master_and_wait(q)
+        self.env.assertEqual(res.result_set, [[["A"]]], message=q)
+
         # a variable that really lost the label still cannot redeclare it
         self.query_master_and_wait("MATCH (n) DETACH DELETE n")
         self.query_master_and_wait("CREATE (:A)-[:R]->(:B)")
@@ -252,6 +259,20 @@ class testLabelUpdate():
             self.env.assertContains("can't be redeclared", str(e), message=q)
 
         self.env.assertTrue(graph_eq(self.master_graph, self.replica_graph))
+
+    def test_comprehension_does_not_restore_removed_label(self):
+        # A pattern comprehension may not match, so it is not a guarantee that
+        # the variable holds the label again: the WITH still drops the removed
+        # label and a MERGE that writes it is a redeclaration.
+        self.query_master_and_wait("MATCH (n) DETACH DELETE n")
+        self.query_master_and_wait("CREATE (:A)-[:R]->(:B)")
+        q = ("MATCH (a:A) CALL { WITH a REMOVE a:A RETURN 0 AS x UNION ALL WITH a RETURN 1 AS x } "
+             "WITH a, [(a:A)-[:Missing]->(x) | x] AS xs MERGE (a:A)-[:R]->(c) RETURN labels(a)")
+        try:
+            self.query_master_and_wait(q)
+            self.env.assertTrue(False, message=q)
+        except ResponseError as e:
+            self.env.assertContains("can't be redeclared", str(e), message=q)
 
     def test_match_after_union_branch_removes_label(self):
         # A label a CALL {} UNION branch removed is gone for the clauses after

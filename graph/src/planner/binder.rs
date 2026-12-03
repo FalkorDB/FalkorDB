@@ -224,6 +224,12 @@ pub(crate) fn removed_node_labels(item: &QueryExpr<Variable>) -> Option<Vec<ArcS
     }
 }
 
+/// `node_labels` and `reasserted_labels`, as saved around a clause-local binding.
+type LabelSnapshot = (
+    HashMap<VarKey, OrderSet<ArcStr>>,
+    HashMap<VarKey, OrderSet<ArcStr>>,
+);
+
 impl Binder {
     /// Binds a raw query IR, resolving all variable references.
     ///
@@ -301,6 +307,22 @@ impl Binder {
             // avoid overwriting inner labels with colliding outer scope IDs.
             _ => {}
         }
+    }
+
+    /// A REMOVE (or a UNION branch's) stripped `labels`: no variable holds them
+    /// any more, whatever a clause wrote earlier.
+    fn record_removed_labels(
+        &mut self,
+        labels: Vec<ArcStr>,
+    ) {
+        for held in self.reasserted_labels.values_mut() {
+            *held = held
+                .iter()
+                .filter(|l| !labels.contains(*l))
+                .cloned()
+                .collect();
+        }
+        self.removed_labels.extend(labels);
     }
 
     /// `node_labels` without the labels a REMOVE stripped.
@@ -534,11 +556,7 @@ impl Binder {
                 // Labels appearing in an OPTIONAL MATCH constrain the alias
                 // only within the optional clause; they must not leak into
                 // the global accumulation and tighten earlier mandatory scans.
-                let saved_labels = if optional {
-                    Some(self.node_labels.clone())
-                } else {
-                    None
-                };
+                let saved_labels = optional.then(|| self.label_snapshot());
                 for rel in pattern.relationships() {
                     if let Some(name) = rel.alias.name()
                         && let Some(var) = self.current_env().get(name)
@@ -552,7 +570,7 @@ impl Binder {
                 }
                 let pattern_result = self.bind_graph(&pattern, false, true);
                 if let Some(saved) = saved_labels {
-                    self.node_labels = saved;
+                    self.restore_labels(saved);
                 }
                 let mut bound_pattern = pattern_result?;
                 // A MATCH after `REMOVE n:L` matches the node as it is now:
@@ -702,7 +720,21 @@ impl Binder {
                 }
                 Ok(QueryIR::Delete { exprs, detach })
             }
-            QueryIR::Set(items) => Ok(QueryIR::Set(self.bind_set_items(items)?)),
+            QueryIR::Set(items) => {
+                let items = self.bind_set_items(items)?;
+                // `SET n:L` after a `REMOVE n:L` gives the node `L` again.
+                for item in &items {
+                    if let SetItem::Label { var, labels } = item {
+                        for l in labels.iter().filter(|l| self.removed_labels.contains(*l)) {
+                            self.reasserted_labels
+                                .entry(var.key())
+                                .or_default()
+                                .insert(l.clone());
+                        }
+                    }
+                }
+                Ok(QueryIR::Set(items))
+            }
             QueryIR::Remove(items) => {
                 let items = items
                     .iter()
@@ -710,14 +742,7 @@ impl Binder {
                     .collect::<Result<Vec<_>, _>>()?;
                 for item in &items {
                     if let Some(labels) = removed_node_labels(item) {
-                        for held in self.reasserted_labels.values_mut() {
-                            *held = held
-                                .iter()
-                                .filter(|l| !labels.contains(*l))
-                                .cloned()
-                                .collect();
-                        }
-                        self.removed_labels.extend(labels);
+                        self.record_removed_labels(labels);
                     }
                 }
                 Ok(QueryIR::Remove(items))
@@ -1226,9 +1251,7 @@ impl Binder {
                     merge_scope_vars(&mut self.retired_scope_vars, branch_scope_vars);
                     // A label a branch removed is gone for the clauses after the
                     // whole UNION, whichever branch ran.
-                    for label in binder.removed_labels.iter() {
-                        self.removed_labels.insert(label.clone());
-                    }
+                    self.record_removed_labels(binder.removed_labels.iter().cloned().collect());
                     // Capture the binder's final env (RETURN-projected vars)
                     last_binder_env = Some(binder.current_env().clone());
                     bound_branches.push(bound);
@@ -1921,7 +1944,7 @@ impl Binder {
         keep_new: bool,
         bind: impl FnOnce(&mut Self) -> T,
     ) -> T {
-        let mut saved = self.node_labels.clone();
+        let (mut saved, mut saved_reasserted) = self.label_snapshot();
         let in_scope: HashSet<VarKey> = self.current_env().values().map(Variable::key).collect();
         let result = bind(self);
         if keep_new {
@@ -1930,9 +1953,27 @@ impl Binder {
                     saved.entry(key).or_insert(labels);
                 }
             }
+            for (key, labels) in self.reasserted_labels.drain() {
+                if !in_scope.contains(&key) {
+                    saved_reasserted.entry(key).or_insert(labels);
+                }
+            }
         }
-        self.node_labels = saved;
+        self.restore_labels((saved, saved_reasserted));
         result
+    }
+
+    /// The label facts a clause-local binding must not leave behind.
+    fn label_snapshot(&self) -> LabelSnapshot {
+        (self.node_labels.clone(), self.reasserted_labels.clone())
+    }
+
+    fn restore_labels(
+        &mut self,
+        (node_labels, reasserted_labels): LabelSnapshot,
+    ) {
+        self.node_labels = node_labels;
+        self.reasserted_labels = reasserted_labels;
     }
 
     fn bind_graph_create(
@@ -2480,9 +2521,9 @@ impl Binder {
                         // Save node_labels so labels from pattern predicates
                         // (e.g. in WHERE clause OR branches) don't leak into
                         // the outer MATCH pattern's label accumulation.
-                        let saved_labels = self.node_labels.clone();
+                        let saved_labels = self.label_snapshot();
                         let result = self.bind_graph(&pattern, false, true);
-                        self.node_labels = saved_labels;
+                        self.restore_labels(saved_labels);
 
                         // Remove pattern-local aliases so they don't leak into
                         // the outer scope.  Unnamed variables stay, since their

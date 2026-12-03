@@ -123,14 +123,14 @@ The project has no Lake dependencies.
 
 ## Coverage
 
-`COVERAGE.tsv` has 67 rows:
+`COVERAGE.tsv` has 70 rows:
 
 | Bucket | Rows |
 |---|---|
-| PROVEN | 60 |
-| NOT COVERED | 7 |
+| PROVEN | 57 |
+| NOT COVERED | 13 |
 
-The 7 NOT COVERED rows are `binder.rs` functions #3450 changed or added after the `RemoveLabels` model (`carry_node_labels`, `update_all_node_labels`, `bind_ir`, `bind_graph`, `held_node_labels`, `note_reasserted_labels`, `written_labels`): a label a variable regains after a `REMOVE` is held by it, and a MATCH after a `REMOVE` drops the removed labels like a MERGE. Every other function in `binder.rs` is PROVEN. "PROVEN" here means the function's model has theorems stating what it does; for the functions involved in the bugs above, those theorems include the counterexamples.
+The 13 NOT COVERED rows are `binder.rs` functions #3450 changed or added after the `RemoveLabels` model (`carry_node_labels`, `update_all_node_labels`, `bind_ir`, `bind_graph`, `bind_call_body`, `bind_expr_node`, `with_node_labels_rolled_back`, `held_node_labels`, `note_reasserted_labels`, `written_labels`, `record_removed_labels`, `label_snapshot`, `restore_labels`): a label a variable regains after a `REMOVE` is held by it, and a MATCH after a `REMOVE` drops the removed labels like a MERGE. Every other function in `binder.rs` is PROVEN. "PROVEN" here means the function's model has theorems stating what it does; for the functions involved in the bugs above, those theorems include the counterexamples.
 
 ## Spec vs C disagreements (not Rust-vs-C bugs)
 
