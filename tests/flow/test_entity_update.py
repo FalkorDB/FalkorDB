@@ -784,6 +784,9 @@ class testEntityUpdate():
         self.env.assertEqual(res.properties_set, 3)
         res = self.graph.query("MATCH (n:T) RETURN count(n) , sum(CASE WHEN n.v <> n.v THEN 1 ELSE 0 END)")
         self.env.assertEqual(res.result_set[0], [3, 3])
+        # the stored value is NaN: it prints as 'nan' and is the only value unequal to itself
+        res = self.graph.query("MATCH (n:T) RETURN toString(n.v)")
+        self.env.assertEqual([r[0] for r in res.result_set], ['nan'] * 3)
 
         # NaN over NaN is not a change
         res = self.graph.query("MATCH (n:T) SET n.v = sqrt(-1)")
@@ -981,6 +984,6 @@ class testEntityUpdateReplication():
         self.env.assertEqual(res.properties_set, 1)
 
         self.master.wait(1, 0)
-        q = "MATCH (n:T) RETURN n.v <> n.v"
-        self.env.assertEqual(self.master_graph.query(q).result_set[0][0], True)
-        self.env.assertEqual(self.replica_graph.ro_query(q).result_set[0][0], True)
+        q = "MATCH (n:T) RETURN n.v <> n.v, toString(n.v)"
+        self.env.assertEqual(self.master_graph.query(q).result_set[0], [True, 'nan'])
+        self.env.assertEqual(self.replica_graph.ro_query(q).result_set[0], [True, 'nan'])
