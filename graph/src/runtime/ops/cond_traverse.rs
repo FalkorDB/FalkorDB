@@ -28,6 +28,7 @@
 //!   (replicating the parent columns once per result via `gather` instead of
 //!   cloning the parent env per result).
 
+use arcstr::ArcStr;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
@@ -150,10 +151,14 @@ struct CtState {
     chain_dst_label_ids: Vec<Vec<LabelId>>,
 }
 
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent plan flags, read in the per-row loop"
+)]
 pub struct CondTraverseOp<'a> {
     pub(crate) runtime: &'a Runtime<'a>,
     pub(crate) child: Box<BatchOp<'a>>,
-    relationship_pattern: &'a QueryRelationship<Arc<String>, Arc<String>, Variable>,
+    relationship_pattern: &'a QueryRelationship<ArcStr, ArcStr, Variable>,
     /// Holds the parent batch being expanded and the per-row edge results, and
     /// performs the shared pack-and-gather emit for the per-row fallback path.
     /// Each pushed result is a `(from, to, edge)` triple already mapped onto the
@@ -183,7 +188,7 @@ pub struct CondTraverseOp<'a> {
     /// to chain after this CT in the F·A path. Empty for single-hop. Each
     /// hop's `from` is the previous hop's `to` (anonymous & unreferenced);
     /// only the final hop's `to` alias is bound on the output env.
-    chain: &'a [Arc<QueryRelationship<Arc<String>, Arc<String>, Variable>>],
+    chain: &'a [Arc<QueryRelationship<ArcStr, ArcStr, Variable>>],
     /// OPTIONAL MATCH semantics (fused from an `Optional` wrapper): input rows
     /// producing no expansion are emitted once with the edge and destination
     /// aliases bound to NULL instead of being dropped.
@@ -287,7 +292,7 @@ struct PairIters<I> {
 /// clones: shared handles, no data copied.
 fn relationship_tensors(
     g: &crate::graph::graph::Graph,
-    types: &[Arc<String>],
+    types: &[ArcStr],
 ) -> Option<Vec<Tensor>> {
     let tensors: Vec<Tensor> = types
         .iter()
@@ -301,22 +306,23 @@ fn relationship_tensors(
 /// pattern; `None` when the type does not exist.
 fn build_unrestricted_iter(
     g: &crate::graph::graph::Graph,
-    types: &[Arc<String>],
+    types: &[ArcStr],
 ) -> Option<Iter> {
     debug_assert!(types.len() <= 1, "several types stream through UnionIter");
-    match types.first() {
-        None => Some(g.adjacency_matrix().iter(0, u64::MAX)),
-        Some(t) => g
-            .get_relationship_matrix(t)
-            .map(|t| t.structural_iter(0, u64::MAX)),
-    }
+    types.first().map_or_else(
+        || Some(g.adjacency_matrix().iter(0, u64::MAX)),
+        |t| {
+            g.get_relationship_matrix(t)
+                .map(|t| t.structural_iter(0, u64::MAX))
+        },
+    )
 }
 
 /// Stream the union of several types' pair matrices without materializing
 /// it; `None` when none of the types exist.
 fn build_union_iter(
     g: &crate::graph::graph::Graph,
-    types: &[Arc<String>],
+    types: &[ArcStr],
 ) -> Option<UnionIter> {
     let iters = relationship_tensors(g, types)?
         .iter()
@@ -336,22 +342,23 @@ fn empty_edge_iter() -> Iter {
 /// operator, unlike the per-row full scan this replaces.
 fn build_transposed_iter(
     g: &crate::graph::graph::Graph,
-    types: &[Arc<String>],
+    types: &[ArcStr],
 ) -> Option<Iter> {
     debug_assert!(types.len() <= 1, "several types stream through UnionIter");
-    match types.first() {
-        None => Some(g.adjacency_matrix().transpose().iter(0, u64::MAX)),
-        Some(t) => g
-            .get_relationship_matrix(t)
-            .map(|t| t.matrix_t().iter(0, u64::MAX)),
-    }
+    types.first().map_or_else(
+        || Some(g.adjacency_matrix().transpose().iter(0, u64::MAX)),
+        |t| {
+            g.get_relationship_matrix(t)
+                .map(|t| t.matrix_t().iter(0, u64::MAX))
+        },
+    )
 }
 
 /// The transposed counterpart of `build_union_iter`: every type's
 /// incrementally maintained transpose, merged the same way.
 fn build_transposed_union_iter(
     g: &crate::graph::graph::Graph,
-    types: &[Arc<String>],
+    types: &[ArcStr],
 ) -> Option<UnionIter> {
     let iters = relationship_tensors(g, types)?
         .iter()
@@ -361,15 +368,19 @@ fn build_transposed_union_iter(
 }
 
 impl<'a> CondTraverseOp<'a> {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        clippy::fn_params_excessive_bools,
+        reason = "built once from the plan node; mirrors its fields"
+    )]
     pub fn new(
         runtime: &'a Runtime<'a>,
         child: Box<BatchOp<'a>>,
-        relationship_pattern: &'a QueryRelationship<Arc<String>, Arc<String>, Variable>,
+        relationship_pattern: &'a QueryRelationship<ArcStr, ArcStr, Variable>,
         emit_relationship: bool,
         sibling_edges: &'a [u32],
         transposed: bool,
-        chain: &'a [Arc<QueryRelationship<Arc<String>, Arc<String>, Variable>>],
+        chain: &'a [Arc<QueryRelationship<ArcStr, ArcStr, Variable>>],
         optional: bool,
         bind_relationship: bool,
         idx: NodeIdx<Dyn<IR>>,
@@ -388,12 +399,7 @@ impl<'a> CondTraverseOp<'a> {
         // intermediate is a user-named variable it may be referenced by
         // downstream operators (e.g. ExpandInto), so collapsing rows
         // with different intermediate values would lose valid results.
-        let intermediate_is_anon = rp
-            .from
-            .alias
-            .name
-            .as_ref()
-            .is_some_and(|n| n.starts_with("_anon"));
+        let intermediate_is_anon = rp.from.alias.is_unnamed();
         let (bidir_dedup, dedup_source_alias) =
             if !emit_relationship && rp.bidirectional && intermediate_is_anon {
                 if let BatchOp::CondTraverse(ref child_ct) = *child {
@@ -479,7 +485,7 @@ impl<'a> CondTraverseOp<'a> {
     /// the subtree has executed.
     fn build_state(
         runtime: &Runtime,
-        rp: &QueryRelationship<Arc<String>, Arc<String>, Variable>,
+        rp: &QueryRelationship<ArcStr, ArcStr, Variable>,
         transposed: bool,
     ) -> CtState {
         let g = runtime.graph();
@@ -899,7 +905,7 @@ impl<'a> CondTraverseOp<'a> {
     #[allow(clippy::too_many_arguments)]
     fn expand_row(
         runtime: &Runtime,
-        rp: &QueryRelationship<Arc<String>, Arc<String>, Variable>,
+        rp: &QueryRelationship<ArcStr, ArcStr, Variable>,
         emit_relationship: bool,
         sibling_edges: &[u32],
         transposed: bool,
@@ -909,7 +915,7 @@ impl<'a> CondTraverseOp<'a> {
         batch: &Batch<'a>,
         row_idx: usize,
         out: &mut Vec<(NodeId, NodeId, RelationshipId)>,
-    ) -> Result<(), String> {
+    ) {
         let env = BatchRow::new(batch, row_idx);
 
         let from_id = env.value_at(rp.from.alias.id).and_then(|v| match v {
@@ -917,14 +923,14 @@ impl<'a> CondTraverseOp<'a> {
             _ => None,
         });
         if from_id.is_none() && batch.is_bound_at(rp.from.alias.id, row_idx) {
-            return Ok(());
+            return;
         }
         let to_id = env.value_at(rp.to.alias.id).and_then(|v| match v {
             Value::Node(id) => Some(id),
             _ => None,
         });
         if to_id.is_none() && batch.is_bound_at(rp.to.alias.id, row_idx) {
-            return Ok(());
+            return;
         }
 
         let g = runtime.graph();
@@ -944,7 +950,7 @@ impl<'a> CondTraverseOp<'a> {
         }
         let state = state_ref.as_mut().unwrap();
         if state.no_match {
-            return Ok(());
+            return;
         }
         let g = runtime.graph();
 
@@ -1108,8 +1114,6 @@ impl<'a> CondTraverseOp<'a> {
         }
 
         drop(g);
-
-        Ok(())
     }
 
     /// `expand_row`'s expansion for a multi-type pattern: the single-type
@@ -1121,7 +1125,7 @@ impl<'a> CondTraverseOp<'a> {
     fn expand_union_row(
         state: &mut CtState,
         g: &crate::graph::graph::Graph,
-        rp: &QueryRelationship<Arc<String>, Arc<String>, Variable>,
+        rp: &QueryRelationship<ArcStr, ArcStr, Variable>,
         transposed: bool,
         (from_id, to_id): (Option<NodeId>, Option<NodeId>),
         (fwd_src_id, fwd_dst_id): (Option<NodeId>, Option<NodeId>),
@@ -1238,7 +1242,7 @@ impl<'a> CondTraverseOp<'a> {
         from_id: Option<crate::graph::graph::NodeId>,
         to_id: Option<crate::graph::graph::NodeId>,
         g: &crate::graph::graph::Graph,
-        rp: &QueryRelationship<Arc<String>, Arc<String>, Variable>,
+        rp: &QueryRelationship<ArcStr, ArcStr, Variable>,
         batch: &Batch<'a>,
         row_idx: usize,
         out: &mut Vec<(NodeId, NodeId, RelationshipId)>,
@@ -1342,13 +1346,16 @@ impl<'a> CondTraverseOp<'a> {
     /// Alias id of the endpoint this traverse introduces (respecting
     /// transposition and any fused chain).
     fn out_alias_id(&self) -> u32 {
-        if let Some(last_hop) = self.chain.last() {
-            last_hop.to.alias.id
-        } else if self.transposed {
-            self.relationship_pattern.from.alias.id
-        } else {
-            self.relationship_pattern.to.alias.id
-        }
+        self.chain.last().map_or_else(
+            || {
+                if self.transposed {
+                    self.relationship_pattern.from.alias.id
+                } else {
+                    self.relationship_pattern.to.alias.id
+                }
+            },
+            |last_hop| last_hop.to.alias.id,
+        )
     }
 
     /// OPTIONAL MATCH fallback: gather the unexpanded input rows and bind the
@@ -1429,7 +1436,7 @@ impl<'a> Iterator for CondTraverseOp<'a> {
                     batch,
                     row_idx,
                     &mut expanded,
-                )?;
+                );
                 if expanded.is_empty() {
                     // Optional traverse: remember the unexpanded row so it can
                     // be null-padded once the seeded batch is exhausted.

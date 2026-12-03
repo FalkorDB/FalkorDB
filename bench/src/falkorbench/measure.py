@@ -1,7 +1,8 @@
 """The full-set measurement loop.
 
 For each query: warm it up (plan cache), snapshot jemalloc, run
-`redis-benchmark -c 1 -n N` inside a counter window, snapshot jemalloc again.
+`redis-benchmark -c <clients> -n N` (`-c` from the row, 1 unless it sets
+`clients`) inside a counter window, snapshot jemalloc again.
 
 `redis-benchmark` is the load generator and stays one — see `counters` for why
 the thing inside the window has to be an external C process. That does mean the
@@ -11,6 +12,7 @@ distribution; it is a coarse outlier net, never the gate. See bench/README.md.
 
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 import sys
@@ -22,6 +24,7 @@ from redis.exceptions import ResponseError
 
 from falkorbench import client as client_mod
 from falkorbench.counters import Backend
+from falkorbench.counters import MeasuredRunFailed
 from falkorbench.metrics import Row
 from falkorbench.metrics import read_rows
 from falkorbench.metrics import write_rows
@@ -141,7 +144,10 @@ def measure_queries(
     for query in queries:
         n = query.reps if query.reps is not None else default_reps
         try:
-            bench.run(query.cypher, write=query.write)  # warmup / plan cache
+            if query.raw:
+                bench.raw(*query.argv(bench.graph_name))  # warmup
+            else:
+                bench.run(query.cypher, write=query.write)  # warmup / plan cache
         except ResponseError as e:
             first = str(e).splitlines()[0][:100]
             if c_compat:
@@ -158,17 +164,26 @@ def measure_queries(
             "-p",
             str(bench.server.port),
             "-c",
-            "1",
+            str(query.clients),
             "-n",
             str(n),
-            query.command,
-            bench.graph_name,
-            query.cypher,
+            *query.argv(bench.graph_name),
         ]
         # Memory snapshots sit outside the counter window so the MALLOC-STATS
         # call's own work does not land in the instruction counts.
         alloc0, dealloc0 = bench.jemalloc_totals()
-        reading = backend.run_and_count(pid, cmd)
+        try:
+            reading = backend.run_and_count(pid, cmd)
+        except MeasuredRunFailed as e:
+            # The warmup answered but the measured run did not finish: never a row
+            # (its counters cover a run cut short). Like a warmup error, it is a
+            # failure, except on the C engine, where the row is skipped.
+            if c_compat:
+                echo(f"{query.name:<20} SKIPPED (C, measured run: {e})")
+            else:
+                echo(f"{query.name:<20} FAILED (measured run: {e})")
+                failures.append((query.name, f"measured run: {e}"))
+            continue
         alloc1, dealloc1 = bench.jemalloc_totals()
 
         row = Row.fromkeys(CSV_FIELDS[1:], None)
@@ -180,8 +195,11 @@ def measure_queries(
                 k: _adjust(v, cal.event_rates.get(k, 0.0), reading.elapsed, n) or 0.0
                 for k, v in reading.events.items()
             }
-            row["branches"] = adj.get("INST_BRANCH")
-            row["br_miss"] = adj.get("BRANCH_MISPRED_NONSPEC")
+            # pmc_tool (macOS) names events by their Apple PMU names; the perf
+            # backend (Linux) already names them by column (counters.PERF_EVENTS).
+            row["branches"] = adj.get("INST_BRANCH", adj.get("branches"))
+            row["br_miss"] = adj.get("BRANCH_MISPRED_NONSPEC", adj.get("br_miss"))
+            row["l2_miss"] = adj.get("l2_miss")
             l1_ld = adj.get("L1D_CACHE_MISS_LD")
             l1_st = adj.get("L1D_CACHE_MISS_ST")
             if l1_ld is not None and l1_st is not None:
@@ -224,7 +242,10 @@ def run_once(
     fails = 0
     for query in queries:
         try:
-            bench.run(query.cypher, write=query.write)
+            if query.raw:
+                bench.raw(*query.argv(bench.graph_name))
+            else:
+                bench.run(query.cypher, write=query.write)
         except ResponseError as e:
             echo(f"FAIL {query.name}: {str(e).splitlines()[0][:120]}")
             fails += 1
@@ -249,6 +270,11 @@ def run_once(
 
     echo(f"once-mode done, {fails} failures")
     return fails
+
+
+def write_failures(path: Path, failures: Sequence[tuple[str, str]]) -> None:
+    """{query: why} for the queries that did not answer (`bench measure --failed-out`)."""
+    path.write_text(json.dumps(dict(failures), indent=2, sort_keys=True) + "\n")
 
 
 def merge_into_csv(out: Path, rows: dict[str, Row]) -> None:

@@ -22,43 +22,36 @@
 //!
 //! [`emit_relationship`]: super::super::IR::CondTraverse
 
-use orx_tree::{Bfs, DynTree, NodeRef};
-
 use super::super::IR;
-use super::references::ir_references_variable;
+use orx_tree::NodeRef;
 
-pub(super) fn reduce_bound_edge(plan: &mut DynTree<IR>) {
-    let indices: Vec<_> = plan.root().indices::<Bfs>().collect();
-    for idx in indices {
-        let (alias_id, alias_scope_id) = match plan.node(idx).data() {
-            // A fused chain binds no edge at all, so there is nothing to
-            // reduce; `chain` non-empty already suppresses the lookup.
-            IR::CondTraverse {
-                bind_relationship: true,
-                relationship,
-                chain,
-                ..
-            } if chain.is_empty() => (relationship.alias.id, relationship.alias.scope_id),
-            _ => continue,
-        };
+use super::Optimizer;
 
-        // Walk ancestors to check if the edge alias is referenced.
-        let mut referenced = false;
-        let mut cur = idx;
-        while let Some(parent) = plan.node(cur).parent() {
-            if ir_references_variable(parent.data(), alias_id, alias_scope_id) {
-                referenced = true;
-                break;
-            }
-            cur = parent.idx();
-        }
-
-        if !referenced
-            && let IR::CondTraverse {
+impl Optimizer {
+    pub(super) fn reduce_bound_edge(&mut self) {
+        let mut unread = Vec::new();
+        self.unread_by_ancestors(
+            self.plan.root().idx(),
+            &|ir| match ir {
+                // A fused chain binds no edge at all, so there is nothing to
+                // reduce; `chain` non-empty already suppresses the lookup.
+                IR::CondTraverse {
+                    bind_relationship: true,
+                    relationship,
+                    chain,
+                    ..
+                } if chain.is_empty() => Some(relationship.alias.key()),
+                _ => None,
+            },
+            &mut unread,
+        );
+        for idx in unread {
+            if let IR::CondTraverse {
                 bind_relationship, ..
-            } = plan.node_mut(idx).data_mut()
-        {
-            *bind_relationship = false;
+            } = self.plan.node_mut(idx).data_mut()
+            {
+                *bind_relationship = false;
+            }
         }
     }
 }
@@ -67,9 +60,7 @@ pub(super) fn reduce_bound_edge(plan: &mut DynTree<IR>) {
 mod tests {
     use orx_tree::{Bfs, DynTree, NodeRef};
 
-    use super::super::fuse_optional_traverse::fuse_optional_traverse;
-    use super::super::reduce_expand_into::reduce_expand_into;
-    use super::reduce_bound_edge;
+    use super::super::Optimizer;
     use crate::parser::cypher::Parser;
     use crate::planner::{IR, Planner, binder::Binder};
     use crate::runtime::functions::init_functions;
@@ -87,12 +78,11 @@ mod tests {
         parser.parse_parameters().expect("parse parameters");
         let raw = parser.parse().expect("parse");
         let (ir, scope_vars) = Binder::default().bind(raw).expect("bind");
-        let mut plan = Planner::new(scope_vars).plan(ir);
-
-        reduce_expand_into(&mut plan);
-        fuse_optional_traverse(&mut plan);
-        reduce_bound_edge(&mut plan);
-        plan
+        let mut optimizer = Optimizer::new(Planner::new(scope_vars).plan(ir));
+        optimizer.reduce_expand_into();
+        optimizer.fuse_optional_traverse();
+        optimizer.reduce_bound_edge();
+        optimizer.plan
     }
 
     fn bound_edges(plan: &DynTree<IR>) -> Vec<bool> {

@@ -15,6 +15,8 @@
 //! coercion inherits RediSearch's precision limit for integer magnitudes
 //! `>= 2^53`; it is documented here and a wider key is a future refinement.
 
+use arcstr::ArcStr;
+
 use crate::runtime::value::Value;
 
 /// IEEE-754 sign bit of an `f64`.
@@ -40,6 +42,92 @@ pub fn encode_numeric(value: &Value) -> Option<u64> {
     (!x.is_nan()).then(|| encode_f64(x))
 }
 
+/// Which tree of a column a key lives in: the kind of value it indexes, and whether it came from a
+/// scalar or from the elements of a list.
+///
+/// A column keeps **scalar** values and the elements of **list** values apart. One tree for both
+/// would give a node with `v = [1, 2]` the key for `1`, so `WHERE n.v = 1`, which is false in
+/// Cypher, would match it, and `Equal` has no post-filter to catch that (its plan is a bare
+/// `Node By Index Scan`). RediSearch keeps the same separation with its `numeric:arr` and
+/// `string:arr` sub-fields; this is the native equivalent.
+///
+/// A Cypher property is not typed, so one Range column holds whatever the entities put in it:
+/// numbers ([`Scalar`](Self::Scalar), [`Array`](Self::Array)), strings ([`Tag`](Self::Tag),
+/// [`TagArray`](Self::TagArray)) and points ([`Geo`](Self::Geo)), each in the tree that can order
+/// it: a number or a point keyed by its `u64` encoding, a string by itself
+/// ([`ColumnKey`]).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub enum KeyKind {
+    /// A numeric scalar value: at most one key per entity, its [`encode_numeric`] image.
+    Scalar,
+    /// The numeric elements of a list value: one key per element, read only by `value IN n.prop`.
+    Array,
+    /// A string scalar value: the string itself, in a string-keyed tree.
+    Tag,
+    /// The string elements of a list value: one key per distinct element.
+    TagArray,
+    /// A point value: its Morton code on the geo grid.
+    Geo,
+}
+
+/// The key a value takes in one tree: a number's encoding, or a string itself.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ColumnKey {
+    /// The key of a [`Scalar`](KeyKind::Scalar) or [`Array`](KeyKind::Array) tuple.
+    Encoded(u64),
+    /// The key of a [`Tag`](KeyKind::Tag) or [`TagArray`](KeyKind::TagArray) tuple.
+    Tag(ArcStr),
+}
+
+impl KeyKind {
+    /// Every kind, in order.
+    pub const ALL: [Self; 5] = [
+        Self::Scalar,
+        Self::Array,
+        Self::Tag,
+        Self::TagArray,
+        Self::Geo,
+    ];
+
+    /// The numeric kinds, the trees [`for_each_stored_key`] fills.
+    pub const NUMERIC: [Self; 2] = [Self::Scalar, Self::Array];
+}
+
+/// Call `emit` with each key a **stored** value contributes, and the kind of key it is.
+///
+/// A scalar contributes at most one key, of [`KeyKind::Scalar`]. A list contributes one key per
+/// element that [`encode_numeric`] accepts, of [`KeyKind::Array`], so `1 IN n.samples` is an
+/// ordinary point lookup. Elements it rejects (strings, temporals, `NaN`, nested lists) are
+/// skipped one by one rather than rejecting the list; Cypher's `IN` does not look inside a nested
+/// list, so neither does this.
+///
+/// Not deduplicated: `[1, 1.0, 2]` emits the key for `1` twice. Every consumer treats `(key, doc)`
+/// as a set member (a batch sorts and dedups, and a unit of work's staged writes collapse to the
+/// last change per tuple), so a duplicate costs one extra entry and is never stored twice. A
+/// callback rather than a buffer because the write path calls this once per written value, and a
+/// buffer per call would allocate on every write.
+///
+/// Deliberately separate from [`encode_numeric`], which answers a different question: the key of
+/// a **query** value. A query value is a single scalar; one that is a list is declined rather than
+/// expanded, because `n.v = [1, 2]` asks about the list itself.
+pub fn for_each_stored_key(
+    value: &Value,
+    mut emit: impl FnMut(KeyKind, u64),
+) {
+    match value {
+        Value::List(items) => {
+            for key in items.iter().filter_map(encode_numeric) {
+                emit(KeyKind::Array, key);
+            }
+        }
+        _ => {
+            if let Some(key) = encode_numeric(value) {
+                emit(KeyKind::Scalar, key);
+            }
+        }
+    }
+}
+
 /// Monotone total order over non-`NaN` `f64`, as a `u64`: for non-`NaN` `a`, `b`,
 /// `a < b`  ⇔  `encode_f64(a) < encode_f64(b)`.
 ///
@@ -58,7 +146,7 @@ pub fn encode_f64(x: f64) -> u64 {
 /// round-trip: it was normalized to `+0.0` on encode.
 #[cfg(test)]
 #[must_use]
-fn decode_f64(key: u64) -> f64 {
+const fn decode_f64(key: u64) -> f64 {
     let bits = if key & SIGN != 0 { key & !SIGN } else { !key };
     f64::from_bits(bits)
 }
@@ -143,10 +231,7 @@ mod tests {
     #[test]
     fn nan_and_non_numeric_reject() {
         assert_eq!(encode_numeric(&Value::Float(f64::NAN)), None);
-        assert_eq!(
-            encode_numeric(&Value::String(std::sync::Arc::new("x".to_string()))),
-            None
-        );
+        assert_eq!(encode_numeric(&Value::String(ArcStr::from("x"))), None);
     }
 
     /// The encoded order must agree with the evaluator's own `compare_value`, because the index

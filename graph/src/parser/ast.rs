@@ -41,7 +41,7 @@
 //! ## Type Parameters
 //!
 //! AST types are generic over `TVar` (variable type) to support two stages:
-//! - `Arc<String>`: Raw AST before binding -- variables are just names
+//! - `ArcStr`: Raw AST before binding -- variables are just names
 //!   (type alias: [`RawQueryIR`])
 //! - [`Variable`]: Bound AST with resolved variable IDs, scopes, and types
 //!   (type alias: [`BoundQueryIR`])
@@ -63,6 +63,7 @@
 //!           Var("b")
 //! ```
 
+use arcstr::ArcStr;
 use std::{collections::HashSet, fmt::Display, hash::Hash, mem::discriminant, sync::Arc};
 
 use itertools::Itertools;
@@ -78,19 +79,92 @@ use crate::{
     },
 };
 
+/// A variable as the parser writes it, before binding.
+///
+/// An unnamed pattern entity has no name: it is identified by a number the
+/// parser hands out, so the pattern graph can still tell two of them apart
+/// without any string a query could spell (not even a backquoted one).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Alias {
+    /// A name the query wrote.
+    Named(ArcStr),
+    /// An unnamed node, relationship or path, numbered per query.
+    Anon(u32),
+}
+
+impl Alias {
+    /// The name the query wrote, or `None` for an unnamed entity.
+    #[must_use]
+    pub const fn name(&self) -> Option<&ArcStr> {
+        match self {
+            Self::Named(name) => Some(name),
+            Self::Anon(_) => None,
+        }
+    }
+}
+
+impl From<ArcStr> for Alias {
+    fn from(name: ArcStr) -> Self {
+        Self::Named(name)
+    }
+}
+
+impl Display for Alias {
+    fn fmt(
+        &self,
+        f: &mut std::fmt::Formatter<'_>,
+    ) -> std::fmt::Result {
+        match self {
+            Self::Named(name) => write!(f, "{name}"),
+            Self::Anon(id) => write_anon(f, *id),
+        }
+    }
+}
+
+/// Writes how plans show unnamed entity `id`. This is the only place the
+/// spelling exists: no variable ever carries it as a name.
+fn write_anon(
+    f: &mut std::fmt::Formatter<'_>,
+    id: u32,
+) -> std::fmt::Result {
+    write!(f, "@anon_{id}")
+}
+
+/// The variable type of an AST stage, and what names a pattern entity there.
+///
+/// Before binding, a pattern entity is an [`Alias`]: a name, or a number for
+/// an unnamed one. An expression can only ever refer to a name, so
+/// [`ExprIR::Variable`] holds the plain variable type. After binding, every
+/// entity is a [`Variable`].
+pub trait VarKind {
+    type Alias: Clone + std::fmt::Debug + Display + Eq + Hash;
+}
+
+impl VarKind for ArcStr {
+    type Alias = Alias;
+}
+
+impl VarKind for Variable {
+    type Alias = Self;
+}
+
 /// A variable in a Cypher query, either named or anonymous.
 ///
 /// Variables are assigned unique IDs during binding to distinguish between
 /// variables with the same name in different scopes.
 ///
 /// # Fields
-/// - `name`: The variable name as it appears in the query (None for anonymous)
+/// - `alias`: What the query called it: a name, or the parser's number for an
+///   unnamed pattern entity. `None` for a planner temporary, which the query
+///   never wrote
 /// - `id`: Unique identifier assigned during binding
 /// - `scope_id`: The scope in which this variable was defined
 /// - `ty`: The inferred or declared type of the variable
 #[derive(Clone, Debug)]
 pub struct Variable {
-    pub name: Option<Arc<String>>,
+    /// The name the query wrote or the number the parser gave an unnamed
+    /// pattern entity; `None` for a planner temporary (shown as `?{id}`).
+    pub alias: Option<Alias>,
     pub id: u32,
     pub scope_id: u32,
     pub ty: Type,
@@ -101,10 +175,9 @@ impl Display for Variable {
         &self,
         f: &mut std::fmt::Formatter<'_>,
     ) -> std::fmt::Result {
-        if let Some(name) = &self.name {
-            write!(f, "{name}")
-        } else {
-            write!(f, "?{}", self.id)
+        match &self.alias {
+            Some(alias) => write!(f, "{alias}"),
+            None => write!(f, "?{}", self.id),
         }
     }
 }
@@ -129,10 +202,40 @@ impl Hash for Variable {
     }
 }
 
+/// A variable's identity. Ids restart in every scope, so the id alone names
+/// different variables in different scopes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct VarKey {
+    pub id: u32,
+    pub scope_id: u32,
+}
+
 impl Variable {
     #[must_use]
+    pub const fn key(&self) -> VarKey {
+        VarKey {
+            id: self.id,
+            scope_id: self.scope_id,
+        }
+    }
+
+    /// The name the query wrote, or `None` for an unnamed pattern entity or a
+    /// planner temporary.
+    #[must_use]
+    pub fn name(&self) -> Option<&ArcStr> {
+        self.alias.as_ref().and_then(Alias::name)
+    }
+
+    /// Whether no query can refer to this variable: an unnamed pattern entity
+    /// or a planner temporary.
+    #[must_use]
+    pub fn is_unnamed(&self) -> bool {
+        self.name().is_none()
+    }
+
+    #[must_use]
     pub fn as_str(&self) -> &str {
-        self.name.as_ref().map_or("?", |n| n.as_str())
+        self.name().map_or("?", |n| n.as_str())
     }
 }
 
@@ -150,9 +253,9 @@ impl Variable {
 /// ```
 ///
 /// # Type Parameter
-/// - `TVar`: Variable type (`Arc<String>` before binding, `Variable` after)
+/// - `TVar`: Variable type (`ArcStr` before binding, `Variable` after)
 #[derive(Clone, Debug)]
-pub enum ExprIR<TVar> {
+pub enum ExprIR<TVar: VarKind> {
     /// Literal/constant value. Carries any runtime [`Value`] including
     /// Null/Bool/Int/Float/String literals as well as folded values like
     /// Date, Duration, Map, etc.
@@ -214,7 +317,7 @@ pub enum ExprIR<TVar> {
     /// DISTINCT modifier for expressions
     Distinct,
     /// Property access (e.g., n.prop)
-    Property(Arc<String>),
+    Property(ArcStr),
     /// Function call with function definition
     FuncInvocation(Arc<GraphFn>),
     /// `CASE` expression, in either Cypher form.
@@ -258,12 +361,12 @@ pub enum ExprIR<TVar> {
     ///
     /// Boxed: `QueryGraph` is 72 bytes but this variant is rare, so inlining
     /// it would bloat every node of every expression tree.
-    PatternComprehension(Box<QueryGraph<Arc<String>, Arc<String>, TVar>>),
+    PatternComprehension(Box<QueryGraph<ArcStr, ArcStr, TVar>>),
     /// Parenthesized expression (for precedence)
     Paren,
     /// Pattern predicate should be rewritten in planner (boxed; see
     /// `PatternComprehension`).
-    Pattern(Box<QueryGraph<Arc<String>, Arc<String>, TVar>>),
+    Pattern(Box<QueryGraph<ArcStr, ArcStr, TVar>>),
     /// A pattern comprehension that reads a variable bound inside the
     /// enclosing expression (a list comprehension, quantifier or `reduce`
     /// variable), so it cannot be hoisted into an Apply below the operator.
@@ -320,13 +423,27 @@ pub struct ReduceVars<TVar> {
 /// Payload of [`ExprIR::ShortestPath`].
 #[derive(Clone, Debug)]
 pub struct ShortestPathInfo {
-    pub rel_types: Vec<Arc<String>>,
+    pub rel_types: Vec<ArcStr>,
     pub min_hops: u32,
     pub max_hops: Option<u32>,
     pub directed: bool,
 }
 
-impl<TVar: Clone> ExprIR<TVar> {
+impl<TVar: VarKind + Clone> ExprIR<TVar> {
+    /// The loop variables this node binds for its children: a list
+    /// comprehension's or quantifier's element, `reduce`'s accumulator and
+    /// element; none for any other node. They are in scope from the returned
+    /// child index on: the list, and `reduce`'s initial value, are evaluated
+    /// outside them.
+    pub fn loop_vars(&self) -> (impl Iterator<Item = &TVar>, usize) {
+        let (vars, first_scoped) = match self {
+            Self::ListComprehension(var) | Self::Quantifier { var, .. } => ([Some(var), None], 1),
+            Self::Reduce(vars) => ([Some(&vars.accumulator), Some(&vars.iterator)], 2),
+            _ => ([None, None], usize::MAX),
+        };
+        (vars.into_iter().flatten(), first_scoped)
+    }
+
     /// `a AND b AND …` over `conjuncts`, kept flat.
     ///
     /// AND is associative, so an operand that is itself an AND contributes
@@ -382,7 +499,7 @@ impl<TVar: Clone> ExprIR<TVar> {
 }
 
 #[cfg_attr(tarpaulin, skip)]
-impl<TVar: Display + std::fmt::Debug> Display for ExprIR<TVar> {
+impl<TVar: VarKind + Display + std::fmt::Debug> Display for ExprIR<TVar> {
     fn fmt(
         &self,
         f: &mut std::fmt::Formatter<'_>,
@@ -467,7 +584,7 @@ pub struct NestedPlanRef<TVar> {
 }
 
 /// Quantifier types for list predicates (all, any, none, single).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum QuantifierType {
     All,
     Any,
@@ -508,7 +625,7 @@ impl SupportAggregation for DynTree<ExprIR<Variable>> {
     }
 }
 
-impl SupportAggregation for DynTree<ExprIR<Arc<String>>> {
+impl SupportAggregation for DynTree<ExprIR<ArcStr>> {
     fn is_aggregation(&self) -> bool {
         self.root().indices::<Dfs>().any(|idx| {
             matches!(
@@ -526,14 +643,14 @@ impl SupportAggregation for DynTree<ExprIR<Arc<String>>> {
 /// - `labels` contains `Person`
 /// - `attrs` contains the property filter expression
 #[derive(Debug)]
-pub struct QueryNode<L, TVar> {
-    pub alias: TVar,
+pub struct QueryNode<L, TVar: VarKind> {
+    pub alias: TVar::Alias,
     pub labels: OrderSet<L>,
     pub attrs: QueryExpr<TVar>,
 }
 
 #[cfg_attr(tarpaulin, skip)]
-impl<L: Display + PartialEq, TVar: Display + PartialEq> Display for QueryNode<L, TVar> {
+impl<L: Display + PartialEq, TVar: VarKind> Display for QueryNode<L, TVar> {
     fn fmt(
         &self,
         f: &mut std::fmt::Formatter<'_>,
@@ -545,10 +662,10 @@ impl<L: Display + PartialEq, TVar: Display + PartialEq> Display for QueryNode<L,
     }
 }
 
-impl<L, TVar> QueryNode<L, TVar> {
+impl<L, TVar: VarKind> QueryNode<L, TVar> {
     #[must_use]
     pub const fn new(
-        alias: TVar,
+        alias: TVar::Alias,
         labels: OrderSet<L>,
         attrs: QueryExpr<TVar>,
     ) -> Self {
@@ -569,8 +686,8 @@ impl<L, TVar> QueryNode<L, TVar> {
 /// - `bidirectional` is true for undirected patterns `-[]-`
 /// - `min_hops`/`max_hops` are set for variable-length patterns like `[*1..3]`
 #[derive(Debug)]
-pub struct QueryRelationship<T, L, TVar> {
-    pub alias: TVar,
+pub struct QueryRelationship<T, L, TVar: VarKind> {
+    pub alias: TVar::Alias,
     pub types: Vec<T>,
     pub attrs: QueryExpr<TVar>,
     pub from: Arc<QueryNode<L, TVar>>,
@@ -594,7 +711,7 @@ pub enum AllShortestPaths {
 }
 
 #[cfg_attr(tarpaulin, skip)]
-impl<T: Display, L: Display, TVar: Display> Display for QueryRelationship<T, L, TVar> {
+impl<T: Display, L: Display, TVar: VarKind> Display for QueryRelationship<T, L, TVar> {
     fn fmt(
         &self,
         f: &mut std::fmt::Formatter<'_>,
@@ -620,11 +737,11 @@ impl<T: Display, L: Display, TVar: Display> Display for QueryRelationship<T, L, 
     }
 }
 
-impl<T, L, TVar> QueryRelationship<T, L, TVar> {
+impl<T, L, TVar: VarKind> QueryRelationship<T, L, TVar> {
     #[allow(clippy::too_many_arguments)]
     #[must_use]
     pub const fn new(
-        alias: TVar,
+        alias: TVar::Alias,
         types: Vec<T>,
         attrs: QueryExpr<TVar>,
         from: Arc<QueryNode<L, TVar>>,
@@ -653,16 +770,16 @@ impl<T, L, TVar> QueryRelationship<T, L, TVar> {
 /// - `var` is the path variable `p`
 /// - `vars` contains all variables in the path pattern
 #[derive(Debug)]
-pub struct QueryPath<TVar> {
-    pub var: TVar,
-    pub vars: Vec<TVar>,
+pub struct QueryPath<TVar: VarKind> {
+    pub var: TVar::Alias,
+    pub vars: Vec<TVar::Alias>,
 }
 
-impl<TVar> QueryPath<TVar> {
+impl<TVar: VarKind> QueryPath<TVar> {
     #[must_use]
     pub const fn new(
-        var: TVar,
-        vars: Vec<TVar>,
+        var: TVar::Alias,
+        vars: Vec<TVar::Alias>,
     ) -> Self {
         Self { var, vars }
     }
@@ -676,13 +793,13 @@ impl<TVar> QueryPath<TVar> {
 /// Uses `Arc` for sharing patterns between different parts of the query plan,
 /// avoiding expensive cloning of complex patterns.
 #[derive(Clone, Debug)]
-pub struct QueryGraph<T, L, TVar> {
+pub struct QueryGraph<T, L, TVar: VarKind> {
     nodes: Vec<Arc<QueryNode<L, TVar>>>,
     relationships: Vec<Arc<QueryRelationship<T, L, TVar>>>,
     paths: Vec<Arc<QueryPath<TVar>>>,
 }
 
-impl<T, L, TVar> Default for QueryGraph<T, L, TVar> {
+impl<T, L, TVar: VarKind> Default for QueryGraph<T, L, TVar> {
     fn default() -> Self {
         Self {
             nodes: Vec::default(),
@@ -693,7 +810,7 @@ impl<T, L, TVar> Default for QueryGraph<T, L, TVar> {
 }
 
 #[cfg_attr(tarpaulin, skip)]
-impl<T: Display + PartialEq, L: Display + PartialEq, TVar: Display + PartialEq + Eq + Hash> Display
+impl<T: Display + PartialEq, L: Display + PartialEq, TVar: VarKind> Display
     for QueryGraph<T, L, TVar>
 {
     fn fmt(
@@ -719,7 +836,7 @@ impl<T: Display + PartialEq, L: Display + PartialEq, TVar: Display + PartialEq +
 /// holding its value expression as its single child. Repeated keys are kept as
 /// separate entries: `{v: 1}` merged with `{v: 2}` becomes `{v: 1, v: 2}`,
 /// which the planner turns into `n.v = 1 AND n.v = 2`.
-fn merge_attr_maps<TVar: Clone>(
+fn merge_attr_maps<TVar: VarKind + Clone>(
     lhs: &QueryExpr<TVar>,
     rhs: &QueryExpr<TVar>,
 ) -> QueryExpr<TVar> {
@@ -736,7 +853,7 @@ fn merge_attr_maps<TVar: Clone>(
     Arc::new(merged)
 }
 
-impl<T, L, TVar: Clone + Hash + Eq> QueryGraph<T, L, TVar> {
+impl<T, L, TVar: VarKind> QueryGraph<T, L, TVar> {
     pub fn add_node(
         &mut self,
         node: Arc<QueryNode<L, TVar>>,
@@ -777,7 +894,7 @@ impl<T, L, TVar: Clone + Hash + Eq> QueryGraph<T, L, TVar> {
 
     pub fn replace_node(
         &mut self,
-        alias: &TVar,
+        alias: &TVar::Alias,
         node: Arc<QueryNode<L, TVar>>,
     ) {
         if let Some(pos) = self.nodes.iter().position(|n| n.alias == *alias) {
@@ -813,7 +930,7 @@ impl<T, L, TVar: Clone + Hash + Eq> QueryGraph<T, L, TVar> {
         }
     }
 
-    pub fn variables(&self) -> impl Iterator<Item = TVar> + '_ {
+    pub fn variables(&self) -> impl Iterator<Item = TVar::Alias> + '_ {
         self.nodes
             .iter()
             .map(|n| n.alias.clone())
@@ -849,7 +966,7 @@ impl<T, L> QueryGraph<T, L, Variable> {
     #[must_use]
     pub fn filter_visited(
         &self,
-        visited: &HashSet<(u32, u32)>,
+        visited: &HashSet<VarKey>,
     ) -> Self
     where
         T: Default,
@@ -857,17 +974,17 @@ impl<T, L> QueryGraph<T, L, Variable> {
     {
         let mut res = Self::default();
         for node in &self.nodes {
-            if !visited.contains(&(node.alias.id, node.alias.scope_id)) {
+            if !visited.contains(&node.alias.key()) {
                 res.add_node(node.clone());
             }
         }
         for relationship in &self.relationships {
-            if !visited.contains(&(relationship.alias.id, relationship.alias.scope_id)) {
+            if !visited.contains(&relationship.alias.key()) {
                 res.add_relationship(relationship.clone());
             }
         }
         for path in &self.paths {
-            if !visited.contains(&(path.var.id, path.var.scope_id)) {
+            if !visited.contains(&path.var.key()) {
                 res.add_path(path.clone());
             }
         }
@@ -936,7 +1053,7 @@ pub type QueryExpr<TVar> = Arc<DynTree<ExprIR<TVar>>>;
 
 /// An item in a SET clause - either property assignment or label modification.
 #[derive(Clone, Debug)]
-pub enum SetItem<L, TVar> {
+pub enum SetItem<L, TVar: VarKind> {
     /// Property assignment: `n.prop = value` (replace=true) or `n += {props}` (replace=false)
     Attribute {
         target: QueryExpr<TVar>,
@@ -948,7 +1065,9 @@ pub enum SetItem<L, TVar> {
 }
 
 #[cfg_attr(tarpaulin, skip)]
-impl<L: Display + PartialEq, TVar: Display + std::fmt::Debug> Display for SetItem<L, TVar> {
+impl<L: Display + PartialEq, TVar: VarKind + Display + std::fmt::Debug> Display
+    for SetItem<L, TVar>
+{
     fn fmt(
         &self,
         f: &mut std::fmt::Formatter<'_>,
@@ -983,7 +1102,7 @@ impl<L: Display + PartialEq, TVar: Display + std::fmt::Debug> Display for SetIte
 /// A complete query is a sequence of these clauses. The planner converts
 /// this AST into an execution plan.
 #[derive(Debug)]
-pub enum QueryIR<TVar> {
+pub enum QueryIR<TVar: VarKind> {
     /// CALL procedure(args) YIELD outputs WHERE filter
     /// The bool indicates whether YIELD was explicitly written (true) or default outputs are used (false).
     /// yield_aliases stores the original field names when AS aliasing is used;
@@ -998,7 +1117,7 @@ pub enum QueryIR<TVar> {
     },
     /// MATCH pattern WHERE filter (optional flag for OPTIONAL MATCH)
     Match {
-        pattern: QueryGraph<Arc<String>, Arc<String>, TVar>,
+        pattern: QueryGraph<ArcStr, ArcStr, TVar>,
         filter: Option<QueryExpr<TVar>>,
         optional: bool,
     },
@@ -1009,19 +1128,19 @@ pub enum QueryIR<TVar> {
     },
     /// MERGE pattern ON CREATE SET ... ON MATCH SET ...
     Merge {
-        pattern: QueryGraph<Arc<String>, Arc<String>, TVar>,
-        on_create: Vec<SetItem<Arc<String>, TVar>>,
-        on_match: Vec<SetItem<Arc<String>, TVar>>,
+        pattern: QueryGraph<ArcStr, ArcStr, TVar>,
+        on_create: Vec<SetItem<ArcStr, TVar>>,
+        on_match: Vec<SetItem<ArcStr, TVar>>,
     },
     /// CREATE pattern
-    Create(QueryGraph<Arc<String>, Arc<String>, TVar>),
+    Create(QueryGraph<ArcStr, ArcStr, TVar>),
     /// DELETE exprs (detach flag for DETACH DELETE)
     Delete {
         exprs: Vec<QueryExpr<TVar>>,
         detach: bool,
     },
     /// SET items
-    Set(Vec<SetItem<Arc<String>, TVar>>),
+    Set(Vec<SetItem<ArcStr, TVar>>),
     /// REMOVE items (properties or labels)
     Remove(Vec<QueryExpr<TVar>>),
     /// LOAD CSV FROM path AS var
@@ -1054,15 +1173,15 @@ pub enum QueryIR<TVar> {
         write: bool,
     },
     CreateIndex {
-        label: Arc<String>,
-        attrs: Vec<Arc<String>>,
+        label: ArcStr,
+        attrs: Vec<ArcStr>,
         index_type: IndexType,
         entity_type: EntityType,
         options: Option<QueryExpr<TVar>>,
     },
     DropIndex {
-        label: Arc<String>,
-        attrs: Vec<Arc<String>>,
+        label: ArcStr,
+        attrs: Vec<ArcStr>,
         index_type: IndexType,
         entity_type: EntityType,
     },
@@ -1093,7 +1212,7 @@ pub enum QueryIR<TVar> {
 }
 
 #[cfg_attr(tarpaulin, skip)]
-impl<TVar: Display + std::fmt::Debug + Eq + Hash> Display for QueryIR<TVar> {
+impl<TVar: VarKind + Display + std::fmt::Debug + Eq + Hash> Display for QueryIR<TVar> {
     fn fmt(
         &self,
         f: &mut std::fmt::Formatter<'_>,
@@ -1202,7 +1321,7 @@ impl<TVar: Display + std::fmt::Debug + Eq + Hash> Display for QueryIR<TVar> {
     }
 }
 
-impl<TVar: Eq + Hash + Display> QueryIR<TVar> {
+impl<TVar: VarKind + Eq + Hash + Display> QueryIR<TVar> {
     pub fn validate(&self) -> Result<(), String> {
         self.inner_validate(std::iter::empty())
     }
@@ -1387,7 +1506,7 @@ impl<TVar: Eq + Hash + Display> QueryIR<TVar> {
         }
     }
 
-    fn validate_set_items(items: &Vec<SetItem<Arc<String>, TVar>>) -> Result<(), String> {
+    fn validate_set_items(items: &Vec<SetItem<ArcStr, TVar>>) -> Result<(), String> {
         for item in items {
             if let SetItem::Attribute { target, .. } = item {
                 if let ExprIR::Property(_) = target.root().data()
@@ -1406,9 +1525,7 @@ impl<TVar: Eq + Hash + Display> QueryIR<TVar> {
 
     /// Validates that inlined properties in node/relationship patterns are maps.
     /// Mirrors `_ValidateInlinedProperties` in the C `ast_validations.c`.
-    fn validate_inlined_properties(
-        p: &QueryGraph<Arc<String>, Arc<String>, TVar>
-    ) -> Result<(), String> {
+    fn validate_inlined_properties(p: &QueryGraph<ArcStr, ArcStr, TVar>) -> Result<(), String> {
         for node in &p.nodes {
             if !matches!(node.attrs.root().data(), ExprIR::Map) {
                 return Err(String::from(
@@ -1454,28 +1571,28 @@ impl<TVar: Eq + Hash + Display> QueryIR<TVar> {
 }
 
 /// Type alias for unbound query IR (variables are just string names).
-pub type RawQueryIR = QueryIR<Arc<String>>;
+pub type RawQueryIR = QueryIR<ArcStr>;
 
 /// Type alias for bound query IR (variables have resolved IDs and types).
 pub type BoundQueryIR = QueryIR<Variable>;
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use arcstr::ArcStr;
 
     use orx_tree::{DynTree, NodeRef};
 
     use super::ExprIR;
     use crate::{runtime::value::Value, tree};
 
-    type Expr = DynTree<ExprIR<Arc<String>>>;
+    type Expr = DynTree<ExprIR<ArcStr>>;
 
     fn var(name: &str) -> Expr {
-        tree!(ExprIR::Variable(Arc::new(name.to_string())))
+        tree!(ExprIR::Variable(ArcStr::from(name)))
     }
 
     fn op(
-        data: ExprIR<Arc<String>>,
+        data: ExprIR<ArcStr>,
         children: Vec<Expr>,
     ) -> Expr {
         tree!(data; children)
@@ -1519,11 +1636,11 @@ mod tests {
         let and = ExprIR::and_of([a_or_b.clone(), a_xor_b.clone(), not_and.clone(), var("c")]);
         let expected = op(
             ExprIR::And,
-            vec![a_or_b.clone(), a_xor_b.clone(), not_and, var("c")],
+            vec![a_or_b, a_xor_b.clone(), not_and, var("c")],
         );
         assert_eq!(show(&and), show(&expected));
 
-        let or = ExprIR::or_of([a_and_b.clone(), a_xor_b, var("c")]);
+        let or = ExprIR::or_of([a_and_b, a_xor_b, var("c")]);
         assert_eq!(root_children(&or), 3);
         assert!(matches!(or.root().child(0).data(), ExprIR::And));
     }
@@ -1540,11 +1657,11 @@ mod tests {
     #[test]
     fn no_operands_give_the_identity() {
         assert!(matches!(
-            ExprIR::<Arc<String>>::and_of([]).root().data(),
+            ExprIR::<ArcStr>::and_of([]).root().data(),
             ExprIR::Constant(Value::Bool(true))
         ));
         assert!(matches!(
-            ExprIR::<Arc<String>>::or_of([]).root().data(),
+            ExprIR::<ArcStr>::or_of([]).root().data(),
             ExprIR::Constant(Value::Bool(false))
         ));
     }
