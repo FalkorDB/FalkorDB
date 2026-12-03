@@ -180,7 +180,7 @@ pub fn register(funcs: &mut Functions) {
                                         )),
                                     );
                                     attr_opts.insert(
-ArcStr::from("M"),
+                                        ArcStr::from("M"),
                                         Value::Int(i64::try_from(vopts.m.unwrap_or(16)).unwrap_or(i64::MAX)),
                                     );
                                     attr_opts.insert(
