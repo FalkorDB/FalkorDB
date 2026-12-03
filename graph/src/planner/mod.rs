@@ -2743,9 +2743,9 @@ impl Planner {
             self.visited.insert(expr.0.key());
         }
         // Each pair is (parent variable, its copy in the new scope): the copy
-        // is what the rest of the clause (a WHERE pattern predicate) sees.
-        for (old_var, new_var) in &copy_from_parent {
-            self.visited.insert(old_var.key());
+        // is what the rest of the clause (a WHERE pattern predicate) sees; the
+        // parent variable is not in the projected stream.
+        for (_, new_var) in &copy_from_parent {
             self.visited.insert(new_var.key());
         }
         for (var, _) in &apply_plans {
