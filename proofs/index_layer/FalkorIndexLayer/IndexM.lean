@@ -164,9 +164,30 @@ def memoryUsage (x : Idx) (mem : Nat → Nat) : Nat := match x.spec with | none 
 /-- `index_count` (`mod.rs`). -/
 def indexCount (x : Idx) : Nat := (x.fields.map (·.2.length)).sum
 
-/-- The field `build_query_node` targets for attribute `a`:
-`self.fields.get(key).and_then(|f| f.first())` (`mod.rs`). -/
-def queryField (x : Idx) (a : String) : Option Field := (x.fields.get a).bind (·.head?)
+/-- `range_field` (`mod.rs`): the field every range-family query (`build_query_node`,
+`build_numeric_range_node`, `build_string_range_node`) targets for attribute `a`:
+`self.fields.get(key)?.iter().find(|field| field.ty == IndexType::Range)`. -/
+def queryField (x : Idx) (a : String) : Option Field :=
+  (x.fields.get a).bind (·.find? (·.ty == .range))
+
+/-- The queried field is always a Range field, whatever other fields `a` carries. -/
+theorem queryField_range (x : Idx) (a : String) (f : Field) (h : x.queryField a = some f) :
+    f.ty = .range := by
+  unfold queryField at h
+  cases hg : x.fields.get a with
+  | none => simp [hg] at h
+  | some fs =>
+    simp only [hg, Option.bind_some] at h
+    have := List.find?_some h
+    simpa using this
+
+/-- It is the first Range field among `a`'s fields; none only when `a` has none. -/
+theorem queryField_none (x : Idx) (a : String) :
+    x.queryField a = none ↔ ∀ fs, x.fields.get a = some fs → ∀ f ∈ fs, f.ty ≠ .range := by
+  unfold queryField
+  cases hg : x.fields.get a with
+  | none => simp
+  | some fs => simp [List.find?_eq_none]
 
 /-- `recreate_index` (`mod.rs`). -/
 def recreateIndex (x : Idx) (label : String) (langOk : String → Bool) (tieredOk : Bool)
