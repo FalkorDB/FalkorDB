@@ -69,7 +69,7 @@ graph/src/index/falkordb/graph_writes.rs	node_label_ids_into	690	PROVEN	nodeLabe
 graph/src/graph/graph.rs	apply_index_writes	3840	PROVEN	applyIndexWrites_spec (Ddl.lean)
 graph/src/graph/graph.rs	query_index_nodes	4155	PROVEN	queryIndexNumericNodes (raw docs mapped to NodeId, identity): queryIndexNumericNodes_spec, nodeScan_building_agrees
 graph/src/graph/graph.rs	query_index_edges	4172	PROVEN	queryIndexNumericEdges (endpoints from the edge_id reverse index; an unknown id skipped; a ScanFilter passes through): queryIndexNumericEdges_scan/_none, edgeScan_building_agrees
-graph/src/runtime/ops/node_by_index_scan.rs	NodeByIndexScanOp::next	317	PROVEN	scanOpH: scanOpH_declined, scanOpH_served, scanOpH_of_scanOp, nodeScanOpH_declined, edgeScanOpH_declined (post-#3751: a decline is a filtered label scan, never an error)
+graph/src/runtime/ops/node_by_index_scan.rs	NodeByIndexScanOp::next	317	PROVEN	scanOpH: scanOpH_declined, scanOpH_served, served_none_iff (the index declines iff `served` is empty), nodeServed_none_iff, edgeServed_none_iff, nodeServed_range, edgeServed_range, nodeScanOpH_declined, edgeScanOpH_declined (post-#3751: a decline is a filtered label scan, never an error)
 graph/src/index/falkordb/tuples.rs	EncodedTuples::scalars	49	PROVEN	EncodedTuples.scalars: encodedTuples_spec; #3738 tag slots (Tag.lean ET): et_spec, et_scalars
 graph/src/index/falkordb/tuples.rs	EncodedTuples::is_empty	92	PROVEN	EncodedTuples.isEmpty: encodedTuples_spec; #3738 tag slots (Tag.lean ET): et_spec, et_scalars
 graph/src/index/falkordb/tuples.rs	EncodedTuples::len	98	PROVEN	EncodedTuples.len: encodedTuples_spec; #3738 tag slots (Tag.lean ET): et_spec, et_scalars
@@ -384,12 +384,12 @@ graph/src/index/falkordb/geo.rs	GeoIndex::scalars	173	PROVEN	docs_in over the ge
 graph/src/index/falkordb/geo.rs	GeoIndex::lists_holding	184	PROVEN	uninhabited (Infallible): no point is held in a list, listsHoldingT_point
 graph/src/index/falkordb/geo.rs	GeoIndex::is_scalar_in	191	PROVEN	TagSel.geoIn: geoIn_cell, geoIn_ofKeys, geoIn_empty
 graph/src/index/falkordb/geo.rs	GeoIndex::is_list_holding	202	PROVEN	uninhabited (Infallible): listsHoldingT_point
-graph/src/index/falkordb/geo.rs	cover_of	220	PROVEN	Geo.coverOf (Ieee/Edges abstract floats): coverOf_inf, coverOf_none, coverOf_superset
+graph/src/index/falkordb/geo.rs	cover_of	220	PROVEN	Geo.coverOf (Ieee/Edges abstract floats): coverOf_inf, coverOf_none, coverOf_superset, coverOf_spec (output sorted, disjoint, well-formed, within MAX_RANGES)
 graph/src/index/falkordb/geo.rs	quantise	236	PROVEN	Geo.quantise (abstract f64 via Ieee, satisfiable: Ieee.nat): quantise_mono, quantise_lt
 graph/src/index/falkordb/geo.rs	spread	249	PROVEN	Geo.spread (BitVec, the five mask-shift steps): spread_even, spread_odd, morton_toNat
 graph/src/index/falkordb/geo.rs	morton	261	PROVEN	Geo.morton: morton_toNat, testBit_mortonN (lat bit j at 2j, lon bit j at 2j+1), mortonN_split
 graph/src/index/falkordb/geo.rs	grid_rect	274	PROVEN	Geo.gridRect: gridRect_has, gridRect_ordered, gridRect_of_le
 graph/src/index/falkordb/geo.rs	bounding_rect	300	PROVEN	Geo.boundingRect (geodesy = oracle Edges): boundingRect_none_iff, boundingRect_widen
-graph/src/index/falkordb/geo.rs	cover	372	PROVEN	Geo.cover/coverGo/mergeIv (BFS + budget + coalesce): cover_superset, coverGo_some (fuel suffices), coverGo_inv, mergeIv_un
+graph/src/index/falkordb/geo.rs	cover	372	PROVEN	Geo.cover/coverGo/mergeIv (BFS + budget + coalesce): cover_superset, cover_spec (well-formed, sorted, pairwise disjoint with a gap, at most MAX_RANGES), cover_unique (no code in two intervals), mergeIv_spec, coverGo_len, coverGo_some (fuel suffices), coverGo_inv, mergeIv_un
 graph/src/index/falkordb/geo.rs	rect	384	PROVEN	Geo.Cell.rect: Cell.rect_aligned, children_cover
 graph/src/index/falkordb/geo.rs	interval	399	PROVEN	Geo.Cell.interval: Cell.interval_aligned, interval_sound, interval_wf

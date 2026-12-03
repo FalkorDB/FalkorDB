@@ -1,4 +1,4 @@
-import OptimizerScan.IndexSound
+import OptimizerScan.IndexHolds
 /-!
 # End-to-end soundness of `utilize_index` on a single-label scan
 -/
@@ -44,12 +44,6 @@ theorem isArrayContains_good (a : A) (h : goodA a = true) : isArrayContains a = 
   | .cmp _ (.lit _) (.prop _), _ => rfl
   | .inn (.prop _) (.list _), _ => rfl
   | .opq _, _ => rfl
-
-/-- The conjunct shapes of an AND the headline theorem covers: a covered atom with no strict
-string comparison, or (#4101) an `OR` of covered atoms. -/
-def goodConj : A → Bool
-  | .disj bs => bs.all goodA
-  | a => goodA a && !strictStr a
 
 /-- No `IN`, in the conjunct or (for an `OR` conjunct) in any of its disjuncts. -/
 def innFree : A → Bool
@@ -130,10 +124,6 @@ theorem servedDisj_spec (opq : Nat → Node → Bool) (bs : List A) (L' : Nat) (
         · cases h
       · cases h
     · cases h
-
-theorem conjScan_nondisj (ls : List Nat) (m : Option (Nat × IQ)) (a : A) (h : isDisj a = false) :
-    conjScan idx ls m a = trySingle idx ls a := by
-  cases a <;> simp_all [conjScan, isDisj]
 
 /-- **PROVEN** (one conjunct of the AND branch): what a conjunct contributes is on `L`, selects
 exactly the conjunct, is well-formed, is usable unless it holds an `IN`, and is never an
@@ -295,10 +285,10 @@ theorem cu_inList (k : Nat) (ts : List T) (hne : ts ≠ []) (hts : ts.all scalar
     have := List.all_eq_true.mp hts t ht
     rcases t with _ | ⟨_ | _ | _ | _ | _ | _⟩ | _ | _ | _ <;>
       simp_all [scalarLit, evalC, evalT, isPrim, isIndexable]
-  have hfilt : (ts.map evalC).filter isPrim = ts.map evalC :=
-    List.filter_eq_self.mpr (fun c hc => by
-      obtain ⟨t, ht, rfl⟩ := List.mem_map.mp hc; exact (hgood t ht).1)
-  simp only [evalIQ, listVals, hfilt, canUtilize]
+  have hitems : inListItems (ts.map evalC) = ts.map evalC :=
+    inListItems_prims _ (List.all_eq_true.mpr (fun c hc => by
+      obtain ⟨t, ht, rfl⟩ := List.mem_map.mp hc; exact (hgood t ht).1))
+  simp only [evalIQ, listVals, hitems, canUtilize]
   have hall : (ts.map evalC).all isIndexable = true :=
     List.all_eq_true.mpr (fun c hc => by
       obtain ⟨t, ht, rfl⟩ := List.mem_map.mp hc; exact (hgood t ht).2)
@@ -373,6 +363,42 @@ theorem tp_or (ls : List Nat) (as : List A) (L' : Nat) (q : IQ) (rem : List A)
     | none => simp [hs] at h
     | some L2 => simp [hs] at h; obtain ⟨rfl, rfl, rfl⟩ := h; exact ⟨qs, rfl, rfl, rfl⟩
 
+/-- **PROVEN** (the fallback scan never loses a row): whatever `try_filter_pushdown` pushes, the
+pushed query is accepted (`qholds`, i.e. `IndexQuery::holds`) by every node the filter accepts. So
+when `can_utilize_index` refuses the evaluated query, the scan that keeps the entities
+`node_holds` accepts keeps every row the Filter would, whether or not the planner kept that Filter. -/
+theorem tryPushdown_holds (opq : Nat → Node → Bool) (f : F)
+    (hf : goodF f = true ∨ goodFAC f = true) (L' : Nat) (q : IQ) (rem : List A)
+    (hp : tryPushdown idx [L] f = some (L', q, rem)) (n : Node) (hv : evalF opq n f = true) :
+    qholds (evalIQ q) n = true := by
+  cases f with
+  | atom a =>
+    obtain ⟨hs, -⟩ := tp_atom idx [L] a L' q rem hp
+    refine trySingle_holds idx L opq a ?_ L' q hs n hv
+    rcases hf with hf | hf <;> simp [goodF, goodFAC] at hf
+    · exact Or.inl hf
+    · exact Or.inr hf
+  | and as =>
+    obtain ⟨h1, -⟩ := tp_and idx [L] as L' q rem hp
+    have hok : ∀ p ∈ orsLast (tagged 0 as), okA p.2 := by
+      intro p hp'
+      rcases hf with hf | hf
+      · exact Or.inl (mem_conjs goodConj as (by simpa [goodF] using hf) p hp')
+      · have := mem_conjs (fun a => goodConj a || goodAC a) as (by simpa [goodFAC] using hf) p hp'
+        simpa [okA] using this
+    have hall : (orsLast (tagged 0 as)).all (fun p => evalA opq n p.2) = true := by
+      rw [all_conjs]; simpa [evalF] using hv
+    have := pushAnd_holds idx L opq _ none [] hok n (by simp [mH, hall])
+    rw [h1] at this
+    exact (by simpa [mH] using this : _ ∧ _).1
+  | or as =>
+    obtain ⟨qs, hpo, rfl, -⟩ := tp_or idx [L] as L' q rem hp
+    have hg : ∀ a ∈ as, goodA a = true := by
+      rcases hf with hf | hf
+      · exact fun a ha => List.all_eq_true.mp (by simpa [goodF] using hf) a ha
+      · simp [goodFAC] at hf
+    exact holds_or_of_any n _ (pushOr_holds idx L opq as _ qs hg hpo n (by simpa [evalF] using hv))
+
 /-- **PROVEN** (headline, `utilize_index` soundness): on a single-label scan whose property
 values are Null/Int/String, for filters built from `n.k op literal`, `literal op n.k`,
 `n.k IN [literals]` (non-lossy Int or String literals) and unindexable conjuncts, combined by
@@ -423,7 +449,7 @@ theorem utilize_sound (opq : Nat → Node → Bool) (f : F) (hf : goodF f = true
       split <;> (try split) <;> simp [Plan.sel, idxSel, hasAll_single, hL]
   case pos =>
     have hsel : ∀ q, (Plan.idxScan [L] L q).sel idx opq n =
-        (if canUtilize (evalIQ q) then qsem idx L q n else true) := by
+        (if canUtilize (evalIQ q) then qsem idx L q n else qholds (evalIQ q) n) := by
       intro q
       simp [Plan.sel, hL, qsem, hasAll]
     have href : (reference [L] f).sel idx opq n = evalF opq n f := by
@@ -434,6 +460,7 @@ theorem utilize_sound (opq : Nat → Node → Bool) (f : F) (hf : goodF f = true
     | some t =>
       obtain ⟨L', q, rem⟩ := t
       rw [utilize_some idx [L] f L' q rem hp]
+      have hH := tryPushdown_holds idx L opq f (Or.inl hf) L' q rem hp n
       -- facts common to all three shapes
       have key : L' = L ∧ (∀ m : Node, Faithful m → L ∈ m.labels →
             (qsem idx L q m && rem.all (evalA opq m)) = evalF opq m f) ∧

@@ -21,7 +21,6 @@ import FalkorIndexLayer.IndexGaps
 import FalkorIndexLayer.Documents
 import FalkorIndexLayer.Holds
 import FalkorIndexLayer.EdgeResync
-import FalkorIndexLayer.InList
 import FalkorIndexLayer.LeafBytes
 import FalkorIndexLayer.LeafMerge
 import FalkorIndexLayer.LeafAos

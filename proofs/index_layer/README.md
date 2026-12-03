@@ -89,7 +89,7 @@ C-only, not a Rust bug: C crashes on `distance(n.v, point(…)) <= 0` with a ran
 | `Strings.lean` | `strRange_exact` and the byte-order lemmas (`lexLt_total`, `tagEnc_id`) |
 | `Temporal.lean` | `temporal_not_indexed`, `temporal_numRange_exact`, `temporal_equal_exact` |
 | `Maintenance.lean` | `Indexer::commit` (`commit_lookup`, `commit_preserves_inv`, `commit_both_removes`) and the ticket counters |
-| `Bugs.lean` | Counterexamples 1-10 and the `pre…`/`fixed…` pairs for the fixed ones |
+| `Bugs.lean` | Counterexamples 1-10 and the `pre…`/`fixed…` pairs for the fixed ones (the scan op's pre-#3751 fallback model, `scanEmits`/`canUtilize`/`expandIn`, is gone: the op is `ops_traverse` `IndexScan` and `native_index` `ScanNew.lean`) |
 | `SetVector.lean` | The vector arm of `Document::set`: `setVector_sound` |
 | `Meta.lean`, `IndexM.lean` | `Field` and `Index` metadata, the RediSearch spec lifecycle |
 | `IndexerM.lean` | `Indexer`: create, drop, lookups, `index_info`; `createIndex_ok`, `dropIndex_spec`, the generation bump (`createIndex_regen`), `fixed_range_after_fulltext` (W4-index-1, fixed by #2527) |
@@ -105,7 +105,6 @@ C-only, not a Rust bug: C crashes on `distance(n.v, point(…)) <= 0` with a ran
 | `LeafMerge.lean` | `merge_sorted`, `merge_walk`, `partition_point`, gallop |
 | `LeafBlockCopy.lean`, `LeafBlockCopy2.lean` | `block_copy_merge`, list level and byte level |
 | `LeafOps.lean` | `Leaf::merge_batch`: every fast path equals the slow path |
-| `InList.lean` | The `IN` arm of the index scan re-checked at 256ab4d3f: `canUtilizeInList_eq_or`, `scan_inlist_faithful` |
 | `LeafDispatch.lean` | The `Leaf` enum, `from_pairs` format choice, `fromPairs_roundtrip` |
 | `LeafTree.lean` | Tree glue: `pack_branches`, `build_root`, `make_private`, `from_sorted`, `insert_batch` contents |
 | `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |

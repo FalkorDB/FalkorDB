@@ -16,8 +16,8 @@ set_option hygiene false in
 macro "bugsimp" : tactic => `(tactic| (simp (config := { decide := true }) [indexHit, buildQ, buildEq,
   buildNumRange, buildStrRange, strBound, isStrVal, valueToNumeric, rsMatch, docOf, setRange,
   rsStore, holds, propOr, cyEqScalar, cyLt, cyLe, numOf, isTrue, inNum, inLex, lexLt, tagEnc,
-  escaped, hexDigit, HEX, ENum.le, ENum.lt, ENum.eq, canUtilize, indexable, intLosesPrecision,
-  scanEmits, expandIn, one, allF, fieldsA, fieldsB, both, both', MASK]))
+  escaped, hexDigit, HEX, ENum.le, ENum.lt, ENum.eq, intLosesPrecision,
+  one, allF, fieldsA, fieldsB, both, both', MASK]))
 def one (v : Val) : Props := fun k => if k = 0 then some v else none
 /-- Label A indexes attribute 0, label B indexes attribute 1. -/
 def fieldsA : Attr → Bool := fun k => k == 0
@@ -38,19 +38,10 @@ theorem fixed3076_temporal_in_numeric_range :
     indexHit allF (one (.temporal 0 5)) (.range 0 (some (.int 0)) none false false) = false ∧
     holds (one (.temporal 0 5)) (.range 0 (some (.int 0)) none false false) = false := by bugsimp
 
-/-- [point_equality_empty] Since #2527 `is_indexable(Point)` is `holds_point_keys()`, false with
-RediSearch: `n.p = point(...)` is not sent to the index (which has no `Equal`-`Point` arm) but
-scans the label, and the kept filter returns exactly the equal points, as C does. -/
-theorem fixed2527_point_equality :
-    canUtilize (.equal 0 (.point 1 2)) = false ∧
-    scanEmits allF true (one (.point 1 2)) (.equal 0 (.point 1 2)) = true ∧
-    holds (one (.point 1 2)) (.equal 0 (.point 1 2)) = true := by bugsimp
-
-/-- **The point-equality scan is exact**: with the filter kept, an entity is emitted iff its value
-equals the point (any stored value, any point). -/
-theorem point_equality_exact (fields : Attr → Bool) (p : Props) (k : Attr) (la lo : Int) :
-    scanEmits fields true p (.equal k (.point la lo)) = holds p (.equal k (.point la lo)) := by
-  simp [scanEmits, canUtilize, indexable]
+/- Removed 2026-12-03 (#3751): `fixed2527_point_equality`, `point_equality_exact`. They were about the scan op's
+pre-#3751 fallback (`can_utilize_index` refused, scan the label and rely on the kept filter), which
+`NodeByIndexScanOp::next` no longer is: it keeps the entities `IndexQuery::holds` accepts (`Holds.lean`;
+the op itself is `ops_traverse` `IndexScan` and `native_index` `ScanNew.lean`). -/
 
 /-- [empty_string_not_indexed] RediSearch does not index an empty TAG value
 (`rsStore`), so `n.v = ''` misses it. (C: same.) -/

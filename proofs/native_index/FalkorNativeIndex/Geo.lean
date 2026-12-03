@@ -7,6 +7,11 @@ set_option linter.unusedSimpArgs false
 `spread`/`morton` are modelled on `BitVec` exactly as the Rust writes them (five mask-and-shift steps); the
 per-bit theorems characterise them, and `spreadN` (a `Nat` recursion) is the arithmetic form the cell
 theorems use.
+
+`cover` is proved a superset of the box (`cover_superset`) and, as its doc comment claims, to return
+well-formed intervals sorted by start, pairwise disjoint with a gap (touching ranges merge) and at most
+`MAX_RANGES` of them (`cover_spec`, `cover_unique`); `coverOf_spec` carries that to `cover_of`. The geodesy
+of `bounding_rect` is still an oracle (`Edges`), so that the box contains the disk is assumed.
 -/
 
 namespace NI
@@ -557,6 +562,147 @@ theorem cover_superset (q : Rect) (lat lon : Nat) (hl : lat < 2 ^ 32) (ho : lon 
   simp only [Tag.Un, List.any_eq_true, decide_eq_true_eq] at hex
   exact hex
 
+/-! ### What `cover`'s output is: sorted, disjoint, separated, well-formed, within the budget
+
+`cover`'s doc says its intervals are *disjoint* (so the caller can chain them with no deduplication: "no doc
+is yielded twice"), and `MAX_RANGES` is a ceiling on how many it produces. The code gets both from the
+coalescing pass: whatever the cells, `sort_unstable` + the merge loop leave intervals sorted by start, each
+`lo <= hi`, and each separated from the next by a gap (`prev.hi + 1 < next.lo`, since touching ones merge).
+So disjointness does not depend on the BFS at all; the count is bounded by the BFS budget. -/
+
+/-- The stack form of the merge's output (head = last interval): each interval lies strictly after the
+    previous one's end plus one (a gap), for every earlier interval. -/
+def Gap (a b : Nat × Nat) : Prop := b.2 + 1 < a.1
+
+theorem orStep_gap (out : List (Nat × Nat)) (w : Nat × Nat) (hw : w.1 ≤ w.2 ∧ w.2 < W)
+    (hout : ∀ e ∈ out, e.1 ≤ e.2 ∧ e.2 < W) (hp : out.Pairwise Gap) :
+    (Tag.orStep out w).Pairwise Gap := by
+  cases out with
+  | nil => simp [Tag.orStep]
+  | cons h rest =>
+    rw [List.pairwise_cons] at hp
+    by_cases hj : w.1 ≤ Tag.satAdd1 h.2
+    · simp only [Tag.orStep, hj, ite_true]
+      rw [List.pairwise_cons]
+      exact ⟨fun e he => hp.1 e he, hp.2⟩
+    · simp only [Tag.orStep, hj, ite_false]
+      rw [List.pairwise_cons, List.pairwise_cons]
+      have h2 := hout h List.mem_cons_self
+      refine ⟨?_, hp⟩
+      intro e he
+      rcases List.mem_cons.1 he with rfl | he
+      · simp only [Tag.satAdd1] at hj; unfold Gap; omega
+      · have := hp.1 e he
+        have := hout e (List.mem_cons_of_mem _ he)
+        simp only [Tag.satAdd1] at hj; unfold Gap at *; omega
+
+theorem orStep_len (out : List (Nat × Nat)) (w : Nat × Nat) : (Tag.orStep out w).length ≤ out.length + 1 := by
+  cases out with
+  | nil => simp [Tag.orStep]
+  | cons h rest =>
+    obtain ⟨plo, phi⟩ := h
+    simp only [Tag.orStep]
+    split <;> simp
+
+theorem orFold_gap : ∀ (l out : List (Nat × Nat)), (∀ w ∈ l, w.1 ≤ w.2 ∧ w.2 < W) →
+    (∀ e ∈ out, e.1 ≤ e.2 ∧ e.2 < W) → out.Pairwise Gap →
+    (∀ e ∈ l.foldl Tag.orStep out, e.1 ≤ e.2 ∧ e.2 < W) ∧ (l.foldl Tag.orStep out).Pairwise Gap ∧
+      (l.foldl Tag.orStep out).length ≤ out.length + l.length
+  | [], out, _, ho, hp => ⟨by simpa using ho, by simpa using hp, by simp⟩
+  | r :: rest, out, hw, ho, hp => by
+    simp only [List.foldl_cons]
+    have hr := hw r List.mem_cons_self
+    obtain ⟨a, b, c⟩ := orFold_gap rest (Tag.orStep out r) (fun w h => hw w (List.mem_cons_of_mem _ h))
+      (Tag.orStep_wf out r hr ho) (orStep_gap out r hr ho hp)
+    refine ⟨a, b, ?_⟩
+    have := orStep_len out r
+    simp only [List.length_cons]; omega
+
+/-- **The coalescing pass yields a gapped chain**: for any input intervals, `mergeIv` returns well-formed
+    intervals, sorted by start, each ending at least two before the next begins (touching ones were merged),
+    and no more of them than it was given. -/
+theorem mergeIv_spec (ws : List (Nat × Nat)) (hw : ∀ w ∈ ws, w.1 ≤ w.2 ∧ w.2 < W) :
+    (∀ e ∈ mergeIv ws, e.1 ≤ e.2 ∧ e.2 < W) ∧ (mergeIv ws).Pairwise (fun a b => a.2 + 1 < b.1) ∧
+      (mergeIv ws).length ≤ ws.length := by
+  have hperm : ∀ w, w ∈ ws.mergeSort Tag.winLe ↔ w ∈ ws := fun w => List.mem_mergeSort
+  obtain ⟨a, b, c⟩ := orFold_gap (ws.mergeSort Tag.winLe) [] (fun w h => hw w ((hperm w).1 h)) (by simp) (by simp)
+  unfold mergeIv
+  refine ⟨?_, ?_, ?_⟩
+  · intro e he; exact a e (List.mem_reverse.1 he)
+  · rw [List.pairwise_reverse]; exact b
+  · rw [List.length_reverse]; simpa [List.length_mergeSort] using c
+
+/-- The BFS keeps `cells + queue` within `MAX_RANGES`: a cell is split only when its (at most four) children
+    still fit, so the final cells number at most `MAX_RANGES`. -/
+theorem coverGo_len (q : Rect) : ∀ (f : Nat) (cells queue r : List Cell),
+    coverGo q f cells queue = some r → cells.length + queue.length ≤ MAX_RANGES → r.length ≤ MAX_RANGES
+  | 0, cells, queue, r, h, _ => by simp [coverGo] at h
+  | f + 1, cells, [], r, h, hl => by
+    simp [coverGo] at h; subst h; simpa using hl
+  | f + 1, cells, c :: rest, r, h, hl => by
+    unfold coverGo at h
+    split at h
+    · rename_i hc
+      refine coverGo_len q f _ _ r h ?_
+      simp only [List.length_append, List.length_cons, List.length_nil] at hl ⊢; omega
+    · rename_i hc
+      refine coverGo_len q f _ _ r h ?_
+      have h4 : (c.children.filter (fun ch => ch.rect.intersects q)).length ≤ 4 :=
+        Nat.le_trans (List.length_filter_le _ _) (by simp [Cell.children])
+      simp only [Bool.or_eq_true, decide_eq_true_eq, not_or, Nat.not_lt, Nat.not_le] at hc
+      simp only [List.length_append, List.length_cons] at hl ⊢
+      have := hc.2; simp only [MAX_RANGES] at *; omega
+
+/-- **`cover`'s output, as its doc promises.** Every interval is well-formed (`lo <= hi`, inside the `u64`
+    range), the intervals are sorted by start and pairwise **disjoint**, indeed separated by a gap (`prev.hi + 1 <
+    next.lo`, because the coalescing pass merges touching ranges), and there are at most `MAX_RANGES` of
+    them. -/
+theorem cover_spec (q : Rect) :
+    (∀ e ∈ cover q, e.1 ≤ e.2 ∧ e.2 < W) ∧ (cover q).Pairwise (fun a b => a.2 + 1 < b.1) ∧
+      (cover q).length ≤ MAX_RANGES := by
+  unfold cover
+  by_cases hint : (Cell.rect ⟨0, 0, 32⟩).intersects q = true
+  · simp only [hint, Bool.not_true, Bool.false_eq_true, ite_false]
+    have hmu : mu [Cell.mk 0 0 32] < 5 ^ 32 + 1 := by simp [mu]
+    obtain ⟨r, hr⟩ := coverGo_some q (5 ^ 32 + 1) [] [⟨0, 0, 32⟩] hmu
+    rw [hr]
+    simp only
+    have root : (Cell.mk 0 0 32).Aligned := by simp [Cell.Aligned]
+    have hinv : Inv q ([] ++ [Cell.mk 0 0 32]) := by
+      refine ⟨by simpa using root, fun lat lon hl ho hq => ⟨Cell.mk 0 0 32, by simp, ?_⟩⟩
+      rw [Cell.rect_aligned _ root]; simp only [Rect.has]; omega
+    obtain ⟨hal, -⟩ := coverGo_inv q _ _ _ r hr hinv
+    have hw : ∀ w ∈ r.map Cell.interval, w.1 ≤ w.2 ∧ w.2 < W := by
+      intro w hw
+      obtain ⟨c', hc', rfl⟩ := List.mem_map.1 hw
+      exact Cell.interval_wf c' (hal c' hc')
+    obtain ⟨a, b, c⟩ := mergeIv_spec _ hw
+    have hlen := coverGo_len q _ _ _ r hr (by simp [MAX_RANGES])
+    refine ⟨a, b, ?_⟩
+    simp only [List.length_map] at c
+    omega
+  · have : (Cell.rect ⟨0, 0, 32⟩).intersects q = false := by simpa using hint
+    simp [this, MAX_RANGES]
+
+theorem gap_unique : ∀ (l : List (Nat × Nat)), (∀ e ∈ l, e.1 ≤ e.2 ∧ e.2 < W) →
+    l.Pairwise (fun a b => a.2 + 1 < b.1) → ∀ (k : Nat) (a b : Nat × Nat), a ∈ l → b ∈ l →
+    (a.1 ≤ k ∧ k ≤ a.2) → (b.1 ≤ k ∧ k ≤ b.2) → a = b
+  | [], _, _, _, a, _, ha, _, _, _ => by simp at ha
+  | x :: l, hwf, hp, k, a, b, ha, hb, hka, hkb => by
+    rw [List.pairwise_cons] at hp
+    have hx := hwf x List.mem_cons_self
+    rcases List.mem_cons.1 ha with rfl | ha' <;> rcases List.mem_cons.1 hb with rfl | hb'
+    · rfl
+    · have := hp.1 b hb'; omega
+    · have := hp.1 a ha'; omega
+    · exact gap_unique l (fun e he => hwf e (List.mem_cons_of_mem _ he)) hp.2 k a b ha' hb' hka hkb
+
+/-- **No Morton code is in two of `cover`'s intervals** (the doc's reason for disjointness: the caller chains
+    the intervals without deduplicating, so no document is yielded twice). -/
+theorem cover_unique (q : Rect) (k : Nat) (a b : Nat × Nat) (ha : a ∈ cover q) (hb : b ∈ cover q)
+    (hka : a.1 ≤ k ∧ k ≤ a.2) (hkb : b.1 ≤ k ∧ k ≤ b.2) : a = b :=
+  gap_unique (cover q) (cover_spec q).1 (cover_spec q).2.1 k a b ha hb hka hkb
+
 /-! ### `quantise`, `bounding_rect`, `cover_of`: the float part
 
 The `f64` arithmetic is abstract: `Ieee` lists the IEEE-754 facts the proofs use (each rounding step of
@@ -732,6 +878,21 @@ theorem coverOf_superset (I : Ieee) (G : Edges I) (lat lon radius : I.F) (R : Re
     intro hh; apply hinf; simpa [Bool.and_eq_true, and_assoc] using hh
   simp only [this, hb]
   exact cover_superset R la lo hl ho hq
+
+/-- **`cover_of` inherits `cover`'s output shape.** Whatever the radius (`+inf` gives the one whole-grid
+    interval, an undefined disk none, else `cover` of the box): well-formed, sorted, pairwise disjoint and
+    gapped, at most `MAX_RANGES` intervals. -/
+theorem coverOf_spec (I : Ieee) (G : Edges I) (lat lon radius : I.F) :
+    (∀ e ∈ coverOf I G lat lon radius, e.1 ≤ e.2 ∧ e.2 < W) ∧
+      (coverOf I G lat lon radius).Pairwise (fun a b => a.2 + 1 < b.1) ∧
+      (coverOf I G lat lon radius).length ≤ MAX_RANGES := by
+  unfold coverOf
+  split
+  · refine ⟨?_, by simp, by simp [MAX_RANGES]⟩
+    intro e he; simp at he; subst he; simp [W]
+  · cases hb : boundingRect I G lat lon radius with
+    | none => simp [MAX_RANGES]
+    | some R => simpa using cover_spec R
 
 end Geo
 end NI

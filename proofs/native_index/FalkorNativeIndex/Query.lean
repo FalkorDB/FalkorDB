@@ -12,8 +12,8 @@ RediSearch to fall through to), and since #3736 / #3737 the layer asks the colum
 * `Some(Ok(rows))`: served from `Ready` columns;
 * `Some(Err(scan_filter))`: a shape the columns serve, on a column still `Building`: the caller scans
   and keeps what the `ScanFilter` matches (a timing state, never an error);
-* `None`: any other shape, or a missing column. The caller turns it into the error
-  `unsupported_by_native_index`.
+* `None`: any other shape, or a missing column. The caller falls back to a label scan filtered
+  by the query itself (`scanOpH_declined`, `ScanNew.lean`).
 
 Modelled as `Option (Except (ScanFilter String) (List Nat))` (`Except.ok` = `Ok`, `Except.error` = `Err`). A query
 over several attributes is `combine_columns`: one column per attribute, intersected for an `And`, a

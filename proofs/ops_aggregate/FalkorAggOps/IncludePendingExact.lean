@@ -14,7 +14,8 @@ are exactly the live nodes (committed or created, not deleted) whose effective
 labels — `(committed \ remove_labels) ∪ set_labels`, `set_labels` alone for a
 created node — contain the pattern. `get_pending_nodes_with_labels` returns exactly the live nodes
 that gain a pattern label and Phase 1 skips them, and `includePendingMain_exact`
-proves the property for main: for every non-empty pattern, given the pending maps
+proves the property for main: for every non-empty pattern (the empty pattern, `MERGE (n)` over an
+`AllNodeScan`, is `includePendingMain_exact_empty`, and `includePendingMain_exact_any` covers both), given the pending maps
 are keyed uniquely (`FxHashMap`) and name only committed-or-created nodes (a deleted node may still
 appear in `set_labels`), the committed node ids are distinct and created ids are apart from them.
 Those are hypotheses about `Pending`/the committed graph (other code), not discharged here, and the
@@ -330,6 +331,71 @@ theorem includePendingMain_exact (g : Gc) (p : Pd) (ls : List Nat) (am : Nat →
           decide_eq_true_eq] at hrf
         obtain ⟨e, ⟨he, l, hl', hle⟩, rfl⟩ := hrf
         exact (hall l hl').2 (by rw [look_of_mem p.remL hrk e he]; exact hle)
+
+/-! ## The empty pattern (`MERGE (n)`)
+
+`make_scan_subtree` (select_scan_node.rs) and `set_include_pending_on_scans` (planner/mod.rs) wrap an
+`AllNodeScan` in `IncludePending` exactly as they wrap a `NodeByLabelScan`, so the pattern CAN be empty
+(`MERGE (n)`). Then `label_ids` is empty, `get_pending_nodes_with_labels` returns `created_nodes` whole
+(it does not look at `deleted_nodes`), `nodes_with_pending_label_removes` is empty, and the wrapped scan
+returns every committed node. -/
+
+/-- What main emits for the empty pattern, with no hypothesis on `Pending` at all: the committed nodes
+that are not pending-deleted and not created, then every created node. -/
+theorem includePendingMain_empty (g : Gc) (p : Pd) (am : Nat → Bool) :
+    includePendingMain g p [] am =
+      g.nodes.filter (fun n => !(p.deleted.contains n || p.created.contains n)) ++ p.created := by
+  unfold includePendingMain
+  rw [pendingRows_id, childRows_some]
+  have e1 : pendingWith g p [] am = p.created := by simp [pendingWith]
+  have e2 : removedFor p [] = [] := by simp [removedFor]
+  have e3 : scan g [] = g.nodes := by simp [scan]
+  rw [e1, e2, e3]
+  congr 1
+  apply List.filter_congr
+  intro n _
+  simp
+
+/-- **The empty pattern is exact too.** When `created_nodes` is a set and holds no pending-deleted node
+(`deleted_node` is only ever applied to a node that is not pending-created, delete.rs; a created node is
+un-created by `delete_pending_node` instead), and the committed ids are distinct, `IncludePending` over an `AllNodeScan` emits each live node once, and nothing else. -/
+theorem includePendingMain_exact_empty (g : Gc) (p : Pd) (am : Nat → Bool)
+    (hgn : g.nodes.Nodup) (hcn : p.created.Nodup)
+    (hcd : ∀ n ∈ p.created, n ∉ p.deleted) :
+    IncludePendingExact g p [] (includePendingMain g p [] am) := by
+  rw [includePendingMain_empty]
+  refine ⟨?_, fun n => ?_⟩
+  · rw [List.nodup_append]
+    refine ⟨hgn.filter _, hcn, ?_⟩
+    intro a ha b hb hab; subst hab
+    simp only [List.mem_filter, Bool.not_eq_true', Bool.or_eq_false_iff, contains_false] at ha
+    exact ha.2.2 hb
+  · simp only [List.mem_append, List.mem_filter, Bool.not_eq_true', Bool.or_eq_false_iff, contains_false,
+      live, List.not_mem_nil, false_imp_iff, imp_true_iff, and_true, eff]
+    constructor
+    · rintro (⟨hn, hd, _⟩ | hc)
+      · exact ⟨.inl hn, hd⟩
+      · exact ⟨.inr hc, hcd n hc⟩
+    · rintro ⟨hl | hc, hd⟩
+      · by_cases hc : n ∈ p.created
+        · exact .inr hc
+        · exact .inl ⟨hl, hd, hc⟩
+      · exact .inr hc
+
+/-- **`IncludePending` is exact for every pattern, empty or not**: the non-empty case is
+`includePendingMain_exact`; the empty case is `includePendingMain_exact_empty`, whose extra hypotheses
+(`created` a set, no created node pending-deleted) are the invariant of `Pending` that `deleted_node` /
+`delete_pending_node` maintain, proved in PendingInv.lean (`reach_inv`). -/
+theorem includePendingMain_exact_any (g : Gc) (p : Pd) (ls : List Nat) (am : Nat → Bool)
+    (hgn : g.nodes.Nodup) (hapart : ∀ n ∈ p.created, n ∉ g.nodes)
+    (hrk : (p.remL.map (·.1)).Nodup) (hsk : (p.setL.map (·.1)).Nodup)
+    (hsub : ∀ n ∈ p.setL.map (·.1), n ∈ g.nodes ∨ n ∈ p.created)
+    (hex : ∀ n ∈ p.exAttrs, n ∈ g.nodes)
+    (hcn : p.created.Nodup) (hcd : ∀ n ∈ p.created, n ∉ p.deleted) :
+    IncludePendingExact g p ls (includePendingMain g p ls am) := by
+  by_cases hls : ls = []
+  · subst hls; exact includePendingMain_exact_empty g p am hgn hcn hcd
+  · exact includePendingMain_exact g p ls am hls hgn hapart hrk hsk hsub hex
 
 /-! ## `init_pending_state` (#3751) -/
 

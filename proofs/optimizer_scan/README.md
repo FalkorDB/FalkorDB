@@ -7,7 +7,7 @@ This project proves that the optimizer passes which choose how a pattern is scan
 - **`utilize_node_by_id`** turns `WHERE id(n) = 5` (and `<`, `>`, …) into a NodeByIdSeek.
 - **`reorder_labels`** puts the cheapest label first.
 
-It also covers the runtime pieces these rewrites hand their work to: `Runtime::evaluate_id_filter`, `NodeByIndexScanOp` and `Index::build_query_node`. The other optimizer passes are in [`../optimizer_rewrites`](../optimizer_rewrites). The full Lean↔Rust mapping (every Lean name next to the Rust `file:line` it models) is in the header of [`OptimizerScan.lean`](OptimizerScan.lean). This README explains *what* is proven and *why it matters*.
+It also covers the runtime pieces these rewrites hand their work to: `Runtime::evaluate_id_filter`, `NodeByIndexScanOp` (its index answer and its checked-scan fallback) and the exact-answer contract of the index (`build`, a RediSearch-shaped model of what a served query returns). The other optimizer passes are in [`../optimizer_rewrites`](../optimizer_rewrites). The full Lean↔Rust mapping (every Lean name next to the Rust `file:line` it models) is in the header of [`OptimizerScan.lean`](OptimizerScan.lean). This README explains *what* is proven and *why it matters*.
 
 ## What "correct" means here
 
@@ -18,6 +18,7 @@ A plan is a membership test on nodes: each scan yields a node at most once, and 
 **1. Does an index scan return the same nodes as the filter it replaces?**
 
 - **On the shapes the proof covers, yes.** `utilize_sound` is the headline. It covers a single-label scan whose property values are Null, Int or String, and filters built from `n.k op literal`, `literal op n.k`, `n.k IN [literals]` and unindexable conjuncts, combined by AND or OR, including (since #4101) an OR of them as a conjunct of an AND, which `served_disjunction` adds to the index query. For those, the rewritten plan selects exactly the nodes the original plan does.
+- **The scan the rewrite builds keeps the rows the query holds on.** `NodeByIndexScanOp::next` (and `EdgeByIndexScanOp::next`) answer from the index, or, when `can_utilize_index` refuses the evaluated query (a date or an integer past 2^53, an `IN` list that is empty after the runtime drops its `NULL`s or that holds a member no kind holds, a point query's non-point centre), scan the label and keep the entities `Runtime::node_holds` / `relationship_holds` accept, i.e. `IndexQuery::holds`. `Plan.idxScan` models exactly that (`qholds` is `IndexQuery::holds`, with `raises` and `holds_values`; `inListItems` is the `InList` arm of `evaluate_index_query`). Before #3751 the fallback was every node of the label and only the kept Filter checked it; main's fallback also covers a Filter the planner dropped. `tryPushdown_holds` (with `pushAnd_holds`, `pushOr_holds`, `servedDisj_holds`, `conjScan_holds`, `trySingle_holds`, `holds_merge` in `IndexHolds.lean`) proves whatever `try_filter_pushdown` pushes is accepted by `qholds` on every node the filter accepts, so the fallback cannot lose a row; `utilize_sound` and `utilize_sound_ac` are re-proved with it. `idxScan_rows` / `idxScan_buildOp_rows` state the strengthening: the scan yields exactly the nodes of its labels that satisfy the query, whether or not the index serves it.
 - The building blocks are proven one by one: `sel_eq` (equality), `sel_range` (one- and two-sided ranges), `sel_inList` (`IN`; the list reaches the index whole as `IndexQuery::InList`), `sel_and2` (an index AND is the intersection), `sel_merge` (merging range conditions), and `pushAnd_spec`/`pushOr_spec` (the AND and OR branches of `try_filter_pushdown`), and `servedDisj_spec`/`conjScan_spec` (an OR conjunct of an AND, #4101). `tryPushdown_or_one_label` proves that an OR is served only when every disjunct is served on one label (#4101).
 - **Outside those shapes, no.** Each hypothesis of `utilize_sound` is there because the `IndexCex.lean` examples break the result without it: a computed constant ≥ 2⁵², a computed left side of `IN`, a list of properties on the right of `IN`, two labels, Bool or Date values. See [Bugs found](#bugs-found).
 
@@ -51,6 +52,7 @@ A plan is a membership test on nodes: each scan yields a node at most once, and 
 | `sel_eq`, `sel_range`, `sel_inList`, `sel_and2`, `sel_merge` | The pieces: equality, ranges, `IN`, AND, merged ranges | `IndexSound.lean` |
 | `trySingle_spec`, `pushAnd_spec`, `pushOr_spec`, `servedDisj_spec`, `conjScan_spec` | Each branch of the index pushdown selects the right condition | `IndexSound.lean`, `IndexPipeline.lean` |
 | `tryPushdown_or_one_label` | An OR is served only when all its disjuncts are served on one label (#4101; fixes C6) | `IndexPipeline.lean` |
+| `tryPushdown_holds`, `idxScan_rows`, `idxScan_buildOp_rows` | The pushed query is accepted by `IndexQuery::holds` on every node the filter accepts; the index scan yields exactly the label's nodes that satisfy the query, served by the index or by the declined-scan fallback (#3751) | `IndexPipeline.lean`, `IndexHolds.lean` |
 | `edge_utilize_sound` | EdgeByIndexScan plus the bound-endpoint filter equals Filter → CondTraverse | `EdgeInline.lean` |
 | `distance_sound`, `distScan_bare` | A `distance()` index scan (node or edge, #2527) is sound, the Filter is always kept, and only the bare property is pushed | `EdgeInline.lean` |
 | `utilizeIndex_sound`, `tryIndexRewrite_sound` | The whole `utilize_index` driver, including its fixed-point loop, preserves results | `Cleanup.lean` |
@@ -99,7 +101,8 @@ There are no CONDITIONAL rows in this project.
 | `IdSeek.lean` | `get_id_filter`, the flip table, `first_id_where` (`firstIdWhere`), `evaluate_id_filter` (`bounds`, `step`, `fold`, `evalIdFilter`, `evalIdFilterMain`), `seek` vs `reference`, `seek_sound`, the id-seek examples |
 | `Index.lean` | The value and node model, index encoding, query nodes (`build`), `utilize_index`'s helpers and rewrite (`utilize`); `can_seek_index`/`seek_index_label` (#3889: `canSeek_iff`, `seekLabel_sound`) |
 | `IndexSound.lean` | `sel_*` lemmas for each query node, `trySingle_spec` |
-| `IndexPipeline.lean` | The AND/OR pushdown, `goodF`, and the headline `utilize_sound` |
+| `IndexHolds.lean` | The conjunct shapes (`goodConj`, `goodAC`, `okA`, `goodFAC`), and the fallback's contract: `qholds` accepts whatever the pushdown pushes (`trySingle_holds`, `holds_merge`, `pushOr_holds`, `servedDisj_holds`, `conjScan_holds`, `pushAnd_holds`), `idxScan_rows`, `idxScan_buildOp_rows`, and a lossy-integer example where the scan declines |
+| `IndexPipeline.lean` | The AND/OR pushdown, `goodF`, `tryPushdown_holds`, and the headline `utilize_sound` |
 | `IndexCex.lean` | The `decide`d counterexamples C1–C11 (namespace `Cex`) |
 | `EdgeInline.lean` | Edge index scans, `distance()` scans, `NodeByIndexScanOp`, the inline-attribute path as history |
 | `Cleanup.lean` | BFS walkers, `prune_all_node_scan_child`, `add_to_labels_filter`, the fixed-point driver, `IncludePending` handling, `utilizeIndex_sound` |
@@ -112,19 +115,19 @@ The project has no Lake dependencies.
 
 ## Coverage
 
-`COVERAGE.tsv` has 75 rows: `select_scan_node.rs`, `utilize_index.rs`, `utilize_node_by_id.rs`, `reorder_labels.rs`, `node_by_index_scan.rs`, one function of `runtime.rs` and one of `index/mod.rs`.
+`COVERAGE.tsv` has 75 rows: `select_scan_node.rs`, `utilize_index.rs`, `utilize_node_by_id.rs`, `reorder_labels.rs` and four functions of `runtime.rs` (`NodeByIndexScanOp` is covered by `ops_traverse`, `Index::query` by `index_layer`/`native_index`; their behaviour that the rewrites rely on is modelled here as `Plan.idxScan`, `canUtilize` and `qholds`, not as rows).
 
 | Bucket | Rows |
 |---|---|
 | PROVEN | 75 |
 
-- `Index::build_query_node` in `index/mod.rs`, a support function, not a target file. The RediSearch semantics of its query nodes are definitions here (`build`), used by `sel_eq`, `sel_range` and `sel_and2`.
+- `build` / `idxSel`, a support model, not a target function: the exact-answer contract of a served index query (numeric range, exact tag, lexical range, union, intersection), used by `sel_eq`, `sel_range` and `sel_and2`. It has the shape of the RediSearch query builder; main's Range kind is the native index, whose own contract is proved in [`../native_index`](../native_index) (`query_column`'s three outcomes, `ScanNew.lean`). Here the only refusal is `can_utilize_index`: a decline by the engine itself (`query_column` returning `None`: no column, a shape no kind serves) is the same checked scan, and is modelled there.
 
 ## What the model does not cover
 
 - Bound sets are keyed on the variable id alone, as the Rust keys them (`HashSet<u32>`, `select_scan_node.rs:979-986`, `:1185`); a variable's `scope_id` never reaches the placement test.
 - Floats, NaN, ±0, Point/geo values, maps and parameters are not modelled. Strings are numeric codes, and RediSearch's lexical order is taken to be Cypher's string order (the TAG encoding is not order-preserving; see [`../index_layer`](../index_layer) bug 7).
-- RediSearch's query semantics are definitions, not proven against RediSearch.
+- The index engine's query semantics (`build`) are definitions, not proven against RediSearch or the native index; the checked-scan fallback (`qholds`) does not depend on them. Model values have no floats or points, so `qraises` has no `Point` arm and a point query's fallback is not modelled; the scan's still-building-column arm (`ScanFilter`) is `native_index`.
 - Stored integers ≥ 2⁵³ (rounded to f64 on write) are treated as exact.
 - `firstP` searches depth first and the Rust `extract_attribute_from_subtree` breadth first. They agree on every subtree used here (one property per depth).
 - Scan selection is proven in a row-set model. Which operator binds a variable is modelled only for filter placement (`runScoped`). `CondTraverseOp` expansion, `IncludePending`, `Argument`, var-length traversal and the endpoint *scores* (cost only) are not modelled.

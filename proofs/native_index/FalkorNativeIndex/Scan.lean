@@ -403,62 +403,6 @@ theorem edgeScan_building_agrees (g : G) (ep : Nat → Option (Nat × Nat)) (t :
   rw [edgeFilteredScan_agrees g t _ (by intro cs h; cases h; simp) hlt id hid]
   simp [FilterHolds, ScanFilter.one, EdgeCond]
 
-/-! ## The scan ops under `index-falkordb` -/
-
-/-- `NodeByIndexScanOp::next`'s source of nodes for one row (`node_by_index_scan.rs`):
-    `can_utilize_index` false → the label scan; else rows, the filtered scan, or `none` = the native index
-    declined the predicate. This is the PRE-#3751 contract (the op returned an error on `none`); on main a
-    decline becomes a label scan filtered by `IndexQuery::holds` (`ScanNew.lean`: `nodeScanOpH`,
-    `scanOpH_declined`). Kept as the statement of *when the index declines*. -/
-def nodeScanOp (g : G) (utilize : Bool) (label : String) (q : IndexQuery) : Option (List Nat) :=
-  scanOp utilize (queryIndexNumericNodes g label q) ((g.labelNodes label).getD []) (nodeFilteredScan g label)
-
-/-- `EdgeByIndexScanOp::next`'s source of edges (`edge_by_index_scan.rs`). -/
-def edgeScanOp (g : G) (ep : Nat → Option (Nat × Nat)) (utilize : Bool) (t : String) (q : IndexQuery) :
-    Option (List (Nat × Nat × Nat)) :=
-  scanOp utilize (queryIndexNumericEdges g ep t q) ((g.typeEdges t).getD []) (edgeFilteredScan g t)
-
-/-- A `Range` on an existing column is never an error and never read from RediSearch (there is none):
-    the node op returns rows or the filtered scan whatever the column's build state. -/
-theorem nodeScanOp_range_served (g : G) (label key : String) (mn mx : Option Value) (a b : Bool)
-    (en : IndexEntry) (hen : g.idx.entry .node label key = some en)
-    (hmn : ∀ v, mn = some v → isNumericKind v = true ∨ v = .null)
-    (hmx : ∀ v, mx = some v → isNumericKind v = true ∨ v = .null) :
-    (nodeScanOp g true label (.range key mn mx a b)).isSome = true := by
-  unfold nodeScanOp
-  have h := queryColumn_range_served g.idx .node label key mn mx a b en hen hmn hmx
-  rw [← queryIndexNumericNodes_spec] at h
-  cases hq : queryIndexNumericNodes g label (.range key mn mx a b) with
-  | none => simp [hq] at h
-  | some a' => cases a' <;> simp [scanOp]
-
-theorem edgeScanOp_range_served (g : G) (ep : Nat → Option (Nat × Nat)) (t key : String) (mn mx : Option Value)
-    (a b : Bool) (en : IndexEntry) (hen : g.idx.entry .relationship t key = some en)
-    (hmn : ∀ v, mn = some v → isNumericKind v = true ∨ v = .null)
-    (hmx : ∀ v, mx = some v → isNumericKind v = true ∨ v = .null) :
-    (edgeScanOp g ep true t (.range key mn mx a b)).isSome = true := by
-  unfold edgeScanOp
-  have h := queryColumn_range_served g.idx .relationship t key mn mx a b en hen hmn hmx
-  have hn : queryIndexNumericEdges g ep t (.range key mn mx a b) ≠ none := by
-    rw [Ne, queryIndexNumericEdges_none]
-    intro h0; rw [h0] at h; simp at h
-  cases hq : queryIndexNumericEdges g ep t (.range key mn mx a b) with
-  | none => exact absurd hq hn
-  | some a' => cases a' <;> simp [scanOp]
-
-/-- The native index declines (`none`) exactly when it has no column or no kind serves the shape: never
-    because a column is building. Pre-#3751 the op errored (`unsupported_by_native_index`) on this; on main
-    the decline is served by the filtered label scan of `ScanNew.lean`. -/
-theorem nodeScanOp_error_iff (g : G) (label : String) (q : IndexQuery) :
-    nodeScanOp g true label q = none ↔ g.idx.queryColumn .node label q = none := by
-  unfold nodeScanOp
-  rw [scanOp_none_iff, queryIndexNumericNodes_spec]
-
-theorem edgeScanOp_error_iff (g : G) (ep : Nat → Option (Nat × Nat)) (t : String) (q : IndexQuery) :
-    edgeScanOp g ep true t q = none ↔ g.idx.queryColumn .relationship t q = none := by
-  unfold edgeScanOp
-  rw [scanOp_none_iff, queryIndexNumericEdges_none]
-
 /-! ## `redisearch_fields` (`graph.rs`) -/
 
 /-- `redisearch_fields` without `index-falkordb` (`graph.rs`): the identity, RediSearch owns every

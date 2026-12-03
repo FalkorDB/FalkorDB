@@ -592,40 +592,6 @@ theorem queryIndexNumericEdges_none (g : G) (ep : Nat → Option (Nat × Nat)) (
     queryIndexNumericEdges g ep t q = none ↔ g.idx.queryColumn .relationship t q = none := by
   unfold queryIndexNumericEdges; cases g.idx.queryColumn .relationship t q <;> simp
 
-/-! ## The scan ops (`node_by_index_scan.rs`, `edge_by_index_scan.rs`)
-
-Historical (pre-#3751, feature-gated) shape of the index branch of `next`: `can_utilize_index(q)` false →
-scan; else rows, the scan the `ScanFilter` describes, or the error `unsupported_by_native_index`. On main
-(#3751) a decline is no longer an error: it is a label scan filtered by `IndexQuery::holds`; see
-`ScanNew.lean` (`scanOpH`). This section is kept because `none` still marks exactly the declined shapes. -/
-
-/-- The pre-#3751 index branch of `NodeByIndexScanOp::next` / `EdgeByIndexScanOp::next`; main's is
-    `scanOpH` (`ScanNew.lean`). `none` is the `Err(unsupported_by_native_index(..))` the op then returned
-    (on main it is the filtered label scan); `scanAll` is the op's plain scan (the label,
-    or the type's cached edge list); `filtered f` is the scan standing in for a building column. -/
-def scanOp {α} (utilize : Bool) (answer : Option (Except (ScanFilter String) (List α))) (scanAll : List α)
-    (filtered : ScanFilter String → List α) : Option (List α) :=
-  if utilize then
-    match answer with
-    | some (.ok rows) => some rows
-    | some (.error f) => some (filtered f)
-    | none => none
-  else some scanAll
-
-/-- **No fallthrough**: an index-shaped predicate is served by rows or by the filtered scan, and fails
-    exactly when the native index declines it. -/
-theorem scanOp_spec {α} (answer : Option (Except (ScanFilter String) (List α))) (all : List α) (filt : ScanFilter String → List α) :
-    scanOp false answer all filt = some all ∧
-    (∀ rows, scanOp true (some (.ok rows)) all filt = some rows) ∧
-    (∀ f, scanOp true (some (.error f)) all filt = some (filt f)) ∧
-    scanOp true none all filt = none := ⟨rfl, fun _ => rfl, fun _ => rfl, rfl⟩
-
-theorem scanOp_none_iff {α} (answer : Option (Except (ScanFilter String) (List α))) (all : List α) (filt : ScanFilter String → List α) :
-    scanOp true answer all filt = none ↔ answer = none := by
-  cases answer with
-  | none => simp [scanOp]
-  | some a => cases a <;> simp [scanOp]
-
 /-- **Node index scan ≡ label scan + filter on the native route**: a numeric `Range` on a column built
     from a label's `(value, id)` pairs (no `Bool` values) returns exactly the ids the Filter keeps. -/
 theorem nodeScan_native_agrees (g : G) (label key : String) (min max : Option Value) (a b : Bool)

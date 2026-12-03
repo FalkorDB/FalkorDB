@@ -23,19 +23,6 @@ namespace OptimizerScan.Index
 section
 variable (idx : Nat → List Nat) (L : Nat)
 
-/-- Literals the array tree answers exactly for membership: non-lossy Int, String, Bool
-(`Q.contains` is built for `b`/`i`/`s`, `build_query_node` `ArrayContains` arm). -/
-def goodC : V → Bool
-  | .i x => !lossy x
-  | .s _ => true
-  | .b _ => true
-  | _ => false
-
-/-- `x IN n.k`, with a literal `x` and the bare property on the right. -/
-def goodAC : A → Bool
-  | .inn (.lit c) (.term (.prop _)) => goodC c
-  | _ => false
-
 theorem isArrayContains_ac (a : A) (h : goodAC a = true) : isArrayContains a = true := by
   match a, h with
   | .inn (.lit _) (.term (.prop _)), _ => rfl
@@ -106,10 +93,6 @@ theorem bool_ac_none (x r e s : Bool) (h : e = true → x = true) :
 theorem bool_ac_some (q x r e s : Bool) (h : e = true → x = true) :
     (q && x && (r && e) && s) = (q && r && (e && s)) := by
   cases q <;> cases x <;> cases r <;> cases e <;> cases s <;> simp_all
-
-/-- The conjuncts the AND branch handles here: a covered atom (no strict string bound), an `OR`
-of covered atoms (#4101), or an array-contains. -/
-def okA (a : A) : Prop := goodConj a = true ∨ goodAC a = true
 
 /-- **PROVEN** (the AND branch of `try_filter_pushdown` with array-contains conjuncts): on a
 single-label scan, the merged query and the leftover conjuncts (which now include every pushed
@@ -224,14 +207,6 @@ theorem pushAnd_spec_ac (opq : Nat → Node → Bool) :
       cases mSem idx L m n <;> cases rem.all (fun p => evalA opq n p.2) <;>
         cases evalA opq n a <;> simp
 
-/-- The filter shapes `utilize_sound_ac` adds: a single array-contains atom, or an AND whose
-conjuncts are covered atoms (no strict string bound), `OR`s of covered atoms (#4101) or
-array-contains atoms. -/
-def goodFAC : F → Bool
-  | .atom a => goodAC a
-  | .and as => as.all (fun a => goodConj a || goodAC a)
-  | .or _ => false
-
 /-- **PROVEN** (headline for array-contains, #3736): on a single-label scan whose property values
 are Null/Int/String/lists of scalars, a filter that is a single `x IN n.k` or an AND of covered atoms
 and `x IN n.k` atoms (literal `x`: non-lossy Int, String, Bool) is rewritten into a plan that
@@ -281,7 +256,7 @@ theorem utilize_sound_ac (opq : Nat → Node → Bool) (f : F) (hf : goodFAC f =
       split <;> (try split) <;> simp [Plan.sel, idxSel, hasAll_single, hL]
   case pos =>
     have hsel : ∀ q, (Plan.idxScan [L] L q).sel idx opq n =
-        (if canUtilize (evalIQ q) then qsem idx L q n else true) := by
+        (if canUtilize (evalIQ q) then qsem idx L q n else qholds (evalIQ q) n) := by
       intro q
       simp [Plan.sel, hL, qsem, hasAll]
     have href : (reference [L] f).sel idx opq n = evalF opq n f := by
@@ -292,6 +267,7 @@ theorem utilize_sound_ac (opq : Nat → Node → Bool) (f : F) (hf : goodFAC f =
     | some t =>
       obtain ⟨L', q, rem⟩ := t
       rw [utilize_some idx [L] f L' q rem hp]
+      have hH := tryPushdown_holds idx L opq f (Or.inr hf) L' q rem hp n
       have key : L' = L ∧ (∀ m : Node, Faithful m → L ∈ m.labels →
             (qsem idx L q m && rem.all (evalA opq m)) = evalF opq m f) ∧
           (needsPost f = false → canUtilize (evalIQ q) = true) := by

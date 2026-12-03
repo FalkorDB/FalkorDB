@@ -13,8 +13,8 @@ their `sel` agree on every node of the graph.
 | `Q`                        | `IndexQuery<Value>` after evaluation, `index/indexer.rs` |
 | `valueToNumeric`           | `Index::value_to_numeric`, `index/mod.rs` |
 | `lossy`                    | `Index::int_loses_f64_precision`, `index/mod.rs` |
-| `build`/`buildAll`/`buildSome` | `Index::build_query_node`, `index/mod.rs` (`null_mut` ↦ `none`) |
-| `idxSel`                   | `Index::query` + `Graph::get_indexed_nodes` (`index/mod.rs`, `graph/graph.rs`) |
+| `build`/`buildAll`/`buildSome` | the exact-answer contract of a served query, shaped like the (removed) RediSearch `build_query_node`; the native column's own contract is `native_index` (`null_mut` ↦ `none`) |
+| `idxSel`                   | the rows a served query returns (`Graph::query_index_nodes`, `graph/graph.rs`) |
 | `isIndexable`, `canUtilize`| `NodeByIndexScanOp::can_utilize_index`, `runtime/ops/node_by_index_scan.rs` |
 | `evalIQ`                   | `NodeByIndexScanOp::evaluate_index_query`, `node_by_index_scan.rs` (InList → one `InList` of the scalar items) |
 | `T`, `R`, `A`, `F`         | `ExprIR` filter trees: terms, IN right-hand sides, atoms, AND/OR roots |
@@ -29,7 +29,9 @@ their `sel` agree on every node of the graph.
 | `canSeek`                  | `can_seek_index`, `utilize_index.rs` |
 | `seekLabel`                | `seek_index_label`, `utilize_index.rs` |
 | `utilize`                  | `apply_filter_pushdown` + `try_index_rewrite`, `utilize_index.rs` |
-| `Plan.idxScan` sel         | `NodeByIndexScanOp::next` (index or label-scan fallback, then extra labels), `node_by_index_scan.rs` |
+| `inListItems`              | the `IndexQuery::InList` arm of `NodeByIndexScanOp::evaluate_index_query`, `node_by_index_scan.rs` |
+| `qraises`, `qvalues`, `qholds` | `IndexQuery::{raises, holds_values, holds}` (`index/mod.rs`), what `Runtime::node_holds` / `relationship_holds` (`runtime.rs`) keep |
+| `Plan.idxScan` sel         | `NodeByIndexScanOp::next` / `EdgeByIndexScanOp::next`: the index's rows, or (when `can_utilize_index` refuses) the label scan keeping the entities the query holds on (`node_holds`), then the extra labels |
 -/
 namespace OptimizerScan.Index
 
@@ -740,12 +742,21 @@ def listVals : R → List V
 
 def isPrim : V → Bool | .b _ | .i _ | .s _ => true | _ => false
 
+/-- The members `evaluate_index_query` hands the index for an `IN` list (`node_by_index_scan.rs`):
+the list **whole** when some member is one no index kind holds (a date, a list; `unservable`), so
+`can_utilize_index` sends the query to a scan whose `holds` checks every member (dropping it would
+lose the rows holding it, which a retained filter cannot add back), and otherwise without its `NULL`
+members, which match nothing. -/
+def inListItems (items : List V) : List V :=
+  if items.any (fun v => !isPrim v && v != .null) || items.all isPrim then items
+  else items.filter isPrim
+
 mutual
 /-- `evaluate_index_query` (`node_by_index_scan.rs`). -/
 def evalIQ : IQ → Q
   | .eq k t => .eq k (evalC t)
   | .range k lo hi il ih => .range k (lo.map evalC) (hi.map evalC) il ih
-  | .inList k r => .inList k ((listVals r).filter isPrim)   -- kept whole, not an `Or` of `Equal`s
+  | .inList k r => .inList k (inListItems (listVals r))   -- kept whole, not an `Or` of `Equal`s
   | .contains k t => .contains k (evalC t)
   | .and qs => .and (evalIQs qs)
   | .or qs => .or (evalIQs qs)
@@ -753,6 +764,49 @@ def evalIQs : List IQ → List Q
   | [] => []
   | q :: qs => evalIQ q :: evalIQs qs
 end
+
+def loHolds (il : Bool) (v c : V) : Bool := (if il then Op.ge else Op.gt).holds v c
+def hiHolds (ih : Bool) (v c : V) : Bool := (if ih then Op.le else Op.lt).holds v c
+
+mutual
+/-- `IndexQuery::raises` (`index/mod.rs`): an array probe whose property is neither a list nor
+null is kept by the fallback scan, so the retained filter raises its type error. (The model has no
+points, so the `Point` arm is absent.) -/
+def qraises : Q → Node → Bool
+  | .contains k _, n => match n.prop k with | .arr _ | .null => false | _ => true
+  | .and qs, n => raisesAny qs n
+  | .or qs, n => raisesAny qs n
+  | _, _ => false
+def raisesAny : List Q → Node → Bool
+  | [], _ => false
+  | q :: qs, n => qraises q n || raisesAny qs n
+end
+
+mutual
+/-- `IndexQuery::holds_values` (`index/mod.rs`): what the query selects, as a predicate on one
+entity's properties. A missing or null property holds for nothing (`get(key)` is `None`). -/
+def qvalues : Q → Node → Bool
+  | .eq k v, n => eq3 (n.prop k) v == some true
+  | .range k lo hi il ih, n =>
+    n.prop k != .null && lo.all (loHolds il (n.prop k)) && hi.all (hiHolds ih (n.prop k))
+  | .inList k vs, n => inList (n.prop k) vs
+  | .contains k v, n => match n.prop k with
+    | .arr xs => inList v (xs.map P.toV)
+    | .null => false
+    | _ => true               -- not a list: `raises`
+  | .and qs, n => valuesAll qs n
+  | .or qs, n => valuesAny qs n
+def valuesAll : List Q → Node → Bool
+  | [], _ => true
+  | q :: qs, n => qvalues q n && valuesAll qs n
+def valuesAny : List Q → Node → Bool
+  | [], _ => false
+  | q :: qs, n => qvalues q n || valuesAny qs n
+end
+
+/-- `IndexQuery::holds` (`index/mod.rs`), the check `Runtime::node_holds` /
+`relationship_holds` (`runtime.rs`) apply to each entity of the scan an index declines. -/
+def qholds (q : Q) (n : Node) : Bool := qraises q n || qvalues q n
 
 inductive Plan
   | labelScan (ls : List Nat)
@@ -765,7 +819,7 @@ def Plan.sel (idx : Nat → List Nat) (opq : Nat → Node → Bool) : Plan → N
   | .labelScan ls, n => hasAll ls n
   | .idxScan ls L q, n =>
     let qv := evalIQ q
-    (if canUtilize qv then idxSel idx L qv n else hasAll ls n) && hasAll (ls.erase L) n
+    (if canUtilize qv then idxSel idx L qv n else hasAll ls n && qholds qv n) && hasAll (ls.erase L) n
   | .filter f p, n => Plan.sel idx opq p n && evalF opq n f
 
 /-- `apply_filter_pushdown` driven by `try_index_rewrite` (`utilize_index.rs`). -/

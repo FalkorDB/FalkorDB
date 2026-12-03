@@ -14,6 +14,7 @@ import FalkorAggOps.Discharge
 import FalkorAggOps.SlotReuse
 import FalkorAggOps.LoadCsvRedirect
 import FalkorAggOps.IncludePendingExact
+import FalkorAggOps.PendingInv
 import FalkorAggOps.MaxScalar
 import FalkorAggOps.TopKKeys
 import FalkorAggOps.IncludePendingReads
