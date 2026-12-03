@@ -24,7 +24,7 @@ graph/src/runtime/runtime.rs	record_cap	820	PROVEN	Budget.recordCap_hardCap_soun
 graph/src/runtime/runtime.rs	children_to_recurse	830	PROVEN	RunBatch.childrenToRecurse: childrenToRecurse_spec
 graph/src/runtime/runtime.rs	run_nested_plan	856	PROVEN	Plan.runNested: runNested_spec
 graph/src/runtime/runtime.rs	run_batch	888	PROVEN	RunBatch.runBatch_eq_rec, RunBatch.runBatch_ok_single
-graph/src/runtime/runtime.rs	build_batch_op	921	NOT COVERED	(#2968): body changed by this PR; was PROVEN: Plan.buildOp/popOrOnce/popOrArgument: buildOp_spec; RunBatch.runBatch_eq_rec
+graph/src/runtime/runtime.rs	build_batch_op	921	PROVEN	Plan.buildOp/popOrOnce/popOrArgument: buildOp_spec; RunBatch.runBatch_eq_rec (#2968 boxes the CondTraverse operator: representation only)
 graph/src/runtime/runtime.rs	set_pending_node_attr	1554	PROVEN	RelAccessors.setPendingAttr: setPendingAttr_spec
 graph/src/runtime/runtime.rs	set_pending_relationship_attr	1573	PROVEN	RelAccessors.setPendingAttr (rel tables): setPendingAttr_spec
 graph/src/runtime/runtime.rs	memo_lookup	1590	PROVEN	Accessors.memoLookup_ok
