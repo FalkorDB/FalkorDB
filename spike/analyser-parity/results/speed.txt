@@ -1,0 +1,3 @@
+english stemmer, 42649 words: generated Rust 5.6M/s, RediSearch C 7.2M/s
+double metaphone, same words: ours 12.7M/s, RediSearch C 4.3M/s
+analyser, stem and phonetic on, 14112 lines, 712344 terms: ours 5.5M/s, RediSearch tokenizer through the spike driver 4.6M/s (it creates a stemmer per line, so it is not a fair figure)

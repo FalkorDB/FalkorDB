@@ -1,0 +1,44 @@
+corpus	documents x configurations	tokens	stems	phonetic codes	differing documents	differing terms	documents differing only in the stem of a token RediSearch corrupts
+wikipedia arabic (stemmer arabic)	2184	144136	46001	2167	0	0	0
+wikipedia armenian (stemmer armenian)	3074	167684	40878	4529	0	0	0
+wikipedia basque (stemmer basque)	1934	90576	24097	48764	0	0	0
+wikipedia catalan (stemmer catalan)	2744	212018	54008	112518	0	0	0
+wikipedia danish (stemmer danish)	934	55226	10507	28650	0	0	0
+wikipedia dutch (stemmer dutch)	1989	91444	12924	48168	0	0	0
+wikipedia english (stemmer english)	1964	114479	19185	58717	0	0	0
+wikipedia finnish (stemmer finnish)	2689	137360	47867	70887	0	0	0
+wikipedia french (stemmer french)	1769	102830	19936	54383	0	0	0
+wikipedia german (stemmer german)	2314	112599	21523	58784	0	0	0
+wikipedia greek (stemmer greek)	2069	166178	68316	3202	0	0	0
+wikipedia hindi (stemmer hindi)	4774	165924	42898	1484	0	0	0
+wikipedia hungarian (stemmer hungarian)	1854	78145	21052	39344	0	0	0
+wikipedia indonesian (stemmer indonesian)	1859	132757	19188	71027	0	0	0
+wikipedia irish (stemmer irish)	1989	149332	14459	79429	0	0	0
+wikipedia italian (stemmer italian)	1764	104634	28726	53787	0	0	0
+wikipedia lithuanian (stemmer lithuanian)	2279	114077	44282	58277	0	0	0
+wikipedia nepali (stemmer nepali)	1624	121072	20888	631	0	0	0
+wikipedia norwegian (stemmer norwegian)	2519	128493	22737	66321	0	0	0
+wikipedia other-chinese (stemmer english)	1529	5141	287	1906	0	0	0
+wikipedia other-hebrew (stemmer english)	2514	156126	585	2772	0	0	0
+wikipedia other-japanese (stemmer english)	1959	8776	502	2179	0	0	0
+wikipedia other-korean (stemmer english)	1754	77302	495	3063	0	0	0
+wikipedia other-thai (stemmer english)	2609	79409	1440	5179	0	0	0
+wikipedia portuguese (stemmer portuguese)	2084	149155	38639	78089	0	0	0
+wikipedia romanian (stemmer romanian)	1974	106504	24238	54004	0	0	0
+wikipedia russian (stemmer russian)	2444	110231	34664	3077	0	0	0
+wikipedia serbian (stemmer serbian)	2004	108574	48118	9277	0	0	0
+wikipedia spanish (stemmer spanish)	1864	141050	34706	73388	0	0	0
+wikipedia swedish (stemmer swedish)	1494	76630	15359	40760	0	0	0
+wikipedia tamil (stemmer tamil)	2074	121650	41140	3018	0	0	0
+wikipedia turkish (stemmer turkish)	1734	96591	25234	50930	0	0	0
+wikipedia yiddish (stemmer yiddish)	2329	126673	42051	789	0	0	0
+wikipedia sample, all 28 stemmers, thresholds 2 and 1	17192	495376	58695	267540	0	0	0
+random text: separators, escapes, controls, case	400000	2355300	25722	937246	0	0	8
+    (stem of a token RediSearch corrupts) english: C="+�\u{600}i"@1 rust="k"@2
+    (stem of a token RediSearch corrupts) french: C="+ie�\u{600}"@4 rust="4x😀"@5
+    (stem of a token RediSearch corrupts) english: C="+�\u{600}i"@1 rust="’6"@2
+    (stem of a token RediSearch corrupts) turkish: C="<A"@11 rust="+uu😀"@11
+    (stem of a token RediSearch corrupts) english: C="+�\u{600}i"@3 rust="i\u{307}"@4
+    (stem of a token RediSearch corrupts) turkish: C="r"@2 rust="+7x😀stpıxe😀"@1
+random text: the same with letters of every script	400000	504262	19141	226139	0	0	0
+TOTAL	887884	7107714	990488	2620425	0	0	8
