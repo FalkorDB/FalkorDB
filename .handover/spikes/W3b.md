@@ -1,6 +1,6 @@
 # W3b: id-keyed records, and how deletes are stored (#4030)
 
-Branch `spike/vector-engine`, local only. Ran 00:44 to 01:47 IST by `date` (about 63 of 120 minutes).
+Branch `spike/vector-engine`, local only. Ran 00:44 to 01:45 IST by `date` (about 61 of 120 minutes).
 
 ## Built (`graph/src/index/falkordb/vector.rs` +911 / -280; `tests/test_native_vector_spike.py` +60; drivers in `spike/w3b/`)
 - **Layout (`Records`, l. 294), close to the prototype.** Each block holds 32 ids, with a `u32` presence bitmap and fixed records packed by rank. A two-level directory leads to the blocks (`Arc<Vec<Option<Arc<DirPage>>>>` -> 64 `Arc<Block>`). Copy-on-write is per block, through `Arc::make_mut`. Dead state lives outside the blocks.
@@ -127,4 +127,4 @@ The 4-reader rows are in `spike/w3b/out/tables.md`: the same pattern, with more 
 - Memory of `Records` against slot pages was not measured (`record_bytes()` exists).
 - Clippy was already failing on the branch before W3b (K1's `attribute_store.rs`, B1's doc comments), and I left it.
 
-Commit: see the final message.
+Commit: `991533302` (code, tests, drivers, results); this line in a follow-up commit. Untracked: `spike/w3b/slot.dylib` (W3a binary) and `spike/w3b/idkeyed.dylib` for A/B reruns.
