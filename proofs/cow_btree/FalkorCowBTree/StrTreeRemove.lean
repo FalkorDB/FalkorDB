@@ -25,69 +25,6 @@ theorem isUnderfull_nil {b : List Nat} (hv : Valid b []) : isUnderfull b = true 
   rw [this, valid_nil_eq hv]
   simp [LEAF_MIN, LEAF_MAX, LEAF_MIN_BYTES, LEAF_BYTES]
 
-/-- **`combine` of two pages, every page `Valid` and non-empty**, when the pair is not both empty and the
-    join is not an over-budget unsplittable page (`hreg`; for a pair of non-empty pages `combine_valid`
-    needs no such hypothesis). -/
-theorem combine_good {a b : List Nat} {ta tb : List Tup} (ha : Valid a ta) (hb : Valid b tb)
-    (hab : SS (ta ++ tb)) (hla : ta.length ≤ LEAF_MAX) (hlb : tb.length ≤ LEAF_MAX)
-    (hne : ta ++ tb ≠ [])
-    (hreg : ¬ (fits (encode (concatGroups (decode a) (decode b))) = true ∨
-                count (encode (concatGroups (decode a) (decode b))) < 2) →
-            balancedSplit (concatGroups (decode a) (decode b)) ≠ none) :
-    (∀ p, combine a b = .one p → GoodV p (ta ++ tb)) ∧
-    (∀ p sep q, combine a b = .two p sep q → ∃ t1 t2, GoodV p t1 ∧ GoodV q t2 ∧ t1 ++ t2 = ta ++ tb ∧
-      ∃ x xs, t2 = x :: xs ∧ sep = x) := by
-  have hflat : flat (concatGroups (decode a) (decode b)) = ta ++ tb := by
-    rw [flat_concatGroups, entries_decode, entries_decode, ha.entries, hb.entries]
-  have htot : tot (concatGroups (decode a) (decode b)) < 65536 := by
-    rw [← flat_length, hflat]; simp only [List.length_append]; unfold LEAF_MAX at hla hlb; omega
-  have hone := pgk_encode (gs := concatGroups (decode a) (decode b)) (by rw [hflat]; exact hab) htot
-  rw [hflat] at hone
-  have hcnt := pg_count hone.pg
-  unfold combine
-  refine ⟨fun p hp => ?_, fun p sep q hp => ?_⟩
-  · by_cases hc : fits (encode (concatGroups (decode a) (decode b))) = true ∨
-        count (encode (concatGroups (decode a) (decode b))) < 2
-    · simp only [hc, ↓reduceIte, PCombined.one.injEq] at hp
-      subst hp
-      refine ⟨hone.valid hab, hne, ?_⟩
-      rcases hc with hc | hc
-      · simp only [fits, decide_eq_true_eq] at hc
-        rw [← hcnt]; exact hc.1
-      · unfold LEAF_MAX; omega
-    · simp only [hc, ↓reduceIte] at hp
-      cases hbs : balancedSplit (concatGroups (decode a) (decode b)) with
-      | none => exact absurd hbs (hreg hc)
-      | some lr => obtain ⟨l, r⟩ := lr; simp [hbs] at hp
-  · by_cases hc : fits (encode (concatGroups (decode a) (decode b))) = true ∨
-        count (encode (concatGroups (decode a) (decode b))) < 2
-    · simp [hc] at hp
-    · simp only [hc, ↓reduceIte] at hp
-      cases hbs : balancedSplit (concatGroups (decode a) (decode b)) with
-      | none => exact absurd hbs (hreg hc)
-      | some lr =>
-        obtain ⟨l, r⟩ := lr
-        simp only [hbs, PCombined.two.injEq] at hp
-        obtain ⟨hp1, hp2, hp3⟩ := hp
-        obtain ⟨hs1, hne1, hne2, hf1, hf2⟩ := balancedSplit_spec hbs
-        rw [hflat] at hs1
-        have hl : SS (flat l) := List.Pairwise.sublist (by rw [← hs1]; exact List.sublist_append_left _ _) hab
-        have hr' : SS (flat r) := List.Pairwise.sublist (by rw [← hs1]; exact List.sublist_append_right _ _) hab
-        have hll : (flat l).length ≤ (ta ++ tb).length := by rw [← hs1]; simp
-        have hrl : (flat r).length ≤ (ta ++ tb).length := by rw [← hs1]; simp
-        have pl := pgk_encode (gs := l) hl (by rw [← flat_length]; simp only [List.length_append] at hll; unfold LEAF_MAX at hla hlb; omega)
-        have pr := pgk_encode (gs := r) hr' (by rw [← flat_length]; simp only [List.length_append] at hrl; unfold LEAF_MAX at hla hlb; omega)
-        have cl := pg_count pl.pg
-        have cr := pg_count pr.pg
-        simp only [fits, decide_eq_true_eq] at hf1 hf2
-        refine ⟨flat l, flat r, ⟨by rw [← hp1]; exact pl.valid hl, hne1, by rw [← cl]; exact hf1.1⟩,
-          ⟨by rw [← hp3]; exact pr.valid hr', hne2, by rw [← cr]; exact hf2.1⟩, hs1, ?_⟩
-        obtain ⟨x, xs, hx⟩ := List.exists_cons_of_ne_nil hne2
-        refine ⟨x, xs, hx, ?_⟩
-        rw [← hp2]
-        exact min_valid (b := encode r) (t := x) (ts := xs) (by rw [← hx]; exact pr.pg)
-
-
 /-! ## The shapes `remove` works with -/
 
 /-- Every branch has at least two children (a leaf is a leaf): a branch with one child is only ever the
@@ -105,26 +42,6 @@ def Wk : Nat → SNode → Prop
   | 0, .branch _ _ => False
   | _ + 1, .leaf _ => False
   | h + 1, .branch _ cs => cs ≠ [] ∧ ∀ c ∈ cs, NE h c ∧ Fan2 h c
-
-/-- `Page::combine` of `a` with an emptied page and `a` itself alone needs `balanced_split` to find a split
-    when the join is over budget (`combine_good`): this is that hypothesis for the pair `(a, empty)`
-    and `(empty, a)`, which is where `combine_with_sibling` meets an emptied leaf. It holds of every page
-    the writer produces (a page of two or more tuples fits its byte budget, or splits); it is the one
-    reachability fact about pages that `TInvL` does not carry. -/
-def HC (a b : List Nat) : Prop :=
-  ¬ (fits (encode (concatGroups (decode a) (decode b))) = true ∨
-      count (encode (concatGroups (decode a) (decode b))) < 2) →
-    balancedSplit (concatGroups (decode a) (decode b)) ≠ none
-
-/-- A page that can be paired with an emptied sibling (either side). -/
-def Reg (b : List Nat) : Prop := HC [] b ∧ HC b []
-
-/-- Every leaf page of a node is `Reg`. -/
-def RegT : Nat → SNode → Prop
-  | 0, .leaf b => Reg b
-  | 0, .branch _ _ => False
-  | _ + 1, .leaf _ => False
-  | h + 1, .branch _ cs => ∀ c ∈ cs, RegT h c
 
 theorem ss_length_le {R ts : List Tup} (hs : SS R) (hsub : ∀ y ∈ R, y ∈ ts) : R.length ≤ ts.length := by
   have hnd : R.Nodup := List.Pairwise.imp (fun {a b} (h : TupLt a b) (e : a = b) => TupLt_irrefl a (e ▸ h)) hs
@@ -243,7 +160,7 @@ theorem nodeCombine_leaf (B : Nat) (a b : List Nat) (sep : Tup) (m1 m2 : Option 
     (hA : QT 0 m1 (some sep) (.leaf a)) (hB : QT 0 (some sep) m2 (.leaf b))
     (hl : LtB m1 sep) (hh : HiOk m2 sep)
     (lA : LeafOK 0 (.leaf a)) (lB : LeafOK 0 (.leaf b))
-    (ha0 : entries a = [] → entries b ≠ [] ∧ Reg b) (hb0 : entries b = [] → entries a ≠ [] ∧ Reg a) :
+    (ha0 : entries a = [] → entries b ≠ []) (hb0 : entries b = [] → entries a ≠ []) :
     CombPost 0 m1 m2 (.leaf a) (.leaf b) (nodeCombine B (.leaf a) sep (.leaf b)) := by
   obtain ⟨⟨⟨ta, hva⟩, hda⟩, hqa⟩ := hA
   obtain ⟨⟨⟨tb, hvb⟩, hdb⟩, hqb⟩ := hB
@@ -263,31 +180,15 @@ theorem nodeCombine_leaf (B : Nat) (a b : List Nat) (sep : Tup) (m1 m2 : Option 
     rcases List.mem_append.1 ht with ht | ht
     · refine ⟨⟨(hqa' t ht).1, fun u hu => TupLt_trans (HiOk_some.1 (hqa' t ht).2) (hh u hu)⟩, hda' t ht⟩
     · refine ⟨⟨fun l hlm hlt => LoOk_some.1 (hqb' t ht).1 (TupLt_trans hlt (hl l hlm)), (hqb' t ht).2⟩, hdb' t ht⟩
+  have hne : ta ++ tb ≠ [] := by
+    intro h0
+    have h1 : ta = [] := (List.append_eq_nil_iff.1 h0).1
+    have h2 : tb = [] := (List.append_eq_nil_iff.1 h0).2
+    exact ha0 (by rw [hea, h1]) (by rw [heb, h2])
   have hcomb : (∀ p, combine a b = .one p → GoodV p (ta ++ tb)) ∧
       (∀ p s q, combine a b = .two p s q → ∃ t1 t2, GoodV p t1 ∧ GoodV q t2 ∧ t1 ++ t2 = ta ++ tb ∧
-        ∃ x xs, t2 = x :: xs ∧ s = x) := by
-    by_cases hne : ta ≠ [] ∧ tb ≠ []
-    · exact combine_valid hva hvb hab hla hlb hne.1 hne.2
-    · refine combine_good hva hvb hab hla hlb ?_ ?_
-      · intro h0
-        by_cases h1' : ta = []
-        · rw [h1'] at hea
-          exact (ha0 hea).1 (by rw [heb]; simpa [h1'] using h0)
-        · have h2' : tb = [] := by
-            exact Classical.byContradiction fun hc => hne ⟨h1', hc⟩
-          rw [h2'] at heb
-          exact (hb0 heb).1 (by rw [hea]; simpa [h2'] using h0)
-      · by_cases h1' : ta = []
-        · have ha' : a = [] := valid_nil_eq (h1' ▸ hva)
-          subst ha'
-          rw [h1'] at hea
-          exact (ha0 hea).2.1
-        · have h2' : tb = [] := by
-            exact Classical.byContradiction fun hc => hne ⟨h1', hc⟩
-          have hb' : b = [] := valid_nil_eq (h2' ▸ hvb)
-          subst hb'
-          rw [h2'] at heb
-          exact (hb0 heb).2.2
+        ∃ x xs, t2 = x :: xs ∧ s = x) :=
+    ⟨fun p hp => ((combine_valid hva hvb hab hla hlb).1 p hp).2 hne, (combine_valid hva hvb hab hla hlb).2⟩
   simp only [nodeCombine]
   cases hc : combine a b with
   | one p =>
@@ -376,12 +277,12 @@ theorem nodeCombine_branch (B : Nat) (hB : 4 ≤ B) (h : Nat) (s1 s2 : List Tup)
 
 /-- **`Node::combine`**: the pair of weak siblings, `A` in `[m1, sep)` and `Bn` in `[sep, m2)`, become one
     or two good nodes over `[m1, m2)` holding the same tuples, with no empty leaf. For a pair of leaves
-    that is `Page::combine` (`combine_valid`, or `combine_good` when one is emptied). -/
+    that is `Page::combine` (`combine_valid`; an emptied side returns the other page). -/
 theorem nodeCombine_spec (B : Nat) (hB : 4 ≤ B) : ∀ (h : Nat) (A Bn : SNode) (sep : Tup) (m1 m2 : Option Tup),
     QT h m1 (some sep) A → QT h (some sep) m2 Bn → LtB m1 sep → HiOk m2 sep → Wk h A → Wk h Bn →
     LeafOK h A → LeafOK h Bn →
-    (∀ a b, A = .leaf a → Bn = .leaf b → (entries a = [] → entries b ≠ [] ∧ Reg b) ∧
-      (entries b = [] → entries a ≠ [] ∧ Reg a)) →
+    (∀ a b, A = .leaf a → Bn = .leaf b → (entries a = [] → entries b ≠ []) ∧
+      (entries b = [] → entries a ≠ [])) →
     CombPost h m1 m2 A Bn (nodeCombine B A sep Bn)
   | 0, .leaf a, .leaf b, sep, m1, m2, hA, hB', hl, hh, _, _, lA, lB, hp =>
     nodeCombine_leaf B a b sep m1 m2 hA hB' hl hh lA lB (hp a b rfl rfl).1 (hp a b rfl rfl).2
@@ -483,7 +384,7 @@ theorem pairStep_spec (B : Nat) (hB : 4 ≤ B) (h : Nat) {lo hi : Option Tup} {s
     (ci li : Nat) (hC : ChainK (QT h) lo hi seps cs) (hli : li + 1 < cs.length) (hcl : ci = li ∨ ci = li + 1)
     (wk : Wk h (cs.getD ci default))
     (hN : ∀ j, j < cs.length → j ≠ ci →
-      NE h (cs.getD j default) ∧ Fan2 h (cs.getD j default) ∧ RegT h (cs.getD j default))
+      NE h (cs.getD j default) ∧ Fan2 h (cs.getD j default))
     (hL : ∀ c ∈ cs, LeafOK h c) :
     ChainK (QT h) lo hi (pairStep B seps cs li).1 (pairStep B seps cs li).2 ∧
     (∀ c ∈ (pairStep B seps cs li).2, NE h c ∧ Fan2 h c) ∧
@@ -495,7 +396,7 @@ theorem pairStep_spec (B : Nat) (hB : 4 ≤ B) (h : Nat) {lo hi : Option Tup} {s
   have hA : cs.getD li default ∈ cs := getD_mem cs li (by omega)
   have hB1 : cs.getD (li + 1) default ∈ cs := getD_mem cs (li + 1) hli
   have strongOther : ∀ j, j < cs.length → j ≠ ci → Wk h (cs.getD j default) := fun j hj hne =>
-    wk_of_nd h _ (hN j hj hne).1 (hN j hj hne).2.1
+    wk_of_nd h _ (hN j hj hne).1 (hN j hj hne).2
   have wkA : Wk h (cs.getD li default) := by
     rcases hcl with rfl | rfl
     · exact wk
@@ -505,7 +406,7 @@ theorem pairStep_spec (B : Nat) (hB : 4 ≤ B) (h : Nat) {lo hi : Option Tup} {s
     · exact strongOther (ci + 1) hli (by omega)
     · exact wk
   have hp : ∀ a b, cs.getD li default = .leaf a → cs.getD (li + 1) default = .leaf b →
-      (entries a = [] → entries b ≠ [] ∧ Reg b) ∧ (entries b = [] → entries a ≠ [] ∧ Reg a) := by
+      (entries a = [] → entries b ≠ []) ∧ (entries b = [] → entries a ≠ []) := by
     intro a b ha hb
     rcases hcl with rfl | rfl
     · -- the weak child is `a`; `b` is a full sibling
@@ -513,19 +414,17 @@ theorem pairStep_spec (B : Nat) (hB : 4 ≤ B) (h : Nat) {lo hi : Option Tup} {s
       rw [hb] at this
       cases h with
       | zero =>
-        obtain ⟨hn, _, hr⟩ := this
+        obtain ⟨hn, _⟩ := this
         have hn' : entries b ≠ [] := hn
-        have hr' : Reg b := hr
-        exact ⟨fun _ => ⟨hn', hr'⟩, fun he => absurd he hn'⟩
+        exact ⟨fun _ => hn', fun he => absurd he hn'⟩
       | succ h' => simp [NE] at this
     · have := hN li (by omega) (by omega)
       rw [ha] at this
       cases h with
       | zero =>
-        obtain ⟨hn, _, hr⟩ := this
+        obtain ⟨hn, _⟩ := this
         have hn' : entries a ≠ [] := hn
-        have hr' : Reg a := hr
-        exact ⟨fun he => absurd he hn', fun _ => ⟨hn', hr'⟩⟩
+        exact ⟨fun he => absurd he hn', fun _ => hn'⟩
       | succ h' => simp [NE] at this
   have hcomb := nodeCombine_spec B hB h _ _ _ m1 m2 qA qB lA hB2 wkA wkB (hL _ hA) (hL _ hB1) hp
   have hold : cs.take li ++ [cs.getD li default, cs.getD (li + 1) default] ++ cs.drop (li + 2) = cs := cs_pair cs li hli
@@ -534,10 +433,10 @@ theorem pairStep_spec (B : Nat) (hB : 4 ≤ B) (h : Nat) {lo hi : Option Tup} {s
     rcases List.mem_append.1 hc with hc | hc
     · obtain ⟨j, hj1, hj2, rfl⟩ := mem_take_getD cs li c hc
       have := hN j hj2 (by omega)
-      exact ⟨this.1, this.2.1, hL _ (getD_mem cs j hj2)⟩
+      exact ⟨this.1, this.2, hL _ (getD_mem cs j hj2)⟩
     · obtain ⟨j, hj1, hj2, rfl⟩ := mem_drop_getD cs (li + 2) c hc
       have := hN j hj2 (by omega)
-      exact ⟨this.1, this.2.1, hL _ (getD_mem cs j hj2)⟩
+      exact ⟨this.1, this.2, hL _ (getD_mem cs j hj2)⟩
   have hothers_t : ∀ c ∈ cs.take li, NE h c ∧ Fan2 h c ∧ LeafOK h c := fun c hc => hothers c (List.mem_append_left _ hc)
   have hothers_d : ∀ c ∈ cs.drop (li + 2), NE h c ∧ Fan2 h c ∧ LeafOK h c := fun c hc => hothers c (List.mem_append_right _ hc)
   unfold pairStep
@@ -602,7 +501,7 @@ theorem rebalance_spec (B : Nat) (hB : 4 ≤ B) (h : Nat) {lo hi : Option Tup} {
     (ci : Nat) (hC : ChainK (QT h) lo hi seps cs) (hci : ci < cs.length) (hlen : 2 ≤ cs.length)
     (wk : Wk h (cs.getD ci default))
     (hN : ∀ j, j < cs.length → j ≠ ci →
-      NE h (cs.getD j default) ∧ Fan2 h (cs.getD j default) ∧ RegT h (cs.getD j default))
+      NE h (cs.getD j default) ∧ Fan2 h (cs.getD j default))
     (hL : ∀ c ∈ cs, LeafOK h c) :
     ChainK (QT h) lo hi (rebalance B seps cs ci).1 (rebalance B seps cs ci).2 ∧
     (∀ c ∈ (rebalance B seps cs ci).2, NE h c ∧ Fan2 h c) ∧
@@ -621,16 +520,16 @@ theorem rebalance_spec (B : Nat) (hB : 4 ≤ B) (h : Nat) {lo hi : Option Tup} {
 theorem lt_of_not_ge_len {n m : Nat} (h : ¬ n < m) : m ≤ n := by omega
 
 /-- **`Node::remove_one` preserves well-formedness**: the tuple is removed (`none` if it was not there),
-    the result is a weak node — full whenever the under-flow flag is clear — and the leaf and `Reg`
-    side conditions are what `combine` needs when `rebalance` meets an emptied leaf. Needs
+    the result is a weak node — full whenever the under-flow flag is clear — and no page-reachability
+    hypothesis is needed (`combine` with an emptied leaf returns the other page). Needs
     `BRANCH_MAX >= 4` (a one-child branch is under-full, so its parent repairs it) and fan-out >= 2. -/
 theorem removeOne_spec (B : Nat) (hB : 4 ≤ B) : ∀ (h : Nat) (n : SNode) (lo hi : Option Tup) (k : Bytes) (d : Nat),
-    QT h lo hi n → (h = 0 ∨ NE h n) → Fan2 h n → LeafOK h n → RegT h n → InB lo hi (k, d) →
+    QT h lo hi n → (h = 0 ∨ NE h n) → Fan2 h n → LeafOK h n → InB lo hi (k, d) →
     RmPost h lo hi n (k, d) (removeOne B h n k d)
-  | 0, .leaf b, lo, hi, k, d, hq, _, _, hL, _, _ => removeOne_leaf B b lo hi k d hq hL
-  | 0, .branch _ _, _, _, _, _, hq, _, _, _, _, _ => absurd hq.1 (by simp [TWFn])
-  | h + 1, .leaf _, _, _, _, _, hq, _, _, _, _, _ => absurd hq.1 (by simp [TWFn])
-  | h + 1, .branch seps cs, lo, hi, k, d, hq, hne, hF, hLk, hR, hx => by
+  | 0, .leaf b, lo, hi, k, d, hq, _, _, hL, _ => removeOne_leaf B b lo hi k d hq hL
+  | 0, .branch _ _, _, _, _, _, hq, _, _, _, _ => absurd hq.1 (by simp [TWFn])
+  | h + 1, .leaf _, _, _, _, _, hq, _, _, _, _ => absurd hq.1 (by simp [TWFn])
+  | h + 1, .branch seps cs, lo, hi, k, d, hq, hne, hF, hLk, hx => by
     have hne' : NE (h + 1) (.branch seps cs) := hne.resolve_left (by omega)
     obtain ⟨hcs_ne, hcs_NE⟩ := hne'
     obtain ⟨hF2, hFc⟩ := hF
@@ -641,7 +540,7 @@ theorem removeOne_spec (B : Nat) (hB : 4 ≤ B) : ∀ (h : Nat) (n : SNode) (lo 
     rw [← hi_def] at hilt hqc hctx hout1 hout2
     have hcmem : cs.getD i default ∈ cs := getD_mem cs i hilt
     have IH := removeOne_spec B hB h (cs.getD i default) a b k d hqc (Or.inr (hcs_NE _ hcmem))
-      (hFc _ hcmem) (hLk _ hcmem) (hR _ hcmem) hinb
+      (hFc _ hcmem) (hLk _ hcmem) hinb
     have hold : ∀ t, t ∈ toList (h + 1) (.branch seps cs) ↔ t ∈ ((cs.take i).map (toList h)).flatten ∨
         t ∈ toList h (cs.getD i default) ∨ t ∈ ((cs.drop (i + 1)).map (toList h)).flatten := by
       intro t
@@ -685,11 +584,10 @@ theorem removeOne_spec (B : Nat) (hB : 4 ≤ B) : ∀ (h : Nat) (n : SNode) (lo 
         · exact hL'
         · exact hLk c (List.mem_of_mem_drop hc)
       have hstrong1 : ∀ j, j < cs.length → j ≠ i →
-          NE h ((setAt cs i c').getD j default) ∧ Fan2 h ((setAt cs i c').getD j default) ∧
-            RegT h ((setAt cs i c').getD j default) := by
+          NE h ((setAt cs i c').getD j default) ∧ Fan2 h ((setAt cs i c').getD j default) := by
         intro j hj hji
         rw [getD_setAt_ne cs i j c' hilt hji]
-        exact ⟨hcs_NE _ (getD_mem cs j hj), hFc _ (getD_mem cs j hj), hR _ (getD_mem cs j hj)⟩
+        exact ⟨hcs_NE _ (getD_mem cs j hj), hFc _ (getD_mem cs j hj)⟩
       -- the repaired child list
       have hr : ∀ (r : List Tup × List SNode),
           r = (if u' = true then rebalance B seps (setAt cs i c') i else (seps, setAt cs i c')) →
@@ -768,15 +666,14 @@ theorem collapse_spec : ∀ (h : Nat) (n : SNode), TWFn h n → Wk h n → LeafO
         refine ⟨tw, Or.inr ⟨hne, fun c hc' => (hc c hc').1⟩, ⟨by simp, fun c hc' => (hc c hc').2⟩, lk, trivial⟩
 
 /-- **`PageTree::remove`**: removes exactly the tuple (the flag says whether it was there), and the tree
-    is again well-formed (`TInvL`, fan-out >= 2). `BRANCH_MAX >= 4` is the const assert; `hR` is the
-    page-reachability condition of `Reg`. -/
+    is again well-formed (`TInvL`, fan-out >= 2). `BRANCH_MAX >= 4` is the const assert. -/
 theorem remove_spec (B : Nat) (hB : 4 ≤ B) (t : PageTree) (k : Bytes) (d : Nat) (ht : TInvL t)
-    (hF : Fan2 t.h t.root) (hR : RegT t.h t.root) :
+    (hF : Fan2 t.h t.root) :
     TInvL (t.remove B k d).2 ∧ Fan2 (t.remove B k d).2.h (t.remove B k d).2.root ∧
     ((t.remove B k d).1 = true ↔ (k, d) ∈ toList t.h t.root) ∧
     ∀ x, x ∈ toList (t.remove B k d).2.h (t.remove B k d).2.root ↔
       x ∈ toList t.h t.root ∧ x ≠ (k, d) := by
-  have hspec := removeOne_spec B hB t.h t.root none none k d (TInv_qt ht.1) ht.1.2 hF ht.2 hR
+  have hspec := removeOne_spec B hB t.h t.root none none k d (TInv_qt ht.1) ht.1.2 hF ht.2
     ⟨LoOk_none _, HiOk_none _⟩
   unfold PageTree.remove
   rcases hres : removeOne B t.h t.root k d with _ | ⟨n', u⟩
@@ -794,15 +691,15 @@ theorem remove_spec (B : Nat) (hB : 4 ≤ B) (t : PageTree) (k : Bytes) (d : Nat
 
 /-- `PageTree::remove` preserves `TWF` (the page-size clause included) when the page writer did not panic. -/
 theorem remove_twf (B : Nat) (hB : 4 ≤ B) (t : PageTree) (k : Bytes) (d : Nat) (ht : TInvL t)
-    (hF : Fan2 t.h t.root) (hR : RegT t.h t.root)
+    (hF : Fan2 t.h t.root)
     (hfit : Fits (t.remove B k d).2.h (t.remove B k d).2.root) : TInvF (t.remove B k d).2 :=
-  (TInvF_iff _).2 ⟨(remove_spec B hB t k d ht hF hR).1.1, hfit⟩
+  (TInvF_iff _).2 ⟨(remove_spec B hB t k d ht hF).1.1, hfit⟩
 
-/-! ## Why the two extra hypotheses are needed
+/-! ## Why `Fan2` is needed
 
-`remove_spec` assumes, besides `TInvL`, that every branch has fan-out >= 2 (`Fan2`) and that every leaf
-page can be paired with an emptied sibling (`Reg`). Neither is implied by `TInvL`, and each is exactly
-what keeps an empty non-root leaf out of the tree. -/
+`remove_spec` assumes, besides `TInvL`, that every branch has fan-out >= 2 (`Fan2`). It is not implied
+by `TInvL`, and it is exactly what keeps an empty non-root leaf out of the tree. (`Page::combine` with
+an emptied page returns the other page unchanged, so no page-reachability hypothesis is needed.) -/
 
 /-- **`Fan2` is needed.** A one-child branch whose only child is an emptied leaf (what `remove_one` hands
     up when a branch with a single one-tuple leaf loses it; `TInvL` allows such a branch) is joined with
@@ -818,17 +715,5 @@ theorem bug_oneChild_emptyLeaf (B : Nat) (hB : 2 ≤ B) (sep : Tup) (b : List Na
   · intro h
     have := h.2 (.leaf []) (by simp)
     simp [NE, entries_nil] at this
-
-/-- **`Reg` is needed.** When the join of an emptied page with its sibling `b` is over budget and
-    `balanced_split` finds no split, `Page::combine` keeps the two pages as they were: the emptied page
-    survives as an empty non-root leaf. (The Rust page writer never produces such a `b`; a page of two or
-    more tuples closes at `LEAF_BYTES`. But `remove` can push a page over budget -- dropping a tuple moves
-    the restart boundaries -- and nothing proved here keeps `balanced_split` from failing on it.) -/
-theorem combine_empty_stuck {b : List Nat} (hn : ¬ HC [] b) : combine [] b = .two [] (minT b) b := by
-  unfold HC at hn
-  obtain ⟨hc, hq⟩ := Classical.not_imp.1 hn
-  have hq' : balancedSplit (concatGroups (decode []) (decode b)) = none := Classical.byContradiction hq
-  unfold combine
-  simp only [hc, ↓reduceIte, hq']
 
 end StrTree

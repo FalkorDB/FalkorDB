@@ -1150,10 +1150,10 @@ theorem removeBatch_fan2 (B : Nat) (hB : 4 ≤ B) (t : PageTree) (rms : List Tup
       exact (trivial : Fan2 0 (SNode.leaf b))
     · exact leafAt0_fan2 _ (collapse_fan2 t.h _ hw)
 
-/-- **`PageTree::remove` preserves `Fan2`**: `remove_spec` returns it (under the same `RegT` hypothesis). -/
+/-- **`PageTree::remove` preserves `Fan2`**: `remove_spec` returns it. -/
 theorem remove_fan2 (B : Nat) (hB : 4 ≤ B) (t : PageTree) (k : Bytes) (d : Nat) (ht : TInvL t)
-    (hF : Fan2 t.h t.root) (hR : RegT t.h t.root) :
+    (hF : Fan2 t.h t.root) :
     Fan2 (t.remove B k d).2.h (t.remove B k d).2.root :=
-  (remove_spec B hB t k d ht hF hR).2.1
+  (remove_spec B hB t k d ht hF).2.1
 
 end StrTree
