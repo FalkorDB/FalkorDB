@@ -1,0 +1,14 @@
+ds=c128_200000 centre=83328 main=20000 region_q=200 global_q=200 (max dist2 region 1.6)
+main built wall 1.0s cpu 2.8s
+
+| case | method | merge CPU s (frozen build CPU s) | unreach | region R@10 L20/40/100 | global R@10 L20/40/100 |
+|---|---|---|---|---|---|
+| shift 1000 | i grouped | 0.10 | 0 | 0.857/0.882/0.926 | 0.993/0.994/0.997 |
+| shift 1000 | ii grouped+seed | 0.15 (0.04) | 0 | 1.000/1.000/1.000 | 1.000/1.000/1.000 |
+| shift 1000 | iii sequential | 0.08 | 0 | 1.000/1.000/1.000 | 1.000/1.000/1.000 |
+| shift 5000 | i grouped | 0.48 | 0 | 0.707/0.776/0.839 | 0.981/0.985/0.990 |
+| shift 5000 | ii grouped+seed | 0.61 (0.31) | 0 | 0.994/1.000/1.000 | 0.999/1.000/1.000 |
+| shift 5000 | iii sequential | 0.40 | 0 | 0.983/0.994/1.000 | 0.959/1.000/1.000 |
+| control iid 2000 | i grouped | 0.18 | 0 | 0.947/0.968/0.990 | 0.997/0.998/0.999 |
+| control iid 2000 | ii grouped+seed | 0.28 (0.21) | 0 | 0.949/0.971/0.991 | 0.997/0.998/0.999 |
+| control iid 2000 | iii sequential | 0.18 | 0 | 0.948/0.968/0.991 | 0.997/0.997/0.999 |

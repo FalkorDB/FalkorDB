@@ -1,0 +1,15 @@
+ds=sift128_200000 centre=83328 main=20000 region_q=200 global_q=200 (max dist2 region 150009.0)
+main built wall 0.5s cpu 1.5s
+
+| case | method | merge CPU s (frozen build CPU s) | unreach | region R@10 L20/40/100 | global R@10 L20/40/100 |
+|---|---|---|---|---|---|
+| shift 1000 | i grouped | 0.07 | 0 | 0.863/0.934/0.984 | 0.978/0.991/1.000 |
+| shift 1000 | ii grouped+seed | 0.08 (0.03) | 0 | 0.991/1.000/1.000 | 0.986/0.996/1.000 |
+| shift 1000 | iii sequential | 0.07 | 0 | 0.990/1.000/1.000 | 0.985/0.995/1.000 |
+| shift 5000 | i grouped | 0.34 | 0 | 0.504/0.598/0.743 | 0.957/0.973/0.985 |
+| shift 5000 | ii grouped+seed | 0.41 (0.27) | 0 | 0.990/0.998/1.000 | 0.984/0.990/1.000 |
+| shift 5000 | iii sequential | 0.37 | 0 | 0.992/0.997/1.000 | 0.982/0.994/1.000 |
+| control iid 2000 | i grouped | 0.14 | 0 | 0.969/0.996/1.000 | 0.983/0.995/1.000 |
+| control iid 2000 | ii grouped+seed | 0.15 (0.06) | 0 | 0.970/0.996/1.000 | 0.984/0.995/1.000 |
+| control iid 2000 | iii sequential | 0.14 | 0 | 0.971/0.997/1.000 | 0.984/0.995/1.000 |
+nice -n 5 ./target/release/l1  10.31s user 0.10s system 106% cpu 9.767 total
