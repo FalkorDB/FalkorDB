@@ -790,9 +790,8 @@ theorem removeBatch_valid {blob : List Nat} {ts : List Tup} (hv : Valid blob ts)
     non-empty pages within `LEAF_MAX` with the second's first tuple as separator; every page written is
     `Valid`, and a pair left as it was keeps the siblings' own `Valid`ity. -/
 theorem combine_valid {a b : List Nat} {ta tb : List Tup} (ha : Valid a ta) (hb : Valid b tb)
-    (hab : SS (ta ++ tb)) (hla : ta.length ≤ LEAF_MAX) (hlb : tb.length ≤ LEAF_MAX)
-    (hna : ta ≠ []) (hnb : tb ≠ []) :
-    (∀ p, combine a b = .one p → GoodV p (ta ++ tb)) ∧
+    (hab : SS (ta ++ tb)) (hla : ta.length ≤ LEAF_MAX) (hlb : tb.length ≤ LEAF_MAX) :
+    (∀ p, combine a b = .one p → Valid p (ta ++ tb) ∧ (ta ++ tb ≠ [] → GoodV p (ta ++ tb))) ∧
     (∀ p sep q, combine a b = .two p sep q → ∃ t1 t2, GoodV p t1 ∧ GoodV q t2 ∧ t1 ++ t2 = ta ++ tb ∧
       ∃ x xs, t2 = x :: xs ∧ sep = x) := by
   have hflat : flat (concatGroups (decode a) (decode b)) = ta ++ tb := by
@@ -801,19 +800,38 @@ theorem combine_valid {a b : List Nat} {ta tb : List Tup} (ha : Valid a ta) (hb 
     rw [← flat_length, hflat]; simp only [List.length_append]; unfold LEAF_MAX at hla hlb; omega
   have hone := pgk_encode (gs := concatGroups (decode a) (decode b)) (by rw [hflat]; exact hab) htot
   rw [hflat] at hone
+  have hcb := count_valid hb
+  have hca := count_valid ha
+  have hcnt := pg_count hone.pg
+  unfold combine
+  by_cases hb0 : count b = 0
+  · have htb : tb = [] := List.eq_nil_of_length_eq_zero (by rw [← hcb]; exact hb0)
+    subst htb
+    refine ⟨fun p hp => ?_, fun p sep q hp => ?_⟩
+    · simp only [hb0, ↓reduceIte, PCombined.one.injEq] at hp
+      subst hp; simp only [List.append_nil]; exact ⟨ha, fun h => ⟨ha, h, hla⟩⟩
+    · simp [hb0] at hp
+  by_cases ha0 : count a = 0
+  · have hta : ta = [] := List.eq_nil_of_length_eq_zero (by rw [← hca]; exact ha0)
+    subst hta
+    refine ⟨fun p hp => ?_, fun p sep q hp => ?_⟩
+    · simp only [hb0, ha0, ↓reduceIte, PCombined.one.injEq] at hp
+      subst hp; simp only [List.nil_append]; exact ⟨hb, fun h => ⟨hb, h, hlb⟩⟩
+    · simp [hb0, ha0] at hp
+  have hna : ta ≠ [] := by intro e; rw [e] at hca; exact ha0 (by simpa using hca)
+  have hnb : tb ≠ [] := by intro e; rw [e] at hcb; exact hb0 (by simpa using hcb)
   have hlen2 : 2 ≤ (ta ++ tb).length := by
     simp only [List.length_append]
     have : 0 < ta.length := List.length_pos_iff.2 hna
     have : 0 < tb.length := List.length_pos_iff.2 hnb
     omega
-  have hcnt := pg_count hone.pg
-  unfold combine
+  simp only [hb0, ha0, ↓reduceIte]
   refine ⟨fun p hp => ?_, fun p sep q hp => ?_⟩
   · by_cases hc : fits (encode (concatGroups (decode a) (decode b))) = true ∨
         count (encode (concatGroups (decode a) (decode b))) < 2
     · simp only [hc, ↓reduceIte, PCombined.one.injEq] at hp
       subst hp
-      refine ⟨hone.valid hab, by intro e; rw [e] at hlen2; simp at hlen2, ?_⟩
+      refine ⟨hone.valid hab, fun _ => ⟨hone.valid hab, by intro e; rw [e] at hlen2; simp at hlen2, ?_⟩⟩
       rcases hc with hc | hc
       · simp only [fits, decide_eq_true_eq] at hc
         rw [← hcnt]; exact hc.1

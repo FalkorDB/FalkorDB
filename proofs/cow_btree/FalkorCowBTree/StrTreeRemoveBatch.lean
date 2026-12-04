@@ -345,9 +345,10 @@ theorem rb_combine_leaf {pa pb : List Nat} {lo hi : Option Tup} {sep : Tup}
     rcases List.mem_append.1 hx with hx | hx
     · exact ⟨InB_mono (LoW_refl lo) (HiW_of_lt hhi) (hina x hx), hda x hx⟩
     · exact ⟨InB_mono (LoW_of_lt hlo) (HiW_refl hi) (hinb x hx), hdb x hx⟩
-  obtain ⟨hone, htwo⟩ := combine_valid hva hvb hab hlea' hleb' hnea' hneb'
+  obtain ⟨hone, htwo⟩ := combine_valid hva hvb hab hlea' hleb'
   rcases hc : StrLeaf.combine pa pb with p | ⟨p, x, q⟩
-  · obtain ⟨hv, hne, hl⟩ := hone p hc
+  · obtain ⟨hv, hg⟩ := hone p hc
+    obtain ⟨_, hne, hl⟩ := hg (fun h0 => hnea' (List.append_eq_nil_iff.1 h0).1)
     simp only [PCombined.map_one, RbComb, toList_leaf, ea, eb]
     exact ⟨rb_leaf_qn hv hne hl (fun x hx => (hall x hx).2) (fun x hx => (hall x hx).1), by rw [hv.entries]⟩
   · obtain ⟨t1, t2, ⟨hv1, hn1, hl1⟩, ⟨hv2, hn2, hl2⟩, heq, x', xs, rfl, rfl⟩ := htwo p x q hc
