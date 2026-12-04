@@ -12,3 +12,8 @@ Code: `graph/src/index/falkordb/ftspike/`. `FT_SPIKE=imbl|rpds|cow|cowbatch|hybr
 - End to end: `spike/run_e2e.sh` → `results/e2e_*.{log,json}` (`spike/ftspike_e2e.py`).
 
 Findings are in the shared notes (`spike-s1-head.md`) and the spike's final report.
+
+## Spike P1: maintenance (seal, merge, maintenance commit, rebase)
+
+Code: `ftspike/maintenance.rs`, tests and measurement in `ftspike/maintenance_tests.rs`.
+Findings: `spike-p1-maintenance.md` at the repo root.
