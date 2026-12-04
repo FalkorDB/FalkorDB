@@ -395,6 +395,9 @@ theorem PCombined.map_id {T K : Type} (c : PCombined T K) : c.map id = c := by c
 
 /-- `<StrLeaf as Page>::combine`. -/
 def combine (a b : List Nat) : PCombined (List Nat) Tup :=
+  if count b = 0 then .one a
+  else if count a = 0 then .one b
+  else
   let both := concatGroups (decode a) (decode b)
   let one := encode both
   if fits one = true ∨ count one < 2 then .one one
@@ -406,8 +409,7 @@ def combine (a b : List Nat) : PCombined (List Nat) Tup :=
 /-- **`combine`**: the two sibling pages' tuples, in order, as one page, or as two non-empty pages with
     the second's first tuple as separator. -/
 theorem combine_spec {a b : List Nat} {ta tb : List Tup} (ha : Valid a ta) (hb : Valid b tb)
-    (hab : SS (ta ++ tb)) (hla : ta.length ≤ LEAF_MAX) (hlb : tb.length ≤ LEAF_MAX)
-    (hna : ta ≠ []) (hnb : tb ≠ []) :
+    (hab : SS (ta ++ tb)) (hla : ta.length ≤ LEAF_MAX) (hlb : tb.length ≤ LEAF_MAX) :
     (∀ p, combine a b = .one p → Pg p (ta ++ tb)) ∧
     (∀ p sep q, combine a b = .two p sep q → ∃ t1 t2, Pg p t1 ∧ Pg q t2 ∧ t1 ++ t2 = ta ++ tb ∧
       t1 ≠ [] ∧ t2 ≠ [] ∧ ∃ x xs, t2 = x :: xs ∧ sep = x) := by
@@ -417,7 +419,26 @@ theorem combine_spec {a b : List Nat} {ta tb : List Tup} (ha : Valid a ta) (hb :
     rw [← flat_length, hflat]; simp only [List.length_append]; unfold LEAF_MAX at hla hlb; omega
   have hone := pg_encode (gs := concatGroups (decode a) (decode b)) (by rw [hflat]; exact hab) htot
   rw [hflat] at hone
+  have hcb := count_valid hb
+  have hca := count_valid ha
   unfold combine
+  by_cases hb0 : count b = 0
+  · have htb : tb = [] := List.eq_nil_of_length_eq_zero (by rw [← hcb]; exact hb0)
+    subst htb
+    refine ⟨fun p hp => ?_, fun p sep q hp => ?_⟩
+    · simp only [hb0, ↓reduceIte, PCombined.one.injEq] at hp
+      subst hp; simpa using ha.pg
+    · simp [hb0] at hp
+  by_cases ha0 : count a = 0
+  · have hta : ta = [] := List.eq_nil_of_length_eq_zero (by rw [← hca]; exact ha0)
+    subst hta
+    refine ⟨fun p hp => ?_, fun p sep q hp => ?_⟩
+    · simp only [hb0, ha0, ↓reduceIte, PCombined.one.injEq] at hp
+      subst hp; simpa using hb.pg
+    · simp [hb0, ha0] at hp
+  have hna : ta ≠ [] := by intro e; rw [e] at hca; exact ha0 (by simpa using hca)
+  have hnb : tb ≠ [] := by intro e; rw [e] at hcb; exact hb0 (by simpa using hcb)
+  simp only [hb0, ha0, ↓reduceIte]
   refine ⟨fun p hp => ?_, fun p sep q hp => ?_⟩
   · by_cases hc : fits (encode (concatGroups (decode a) (decode b))) = true ∨
         count (encode (concatGroups (decode a) (decode b))) < 2
