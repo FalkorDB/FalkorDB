@@ -10,5 +10,6 @@ publish = false
 
 [workspace]
 
+
 [lints.rust]
 warnings = "allow"

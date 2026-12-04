@@ -1,0 +1,6 @@
+test analyser::tests::the_rules_on_small_cases ... ok
+test analyser::tests::an_unknown_language_is_refused ... ok
+test phonetic_comparison::tests::never_panics_on_accented_words ... ok
+test analyser::tests::never_panics_on_any_text ... ok
+test phonetic_comparison::tests::never_panics_on_any_bytes ... ok
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.58s

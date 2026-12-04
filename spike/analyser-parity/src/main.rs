@@ -16,6 +16,7 @@ mod lowercase;
 mod lowercase_comparison;
 mod phonetic_comparison;
 mod random;
+mod speed;
 mod reference;
 mod stem_comparison;
 
@@ -53,6 +54,7 @@ fn main() {
             &arguments[5],
         ),
         Some("expand") => engine_support::print_expansions(&arguments[1]),
+        Some("speed") => speed::run(&arguments[1], &arguments[2]),
         Some("lowercase") => lowercase_comparison::run(),
         Some("phon") => phonetic_comparison::run(&arguments[1..]),
         _ => eprintln!("usage: stem <snowball-data directory> [word file ...] | phon [name=paths ...] | lowercase | analyse <directory>"),

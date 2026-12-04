@@ -34,7 +34,7 @@ fn main() {
         .include(&dependencies)
         .include(dependencies.join("RedisModulesSDK"))
         .include(source.join("redisearch_rs/headers"))
-        .include(dependencies.join("libnu"))
+        // Not deps/libnu itself: its strings.h would shadow the system header on Linux.
         .include(source.join("buffer"))
         .include(source.join("util"))
         .include(dependencies.join("VectorSimilarity/src"))

@@ -1,0 +1,19 @@
+corpus	tokens	not ASCII	primary mismatches	secondary mismatches
+census names	183820	0	0	0
+english vocabulary	85295	0	0	0
+fr es pt de vocabularies	217614	50537	0	0
+S2 synthetic	119	21	0	0
+every string of 0 to 4 over a-z, space, 7, '	732541	0	0	0
+every string of 5 over a-z	11881376	0	0	0
+every string of 1 or 2 bytes, 0x01 to 0xFF	65280	49024	0	0
+random a-z	3000000	0	0	0
+random a-z, longer	500000	0	0	0
+random letters the rules name	3000000	0	0	0
+random a-z, A-Z	1000000	0	0	0
+random a-z, digits, _ and space	2000000	0	0	0
+random a-z and accented Latin	2000000	1903484	0	0
+random a-z and other scripts	2000000	1968528	0	0
+random a-z with punctuation a token can keep	1000000	544756	0	0
+random a-z with escaped separators kept	1000000	0	0	0
+random bytes 0x01 to 0xFF mixed with a-z	2000000	1411724	0	0
+TOTAL	30666045	5928074	0	0
