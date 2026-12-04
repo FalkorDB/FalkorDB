@@ -41,6 +41,17 @@ pub fn graph_debug(
         "AUX" => debug_aux(ctx, args_iter),
         "MVCC_STATS" => debug_mvcc_stats(args_iter),
         "INDEX_BUILD" => debug_index_build(args_iter),
+        "VBATCH" => {
+            let mut a = args_iter;
+            if let Some(v) = a.next() {
+                let m: u8 = v.to_string_lossy().parse().unwrap_or(0);
+                graph::index::falkordb::vector::BATCH_MODE
+                    .store(m, std::sync::atomic::Ordering::Relaxed);
+            }
+            Ok(ValkeyValue::Integer(i64::from(
+                graph::index::falkordb::vector::batch_mode(),
+            )))
+        }
         "VSTATS" => {
             let mut a = args_iter;
             if a.next().is_some() {

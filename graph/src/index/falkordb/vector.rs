@@ -79,6 +79,26 @@ pub mod w1 {
 }
 
 const EMPTY: u32 = u32::MAX;
+
+/// SPIKE B1 switch: 0 = one vector at a time (today), 1 = batched insert with the batch's own
+/// candidates, 2 = batched without them. 255 = not read yet (env `FALKORDB_VECTOR_BATCH`).
+/// `GRAPH.DEBUG VBATCH n` sets it at run time.
+pub static BATCH_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(255);
+
+#[must_use]
+pub fn batch_mode() -> u8 {
+    use std::sync::atomic::Ordering::Relaxed;
+    let m = BATCH_MODE.load(Relaxed);
+    if m != 255 {
+        return m;
+    }
+    let m = std::env::var("FALKORDB_VECTOR_BATCH")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    BATCH_MODE.store(m, Relaxed);
+    m
+}
 /// One neighbour page: 4080 bytes of `u32`, as the lab's `PagedStore`.
 const PAGE_U32: usize = 1020;
 /// Entries per page of a [`CowVec`].
@@ -805,6 +825,164 @@ impl VectorIndex {
         }
     }
 
+
+    /// SPIKE B1: insert `nodes` (all with vectors in `store`) as one batch. Every new node
+    /// searches W as it was before the batch (new slots are linked to nothing yet, so the search
+    /// cannot reach them), its prune pool also gets the other new nodes with exact distances
+    /// (`own`), then the reverse links are grouped by target and each target is pruned once.
+    fn insert_batch(
+        &mut self,
+        store: &AttributeStore,
+        nodes: &[u64],
+        own: bool,
+        capped: bool,
+    ) {
+        let live_before = self.live;
+        let mut slots: Vec<u32> = Vec::with_capacity(nodes.len());
+        for &node in nodes {
+            let slot = self.links.push();
+            self.slot_node.set(slot as usize, node);
+            if self.vec_of(store, slot).is_none() {
+                Arc::make_mut(&mut self.dead).insert(slot);
+                continue;
+            }
+            self.node_slot.set(node as usize, slot);
+            self.indeg.set(slot as usize, 0);
+            self.live += 1;
+            slots.push(slot);
+        }
+        if slots.is_empty() {
+            return;
+        }
+        let mut first = 0;
+        if self.entry == EMPTY {
+            self.entry = slots[0];
+            first = 1;
+        }
+        let new: &[u32] = &slots[first..];
+        // Phase 1 and 2: search and prune every new node against W-before; set its out-list.
+        let mut outs: Vec<Vec<u32>> = Vec::with_capacity(new.len());
+        for &slot in new {
+            let q = self.vec_of(store, slot).expect("checked");
+            let mut pool = vec![];
+            let t_s = std::time::Instant::now();
+            SCRATCH.with(|sc| {
+                self.search_into(store, q, self.params.l_build, &mut sc.borrow_mut(), Some(&mut pool));
+            });
+            w1::since(w1::SEARCH, t_s);
+            let t_p = std::time::Instant::now();
+            if own {
+                // Mode 3 caps the batch's own candidates at the nearest L_build of them.
+                let mut mine: Vec<(f32, u32)> = vec![];
+                let outp = &mut pool;
+                let pool = &mut mine;
+                let mut ids = [0u32; 32];
+                let mut nds = [0u64; 32];
+                let mut cnt = 0;
+                for &o in new {
+                    if o == slot {
+                        continue;
+                    }
+                    if cnt == 32 {
+                        self.pool_batch(store, q, &ids[..cnt], &nds[..cnt], pool);
+                        cnt = 0;
+                    }
+                    ids[cnt] = o;
+                    nds[cnt] = self.slot_node.get(o as usize);
+                    cnt += 1;
+                }
+                self.pool_batch(store, q, &ids[..cnt], &nds[..cnt], pool);
+                if capped && pool.len() > self.params.l_build {
+                    pool.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    pool.truncate(self.params.l_build);
+                }
+                outp.extend(mine);
+            }
+            let out = self.robust_prune(store, slot, &mut pool, self.params.r);
+            w1::since(w1::PRUNE, t_p);
+            outs.push(out);
+        }
+        // Set all out-lists first, then group the reverse links by target.
+        for (&slot, out) in new.iter().zip(&outs) {
+            self.set_list(slot, out);
+        }
+        let t_b = std::time::Instant::now();
+        let mut rev: Vec<(u32, u32)> = Vec::new();
+        for (&slot, out) in new.iter().zip(&outs) {
+            rev.extend(out.iter().map(|&m| (m, slot)));
+        }
+        rev.sort_unstable();
+        let mut i = 0;
+        while i < rev.len() {
+            let m = rev[i].0;
+            let mut j = i;
+            while j < rev.len() && rev[j].0 == m {
+                j += 1;
+            }
+            let srcs: Vec<u32> = rev[i..j].iter().map(|x| x.1).collect();
+            self.back_edges_grouped(store, m, &srcs);
+            i = j;
+        }
+        w1::since(w1::BACK, t_b);
+        w1::add(w1::INSERTS, new.len() as u64);
+        let after = self.live;
+        let p = (live_before + 1).next_power_of_two().max(64);
+        if p <= after {
+            let t_m = std::time::Instant::now();
+            self.entry = self.medoid(store);
+            w1::since(w1::MEDOID, t_m);
+            w1::add(w1::MEDOID_N, 1);
+        }
+    }
+
+    /// SPIKE B1: add `src -> m` for every `src` of `srcs` to target `m`'s list; one prune if
+    /// the list would overflow, then the reachability guard as in `back_edges`.
+    fn back_edges_grouped(
+        &mut self,
+        store: &AttributeStore,
+        m: u32,
+        srcs: &[u32],
+    ) {
+        let cur = self.links.get(m).to_vec();
+        let add: Vec<u32> = srcs.iter().copied().filter(|s| !cur.contains(s)).collect();
+        if add.is_empty() {
+            return;
+        }
+        if cur.len() + add.len() <= self.params.width {
+            let mut v = cur;
+            v.extend_from_slice(&add);
+            self.set_list(m, &v);
+            return;
+        }
+        let Some(mv) = self.vec_of(store, m) else {
+            return;
+        };
+        let mut pool: Vec<(f32, u32)> = Vec::with_capacity(cur.len() + add.len());
+        let all: Vec<u32> = cur.iter().chain(add.iter()).copied().filter(|&x| !self.is_dead(x)).collect();
+        for chunk in all.chunks(32) {
+            let mut nds = [0u64; 32];
+            for (k, &x) in chunk.iter().enumerate() {
+                nds[k] = self.slot_node.get(x as usize);
+            }
+            self.pool_batch(store, mv, chunk, &nds[..chunk.len()], &mut pool);
+        }
+        let t_bp = std::time::Instant::now();
+        let nl = self.robust_prune(store, m, &mut pool, self.params.r);
+        w1::since(w1::BACK_PRUNE, t_bp);
+        self.set_list(m, &nl);
+        for x in all {
+            if nl.contains(&x) || x == self.entry || self.indeg.get(x as usize) > 0 {
+                continue;
+            }
+            let now = self.links.get(m);
+            if now.len() < self.params.width {
+                let mut v = now.to_vec();
+                v.push(x);
+                self.set_list(m, &v);
+            }
+        }
+    }
+
     /// Mark node `node`'s live slot dead, if it has one. The entry moves to a live neighbour, or
     /// to any live slot.
     fn remove(
@@ -840,6 +1018,8 @@ impl VectorIndex {
     ) {
         // Stable sort by node, so the last change of each node is the last of its run.
         changes.sort_by_key(|c| c.0);
+        let mode = batch_mode();
+        let mut adds: Vec<u64> = vec![];
         let mut i = 0;
         while i < changes.len() {
             let mut j = i;
@@ -849,9 +1029,16 @@ impl VectorIndex {
             let (node, add) = changes[j];
             self.remove(node);
             if add {
-                self.insert(store, node);
+                adds.push(node);
             }
             i = j + 1;
+        }
+        if mode == 0 || adds.len() < 2 {
+            for node in adds {
+                self.insert(store, node);
+            }
+        } else {
+            self.insert_batch(store, &adds, mode == 1 || mode == 3, mode == 3);
         }
         changes.clear();
     }
