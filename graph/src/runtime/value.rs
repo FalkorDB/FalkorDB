@@ -2194,6 +2194,9 @@ impl Decode<19> for Value {
     }
 }
 
+/// The most elements a decoded list reserves room for before any have been read.
+const MAX_LIST_RESERVE: usize = 1024;
+
 /// [`Value::decode`] for a value inside `depth` enclosing arrays.
 ///
 /// Recursive, so the depth is counted and a value inside more than
@@ -2232,9 +2235,12 @@ fn decode_value(
         }
         si_type::T_ARRAY => {
             let len = r.read_unsigned()?;
-            // Not sized by `len`: it comes off the wire before anything checks it, and a
-            // payload that claims `u64::MAX` elements must end in an error, not an allocation.
-            let mut items = ThinVec::new();
+            // Reserved for the elements the list says it has, up to a bound: `len` comes off the
+            // wire before anything checks it, and a payload that claims `u64::MAX` elements must
+            // end in an error, not an allocation. A longer list grows from there.
+            let mut items = ThinVec::with_capacity(
+                usize::try_from(len).map_or(MAX_LIST_RESERVE, |n| n.min(MAX_LIST_RESERVE)),
+            );
             for _ in 0..len {
                 items.push(decode_value(r, depth + 1)?);
             }

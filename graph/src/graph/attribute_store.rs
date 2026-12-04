@@ -1465,9 +1465,12 @@ impl Decode<19> for AttributeStore {
             let entity_id = r.read_unsigned()?;
             let attr_count = r.read_unsigned()?;
 
-            // Not sized by `attr_count`: it comes off the wire before anything checks it, and a
-            // payload that claims `u64::MAX` of them must end in an error, not an allocation.
-            let mut entries: Vec<(u16, Value)> = Vec::new();
+            // Reserved for the attributes the entity says it has, so a load does not regrow this
+            // once per entity, but never for more than the attribute dictionary holds: the count
+            // comes off the wire before anything checks it, and a payload that claims `u64::MAX`
+            // of them must end in an error, not an allocation.
+            let reserve = usize::try_from(attr_count).map_or(attr_limit, |n| n.min(attr_limit));
+            let mut entries: Vec<(u16, Value)> = Vec::with_capacity(reserve);
             for _ in 0..attr_count {
                 // Narrow with `try_from`, not `as`: the id is a u64 on the wire, and
                 // truncating first would turn an encoded 65_536 into 0, which then
