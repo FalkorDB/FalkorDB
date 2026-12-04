@@ -4,17 +4,16 @@ version = "0.0.0"
 edition = "2021"
 publish = false
 
-# Throwaway spike (S2): never part of the engine workspace.
+# Throwaway spike (P3, after S2): never part of the engine workspace.
 [workspace]
 
 [dependencies]
-rust-stemmers = "=1.2.0"
-waken_snowball = "=0.1.0"
-frostem = { version = "=2.20261016.6", features = ["all"] }
-structured-stemmers = "=1.2.1"
-snowball_stemmers_rs = "=1.1.0"
-rphonetic = "=4.0.2"
+snowball-generated = { path = "../snowball-generated" }
+# Cross-check only: the encoder in src/double_metaphone.rs started from this crate's.
 verbora-phonetics = "=0.2.0"
 
 [build-dependencies]
 cc = "1"
+
+[profile.release]
+debug = 1

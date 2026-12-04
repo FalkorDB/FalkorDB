@@ -1,0 +1,14 @@
+[package]
+name = "snowball-generated"
+version = "2.1.0"
+# The files under src/snowball are the Snowball 2.1.0 compiler's Rust output and its
+# Rust runtime, byte for byte. They use 2015-edition paths (`use snowball::SnowballEnv`),
+# so this crate stays on the 2015 edition instead of patching generated code.
+edition = "2015"
+license = "BSD-3-Clause"
+publish = false
+
+[workspace]
+
+[lints.rust]
+warnings = "allow"
