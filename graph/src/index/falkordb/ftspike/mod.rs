@@ -21,9 +21,16 @@
 
 pub mod backends;
 pub mod engine;
+pub mod query;
 pub mod segment;
 #[cfg(test)]
 mod bench;
+#[cfg(test)]
+mod query_differential;
+#[cfg(test)]
+mod query_model;
+#[cfg(test)]
+mod segment_tests;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -36,8 +43,8 @@ use segment::Segment;
 
 pub type Term = ArcStr;
 
-/// One document after analysis: its distinct terms, sorted, each with its frequency and
-/// positions.
+/// One document after analysis: its distinct terms, sorted, each with its weighted frequency
+/// and its positions (which are as many as its occurrences, not as its frequency).
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Doc {
     pub terms: Vec<DocTerm>,
@@ -54,21 +61,31 @@ pub struct DocTerm {
 
 /// Whitespace + lowercase, no stemming, no stopwords. Positions continue across fields.
 pub fn analyse<'a>(fields: impl IntoIterator<Item = &'a str>) -> Doc {
-    let mut by_term: BTreeMap<String, Vec<u32>> = BTreeMap::new();
-    let mut pos = 0u32;
-    for text in fields {
+    analyse_weighted(fields.into_iter().map(|text| (text, 1.0)))
+}
+
+/// As [`analyse`], with a weight per field. The fields form one position space, in the order
+/// given, and one frequency per term: an occurrence in a field of weight `w` adds
+/// `max(1, floor(w))` to it, as RediSearch's forward index does (`forward_index.c`,
+/// `ForwardIndex_HandleToken`). `max_freq` is the largest such weighted frequency.
+pub fn analyse_weighted<'a>(fields: impl IntoIterator<Item = (&'a str, f64)>) -> Doc {
+    let mut by_term: BTreeMap<String, (u32, Vec<u32>)> = BTreeMap::new();
+    let mut position = 0u32;
+    for (text, weight) in fields {
+        let occurrence = (weight as u32).max(1);
         for word in text.split_whitespace() {
-            by_term.entry(word.to_lowercase()).or_default().push(pos);
-            pos += 1;
+            let entry = by_term.entry(word.to_lowercase()).or_default();
+            entry.0 += occurrence;
+            entry.1.push(position);
+            position += 1;
         }
     }
     let mut doc = Doc {
         terms: Vec::with_capacity(by_term.len()),
         max_freq: 0,
-        tokens: pos,
+        tokens: position,
     };
-    for (term, positions) in by_term {
-        let freq = positions.len() as u32;
+    for (term, (freq, positions)) in by_term {
         doc.max_freq = doc.max_freq.max(freq);
         doc.terms.push(DocTerm {
             term: ArcStr::from(term),

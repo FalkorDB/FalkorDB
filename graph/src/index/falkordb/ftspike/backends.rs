@@ -26,6 +26,14 @@ pub trait TermsOps: Clone + Default + Send + Sync {
         sorted: Vec<(Term, u64)>,
     );
     fn len(&self) -> usize;
+    /// Every term starting with `prefix` and its `df`, in term order. Spike P2: only the
+    /// `imbl` term table (backends `imbl` and `hybrid`) implements it.
+    fn with_prefix(
+        &self,
+        _prefix: &str,
+    ) -> Vec<(Term, u64)> {
+        unimplemented!("prefix expansion on this backend")
+    }
     /// One commit's df changes at once (batching backends override).
     fn bump_all(
         &mut self,
@@ -186,6 +194,16 @@ impl TermsOps for imbl::OrdMap<Term, u64> {
 
     fn len(&self) -> usize {
         imbl::OrdMap::len(self)
+    }
+
+    fn with_prefix(
+        &self,
+        prefix: &str,
+    ) -> Vec<(Term, u64)> {
+        self.range::<_, str>((std::ops::Bound::Included(prefix), std::ops::Bound::Unbounded))
+            .take_while(|(term, _)| term.starts_with(prefix))
+            .map(|(term, df)| (term.clone(), *df))
+            .collect()
     }
 }
 
