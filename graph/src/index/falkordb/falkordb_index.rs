@@ -749,7 +749,25 @@ impl FalkorDbIndex {
     ) {
         for (key, mut changes) in writes.drain_vectors() {
             if let Some(index) = self.vector_indexes.get_mut(&key) {
-                Arc::make_mut(index).apply(&mut changes, store);
+                let t0 = std::time::Instant::now();
+                let strong = Arc::strong_count(index) > 1;
+                let w = Arc::make_mut(index);
+                if strong {
+                    crate::index::falkordb::vector::w1::since(
+                        crate::index::falkordb::vector::w1::MAKE_MUT_W,
+                        t0,
+                    );
+                    crate::index::falkordb::vector::w1::add(
+                        crate::index::falkordb::vector::w1::W_CLONE_B,
+                        w.page_table_bytes(),
+                    );
+                }
+                let t1 = std::time::Instant::now();
+                w.apply(&mut changes, store);
+                crate::index::falkordb::vector::w1::since(
+                    crate::index::falkordb::vector::w1::APPLY,
+                    t1,
+                );
             }
         }
     }

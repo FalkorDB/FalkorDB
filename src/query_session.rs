@@ -525,7 +525,10 @@ impl QuerySession {
             panic!("publish_concurrent on a session that is not a concurrent writer");
         };
         drop(guard);
+        let t_wait = std::time::Instant::now();
         let gil = Gil::acquire();
+        let t_hold = std::time::Instant::now();
+        graph::index::falkordb::vector::w1::since(graph::index::falkordb::vector::w1::GIL_WAIT, t_wait);
         // Under the GIL no writer holds or waits for the write lock: every one waits
         // for it holding the GIL — a worker one slice at a time in `acquire_write`,
         // giving the GIL back between slices, the main thread (`begin_writer`, inline
@@ -536,6 +539,8 @@ impl QuerySession {
         let guard = RwLock::read_arc(&self.graph);
         let result = authorize_write(&self.graph, self.facts).and_then(|()| publish(&guard));
         drop(gil);
+        graph::index::falkordb::vector::w1::since(graph::index::falkordb::vector::w1::GIL_HOLD, t_hold);
+        graph::index::falkordb::vector::w1::add(graph::index::falkordb::vector::w1::PUBLISHES, 1);
         *mode = Some(Mode::Reader(guard));
         result
     }

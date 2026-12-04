@@ -41,6 +41,24 @@ pub fn graph_debug(
         "AUX" => debug_aux(ctx, args_iter),
         "MVCC_STATS" => debug_mvcc_stats(args_iter),
         "INDEX_BUILD" => debug_index_build(args_iter),
+        "VSTATS" => {
+            let mut a = args_iter;
+            if a.next().is_some() {
+                graph::index::falkordb::vector::w1::reset();
+                return Ok(ValkeyValue::SimpleStringStatic("OK"));
+            }
+            Ok(ValkeyValue::Array(
+                graph::index::falkordb::vector::w1::snapshot()
+                    .into_iter()
+                    .flat_map(|(n, c)| {
+                        [
+                            ValkeyValue::SimpleStringStatic(n),
+                            ValkeyValue::Integer(i64::try_from(c).unwrap_or(i64::MAX)),
+                        ]
+                    })
+                    .collect(),
+            ))
+        }
         _ => Err(ValkeyError::String(format!(
             "Unknown DEBUG subcommand: {subcmd}"
         ))),

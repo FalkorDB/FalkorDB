@@ -35,6 +35,44 @@ use simsimd::SpatialSimilarity;
 
 use crate::graph::attribute_store::AttributeStore;
 
+
+/// SPIKE W1 temporary timers: nanoseconds and counts, summed across inserts. Read with
+/// `GRAPH.DEBUG VSTATS`.
+pub mod w1 {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    use std::time::Instant;
+    pub const NAMES: [&str; 18] = [
+        "inserts", "ns_apply", "ns_search", "ns_prune", "ns_back_edges", "ns_back_prune",
+        "ns_cow", "cow_copies", "cow_bytes", "ns_make_mut_w", "ns_medoid", "medoid_count",
+        "ns_set_list", "ns_gil_hold", "ns_gil_wait", "publishes", "w_clone_bytes", "ns_dead_clone",
+    ];
+    pub static C: [AtomicU64; 18] = [const { AtomicU64::new(0) }; 18];
+    pub const INSERTS: usize = 0;
+    pub const APPLY: usize = 1;
+    pub const SEARCH: usize = 2;
+    pub const PRUNE: usize = 3;
+    pub const BACK: usize = 4;
+    pub const BACK_PRUNE: usize = 5;
+    pub const COW: usize = 6;
+    pub const COW_N: usize = 7;
+    pub const COW_B: usize = 8;
+    pub const MAKE_MUT_W: usize = 9;
+    pub const MEDOID: usize = 10;
+    pub const MEDOID_N: usize = 11;
+    pub const SET_LIST: usize = 12;
+    pub const GIL_HOLD: usize = 13;
+    pub const GIL_WAIT: usize = 14;
+    pub const PUBLISHES: usize = 15;
+    pub const W_CLONE_B: usize = 16;
+    pub const DEAD_CLONE: usize = 17;
+    pub fn add(i: usize, v: u64) { C[i].fetch_add(v, Relaxed); }
+    pub fn since(i: usize, t: Instant) { add(i, t.elapsed().as_nanos() as u64); }
+    pub fn snapshot() -> Vec<(&'static str, u64)> {
+        NAMES.iter().zip(C.iter()).map(|(n, c)| (*n, c.load(Relaxed))).collect()
+    }
+    pub fn reset() { for c in &C { c.store(0, Relaxed); } }
+}
+
 const EMPTY: u32 = u32::MAX;
 /// One neighbour page: 4080 bytes of `u32`, as the lab's `PagedStore`.
 const PAGE_U32: usize = 1020;
@@ -109,7 +147,15 @@ impl<T: Copy> CowVec<T> {
         while self.pages.len() <= i / COW_PAGE {
             self.pages.push(Arc::new(vec![self.fill; COW_PAGE]));
         }
-        Arc::make_mut(&mut self.pages[i / COW_PAGE])[i % COW_PAGE] = v;
+        let pg = &mut self.pages[i / COW_PAGE];
+        if Arc::strong_count(pg) > 1 {
+            let t = std::time::Instant::now();
+            Arc::make_mut(pg);
+            w1::since(w1::COW, t);
+            w1::add(w1::COW_N, 1);
+            w1::add(w1::COW_B, (COW_PAGE * std::mem::size_of::<T>()) as u64);
+        }
+        Arc::make_mut(pg)[i % COW_PAGE] = v;
     }
 }
 
@@ -160,7 +206,15 @@ impl Links {
     ) {
         let i = i as usize;
         let at = (i % self.per_page) * self.width;
-        let page = Arc::make_mut(&mut self.pages[i / self.per_page]);
+        let pg = &mut self.pages[i / self.per_page];
+        if Arc::strong_count(pg) > 1 {
+            let t = std::time::Instant::now();
+            Arc::make_mut(pg);
+            w1::since(w1::COW, t);
+            w1::add(w1::COW_N, 1);
+            w1::add(w1::COW_B, (PAGE_U32 * 4) as u64);
+        }
+        let page = Arc::make_mut(pg);
         let rec = &mut page[at..at + self.width];
         rec[..list.len()].copy_from_slice(list);
         rec[list.len()..].fill(EMPTY);
@@ -239,6 +293,13 @@ impl VectorIndex {
     }
 
     #[must_use]
+    /// Bytes of the page tables (pointer vectors) that `make_mut` of W clones.
+    pub fn page_table_bytes(&self) -> u64 {
+        ((self.links.pages.len() + self.slot_node.pages.len() + self.node_slot.pages.len()
+            + self.indeg.pages.len())
+            * 8) as u64
+    }
+
     pub const fn dim(&self) -> usize {
         self.params.dim
     }
@@ -464,7 +525,9 @@ impl VectorIndex {
                 .filter(|&&x| !self.is_dead(x))
                 .filter_map(|&x| self.vec_of(store, x).map(|xv| (sqeuclid(mv, xv), x)))
                 .collect();
+            let t_bp = std::time::Instant::now();
             let nl = self.robust_prune(store, m, &mut pool, self.params.r);
+            w1::since(w1::BACK_PRUNE, t_bp);
             self.set_list(m, &nl);
             for x in cur.iter().copied().chain(std::iter::once(id)) {
                 if nl.contains(&x)
@@ -532,6 +595,7 @@ impl VectorIndex {
             return;
         }
         let mut pool = vec![];
+        let t_s = std::time::Instant::now();
         SCRATCH.with(|sc| {
             self.search_into(
                 store,
@@ -541,11 +605,20 @@ impl VectorIndex {
                 Some(&mut pool),
             );
         });
+        w1::since(w1::SEARCH, t_s);
+        let t_p = std::time::Instant::now();
         let out = self.robust_prune(store, slot, &mut pool, self.params.r);
+        w1::since(w1::PRUNE, t_p);
         self.set_list(slot, &out);
+        let t_b = std::time::Instant::now();
         self.back_edges(store, slot, &out);
+        w1::since(w1::BACK, t_b);
+        w1::add(w1::INSERTS, 1);
         if self.live >= 64 && self.live.is_power_of_two() {
+            let t_m = std::time::Instant::now();
             self.entry = self.medoid(store);
+            w1::since(w1::MEDOID, t_m);
+            w1::add(w1::MEDOID_N, 1);
         }
     }
 
