@@ -1,0 +1,12 @@
+{"clients": 1, "writer": false, "n": 1000, "p50_ms": 0.145, "p99_ms": 0.319, "max_ms": 2.302, "recall10": 0.8549, "cfg": "rs", "K": 0, "F": 0, "ef": 10, "build_s": 5.6}
+{"clients": 4, "writer": false, "n": 4000, "p50_ms": 0.175, "p99_ms": 0.374, "max_ms": 1.802, "recall10": 0.8549, "cfg": "rs", "K": 0, "F": 0, "ef": 10, "build_s": 5.6}
+{"clients": 1, "writer": true, "n": 1000, "p50_ms": 0.346, "p99_ms": 0.628, "max_ms": 2.447, "cfg": "rs", "K": 0, "F": 0, "ef": 10, "build_s": 5.6}
+{"clients": 4, "writer": true, "n": 4000, "p50_ms": 0.445, "p99_ms": 0.791, "max_ms": 2.553, "cfg": "rs", "K": 0, "F": 0, "ef": 10, "build_s": 5.6}
+{"clients": 1, "writer": false, "n": 1000, "p50_ms": 0.169, "p99_ms": 0.36, "max_ms": 2.006, "recall10": 0.9875, "cfg": "rs", "K": 0, "F": 0, "ef": 40, "build_s": 5.5}
+{"clients": 4, "writer": false, "n": 4000, "p50_ms": 0.201, "p99_ms": 0.363, "max_ms": 1.909, "recall10": 0.9875, "cfg": "rs", "K": 0, "F": 0, "ef": 40, "build_s": 5.5}
+{"clients": 1, "writer": true, "n": 1000, "p50_ms": 0.345, "p99_ms": 0.459, "max_ms": 1.876, "cfg": "rs", "K": 0, "F": 0, "ef": 40, "build_s": 5.5}
+{"clients": 4, "writer": true, "n": 4000, "p50_ms": 0.46, "p99_ms": 0.653, "max_ms": 2.603, "cfg": "rs", "K": 0, "F": 0, "ef": 40, "build_s": 5.5}
+{"clients": 1, "writer": false, "n": 1000, "p50_ms": 0.242, "p99_ms": 0.433, "max_ms": 3.058, "recall10": 0.9991, "cfg": "rs", "K": 0, "F": 0, "ef": 100, "build_s": 5.6}
+{"clients": 4, "writer": false, "n": 4000, "p50_ms": 0.246, "p99_ms": 0.43, "max_ms": 1.892, "recall10": 0.9991, "cfg": "rs", "K": 0, "F": 0, "ef": 100, "build_s": 5.6}
+{"clients": 1, "writer": true, "n": 1000, "p50_ms": 0.456, "p99_ms": 0.938, "max_ms": 1.934, "cfg": "rs", "K": 0, "F": 0, "ef": 100, "build_s": 5.6}
+{"clients": 4, "writer": true, "n": 4000, "p50_ms": 0.579, "p99_ms": 1.158, "max_ms": 2.6, "cfg": "rs", "K": 0, "F": 0, "ef": 100, "build_s": 5.6}

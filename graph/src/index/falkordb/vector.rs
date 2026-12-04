@@ -41,12 +41,13 @@ use crate::graph::attribute_store::AttributeStore;
 pub mod w1 {
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
     use std::time::Instant;
-    pub const NAMES: [&str; 18] = [
+    pub const NAMES: [&str; 22] = [
         "inserts", "ns_apply", "ns_search", "ns_prune", "ns_back_edges", "ns_back_prune",
         "ns_cow", "cow_copies", "cow_bytes", "ns_make_mut_w", "ns_medoid", "medoid_count",
         "ns_set_list", "ns_gil_hold", "ns_gil_wait", "publishes", "w_clone_bytes", "ns_dead_clone",
+        "q_dist_evals", "q_count", "freezes", "q_graphs",
     ];
-    pub static C: [AtomicU64; 18] = [const { AtomicU64::new(0) }; 18];
+    pub static C: [AtomicU64; 22] = [const { AtomicU64::new(0) }; 22];
     pub const INSERTS: usize = 0;
     pub const APPLY: usize = 1;
     pub const SEARCH: usize = 2;
@@ -65,6 +66,10 @@ pub mod w1 {
     pub const PUBLISHES: usize = 15;
     pub const W_CLONE_B: usize = 16;
     pub const DEAD_CLONE: usize = 17;
+    pub const Q_DIST: usize = 18;
+    pub const Q_COUNT: usize = 19;
+    pub const FREEZES: usize = 20;
+    pub const Q_GRAPHS: usize = 21;
     pub fn add(i: usize, v: u64) { C[i].fetch_add(v, Relaxed); }
     pub fn since(i: usize, t: Instant) { add(i, t.elapsed().as_nanos() as u64); }
     pub fn snapshot() -> Vec<(&'static str, u64)> {
@@ -226,6 +231,8 @@ impl Links {
 struct Scratch {
     stamp: Vec<u32>,
     epoch: u32,
+    /// SPIKE W2: distance evaluations since last taken.
+    evals: u64,
 }
 
 impl Scratch {
@@ -376,6 +383,7 @@ impl VectorIndex {
         };
         let ep = sc.begin(self.links.len);
         let mut cand: Vec<(f32, u32, bool)> = Vec::with_capacity(l + 1);
+        sc.evals += 1;
         cand.push((sqeuclid(q, ev), self.entry, false));
         sc.stamp[self.entry as usize] = ep;
         let mut hint = 0usize;
@@ -402,6 +410,7 @@ impl VectorIndex {
                 let Some(nv) = self.vec_of(store, nn) else {
                     continue;
                 };
+                sc.evals += 1;
                 let dn = sqeuclid(q, nv);
                 if cand.len() >= l && dn >= cand[cand.len() - 1].0 {
                     continue;
@@ -707,6 +716,136 @@ impl VectorIndex {
         res.into_iter()
             .map(|(d, s)| (self.slot_node.get(s as usize), d))
             .collect()
+    }
+}
+
+/// SPIKE W2: what a version holds per native vector index: a list of frozen graphs (their links
+/// never change again) and the write graph W. The list is an `Arc` of `Arc`s: a version's clone
+/// shares it, a writer's freeze copies only the list of pointers, so a reader keeps its own.
+#[derive(Clone)]
+pub struct VectorSet {
+    params: VectorParams,
+    attr: u16,
+    /// A graph freezes when an apply leaves W with this many live nodes; 0 = never.
+    f: usize,
+    pub frozen: Arc<Vec<Arc<VectorIndex>>>,
+    pub w: Arc<VectorIndex>,
+}
+
+impl VectorSet {
+    #[must_use]
+    pub fn new(
+        params: VectorParams,
+        attr: u16,
+    ) -> Self {
+        let f = std::env::var("FALKORDB_VECTOR_F")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        Self {
+            w: Arc::new(VectorIndex::new(params.clone(), attr)),
+            params,
+            attr,
+            f,
+            frozen: Arc::new(Vec::new()),
+        }
+    }
+
+    #[must_use]
+    pub const fn dim(&self) -> usize {
+        self.params.dim
+    }
+
+    /// Graphs searched per query: the frozen ones and W.
+    #[must_use]
+    pub fn graphs(&self) -> usize {
+        self.frozen.len() + 1
+    }
+
+    fn freeze_w(&mut self) {
+        let full = std::mem::replace(
+            &mut self.w,
+            Arc::new(VectorIndex::new(self.params.clone(), self.attr)),
+        );
+        Arc::make_mut(&mut self.frozen).push(full);
+        w1::add(w1::FREEZES, 1);
+    }
+
+    /// Apply staged changes to W (in this version's own copy) and freeze it if it reached F.
+    pub fn apply(
+        &mut self,
+        changes: &mut Vec<(u64, bool)>,
+        store: &AttributeStore,
+    ) {
+        let t0 = std::time::Instant::now();
+        let shared = Arc::strong_count(&self.w) > 1;
+        let w = Arc::make_mut(&mut self.w);
+        if shared {
+            w1::since(w1::MAKE_MUT_W, t0);
+            w1::add(w1::W_CLONE_B, w.page_table_bytes());
+        }
+        let t1 = std::time::Instant::now();
+        w.apply(changes, store);
+        w1::since(w1::APPLY, t1);
+        if self.f > 0 && self.w.live() >= self.f as u64 {
+            self.freeze_w();
+        }
+    }
+
+    /// Build: insert the nodes in chunks of F, freezing each full chunk (a short last chunk stays
+    /// in W).
+    pub fn build(
+        &mut self,
+        store: &AttributeStore,
+        nodes: &[u64],
+    ) {
+        if self.f == 0 {
+            Arc::make_mut(&mut self.w).build(store, nodes.iter().copied());
+            return;
+        }
+        for chunk in nodes.chunks(self.f) {
+            Arc::make_mut(&mut self.w).build(store, chunk.iter().copied());
+            if self.w.live() >= self.f as u64 {
+                self.freeze_w();
+            }
+        }
+    }
+
+    /// Search every frozen graph and W, each at L = max(efRuntime, k); merge by exact distance,
+    /// deduplicate by node, return the top k.
+    #[must_use]
+    pub fn query(
+        &self,
+        store: &AttributeStore,
+        q: &[f32],
+        k: usize,
+    ) -> Vec<(u64, f32)> {
+        let l = self.params.ef_runtime.max(k);
+        let mut all: Vec<(u64, f32)> = Vec::new();
+        let mut graphs = 0u64;
+        let evals = SCRATCH.with(|sc| {
+            let mut sc = sc.borrow_mut();
+            sc.evals = 0;
+            for g in self.frozen.iter().map(AsRef::as_ref).chain(std::iter::once(self.w.as_ref())) {
+                if g.entry == EMPTY {
+                    continue;
+                }
+                graphs += 1;
+                let mut r = g.search_into(store, q, l, &mut sc, None);
+                r.truncate(k);
+                all.extend(r.into_iter().map(|(d, s)| (g.slot_node.get(s as usize), d)));
+            }
+            sc.evals
+        });
+        w1::add(w1::Q_DIST, evals);
+        w1::add(w1::Q_COUNT, 1);
+        w1::add(w1::Q_GRAPHS, graphs);
+        // Stable: equal distances keep each graph's search order (frozen graphs first).
+        all.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let mut seen = std::collections::HashSet::new();
+        all.retain(|x| seen.insert(x.0));
+        all.truncate(k);
+        all
     }
 }
 

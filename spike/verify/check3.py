@@ -149,4 +149,6 @@ try:
         print(f"  KNN(X)[0]={res[0] if res else None}")
         print("  server alive:", c.ping())
 finally:
+    if native:
+        _v = c.execute_command('GRAPH.DEBUG', 'VSTATS'); print('VSTATS freezes =', dict(zip(_v[::2], _v[1::2]))['freezes'])
     c.shutdown(nosave=True); proc.wait()

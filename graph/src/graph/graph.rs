@@ -88,7 +88,7 @@ use crate::index::falkordb::{
     cch::{CchError, CchIndex, CchIndexDef},
     falkordb_index::{BuildCursor, FalkorDbIndex},
     graph_writes,
-    vector::{VectorIndex, VectorParams},
+    vector::{VectorParams, VectorSet},
 };
 use crate::index::index_docs::IndexDocs;
 use crate::mvcc_stats::{self, Event};
@@ -3711,8 +3711,8 @@ impl Graph {
             let attr_idx =
                 self.get_node_attribute_id(attr)
                     .ok_or_else(|| format!("unknown attribute {attr}"))? as u16;
-            let mut index = VectorIndex::new(params.clone(), attr_idx);
-            index.build(&self.node_attrs, nodes.iter().copied());
+            let mut index = VectorSet::new(params.clone(), attr_idx);
+            index.build(&self.node_attrs, &nodes);
             self.falkordb_index.create_vector_index(label, attr, index);
         }
         Ok(())

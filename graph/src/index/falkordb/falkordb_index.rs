@@ -28,10 +28,9 @@ use super::graph_writes;
 use super::pending_writes::{IndexWrite, PendingIndexWrites, last_write_wins};
 use super::range::{RangeIndex, Selection, attributes_of};
 use super::tuples::EncodedTuples;
-use super::vector::VectorIndex;
+use super::vector::VectorSet;
 use super::versioned::{BuildState, IndexEntry, VersionedIndex};
 use crate::graph::attribute_store::AttributeStore;
-use std::sync::Arc;
 
 /// Identifies one index column: `(label, attribute)`.
 ///
@@ -633,7 +632,7 @@ pub struct FalkorDbIndex {
     /// SPIKE P0 (#4030): native vector indexes on nodes, one write graph W each, keyed apart from
     /// the Range columns (a label may have a Range and a Vector index on one attribute). `Arc`, so
     /// a version's clone shares W until a writer changes it.
-    vector_indexes: HashMap<IndexKey, Arc<VectorIndex>>,
+    vector_indexes: HashMap<IndexKey, VectorSet>,
     /// How many vector indexes each node label has, as `node_labels` for columns.
     vector_labels: HashMap<ArcStr, usize>,
 }
@@ -680,10 +679,8 @@ impl FalkorDbIndex {
         &self,
         label: &ArcStr,
         attr: &ArcStr,
-    ) -> Option<&VectorIndex> {
-        self.vector_indexes
-            .get(&(label.clone(), attr.clone()))
-            .map(AsRef::as_ref)
+    ) -> Option<&VectorSet> {
+        self.vector_indexes.get(&(label.clone(), attr.clone()))
     }
 
     /// SPIKE P0: the dimension of the native vector index on `(entity, label, attr)`, if any:
@@ -698,7 +695,7 @@ impl FalkorDbIndex {
         if entity != EntityType::Node || self.vector_indexes.is_empty() {
             return None;
         }
-        self.vector_index(label, attr).map(VectorIndex::dim)
+        self.vector_index(label, attr).map(VectorSet::dim)
     }
 
     /// SPIKE P0: put `index` at node `(label, attr)`, replacing any there.
@@ -706,11 +703,11 @@ impl FalkorDbIndex {
         &mut self,
         label: &ArcStr,
         attr: &ArcStr,
-        index: VectorIndex,
+        index: VectorSet,
     ) {
         if self
             .vector_indexes
-            .insert((label.clone(), attr.clone()), Arc::new(index))
+            .insert((label.clone(), attr.clone()), index)
             .is_none()
         {
             *self.vector_labels.entry(label.clone()).or_default() += 1;
@@ -749,25 +746,7 @@ impl FalkorDbIndex {
     ) {
         for (key, mut changes) in writes.drain_vectors() {
             if let Some(index) = self.vector_indexes.get_mut(&key) {
-                let t0 = std::time::Instant::now();
-                let strong = Arc::strong_count(index) > 1;
-                let w = Arc::make_mut(index);
-                if strong {
-                    crate::index::falkordb::vector::w1::since(
-                        crate::index::falkordb::vector::w1::MAKE_MUT_W,
-                        t0,
-                    );
-                    crate::index::falkordb::vector::w1::add(
-                        crate::index::falkordb::vector::w1::W_CLONE_B,
-                        w.page_table_bytes(),
-                    );
-                }
-                let t1 = std::time::Instant::now();
-                w.apply(&mut changes, store);
-                crate::index::falkordb::vector::w1::since(
-                    crate::index::falkordb::vector::w1::APPLY,
-                    t1,
-                );
+                index.apply(&mut changes, store);
             }
         }
     }
