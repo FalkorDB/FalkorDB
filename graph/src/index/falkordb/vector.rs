@@ -264,6 +264,74 @@ fn sqeuclid(
     f32::sqeuclidean(a, b).map_or(f32::MAX, |d| d as f32)
 }
 
+/// SPIKE K1: one query against 4 candidates (the lab's `sqeuclid4`): the query chunk is loaded
+/// once for all four. NEON on aarch64; four `simsimd` calls elsewhere. Falls back per call when
+/// the dimension is not a multiple of 8 (scalar tail handled inline).
+#[cfg(target_arch = "aarch64")]
+#[inline]
+fn sqeuclid4(
+    q: &[f32],
+    c: [&[f32]; 4],
+) -> [f32; 4] {
+    use std::arch::aarch64::{vaddq_f32, vaddvq_f32, vdupq_n_f32, vfmaq_f32, vld1q_f32, vsubq_f32};
+    let d = q.len();
+    debug_assert!(c.iter().all(|x| x.len() == d));
+    unsafe {
+        let z = vdupq_n_f32(0.0);
+        let mut s = [[z; 2]; 4];
+        let qp = q.as_ptr();
+        let cp = c.map(<[f32]>::as_ptr);
+        let mut i = 0;
+        while i + 8 <= d {
+            let q0 = vld1q_f32(qp.add(i));
+            let q1 = vld1q_f32(qp.add(i + 4));
+            for k in 0..4 {
+                let x0 = vsubq_f32(q0, vld1q_f32(cp[k].add(i)));
+                let x1 = vsubq_f32(q1, vld1q_f32(cp[k].add(i + 4)));
+                s[k][0] = vfmaq_f32(s[k][0], x0, x0);
+                s[k][1] = vfmaq_f32(s[k][1], x1, x1);
+            }
+            i += 8;
+        }
+        let mut r = [0f32; 4];
+        for k in 0..4 {
+            r[k] = vaddvq_f32(vaddq_f32(s[k][0], s[k][1]));
+            for j in i..d {
+                let x = q[j] - c[k][j];
+                r[k] += x * x;
+            }
+        }
+        r
+    }
+}
+
+#[cfg(not(target_arch = "aarch64"))]
+#[inline]
+fn sqeuclid4(
+    q: &[f32],
+    c: [&[f32]; 4],
+) -> [f32; 4] {
+    c.map(|x| sqeuclid(q, x))
+}
+
+/// SPIKE K1: squared distances from `q` to `vs`, four at a time, `simsimd` for the remainder.
+#[inline]
+fn sqeuclid_many(
+    q: &[f32],
+    vs: &[&[f32]],
+    out: &mut [f32],
+) {
+    let mut k = 0;
+    while k + 4 <= vs.len() {
+        out[k..k + 4].copy_from_slice(&sqeuclid4(q, [vs[k], vs[k + 1], vs[k + 2], vs[k + 3]]));
+        k += 4;
+    }
+    while k < vs.len() {
+        out[k] = sqeuclid(q, vs[k]);
+        k += 1;
+    }
+}
+
 /// The write graph W of one native vector index.
 #[derive(Clone)]
 pub struct VectorIndex {
@@ -387,6 +455,7 @@ impl VectorIndex {
         cand.push((sqeuclid(q, ev), self.entry, false));
         sc.stamp[self.entry as usize] = ep;
         let mut hint = 0usize;
+        let mut hint_min = usize::MAX;
         loop {
             while hint < cand.len() && cand[hint].2 {
                 hint += 1;
@@ -399,6 +468,9 @@ impl VectorIndex {
             if let Some(v) = visited.as_deref_mut() {
                 v.push((dp, p));
             }
+            let mut ids = [0u32; 32];
+            let mut nodes = [0u64; 32];
+            let mut m = 0usize;
             for &nn in self.links.get(p) {
                 if sc.stamp[nn as usize] == ep {
                     continue;
@@ -407,25 +479,102 @@ impl VectorIndex {
                 if self.is_dead(nn) {
                     continue;
                 }
-                let Some(nv) = self.vec_of(store, nn) else {
-                    continue;
-                };
-                sc.evals += 1;
-                let dn = sqeuclid(q, nv);
-                if cand.len() >= l && dn >= cand[cand.len() - 1].0 {
-                    continue;
+                if m == 32 {
+                    self.score_batch(store, q, &ids[..m], &nodes[..m], l, hint, &mut cand, &mut sc.evals, &mut hint_min);
+                    m = 0;
                 }
-                let at = cand.partition_point(|x| x.0 < dn);
-                cand.insert(at, (dn, nn, false));
-                if cand.len() > l {
-                    cand.pop();
-                }
-                if at < hint {
-                    hint = at;
-                }
+                ids[m] = nn;
+                nodes[m] = self.slot_node.get(nn as usize);
+                m += 1;
             }
+            self.score_batch(store, q, &ids[..m], &nodes[..m], l, hint, &mut cand, &mut sc.evals, &mut hint_min);
+            if hint_min < hint {
+                hint = hint_min;
+            }
+            hint_min = usize::MAX;
         }
         cand.into_iter().map(|c| (c.0, c.1)).collect()
+    }
+
+    /// SPIKE K1: score `ids` (their nodes in `nodes`) against `q` with staged prefetch and the
+    /// 4-way kernel, and insert the ones that make the candidate list.
+    #[allow(clippy::too_many_arguments)]
+    #[inline]
+    fn score_batch(
+        &self,
+        store: &AttributeStore,
+        q: &[f32],
+        ids: &[u32],
+        nodes: &[u64],
+        l: usize,
+        _hint: usize,
+        cand: &mut Vec<(f32, u32, bool)>,
+        evals: &mut u64,
+        hint_min: &mut usize,
+    ) {
+        if ids.is_empty() {
+            return;
+        }
+        let d = self.params.dim;
+        let mut ptrs = [std::ptr::null::<f32>(); 32];
+        store.vec_f32_staged(nodes, self.attr, d, &mut ptrs);
+        let mut vs: [&[f32]; 32] = [&[]; 32];
+        let mut sl = [0u32; 32];
+        let mut m = 0;
+        for i in 0..ids.len() {
+            if !ptrs[i].is_null() {
+                vs[m] = unsafe { std::slice::from_raw_parts(ptrs[i], d) };
+                sl[m] = ids[i];
+                m += 1;
+            }
+        }
+        let mut dist = [0f32; 32];
+        sqeuclid_many(q, &vs[..m], &mut dist[..m]);
+        *evals += m as u64;
+        for i in 0..m {
+            let dn = dist[i];
+            if cand.len() >= l && dn >= cand[cand.len() - 1].0 {
+                continue;
+            }
+            let at = cand.partition_point(|x| x.0 < dn);
+            cand.insert(at, (dn, sl[i], false));
+            if cand.len() > l {
+                cand.pop();
+            }
+            if at < *hint_min {
+                *hint_min = at;
+            }
+        }
+    }
+
+    /// SPIKE K1: (distance to `q`, slot) of each of `ids` that has a vector, appended to `pool`.
+    fn pool_batch(
+        &self,
+        store: &AttributeStore,
+        q: &[f32],
+        ids: &[u32],
+        nodes: &[u64],
+        pool: &mut Vec<(f32, u32)>,
+    ) {
+        if ids.is_empty() {
+            return;
+        }
+        let d = self.params.dim;
+        let mut ptrs = [std::ptr::null::<f32>(); 32];
+        store.vec_f32_staged(nodes, self.attr, d, &mut ptrs);
+        let mut vs: [&[f32]; 32] = [&[]; 32];
+        let mut sl = [0u32; 32];
+        let mut m = 0;
+        for i in 0..ids.len() {
+            if !ptrs[i].is_null() {
+                vs[m] = unsafe { std::slice::from_raw_parts(ptrs[i], d) };
+                sl[m] = ids[i];
+                m += 1;
+            }
+        }
+        let mut dist = [0f32; 32];
+        sqeuclid_many(q, &vs[..m], &mut dist[..m]);
+        pool.extend((0..m).map(|i| (dist[i], sl[i])));
     }
 
     /// RobustPrune, the lab's lazy multi-round variant (spike B mode 2). `pool` = (squared
@@ -460,18 +609,30 @@ impl VectorIndex {
                 let Some(ci) = vecs[i] else {
                     continue;
                 };
+                // SPIKE K1: against the round's selected, four at a time (all selected have vectors).
                 let mut k = 0;
                 while k < round_sel.len() && occ[i] <= cur {
-                    let dsj = vecs[round_sel[k]].map_or(f32::MAX, |s| sqeuclid(s, ci));
-                    let ratio = if dsj <= 0.0 {
-                        f32::MAX / 2.0
-                    } else {
-                        pool[i].0 / dsj
-                    };
-                    if ratio > occ[i] {
-                        occ[i] = ratio;
+                    let e = (k + 4).min(round_sel.len());
+                    let mut sv: [&[f32]; 4] = [ci; 4];
+                    for (j, &si) in round_sel[k..e].iter().enumerate() {
+                        sv[j] = vecs[si].unwrap_or(ci);
                     }
-                    k += 1;
+                    let ds = if e - k == 4 {
+                        sqeuclid4(ci, sv)
+                    } else {
+                        [0, 1, 2, 3].map(|j| if j < e - k { sqeuclid(ci, sv[j]) } else { 0.0 })
+                    };
+                    for &dsj in &ds[..e - k] {
+                        let ratio = if dsj <= 0.0 {
+                            f32::MAX / 2.0
+                        } else {
+                            pool[i].0 / dsj
+                        };
+                        if ratio > occ[i] {
+                            occ[i] = ratio;
+                        }
+                    }
+                    k = e;
                 }
                 if occ[i] > cur {
                     continue;
@@ -528,12 +689,25 @@ impl VectorIndex {
             let Some(mv) = self.vec_of(store, m) else {
                 continue;
             };
-            let mut pool: Vec<(f32, u32)> = cur
-                .iter()
-                .chain(std::iter::once(&id))
-                .filter(|&&x| !self.is_dead(x))
-                .filter_map(|&x| self.vec_of(store, x).map(|xv| (sqeuclid(mv, xv), x)))
-                .collect();
+            let mut pool: Vec<(f32, u32)> = Vec::with_capacity(cur.len() + 1);
+            {
+                let mut nodes = [0u64; 32];
+                let mut sl = [0u32; 32];
+                let mut cnt = 0;
+                for &x in cur.iter().chain(std::iter::once(&id)) {
+                    if self.is_dead(x) {
+                        continue;
+                    }
+                    if cnt == 32 {
+                        self.pool_batch(store, mv, &sl[..cnt], &nodes[..cnt], &mut pool);
+                        cnt = 0;
+                    }
+                    sl[cnt] = x;
+                    nodes[cnt] = self.slot_node.get(x as usize);
+                    cnt += 1;
+                }
+                self.pool_batch(store, mv, &sl[..cnt], &nodes[..cnt], &mut pool);
+            }
             let t_bp = std::time::Instant::now();
             let nl = self.robust_prune(store, m, &mut pool, self.params.r);
             w1::since(w1::BACK_PRUNE, t_bp);

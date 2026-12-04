@@ -3,7 +3,7 @@ import json, multiprocessing as mp, os, random, statistics, struct, subprocess, 
 import redis
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-MOD = os.path.join(ROOT, "target", "release", "libfalkordb.dylib")
+MOD = os.environ.get("MODPATH") or os.path.join(ROOT, "target", "release", "libfalkordb.dylib")
 DATA = os.path.join(ROOT, ".handover", "data")
 G = "g"
 

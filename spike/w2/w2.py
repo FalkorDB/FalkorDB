@@ -7,7 +7,7 @@ from redis.retry import Retry
 from redis.backoff import NoBackoff
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-MOD = os.path.join(ROOT, "target", "release", "libfalkordb.dylib")
+MOD = os.environ.get("MODPATH") or os.path.join(ROOT, "target", "release", "libfalkordb.dylib")
 DATA = os.path.join(ROOT, ".handover", "data", "sift128_200000_")
 D, N, G = 128, 64000, "g"
 OUT = os.path.join(ROOT, "spike", "w2", "out")
@@ -162,8 +162,8 @@ def main():
             proc, c = start(cfg, port, f)
             try:
                 bt = build(c, cfg, base, ef)
-                for wr in (False, True):
-                    for clients in (1, 4):
+                for wr in ((False,) if os.environ.get('K1') else (False, True)):
+                    for clients in ((1,) if os.environ.get('K1') else (1, 4)):
                         r = cell(c, cfg, port, qs, wv, truth, clients, wr)
                         r.update({"cfg": cfg, "K": K, "F": f, "ef": ef, "build_s": round(bt, 1)})
                         print(json.dumps(r), flush=True)

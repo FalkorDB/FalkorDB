@@ -1140,6 +1140,94 @@ impl AttributeStore {
         }
     }
 
+    /// SPIKE K1 (#4030): staged prefetch of the `vecf32` data of up to 32 keys (block, slot, arena,
+    /// heap, `Arc`, data, one stage over the whole batch at a time). `out[i]` is the data pointer
+    /// of `keys[i]`, or null when the key has no vector of length `d` under `attr_idx`. The
+    /// pointers live as long as the `&self` borrow.
+    #[inline]
+    pub fn vec_f32_staged(
+        &self,
+        keys: &[u64],
+        attr_idx: u16,
+        d: usize,
+        out: &mut [*const f32; 32],
+    ) {
+        let n = keys.len();
+        debug_assert!(n <= 32);
+        let mut blk = [std::ptr::null::<Block>(); 32];
+        let mut si = [0usize; 32];
+        for i in 0..n {
+            let (bi, s) = DataBlock::locate(keys[i]);
+            si[i] = s;
+            blk[i] = self
+                .data
+                .block(bi)
+                .map_or(std::ptr::null(), |b| std::ptr::from_ref(b));
+            prefetch(blk[i].cast());
+        }
+        for i in 0..n {
+            if !blk[i].is_null() {
+                let b = unsafe { &*blk[i] };
+                prefetch(b.slots.as_ptr().wrapping_add(si[i]).cast());
+            }
+        }
+        let mut off = [0usize; 32];
+        let mut len = [0usize; 32];
+        for i in 0..n {
+            if blk[i].is_null() {
+                continue;
+            }
+            let b = unsafe { &*blk[i] };
+            match b.slots.get(si[i]) {
+                Some(s) if s.cap != 0 => {
+                    off[i] = s.offset as usize;
+                    len[i] = s.len as usize;
+                    prefetch(b.arena.as_ptr().wrapping_add(off[i]).cast());
+                }
+                _ => blk[i] = std::ptr::null(),
+            }
+        }
+        let mut hv = [std::ptr::null::<Value>(); 32];
+        for i in 0..n {
+            if blk[i].is_null() {
+                continue;
+            }
+            let b = unsafe { &*blk[i] };
+            let entries = &b.arena[off[i]..off[i] + len[i]];
+            if let Ok(pos) = entries.binary_search_by_key(&attr_idx, |a| a.id)
+                && entries[pos].tag == Tag::Heap
+            {
+                hv[i] = &raw const b.heap[entries[pos].heap_index()];
+                prefetch(hv[i].cast());
+            }
+        }
+        let mut tv = [std::ptr::null::<thin_vec::ThinVec<f32>>(); 32];
+        for i in 0..n {
+            if !hv[i].is_null()
+                && let Value::VecF32(a) = unsafe { &*hv[i] }
+            {
+                tv[i] = Arc::as_ptr(a);
+                prefetch(tv[i].cast());
+            }
+        }
+        for i in 0..n {
+            out[i] = std::ptr::null();
+            if !tv[i].is_null() {
+                let t = unsafe { &*tv[i] };
+                if t.len() == d {
+                    let p = t.as_ptr();
+                    out[i] = p;
+                    let mut o = 0;
+                    let bytes = d * 4 + 16;
+                    while o < bytes {
+                        prefetch((p.cast::<u8>()).wrapping_sub(16).wrapping_add(o));
+                        o += 64;
+                    }
+                }
+            }
+        }
+    }
+
     /// Batch variant of `get_attr_by_idx` for a list of keys with the same
     /// `attr_idx`. Pushes one `Value` per key into `out`, substituting
     /// `default` for missing entries.
@@ -2289,4 +2377,15 @@ mod tests {
         let all: RoaringTreemap = (0u64..=5).collect();
         assert_eq!(nth_live_id(&all, 5, 0), None);
     }
+}
+
+/// SPIKE K1: L1 prefetch hint (no-op off aarch64).
+#[inline(always)]
+fn prefetch(p: *const u8) {
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        core::arch::asm!("prfm pldl1keep, [{x}]", x = in(reg) p, options(nostack, preserves_flags));
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    let _ = p;
 }
