@@ -1,0 +1,98 @@
+diff --git a/graph/src/graph/graph.rs b/graph/src/graph/graph.rs
+index b0179d961..1f77d1d22 100644
+--- a/graph/src/graph/graph.rs
++++ b/graph/src/graph/graph.rs
+@@ -4410,6 +4410,13 @@ impl Graph {
+         // squared Euclidean, exact (read from the store), so the result is today's: the L2
+         // distance, ascending.
+         if let Some(index) = self.falkordb_index.vector_index(label, &attr) {
++            crate::mvcc_stats::record(crate::mvcc_stats::Event::V0NativeKnn);
++            let newest = if std::env::var("V0_MUT").as_deref() == Ok("2") {
++                crate::index::falkordb::falkordb_index::V0_NEWEST.lock().unwrap().clone()
++            } else {
++                None
++            };
++            let index = newest.as_deref().unwrap_or(index);
+             let out: Vec<(NodeId, f64)> = index
+                 .query(&self.node_attrs, &vector, k)
+                 .into_iter()
+@@ -4417,6 +4424,7 @@ impl Graph {
+                 .collect();
+             return Ok(out.into_iter());
+         }
++        crate::mvcc_stats::record(crate::mvcc_stats::Event::V0RediSearchKnn);
+         let metric = self.node_indexer.get_vector_metric(label, &attr);
+         let query_vec = Arc::clone(&vector);
+         let raw_iter = self.node_indexer.vector_query(label, field, vector, k)?;
+diff --git a/graph/src/index/falkordb/falkordb_index.rs b/graph/src/index/falkordb/falkordb_index.rs
+index 09ee970e2..a043399b1 100644
+--- a/graph/src/index/falkordb/falkordb_index.rs
++++ b/graph/src/index/falkordb/falkordb_index.rs
+@@ -750,6 +750,8 @@ impl FalkorDbIndex {
+         for (key, mut changes) in writes.drain_vectors() {
+             if let Some(index) = self.vector_indexes.get_mut(&key) {
+                 Arc::make_mut(index).apply(&mut changes, store);
++                // V0 mutation 2 support: remember the newest published W process-wide.
++                *V0_NEWEST.lock().unwrap() = Some(Arc::clone(index));
+             }
+         }
+     }
+@@ -2416,3 +2418,6 @@ mod tests {
+         assert!(matches!(idx.query_column(Node, &label, &q), Some(Err(_))));
+     }
+ }
++
++/// V0 temporary instrumentation: the newest W any writer produced.
++pub static V0_NEWEST: std::sync::Mutex<Option<Arc<VectorIndex>>> = std::sync::Mutex::new(None);
+diff --git a/graph/src/index/falkordb/vector.rs b/graph/src/index/falkordb/vector.rs
+index f3435c70e..683773e5e 100644
+--- a/graph/src/index/falkordb/vector.rs
++++ b/graph/src/index/falkordb/vector.rs
+@@ -560,7 +560,9 @@ impl VectorIndex {
+             return;
+         }
+         self.node_slot.set(node as usize, EMPTY);
+-        Arc::make_mut(&mut self.dead).insert(slot);
++        if std::env::var("V0_MUT").as_deref() != Ok("1") {
++            Arc::make_mut(&mut self.dead).insert(slot);
++        }
+         self.live -= 1;
+         if slot == self.entry {
+             self.entry = self
+diff --git a/graph/src/mvcc_stats.rs b/graph/src/mvcc_stats.rs
+index 1064e2111..e1d5fe74e 100644
+--- a/graph/src/mvcc_stats.rs
++++ b/graph/src/mvcc_stats.rs
+@@ -48,11 +48,13 @@ pub enum Event {
+     /// A query was planned with no index scan on a native column, because the column was still
+     /// being built: a read or write that ran beside a build, answered by a scan.
+     BuildingIndexPlan,
++    V0NativeKnn,
++    V0RediSearchKnn,
+ }
+ 
+ impl Event {
+     /// Every event, in the order `GRAPH.DEBUG MVCC_STATS` lists them.
+-    pub const ALL: [Self; 16] = [
++    pub const ALL: [Self; 18] = [
+         Self::StaleRerun,
+         Self::StaleRerunAsWriter,
+         Self::LockedEscalation,
+@@ -69,6 +71,8 @@ impl Event {
+         Self::BatchFailed,
+         Self::BuildingIndexScan,
+         Self::BuildingIndexPlan,
++        Self::V0NativeKnn,
++        Self::V0RediSearchKnn,
+     ];
+ 
+     /// The name `GRAPH.DEBUG MVCC_STATS` reports it under.
+@@ -91,6 +95,8 @@ impl Event {
+             Self::BatchFailed => "batch_failed",
+             Self::BuildingIndexScan => "building_index_scan",
+             Self::BuildingIndexPlan => "building_index_plan",
++            Self::V0NativeKnn => "v0_native_knn",
++            Self::V0RediSearchKnn => "v0_redisearch_knn",
+         }
+     }
+ }
