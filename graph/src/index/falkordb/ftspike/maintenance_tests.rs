@@ -16,11 +16,16 @@ use std::time::{Duration, Instant};
 use super::backends::{Backend, DocsOps, Hybrid, Imbl, TermsOps};
 use super::maintenance::{
     ContainerData, ContainerId, HomeUpdate, MaintenanceJob, MaintenanceResult, MergeCandidate,
-    Posting, Store, Version,
+    Posting, RebaseStrategy, Store, Version,
 };
 use super::{Doc, analyse};
 
 type Model = BTreeMap<u64, Arc<Doc>>;
+
+/// The model tests use document ids `index * SPREAD`, so that a universe of a few dozen
+/// documents covers as many 2^16-id delete-set containers and the per-container sharing in
+/// `DeleteSet::added_since` is exercised.
+const SPREAD: u64 = 40_003;
 
 struct Random(u64);
 
@@ -119,6 +124,7 @@ fn check_version<B: Backend>(
     model: &Model,
     vocabulary: &[String],
     universe: u64,
+    spread: u64,
 ) {
     // D1: every live document in exactly one place.
     let mut place: BTreeMap<u64, ContainerId> = BTreeMap::new();
@@ -134,7 +140,7 @@ fn check_version<B: Backend>(
         place.keys().collect::<Vec<_>>(),
         model.keys().collect::<Vec<_>>()
     );
-    for id in 0..universe {
+    for id in (0..universe).map(|index| index * spread) {
         match (version.document_table.get(id), model.get(&id)) {
             (Some(packed), Some(document)) => {
                 assert_eq!(
@@ -195,12 +201,21 @@ fn install_d4_check<B: Backend>(
     });
 }
 
+/// Every combination the tests run: how a merge updates homes, and how a writer rebases.
+const CONFIGURATIONS: [(HomeUpdate, RebaseStrategy); 4] = [
+    (HomeUpdate::RewriteDocumentTable, RebaseStrategy::ApplyResults),
+    (HomeUpdate::Alias, RebaseStrategy::ApplyResults),
+    (HomeUpdate::RewriteDocumentTable, RebaseStrategy::ReplayChanges),
+    (HomeUpdate::Alias, RebaseStrategy::ReplayChanges),
+];
+
 fn initial_documents(
     random: &mut Random,
     vocabulary: &[String],
     count: u64,
+    spread: u64,
 ) -> Vec<(u64, Arc<Doc>)> {
-    (0..count).map(|id| (id, random_document(random, vocabulary))).collect()
+    (0..count).map(|index| (index * spread, random_document(random, vocabulary))).collect()
 }
 
 fn count_kinds<B: Backend>(version: &Version<B>) -> (usize, usize) {
@@ -219,10 +234,10 @@ fn count_kinds<B: Backend>(version: &Version<B>) -> (usize, usize) {
 /// visible.
 #[test]
 fn scripted_off_lock_seal() {
-    for home_update in [HomeUpdate::RewriteDocumentTable, HomeUpdate::Alias] {
+    for (home_update, rebase) in CONFIGURATIONS {
         let words = vocabulary(12);
         let mut random = Random(1);
-        let store = Store::<Hybrid>::new(&[], 20, home_update);
+        let store = Store::<Hybrid>::new(&[], 20, home_update).with_rebase(rebase);
         install_d4_check(&store, words.clone());
         let mut model = Model::new();
         let write = |store: &Store<Hybrid>, model: &mut Model, id: u64, new: Option<Arc<Doc>>| {
@@ -242,7 +257,7 @@ fn scripted_off_lock_seal() {
         let frozen_version = store.snapshot();
         let frozen_id = frozen_version.containers[0].id;
         assert_eq!(frozen_version.head.documents, 0, "writes go to a new head");
-        check_version(&frozen_version, &model, &words, 64);
+        check_version(&frozen_version, &model, &words, 64, 1);
 
         let job = store.next_seal_job().expect("a frozen head to seal");
         assert!(store.next_seal_job().is_none(), "the same head is not handed out twice");
@@ -250,13 +265,13 @@ fn scripted_off_lock_seal() {
         write(&store, &mut model, 0, None);
         write(&store, &mut model, 1, Some(random_document(&mut random, &words)));
         write(&store, &mut model, id, Some(random_document(&mut random, &words)));
-        check_version(&store.snapshot(), &model, &words, 64);
+        check_version(&store.snapshot(), &model, &words, 64, 1);
         let table_before: Vec<Option<u64>> =
             (0..64).map(|id| store.snapshot().document_table.get(id)).collect();
 
         store.commit_maintenance(job.run());
         let sealed = store.snapshot();
-        check_version(&sealed, &model, &words, 64);
+        check_version(&sealed, &model, &words, 64, 1);
         assert_eq!(count_kinds(&sealed), (0, 1));
         assert_eq!(sealed.containers[0].id, frozen_id, "the segment keeps the head's id");
         assert_eq!(sealed.containers[0].deleted.len(), 2, "deletes made since the freeze carry");
@@ -271,10 +286,10 @@ fn scripted_off_lock_seal() {
 /// deleted in the merged segment.
 #[test]
 fn scripted_merge_drops_deleted() {
-    for home_update in [HomeUpdate::RewriteDocumentTable, HomeUpdate::Alias] {
+    for (home_update, rebase) in CONFIGURATIONS {
         let words = vocabulary(12);
         let mut random = Random(2);
-        let store = Store::<Hybrid>::new(&[], 1_000_000, home_update);
+        let store = Store::<Hybrid>::new(&[], 1_000_000, home_update).with_rebase(rebase);
         install_d4_check(&store, words.clone());
         let mut model = Model::new();
         // Three segments of ten documents: ids 0..10, 10..20, 20..30.
@@ -320,7 +335,7 @@ fn scripted_merge_drops_deleted() {
         assert_eq!(segment.document_ids().len(), 27, "the three deleted before the job are gone");
         store.commit_maintenance(result);
         let merged = store.snapshot();
-        check_version(&merged, &model, &words, 64);
+        check_version(&merged, &model, &words, 64, 1);
         assert_eq!(count_kinds(&merged), (0, 1));
         assert_eq!(merged.containers[0].deleted.len(), 3, "2, 25 and the old 13");
         assert_eq!(merged.containers[0].live_documents, 24);
@@ -334,7 +349,7 @@ fn scripted_merge_drops_deleted() {
             .unwrap();
         store.commit_maintenance(job.run());
         let emptied = store.snapshot();
-        check_version(&emptied, &model, &words, 64);
+        check_version(&emptied, &model, &words, 64, 1);
         assert_eq!(emptied.containers.len(), 0);
         assert!(emptied.aliases.is_empty());
     }
@@ -344,12 +359,12 @@ fn scripted_merge_drops_deleted() {
 /// and an update of documents those commits moved, plus a new document and a freeze of its own.
 #[test]
 fn scripted_writer_rebase() {
-    for home_update in [HomeUpdate::RewriteDocumentTable, HomeUpdate::Alias] {
+    for (home_update, rebase) in CONFIGURATIONS {
         let words = vocabulary(12);
         let mut random = Random(3);
-        let initial = initial_documents(&mut random, &words, 20);
+        let initial = initial_documents(&mut random, &words, 20, 1);
         let mut model: Model = initial.iter().cloned().collect();
-        let store = Store::<Hybrid>::new(&initial, 1_000_000, home_update);
+        let store = Store::<Hybrid>::new(&initial, 1_000_000, home_update).with_rebase(rebase);
         install_d4_check(&store, words.clone());
         // Documents 20..30 in a frozen head, not sealed yet.
         let mut transaction = store.begin();
@@ -372,7 +387,7 @@ fn scripted_writer_rebase() {
             .next_merge_job(|candidates| candidates.iter().map(|c| c.container).collect())
             .unwrap();
         store.commit_maintenance(job.run());
-        check_version(&store.snapshot(), &model, &words, 64);
+        check_version(&store.snapshot(), &model, &words, 64, 1);
         assert_eq!(count_kinds(&store.snapshot()), (0, 1));
 
         // The fork still has the initial segment and the frozen head. It deletes from both,
@@ -390,7 +405,7 @@ fn scripted_writer_rebase() {
         assert_eq!(count_kinds(&transaction.version), (2, 1));
         let committed = store.commit(transaction);
 
-        check_version(&committed, &model, &words, 64);
+        check_version(&committed, &model, &words, 64, 1);
         assert_eq!(committed.maintenance_sequence, 2);
         assert_eq!(count_kinds(&committed), (1, 1), "the merged segment and the writer's freeze");
         assert_eq!(store.metrics.rebased_commits.load(Ordering::Relaxed), 1);
@@ -404,7 +419,7 @@ fn scripted_writer_rebase() {
         assert_eq!(observe(&*reader, &words), reader_saw, "D3");
         // And the next seal still works on the rebased version.
         store.commit_maintenance(store.next_seal_job().unwrap().run());
-        check_version(&store.snapshot(), &model, &words, 64);
+        check_version(&store.snapshot(), &model, &words, 64, 1);
     }
 }
 
@@ -448,7 +463,7 @@ fn select_random(
 fn interleaved<B: Backend>(
     seed: u64,
     steps: u64,
-    home_update: HomeUpdate,
+    (home_update, rebase): (HomeUpdate, RebaseStrategy),
     totals: &mut Totals,
 ) {
     let mut random = Random(seed);
@@ -459,13 +474,13 @@ fn interleaved<B: Backend>(
         Vec::new()
     } else {
         let count = random.below(universe);
-        initial_documents(&mut random, &words, count)
+        initial_documents(&mut random, &words, count, SPREAD)
     };
-    let store = Store::<B>::new(&initial, seal_tokens, home_update);
+    let store = Store::<B>::new(&initial, seal_tokens, home_update).with_rebase(rebase);
     install_d4_check(&store, words.clone());
     // The model of the published version.
     let mut published: Model = initial.iter().cloned().collect();
-    check_version(&store.snapshot(), &published, &words, universe);
+    check_version(&store.snapshot(), &published, &words, universe, SPREAD);
 
     let mut open = None; // the open transaction and its model
     let mut taken: Vec<MaintenanceJob<B>> = Vec::new();
@@ -479,7 +494,7 @@ fn interleaved<B: Backend>(
                 None => open = Some((store.begin(), published.clone())),
                 Some((mut transaction, mut model)) => match random.below(100) {
                     0..70 => {
-                        let id = random.below(universe);
+                        let id = random.below(universe) * SPREAD;
                         if random.below(100) < 65 {
                             let document = random_document(&mut random, &words);
                             transaction.apply(id, Some(document.clone()));
@@ -496,7 +511,7 @@ fn interleaved<B: Backend>(
                     70..96 => {
                         let version = store.commit(transaction);
                         published = model;
-                        check_version(&version, &published, &words, universe);
+                        check_version(&version, &published, &words, universe, SPREAD);
                         totals.version_checks += 1;
                     }
                     _ => drop(transaction), // rolled back
@@ -516,7 +531,7 @@ fn interleaved<B: Backend>(
                 if !finished.is_empty() {
                     let result = finished.swap_remove(random.below(finished.len() as u64) as usize);
                     store.commit_maintenance(result);
-                    check_version(&store.snapshot(), &published, &words, universe);
+                    check_version(&store.snapshot(), &published, &words, universe, SPREAD);
                     totals.version_checks += 1;
                 }
             }
@@ -529,7 +544,7 @@ fn interleaved<B: Backend>(
                     let at = random.below(held.len() as u64) as usize;
                     let (version, saw, model) = &held[at];
                     assert_eq!(&observe(&**version, &words), saw, "D3: a held version changed");
-                    check_version(version, model, &words, universe);
+                    check_version(version, model, &words, universe, SPREAD);
                     totals.reader_rechecks += 1;
                     if random.below(2) == 0 {
                         held.swap_remove(at);
@@ -543,7 +558,7 @@ fn interleaved<B: Backend>(
     if let Some((transaction, model)) = open.take() {
         let version = store.commit(transaction);
         published = model;
-        check_version(&version, &published, &words, universe);
+        check_version(&version, &published, &words, universe, SPREAD);
     }
     loop {
         taken.extend(store.next_seal_job());
@@ -553,13 +568,13 @@ fn interleaved<B: Backend>(
         finished.extend(taken.drain(..).map(MaintenanceJob::run));
         for result in finished.drain(..) {
             store.commit_maintenance(result);
-            check_version(&store.snapshot(), &published, &words, universe);
+            check_version(&store.snapshot(), &published, &words, universe, SPREAD);
         }
     }
     assert_eq!(count_kinds(&store.snapshot()).0, 0, "every frozen head got sealed");
     for (version, saw, model) in &held {
         assert_eq!(&observe(&**version, &words), saw, "D3: a held version changed");
-        check_version(version, model, &words, universe);
+        check_version(version, model, &words, universe, SPREAD);
         totals.reader_rechecks += 1;
     }
     let metrics = &store.metrics;
@@ -575,7 +590,7 @@ fn model_interleaved() {
     let seeds = environment("FTS_SEEDS", 300);
     let steps = environment("FTS_STEPS", 400);
     let first = environment("FTS_FIRST_SEED", 0);
-    for home_update in [HomeUpdate::RewriteDocumentTable, HomeUpdate::Alias] {
+    for home_update in CONFIGURATIONS {
         let mut totals = Totals::default();
         for seed in first..first + seeds {
             let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -597,10 +612,20 @@ fn model_interleaved() {
 
 // ---- the model test, real threads --------------------------------------------------------------
 
+/// Stops the background threads when the thread that owns it leaves, by return or by panic:
+/// without it a failed check on the writer would leave `thread::scope` waiting for ever.
+struct StopOnDrop(Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 fn threaded<B: Backend>(
     seed: u64,
     commits: u64,
-    home_update: HomeUpdate,
+    (home_update, rebase): (HomeUpdate, RebaseStrategy),
     totals: &mut Totals,
 ) {
     let mut random = Random(seed);
@@ -608,8 +633,8 @@ fn threaded<B: Backend>(
     let universe = 48 + random.below(80);
     let seal_tokens = 12 + random.below(80) as usize;
     let count = random.below(universe);
-    let initial = initial_documents(&mut random, &words, count);
-    let store = Arc::new(Store::<B>::new(&initial, seal_tokens, home_update));
+    let initial = initial_documents(&mut random, &words, count, SPREAD);
+    let store = Arc::new(Store::<B>::new(&initial, seal_tokens, home_update).with_rebase(rebase));
     install_d4_check(&store, words.clone());
     // The model of every writer commit, by commit sequence, filed before the commit publishes.
     let models: Arc<Mutex<HashMap<u64, Arc<Model>>>> = Arc::default();
@@ -677,22 +702,23 @@ fn threaded<B: Backend>(
                 while !stop.load(Ordering::Relaxed) {
                     let version = store.snapshot();
                     let model = models.lock().unwrap()[&version.commit_sequence].clone();
-                    check_version(&version, &model, &words, universe);
+                    check_version(&version, &model, &words, universe, SPREAD);
                     checks.fetch_add(1, Ordering::Relaxed);
                     let saw = observe(&*version, &words);
                     std::thread::sleep(Duration::from_micros(random.below(3000)));
                     assert_eq!(observe(&*version, &words), saw, "D3: a held version changed");
-                    check_version(&version, &model, &words, universe);
+                    check_version(&version, &model, &words, universe, SPREAD);
                     rechecks.fetch_add(1, Ordering::Relaxed);
                 }
             }));
         }
         // The writer, on this thread.
+        let _stop_on_exit = StopOnDrop(stop.clone());
         let mut model: Model = initial.iter().cloned().collect();
         for _ in 0..commits {
             let mut transaction = store.begin();
             for _ in 0..1 + random.below(3) {
-                let id = random.below(universe);
+                let id = random.below(universe) * SPREAD;
                 if random.below(100) < 65 {
                     let document = random_document(&mut random, &words);
                     transaction.apply(id, Some(document.clone()));
@@ -713,7 +739,7 @@ fn threaded<B: Backend>(
                 .unwrap()
                 .insert(transaction.version.commit_sequence + 1, Arc::new(model.clone()));
             let version = store.commit(transaction);
-            check_version(&version, &model, &words, universe);
+            check_version(&version, &model, &words, universe, SPREAD);
             checks.fetch_add(1, Ordering::Relaxed);
         }
         stop.store(true, Ordering::Relaxed);
@@ -729,7 +755,7 @@ fn threaded<B: Backend>(
             store.commit_maintenance(job.run());
         }
         let last = store.snapshot();
-        check_version(&last, &model, &words, universe);
+        check_version(&last, &model, &words, universe, SPREAD);
         assert!(last.containers.len() <= 1);
     });
     let metrics = &store.metrics;
@@ -748,7 +774,7 @@ fn model_threads() {
     let seeds = environment("FTS_THREAD_SEEDS", 6);
     let commits = environment("FTS_THREAD_COMMITS", 1500);
     let first = environment("FTS_FIRST_SEED", 0);
-    for home_update in [HomeUpdate::RewriteDocumentTable, HomeUpdate::Alias] {
+    for home_update in CONFIGURATIONS {
         let mut totals = Totals::default();
         for seed in first..first + seeds {
             eprintln!("[model_threads] {home_update:?} seed {seed}");
@@ -788,17 +814,21 @@ fn ftspike_maintenance_measure() {
         Ok("alias") => HomeUpdate::Alias,
         _ => HomeUpdate::RewriteDocumentTable,
     };
+    let rebase = match std::env::var("FTB_REBASE").as_deref() {
+        Ok("replay") => RebaseStrategy::ReplayChanges,
+        _ => RebaseStrategy::ApplyResults,
+    };
     let vocabulary_size = 200_000;
     let mut corpus = Corpus::new(vocabulary_size, 42);
     let baseline = live();
     let initial: Vec<(u64, Arc<Doc>)> = (0..documents)
         .map(|id| (id, Arc::new(analyse([corpus.text(50).as_str()]))))
         .collect();
-    let store = Arc::new(Store::<Hybrid>::new(&initial, 65_536, home_update));
+    let store = Arc::new(Store::<Hybrid>::new(&initial, 65_536, home_update).with_rebase(rebase));
     drop(initial);
     let built = live() - baseline;
     eprintln!(
-        "[measure] {home_update:?}: built {documents} documents, {:.0} B/doc live",
+        "[measure] {home_update:?}, {rebase:?}: built {documents} documents, {:.0} B/doc live",
         built as f64 / documents as f64
     );
     let probe_terms: Vec<String> = {
@@ -889,6 +919,7 @@ fn ftspike_maintenance_measure() {
                 }
             }));
         }
+        let _stop_on_exit = StopOnDrop(stop.clone());
         let started = Instant::now();
         for write in 0..writes {
             if write == writes / 2 {

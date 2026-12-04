@@ -42,6 +42,18 @@ pub enum HomeUpdate {
     Alias,
 }
 
+/// How a writer's commit gets on top of the maintenance commits published since it forked.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RebaseStrategy {
+    /// Apply the missed maintenance results to the writer's fork: O(what maintenance moved),
+    /// whatever the writer did.
+    ApplyResults,
+    /// Drop the fork, take the published version and apply the writer's changes again:
+    /// O(what the writer changed), whatever maintenance did. This is the shape of the engine's
+    /// existing `VersionedIndex::writer_rebase`.
+    ReplayChanges,
+}
+
 fn pack_home(
     home: ContainerId,
     maximum_frequency: u32,
@@ -539,6 +551,7 @@ pub struct Store<B: Backend> {
     /// The engine serialises writers; this stands in for that.
     writer: Mutex<()>,
     container_ids: AtomicU32,
+    rebase: RebaseStrategy,
     pub metrics: Metrics,
 }
 
@@ -546,6 +559,9 @@ pub struct Store<B: Backend> {
 pub struct Transaction<'store, B: Backend> {
     store: &'store Store<B>,
     pub version: Version<B>,
+    /// The last write per document, for `RebaseStrategy::ReplayChanges`.
+    changes: BTreeMap<u64, Option<Arc<Doc>>>,
+    froze_explicitly: bool,
     _writer: MutexGuard<'store, ()>,
 }
 
@@ -555,10 +571,14 @@ impl<B: Backend> Transaction<'_, B> {
         id: u64,
         new: Option<Arc<Doc>>,
     ) {
+        if self.store.rebase == RebaseStrategy::ReplayChanges {
+            self.changes.insert(id, new.clone());
+        }
         self.version.apply(id, new, &self.store.container_ids);
     }
 
     pub fn freeze(&mut self) {
+        self.froze_explicitly = true;
         self.version.freeze(&self.store.container_ids);
     }
 }
@@ -617,8 +637,17 @@ impl<B: Backend> Store<B> {
             }),
             writer: Mutex::new(()),
             container_ids,
+            rebase: RebaseStrategy::ApplyResults,
             metrics: Metrics::default(),
         }
+    }
+
+    pub fn with_rebase(
+        mut self,
+        rebase: RebaseStrategy,
+    ) -> Self {
+        self.rebase = rebase;
+        self
     }
 
     /// Called under the commit lock at every maintenance commit with the version before, the
@@ -646,6 +675,8 @@ impl<B: Backend> Store<B> {
         Transaction {
             store: self,
             version,
+            changes: BTreeMap::new(),
+            froze_explicitly: false,
             _writer: writer,
         }
     }
@@ -657,17 +688,37 @@ impl<B: Backend> Store<B> {
     ) -> Arc<Version<B>> {
         let Transaction {
             mut version,
+            changes,
+            froze_explicitly,
             _writer,
             ..
         } = transaction;
         let state = self.commit.lock().unwrap();
         let started = Instant::now();
         let mut rebased = 0u64;
-        for (sequence, result) in &state.log {
-            if *sequence > version.maintenance_sequence {
-                assert_eq!(*sequence, version.maintenance_sequence + 1, "gap in the log");
-                version.apply_maintenance(result);
-                rebased += 1;
+        match self.rebase {
+            RebaseStrategy::ApplyResults => {
+                for (sequence, result) in &state.log {
+                    if *sequence > version.maintenance_sequence {
+                        assert_eq!(*sequence, version.maintenance_sequence + 1, "gap in the log");
+                        version.apply_maintenance(result);
+                        rebased += 1;
+                    }
+                }
+            }
+            RebaseStrategy::ReplayChanges => {
+                let published = self.published.load();
+                rebased = published.maintenance_sequence - version.maintenance_sequence;
+                if rebased > 0 {
+                    assert_eq!(published.commit_sequence, version.commit_sequence);
+                    version = (**published).clone();
+                    for (id, new) in changes {
+                        version.apply(id, new, &self.container_ids);
+                    }
+                    if froze_explicitly {
+                        version.freeze(&self.container_ids);
+                    }
+                }
             }
         }
         assert_eq!(
