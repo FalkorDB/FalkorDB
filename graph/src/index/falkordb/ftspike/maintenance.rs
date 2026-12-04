@@ -1,0 +1,790 @@
+//! SPIKE P1 (throwaway, never merged): the half of the storage design S1 left out. Off-lock
+//! seal, off-lock merge, the maintenance commit, writer rebase, readers on old versions.
+//!
+//! The shape:
+//!
+//! * A [`Version`] is one immutable index version: the term table, the document table, the
+//!   active [`Head`], and a list of [`Container`]s. A container is either a *frozen* head
+//!   (waiting for its seal job) or a *sealed* segment; each has its own delete set.
+//! * Every head has a container id from birth, and the document table stores that id as the
+//!   document's home. Freezing a head is therefore O(1), and sealing it keeps the id: the seal's
+//!   maintenance commit swaps the representation and touches nothing else.
+//! * A [`Store`] publishes versions. Readers load the published `Arc` and never lock. One writer
+//!   at a time forks the published version ([`Store::begin`]), changes its fork, and commits.
+//!   The commit lock is held only to publish.
+//! * Maintenance work is a [`MaintenanceJob`] taken under the commit lock, run with no lock at
+//!   all, and published by [`Store::commit_maintenance`] as a [`MaintenanceResult`].
+//! * A maintenance result is a function of the version it is applied to
+//!   ([`Version::apply_maintenance`]): the store applies it to the published version, and a
+//!   writer that forked before it applies the very same result to its own fork at commit. That
+//!   is the whole of the rebase.
+
+use std::collections::{BTreeMap, HashSet};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use arc_swap::ArcSwap;
+
+use super::backends::{Backend, DocsOps, FwdOps, PostOps, TermsOps};
+use super::segment::Segment;
+use super::{DeleteSet, Doc};
+
+pub type ContainerId = u32;
+
+/// How a merge tells the document table that its documents moved.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HomeUpdate {
+    /// Rewrite the home of every surviving document, under the commit lock: O(merged documents).
+    RewriteDocumentTable,
+    /// Leave the document table alone and record `input id -> output id` in the version:
+    /// O(retired ids). The table then holds ids of containers that no longer exist.
+    Alias,
+}
+
+fn pack_home(
+    home: ContainerId,
+    maximum_frequency: u32,
+) -> u64 {
+    (u64::from(home) << 32) | u64::from(maximum_frequency)
+}
+
+/// A head: recent documents in persistent maps. The active head is written in place by the
+/// writer's fork; a frozen head never changes again.
+#[derive(Clone)]
+pub struct Head<B: Backend> {
+    pub id: ContainerId,
+    pub forward: B::Fwd,
+    pub postings: B::Post,
+    pub tokens: usize,
+    pub documents: usize,
+}
+
+impl<B: Backend> Head<B> {
+    fn new(id: ContainerId) -> Self {
+        Self {
+            id,
+            forward: Default::default(),
+            postings: Default::default(),
+            tokens: 0,
+            documents: 0,
+        }
+    }
+}
+
+pub enum ContainerData<B: Backend> {
+    Frozen(Arc<Head<B>>),
+    Sealed(Arc<Segment>),
+}
+
+impl<B: Backend> Clone for ContainerData<B> {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Frozen(head) => Self::Frozen(head.clone()),
+            Self::Sealed(segment) => Self::Sealed(segment.clone()),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Container<B: Backend> {
+    pub id: ContainerId,
+    pub data: ContainerData<B>,
+    pub deleted: DeleteSet,
+    pub live_documents: u64,
+}
+
+/// One posting as a reader sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Posting {
+    pub document: u64,
+    pub frequency: u32,
+    pub maximum_frequency: u32,
+    pub positions: Vec<u32>,
+}
+
+/// One index version. Clone is O(1) in the index size. Never changed once published (D3).
+#[derive(Clone)]
+pub struct Version<B: Backend> {
+    /// Writer commits so far.
+    pub commit_sequence: u64,
+    /// Maintenance commits so far.
+    pub maintenance_sequence: u64,
+    pub live_documents: u64,
+    pub total_tokens: u64,
+    pub terms: B::Terms,
+    pub document_table: B::Docs,
+    pub head: Head<B>,
+    /// Frozen heads and sealed segments, ascending by id.
+    pub containers: Arc<Vec<Container<B>>>,
+    /// Retired container id -> the container that holds its documents now (`HomeUpdate::Alias`).
+    pub aliases: Arc<BTreeMap<ContainerId, ContainerId>>,
+    pub seal_tokens: usize,
+    pub home_update: HomeUpdate,
+}
+
+/// What an off-lock job produced, as a change any version descended from the job's snapshot
+/// can take.
+pub enum MaintenanceResult {
+    Sealed {
+        container: ContainerId,
+        segment: Arc<Segment>,
+    },
+    Merged {
+        /// Each input with its delete set as the job saw it.
+        inputs: Vec<(ContainerId, DeleteSet)>,
+        /// `None` when no document survived.
+        output: Option<(ContainerId, Arc<Segment>)>,
+    },
+}
+
+impl<B: Backend> Version<B> {
+    fn container_slot(
+        &self,
+        id: ContainerId,
+    ) -> Option<usize> {
+        self.containers.binary_search_by_key(&id, |container| container.id).ok()
+    }
+
+    /// The container a document-table home names today.
+    pub fn resolve_home(
+        &self,
+        home: ContainerId,
+    ) -> ContainerId {
+        if home == self.head.id || self.container_slot(home).is_some() {
+            return home;
+        }
+        *self
+            .aliases
+            .get(&home)
+            .expect("home of a live document names a container or an alias")
+    }
+
+    /// Retire what the document table holds for `id`, then add `new` to the head. Freezes the
+    /// head when it reaches `seal_tokens`.
+    pub fn apply(
+        &mut self,
+        id: u64,
+        new: Option<Arc<Doc>>,
+        container_ids: &AtomicU32,
+    ) {
+        if let Some(packed) = self.document_table.get(id) {
+            let home = self.resolve_home((packed >> 32) as ContainerId);
+            let tokens;
+            if home == self.head.id {
+                let old = self.head.forward.get(id).expect("head document has a forward record");
+                for term in &old.terms {
+                    self.head.postings.remove(&term.term, id);
+                    self.terms.bump(&term.term, -1);
+                }
+                self.head.forward.remove(id);
+                self.head.tokens -= old.tokens as usize;
+                self.head.documents -= 1;
+                tokens = old.tokens;
+            } else {
+                let slot = self.container_slot(home).expect("resolved home is a container");
+                let container = &mut Arc::make_mut(&mut self.containers)[slot];
+                match &container.data {
+                    ContainerData::Frozen(head) => {
+                        let old = head.forward.get(id).expect("frozen document has a record");
+                        for term in &old.terms {
+                            self.terms.bump(&term.term, -1);
+                        }
+                        tokens = old.tokens;
+                    }
+                    ContainerData::Sealed(segment) => {
+                        segment.for_each_doc_term(id, |term| self.terms.bump_str(term, -1));
+                        tokens = segment.document_statistics(id).expect("segment holds it").1;
+                    }
+                }
+                container.deleted.insert(id);
+                container.live_documents -= 1;
+            }
+            self.document_table.remove(id);
+            self.live_documents -= 1;
+            self.total_tokens -= u64::from(tokens);
+        }
+        if let Some(document) = new {
+            for term in &document.terms {
+                self.head.postings.insert(&term.term, id);
+                self.terms.bump(&term.term, 1);
+            }
+            self.document_table.set(id, pack_home(self.head.id, document.max_freq));
+            self.head.tokens += document.tokens as usize;
+            self.head.documents += 1;
+            self.live_documents += 1;
+            self.total_tokens += u64::from(document.tokens);
+            self.head.forward.insert(id, document);
+        }
+        if self.head.tokens >= self.seal_tokens {
+            self.freeze(container_ids);
+        }
+    }
+
+    /// Set the head aside as a frozen container and start an empty one. O(1) plus the insert
+    /// into the container list: the head's documents already carry its id as their home.
+    pub fn freeze(
+        &mut self,
+        container_ids: &AtomicU32,
+    ) {
+        if self.head.documents == 0 {
+            return;
+        }
+        let next = Head::new(container_ids.fetch_add(1, Ordering::Relaxed));
+        let frozen = std::mem::replace(&mut self.head, next);
+        let container = Container {
+            id: frozen.id,
+            live_documents: frozen.documents as u64,
+            data: ContainerData::Frozen(Arc::new(frozen)),
+            deleted: DeleteSet::default(),
+        };
+        let containers = Arc::make_mut(&mut self.containers);
+        let at = containers.partition_point(|existing| existing.id < container.id);
+        containers.insert(at, container);
+    }
+
+    /// Take a maintenance result. Changes where documents live and nothing a reader can see
+    /// (D4): the term table, `live_documents` and `total_tokens` are not touched. Valid on the
+    /// published version and on a writer's fork alike, which is what makes it the rebase.
+    pub fn apply_maintenance(
+        &mut self,
+        result: &MaintenanceResult,
+    ) {
+        match result {
+            MaintenanceResult::Sealed { container, segment } => {
+                let slot = self.container_slot(*container).expect("sealed container exists");
+                let entry = &mut Arc::make_mut(&mut self.containers)[slot];
+                assert!(matches!(entry.data, ContainerData::Frozen(_)), "sealed twice");
+                // Same id, same delete set: documents deleted since the freeze stay deleted.
+                entry.data = ContainerData::Sealed(segment.clone());
+            }
+            MaintenanceResult::Merged { inputs, output } => {
+                // What this version deleted from the inputs after the job's snapshot.
+                let mut deleted_since = DeleteSet::default();
+                let containers = Arc::make_mut(&mut self.containers);
+                for (input, snapshot) in inputs {
+                    let slot = containers
+                        .binary_search_by_key(input, |container| container.id)
+                        .expect("merge input exists");
+                    let container = containers.remove(slot);
+                    assert!(
+                        container.deleted.is_superset_of(snapshot),
+                        "a delete the merge job saw is missing from this version"
+                    );
+                    for id in container.deleted.added_since(snapshot) {
+                        deleted_since.insert(id);
+                    }
+                }
+                let input_ids: Vec<ContainerId> = inputs.iter().map(|(id, _)| *id).collect();
+                if let Some((output_id, segment)) = output {
+                    let live_documents = segment.document_ids().len() as u64 - deleted_since.len();
+                    match self.home_update {
+                        HomeUpdate::RewriteDocumentTable => {
+                            for &id in segment.document_ids() {
+                                if !deleted_since.contains(id) {
+                                    let (maximum_frequency, _) =
+                                        segment.document_statistics(id).expect("held");
+                                    self.document_table
+                                        .set(id, pack_home(*output_id, maximum_frequency));
+                                }
+                            }
+                        }
+                        HomeUpdate::Alias => {
+                            let aliases = Arc::make_mut(&mut self.aliases);
+                            for target in aliases.values_mut() {
+                                if input_ids.contains(target) {
+                                    *target = *output_id;
+                                }
+                            }
+                            for &input in &input_ids {
+                                aliases.insert(input, *output_id);
+                            }
+                        }
+                    }
+                    let container = Container {
+                        id: *output_id,
+                        data: ContainerData::Sealed(segment.clone()),
+                        deleted: deleted_since,
+                        live_documents,
+                    };
+                    let at = containers.partition_point(|existing| existing.id < container.id);
+                    containers.insert(at, container);
+                } else if self.home_update == HomeUpdate::Alias {
+                    // Nothing survived, so no live document names the inputs or their aliases.
+                    Arc::make_mut(&mut self.aliases)
+                        .retain(|_, target| !input_ids.contains(target));
+                }
+            }
+        }
+        self.maintenance_sequence += 1;
+    }
+
+    pub fn document_frequency(
+        &self,
+        term: &str,
+    ) -> u64 {
+        self.terms.df(term)
+    }
+
+    fn head_postings(
+        head: &Head<B>,
+        deleted: Option<&DeleteSet>,
+        term: &str,
+        out: &mut Vec<Posting>,
+    ) {
+        let mut ids = Vec::new();
+        head.postings.ids(term, &mut ids);
+        for id in ids {
+            if deleted.is_some_and(|deleted| deleted.contains(id)) {
+                continue;
+            }
+            let document = head.forward.get(id).expect("head posting has a forward record");
+            let at = document
+                .terms
+                .binary_search_by(|candidate| candidate.term.as_str().cmp(term))
+                .expect("posting's term is in its document");
+            out.push(Posting {
+                document: id,
+                frequency: document.terms[at].freq,
+                maximum_frequency: document.max_freq,
+                positions: document.terms[at].positions.to_vec(),
+            });
+        }
+    }
+
+    /// Every live document holding `term`, ascending by id.
+    pub fn postings(
+        &self,
+        term: &str,
+    ) -> Vec<Posting> {
+        let mut out = Vec::new();
+        for container in self.containers.iter() {
+            match &container.data {
+                ContainerData::Frozen(head) => {
+                    Self::head_postings(head, Some(&container.deleted), term, &mut out);
+                }
+                ContainerData::Sealed(segment) => {
+                    segment.for_each_posting_with_positions(
+                        term,
+                        |id, frequency, maximum_frequency, positions| {
+                            if !container.deleted.contains(id) {
+                                out.push(Posting {
+                                    document: id,
+                                    frequency,
+                                    maximum_frequency,
+                                    positions: positions.to_vec(),
+                                });
+                            }
+                        },
+                    );
+                }
+            }
+        }
+        Self::head_postings(&self.head, None, term, &mut out);
+        out.sort_unstable_by_key(|posting| posting.document);
+        out
+    }
+
+    /// Count of live documents holding `term`, without decoding positions.
+    pub fn count_postings(
+        &self,
+        term: &str,
+    ) -> u64 {
+        let mut count = 0u64;
+        let mut ids = Vec::new();
+        for container in self.containers.iter() {
+            match &container.data {
+                ContainerData::Frozen(head) => {
+                    ids.clear();
+                    head.postings.ids(term, &mut ids);
+                    count += ids.iter().filter(|id| !container.deleted.contains(**id)).count() as u64;
+                }
+                ContainerData::Sealed(segment) => segment.for_each_posting(term, |id, _, _| {
+                    if !container.deleted.contains(id) {
+                        count += 1;
+                    }
+                }),
+            }
+        }
+        ids.clear();
+        self.head.postings.ids(term, &mut ids);
+        count + ids.len() as u64
+    }
+
+    /// The live document ids of every place a document can be, the active head last.
+    pub fn live_documents_by_container(&self) -> Vec<(ContainerId, Vec<u64>)> {
+        let mut out = Vec::new();
+        for container in self.containers.iter() {
+            let ids: Vec<u64> = match &container.data {
+                ContainerData::Frozen(head) => {
+                    head.forward.sorted().into_iter().map(|(id, _)| id).collect()
+                }
+                ContainerData::Sealed(segment) => segment.document_ids().to_vec(),
+            };
+            out.push((
+                container.id,
+                ids.into_iter().filter(|id| !container.deleted.contains(*id)).collect(),
+            ));
+        }
+        out.push((
+            self.head.id,
+            self.head.forward.sorted().into_iter().map(|(id, _)| id).collect(),
+        ));
+        out
+    }
+
+    pub fn segment_bytes(&self) -> usize {
+        self.containers
+            .iter()
+            .map(|container| {
+                container.deleted.heap_bytes()
+                    + match &container.data {
+                        ContainerData::Sealed(segment) => segment.heap_bytes(),
+                        ContainerData::Frozen(_) => 0,
+                    }
+            })
+            .sum()
+    }
+}
+
+// ---- off-lock jobs ---------------------------------------------------------------------------
+
+pub struct MergeInput {
+    pub container: ContainerId,
+    pub segment: Arc<Segment>,
+    pub deleted: DeleteSet,
+}
+
+pub enum MaintenanceJob<B: Backend> {
+    Seal {
+        container: ContainerId,
+        head: Arc<Head<B>>,
+    },
+    Merge {
+        inputs: Vec<MergeInput>,
+        output: ContainerId,
+    },
+}
+
+impl<B: Backend> MaintenanceJob<B> {
+    /// The heavy work. Holds no lock and reads only immutable data.
+    pub fn run(self) -> MaintenanceResult {
+        match self {
+            Self::Seal { container, head } => {
+                // Every document of the head as it froze; later deletes stay in the delete set.
+                let documents = head.forward.sorted();
+                let segment =
+                    Segment::build(documents.iter().map(|(id, document)| (*id, &**document)));
+                MaintenanceResult::Sealed {
+                    container,
+                    segment: Arc::new(segment),
+                }
+            }
+            Self::Merge { inputs, output } => {
+                let borrowed: Vec<(&Segment, &DeleteSet)> = inputs
+                    .iter()
+                    .map(|input| (&*input.segment, &input.deleted))
+                    .collect();
+                let merged = Segment::merge(&borrowed);
+                MaintenanceResult::Merged {
+                    output: merged.map(|segment| (output, Arc::new(segment))),
+                    inputs: inputs
+                        .into_iter()
+                        .map(|input| (input.container, input.deleted))
+                        .collect(),
+                }
+            }
+        }
+    }
+}
+
+/// A sealed container a merge may take.
+#[derive(Clone, Copy, Debug)]
+pub struct MergeCandidate {
+    pub container: ContainerId,
+    pub documents: u64,
+    pub live_documents: u64,
+}
+
+// ---- the store -------------------------------------------------------------------------------
+
+type MaintenanceObserver<B> =
+    Box<dyn Fn(&Version<B>, &Version<B>, &MaintenanceResult) + Send + Sync>;
+
+struct CommitState<B: Backend> {
+    /// Maintenance results since the current writer forked, oldest first, by the
+    /// `maintenance_sequence` they produced.
+    log: Vec<(u64, Arc<MaintenanceResult>)>,
+    /// Containers some job holds.
+    in_flight: HashSet<ContainerId>,
+    observer: Option<MaintenanceObserver<B>>,
+}
+
+#[derive(Default)]
+pub struct Metrics {
+    pub writer_commits: AtomicU64,
+    pub rebased_commits: AtomicU64,
+    pub rebased_results: AtomicU64,
+    pub seal_commits: AtomicU64,
+    pub merge_commits: AtomicU64,
+    /// Longest the commit lock was held by a maintenance commit, nanoseconds.
+    pub longest_maintenance_hold: AtomicU64,
+    /// Longest a writer's commit spent rebasing, nanoseconds.
+    pub longest_rebase: AtomicU64,
+}
+
+pub struct Store<B: Backend> {
+    published: ArcSwap<Version<B>>,
+    commit: Mutex<CommitState<B>>,
+    /// The engine serialises writers; this stands in for that.
+    writer: Mutex<()>,
+    container_ids: AtomicU32,
+    pub metrics: Metrics,
+}
+
+/// A writer's fork of the version that was published when it began.
+pub struct Transaction<'store, B: Backend> {
+    store: &'store Store<B>,
+    pub version: Version<B>,
+    _writer: MutexGuard<'store, ()>,
+}
+
+impl<B: Backend> Transaction<'_, B> {
+    pub fn apply(
+        &mut self,
+        id: u64,
+        new: Option<Arc<Doc>>,
+    ) {
+        self.version.apply(id, new, &self.store.container_ids);
+    }
+
+    pub fn freeze(&mut self) {
+        self.version.freeze(&self.store.container_ids);
+    }
+}
+
+impl<B: Backend> Store<B> {
+    /// An index over `documents` (strictly ascending ids), built as one sealed segment.
+    pub fn new(
+        documents: &[(u64, Arc<Doc>)],
+        seal_tokens: usize,
+        home_update: HomeUpdate,
+    ) -> Self {
+        let container_ids = AtomicU32::new(0);
+        let mut version = Version::<B> {
+            commit_sequence: 0,
+            maintenance_sequence: 0,
+            live_documents: 0,
+            total_tokens: 0,
+            terms: Default::default(),
+            document_table: Default::default(),
+            head: Head::new(0),
+            containers: Arc::default(),
+            aliases: Arc::default(),
+            seal_tokens,
+            home_update,
+        };
+        if !documents.is_empty() {
+            let id = container_ids.fetch_add(1, Ordering::Relaxed);
+            let segment =
+                Segment::build(documents.iter().map(|(id, document)| (*id, &**document)));
+            version.terms.bulk_load(segment.terms_with_df().collect());
+            version.document_table.bulk_load(
+                documents
+                    .iter()
+                    .map(|(document_id, document)| {
+                        (*document_id, pack_home(id, document.max_freq))
+                    })
+                    .collect(),
+            );
+            version.live_documents = documents.len() as u64;
+            version.total_tokens =
+                documents.iter().map(|(_, document)| u64::from(document.tokens)).sum();
+            Arc::make_mut(&mut version.containers).push(Container {
+                id,
+                data: ContainerData::Sealed(Arc::new(segment)),
+                deleted: DeleteSet::default(),
+                live_documents: documents.len() as u64,
+            });
+        }
+        version.head = Head::new(container_ids.fetch_add(1, Ordering::Relaxed));
+        Self {
+            published: ArcSwap::from_pointee(version),
+            commit: Mutex::new(CommitState {
+                log: Vec::new(),
+                in_flight: HashSet::new(),
+                observer: None,
+            }),
+            writer: Mutex::new(()),
+            container_ids,
+            metrics: Metrics::default(),
+        }
+    }
+
+    /// Called under the commit lock at every maintenance commit with the version before, the
+    /// version after and the result (the tests check D4 here).
+    pub fn observe_maintenance(
+        &self,
+        observer: impl Fn(&Version<B>, &Version<B>, &MaintenanceResult) + Send + Sync + 'static,
+    ) {
+        self.commit.lock().unwrap().observer = Some(Box::new(observer));
+    }
+
+    /// The published version. No lock; the reader keeps it as long as it likes.
+    pub fn snapshot(&self) -> Arc<Version<B>> {
+        self.published.load_full()
+    }
+
+    /// Fork the published version. Blocks while another writer is open.
+    pub fn begin(&self) -> Transaction<'_, B> {
+        let writer = self.writer.lock().unwrap();
+        let mut state = self.commit.lock().unwrap();
+        // No writer is open, so nobody needs the older maintenance results any more.
+        state.log.clear();
+        let version = (**self.published.load()).clone();
+        drop(state);
+        Transaction {
+            store: self,
+            version,
+            _writer: writer,
+        }
+    }
+
+    /// Publish the writer's fork, on top of every maintenance commit published since it forked.
+    pub fn commit(
+        &self,
+        transaction: Transaction<'_, B>,
+    ) -> Arc<Version<B>> {
+        let Transaction {
+            mut version,
+            _writer,
+            ..
+        } = transaction;
+        let state = self.commit.lock().unwrap();
+        let started = Instant::now();
+        let mut rebased = 0u64;
+        for (sequence, result) in &state.log {
+            if *sequence > version.maintenance_sequence {
+                assert_eq!(*sequence, version.maintenance_sequence + 1, "gap in the log");
+                version.apply_maintenance(result);
+                rebased += 1;
+            }
+        }
+        assert_eq!(
+            version.maintenance_sequence,
+            self.published.load().maintenance_sequence,
+            "the fork missed a maintenance commit"
+        );
+        version.commit_sequence += 1;
+        let version = Arc::new(version);
+        self.published.store(version.clone());
+        drop(state);
+        self.metrics.writer_commits.fetch_add(1, Ordering::Relaxed);
+        if rebased > 0 {
+            self.metrics.rebased_commits.fetch_add(1, Ordering::Relaxed);
+            self.metrics.rebased_results.fetch_add(rebased, Ordering::Relaxed);
+            self.metrics
+                .longest_rebase
+                .fetch_max(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        }
+        version
+    }
+
+    /// A seal job for a frozen head no job holds yet.
+    pub fn next_seal_job(&self) -> Option<MaintenanceJob<B>> {
+        let mut state = self.commit.lock().unwrap();
+        let published = self.published.load();
+        for container in published.containers.iter() {
+            if let ContainerData::Frozen(head) = &container.data
+                && state.in_flight.insert(container.id)
+            {
+                return Some(MaintenanceJob::Seal {
+                    container: container.id,
+                    head: head.clone(),
+                });
+            }
+        }
+        None
+    }
+
+    /// A merge job over the sealed, idle containers `select` picks from the candidates.
+    pub fn next_merge_job(
+        &self,
+        select: impl FnOnce(&[MergeCandidate]) -> Vec<ContainerId>,
+    ) -> Option<MaintenanceJob<B>> {
+        let mut state = self.commit.lock().unwrap();
+        let published = self.published.load();
+        let candidates: Vec<MergeCandidate> = published
+            .containers
+            .iter()
+            .filter_map(|container| match &container.data {
+                ContainerData::Sealed(segment) if !state.in_flight.contains(&container.id) => {
+                    Some(MergeCandidate {
+                        container: container.id,
+                        documents: segment.document_ids().len() as u64,
+                        live_documents: container.live_documents,
+                    })
+                }
+                _ => None,
+            })
+            .collect();
+        let chosen = select(&candidates);
+        if chosen.is_empty() {
+            return None;
+        }
+        let mut inputs = Vec::with_capacity(chosen.len());
+        for id in chosen {
+            assert!(candidates.iter().any(|candidate| candidate.container == id));
+            assert!(state.in_flight.insert(id), "container chosen twice");
+            let container = &published.containers[published.container_slot(id).unwrap()];
+            let ContainerData::Sealed(segment) = &container.data else {
+                unreachable!("candidates are sealed")
+            };
+            inputs.push(MergeInput {
+                container: id,
+                segment: segment.clone(),
+                deleted: container.deleted.clone(),
+            });
+        }
+        Some(MaintenanceJob::Merge {
+            inputs,
+            output: self.container_ids.fetch_add(1, Ordering::Relaxed),
+        })
+    }
+
+    /// Publish a job's result. Returns how long the commit lock was held.
+    pub fn commit_maintenance(
+        &self,
+        result: MaintenanceResult,
+    ) -> Duration {
+        let mut state = self.commit.lock().unwrap();
+        let started = Instant::now();
+        let before = self.published.load_full();
+        let mut version = (*before).clone();
+        version.apply_maintenance(&result);
+        match &result {
+            MaintenanceResult::Sealed { container, .. } => {
+                state.in_flight.remove(container);
+                self.metrics.seal_commits.fetch_add(1, Ordering::Relaxed);
+            }
+            MaintenanceResult::Merged { inputs, .. } => {
+                for (input, _) in inputs {
+                    state.in_flight.remove(input);
+                }
+                self.metrics.merge_commits.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        let version = Arc::new(version);
+        self.published.store(version.clone());
+        let held = started.elapsed();
+        if let Some(observer) = &state.observer {
+            observer(&before, &version, &result);
+        }
+        state.log.push((version.maintenance_sequence, Arc::new(result)));
+        drop(state);
+        self.metrics
+            .longest_maintenance_hold
+            .fetch_max(held.as_nanos() as u64, Ordering::Relaxed);
+        held
+    }
+}

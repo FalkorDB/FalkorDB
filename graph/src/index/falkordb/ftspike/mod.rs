@@ -21,6 +21,9 @@
 
 pub mod backends;
 pub mod engine;
+pub mod maintenance;
+#[cfg(test)]
+mod maintenance_tests;
 pub mod segment;
 #[cfg(test)]
 mod bench;
@@ -105,6 +108,45 @@ impl DeleteSet {
         self.containers
             .get(&(id >> 16))
             .is_some_and(|c| c.contains((id & 0xffff) as u32))
+    }
+
+    pub fn len(&self) -> u64 {
+        self.len
+    }
+
+    /// The ids this set holds and `earlier` does not, where `earlier` is a past state of this
+    /// same set (delete sets only grow). Containers still shared with `earlier` are skipped
+    /// by pointer, so the cost follows what changed.
+    pub fn added_since(
+        &self,
+        earlier: &Self,
+    ) -> Vec<u64> {
+        let mut added = Vec::new();
+        if Arc::ptr_eq(&self.containers, &earlier.containers) {
+            return added;
+        }
+        for (&high, container) in self.containers.iter() {
+            match earlier.containers.get(&high) {
+                Some(old) if Arc::ptr_eq(old, container) => {}
+                Some(old) => {
+                    added.extend((&**container - &**old).iter().map(|low| (high << 16) | u64::from(low)));
+                }
+                None => added.extend(container.iter().map(|low| (high << 16) | u64::from(low))),
+            }
+        }
+        added
+    }
+
+    /// Whether every id of `earlier` is in this set.
+    pub fn is_superset_of(
+        &self,
+        earlier: &Self,
+    ) -> bool {
+        earlier.containers.iter().all(|(high, old)| {
+            self.containers
+                .get(high)
+                .is_some_and(|container| Arc::ptr_eq(old, container) || old.is_subset(container))
+        })
     }
 
     pub fn heap_bytes(&self) -> usize {

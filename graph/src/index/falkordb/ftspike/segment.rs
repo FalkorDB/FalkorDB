@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use arcstr::ArcStr;
 
-use super::{Doc, Term};
+use super::{DeleteSet, Doc, Term};
 
 pub struct Segment {
     term_bytes: Box<[u8]>,
@@ -16,6 +16,7 @@ pub struct Segment {
     postings: Box<[u8]>,
     doc_ids: Box<[u64]>,
     doc_max: Box<[u32]>,
+    doc_tokens: Box<[u32]>,
     doc_off: Box<[u64]>, // len = docs + 1
     doc_terms: Box<[u8]>,
 }
@@ -60,10 +61,12 @@ impl Segment {
         let mut per_term: HashMap<Term, Building, ahash::RandomState> = HashMap::default();
         let mut ids = Vec::new();
         let mut maxes = Vec::new();
+        let mut token_counts = Vec::new();
         let mut doc_term_lists: Vec<Vec<Term>> = Vec::new();
         for (id, doc) in docs {
             ids.push(id);
             maxes.push(doc.max_freq);
+            token_counts.push(doc.tokens);
             let mut list = Vec::with_capacity(doc.terms.len());
             for t in &doc.terms {
                 let b = per_term.entry(t.term.clone()).or_insert_with(|| Building {
@@ -120,6 +123,7 @@ impl Segment {
             postings: postings.into(),
             doc_ids: ids.into(),
             doc_max: maxes.into(),
+            doc_tokens: token_counts.into(),
             doc_off: doc_off.into(),
             doc_terms: doc_terms.into(),
         }
@@ -201,6 +205,175 @@ impl Segment {
         }
     }
 
+    // ---- spike P1 additions ------------------------------------------------------------------
+
+    /// Every document id this segment holds (deleted or not), ascending.
+    pub fn document_ids(&self) -> &[u64] {
+        &self.doc_ids
+    }
+
+    /// `(maximum term frequency, token count)` of document `id`, if this segment holds it.
+    pub fn document_statistics(
+        &self,
+        id: u64,
+    ) -> Option<(u32, u32)> {
+        let slot = self.doc_ids.binary_search(&id).ok()?;
+        Some((self.doc_max[slot], self.doc_tokens[slot]))
+    }
+
+    /// `(id, frequency, maximum frequency, positions)` for every document holding `term`,
+    /// ascending by id.
+    pub fn for_each_posting_with_positions(
+        &self,
+        term: &str,
+        mut visit: impl FnMut(u64, u32, u32, &[u32]),
+    ) {
+        let Some(ordinal) = self.find_term(term) else {
+            return;
+        };
+        let (mut at, end) = (
+            self.post_off[ordinal] as usize,
+            self.post_off[ordinal + 1] as usize,
+        );
+        let mut id = 0u64;
+        let mut positions = Vec::new();
+        while at < end {
+            id += get_varint(&self.postings, &mut at);
+            let frequency = get_varint(&self.postings, &mut at) as u32;
+            positions.clear();
+            let mut position = 0u32;
+            for _ in 0..frequency {
+                position += get_varint(&self.postings, &mut at) as u32;
+                positions.push(position);
+            }
+            let slot = self.doc_ids.binary_search(&id).expect("posting of a held doc");
+            visit(id, frequency, self.doc_max[slot], &positions);
+        }
+    }
+
+    /// Merge `inputs`, keeping only the documents their delete sets do not hold. Works on the
+    /// encoded postings (position bytes are copied, never decoded). `None` when no document
+    /// survives. The caller guarantees a document id is live in at most one input (D1).
+    pub fn merge(inputs: &[(&Segment, &DeleteSet)]) -> Option<Self> {
+        // (id, input, slot in the input), ascending by id.
+        let mut documents: Vec<(u64, usize, usize)> = Vec::new();
+        for (input, (segment, deleted)) in inputs.iter().enumerate() {
+            for (slot, &id) in segment.doc_ids.iter().enumerate() {
+                if !deleted.contains(id) {
+                    documents.push((id, input, slot));
+                }
+            }
+        }
+        if documents.is_empty() {
+            return None;
+        }
+        documents.sort_unstable();
+        for pair in documents.windows(2) {
+            assert_ne!(pair[0].0, pair[1].0, "document live in two merge inputs (D1)");
+        }
+
+        // The union of the dictionaries, in term order.
+        let mut union: std::collections::BTreeMap<&str, Vec<(usize, usize)>> =
+            std::collections::BTreeMap::new();
+        for (input, (segment, _)) in inputs.iter().enumerate() {
+            for ordinal in 0..segment.term_count() {
+                union.entry(segment.term(ordinal)).or_default().push((input, ordinal));
+            }
+        }
+        const DROPPED: u32 = u32::MAX;
+        let mut new_ordinal: Vec<Vec<u32>> = inputs
+            .iter()
+            .map(|(segment, _)| vec![DROPPED; segment.term_count()])
+            .collect();
+
+        let mut term_bytes = Vec::new();
+        let mut term_off = vec![0u32];
+        let mut df = Vec::new();
+        let mut post_off = vec![0u64];
+        let mut postings = Vec::new();
+        // (id, frequency, encoded position deltas)
+        let mut entries: Vec<(u64, u32, &[u8])> = Vec::new();
+        for (term, sources) in &union {
+            entries.clear();
+            for &(input, ordinal) in sources {
+                let (segment, deleted) = inputs[input];
+                let (mut at, end) = (
+                    segment.post_off[ordinal] as usize,
+                    segment.post_off[ordinal + 1] as usize,
+                );
+                let mut id = 0u64;
+                while at < end {
+                    id += get_varint(&segment.postings, &mut at);
+                    let frequency = get_varint(&segment.postings, &mut at) as u32;
+                    let positions_start = at;
+                    for _ in 0..frequency {
+                        get_varint(&segment.postings, &mut at);
+                    }
+                    if !deleted.contains(id) {
+                        entries.push((id, frequency, &segment.postings[positions_start..at]));
+                    }
+                }
+            }
+            if entries.is_empty() {
+                continue;
+            }
+            entries.sort_unstable_by_key(|entry| entry.0);
+            let ordinal = df.len() as u32;
+            for &(input, old) in sources {
+                new_ordinal[input][old] = ordinal;
+            }
+            let mut last = 0u64;
+            for &(id, frequency, position_bytes) in &entries {
+                put_varint(&mut postings, id - last);
+                last = id;
+                put_varint(&mut postings, u64::from(frequency));
+                postings.extend_from_slice(position_bytes);
+            }
+            term_bytes.extend_from_slice(term.as_bytes());
+            term_off.push(term_bytes.len() as u32);
+            df.push(entries.len() as u32);
+            post_off.push(postings.len() as u64);
+        }
+
+        let mut doc_ids = Vec::with_capacity(documents.len());
+        let mut doc_max = Vec::with_capacity(documents.len());
+        let mut doc_tokens = Vec::with_capacity(documents.len());
+        let mut doc_off = vec![0u64];
+        let mut doc_terms = Vec::new();
+        for &(id, input, slot) in &documents {
+            let segment = inputs[input].0;
+            doc_ids.push(id);
+            doc_max.push(segment.doc_max[slot]);
+            doc_tokens.push(segment.doc_tokens[slot]);
+            let (mut at, end) = (
+                segment.doc_off[slot] as usize,
+                segment.doc_off[slot + 1] as usize,
+            );
+            let mut old = 0u64;
+            let mut previous = 0u32;
+            while at < end {
+                old += get_varint(&segment.doc_terms, &mut at);
+                let ordinal = new_ordinal[input][old as usize];
+                assert_ne!(ordinal, DROPPED, "term of a live document dropped by the merge");
+                put_varint(&mut doc_terms, u64::from(ordinal - previous));
+                previous = ordinal;
+            }
+            doc_off.push(doc_terms.len() as u64);
+        }
+        Some(Self {
+            term_bytes: term_bytes.into(),
+            term_off: term_off.into(),
+            df: df.into(),
+            post_off: post_off.into(),
+            postings: postings.into(),
+            doc_ids: doc_ids.into(),
+            doc_max: doc_max.into(),
+            doc_tokens: doc_tokens.into(),
+            doc_off: doc_off.into(),
+            doc_terms: doc_terms.into(),
+        })
+    }
+
     pub fn heap_bytes(&self) -> usize {
         self.term_bytes.len()
             + self.term_off.len() * 4
@@ -209,6 +382,7 @@ impl Segment {
             + self.postings.len()
             + self.doc_ids.len() * 8
             + self.doc_max.len() * 4
+            + self.doc_tokens.len() * 4
             + self.doc_off.len() * 8
             + self.doc_terms.len()
     }
