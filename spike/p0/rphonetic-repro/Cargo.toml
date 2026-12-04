@@ -1,0 +1,12 @@
+# Spike P0, question 3. Standalone: not a member of the engine workspace.
+[package]
+name = "rphonetic-repro"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+# The version in Cargo.lock on feat/native-fulltext (025c59b5f).
+rphonetic = "=4.0.2"
+
+[workspace]
