@@ -28,7 +28,10 @@ use super::graph_writes;
 use super::pending_writes::{IndexWrite, PendingIndexWrites, last_write_wins};
 use super::range::{RangeIndex, Selection, attributes_of};
 use super::tuples::EncodedTuples;
+use super::vector::VectorIndex;
 use super::versioned::{BuildState, IndexEntry, VersionedIndex};
+use crate::graph::attribute_store::AttributeStore;
+use std::sync::Arc;
 
 /// Identifies one index column: `(label, attribute)`.
 ///
@@ -627,6 +630,12 @@ pub struct FalkorDbIndex {
     /// update an entry in place (`CchIndex`'s [`VersionedIndex`] lookup); everything else goes
     /// through the CCH methods below.
     pub(super) cch_indexes: BTreeMap<CchIndexDef, IndexEntry<CchIndex>>,
+    /// SPIKE P0 (#4030): native vector indexes on nodes, one write graph W each, keyed apart from
+    /// the Range columns (a label may have a Range and a Vector index on one attribute). `Arc`, so
+    /// a version's clone shares W until a writer changes it.
+    vector_indexes: HashMap<IndexKey, Arc<VectorIndex>>,
+    /// How many vector indexes each node label has, as `node_labels` for columns.
+    vector_labels: HashMap<ArcStr, usize>,
 }
 
 impl FalkorDbIndex {
@@ -650,6 +659,7 @@ impl FalkorDbIndex {
         entity: EntityType,
     ) -> bool {
         !self.columns(entity).is_empty()
+            || (entity == EntityType::Node && !self.vector_indexes.is_empty())
     }
 
     /// Whether some column indexes an attribute of label (node) or type (edge) `label`. Lets a
@@ -661,6 +671,87 @@ impl FalkorDbIndex {
         label: &ArcStr,
     ) -> bool {
         self.labels(entity).contains_key(label)
+            || (entity == EntityType::Node && self.vector_labels.contains_key(label))
+    }
+
+    /// SPIKE P0: the native vector index on node `(label, attr)`, if there is one.
+    #[must_use]
+    pub fn vector_index(
+        &self,
+        label: &ArcStr,
+        attr: &ArcStr,
+    ) -> Option<&VectorIndex> {
+        self.vector_indexes
+            .get(&(label.clone(), attr.clone()))
+            .map(AsRef::as_ref)
+    }
+
+    /// SPIKE P0: the dimension of the native vector index on `(entity, label, attr)`, if any:
+    /// the write path's staging gate.
+    #[must_use]
+    pub fn vector_dim(
+        &self,
+        entity: EntityType,
+        label: &ArcStr,
+        attr: &ArcStr,
+    ) -> Option<usize> {
+        if entity != EntityType::Node || self.vector_indexes.is_empty() {
+            return None;
+        }
+        self.vector_index(label, attr).map(VectorIndex::dim)
+    }
+
+    /// SPIKE P0: put `index` at node `(label, attr)`, replacing any there.
+    pub fn create_vector_index(
+        &mut self,
+        label: &ArcStr,
+        attr: &ArcStr,
+        index: VectorIndex,
+    ) {
+        if self
+            .vector_indexes
+            .insert((label.clone(), attr.clone()), Arc::new(index))
+            .is_none()
+        {
+            *self.vector_labels.entry(label.clone()).or_default() += 1;
+        }
+    }
+
+    /// SPIKE P0: drop the native vector index at node `(label, attr)`; whether there was one.
+    pub fn drop_vector_index(
+        &mut self,
+        label: &ArcStr,
+        attr: &ArcStr,
+    ) -> bool {
+        if self
+            .vector_indexes
+            .remove(&(label.clone(), attr.clone()))
+            .is_none()
+        {
+            return false;
+        }
+        if let Some(count) = self.vector_labels.get_mut(label) {
+            *count -= 1;
+            if *count == 0 {
+                self.vector_labels.remove(label);
+            }
+        }
+        true
+    }
+
+    /// SPIKE P0: apply a unit of work's staged vector changes to this version's W of each index,
+    /// reading vectors from `store`, this version's node attributes. The first change to an index
+    /// in a version copies its `Arc` (pages stay shared until written).
+    pub(crate) fn apply_vectors(
+        &mut self,
+        writes: &mut PendingIndexWrites,
+        store: &AttributeStore,
+    ) {
+        for (key, mut changes) in writes.drain_vectors() {
+            if let Some(index) = self.vector_indexes.get_mut(&key) {
+                Arc::make_mut(index).apply(&mut changes, store);
+            }
+        }
     }
 
     /// Number of index columns (node + edge).
@@ -843,6 +934,12 @@ impl FalkorDbIndex {
         if *index_type == IndexType::Range {
             for attr in attrs {
                 self.drop_column(entity, label, attr);
+            }
+        }
+        // SPIKE P0: a native vector index drops its W.
+        if *index_type == IndexType::Vector && entity == EntityType::Node {
+            for attr in attrs {
+                self.drop_vector_index(label, attr);
             }
         }
     }

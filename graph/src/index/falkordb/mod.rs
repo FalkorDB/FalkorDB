@@ -35,3 +35,6 @@ pub mod tuples;
 pub mod unique;
 
 pub mod versioned;
+
+/// SPIKE P0 (#4030): the native vector index.
+pub mod vector;

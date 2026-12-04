@@ -1117,6 +1117,29 @@ impl AttributeStore {
         self.data.get(key)?.get(attr_idx)
     }
 
+    /// SPIKE P0 (#4030): the `vecf32` value of `attr_idx` on entity `key`, borrowed from the
+    /// store (no `Value` clone, no `Arc` bump): the native vector index keeps no copy of its
+    /// vectors and reads them through this.
+    #[inline]
+    #[must_use]
+    pub fn vec_f32(
+        &self,
+        key: u64,
+        attr_idx: u16,
+    ) -> Option<&[f32]> {
+        let span = self.data.get(key)?;
+        let entries = span.entries();
+        let pos = entries.binary_search_by_key(&attr_idx, |a| a.id).ok()?;
+        let attr = &entries[pos];
+        if attr.tag != Tag::Heap {
+            return None;
+        }
+        match &span.block.heap[attr.heap_index()] {
+            Value::VecF32(v) => Some(&v[..]),
+            _ => None,
+        }
+    }
+
     /// Batch variant of `get_attr_by_idx` for a list of keys with the same
     /// `attr_idx`. Pushes one `Value` per key into `out`, substituting
     /// `default` for missing entries.

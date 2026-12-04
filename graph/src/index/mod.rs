@@ -145,6 +145,27 @@ impl Field {
     pub const fn vector_options(&self) -> Option<&VectorIndexOptions> {
         self.vector_options.as_ref()
     }
+
+    /// SPIKE P0 (#4030): whether the native index holds this field rather than RediSearch: a
+    /// Range field always, a Vector field when the native vector switch is on.
+    #[must_use]
+    pub fn is_native(&self) -> bool {
+        is_native_type(self.ty)
+    }
+}
+
+/// SPIKE P0 (#4030): the native vector index switch, read once from `FALKORDB_NATIVE_VECTOR`
+/// (`1` = on). Off by default, so RediSearch keeps serving vector indexes in the same binary.
+#[must_use]
+pub fn native_vector_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("FALKORDB_NATIVE_VECTOR").is_ok_and(|v| v == "1"))
+}
+
+/// SPIKE P0 (#4030): whether an index of `ty` is the native index's.
+#[must_use]
+pub fn is_native_type(ty: IndexType) -> bool {
+    ty == IndexType::Range || (ty == IndexType::Vector && native_vector_enabled())
 }
 
 impl PartialEq for Field {
@@ -1105,6 +1126,8 @@ impl Index {
                 match field.ty {
                     // The native index holds Range fields; RediSearch gets no schema for them.
                     IndexType::Range => {}
+                    // SPIKE P0: a native vector field gets no RediSearch schema either.
+                    IndexType::Vector if native_vector_enabled() => {}
                     IndexType::Fulltext => {
                         let mut field_options_flag = RSFLDOPT_NONE;
                         let mut weight = 1.0;
@@ -1483,7 +1506,7 @@ impl Index {
     pub fn has_redisearch_field(&self) -> bool {
         self.fields
             .values()
-            .any(|fields| fields.iter().any(|f| f.ty != IndexType::Range))
+            .any(|fields| fields.iter().any(|f| !f.is_native()))
     }
 
     /// Check if any field has the Fulltext index type.
@@ -1751,12 +1774,7 @@ impl Index {
         self.spec = None;
         // RediSearch holds only Fulltext and Vector fields, so a label left with only Range
         // fields gets no spec back (as on create): the native index serves them.
-        if self
-            .fields
-            .values()
-            .flatten()
-            .any(|f| f.ty != IndexType::Range)
-        {
+        if self.fields.values().flatten().any(|f| !f.is_native()) {
             let stopwords = self.stopwords.clone();
             let language = self.language.clone();
             self.create_rs_index(label, stopwords.as_ref(), language.as_ref())?;

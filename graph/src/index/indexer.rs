@@ -68,6 +68,7 @@ pub use super::{
 };
 use crate::graph::graph::Graph;
 
+#[derive(Clone)]
 pub enum IndexOptions {
     Text(TextIndexOptions),
     Vector(VectorIndexOptions),
@@ -311,7 +312,7 @@ impl Indexer {
         }
         // RediSearch holds only Fulltext and Vector fields; a Range field lives in the native index
         // alone. So a Range index creates no RediSearch spec, and adds no field to one.
-        if *index_type != IndexType::Range {
+        if !super::is_native_type(*index_type) {
             if label_indexes.has_rs_index() {
                 // Adding fields to an existing RediSearch index. For most
                 // field types we append to the live spec, but adding a
@@ -873,7 +874,7 @@ impl Indexer {
         self.index.load().get(label).is_some_and(|index| {
             index
                 .get_fields(field)
-                .is_some_and(|fields| fields.iter().any(|f| f.ty != IndexType::Range))
+                .is_some_and(|fields| fields.iter().any(|f| !f.is_native()))
         })
     }
 

@@ -88,6 +88,7 @@ use crate::index::falkordb::{
     cch::{CchError, CchIndex, CchIndexDef},
     falkordb_index::{BuildCursor, FalkorDbIndex},
     graph_writes,
+    vector::{VectorIndex, VectorParams},
 };
 use crate::index::index_docs::IndexDocs;
 use crate::mvcc_stats::{self, Event};
@@ -129,10 +130,7 @@ fn redisearch_fields(fields: HashMap<ArcStr, Vec<Arc<Field>>>) -> HashMap<ArcStr
     fields
         .into_iter()
         .filter_map(|(key, fields)| {
-            let kept: Vec<Arc<Field>> = fields
-                .into_iter()
-                .filter(|f| !matches!(f.ty, IndexType::Range))
-                .collect();
+            let kept: Vec<Arc<Field>> = fields.into_iter().filter(|f| !f.is_native()).collect();
             (!kept.is_empty()).then_some((key, kept))
         })
         .collect()
@@ -3633,6 +3631,13 @@ impl Graph {
         attrs: &Vec<ArcStr>,
         options: Option<IndexOptions>,
     ) -> Result<(), String> {
+        let native_vector = (*index_type == IndexType::Vector
+            && crate::index::native_vector_enabled())
+        .then(|| options.clone());
+        // SPIKE P0: refused before the indexer publishes the field, so a refusal leaves nothing.
+        if let Some(options) = &native_vector {
+            Self::native_vector_params(*entity_type, options.as_ref())?;
+        }
         match entity_type {
             EntityType::Node => {
                 let len = self.get_label_matrix_mut(label).nvals();
@@ -3659,6 +3664,57 @@ impl Graph {
             }
         }
         graph_writes::create_index(self, index_type, *entity_type, label, attrs);
+        // SPIKE P0 (#4030): a native vector index is built here, in the DDL's own version,
+        // synchronously, from the nodes the label has now.
+        if let Some(options) = native_vector {
+            self.create_native_vector_index(*entity_type, label, attrs, options.as_ref())?;
+        }
+        Ok(())
+    }
+
+    /// SPIKE P0 (#4030): the native vector index's settings, or why it cannot be made: nodes only,
+    /// euclidean only. M, efConstruction and efRuntime default as RediSearch's do (16, 200, 10).
+    fn native_vector_params(
+        entity_type: EntityType,
+        options: Option<&IndexOptions>,
+    ) -> Result<VectorParams, String> {
+        if entity_type != EntityType::Node {
+            return Err("SPIKE P0: the native vector index is for nodes only".into());
+        }
+        let Some(IndexOptions::Vector(opts)) = options else {
+            return Err("Invalid vector index configuration".into());
+        };
+        if opts.similarity_function.as_deref().unwrap_or("euclidean") != "euclidean" {
+            return Err("SPIKE P0: the native vector index supports euclidean only".into());
+        }
+        Ok(VectorParams::new(
+            opts.dimension as usize,
+            opts.m.unwrap_or(16),
+            opts.ef_construction.unwrap_or(200),
+            opts.ef_runtime.unwrap_or(10),
+        ))
+    }
+
+    /// SPIKE P0 (#4030): make and build the native vector index of each of `attrs` on `label`.
+    fn create_native_vector_index(
+        &mut self,
+        entity_type: EntityType,
+        label: &ArcStr,
+        attrs: &[ArcStr],
+        options: Option<&IndexOptions>,
+    ) -> Result<(), String> {
+        let params = Self::native_vector_params(entity_type, options)?;
+        let nodes: Vec<u64> = self.get_label_matrix(label).map_or_else(Vec::new, |lm| {
+            lm.iter(0, u64::MAX).map(|(n, _)| n).collect()
+        });
+        for attr in attrs {
+            let attr_idx =
+                self.get_node_attribute_id(attr)
+                    .ok_or_else(|| format!("unknown attribute {attr}"))? as u16;
+            let mut index = VectorIndex::new(params.clone(), attr_idx);
+            index.build(&self.node_attrs, nodes.iter().copied());
+            self.falkordb_index.create_vector_index(label, attr, index);
+        }
         Ok(())
     }
 
@@ -3847,6 +3903,10 @@ impl Graph {
                 BuildCursor::from_id(entity, id, endpoints)
             });
         }
+        // SPIKE P0 (#4030): vector changes go into this version's W, reading the vectors this
+        // version's node attributes now hold.
+        self.falkordb_index
+            .apply_vectors(&mut docs.native, &self.node_attrs);
     }
 
     /// Commit a unit of work's index changes into this version: the native index's staged changes,
@@ -4343,11 +4403,22 @@ impl Graph {
                 vector.len()
             ));
         }
-        let metric = self.node_indexer.get_vector_metric(label, &attr);
-        let query_vec = Arc::clone(&vector);
         // `k` is user input. The index cannot hold more documents than there are
         // nodes, and a `k` far beyond that makes the KNN query return nothing.
         let k = k.min(self.node_count().max(1) as usize);
+        // SPIKE P0 (#4030): the native index answers from this version's W. Its distances are
+        // squared Euclidean, exact (read from the store), so the result is today's: the L2
+        // distance, ascending.
+        if let Some(index) = self.falkordb_index.vector_index(label, &attr) {
+            let out: Vec<(NodeId, f64)> = index
+                .query(&self.node_attrs, &vector, k)
+                .into_iter()
+                .map(|(node, d2)| (NodeId(node), f64::from(d2).sqrt()))
+                .collect();
+            return Ok(out.into_iter());
+        }
+        let metric = self.node_indexer.get_vector_metric(label, &attr);
+        let query_vec = Arc::clone(&vector);
         let raw_iter = self.node_indexer.vector_query(label, field, vector, k)?;
 
         // Resolve the attribute name to its numeric slot once, rather than

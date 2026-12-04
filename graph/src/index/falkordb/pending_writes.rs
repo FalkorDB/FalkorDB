@@ -41,6 +41,9 @@ pub(crate) struct IndexWrite {
 pub struct IndexChanges {
     entity: EntityType,
     changes: Vec<(IndexKey, IndexWrite)>,
+    /// SPIKE P0 (#4030): `(node, add)` for native vector indexes: an add carries no value, the
+    /// index reads the vector from the store when the changes are applied.
+    vectors: Vec<(IndexKey, u64, bool)>,
 }
 
 impl IndexChanges {
@@ -50,13 +53,14 @@ impl IndexChanges {
         Self {
             entity,
             changes: Vec::new(),
+            vectors: Vec::new(),
         }
     }
 
     /// Whether the write changes nothing in the index.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.changes.is_empty()
+        self.changes.is_empty() && self.vectors.is_empty()
     }
 
     /// `(value, id)` comes out of column `(label, attr)`, if `index` has that column and the
@@ -104,6 +108,13 @@ impl IndexChanges {
                 IndexWrite { key, id, kind, add },
             ));
         });
+        // SPIKE P0: a vector index takes every remove (one of a node it never held changes
+        // nothing) and the adds of a vector of its dimension.
+        if let Some(dim) = index.vector_dim(self.entity, label, attr)
+            && (!add || matches!(value, Value::VecF32(v) if v.len() == dim))
+        {
+            self.vectors.push(((label.clone(), attr.clone()), id, add));
+        }
     }
 }
 
@@ -119,13 +130,22 @@ impl IndexChanges {
 pub struct PendingIndexWrites {
     nodes: ColumnWrites,
     edges: ColumnWrites,
+    /// SPIKE P0: per native vector index, its `(node, add)` changes in order.
+    vectors: HashMap<IndexKey, Vec<(u64, bool)>>,
 }
 
 impl PendingIndexWrites {
     /// Whether nothing is staged.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.nodes.is_empty() && self.edges.is_empty()
+        self.nodes.is_empty() && self.edges.is_empty() && self.vectors.is_empty()
+    }
+
+    /// SPIKE P0: take every staged vector change, index by index.
+    pub(crate) fn drain_vectors(
+        &mut self
+    ) -> impl Iterator<Item = (IndexKey, Vec<(u64, bool)>)> + '_ {
+        self.vectors.drain()
     }
 
     /// Take every staged change for `entity`, column by column, leaving none behind but keeping
@@ -144,6 +164,7 @@ impl PendingIndexWrites {
     pub fn clear(&mut self) {
         self.nodes.clear();
         self.edges.clear();
+        self.vectors.clear();
     }
 
     /// Stage one write's changes after everything already staged, keeping their order.
@@ -157,6 +178,9 @@ impl PendingIndexWrites {
         };
         for (key, write) in changes.changes {
             columns.entry(key).or_default().push(write);
+        }
+        for (key, id, add) in changes.vectors {
+            self.vectors.entry(key).or_default().push((id, add));
         }
     }
 }
