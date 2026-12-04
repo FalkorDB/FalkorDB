@@ -1,0 +1,8 @@
+f=0 tomb=false ghost=0 step 3000: live 342 missing 0 extra 0 graphs 1
+f=100 tomb=false ghost=0 step 3000: live 342 missing 2 extra 0 graphs 21
+f=100 tomb=true ghost=0 step 3000: live 342 missing 2 extra 0 graphs 21
+f=0 tomb=false ghost=1 step 3000: live 342 missing 0 extra 0 graphs 1
+f=100 tomb=false ghost=1 step 3000: live 342 missing 0 extra 0 graphs 21
+f=100 tomb=true ghost=1 step 3000: live 342 missing 0 extra 0 graphs 21
+recall@10 at L = 10/20/50, 3000 nodes: [0.9090, 0.9820, 1.0000]; after 10% deleted: [0.9800, 0.9990, 1.0000]
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 930 filtered out; finished in 1.25s

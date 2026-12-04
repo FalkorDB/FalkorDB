@@ -1,0 +1,9 @@
+initial snapshot (k,m,extra-in-knn,missing-in-knn): [300, 300, 0, 0]
+failed write error: Division by zero
+after failed write snapshot: [300, 300, 0, 0]  777 in KNN: False
+after delete+create same query: [300, 300, 0, 0]  10 in: False  888 once: 1
+after label remove/re-add in 2 writes: [300, 300, 0, 0]  11 count: 1
+stress: {'w': 89913, 'r': 1248}, snapshot violations 476, errors 0
+  sample violations: [[415, 416, 0, 1], [416, 417, 0, 1], [416, 417, 0, 1], [416, 417, 0, 1], [412, 413, 0, 1]]
+  sample errors: []
+final snapshot: [14085, 14085, 0, 0] 0 0

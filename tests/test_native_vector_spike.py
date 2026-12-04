@@ -181,6 +181,66 @@ def test_knn_recall_delete_update(native):
     BASE_NOW[moved] = BASE[moved]
 
 
+def test_reissue_and_update_across_graphs(native):
+    """SPIKE W3b: the engine reuses a deleted node's id (lowest free first). With
+    FALKORDB_VECTOR_F=100 the first 200 nodes sit in two frozen graphs and the rest in W, so this
+    covers delete-then-reissue with the old record frozen and in W, an update whose old record is
+    frozen, and an id that comes back on a node outside the index. Run it under
+    FALKORDB_VECTOR_TOMB=0 and 1."""
+    conn = native
+    conn.delete(GRAPH)
+    create_nodes(conn, range(0, 250))
+    create_index(conn)
+    live = set(range(250))
+
+    def ident(i):
+        return query(conn, f"MATCH (n {{i: {i}}}) RETURN id(n)", ro=True)[1][0][0]
+
+    def check_all():
+        got = [i for i, _ in knn(conn, [0.0] * D, k=len(live) + 20)]
+        assert len(got) == len(set(got)), "a node returned twice"
+        assert set(got) == live, f"missing {sorted(live - set(got))[:10]} extra {sorted(set(got) - live)[:10]}"
+
+    check_all()
+    # delete, then a new indexed node takes the id: old record frozen (i 10), then in W (i 220)
+    for old, new, q in [(10, 8000, QUERIES[2]), (220, 8001, QUERIES[3])]:
+        old_id = ident(old)
+        query(conn, f"MATCH (n:V {{i: {old}}}) DELETE n")
+        live.discard(old)
+        check_all()
+        new_id = query(conn, f"CREATE (n:V {{i: {new}, e: vecf32({vec(q)})}}) RETURN id(n)")[1][0][0]
+        assert new_id == old_id, "the engine did not reuse the id"
+        BASE_NOW[new] = q
+        live.add(new)
+        got = knn(conn, q)
+        assert got[0] == (new, 0.0) and [i for i, _ in got].count(new) == 1
+        assert old not in [i for i, _ in knn(conn, BASE[old])]
+        check_all()
+    # an update whose old record is frozen (i 150)
+    query(conn, f"MATCH (n:V {{i: 150}}) SET n.e = vecf32({vec(QUERIES[4])})")
+    BASE_NOW[150] = QUERIES[4]
+    assert knn(conn, QUERIES[4])[0] == (150, 0.0)
+    assert 150 not in [i for i, _ in knn(conn, BASE[150])]
+    check_all()
+    # delete, then the id comes back on a node without the label but with a vector in `e`
+    old_id = ident(20)
+    query(conn, "MATCH (n:V {i: 20}) DELETE n")
+    live.discard(20)
+    new_id = query(conn, f"CREATE (n:Other {{i: 8002, e: vecf32({vec(BASE[20])})}}) RETURN id(n)")[1][0][0]
+    assert new_id == old_id
+    got = [i for i, _ in knn(conn, BASE[20])]
+    assert 8002 not in got and 20 not in got
+    check_all()
+    # every live node is found by its own vector
+    for i in sorted(live):
+        assert knn(conn, BASE_NOW[i], k=1)[0] == (i, 0.0), f"node {i} not found by its own vector"
+    for i, v in [(8000, None), (8001, None), (150, BASE[150])]:
+        if v is None:
+            BASE_NOW.pop(i, None)
+        else:
+            BASE_NOW[i] = v
+
+
 def calibrate(conn, prefix, target_s):
     n = 200
     while True:

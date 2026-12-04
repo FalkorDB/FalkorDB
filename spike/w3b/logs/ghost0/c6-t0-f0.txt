@@ -1,0 +1,6 @@
+after DDL build of 1000: live=1000 KNN(k=all) rows=1000  OK
+after +1000 inserted (100 per write): live=2000 KNN(k=all) rows=2000  OK
+after 200 single updates: live=2000 KNN(k=all) rows=2000  OK
+after deleting 100 in one write: live=1900 KNN(k=all) rows=1900  OK
+after 100 single deletes: live=1800 KNN(k=all) rows=1800  OK
+after deleting 500 more in one write: live=1300 KNN(k=all) rows=1300  OK

@@ -1,0 +1,5 @@
+on ops=['create', 'update', 'delete', 'label'] step 750: live=299 KNN(k=all) rows=299  OK
+on ops=['create', 'update', 'delete', 'label'] step 1500: live=276 KNN(k=all) rows=276  OK
+on ops=['create', 'update', 'delete', 'label'] step 2250: live=274 KNN(k=all) rows=272  MISSING 2
+on ops=['create', 'update', 'delete', 'label'] step 3000: live=320 KNN(k=all) rows=320  OK
+self-query (own vector, k=1, efRuntime 400): 0 of 320 live nodes not found

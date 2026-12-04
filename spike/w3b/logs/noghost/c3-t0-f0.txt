@@ -1,0 +1,18 @@
+== 3a version isolation, mode on
+insert-nearer/slow-then-knn: read 2.98s alive@0.6s=True; write 0.00s, read still running after write=True; read==pre-write KNN: True; after-write KNN first=99999 (top1 was 882)
+insert-nearer/knn-then-slow: read 3.01s alive@0.6s=True; write 0.00s, read still running after write=True; read==pre-write KNN: True; after-write KNN first=99999 (top1 was 882)
+delete-top1/slow-then-knn: read 2.94s alive@0.6s=True; write 0.00s, read still running after write=True; read==pre-write KNN: True; after-write KNN first=190 (top1 was 882)
+delete-top1/knn-then-slow: read 2.98s alive@0.6s=True; write 0.00s, read still running after write=True; read==pre-write KNN: True; after-write KNN first=190 (top1 was 882)
+move-top1-away/slow-then-knn: read 2.97s alive@0.6s=True; write 0.00s, read still running after write=True; read==pre-write KNN: True; after-write KNN first=190 (top1 was 882)
+move-top1-away/knn-then-slow: read 2.92s alive@0.6s=True; write 0.00s, read still running after write=True; read==pre-write KNN: True; after-write KNN first=190 (top1 was 882)
+== 3b overtaken write, mode on
+create: slow alive@0.4s=True; refused+1 stale_rerun+1 concurrent_writer+1 locked_escalation+1
+  live labelled with vector=402; KNN(k=tot+50) returned 402 rows, 402 distinct; counts {20000: 1, 20001: 1, 5: 1}
+  result id set == live set: True
+update: slow alive@0.4s=True; refused+1 stale_rerun+1 concurrent_writer+1 locked_escalation+1
+  live labelled with vector=401; KNN(k=tot+50) returned 401 rows, 401 distinct; counts {20000: 0, 20001: 1, 5: 1}
+  result id set == live set: True
+delete: slow alive@0.4s=True; refused+1 stale_rerun+1 concurrent_writer+1 locked_escalation+1
+  live labelled with vector=400; KNN(k=tot+50) returned 400 rows, 400 distinct; counts {20000: 0, 20001: 1, 5: 0}
+  result id set == live set: True
+VSTATS freezes = 0
