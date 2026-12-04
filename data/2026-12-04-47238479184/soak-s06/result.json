@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "check": "soak-s06",
+  "verdict": "pass",
+  "confirmed": false,
+  "summary": "1 of 1 scenarios measured, nightly (300 s per side); no regression; 2 p99 shift(s) reported, not gated (largest s06 lookup_cited_by 0.29x)",
+  "candidate": {
+    "image": "ghcr.io/falkordb/falkordb-server@sha256:718e47edcec7bb276a2e5a4b1416002d94162a7f6788204e0a1ffd900fd17bd1",
+    "commit": "add693e1a4d53fa32ac594c7da4867600f9442a0",
+    "label": "main@add693e"
+  },
+  "baseline": {
+    "image": "falkordb/falkordb-server@sha256:a8fb264e6b90db5c1e6e3a42af5128efcc13590ce2ca8e65d870b456806f24de",
+    "commit": "617955cf660770f33e69fb9765e8b75df03636c1",
+    "label": "6.2.1"
+  },
+  "machine": {
+    "runner": "gce",
+    "type": "n4-standard-16",
+    "cpu": "INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.10GHz",
+    "cores": 16
+  },
+  "started": "2026-12-04T01:22:53Z",
+  "finished": "2026-12-04T01:34:11Z",
+  "findings": [
+    {
+      "name": "s06 lookup_cited_by (p99 shift, not gated)",
+      "metric": "p99_ms",
+      "candidate": 939.33237,
+      "baseline": 3206.490355,
+      "ratio": 0.292947,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    },
+    {
+      "name": "s06 lookup_paper (p99 shift, not gated)",
+      "metric": "p99_ms",
+      "candidate": 920.914088,
+      "baseline": 1993.543954,
+      "ratio": 0.461948,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    }
+  ],
+  "error": null,
+  "incomplete": null,
+  "broken": [],
+  "artifacts": [
+    "raw/rows.csv",
+    "raw/runs.csv",
+    "raw/s06_large_analytics",
+    "raw/servers.json"
+  ]
+}

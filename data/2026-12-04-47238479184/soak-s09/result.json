@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "check": "soak-s09",
+  "verdict": "pass",
+  "confirmed": false,
+  "summary": "1 of 1 scenarios measured, nightly (300 s per side); no regression; 2 p99 shift(s) reported, not gated (largest s09 marker_write 0.03x)",
+  "candidate": {
+    "image": "ghcr.io/falkordb/falkordb-server@sha256:718e47edcec7bb276a2e5a4b1416002d94162a7f6788204e0a1ffd900fd17bd1",
+    "commit": "add693e1a4d53fa32ac594c7da4867600f9442a0",
+    "label": "main@add693e"
+  },
+  "baseline": {
+    "image": "falkordb/falkordb-server@sha256:a8fb264e6b90db5c1e6e3a42af5128efcc13590ce2ca8e65d870b456806f24de",
+    "commit": "617955cf660770f33e69fb9765e8b75df03636c1",
+    "label": "6.2.1"
+  },
+  "machine": {
+    "runner": "gce",
+    "type": "n4-standard-16",
+    "cpu": "INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.10GHz",
+    "cores": 16
+  },
+  "started": "2026-12-04T01:09:16Z",
+  "finished": "2026-12-04T01:21:08Z",
+  "findings": [
+    {
+      "name": "s09 setup wall time",
+      "metric": "p50_ms",
+      "candidate": 3100.0,
+      "baseline": 54300.0,
+      "ratio": 0.05709,
+      "threshold": 1.5,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "s09 marker_write (p99 shift, not gated)",
+      "metric": "p99_ms",
+      "candidate": 1.363837,
+      "baseline": 39.517713,
+      "ratio": 0.034512,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    },
+    {
+      "name": "s09 marker_cycle (p99 shift, not gated)",
+      "metric": "p99_ms",
+      "candidate": 2.674043,
+      "baseline": 43.630749,
+      "ratio": 0.061288,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    }
+  ],
+  "error": null,
+  "incomplete": null,
+  "broken": [],
+  "artifacts": [
+    "raw/rows.csv",
+    "raw/runs.csv",
+    "raw/s09_replication",
+    "raw/servers.json"
+  ]
+}
