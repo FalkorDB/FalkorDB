@@ -1,0 +1,11 @@
+corpus	index language	mode	documents	terms (ours)	distinct words queried	agree	mismatches	query errors
+danish	danish	plain	186	6228	2519	2519	0	0
+danish	danish	stem	186	8331	2519	2206	313	0
+danish	danish	phonetic	186	12045	2519	2519	0	0
+TOTAL			558	26604	7557	7244	313	0
+
+# examples
+danish stem: 'administrerede' (stem 'administr', code 'ATMN'): engine lacks [56], engine also has [64, 152]
+danish stem: 'administrerende' (stem 'administr', code 'ATMN'): engine lacks [65], engine also has [64, 152]
+danish stem: 'alle' (stem 'all', code 'AL'): engine lacks [18, 53], engine also has []
+danish stem: 'aller' (stem 'all', code 'ALR'): engine lacks [18], engine also has []

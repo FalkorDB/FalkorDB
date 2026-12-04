@@ -1,0 +1,44 @@
+corpus	documents x configurations	tokens	stems	phonetic codes	differing documents	differing terms	documents differing only in the stem of a token RediSearch corrupts
+wikipedia arabic (stemmer arabic)	2184	144136	46001	2167	0	0	0
+wikipedia armenian (stemmer armenian)	3074	167684	40878	4529	0	0	0
+wikipedia basque (stemmer basque)	134	4531	1126	2409	0	0	0
+wikipedia catalan (stemmer catalan)	184	18494	4960	9980	0	0	0
+wikipedia danish (stemmer danish)	934	55226	10507	28650	0	0	0
+wikipedia dutch (stemmer dutch)	304	14213	1893	7476	0	0	0
+wikipedia english (stemmer english)	9	0	0	0	0	0	0
+wikipedia finnish (stemmer finnish)	9	0	0	0	0	0	0
+wikipedia french (stemmer french)	9	0	0	0	0	0	0
+wikipedia german (stemmer german)	9	0	0	0	0	0	0
+wikipedia greek (stemmer greek)	9	0	0	0	0	0	0
+wikipedia hindi (stemmer hindi)	9	0	0	0	0	0	0
+wikipedia hungarian (stemmer hungarian)	9	0	0	0	0	0	0
+wikipedia indonesian (stemmer indonesian)	9	0	0	0	0	0	0
+wikipedia irish (stemmer irish)	9	0	0	0	0	0	0
+wikipedia italian (stemmer italian)	9	0	0	0	0	0	0
+wikipedia lithuanian (stemmer lithuanian)	9	0	0	0	0	0	0
+wikipedia nepali (stemmer nepali)	9	0	0	0	0	0	0
+wikipedia norwegian (stemmer norwegian)	9	0	0	0	0	0	0
+wikipedia other-chinese (stemmer english)	149	503	40	158	0	0	0
+wikipedia other-hebrew (stemmer english)	9	0	0	0	0	0	0
+wikipedia other-japanese (stemmer english)	9	0	0	0	0	0	0
+wikipedia other-korean (stemmer english)	9	0	0	0	0	0	0
+wikipedia other-thai (stemmer english)	9	0	0	0	0	0	0
+wikipedia portuguese (stemmer portuguese)	9	0	0	0	0	0	0
+wikipedia romanian (stemmer romanian)	9	0	0	0	0	0	0
+wikipedia russian (stemmer russian)	9	0	0	0	0	0	0
+wikipedia serbian (stemmer serbian)	9	0	0	0	0	0	0
+wikipedia spanish (stemmer spanish)	9	0	0	0	0	0	0
+wikipedia swedish (stemmer swedish)	194	9341	1879	4944	0	0	0
+wikipedia tamil (stemmer tamil)	354	22145	7924	349	0	0	0
+wikipedia turkish (stemmer turkish)	634	32001	8148	16657	0	0	0
+wikipedia yiddish (stemmer yiddish)	714	32759	11003	154	0	0	0
+wikipedia sample, all 28 stemmers, thresholds 2 and 1	2184	75208	5392	25368	0	0	0
+random text: separators, escapes, controls, case	400000	2355300	25722	937246	0	0	8
+    (stem of a token RediSearch corrupts) english: C="+�\u{600}i"@1 rust="k"@2
+    (stem of a token RediSearch corrupts) french: C="+ie�\u{600}"@4 rust="4x😀"@5
+    (stem of a token RediSearch corrupts) english: C="+�\u{600}i"@1 rust="’6"@2
+    (stem of a token RediSearch corrupts) turkish: C="<A"@11 rust="+uu😀"@11
+    (stem of a token RediSearch corrupts) english: C="+�\u{600}i"@3 rust="i\u{307}"@4
+    (stem of a token RediSearch corrupts) turkish: C="r"@2 rust="+7x😀stpıxe😀"@1
+random text: the same with letters of every script	400000	504463	14829	221274	0	0	0
+TOTAL	811241	3436004	180302	1261361	0	0	8

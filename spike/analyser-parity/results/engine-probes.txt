@@ -1,0 +1,188 @@
+## default-stopwords
+  CREATE FULLTEXT INDEX FOR (n:D) ON (n.t)
+  doc 0: 'the cat'
+  doc 1: 'cat'
+  doc 2: 'is it'
+    query 'the'                                    -> [0]
+    query 'cat'                                    -> [0, 1]
+    query 'is'                                     -> [2]
+    query 'the cat'                                -> [0]
+    query 'it'                                     -> [2]
+## own-stopwords
+  CREATE FULLTEXT INDEX FOR (n:D) ON (n.t) OPTIONS {stopwords: ['cat', 'ÉTÉ']}
+  doc 0: 'the cat'
+  doc 1: 'cat'
+  doc 2: 'the été'
+    query 'the'                                    -> [0, 2]
+    query 'cat'                                    -> []
+    query 'été'                                    -> []
+    query 'ÉTÉ'                                    -> []
+## stemming-default-language
+  CREATE FULLTEXT INDEX FOR (n:D) ON (n.t)
+  doc 0: 'running'
+  doc 1: 'runs'
+  doc 2: 'run'
+  doc 3: 'mangeons'
+  doc 4: 'mangeait'
+    query 'run'                                    -> [0, 1, 2]
+    query 'running'                                -> [0, 1, 2]
+    query 'runs'                                   -> [0, 1, 2]
+    query 'mangeons'                               -> [3]
+    query 'mangeait'                               -> [4]
+    query 'manger'                                 -> []
+    query 'mang'                                   -> []
+    query 'mangeon'                                -> [3]
+## stemming-french
+  CREATE FULLTEXT INDEX FOR (n:D) ON (n.t) OPTIONS {language: 'french'}
+  doc 0: 'running'
+  doc 1: 'runs'
+  doc 2: 'run'
+  doc 3: 'mangeons'
+  doc 4: 'mangeait'
+  doc 5: 'chevaux'
+    query 'run'                                    -> [0, 1, 2]
+    query 'running'                                -> [0]
+    query 'runs'                                   -> [0, 1, 2]
+    query 'mangeons'                               -> [3]
+    query 'mangeait'                               -> [4]
+    query 'manger'                                 -> []
+    query 'mang'                                   -> []
+    query 'mangeon'                                -> [3]
+    query 'cheval'                                 -> []
+    query 'chevaux'                                -> [5]
+## stemming-german
+  CREATE FULLTEXT INDEX FOR (n:D) ON (n.t) OPTIONS {language: 'german'}
+  doc 0: 'häuser'
+  doc 1: 'haus'
+  doc 2: 'laufen'
+  doc 3: 'gelaufen'
+  doc 4: 'running'
+    query 'haus'                                   -> [1]
+    query 'häuser'                                 -> [0, 1]
+    query 'hauses'                                 -> [1]
+    query 'laufen'                                 -> [2]
+    query 'lauf'                                   -> []
+    query 'run'                                    -> [4]
+    query 'runs'                                   -> [4]
+## language-name-case
+  CREATE FULLTEXT INDEX FOR (n:D) ON (n.t) OPTIONS {language: 'French'}
+  doc 0: 'chevaux'
+    query 'cheval'                                 -> []
+## language-armenian
+  CREATE FULLTEXT INDEX FOR (n:D) ON (n.t) OPTIONS {language: 'armenian'}
+  doc 0: 'x'
+    query 'x'                                      -> [0]
+## language-hindi
+  CREATE FULLTEXT INDEX FOR (n:D) ON (n.t) OPTIONS {language: 'hindi'}
+  doc 0: 'x'
+    query 'x'                                      -> [0]
+## language-chinese
+  CREATE FULLTEXT INDEX FOR (n:D) ON (n.t) OPTIONS {language: 'chinese'}
+  doc 0: 'x'
+    query 'x'                                      -> [0]
+## language-unknown
+  CREATE FULLTEXT INDEX FOR (n:D) ON (n.t) OPTIONS {language: 'klingon'}
+  setup error: Language is not supported: klingon
+## nostem
+  CREATE FULLTEXT INDEX FOR (n:D) ON (n.t) OPTIONS {nostem: true}
+  doc 0: 'running'
+  doc 1: 'run'
+    query 'run'                                    -> [1]
+    query 'running'                                -> [0, 1]
+    query 'runs'                                   -> [1]
+## phonetic
+  CREATE FULLTEXT INDEX FOR (n:D) ON (n.t) OPTIONS {phonetic: 'dm:en'}
+  doc 0: 'smith'
+  doc 1: 'schmidt'
+  doc 2: 'gómez'
+  doc 3: 'gomez'
+  doc 4: 'ab'
+  doc 5: 'smith ab'
+  doc 6: '005a'
+    query 'smith'                                  -> [0, 5]
+    query 'smyth'                                  -> [0, 5]
+    query 'schmidt'                                -> [1]
+    query 'gomes'                                  -> [2, 3]
+    query 'gómes'                                  -> [2, 3]
+    query 'ab'                                     -> [4, 5]
+    query '005a'                                   -> [6]
+    query 'a'                                      -> []
+## four-byte-characters
+  CREATE FULLTEXT INDEX FOR (n:D) ON (n.t)
+  doc 0: '😀'
+  doc 1: 'a😀b'
+  doc 2: '𐐀'
+  doc 3: 'grin 😀 face'
+    query '😀'                                      -> [0, 3]
+    query 'a😀b'                                    -> [1]
+    query '𐐀'                                      -> [2]
+    query '𐐨'                                      -> [2]
+    query 'grin'                                   -> [3]
+    query 'face'                                   -> [3]
+## long-terms
+  CREATE FULLTEXT INDEX FOR (n:D) ON (n.t)
+  doc 0: 'qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq... (100 bytes)'
+  doc 1: 'qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq... (127 bytes)'
+  doc 2: 'qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq... (128 bytes)'
+  doc 3: 'qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq... (129 bytes)'
+  doc 4: 'qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq... (200 bytes)'
+  doc 5: 'qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq... (255 bytes)'
+  doc 6: 'qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq... (256 bytes)'
+  doc 7: 'qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq... (1000 bytes)'
+  doc 8: 'qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq... (5000 bytes)'
+  doc 9: 'qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq... (70000 bytes)'
+    query 'qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq... (100 bytes)' -> [0]
+    query 'qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq... (127 bytes)' -> [1]
+    query 'qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq... (128 bytes)' -> [2]
+    query 'qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq... (129 bytes)' -> [3]
+    query 'qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq... (200 bytes)' -> [4]
+    query 'qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq... (255 bytes)' -> [5]
+    query 'qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq... (256 bytes)' -> [6]
+    query 'qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq... (1000 bytes)' -> [7]
+    query 'qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq... (5000 bytes)' -> [8]
+    query 'qqqqqqqqqqqqqqqqqqqqqqqqqqqqqq... (70000 bytes)' -> [9]
+## line-feed-inside-token
+  CREATE FULLTEXT INDEX FOR (n:D) ON (n.t)
+  doc 0: 'foo\nbar'
+  doc 1: 'foo bar'
+  doc 2: 'foo\tbar'
+  doc 3: 'foo\rbar'
+  doc 4: 'foo_bar'
+    query 'foo'                                    -> [1, 2]
+    query 'bar'                                    -> [1, 2]
+    query 'foobar'                                 -> [0, 3]
+    query 'foo_bar'                                -> [4]
+## lowercasing
+  CREATE FULLTEXT INDEX FOR (n:D) ON (n.t)
+  doc 0: 'İstanbul'
+  doc 1: 'STRASSE'
+  doc 2: 'Straße'
+  doc 3: 'ΣΟΦΟΣ'
+  doc 4: 'ǅ'
+    query 'istanbul'                               -> []
+    query 'İstanbul'                               -> [0]
+    query 'i̇stanbul'                              -> [0]
+    query 'strasse'                                -> [1]
+    query 'straße'                                 -> [2]
+    query 'σοφοσ'                                  -> [3]
+    query 'σοφος'                                  -> []
+    query 'ǆ'                                      -> [4]
+## escapes-in-text
+  CREATE FULLTEXT INDEX FOR (n:D) ON (n.t)
+  doc 0: 'foo\\-bar'
+  doc 1: 'a\\ b'
+  doc 2: 'back\\\\slash'
+    query 'foo'                                    -> []
+    query 'bar'                                    -> []
+    query 'foo\\-bar'                              -> [0]
+    query 'a\\ b'                                  -> [1]
+    query 'backslash'                              -> []
+## embedded-nul
+  CREATE FULLTEXT INDEX FOR (n:D) ON (n.t)
+  setup error: Failed to parse the value of parameter 'docs'
+## empty-and-separators-only
+  CREATE FULLTEXT INDEX FOR (n:D) ON (n.t)
+  doc 0: ''
+  doc 1: '...'
+  doc 2: ' '
+    query 'x'                                      -> []

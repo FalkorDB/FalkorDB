@@ -76,3 +76,91 @@ pub fn reference_double_metaphone(token: &[u8]) -> (Vec<u8>, Vec<u8>) {
         (take(primary), take(secondary))
     }
 }
+
+/// One term the reference indexing path adds for a token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReferenceTerm {
+    /// 0 the token, 1 its stem (with `+`), 2 its phonetic code (with `<`).
+    pub kind: u8,
+    pub bytes: Vec<u8>,
+    pub position: u32,
+}
+
+type TermCallback = extern "C" fn(*mut c_void, c_int, *const c_char, usize, u32);
+
+extern "C" {
+    fn spike_tokenize(
+        text: *mut c_char,
+        length: usize,
+        language: *const c_char,
+        no_stem: c_int,
+        phonetics: c_int,
+        stopwords: *const *const c_char,
+        stopword_count: usize,
+        minimum_stem_length: u32,
+        minimum_phonetic_length: usize,
+        callback: TermCallback,
+        context: *mut c_void,
+    ) -> c_int;
+    fn spike_unicode_lower(codepoint: u32, out: *mut u32, capacity: usize) -> usize;
+}
+
+extern "C" fn collect_term(
+    context: *mut c_void,
+    kind: c_int,
+    bytes: *const c_char,
+    length: usize,
+    position: u32,
+) {
+    let terms = unsafe { &mut *context.cast::<Vec<ReferenceTerm>>() };
+    let bytes = unsafe { std::slice::from_raw_parts(bytes.cast::<u8>(), length) }.to_vec();
+    terms.push(ReferenceTerm { kind: kind as u8, bytes, position });
+}
+
+pub struct ReferenceTokenizerOptions<'options> {
+    /// `None`: no stemmer at all.
+    pub language: Option<&'options str>,
+    pub stem: bool,
+    pub phonetic: bool,
+    /// Already lowercased.
+    pub stopwords: &'options [CString],
+    pub minimum_stem_length: u32,
+    pub minimum_phonetic_length: usize,
+}
+
+/// RediSearch's simple tokenizer over one field value, with the terms its indexing path
+/// would add. The text is cut at its first NUL, as a C string is.
+pub fn reference_terms(text: &[u8], options: &ReferenceTokenizerOptions) -> Vec<ReferenceTerm> {
+    let end = text.iter().position(|&byte| byte == 0).unwrap_or(text.len());
+    let mut buffer = text[..end].to_vec();
+    buffer.push(0);
+    let language = options.language.map(|name| CString::new(name).expect("language name"));
+    let stopword_pointers: Vec<*const c_char> =
+        options.stopwords.iter().map(|word| word.as_ptr()).collect();
+    let mut terms: Vec<ReferenceTerm> = Vec::new();
+    let status = unsafe {
+        spike_tokenize(
+            buffer.as_mut_ptr().cast(),
+            end,
+            language.as_ref().map_or(std::ptr::null(), |name| name.as_ptr()),
+            c_int::from(!options.stem),
+            c_int::from(options.phonetic),
+            stopword_pointers.as_ptr(),
+            stopword_pointers.len(),
+            options.minimum_stem_length,
+            options.minimum_phonetic_length,
+            collect_term,
+            std::ptr::from_mut(&mut terms).cast(),
+        )
+    };
+    assert_eq!(status, 0, "no reference stemmer for {:?}", options.language);
+    terms
+}
+
+/// libnu's lowercase mapping of one character (Unicode 9.0 tables), as RediSearch
+/// applies it; empty when the character maps to itself.
+pub fn reference_lowercase(character: char) -> Vec<u32> {
+    let mut out = [0u32; 8];
+    let count = unsafe { spike_unicode_lower(character as u32, out.as_mut_ptr(), out.len()) };
+    out[..count].to_vec()
+}
