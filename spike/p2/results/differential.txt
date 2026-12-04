@@ -1,0 +1,165 @@
+
+## one-field: weights [1.0], 3000 documents, vocabulary 300, 3 seeds
+shape              prefix scoring   queries  hit set  scores  order  top 10
+term                                     90       90      90     90      90
+and2                                     90       90      90     90      90
+and3                                     90       90      90     90      90
+or2                                      90       90      90     90      90
+or3                                      90       90      90     90      90
+or5                                      90       90      79     79      90
+phrase2                                  90       90      90     90      90
+phrase3                                  90       90      90     90      90
+and-not                                  90       90      90     90      90
+and-not-not                              90       90      90     90      90
+and-optional                             90       90      90     90      90
+not                                      90       90      90     90      90
+prefix             first expansion       90       90      76     76      90
+prefix             all expansions        90       90      31     31      33
+and-prefix         first expansion       90       90      89     89      90
+and-prefix         all expansions        90       90      47     47      50
+and-of-or                                90       90      90     90      90
+or-of-and                                90       90      90     90      90
+or-shared                                90       90      90     90      90
+and-of-or-shared                         90       90      90     90      90
+phrase-repeat                            90       31      31     31      31
+
+## one-field-wide-vocabulary: weights [1.0], 6000 documents, vocabulary 3000, 3 seeds
+shape              prefix scoring   queries  hit set  scores  order  top 10
+term                                     90       90      90     90      90
+and2                                     90       90      90     90      90
+and3                                     90       90      90     90      90
+or2                                      90       90      90     90      90
+or3                                      90       90      90     90      90
+or5                                      90       90      70     70      90
+phrase2                                  90       90      90     90      90
+phrase3                                  90       90      90     90      90
+and-not                                  90       90      90     90      90
+and-not-not                              90       90      90     90      90
+and-optional                             90       90      90     90      90
+not                                      90       90      90     90      90
+prefix             first expansion       90       90      69     69      86
+prefix             all expansions        90       90      37     37      42
+and-prefix         first expansion       90       90      84     84      88
+and-prefix         all expansions        90       90      52     54      56
+and-of-or                                90       90      90     90      90
+or-of-and                                90       90      90     90      90
+or-shared                                90       90      90     90      90
+and-of-or-shared                         90       90      90     90      90
+phrase-repeat                            90       59      59     59      59
+
+## two-fields: weights [1.0, 3.0], 3000 documents, vocabulary 300, 3 seeds
+shape              prefix scoring   queries  hit set  scores  order  top 10
+term                                     90       90      90     90      90
+and2                                     90       90      90     90      90
+and3                                     90       90      90     90      90
+or2                                      90       90      90     90      90
+or3                                      90       90      90     90      90
+or5                                      90       90      68     68      89
+phrase2                                  90       90      90     90      90
+phrase3                                  90       90      90     90      90
+and-not                                  90       90      90     90      90
+and-not-not                              90       90      90     90      90
+and-optional                             90       90      90     90      90
+not                                      90       90      90     90      90
+prefix             first expansion       90       90      74     74      90
+prefix             all expansions        90       90      26     26      29
+and-prefix         first expansion       90       90      86     86      90
+and-prefix         all expansions        90       90      39     39      39
+and-of-or                                90       90      90     90      90
+or-of-and                                90       90      90     90      90
+or-shared                                90       90      90     90      90
+and-of-or-shared                         90       90      90     90      90
+phrase-repeat                            90       17      17     17      17
+
+## three-fields: weights [2.5, 1.0, 0.5], 3000 documents, vocabulary 300, 3 seeds
+shape              prefix scoring   queries  hit set  scores  order  top 10
+term                                     90       90      90     90      90
+and2                                     90       90      90     90      90
+and3                                     90       90      90     90      90
+or2                                      90       90      90     90      90
+or3                                      90       90      90     90      90
+or5                                      90       90      52     52      90
+phrase2                                  90       90      90     90      90
+phrase3                                  90       90      90     90      90
+and-not                                  90       90      90     90      90
+and-not-not                              90       90      90     90      90
+and-optional                             90       90      90     90      90
+not                                      90       90      90     90      90
+prefix             first expansion       90       90      71     71      90
+prefix             all expansions        90       90      25     25      27
+and-prefix         first expansion       90       90      88     88      90
+and-prefix         all expansions        90       90      34     36      37
+and-of-or                                90       90      90     90      90
+or-of-and                                90       90      90     90      90
+or-shared                                90       90      90     90      90
+and-of-or-shared                         90       90      90     90      90
+phrase-repeat                            90       19      19     19      19
+
+## three-fields-equal: weights [1.0, 1.0, 1.0], 3000 documents, vocabulary 120, 3 seeds
+shape              prefix scoring   queries  hit set  scores  order  top 10
+term                                     90       90      90     90      90
+and2                                     90       90      90     90      90
+and3                                     90       90      90     90      90
+or2                                      90       90      90     90      90
+or3                                      90       90      90     90      90
+or5                                      90       90      54     54      90
+phrase2                                  90       90      90     90      90
+phrase3                                  90       90      90     90      90
+and-not                                  90       90      90     90      90
+and-not-not                              90       90      90     90      90
+and-optional                             90       90      90     90      90
+not                                      90       90      90     90      90
+prefix             first expansion       90       90      68     68      90
+prefix             all expansions        90       90      24     24      24
+and-prefix         first expansion       90       90      80     80      88
+and-prefix         all expansions        90       90      30     30      30
+and-of-or                                90       90      90     90      90
+or-of-and                                90       90      90     90      90
+or-shared                                90       90      90     90      90
+and-of-or-shared                         90       90      90     90      90
+phrase-repeat                            90        4       4      4       4
+
+## all cases
+shape              prefix scoring   queries  hit set  scores  order  top 10
+term                                    450      450     450    450     450
+and2                                    450      450     450    450     450
+and3                                    450      450     450    450     450
+or2                                     450      450     450    450     450
+or3                                     450      450     450    450     450
+or5                                     450      450     323    323     449
+phrase2                                 450      450     450    450     450
+phrase3                                 450      450     450    450     450
+and-not                                 450      450     450    450     450
+and-not-not                             450      450     450    450     450
+and-optional                            450      450     450    450     450
+not                                     450      450     450    450     450
+prefix             first expansion      450      450     358    358     446
+prefix             all expansions       450      450     143    143     155
+and-prefix         first expansion      450      450     427    427     446
+and-prefix         all expansions       450      450     202    206     212
+and-of-or                               450      450     450    450     450
+or-of-and                               450      450     450    450     450
+or-shared                               450      450     450    450     450
+and-of-or-shared                        450      450     450    450     450
+phrase-repeat                           450      130     130    130     130
+
+## where the documents that score differently sit
+kind | queries with a score difference | documents differing | of those, after the first term's last document | hits of those queries
+or5 | 127 | 479 | 479 | 277244
+prefix, up to 20 expansions | 75 | 85 | 85 | 140672
+prefix, more than 20 expansions | 17 | 142 | 131 | 8348
+{"seed": 1, "weights": [1.0], "order": [0], "live": 3001, "segments": 3, "head_documents": 837, "dead_in_segments": 1152, "updates": 780, "deletes": 658, "terms": 301, "segment_bytes": 179686, "build_seconds": 0.008, "load_seconds": 0.24, "case": "one-field"}
+{"seed": 2, "weights": [1.0], "order": [0], "live": 3001, "segments": 3, "head_documents": 881, "dead_in_segments": 1170, "updates": 796, "deletes": 688, "terms": 301, "segment_bytes": 179754, "build_seconds": 0.009, "load_seconds": 0.3, "case": "one-field"}
+{"seed": 3, "weights": [1.0], "order": [0], "live": 3001, "segments": 4, "head_documents": 2, "dead_in_segments": 1170, "updates": 797, "deletes": 671, "terms": 301, "segment_bytes": 229212, "build_seconds": 0.008, "load_seconds": 0.24, "case": "one-field"}
+{"seed": 1, "weights": [1.0], "order": [0], "live": 6001, "segments": 4, "head_documents": 921, "dead_in_segments": 2346, "updates": 1518, "deletes": 1274, "terms": 2721, "segment_bytes": 686217, "build_seconds": 0.023, "load_seconds": 0.33, "case": "one-field-wide-vocabulary"}
+{"seed": 2, "weights": [1.0], "order": [0], "live": 6001, "segments": 4, "head_documents": 950, "dead_in_segments": 2290, "updates": 1506, "deletes": 1219, "terms": 2732, "segment_bytes": 675699, "build_seconds": 0.023, "load_seconds": 0.3, "case": "one-field-wide-vocabulary"}
+{"seed": 3, "weights": [1.0], "order": [0], "live": 6001, "segments": 4, "head_documents": 1063, "dead_in_segments": 2444, "updates": 1593, "deletes": 1329, "terms": 2745, "segment_bytes": 683760, "build_seconds": 0.024, "load_seconds": 0.36, "case": "one-field-wide-vocabulary"}
+{"seed": 1, "weights": [1.0, 3.0], "order": [1, 0], "live": 3001, "segments": 6, "head_documents": 374, "dead_in_segments": 1331, "updates": 834, "deletes": 685, "terms": 302, "segment_bytes": 310039, "build_seconds": 0.012, "load_seconds": 0.62, "case": "two-fields"}
+{"seed": 2, "weights": [1.0, 3.0], "order": [0, 1], "live": 3001, "segments": 6, "head_documents": 261, "dead_in_segments": 1278, "updates": 807, "deletes": 647, "terms": 302, "segment_bytes": 311141, "build_seconds": 0.012, "load_seconds": 0.53, "case": "two-fields"}
+{"seed": 3, "weights": [1.0, 3.0], "order": [1, 0], "live": 3001, "segments": 6, "head_documents": 329, "dead_in_segments": 1310, "updates": 794, "deletes": 671, "terms": 302, "segment_bytes": 310129, "build_seconds": 0.012, "load_seconds": 0.63, "case": "two-fields"}
+{"seed": 1, "weights": [2.5, 1.0, 0.5], "order": [0, 2, 1], "live": 3001, "segments": 7, "head_documents": 123, "dead_in_segments": 1282, "updates": 805, "deletes": 605, "terms": 303, "segment_bytes": 349728, "build_seconds": 0.014, "load_seconds": 0.6, "case": "three-fields"}
+{"seed": 2, "weights": [2.5, 1.0, 0.5], "order": [1, 2, 0], "live": 3001, "segments": 7, "head_documents": 153, "dead_in_segments": 1307, "updates": 795, "deletes": 665, "terms": 303, "segment_bytes": 349109, "build_seconds": 0.014, "load_seconds": 0.6, "case": "three-fields"}
+{"seed": 3, "weights": [2.5, 1.0, 0.5], "order": [0, 2, 1], "live": 3001, "segments": 7, "head_documents": 126, "dead_in_segments": 1318, "updates": 786, "deletes": 684, "terms": 303, "segment_bytes": 352064, "build_seconds": 0.014, "load_seconds": 0.61, "case": "three-fields"}
+{"seed": 1, "weights": [1.0, 1.0, 1.0], "order": [0, 2, 1], "live": 3001, "segments": 7, "head_documents": 123, "dead_in_segments": 1282, "updates": 805, "deletes": 605, "terms": 123, "segment_bytes": 290918, "build_seconds": 0.012, "load_seconds": 0.75, "case": "three-fields-equal"}
+{"seed": 2, "weights": [1.0, 1.0, 1.0], "order": [2, 0, 1], "live": 3001, "segments": 7, "head_documents": 153, "dead_in_segments": 1307, "updates": 795, "deletes": 665, "terms": 123, "segment_bytes": 290210, "build_seconds": 0.013, "load_seconds": 0.74, "case": "three-fields-equal"}
+{"seed": 3, "weights": [1.0, 1.0, 1.0], "order": [1, 0, 2], "live": 3001, "segments": 7, "head_documents": 126, "dead_in_segments": 1318, "updates": 786, "deletes": 684, "terms": 123, "segment_bytes": 293105, "build_seconds": 0.013, "load_seconds": 0.77, "case": "three-fields-equal"}

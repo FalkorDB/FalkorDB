@@ -73,6 +73,16 @@ def build(client, graph, documents, fields, weights=None, batch=2000):
     wait_index(client, graph)
 
 
+def build_rows(client, graph, documents, fields, batch=2000):
+    """Create nodes for `(id, field texts)` pairs, in the order given. No index statement."""
+    for begin in range(0, len(documents), batch):
+        chunk = documents[begin:begin + batch]
+        literal = ",".join(
+            "[" + ",".join([str(doc)] + [quote(text) for text in texts]) + "]" for doc, texts in chunk)
+        sets = ", ".join(f"{field}: r[{index + 1}]" for index, field in enumerate(fields))
+        rows(client, graph, f"UNWIND [{literal}] AS r CREATE (:D {{id: r[0], {sets}}})")
+
+
 def search(client, graph, query_string):
     """[(node id, score)] in the order RediSearch yields them (its internal doc id order)."""
     result = rows(client, graph,

@@ -69,7 +69,10 @@ fn segment_round_trip() {
             .map(|(term, df)| (term.to_string(), df))
             .collect();
         assert_eq!(
-            dictionary.iter().map(|(term, _)| term.clone()).collect::<Vec<_>>(),
+            dictionary
+                .iter()
+                .map(|(term, _)| term.clone())
+                .collect::<Vec<_>>(),
             expected_terms
         );
         assert!(segment.postings("no-such-term").is_none());
@@ -118,7 +121,11 @@ fn segment_round_trip() {
                     assert_eq!(postings.advance(), None);
                     break;
                 };
-                assert_eq!(found, Some(*document), "seed {seed} term {term} target {target}");
+                assert_eq!(
+                    found,
+                    Some(*document),
+                    "seed {seed} term {term} target {target}"
+                );
                 assert_eq!(postings.frequency(), *frequency);
                 let mut read = Vec::new();
                 postings.positions(&mut read);
@@ -152,8 +159,11 @@ fn segment_round_trip() {
         for (id, document) in &documents {
             let mut terms = Vec::new();
             segment.for_each_doc_term(*id, |term| terms.push(term.to_string()));
-            let expected: Vec<String> =
-                document.terms.iter().map(|entry| entry.term.to_string()).collect();
+            let expected: Vec<String> = document
+                .terms
+                .iter()
+                .map(|entry| entry.term.to_string())
+                .collect();
             assert_eq!(terms, expected);
             assert_eq!(segment.max_frequency(*id), Some(document.max_freq));
         }

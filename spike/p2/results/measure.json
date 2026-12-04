@@ -1,0 +1,233 @@
+{
+ "info": {
+  "seed": 1,
+  "weights": [
+   1.0
+  ],
+  "order": [
+   0
+  ],
+  "live": 200001,
+  "segments": 8,
+  "head_documents": 7622,
+  "dead_in_segments": 86661,
+  "updates": 52370,
+  "deletes": 42535,
+  "terms": 20001,
+  "segment_bytes": 45150784,
+  "build_seconds": 3.405,
+  "load_seconds": 19.14,
+  "artefact": {}
+ },
+ "shapes": {
+  "term": {
+   "queries": 20,
+   "hits_p50": 5886.0,
+   "reference_ms_p50": 0.814208,
+   "reference_ms_max": 7.320042,
+   "native_top10_ms_p50": 0.5814585,
+   "native_top10_ms_max": 14.30675,
+   "native_all_ms_p50": 0.7209375,
+   "native_all_ms_max": 15.828916,
+   "top10_same": 20
+  },
+  "and2": {
+   "queries": 20,
+   "hits_p50": 217.5,
+   "reference_ms_p50": 0.18725,
+   "reference_ms_max": 4.764792,
+   "native_top10_ms_p50": 0.367979,
+   "native_top10_ms_max": 12.730375,
+   "native_all_ms_p50": 0.45645800000000003,
+   "native_all_ms_max": 13.952083,
+   "top10_same": 20
+  },
+  "and3": {
+   "queries": 20,
+   "hits_p50": 1.0,
+   "reference_ms_p50": 0.0331665,
+   "reference_ms_max": 1.03,
+   "native_top10_ms_p50": 0.1227705,
+   "native_top10_ms_max": 2.414083,
+   "native_all_ms_p50": 0.1485205,
+   "native_all_ms_max": 2.715,
+   "top10_same": 20
+  },
+  "or2": {
+   "queries": 20,
+   "hits_p50": 36715.5,
+   "reference_ms_p50": 3.305354,
+   "reference_ms_max": 10.49775,
+   "native_top10_ms_p50": 5.51325,
+   "native_top10_ms_max": 28.873,
+   "native_all_ms_p50": 7.278896,
+   "native_all_ms_max": 32.548542,
+   "top10_same": 20
+  },
+  "or3": {
+   "queries": 20,
+   "hits_p50": 41140.5,
+   "reference_ms_p50": 3.598375,
+   "reference_ms_max": 14.483792,
+   "native_top10_ms_p50": 5.708708,
+   "native_top10_ms_max": 27.581125,
+   "native_all_ms_p50": 6.908958,
+   "native_all_ms_max": 32.850333,
+   "top10_same": 20
+  },
+  "or5": {
+   "queries": 20,
+   "hits_p50": 75938.5,
+   "reference_ms_p50": 5.8815835,
+   "reference_ms_max": 12.98375,
+   "native_top10_ms_p50": 12.289313,
+   "native_top10_ms_max": 25.565125,
+   "native_all_ms_p50": 14.711917,
+   "native_all_ms_max": 30.7635,
+   "top10_same": 20
+  },
+  "phrase2": {
+   "queries": 20,
+   "hits_p50": 2.0,
+   "reference_ms_p50": 0.0324375,
+   "reference_ms_max": 1.743375,
+   "native_top10_ms_p50": 0.087062,
+   "native_top10_ms_max": 3.510542,
+   "native_all_ms_p50": 0.11327100000000001,
+   "native_all_ms_max": 3.844583,
+   "top10_same": 20
+  },
+  "phrase3": {
+   "queries": 20,
+   "hits_p50": 1.0,
+   "reference_ms_p50": 0.049978999999999996,
+   "reference_ms_max": 2.259042,
+   "native_top10_ms_p50": 0.1396255,
+   "native_top10_ms_max": 5.401125,
+   "native_all_ms_p50": 0.1704165,
+   "native_all_ms_max": 5.5385,
+   "top10_same": 20
+  },
+  "and-not": {
+   "queries": 20,
+   "hits_p50": 574.5,
+   "reference_ms_p50": 0.6868335,
+   "reference_ms_max": 10.373333,
+   "native_top10_ms_p50": 1.2619785,
+   "native_top10_ms_max": 24.930875,
+   "native_all_ms_p50": 1.448396,
+   "native_all_ms_max": 27.770209,
+   "top10_same": 20
+  },
+  "and-not-not": {
+   "queries": 20,
+   "hits_p50": 4244.5,
+   "reference_ms_p50": 1.0363955,
+   "reference_ms_max": 12.107792,
+   "native_top10_ms_p50": 1.7250415000000001,
+   "native_top10_ms_max": 31.87525,
+   "native_all_ms_p50": 1.8933125,
+   "native_all_ms_max": 34.794667,
+   "top10_same": 20
+  },
+  "and-optional": {
+   "queries": 20,
+   "hits_p50": 4134.0,
+   "reference_ms_p50": 0.7266874999999999,
+   "reference_ms_max": 10.428,
+   "native_top10_ms_p50": 1.044208,
+   "native_top10_ms_max": 24.928584,
+   "native_all_ms_p50": 1.2045,
+   "native_all_ms_max": 29.2745,
+   "top10_same": 20
+  },
+  "not": {
+   "queries": 20,
+   "hits_p50": 199176.5,
+   "reference_ms_p50": 8.792333,
+   "reference_ms_max": 9.269333,
+   "native_top10_ms_p50": 12.711542000000001,
+   "native_top10_ms_max": 13.627834,
+   "native_all_ms_p50": 15.788792,
+   "native_all_ms_max": 17.271125,
+   "top10_same": 20
+  },
+  "prefix": {
+   "queries": 20,
+   "hits_p50": 54506.0,
+   "reference_ms_p50": 5.603063000000001,
+   "reference_ms_max": 15.491333,
+   "native_top10_ms_p50": 18.94125,
+   "native_top10_ms_max": 613.973875,
+   "native_all_ms_p50": 20.447438,
+   "native_all_ms_max": 598.12625,
+   "top10_same": 16
+  },
+  "and-prefix": {
+   "queries": 20,
+   "hits_p50": 407.5,
+   "reference_ms_p50": 0.760354,
+   "reference_ms_max": 9.456458,
+   "native_top10_ms_p50": 1.3684375000000002,
+   "native_top10_ms_max": 614.550709,
+   "native_all_ms_p50": 1.4480624999999998,
+   "native_all_ms_max": 626.096292,
+   "top10_same": 16
+  },
+  "and-of-or": {
+   "queries": 20,
+   "hits_p50": 3412.0,
+   "reference_ms_p50": 1.2713125,
+   "reference_ms_max": 19.899666,
+   "native_top10_ms_p50": 2.1722915,
+   "native_top10_ms_max": 40.240458,
+   "native_all_ms_p50": 2.385729,
+   "native_all_ms_max": 43.81125,
+   "top10_same": 20
+  },
+  "or-of-and": {
+   "queries": 20,
+   "hits_p50": 752.5,
+   "reference_ms_p50": 0.3042495,
+   "reference_ms_max": 5.260459,
+   "native_top10_ms_p50": 0.4823965,
+   "native_top10_ms_max": 10.826916,
+   "native_all_ms_p50": 0.5434585,
+   "native_all_ms_max": 11.7755,
+   "top10_same": 20
+  },
+  "or-shared": {
+   "queries": 20,
+   "hits_p50": 72.5,
+   "reference_ms_p50": 0.1035835,
+   "reference_ms_max": 6.371875,
+   "native_top10_ms_p50": 0.166104,
+   "native_top10_ms_max": 12.683,
+   "native_all_ms_p50": 0.1877915,
+   "native_all_ms_max": 14.384208,
+   "top10_same": 20
+  },
+  "and-of-or-shared": {
+   "queries": 20,
+   "hits_p50": 6253.5,
+   "reference_ms_p50": 1.521354,
+   "reference_ms_max": 19.929208,
+   "native_top10_ms_p50": 2.325917,
+   "native_top10_ms_max": 41.560958,
+   "native_all_ms_p50": 2.4648960000000004,
+   "native_all_ms_max": 44.938833,
+   "top10_same": 20
+  },
+  "phrase-repeat": {
+   "queries": 20,
+   "hits_p50": 0.0,
+   "reference_ms_p50": 0.0301045,
+   "reference_ms_max": 9.438625,
+   "native_top10_ms_p50": 0.07543749999999999,
+   "native_top10_ms_max": 12.475833,
+   "native_all_ms_p50": 0.097458,
+   "native_all_ms_max": 12.57425,
+   "top10_same": 10
+  }
+ }
+}

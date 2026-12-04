@@ -125,8 +125,14 @@ impl Segment {
         let mut block_end = Vec::new();
         for (index, (term, mut built)) in terms.into_iter().enumerate() {
             // The tail block, when the document count is not a multiple of the block size.
-            if built.blocks.last().is_none_or(|last| last.1 != built.bytes.len() as u64) {
-                built.blocks.push((built.last_document, built.bytes.len() as u64));
+            if built
+                .blocks
+                .last()
+                .is_none_or(|last| last.1 != built.bytes.len() as u64)
+            {
+                built
+                    .blocks
+                    .push((built.last_document, built.bytes.len() as u64));
             }
             let base = postings.len() as u64;
             for (last_document, end) in built.blocks {
@@ -210,8 +216,12 @@ impl Segment {
     }
 
     pub fn terms_with_df(&self) -> impl Iterator<Item = (Term, u64)> + '_ {
-        (0..self.term_count())
-            .map(|i| (ArcStr::from(self.term(i)), u64::from(self.document_frequency[i])))
+        (0..self.term_count()).map(|i| {
+            (
+                ArcStr::from(self.term(i)),
+                u64::from(self.document_frequency[i]),
+            )
+        })
     }
 
     /// The terms of document `id`, if this segment holds it.

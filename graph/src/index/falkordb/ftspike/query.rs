@@ -515,9 +515,7 @@ impl<'a, B: Backend> Place<'a, B> {
                 Matcher::Or(children.iter().map(|child| self.open(child)).collect())
             }
             Plan::Not(child) => Matcher::Not(Box::new(self.open(child)), self.universe()),
-            Plan::Optional(child) => {
-                Matcher::Optional(Box::new(self.open(child)), self.universe())
-            }
+            Plan::Optional(child) => Matcher::Optional(Box::new(self.open(child)), self.universe()),
         }
     }
 }

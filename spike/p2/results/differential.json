@@ -1,0 +1,7219 @@
+{
+ "cases": [
+  {
+   "seed": 1,
+   "weights": [
+    1.0
+   ],
+   "order": [
+    0
+   ],
+   "live": 3001,
+   "segments": 3,
+   "head_documents": 837,
+   "dead_in_segments": 1152,
+   "updates": 780,
+   "deletes": 658,
+   "terms": 301,
+   "segment_bytes": 179686,
+   "build_seconds": 0.008,
+   "load_seconds": 0.24,
+   "case": "one-field"
+  },
+  {
+   "seed": 2,
+   "weights": [
+    1.0
+   ],
+   "order": [
+    0
+   ],
+   "live": 3001,
+   "segments": 3,
+   "head_documents": 881,
+   "dead_in_segments": 1170,
+   "updates": 796,
+   "deletes": 688,
+   "terms": 301,
+   "segment_bytes": 179754,
+   "build_seconds": 0.009,
+   "load_seconds": 0.3,
+   "case": "one-field"
+  },
+  {
+   "seed": 3,
+   "weights": [
+    1.0
+   ],
+   "order": [
+    0
+   ],
+   "live": 3001,
+   "segments": 4,
+   "head_documents": 2,
+   "dead_in_segments": 1170,
+   "updates": 797,
+   "deletes": 671,
+   "terms": 301,
+   "segment_bytes": 229212,
+   "build_seconds": 0.008,
+   "load_seconds": 0.24,
+   "case": "one-field"
+  },
+  {
+   "seed": 1,
+   "weights": [
+    1.0
+   ],
+   "order": [
+    0
+   ],
+   "live": 6001,
+   "segments": 4,
+   "head_documents": 921,
+   "dead_in_segments": 2346,
+   "updates": 1518,
+   "deletes": 1274,
+   "terms": 2721,
+   "segment_bytes": 686217,
+   "build_seconds": 0.023,
+   "load_seconds": 0.33,
+   "case": "one-field-wide-vocabulary"
+  },
+  {
+   "seed": 2,
+   "weights": [
+    1.0
+   ],
+   "order": [
+    0
+   ],
+   "live": 6001,
+   "segments": 4,
+   "head_documents": 950,
+   "dead_in_segments": 2290,
+   "updates": 1506,
+   "deletes": 1219,
+   "terms": 2732,
+   "segment_bytes": 675699,
+   "build_seconds": 0.023,
+   "load_seconds": 0.3,
+   "case": "one-field-wide-vocabulary"
+  },
+  {
+   "seed": 3,
+   "weights": [
+    1.0
+   ],
+   "order": [
+    0
+   ],
+   "live": 6001,
+   "segments": 4,
+   "head_documents": 1063,
+   "dead_in_segments": 2444,
+   "updates": 1593,
+   "deletes": 1329,
+   "terms": 2745,
+   "segment_bytes": 683760,
+   "build_seconds": 0.024,
+   "load_seconds": 0.36,
+   "case": "one-field-wide-vocabulary"
+  },
+  {
+   "seed": 1,
+   "weights": [
+    1.0,
+    3.0
+   ],
+   "order": [
+    1,
+    0
+   ],
+   "live": 3001,
+   "segments": 6,
+   "head_documents": 374,
+   "dead_in_segments": 1331,
+   "updates": 834,
+   "deletes": 685,
+   "terms": 302,
+   "segment_bytes": 310039,
+   "build_seconds": 0.012,
+   "load_seconds": 0.62,
+   "case": "two-fields"
+  },
+  {
+   "seed": 2,
+   "weights": [
+    1.0,
+    3.0
+   ],
+   "order": [
+    0,
+    1
+   ],
+   "live": 3001,
+   "segments": 6,
+   "head_documents": 261,
+   "dead_in_segments": 1278,
+   "updates": 807,
+   "deletes": 647,
+   "terms": 302,
+   "segment_bytes": 311141,
+   "build_seconds": 0.012,
+   "load_seconds": 0.53,
+   "case": "two-fields"
+  },
+  {
+   "seed": 3,
+   "weights": [
+    1.0,
+    3.0
+   ],
+   "order": [
+    1,
+    0
+   ],
+   "live": 3001,
+   "segments": 6,
+   "head_documents": 329,
+   "dead_in_segments": 1310,
+   "updates": 794,
+   "deletes": 671,
+   "terms": 302,
+   "segment_bytes": 310129,
+   "build_seconds": 0.012,
+   "load_seconds": 0.63,
+   "case": "two-fields"
+  },
+  {
+   "seed": 1,
+   "weights": [
+    2.5,
+    1.0,
+    0.5
+   ],
+   "order": [
+    0,
+    2,
+    1
+   ],
+   "live": 3001,
+   "segments": 7,
+   "head_documents": 123,
+   "dead_in_segments": 1282,
+   "updates": 805,
+   "deletes": 605,
+   "terms": 303,
+   "segment_bytes": 349728,
+   "build_seconds": 0.014,
+   "load_seconds": 0.6,
+   "case": "three-fields"
+  },
+  {
+   "seed": 2,
+   "weights": [
+    2.5,
+    1.0,
+    0.5
+   ],
+   "order": [
+    1,
+    2,
+    0
+   ],
+   "live": 3001,
+   "segments": 7,
+   "head_documents": 153,
+   "dead_in_segments": 1307,
+   "updates": 795,
+   "deletes": 665,
+   "terms": 303,
+   "segment_bytes": 349109,
+   "build_seconds": 0.014,
+   "load_seconds": 0.6,
+   "case": "three-fields"
+  },
+  {
+   "seed": 3,
+   "weights": [
+    2.5,
+    1.0,
+    0.5
+   ],
+   "order": [
+    0,
+    2,
+    1
+   ],
+   "live": 3001,
+   "segments": 7,
+   "head_documents": 126,
+   "dead_in_segments": 1318,
+   "updates": 786,
+   "deletes": 684,
+   "terms": 303,
+   "segment_bytes": 352064,
+   "build_seconds": 0.014,
+   "load_seconds": 0.61,
+   "case": "three-fields"
+  },
+  {
+   "seed": 1,
+   "weights": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "order": [
+    0,
+    2,
+    1
+   ],
+   "live": 3001,
+   "segments": 7,
+   "head_documents": 123,
+   "dead_in_segments": 1282,
+   "updates": 805,
+   "deletes": 605,
+   "terms": 123,
+   "segment_bytes": 290918,
+   "build_seconds": 0.012,
+   "load_seconds": 0.75,
+   "case": "three-fields-equal"
+  },
+  {
+   "seed": 2,
+   "weights": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "order": [
+    2,
+    0,
+    1
+   ],
+   "live": 3001,
+   "segments": 7,
+   "head_documents": 153,
+   "dead_in_segments": 1307,
+   "updates": 795,
+   "deletes": 665,
+   "terms": 123,
+   "segment_bytes": 290210,
+   "build_seconds": 0.013,
+   "load_seconds": 0.74,
+   "case": "three-fields-equal"
+  },
+  {
+   "seed": 3,
+   "weights": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "order": [
+    1,
+    0,
+    2
+   ],
+   "live": 3001,
+   "segments": 7,
+   "head_documents": 126,
+   "dead_in_segments": 1318,
+   "updates": 786,
+   "deletes": 684,
+   "terms": 123,
+   "segment_bytes": 293105,
+   "build_seconds": 0.013,
+   "load_seconds": 0.77,
+   "case": "three-fields-equal"
+  }
+ ],
+ "artefact": {
+  "or5": [
+   127,
+   479,
+   479,
+   277244
+  ],
+  "prefix, up to 20 expansions": [
+   75,
+   85,
+   85,
+   140672
+  ],
+  "prefix, more than 20 expansions": [
+   17,
+   142,
+   131,
+   8348
+  ]
+ },
+ "total": {
+  "term | ": [
+   450,
+   450,
+   450,
+   450,
+   450
+  ],
+  "and2 | ": [
+   450,
+   450,
+   450,
+   450,
+   450
+  ],
+  "and3 | ": [
+   450,
+   450,
+   450,
+   450,
+   450
+  ],
+  "or2 | ": [
+   450,
+   450,
+   450,
+   450,
+   450
+  ],
+  "or3 | ": [
+   450,
+   450,
+   450,
+   450,
+   450
+  ],
+  "or5 | ": [
+   450,
+   450,
+   323,
+   323,
+   449
+  ],
+  "phrase2 | ": [
+   450,
+   450,
+   450,
+   450,
+   450
+  ],
+  "phrase3 | ": [
+   450,
+   450,
+   450,
+   450,
+   450
+  ],
+  "and-not | ": [
+   450,
+   450,
+   450,
+   450,
+   450
+  ],
+  "and-not-not | ": [
+   450,
+   450,
+   450,
+   450,
+   450
+  ],
+  "and-optional | ": [
+   450,
+   450,
+   450,
+   450,
+   450
+  ],
+  "not | ": [
+   450,
+   450,
+   450,
+   450,
+   450
+  ],
+  "prefix | first expansion": [
+   450,
+   450,
+   358,
+   358,
+   446
+  ],
+  "prefix | all expansions": [
+   450,
+   450,
+   143,
+   143,
+   155
+  ],
+  "and-prefix | first expansion": [
+   450,
+   450,
+   427,
+   427,
+   446
+  ],
+  "and-prefix | all expansions": [
+   450,
+   450,
+   202,
+   206,
+   212
+  ],
+  "and-of-or | ": [
+   450,
+   450,
+   450,
+   450,
+   450
+  ],
+  "or-of-and | ": [
+   450,
+   450,
+   450,
+   450,
+   450
+  ],
+  "or-shared | ": [
+   450,
+   450,
+   450,
+   450,
+   450
+  ],
+  "and-of-or-shared | ": [
+   450,
+   450,
+   450,
+   450,
+   450
+  ],
+  "phrase-repeat | ": [
+   450,
+   130,
+   130,
+   130,
+   130
+  ]
+ },
+ "examples": {
+  "one-field | or5 | ": [
+   {
+    "graph": "p2-one-field-1",
+    "query": "(cmmk|bhdk|bcbk|bchk|bbck)",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 1088,
+    "native_hits": 1088,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 2,
+    "sample": [
+     [
+      5068,
+      3.0,
+      6.0
+     ],
+     [
+      6423,
+      6.0,
+      3.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-1",
+    "query": "(bmkk|bfdk|bbck|bbck|bbkk)",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 1081,
+    "native_hits": 1081,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7283,
+      1.4,
+      1.75
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-1",
+    "query": "(dfck|bbck|bbck|bbhk|bcbk)",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 1187,
+    "native_hits": 1187,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7116,
+      3.33333333333333,
+      2.5
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-2",
+    "query": "(bbbk|bddk|dbbk|bbbk|bbdk)",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 1656,
+    "native_hits": 1656,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7394,
+      1.66666666666667,
+      2.5
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-2",
+    "query": "(bbbk|bglk|bdck|bmbk|bbgk)",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 1613,
+    "native_hits": 1613,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7406,
+      2.25,
+      4.5
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-2",
+    "query": "(bbgk|bdbk|bfck|bbck|bddk)",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 1262,
+    "native_hits": 1262,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7342,
+      1.5,
+      2.25
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-3",
+    "query": "(ddgk|bbck|dfgk|bbgk|bblk)",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 1276,
+    "native_hits": 1276,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7208,
+      4.0,
+      5.333333333333333
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-3",
+    "query": "(bbbk|bbmk|bbbk|bbbk|bbdk)",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 1686,
+    "native_hits": 1686,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7270,
+      0.875,
+      1.1666666666666667
+     ]
+    ]
+   }
+  ],
+  "one-field | prefix | first expansion": [
+   {
+    "graph": "p2-one-field-1",
+    "query": "bl*",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 271,
+    "native_hits": 271,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7289,
+      3.0,
+      3.5
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-1",
+    "query": "bc*",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 1211,
+    "native_hits": 1211,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7289,
+      4.0,
+      2.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-3",
+    "query": "bb*",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 2481,
+    "native_hits": 2481,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7276,
+      1.5,
+      1.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-3",
+    "query": "bb*",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 2481,
+    "native_hits": 2481,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7276,
+      1.5,
+      1.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-3",
+    "query": "bb*",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 2481,
+    "native_hits": 2481,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7276,
+      1.5,
+      1.0
+     ]
+    ]
+   }
+  ],
+  "one-field | prefix | all expansions": [
+   {
+    "graph": "p2-one-field-1",
+    "query": "bl*",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 271,
+    "native_hits": 271,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 12,
+    "sample": [
+     [
+      1635,
+      6.0,
+      12.0
+     ],
+     [
+      2364,
+      6.0,
+      4.0
+     ],
+     [
+      2803,
+      7.0,
+      13.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-1",
+    "query": "cg*",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 150,
+    "native_hits": 150,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 6,
+    "sample": [
+     [
+      3431,
+      7.0,
+      3.5
+     ],
+     [
+      3531,
+      3.5,
+      1.4
+     ],
+     [
+      4218,
+      7.0,
+      3.5
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-1",
+    "query": "cd*",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 173,
+    "native_hits": 173,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 4,
+    "sample": [
+     [
+      198,
+      7.0,
+      4.333333333333333
+     ],
+     [
+      5629,
+      7.0,
+      3.5
+     ],
+     [
+      6137,
+      3.5,
+      1.3
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-2",
+    "query": "dh*",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 101,
+    "native_hits": 101,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      5228,
+      8.0,
+      16.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-2",
+    "query": "bb*",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 2520,
+    "native_hits": 2520,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1416,
+    "sample": [
+     [
+      6,
+      1.0,
+      4.0
+     ],
+     [
+      9,
+      1.0,
+      1.5
+     ],
+     [
+      11,
+      1.0,
+      1.3333333333333333
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-2",
+    "query": "bc*",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 1129,
+    "native_hits": 1129,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 210,
+    "sample": [
+     [
+      87,
+      4.0,
+      2.0
+     ],
+     [
+      99,
+      4.0,
+      8.0
+     ],
+     [
+      177,
+      2.0,
+      3.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-3",
+    "query": "bj*",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 354,
+    "native_hits": 354,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 16,
+    "sample": [
+     [
+      2,
+      3.0,
+      1.5
+     ],
+     [
+      21,
+      6.0,
+      2.0
+     ],
+     [
+      240,
+      3.0,
+      2.25
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-3",
+    "query": "bb*",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 2481,
+    "native_hits": 2481,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1399,
+    "sample": [
+     [
+      2,
+      2.0,
+      2.5
+     ],
+     [
+      15,
+      2.0,
+      2.5
+     ],
+     [
+      17,
+      1.0,
+      1.1666666666666667
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-3",
+    "query": "bb*",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 2481,
+    "native_hits": 2481,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1399,
+    "sample": [
+     [
+      2,
+      2.0,
+      2.5
+     ],
+     [
+      15,
+      2.0,
+      2.5
+     ],
+     [
+      17,
+      1.0,
+      1.1666666666666667
+     ]
+    ]
+   }
+  ],
+  "one-field | and-prefix | first expansion": [
+   {
+    "graph": "p2-one-field-1",
+    "query": "(bblk bc*)",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 96,
+    "native_hits": 96,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7289,
+      5.5,
+      1.75
+     ]
+    ]
+   }
+  ],
+  "one-field | and-prefix | all expansions": [
+   {
+    "graph": "p2-one-field-1",
+    "query": "(bblk bc*)",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 96,
+    "native_hits": 96,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 25,
+    "sample": [
+     [
+      298,
+      0.875,
+      5.5
+     ],
+     [
+      1210,
+      2.33333333333333,
+      3.6666666666666665
+     ],
+     [
+      1257,
+      3.0,
+      10.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-1",
+    "query": "(bbgk bb*)",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 391,
+    "native_hits": 391,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 326,
+    "sample": [
+     [
+      15,
+      1.16666666666667,
+      7.5
+     ],
+     [
+      18,
+      1.33333333333333,
+      10.0
+     ],
+     [
+      57,
+      3.5,
+      5.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-1",
+    "query": "(bbhk bb*)",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 320,
+    "native_hits": 320,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 270,
+    "sample": [
+     [
+      15,
+      3.5,
+      7.5
+     ],
+     [
+      21,
+      2.5,
+      5.0
+     ],
+     [
+      176,
+      5.0,
+      10.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-2",
+    "query": "(bkgk bb*)",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 24,
+    "native_hits": 24,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 17,
+    "sample": [
+     [
+      472,
+      2.33333333333333,
+      15.0
+     ],
+     [
+      928,
+      7.0,
+      10.0
+     ],
+     [
+      1053,
+      0.875,
+      4.5
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-2",
+    "query": "(bfkk bb*)",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 44,
+    "native_hits": 44,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 34,
+    "sample": [
+     [
+      161,
+      2.0,
+      6.0
+     ],
+     [
+      179,
+      3.5,
+      4.5
+     ],
+     [
+      236,
+      7.0,
+      9.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-2",
+    "query": "(bbck bl*)",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 73,
+    "native_hits": 73,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 4,
+    "sample": [
+     [
+      1333,
+      1.33333333333333,
+      4.666666666666667
+     ],
+     [
+      2489,
+      8.0,
+      14.0
+     ],
+     [
+      4187,
+      1.33333333333333,
+      7.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-3",
+    "query": "(bdjk bb*)",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 74,
+    "native_hits": 74,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 45,
+    "sample": [
+     [
+      225,
+      6.0,
+      9.0
+     ],
+     [
+      455,
+      1.75,
+      12.0
+     ],
+     [
+      852,
+      7.0,
+      10.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-3",
+    "query": "(bbgk ck*)",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 19,
+    "native_hits": 19,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      6517,
+      1.66666666666667,
+      8.5
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-3",
+    "query": "(bbck bl*)",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 86,
+    "native_hits": 86,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 3,
+    "sample": [
+     [
+      1403,
+      0.8,
+      2.5
+     ],
+     [
+      3766,
+      1.6,
+      4.666666666666667
+     ],
+     [
+      4642,
+      3.0,
+      5.0
+     ]
+    ]
+   }
+  ],
+  "one-field | phrase-repeat | ": [
+   {
+    "graph": "p2-one-field-1",
+    "query": "\"bblk bblk bgfk\"",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 2,
+    "native_hits": 0,
+    "only_reference": [
+     3364,
+     4242
+    ],
+    "only_native": [],
+    "scores_differ_on": 0,
+    "sample": []
+   },
+   {
+    "graph": "p2-one-field-1",
+    "query": "\"bddk bddk bbfk\"",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 4,
+    "native_hits": 0,
+    "only_reference": [
+     174,
+     2579,
+     3258,
+     7119
+    ],
+    "only_native": [],
+    "scores_differ_on": 0,
+    "sample": []
+   },
+   {
+    "graph": "p2-one-field-1",
+    "query": "\"bbck bbck bbjk\"",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 32,
+    "native_hits": 1,
+    "only_reference": [
+     237,
+     273,
+     900,
+     1390,
+     1574
+    ],
+    "only_native": [],
+    "scores_differ_on": 0,
+    "sample": []
+   },
+   {
+    "graph": "p2-one-field-2",
+    "query": "\"bclk bclk bmgk\"",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 1,
+    "native_hits": 0,
+    "only_reference": [
+     2374
+    ],
+    "only_native": [],
+    "scores_differ_on": 0,
+    "sample": []
+   },
+   {
+    "graph": "p2-one-field-2",
+    "query": "\"bdck bdck bcmk\"",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 4,
+    "native_hits": 0,
+    "only_reference": [
+     11,
+     3911,
+     4010,
+     4948
+    ],
+    "only_native": [],
+    "scores_differ_on": 0,
+    "sample": []
+   },
+   {
+    "graph": "p2-one-field-2",
+    "query": "\"bbjk bbjk bcck\"",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 4,
+    "native_hits": 0,
+    "only_reference": [
+     452,
+     5161,
+     6336,
+     6818
+    ],
+    "only_native": [],
+    "scores_differ_on": 0,
+    "sample": []
+   },
+   {
+    "graph": "p2-one-field-3",
+    "query": "\"cdfk cdfk bbdk\"",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 1,
+    "native_hits": 0,
+    "only_reference": [
+     4125
+    ],
+    "only_native": [],
+    "scores_differ_on": 0,
+    "sample": []
+   },
+   {
+    "graph": "p2-one-field-3",
+    "query": "\"bbhk bbhk bcck\"",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 6,
+    "native_hits": 0,
+    "only_reference": [
+     532,
+     1003,
+     4521,
+     4701,
+     5371
+    ],
+    "only_native": [],
+    "scores_differ_on": 0,
+    "sample": []
+   },
+   {
+    "graph": "p2-one-field-3",
+    "query": "\"bbdk bbdk ckck\"",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 1,
+    "native_hits": 0,
+    "only_reference": [
+     6534
+    ],
+    "only_native": [],
+    "scores_differ_on": 0,
+    "sample": []
+   }
+  ],
+  "one-field-wide-vocabulary | or5 | ": [
+   {
+    "graph": "p2-one-field-wide-vocabulary-1",
+    "query": "(bblk|jfkk|bbbk|bbfk|ccck)",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 2952,
+    "native_hits": 2952,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 6,
+    "sample": [
+     [
+      11561,
+      1.22222222222222,
+      1.375
+     ],
+     [
+      13289,
+      1.22222222222222,
+      1.8333333333333333
+     ],
+     [
+      13401,
+      4.33333333333333,
+      2.1666666666666665
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-wide-vocabulary-1",
+    "query": "(bbbk|bmck|bbbk|bjck|bbgk)",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 2694,
+    "native_hits": 2694,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 3,
+    "sample": [
+     [
+      14358,
+      1.25,
+      1.6666666666666667
+     ],
+     [
+      14401,
+      0.875,
+      1.1666666666666667
+     ],
+     [
+      14416,
+      1.25,
+      1.6666666666666667
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-wide-vocabulary-1",
+    "query": "(bbgk|fdck|bbgk|bfgk|bbdk)",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 1707,
+    "native_hits": 1707,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 5,
+    "sample": [
+     [
+      13802,
+      1.0,
+      1.25
+     ],
+     [
+      13966,
+      1.14285714285714,
+      1.6
+     ],
+     [
+      14016,
+      1.0,
+      1.3333333333333333
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-wide-vocabulary-2",
+    "query": "(bbdk|bbbk|hfkk|bbdk|bbhk)",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 3154,
+    "native_hits": 3154,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 8,
+    "sample": [
+     [
+      13071,
+      2.0,
+      3.0
+     ],
+     [
+      13150,
+      0.363636363636364,
+      0.3076923076923077
+     ],
+     [
+      13218,
+      1.75,
+      2.3333333333333335
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-wide-vocabulary-2",
+    "query": "(hlmk|bbbk|fbck|bbck|bcck)",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 3292,
+    "native_hits": 3292,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      14031,
+      1.33333333333333,
+      2.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-wide-vocabulary-2",
+    "query": "(hdjk|ckdlk|gklk|bbhk|bbgk)",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 1190,
+    "native_hits": 1190,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 2,
+    "sample": [
+     [
+      10924,
+      3.0,
+      2.5
+     ],
+     [
+      12234,
+      5.0,
+      3.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-wide-vocabulary-3",
+    "query": "(bbbk|cfhbk|bbgk|bbhk|dbcfk)",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 2996,
+    "native_hits": 2996,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      14555,
+      1.0,
+      0.7
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-wide-vocabulary-3",
+    "query": "(bbhk|ccbdk|bbgk|bbgk|bbck)",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 2336,
+    "native_hits": 2336,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 3,
+    "sample": [
+     [
+      13621,
+      3.25,
+      2.1666666666666665
+     ],
+     [
+      13694,
+      3.66666666666667,
+      2.2
+     ],
+     [
+      14480,
+      5.5,
+      3.6666666666666665
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-wide-vocabulary-3",
+    "query": "(bbbk|bggk|bbbk|bmbk|cgbkk)",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 2335,
+    "native_hits": 2335,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      14430,
+      2.25,
+      3.0
+     ]
+    ]
+   }
+  ],
+  "one-field-wide-vocabulary | prefix | first expansion": [
+   {
+    "graph": "p2-one-field-wide-vocabulary-1",
+    "query": "dd*",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 372,
+    "native_hits": 372,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 4,
+    "sample": [
+     [
+      1530,
+      10.0,
+      8.0
+     ],
+     [
+      10104,
+      12.0,
+      8.0
+     ],
+     [
+      10108,
+      9.0,
+      11.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-wide-vocabulary-1",
+    "query": "bc*",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 2065,
+    "native_hits": 2065,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 2,
+    "sample": [
+     [
+      14385,
+      5.0,
+      4.0
+     ],
+     [
+      14418,
+      5.0,
+      4.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-wide-vocabulary-1",
+    "query": "bc*",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 2065,
+    "native_hits": 2065,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 2,
+    "sample": [
+     [
+      14385,
+      5.0,
+      4.0
+     ],
+     [
+      14418,
+      5.0,
+      4.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-wide-vocabulary-2",
+    "query": "cb*",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 716,
+    "native_hits": 716,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 15,
+    "sample": [
+     [
+      60,
+      3.5,
+      5.0
+     ],
+     [
+      977,
+      7.0,
+      10.0
+     ],
+     [
+      1205,
+      10.0,
+      9.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-wide-vocabulary-2",
+    "query": "dd*",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 336,
+    "native_hits": 336,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 6,
+    "sample": [
+     [
+      1888,
+      10.0,
+      11.0
+     ],
+     [
+      8953,
+      12.0,
+      8.0
+     ],
+     [
+      9916,
+      10.0,
+      11.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-wide-vocabulary-2",
+    "query": "cb*",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 716,
+    "native_hits": 716,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 15,
+    "sample": [
+     [
+      60,
+      3.5,
+      5.0
+     ],
+     [
+      977,
+      7.0,
+      10.0
+     ],
+     [
+      1205,
+      10.0,
+      9.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-wide-vocabulary-3",
+    "query": "ck*",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 487,
+    "native_hits": 487,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 6,
+    "sample": [
+     [
+      622,
+      7.0,
+      12.0
+     ],
+     [
+      6953,
+      8.0,
+      10.0
+     ],
+     [
+      11628,
+      7.0,
+      8.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-wide-vocabulary-3",
+    "query": "dh*",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 287,
+    "native_hits": 287,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 3,
+    "sample": [
+     [
+      4229,
+      12.0,
+      8.0
+     ],
+     [
+      6175,
+      10.0,
+      8.0
+     ],
+     [
+      10501,
+      8.0,
+      10.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-wide-vocabulary-3",
+    "query": "dd*",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 358,
+    "native_hits": 358,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      10528,
+      12.0,
+      8.0
+     ]
+    ]
+   }
+  ],
+  "one-field-wide-vocabulary | prefix | all expansions": [
+   {
+    "graph": "p2-one-field-wide-vocabulary-1",
+    "query": "dd*",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 372,
+    "native_hits": 372,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 7,
+    "sample": [
+     [
+      234,
+      12.0,
+      20.0
+     ],
+     [
+      1530,
+      10.0,
+      4.5
+     ],
+     [
+      6568,
+      11.0,
+      19.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-wide-vocabulary-1",
+    "query": "bc*",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 2065,
+    "native_hits": 2065,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 337,
+    "sample": [
+     [
+      128,
+      4.0,
+      2.0
+     ],
+     [
+      258,
+      4.0,
+      2.6666666666666665
+     ],
+     [
+      299,
+      4.0,
+      8.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-wide-vocabulary-1",
+    "query": "bb*",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 4651,
+    "native_hits": 4651,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 2389,
+    "sample": [
+     [
+      3,
+      1.0,
+      4.0
+     ],
+     [
+      5,
+      1.0,
+      3.0
+     ],
+     [
+      7,
+      3.0,
+      6.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-wide-vocabulary-2",
+    "query": "cb*",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 716,
+    "native_hits": 716,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 47,
+    "sample": [
+     [
+      14,
+      7.0,
+      8.5
+     ],
+     [
+      60,
+      3.5,
+      4.25
+     ],
+     [
+      100,
+      11.0,
+      21.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-wide-vocabulary-2",
+    "query": "dd*",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 336,
+    "native_hits": 336,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 12,
+    "sample": [
+     [
+      19,
+      11.0,
+      21.0
+     ],
+     [
+      99,
+      10.0,
+      5.25
+     ],
+     [
+      1474,
+      8.0,
+      18.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-wide-vocabulary-2",
+    "query": "cb*",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 716,
+    "native_hits": 716,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 47,
+    "sample": [
+     [
+      14,
+      7.0,
+      8.5
+     ],
+     [
+      60,
+      3.5,
+      4.25
+     ],
+     [
+      100,
+      11.0,
+      21.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-wide-vocabulary-3",
+    "query": "bd*",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 1386,
+    "native_hits": 1386,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 150,
+    "sample": [
+     [
+      215,
+      5.0,
+      10.0
+     ],
+     [
+      412,
+      4.0,
+      2.25
+     ],
+     [
+      579,
+      4.0,
+      4.5
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-wide-vocabulary-3",
+    "query": "bd*",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 1386,
+    "native_hits": 1386,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 150,
+    "sample": [
+     [
+      215,
+      5.0,
+      10.0
+     ],
+     [
+      412,
+      4.0,
+      2.25
+     ],
+     [
+      579,
+      4.0,
+      4.5
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-wide-vocabulary-3",
+    "query": "bc*",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 2096,
+    "native_hits": 2096,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 355,
+    "sample": [
+     [
+      63,
+      1.33333333333333,
+      0.6666666666666666
+     ],
+     [
+      125,
+      4.0,
+      2.6666666666666665
+     ],
+     [
+      206,
+      4.0,
+      2.6666666666666665
+     ]
+    ]
+   }
+  ],
+  "one-field-wide-vocabulary | and-prefix | all expansions": [
+   {
+    "graph": "p2-one-field-wide-vocabulary-1",
+    "query": "(bbbk bb*)",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 2228,
+    "native_hits": 2228,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1603,
+    "sample": [
+     [
+      3,
+      2.0,
+      5.0
+     ],
+     [
+      5,
+      2.0,
+      7.0
+     ],
+     [
+      39,
+      2.0,
+      3.5
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-wide-vocabulary-1",
+    "query": "(cdjk bb*)",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 19,
+    "native_hits": 19,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 8,
+    "sample": [
+     [
+      2840,
+      4.0,
+      5.0
+     ],
+     [
+      4632,
+      8.0,
+      12.0
+     ],
+     [
+      5018,
+      9.0,
+      12.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-wide-vocabulary-1",
+    "query": "(djmk bc*)",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 8,
+    "native_hits": 8,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 3,
+    "sample": [
+     [
+      4814,
+      3.0,
+      4.0
+     ],
+     [
+      6344,
+      4.0,
+      5.333333333333333
+     ],
+     [
+      7125,
+      4.0,
+      20.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-wide-vocabulary-2",
+    "query": "(blgk bd*)",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 8,
+    "native_hits": 8,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 2,
+    "sample": [
+     [
+      592,
+      2.0,
+      5.5
+     ],
+     [
+      13591,
+      12.0,
+      17.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-wide-vocabulary-2",
+    "query": "(bcmk dc*)",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 17,
+    "native_hits": 17,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      9634,
+      14.0,
+      25.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-wide-vocabulary-2",
+    "query": "(bcbk bl*)",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 29,
+    "native_hits": 29,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 3,
+    "sample": [
+     [
+      10325,
+      11.0,
+      17.0
+     ],
+     [
+      12545,
+      1.66666666666667,
+      4.25
+     ],
+     [
+      13790,
+      5.0,
+      8.5
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-wide-vocabulary-3",
+    "query": "(bcck cd*)",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 31,
+    "native_hits": 31,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      1131,
+      1.3,
+      2.2
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-wide-vocabulary-3",
+    "query": "(bdck bg*)",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 24,
+    "native_hits": 24,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      14197,
+      5.0,
+      8.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-wide-vocabulary-3",
+    "query": "(bbdk cl*)",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 76,
+    "native_hits": 76,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 3,
+    "sample": [
+     [
+      1675,
+      6.0,
+      11.5
+     ],
+     [
+      3060,
+      8.0,
+      13.0
+     ],
+     [
+      9935,
+      12.0,
+      19.0
+     ]
+    ]
+   }
+  ],
+  "one-field-wide-vocabulary | and-prefix | first expansion": [
+   {
+    "graph": "p2-one-field-wide-vocabulary-1",
+    "query": "(bbbk dg*)",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 146,
+    "native_hits": 146,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 2,
+    "sample": [
+     [
+      9478,
+      9.0,
+      2.2
+     ],
+     [
+      11129,
+      0.9,
+      1.625
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-wide-vocabulary-1",
+    "query": "(bbgk ck*)",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 57,
+    "native_hits": 57,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 2,
+    "sample": [
+     [
+      11157,
+      10.0,
+      3.75
+     ],
+     [
+      12271,
+      0.6875,
+      2.5
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-wide-vocabulary-1",
+    "query": "(bghk cd*)",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 5,
+    "native_hits": 5,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      10094,
+      3.0,
+      6.5
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-wide-vocabulary-3",
+    "query": "(bcck cd*)",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 31,
+    "native_hits": 31,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      1131,
+      1.3,
+      0.8125
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-wide-vocabulary-3",
+    "query": "(bbdk cl*)",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 76,
+    "native_hits": 76,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      1675,
+      6.0,
+      3.75
+     ]
+    ]
+   },
+   {
+    "graph": "p2-one-field-wide-vocabulary-3",
+    "query": "(bbdk cg*)",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 110,
+    "native_hits": 110,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 4,
+    "sample": [
+     [
+      1663,
+      1.28571428571429,
+      9.0
+     ],
+     [
+      2883,
+      1.75,
+      2.25
+     ],
+     [
+      3016,
+      4.0,
+      4.5
+     ]
+    ]
+   }
+  ],
+  "one-field-wide-vocabulary | phrase-repeat | ": [
+   {
+    "graph": "p2-one-field-wide-vocabulary-1",
+    "query": "\"bbfk bbfk bbbk\"",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 117,
+    "native_hits": 0,
+    "only_reference": [
+     290,
+     467,
+     492,
+     594,
+     714
+    ],
+    "only_native": [],
+    "scores_differ_on": 0,
+    "sample": []
+   },
+   {
+    "graph": "p2-one-field-wide-vocabulary-1",
+    "query": "\"clfk clfk bbck\"",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 1,
+    "native_hits": 0,
+    "only_reference": [
+     7277
+    ],
+    "only_native": [],
+    "scores_differ_on": 0,
+    "sample": []
+   },
+   {
+    "graph": "p2-one-field-wide-vocabulary-1",
+    "query": "\"bbbk bbbk bbhk\"",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 83,
+    "native_hits": 6,
+    "only_reference": [
+     399,
+     713,
+     934,
+     1633,
+     1667
+    ],
+    "only_native": [],
+    "scores_differ_on": 0,
+    "sample": []
+   },
+   {
+    "graph": "p2-one-field-wide-vocabulary-2",
+    "query": "\"bdck bdck cdmk\"",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 1,
+    "native_hits": 0,
+    "only_reference": [
+     2624
+    ],
+    "only_native": [],
+    "scores_differ_on": 0,
+    "sample": []
+   },
+   {
+    "graph": "p2-one-field-wide-vocabulary-2",
+    "query": "\"bbck bbck bjgk\"",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 4,
+    "native_hits": 0,
+    "only_reference": [
+     5152,
+     9549,
+     11257,
+     11972
+    ],
+    "only_native": [],
+    "scores_differ_on": 0,
+    "sample": []
+   },
+   {
+    "graph": "p2-one-field-wide-vocabulary-2",
+    "query": "\"bbgk bbgk bcfk\"",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 11,
+    "native_hits": 0,
+    "only_reference": [
+     4106,
+     4107,
+     5784,
+     8052,
+     8194
+    ],
+    "only_native": [],
+    "scores_differ_on": 0,
+    "sample": []
+   },
+   {
+    "graph": "p2-one-field-wide-vocabulary-3",
+    "query": "\"bbck bbck dbmk\"",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 1,
+    "native_hits": 0,
+    "only_reference": [
+     7113
+    ],
+    "only_native": [],
+    "scores_differ_on": 0,
+    "sample": []
+   },
+   {
+    "graph": "p2-one-field-wide-vocabulary-3",
+    "query": "\"bbmk bbmk bbfk\"",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 14,
+    "native_hits": 0,
+    "only_reference": [
+     793,
+     1435,
+     3290,
+     3843,
+     4259
+    ],
+    "only_native": [],
+    "scores_differ_on": 0,
+    "sample": []
+   },
+   {
+    "graph": "p2-one-field-wide-vocabulary-3",
+    "query": "\"bbck bbck cmhk\"",
+    "weights": [
+     1.0
+    ],
+    "order": [
+     0
+    ],
+    "reference_hits": 4,
+    "native_hits": 0,
+    "only_reference": [
+     324,
+     1098,
+     9329,
+     14002
+    ],
+    "only_native": [],
+    "scores_differ_on": 0,
+    "sample": []
+   }
+  ],
+  "two-fields | or5 | ": [
+   {
+    "graph": "p2-two-fields-1",
+    "query": "(bbbk|bhkk|cgkk|bbbk|bbck)",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     1,
+     0
+    ],
+    "reference_hits": 2292,
+    "native_hits": 2292,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 23,
+    "sample": [
+     [
+      6930,
+      0.583333333333333,
+      0.7777777777777778
+     ],
+     [
+      6944,
+      0.270833333333333,
+      0.3611111111111111
+     ],
+     [
+      6956,
+      0.307692307692308,
+      0.25
+     ]
+    ]
+   },
+   {
+    "graph": "p2-two-fields-1",
+    "query": "(bhjk|bhck|bfck|bbgk|bbfk)",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     1,
+     0
+    ],
+    "reference_hits": 1456,
+    "native_hits": 1456,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7283,
+      4.16666666666667,
+      8.333333333333334
+     ]
+    ]
+   },
+   {
+    "graph": "p2-two-fields-1",
+    "query": "(bdfk|bbgk|bfmk|bbck|bbfk)",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     1,
+     0
+    ],
+    "reference_hits": 2087,
+    "native_hits": 2087,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7299,
+      0.272727272727273,
+      1.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-two-fields-2",
+    "query": "(bfhk|bfbk|bhbk|bbck|bbfk)",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     0,
+     1
+    ],
+    "reference_hits": 1833,
+    "native_hits": 1833,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      6949,
+      1.0,
+      0.875
+     ]
+    ]
+   },
+   {
+    "graph": "p2-two-fields-2",
+    "query": "(bbck|cgbk|bdmk|bbbk|bbdk)",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     0,
+     1
+    ],
+    "reference_hits": 2499,
+    "native_hits": 2499,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 7,
+    "sample": [
+     [
+      7183,
+      0.214285714285714,
+      0.3
+     ],
+     [
+      7214,
+      0.8,
+      1.3333333333333333
+     ],
+     [
+      7242,
+      0.666666666666667,
+      0.5333333333333333
+     ]
+    ]
+   },
+   {
+    "graph": "p2-two-fields-2",
+    "query": "(dgbk|bbbk|bbdk|bhck|bmmk)",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     0,
+     1
+    ],
+    "reference_hits": 2215,
+    "native_hits": 2215,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7242,
+      0.738095238095238,
+      1.2916666666666667
+     ]
+    ]
+   },
+   {
+    "graph": "p2-two-fields-3",
+    "query": "(bdbk|dclk|bchk|bbkk|bjlk)",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     1,
+     0
+    ],
+    "reference_hits": 872,
+    "native_hits": 872,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7293,
+      1.44444444444444,
+      1.238095238095238
+     ]
+    ]
+   },
+   {
+    "graph": "p2-two-fields-3",
+    "query": "(bbgk|ccjk|cmbk|bbck|bcbk)",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     1,
+     0
+    ],
+    "reference_hits": 1814,
+    "native_hits": 1814,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 2,
+    "sample": [
+     [
+      7062,
+      0.208333333333333,
+      0.35714285714285715
+     ],
+     [
+      7104,
+      3.0,
+      2.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-two-fields-3",
+    "query": "(chlk|bbbk|bbgk|bfkk|bbmk)",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     1,
+     0
+    ],
+    "reference_hits": 2227,
+    "native_hits": 2227,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 2,
+    "sample": [
+     [
+      7149,
+      3.85714285714286,
+      0.7714285714285715
+     ],
+     [
+      7275,
+      0.4375,
+      0.35
+     ]
+    ]
+   }
+  ],
+  "two-fields | prefix | all expansions": [
+   {
+    "graph": "p2-two-fields-1",
+    "query": "cg*",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     1,
+     0
+    ],
+    "reference_hits": 275,
+    "native_hits": 275,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 10,
+    "sample": [
+     [
+      1066,
+      1.5,
+      0.84375
+     ],
+     [
+      2015,
+      1.5,
+      1.6875
+     ],
+     [
+      2276,
+      2.33333333333333,
+      1.0833333333333333
+     ]
+    ]
+   },
+   {
+    "graph": "p2-two-fields-1",
+    "query": "bb*",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     1,
+     0
+    ],
+    "reference_hits": 2828,
+    "native_hits": 2828,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 2183,
+    "sample": [
+     [
+      3,
+      1.0,
+      0.875
+     ],
+     [
+      4,
+      1.0,
+      2.0833333333333335
+     ],
+     [
+      8,
+      0.166666666666667,
+      1.3333333333333333
+     ]
+    ]
+   },
+   {
+    "graph": "p2-two-fields-1",
+    "query": "cb*",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     1,
+     0
+    ],
+    "reference_hits": 372,
+    "native_hits": 372,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 29,
+    "sample": [
+     [
+      69,
+      2.0,
+      1.3333333333333333
+     ],
+     [
+      225,
+      6.0,
+      1.1428571428571428
+     ],
+     [
+      281,
+      4.5,
+      0.8571428571428571
+     ]
+    ]
+   },
+   {
+    "graph": "p2-two-fields-2",
+    "query": "df*",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     0,
+     1
+    ],
+    "reference_hits": 170,
+    "native_hits": 170,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 6,
+    "sample": [
+     [
+      119,
+      3.5,
+      0.537037037037037
+     ],
+     [
+      605,
+      7.0,
+      3.111111111111111
+     ],
+     [
+      1958,
+      3.5,
+      1.1666666666666667
+     ]
+    ]
+   },
+   {
+    "graph": "p2-two-fields-2",
+    "query": "cl*",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     0,
+     1
+    ],
+    "reference_hits": 238,
+    "native_hits": 238,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 6,
+    "sample": [
+     [
+      610,
+      7.0,
+      6.5
+     ],
+     [
+      1804,
+      2.0,
+      1.3333333333333333
+     ],
+     [
+      2198,
+      1.2,
+      0.6857142857142857
+     ]
+    ]
+   },
+   {
+    "graph": "p2-two-fields-2",
+    "query": "bb*",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     0,
+     1
+    ],
+    "reference_hits": 2833,
+    "native_hits": 2833,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 2162,
+    "sample": [
+     [
+      1,
+      1.0,
+      0.3333333333333333
+     ],
+     [
+      10,
+      1.0,
+      1.2666666666666666
+     ],
+     [
+      16,
+      1.0,
+      0.25
+     ]
+    ]
+   },
+   {
+    "graph": "p2-two-fields-3",
+    "query": "bb*",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     1,
+     0
+    ],
+    "reference_hits": 2843,
+    "native_hits": 2843,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 2212,
+    "sample": [
+     [
+      2,
+      1.0,
+      1.25
+     ],
+     [
+      8,
+      1.0,
+      0.296875
+     ],
+     [
+      10,
+      1.0,
+      0.9047619047619048
+     ]
+    ]
+   },
+   {
+    "graph": "p2-two-fields-3",
+    "query": "bb*",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     1,
+     0
+    ],
+    "reference_hits": 2843,
+    "native_hits": 2843,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 2212,
+    "sample": [
+     [
+      2,
+      1.0,
+      1.25
+     ],
+     [
+      8,
+      1.0,
+      0.296875
+     ],
+     [
+      10,
+      1.0,
+      0.9047619047619048
+     ]
+    ]
+   },
+   {
+    "graph": "p2-two-fields-3",
+    "query": "bb*",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     1,
+     0
+    ],
+    "reference_hits": 2843,
+    "native_hits": 2843,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 2212,
+    "sample": [
+     [
+      2,
+      1.0,
+      1.25
+     ],
+     [
+      8,
+      1.0,
+      0.296875
+     ],
+     [
+      10,
+      1.0,
+      0.9047619047619048
+     ]
+    ]
+   }
+  ],
+  "two-fields | prefix | first expansion": [
+   {
+    "graph": "p2-two-fields-1",
+    "query": "cb*",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     1,
+     0
+    ],
+    "reference_hits": 372,
+    "native_hits": 372,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7079,
+      6.0,
+      1.6666666666666667
+     ]
+    ]
+   },
+   {
+    "graph": "p2-two-fields-1",
+    "query": "bf*",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     1,
+     0
+    ],
+    "reference_hits": 962,
+    "native_hits": 962,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7324,
+      5.0,
+      4.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-two-fields-1",
+    "query": "bd*",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     1,
+     0
+    ],
+    "reference_hits": 1249,
+    "native_hits": 1249,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7154,
+      4.0,
+      1.3333333333333333
+     ]
+    ]
+   },
+   {
+    "graph": "p2-two-fields-2",
+    "query": "bd*",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     0,
+     1
+    ],
+    "reference_hits": 1171,
+    "native_hits": 1171,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7321,
+      3.0,
+      1.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-two-fields-2",
+    "query": "bd*",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     0,
+     1
+    ],
+    "reference_hits": 1171,
+    "native_hits": 1171,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7321,
+      3.0,
+      1.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-two-fields-2",
+    "query": "bd*",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     0,
+     1
+    ],
+    "reference_hits": 1171,
+    "native_hits": 1171,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7321,
+      3.0,
+      1.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-two-fields-3",
+    "query": "bd*",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     1,
+     0
+    ],
+    "reference_hits": 1222,
+    "native_hits": 1222,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 3,
+    "sample": [
+     [
+      7290,
+      1.33333333333333,
+      4.0
+     ],
+     [
+      7295,
+      2.4,
+      0.8
+     ],
+     [
+      7302,
+      3.0,
+      1.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-two-fields-3",
+    "query": "bd*",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     1,
+     0
+    ],
+    "reference_hits": 1222,
+    "native_hits": 1222,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 3,
+    "sample": [
+     [
+      7290,
+      1.33333333333333,
+      4.0
+     ],
+     [
+      7295,
+      2.4,
+      0.8
+     ],
+     [
+      7302,
+      3.0,
+      1.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-two-fields-3",
+    "query": "cf*",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     1,
+     0
+    ],
+    "reference_hits": 319,
+    "native_hits": 319,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7293,
+      5.0,
+      6.0
+     ]
+    ]
+   }
+  ],
+  "two-fields | and-prefix | first expansion": [
+   {
+    "graph": "p2-two-fields-1",
+    "query": "(bbbk bj*)",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     1,
+     0
+    ],
+    "reference_hits": 359,
+    "native_hits": 359,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7283,
+      0.592592592592593,
+      1.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-two-fields-1",
+    "query": "(bbbk bd*)",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     1,
+     0
+    ],
+    "reference_hits": 799,
+    "native_hits": 799,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7154,
+      2.5,
+      0.23333333333333334
+     ]
+    ]
+   },
+   {
+    "graph": "p2-two-fields-2",
+    "query": "(bbbk cc*)",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     0,
+     1
+    ],
+    "reference_hits": 226,
+    "native_hits": 226,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      6873,
+      0.666666666666667,
+      0.8333333333333334
+     ]
+    ]
+   },
+   {
+    "graph": "p2-two-fields-3",
+    "query": "(bbbk cc*)",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     1,
+     0
+    ],
+    "reference_hits": 223,
+    "native_hits": 223,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7275,
+      0.1875,
+      0.17307692307692307
+     ]
+    ]
+   }
+  ],
+  "two-fields | and-prefix | all expansions": [
+   {
+    "graph": "p2-two-fields-1",
+    "query": "(bbbk bj*)",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     1,
+     0
+    ],
+    "reference_hits": 359,
+    "native_hits": 359,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 43,
+    "sample": [
+     [
+      56,
+      0.666666666666667,
+      1.0833333333333333
+     ],
+     [
+      118,
+      1.58333333333333,
+      4.25
+     ],
+     [
+      397,
+      0.261904761904762,
+      0.4444444444444444
+     ]
+    ]
+   },
+   {
+    "graph": "p2-two-fields-1",
+    "query": "(bbck bh*)",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     1,
+     0
+    ],
+    "reference_hits": 325,
+    "native_hits": 325,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 36,
+    "sample": [
+     [
+      473,
+      1.0,
+      3.5
+     ],
+     [
+      530,
+      0.366666666666667,
+      2.6666666666666665
+     ],
+     [
+      594,
+      0.533333333333333,
+      3.8333333333333335
+     ]
+    ]
+   },
+   {
+    "graph": "p2-two-fields-1",
+    "query": "(bdkk bb*)",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     1,
+     0
+    ],
+    "reference_hits": 116,
+    "native_hits": 116,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 99,
+    "sample": [
+     [
+      62,
+      0.392857142857143,
+      4.0
+     ],
+     [
+      79,
+      2.5,
+      7.75
+     ],
+     [
+      190,
+      0.619047619047619,
+      1.1333333333333333
+     ]
+    ]
+   },
+   {
+    "graph": "p2-two-fields-2",
+    "query": "(bgbk cc*)",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     0,
+     1
+    ],
+    "reference_hits": 15,
+    "native_hits": 15,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      6410,
+      7.5,
+      9.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-two-fields-2",
+    "query": "(bglk bb*)",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     0,
+     1
+    ],
+    "reference_hits": 67,
+    "native_hits": 67,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 54,
+    "sample": [
+     [
+      104,
+      0.259259259259259,
+      2.4444444444444446
+     ],
+     [
+      273,
+      2.125,
+      8.25
+     ],
+     [
+      568,
+      3.5,
+      4.5
+     ]
+    ]
+   },
+   {
+    "graph": "p2-two-fields-2",
+    "query": "(bcbk cb*)",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     0,
+     1
+    ],
+    "reference_hits": 38,
+    "native_hits": 38,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 2,
+    "sample": [
+     [
+      3841,
+      1.5,
+      5.0
+     ],
+     [
+      4230,
+      0.4375,
+      3.25
+     ]
+    ]
+   },
+   {
+    "graph": "p2-two-fields-3",
+    "query": "(bfdk bc*)",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     1,
+     0
+    ],
+    "reference_hits": 88,
+    "native_hits": 88,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 36,
+    "sample": [
+     [
+      361,
+      1.66666666666667,
+      4.0
+     ],
+     [
+      736,
+      7.0,
+      8.0
+     ],
+     [
+      802,
+      0.30952380952381,
+      0.5238095238095238
+     ]
+    ]
+   },
+   {
+    "graph": "p2-two-fields-3",
+    "query": "(bbgk bk*)",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     1,
+     0
+    ],
+    "reference_hits": 111,
+    "native_hits": 111,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 9,
+    "sample": [
+     [
+      1111,
+      0.481481481481481,
+      0.6666666666666666
+     ],
+     [
+      1284,
+      0.458333333333333,
+      0.6666666666666666
+     ],
+     [
+      1979,
+      0.314814814814815,
+      0.8888888888888888
+     ]
+    ]
+   },
+   {
+    "graph": "p2-two-fields-3",
+    "query": "(bbgk bb*)",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     1,
+     0
+    ],
+    "reference_hits": 661,
+    "native_hits": 661,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 632,
+    "sample": [
+     [
+      2,
+      0.75,
+      7.0
+     ],
+     [
+      10,
+      0.277777777777778,
+      7.0
+     ],
+     [
+      21,
+      0.333333333333333,
+      4.666666666666667
+     ]
+    ]
+   }
+  ],
+  "two-fields | phrase-repeat | ": [
+   {
+    "graph": "p2-two-fields-1",
+    "query": "\"bbmk bbmk bdck\"",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     1,
+     0
+    ],
+    "reference_hits": 1,
+    "native_hits": 0,
+    "only_reference": [
+     7212
+    ],
+    "only_native": [],
+    "scores_differ_on": 0,
+    "sample": []
+   },
+   {
+    "graph": "p2-two-fields-1",
+    "query": "\"bbbk bbbk bglk\"",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     1,
+     0
+    ],
+    "reference_hits": 21,
+    "native_hits": 0,
+    "only_reference": [
+     621,
+     1224,
+     1470,
+     2149,
+     2755
+    ],
+    "only_native": [],
+    "scores_differ_on": 0,
+    "sample": []
+   },
+   {
+    "graph": "p2-two-fields-1",
+    "query": "\"bbbk bbbk cgjk\"",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     1,
+     0
+    ],
+    "reference_hits": 6,
+    "native_hits": 0,
+    "only_reference": [
+     2914,
+     4141,
+     5948,
+     6829,
+     7014
+    ],
+    "only_native": [],
+    "scores_differ_on": 0,
+    "sample": []
+   },
+   {
+    "graph": "p2-two-fields-2",
+    "query": "\"bhmk bhmk bcjk\"",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     0,
+     1
+    ],
+    "reference_hits": 1,
+    "native_hits": 0,
+    "only_reference": [
+     3996
+    ],
+    "only_native": [],
+    "scores_differ_on": 0,
+    "sample": []
+   },
+   {
+    "graph": "p2-two-fields-2",
+    "query": "\"cbfk cbfk bbhk\"",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     0,
+     1
+    ],
+    "reference_hits": 1,
+    "native_hits": 0,
+    "only_reference": [
+     4955
+    ],
+    "only_native": [],
+    "scores_differ_on": 0,
+    "sample": []
+   },
+   {
+    "graph": "p2-two-fields-2",
+    "query": "\"bbbk bbbk bbck\"",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     0,
+     1
+    ],
+    "reference_hits": 284,
+    "native_hits": 21,
+    "only_reference": [
+     19,
+     29,
+     66,
+     82,
+     90
+    ],
+    "only_native": [],
+    "scores_differ_on": 0,
+    "sample": []
+   },
+   {
+    "graph": "p2-two-fields-3",
+    "query": "\"bbgk bbgk bbdk\"",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     1,
+     0
+    ],
+    "reference_hits": 70,
+    "native_hits": 0,
+    "only_reference": [
+     32,
+     139,
+     174,
+     201,
+     330
+    ],
+    "only_native": [],
+    "scores_differ_on": 0,
+    "sample": []
+   },
+   {
+    "graph": "p2-two-fields-3",
+    "query": "\"bdfk bdfk bdhk\"",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     1,
+     0
+    ],
+    "reference_hits": 1,
+    "native_hits": 0,
+    "only_reference": [
+     1616
+    ],
+    "only_native": [],
+    "scores_differ_on": 0,
+    "sample": []
+   },
+   {
+    "graph": "p2-two-fields-3",
+    "query": "\"bbbk bbbk bbfk\"",
+    "weights": [
+     1.0,
+     3.0
+    ],
+    "order": [
+     1,
+     0
+    ],
+    "reference_hits": 159,
+    "native_hits": 4,
+    "only_reference": [
+     8,
+     13,
+     161,
+     172,
+     207
+    ],
+    "only_native": [],
+    "scores_differ_on": 0,
+    "sample": []
+   }
+  ],
+  "three-fields | or5 | ": [
+   {
+    "graph": "p2-three-fields-1",
+    "query": "(cjfk|bbjk|bghk|bbck|bbck)",
+    "weights": [
+     2.5,
+     1.0,
+     0.5
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 1690,
+    "native_hits": 1690,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 4,
+    "sample": [
+     [
+      7087,
+      0.5,
+      0.625
+     ],
+     [
+      7098,
+      0.3,
+      0.39999999999999997
+     ],
+     [
+      7135,
+      0.333333333333333,
+      0.4444444444444444
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-1",
+    "query": "(bchk|dmgk|bkfk|bbbk|bcck)",
+    "weights": [
+     2.5,
+     1.0,
+     0.5
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 2201,
+    "native_hits": 2201,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      6874,
+      0.35,
+      0.4375
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-1",
+    "query": "(cggk|bbfk|bhdk|bbbk|ccbk)",
+    "weights": [
+     2.5,
+     1.0,
+     0.5
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 2315,
+    "native_hits": 2315,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7168,
+      0.342857142857143,
+      0.39999999999999997
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-2",
+    "query": "(bbbk|bbdk|blbk|bbfk|bbgk)",
+    "weights": [
+     2.5,
+     1.0,
+     0.5
+    ],
+    "order": [
+     1,
+     2,
+     0
+    ],
+    "reference_hits": 2613,
+    "native_hits": 2613,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7403,
+      0.428571428571429,
+      0.3333333333333333
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-2",
+    "query": "(bdkk|cjgk|bbbk|bbbk|bbgk)",
+    "weights": [
+     2.5,
+     1.0,
+     0.5
+    ],
+    "order": [
+     1,
+     2,
+     0
+    ],
+    "reference_hits": 2219,
+    "native_hits": 2219,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 3,
+    "sample": [
+     [
+      7290,
+      1.6,
+      0.8
+     ],
+     [
+      7369,
+      0.8,
+      1.0
+     ],
+     [
+      7393,
+      0.2,
+      0.2727272727272727
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-2",
+    "query": "(dgmk|bbjk|bbbk|bdbk|djkk)",
+    "weights": [
+     2.5,
+     1.0,
+     0.5
+    ],
+    "order": [
+     1,
+     2,
+     0
+    ],
+    "reference_hits": 2191,
+    "native_hits": 2191,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7259,
+      3.33333333333333,
+      1.6666666666666667
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-3",
+    "query": "(bbjk|bfbk|bcdk|bbjk|bbhk)",
+    "weights": [
+     2.5,
+     1.0,
+     0.5
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 1309,
+    "native_hits": 1309,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 3,
+    "sample": [
+     [
+      7302,
+      2.25,
+      4.5
+     ],
+     [
+      7310,
+      1.0,
+      1.3333333333333333
+     ],
+     [
+      7322,
+      0.428571428571429,
+      0.6
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-3",
+    "query": "(bbjk|bcfk|bbck|bbgk|bddk)",
+    "weights": [
+     2.5,
+     1.0,
+     0.5
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 2156,
+    "native_hits": 2156,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 2,
+    "sample": [
+     [
+      7302,
+      0.666666666666667,
+      0.8
+     ],
+     [
+      7322,
+      1.5,
+      3.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-3",
+    "query": "(bfmk|bbbk|bbck|bklk|bbck)",
+    "weights": [
+     2.5,
+     1.0,
+     0.5
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 2426,
+    "native_hits": 2426,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 2,
+    "sample": [
+     [
+      7286,
+      0.571428571428571,
+      0.8
+     ],
+     [
+      7305,
+      0.6,
+      0.75
+     ]
+    ]
+   }
+  ],
+  "three-fields | prefix | first expansion": [
+   {
+    "graph": "p2-three-fields-1",
+    "query": "cf*",
+    "weights": [
+     2.5,
+     1.0,
+     0.5
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 334,
+    "native_hits": 334,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      6845,
+      3.0,
+      6.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-1",
+    "query": "bb*",
+    "weights": [
+     2.5,
+     1.0,
+     0.5
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 2900,
+    "native_hits": 2900,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7204,
+      2.0,
+      0.5
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-1",
+    "query": "bb*",
+    "weights": [
+     2.5,
+     1.0,
+     0.5
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 2900,
+    "native_hits": 2900,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7204,
+      2.0,
+      0.5
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-2",
+    "query": "bl*",
+    "weights": [
+     2.5,
+     1.0,
+     0.5
+    ],
+    "order": [
+     1,
+     2,
+     0
+    ],
+    "reference_hits": 519,
+    "native_hits": 519,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7217,
+      2.5,
+      5.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-2",
+    "query": "dh*",
+    "weights": [
+     2.5,
+     1.0,
+     0.5
+    ],
+    "order": [
+     1,
+     2,
+     0
+    ],
+    "reference_hits": 175,
+    "native_hits": 175,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      6747,
+      2.0,
+      4.666666666666667
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-2",
+    "query": "bl*",
+    "weights": [
+     2.5,
+     1.0,
+     0.5
+    ],
+    "order": [
+     1,
+     2,
+     0
+    ],
+    "reference_hits": 519,
+    "native_hits": 519,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7217,
+      2.5,
+      5.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-3",
+    "query": "bj*",
+    "weights": [
+     2.5,
+     1.0,
+     0.5
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 649,
+    "native_hits": 649,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7321,
+      5.0,
+      2.5
+     ]
+    ]
+   }
+  ],
+  "three-fields | prefix | all expansions": [
+   {
+    "graph": "p2-three-fields-1",
+    "query": "cf*",
+    "weights": [
+     2.5,
+     1.0,
+     0.5
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 334,
+    "native_hits": 334,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 17,
+    "sample": [
+     [
+      17,
+      3.0,
+      0.75
+     ],
+     [
+      109,
+      2.0,
+      1.2
+     ],
+     [
+      266,
+      6.0,
+      2.25
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-1",
+    "query": "bj*",
+    "weights": [
+     2.5,
+     1.0,
+     0.5
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 640,
+    "native_hits": 640,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 54,
+    "sample": [
+     [
+      89,
+      1.66666666666667,
+      1.1111111111111112
+     ],
+     [
+      106,
+      1.33333333333333,
+      3.0
+     ],
+     [
+      422,
+      2.5,
+      5.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-1",
+    "query": "cm*",
+    "weights": [
+     2.5,
+     1.0,
+     0.5
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 225,
+    "native_hits": 225,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 6,
+    "sample": [
+     [
+      2692,
+      3.5,
+      2.625
+     ],
+     [
+      3874,
+      1.2,
+      0.7999999999999999
+     ],
+     [
+      4423,
+      3.0,
+      1.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-2",
+    "query": "bl*",
+    "weights": [
+     2.5,
+     1.0,
+     0.5
+    ],
+    "order": [
+     1,
+     2,
+     0
+    ],
+    "reference_hits": 519,
+    "native_hits": 519,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 44,
+    "sample": [
+     [
+      136,
+      2.5,
+      1.0
+     ],
+     [
+      281,
+      3.33333333333333,
+      0.625
+     ],
+     [
+      567,
+      5.0,
+      1.25
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-2",
+    "query": "dh*",
+    "weights": [
+     2.5,
+     1.0,
+     0.5
+    ],
+    "order": [
+     1,
+     2,
+     0
+    ],
+    "reference_hits": 175,
+    "native_hits": 175,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 4,
+    "sample": [
+     [
+      1747,
+      2.33333333333333,
+      4.666666666666667
+     ],
+     [
+      3026,
+      2.33333333333333,
+      1.1666666666666667
+     ],
+     [
+      5100,
+      3.5,
+      0.9285714285714286
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-2",
+    "query": "bl*",
+    "weights": [
+     2.5,
+     1.0,
+     0.5
+    ],
+    "order": [
+     1,
+     2,
+     0
+    ],
+    "reference_hits": 519,
+    "native_hits": 519,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 44,
+    "sample": [
+     [
+      136,
+      2.5,
+      1.0
+     ],
+     [
+      281,
+      3.33333333333333,
+      0.625
+     ],
+     [
+      567,
+      5.0,
+      1.25
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-3",
+    "query": "bg*",
+    "weights": [
+     2.5,
+     1.0,
+     0.5
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 895,
+    "native_hits": 895,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 131,
+    "sample": [
+     [
+      57,
+      2.66666666666667,
+      5.333333333333333
+     ],
+     [
+      67,
+      2.66666666666667,
+      0.7619047619047619
+     ],
+     [
+      76,
+      2.0,
+      4.5
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-3",
+    "query": "bc*",
+    "weights": [
+     2.5,
+     1.0,
+     0.5
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 1874,
+    "native_hits": 1874,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 657,
+    "sample": [
+     [
+      15,
+      1.5,
+      3.0
+     ],
+     [
+      37,
+      1.0,
+      0.3333333333333333
+     ],
+     [
+      38,
+      1.5,
+      0.75
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-3",
+    "query": "bb*",
+    "weights": [
+     2.5,
+     1.0,
+     0.5
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 2890,
+    "native_hits": 2890,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 2287,
+    "sample": [
+     [
+      2,
+      1.0,
+      0.34615384615384615
+     ],
+     [
+      3,
+      1.0,
+      5.0
+     ],
+     [
+      5,
+      0.5,
+      1.0
+     ]
+    ]
+   }
+  ],
+  "three-fields | and-prefix | all expansions": [
+   {
+    "graph": "p2-three-fields-1",
+    "query": "(bhdk bd*)",
+    "weights": [
+     2.5,
+     1.0,
+     0.5
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 35,
+    "native_hits": 35,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 10,
+    "sample": [
+     [
+      2302,
+      1.0,
+      1.8
+     ],
+     [
+      2545,
+      4.0,
+      6.0
+     ],
+     [
+      2776,
+      1.33333333333333,
+      10.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-1",
+    "query": "(bbhk dc*)",
+    "weights": [
+     2.5,
+     1.0,
+     0.5
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 40,
+    "native_hits": 40,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 2,
+    "sample": [
+     [
+      1756,
+      4.5,
+      11.5
+     ],
+     [
+      5400,
+      8.0,
+      15.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-1",
+    "query": "(cmjk bc*)",
+    "weights": [
+     2.5,
+     1.0,
+     0.5
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 21,
+    "native_hits": 21,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 6,
+    "sample": [
+     [
+      2176,
+      0.375,
+      2.0
+     ],
+     [
+      2799,
+      2.25,
+      3.75
+     ],
+     [
+      4560,
+      1.25,
+      1.5
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-2",
+    "query": "(bbhk bj*)",
+    "weights": [
+     2.5,
+     1.0,
+     0.5
+    ],
+    "order": [
+     1,
+     2,
+     0
+    ],
+    "reference_hits": 154,
+    "native_hits": 154,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 10,
+    "sample": [
+     [
+      244,
+      1.75,
+      6.0
+     ],
+     [
+      632,
+      1.16666666666667,
+      9.5
+     ],
+     [
+      2102,
+      0.75,
+      3.1666666666666665
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-2",
+    "query": "(cfgk bb*)",
+    "weights": [
+     2.5,
+     1.0,
+     0.5
+    ],
+    "order": [
+     1,
+     2,
+     0
+    ],
+    "reference_hits": 26,
+    "native_hits": 26,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 23,
+    "sample": [
+     [
+      173,
+      0.8,
+      7.5
+     ],
+     [
+      327,
+      1.0,
+      1.5555555555555556
+     ],
+     [
+      786,
+      3.4,
+      3.6
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-2",
+    "query": "(bbgk bb*)",
+    "weights": [
+     2.5,
+     1.0,
+     0.5
+    ],
+    "order": [
+     1,
+     2,
+     0
+    ],
+    "reference_hits": 764,
+    "native_hits": 764,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 747,
+    "sample": [
+     [
+      4,
+      0.5,
+      5.0
+     ],
+     [
+      12,
+      1.8,
+      3.2
+     ],
+     [
+      28,
+      2.66666666666667,
+      5.166666666666667
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-3",
+    "query": "(cdhk bd*)",
+    "weights": [
+     2.5,
+     1.0,
+     0.5
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 18,
+    "native_hits": 18,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 6,
+    "sample": [
+     [
+      855,
+      0.5,
+      1.75
+     ],
+     [
+      2158,
+      3.33333333333333,
+      10.666666666666666
+     ],
+     [
+      2980,
+      1.5,
+      6.5
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-3",
+    "query": "(bdhk bb*)",
+    "weights": [
+     2.5,
+     1.0,
+     0.5
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 148,
+    "native_hits": 148,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 130,
+    "sample": [
+     [
+      9,
+      0.333333333333333,
+      8.666666666666666
+     ],
+     [
+      94,
+      5.0,
+      7.0
+     ],
+     [
+      162,
+      1.66666666666667,
+      8.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-3",
+    "query": "(bckk bc*)",
+    "weights": [
+     2.5,
+     1.0,
+     0.5
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 244,
+    "native_hits": 244,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 139,
+    "sample": [
+     [
+      72,
+      0.75,
+      10.5
+     ],
+     [
+      95,
+      2.25,
+      6.0
+     ],
+     [
+      164,
+      2.0,
+      6.0
+     ]
+    ]
+   }
+  ],
+  "three-fields | and-prefix | first expansion": [
+   {
+    "graph": "p2-three-fields-1",
+    "query": "(bbfk bb*)",
+    "weights": [
+     2.5,
+     1.0,
+     0.5
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 918,
+    "native_hits": 918,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7204,
+      4.0,
+      1.25
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-2",
+    "query": "(bbjk bb*)",
+    "weights": [
+     2.5,
+     1.0,
+     0.5
+    ],
+    "order": [
+     1,
+     2,
+     0
+    ],
+    "reference_hits": 612,
+    "native_hits": 612,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7406,
+      2.0,
+      0.6666666666666666
+     ]
+    ]
+   }
+  ],
+  "three-fields | phrase-repeat | ": [
+   {
+    "graph": "p2-three-fields-1",
+    "query": "\"bbck bbck bbbk\"",
+    "weights": [
+     2.5,
+     1.0,
+     0.5
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 296,
+    "native_hits": 9,
+    "only_reference": [
+     6,
+     33,
+     45,
+     63,
+     92
+    ],
+    "only_native": [],
+    "scores_differ_on": 0,
+    "sample": []
+   },
+   {
+    "graph": "p2-three-fields-1",
+    "query": "\"bdjk bdjk cdbk\"",
+    "weights": [
+     2.5,
+     1.0,
+     0.5
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 2,
+    "native_hits": 0,
+    "only_reference": [
+     4020,
+     4586
+    ],
+    "only_native": [],
+    "scores_differ_on": 0,
+    "sample": []
+   },
+   {
+    "graph": "p2-three-fields-1",
+    "query": "\"bbbk bbbk dfdk\"",
+    "weights": [
+     2.5,
+     1.0,
+     0.5
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 4,
+    "native_hits": 0,
+    "only_reference": [
+     60,
+     2039,
+     4700,
+     7165
+    ],
+    "only_native": [],
+    "scores_differ_on": 0,
+    "sample": []
+   },
+   {
+    "graph": "p2-three-fields-2",
+    "query": "\"bhhk bhhk bdfk\"",
+    "weights": [
+     2.5,
+     1.0,
+     0.5
+    ],
+    "order": [
+     1,
+     2,
+     0
+    ],
+    "reference_hits": 1,
+    "native_hits": 0,
+    "only_reference": [
+     5876
+    ],
+    "only_native": [],
+    "scores_differ_on": 0,
+    "sample": []
+   },
+   {
+    "graph": "p2-three-fields-2",
+    "query": "\"bdjk bdjk bbfk\"",
+    "weights": [
+     2.5,
+     1.0,
+     0.5
+    ],
+    "order": [
+     1,
+     2,
+     0
+    ],
+    "reference_hits": 9,
+    "native_hits": 0,
+    "only_reference": [
+     26,
+     1608,
+     2275,
+     2539,
+     3620
+    ],
+    "only_native": [],
+    "scores_differ_on": 0,
+    "sample": []
+   },
+   {
+    "graph": "p2-three-fields-2",
+    "query": "\"bbbk bbbk bbdk\"",
+    "weights": [
+     2.5,
+     1.0,
+     0.5
+    ],
+    "order": [
+     1,
+     2,
+     0
+    ],
+    "reference_hits": 209,
+    "native_hits": 8,
+    "only_reference": [
+     98,
+     275,
+     278,
+     283,
+     326
+    ],
+    "only_native": [],
+    "scores_differ_on": 0,
+    "sample": []
+   },
+   {
+    "graph": "p2-three-fields-3",
+    "query": "\"ckmk ckmk bbbk\"",
+    "weights": [
+     2.5,
+     1.0,
+     0.5
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 4,
+    "native_hits": 0,
+    "only_reference": [
+     34,
+     1540,
+     1845,
+     4306
+    ],
+    "only_native": [],
+    "scores_differ_on": 0,
+    "sample": []
+   },
+   {
+    "graph": "p2-three-fields-3",
+    "query": "\"bdfk bdfk bbbk\"",
+    "weights": [
+     2.5,
+     1.0,
+     0.5
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 38,
+    "native_hits": 0,
+    "only_reference": [
+     37,
+     668,
+     758,
+     1001,
+     1036
+    ],
+    "only_native": [],
+    "scores_differ_on": 0,
+    "sample": []
+   },
+   {
+    "graph": "p2-three-fields-3",
+    "query": "\"bbdk bbdk bbbk\"",
+    "weights": [
+     2.5,
+     1.0,
+     0.5
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 242,
+    "native_hits": 9,
+    "only_reference": [
+     63,
+     73,
+     117,
+     210,
+     221
+    ],
+    "only_native": [],
+    "scores_differ_on": 0,
+    "sample": []
+   }
+  ],
+  "three-fields-equal | or5 | ": [
+   {
+    "graph": "p2-three-fields-equal-1",
+    "query": "(bkck|bbgk|bdgk|bbck|bbck)",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 2026,
+    "native_hits": 2026,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 2,
+    "sample": [
+     [
+      7158,
+      0.75,
+      1.0
+     ],
+     [
+      7164,
+      0.121212121212121,
+      0.16666666666666666
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-equal-1",
+    "query": "(bblk|bgkk|bbdk|bbbk|bclk)",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 2608,
+    "native_hits": 2608,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7202,
+      0.75,
+      1.125
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-equal-1",
+    "query": "(bbgk|bbck|bbck|bbdk|bbmk)",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 2467,
+    "native_hits": 2467,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7195,
+      1.75,
+      3.5
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-equal-2",
+    "query": "(bbbk|bbck|bfmk|bbdk|bbfk)",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     2,
+     0,
+     1
+    ],
+    "reference_hits": 2817,
+    "native_hits": 2817,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7403,
+      0.888888888888889,
+      0.6666666666666666
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-equal-2",
+    "query": "(bchk|bkdk|bbbk|bbbk|bbdk)",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     2,
+     0,
+     1
+    ],
+    "reference_hits": 2566,
+    "native_hits": 2566,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 9,
+    "sample": [
+     [
+      7089,
+      0.285714285714286,
+      0.4
+     ],
+     [
+      7122,
+      0.555555555555556,
+      3.3333333333333335
+     ],
+     [
+      7247,
+      0.476190476190476,
+      1.6666666666666667
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-equal-2",
+    "query": "(bbdk|bkdk|cbfk|bfck|bbbk)",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     2,
+     0,
+     1
+    ],
+    "reference_hits": 2539,
+    "native_hits": 2539,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 5,
+    "sample": [
+     [
+      7022,
+      1.33333333333333,
+      2.0
+     ],
+     [
+      7107,
+      1.0,
+      1.4
+     ],
+     [
+      7182,
+      1.75,
+      0.875
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-equal-3",
+    "query": "(bbgk|bblk|bbck|bbfk|bcfk)",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     1,
+     0,
+     2
+    ],
+    "reference_hits": 2429,
+    "native_hits": 2429,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 2,
+    "sample": [
+     [
+      7317,
+      0.75,
+      0.5
+     ],
+     [
+      7322,
+      2.0,
+      4.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-equal-3",
+    "query": "(bcgk|bbck|bbbk|bfmk|bbdk)",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     1,
+     0,
+     2
+    ],
+    "reference_hits": 2742,
+    "native_hits": 2742,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7318,
+      2.5,
+      0.625
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-equal-3",
+    "query": "(bblk|bcbk|bbdk|bcmk|bbdk)",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     1,
+     0,
+     2
+    ],
+    "reference_hits": 1855,
+    "native_hits": 1855,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7319,
+      0.0888888888888889,
+      0.1142857142857143
+     ]
+    ]
+   }
+  ],
+  "three-fields-equal | prefix | all expansions": [
+   {
+    "graph": "p2-three-fields-equal-1",
+    "query": "bf*",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 1206,
+    "native_hits": 1206,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 213,
+    "sample": [
+     [
+      17,
+      1.33333333333333,
+      0.26666666666666666
+     ],
+     [
+      89,
+      2.0,
+      1.3333333333333333
+     ],
+     [
+      106,
+      2.0,
+      4.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-equal-1",
+    "query": "bl*",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 585,
+    "native_hits": 585,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 56,
+    "sample": [
+     [
+      180,
+      2.5,
+      0.7142857142857143
+     ],
+     [
+      273,
+      2.5,
+      0.625
+     ],
+     [
+      390,
+      2.5,
+      0.625
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-equal-1",
+    "query": "bb*",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 2942,
+    "native_hits": 2942,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 2416,
+    "sample": [
+     [
+      1,
+      1.0,
+      0.5
+     ],
+     [
+      3,
+      1.0,
+      0.5833333333333334
+     ],
+     [
+      6,
+      1.0,
+      0.4666666666666667
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-equal-2",
+    "query": "bg*",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     2,
+     0,
+     1
+    ],
+    "reference_hits": 978,
+    "native_hits": 978,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 164,
+    "sample": [
+     [
+      58,
+      4.0,
+      2.6666666666666665
+     ],
+     [
+      98,
+      4.0,
+      1.6
+     ],
+     [
+      103,
+      1.33333333333333,
+      0.38095238095238093
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-equal-2",
+    "query": "cb*",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     2,
+     0,
+     1
+    ],
+    "reference_hits": 471,
+    "native_hits": 471,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 24,
+    "sample": [
+     [
+      78,
+      5.0,
+      3.3333333333333335
+     ],
+     [
+      1130,
+      2.5,
+      2.6666666666666665
+     ],
+     [
+      1233,
+      5.0,
+      10.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-equal-2",
+    "query": "bg*",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     2,
+     0,
+     1
+    ],
+    "reference_hits": 978,
+    "native_hits": 978,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 164,
+    "sample": [
+     [
+      58,
+      4.0,
+      2.6666666666666665
+     ],
+     [
+      98,
+      4.0,
+      1.6
+     ],
+     [
+      103,
+      1.33333333333333,
+      0.38095238095238093
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-equal-3",
+    "query": "bd*",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     1,
+     0,
+     2
+    ],
+    "reference_hits": 1547,
+    "native_hits": 1547,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 437,
+    "sample": [
+     [
+      14,
+      1.5,
+      3.5
+     ],
+     [
+      30,
+      3.0,
+      2.0
+     ],
+     [
+      51,
+      3.0,
+      1.5
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-equal-3",
+    "query": "bb*",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     1,
+     0,
+     2
+    ],
+    "reference_hits": 2927,
+    "native_hits": 2927,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 2354,
+    "sample": [
+     [
+      2,
+      0.5,
+      0.36363636363636365
+     ],
+     [
+      3,
+      0.5,
+      2.5
+     ],
+     [
+      5,
+      1.0,
+      1.3333333333333333
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-equal-3",
+    "query": "bb*",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     1,
+     0,
+     2
+    ],
+    "reference_hits": 2927,
+    "native_hits": 2927,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 2354,
+    "sample": [
+     [
+      2,
+      0.5,
+      0.36363636363636365
+     ],
+     [
+      3,
+      0.5,
+      2.5
+     ],
+     [
+      5,
+      1.0,
+      1.3333333333333333
+     ]
+    ]
+   }
+  ],
+  "three-fields-equal | prefix | first expansion": [
+   {
+    "graph": "p2-three-fields-equal-1",
+    "query": "bb*",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 2942,
+    "native_hits": 2942,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7204,
+      1.0,
+      0.5
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-equal-1",
+    "query": "bb*",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 2942,
+    "native_hits": 2942,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7204,
+      1.0,
+      0.5
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-equal-1",
+    "query": "bd*",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 1512,
+    "native_hits": 1512,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7193,
+      1.33333333333333,
+      2.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-equal-2",
+    "query": "bb*",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     2,
+     0,
+     1
+    ],
+    "reference_hits": 2928,
+    "native_hits": 2928,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7406,
+      2.0,
+      1.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-equal-2",
+    "query": "bj*",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     2,
+     0,
+     1
+    ],
+    "reference_hits": 748,
+    "native_hits": 748,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7393,
+      2.5,
+      2.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-equal-2",
+    "query": "bb*",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     2,
+     0,
+     1
+    ],
+    "reference_hits": 2928,
+    "native_hits": 2928,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7406,
+      2.0,
+      1.0
+     ]
+    ]
+   }
+  ],
+  "three-fields-equal | and-prefix | all expansions": [
+   {
+    "graph": "p2-three-fields-equal-1",
+    "query": "(bbjk bd*)",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 336,
+    "native_hits": 336,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 102,
+    "sample": [
+     [
+      30,
+      2.5,
+      4.5
+     ],
+     [
+      115,
+      0.166666666666667,
+      0.5416666666666666
+     ],
+     [
+      233,
+      2.5,
+      4.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-equal-1",
+    "query": "(bbkk bb*)",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 602,
+    "native_hits": 602,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 591,
+    "sample": [
+     [
+      8,
+      2.0,
+      4.0
+     ],
+     [
+      9,
+      0.5,
+      5.5
+     ],
+     [
+      18,
+      0.5,
+      7.5
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-equal-1",
+    "query": "(bklk bb*)",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 62,
+    "native_hits": 62,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 56,
+    "sample": [
+     [
+      110,
+      3.5,
+      4.5
+     ],
+     [
+      429,
+      6.0,
+      8.0
+     ],
+     [
+      559,
+      2.0,
+      12.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-equal-2",
+    "query": "(bbfk bf*)",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     2,
+     0,
+     1
+    ],
+    "reference_hits": 459,
+    "native_hits": 459,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 107,
+    "sample": [
+     [
+      244,
+      0.833333333333333,
+      3.0
+     ],
+     [
+      388,
+      0.5,
+      0.9
+     ],
+     [
+      408,
+      0.416666666666667,
+      4.5
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-equal-2",
+    "query": "(bjbk bb*)",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     2,
+     0,
+     1
+    ],
+    "reference_hits": 81,
+    "native_hits": 81,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 78,
+    "sample": [
+     [
+      85,
+      3.0,
+      5.5
+     ],
+     [
+      173,
+      1.2,
+      12.0
+     ],
+     [
+      327,
+      0.888888888888889,
+      5.666666666666667
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-equal-2",
+    "query": "(bbfk bb*)",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     2,
+     0,
+     1
+    ],
+    "reference_hits": 1042,
+    "native_hits": 1042,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1026,
+    "sample": [
+     [
+      4,
+      0.222222222222222,
+      4.0
+     ],
+     [
+      12,
+      1.33333333333333,
+      2.6666666666666665
+     ],
+     [
+      21,
+      2.0,
+      5.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-equal-3",
+    "query": "(bbhk bb*)",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     1,
+     0,
+     2
+    ],
+    "reference_hits": 776,
+    "native_hits": 776,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 764,
+    "sample": [
+     [
+      7,
+      1.0,
+      7.5
+     ],
+     [
+      9,
+      0.1875,
+      6.0
+     ],
+     [
+      18,
+      1.5,
+      5.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-equal-3",
+    "query": "(bbbk bc*)",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     1,
+     0,
+     2
+    ],
+    "reference_hits": 1496,
+    "native_hits": 1496,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 697,
+    "sample": [
+     [
+      2,
+      2.0,
+      5.0
+     ],
+     [
+      6,
+      1.75,
+      2.5
+     ],
+     [
+      20,
+      1.33333333333333,
+      2.3333333333333335
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-equal-3",
+    "query": "(bcck bb*)",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     1,
+     0,
+     2
+    ],
+    "reference_hits": 391,
+    "native_hits": 391,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 363,
+    "sample": [
+     [
+      49,
+      0.571428571428571,
+      2.0
+     ],
+     [
+      72,
+      1.16666666666667,
+      2.8333333333333335
+     ],
+     [
+      79,
+      0.5,
+      2.0
+     ]
+    ]
+   }
+  ],
+  "three-fields-equal | and-prefix | first expansion": [
+   {
+    "graph": "p2-three-fields-equal-1",
+    "query": "(bbck bc*)",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 1090,
+    "native_hits": 1090,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7164,
+      1.33333333333333,
+      0.4444444444444444
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-equal-1",
+    "query": "(bbck bb*)",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 1543,
+    "native_hits": 1543,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7204,
+      1.5,
+      1.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-equal-1",
+    "query": "(bbck bb*)",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 1543,
+    "native_hits": 1543,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7204,
+      1.5,
+      1.0
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-equal-2",
+    "query": "(bjbk bb*)",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     2,
+     0,
+     1
+    ],
+    "reference_hits": 81,
+    "native_hits": 81,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7406,
+      7.0,
+      1.2
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-equal-2",
+    "query": "(bjbk bb*)",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     2,
+     0,
+     1
+    ],
+    "reference_hits": 81,
+    "native_hits": 81,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7406,
+      7.0,
+      1.2
+     ]
+    ]
+   },
+   {
+    "graph": "p2-three-fields-equal-2",
+    "query": "(bbbk bj*)",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     2,
+     0,
+     1
+    ],
+    "reference_hits": 546,
+    "native_hits": 546,
+    "only_reference": [],
+    "only_native": [],
+    "scores_differ_on": 1,
+    "sample": [
+     [
+      7393,
+      1.0,
+      1.25
+     ]
+    ]
+   }
+  ],
+  "three-fields-equal | phrase-repeat | ": [
+   {
+    "graph": "p2-three-fields-equal-1",
+    "query": "\"bbbk bbbk bcgk\"",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 65,
+    "native_hits": 2,
+    "only_reference": [
+     177,
+     238,
+     240,
+     309,
+     416
+    ],
+    "only_native": [],
+    "scores_differ_on": 0,
+    "sample": []
+   },
+   {
+    "graph": "p2-three-fields-equal-1",
+    "query": "\"bhhk bhhk bbbk\"",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 32,
+    "native_hits": 2,
+    "only_reference": [
+     119,
+     452,
+     1037,
+     1920,
+     2123
+    ],
+    "only_native": [],
+    "scores_differ_on": 0,
+    "sample": []
+   },
+   {
+    "graph": "p2-three-fields-equal-1",
+    "query": "\"bmjk bmjk bbck\"",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     0,
+     2,
+     1
+    ],
+    "reference_hits": 7,
+    "native_hits": 0,
+    "only_reference": [
+     2329,
+     3607,
+     5392,
+     5566,
+     6225
+    ],
+    "only_native": [],
+    "scores_differ_on": 0,
+    "sample": []
+   },
+   {
+    "graph": "p2-three-fields-equal-2",
+    "query": "\"bdlk bdlk bcfk\"",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     2,
+     0,
+     1
+    ],
+    "reference_hits": 3,
+    "native_hits": 0,
+    "only_reference": [
+     974,
+     4948,
+     4956
+    ],
+    "only_native": [],
+    "scores_differ_on": 0,
+    "sample": []
+   },
+   {
+    "graph": "p2-three-fields-equal-2",
+    "query": "\"bchk bchk bbdk\"",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     2,
+     0,
+     1
+    ],
+    "reference_hits": 25,
+    "native_hits": 0,
+    "only_reference": [
+     26,
+     918,
+     968,
+     1320,
+     1520
+    ],
+    "only_native": [],
+    "scores_differ_on": 0,
+    "sample": []
+   },
+   {
+    "graph": "p2-three-fields-equal-2",
+    "query": "\"bbbk bbbk bbck\"",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     2,
+     0,
+     1
+    ],
+    "reference_hits": 435,
+    "native_hits": 32,
+    "only_reference": [
+     10,
+     14,
+     22,
+     37,
+     52
+    ],
+    "only_native": [],
+    "scores_differ_on": 0,
+    "sample": []
+   },
+   {
+    "graph": "p2-three-fields-equal-3",
+    "query": "\"bkjk bkjk bbbk\"",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     1,
+     0,
+     2
+    ],
+    "reference_hits": 15,
+    "native_hits": 0,
+    "only_reference": [
+     320,
+     1431,
+     1465,
+     2072,
+     2241
+    ],
+    "only_native": [],
+    "scores_differ_on": 0,
+    "sample": []
+   },
+   {
+    "graph": "p2-three-fields-equal-3",
+    "query": "\"bblk bblk bdgk\"",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     1,
+     0,
+     2
+    ],
+    "reference_hits": 9,
+    "native_hits": 0,
+    "only_reference": [
+     22,
+     327,
+     1699,
+     2074,
+     4575
+    ],
+    "only_native": [],
+    "scores_differ_on": 0,
+    "sample": []
+   },
+   {
+    "graph": "p2-three-fields-equal-3",
+    "query": "\"bcbk bcbk bbbk\"",
+    "weights": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "order": [
+     1,
+     0,
+     2
+    ],
+    "reference_hits": 119,
+    "native_hits": 1,
+    "only_reference": [
+     15,
+     81,
+     237,
+     287,
+     299
+    ],
+    "only_native": [],
+    "scores_differ_on": 0,
+    "sample": []
+   }
+  ]
+ }
+}

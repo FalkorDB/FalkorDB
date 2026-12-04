@@ -1,0 +1,107 @@
+
+## two-fields: weights [1.0, 3.0], 3000 documents, vocabulary 300, 2 seeds
+shape              prefix scoring   queries  hit set  scores  order  top 10
+term                                     60       60      60     60      60
+and2                                     60       60      24     26      40
+and3                                     60       60      35     42      46
+or2                                      60       60      17     18      53
+or3                                      60       60       7      7      43
+or5                                      60       60       0      0      42
+phrase2                                  60       32      32     32      32
+phrase3                                  60       50      50     50      50
+and-not                                  60       60      60     60      60
+and-not-not                              60       60      60     60      60
+and-optional                             60       60      14     18      50
+not                                      60       60      60     60      60
+prefix             first expansion       60       60      49     49      60
+prefix             all expansions        60       60      18     18      20
+and-prefix         first expansion       60       60      12     14      30
+and-prefix         all expansions        60       60      11     13      17
+and-of-or                                60       60      11     11      36
+or-of-and                                60       60      57     57      59
+or-shared                                60       60      60     60      60
+and-of-or-shared                         60       60      21     21      60
+phrase-repeat                            60       10      10     10      10
+
+## three-fields: weights [2.5, 1.0, 0.5], 3000 documents, vocabulary 300, 2 seeds
+shape              prefix scoring   queries  hit set  scores  order  top 10
+term                                     60       60      60     60      60
+and2                                     60       60       8     16      21
+and3                                     60       60      27     35      36
+or2                                      60       60      11     11      33
+or3                                      60       60       1      1      33
+or5                                      60       60       0      0      16
+phrase2                                  60       27      27     27      27
+phrase3                                  60       45      45     45      45
+and-not                                  60       60      60     60      60
+and-not-not                              60       60      60     60      60
+and-optional                             60       60      12     13      37
+not                                      60       60      60     60      60
+prefix             first expansion       60       60      42     42      60
+prefix             all expansions        60       60      18     18      20
+and-prefix         first expansion       60       60       7     11      20
+and-prefix         all expansions        60       60       5      9      12
+and-of-or                                60       60       4      5      16
+or-of-and                                60       60      55     55      56
+or-shared                                60       60      60     60      60
+and-of-or-shared                         60       60      15     16      59
+phrase-repeat                            60       12      12     12      12
+
+## three-fields-equal: weights [1.0, 1.0, 1.0], 3000 documents, vocabulary 120, 2 seeds
+shape              prefix scoring   queries  hit set  scores  order  top 10
+term                                     60       60      60     60      60
+and2                                     60       60       3      6      10
+and3                                     60       60       7     17      17
+or2                                      60       60       7      9      26
+or3                                      60       60       0      0      17
+or5                                      60       60       0      0       6
+phrase2                                  60       18      18     18      18
+phrase3                                  60       39      39     39      39
+and-not                                  60       60      60     60      60
+and-not-not                              60       60      60     60      60
+and-optional                             60       60       4      5      20
+not                                      60       60      60     60      60
+prefix             first expansion       60       60      39     39      60
+prefix             all expansions        60       60      17     17      17
+and-prefix         first expansion       60       60       5      5      14
+and-prefix         all expansions        60       60       0      0       3
+and-of-or                                60       60       3      3      19
+or-of-and                                60       60      48     48      58
+or-shared                                60       60      60     60      60
+and-of-or-shared                         60       60      11     12      59
+phrase-repeat                            60        1       1      1       1
+
+## all cases
+shape              prefix scoring   queries  hit set  scores  order  top 10
+term                                    180      180     180    180     180
+and2                                    180      180      35     48      71
+and3                                    180      180      69     94      99
+or2                                     180      180      35     38     112
+or3                                     180      180       8      8      93
+or5                                     180      180       0      0      64
+phrase2                                 180       77      77     77      77
+phrase3                                 180      134     134    134     134
+and-not                                 180      180     180    180     180
+and-not-not                             180      180     180    180     180
+and-optional                            180      180      30     36     107
+not                                     180      180     180    180     180
+prefix             first expansion      180      180     130    130     180
+prefix             all expansions       180      180      53     53      57
+and-prefix         first expansion      180      180      24     30      64
+and-prefix         all expansions       180      180      16     22      32
+and-of-or                               180      180      18     19      71
+or-of-and                               180      180     160    160     173
+or-shared                               180      180     180    180     180
+and-of-or-shared                        180      180      47     49     178
+phrase-repeat                           180       23      23     23      23
+
+## where the documents that score differently sit
+kind | queries with a score difference | documents differing | of those, after the first term's last document | hits of those queries
+or5 | 180 | 37881 | 1085 | 368790
+prefix, up to 20 expansions | 50 | 50 | 50 | 103682
+{"seed": 1, "weights": [1.0, 3.0], "order": [0, 1], "live": 3001, "segments": 6, "head_documents": 374, "dead_in_segments": 1331, "updates": 834, "deletes": 685, "terms": 302, "segment_bytes": 310039, "build_seconds": 0.031, "load_seconds": 0.75, "case": "two-fields"}
+{"seed": 2, "weights": [1.0, 3.0], "order": [0, 1], "live": 3001, "segments": 6, "head_documents": 261, "dead_in_segments": 1278, "updates": 807, "deletes": 647, "terms": 302, "segment_bytes": 311141, "build_seconds": 0.032, "load_seconds": 0.58, "case": "two-fields"}
+{"seed": 1, "weights": [2.5, 1.0, 0.5], "order": [0, 1, 2], "live": 3001, "segments": 7, "head_documents": 123, "dead_in_segments": 1282, "updates": 805, "deletes": 605, "terms": 303, "segment_bytes": 349728, "build_seconds": 0.032, "load_seconds": 0.72, "case": "three-fields"}
+{"seed": 2, "weights": [2.5, 1.0, 0.5], "order": [0, 1, 2], "live": 3001, "segments": 7, "head_documents": 153, "dead_in_segments": 1307, "updates": 795, "deletes": 665, "terms": 303, "segment_bytes": 349109, "build_seconds": 0.02, "load_seconds": 0.44, "case": "three-fields"}
+{"seed": 1, "weights": [1.0, 1.0, 1.0], "order": [0, 1, 2], "live": 3001, "segments": 7, "head_documents": 123, "dead_in_segments": 1282, "updates": 805, "deletes": 605, "terms": 123, "segment_bytes": 290918, "build_seconds": 0.012, "load_seconds": 0.41, "case": "three-fields-equal"}
+{"seed": 2, "weights": [1.0, 1.0, 1.0], "order": [0, 1, 2], "live": 3001, "segments": 7, "head_documents": 153, "dead_in_segments": 1307, "updates": 795, "deletes": 665, "terms": 123, "segment_bytes": 290210, "build_seconds": 0.012, "load_seconds": 0.4, "case": "three-fields-equal"}

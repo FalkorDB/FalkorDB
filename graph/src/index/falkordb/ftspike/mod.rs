@@ -67,23 +67,31 @@ pub fn analyse<'a>(fields: impl IntoIterator<Item = &'a str>) -> Doc {
 /// As [`analyse`], with a weight per field. The fields form one position space, in the order
 /// given, and one frequency per term: an occurrence in a field of weight `w` adds
 /// `max(1, floor(w))` to it, as RediSearch's forward index does (`forward_index.c`,
-/// `ForwardIndex_HandleToken`). `max_freq` is the largest such weighted frequency.
+/// `ForwardIndex_HandleToken`). `max_freq` is the largest such weighted frequency. An empty
+/// field takes one position.
 pub fn analyse_weighted<'a>(fields: impl IntoIterator<Item = (&'a str, f64)>) -> Doc {
     let mut by_term: BTreeMap<String, (u32, Vec<u32>)> = BTreeMap::new();
     let mut position = 0u32;
+    let mut tokens = 0u32;
     for (text, weight) in fields {
         let occurrence = (weight as u32).max(1);
+        if text.is_empty() {
+            // RediSearch's tokenizer hands back one empty token for an empty value, which
+            // takes a position and is then not indexed (`document.c`, "Skip empty values").
+            position += 1;
+        }
         for word in text.split_whitespace() {
             let entry = by_term.entry(word.to_lowercase()).or_default();
             entry.0 += occurrence;
             entry.1.push(position);
             position += 1;
+            tokens += 1;
         }
     }
     let mut doc = Doc {
         terms: Vec::with_capacity(by_term.len()),
         max_freq: 0,
-        tokens: position,
+        tokens,
     };
     for (term, (freq, positions)) in by_term {
         doc.max_freq = doc.max_freq.max(freq);

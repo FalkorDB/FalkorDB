@@ -1,0 +1,5 @@
+segment_round_trip: 40 segments, 2899 terms, 106894 postings, 13607 seeks, 120 blocks skipped
+test index::falkordb::ftspike::segment_tests::segment_round_trip ... ok
+indexed_search_matches_the_model: 400 seeds, 160000 query runs (69580 with no hit), 12210286 hits compared; over all seeds 83280 live documents, 1290 segments, 23724 documents in heads, 30359 dead documents left in segments, 21749 updates, 17887 deletes
+test index::falkordb::ftspike::query_model::indexed_search_matches_the_model ... ok
+test result: ok. 3 passed; 0 failed; 2 ignored; 0 measured; 929 filtered out; finished in 17.05s

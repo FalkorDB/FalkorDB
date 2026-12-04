@@ -12,7 +12,6 @@ use std::sync::Arc;
 use arcstr::ArcStr;
 
 use super::backends::Imbl;
-use super::backends::TermsOps as _;
 use super::query::{Hit, MINIMUM_PREFIX_LENGTH, PrefixScoring, Query, best_first};
 use super::{Doc, FtIndex, analyse_weighted};
 
@@ -194,10 +193,12 @@ fn walk_distance(
 }
 
 impl Model {
-    /// `documents`: `(id, field texts in position order)`; `weights`: one per field.
+    /// `documents`: `(id, field texts as declared)`; `weights`: one per declared field;
+    /// `order`: the declared fields in the order they take in the one position space.
     pub fn new(
         documents: &[(u64, Vec<String>)],
         weights: &[f64],
+        order: &[usize],
     ) -> Self {
         let mut document_frequency: BTreeMap<String, u64> = BTreeMap::new();
         let mut modelled = Vec::new();
@@ -205,8 +206,17 @@ impl Model {
             let mut frequency: HashMap<String, u32> = HashMap::new();
             let mut positions: HashMap<String, Vec<u32>> = HashMap::new();
             let mut position = 0u32;
-            for (text, weight) in fields.iter().zip(weights) {
-                let counts = if *weight < 1.0 { 1 } else { weight.floor() as u32 };
+            for declared in order {
+                let (text, weight) = (&fields[*declared], weights[*declared]);
+                let counts = if weight < 1.0 {
+                    1
+                } else {
+                    weight.floor() as u32
+                };
+                if text.is_empty() {
+                    // An empty field still takes one position in the reference.
+                    position += 1;
+                }
                 for token in text.split_whitespace() {
                     let token = token.to_lowercase();
                     *frequency.entry(token.clone()).or_default() += counts;
@@ -239,7 +249,9 @@ impl Model {
         word: &str,
     ) -> f64 {
         let total = self.documents.len() as f64 + 1.0;
-        (1.0 + total / self.document_frequency[word] as f64).log2().floor()
+        (1.0 + total / self.document_frequency[word] as f64)
+            .log2()
+            .floor()
     }
 
     fn reduce(
@@ -275,7 +287,9 @@ impl Model {
             Query::Phrase(texts) => {
                 let mut words: Vec<String> = texts.iter().map(|text| text.to_lowercase()).collect();
                 if words.is_empty()
-                    || words.iter().any(|word| !self.document_frequency.contains_key(word))
+                    || words
+                        .iter()
+                        .any(|word| !self.document_frequency.contains_key(word))
                 {
                     return Shape::Nothing;
                 }
@@ -290,7 +304,10 @@ impl Model {
                     .map(|child| self.reduce(child))
                     .filter(|member| !matches!(member, Shape::Everything))
                     .collect();
-                if children.is_empty() || members.iter().any(|member| matches!(member, Shape::Nothing))
+                if children.is_empty()
+                    || members
+                        .iter()
+                        .any(|member| matches!(member, Shape::Nothing))
                 {
                     return Shape::Nothing;
                 }
@@ -303,7 +320,8 @@ impl Model {
                         for member in members {
                             let mut slot = sorted.len();
                             while slot > 0
-                                && ((self.sort_weight(&sorted[slot - 1]) - self.sort_weight(&member))
+                                && ((self.sort_weight(&sorted[slot - 1])
+                                    - self.sort_weight(&member))
                                     as i32)
                                     > 0
                             {
@@ -346,7 +364,10 @@ impl Model {
         match shape {
             Shape::Nothing => 0.0,
             Shape::Word(word) => self.document_frequency[word] as f64,
-            Shape::AnyWord(words) => words.iter().map(|word| self.document_frequency[word] as f64).sum(),
+            Shape::AnyWord(words) => words
+                .iter()
+                .map(|word| self.document_frequency[word] as f64)
+                .sum(),
             Shape::Sequence(words) => words
                 .iter()
                 .map(|word| self.document_frequency[word] as f64)
@@ -437,9 +458,10 @@ impl Model {
                 Some(_) => None,
                 None => Some(Found::Silent),
             },
-            Shape::Maybe(inner) => {
-                Some(self.ask(inner, document, prefix_scoring).unwrap_or(Found::Silent))
-            }
+            Shape::Maybe(inner) => Some(
+                self.ask(inner, document, prefix_scoring)
+                    .unwrap_or(Found::Silent),
+            ),
         }
     }
 
@@ -476,9 +498,12 @@ impl Model {
 /// An index built with churn, and the raw documents that are live in it at the end.
 pub struct Built {
     pub index: FtIndex<Imbl>,
-    /// `(id, field texts in position order)`, ascending by id.
+    /// `(id, field texts as declared)`, ascending by id.
     pub live: Vec<(u64, Vec<String>)>,
+    /// Per declared field.
     pub weights: Vec<f64>,
+    /// The declared fields in position order.
+    pub order: Vec<usize>,
     pub vocabulary: usize,
     pub updates: usize,
     pub deletes: usize,
@@ -487,7 +512,11 @@ pub struct Built {
 pub struct Corpus {
     pub documents: usize,
     pub vocabulary: usize,
+    /// Per declared field.
     pub weights: Vec<f64>,
+    /// The declared fields in the order they take in the one position space. The documents
+    /// drawn do not depend on it.
+    pub order: Vec<usize>,
     /// Tokens per field, at most.
     pub longest_field: u64,
     /// Whether a document may come out with no token at all.
@@ -511,13 +540,13 @@ fn random_fields(
     }
 }
 
-fn analysed(
+pub fn analysed(
     fields: &[String],
-    weights: &[f64],
+    corpus: &Corpus,
 ) -> Arc<Doc> {
-    Arc::new(analyse_weighted(
-        fields.iter().map(String::as_str).zip(weights.iter().copied()),
-    ))
+    Arc::new(analyse_weighted(corpus.order.iter().map(|declared| {
+        (fields[*declared].as_str(), corpus.weights[*declared])
+    })))
 }
 
 /// About `corpus.documents` live documents, spread over an initial segment, later segments
@@ -542,7 +571,7 @@ pub fn build_with_churn(
         .collect();
     let initial_analysed: Vec<(u64, Arc<Doc>)> = initial
         .iter()
-        .map(|(id, fields)| (*id, analysed(fields, &corpus.weights)))
+        .map(|(id, fields)| (*id, analysed(fields, corpus)))
         .collect();
     if !initial_analysed.is_empty() {
         index.build(&initial_analysed);
@@ -556,7 +585,7 @@ pub fn build_with_churn(
             let id = next_id;
             next_id += 1 + random.below(3);
             let fields = random_fields(random, corpus);
-            index.apply(id, Some(analysed(&fields, &corpus.weights)));
+            index.apply(id, Some(analysed(&fields, corpus)));
             live.insert(id, fields);
         } else {
             // A live document, picked by a random id at or after which one exists.
@@ -569,7 +598,7 @@ pub fn build_with_churn(
                 .0;
             if choice < 82 {
                 let fields = random_fields(random, corpus);
-                index.apply(id, Some(analysed(&fields, &corpus.weights)));
+                index.apply(id, Some(analysed(&fields, corpus)));
                 live.insert(id, fields);
                 updates += 1;
             } else {
@@ -583,6 +612,7 @@ pub fn build_with_churn(
         index,
         live: live.into_iter().collect(),
         weights: corpus.weights.clone(),
+        order: corpus.order.clone(),
         vocabulary: corpus.vocabulary,
         updates,
         deletes,
@@ -609,6 +639,8 @@ pub const SHAPES: &[&str] = &[
     "and-prefix",
     "and-of-or",
     "or-of-and",
+    "or-shared",
+    "and-of-or-shared",
     "phrase-repeat",
 ];
 
@@ -619,22 +651,31 @@ fn random_word(
     word(random_rank(random, vocabulary))
 }
 
-/// `length` consecutive tokens of some live document (its fields read as one text), all
-/// different when `distinct`. `None` when twenty tries found none.
+/// `length` consecutive tokens of some live document (its fields read as one text, in position
+/// order, so a phrase can straddle two fields), all different when `distinct`. `None` when
+/// twenty tries found none.
 fn phrase_from_corpus(
     random: &mut Random,
-    live: &[(u64, Vec<String>)],
+    built: &Built,
     length: usize,
     distinct: bool,
 ) -> Option<Vec<String>> {
+    let live = &built.live;
     for _ in 0..20 {
         let (_, fields) = &live[random.below(live.len() as u64) as usize];
-        let tokens: Vec<&str> = fields.iter().flat_map(|text| text.split_whitespace()).collect();
+        let tokens: Vec<&str> = built
+            .order
+            .iter()
+            .flat_map(|declared| fields[*declared].split_whitespace())
+            .collect();
         if tokens.len() < length {
             continue;
         }
         let start = random.below((tokens.len() - length + 1) as u64) as usize;
-        let window: Vec<String> = tokens[start..start + length].iter().map(|t| t.to_string()).collect();
+        let window: Vec<String> = tokens[start..start + length]
+            .iter()
+            .map(|t| t.to_string())
+            .collect();
         let mut unique = window.clone();
         unique.sort();
         unique.dedup();
@@ -659,9 +700,8 @@ pub fn shaped_query(
     };
     let mut phrase = |random: &mut Random, length: usize| {
         Query::Phrase(
-            phrase_from_corpus(random, &built.live, length, true).unwrap_or_else(|| {
-                (0..length).map(|offset| word(offset)).collect()
-            }),
+            phrase_from_corpus(random, built, length, true)
+                .unwrap_or_else(|| (0..length).map(|offset| word(offset)).collect()),
         )
     };
     match shape {
@@ -691,6 +731,22 @@ pub fn shaped_query(
             Query::And(vec![term(random), term(random)]),
             Query::And(vec![term(random), term(random)]),
         ]),
+        // Two branches holding the same term: their position lists overlap, which is where
+        // RediSearch's distance walk can answer 1 for a true 0.
+        "or-shared" => {
+            let shared = term(random);
+            Query::Or(vec![
+                Query::And(vec![shared.clone(), term(random)]),
+                Query::And(vec![term(random), shared]),
+            ])
+        }
+        "and-of-or-shared" => {
+            let shared = term(random);
+            Query::And(vec![
+                Query::Or(vec![shared.clone(), term(random)]),
+                Query::Or(vec![term(random), shared]),
+            ])
+        }
         "phrase-repeat" => {
             let first = random_word(random, vocabulary);
             let mut second = random_word(random, vocabulary);
@@ -719,7 +775,11 @@ pub fn random_query(
             random_word(random, vocabulary)
         }
     };
-    let choice = if depth == 0 { random.below(5) } else { random.below(11) };
+    let choice = if depth == 0 {
+        random.below(5)
+    } else {
+        random.below(11)
+    };
     match choice {
         0 | 1 => Query::Term(any_word(random)),
         2 => {
@@ -730,7 +790,7 @@ pub fn random_query(
             let length = 1 + random.below(4) as usize;
             let distinct = random.below(4) != 0;
             Query::Phrase(
-                phrase_from_corpus(random, &built.live, length, distinct)
+                phrase_from_corpus(random, built, length, distinct)
                     .unwrap_or_else(|| (0..length).map(|_| any_word(random)).collect()),
             )
         }
@@ -758,11 +818,19 @@ pub fn to_redisearch(query: &Query) -> String {
         Query::Phrase(words) => format!("\"{}\"", words.join(" ")),
         Query::And(children) => format!(
             "({})",
-            children.iter().map(to_redisearch).collect::<Vec<_>>().join(" ")
+            children
+                .iter()
+                .map(to_redisearch)
+                .collect::<Vec<_>>()
+                .join(" ")
         ),
         Query::Or(children) => format!(
             "({})",
-            children.iter().map(to_redisearch).collect::<Vec<_>>().join("|")
+            children
+                .iter()
+                .map(to_redisearch)
+                .collect::<Vec<_>>()
+                .join("|")
         ),
         Query::Not(child) => format!("-{}", to_redisearch(child)),
         Query::Optional(child) => format!("~{}", to_redisearch(child)),
@@ -787,7 +855,10 @@ fn assert_same_hits(
     for document in indexed_scores.keys().chain(modelled_scores.keys()) {
         let pair = (indexed_scores.get(document), modelled_scores.get(document));
         if pair.0.map(|score| score.to_bits()) != pair.1.map(|score| score.to_bits()) {
-            differences.push(format!("document {document}: indexed {:?}, modelled {:?}", pair.0, pair.1));
+            differences.push(format!(
+                "document {document}: indexed {:?}, modelled {:?}",
+                pair.0, pair.1
+            ));
         }
     }
     differences.dedup();
@@ -804,9 +875,10 @@ fn same_hits(
     modelled: &[Hit],
 ) -> bool {
     indexed.len() == modelled.len()
-        && indexed.iter().zip(modelled).all(|(a, b)| {
-            a.document == b.document && a.score.to_bits() == b.score.to_bits()
-        })
+        && indexed
+            .iter()
+            .zip(modelled)
+            .all(|(a, b)| a.document == b.document && a.score.to_bits() == b.score.to_bits())
 }
 
 /// The smallest part of a disagreeing query that still disagrees, to read a failure by.
@@ -844,11 +916,18 @@ fn smallest_disagreement(
 /// FTM_SEEDS and FTM_QUERIES override the defaults.
 #[test]
 fn indexed_search_matches_the_model() {
-    let seeds: u64 = std::env::var("FTM_SEEDS").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
-    let queries: u64 = std::env::var("FTM_QUERIES").ok().and_then(|v| v.parse().ok()).unwrap_or(150);
+    let seeds: u64 = std::env::var("FTM_SEEDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(60);
+    let queries: u64 = std::env::var("FTM_QUERIES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(150);
     let weight_choices = [1.0, 1.0, 2.0, 3.0, 0.5, 2.5];
     let (mut compared, mut hits_compared, mut empty_results) = (0u64, 0u64, 0u64);
-    let (mut segments, mut head_documents, mut deleted_in_segments, mut live_documents) = (0, 0, 0, 0);
+    let (mut segments, mut head_documents, mut deleted_in_segments, mut live_documents) =
+        (0, 0, 0, 0);
     let (mut updates, mut deletes) = (0, 0);
     for seed in 0..seeds {
         let mut random = Random::new(seed);
@@ -859,12 +938,19 @@ fn indexed_search_matches_the_model() {
             weights: (0..fields)
                 .map(|_| weight_choices[random.below(weight_choices.len() as u64) as usize])
                 .collect(),
+            order: {
+                let mut order: Vec<usize> = (0..fields).collect();
+                for slot in (1..fields).rev() {
+                    order.swap(slot, random.below(slot as u64 + 1) as usize);
+                }
+                order
+            },
             longest_field: 2 + random.below(8),
             allow_empty_documents: true,
             seal_tokens: [150, 600, 4000][random.below(3) as usize],
         };
         let built = build_with_churn(&mut random, &corpus);
-        let model = Model::new(&built.live, &built.weights);
+        let model = Model::new(&built.live, &built.weights, &built.order);
 
         // The version's statistics are exact.
         assert_eq!(built.index.live, built.live.len() as u64);
