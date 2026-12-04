@@ -99,6 +99,27 @@ pub fn batch_mode() -> u8 {
     BATCH_MODE.store(m, Relaxed);
     m
 }
+/// SPIKE W3a switch: how a deleted node's links are followed. 0 = skip (P0: a dead neighbour is
+/// ignored), 1 = one hop (a dead neighbour is passed through: its live neighbours are scored and
+/// pooled, it never is), 2 = two hops (a dead neighbour of a dead one is passed through too).
+/// 255 = not read yet (env `FALKORDB_VECTOR_DEAD`, default 1). `GRAPH.DEBUG VDEAD n` sets it.
+pub static DEAD_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(255);
+
+#[must_use]
+pub fn dead_mode() -> u8 {
+    use std::sync::atomic::Ordering::Relaxed;
+    let m = DEAD_MODE.load(Relaxed);
+    if m != 255 {
+        return m;
+    }
+    let m = std::env::var("FALKORDB_VECTOR_DEAD")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1);
+    DEAD_MODE.store(m, Relaxed);
+    m
+}
+
 /// One neighbour page: 4080 bytes of `u32`, as the lab's `PagedStore`.
 const PAGE_U32: usize = 1020;
 /// Entries per page of a [`CowVec`].
@@ -491,21 +512,50 @@ impl VectorIndex {
             let mut ids = [0u32; 32];
             let mut nodes = [0u64; 32];
             let mut m = 0usize;
+            // SPIKE W3a: a dead neighbour is passed through (never scored, never a candidate).
+            let hops = dead_mode();
+            let mut stack: [(u32, u8); 256] = [(0, 0); 256];
+            let mut sp = 0usize;
             for &nn in self.links.get(p) {
                 if sc.stamp[nn as usize] == ep {
                     continue;
                 }
                 sc.stamp[nn as usize] = ep;
-                if self.is_dead(nn) {
-                    continue;
+                let mut cur: Option<(u32, u8)> = Some((nn, hops));
+                // Depth-first over dead nodes only; `stack` holds pending dead ones (id, hops left).
+                while let Some((x, left)) = cur.take().or_else(|| {
+                    if sp > 0 {
+                        sp -= 1;
+                        Some(stack[sp])
+                    } else {
+                        None
+                    }
+                }) {
+                    if !self.is_dead(x) {
+                        if m == 32 {
+                            self.score_batch(store, q, &ids[..m], &nodes[..m], l, hint, &mut cand, &mut sc.evals, &mut hint_min);
+                            m = 0;
+                        }
+                        ids[m] = x;
+                        nodes[m] = self.slot_node.get(x as usize);
+                        m += 1;
+                    } else if left > 0 {
+                        for &y in self.links.get(x) {
+                            if sc.stamp[y as usize] == ep {
+                                continue;
+                            }
+                            if self.is_dead(y) && left == 1 {
+                                // Out of hops: left unstamped, a later path may still pass it.
+                                continue;
+                            }
+                            sc.stamp[y as usize] = ep;
+                            if sp < stack.len() {
+                                stack[sp] = (y, left - 1);
+                                sp += 1;
+                            }
+                        }
+                    }
                 }
-                if m == 32 {
-                    self.score_batch(store, q, &ids[..m], &nodes[..m], l, hint, &mut cand, &mut sc.evals, &mut hint_min);
-                    m = 0;
-                }
-                ids[m] = nn;
-                nodes[m] = self.slot_node.get(nn as usize);
-                m += 1;
             }
             self.score_batch(store, q, &ids[..m], &nodes[..m], l, hint, &mut cand, &mut sc.evals, &mut hint_min);
             if hint_min < hint {
@@ -686,6 +736,36 @@ impl VectorIndex {
         self.links.set(i, list);
     }
 
+    /// SPIKE W3a: the live slots of `xs`, and, per `dead_mode`, the live neighbours of each dead
+    /// one (and of its dead neighbours, at two hops), except `me`. Appended to `out`, deduplicated.
+    fn live_with_dead_neighbours(
+        &self,
+        xs: impl Iterator<Item = u32>,
+        me: u32,
+        out: &mut Vec<u32>,
+    ) {
+        let hops = dead_mode();
+        let mut seen: Vec<u32> = Vec::new();
+        let mut stack: Vec<(u32, u8)> = xs.map(|x| (x, hops)).collect();
+        stack.reverse();
+        while let Some((x, left)) = stack.pop() {
+            if x == me || seen.contains(&x) {
+                continue;
+            }
+            if !self.is_dead(x) {
+                seen.push(x);
+                out.push(x);
+            } else if left > 0 {
+                seen.push(x);
+                for &y in self.links.get(x) {
+                    if !self.is_dead(y) || left > 1 {
+                        stack.push((y, left - 1));
+                    }
+                }
+            }
+        }
+    }
+
     /// Add `id -> m` back-edges for every `m` in `out`, re-pruning a full list, with the
     /// reachability guard: a slot a re-prune leaves with no incoming link goes back in, room
     /// permitting.
@@ -714,10 +794,9 @@ impl VectorIndex {
                 let mut nodes = [0u64; 32];
                 let mut sl = [0u32; 32];
                 let mut cnt = 0;
-                for &x in cur.iter().chain(std::iter::once(&id)) {
-                    if self.is_dead(x) {
-                        continue;
-                    }
+                let mut all: Vec<u32> = Vec::with_capacity(cur.len() + 1);
+                self.live_with_dead_neighbours(cur.iter().copied().chain(std::iter::once(id)), m, &mut all);
+                for &x in &all {
                     if cnt == 32 {
                         self.pool_batch(store, mv, &sl[..cnt], &nodes[..cnt], &mut pool);
                         cnt = 0;
@@ -958,7 +1037,8 @@ impl VectorIndex {
             return;
         };
         let mut pool: Vec<(f32, u32)> = Vec::with_capacity(cur.len() + add.len());
-        let all: Vec<u32> = cur.iter().chain(add.iter()).copied().filter(|&x| !self.is_dead(x)).collect();
+        let mut all: Vec<u32> = Vec::new();
+        self.live_with_dead_neighbours(cur.iter().chain(add.iter()).copied(), m, &mut all);
         for chunk in all.chunks(32) {
             let mut nds = [0u64; 32];
             for (k, &x) in chunk.iter().enumerate() {

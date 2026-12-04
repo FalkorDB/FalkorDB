@@ -52,6 +52,17 @@ pub fn graph_debug(
                 graph::index::falkordb::vector::batch_mode(),
             )))
         }
+        "VDEAD" => {
+            let mut a = args_iter;
+            if let Some(v) = a.next() {
+                let m: u8 = v.to_string_lossy().parse().unwrap_or(1);
+                graph::index::falkordb::vector::DEAD_MODE
+                    .store(m, std::sync::atomic::Ordering::Relaxed);
+            }
+            Ok(ValkeyValue::Integer(i64::from(
+                graph::index::falkordb::vector::dead_mode(),
+            )))
+        }
         "VSTATS" => {
             let mut a = args_iter;
             if a.next().is_some() {
