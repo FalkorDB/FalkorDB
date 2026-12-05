@@ -54,5 +54,6 @@ Every cycle of both arms had 0 unreachable nodes, 0 nodes with no in-link, and n
 - **Why the pruned lists end below a fresh build's degree.** A fresh build's lists also hold reverse links appended without a prune. That is consistent with A's 31.0, but not shown.
 
 ## Commits and time
-- `6a39af022`: arm `C3p` (`delstep_code` flag 0x800, `prune_changed` in `delstep_c_batched`), `spike/t1c/run.sh` and `table.py`. The results commit adds this file and `spike/t1c/*.out`, `*.env`, `load.log` and `table.out`.
-- **Time:** 16:04 to about 16:14 IST by `date`, about 10 of 30 minutes. All runs completed, and nothing was skipped.
+- `6a39af022`: arm `C3p` (`delstep_code` flag 0x800, `prune_changed` in `delstep_c_batched`), `spike/t1c/run.sh` and `table.py`.
+- `e2784ec39`: the results and this report.
+- **Time:** 16:04:55 to 16:12 IST by `date`, about 8 of 30 minutes. All runs completed, and nothing was skipped.
