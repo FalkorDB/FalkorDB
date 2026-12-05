@@ -352,8 +352,17 @@ class testPath(FlowTestsBase):
 
         # a pattern comprehension's local path doesn't capture the outer one
         # in ORDER BY
-        query = """MATCH p = (a:F)-[:CALLS]->(b:F)
-                   RETURN [p = (a)-[:CALLS]->(b) | length(p)] AS paths
-                   ORDER BY length(p)"""
+        # (the local path is always 1 hop; the outer one is 2 for checkout)
+        query = """MATCH p = (a:F)-[:CALLS*1..]->(t:F {name: 'calculateTotal'})
+                   RETURN a.name, [p = (a)-[:CALLS]->() | length(p)] AS paths
+                   ORDER BY length(p) DESC"""
         result = self.graph.query(query).result_set
-        self.env.assertEquals(result, [[[1]], [[1]]])
+        self.env.assertEquals(result, [['checkout', [1]], ['placeOrder', [1]]])
+
+        # ... nor in WITH ... WHERE
+        query = """MATCH p = (a:F)-[:CALLS*1..]->(t:F {name: 'calculateTotal'})
+                   WITH a, [p = (a)-[:CALLS]->() | length(p)] AS paths
+                   WHERE length(p) > 1
+                   RETURN a.name, paths"""
+        result = self.graph.query(query).result_set
+        self.env.assertEquals(result, [['checkout', [1]]])

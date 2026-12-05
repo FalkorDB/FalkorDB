@@ -66,12 +66,17 @@ static void _annotate_named_paths_in_expression
 }
 
 
-static void _annotate_relevant_projected_named_path_identifier
+// attach each identifier in `identifier_map` to the named path it refers to
+// within the clauses [scope_start, scope_end]. with `include_projections` the
+// paths named by pattern comprehensions in RETURN/WITH projections are attached
+// too; without it only MATCH/MERGE named paths are
+static void _annotate_named_paths
 (
 	AST *ast,
 	rax *identifier_map,
 	uint scope_start,
-	uint scope_end
+	uint scope_end,
+	bool include_projections
 ) {
 	AnnotationCtx *named_paths_ctx =
 		AST_AnnotationCtxCollection_GetNamedPathsCtx(ast->anot_ctx_collection);
@@ -106,6 +111,8 @@ static void _annotate_relevant_projected_named_path_identifier
 				_attach_identifier(identifier_map, named_paths_ctx,
 					path_identifier, path);
 			}
+		} else if(!include_projections) {
+			continue;
 		} else if(clause_type == CYPHER_AST_RETURN) {
 			uint return_projection_count =
 				cypher_ast_return_nprojections(clause);
@@ -129,6 +136,16 @@ static void _annotate_relevant_projected_named_path_identifier
 			}
 		}
 	}
+}
+
+static void _annotate_relevant_projected_named_path_identifier
+(
+	AST *ast,
+	rax *identifier_map,
+	uint scope_start,
+	uint scope_end
+) {
+	_annotate_named_paths(ast, identifier_map, scope_start, scope_end, true);
 }
 
 void _collect_projected_identifier
@@ -319,13 +336,20 @@ static void _annotate_with_clause_projected_named_path
 			cypher_ast_with_get_projection(with_clause, projection_iter);
 		_collect_projected_identifier(projection, identifier_map);
 	}
-	_collect_order_by_identifiers(cypher_ast_with_get_order_by(with_clause),
-		with_clause, identifier_map);
-	_collect_order_by_identifiers(cypher_ast_with_get_predicate(with_clause),
-		with_clause, identifier_map);
 	_annotate_relevant_projected_named_path_identifier(ast, identifier_map,
 													   scope_start, scope_end);
 	raxFreeWithCallback(identifier_map, arr_free);
+
+	// ORDER BY / WHERE references resolve only against outer (MATCH/MERGE)
+	// named paths: a pattern comprehension's path in a projection is local to
+	// that projection and must not capture them
+	rax *order_map = raxNew();
+	_collect_order_by_identifiers(cypher_ast_with_get_order_by(with_clause),
+		with_clause, order_map);
+	_collect_order_by_identifiers(cypher_ast_with_get_predicate(with_clause),
+		with_clause, order_map);
+	_annotate_named_paths(ast, order_map, scope_start, scope_end, false);
+	raxFreeWithCallback(order_map, arr_free);
 }
 
 static void _annotate_delete_clause_projected_named_path
@@ -380,11 +404,16 @@ static void _annotate_return_clause_projected_named_path
 			cypher_ast_return_get_projection(return_clause, projection_iter);
 		_collect_projected_identifier(projection, identifier_map);
 	}
-	_collect_order_by_identifiers(cypher_ast_return_get_order_by(return_clause),
-		return_clause, identifier_map);
 	_annotate_relevant_projected_named_path_identifier(ast, identifier_map,
 													   scope_start, scope_end);
 	raxFreeWithCallback(identifier_map, arr_free);
+
+	// see _annotate_with_clause_projected_named_path
+	rax *order_map = raxNew();
+	_collect_order_by_identifiers(cypher_ast_return_get_order_by(return_clause),
+		return_clause, order_map);
+	_annotate_named_paths(ast, order_map, scope_start, scope_end, false);
+	raxFreeWithCallback(order_map, arr_free);
 }
 
 static void _annotate_match_clause_projected_named_path
