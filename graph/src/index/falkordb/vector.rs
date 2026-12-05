@@ -330,6 +330,63 @@ pub fn ghost_mode() -> bool {
     m == 1
 }
 
+/// SPIKE T1 switch: the merge's delete step (env `FALKORDB_VECTOR_DELSTEP`, default `A` = today).
+/// `A` full re-prune; `B` drop dead links only; `C<c>` IP-DiskANN's rule (c closest replacements
+/// on both sides, prune only on overflow); `D<pct>` drop everywhere, full re-prune only where the
+/// live degree fell below pct% of the degree at the node's last full prune. Encoded as
+/// `arm << 16 | param`; 0 = not read yet.
+pub static DELSTEP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// SPIKE T1: record each node's degree at its last full prune (needed by arm D). Off by default.
+pub static PDEG_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// SPIKE T1: parse `A`, `B`, `C3`, `D75` into `arm << 16 | param`.
+#[must_use]
+pub fn delstep_code(s: &str) -> u32 {
+    let arm = s.as_bytes().first().copied().unwrap_or(b'A');
+    let p: u32 = s.get(1..).and_then(|x| x.parse().ok()).unwrap_or(0);
+    match arm {
+        b'B' | b'C' | b'D' => (u32::from(arm) << 16) | p,
+        _ => u32::from(b'A') << 16,
+    }
+}
+
+/// SPIKE T1: (arm byte, param).
+#[must_use]
+pub fn delstep() -> (u8, u32) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let tl = DELSTEP_TL.with(std::cell::Cell::get);
+    if tl != 0 {
+        return ((tl >> 16) as u8, tl & 0xFFFF);
+    }
+    let mut m = DELSTEP.load(Relaxed);
+    if m == 0 {
+        m = delstep_code(&std::env::var("FALKORDB_VECTOR_DELSTEP").unwrap_or_default());
+        if m >> 16 == u32::from(b'D') {
+            PDEG_ON.store(true, Relaxed);
+        }
+        DELSTEP.store(m, Relaxed);
+    }
+    ((m >> 16) as u8, m & 0xFFFF)
+}
+
+thread_local! {
+    /// SPIKE T1: distances computed by `pool_batch`, `robust_prune` and the delete step's arm C
+    /// on this thread (`par_map` adds its workers' counts to the caller's).
+    static MDIST: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// SPIKE T1: this thread's arm, overriding `DELSTEP` (0 = none; tests running arms in parallel).
+    pub static DELSTEP_TL: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+#[inline]
+fn mdist_add(n: u64) {
+    MDIST.with(|c| c.set(c.get() + n));
+}
+
+#[must_use]
+pub fn mdist() -> u64 {
+    MDIST.with(std::cell::Cell::get)
+}
+
 /// Entries per page of a [`CowVec`].
 const COW_PAGE: usize = 1024;
 /// Ids per record block.
@@ -742,6 +799,8 @@ pub struct VectorIndex {
     dead: Arc<RoaringBitmap>,
     live: u64,
     entry: u32,
+    /// SPIKE T1: each node's degree at its last full prune (written only when `PDEG_ON`).
+    pdeg: CowVec<u8>,
 }
 
 impl VectorIndex {
@@ -755,6 +814,7 @@ impl VectorIndex {
             ghosts: Records::new(params.width),
             params,
             attr,
+            pdeg: CowVec::new(0),
             indeg: CowVec::new(0),
             dead: Arc::new(RoaringBitmap::new()),
             live: 0,
@@ -1093,7 +1153,20 @@ impl VectorIndex {
             }
             let mut dist = [0f32; 32];
             sqeuclid_many(q, &vs[..m], &mut dist[..m]);
+            mdist_add(m as u64);
             pool.extend((0..m).map(|i| (dist[i], sl[i])));
+        }
+    }
+
+    /// SPIKE T1: remember `id`'s degree after a full prune (arm D's target), when on.
+    #[inline]
+    fn note_prune(
+        &mut self,
+        id: u32,
+        deg: usize,
+    ) {
+        if PDEG_ON.load(std::sync::atomic::Ordering::Relaxed) {
+            self.pdeg.set(id as usize, deg.min(255) as u8);
         }
     }
 
@@ -1151,6 +1224,7 @@ impl VectorIndex {
                     } else {
                         [0, 1, 2, 3].map(|j| if j < e - k { sqeuclid(ci, sv[j]) } else { 0.0 })
                     };
+                    mdist_add((e - k) as u64);
                     for &dsj in &ds[..e - k] {
                         let ratio = if dsj <= 0.0 {
                             zeros[i] += 1;
@@ -1266,6 +1340,7 @@ impl VectorIndex {
             let nl = self.robust_prune(store, m, &mut pool, self.params.r);
             w1::since(w1::BACK_PRUNE, t_bp);
             self.set_list(m, &nl);
+            self.note_prune(m, nl.len());
             for x in cur.iter().copied().chain(std::iter::once(id)) {
                 if nl.contains(&x)
                     || x == self.entry
@@ -1394,6 +1469,7 @@ impl VectorIndex {
         let out = self.robust_prune(store, id, &mut pool, self.params.r);
         w1::since(w1::PRUNE, t_p);
         self.set_list(id, &out);
+        self.note_prune(id, out.len());
         self.clear_dead(id);
         self.live += 1;
         let t_b = std::time::Instant::now();
@@ -1522,6 +1598,7 @@ impl VectorIndex {
         // Set all out-lists first, then group the reverse links by target.
         for (&id, out) in new.iter().zip(&outs) {
             self.set_list(id, out);
+            self.note_prune(id, out.len());
         }
         let t_b = std::time::Instant::now();
         let mut rev: Vec<(u32, u32)> = Vec::new();
@@ -1582,6 +1659,7 @@ impl VectorIndex {
         let nl = self.robust_prune(store, m, &mut pool, self.params.r);
         w1::since(w1::BACK_PRUNE, t_bp);
         self.set_list(m, &nl);
+        self.note_prune(m, nl.len());
         for x in all {
             if nl.contains(&x) || x == self.entry || self.indeg.get(x as usize) > 0 {
                 continue;
@@ -1791,6 +1869,8 @@ impl VectorSet {
         f: usize,
         tomb: bool,
     ) -> Self {
+        // SPIKE T1: read the delete-step switch now, so arm D records prune degrees from the start.
+        let _ = delstep();
         Self {
             w: Arc::new(VectorIndex::new(params.clone(), attr)),
             main: Arc::new(VectorIndex::new(params.clone(), attr)),
@@ -2197,6 +2277,151 @@ pub struct MergeStats {
     pub rounds: u64,
     pub blocks_copied: u64,
     pub blocks_total: u64,
+    /// SPIKE T1: live nodes whose list the delete step rewrote (every one with a dead link).
+    pub rewritten: u64,
+    /// SPIKE T1: the whole delete step's CPU (guard included) and its distance computations.
+    pub cpu_delete_all: u64,
+    pub dist_delete: u64,
+}
+
+/// SPIKE T1 arms B and D for one live `p` with a dead out-neighbour: (new list, the candidate ids
+/// the guard looks at, whether it was re-pruned). B keeps the live links. D re-prunes as arm A
+/// when the live degree fell below `pct`% of the degree at `p`'s last full prune.
+fn delstep_bd(
+    main: &VectorIndex,
+    store: &AttributeStore,
+    del: &RoaringBitmap,
+    p: u32,
+    selective: bool,
+    pct: u32,
+) -> (Vec<u32>, Vec<u32>, bool) {
+    let kept: Vec<u32> = main.links(p).iter().copied().filter(|y| !del.contains(*y)).collect();
+    let mut ids: Vec<u32> = vec![];
+    for &y in main.links(p) {
+        if del.contains(y) {
+            ids.extend(main.links(y).iter().copied().filter(|&z| z != p && !del.contains(z)));
+        } else {
+            ids.push(y);
+        }
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    if selective {
+        let target = u64::from(main.pdeg.get(p as usize).max(1));
+        if (kept.len() as u64) * 100 < u64::from(pct) * target {
+            if let Some(pv) = main.vec_of(store, p) {
+                let mut pool = Vec::with_capacity(ids.len());
+                main.pool_batch(store, pv, &ids, &mut pool);
+                let nl = main.robust_prune(store, p, &mut pool, main.params.r);
+                return (nl, ids, true);
+            }
+        }
+    }
+    (kept, ids, false)
+}
+
+/// SPIKE T1 arm C, IP-DiskANN's rule inside the merge, on one thread. For each dead d: its exact
+/// live in-neighbours (from the scan) and its live out-neighbours; each in-neighbour p gets the
+/// `c` out-neighbours closest to it, and each out-neighbour w joins the lists of the `c`
+/// in-neighbours closest to it (one distance matrix serves both). A list is pruned (to R) only
+/// if it then exceeds the list capacity. Returns per affected node (list, guard candidates) and
+/// whether it was pruned.
+fn delstep_c(
+    main: &VectorIndex,
+    store: &AttributeStore,
+    del: &RoaringBitmap,
+    affected: &[u32],
+    c: usize,
+) -> (Vec<(Vec<u32>, Vec<u32>)>, Vec<bool>) {
+    use std::collections::HashMap;
+    let mut ins: HashMap<u32, Vec<u32>> = HashMap::new();
+    for &p in affected {
+        for &y in main.links(p) {
+            if del.contains(y) {
+                ins.entry(y).or_default().push(p);
+            }
+        }
+    }
+    let mut adds: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut ds: Vec<u32> = ins.keys().copied().collect();
+    ds.sort_unstable();
+    let mut row: Vec<(f32, u32)> = vec![];
+    for d in ds {
+        let inl = &ins[&d];
+        let outs: Vec<u32> = main
+            .links(d)
+            .iter()
+            .copied()
+            .filter(|&w| !del.contains(w) && main.vec_of(store, w).is_some())
+            .collect();
+        if outs.is_empty() {
+            continue;
+        }
+        // mat[i][j] = distance(inl[i], outs[j]); MAX where they are the same node.
+        let mut mat: Vec<Vec<f32>> = Vec::with_capacity(inl.len());
+        for &p in inl {
+            let Some(pv) = main.vec_of(store, p) else {
+                mat.push(vec![f32::MAX; outs.len()]);
+                continue;
+            };
+            row.clear();
+            main.pool_batch(store, pv, &outs, &mut row);
+            mat.push(
+                row.iter()
+                    .map(|&(dist, w)| if w == p { f32::MAX } else { dist })
+                    .collect(),
+            );
+        }
+        // In side: p gets its c closest out-neighbours of d.
+        for (i, &p) in inl.iter().enumerate() {
+            let mut js: Vec<usize> = (0..outs.len()).filter(|&j| outs[j] != p).collect();
+            js.sort_by(|&a, &b| mat[i][a].total_cmp(&mat[i][b]));
+            adds.entry(p).or_default().extend(js.iter().take(c).map(|&j| outs[j]));
+        }
+        // Out side: w joins the lists of its c closest in-neighbours of d.
+        for (j, &w) in outs.iter().enumerate() {
+            let mut is: Vec<usize> = (0..inl.len()).filter(|&i| inl[i] != w).collect();
+            is.sort_by(|&a, &b| mat[a][j].total_cmp(&mat[b][j]));
+            for &i in is.iter().take(c) {
+                adds.entry(inl[i]).or_default().push(w);
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(affected.len());
+    let mut pruned = Vec::with_capacity(affected.len());
+    for &p in affected {
+        let mut list: Vec<u32> = main.links(p).iter().copied().filter(|y| !del.contains(*y)).collect();
+        if let Some(a) = adds.get(&p) {
+            for &w in a {
+                if w != p && !list.contains(&w) {
+                    list.push(w);
+                }
+            }
+        }
+        let mut ids: Vec<u32> = vec![];
+        for &y in main.links(p) {
+            if del.contains(y) {
+                ids.extend(main.links(y).iter().copied().filter(|&z| z != p && !del.contains(z)));
+            } else {
+                ids.push(y);
+            }
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        if list.len() > main.params.width {
+            if let Some(pv) = main.vec_of(store, p) {
+                let mut pool = Vec::with_capacity(list.len());
+                main.pool_batch(store, pv, &list, &mut pool);
+                list = main.robust_prune(store, p, &mut pool, main.params.r);
+                pruned.push(true);
+                out.push((list, ids));
+                continue;
+            }
+        }
+        pruned.push(false);
+        out.push((list, ids));
+    }
+    (out, pruned)
 }
 
 /// This thread's CPU time, ns.
@@ -2225,11 +2450,13 @@ fn par_map<T: Sync, R: Send>(
         return (r, thread_cpu_ns() - c0, true);
     }
     let next = std::sync::atomic::AtomicUsize::new(0);
+    let dists = std::sync::atomic::AtomicU64::new(0);
     let parts: Vec<(Vec<(usize, R)>, u64)> = std::thread::scope(|s| {
         let hs: Vec<_> = (0..threads)
             .map(|_| {
                 s.spawn(|| {
                     let c0 = thread_cpu_ns();
+                    let d0 = mdist();
                     let mut out = vec![];
                     loop {
                         let i = next.fetch_add(16, std::sync::atomic::Ordering::Relaxed);
@@ -2240,12 +2467,14 @@ fn par_map<T: Sync, R: Send>(
                             out.push((j, f(&items[j])));
                         }
                     }
+                    dists.fetch_add(mdist() - d0, std::sync::atomic::Ordering::Relaxed);
                     (out, thread_cpu_ns() - c0)
                 })
             })
             .collect();
         hs.into_iter().map(|h| h.join().expect("merge worker")).collect()
     });
+    mdist_add(dists.load(std::sync::atomic::Ordering::Relaxed));
     let cpu = parts.iter().map(|p| p.1).sum();
     let mut all: Vec<(usize, R)> = parts.into_iter().flat_map(|p| p.0).collect();
     all.sort_unstable_by_key(|x| x.0);
@@ -2319,31 +2548,57 @@ pub fn merge(
         .filter(|&p| !del.contains(p) && main.links(p).iter().any(|y| del.contains(*y)))
         .collect();
     st.repruned = affected.len() as u64;
+    st.rewritten = affected.len() as u64;
     let r = main.params.r;
-    let (lists, cpu_d, inline_d) = par_map(threads, &affected, |&p| {
-        let kept: Vec<u32> = main.links(p).iter().copied().filter(|y| !del.contains(*y)).collect();
-        if bug == 3 {
-            // Planted bug 3: drop the links, no repair, no guard.
-            return (kept, vec![]);
+    // SPIKE T1: the delete step's own CPU (this thread; 1 thread) and distances.
+    let c_del = thread_cpu_ns();
+    let d_del = mdist();
+    let (arm, param) = delstep();
+    let (lists, cpu_d, inline_d, pruned): (Vec<(Vec<u32>, Vec<u32>)>, u64, bool, Vec<bool>) = match arm {
+        b'B' | b'D' => {
+            let (out, cpu, inl) = par_map(threads, &affected, |&p| {
+                delstep_bd(main, store, &del, p, arm == b'D', param)
+            });
+            let pr: Vec<bool> = out.iter().map(|x| x.2).collect();
+            (out.into_iter().map(|x| (x.0, x.1)).collect(), cpu, inl, pr)
         }
-        let mut ids: Vec<u32> = vec![];
-        for &y in main.links(p) {
-            if del.contains(y) {
-                ids.extend(main.links(y).iter().copied().filter(|&z| z != p && !del.contains(z)));
-            } else {
-                ids.push(y);
-            }
+        b'C' => {
+            let c0 = thread_cpu_ns();
+            let (out, pr) = delstep_c(main, store, &del, &affected, param.max(1) as usize);
+            (out, thread_cpu_ns() - c0, true, pr)
         }
-        ids.sort_unstable();
-        ids.dedup();
-        let Some(pv) = main.vec_of(store, p) else {
-            return (kept, vec![]);
-        };
-        let mut pool = Vec::with_capacity(ids.len());
-        main.pool_batch(store, pv, &ids, &mut pool);
-        let nl = main.robust_prune(store, p, &mut pool, r);
-        (nl, ids)
-    });
+        _ => {
+            let (out, cpu, inl) = par_map(threads, &affected, |&p| {
+                let kept: Vec<u32> = main.links(p).iter().copied().filter(|y| !del.contains(*y)).collect();
+                if bug == 3 {
+                    // Planted bug 3: drop the links, no repair, no guard.
+                    return (kept, vec![]);
+                }
+                let mut ids: Vec<u32> = vec![];
+                for &y in main.links(p) {
+                    if del.contains(y) {
+                        ids.extend(main.links(y).iter().copied().filter(|&z| z != p && !del.contains(z)));
+                    } else {
+                        ids.push(y);
+                    }
+                }
+                ids.sort_unstable();
+                ids.dedup();
+                let Some(pv) = main.vec_of(store, p) else {
+                    return (kept, vec![]);
+                };
+                let mut pool = Vec::with_capacity(ids.len());
+                main.pool_batch(store, pv, &ids, &mut pool);
+                let nl = main.robust_prune(store, p, &mut pool, r);
+                (nl, ids)
+            });
+            let pr = vec![bug != 3; out.len()];
+            (out, cpu, inl, pr)
+        }
+    };
+    if arm != b'A' {
+        st.repruned = pruned.iter().filter(|&&x| x).count() as u64;
+    }
     let mut m2: VectorIndex = (**main).clone();
     m2.ghosts = Records::new(m2.params.width);
     m2.dead = Arc::new(RoaringBitmap::new());
@@ -2355,8 +2610,11 @@ pub fn merge(
         }
         m2.recs.remove(x);
     }
-    for (&p, (nl, _)) in affected.iter().zip(&lists) {
+    for (i, (&p, (nl, _))) in affected.iter().zip(&lists).enumerate() {
         m2.set_list(p, nl);
+        if pruned[i] {
+            m2.note_prune(p, nl.len());
+        }
     }
     if m2.entry == EMPTY || del.contains(m2.entry) {
         m2.entry = m2.recs.ids().next().unwrap_or(EMPTY);
@@ -2381,6 +2639,8 @@ pub fn merge(
     no_room.dedup();
     st.no_room = no_room.iter().filter(|&&x| m2.indeg.get(x as usize) == 0).count() as u64;
     st.ns_delete = t.elapsed().as_nanos() as u64;
+    st.cpu_delete_all = thread_cpu_ns() - c_del + if inline_d { 0 } else { cpu_d };
+    st.dist_delete = mdist() - d_del;
     if d4::on() {
         d4::mstep(&m2, store, input.d4_id, "delete");
         d4::prev_links(&m2, main, &del, store, input.d4_id);
@@ -2434,6 +2694,7 @@ pub fn merge(
         let t = Instant::now();
         for (&(x, _), out) in round.iter().zip(&outs) {
             m2.set_list(x, out);
+            m2.note_prune(x, out.len());
         }
         st.ns_apply += t.elapsed().as_nanos() as u64;
         let t = Instant::now();
@@ -3812,6 +4073,239 @@ mod tests {
                     st.deleted, st.inserted, st.repruned, st.no_room, st.stranded, st.rescued, st.lost,
                     st.rounds, st.blocks_copied, st.blocks_total,
                 );
+            }
+        }
+    }
+
+    /// SPIKE T1: (mean out-degree, 1st-percentile out-degree, nodes no record links to (entry
+    /// excepted), nodes unreachable from the entry).
+    fn graph_stats(g: &VectorIndex) -> (f64, usize, usize, usize) {
+        let ids: Vec<u32> = g.recs.ids().collect();
+        let mut degs: Vec<usize> = ids.iter().map(|&x| g.links(x).len()).collect();
+        degs.sort_unstable();
+        let mean = degs.iter().sum::<usize>() as f64 / degs.len().max(1) as f64;
+        let p1 = degs.get(degs.len() / 100).copied().unwrap_or(0);
+        let mut has_in = RoaringBitmap::new();
+        for &x in &ids {
+            for &y in g.links(x) {
+                has_in.insert(y);
+            }
+        }
+        let no_in = ids.iter().filter(|&&x| x != g.entry && !has_in.contains(x)).count();
+        (mean, p1, no_in, unreachable(g).len())
+    }
+
+    /// SPIKE T1: exact top 10 over `live` for each query.
+    fn truth10(
+        store: &AttributeStore,
+        live: &[u64],
+        qs: &[Vec<f32>],
+        threads: usize,
+    ) -> Vec<Vec<u64>> {
+        par_map(threads, qs, |q| {
+            let mut all: Vec<(f32, u64)> = live
+                .iter()
+                .map(|&i| (sqeuclid(q, store.vec_f32(i, 0).unwrap()), i))
+                .collect();
+            all.select_nth_unstable_by(10, |a, b| a.0.total_cmp(&b.0));
+            all.truncate(10);
+            all.sort_by(|a, b| a.0.total_cmp(&b.0));
+            all.into_iter().map(|x| x.1).collect()
+        })
+        .0
+    }
+
+    /// SPIKE T1: recall@10 at efRuntime `ef` against `truth`, and distance evaluations per query
+    /// (the global query counter: meaningful only when nothing else queries meanwhile).
+    fn recall_ev(
+        s: &VectorSet,
+        store: &AttributeStore,
+        qs: &[Vec<f32>],
+        truth: &[Vec<u64>],
+        ef: usize,
+    ) -> (f64, u64) {
+        let mut s = s.clone();
+        s.params.ef_runtime = ef;
+        let e0 = w1::C[w1::Q_DIST].load(std::sync::atomic::Ordering::Relaxed);
+        let hits: usize = qs
+            .iter()
+            .zip(truth)
+            .map(|(q, t)| s.query(store, q, 10).iter().filter(|x| t.contains(&x.0)).count())
+            .sum();
+        let ev = (w1::C[w1::Q_DIST].load(std::sync::atomic::Ordering::Relaxed) - e0) / qs.len() as u64;
+        (hits as f64 / (qs.len() * 10) as f64, ev)
+    }
+
+    /// SPIKE T1: the merge's delete step, arm by arm (`FALKORDB_VECTOR_DELSTEP` codes). Main of
+    /// `T1_N` (default 200,000) SIFT, M 32, efC 200, alpha 1.1, built once.
+    /// `T1_PHASE=one`: for 1% and 5% deleted (seeded, same set per arm), each arm's merge on one
+    /// thread (the deletes as tombstones in one frozen graph), then one graph built over the same
+    /// live set (the bar). `T1_PHASE=cycles`: `T1_ARMS` (comma-separated) run 10 cycles each of
+    /// delete a random 5% of live, re-insert the same vectors as new ids, merge; the arms run in
+    /// parallel threads, one per arm, each merge on one thread. One JSON line per cell.
+    #[test]
+    #[ignore = "measurement"]
+    #[allow(clippy::too_many_lines)]
+    fn delete_step_arms() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let phase = std::env::var("T1_PHASE").unwrap_or_else(|_| "one".into());
+        let n: usize = std::env::var("T1_N").ok().and_then(|v| v.parse().ok()).unwrap_or(200_000);
+        PDEG_ON.store(true, Relaxed);
+        let t0 = std::time::Instant::now();
+        let base = read_f32("sift128_200000_base.bin", 0, n);
+        let qs = read_f32("sift128_200000_query.bin", 0, 1000);
+        let mut store = AttributeStore::new();
+        let ids: Vec<u64> = (0..n as u64).collect();
+        for (c, vs) in ids.chunks(4096).zip(base.chunks(4096)) {
+            put_rows(&mut store, c, vs);
+        }
+        drop(base);
+        let params = VectorParams::new(128, 32, 200, 10);
+        let mut s = VectorSet::with(params.clone(), 0, 0, true);
+        s.build_main = true;
+        s.build(&store, &ids);
+        let (mean, p1, noin, unr) = graph_stats(&s.main);
+        println!(
+            "{{\"what\":\"build\",\"n\":{n},\"build_s\":{:.1},\"mean_deg\":{mean:.2},\"p1_deg\":{p1},\"no_in\":{noin},\"unreachable\":{unr}}}",
+            t0.elapsed().as_secs_f64()
+        );
+        if phase == "bar0" {
+            // The as-built main over all n: the cycles' live vectors are these n, under new ids.
+            let truth = truth10(&store, &ids, &qs, 8);
+            let (r10, e10) = recall_ev(&s, &store, &qs, &truth, 10);
+            let (r50, e50) = recall_ev(&s, &store, &qs, &truth, 50);
+            let (r100, e100) = recall_ev(&s, &store, &qs, &truth, 100);
+            println!(
+                "{{\"what\":\"bar0\",\"live\":{n},\"recall\":[{r10:.4},{r50:.4},{r100:.4}],\"evals\":[{e10},{e50},{e100}]}}"
+            );
+            return;
+        }
+        let mut rng = 0x9E37_79B9_7F4A_7C15u64;
+        let mut rand = move || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+        if phase == "one" {
+            for pct in [1usize, 5] {
+                let mut dels = std::collections::BTreeSet::new();
+                while dels.len() < n * pct / 100 {
+                    dels.insert(rand() % n as u64);
+                }
+                let mut st_f = store.new_version();
+                let gone: RoaringTreemap = dels.iter().copied().collect();
+                st_f.remove_all(&gone);
+                let lv: Vec<u64> = ids.iter().copied().filter(|x| !dels.contains(x)).collect();
+                let truth = truth10(&st_f, &lv, &qs, 8);
+                for arm in ["A", "B", "C1", "C3", "C5", "D75", "D90"] {
+                    let mut s2 = s.clone();
+                    for &d in &dels {
+                        s2.apply(&mut vec![(d, false)], &st_f);
+                    }
+                    s2.freeze_w();
+                    let input = s2.merge_input().unwrap();
+                    DELSTEP_TL.with(|c| c.set(delstep_code(arm)));
+                    let (m2, st) = merge(&input, &st_f, 1, 0);
+                    DELSTEP_TL.with(|c| c.set(0));
+                    let (mean, p1, noin, unr) = graph_stats(&m2);
+                    let merged = s2.install_merge(&input, Arc::new(m2), 0).unwrap();
+                    let (r10, e10) = recall_ev(&merged, &st_f, &qs, &truth, 10);
+                    let (r50, e50) = recall_ev(&merged, &st_f, &qs, &truth, 50);
+                    let (r100, e100) = recall_ev(&merged, &st_f, &qs, &truth, 100);
+                    println!(
+                        "{{\"what\":\"one\",\"arm\":\"{arm}\",\"pct\":{pct},\"live\":{},\"deleted\":{},\"rewritten\":{},\"pruned\":{},\"dist_delete\":{},\"cpu_delete_ms\":{:.1},\"wall_delete_ms\":{:.1},\"no_room\":{},\"stranded\":{},\"rescued\":{},\"lost\":{},\"ns_entry_ms\":{:.1},\"blocks_copied\":{},\"blocks_total\":{},\"mean_deg\":{mean:.2},\"p1_deg\":{p1},\"no_in\":{noin},\"unreachable\":{unr},\"recall\":[{r10:.4},{r50:.4},{r100:.4}],\"evals\":[{e10},{e50},{e100}]}}",
+                        lv.len(), st.deleted, st.rewritten, st.repruned, st.dist_delete,
+                        st.cpu_delete_all as f64 / 1e6, st.ns_delete as f64 / 1e6,
+                        st.no_room, st.stranded, st.rescued, st.lost, st.ns_entry as f64 / 1e6,
+                        st.blocks_copied, st.blocks_total,
+                    );
+                }
+                let t = std::time::Instant::now();
+                let mut one = VectorSet::with(params.clone(), 0, 0, true);
+                one.build_main = true;
+                one.build(&st_f, &lv);
+                let (mean, p1, noin, unr) = graph_stats(&one.main);
+                let (r10, e10) = recall_ev(&one, &st_f, &qs, &truth, 10);
+                let (r50, e50) = recall_ev(&one, &st_f, &qs, &truth, 50);
+                let (r100, e100) = recall_ev(&one, &st_f, &qs, &truth, 100);
+                println!(
+                    "{{\"what\":\"bar\",\"pct\":{pct},\"live\":{},\"build_s\":{:.1},\"mean_deg\":{mean:.2},\"p1_deg\":{p1},\"no_in\":{noin},\"unreachable\":{unr},\"recall\":[{r10:.4},{r50:.4},{r100:.4}],\"evals\":[{e10},{e50},{e100}]}}",
+                    lv.len(), t.elapsed().as_secs_f64()
+                );
+            }
+            return;
+        }
+        // ---- cycles
+        let names: Vec<String> = std::env::var("T1_ARMS")
+            .unwrap_or_else(|_| "A,B,C3,D75".into())
+            .split(',')
+            .map(str::to_string)
+            .collect();
+        let mut arms: Vec<(String, VectorSet)> = names.iter().map(|a| (a.clone(), s.clone())).collect();
+        drop(s);
+        let seq = std::env::var("T1_SEQ").is_ok_and(|v| v == "1");
+        let mut live: Vec<u64> = ids.clone();
+        let mut next_id = n as u64;
+        for cycle in 1..=10 {
+            let k = live.len() * 5 / 100;
+            let mut pick = std::collections::BTreeSet::new();
+            while pick.len() < k {
+                pick.insert((rand() % live.len() as u64) as usize);
+            }
+            let dels: Vec<u64> = pick.iter().map(|&i| live[i]).collect();
+            let vecs: Vec<Vec<f32>> = dels.iter().map(|&d| store.vec_f32(d, 0).unwrap().to_vec()).collect();
+            let news: Vec<u64> = (next_id..next_id + k as u64).collect();
+            next_id += k as u64;
+            let gone: RoaringTreemap = dels.iter().copied().collect();
+            store.remove_all(&gone);
+            put_rows(&mut store, &news, &vecs);
+            let dset: std::collections::HashSet<u64> = dels.iter().copied().collect();
+            live.retain(|x| !dset.contains(x));
+            live.extend_from_slice(&news);
+            let truth = truth10(&store, &live, &qs, 8);
+            let store_r = &store;
+            let (dels_r, news_r, qs_r, truth_r) = (&dels, &news, &qs, &truth);
+            let lines: Vec<String> = std::thread::scope(|sc| {
+                let mut hs: Vec<std::thread::ScopedJoinHandle<'_, String>> = vec![];
+                let mut done: Vec<String> = vec![];
+                for (name, s2) in &mut arms {
+                        let h = sc.spawn(move || {
+                            for &d in dels_r {
+                                s2.apply(&mut vec![(d, false)], store_r);
+                            }
+                            let tw = std::time::Instant::now();
+                            for &x in news_r {
+                                s2.apply(&mut vec![(x, true)], store_r);
+                            }
+                            let w_ms = tw.elapsed().as_secs_f64() * 1e3;
+                            s2.freeze_w();
+                            let input = s2.merge_input().unwrap();
+                            DELSTEP_TL.with(|c| c.set(delstep_code(name)));
+                            let (m2, st) = merge(&input, store_r, 1, 0);
+                            let (mean, p1, noin, unr) = graph_stats(&m2);
+                            *s2 = s2.install_merge(&input, Arc::new(m2), 0).unwrap();
+                            let (r10, e10) = recall_ev(s2, store_r, qs_r, truth_r, 10);
+                            let (r50, e50) = recall_ev(s2, store_r, qs_r, truth_r, 50);
+                            format!(
+                                "{{\"what\":\"cycle\",\"arm\":\"{name}\",\"cycle\":{cycle},\"live\":{},\"deleted\":{},\"inserted\":{},\"rewritten\":{},\"pruned\":{},\"dist_delete\":{},\"cpu_delete_ms\":{:.1},\"cpu_merge_ms\":{:.1},\"w_insert_ms\":{w_ms:.1},\"stranded\":{},\"rescued\":{},\"lost\":{},\"mean_deg\":{mean:.2},\"p1_deg\":{p1},\"no_in\":{noin},\"unreachable\":{unr},\"recall\":[{r10:.4},{r50:.4}],\"evals\":[{e10},{e50}]}}",
+                                s2.main.live(), st.deleted, st.inserted, st.rewritten, st.repruned, st.dist_delete,
+                                st.cpu_delete_all as f64 / 1e6, st.cpu_total as f64 / 1e6,
+                                st.stranded, st.rescued, st.lost,
+                            )
+                        });
+                        // T1_SEQ=1: one arm at a time (clean times and per-query evals).
+                        if seq {
+                            done.push(h.join().unwrap());
+                        } else {
+                            hs.push(h);
+                        }
+                }
+                done.extend(hs.into_iter().map(|h| h.join().unwrap()));
+                done
+            });
+            for l in lines {
+                println!("{l}");
             }
         }
     }
