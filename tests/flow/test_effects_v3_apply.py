@@ -112,6 +112,15 @@ class EffectsV3ApplyBase():
                         f"created), so this payload never named one id twice "
                         f"and the ordering it tests was not exercised")
 
+    # a record whose ids are contiguous would not exercise the sparse case, so
+    # every scenario that is about one states which label it expects to come
+    # out scattered
+    def _assert_sparse(self, label):
+        m, _ = self._ids(label)
+        self.env.assertTrue(len(m) > 0 and max(m) - min(m) + 1 > len(m),
+                message=f"the ':{label}' ids came out contiguous, so this write "
+                        f"did not produce the sparse record the test is for")
+
 
 class testDeleteAndCreateInOneQuery(EffectsV3ApplyBase):
     GRAPH = "effects_v3_apply_delete_create"
@@ -664,3 +673,86 @@ class testNullPropertyInACreateRecord():
     def test02_create_edge(self):
         self._apply_and_reload("effects_v3_null_edge", self.CREATE_EDGE,
                 "MATCH ()-[e:R]->() RETURN keys(e)")
+class testMultiShapeCreate(EffectsV3ApplyBase):
+    GRAPH = "effects_v3_apply_multishape"
+
+    def test01_a_multi_shape_create_applies_without_a_resync(self):
+        # three shapes in one statement, so the ids round-robin across three
+        # records and none of the three is contiguous
+        self._applied_without_resync("""
+            UNWIND range(0, 99) AS i
+            CREATE (:A {v: i}),
+                   (:B {v: i}),
+                   (:A:B {v: i})
+        """, "multi-shape create")
+
+        # the ids themselves, not just the counts: a replica that re-derived
+        # them would hold the right number of nodes under the wrong ids
+        for label in ("A", "B"):
+            m, r = self._ids(label)
+            self.env.assertEqual(m, r,
+                    message=f"the ids under :{label} differ between master and "
+                            f"replica")
+
+        self._assert_sparse("A")
+
+
+class testInterleavedEdgeCreate(EffectsV3ApplyBase):
+    GRAPH = "effects_v3_apply_edges"
+
+    def test01_interleaved_edge_ids_apply_without_a_resync(self):
+        # the edge-shaped version: endpoints alternate, so the :S and :T node
+        # records each hold every other id
+        self._applied_without_resync("""
+            UNWIND range(0, 99) AS i
+            CREATE (:S {v: i})-[:R {v: i}]->(:T {v: i})
+        """, "interleaved edge create")
+
+        m, r = self._ids("S")
+        self.env.assertEqual(m, r, message="the ids under :S differ")
+        self._assert_sparse("S")
+
+
+class testReuseAfterDelete(EffectsV3ApplyBase):
+    GRAPH = "effects_v3_apply_churn"
+
+    def test01_reuse_after_delete_applies_without_a_resync(self):
+        # claiming ids off the free list rather than past the high-water mark,
+        # which is the other half of the claim and the ordinary case for a
+        # replica: C reuses the most recently freed id, Rust the smallest
+        self._applied_without_resync(
+                "UNWIND range(0, 49) AS i CREATE (:Churn {v: i})",
+                "churn setup")
+
+        # the ids the delete is about to release, read BEFORE it runs: after it
+        # they are gone from the graph and there is nothing left to compare the
+        # recreated ids against
+        before, _ = self._ids("Churn")
+
+        self._applied_without_resync(
+                "MATCH (n:Churn) WHERE n.v % 2 = 0 DELETE n",
+                "churn delete")
+
+        survived, _ = self._ids("Churn")
+        freed = sorted(set(before) - set(survived))
+
+        self._applied_without_resync("""
+            UNWIND range(0, 49) AS i
+            CREATE (:Churn2 {v: i}), (:Churn3 {v: i})
+        """, "churn recreate over freed ids")
+
+        m, r = self._ids("Churn2")
+        self.env.assertEqual(m, r, message="the ids under :Churn2 differ")
+
+        # AND THE REUSE REALLY HAPPENED. Everything above passes just as well
+        # against an allocator that abandoned the free list and handed out ids
+        # past the high-water mark instead - the writes still apply, the two
+        # sides still agree - so without this the class is named for a
+        # behaviour it never exercises.
+        #
+        # Against the union of both new labels rather than :Churn2 alone:
+        # which of the two a freed id lands on depends on the order the create
+        # interleaves them, which is not what this is about.
+        m2, _ = self._ids("Churn2")
+        m3, _ = self._ids("Churn3")
+        self._assert_reused(freed, m2 + m3, "a create over a delete's freed ids")
