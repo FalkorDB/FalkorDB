@@ -383,6 +383,21 @@ pub static PDEG_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 #[must_use]
 pub fn delstep_code(s: &str) -> u32 {
     let arm = s.as_bytes().first().copied().unwrap_or(b'A');
+    if arm == b'C' {
+        // SPIKE T1b: `C3` (batched, prune above the width), `C3/64` (prune above R), `C3u`
+        // (T1's unbatched code). Low 8 bits c, 0x100 prune above R, 0x200 unbatched.
+        let digits: String = s[1..].chars().take_while(char::is_ascii_digit).collect();
+        let c: u32 = digits.parse().unwrap_or(0).min(255);
+        let rest = &s[1 + digits.len()..];
+        let mut f = 0;
+        if rest.contains("/64") || rest.contains("/r") {
+            f |= 0x100;
+        }
+        if rest.contains('u') {
+            f |= 0x200;
+        }
+        return (u32::from(arm) << 16) | f | c;
+    }
     let p: u32 = s.get(1..).and_then(|x| x.parse().ok()).unwrap_or(0);
     match arm {
         b'B' | b'C' | b'D' => (u32::from(arm) << 16) | p,
@@ -2502,6 +2517,169 @@ fn delstep_c(
     (out, pruned)
 }
 
+/// SPIKE T1b: the `c` smallest of `(dist, index)` pairs, ties to the lower index (as a stable sort
+/// would), into `top` (cleared first). Pairs arrive in index order.
+#[inline]
+fn top_c(
+    c: usize,
+    it: impl Iterator<Item = (f32, usize)>,
+    top: &mut Vec<(f32, usize)>,
+) {
+    top.clear();
+    for (dv, i) in it {
+        if top.len() == c && !(dv < top[c - 1].0) {
+            continue;
+        }
+        // Strict `<`: an equal distance goes after the earlier index.
+        let at = top.iter().position(|x| dv < x.0).unwrap_or(top.len());
+        top.insert(at, (dv, i));
+        if top.len() > c {
+            top.pop();
+        }
+    }
+}
+
+/// SPIKE T1b: arm C with its distances batched as arm A's re-prune: one `pool_batch` per affected
+/// p over the live out-neighbours of all its dead neighbours (deduplicated), then each dead d's
+/// in x out matrix is read from those rows. Same rule as `delstep_c`; no hash maps, top-c by a
+/// linear pass instead of full sorts. A list is pruned (to R) when it exceeds `prune_at`.
+fn delstep_c_batched(
+    main: &VectorIndex,
+    store: &AttributeStore,
+    del: &RoaringBitmap,
+    affected: &[u32],
+    c: usize,
+    prune_at: usize,
+) -> (Vec<(Vec<u32>, Vec<u32>)>, Vec<bool>) {
+    let n = affected.len();
+    // Per affected p: the guard's candidate ids (as A), and its row: (id, distance) over the live
+    // out-neighbours of its dead neighbours, sorted by id. (d, position of p) pairs.
+    let mut guard_ids: Vec<Vec<u32>> = Vec::with_capacity(n);
+    let mut rows: Vec<Vec<(u32, f32)>> = Vec::with_capacity(n);
+    let mut pairs: Vec<(u32, u32)> = vec![];
+    let mut cand: Vec<u32> = vec![];
+    let mut pool: Vec<(f32, u32)> = vec![];
+    for (i, &p) in affected.iter().enumerate() {
+        cand.clear();
+        let mut ids: Vec<u32> = vec![];
+        for &y in main.links(p) {
+            if del.contains(y) {
+                pairs.push((y, i as u32));
+                for &z in main.links(y) {
+                    if z != p && !del.contains(z) {
+                        cand.push(z);
+                        ids.push(z);
+                    }
+                }
+            } else {
+                ids.push(y);
+            }
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        guard_ids.push(ids);
+        cand.sort_unstable();
+        cand.dedup();
+        pool.clear();
+        if let Some(pv) = main.vec_of(store, p) {
+            main.pool_batch(store, pv, &cand, &mut pool);
+        }
+        rows.push(pool.iter().map(|&(dv, w)| (w, dv)).collect());
+    }
+    pairs.sort_unstable();
+    let mut adds: Vec<Vec<u32>> = vec![vec![]; n];
+    let mut top: Vec<(f32, usize)> = Vec::with_capacity(c + 1);
+    let mut outs: Vec<u32> = vec![];
+    let mut mat: Vec<f32> = vec![];
+    let mut g = 0;
+    while g < pairs.len() {
+        let d = pairs[g].0;
+        let mut e = g;
+        while e < pairs.len() && pairs[e].0 == d {
+            e += 1;
+        }
+        let inl: Vec<usize> = pairs[g..e].iter().map(|x| x.1 as usize).collect();
+        g = e;
+        outs.clear();
+        outs.extend(
+            main.links(d)
+                .iter()
+                .copied()
+                .filter(|&w| !del.contains(w) && main.vec_of(store, w).is_some()),
+        );
+        if outs.is_empty() {
+            continue;
+        }
+        let no = outs.len();
+        // mat[a * no + j] = distance(inl[a], outs[j]) from inl[a]'s row; MAX where the same node
+        // or no distance (p has no vector).
+        mat.clear();
+        for &i in &inl {
+            let p = affected[i];
+            let row = &rows[i];
+            for &w in &outs {
+                let dv = if w == p {
+                    f32::MAX
+                } else {
+                    row.binary_search_by_key(&w, |x| x.0).map_or(f32::MAX, |k| row[k].1)
+                };
+                mat.push(dv);
+            }
+        }
+        // In side: p gets its c closest out-neighbours of d.
+        for (a, &i) in inl.iter().enumerate() {
+            let p = affected[i];
+            top_c(c, (0..no).filter(|&j| outs[j] != p).map(|j| (mat[a * no + j], j)), &mut top);
+            adds[i].extend(top.iter().map(|&(_, j)| outs[j]));
+        }
+        // Out side: w joins the lists of its c closest in-neighbours of d.
+        for (j, &w) in outs.iter().enumerate() {
+            top_c(
+                c,
+                (0..inl.len()).filter(|&a| affected[inl[a]] != w).map(|a| (mat[a * no + j], a)),
+                &mut top,
+            );
+            for &(_, a) in &top {
+                adds[inl[a]].push(w);
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(n);
+    let mut pruned = Vec::with_capacity(n);
+    for (i, &p) in affected.iter().enumerate() {
+        let mut list: Vec<u32> = main.links(p).iter().copied().filter(|y| !del.contains(*y)).collect();
+        for &w in &adds[i] {
+            if w != p && !list.contains(&w) {
+                list.push(w);
+            }
+        }
+        let ids = std::mem::take(&mut guard_ids[i]);
+        if list.len() > prune_at {
+            if let Some(pv) = main.vec_of(store, p) {
+                // The prune's pool: distances the row already holds, the rest in one batch.
+                let row = &rows[i];
+                let mut pool = Vec::with_capacity(list.len());
+                cand.clear();
+                for &w in &list {
+                    match row.binary_search_by_key(&w, |x| x.0) {
+                        Ok(k) => pool.push((row[k].1, w)),
+                        Err(_) => cand.push(w),
+                    }
+                }
+                main.pool_batch(store, pv, &cand, &mut pool);
+                list = main.robust_prune(store, p, &mut pool, main.params.r);
+                pruned.push(true);
+                out.push((list, ids));
+                continue;
+            }
+            list.truncate(main.params.width);
+        }
+        pruned.push(false);
+        out.push((list, ids));
+    }
+    (out, pruned)
+}
+
 /// This thread's CPU time, ns.
 fn thread_cpu_ns() -> u64 {
     let mut ts = libc::timespec {
@@ -2643,7 +2821,13 @@ pub fn merge(
         }
         b'C' => {
             let c0 = thread_cpu_ns();
-            let (out, pr) = delstep_c(main, store, &del, &affected, param.max(1) as usize);
+            let c = (param & 0xFF).max(1) as usize;
+            let prune_at = if param & 0x100 != 0 { main.params.r } else { main.params.width };
+            let (out, pr) = if param & 0x200 != 0 {
+                delstep_c(main, store, &del, &affected, c)
+            } else {
+                delstep_c_batched(main, store, &del, &affected, c, prune_at)
+            };
             (out, thread_cpu_ns() - c0, true, pr)
         }
         _ => {
@@ -4271,6 +4455,18 @@ mod tests {
         (mean, p1, no_in, unreachable(g).len())
     }
 
+    /// SPIKE T1b: share of lists holding at least R links, and exactly the width.
+    fn limit_share(g: &VectorIndex) -> (f64, f64) {
+        let (mut at_r, mut at_w, mut n) = (0usize, 0usize, 0usize);
+        for x in g.recs.ids() {
+            let l = g.links(x).len();
+            n += 1;
+            at_r += usize::from(l >= g.params.r);
+            at_w += usize::from(l >= g.params.width);
+        }
+        (at_r as f64 / n.max(1) as f64, at_w as f64 / n.max(1) as f64)
+    }
+
     /// SPIKE T1: exact top 10 over `live` for each query.
     fn truth10(
         store: &AttributeStore,
@@ -4428,12 +4624,36 @@ mod tests {
             .split(',')
             .map(str::to_string)
             .collect();
+        // SPIKE T1b: the live vectors are always the n base vectors (each delete re-inserts the same
+        // vector under a new id), so the truth is computed once by base index and mapped to the
+        // current ids; `base_of[id]` is an id's base index, `cur[b]` base b's current id.
+        let n_cycles: usize = std::env::var("T1_CYCLES").ok().and_then(|v| v.parse().ok()).unwrap_or(10);
+        let checks: Vec<usize> = std::env::var("T1_CHECK")
+            .unwrap_or_else(|_| "10,20,40".into())
+            .split(',')
+            .filter_map(|x| x.parse().ok())
+            .collect();
+        let truth_base = truth10(&store, &ids, &qs, 8);
+        if std::env::var("T1_BAR0").is_ok() {
+            let mut row = vec![];
+            for ef in [10usize, 20, 50, 100] {
+                let (r, e) = recall_ev(&s, &store, &qs, &truth_base, ef);
+                row.push(format!("[{ef},{r:.4},{e}]"));
+            }
+            let (lim_r, lim_w) = limit_share(&s.main);
+            println!(
+                "{{\"what\":\"bar0\",\"live\":{n},\"mean_deg\":{mean:.2},\"p1_deg\":{p1},\"at_r\":{lim_r:.4},\"at_width\":{lim_w:.4},\"curve\":[{}]}}",
+                row.join(",")
+            );
+        }
+        let mut base_of: Vec<u32> = (0..n as u32).collect();
+        let mut cur: Vec<u64> = ids.clone();
         let mut arms: Vec<(String, VectorSet)> = names.iter().map(|a| (a.clone(), s.clone())).collect();
         drop(s);
         let seq = std::env::var("T1_SEQ").is_ok_and(|v| v == "1");
         let mut live: Vec<u64> = ids.clone();
         let mut next_id = n as u64;
-        for cycle in 1..=10 {
+        for cycle in 1..=n_cycles {
             let k = live.len() * 5 / 100;
             let mut pick = std::collections::BTreeSet::new();
             while pick.len() < k {
@@ -4449,7 +4669,15 @@ mod tests {
             let dset: std::collections::HashSet<u64> = dels.iter().copied().collect();
             live.retain(|x| !dset.contains(x));
             live.extend_from_slice(&news);
-            let truth = truth10(&store, &live, &qs, 8);
+            for (&d, &x) in dels.iter().zip(&news) {
+                let b = base_of[d as usize];
+                debug_assert_eq!(x as usize, base_of.len());
+                base_of.push(b);
+                cur[b as usize] = x;
+            }
+            let truth: Vec<Vec<u64>> =
+                truth_base.iter().map(|t| t.iter().map(|&b| cur[b as usize]).collect()).collect();
+            let is_check = checks.contains(&cycle);
             let store_r = &store;
             let (dels_r, news_r, qs_r, truth_r) = (&dels, &news, &qs, &truth);
             let lines: Vec<String> = std::thread::scope(|sc| {
@@ -4470,14 +4698,22 @@ mod tests {
                             DELSTEP_TL.with(|c| c.set(delstep_code(name)));
                             let (m2, st) = merge(&input, store_r, 1, 0);
                             let (mean, p1, noin, unr) = graph_stats(&m2);
+                            let (lim_r, lim_w) = limit_share(&m2);
+                            let wall_merge_ms = st.ns_total as f64 / 1e6;
                             *s2 = s2.install_merge(&input, Arc::new(m2), 0).unwrap();
-                            let (r10, e10) = recall_ev(s2, store_r, qs_r, truth_r, 10);
-                            let (r50, e50) = recall_ev(s2, store_r, qs_r, truth_r, 50);
+                            let efs: &[usize] = if is_check { &[10, 20, 50, 100] } else { &[10] };
+                            let curve: Vec<String> = efs
+                                .iter()
+                                .map(|&ef| {
+                                    let (r, e) = recall_ev(s2, store_r, qs_r, truth_r, ef);
+                                    format!("[{ef},{r:.4},{e}]")
+                                })
+                                .collect();
                             format!(
-                                "{{\"what\":\"cycle\",\"arm\":\"{name}\",\"cycle\":{cycle},\"live\":{},\"deleted\":{},\"inserted\":{},\"rewritten\":{},\"pruned\":{},\"dist_delete\":{},\"cpu_delete_ms\":{:.1},\"cpu_merge_ms\":{:.1},\"w_insert_ms\":{w_ms:.1},\"stranded\":{},\"rescued\":{},\"lost\":{},\"mean_deg\":{mean:.2},\"p1_deg\":{p1},\"no_in\":{noin},\"unreachable\":{unr},\"recall\":[{r10:.4},{r50:.4}],\"evals\":[{e10},{e50}]}}",
+                                "{{\"what\":\"cycle\",\"arm\":\"{name}\",\"cycle\":{cycle},\"live\":{},\"deleted\":{},\"inserted\":{},\"rewritten\":{},\"pruned\":{},\"dist_delete\":{},\"cpu_delete_ms\":{:.1},\"cpu_merge_ms\":{:.1},\"wall_merge_ms\":{wall_merge_ms:.1},\"w_insert_ms\":{w_ms:.1},\"stranded\":{},\"rescued\":{},\"lost\":{},\"mean_deg\":{mean:.2},\"p1_deg\":{p1},\"at_r\":{lim_r:.4},\"at_width\":{lim_w:.4},\"no_in\":{noin},\"unreachable\":{unr},\"check\":{is_check},\"curve\":[{}]}}",
                                 s2.main.live(), st.deleted, st.inserted, st.rewritten, st.repruned, st.dist_delete,
                                 st.cpu_delete_all as f64 / 1e6, st.cpu_total as f64 / 1e6,
-                                st.stranded, st.rescued, st.lost,
+                                st.stranded, st.rescued, st.lost, curve.join(","),
                             )
                         });
                         // T1_SEQ=1: one arm at a time (clean times and per-query evals).
@@ -4493,6 +4729,28 @@ mod tests {
             for l in lines {
                 println!("{l}");
             }
+        }
+        if std::env::var("T1_BAR_END").is_ok() {
+            // SPIKE T1b: one graph built over the last cycle's live ids, in their order.
+            let truth: Vec<Vec<u64>> =
+                truth_base.iter().map(|t| t.iter().map(|&b| cur[b as usize]).collect()).collect();
+            let t = std::time::Instant::now();
+            let mut one = VectorSet::with(params.clone(), 0, 0, true);
+            one.build_main = true;
+            one.build(&store, &live);
+            let build_s = t.elapsed().as_secs_f64();
+            let (mean, p1, noin, unr) = graph_stats(&one.main);
+            let (lim_r, lim_w) = limit_share(&one.main);
+            let mut row = vec![];
+            for ef in [10usize, 20, 50, 100] {
+                let (r, e) = recall_ev(&one, &store, &qs, &truth, ef);
+                row.push(format!("[{ef},{r:.4},{e}]"));
+            }
+            println!(
+                "{{\"what\":\"bar_end\",\"cycle\":{n_cycles},\"live\":{},\"build_s\":{build_s:.1},\"mean_deg\":{mean:.2},\"p1_deg\":{p1},\"at_r\":{lim_r:.4},\"at_width\":{lim_w:.4},\"no_in\":{noin},\"unreachable\":{unr},\"curve\":[{}]}}",
+                live.len(),
+                row.join(",")
+            );
         }
     }
 
