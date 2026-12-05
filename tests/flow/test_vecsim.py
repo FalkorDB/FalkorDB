@@ -325,6 +325,9 @@ class testVectorSimilarityFunctionIP():
     def _build(self, name, sim):
         g = Graph(self.conn, name)
         g.create_node_vector_index("P", "e", dim=4, similarity_function=sim)
+        # the index is populated asynchronously; queryNodes rejects a pending
+        # index ("Invalid arguments"), so wait until it's operational
+        wait_for_indices_to_sync(g)
         g.query("CREATE (:P {n:'near', e: vecf32([0.2,0,0,0])}), "
                 "       (:P {n:'big',  e: vecf32([5,5,0,0])})")
         return g
