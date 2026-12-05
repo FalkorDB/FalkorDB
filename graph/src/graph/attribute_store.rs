@@ -1228,6 +1228,103 @@ impl AttributeStore {
         }
     }
 
+    /// SPIKE P1 (#4030): [`Self::vec_f32_staged`] for `keys` (up to 32), with `ahead` (up to 64
+    /// keys of the next expansion's neighbours) walked alongside through the first `depth` stages:
+    /// 1 block, 2 slot, 3 attribute list, 4 heap `Value`, 5 `Arc`, 6 the data's first line, 7 all
+    /// of the data. Each stage prefetches both sets before the next stage reads, so the `ahead`
+    /// misses overlap the current batch's. Only `keys` get an output pointer.
+    #[inline]
+    pub fn vec_f32_staged_ahead(
+        &self,
+        keys: &[u64],
+        ahead: &[u64],
+        depth: u8,
+        attr_idx: u16,
+        dim: usize,
+        out: &mut [*const f32; 32],
+    ) {
+        const MAX: usize = 96;
+        let cur = keys.len();
+        debug_assert!(cur <= 32);
+        let total = cur + ahead.len().min(MAX - cur);
+        let mut all = [0u64; MAX];
+        all[..cur].copy_from_slice(keys);
+        all[cur..total].copy_from_slice(&ahead[..total - cur]);
+        let lim = |stage: u8| if depth >= stage { total } else { cur };
+        let mut blk = [std::ptr::null::<Block>(); MAX];
+        let mut si = [0usize; MAX];
+        for i in 0..lim(1) {
+            let (bi, slot) = DataBlock::locate(all[i]);
+            si[i] = slot;
+            blk[i] = self.data.block(bi).map_or(std::ptr::null(), std::ptr::from_ref);
+            prefetch(blk[i].cast());
+        }
+        for i in 0..lim(2) {
+            if !blk[i].is_null() {
+                let block = unsafe { &*blk[i] };
+                prefetch(block.slots.as_ptr().wrapping_add(si[i]).cast());
+            }
+        }
+        let mut off = [0usize; MAX];
+        let mut len = [0usize; MAX];
+        for i in 0..lim(3) {
+            if blk[i].is_null() {
+                continue;
+            }
+            let block = unsafe { &*blk[i] };
+            match block.slots.get(si[i]) {
+                Some(slot) if slot.cap != 0 => {
+                    off[i] = slot.offset as usize;
+                    len[i] = slot.len as usize;
+                    prefetch(block.arena.as_ptr().wrapping_add(off[i]).cast());
+                }
+                _ => blk[i] = std::ptr::null(),
+            }
+        }
+        let mut hv = [std::ptr::null::<Value>(); MAX];
+        for i in 0..lim(4) {
+            if blk[i].is_null() {
+                continue;
+            }
+            let block = unsafe { &*blk[i] };
+            let entries = &block.arena[off[i]..off[i] + len[i]];
+            if let Ok(pos) = entries.binary_search_by_key(&attr_idx, |e| e.id)
+                && entries[pos].tag == Tag::Heap
+            {
+                hv[i] = &raw const block.heap[entries[pos].heap_index()];
+                prefetch(hv[i].cast());
+            }
+        }
+        let mut tv = [std::ptr::null::<thin_vec::ThinVec<f32>>(); MAX];
+        for i in 0..lim(5) {
+            if !hv[i].is_null()
+                && let Value::VecF32(arc) = unsafe { &*hv[i] }
+            {
+                tv[i] = Arc::as_ptr(arc);
+                prefetch(tv[i].cast());
+            }
+        }
+        out[..cur].fill(std::ptr::null());
+        for i in 0..lim(6) {
+            if tv[i].is_null() {
+                continue;
+            }
+            let data = unsafe { &*tv[i] };
+            if data.len() != dim {
+                continue;
+            }
+            let ptr = data.as_ptr();
+            if i < cur {
+                out[i] = ptr;
+            }
+            // The current batch and depth 7: every line of the data; depth 6: the first line.
+            let bytes = if i < cur || depth >= 7 { dim * 4 + 16 } else { 1 };
+            for line in (0..bytes).step_by(64) {
+                prefetch(ptr.cast::<u8>().wrapping_sub(16).wrapping_add(line));
+            }
+        }
+    }
+
     /// Batch variant of `get_attr_by_idx` for a list of keys with the same
     /// `attr_idx`. Pushes one `Value` per key into `out`, substituting
     /// `default` for missing entries.
@@ -2379,9 +2476,9 @@ mod tests {
     }
 }
 
-/// SPIKE K1: L1 prefetch hint (no-op off aarch64).
+/// SPIKE K1: L1 prefetch hint (no-op off aarch64). SPIKE P1: also used by the vector search.
 #[inline(always)]
-fn prefetch(p: *const u8) {
+pub(crate) fn prefetch(p: *const u8) {
     #[cfg(target_arch = "aarch64")]
     unsafe {
         core::arch::asm!("prfm pldl1keep, [{x}]", x = in(reg) p, options(nostack, preserves_flags));

@@ -106,6 +106,25 @@ pub fn graph_debug(
                 ValkeyValue::Integer(i64::try_from(c1::DELAY_SET.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(0)),
             ]))
         }
+        // SPIKE P1: `GRAPH.DEBUG VP1 [EARLY|STAMPS n]` sets the early-prefetch depth or the stamp
+        // prefetch at run time; returns the two values in effect.
+        "VP1" => {
+            use graph::index::falkordb::vector::p1;
+            let mut a = args_iter;
+            if let (Some(what), Some(v)) = (a.next(), a.next()) {
+                let n: u8 = v.to_string_lossy().parse().unwrap_or(0).min(254);
+                let slot = match what.to_string_lossy().to_uppercase().as_str() {
+                    "EARLY" => &p1::EARLY,
+                    "STAMPS" => &p1::STAMPS,
+                    _ => return Err(ValkeyError::Str("VP1 EARLY|STAMPS n")),
+                };
+                slot.store(n, std::sync::atomic::Ordering::Relaxed);
+            }
+            Ok(ValkeyValue::Array(vec![
+                ValkeyValue::Integer(i64::from(p1::early())),
+                ValkeyValue::Integer(i64::from(p1::stamps())),
+            ]))
+        }
         "VMERGELOG" => Ok(ValkeyValue::Array(
             graph::index::falkordb::vector::w4::LOG
                 .lock()
@@ -131,6 +150,7 @@ pub fn graph_debug(
             if a.next().is_some() {
                 graph::index::falkordb::vector::w1::reset();
                 graph::index::falkordb::vector::w4::reset();
+                graph::index::falkordb::vector::p1::reset();
                 return Ok(ValkeyValue::SimpleStringStatic("OK"));
             }
             Ok(ValkeyValue::Array(
@@ -139,6 +159,7 @@ pub fn graph_debug(
                     .chain(graph::index::falkordb::vector::w4::snapshot())
                     .chain(graph::index::falkordb::vector::c1::snapshot())
                     .chain(graph::index::falkordb::vector::w5::snapshot())
+                    .chain(graph::index::falkordb::vector::p1::snapshot())
                     .flat_map(|(n, c)| {
                         [
                             ValkeyValue::SimpleStringStatic(n),

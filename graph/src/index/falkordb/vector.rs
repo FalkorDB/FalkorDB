@@ -34,7 +34,7 @@ use std::sync::Arc;
 use roaring::RoaringBitmap;
 use simsimd::SpatialSimilarity;
 
-use crate::graph::attribute_store::AttributeStore;
+use crate::graph::attribute_store::{AttributeStore, prefetch};
 
 /// SPIKE W1 temporary timers: nanoseconds and counts, summed across inserts. Read with
 /// `GRAPH.DEBUG VSTATS`.
@@ -316,6 +316,75 @@ pub mod w5 {
     #[must_use]
     pub fn snapshot() -> Vec<(&'static str, u64)> {
         NAMES.iter().zip(&C).map(|(n, c)| (*n, c.load(Relaxed))).collect()
+    }
+}
+
+/// SPIKE P1: early prefetch in the greedy search (`search_into`, so reads, W inserts and merge
+/// inserts alike). Off by default; nothing the search decides changes, only when loads start.
+///
+/// Step 1, `FALKORDB_VECTOR_P1_EARLY` = depth (0 off): at each expansion, guess the next one
+/// (the next unexpanded candidate), read its list, and walk its unvisited neighbours through the
+/// first `depth` stages of the store chain alongside the current batch (see
+/// `AttributeStore::vec_f32_staged_ahead`); the list of the guess after it is prefetched one
+/// expansion earlier. Step 2, `FALKORDB_VECTOR_P1_STAMPS` = 1: prefetch the visited stamps (and
+/// hops-left bytes) of a list's neighbours before checking them, and of the guess's list when
+/// step 1 is on. `GRAPH.DEBUG VP1 [EARLY|STAMPS n]` sets them at run time; `VSTATS` shows how
+/// often the guess was the next expansion.
+pub mod p1 {
+    use std::sync::atomic::{AtomicU64, AtomicU8, Ordering::Relaxed};
+    pub static EARLY: AtomicU8 = AtomicU8::new(255);
+    pub static STAMPS: AtomicU8 = AtomicU8::new(255);
+    pub const GUESSES: usize = 0;
+    pub const HITS: usize = 1;
+    pub const AHEAD_KEYS: usize = 2;
+    pub const EXPANSIONS: usize = 3;
+    const NAMES: [&str; 4] = ["p1_guesses", "p1_hits", "p1_ahead_keys", "p1_expansions"];
+    pub static C: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+    fn read(
+        s: &AtomicU8,
+        name: &str,
+    ) -> u8 {
+        let m = s.load(Relaxed);
+        if m != 255 {
+            return m;
+        }
+        let m = std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(0u8).min(254);
+        s.store(m, Relaxed);
+        m
+    }
+
+    #[must_use]
+    pub fn early() -> u8 {
+        read(&EARLY, "FALKORDB_VECTOR_P1_EARLY")
+    }
+
+    #[must_use]
+    pub fn stamps() -> bool {
+        read(&STAMPS, "FALKORDB_VECTOR_P1_STAMPS") != 0
+    }
+
+    pub fn add(
+        i: usize,
+        v: u64,
+    ) {
+        if v != 0 {
+            C[i].fetch_add(v, Relaxed);
+        }
+    }
+
+    pub fn reset() {
+        for c in &C {
+            c.store(0, Relaxed);
+        }
+    }
+
+    #[must_use]
+    pub fn snapshot() -> Vec<(&'static str, u64)> {
+        let mut v: Vec<_> = NAMES.iter().zip(&C).map(|(n, c)| (*n, c.load(Relaxed))).collect();
+        v.push(("p1_early", u64::from(early())));
+        v.push(("p1_stamps", u64::from(stamps())));
+        v
     }
 }
 
@@ -842,6 +911,19 @@ struct Scratch {
 }
 
 impl Scratch {
+    /// SPIKE P1 step 2: prefetch the visited stamp and hops-left byte of each of `list`.
+    #[inline]
+    fn prefetch_stamps(
+        &self,
+        list: &[u32],
+    ) {
+        let (st, lf) = (self.stamp.as_ptr(), self.left.as_ptr());
+        for &x in list {
+            prefetch(st.wrapping_add(x as usize).cast());
+            prefetch(lf.wrapping_add(x as usize));
+        }
+    }
+
     fn begin(
         &mut self,
         n: usize,
@@ -1045,6 +1127,26 @@ impl VectorIndex {
         self.recs.get(id).unwrap_or(&[])
     }
 
+    /// SPIKE P1: prefetch the lines of `id`'s neighbour record (reads only the block header).
+    #[inline]
+    fn prefetch_links(
+        &self,
+        id: u32,
+    ) {
+        let idx = id as usize;
+        if let Some(block) = self.recs.block(idx / BLOCK) {
+            let bit = idx % BLOCK;
+            if (block.pres >> bit) & 1 == 1 {
+                let rank = (block.pres & ((1u32 << bit) - 1)).count_ones() as usize;
+                let width = self.recs.width;
+                let rec = block.recs.as_ptr().wrapping_add(rank * width).cast::<u8>();
+                for off in (0..width * 4).step_by(64) {
+                    prefetch(rec.wrapping_add(off));
+                }
+            }
+        }
+    }
+
     /// The vector of node `id`, borrowed from `store` (not from `self`, so W can change while
     /// it is held).
     #[inline]
@@ -1140,8 +1242,14 @@ impl VectorIndex {
         let mut hint_min = usize::MAX;
         let mut start: Option<u32> = Some(self.entry);
         let mut fell_back = false;
+        // SPIKE P1: switches, read once per search; the guess made at the last expansion; counts.
+        let early = p1::early();
+        let stamps = p1::stamps();
+        let mut guess_prev = EMPTY;
+        let (mut guesses, mut hits, mut ahead_keys, mut expansions) = (0u64, 0u64, 0u64, 0u64);
         loop {
             let start_buf: [u32; 1];
+            let mut cur = EMPTY;
             let list: &[u32] = if let Some(s) = start.take() {
                 start_buf = [s];
                 &start_buf
@@ -1169,8 +1277,42 @@ impl VectorIndex {
                 if let Some(v) = visited.as_deref_mut() {
                     v.push((dp, p));
                 }
+                cur = p;
                 self.links(p)
             };
+            // SPIKE P1 step 1: guess the next expansion (the first unexpanded candidate after this
+            // one) and read its list now; prefetch the list of the guess after it.
+            let mut next_list: &[u32] = &[];
+            if early > 0 && cur != EMPTY {
+                expansions += 1;
+                if guess_prev != EMPTY {
+                    guesses += 1;
+                    hits += u64::from(guess_prev == cur);
+                }
+                guess_prev = EMPTY;
+                let mut j = hint + 1;
+                while j < cand.len() && cand[j].2 {
+                    j += 1;
+                }
+                if j < cand.len() {
+                    guess_prev = cand[j].1;
+                    let mut k = j + 1;
+                    while k < cand.len() && cand[k].2 {
+                        k += 1;
+                    }
+                    if k < cand.len() {
+                        self.prefetch_links(cand[k].1);
+                    }
+                    next_list = self.links(guess_prev);
+                    if stamps {
+                        sc.prefetch_stamps(next_list);
+                    }
+                }
+            }
+            // SPIKE P1 step 2: the stamps of this list, before checking them.
+            if stamps {
+                sc.prefetch_stamps(list);
+            }
             let mut ids = [0u32; 32];
             let mut nodes = [0u64; 32];
             let mut m = 0usize;
@@ -1197,7 +1339,7 @@ impl VectorIndex {
                     }
                     if !x_dead {
                         if m == 32 {
-                            self.score_batch(store, q, &ids[..m], &nodes[..m], l, hint, &mut cand, &mut sc.evals, &mut hint_min);
+                            self.score_batch(store, q, &ids[..m], &nodes[..m], &[], 0, l, &mut cand, &mut sc.evals, &mut hint_min);
                             m = 0;
                         }
                         ids[m] = x;
@@ -1235,11 +1377,31 @@ impl VectorIndex {
                     }
                 }
             }
-            self.score_batch(store, q, &ids[..m], &nodes[..m], l, hint, &mut cand, &mut sc.evals, &mut hint_min);
+            if early > 0 {
+                // SPIKE P1 step 1: the guess's neighbours not visited yet ride along with this batch.
+                let mut ahead = [0u64; 64];
+                let mut na = 0usize;
+                for &y in next_list {
+                    if na < 64 && sc.stamp.get(y as usize).is_some_and(|&s| s != ep) {
+                        ahead[na] = u64::from(y);
+                        na += 1;
+                    }
+                }
+                ahead_keys += na as u64;
+                self.score_batch(store, q, &ids[..m], &nodes[..m], &ahead[..na], early, l, &mut cand, &mut sc.evals, &mut hint_min);
+            } else {
+                self.score_batch(store, q, &ids[..m], &nodes[..m], &[], 0, l, &mut cand, &mut sc.evals, &mut hint_min);
+            }
             if hint_min < hint {
                 hint = hint_min;
             }
             hint_min = usize::MAX;
+        }
+        if early > 0 {
+            p1::add(p1::GUESSES, guesses);
+            p1::add(p1::HITS, hits);
+            p1::add(p1::AHEAD_KEYS, ahead_keys);
+            p1::add(p1::EXPANSIONS, expansions);
         }
         sc.lookups += lk;
         if repassed > 0 {
@@ -1253,6 +1415,9 @@ impl VectorIndex {
 
     /// SPIKE K1: score `ids` (their nodes in `nodes`) against `q` with staged prefetch and the
     /// 4-way kernel, and insert the ones that make the candidate list.
+    ///
+    /// SPIKE P1: `ahead` (the guessed next expansion's unvisited neighbours) is walked through the
+    /// first `depth` stages of the store chain alongside, prefetch only.
     #[allow(clippy::too_many_arguments)]
     #[inline]
     fn score_batch(
@@ -1261,18 +1426,26 @@ impl VectorIndex {
         q: &[f32],
         ids: &[u32],
         nodes: &[u64],
+        ahead: &[u64],
+        depth: u8,
         l: usize,
-        _hint: usize,
         cand: &mut Vec<(f32, u32, bool)>,
         evals: &mut u64,
         hint_min: &mut usize,
     ) {
-        if ids.is_empty() {
-            return;
-        }
         let d = self.params.dim;
         let mut ptrs = [std::ptr::null::<f32>(); 32];
-        store.vec_f32_staged(nodes, self.attr, d, &mut ptrs);
+        if ahead.is_empty() {
+            if ids.is_empty() {
+                return;
+            }
+            store.vec_f32_staged(nodes, self.attr, d, &mut ptrs);
+        } else {
+            store.vec_f32_staged_ahead(nodes, ahead, depth, self.attr, d, &mut ptrs);
+            if ids.is_empty() {
+                return;
+            }
+        }
         let mut vs: [&[f32]; 32] = [&[]; 32];
         let mut sl = [0u32; 32];
         let mut m = 0;
