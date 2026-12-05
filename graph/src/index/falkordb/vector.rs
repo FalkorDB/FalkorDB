@@ -111,7 +111,7 @@ pub mod w1 {
 /// SPIKE W4: merge counters and settings. Read with `GRAPH.DEBUG VSTATS` (appended to W1's).
 pub mod w4 {
     use std::sync::atomic::{AtomicU64, AtomicU8, Ordering::Relaxed};
-    pub const NAMES: [&str; 35] = [
+    pub const NAMES: [&str; 43] = [
         "m_started", "m_published", "m_discarded", "m_gone", "rebases", "ns_rebase",
         "ns_m_publish_gil", "m_no_room", "m_stranded", "m_rescued", "m_lost", "ns_m_delete",
         "ns_m_search", "ns_m_back", "ns_m_apply", "ns_m_entry", "ns_m_total", "m_deleted",
@@ -120,8 +120,18 @@ pub mod w4 {
         "pub_plain_n", "ns_pub_plain_max", "ns_m_publish_gil_max",
         // SPIKE D2: the writer guard, by path
         "g_room", "g_nearest", "g_evict", "g_failed",
+        // SPIKE D5: the merge's reachability walk, and the search's re-passes of dead nodes
+        "w_unmarked", "w_room", "w_evict", "w_failed", "w_dist", "w_visited", "ns_w_cpu", "repass",
     ];
-    pub static C: [AtomicU64; 35] = [const { AtomicU64::new(0) }; 35];
+    pub static C: [AtomicU64; 43] = [const { AtomicU64::new(0) }; 43];
+    pub const W_UNMARKED: usize = 35;
+    pub const W_ROOM: usize = 36;
+    pub const W_EVICT: usize = 37;
+    pub const W_FAILED: usize = 38;
+    pub const W_DIST: usize = 39;
+    pub const W_VISITED: usize = 40;
+    pub const W_CPU: usize = 41;
+    pub const REPASS: usize = 42;
     pub const G_ROOM: usize = 31;
     pub const G_NEAREST: usize = 32;
     pub const G_EVICT: usize = 33;
@@ -285,6 +295,36 @@ pub fn guard_mode() -> u8 {
 /// pooled, it never is), 2 = two hops (a dead neighbour of a dead one is passed through too).
 /// 255 = not read yet (env `FALKORDB_VECTOR_DEAD`, default 1). `GRAPH.DEBUG VDEAD n` sets it.
 pub static DEAD_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(255);
+
+/// SPIKE D5 switches, read once from the environment: `FALKORDB_VECTOR_WALK` (1 = the merge walks
+/// main' from the entry and links every live node it did not reach; default 0) and
+/// `FALKORDB_VECTOR_REPASS` (1 = a dead node reached again with more hops left is passed again).
+pub static WALK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(255);
+pub static REPASS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(255);
+
+fn env_switch(
+    s: &std::sync::atomic::AtomicU8,
+    name: &str,
+) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    let m = s.load(Relaxed);
+    if m != 255 {
+        return m != 0;
+    }
+    let m = std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(0u8);
+    s.store(m, Relaxed);
+    m != 0
+}
+
+#[must_use]
+pub fn walk_on() -> bool {
+    env_switch(&WALK, "FALKORDB_VECTOR_WALK")
+}
+
+#[must_use]
+pub fn repass_on() -> bool {
+    env_switch(&REPASS, "FALKORDB_VECTOR_REPASS")
+}
 
 #[must_use]
 pub fn dead_mode() -> u8 {
@@ -676,6 +716,8 @@ impl Records {
 #[derive(Default)]
 struct Scratch {
     stamp: Vec<u32>,
+    /// SPIKE D5: hops left when a node was stamped (valid where `stamp` is this epoch).
+    left: Vec<u8>,
     epoch: u32,
     /// SPIKE W2: distance evaluations since last taken.
     evals: u64,
@@ -692,6 +734,7 @@ impl Scratch {
     ) -> u32 {
         if self.stamp.len() < n {
             self.stamp.resize(n + 1024, 0);
+            self.left.resize(n + 1024, 0);
         }
         self.epoch = self.epoch.wrapping_add(1);
         if self.epoch == 0 {
@@ -952,6 +995,9 @@ impl VectorIndex {
         }
         let ep = sc.begin(self.recs.end);
         let hops = dead_mode();
+        let repass = repass_on();
+        let mut repassed = 0u64;
+        let evals0 = sc.evals;
         let has_ghosts = self.ghosts.count > 0;
         let mut lk = 0u64;
         let dead = |x: u32, lk: &mut u64| -> bool {
@@ -1014,9 +1060,16 @@ impl VectorIndex {
             let mut sp = 0usize;
             for &nn in list {
                 if sc.stamp[nn as usize] == ep {
-                    continue;
+                    // SPIKE D5: a dead node stamped with fewer hops left is passed again.
+                    if repass && hops > sc.left[nn as usize] && dead(nn, &mut lk) {
+                        sc.left[nn as usize] = hops;
+                        repassed += 1;
+                    } else {
+                        continue;
+                    }
                 }
                 sc.stamp[nn as usize] = ep;
+                sc.left[nn as usize] = hops;
                 let mut cur: Option<(u32, u8)> = Some((nn, hops));
                 // Depth-first over dead nodes only; `stack` holds pending dead ones (id, hops left).
                 while let Some((x, left)) = cur.take().or_else(|| {
@@ -1049,13 +1102,19 @@ impl VectorIndex {
                         }
                         for &y in own.iter().chain(ghost) {
                             if sc.stamp[y as usize] == ep {
-                                continue;
+                                // SPIKE D5: re-pass a dead node stamped with fewer hops left.
+                                if repass && left - 1 > sc.left[y as usize] && dead(y, &mut lk) {
+                                    repassed += 1;
+                                } else {
+                                    continue;
+                                }
                             }
                             if left == 1 && dead(y, &mut lk) {
                                 // Out of hops: left unstamped, a later path may still pass it.
                                 continue;
                             }
                             sc.stamp[y as usize] = ep;
+                            sc.left[y as usize] = left - 1;
                             if sp < stack.len() {
                                 stack[sp] = (y, left - 1);
                                 sp += 1;
@@ -1071,6 +1130,11 @@ impl VectorIndex {
             hint_min = usize::MAX;
         }
         sc.lookups += lk;
+        if repassed > 0 {
+            w4::add(w4::REPASS, repassed);
+        }
+        // SPIKE D5: search distances count in this thread's merge distances too.
+        mdist_add(sc.evals - evals0);
         cand.into_iter().map(|c| (c.0, c.1)).collect()
     }
 
@@ -2282,6 +2346,17 @@ pub struct MergeStats {
     /// SPIKE T1: the whole delete step's CPU (guard included) and its distance computations.
     pub cpu_delete_all: u64,
     pub dist_delete: u64,
+    /// SPIKE D5: the reachability walk: live nodes it did not reach from the entry, rescues by
+    /// path (room, evict), nodes left unreachable after it, its distances, nodes visited by its
+    /// marking walks, its CPU; and the whole merge's distances (this thread's).
+    pub walk_unmarked: u64,
+    pub walk_room: u64,
+    pub walk_evict: u64,
+    pub walk_failed: u64,
+    pub walk_dist: u64,
+    pub walk_visited: u64,
+    pub cpu_walk: u64,
+    pub dist_total: u64,
 }
 
 /// SPIKE T1 arms B and D for one live `p` with a dead out-neighbour: (new list, the candidate ids
@@ -2509,6 +2584,7 @@ pub fn merge(
         threads,
         ..MergeStats::default()
     };
+    let d_all = mdist();
     let main = &input.main;
     let fs = &input.consumed;
     let empty = RoaringBitmap::new();
@@ -2762,6 +2838,12 @@ pub fn merge(
     if d4::on() {
         d4::mstep(&m2, store, input.d4_id, "rescue");
     }
+    if walk_on() && bug != 3 && m2.entry != EMPTY {
+        walk(&mut m2, store, l_build, &mut st);
+        if d4::on() {
+            d4::mstep(&m2, store, input.d4_id, "walk");
+        }
+    }
 
     let before: std::collections::HashSet<*const Block> = main.recs.block_ptrs().into_iter().collect();
     let after = m2.recs.block_ptrs();
@@ -2770,7 +2852,91 @@ pub fn merge(
     st.ns_total = t_all.elapsed().as_nanos() as u64;
     // CPU: this thread's, plus the workers' in the parallel phases (this thread waits there).
     st.cpu_total = thread_cpu_ns() - c_all + workers_cpu;
+    st.dist_total = mdist() - d_all;
     (m2, st)
+}
+
+/// SPIKE D5: mark every node reachable from `g`'s entry over its links, then link each live node
+/// left unmarked (id order) from the nearest node a search for its vector finds with room in its
+/// list; if none of the `l` results has room, evict from the nearest result the link whose
+/// target has the most in-links. After each rescue, mark everything reachable from the rescued
+/// node, so a closed group costs one rescue. Records with no vector at this version are skipped
+/// (readers pass through them; they need no in-link).
+fn walk(
+    g: &mut VectorIndex,
+    store: &AttributeStore,
+    l: usize,
+    st: &mut MergeStats,
+) {
+    let c0 = thread_cpu_ns();
+    let d0 = mdist();
+    let n = g.recs.end;
+    let mut marked = vec![false; n];
+    let mut visited = 0u64;
+    let mark_from = |g: &VectorIndex, s: u32, marked: &mut Vec<bool>, visited: &mut u64| {
+        if marked[s as usize] {
+            return;
+        }
+        marked[s as usize] = true;
+        let mut q = vec![s];
+        while let Some(x) = q.pop() {
+            *visited += 1;
+            for &y in g.links(x) {
+                if (y as usize) < marked.len() && !marked[y as usize] && g.recs.contains(y) {
+                    marked[y as usize] = true;
+                    q.push(y);
+                }
+            }
+        }
+    };
+    mark_from(g, g.entry, &mut marked, &mut visited);
+    let todo: Vec<u32> = g
+        .recs
+        .ids()
+        .filter(|&x| !marked[x as usize] && g.vec_of(store, x).is_some())
+        .collect();
+    st.walk_unmarked = todo.len() as u64;
+    for x in todo {
+        if marked[x as usize] {
+            continue;
+        }
+        let Some(q) = g.vec_of(store, x) else {
+            continue;
+        };
+        let near = SCRATCH.with(|sc| g.search_into(store, q, l, &mut sc.borrow_mut(), None, &[]));
+        let near: Vec<u32> = near.iter().map(|c| c.1).filter(|&y| y != x && marked[y as usize]).collect();
+        if let Some(&y) = near.iter().find(|&&y| g.links(y).len() < g.params.width) {
+            let mut v = g.links(y).to_vec();
+            v.push(x);
+            g.set_list(y, &v);
+            st.walk_room += 1;
+        } else if let Some(&y) = near.first() {
+            let mut v = g.links(y).to_vec();
+            let (i, _) = v
+                .iter()
+                .enumerate()
+                .max_by_key(|e| g.indeg.get(*e.1 as usize))
+                .expect("a full list is not empty");
+            v[i] = x;
+            g.set_list(y, &v);
+            st.walk_evict += 1;
+        } else {
+            st.walk_failed += 1;
+            continue;
+        }
+        mark_from(g, x, &mut marked, &mut visited);
+    }
+    // Check: live nodes with a vector still unreachable after the walk (an eviction can strand one).
+    let mut again = vec![false; n];
+    mark_from(g, g.entry, &mut again, &mut visited);
+    st.walk_failed += g
+        .recs
+        .ids()
+        .filter(|&x| !again[x as usize] && g.vec_of(store, x).is_some())
+        .count() as u64;
+    st.walk_visited = visited;
+    st.walk_dist = mdist() - d0;
+    st.cpu_walk = thread_cpu_ns() - c0;
 }
 
 impl MergeStats {
@@ -2790,6 +2956,13 @@ impl MergeStats {
         w4::add(w4::INSERTED, self.inserted);
         w4::add(w4::REPRUNED, self.repruned);
         w4::add(w4::BLOCKS, self.blocks_copied);
+        w4::add(w4::W_UNMARKED, self.walk_unmarked);
+        w4::add(w4::W_ROOM, self.walk_room);
+        w4::add(w4::W_EVICT, self.walk_evict);
+        w4::add(w4::W_FAILED, self.walk_failed);
+        w4::add(w4::W_DIST, self.walk_dist);
+        w4::add(w4::W_VISITED, self.walk_visited);
+        w4::add(w4::W_CPU, self.cpu_walk);
     }
 }
 
@@ -4198,7 +4371,11 @@ mod tests {
                 st_f.remove_all(&gone);
                 let lv: Vec<u64> = ids.iter().copied().filter(|x| !dels.contains(x)).collect();
                 let truth = truth10(&st_f, &lv, &qs, 8);
-                for arm in ["A", "B", "C1", "C3", "C5", "D75", "D90"] {
+                let arms_env = std::env::var("T1_ONE_ARMS").unwrap_or_else(|_| "A,B,C1,C3,C5,D75,D90".into());
+                if std::env::var("T1_PCTS").is_ok_and(|v| !v.split(',').any(|x| x == pct.to_string())) {
+                    continue;
+                }
+                for arm in arms_env.split(',') {
                     let mut s2 = s.clone();
                     for &d in &dels {
                         s2.apply(&mut vec![(d, false)], &st_f);
@@ -4214,12 +4391,18 @@ mod tests {
                     let (r50, e50) = recall_ev(&merged, &st_f, &qs, &truth, 50);
                     let (r100, e100) = recall_ev(&merged, &st_f, &qs, &truth, 100);
                     println!(
-                        "{{\"what\":\"one\",\"arm\":\"{arm}\",\"pct\":{pct},\"live\":{},\"deleted\":{},\"rewritten\":{},\"pruned\":{},\"dist_delete\":{},\"cpu_delete_ms\":{:.1},\"wall_delete_ms\":{:.1},\"no_room\":{},\"stranded\":{},\"rescued\":{},\"lost\":{},\"ns_entry_ms\":{:.1},\"blocks_copied\":{},\"blocks_total\":{},\"mean_deg\":{mean:.2},\"p1_deg\":{p1},\"no_in\":{noin},\"unreachable\":{unr},\"recall\":[{r10:.4},{r50:.4},{r100:.4}],\"evals\":[{e10},{e50},{e100}]}}",
+                        "{{\"what\":\"one\",\"arm\":\"{arm}\",\"pct\":{pct},\"live\":{},\"deleted\":{},\"rewritten\":{},\"pruned\":{},\"dist_delete\":{},\"cpu_delete_ms\":{:.1},\"wall_delete_ms\":{:.1},\"no_room\":{},\"stranded\":{},\"rescued\":{},\"lost\":{},\"ns_entry_ms\":{:.1},\"blocks_copied\":{},\"blocks_total\":{},\"mean_deg\":{mean:.2},\"p1_deg\":{p1},\"no_in\":{noin},\"unreachable\":{unr},\"recall\":[{r10:.4},{r50:.4},{r100:.4}],\"evals\":[{e10},{e50},{e100}],\"walk\":{{\"on\":{},\"unmarked\":{},\"room\":{},\"evict\":{},\"failed\":{},\"dist\":{},\"visited\":{},\"cpu_ms\":{:.1}}},\"merge_dist\":{},\"merge_cpu_ms\":{:.1},\"merge_wall_ms\":{:.1}}}",
                         lv.len(), st.deleted, st.rewritten, st.repruned, st.dist_delete,
                         st.cpu_delete_all as f64 / 1e6, st.ns_delete as f64 / 1e6,
                         st.no_room, st.stranded, st.rescued, st.lost, st.ns_entry as f64 / 1e6,
                         st.blocks_copied, st.blocks_total,
+                        walk_on(), st.walk_unmarked, st.walk_room, st.walk_evict, st.walk_failed, st.walk_dist,
+                        st.walk_visited, st.cpu_walk as f64 / 1e6, st.dist_total, st.cpu_total as f64 / 1e6,
+                        st.ns_total as f64 / 1e6,
                     );
+                }
+                if std::env::var("T1_NOBAR").is_ok() {
+                    continue;
                 }
                 let t = std::time::Instant::now();
                 let mut one = VectorSet::with(params.clone(), 0, 0, true);
