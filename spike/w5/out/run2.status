@@ -1,0 +1,7 @@
+w100 s1 exit 0 17:26:46
+w64 s1 exit 0 17:27:19
+w32 s1 exit 0 17:27:46
+w100 s2 exit 0 17:28:20
+w64 s2 exit 0 17:28:53
+w32 s2 exit 0 17:29:19
+RUN2_DONE

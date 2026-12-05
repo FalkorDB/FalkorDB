@@ -1,0 +1,19 @@
+w100 r1 exit 0 17:17:01
+w64 r1 exit 0 17:17:25
+w32 r1 exit 0 17:17:47
+w32 r2 exit 0 17:18:08
+w64 r2 exit 0 17:18:27
+w100 r2 exit 0 17:18:52
+w100 r3 exit 0 17:19:17
+w64 r3 exit 0 17:19:37
+w32 r3 exit 0 17:19:57
+w100 h1 exit 0 17:20:29
+w64 h1 exit 0 17:21:01
+w32 h1 exit 0 17:21:29
+w32 h2 exit 0 17:21:56
+w64 h2 exit 0 17:22:26
+w100 h2 exit 0 17:22:58
+w100 h3 exit 0 17:23:28
+w64 h3 exit 0 17:24:01
+w32 h3 exit 0 17:24:31
+RUN_DONE

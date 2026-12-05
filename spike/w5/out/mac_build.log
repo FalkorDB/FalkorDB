@@ -1,0 +1,10 @@
+   Compiling graph v0.1.0 (/Users/dvirdukhan/Code/worktrees/FalkorDB/vector-engine-spike/FalkorDB/graph)
+   Compiling falkordb-rs v99.99.99 (/Users/dvirdukhan/Code/worktrees/FalkorDB/vector-engine-spike/FalkorDB)
+warning: linker stderr: ld: duplicate symbol '_ZSTD_isError' in:
+         /Users/dvirdukhan/Code/worktrees/FalkorDB/vector-engine-spike/FalkorDB/target/release/build/zstd-sys/bf4e0513c7d0ff7d/out/libzstd_sys-bf4e0513c7d0ff7d.rlib[11](44ff4c55aa9e5133-zstd_common.o)
+         /Users/dvirdukhan/Code/worktrees/FalkorDB/vector-engine-spike/FalkorDB/target/release/build/graph/742b30f4f162c424/out/libgraph-742b30f4f162c424.rlib[1268](GB_zstd.c.o)
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `falkordb-rs` (lib) generated 1 warning
+    Finished `release` profile [optimized] target(s) in 46.47s
