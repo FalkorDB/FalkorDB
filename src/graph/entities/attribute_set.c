@@ -3,6 +3,7 @@
  * Licensed under the Server Side Public License v1 (SSPLv1).
  */
 
+#include <math.h>
 #include <limits.h>
 
 #include "RG.h"
@@ -379,6 +380,38 @@ static void AttributeSet_RemoveIdx
 	*set = rm_realloc (_set, ATTRIBUTESET_BYTE_SIZE (_set)) ;
 }
 
+// returns true if a and b have NaN in the same places
+// SIValue_Compare reports a NaN as equal to any number, so once it returns 0
+// this decides whether the values are really the same
+// scalar NaN, a NaN point coordinate or a NaN list element
+static bool _SameNaNs
+(
+	SIValue a,  // first value
+	SIValue b   // second value
+) {
+	if (SI_TYPE (a) == T_ARRAY && SI_TYPE (b) == T_ARRAY) {
+		uint32_t n = SIArray_Length (a) ;
+		if (n != SIArray_Length (b)) {
+			return false ;
+		}
+		for (uint32_t i = 0; i < n; i++) {
+			if (!_SameNaNs (SIArray_Get (a, i), SIArray_Get (b, i))) {
+				return false ;
+			}
+		}
+		return true ;
+	}
+
+	if (SI_TYPE (a) == T_POINT && SI_TYPE (b) == T_POINT) {
+		return isnan (a.point.latitude)  == isnan (b.point.latitude) &&
+			   isnan (a.point.longitude) == isnan (b.point.longitude) ;
+	}
+
+	bool a_nan = SI_TYPE (a) == T_DOUBLE && isnan (a.doubleval) ;
+	bool b_nan = SI_TYPE (b) == T_DOUBLE && isnan (b.doubleval) ;
+	return a_nan == b_nan ;
+}
+
 // replace the ith attribute with value
 static bool AttributeSet_Replace
 (
@@ -396,7 +429,10 @@ static bool AttributeSet_Replace
 	AttributeSet_GetIdx (set, i, &attr_id, &current) ;
 
 	// compare current value to new value, only update if current != new
-	if (unlikely (SIValue_Compare (current, *value, NULL) == 0)) {
+	// a NaN makes the comparison report equal, so also require the NaNs
+	// to be in the same places (NaN over NaN is not a change)
+	if (unlikely (SIValue_Compare (current, *value, NULL) == 0 &&
+				  _SameNaNs (current, *value))) {
 		return false ;
 	}
 
