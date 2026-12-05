@@ -1,0 +1,2 @@
+{"what":"build","n":200000,"build_s":27.0,"mean_deg":37.48,"p1_deg":11,"no_in":0,"unreachable":0}
+{"what":"bar0","live":200000,"recall":[0.8750,0.9914,0.9985],"evals":[572,1536,2523]}

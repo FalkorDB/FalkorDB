@@ -1,0 +1,46 @@
+== DELSTEP=A
+recall@10 ef 10: before 0.9045, after 0.7999, one rebuilt graph 0.8167
+test index::falkordb::vector::tests::churn_with_merges_keeps_every_live_node ... ok
+recall@10 ef 40: before 0.9931, after 0.9743, one rebuilt graph 0.9772
+test index::falkordb::vector::tests::merge_after_heavy_deletes_on_a_sparse_graph ... ok
+recall@10 ef 10: before 0.9621 (4 graphs), after 0.9452 (2 graphs), one rebuilt graph 0.9435
+recall@10 ef 40: before 0.9979 (4 graphs), after 0.9973 (2 graphs), one rebuilt graph 0.9978
+recall@10 ef 100: before 0.9994 (4 graphs), after 0.9997 (2 graphs), one rebuilt graph 1.0000
+test index::falkordb::vector::tests::merge_keeps_live_set_reachability_and_recall ... ok
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 937 filtered out; finished in 2.81s
+== DELSTEP=B
+thread 'index::falkordb::vector::tests::churn_with_merges_keeps_every_live_node' (32152666) panicked at graph/src/index/falkordb/vector.rs:4006:17:
+test index::falkordb::vector::tests::churn_with_merges_keeps_every_live_node ... FAILED
+recall@10 ef 10: before 0.9045, after 0.6882, one rebuilt graph 0.8167
+recall@10 ef 40: before 0.9931, after 0.9224, one rebuilt graph 0.9772
+thread 'index::falkordb::vector::tests::merge_after_heavy_deletes_on_a_sparse_graph' (32152667) panicked at graph/src/index/falkordb/vector.rs:3904:9:
+2 of main' unreachable from its entry
+test index::falkordb::vector::tests::merge_after_heavy_deletes_on_a_sparse_graph ... FAILED
+recall@10 ef 10: before 0.9621 (4 graphs), after 0.9504 (2 graphs), one rebuilt graph 0.9435
+recall@10 ef 40: before 0.9979 (4 graphs), after 0.9979 (2 graphs), one rebuilt graph 0.9978
+recall@10 ef 100: before 0.9994 (4 graphs), after 0.9998 (2 graphs), one rebuilt graph 1.0000
+test index::falkordb::vector::tests::merge_keeps_live_set_reachability_and_recall ... ok
+test result: FAILED. 1 passed; 2 failed; 0 ignored; 0 measured; 937 filtered out; finished in 2.78s
+== DELSTEP=C3
+recall@10 ef 10: before 0.9045, after 0.8000, one rebuilt graph 0.8167
+test index::falkordb::vector::tests::churn_with_merges_keeps_every_live_node ... ok
+recall@10 ef 40: before 0.9931, after 0.9748, one rebuilt graph 0.9772
+test index::falkordb::vector::tests::merge_after_heavy_deletes_on_a_sparse_graph ... ok
+recall@10 ef 10: before 0.9621 (4 graphs), after 0.9509 (2 graphs), one rebuilt graph 0.9435
+recall@10 ef 40: before 0.9979 (4 graphs), after 0.9979 (2 graphs), one rebuilt graph 0.9978
+recall@10 ef 100: before 0.9994 (4 graphs), after 0.9998 (2 graphs), one rebuilt graph 1.0000
+test index::falkordb::vector::tests::merge_keeps_live_set_reachability_and_recall ... ok
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 937 filtered out; finished in 3.24s
+== DELSTEP=D90
+recall@10 ef 10: before 0.9045, after 0.7979, one rebuilt graph 0.8167
+test index::falkordb::vector::tests::churn_with_merges_keeps_every_live_node ... ok
+recall@10 ef 40: before 0.9931, after 0.9745, one rebuilt graph 0.9772
+test index::falkordb::vector::tests::merge_after_heavy_deletes_on_a_sparse_graph ... ok
+recall@10 ef 10: before 0.9621 (4 graphs), after 0.9504 (2 graphs), one rebuilt graph 0.9435
+recall@10 ef 40: before 0.9979 (4 graphs), after 0.9979 (2 graphs), one rebuilt graph 0.9978
+recall@10 ef 100: before 0.9994 (4 graphs), after 0.9998 (2 graphs), one rebuilt graph 1.0000
+test index::falkordb::vector::tests::merge_keeps_live_set_reachability_and_recall ... ok
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 937 filtered out; finished in 3.17s
+== DELSTEP=B churn detail
+thread 'index::falkordb::vector::tests::churn_with_merges_keeps_every_live_node' (32155249) panicked at graph/src/index/falkordb/vector.rs:4006:17:
+step 4039 (merges 107): missing [0, 1, 2, 5, 21, 22, 34, 38, 45, 48, 49, 50, 74, 86, 88, 91, 97, 107, 111, 113, 115, 134] extra []

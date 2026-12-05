@@ -1,0 +1,25 @@
+warning: linker stderr: ld: duplicate symbol '_ZSTD_isError' in:
+         /Users/dvirdukhan/Code/worktrees/FalkorDB/vector-engine-spike/FalkorDB/target/release/build/graph/b2bfb9582714a2f6/out/rustce6NqEH/libzstd_sys-7c1927b78a2da841.rlib[8](44ff4c55aa9e5133-zstd_common.o)
+         /Users/dvirdukhan/.cache/falkordb/native-deps/graphblas/016e781ed85209b4/lib/libgraphblas.a[1122](GB_zstd.c.o)
+         ld: duplicate symbol '_rust_eh_personality' in:
+         /Users/dvirdukhan/Code/worktrees/FalkorDB/vector-engine-spike/FalkorDB/target/release/build/graph/b2bfb9582714a2f6/out/graph-b2bfb9582714a2f6.graph.d9b8e7f2797ca6ab-cgu.0.rcgu.o
+         /Users/dvirdukhan/Code/worktrees/FalkorDB/vector-engine-spike/FalkorDB/target/release/build/graph/4aa595b3836552e8/out/libredisearch_rs.a[79](std-5b7294fd1957169d.std.d28d9deb04fda6f8-cgu.0.rcgu.o)
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `graph` (lib test) generated 1 warning
+    Finished `release` profile [optimized] target(s) in 0.11s
+     Running unittests src/lib.rs (target/release/build/graph/b2bfb9582714a2f6/out/graph-b2bfb9582714a2f6)
+VBUILD 50000 4.2s
+VBUILD 100000 10.2s
+VBUILD 150000 17.7s
+VBUILD 200000 27.2s
+VBUILD done 200000 27.2s
+VBUILD 50000 4.1s
+VBUILD 100000 10.3s
+VBUILD 150000 17.8s
+VBUILD done 198000 26.7s
+VBUILD 50000 4.1s
+VBUILD 100000 10.5s
+VBUILD 150000 18.3s
+VBUILD done 190000 25.3s

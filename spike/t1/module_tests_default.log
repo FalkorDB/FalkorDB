@@ -1,0 +1,4 @@
+test index::falkordb::vector::tests::duplicates_stay_reachable ... FAILED
+thread 'index::falkordb::vector::tests::duplicates_stay_reachable' (32155730) panicked at graph/src/index/falkordb/vector.rs:4366:9:
+test result: FAILED. 224 passed; 1 failed; 3 ignored; 0 measured; 712 filtered out; finished in 2.99s
+test result: ok. 225 passed; 0 failed; 3 ignored; 0 measured; 712 filtered out; finished in 3.00s
