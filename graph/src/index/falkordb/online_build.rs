@@ -600,6 +600,9 @@ fn run_vector_merge(
     let bug = w4::bug();
     let (main2, stats) = vector::merge(&input, read.node_attrs(), w4::threads(), bug);
     stats.record();
+    // SPIKE M1: the merge's working sets are dropped; main' and the old version are alive.
+    vector::m1::mark(6);
+    vector::m1::pause();
     let delay = w4::delay_ms();
     if delay > 0 {
         let t = std::time::Instant::now();
@@ -608,7 +611,7 @@ fn run_vector_merge(
     }
     let mut main2 = Some(Arc::new(main2));
     let mut outcome = None;
-    let mut _replaced = None;
+    let mut old_version = None;
     builder.host.publish(&mut || {
         if builder.stopped() {
             return;
@@ -621,7 +624,7 @@ fn run_vector_merge(
         let ns = t.elapsed().as_nanos() as u64;
         w4::add(w4::NS_GIL, ns);
         w4::max(w4::NS_GIL_MAX, ns);
-        _replaced = Some(replaced);
+        old_version = Some(replaced);
         outcome = Some(r);
     });
     match outcome {
@@ -639,6 +642,9 @@ fn run_vector_merge(
     flag.store(false, Ordering::SeqCst);
     drop(read);
     drop(input);
+    drop(old_version);
+    // SPIKE M1: the old version is released here (unless a reader still holds it).
+    vector::m1::mark(7);
     if !builder.stopped() {
         let now = mvcc.read();
         mvcc.start_vector_merges(&now);

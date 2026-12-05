@@ -106,6 +106,16 @@ pub fn graph_debug(
                 ValkeyValue::Integer(i64::try_from(c1::DELAY_SET.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(0)),
             ]))
         }
+        // SPIKE M1: `GRAPH.DEBUG VM1LOG`: the merge's phase rows, 10 integers each.
+        "VM1LOG" => Ok(ValkeyValue::Array(
+            graph::index::falkordb::vector::m1::LOG
+                .lock()
+                .unwrap()
+                .iter()
+                .flatten()
+                .map(|&x| ValkeyValue::Integer(i64::try_from(x).unwrap_or(i64::MAX)))
+                .collect(),
+        )),
         "VMERGELOG" => Ok(ValkeyValue::Array(
             graph::index::falkordb::vector::w4::LOG
                 .lock()
@@ -131,6 +141,7 @@ pub fn graph_debug(
             if a.next().is_some() {
                 graph::index::falkordb::vector::w1::reset();
                 graph::index::falkordb::vector::w4::reset();
+                graph::index::falkordb::vector::m1::reset();
                 return Ok(ValkeyValue::SimpleStringStatic("OK"));
             }
             Ok(ValkeyValue::Array(
@@ -139,6 +150,7 @@ pub fn graph_debug(
                     .chain(graph::index::falkordb::vector::w4::snapshot())
                     .chain(graph::index::falkordb::vector::c1::snapshot())
                     .chain(graph::index::falkordb::vector::w5::snapshot())
+                    .chain(graph::index::falkordb::vector::m1::snapshot())
                     .flat_map(|(n, c)| {
                         [
                             ValkeyValue::SimpleStringStatic(n),

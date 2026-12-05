@@ -319,6 +319,143 @@ pub mod w5 {
     }
 }
 
+/// SPIKE M1 (#4030): the merge's memory. Counters hold the bytes the latest merge's own
+/// structures held, computed from lengths and capacities (allocator rounding not included).
+/// `LOG` gets one row per phase boundary (`GRAPH.DEBUG VM1LOG`). `FALKORDB_VECTOR_M1_PAUSE_MS`
+/// sleeps at each boundary, so RSS and `used_memory` can be read from outside while nothing
+/// changes.
+#[allow(clippy::all, clippy::pedantic, clippy::nursery, reason = "spike M1 counters")]
+pub mod m1 {
+    use std::sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    };
+    pub const NAMES: [&str; 16] = [
+        "m1_main_rec_b",
+        "m1_main_indeg_b",
+        "m1_frozen_rec_b",
+        "m1_frozen_aux_b",
+        "m1_input_sets_b",
+        "m1_del_sets_b",
+        "m1_lists_new_b",
+        "m1_lists_ids_b",
+        "m1_lists_ids_len_b",
+        "m1_lists_hdr_b",
+        "m1_delstep_peak_b",
+        "m1_ins_round_max_b",
+        "m1_scratch_b",
+        "m1_walk_b",
+        "m1_lists_n",
+        "m1_rounds",
+    ];
+    /// main's records (directory, blocks, payload), and its in-degree pages.
+    pub const MAIN_REC: usize = 0;
+    pub const MAIN_INDEG: usize = 1;
+    /// The consumed frozen graphs' records (and ghosts), and their in-degree pages and dead sets.
+    pub const FROZEN_REC: usize = 2;
+    pub const FROZEN_AUX: usize = 3;
+    /// `seen`, `new_set`, `new_nodes`; then `del`, `affected`, `pruned`.
+    pub const INPUT_SETS: usize = 4;
+    pub const DEL_SETS: usize = 5;
+    /// The delete step's output per affected node: its new list, its guard candidate ids (by
+    /// capacity, and by length), and the Vec headers.
+    pub const LISTS_NEW: usize = 6;
+    pub const LISTS_IDS: usize = 7;
+    pub const LISTS_IDS_LEN: usize = 8;
+    pub const LISTS_HDR: usize = 9;
+    /// Arm C's working set at its fullest: guard ids, rows, adds and pairs.
+    pub const DELSTEP_PEAK: usize = 10;
+    /// The largest insert round's outputs and reverse-link pairs.
+    pub const INS_ROUND_MAX: usize = 11;
+    pub const SCRATCH: usize = 12;
+    pub const WALK: usize = 13;
+    pub const LISTS_N: usize = 14;
+    pub const ROUNDS: usize = 15;
+    pub static C: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
+    /// Per phase boundary: phase, unix ns, main' blocks shared with main / copied / new, bytes
+    /// copied (blocks, directory pages, root) / new, in-degree pages not shared and their bytes,
+    /// main' records bytes in all.
+    pub static LOG: Mutex<Vec<[u64; 10]>> = Mutex::new(Vec::new());
+    static PAUSE: OnceLock<u64> = OnceLock::new();
+    pub fn set(i: usize, v: usize) { C[i].store(v as u64, Relaxed); }
+    pub fn max(i: usize, v: usize) { C[i].fetch_max(v as u64, Relaxed); }
+    #[must_use]
+    pub fn pause_ms() -> u64 {
+        *PAUSE.get_or_init(|| {
+            std::env::var("FALKORDB_VECTOR_M1_PAUSE_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(0)
+        })
+    }
+    pub fn pause() {
+        let ms = pause_ms();
+        if ms > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
+    }
+    /// A boundary outside the merge function (no main' to inspect).
+    pub fn mark(phase: u64) {
+        LOG.lock().unwrap().push([phase, super::w4::unix_ns(), 0, 0, 0, 0, 0, 0, 0, 0]);
+    }
+    #[must_use]
+    pub fn snapshot() -> Vec<(&'static str, u64)> {
+        NAMES.iter().zip(&C).map(|(n, c)| (*n, c.load(Relaxed))).collect()
+    }
+    pub fn reset() {
+        for c in &C {
+            c.store(0, Relaxed);
+        }
+        LOG.lock().unwrap().clear();
+    }
+}
+
+/// SPIKE M1: log a boundary of the merge with what main' shares with main, then pause.
+fn m1_mark(
+    phase: u64,
+    main: &VectorIndex,
+    m2: Option<&VectorIndex>,
+) {
+    let mut row = [phase, w4::unix_ns(), 0, 0, 0, 0, 0, 0, 0, 0];
+    if let Some(m2) = m2 {
+        let (mut shared, mut copied, mut new, mut b_copied, mut b_new) = (0u64, 0u64, 0u64, 0u64, 0u64);
+        if !Arc::ptr_eq(&m2.recs.root, &main.recs.root) {
+            b_copied += (m2.recs.root.capacity() * 8 + 40) as u64;
+        }
+        for (ri, p) in m2.recs.root.iter().enumerate() {
+            let Some(p) = p else { continue };
+            let mp = main.recs.root.get(ri).and_then(|x| x.as_ref());
+            match mp {
+                Some(q) if Arc::ptr_eq(p, q) => {}
+                Some(_) => b_copied += (16 + FANOUT * 8) as u64,
+                None => b_new += (16 + FANOUT * 8) as u64,
+            }
+            for (pi, b) in p.blocks.iter().enumerate() {
+                let Some(b) = b else { continue };
+                let bytes = (48 + b.recs.capacity() * 4) as u64;
+                match mp.and_then(|q| q.blocks[pi].as_ref()) {
+                    Some(q) if Arc::ptr_eq(b, q) => shared += 1,
+                    Some(_) => {
+                        copied += 1;
+                        b_copied += bytes;
+                    }
+                    None => {
+                        new += 1;
+                        b_new += bytes;
+                    }
+                }
+            }
+        }
+        let (mut ip, mut ib) = (0u64, 0u64);
+        for (i, pg) in m2.indeg.pages.iter().enumerate() {
+            if main.indeg.pages.get(i).is_none_or(|q| !Arc::ptr_eq(pg, q)) {
+                ip += 1;
+                ib += (40 + pg.capacity() * 4) as u64;
+            }
+        }
+        row[2..].copy_from_slice(&[shared, copied, new, b_copied, b_new, ip, ib, m2.recs.bytes() as u64]);
+    }
+    m1::LOG.lock().unwrap().push(row);
+    m1::pause();
+}
+
 const EMPTY: u32 = u32::MAX;
 
 /// SPIKE B1 switch: 0 = one vector at a time (today), 1 = batched insert with the batch's own
@@ -2737,6 +2874,13 @@ fn delstep_c_batched(
     }
     pairs.sort_unstable();
     let mut adds: Vec<Vec<u32>> = vec![vec![]; n];
+    // SPIKE M1: the working set before the pairs loop (adds' lists grow by about 2c each below).
+    let gi: usize = guard_ids.iter().map(|v| v.capacity() * 4).sum();
+    let rw: usize = rows.iter().map(|v| v.capacity() * 8).sum();
+    m1::set(
+        m1::DELSTEP_PEAK,
+        gi + rw + (guard_ids.capacity() + rows.capacity() + adds.capacity()) * 24 + pairs.capacity() * 8,
+    );
     let mut top: Vec<(f32, usize)> = Vec::with_capacity(c + 1);
     let mut outs: Vec<u32> = vec![];
     let mut mat: Vec<f32> = vec![];
@@ -2958,6 +3102,24 @@ pub fn merge(
     }
     new_nodes.sort_unstable();
     let new_set: RoaringBitmap = new_nodes.iter().map(|x| x.0).collect();
+    // SPIKE M1: what the merge reads, and its first sets.
+    m1::set(m1::MAIN_REC, main.recs.bytes());
+    m1::set(m1::MAIN_INDEG, main.indeg.pages.len() * (40 + COW_PAGE * 4));
+    m1::set(
+        m1::FROZEN_REC,
+        fs.iter().map(|g| g.recs.bytes() + g.ghosts.bytes()).sum(),
+    );
+    m1::set(
+        m1::FROZEN_AUX,
+        fs.iter()
+            .map(|g| g.indeg.pages.len() * (40 + COW_PAGE * 4) + g.dead.serialized_size())
+            .sum(),
+    );
+    m1::set(
+        m1::INPUT_SETS,
+        seen.serialized_size() + new_set.serialized_size() + new_nodes.capacity() * 16,
+    );
+    m1_mark(1, main, None);
 
     // ---- delete
     let t = Instant::now();
@@ -3040,6 +3202,17 @@ pub fn merge(
     if arm != b'A' {
         st.repruned = pruned.iter().filter(|&&x| x).count() as u64;
     }
+    // SPIKE M1: the delete step's output, held until the merge returns.
+    m1::set(
+        m1::DEL_SETS,
+        del.serialized_size() + affected.capacity() * 4 + pruned.capacity(),
+    );
+    m1::set(m1::LISTS_NEW, lists.iter().map(|x| x.0.capacity() * 4).sum());
+    m1::set(m1::LISTS_IDS, lists.iter().map(|x| x.1.capacity() * 4).sum());
+    m1::set(m1::LISTS_IDS_LEN, lists.iter().map(|x| x.1.len() * 4).sum());
+    m1::set(m1::LISTS_HDR, lists.capacity() * 48);
+    m1::set(m1::LISTS_N, lists.len());
+    m1_mark(2, main, None);
     let mut m2: VectorIndex = (**main).clone();
     m2.ghosts = Records::new(m2.params.width);
     m2.dead = Arc::new(RoaringBitmap::new());
@@ -3088,6 +3261,7 @@ pub fn merge(
     }
     st.cpu_delete = cpu_d;
     let mut workers_cpu = if inline_d { 0 } else { cpu_d };
+    m1_mark(3, main, Some(&m2));
 
     // ---- insert, in rounds no larger than main'
     let l_build = m2.params.l_build;
@@ -3144,6 +3318,12 @@ pub fn merge(
         for (&(x, _), out) in round.iter().zip(&outs) {
             rev.extend(out.iter().map(|&m| (m, x)));
         }
+        m1::max(
+            m1::INS_ROUND_MAX,
+            outs.iter().map(|o| o.capacity() * 4 + 24).sum::<usize>() + rev.capacity() * 8,
+        );
+        m1::set(m1::ROUNDS, st.rounds as usize);
+        m1::set(m1::SCRATCH, (m2.recs.end + 1024) * 5 * threads);
         rev.sort_unstable();
         let mut i = 0;
         while i < rev.len() {
@@ -3163,6 +3343,7 @@ pub fn merge(
     if d4::on() {
         d4::mstep(&m2, store, input.d4_id, "insert");
     }
+    m1_mark(4, main, Some(&m2));
 
     // ---- entry, then a link to any node left with none
     let t = Instant::now();
@@ -3219,6 +3400,8 @@ pub fn merge(
     // CPU: this thread's, plus the workers' in the parallel phases (this thread waits there).
     st.cpu_total = thread_cpu_ns() - c_all + workers_cpu;
     st.dist_total = mdist() - d_all;
+    m1::set(m1::WALK, if walk_on() { 2 * m2.recs.end } else { 0 });
+    m1_mark(5, main, Some(&m2));
     (m2, st)
 }
 
