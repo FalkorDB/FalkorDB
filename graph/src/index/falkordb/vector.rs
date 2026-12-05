@@ -288,10 +288,12 @@ pub mod c1 {
     }
 }
 
-/// SPIKE W5: a smaller build list for W. `FALKORDB_VECTOR_W_LBUILD` sets L_build for inserts
-/// into W (and so for the frozen graphs, which are W frozen); unset or 0 = main's,
-/// max(efC/2, R). Main, the merge and the CREATE INDEX build keep main's. `GRAPH.DEBUG VSTATS`
-/// shows the L_build last given to a new W, to main, and used by the last merge.
+/// SPIKE W5: a smaller build list for W.
+///
+/// `FALKORDB_VECTOR_W_LBUILD` sets L_build for inserts into W (and so for the frozen graphs,
+/// which are W frozen); unset or 0 = main's, max(efC/2, R). Main, the merge and the CREATE INDEX
+/// build keep main's. `GRAPH.DEBUG VSTATS` shows the L_build last given to a new W, to main, and
+/// used by the last merge.
 pub mod w5 {
     use std::sync::{
         OnceLock,
