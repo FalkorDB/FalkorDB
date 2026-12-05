@@ -4892,13 +4892,15 @@ mod tests {
         for (c, vs) in ids.chunks(4096).zip(base.chunks(4096)) {
             put_rows(&mut store, c, vs);
         }
-        let params = VectorParams::new(128, 32, 200, 10);
+        // SPIKE D7: M as a parameter (`T3_M`, default 32 = T3's build).
+        let m: usize = std::env::var("T3_M").ok().and_then(|v| v.parse().ok()).unwrap_or(32);
+        let params = VectorParams::new(128, m, 200, 10);
         let mut s = VectorSet::with(params, 0, 0, true);
         s.build_main = true;
         s.build(&store, &ids);
         let (mean, p1, noin, unr) = graph_stats(&s.main);
         println!(
-            "{{\"what\":\"build\",\"n\":{n},\"build_s\":{:.1},\"mean_deg\":{mean:.2},\"p1_deg\":{p1},\"no_in\":{noin},\"unreachable\":{unr},\"ghosts\":{}}}",
+            "{{\"what\":\"build\",\"n\":{n},\"m\":{m},\"build_s\":{:.1},\"mean_deg\":{mean:.2},\"p1_deg\":{p1},\"no_in\":{noin},\"unreachable\":{unr},\"ghosts\":{}}}",
             t0.elapsed().as_secs_f64(),
             s.main.ghosts.count
         );

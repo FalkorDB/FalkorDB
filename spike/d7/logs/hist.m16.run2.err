@@ -1,0 +1,7 @@
+D4 LOST node=121 ver=32524 check=22792 ev=apply(rm=[197],add=[],froze=false) graph=f1226 class=d indeg=1 ghost_in=1 list=[243,185] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 FOUND node=121 ver=32525 check=22794 ev=publish(m544) lost_ver=32524 lost_check=22792 lost_ev=apply(rm=[197],add=[],froze=false) last_graph=f1226 last_class=d versions=1
+D4 LOST node=225 ver=64836 check=45129 ev=apply(rm=[217],add=[],froze=false) graph=W class=c indeg=1 ghost_in=0 list=[4] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 CHANGE node=225 ver=64868 check=45153 ev=apply(rm=[82],add=[82],froze=true) graph=W->f2403 class=c->c indeg=1 ghost_in=0 list=[4] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 FOUND node=225 ver=64948 check=45205 ev=publish(m1104) lost_ver=64836 lost_check=45129 lost_ev=apply(rm=[217],add=[],froze=false) last_graph=f2403 last_class=c versions=112
+D4 LOST node=138 ver=68552 check=47709 ev=apply(rm=[176],add=[176],froze=false) graph=f2531 class=c indeg=3 ghost_in=0 list=[153,150,207] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 FOUND node=138 ver=68579 check=47727 ev=publish(m1169) lost_ver=68552 lost_check=47709 lost_ev=apply(rm=[176],add=[176],froze=false) last_graph=f2531 last_class=c versions=27

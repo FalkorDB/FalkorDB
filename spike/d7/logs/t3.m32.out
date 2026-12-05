@@ -1,0 +1,13 @@
+
+running 1 test
+{"what":"build","n":200000,"m":32,"build_s":24.6,"mean_deg":37.48,"p1_deg":11,"no_in":0,"unreachable":0,"ghosts":0}
+{"what":"curve0","curve":[[10,0.8750,574.7],[40,0.9858,1317.5],[100,0.9985,2530.1]]}
+{"what":"cell","cell":"r10","clustered":false,"p":0.01,"mode":1,"live":198000,"dead":2000,"dead_dead_links":0.384,"groups":0,"inside_live":0,"unreachable":0,"curve":[[10,0.8870,773.3,6.2,13],[40,0.9875,1739.8,13.8,26],[100,0.9986,3251.7,25.9,46]],"selfq":[],"cell_s":1.6}
+{"what":"cell","cell":"r50","clustered":false,"p":0.05,"mode":1,"live":190000,"dead":10000,"dead_dead_links":1.836,"groups":0,"inside_live":0,"unreachable":0,"curve":[[10,0.9131,1496.0,26.7,45],[40,0.9916,3192.3,64.3,97],[100,0.9992,5656.8,125.9,190]],"selfq":[],"cell_s":1.9}
+{"what":"cell","cell":"c10","clustered":true,"p":0.01,"mode":1,"live":198000,"dead":2000,"dead_dead_links":7.633,"groups":12,"inside_live":376,"unreachable":0,"curve":[[10,0.8803,765.3,6.0,32],[40,0.9871,1737.2,15.0,74],[100,0.9985,3254.6,29.8,129]],"selfq":[[10,0],[40,0]],"cell_s":1.7}
+{"what":"cell","cell":"c50","clustered":true,"p":0.05,"mode":1,"live":190000,"dead":10000,"dead_dead_links":9.626,"groups":59,"inside_live":1231,"unreachable":0,"curve":[[10,0.9082,1362.3,30.0,82],[40,0.9916,2993.4,74.6,192],[100,0.9995,5316.6,146.4,327]],"selfq":[[10,0],[40,0]],"cell_s":2.6}
+{"what":"done","total_s":33.9}
+test index::falkordb::vector::tests::reads_with_pending_deletes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 940 filtered out; finished in 34.02s
+

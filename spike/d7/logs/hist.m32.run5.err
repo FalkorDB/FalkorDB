@@ -1,0 +1,2 @@
+D4 LOST node=217 ver=56361 check=39495 ev=apply(rm=[200],add=[],froze=false) graph=f2114 class=c indeg=2 ghost_in=0 list=[82,93] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 FOUND node=217 ver=56366 check=39500 ev=publish(m971) lost_ver=56361 lost_check=39495 lost_ev=apply(rm=[200],add=[],froze=false) last_graph=f2114 last_class=c versions=5

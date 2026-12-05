@@ -1,0 +1,4 @@
+D4 LOST node=204 ver=63186 check=44160 ev=apply(rm=[229],add=[229],froze=false) graph=f2347 class=c indeg=1 ghost_in=0 list=[227] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 FOUND node=204 ver=63201 check=44174 ev=publish(m1084) lost_ver=63186 lost_check=44160 lost_ev=apply(rm=[229],add=[229],froze=false) last_graph=f2347 last_class=c versions=15
+D4 LOST node=222 ver=63359 check=44285 ev=apply(rm=[185],add=[],froze=false) graph=f2354 class=c indeg=2 ghost_in=0 list=[78,227] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 FOUND node=222 ver=63366 check=44290 ev=publish(m1087) lost_ver=63359 lost_check=44285 lost_ev=apply(rm=[185],add=[],froze=false) last_graph=f2354 last_class=c versions=7

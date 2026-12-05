@@ -1,0 +1,8 @@
+D4 LOST node=9 ver=14363 check=10178 ev=apply(rm=[116],add=[],froze=false) graph=f546 class=c indeg=2 ghost_in=0 list=[157,126] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 LOST node=119 ver=14372 check=10185 ev=apply(rm=[1],add=[1],froze=false) graph=f546 class=c indeg=3 ghost_in=0 list=[1,138,182] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 LOST node=129 ver=14372 check=10185 ev=apply(rm=[1],add=[1],froze=false) graph=f546 class=c indeg=2 ghost_in=0 list=[138,1] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 FOUND node=129 ver=14374 check=10189 ev=publish(m240) lost_ver=14372 lost_check=10185 lost_ev=apply(rm=[1],add=[1],froze=false) last_graph=f546 last_class=c versions=2
+D4 FOUND node=119 ver=14374 check=10189 ev=publish(m240) lost_ver=14372 lost_check=10185 lost_ev=apply(rm=[1],add=[1],froze=false) last_graph=f546 last_class=c versions=2
+D4 FOUND node=9 ver=14374 check=10189 ev=publish(m240) lost_ver=14363 lost_check=10178 lost_ev=apply(rm=[116],add=[],froze=false) last_graph=f546 last_class=c versions=11
+D4 LOST node=142 ver=70879 check=49622 ev=apply(rm=[218],add=[218],froze=false) graph=f2643 class=c indeg=2 ghost_in=0 list=[181,85] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 FOUND node=142 ver=70882 check=49625 ev=publish(m1219) lost_ver=70879 lost_check=49622 lost_ev=apply(rm=[218],add=[218],froze=false) last_graph=f2643 last_class=c versions=3
