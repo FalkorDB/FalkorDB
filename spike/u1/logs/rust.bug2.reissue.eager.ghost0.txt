@@ -1,0 +1,16 @@
+
+running 1 test
+U1 VERIFY mismatch at 450: found [404, 405, 411, 412, 422, 454, 458, 461, 527, 530, 531, 549], scan [402, 404, 405, 411, 412, 422, 454, 458, 461, 464, 480, 487, 489, 527, 530, 531, 549], indeg 17
+
+thread 'index::falkordb::vector::tests::reissue_and_update_across_graphs' (34055496) panicked at graph/src/index/falkordb/vector.rs:2027:17:
+U1: in-link sources of 450 found [404, 405, 411, 412, 422, 454, 458, 461, 527, 530, 531, 549], full scan [402, 404, 405, 411, 412, 422, 454, 458, 461, 464, 480, 487, 489, 527, 530, 531, 549]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test index::falkordb::vector::tests::reissue_and_update_across_graphs ... FAILED
+
+failures:
+
+failures:
+    index::falkordb::vector::tests::reissue_and_update_across_graphs
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 940 filtered out; finished in 0.11s
+

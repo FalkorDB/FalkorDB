@@ -1,0 +1,10 @@
+initial snapshot (k,m,extra-in-knn,missing-in-knn): [300, 300, 0, 0]
+failed write error: Division by zero
+after failed write snapshot: [300, 300, 0, 0]  777 in KNN: False
+after delete+create same query: [300, 300, 0, 0]  10 in: False  888 once: 1
+after label remove/re-add in 2 writes: [300, 300, 0, 0]  11 count: 1
+stress: {'w': 6693, 'r': 11214}, snapshot violations 0, errors 0
+  sample violations: []
+  sample errors: []
+final snapshot: [1268, 1268, 0, 0] 0 0
+GUARD {'g_room': 0, 'g_nearest': 0, 'g_evict': 0, 'g_failed': 0}

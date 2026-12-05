@@ -2085,6 +2085,17 @@ impl VectorIndex {
             .filter(|&&y| y != id && y != self.entry && !self.is_dead(y) && self.indeg.get(y as usize) == 0)
             .count();
         u1::add(u1::ORPHANS_LEFT, left as u64);
+        if left > 0 && cfg!(test) {
+            for &y in own.iter().filter(|&&y| {
+                y != id && y != self.entry && !self.is_dead(y) && self.indeg.get(y as usize) == 0
+            }) {
+                println!(
+                    "U1 ORPHAN {y} after unlinking {id}: in-linkers of {id} {srcs:?}, {y} among them {}, \
+                     {id}'s old list {own:?}",
+                    srcs.contains(&y)
+                );
+            }
+        }
         if srcs.is_empty() {
             u1::add(u1::ORPHANS_LEFT_NOSRC, left as u64);
         }

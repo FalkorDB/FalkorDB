@@ -1,0 +1,11 @@
+initial snapshot (k,m,extra-in-knn,missing-in-knn): [300, 300, 0, 0]
+failed write error: Division by zero
+after failed write snapshot: [300, 300, 0, 0]  777 in KNN: False
+after delete+create same query: [300, 300, 0, 0]  10 in: False  888 once: 1
+after label remove/re-add in 2 writes: [300, 300, 0, 0]  11 count: 1
+stress: {'w': 81674, 'r': 1289}, snapshot violations 66, errors 0
+  sample violations: [[425, 426, 0, 1], [426, 427, 0, 1], [432, 433, 0, 1], [437, 438, 0, 1], [435, 436, 0, 1]]
+  sample errors: []
+final snapshot: [12788, 12790, 0, 2] 0 0
+GUARD {'g_room': 0, 'g_nearest': 0, 'g_evict': 0, 'g_failed': 0}
+U1 {'freezes': 0, 'reissues': 44439, 'orphans_kept': 282, 'ghosts': 0, 'm_published': 0, 'u1_rewrites': 44439, 'u1_ns_unlink': 1116407, 'u1_dist_unlink': 0, 'u1_ns_rw_insert': 2939026960, 'u1_dist_rw_insert': 44271892, 'u1_plain_inserts': 13154, 'u1_ns_plain_insert': 886923893, 'u1_dist_plain_insert': 12709668, 'u1_shortcut_ok': 0, 'u1_scans': 0, 'u1_ns_scan': 0, 'u1_scan_recs': 0, 'u1_inlinks': 0, 'u1_inlinks_dead': 0, 'u1_verify_mismatch': 0, 'u1_orphans_left': 0, 'u1_entry_moves': 0, 'u1_lists_pruned': 0, 'u1_guard_added': 0, 'u1_indeg_zero': 0, 'u1_orphans_left_nosrc': 0}

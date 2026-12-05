@@ -1,0 +1,42 @@
+
+running 1 test
+f=0 tomb=false ghost=0 eager=true step 500: live 323 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 0 nearest 0 evict 0 failed 0
+f=0 tomb=false ghost=0 eager=true step 1000: live 352 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 0 nearest 0 evict 0 failed 0
+f=0 tomb=false ghost=0 eager=true step 1500: live 334 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 0 nearest 0 evict 0 failed 0
+f=0 tomb=false ghost=0 eager=true step 2000: live 360 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 0 nearest 0 evict 0 failed 0
+f=0 tomb=false ghost=0 eager=true step 2500: live 337 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 1 nearest 0 evict 0 failed 0
+f=0 tomb=false ghost=0 eager=true step 3000: live 342 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 1 nearest 0 evict 0 failed 0
+f=100 tomb=false ghost=0 eager=true step 500: live 323 missing 0 extra 0 graphs 6
+f=100 tomb=false ghost=0 eager=true step 1000: live 352 missing 0 extra 0 graphs 9
+f=100 tomb=false ghost=0 eager=true step 1500: live 334 missing 0 extra 0 graphs 12
+f=100 tomb=false ghost=0 eager=true step 2000: live 360 missing 0 extra 0 graphs 15
+f=100 tomb=false ghost=0 eager=true step 2500: live 337 missing 0 extra 0 graphs 18
+f=100 tomb=false ghost=0 eager=true step 3000: live 342 missing 1 extra 0 graphs 21
+U1 MISSING 194: newest record in f12 (of 21), in-links 3 of which dead 3 (their in-links [13, 13, 9]), entry 179
+f=100 tomb=true ghost=0 eager=true step 500: live 323 missing 0 extra 0 graphs 6
+f=100 tomb=true ghost=0 eager=true step 1000: live 352 missing 0 extra 0 graphs 9
+f=100 tomb=true ghost=0 eager=true step 1500: live 334 missing 0 extra 0 graphs 12
+f=100 tomb=true ghost=0 eager=true step 2000: live 360 missing 0 extra 0 graphs 15
+f=100 tomb=true ghost=0 eager=true step 2500: live 337 missing 0 extra 0 graphs 18
+f=100 tomb=true ghost=0 eager=true step 3000: live 342 missing 1 extra 0 graphs 21
+U1 MISSING 194: newest record in f12 (of 21), in-links 3 of which dead 0 (their in-links []), entry 179
+U1 counters: [("u1_rewrites", 2483), ("u1_ns_unlink", 71240694), ("u1_dist_unlink", 1386986), ("u1_ns_rw_insert", 47195192), ("u1_dist_rw_insert", 1713730), ("u1_plain_inserts", 4489), ("u1_ns_plain_insert", 36784120), ("u1_dist_plain_insert", 1176668), ("u1_shortcut_ok", 881), ("u1_scans", 1602), ("u1_ns_scan", 9667245), ("u1_scan_recs", 549406), ("u1_inlinks", 30533), ("u1_inlinks_dead", 1413), ("u1_verify_mismatch", 0), ("u1_orphans_left", 0), ("u1_entry_moves", 0), ("u1_lists_pruned", 8042), ("u1_guard_added", 16), ("u1_indeg_zero", 22), ("u1_orphans_left_nosrc", 0)]
+
+thread 'index::falkordb::vector::tests::churn_keeps_every_live_node_reachable' (34057024) panicked at graph/src/index/falkordb/vector.rs:4502:9:
+["f=100 tomb=false ghost=0 eager=true step 3000: 1 missing", "f=100 tomb=true ghost=0 eager=true step 3000: 1 missing"]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test index::falkordb::vector::tests::churn_keeps_every_live_node_reachable ... FAILED
+
+failures:
+
+failures:
+    index::falkordb::vector::tests::churn_keeps_every_live_node_reachable
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 940 filtered out; finished in 0.17s
+

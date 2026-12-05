@@ -1,0 +1,118 @@
+
+running 1 test
+f=0 tomb=false ghost=0 eager=false step 500: live 323 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 0 nearest 0 evict 0 failed 0
+f=0 tomb=false ghost=0 eager=false step 1000: live 352 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 4 nearest 0 evict 0 failed 0
+f=0 tomb=false ghost=0 eager=false step 1500: live 334 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 7 nearest 0 evict 0 failed 0
+f=0 tomb=false ghost=0 eager=false step 2000: live 360 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 10 nearest 0 evict 0 failed 0
+f=0 tomb=false ghost=0 eager=false step 2500: live 337 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 11 nearest 0 evict 0 failed 0
+f=0 tomb=false ghost=0 eager=false step 3000: live 342 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 12 nearest 0 evict 0 failed 0
+f=100 tomb=false ghost=0 eager=false step 500: live 323 missing 0 extra 0 graphs 6
+f=100 tomb=false ghost=0 eager=false step 1000: live 352 missing 0 extra 0 graphs 9
+f=100 tomb=false ghost=0 eager=false step 1500: live 334 missing 0 extra 0 graphs 12
+f=100 tomb=false ghost=0 eager=false step 2000: live 360 missing 1 extra 0 graphs 15
+U1 MISSING 315: newest record in f5 (of 15), in-links 15 of which dead 15 (their in-links [13, 8, 19, 9, 8, 10, 23, 11, 6, 10, 5, 9, 11, 10, 11]), entry 207
+f=100 tomb=false ghost=0 eager=false step 2500: live 337 missing 0 extra 0 graphs 18
+f=100 tomb=false ghost=0 eager=false step 3000: live 342 missing 0 extra 0 graphs 21
+f=100 tomb=true ghost=0 eager=false step 500: live 323 missing 0 extra 0 graphs 6
+f=100 tomb=true ghost=0 eager=false step 1000: live 352 missing 0 extra 0 graphs 9
+f=100 tomb=true ghost=0 eager=false step 1500: live 334 missing 0 extra 0 graphs 12
+f=100 tomb=true ghost=0 eager=false step 2000: live 360 missing 1 extra 0 graphs 15
+U1 MISSING 315: newest record in f5 (of 15), in-links 15 of which dead 1 (their in-links [11]), entry 207
+f=100 tomb=true ghost=0 eager=false step 2500: live 337 missing 0 extra 0 graphs 18
+f=100 tomb=true ghost=0 eager=false step 3000: live 342 missing 0 extra 0 graphs 21
+f=0 tomb=false ghost=1 eager=false step 500: live 323 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 30 nearest 0 evict 0 failed 0
+f=0 tomb=false ghost=1 eager=false step 1000: live 352 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 33 nearest 0 evict 0 failed 0
+f=0 tomb=false ghost=1 eager=false step 1500: live 334 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 34 nearest 0 evict 0 failed 0
+f=0 tomb=false ghost=1 eager=false step 2000: live 360 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 34 nearest 0 evict 0 failed 0
+f=0 tomb=false ghost=1 eager=false step 2500: live 337 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 35 nearest 0 evict 0 failed 0
+f=0 tomb=false ghost=1 eager=false step 3000: live 342 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 35 nearest 0 evict 0 failed 0
+f=100 tomb=false ghost=1 eager=false step 500: live 323 missing 0 extra 0 graphs 6
+f=100 tomb=false ghost=1 eager=false step 1000: live 352 missing 0 extra 0 graphs 9
+f=100 tomb=false ghost=1 eager=false step 1500: live 334 missing 0 extra 0 graphs 12
+f=100 tomb=false ghost=1 eager=false step 2000: live 360 missing 0 extra 0 graphs 15
+f=100 tomb=false ghost=1 eager=false step 2500: live 337 missing 0 extra 0 graphs 18
+f=100 tomb=false ghost=1 eager=false step 3000: live 342 missing 0 extra 0 graphs 21
+f=100 tomb=true ghost=1 eager=false step 500: live 323 missing 0 extra 0 graphs 6
+f=100 tomb=true ghost=1 eager=false step 1000: live 352 missing 0 extra 0 graphs 9
+f=100 tomb=true ghost=1 eager=false step 1500: live 334 missing 0 extra 0 graphs 12
+f=100 tomb=true ghost=1 eager=false step 2000: live 360 missing 0 extra 0 graphs 15
+f=100 tomb=true ghost=1 eager=false step 2500: live 337 missing 0 extra 0 graphs 18
+f=100 tomb=true ghost=1 eager=false step 3000: live 342 missing 0 extra 0 graphs 21
+f=0 tomb=false ghost=0 eager=true step 500: live 323 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 51 nearest 0 evict 0 failed 0
+f=0 tomb=false ghost=0 eager=true step 1000: live 352 missing 2 extra 0 graphs 1
+D2 unreachable from entry: no incoming 2, some incoming 0; guard room 51 nearest 0 evict 0 failed 0
+U1 MISSING 185: newest record in W (of 1), in-links 0 of which dead 0 (their in-links []), entry 134
+U1 MISSING 186: newest record in W (of 1), in-links 0 of which dead 0 (their in-links []), entry 134
+f=0 tomb=false ghost=0 eager=true step 1500: live 334 missing 10 extra 0 graphs 1
+D2 unreachable from entry: no incoming 8, some incoming 2; guard room 53 nearest 0 evict 0 failed 0
+U1 MISSING 3: newest record in W (of 1), in-links 0 of which dead 0 (their in-links []), entry 79
+U1 MISSING 62: newest record in W (of 1), in-links 1 of which dead 0 (their in-links []), entry 79
+U1 MISSING 90: newest record in W (of 1), in-links 0 of which dead 0 (their in-links []), entry 79
+U1 MISSING 99: newest record in W (of 1), in-links 0 of which dead 0 (their in-links []), entry 79
+U1 MISSING 100: newest record in W (of 1), in-links 0 of which dead 0 (their in-links []), entry 79
+U1 MISSING 156: newest record in W (of 1), in-links 0 of which dead 0 (their in-links []), entry 79
+U1 MISSING 195: newest record in W (of 1), in-links 0 of which dead 0 (their in-links []), entry 79
+U1 MISSING 235: newest record in W (of 1), in-links 0 of which dead 0 (their in-links []), entry 79
+U1 MISSING 270: newest record in W (of 1), in-links 0 of which dead 0 (their in-links []), entry 79
+U1 MISSING 298: newest record in W (of 1), in-links 1 of which dead 0 (their in-links []), entry 79
+f=0 tomb=false ghost=0 eager=true step 2000: live 360 missing 4 extra 0 graphs 1
+D2 unreachable from entry: no incoming 4, some incoming 0; guard room 54 nearest 0 evict 0 failed 0
+U1 MISSING 25: newest record in W (of 1), in-links 0 of which dead 0 (their in-links []), entry 37
+U1 MISSING 156: newest record in W (of 1), in-links 0 of which dead 0 (their in-links []), entry 37
+U1 MISSING 270: newest record in W (of 1), in-links 0 of which dead 0 (their in-links []), entry 37
+U1 MISSING 319: newest record in W (of 1), in-links 0 of which dead 0 (their in-links []), entry 37
+f=0 tomb=false ghost=0 eager=true step 2500: live 337 missing 8 extra 0 graphs 1
+D2 unreachable from entry: no incoming 8, some incoming 0; guard room 55 nearest 0 evict 0 failed 0
+U1 MISSING 34: newest record in W (of 1), in-links 0 of which dead 0 (their in-links []), entry 64
+U1 MISSING 81: newest record in W (of 1), in-links 0 of which dead 0 (their in-links []), entry 64
+U1 MISSING 124: newest record in W (of 1), in-links 0 of which dead 0 (their in-links []), entry 64
+U1 MISSING 156: newest record in W (of 1), in-links 0 of which dead 0 (their in-links []), entry 64
+U1 MISSING 187: newest record in W (of 1), in-links 0 of which dead 0 (their in-links []), entry 64
+U1 MISSING 312: newest record in W (of 1), in-links 0 of which dead 0 (their in-links []), entry 64
+U1 MISSING 313: newest record in W (of 1), in-links 0 of which dead 0 (their in-links []), entry 64
+U1 MISSING 348: newest record in W (of 1), in-links 0 of which dead 0 (their in-links []), entry 64
+f=0 tomb=false ghost=0 eager=true step 3000: live 342 missing 11 extra 0 graphs 1
+D2 unreachable from entry: no incoming 9, some incoming 2; guard room 55 nearest 0 evict 0 failed 0
+U1 MISSING 34: newest record in W (of 1), in-links 0 of which dead 0 (their in-links []), entry 213
+U1 MISSING 124: newest record in W (of 1), in-links 0 of which dead 0 (their in-links []), entry 213
+U1 MISSING 156: newest record in W (of 1), in-links 0 of which dead 0 (their in-links []), entry 213
+U1 MISSING 192: newest record in W (of 1), in-links 0 of which dead 0 (their in-links []), entry 213
+U1 MISSING 199: newest record in W (of 1), in-links 0 of which dead 0 (their in-links []), entry 213
+U1 MISSING 219: newest record in W (of 1), in-links 1 of which dead 0 (their in-links []), entry 213
+U1 MISSING 225: newest record in W (of 1), in-links 0 of which dead 0 (their in-links []), entry 213
+U1 MISSING 312: newest record in W (of 1), in-links 0 of which dead 0 (their in-links []), entry 213
+U1 MISSING 325: newest record in W (of 1), in-links 0 of which dead 0 (their in-links []), entry 213
+U1 MISSING 341: newest record in W (of 1), in-links 1 of which dead 0 (their in-links []), entry 213
+U1 MISSING 348: newest record in W (of 1), in-links 0 of which dead 0 (their in-links []), entry 213
+f=100 tomb=false ghost=0 eager=true step 500: live 323 missing 0 extra 0 graphs 6
+f=100 tomb=false ghost=0 eager=true step 1000: live 352 missing 0 extra 0 graphs 9
+f=100 tomb=false ghost=0 eager=true step 1500: live 334 missing 0 extra 0 graphs 12
+f=100 tomb=false ghost=0 eager=true step 2000: live 360 missing 1 extra 0 graphs 15
+U1 MISSING 315: newest record in f5 (of 15), in-links 18 of which dead 18 (their in-links [15, 14, 11, 16, 11, 10, 12, 23, 13, 8, 17, 11, 6, 15, 11, 14, 10, 13]), entry 207
+f=100 tomb=false ghost=0 eager=true step 2500: live 337 missing 0 extra 0 graphs 18
+f=100 tomb=false ghost=0 eager=true step 3000: live 342 missing 0 extra 0 graphs 21
+f=100 tomb=true ghost=0 eager=true step 500: live 323 missing 0 extra 0 graphs 6
+f=100 tomb=true ghost=0 eager=true step 1000: live 352 missing 0 extra 0 graphs 9
+f=100 tomb=true ghost=0 eager=true step 1500: live 334 missing 0 extra 0 graphs 12
+f=100 tomb=true ghost=0 eager=true step 2000: live 360 missing 1 extra 0 graphs 15
+U1 MISSING 315: newest record in f5 (of 15), in-links 18 of which dead 2 (their in-links [15, 14]), entry 207
+f=100 tomb=true ghost=0 eager=true step 2500: live 337 missing 0 extra 0 graphs 18
+f=100 tomb=true ghost=0 eager=true step 3000: live 342 missing 0 extra 0 graphs 21
+U1 counters: [("u1_rewrites", 7449), ("u1_ns_unlink", 15063129), ("u1_dist_unlink", 0), ("u1_ns_rw_insert", 129064434), ("u1_dist_rw_insert", 4267163), ("u1_plain_inserts", 13467), ("u1_ns_plain_insert", 103516548), ("u1_dist_plain_insert", 3490891), ("u1_shortcut_ok", 2238), ("u1_scans", 245), ("u1_ns_scan", 1392840), ("u1_scan_recs", 72107), ("u1_inlinks", 19766), ("u1_inlinks_dead", 469), ("u1_verify_mismatch", 0), ("u1_orphans_left", 40), ("u1_entry_moves", 0), ("u1_lists_pruned", 0), ("u1_guard_added", 0), ("u1_indeg_zero", 33), ("u1_orphans_left_nosrc", 0)]
+test index::falkordb::vector::tests::churn_keeps_every_live_node_reachable ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 940 filtered out; finished in 0.28s
+

@@ -143,6 +143,7 @@ def main(mode, port, tag):
                    scan_us=round(u["u1_ns_scan"] / max(u["u1_scans"], 1) / 1000, 1),
                    inlinks_per_rewrite=round(u["u1_inlinks"] / rw, 1),
                    freezes=st["freezes"], reads=reads, u1=u,
+                   cow={k_: st[k_] for k_ in ("cow_blocks", "cow_block_bytes", "cow_copies", "cow_bytes", "ns_cow", "ns_set_list", "ns_apply", "inserts")},
                    ghosts=st["ghosts"], orphans_kept=st["orphans_kept"], reissues=st["reissues"])
         print(json.dumps(row), flush=True)
         with open(os.path.join(OUT, "rows.jsonl"), "a") as f:

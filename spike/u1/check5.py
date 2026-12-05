@@ -68,4 +68,6 @@ try:
     print("final snapshot:", snap(c), stats(c).get("concurrent_publish_refused"), stats(c).get("stale_rerun"))
 finally:
     guard_stats(c)
+    _v = c.execute_command("GRAPH.DEBUG", "VSTATS"); _v = dict(zip(_v[::2], _v[1::2]))
+    print("U1", {k: v for k, v in _v.items() if k.startswith("u1_") or k in ("reissues", "ghosts", "orphans_kept", "freezes", "m_published")})
     c.shutdown(nosave=True); proc.wait()

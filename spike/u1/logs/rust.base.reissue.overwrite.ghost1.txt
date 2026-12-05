@@ -1,0 +1,8 @@
+
+running 1 test
+tomb=false: graphs 4, W live 13
+tomb=true: graphs 4, W live 13
+test index::falkordb::vector::tests::reissue_and_update_across_graphs ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 940 filtered out; finished in 0.57s
+

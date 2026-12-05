@@ -1,0 +1,49 @@
+
+running 1 test
+f=0 tomb=false ghost=0 eager=true step 500: live 323 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 19 nearest 0 evict 0 failed 0
+U1 ORPHAN 11 after unlinking 150: in-linkers of 150 [11, 14, 55, 290], 11 among them true, 150's old list [290, 57, 55, 259, 89, 275, 14, 184, 153, 191, 39, 156, 250, 11, 264, 68]
+f=0 tomb=false ghost=0 eager=true step 1000: live 352 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 44 nearest 0 evict 0 failed 0
+U1 ORPHAN 170 after unlinking 95: in-linkers of 95 [170], 170 among them true, 95's old list [170, 70, 64, 244, 157, 248, 142]
+U1 ORPHAN 124 after unlinking 272: in-linkers of 272 [74, 124, 148], 124 among them true, 272's old list [74, 148, 87, 277, 46, 31, 124, 190, 64, 79]
+f=0 tomb=false ghost=0 eager=true step 1500: live 334 missing 3 extra 0 graphs 1
+D2 unreachable from entry: no incoming 2, some incoming 1; guard room 63 nearest 0 evict 0 failed 0
+U1 MISSING 124: newest record in W (of 1), in-links 0 of which dead 0 (their in-links []), entry 46
+U1 MISSING 170: newest record in W (of 1), in-links 0 of which dead 0 (their in-links []), entry 46
+U1 MISSING 319: newest record in W (of 1), in-links 1 of which dead 1 (their in-links [0]), entry 46
+U1 ORPHAN 319 after unlinking 317: in-linkers of 317 [], 319 among them false, 317's old list [319, 248, 358, 331, 208, 263, 178, 214, 256, 6, 95, 313, 190, 236, 283, 108, 0, 188]
+f=0 tomb=false ghost=0 eager=true step 2000: live 360 missing 3 extra 0 graphs 1
+D2 unreachable from entry: no incoming 2, some incoming 1; guard room 77 nearest 0 evict 0 failed 0
+U1 MISSING 170: newest record in W (of 1), in-links 0 of which dead 0 (their in-links []), entry 239
+U1 MISSING 240: newest record in W (of 1), in-links 1 of which dead 0 (their in-links []), entry 239
+U1 MISSING 319: newest record in W (of 1), in-links 0 of which dead 0 (their in-links []), entry 239
+U1 ORPHAN 240 after unlinking 170: in-linkers of 170 [], 240 among them false, 170's old list [248, 35, 177, 240, 13, 72, 258, 162, 315, 318, 219, 358, 47, 259, 141, 51, 300, 160]
+f=0 tomb=false ghost=0 eager=true step 2500: live 337 missing 1 extra 0 graphs 1
+D2 unreachable from entry: no incoming 1, some incoming 0; guard room 95 nearest 0 evict 0 failed 0
+U1 MISSING 240: newest record in W (of 1), in-links 0 of which dead 0 (their in-links []), entry 218
+U1 ORPHAN 256 after unlinking 271: in-linkers of 271 [239, 256, 272, 298, 308, 344, 345, 366], 256 among them true, 271's old list [155, 127, 256, 323, 90, 218, 185, 317, 280, 281, 368, 334, 125, 263, 231, 128, 117, 216]
+U1 ORPHAN 242 after unlinking 290: in-linkers of 290 [58, 295, 302, 336], 242 among them false, 290's old list [133, 295, 152, 72, 140, 347, 58, 264, 155, 242, 65, 91, 29, 280, 89, 125, 25, 282]
+f=0 tomb=false ghost=0 eager=true step 3000: live 342 missing 2 extra 0 graphs 1
+D2 unreachable from entry: no incoming 2, some incoming 0; guard room 114 nearest 0 evict 0 failed 0
+U1 MISSING 242: newest record in W (of 1), in-links 0 of which dead 0 (their in-links []), entry 301
+U1 MISSING 256: newest record in W (of 1), in-links 0 of which dead 0 (their in-links []), entry 301
+f=100 tomb=false ghost=0 eager=true step 500: live 323 missing 0 extra 0 graphs 6
+f=100 tomb=false ghost=0 eager=true step 1000: live 352 missing 0 extra 0 graphs 9
+f=100 tomb=false ghost=0 eager=true step 1500: live 334 missing 0 extra 0 graphs 12
+f=100 tomb=false ghost=0 eager=true step 2000: live 360 missing 1 extra 0 graphs 15
+U1 MISSING 315: newest record in f5 (of 15), in-links 16 of which dead 16 (their in-links [14, 8, 16, 4, 9, 10, 31, 11, 7, 18, 9, 6, 8, 12, 14, 13]), entry 207
+f=100 tomb=false ghost=0 eager=true step 2500: live 337 missing 0 extra 0 graphs 18
+f=100 tomb=false ghost=0 eager=true step 3000: live 342 missing 0 extra 0 graphs 21
+f=100 tomb=true ghost=0 eager=true step 500: live 323 missing 0 extra 0 graphs 6
+f=100 tomb=true ghost=0 eager=true step 1000: live 352 missing 0 extra 0 graphs 9
+f=100 tomb=true ghost=0 eager=true step 1500: live 334 missing 0 extra 0 graphs 12
+f=100 tomb=true ghost=0 eager=true step 2000: live 360 missing 1 extra 0 graphs 15
+U1 MISSING 315: newest record in f5 (of 15), in-links 16 of which dead 1 (their in-links [12]), entry 207
+f=100 tomb=true ghost=0 eager=true step 2500: live 337 missing 0 extra 0 graphs 18
+f=100 tomb=true ghost=0 eager=true step 3000: live 342 missing 0 extra 0 graphs 21
+U1 counters: [("u1_rewrites", 2483), ("u1_ns_unlink", 58348356), ("u1_dist_unlink", 712574), ("u1_ns_rw_insert", 39214294), ("u1_dist_rw_insert", 1172322), ("u1_plain_inserts", 4489), ("u1_ns_plain_insert", 35115780), ("u1_dist_plain_insert", 1145111), ("u1_shortcut_ok", 966), ("u1_scans", 1517), ("u1_ns_scan", 9043261), ("u1_scan_recs", 506632), ("u1_inlinks", 27130), ("u1_inlinks_dead", 1151), ("u1_verify_mismatch", 0), ("u1_orphans_left", 7), ("u1_entry_moves", 0), ("u1_lists_pruned", 4173), ("u1_guard_added", 98), ("u1_indeg_zero", 30), ("u1_orphans_left_nosrc", 2)]
+test index::falkordb::vector::tests::churn_keeps_every_live_node_reachable ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 940 filtered out; finished in 0.14s
+

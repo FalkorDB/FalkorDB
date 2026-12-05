@@ -1,0 +1,3 @@
+    Finished `release` profile [optimized] target(s) in 1m 33s
+  Executable unittests src/lib.rs (target/release/build/graph/b2bfb9582714a2f6/out/graph-b2bfb9582714a2f6)
+    Finished `release` profile [optimized] target(s) in 46.46s

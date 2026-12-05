@@ -1,0 +1,8 @@
+D4 LOST lines by class per check5 run (D4=1; raw stderr not kept, 3-4 MB each gzipped). U1 VERIFY mismatch lines: 0 in all.
+c5.eager.err.gz: 3286 class=d; verify=0
+c5.over0.err.gz: 3220 class=d; verify=0
+c5.over1.err.gz: 3260 class=d; verify=0
+c5b.eager.err.gz: 3070 class=d; verify=0
+c5b.eager_bug1.err.gz: 3233 class=d; verify=0
+c5b.over0.err.gz: 3029 class=d; verify=0
+c5b.over1.err.gz: 3064 class=d; verify=0
