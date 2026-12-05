@@ -327,6 +327,10 @@ impl MvccGraph {
         let Some(set) = set.install_merge(input, main2, bug) else {
             return (Ok(Some(false)), published);
         };
+        if crate::index::falkordb::vector::d4::on() {
+            crate::index::falkordb::vector::d4::set_ver(published.version);
+            set.d4_check(published.node_attrs(), &format!("publish(m{})", input.d4_id));
+        }
         let mut graph = published.new_build_version();
         graph.falkordb_index.set_vector_set(key, set);
         if let Err(e) = Self::prepare(&published, &mut graph, false) {

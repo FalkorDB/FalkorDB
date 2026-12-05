@@ -669,8 +669,17 @@ impl Graph {
             self.rebase_index::<IndexColumn>(published, &name);
         }
         // SPIKE W4: and every native vector index onto the merges published since.
-        self.falkordb_index
+        crate::index::falkordb::vector::d4::set_ver(self.version);
+        let rebased = self
+            .falkordb_index
             .rebase_vectors(&published.falkordb_index);
+        if crate::index::falkordb::vector::d4::on() {
+            for k in rebased {
+                if let Some(s) = self.falkordb_index.vector_set(&k) {
+                    s.d4_check(self.node_attrs(), "rebase");
+                }
+            }
+        }
     }
 
     /// Whether [`Self::rebase_onto_indexer_batches`] has anything to do: whether an indexer batch

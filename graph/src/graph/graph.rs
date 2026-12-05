@@ -3911,6 +3911,7 @@ impl Graph {
         }
         // SPIKE P0 (#4030): vector changes go into this version's W, reading the vectors this
         // version's node attributes now hold.
+        crate::index::falkordb::vector::d4::set_ver(self.version);
         self.falkordb_index
             .apply_vectors(&mut docs.native, &self.node_attrs);
     }

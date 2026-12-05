@@ -737,12 +737,14 @@ impl FalkorDbIndex {
     pub(crate) fn rebase_vectors(
         &mut self,
         published: &Self,
-    ) {
+    ) -> Vec<IndexKey> {
         let bug = super::vector::w4::bug();
+        let mut rebased = vec![];
         for (k, s) in &mut self.vector_indexes {
             if let Some(p) = published.vector_indexes.get(k) {
                 let t = std::time::Instant::now();
                 if s.rebase_onto(p, bug) {
+                    rebased.push(k.clone());
                     super::vector::w4::add(super::vector::w4::REBASES, 1);
                     super::vector::w4::add(
                         super::vector::w4::NS_REBASE,
@@ -751,6 +753,7 @@ impl FalkorDbIndex {
                 }
             }
         }
+        rebased
     }
 
     /// SPIKE P0: the dimension of the native vector index on `(entity, label, attr)`, if any:

@@ -1893,14 +1893,48 @@ impl VectorSet {
         let t1 = std::time::Instant::now();
         let mut removed: Vec<u64> = vec![];
         let adds = last_changes(changes, |node| removed.push(node));
+        let ev = if d4::on() { format!("apply(rm={removed:?},add={adds:?}") } else { String::new() };
         for node in removed {
             self.remove_everywhere(node);
         }
         Arc::make_mut(&mut self.w).insert_adds(store, adds);
         w1::since(w1::APPLY, t1);
+        let mut froze = false;
         if self.f > 0 && self.w.live() >= self.f as u64 {
             self.freeze_w();
+            froze = true;
         }
+        if d4::on() {
+            self.d4_check(store, &format!("{ev},froze={froze})"));
+        }
+    }
+
+    /// SPIKE D4: check every graph of this version (see [`d4`]).
+    pub fn d4_check(
+        &self,
+        store: &AttributeStore,
+        event: &str,
+    ) {
+        let mut list: Vec<(String, &VectorIndex)> = vec![("main".to_string(), self.main.as_ref())];
+        for (i, g) in self.frozen.iter().enumerate() {
+            list.push((format!("f{}", self.merged + i as u64), g.as_ref()));
+        }
+        list.push(("W".to_string(), self.w.as_ref()));
+        let mut lost = vec![];
+        let mut live = std::collections::HashSet::new();
+        for i in 0..list.len() {
+            let newer: Vec<&VectorIndex> = if self.tomb {
+                list[i + 1..].iter().map(|x| x.1).collect()
+            } else {
+                vec![]
+            };
+            let (lv, ls) = d4::graph_check(list[i].1, &newer, store);
+            live.extend(lv);
+            for (x, c, d) in ls {
+                lost.push((x, list[i].0.clone(), c, d));
+            }
+        }
+        d4::record(lost, &live, event);
     }
 
     /// Build: insert the nodes in chunks of F, freezing each full chunk (a short last chunk stays
@@ -2017,6 +2051,7 @@ impl VectorSet {
             consumed: self.frozen.as_ref().clone(),
             merged: self.merged,
             read_frozen: Arc::clone(&self.frozen),
+            d4_id: d4::MERGE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1,
         })
     }
 
@@ -2135,6 +2170,8 @@ pub struct MergeInput {
     pub merged: u64,
     /// The whole frozen list it read (planted bug 2 publishes its tail).
     pub read_frozen: Arc<Vec<Arc<VectorIndex>>>,
+    /// SPIKE D4: this merge's number, for the check's lines.
+    pub d4_id: u64,
 }
 
 /// SPIKE W4: what one merge did and what it cost (ns; CPU summed over threads).
@@ -2344,6 +2381,10 @@ pub fn merge(
     no_room.dedup();
     st.no_room = no_room.iter().filter(|&&x| m2.indeg.get(x as usize) == 0).count() as u64;
     st.ns_delete = t.elapsed().as_nanos() as u64;
+    if d4::on() {
+        d4::mstep(&m2, store, input.d4_id, "delete");
+        d4::prev_links(&m2, main, &del, store, input.d4_id);
+    }
     st.cpu_delete = cpu_d;
     let mut workers_cpu = if inline_d { 0 } else { cpu_d };
 
@@ -2416,6 +2457,9 @@ pub fn merge(
         rest = later;
     }
     st.inserted = new_nodes.len() as u64;
+    if d4::on() {
+        d4::mstep(&m2, store, input.d4_id, "insert");
+    }
 
     // ---- entry, then a link to any node left with none
     let t = Instant::now();
@@ -2454,6 +2498,9 @@ pub fn merge(
         }
     }
     st.ns_entry = t.elapsed().as_nanos() as u64;
+    if d4::on() {
+        d4::mstep(&m2, store, input.d4_id, "rescue");
+    }
 
     let before: std::collections::HashSet<*const Block> = main.recs.block_ptrs().into_iter().collect();
     let after = m2.recs.block_ptrs();
@@ -2482,6 +2529,328 @@ impl MergeStats {
         w4::add(w4::INSERTED, self.inserted);
         w4::add(w4::REPRUNED, self.repruned);
         w4::add(w4::BLOCKS, self.blocks_copied);
+    }
+}
+
+/// SPIKE D4: a findability check after every new version of a vector index
+/// (`FALKORDB_VECTOR_D4=1`). For each graph, the live records a reader must find there; each one
+/// a search misses is classed (a) no in-link, (b) closed group, (c) only through more dead nodes
+/// than the hop budget, (d) reachable within the budget but the search's visiting order misses it.
+/// Lines go to stderr, prefixed `D4 `.
+#[allow(clippy::all, clippy::pedantic, clippy::nursery, reason = "spike D4 diagnosis")]
+pub mod d4 {
+    use super::{dead_mode, AttributeStore, VectorIndex, EMPTY, SCRATCH};
+    use std::cell::Cell;
+    use std::collections::{HashMap, HashSet, VecDeque};
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    use std::sync::Mutex;
+
+    thread_local! {
+        static VER: Cell<u64> = const { Cell::new(0) };
+    }
+    pub static MERGE_ID: AtomicU64 = AtomicU64::new(0);
+    static CHECKS: AtomicU64 = AtomicU64::new(0);
+
+    pub fn set_ver(v: u64) {
+        VER.with(|c| c.set(v));
+    }
+
+    fn ver() -> u64 {
+        VER.with(Cell::get)
+    }
+
+    pub fn on() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| std::env::var("FALKORDB_VECTOR_D4").is_ok_and(|v| v == "1"))
+    }
+
+    struct Lost {
+        ver: u64,
+        check: u64,
+        event: String,
+        graph: String,
+        class: char,
+    }
+
+    static STATE: Mutex<Option<HashMap<u32, Lost>>> = Mutex::new(None);
+
+    fn out_links<'a>(
+        g: &'a VectorIndex,
+        x: u32,
+    ) -> impl Iterator<Item = u32> + 'a {
+        g.links(x)
+            .iter()
+            .chain(g.ghosts.get(x).unwrap_or(&[]))
+            .copied()
+    }
+
+    fn fmt_ids(v: &[u32]) -> String {
+        let s: Vec<String> = v.iter().map(u32::to_string).collect();
+        s.join(",")
+    }
+
+    /// The live ids of `g` (with `newer` hiding records) and the ones a search misses:
+    /// `(node, class, detail)`.
+    pub(super) fn graph_check(
+        g: &VectorIndex,
+        newer: &[&VectorIndex],
+        store: &AttributeStore,
+    ) -> (Vec<u32>, Vec<(u32, char, String)>) {
+        let dead = |x: u32| {
+            g.dead.contains(x) || newer.iter().any(|n| n.dead.contains(x) || n.recs.contains(x))
+        };
+        let ids: Vec<u32> = g.recs.ids().collect();
+        let live: Vec<u32> = ids
+            .iter()
+            .copied()
+            .filter(|&x| !dead(x) && g.vec_of(store, x).is_some())
+            .collect();
+        if live.is_empty() {
+            return (live, vec![]);
+        }
+        if g.entry == EMPTY {
+            let lost = live.iter().map(|&x| (x, 'e', String::from("no entry"))).collect();
+            return (live, lost);
+        }
+        // Structural reachability from the entry over every link (ghost links too).
+        let mut rs: HashSet<u32> = HashSet::new();
+        let mut st = vec![g.entry];
+        rs.insert(g.entry);
+        while let Some(x) = st.pop() {
+            for y in out_links(g, x) {
+                if rs.insert(y) {
+                    st.push(y);
+                }
+            }
+        }
+        // Reachability within the hop budget, as `search_into` passes dead nodes, without its
+        // first-come stamping: the most hops left each node was reached with.
+        let hops = i32::from(dead_mode());
+        let mut best: HashMap<u32, i32> = HashMap::new();
+        let mut q: VecDeque<(u32, i32)> = VecDeque::new();
+        q.push_back((g.entry, hops));
+        while let Some((x, left)) = q.pop_front() {
+            if best.get(&x).is_some_and(|&b| b >= left) {
+                continue;
+            }
+            best.insert(x, left);
+            let xd = dead(x);
+            if !xd {
+                for &y in g.links(x) {
+                    q.push_back((y, hops));
+                }
+            }
+            if left > 0 {
+                let own: &[u32] = if xd { g.links(x) } else { &[] };
+                for &y in own.iter().chain(g.ghosts.get(x).unwrap_or(&[])) {
+                    if left == 1 && dead(y) {
+                        continue;
+                    }
+                    q.push_back((y, left - 1));
+                }
+            }
+        }
+        // The real search, four fixed queries (l = max(efRuntime, 400), as the readers ask).
+        let dim = g.params.dim;
+        let l = g.params.ef_runtime.max(400);
+        let queries: [Vec<f32>; 4] = [
+            vec![0.5; dim],
+            vec![0.0; dim],
+            vec![1.0; dim],
+            (0..dim).map(|i| (i % 2) as f32).collect(),
+        ];
+        let found: Vec<HashSet<u32>> = queries
+            .iter()
+            .map(|qv| {
+                SCRATCH.with(|sc| {
+                    g.search_into(store, qv, l, &mut sc.borrow_mut(), None, newer)
+                        .into_iter()
+                        .map(|c| c.1)
+                        .collect()
+                })
+            })
+            .collect();
+        let mut indeg: HashMap<u32, (u32, u32)> = HashMap::new();
+        for &p in &ids {
+            for &y in g.links(p) {
+                indeg.entry(y).or_default().0 += 1;
+            }
+            for &y in g.ghosts.get(p).unwrap_or(&[]) {
+                indeg.entry(y).or_default().1 += 1;
+            }
+        }
+        let mut lost = vec![];
+        for &x in &live {
+            let missed: Vec<usize> = (0..found.len()).filter(|&i| !found[i].contains(&x)).collect();
+            if missed.is_empty() {
+                continue;
+            }
+            let (din, dgh) = indeg.get(&x).copied().unwrap_or((0, 0));
+            let xv = g.vec_of(store, x).unwrap_or(&[]);
+            let copies: Vec<u32> = live
+                .iter()
+                .copied()
+                .filter(|&y| y != x && g.vec_of(store, y).is_some_and(|v| v == xv))
+                .collect();
+            let base = format!(
+                "indeg={din} ghost_in={dgh} list=[{}] copies_live=[{}] missed_q={missed:?}",
+                fmt_ids(g.links(x)),
+                fmt_ids(&copies)
+            );
+            let (class, detail) = if !rs.contains(&x) {
+                if din + dgh == 0 {
+                    ('a', base)
+                } else {
+                    // The undirected component of x among records the entry cannot reach.
+                    let mut comp: HashSet<u32> = HashSet::new();
+                    let mut st = vec![x];
+                    comp.insert(x);
+                    while let Some(y) = st.pop() {
+                        for &z in &ids {
+                            if rs.contains(&z) || comp.contains(&z) {
+                                continue;
+                            }
+                            if out_links(g, y).any(|w| w == z) || out_links(g, z).any(|w| w == y) {
+                                comp.insert(z);
+                                st.push(z);
+                            }
+                        }
+                    }
+                    let mut members: Vec<u32> = comp.into_iter().collect();
+                    members.sort_unstable();
+                    let same = members
+                        .iter()
+                        .all(|&y| g.vec_of(store, y).is_some_and(|v| v == xv));
+                    let lists: Vec<String> = members
+                        .iter()
+                        .map(|&y| {
+                            format!(
+                                "{y}{}:[{}]",
+                                if dead(y) { "(dead)" } else { "" },
+                                fmt_ids(g.links(y))
+                            )
+                        })
+                        .collect();
+                    (
+                        'b',
+                        format!(
+                            "{base} group_n={} group_same_vec={same} group={{{}}}",
+                            members.len(),
+                            lists.join(" ")
+                        ),
+                    )
+                }
+            } else if !best.contains_key(&x) {
+                ('c', base)
+            } else {
+                ('d', base)
+            };
+            lost.push((x, class, detail));
+        }
+        (live, lost)
+    }
+
+    /// A check of a version on the published lineage (apply, rebase, merge publish): print a node
+    /// the first time a search misses it, when its graph or class changes, and when it is found
+    /// again or is no longer live.
+    pub(super) fn record(
+        lost: Vec<(u32, String, char, String)>,
+        live: &HashSet<u32>,
+        event: &str,
+    ) {
+        let v = ver();
+        let n = CHECKS.fetch_add(1, Relaxed) + 1;
+        let mut guard = STATE.lock().unwrap();
+        let map = guard.get_or_insert_with(HashMap::new);
+        let now: HashSet<u32> = lost.iter().map(|l| l.0).collect();
+        for (x, graph, class, detail) in lost {
+            match map.get_mut(&x) {
+                None => {
+                    eprintln!(
+                        "D4 LOST node={x} ver={v} check={n} ev={event} graph={graph} class={class} {detail}"
+                    );
+                    map.insert(x, Lost { ver: v, check: n, event: event.to_string(), graph, class });
+                }
+                Some(l) if l.graph != graph || l.class != class => {
+                    eprintln!(
+                        "D4 CHANGE node={x} ver={v} check={n} ev={event} graph={}->{graph} class={}->{class} {detail}",
+                        l.graph, l.class
+                    );
+                    l.graph = graph;
+                    l.class = class;
+                }
+                Some(_) => {}
+            }
+        }
+        let gone: Vec<u32> = map.keys().copied().filter(|x| !now.contains(x)).collect();
+        for x in gone {
+            let l = map.remove(&x).unwrap();
+            let what = if live.contains(&x) { "FOUND" } else { "GONE" };
+            eprintln!(
+                "D4 {what} node={x} ver={v} check={n} ev={event} lost_ver={} lost_check={} lost_ev={} last_graph={} last_class={} versions={}",
+                l.ver, l.check, l.event, l.graph, l.class, v.saturating_sub(l.ver)
+            );
+        }
+    }
+
+    /// For each node the delete step leaves unfindable in `m2`: which records of the main it read
+    /// linked to it, and what became of each link (the linker deleted, or re-pruned away).
+    pub(super) fn prev_links(
+        m2: &VectorIndex,
+        main: &VectorIndex,
+        del: &roaring::RoaringBitmap,
+        store: &AttributeStore,
+        merge: u64,
+    ) {
+        let (_, lost) = graph_check(m2, &[], store);
+        let main_ids: Vec<u32> = main.recs.ids().collect();
+        let (_, before) = graph_check(main, &[], store);
+        let lost_before: HashSet<u32> = before.iter().map(|l| l.0).collect();
+        for (x, class, _) in lost {
+            let mut parts = vec![];
+            for &p in &main_ids {
+                if !main.links(p).contains(&x) {
+                    continue;
+                }
+                if del.contains(p) {
+                    let ins: Vec<String> = main_ids
+                        .iter()
+                        .filter(|&&q| main.links(q).contains(&p) && !del.contains(q))
+                        .map(|&q| format!("{q}{}", if m2.links(q).contains(&x) { "+x" } else { "" }))
+                        .collect();
+                    parts.push(format!("{p}(deleted;its_in=[{}])", ins.join(",")));
+                } else if m2.links(p).contains(&x) {
+                    parts.push(format!("{p}(kept)"));
+                } else {
+                    parts.push(format!(
+                        "{p}(re-pruned_away;old=[{}];new=[{}])",
+                        fmt_ids(main.links(p)),
+                        fmt_ids(m2.links(p))
+                    ));
+                }
+            }
+            eprintln!(
+                "D4 PREV merge={merge} node={x} class={class} lost_in_read_main={} in_links_in_read_main: {}",
+                lost_before.contains(&x),
+                parts.join(" ")
+            );
+        }
+    }
+
+    /// A check of a merge's new main between its steps (not published; no state kept).
+    pub(super) fn mstep(
+        m2: &VectorIndex,
+        store: &AttributeStore,
+        merge: u64,
+        step: &str,
+    ) {
+        let (live, lost) = graph_check(m2, &[], store);
+        for (x, class, detail) in lost {
+            eprintln!(
+                "D4 MSTEP merge={merge} step={step} node={x} live={} class={class} {detail}",
+                live.len()
+            );
+        }
     }
 }
 
