@@ -10,6 +10,14 @@ usage: serve.py <port> <merge threads> [tomb_pct] [writers]
 """
 import json, os, statistics, struct, subprocess, sys, tempfile, threading, time
 import redis
+from redis.backoff import NoBackoff
+from redis.retry import Retry
+
+
+def client(port):
+    # No retries: a retried CREATE INDEX or write would run twice (redis-py 8 retries timeouts).
+    return redis.Redis(port=port, decode_responses=True, socket_timeout=600,
+                       retry=Retry(NoBackoff(), 0), protocol=2)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 MOD = os.environ.get("MODPATH") or os.path.join(ROOT, "target", "release", "libfalkordb.dylib")
@@ -42,7 +50,7 @@ def start(port, threads):
     proc = subprocess.Popen(["redis-server", "--port", str(port), "--save", "", "--logfile", log,
                              "--loadmodule", MOD, "THREAD_COUNT", "8"], env=env,
                             stdout=subprocess.DEVNULL)
-    c = redis.Redis(port=port, decode_responses=True)
+    c = client(port)
     for _ in range(400):
         try:
             c.ping()
@@ -91,7 +99,7 @@ def main():
         del_every = (2 * F) // dels if dels else 0
 
         def run(w):
-            cw = redis.Redis(port=port, decode_responses=True)
+            cw = client(port)
             mine = []
             for i in range(w, n_writes, writers):
                 if del_every and i < 2 * F and i % del_every == 0:

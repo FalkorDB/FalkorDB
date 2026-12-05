@@ -281,7 +281,10 @@ def main():
             "counters": {k: vs.get(k) for k in ("m_started", "m_published", "m_discarded", "m_gone",
                                                  "rebases", "m_undone", "m_rebase_anomaly", "freezes",
                                                  "q_dups", "m_no_room", "m_stranded", "m_rescued",
-                                                 "m_lost", "pub_rebase_n", "pub_plain_n")},
+                                                 "m_lost", "pub_rebase_n", "pub_plain_n",
+                                                 "ns_pub_rebase", "ns_pub_rebase_max", "ns_pub_plain",
+                                                 "ns_pub_plain_max", "ns_rebase", "ns_m_publish_gil",
+                                                 "ns_m_publish_gil_max", "ns_m_total")},
             "mvcc": {k: v for k, v in ms.items() if "oncurrent" in k or "refused" in k.lower()},
         })
         out["pass"] = (out.get("bad_reads", 1) == 0 and out["oracle_final_ok"] and out.get("dup_reads", 1) == 0
