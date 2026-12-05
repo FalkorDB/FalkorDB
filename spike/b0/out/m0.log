@@ -1,0 +1,62 @@
+31041:C 05 Dec 2026 13:51:23.971 # oO0OoO0OoO0Oo Redis is starting oO0OoO0OoO0Oo
+31041:C 05 Dec 2026 13:51:23.971 # Redis version=7.0.15, bits=64, commit=00000000, modified=0, pid=31041, just started
+31041:C 05 Dec 2026 13:51:23.971 # Configuration loaded
+31041:M 05 Dec 2026 13:51:23.971 * Increased maximum number of open files to 10032 (it was originally set to 1024).
+31041:M 05 Dec 2026 13:51:23.972 * monotonic clock: POSIX clock_gettime
+31041:M 05 Dec 2026 13:51:23.972 * Running mode=standalone, port=26601.
+31041:M 05 Dec 2026 13:51:23.972 # Server initialized
+31041:M 05 Dec 2026 13:51:23.972 # WARNING Memory overcommit must be enabled! Without it, a background save or replication may fail under low memory condition. Being disabled, it can can also cause failures without low memory condition, see https://github.com/jemalloc/jemalloc/issues/1328. To fix this issue add 'vm.overcommit_memory = 1' to /etc/sysctl.conf and then reboot or run the command 'sysctl vm.overcommit_memory=1' for this to take effect.
+31041:M 05 Dec 2026 13:51:23.976 * <graph> Created new data type 'graphdata'
+31041:M 05 Dec 2026 13:51:23.976 * <graph> Created new data type 'graphmeta'
+31041:M 05 Dec 2026 13:51:23.976 * <graph> Disabled workers threadpool of size 0
+31041:M 05 Dec 2026 13:51:23.976 * <graph> Subscribe to config changes
+31041:M 05 Dec 2026 13:51:23.976 * <graph> Enabled role change notification
+31041:M 05 Dec 2026 13:51:23.976 * <graph> RediSearch initialized successfully.
+31041:M 05 Dec 2026 13:51:23.982 * Module 'graph' loaded from /home/lab/main/target/release/libfalkordb.so
+31041:M 05 Dec 2026 13:51:23.983 * Ready to accept connections
+31041:M 05 Dec 2026 14:14:13.295 * <graph> DocTable capacity increase from 1000 to 1501
+31041:M 05 Dec 2026 14:14:13.351 * <graph> DocTable capacity increase from 1501 to 2252
+31041:M 05 Dec 2026 14:14:13.450 * <graph> DocTable capacity increase from 2252 to 3379
+31041:M 05 Dec 2026 14:14:13.630 * <graph> DocTable capacity increase from 3379 to 5069
+31041:M 05 Dec 2026 14:14:13.944 * <graph> DocTable capacity increase from 5069 to 7604
+31041:M 05 Dec 2026 14:14:14.449 * <graph> DocTable capacity increase from 7604 to 11407
+31041:M 05 Dec 2026 14:14:15.344 * <graph> DocTable capacity increase from 11407 to 17111
+31041:M 05 Dec 2026 14:14:17.039 * <graph> DocTable capacity increase from 17111 to 25667
+31041:M 05 Dec 2026 14:14:19.885 * <graph> DocTable capacity increase from 25667 to 38501
+31041:M 05 Dec 2026 14:14:24.508 * <graph> DocTable capacity increase from 38501 to 57752
+31041:M 05 Dec 2026 14:14:31.607 * <graph> DocTable capacity increase from 57752 to 86629
+31041:M 05 Dec 2026 14:14:46.946 * <graph> DocTable capacity increase from 86629 to 129944
+31041:M 05 Dec 2026 14:15:13.924 * <graph> DocTable capacity increase from 129944 to 194917
+31041:M 05 Dec 2026 14:16:01.020 * <graph> DocTable capacity increase from 194917 to 292376
+31041:M 05 Dec 2026 14:17:20.107 * <graph> DocTable capacity increase from 292376 to 438565
+31041:M 05 Dec 2026 14:19:28.333 * <graph> DocTable capacity increase from 438565 to 657848
+31041:M 05 Dec 2026 14:22:50.748 * <graph> DocTable capacity increase from 657848 to 986773
+31041:M 05 Dec 2026 14:28:22.713 * <graph> DocTable capacity increase from 986773 to 1000000
+31041:M 05 Dec 2026 14:59:11.704 * <graph> DocTable capacity increase from 1000 to 1501
+31041:M 05 Dec 2026 14:59:12.038 * <graph> DocTable capacity increase from 1501 to 2252
+31041:M 05 Dec 2026 14:59:12.417 * <graph> DocTable capacity increase from 2252 to 3379
+31041:M 05 Dec 2026 14:59:12.876 * <graph> DocTable capacity increase from 3379 to 5069
+31041:M 05 Dec 2026 14:59:13.747 * <graph> DocTable capacity increase from 5069 to 7604
+31041:M 05 Dec 2026 14:59:14.809 * <graph> DocTable capacity increase from 7604 to 11407
+31041:M 05 Dec 2026 14:59:16.814 * <graph> DocTable capacity increase from 11407 to 17111
+31041:M 05 Dec 2026 14:59:20.205 * <graph> DocTable capacity increase from 17111 to 25667
+31041:M 05 Dec 2026 14:59:25.395 * <graph> DocTable capacity increase from 25667 to 38501
+31041:M 05 Dec 2026 14:59:34.052 * <graph> DocTable capacity increase from 38501 to 57752
+31041:M 05 Dec 2026 15:12:39.446 * <graph> DocTable capacity increase from 1000 to 1501
+31041:M 05 Dec 2026 15:12:39.783 * <graph> DocTable capacity increase from 1501 to 2252
+31041:M 05 Dec 2026 15:12:40.167 * <graph> DocTable capacity increase from 2252 to 3379
+31041:M 05 Dec 2026 15:12:40.628 * <graph> DocTable capacity increase from 3379 to 5069
+31041:M 05 Dec 2026 15:12:41.518 * <graph> DocTable capacity increase from 5069 to 7604
+31041:M 05 Dec 2026 15:12:42.588 * <graph> DocTable capacity increase from 7604 to 11407
+31041:M 05 Dec 2026 15:12:44.648 * <graph> DocTable capacity increase from 11407 to 17111
+31041:M 05 Dec 2026 15:12:48.175 * <graph> DocTable capacity increase from 17111 to 25667
+31041:M 05 Dec 2026 15:12:53.432 * <graph> DocTable capacity increase from 25667 to 38501
+31041:M 05 Dec 2026 15:13:02.001 * <graph> DocTable capacity increase from 38501 to 57752
+31041:M 05 Dec 2026 15:13:14.766 * <graph> DocTable capacity increase from 57752 to 86629
+31041:M 05 Dec 2026 15:13:38.226 * <graph> DocTable capacity increase from 86629 to 129944
+31041:M 05 Dec 2026 15:14:17.287 * <graph> DocTable capacity increase from 129944 to 194917
+31041:M 05 Dec 2026 15:15:24.535 * <graph> DocTable capacity increase from 194917 to 292376
+31041:M 05 Dec 2026 15:17:13.558 * <graph> DocTable capacity increase from 292376 to 438565
+31041:M 05 Dec 2026 15:20:07.787 * <graph> DocTable capacity increase from 438565 to 657848
+31041:M 05 Dec 2026 15:24:36.156 * <graph> DocTable capacity increase from 657848 to 986773
+31041:M 05 Dec 2026 15:31:50.077 * <graph> DocTable capacity increase from 986773 to 1000000

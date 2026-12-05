@@ -1,0 +1,203 @@
+## build
+m0: load 273.6 s | rss noindex 900.2 | build returned 0.0 operational 854.1 complete 863.7 s, cpu 863.1 s, threads [862.6, 0.3, 0.0, 0.0, 0.0, 0.0] | hwm 2249.6 | rss indexed 2238.7 | B/vec 1404 | probes w 102 max 11.56 s (>1 s: 100), r 143 max 11.07 s
+m4: load 263.8 s | rss noindex 898.3 | build returned 0.0 operational 196.9 complete 199.2 s, cpu 961.2 s, threads [192.6, 192.6, 192.4, 192.4, 190.6, 0.3] | hwm 2286.1 | rss indexed 2242.7 | B/vec 1410 | probes w 101 max 2.65 s (>1 s: 93), r 129 max 2.65 s
+ours: load 273.5 s | rss noindex 891.6 | build returned 1013.9 operational 1014.9 complete 1014.9 s, cpu 1018.3 s, threads [1013.8, 4.4, 0.1, 0.0, 0.0, 0.0] | hwm 1213.9 | rss indexed 1206.1 | B/vec 330 | probes w 4 max 1013.93 s (>1 s: 1), r 4 max 1013.93 s
+
+## reads graph=b0 rounds clients=1 (median of rounds; p50/p99 range over rounds)
+m0   ef  10 n3 recall 0.7769 p50 0.742 (0.738, 0.763) p99 0.980 (0.974, 1.006) qps 1319 evals None graphs None
+m0   ef  15 n3 recall 0.8485 p50 0.821 (0.819, 0.829) p99 1.093 (1.075, 1.095) qps 1186 evals None graphs None
+m0   ef  20 n3 recall 0.8903 p50 0.880 (0.871, 0.891) p99 1.150 (1.143, 1.168) qps 1113 evals None graphs None
+m0   ef  30 n3 recall 0.9365 p50 1.025 (0.994, 1.034) p99 1.522 (1.463, 1.548) qps 959 evals None graphs None
+m0   ef  40 n3 recall 0.9594 p50 1.153 (1.149, 1.163) p99 1.604 (1.568, 1.609) qps 856 evals None graphs None
+m0   ef  50 n3 recall 0.9720 p50 1.276 (1.249, 1.279) p99 1.694 (1.647, 2.376) qps 776 evals None graphs None
+m0   ef  60 n3 recall 0.9790 p50 1.393 (1.389, 1.412) p99 1.862 (1.781, 2.457) qps 712 evals None graphs None
+m0   ef  80 n3 recall 0.9876 p50 1.637 (1.632, 1.642) p99 2.754 (2.71, 2.769) qps 609 evals None graphs None
+m0   ef 100 n3 recall 0.9921 p50 1.882 (1.876, 1.888) p99 2.853 (2.833, 2.856) qps 533 evals None graphs None
+m0   ef 150 n3 recall 0.9966 p50 2.474 (2.466, 2.483) p99 3.118 (3.08, 3.125) qps 408 evals None graphs None
+m0   ef 200 n3 recall 0.9981 p50 3.005 (2.991, 3.086) p99 3.896 (3.751, 4.141) qps 336 evals None graphs None
+m4   ef  10 n1 recall 0.7782 p50 0.738 (0.738, 0.738) p99 0.979 (0.979, 0.979) qps 1327 evals None graphs None
+m4   ef  15 n1 recall 0.8476 p50 0.845 (0.845, 0.845) p99 1.156 (1.156, 1.156) qps 1148 evals None graphs None
+m4   ef  20 n1 recall 0.8898 p50 0.926 (0.926, 0.926) p99 1.222 (1.222, 1.222) qps 1058 evals None graphs None
+m4   ef  30 n1 recall 0.9359 p50 1.015 (1.015, 1.015) p99 1.532 (1.532, 1.532) qps 969 evals None graphs None
+m4   ef  40 n1 recall 0.9590 p50 1.146 (1.146, 1.146) p99 1.636 (1.636, 1.636) qps 859 evals None graphs None
+m4   ef  50 n1 recall 0.9721 p50 1.284 (1.284, 1.284) p99 1.710 (1.71, 1.71) qps 773 evals None graphs None
+m4   ef  60 n1 recall 0.9796 p50 1.401 (1.401, 1.401) p99 1.810 (1.81, 1.81) qps 709 evals None graphs None
+m4   ef  80 n1 recall 0.9880 p50 1.659 (1.659, 1.659) p99 2.800 (2.8, 2.8) qps 598 evals None graphs None
+m4   ef 100 n1 recall 0.9925 p50 1.902 (1.902, 1.902) p99 2.889 (2.889, 2.889) qps 526 evals None graphs None
+m4   ef 150 n1 recall 0.9967 p50 2.489 (2.489, 2.489) p99 3.171 (3.171, 3.171) qps 404 evals None graphs None
+m4   ef 200 n1 recall 0.9982 p50 3.011 (3.011, 3.011) p99 4.104 (4.104, 4.104) qps 335 evals None graphs None
+ours ef  10 n3 recall 0.8301 p50 0.906 (0.896, 0.925) p99 1.321 (1.228, 1.462) qps 1081 evals 663.1 graphs 1.0
+ours ef  15 n3 recall 0.8903 p50 1.007 (1.004, 1.012) p99 1.471 (1.468, 1.496) qps 975 evals 817.0 graphs 1.0
+ours ef  20 n3 recall 0.9230 p50 1.119 (1.111, 1.137) p99 1.565 (1.559, 1.575) qps 883 evals 963.4 graphs 1.0
+ours ef  30 n3 recall 0.9570 p50 1.320 (1.287, 1.326) p99 2.412 (1.768, 2.413) qps 752 evals 1248.7 graphs 1.0
+ours ef  40 n3 recall 0.9726 p50 1.468 (1.467, 1.516) p99 2.578 (2.528, 2.592) qps 683 evals 1523.0 graphs 1.0
+ours ef  50 n3 recall 0.9811 p50 1.646 (1.64, 1.689) p99 2.664 (2.659, 2.698) qps 612 evals 1788.4 graphs 1.0
+ours ef  60 n3 recall 0.9865 p50 1.825 (1.809, 1.84) p99 2.735 (2.7, 2.774) qps 555 evals 2044.7 graphs 1.0
+ours ef  80 n3 recall 0.9922 p50 2.150 (2.124, 2.176) p99 2.859 (2.84, 2.938) qps 471 evals 2536.1 graphs 1.0
+ours ef 100 n3 recall 0.9948 p50 2.455 (2.443, 2.497) p99 3.229 (3.162, 3.359) qps 414 evals 3002.8 graphs 1.0
+ours ef 150 n3 recall 0.9973 p50 3.158 (3.141, 3.203) p99 4.158 (4.111, 4.218) qps 323 evals 4090.6 graphs 1.0
+ours ef 200 n3 recall 0.9983 p50 3.822 (3.806, 3.83) p99 5.126 (5.112, 5.169) qps 265 evals 5096.5 graphs 1.0
+-- equal recall, m0's points against ours interpolated on recall
+m0 ef  10 recall 0.7769: outside ours' curve (ours' lowest: ef 10 recall 0.8301 p50 0.906 p99 1.321)
+m0 ef  15 recall 0.8485: m0 p50 0.821 p99 1.093 qps 1186 | ours (ef 10-15) p50 0.937 p99 1.367 qps 1049 evals 710 | ratio p50 1.14 p99 1.25 qps 0.88
+m0 ef  20 recall 0.8903: m0 p50 0.880 p99 1.150 qps 1113 | ours (ef 10-15) p50 1.007 p99 1.471 qps 975 evals 817 | ratio p50 1.14 p99 1.28 qps 0.88
+m0 ef  30 recall 0.9365: m0 p50 1.025 p99 1.522 qps 959 | ours (ef 20-30) p50 1.199 p99 1.901 qps 831 evals 1077 | ratio p50 1.17 p99 1.25 qps 0.87
+m0 ef  40 recall 0.9594: m0 p50 1.153 p99 1.604 qps 856 | ours (ef 30-40) p50 1.343 p99 2.438 qps 741 evals 1291 | ratio p50 1.16 p99 1.52 qps 0.87
+m0 ef  50 recall 0.9720: m0 p50 1.276 p99 1.694 qps 776 | ours (ef 30-40) p50 1.462 p99 2.572 qps 686 evals 1512 | ratio p50 1.15 p99 1.52 qps 0.88
+m0 ef  60 recall 0.9790: m0 p50 1.393 p99 1.862 qps 712 | ours (ef 40-50) p50 1.602 p99 2.643 qps 630 evals 1723 | ratio p50 1.15 p99 1.42 qps 0.88
+m0 ef  80 recall 0.9876: m0 p50 1.637 p99 2.754 qps 609 | ours (ef 60-80) p50 1.888 p99 2.759 qps 539 evals 2140 | ratio p50 1.15 p99 1.00 qps 0.88
+m0 ef 100 recall 0.9921: m0 p50 1.882 p99 2.853 qps 533 | ours (ef 60-80) p50 2.144 p99 2.857 qps 472 evals 2527 | ratio p50 1.14 p99 1.00 qps 0.89
+m0 ef 150 recall 0.9966: m0 p50 2.474 p99 3.118 qps 408 | ours (ef 100-150) p50 2.961 p99 3.898 qps 348 evals 3786 | ratio p50 1.20 p99 1.25 qps 0.85
+m0 ef 200 recall 0.9981: m0 p50 3.005 p99 3.896 qps 336 | ours (ef 150-200) p50 3.689 p99 4.932 qps 277 evals 4895 | ratio p50 1.23 p99 1.27 qps 0.82
+-- equal recall, m4's points against ours interpolated on recall
+m4 ef  10 recall 0.7782: outside ours' curve (ours' lowest: ef 10 recall 0.8301 p50 0.906 p99 1.321)
+m4 ef  15 recall 0.8476: m4 p50 0.845 p99 1.156 qps 1148 | ours (ef 10-15) p50 0.935 p99 1.365 qps 1050 evals 708 | ratio p50 1.11 p99 1.18 qps 0.91
+m4 ef  20 recall 0.8898: m4 p50 0.926 p99 1.222 qps 1058 | ours (ef 10-15) p50 1.006 p99 1.470 qps 976 evals 816 | ratio p50 1.09 p99 1.20 qps 0.92
+m4 ef  30 recall 0.9359: m4 p50 1.015 p99 1.532 qps 969 | ours (ef 20-30) p50 1.195 p99 1.886 qps 833 evals 1072 | ratio p50 1.18 p99 1.23 qps 0.86
+m4 ef  40 recall 0.9590: m4 p50 1.146 p99 1.636 qps 859 | ours (ef 30-40) p50 1.339 p99 2.433 qps 743 evals 1284 | ratio p50 1.17 p99 1.49 qps 0.87
+m4 ef  50 recall 0.9721: m4 p50 1.284 p99 1.710 qps 773 | ours (ef 30-40) p50 1.463 p99 2.573 qps 685 evals 1514 | ratio p50 1.14 p99 1.50 qps 0.89
+m4 ef  60 recall 0.9796: m4 p50 1.401 p99 1.810 qps 709 | ours (ef 40-50) p50 1.615 p99 2.649 qps 625 evals 1742 | ratio p50 1.15 p99 1.46 qps 0.88
+m4 ef  80 recall 0.9880: m4 p50 1.659 p99 2.800 qps 598 | ours (ef 60-80) p50 1.911 p99 2.768 qps 533 evals 2174 | ratio p50 1.15 p99 0.99 qps 0.89
+m4 ef 100 recall 0.9925: m4 p50 1.902 p99 2.889 qps 526 | ours (ef 80-100) p50 2.185 p99 2.902 qps 464 evals 2590 | ratio p50 1.15 p99 1.00 qps 0.88
+m4 ef 150 recall 0.9967: m4 p50 2.489 p99 3.171 qps 404 | ours (ef 100-150) p50 2.989 p99 3.935 qps 345 evals 3830 | ratio p50 1.20 p99 1.24 qps 0.85
+m4 ef 200 recall 0.9982: m4 p50 3.011 p99 4.104 qps 335 | ours (ef 150-200) p50 3.756 p99 5.029 qps 271 evals 4996 | ratio p50 1.25 p99 1.23 qps 0.81
+
+## reads graph=b0 rounds clients=8 (median of rounds; p50/p99 range over rounds)
+m0   ef  10 n3 recall 0.7769 p50 1.127 (1.117, 1.138) p99 1.761 (1.703, 1.882) qps 6978 evals None graphs None
+m0   ef  15 n3 recall 0.8485 p50 1.186 (1.175, 1.188) p99 1.913 (1.897, 1.985) qps 6656 evals None graphs None
+m0   ef  20 n3 recall 0.8903 p50 1.208 (1.204, 1.21) p99 1.989 (1.906, 2.037) qps 6475 evals None graphs None
+m0   ef  30 n3 recall 0.9365 p50 1.288 (1.266, 1.288) p99 2.064 (2.054, 2.138) qps 6022 evals None graphs None
+m0   ef  40 n3 recall 0.9594 p50 1.383 (1.378, 1.393) p99 2.242 (2.163, 2.271) qps 5625 evals None graphs None
+m0   ef  50 n3 recall 0.9720 p50 1.477 (1.476, 1.492) p99 2.380 (2.353, 2.513) qps 5198 evals None graphs None
+m0   ef  60 n3 recall 0.9790 p50 1.585 (1.583, 1.594) p99 2.520 (2.488, 2.549) qps 4907 evals None graphs None
+m0   ef  80 n3 recall 0.9876 p50 1.799 (1.795, 1.804) p99 2.828 (2.812, 2.918) qps 4343 evals None graphs None
+m0   ef 100 n3 recall 0.9921 p50 2.024 (2.02, 2.028) p99 3.030 (2.933, 3.04) qps 3900 evals None graphs None
+m0   ef 150 n3 recall 0.9966 p50 2.577 (2.577, 2.589) p99 3.626 (3.612, 3.628) qps 3088 evals None graphs None
+m0   ef 200 n3 recall 0.9981 p50 3.141 (3.14, 3.214) p99 4.290 (4.255, 4.483) qps 2520 evals None graphs None
+m4   ef  10 n1 recall 0.7782 p50 1.080 (1.08, 1.08) p99 1.727 (1.727, 1.727) qps 7243 evals None graphs None
+m4   ef  15 n1 recall 0.8476 p50 1.154 (1.154, 1.154) p99 1.864 (1.864, 1.864) qps 6795 evals None graphs None
+m4   ef  20 n1 recall 0.8898 p50 1.189 (1.189, 1.189) p99 1.973 (1.973, 1.973) qps 6552 evals None graphs None
+m4   ef  30 n1 recall 0.9359 p50 1.273 (1.273, 1.273) p99 2.111 (2.111, 2.111) qps 6086 evals None graphs None
+m4   ef  40 n1 recall 0.9590 p50 1.360 (1.36, 1.36) p99 2.403 (2.403, 2.403) qps 5693 evals None graphs None
+m4   ef  50 n1 recall 0.9721 p50 1.450 (1.45, 1.45) p99 2.311 (2.311, 2.311) qps 5309 evals None graphs None
+m4   ef  60 n1 recall 0.9796 p50 1.558 (1.558, 1.558) p99 2.546 (2.546, 2.546) qps 5007 evals None graphs None
+m4   ef  80 n1 recall 0.9880 p50 1.844 (1.844, 1.844) p99 3.094 (3.094, 3.094) qps 4211 evals None graphs None
+m4   ef 100 n1 recall 0.9925 p50 2.019 (2.019, 2.019) p99 3.020 (3.02, 3.02) qps 3896 evals None graphs None
+m4   ef 150 n1 recall 0.9967 p50 2.611 (2.611, 2.611) p99 3.696 (3.696, 3.696) qps 3049 evals None graphs None
+m4   ef 200 n1 recall 0.9982 p50 3.146 (3.146, 3.146) p99 4.287 (4.287, 4.287) qps 2526 evals None graphs None
+ours ef  10 n3 recall 0.8301 p50 1.190 (1.186, 1.197) p99 1.894 (1.894, 1.973) qps 6576 evals 663.1 graphs 1.0
+ours ef  15 n3 recall 0.8903 p50 1.236 (1.233, 1.25) p99 2.084 (1.978, 2.111) qps 6292 evals 817.0 graphs 1.0
+ours ef  20 n3 recall 0.9230 p50 1.319 (1.312, 1.33) p99 2.105 (2.025, 2.111) qps 5918 evals 963.4 graphs 1.0
+ours ef  30 n3 recall 0.9570 p50 1.491 (1.466, 1.513) p99 2.376 (2.321, 2.394) qps 5265 evals 1248.7 graphs 1.0
+ours ef  40 n3 recall 0.9726 p50 1.626 (1.614, 1.646) p99 2.565 (2.376, 2.654) qps 4861 evals 1523.0 graphs 1.0
+ours ef  50 n3 recall 0.9811 p50 1.779 (1.761, 1.847) p99 2.773 (2.676, 2.806) qps 4431 evals 1788.4 graphs 1.0
+ours ef  60 n3 recall 0.9865 p50 1.934 (1.924, 1.969) p99 2.893 (2.793, 2.9) qps 4117 evals 2044.7 graphs 1.0
+ours ef  80 n3 recall 0.9922 p50 2.263 (2.251, 2.297) p99 3.208 (3.203, 3.282) qps 3537 evals 2536.1 graphs 1.0
+ours ef 100 n3 recall 0.9948 p50 2.580 (2.541, 2.623) p99 3.564 (3.503, 3.62) qps 3120 evals 3002.8 graphs 1.0
+ours ef 150 n3 recall 0.9973 p50 3.279 (3.257, 3.31) p99 4.432 (4.426, 4.474) qps 2459 evals 4090.6 graphs 1.0
+ours ef 200 n3 recall 0.9983 p50 3.944 (3.936, 4.04) p99 5.444 (5.356, 5.506) qps 2034 evals 5096.5 graphs 1.0
+-- equal recall, m0's points against ours interpolated on recall
+m0 ef  10 recall 0.7769: outside ours' curve (ours' lowest: ef 10 recall 0.8301 p50 1.190 p99 1.894)
+m0 ef  15 recall 0.8485: m0 p50 1.186 p99 1.913 qps 6656 | ours (ef 10-15) p50 1.204 p99 1.952 qps 6489 evals 710 | ratio p50 1.02 p99 1.02 qps 0.97
+m0 ef  20 recall 0.8903: m0 p50 1.208 p99 1.989 qps 6475 | ours (ef 10-15) p50 1.236 p99 2.084 qps 6292 evals 817 | ratio p50 1.02 p99 1.05 qps 0.97
+m0 ef  30 recall 0.9365: m0 p50 1.288 p99 2.064 qps 6022 | ours (ef 20-30) p50 1.387 p99 2.213 qps 5659 evals 1077 | ratio p50 1.08 p99 1.07 qps 0.94
+m0 ef  40 recall 0.9594: m0 p50 1.383 p99 2.242 qps 5625 | ours (ef 30-40) p50 1.512 p99 2.405 qps 5203 evals 1291 | ratio p50 1.09 p99 1.07 qps 0.92
+m0 ef  50 recall 0.9720: m0 p50 1.477 p99 2.380 qps 5198 | ours (ef 30-40) p50 1.621 p99 2.558 qps 4877 evals 1512 | ratio p50 1.10 p99 1.07 qps 0.94
+m0 ef  60 recall 0.9790: m0 p50 1.585 p99 2.520 qps 4907 | ours (ef 40-50) p50 1.741 p99 2.722 qps 4537 evals 1723 | ratio p50 1.10 p99 1.08 qps 0.92
+m0 ef  80 recall 0.9876: m0 p50 1.799 p99 2.828 qps 4343 | ours (ef 60-80) p50 1.997 p99 2.954 qps 4005 evals 2140 | ratio p50 1.11 p99 1.04 qps 0.92
+m0 ef 100 recall 0.9921: m0 p50 2.024 p99 3.030 qps 3900 | ours (ef 60-80) p50 2.257 p99 3.202 qps 3547 evals 2527 | ratio p50 1.12 p99 1.06 qps 0.91
+m0 ef 150 recall 0.9966: m0 p50 2.577 p99 3.626 qps 3088 | ours (ef 100-150) p50 3.083 p99 4.189 qps 2644 evals 3786 | ratio p50 1.20 p99 1.16 qps 0.86
+m0 ef 200 recall 0.9981: m0 p50 3.141 p99 4.290 qps 2520 | ours (ef 150-200) p50 3.811 p99 5.242 qps 2119 evals 4895 | ratio p50 1.21 p99 1.22 qps 0.84
+-- equal recall, m4's points against ours interpolated on recall
+m4 ef  10 recall 0.7782: outside ours' curve (ours' lowest: ef 10 recall 0.8301 p50 1.190 p99 1.894)
+m4 ef  15 recall 0.8476: m4 p50 1.154 p99 1.864 qps 6795 | ours (ef 10-15) p50 1.203 p99 1.949 qps 6493 evals 708 | ratio p50 1.04 p99 1.05 qps 0.96
+m4 ef  20 recall 0.8898: m4 p50 1.189 p99 1.973 qps 6552 | ours (ef 10-15) p50 1.236 p99 2.082 qps 6294 evals 816 | ratio p50 1.04 p99 1.06 qps 0.96
+m4 ef  30 recall 0.9359: m4 p50 1.273 p99 2.111 qps 6086 | ours (ef 20-30) p50 1.384 p99 2.208 qps 5670 evals 1072 | ratio p50 1.09 p99 1.05 qps 0.93
+m4 ef  40 recall 0.9590: m4 p50 1.360 p99 2.403 qps 5693 | ours (ef 30-40) p50 1.508 p99 2.400 qps 5213 evals 1284 | ratio p50 1.11 p99 1.00 qps 0.92
+m4 ef  50 recall 0.9721: m4 p50 1.450 p99 2.311 qps 5309 | ours (ef 30-40) p50 1.622 p99 2.559 qps 4874 evals 1514 | ratio p50 1.12 p99 1.11 qps 0.92
+m4 ef  60 recall 0.9796: m4 p50 1.558 p99 2.546 qps 5007 | ours (ef 40-50) p50 1.752 p99 2.736 qps 4507 evals 1742 | ratio p50 1.12 p99 1.07 qps 0.90
+m4 ef  80 recall 0.9880: m4 p50 1.844 p99 3.094 qps 4211 | ours (ef 60-80) p50 2.021 p99 2.976 qps 3964 evals 2174 | ratio p50 1.10 p99 0.96 qps 0.94
+m4 ef 100 recall 0.9925: m4 p50 2.019 p99 3.020 qps 3896 | ours (ef 80-100) p50 2.300 p99 3.249 qps 3489 evals 2590 | ratio p50 1.14 p99 1.08 qps 0.90
+m4 ef 150 recall 0.9967: m4 p50 2.611 p99 3.696 qps 3049 | ours (ef 100-150) p50 3.111 p99 4.224 qps 2618 evals 3830 | ratio p50 1.19 p99 1.14 qps 0.86
+m4 ef 200 recall 0.9982: m4 p50 3.146 p99 4.287 qps 2526 | ours (ef 150-200) p50 3.878 p99 5.343 qps 2076 evals 4996 | ratio p50 1.23 p99 1.25 qps 0.82
+
+## reads graph=ing ing clients=1 (median of rounds; p50/p99 range over rounds)
+m0   ef  10 n1 recall 0.7769 p50 0.772 (0.772, 0.772) p99 1.005 (1.005, 1.005) qps 1264 evals None graphs None
+m0   ef  15 n1 recall 0.8485 p50 0.848 (0.848, 0.848) p99 1.099 (1.099, 1.099) qps 1149 evals None graphs None
+m0   ef  20 n1 recall 0.8903 p50 0.899 (0.899, 0.899) p99 1.191 (1.191, 1.191) qps 1089 evals None graphs None
+m0   ef  30 n1 recall 0.9365 p50 1.055 (1.055, 1.055) p99 1.562 (1.562, 1.562) qps 931 evals None graphs None
+m0   ef  40 n1 recall 0.9594 p50 1.181 (1.181, 1.181) p99 1.620 (1.62, 1.62) qps 837 evals None graphs None
+m0   ef  50 n1 recall 0.9720 p50 1.287 (1.287, 1.287) p99 1.707 (1.707, 1.707) qps 769 evals None graphs None
+m0   ef  60 n1 recall 0.9790 p50 1.411 (1.411, 1.411) p99 2.502 (2.502, 2.502) qps 704 evals None graphs None
+m0   ef  80 n1 recall 0.9876 p50 1.702 (1.702, 1.702) p99 2.805 (2.805, 2.805) qps 586 evals None graphs None
+m0   ef 100 n1 recall 0.9921 p50 1.946 (1.946, 1.946) p99 2.901 (2.901, 2.901) qps 515 evals None graphs None
+m0   ef 150 n1 recall 0.9966 p50 2.532 (2.532, 2.532) p99 3.149 (3.149, 3.149) qps 398 evals None graphs None
+m0   ef 200 n1 recall 0.9981 p50 3.098 (3.098, 3.098) p99 4.154 (4.154, 4.154) qps 327 evals None graphs None
+ours ef  10 n1 recall 0.8227 p50 0.909 (0.909, 0.909) p99 1.271 (1.271, 1.271) qps 1077 evals 700.3 graphs 1.0
+ours ef  15 n1 recall 0.8853 p50 1.062 (1.062, 1.062) p99 1.570 (1.57, 1.57) qps 924 evals 868.4 graphs 1.0
+ours ef  20 n1 recall 0.9191 p50 1.213 (1.213, 1.213) p99 2.146 (2.146, 2.146) qps 811 evals 1029.7 graphs 1.0
+ours ef  30 n1 recall 0.9548 p50 1.414 (1.414, 1.414) p99 2.568 (2.568, 2.568) qps 704 evals 1344.9 graphs 1.0
+ours ef  40 n1 recall 0.9709 p50 1.575 (1.575, 1.575) p99 2.683 (2.683, 2.683) qps 635 evals 1649.1 graphs 1.0
+ours ef  50 n1 recall 0.9806 p50 1.775 (1.775, 1.775) p99 2.784 (2.784, 2.784) qps 566 evals 1944.1 graphs 1.0
+ours ef  60 n1 recall 0.9860 p50 1.915 (1.915, 1.915) p99 2.788 (2.788, 2.788) qps 526 evals 2231.1 graphs 1.0
+ours ef  80 n1 recall 0.9919 p50 2.289 (2.289, 2.289) p99 3.014 (3.014, 3.014) qps 443 evals 2782.5 graphs 1.0
+ours ef 100 n1 recall 0.9947 p50 2.621 (2.621, 2.621) p99 3.566 (3.566, 3.566) qps 388 evals 3308.8 graphs 1.0
+ours ef 150 n1 recall 0.9975 p50 3.383 (3.383, 3.383) p99 4.486 (4.486, 4.486) qps 300 evals 4540.4 graphs 1.0
+ours ef 200 n1 recall 0.9984 p50 4.201 (4.201, 4.201) p99 5.552 (5.552, 5.552) qps 242 evals 5685.0 graphs 1.0
+-- equal recall, m0's points against ours interpolated on recall
+m0 ef  10 recall 0.7769: outside ours' curve (ours' lowest: ef 10 recall 0.8227 p50 0.909 p99 1.271)
+m0 ef  15 recall 0.8485: m0 p50 0.848 p99 1.099 qps 1149 | ours (ef 10-15) p50 0.972 p99 1.394 qps 1014 evals 770 | ratio p50 1.15 p99 1.27 qps 0.88
+m0 ef  20 recall 0.8903: m0 p50 0.899 p99 1.191 qps 1089 | ours (ef 15-20) p50 1.084 p99 1.655 qps 907 evals 892 | ratio p50 1.21 p99 1.39 qps 0.83
+m0 ef  30 recall 0.9365: m0 p50 1.055 p99 1.562 qps 931 | ours (ef 20-30) p50 1.311 p99 2.352 qps 759 evals 1183 | ratio p50 1.24 p99 1.51 qps 0.82
+m0 ef  40 recall 0.9594: m0 p50 1.181 p99 1.620 qps 837 | ours (ef 30-40) p50 1.460 p99 2.601 qps 684 evals 1432 | ratio p50 1.24 p99 1.61 qps 0.82
+m0 ef  50 recall 0.9720: m0 p50 1.287 p99 1.707 qps 769 | ours (ef 40-50) p50 1.598 p99 2.694 qps 627 evals 1683 | ratio p50 1.24 p99 1.58 qps 0.82
+m0 ef  60 recall 0.9790: m0 p50 1.411 p99 2.502 qps 704 | ours (ef 40-50) p50 1.742 p99 2.767 qps 577 evals 1895 | ratio p50 1.23 p99 1.11 qps 0.82
+m0 ef  80 recall 0.9876: m0 p50 1.702 p99 2.805 qps 586 | ours (ef 60-80) p50 2.016 p99 2.849 qps 503 evals 2381 | ratio p50 1.18 p99 1.02 qps 0.86
+m0 ef 100 recall 0.9921: m0 p50 1.946 p99 2.901 qps 515 | ours (ef 80-100) p50 2.313 p99 3.053 qps 439 evals 2820 | ratio p50 1.19 p99 1.05 qps 0.85
+m0 ef 150 recall 0.9966: m0 p50 2.532 p99 3.149 qps 398 | ours (ef 100-150) p50 3.138 p99 4.190 qps 328 evals 4145 | ratio p50 1.24 p99 1.33 qps 0.82
+m0 ef 200 recall 0.9981: m0 p50 3.098 p99 4.154 qps 327 | ours (ef 150-200) p50 3.928 p99 5.197 qps 261 evals 5303 | ratio p50 1.27 p99 1.25 qps 0.80
+
+## reads graph=ing ing clients=8 (median of rounds; p50/p99 range over rounds)
+m0   ef  10 n1 recall 0.7769 p50 1.138 (1.138, 1.138) p99 1.922 (1.922, 1.922) qps 6895 evals None graphs None
+m0   ef  15 n1 recall 0.8485 p50 1.187 (1.187, 1.187) p99 1.968 (1.968, 1.968) qps 6615 evals None graphs None
+m0   ef  20 n1 recall 0.8903 p50 1.216 (1.216, 1.216) p99 2.132 (2.132, 2.132) qps 6401 evals None graphs None
+m0   ef  30 n1 recall 0.9365 p50 1.298 (1.298, 1.298) p99 2.203 (2.203, 2.203) qps 5967 evals None graphs None
+m0   ef  40 n1 recall 0.9594 p50 1.399 (1.399, 1.399) p99 2.357 (2.357, 2.357) qps 5540 evals None graphs None
+m0   ef  50 n1 recall 0.9720 p50 1.500 (1.5, 1.5) p99 2.370 (2.37, 2.37) qps 5119 evals None graphs None
+m0   ef  60 n1 recall 0.9790 p50 1.611 (1.611, 1.611) p99 2.494 (2.494, 2.494) qps 4846 evals None graphs None
+m0   ef  80 n1 recall 0.9876 p50 1.831 (1.831, 1.831) p99 2.943 (2.943, 2.943) qps 4278 evals None graphs None
+m0   ef 100 n1 recall 0.9921 p50 2.095 (2.095, 2.095) p99 3.064 (3.064, 3.064) qps 3764 evals None graphs None
+m0   ef 150 n1 recall 0.9966 p50 2.632 (2.632, 2.632) p99 3.668 (3.668, 3.668) qps 3026 evals None graphs None
+m0   ef 200 n1 recall 0.9981 p50 3.197 (3.197, 3.197) p99 4.255 (4.255, 4.255) qps 2483 evals None graphs None
+ours ef  10 n1 recall 0.8227 p50 1.197 (1.197, 1.197) p99 1.862 (1.862, 1.862) qps 6516 evals 700.3 graphs 1.0
+ours ef  15 n1 recall 0.8853 p50 1.249 (1.249, 1.249) p99 2.125 (2.125, 2.125) qps 6237 evals 868.4 graphs 1.0
+ours ef  20 n1 recall 0.9191 p50 1.356 (1.356, 1.356) p99 2.228 (2.228, 2.228) qps 5728 evals 1029.7 graphs 1.0
+ours ef  30 n1 recall 0.9548 p50 1.533 (1.533, 1.533) p99 2.546 (2.546, 2.546) qps 5089 evals 1344.9 graphs 1.0
+ours ef  40 n1 recall 0.9709 p50 1.697 (1.697, 1.697) p99 2.626 (2.626, 2.626) qps 4643 evals 1649.1 graphs 1.0
+ours ef  50 n1 recall 0.9806 p50 1.841 (1.841, 1.841) p99 2.630 (2.63, 2.63) qps 4280 evals 1944.1 graphs 1.0
+ours ef  60 n1 recall 0.9860 p50 2.056 (2.056, 2.056) p99 3.185 (3.185, 3.185) qps 3846 evals 2231.1 graphs 1.0
+ours ef  80 n1 recall 0.9919 p50 2.402 (2.402, 2.402) p99 3.520 (3.52, 3.52) qps 3335 evals 2782.5 graphs 1.0
+ours ef 100 n1 recall 0.9947 p50 2.743 (2.743, 2.743) p99 3.775 (3.775, 3.775) qps 2933 evals 3308.8 graphs 1.0
+ours ef 150 n1 recall 0.9975 p50 3.547 (3.547, 3.547) p99 4.783 (4.783, 4.783) qps 2274 evals 4540.4 graphs 1.0
+ours ef 200 n1 recall 0.9984 p50 4.348 (4.348, 4.348) p99 5.930 (5.93, 5.93) qps 1845 evals 5685.0 graphs 1.0
+-- equal recall, m0's points against ours interpolated on recall
+m0 ef  10 recall 0.7769: outside ours' curve (ours' lowest: ef 10 recall 0.8227 p50 1.197 p99 1.862)
+m0 ef  15 recall 0.8485: m0 p50 1.187 p99 1.968 qps 6615 | ours (ef 10-15) p50 1.218 p99 1.970 qps 6401 evals 770 | ratio p50 1.03 p99 1.00 qps 0.97
+m0 ef  20 recall 0.8903: m0 p50 1.216 p99 2.132 qps 6401 | ours (ef 15-20) p50 1.265 p99 2.140 qps 6162 evals 892 | ratio p50 1.04 p99 1.00 qps 0.96
+m0 ef  30 recall 0.9365: m0 p50 1.298 p99 2.203 qps 5967 | ours (ef 20-30) p50 1.442 p99 2.383 qps 5417 evals 1183 | ratio p50 1.11 p99 1.08 qps 0.91
+m0 ef  40 recall 0.9594: m0 p50 1.399 p99 2.357 qps 5540 | ours (ef 30-40) p50 1.580 p99 2.569 qps 4962 evals 1432 | ratio p50 1.13 p99 1.09 qps 0.90
+m0 ef  50 recall 0.9720: m0 p50 1.500 p99 2.370 qps 5119 | ours (ef 40-50) p50 1.713 p99 2.626 qps 4602 evals 1683 | ratio p50 1.14 p99 1.11 qps 0.90
+m0 ef  60 recall 0.9790: m0 p50 1.611 p99 2.494 qps 4846 | ours (ef 40-50) p50 1.817 p99 2.629 qps 4340 evals 1895 | ratio p50 1.13 p99 1.05 qps 0.90
+m0 ef  80 recall 0.9876: m0 p50 1.831 p99 2.943 qps 4278 | ours (ef 60-80) p50 2.150 p99 3.276 qps 3707 evals 2381 | ratio p50 1.17 p99 1.11 qps 0.87
+m0 ef 100 recall 0.9921: m0 p50 2.095 p99 3.064 qps 3764 | ours (ef 80-100) p50 2.426 p99 3.538 qps 3306 evals 2820 | ratio p50 1.16 p99 1.15 qps 0.88
+m0 ef 150 recall 0.9966: m0 p50 2.632 p99 3.668 qps 3026 | ours (ef 100-150) p50 3.289 p99 4.459 qps 2486 evals 4145 | ratio p50 1.25 p99 1.22 qps 0.82
+m0 ef 200 recall 0.9981: m0 p50 3.197 p99 4.255 qps 2483 | ours (ef 150-200) p50 4.081 p99 5.548 qps 1988 evals 5303 | ratio p50 1.28 p99 1.30 qps 0.80
+
+## ingest
+{'srv': 'm0', 't': '15:32:08', 'phase': 'ingest', 'done': 1000000, 'secs': 1168.2, 'rate': 856, 'batches': 1000, 'p50_ms': 1105.6, 'p99_ms': 1377.4, 'max_ms': 1431.2, 'rss_before': 2375376896, 'rss_peak_sampled': 5179977728, 'hwm': 5188898816, 'count': 1000000}
+{'srv': 'm0', 't': '15:32:46', 'phase': 'mem', 'tag': 'ingested', 'rss': 4570124288, 'rss_mib': 4358.4, 'waited_s': 38, 'settled': True, 'VmHWM': 5188898816}
+{'srv': 'ours', 't': '14:59:09', 'phase': 'vmerge', 'before': [1, 2, 50], 'after': [4, 2, 50]}
+{'srv': 'ours', 't': '14:59:11', 'phase': 'vmerge', 'before': [4, 2, 50], 'after': [4, 2, 50]}
+{'srv': 'ours', 't': '14:59:57', 'phase': 'vmerge', 'before': [4, 2, 50], 'after': [4, 2, 50]}
+{'srv': 'ours', 't': '15:07:34', 'phase': 'ingest', 'done': 1000000, 'secs': 425.5, 'rate': 2350, 'batches': 1000, 'p50_ms': 325.6, 'p99_ms': 416.1, 'max_ms': 435.7, 'rss_before': 1497071616, 'rss_peak_sampled': 3601551360, 'hwm': 3637968896, 'count': 1000000, 'merges_started': 74, 'merges_published': 74, 'merges_discarded': 0, 'freezes': 200, 'm_inserted': 1000000, 'folded_secs': 446.0, 'graphs_after': 1, 'merge_wall_s': [0.49, 0.88, 1.03, 1.25, 1.33, 1.33, 1.86, 2.03, 2.06, 2.19, 2.21, 2.44, 2.57, 2.62, 2.73, 2.84, 3.07, 3.35, 3.22, 3.23, 3.38, 3.08, 3.4, 3.39, 3.5, 3.46, 3.76, 3.83, 3.74, 3.63, 3.72, 3.82, 3.85, 3.88, 3.97, 4.03, 4.17, 3.96, 4.2, 4.72, 4.23, 3.94, 3.89, 4.73, 3.38, 4.53, 4.62, 3.89, 4.89, 4.63, 4.76, 4.95, 6.98, 6.21, 6.41, 6.31, 6.93, 6.58, 6.82, 6.99, 6.93, 6.47, 7.17, 7.98, 9.82, 12.08, 12.45, 11.36, 12.74, 13.76, 15.6, 16.47, 19.33, 11.72]}
+{'srv': 'ours', 't': '15:08:12', 'phase': 'mem', 'tag': 'ingested', 'rss': 2490982400, 'rss_mib': 2375.6, 'waited_s': 38, 'settled': True, 'VmHWM': 3637968896}

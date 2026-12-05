@@ -1,0 +1,33 @@
+{"srv": "ours", "t": "14:59:11", "phase": "vmerge", "before": [4, 2, 50], "after": [4, 2, 50]}
+Traceback (most recent call last):
+  File "/home/lab/b0/b0.py", line 413, in <module>
+    {"prep": lambda: cmd_prep(),
+  File "/home/lab/b0/b0.py", line 421, in <lambda>
+    "ingest": lambda: cmd_ingest(a[1], float(a[2])),
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/lab/b0/b0.py", line 351, in cmd_ingest
+    q(c, GI, "CREATE VECTOR INDEX FOR (n:V) ON (n.e) OPTIONS {dimension: 128, "
+  File "/home/lab/b0/b0.py", line 95, in q
+    return c.execute_command("GRAPH.RO_QUERY" if ro else "GRAPH.QUERY", g, s)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/lab/venv/lib/python3.11/site-packages/redis/client.py", line 718, in execute_command
+    return self._execute_command(*args, **options)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/lab/venv/lib/python3.11/site-packages/redis/client.py", line 738, in _execute_command
+    result = conn.retry.call_with_retry(
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/lab/venv/lib/python3.11/site-packages/redis/retry.py", line 120, in call_with_retry
+    return do()
+           ^^^^
+  File "/home/lab/venv/lib/python3.11/site-packages/redis/client.py", line 739, in <lambda>
+    lambda: self._send_command_parse_response(
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/lab/venv/lib/python3.11/site-packages/redis/client.py", line 684, in _send_command_parse_response
+    return self.parse_response(conn, command_name, **options)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/lab/venv/lib/python3.11/site-packages/redis/client.py", line 782, in parse_response
+    response = connection.read_response()
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/lab/venv/lib/python3.11/site-packages/redis/connection.py", line 1367, in read_response
+    raise response
+redis.exceptions.ResponseError: Attribute 'e' is already indexed
