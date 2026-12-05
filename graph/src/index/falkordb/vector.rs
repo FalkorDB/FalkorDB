@@ -396,6 +396,9 @@ pub fn delstep_code(s: &str) -> u32 {
         if rest.contains('u') {
             f |= 0x200;
         }
+        if rest.contains('f') {
+            f |= 0x400;
+        }
         return (u32::from(arm) << 16) | f | c;
     }
     let p: u32 = s.get(1..).and_then(|x| x.parse().ok()).unwrap_or(0);
@@ -2550,6 +2553,7 @@ fn delstep_c_batched(
     affected: &[u32],
     c: usize,
     prune_at: usize,
+    per_d: bool,
 ) -> (Vec<(Vec<u32>, Vec<u32>)>, Vec<bool>) {
     let n = affected.len();
     // Per affected p: the guard's candidate ids (as A), and its row: (id, distance) over the live
@@ -2581,8 +2585,11 @@ fn delstep_c_batched(
         cand.sort_unstable();
         cand.dedup();
         pool.clear();
-        if let Some(pv) = main.vec_of(store, p) {
-            main.pool_batch(store, pv, &cand, &mut pool);
+        // SPIKE T1b `f`: no rows; each dead d's matrix is scored row by row below (as T1).
+        if !per_d {
+            if let Some(pv) = main.vec_of(store, p) {
+                main.pool_batch(store, pv, &cand, &mut pool);
+            }
         }
         rows.push(pool.iter().map(|&(dv, w)| (w, dv)).collect());
     }
@@ -2614,7 +2621,25 @@ fn delstep_c_batched(
         // mat[a * no + j] = distance(inl[a], outs[j]) from inl[a]'s row; MAX where the same node
         // or no distance (p has no vector).
         mat.clear();
-        for &i in &inl {
+        if per_d {
+            for &i in &inl {
+                let p = affected[i];
+                let base = mat.len();
+                mat.resize(base + no, f32::MAX);
+                if let Some(pv) = main.vec_of(store, p) {
+                    pool.clear();
+                    main.pool_batch(store, pv, &outs, &mut pool);
+                    // `outs` all have vectors, so the row is in `outs` order.
+                    for (j, &(dv, w)) in pool.iter().enumerate() {
+                        debug_assert_eq!(w, outs[j]);
+                        if w != p {
+                            mat[base + j] = dv;
+                        }
+                    }
+                }
+            }
+        }
+        for &i in if per_d { &[][..] } else { &inl[..] } {
             let p = affected[i];
             let row = &rows[i];
             for &w in &outs {
@@ -2826,7 +2851,7 @@ pub fn merge(
             let (out, pr) = if param & 0x200 != 0 {
                 delstep_c(main, store, &del, &affected, c)
             } else {
-                delstep_c_batched(main, store, &del, &affected, c, prune_at)
+                delstep_c_batched(main, store, &del, &affected, c, prune_at, param & 0x400 != 0)
             };
             (out, thread_cpu_ns() - c0, true, pr)
         }
@@ -4544,6 +4569,19 @@ mod tests {
         if phase == "bar0" {
             // The as-built main over all n: the cycles' live vectors are these n, under new ids.
             let truth = truth10(&store, &ids, &qs, 8);
+            if let Ok(efs) = std::env::var("T1_BAR_EFS") {
+                // SPIKE T1b: the as-built main's curve at more points (equal-cost comparison).
+                let row: Vec<String> = efs
+                    .split(',')
+                    .filter_map(|x| x.parse::<usize>().ok())
+                    .map(|ef| {
+                        let (r, e) = recall_ev(&s, &store, &qs, &truth, ef);
+                        format!("[{ef},{r:.4},{e}]")
+                    })
+                    .collect();
+                println!("{{\"what\":\"bar0_curve\",\"live\":{n},\"curve\":[{}]}}", row.join(","));
+                return;
+            }
             let (r10, e10) = recall_ev(&s, &store, &qs, &truth, 10);
             let (r50, e50) = recall_ev(&s, &store, &qs, &truth, 50);
             let (r100, e100) = recall_ev(&s, &store, &qs, &truth, 100);
