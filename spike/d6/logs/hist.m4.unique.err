@@ -1,0 +1,120 @@
+D4 MSTEP merge=29 step=delete node=82 live=153 class=d indeg=1 ghost_in=0 list=[171,119,62,202,23,120,50,74] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 PREV merge=29 node=82 class=d lost_in_read_main=false in_links_in_read_main: 23(re-pruned_away;old=[183,77,12,82,220,190,123,230];new=[183,110,220,190,123,230]) 62(re-pruned_away;old=[182,82,26,22,34,200,231,154];new=[182,26,34,200,2,231]) 74(kept) 119(re-pruned_away;old=[82,180,154,10,42,19,39];new=[232,190,10]) 171(re-pruned_away;old=[100,82,69,80,185,5,102];new=[100,69,185,5,102,83,170])
+D4 MSTEP merge=29 step=insert node=82 live=176 class=d indeg=1 ghost_in=0 list=[171,119,62,202,23,120,50,74] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 MSTEP merge=29 step=rescue node=82 live=176 class=d indeg=1 ghost_in=0 list=[171,119,62,202,23,120,50,74] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 MSTEP merge=29 step=walk node=82 live=176 class=d indeg=1 ghost_in=0 list=[171,119,62,202,23,120,50,74] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 LOST node=136 ver=1806 check=1352 ev=publish(m29) graph=main class=c indeg=1 ghost_in=0 list=[7,160,83,94] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 FOUND node=136 ver=1876 check=1398 ev=publish(m30) lost_ver=1806 lost_check=1352 lost_ev=publish(m29) last_graph=main last_class=c versions=70
+D4 LOST node=244 ver=2673 check=1938 ev=apply(rm=[170],add=[],froze=false) graph=main class=c indeg=1 ghost_in=0 list=[2,194,219,48,215,97,19,6] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 FOUND node=244 ver=2711 check=1958 ev=publish(m43) lost_ver=2673 lost_check=1938 lost_ev=apply(rm=[170],add=[],froze=false) last_graph=main last_class=c versions=38
+D4 LOST node=244 ver=2712 check=1959 ev=apply(rm=[135],add=[],froze=false) graph=main class=c indeg=1 ghost_in=0 list=[2,194,219,48,215,97,19,6] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 FOUND node=244 ver=2712 check=1960 ev=rebase lost_ver=2712 lost_check=1959 lost_ev=apply(rm=[135],add=[],froze=false) last_graph=main last_class=c versions=0
+D4 MSTEP merge=46 step=insert node=244 live=157 class=a indeg=0 ghost_in=0 list=[138,19,242,181,161,10,222,27] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 MSTEP merge=67 step=delete node=16 live=141 class=b indeg=1 ghost_in=0 list=[38,63,34,124] copies_live=[] missed_q=[0, 1, 2, 3] group_n=3 group_same_vec=false group={16:[38,63,34,124] 38:[16,8,137,103,231,3,222,166,98] 124:[178,34,76,225,189,38,201,226,137]}
+D4 MSTEP merge=67 step=delete node=38 live=141 class=b indeg=2 ghost_in=0 list=[16,8,137,103,231,3,222,166,98] copies_live=[] missed_q=[0, 1, 2, 3] group_n=3 group_same_vec=false group={16:[38,63,34,124] 38:[16,8,137,103,231,3,222,166,98] 124:[178,34,76,225,189,38,201,226,137]}
+D4 MSTEP merge=67 step=delete node=124 live=141 class=b indeg=1 ghost_in=0 list=[178,34,76,225,189,38,201,226,137] copies_live=[] missed_q=[0, 1, 2, 3] group_n=3 group_same_vec=false group={16:[38,63,34,124] 38:[16,8,137,103,231,3,222,166,98] 124:[178,34,76,225,189,38,201,226,137]}
+D4 PREV merge=67 node=16 class=b lost_in_read_main=false in_links_in_read_main: 29(re-pruned_away;old=[16,137,43,218,187,225,26,186];new=[137,86,187,225,195,4,26,218]) 38(kept) 86(re-pruned_away;old=[83,191,193,16,0,218,8,43,25];new=[83,191,193,218,8,29,25,143]) 184(re-pruned_away;old=[79,204,16,34,153,167,166,142];new=[79,149,204,34,166,187,170,193]) 186(deleted;its_in=[16,29,34,77,130,225]) 233(deleted;its_in=[16,38+x,63,113,166,170,195])
+D4 PREV merge=67 node=38 class=b lost_in_read_main=false in_links_in_read_main: 16(kept) 124(kept)
+D4 PREV merge=67 node=124 class=b lost_in_read_main=false in_links_in_read_main: 16(kept)
+D4 MSTEP merge=67 step=insert node=16 live=174 class=b indeg=1 ghost_in=0 list=[38,63,34,124] copies_live=[] missed_q=[0, 1, 2, 3] group_n=3 group_same_vec=false group={16:[38,63,34,124] 38:[16,8,137,103,231,3,222,166,98] 124:[178,34,76,225,189,38,201,226,137]}
+D4 MSTEP merge=67 step=insert node=38 live=174 class=b indeg=2 ghost_in=0 list=[16,8,137,103,231,3,222,166,98] copies_live=[] missed_q=[0, 1, 2, 3] group_n=3 group_same_vec=false group={16:[38,63,34,124] 38:[16,8,137,103,231,3,222,166,98] 124:[178,34,76,225,189,38,201,226,137]}
+D4 MSTEP merge=67 step=insert node=124 live=174 class=b indeg=1 ghost_in=0 list=[178,34,76,225,189,38,201,226,137] copies_live=[] missed_q=[0, 1, 2, 3] group_n=3 group_same_vec=false group={16:[38,63,34,124] 38:[16,8,137,103,231,3,222,166,98] 124:[178,34,76,225,189,38,201,226,137]}
+D4 MSTEP merge=67 step=rescue node=16 live=174 class=b indeg=1 ghost_in=0 list=[38,63,34,124] copies_live=[] missed_q=[0, 1, 2, 3] group_n=3 group_same_vec=false group={16:[38,63,34,124] 38:[16,8,137,103,231,3,222,166,98] 124:[178,34,76,225,189,38,201,226,137]}
+D4 MSTEP merge=67 step=rescue node=38 live=174 class=b indeg=2 ghost_in=0 list=[16,8,137,103,231,3,222,166,98] copies_live=[] missed_q=[0, 1, 2, 3] group_n=3 group_same_vec=false group={16:[38,63,34,124] 38:[16,8,137,103,231,3,222,166,98] 124:[178,34,76,225,189,38,201,226,137]}
+D4 MSTEP merge=67 step=rescue node=124 live=174 class=b indeg=1 ghost_in=0 list=[178,34,76,225,189,38,201,226,137] copies_live=[] missed_q=[0, 1, 2, 3] group_n=3 group_same_vec=false group={16:[38,63,34,124] 38:[16,8,137,103,231,3,222,166,98] 124:[178,34,76,225,189,38,201,226,137]}
+D4 MSTEP merge=68 step=delete node=38 live=151 class=b indeg=1 ghost_in=0 list=[8,3,124] copies_live=[] missed_q=[0, 1, 2, 3] group_n=2 group_same_vec=false group={38:[8,3,124] 124:[178,34,38,225]}
+D4 MSTEP merge=68 step=delete node=124 live=151 class=b indeg=1 ghost_in=0 list=[178,34,38,225] copies_live=[] missed_q=[0, 1, 2, 3] group_n=2 group_same_vec=false group={38:[8,3,124] 124:[178,34,38,225]}
+D4 PREV merge=68 node=38 class=b lost_in_read_main=false in_links_in_read_main: 16(deleted;its_in=[38,177]) 124(kept)
+D4 PREV merge=68 node=124 class=b lost_in_read_main=false in_links_in_read_main: 16(deleted;its_in=[38+x,177])
+D4 MSTEP merge=68 step=insert node=38 live=173 class=b indeg=1 ghost_in=0 list=[8,3,124] copies_live=[] missed_q=[0, 1, 2, 3] group_n=2 group_same_vec=false group={38:[8,3,124] 124:[178,34,38,225]}
+D4 MSTEP merge=68 step=insert node=124 live=173 class=b indeg=1 ghost_in=0 list=[178,34,38,225] copies_live=[] missed_q=[0, 1, 2, 3] group_n=2 group_same_vec=false group={38:[8,3,124] 124:[178,34,38,225]}
+D4 MSTEP merge=68 step=rescue node=38 live=173 class=b indeg=1 ghost_in=0 list=[8,3,124] copies_live=[] missed_q=[0, 1, 2, 3] group_n=2 group_same_vec=false group={38:[8,3,124] 124:[178,34,38,225]}
+D4 MSTEP merge=68 step=rescue node=124 live=173 class=b indeg=1 ghost_in=0 list=[178,34,38,225] copies_live=[] missed_q=[0, 1, 2, 3] group_n=2 group_same_vec=false group={38:[8,3,124] 124:[178,34,38,225]}
+D4 MSTEP merge=69 step=insert node=190 live=176 class=d indeg=1 ghost_in=0 list=[215,121,25,248,54,186,177,9] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 MSTEP merge=69 step=rescue node=190 live=176 class=d indeg=1 ghost_in=0 list=[215,121,25,248,54,186,177,9] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 MSTEP merge=69 step=walk node=190 live=176 class=d indeg=1 ghost_in=0 list=[215,121,25,248,54,186,177,9] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 MSTEP merge=113 step=delete node=106 live=130 class=b indeg=1 ghost_in=0 list=[208,160,140,109,146,206,3,218,181] copies_live=[] missed_q=[0, 1, 2, 3] group_n=2 group_same_vec=false group={106:[208,160,140,109,146,206,3,218,181] 109:[106,147,140,88,44,43,179,13,208]}
+D4 PREV merge=113 node=106 class=b lost_in_read_main=true in_links_in_read_main: 109(kept)
+D4 MSTEP merge=113 step=insert node=106 live=166 class=b indeg=1 ghost_in=0 list=[208,160,140,109,146,206,3,218,181] copies_live=[] missed_q=[0, 1, 2, 3] group_n=2 group_same_vec=false group={106:[208,160,140,109,146,206,3,218,181] 109:[106,147,140,88,44,43,179,13,208]}
+D4 MSTEP merge=113 step=rescue node=106 live=166 class=b indeg=1 ghost_in=0 list=[208,160,140,109,146,206,3,218,181] copies_live=[] missed_q=[0, 1, 2, 3] group_n=2 group_same_vec=false group={106:[208,160,140,109,146,206,3,218,181] 109:[106,147,140,88,44,43,179,13,208]}
+D4 MSTEP merge=123 step=insert node=204 live=164 class=d indeg=1 ghost_in=0 list=[132] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 MSTEP merge=123 step=rescue node=204 live=164 class=d indeg=1 ghost_in=0 list=[132] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 MSTEP merge=123 step=walk node=204 live=164 class=d indeg=1 ghost_in=0 list=[132] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 MSTEP merge=150 step=insert node=38 live=176 class=b indeg=1 ghost_in=0 list=[132,113,214,12,8,87,231,131,222] copies_live=[] missed_q=[0, 1, 2, 3] group_n=2 group_same_vec=false group={38:[132,113,214,12,8,87,231,131,222] 113:[105,38,35,115,241,243,136,192,225]}
+D4 MSTEP merge=150 step=insert node=113 live=176 class=b indeg=1 ghost_in=0 list=[105,38,35,115,241,243,136,192,225] copies_live=[] missed_q=[0, 1, 2, 3] group_n=2 group_same_vec=false group={38:[132,113,214,12,8,87,231,131,222] 113:[105,38,35,115,241,243,136,192,225]}
+D4 MSTEP merge=150 step=rescue node=38 live=176 class=b indeg=1 ghost_in=0 list=[132,113,214,12,8,87,231,131,222] copies_live=[] missed_q=[0, 1, 2, 3] group_n=2 group_same_vec=false group={38:[132,113,214,12,8,87,231,131,222] 113:[105,38,35,115,241,243,136,192,225]}
+D4 MSTEP merge=150 step=rescue node=113 live=176 class=b indeg=1 ghost_in=0 list=[105,38,35,115,241,243,136,192,225] copies_live=[] missed_q=[0, 1, 2, 3] group_n=2 group_same_vec=false group={38:[132,113,214,12,8,87,231,131,222] 113:[105,38,35,115,241,243,136,192,225]}
+D4 LOST node=113 ver=9325 check=6510 ev=apply(rm=[38],add=[38],froze=false) graph=main class=c indeg=1 ghost_in=0 list=[105,38,35,115,241,243,136,192,225] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 FOUND node=113 ver=9324 check=6511 ev=publish(m151) lost_ver=9325 lost_check=6510 lost_ev=apply(rm=[38],add=[38],froze=false) last_graph=main last_class=c versions=0
+D4 LOST node=77 ver=10959 check=7615 ev=apply(rm=[121],add=[121],froze=false) graph=main class=c indeg=1 ghost_in=0 list=[32,171,131,76,71,75] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 FOUND node=77 ver=10961 check=7619 ev=publish(m176) lost_ver=10959 lost_check=7615 lost_ev=apply(rm=[121],add=[121],froze=false) last_graph=main last_class=c versions=2
+D4 LOST node=77 ver=11362 check=7878 ev=apply(rm=[182],add=[],froze=false) graph=main class=c indeg=1 ghost_in=0 list=[135,171,213,28,14,91,111,71] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 FOUND node=77 ver=11378 check=7892 ev=publish(m182) lost_ver=11362 lost_check=7878 lost_ev=apply(rm=[182],add=[],froze=false) last_graph=main last_class=c versions=16
+D4 LOST node=105 ver=15235 check=10553 ev=apply(rm=[143],add=[143],froze=false) graph=main class=c indeg=1 ghost_in=0 list=[221,132,45,0] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 FOUND node=105 ver=15247 check=10565 ev=publish(m248) lost_ver=15235 lost_check=10553 lost_ev=apply(rm=[143],add=[143],froze=false) last_graph=main last_class=c versions=12
+D4 MSTEP merge=349 step=delete node=2 live=170 class=d indeg=1 ghost_in=0 list=[0,73,46,181,196,228,249] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 PREV merge=349 node=2 class=d lost_in_read_main=true in_links_in_read_main: 73(kept)
+D4 MSTEP merge=349 step=insert node=2 live=193 class=d indeg=1 ghost_in=0 list=[0,73,46,181,196,228,249] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 MSTEP merge=349 step=rescue node=2 live=193 class=d indeg=1 ghost_in=0 list=[0,73,46,181,196,228,249] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 MSTEP merge=349 step=walk node=2 live=193 class=d indeg=1 ghost_in=0 list=[0,73,46,181,196,228,249] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 MSTEP merge=382 step=insert node=121 live=187 class=b indeg=1 ghost_in=0 list=[99,168,64,164,181,65,175,240] copies_live=[] missed_q=[0, 1, 2, 3] group_n=2 group_same_vec=false group={121:[99,168,64,164,181,65,175,240] 181:[83,72,192,121]}
+D4 MSTEP merge=382 step=insert node=181 live=187 class=b indeg=1 ghost_in=0 list=[83,72,192,121] copies_live=[] missed_q=[0, 1, 2, 3] group_n=2 group_same_vec=false group={121:[99,168,64,164,181,65,175,240] 181:[83,72,192,121]}
+D4 MSTEP merge=382 step=rescue node=121 live=187 class=b indeg=1 ghost_in=0 list=[99,168,64,164,181,65,175,240] copies_live=[] missed_q=[0, 1, 2, 3] group_n=2 group_same_vec=false group={121:[99,168,64,164,181,65,175,240] 181:[83,72,192,121]}
+D4 MSTEP merge=382 step=rescue node=181 live=187 class=b indeg=1 ghost_in=0 list=[83,72,192,121] copies_live=[] missed_q=[0, 1, 2, 3] group_n=2 group_same_vec=false group={121:[99,168,64,164,181,65,175,240] 181:[83,72,192,121]}
+D4 LOST node=93 ver=27255 check=18885 ev=publish(m460) graph=main class=c indeg=1 ghost_in=0 list=[141,130,173,37] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 MSTEP merge=461 step=delete node=93 live=161 class=a indeg=0 ghost_in=0 list=[141,173,37,214,88,208] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 PREV merge=461 node=93 class=a lost_in_read_main=false in_links_in_read_main: 247(deleted;its_in=[])
+D4 MSTEP merge=461 step=insert node=93 live=184 class=a indeg=0 ghost_in=0 list=[141,173,37,214,88,208] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 FOUND node=93 ver=27310 check=18928 ev=publish(m461) lost_ver=27255 lost_check=18885 lost_ev=publish(m460) last_graph=main last_class=c versions=55
+D4 LOST node=30 ver=34769 check=24028 ev=apply(rm=[151],add=[],froze=false) graph=f1282 class=c indeg=1 ghost_in=0 list=[156] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 LOST node=199 ver=34769 check=24028 ev=apply(rm=[151],add=[],froze=false) graph=f1282 class=c indeg=1 ghost_in=0 list=[156] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 FOUND node=199 ver=34795 check=24046 ev=apply(rm=[199],add=[199],froze=false) lost_ver=34769 lost_check=24028 lost_ev=apply(rm=[151],add=[],froze=false) last_graph=f1282 last_class=c versions=26
+D4 FOUND node=30 ver=34812 check=24057 ev=publish(m588) lost_ver=34769 lost_check=24028 lost_ev=apply(rm=[151],add=[],froze=false) last_graph=f1282 last_class=c versions=43
+D4 MSTEP merge=630 step=delete node=167 live=192 class=d indeg=1 ghost_in=0 list=[68,138,242] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 PREV merge=630 node=167 class=d lost_in_read_main=false in_links_in_read_main: 68(re-pruned_away;old=[111,146,73,52,179,19,132,167];new=[111,146,179,0,19,132,157,26]) 138(kept) 242(re-pruned_away;old=[75,52,213,57,123,174,215,167];new=[75,57,174,199,215,39,77,149])
+D4 MSTEP merge=630 step=insert node=167 live=216 class=d indeg=1 ghost_in=0 list=[68,138,242] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 MSTEP merge=630 step=rescue node=167 live=216 class=d indeg=1 ghost_in=0 list=[68,138,242] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 MSTEP merge=630 step=walk node=167 live=216 class=d indeg=1 ghost_in=0 list=[68,138,242] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 MSTEP merge=964 step=delete node=79 live=208 class=d indeg=1 ghost_in=0 list=[8,9,138,92,192] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 PREV merge=964 node=79 class=d lost_in_read_main=true in_links_in_read_main: 138(kept)
+D4 MSTEP merge=964 step=insert node=79 live=230 class=d indeg=1 ghost_in=0 list=[8,9,138,92,192] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 MSTEP merge=964 step=rescue node=79 live=230 class=d indeg=1 ghost_in=0 list=[8,9,138,92,192] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 MSTEP merge=964 step=walk node=79 live=230 class=d indeg=1 ghost_in=0 list=[8,9,138,92,192] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 MSTEP merge=971 step=delete node=79 live=206 class=d indeg=1 ghost_in=0 list=[8,9,92,192,80,35,68,227] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 PREV merge=971 node=79 class=d lost_in_read_main=true in_links_in_read_main: 227(kept)
+D4 MSTEP merge=971 step=insert node=79 live=225 class=d indeg=1 ghost_in=0 list=[8,9,92,192,80,35,68,227] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 MSTEP merge=971 step=rescue node=79 live=225 class=d indeg=1 ghost_in=0 list=[8,9,92,192,80,35,68,227] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 MSTEP merge=971 step=walk node=79 live=225 class=d indeg=1 ghost_in=0 list=[8,9,92,192,80,35,68,227] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 MSTEP merge=981 step=delete node=187 live=203 class=d indeg=1 ghost_in=0 list=[56,94,170,160,38,146,70,207,230] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 PREV merge=981 node=187 class=d lost_in_read_main=true in_links_in_read_main: 230(kept)
+D4 MSTEP merge=981 step=insert node=187 live=225 class=d indeg=1 ghost_in=0 list=[56,94,170,160,38,146,70,207,230] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 MSTEP merge=981 step=rescue node=187 live=225 class=d indeg=1 ghost_in=0 list=[56,94,170,160,38,146,70,207,230] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 MSTEP merge=981 step=walk node=187 live=225 class=d indeg=1 ghost_in=0 list=[56,94,170,160,38,146,70,207,230] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 LOST node=151 ver=58497 check=40377 ev=apply(rm=[250],add=[250],froze=false) graph=f2116 class=c indeg=3 ghost_in=0 list=[223,230,172] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 LOST node=241 ver=58497 check=40377 ev=apply(rm=[250],add=[250],froze=false) graph=f2116 class=c indeg=1 ghost_in=0 list=[123] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 FOUND node=151 ver=58517 check=40393 ev=publish(m995) lost_ver=58497 lost_check=40377 lost_ev=apply(rm=[250],add=[250],froze=false) last_graph=f2116 last_class=c versions=20
+D4 FOUND node=241 ver=58517 check=40393 ev=publish(m995) lost_ver=58497 lost_check=40377 lost_ev=apply(rm=[250],add=[250],froze=false) last_graph=f2116 last_class=c versions=20
+D4 LOST node=243 ver=59723 check=41222 ev=apply(rm=[226],add=[],froze=false) graph=f2158 class=c indeg=4 ghost_in=0 list=[118,250,244,223] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 FOUND node=243 ver=59735 check=41232 ev=publish(m1016) lost_ver=59723 lost_check=41222 lost_ev=apply(rm=[226],add=[],froze=false) last_graph=f2158 last_class=c versions=12
+D4 LOST node=239 ver=60761 check=41946 ev=apply(rm=[248],add=[],froze=false) graph=f2192 class=c indeg=2 ghost_in=0 list=[248,145] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 FOUND node=239 ver=60764 check=41948 ev=publish(m1033) lost_ver=60761 lost_check=41946 lost_ev=apply(rm=[248],add=[],froze=false) last_graph=f2192 last_class=c versions=3
+D4 LOST node=186 ver=62214 check=42922 ev=apply(rm=[233],add=[],froze=false) graph=f2238 class=c indeg=4 ghost_in=0 list=[217,221,209,233] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 FOUND node=186 ver=62245 check=42946 ev=publish(m1056) lost_ver=62214 lost_check=42922 lost_ev=apply(rm=[233],add=[],froze=false) last_graph=f2238 last_class=c versions=31
+D4 LOST node=230 ver=64338 check=44377 ev=apply(rm=[227],add=[227],froze=false) graph=f2305 class=c indeg=4 ghost_in=0 list=[243,215,182,227] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 FOUND node=230 ver=64339 check=44379 ev=publish(m1089) lost_ver=64338 lost_check=44377 lost_ev=apply(rm=[227],add=[227],froze=false) last_graph=f2305 last_class=c versions=1
+D4 LOST node=237 ver=65995 check=45477 ev=apply(rm=[123],add=[123],froze=false) graph=f2354 class=c indeg=3 ghost_in=0 list=[231,210,221] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 FOUND node=237 ver=66002 check=45483 ev=publish(m1114) lost_ver=65995 lost_check=45477 lost_ev=apply(rm=[123],add=[123],froze=false) last_graph=f2354 last_class=c versions=7
+D4 LOST node=138 ver=66927 check=46121 ev=apply(rm=[233],add=[233],froze=false) graph=f2384 class=c indeg=2 ghost_in=1 list=[201,178,221] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 FOUND node=138 ver=66936 check=46127 ev=apply(rm=[178],add=[178],froze=false) lost_ver=66927 lost_check=46121 lost_ev=apply(rm=[233],add=[233],froze=false) last_graph=f2384 last_class=c versions=9
+D4 LOST node=245 ver=71710 check=49381 ev=apply(rm=[231],add=[],froze=false) graph=f2511 class=c indeg=1 ghost_in=0 list=[231] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 FOUND node=245 ver=71716 check=49386 ev=apply(rm=[245],add=[245],froze=false) lost_ver=71710 lost_check=49381 lost_ev=apply(rm=[231],add=[],froze=false) last_graph=f2511 last_class=c versions=6
+D4 LOST node=194 ver=72337 check=49810 ev=apply(rm=[239],add=[239],froze=false) graph=f2525 class=d indeg=1 ghost_in=2 list=[237,216] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 FOUND node=194 ver=72345 check=49815 ev=apply(rm=[194],add=[194],froze=false) lost_ver=72337 lost_check=49810 lost_ev=apply(rm=[239],add=[239],froze=false) last_graph=f2525 last_class=d versions=8
+D4 LOST node=194 ver=73206 check=50395 ev=apply(rm=[182],add=[182],froze=false) graph=f2543 class=c indeg=2 ghost_in=2 list=[223,246,251] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 FOUND node=194 ver=73211 check=50400 ev=apply(rm=[128],add=[],froze=false) lost_ver=73206 lost_check=50395 lost_ev=apply(rm=[182],add=[182],froze=false) last_graph=f2543 last_class=c versions=5
+D4 LOST node=240 ver=73462 check=50568 ev=apply(rm=[231],add=[231],froze=false) graph=f2548 class=c indeg=5 ghost_in=0 list=[231,128,172,239,237] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 FOUND node=240 ver=73472 check=50571 ev=apply(rm=[221],add=[221],froze=false) lost_ver=73462 lost_check=50568 lost_ev=apply(rm=[231],add=[231],froze=false) last_graph=f2548 last_class=c versions=10
+D4 LOST node=240 ver=73830 check=50814 ev=apply(rm=[238],add=[],froze=false) graph=f2557 class=c indeg=2 ghost_in=0 list=[238,246] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 FOUND node=240 ver=73834 check=50819 ev=publish(m1215) lost_ver=73830 lost_check=50814 lost_ev=apply(rm=[238],add=[],froze=false) last_graph=f2557 last_class=c versions=4
+D4 LOST node=239 ver=74324 check=51141 ev=apply(rm=[216],add=[216],froze=false) graph=f2565 class=c indeg=5 ghost_in=3 list=[237,240,231,245,249] copies_live=[] missed_q=[0, 1, 2, 3]
+D4 GONE node=239 ver=74327 check=51143 ev=apply(rm=[239],add=[],froze=false) lost_ver=74324 lost_check=51141 lost_ev=apply(rm=[216],add=[216],froze=false) last_graph=f2565 last_class=c versions=3
