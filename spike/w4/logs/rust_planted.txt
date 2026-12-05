@@ -1,0 +1,38 @@
+=== W4_BUG=1
+merge: MergeStats { threads: 4, ns_delete: 6397208, cpu_delete: 15992624, ns_search: 40787625, cpu_search: 159823458, ns_back: 5964042, ns_apply: 279000, ns_entry: 565416, ns_total: 54209459, cpu_total: 185222499, deleted: 60, inserted: 1962, repruned: 1442, no_room: 0, stranded: 0, rescued: 0, lost: 0, rounds: 1, blocks_copied: 311, blocks_total: 311 }
+thread 'index::falkordb::vector::tests::merge_keeps_live_set_reachability_and_recall' (30445104) panicked at graph/src/index/falkordb/vector.rs:3037:9:
+the writer's version would undo the merge
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 937 filtered out; finished in 2.67s
+=== W4_BUG=2
+merge: MergeStats { threads: 4, ns_delete: 5898666, cpu_delete: 14021584, ns_search: 34462166, cpu_search: 135144583, ns_back: 4907083, ns_apply: 278750, ns_entry: 421750, ns_total: 46163000, cpu_total: 157356667, deleted: 60, inserted: 1962, repruned: 1442, no_room: 0, stranded: 0, rescued: 0, lost: 0, rounds: 1, blocks_copied: 311, blocks_total: 311 }
+thread 'index::falkordb::vector::tests::merge_keeps_live_set_reachability_and_recall' (30445313) panicked at graph/src/index/falkordb/vector.rs:2878:9:
+p, merged: KNN(k = all) != live set: missing [9950, 9951, 9952, 9953, 9954, 9955, 9956, 9957, 9958, 9959], extra []
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 937 filtered out; finished in 2.60s
+=== W4_BUG=3
+merge: MergeStats { threads: 4, ns_delete: 2038708, cpu_delete: 1405041, ns_search: 34352917, cpu_search: 136255332, ns_back: 5316291, ns_apply: 261333, ns_entry: 424250, ns_total: 42579708, cpu_total: 145577915, deleted: 60, inserted: 1962, repruned: 1442, no_room: 0, stranded: 0, rescued: 0, lost: 0, rounds: 1, blocks_copied: 311, blocks_total: 311 }
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 937 filtered out; finished in 2.67s
+=== W4_BUG=4
+merge: MergeStats { threads: 4, ns_delete: 5232292, cpu_delete: 12177459, ns_search: 33801791, cpu_search: 133505375, ns_back: 4965542, ns_apply: 267291, ns_entry: 412583, ns_total: 44864750, cpu_total: 153751876, deleted: 52, inserted: 1963, repruned: 1279, no_room: 0, stranded: 0, rescued: 0, lost: 0, rounds: 1, blocks_copied: 311, blocks_total: 311 }
+thread 'index::falkordb::vector::tests::merge_keeps_live_set_reachability_and_recall' (30445815) panicked at graph/src/index/falkordb/vector.rs:2992:9:
+main' holds ids dead at the read version: [2158, 2239, 3392, 4170, 4175, 5843, 6694, 6951, 8154]
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 937 filtered out; finished in 0.66s
+=== W4_BUG=1 heavy
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 939 filtered out; finished in 0.38s
+
+=== W4_BUG=2 heavy
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 939 filtered out; finished in 0.38s
+
+=== W4_BUG=3 heavy
+thread 'index::falkordb::vector::tests::merge_after_heavy_deletes_on_a_sparse_graph' (30506470) panicked at graph/src/index/falkordb/vector.rs:3125:9:
+13 of main' unreachable from its entry
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+--
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 939 filtered out; finished in 0.38s
+
+=== W4_BUG=4 heavy
+thread 'index::falkordb::vector::tests::merge_after_heavy_deletes_on_a_sparse_graph' (30506562) panicked at graph/src/index/falkordb/vector.rs:2905:9:
+merged: KNN(k = all) != live set: missing [3, 4, 13, 31, 32, 34, 36, 37, 38, 40], extra [0, 14, 21, 25, 26, 51, 55, 63, 72, 74]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+--
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 939 filtered out; finished in 0.39s
+

@@ -1,0 +1,6 @@
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `falkordb-rs` (lib) generated 1 warning
+    Finished `release` profile [optimized] target(s) in 43.45s
+BUILD_EXIT=0

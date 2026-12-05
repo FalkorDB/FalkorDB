@@ -1,0 +1,9 @@
+test index::falkordb::vector::tests::merge_cost ... ignored, measurement
+test index::falkordb::vector::tests::writer_copy_shares_pages_and_readers_keep_theirs ... ok
+test index::falkordb::vector::tests::churn_keeps_every_live_node_reachable ... ok
+test index::falkordb::vector::tests::churn_with_merges_keeps_every_live_node ... ok
+test index::falkordb::vector::tests::recall_against_brute_force ... ok
+test index::falkordb::vector::tests::merge_after_heavy_deletes_on_a_sparse_graph ... ok
+test index::falkordb::vector::tests::reissue_and_update_across_graphs ... ok
+test index::falkordb::vector::tests::merge_keeps_live_set_reachability_and_recall ... ok
+test result: ok. 7 passed; 0 failed; 1 ignored; 0 measured; 932 filtered out; finished in 2.79s
