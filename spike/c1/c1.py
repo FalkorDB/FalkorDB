@@ -203,7 +203,10 @@ def check_ops(c, state, ops):
             rows = q(c, G, knn_text(old, 50), ro=True)[1]
             for r in rows:
                 if r[0] == nid and (nid not in state.v or float(r[1]) < 1e-3):
-                    bad.append(("stale_returned", nid))
+                    now = q(c, G, f"MATCH (n) WHERE id(n) = {nid} RETURN labels(n), "
+                                  f"vec.euclideanDistance(n.e, vecf32({vec(old)})), n.i", ro=True)[1]
+                    hist = [k for k, x, _ in ops if x == nid]
+                    bad.append(("stale_returned", nid, r[1], hist, now, nid in state.v))
     return n, bad
 
 
@@ -218,6 +221,7 @@ def run_mode(port, pid, mode, state, base, Q):
     c = conn(port)
     c.execute_command("GRAPH.DEBUG", "VBUILD", "SYNC", "1" if mode == "sync" else "0")
     c.execute_command("GRAPH.DEBUG", "VBUILD", "BATCHED", "1" if mode == "async1b" else "0")
+    c.execute_command("GRAPH.DEBUG", "VBUILD", "DELAY", os.environ.get("C1_DELAY", "0"))
     threads = 4 if mode == "async4" else 1
     c.execute_command("GRAPH.DEBUG", "VMERGE", "THREADS", str(threads))
     st0 = vstats(c)

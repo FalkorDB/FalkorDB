@@ -117,6 +117,18 @@ def stats(conn):
 def create_index(conn):
     query(conn, "CREATE VECTOR INDEX FOR (n:V) ON (n.e) OPTIONS "
                 "{dimension: 128, similarityFunction: 'euclidean', M: 32, efConstruction: 200}")
+    wait_operational(conn)
+
+
+def wait_operational(conn):
+    """SPIKE C1: the index is built on the builder pool after CREATE returns, as RediSearch's is
+    populated: wait until db.indexes() says OPERATIONAL."""
+    for _ in range(2000):
+        rows = query(conn, "CALL db.indexes() YIELD status RETURN status", ro=True)[1]
+        if all(r[0] == "OPERATIONAL" for r in rows):
+            return
+        time.sleep(0.01)
+    raise AssertionError("index not operational")
 
 
 def recall(conn, live):

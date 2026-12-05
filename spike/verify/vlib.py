@@ -50,8 +50,15 @@ def stats(conn):
 
 
 def create_index(conn, g, label="V", attr="e", extra=""):
-    return q(conn, g, f"CREATE VECTOR INDEX FOR (n:{label}) ON (n.{attr}) OPTIONS "
-                      f"{{dimension: {D}, similarityFunction: 'euclidean', M: 32, efConstruction: 200{extra}}}")
+    r = q(conn, g, f"CREATE VECTOR INDEX FOR (n:{label}) ON (n.{attr}) OPTIONS "
+                   f"{{dimension: {D}, similarityFunction: 'euclidean', M: 32, efConstruction: 200{extra}}}")
+    # SPIKE C1: the build runs after CREATE returns; wait for it, as for RediSearch's populate.
+    for _ in range(2000):
+        rows = q(conn, g, "CALL db.indexes() YIELD status RETURN status", ro=True)[1]
+        if all(row[0] == "OPERATIONAL" for row in rows):
+            break
+        time.sleep(0.01)
+    return r
 
 
 def load(conn, g, vecs, ids, label="V", batch=250):
