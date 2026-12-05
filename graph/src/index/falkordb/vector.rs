@@ -227,6 +227,27 @@ pub fn batch_mode() -> u8 {
     BATCH_MODE.store(m, Relaxed);
     m
 }
+/// SPIKE D1 switch (env `FALKORDB_VECTOR_DUP`, default 0 = today): the most copies of one vector
+/// (candidates at distance 0 from each other) a pruned list may hold. 0 keeps one per list and
+/// breaks ties by id; n > 0 admits up to n and breaks ties among equal distances by a hash of
+/// (id, node), so different nodes pick different copies. `GRAPH.DEBUG`-free: read once.
+pub static DUP_CAP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
+
+#[must_use]
+pub fn dup_cap() -> usize {
+    use std::sync::atomic::Ordering::Relaxed;
+    let m = DUP_CAP.load(Relaxed);
+    if m != usize::MAX {
+        return m;
+    }
+    let m = std::env::var("FALKORDB_VECTOR_DUP")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    DUP_CAP.store(m, Relaxed);
+    m
+}
+
 /// SPIKE W3a switch: how a deleted node's links are followed. 0 = skip (P0: a dead neighbour is
 /// ignored), 1 = one hop (a dead neighbour is passed through: its live neighbours are scored and
 /// pooled, it never is), 2 = two hops (a dead neighbour of a dead one is passed through too).
@@ -1054,13 +1075,22 @@ impl VectorIndex {
         r: usize,
     ) -> Vec<u32> {
         let alpha = self.params.alpha;
-        pool.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let dup = dup_cap();
+        if dup == 0 {
+            pool.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        } else {
+            // SPIKE D1: equal distances (copies) ordered by a per-node hash, a bijection of the id.
+            let salt = p.wrapping_mul(0x9E37_79B1) | 1;
+            let key = |id: u32| (id ^ salt).wrapping_mul(0x85EB_CA6B);
+            pool.sort_by(|a, b| a.0.total_cmp(&b.0).then(key(a.1).cmp(&key(b.1))));
+        }
         pool.dedup_by_key(|x| x.1);
         pool.retain(|x| x.1 != p && !self.is_dead(x.1));
         pool.truncate(self.params.max_candidates);
         let n = pool.len();
         let vecs: Vec<Option<&[f32]>> = pool.iter().map(|x| self.vec_of(store, x.1)).collect();
         let mut occ = vec![0f32; n];
+        let mut zeros = vec![0usize; n];
         let mut res: Vec<u32> = Vec::with_capacity(r);
         let mut round_sel: Vec<usize> = Vec::with_capacity(r);
         let mut cur = 1.0f32;
@@ -1091,7 +1121,12 @@ impl VectorIndex {
                     };
                     for &dsj in &ds[..e - k] {
                         let ratio = if dsj <= 0.0 {
-                            f32::MAX / 2.0
+                            zeros[i] += 1;
+                            if dup == 0 || zeros[i] >= dup {
+                                f32::MAX / 2.0
+                            } else {
+                                0.0
+                            }
                         } else {
                             pool[i].0 / dsj
                         };
@@ -3296,5 +3331,60 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// SPIKE D1: V0's check7 (500 unique SIFT vectors, then duplicates written in batches of 100,
+    /// then 300 copies of one vector), no deletes, in W. Prints which nodes are unreachable from
+    /// the entry and why (in-degree, in-neighbours, whether those are reachable). Asserts none.
+    #[test]
+    fn duplicates_stay_reachable() {
+        let base = read_f32("sift128_200000_base.bin", 0, 1000);
+        let mut store = AttributeStore::new();
+        let mut s = VectorSet::with(VectorParams::new(128, 32, 200, 10), 0, 0, false);
+        let mut next = 0u64;
+        let mut add = |s: &mut VectorSet, store: &mut AttributeStore, vs: Vec<&Vec<f32>>, gap: u64| {
+            for chunk in vs.chunks(100) {
+                let ids: Vec<u64> = (0..chunk.len() as u64).map(|i| next + gap + i).collect();
+                let rows: Vec<Value> = chunk
+                    .iter()
+                    .map(|v| Value::VecF32(Arc::new(v.iter().copied().collect::<ThinVec<f32>>())))
+                    .collect();
+                store.insert_attrs_rows(&ids, &[0], &rows).unwrap();
+                for &id in &ids {
+                    s.apply(&mut vec![(id, true)], store);
+                }
+                next = ids[ids.len() - 1] + 1;
+            }
+        };
+        add(&mut s, &mut store, base[..500].iter().collect(), 0);
+        add(&mut s, &mut store, base[..500].iter().collect(), 500);
+        add(&mut s, &mut store, base[..500].iter().collect(), 500);
+        let ones: Vec<&Vec<f32>> = (0..300).map(|_| &base[0]).collect();
+        add(&mut s, &mut store, ones, 500);
+        let g: &VectorIndex = &s.w;
+        let lost = unreachable(g);
+        let live = g.recs.ids().filter(|&x| !g.is_dead(x)).count();
+        println!("D1 live {live} unreachable {}", lost.len());
+        let lostset: std::collections::HashSet<u32> = lost.iter().copied().collect();
+        for &x in &lost {
+            let v = g.vec_of(&store, x).unwrap();
+            let twin = base.iter().position(|b| b.as_slice() == v).unwrap();
+            let copies: Vec<u32> = g.recs.ids().filter(|&y| g.vec_of(&store, y).is_some_and(|w| w == v)).collect();
+            let ins: Vec<u32> = g.recs.ids().filter(|&y| g.links(y).contains(&x)).collect();
+            let ins_reach = ins.iter().filter(|y| !lostset.contains(y)).count();
+            let own_dups = g.links(x).iter().filter(|&&y| copies.contains(&y)).count();
+            println!(
+                "  node {x} (vector #{twin}, {} copies): indeg {} (counted {}), in-links {} of which from reachable {}, own links {} of which to copies {}",
+                copies.len(), ins.len(), g.indeg.get(x as usize), ins.len(), ins_reach, g.links(x).len(), own_dups
+            );
+        }
+        // How many copies of vector #0 does each copy's list hold?
+        let c0: Vec<u32> = g.recs.ids().filter(|&y| g.vec_of(&store, y).is_some_and(|w| w == base[0].as_slice())).collect();
+        let mut hist = std::collections::BTreeMap::new();
+        for &y in &c0 {
+            *hist.entry(g.links(y).iter().filter(|z| c0.contains(z)).count()).or_insert(0) += 1;
+        }
+        println!("D1 copies of vector 0: {}; copies-in-own-list histogram {hist:?}", c0.len());
+        assert!(lost.is_empty(), "{} live nodes unreachable", lost.len());
     }
 }

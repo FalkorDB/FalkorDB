@@ -87,6 +87,10 @@ class Run:
         self.ddl = []      # (drop version, create version): no index in between
 
 
+HDUP = float(os.environ.get("HDUP", "0"))
+SEEN: list = []
+
+
 def writer(port, run, stop, seed):
     c = redis.Redis(port=port, decode_responses=True)
     rnd = random.Random(seed)
@@ -96,7 +100,13 @@ def writer(port, run, stop, seed):
         x = rnd.random()
         try:
             if x < 0.35 and run.nodes < 250 or not known:
-                v = [rnd.random() for _ in range(D)]
+                # SPIKE D1: HDUP = fraction of creates that copy an earlier create's vector.
+                if SEEN and rnd.random() < HDUP:
+                    v = rnd.choice(SEEN)
+                else:
+                    v = [rnd.random() for _ in range(D)]
+                    if len(SEEN) < 12:
+                        SEEN.append(v)
                 rows, ver, _ = parse(c.execute_command(
                     "GRAPH.QUERY", G, f"CREATE (n:V {{e: vecf32({vec(v)})}}) RETURN id(n)"))
                 nid = rows[0][0]
