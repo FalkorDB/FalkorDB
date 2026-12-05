@@ -1,0 +1,38 @@
+33582:C 05 Dec 2026 22:33:27.765 # oO0OoO0OoO0Oo Redis is starting oO0OoO0OoO0Oo
+33582:C 05 Dec 2026 22:33:27.765 # Redis version=7.0.15, bits=64, commit=00000000, modified=0, pid=33582, just started
+33582:C 05 Dec 2026 22:33:27.765 # Configuration loaded
+33582:M 05 Dec 2026 22:33:27.765 * Increased maximum number of open files to 10032 (it was originally set to 1024).
+33582:M 05 Dec 2026 22:33:27.765 * monotonic clock: POSIX clock_gettime
+33582:M 05 Dec 2026 22:33:27.766 * Running mode=standalone, port=26704.
+33582:M 05 Dec 2026 22:33:27.766 # Server initialized
+33582:M 05 Dec 2026 22:33:27.766 # WARNING Memory overcommit must be enabled! Without it, a background save or replication may fail under low memory condition. Being disabled, it can can also cause failures without low memory condition, see https://github.com/jemalloc/jemalloc/issues/1328. To fix this issue add 'vm.overcommit_memory = 1' to /etc/sysctl.conf and then reboot or run the command 'sysctl vm.overcommit_memory=1' for this to take effect.
+33582:M 05 Dec 2026 22:33:27.770 * <graph> Created new data type 'graphdata'
+33582:M 05 Dec 2026 22:33:27.770 * <graph> Created new data type 'graphmeta'
+33582:M 05 Dec 2026 22:33:27.771 * <graph> Disabled workers threadpool of size 0
+33582:M 05 Dec 2026 22:33:27.771 * <graph> Subscribe to config changes
+33582:M 05 Dec 2026 22:33:27.771 * <graph> Enabled role change notification
+33582:M 05 Dec 2026 22:33:27.771 * <graph> RediSearch initialized successfully.
+33582:M 05 Dec 2026 22:33:27.776 * <graph> Changing workers threadpool size from 0 to 4
+33582:M 05 Dec 2026 22:33:27.776 * <graph> Enabled workers threadpool of size 4
+33582:M 05 Dec 2026 22:33:27.777 * Module 'graph' loaded from /home/lab/main/target/release/libfalkordb.so
+33582:M 05 Dec 2026 22:33:27.778 * Ready to accept connections
+33582:M 05 Dec 2026 22:33:29.000 * <graph> DocTable capacity increase from 1000 to 1501
+33582:M 05 Dec 2026 22:33:29.193 * <graph> DocTable capacity increase from 1501 to 2252
+33582:M 05 Dec 2026 22:33:29.387 * <graph> DocTable capacity increase from 2252 to 3379
+33582:M 05 Dec 2026 22:33:29.580 * <graph> DocTable capacity increase from 3379 to 5069
+33582:M 05 Dec 2026 22:33:29.970 * <graph> DocTable capacity increase from 5069 to 7604
+33582:M 05 Dec 2026 22:33:30.358 * <graph> DocTable capacity increase from 7604 to 11407
+33582:M 05 Dec 2026 22:33:31.105 * <graph> DocTable capacity increase from 11407 to 17111
+33582:M 05 Dec 2026 22:33:32.235 * <graph> DocTable capacity increase from 17111 to 25667
+33582:M 05 Dec 2026 22:33:33.709 * <graph> DocTable capacity increase from 25667 to 38501
+33582:M 05 Dec 2026 22:33:36.098 * <graph> DocTable capacity increase from 38501 to 57752
+33582:M 05 Dec 2026 22:33:39.567 * <graph> DocTable capacity increase from 57752 to 86629
+33582:M 05 Dec 2026 22:33:44.863 * <graph> DocTable capacity increase from 86629 to 129944
+33582:M 05 Dec 2026 22:33:52.853 * <graph> DocTable capacity increase from 129944 to 194917
+33582:M 05 Dec 2026 22:34:06.404 * <graph> DocTable capacity increase from 194917 to 292376
+33582:M 05 Dec 2026 22:34:28.989 * <graph> DocTable capacity increase from 292376 to 438565
+33582:M 05 Dec 2026 22:35:04.549 * <graph> DocTable capacity increase from 438565 to 657848
+33582:M 05 Dec 2026 22:36:00.423 * <graph> DocTable capacity increase from 657848 to 986773
+33582:M 05 Dec 2026 22:37:32.702 * <graph> DocTable capacity increase from 986773 to 1000000
+33582:M 05 Dec 2026 22:39:13.840 # User requested shutdown...
+33582:M 05 Dec 2026 22:39:13.840 # Redis is now ready to exit, bye bye...

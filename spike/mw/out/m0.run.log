@@ -1,0 +1,15 @@
+{"tag": "m0", "t": "22:39:17", "phase": "start", "cfg": "m0", "pid": 34240, "args": "--port 26703 --save  --appendonly no --logfile /home/lab/mw/out/m0.log --loadmodule /home/lab/main/target/release/libfalkordb.so THREAD_COUNT 16 INDEX_WORKER_THREADS 0", "env": {}, "workers": ["INDEX_WORKER_THREADS", 0], "vmerge": null, "vp1": null, "VmHWM": 29851648, "VmRSS": 29851648}
+{"tag": "m0", "t": "22:57:49", "phase": "ingest", "cfg": "m0", "batches": 1000, "t0": 1796510358.9314747, "t_last": 1796511435.6713016, "t_one": 1796511435.6713016, "secs": 1076.7, "one_graph_reached": true, "one_graph_after_last_s": 0.0, "p50_ms": 1111.6, "p99_ms": 1379.7, "max_ms": 1445.3, "cpu_writes": {"pool": 1200.8, "bg": 0.0, "main": 11.5, "other": 4.8, "total": 1217.5}, "cpu_settle": {"pool": 23.1, "bg": 0.0, "main": 2.0, "other": 0.5, "total": 25.7}}
+{"tag": "m0", "t": "22:57:49", "phase": "count", "cfg": "m0", "count": 1000000, "rss": 2357571584, "hwm": 2633793536}
+{"tag": "m0", "t": "22:57:58", "phase": "recall", "cfg": "m0", "ef": 10, "nq": 10000, "recall": 0.7769, "p50_ms": 0.802, "p99_ms": 1.045}
+{"tag": "m0", "t": "22:58:11", "phase": "recall", "cfg": "m0", "ef": 40, "nq": 10000, "recall": 0.9594, "p50_ms": 1.213, "p99_ms": 1.657}
+{"tag": "m0", "t": "22:58:32", "phase": "recall", "cfg": "m0", "ef": 100, "nq": 10000, "recall": 0.9921, "p50_ms": 2.003, "p99_ms": 2.984}
+{"tag": "m0", "t": "22:58:52", "phase": "mem", "cfg": "m0", "when": "ingested", "rss": 2357395456, "rss_mib": 2248.2, "settled": true, "hwm": 2633793536, "hwm_mib": 2511.8}
+{"tag": "m0", "t": "22:58:52", "phase": "explain", "plan": ["Commit", "    Delete", "        Node By Label and ID Scan | (n:V)", "            Unwind"]}
+{"tag": "m0", "t": "23:00:03", "phase": "deletes", "cfg": "m0", "batches": 50, "t0": 1796511533.254547, "t_last": 1796511569.2358027, "t_one": 1796511569.2358027, "secs": 36.0, "one_graph_reached": true, "one_graph_after_last_s": 0.0, "p50_ms": 715.6, "p99_ms": 890.3, "max_ms": 936.9, "cpu_writes": {"pool": 36.6, "bg": 0.0, "main": 0.1, "other": 0.1, "total": 36.8}, "cpu_settle": {"pool": 22.8, "bg": 0.0, "main": 2.1, "other": 0.5, "total": 25.4}}
+{"tag": "m0", "t": "23:00:03", "phase": "count", "cfg": "m0", "count": 950000, "rss": 2376871936, "hwm": 2473500672}
+{"tag": "m0.del", "t": "23:00:13", "phase": "recall", "cfg": "m0", "ef": 10, "nq": 1000, "recall": 0.7081, "p50_ms": 0.793, "p99_ms": 1.03}
+{"tag": "m0.del", "t": "23:00:14", "phase": "recall", "cfg": "m0", "ef": 40, "nq": 1000, "recall": 0.9304, "p50_ms": 1.206, "p99_ms": 2.054}
+{"tag": "m0.del", "t": "23:00:16", "phase": "recall", "cfg": "m0", "ef": 100, "nq": 1000, "recall": 0.9871, "p50_ms": 1.997, "p99_ms": 2.968}
+{"tag": "m0", "t": "23:00:36", "phase": "mem", "cfg": "m0", "when": "deleted", "rss": 2375847936, "rss_mib": 2265.8, "settled": true, "hwm": 2473500672, "hwm_mib": 2358.9}
+{"tag": "m0", "t": "23:00:41", "phase": "stop", "cfg": "m0"}

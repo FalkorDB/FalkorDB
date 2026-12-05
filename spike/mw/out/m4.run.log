@@ -1,0 +1,8 @@
+{"tag": "m4", "t": "22:33:27", "phase": "start", "cfg": "m4", "pid": 33582, "args": "--port 26704 --save  --appendonly no --logfile /home/lab/mw/out/m4.log --loadmodule /home/lab/main/target/release/libfalkordb.so THREAD_COUNT 16 INDEX_WORKER_THREADS 4", "env": {}, "workers": ["INDEX_WORKER_THREADS", 4], "vmerge": null, "vp1": null, "VmHWM": 29921280, "VmRSS": 29921280}
+{"tag": "m4", "t": "22:38:10", "phase": "ingest", "cfg": "m4", "batches": 1000, "t0": 1796510008.7893443, "t_last": 1796510256.4093177, "t_one": 1796510256.809, "secs": 247.6, "one_graph_reached": true, "one_graph_after_last_s": 0.4, "p50_ms": 248.9, "p99_ms": 321.8, "max_ms": 435.4, "cpu_writes": {"pool": 362.0, "bg": 941.0, "main": 11.4, "other": 3.2, "total": 1318.2}, "cpu_settle": {"pool": 22.8, "bg": 1.3, "main": 2.2, "other": 0.4, "total": 26.6}}
+{"tag": "m4", "t": "22:38:10", "phase": "count", "cfg": "m4", "count": 1000000, "rss": 2318508032, "hwm": 2841051136}
+{"tag": "m4", "t": "22:38:19", "phase": "recall", "cfg": "m4", "ef": 10, "nq": 10000, "recall": 0.7769, "p50_ms": 0.8, "p99_ms": 1.047}
+{"tag": "m4", "t": "22:38:32", "phase": "recall", "cfg": "m4", "ef": 40, "nq": 10000, "recall": 0.9592, "p50_ms": 1.229, "p99_ms": 1.65}
+{"tag": "m4", "t": "22:38:53", "phase": "recall", "cfg": "m4", "ef": 100, "nq": 10000, "recall": 0.9922, "p50_ms": 2.022, "p99_ms": 2.977}
+{"tag": "m4", "t": "22:39:13", "phase": "mem", "cfg": "m4", "when": "ingested", "rss": 2317926400, "rss_mib": 2210.5, "settled": true, "hwm": 2841051136, "hwm_mib": 2709.4}
+{"tag": "m4", "t": "22:39:17", "phase": "stop", "cfg": "m4"}

@@ -1,0 +1,10 @@
+setup 21:48:21
+data 21:48:25
+main exit 0 secs 386 21:54:48
+SETUP_MAIN_DONE
+ours exit 0 secs 151 21:57:22
+BUILD_OURS_DONE
+Linux lab-mw-arm 6.1.0-57-cloud-arm64 #1 SMP Debian 6.1.192-3 (2026-11-26) aarch64 GNU/Linux
+Redis server v=7.0.15 sha=00000000:0 malloc=jemalloc-5.3.0 bits=64 build=ae4d7c971a948f0
+rustc 1.100.0 (0ef1bc386 2026-11-09)
+Debian clang version 23.1.8 (++20261201073712+07d1eed783f3-1~exp1~20261201193723.106)

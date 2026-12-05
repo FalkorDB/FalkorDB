@@ -152,16 +152,33 @@ for t in tags:
               f"blocks copied {sum(m['blocks_copied'] for m in ms):,}; walk visited {sum(m['walk_visited'] for m in ms):,}; "
               f"rescued {sum(m['walk_rescued'] for m in ms)}, lost {sum(m['lost'] for m in ms)}; "
               f"merge CPU {sum(m['cpu_total'] for m in ms) / 1e9:.0f} s, {sum(m['cpu_total'] for m in ms) / 1e3 / max(1, sum(m['taken_recs'] + m['taken_tombs'] for m in ms)):.0f} µs per vector taken")
-        # fit: wall = a * main_live/1M + b * taken (records + tombstones)
-        A = np.array([[m["main_live"] / 1e6, (m["taken_recs"] + m["taken_tombs"])] for m in ms])
-        y = wall
-        if len(ms) >= 3:
-            coef, *_ = np.linalg.lstsq(A, y, rcond=None)
-            fixed = np.array([(m["ns_walk"] + m["ns_entry"] + m["ns_blocks"]) / 1e9 for m in ms])
-            big = [m for m in ms if m["main_live"] > 0.8 * N] or ms
-            fb = np.array([(m["ns_walk"] + m["ns_entry"] + m["ns_blocks"]) / 1e9 for m in big])
-            print(f"  fit wall = a x main(M) + b x taken: a = {coef[0]:.2f} s per 1M of main, b = {coef[1] * 1e6:.0f} µs per vector taken; "
-                  f"walk + entry + block count alone: {np.median(fb):.2f} s median at main > {0.8 * N:,.0f} ({len(big)} merges)")
+        # The part that grows with main, measured: walk + entry + delete step + block count; the
+        # part per vector taken: (search + apply + reverse links) / records taken, or delete step /
+        # tombstones. Least squares of each on main's size.
+        fixed = np.array([(m["ns_walk"] + m["ns_entry"] + m["ns_blocks"]) / 1e9 for m in ms])
+        mainm = np.array([m["main_live"] / 1e6 for m in ms])
+        if len(ms) >= 3 and mainm.max() > 0.5:
+            a = np.polyfit(mainm, fixed, 1)
+            print(f"  part with main (walk + entry + block count), fit: {a[1]:.2f} s + {a[0]:.2f} s per 1M of main "
+                  f"(at 1M: {a[1] + a[0]:.2f} s)")
+        ins = [m for m in ms if m["taken_recs"] > 0]
+        if ins:
+            per = np.array([(m["ns_search"] + m["ns_apply"] + m["ns_back"]) / m["taken_recs"] / 1e3 for m in ins])
+            cpu = np.array([m["cpu_total"] / (m["taken_recs"] + m["taken_tombs"]) / 1e3 for m in ins])
+            mm = np.array([m["main_live"] / 1e6 for m in ins])
+            if len(ins) >= 3 and mm.max() > 0.5:
+                b = np.polyfit(mm, per, 1)
+                print(f"  insert part per vector taken (wall, search + apply + reverse links), fit: {b[1]:.0f} µs + {b[0]:.0f} µs per 1M of main "
+                      f"(at 1M: {b[1] + b[0]:.0f} µs); merge CPU per vector: {cpu[0]:.0f} at main {ins[0]['main_live']:,}, {cpu[-1]:.0f} at {ins[-1]['main_live']:,}")
+            for lo in (0, 0.25, 0.5, 0.75):
+                sel_ = (mm >= lo) & (mm < lo + 0.25)
+                if sel_.any():
+                    print(f"    main {lo:.2f}-{lo + 0.25:.2f}M: {sel_.sum()} merges, insert part {np.median(per[sel_]):.0f} µs/vector wall, "
+                          f"CPU {np.median(cpu[sel_]):.0f} µs/vector, part with main {np.median(fixed[[i for i, m in enumerate(ms) if m in ins and sel_[ins.index(m)]]]):.2f} s")
+        dels = [m for m in ms if m["taken_tombs"] > 0]
+        for m in dels:
+            print(f"  delete-only merge: {m['taken_tombs']:,} tombstones, delete step {m['ns_delete'] / 1e9:.2f} s "
+                  f"({m['ns_delete'] / m['taken_tombs'] / 1e3:.0f} µs per tombstone), repruned {m['repruned']:,}, wall {(m['t_end'] - m['t_start']) / 1e9:.2f} s")
         print("  | # | start s | main live | graphs | records | tombs | waiting after | wall s | delete | search | back | walk | entry | blocks copied | cpu s |")
         print("  |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
         sel = ms if len(ms) <= 24 else ms[:6] + ms[len(ms) // 2 - 3:len(ms) // 2 + 3] + ms[-12:]

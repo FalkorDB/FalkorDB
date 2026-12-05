@@ -1,0 +1,5 @@
+sift_base.fvecs
+sift_groundtruth.ivecs
+sift_learn.fvecs
+sift_query.fvecs
+(1000000, 128) (10000, 128) (10000, 10)

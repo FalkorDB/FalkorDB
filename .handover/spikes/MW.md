@@ -1,0 +1,44 @@
+# MW: merge every W, at 1M on ARM (#4030)
+
+Ran 23:44:49 to 01:03 IST by `date` (79 of 150 minutes, VM setup included). VM `lab-mw-arm` (t2a-standard-16, debian-12-arm64, 100 GB, network `gh-runner`, 6 h, DELETE, lab ssh key in its metadata), set up with `spike/b0/setup.sh`: Debian `redis-server` 7.0.15, `THREAD_COUNT 16`, clang-23, rustc 1.100. **Deleted at 01:02; a filtered `gcloud compute instances list` no longer shows it.** Builds: ours `c36d4edad` (MW's switches on U1's HEAD), today's engine `add693e1a`, each `git archive` plus `deps/`. SIFT1M copied up from the Mac.
+
+**Built** (`c36d4edad`, switches, defaults unchanged): `FALKORDB_VECTOR_FREEZE_TOMBS=1` freezes W at F entries counting tombstones and dead records; one JSON row per merge (`GRAPH.DEBUG VMWLOG`: inputs, graphs waiting at start and at publish, step times including the walk, blocks copied, CPU); the latest frozen list, W and the writers' thread CPU in VSTATS (`mw_*`). Rust test `delete_only_w_freezes_with_freeze_tombs`: off, a delete-only W never freezes; on, 250 tombstones at F 100 freeze 2 delete-only graphs and `merge_input` takes all 6 frozen graphs. On the VM, all 78 merges of ours took every graph waiting when they started (`taken_graphs == read_frozen`), all published, none lost.
+
+**Settings.** The brief's list, `P1_STAMPS=1` and **`P1_EARLY=0`**: the early-prefetch depth is one global read by every `search_into` (reads, W inserts, merges), so it cannot be on for queries only. M 32, efC 200; index on the empty graph, then 1M by UNWINDs of 1,000 (B0's text, built before the clock, the same file for all engines). One reader client throughout: KNN k 40, efRuntime 1 (so ef 40), the 10k queries in a loop. Fresh server per run, one run each: o4, o1, m4, m0. Driver `spike/mw/mw.py`; tables `spike/mw/table.py` → `spike/mw/out/table.out` (every table and per-merge row).
+
+## Bottom line
+With every W merged, at 1M on ARM, 4 / 1 merge threads: ingest **286 / 276 s** (today's engine 0 / 4 workers: **1,077 / 248 s**); graphs waiting up to **48 / 156** (median **12 / 61**); one graph **56 / 580 s** after the last write. Reads during ingest: p50 / p99 **1.96 / 10.8 ms** at ef 40 at 4 threads and **2.65 / 49.6** at 1 (today's 0 / 4 workers: **1.23 / 3.15 and 1.34 / 6.15**, but 0.67% of today's 0-worker reads wait for a write batch, p99.9 1,062 ms); in the last minute of the ingest 8.4 / 13.4 (~46 graphs per query) and 44.7 / 64.7 (~157 graphs); from the last write to one graph 5.8 / 13.6 and 32.2 / 64.7; after: **1.39 / 2.26** and **1.37 / 1.81** (today's 1.20 / 1.68 and 1.24 / 1.70). Each merge cost about **1.05 s plus 350 µs per vector taken** at 0.75-1M with 4 threads (1,220 µs of CPU per vector; walk 0.9 s and entry 0.2 s; the copy-on-write of main's blocks runs inside the insert steps and is not timed apart, and 60 of 78 merges copied every block); at 1 thread, 1.13 s plus 962 µs per vector at 465k. **The merge did not keep up at either thread count**: at 4 threads it merged 2,670-2,930 vectors/s at main 470k-890k against the writer's 3,500/s, so graphs waited from main 165k (50 s in) onward and each merge ended with more waiting than it took; at 1 thread from 15k on, a merge running 100% of the time. 50,000 deletes made **2 delete-only merges, of 6.8 s and 32.7 s** (5,000 and then 45,000 tombstones; the delete step is 84% and 96% of them); reads during them p50 / p99 **5.4 / 8.7 and 5.1 / 7.5 ms**, at 1 graph but ~4,150 distances per query, against 1.45 / 2.52 after. Recall@10 at ef 10 / 40 / 100: **.8135 / .9681 / .9944** after the 4-thread ingest, **.7400 / .9399 / .9867** after the 1-thread one (today's 0 and 4 workers .7769 / .9594 / .9921 and .7769 / .9592 / .9922).
+
+## Numbers (one run each; source: `out/table.out`, built from `out/rows.jsonl`, `*.samples.json`, `*.reader.npy`, `*.merges.jsonl`)
+| | ours, 4 merge thr. | ours, 1 merge thr. | today's, 4 workers | today's, 0 workers |
+|---|---|---|---|---|
+| ingest s (vectors/s); batch p50 / p99 ms | 285.9 (3,498); 288 / 359 | 276.3 (3,619); 277 / 345 | 247.6 (4,039); 249 / 322 | 1,076.7 (929); 1,112 / 1,380 |
+| writer CPU µs/vector | 284 (W insert 112) | 275 (W insert 109) | ~254 (est.) | ~1,077 (est.) |
+| graphs waiting, ingest: max / median / at last write | 48 / 12 / 48 | 156 / 61 / 155 | n/a | n/a |
+| last write → one graph (fully indexed), s | 56.4 | 580.3 | 0.4 | 0 (inline) |
+| merges; merge running | 62; 95% of the time | 14; 100% | | |
+| reads during ingest, p50 / p99 / p99.9 ms | 1.96 / 10.76 / 13.1 | 2.65 / 49.6 / 62.1 | 1.34 / 6.15 / 115 | 1.23 / 3.15 / **1,062** |
+| reads, last 60 s of ingest | 8.41 / 13.36 (~46 graphs, ~25k dist/query) | 44.7 / 64.7 (~157 graphs, ~90k) | 1.42 / 12.66 | 1.29 / 3.42 |
+| reads, last write → one graph | 5.81 / 13.64 (26.8 graphs, 15.7k) | 32.2 / 64.7 (111 graphs, 61k) | 1.34 / 2.76 | – |
+| reads, the 30 s after | 1.39 / 2.26 (1,622 dist) | 1.37 / 1.81 (1,543) | 1.24 / 1.70 | 1.20 / 1.68 |
+| recall@10 ef 10 / 40 / 100 (10k queries) | .8135 / .9681 / .9944 | **.7400 / .9399 / .9867** | .7769 / .9592 / .9922 | .7769 / .9594 / .9921 |
+| RSS peak (VmHWM) / settled, MiB | 1,946 / 1,281 | 1,907 / 1,262 | 2,709 / 2,211 | 2,512 / 2,248 |
+
+Today's writer CPU is the query pool's CPU minus the reader's, at the reader's CPU per query after the ingest (an estimate); ours' is measured per `GRAPH.QUERY`. RSS peaks include the plan cache of the 1,000-vector queries.
+
+**Merge cost** (wall; `table.out` "Merges", medians per band of main's size). The part per vector taken grows with main, so one linear fit over all merges is poor; by band, at 4 threads: main 0-0.25M 230 µs per vector (CPU 790), 0.25-0.5M 325 (1,111), 0.5-0.75M 339 (1,167), 0.75-1M 351 (1,217), search ~80% of it and reverse links ~18%; the part with main (walk + entry) 0.09, 0.32, 0.75 and 1.05 s. At 1 thread: 399 µs per vector below 0.25M, and 962 µs plus 1.13 s for the last merge (535,000 vectors into a main of 465,000, 2 rounds).
+
+**Deletes** (o4, after the ingest; 50,000 random nodes, 50 batches of 1,000): 1.5 s of writes (batch p50 30 ms), 10 delete-only freezes, **2 delete-only merges**: 5,000 tombstones in 6.8 s (delete step 5.7), then the 9 graphs that froze meanwhile, 45,000 tombstones, in 32.7 s (delete step 31.6, 99,252 lists re-pruned). One graph 38.4 s after the last delete. Reads during the two merges: p50 / p99 **5.4 / 8.7 and 5.1 / 7.5 ms**, at 1 graph per query but ~4,150 distances per query; after: 1.45 / 2.52 ms at 1,671. Recall over the survivors (1,000 queries, exact top 10): .8110 / .9672 / .9934. RSS peak 2,562 MiB during them, settled 1,360.
+Today's engine at 0 workers, the same deletes: 36.0 s of writes (batch p50 716 ms), indexed at the last write; reads p50 / p99 1.33 / 751 ms (they wait for the delete batches); recall over the survivors **.7081 / .9304 / .9871**.
+
+## What it does not establish
+- **Repeats.** One run per cell, ARM only; the reader, the writer and the server share the VM's 16 cores. Ingest walls are not comparable with B0's (B0 built the query text inside the timed loop).
+- **Why the 1-thread graph reads worse** (.7400 against .8135 at ef 10): not established. A guess: its last two merges put 245,000 and 535,000 vectors into mains of 220,000 and 465,000 in rounds as large as main, whose searches do not see each other's new links; o4's largest merge took 0.2x main. The 4-thread graph is also a little below B0's K 2 ingest (.8227 / .9709 / .9947).
+- **Why reads cost 2.5x the distances while tombstones wait** (1 graph per query): not split. A guess: the one-hop pass through the 5% dead nodes of main.
+- **A steady state.** In both ours runs the backlog grew until the last write, and the merge's cost per vector grows with main. A longer ingest, a slower writer, or more than one writer: not measured. Today's engine's read tail (0.67% of reads over 100 ms at 0 workers, 0.2% at 4) is reads waiting for write batches by their timing; not profiled.
+- **Not run:** deletes at 1 merge thread, and at 4 workers. Why the 4-thread merge spends 1.15-2x the CPU per vector of the 1-thread one at the same main size: not split. The merge's memory peak is not split here (M1 did it); the peaks above include the plan cache.
+- **"One graph"** for ours is read from counters set at each apply, rebase and merge publish, not from the published version itself.
+- **Rust tests.** With U1's settings, `churn_keeps_every_live_node_reachable` fails as on U1's commit (`ab3a62ebd`: eager, F 100, 1 node missing at step 3,000, the same message); without them, it and `duplicates_stay_reachable` fail on both commits alike. Clippy not run.
+
+## Commits
+`c36d4edad` the switch, the per-merge log, the counters, the Rust test and the VM scripts; `c822f626f` the driver, run scripts and table script; then this report with `spike/mw/out/` (raw rows, samples, reader latencies, merge logs, `table.out`) and the table script's final version. Local only, nothing pushed.
