@@ -1,0 +1,201 @@
+"""MW: tables from the raw outputs (rows.jsonl, <tag>.samples.json, <tag>.<phase>.reader.npy,
+<tag>.<phase>.writes.json, <tag>.merges.jsonl).   table.py <out dir> [N]
+"""
+import json, os, sys
+import numpy as np
+
+OUT = sys.argv[1]
+N = int(sys.argv[2]) if len(sys.argv) > 2 else 1_000_000
+rows = [json.loads(x) for x in open(os.path.join(OUT, "rows.jsonl"))]
+NAMES = {"o4": "ours, 4 merge threads", "o1": "ours, 1 merge thread", "m0": "today's, 0 workers",
+         "m4": "today's, 4 workers"}
+
+
+def get(tag, phase, **kw):
+    return [r for r in rows if r["tag"] == tag and r["phase"] == phase
+            and all(r.get(k) == v for k, v in kw.items())]
+
+
+def pct(a, p):
+    return float(np.percentile(a, p)) if len(a) else float("nan")
+
+
+tags = [t for t in ("o4", "o1", "m0", "m4") if get(t, "ingest")]
+print(f"# MW tables (N = {N:,})\n")
+
+# ---- ingest
+print("## Ingest (1 writer, UNWINDs of 1,000; the reader on throughout)")
+print("| run | ingest s | rate /s | batch p50 / p99 / max ms | last write to one graph s | writer CPU µs/vector | pool CPU µs/vector (writes + reads) | bg CPU s (writes; settle) | freezes |")
+print("|---|---|---|---|---|---|---|---|---|")
+for t in tags:
+    r = get(t, "ingest")[0]
+    rd = np.load(os.path.join(OUT, f"{t}.ingest.reader.npy"))
+    n_w = int(((rd[:, 0] >= r["t0"]) & (rd[:, 0] < r["t_last"])).sum())
+    n_s = int(((rd[:, 0] >= r["t_last"]) & (rd[:, 0] < r["t_last"] + 1e9)).sum())
+    wcpu = f"{r['write_cpu_s'] / N * 1e6:.0f}" if "write_cpu_s" in r else "n/a"
+    # today's: the pool's CPU minus the reader's, estimated from the settle window's CPU per query
+    per_q = r["cpu_settle"]["pool"] / max(1, n_s)
+    est = (r["cpu_writes"]["pool"] - per_q * n_w) / N * 1e6
+    if "write_cpu_s" not in r:
+        wcpu = f"~{est:.0f} (est.)"
+    print(f"| {NAMES[t]} | {r['secs']} | {N / r['secs']:.0f} | {r['p50_ms']} / {r['p99_ms']} / {r['max_ms']} | "
+          f"{r['one_graph_after_last_s']} | {wcpu} | {r['cpu_writes']['pool'] / N * 1e6:.0f} | "
+          f"{r['cpu_writes']['bg']}; {r['cpu_settle']['bg']} | {r.get('freezes', '')} |")
+print()
+
+# ---- graphs waiting
+print("## Graphs waiting (ours: frozen graphs in the latest version, sampled once a second)")
+print("| run | phase | max | median | mean | at the last write | W live max |")
+print("|---|---|---|---|---|---|---|")
+for t in tags:
+    if t[0] != "o":
+        continue
+    S = json.load(open(os.path.join(OUT, f"{t}.samples.json")))
+    for ph in ("ingest", "deletes"):
+        g = get(t, ph)
+        if not g:
+            continue
+        r = g[0]
+        xs = [s for s in S if r["t0"] <= s["t"] <= r["t_last"] + 1] or [min(S, key=lambda s: abs(s["t"] - r["t_last"]))]
+        fz = [s["mw_frozen"] for s in xs]
+        at_last = min(S, key=lambda s: abs(s["t"] - r["t_last"]))["mw_frozen"]
+        print(f"| {NAMES[t]} | {ph} | {max(fz)} | {np.median(fz):.0f} | {np.mean(fz):.1f} | {at_last} | "
+              f"{max(s['mw_w_live'] for s in xs)} |")
+print()
+
+# ---- reader per phase
+print("## Reader (1 client, KNN k 40 = ef 40), per phase: ms; distances and graphs per query (ours, VSTATS)")
+print("| run | phase | queries | p50 | p99 | max | dist/query | graphs/query |")
+print("|---|---|---|---|---|---|---|---|")
+for t in tags:
+    S = json.load(open(os.path.join(OUT, f"{t}.samples.json")))
+    for ph in ("ingest", "deletes"):
+        g = get(t, ph)
+        if not g:
+            continue
+        r = g[0]
+        rd = np.load(os.path.join(OUT, f"{t}.{ph}.reader.npy"))
+        rd = rd[rd[:, 3] == 1]
+        for name, lo, hi in ((ph, r["t0"], r["t_last"]), ("settle", r["t_last"], r["t_one"]),
+                             ("after (30 s)", r["t_one"], r["t_one"] + 30)):
+            m = (rd[:, 0] >= lo) & (rd[:, 0] < hi)
+            L = rd[m, 1] * 1000
+            dq = gq = ""
+            if t[0] == "o":
+                xs = [s for s in S if lo <= s["t"] <= hi]
+                if len(xs) >= 2 and xs[-1]["q_count"] > xs[0]["q_count"]:
+                    nq = xs[-1]["q_count"] - xs[0]["q_count"]
+                    dq = f"{(xs[-1]['q_dist_evals'] - xs[0]['q_dist_evals']) / nq:.0f}"
+                    gq = f"{(xs[-1]['q_graphs'] - xs[0]['q_graphs']) / nq:.2f}"
+            if len(L):
+                print(f"| {NAMES[t]} | {name} | {len(L)} | {pct(L, 50):.3f} | {pct(L, 99):.3f} | {L.max():.1f} | {dq} | {gq} |")
+print()
+
+# ---- reader per 30 s window
+print("## Reader per 30 s window (from the phase start): p50 / p99 ms [dist/query, graphs/query, frozen at window end]")
+for t in tags:
+    S = json.load(open(os.path.join(OUT, f"{t}.samples.json")))
+    for ph in ("ingest", "deletes"):
+        g = get(t, ph)
+        if not g:
+            continue
+        r = g[0]
+        rd = np.load(os.path.join(OUT, f"{t}.{ph}.reader.npy"))
+        rd = rd[rd[:, 3] == 1]
+        cells = []
+        lo = r["t0"]
+        while lo < r["t_one"] + 30:
+            hi = lo + 30
+            m = (rd[:, 0] >= lo) & (rd[:, 0] < hi)
+            L = rd[m, 1] * 1000
+            extra = ""
+            if t[0] == "o":
+                xs = [s for s in S if lo <= s["t"] <= hi]
+                if len(xs) >= 2 and xs[-1]["q_count"] > xs[0]["q_count"]:
+                    nq = xs[-1]["q_count"] - xs[0]["q_count"]
+                    extra = (f" [{(xs[-1]['q_dist_evals'] - xs[0]['q_dist_evals']) / nq:.0f}, "
+                             f"{(xs[-1]['q_graphs'] - xs[0]['q_graphs']) / nq:.2f}, {xs[-1]['mw_frozen']}]")
+            if len(L):
+                cells.append(f"{int(lo - r['t0'])}s {pct(L, 50):.2f}/{pct(L, 99):.2f}{extra}")
+            lo = hi
+        print(f"- {NAMES[t]}, {ph} (last write at {r['t_last'] - r['t0']:.0f} s, one graph at {r['t_one'] - r['t0']:.0f} s):")
+        for i in range(0, len(cells), 4):
+            print("  " + "; ".join(cells[i:i + 4]))
+print()
+
+# ---- merges
+print("## Merges (ours)")
+for t in tags:
+    if t[0] != "o":
+        continue
+    M = [json.loads(x) for x in open(os.path.join(OUT, f"{t}.merges.jsonl"))]
+    for ph in ("ingest", "deletes"):
+        g = get(t, ph)
+        if not g:
+            continue
+        r = g[0]
+        ms = [m for m in M if r["t0"] * 1e9 <= m["t_start"] <= r["t_one"] * 1e9 + 1e9]
+        if not ms:
+            continue
+        wall = np.array([(m["t_end"] - m["t_start"]) / 1e9 for m in ms])
+        busy = wall.sum() / (r["t_one"] - r["t0"])
+        took_all = sum(1 for m in ms if m["taken_graphs"] == m["read_frozen"])
+        pub = sum(m["published"] for m in ms)
+        print(f"- {NAMES[t]}, {ph}: {len(ms)} merges ({pub} published), all took every graph waiting at start: "
+              f"{took_all == len(ms)}; wall {wall.sum():.1f} s in all, a merge running {busy * 100:.0f}% of the phase; "
+              f"graphs per merge median {np.median([m['taken_graphs'] for m in ms]):.0f} max {max(m['taken_graphs'] for m in ms)}; "
+              f"waiting at publish max {max(m['waiting_after'] for m in ms)}")
+        keys = ("ns_delete", "ns_search", "ns_apply", "ns_back", "ns_entry", "ns_walk", "ns_blocks")
+        tot = {k: sum(m[k] for m in ms) / 1e9 for k in keys}
+        pubw = sum((m["t_end"] - m["t_merged"]) for m in ms) / 1e9
+        print("  split s: " + ", ".join(f"{k[3:]} {v:.1f}" for k, v in tot.items()) + f", publish (wait + hold) {pubw:.2f}; "
+              f"blocks copied {sum(m['blocks_copied'] for m in ms):,}; walk visited {sum(m['walk_visited'] for m in ms):,}; "
+              f"rescued {sum(m['walk_rescued'] for m in ms)}, lost {sum(m['lost'] for m in ms)}; "
+              f"merge CPU {sum(m['cpu_total'] for m in ms) / 1e9:.0f} s, {sum(m['cpu_total'] for m in ms) / 1e3 / max(1, sum(m['taken_recs'] + m['taken_tombs'] for m in ms)):.0f} µs per vector taken")
+        # fit: wall = a * main_live/1M + b * taken (records + tombstones)
+        A = np.array([[m["main_live"] / 1e6, (m["taken_recs"] + m["taken_tombs"])] for m in ms])
+        y = wall
+        if len(ms) >= 3:
+            coef, *_ = np.linalg.lstsq(A, y, rcond=None)
+            fixed = np.array([(m["ns_walk"] + m["ns_entry"] + m["ns_blocks"]) / 1e9 for m in ms])
+            big = [m for m in ms if m["main_live"] > 0.8 * N] or ms
+            fb = np.array([(m["ns_walk"] + m["ns_entry"] + m["ns_blocks"]) / 1e9 for m in big])
+            print(f"  fit wall = a x main(M) + b x taken: a = {coef[0]:.2f} s per 1M of main, b = {coef[1] * 1e6:.0f} µs per vector taken; "
+                  f"walk + entry + block count alone: {np.median(fb):.2f} s median at main > {0.8 * N:,.0f} ({len(big)} merges)")
+        print("  | # | start s | main live | graphs | records | tombs | waiting after | wall s | delete | search | back | walk | entry | blocks copied | cpu s |")
+        print("  |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+        sel = ms if len(ms) <= 24 else ms[:6] + ms[len(ms) // 2 - 3:len(ms) // 2 + 3] + ms[-12:]
+        for m in sel:
+            i = ms.index(m)
+            print(f"  | {i} | {(m['t_start'] / 1e9 - r['t0']):.1f} | {m['main_live']:,} | {m['taken_graphs']} | {m['taken_recs']:,} | "
+                  f"{m['taken_tombs']:,} | {m['waiting_after']} | {(m['t_end'] - m['t_start']) / 1e9:.2f} | {m['ns_delete'] / 1e9:.2f} | "
+                  f"{m['ns_search'] / 1e9:.2f} | {m['ns_back'] / 1e9:.2f} | {m['ns_walk'] / 1e9:.2f} | {m['ns_entry'] / 1e9:.2f} | "
+                  f"{m['blocks_copied']:,} | {m['cpu_total'] / 1e9:.1f} |")
+print()
+
+# ---- recall, memory
+print("## Recall@10 of the final graph (10,000 queries, 1 client, k = ef; after deletes: first 1,000 queries, exact top 10 over the survivors)")
+print("| run | when | ef 10 | ef 40 | ef 100 | p50 ms ef 10 / 40 / 100 | dist/query (ours) |")
+print("|---|---|---|---|---|---|---|")
+for t in tags:
+    for tg, when in ((t, "after ingest"), (t + ".del", "after deletes")):
+        rr = sorted(get(tg, "recall"), key=lambda r: r["ef"])
+        if rr:
+            print(f"| {NAMES[t]} | {when} | " + " | ".join(str(r["recall"]) for r in rr) + " | "
+                  + " / ".join(str(r["p50_ms"]) for r in rr) + " | " + " / ".join(str(r.get("evals", "")) for r in rr) + " |")
+print()
+print("## Memory (MiB)")
+print("| run | sampled peak, ingest | VmHWM, ingest | settled after ingest | VmHWM, deletes | settled after deletes |")
+print("|---|---|---|---|---|---|")
+for t in tags:
+    S = json.load(open(os.path.join(OUT, f"{t}.samples.json")))
+    mi = get(t, "mem", when="ingested")
+    md = get(t, "mem", when="deleted")
+    ing = get(t, "ingest")[0]
+    pk = max(s["rss"] for s in S if s["t"] <= ing["t_one"] + 31) / 2**20
+    print(f"| {NAMES[t]} | {pk:.0f} | {mi[0]['hwm_mib'] if mi else ''} | {mi[0]['rss_mib'] if mi else ''} | "
+          f"{md[0]['hwm_mib'] if md else ''} | {md[0]['rss_mib'] if md else ''} |")
+for t in tags:
+    for r in get(t, "deletes"):
+        print(f"\n{NAMES[t]} deletes: {r['batches']} batches in {r['secs']} s, batch p50 / p99 {r['p50_ms']} / {r['p99_ms']} ms, "
+              f"one graph {r['one_graph_after_last_s']} s after the last; freezes {r.get('freezes', '')}")
