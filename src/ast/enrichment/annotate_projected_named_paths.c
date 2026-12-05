@@ -161,6 +161,84 @@ void _collect_projected_identifier
 	}
 }
 
+static bool _is_bound(const char **bound, const char *name) {
+	uint n = arr_len(bound);
+	for(uint i = 0; i < n; i++) if(strcmp(bound[i], name) == 0) return true;
+	return false;
+}
+
+// like _collect_projected_identifier, but skips identifiers bound locally by a
+// comprehension or reduce, e.g. the `p` in `any(p IN list WHERE p = 2)`, which
+// must not resolve to an outer named path `p`
+static void _collect_free_identifiers
+(
+	const cypher_astnode_t *exp,
+	const char ***bound,  // names bound by enclosing comprehensions
+	rax *identifier_map
+) {
+	if(exp == NULL) return;
+
+	if(cypher_astnode_type(exp) == CYPHER_AST_IDENTIFIER) {
+		if(!_is_bound(*bound, cypher_ast_identifier_get_name(exp))) {
+			_collect_projected_identifier(exp, identifier_map);
+		}
+		return;
+	}
+
+	uint depth = arr_len(*bound);
+	if(cypher_astnode_instanceof(exp, CYPHER_AST_LIST_COMPREHENSION)) {
+		// [x IN list WHERE pred | eval], any/all/none/single(x IN list WHERE pred)
+		// the list is evaluated in the outer scope
+		_collect_free_identifiers(
+			cypher_ast_list_comprehension_get_expression(exp), bound,
+			identifier_map);
+		arr_append(*bound, cypher_ast_identifier_get_name(
+			cypher_ast_list_comprehension_get_identifier(exp)));
+		_collect_free_identifiers(
+			cypher_ast_list_comprehension_get_predicate(exp), bound,
+			identifier_map);
+		_collect_free_identifiers(
+			cypher_ast_list_comprehension_get_eval(exp), bound, identifier_map);
+	} else if(cypher_astnode_type(exp) == CYPHER_AST_REDUCE) {
+		// reduce(acc = init, x IN list | eval)
+		_collect_free_identifiers(cypher_ast_reduce_get_init(exp), bound,
+			identifier_map);
+		_collect_free_identifiers(cypher_ast_reduce_get_expression(exp), bound,
+			identifier_map);
+		arr_append(*bound, cypher_ast_identifier_get_name(
+			cypher_ast_reduce_get_accumulator(exp)));
+		arr_append(*bound, cypher_ast_identifier_get_name(
+			cypher_ast_reduce_get_identifier(exp)));
+		_collect_free_identifiers(cypher_ast_reduce_get_eval(exp), bound,
+			identifier_map);
+	} else if(cypher_astnode_type(exp) == CYPHER_AST_PATTERN_COMPREHENSION) {
+		// [q = (a)-->(b) WHERE pred | eval]: q names the local path
+		const cypher_astnode_t *id =
+			cypher_ast_pattern_comprehension_get_identifier(exp);
+		if(id != NULL) {
+			arr_append(*bound, cypher_ast_identifier_get_name(id));
+		}
+		_collect_free_identifiers(
+			cypher_ast_pattern_comprehension_get_pattern(exp), bound,
+			identifier_map);
+		_collect_free_identifiers(
+			cypher_ast_pattern_comprehension_get_predicate(exp), bound,
+			identifier_map);
+		_collect_free_identifiers(
+			cypher_ast_pattern_comprehension_get_eval(exp), bound,
+			identifier_map);
+	} else {
+		uint child_count = cypher_astnode_nchildren(exp);
+		for(uint i = 0; i < child_count; i++) {
+			_collect_free_identifiers(cypher_astnode_get_child(exp, i), bound,
+				identifier_map);
+		}
+	}
+
+	// leave this expression's scope
+	while(arr_len(*bound) > depth) arr_pop(*bound);
+}
+
 // a clause's ORDER BY (and a WITH's WHERE) may reference named paths the
 // clause doesn't project, e.g. `MATCH p = ... RETURN a ORDER BY length(p)`.
 // collect their identifiers too, except those that name one of the clause's
@@ -174,7 +252,9 @@ static void _collect_order_by_identifiers
 	if(exp == NULL) return;
 
 	rax *referenced = raxNew();
-	_collect_projected_identifier(exp, referenced);
+	const char **bound = arr_new(const char *, 4);
+	_collect_free_identifiers(exp, &bound, referenced);
+	arr_free(bound);
 
 	// drop identifiers that name a projection alias of this clause
 	bool is_with = cypher_astnode_type(clause) == CYPHER_AST_WITH;

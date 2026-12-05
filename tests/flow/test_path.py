@@ -323,3 +323,22 @@ class testPath(FlowTestsBase):
                    RETURN a.name AS name, -length(p) AS p ORDER BY p"""
         result = self.graph.query(query).result_set
         self.env.assertEquals(result, [['checkout', -2], ['placeOrder', -1]])
+
+        # a variable bound by a comprehension or reduce shadows the path name
+        query = """MATCH p = (a:F)-[:CALLS*1..]->(t:F {name: 'calculateTotal'})
+                   WITH a WHERE any(p IN [1, 2] WHERE p = 2)
+                   RETURN a.name ORDER BY a.name"""
+        result = self.graph.query(query).result_set
+        self.env.assertEquals(result, [['checkout'], ['placeOrder']])
+
+        query = """MATCH p = (a:F)-[:CALLS*1..]->(t:F {name: 'calculateTotal'})
+                   WITH a WHERE reduce(p = 0, x IN [1, 2] | p + x) = 3
+                   RETURN a.name ORDER BY a.name"""
+        result = self.graph.query(query).result_set
+        self.env.assertEquals(result, [['checkout'], ['placeOrder']])
+
+        # ... but the comprehension's list is evaluated in the outer scope
+        query = """MATCH p = (a:F)-[:CALLS*1..]->(t:F {name: 'calculateTotal'})
+                   RETURN a.name ORDER BY [p IN range(1, length(p)) | p * 10][-1]"""
+        result = self.graph.query(query).result_set
+        self.env.assertEquals(result, [['placeOrder'], ['checkout']])
