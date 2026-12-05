@@ -288,6 +288,35 @@ pub mod c1 {
     }
 }
 
+/// SPIKE W5: a smaller build list for W. `FALKORDB_VECTOR_W_LBUILD` sets L_build for inserts
+/// into W (and so for the frozen graphs, which are W frozen); unset or 0 = main's,
+/// max(efC/2, R). Main, the merge and the CREATE INDEX build keep main's. `GRAPH.DEBUG VSTATS`
+/// shows the L_build last given to a new W, to main, and used by the last merge.
+pub mod w5 {
+    use std::sync::{
+        OnceLock,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    };
+    static ENV: OnceLock<usize> = OnceLock::new();
+    pub const W_LBUILD: usize = 0;
+    pub const MAIN_LBUILD: usize = 1;
+    pub const M_LBUILD: usize = 2;
+    const NAMES: [&str; 3] = ["w5_w_lbuild", "w5_main_lbuild", "w5_m_lbuild"];
+    pub static C: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+    pub fn set(i: usize, v: usize) { C[i].store(v as u64, Relaxed); }
+    /// The env override, 0 = none.
+    #[must_use]
+    pub fn w_lbuild() -> usize {
+        *ENV.get_or_init(|| {
+            std::env::var("FALKORDB_VECTOR_W_LBUILD").ok().and_then(|v| v.parse().ok()).unwrap_or(0)
+        })
+    }
+    #[must_use]
+    pub fn snapshot() -> Vec<(&'static str, u64)> {
+        NAMES.iter().zip(&C).map(|(n, c)| (*n, c.load(Relaxed))).collect()
+    }
+}
+
 const EMPTY: u32 = u32::MAX;
 
 /// SPIKE B1 switch: 0 = one vector at a time (today), 1 = batched insert with the batch's own
@@ -2020,8 +2049,9 @@ impl VectorSet {
     ) -> Self {
         // SPIKE T1: read the delete-step switch now, so arm D records prune degrees from the start.
         let _ = delstep();
+        w5::set(w5::MAIN_LBUILD, params.l_build);
         Self {
-            w: Arc::new(VectorIndex::new(params.clone(), attr)),
+            w: Arc::new(VectorIndex::new(Self::w_params(&params), attr)),
             main: Arc::new(VectorIndex::new(params.clone(), attr)),
             params,
             attr,
@@ -2047,10 +2077,20 @@ impl VectorSet {
         self.frozen.len() + 1 + usize::from(self.main.entry != EMPTY)
     }
 
+    /// SPIKE W5: W's settings: main's, with L_build from `FALKORDB_VECTOR_W_LBUILD` when set.
+    fn w_params(params: &VectorParams) -> VectorParams {
+        let mut p = params.clone();
+        if w5::w_lbuild() > 0 {
+            p.l_build = w5::w_lbuild();
+        }
+        w5::set(w5::W_LBUILD, p.l_build);
+        p
+    }
+
     fn freeze_w(&mut self) {
         let mut full = std::mem::replace(
             &mut self.w,
-            Arc::new(VectorIndex::new(self.params.clone(), self.attr)),
+            Arc::new(VectorIndex::new(Self::w_params(&self.params), self.attr)),
         );
         // A frozen graph's links never change: its in-degrees are not needed.
         Arc::make_mut(&mut full).indeg = CowVec::new(0);
@@ -3049,6 +3089,7 @@ pub fn merge(
 
     // ---- insert, in rounds no larger than main'
     let l_build = m2.params.l_build;
+    w5::set(w5::M_LBUILD, l_build);
     // A seeded link may name a new node a later round inserts: size the search stamps for it.
     if let Some(&(x, _)) = new_nodes.iter().max_by_key(|x| x.0) {
         m2.recs.end = m2.recs.end.max(x as usize + 1);

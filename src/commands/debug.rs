@@ -138,6 +138,7 @@ pub fn graph_debug(
                     .into_iter()
                     .chain(graph::index::falkordb::vector::w4::snapshot())
                     .chain(graph::index::falkordb::vector::c1::snapshot())
+                    .chain(graph::index::falkordb::vector::w5::snapshot())
                     .flat_map(|(n, c)| {
                         [
                             ValkeyValue::SimpleStringStatic(n),
