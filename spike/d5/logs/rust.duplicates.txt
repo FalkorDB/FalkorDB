@@ -1,0 +1,8 @@
+
+running 1 test
+D1 live 1800 unreachable 0 (no incoming link 0, some incoming 0); guard room 0 nearest 0 evict 0 failed 0
+D1 copies of vector 0: 303; copies-in-own-list histogram {1: 154, 2: 72, 3: 36, 4: 18, 5: 14, 6: 7, 7: 2}
+test index::falkordb::vector::tests::duplicates_stay_reachable ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 939 filtered out; finished in 0.07s
+

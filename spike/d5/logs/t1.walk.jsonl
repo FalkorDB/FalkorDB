@@ -1,0 +1,9 @@
+
+running 1 test
+{"what":"build","n":200000,"build_s":31.2,"mean_deg":37.48,"p1_deg":11,"no_in":0,"unreachable":0}
+{"what":"one","arm":"A","pct":5,"live":190000,"deleted":10000,"rewritten":154713,"pruned":154713,"dist_delete":179213581,"cpu_delete_ms":3574.0,"wall_delete_ms":3652.6,"no_room":0,"stranded":0,"rescued":0,"lost":0,"ns_entry_ms":7.6,"blocks_copied":6250,"blocks_total":6250,"mean_deg":31.03,"p1_deg":10,"no_in":0,"unreachable":0,"recall":[0.8437,0.9907,0.9982],"evals":[546,1441,2375],"walk":{"on":true,"unmarked":0,"room":0,"evict":0,"failed":0,"dist":0,"visited":380000,"cpu_ms":53.3},"merge_dist":179213581,"merge_cpu_ms":3673.8,"merge_wall_ms":3714.0}
+{"what":"one","arm":"C3","pct":5,"live":190000,"deleted":10000,"rewritten":154713,"pruned":10845,"dist_delete":26780437,"cpu_delete_ms":1779.5,"wall_delete_ms":1830.4,"no_room":0,"stranded":0,"rescued":0,"lost":0,"ns_entry_ms":7.5,"blocks_copied":6250,"blocks_total":6250,"mean_deg":39.52,"p1_deg":12,"no_in":0,"unreachable":0,"recall":[0.8767,0.9925,0.9988],"evals":[599,1587,2583],"walk":{"on":true,"unmarked":0,"room":0,"evict":0,"failed":0,"dist":0,"visited":380000,"cpu_ms":54.0},"merge_dist":26780437,"merge_cpu_ms":1876.4,"merge_wall_ms":1892.4}
+test index::falkordb::vector::tests::delete_step_arms ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 939 filtered out; finished in 40.19s
+

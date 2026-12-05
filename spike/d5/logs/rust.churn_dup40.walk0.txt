@@ -1,0 +1,54 @@
+
+running 1 test
+f=0 tomb=false ghost=0 step 500: live 323 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 2 nearest 0 evict 0 failed 0
+f=0 tomb=false ghost=0 step 1000: live 352 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 3 nearest 0 evict 0 failed 0
+f=0 tomb=false ghost=0 step 1500: live 334 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 4 nearest 0 evict 0 failed 0
+f=0 tomb=false ghost=0 step 2000: live 360 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 6 nearest 0 evict 0 failed 0
+f=0 tomb=false ghost=0 step 2500: live 337 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 6 nearest 0 evict 0 failed 0
+f=0 tomb=false ghost=0 step 3000: live 342 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 6 nearest 0 evict 0 failed 0
+f=100 tomb=false ghost=0 step 500: live 323 missing 0 extra 0 graphs 6
+f=100 tomb=false ghost=0 step 1000: live 352 missing 0 extra 0 graphs 9
+f=100 tomb=false ghost=0 step 1500: live 334 missing 0 extra 0 graphs 12
+f=100 tomb=false ghost=0 step 2000: live 360 missing 0 extra 0 graphs 15
+f=100 tomb=false ghost=0 step 2500: live 337 missing 0 extra 0 graphs 18
+f=100 tomb=false ghost=0 step 3000: live 342 missing 0 extra 0 graphs 21
+f=100 tomb=true ghost=0 step 500: live 323 missing 0 extra 0 graphs 6
+f=100 tomb=true ghost=0 step 1000: live 352 missing 0 extra 0 graphs 9
+f=100 tomb=true ghost=0 step 1500: live 334 missing 0 extra 0 graphs 12
+f=100 tomb=true ghost=0 step 2000: live 360 missing 0 extra 0 graphs 15
+f=100 tomb=true ghost=0 step 2500: live 337 missing 0 extra 0 graphs 18
+f=100 tomb=true ghost=0 step 3000: live 342 missing 0 extra 0 graphs 21
+f=0 tomb=false ghost=1 step 500: live 323 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 26 nearest 0 evict 0 failed 0
+f=0 tomb=false ghost=1 step 1000: live 352 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 26 nearest 0 evict 0 failed 0
+f=0 tomb=false ghost=1 step 1500: live 334 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 27 nearest 0 evict 0 failed 0
+f=0 tomb=false ghost=1 step 2000: live 360 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 30 nearest 0 evict 0 failed 0
+f=0 tomb=false ghost=1 step 2500: live 337 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 1; guard room 34 nearest 0 evict 0 failed 0
+f=0 tomb=false ghost=1 step 3000: live 342 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 34 nearest 0 evict 0 failed 0
+f=100 tomb=false ghost=1 step 500: live 323 missing 0 extra 0 graphs 6
+f=100 tomb=false ghost=1 step 1000: live 352 missing 0 extra 0 graphs 9
+f=100 tomb=false ghost=1 step 1500: live 334 missing 0 extra 0 graphs 12
+f=100 tomb=false ghost=1 step 2000: live 360 missing 0 extra 0 graphs 15
+f=100 tomb=false ghost=1 step 2500: live 337 missing 0 extra 0 graphs 18
+f=100 tomb=false ghost=1 step 3000: live 342 missing 0 extra 0 graphs 21
+f=100 tomb=true ghost=1 step 500: live 323 missing 0 extra 0 graphs 6
+f=100 tomb=true ghost=1 step 1000: live 352 missing 0 extra 0 graphs 9
+f=100 tomb=true ghost=1 step 1500: live 334 missing 0 extra 0 graphs 12
+f=100 tomb=true ghost=1 step 2000: live 360 missing 0 extra 0 graphs 15
+f=100 tomb=true ghost=1 step 2500: live 337 missing 0 extra 0 graphs 18
+f=100 tomb=true ghost=1 step 3000: live 342 missing 0 extra 0 graphs 21
+test index::falkordb::vector::tests::churn_keeps_every_live_node_reachable ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 939 filtered out; finished in 0.20s
+
