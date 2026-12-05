@@ -63,6 +63,28 @@ pub fn graph_debug(
                 graph::index::falkordb::vector::dead_mode(),
             )))
         }
+        // SPIKE R1: `GRAPH.DEBUG VMERGE [THREADS|K|TOMB n]` sets the merge's thread count, the
+        // frozen-graph trigger K or the tombstone trigger (per mille of main) at run time; with
+        // no argument, returns the three values in effect. A merge starts at the next commit.
+        "VMERGE" => {
+            use graph::index::falkordb::vector::w4;
+            let mut a = args_iter;
+            if let (Some(what), Some(v)) = (a.next(), a.next()) {
+                let n: u64 = v.to_string_lossy().parse().unwrap_or(u64::MAX);
+                let slot = match what.to_string_lossy().to_uppercase().as_str() {
+                    "THREADS" => &w4::THREADS_SET,
+                    "K" => &w4::K_SET,
+                    "TOMB" => &w4::TOMB_SET,
+                    _ => return Err(ValkeyError::Str("VMERGE THREADS|K|TOMB n")),
+                };
+                slot.store(n, std::sync::atomic::Ordering::Relaxed);
+            }
+            Ok(ValkeyValue::Array(vec![
+                ValkeyValue::Integer(w4::threads() as i64),
+                ValkeyValue::Integer(w4::k() as i64),
+                ValkeyValue::Integer(i64::try_from(w4::tomb_permille()).unwrap_or(i64::MAX)),
+            ]))
+        }
         "VMERGELOG" => Ok(ValkeyValue::Array(
             graph::index::falkordb::vector::w4::LOG
                 .lock()

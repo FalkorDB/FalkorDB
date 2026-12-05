@@ -189,18 +189,27 @@ pub mod w4 {
         BUG.store(m, Relaxed);
         m
     }
+    /// SPIKE R1: run-time overrides of the merge's thread count, K and tombstone trigger
+    /// (`GRAPH.DEBUG VMERGE THREADS|K|TOMB n`); `u64::MAX` = not set, the env var decides.
+    pub static THREADS_SET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+    pub static K_SET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+    pub static TOMB_SET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+    fn or_env(set: &std::sync::atomic::AtomicU64, name: &str, default: u64) -> u64 {
+        let v = set.load(Relaxed);
+        if v == u64::MAX { env_u64(name, default) } else { v }
+    }
     /// Merges on (env `FALKORDB_VECTOR_MERGE`, default 1). Also makes CREATE INDEX build main.
     #[must_use]
     pub fn on() -> bool { env_u64("FALKORDB_VECTOR_MERGE", 1) == 1 }
     /// Threads a merge splits its searches and prunes across (`FALKORDB_VECTOR_MERGE_THREADS`).
     #[must_use]
-    pub fn threads() -> usize { env_u64("FALKORDB_VECTOR_MERGE_THREADS", 1).max(1) as usize }
+    pub fn threads() -> usize { or_env(&THREADS_SET, "FALKORDB_VECTOR_MERGE_THREADS", 1).max(1) as usize }
     /// Trigger: frozen graphs (`FALKORDB_VECTOR_MERGE_K`, default 2).
     #[must_use]
-    pub fn k() -> usize { env_u64("FALKORDB_VECTOR_MERGE_K", 2).max(1) as usize }
+    pub fn k() -> usize { or_env(&K_SET, "FALKORDB_VECTOR_MERGE_K", 2).max(1) as usize }
     /// Trigger: tombstones in frozen graphs over this per mille of main (default 50 = 5%).
     #[must_use]
-    pub fn tomb_permille() -> u64 { env_u64("FALKORDB_VECTOR_MERGE_TOMB_PERMILLE", 50) }
+    pub fn tomb_permille() -> u64 { or_env(&TOMB_SET, "FALKORDB_VECTOR_MERGE_TOMB_PERMILLE", 50) }
     /// A merge sleeps this long between its read and its publish (spike, for the history check).
     #[must_use]
     pub fn delay_ms() -> u64 { env_u64("FALKORDB_VECTOR_MERGE_DELAY_MS", 0) }
@@ -1592,13 +1601,23 @@ impl VectorIndex {
         store: &AttributeStore,
         nodes: impl IntoIterator<Item = u64>,
     ) {
+        // SPIKE R1: a progress line on stderr every 50k inserts (one thread; this is the build).
+        let t0 = std::time::Instant::now();
+        let mut n = 0u64;
         for node in nodes {
             if store
                 .vec_f32(node, self.attr)
                 .is_some_and(|v| v.len() == self.params.dim)
             {
                 self.insert(store, node);
+                n += 1;
+                if n % 50_000 == 0 {
+                    eprintln!("VBUILD {n} {:.1}s", t0.elapsed().as_secs_f64());
+                }
             }
+        }
+        if n >= 50_000 {
+            eprintln!("VBUILD done {n} {:.1}s", t0.elapsed().as_secs_f64());
         }
         if self.live > 0 {
             self.entry = self.medoid(store);
