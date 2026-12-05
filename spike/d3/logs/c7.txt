@@ -1,0 +1,5 @@
+500 unique vectors: live=500 KNN(k=all) rows=500  OK
++500 exact duplicates of the first 500 (inserted by writes): live=1000 KNN(k=all) rows=1000  OK
++500 more duplicates (3 copies each): live=1500 KNN(k=all) rows=1500  OK
++300 copies of ONE vector: live=1800 KNN(k=all) rows=1800  OK
+GUARD {'g_room': 0, 'g_nearest': 0, 'g_evict': 0, 'g_failed': 0}

@@ -1,0 +1,72 @@
+warning: linker stderr: ld: duplicate symbol '_ZSTD_isError' in:
+         /Users/dvirdukhan/Code/worktrees/FalkorDB/vector-engine-d2/FalkorDB/target/release/build/graph/b2bfb9582714a2f6/out/rustc1y7UXD/libzstd_sys-7c1927b78a2da841.rlib[8](44ff4c55aa9e5133-zstd_common.o)
+         /Users/dvirdukhan/.cache/falkordb/native-deps/graphblas/016e781ed85209b4/lib/libgraphblas.a[1122](GB_zstd.c.o)
+         ld: duplicate symbol '_rust_eh_personality' in:
+         /Users/dvirdukhan/Code/worktrees/FalkorDB/vector-engine-d2/FalkorDB/target/release/build/graph/b2bfb9582714a2f6/out/graph-b2bfb9582714a2f6.graph.d9b8e7f2797ca6ab-cgu.0.rcgu.o
+         /Users/dvirdukhan/Code/worktrees/FalkorDB/vector-engine-d2/FalkorDB/target/release/build/graph/4aa595b3836552e8/out/libredisearch_rs.a[79](std-5b7294fd1957169d.std.d28d9deb04fda6f8-cgu.0.rcgu.o)
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `graph` (lib test) generated 1 warning
+    Finished `release` profile [optimized] target(s) in 0.06s
+     Running unittests src/lib.rs (target/release/build/graph/b2bfb9582714a2f6/out/graph-b2bfb9582714a2f6)
+
+running 1 test
+f=0 tomb=false ghost=0 step 500: live 323 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 1 nearest 0 evict 0 failed 0
+f=0 tomb=false ghost=0 step 1000: live 352 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 2 nearest 0 evict 0 failed 0
+f=0 tomb=false ghost=0 step 1500: live 334 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 3 nearest 0 evict 0 failed 0
+f=0 tomb=false ghost=0 step 2000: live 360 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 5 nearest 0 evict 0 failed 0
+f=0 tomb=false ghost=0 step 2500: live 337 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 5 nearest 0 evict 0 failed 0
+f=0 tomb=false ghost=0 step 3000: live 342 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 5 nearest 0 evict 0 failed 0
+f=100 tomb=false ghost=0 step 500: live 323 missing 0 extra 0 graphs 6
+f=100 tomb=false ghost=0 step 1000: live 352 missing 0 extra 0 graphs 9
+f=100 tomb=false ghost=0 step 1500: live 334 missing 0 extra 0 graphs 12
+f=100 tomb=false ghost=0 step 2000: live 360 missing 1 extra 0 graphs 15
+f=100 tomb=false ghost=0 step 2500: live 337 missing 0 extra 0 graphs 18
+f=100 tomb=false ghost=0 step 3000: live 342 missing 0 extra 0 graphs 21
+f=100 tomb=true ghost=0 step 500: live 323 missing 0 extra 0 graphs 6
+f=100 tomb=true ghost=0 step 1000: live 352 missing 0 extra 0 graphs 9
+f=100 tomb=true ghost=0 step 1500: live 334 missing 0 extra 0 graphs 12
+f=100 tomb=true ghost=0 step 2000: live 360 missing 1 extra 0 graphs 15
+f=100 tomb=true ghost=0 step 2500: live 337 missing 0 extra 0 graphs 18
+f=100 tomb=true ghost=0 step 3000: live 342 missing 0 extra 0 graphs 21
+f=0 tomb=false ghost=1 step 500: live 323 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 7 nearest 0 evict 0 failed 0
+f=0 tomb=false ghost=1 step 1000: live 352 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 11 nearest 0 evict 0 failed 0
+f=0 tomb=false ghost=1 step 1500: live 334 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 13 nearest 0 evict 0 failed 0
+f=0 tomb=false ghost=1 step 2000: live 360 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 13 nearest 0 evict 0 failed 0
+f=0 tomb=false ghost=1 step 2500: live 337 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 14 nearest 0 evict 0 failed 0
+f=0 tomb=false ghost=1 step 3000: live 342 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 15 nearest 0 evict 0 failed 0
+f=100 tomb=false ghost=1 step 500: live 323 missing 0 extra 0 graphs 6
+f=100 tomb=false ghost=1 step 1000: live 352 missing 0 extra 0 graphs 9
+f=100 tomb=false ghost=1 step 1500: live 334 missing 0 extra 0 graphs 12
+f=100 tomb=false ghost=1 step 2000: live 360 missing 0 extra 0 graphs 15
+f=100 tomb=false ghost=1 step 2500: live 337 missing 0 extra 0 graphs 18
+f=100 tomb=false ghost=1 step 3000: live 342 missing 0 extra 0 graphs 21
+f=100 tomb=true ghost=1 step 500: live 323 missing 0 extra 0 graphs 6
+f=100 tomb=true ghost=1 step 1000: live 352 missing 0 extra 0 graphs 9
+f=100 tomb=true ghost=1 step 1500: live 334 missing 0 extra 0 graphs 12
+f=100 tomb=true ghost=1 step 2000: live 360 missing 0 extra 0 graphs 15
+f=100 tomb=true ghost=1 step 2500: live 337 missing 0 extra 0 graphs 18
+f=100 tomb=true ghost=1 step 3000: live 342 missing 0 extra 0 graphs 21
+test index::falkordb::vector::tests::churn_keeps_every_live_node_reachable ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 938 filtered out; finished in 0.20s
+
+     Running tests/matrix_concurrent_drop.rs (target/release/build/graph/06539f9d158aff4a/out/matrix_concurrent_drop-06539f9d158aff4a)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
