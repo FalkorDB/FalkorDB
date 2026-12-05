@@ -2492,6 +2492,9 @@ fn delstep_c(
                 out.push((list, ids));
                 continue;
             }
+            // SPIKE D5 crash fix: a record with no vector at the read version (deleted since)
+            // cannot be pruned; keep its first `width` links (its own live links come first).
+            list.truncate(main.params.width);
         }
         pruned.push(false);
         out.push((list, ids));
