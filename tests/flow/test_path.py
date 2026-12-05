@@ -342,3 +342,18 @@ class testPath(FlowTestsBase):
                    RETURN a.name ORDER BY [p IN range(1, length(p)) | p * 10][-1]"""
         result = self.graph.query(query).result_set
         self.env.assertEquals(result, [['placeOrder'], ['checkout']])
+
+        # a projected path expression repeated in ORDER BY: both sides rebuild
+        # the path, and matching them compares the path AST pointers
+        query = """MATCH p = (a:F)-[:CALLS*1..]->(t:F {name: 'calculateTotal'})
+                   RETURN length(p) AS l ORDER BY length(p) DESC"""
+        result = self.graph.query(query).result_set
+        self.env.assertEquals(result, [[2], [1]])
+
+        # a pattern comprehension's local path doesn't capture the outer one
+        # in ORDER BY
+        query = """MATCH p = (a:F)-[:CALLS]->(b:F)
+                   RETURN [p = (a)-[:CALLS]->(b) | length(p)] AS paths
+                   ORDER BY length(p)"""
+        result = self.graph.query(query).result_set
+        self.env.assertEquals(result, [[[1]], [[1]]])
