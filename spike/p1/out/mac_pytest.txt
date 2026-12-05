@@ -1,0 +1,15 @@
+.......                                                                  [100%]
+7 passed in 18.68s
+FAILED tests/test_p1tmp_spike.py::test_overtaken_vector_write_runs_again - as...
+1 failed, 6 passed in 26.16s
+MAC_DONE
+# Above: run 1 P1 off (7 passed), run 2 env FALKORDB_VECTOR_P1_EARLY=6 FALKORDB_VECTOR_P1_STAMPS=1 (6 passed, 1 failed:
+# test_overtaken_vector_write_runs_again, a timing test: a 1.5 s calibrated slow write must be overtaken).
+# Mac load average 13-14 at the time (M1's memory runs). Reruns, 21:22-21:23 IST:
+off 1: 7 passed in 18.79s
+on 1: 7 passed in 20.07s
+off 2: 7 passed in 18.28s
+on 2: 7 passed in 20.62s
+off 3: 7 passed in 18.33s
+on 3: 7 passed in 17.53s
+# Earlier (first build of the same code before a rename-only clippy fix, 21:16): off 7 passed, on 7 passed.
