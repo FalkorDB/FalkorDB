@@ -108,6 +108,104 @@ pub mod w1 {
     pub fn reset() { for c in &C { c.store(0, Relaxed); } }
 }
 
+/// SPIKE W4: merge counters and settings. Read with `GRAPH.DEBUG VSTATS` (appended to W1's).
+pub mod w4 {
+    use std::sync::atomic::{AtomicU64, AtomicU8, Ordering::Relaxed};
+    pub const NAMES: [&str; 31] = [
+        "m_started", "m_published", "m_discarded", "m_gone", "rebases", "ns_rebase",
+        "ns_m_publish_gil", "m_no_room", "m_stranded", "m_rescued", "m_lost", "ns_m_delete",
+        "ns_m_search", "ns_m_back", "ns_m_apply", "ns_m_entry", "ns_m_total", "m_deleted",
+        "m_inserted", "m_repruned", "m_blocks_copied", "m_undone", "m_rebase_anomaly",
+        "ns_m_delay", "ns_pub_rebase", "pub_rebase_n", "ns_pub_rebase_max", "ns_pub_plain",
+        "pub_plain_n", "ns_pub_plain_max", "ns_m_publish_gil_max",
+    ];
+    pub static C: [AtomicU64; 31] = [const { AtomicU64::new(0) }; 31];
+    /// A concurrent writer's publish (GIL hold) that rebased over a merge, and one that did not.
+    pub const PUB_REB_NS: usize = 24;
+    pub const PUB_REB_N: usize = 25;
+    pub const PUB_REB_MAX: usize = 26;
+    pub const PUB_NS: usize = 27;
+    pub const PUB_N: usize = 28;
+    pub const PUB_MAX: usize = 29;
+    pub const NS_GIL_MAX: usize = 30;
+    pub fn max(i: usize, v: u64) { C[i].fetch_max(v, Relaxed); }
+    /// (start, end) of each merge (unix ns), and whether it published: `GRAPH.DEBUG VMERGELOG`.
+    pub static LOG: std::sync::Mutex<Vec<(u64, u64, u64)>> = std::sync::Mutex::new(Vec::new());
+    #[must_use]
+    pub fn unix_ns() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as u64)
+    }
+    pub const STARTED: usize = 0;
+    pub const PUBLISHED: usize = 1;
+    pub const DISCARDED: usize = 2;
+    pub const GONE: usize = 3;
+    pub const REBASES: usize = 4;
+    pub const NS_REBASE: usize = 5;
+    pub const NS_GIL: usize = 6;
+    pub const NO_ROOM: usize = 7;
+    pub const STRANDED: usize = 8;
+    pub const RESCUED: usize = 9;
+    pub const LOST: usize = 10;
+    pub const NS_DELETE: usize = 11;
+    pub const NS_SEARCH: usize = 12;
+    pub const NS_BACK: usize = 13;
+    pub const NS_APPLY: usize = 14;
+    pub const NS_ENTRY: usize = 15;
+    pub const NS_TOTAL: usize = 16;
+    pub const DELETED: usize = 17;
+    pub const INSERTED: usize = 18;
+    pub const REPRUNED: usize = 19;
+    pub const BLOCKS: usize = 20;
+    /// A writer published a version whose vector index had fewer merges than the published one.
+    pub const UNDONE: usize = 21;
+    pub const ANOMALY: usize = 22;
+    pub const NS_DELAY: usize = 23;
+    pub fn add(i: usize, v: u64) { C[i].fetch_add(v, Relaxed); }
+    pub fn snapshot() -> Vec<(&'static str, u64)> {
+        NAMES.iter().zip(C.iter()).map(|(n, c)| (*n, c.load(Relaxed))).collect()
+    }
+    pub fn reset() {
+        for c in &C { c.store(0, Relaxed); }
+        LOG.lock().unwrap().clear();
+    }
+
+    fn env_u64(name: &str, default: u64) -> u64 {
+        std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
+    }
+    /// Planted bug (env `FALKORDB_VECTOR_BUG`, default 0 = none): 1 = the writer's rebase keeps
+    /// the fork's main and frozen list; 2 = the merge publish drops frozen graphs appended while
+    /// it ran; 3 = the delete step skips the neighbour repair and the guard; 4 = the merge ignores
+    /// the first consumed graph's tombstones. `GRAPH.DEBUG VBUG n` sets it.
+    pub static BUG: AtomicU8 = AtomicU8::new(255);
+    #[must_use]
+    pub fn bug() -> u8 {
+        let m = BUG.load(Relaxed);
+        if m != 255 {
+            return m;
+        }
+        let m = env_u64("FALKORDB_VECTOR_BUG", 0) as u8;
+        BUG.store(m, Relaxed);
+        m
+    }
+    /// Merges on (env `FALKORDB_VECTOR_MERGE`, default 1). Also makes CREATE INDEX build main.
+    #[must_use]
+    pub fn on() -> bool { env_u64("FALKORDB_VECTOR_MERGE", 1) == 1 }
+    /// Threads a merge splits its searches and prunes across (`FALKORDB_VECTOR_MERGE_THREADS`).
+    #[must_use]
+    pub fn threads() -> usize { env_u64("FALKORDB_VECTOR_MERGE_THREADS", 1).max(1) as usize }
+    /// Trigger: frozen graphs (`FALKORDB_VECTOR_MERGE_K`, default 2).
+    #[must_use]
+    pub fn k() -> usize { env_u64("FALKORDB_VECTOR_MERGE_K", 2).max(1) as usize }
+    /// Trigger: tombstones in frozen graphs over this per mille of main (default 50 = 5%).
+    #[must_use]
+    pub fn tomb_permille() -> u64 { env_u64("FALKORDB_VECTOR_MERGE_TOMB_PERMILLE", 50) }
+    /// A merge sleeps this long between its read and its publish (spike, for the history check).
+    #[must_use]
+    pub fn delay_ms() -> u64 { env_u64("FALKORDB_VECTOR_MERGE_DELAY_MS", 0) }
+}
+
 const EMPTY: u32 = u32::MAX;
 
 /// SPIKE B1 switch: 0 = one vector at a time (today), 1 = batched insert with the batch's own
@@ -406,6 +504,25 @@ impl Records {
         new
     }
 
+    /// SPIKE W4: drop `id`'s record (the merge's delete step). Whether it had one.
+    fn remove(
+        &mut self,
+        id: u32,
+    ) -> bool {
+        if !self.contains(id) {
+            return false;
+        }
+        let i = id as usize;
+        let w = self.width;
+        let s = i % BLOCK;
+        let b = self.block_mut(i / BLOCK);
+        let r = (b.pres & ((1u32 << s) - 1)).count_ones() as usize;
+        b.recs.drain(r * w..(r + 1) * w);
+        b.pres &= !(1u32 << s);
+        self.count -= 1;
+        true
+    }
+
     /// Every id with a record, ascending.
     fn ids(&self) -> impl Iterator<Item = u32> + '_ {
         self.root.iter().enumerate().flat_map(|(ri, p)| {
@@ -423,8 +540,7 @@ impl Records {
         })
     }
 
-    /// Every block's allocation, for the sharing test.
-    #[cfg(test)]
+    /// Every block's allocation, for the sharing test and the merge's copy count.
     fn block_ptrs(&self) -> Vec<*const Block> {
         self.root
             .iter()
@@ -1516,8 +1632,21 @@ pub struct VectorSet {
     f: usize,
     /// (b) when true, (a) when false.
     tomb: bool,
+    /// SPIKE W4: the main graph, older than every frozen graph; built at CREATE INDEX (when
+    /// `build_main`) and replaced only by a merge's publish. Empty until then.
+    pub main: Arc<VectorIndex>,
     pub frozen: Arc<Vec<Arc<VectorIndex>>>,
     pub w: Arc<VectorIndex>,
+    /// SPIKE W4: frozen graphs consumed by merges so far: `frozen[i]` is the (`merged` + i)-th
+    /// graph frozen in this index. Never falls in a published version.
+    pub merged: u64,
+    /// SPIKE W4: merges published into this index.
+    pub merges: u64,
+    /// SPIKE W4: set while a merge of this index runs (one at a time). Shared by every version of
+    /// one index instance, so it is also the instance's identity (a re-created index has another).
+    merging: Arc<std::sync::atomic::AtomicBool>,
+    /// SPIKE W4: whether `build` builds main (merges on) or W2's frozen chunks.
+    build_main: bool,
 }
 
 impl VectorSet {
@@ -1530,7 +1659,9 @@ impl VectorSet {
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(0);
-        Self::with(params, attr, f, tomb_mode_env())
+        let mut s = Self::with(params, attr, f, tomb_mode_env());
+        s.build_main = w4::on();
+        s
     }
 
     #[must_use]
@@ -1542,11 +1673,16 @@ impl VectorSet {
     ) -> Self {
         Self {
             w: Arc::new(VectorIndex::new(params.clone(), attr)),
+            main: Arc::new(VectorIndex::new(params.clone(), attr)),
             params,
             attr,
             f,
             tomb,
             frozen: Arc::new(Vec::new()),
+            merged: 0,
+            merges: 0,
+            merging: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            build_main: false,
         }
     }
 
@@ -1555,10 +1691,10 @@ impl VectorSet {
         self.params.dim
     }
 
-    /// Graphs searched per query: the frozen ones and W.
+    /// Graphs searched per query: main (once it has nodes), the frozen ones and W.
     #[must_use]
     pub fn graphs(&self) -> usize {
-        self.frozen.len() + 1
+        self.frozen.len() + 1 + usize::from(self.main.entry != EMPTY)
     }
 
     fn freeze_w(&mut self) {
@@ -1588,7 +1724,12 @@ impl VectorSet {
                 w.mark_dead(id);
             }
         } else {
-            // (a): every graph with a live record of the id.
+            // (a): every graph with a live record of the id (main too; (a) never merges).
+            if self.main.recs.contains(id) && !self.main.dead.contains(id) {
+                let m = Arc::make_mut(&mut self.main);
+                m.mark_dead(id);
+                m.live -= 1;
+            }
             for i in 0..self.frozen.len() {
                 w1::add(w1::DEL_PROBES, 1);
                 let g = &self.frozen[i];
@@ -1649,6 +1790,11 @@ impl VectorSet {
         store: &AttributeStore,
         nodes: &[u64],
     ) {
+        if self.build_main {
+            // SPIKE W4: CREATE INDEX on existing nodes builds main directly.
+            Arc::make_mut(&mut self.main).build(store, nodes.iter().copied());
+            return;
+        }
         if self.f == 0 {
             Arc::make_mut(&mut self.w).build(store, nodes.iter().copied());
             return;
@@ -1674,10 +1820,9 @@ impl VectorSet {
         let l = self.params.ef_runtime.max(k);
         let mut all: Vec<(u64, f32)> = Vec::new();
         let mut graphs = 0u64;
-        let list: Vec<&VectorIndex> = self
-            .frozen
-            .iter()
-            .map(AsRef::as_ref)
+        // SPIKE W4: main first, the oldest: its candidates are checked against every newer graph.
+        let list: Vec<&VectorIndex> = std::iter::once(self.main.as_ref())
+            .chain(self.frozen.iter().map(AsRef::as_ref))
             .chain(std::iter::once(self.w.as_ref()))
             .collect();
         let (evals, lookups) = SCRATCH.with(|sc| {
@@ -1710,6 +1855,513 @@ impl VectorSet {
         w1::add(w1::Q_DUPS, (before - all.len()) as u64);
         all.truncate(k);
         all
+    }
+
+    /// SPIKE W4: whether this version's index wants a merge: (b) only, merges on, and the frozen
+    /// list holds K graphs, or its tombstones pass the per-mille of main's live nodes.
+    #[must_use]
+    pub fn wants_merge(&self) -> bool {
+        if !self.tomb || !w4::on() || self.frozen.is_empty() {
+            return false;
+        }
+        if self.frozen.len() >= w4::k() {
+            return true;
+        }
+        let tombs: u64 = self.frozen.iter().map(|g| g.dead.len()).sum();
+        tombs * 1000 > w4::tomb_permille() * self.main.live.max(1)
+    }
+
+    /// SPIKE W4: claim this index's one merge; whether this caller got it.
+    #[must_use]
+    pub fn try_begin_merge(&self) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.merging
+            .compare_exchange(false, true, SeqCst, SeqCst)
+            .is_ok()
+    }
+
+    /// SPIKE W4: the flag `try_begin_merge` set, for the job to clear.
+    #[must_use]
+    pub fn merging_flag(&self) -> Arc<std::sync::atomic::AtomicBool> {
+        Arc::clone(&self.merging)
+    }
+
+    /// SPIKE W4: what a merge of this (published) version reads: main and every frozen graph.
+    #[must_use]
+    pub fn merge_input(&self) -> Option<MergeInput> {
+        if self.frozen.is_empty() {
+            return None;
+        }
+        Some(MergeInput {
+            main: Arc::clone(&self.main),
+            consumed: self.frozen.as_ref().clone(),
+            merged: self.merged,
+            read_frozen: Arc::clone(&self.frozen),
+        })
+    }
+
+    /// SPIKE W4: this published version with `main2` installed, if the merge still fits: the
+    /// published main is the one it read and the published frozen list still starts with the
+    /// graphs it consumed (by identity). The later frozen graphs and W are kept. `None`: discard.
+    #[must_use]
+    pub fn install_merge(
+        &self,
+        input: &MergeInput,
+        main2: Arc<VectorIndex>,
+        bug: u8,
+    ) -> Option<Self> {
+        let k = input.consumed.len();
+        if !Arc::ptr_eq(&self.main, &input.main)
+            || self.merged != input.merged
+            || self.frozen.len() < k
+            || !self
+                .frozen
+                .iter()
+                .zip(&input.consumed)
+                .all(|(a, b)| Arc::ptr_eq(a, b))
+        {
+            return None;
+        }
+        // Planted bug 2: keep the list the merge read, dropping graphs frozen while it ran.
+        let rest = if bug == 2 {
+            input.read_frozen[k..].to_vec()
+        } else {
+            self.frozen[k..].to_vec()
+        };
+        let mut s = self.clone();
+        s.main = main2;
+        s.frozen = Arc::new(rest);
+        s.merged += k as u64;
+        s.merges += 1;
+        Some(s)
+    }
+
+    /// SPIKE W4: whether `published` (the same index) has merges this fork lacks.
+    #[must_use]
+    pub fn overtaken_by_merge(
+        &self,
+        published: &Self,
+    ) -> bool {
+        Arc::ptr_eq(&self.merging, &published.merging) && published.merged != self.merged
+    }
+
+    /// SPIKE W4: whether this fork's version would undo a merge `published` has.
+    #[must_use]
+    pub fn undoes_merge(
+        &self,
+        published: &Self,
+    ) -> bool {
+        Arc::ptr_eq(&self.merging, &published.merging) && self.merged < published.merged
+    }
+
+    /// SPIKE W4, the writer's rebase: a fork made before a merge published takes the published
+    /// main and frozen list, then appends the frozen graphs it made itself and keeps its own W.
+    /// The published version has the fork's base data version (a merge keeps it; a fork a writer
+    /// overtook is refused before this), so its frozen list ends where the fork's base list ended.
+    /// Whether it rebased.
+    pub fn rebase_onto(
+        &mut self,
+        published: &Self,
+        bug: u8,
+    ) -> bool {
+        if !self.overtaken_by_merge(published) || bug == 1 {
+            return false;
+        }
+        let pub_end = published.merged + published.frozen.len() as u64;
+        let fork_end = self.merged + self.frozen.len() as u64;
+        if published.merged < self.merged || pub_end > fork_end || pub_end < published.merged {
+            w4::add(w4::ANOMALY, 1);
+            return false;
+        }
+        let own_from = (pub_end - self.merged) as usize;
+        let overlap_from = (published.merged - self.merged) as usize;
+        // The overlap must be the same graphs, or the fork is not on the published base.
+        let overlap_ok = overlap_from <= own_from
+            && self.frozen[overlap_from.min(own_from)..own_from]
+                .iter()
+                .zip(published.frozen.iter())
+                .all(|(a, b)| Arc::ptr_eq(a, b));
+        if !overlap_ok {
+            w4::add(w4::ANOMALY, 1);
+        }
+        let mut list = published.frozen.as_ref().clone();
+        list.extend(self.frozen[own_from..].iter().cloned());
+        self.frozen = Arc::new(list);
+        self.main = Arc::clone(&published.main);
+        self.merged = published.merged;
+        self.merges = published.merges;
+        true
+    }
+
+    /// SPIKE W4: (merged, merges, frozen graphs, main live, main records), for checks.
+    #[must_use]
+    pub fn merge_state(&self) -> (u64, u64, usize, u64, usize) {
+        (
+            self.merged,
+            self.merges,
+            self.frozen.len(),
+            self.main.live,
+            self.main.recs.count,
+        )
+    }
+}
+
+/// SPIKE W4: what a merge reads from one published version: all immutable.
+pub struct MergeInput {
+    pub main: Arc<VectorIndex>,
+    /// The frozen graphs it folds into main, oldest first: a prefix of the list it read.
+    pub consumed: Vec<Arc<VectorIndex>>,
+    /// The index's `merged` when read.
+    pub merged: u64,
+    /// The whole frozen list it read (planted bug 2 publishes its tail).
+    pub read_frozen: Arc<Vec<Arc<VectorIndex>>>,
+}
+
+/// SPIKE W4: what one merge did and what it cost (ns; CPU summed over threads).
+#[derive(Clone, Debug, Default)]
+pub struct MergeStats {
+    pub threads: usize,
+    pub ns_delete: u64,
+    pub cpu_delete: u64,
+    pub ns_search: u64,
+    pub cpu_search: u64,
+    pub ns_back: u64,
+    pub ns_apply: u64,
+    pub ns_entry: u64,
+    pub ns_total: u64,
+    pub cpu_total: u64,
+    pub deleted: u64,
+    pub inserted: u64,
+    pub repruned: u64,
+    pub no_room: u64,
+    pub stranded: u64,
+    pub rescued: u64,
+    pub lost: u64,
+    pub rounds: u64,
+    pub blocks_copied: u64,
+    pub blocks_total: u64,
+}
+
+/// This thread's CPU time, ns.
+fn thread_cpu_ns() -> u64 {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    unsafe {
+        libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &raw mut ts);
+    }
+    ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+}
+
+/// `f` over `items` on `threads` scoped threads (work handed out 16 at a time), results in
+/// order, and the CPU time all of them used.
+fn par_map<T: Sync, R: Send>(
+    threads: usize,
+    items: &[T],
+    f: impl Fn(&T) -> R + Sync,
+) -> (Vec<R>, u64, bool) {
+    if threads <= 1 || items.len() < 32 {
+        // Inline: this thread's CPU, which the caller's own count already has.
+        let c0 = thread_cpu_ns();
+        let r = items.iter().map(&f).collect();
+        return (r, thread_cpu_ns() - c0, true);
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let parts: Vec<(Vec<(usize, R)>, u64)> = std::thread::scope(|s| {
+        let hs: Vec<_> = (0..threads)
+            .map(|_| {
+                s.spawn(|| {
+                    let c0 = thread_cpu_ns();
+                    let mut out = vec![];
+                    loop {
+                        let i = next.fetch_add(16, std::sync::atomic::Ordering::Relaxed);
+                        if i >= items.len() {
+                            break;
+                        }
+                        for j in i..(i + 16).min(items.len()) {
+                            out.push((j, f(&items[j])));
+                        }
+                    }
+                    (out, thread_cpu_ns() - c0)
+                })
+            })
+            .collect();
+        hs.into_iter().map(|h| h.join().expect("merge worker")).collect()
+    });
+    let cpu = parts.iter().map(|p| p.1).sum();
+    let mut all: Vec<(usize, R)> = parts.into_iter().flat_map(|p| p.0).collect();
+    all.sort_unstable_by_key(|x| x.0);
+    (all.into_iter().map(|x| x.1).collect(), cpu, false)
+}
+
+/// SPIKE W4: build main' from `input` (main and the consumed frozen graphs, all immutable), reading
+/// vectors from `store` (the read version's node attributes). FreshDiskANN's merge:
+/// - **delete**: the ids the consumed graphs' tombstones (and newer records) hide in main leave
+///   main'; each live main node that linked to one is re-pruned with that node's live
+///   out-neighbours added; then the guard puts a node left with no incoming link back into the
+///   list that dropped it, room permitting;
+/// - **insert**: the consumed graphs' live nodes (newest copy only), in rounds no larger than
+///   main' (one round when main' is the larger), each node seeded with its frozen-graph links
+///   (L1); searches and prunes split across `threads`, then lists set serially, one prune per
+///   reverse-link target, with the guard;
+/// - **entry**: the medoid, then any live node left with no incoming link is linked from its
+///   nearest node with room.
+///
+/// main' shares every block it does not change with main.
+#[allow(clippy::too_many_lines)]
+pub fn merge(
+    input: &MergeInput,
+    store: &AttributeStore,
+    threads: usize,
+    bug: u8,
+) -> (VectorIndex, MergeStats) {
+    use std::time::Instant;
+    let t_all = Instant::now();
+    let c_all = thread_cpu_ns();
+    let mut st = MergeStats {
+        threads,
+        ..MergeStats::default()
+    };
+    let main = &input.main;
+    let fs = &input.consumed;
+    let empty = RoaringBitmap::new();
+    // Newest copy of each id, newest graph first: a record in graph j is live unless j's dead set
+    // has it or a newer consumed graph has a record or a tombstone of it.
+    let mut seen = RoaringBitmap::new();
+    let mut new_nodes: Vec<(u32, usize)> = vec![];
+    for j in (0..fs.len()).rev() {
+        let g = &fs[j];
+        // Planted bug 4: the first consumed graph's tombstones are ignored.
+        let dead: &RoaringBitmap = if bug == 4 && j == 0 { &empty } else { &g.dead };
+        for x in g.recs.ids() {
+            if !seen.contains(x) && !dead.contains(x) && g.vec_of(store, x).is_some() {
+                new_nodes.push((x, j));
+            }
+        }
+        for x in g.recs.ids() {
+            seen.insert(x);
+        }
+        seen |= dead;
+    }
+    new_nodes.sort_unstable();
+    let new_set: RoaringBitmap = new_nodes.iter().map(|x| x.0).collect();
+
+    // ---- delete
+    let t = Instant::now();
+    let mut del = RoaringBitmap::new();
+    for x in main.recs.ids() {
+        if main.dead.contains(x) || seen.contains(x) {
+            del.insert(x);
+        }
+    }
+    st.deleted = del.len();
+    let affected: Vec<u32> = main
+        .recs
+        .ids()
+        .filter(|&p| !del.contains(p) && main.links(p).iter().any(|y| del.contains(*y)))
+        .collect();
+    st.repruned = affected.len() as u64;
+    let r = main.params.r;
+    let (lists, cpu_d, inline_d) = par_map(threads, &affected, |&p| {
+        let kept: Vec<u32> = main.links(p).iter().copied().filter(|y| !del.contains(*y)).collect();
+        if bug == 3 {
+            // Planted bug 3: drop the links, no repair, no guard.
+            return (kept, vec![]);
+        }
+        let mut ids: Vec<u32> = vec![];
+        for &y in main.links(p) {
+            if del.contains(y) {
+                ids.extend(main.links(y).iter().copied().filter(|&z| z != p && !del.contains(z)));
+            } else {
+                ids.push(y);
+            }
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        let Some(pv) = main.vec_of(store, p) else {
+            return (kept, vec![]);
+        };
+        let mut pool = Vec::with_capacity(ids.len());
+        main.pool_batch(store, pv, &ids, &mut pool);
+        let nl = main.robust_prune(store, p, &mut pool, r);
+        (nl, ids)
+    });
+    let mut m2: VectorIndex = (**main).clone();
+    m2.ghosts = Records::new(m2.params.width);
+    m2.dead = Arc::new(RoaringBitmap::new());
+    for x in &del {
+        let old: Vec<u32> = m2.links(x).to_vec();
+        for y in old {
+            let d = m2.indeg.get(y as usize);
+            m2.indeg.set(y as usize, d.saturating_sub(1));
+        }
+        m2.recs.remove(x);
+    }
+    for (&p, (nl, _)) in affected.iter().zip(&lists) {
+        m2.set_list(p, nl);
+    }
+    if m2.entry == EMPTY || del.contains(m2.entry) {
+        m2.entry = m2.recs.ids().next().unwrap_or(EMPTY);
+    }
+    let mut no_room: Vec<u32> = vec![];
+    for (&p, (nl, ids)) in affected.iter().zip(&lists) {
+        for &x in ids {
+            if nl.contains(&x) || x == m2.entry || m2.indeg.get(x as usize) > 0 {
+                continue;
+            }
+            let now = m2.links(p);
+            if now.len() < m2.params.width {
+                let mut v = now.to_vec();
+                v.push(x);
+                m2.set_list(p, &v);
+            } else {
+                no_room.push(x);
+            }
+        }
+    }
+    no_room.sort_unstable();
+    no_room.dedup();
+    st.no_room = no_room.iter().filter(|&&x| m2.indeg.get(x as usize) == 0).count() as u64;
+    st.ns_delete = t.elapsed().as_nanos() as u64;
+    st.cpu_delete = cpu_d;
+    let mut workers_cpu = if inline_d { 0 } else { cpu_d };
+
+    // ---- insert, in rounds no larger than main'
+    let l_build = m2.params.l_build;
+    // A seeded link may name a new node a later round inserts: size the search stamps for it.
+    if let Some(&(x, _)) = new_nodes.iter().max_by_key(|x| x.0) {
+        m2.recs.end = m2.recs.end.max(x as usize + 1);
+    }
+    let mut rest: &[(u32, usize)] = &new_nodes;
+    while !rest.is_empty() {
+        st.rounds += 1;
+        if m2.entry == EMPTY {
+            let (x, _) = rest[0];
+            m2.set_list(x, &[]);
+            m2.entry = x;
+            rest = &rest[1..];
+            continue;
+        }
+        let take = rest.len().min(m2.recs.count.max(1));
+        let (round, later) = rest.split_at(take);
+        let t = Instant::now();
+        let m2r = &m2;
+        let (outs, cpu_s, inline_s) = par_map(threads, round, |&(x, j)| {
+            let q = m2r.vec_of(store, x).expect("new nodes have vectors");
+            let mut pool = vec![];
+            SCRATCH.with(|sc| {
+                m2r.search_into(store, q, l_build, &mut sc.borrow_mut(), Some(&mut pool), &[]);
+            });
+            // L1's seed: the node's links in its frozen graph, to live new nodes.
+            let mut have: Vec<u32> = pool.iter().map(|p| p.1).collect();
+            have.sort_unstable();
+            let seeds: Vec<u32> = fs[j]
+                .links(x)
+                .iter()
+                .copied()
+                .filter(|&y| y != x && new_set.contains(y) && have.binary_search(&y).is_err())
+                .collect();
+            m2r.pool_batch(store, q, &seeds, &mut pool);
+            m2r.robust_prune(store, x, &mut pool, r)
+        });
+        st.ns_search += t.elapsed().as_nanos() as u64;
+        st.cpu_search += cpu_s;
+        if !inline_s {
+            workers_cpu += cpu_s;
+        }
+        let t = Instant::now();
+        for (&(x, _), out) in round.iter().zip(&outs) {
+            m2.set_list(x, out);
+        }
+        st.ns_apply += t.elapsed().as_nanos() as u64;
+        let t = Instant::now();
+        let mut rev: Vec<(u32, u32)> = vec![];
+        for (&(x, _), out) in round.iter().zip(&outs) {
+            rev.extend(out.iter().map(|&m| (m, x)));
+        }
+        rev.sort_unstable();
+        let mut i = 0;
+        while i < rev.len() {
+            let m = rev[i].0;
+            let mut e = i;
+            while e < rev.len() && rev[e].0 == m {
+                e += 1;
+            }
+            let srcs: Vec<u32> = rev[i..e].iter().map(|x| x.1).collect();
+            m2.back_edges_grouped(store, m, &srcs);
+            i = e;
+        }
+        st.ns_back += t.elapsed().as_nanos() as u64;
+        rest = later;
+    }
+    st.inserted = new_nodes.len() as u64;
+
+    // ---- entry, then a link to any node left with none
+    let t = Instant::now();
+    m2.live = m2.recs.count as u64;
+    if m2.live > 0 {
+        m2.entry = m2.medoid(store);
+    }
+    // A record whose node a newer graph already hides (deleted since the read) may have no
+    // vector at the read version: it is passed through by readers, and needs no in-link.
+    let stranded: Vec<u32> = m2
+        .recs
+        .ids()
+        .filter(|&x| {
+            x != m2.entry && m2.indeg.get(x as usize) == 0 && m2.vec_of(store, x).is_some()
+        })
+        .collect();
+    st.stranded = stranded.len() as u64;
+    if bug != 3 {
+        for x in stranded {
+            let Some(q) = m2.vec_of(store, x) else {
+                continue;
+            };
+            let near = SCRATCH.with(|sc| m2.search_into(store, q, l_build, &mut sc.borrow_mut(), None, &[]));
+            let host = near
+                .iter()
+                .map(|c| c.1)
+                .find(|&y| y != x && m2.links(y).len() < m2.params.width);
+            if let Some(y) = host {
+                let mut v = m2.links(y).to_vec();
+                v.push(x);
+                m2.set_list(y, &v);
+                st.rescued += 1;
+            } else {
+                st.lost += 1;
+            }
+        }
+    }
+    st.ns_entry = t.elapsed().as_nanos() as u64;
+
+    let before: std::collections::HashSet<*const Block> = main.recs.block_ptrs().into_iter().collect();
+    let after = m2.recs.block_ptrs();
+    st.blocks_total = after.len() as u64;
+    st.blocks_copied = after.iter().filter(|p| !before.contains(p)).count() as u64;
+    st.ns_total = t_all.elapsed().as_nanos() as u64;
+    // CPU: this thread's, plus the workers' in the parallel phases (this thread waits there).
+    st.cpu_total = thread_cpu_ns() - c_all + workers_cpu;
+    (m2, st)
+}
+
+impl MergeStats {
+    /// Add this merge to the W4 counters.
+    pub fn record(&self) {
+        w4::add(w4::NO_ROOM, self.no_room);
+        w4::add(w4::STRANDED, self.stranded);
+        w4::add(w4::RESCUED, self.rescued);
+        w4::add(w4::LOST, self.lost);
+        w4::add(w4::NS_DELETE, self.ns_delete);
+        w4::add(w4::NS_SEARCH, self.ns_search);
+        w4::add(w4::NS_BACK, self.ns_back);
+        w4::add(w4::NS_APPLY, self.ns_apply);
+        w4::add(w4::NS_ENTRY, self.ns_entry);
+        w4::add(w4::NS_TOTAL, self.ns_total);
+        w4::add(w4::DELETED, self.deleted);
+        w4::add(w4::INSERTED, self.inserted);
+        w4::add(w4::REPRUNED, self.repruned);
+        w4::add(w4::BLOCKS, self.blocks_copied);
     }
 }
 
@@ -2069,6 +2721,567 @@ mod tests {
             live.insert(10);
             check_set(&mut s, &store, &live, d);
             println!("tomb={tomb}: graphs {}, W live {}", s.graphs(), s.w.live());
+        }
+    }
+
+    // ---------------------------------------------------------------- SPIKE W4
+
+    fn read_f32(
+        name: &str,
+        skip: usize,
+        n: usize,
+    ) -> Vec<Vec<f32>> {
+        use std::io::{Read, Seek, SeekFrom};
+        let path = format!("{}/../.handover/data/{name}", env!("CARGO_MANIFEST_DIR"));
+        let mut f = std::fs::File::open(&path).expect("SIFT data in .handover/data");
+        f.seek(SeekFrom::Start((skip * 128 * 4) as u64)).unwrap();
+        let mut buf = vec![0u8; n * 128 * 4];
+        f.read_exact(&mut buf).unwrap();
+        buf.chunks_exact(128 * 4)
+            .map(|c| {
+                c.chunks_exact(4)
+                    .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn put_rows(
+        store: &mut AttributeStore,
+        ids: &[u64],
+        vecs: &[Vec<f32>],
+    ) {
+        let rows: Vec<Value> = vecs
+            .iter()
+            .map(|v| Value::VecF32(Arc::new(v.iter().copied().collect::<ThinVec<f32>>())))
+            .collect();
+        store.insert_attrs_rows(ids, &[0], &rows).unwrap();
+    }
+
+    /// A workload on one index: SIFT vectors, ids handed out in order, the live set kept.
+    struct Wl {
+        s: VectorSet,
+        store: AttributeStore,
+        live: std::collections::BTreeSet<u64>,
+        /// Ids out of the index whose vector stays in the store (label removed).
+        out: Vec<u64>,
+        pool: Vec<Vec<f32>>,
+        fresh: usize,
+        next_id: u64,
+        rng: u64,
+    }
+
+    impl Wl {
+        fn rand(&mut self) -> u64 {
+            self.rng ^= self.rng << 13;
+            self.rng ^= self.rng >> 7;
+            self.rng ^= self.rng << 17;
+            self.rng
+        }
+        fn vector(&mut self) -> Vec<f32> {
+            self.fresh += 1;
+            self.pool[self.fresh - 1].clone()
+        }
+        fn insert(&mut self) -> u64 {
+            let id = self.next_id;
+            self.next_id += 1;
+            let v = self.vector();
+            put_vec(&mut self.store, id, &v);
+            self.s.apply(&mut vec![(id, true)], &self.store);
+            self.live.insert(id);
+            id
+        }
+        /// A live id below `hi`, at or above `lo`.
+        fn pick(&mut self, lo: u64, hi: u64) -> u64 {
+            loop {
+                let id = lo + self.rand() % (hi - lo);
+                if self.live.contains(&id) {
+                    return id;
+                }
+            }
+        }
+        fn delete(&mut self, id: u64) {
+            let mut gone = RoaringTreemap::new();
+            gone.insert(id);
+            self.s.apply(&mut vec![(id, false)], &self.store);
+            self.store.remove_all(&gone);
+            self.live.remove(&id);
+        }
+        fn remove_label(&mut self, id: u64) {
+            self.s.apply(&mut vec![(id, false)], &self.store);
+            self.live.remove(&id);
+            self.out.push(id);
+        }
+        fn add_label(&mut self) {
+            if let Some(id) = self.out.pop() {
+                self.s.apply(&mut vec![(id, true)], &self.store);
+                self.live.insert(id);
+            }
+        }
+        fn update(&mut self, id: u64) {
+            let v = self.vector();
+            put_vec(&mut self.store, id, &v);
+            self.s.apply(&mut vec![(id, false), (id, true)], &self.store);
+        }
+        fn reissue(&mut self, id: u64) {
+            self.delete(id);
+            let v = self.vector();
+            put_vec(&mut self.store, id, &v);
+            self.s.apply(&mut vec![(id, true)], &self.store);
+            self.live.insert(id);
+        }
+        /// While W is the current graph: inserts, and deletes, label removals, updates and a
+        /// reissue of ids in main (`< main_end`), in older graphs and in W itself; then inserts
+        /// until W freezes (`freeze`) or `extra` more.
+        fn phase(&mut self, main_end: u64, churn: usize, freeze: bool, extra: usize) {
+            let w_start = self.next_id;
+            for _ in 0..churn * 2 {
+                self.insert();
+            }
+            let hi = self.next_id;
+            for i in 0..churn {
+                // main, older graphs, this W, in turn
+                let (lo, hi2) = match i % 3 {
+                    0 => (0, main_end),
+                    1 => (main_end, w_start.max(main_end + 1)),
+                    _ => (w_start, hi),
+                };
+                if lo + 1 >= hi2 || self.live.range(lo..hi2).next().is_none() {
+                    continue;
+                }
+                let id = self.pick(lo, hi2);
+                match i % 4 {
+                    0 => self.delete(id),
+                    1 => self.remove_label(id),
+                    2 => self.update(id),
+                    _ => {
+                        self.reissue(id);
+                        self.add_label();
+                    }
+                }
+            }
+            if freeze {
+                let k = self.s.frozen.len();
+                while self.s.frozen.len() == k {
+                    self.insert();
+                }
+            } else {
+                for _ in 0..extra {
+                    self.insert();
+                }
+            }
+        }
+    }
+
+    /// Ids of `g` (no dead records) not reachable from its entry.
+    fn unreachable(g: &VectorIndex) -> Vec<u32> {
+        let mut seen = std::collections::HashSet::new();
+        let mut stack = vec![g.entry];
+        seen.insert(g.entry);
+        while let Some(x) = stack.pop() {
+            for &y in g.links(x) {
+                if g.recs.contains(y) && seen.insert(y) {
+                    stack.push(y);
+                }
+            }
+        }
+        g.recs.ids().filter(|x| !seen.contains(x)).collect()
+    }
+
+    /// KNN(k = all) of `s` equals `live`, with no node returned by two graphs.
+    fn knn_all_is(
+        s: &VectorSet,
+        store: &AttributeStore,
+        live: &std::collections::BTreeSet<u64>,
+        what: &str,
+    ) {
+        let mut s = s.clone();
+        s.params.ef_runtime = live.len() + 64;
+        let dups = w1::C[w1::Q_DUPS].load(std::sync::atomic::Ordering::Relaxed);
+        let got = s.query(store, &vec![30.0f32; 128], live.len() + 64);
+        let set: std::collections::BTreeSet<u64> = got.iter().map(|x| x.0).collect();
+        let missing: Vec<u64> = live.difference(&set).copied().take(10).collect();
+        let extra: Vec<u64> = set.difference(live).copied().take(10).collect();
+        assert!(
+            missing.is_empty() && extra.is_empty(),
+            "{what}: KNN(k = all) != live set: missing {missing:?}, extra {extra:?}"
+        );
+        assert_eq!(
+            w1::C[w1::Q_DUPS].load(std::sync::atomic::Ordering::Relaxed),
+            dups,
+            "{what}: a node came from two graphs"
+        );
+    }
+
+    /// Recall@10 of `s` at efRuntime `ef` over `qs`, truth by brute force over `live`.
+    fn recall10(
+        s: &VectorSet,
+        store: &AttributeStore,
+        live: &[u64],
+        qs: &[Vec<f32>],
+        ef: usize,
+    ) -> f64 {
+        let mut s = s.clone();
+        s.params.ef_runtime = ef;
+        let (truth, _, _) = par_map(8, qs, |q| brute(store, live, q, 10));
+        let hits: usize = qs
+            .iter()
+            .zip(&truth)
+            .map(|(q, t)| {
+                s.query(store, q, 10)
+                    .iter()
+                    .filter(|x| t.contains(&x.0))
+                    .count()
+            })
+            .sum();
+        hits as f64 / (qs.len() * 10) as f64
+    }
+
+    fn workload(
+        main_n: usize,
+        f: usize,
+        extra_vectors: usize,
+    ) -> Wl {
+        workload_m(main_n, f, extra_vectors, 32)
+    }
+
+    fn workload_m(
+        main_n: usize,
+        f: usize,
+        extra_vectors: usize,
+        m: usize,
+    ) -> Wl {
+        let base = read_f32("sift128_200000_base.bin", 0, main_n);
+        let pool = read_f32("sift128_200000_base.bin", main_n, extra_vectors);
+        let mut store = AttributeStore::new();
+        let ids: Vec<u64> = (0..main_n as u64).collect();
+        for (c, vs) in ids.chunks(4096).zip(base.chunks(4096)) {
+            put_rows(&mut store, c, vs);
+        }
+        let mut s = VectorSet::with(VectorParams::new(128, m, 200, 10), 0, f, true);
+        s.build_main = true;
+        s.build(&store, &ids);
+        Wl {
+            s,
+            store,
+            live: ids.into_iter().collect(),
+            out: vec![],
+            pool,
+            fresh: 0,
+            next_id: main_n as u64,
+            rng: 0x2545_F491_4F6C_DD1D,
+        }
+    }
+
+    /// SPIKE W4: main (8,000 SIFT) plus 2 frozen graphs plus W, with inserts, deletes, label
+    /// removals, updates and reissued ids in each. A merge reads that version; meanwhile a writer
+    /// publishes another frozen graph, and a second writer forks, freezes one more, and publishes
+    /// after the merge (so it rebases). Checks: main' holds exactly the live ids of main and the
+    /// consumed graphs; every node of main' is reachable from its entry; KNN(k = all) is the live
+    /// set at every step; recall@10 after the merge is no lower than before. `W4_BUG=n` plants
+    /// bug n; `W4_THREADS` (default 4) splits the merge.
+    #[test]
+    fn merge_keeps_live_set_reachability_and_recall() {
+        let bug: u8 = std::env::var("W4_BUG").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let threads: usize = std::env::var("W4_THREADS").ok().and_then(|v| v.parse().ok()).unwrap_or(4);
+        let main_n = 8000u64;
+        let mut wl = workload(main_n as usize, 1000, 6000);
+        wl.phase(main_n, 90, true, 0);
+        wl.phase(main_n, 90, true, 0);
+        wl.phase(main_n, 90, false, 300);
+        assert_eq!(wl.s.frozen.len(), 2);
+        let s_v = wl.s.clone();
+        let live_v = wl.live.clone();
+        knn_all_is(&s_v, &wl.store, &live_v, "before the merge");
+
+        // The merge reads this version.
+        let input = s_v.merge_input().unwrap();
+        let store_v = wl.store.new_version();
+        // Meanwhile a writer publishes another frozen graph (p), and a second writer forks from p.
+        wl.phase(main_n, 30, true, 0);
+        let s_p = wl.s.clone();
+        let live_p = wl.live.clone();
+        let store_p = wl.store.new_version();
+        wl.phase(main_n, 30, true, 0);
+        assert_eq!(wl.s.frozen.len(), 4);
+
+        let (main2, st) = merge(&input, &store_v, threads, bug);
+        println!("merge: {st:?}");
+        // main' holds exactly the live ids of main and the consumed graphs, at the read version.
+        let in_main_or_consumed = |x: &u64| {
+            *x < main_n || input.consumed.iter().any(|g| g.recs.contains(*x as u32))
+        };
+        let want: std::collections::BTreeSet<u64> =
+            live_v.iter().copied().filter(in_main_or_consumed).filter(|x| {
+                // a newer record in W (not consumed) hides it in readers; main' may hold it or not
+                !s_v.w.recs.contains(*x as u32) || input.consumed.iter().any(|g| g.recs.contains(*x as u32))
+                    || *x < main_n
+            }).collect();
+        let have: std::collections::BTreeSet<u64> = main2.recs.ids().map(u64::from).collect();
+        // Every id main' holds is live at the read version unless W holds a newer record of it.
+        let stale: Vec<u64> = have
+            .iter()
+            .copied()
+            .filter(|x| !live_v.contains(x) && !s_v.w.recs.contains(*x as u32) && !s_v.w.dead.contains(*x as u32))
+            .take(10)
+            .collect();
+        assert!(stale.is_empty(), "main' holds ids dead at the read version: {stale:?}");
+        let lost: Vec<u64> = want
+            .iter()
+            .copied()
+            .filter(|x| !have.contains(x) && !s_v.w.recs.contains(*x as u32) && !s_v.w.dead.contains(*x as u32))
+            .take(10)
+            .collect();
+        assert!(lost.is_empty(), "main' lost live ids: {lost:?}");
+        let unr = unreachable(&main2);
+        assert!(unr.is_empty(), "{} of main' unreachable from its entry: {:?}", unr.len(), &unr[..unr.len().min(10)]);
+
+        // Recall on the read version, before and after.
+        let merged_v = s_v.install_merge(&input, Arc::new(main2.clone()), 0).unwrap();
+        knn_all_is(&merged_v, &store_v, &live_v, "the read version, merged");
+        let qs = read_f32("sift128_200000_query.bin", 0, 1000);
+        let lv: Vec<u64> = live_v.iter().copied().collect();
+        // Fewer graphs search fewer candidates at one efRuntime (W2: each graph gets its own L), so
+        // the bar is also one graph built over the same live set, by sequential insert.
+        let mut one = VectorSet::with(VectorParams::new(128, 32, 200, 10), 0, 0, true);
+        one.build_main = true;
+        one.build(&store_v, &lv);
+        for ef in [10, 40, 100] {
+            let before = recall10(&s_v, &store_v, &lv, &qs, ef);
+            let after = recall10(&merged_v, &store_v, &lv, &qs, ef);
+            let rebuilt = recall10(&one, &store_v, &lv, &qs, ef);
+            println!(
+                "recall@10 ef {ef}: before {before:.4} ({} graphs), after {after:.4} ({} graphs), one rebuilt graph {rebuilt:.4}",
+                s_v.graphs(),
+                merged_v.graphs()
+            );
+            assert!(after >= rebuilt - 0.005, "main' is worse than a rebuilt graph: {after} < {rebuilt}");
+            if ef >= 40 {
+                assert!(after >= before - 0.005, "recall fell: {before} -> {after}");
+            }
+        }
+
+        // The publish over p (one frozen graph newer than the merge's read).
+        let published = s_p
+            .install_merge(&input, Arc::new(main2), bug)
+            .expect("the merge fits p");
+        knn_all_is(&published, &store_p, &live_p, "p, merged");
+        // The second writer rebases, then publishes.
+        let mut fork = wl.s.clone();
+        assert!(fork.overtaken_by_merge(&published));
+        fork.rebase_onto(&published, bug);
+        assert!(
+            Arc::ptr_eq(&fork.main, &published.main) && !fork.undoes_merge(&published),
+            "the writer's version would undo the merge"
+        );
+        knn_all_is(&fork, &wl.store, &wl.live, "the rebased writer");
+        assert_eq!(fork.frozen.len(), 2, "p's newer frozen graph and the writer's own");
+        // A second merge on top finds the same live set.
+        let input2 = fork.merge_input().unwrap();
+        let (main3, _) = merge(&input2, &wl.store, threads, bug);
+        assert!(unreachable(&main3).is_empty());
+        let merged2 = fork.install_merge(&input2, Arc::new(main3), bug).unwrap();
+        knn_all_is(&merged2, &wl.store, &wl.live, "after a second merge");
+        assert!(merged2.frozen.is_empty() && merged2.merges == 2);
+    }
+
+    /// SPIKE W4: a delete-heavy merge on a sparse graph (M 4, so R 8): 40% of main's 3,000 SIFT
+    /// nodes tombstoned in one frozen graph (deleted or label removed), plus 200 inserts. Every
+    /// node of main' must be reachable from its entry, KNN(k = all) must be the live set, and
+    /// recall@10 no worse than one graph rebuilt over the live set. `W4_BUG` as above.
+    #[test]
+    fn merge_after_heavy_deletes_on_a_sparse_graph() {
+        let bug: u8 = std::env::var("W4_BUG").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let threads: usize = std::env::var("W4_THREADS").ok().and_then(|v| v.parse().ok()).unwrap_or(4);
+        let main_n = 3000u64;
+        let mut wl = workload_m(main_n as usize, 200, 1000, 4);
+        for i in 0..1200 {
+            let id = wl.pick(0, main_n);
+            if i % 2 == 0 { wl.delete(id) } else { wl.remove_label(id) }
+        }
+        while wl.s.frozen.is_empty() {
+            wl.insert();
+        }
+        let input = wl.s.merge_input().unwrap();
+        let (main2, st) = merge(&input, &wl.store, threads, bug);
+        println!("merge: {st:?}");
+        let unr = unreachable(&main2);
+        let merged = wl.s.install_merge(&input, Arc::new(main2), bug).unwrap();
+        let lv: Vec<u64> = wl.live.iter().copied().collect();
+        let mut one = VectorSet::with(VectorParams::new(128, 4, 200, 10), 0, 0, true);
+        one.build_main = true;
+        one.build(&wl.store, &lv);
+        let qs = read_f32("sift128_200000_query.bin", 0, 1000);
+        let mut fell = vec![];
+        for ef in [10, 40] {
+            let before = recall10(&wl.s, &wl.store, &lv, &qs, ef);
+            let after = recall10(&merged, &wl.store, &lv, &qs, ef);
+            let rebuilt = recall10(&one, &wl.store, &lv, &qs, ef);
+            println!("recall@10 ef {ef}: before {before:.4}, after {after:.4}, one rebuilt graph {rebuilt:.4}");
+            if after < rebuilt - 0.02 {
+                fell.push((ef, after, rebuilt));
+            }
+        }
+        assert!(unr.is_empty(), "{} of main' unreachable from its entry", unr.len());
+        knn_all_is(&merged, &wl.store, &wl.live, "merged");
+        assert!(fell.is_empty(), "main' worse than a rebuilt graph: {fell:?}");
+    }
+
+    /// SPIKE W4: random churn (create with the lowest free id, update, delete, label removal and
+    /// re-addition) on 16-d random vectors, F 12, a merge read whenever two graphs are frozen and
+    /// published `W4_LAG` (default 5) operations later over whatever was published meanwhile.
+    /// After every operation KNN(k = all) must be the live set. Prints where a missing node's
+    /// newest record is.
+    #[test]
+    fn churn_with_merges_keeps_every_live_node() {
+        let d = 16;
+        let lag: usize = std::env::var("W4_LAG").ok().and_then(|v| v.parse().ok()).unwrap_or(5);
+        let m: usize = std::env::var("W4_M").ok().and_then(|v| v.parse().ok()).unwrap_or(32);
+        let mut store = AttributeStore::new();
+        put(&mut store, 0..150, d);
+        let mut s = VectorSet::with(VectorParams::new(d, m, 32, 400), 0, 12, true);
+        s.build_main = true;
+        s.build(&store, &(0..150).collect::<Vec<_>>());
+        let mut live: std::collections::BTreeSet<u64> = (0..150).collect();
+        let mut out: Vec<u64> = vec![];
+        let mut rng = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+        let mut seq = 20_000_000u64;
+        let mut pending: Option<(usize, MergeInput, AttributeStore)> = None;
+        let mut merges = 0;
+        let rebase = std::env::var("W4_REBASE").is_ok_and(|v| v == "1");
+        let mut rebases = 0;
+        for step in 0..6000usize {
+            // The version this step's writer forked from.
+            let prev = s.clone();
+            let op = next() % 6;
+            let n_all = live.len() + out.len();
+            if op == 0 && n_all < 250 || live.len() < 20 {
+                let id = (0..).find(|i| !live.contains(i) && !out.contains(i)).unwrap();
+                seq += 1;
+                put_vec(&mut store, id, &vector(seq, d));
+                s.apply(&mut vec![(id, true)], &store);
+                live.insert(id);
+            } else if op <= 2 {
+                let v: Vec<u64> = live.iter().copied().collect();
+                let id = v[(next() % v.len() as u64) as usize];
+                seq += 1;
+                put_vec(&mut store, id, &vector(seq, d));
+                s.apply(&mut vec![(id, false), (id, true)], &store);
+            } else if op == 3 {
+                let v: Vec<u64> = live.iter().copied().collect();
+                let id = v[(next() % v.len() as u64) as usize];
+                let mut gone = RoaringTreemap::new();
+                gone.insert(id);
+                s.apply(&mut vec![(id, false)], &store);
+                store.remove_all(&gone);
+                live.remove(&id);
+            } else if op == 4 {
+                let v: Vec<u64> = live.iter().copied().collect();
+                let id = v[(next() % v.len() as u64) as usize];
+                s.apply(&mut vec![(id, false)], &store);
+                live.remove(&id);
+                out.push(id);
+            } else if let Some(id) = out.pop() {
+                s.apply(&mut vec![(id, true)], &store);
+                live.insert(id);
+            }
+            if pending.is_none() && s.frozen.len() >= 2 {
+                pending = Some((step, s.merge_input().unwrap(), store.new_version()));
+            }
+            if pending.as_ref().is_some_and(|p| step >= p.0 + lag) {
+                let (_, input, st_r) = pending.take().unwrap();
+                let (main2, _) = merge(&input, &st_r, 2, 0);
+                if rebase && input.consumed.iter().zip(prev.frozen.iter()).all(|(a, b)| Arc::ptr_eq(a, b)) {
+                    // The merge publishes over the writer's base; the writer rebases onto it.
+                    let published = prev.install_merge(&input, Arc::new(main2), 0).expect("fits");
+                    assert!(s.rebase_onto(&published, 0));
+                    rebases += 1;
+                } else {
+                    s = s.install_merge(&input, Arc::new(main2), 0).expect("fits");
+                }
+                merges += 1;
+            }
+            let mut q = s.clone();
+            q.params.ef_runtime = 400;
+            let got: std::collections::BTreeSet<u64> =
+                q.query(&store, &[0.5f32; 16], 400).iter().map(|x| x.0).collect();
+            if got != live {
+                let missing: Vec<u64> = live.difference(&got).copied().collect();
+                let extra: Vec<u64> = got.difference(&live).copied().collect();
+                for &x in &missing {
+                    let x32 = x as u32;
+                    let gs: Vec<String> = std::iter::once(("main", &s.main))
+                        .chain(s.frozen.iter().map(|g| ("frozen", g)))
+                        .chain(std::iter::once(("W", &s.w)))
+                        .enumerate()
+                        .map(|(i, (n, g))| format!("{i}:{n} rec={} dead={} ghost={} entry={} live={} recs={}", g.recs.contains(x32), g.dead.contains(x32), g.ghosts.contains(x32), g.entry, g.live, g.recs.count))
+                        .collect();
+                    println!("step {step}: missing {x}: {gs:?}");
+                }
+                panic!("step {step} (merges {merges}): missing {missing:?} extra {extra:?}");
+            }
+        }
+        println!("merges {merges}, rebases {rebases}");
+    }
+
+    /// SPIKE W4: the merge's cost. Main of 64k SIFT, 2 frozen graphs of 4,000 new vectors, 0% and
+    /// 5% of main tombstoned (half in each frozen graph); merge at 1 and 4 threads. One JSON line
+    /// per cell. `cargo test --release ... merge_cost -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "measurement"]
+    fn merge_cost() {
+        let main_n = 64_000usize;
+        let base = workload(main_n, 4000, 12_000);
+        let qs = read_f32("sift128_200000_query.bin", 0, 1000);
+        for tomb in [0usize, 5] {
+            let mut wl = Wl {
+                s: base.s.clone(),
+                store: base.store.new_version(),
+                live: base.live.clone(),
+                out: vec![],
+                pool: base.pool.clone(),
+                fresh: 0,
+                next_id: main_n as u64,
+                rng: 0x9E37_79B9_7F4A_7C15,
+            };
+            let dels = main_n * tomb / 100 / 2;
+            for _ in 0..2 {
+                let k = wl.s.frozen.len();
+                for _ in 0..dels {
+                    let id = wl.pick(0, main_n as u64);
+                    wl.delete(id);
+                }
+                while wl.s.frozen.len() == k {
+                    wl.insert();
+                }
+            }
+            let lv: Vec<u64> = wl.live.iter().copied().collect();
+            let input = wl.s.merge_input().unwrap();
+            let r_before = recall10(&wl.s, &wl.store, &lv, &qs, 10);
+            let r_before40 = recall10(&wl.s, &wl.store, &lv, &qs, 40);
+            for threads in [1usize, 4] {
+                let (main2, st) = merge(&input, &wl.store, threads, 0);
+                let unr = unreachable(&main2).len();
+                let merged = wl.s.install_merge(&input, Arc::new(main2), 0).unwrap();
+                let r_after = recall10(&merged, &wl.store, &lv, &qs, 10);
+                let r_after40 = recall10(&merged, &wl.store, &lv, &qs, 40);
+                println!(
+                    "{{\"tomb_pct\":{tomb},\"threads\":{threads},\"main\":{main_n},\"frozen\":[{},{}],\"live\":{},\"wall_ms\":{:.1},\"cpu_ms\":{:.1},\"delete_ms\":{:.1},\"delete_cpu_ms\":{:.1},\"search_ms\":{:.1},\"search_cpu_ms\":{:.1},\"back_ms\":{:.1},\"apply_ms\":{:.1},\"entry_ms\":{:.1},\"deleted\":{},\"inserted\":{},\"repruned\":{},\"no_room\":{},\"stranded\":{},\"rescued\":{},\"lost\":{},\"rounds\":{},\"blocks_copied\":{},\"blocks_total\":{},\"unreachable\":{unr},\"recall10_ef10\":[{r_before:.4},{r_after:.4}],\"recall10_ef40\":[{r_before40:.4},{r_after40:.4}]}}",
+                    input.consumed[0].live(), input.consumed[1].live(), lv.len(),
+                    st.ns_total as f64 / 1e6, st.cpu_total as f64 / 1e6,
+                    st.ns_delete as f64 / 1e6, st.cpu_delete as f64 / 1e6,
+                    st.ns_search as f64 / 1e6, st.cpu_search as f64 / 1e6,
+                    st.ns_back as f64 / 1e6, st.ns_apply as f64 / 1e6, st.ns_entry as f64 / 1e6,
+                    st.deleted, st.inserted, st.repruned, st.no_room, st.stranded, st.rescued, st.lost,
+                    st.rounds, st.blocks_copied, st.blocks_total,
+                );
+            }
         }
     }
 }

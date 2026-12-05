@@ -3472,6 +3472,12 @@ impl Graph {
         &self.relationship_attrs
     }
 
+    /// SPIKE W4: the node attribute store, for the vector merge's reads.
+    #[must_use]
+    pub const fn node_attrs(&self) -> &AttributeStore {
+        &self.node_attrs
+    }
+
     /// Batch variant of `get_relationship_attribute_by_idx`.
     /// Pushes one `Value` per id into `out`, substituting `default` for
     /// missing entries (so callers don't allocate a temp `Vec<Option<_>>`).

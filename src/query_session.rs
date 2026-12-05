@@ -516,10 +516,12 @@ impl QuerySession {
     /// # Panics
     ///
     /// If this session is not a concurrent writer.
+    #[allow(clippy::cast_possible_truncation, reason = "spike")]
     pub fn publish_concurrent<R>(
         &self,
         publish: impl FnOnce(&ThreadedGraph) -> Result<R, WriteAbort>,
     ) -> Result<R, WriteAbort> {
+        use graph::index::falkordb::vector::w4;
         let mut mode = self.mode.borrow_mut();
         let Some(Mode::ConcurrentWriter(guard)) = mode.take() else {
             panic!("publish_concurrent on a session that is not a concurrent writer");
@@ -537,8 +539,22 @@ impl QuerySession {
         // `release_locks` right after the publish, which the gate's writer, asleep
         // between slices, cannot be waiting on yet.
         let guard = RwLock::read_arc(&self.graph);
+        // SPIKE W4: publishes are serialized under the GIL, so a change in the rebase count
+        // between here and the end is this publish's.
+        let rebases = w4::C[w4::REBASES].load(std::sync::atomic::Ordering::Relaxed);
         let result = authorize_write(&self.graph, self.facts).and_then(|()| publish(&guard));
+        let rebased = w4::C[w4::REBASES].load(std::sync::atomic::Ordering::Relaxed) != rebases;
         drop(gil);
+        let hold = t_hold.elapsed().as_nanos() as u64;
+        if rebased {
+            w4::add(w4::PUB_REB_NS, hold);
+            w4::add(w4::PUB_REB_N, 1);
+            w4::max(w4::PUB_REB_MAX, hold);
+        } else {
+            w4::add(w4::PUB_NS, hold);
+            w4::add(w4::PUB_N, 1);
+            w4::max(w4::PUB_MAX, hold);
+        }
         graph::index::falkordb::vector::w1::since(graph::index::falkordb::vector::w1::GIL_HOLD, t_hold);
         graph::index::falkordb::vector::w1::add(graph::index::falkordb::vector::w1::PUBLISHES, 1);
         *mode = Some(Mode::Reader(guard));

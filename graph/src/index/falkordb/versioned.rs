@@ -668,6 +668,9 @@ impl Graph {
         for name in self.falkordb_index.column_names() {
             self.rebase_index::<IndexColumn>(published, &name);
         }
+        // SPIKE W4: and every native vector index onto the merges published since.
+        self.falkordb_index
+            .rebase_vectors(&published.falkordb_index);
     }
 
     /// Whether [`Self::rebase_onto_indexer_batches`] has anything to do: whether an indexer batch
@@ -680,11 +683,15 @@ impl Graph {
         published
             .falkordb_index
             .batch_published_since(&self.falkordb_index)
-            && self
+            && (self
                 .falkordb_index
                 .column_names()
                 .iter()
                 .any(|name| self.overtaken::<IndexColumn>(published, name))
+                // SPIKE W4: a vector merge publishes as a batch does.
+                || self
+                    .falkordb_index
+                    .vectors_overtaken(&published.falkordb_index))
     }
 
     /// Whether an indexer batch moved on, in `published`, index `name`, still `Building` here: the

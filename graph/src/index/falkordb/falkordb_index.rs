@@ -683,6 +683,76 @@ impl FalkorDbIndex {
         self.vector_indexes.get(&(label.clone(), attr.clone()))
     }
 
+    /// SPIKE W4: every native vector index, by key.
+    pub(crate) fn vector_sets(&self) -> impl Iterator<Item = (&IndexKey, &VectorSet)> {
+        self.vector_indexes.iter()
+    }
+
+    /// SPIKE W4: the native vector index at `key`.
+    pub(crate) fn vector_set(
+        &self,
+        key: &IndexKey,
+    ) -> Option<&VectorSet> {
+        self.vector_indexes.get(key)
+    }
+
+    /// SPIKE W4: replace the native vector index at `key` (the merge's publish).
+    pub(crate) fn set_vector_set(
+        &mut self,
+        key: &IndexKey,
+        set: VectorSet,
+    ) {
+        if let Some(slot) = self.vector_indexes.get_mut(key) {
+            *slot = set;
+        }
+    }
+
+    /// SPIKE W4: whether a merge published in `published` that this (a writer's fork) lacks.
+    pub(crate) fn vectors_overtaken(
+        &self,
+        published: &Self,
+    ) -> bool {
+        self.vector_indexes.iter().any(|(k, s)| {
+            published
+                .vector_indexes
+                .get(k)
+                .is_some_and(|p| s.overtaken_by_merge(p))
+        })
+    }
+
+    /// SPIKE W4: whether this (a writer's version) would undo a merge `published` has.
+    pub(crate) fn vectors_undo_merge(
+        &self,
+        published: &Self,
+    ) -> bool {
+        self.vector_indexes.iter().any(|(k, s)| {
+            published
+                .vector_indexes
+                .get(k)
+                .is_some_and(|p| s.undoes_merge(p))
+        })
+    }
+
+    /// SPIKE W4: the writer's rebase of every vector index onto the merges `published` has.
+    pub(crate) fn rebase_vectors(
+        &mut self,
+        published: &Self,
+    ) {
+        let bug = super::vector::w4::bug();
+        for (k, s) in &mut self.vector_indexes {
+            if let Some(p) = published.vector_indexes.get(k) {
+                let t = std::time::Instant::now();
+                if s.rebase_onto(p, bug) {
+                    super::vector::w4::add(super::vector::w4::REBASES, 1);
+                    super::vector::w4::add(
+                        super::vector::w4::NS_REBASE,
+                        t.elapsed().as_nanos() as u64,
+                    );
+                }
+            }
+        }
+    }
+
     /// SPIKE P0: the dimension of the native vector index on `(entity, label, attr)`, if any:
     /// the write path's staging gate.
     #[must_use]

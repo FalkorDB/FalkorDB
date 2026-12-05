@@ -557,6 +557,94 @@ pub(crate) fn enqueue(
     }
 }
 
+/// SPIKE W4: run a merge of vector index `key` of `graph` on the builder's pool; whether it was
+/// queued (no builder: unit tests, so the caller clears the index's merge flag).
+pub(crate) fn enqueue_vector_merge(
+    graph: Weak<MvccGraph>,
+    key: super::falkordb_index::IndexKey,
+) -> bool {
+    let Some(builder) = BUILDER.get() else {
+        return false;
+    };
+    let Some(pool) = builder.pool.get() else {
+        return false;
+    };
+    let b = Arc::clone(builder);
+    pool.spawn(move || run_vector_merge(&b, &graph, &key), None);
+    true
+}
+
+/// SPIKE W4: one merge: read the published version with no lock, build main', publish it under
+/// the host's global lock ([`MvccGraph::commit_vector_merge`]), then start another if the index
+/// still wants one.
+fn run_vector_merge(
+    builder: &Builder,
+    graph: &Weak<MvccGraph>,
+    key: &super::falkordb_index::IndexKey,
+) {
+    use super::vector::{self, w4};
+    let Some(mvcc) = graph.upgrade() else {
+        return;
+    };
+    let read = mvcc.read();
+    let Some(set) = read.falkordb_index.vector_set(key) else {
+        return;
+    };
+    let flag = set.merging_flag();
+    let Some(input) = set.merge_input() else {
+        flag.store(false, Ordering::SeqCst);
+        return;
+    };
+    w4::add(w4::STARTED, 1);
+    let t_start = w4::unix_ns();
+    let bug = w4::bug();
+    let (main2, stats) = vector::merge(&input, read.node_attrs(), w4::threads(), bug);
+    stats.record();
+    let delay = w4::delay_ms();
+    if delay > 0 {
+        let t = std::time::Instant::now();
+        std::thread::sleep(Duration::from_millis(delay));
+        w4::add(w4::NS_DELAY, t.elapsed().as_nanos() as u64);
+    }
+    let mut main2 = Some(Arc::new(main2));
+    let mut outcome = None;
+    let mut _replaced = None;
+    builder.host.publish(&mut || {
+        if builder.stopped() {
+            return;
+        }
+        let Some(m) = main2.take() else {
+            return;
+        };
+        let t = std::time::Instant::now();
+        let (r, replaced) = mvcc.commit_vector_merge(key, &input, m, bug);
+        let ns = t.elapsed().as_nanos() as u64;
+        w4::add(w4::NS_GIL, ns);
+        w4::max(w4::NS_GIL_MAX, ns);
+        _replaced = Some(replaced);
+        outcome = Some(r);
+    });
+    match outcome {
+        Some(Ok(Some(true))) => w4::add(w4::PUBLISHED, 1),
+        Some(Ok(Some(false))) => w4::add(w4::DISCARDED, 1),
+        Some(Ok(None)) => w4::add(w4::GONE, 1),
+        Some(Err(ref e)) => builder.host.warn(&format!("vector merge not published: {e}")),
+        None => {}
+    }
+    w4::LOG.lock().unwrap().push((
+        t_start,
+        w4::unix_ns(),
+        u64::from(matches!(outcome, Some(Ok(Some(true))))),
+    ));
+    flag.store(false, Ordering::SeqCst);
+    drop(read);
+    drop(input);
+    if !builder.stopped() {
+        let now = mvcc.read();
+        mvcc.start_vector_merges(&now);
+    }
+}
+
 impl Sizing {
     /// Every batch reads `n` entities, and none limits its catch-up: for tests that set where
     /// batches stop ([`set_test_sizing`] too).

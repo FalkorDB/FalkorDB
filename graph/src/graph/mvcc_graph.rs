@@ -204,10 +204,20 @@ impl MvccGraph {
         mut fork: Graph,
     ) -> Result<Arc<Graph>, CommitError> {
         let published = self.graph.load_full();
+        // SPIKE W4: a writer's version must never undo a published merge (its rebase's job);
+        // counted, for the history check.
+        if fork
+            .falkordb_index
+            .vectors_undo_merge(&published.falkordb_index)
+        {
+            crate::index::falkordb::vector::w4::add(crate::index::falkordb::vector::w4::UNDONE, 1);
+        }
         Self::prepare(&published, &mut fork, true)?;
         // The indexes to build, asked of the version this one replaces before it is replaced.
         let to_build = fork.indexes_to_build_since(&published);
         let version = self.publish(&published, Arc::new(fork))?;
+        // SPIKE W4: start a merge of each vector index that wants one and has none running.
+        self.start_vector_merges(&version);
         // Each `Building` index this version brings in, new or created again, starts its build: a
         // job per generation, started only by the commit that brings it in, so a commit made during
         // the build, an indexer batch's included, starts nothing.
@@ -279,6 +289,51 @@ impl MvccGraph {
         };
         self.publish(&published, Arc::new(version))?;
         Ok(fit)
+    }
+
+    /// SPIKE W4: start a merge, on the index builder's pool, of each vector index of `version`
+    /// that wants one and has none running.
+    pub(crate) fn start_vector_merges(
+        self: &Arc<Self>,
+        version: &Graph,
+    ) {
+        for (key, set) in version.falkordb_index.vector_sets() {
+            if set.wants_merge() && set.try_begin_merge() {
+                if !online_build::enqueue_vector_merge(Arc::downgrade(self), key.clone()) {
+                    set.merging_flag()
+                        .store(false, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+        }
+    }
+
+    /// SPIKE W4: publish a vector merge of index `key`: under the host's global lock, like an
+    /// indexer batch, keeping the data version, so no writer's fork goes stale. The published
+    /// version takes `main2` only if its main is the one the merge read and its frozen list still
+    /// starts with the graphs the merge consumed (by identity); otherwise nothing is published.
+    /// `Ok(None)` when the index is gone, `Ok(Some(false))` when the merge is discarded. Returns
+    /// the replaced version too, for the caller to free with no lock held.
+    pub(crate) fn commit_vector_merge(
+        &self,
+        key: &crate::index::falkordb::falkordb_index::IndexKey,
+        input: &crate::index::falkordb::vector::MergeInput,
+        main2: Arc<crate::index::falkordb::vector::VectorIndex>,
+        bug: u8,
+    ) -> (Result<Option<bool>, CommitError>, Arc<Graph>) {
+        let published = self.graph.load_full();
+        let Some(set) = published.falkordb_index.vector_set(key) else {
+            return (Ok(None), published);
+        };
+        let Some(set) = set.install_merge(input, main2, bug) else {
+            return (Ok(Some(false)), published);
+        };
+        let mut graph = published.new_build_version();
+        graph.falkordb_index.set_vector_set(key, set);
+        if let Err(e) = Self::prepare(&published, &mut graph, false) {
+            return (Err(e), published);
+        }
+        let r = self.publish(&published, Arc::new(graph)).map(|_| Some(true));
+        (r, published)
     }
 
     /// The checks and the last changes before `new_graph` is published over `published`, the

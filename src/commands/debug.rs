@@ -63,15 +63,37 @@ pub fn graph_debug(
                 graph::index::falkordb::vector::dead_mode(),
             )))
         }
+        "VMERGELOG" => Ok(ValkeyValue::Array(
+            graph::index::falkordb::vector::w4::LOG
+                .lock()
+                .unwrap()
+                .iter()
+                .flat_map(|&(a, b, c)| [a, b, c])
+                .map(|x| ValkeyValue::Integer(i64::try_from(x).unwrap_or(i64::MAX)))
+                .collect(),
+        )),
+        "VBUG" => {
+            let mut a = args_iter;
+            if let Some(v) = a.next() {
+                let m: u8 = v.to_string_lossy().parse().unwrap_or(0);
+                graph::index::falkordb::vector::w4::BUG
+                    .store(m, std::sync::atomic::Ordering::Relaxed);
+            }
+            Ok(ValkeyValue::Integer(i64::from(
+                graph::index::falkordb::vector::w4::bug(),
+            )))
+        }
         "VSTATS" => {
             let mut a = args_iter;
             if a.next().is_some() {
                 graph::index::falkordb::vector::w1::reset();
+                graph::index::falkordb::vector::w4::reset();
                 return Ok(ValkeyValue::SimpleStringStatic("OK"));
             }
             Ok(ValkeyValue::Array(
                 graph::index::falkordb::vector::w1::snapshot()
                     .into_iter()
+                    .chain(graph::index::falkordb::vector::w4::snapshot())
                     .flat_map(|(n, c)| {
                         [
                             ValkeyValue::SimpleStringStatic(n),
