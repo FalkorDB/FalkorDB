@@ -4930,7 +4930,39 @@ mod tests {
             let mut dels = std::collections::BTreeSet::new();
             let mut region: std::collections::BTreeSet<u64> = std::collections::BTreeSet::new();
             let mut groups = 0usize;
-            if clustered {
+            if cell.starts_with('p') {
+                // Control: `p<level>` deletes every in-neighbour of `T3_PLANT_K` (default 20)
+                // random nodes, and at level 2 their in-neighbours too (never a planted node or
+                // the entry). A planted node is then unreachable under skip, and at level 2 under
+                // one hop, unless another path exists. `inside` = the planted nodes.
+                let k: usize = std::env::var("T3_PLANT_K").ok().and_then(|v| v.parse().ok()).unwrap_or(20);
+                let entry = u64::from(s.main.entry);
+                let mut ins: Vec<Vec<u32>> = vec![vec![]; n];
+                for x in s.main.recs.ids() {
+                    for &y in s.main.links(x) {
+                        ins[y as usize].push(x);
+                    }
+                }
+                while region.len() < k {
+                    let x = rand() % n as u64;
+                    if x != entry {
+                        region.insert(x);
+                    }
+                }
+                let mut frontier: Vec<u64> = region.iter().copied().collect();
+                for _ in 0..permille {
+                    let mut next = vec![];
+                    for &x in &frontier {
+                        for &y in &ins[x as usize] {
+                            let y = u64::from(y);
+                            if !region.contains(&y) && y != entry && dels.insert(y) {
+                                next.push(y);
+                            }
+                        }
+                    }
+                    frontier = next;
+                }
+            } else if clustered {
                 while dels.len() < target {
                     let c = (rand() % n as u64) as usize;
                     let mut all: Vec<(f32, u64)> =

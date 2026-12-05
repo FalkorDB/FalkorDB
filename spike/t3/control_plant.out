@@ -1,0 +1,17 @@
+
+running 1 test
+{"what":"build","n":200000,"build_s":25.6,"mean_deg":37.48,"p1_deg":11,"no_in":0,"unreachable":0,"ghosts":0}
+{"what":"curve0","curve":[[10,0.8750,574.7]]}
+{"what":"cell","cell":"p1","clustered":false,"p":0.001,"mode":0,"live":199320,"dead":680,"dead_dead_links":2.147,"groups":0,"inside_live":20,"unreachable":20,"curve":[[10,0.8735,572.8,0.0,0],[40,0.9858,1313.0,0.0,0]],"selfq":[],"cell_s":1.5}
+{"what":"cell","cell":"p1","clustered":false,"p":0.001,"mode":1,"live":199320,"dead":680,"dead_dead_links":2.147,"groups":0,"inside_live":20,"unreachable":0,"curve":[[10,0.8781,641.8,1.8,11],[40,0.9866,1477.8,4.6,23]],"selfq":[],"cell_s":1.8}
+{"what":"cell","cell":"p1","clustered":false,"p":0.001,"mode":2,"live":199320,"dead":680,"dead_dead_links":2.147,"groups":0,"inside_live":20,"unreachable":0,"curve":[[10,0.8783,734.7,4.7,34],[40,0.9867,1684.7,11.7,64]],"selfq":[],"cell_s":2.0}
+{"what":"cell","cell":"p1","clustered":false,"p":0.001,"mode":255,"live":199320,"dead":680,"dead_dead_links":2.147,"groups":0,"inside_live":20,"unreachable":0,"curve":[[10,0.8809,1905.8,44.1,205],[40,0.9874,3803.3,83.6,244]],"selfq":[],"cell_s":2.4}
+{"what":"cell","cell":"p2","clustered":false,"p":0.002,"mode":0,"live":175090,"dead":24910,"dead_dead_links":14.510,"groups":0,"inside_live":20,"unreachable":21,"curve":[[10,0.8466,504.2,0.0,0],[40,0.9787,1150.5,0.0,0]],"selfq":[],"cell_s":1.3}
+{"what":"cell","cell":"p2","clustered":false,"p":0.002,"mode":1,"live":175090,"dead":24910,"dead_dead_links":14.510,"groups":0,"inside_live":20,"unreachable":19,"curve":[[10,0.9338,2261.8,64.3,154],[40,0.9952,4685.8,158.6,406]],"selfq":[],"cell_s":1.8}
+{"what":"cell","cell":"p2","clustered":false,"p":0.002,"mode":2,"live":175090,"dead":24910,"dead_dead_links":14.510,"groups":0,"inside_live":20,"unreachable":0,"curve":[[10,0.9637,12040.0,683.0,1885],[40,0.9972,19452.5,1392.0,3861]],"selfq":[],"cell_s":4.0}
+{"what":"cell","cell":"p2","clustered":false,"p":0.002,"mode":255,"live":175090,"dead":24910,"dead_dead_links":14.510,"groups":0,"inside_live":20,"unreachable":0,"curve":[[10,0.9837,142714.8,24895.0,24896],[40,0.9982,142812.2,24895.1,24896]],"selfq":[],"cell_s":27.5}
+{"what":"done","total_s":56.7}
+test index::falkordb::vector::tests::reads_with_pending_deletes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 940 filtered out; finished in 56.77s
+
