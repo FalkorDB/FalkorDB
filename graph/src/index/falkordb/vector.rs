@@ -400,6 +400,11 @@ pub fn delstep_code(s: &str) -> u32 {
         if rest.contains('f') {
             f |= 0x400;
         }
+        // SPIKE T1c: `C3p`, C3f's code, then every list C3 added a link to is RobustPruned (to R)
+        // over its own live links plus its additions.
+        if rest.contains('p') {
+            f |= 0x400 | 0x800;
+        }
         return (u32::from(arm) << 16) | f | c;
     }
     let p: u32 = s.get(1..).and_then(|x| x.parse().ok()).unwrap_or(0);
@@ -2556,6 +2561,7 @@ fn delstep_c_batched(
     c: usize,
     prune_at: usize,
     per_d: bool,
+    prune_changed: bool,
 ) -> (Vec<(Vec<u32>, Vec<u32>)>, Vec<bool>) {
     let n = affected.len();
     // Per affected p: the guard's candidate ids (as A), and its row: (id, distance) over the live
@@ -2675,13 +2681,15 @@ fn delstep_c_batched(
     let mut pruned = Vec::with_capacity(n);
     for (i, &p) in affected.iter().enumerate() {
         let mut list: Vec<u32> = main.links(p).iter().copied().filter(|y| !del.contains(*y)).collect();
+        let kept = list.len();
         for &w in &adds[i] {
             if w != p && !list.contains(&w) {
                 list.push(w);
             }
         }
         let ids = std::mem::take(&mut guard_ids[i]);
-        if list.len() > prune_at {
+        // SPIKE T1c `p`: a list C3 added a link to is pruned whatever its length.
+        if list.len() > prune_at || (prune_changed && list.len() > kept) {
             if let Some(pv) = main.vec_of(store, p) {
                 // The prune's pool: distances the row already holds, the rest in one batch.
                 let row = &rows[i];
@@ -2853,7 +2861,16 @@ pub fn merge(
             let (out, pr) = if param & 0x200 != 0 {
                 delstep_c(main, store, &del, &affected, c)
             } else {
-                delstep_c_batched(main, store, &del, &affected, c, prune_at, param & 0x400 != 0)
+                delstep_c_batched(
+                    main,
+                    store,
+                    &del,
+                    &affected,
+                    c,
+                    prune_at,
+                    param & 0x400 != 0,
+                    param & 0x800 != 0,
+                )
             };
             (out, thread_cpu_ns() - c0, true, pr)
         }
