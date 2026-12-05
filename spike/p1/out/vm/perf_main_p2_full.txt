@@ -1,0 +1,1801 @@
+# To display the perf.data header info, please use --header/--header-only options.
+#
+#
+# Total Lost Samples: 0
+#
+# Samples: 42K of event 'cpu-clock'
+# Event count (approx.): 4237100000
+#
+# Overhead       Samples  Shared Object          Symbol                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         
+# ........  ............  .....................  ......................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................
+#
+    15.55%          6590  libfalkordb.so         [.] HNSWIndex<float, float>::processCandidate<unsigned long>
+    10.80%          4574  libfalkordb.so         [.] FP32_L2SqrSIMD16_NEON<(unsigned char)0>
+     4.03%          1708  libfalkordb.so         [.] <graph::parser::cypher::Parser>::parse_expr_inner
+     3.71%          1570  libjemalloc.so.2       [.] malloc_usable_size
+     2.29%           972  redis-check-rdb        [.] 0x000000000017bbc4
+     1.98%           840  libjemalloc.so.2       [.] malloc
+     1.91%           809  [kernel.kallsyms]      [k] __wake_up_common_lock
+     1.84%           781  libfalkordb.so         [.] <graph::planner::binder::Binder>::bind_expr_node
+     1.77%           750  libfalkordb.so         [.] DocTable_Borrow
+     1.66%           704  libfalkordb.so         [.] HNSWIndex<float, float>::greedySearchLevel<true>
+     1.40%           595  libc.so.6              [.] pthread_mutex_lock
+     1.35%           570  libfalkordb.so         [.] <orx_selfref_col::core_col::CoreCol<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>, orx_split_vec::split_vec::SplitVec<orx_selfref_col::node::Node<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>, orx_split_vec::growth::recursive::recursive_growth::Recursive>>>::push
+     1.18%           498  libfalkordb.so         [.] <graph::graph::attribute_store::AttributeStore>::get_attrs_by_idx_batch_into
+     1.17%           495  libfalkordb.so         [.] <graph::graph::graph::Graph>::vector_query_nodes
+     1.17%           494  libfalkordb.so         [.] __aarch64_ldadd8_relax
+     1.15%           489  libfalkordb.so         [.] <graph::parser::lexer::Lexer>::current
+     1.11%           472  libfalkordb.so         [.] RediSearch_ResultsIteratorNext
+     0.82%           348  [kernel.kallsyms]      [k] arch_local_irq_restore
+     0.77%           325  libfalkordb.so         [.] <graph::runtime::value::Value as core::clone::Clone>::clone
+     0.72%           304  [kernel.kallsyms]      [k] arch_local_irq_enable
+     0.59%           252  libfalkordb.so         [.] core::ptr::drop_glue::<[orx_selfref_col::node::Node<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>]>
+     0.58%           244  libfalkordb.so         [.] std::priority_queue<std::pair<float, unsigned long>, vecsim_stl::vector<std::pair<float, unsigned long> >, std::less<std::pair<float, unsigned long> > >::pop
+     0.56%           239  libfalkordb.so         [.] __rustc::__rust_dealloc
+     0.52%           220  libfalkordb.so         [.] simsimd_l2sq_f32_neon
+     0.51%           218  libfalkordb.so         [.] __aarch64_ldadd8_rel
+     0.48%           202  libfalkordb.so         [.] <graph::parser::lexer::Lexer>::lex_numeric
+     0.48%           202  libfalkordb.so         [.] <orx_tree::tree::Tree<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<arcstr::arc_str::ArcStr>>> as orx_tree::subtrees::subtree::sealed::SubTreeCore<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<arcstr::arc_str::ArcStr>>>>::append_to_node_as_child::<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<arcstr::arc_str::ArcStr>>, orx_tree::memory::Auto, orx_tree::pinned_storage::SplitRecursive, orx_tree::node_mut::NodeMutUpAndDown>
+     0.44%           187  libfalkordb.so         [.] <orx_selfref_col::core_col::CoreCol<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<arcstr::arc_str::ArcStr>>, orx_split_vec::split_vec::SplitVec<orx_selfref_col::node::Node<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<arcstr::arc_str::ArcStr>>>, orx_split_vec::growth::recursive::recursive_growth::Recursive>>>::push
+     0.44%           185  libfalkordb.so         [.] core::ptr::drop_glue::<graph::parser::lexer::Token>
+     0.41%           174  libfalkordb.so         [.] <orx_tree::tree::Tree<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>> as orx_tree::subtrees::subtree::sealed::SubTreeCore<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>>::append_to_node_as_child::<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>, orx_tree::memory::Auto, orx_tree::pinned_storage::SplitRecursive, orx_tree::node_mut::NodeMutUpAndDown>
+     0.41%           173  libjemalloc.so.2       [.] free
+     0.38%           160  libfalkordb.so         [.] <orx_tree::traversal::depth_first::into_iter::DfsIterInto<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>, orx_tree::memory::Auto, orx_tree::pinned_storage::SplitRecursive, orx_tree::traversal::enumerations::DepthVal, alloc::vec::Vec<(usize, orx_selfref_col::references::node_ptr::NodePtr<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>)>> as core::iter::traits::iterator::Iterator>::next
+     0.37%           157  libfalkordb.so         [.] <graph::parser::lexer::Lexer>::get_token
+     0.37%           156  libc.so.6              [.] 0x000000000004d274
+     0.37%           155  libfalkordb.so         [.] __rustc::__rust_alloc
+     0.36%           154  libc.so.6              [.] 0x000000000004a8ec
+     0.36%           152  libfalkordb.so         [.] <valkey_module::alloc::ValkeyAlloc as core::alloc::global::GlobalAlloc>::alloc
+     0.36%           151  [kernel.kallsyms]      [k] el0_svc_common.constprop.0
+     0.35%           148  libfalkordb.so         [.] <alloc::raw_vec::RawVecInner>::finish_grow
+     0.35%           147  libfalkordb.so         [.] <graph::runtime::eval::ExprEval>::eval_compound::<graph::runtime::batch::BatchRow>
+     0.34%           142  libfalkordb.so         [.] <graph::parser::lexer::Lexer>::read_spaces
+     0.34%           142  libfalkordb.so         [.] <orx_selfref_col::memory::on_threshold::MemoryReclaimOnThreshold<2, orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>, orx_tree::dyn::reclaimer::DynReclaimer> as orx_selfref_col::memory::policy::MemoryPolicy<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>>::reclaim_closed_nodes::<orx_split_vec::split_vec::SplitVec<orx_selfref_col::node::Node<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>, orx_split_vec::growth::recursive::recursive_growth::Recursive>>
+     0.33%           140  libfalkordb.so         [.] <orx_selfref_col::memory::on_threshold::MemoryReclaimOnThreshold<2, orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<arcstr::arc_str::ArcStr>>, orx_tree::dyn::reclaimer::DynReclaimer> as orx_selfref_col::memory::policy::MemoryPolicy<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<arcstr::arc_str::ArcStr>>>>::reclaim_closed_nodes::<orx_split_vec::split_vec::SplitVec<orx_selfref_col::node::Node<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<arcstr::arc_str::ArcStr>>>, orx_split_vec::growth::recursive::recursive_growth::Recursive>>
+     0.32%           136  libfalkordb.so         [.] <valkey_module::alloc::ValkeyAlloc as core::alloc::global::GlobalAlloc>::dealloc
+     0.31%           130  libfalkordb.so         [.] <orx_tree::traversal::depth_first::into_iter::DfsIterInto<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<arcstr::arc_str::ArcStr>>, orx_tree::memory::Auto, orx_tree::pinned_storage::SplitRecursive, orx_tree::traversal::enumerations::DepthVal, alloc::vec::Vec<(usize, orx_selfref_col::references::node_ptr::NodePtr<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<arcstr::arc_str::ArcStr>>>)>> as core::iter::traits::iterator::Iterator>::next
+     0.28%           120  libfalkordb.so         [.] <graph::graph::graph::Graph>::get_plan
+     0.28%           120  libfalkordb.so         [.] vecsim_stl::max_priority_queue<float, unsigned long, std::priority_queue<std::pair<float, unsigned long>, vecsim_stl::vector<std::pair<float, unsigned long> >, std::less<std::pair<float, unsigned long> > > >::emplace
+     0.28%           117  ld-linux-aarch64.so.1  [.] 0x0000000000012aa4
+     0.28%           117  libfalkordb.so         [.] <alloc::string::String as core::iter::traits::collect::FromIterator<char>>::from_iter::<core::iter::adapters::take::Take<core::str::iter::Chars>>
+     0.26%           111  libfalkordb.so         [.] vecsim_stl::max_priority_queue<float, unsigned int, std::priority_queue<std::pair<float, unsigned int>, vecsim_stl::vector<std::pair<float, unsigned int> >, std::less<std::pair<float, unsigned int> > > >::emplace
+     0.25%           108  libfalkordb.so         [.] <graph::parser::cypher::Parser>::parse_primary_expr
+     0.24%           101  ld-linux-aarch64.so.1  [.] 0x0000000000012a9c
+     0.23%            98  libfalkordb.so         [.] std::sys::backtrace::__rust_begin_short_backtrace::<<graph::threadpool::ThreadPool>::with_names::{closure#0}, ()>
+     0.23%            97  libfalkordb.so         [.] falkordb::reply::reply_query
+     0.22%            94  libfalkordb.so         [.] foldhash::hash_bytes_long
+     0.22%            93  libfalkordb.so         [.] <phf::map::Map<&str, graph::parser::lexer::Keyword>>::get_entry::<str>
+     0.21%            90  redis-check-rdb        [.] addReplyLongLongWithPrefix
+     0.20%            84  libfalkordb.so         [.] std::priority_queue<std::pair<float, unsigned int>, vecsim_stl::vector<std::pair<float, unsigned int> >, std::less<std::pair<float, unsigned int> > >::pop
+     0.20%            83  libc.so.6              [.] 0x000000000004a8bc
+     0.19%            81  [vdso]                 [.] __kernel_clock_gettime
+     0.19%            81  libfalkordb.so         [.] <alloc::raw_vec::RawVec<(alloc::sync::Arc<graph::index::falkordb::data_structures::cow_btree::node::Branch<graph::index::falkordb::data_structures::cow_btree::leaf::Leaf<256, 8>, 256>>, usize)>>::grow_one
+     0.19%            80  redis-check-rdb        [.] zmalloc_usable
+     0.18%            76  redis-check-rdb        [.] malloc_usable_size@plt
+     0.18%            75  libfalkordb.so         [.] core::ptr::drop_glue::<[orx_split_vec::fragment::fragment_struct::Fragment<orx_selfref_col::node::Node<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>>]>
+     0.17%            72  libfalkordb.so         [.] core::num::imp::dec2flt::parse::parse_number
+     0.17%            70  libfalkordb.so         [.] <f64 as core::str::traits::FromStr>::from_str
+     0.16%            69  [kernel.kallsyms]      [k] do_epoll_wait
+     0.16%            68  libfalkordb.so         [.] <graph::planner::binder::Binder>::bind_ir
+     0.16%            68  libjemalloc.so.2       [.] 0x0000000000058324
+     0.16%            68  redis-check-rdb        [.] malloc@plt
+     0.16%            66  libfalkordb.so         [.] <graph::parser::ast::ExprIR<arcstr::arc_str::ArcStr> as core::clone::Clone>::clone
+     0.15%            65  libfalkordb.so         [.] <graph::runtime::ops::node_by_vector_scan::NodeByVectorScanOp as core::iter::traits::iterator::Iterator>::next
+     0.15%            63  libc.so.6              [.] 0x0000000000137474
+     0.15%            63  libfalkordb.so         [.] <graph::parser::lexer::Lexer>::next
+     0.15%            63  libfalkordb.so         [.] core::ptr::drop_glue::<graph::runtime::value::Value>
+     0.15%            62  libc.so.6              [.] 0x000000000009e658
+     0.15%            62  libfalkordb.so         [.] core::ptr::drop_glue::<orx_split_vec::fragment::fragment_struct::Fragment<orx_selfref_col::node::Node<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<arcstr::arc_str::ArcStr>>>>>
+     0.14%            60  libfalkordb.so         [.] <arcstr::arc_str::ThinInner>::try_allocate_maybe_uninit
+     0.14%            60  libjemalloc.so.2       [.] 0x00000000000267c4
+     0.14%            58  [kernel.kallsyms]      [k] get_random_u16
+     0.13%            57  ld-linux-aarch64.so.1  [.] 0x0000000000012a84
+     0.13%            56  redis-check-rdb        [.] ull2string
+     0.13%            54  libfalkordb.so         [.] <graph::runtime::batch::BatchOp as core::iter::traits::iterator::Iterator>::next
+     0.13%            54  libfalkordb.so         [.] __aarch64_cas1_acq
+     0.13%            53  libfalkordb.so         [.] <graph::runtime::vector_expr::VectorEval>::eval
+     0.13%            53  libfalkordb.so         [.] core::fmt::write
+     0.12%            51  libc.so.6              [.] 0x000000000009d1f4
+     0.12%            51  libfalkordb.so         [.] falkordb::telemetry::truncate_arc
+     0.12%            50  redis-check-rdb        [.] _addReplyToBufferOrList
+     0.12%            49  libfalkordb.so         [.] <graph::planner::Planner>::pattern_expr_scope
+     0.12%            49  libfalkordb.so         [.] falkordb::reply::reply_verbose_value
+     0.11%            48  libfalkordb.so         [.] <graph::runtime::functions::Functions>::get
+     0.11%            48  libfalkordb.so         [.] VecSimTieredIndex<float, float>::topKQueryImp<false>
+     0.11%            46  [kernel.kallsyms]      [k] __fget_light
+     0.11%            46  libc.so.6              [.] memcmp
+     0.11%            46  libfalkordb.so         [.] <graph::planner::Planner>::plan_query
+     0.10%            44  libc.so.6              [.] 0x000000000009d20c
+     0.10%            44  libfalkordb.so         [.] <graph::runtime::value::Value as graph::runtime::value::ValueTypeOf>::value_of_type
+     0.10%            42  libfalkordb.so         [.] <graph::runtime::vector_expr::VectorEval>::eval_function
+     0.10%            42  libfalkordb.so         [.] falkordb::telemetry::truncate
+     0.10%            41  [kernel.kallsyms]      [k] apparmor_file_permission
+     0.10%            41  libc.so.6              [.] 0x0000000000137754
+     0.10%            41  libfalkordb.so         [.] <crossfire::flavor::list::List<core::option::Option<alloc::boxed::Box<dyn core::ops::function::FnOnce<(), Output = ()> + core::marker::Send>>> as crossfire::flavor::FlavorImpl>::try_recv
+     0.10%            41  libfalkordb.so         [.] core::ptr::drop_glue::<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>
+     0.09%            40  [kernel.kallsyms]      [k] rseq_get_rseq_cs_ptr_val
+     0.09%            40  libfalkordb.so         [.] <graph::planner::optimizer::Optimizer>::run
+     0.09%            40  libfalkordb.so         [.] <orx_tree::tree::Tree<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<arcstr::arc_str::ArcStr>>> as orx_tree::subtrees::subtree::sealed::SubTreeCore<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<arcstr::arc_str::ArcStr>>>>::create_subtree
+     0.09%            40  libfalkordb.so         [.] core::ptr::drop_glue::<orx_selfref_col::node::Node<orx_tree::dyn::variant::Dyn<graph::planner::IR>>>
+     0.09%            40  redis-check-rdb        [.] RM_Free
+     0.09%            40  redis-check-rdb        [.] 0x000000000017bbb4
+     0.09%            39  libfalkordb.so         [.] <falkordb::graph_core::query_mut::{closure#0} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
+     0.09%            37  [kernel.kallsyms]      [k] __arch_copy_from_user
+     0.09%            37  libfalkordb.so         [.] <alloc::raw_vec::RawVecInner<_>>::reserve::do_reserve_and_handle::<alloc::alloc::Global>
+     0.09%            37  libfalkordb.so         [.] <graph::runtime::ops::project::ProjectOp as core::iter::traits::iterator::Iterator>::next
+     0.09%            37  libfalkordb.so         [.] <graph::runtime::vector_expr::VectorEval>::eval_values
+     0.09%            37  libfalkordb.so         [.] <hashbrown::map::HashMap<arcstr::arc_str::ArcStr, graph::parser::ast::Variable, std::hash::random::RandomState>>::insert
+     0.09%            37  libfalkordb.so         [.] <orx_tree::tree::Tree<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>> as orx_tree::subtrees::subtree::sealed::SubTreeCore<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>>::create_subtree
+     0.09%            37  libfalkordb.so         [.] falkordb::telemetry::flusher_loop
+     0.08%            36  ld-linux-aarch64.so.1  [.] 0x0000000000012a90
+     0.08%            36  libc.so.6              [.] 0x000000000009d210
+     0.08%            36  libfalkordb.so         [.] core::ptr::drop_glue::<orx_split_vec::split_vec::SplitVec<orx_selfref_col::node::Node<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<arcstr::arc_str::ArcStr>>>, orx_split_vec::growth::recursive::recursive_growth::Recursive>>
+     0.08%            35  libc.so.6              [.] 0x000000000004e638
+     0.08%            35  libfalkordb.so         [.] HR_ReadKnnUnsorted
+     0.08%            35  redis-check-rdb        [.] RM_Alloc
+     0.08%            34  libfalkordb.so         [.] __aarch64_cas8_acq_rel
+     0.08%            34  libfalkordb.so         [.] core::num::imp::flt2dec::strategy::grisu::format_exact_opt
+     0.08%            33  [kernel.kallsyms]      [k] futex_wake
+     0.08%            33  libfalkordb.so         [.] <graph::parser::cypher::Parser>::parse_single_query
+     0.08%            33  libfalkordb.so         [.] <graph::runtime::runtime::Runtime>::query
+     0.08%            33  libfalkordb.so         [.] VecSimAllocator::allocate
+     0.08%            33  libfalkordb.so         [.] mempool_get
+     0.08%            32  libc.so.6              [.] pthread_mutex_trylock
+     0.08%            32  libc.so.6              [.] 0x000000000004d284
+     0.08%            32  libfalkordb.so         [.] <orx_selfref_col::selfref_col::SelfRefCol<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>, orx_selfref_col::memory::on_threshold::MemoryReclaimOnThreshold<2, orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>, orx_tree::dyn::reclaimer::DynReclaimer>, orx_split_vec::split_vec::SplitVec<orx_selfref_col::node::Node<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>, orx_split_vec::growth::recursive::recursive_growth::Recursive>>>::new
+     0.08%            32  libfalkordb.so         [.] falkordb::graph_core::execute_query
+     0.08%            32  redis-check-rdb        [.] activeExpireCycle
+     0.08%            32  redis-check-rdb        [.] zfree
+     0.07%            31  ld-linux-aarch64.so.1  [.] 0x0000000000012a68
+     0.07%            31  libc.so.6              [.] pthread_getspecific
+     0.07%            31  libc.so.6              [.] syscall
+     0.07%            31  libfalkordb.so         [.] <graph::parser::lexer::Token as core::cmp::PartialEq>::eq
+     0.07%            31  libfalkordb.so         [.] __rustc::__rust_no_alloc_shim_is_unstable_v2
+     0.07%            30  ld-linux-aarch64.so.1  [.] 0x0000000000012a88
+     0.07%            30  ld-linux-aarch64.so.1  [.] 0x0000000000012ab0
+     0.07%            30  libc.so.6              [.] strchrnul
+     0.07%            30  libfalkordb.so         [.] <graph::planner::binder::Binder>::bind_projection
+     0.07%            30  redis-check-rdb        [.] moduleReplyWithCollection
+     0.07%            29  [kernel.kallsyms]      [k] invoke_syscall
+     0.07%            29  libfalkordb.so         [.] core::ptr::drop_glue::<orx_tree::traversal::depth_first::into_iter::DfsIterInto<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>, orx_tree::memory::Auto, orx_tree::pinned_storage::SplitRecursive, orx_tree::traversal::enumerations::DepthVal, alloc::vec::Vec<(usize, orx_selfref_col::references::node_ptr::NodePtr<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>)>>>
+     0.07%            28  [kernel.kallsyms]      [k] __arch_copy_to_user
+     0.07%            28  [kernel.kallsyms]      [k] arch_local_irq_restore
+     0.07%            28  [kernel.kallsyms]      [k] pipe_write
+     0.07%            28  libfalkordb.so         [.] __rustc::__rust_realloc
+     0.07%            28  libfalkordb.so         [.] core::ptr::drop_glue::<graph::parser::ast::ExprIR<arcstr::arc_str::ArcStr>>
+     0.07%            28  libfalkordb.so         [.] graph::runtime::batch::classify_numeric
+     0.06%            27  [kernel.kallsyms]      [k] do_notify_resume
+     0.06%            27  libc.so.6              [.] clock_gettime
+     0.06%            27  libc.so.6              [.] 0x000000000009d130
+     0.06%            27  libfalkordb.so         [.] <graph::planner::Planner>::plan
+     0.06%            27  libfalkordb.so         [.] <graph::planner::optimizer::Optimizer>::utilize_index
+     0.06%            27  libfalkordb.so         [.] RSValue_NewNumber
+     0.06%            26  [kernel.kallsyms]      [k] epi_fget.isra.0
+     0.06%            26  libfalkordb.so         [.] falkordb::telemetry::enqueue_entry
+     0.06%            25  libc.so.6              [.] __sched_yield
+     0.06%            25  libc.so.6              [.] __snprintf
+     0.06%            25  libc.so.6              [.] 0x000000000009d158
+     0.06%            25  libfalkordb.so         [.] <graph::planner::optimizer::Optimizer>::select_scan_node
+     0.06%            25  libfalkordb.so         [.] <graph::runtime::eval::ExprEval>::eval_node::<graph::runtime::batch::BatchRow>
+     0.06%            25  libfalkordb.so         [.] <graph::runtime::functions::GraphFn>::validate_args_type::<graph::runtime::value::Value>
+     0.06%            25  libfalkordb.so         [.] RSValue_DecrRef
+     0.06%            25  libfalkordb.so         [.] alloc::fmt::format::format_inner
+     0.06%            25  libfalkordb.so         [.] core::ptr::drop_glue::<graph::planner::IR>
+     0.06%            25  libfalkordb.so         [.] std::vector<std::pair<float, unsigned int>, VecsimSTLAllocator<std::pair<float, unsigned int> > >::_M_realloc_insert<float&, unsigned int&>
+     0.06%            25  libfalkordb.so         [.] tfIdfInternal
+     0.06%            24  [kernel.kallsyms]      [k] futex_q_lock
+     0.06%            24  [kernel.kallsyms]      [k] mutex_lock
+     0.06%            24  ld-linux-aarch64.so.1  [.] 0x0000000000012a80
+     0.06%            24  libc.so.6              [.] 0x000000000004e61c
+     0.06%            24  libc.so.6              [.] 0x000000000009d1c8
+     0.06%            24  libfalkordb.so         [.] <graph::index::indexer::Indexer>::get_vector_dimension
+     0.06%            24  libfalkordb.so         [.] <graph::planner::Planner>::plan_project
+     0.06%            24  libfalkordb.so         [.] <graph::runtime::runtime::Runtime>::build_batch_op
+     0.06%            24  libfalkordb.so         [.] IndexSpec_GetFieldWithLength
+     0.06%            24  libfalkordb.so         [.] core::ptr::drop_glue::<alloc::vec::into_iter::IntoIter<orx_tree::tree::Tree<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>>>
+     0.06%            24  libfalkordb.so         [.] vecsim_stl::vector<std::pair<float, unsigned long> >::vector
+     0.06%            24  redis-check-rdb        [.] free@plt
+     0.05%            23  [kernel.kallsyms]      [k] do_sched_yield
+     0.05%            23  libc.so.6              [.] 0x000000000004dc04
+     0.05%            23  libfalkordb.so         [.] <graph::index::indexer::Indexer>::is_operational
+     0.05%            23  libfalkordb.so         [.] <graph::parser::cypher::Parser>::parse_dotted_ident
+     0.05%            23  libfalkordb.so         [.] core::ptr::drop_glue::<[orx_selfref_col::node::Node<orx_tree::dyn::variant::Dyn<graph::planner::IR>>]>
+     0.05%            23  libfalkordb.so         [.] core::ptr::drop_glue::<orx_tree::traversal::depth_first::into_iter::DfsIterInto<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<arcstr::arc_str::ArcStr>>, orx_tree::memory::Auto, orx_tree::pinned_storage::SplitRecursive, orx_tree::traversal::enumerations::DepthVal, alloc::vec::Vec<(usize, orx_selfref_col::references::node_ptr::NodePtr<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<arcstr::arc_str::ArcStr>>>)>>>
+     0.05%            23  libfalkordb.so         [.] core::slice::sort::stable::drift::sort::<(graph::graph::graph::NodeId, f64), <[(graph::graph::graph::NodeId, f64)]>::sort_by<<graph::graph::graph::Graph>::vector_query_nodes::{closure#2}>::{closure#0}>
+     0.05%            23  libjemalloc.so.2       [.] 0x0000000000058344
+     0.05%            22  ld-linux-aarch64.so.1  [.] 0x0000000000012a74
+     0.05%            22  ld-linux-aarch64.so.1  [.] 0x0000000000012a7c
+     0.05%            22  libc.so.6              [.] 0x000000000004b1f4
+     0.05%            22  libfalkordb.so         [.] <core::fmt::Formatter>::write_formatted_parts
+     0.05%            22  libfalkordb.so         [.] <core::hash::sip::Hasher<core::hash::sip::Sip13Rounds> as core::hash::Hasher>::write
+     0.05%            22  libfalkordb.so         [.] TrieMap_Find
+     0.05%            22  libfalkordb.so         [.] core::ptr::drop_glue::<graph::runtime::batch::BatchOp>
+     0.05%            22  libjemalloc.so.2       [.] 0x0000000000019f00
+     0.05%            21  [kernel.kallsyms]      [k] __netif_receive_skb_core.constprop.0
+     0.05%            21  [kernel.kallsyms]      [k] __schedule
+     0.05%            21  ld-linux-aarch64.so.1  [.] 0x0000000000012a70
+     0.05%            21  libc.so.6              [.] 0x000000000004d288
+     0.05%            21  libfalkordb.so         [.] <core::fmt::Formatter>::pad
+     0.05%            21  libfalkordb.so         [.] <graph::graph::schema::NameMap>::id_of
+     0.05%            21  libfalkordb.so         [.] <graph::parser::ast::Variable>::as_str
+     0.05%            21  libfalkordb.so         [.] <orx_tree::tree::Tree<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>>::new_with_root
+     0.05%            20  [kernel.kallsyms]      [k] __dev_queue_xmit
+     0.05%            20  [kernel.kallsyms]      [k] fpsimd_load_state
+     0.05%            20  [kernel.kallsyms]      [k] ip6_finish_output2
+     0.05%            20  [kernel.kallsyms]      [k] tcp_ack
+     0.05%            20  libc.so.6              [.] 0x000000000009d204
+     0.05%            20  libc.so.6              [.] 0x000000000009e5d8
+     0.05%            20  libfalkordb.so         [.] <graph::index::Index>::get_fields
+     0.05%            20  libfalkordb.so         [.] <graph::runtime::runtime::Runtime>::new::<alloc::sync::Arc<graph::graph::graph::Graph>>
+     0.05%            20  libfalkordb.so         [.] <orx_selfref_col::core_col::CoreCol<orx_tree::dyn::variant::Dyn<graph::planner::IR>, orx_split_vec::split_vec::SplitVec<orx_selfref_col::node::Node<orx_tree::dyn::variant::Dyn<graph::planner::IR>>, orx_split_vec::growth::recursive::recursive_growth::Recursive>>>::push
+     0.05%            20  libfalkordb.so         [.] HNSWIndex<float, float>::topKQuery
+     0.05%            20  libfalkordb.so         [.] VecSimAllocator::deallocate
+     0.05%            20  libfalkordb.so         [.] __aarch64_ldadd1_rel
+     0.05%            20  libfalkordb.so         [.] falkordb::reply::reply_stats
+     0.05%            20  libfalkordb.so         [.] graph::runtime::functions::spatial::register::vecf32
+     0.05%            20  redis-check-rdb        [.] RM_ReplyWithStringBuffer
+     0.04%            19  [kernel.kallsyms]      [k] hrtimer_start_range_ns
+     0.04%            19  libc.so.6              [.] 0x000000000004e594
+     0.04%            19  libfalkordb.so         [.] <orx_selfref_col::selfref_col::SelfRefCol<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<arcstr::arc_str::ArcStr>>, orx_selfref_col::memory::on_threshold::MemoryReclaimOnThreshold<2, orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<arcstr::arc_str::ArcStr>>, orx_tree::dyn::reclaimer::DynReclaimer>, orx_split_vec::split_vec::SplitVec<orx_selfref_col::node::Node<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<arcstr::arc_str::ArcStr>>>, orx_split_vec::growth::recursive::recursive_growth::Recursive>>>::new
+     0.04%            19  libfalkordb.so         [.] core::str::converts::from_utf8
+     0.04%            18  [kernel.kallsyms]      [k] __mod_timer
+     0.04%            18  ld-linux-aarch64.so.1  [.] 0x0000000000012a8c
+     0.04%            18  libfalkordb.so         [.] <graph::runtime::batch::BatchOp>::inspect_context
+     0.04%            18  libfalkordb.so         [.] graph::runtime::ops::node_by_vector_scan::eval_vector_args::<graph::runtime::batch::BatchRow>
+     0.04%            18  libjemalloc.so.2       [.] 0x000000000006f130
+     0.04%            18  redis-check-rdb        [.] dictFind
+     0.04%            17  [kernel.kallsyms]      [k] __tcp_transmit_skb
+     0.04%            17  [kernel.kallsyms]      [k] blkcg_maybe_throttle_current
+     0.04%            17  [kernel.kallsyms]      [k] fput
+     0.04%            17  [kernel.kallsyms]      [k] futex_wait
+     0.04%            17  [kernel.kallsyms]      [k] kfree_skbmem
+     0.04%            17  [kernel.kallsyms]      [k] rcu_all_qs
+     0.04%            17  [kernel.kallsyms]      [k] security_file_permission
+     0.04%            17  [kernel.kallsyms]      [k] tcp_sendmsg_locked
+     0.04%            17  libc.so.6              [.] write
+     0.04%            17  libc.so.6              [.] 0x000000000009d208
+     0.04%            17  libfalkordb.so         [.] <arc_swap::debt::list::LocalNode>::with::<arc_swap::strategy::hybrid::HybridProtection<alloc::sync::Arc<graph::graph::graph::Graph>>, <arc_swap::strategy::hybrid::HybridStrategy<arc_swap::strategy::hybrid::DefaultConfig> as arc_swap::strategy::sealed::InnerStrategy<alloc::sync::Arc<graph::graph::graph::Graph>>>::load::{closure#0}>
+     0.04%            17  libfalkordb.so         [.] <f32 as simsimd::SpatialSimilarity>::l2sq
+     0.04%            17  libfalkordb.so         [.] <graph::graph::attribute_store::Block>::unpack
+     0.04%            17  libfalkordb.so         [.] VecSimIndex_BasicInfo
+     0.04%            17  libfalkordb.so         [.] core::fmt::float::float_to_decimal_common_exact::<f64>
+     0.04%            17  redis-check-rdb        [.] lpInsert
+     0.04%            16  [kernel.kallsyms]      [k] __arm64_sys_futex
+     0.04%            16  [kernel.kallsyms]      [k] __rseq_handle_notify_resume
+     0.04%            16  [kernel.kallsyms]      [k] do_futex
+     0.04%            16  [kernel.kallsyms]      [k] sock_poll
+     0.04%            16  ld-linux-aarch64.so.1  [.] 0x0000000000012ab4
+     0.04%            16  libc.so.6              [.] _IO_setb
+     0.04%            16  libc.so.6              [.] epoll_pwait
+     0.04%            16  libfalkordb.so         [.] <alloc::string::String as core::fmt::Write>::write_str
+     0.04%            16  libfalkordb.so         [.] <graph::planner::IR as core::clone::Clone>::clone
+     0.04%            16  libfalkordb.so         [.] <graph::runtime::functions::GraphFn>::validate
+     0.04%            16  libfalkordb.so         [.] <graph::runtime::ops::batched_result_emitter::BatchedResultEmitter<(graph::graph::graph::NodeId, f64)>>::finish_batch
+     0.04%            16  libfalkordb.so         [.] <graph::runtime::vector_expr::ExprColumn>::get
+     0.04%            16  libfalkordb.so         [.] PreprocessorsContainerAbstract::preprocessQuery
+     0.04%            16  libfalkordb.so         [.] __aarch64_cas4_acq
+     0.04%            16  libfalkordb.so         [.] iteratorsConfig_init
+     0.04%            16  redis-check-rdb        [.] addReplyBulkCBuffer
+     0.04%            16  redis-check-rdb        [.] prepareClientToWrite
+     0.04%            16  redis-check-rdb        [.] processCommand
+     0.04%            15  [kernel.kallsyms]      [k] kmem_cache_alloc_node
+     0.04%            15  [kernel.kallsyms]      [k] net_rx_action
+     0.04%            15  [kernel.kallsyms]      [k] tcp_recvmsg_locked
+     0.04%            15  [kernel.kallsyms]      [k] tcp_v6_rcv
+     0.04%            15  [kernel.kallsyms]      [k] vfs_write
+     0.04%            15  libc.so.6              [.] 0x000000000009d1a4
+     0.04%            15  libfalkordb.so         [.] <(graph::graph::graph::RelationshipId, f64) as graph::runtime::ops::batched_result_emitter::GatherItem>::new_lanes
+     0.04%            15  libfalkordb.so         [.] <alloc::vec::into_iter::IntoIter<(graph::graph::graph::NodeId, f64)> as core::iter::traits::iterator::Iterator>::next
+     0.04%            15  libfalkordb.so         [.] <chrono::naive::date::NaiveDate>::from_num_days_from_ce_opt
+     0.04%            15  libfalkordb.so         [.] <crossfire::flavor::list::List<falkordb::telemetry::PendingEntry> as crossfire::flavor::FlavorImpl>::try_recv
+     0.04%            15  libfalkordb.so         [.] <graph::parser::cypher::Parser>::parse_expression_list
+     0.04%            15  libfalkordb.so         [.] <graph::planner::optimizer::Optimizer>::push_conjuncts_down
+     0.04%            15  libfalkordb.so         [.] <smallvec::SmallVec<[(orx_tree::node::Node<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>, bool); 4]>>::reserve_one_unchecked
+     0.04%            15  libfalkordb.so         [.] <std::sys::pal::unix::time::Timespec>::now
+     0.04%            15  libfalkordb.so         [.] HNSWIndex<float, float>::searchBottomLayerEP
+     0.04%            15  libfalkordb.so         [.] NewHybridVectorIterator
+     0.04%            15  libfalkordb.so         [.] NewVectorIterator
+     0.04%            15  libfalkordb.so         [.] StrongRef_Clone
+     0.04%            15  libfalkordb.so         [.] VisitedNodesHandlerPool::returnVisitedNodesHandlerToPool
+     0.04%            15  libfalkordb.so         [.] core::ptr::drop_glue::<[orx_tree::tree::Tree<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>]>
+     0.04%            15  libfalkordb.so         [.] core::ptr::drop_glue::<graph::runtime::batch::Column>
+     0.04%            15  redis-check-rdb        [.] zrealloc_usable
+     0.03%            14  [kernel.kallsyms]      [k] ip6_finish_output
+     0.03%            14  [kernel.kallsyms]      [k] ip6_xmit
+     0.03%            14  libc.so.6              [.] 0x000000000004aa14
+     0.03%            14  libc.so.6              [.] 0x000000000004e01c
+     0.03%            14  libc.so.6              [.] 0x000000000009d148
+     0.03%            14  libfalkordb.so         [.] <core::iter::adapters::filter_map::FilterMap<core::iter::adapters::map::Map<orx_tree::traversal::depth_first::iter_ptr::DfsIterPtr<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>, orx_tree::traversal::enumerations::Val, alloc::vec::Vec<orx_selfref_col::references::node_ptr::NodePtr<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>>>, <orx_tree::node::Node<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>> as orx_tree::node_ref::NodeRef<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>, orx_tree::memory::Auto, orx_tree::pinned_storage::SplitRecursive>>::indices<orx_tree::traversal::depth_first::traverser::Dfs>::{closure#0}>, <graph::planner::binder::Binder>::bind_projection::{closure#6}::{closure#0}> as core::iter::traits::iterator::Iterator>::next
+     0.03%            14  libfalkordb.so         [.] <graph::parser::ast::QueryIR<graph::parser::ast::Variable>>::inner_validate::<core::slice::iter::Iter<graph::parser::ast::QueryIR<graph::parser::ast::Variable>>>
+     0.03%            14  libfalkordb.so         [.] <graph::planner::Planner>::descend_clause_expr_applies
+     0.03%            14  libfalkordb.so         [.] <graph::runtime::runtime::Runtime>::run_batch
+     0.03%            14  libfalkordb.so         [.] <std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&arcstr::arc_str::ArcStr>
+     0.03%            14  libfalkordb.so         [.] RediSearch_LockRead
+     0.03%            14  libfalkordb.so         [.] TieredHNSWIndex<float, float>::basicInfo
+     0.03%            14  libfalkordb.so         [.] core::ptr::drop_glue::<[orx_split_vec::fragment::fragment_struct::Fragment<orx_selfref_col::node::Node<orx_tree::dyn::variant::Dyn<graph::planner::IR>>>]>
+     0.03%            14  libfalkordb.so         [.] falkordb::reply::format_g
+     0.03%            14  libfalkordb.so         [.] falkordb::telemetry::unregister_running
+     0.03%            14  libfalkordb.so         [.] graph::parser::string_escape::cypher_unescape
+     0.03%            14  libfalkordb.so         [.] sched_yield@plt
+     0.03%            14  libfalkordb.so         [.] vecsim_stl::vector<std::pair<float, unsigned int> >::vector
+     0.03%            14  libjemalloc.so.2       [.] 0x0000000000072f64
+     0.03%            13  [kernel.kallsyms]      [k] __inet6_lookup_established
+     0.03%            13  [kernel.kallsyms]      [k] __skb_datagram_iter
+     0.03%            13  [kernel.kallsyms]      [k] sk_filter_trim_cap
+     0.03%            13  [kernel.kallsyms]      [k] skb_release_data
+     0.03%            13  libc.so.6              [.] 0x000000000004dbb4
+     0.03%            13  libc.so.6              [.] 0x0000000000055f44
+     0.03%            13  libc.so.6              [.] 0x000000000009d174
+     0.03%            13  libfalkordb.so         [.] <<graph::index::Index>::vector_query::{closure#2} as core::ops::function::FnOnce<(*mut graph::index::redisearch::RS_ApiIter, u64)>>::call_once
+     0.03%            13  libfalkordb.so         [.] <arc_swap::strategy::hybrid::HybridStrategy<arc_swap::strategy::hybrid::DefaultConfig> as arc_swap::strategy::sealed::InnerStrategy<alloc::sync::Arc<graph::graph::graph::Graph>>>::load::{closure#0}
+     0.03%            13  libfalkordb.so         [.] <graph::parser::cypher::Parser>::parse
+     0.03%            13  libfalkordb.so         [.] HNSWIndex<float, float>::searchBottomLayer_WithTimeout
+     0.03%            13  libfalkordb.so         [.] alloc::vec::in_place_collect::from_iter_in_place::<core::iter::adapters::map::Map<alloc::vec::into_iter::IntoIter<orx_tree::tree::Tree<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<arcstr::arc_str::ArcStr>>>>, <alloc::sync::Arc<orx_tree::tree::Tree<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<arcstr::arc_str::ArcStr>>>>>::new>, alloc::sync::Arc<orx_tree::tree::Tree<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<arcstr::arc_str::ArcStr>>>>>
+     0.03%            13  libfalkordb.so         [.] core::ptr::drop_glue::<(graph::parser::ast::Variable, alloc::sync::Arc<orx_tree::tree::Tree<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>>)>
+     0.03%            13  libfalkordb.so         [.] core::ptr::drop_glue::<(graph::parser::ast::Variable, alloc::sync::Arc<orx_tree::tree::Tree<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>>)>
+     0.03%            13  libfalkordb.so         [.] handleIterCommon
+     0.03%            13  libfalkordb.so         [.] memcpy@plt
+     0.03%            13  libjemalloc.so.2       [.] operator new
+     0.03%            13  redis-check-rdb        [.] createEmbeddedStringObject
+     0.03%            12  [kernel.kallsyms]      [k] arch_local_irq_save
+     0.03%            12  [kernel.kallsyms]      [k] get_futex_key
+     0.03%            12  [kernel.kallsyms]      [k] tcp_data_queue
+     0.03%            12  [kernel.kallsyms]      [k] tcp_write_xmit
+     0.03%            12  libc.so.6              [.] __strcasecmp
+     0.03%            12  libc.so.6              [.] 0x000000000004a894
+     0.03%            12  libc.so.6              [.] 0x000000000009d100
+     0.03%            12  libfalkordb.so         [.] <alloc::raw_vec::RawVec<alloc::sync::Arc<graph::parser::ast::QueryRelationship<arcstr::arc_str::ArcStr, graph::graph::graph::LabelId, graph::parser::ast::Variable>>>>::grow_one
+     0.03%            12  libfalkordb.so         [.] <graph::planner::binder::Binder>::bind_expr
+     0.03%            12  libfalkordb.so         [.] <graph::planner::binder::Binder>::resolve_name
+     0.03%            12  libfalkordb.so         [.] <hashbrown::map::HashMap<arcstr::arc_str::ArcStr, (), std::hash::random::RandomState>>::insert
+     0.03%            12  libfalkordb.so         [.] <orx_tree::tree::Tree<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>> as graph::parser::ast::SupportAggregation>::is_aggregation
+     0.03%            12  libfalkordb.so         [.] <std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&str>
+     0.03%            12  libfalkordb.so         [.] VectorQuery_Free
+     0.03%            12  libfalkordb.so         [.] core::ptr::drop_glue::<graph::runtime::batch::Column>
+     0.03%            12  libfalkordb.so         [.] core::str::validations::next_code_point::<core::slice::iter::Iter<u8>>
+     0.03%            12  libfalkordb.so         [.] graph::runtime::batch::classify_stored_column
+     0.03%            12  libfalkordb.so         [.] std::thread::functions::yield_now
+     0.03%            12  libjemalloc.so.2       [.] memcpy@plt
+     0.03%            12  libjemalloc.so.2       [.] 0x0000000000023b30
+     0.03%            12  libjemalloc.so.2       [.] 0x0000000000023b70
+     0.03%            12  redis-check-rdb        [.] listNext
+     0.03%            12  redis-check-rdb        [.] lookupKey
+     0.03%            12  redis-check-rdb        [.] lpValidateNext
+     0.03%            11  [kernel.kallsyms]      [k] __arm64_sys_epoll_pwait
+     0.03%            11  [kernel.kallsyms]      [k] __check_object_size
+     0.03%            11  [kernel.kallsyms]      [k] __cond_resched
+     0.03%            11  libc.so.6              [.] pthread_rwlock_unlock
+     0.03%            11  libc.so.6              [.] strchr
+     0.03%            11  libc.so.6              [.] 0x000000000004d2d0
+     0.03%            11  libc.so.6              [.] 0x0000000000076ca4
+     0.03%            11  libc.so.6              [.] 0x000000000009d230
+     0.03%            11  libfalkordb.so         [.] <alloc::vec::Vec<usize> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<usize, graph::runtime::batch::ActiveIndices>>::from_iter
+     0.03%            11  libfalkordb.so         [.] <core::iter::adapters::cloned::Cloned<core::iter::adapters::chain::Chain<std::collections::hash::map::Values<arcstr::arc_str::ArcStr, graph::parser::ast::Variable>, core::slice::iter::Iter<graph::parser::ast::Variable>>> as core::iter::traits::iterator::Iterator>::next
+     0.03%            11  libfalkordb.so         [.] <graph::parser::cypher::Parser>::parse_index_ops
+     0.03%            11  libfalkordb.so         [.] <graph::parser::cypher::Parser>::parse_parameters
+     0.03%            11  libfalkordb.so         [.] <graph::parser::lexer::Lexer>::lex_string_literal
+     0.03%            11  libfalkordb.so         [.] <graph::planner::binder::Binder>::define_name_in_scope
+     0.03%            11  libfalkordb.so         [.] <graph::planner::optimizer::Optimizer>::unread_by_ancestors::<<graph::planner::optimizer::Optimizer>::reduce_var_len_path::{closure#0}>
+     0.03%            11  libfalkordb.so         [.] <graph::runtime::batch::Column>::get
+     0.03%            11  libfalkordb.so         [.] <orx_tree::subtrees::cloned_subtree::ClonedSubTree<orx_tree::dyn::variant::Dyn<graph::planner::IR>, orx_tree::memory::Auto, orx_tree::pinned_storage::SplitRecursive, orx_tree::node::Node<orx_tree::dyn::variant::Dyn<graph::planner::IR>>> as orx_tree::subtrees::subtree::sealed::SubTreeCore<orx_tree::dyn::variant::Dyn<graph::planner::IR>>>::append_to_node_as_child::<orx_tree::dyn::variant::Dyn<graph::planner::IR>, orx_tree::memory::Auto, orx_tree::pinned_storage::SplitRecursive, orx_tree::node_mut::NodeMutUpAndDown>
+     0.03%            11  libfalkordb.so         [.] <std::sys::pal::unix::time::Timespec>::sub_timespec
+     0.03%            11  libfalkordb.so         [.] BruteForceIndex<float, float>::indexSize
+     0.03%            11  libfalkordb.so         [.] VecSimQueryReply_GetIterator
+     0.03%            11  libfalkordb.so         [.] VisitedNodesHandlerPool::getAvailableVisitedNodesHandler
+     0.03%            11  libfalkordb.so         [.] core::slice::sort::shared::smallsort::insertion_sort_shift_left::<graph::parser::ast::Variable, <[graph::parser::ast::Variable]>::sort_by_key<u32, graph::planner::binder::sorted_scope_vars::{closure#0}>::{closure#0}>
+     0.03%            11  libfalkordb.so         [.] falkordb::RedisModule_OnLoad::__do_command
+     0.03%            11  libfalkordb.so         [.] falkordb::telemetry::transition_waiting_to_running
+     0.03%            11  libfalkordb.so         [.] vecsim_stl::vector<VecSimQueryResult>::vector
+     0.03%            11  libjemalloc.so.2       [.] 0x0000000000019e50
+     0.03%            11  libjemalloc.so.2       [.] 0x000000000001bb04
+     0.03%            11  libjemalloc.so.2       [.] 0x000000000006f030
+     0.03%            11  redis-check-rdb        [.] RM_BlockedClientMeasureTimeEnd
+     0.03%            11  redis-check-rdb        [.] call
+     0.03%            11  redis-check-rdb        [.] moduleHandleBlockedClients
+     0.03%            11  redis-check-rdb        [.] processMultibulkBuffer
+     0.02%            10  [kernel.kallsyms]      [k] __kmem_cache_alloc_node
+     0.02%            10  [kernel.kallsyms]      [k] enqueue_to_backlog
+     0.02%            10  [kernel.kallsyms]      [k] eth_type_trans
+     0.02%            10  [kernel.kallsyms]      [k] hrtimer_try_to_cancel
+     0.02%            10  [kernel.kallsyms]      [k] ip6_dst_check
+     0.02%            10  [kernel.kallsyms]      [k] schedule
+     0.02%            10  [kernel.kallsyms]      [k] tcp_rcv_established
+     0.02%            10  [kernel.kallsyms]      [k] tcp_recv_timestamp
+     0.02%            10  ld-linux-aarch64.so.1  [.] 0x0000000000012a94
+     0.02%            10  ld-linux-aarch64.so.1  [.] 0x0000000000012aa0
+     0.02%            10  libc.so.6              [.] __libc_alloca_cutoff
+     0.02%            10  libc.so.6              [.] 0x000000000004a8a0
+     0.02%            10  libc.so.6              [.] 0x000000000004d294
+     0.02%            10  libc.so.6              [.] 0x000000000004d2c8
+     0.02%            10  libc.so.6              [.] 0x000000000004de14
+     0.02%            10  libc.so.6              [.] 0x000000000009d128
+     0.02%            10  libc.so.6              [.] 0x000000000009e80c
+     0.02%            10  libfalkordb.so         [.] <i32 as core::fmt::Display>::fmt
+     0.02%            10  libfalkordb.so         [.] NewQueryNode
+     0.02%            10  libfalkordb.so         [.] core::ptr::drop_glue::<arcstr::arc_str::ArcStr>
+     0.02%            10  libfalkordb.so         [.] core::ptr::drop_glue::<core::cell::RefCell<alloc::vec::Vec<(orx_tree::tree_node_idx::NodeIdx<orx_tree::dyn::variant::Dyn<graph::planner::IR>>, core::result::Result<graph::runtime::row::Row, alloc::string::String>)>>>
+     0.02%            10  libfalkordb.so         [.] core::ptr::drop_glue::<graph::planner::binder::Binder>
+     0.02%            10  libfalkordb.so         [.] core::ptr::drop_glue::<graph::runtime::functions::FnType>
+     0.02%            10  libfalkordb.so         [.] std::thread::current::current
+     0.02%            10  libfalkordb.so         [.] std::thread::functions::park
+     0.02%            10  libfalkordb.so         [.] vecsim_stl::max_priority_queue<float, unsigned long, std::priority_queue<std::pair<float, unsigned long>, vecsim_stl::vector<std::pair<float, unsigned long> >, std::less<std::pair<float, unsigned long> > > >::max_priority_queue
+     0.02%            10  libfalkordb.so         [.] vecsim_stl::vector<VecSimQueryResult>::~vector
+     0.02%            10  libjemalloc.so.2       [.] calloc
+     0.02%            10  libjemalloc.so.2       [.] realloc
+     0.02%            10  libjemalloc.so.2       [.] 0x0000000000018b00
+     0.02%            10  redis-check-rdb        [.] RM_ReplyWithArray
+     0.02%            10  redis-check-rdb        [.] hdr_record_values
+     0.02%            10  redis-check-rdb        [.] streamAppendItem
+     0.02%            10  redis-check-rdb        [.] 0x000000000008766c
+     0.02%             9  [kernel.kallsyms]      [k] finish_task_switch.isra.0
+     0.02%             9  [kernel.kallsyms]      [k] futex_wait_queue
+     0.02%             9  [kernel.kallsyms]      [k] handle_softirqs
+     0.02%             9  [kernel.kallsyms]      [k] ip6_rcv_core
+     0.02%             9  [kernel.kallsyms]      [k] mem_cgroup_handle_over_high
+     0.02%             9  [kernel.kallsyms]      [k] memblock_is_map_memory
+     0.02%             9  [kernel.kallsyms]      [k] memset
+     0.02%             9  [kernel.kallsyms]      [k] pipe_read
+     0.02%             9  [kernel.kallsyms]      [k] security_socket_recvmsg
+     0.02%             9  [kernel.kallsyms]      [k] timestamp_truncate
+     0.02%             9  [vdso]                 [.] __kernel_gettimeofday
+     0.02%             9  ld-linux-aarch64.so.1  [.] 0x0000000000012aac
+     0.02%             9  libc.so.6              [.] _IO_default_xsputn
+     0.02%             9  libc.so.6              [.] __printf_fp
+     0.02%             9  libc.so.6              [.] 0x000000000004a450
+     0.02%             9  libc.so.6              [.] 0x000000000004a888
+     0.02%             9  libc.so.6              [.] 0x000000000004af08
+     0.02%             9  libc.so.6              [.] 0x000000000004b1d4
+     0.02%             9  libc.so.6              [.] 0x000000000004b214
+     0.02%             9  libc.so.6              [.] 0x000000000004d228
+     0.02%             9  libc.so.6              [.] 0x000000000004d634
+     0.02%             9  libc.so.6              [.] 0x000000000004f0a0
+     0.02%             9  libc.so.6              [.] 0x0000000000055700
+     0.02%             9  libc.so.6              [.] 0x0000000000055890
+     0.02%             9  libc.so.6              [.] 0x000000000007bf90
+     0.02%             9  libc.so.6              [.] 0x000000000009d11c
+     0.02%             9  libc.so.6              [.] 0x000000000009d1c4
+     0.02%             9  libc.so.6              [.] 0x000000000009d1dc
+     0.02%             9  libfalkordb.so         [.] <alloc::collections::vec_deque::VecDeque<orx_selfref_col::references::node_ptr::NodePtr<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>> as alloc::collections::vec_deque::spec_extend::SpecExtend<orx_selfref_col::references::node_ptr::NodePtr<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>, core::iter::adapters::copied::Copied<core::slice::iter::Iter<orx_selfref_col::references::node_ptr::NodePtr<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>>>>>::spec_extend
+     0.02%             9  libfalkordb.so         [.] <alloc::vec::Vec<(graph::parser::ast::Variable, alloc::sync::Arc<orx_tree::tree::Tree<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>>)> as core::clone::Clone>::clone
+     0.02%             9  libfalkordb.so         [.] <falkordb::slow_log::SlowLog>::add
+     0.02%             9  libfalkordb.so         [.] <graph::planner::Planner>::extract_clause_expr_comprehensions::<&mut alloc::vec::Vec<alloc::sync::Arc<orx_tree::tree::Tree<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>>>>
+     0.02%             9  libfalkordb.so         [.] <graph::planner::optimizer::Optimizer>::unread_by_ancestors::<<graph::planner::optimizer::Optimizer>::reduce_bound_edge::{closure#0}>
+     0.02%             9  libfalkordb.so         [.] <graph::planner::optimizer::Optimizer>::unread_by_ancestors::<<graph::planner::optimizer::Optimizer>::reduce_expand_into::{closure#0}>
+     0.02%             9  libfalkordb.so         [.] <graph::runtime::batch::Batch>::set_column
+     0.02%             9  libfalkordb.so         [.] <graph::runtime::ops::batched_result_emitter::BatchedResultEmitter<(graph::graph::graph::RelationshipId, f64)>>::start_batch
+     0.02%             9  libfalkordb.so         [.] <hashbrown::raw::RawTable<(arcstr::arc_str::ArcStr, ())>>::reserve_rehash::<hashbrown::map::make_hasher<arcstr::arc_str::ArcStr, (), std::hash::random::RandomState>::{closure#0}>
+     0.02%             9  libfalkordb.so         [.] <orx_tree::node::Node<orx_tree::dyn::variant::Dyn<graph::planner::IR>> as graph::runtime::runtime::ReturnNames>::get_return_names
+     0.02%             9  libfalkordb.so         [.] <std::time::Instant>::now
+     0.02%             9  libfalkordb.so         [.] <str>::to_lowercase
+     0.02%             9  libfalkordb.so         [.] SearchCtx_UpdateTime
+     0.02%             9  libfalkordb.so         [.] core::ptr::drop_glue::<alloc::vec::Vec<(alloc::sync::Arc<orx_tree::tree::Tree<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<arcstr::arc_str::ArcStr>>>>, bool)>>
+     0.02%             9  libfalkordb.so         [.] core::ptr::drop_glue::<alloc::vec::Vec<(i32, core::option::Option<orx_tree::tree::Tree<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<arcstr::arc_str::ArcStr>>>>, usize)>>
+     0.02%             9  libfalkordb.so         [.] core::ptr::drop_glue::<alloc::vec::Vec<arcstr::arc_str::ArcStr>>
+     0.02%             9  libfalkordb.so         [.] core::ptr::drop_glue::<alloc::vec::Vec<graph::runtime::batch::Column>>
+     0.02%             9  libfalkordb.so         [.] core::ptr::drop_glue::<alloc::vec::Vec<graph::runtime::batch::Column>>
+     0.02%             9  libfalkordb.so         [.] core::ptr::drop_glue::<core::cell::RefCell<std::collections::hash::map::HashMap<(orx_tree::tree_node_idx::NodeIdx<orx_tree::dyn::variant::Dyn<graph::planner::IR>>, u64), alloc::vec::Vec<(u32, graph::runtime::value::Value)>>>>
+     0.02%             9  libfalkordb.so         [.] core::ptr::drop_glue::<graph::runtime::runtime::Runtime>
+     0.02%             9  libfalkordb.so         [.] core::ptr::drop_glue::<graph::runtime::vector_expr::ExprColumn>
+     0.02%             9  libfalkordb.so         [.] core::ptr::drop_glue::<hashbrown::raw::RawTable<(arcstr::arc_str::ArcStr, ())>>
+     0.02%             9  libfalkordb.so         [.] core::slice::sort::stable::driftsort_main::<(graph::graph::graph::NodeId, f64), <[(graph::graph::graph::NodeId, f64)]>::sort_by<<graph::graph::graph::Graph>::vector_query_nodes::{closure#2}>::{closure#0}, alloc::vec::Vec<(graph::graph::graph::NodeId, f64)>>
+     0.02%             9  libfalkordb.so         [.] syscall@plt
+     0.02%             9  libfalkordb.so         [.] vecsim_stl::max_priority_queue<float, unsigned int, std::priority_queue<std::pair<float, unsigned int>, vecsim_stl::vector<std::pair<float, unsigned int> >, std::less<std::pair<float, unsigned int> > > >::max_priority_queue
+     0.02%             9  libjemalloc.so.2       [.] 0x0000000000072fc8
+     0.02%             9  redis-check-rdb        [.] gettimeofday@plt
+     0.02%             9  redis-check-rdb        [.] listRewind
+     0.02%             9  redis-check-rdb        [.] moduleCreateContext
+     0.02%             9  redis-check-rdb        [.] raxSeekGreatest
+     0.02%             9  redis-check-rdb        [.] 0x000000000017bbbc
+     0.02%             8  [kernel.kallsyms]      [k] futex_wake_mark
+     0.02%             8  [kernel.kallsyms]      [k] ip6_mtu
+     0.02%             8  [kernel.kallsyms]      [k] tcp_options_write
+     0.02%             8  [kernel.kallsyms]      [k] tcp_skb_entail
+     0.02%             8  libc.so.6              [.] 0x000000000004a890
+     0.02%             8  libc.so.6              [.] 0x000000000004e044
+     0.02%             8  libc.so.6              [.] 0x000000000004e5ac
+     0.02%             8  libc.so.6              [.] 0x000000000004edb4
+     0.02%             8  libc.so.6              [.] 0x0000000000055ef4
+     0.02%             8  libc.so.6              [.] 0x000000000013746c
+     0.02%             8  libfalkordb.so         [.] <&str as core::fmt::Display>::fmt
+     0.02%             8  libfalkordb.so         [.] <alloc::vec::Vec<orx_tree::tree_node_idx::NodeIdx<orx_tree::dyn::variant::Dyn<graph::planner::IR>>> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<orx_tree::tree_node_idx::NodeIdx<orx_tree::dyn::variant::Dyn<graph::planner::IR>>, core::iter::adapters::map::Map<orx_tree::traversal::breadth_first::iter_ptr::BfsIterPtr<orx_tree::dyn::variant::Dyn<graph::planner::IR>, orx_tree::traversal::enumerations::Val, &mut alloc::collections::vec_deque::VecDeque<orx_selfref_col::references::node_ptr::NodePtr<orx_tree::dyn::variant::Dyn<graph::planner::IR>>>>, <orx_tree::node::Node<orx_tree::dyn::variant::Dyn<graph::planner::IR>> as orx_tree::node_ref::NodeRef<orx_tree::dyn::variant::Dyn<graph::planner::IR>, orx_tree::memory::Auto, orx_tree::pinned_storage::SplitRecursive>>::indices_with<orx_tree::traversal::breadth_first::traverser::Bfs, orx_tree::traversal::over::OverData>::{closure#0}>>>::from_iter
+     0.02%             8  libfalkordb.so         [.] <crossfire::blocking_tx::Tx<crossfire::flavor::FlavorWrap<crossfire::flavor::list::List<core::option::Option<alloc::boxed::Box<dyn core::ops::function::FnOnce<(), Output = ()> + core::marker::Send>>>, crossfire::waker_registry::RegistryDummy, crossfire::waker_registry::RegistryMulti>>>::send
+     0.02%             8  libfalkordb.so         [.] <graph::parser::cypher::Parser>::parse_orderby_skip_limit
+     0.02%             8  libfalkordb.so         [.] <graph::planner::optimizer::Optimizer>::replace_cartesian_with_index_seek
+     0.02%             8  libfalkordb.so         [.] <hashbrown::raw::RawTable<(arcstr::arc_str::ArcStr, graph::parser::ast::Variable)>>::reserve_rehash::<hashbrown::map::make_hasher<arcstr::arc_str::ArcStr, graph::parser::ast::Variable, std::hash::random::RandomState>::{closure#0}>
+     0.02%             8  libfalkordb.so         [.] <hashbrown::raw::RawTableInner>::fallible_with_capacity::<alloc::alloc::Global>
+     0.02%             8  libfalkordb.so         [.] <valkey_module::redismodule::ValkeyString as core::ops::drop::Drop>::drop
+     0.02%             8  libfalkordb.so         [.] Query_EvalNode
+     0.02%             8  libfalkordb.so         [.] Query_EvalVectorNode
+     0.02%             8  libfalkordb.so         [.] RSValue_Clear
+     0.02%             8  libfalkordb.so         [.] RediSearch_ResultsIteratorFree
+     0.02%             8  libfalkordb.so         [.] TimedOut_WithCtx
+     0.02%             8  libfalkordb.so         [.] __aarch64_cas8_acq
+     0.02%             8  libfalkordb.so         [.] clock_gettime@plt
+     0.02%             8  libfalkordb.so         [.] core::num::imp::flt2dec::digits_to_dec_str
+     0.02%             8  libfalkordb.so         [.] core::ptr::drop_glue::<alloc::vec::Vec<(graph::parser::ast::Variable, alloc::sync::Arc<orx_tree::tree::Tree<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>>)>>
+     0.02%             8  libfalkordb.so         [.] core::ptr::drop_glue::<alloc::vec::Vec<graph::runtime::value::Value>>
+     0.02%             8  libfalkordb.so         [.] core::ptr::drop_glue::<alloc::vec::drain::Drain<graph::runtime::batch::BatchOp>>
+     0.02%             8  libfalkordb.so         [.] core::ptr::drop_glue::<graph::runtime::batch::Batch>
+     0.02%             8  libfalkordb.so         [.] core::ptr::drop_glue::<orx_tree::traversal::depth_first::into_iter::DfsIterInto<orx_tree::dyn::variant::Dyn<graph::planner::IR>, orx_tree::memory::Auto, orx_tree::pinned_storage::SplitRecursive, orx_tree::traversal::enumerations::DepthVal, alloc::vec::Vec<(usize, orx_selfref_col::references::node_ptr::NodePtr<orx_tree::dyn::variant::Dyn<graph::planner::IR>>)>>>
+     0.02%             8  libfalkordb.so         [.] graph::runtime::functions::entity::register::id
+     0.02%             8  libfalkordb.so         [.] mempool_release
+     0.02%             8  libfalkordb.so         [.] memset@plt
+     0.02%             8  libfalkordb.so         [.] operator delete@plt
+     0.02%             8  libfalkordb.so         [.] rm_free
+     0.02%             8  libfalkordb.so         [.] rm_malloc
+     0.02%             8  libfalkordb.so         [.] vecsim_stl::max_priority_queue<float, unsigned long, std::priority_queue<std::pair<float, unsigned long>, vecsim_stl::vector<std::pair<float, unsigned long> >, std::less<std::pair<float, unsigned long> > > >::empty
+     0.02%             8  libfalkordb.so         [.] vecsim_stl::vector<std::pair<float, unsigned long> >::~vector
+     0.02%             8  libjemalloc.so.2       [.] 0x000000000005d500
+     0.02%             8  libjemalloc.so.2       [.] 0x0000000000072f50
+     0.02%             8  redis-check-rdb        [.] RM_GetThreadSafeContext
+     0.02%             8  redis-check-rdb        [.] calloc@plt
+     0.02%             8  redis-check-rdb        [.] digits10
+     0.02%             8  redis-check-rdb        [.] moduleUnblockClientByHandle
+     0.02%             7  [kernel.kallsyms]      [k] __pi_clear_page
+     0.02%             7  [kernel.kallsyms]      [k] __tcp_ack_snd_check
+     0.02%             7  [kernel.kallsyms]      [k] aa_sk_perm
+     0.02%             7  [kernel.kallsyms]      [k] cubictcp_acked
+     0.02%             7  [kernel.kallsyms]      [k] do_epoll_pwait.part.0
+     0.02%             7  [kernel.kallsyms]      [k] ip6_protocol_deliver_rcu
+     0.02%             7  [kernel.kallsyms]      [k] mutex_unlock
+     0.02%             7  [kernel.kallsyms]      [k] plist_add
+     0.02%             7  [kernel.kallsyms]      [k] tcp_poll
+     0.02%             7  [kernel.kallsyms]      [k] tcp_schedule_loss_probe.part.0
+     0.02%             7  [kernel.kallsyms]      [k] tcp_stream_memory_free
+     0.02%             7  [kernel.kallsyms]      [k] vfs_read
+     0.02%             7  libc.so.6              [.] clock_nanosleep
+     0.02%             7  libc.so.6              [.] 0x000000000004aea0
+     0.02%             7  libc.so.6              [.] 0x000000000004af00
+     0.02%             7  libc.so.6              [.] 0x000000000004b1dc
+     0.02%             7  libc.so.6              [.] 0x000000000004d2e8
+     0.02%             7  libc.so.6              [.] 0x000000000004d2f0
+     0.02%             7  libc.so.6              [.] 0x000000000004dbc8
+     0.02%             7  libc.so.6              [.] 0x000000000004e080
+     0.02%             7  libc.so.6              [.] 0x000000000004e59c
+     0.02%             7  libc.so.6              [.] 0x000000000009d140
+     0.02%             7  libfalkordb.so         [.] <alloc::collections::vec_deque::VecDeque<orx_selfref_col::references::node_ptr::NodePtr<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>>>::grow
+     0.02%             7  libfalkordb.so         [.] <alloc::raw_vec::RawVec<graph::index::falkordb::range::Scalars>>::grow_one
+     0.02%             7  libfalkordb.so         [.] <alloc::sync::Arc<orx_tree::tree::Tree<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>>>::drop_slow
+     0.02%             7  libfalkordb.so         [.] <graph::parser::ast::Variable as core::clone::Clone>::clone
+     0.02%             7  libfalkordb.so         [.] <graph::planner::binder::Binder as core::default::Default>::default
+     0.02%             7  libfalkordb.so         [.] <graph::planner::optimizer::Optimizer>::reduce_var_len_path
+     0.02%             7  libfalkordb.so         [.] <graph::runtime::batch::BatchBuilder>::push_row_with
+     0.02%             7  libfalkordb.so         [.] <orx_selfref_col::memory::on_threshold::MemoryReclaimOnThreshold<2, orx_tree::dyn::variant::Dyn<graph::planner::IR>, orx_tree::dyn::reclaimer::DynReclaimer> as orx_selfref_col::memory::policy::MemoryPolicy<orx_tree::dyn::variant::Dyn<graph::planner::IR>>>::reclaim_closed_nodes::<orx_split_vec::split_vec::SplitVec<orx_selfref_col::node::Node<orx_tree::dyn::variant::Dyn<graph::planner::IR>>, orx_split_vec::growth::recursive::recursive_growth::Recursive>>
+     0.02%             7  libfalkordb.so         [.] <str>::trim_matches::<<char>::is_whitespace>
+     0.02%             7  libfalkordb.so         [.] Extensions_GetQueryExpander
+     0.02%             7  libfalkordb.so         [.] IndexSpec_GetStats
+     0.02%             7  libfalkordb.so         [.] IndexSpec_Unlock
+     0.02%             7  libfalkordb.so         [.] RediSearch_GetLockThreadData
+     0.02%             7  libfalkordb.so         [.] __aarch64_ldset8_acq_rel
+     0.02%             7  libfalkordb.so         [.] __aarch64_ldset8_rel
+     0.02%             7  libfalkordb.so         [.] core::ptr::drop_glue::<[graph::parser::ast::Variable]>
+     0.02%             7  libfalkordb.so         [.] core::ptr::drop_glue::<[graph::parser::ast::Variable]>
+     0.02%             7  libfalkordb.so         [.] core::ptr::drop_glue::<core::cell::RefCell<alloc::vec::Vec<(arcstr::arc_str::ArcStr, u16)>>>
+     0.02%             7  libfalkordb.so         [.] core::ptr::drop_glue::<graph::planner::Planner>
+     0.02%             7  libfalkordb.so         [.] core::ptr::drop_glue::<graph::runtime::runtime::ResultSummary>
+     0.02%             7  libfalkordb.so         [.] core::ptr::drop_glue::<hashbrown::raw::RawTable<(alloc::string::String, graph::runtime::value::Value)>>
+     0.02%             7  libfalkordb.so         [.] core::ptr::drop_glue::<inverted_index::index_result::RSResultData>
+     0.02%             7  libfalkordb.so         [.] core::slice::memchr::memchr_aligned
+     0.02%             7  libfalkordb.so         [.] falkordb::telemetry::drain_queued
+     0.02%             7  libfalkordb.so         [.] graph::planner::binder::sorted_scope_vars
+     0.02%             7  libfalkordb.so         [.] operator new@plt
+     0.02%             7  libfalkordb.so         [.] thin_vec::drop_non_singleton::<graph::runtime::value::Value>
+     0.02%             7  libjemalloc.so.2       [.] 0x0000000000019ef4
+     0.02%             7  libjemalloc.so.2       [.] 0x000000000001a180
+     0.02%             7  libjemalloc.so.2       [.] 0x000000000005830c
+     0.02%             7  libjemalloc.so.2       [.] 0x000000000005d538
+     0.02%             7  libjemalloc.so.2       [.] 0x000000000006eaa4
+     0.02%             7  redis-check-rdb        [.] RM_GetContextFlags
+     0.02%             7  redis-check-rdb        [.] RM_KeyType
+     0.02%             7  redis-check-rdb        [.] _writeToClient
+     0.02%             7  redis-check-rdb        [.] handleClientsWithPendingWritesUsingThreads
+     0.02%             7  redis-check-rdb        [.] moduleFreeContext
+     0.02%             7  redis-check-rdb        [.] pubsubUnsubscribeAllChannels
+     0.02%             7  redis-check-rdb        [.] siphash
+     0.02%             7  redis-check-rdb        [.] updateClientMemUsageAndBucket
+     0.01%             6  [kernel.kallsyms]      [k] __fdget_pos
+     0.01%             6  [kernel.kallsyms]      [k] __list_del_entry_valid
+     0.01%             6  [kernel.kallsyms]      [k] arch_counter_get_cntvct
+     0.01%             6  [kernel.kallsyms]      [k] cubictcp_cwnd_event
+     0.01%             6  [kernel.kallsyms]      [k] lock_sock_nested
+     0.01%             6  [kernel.kallsyms]      [k] process_backlog
+     0.01%             6  [kernel.kallsyms]      [k] security_sk_classify_flow
+     0.01%             6  [kernel.kallsyms]      [k] set_user_sigmask
+     0.01%             6  [kernel.kallsyms]      [k] skb_attempt_defer_free
+     0.01%             6  [kernel.kallsyms]      [k] tcp_release_cb
+     0.01%             6  [kernel.kallsyms]      [k] tcp_v6_send_check
+     0.01%             6  [kernel.kallsyms]      [k] validate_xmit_skb
+     0.01%             6  ld-linux-aarch64.so.1  [.] 0x0000000000012a6c
+     0.01%             6  libc.so.6              [.] read
+     0.01%             6  libc.so.6              [.] strncmp
+     0.01%             6  libc.so.6              [.] 0x000000000004a46c
+     0.01%             6  libc.so.6              [.] 0x000000000004a8b0
+     0.01%             6  libc.so.6              [.] 0x000000000004acdc
+     0.01%             6  libc.so.6              [.] 0x000000000004b1d0
+     0.01%             6  libc.so.6              [.] 0x000000000004b234
+     0.01%             6  libc.so.6              [.] 0x000000000004bdd0
+     0.01%             6  libc.so.6              [.] 0x000000000004dae4
+     0.01%             6  libc.so.6              [.] 0x000000000004ddb0
+     0.01%             6  libc.so.6              [.] 0x000000000004ec40
+     0.01%             6  libc.so.6              [.] 0x0000000000057248
+     0.01%             6  libc.so.6              [.] 0x000000000007bf30
+     0.01%             6  libc.so.6              [.] 0x000000000007e39c
+     0.01%             6  libc.so.6              [.] 0x0000000000086ae0
+     0.01%             6  libc.so.6              [.] 0x000000000009d150
+     0.01%             6  libc.so.6              [.] 0x0000000000137694
+     0.01%             6  libfalkordb.so         [.] <alloc::raw_vec::RawVecInner>::finish_grow
+     0.01%             6  libfalkordb.so         [.] <alloc::vec::Vec<graph::parser::ast::QueryIR<arcstr::arc_str::ArcStr>>>::push_mut
+     0.01%             6  libfalkordb.so         [.] <arc_swap::strategy::hybrid::HybridStrategy<arc_swap::strategy::hybrid::DefaultConfig> as arc_swap::strategy::sealed::InnerStrategy<alloc::sync::Arc<std::collections::hash::map::HashMap<arcstr::arc_str::ArcStr, alloc::sync::Arc<graph::index::Index>>>>>::load::{closure#0}
+     0.01%             6  libfalkordb.so         [.] <arcstr::arc_str::ThinInner>::allocate
+     0.01%             6  libfalkordb.so         [.] <arcstr::arc_str::ThinInner>::destroy_cold
+     0.01%             6  libfalkordb.so         [.] <core::fmt::Formatter>::pad_formatted_parts
+     0.01%             6  libfalkordb.so         [.] <falkordb::query_session::QuerySession>::begin_with
+     0.01%             6  libfalkordb.so         [.] <graph::graph::mvcc_graph::MvccGraph>::read
+     0.01%             6  libfalkordb.so         [.] <graph::index::indexer::Indexer>::get_vector_metric
+     0.01%             6  libfalkordb.so         [.] <graph::parser::cypher::Parser>::parse_query
+     0.01%             6  libfalkordb.so         [.] <graph::parser::cypher::Parser>::parse_return_clause
+     0.01%             6  libfalkordb.so         [.] <graph::planner::Planner>::plan::{closure#0}
+     0.01%             6  libfalkordb.so         [.] <graph::planner::binder::Binder>::validate_boolean_operands_impl
+     0.01%             6  libfalkordb.so         [.] <graph::planner::binder::Scope>::get
+     0.01%             6  libfalkordb.so         [.] <graph::runtime::batch::BatchBuilder>::finish
+     0.01%             6  libfalkordb.so         [.] <graph::runtime::functions::Type as core::clone::Clone>::clone
+     0.01%             6  libfalkordb.so         [.] <graph::runtime::vector_expr::ExprColumn>::into_values
+     0.01%             6  libfalkordb.so         [.] <orx_tree::traversal::post_order::traverser::PostOrder as orx_tree::traversal::traverser_core::TraverserCore>::iter_ptr_with_owned_storage::<orx_tree::dyn::variant::Dyn<graph::planner::IR>>
+     0.01%             6  libfalkordb.so         [.] <orx_tree::tree::Tree<orx_tree::dyn::variant::Dyn<graph::planner::IR>> as orx_tree::subtrees::subtree::sealed::SubTreeCore<orx_tree::dyn::variant::Dyn<graph::planner::IR>>>::append_to_node_as_child::<orx_tree::dyn::variant::Dyn<graph::planner::IR>, orx_tree::memory::Auto, orx_tree::pinned_storage::SplitRecursive, orx_tree::node_mut::NodeMutUpAndDown>
+     0.01%             6  libfalkordb.so         [.] <smallvec::SmallVec<[graph::runtime::value::Value; 4]>>::try_grow
+     0.01%             6  libfalkordb.so         [.] <std::collections::hash::set::HashSet<arcstr::arc_str::ArcStr> as core::iter::traits::collect::FromIterator<arcstr::arc_str::ArcStr>>::from_iter::<core::iter::adapters::cloned::Cloned<std::collections::hash::map::Keys<arcstr::arc_str::ArcStr, graph::parser::ast::Variable>>>
+     0.01%             6  libfalkordb.so         [.] <str as core::fmt::Display>::fmt
+     0.01%             6  libfalkordb.so         [.] <str>::trim_start_matches::<<char>::is_whitespace>
+     0.01%             6  libfalkordb.so         [.] <usize>::_fmt
+     0.01%             6  libfalkordb.so         [.] <valkey_module::context::Context>::reply
+     0.01%             6  libfalkordb.so         [.] HNSWIndex_Single<float, float>::getNewMaxPriorityQueue
+     0.01%             6  libfalkordb.so         [.] NewMetricResult
+     0.01%             6  libfalkordb.so         [.] RediSearch_LockRelease
+     0.01%             6  libfalkordb.so         [.] RediSearch_ResultsIteratorGetScore
+     0.01%             6  libfalkordb.so         [.] TFIDFScorer
+     0.01%             6  libfalkordb.so         [.] __RefManager_Get_Object
+     0.01%             6  libfalkordb.so         [.] core::iter::adapters::filter::filter_fold::<&(graph::parser::ast::Variable, alloc::sync::Arc<orx_tree::tree::Tree<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>>), (), <graph::planner::binder::Binder>::bind_projection::{closure#5}, core::iter::adapters::map::map_fold<&(graph::parser::ast::Variable, alloc::sync::Arc<orx_tree::tree::Tree<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>>), alloc::vec::Vec<arcstr::arc_str::ArcStr>, (), <graph::planner::binder::Binder>::bind_projection::{closure#6}, <core::iter::adapters::flatten::FlattenCompat<_, _>>::iter_fold::flatten<alloc::vec::Vec<arcstr::arc_str::ArcStr>, (), <core::iter::adapters::flatten::FlattenCompat<_, _> as core::iter::traits::iterator::Iterator>::fold::flatten<alloc::vec::into_iter::IntoIter<arcstr::arc_str::ArcStr>, (), core::iter::adapters::map::map_fold<arcstr::arc_str::ArcStr, (arcstr::arc_str::ArcStr, ()), (), <hashbrown::set::HashSet<arcstr::arc_str::ArcStr, std::hash::random::RandomState> as core::iter::traits::collect::Extend<arcstr::arc_str::ArcStr>>::extend<core::iter::adapters::flatten::FlatMap<core::iter::adapters::filter::Filter<core::slice::iter::Iter<(graph::parser::ast::Variable, alloc::sync::Arc<orx_tree::tree::Tree<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>>)>, <graph::planner::binder::Binder>::bind_projection::{closure#5}>, alloc::vec::Vec<arcstr::arc_str::ArcStr>, <graph::planner::binder::Binder>::bind_projection::{closure#6}>>::{closure#0}, core::iter::traits::iterator::Iterator::for_each::call<(arcstr::arc_str::ArcStr, ()), <hashbrown::map::HashMap<arcstr::arc_str::ArcStr, (), std::hash::random::RandomState> as core::iter::traits::collect::Extend<(arcstr::arc_str::ArcStr, ())>>::extend<core::iter::adapters::map::Map<core::iter::adapters::flatten::FlatMap<core::iter::adapters::filter::Filter<core::slice::iter::Iter<(graph::parser::ast::Variable, alloc::sync::Arc<orx_tree::tree::Tree<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>>)>, <graph::planner::binder::Binder>::bind_projection::{closure#5}>, alloc::vec::Vec<arcstr::arc_str::ArcStr>, <graph::planner::binder::Binder>::bind_projection::{closure#6}>, <hashbrown::set::HashSet<arcstr::arc_str::ArcStr, std::hash::random::RandomState> as core::iter::traits::collect::Extend<arcstr::arc_str::ArcStr>>::extend<core::iter::adapters::flatten::FlatMap<core::iter::adapters::filter::Filter<core::slice::iter::Iter<(graph::parser::ast::Variable, alloc::sync::Arc<orx_tree::tree::Tree<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>>)>, <graph::planner::binder::Binder>::bind_projection::{closure#5}>, alloc::vec::Vec<arcstr::arc_str::ArcStr>, <graph::planner::binder::Binder>::bind_projection::{closure#6}>>::{closure#0}>>::{closure#0}>::{closure#0}>::{closure#0}>::{closure#0}>::{closure#0}>::{closure#0}>::{closure#0}
+     0.01%             6  libfalkordb.so         [.] core::ptr::drop_glue::<(arcstr::arc_str::ArcStr, graph::parser::ast::Variable)>
+     0.01%             6  libfalkordb.so         [.] core::ptr::drop_glue::<[alloc::vec::Vec<graph::parser::ast::Variable>]>
+     0.01%             6  libfalkordb.so         [.] core::ptr::drop_glue::<alloc::vec::Vec<(graph::parser::ast::Variable, graph::parser::ast::Variable)>>
+     0.01%             6  libfalkordb.so         [.] core::ptr::drop_glue::<alloc::vec::Vec<std::collections::hash::map::HashMap<arcstr::arc_str::ArcStr, graph::parser::ast::Variable>>>
+     0.01%             6  libfalkordb.so         [.] core::ptr::drop_glue::<alloc::vec::into_iter::IntoIter<(graph::graph::graph::NodeId, f64)>>
+     0.01%             6  libfalkordb.so         [.] core::ptr::drop_glue::<alloc::vec::into_iter::IntoIter<graph::parser::ast::QueryIR<arcstr::arc_str::ArcStr>>>
+     0.01%             6  libfalkordb.so         [.] core::ptr::drop_glue::<core::cell::RefCell<std::collections::hash::map::HashMap<(orx_tree::tree_node_idx::NodeIdx<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>, u64), graph::runtime::value::ValuesDeduper, rustc_hash::FxBuildHasher>>>
+     0.01%             6  libfalkordb.so         [.] core::ptr::drop_glue::<inverted_index::index_result::RSIndexResult>
+     0.01%             6  libfalkordb.so         [.] core::ptr::drop_glue::<orx_split_vec::fragment::fragment_struct::Fragment<orx_selfref_col::node::Node<orx_tree::dyn::variant::Dyn<graph::planner::IR>>>>
+     0.01%             6  libfalkordb.so         [.] core::ptr::drop_glue::<smallvec::SmallVec<[graph::runtime::value::Value; 4]>>
+     0.01%             6  libfalkordb.so         [.] graph::identifier_limits::validate_identifier_len
+     0.01%             6  libfalkordb.so         [.] graph::index::decode_id
+     0.01%             6  libfalkordb.so         [.] graph::planner::optimizer::replace_cartesian_with_hash_join::has_filter_over_cartesian
+     0.01%             6  libfalkordb.so         [.] simsimd_l2sq_f32
+     0.01%             6  libfalkordb.so         [.] std::vector<VecSimQueryResult, VecsimSTLAllocator<VecSimQueryResult> >::_M_default_append
+     0.01%             6  libjemalloc.so.2       [.] 0x0000000000018a84
+     0.01%             6  libjemalloc.so.2       [.] 0x000000000005833c
+     0.01%             6  libjemalloc.so.2       [.] 0x0000000000067620
+     0.01%             6  libjemalloc.so.2       [.] 0x0000000000070dd0
+     0.01%             6  redis-check-rdb        [.] RM_OpenKey
+     0.01%             6  redis-check-rdb        [.] RM_ReplyWithLongLong
+     0.01%             6  redis-check-rdb        [.] _sdsnewlen
+     0.01%             6  redis-check-rdb        [.] autoMemoryCollect
+     0.01%             6  redis-check-rdb        [.] clock_gettime@plt
+     0.01%             6  redis-check-rdb        [.] keyIsExpired
+     0.01%             6  redis-check-rdb        [.] raxIteratorNextStep
+     0.01%             6  redis-check-rdb        [.] selectDb
+     0.01%             6  redis-check-rdb        [.] 0x0000000000143490
+     0.01%             5  [kernel.kallsyms]      [k] __get_task_ioprio
+     0.01%             5  [kernel.kallsyms]      [k] arch_local_irq_disable
+     0.01%             5  [kernel.kallsyms]      [k] bpf_lsm_file_permission
+     0.01%             5  [kernel.kallsyms]      [k] ep_item_poll.isra.0
+     0.01%             5  [kernel.kallsyms]      [k] futex_hash
+     0.01%             5  [kernel.kallsyms]      [k] futex_unqueue
+     0.01%             5  [kernel.kallsyms]      [k] hrtimer_init_sleeper
+     0.01%             5  [kernel.kallsyms]      [k] inet6_ehashfn
+     0.01%             5  [kernel.kallsyms]      [k] ipv6_rcv
+     0.01%             5  [kernel.kallsyms]      [k] kmalloc_slab
+     0.01%             5  [kernel.kallsyms]      [k] kmem_cache_free
+     0.01%             5  [kernel.kallsyms]      [k] ktime_get_coarse_real_ts64
+     0.01%             5  [kernel.kallsyms]      [k] loopback_xmit
+     0.01%             5  [kernel.kallsyms]      [k] mem_cgroup_charge_skmem
+     0.01%             5  [kernel.kallsyms]      [k] pipe_poll
+     0.01%             5  [kernel.kallsyms]      [k] release_sock
+     0.01%             5  [kernel.kallsyms]      [k] sk_forced_mem_schedule
+     0.01%             5  [kernel.kallsyms]      [k] sock_def_readable
+     0.01%             5  [kernel.kallsyms]      [k] tcp_check_space
+     0.01%             5  [kernel.kallsyms]      [k] tcp_current_mss
+     0.01%             5  [kernel.kallsyms]      [k] tcp_inbound_md5_hash
+     0.01%             5  [kernel.kallsyms]      [k] tcp_rate_gen
+     0.01%             5  [kernel.kallsyms]      [k] tomoyo_socket_sendmsg_permission
+     0.01%             5  libc.so.6              [.] pthread_mutex_unlock
+     0.01%             5  libc.so.6              [.] pthread_rwlock_rdlock
+     0.01%             5  libc.so.6              [.] 0x000000000004a884
+     0.01%             5  libc.so.6              [.] 0x000000000004a91c
+     0.01%             5  libc.so.6              [.] 0x000000000004be08
+     0.01%             5  libc.so.6              [.] 0x000000000004d2b0
+     0.01%             5  libc.so.6              [.] 0x000000000004d2c0
+     0.01%             5  libc.so.6              [.] 0x000000000004eed8
+     0.01%             5  libc.so.6              [.] 0x0000000000055784
+     0.01%             5  libc.so.6              [.] 0x00000000000558ac
+     0.01%             5  libc.so.6              [.] 0x0000000000055c28
+     0.01%             5  libc.so.6              [.] 0x0000000000055f40
+     0.01%             5  libc.so.6              [.] 0x00000000000569cc
+     0.01%             5  libc.so.6              [.] 0x0000000000056f1c
+     0.01%             5  libc.so.6              [.] 0x000000000009d138
+     0.01%             5  libc.so.6              [.] 0x000000000009d168
+     0.01%             5  libc.so.6              [.] 0x000000000009d194
+     0.01%             5  libc.so.6              [.] 0x000000000009d1d8
+     0.01%             5  libc.so.6              [.] 0x000000000009d1f0
+     0.01%             5  libc.so.6              [.] 0x000000000009e644
+     0.01%             5  libc.so.6              [.] 0x000000000009e6d4
+     0.01%             5  libfalkordb.so         [.] <alloc::vec::Vec<(graph::parser::ast::Variable, graph::parser::ast::Variable)> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<(graph::parser::ast::Variable, graph::parser::ast::Variable), core::iter::adapters::cloned::Cloned<std::collections::hash::map::Values<arcstr::arc_str::ArcStr, (graph::parser::ast::Variable, graph::parser::ast::Variable)>>>>::from_iter
+     0.01%             5  libfalkordb.so         [.] <alloc::vec::Vec<arcstr::arc_str::ArcStr> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<arcstr::arc_str::ArcStr, core::iter::adapters::cloned::Cloned<core::iter::adapters::filter::Filter<std::collections::hash::map::Keys<arcstr::arc_str::ArcStr, (graph::parser::ast::Variable, graph::parser::ast::Variable)>, <graph::planner::binder::Binder>::bind_projection::{closure#14}>>>>::from_iter
+     0.01%             5  libfalkordb.so         [.] <alloc::vec::Vec<falkordb::telemetry::PendingEntry>>::retain_mut::<falkordb::telemetry::resolve_current_names::{closure#1}>
+     0.01%             5  libfalkordb.so         [.] <core::fmt::Formatter>::pad_integral::write_prefix
+     0.01%             5  libfalkordb.so         [.] <graph::index::indexer::Indexer>::vector_query
+     0.01%             5  libfalkordb.so         [.] <graph::parser::ast::QueryIR<graph::parser::ast::Variable>>::validate
+     0.01%             5  libfalkordb.so         [.] <graph::parser::cypher::Parser>::parse_expr
+     0.01%             5  libfalkordb.so         [.] <graph::planner::binder::Binder>::bind_projection::{closure#6}
+     0.01%             5  libfalkordb.so         [.] <graph::planner::binder::Binder>::commit_scope
+     0.01%             5  libfalkordb.so         [.] <graph::planner::binder::Binder>::update_all_node_labels
+     0.01%             5  libfalkordb.so         [.] <graph::threadpool::QueueSlot>::try_acquire
+     0.01%             5  libfalkordb.so         [.] <hashbrown::raw::RawTable<(arcstr::arc_str::ArcStr, (graph::parser::ast::Variable, graph::parser::ast::Variable))>>::clear
+     0.01%             5  libfalkordb.so         [.] <hashbrown::raw::RawTable<(graph::parser::ast::VarKey, ())>>::reserve_rehash::<hashbrown::map::make_hasher<graph::parser::ast::VarKey, (), std::hash::random::RandomState>::{closure#0}>
+     0.01%             5  libfalkordb.so         [.] <orx_tree::tree::Tree<orx_tree::dyn::variant::Dyn<graph::planner::IR>> as core::clone::Clone>::clone
+     0.01%             5  libfalkordb.so         [.] <thin_vec::ThinVec<graph::runtime::value::Value>>::reserve
+     0.01%             5  libfalkordb.so         [.] QueryNode_Free
+     0.01%             5  libfalkordb.so         [.] RediSearch_CreateVecSimNode
+     0.01%             5  libfalkordb.so         [.] ResultMetrics_Free
+     0.01%             5  libfalkordb.so         [.] VecSimIndex_ResolveParams
+     0.01%             5  libfalkordb.so         [.] __aarch64_ldadd8_acq_rel
+     0.01%             5  libfalkordb.so         [.] core::num::imp::flt2dec::strategy::grisu::format_exact_opt::possibly_round
+     0.01%             5  libfalkordb.so         [.] core::ptr::drop_glue::<alloc::vec::Vec<(graph::parser::ast::Variable, alloc::sync::Arc<orx_tree::tree::Tree<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>>)>>
+     0.01%             5  libfalkordb.so         [.] core::ptr::drop_glue::<alloc::vec::Vec<alloc::sync::Arc<orx_tree::tree::Tree<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>>>>
+     0.01%             5  libfalkordb.so         [.] core::ptr::drop_glue::<alloc::vec::Vec<graph::planner::binder::Scope>>
+     0.01%             5  libfalkordb.so         [.] core::ptr::drop_glue::<alloc::vec::into_iter::IntoIter<orx_tree::tree::Tree<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<arcstr::arc_str::ArcStr>>>>>
+     0.01%             5  libfalkordb.so         [.] core::ptr::drop_glue::<core::iter::adapters::zip::Zip<core::slice::iter::Iter<(graph::parser::ast::Variable, alloc::sync::Arc<orx_tree::tree::Tree<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>>)>, alloc::vec::into_iter::IntoIter<alloc::vec::Vec<graph::runtime::value::Value>>>>
+     0.01%             5  libfalkordb.so         [.] core::ptr::drop_glue::<std::collections::hash::map::HashMap<alloc::string::String, graph::runtime::value::Value>>
+     0.01%             5  libfalkordb.so         [.] falkordb::graph_core::query_mut
+     0.01%             5  libfalkordb.so         [.] pthread_mutex_unlock@plt
+     0.01%             5  libfalkordb.so         [.] valkey_module::key::verify_type
+     0.01%             5  libfalkordb.so         [.] vecsim_stl::max_priority_queue<float, unsigned long, std::priority_queue<std::pair<float, unsigned long>, vecsim_stl::vector<std::pair<float, unsigned long> >, std::less<std::pair<float, unsigned long> > > >::top
+     0.01%             5  libjemalloc.so.2       [.] 0x0000000000019e80
+     0.01%             5  libjemalloc.so.2       [.] 0x000000000001bd80
+     0.01%             5  libjemalloc.so.2       [.] 0x00000000000239b0
+     0.01%             5  libjemalloc.so.2       [.] 0x00000000000265f0
+     0.01%             5  libjemalloc.so.2       [.] 0x0000000000028044
+     0.01%             5  libjemalloc.so.2       [.] 0x0000000000072fc0
+     0.01%             5  redis-check-rdb        [.] addReplyLongLong
+     0.01%             5  redis-check-rdb        [.] beforeSleep
+     0.01%             5  redis-check-rdb        [.] clearClientConnectionState
+     0.01%             5  redis-check-rdb        [.] createClient
+     0.01%             5  redis-check-rdb        [.] getMaxmemoryState
+     0.01%             5  redis-check-rdb        [.] lpFirst
+     0.01%             5  redis-check-rdb        [.] moduleCount
+     0.01%             5  redis-check-rdb        [.] moduleFireServerEvent
+     0.01%             5  redis-check-rdb        [.] pubsubUnsubscribeAllChannelsInternal
+     0.01%             5  redis-check-rdb        [.] raxGenericInsert
+     0.01%             5  redis-check-rdb        [.] raxSeek
+     0.01%             5  redis-check-rdb        [.] zcalloc_usable
+     0.01%             5  redis-check-rdb        [.] 0x0000000000065e8c
+     0.01%             5  redis-check-rdb        [.] 0x000000000017bbb0
+     0.01%             4  [kernel.kallsyms]      [k] __arm64_sys_write
+     0.01%             4  [kernel.kallsyms]      [k] __copy_skb_header
+     0.01%             4  [kernel.kallsyms]      [k] __local_bh_enable_ip
+     0.01%             4  [kernel.kallsyms]      [k] __mark_inode_dirty
+     0.01%             4  [kernel.kallsyms]      [k] __tcp_select_window
+     0.01%             4  [kernel.kallsyms]      [k] _copy_from_iter
+     0.01%             4  [kernel.kallsyms]      [k] do_nanosleep
+     0.01%             4  [kernel.kallsyms]      [k] do_softirq
+     0.01%             4  [kernel.kallsyms]      [k] futex_get_value_locked
+     0.01%             4  [kernel.kallsyms]      [k] get_page_from_freelist
+     0.01%             4  [kernel.kallsyms]      [k] hrtimer_nanosleep
+     0.01%             4  [kernel.kallsyms]      [k] inet6_csk_route_socket
+     0.01%             4  [kernel.kallsyms]      [k] inet_send_prepare
+     0.01%             4  [kernel.kallsyms]      [k] ip6_output
+     0.01%             4  [kernel.kallsyms]      [k] ksys_write
+     0.01%             4  [kernel.kallsyms]      [k] ktime_get_ts64
+     0.01%             4  [kernel.kallsyms]      [k] memcg_slab_post_alloc_hook
+     0.01%             4  [kernel.kallsyms]      [k] ns_to_timespec64
+     0.01%             4  [kernel.kallsyms]      [k] pfn_is_map_memory
+     0.01%             4  [kernel.kallsyms]      [k] raw6_local_deliver
+     0.01%             4  [kernel.kallsyms]      [k] schedule_hrtimeout_range_clock
+     0.01%             4  [kernel.kallsyms]      [k] security_socket_sendmsg
+     0.01%             4  [kernel.kallsyms]      [k] tcp_event_data_recv
+     0.01%             4  [kernel.kallsyms]      [k] tcp_event_new_data_sent
+     0.01%             4  [kernel.kallsyms]      [k] tcp_parse_md5sig_option
+     0.01%             4  [kernel.kallsyms]      [k] tcp_queue_rcv
+     0.01%             4  [kernel.kallsyms]      [k] tcp_rcv_space_adjust
+     0.01%             4  [kernel.kallsyms]      [k] tcp_send_mss
+     0.01%             4  [kernel.kallsyms]      [k] tcp_tso_segs
+     0.01%             4  [kernel.kallsyms]      [k] tcp_v6_do_rcv
+     0.01%             4  libc.so.6              [.] 0x000000000004a474
+     0.01%             4  libc.so.6              [.] 0x000000000004b23c
+     0.01%             4  libc.so.6              [.] 0x000000000004bc70
+     0.01%             4  libc.so.6              [.] 0x000000000004bc7c
+     0.01%             4  libc.so.6              [.] 0x000000000004bca8
+     0.01%             4  libc.so.6              [.] 0x000000000004d254
+     0.01%             4  libc.so.6              [.] 0x000000000004d298
+     0.01%             4  libc.so.6              [.] 0x000000000004d2a4
+     0.01%             4  libc.so.6              [.] 0x000000000004d2b4
+     0.01%             4  libc.so.6              [.] 0x000000000004d5d0
+     0.01%             4  libc.so.6              [.] 0x000000000004dd44
+     0.01%             4  libc.so.6              [.] 0x000000000004def4
+     0.01%             4  libc.so.6              [.] 0x000000000004df58
+     0.01%             4  libc.so.6              [.] 0x000000000004e634
+     0.01%             4  libc.so.6              [.] 0x000000000004e658
+     0.01%             4  libc.so.6              [.] 0x000000000004eea0
+     0.01%             4  libc.so.6              [.] 0x0000000000055724
+     0.01%             4  libc.so.6              [.] 0x0000000000055bfc
+     0.01%             4  libc.so.6              [.] 0x000000000009d114
+     0.01%             4  libc.so.6              [.] 0x000000000009d12c
+     0.01%             4  libc.so.6              [.] 0x000000000009d200
+     0.01%             4  libc.so.6              [.] 0x000000000009d224
+     0.01%             4  libc.so.6              [.] 0x000000000009d228
+     0.01%             4  libc.so.6              [.] 0x000000000009d238
+     0.01%             4  libfalkordb.so         [.] <alloc::raw_vec::RawVec<(i32, core::option::Option<orx_tree::tree::Tree<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<arcstr::arc_str::ArcStr>>>>, usize)>>::grow_one
+     0.01%             4  libfalkordb.so         [.] <alloc::sync::Arc<crossfire::waker::WakerInner>>::drop_slow
+     0.01%             4  libfalkordb.so         [.] <core::slice::iter::Iter<arcstr::arc_str::ArcStr> as core::iter::traits::iterator::Iterator>::try_fold::<(), <core::iter::adapters::enumerate::Enumerate<_> as core::iter::traits::iterator::Iterator>::try_fold::enumerate<&arcstr::arc_str::ArcStr, (), core::ops::control_flow::ControlFlow<()>, core::iter::traits::iterator::Iterator::any::check<(usize, &arcstr::arc_str::ArcStr), <graph::planner::binder::Binder>::bind_ir::{closure#11}>::{closure#0}>::{closure#0}, core::ops::control_flow::ControlFlow<()>>
+     0.01%             4  libfalkordb.so         [.] <core::slice::iter::Iter<orx_selfref_col::references::node_ptr::NodePtr<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>> as core::iter::traits::iterator::Iterator>::try_fold::<(), core::iter::adapters::copied::copy_try_fold<orx_selfref_col::references::node_ptr::NodePtr<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>, (), core::ops::control_flow::ControlFlow<()>, core::iter::adapters::map::map_try_fold<orx_selfref_col::references::node_ptr::NodePtr<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>, orx_tree::node::Node<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>, (), core::ops::control_flow::ControlFlow<()>, <orx_tree::node::Node<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>> as orx_tree::node_ref::NodeRef<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>, orx_tree::memory::Auto, orx_tree::pinned_storage::SplitRecursive>>::children::{closure#0}, core::iter::traits::iterator::Iterator::any::check<orx_tree::node::Node<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>, <graph::runtime::vector_expr::VectorEval>::eval::{closure#3}>::{closure#0}>::{closure#0}>::{closure#0}, core::ops::control_flow::ControlFlow<()>>
+     0.01%             4  libfalkordb.so         [.] <f64 as core::fmt::Display>::fmt
+     0.01%             4  libfalkordb.so         [.] <graph::parser::cypher::Parser>::parse_ident
+     0.01%             4  libfalkordb.so         [.] <graph::parser::cypher::Parser>::parse_named_exprs
+     0.01%             4  libfalkordb.so         [.] <graph::parser::cypher::Parser>::parse_where
+     0.01%             4  libfalkordb.so         [.] <graph::planner::Planner>::ensure_apply_has_input
+     0.01%             4  libfalkordb.so         [.] <graph::planner::Planner>::finish
+     0.01%             4  libfalkordb.so         [.] <graph::planner::binder::Binder>::bind
+     0.01%             4  libfalkordb.so         [.] <graph::runtime::eval::ExprEval>::eval::<graph::runtime::batch::BatchRow>
+     0.01%             4  libfalkordb.so         [.] <graph::runtime::runtime::Runtime>::default_batch
+     0.01%             4  libfalkordb.so         [.] <hashbrown::map::HashMap<graph::parser::ast::VarKey, (), std::hash::random::RandomState> as core::clone::Clone>::clone
+     0.01%             4  libfalkordb.so         [.] <hashbrown::map::HashMap<graph::parser::ast::VarKey, (), std::hash::random::RandomState>>::insert
+     0.01%             4  libfalkordb.so         [.] <inverted_index::index_result::RSIndexResult>::metric
+     0.01%             4  libfalkordb.so         [.] <orx_tree::traversal::depth_first::into_iter::DfsIterInto<orx_tree::dyn::variant::Dyn<graph::planner::IR>, orx_tree::memory::Auto, orx_tree::pinned_storage::SplitRecursive, orx_tree::traversal::enumerations::DepthVal, alloc::vec::Vec<(usize, orx_selfref_col::references::node_ptr::NodePtr<orx_tree::dyn::variant::Dyn<graph::planner::IR>>)>> as core::iter::traits::iterator::Iterator>::next
+     0.01%             4  libfalkordb.so         [.] <orx_tree::tree::Tree<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<arcstr::arc_str::ArcStr>>>>::new_with_root
+     0.01%             4  libfalkordb.so         [.] <std::time::Instant>::elapsed
+     0.01%             4  libfalkordb.so         [.] <std::time::SystemTime>::now
+     0.01%             4  libfalkordb.so         [.] <valkey_module::redismodule::ValkeyString>::create_from_slice
+     0.01%             4  libfalkordb.so         [.] Extensions_GetScoringFunction
+     0.01%             4  libfalkordb.so         [.] VecSimTieredIndex<float, float>::topKQuery
+     0.01%             4  libfalkordb.so         [.] VisitedNodesHandler::getFreshTag
+     0.01%             4  libfalkordb.so         [.] __aarch64_swp4_acq
+     0.01%             4  libfalkordb.so         [.] core::ptr::drop_glue::<[(alloc::sync::Arc<orx_tree::tree::Tree<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>>, graph::parser::ast::ExprIR<graph::parser::ast::Variable>)]>
+     0.01%             4  libfalkordb.so         [.] core::ptr::drop_glue::<alloc::vec::Vec<(arcstr::arc_str::ArcStr, alloc::sync::Arc<orx_tree::tree::Tree<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<arcstr::arc_str::ArcStr>>>>)>>
+     0.01%             4  libfalkordb.so         [.] core::ptr::drop_glue::<alloc::vec::Vec<alloc::sync::Arc<orx_tree::tree::Tree<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<arcstr::arc_str::ArcStr>>>>>>
+     0.01%             4  libfalkordb.so         [.] core::ptr::drop_glue::<alloc::vec::Vec<core::option::Option<arcstr::arc_str::ArcStr>>>
+     0.01%             4  libfalkordb.so         [.] core::ptr::drop_glue::<alloc::vec::Vec<core::option::Option<graph::parser::ast::Variable>>>
+     0.01%             4  libfalkordb.so         [.] core::ptr::drop_glue::<alloc::vec::into_iter::IntoIter<arcstr::arc_str::ArcStr>>
+     0.01%             4  libfalkordb.so         [.] core::ptr::drop_glue::<alloc::vec::into_iter::IntoIter<graph::parser::ast::QueryIR<graph::parser::ast::Variable>>>
+     0.01%             4  libfalkordb.so         [.] core::ptr::drop_glue::<alloc::vec::into_iter::IntoIter<graph::runtime::batch::BatchOp>>
+     0.01%             4  libfalkordb.so         [.] core::ptr::drop_glue::<core::cell::RefCell<std::collections::hash::map::HashMap<graph::graph::graph::RelationshipId, graph::runtime::value::DeletedRelationship>>>
+     0.01%             4  libfalkordb.so         [.] core::ptr::drop_glue::<graph::runtime::functions::Type>
+     0.01%             4  libfalkordb.so         [.] graph::thread_id::is_main_thread
+     0.01%             4  libfalkordb.so         [.] pthread_getspecific@plt
+     0.01%             4  libfalkordb.so         [.] std::thread::functions::park_timeout
+     0.01%             4  libfalkordb.so         [.] valkey_module::redismodule::decode_args
+     0.01%             4  libfalkordb.so         [.] vecsim_stl::max_priority_queue<float, unsigned long, std::priority_queue<std::pair<float, unsigned long>, vecsim_stl::vector<std::pair<float, unsigned long> >, std::less<std::pair<float, unsigned long> > > >::size
+     0.01%             4  libjemalloc.so.2       [.] operator delete
+     0.01%             4  libjemalloc.so.2       [.] 0x000000000001a1a4
+     0.01%             4  libjemalloc.so.2       [.] 0x0000000000023cb4
+     0.01%             4  libjemalloc.so.2       [.] 0x0000000000023ff8
+     0.01%             4  libjemalloc.so.2       [.] 0x0000000000023ffc
+     0.01%             4  libjemalloc.so.2       [.] 0x0000000000026704
+     0.01%             4  libjemalloc.so.2       [.] 0x000000000006f17c
+     0.01%             4  libjemalloc.so.2       [.] 0x0000000000072f80
+     0.01%             4  redis-check-rdb        [.] RedisModuleCommandDispatcher
+     0.01%             4  redis-check-rdb        [.] addReplyArrayLen
+     0.01%             4  redis-check-rdb        [.] evictClients
+     0.01%             4  redis-check-rdb        [.] getExpire
+     0.01%             4  redis-check-rdb        [.] handleClientsWithPendingReadsUsingThreads
+     0.01%             4  redis-check-rdb        [.] moduleAllocTempClient
+     0.01%             4  redis-check-rdb        [.] moduleReleaseTempClient
+     0.01%             4  redis-check-rdb        [.] readQueryFromClient
+     0.01%             4  redis-check-rdb        [.] resetClient
+     0.01%             4  redis-check-rdb        [.] scriptIsTimedout
+     0.01%             4  redis-check-rdb        [.] siphash_nocase
+     0.01%             4  redis-check-rdb        [.] tlsProcessPendingData
+     0.01%             4  redis-check-rdb        [.] zmalloc
+     0.01%             4  redis-check-rdb        [.] zmalloc_used_memory
+     0.01%             3  [kernel.kallsyms]      [k] __arm64_sys_sched_yield
+     0.01%             3  [kernel.kallsyms]      [k] __build_skb_around
+     0.01%             3  [kernel.kallsyms]      [k] __d_lookup_rcu
+     0.01%             3  [kernel.kallsyms]      [k] __kmem_cache_free
+     0.01%             3  [kernel.kallsyms]      [k] __mnt_want_write
+     0.01%             3  [kernel.kallsyms]      [k] __napi_poll
+     0.01%             3  [kernel.kallsyms]      [k] __sk_mem_reduce_allocated
+     0.01%             3  [kernel.kallsyms]      [k] _copy_to_iter
+     0.01%             3  [kernel.kallsyms]      [k] bpf_lsm_sk_getsecid
+     0.01%             3  [kernel.kallsyms]      [k] current_time
+     0.01%             3  [kernel.kallsyms]      [k] do_task_stat
+     0.01%             3  [kernel.kallsyms]      [k] ep_done_scan
+     0.01%             3  [kernel.kallsyms]      [k] free_unref_page
+     0.01%             3  [kernel.kallsyms]      [k] fsnotify_perm.part.0
+     0.01%             3  [kernel.kallsyms]      [k] futex_wait_setup
+     0.01%             3  [kernel.kallsyms]      [k] generic_update_time
+     0.01%             3  [kernel.kallsyms]      [k] get_timespec64
+     0.01%             3  [kernel.kallsyms]      [k] inet6_sendmsg
+     0.01%             3  [kernel.kallsyms]      [k] ip6_dst_hoplimit
+     0.01%             3  [kernel.kallsyms]      [k] is_vmalloc_addr
+     0.01%             3  [kernel.kallsyms]      [k] kfree
+     0.01%             3  [kernel.kallsyms]      [k] kmalloc_size_roundup
+     0.01%             3  [kernel.kallsyms]      [k] ktime_get
+     0.01%             3  [kernel.kallsyms]      [k] netdev_core_pick_tx
+     0.01%             3  [kernel.kallsyms]      [k] netif_rx_internal
+     0.01%             3  [kernel.kallsyms]      [k] schedule_hrtimeout_range
+     0.01%             3  [kernel.kallsyms]      [k] select_estimate_accuracy
+     0.01%             3  [kernel.kallsyms]      [k] sock_put
+     0.01%             3  [kernel.kallsyms]      [k] sock_write_iter
+     0.01%             3  [kernel.kallsyms]      [k] tcp_ack_update_rtt
+     0.01%             3  [kernel.kallsyms]      [k] tcp_rate_skb_delivered
+     0.01%             3  [kernel.kallsyms]      [k] tcp_rate_skb_sent
+     0.01%             3  [kernel.kallsyms]      [k] tcp_recvmsg
+     0.01%             3  [kernel.kallsyms]      [k] tcp_update_skb_after_send
+     0.01%             3  [kernel.kallsyms]      [k] validate_xmit_xfrm
+     0.01%             3  [kernel.kallsyms]      [k] wake_q_add_safe
+     0.01%             3  ld-linux-aarch64.so.1  [.] 0x0000000000012aa8
+     0.01%             3  libc.so.6              [.] 0x000000000004ac94
+     0.01%             3  libc.so.6              [.] 0x000000000004acd4
+     0.01%             3  libc.so.6              [.] 0x000000000004d24c
+     0.01%             3  libc.so.6              [.] 0x000000000004d278
+     0.01%             3  libc.so.6              [.] 0x000000000004d290
+     0.01%             3  libc.so.6              [.] 0x000000000004d2f8
+     0.01%             3  libc.so.6              [.] 0x000000000004d630
+     0.01%             3  libc.so.6              [.] 0x000000000004d834
+     0.01%             3  libc.so.6              [.] 0x000000000004dbbc
+     0.01%             3  libc.so.6              [.] 0x000000000004dc48
+     0.01%             3  libc.so.6              [.] 0x000000000004e270
+     0.01%             3  libc.so.6              [.] 0x000000000004e2f4
+     0.01%             3  libc.so.6              [.] 0x000000000004e300
+     0.01%             3  libc.so.6              [.] 0x000000000004e5b0
+     0.01%             3  libc.so.6              [.] 0x000000000004e5d8
+     0.01%             3  libc.so.6              [.] 0x000000000004f04c
+     0.01%             3  libc.so.6              [.] 0x0000000000055714
+     0.01%             3  libc.so.6              [.] 0x00000000000557b0
+     0.01%             3  libc.so.6              [.] 0x000000000005580c
+     0.01%             3  libc.so.6              [.] 0x0000000000055964
+     0.01%             3  libc.so.6              [.] 0x00000000000559fc
+     0.01%             3  libc.so.6              [.] 0x0000000000055c04
+     0.01%             3  libc.so.6              [.] 0x000000000005703c
+     0.01%             3  libc.so.6              [.] 0x000000000005724c
+     0.01%             3  libc.so.6              [.] 0x0000000000057378
+     0.01%             3  libc.so.6              [.] 0x000000000007bf44
+     0.01%             3  libc.so.6              [.] 0x000000000007bff0
+     0.01%             3  libc.so.6              [.] 0x000000000007d334
+     0.01%             3  libc.so.6              [.] 0x000000000007e424
+     0.01%             3  libc.so.6              [.] 0x0000000000086aac
+     0.01%             3  libc.so.6              [.] 0x0000000000086af0
+     0.01%             3  libc.so.6              [.] 0x0000000000086b1c
+     0.01%             3  libc.so.6              [.] 0x000000000009d104
+     0.01%             3  libc.so.6              [.] 0x000000000009d108
+     0.01%             3  libc.so.6              [.] 0x000000000009d120
+     0.01%             3  libc.so.6              [.] 0x000000000009d124
+     0.01%             3  libc.so.6              [.] 0x000000000009d154
+     0.01%             3  libc.so.6              [.] 0x000000000009d16c
+     0.01%             3  libc.so.6              [.] 0x000000000009d180
+     0.01%             3  libc.so.6              [.] 0x000000000009d1b4
+     0.01%             3  libc.so.6              [.] 0x000000000009d234
+     0.01%             3  libc.so.6              [.] 0x000000000009e580
+     0.01%             3  libc.so.6              [.] 0x000000000009e824
+     0.01%             3  libc.so.6              [.] 0x0000000000137460
+     0.01%             3  libfalkordb.so         [.] <alloc::raw_vec::RawVec<aho_corasick::util::primitives::PatternID>>::grow_one
+     0.01%             3  libfalkordb.so         [.] <alloc::raw_vec::RawVecInner<_>>::reserve::do_reserve_and_handle::<alloc::alloc::Global>
+     0.01%             3  libfalkordb.so         [.] <alloc::string::String as core::fmt::Write>::write_str
+     0.01%             3  libfalkordb.so         [.] <core::fmt::Formatter>::pad_integral
+     0.01%             3  libfalkordb.so         [.] <graph::index::Index>::vector_query
+     0.01%             3  libfalkordb.so         [.] <graph::parser::cypher::Parser>::try_parse_ident
+     0.01%             3  libfalkordb.so         [.] <graph::planner::Planner>::has_pattern_expr
+     0.01%             3  libfalkordb.so         [.] <graph::planner::binder::Binder>::project_name
+     0.01%             3  libfalkordb.so         [.] <graph::planner::binder::Binder>::scope_vars
+     0.01%             3  libfalkordb.so         [.] <graph::runtime::runtime::Runtime>::graph
+     0.01%             3  libfalkordb.so         [.] <orx_tree::traversal::depth_first::traverser::Dfs as orx_tree::traversal::traverser_core::TraverserCore>::iter_ptr_with_owned_storage::<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>
+     0.01%             3  libfalkordb.so         [.] <std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&alloc::string::String>
+     0.01%             3  libfalkordb.so         [.] <std::time::Instant>::saturating_duration_since
+     0.01%             3  libfalkordb.so         [.] <std::time::SystemTime>::duration_since
+     0.01%             3  libfalkordb.so         [.] <thin_vec::ThinVec<f32>>::reserve
+     0.01%             3  libfalkordb.so         [.] <usize as core::fmt::Display>::fmt
+     0.01%             3  libfalkordb.so         [.] <valkey_module::raw::Status as core::convert::From<i32>>::from
+     0.01%             3  libfalkordb.so         [.] IndexResult_NumValue
+     0.01%             3  libfalkordb.so         [.] IndexResult_SetNumValue
+     0.01%             3  libfalkordb.so         [.] StrongRef_Release
+     0.01%             3  libfalkordb.so         [.] core::ptr::drop_glue::<alloc::vec::Vec<(alloc::sync::Arc<orx_tree::tree::Tree<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>>, bool)>>
+     0.01%             3  libfalkordb.so         [.] core::ptr::drop_glue::<alloc::vec::Vec<(graph::parser::ast::Variable, graph::parser::ast::Variable)>>
+     0.01%             3  libfalkordb.so         [.] core::ptr::drop_glue::<core::result::Result<graph::parser::lexer::Token, alloc::string::String>>
+     0.01%             3  libfalkordb.so         [.] core::ptr::drop_glue::<graph::runtime::ops::batched_result_emitter::RowIter<(graph::graph::graph::RelationshipId, f64)>>
+     0.01%             3  libfalkordb.so         [.] falkordb::commands::query_args::parse_query_flags
+     0.01%             3  libfalkordb.so         [.] falkordb::telemetry::register_waiting
+     0.01%             3  libfalkordb.so         [.] graph::planner::optimizer::optimize
+     0.01%             3  libfalkordb.so         [.] pthread_mutex_lock@plt
+     0.01%             3  libfalkordb.so         [.] pthread_rwlock_unlock@plt
+     0.01%             3  libfalkordb.so         [.] snprintf@plt
+     0.01%             3  libfalkordb.so         [.] std::thread::functions::sleep
+     0.01%             3  libjemalloc.so.2       [.] 0x0000000000020570
+     0.01%             3  libjemalloc.so.2       [.] 0x0000000000023bb4
+     0.01%             3  libjemalloc.so.2       [.] 0x0000000000038bb4
+     0.01%             3  libjemalloc.so.2       [.] 0x0000000000038bcc
+     0.01%             3  libjemalloc.so.2       [.] 0x000000000006f014
+     0.01%             3  libjemalloc.so.2       [.] 0x000000000006fe14
+     0.01%             3  libjemalloc.so.2       [.] 0x0000000000070df4
+     0.01%             3  libjemalloc.so.2       [.] 0x0000000000070ef0
+     0.01%             3  libjemalloc.so.2       [.] 0x0000000000070fb4
+     0.01%             3  libjemalloc.so.2       [.] 0x0000000000072f24
+     0.01%             3  libjemalloc.so.2       [.] 0x0000000000073028
+     0.01%             3  libjemalloc.so.2       [.] 0x000000000007326c
+     0.01%             3  libjemalloc.so.2       [.] 0x00000000000732f4
+     0.01%             3  redis-check-rdb        [.] AddReplyFromClient
+     0.01%             3  redis-check-rdb        [.] RM_CreateString
+     0.01%             3  redis-check-rdb        [.] RM_StringPtrLen
+     0.01%             3  redis-check-rdb        [.] afterSleep
+     0.01%             3  redis-check-rdb        [.] clientHasPendingReplies
+     0.01%             3  redis-check-rdb        [.] closeClientOnOutputBufferLimitReached
+     0.01%             3  redis-check-rdb        [.] createStringObject
+     0.01%             3  redis-check-rdb        [.] dictSdsKeyCompare
+     0.01%             3  redis-check-rdb        [.] expireIfNeeded
+     0.01%             3  redis-check-rdb        [.] freeClient
+     0.01%             3  redis-check-rdb        [.] getCommandFlags
+     0.01%             3  redis-check-rdb        [.] handleClientsWithPendingWrites
+     0.01%             3  redis-check-rdb        [.] listEmpty
+     0.01%             3  redis-check-rdb        [.] ll2string
+     0.01%             3  redis-check-rdb        [.] lpNext
+     0.01%             3  redis-check-rdb        [.] memcmp@plt
+     0.01%             3  redis-check-rdb        [.] memmove@plt
+     0.01%             3  redis-check-rdb        [.] postponeClientRead
+     0.01%             3  redis-check-rdb        [.] processInputBuffer
+     0.01%             3  redis-check-rdb        [.] processPendingCommandAndInputBuffer
+     0.01%             3  redis-check-rdb        [.] propagatePendingCommands
+     0.01%             3  redis-check-rdb        [.] pthread_mutex_lock@plt
+     0.01%             3  redis-check-rdb        [.] pthread_mutex_unlock@plt
+     0.01%             3  redis-check-rdb        [.] raxSize
+     0.01%             3  redis-check-rdb        [.] slowlogPushEntryIfNeeded
+     0.01%             3  redis-check-rdb        [.] trackingBroadcastInvalidationMessages
+     0.01%             3  redis-check-rdb        [.] unwatchAllKeys
+     0.01%             3  redis-check-rdb        [.] updateStatsOnUnblock
+     0.01%             3  redis-check-rdb        [.] writeCommandsDeniedByDiskError
+     0.01%             3  redis-check-rdb        [.] 0x0000000000065db0
+     0.01%             3  redis-check-rdb        [.] 0x0000000000065e34
+     0.01%             3  redis-check-rdb        [.] 0x0000000000065f74
+     0.01%             3  redis-check-rdb        [.] 0x00000000000875ec
+     0.01%             3  redis-check-rdb        [.] 0x0000000000140070
+     0.00%             2  [kernel.kallsyms]      [k] __alloc_skb
+     0.00%             2  [kernel.kallsyms]      [k] __arm64_sys_clock_nanosleep
+     0.00%             2  [kernel.kallsyms]      [k] __hrtimer_init
+     0.00%             2  [kernel.kallsyms]      [k] __sock_sendmsg
+     0.00%             2  [kernel.kallsyms]      [k] __tcp_push_pending_frames
+     0.00%             2  [kernel.kallsyms]      [k] __usecs_to_jiffies
+     0.00%             2  [kernel.kallsyms]      [k] aa_file_perm
+     0.00%             2  [kernel.kallsyms]      [k] anon_pipe_buf_release
+     0.00%             2  [kernel.kallsyms]      [k] apparmor_socket_sendmsg
+     0.00%             2  [kernel.kallsyms]      [k] arch_counter_read
+     0.00%             2  [kernel.kallsyms]      [k] dev_hard_start_xmit
+     0.00%             2  [kernel.kallsyms]      [k] dst_release
+     0.00%             2  [kernel.kallsyms]      [k] free_pcp_prepare
+     0.00%             2  [kernel.kallsyms]      [k] futex_setup_timer
+     0.00%             2  [kernel.kallsyms]      [k] hook_file_open
+     0.00%             2  [kernel.kallsyms]      [k] ip6_input_finish
+     0.00%             2  [kernel.kallsyms]      [k] ip6_rcv_finish_core.constprop.0
+     0.00%             2  [kernel.kallsyms]      [k] kmem_cache_alloc
+     0.00%             2  [kernel.kallsyms]      [k] lock_hrtimer_base
+     0.00%             2  [kernel.kallsyms]      [k] lock_timer_base
+     0.00%             2  [kernel.kallsyms]      [k] netif_skb_features
+     0.00%             2  [kernel.kallsyms]      [k] plist_del
+     0.00%             2  [kernel.kallsyms]      [k] rb_first
+     0.00%             2  [kernel.kallsyms]      [k] rb_insert_color
+     0.00%             2  [kernel.kallsyms]      [k] security_sock_rcv_skb
+     0.00%             2  [kernel.kallsyms]      [k] should_failslab
+     0.00%             2  [kernel.kallsyms]      [k] skb_clone
+     0.00%             2  [kernel.kallsyms]      [k] skb_free_head
+     0.00%             2  [kernel.kallsyms]      [k] skb_network_protocol
+     0.00%             2  [kernel.kallsyms]      [k] slab_free_freelist_hook.constprop.0
+     0.00%             2  [kernel.kallsyms]      [k] step_into
+     0.00%             2  [kernel.kallsyms]      [k] strncpy_from_user
+     0.00%             2  [kernel.kallsyms]      [k] tcp_data_ready
+     0.00%             2  [kernel.kallsyms]      [k] tcp_established_options
+     0.00%             2  [kernel.kallsyms]      [k] tcp_grow_window
+     0.00%             2  [kernel.kallsyms]      [k] tcp_newly_delivered
+     0.00%             2  [kernel.kallsyms]      [k] tcp_rack_advance
+     0.00%             2  [kernel.kallsyms]      [k] tcp_rack_update_reo_wnd
+     0.00%             2  [kernel.kallsyms]      [k] tcp_rate_check_app_limited
+     0.00%             2  [kernel.kallsyms]      [k] tcp_small_queue_check.isra.0
+     0.00%             2  [kernel.kallsyms]      [k] tcp_urg
+     0.00%             2  [kernel.kallsyms]      [k] thread_group_cputime
+     0.00%             2  [kernel.kallsyms]      [k] tomoyo_socket_sendmsg
+     0.00%             2  [kernel.kallsyms]      [k] try_charge_memcg
+     0.00%             2  [kernel.kallsyms]      [k] update_blocked_averages
+     0.00%             2  libc.so.6              [.] 0x000000000004a460
+     0.00%             2  libc.so.6              [.] 0x000000000004a464
+     0.00%             2  libc.so.6              [.] 0x000000000004a8a4
+     0.00%             2  libc.so.6              [.] 0x000000000004aa1c
+     0.00%             2  libc.so.6              [.] 0x000000000004ac90
+     0.00%             2  libc.so.6              [.] 0x000000000004aca4
+     0.00%             2  libc.so.6              [.] 0x000000000004aedc
+     0.00%             2  libc.so.6              [.] 0x000000000004af14
+     0.00%             2  libc.so.6              [.] 0x000000000004b1fc
+     0.00%             2  libc.so.6              [.] 0x000000000004bc9c
+     0.00%             2  libc.so.6              [.] 0x000000000004d220
+     0.00%             2  libc.so.6              [.] 0x000000000004d7c0
+     0.00%             2  libc.so.6              [.] 0x000000000004d7e4
+     0.00%             2  libc.so.6              [.] 0x000000000004dbb0
+     0.00%             2  libc.so.6              [.] 0x000000000004dc10
+     0.00%             2  libc.so.6              [.] 0x000000000004dc64
+     0.00%             2  libc.so.6              [.] 0x000000000004dc84
+     0.00%             2  libc.so.6              [.] 0x000000000004dd48
+     0.00%             2  libc.so.6              [.] 0x000000000004de24
+     0.00%             2  libc.so.6              [.] 0x000000000004de28
+     0.00%             2  libc.so.6              [.] 0x000000000004de30
+     0.00%             2  libc.so.6              [.] 0x000000000004e000
+     0.00%             2  libc.so.6              [.] 0x000000000004e014
+     0.00%             2  libc.so.6              [.] 0x000000000004e028
+     0.00%             2  libc.so.6              [.] 0x000000000004e040
+     0.00%             2  libc.so.6              [.] 0x000000000004e3bc
+     0.00%             2  libc.so.6              [.] 0x000000000004e3c0
+     0.00%             2  libc.so.6              [.] 0x000000000004e42c
+     0.00%             2  libc.so.6              [.] 0x000000000004e4f0
+     0.00%             2  libc.so.6              [.] 0x000000000004e5d4
+     0.00%             2  libc.so.6              [.] 0x000000000004e5f4
+     0.00%             2  libc.so.6              [.] 0x000000000004e63c
+     0.00%             2  libc.so.6              [.] 0x000000000004e700
+     0.00%             2  libc.so.6              [.] 0x000000000004ef2c
+     0.00%             2  libc.so.6              [.] 0x000000000004f258
+     0.00%             2  libc.so.6              [.] 0x00000000000556d0
+     0.00%             2  libc.so.6              [.] 0x0000000000055864
+     0.00%             2  libc.so.6              [.] 0x0000000000055944
+     0.00%             2  libc.so.6              [.] 0x0000000000055c00
+     0.00%             2  libc.so.6              [.] 0x0000000000057044
+     0.00%             2  libc.so.6              [.] 0x0000000000076cd8
+     0.00%             2  libc.so.6              [.] 0x0000000000076d30
+     0.00%             2  libc.so.6              [.] 0x000000000007bf58
+     0.00%             2  libc.so.6              [.] 0x000000000007bf74
+     0.00%             2  libc.so.6              [.] 0x000000000007bfb8
+     0.00%             2  libc.so.6              [.] 0x000000000007e380
+     0.00%             2  libc.so.6              [.] 0x000000000009d134
+     0.00%             2  libc.so.6              [.] 0x000000000009d170
+     0.00%             2  libc.so.6              [.] 0x000000000009d198
+     0.00%             2  libc.so.6              [.] 0x000000000009d1c0
+     0.00%             2  libc.so.6              [.] 0x000000000009d22c
+     0.00%             2  libc.so.6              [.] 0x000000000009e6f8
+     0.00%             2  libc.so.6              [.] 0x000000000009e800
+     0.00%             2  libc.so.6              [.] 0x0000000000137680
+     0.00%             2  libc.so.6              [.] 0x0000000000137740
+     0.00%             2  libfalkordb.so         [.] <alloc::ffi::c_str::CString>::_from_vec_unchecked
+     0.00%             2  libfalkordb.so         [.] <alloc::raw_vec::RawVec<graph::index::IndexQuery<alloc::sync::Arc<orx_tree::tree::Tree<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>>>>>::grow_one
+     0.00%             2  libfalkordb.so         [.] <alloc::raw_vec::RawVec<graph::runtime::batch::BatchOp>>::grow_one
+     0.00%             2  libfalkordb.so         [.] <alloc::raw_vec::RawVec<orx_selfref_col::node::Node<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<arcstr::arc_str::ArcStr>>>>>::grow_one
+     0.00%             2  libfalkordb.so         [.] <alloc::raw_vec::RawVecInner<_>>::reserve::do_reserve_and_handle::<alloc::alloc::Global>
+     0.00%             2  libfalkordb.so         [.] <alloc::string::String as core::clone::Clone>::clone
+     0.00%             2  libfalkordb.so         [.] <alloc::string::String as core::fmt::Write>::write_str
+     0.00%             2  libfalkordb.so         [.] <alloc::sync::Arc<orx_tree::tree::Tree<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<arcstr::arc_str::ArcStr>>>>>::drop_slow
+     0.00%             2  libfalkordb.so         [.] <alloc::sync::Arc<orx_tree::tree::Tree<orx_tree::dyn::variant::Dyn<graph::planner::IR>>>>::drop_slow
+     0.00%             2  libfalkordb.so         [.] <chrono::offset::utc::Utc>::now
+     0.00%             2  libfalkordb.so         [.] <core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<core::slice::iter::Iter<(arcstr::arc_str::ArcStr, alloc::sync::Arc<orx_tree::tree::Tree<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<arcstr::arc_str::ArcStr>>>>)>, <graph::planner::binder::Binder>::bind_projection::{closure#0}>, core::result::Result<!, alloc::string::String>> as core::iter::traits::iterator::Iterator>::next
+     0.00%             2  libfalkordb.so         [.] <graph::parser::cypher::Parser>::restore_state
+     0.00%             2  libfalkordb.so         [.] <graph::runtime::functions::Type as core::cmp::PartialEq>::eq
+     0.00%             2  libfalkordb.so         [.] <orx_tree::subtrees::cloned_subtree::ClonedSubTree<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>, orx_tree::memory::Auto, orx_tree::pinned_storage::SplitRecursive, orx_tree::node::Node<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>> as orx_tree::subtrees::subtree::sealed::SubTreeCore<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>>::create_subtree
+     0.00%             2  libfalkordb.so         [.] <smallvec::SmallVec<[graph::runtime::value::Value; 4]>>::reserve_one_unchecked
+     0.00%             2  libfalkordb.so         [.] <std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&graph::parser::ast::VarKey>
+     0.00%             2  libfalkordb.so         [.] <valkey_module::redismodule::ValkeyString>::to_string_lossy
+     0.00%             2  libfalkordb.so         [.] DefaultExpanderFree
+     0.00%             2  libfalkordb.so         [.] IndexResult_Free
+     0.00%             2  libfalkordb.so         [.] QAST_Destroy
+     0.00%             2  libfalkordb.so         [.] RediSearch_GetResultsIterator
+     0.00%             2  libfalkordb.so         [.] __aarch64_swp4_rel
+     0.00%             2  libfalkordb.so         [.] alloc::sync::arcinner_layout_for_value_layout
+     0.00%             2  libfalkordb.so         [.] array_new_sz
+     0.00%             2  libfalkordb.so         [.] clock_nanosleep@plt
+     0.00%             2  libfalkordb.so         [.] core::iter::adapters::map::map_fold::<&(graph::parser::ast::Variable, alloc::sync::Arc<orx_tree::tree::Tree<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>>), alloc::vec::Vec<arcstr::arc_str::ArcStr>, (), <graph::planner::binder::Binder>::bind_projection::{closure#6}, <core::iter::adapters::flatten::FlattenCompat<_, _>>::iter_fold::flatten<alloc::vec::Vec<arcstr::arc_str::ArcStr>, (), <core::iter::adapters::flatten::FlattenCompat<_, _> as core::iter::traits::iterator::Iterator>::fold::flatten<alloc::vec::into_iter::IntoIter<arcstr::arc_str::ArcStr>, (), core::iter::adapters::map::map_fold<arcstr::arc_str::ArcStr, (arcstr::arc_str::ArcStr, ()), (), <hashbrown::set::HashSet<arcstr::arc_str::ArcStr, std::hash::random::RandomState> as core::iter::traits::collect::Extend<arcstr::arc_str::ArcStr>>::extend<core::iter::adapters::flatten::FlatMap<core::iter::adapters::filter::Filter<core::slice::iter::Iter<(graph::parser::ast::Variable, alloc::sync::Arc<orx_tree::tree::Tree<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>>)>, <graph::planner::binder::Binder>::bind_projection::{closure#5}>, alloc::vec::Vec<arcstr::arc_str::ArcStr>, <graph::planner::binder::Binder>::bind_projection::{closure#6}>>::{closure#0}, core::iter::traits::iterator::Iterator::for_each::call<(arcstr::arc_str::ArcStr, ()), <hashbrown::map::HashMap<arcstr::arc_str::ArcStr, (), std::hash::random::RandomState> as core::iter::traits::collect::Extend<(arcstr::arc_str::ArcStr, ())>>::extend<core::iter::adapters::map::Map<core::iter::adapters::flatten::FlatMap<core::iter::adapters::filter::Filter<core::slice::iter::Iter<(graph::parser::ast::Variable, alloc::sync::Arc<orx_tree::tree::Tree<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>>)>, <graph::planner::binder::Binder>::bind_projection::{closure#5}>, alloc::vec::Vec<arcstr::arc_str::ArcStr>, <graph::planner::binder::Binder>::bind_projection::{closure#6}>, <hashbrown::set::HashSet<arcstr::arc_str::ArcStr, std::hash::random::RandomState> as core::iter::traits::collect::Extend<arcstr::arc_str::ArcStr>>::extend<core::iter::adapters::flatten::FlatMap<core::iter::adapters::filter::Filter<core::slice::iter::Iter<(graph::parser::ast::Variable, alloc::sync::Arc<orx_tree::tree::Tree<orx_tree::dyn::variant::Dyn<graph::parser::ast::ExprIR<graph::parser::ast::Variable>>>>)>, <graph::planner::binder::Binder>::bind_projection::{closure#5}>, alloc::vec::Vec<arcstr::arc_str::ArcStr>, <graph::planner::binder::Binder>::bind_projection::{closure#6}>>::{closure#0}>>::{closure#0}>::{closure#0}>::{closure#0}>::{closure#0}>::{closure#0}>::{closure#0}
+     0.00%             2  libfalkordb.so         [.] core::ptr::drop_glue::<falkordb::query_session::Mode>
+     0.00%             2  libfalkordb.so         [.] core::ptr::drop_glue::<graph::planner::binder::Scope>
+     0.00%             2  libfalkordb.so         [.] core::ptr::drop_glue::<graph::runtime::functions::Type>
+     0.00%             2  libfalkordb.so         [.] core::ptr::drop_glue::<std::collections::hash::set::HashSet<alloc::string::String>>
+     0.00%             2  libfalkordb.so         [.] falkordb::graph_core::admit
+     0.00%             2  libfalkordb.so         [.] falkordb::telemetry::delete_streams_of_freed_graphs
+     0.00%             2  libfalkordb.so         [.] graph::runtime::vec_distance::distance
+     0.00%             2  libfalkordb.so         [.] memcmp@plt
+     0.00%             2  libfalkordb.so         [.] prepareResults
+     0.00%             2  libfalkordb.so         [.] std::sys::sync::futex::unix::futex_wake
+     0.00%             2  libfalkordb.so         [.] vecsim_stl::max_priority_queue<float, unsigned long, std::priority_queue<std::pair<float, unsigned long>, vecsim_stl::vector<std::pair<float, unsigned long> >, std::less<std::pair<float, unsigned long> > > >::~max_priority_queue
+     0.00%             2  libjemalloc.so.2       [.] memset@plt
+     0.00%             2  libjemalloc.so.2       [.] pthread_mutex_unlock@plt
+     0.00%             2  libjemalloc.so.2       [.] 0x0000000000018b8c
+     0.00%             2  libjemalloc.so.2       [.] 0x0000000000019f94
+     0.00%             2  libjemalloc.so.2       [.] 0x000000000001a194
+     0.00%             2  libjemalloc.so.2       [.] 0x000000000001bb40
+     0.00%             2  libjemalloc.so.2       [.] 0x0000000000023b7c
+     0.00%             2  libjemalloc.so.2       [.] 0x0000000000023ccc
+     0.00%             2  libjemalloc.so.2       [.] 0x0000000000023e90
+     0.00%             2  libjemalloc.so.2       [.] 0x0000000000023f2c
+     0.00%             2  libjemalloc.so.2       [.] 0x00000000000255b0
+     0.00%             2  libjemalloc.so.2       [.] 0x00000000000256b8
+     0.00%             2  libjemalloc.so.2       [.] 0x0000000000026718
+     0.00%             2  libjemalloc.so.2       [.] 0x0000000000026770
+     0.00%             2  libjemalloc.so.2       [.] 0x00000000000267a8
+     0.00%             2  libjemalloc.so.2       [.] 0x00000000000267c0
+     0.00%             2  libjemalloc.so.2       [.] 0x0000000000027f40
+     0.00%             2  libjemalloc.so.2       [.] 0x000000000002803c
+     0.00%             2  libjemalloc.so.2       [.] 0x00000000000388b0
+     0.00%             2  libjemalloc.so.2       [.] 0x0000000000038c38
+     0.00%             2  libjemalloc.so.2       [.] 0x000000000004d368
+     0.00%             2  libjemalloc.so.2       [.] 0x0000000000058318
+     0.00%             2  libjemalloc.so.2       [.] 0x0000000000058334
+     0.00%             2  libjemalloc.so.2       [.] 0x0000000000058340
+     0.00%             2  libjemalloc.so.2       [.] 0x00000000000644e8
+     0.00%             2  libjemalloc.so.2       [.] 0x0000000000065470
+     0.00%             2  libjemalloc.so.2       [.] 0x0000000000066b04
+     0.00%             2  libjemalloc.so.2       [.] 0x00000000000675c0
+     0.00%             2  libjemalloc.so.2       [.] 0x000000000006f10c
+     0.00%             2  libjemalloc.so.2       [.] 0x000000000006f184
+     0.00%             2  libjemalloc.so.2       [.] 0x000000000006fe78
+     0.00%             2  libjemalloc.so.2       [.] 0x0000000000070e44
+     0.00%             2  libjemalloc.so.2       [.] 0x0000000000070e90
+     0.00%             2  libjemalloc.so.2       [.] 0x0000000000070f40
+     0.00%             2  libjemalloc.so.2       [.] 0x0000000000072f68
+     0.00%             2  libjemalloc.so.2       [.] 0x0000000000073148
+     0.00%             2  libjemalloc.so.2       [.] 0x000000000007317c
+     0.00%             2  redis-check-rdb        [.] RM_BlockedClientMeasureTimeStart
+     0.00%             2  redis-check-rdb        [.] RM_FreeString
+     0.00%             2  redis-check-rdb        [.] RM_FreeThreadSafeContext
+     0.00%             2  redis-check-rdb        [.] _dictClear
+     0.00%             2  redis-check-rdb        [.] _sdsMakeRoomFor
+     0.00%             2  redis-check-rdb        [.] aeMain
+     0.00%             2  redis-check-rdb        [.] authRequired
+     0.00%             2  redis-check-rdb        [.] checkClientPauseTimeoutAndReturnIfPaused
+     0.00%             2  redis-check-rdb        [.] commandProcessed
+     0.00%             2  redis-check-rdb        [.] createObject
+     0.00%             2  redis-check-rdb        [.] decrRefCount
+     0.00%             2  redis-check-rdb        [.] dictGenHashFunction
+     0.00%             2  redis-check-rdb        [.] dictSdsHash
+     0.00%             2  redis-check-rdb        [.] freeClientMultiState
+     0.00%             2  redis-check-rdb        [.] handleBlockedClientsTimeout
+     0.00%             2  redis-check-rdb        [.] handleClientsBlockedOnKeys
+     0.00%             2  redis-check-rdb        [.] hasActiveChildProcess
+     0.00%             2  redis-check-rdb        [.] incrRefCount
+     0.00%             2  redis-check-rdb        [.] intrev64
+     0.00%             2  redis-check-rdb        [.] listAddNodeTail
+     0.00%             2  redis-check-rdb        [.] listCreate
+     0.00%             2  redis-check-rdb        [.] memcpy@plt
+     0.00%             2  redis-check-rdb        [.] monotonicGetType
+     0.00%             2  redis-check-rdb        [.] processUnblockedClients
+     0.00%             2  redis-check-rdb        [.] raxGetData
+     0.00%             2  redis-check-rdb        [.] raxReallocForData
+     0.00%             2  redis-check-rdb        [.] read@plt
+     0.00%             2  redis-check-rdb        [.] realloc@plt
+     0.00%             2  redis-check-rdb        [.] sdsIncrLen
+     0.00%             2  redis-check-rdb        [.] serverCron
+     0.00%             2  redis-check-rdb        [.] strcasecmp@plt
+     0.00%             2  redis-check-rdb        [.] streamIteratorGetID
+     0.00%             2  redis-check-rdb        [.] streamTrim
+     0.00%             2  redis-check-rdb        [.] tlsHasPendingData
+     0.00%             2  redis-check-rdb        [.] unblockClientFromModule
+     0.00%             2  redis-check-rdb        [.] unlinkClient
+     0.00%             2  redis-check-rdb        [.] updateCommandLatencyHistogram
+     0.00%             2  redis-check-rdb        [.] updateFailoverStatus
+     0.00%             2  redis-check-rdb        [.] 0x0000000000065e7c
+     0.00%             2  redis-check-rdb        [.] 0x0000000000065efc
+     0.00%             2  redis-check-rdb        [.] 0x00000000000661c4
+     0.00%             2  redis-check-rdb        [.] 0x0000000000087678
+     0.00%             2  redis-check-rdb        [.] 0x000000000008e864
+     0.00%             2  redis-check-rdb        [.] 0x0000000000137974
+     0.00%             2  redis-check-rdb        [.] 0x0000000000140250
+     0.00%             1  [kernel.kallsyms]      [k] ____fput
+     0.00%             1  [kernel.kallsyms]      [k] __alloc_pages
+     0.00%             1  [kernel.kallsyms]      [k] __arm64_sys_openat
+     0.00%             1  [kernel.kallsyms]      [k] __futex_queue
+     0.00%             1  [kernel.kallsyms]      [k] __futex_unqueue
+     0.00%             1  [kernel.kallsyms]      [k] __kmalloc_node_track_caller
+     0.00%             1  [kernel.kallsyms]      [k] __list_add_valid
+     0.00%             1  [kernel.kallsyms]      [k] __mnt_want_write_file
+     0.00%             1  [kernel.kallsyms]      [k] __netif_receive_skb
+     0.00%             1  [kernel.kallsyms]      [k] __netif_receive_skb_one_core
+     0.00%             1  [kernel.kallsyms]      [k] __netif_rx
+     0.00%             1  [kernel.kallsyms]      [k] __sk_dst_check
+     0.00%             1  [kernel.kallsyms]      [k] __sk_mem_reclaim
+     0.00%             1  [kernel.kallsyms]      [k] __skb_clone
+     0.00%             1  [kernel.kallsyms]      [k] __tcp_cleanup_rbuf
+     0.00%             1  [kernel.kallsyms]      [k] __zone_watermark_ok
+     0.00%             1  [kernel.kallsyms]      [k] apparmor_ip_postroute
+     0.00%             1  [kernel.kallsyms]      [k] arch_local_irq_restore
+     0.00%             1  [kernel.kallsyms]      [k] atime_needs_update
+     0.00%             1  [kernel.kallsyms]      [k] bpf_lsm_inode_permission
+     0.00%             1  [kernel.kallsyms]      [k] bpf_lsm_socket_sendmsg
+     0.00%             1  [kernel.kallsyms]      [k] check_stack_object
+     0.00%             1  [kernel.kallsyms]      [k] clear_rseq_cs
+     0.00%             1  [kernel.kallsyms]      [k] common_nsleep_timens
+     0.00%             1  [kernel.kallsyms]      [k] cubictcp_cong_avoid
+     0.00%             1  [kernel.kallsyms]      [k] destroy_large_folio
+     0.00%             1  [kernel.kallsyms]      [k] do_dentry_open
+     0.00%             1  [kernel.kallsyms]      [k] down_read_killable
+     0.00%             1  [kernel.kallsyms]      [k] down_write
+     0.00%             1  [kernel.kallsyms]      [k] filp_close
+     0.00%             1  [kernel.kallsyms]      [k] fpsimd_restore_current_state
+     0.00%             1  [kernel.kallsyms]      [k] free_unref_page_commit
+     0.00%             1  [kernel.kallsyms]      [k] generic_permission
+     0.00%             1  [kernel.kallsyms]      [k] get_pid_task
+     0.00%             1  [kernel.kallsyms]      [k] get_task_policy.part.0
+     0.00%             1  [kernel.kallsyms]      [k] get_unused_fd_flags
+     0.00%             1  [kernel.kallsyms]      [k] hrtimer_active
+     0.00%             1  [kernel.kallsyms]      [k] inet6_csk_xmit
+     0.00%             1  [kernel.kallsyms]      [k] inet6_recvmsg
+     0.00%             1  [kernel.kallsyms]      [k] inode_needs_update_time.part.0
+     0.00%             1  [kernel.kallsyms]      [k] ip6_input
+     0.00%             1  [kernel.kallsyms]      [k] kmalloc_reserve
+     0.00%             1  [kernel.kallsyms]      [k] ksys_read
+     0.00%             1  [kernel.kallsyms]      [k] ktime_add_safe
+     0.00%             1  [kernel.kallsyms]      [k] ktime_get_seconds
+     0.00%             1  [kernel.kallsyms]      [k] ktime_get_with_offset
+     0.00%             1  [kernel.kallsyms]      [k] lockref_get
+     0.00%             1  [kernel.kallsyms]      [k] mem_cgroup_uncharge_skmem
+     0.00%             1  [kernel.kallsyms]      [k] mod_timer
+     0.00%             1  [kernel.kallsyms]      [k] napi_consume_skb
+     0.00%             1  [kernel.kallsyms]      [k] nf_hook_slow
+     0.00%             1  [kernel.kallsyms]      [k] path_get
+     0.00%             1  [kernel.kallsyms]      [k] policy_node
+     0.00%             1  [kernel.kallsyms]      [k] put_dec_full8
+     0.00%             1  [kernel.kallsyms]      [k] putname
+     0.00%             1  [kernel.kallsyms]      [k] rb_erase
+     0.00%             1  [kernel.kallsyms]      [k] rcu_nocb_unlock_irqrestore
+     0.00%             1  [kernel.kallsyms]      [k] rcu_report_qs_rdp
+     0.00%             1  [kernel.kallsyms]      [k] rebalance_domains
+     0.00%             1  [kernel.kallsyms]      [k] security_file_free
+     0.00%             1  [kernel.kallsyms]      [k] security_file_open
+     0.00%             1  [kernel.kallsyms]      [k] seq_printf
+     0.00%             1  [kernel.kallsyms]      [k] set_freepointer
+     0.00%             1  [kernel.kallsyms]      [k] set_normalized_timespec64
+     0.00%             1  [kernel.kallsyms]      [k] should_fail_alloc_page
+     0.00%             1  [kernel.kallsyms]      [k] sk_free
+     0.00%             1  [kernel.kallsyms]      [k] sk_reset_timer
+     0.00%             1  [kernel.kallsyms]      [k] skb_clone_tx_timestamp
+     0.00%             1  [kernel.kallsyms]      [k] skb_copy_datagram_iter
+     0.00%             1  [kernel.kallsyms]      [k] skb_csum_hwoffload_help
+     0.00%             1  [kernel.kallsyms]      [k] skb_page_frag_refill
+     0.00%             1  [kernel.kallsyms]      [k] skb_push
+     0.00%             1  [kernel.kallsyms]      [k] sock_rfree
+     0.00%             1  [kernel.kallsyms]      [k] task_sched_runtime
+     0.00%             1  [kernel.kallsyms]      [k] tcp_push
+     0.00%             1  [kernel.kallsyms]      [k] tcp_rbtree_insert
+     0.00%             1  [kernel.kallsyms]      [k] tcp_schedule_loss_probe
+     0.00%             1  [kernel.kallsyms]      [k] tcp_stream_alloc_skb
+     0.00%             1  [kernel.kallsyms]      [k] tcp_tx_timestamp
+     0.00%             1  [kernel.kallsyms]      [k] tcp_update_pacing_rate
+     0.00%             1  [kernel.kallsyms]      [k] tcp_v6_reqsk_destructor
+     0.00%             1  [kernel.kallsyms]      [k] tcp_wfree
+     0.00%             1  [kernel.kallsyms]      [k] tcp_wmem_schedule
+     0.00%             1  [kernel.kallsyms]      [k] tcp_xmit_recovery
+     0.00%             1  [kernel.kallsyms]      [k] timespec64_add_safe
+     0.00%             1  [kernel.kallsyms]      [k] touch_atime
+     0.00%             1  [kernel.kallsyms]      [k] wake_up_q
+     0.00%             1  ld-linux-aarch64.so.1  [.] 0x0000000000012a78
+     0.00%             1  libc.so.6              [.] __errno_location
+     0.00%             1  libc.so.6              [.] localtime_r
+     0.00%             1  libc.so.6              [.] 0x000000000004a1a0
+     0.00%             1  libc.so.6              [.] 0x000000000004a1b4
+     0.00%             1  libc.so.6              [.] 0x000000000004a1b8
+     0.00%             1  libc.so.6              [.] 0x000000000004a1c0
+     0.00%             1  libc.so.6              [.] 0x000000000004a1c8
+     0.00%             1  libc.so.6              [.] 0x000000000004a454
+     0.00%             1  libc.so.6              [.] 0x000000000004a470
+     0.00%             1  libc.so.6              [.] 0x000000000004a8c0
+     0.00%             1  libc.so.6              [.] 0x000000000004aa24
+     0.00%             1  libc.so.6              [.] 0x000000000004aa30
+     0.00%             1  libc.so.6              [.] 0x000000000004aa34
+     0.00%             1  libc.so.6              [.] 0x000000000004aa38
+     0.00%             1  libc.so.6              [.] 0x000000000004aea4
+     0.00%             1  libc.so.6              [.] 0x000000000004aec0
+     0.00%             1  libc.so.6              [.] 0x000000000004aee0
+     0.00%             1  libc.so.6              [.] 0x000000000004b21c
+     0.00%             1  libc.so.6              [.] 0x000000000004b240
+     0.00%             1  libc.so.6              [.] 0x000000000004bc80
+     0.00%             1  libc.so.6              [.] 0x000000000004bcc4
+     0.00%             1  libc.so.6              [.] 0x000000000004bcc8
+     0.00%             1  libc.so.6              [.] 0x000000000004bcd0
+     0.00%             1  libc.so.6              [.] 0x000000000004bdd8
+     0.00%             1  libc.so.6              [.] 0x000000000004be0c
+     0.00%             1  libc.so.6              [.] 0x000000000004d234
+     0.00%             1  libc.so.6              [.] 0x000000000004d248
+     0.00%             1  libc.so.6              [.] 0x000000000004d250
+     0.00%             1  libc.so.6              [.] 0x000000000004d5d4
+     0.00%             1  libc.so.6              [.] 0x000000000004d5e8
+     0.00%             1  libc.so.6              [.] 0x000000000004d5f4
+     0.00%             1  libc.so.6              [.] 0x000000000004d600
+     0.00%             1  libc.so.6              [.] 0x000000000004d604
+     0.00%             1  libc.so.6              [.] 0x000000000004d608
+     0.00%             1  libc.so.6              [.] 0x000000000004d63c
+     0.00%             1  libc.so.6              [.] 0x000000000004d7b4
+     0.00%             1  libc.so.6              [.] 0x000000000004d7cc
+     0.00%             1  libc.so.6              [.] 0x000000000004d7e0
+     0.00%             1  libc.so.6              [.] 0x000000000004d840
+     0.00%             1  libc.so.6              [.] 0x000000000004dae8
+     0.00%             1  libc.so.6              [.] 0x000000000004db00
+     0.00%             1  libc.so.6              [.] 0x000000000004db04
+     0.00%             1  libc.so.6              [.] 0x000000000004db08
+     0.00%             1  libc.so.6              [.] 0x000000000004db24
+     0.00%             1  libc.so.6              [.] 0x000000000004db28
+     0.00%             1  libc.so.6              [.] 0x000000000004db34
+     0.00%             1  libc.so.6              [.] 0x000000000004db40
+     0.00%             1  libc.so.6              [.] 0x000000000004db44
+     0.00%             1  libc.so.6              [.] 0x000000000004db88
+     0.00%             1  libc.so.6              [.] 0x000000000004db8c
+     0.00%             1  libc.so.6              [.] 0x000000000004db9c
+     0.00%             1  libc.so.6              [.] 0x000000000004dbb8
+     0.00%             1  libc.so.6              [.] 0x000000000004dbcc
+     0.00%             1  libc.so.6              [.] 0x000000000004dbf0
+     0.00%             1  libc.so.6              [.] 0x000000000004dbf8
+     0.00%             1  libc.so.6              [.] 0x000000000004dc70
+     0.00%             1  libc.so.6              [.] 0x000000000004de50
+     0.00%             1  libc.so.6              [.] 0x000000000004de7c
+     0.00%             1  libc.so.6              [.] 0x000000000004df00
+     0.00%             1  libc.so.6              [.] 0x000000000004df3c
+     0.00%             1  libc.so.6              [.] 0x000000000004df78
+     0.00%             1  libc.so.6              [.] 0x000000000004dfd0
+     0.00%             1  libc.so.6              [.] 0x000000000004dfd4
+     0.00%             1  libc.so.6              [.] 0x000000000004e018
+     0.00%             1  libc.so.6              [.] 0x000000000004e020
+     0.00%             1  libc.so.6              [.] 0x000000000004e07c
+     0.00%             1  libc.so.6              [.] 0x000000000004e084
+     0.00%             1  libc.so.6              [.] 0x000000000004e0b8
+     0.00%             1  libc.so.6              [.] 0x000000000004e0bc
+     0.00%             1  libc.so.6              [.] 0x000000000004e0dc
+     0.00%             1  libc.so.6              [.] 0x000000000004e0f4
+     0.00%             1  libc.so.6              [.] 0x000000000004e100
+     0.00%             1  libc.so.6              [.] 0x000000000004e124
+     0.00%             1  libc.so.6              [.] 0x000000000004e128
+     0.00%             1  libc.so.6              [.] 0x000000000004e3f8
+     0.00%             1  libc.so.6              [.] 0x000000000004e3fc
+     0.00%             1  libc.so.6              [.] 0x000000000004e45c
+     0.00%             1  libc.so.6              [.] 0x000000000004e460
+     0.00%             1  libc.so.6              [.] 0x000000000004e50c
+     0.00%             1  libc.so.6              [.] 0x000000000004e53c
+     0.00%             1  libc.so.6              [.] 0x000000000004e548
+     0.00%             1  libc.so.6              [.] 0x000000000004e5a0
+     0.00%             1  libc.so.6              [.] 0x000000000004e5c8
+     0.00%             1  libc.so.6              [.] 0x000000000004e5f8
+     0.00%             1  libc.so.6              [.] 0x000000000004e600
+     0.00%             1  libc.so.6              [.] 0x000000000004e660
+     0.00%             1  libc.so.6              [.] 0x000000000004e664
+     0.00%             1  libc.so.6              [.] 0x000000000004e7bc
+     0.00%             1  libc.so.6              [.] 0x000000000004e8ec
+     0.00%             1  libc.so.6              [.] 0x000000000004e8f8
+     0.00%             1  libc.so.6              [.] 0x000000000004ecc0
+     0.00%             1  libc.so.6              [.] 0x000000000004eea8
+     0.00%             1  libc.so.6              [.] 0x000000000004ef00
+     0.00%             1  libc.so.6              [.] 0x000000000004ef10
+     0.00%             1  libc.so.6              [.] 0x000000000004f058
+     0.00%             1  libc.so.6              [.] 0x000000000004f06c
+     0.00%             1  libc.so.6              [.] 0x000000000004f090
+     0.00%             1  libc.so.6              [.] 0x00000000000556b0
+     0.00%             1  libc.so.6              [.] 0x00000000000556c8
+     0.00%             1  libc.so.6              [.] 0x00000000000556ec
+     0.00%             1  libc.so.6              [.] 0x000000000005570c
+     0.00%             1  libc.so.6              [.] 0x0000000000055744
+     0.00%             1  libc.so.6              [.] 0x0000000000055750
+     0.00%             1  libc.so.6              [.] 0x00000000000557e4
+     0.00%             1  libc.so.6              [.] 0x00000000000557e8
+     0.00%             1  libc.so.6              [.] 0x0000000000055884
+     0.00%             1  libc.so.6              [.] 0x0000000000055938
+     0.00%             1  libc.so.6              [.] 0x0000000000055958
+     0.00%             1  libc.so.6              [.] 0x0000000000055ae0
+     0.00%             1  libc.so.6              [.] 0x0000000000055b00
+     0.00%             1  libc.so.6              [.] 0x0000000000055b94
+     0.00%             1  libc.so.6              [.] 0x0000000000055bb4
+     0.00%             1  libc.so.6              [.] 0x0000000000055bd4
+     0.00%             1  libc.so.6              [.] 0x0000000000055c10
+     0.00%             1  libc.so.6              [.] 0x0000000000055c34
+     0.00%             1  libc.so.6              [.] 0x0000000000055ef8
+     0.00%             1  libc.so.6              [.] 0x00000000000569c8
+     0.00%             1  libc.so.6              [.] 0x00000000000569e0
+     0.00%             1  libc.so.6              [.] 0x0000000000057040
+     0.00%             1  libc.so.6              [.] 0x000000000005706c
+     0.00%             1  libc.so.6              [.] 0x00000000000574ec
+     0.00%             1  libc.so.6              [.] 0x0000000000076cb8
+     0.00%             1  libc.so.6              [.] 0x0000000000076cc4
+     0.00%             1  libc.so.6              [.] 0x0000000000076d14
+     0.00%             1  libc.so.6              [.] 0x0000000000076d34
+     0.00%             1  libc.so.6              [.] 0x0000000000076d38
+     0.00%             1  libc.so.6              [.] 0x0000000000076d78
+     0.00%             1  libc.so.6              [.] 0x000000000007bf54
+     0.00%             1  libc.so.6              [.] 0x000000000007bf60
+     0.00%             1  libc.so.6              [.] 0x000000000007bf94
+     0.00%             1  libc.so.6              [.] 0x000000000007d340
+     0.00%             1  libc.so.6              [.] 0x000000000007d398
+     0.00%             1  libc.so.6              [.] 0x000000000007d3a4
+     0.00%             1  libc.so.6              [.] 0x000000000007d3a8
+     0.00%             1  libc.so.6              [.] 0x000000000007e398
+     0.00%             1  libc.so.6              [.] 0x000000000007e428
+     0.00%             1  libc.so.6              [.] 0x000000000007eb80
+     0.00%             1  libc.so.6              [.] 0x0000000000086a98
+     0.00%             1  libc.so.6              [.] 0x0000000000086a9c
+     0.00%             1  libc.so.6              [.] 0x0000000000086aa0
+     0.00%             1  libc.so.6              [.] 0x0000000000086aa8
+     0.00%             1  libc.so.6              [.] 0x0000000000086ac4
+     0.00%             1  libc.so.6              [.] 0x0000000000086ad0
+     0.00%             1  libc.so.6              [.] 0x0000000000086ae8
+     0.00%             1  libc.so.6              [.] 0x000000000009d110
+     0.00%             1  libc.so.6              [.] 0x000000000009d118
+     0.00%             1  libc.so.6              [.] 0x000000000009d13c
+     0.00%             1  libc.so.6              [.] 0x000000000009d144
+     0.00%             1  libc.so.6              [.] 0x000000000009d160
+     0.00%             1  libc.so.6              [.] 0x000000000009d178
+     0.00%             1  libc.so.6              [.] 0x000000000009d17c
+     0.00%             1  libc.so.6              [.] 0x000000000009d188
+     0.00%             1  libc.so.6              [.] 0x000000000009d190
+     0.00%             1  libc.so.6              [.] 0x000000000009d1cc
+     0.00%             1  libc.so.6              [.] 0x000000000009d1d0
+     0.00%             1  libc.so.6              [.] 0x000000000009d1e4
+     0.00%             1  libc.so.6              [.] 0x000000000009d1f8
+     0.00%             1  libc.so.6              [.] 0x000000000009d1fc
+     0.00%             1  libc.so.6              [.] 0x000000000009d214
+     0.00%             1  libc.so.6              [.] 0x000000000009d21c
+     0.00%             1  libc.so.6              [.] 0x000000000009d2c8
+     0.00%             1  libc.so.6              [.] 0x000000000009e5c0
+     0.00%             1  libc.so.6              [.] 0x000000000009e600
+     0.00%             1  libc.so.6              [.] 0x000000000009e620
+     0.00%             1  libc.so.6              [.] 0x000000000009e640
+     0.00%             1  libc.so.6              [.] 0x00000000001374f4
+     0.00%             1  libc.so.6              [.] 0x000000000013765c
+     0.00%             1  libc.so.6              [.] 0x000000000013768c
+     0.00%             1  libc.so.6              [.] 0x0000000000137744
+     0.00%             1  libc.so.6              [.] 0x000000000013774c
+     0.00%             1  libc.so.6              [.] 0x0000000000137750
+     0.00%             1  libfalkordb.so         [.] <alloc::raw_vec::RawVec<falkordb::telemetry::BatchGraph>>::grow_one
+     0.00%             1  libfalkordb.so         [.] <alloc::raw_vec::RawVecInner>::finish_grow
+     0.00%             1  libfalkordb.so         [.] <alloc::string::String>::from_utf8_lossy
+     0.00%             1  libfalkordb.so         [.] <alloc::sync::Arc<str> as core::convert::From<alloc::string::String>>::from
+     0.00%             1  libfalkordb.so         [.] <arc_swap::debt::list::LocalNode>::with::<arc_swap::strategy::hybrid::HybridProtection<alloc::sync::Arc<std::collections::hash::map::HashMap<arcstr::arc_str::ArcStr, alloc::sync::Arc<graph::index::Index>>>>, <arc_swap::strategy::hybrid::HybridStrategy<arc_swap::strategy::hybrid::DefaultConfig> as arc_swap::strategy::sealed::InnerStrategy<alloc::sync::Arc<std::collections::hash::map::HashMap<arcstr::arc_str::ArcStr, alloc::sync::Arc<graph::index::Index>>>>>::load::{closure#0}>
+     0.00%             1  libfalkordb.so         [.] <graph::runtime::batch::Batch>::active_len
+     0.00%             1  libfalkordb.so         [.] <hashbrown::raw::RawTable<(alloc::string::String, ())>>::reserve_rehash::<hashbrown::map::make_hasher<alloc::string::String, (), std::hash::random::RandomState>::{closure#0}>
+     0.00%             1  libfalkordb.so         [.] <i64>::from_ascii_bytes_radix_impl
+     0.00%             1  libfalkordb.so         [.] <inverted_index::index_result::RSIndexResult as core::ops::drop::Drop>::drop
+     0.00%             1  libfalkordb.so         [.] <orx_selfref_col::selfref_col::SelfRefCol<orx_tree::dyn::variant::Dyn<graph::planner::IR>, orx_selfref_col::memory::on_threshold::MemoryReclaimOnThreshold<2, orx_tree::dyn::variant::Dyn<graph::planner::IR>, orx_tree::dyn::reclaimer::DynReclaimer>, orx_split_vec::split_vec::SplitVec<orx_selfref_col::node::Node<orx_tree::dyn::variant::Dyn<graph::planner::IR>>, orx_split_vec::growth::recursive::recursive_growth::Recursive>>>::new
+     0.00%             1  libfalkordb.so         [.] <std::time::SystemTime>::checked_add
+     0.00%             1  libfalkordb.so         [.] <valkey_module::context::Context>::open_key
+     0.00%             1  libfalkordb.so         [.] <valkey_module::context::Context>::open_key_with_flags
+     0.00%             1  libfalkordb.so         [.] HiddenString_CompareC
+     0.00%             1  libfalkordb.so         [.] QAST_Iterate
+     0.00%             1  libfalkordb.so         [.] RediSearch_IndexRelease
+     0.00%             1  libfalkordb.so         [.] VecSimIndex_TopKQuery
+     0.00%             1  libfalkordb.so         [.] VecSimQueryReply_GetCode
+     0.00%             1  libfalkordb.so         [.] VecSimQueryReply_IteratorHasNext
+     0.00%             1  libfalkordb.so         [.] VecSimQueryResult_GetId
+     0.00%             1  libfalkordb.so         [.] __aarch64_cas1_acq_rel
+     0.00%             1  libfalkordb.so         [.] bcmp@plt
+     0.00%             1  libfalkordb.so         [.] core::ptr::drop_glue::<[orx_tree::tree::Tree<orx_tree::dyn::variant::Dyn<graph::planner::IR>>]>
+     0.00%             1  libfalkordb.so         [.] core::ptr::drop_glue::<alloc::vec::into_iter::IntoIter<falkordb::telemetry::BatchGraph>>
+     0.00%             1  libfalkordb.so         [.] core::ptr::drop_glue::<core::cell::RefCell<std::collections::hash::map::HashMap<graph::graph::graph::NodeId, graph::runtime::value::DeletedNode>>>
+     0.00%             1  libfalkordb.so         [.] core::ptr::drop_glue::<core::result::Result<graph::runtime::value::Value, alloc::string::String>>
+     0.00%             1  libfalkordb.so         [.] core::ptr::drop_glue::<graph::runtime::batch::Batch>
+     0.00%             1  libfalkordb.so         [.] core::ptr::drop_glue::<valkey_module::redisvalue::ValkeyValue>
+     0.00%             1  libfalkordb.so         [.] core::slice::sort::shared::smallsort::insertion_sort_shift_left::<falkordb::telemetry::PendingEntry, <[falkordb::telemetry::PendingEntry]>::sort_by<falkordb::telemetry::flusher_loop::{closure#1}>::{closure#0}>
+     0.00%             1  libfalkordb.so         [.] falkordb::redis_type::key_holds_graph
+     0.00%             1  libfalkordb.so         [.] graph::planner::binder::merge_scope_vars
+     0.00%             1  libfalkordb.so         [.] std::_Function_handler<void (void*), PreprocessorsContainerAbstract::wrapWithDummyDeleter(void*)::{lambda(void*)#1}>::_M_manager
+     0.00%             1  libfalkordb.so         [.] strlen@plt
+     0.00%             1  libfalkordb.so         [.] strncmp@plt
+     0.00%             1  libfalkordb.so         [.] thin_vec::drop_non_singleton::<f32>
+     0.00%             1  libfalkordb.so         [.] thin_vec::header_with_capacity::<graph::runtime::value::Value>
+     0.00%             1  libfalkordb.so         [.] vecsim_stl::max_priority_queue<float, unsigned long, std::priority_queue<std::pair<float, unsigned long>, vecsim_stl::vector<std::pair<float, unsigned long> >, std::less<std::pair<float, unsigned long> > > >::pop
+     0.00%             1  libfalkordb.so         [.] vecsim_stl::vector<std::pair<float, unsigned int> >::~vector
+     0.00%             1  libjemalloc.so.2       [.] pthread_mutex_trylock@plt
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000018ac0
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000018b44
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000018b90
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000018c24
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000018c28
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000018c94
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000019ba8
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000019bb8
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000019bcc
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000019c5c
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000019ec0
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000019ed0
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000019ed8
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000019f40
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000019f54
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000019f6c
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000019f74
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000019f80
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000019fc0
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000019fc4
+     0.00%             1  libjemalloc.so.2       [.] 0x000000000001a1a8
+     0.00%             1  libjemalloc.so.2       [.] 0x000000000001bb08
+     0.00%             1  libjemalloc.so.2       [.] 0x000000000001bbb0
+     0.00%             1  libjemalloc.so.2       [.] 0x000000000001bbc0
+     0.00%             1  libjemalloc.so.2       [.] 0x000000000001bbc8
+     0.00%             1  libjemalloc.so.2       [.] 0x000000000001bbcc
+     0.00%             1  libjemalloc.so.2       [.] 0x00000000000205a0
+     0.00%             1  libjemalloc.so.2       [.] 0x00000000000205ac
+     0.00%             1  libjemalloc.so.2       [.] 0x00000000000205c0
+     0.00%             1  libjemalloc.so.2       [.] 0x00000000000227b0
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000023720
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000023828
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000023984
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000023a48
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000023ab4
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000023b48
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000023b54
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000023bb0
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000023bbc
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000023bd0
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000023bdc
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000023be0
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000023c04
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000023d04
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000023d14
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000023f54
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000023f9c
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000023fc4
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000023fd0
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000023fd8
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000023fe4
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000023fec
+     0.00%             1  libjemalloc.so.2       [.] 0x000000000002401c
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000025174
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000025254
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000025278
+     0.00%             1  libjemalloc.so.2       [.] 0x000000000002531c
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000025574
+     0.00%             1  libjemalloc.so.2       [.] 0x00000000000256a4
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000026600
+     0.00%             1  libjemalloc.so.2       [.] 0x000000000002666c
+     0.00%             1  libjemalloc.so.2       [.] 0x00000000000266c4
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000026740
+     0.00%             1  libjemalloc.so.2       [.] 0x000000000002678c
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000027c80
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000028000
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000033a14
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000033b94
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000038414
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000038908
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000038930
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000038998
+     0.00%             1  libjemalloc.so.2       [.] 0x00000000000389c8
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000038a20
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000038a34
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000038a64
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000038a90
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000038a94
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000038abc
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000038af0
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000038b08
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000038b1c
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000038b90
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000038b94
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000038bec
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000038bf8
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000038c10
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000038c48
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000038c68
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000058310
+     0.00%             1  libjemalloc.so.2       [.] 0x000000000005d50c
+     0.00%             1  libjemalloc.so.2       [.] 0x000000000005d810
+     0.00%             1  libjemalloc.so.2       [.] 0x00000000000644e0
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000065248
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000065320
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000065474
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000065488
+     0.00%             1  libjemalloc.so.2       [.] 0x00000000000654a8
+     0.00%             1  libjemalloc.so.2       [.] 0x00000000000654f8
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000065514
+     0.00%             1  libjemalloc.so.2       [.] 0x000000000006551c
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000065528
+     0.00%             1  libjemalloc.so.2       [.] 0x000000000006555c
+     0.00%             1  libjemalloc.so.2       [.] 0x00000000000675e4
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000067600
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000067624
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000067644
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000067664
+     0.00%             1  libjemalloc.so.2       [.] 0x000000000006b124
+     0.00%             1  libjemalloc.so.2       [.] 0x000000000006b234
+     0.00%             1  libjemalloc.so.2       [.] 0x000000000006b23c
+     0.00%             1  libjemalloc.so.2       [.] 0x000000000006e9d0
+     0.00%             1  libjemalloc.so.2       [.] 0x000000000006ea44
+     0.00%             1  libjemalloc.so.2       [.] 0x000000000006ea5c
+     0.00%             1  libjemalloc.so.2       [.] 0x000000000006ea80
+     0.00%             1  libjemalloc.so.2       [.] 0x000000000006ea90
+     0.00%             1  libjemalloc.so.2       [.] 0x000000000006eaac
+     0.00%             1  libjemalloc.so.2       [.] 0x000000000006eaf8
+     0.00%             1  libjemalloc.so.2       [.] 0x000000000006f100
+     0.00%             1  libjemalloc.so.2       [.] 0x000000000006f150
+     0.00%             1  libjemalloc.so.2       [.] 0x000000000006f18c
+     0.00%             1  libjemalloc.so.2       [.] 0x000000000006fd40
+     0.00%             1  libjemalloc.so.2       [.] 0x000000000006fe20
+     0.00%             1  libjemalloc.so.2       [.] 0x000000000006fe54
+     0.00%             1  libjemalloc.so.2       [.] 0x000000000006fe64
+     0.00%             1  libjemalloc.so.2       [.] 0x000000000006ff20
+     0.00%             1  libjemalloc.so.2       [.] 0x000000000006ff2c
+     0.00%             1  libjemalloc.so.2       [.] 0x000000000006ff7c
+     0.00%             1  libjemalloc.so.2       [.] 0x00000000000700cc
+     0.00%             1  libjemalloc.so.2       [.] 0x000000000007046c
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000070dd4
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000070e14
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000070e54
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000070e64
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000070ea4
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000070ec0
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000070fb0
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000072f2c
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000072f84
+     0.00%             1  libjemalloc.so.2       [.] 0x000000000007302c
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000073040
+     0.00%             1  libjemalloc.so.2       [.] 0x000000000007309c
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000073110
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000073154
+     0.00%             1  libjemalloc.so.2       [.] 0x00000000000731a4
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000073278
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000073280
+     0.00%             1  libjemalloc.so.2       [.] 0x000000000007329c
+     0.00%             1  libjemalloc.so.2       [.] 0x00000000000732c4
+     0.00%             1  libjemalloc.so.2       [.] 0x00000000000732f0
+     0.00%             1  libjemalloc.so.2       [.] 0x0000000000073334
+     0.00%             1  redis-check-rdb        [.] ACLCheckAllUserCommandPerm
+     0.00%             1  redis-check-rdb        [.] LRU_CLOCK
+     0.00%             1  redis-check-rdb        [.] RM_CloseKey
+     0.00%             1  redis-check-rdb        [.] RM_ModuleTypeGetType
+     0.00%             1  redis-check-rdb        [.] RM_ModuleTypeGetValue
+     0.00%             1  redis-check-rdb        [.] RM_ThreadSafeContextUnlock
+     0.00%             1  redis-check-rdb        [.] RM_UnblockClient
+     0.00%             1  redis-check-rdb        [.] activeDefragCycle
+     0.00%             1  redis-check-rdb        [.] autoMemoryAdd
+     0.00%             1  redis-check-rdb        [.] beforeNextClient
+     0.00%             1  redis-check-rdb        [.] commandCheckArity
+     0.00%             1  redis-check-rdb        [.] connGetPrivateData
+     0.00%             1  redis-check-rdb        [.] dictGenCaseHashFunction
+     0.00%             1  redis-check-rdb        [.] dictRelease
+     0.00%             1  redis-check-rdb        [.] dictSdsCaseHash
+     0.00%             1  redis-check-rdb        [.] dictSdsKeyCaseCompare
+     0.00%             1  redis-check-rdb        [.] discardTransaction
+     0.00%             1  redis-check-rdb        [.] freeClientsInAsyncFreeQueue
+     0.00%             1  redis-check-rdb        [.] freeReplicaReferencedReplBuffer
+     0.00%             1  redis-check-rdb        [.] getClientPubSubChannels
+     0.00%             1  redis-check-rdb        [.] ldbPendingChildren
+     0.00%             1  redis-check-rdb        [.] listAddNodeHead
+     0.00%             1  redis-check-rdb        [.] lpAppendInteger
+     0.00%             1  redis-check-rdb        [.] lpBytes
+     0.00%             1  redis-check-rdb        [.] lpGet
+     0.00%             1  redis-check-rdb        [.] lpReplaceInteger
+     0.00%             1  redis-check-rdb        [.] moduleAcquireGIL
+     0.00%             1  redis-check-rdb        [.] modulePipeReadable
+     0.00%             1  redis-check-rdb        [.] multiStateMemOverhead
+     0.00%             1  redis-check-rdb        [.] open64@plt
+     0.00%             1  redis-check-rdb        [.] pubsubUnsubscribeShardAllChannels
+     0.00%             1  redis-check-rdb        [.] raxAddChild
+     0.00%             1  redis-check-rdb        [.] raxEOF
+     0.00%             1  redis-check-rdb        [.] raxStart
+     0.00%             1  redis-check-rdb        [.] raxStop
+     0.00%             1  redis-check-rdb        [.] removeClientFromTimeoutTable
+     0.00%             1  redis-check-rdb        [.] replicationFeedMonitors
+     0.00%             1  redis-check-rdb        [.] scriptIsRunning
+     0.00%             1  redis-check-rdb        [.] sdsMakeRoomFor
+     0.00%             1  redis-check-rdb        [.] sdsnewlen
+     0.00%             1  redis-check-rdb        [.] sdsrange
+     0.00%             1  redis-check-rdb        [.] sdssubstr
+     0.00%             1  redis-check-rdb        [.] tryResizeHashTables
+     0.00%             1  redis-check-rdb        [.] unblockClient
+     0.00%             1  redis-check-rdb        [.] ustime
+     0.00%             1  redis-check-rdb        [.] writeToClient
+     0.00%             1  redis-check-rdb        [.] zmalloc_get_allocator_info
+     0.00%             1  redis-check-rdb        [.] 0x0000000000065dcc
+     0.00%             1  redis-check-rdb        [.] 0x0000000000065e38
+     0.00%             1  redis-check-rdb        [.] 0x0000000000065e84
+     0.00%             1  redis-check-rdb        [.] 0x0000000000065e88
+     0.00%             1  redis-check-rdb        [.] 0x0000000000065e94
+     0.00%             1  redis-check-rdb        [.] 0x0000000000065ea4
+     0.00%             1  redis-check-rdb        [.] 0x0000000000065f18
+     0.00%             1  redis-check-rdb        [.] 0x0000000000065fc4
+     0.00%             1  redis-check-rdb        [.] 0x0000000000066074
+     0.00%             1  redis-check-rdb        [.] 0x00000000000660e4
+     0.00%             1  redis-check-rdb        [.] 0x000000000006618c
+     0.00%             1  redis-check-rdb        [.] 0x000000000006621c
+     0.00%             1  redis-check-rdb        [.] 0x0000000000087664
+     0.00%             1  redis-check-rdb        [.] 0x000000000008e758
+     0.00%             1  redis-check-rdb        [.] 0x00000000001146e0
+     0.00%             1  redis-check-rdb        [.] 0x0000000000114750
+     0.00%             1  redis-check-rdb        [.] 0x0000000000126a38
+     0.00%             1  redis-check-rdb        [.] 0x0000000000126b38
+     0.00%             1  redis-check-rdb        [.] 0x0000000000140098
+     0.00%             1  redis-check-rdb        [.] 0x00000000001403e0
+     0.00%             1  redis-check-rdb        [.] 0x00000000001403ec
+     0.00%             1  redis-check-rdb        [.] 0x00000000001404e0
+     0.00%             1  redis-check-rdb        [.] 0x0000000000143494
+     0.00%             1  redis-check-rdb        [.] 0x00000000001434c0
+     0.00%             1  redis-check-rdb        [.] 0x00000000001434f8
+     0.00%             1  redis-check-rdb        [.] 0x000000000014350c
+
+
+#
+# (Tip: If you prefer Intel style assembly, try: perf annotate -M intel)
+#

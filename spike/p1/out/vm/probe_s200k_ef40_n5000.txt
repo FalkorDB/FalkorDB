@@ -1,0 +1,4 @@
+Attaching 50 probes...
+
+
+@[uprobe:/home/lab/main/target/release/libfalkordb.so:_Z21FP32_L2SqrSIMD16_NEONILh0EEfPKvS1_m]: 5188480

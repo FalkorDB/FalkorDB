@@ -1,0 +1,10 @@
+/home/lab/p1/out/perf_s_d5_p2_full.txt: 51450 samples, 1029.0 us CPU per query
+  search: vector fetch (ours)        15613   312.3 us/q
+  parse/bind/plan                     8326   166.5 us/q
+  search: fetch + loop (ours)         7835   156.7 us/q
+  alloc                               5302   106.0 us/q
+  redis/libc                          4887    97.7 us/q
+  kernel                              3806    76.1 us/q
+  other libfalkordb.so                2678    53.6 us/q
+  distance kernel                     2518    50.4 us/q
+  index glue, results, atomics         485     9.7 us/q

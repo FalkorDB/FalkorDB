@@ -1,0 +1,13 @@
+off r1 exit 0 20:15:37
+s r1 exit 0 20:15:58
+e r1 exit 0 20:16:20
+es r1 exit 0 20:16:42
+es r2 exit 0 20:17:04
+e r2 exit 0 20:17:26
+s r2 exit 0 20:17:47
+off r2 exit 0 20:18:08
+off r3 exit 0 20:18:29
+s r3 exit 0 20:18:50
+e r3 exit 0 20:19:12
+es r3 exit 0 20:19:34
+WRITES_DONE

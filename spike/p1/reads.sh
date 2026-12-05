@@ -2,6 +2,8 @@
 # P1 reads on lab-p1-arm: G1's 200k setup (spike/g1/small.py: so = ours at P1's commit, 26613; sm = today's
 # engine add693e1a, 26611), graph s200k, already loaded. One client, one run at a time.
 #   reads.sh sweep D...   ef 40, 5,000 queries, early depth D with stamps on and off (picks the depth)
+#   reads.sh prof2 D      the ef 40 profiles again in reverse order (repeatability)
+#   reads.sh profd D...   ef 40 profiles with both steps on at each early depth D
 #   reads.sh rounds D     2 interleaved rounds of off / s / e / es (e = depth D) at ef 10 / 40 / 100,
 #                         10,000 queries, then today's engine; then one cpu-clock profile per setting at ef 40
 cd ~/g1 && P=~/venv/bin/python O=~/p1/out && mkdir -p $O
@@ -18,6 +20,17 @@ prof() {  # prof <port> <tag> <ef>: cpu-clock 10 kHz over 5,000 queries, flat re
   $P ~/p1/cats.py $O/perf_$2_full.txt 5000 > $O/cats_$2.txt
   sudo rm -f $O/perf_$2.data
 }
+if [ "$1" = prof2 ]; then  # prof2 D: the profiles again, reverse order, tags *_p2
+  D=$2
+  prof 26611 main_p2 40
+  for c in es e s off; do set_cfg $c; prof 26613 ${c}_d${D}_p2 40; done
+  vp1 0 0; echo PROF2_DONE >> $O/reads.status; exit
+fi
+if [ "$1" = profd ]; then  # profd D...: ef 40 profiles of both steps at each early depth D
+  shift
+  for D in "$@"; do vp1 $D 1; prof 26613 es_d${D}_pd 40; done
+  vp1 0 0; echo PROFD_DONE >> $O/reads.status; exit
+fi
 if [ "$1" = sweep ]; then
   shift
   for D in 0 "$@"; do

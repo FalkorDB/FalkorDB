@@ -1,0 +1,2 @@
+[ perf record: Woken up 4 times to write data ]
+[ perf record: Captured and wrote 2.111 MB /home/lab/p1/out/perf_es_d5.data (54532 samples) ]

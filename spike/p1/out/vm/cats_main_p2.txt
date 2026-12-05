@@ -1,0 +1,9 @@
+/home/lab/p1/out/perf_main_p2_full.txt: 42371 samples, 847.4 us CPU per query
+  search: loop (vecsim)               8222   164.4 us/q
+  parse/bind/plan                     8007   160.1 us/q
+  redis/libc                          5281   105.6 us/q
+  alloc                               5213   104.3 us/q
+  distance kernel                     4800    96.0 us/q
+  index glue, results, atomics        4129    82.6 us/q
+  kernel                              3594    71.9 us/q
+  other libfalkordb.so                3125    62.5 us/q
