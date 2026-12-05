@@ -169,9 +169,17 @@ class Mutator(threading.Thread):
                 old = self.state.v[nid]
                 v = (self.base[self.rng.integers(len(self.base))] +
                      self.rng.uniform(-3, 3, D)).astype(np.float32)
-                q(self.c, G, f"MATCH (n:V) WHERE id(n) = {nid} SET n.e = vecf32({vec(v)})")
+                text = f"MATCH (n:V) WHERE id(n) = {nid} SET n.e = vecf32({vec(v)})"
+                res = q(self.c, G, text)
                 self.state.v[nid] = np.array([float(f"{x:.3f}") for x in v], dtype=np.float32)
                 self.ops.append(("update", nid, old))
+                if not any("Properties set: 1" in str(x) for x in res[-1]):
+                    print("UPDATE_STATS", nid, res[-1], flush=True)
+                if os.environ.get("C1_READBACK") == "1":
+                    d = q(self.c, G, f"MATCH (n) WHERE id(n) = {nid} RETURN vec.euclideanDistance("
+                                     f"n.e, vecf32({vec(self.state.v[nid])})), labels(n)", ro=True)[1]
+                    if not d or float(d[0][0]) > 1e-3:
+                        print("READBACK", nid, d, res[-1], text[:200], flush=True)
             else:
                 nid = pool.pop()
                 old = self.state.v.pop(nid)
@@ -219,7 +227,7 @@ def summarize(xs):
 
 def run_mode(port, pid, mode, state, base, Q):
     c = conn(port)
-    c.execute_command("GRAPH.DEBUG", "VBUILD", "SYNC", "1" if mode == "sync" else "0")
+    c.execute_command("GRAPH.DEBUG", "VBUILD", "SYNC", "1" if mode in ("sync", "post") else "0")
     c.execute_command("GRAPH.DEBUG", "VBUILD", "BATCHED", "1" if mode == "async1b" else "0")
     c.execute_command("GRAPH.DEBUG", "VBUILD", "DELAY", os.environ.get("C1_DELAY", "0"))
     threads = 4 if mode == "async4" else 1
@@ -229,7 +237,7 @@ def run_mode(port, pid, mode, state, base, Q):
     probes = Probes(port, None)
     probes.start(Q[0])
     mut = None
-    if mode != "sync":
+    if mode != "sync":  # "post": the control, the same writes after a synchronous build
         mut = Mutator(port, state, base, np.random.default_rng(len(state.v)))
     rss, rss_stop = [], [False]
 
@@ -247,8 +255,10 @@ def run_mode(port, pid, mode, state, base, Q):
     t_ret = time.time() - t
     if mut:
         mut.start()
+    if mode == "post":
+        time.sleep(float(os.environ.get("C1_DELAY", "0")) / 1000)
     # Until the build has published (b_published moves) or, sync, at once.
-    while mode != "sync":
+    while mode not in ("sync", "post"):
         st = vstats(c)
         if st["b_published"] > st0["b_published"] or time.time() - t > 1800:
             break
@@ -265,9 +275,9 @@ def run_mode(port, pid, mode, state, base, Q):
     win = lambda name: [x for x in probes.data[name] if t - PERIOD <= x[0] <= t + t_pub]
     row = dict(phase="index", mode=mode, threads=threads, n=len(state.v),
                secs_returned=round(t_ret, 2), secs_published=round(t_pub, 2),
-               build_s=round(st1["ns_b_last"] / 1e9, 2) if mode != "sync" else round(
+               build_s=round(st1["ns_b_last"] / 1e9, 2) if mode not in ("sync", "post") else round(
                    (st1["ns_b_sync"] - st0["ns_b_sync"]) / 1e9, 2),
-               build_cpu_s=round(st1["ns_b_cpu_last"] / 1e9, 2) if mode != "sync" else None,
+               build_cpu_s=round(st1["ns_b_cpu_last"] / 1e9, 2) if mode not in ("sync", "post") else None,
                publish_gil_us=round((st1["ns_b_gil"] - st0["ns_b_gil"]) / 1e3, 1),
                rss_before_mib=round(rss_before / 1024, 1),
                rss_peak_mib=round(max(rss) / 1024, 1), rss_after_mib=round(rss_kb(pid) / 1024, 1),
