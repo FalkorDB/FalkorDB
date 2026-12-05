@@ -1219,6 +1219,8 @@ pub fn query_mut(
     let mut pool_waiting = telemetry::WaitingEntry::register(received_at, &key_name, &query);
     spawn(
         move || {
+            // SPIKE MW: a GRAPH.QUERY closure's thread CPU, start to end.
+            let _mw_cpu = graph::index::falkordb::vector::mw::WriteCpu::start(write);
             let mut slot = Some(slot);
             let mem_capacity = QUERY_MEM_CAPACITY.load(Ordering::Relaxed);
             let enforce_mem = track_mem || mem_capacity > 0;

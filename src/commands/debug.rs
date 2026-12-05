@@ -134,6 +134,18 @@ pub fn graph_debug(
                 .map(|x| ValkeyValue::Integer(i64::try_from(x).unwrap_or(i64::MAX)))
                 .collect(),
         )),
+        // SPIKE MW: one JSON row per merge; `CLEAR` empties the log.
+        "VMWLOG" => {
+            let mut log = graph::index::falkordb::vector::mw::LOG.lock().unwrap();
+            let mut a = args_iter;
+            if a.next().is_some() {
+                log.clear();
+                return Ok(ValkeyValue::SimpleStringStatic("OK"));
+            }
+            Ok(ValkeyValue::Array(
+                log.iter().map(|s| ValkeyValue::BulkString(s.clone())).collect(),
+            ))
+        }
         "VBUG" => {
             let mut a = args_iter;
             if let Some(v) = a.next() {
@@ -162,6 +174,7 @@ pub fn graph_debug(
                     .chain(graph::index::falkordb::vector::w5::snapshot())
                     .chain(graph::index::falkordb::vector::p1::snapshot())
                     .chain(graph::index::falkordb::vector::u1::snapshot())
+                    .chain(graph::index::falkordb::vector::mw::snapshot())
                     .flat_map(|(n, c)| {
                         [
                             ValkeyValue::SimpleStringStatic(n),

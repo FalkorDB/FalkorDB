@@ -401,6 +401,82 @@ pub mod w5 {
     }
 }
 
+/// SPIKE MW: merge every W. `FALKORDB_VECTOR_FREEZE_TOMBS=1`: W freezes at F entries counting
+/// its tombstones (and dead records) too, so a W holding only deletes freezes and is merged.
+/// Counters for the run: the latest state of the index's version (set at each writer apply, rebase
+/// and merge publish), the writers' CPU (`GRAPH.QUERY` closures, thread CPU), and one JSON row per
+/// merge (`GRAPH.DEBUG VMWLOG [CLEAR]`).
+pub mod mw {
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicU64, AtomicU8, Ordering::Relaxed},
+    };
+    pub static TOMBS: AtomicU8 = AtomicU8::new(255);
+    #[must_use]
+    pub fn tombs() -> bool {
+        let m = TOMBS.load(Relaxed);
+        if m != 255 {
+            return m == 1;
+        }
+        let m = u8::from(std::env::var("FALKORDB_VECTOR_FREEZE_TOMBS").is_ok_and(|v| v == "1"));
+        TOMBS.store(m, Relaxed);
+        m == 1
+    }
+    pub const W_LIVE: usize = 0;
+    pub const W_DEAD: usize = 1;
+    pub const FROZEN: usize = 2;
+    pub const FROZEN_RECS: usize = 3;
+    pub const FROZEN_TOMBS: usize = 4;
+    pub const MAIN_LIVE: usize = 5;
+    pub const WRITE_CPU: usize = 6;
+    pub const WRITES: usize = 7;
+    pub const STATE_SETS: usize = 8;
+    const NAMES: [&str; 9] = [
+        "mw_w_live", "mw_w_dead", "mw_frozen", "mw_frozen_recs", "mw_frozen_tombs", "mw_main_live",
+        "mw_ns_write_cpu", "mw_writes", "mw_state_sets",
+    ];
+    pub static C: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
+    pub static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    pub fn set_state(s: &super::VectorSet) {
+        C[W_LIVE].store(s.w.live(), Relaxed);
+        C[W_DEAD].store(s.w.dead_count(), Relaxed);
+        C[FROZEN].store(s.frozen.len() as u64, Relaxed);
+        C[FROZEN_RECS].store(s.frozen.iter().map(|g| g.slots() as u64).sum(), Relaxed);
+        C[FROZEN_TOMBS].store(s.frozen.iter().map(|g| g.dead_count()).sum(), Relaxed);
+        C[MAIN_LIVE].store(s.main.live(), Relaxed);
+        C[STATE_SETS].fetch_add(1, Relaxed);
+    }
+    pub fn add(i: usize, v: u64) { C[i].fetch_add(v, Relaxed); }
+    #[must_use]
+    pub fn snapshot() -> Vec<(&'static str, u64)> {
+        NAMES.iter().zip(&C).map(|(n, c)| (*n, c.load(Relaxed))).collect()
+    }
+    /// This thread's CPU time, ns.
+    #[must_use]
+    pub fn thread_cpu_ns() -> u64 {
+        super::thread_cpu_ns()
+    }
+    /// Adds the thread CPU of its scope to `WRITE_CPU` when dropped, if `on`.
+    pub struct WriteCpu {
+        on: bool,
+        c0: u64,
+    }
+    impl WriteCpu {
+        #[must_use]
+        pub fn start(on: bool) -> Self {
+            Self { on, c0: if on { thread_cpu_ns() } else { 0 } }
+        }
+    }
+    impl Drop for WriteCpu {
+        fn drop(&mut self) {
+            if self.on {
+                add(WRITE_CPU, thread_cpu_ns().saturating_sub(self.c0));
+                add(WRITES, 1);
+            }
+        }
+    }
+}
+
 /// SPIKE P1: early prefetch in the greedy search (`search_into`, so reads, W inserts and merge
 /// inserts alike). Off by default; nothing the search decides changes, only when loads start.
 ///
@@ -2583,10 +2659,13 @@ impl VectorSet {
         Arc::make_mut(&mut self.w).insert_adds(store, adds);
         w1::since(w1::APPLY, t1);
         let mut froze = false;
-        if self.f > 0 && self.w.live() >= self.f as u64 {
+        // SPIKE MW: with FREEZE_TOMBS, tombstones and dead records count as entries too.
+        let entries = self.w.live() + if mw::tombs() { self.w.dead_count() } else { 0 };
+        if self.f > 0 && entries >= self.f as u64 {
             self.freeze_w();
             froze = true;
         }
+        mw::set_state(self);
         if d4::on() {
             self.d4_check(store, &format!("{ev},froze={froze})"));
         }
@@ -2835,6 +2914,7 @@ impl VectorSet {
             c1::add(c1::REBASES, 1);
         }
         self.building = published.building;
+        mw::set_state(self);
         true
     }
 
@@ -2927,6 +3007,9 @@ pub struct MergeStats {
     pub walk_visited: u64,
     pub cpu_walk: u64,
     pub dist_total: u64,
+    /// SPIKE MW: the walk's wall time, and the block comparison at the end.
+    pub ns_walk: u64,
+    pub ns_blocks: u64,
 }
 
 /// SPIKE T1 arms B and D for one live `p` with a dead out-neighbour: (new list, the candidate ids
@@ -3615,17 +3698,21 @@ pub fn merge(
     if d4::on() {
         d4::mstep(&m2, store, input.d4_id, "rescue");
     }
+    let t_walk = Instant::now();
     if walk_on() && bug != 3 && m2.entry != EMPTY {
         walk(&mut m2, store, l_build, &mut st);
         if d4::on() {
             d4::mstep(&m2, store, input.d4_id, "walk");
         }
     }
+    st.ns_walk = t_walk.elapsed().as_nanos() as u64;
 
+    let t_blocks = Instant::now();
     let before: std::collections::HashSet<*const Block> = main.recs.block_ptrs().into_iter().collect();
     let after = m2.recs.block_ptrs();
     st.blocks_total = after.len() as u64;
     st.blocks_copied = after.iter().filter(|p| !before.contains(p)).count() as u64;
+    st.ns_blocks = t_blocks.elapsed().as_nanos() as u64;
     st.ns_total = t_all.elapsed().as_nanos() as u64;
     // CPU: this thread's, plus the workers' in the parallel phases (this thread waits there).
     st.cpu_total = thread_cpu_ns() - c_all + workers_cpu;
@@ -4511,6 +4598,36 @@ mod tests {
         u1::MODE.store(255, std::sync::atomic::Ordering::Relaxed);
         println!("U1 counters: {:?}", u1::snapshot());
         assert!(bad.is_empty(), "{bad:?}");
+    }
+
+    /// SPIKE MW: with FREEZE_TOMBS a W holding only tombstones freezes at F of them, and the
+    /// merge input takes every frozen graph; without it, it never freezes.
+    #[test]
+    fn delete_only_w_freezes_with_freeze_tombs() {
+        let d = 16;
+        let mut store = AttributeStore::new();
+        put(&mut store, 0..400, d);
+        for on in [0u8, 1] {
+            mw::TOMBS.store(on, std::sync::atomic::Ordering::Relaxed);
+            let mut s = VectorSet::with(VectorParams::new(d, 8, 64, 10), 0, 100, true);
+            s.build(&store, &(0..400).collect::<Vec<_>>());
+            assert_eq!(s.frozen.len(), 4);
+            for i in 0..250 {
+                s.apply(&mut vec![(i, false)], &store);
+            }
+            let tombs: u64 = s.frozen.iter().map(|g| g.dead_count()).sum::<u64>() + s.w.dead_count();
+            assert_eq!(tombs, 250);
+            if on == 1 {
+                assert_eq!(s.frozen.len(), 6, "two delete-only graphs of 100");
+                assert_eq!(s.frozen[5].slots(), 0);
+                assert_eq!(s.w.dead_count(), 50);
+                assert_eq!(s.merge_input().unwrap().consumed.len(), 6);
+            } else {
+                assert_eq!(s.frozen.len(), 4);
+                assert_eq!(s.w.dead_count(), 250);
+            }
+        }
+        mw::TOMBS.store(255, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// SPIKE W3b: delete then reissue of the same id while its old record is in a frozen graph,

@@ -598,7 +598,14 @@ fn run_vector_merge(
     w4::add(w4::STARTED, 1);
     let t_start = w4::unix_ns();
     let bug = w4::bug();
-    let (main2, stats) = vector::merge(&input, read.node_attrs(), w4::threads(), bug);
+    // SPIKE MW: what this merge takes.
+    let taken_recs: u64 = input.consumed.iter().map(|g| g.slots() as u64).sum();
+    let taken_live: u64 = input.consumed.iter().map(|g| g.live()).sum();
+    let taken_tombs: u64 = input.consumed.iter().map(|g| g.dead_count()).sum();
+    let (main_live, main_recs) = (input.main.live(), input.main.slots());
+    let threads = w4::threads();
+    let (main2, stats) = vector::merge(&input, read.node_attrs(), threads, bug);
+    let t_merged = w4::unix_ns();
     stats.record();
     let delay = w4::delay_ms();
     if delay > 0 {
@@ -609,6 +616,9 @@ fn run_vector_merge(
     let mut main2 = Some(Arc::new(main2));
     let mut outcome = None;
     let mut _replaced = None;
+    let mut t_locked = 0u64;
+    let mut ns_hold = 0u64;
+    let mut waiting_after = u64::MAX;
     builder.host.publish(&mut || {
         if builder.stopped() {
             return;
@@ -616,14 +626,44 @@ fn run_vector_merge(
         let Some(m) = main2.take() else {
             return;
         };
+        t_locked = w4::unix_ns();
         let t = std::time::Instant::now();
         let (r, replaced) = mvcc.commit_vector_merge(key, &input, m, bug);
         let ns = t.elapsed().as_nanos() as u64;
         w4::add(w4::NS_GIL, ns);
         w4::max(w4::NS_GIL_MAX, ns);
+        ns_hold = ns;
+        let now = mvcc.read();
+        if let Some(s) = now.falkordb_index.vector_set(key) {
+            waiting_after = s.frozen.len() as u64;
+            vector::mw::set_state(s);
+        }
         _replaced = Some(replaced);
         outcome = Some(r);
     });
+    let t_end = w4::unix_ns();
+    vector::mw::LOG.lock().unwrap().push(format!(
+        concat!(
+            "{{\"t_start\":{},\"t_merged\":{},\"t_locked\":{},\"t_end\":{},\"published\":{},",
+            "\"threads\":{},\"main_live\":{},\"main_recs\":{},\"taken_graphs\":{},",
+            "\"read_frozen\":{},\"taken_recs\":{},\"taken_live\":{},\"taken_tombs\":{},",
+            "\"waiting_after\":{},\"deleted\":{},\"inserted\":{},\"repruned\":{},\"rounds\":{},",
+            "\"ns_delete\":{},\"ns_search\":{},\"ns_apply\":{},\"ns_back\":{},\"ns_entry\":{},",
+            "\"ns_walk\":{},\"ns_blocks\":{},\"ns_total\":{},\"ns_pub_hold\":{},",
+            "\"cpu_total\":{},\"cpu_walk\":{},\"dist_total\":{},\"walk_visited\":{},",
+            "\"walk_rescued\":{},\"stranded\":{},\"lost\":{},\"blocks_copied\":{},\"blocks_total\":{}}}"
+        ),
+        t_start, t_merged, t_locked, t_end, u8::from(matches!(outcome, Some(Ok(Some(true))))),
+        threads, main_live, main_recs, input.consumed.len(),
+        input.read_frozen.len(), taken_recs, taken_live, taken_tombs,
+        if waiting_after == u64::MAX { -1 } else { waiting_after as i64 },
+        stats.deleted, stats.inserted, stats.repruned, stats.rounds,
+        stats.ns_delete, stats.ns_search, stats.ns_apply, stats.ns_back, stats.ns_entry,
+        stats.ns_walk, stats.ns_blocks, stats.ns_total, ns_hold,
+        stats.cpu_total, stats.cpu_walk, stats.dist_total, stats.walk_visited,
+        stats.walk_room + stats.walk_evict, stats.stranded, stats.lost, stats.blocks_copied,
+        stats.blocks_total,
+    ));
     match outcome {
         Some(Ok(Some(true))) => w4::add(w4::PUBLISHED, 1),
         Some(Ok(Some(false))) => w4::add(w4::DISCARDED, 1),
