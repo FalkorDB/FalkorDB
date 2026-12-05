@@ -1,0 +1,8 @@
+
+running 1 test
+{"what":"build","n":200000,"build_s":31.6,"mean_deg":37.48,"p1_deg":11,"no_in":0,"unreachable":0}
+{"what":"bar0_curve","live":200000,"curve":[[10,0.8750,574],[12,0.8962,627],[14,0.9160,680],[16,0.9306,733],[20,0.9478,837],[30,0.9751,1083],[50,0.9911,1540],[60,0.9944,1754],[80,0.9974,2155],[100,0.9985,2530],[120,0.9991,2881],[150,0.9994,3382]]}
+test index::falkordb::vector::tests::delete_step_arms ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 939 filtered out; finished in 35.07s
+
