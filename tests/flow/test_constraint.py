@@ -1245,6 +1245,54 @@ class testConstraintReplication():
         replica_result = replica.ro_query(q).result_set
         self.env.assertEqual(replica_result, result)
 
+    def test_03_dropped_while_validating_is_not_reannounced(self):
+        # a constraint dropped while its background validation is still
+        # running must not come back on the replica: validation used to mark
+        # the dropped constraint ACTIVE and re-announce it (#4150)
+        # own graph, so constraints left by earlier tests don't interfere
+        graph_id = 'dropped_while_validating'
+        self.source.delete(graph_id)
+        g = self.db.select_graph(graph_id)
+        replica = Graph(self.replica, graph_id)
+
+        # sanitizer builds are an order of magnitude slower, a smaller graph
+        # still keeps validation running when the DROP lands
+        n_nodes = 100000 if SANITIZER else 1000000
+        n_edges = 50000  if SANITIZER else 500000
+        g.query(f"UNWIND range(0, {n_nodes}) AS x CREATE (:Dropped {{k: x}})")
+        g.query(f"UNWIND range(0, {n_edges}) AS x CREATE ()-[:Dropped {{k: x}}]->()")
+        self.source.execute_command("WAIT", 1, 0)
+
+        cases = (
+            (create_mandatory_node_constraint, drop_mandatory_node_constraint),
+            (create_unique_node_constraint,    drop_unique_node_constraint),
+            (create_mandatory_edge_constraint, drop_mandatory_edge_constraint),
+            (create_unique_edge_constraint,    drop_unique_edge_constraint))
+
+        marker = 0
+        for create, drop in cases:
+            create(g, 'Dropped', 'k')
+            c = list_constraints(g)
+            self.env.assertEqual(len(c), 1)
+            self.env.assertEqual(c[0].status, "UNDER CONSTRUCTION")
+
+            drop(g, 'Dropped', 'k')
+            self.env.assertEqual(len(list_constraints(g)), 0)
+
+            # the indexer is a single worker draining a FIFO queue, the aborted
+            # validation is queued ahead of anything created from now on, and
+            # the dropped constraint used to be announced again when it ran.
+            # an index on a fresh label is populated by that same worker, so
+            # once it is operational the aborted validation, and any
+            # re-announce, are done
+            create_node_range_index(g, f'Marker{marker}', 'v', sync=True)
+            marker += 1
+            self.source.execute_command("WAIT", 1, 0)
+
+            self.env.assertEqual(len(list_constraints(g)), 0)
+            self.env.assertEqual(len(list_constraints(replica)), 0)
+
+
 class testConstraintAOF():
     def __init__(self):
         self.env, self.db = Env(useAof=True)

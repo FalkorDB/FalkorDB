@@ -343,7 +343,12 @@ static void _indexer_enforce_constraint
 		RedisModuleCtx *rm_ctx = RedisModule_GetThreadSafeContext(NULL);
 		GIL_Lock(rm_ctx);
 
-		Constraint_Replicate(rm_ctx, c, (const struct GraphContext*)gc);
+		// the constraint might have been dropped after its enforcement
+		// finished, the drop (under the GIL) raises pending changes to 2
+		// in which case re-announcing would resurrect it on replicas and AOF
+		if(Constraint_PendingChanges(c) == 1) {
+			Constraint_Replicate(rm_ctx, c, (const struct GraphContext*)gc);
+		}
 
 		// unlock and free
 		GIL_Unlock(rm_ctx);
