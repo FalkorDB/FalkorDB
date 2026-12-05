@@ -1,0 +1,2 @@
+W4 merges: {'m_started': 2, 'm_published': 2, 'm_discarded': 0, 'm_gone': 0, 'rebases': 2, 'm_undone': 0, 'freezes': 6}
+7 passed in 16.52s

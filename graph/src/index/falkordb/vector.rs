@@ -3263,16 +3263,29 @@ mod tests {
             }
             let lv: Vec<u64> = wl.live.iter().copied().collect();
             let input = wl.s.merge_input().unwrap();
+            let evals = || w1::C[w1::Q_DIST].load(std::sync::atomic::Ordering::Relaxed);
+            let e0 = evals();
             let r_before = recall10(&wl.s, &wl.store, &lv, &qs, 10);
+            let ev_before = (evals() - e0) / qs.len() as u64;
             let r_before40 = recall10(&wl.s, &wl.store, &lv, &qs, 40);
+            // The bar: one graph built over the same live set by sequential insert.
+            let mut one = VectorSet::with(VectorParams::new(128, 32, 200, 10), 0, 0, true);
+            one.build_main = true;
+            one.build(&wl.store, &lv);
+            let e0 = evals();
+            let r_one = recall10(&one, &wl.store, &lv, &qs, 10);
+            let ev_one = (evals() - e0) / qs.len() as u64;
+            let r_one40 = recall10(&one, &wl.store, &lv, &qs, 40);
             for threads in [1usize, 4] {
                 let (main2, st) = merge(&input, &wl.store, threads, 0);
                 let unr = unreachable(&main2).len();
                 let merged = wl.s.install_merge(&input, Arc::new(main2), 0).unwrap();
+                let e0 = evals();
                 let r_after = recall10(&merged, &wl.store, &lv, &qs, 10);
+                let ev_after = (evals() - e0) / qs.len() as u64;
                 let r_after40 = recall10(&merged, &wl.store, &lv, &qs, 40);
                 println!(
-                    "{{\"tomb_pct\":{tomb},\"threads\":{threads},\"main\":{main_n},\"frozen\":[{},{}],\"live\":{},\"wall_ms\":{:.1},\"cpu_ms\":{:.1},\"delete_ms\":{:.1},\"delete_cpu_ms\":{:.1},\"search_ms\":{:.1},\"search_cpu_ms\":{:.1},\"back_ms\":{:.1},\"apply_ms\":{:.1},\"entry_ms\":{:.1},\"deleted\":{},\"inserted\":{},\"repruned\":{},\"no_room\":{},\"stranded\":{},\"rescued\":{},\"lost\":{},\"rounds\":{},\"blocks_copied\":{},\"blocks_total\":{},\"unreachable\":{unr},\"recall10_ef10\":[{r_before:.4},{r_after:.4}],\"recall10_ef40\":[{r_before40:.4},{r_after40:.4}]}}",
+                    "{{\"tomb_pct\":{tomb},\"threads\":{threads},\"main\":{main_n},\"frozen\":[{},{}],\"live\":{},\"wall_ms\":{:.1},\"cpu_ms\":{:.1},\"delete_ms\":{:.1},\"delete_cpu_ms\":{:.1},\"search_ms\":{:.1},\"search_cpu_ms\":{:.1},\"back_ms\":{:.1},\"apply_ms\":{:.1},\"entry_ms\":{:.1},\"deleted\":{},\"inserted\":{},\"repruned\":{},\"no_room\":{},\"stranded\":{},\"rescued\":{},\"lost\":{},\"rounds\":{},\"blocks_copied\":{},\"blocks_total\":{},\"unreachable\":{unr},\"recall10_ef10_before_after_rebuilt\":[{r_before:.4},{r_after:.4},{r_one:.4}],\"recall10_ef40_before_after_rebuilt\":[{r_before40:.4},{r_after40:.4},{r_one40:.4}],\"dist_evals_per_q_ef10_before_after_rebuilt\":[{ev_before},{ev_after},{ev_one}]}}",
                     input.consumed[0].live(), input.consumed[1].live(), lv.len(),
                     st.ns_total as f64 / 1e6, st.cpu_total as f64 / 1e6,
                     st.ns_delete as f64 / 1e6, st.cpu_delete as f64 / 1e6,

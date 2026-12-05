@@ -73,6 +73,11 @@ def start_server(port, native):
 def native():
     proc, conn = start_server(6412, True)
     yield conn
+    # SPIKE W4: what the merges did over the module's tests (printed with -s).
+    flat = conn.execute_command("GRAPH.DEBUG", "VSTATS")
+    vs = dict(zip(flat[::2], flat[1::2]))
+    print("\nW4 merges:", {k: vs[k] for k in ("m_started", "m_published", "m_discarded", "m_gone",
+                                              "rebases", "m_undone", "freezes")})
     conn.shutdown(nosave=True)
     proc.wait()
 
