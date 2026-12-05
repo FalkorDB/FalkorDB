@@ -290,7 +290,8 @@ def run_mode(port, pid, mode, state, base, Q):
         row[name + "_errors"] = sum(1 for x in xs if x[2] is not None)
     # KNN: before the publish every answer is the error; any answer with rows has 10.
     # Only KNNs sent after CREATE returned: before it there is no index (0 rows).
-    knn = [x for x in win("knn") if x[0] >= t + t_ret]
+    # Not cut at the publish: the first answer comes after it (probes run 1.5 s past it).
+    knn = [x for x in probes.data["knn"] if x[0] >= t + t_ret]
     errs = [x for x in knn if x[2] and x[2][0] == "err"]
     oks = [x for x in knn if x[2] and x[2][0] == "rows"]
     row["knn"] = dict(n=len(knn), under_construction=sum("under construction" in x[2][1] for x in errs),
