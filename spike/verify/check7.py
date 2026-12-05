@@ -21,4 +21,5 @@ try:
     load(c, g, [base[0]] * 300, list(range(3000, 3300)), batch=100)
     full("+300 copies of ONE vector")
 finally:
+    guard_stats(c)
     c.shutdown(nosave=True); proc.wait()

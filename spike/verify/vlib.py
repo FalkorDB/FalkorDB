@@ -70,3 +70,13 @@ def brute(conn, g, qv, k=10, label="V"):
     res = q(conn, g, f"MATCH (n:{label}) WITH n, vec.euclideanDistance(n.e, vecf32({vec(qv)})) AS d "
                       f"RETURN n.i, d ORDER BY d LIMIT {k}", ro=True)
     return [(r[0], float(r[1])) for r in res[1]]
+
+
+def guard_stats(c):
+    """SPIKE D2: the writer guard's counters by path."""
+    try:
+        flat = c.execute_command("GRAPH.DEBUG", "VSTATS")
+        st = dict(zip(flat[::2], flat[1::2]))
+        print("GUARD", {k: st.get(k) for k in ("g_room", "g_nearest", "g_evict", "g_failed")}, flush=True)
+    except Exception as e:
+        print("GUARD error", e)

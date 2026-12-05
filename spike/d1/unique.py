@@ -25,4 +25,5 @@ try:
         flat = c.execute_command("GRAPH.DEBUG", "VSTATS"); st = dict(zip(flat[::2], flat[1::2]))
         print(json.dumps(dict(ef=ef, recall=hit / (NQ * 10), evals=st["q_dist_evals"] / max(1, st["q_count"]))), flush=True)
 finally:
+    guard_stats(c)
     c.shutdown(nosave=True); proc.wait()

@@ -67,4 +67,5 @@ try:
     print("  sample violations:", bad[:5]); print("  sample errors:", errs[:3])
     print("final snapshot:", snap(c), stats(c).get("concurrent_publish_refused"), stats(c).get("stale_rerun"))
 finally:
+    guard_stats(c)
     c.shutdown(nosave=True); proc.wait()

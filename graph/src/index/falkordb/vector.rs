@@ -111,15 +111,21 @@ pub mod w1 {
 /// SPIKE W4: merge counters and settings. Read with `GRAPH.DEBUG VSTATS` (appended to W1's).
 pub mod w4 {
     use std::sync::atomic::{AtomicU64, AtomicU8, Ordering::Relaxed};
-    pub const NAMES: [&str; 31] = [
+    pub const NAMES: [&str; 35] = [
         "m_started", "m_published", "m_discarded", "m_gone", "rebases", "ns_rebase",
         "ns_m_publish_gil", "m_no_room", "m_stranded", "m_rescued", "m_lost", "ns_m_delete",
         "ns_m_search", "ns_m_back", "ns_m_apply", "ns_m_entry", "ns_m_total", "m_deleted",
         "m_inserted", "m_repruned", "m_blocks_copied", "m_undone", "m_rebase_anomaly",
         "ns_m_delay", "ns_pub_rebase", "pub_rebase_n", "ns_pub_rebase_max", "ns_pub_plain",
         "pub_plain_n", "ns_pub_plain_max", "ns_m_publish_gil_max",
+        // SPIKE D2: the writer guard, by path
+        "g_room", "g_nearest", "g_evict", "g_failed",
     ];
-    pub static C: [AtomicU64; 31] = [const { AtomicU64::new(0) }; 31];
+    pub static C: [AtomicU64; 35] = [const { AtomicU64::new(0) }; 35];
+    pub const G_ROOM: usize = 31;
+    pub const G_NEAREST: usize = 32;
+    pub const G_EVICT: usize = 33;
+    pub const G_FAILED: usize = 34;
     /// A concurrent writer's publish (GIL hold) that rebased over a merge, and one that did not.
     pub const PUB_REB_NS: usize = 24;
     pub const PUB_REB_N: usize = 25;
@@ -254,6 +260,23 @@ pub fn dup_cap() -> usize {
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
     DUP_CAP.store(m, Relaxed);
+    m
+}
+
+/// SPIKE D2 switch (env `FALKORDB_VECTOR_GUARD`, default 1 = today): 2 = the writer's guard always
+/// finds a place for a node a prune left with no incoming link (nearest candidate with room, else
+/// evict a link whose target keeps another incoming link).
+pub static GUARD_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(255);
+
+#[must_use]
+pub fn guard_mode() -> u8 {
+    use std::sync::atomic::Ordering::Relaxed;
+    let m = GUARD_MODE.load(Relaxed);
+    if m != 255 {
+        return m;
+    }
+    let m = std::env::var("FALKORDB_VECTOR_GUARD").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+    GUARD_MODE.store(m, Relaxed);
     m
 }
 
@@ -1256,6 +1279,49 @@ impl VectorIndex {
                     let mut v = now.to_vec();
                     v.push(x);
                     self.set_list(m, &v);
+                    w4::add(w4::G_ROOM, 1);
+                    continue;
+                }
+                if guard_mode() < 2 {
+                    w4::add(w4::G_FAILED, 1);
+                    continue;
+                }
+                // SPIKE D2: nearest candidate (from the prune's pool) with room links x.
+                let mut placed = false;
+                if let Some(xv) = self.vec_of(store, x) {
+                    let mut best: Option<(f32, u32)> = None;
+                    for &(_, c) in pool.iter() {
+                        if c == x || self.is_dead(c) || self.links(c).len() >= self.params.width {
+                            continue;
+                        }
+                        let Some(cv) = self.vec_of(store, c) else {
+                            continue;
+                        };
+                        let d = sqeuclid(xv, cv);
+                        if best.is_none_or(|b| d < b.0) {
+                            best = Some((d, c));
+                        }
+                    }
+                    if let Some((_, c)) = best {
+                        let mut v = self.links(c).to_vec();
+                        v.push(x);
+                        self.set_list(c, &v);
+                        w4::add(w4::G_NEAREST, 1);
+                        placed = true;
+                    }
+                }
+                if placed {
+                    continue;
+                }
+                // Evict from m's list a link whose target keeps another incoming link.
+                let cur_now = self.links(m).to_vec();
+                if let Some(pos) = cur_now.iter().rposition(|&y| self.indeg.get(y as usize) > 1) {
+                    let mut v = cur_now;
+                    v[pos] = x;
+                    self.set_list(m, &v);
+                    w4::add(w4::G_EVICT, 1);
+                } else {
+                    w4::add(w4::G_FAILED, 1);
                 }
             }
         }
@@ -2679,6 +2745,10 @@ mod tests {
                     let missing = live.difference(&set).count();
                     let extra = set.difference(&live).count();
                     println!("f={f} tomb={tomb} ghost={ghost} step {step}: live {} missing {missing} extra {extra} graphs {}", live.len(), s.graphs());
+                    if s.graphs() == 1 {
+                        let (a, b) = unreachable_split(&s.w);
+                        println!("D2 unreachable from entry: no incoming {a}, some incoming {b}; {}", guard_counters());
+                    }
                     assert_eq!(extra, 0);
                     // Ghosts off is the comparison: printed, not asserted (it loses nodes at F 100).
                     if dup == u64::MAX && missing > 0 && ghost == 1 {
@@ -2940,6 +3010,31 @@ mod tests {
             }
         }
         g.recs.ids().filter(|x| !seen.contains(x)).collect()
+    }
+
+    /// SPIKE D2: live nodes unreachable from the entry, split into those no record links to
+    /// and those some record links to (a closed group).
+    fn unreachable_split(g: &VectorIndex) -> (usize, usize) {
+        let lost: Vec<u32> = unreachable(g).into_iter().filter(|&x| !g.is_dead(x)).collect();
+        let mut linked = std::collections::HashSet::new();
+        for y in g.recs.ids() {
+            for &z in g.links(y) {
+                linked.insert(z);
+            }
+        }
+        let none = lost.iter().filter(|x| !linked.contains(x)).count();
+        (none, lost.len() - none)
+    }
+
+    fn guard_counters() -> String {
+        use std::sync::atomic::Ordering::Relaxed;
+        format!(
+            "guard room {} nearest {} evict {} failed {}",
+            w4::C[w4::G_ROOM].load(Relaxed),
+            w4::C[w4::G_NEAREST].load(Relaxed),
+            w4::C[w4::G_EVICT].load(Relaxed),
+            w4::C[w4::G_FAILED].load(Relaxed)
+        )
     }
 
     /// KNN(k = all) of `s` equals `live`, with no node returned by two graphs.
@@ -3383,7 +3478,8 @@ mod tests {
         let g: &VectorIndex = &s.w;
         let lost = unreachable(g);
         let live = g.recs.ids().filter(|&x| !g.is_dead(x)).count();
-        println!("D1 live {live} unreachable {}", lost.len());
+        let (no_in, closed) = unreachable_split(g);
+        println!("D1 live {live} unreachable {} (no incoming link {no_in}, some incoming {closed}); {}", lost.len(), guard_counters());
         let lostset: std::collections::HashSet<u32> = lost.iter().copied().collect();
         for &x in &lost {
             let v = g.vec_of(&store, x).unwrap();
