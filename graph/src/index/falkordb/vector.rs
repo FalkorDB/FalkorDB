@@ -231,6 +231,63 @@ pub mod w4 {
     pub fn delay_ms() -> u64 { env_u64("FALKORDB_VECTOR_MERGE_DELAY_MS", 0) }
 }
 
+/// SPIKE C1: CREATE VECTOR INDEX on #4133's path. CREATE publishes the index with an empty main,
+/// `building`; a job on the builder pool builds main from a published version's nodes and
+/// publishes it as a merge does (identity check, the writer rebases). Switches and counters.
+pub mod c1 {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    fn env_u64(name: &str, default: u64) -> u64 {
+        std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
+    }
+    /// 1 = the old path: CREATE builds main inside its own write, under the write lock and the
+    /// GIL (env `FALKORDB_VECTOR_SYNC_BUILD`, `GRAPH.DEBUG VBUILD SYNC n`). `u64::MAX` = unset.
+    pub static SYNC_SET: AtomicU64 = AtomicU64::new(u64::MAX);
+    /// 1 = the build uses the merge's batched rounds even on 1 thread (`GRAPH.DEBUG VBUILD BATCHED
+    /// n`). Otherwise 1 thread inserts one node at a time, as the synchronous build does.
+    pub static BATCHED_SET: AtomicU64 = AtomicU64::new(u64::MAX);
+    /// Milliseconds the build sleeps before it publishes (`GRAPH.DEBUG VBUILD DELAY n`), so a test
+    /// can write while it runs.
+    pub static DELAY_SET: AtomicU64 = AtomicU64::new(0);
+    #[must_use]
+    pub fn sync() -> bool {
+        let v = SYNC_SET.load(Relaxed);
+        (if v == u64::MAX { env_u64("FALKORDB_VECTOR_SYNC_BUILD", 0) } else { v }) == 1
+    }
+    #[must_use]
+    pub fn batched() -> bool {
+        let v = BATCHED_SET.load(Relaxed);
+        (if v == u64::MAX { env_u64("FALKORDB_VECTOR_BUILD_BATCHED", 0) } else { v }) == 1
+    }
+    pub const STARTED: usize = 0;
+    pub const PUBLISHED: usize = 1;
+    pub const DISCARDED: usize = 2;
+    pub const GONE: usize = 3;
+    pub const NODES: usize = 4;
+    pub const NS_BUILD: usize = 5;
+    pub const NS_LAST: usize = 6;
+    pub const THREADS_LAST: usize = 7;
+    pub const NS_GIL: usize = 8;
+    pub const REBASES: usize = 9;
+    pub const UNDER_CONSTRUCTION: usize = 10;
+    pub const DEFERRED_DDL: usize = 11;
+    pub const SYNC_BUILDS: usize = 12;
+    pub const NS_SYNC: usize = 13;
+    pub const CPU_LAST: usize = 14;
+    const NAMES: [&str; 15] = [
+        "b_started", "b_published", "b_discarded", "b_gone", "b_nodes", "ns_b_build", "ns_b_last",
+        "b_threads_last", "ns_b_gil", "b_rebases", "b_under_construction", "b_deferred_ddl",
+        "b_sync_builds", "ns_b_sync", "ns_b_cpu_last",
+    ];
+    pub static C: [AtomicU64; 15] = [const { AtomicU64::new(0) }; 15];
+    pub fn add(i: usize, v: u64) { C[i].fetch_add(v, Relaxed); }
+    pub fn set(i: usize, v: u64) { C[i].store(v, Relaxed); }
+    #[must_use]
+    pub fn snapshot() -> Vec<(&'static str, u64)> {
+        NAMES.iter().zip(&C).map(|(n, c)| (*n, c.load(Relaxed))).collect()
+    }
+}
+
 const EMPTY: u32 = u32::MAX;
 
 /// SPIKE B1 switch: 0 = one vector at a time (today), 1 = batched insert with the batch's own
@@ -1934,6 +1991,9 @@ pub struct VectorSet {
     merging: Arc<std::sync::atomic::AtomicBool>,
     /// SPIKE W4: whether `build` builds main (merges on) or W2's frozen chunks.
     build_main: bool,
+    /// SPIKE C1: main is still being built on the builder pool: KNN answers "under construction",
+    /// and no merge starts. Cleared only by the build's publish (or a writer's rebase onto it).
+    pub building: bool,
 }
 
 impl VectorSet {
@@ -1972,6 +2032,7 @@ impl VectorSet {
             merges: 0,
             merging: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             build_main: false,
+            building: false,
         }
     }
 
@@ -2184,7 +2245,7 @@ impl VectorSet {
     /// list holds K graphs, or its tombstones pass the per-mille of main's live nodes.
     #[must_use]
     pub fn wants_merge(&self) -> bool {
-        if !self.tomb || !w4::on() || self.frozen.is_empty() {
+        if !self.tomb || !w4::on() || self.frozen.is_empty() || self.building {
             return false;
         }
         if self.frozen.len() >= w4::k() {
@@ -2266,7 +2327,8 @@ impl VectorSet {
         &self,
         published: &Self,
     ) -> bool {
-        Arc::ptr_eq(&self.merging, &published.merging) && published.merged != self.merged
+        Arc::ptr_eq(&self.merging, &published.merging)
+            && (published.merged != self.merged || (self.building && !published.building))
     }
 
     /// SPIKE W4: whether this fork's version would undo a merge `published` has.
@@ -2275,7 +2337,8 @@ impl VectorSet {
         &self,
         published: &Self,
     ) -> bool {
-        Arc::ptr_eq(&self.merging, &published.merging) && self.merged < published.merged
+        Arc::ptr_eq(&self.merging, &published.merging)
+            && (self.merged < published.merged || (self.building && !published.building))
     }
 
     /// SPIKE W4, the writer's rebase: a fork made before a merge published takes the published
@@ -2314,7 +2377,36 @@ impl VectorSet {
         self.main = Arc::clone(&published.main);
         self.merged = published.merged;
         self.merges = published.merges;
+        // SPIKE C1: a build published since the fork: take its main.
+        if self.building && !published.building {
+            c1::add(c1::REBASES, 1);
+        }
+        self.building = published.building;
         true
+    }
+
+    /// SPIKE C1: this published version with the built `main2` installed, if the build still
+    /// fits: the index is still building and its main is the (empty) one the build read, by
+    /// identity. The frozen graphs and W, written since the build read, are kept. `None`: discard.
+    #[must_use]
+    pub fn install_build(
+        &self,
+        read_main: &Arc<VectorIndex>,
+        main2: Arc<VectorIndex>,
+    ) -> Option<Self> {
+        if !self.building || !Arc::ptr_eq(&self.main, read_main) {
+            return None;
+        }
+        let mut s = self.clone();
+        s.main = main2;
+        s.building = false;
+        Some(s)
+    }
+
+    /// SPIKE C1: the parameters and attribute, for the build job.
+    #[must_use]
+    pub fn params_attr(&self) -> (VectorParams, u16) {
+        (self.params.clone(), self.attr)
     }
 
     /// SPIKE W4: (merged, merges, frozen graphs, main live, main records), for checks.
@@ -3085,6 +3177,152 @@ pub fn merge(
     st.cpu_total = thread_cpu_ns() - c_all + workers_cpu;
     st.dist_total = mdist() - d_all;
     (m2, st)
+}
+
+/// SPIKE C1: build a main graph from `nodes` (those with a vector of the index's dimension in
+/// `store`, a published version's node attributes). On 1 thread, unless `batched`, one node at a
+/// time, as the synchronous build does ([`VectorIndex::build`]), so the graph is the same. Otherwise
+/// the merge's insert: rounds no larger than the graph so far, searches and prunes split across
+/// `threads`, then lists set serially with one prune per reverse-link target; then the medoid as
+/// entry, a link to any node left with none, and the reachability walk when it is on. Returns the
+/// graph and the CPU time of the parallel phases' workers (0 when inline).
+pub fn build_main(
+    params: VectorParams,
+    attr: u16,
+    store: &AttributeStore,
+    nodes: &[u64],
+    threads: usize,
+    batched: bool,
+) -> (VectorIndex, u64) {
+    let mut m2 = VectorIndex::new(params, attr);
+    if threads <= 1 && !batched {
+        m2.build(store, nodes.iter().copied());
+        return (m2, 0);
+    }
+    let mut new_nodes: Vec<u32> = nodes
+        .iter()
+        .map(|&n| n as u32)
+        .filter(|&x| m2.vec_of(store, x).is_some())
+        .collect();
+    // In a random order (fixed seed), as ParlayANN builds: consecutive ids are often near each
+    // other (SIFT's come image by image), and one round's nodes cannot see each other.
+    if std::env::var("FALKORDB_VECTOR_BUILD_SHUFFLE").map_or(true, |v| v != "0") {
+        let mut s = 0x9E37_79B9_7F4A_7C15u64;
+        for i in (1..new_nodes.len()).rev() {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            new_nodes.swap(i, (s % (i as u64 + 1)) as usize);
+        }
+    }
+    if let Some(&x) = new_nodes.iter().max() {
+        m2.recs.end = m2.recs.end.max(x as usize + 1);
+    }
+    let r = m2.params.r;
+    let l_build = m2.params.l_build;
+    let mut workers_cpu = 0u64;
+    let t0 = std::time::Instant::now();
+    let mut rest: &[u32] = &new_nodes;
+    let mut done = 0usize;
+    let mut next_report = 50_000usize;
+    let permille = std::env::var("FALKORDB_VECTOR_BUILD_FRAC")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(20);
+    let cap = (new_nodes.len() * permille / 1000).max(1);
+    while !rest.is_empty() {
+        if m2.entry == EMPTY {
+            let x = rest[0];
+            m2.set_list(x, &[]);
+            m2.entry = x;
+            rest = &rest[1..];
+            done += 1;
+            continue;
+        }
+        // Rounds double, up to a share of the build (ParlayANN's prefix doubling, max fraction
+        // 0.02): a node searches only the graph built before its round.
+        let take = rest.len().min(m2.recs.count.max(1)).min(cap);
+        let (round, later) = rest.split_at(take);
+        let m2r = &m2;
+        let (outs, cpu_s, inline_s) = par_map(threads, round, |&x| {
+            let q = m2r.vec_of(store, x).expect("build nodes have vectors");
+            let mut pool = vec![];
+            SCRATCH.with(|sc| {
+                m2r.search_into(store, q, l_build, &mut sc.borrow_mut(), Some(&mut pool), &[]);
+            });
+            m2r.robust_prune(store, x, &mut pool, r)
+        });
+        if !inline_s {
+            workers_cpu += cpu_s;
+        }
+        for (&x, out) in round.iter().zip(&outs) {
+            m2.set_list(x, out);
+            m2.note_prune(x, out.len());
+        }
+        let mut rev: Vec<(u32, u32)> = vec![];
+        for (&x, out) in round.iter().zip(&outs) {
+            rev.extend(out.iter().map(|&m| (m, x)));
+        }
+        rev.sort_unstable();
+        let mut i = 0;
+        while i < rev.len() {
+            let m = rev[i].0;
+            let mut e = i;
+            while e < rev.len() && rev[e].0 == m {
+                e += 1;
+            }
+            let srcs: Vec<u32> = rev[i..e].iter().map(|x| x.1).collect();
+            m2.back_edges_grouped(store, m, &srcs);
+            i = e;
+        }
+        done += take;
+        // The entry moves to the medoid each time the graph doubles, as one-at-a-time inserts
+        // move it (`insert`), so the later rounds' searches start from the middle.
+        let before = (done - take) as u64;
+        if done >= 64 && (done as u64).ilog2() != before.max(1).ilog2() {
+            m2.live = m2.recs.count as u64;
+            m2.entry = m2.medoid(store);
+        }
+        if done >= next_report {
+            eprintln!("VBUILD {done} {:.1}s (batched, {threads} threads)", t0.elapsed().as_secs_f64());
+            next_report = done + 50_000;
+        }
+        rest = later;
+    }
+    m2.live = m2.recs.count as u64;
+    if m2.live > 0 {
+        m2.entry = m2.medoid(store);
+    }
+    let stranded: Vec<u32> = m2
+        .recs
+        .ids()
+        .filter(|&x| x != m2.entry && m2.indeg.get(x as usize) == 0)
+        .collect();
+    for x in stranded {
+        let Some(q) = m2.vec_of(store, x) else {
+            continue;
+        };
+        let near = SCRATCH.with(|sc| m2.search_into(store, q, l_build, &mut sc.borrow_mut(), None, &[]));
+        if let Some(y) = near
+            .iter()
+            .map(|c| c.1)
+            .find(|&y| y != x && m2.links(y).len() < m2.params.width)
+        {
+            let mut v = m2.links(y).to_vec();
+            v.push(x);
+            m2.set_list(y, &v);
+        }
+    }
+    if walk_on() && m2.entry != EMPTY {
+        let mut st = MergeStats::default();
+        walk(&mut m2, store, l_build, &mut st);
+        eprintln!(
+            "VBUILD walk unmarked={} room={} evict={} failed={}",
+            st.walk_unmarked, st.walk_room, st.walk_evict, st.walk_failed
+        );
+    }
+    eprintln!("VBUILD done {done} {:.1}s (batched, {threads} threads)", t0.elapsed().as_secs_f64());
+    (m2, workers_cpu)
 }
 
 /// SPIKE D5: mark every node reachable from `g`'s entry over its links, then link each live node

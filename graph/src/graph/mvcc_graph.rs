@@ -298,6 +298,17 @@ impl MvccGraph {
         version: &Graph,
     ) {
         for (key, set) in version.falkordb_index.vector_sets() {
+            // SPIKE C1: an index still building gets its build job (once: the flag a merge
+            // claims is also the build's, and a building index never wants a merge).
+            if set.building {
+                if set.try_begin_merge()
+                    && !online_build::enqueue_vector_build(Arc::downgrade(self), key.clone())
+                {
+                    set.merging_flag()
+                        .store(false, std::sync::atomic::Ordering::SeqCst);
+                }
+                continue;
+            }
             if set.wants_merge() && set.try_begin_merge() {
                 if !online_build::enqueue_vector_merge(Arc::downgrade(self), key.clone()) {
                     set.merging_flag()
@@ -330,6 +341,37 @@ impl MvccGraph {
         if crate::index::falkordb::vector::d4::on() {
             crate::index::falkordb::vector::d4::set_ver(published.version);
             set.d4_check(published.node_attrs(), &format!("publish(m{})", input.d4_id));
+        }
+        let mut graph = published.new_build_version();
+        graph.falkordb_index.set_vector_set(key, set);
+        if let Err(e) = Self::prepare(&published, &mut graph, false) {
+            return (Err(e), published);
+        }
+        let r = self.publish(&published, Arc::new(graph)).map(|_| Some(true));
+        (r, published)
+    }
+
+    /// SPIKE C1: publish a vector index's build: under the host's global lock, like a merge,
+    /// keeping the data version. The published index takes `main2` only if it is still building on
+    /// the main the build read (by identity); otherwise nothing is published. `Ok(None)` when the
+    /// index is gone, `Ok(Some(false))` when the build is discarded. Returns the replaced version
+    /// too, for the caller to free with no lock held.
+    pub(crate) fn commit_vector_build(
+        &self,
+        key: &crate::index::falkordb::falkordb_index::IndexKey,
+        read_main: &Arc<crate::index::falkordb::vector::VectorIndex>,
+        main2: Arc<crate::index::falkordb::vector::VectorIndex>,
+    ) -> (Result<Option<bool>, CommitError>, Arc<Graph>) {
+        let published = self.graph.load_full();
+        let Some(set) = published.falkordb_index.vector_set(key) else {
+            return (Ok(None), published);
+        };
+        let Some(set) = set.install_build(read_main, main2) else {
+            return (Ok(Some(false)), published);
+        };
+        if crate::index::falkordb::vector::d4::on() {
+            crate::index::falkordb::vector::d4::set_ver(published.version);
+            set.d4_check(published.node_attrs(), "publish(build)");
         }
         let mut graph = published.new_build_version();
         graph.falkordb_index.set_vector_set(key, set);

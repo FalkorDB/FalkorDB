@@ -85,6 +85,27 @@ pub fn graph_debug(
                 ValkeyValue::Integer(i64::try_from(w4::tomb_permille()).unwrap_or(i64::MAX)),
             ]))
         }
+        // SPIKE C1: `GRAPH.DEBUG VBUILD [SYNC|BATCHED|DELAY n]`: the old synchronous build, the
+        // batched build on 1 thread, a sleep before the build publishes; returns the three.
+        "VBUILD" => {
+            use graph::index::falkordb::vector::c1;
+            let mut a = args_iter;
+            if let (Some(what), Some(v)) = (a.next(), a.next()) {
+                let n: u64 = v.to_string_lossy().parse().unwrap_or(0);
+                let slot = match what.to_string_lossy().to_uppercase().as_str() {
+                    "SYNC" => &c1::SYNC_SET,
+                    "BATCHED" => &c1::BATCHED_SET,
+                    "DELAY" => &c1::DELAY_SET,
+                    _ => return Err(ValkeyError::Str("VBUILD SYNC|BATCHED|DELAY n")),
+                };
+                slot.store(n, std::sync::atomic::Ordering::Relaxed);
+            }
+            Ok(ValkeyValue::Array(vec![
+                ValkeyValue::Integer(i64::from(c1::sync())),
+                ValkeyValue::Integer(i64::from(c1::batched())),
+                ValkeyValue::Integer(i64::try_from(c1::DELAY_SET.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(0)),
+            ]))
+        }
         "VMERGELOG" => Ok(ValkeyValue::Array(
             graph::index::falkordb::vector::w4::LOG
                 .lock()
@@ -116,6 +137,7 @@ pub fn graph_debug(
                 graph::index::falkordb::vector::w1::snapshot()
                     .into_iter()
                     .chain(graph::index::falkordb::vector::w4::snapshot())
+                    .chain(graph::index::falkordb::vector::c1::snapshot())
                     .flat_map(|(n, c)| {
                         [
                             ValkeyValue::SimpleStringStatic(n),

@@ -3710,9 +3710,25 @@ impl Graph {
         options: Option<&IndexOptions>,
     ) -> Result<(), String> {
         let params = Self::native_vector_params(entity_type, options)?;
+        // SPIKE C1: unless the old synchronous path is switched on, main is built on the builder
+        // pool after this version is published: the index starts empty and building (when the
+        // label has nodes to build from).
+        if !crate::index::falkordb::vector::c1::sync() {
+            let has_nodes = self.get_label_matrix(label).is_some_and(|lm| lm.nvals() > 0);
+            for attr in attrs {
+                let attr_idx =
+                    self.get_node_attribute_id(attr)
+                        .ok_or_else(|| format!("unknown attribute {attr}"))? as u16;
+                let mut index = VectorSet::new(params.clone(), attr_idx);
+                index.building = has_nodes;
+                self.falkordb_index.create_vector_index(label, attr, index);
+            }
+            return Ok(());
+        }
         let nodes: Vec<u64> = self.get_label_matrix(label).map_or_else(Vec::new, |lm| {
             lm.iter(0, u64::MAX).map(|(n, _)| n).collect()
         });
+        let t = std::time::Instant::now();
         for attr in attrs {
             let attr_idx =
                 self.get_node_attribute_id(attr)
@@ -3721,6 +3737,56 @@ impl Graph {
             index.build(&self.node_attrs, &nodes);
             self.falkordb_index.create_vector_index(label, attr, index);
         }
+        {
+            use crate::index::falkordb::vector::c1;
+            c1::add(c1::SYNC_BUILDS, 1);
+            c1::add(c1::NS_SYNC, t.elapsed().as_nanos() as u64);
+        }
+        Ok(())
+    }
+
+    /// SPIKE C1: the part of a native vector CREATE INDEX that stays in this version: refuse what
+    /// `create_index` would refuse, register the attribute names, and create the index of each
+    /// of `attrs` on `label`, empty and building ([`Self::register_native_vector_index`] adds the
+    /// shared part at the publish).
+    pub fn create_native_vector_index_local(
+        &mut self,
+        label: &ArcStr,
+        attrs: &Vec<ArcStr>,
+        options: Option<&IndexOptions>,
+    ) -> Result<(), String> {
+        Self::native_vector_params(EntityType::Node, options)?;
+        for (i, attr) in attrs.iter().enumerate() {
+            if attrs[..i].contains(attr) {
+                return Err(format!("Attribute '{attr}' is duplicated in the same request"));
+            }
+            if self
+                .node_indexer
+                .has_field_for_label(label, attr, &IndexType::Vector)
+                || self.falkordb_index.vector_index(label, attr).is_some()
+            {
+                return Err(format!("Attribute '{attr}' is already indexed"));
+            }
+        }
+        let _ = self.get_label_matrix_mut(label);
+        for attr in attrs {
+            self.add_node_attribute_name(attr);
+        }
+        self.create_native_vector_index(EntityType::Node, label, attrs, options)
+    }
+
+    /// SPIKE C1: the shared part of a native vector CREATE INDEX: the field in the label's index
+    /// map, which every version shares. At the publish, under the GIL, the version found current.
+    pub fn register_native_vector_index(
+        &mut self,
+        label: &ArcStr,
+        attrs: &Vec<ArcStr>,
+        options: Option<IndexOptions>,
+    ) -> Result<(), String> {
+        let len = self.get_label_matrix_mut(label).nvals();
+        self.node_indexer
+            .create_index(&IndexType::Vector, label, attrs, len, options)?;
+        populate_index(IndexKind::Node, label.clone(), self.node_indexer.clone());
         Ok(())
     }
 
@@ -4417,6 +4483,16 @@ impl Graph {
         // squared Euclidean, exact (read from the store), so the result is today's: the L2
         // distance, ascending.
         if let Some(index) = self.falkordb_index.vector_index(label, &attr) {
+            // SPIKE C1: main is still being built on the builder pool.
+            if index.building {
+                crate::index::falkordb::vector::c1::add(
+                    crate::index::falkordb::vector::c1::UNDER_CONSTRUCTION,
+                    1,
+                );
+                return Err(format!(
+                    "The vector index on '{label}' is under construction"
+                ));
+            }
             let out: Vec<(NodeId, f64)> = index
                 .query(&self.node_attrs, &vector, k)
                 .into_iter()
@@ -4563,6 +4639,15 @@ impl Graph {
                 building = Some(
                     building.map_or((1, read), |(columns, least)| (columns + 1, least.min(read))),
                 );
+            }
+            // SPIKE C1: a native vector index whose main is still being built, at 0 read.
+            if entity == EntityType::Node
+                && self
+                    .falkordb_index
+                    .vector_index(&info.label, attr)
+                    .is_some_and(|s| s.building)
+            {
+                building = Some(building.map_or((1, 0), |(columns, _)| (columns + 1, 0)));
             }
         }
         let Some((columns, least)) = building else {

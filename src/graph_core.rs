@@ -49,6 +49,8 @@ use graph::mvcc_stats::{self, Event};
 use graph::{
     effects::payload::take_effects_buffer,
     effects::{EffectsBuffer, ReplicationSink},
+    entity_type::EntityType,
+    index::indexer::IndexType,
     graph::{
         graph::Plan,
         mvcc_graph::{CommitError, MvccGraph},
@@ -914,10 +916,21 @@ fn try_query_write(
     // publishes, unless the graph has a Fulltext or Vector index, which the session checks
     // when the write escalates. Off a thread that holds the GIL: one that does could not let
     // it go to run beside the readers.
+    // SPIKE C1: a native vector CREATE INDEX changes only its own version until it publishes
+    // (its shared part is deferred to the publish, under the GIL), so it may too.
     if !holds_gil()
-        && !plan
-            .iter()
-            .any(|n| matches!(n, IR::CreateIndex { .. } | IR::DropIndex { .. }))
+        && !plan.iter().any(|n| match n {
+            IR::CreateIndex {
+                index_type,
+                entity_type,
+                ..
+            } => !(*index_type == IndexType::Vector
+                && *entity_type == EntityType::Node
+                && graph::index::native_vector_enabled()
+                && !graph::index::falkordb::vector::c1::sync()),
+            IR::DropIndex { .. } => true,
+            _ => false,
+        })
     {
         session.allow_concurrent_write();
     }
@@ -1754,6 +1767,12 @@ fn commit_and_replicate(
                 return Err(CommitError::Stale);
             }
             g.graph.rebase_onto_indexer_batches(&mut fork);
+        }
+        // SPIKE C1: the shared part of a native vector CREATE INDEX, now that the version is
+        // known current and nothing else can publish (the GIL). A refusal means another DDL got
+        // in first: the write runs again and reports it.
+        if runtime.apply_deferred_vector_ddl(&mut fork).is_err() {
+            return Err(CommitError::Stale);
         }
         g.graph.commit(fork)
     });

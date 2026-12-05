@@ -645,6 +645,124 @@ fn run_vector_merge(
     }
 }
 
+/// SPIKE C1: build main of vector index `key` of `graph` on the builder's pool; whether it was
+/// queued (no builder: unit tests, so the caller clears the index's flag).
+pub(crate) fn enqueue_vector_build(
+    graph: Weak<MvccGraph>,
+    key: super::falkordb_index::IndexKey,
+) -> bool {
+    let Some(builder) = BUILDER.get() else {
+        return false;
+    };
+    let Some(pool) = builder.pool.get() else {
+        return false;
+    };
+    let b = Arc::clone(builder);
+    pool.spawn(move || run_vector_build(&b, &graph, &key), None);
+    true
+}
+
+/// SPIKE C1: one build: read the published version with no lock, build main from its label's
+/// nodes on the merge's threads, publish it under the host's global lock
+/// ([`MvccGraph::commit_vector_build`]): installed only if the published index is still building
+/// on the main this build read. Discarded otherwise (the index was dropped or re-created), and the
+/// next commit starts another build if one is still wanted.
+fn run_vector_build(
+    builder: &Builder,
+    graph: &Weak<MvccGraph>,
+    key: &super::falkordb_index::IndexKey,
+) {
+    use super::vector::{self, c1, w4};
+    let Some(mvcc) = graph.upgrade() else {
+        return;
+    };
+    let read = mvcc.read();
+    let Some(set) = read.falkordb_index.vector_set(key) else {
+        return;
+    };
+    let flag = set.merging_flag();
+    if !set.building {
+        flag.store(false, Ordering::SeqCst);
+        return;
+    }
+    c1::add(c1::STARTED, 1);
+    let read_main = Arc::clone(&set.main);
+    let (params, attr) = set.params_attr();
+    let t = std::time::Instant::now();
+    let nodes: Vec<u64> = read
+        .get_label_matrix(&key.0)
+        .map_or_else(Vec::new, |lm| lm.iter(0, u64::MAX).map(|(n, _)| n).collect());
+    let threads = w4::threads();
+    let c0 = std::time::Instant::now();
+    let cpu0 = thread_cpu_ns();
+    let (main2, workers_cpu) =
+        vector::build_main(params, attr, read.node_attrs(), &nodes, threads, c1::batched());
+    let cpu = thread_cpu_ns() - cpu0 + workers_cpu;
+    let _ = c0;
+    let ns = t.elapsed().as_nanos() as u64;
+    c1::add(c1::NODES, main2.live());
+    c1::add(c1::NS_BUILD, ns);
+    c1::set(c1::NS_LAST, ns);
+    c1::set(c1::CPU_LAST, cpu);
+    c1::set(c1::THREADS_LAST, threads as u64);
+    eprintln!(
+        "VBUILD job {:?} nodes={} threads={threads} batched={} {:.1}s cpu {:.1}s",
+        key,
+        main2.live(),
+        c1::batched(),
+        ns as f64 / 1e9,
+        cpu as f64 / 1e9
+    );
+    let delay = c1::DELAY_SET.load(Ordering::Relaxed);
+    if delay > 0 {
+        std::thread::sleep(Duration::from_millis(delay));
+    }
+    let mut main2 = Some(Arc::new(main2));
+    let mut outcome = None;
+    let mut _replaced = None;
+    builder.host.publish(&mut || {
+        if builder.stopped() {
+            return;
+        }
+        let Some(m) = main2.take() else {
+            return;
+        };
+        let t = std::time::Instant::now();
+        let (r, replaced) = mvcc.commit_vector_build(key, &read_main, m);
+        c1::add(c1::NS_GIL, t.elapsed().as_nanos() as u64);
+        _replaced = Some(replaced);
+        outcome = Some(r);
+    });
+    match outcome {
+        Some(Ok(Some(true))) => c1::add(c1::PUBLISHED, 1),
+        Some(Ok(Some(false))) => c1::add(c1::DISCARDED, 1),
+        Some(Ok(None)) => c1::add(c1::GONE, 1),
+        Some(Err(ref e)) => builder.host.warn(&format!("vector build not published: {e}")),
+        None => {}
+    }
+    flag.store(false, Ordering::SeqCst);
+    drop(read);
+    drop(read_main);
+    if !builder.stopped() {
+        // A discarded build of an index still building (re-created meanwhile) starts again; a
+        // published one may let a merge start.
+        let now = mvcc.read();
+        mvcc.start_vector_merges(&now);
+    }
+}
+
+/// This thread's CPU time, ns.
+fn thread_cpu_ns() -> u64 {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    unsafe {
+        libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &raw mut ts);
+    }
+    ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+}
+
 impl Sizing {
     /// Every batch reads `n` entities, and none limits its catch-up: for tests that set where
     /// batches stop ([`set_test_sizing`] too).

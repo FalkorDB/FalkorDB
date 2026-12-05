@@ -63,6 +63,35 @@ pub(crate) fn create_index<'a>(
     if index_type == IndexType::Vector && index_options.is_none() {
         return Err("Invalid vector index configuration".into());
     }
+    // SPIKE C1: a native vector CREATE INDEX changes only this query's version until it is
+    // published: the index, empty and building (the builder pool builds it after the publish).
+    // The field in the shared index map is registered at the publish, under the GIL.
+    if index_type == IndexType::Vector
+        && entity_type == EntityType::Node
+        && crate::index::native_vector_enabled()
+        && !crate::index::falkordb::vector::c1::sync()
+    {
+        runtime.upgrade_to_write_local()?;
+        runtime
+            .graph_mut()
+            .create_native_vector_index_local(label, attrs, index_options.as_ref())?;
+        runtime
+            .deferred_vector_ddl
+            .borrow_mut()
+            .push((label.clone(), attrs.clone(), index_options));
+        crate::index::falkordb::vector::c1::add(crate::index::falkordb::vector::c1::DEFERRED_DDL, 1);
+        runtime.stats.borrow_mut().indexes_created += attrs.len();
+        emit_effect(
+            runtime,
+            true,
+            label,
+            attrs,
+            index_type,
+            entity_type,
+            options_value.as_ref(),
+        )?;
+        return Ok(BatchOp::Once(None));
+    }
     // Index DDL mutates the shared, non-MVCC index directly (not via `pending`)
     // and calls host FFI that needs the global lock, so become a writer first —
     // same contract as `CommitOp`.

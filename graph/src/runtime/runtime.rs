@@ -234,6 +234,10 @@ pub struct Runtime<'a> {
     /// buffer is a write nothing can replay. `REPLICATION_CONSUMERS` is
     /// therefore sticky once set, and defaults to set.
     pub build_effects: Cell<bool>,
+    /// SPIKE C1: native vector CREATE INDEXes whose shared part (the field in the label's
+    /// RediSearch-side index map, which every version shares) waits for the publish, under the
+    /// GIL, after the version is found current: `(label, attrs, options)`.
+    pub deferred_vector_ddl: RefCell<Vec<(ArcStr, Vec<ArcStr>, Option<IndexOptions>)>>,
     /// Timestamp captured at the start of the transaction/query.
     /// Used by `date.transaction()`, `localtime.transaction()`, and `localdatetime.transaction()`
     /// so every call in the same transaction returns the same value.
@@ -557,6 +561,7 @@ impl<'a> Runtime<'a> {
             effects_buffer: RefCell::new(None),
             effects_count: Cell::new(0),
             build_effects: Cell::new(true),
+            deferred_vector_ddl: RefCell::new(Vec::new()),
             transaction_timestamp: Utc::now(),
             profile,
             profile_data: RefCell::new(HashMap::new()),
@@ -662,6 +667,29 @@ impl<'a> Runtime<'a> {
     pub fn upgrade_to_write(&self) -> Result<(), String> {
         self.write_escalation
             .upgrade_to_write(&mut self.graph_mut(), true)
+    }
+
+    /// SPIKE C1: become a writer for a change that stays in this query's version until it is
+    /// published (a native vector CREATE INDEX): the host may keep the query beside the readers.
+    pub fn upgrade_to_write_local(&self) -> Result<(), String> {
+        self.write_escalation
+            .upgrade_to_write(&mut self.graph_mut(), false)
+    }
+
+    /// SPIKE C1: apply the deferred shared part of this query's native vector CREATE INDEXes to
+    /// `fork`, as it is published (the host's global lock held, the version found current).
+    ///
+    /// # Errors
+    ///
+    /// If the shared index map refuses one (another DDL got in first).
+    pub fn apply_deferred_vector_ddl(
+        &self,
+        fork: &mut Graph,
+    ) -> Result<(), String> {
+        for (label, attrs, options) in self.deferred_vector_ddl.borrow_mut().drain(..) {
+            fork.register_native_vector_index(&label, &attrs, options)?;
+        }
+        Ok(())
     }
 
     /// Become a writer to publish this `Commit`'s index documents: as
