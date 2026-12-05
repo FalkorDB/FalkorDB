@@ -288,6 +288,88 @@ pub mod c1 {
     }
 }
 
+/// SPIKE U1: an insert that hits an id with a record in W (update or reused id).
+/// `FALKORDB_VECTOR_WREWRITE` = `overwrite` (default, today: overwrite the record, keep orphans,
+/// ghost per `GHOST`) | `eager`: delete x from W completely first (every W list that links to x
+/// drops it and is repaired by C3f's rule for one deleted node; x's record goes), then a fresh
+/// insert; no ghost, no orphan patch. `FALKORDB_VECTOR_U1_VERIFY=1` checks the in-link sources
+/// found against a full scan of W (always on in tests). `FALKORDB_VECTOR_U1_BUG` = 1 skips the
+/// repair (x is dropped from its in-linkers' lists, nothing added, no guard), 2 skips the full-scan
+/// fallback (trusts x's own out-neighbours).
+pub mod u1 {
+    use std::sync::atomic::{AtomicU8, AtomicU64, Ordering::Relaxed};
+    pub static MODE: AtomicU8 = AtomicU8::new(255);
+    pub static BUG: AtomicU8 = AtomicU8::new(255);
+    pub static VERIFY: AtomicU8 = AtomicU8::new(255);
+    #[must_use]
+    pub fn eager() -> bool {
+        let m = MODE.load(Relaxed);
+        if m != 255 {
+            return m == 1;
+        }
+        let m = u8::from(std::env::var("FALKORDB_VECTOR_WREWRITE").is_ok_and(|v| v == "eager"));
+        MODE.store(m, Relaxed);
+        m == 1
+    }
+    #[must_use]
+    pub fn bug() -> u8 {
+        let m = BUG.load(Relaxed);
+        if m != 255 {
+            return m;
+        }
+        let m = std::env::var("FALKORDB_VECTOR_U1_BUG").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+        BUG.store(m, Relaxed);
+        m
+    }
+    #[must_use]
+    pub fn verify() -> bool {
+        let m = VERIFY.load(Relaxed);
+        if m != 255 {
+            return m == 1;
+        }
+        let m = u8::from(cfg!(test) || std::env::var("FALKORDB_VECTOR_U1_VERIFY").is_ok_and(|v| v == "1"));
+        VERIFY.store(m, Relaxed);
+        m == 1
+    }
+    const NAMES: [&str; 21] = [
+        "u1_rewrites", "u1_ns_unlink", "u1_dist_unlink", "u1_ns_rw_insert", "u1_dist_rw_insert",
+        "u1_plain_inserts", "u1_ns_plain_insert", "u1_dist_plain_insert", "u1_shortcut_ok",
+        "u1_scans", "u1_ns_scan", "u1_scan_recs", "u1_inlinks", "u1_inlinks_dead",
+        "u1_verify_mismatch", "u1_orphans_left", "u1_entry_moves", "u1_lists_pruned",
+        "u1_guard_added", "u1_indeg_zero", "u1_orphans_left_nosrc",
+    ];
+    pub static C: [AtomicU64; 21] = [const { AtomicU64::new(0) }; 21];
+    pub const REWRITES: usize = 0;
+    pub const NS_UNLINK: usize = 1;
+    pub const DIST_UNLINK: usize = 2;
+    pub const NS_RW_INSERT: usize = 3;
+    pub const DIST_RW_INSERT: usize = 4;
+    pub const PLAIN: usize = 5;
+    pub const NS_PLAIN: usize = 6;
+    pub const DIST_PLAIN: usize = 7;
+    pub const SHORTCUT_OK: usize = 8;
+    pub const SCANS: usize = 9;
+    pub const NS_SCAN: usize = 10;
+    pub const SCAN_RECS: usize = 11;
+    pub const INLINKS: usize = 12;
+    pub const INLINKS_DEAD: usize = 13;
+    pub const VERIFY_MISMATCH: usize = 14;
+    pub const ORPHANS_LEFT: usize = 15;
+    pub const ENTRY_MOVES: usize = 16;
+    pub const LISTS_PRUNED: usize = 17;
+    pub const GUARD_ADDED: usize = 18;
+    /// Rewrites where x had no in-link in W at all.
+    pub const INDEG_ZERO: usize = 19;
+    /// Of `ORPHANS_LEFT`: those from rewrites where x had no in-link (no list to repair).
+    pub const ORPHANS_LEFT_NOSRC: usize = 20;
+    pub fn add(i: usize, v: u64) { C[i].fetch_add(v, Relaxed); }
+    #[must_use]
+    pub fn snapshot() -> Vec<(&'static str, u64)> {
+        NAMES.iter().zip(&C).map(|(n, c)| (*n, c.load(Relaxed))).collect()
+    }
+    pub fn reset() { for c in &C { c.store(0, Relaxed); } }
+}
+
 /// SPIKE W5: a smaller build list for W.
 ///
 /// `FALKORDB_VECTOR_W_LBUILD` sets L_build for inserts into W (and so for the frozen graphs,
@@ -1794,7 +1876,39 @@ impl VectorIndex {
             // No vector of the index's dimension: no new record (an old one stays dead).
             return;
         };
-        let old: Option<Vec<u32>> = self.recs.get(id).map(<[u32]>::to_vec);
+        let mut old: Option<Vec<u32>> = self.recs.get(id).map(<[u32]>::to_vec);
+        // SPIKE U1: time and distances of this insert (rewrite or plain).
+        let t_u1 = std::time::Instant::now();
+        let d_u1 = mdist();
+        let rewrite = old.is_some();
+        if rewrite && u1::eager() {
+            self.unlink_completely(store, id);
+            old = None;
+        }
+        let t_ins = std::time::Instant::now();
+        let d_ins = mdist();
+        self.insert_inner(store, id, q, old);
+        if rewrite {
+            u1::add(u1::REWRITES, 1);
+            u1::add(u1::NS_UNLINK, (t_ins - t_u1).as_nanos() as u64);
+            u1::add(u1::DIST_UNLINK, d_ins - d_u1);
+            u1::add(u1::NS_RW_INSERT, t_ins.elapsed().as_nanos() as u64);
+            u1::add(u1::DIST_RW_INSERT, mdist() - d_ins);
+        } else {
+            u1::add(u1::PLAIN, 1);
+            u1::add(u1::NS_PLAIN, t_ins.elapsed().as_nanos() as u64);
+            u1::add(u1::DIST_PLAIN, mdist() - d_ins);
+        }
+    }
+
+    /// SPIKE U1: the body of [`Self::insert`] (unchanged), after the eager delete if any.
+    fn insert_inner(
+        &mut self,
+        store: &AttributeStore,
+        id: u32,
+        q: &[f32],
+        old: Option<Vec<u32>>,
+    ) {
         if self.entry == EMPTY {
             self.set_list(id, &[]);
             self.clear_dead(id);
@@ -1861,6 +1975,119 @@ impl VectorIndex {
         }
         self.ghosts.set(id, &list);
         w1::add(w1::GHOSTS, 1);
+    }
+
+    /// SPIKE U1 `eager`: delete `id` from W completely before it is inserted again. Every W record
+    /// (live or dead) that links to `id` drops the link and is repaired by C3f's rule for one
+    /// deleted node (the merge's `delstep_c_batched`, then the merge's guard over those lists);
+    /// `id`'s own record goes. In-link sources: `id`'s own out-neighbours first, stopping once
+    /// `indeg[id]` are found; otherwise a scan of W.
+    fn unlink_completely(
+        &mut self,
+        store: &AttributeStore,
+        id: u32,
+    ) {
+        let bug = u1::bug();
+        let want = self.indeg.get(id as usize) as usize;
+        let own: Vec<u32> = self.links(id).to_vec();
+        let mut srcs: Vec<u32> = vec![];
+        if want == 0 {
+            u1::add(u1::INDEG_ZERO, 1);
+        }
+        for &y in &own {
+            if srcs.len() >= want {
+                break;
+            }
+            if y != id && self.links(y).contains(&id) {
+                srcs.push(y);
+            }
+        }
+        if srcs.len() >= want {
+            u1::add(u1::SHORTCUT_OK, 1);
+        } else if bug != 2 {
+            let t = std::time::Instant::now();
+            srcs.clear();
+            let mut n = 0u64;
+            for y in self.recs.ids() {
+                n += 1;
+                if y != id && self.links(y).contains(&id) {
+                    srcs.push(y);
+                }
+            }
+            u1::add(u1::SCANS, 1);
+            u1::add(u1::SCAN_RECS, n);
+            u1::add(u1::NS_SCAN, t.elapsed().as_nanos() as u64);
+        }
+        srcs.sort_unstable();
+        if u1::verify() {
+            let full: Vec<u32> = self.recs.ids().filter(|&y| y != id && self.links(y).contains(&id)).collect();
+            if full != srcs {
+                u1::add(u1::VERIFY_MISMATCH, 1);
+                eprintln!("U1 VERIFY mismatch at {id}: found {srcs:?}, scan {full:?}, indeg {want}");
+                assert!(!cfg!(test), "U1: in-link sources of {id} found {srcs:?}, full scan {full:?}");
+            }
+        }
+        u1::add(u1::INLINKS, srcs.len() as u64);
+        u1::add(u1::INLINKS_DEAD, srcs.iter().filter(|&&p| self.is_dead(p)).count() as u64);
+        if bug == 1 {
+            for &p in &srcs {
+                let nl: Vec<u32> = self.links(p).iter().copied().filter(|&y| y != id).collect();
+                self.set_list(p, &nl);
+            }
+        } else if !srcs.is_empty() {
+            let mut del = RoaringBitmap::new();
+            del.insert(id);
+            // C3f: c 3, prune above the width, per dead node rows.
+            let (lists, pruned) = delstep_c_batched(self, store, &del, &srcs, 3, self.params.width, true, false);
+            u1::add(u1::LISTS_PRUNED, pruned.iter().filter(|&&x| x).count() as u64);
+            for (i, (&p, (nl, _))) in srcs.iter().zip(&lists).enumerate() {
+                self.set_list(p, nl);
+                if pruned[i] {
+                    self.note_prune(p, nl.len());
+                }
+            }
+            // The merge's guard: a candidate left with no in-link goes into the list with room.
+            for (&p, (nl, ids)) in srcs.iter().zip(&lists) {
+                for &x in ids {
+                    if x == id || nl.contains(&x) || x == self.entry || self.indeg.get(x as usize) > 0 {
+                        continue;
+                    }
+                    let now = self.links(p);
+                    if now.len() < self.params.width {
+                        let mut v = now.to_vec();
+                        v.push(x);
+                        self.set_list(p, &v);
+                        u1::add(u1::GUARD_ADDED, 1);
+                    }
+                }
+            }
+        }
+        // x's own record goes.
+        self.set_list(id, &[]);
+        self.recs.remove(id);
+        if !self.is_dead(id) {
+            // Not removed by the caller first: keep `live` right (the insert adds it back).
+            self.live -= 1;
+            self.mark_dead(id);
+        }
+        if self.entry == id {
+            u1::add(u1::ENTRY_MOVES, 1);
+            self.entry = own
+                .iter()
+                .copied()
+                .find(|&x| x != id && self.recs.contains(x) && !self.is_dead(x))
+                .or_else(|| self.recs.ids().find(|&x| !self.is_dead(x)))
+                .or_else(|| self.recs.ids().next())
+                .unwrap_or(EMPTY);
+        }
+        let left = own
+            .iter()
+            .filter(|&&y| y != id && y != self.entry && !self.is_dead(y) && self.indeg.get(y as usize) == 0)
+            .count();
+        u1::add(u1::ORPHANS_LEFT, left as u64);
+        if srcs.is_empty() {
+            u1::add(u1::ORPHANS_LEFT_NOSRC, left as u64);
+        }
     }
 
     /// SPIKE W3b: after `id`'s record was overwritten, each target of its old record that now
@@ -4170,8 +4397,18 @@ mod tests {
         let d = 16;
         let mut bad: Vec<String> = vec![];
         let dup: u64 = std::env::var("W3B_DUP").ok().and_then(|v| v.parse().ok()).unwrap_or(u64::MAX);
-        for (f, tomb, ghost) in [(0, false, 0u8), (100, false, 0), (100, true, 0), (0, false, 1), (100, false, 1), (100, true, 1)] {
+        // SPIKE U1: `eager` cells (ghosts off, no orphan patch); `U1_ONLY=eager|overwrite` runs one kind.
+        let only = std::env::var("U1_ONLY").unwrap_or_default();
+        for (f, tomb, ghost, eager) in [
+            (0, false, 0u8, false), (100, false, 0, false), (100, true, 0, false),
+            (0, false, 1, false), (100, false, 1, false), (100, true, 1, false),
+            (0, false, 0, true), (100, false, 0, true), (100, true, 0, true),
+        ] {
+            if (only == "eager" && !eager) || (only == "overwrite" && eager) {
+                continue;
+            }
             GHOST_MODE.store(ghost, std::sync::atomic::Ordering::Relaxed);
+            u1::MODE.store(u8::from(eager), std::sync::atomic::Ordering::Relaxed);
             let mut store = AttributeStore::new();
             put(&mut store, 0..300, d);
             let mut s = VectorSet::with(VectorParams::new(d, 8, 64, 10), 0, f, tomb);
@@ -4232,20 +4469,36 @@ mod tests {
                     let set: std::collections::BTreeSet<u64> = got.iter().map(|x| x.0).collect();
                     let missing = live.difference(&set).count();
                     let extra = set.difference(&live).count();
-                    println!("f={f} tomb={tomb} ghost={ghost} step {step}: live {} missing {missing} extra {extra} graphs {}", live.len(), s.graphs());
+                    println!("f={f} tomb={tomb} ghost={ghost} eager={eager} step {step}: live {} missing {missing} extra {extra} graphs {}", live.len(), s.graphs());
                     if s.graphs() == 1 {
                         let (a, b) = unreachable_split(&s.w);
                         println!("D2 unreachable from entry: no incoming {a}, some incoming {b}; {}", guard_counters());
                     }
+                    // SPIKE U1: where each missing node's newest record is, and its in-links there.
+                    for &x in live.difference(&set) {
+                        let x32 = x as u32;
+                        let mut gs: Vec<(String, &VectorIndex)> = s.frozen.iter().enumerate().map(|(i, g)| (format!("f{i}"), g.as_ref())).collect();
+                        gs.push(("W".into(), s.w.as_ref()));
+                        let Some((name, g)) = gs.iter().rev().find(|(_, g)| g.recs.contains(x32)) else {
+                            println!("U1 MISSING {x}: no record");
+                            continue;
+                        };
+                        let ins: Vec<u32> = g.recs.ids().filter(|&y| g.links(y).contains(&x32)).collect();
+                        let dead_ins = ins.iter().filter(|&&y| g.is_dead(y)).count();
+                        let dead_ins_of_ins = ins.iter().filter(|&&y| g.is_dead(y)).map(|&y| g.recs.ids().filter(|&z| g.links(z).contains(&y)).count()).collect::<Vec<_>>();
+                        println!("U1 MISSING {x}: newest record in {name} (of {}), in-links {} of which dead {dead_ins} (their in-links {dead_ins_of_ins:?}), entry {}", gs.len(), ins.len(), g.entry);
+                    }
                     assert_eq!(extra, 0);
                     // Ghosts off is the comparison: printed, not asserted (it loses nodes at F 100).
-                    if dup == u64::MAX && missing > 0 && ghost == 1 {
-                        bad.push(format!("f={f} tomb={tomb} ghost={ghost} step {step}: {missing} missing"));
+                    if dup == u64::MAX && missing > 0 && (ghost == 1 || eager) {
+                        bad.push(format!("f={f} tomb={tomb} ghost={ghost} eager={eager} step {step}: {missing} missing"));
                     }
                 }
             }
         }
         GHOST_MODE.store(255, std::sync::atomic::Ordering::Relaxed);
+        u1::MODE.store(255, std::sync::atomic::Ordering::Relaxed);
+        println!("U1 counters: {:?}", u1::snapshot());
         assert!(bad.is_empty(), "{bad:?}");
     }
 

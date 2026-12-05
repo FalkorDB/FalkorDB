@@ -151,6 +151,7 @@ pub fn graph_debug(
                 graph::index::falkordb::vector::w1::reset();
                 graph::index::falkordb::vector::w4::reset();
                 graph::index::falkordb::vector::p1::reset();
+                graph::index::falkordb::vector::u1::reset();
                 return Ok(ValkeyValue::SimpleStringStatic("OK"));
             }
             Ok(ValkeyValue::Array(
@@ -160,6 +161,7 @@ pub fn graph_debug(
                     .chain(graph::index::falkordb::vector::c1::snapshot())
                     .chain(graph::index::falkordb::vector::w5::snapshot())
                     .chain(graph::index::falkordb::vector::p1::snapshot())
+                    .chain(graph::index::falkordb::vector::u1::snapshot())
                     .flat_map(|(n, c)| {
                         [
                             ValkeyValue::SimpleStringStatic(n),
