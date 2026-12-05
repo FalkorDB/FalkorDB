@@ -1,0 +1,2 @@
+{"engine": "ours", "t": "08:19:19", "phase": "mem", "tag": "r2_after_merge_t1", "rss": 1335689216, "rss_mib": 1273.8, "waited_s": 28, "settled": true, "VmHWM": 2585571328}
+{"engine": "ours", "t": "08:21:26", "phase": "mem", "tag": "r2_after_merge_t4", "rss": 1368551424, "rss_mib": 1305.2, "waited_s": 24, "settled": true, "VmHWM": 1758674944}
