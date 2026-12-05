@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "date": "2026-12-05",
+  "run_url": "https://github.com/FalkorDB/FalkorDB/actions/runs/47454771189",
+  "candidate": {
+    "image": "ghcr.io/falkordb/falkordb-server@sha256:718e47edcec7bb276a2e5a4b1416002d94162a7f6788204e0a1ffd900fd17bd1",
+    "commit": "add693e1a4d53fa32ac594c7da4867600f9442a0",
+    "label": "main@add693e"
+  },
+  "baseline": {
+    "image": "falkordb/falkordb-server@sha256:a8fb264e6b90db5c1e6e3a42af5128efcc13590ce2ca8e65d870b456806f24de",
+    "commit": "617955cf660770f33e69fb9765e8b75df03636c1",
+    "label": "6.2.1"
+  },
+  "previous_green_commit": "98a19c3b932b824dc9b7730e139dd6bf4204ad56",
+  "status": "skipped",
+  "skip_reason": "main has not moved since the 2026-12-04 nightly (red, https://github.com/FalkorDB/FalkorDB/actions/runs/47238479184): same candidate main@add693e and baseline 6.2.1",
+  "checks": []
+}
