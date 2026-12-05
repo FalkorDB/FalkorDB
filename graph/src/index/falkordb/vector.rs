@@ -293,8 +293,9 @@ pub fn guard_mode() -> u8 {
 /// SPIKE W3a switch: how a deleted node's links are followed. 0 = skip (P0: a dead neighbour is
 /// ignored), 1 = one hop (a dead neighbour is passed through: its live neighbours are scored and
 /// pooled, it never is), 2 = two hops (a dead neighbour of a dead one is passed through too).
-/// 255 = not read yet (env `FALKORDB_VECTOR_DEAD`, default 1). `GRAPH.DEBUG VDEAD n` sets it.
-pub static DEAD_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(255);
+/// SPIKE T3: 255 = no hop limit. 254 = not read yet (env `FALKORDB_VECTOR_DEAD`, default 1).
+/// `GRAPH.DEBUG VDEAD n` sets it.
+pub static DEAD_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(254);
 
 /// SPIKE D5 switches, read once from the environment: `FALKORDB_VECTOR_WALK` (1 = the merge walks
 /// main' from the entry and links every live node it did not reach; default 0) and
@@ -330,7 +331,7 @@ pub fn repass_on() -> bool {
 pub fn dead_mode() -> u8 {
     use std::sync::atomic::Ordering::Relaxed;
     let m = DEAD_MODE.load(Relaxed);
-    if m != 255 {
+    if m != 254 {
         return m;
     }
     let m = std::env::var("FALKORDB_VECTOR_DEAD")
@@ -433,6 +434,8 @@ thread_local! {
     static MDIST: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// SPIKE T1: this thread's arm, overriding `DELSTEP` (0 = none; tests running arms in parallel).
     pub static DELSTEP_TL: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// SPIKE T3: dead nodes passed through (their links expanded) by searches on this thread.
+    pub static T3_PASSED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 #[inline]
@@ -1013,8 +1016,13 @@ impl VectorIndex {
         }
         let ep = sc.begin(self.recs.end);
         let hops = dead_mode();
+        // SPIKE T3: 255 = no hop limit (a dead node is passed whenever reached, once per query).
+        let unlimited = hops == 255;
         let repass = repass_on();
         let mut repassed = 0u64;
+        let mut passed = 0u64;
+        // Pending dead nodes (id, hops left); a Vec so no limit never drops one.
+        let mut stack: Vec<(u32, u8)> = Vec::with_capacity(256);
         let evals0 = sc.evals;
         let has_ghosts = self.ghosts.count > 0;
         let mut lk = 0u64;
@@ -1074,8 +1082,7 @@ impl VectorIndex {
             let mut nodes = [0u64; 32];
             let mut m = 0usize;
             // SPIKE W3a: a dead neighbour is passed through (never scored, never a candidate).
-            let mut stack: [(u32, u8); 256] = [(0, 0); 256];
-            let mut sp = 0usize;
+            stack.clear();
             for &nn in list {
                 if sc.stamp[nn as usize] == ep {
                     // SPIKE D5: a dead node stamped with fewer hops left is passed again.
@@ -1090,15 +1097,11 @@ impl VectorIndex {
                 sc.left[nn as usize] = hops;
                 let mut cur: Option<(u32, u8)> = Some((nn, hops));
                 // Depth-first over dead nodes only; `stack` holds pending dead ones (id, hops left).
-                while let Some((x, left)) = cur.take().or_else(|| {
-                    if sp > 0 {
-                        sp -= 1;
-                        Some(stack[sp])
-                    } else {
-                        None
-                    }
-                }) {
+                while let Some((x, left)) = cur.take().or_else(|| stack.pop()) {
                     let x_dead = dead(x, &mut lk);
+                    if x_dead && left > 0 {
+                        passed += 1;
+                    }
                     if !x_dead {
                         if m == 32 {
                             self.score_batch(store, q, &ids[..m], &nodes[..m], l, hint, &mut cand, &mut sc.evals, &mut hint_min);
@@ -1118,25 +1121,23 @@ impl VectorIndex {
                         if !ghost.is_empty() {
                             sc.ghost += 1;
                         }
+                        let nl = if unlimited { left } else { left - 1 };
                         for &y in own.iter().chain(ghost) {
                             if sc.stamp[y as usize] == ep {
                                 // SPIKE D5: re-pass a dead node stamped with fewer hops left.
-                                if repass && left - 1 > sc.left[y as usize] && dead(y, &mut lk) {
+                                if repass && nl > sc.left[y as usize] && dead(y, &mut lk) {
                                     repassed += 1;
                                 } else {
                                     continue;
                                 }
                             }
-                            if left == 1 && dead(y, &mut lk) {
+                            if nl == 0 && dead(y, &mut lk) {
                                 // Out of hops: left unstamped, a later path may still pass it.
                                 continue;
                             }
                             sc.stamp[y as usize] = ep;
-                            sc.left[y as usize] = left - 1;
-                            if sp < stack.len() {
-                                stack[sp] = (y, left - 1);
-                                sp += 1;
-                            }
+                            sc.left[y as usize] = nl;
+                            stack.push((y, nl));
                         }
                     }
                 }
@@ -1151,6 +1152,7 @@ impl VectorIndex {
         if repassed > 0 {
             w4::add(w4::REPASS, repassed);
         }
+        T3_PASSED.with(|c| c.set(c.get() + passed));
         // SPIKE D5: search distances count in this thread's merge distances too.
         mdist_add(sc.evals - evals0);
         cand.into_iter().map(|c| (c.0, c.1)).collect()
@@ -4790,6 +4792,218 @@ mod tests {
                 row.join(",")
             );
         }
+    }
+
+    /// SPIKE T3: live nodes of `s.main` unreachable from its entry when a dead node (dead in main
+    /// or tombstoned or replaced in W) may be passed with `hops` hops (255 = no limit), as
+    /// `search_into` passes them. Also: dead nodes, and their mean number of dead out-neighbours.
+    fn t3_unreachable(
+        s: &VectorSet,
+        hops: u8,
+    ) -> (usize, usize, f64) {
+        let g = s.main.as_ref();
+        let w = s.w.as_ref();
+        let is_dead = |x: u32| g.dead.contains(x) || w.dead.contains(x) || w.recs.contains(x);
+        let unlimited = hops == 255;
+        let n = g.recs.end;
+        let mut seen = vec![false; n];
+        let mut best = vec![-1i16; n];
+        let mut st: Vec<(u32, u8)> = vec![(g.entry, hops)];
+        while let Some((y, left)) = st.pop() {
+            if is_dead(y) {
+                if left == 0 || best[y as usize] >= i16::from(left) {
+                    continue;
+                }
+                best[y as usize] = i16::from(left);
+                let nl = if unlimited { left } else { left - 1 };
+                st.extend(g.links(y).iter().map(|&z| (z, nl)));
+            } else {
+                if seen[y as usize] {
+                    continue;
+                }
+                seen[y as usize] = true;
+                st.extend(g.links(y).iter().map(|&z| (z, hops)));
+            }
+        }
+        let (mut unr, mut dead_n, mut dd) = (0usize, 0usize, 0usize);
+        for x in g.recs.ids() {
+            if is_dead(x) {
+                dead_n += 1;
+                dd += g.links(x).iter().filter(|&&z| is_dead(z)).count();
+            } else if !seen[x as usize] {
+                unr += 1;
+            }
+        }
+        (unr, dead_n, dd as f64 / dead_n.max(1) as f64)
+    }
+
+    /// SPIKE T3: recall@10 at efRuntime `ef`; mean distances per query; dead nodes passed per
+    /// query, mean and p99.
+    fn t3_eval(
+        s: &VectorSet,
+        store: &AttributeStore,
+        qs: &[Vec<f32>],
+        truth: &[Vec<u64>],
+        ef: usize,
+    ) -> (f64, f64, f64, u64) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let mut s = s.clone();
+        s.params.ef_runtime = ef;
+        let (mut hits, mut ev) = (0usize, 0u64);
+        let mut ps: Vec<u64> = Vec::with_capacity(qs.len());
+        for (q, t) in qs.iter().zip(truth) {
+            let e0 = w1::C[w1::Q_DIST].load(Relaxed);
+            let p0 = T3_PASSED.with(std::cell::Cell::get);
+            hits += s.query(store, q, 10).iter().filter(|x| t.contains(&x.0)).count();
+            ev += w1::C[w1::Q_DIST].load(Relaxed) - e0;
+            ps.push(T3_PASSED.with(std::cell::Cell::get) - p0);
+        }
+        let nq = qs.len();
+        let mean_p = ps.iter().sum::<u64>() as f64 / nq as f64;
+        ps.sort_unstable();
+        let p99 = ps[(nq * 99).div_ceil(100) - 1];
+        (hits as f64 / (nq * 10) as f64, ev as f64 / nq as f64, mean_p, p99)
+    }
+
+    /// SPIKE T3: reads with deletes waiting for the merge. Main of `T3_N` (default 200,000) SIFT,
+    /// M 32, efC 200, alpha 1.1, built once. Per cell the deletes are applied to a clone as a write
+    /// does (tombstones in W, vectors gone from the store), with no merge; then per pass mode
+    /// (`T3_MODES`, default one hop, two hops with re-pass, no limit): recall@10, distances and dead
+    /// nodes passed per query at `T3_EFS`, live nodes unreachable under the mode's pass rule and,
+    /// for clustered cells, self-queries of the live nodes left inside deleted regions.
+    #[test]
+    #[ignore = "measurement"]
+    #[allow(clippy::too_many_lines)]
+    fn reads_with_pending_deletes() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let env_list = |k: &str, d: &str| -> Vec<String> {
+            std::env::var(k).unwrap_or_else(|_| d.into()).split(',').map(str::to_string).collect()
+        };
+        let n: usize = std::env::var("T3_N").ok().and_then(|v| v.parse().ok()).unwrap_or(200_000);
+        let modes: Vec<u8> = env_list("T3_MODES", "1,2,255").iter().filter_map(|x| x.parse::<u8>().ok()).collect();
+        let efs: Vec<usize> = env_list("T3_EFS", "10,40,100").iter().filter_map(|x| x.parse::<usize>().ok()).collect();
+        // cells: r<permille> random, c<permille> clustered
+        let cells = env_list("T3_CELLS", "r5,r10,r20,r50,c10,c50");
+        let t0 = std::time::Instant::now();
+        let base = read_f32("sift128_200000_base.bin", 0, n);
+        let qs = read_f32("sift128_200000_query.bin", 0, 1000);
+        let mut store = AttributeStore::new();
+        let ids: Vec<u64> = (0..n as u64).collect();
+        for (c, vs) in ids.chunks(4096).zip(base.chunks(4096)) {
+            put_rows(&mut store, c, vs);
+        }
+        let params = VectorParams::new(128, 32, 200, 10);
+        let mut s = VectorSet::with(params, 0, 0, true);
+        s.build_main = true;
+        s.build(&store, &ids);
+        let (mean, p1, noin, unr) = graph_stats(&s.main);
+        println!(
+            "{{\"what\":\"build\",\"n\":{n},\"build_s\":{:.1},\"mean_deg\":{mean:.2},\"p1_deg\":{p1},\"no_in\":{noin},\"unreachable\":{unr},\"ghosts\":{}}}",
+            t0.elapsed().as_secs_f64(),
+            s.main.ghosts.count
+        );
+        REPASS.store(1, Relaxed);
+        // The 0% graph's curve, fine (equal-cost comparisons interpolate on it).
+        let truth0 = truth10(&store, &ids, &qs, 8);
+        DEAD_MODE.store(1, Relaxed);
+        let fine: Vec<String> = env_list("T3_FINE", "10,12,14,16,20,30,40,50,60,80,100,120,150")
+            .iter()
+            .filter_map(|x| x.parse::<usize>().ok())
+            .map(|ef| {
+                let (r, e, _, _) = t3_eval(&s, &store, &qs, &truth0, ef);
+                format!("[{ef},{r:.4},{e:.1}]")
+            })
+            .collect();
+        println!("{{\"what\":\"curve0\",\"curve\":[{}]}}", fine.join(","));
+        let mut rng = 0x7A3C_0B5E_1D4F_9E21u64;
+        let mut rand = move || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+        for cell in &cells {
+            let tc = std::time::Instant::now();
+            let clustered = cell.starts_with('c');
+            let permille: usize = cell[1..].parse().unwrap();
+            let target = n * permille / 1000;
+            let mut dels = std::collections::BTreeSet::new();
+            let mut region: std::collections::BTreeSet<u64> = std::collections::BTreeSet::new();
+            let mut groups = 0usize;
+            if clustered {
+                while dels.len() < target {
+                    let c = (rand() % n as u64) as usize;
+                    let mut all: Vec<(f32, u64)> =
+                        ids.iter().map(|&i| (sqeuclid(&base[c], &base[i as usize]), i)).collect();
+                    all.select_nth_unstable_by(200, |a, b| a.0.total_cmp(&b.0));
+                    let mut grp: Vec<u64> = all[..200].iter().map(|x| x.1).collect();
+                    // Fisher-Yates, then the first 180 (90%) are deleted, until the fraction is reached.
+                    for i in (1..grp.len()).rev() {
+                        let j = (rand() % (i as u64 + 1)) as usize;
+                        grp.swap(i, j);
+                    }
+                    for &x in &grp[..180] {
+                        if dels.len() >= target {
+                            break;
+                        }
+                        dels.insert(x);
+                    }
+                    region.extend(grp.iter().copied());
+                    groups += 1;
+                }
+            } else {
+                while dels.len() < target {
+                    dels.insert(rand() % n as u64);
+                }
+            }
+            let inside: Vec<u64> = region.iter().copied().filter(|x| !dels.contains(x)).collect();
+            let mut st_f = store.new_version();
+            let gone: RoaringTreemap = dels.iter().copied().collect();
+            st_f.remove_all(&gone);
+            let lv: Vec<u64> = ids.iter().copied().filter(|x| !dels.contains(x)).collect();
+            let truth = truth10(&st_f, &lv, &qs, 8);
+            let mut s2 = s.clone();
+            for &d in &dels {
+                s2.apply(&mut vec![(d, false)], &st_f);
+            }
+            for &mode in &modes {
+                DEAD_MODE.store(mode, Relaxed);
+                let (unr, dead_n, dd) = t3_unreachable(&s2, mode);
+                let row: Vec<String> = efs
+                    .iter()
+                    .map(|&ef| {
+                        let (r, e, pm, p99) = t3_eval(&s2, &st_f, &qs, &truth, ef);
+                        format!("[{ef},{r:.4},{e:.1},{pm:.1},{p99}]")
+                    })
+                    .collect();
+                let mut selfq = vec![];
+                if clustered {
+                    for ef in [10usize, 40] {
+                        let mut s3 = s2.clone();
+                        s3.params.ef_runtime = ef;
+                        let missing = inside
+                            .iter()
+                            .filter(|&&x| {
+                                let v = st_f.vec_f32(x, 0).unwrap().to_vec();
+                                !s3.query(&st_f, &v, 10).iter().any(|r| r.0 == x)
+                            })
+                            .count();
+                        selfq.push(format!("[{ef},{missing}]"));
+                    }
+                }
+                println!(
+                    "{{\"what\":\"cell\",\"cell\":\"{cell}\",\"clustered\":{clustered},\"p\":{},\"mode\":{mode},\"live\":{},\"dead\":{dead_n},\"dead_dead_links\":{dd:.3},\"groups\":{groups},\"inside_live\":{},\"unreachable\":{unr},\"curve\":[{}],\"selfq\":[{}],\"cell_s\":{:.1}}}",
+                    permille as f64 / 1000.0,
+                    lv.len(),
+                    inside.len(),
+                    row.join(","),
+                    selfq.join(","),
+                    tc.elapsed().as_secs_f64()
+                );
+            }
+        }
+        DEAD_MODE.store(254, Relaxed);
+        println!("{{\"what\":\"done\",\"total_s\":{:.1}}}", t0.elapsed().as_secs_f64());
     }
 
     /// SPIKE D1: V0's check7 (500 unique SIFT vectors, then duplicates written in batches of 100,
