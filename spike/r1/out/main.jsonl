@@ -1,0 +1,36 @@
+{"engine": "main", "t": "06:38:11", "phase": "start", "pid": 30817, "args": "--port 26501 --save  --appendonly no --logfile /home/lab/r1/main.log --loadmodule /home/lab/main/target/release/libfalkordb.so THREAD_COUNT 16", "env": {}, "redis": "7.0.15", "VmHWM": 29777920, "VmRSS": 29777920}
+{"engine": "main", "t": "06:42:34", "phase": "load", "n": 990000, "count": 990000, "secs": 262.8}
+{"engine": "main", "t": "06:43:15", "phase": "mem", "tag": "noindex", "rss": 935170048, "rss_mib": 891.8, "waited_s": 40, "settled": true, "VmHWM": 1927532544}
+{"engine": "main", "t": "06:57:34", "phase": "index", "m": 32, "secs": 858.7, "query_returned_s": 0.0, "rss_before": 935170048, "hwm": 2336038912, "rss_after": 2327281664, "indexes": "[['V', '[e]', '{e: [VECTOR]}', '{e: {dimension: 128, similarityFunction: euclidean, M: 32, efConstruction: 200, efRuntime: 1}}', 'english', '[]', 'NODE', 'OPERATIONAL', '{fields: [{name: vector:e}, {name: NONE_INDEXABLE_FIELDS}]}']]"}
+{"engine": "main", "t": "06:58:06", "phase": "mem", "tag": "indexed", "rss": 2324148224, "rss_mib": 2216.5, "waited_s": 32, "settled": true, "VmHWM": 2336038912}
+{"engine": "main", "t": "06:58:27", "phase": "writes", "n0": 990000, "n1": 1000000, "p50_ms": 1.939, "p99_ms": 3.283, "max_ms": 12.99}
+{"engine": "main", "t": "06:58:58", "phase": "mem", "tag": "written", "rss": 2321399808, "rss_mib": 2213.9, "waited_s": 30, "settled": true, "VmHWM": 2379751424}
+{"engine": "main", "t": "06:59:10", "phase": "reads", "tag": "del0", "live": 1000000, "ef": 10, "mode": null, "clients": 1, "n": 1000, "recall": 0.7726, "p50_ms": 0.764, "p99_ms": 1.027, "max_ms": 5.84, "qps": 1264}
+{"engine": "main", "t": "06:59:12", "phase": "reads", "tag": "del0", "live": 1000000, "ef": 10, "mode": null, "clients": 8, "n": 8000, "recall": 0.7726, "p50_ms": 1.085, "p99_ms": 1.697, "max_ms": 10.21, "qps": 7132}
+{"engine": "main", "t": "06:59:14", "phase": "reads", "tag": "del0", "live": 1000000, "ef": 40, "mode": null, "clients": 1, "n": 1000, "recall": 0.9555, "p50_ms": 1.217, "p99_ms": 2.337, "max_ms": 6.55, "qps": 805}
+{"engine": "main", "t": "06:59:16", "phase": "reads", "tag": "del0", "live": 1000000, "ef": 40, "mode": null, "clients": 8, "n": 8000, "recall": 0.9555, "p50_ms": 1.379, "p99_ms": 2.226, "max_ms": 8.8, "qps": 5545}
+{"engine": "main", "t": "06:59:18", "phase": "reads", "tag": "del0", "live": 1000000, "ef": 100, "mode": null, "clients": 1, "n": 1000, "recall": 0.9914, "p50_ms": 2.0, "p99_ms": 2.982, "max_ms": 7.46, "qps": 499}
+{"engine": "main", "t": "06:59:21", "phase": "reads", "tag": "del0", "live": 1000000, "ef": 100, "mode": null, "clients": 8, "n": 8000, "recall": 0.9914, "p50_ms": 2.107, "p99_ms": 3.103, "max_ms": 9.22, "qps": 3743}
+{"engine": "main", "t": "07:08:12", "phase": "delete", "pct": 2, "deleted_total": 19800, "deleted_now": 19800, "secs": 530.7, "count": 980200}
+{"engine": "main", "t": "07:08:24", "phase": "reads", "tag": "del2", "live": 980200, "ef": 10, "mode": null, "clients": 1, "n": 1000, "recall": 0.739, "p50_ms": 0.815, "p99_ms": 1.253, "max_ms": 6.59, "qps": 1182}
+{"engine": "main", "t": "07:08:26", "phase": "reads", "tag": "del2", "live": 980200, "ef": 10, "mode": null, "clients": 8, "n": 8000, "recall": 0.739, "p50_ms": 1.106, "p99_ms": 1.966, "max_ms": 6.95, "qps": 7033}
+{"engine": "main", "t": "07:08:28", "phase": "reads", "tag": "del2", "live": 980200, "ef": 40, "mode": null, "clients": 1, "n": 1000, "recall": 0.9414, "p50_ms": 1.213, "p99_ms": 2.459, "max_ms": 6.62, "qps": 807}
+{"engine": "main", "t": "07:08:30", "phase": "reads", "tag": "del2", "live": 980200, "ef": 40, "mode": null, "clients": 8, "n": 8000, "recall": 0.9414, "p50_ms": 1.368, "p99_ms": 2.211, "max_ms": 8.38, "qps": 5581}
+{"engine": "main", "t": "07:08:32", "phase": "reads", "tag": "del2", "live": 980200, "ef": 100, "mode": null, "clients": 1, "n": 1000, "recall": 0.9886, "p50_ms": 2.006, "p99_ms": 2.962, "max_ms": 7.56, "qps": 496}
+{"engine": "main", "t": "07:08:35", "phase": "reads", "tag": "del2", "live": 980200, "ef": 100, "mode": null, "clients": 8, "n": 8000, "recall": 0.9886, "p50_ms": 2.096, "p99_ms": 3.148, "max_ms": 8.99, "qps": 3746}
+{"engine": "main", "t": "07:21:32", "phase": "delete", "pct": 5, "deleted_total": 49500, "deleted_now": 29700, "secs": 776.6, "count": 950500}
+{"engine": "main", "t": "07:22:12", "phase": "mem", "tag": "deleted5", "rss": 2339647488, "rss_mib": 2231.3, "waited_s": 40, "settled": true, "VmHWM": 2381926400}
+{"engine": "main", "t": "07:22:24", "phase": "reads", "tag": "del5", "live": 950500, "ef": 10, "mode": null, "clients": 1, "n": 1000, "recall": 0.6988, "p50_ms": 0.796, "p99_ms": 1.386, "max_ms": 6.81, "qps": 1210}
+{"engine": "main", "t": "07:22:25", "phase": "reads", "tag": "del5", "live": 950500, "ef": 10, "mode": null, "clients": 8, "n": 8000, "recall": 0.6988, "p50_ms": 1.092, "p99_ms": 1.802, "max_ms": 7.33, "qps": 7130}
+{"engine": "main", "t": "07:22:27", "phase": "reads", "tag": "del5", "live": 950500, "ef": 40, "mode": null, "clients": 1, "n": 1000, "recall": 0.9292, "p50_ms": 1.237, "p99_ms": 1.7, "max_ms": 6.81, "qps": 793}
+{"engine": "main", "t": "07:22:29", "phase": "reads", "tag": "del5", "live": 950500, "ef": 40, "mode": null, "clients": 8, "n": 8000, "recall": 0.9292, "p50_ms": 1.376, "p99_ms": 2.175, "max_ms": 8.06, "qps": 5537}
+{"engine": "main", "t": "07:22:32", "phase": "reads", "tag": "del5", "live": 950500, "ef": 100, "mode": null, "clients": 1, "n": 1000, "recall": 0.9868, "p50_ms": 2.045, "p99_ms": 2.926, "max_ms": 7.67, "qps": 486}
+{"engine": "main", "t": "07:22:34", "phase": "reads", "tag": "del5", "live": 950500, "ef": 100, "mode": null, "clients": 8, "n": 8000, "recall": 0.9868, "p50_ms": 2.069, "p99_ms": 3.229, "max_ms": 9.66, "qps": 3781}
+{"engine": "main", "t": "07:22:55", "phase": "mem", "tag": "final", "rss": 2335932416, "rss_mib": 2227.7, "waited_s": 20, "settled": true, "VmHWM": 2381926400}
+{"engine": "main", "t": "07:22:59", "phase": "stop", "pid": 30817, "gone": true}
+{"engine": "main", "t": "07:56:13", "phase": "start", "pid": 35937, "args": "--port 26501 --save  --appendonly no --logfile /home/lab/r1/main.log --loadmodule /home/lab/main/target/release/libfalkordb.so THREAD_COUNT 16", "env": {}, "redis": "7.0.15", "VmHWM": 29712384, "VmRSS": 29712384}
+{"engine": "main", "t": "07:57:07", "phase": "load", "n": 200000, "count": 200000, "secs": 53.3}
+{"engine": "main", "t": "07:57:42", "phase": "mem", "tag": "m16_noindex", "rss": 316035072, "rss_mib": 301.4, "waited_s": 34, "settled": true, "VmHWM": 1268310016}
+{"engine": "main", "t": "07:59:18", "phase": "index", "m": 16, "secs": 96.1, "query_returned_s": 0.0, "rss_before": 316035072, "hwm": 562225152, "rss_after": 562225152, "indexes": "[['V', '[e]', '{e: [VECTOR]}', '{e: {dimension: 128, similarityFunction: euclidean, M: 16, efConstruction: 200, efRuntime: 1}}', 'english', '[]', 'NODE', 'OPERATIONAL', '{fields: [{name: vector:e}, {name: NONE_INDEXABLE_FIELDS}]}']]"}
+{"engine": "main", "t": "07:59:52", "phase": "mem", "tag": "m16_indexed", "rss": 555991040, "rss_mib": 530.2, "waited_s": 34, "settled": true, "VmHWM": 562225152}
+{"engine": "main", "t": "07:59:57", "phase": "stop", "pid": 35937, "gone": true}
