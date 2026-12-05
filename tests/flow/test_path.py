@@ -278,3 +278,91 @@ class testPath(FlowTestsBase):
         result = self.graph.query(query)
         self.env.assertEquals(result.nodes_deleted, 2)
         self.env.assertEquals(result.relationships_deleted, 1)
+
+    def test_path_referenced_only_in_order_by(self):
+        # a named path used in ORDER BY (or a WITH's WHERE) without being
+        # projected must still resolve to the path
+        self.graph.query("""CREATE (:F {name: 'checkout'})-[:CALLS]->
+                                   (:F {name: 'placeOrder'})-[:CALLS]->
+                                   (:F {name: 'calculateTotal'})""")
+
+        # RETURN ... ORDER BY over a variable-length path
+        query = """MATCH p = (a:F)-[:CALLS*1..]->(t:F {name: 'calculateTotal'})
+                   RETURN a.name ORDER BY length(p)"""
+        result = self.graph.query(query).result_set
+        self.env.assertEquals(result, [['placeOrder'], ['checkout']])
+
+        # descending, and a function over the path's nodes
+        query = """MATCH p = (a:F)-[:CALLS*1..]->(t:F {name: 'calculateTotal'})
+                   RETURN a.name ORDER BY size(nodes(p)) DESC"""
+        result = self.graph.query(query).result_set
+        self.env.assertEquals(result, [['checkout'], ['placeOrder']])
+
+        # with LIMIT
+        query = """MATCH p = (a:F)-[:CALLS*1..]->(t:F {name: 'calculateTotal'})
+                   RETURN a.name ORDER BY length(p) DESC LIMIT 1"""
+        result = self.graph.query(query).result_set
+        self.env.assertEquals(result, [['checkout']])
+
+        # WITH ... ORDER BY
+        query = """MATCH p = (a:F)-[:CALLS*1..]->(t:F {name: 'calculateTotal'})
+                   WITH a ORDER BY length(p) DESC
+                   RETURN collect(a.name)"""
+        result = self.graph.query(query).result_set
+        self.env.assertEquals(result, [[['checkout', 'placeOrder']]])
+
+        # WITH ... WHERE
+        query = """MATCH p = (a:F)-[:CALLS*1..]->(t:F {name: 'calculateTotal'})
+                   WITH a WHERE length(p) > 1
+                   RETURN a.name"""
+        result = self.graph.query(query).result_set
+        self.env.assertEquals(result, [['checkout']])
+
+        # an ORDER BY alias that shadows the path name refers to the projection
+        query = """MATCH p = (a:F)-[:CALLS*1..]->(t:F {name: 'calculateTotal'})
+                   RETURN a.name AS name, -length(p) AS p ORDER BY p"""
+        result = self.graph.query(query).result_set
+        self.env.assertEquals(result, [['checkout', -2], ['placeOrder', -1]])
+
+        # a variable bound by a comprehension or reduce shadows the path name
+        query = """MATCH p = (a:F)-[:CALLS*1..]->(t:F {name: 'calculateTotal'})
+                   WITH a WHERE any(p IN [1, 2] WHERE p = 2)
+                   RETURN a.name ORDER BY a.name"""
+        result = self.graph.query(query).result_set
+        self.env.assertEquals(result, [['checkout'], ['placeOrder']])
+
+        query = """MATCH p = (a:F)-[:CALLS*1..]->(t:F {name: 'calculateTotal'})
+                   WITH a WHERE reduce(p = 0, x IN [1, 2] | p + x) = 3
+                   RETURN a.name ORDER BY a.name"""
+        result = self.graph.query(query).result_set
+        self.env.assertEquals(result, [['checkout'], ['placeOrder']])
+
+        # ... but the comprehension's list is evaluated in the outer scope
+        query = """MATCH p = (a:F)-[:CALLS*1..]->(t:F {name: 'calculateTotal'})
+                   RETURN a.name ORDER BY [p IN range(1, length(p)) | p * 10][-1]"""
+        result = self.graph.query(query).result_set
+        self.env.assertEquals(result, [['placeOrder'], ['checkout']])
+
+        # a projected path expression repeated in ORDER BY: both sides rebuild
+        # the path, and matching them compares the path AST pointers
+        query = """MATCH p = (a:F)-[:CALLS*1..]->(t:F {name: 'calculateTotal'})
+                   RETURN length(p) AS l ORDER BY length(p) DESC"""
+        result = self.graph.query(query).result_set
+        self.env.assertEquals(result, [[2], [1]])
+
+        # a pattern comprehension's local path doesn't capture the outer one
+        # in ORDER BY
+        # (the local path is always 1 hop; the outer one is 2 for checkout)
+        query = """MATCH p = (a:F)-[:CALLS*1..]->(t:F {name: 'calculateTotal'})
+                   RETURN a.name, [p = (a)-[:CALLS]->() | length(p)] AS paths
+                   ORDER BY length(p) DESC"""
+        result = self.graph.query(query).result_set
+        self.env.assertEquals(result, [['checkout', [1]], ['placeOrder', [1]]])
+
+        # ... nor in WITH ... WHERE
+        query = """MATCH p = (a:F)-[:CALLS*1..]->(t:F {name: 'calculateTotal'})
+                   WITH a, [p = (a)-[:CALLS]->() | length(p)] AS paths
+                   WHERE length(p) > 1
+                   RETURN a.name, paths"""
+        result = self.graph.query(query).result_set
+        self.env.assertEquals(result, [['checkout', [1]]])
