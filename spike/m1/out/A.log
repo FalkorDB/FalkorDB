@@ -1,0 +1,34 @@
+79186:C 05 Dec 2026 21:18:21.075 * oO0OoO0OoO0Oo Redis is starting oO0OoO0OoO0Oo
+79186:C 05 Dec 2026 21:18:21.075 * Redis version=255.255.255, bits=64, commit=e8240017, modified=0, pid=79186, just started
+79186:C 05 Dec 2026 21:18:21.075 * Configuration loaded
+79186:M 05 Dec 2026 21:18:21.075 * monotonic clock: ARM CNTVCT @ 1000 ticks/us
+79186:M 05 Dec 2026 21:18:21.075 * Running mode=standalone, port=26901.
+79186:M 05 Dec 2026 21:18:21.075 # WARNING: The TCP backlog setting of 511 cannot be enforced because kern.ipc.somaxconn is set to the lower value of 128.
+79186:M 05 Dec 2026 21:18:21.079 * <graph> Created new data type 'graphdata'
+79186:M 05 Dec 2026 21:18:21.079 * <graph> Created new data type 'graphmeta'
+79186:M 05 Dec 2026 21:18:21.079 * <graph> Disabled workers threadpool of size 0
+79186:M 05 Dec 2026 21:18:21.079 * <graph> Subscribe to config changes
+79186:M 05 Dec 2026 21:18:21.079 * <graph> Enabled role change notification
+79186:M 05 Dec 2026 21:18:21.079 * <graph> RediSearch initialized successfully.
+79186:M 05 Dec 2026 21:18:21.089 * Module 'graph' loaded from /Users/dvirdukhan/Code/worktrees/FalkorDB/vector-merge-mem/FalkorDB/target/release/libfalkordb.dylib
+79186:M 05 Dec 2026 21:18:21.089 * Server initialized
+79186:M 05 Dec 2026 21:18:21.089 * Ready to accept connections tcp
+80319:C 05 Dec 2026 21:19:10.892 * oO0OoO0OoO0Oo Redis is starting oO0OoO0OoO0Oo
+80319:C 05 Dec 2026 21:19:10.892 * Redis version=255.255.255, bits=64, commit=e8240017, modified=0, pid=80319, just started
+80319:C 05 Dec 2026 21:19:10.892 * Configuration loaded
+80319:M 05 Dec 2026 21:19:10.893 * monotonic clock: ARM CNTVCT @ 1000 ticks/us
+80319:M 05 Dec 2026 21:19:10.893 * Running mode=standalone, port=26911.
+80319:M 05 Dec 2026 21:19:10.893 # WARNING: The TCP backlog setting of 511 cannot be enforced because kern.ipc.somaxconn is set to the lower value of 128.
+80319:M 05 Dec 2026 21:19:10.898 * <graph> Created new data type 'graphdata'
+80319:M 05 Dec 2026 21:19:10.898 * <graph> Created new data type 'graphmeta'
+80319:M 05 Dec 2026 21:19:10.898 * <graph> Disabled workers threadpool of size 0
+80319:M 05 Dec 2026 21:19:10.898 * <graph> Subscribe to config changes
+80319:M 05 Dec 2026 21:19:10.898 * <graph> Enabled role change notification
+80319:M 05 Dec 2026 21:19:10.898 * <graph> RediSearch initialized successfully.
+80319:M 05 Dec 2026 21:19:10.906 * Module 'graph' loaded from /Users/dvirdukhan/Code/worktrees/FalkorDB/vector-merge-mem/FalkorDB/target/release/libfalkordb.dylib
+80319:M 05 Dec 2026 21:19:10.906 * Server initialized
+80319:M 05 Dec 2026 21:19:10.906 * Ready to accept connections tcp
+79186:M 05 Dec 2026 21:20:40.434 * User requested shutdown...
+79186:M 05 Dec 2026 21:20:40.434 # Redis is now ready to exit, bye bye...
+80319:M 05 Dec 2026 21:32:35.973 * User requested shutdown...
+80319:M 05 Dec 2026 21:32:35.973 # Redis is now ready to exit, bye bye...

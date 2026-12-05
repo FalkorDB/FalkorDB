@@ -1,0 +1,51 @@
+77624:C 05 Dec 2026 21:17:10.046 * oO0OoO0OoO0Oo Redis is starting oO0OoO0OoO0Oo
+77624:C 05 Dec 2026 21:17:10.046 * Redis version=255.255.255, bits=64, commit=e8240017, modified=0, pid=77624, just started
+77624:C 05 Dec 2026 21:17:10.046 * Configuration loaded
+77624:M 05 Dec 2026 21:17:10.046 * monotonic clock: ARM CNTVCT @ 1000 ticks/us
+77624:M 05 Dec 2026 21:17:10.046 * Running mode=standalone, port=26902.
+77624:M 05 Dec 2026 21:17:10.046 # WARNING: The TCP backlog setting of 511 cannot be enforced because kern.ipc.somaxconn is set to the lower value of 128.
+77624:M 05 Dec 2026 21:17:11.404 * <graph> Created new data type 'graphdata'
+77624:M 05 Dec 2026 21:17:11.404 * <graph> Created new data type 'graphmeta'
+77624:M 05 Dec 2026 21:17:11.405 * <graph> Disabled workers threadpool of size 0
+77624:M 05 Dec 2026 21:17:11.405 * <graph> Subscribe to config changes
+77624:M 05 Dec 2026 21:17:11.405 * <graph> Enabled role change notification
+77624:M 05 Dec 2026 21:17:11.405 * <graph> RediSearch initialized successfully.
+77624:M 05 Dec 2026 21:17:11.408 * Module 'graph' loaded from /Users/dvirdukhan/Code/worktrees/FalkorDB/vector-merge-mem/FalkorDB/target/release/libfalkordb.dylib
+77624:M 05 Dec 2026 21:17:11.409 * Server initialized
+77624:M 05 Dec 2026 21:17:11.409 * Ready to accept connections tcp
+77624:M 05 Dec 2026 21:18:05.460 * User requested shutdown...
+77624:M 05 Dec 2026 21:18:05.460 # Redis is now ready to exit, bye bye...
+79185:C 05 Dec 2026 21:18:21.075 * oO0OoO0OoO0Oo Redis is starting oO0OoO0OoO0Oo
+79185:C 05 Dec 2026 21:18:21.075 * Redis version=255.255.255, bits=64, commit=e8240017, modified=0, pid=79185, just started
+79185:C 05 Dec 2026 21:18:21.075 * Configuration loaded
+79185:M 05 Dec 2026 21:18:21.075 * monotonic clock: ARM CNTVCT @ 1000 ticks/us
+79185:M 05 Dec 2026 21:18:21.075 * Running mode=standalone, port=26902.
+79185:M 05 Dec 2026 21:18:21.075 # WARNING: The TCP backlog setting of 511 cannot be enforced because kern.ipc.somaxconn is set to the lower value of 128.
+79185:M 05 Dec 2026 21:18:21.079 * <graph> Created new data type 'graphdata'
+79185:M 05 Dec 2026 21:18:21.079 * <graph> Created new data type 'graphmeta'
+79185:M 05 Dec 2026 21:18:21.079 * <graph> Disabled workers threadpool of size 0
+79185:M 05 Dec 2026 21:18:21.079 * <graph> Subscribe to config changes
+79185:M 05 Dec 2026 21:18:21.079 * <graph> Enabled role change notification
+79185:M 05 Dec 2026 21:18:21.079 * <graph> RediSearch initialized successfully.
+79185:M 05 Dec 2026 21:18:21.089 * Module 'graph' loaded from /Users/dvirdukhan/Code/worktrees/FalkorDB/vector-merge-mem/FalkorDB/target/release/libfalkordb.dylib
+79185:M 05 Dec 2026 21:18:21.089 * Server initialized
+79185:M 05 Dec 2026 21:18:21.089 * Ready to accept connections tcp
+80386:C 05 Dec 2026 21:19:15.883 * oO0OoO0OoO0Oo Redis is starting oO0OoO0OoO0Oo
+80386:C 05 Dec 2026 21:19:15.883 * Redis version=255.255.255, bits=64, commit=e8240017, modified=0, pid=80386, just started
+80386:C 05 Dec 2026 21:19:15.883 * Configuration loaded
+80386:M 05 Dec 2026 21:19:15.884 * monotonic clock: ARM CNTVCT @ 1000 ticks/us
+80386:M 05 Dec 2026 21:19:15.884 * Running mode=standalone, port=26912.
+80386:M 05 Dec 2026 21:19:15.884 # WARNING: The TCP backlog setting of 511 cannot be enforced because kern.ipc.somaxconn is set to the lower value of 128.
+80386:M 05 Dec 2026 21:19:15.888 * <graph> Created new data type 'graphdata'
+80386:M 05 Dec 2026 21:19:15.888 * <graph> Created new data type 'graphmeta'
+80386:M 05 Dec 2026 21:19:15.888 * <graph> Disabled workers threadpool of size 0
+80386:M 05 Dec 2026 21:19:15.888 * <graph> Subscribe to config changes
+80386:M 05 Dec 2026 21:19:15.888 * <graph> Enabled role change notification
+80386:M 05 Dec 2026 21:19:15.888 * <graph> RediSearch initialized successfully.
+80386:M 05 Dec 2026 21:19:15.891 * Module 'graph' loaded from /Users/dvirdukhan/Code/worktrees/FalkorDB/vector-merge-mem/FalkorDB/target/release/libfalkordb.dylib
+80386:M 05 Dec 2026 21:19:15.892 * Server initialized
+80386:M 05 Dec 2026 21:19:15.892 * Ready to accept connections tcp
+79185:M 05 Dec 2026 21:20:37.626 * User requested shutdown...
+79185:M 05 Dec 2026 21:20:37.627 # Redis is now ready to exit, bye bye...
+80386:M 05 Dec 2026 21:32:31.378 * User requested shutdown...
+80386:M 05 Dec 2026 21:32:31.378 # Redis is now ready to exit, bye bye...

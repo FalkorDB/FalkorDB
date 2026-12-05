@@ -1,0 +1,24 @@
+VBUILD 50000 4.4s
+VBUILD 100000 11.9s
+VBUILD 150000 21.0s
+VBUILD done 190000 29.5s
+VBUILD job ("V", "e") nodes=190000 threads=1 batched=false 29.6s cpu 29.4s
+VBUILD 52368 1.9s (batched, 4 threads)
+VBUILD 111168 5.6s (batched, 4 threads)
+VBUILD 169968 11.9s (batched, 4 threads)
+VBUILD 228768 18.8s (batched, 4 threads)
+VBUILD 287568 26.1s (batched, 4 threads)
+VBUILD 346368 34.7s (batched, 4 threads)
+VBUILD 405168 50.9s (batched, 4 threads)
+VBUILD 463968 62.3s (batched, 4 threads)
+VBUILD 522768 71.2s (batched, 4 threads)
+VBUILD 581568 79.9s (batched, 4 threads)
+VBUILD 640368 89.1s (batched, 4 threads)
+VBUILD 699168 97.8s (batched, 4 threads)
+VBUILD 757968 106.3s (batched, 4 threads)
+VBUILD 816768 115.6s (batched, 4 threads)
+VBUILD 875568 124.5s (batched, 4 threads)
+VBUILD 934368 134.5s (batched, 4 threads)
+VBUILD walk unmarked=0 room=0 evict=0 failed=0
+VBUILD done 980000 141.9s (batched, 4 threads)
+VBUILD job ("V", "e") nodes=980000 threads=4 batched=true 142.0s cpu 419.3s
