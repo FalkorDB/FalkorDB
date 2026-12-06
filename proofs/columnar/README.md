@@ -91,7 +91,7 @@ The entries below are hazards, none reachable from Cypher today. They are record
 
 One more difference that isn't counted as a bug: columnar `CASE` or `AND` can report a different row's error message than the per-row path. Both paths still raise an error.
 
-This project has no CONDITIONAL rows.
+CONDITIONAL rows (#3437): `materialize_node_property_exact`, `eval_property` and `VectorEval::eval` (through its `eval_property` arm) rest on `hlook` in `IntLane.matNodeExact_eq`: the committed lookup `byIdxN` equals unpacking the packed lookup, i.e. `SpanRef::get` is lookup-then-`unpack` (proved in proofs/pending_commit `Content.spanGet_eq`, not linked to this project's store model).
 
 ## Files
 
@@ -127,7 +127,7 @@ The project imports `../core` (the engine value) and `../expr_semantics` (the ex
 | Bucket | Rows |
 |---|---|
 | PROVEN | 146 |
-| CONDITIONAL | 2 |
+| CONDITIONAL | 3 |
 | MODELLED | 16 |
 | NOT COVERED | 2 |
 
