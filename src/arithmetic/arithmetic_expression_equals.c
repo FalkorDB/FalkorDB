@@ -38,6 +38,13 @@ static bool _OperandEquals
 
 	switch (a->type) {
 		case AR_EXP_CONSTANT:
+			// pointers (e.g. topath's named-path AST argument) have no value
+			// ordering: they are equal only if they point at the same thing
+			if (SI_TYPE (a->constant) == T_PTR ||
+				SI_TYPE (b->constant) == T_PTR) {
+				return SI_TYPE (a->constant) == SI_TYPE (b->constant) &&
+					a->constant.ptrval == b->constant.ptrval ;
+			}
 			return SIValue_Compare (a->constant, b->constant, NULL) == 0 ;
 		case AR_EXP_VARIADIC:
 			return strcmp (a->variadic.entity_alias,
