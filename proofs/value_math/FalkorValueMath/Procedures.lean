@@ -59,13 +59,11 @@ structure VecOpts where
   efConstruction : Option Nat
   efRuntime : Option Nat
 
-/-- `Field`: `name`/`numeric_arr_name`/`string_arr_name` are `CString`s; `none` inside
-models a non-UTF-8 name (`to_str()` fails). -/
+/-- `Field`: `name` is a `CString`; `none` models a non-UTF-8 name (`to_str()` fails). Since
+#3751 the array companions are not read from the field: they are derived from `name`. -/
 structure Field where
   ty : IdxTy
   name : Option String
-  numArr : Option (Option String)
-  strArr : Option (Option String)
   vec : Option VecOpts
 
 structure IndexInfo where
@@ -163,12 +161,24 @@ def optionsOf (i : IndexInfo) : List (String × V F) :=
 def statusOf (i : IndexInfo) : String :=
   if i.pending > 0 then s!"[Indexing] {i.progress}/{i.total}: UNDER CONSTRUCTION" else "OPERATIONAL"
 
-/-- RediSearch field names of one `Field` (:237-249): name if non-empty, then the two
-array companions when present and valid UTF-8. -/
+/-- Field names of one `Field` (`db_indexes`): the name if non-empty, then, for a range field with
+a non-empty name, C's two array companions `name:numeric:arr` and `name:string:arr` (#3751: formatted
+from the name, not read from the field). -/
 def fieldNames (f : Field) : List String :=
-  (let n := f.name.getD ""; if n.isEmpty then [] else [n]) ++
-  (match f.numArr with | some (some s) => [s] | _ => []) ++
-  (match f.strArr with | some (some s) => [s] | _ => [])
+  let n := f.name.getD ""
+  (if n.isEmpty then [] else [n]) ++
+  (if f.ty = .range ∧ !n.isEmpty then [n ++ ":numeric:arr", n ++ ":string:arr"] else [])
+
+/-- A range field reports its scalar name and both array companions, in that order; any other
+kind reports its name alone; an empty (or non-UTF-8) name reports nothing. -/
+theorem fieldNames_spec (f : Field) (n : String) (hn : f.name = some n) (hne : n.isEmpty = false) :
+    fieldNames f = (if f.ty = .range then [n, n ++ ":numeric:arr", n ++ ":string:arr"] else [n]) := by
+  unfold fieldNames
+  simp only [hn, Option.getD_some, hne]
+  by_cases h : f.ty = .range <;> simp [h]
+
+theorem fieldNames_empty (f : Field) (h : f.name.getD "" = "") : fieldNames f = [] := by
+  simp [fieldNames, h]
 
 /-- The `info.fields` names (:232-252): walked in `field_order`, missing keys skipped. -/
 def infoNames (i : IndexInfo) : List String :=

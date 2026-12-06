@@ -16,3 +16,4 @@ import RuntimeCore.Cell
 import RuntimeCore.Reuse
 import RuntimeCore.QueryGraph
 import RuntimeCore.Discharge
+import RuntimeCore.QueryHolds
