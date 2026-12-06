@@ -47,15 +47,135 @@ use crate::runtime::{ordermap::OrderMap, runtime::Runtime, value::Value};
 use arcstr::ArcStr;
 use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 
-fn get_int_field(
-    map: &OrderMap<ArcStr, Value>,
-    field: &str,
-) -> Option<i64> {
-    map.get_str(field).and_then(|v| match v {
-        Value::Int(i) => Some(*i),
-        Value::Float(f) => Some(*f as i64),
-        _ => None,
-    })
+/// Largest slot count of any struct constructor (`localdatetime`).
+const MAX_SLOTS: usize = 10;
+
+/// The message C gives for an unknown map key, whichever constructor it is.
+const UNKNOWN_KEY: &str = "datetime components map contains an unknown key";
+
+/// Sub-second keys C accepts on `localtime` / `localdatetime`. They are
+/// type-checked but still dropped (#2585).
+const SUBSECOND_KEYS: &[&str] = &["millisecond", "microsecond", "nanosecond"];
+
+/// One map component, `None` when the key was not written. Absent and `null`
+/// are different: `{month: null}` is `Some(Value::Null)` and is rejected.
+type Components<'a> = [Option<&'a Value>; MAX_SLOTS];
+
+/// Sort a map's entries into `keys` slots in one pass. Keys match
+/// case-insensitively, as in C. A key in neither `keys` nor `extra`, or a
+/// repeated one, is an error, reported after any bad value like C does. When
+/// several values are bad the error is the last one in C's check `order`
+/// (C keeps overwriting its error), whatever order the map was written in.
+fn map_components<'a>(
+    map: &'a OrderMap<ArcStr, Value>,
+    keys: &[&str],
+    extra: &[&str],
+    numeric: bool,
+    order: &[usize],
+) -> Result<Components<'a>, String> {
+    let mut out: Components = [None; MAX_SLOTS];
+    let mut unknown = false;
+    let mut extra_vals: Components = [None; MAX_SLOTS];
+    for (k, v) in map.iter() {
+        if let Some(i) = keys.iter().position(|s| s.eq_ignore_ascii_case(k)) {
+            // C counts every key of the map and subtracts the components it
+            // found, so a second spelling of one (`month`, `Month`) is left
+            // over and counts as an unknown key. The first one is the value.
+            if out[i].is_some() {
+                unknown = true;
+            } else {
+                out[i] = Some(v);
+            }
+        } else if let Some(i) = extra.iter().position(|s| s.eq_ignore_ascii_case(k)) {
+            if extra_vals[i].is_some() {
+                unknown = true;
+            } else {
+                extra_vals[i] = Some(v);
+            }
+        } else {
+            unknown = true;
+        }
+    }
+    // The sub-second keys are checked after every other component in C.
+    let mut bad = None;
+    for (v, key) in extra_vals.iter().zip(extra) {
+        if let Some(v) = v
+            && let Err(e) = int_component(v, key)
+        {
+            bad = Some(e);
+        }
+    }
+    if let Some(e) = bad {
+        return Err(e);
+    }
+    if unknown {
+        // A bad value is reported before the unknown key, as in C: an integer
+        // for a date or time component, any number for a duration's.
+        for &i in order {
+            match out[i] {
+                None | Some(Value::Int(_)) => {}
+                Some(Value::Float(_)) if numeric => {}
+                Some(_) if numeric => bad = Some(format!("{} must be a numerical value", keys[i])),
+                Some(v) => bad = int_component(v, keys[i]).err(),
+            }
+        }
+        return Err(bad.unwrap_or_else(|| UNKNOWN_KEY.to_string()));
+    }
+    Ok(out)
+}
+
+/// Components of a rewritten positional call: `args` is the slot values
+/// followed by the presence mask (see `rewrite_struct_constructor`). A slot
+/// whose bit is clear was not written, whatever value sits in it.
+fn struct_components(args: &[Value]) -> Components<'_> {
+    let (mask, slots) = if let Some((Value::Int(mask), slots)) = args.split_last() {
+        (*mask, slots)
+    } else {
+        debug_assert!(
+            false,
+            "a rewritten struct constructor ends in its presence mask"
+        );
+        (0, &[][..])
+    };
+    let mut out: Components = [None; MAX_SLOTS];
+    for (i, v) in slots.iter().enumerate() {
+        if mask >> i & 1 == 1 {
+            out[i] = Some(v);
+        }
+    }
+    out
+}
+
+/// A date/time component must be an integer: `null`, strings and floats are
+/// errors, not defaults (C: `<key> must be an integer value`).
+fn int_component(
+    v: &Value,
+    key: &str,
+) -> Result<i64, String> {
+    match v {
+        Value::Int(i) => Ok(*i),
+        _ => Err(format!("{key} must be an integer value")),
+    }
+}
+
+/// Validate the written components against `keys`; absent ones stay `None`.
+/// Every one is checked, in C's `order`, and the last bad one is the error.
+fn int_components(
+    vals: &[Option<&Value>],
+    keys: &[&str],
+    order: &[usize],
+) -> Result<[Option<i64>; MAX_SLOTS], String> {
+    let mut out = [None; MAX_SLOTS];
+    let mut bad = None;
+    for &i in order {
+        if let Some(v) = vals[i] {
+            match int_component(v, keys[i]) {
+                Ok(n) => out[i] = Some(n),
+                Err(e) => bad = Some(e),
+            }
+        }
+    }
+    bad.map_or(Ok(out), Err)
 }
 
 /// Validate an optional date component against its inclusive range, with the
@@ -127,16 +247,38 @@ fn date_from_components(
         .ok_or_else(|| format!("Invalid date: year={year}, month={month}, day={day}"))
 }
 
-fn date_from_map(map: &OrderMap<ArcStr, Value>) -> Result<NaiveDate, String> {
-    date_from_components(
-        get_int_field(map, "year"),
-        get_int_field(map, "month"),
-        get_int_field(map, "day"),
-        get_int_field(map, "week"),
-        get_int_field(map, "dayOfWeek"),
-        get_int_field(map, "quarter"),
-        get_int_field(map, "dayOfQuarter"),
-    )
+fn date_from_values(vals: &[Option<&Value>]) -> Result<NaiveDate, String> {
+    let c = int_components(&vals[..7], &DATE_SLOTS, &DATE_ORDER)?;
+    date_from_components(c[0], c[1], c[2], c[3], c[4], c[5], c[6])
+}
+
+/// Presence-masked positional args to validated ints, without the
+/// intermediate `Components` array: this is the per-row path.
+fn struct_ints(
+    args: &[Value],
+    keys: &[&str],
+    order: &[usize],
+) -> Result<[Option<i64>; MAX_SLOTS], String> {
+    let mask = if let Some(Value::Int(mask)) = args.last() {
+        *mask
+    } else {
+        debug_assert!(
+            false,
+            "a rewritten struct constructor ends in its presence mask"
+        );
+        0
+    };
+    let mut out = [None; MAX_SLOTS];
+    let mut bad = None;
+    for &i in order {
+        if mask >> i & 1 == 1 {
+            match int_component(&args[i], keys[i]) {
+                Ok(n) => out[i] = Some(n),
+                Err(e) => bad = Some(e),
+            }
+        }
+    }
+    bad.map_or(Ok(out), Err)
 }
 
 fn time_from_components(
@@ -144,29 +286,21 @@ fn time_from_components(
     minute: Option<i64>,
     second: Option<i64>,
 ) -> Result<NaiveTime, String> {
-    let hour = hour.unwrap_or(0) as u32;
-    let minute = minute.unwrap_or(0) as u32;
-    let second = second.unwrap_or(0) as u32;
-    NaiveTime::from_hms_opt(hour, minute, second)
+    let hour = hour.unwrap_or(0);
+    let minute = minute.unwrap_or(0);
+    let second = second.unwrap_or(0);
+    // `try_from`, not `as`: 4294967297 must not wrap to 1.
+    u32::try_from(hour)
+        .ok()
+        .zip(u32::try_from(minute).ok())
+        .zip(u32::try_from(second).ok())
+        .and_then(|((h, m), s)| NaiveTime::from_hms_opt(h, m, s))
         .ok_or_else(|| format!("Invalid time: hour={hour}, minute={minute}, second={second}"))
 }
 
-fn time_from_map(map: &OrderMap<ArcStr, Value>) -> Result<NaiveTime, String> {
-    time_from_components(
-        get_int_field(map, "hour"),
-        get_int_field(map, "minute"),
-        get_int_field(map, "second"),
-    )
-}
-
-/// Extract i64 from positional slot arg (Int/Float/Null).
-#[inline]
-const fn slot_to_int(v: &Value) -> Option<i64> {
-    match v {
-        Value::Int(i) => Some(*i),
-        Value::Float(f) => Some(*f as i64),
-        _ => None,
-    }
+fn time_from_values(vals: &[Option<&Value>]) -> Result<NaiveTime, String> {
+    let c = int_components(&vals[..3], &LOCALTIME_SLOTS, &LOCALTIME_ORDER)?;
+    time_from_components(c[0], c[1], c[2])
 }
 
 // Parse date from ISO string formats.
@@ -567,7 +701,7 @@ pub const fn decompose_duration(dur_secs: i64) -> Result<(i32, i32, i64), String
 pub fn date_pure(args: &[Value]) -> Result<Value, String> {
     match args.first() {
         Some(Value::Map(map)) => {
-            let d = date_from_map(map)?;
+            let d = date_from_values(&map_components(map, &DATE_SLOTS, &[], false, &DATE_ORDER)?)?;
             let ts = d.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp();
             Ok(Value::Date(ts))
         }
@@ -584,7 +718,13 @@ pub fn date_pure(args: &[Value]) -> Result<Value, String> {
 pub fn localtime_pure(args: &[Value]) -> Result<Value, String> {
     match args.first() {
         Some(Value::Map(map)) => {
-            let t = time_from_map(map)?;
+            let t = time_from_values(&map_components(
+                map,
+                &LOCALTIME_SLOTS,
+                SUBSECOND_KEYS,
+                false,
+                &LOCALTIME_ORDER,
+            )?)?;
             let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
             let dt = NaiveDateTime::new(epoch, t);
             Ok(Value::Time(dt.and_utc().timestamp()))
@@ -603,8 +743,19 @@ pub fn localtime_pure(args: &[Value]) -> Result<Value, String> {
 pub fn localdatetime_pure(args: &[Value]) -> Result<Value, String> {
     match args.first() {
         Some(Value::Map(map)) => {
-            let d = date_from_map(map)?;
-            let t = time_from_map(map)?;
+            let vals = map_components(
+                map,
+                &LOCALDATETIME_SLOTS,
+                SUBSECOND_KEYS,
+                false,
+                &LOCALDATETIME_ORDER,
+            )?;
+            // Every component is type-checked before the date is built, as in
+            // the literal-map path (`localdatetime_struct_pure`) and in C: an
+            // invalid `hour` is reported even when the month is out of range.
+            let c = int_components(&vals, &LOCALDATETIME_SLOTS, &LOCALDATETIME_ORDER)?;
+            let d = date_from_components(c[0], c[1], c[2], c[3], c[4], c[5], c[6])?;
+            let t = time_from_components(c[7], c[8], c[9])?;
             let dt = NaiveDateTime::new(d, t);
             Ok(Value::Datetime(dt.and_utc().timestamp()))
         }
@@ -619,34 +770,13 @@ pub fn localdatetime_pure(args: &[Value]) -> Result<Value, String> {
 
 pub fn duration_pure(args: &[Value]) -> Result<Value, String> {
     match args.first() {
-        Some(Value::Map(map)) => {
-            let mut years = 0i64;
-            let mut months = 0i64;
-            let mut weeks = 0i64;
-            let mut days = 0i64;
-            let mut hours = 0i64;
-            let mut minutes = 0i64;
-            let mut seconds = 0i64;
-            for (k, v) in map.iter() {
-                let n = match v {
-                    Value::Int(i) => *i,
-                    Value::Float(f) => *f as i64,
-                    _ => continue,
-                };
-                match k.as_str() {
-                    "years" => years = n,
-                    "months" => months = n,
-                    "weeks" => weeks = n,
-                    "days" => days = n,
-                    "hours" => hours = n,
-                    "minutes" => minutes = n,
-                    "seconds" => seconds = n,
-                    _ => {}
-                }
-            }
-            let ts = construct_duration_secs(years, months, weeks, days, hours, minutes, seconds)?;
-            Ok(Value::Duration(ts))
-        }
+        Some(Value::Map(map)) => duration_from_values(&map_components(
+            map,
+            &DURATION_SLOTS,
+            &[],
+            true,
+            &DURATION_ORDER,
+        )?),
         Some(Value::String(s)) => {
             let (years, months, weeks, days, hours, minutes, seconds) = parse_duration_string(s)?;
             let ts = construct_duration_secs(years, months, weeks, days, hours, minutes, seconds)?;
@@ -665,12 +795,12 @@ pub fn duration_pure(args: &[Value]) -> Result<Value, String> {
 // ---------------------------------------------------------------------------
 
 /// Slot order: [years, months, weeks, days, hours, minutes, seconds]
-const DURATION_SLOTS: &[&str] = &[
+const DURATION_SLOTS: [&str; 7] = [
     "years", "months", "weeks", "days", "hours", "minutes", "seconds",
 ];
 
 /// Slot order: [year, month, day, week, dayOfWeek, quarter, dayOfQuarter]
-const DATE_SLOTS: &[&str] = &[
+const DATE_SLOTS: [&str; 7] = [
     "year",
     "month",
     "day",
@@ -681,10 +811,10 @@ const DATE_SLOTS: &[&str] = &[
 ];
 
 /// Slot order: [hour, minute, second]
-const LOCALTIME_SLOTS: &[&str] = &["hour", "minute", "second"];
+const LOCALTIME_SLOTS: [&str; 3] = ["hour", "minute", "second"];
 
 /// Slot order: [year, month, day, week, dayOfWeek, quarter, dayOfQuarter, hour, minute, second]
-const LOCALDATETIME_SLOTS: &[&str] = &[
+const LOCALDATETIME_SLOTS: [&str; 10] = [
     "year",
     "month",
     "day",
@@ -697,62 +827,117 @@ const LOCALDATETIME_SLOTS: &[&str] = &[
     "second",
 ];
 
-pub fn duration_struct_pure(args: &[Value]) -> Result<Value, String> {
-    debug_assert_eq!(args.len(), 7);
-    let years = slot_to_int(&args[0]).unwrap_or(0);
-    let months = slot_to_int(&args[1]).unwrap_or(0);
-    let weeks = slot_to_int(&args[2]).unwrap_or(0);
-    let days = slot_to_int(&args[3]).unwrap_or(0);
-    let hours = slot_to_int(&args[4]).unwrap_or(0);
-    let minutes = slot_to_int(&args[5]).unwrap_or(0);
-    let seconds = slot_to_int(&args[6]).unwrap_or(0);
-    let ts = construct_duration_secs(years, months, weeks, days, hours, minutes, seconds)?;
+/// The order C type-checks the components in. It keeps overwriting one error
+/// slot, so with several bad values the last one here is reported, whatever
+/// order the map was written in. Indices are slots of the arrays above.
+const DURATION_ORDER: [usize; 7] = [0, 1, 2, 3, 4, 5, 6];
+/// year, quarter, dayOfQuarter, month, week, day, dayOfWeek.
+const DATE_ORDER: [usize; 7] = [0, 5, 6, 1, 3, 2, 4];
+const LOCALTIME_ORDER: [usize; 3] = [0, 1, 2];
+/// The date components, then hour, minute, second.
+const LOCALDATETIME_ORDER: [usize; 10] = [0, 5, 6, 1, 3, 2, 4, 7, 8, 9];
+
+/// Build a duration from validated components. Each must be a number; as in C
+/// a fraction carries into the smaller units (`days: 1.5` is `P1DT12H`).
+#[allow(
+    clippy::many_single_char_names,
+    reason = "the seven duration components, in the order construct_duration_secs takes them"
+)]
+fn duration_from_values(vals: &[Option<&Value>]) -> Result<Value, String> {
+    let mut ints = [0i64; 7];
+    let mut floats = [0f64; 7];
+    let mut any_float = false;
+    let mut bad = None;
+    for (i, (v, key)) in vals.iter().zip(&DURATION_SLOTS).enumerate() {
+        match v {
+            None => {}
+            Some(Value::Int(n)) => {
+                ints[i] = *n;
+                floats[i] = *n as f64;
+            }
+            Some(Value::Float(f)) => {
+                floats[i] = *f;
+                any_float = true;
+            }
+            // C overwrites its error slot, so the last bad component wins.
+            Some(_) => bad = Some(format!("{key} must be a numerical value")),
+        }
+    }
+    if let Some(e) = bad {
+        return Err(e);
+    }
+    let ts = if any_float {
+        construct_duration_secs_float(floats)?
+    } else {
+        let [y, mo, w, d, h, mi, s] = ints;
+        construct_duration_secs(y, mo, w, d, h, mi, s)?
+    };
     Ok(Value::Duration(ts))
 }
 
+/// Largest total (in seconds) a float duration may reach. `i64::MAX` is about
+/// 9.22e18; the headroom keeps the `f64` -> `i64` cast clear of rounding at
+/// the edge, and `check_date_range` rejects far smaller values anyway.
+const DURATION_SECS_LIMIT: f64 = 9.0e18;
+
+/// Duration with fractional components, following C's `duration_from_epoch_utc`:
+/// components are 32-bit floats, whole years and months anchor the date, the
+/// fractions of a year / month count as 365.25 / 30.44 days, and the rest is
+/// summed in seconds and truncated toward zero.
+#[allow(
+    clippy::suboptimal_flops,
+    reason = "unfused, as C computes it: a fused multiply-add can round differently"
+)]
+fn construct_duration_secs_float(c: [f64; 7]) -> Result<i64, String> {
+    let [years, months, weeks, days, hours, minutes, seconds] = c.map(|x| x as f32);
+    if !c.iter().all(|x| x.is_finite()) {
+        return Err("Duration overflow: components must be finite".to_string());
+    }
+    let (years, months) = (f64::from(years), f64::from(months));
+    let (years_int, months_int) = (years.trunc(), months.trunc());
+    let extra_days = (years - years_int) * 365.25 + (months - months_int) * 30.44;
+    let total = (f64::from(weeks * 7.0 + days) + extra_days) * 86400.0
+        + f64::from(hours * 3600.0)
+        + f64::from(minutes * 60.0)
+        + f64::from(seconds);
+    if !total.is_finite() || total.abs() >= DURATION_SECS_LIMIT {
+        return Err("Duration overflow".to_string());
+    }
+    // years_int / months_int are saturated by the cast; construct_duration_secs
+    // rejects anything outside its range.
+    let base = construct_duration_secs(years_int as i64, months_int as i64, 0, 0, 0, 0, 0)?;
+    base.checked_add(total as i64)
+        .ok_or_else(|| "Duration overflow when combining components".to_string())
+        .and_then(check_date_range)
+}
+
+pub fn duration_struct_pure(args: &[Value]) -> Result<Value, String> {
+    debug_assert_eq!(args.len(), 8);
+    duration_from_values(&struct_components(args))
+}
+
 pub fn date_struct_pure(args: &[Value]) -> Result<Value, String> {
-    debug_assert_eq!(args.len(), 7);
-    let d = date_from_components(
-        slot_to_int(&args[0]),
-        slot_to_int(&args[1]),
-        slot_to_int(&args[2]),
-        slot_to_int(&args[3]),
-        slot_to_int(&args[4]),
-        slot_to_int(&args[5]),
-        slot_to_int(&args[6]),
-    )?;
+    debug_assert_eq!(args.len(), 8);
+    let c = struct_ints(args, &DATE_SLOTS, &DATE_ORDER)?;
+    let d = date_from_components(c[0], c[1], c[2], c[3], c[4], c[5], c[6])?;
     let ts = d.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp();
     Ok(Value::Date(ts))
 }
 
 pub fn localtime_struct_pure(args: &[Value]) -> Result<Value, String> {
-    debug_assert_eq!(args.len(), 3);
-    let t = time_from_components(
-        slot_to_int(&args[0]),
-        slot_to_int(&args[1]),
-        slot_to_int(&args[2]),
-    )?;
+    debug_assert_eq!(args.len(), 4);
+    let c = struct_ints(args, &LOCALTIME_SLOTS, &LOCALTIME_ORDER)?;
+    let t = time_from_components(c[0], c[1], c[2])?;
     let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
     let dt = NaiveDateTime::new(epoch, t);
     Ok(Value::Time(dt.and_utc().timestamp()))
 }
 
 pub fn localdatetime_struct_pure(args: &[Value]) -> Result<Value, String> {
-    debug_assert_eq!(args.len(), 10);
-    let d = date_from_components(
-        slot_to_int(&args[0]),
-        slot_to_int(&args[1]),
-        slot_to_int(&args[2]),
-        slot_to_int(&args[3]),
-        slot_to_int(&args[4]),
-        slot_to_int(&args[5]),
-        slot_to_int(&args[6]),
-    )?;
-    let t = time_from_components(
-        slot_to_int(&args[7]),
-        slot_to_int(&args[8]),
-        slot_to_int(&args[9]),
-    )?;
+    debug_assert_eq!(args.len(), 11);
+    let c = struct_ints(args, &LOCALDATETIME_SLOTS, &LOCALDATETIME_ORDER)?;
+    let d = date_from_components(c[0], c[1], c[2], c[3], c[4], c[5], c[6])?;
+    let t = time_from_components(c[7], c[8], c[9])?;
     let dt = NaiveDateTime::new(d, t);
     Ok(Value::Datetime(dt.and_utc().timestamp()))
 }
@@ -891,14 +1076,15 @@ pub fn register(funcs: &mut Functions) {
     funcs.set_pure_fn("localtime", localtime_pure, constructor_args());
     funcs.set_pure_fn("localdatetime", localdatetime_pure, constructor_args());
     funcs.set_pure_fn("duration", duration_pure, constructor_args());
-    funcs.set_struct_fn("date", date_struct_pure, DATE_SLOTS);
-    funcs.set_struct_fn("localtime", localtime_struct_pure, LOCALTIME_SLOTS);
+    funcs.set_struct_fn("date", date_struct_pure, &DATE_SLOTS, true);
+    funcs.set_struct_fn("localtime", localtime_struct_pure, &LOCALTIME_SLOTS, true);
     funcs.set_struct_fn(
         "localdatetime",
         localdatetime_struct_pure,
-        LOCALDATETIME_SLOTS,
+        &LOCALDATETIME_SLOTS,
+        true,
     );
-    funcs.set_struct_fn("duration", duration_struct_pure, DURATION_SLOTS);
+    funcs.set_struct_fn("duration", duration_struct_pure, &DURATION_SLOTS, true);
 }
 
 #[cfg(test)]
@@ -924,6 +1110,11 @@ mod tests {
         day_of_quarter: Option<i64>,
     ) -> Vec<Value> {
         let slot = |v: Option<i64>| v.map_or(Value::Null, Value::Int);
+        // bit i set = slot i written (year is slot 0, week 3, quarter 5, dayOfQuarter 6)
+        let mask = 1
+            | i64::from(week.is_some()) << 3
+            | i64::from(quarter.is_some()) << 5
+            | i64::from(day_of_quarter.is_some()) << 6;
         vec![
             Value::Int(year),
             Value::Null,
@@ -932,6 +1123,7 @@ mod tests {
             Value::Null,
             slot(quarter),
             slot(day_of_quarter),
+            Value::Int(mask),
         ]
     }
 
