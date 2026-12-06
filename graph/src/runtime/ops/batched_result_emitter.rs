@@ -569,6 +569,13 @@ impl<'a, I: GatherItem> BatchedResultEmitter<'a, I> {
         }
     }
 
+    /// Pack full [`BATCH_SIZE`] batches from now on, ignoring the hint the emitter
+    /// was built with. For a consumer whose correctness depends on how many rows
+    /// arrive per batch.
+    pub(crate) const fn lift_pack_ceiling(&mut self) {
+        self.pack_ceiling = BATCH_SIZE;
+    }
+
     /// Install a parent batch for the lazy expand path: installs the batch but
     /// builds **no** per-row iterators up front. Resets the active-row
     /// [`cursor`](Self::cursor) so the next [`emit_lazy`](Self::emit_lazy) starts
@@ -796,6 +803,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::{batch::BatchBuilder, row::Row};
 
     /// A hinted cap sizes the first batch and then doubles back to
     /// [`BATCH_SIZE`], so a lowered ceiling can never pin the emitter to a tiny
@@ -835,6 +843,30 @@ mod tests {
             e.pack_ceiling, BATCH_SIZE,
             "ceiling saturates at BATCH_SIZE and never exceeds it"
         );
+    }
+
+    /// Operators call `emit_lazy` before seeding their first input; that call
+    /// emits nothing and must not grow the ceiling, or the first real batch is
+    /// already twice the hint.
+    #[test]
+    fn empty_emit_keeps_the_ceiling() {
+        let mut e = BatchedResultEmitter::<NodeId>::new(0, Some(1));
+        for _ in 0..3 {
+            assert!(e.emit_lazy(|_b, _row| Ok(None)).expect("emit").is_none());
+            assert_eq!(e.pack_ceiling, 1);
+        }
+        e.seed(one_row_batch());
+        let out = e
+            .emit_lazy(|_b, _row| Ok(Some(RowIter::many(Box::new((0..).map(NodeId::from))))))
+            .expect("emit");
+        assert_eq!(out.map(|b| b.active_len()), Some(1));
+        assert_eq!(e.pack_ceiling, 2);
+    }
+
+    fn one_row_batch() -> Batch<'static> {
+        let mut builder = BatchBuilder::new();
+        builder.push_row(&Row::new());
+        builder.finish()
     }
 
     /// A cap at or above a full batch is not a cap at all, and must not switch

@@ -9,6 +9,7 @@
 | `refill`                  | `refill_from_cursor` |
 | `drain`                   | `drain_pending_entry` |
 | `loop`, `emit`            | `emit_lazy` (loop + ceiling doubling) |
+| `lift`                    | `lift_pack_ceiling` |
 | `seed`, `reset`           | `seed`; `reset` |
 | `drive`                   | the operator's pull loop: `emit_lazy` until `None`, then pull the next child batch and `seed` (e.g. `ExpandIntoOp::next`, `ops/expand_into.rs`) |
 
@@ -126,6 +127,9 @@ def emit (f : Nat → Option (RowIter β)) (s : St β) : Option (List (Nat × β
   let r := loop f s.ceiling (2 * s.rows.length + 2) 0 [] s
   let s' := { r.2 with ceiling := min (s.ceiling * 2) BATCH_SIZE }
   (if r.1 = [] then none else some r.1, s')
+
+/-- `lift_pack_ceiling`: full batches from now on. -/
+def lift (s : St β) : St β := { s with ceiling := BATCH_SIZE }
 
 /-- `seed` installs a new parent batch and resets the cursor; `pending` is
 left alone (the Rust `debug_assert!`s it is empty — `emit_none_pending` shows the
@@ -437,6 +441,12 @@ returns `None` and leaves the state (so the ceiling) untouched. -/
 theorem emit_unseeded (f : Nat → Option (RowIter β)) (s : St β) (hw : Wf s)
     (hs : s.seeded = false) : emit f s = (none, s) := by
   simp [emit, (unprimed_iff s hw).2 hs]
+
+/-- `lift_pack_ceiling` puts the ceiling at `BATCH_SIZE` (inside `[1, BATCH_SIZE]`) and
+drops no work, so `drive_flatten` applies after it. -/
+theorem lift_spec (f : Nat → Option (RowIter β)) (s : St β) :
+    (lift s).ceiling = BATCH_SIZE ∧ 1 ≤ (lift s).ceiling ∧ remaining f (lift s) = remaining f s :=
+  ⟨rfl, by simp [lift, BATCH_SIZE], rfl⟩
 
 theorem ceiling_bounds (c : Nat) (h1 : 1 ≤ c) (h2 : c ≤ BATCH_SIZE) :
     1 ≤ min (c * 2) BATCH_SIZE ∧ min (c * 2) BATCH_SIZE ≤ BATCH_SIZE := by
