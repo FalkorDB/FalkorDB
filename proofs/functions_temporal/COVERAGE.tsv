@@ -47,7 +47,7 @@ graph/src/runtime/value.rs	days_in_month	804	PROVEN	daysInMonth: dim_link, civil
 graph/src/runtime/value.rs	is_leap	816	PROVEN	isLeap: isLeap_tmod, isLeap_add400
 graph/src/runtime/value.rs	days_from_civil	823	PROVEN	daysFromCivil: dfc_civil, civil_dfc, dfc_injective, daysFromCivil_day
 graph/src/runtime/value.rs	civil_from_days	843	PROVEN	civilFromDays: dfc_civil, civil_valid, civil_dfc, civilFromDays_exact, civilFromDays_trunc
-graph/src/runtime/value.rs	civil_from_days_wide	851	PROVEN	civilFromDaysI (the same Hinnant arithmetic with the i64 year, no `as i32`): dfc_civil, civil_valid, civil_dfc; civilFromDays_exact/_trunc relate the two
+graph/src/runtime/value.rs	civil_from_days_wide	851	PROVEN	civilFromDaysI (the same Hinnant arithmetic with the i64 year, no `as i32`): dfc_civil, civil_valid, civil_dfc; civilFromDays_exact/_trunc relate the two; civilFromDaysW (every i64 op checked, Wide.lean): civilFromDaysW_eq / civilFromDaysW_callers, no op overflows for any day = ts.div_euclid(86400) of an i64
 graph/src/runtime/value.rs	push_date	867	PROVEN	Components.pushDate: pushDate_eq, format_wide_years, formatDate_wide_distinct
 graph/src/runtime/value.rs	write_two_digits	892	PROVEN	Components.twoDigits: twoDigits_eq_pad, fourDigits_eq_pad
 graph/src/runtime/functions/spatial.rs	point_from_map_entries	38	PROVEN	SpatialFns.pointFromMapEntries: point_key_count, point_missing_lat, point_null_not_numeric, point_nan_refused, point_nan_lon_refused, point_ok_iff (range test on the f64 before `as f32`), point_range_msgs

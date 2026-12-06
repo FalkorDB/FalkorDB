@@ -21,16 +21,17 @@ import PendingCommit.PendingDeg
   `published`, `deferred_docs` and the schema baseline untouched
   (`clear_spec`) — and the graph's id batches are rolled in the same call
   (`endSegment_spec`).
-* `IndexDocs` also carries the native index's staged changes (`native`, feature
-  `index-falkordb`). `absorb` only `debug_assert!`s it is empty (`Pending::commit` applies
+* `IndexDocs` also carries the native index's staged changes (`native`; unconditional since #3751).
+  `absorb` only `debug_assert!`s it is empty (`Pending::commit` applies
   it first, `apply_index_writes` call :1465, defined graph.rs) and never touches it; `end_segment` clears it with
   the four RediSearch maps. Its semantics are proofs/index_layer's; the RediSearch fields
   modelled here are unchanged.
 * `effects_count` (:2013) is the documented sum; it counts each
   cancelled node and relationship twice (`effects_counts_cancelled`), and
   adds `staged_labels_removed` (`effects_counts_staged_removal`).
-* `new`/`default` (:522, :515), `set_schema_baseline` (:547): field-level
-  equations.
+* `new`/`default`, `set_schema_baseline`: field-level equations (`new_spec`, which also states
+  that `existing_nodes_by_attr` starts empty, #3751; the attribute index itself is `PS.setNodeAttrs`,
+  `PS.ByAttrInv` in `PendingState.lean`, and `clear_spec` empties it).
 -/
 namespace PendingCommit.PD
 open PA PS
@@ -355,13 +356,14 @@ structure Full where
   nodeLabels : List (Nat × Nat)
   schema : Nat × Nat × Nat × Nat
 
-/-- `Pending::new` / `Default` (:522, :515). -/
+/-- `Pending::new` / `Default`. -/
 def newFull : Full := ⟨PS.P0, ⟨Docs.empty, Docs.empty, Docs.empty⟩, [], [], (0, 0, 0, 0)⟩
 
 theorem new_spec : newFull.st.created = [] ∧ newFull.st.relsByType = [] ∧ newFull.st.deletedN = [] ∧
     newFull.st.cancelledN = [] ∧ newFull.st.newN = [] ∧ newFull.st.setL = [] ∧ newFull.logs.published = Docs.empty ∧
-    newFull.st.taken = [] ∧ newFull.schema = (0, 0, 0, 0) ∧ newFull.st.remL = [] ∧ newFull.st.stagedRem = 0 := by
-  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    newFull.st.taken = [] ∧ newFull.schema = (0, 0, 0, 0) ∧ newFull.st.remL = [] ∧ newFull.st.stagedRem = 0 ∧
+    newFull.st.byAttr = [] ∧ newFull.st.existN = [] := by
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- `set_schema_baseline` (:547): the four dictionary sizes. -/
 def setSchemaBaseline (f : Full) (labels types nattrs rattrs : Nat) : Full := { f with schema := (labels, types, nattrs, rattrs) }
@@ -370,11 +372,12 @@ theorem accessors_spec (f : Full) (a b c d : Nat) :
     (setSchemaBaseline f a b c d).schema = (a, b, c, d) ∧ (setSchemaBaseline f a b c d).st = f.st :=
   ⟨rfl, rfl⟩
 
-/-- The per-segment reset half of `end_segment` (:1939-2008). `offload` is
+/-- The per-segment reset half of `end_segment` (`existing_nodes_by_attr.clear()` included). `offload` is
 the `big_entries >= OFFLOAD_THRESHOLD` branch (maps moved to a background
 thread instead of cleared in place). -/
 def clearMaps (p : PS.P) : PS.P :=
-  { p with newN := [], existN := [], newR := [], existR := [], setL := [], remL := [], relsByType := [] }
+  { p with newN := [], existN := [], newR := [], existR := [], setL := [], remL := [],
+           relsByType := [], byAttr := [] }
 
 def clearBranch (f : Full) (offload : Bool) : Full :=
   -- `std::mem::take` (offload) or `.clear()` (in place): both leave the maps empty
@@ -400,10 +403,10 @@ theorem clear_spec (f : Full) :
     c.st.cancelledN = [] ∧ c.st.cancelledR = [] ∧ c.st.taken = [] ∧ c.st.newN = [] ∧ c.st.existN = [] ∧
     c.st.newR = [] ∧ c.st.existR = [] ∧ c.st.setL = [] ∧ c.st.remL = [] ∧ c.endpoints = [] ∧
     c.nodeLabels = [] ∧ c.logs.docs = Docs.empty ∧ c.logs.published = f.logs.published ∧
-    c.logs.deferred = f.logs.deferred ∧ c.schema = f.schema ∧ c.st.stagedRem = 0 := by
+    c.logs.deferred = f.logs.deferred ∧ c.schema = f.schema ∧ c.st.stagedRem = 0 ∧ c.st.byAttr = [] := by
   refine ⟨by simp [clearBranch], ?_⟩
   unfold clear clearBranch; cases decide (bigEntries f ≥ 4096) <;>
-    exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- `end_segment` (:1939): the reset above, then `g.roll_id_batches()`
 (graph.rs; `roll` here, `none` = its `Err`). The `Pending` reset happens

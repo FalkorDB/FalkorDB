@@ -15,8 +15,8 @@ for *any* indexer behaviour.
 | `commitDocs`      | `commit_index_kind`  (via `commit_index` , `commit_index_locked` ) |
 | `commitEdgeDocs`  | `commit_edge_index_locked`  (via `commit_edge_index` ) |
 | `commitIndexDocs` | `commit_index_docs`  (native apply, then `commit_index`/`commit_edge_index` per non-empty kind) |
-| `dropIndex`, `noSuchIndexMsg` | `drop_index`  (message :4160-4177) |
-| `indexInfo`       | `index_info`  |
+| `dropIndex`, `noSuchIndexMsg` | `drop_index`  (the `no such index` message) |
+| `indexInfo`       | `index_info`  (each info through `add_native_build`, #3751) |
 | `memEstimate`, `labelPass` | `memory_usage_report`  sampling arithmetic and seen-dedup |
 | `encodeOp`        | `encode_payload`  dispatch |
 | `getPlan`         | `get_plan`  cache decision |
@@ -178,8 +178,8 @@ theorem commitDocs_every_id (adds rems : List (Nat × List Nat)) (names : List S
     exact ⟨_, _, List.mem_map.2 ⟨_, hs, rfl⟩, _, List.mem_map.2 ⟨id, hi, rfl⟩⟩
 
 /-- `commit_index_docs` (graph.rs): first `apply_index_writes` (the native index's
-staged `docs.native`, a no-op without `index-falkordb`; its semantics belong to
-proofs/index_layer), then the RediSearch node documents iff `node_adds`/`node_removes` is
+staged `docs.native`; its semantics belong to
+proofs/native_index), then the RediSearch node documents iff `node_adds`/`node_removes` is
 non-empty, then the edge documents iff `edge_adds`/`edge_removes` is non-empty. The ops
 are the calls made, in order. -/
 def commitIndexDocs (nodeAddsEmpty nodeRemsEmpty edgeAddsEmpty edgeRemsEmpty : Bool) : List String :=
@@ -261,16 +261,10 @@ theorem dropIndex_none_noattr (dependsOn : String → Bool) (fieldsOfType : List
 example : noSuchIndexMsg "L" ["a", "b"] = "Unable to drop index on :L(a, b): no such index." := by
   decide +kernel
 
-/-- `index_info`: node infos tagged `NODE`, then edge infos tagged `RELATIONSHIP`. -/
-def indexInfo {I} (nodeInfos edgeInfos : List I) : List (String × I) :=
-  nodeInfos.map ("NODE", ·) ++ edgeInfos.map ("RELATIONSHIP", ·)
-theorem indexInfo_length {I} (a b : List I) : (indexInfo a b).length = a.length + b.length := by
-  simp [indexInfo]
+/-! ## `add_native_build` / `native_build_total` (#3585; unconditional since #3751)
 
-/-! ## `add_native_build` / `native_build_total` (`index-falkordb` only, #3585)
-
-Both are `#[cfg(feature = "index-falkordb")]` and run only from `index_info`: under the feature a
-label with a `Building` native Range column reports that build's progress. The column's own state
+Both run only from `index_info`: a label with a `Building` native Range column reports that build's
+progress. The column's own state
 is `FalkorDbIndex::building_read` (proofs/native_index), taken here as the per-attribute answer
 `Option Nat` (`none` = not a `Building` column). -/
 
@@ -386,6 +380,45 @@ theorem addNativeBuild_progress_min (g : G V) (isNode : Bool) (label : String)
     simp only [addNativeBuild, nbFold, hf]
     simp [hp]
     omega
+
+/-- What `index_info` takes from one indexer entry: the label (or type), each field's
+`(is a Range field, FalkorDbIndex::building_read)`, and the `IndexInfo` fields the native pass touches. -/
+structure InfoIn where
+  label : String
+  attrs : List (Bool × Option Nat)
+  info : BuildInfo
+
+/-- `index_info`: node infos tagged `NODE`, then edge infos tagged `RELATIONSHIP`, each passed through
+`add_native_build` with its own label/type (`EntityType::Node` / `Relationship`). -/
+def indexInfo (g : G V) (nodeInfos edgeInfos : List InfoIn) : List (String × BuildInfo) :=
+  nodeInfos.map (fun i => ("NODE", addNativeBuild g true i.label i.attrs i.info)) ++
+  edgeInfos.map (fun i => ("RELATIONSHIP", addNativeBuild g false i.label i.attrs i.info))
+
+theorem indexInfo_length (g : G V) (a b : List InfoIn) : (indexInfo g a b).length = a.length + b.length := by
+  simp [indexInfo]
+
+/-- **`indexInfo_spec`**: every reported entry is a node (resp. relationship) info passed through
+`add_native_build`, tagged by entity type; one entry per input, nodes first. -/
+theorem indexInfo_spec (g : G V) (a b : List InfoIn) (t : String) (r : BuildInfo) :
+    (t, r) ∈ indexInfo g a b ↔
+      (t = "NODE" ∧ ∃ i ∈ a, r = addNativeBuild g true i.label i.attrs i.info) ∨
+      (t = "RELATIONSHIP" ∧ ∃ i ∈ b, r = addNativeBuild g false i.label i.attrs i.info) := by
+  simp only [indexInfo, List.mem_append, List.mem_map, Prod.mk.injEq]
+  constructor
+  · rintro (⟨i, hi, h1, h2⟩ | ⟨i, hi, h1, h2⟩)
+    · exact .inl ⟨h1.symm, i, hi, h2.symm⟩
+    · exact .inr ⟨h1.symm, i, hi, h2.symm⟩
+  · rintro (⟨h1, i, hi, h2⟩ | ⟨h1, i, hi, h2⟩)
+    · exact .inl ⟨i, hi, h1.symm, h2.symm⟩
+    · exact .inr ⟨i, hi, h1.symm, h2.symm⟩
+
+/-- A reported node entry whose label has a building Range column shows at most the label's entities as
+progress (`m/n` with `m ≤ n`), whatever else the other fields do. -/
+theorem indexInfo_progress_le (g : G V) (a b : List InfoIn) (r : BuildInfo) (i : InfoIn) (hi : i ∈ a)
+    (hr : r = addNativeBuild g true i.label i.attrs i.info) (h : 0 < nbCount i.attrs) :
+    ("NODE", r) ∈ indexInfo g a b ∧ r.progress ≤ nativeBuildTotal g true i.label :=
+  ⟨(indexInfo_spec g a b "NODE" r).2 (.inl ⟨rfl, i, hi, hr⟩),
+   hr ▸ addNativeBuild_progress_le g true i.label i.attrs i.info h⟩
 
 /-! ## `memory_usage_report` -/
 

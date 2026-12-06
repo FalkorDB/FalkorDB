@@ -3,9 +3,9 @@
 
 ```rust
 #[derive(Clone, PartialEq, Eq)]
-struct Key(Arc<String>);                                   // :23
-impl Hash for Key { fn hash(&self, state) { self.0.as_str().hash(state); } }   // :27
-impl Borrow<str> for Key { fn borrow(&self) -> &str { &self.0 } }              // :36
+struct Key(ArcStr);
+impl Hash for Key { fn hash(&self, state) { self.0.as_str().hash(state); } }
+impl Borrow<str> for Key { fn borrow(&self) -> &str { &self.0 } }
 ```
 
 `NameList.ids` is a `FxHashMap<Key, usize>`; a lookup passes a `&str` (`ids.get(name)`), which is
@@ -21,17 +21,17 @@ this file proves the contract that licenses that, for any hasher on `str`.
 -/
 namespace PendingCommit.KeyBorrow
 
-/-- `Key(Arc<String>)`: the string inside. -/
+/-- `Key(ArcStr)`: the string inside (`ArcStr` equality is the contents' equality, as `Arc<String>`'s was). -/
 structure Key where
   s : String
   deriving DecidableEq
 
 variable {H : Type}
 
-/-- `Borrow<str> for Key` (:36). -/
+/-- `Borrow<str> for Key` . -/
 def Key.borrow (k : Key) : String := k.s
 
-/-- `Hash for Key` (:27): `self.0.as_str().hash(state)`, for any hasher on `str`. -/
+/-- `Hash for Key` : `self.0.as_str().hash(state)`, for any hasher on `str`. -/
 def Key.hash (hs : String → H) (k : Key) : H := hs k.s
 
 /-- `derive(PartialEq)`: contents compare. -/

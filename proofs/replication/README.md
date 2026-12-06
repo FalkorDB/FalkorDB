@@ -114,18 +114,15 @@ The lakefile requires [`../effects_emit_apply`](../effects_emit_apply) as a path
 
 ## Coverage
 
-`COVERAGE.tsv` has 60 rows: `emit.rs` (16), `apply.rs` (17), `format.rs` (8), `id_space.rs` (6), `divergence_guard.rs` (6), `graph.rs` (4), `commit.rs` (2), `pending.rs` (1).
+`COVERAGE.tsv` has 42 rows: `emit.rs` (9), `apply.rs` (14), `format.rs` (5), `id_space.rs` (4), `divergence_guard.rs` (6), `graph.rs` (4).
 
 | Bucket | Rows |
 |---|---|
-| PROVEN | 57 |
-| MODELLED | 2 |
-| NOT COVERED | 1 |
+| PROVEN | 42 |
 
-- **MODELLED:** `Pending::commit` and `CommitOp::next` are the abstract `commit` here. Their faithful models are PROVEN in `pending_commit`; the emit gate in `CommitOp::next` is covered by `effects_emit_apply` (`commitShips_eq_iff`).
-- **NOT COVERED:** `CommitOp::new`, an operator constructor, is outside this abstract model (PROVEN in `pending_commit`).
+`Pending::commit` and `CommitOp::next` are the abstract `commit` here; their faithful models are in `pending_commit` and the emit gate in `CommitOp::next` is covered by `effects_emit_apply` (`commitShips_eq_iff`). `Graph::delete_nodes` (#3751 moved its native-index staging, which touches no id-space state) keeps its id-space model `deleteOne` / `deleteOne_refines`.
 
-`bash proofs/coverage.sh` counts each function once, in its best bucket across projects, so these three are PROVEN repo-wide.
+`bash proofs/coverage.sh` counts each function once, in its best bucket across projects.
 
 ## What the model does not cover
 

@@ -175,7 +175,15 @@ def floatLoop (cs : List Char) : Nat → NS → Option NS
       let st := { st with it := st.it + 1 }
       if isDigitR st.radix c then floatLoop cs f { st with len := st.len + 1 }
       else if c = 'e' ∨ c = 'E' then
-        if st.isE then none else some { st with len := st.len + 1 }
+        if st.isE then none else
+          -- `len += 1`, then an optional sign read at `str.get(pos + len..)` (`chars.next()`),
+          -- then `for c in chars.by_ref()`: the exponent digits, up to the first non-digit.
+          let st := { st with len := st.len + 1 }
+          let st := match cs[st.len]? with
+            | some s => if s = '-' ∨ s = '+' then { st with it := st.it + 1, len := st.len + 1 } else st
+            | none => st
+          let ds := ((cs.drop st.it).takeWhile (isDigitR st.radix)).length
+          some { st with it := st.it + ds, len := st.len + ds }
       else some st
 
 /-- The radix prefix check `str[pos + len..].chars().next()` (lexer.rs). -/
@@ -296,7 +304,8 @@ theorem floatLoop_sl (cs : List Char) : ∀ f st st', floatLoop cs f st = some s
       · split at h
         · split at h
           · simp at h
-          · simp at h; subst h; rfl
+          · simp only [Option.some.injEq] at h; subst h
+            split <;> (try split) <;> rfl
         · simp at h; subst h; rfl
 
 theorem prefixCheck_inv {cs : List Char} {st st' : NS} {ok : Char → Bool}
@@ -440,6 +449,16 @@ theorem lexNum_zero_exp :
     (lexNum Char.isAlphanum "0E1".toList '0' 1 1).map (fun st => (st.len, st.isFloat)) = some (3, true) ∧
     (lexNum Char.isAlphanum "0e+1".toList '0' 1 1).map (fun st => (st.len, st.isFloat)) = some (4, true) ∧
     (lexNum Char.isAlphanum "0e-2".toList '0' 1 1).map (fun st => (st.len, st.isFloat)) = some (4, true) := by
+  decide
+
+/-- **#4162: an exponent after a fraction is part of the literal.** After `e`/`E` the float loop
+reads an optional sign and the exponent digits, as `lex_numeric` does: `1.5e10` is one 6-char
+float (Rust returns 15000000000), not `1.5e` followed by `10`. -/
+theorem lexNum_frac_exp :
+    (lexNum Char.isAlphanum "1.5e10".toList '1' 1 1).map (fun st => (st.len, st.isFloat)) = some (6, true) ∧
+    (lexNum Char.isAlphanum "1.5E+3".toList '1' 1 1).map (fun st => (st.len, st.isFloat)) = some (6, true) ∧
+    (lexNum Char.isAlphanum "1.5e-2".toList '1' 1 1).map (fun st => (st.len, st.isFloat)) = some (6, true) ∧
+    (lexNum Char.isAlphanum "1e5".toList '1' 1 1).map (fun st => (st.len, st.isFloat)) = some (3, true) := by
   decide
 
 /-! ## `err_ctx` / `format_error` (lexer.rs) -/

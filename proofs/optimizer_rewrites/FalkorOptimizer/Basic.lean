@@ -48,6 +48,8 @@ inductive Expr where
   | div (a b : Expr)
   /-- one step of the `ExprIR::And` loop: `and a rest` -/
   | and (a b : Expr)
+  /-- one step of the `ExprIR::Or` loop (dual of `and`): `or a rest` -/
+  | or (a b : Expr)
   /-- `a ^ b` (`ExprIR::Pow`, eval.rs, since #2904) -/
   | pow (a b : Expr)
 deriving Repr
@@ -55,7 +57,7 @@ deriving Repr
 def Expr.vars : Expr → List Var
   | .lit _ => []
   | .var v => [v]
-  | .eq a b | .neq a b | .lt a b | .gt a b | .sub a b | .div a b | .and a b | .pow a b =>
+  | .eq a b | .neq a b | .lt a b | .gt a b | .sub a b | .div a b | .and a b | .or a b | .pow a b =>
     a.vars ++ b.vars
 
 def cmpEq : Val → Val → Val
@@ -86,6 +88,22 @@ def andStep (a : Except Err Val) (rest : Unit → Except Err Val) : Except Err V
     match rest () with
     | .ok (.bool false) => .ok (.bool false)
     | .ok (.bool true) => .ok .null
+    | .ok .null => .ok .null
+    | .ok _ => .error .typeMismatch
+    | .error e => .error e
+  | .ok _ => .error .typeMismatch
+
+/-- The `ExprIR::Or` step (eval.rs): `true` short-circuits, an error propagates, `false` continues,
+`null` is remembered (`null OR true = true`, otherwise `null`), a non-boolean is a type error. -/
+def orStep (a : Except Err Val) (rest : Unit → Except Err Val) : Except Err Val :=
+  match a with
+  | .error e => .error e
+  | .ok (.bool true) => .ok (.bool true)
+  | .ok (.bool false) => rest ()
+  | .ok .null =>
+    match rest () with
+    | .ok (.bool true) => .ok (.bool true)
+    | .ok (.bool false) => .ok .null
     | .ok .null => .ok .null
     | .ok _ => .error .typeMismatch
     | .error e => .error e
@@ -128,6 +146,7 @@ def eval (r : Row) : Expr → Except Err Val
   | .sub a b => do let x ← eval r a; let y ← eval r b; subV x y
   | .div a b => do let x ← eval r a; let y ← eval r b; divV x y
   | .and a b => andStep (eval r a) (fun _ => eval r b)
+  | .or a b => orStep (eval r a) (fun _ => eval r b)
   | .pow a b => do let x ← eval r a; let y ← eval r b; powV x y
 
 /-- n-ary AND: `And(c₁,…,cₙ)` — the loop over children, base `true`. -/
@@ -247,7 +266,7 @@ theorem eval_congr (e : Expr) (r₁ r₂ : Row) (h : ∀ v ∈ e.vars, r₁.get 
   | lit => rfl
   | var v => simp [eval, h v (by simp [Expr.vars])]
   | eq a b iha ihb | neq a b iha ihb | lt a b iha ihb | gt a b iha ihb
-  | sub a b iha ihb | div a b iha ihb | and a b iha ihb | pow a b iha ihb =>
+  | sub a b iha ihb | div a b iha ihb | and a b iha ihb | or a b iha ihb | pow a b iha ihb =>
     simp only [Expr.vars, List.mem_append] at h
     simp only [eval]
     rw [iha (fun v hv => h v (Or.inl hv)), ihb (fun v hv => h v (Or.inr hv))]
