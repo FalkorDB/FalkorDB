@@ -194,6 +194,11 @@ where
         };
         let mut it = values.iter();
         let key = Graph::build_composite_key(properties, |_| it.next().cloned());
+        if key.is_empty() {
+            // A value the constraint does not enforce (list, point, temporal,
+            // vecf32, NaN): the entity does not participate, like a NULL.
+            continue;
+        }
         if !keys.insert(key) {
             // Two entities written in this commit share a key. That is a
             // violation whatever the index or the rest of the label holds, so
@@ -2490,7 +2495,9 @@ mod native_unique_tests {
     /// Members whose lookups are the same read them once per check. No column answers for a
     /// list as a scalar, so every member of a `(tenant, id)` key with list ids looks up only the
     /// tenant, whose column holds the whole label. The check compares each candidate with every
-    /// member's key, so reading the tenant once covers them all.
+    /// member's key, so reading the tenant once covers them all. (A list is not an enforced
+    /// value, so these keys are empty and the check itself admits every member; the reads are
+    /// what this test counts.)
     #[test]
     fn members_with_the_same_lookups_read_them_once() {
         let list_id = |id: &str| Value::List(Arc::new(once(string(id)).collect()));
@@ -2536,11 +2543,13 @@ mod native_unique_tests {
             1,
             "another tenant is another lookup"
         );
-        assert!(check_nodes(&g, &["tenant", "id"], ids[50]).is_err());
+        // A list is not an enforced value (C does not enforce UNIQUE on it), so those keys are
+        // empty: the duplicate of node 3 and the other members are admitted, and the check reads
+        // nothing for them.
         assert_eq!(
-            check_nodes(&g, &["tenant", "id"], ids[4]),
+            check_nodes(&g, &["tenant", "id"], ids[50]),
             Ok(()),
-            "shares only the tenant"
+            "a list id is not enforced"
         );
     }
 
