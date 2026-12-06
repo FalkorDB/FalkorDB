@@ -372,6 +372,29 @@ pub mod u1 {
 
 /// SPIKE W5: a smaller build list for W.
 ///
+/// SPIKE MR: `FALKORDB_VECTOR_MERGE_ROUND_FRAC` caps each of the merge's insert rounds at that
+/// share of main' as it grows (ParlayANN's prefix doubling, as [`build_main`] caps the build's);
+/// unset or 0 = as built (rounds no larger than main'). The measurement test sets `OVERRIDE`
+/// per arm (f64 bits; `u64::MAX` = none).
+pub mod mr {
+    use std::sync::{
+        OnceLock,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    };
+    static ENV: OnceLock<f64> = OnceLock::new();
+    pub static OVERRIDE: AtomicU64 = AtomicU64::new(u64::MAX);
+    #[must_use]
+    pub fn frac() -> f64 {
+        let o = OVERRIDE.load(Relaxed);
+        if o != u64::MAX {
+            return f64::from_bits(o);
+        }
+        *ENV.get_or_init(|| {
+            std::env::var("FALKORDB_VECTOR_MERGE_ROUND_FRAC").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0)
+        })
+    }
+}
+
 /// `FALKORDB_VECTOR_W_LBUILD` sets L_build for inserts into W (and so for the frozen graphs,
 /// which are W frozen); unset or 0 = main's, max(efC/2, R). Main, the merge and the CREATE INDEX
 /// build keep main's. `GRAPH.DEBUG VSTATS` shows the L_build last given to a new W, to main, and
@@ -3701,6 +3724,7 @@ pub fn merge(
         m2.recs.end = m2.recs.end.max(x as usize + 1);
     }
     let mut rest: &[(u32, usize)] = &new_nodes;
+    let round_frac = mr::frac();
     while !rest.is_empty() {
         st.rounds += 1;
         if m2.entry == EMPTY {
@@ -3710,7 +3734,11 @@ pub fn merge(
             rest = &rest[1..];
             continue;
         }
-        let take = rest.len().min(m2.recs.count.max(1));
+        let mut take = rest.len().min(m2.recs.count.max(1));
+        // SPIKE MR: with a round fraction, no larger than that share of main' as it grows.
+        if round_frac > 0.0 {
+            take = take.min(((m2.recs.count as f64 * round_frac) as usize).max(1));
+        }
         let (round, later) = rest.split_at(take);
         let t = Instant::now();
         let m2r = &m2;
@@ -5423,6 +5451,105 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// SPIKE MR: the merge's insert rounds, as built and capped (`mr::OVERRIDE`). Main of `MR_MAIN`
+    /// (default 100,000) of SIFT1M's first vectors (`MR_BASE`, raw f32), built by the CREATE INDEX
+    /// path (`build_main`, 4 threads, batched); then the next `MR_NEW` (default 100,000) inserted one
+    /// at a time into W, F `MR_F` (5,000), frozen as W freezes them (run with
+    /// `FALKORDB_VECTOR_W_LBUILD=64` for L_build = R). Per thread count (`MR_THREADS`) and arm
+    /// (`MR_ARMS`, round fractions, 0 = as built): one merge of every frozen graph into main.
+    /// Recall@10 at ef 10 / 40 / 100 over the 1,000 queries against exact truth over the live set,
+    /// for main' and for a fresh build of the same live set by the same CREATE INDEX path.
+    /// One JSON line per cell.
+    #[test]
+    #[ignore = "measurement"]
+    #[allow(clippy::too_many_lines)]
+    fn merge_rounds() {
+        use std::io::{Read, Seek, SeekFrom};
+        let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.into());
+        let main_n: usize = env("MR_MAIN", "100000").parse().unwrap();
+        let new_n: usize = env("MR_NEW", "100000").parse().unwrap();
+        let f: usize = env("MR_F", "5000").parse().unwrap();
+        let arms: Vec<f64> = env("MR_ARMS", "0,0.02").split(',').map(|x| x.parse().unwrap()).collect();
+        let threads: Vec<usize> = env("MR_THREADS", "4").split(',').map(|x| x.parse().unwrap()).collect();
+        let base = env(
+            "MR_BASE",
+            "/private/tmp/claude-501/s/569783219485/scratchpad/sift1m/sift1m_base.bin",
+        );
+        let n = main_n + new_n;
+        let mut fh = std::fs::File::open(&base).expect("SIFT1M raw f32");
+        fh.seek(SeekFrom::Start(0)).unwrap();
+        let mut buf = vec![0u8; n * 128 * 4];
+        fh.read_exact(&mut buf).unwrap();
+        let all: Vec<Vec<f32>> = buf
+            .chunks_exact(128 * 4)
+            .map(|c| c.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect())
+            .collect();
+        drop(buf);
+        let qs = read_f32("sift128_200000_query.bin", 0, 1000);
+        let mut store = AttributeStore::new();
+        let ids: Vec<u64> = (0..n as u64).collect();
+        for (c, vs) in ids.chunks(4096).zip(all.chunks(4096)) {
+            put_rows(&mut store, c, vs);
+        }
+        drop(all);
+        let params = VectorParams::new(128, 32, 200, 10);
+        let t = std::time::Instant::now();
+        let mut s = VectorSet::with(params.clone(), 0, f, true);
+        s.build_main = true;
+        let (m, _) = build_main(params.clone(), 0, &store, &ids[..main_n], 4, true);
+        s.main = Arc::new(m);
+        eprintln!("MR main {main_n} built {:.1}s", t.elapsed().as_secs_f64());
+        let t = std::time::Instant::now();
+        for &id in &ids[main_n..] {
+            s.apply(&mut vec![(id, true)], &store);
+        }
+        eprintln!(
+            "MR {new_n} into W {:.1}s: frozen {}, W live {}, W l_build {}",
+            t.elapsed().as_secs_f64(),
+            s.frozen.len(),
+            s.w.live(),
+            s.w.params.l_build
+        );
+        // The live set the merge leaves in main': main and the frozen graphs (W, if any, stays).
+        let live: Vec<u64> = ids[..main_n + s.frozen.len() * f].to_vec();
+        let mut merged_only = VectorSet::with(params.clone(), 0, 0, true);
+        merged_only.build_main = true;
+        let truth = truth10(&store, &live, &qs, 8);
+        let input = s.merge_input().unwrap();
+        let t = std::time::Instant::now();
+        let (fresh, _) = build_main(params.clone(), 0, &store, &live, 4, true);
+        eprintln!("MR fresh build {} {:.1}s", live.len(), t.elapsed().as_secs_f64());
+        merged_only.main = Arc::new(fresh);
+        let efs = [10usize, 40, 100];
+        let fr: Vec<(f64, u64)> = efs.iter().map(|&ef| recall_ev(&merged_only, &store, &qs, &truth, ef)).collect();
+        let mut before = s.clone();
+        before.w = Arc::new(VectorIndex::new(params.clone(), 0));
+        let bf: (f64, u64) = recall_ev(&before, &store, &qs, &truth, 10);
+        for &th in &threads {
+            for &a in &arms {
+                mr::OVERRIDE.store(a.to_bits(), std::sync::atomic::Ordering::Relaxed);
+                let (main2, st) = merge(&input, &store, th, 0);
+                let unr = unreachable(&main2).len();
+                let merged = s.install_merge(&input, Arc::new(main2), 0).unwrap();
+                let mut merged = merged;
+                merged.w = Arc::new(VectorIndex::new(params.clone(), 0));
+                let rs: Vec<(f64, u64)> = efs.iter().map(|&ef| recall_ev(&merged, &store, &qs, &truth, ef)).collect();
+                println!(
+                    "{{\"main\":{main_n},\"new\":{},\"frozen\":{},\"threads\":{th},\"frac\":{a},\"rounds\":{},\"inserted\":{},\"merge_dist\":{},\"merge_cpu_ms\":{:.0},\"merge_wall_ms\":{:.0},\"search_cpu_ms\":{:.0},\"back_ms\":{:.0},\"walk_ms\":{:.0},\"stranded\":{},\"rescued\":{},\"lost\":{},\"unreachable\":{unr},\"recall_ef10_40_100\":[{:.4},{:.4},{:.4}],\"dist_per_q_ef10_40_100\":[{},{},{}],\"fresh_recall_ef10_40_100\":[{:.4},{:.4},{:.4}],\"fresh_dist_per_q_ef10_40_100\":[{},{},{}],\"before_recall_ef10\":{:.4},\"before_dist_per_q_ef10\":{}}}",
+                    live.len() - main_n, input.consumed.len(),
+                    st.rounds, st.inserted, st.dist_total,
+                    st.cpu_total as f64 / 1e6, st.ns_total as f64 / 1e6, st.cpu_search as f64 / 1e6,
+                    st.ns_back as f64 / 1e6, st.ns_walk as f64 / 1e6,
+                    st.stranded, st.rescued, st.lost,
+                    rs[0].0, rs[1].0, rs[2].0, rs[0].1, rs[1].1, rs[2].1,
+                    fr[0].0, fr[1].0, fr[2].0, fr[0].1, fr[1].1, fr[2].1,
+                    bf.0, bf.1,
+                );
+            }
+        }
+        mr::OVERRIDE.store(u64::MAX, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// SPIKE T1: (mean out-degree, 1st-percentile out-degree, nodes no record links to (entry
