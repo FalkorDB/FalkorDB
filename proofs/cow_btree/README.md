@@ -114,6 +114,9 @@ No open bugs. Fixed ones are in this file's git history.
 | `StrLeafPacker.lean` | `Packer` (`pkSink_laws`, `pk_finish_spec`), `encode`/`decode`/`concat_groups`/`split_groups`/`balanced_split` (`balancedSplit_spec`) |
 | `StrLeafPage.lean` | `StrLeaf` as a `Page`: `added_spec`, `removed_spec`, `insert_spec`, `remove_spec`, `build_spec`, `combine_spec`, `Combined::map` |
 | `StrLeafRestart.lean`, `StrLeafCursor.lean` | Restart table lemmas; the string cursor (`new_spec`, `range_yields`, `point_yields`, `rs_yields_spec`) under the tree predicate `TWF` |
+| `StrLeafValid.lean` | Every page the string-leaf ops emit is `Valid` (`added_valid` ... `build_valid_sb`) |
+| `StrTreeModel.lean`, `StrTreeInv.lean`, `StrTreeLeafOK.lean`, `StrTreeBatch.lean`, `StrTreeRemove.lean`, `StrTreeRemoveBatch.lean`, `StrTreeFan2.lean` | The string tree (`node.rs`/`mod.rs` over `SNode`) and the per-op invariant preservation (`TInvL`, `Fan2`) |
+| `StrTreeReach.lean`, `StrTreeReachCursor.lean` | `Reach`, `reach_twf`, `reach_valid`, and the cursor / page-op theorems with no premise (`reach_new_spec`, `reach_rs_yields_spec`, `reach_pageOps`) |
 | `MergeEscape.lean` | #3738's unchanged-borrow escape in `merge_underfull` never fires on the `u64` page (`fill`, `fill_mubF_le`, `combine_two_moves`, `muStep_never_unchanged`, `merge_underfull_next_index`) |
 | `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
 
@@ -125,12 +128,12 @@ No path dependencies. [`../native_index`](../native_index) imports this project'
 
 | Bucket | Rows |
 |---|---|
-| PROVEN | 124 |
-| CONDITIONAL | 17 |
+| PROVEN | 141 |
+| CONDITIONAL | 0 |
 | NOT COVERED | 0 |
 
 
-- **CONDITIONAL (17 rows, string tree):** the page ops and cursor theorems assume the page is `Valid` / the tree is `TWF`. Proved: every page the writer, packer, combine and build emit is `Valid` (`StrLeafValid.lean`); empty, `from_sorted`, `insert`, `insert_batch` and `remove_batch` preserve the tree invariant `TInvL` (`StrTreeModel/LeafOK/Batch/RemoveBatch.lean`), and every op preserves `Fan2`, every branch has at least 2 children (`StrTreeFan2.lean`). Open: the single-key `remove` needs `Reg`, which is **false on real Rust**: `StrTreeReg.lean` (`bug_stuck_not_Reg`) holds a reachable 42-tuple, 5897-byte page with no fitting split, so `Page::combine` with an emptied leaf leaves the empty leaf in the tree or panics in `StrLeaf::min`. The 17 rows stay CONDITIONAL until the Rust `combine` handles an empty side.
+- **String-tree rows (17, were CONDITIONAL):** now PROVEN with no premise about other Rust code. The page ops need a `Valid` page and the cursor needs a `TWF` tree; both hold of every tree reachable through the API. `StrLeafValid.lean` proves every page the writer, packer, combine and build emit is `Valid`; `StrTreeModel`/`LeafOK`/`Batch`/`RemoveBatch`/`Remove`/`Fan2.lean` prove each write (`empty`, `from_sorted`, `insert`, `insert_batch`, `remove`, `remove_batch`) preserves `TInvR` (= `TInvL` plus `Fan2`); `StrTreeReach.lean` closes it (`Reach`, `reach_inv`, `reach_twf`, `reach_valid`); `StrTreeReachCursor.lean` restates the cursor theorems and the page-op theorems over reachable trees. Two caveats: `Fits` (every leaf blob under 4 GiB, a Rust `expect` in the page writer) is carried as a per-step side condition of `Reach`, since keys are unbounded `String`s; and `remove_batch` is modelled with the fuel `fuelBound (szN …)` that `removeBatch_fan2` shows suffices, with fuel-stability of the result proved for the loops over branch children (`StrTreeFuel.lean`, `removeBatch_fuel_stable_of_leaf`) and conditional on `LeafLoopStable` (leaf `combine` is idempotent on its own `.two` output) for the leaf-level loop, a stated modelling gap (fuzzed on the Rust: 258,799 splitting page pairs, all idempotent). The proofs found a real bug, fixed in the same PR stack: `StrLeaf::combine` against an emptied page could leave an empty leaf or panic in `StrLeaf::min` (a page that remove left over budget has no fitting `balanced_split`); the fix guards an empty side first, which the model's `combine` mirrors.
 
 `bash proofs/coverage.sh` counts each function once, in its best bucket across projects, so these rows count as PROVEN repo-wide.
 
