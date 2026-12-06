@@ -114,7 +114,9 @@
 
 use arcstr::ArcStr;
 use std::cmp::Ordering;
+use std::ptr::NonNull;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
 use roaring::RoaringTreemap;
 use rustc_hash::FxHashMap;
@@ -270,22 +272,362 @@ struct Slot {
     cap: u16,
 }
 
-/// One block of entity slots plus the arena holding their packed attributes.
-/// Slots grow lazily up to [`BLOCK_CAP`].
-#[derive(Clone, Default)]
-struct Block {
-    slots: Vec<Slot>,
-    /// All attribute spans, bump-allocated; abandoned spans are tracked in
-    /// `dead` and reclaimed by [`Block::compact`].
-    arena: Vec<PackedAttr>,
-    /// Out-of-line values (String/List/VecF32) referenced by index from
-    /// packed payloads. Holes hold `Value::Null` and are recycled.
-    heap: Vec<Value>,
-    heap_free: Vec<u32>,
+/// SPIKE VA change 2 (#4030): the block's header, at the start of its one allocation.
+///
+/// Before: `Arc<Block>` with three `Vec`s (slots, arena entries, heap `Value`s), four
+/// allocations. Change 2: one refcounted allocation laid out as
+/// `[header (64 B) | slots (BLOCK_CAP x 8 B) | entries (arena_cap x 12 B) | Values (heap_cap x 16 B)]`,
+/// so a slot's and an entry's address are computed from the block's address alone; the
+/// `Value`s start after the entries, at an offset that depends on `arena_cap` (in the header).
+/// A region that outgrows its space reallocates and copies the whole block (the writer owns it
+/// after `make_mut`). `heap_free` stays a `Vec` (empty, so unallocated, in steady state).
+#[repr(C)]
+struct BlockHeader {
+    count: AtomicUsize,
+    slots_len: u32,
+    arena_len: u32,
+    arena_cap: u32,
+    heap_len: u32,
+    heap_cap: u32,
     /// Arena entries no longer referenced by any slot.
     dead: u32,
     /// Arena entries reserved but unused inside live spans (`cap - len`).
     slack: u32,
+    /// Holes in the heap region (`Value::Null`), recycled.
+    heap_free: Vec<u32>,
+}
+
+const BLOCK_HDR: usize = 64;
+const BLOCK_ALIGN: usize = 64;
+const BLOCK_SLOTS_OFF: usize = BLOCK_HDR;
+const BLOCK_ENTRIES_OFF: usize = BLOCK_HDR + BLOCK_CAP * size_of::<Slot>();
+const _: () = assert!(size_of::<BlockHeader>() <= BLOCK_HDR);
+const _: () = assert!(size_of::<PackedAttr>() == 12 && align_of::<PackedAttr>() <= 4);
+const _: () = assert!(size_of::<Slot>() == 8 && align_of::<Slot>() <= 8);
+
+#[inline]
+const fn block_heap_off(arena_cap: usize) -> usize {
+    (BLOCK_ENTRIES_OFF + arena_cap * size_of::<PackedAttr>() + 15) & !15
+}
+
+#[inline]
+const fn block_size(
+    arena_cap: usize,
+    heap_cap: usize,
+) -> usize {
+    block_heap_off(arena_cap) + heap_cap * size_of::<Value>()
+}
+
+fn block_layout(
+    arena_cap: usize,
+    heap_cap: usize,
+) -> std::alloc::Layout {
+    std::alloc::Layout::from_size_align(block_size(arena_cap, heap_cap), BLOCK_ALIGN).expect("block layout")
+}
+
+/// One block of entity slots, their packed attributes and out-of-line values, in one
+/// refcounted allocation (SPIKE VA change 2). `Clone` shares it (a count bump, as
+/// `Arc::clone` did); [`Block::make_mut`] copies it when shared.
+struct Block {
+    p: NonNull<u8>,
+}
+
+// SAFETY: as `Arc<Block>` before: shared blocks are only read; a block is written only
+// through `&mut` after `make_mut` / `get_mut` found it unshared.
+unsafe impl Send for Block {}
+unsafe impl Sync for Block {}
+
+impl Block {
+    fn with_caps(
+        arena_cap: usize,
+        heap_cap: usize,
+    ) -> Self {
+        let layout = block_layout(arena_cap, heap_cap);
+        // SAFETY: non-zero size (the header and the slots).
+        let p = unsafe { std::alloc::alloc(layout) };
+        let Some(p) = NonNull::new(p) else {
+            std::alloc::handle_alloc_error(layout);
+        };
+        // SAFETY: fresh allocation, aligned for the header.
+        unsafe {
+            p.as_ptr().cast::<BlockHeader>().write(BlockHeader {
+                count: AtomicUsize::new(1),
+                slots_len: 0,
+                arena_len: 0,
+                arena_cap: arena_cap as u32,
+                heap_len: 0,
+                heap_cap: heap_cap as u32,
+                dead: 0,
+                slack: 0,
+                heap_free: Vec::new(),
+            });
+        }
+        Self { p }
+    }
+
+    #[inline]
+    const fn raw(&self) -> *const u8 {
+        self.p.as_ptr()
+    }
+
+    #[inline]
+    const fn hdr(&self) -> &BlockHeader {
+        // SAFETY: the header is initialised for the allocation's whole life.
+        unsafe { &*self.p.as_ptr().cast::<BlockHeader>() }
+    }
+
+    #[inline]
+    const fn hdr_mut(&mut self) -> &mut BlockHeader {
+        // SAFETY: `&mut self` is only reachable for an unshared block (see the type docs).
+        unsafe { &mut *self.p.as_ptr().cast::<BlockHeader>() }
+    }
+
+    #[inline]
+    fn dead(&self) -> u32 {
+        self.hdr().dead
+    }
+
+    #[inline]
+    fn slack(&self) -> u32 {
+        self.hdr().slack
+    }
+
+    #[inline]
+    fn heap_free(&self) -> &[u32] {
+        &self.hdr().heap_free
+    }
+
+    #[inline]
+    fn slots(&self) -> &[Slot] {
+        // SAFETY: `slots_len` slots are initialised at the fixed offset.
+        unsafe {
+            std::slice::from_raw_parts(self.raw().add(BLOCK_SLOTS_OFF).cast::<Slot>(), self.hdr().slots_len as usize)
+        }
+    }
+
+    #[inline]
+    fn slots_mut(&mut self) -> &mut [Slot] {
+        let n = self.hdr().slots_len as usize;
+        // SAFETY: as `slots`, unshared.
+        unsafe { std::slice::from_raw_parts_mut(self.p.as_ptr().add(BLOCK_SLOTS_OFF).cast::<Slot>(), n) }
+    }
+
+    #[inline]
+    fn arena(&self) -> &[PackedAttr] {
+        // SAFETY: `arena_len` entries are initialised at the fixed offset.
+        unsafe {
+            std::slice::from_raw_parts(
+                self.raw().add(BLOCK_ENTRIES_OFF).cast::<PackedAttr>(),
+                self.hdr().arena_len as usize,
+            )
+        }
+    }
+
+    #[inline]
+    fn arena_mut(&mut self) -> &mut [PackedAttr] {
+        let n = self.hdr().arena_len as usize;
+        // SAFETY: as `arena`, unshared.
+        unsafe { std::slice::from_raw_parts_mut(self.p.as_ptr().add(BLOCK_ENTRIES_OFF).cast::<PackedAttr>(), n) }
+    }
+
+    #[inline]
+    fn heap_ptr(&self) -> *const Value {
+        // SAFETY: inside the allocation.
+        unsafe { self.raw().add(block_heap_off(self.hdr().arena_cap as usize)).cast::<Value>() }
+    }
+
+    #[inline]
+    fn heap(&self) -> &[Value] {
+        // SAFETY: `heap_len` values are initialised after the entries region.
+        unsafe { std::slice::from_raw_parts(self.heap_ptr(), self.hdr().heap_len as usize) }
+    }
+
+    #[inline]
+    fn heap_mut(&mut self) -> &mut [Value] {
+        let n = self.hdr().heap_len as usize;
+        // SAFETY: as `heap`, unshared.
+        unsafe { std::slice::from_raw_parts_mut(self.heap_ptr().cast_mut(), n) }
+    }
+
+    /// Move this (unshared) block into a new allocation with the given capacities.
+    fn relayout(
+        &mut self,
+        arena_cap: usize,
+        heap_cap: usize,
+    ) {
+        let (sl, al, hl) = {
+            let h = self.hdr();
+            (h.slots_len as usize, h.arena_len as usize, h.heap_len as usize)
+        };
+        debug_assert!(arena_cap >= al && heap_cap >= hl);
+        let old_layout = block_layout(self.hdr().arena_cap as usize, self.hdr().heap_cap as usize);
+        let new = Self::with_caps(arena_cap, heap_cap);
+        // SAFETY: both allocations are valid for these regions; the values are moved bitwise
+        // (the old allocation is freed without dropping them), the header's `heap_free` too.
+        unsafe {
+            let src = self.p.as_ptr();
+            let dst = new.p.as_ptr();
+            std::ptr::copy_nonoverlapping(src.add(BLOCK_SLOTS_OFF), dst.add(BLOCK_SLOTS_OFF), sl * size_of::<Slot>());
+            std::ptr::copy_nonoverlapping(
+                src.add(BLOCK_ENTRIES_OFF),
+                dst.add(BLOCK_ENTRIES_OFF),
+                al * size_of::<PackedAttr>(),
+            );
+            std::ptr::copy_nonoverlapping(self.heap_ptr(), new.heap_ptr().cast_mut(), hl);
+            let old_h = &mut *src.cast::<BlockHeader>();
+            let new_h = &mut *dst.cast::<BlockHeader>();
+            new_h.slots_len = sl as u32;
+            new_h.arena_len = al as u32;
+            new_h.heap_len = hl as u32;
+            new_h.dead = old_h.dead;
+            new_h.slack = old_h.slack;
+            new_h.heap_free = std::mem::take(&mut old_h.heap_free);
+            std::alloc::dealloc(src, old_layout);
+        }
+        let new = std::mem::ManuallyDrop::new(new);
+        self.p = new.p;
+    }
+
+    /// Room for `arena_extra` more entries and `heap_extra` more values (doubling growth).
+    fn reserve(
+        &mut self,
+        arena_extra: usize,
+        heap_extra: usize,
+    ) {
+        let h = self.hdr();
+        let (al, ac, hl, hc) = (h.arena_len as usize, h.arena_cap as usize, h.heap_len as usize, h.heap_cap as usize);
+        if al + arena_extra <= ac && hl + heap_extra <= hc {
+            return;
+        }
+        let nac = if al + arena_extra > ac { (al + arena_extra).max(ac * 2).max(4) } else { ac };
+        let nhc = if hl + heap_extra > hc { (hl + heap_extra).max(hc * 2).max(4) } else { hc };
+        self.relayout(nac, nhc);
+    }
+
+    fn arena_push(
+        &mut self,
+        entry: PackedAttr,
+    ) {
+        self.reserve(1, 0);
+        let n = self.hdr().arena_len as usize;
+        // SAFETY: reserved above.
+        unsafe { self.p.as_ptr().add(BLOCK_ENTRIES_OFF).cast::<PackedAttr>().add(n).write(entry) };
+        self.hdr_mut().arena_len += 1;
+    }
+
+    fn arena_extend_default(
+        &mut self,
+        n: usize,
+    ) {
+        self.reserve(n, 0);
+        let len = self.hdr().arena_len as usize;
+        for k in 0..n {
+            // SAFETY: reserved above.
+            unsafe {
+                self.p.as_ptr().add(BLOCK_ENTRIES_OFF).cast::<PackedAttr>().add(len + k).write(PackedAttr::default());
+            }
+        }
+        self.hdr_mut().arena_len += n as u32;
+    }
+
+    fn heap_push(
+        &mut self,
+        value: Value,
+    ) {
+        self.reserve(0, 1);
+        let n = self.hdr().heap_len as usize;
+        // SAFETY: reserved above.
+        unsafe { self.heap_ptr().cast_mut().add(n).write(value) };
+        self.hdr_mut().heap_len += 1;
+    }
+
+    /// A copy of this block in its own allocation, capacities = lengths (as `Vec::clone`).
+    fn deep_clone(&self) -> Self {
+        let h = self.hdr();
+        let (sl, al, hl) = (h.slots_len as usize, h.arena_len as usize, h.heap_len as usize);
+        let mut new = Self::with_caps(al, hl);
+        // SAFETY: both allocations hold these regions; `Value`s are cloned, the rest is `Copy`.
+        unsafe {
+            let src = self.raw();
+            let dst = new.p.as_ptr();
+            std::ptr::copy_nonoverlapping(src.add(BLOCK_SLOTS_OFF), dst.add(BLOCK_SLOTS_OFF), sl * size_of::<Slot>());
+            std::ptr::copy_nonoverlapping(
+                src.add(BLOCK_ENTRIES_OFF),
+                dst.add(BLOCK_ENTRIES_OFF),
+                al * size_of::<PackedAttr>(),
+            );
+            let hp = new.heap_ptr().cast_mut();
+            for (k, v) in self.heap().iter().enumerate() {
+                hp.add(k).write(v.clone());
+            }
+        }
+        let nh = new.hdr_mut();
+        nh.slots_len = sl as u32;
+        nh.arena_len = al as u32;
+        nh.heap_len = hl as u32;
+        nh.dead = h.dead;
+        nh.slack = h.slack;
+        nh.heap_free = h.heap_free.clone();
+        new
+    }
+
+    /// `Arc::make_mut`: copy the block if another version shares it.
+    fn make_mut(this: &mut Self) -> &mut Self {
+        if this.hdr().count.load(AtomicOrdering::Acquire) != 1 {
+            *this = this.deep_clone();
+        }
+        this
+    }
+
+    /// `Arc::get_mut`: the block if no other version shares it.
+    fn get_mut(this: &mut Self) -> Option<&mut Self> {
+        (this.hdr().count.load(AtomicOrdering::Acquire) == 1).then_some(this)
+    }
+
+    #[cfg(test)]
+    fn ptr_eq(
+        a: &Self,
+        b: &Self,
+    ) -> bool {
+        a.p == b.p
+    }
+
+    /// Bytes of the block's allocation.
+    fn alloc_bytes(&self) -> usize {
+        block_size(self.hdr().arena_cap as usize, self.hdr().heap_cap as usize)
+    }
+}
+
+impl Default for Block {
+    fn default() -> Self {
+        Self::with_caps(0, 0)
+    }
+}
+
+impl Clone for Block {
+    fn clone(&self) -> Self {
+        let old = self.hdr().count.fetch_add(1, AtomicOrdering::Relaxed);
+        if old > isize::MAX as usize {
+            std::process::abort();
+        }
+        Self { p: self.p }
+    }
+}
+
+impl Drop for Block {
+    fn drop(&mut self) {
+        if self.hdr().count.fetch_sub(1, AtomicOrdering::Release) != 1 {
+            return;
+        }
+        std::sync::atomic::fence(AtomicOrdering::Acquire);
+        let layout = block_layout(self.hdr().arena_cap as usize, self.hdr().heap_cap as usize);
+        // SAFETY: last holder: drop the values and the header's `Vec`, then free.
+        unsafe {
+            std::ptr::drop_in_place(self.heap_mut());
+            std::ptr::drop_in_place(&raw mut self.hdr_mut().heap_free);
+            std::alloc::dealloc(self.p.as_ptr(), layout);
+        }
+    }
 }
 
 /// One entity's attribute updates for [`Block::merge_span`], ascending by id.
@@ -392,12 +734,12 @@ impl Block {
             Value::Time(t) => (Tag::Time, t.to_le_bytes()),
             Value::Duration(t) => (Tag::Duration, t.to_le_bytes()),
             other => {
-                let idx = if let Some(i) = self.heap_free.pop() {
-                    self.heap[i as usize] = other;
+                let idx = if let Some(i) = self.hdr_mut().heap_free.pop() {
+                    self.heap_mut()[i as usize] = other;
                     i
                 } else {
-                    self.heap.push(other);
-                    (self.heap.len() - 1) as u32
+                    self.heap_push(other);
+                    self.hdr().heap_len - 1
                 };
                 let mut p = [0; 8];
                 p[..4].copy_from_slice(&idx.to_le_bytes());
@@ -417,10 +759,10 @@ impl Block {
     ) {
         let (tag, payload) = self.pack_value(value);
         let entry = PackedAttr { id, tag, payload };
-        if index == self.arena.len() {
-            self.arena.push(entry);
+        if index == self.arena().len() {
+            self.arena_push(entry);
         } else {
-            self.arena[index] = entry;
+            self.arena_mut()[index] = entry;
         }
     }
 
@@ -441,7 +783,7 @@ impl Block {
             Tag::Date => Value::Date(i64::from_le_bytes(attr.payload)),
             Tag::Time => Value::Time(i64::from_le_bytes(attr.payload)),
             Tag::Duration => Value::Duration(i64::from_le_bytes(attr.payload)),
-            Tag::Heap => self.heap[attr.heap_index()].clone(),
+            Tag::Heap => self.heap()[attr.heap_index()].clone(),
         }
     }
 
@@ -454,8 +796,8 @@ impl Block {
     ) {
         if entry.tag == Tag::Heap {
             let heap_index = entry.heap_index();
-            self.heap[heap_index] = Value::Null;
-            self.heap_free.push(heap_index as u32);
+            self.heap_mut()[heap_index] = Value::Null;
+            self.hdr_mut().heap_free.push(heap_index as u32);
         }
     }
 
@@ -466,7 +808,7 @@ impl Block {
     ) {
         let start = slot.offset as usize;
         for i in start..start + slot.len as usize {
-            self.release_heap_value(self.arena[i]);
+            self.release_heap_value(self.arena()[i]);
         }
     }
 
@@ -477,8 +819,9 @@ impl Block {
         &mut self,
         slot: Slot,
     ) {
-        self.dead += u32::from(slot.cap);
-        self.slack -= u32::from(slot.cap - slot.len);
+        let h = self.hdr_mut();
+        h.dead += u32::from(slot.cap);
+        h.slack -= u32::from(slot.cap - slot.len);
     }
 
     /// Adjust `slack` after resizing a span in place within its `cap`.
@@ -491,7 +834,8 @@ impl Block {
         old_len: u16,
         new_len: usize,
     ) {
-        self.slack = self.slack + u32::from(old_len) - new_len as u32;
+        let h = self.hdr_mut();
+        h.slack = h.slack + u32::from(old_len) - new_len as u32;
     }
 
     /// Grow `slots` to cover `slot_idx`, capped at the block's capacity `cap`.
@@ -502,10 +846,16 @@ impl Block {
         &mut self,
         slot_idx: usize,
     ) {
-        if self.slots.len() <= slot_idx {
-            let target = (self.slots.len() * 2).clamp(slot_idx + 1, BLOCK_CAP.max(slot_idx + 1));
-            self.slots.reserve_exact(target - self.slots.len());
-            self.slots.resize(slot_idx + 1, Slot::default());
+        // SPIKE VA change 2: the slots region always holds BLOCK_CAP slots; only the
+        // initialised count grows.
+        let n = self.hdr().slots_len as usize;
+        if n <= slot_idx {
+            assert!(slot_idx < BLOCK_CAP);
+            for k in n..=slot_idx {
+                // SAFETY: inside the fixed slots region.
+                unsafe { self.p.as_ptr().add(BLOCK_SLOTS_OFF).cast::<Slot>().add(k).write(Slot::default()) };
+            }
+            self.hdr_mut().slots_len = (slot_idx + 1) as u32;
         }
     }
 
@@ -523,7 +873,7 @@ impl Block {
             self.free_span(slot_idx);
             return;
         }
-        let old = self.slots[slot_idx];
+        let old = self.slots()[slot_idx];
         if old.cap != 0 {
             self.release_span_values(old);
         }
@@ -534,18 +884,18 @@ impl Block {
                 self.store_packed_value(old.offset as usize + k, id, value);
             }
             self.resize_span_slack(old.len, n);
-            self.slots[slot_idx] = Slot {
+            self.slots_mut()[slot_idx] = Slot {
                 offset: old.offset,
                 len: n as u16,
                 cap: old.cap,
             };
         } else {
             self.retire_span(old);
-            let offset = self.arena.len() as u32;
+            let offset = self.arena().len() as u32;
             for (id, value) in pairs.drain(..) {
-                self.store_packed_value(self.arena.len(), id, value);
+                self.store_packed_value(self.arena().len(), id, value);
             }
-            self.slots[slot_idx] = Slot {
+            self.slots_mut()[slot_idx] = Slot {
                 offset,
                 len: n as u16,
                 cap: n as u16,
@@ -558,13 +908,13 @@ impl Block {
         &mut self,
         slot_idx: usize,
     ) {
-        let slot = self.slots[slot_idx];
+        let slot = self.slots()[slot_idx];
         if slot.cap == 0 {
             return;
         }
         self.release_span_values(slot);
         self.retire_span(slot);
-        self.slots[slot_idx] = Slot::default();
+        self.slots_mut()[slot_idx] = Slot::default();
     }
 
     /// Merge `pairs` (sorted by attribute id; `Null` value = removal) into
@@ -581,7 +931,7 @@ impl Block {
         scratch: &mut Vec<PackedAttr>,
     ) -> (usize, usize) {
         self.grow_slots(slot_idx);
-        let old = self.slots[slot_idx];
+        let old = self.slots()[slot_idx];
 
         // Fast path: every pair replaces an existing attribute (non-null,
         // id already present). Patch entries in place — the dominant shape
@@ -589,16 +939,16 @@ impl Block {
         // or rewriting the untouched rest of the span.
         if old.cap != 0 {
             let s = old.offset as usize;
-            let span = &self.arena[s..s + old.len as usize];
+            let span = &self.arena()[s..s + old.len as usize];
             if (0..pairs.len()).all(|i| {
                 !matches!(pairs.value(i), Value::Null)
                     && span.binary_search_by_key(&pairs.id(i), |e| e.id).is_ok()
             }) {
                 for i in 0..pairs.len() {
                     let id = pairs.id(i);
-                    let span = &self.arena[s..s + old.len as usize];
+                    let span = &self.arena()[s..s + old.len as usize];
                     let pos = span.binary_search_by_key(&id, |e| e.id).unwrap();
-                    self.release_heap_value(self.arena[s + pos]);
+                    self.release_heap_value(self.arena()[s + pos]);
                     self.store_packed_value(s + pos, id, pairs.value(i).clone());
                 }
                 return (pairs.len(), pairs.len());
@@ -611,7 +961,7 @@ impl Block {
                 let mut ni = 0;
                 let mut nremoved = 0;
                 for r in s..s + old.len as usize {
-                    let e = self.arena[r];
+                    let e = self.arena()[r];
                     while ni < pairs.len() && pairs.id(ni) < e.id {
                         ni += 1;
                     }
@@ -620,16 +970,16 @@ impl Block {
                         self.release_heap_value(e);
                         continue;
                     }
-                    self.arena[w] = e;
+                    self.arena_mut()[w] = e;
                     w += 1;
                 }
                 let new_len = w - s;
                 if new_len == 0 {
                     self.retire_span(old);
-                    self.slots[slot_idx] = Slot::default();
+                    self.slots_mut()[slot_idx] = Slot::default();
                 } else {
                     self.resize_span_slack(old.len, new_len);
-                    self.slots[slot_idx].len = new_len as u16;
+                    self.slots_mut()[slot_idx].len = new_len as u16;
                 }
                 return (nremoved, 0);
             }
@@ -638,7 +988,7 @@ impl Block {
         scratch.clear();
         if old.cap != 0 {
             let s = old.offset as usize;
-            scratch.extend_from_slice(&self.arena[s..s + old.len as usize]);
+            scratch.extend_from_slice(&self.arena()[s..s + old.len as usize]);
         }
 
         // First pass: merged length, to pick in-place vs relocation.
@@ -677,8 +1027,8 @@ impl Block {
             if old.cap != 0 {
                 self.retire_span(old);
             }
-            let d = self.arena.len();
-            self.arena.resize(d + new_len, PackedAttr::default());
+            let d = self.arena().len();
+            self.arena_extend_default(new_len);
             d
         };
 
@@ -692,7 +1042,7 @@ impl Block {
             let take_old =
                 ni >= pairs.len() || (ci < scratch.len() && scratch[ci].id < pairs.id(ni));
             if take_old {
-                self.arena[w] = scratch[ci];
+                self.arena_mut()[w] = scratch[ci];
                 w += 1;
                 ci += 1;
                 continue;
@@ -716,16 +1066,16 @@ impl Block {
             if old.cap != 0 {
                 self.retire_span(old);
             }
-            self.slots[slot_idx] = Slot::default();
+            self.slots_mut()[slot_idx] = Slot::default();
         } else if in_place {
             self.resize_span_slack(old.len, new_len);
-            self.slots[slot_idx] = Slot {
+            self.slots_mut()[slot_idx] = Slot {
                 offset: old.offset,
                 len: new_len as u16,
                 cap: old.cap,
             };
         } else {
-            self.slots[slot_idx] = Slot {
+            self.slots_mut()[slot_idx] = Slot {
                 offset: dst as u32,
                 len: new_len as u16,
                 cap: new_len as u16,
@@ -737,38 +1087,48 @@ impl Block {
     /// Rebuild the arena and heap from live spans, dropping dead spans,
     /// `cap > len` slack, and heap holes (heap indices are remapped).
     fn compact(&mut self) {
-        let live = self.arena.len() - self.dead as usize - self.slack as usize;
-        let mut new_arena = Vec::with_capacity(live);
-        let mut new_heap = Vec::with_capacity(self.heap.len() - self.heap_free.len());
-        for slot in &mut self.slots {
+        // SPIKE VA change 2: rebuilt into a new allocation of exact capacities.
+        let live = self.arena().len() - self.dead() as usize - self.slack() as usize;
+        let live_heap = self.heap().len() - self.heap_free().len();
+        let mut new = Self::with_caps(live, live_heap);
+        let nslots = self.slots().len();
+        if nslots > 0 {
+            new.grow_slots(nslots - 1);
+        }
+        let mut na = 0usize;
+        let mut nh = 0u32;
+        for si in 0..nslots {
+            let slot = self.slots()[si];
             if slot.cap == 0 {
+                new.slots_mut()[si] = slot;
                 continue;
             }
             let start = slot.offset as usize;
-            slot.offset = new_arena.len() as u32;
-            for entry in &self.arena[start..start + slot.len as usize] {
-                let mut entry = *entry;
+            for k in 0..slot.len as usize {
+                let mut entry = self.arena()[start + k];
                 if entry.tag == Tag::Heap {
-                    let value = std::mem::replace(&mut self.heap[entry.heap_index()], Value::Null);
-                    entry.payload[..4].copy_from_slice(&(new_heap.len() as u32).to_le_bytes());
-                    new_heap.push(value);
+                    let value = std::mem::replace(&mut self.heap_mut()[entry.heap_index()], Value::Null);
+                    entry.payload[..4].copy_from_slice(&nh.to_le_bytes());
+                    new.heap_push(value);
+                    nh += 1;
                 }
-                new_arena.push(entry);
+                new.arena_push(entry);
             }
-            slot.cap = slot.len;
+            new.slots_mut()[si] = Slot {
+                offset: na as u32,
+                len: slot.len,
+                cap: slot.len,
+            };
+            na += slot.len as usize;
         }
-        debug_assert_eq!(new_arena.len(), live);
-        self.arena = new_arena;
-        self.heap = new_heap;
-        self.heap_free = Vec::new();
-        self.dead = 0;
-        self.slack = 0;
+        debug_assert_eq!(na, live);
+        *self = new;
     }
 
     /// Compact when abandoned entries dominate the arena.
     fn maybe_compact(&mut self) {
-        let waste = self.dead as usize + self.slack as usize;
-        if waste * 2 > self.arena.len() && self.arena.len() > COMPACT_MIN_ARENA {
+        let waste = self.dead() as usize + self.slack() as usize;
+        if waste * 2 > self.arena().len() && self.arena().len() > COMPACT_MIN_ARENA {
             self.compact();
         }
     }
@@ -785,7 +1145,7 @@ impl<'a> SpanRef<'a> {
     #[inline]
     fn entries(self) -> &'a [PackedAttr] {
         let start = self.slot.offset as usize;
-        &self.block.arena[start..start + self.slot.len as usize]
+        &self.block.arena()[start..start + self.slot.len as usize]
     }
 
     #[inline]
@@ -825,7 +1185,7 @@ impl<'a> SpanRef<'a> {
         let mut bytes = self.len() * std::mem::size_of::<PackedAttr>();
         for attr in self.entries() {
             if attr.tag == Tag::Heap {
-                let value = &self.block.heap[attr.heap_index()];
+                let value = &self.block.heap()[attr.heap_index()];
                 bytes += std::mem::size_of::<Value>() + value.amortized_heap_size();
             }
         }
@@ -848,7 +1208,7 @@ const DIR_FANOUT: usize = 64;
 /// for the directory's leaf level.
 #[derive(Clone)]
 struct DirPage {
-    blocks: [Option<Arc<Block>>; DIR_FANOUT],
+    blocks: [Option<Block>; DIR_FANOUT],
 }
 
 impl Default for DirPage {
@@ -883,7 +1243,7 @@ impl DataBlock {
         &self,
         block_idx: usize,
     ) -> Option<&Block> {
-        self.root.get(block_idx / DIR_FANOUT)?.as_ref()?.blocks[block_idx % DIR_FANOUT].as_deref()
+        self.root.get(block_idx / DIR_FANOUT)?.as_ref()?.blocks[block_idx % DIR_FANOUT].as_ref()
     }
 
     /// The `Arc<Block>` for `block_idx` (for tests that assert sharing identity).
@@ -891,7 +1251,7 @@ impl DataBlock {
     fn block_arc(
         &self,
         block_idx: usize,
-    ) -> Option<&Arc<Block>> {
+    ) -> Option<&Block> {
         self.root.get(block_idx / DIR_FANOUT)?.as_ref()?.blocks[block_idx % DIR_FANOUT].as_ref()
     }
 
@@ -910,7 +1270,7 @@ impl DataBlock {
             root.resize(dir_idx + 1, None);
         }
         let page = Arc::make_mut(root[dir_idx].get_or_insert_with(|| Arc::new(DirPage::default())));
-        Arc::make_mut(page.blocks[page_slot].get_or_insert_with(|| Arc::new(Block::default())))
+        Block::make_mut(page.blocks[page_slot].get_or_insert_with(Block::default))
     }
 
     #[inline]
@@ -920,7 +1280,7 @@ impl DataBlock {
     ) -> Option<SpanRef<'_>> {
         let (block_idx, slot_idx) = Self::locate(entity_id);
         let block = self.block(block_idx)?;
-        let slot = *block.slots.get(slot_idx)?;
+        let slot = *block.slots().get(slot_idx)?;
         if slot.cap == 0 {
             return None;
         }
@@ -957,7 +1317,7 @@ impl DataBlock {
         // no existing span and only removals.
         let has_span = self
             .block(block_idx)
-            .is_some_and(|block| block.slots.get(slot_idx).is_some_and(|slot| slot.cap != 0));
+            .is_some_and(|block| block.slots().get(slot_idx).is_some_and(|slot| slot.cap != 0));
         if !has_span && (0..pairs.len()).all(|i| matches!(pairs.value(i), Value::Null)) {
             return (0, 0);
         }
@@ -987,8 +1347,8 @@ impl DataBlock {
             let Some(page) = Arc::get_mut(page) else {
                 continue;
             };
-            for arc in page.blocks.iter_mut().flatten() {
-                let Some(block) = Arc::get_mut(arc) else {
+            for blk in page.blocks.iter_mut().flatten() {
+                let Some(block) = Block::get_mut(blk) else {
                     continue;
                 };
                 // Commit-time compaction: reclaim update churn (dead spans +
@@ -996,16 +1356,20 @@ impl DataBlock {
                 // waste stays bounded at 2x live payload — still below the C
                 // engine's realloc churn — without recopying every block on
                 // each commit.
-                let waste = block.dead as usize + block.slack as usize;
-                if waste * 2 >= block.arena.len() && block.arena.len() > COMPACT_MIN_ARENA {
+                let waste = block.dead() as usize + block.slack() as usize;
+                if waste * 2 >= block.arena().len() && block.arena().len() > COMPACT_MIN_ARENA {
                     block.compact();
                 }
-                if block.slots.len() == BLOCK_CAP {
-                    block.arena.shrink_to_fit();
-                    block.heap.shrink_to_fit();
-                    block.slots.shrink_to_fit();
+                // SPIKE VA change 2: a full block is shrunk to exact capacities (one
+                // reallocation; the slots region is fixed).
+                if block.slots().len() == BLOCK_CAP {
+                    let h = block.hdr();
+                    let (al, hl) = (h.arena_len as usize, h.heap_len as usize);
+                    if al != h.arena_cap as usize || hl != h.heap_cap as usize {
+                        block.relayout(al, hl);
+                    }
                 }
-                block.heap_free.shrink_to_fit();
+                block.hdr_mut().heap_free.shrink_to_fit();
             }
         }
     }
@@ -1019,7 +1383,7 @@ impl DataBlock {
         // doesn't deep-copy a shared block.
         if self
             .block(block_idx)
-            .is_some_and(|block| block.slots.get(slot_idx).is_some_and(|slot| slot.cap != 0))
+            .is_some_and(|block| block.slots().get(slot_idx).is_some_and(|slot| slot.cap != 0))
         {
             let block = self.block_mut(block_idx);
             block.free_span(slot_idx);
@@ -1050,16 +1414,14 @@ impl DataBlock {
                 // `dead` (abandoned spans) and `slack` (reserved tail of a live
                 // span) are allocated but referenced by no live entry, so they
                 // belong here rather than in the per-entity payload; the same
-                // holds for recycled heap holes and spare vector capacity.
-                let live_arena = block.arena.len() - block.dead as usize - block.slack as usize;
-                let live_heap = block.heap.len() - block.heap_free.len();
-
-                total += ARC_HDR
-                    + std::mem::size_of::<Block>()
-                    + block.slots.capacity() * std::mem::size_of::<Slot>()
-                    + (block.arena.capacity() - live_arena) * std::mem::size_of::<PackedAttr>()
-                    + (block.heap.capacity() - live_heap) * std::mem::size_of::<Value>()
-                    + block.heap_free.capacity() * std::mem::size_of::<u32>();
+                // holds for recycled heap holes and spare capacity.
+                // SPIKE VA change 2: the block is one allocation (header, slots, entries, values).
+                let live_arena = block.arena().len() - block.dead() as usize - block.slack() as usize;
+                let live_heap = block.heap().len() - block.heap_free().len();
+                total += block.alloc_bytes()
+                    - live_arena * std::mem::size_of::<PackedAttr>()
+                    - live_heap * std::mem::size_of::<Value>()
+                    + block.hdr().heap_free.capacity() * std::mem::size_of::<u32>();
             }
         }
         total
@@ -1134,9 +1496,77 @@ impl AttributeStore {
         if attr.tag != Tag::Heap {
             return None;
         }
-        match &span.block.heap[attr.heap_index()] {
+        match &span.block.heap()[attr.heap_index()] {
             Value::VecF32(v) => Some(&v[..]),
             _ => None,
+        }
+    }
+
+    /// SPIKE VA change 2: the store chain to each key's `Value` by computed addresses (block
+    /// pointer from the directory; slot at a fixed offset, prefetched with the header line;
+    /// entries at a fixed offset; the `Value` after the entries, at an offset from the header's
+    /// `arena_cap`). `lim(stage)` is how many of `keys` go through stage 1 (block, slot and
+    /// header prefetch), 2 (slot read, entries prefetch) and 3 (entry search, `Value` prefetch);
+    /// `hv[i]` is the `Value` of `keys[i]` under `attr_idx` (stage 3 only), or null.
+    #[inline(always)]
+    fn chain_to_values<const MAX: usize>(
+        &self,
+        keys: &[u64],
+        lim: impl Fn(u8) -> usize,
+        attr_idx: u16,
+        hv: &mut [*const Value; MAX],
+    ) {
+        let mut blk = [std::ptr::null::<u8>(); MAX];
+        let mut si = [0usize; MAX];
+        for i in 0..lim(1) {
+            let (bi, slot) = DataBlock::locate(keys[i]);
+            si[i] = slot;
+            blk[i] = self.data.block(bi).map_or(std::ptr::null(), Block::raw);
+            if !blk[i].is_null() {
+                prefetch(blk[i]);
+                prefetch(blk[i].wrapping_add(BLOCK_SLOTS_OFF + slot * size_of::<Slot>()));
+            }
+        }
+        let mut off = [0usize; MAX];
+        let mut len = [0usize; MAX];
+        for i in 0..lim(2) {
+            if blk[i].is_null() {
+                continue;
+            }
+            // SAFETY: a live block's header; slots below `slots_len` are initialised.
+            let h = unsafe { &*blk[i].cast::<BlockHeader>() };
+            if si[i] >= h.slots_len as usize {
+                blk[i] = std::ptr::null();
+                continue;
+            }
+            let slot = unsafe { *blk[i].add(BLOCK_SLOTS_OFF).cast::<Slot>().add(si[i]) };
+            if slot.cap == 0 {
+                blk[i] = std::ptr::null();
+                continue;
+            }
+            off[i] = slot.offset as usize;
+            len[i] = slot.len as usize;
+            prefetch(blk[i].wrapping_add(BLOCK_ENTRIES_OFF + off[i] * size_of::<PackedAttr>()));
+        }
+        for i in 0..lim(3) {
+            hv[i] = std::ptr::null();
+            if blk[i].is_null() {
+                continue;
+            }
+            // SAFETY: a live span's entries, inside the entries region.
+            let entries = unsafe {
+                std::slice::from_raw_parts(blk[i].add(BLOCK_ENTRIES_OFF).cast::<PackedAttr>().add(off[i]), len[i])
+            };
+            if let Ok(pos) = entries.binary_search_by_key(&attr_idx, |a| a.id)
+                && entries[pos].tag == Tag::Heap
+            {
+                let h = unsafe { &*blk[i].cast::<BlockHeader>() };
+                hv[i] = blk[i]
+                    .wrapping_add(block_heap_off(h.arena_cap as usize))
+                    .cast::<Value>()
+                    .wrapping_add(entries[pos].heap_index());
+                prefetch(hv[i].cast());
+            }
         }
     }
 
@@ -1154,53 +1584,8 @@ impl AttributeStore {
     ) {
         let n = keys.len();
         debug_assert!(n <= 32);
-        let mut blk = [std::ptr::null::<Block>(); 32];
-        let mut si = [0usize; 32];
-        for i in 0..n {
-            let (bi, s) = DataBlock::locate(keys[i]);
-            si[i] = s;
-            blk[i] = self
-                .data
-                .block(bi)
-                .map_or(std::ptr::null(), |b| std::ptr::from_ref(b));
-            prefetch(blk[i].cast());
-        }
-        for i in 0..n {
-            if !blk[i].is_null() {
-                let b = unsafe { &*blk[i] };
-                prefetch(b.slots.as_ptr().wrapping_add(si[i]).cast());
-            }
-        }
-        let mut off = [0usize; 32];
-        let mut len = [0usize; 32];
-        for i in 0..n {
-            if blk[i].is_null() {
-                continue;
-            }
-            let b = unsafe { &*blk[i] };
-            match b.slots.get(si[i]) {
-                Some(s) if s.cap != 0 => {
-                    off[i] = s.offset as usize;
-                    len[i] = s.len as usize;
-                    prefetch(b.arena.as_ptr().wrapping_add(off[i]).cast());
-                }
-                _ => blk[i] = std::ptr::null(),
-            }
-        }
         let mut hv = [std::ptr::null::<Value>(); 32];
-        for i in 0..n {
-            if blk[i].is_null() {
-                continue;
-            }
-            let b = unsafe { &*blk[i] };
-            let entries = &b.arena[off[i]..off[i] + len[i]];
-            if let Ok(pos) = entries.binary_search_by_key(&attr_idx, |a| a.id)
-                && entries[pos].tag == Tag::Heap
-            {
-                hv[i] = &raw const b.heap[entries[pos].heap_index()];
-                prefetch(hv[i].cast());
-            }
-        }
+        self.chain_to_values(keys, |_| n, attr_idx, &mut hv);
         // SPIKE VA change 1: the `Value` holds the data pointer and the length, so there is no
         // `Arc` stage and no header read: prefetch the data lines straight from it.
         for i in 0..n {
@@ -1228,53 +1613,8 @@ impl AttributeStore {
         out: &mut [*const f32; 32],
     ) {
         let n = keys.len();
-        let mut blk = [std::ptr::null::<Block>(); 32];
-        let mut si = [0usize; 32];
-        for i in 0..n {
-            let (bi, s) = DataBlock::locate(keys[i]);
-            si[i] = s;
-            blk[i] = self
-                .data
-                .block(bi)
-                .map_or(std::ptr::null(), |b| std::ptr::from_ref(b));
-            prefetch(blk[i].cast());
-        }
-        for i in 0..n {
-            if !blk[i].is_null() {
-                let b = unsafe { &*blk[i] };
-                prefetch(b.slots.as_ptr().wrapping_add(si[i]).cast());
-            }
-        }
-        let mut off = [0usize; 32];
-        let mut len = [0usize; 32];
-        for i in 0..n {
-            if blk[i].is_null() {
-                continue;
-            }
-            let b = unsafe { &*blk[i] };
-            match b.slots.get(si[i]) {
-                Some(s) if s.cap != 0 => {
-                    off[i] = s.offset as usize;
-                    len[i] = s.len as usize;
-                    prefetch(b.arena.as_ptr().wrapping_add(off[i]).cast());
-                }
-                _ => blk[i] = std::ptr::null(),
-            }
-        }
         let mut hv = [std::ptr::null::<Value>(); 32];
-        for i in 0..n {
-            if blk[i].is_null() {
-                continue;
-            }
-            let b = unsafe { &*blk[i] };
-            let entries = &b.arena[off[i]..off[i] + len[i]];
-            if let Ok(pos) = entries.binary_search_by_key(&attr_idx, |a| a.id)
-                && entries[pos].tag == Tag::Heap
-            {
-                hv[i] = &raw const b.heap[entries[pos].heap_index()];
-                prefetch(hv[i].cast());
-            }
-        }
+        self.chain_to_values(keys, |_| n, attr_idx, &mut hv);
         // SPIKE VA change 1: no `Arc` stage; the chain's last load is the `Value` (its data
         // pointer), read here, not its target.
         for i in 0..n {
@@ -1311,50 +1651,14 @@ impl AttributeStore {
         all[..cur].copy_from_slice(keys);
         all[cur..total].copy_from_slice(&ahead[..total - cur]);
         let lim = |stage: u8| if depth >= stage { total } else { cur };
-        let mut blk = [std::ptr::null::<Block>(); MAX];
-        let mut si = [0usize; MAX];
-        for i in 0..lim(1) {
-            let (bi, slot) = DataBlock::locate(all[i]);
-            si[i] = slot;
-            blk[i] = self.data.block(bi).map_or(std::ptr::null(), std::ptr::from_ref);
-            prefetch(blk[i].cast());
-        }
-        for i in 0..lim(2) {
-            if !blk[i].is_null() {
-                let block = unsafe { &*blk[i] };
-                prefetch(block.slots.as_ptr().wrapping_add(si[i]).cast());
-            }
-        }
-        let mut off = [0usize; MAX];
-        let mut len = [0usize; MAX];
-        for i in 0..lim(3) {
-            if blk[i].is_null() {
-                continue;
-            }
-            let block = unsafe { &*blk[i] };
-            match block.slots.get(si[i]) {
-                Some(slot) if slot.cap != 0 => {
-                    off[i] = slot.offset as usize;
-                    len[i] = slot.len as usize;
-                    prefetch(block.arena.as_ptr().wrapping_add(off[i]).cast());
-                }
-                _ => blk[i] = std::ptr::null(),
-            }
-        }
+        // SPIKE VA change 2: stages 1-2 (block, slot) are one computed step; 3 the attribute
+        // list; 4 the `Value`.
         let mut hv = [std::ptr::null::<Value>(); MAX];
-        for i in 0..lim(4) {
-            if blk[i].is_null() {
-                continue;
-            }
-            let block = unsafe { &*blk[i] };
-            let entries = &block.arena[off[i]..off[i] + len[i]];
-            if let Ok(pos) = entries.binary_search_by_key(&attr_idx, |e| e.id)
-                && entries[pos].tag == Tag::Heap
-            {
-                hv[i] = &raw const block.heap[entries[pos].heap_index()];
-                prefetch(hv[i].cast());
-            }
-        }
+        self.chain_to_values(&all[..total], |stage| match stage {
+            1 => lim(2),
+            2 => lim(3),
+            _ => lim(4),
+        }, attr_idx, &mut hv);
         // SPIKE VA change 1: no `Arc` stage (stage 5 is gone; depth 5 now acts as depth 4): the
         // `Value` holds the data pointer and the length.
         out[..cur].fill(std::ptr::null());
@@ -1940,7 +2244,7 @@ mod tests {
         let store = store_with(&[(1, &pairs)]);
         assert_eq!(store.entity_memory_usage(1), 4 * 12);
         assert_eq!(store.entity_memory_usage(2), 0);
-        assert_eq!(store.data.block(0).unwrap().heap, [] as [Value; 0]);
+        assert_eq!(store.data.block(0).unwrap().heap().len(), 0);
     }
 
     #[test]
@@ -1960,7 +2264,7 @@ mod tests {
         assert_eq!(store.get_attr(1, &name("b")), Some(s1));
         assert_eq!(store.get_attr(1, &name("c")), Some(Value::Float(1.5)));
         assert_eq!(store.get_attr(1, &name("d")), Some(s2));
-        assert_eq!(store.data.block(0).unwrap().heap.len(), 2);
+        assert_eq!(store.data.block(0).unwrap().heap().len(), 2);
     }
 
     #[test]
@@ -1977,8 +2281,8 @@ mod tests {
         );
         // The old string's heap slot must be recycled, not leaked.
         let block = store.data.block(0).unwrap();
-        assert_eq!(block.heap.len(), 1);
-        assert_eq!(block.heap_free, [] as [u32; 0]);
+        assert_eq!(block.heap().len(), 1);
+        assert_eq!(block.heap_free(), [] as [u32; 0]);
     }
 
     #[test]
@@ -1998,7 +2302,7 @@ mod tests {
         let block = store.data.block(0).unwrap();
         // Compaction must have run: dead entries bounded by live ones.
         assert!(
-            block.dead as usize * 2 <= block.arena.len() || block.arena.len() <= COMPACT_MIN_ARENA
+            block.dead() as usize * 2 <= block.arena().len() || block.arena().len() <= COMPACT_MIN_ARENA
         );
         // Values intact after compaction.
         for i in 0..100u16 {
@@ -2114,7 +2418,7 @@ mod tests {
         keys.insert(BLOCK_CAP as u64 * 10);
         store.remove_all(&keys);
 
-        assert!(Arc::ptr_eq(&block_before, store.data.block_arc(0).unwrap()));
+        assert!(Block::ptr_eq(&block_before, store.data.block_arc(0).unwrap()));
     }
 
     #[test]
