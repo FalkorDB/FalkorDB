@@ -65,11 +65,11 @@ Several passes collapse an edge, a bound edge or a variable-length path when nob
 
 - **Per operator, yes.** `refsNew_complete` proves the oracle reports every read of every IR variant, for plans the planner builds; `refsNew_sound` proves it reports only variables the operator reads or binds (a binder's own variable only keeps a flag on).
 - **For fusion, yes.** Fusion checks the whole plan (`anyRead_plug`, `wholeRead_covers`, `fuse_unread_sound`).
-- **For the three `reduce_*` passes, no.** They walk ancestors only, so a reader in a sibling subtree is missed: `MATCH (a)-[r]->(b) CALL { WITH r RETURN r.w AS w } RETURN w` → Rust 1 row, C 3 (`main_misses_call_sibling`). The oracle also ignores `sibling_edges` (`refsNew_misses_sibling_edges`).
+- **For the three `reduce_*` passes, yes since #3639.** `unread_by_ancestors` keeps a node when any other operator of the plan reads its alias (ancestors, sibling subtrees such as a `CALL { WITH r … }` body, or its descendants): `otherRead_iff`, `mem_unreadByAncestors`, `unread_call_sibling_kept` (#2896). The oracle still ignores `sibling_edges` (`refsNew_misses_sibling_edges`).
 
 **7. Do the remaining passes keep the result?**
 
-- `fuse_same_support`: anonymous-chain fusion keeps the set of rows. It collapses paths to (start, end) pairs exactly as C does (`fuse_changes_multiplicity`).
+- `fuse_same_support`: anonymous-chain fusion keeps the set of rows. Since #3639 the fused operator counts paths, so it keeps the multiset too (`fuse_counts_paths`, `fuse_diamond_two_rows`); `fuse_changes_multiplicity` is the boolean product C (and Rust before #3639) uses. `can_fuse` admits siblings that are only the two hops' own edges on an unchained pair (`canFuse_spec`, `canFuse_no_siblings`).
 - `fuse_optional_correct`: Optional-over-traverse fusion is column-exact.
 - `reorder_perm`, `reorder_preserves`: `reorder_labels` cannot change results.
 - `reduce_count_correct`: `reduce_count` returns the label cardinality of the graph at plan time.
@@ -115,10 +115,10 @@ Each bug has a Rust repro (`cargo test -p graph --test lean_optimizer_rewrites`,
 |---|---|---|---|
 | 1 | `limit_skip_not_excluded`, `limit_not_transparent`, `skip_not_transparent` | A filter is pushed below LIMIT/SKIP: `… ORDER BY n.v LIMIT 2 MATCH (m:N) WHERE n.v > 1 RETURN count(*)` → 10 (openCypher 5) | **Open**, shared with C |
 | 5 (W2-rewrites-3) | `hash_join_drops_row` | The hash join drops Int/Float pairs near 2⁵³: 2 rows where C gives 4 | **Open** |
-| 7 | `main_misses_call_sibling`, `refsNew_misses_sibling_edges` | An edge read outside the traverse's ancestors is collapsed (#2896, W2-traverse-1) | **Open** (PR #2918 not merged) |
+| 7 | `refsNew_misses_sibling_edges` | The oracle ignores `sibling_edges`, so an edge read only for uniqueness by a sibling hop is collapsed (W2-traverse-1). Since #3639 the operator collapses only a relation without parallel edges, where it is exact (ops_traverse `twoHopN_eq_emit`), so W2-traverse-1 no longer changes results; the oracle gap remains. The reader-outside-the-ancestors part (#2896) is fixed by #3639 (`unread_call_sibling_kept`) | **Open** (oracle gap only) |
 | #2556 | `bug2556_filter_below_binding`, `bug2556_t_seeded`, `bug2556_plan` (property `KeepsFiltersBound`) | `… WITH collect(x) AS fs UNWIND fs AS f MATCH (f)<-[:HAS_CREATOR]-(post:Post), (post)-[:HAS_TAG]->(t:Tag {id:100}), (post)-[:HAS_TAG]->(tag:Tag) RETURN count(post)`: `select_scan_node` picks `t` as the best endpoint, seeds it into `initial_bound` although the outer `Unwind` child is kept and no scan for `t` is built, and places `t.id = 100` after the first hop, before `t` is bound. Rust 0, C 3 (the issue's query: a type error). Not `push_filters_down` (`bug2556_push_not_cause`); `bug2556_fixed` gives the C plan | **Open** |
 
-Shared with C, not Rust regressions: `reduce_count` bakes the count at plan time, so a count after a write in the same query reads 0 (`reduce_count_stale`); fusion returns one row per (start, end) pair (`fuse_changes_multiplicity`).
+Shared with C, not Rust regressions: `reduce_count` bakes the count at plan time, so a count after a write in the same query reads 0 (`reduce_count_stale`); C's fusion returns one row per (start, end) pair (`fuse_changes_multiplicity`; Rust counts paths since #3639).
 
 `refsNew_complete` also assumes `PlanInv`: inline property maps have already been turned into Filters. That is proven in [`../planner_build`](../planner_build) (`planMatch_stripped`), but the two projects are not linked, so here it is a stated assumption.
 
@@ -157,7 +157,7 @@ The project has no Lake dependencies.
 
 ## Open PRs touching these files
 
-- #2918: `variable_read_outside` for the three `reduce_*` passes (its per-operator oracle is superseded by `references.rs`): modelled as `readOutside` (`readOutside_iff`); would fix the sibling part of bug 7 (`main_misses_call_sibling`).
+- #2918: `variable_read_outside` for the three `reduce_*` passes (its per-operator oracle is superseded by `references.rs`): modelled as `readOutside` (`readOutside_iff`); superseded by #3639's whole-plan check in `unread_by_ancestors` (`otherRead_iff`).
 - #3092: `collect_subtree_variables` stops at Project/Aggregate (their outputs only) instead of `get_variables` of the whole subtree, the same direction as the Apply-left routing of `branch_visible_variables`; `mem_subtreeIds` describes origin/main.
 - #3100: exports `ir_references_variable` for the planner's CP-correlation check (planner bug 2); no change to the oracle itself.
 - #3054: `reduce_expand_into` removes a collapsed (no longer emitted) edge from its siblings' `sibling_edges` uniqueness lists (`forget_sibling_edge`); the emit-flag decision (`refsMain`) is unchanged.
