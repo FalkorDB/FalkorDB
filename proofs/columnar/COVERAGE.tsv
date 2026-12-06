@@ -1,61 +1,65 @@
 file	function	line	bucket	lean_name_or_reason
-graph/src/runtime/batch.rs	none	98	PROVEN	VExpr Bits.isNull_none (bit-list view; word packing: proofs/ops_aggregate)
-graph/src/runtime/batch.rs	all	108	PROVEN	VExpr Bits.isNull_all
-graph/src/runtime/batch.rs	from_values	118	PROVEN	Column Bits.ofValues; readN_values
-graph/src/runtime/batch.rs	is_null	133	PROVEN	Column Bits.isNull (used by classifyExact_exact)
-graph/src/runtime/batch.rs	any_null	144	PROVEN	VExpr constNull_spec (the any() scan of constant_nullness)
-graph/src/runtime/batch.rs	classify_numeric	191	PROVEN	Column classifyNumeric: classifyExact_exact, classifyStored_toValues, classifyColumn_lossy
-graph/src/runtime/batch.rs	classify_stored_column	241	PROVEN	Column classifyStored_toValues / classifyStored_get? (lossless)
-graph/src/runtime/batch.rs	classify_column	279	PROVEN	Column classifyColumn_lossy (latent: no caller)
-graph/src/runtime/batch.rs	classify_exact_column	297	PROVEN	Column classifyExact_exact (lossless through bitmap)
-graph/src/runtime/batch.rs	extend_active_slice	310	PROVEN	Column extendActive_eq_gather
-graph/src/runtime/batch.rs	get	342	PROVEN	Column Column.get?; get?_isSome (no OOB under WF)
-graph/src/runtime/batch.rs	len	359	PROVEN	Column Column.len; len_eq_toValues
-graph/src/runtime/batch.rs	is_empty	372	PROVEN	Column.isEmptyC: isEmptyC_iff, isEmptyC_unbound
-graph/src/runtime/batch.rs	gather	379	PROVEN	Column Column.gather_get?, gather_isSome, gatherL_gatherL
-graph/src/runtime/batch.rs	push_bound	431	PROVEN	CB.pushBound: pushBound_spec
-graph/src/runtime/batch.rs	push_left_of	444	PROVEN	CB.pushLeftOf: pushLeftOf_spec
-graph/src/runtime/batch.rs	for_rights	500	PROVEN	forRights/lastBinder/bindsAt: forRights_spec, lastBinder_right, lastBinder_left
-graph/src/runtime/batch.rs	width	521	PROVEN	planWidth: forRights_spec
-graph/src/runtime/batch.rs	new	549	PROVEN	BB.new: bbNew_spec
-graph/src/runtime/batch.rs	len	555	PROVEN	BB.len: bbNew_spec, bbIsEmpty_iff
-graph/src/runtime/batch.rs	is_empty	561	PROVEN	BB.isEmpty: bbIsEmpty_iff
-graph/src/runtime/batch.rs	push_row	567	PROVEN	Concat builderCol/perRowRows (concat_obs_eq)
-graph/src/runtime/batch.rs	push_row_with	578	PROVEN	Concat builderCol (extra=[] case); extras not modelled
-graph/src/runtime/batch.rs	push_merged	661	PROVEN	BB.pushMerged: pushMerged_spec
-graph/src/runtime/batch.rs	push_planned	695	PROVEN	BB.pushPlanned: pushPlanned_spec
-graph/src/runtime/batch.rs	grow_cols	723	PROVEN	BB.growCols: growCols_spec
-graph/src/runtime/batch.rs	finish_row	738	PROVEN	Concat concat_origins
-graph/src/runtime/batch.rs	finish	751	PROVEN	Concat builderCol (present/anyBound -> classifyStored / value-only / Unbound)
-graph/src/runtime/batch.rs	new	832	PROVEN	Batch.new0: new0_spec
-graph/src/runtime/batch.rs	rows_only	854	PROVEN	BatchMisc.rowsOnly: rowsOnly_spec (#2845); CallBoundary Pr2845.projectEmpty_fast_eq_general
-graph/src/runtime/batch.rs	from_columns	867	PROVEN	Batch.fromColumns: fromColumns_column, foldl_setColumn_column
-graph/src/runtime/batch.rs	into_compacted	885	PROVEN	Batch compact_spec
-graph/src/runtime/batch.rs	concat	980	PROVEN	Concat concat_obs_eq (every batch list, #3059), empty_batch_ignored, concat_origins, concat_len
-graph/src/runtime/batch.rs	concat_typed_column	1071	PROVEN	Concat concatCol_obs_generic, typedScan_spec, laneOf_eq
-graph/src/runtime/batch.rs	len	1179	PROVEN	Batch.lenB: accessors_spec
-graph/src/runtime/batch.rs	active_len	1185	PROVEN	Batch.activeLen: accessors_spec
-graph/src/runtime/batch.rs	is_empty	1191	PROVEN	Batch.isEmptyB: accessors_spec
-graph/src/runtime/batch.rs	selection	1197	PROVEN	Batch.selection: accessors_spec
-graph/src/runtime/batch.rs	set_selection	1202	PROVEN	Batch setSel_wf, filterSel_spec, takeSel_spec, dropSel_spec, skip_u16_wraps
-graph/src/runtime/batch.rs	active_indices	1211	PROVEN	Batch active_lt, active_sorted
-graph/src/runtime/batch.rs	column	1220	PROVEN	Batch.column: accessors_spec, column_setColumn
-graph/src/runtime/batch.rs	set_column	1233	PROVEN	Batch column_setColumn, setColumn_obs
-graph/src/runtime/batch.rs	value_at	1271	PROVEN	Batch valueAt_isSome
-graph/src/runtime/batch.rs	has_origins	1319	PROVEN	BatchMisc.hasOrigins: hasOrigins_spec, hasOrigins_zero_not_unset (#2845); Pr2845.hasOrigins_iff, originRow_none
-graph/src/runtime/batch.rs	set_origin_rows	1326	PROVEN	Batch.setOriginRows: accessors_spec
-graph/src/runtime/batch.rs	num_columns	1335	PROVEN	Batch.numColumns: accessors_spec
-graph/src/runtime/batch.rs	is_bound_at	1343	PROVEN	Batch.isBound: accessors_spec
-graph/src/runtime/batch.rs	is_value_only	1355	PROVEN	Batch.isValueOnly: isValueOnly_spec
-graph/src/runtime/batch.rs	write_column	1364	PROVEN	Batch writeColumn_spec (gather∘scatter)
-graph/src/runtime/batch.rs	extract_node_ids	1389	PROVEN	Batch.extractNodeIds: accessors_spec
-graph/src/runtime/batch.rs	extract_rel_ids	1402	PROVEN	Batch.extractRelIds: accessors_spec
-graph/src/runtime/batch.rs	new	1424	PROVEN	BatchRow.new: batchRowNew_spec
-graph/src/runtime/batch.rs	value_at	1434	PROVEN	Row viewAt; toOwned_get_eq_view (owned row = view on every slot, #3059)
-graph/src/runtime/batch.rs	next	1481	PROVEN	Batch.active (active_lt)
-graph/src/runtime/batch.rs	size_hint	1504	PROVEN	sizeHint: sizeHint_spec
-graph/src/runtime/batch.rs	inspect_context	1748	PROVEN	inspectCtx: inspectCtx_spec
-graph/src/runtime/batch.rs	next	1797	PROVEN	opNext/leafNext: opNext_spec
+graph/src/runtime/batch.rs	none	99	PROVEN	VExpr Bits.isNull_none (bit-list view; word packing: proofs/ops_aggregate)
+graph/src/runtime/batch.rs	all	109	PROVEN	VExpr Bits.isNull_all
+graph/src/runtime/batch.rs	from_values	119	PROVEN	Column Bits.ofValues; readN_values
+graph/src/runtime/batch.rs	is_null	134	PROVEN	Column Bits.isNull (used by classifyExact_exact)
+graph/src/runtime/batch.rs	any_null	145	PROVEN	VExpr constNull_spec (the any() scan of constant_nullness)
+graph/src/runtime/batch.rs	classify_numeric	192	PROVEN	Column classifyNumeric: classifyExact_exact, classifyStored_toValues, classifyColumn_lossy
+graph/src/runtime/batch.rs	classify_stored_column	242	PROVEN	Column StoredLane.of + StoredLane.column (#3437: nodes, rels, ints or floats by the first value, every value checked): classifyStored_toValues / classifyStored_get? (lossless), StoredLane.column_isSome (the expect never panics), classifyStored_ints
+graph/src/runtime/batch.rs	classify_stored_slice	254	PROVEN	Column classifyStoredSlice (#3437): classifyStoredSlice_eq (= classifyStored, so classifyStored_toValues / classifyStored_get? apply)
+graph/src/runtime/batch.rs	StoredLane::of	275	PROVEN	Column StoredLane.of (#3437): StoredLane.of_fits (every value fits the chosen lane), classifyStored_ints
+graph/src/runtime/batch.rs	StoredLane::column	298	PROVEN	Column StoredLane.column (#3437; none = the expect panic): StoredLane.column_toValues, StoredLane.column_of_fits, StoredLane.column_isSome
+graph/src/runtime/batch.rs	lane	302	PROVEN	Column StoredLane.column's four gets nodesOf / relsOf / intsOf false / floatsOf false .pure (none = expect panic): StoredLane.column_toValues, StoredLane.column_of_fits (#3437)
+graph/src/runtime/batch.rs	classify_column	340	PROVEN	Column classifyColumn_lossy (latent: no caller)
+graph/src/runtime/batch.rs	classify_exact_column	358	PROVEN	Column classifyExact_exact (lossless through bitmap)
+graph/src/runtime/batch.rs	extend_active_slice	371	PROVEN	Column extendActive_eq_gather
+graph/src/runtime/batch.rs	get	403	PROVEN	Column Column.get?; get?_isSome (no OOB under WF)
+graph/src/runtime/batch.rs	len	420	PROVEN	Column Column.len; len_eq_toValues
+graph/src/runtime/batch.rs	is_empty	433	PROVEN	Column.isEmptyC: isEmptyC_iff, isEmptyC_unbound
+graph/src/runtime/batch.rs	gather	440	PROVEN	Column Column.gather_get?, gather_isSome, gatherL_gatherL
+graph/src/runtime/batch.rs	push_bound	492	PROVEN	CB.pushBound: pushBound_spec
+graph/src/runtime/batch.rs	push_left_of	505	PROVEN	CB.pushLeftOf: pushLeftOf_spec
+graph/src/runtime/batch.rs	for_rights	561	PROVEN	forRights/lastBinder/bindsAt: forRights_spec, lastBinder_right, lastBinder_left
+graph/src/runtime/batch.rs	width	582	PROVEN	planWidth: forRights_spec
+graph/src/runtime/batch.rs	new	610	PROVEN	BB.new: bbNew_spec
+graph/src/runtime/batch.rs	len	616	PROVEN	BB.len: bbNew_spec, bbIsEmpty_iff
+graph/src/runtime/batch.rs	is_empty	622	PROVEN	BB.isEmpty: bbIsEmpty_iff
+graph/src/runtime/batch.rs	push_row	628	PROVEN	Concat builderCol/perRowRows (concat_obs_eq)
+graph/src/runtime/batch.rs	push_row_with	639	PROVEN	Concat builderCol (extra=[] case); extras not modelled
+graph/src/runtime/batch.rs	push_merged	722	PROVEN	BB.pushMerged: pushMerged_spec
+graph/src/runtime/batch.rs	push_planned	756	PROVEN	BB.pushPlanned: pushPlanned_spec
+graph/src/runtime/batch.rs	grow_cols	784	PROVEN	BB.growCols: growCols_spec
+graph/src/runtime/batch.rs	finish_row	799	PROVEN	Concat concat_origins
+graph/src/runtime/batch.rs	finish	812	PROVEN	Concat builderCol (present/anyBound -> classifyStored / value-only / Unbound)
+graph/src/runtime/batch.rs	new	893	PROVEN	Batch.new0: new0_spec
+graph/src/runtime/batch.rs	rows_only	915	PROVEN	BatchMisc.rowsOnly: rowsOnly_spec (#2845); CallBoundary Pr2845.projectEmpty_fast_eq_general
+graph/src/runtime/batch.rs	from_columns	928	PROVEN	Batch.fromColumns: fromColumns_column, foldl_setColumn_column
+graph/src/runtime/batch.rs	into_compacted	946	PROVEN	Batch compact_spec
+graph/src/runtime/batch.rs	concat	1041	PROVEN	Concat concat_obs_eq (every batch list, #3059), empty_batch_ignored, concat_origins, concat_len
+graph/src/runtime/batch.rs	concat_typed_column	1132	PROVEN	Concat concatCol_obs_generic, typedScan_spec, laneOf_eq
+graph/src/runtime/batch.rs	len	1240	PROVEN	Batch.lenB: accessors_spec
+graph/src/runtime/batch.rs	active_len	1246	PROVEN	Batch.activeLen: accessors_spec
+graph/src/runtime/batch.rs	is_empty	1252	PROVEN	Batch.isEmptyB: accessors_spec
+graph/src/runtime/batch.rs	selection	1258	PROVEN	Batch.selection: accessors_spec
+graph/src/runtime/batch.rs	set_selection	1263	PROVEN	Batch setSel_wf, filterSel_spec, takeSel_spec, dropSel_spec, skip_u16_wraps
+graph/src/runtime/batch.rs	active_indices	1272	PROVEN	Batch active_lt, active_sorted
+graph/src/runtime/batch.rs	column	1281	PROVEN	Batch.column: accessors_spec, column_setColumn
+graph/src/runtime/batch.rs	set_column	1294	PROVEN	Batch column_setColumn, setColumn_obs
+graph/src/runtime/batch.rs	value_at	1332	PROVEN	Batch valueAt_isSome
+graph/src/runtime/batch.rs	has_origins	1380	PROVEN	BatchMisc.hasOrigins: hasOrigins_spec, hasOrigins_zero_not_unset (#2845); Pr2845.hasOrigins_iff, originRow_none
+graph/src/runtime/batch.rs	set_origin_rows	1387	PROVEN	Batch.setOriginRows: accessors_spec
+graph/src/runtime/batch.rs	num_columns	1396	PROVEN	Batch.numColumns: accessors_spec
+graph/src/runtime/batch.rs	is_bound_at	1404	PROVEN	Batch.isBound: accessors_spec
+graph/src/runtime/batch.rs	is_value_only	1416	PROVEN	Batch.isValueOnly: isValueOnly_spec
+graph/src/runtime/batch.rs	write_column	1425	PROVEN	Batch writeColumn_spec (gather∘scatter)
+graph/src/runtime/batch.rs	extract_node_ids	1450	PROVEN	Batch.extractNodeIds: accessors_spec
+graph/src/runtime/batch.rs	extract_rel_ids	1463	PROVEN	Batch.extractRelIds: accessors_spec
+graph/src/runtime/batch.rs	new	1485	PROVEN	BatchRow.new: batchRowNew_spec
+graph/src/runtime/batch.rs	value_at	1495	PROVEN	Row viewAt; toOwned_get_eq_view (owned row = view on every slot, #3059)
+graph/src/runtime/batch.rs	next	1542	PROVEN	Batch.active (active_lt)
+graph/src/runtime/batch.rs	size_hint	1565	PROVEN	sizeHint: sizeHint_spec
+graph/src/runtime/batch.rs	inspect_context	1809	PROVEN	inspectCtx: inspectCtx_spec
+graph/src/runtime/batch.rs	next	1858	PROVEN	opNext/leafNext: opNext_spec
 graph/src/runtime/vectorized.rs	CmpOp::from_expr_ir	70	PROVEN	Dispatch fromExprIR: fromExprIR_isSome, fromExprIR_sem, flip_sem, eval_cmp
 graph/src/runtime/vectorized.rs	compare_f64_column	162	PROVEN	VExpr kernelF_get, fcmp_agree_ff/if/fi, fcmp_nan
 graph/src/runtime/vectorized.rs	compare_values	239	PROVEN	VExpr compareValues (= per-row rowCmp by definition; Neq arm as #2917); caseMatch_eq_compare_value; CoreOps allEq_rowCmp, allNeq_rowCmp, cmpResult_rowCmp (= expr_semantics all_equals / all_not_equals / comparison arms)

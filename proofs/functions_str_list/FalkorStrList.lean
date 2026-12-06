@@ -700,7 +700,7 @@ theorem comprehensionFull_noWhere (s : CSrc) :
 /-! ### `size(<list comprehension>)` (#3437): counted, never built
 
 `eval_node` / `eval_compound` answer `size([x IN l WHERE p | e])` with
-`eval_list_comprehension(.., count = true)`: the `LoopSink::Tally` arm of `list_loop_chunk`
+`eval_list_comprehension(.., count = true)`: the `LoopSink::Tally` arm of `list_loop_element`
 checks each predicate result as the list does, still evaluates the projection of a kept
 element (for its errors) and adds one; a null source is `Null`. -/
 
@@ -772,7 +772,7 @@ theorem comprehensionCount_eq_size {β : Type} (pred : Int → Except String PV)
 /-! ### `ListLoop::new` (#3437): the dropped body parts
 
 `ListLoop::new` (eval.rs) keeps the predicate unless it is `Constant(Bool(true))` and the
-projection unless it is the loop variable itself; `list_loop_chunk` reads a dropped predicate
+projection unless it is the loop variable itself; `list_loop_element` reads a dropped predicate
 as `true` and a dropped projection as the element. `N` is the body node, `evP`/`evE` its
 per-element `eval_node`. -/
 
@@ -781,12 +781,12 @@ per-element `eval_node`. -/
 def listLoopNew {N : Type} (isTrue isVar : N → Bool) (p q : Option N) : Option N × Option N :=
   (p.filter (fun n => !isTrue n), q.filter (fun n => !isVar n))
 
-/-- `list_loop_chunk`'s `match predicate { Some(p) => eval_node(p), None => Bool(true) }`. -/
+/-- `list_loop_element`'s `match predicate { Some(p) => check_predicate_result(eval_node(p)), None => 0 }` (slot 0 = `true`). -/
 def predOf {N α : Type} (evP : N → α → Except String PV) : Option N → α → Except String PV
   | none, _ => .ok .t
   | some n, x => evP n x
 
-/-- `list_loop_chunk`'s `match projection { Some(p) => eval_node(p), None => value }`. -/
+/-- `list_loop_element`'s `match projection { Some(p) => eval_node(p), None => value }`. -/
 def projOf {N α : Type} (evE : N → α → Except String α) : Option N → α → Except String α
   | none, x => .ok x
   | some n, x => evE n x

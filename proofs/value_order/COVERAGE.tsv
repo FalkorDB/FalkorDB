@@ -29,7 +29,7 @@ graph/src/runtime/value.rs	ValuesDeduper::is_seen	2076	PROVEN	sliceHash: fx_row_
 graph/src/runtime/value.rs	ValuesDeduper::has_hash	2087	PROVEN	Glue.checkAndInsert (hash-set membership): withCapacity_seen_iff; proofs/value_math Misc: dedup_second_seen
 graph/src/runtime/value.rs	ValuesDeduper::check_and_insert_hash	2094	PROVEN	Glue.checkAndInsert: withCapacity_first_then_seen, withCapacity_seen_iff; proofs/value_math Misc: dedup_first_unseen, dedup_second_seen
 graph/src/runtime/ops/sort.rs	OrderedKey::cmp_key	76	PROVEN	Main.cmpKey (sort_cmp, DESC = swap; #2912 b033aecc6): Main.cmpKey_total (total preorder either direction)
-graph/src/runtime/batch.rs	Column::compare_at	401	PROVEN	Main.compareAt (Ints cmpI, Floats sort_cmp_f64, Values/ids sort_cmp): Main.compareAt_eq_scMain (every lane = sort_cmp on get), Main.scMain_total
+graph/src/runtime/batch.rs	Column::compare_at	462	PROVEN	Main.compareAt (Ints cmpI, Floats sort_cmp_f64, Values/ids sort_cmp): Main.compareAt_eq_scMain (every lane = sort_cmp on get), Main.scMain_total
 graph/src/runtime/ops/distinct.rs	DistinctOp::next	62	PROVEN	rowHash: fx_row_collision, fx_collision_general (bug: second colliding row dropped); set insert not modelled
 graph/src/runtime/value.rs	Value::sort_cmp	1590	PROVEN	SC.sc (generic in sort_cmp_f32) = Main.scMain: Main.scMain_total (total preorder on every wf value, nested lists/maps/vectors/points), Main.scMain_fixes_2891, SC.sc_laws
 graph/src/runtime/value.rs	Value::sort_cmp_map	1627	PROVEN	SC.sc map arm (len, sorted keys, values; mapC): SC.map_swap, SC.map_trans, Main.scMain_total, Main.main_hash_consistent
@@ -37,4 +37,4 @@ graph/src/runtime/value.rs	sort_cmp_f64	1950	PROVEN	SC.scF64: SC.scF64_key (NaN 
 graph/src/runtime/value.rs	sort_cmp_f32	1962	PROVEN	Main.scF32: Main.scF32_key (-0.0 < 0.0, NaNs equal on top), Main.scF32_lw, Main.signed_zeros_apart, signed_zeros_apart_nested; history pre14e341_vec_zero_eq_but_hash_differs
 graph/src/runtime/value.rs	f32_hash_bits	1976	PROVEN	f32HashBits (Model): Main.f32HashBits_of_eq, Main.main_nans_one_key
 graph/src/runtime/value.rs	sort_cmp_int_float	1988	PROVEN	SC.scIntFloat: SC.scIntFloat_key (exact, no rounding, every i64)
-graph/src/runtime/batch.rs	Batch::compare_rows_at	1289	PROVEN	Main.compareRowsAt: Main.compareRowsAt_eq_scMain (Unbound ties, else sort_cmp)
+graph/src/runtime/batch.rs	Batch::compare_rows_at	1350	PROVEN	Main.compareRowsAt: Main.compareRowsAt_eq_scMain (Unbound ties, else sort_cmp)
