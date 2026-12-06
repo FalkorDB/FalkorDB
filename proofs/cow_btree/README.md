@@ -109,6 +109,11 @@ No open bugs. Fixed ones are in this file's git history.
 | `BatchAssert.lean` | `removeBatchTree_wf_asserted`: `remove_batch` on every configuration the const assert admits |
 | `Assert.lean` | The const assert (`constAssert`, `isReadWidth`) and `remove_spec_asserted` |
 | `Page.lean` | #3738's page trait: the `u64` `Leaf` as the modelled page; `insert_one` / `insert` passing a list of right pages (`insertOneR`, `insertR`) equal `insertOne` / `insert` (`insertOneR_eq`, `insertR_eq`, `insertOneR_spec`, `insertR_spec`) |
+| `StrLeafVarint.lean`, `StrLeafFormat.lean`, `StrLeafWriter.lean` | The string page's byte format: varints (`getVarint_put`), group heads, header, `encodePage`/`entries_encodePage` round trip, `PageWriter` (`finish_act`, `size_tuple`) |
+| `StrLeafMerge.lean` | `merge` into any `Sink`: `merge_spec` (strictly sorted union/difference, change flag), `mergeGroups_spec`, `touched_spec`, `carryBelow_spec` |
+| `StrLeafPacker.lean` | `Packer` (`pkSink_laws`, `pk_finish_spec`), `encode`/`decode`/`concat_groups`/`split_groups`/`balanced_split` (`balancedSplit_spec`) |
+| `StrLeafPage.lean` | `StrLeaf` as a `Page`: `added_spec`, `removed_spec`, `insert_spec`, `remove_spec`, `build_spec`, `combine_spec`, `Combined::map` |
+| `StrLeafRestart.lean`, `StrLeafCursor.lean` | Restart table lemmas; the string cursor (`new_spec`, `range_yields`, `point_yields`, `rs_yields_spec`) under the tree predicate `TWF` |
 | `MergeEscape.lean` | #3738's unchanged-borrow escape in `merge_underfull` never fires on the `u64` page (`fill`, `fill_mubF_le`, `combine_two_moves`, `muStep_never_unchanged`, `merge_underfull_next_index`) |
 | `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
 
@@ -116,16 +121,16 @@ No path dependencies. [`../native_index`](../native_index) imports this project'
 
 ## Coverage
 
-`COVERAGE.tsv` has 98 function rows (plus one comment row):
+`COVERAGE.tsv` has 141 function rows (plus one comment row):
 
 | Bucket | Rows |
 |---|---|
-| PROVEN | 49 |
-| MODELLED | 2 |
-| NOT COVERED | 47 |
+| PROVEN | 124 |
+| CONDITIONAL | 17 |
+| NOT COVERED | 0 |
 
-- **NOT COVERED:** the leaf byte encodings (`leaf/aos.rs`, `compact.rs`, `compact_indexed.rs`, `read_u64`, `read_width`, `doc_le_bytes`, the byte accessors in `leaf/mod.rs`). This project abstracts a page to its entry list; every one of these is proven in [`../index_layer`](../index_layer). Also two `#[cfg(test)]` helpers (`count`, `walk (leaves)`) and `make_private`, whose clone-before-mutate is argued in `Snapshot.lean` and proven in `index_layer` (`Leaf.makePrivate_cow`).
-- **MODELLED:** `partition_point` (abstracted as the length of the true prefix of a monotone predicate) and `Leaf::to_pairs` (the abstraction function itself). Both are proven in `index_layer`.
+
+- **CONDITIONAL (17 rows, string tree):** the page ops and cursor theorems assume the page is `Valid` / the tree is `TWF`. Proved: every page the writer, packer, combine and build emit is `Valid` (`StrLeafValid.lean`); empty, `from_sorted`, `insert`, `insert_batch` and `remove_batch` preserve the tree invariant `TInvL` (`StrTreeModel/LeafOK/Batch/RemoveBatch.lean`), and every op preserves `Fan2`, every branch has at least 2 children (`StrTreeFan2.lean`). Open: the single-key `remove` needs `Reg`, which is **false on real Rust**: `StrTreeReg.lean` (`bug_stuck_not_Reg`) holds a reachable 42-tuple, 5897-byte page with no fitting split, so `Page::combine` with an emptied leaf leaves the empty leaf in the tree or panics in `StrLeaf::min`. The 17 rows stay CONDITIONAL until the Rust `combine` handles an empty side.
 
 `bash proofs/coverage.sh` counts each function once, in its best bucket across projects, so these rows count as PROVEN repo-wide.
 

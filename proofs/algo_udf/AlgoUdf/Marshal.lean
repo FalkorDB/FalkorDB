@@ -248,6 +248,14 @@ def classify : JsV → Shape
 /-- The kept keys of a plain object (:447-451). -/
 def keptProps (ps : List (List Char × JsV)) : List (List Char × JsV) := ps.filter (keep ·.1)
 
+/-- `OrderMap::from_iter` (ordermap.rs): `insert` each pair in turn, so a repeated key keeps its
+first place and takes its last value (`__falkor_esc_a` unescapes to `a`, beside a plain `a`). -/
+def lastWins (acc : List (List Char × RV)) : List (List Char × RV) → List (List Char × RV)
+  | [] => acc
+  | (k, v) :: r =>
+    lastWins (if acc.any (·.1 == k) then acc.map (fun p => if p.1 == k then (k, v) else p)
+      else acc ++ [(k, v)]) r
+
 /-- The recursive arms, each behind its depth check `b` (:321, :399). -/
 def runShape (_H : Heap) (b : Bool) (conv : JsV → R RV) : Shape → R RV
   | .done r => some r
@@ -255,7 +263,7 @@ def runShape (_H : Heap) (b : Bool) (conv : JsV → R RV) : Shape → R RV
   | .vec items => if b then R.err nestErr else some (fromVec items)
   | .map ps => if b then R.err nestErr else
       R.bind (listLoop conv ((keptProps ps).map (·.2))) fun xs =>
-        R.ok (.map (((keptProps ps).map (unesc ·.1)).zip xs))
+        R.ok (.map (lastWins [] (((keptProps ps).map (unesc ·.1)).zip xs)))
 
 /-- `js_to_value_level(val, depth)` with `b = depth >= MAX_UDF_VALUE_NESTING`. -/
 def fromLevel (H : Heap) (b : Bool) (conv : JsV → R RV) (v : JsV) : R RV :=

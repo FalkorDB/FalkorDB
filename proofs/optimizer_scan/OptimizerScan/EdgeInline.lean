@@ -212,10 +212,11 @@ def evalIQE (q : IQ) : Except String Q :=
   | _ => .ok (evalIQ q)
 
 /-- One input row of `NodeByIndexScanOp::next` (`node_by_index_scan.rs`):
-index when `can_utilize_index`, else `get_nodes(labels)`, then the extra labels. -/
+the index when `can_utilize_index`, else `get_nodes(labels)` keeping the nodes the query holds on
+(`node_holds`), then the extra labels. -/
 def scanRow (idx : Nat → List Nat) (ls : List Nat) (L : Nat) (q : IQ) (n : Node) : Bool :=
   let qv := evalIQ q
-  (if canUtilize qv then idxSel idx L qv n else hasAll ls n) &&
+  (if canUtilize qv then idxSel idx L qv n else hasAll ls n && qholds qv n) &&
   (match extraLabels ls with | some ex => ex.all (· ∈ n.labels) | none => true)
 
 theorem extraLabels_spec (L : Nat) (rest : List Nat) :
@@ -262,8 +263,21 @@ theorem isIndexable_spec (v : V) :
     isIndexable v = match v with | .i x => !lossy x | .date _ | .arr _ => false | _ => true := by
   cases v <;> rfl
 
-/-- #2383: the runtime keeps an `IN` list whole, filtered to its scalar members. -/
+/-- #2383: the runtime keeps an `IN` list whole; a member no index kind holds (a date, a list) keeps
+it whole for the scan to check, otherwise only its scalar members reach the index. -/
 theorem evalIQ_inList (k : Nat) (r : R) :
-    evalIQ (.inList k r) = .inList k ((listVals r).filter isPrim) := rfl
+    evalIQ (.inList k r) = .inList k (inListItems (listVals r)) := rfl
+
+/-- A list with a member no kind holds is kept whole, so `can_utilize_index` refuses it and the
+fallback scan's `holds` checks every member (a date, which an index lookup would silently drop). -/
+theorem inListItems_unservable (vs : List V) (d : V) (hd : d ∈ vs) (hp : isPrim d = false)
+    (hn : d ≠ V.null) : inListItems vs = vs := by
+  have : (vs.any (fun v => !isPrim v && v != V.null)) = true :=
+    List.any_eq_true.mpr ⟨d, hd, by simp [hp, hn]⟩
+  simp [inListItems, this]
+
+theorem canUtilize_inList_date (k : Nat) (ts : Nat) :
+    canUtilize (.inList k [.i 1, .date ts]) = false := by
+  simp [canUtilize, isIndexable]
 
 end OptimizerScan.Index

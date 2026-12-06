@@ -23,19 +23,6 @@ namespace OptimizerScan.Index
 section
 variable (idx : Nat → List Nat) (L : Nat)
 
-/-- Literals the array tree answers exactly for membership: non-lossy Int, String, Bool
-(`Q.contains` is built for `b`/`i`/`s`, `build_query_node` `ArrayContains` arm). -/
-def goodC : V → Bool
-  | .i x => !lossy x
-  | .s _ => true
-  | .b _ => true
-  | _ => false
-
-/-- `x IN n.k`, with a literal `x` and the bare property on the right. -/
-def goodAC : A → Bool
-  | .inn (.lit c) (.term (.prop _)) => goodC c
-  | _ => false
-
 theorem isArrayContains_ac (a : A) (h : goodAC a = true) : isArrayContains a = true := by
   match a, h with
   | .inn (.lit _) (.term (.prop _)), _ => rfl
@@ -106,10 +93,6 @@ theorem bool_ac_none (x r e s : Bool) (h : e = true → x = true) :
 theorem bool_ac_some (q x r e s : Bool) (h : e = true → x = true) :
     (q && x && (r && e) && s) = (q && r && (e && s)) := by
   cases q <;> cases x <;> cases r <;> cases e <;> cases s <;> simp_all
-
-/-- The conjuncts the AND branch handles here: a covered atom (no strict string bound), an `OR`
-of covered atoms (#4101), or an array-contains. -/
-def okA (a : A) : Prop := goodConj a = true ∨ goodAC a = true
 
 /-- **PROVEN** (the AND branch of `try_filter_pushdown` with array-contains conjuncts): on a
 single-label scan, the merged query and the leftover conjuncts (which now include every pushed
@@ -224,14 +207,6 @@ theorem pushAnd_spec_ac (opq : Nat → Node → Bool) :
       cases mSem idx L m n <;> cases rem.all (fun p => evalA opq n p.2) <;>
         cases evalA opq n a <;> simp
 
-/-- The filter shapes `utilize_sound_ac` adds: a single array-contains atom, or an AND whose
-conjuncts are covered atoms (no strict string bound), `OR`s of covered atoms (#4101) or
-array-contains atoms. -/
-def goodFAC : F → Bool
-  | .atom a => goodAC a
-  | .and as => as.all (fun a => goodConj a || goodAC a)
-  | .or _ => false
-
 /-- **PROVEN** (headline for array-contains, #3736): on a single-label scan whose property values
 are Null/Int/String/lists of scalars, a filter that is a single `x IN n.k` or an AND of covered atoms
 and `x IN n.k` atoms (literal `x`: non-lossy Int, String, Bool) is rewritten into a plan that
@@ -281,7 +256,7 @@ theorem utilize_sound_ac (opq : Nat → Node → Bool) (f : F) (hf : goodFAC f =
       split <;> (try split) <;> simp [Plan.sel, idxSel, hasAll_single, hL]
   case pos =>
     have hsel : ∀ q, (Plan.idxScan [L] L q).sel idx opq n =
-        (if canUtilize (evalIQ q) then qsem idx L q n else true) := by
+        (if canUtilize (evalIQ q) then qsem idx L q n else qholds (evalIQ q) n) := by
       intro q
       simp [Plan.sel, hL, qsem, hasAll]
     have href : (reference [L] f).sel idx opq n = evalF opq n f := by
@@ -292,6 +267,7 @@ theorem utilize_sound_ac (opq : Nat → Node → Bool) (f : F) (hf : goodFAC f =
     | some t =>
       obtain ⟨L', q, rem⟩ := t
       rw [utilize_some idx [L] f L' q rem hp]
+      have hH := tryPushdown_holds idx L opq f (Or.inr hf) L' q rem hp n
       have key : L' = L ∧ (∀ m : Node, Faithful m → L ∈ m.labels →
             (qsem idx L q m && rem.all (evalA opq m)) = evalF opq m f) ∧
           (needsPost f = false → canUtilize (evalIQ q) = true) := by
@@ -317,7 +293,8 @@ theorem utilize_sound_ac (opq : Nat → Node → Bool) (f : F) (hf : goodFAC f =
             simpa [mSem, evalF, all_conjs] using this
           · refine hcu (mem_conjs (fun a => innFree a || goodAC a) as ?_ |>
               fun h p hp => by simpa using h p hp) (by simp) L' q h1
-            simp only [needsPost, List.any_eq_false, Bool.not_eq_true] at hk
+            replace hk := needsPost_false hk
+            simp only [needsPostBase, List.any_eq_false, Bool.not_eq_true] at hk
             refine List.all_eq_true.mpr (fun a ha => ?_)
             have hga : goodConj a = true ∨ goodAC a = true := by
               have := List.all_eq_true.mp hf a ha; simpa using this
@@ -338,25 +315,34 @@ theorem utilize_sound_ac (opq : Nat → Node → Bool) (f : F) (hf : goodFAC f =
       · split <;> cases hq : qsem idx L' q n <;> cases hf' : evalF opq n f <;> simp_all
       · split <;> cases hq : qsem idx L' q n <;> cases hf' : evalF opq n f <;> simp_all
 
-/-- **OR branch does not keep the array-contains filter** (confirmed bug, shared with C): `pushOr`
-converts the disjunct `1 IN n.arr` into the index query `contains` and `tryPushdown` returns no
-leftover filter, while `needs_post_filter` has nothing to flag. Keys: `3 = arr`, `0 = k`. -/
-theorem tryPushdown_or_ac_drops_filter :
+/-- **An array probe in an `OR` keeps the filter** (#3751, `needs_post_filter`'s `OR` check; it
+fixes W9-scan-1, where the OR branch used to drop the filter of an array-contains disjunct and the
+index's false positive survived): any `OR` with an array-contains disjunct needs the post-filter. -/
+theorem needsPost_or_ac (as : List A) (a : A) (ha : a ∈ as) (h : isArrayContains a = true) :
+    needsPost (.or as) = true := by
+  have hp : probeA a = true := by
+    cases a <;> simp_all [isArrayContains, probeA]
+  simp [needsPost, orProbe, List.any_eq_true]
+  exact Or.inl ⟨a, ha, hp⟩
+
+/-- The former C12 query `1 IN n.arr OR n.k = 9`: `pushOr` still converts the array-contains
+disjunct into the index query `contains` with no leftover, but `needs_post_filter` now flags the
+`OR`, so the plan keeps the Filter above the scan. Keys: `3 = arr`, `0 = k`. -/
+theorem tryPushdown_or_ac_keeps_filter :
     tryPushdown (fun _ => [3, 0]) [0]
         (.or [.inn (.lit (.i 1)) (.term (.prop 3)), .cmp .eq (.prop 0) (.lit (.i 9))]) =
       some (0, .or [.contains 3 (.lit (.i 1)), .eq 0 (.lit (.i 9))], []) ∧
-    needsPost (.or [.inn (.lit (.i 1)) (.term (.prop 3)), .cmp .eq (.prop 0) (.lit (.i 9))]) = false :=
-  ⟨rfl, rfl⟩
+    needsPost (.or [.inn (.lit (.i 1)) (.term (.prop 3)), .cmp .eq (.prop 0) (.lit (.i 9))]) = true :=
+  ⟨rfl, by decide⟩
 
-/-- C12 (CONFIRMED, shared with C): `1 IN n.arr OR n.k = 9` on `{arr: [true], k: 0}` — the plan has
-no Filter, the array tree holds `true` under the key of `1`, the row is returned with the index and
-not without (Rust with index `[true],[1],[2]`; without `[1],[2]`; C with index `[true],[1],[2]`). -/
+/-- On the node `{arr: [true], k: 0}` the rewritten plan (index scan, Filter kept) selects what
+`Filter -> NodeByLabelScan` does: not the node (live: Rust with and without the index `[1],[2]`). -/
 example : (utilize (fun _ => [3, 0]) [0]
       (.or [.inn (.lit (.i 1)) (.term (.prop 3)), .cmp .eq (.prop 0) (.lit (.i 9))])).sel
-      (fun _ => [3, 0]) (fun _ _ => true) ⟨[0], fun k => if k = 3 then .arr [.b true] else if k = 0 then .i 0 else .null⟩ = true ∧
+      (fun _ => [3, 0]) (fun _ _ => true) ⟨[0], fun k => if k = 3 then .arr [.b true] else if k = 0 then .i 0 else .null⟩ =
     (reference [0]
       (.or [.inn (.lit (.i 1)) (.term (.prop 3)), .cmp .eq (.prop 0) (.lit (.i 9))])).sel
-      (fun _ => [3, 0]) (fun _ _ => true) ⟨[0], fun k => if k = 3 then .arr [.b true] else if k = 0 then .i 0 else .null⟩ = false := by
+      (fun _ => [3, 0]) (fun _ _ => true) ⟨[0], fun k => if k = 3 then .arr [.b true] else if k = 0 then .i 0 else .null⟩ := by
   decide
 
 end

@@ -3,7 +3,7 @@
 
 The index layer: `graph/src/index/mod.rs`, `indexer.rs`, `falkordb/` and the RediSearch bridge.
 Key and TAG encoding, query building, index-scan exactness against a full scan, index
-maintenance, tickets, field metadata and the COW B+-tree page formats.
+maintenance, document add/delete guards, the checked-scan predicate (`IndexQuery::holds`), tickets, field metadata and the COW B+-tree page formats.
 See README.md for the theorems, open bugs and gaps; COVERAGE.tsv for the per-fn map.
 -/
 import FalkorIndexLayer.Model
@@ -18,8 +18,9 @@ import FalkorIndexLayer.SetVector
 import FalkorIndexLayer.IndexerM
 import FalkorIndexLayer.Iter
 import FalkorIndexLayer.IndexGaps
+import FalkorIndexLayer.Documents
+import FalkorIndexLayer.Holds
 import FalkorIndexLayer.EdgeResync
-import FalkorIndexLayer.InList
 import FalkorIndexLayer.LeafBytes
 import FalkorIndexLayer.LeafMerge
 import FalkorIndexLayer.LeafAos

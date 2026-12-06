@@ -14,9 +14,6 @@ open IndexLayer (Slots)
 /-- A field registered on the RS spec by `RediSearch_CreateField`. -/
 inductive RsKind
   | noneTag                          -- `NONE_INDEXABLE_FIELDS` (TAG, sep `\x01`, case-sensitive)
-  | rangeMain                        -- NUMERIC|GEO|TAG, sep `\x01`, case-sensitive
-  | numArr                           -- NUMERIC
-  | strArr                           -- TAG, sep `\x01`, case-sensitive
   | text (weight : Nat) (nostem phonetic : Bool)
   | vector (metric : Option String)  -- `none` = dimension 0, params not set
   deriving DecidableEq, Repr
@@ -96,9 +93,8 @@ def metricOf (sim : Option String) : Except String String :=
 the result of `VecSimTieredParams_Init` + `VectorFieldSetParams` (FFI). -/
 def registerOne (fo : Option TextOpts) (tieredOk : Bool) (f : Field) : Except String (List RsReg) :=
   match f.ty with
-  | .range =>
-    .ok ([⟨f.name, .rangeMain⟩] ++ (f.numArr.map (fun n => [⟨n, .numArr⟩])).getD [] ++
-         (f.strArr.map (fun n => [⟨n, .strArr⟩])).getD [])
+  -- #3751: the native index holds Range fields; RediSearch gets no schema for them.
+  | .range => .ok []
   | .fulltext =>
     let eo := fo.or f.options
     let w := (eo.bind (·.weight)).getD 1
@@ -189,14 +185,19 @@ theorem queryField_none (x : Idx) (a : String) :
   | none => simp
   | some fs => simp [List.find?_eq_none]
 
-/-- `recreate_index` (`mod.rs`). -/
+/-- `recreate_index` (`mod.rs`): drop this generation's spec reference (`spec = None`, so nothing is
+registered on it); only if some field is not Range (RediSearch holds Fulltext and Vector alone, #3751) create
+a fresh spec and register every field; then bump the generation either way. -/
 def recreateIndex (x : Idx) (label : String) (langOk : String → Bool) (tieredOk : Bool)
     (fresh g' : Nat) : Except String Idx :=
-  match createRsIndex { x with spec := none } label x.stopwords x.language langOk fresh with
-  | .error e => .error e
-  | .ok x2 => match registerFields x2 x2.fields none tieredOk with
+  let x0 : Idx := { x with spec := none, rs := [] }
+  if (allFieldsOf x0.fields).any (fun f => f.ty != .range) then
+    match createRsIndex x0 label x.stopwords x.language langOk fresh with
     | .error e => .error e
-    | .ok x3 => .ok (x3.bumpId g')
+    | .ok x2 => match registerFields x2 x2.fields none tieredOk with
+      | .error e => .error e
+      | .ok x3 => .ok (x3.bumpId g')
+  else .ok (x0.bumpId g')
 
 /-! ## Theorems -/
 
@@ -244,13 +245,11 @@ theorem metricOf_ok (sim : Option String) (m : String) (h : metricOf sim = .ok m
     sim.getD "euclidean" ∈ ["euclidean", "ip", "cosine"] := by
   unfold metricOf at h; split at h <;> simp_all
 
-/-- `register_fields` on a Range field registers the main field and both array
-sub-fields — exactly the three RS fields `Model.Sub` (`main`, `numArr`, `strArr`)
-reads and writes. -/
+/-- `register_fields` registers **nothing** for a Range field (#3751): the native index holds it, and
+RediSearch gets no schema for it. -/
 theorem registerOne_range (fo : Option TextOpts) (tk : Bool) (n : String) (o : Option TextOpts) :
-    registerOne fo tk (Field.new n .range o) =
-      .ok [⟨n, .rangeMain⟩, ⟨n ++ ":numeric:arr", .numArr⟩, ⟨n ++ ":string:arr", .strArr⟩] := by
-  simp [registerOne, Field.new, makeArrNames]
+    registerOne fo tk (Field.new n .range o) = .ok [] := by
+  simp [registerOne, Field.new]
 
 /-- Fulltext: the per-call options win over the field's own, weight defaults to
 1, phonetic is on iff the code is not absent, empty or C's `"no"` (`phonetic_enabled`, #3514). -/
@@ -407,35 +406,50 @@ theorem retainFields_inv (x : Idx) (a : String) (t : IType) (h : Inv x) : Inv (x
   exact ⟨by simp only [retainFields]; rw [AMap.keys_modify]; exact h1, h2,
     fun b => by simp only [retainFields]; rw [AMap.keys_modify]; exact h3 b⟩
 
-/-- `recreate_index`: on success the spec is fresh, every current field is
-registered again, the metadata is unchanged and the generation is bumped (so
-stale populate workers bail: `Maintenance.bump_fresh`). -/
+/-- `recreate_index`, whatever the fields: the metadata is unchanged and the generation is bumped (so stale
+populate workers bail: `Maintenance.bump_fresh`). -/
 theorem recreateIndex_ok (x : Idx) (label : String) (langOk : String → Bool) (tk : Bool)
     (fresh g' : Nat) (y : Idx) (h : recreateIndex x label langOk tk fresh g' = .ok y) :
-    y.spec = some fresh ∧ y.fields = x.fields ∧ y.order = x.order ∧ y.id = g' ∧
-    y.slots = x.slots.bump g' ∧ ⟨"NONE_INDEXABLE_FIELDS", .noneTag⟩ ∈ y.rs ∧
-    ∀ f ∈ x.allFields, ∃ rf, registerOne none tk f = .ok rf ∧ ∀ g ∈ rf, g ∈ y.rs := by
+    y.fields = x.fields ∧ y.order = x.order ∧ y.id = g' ∧ y.slots = x.slots.bump g' ∧
+    ((allFieldsOf x.fields).any (fun f => f.ty != .range) = true →
+      y.spec = some fresh ∧ ⟨"NONE_INDEXABLE_FIELDS", .noneTag⟩ ∈ y.rs ∧
+      ∀ f ∈ x.allFields, ∃ rf, registerOne none tk f = .ok rf ∧ ∀ g ∈ rf, g ∈ y.rs) ∧
+    ((allFieldsOf x.fields).any (fun f => f.ty != .range) = false → y.spec = none ∧ y.rs = []) := by
   unfold recreateIndex at h
-  split at h
-  · cases h
-  · next x2 h2 =>
-    obtain ⟨s2, r2, f2, o2, sl2, -, -⟩ := createRsIndex_ok _ _ _ _ _ _ _ h2
+  by_cases hc : (allFieldsOf x.fields).any (fun f => f.ty != .range) = true
+  · simp only [hc, ite_true] at h
     split at h
     · cases h
-    · next x3 h3 =>
-      cases h
-      obtain ⟨s3, f3, o3, sl3, r3, a3⟩ := registerFields_ok _ _ _ _ _ h3
-      simp only at f2 o2 sl2
-      refine ⟨?_, ?_, ?_, rfl, ?_, ?_, ?_⟩
-      · simp only [bumpId]; rw [s3, s2]
-      · simp only [bumpId]; rw [f3, f2]
-      · simp only [bumpId]; rw [o3, o2]
-      · simp only [bumpId]; rw [sl3, sl2]
-      · simp only [bumpId]; exact r3 _ (by rw [r2]; simp)
-      · intro f hf
-        have : f ∈ allFieldsOf x2.fields := by rw [f2]; exact hf
-        obtain ⟨rf, h1, h2⟩ := a3 f this
-        exact ⟨rf, h1, fun g hg => by simp only [bumpId]; exact h2 g hg⟩
+    · next x2 h2 =>
+      obtain ⟨s2, r2, f2, o2, sl2, -, -⟩ := createRsIndex_ok _ _ _ _ _ _ _ h2
+      split at h
+      · cases h
+      · next x3 h3 =>
+        cases h
+        obtain ⟨s3, f3, o3, sl3, r3, a3⟩ := registerFields_ok _ _ _ _ _ h3
+        simp only at f2 o2 sl2
+        refine ⟨?_, ?_, rfl, ?_, fun _ => ⟨?_, ?_, ?_⟩, fun hf => absurd hc (by simp [hf])⟩
+        · simp only [bumpId]; rw [f3, f2]
+        · simp only [bumpId]; rw [o3, o2]
+        · simp only [bumpId]; rw [sl3, sl2]
+        · simp only [bumpId]; rw [s3, s2]
+        · simp only [bumpId]; exact r3 _ (by rw [r2]; simp)
+        · intro f hf
+          have : f ∈ allFieldsOf x2.fields := by rw [f2]; exact hf
+          obtain ⟨rf, h1, h2⟩ := a3 f this
+          exact ⟨rf, h1, fun g hg => by simp only [bumpId]; exact h2 g hg⟩
+  · have hc' : (allFieldsOf x.fields).any (fun f => f.ty != .range) = false := by simpa using hc
+    simp only [hc', Bool.false_eq_true, ite_false] at h
+    cases h
+    exact ⟨rfl, rfl, rfl, rfl, fun hh => absurd hh (by simp [hc']), fun _ => ⟨rfl, rfl⟩⟩
+
+/-- A label left with only Range fields gets no spec back from `recreate_index`. -/
+theorem recreateIndex_range_only (x : Idx) (label : String) (langOk : String → Bool) (tk : Bool)
+    (fresh g' : Nat) (h : ∀ f ∈ x.allFields, f.ty = .range) :
+    ∃ y, recreateIndex x label langOk tk fresh g' = .ok y ∧ y.spec = none := by
+  have hc : (allFieldsOf x.fields).any (fun f => f.ty != .range) = false := by
+    simp only [List.any_eq_false]; intro f hf; have := h f hf; simp [this]
+  simp [recreateIndex, hc, bumpId]
 
 end Idx
 end IndexLayer.Meta

@@ -4,7 +4,7 @@ import PendingCommit.PendingAttrs
 
 The struct with every field as a finite set (`RoaringTreemap`: a duplicate-free
 list) or finite map (`FxHashMap`: `PA.FMap`), and each accessor/mutator as a
-function on it. Relationship type names (`Arc<String>`) are `Nat`s.
+function on it. Relationship type names (`ArcStr`) are `Nat`s.
 
 * attribute staging, generic over node/relationship (`stageOne`, `stageAll`,
   `clearA`, `getA`, `updA`): `setAttr_spec` (the staged list becomes
@@ -62,6 +62,9 @@ structure P where
   remL : FMap (List Nat)
   /-- `staged_labels_removed` (#3459): removals that only cancelled a staged add. -/
   stagedRem : Nat
+  /-- `existing_nodes_by_attr` (#3751): per attribute id, the existing nodes it was set on in this
+  segment (a superset of the staged ones: clearing a node's attributes leaves it listed). -/
+  byAttr : FMap (List Nat)
 
 /-! ## Sets -/
 
@@ -317,5 +320,221 @@ theorem updA_spec (nm : Nat → Option String) (nw ex : FMap (List Entry)) (id :
   | none => cases fget ex id with
     | some a => exact fold_upd nm s a o
     | none => rfl
+
+/-! ## `existing_nodes_by_attr`: which existing nodes had an attribute set (#3751)
+
+`set_node_attributes` / `set_node_attribute` record, for a node that is not created this segment,
+each attribute they stage in `existing_nodes_by_attr` (`entry(attr).or_default().insert(id)`);
+`get_pending_nodes_with_labels` reads the nodes of the attributes that matter to a scan from it
+instead of walking every updated node. `ByAttrInv` is what that read relies on: every staged
+attribute of an existing node lists the node. Nothing but `clear_node_attributes` /
+`delete_pending_node` (removals from `existing_nodes_attrs`) and `end_segment` (the clear) touches
+either map otherwise, so the index may keep stale entries (a superset) but never lacks one. -/
+
+/-- `existing_nodes_by_attr.entry(k).or_default().insert(id)`. -/
+def byAdd (m : FMap (List Nat)) (k id : Nat) : FMap (List Nat) :=
+  fset m k (sins ((fget m k).getD []) id)
+
+theorem mem_byAdd (m : FMap (List Nat)) (k id j n : Nat) :
+    n ∈ (fget (byAdd m k id) j).getD [] ↔ n ∈ (fget m j).getD [] ∨ (j = k ∧ n = id) := by
+  unfold byAdd
+  rw [fget_fset]
+  by_cases hj : j = k
+  · subst hj; simp [mem_sins, or_comm]
+  · simp [hj]
+
+theorem mem_foldl_byAdd (id : Nat) : ∀ (es : List Entry) (m : FMap (List Nat)) (j n : Nat),
+    n ∈ (fget (es.foldl (fun m e => byAdd m e.1 id) m) j).getD [] ↔
+      n ∈ (fget m j).getD [] ∨ (n = id ∧ j ∈ es.map (·.1))
+  | [], m, j, n => by simp
+  | e :: es, m, j, n => by
+    rw [List.foldl_cons, mem_foldl_byAdd id es (byAdd m e.1 id) j n, mem_byAdd]
+    simp only [List.map_cons, List.mem_cons]
+    constructor
+    · rintro ((h | ⟨h1, h2⟩) | ⟨h1, h2⟩)
+      · exact .inl h
+      · exact .inr ⟨h2, .inl h1⟩
+      · exact .inr ⟨h1, .inr h2⟩
+    · rintro (h | ⟨h1, h2 | h2⟩)
+      · exact .inl (.inl h)
+      · exact .inl (.inr ⟨h2, h1⟩)
+      · exact .inr ⟨h1, h2⟩
+
+/-- `Pending::set_node_attributes` (`existing_nodes_by_attr` included): validate all, skip an
+empty list; a created node's list goes to `new_nodes_attrs`, any other node's to
+`existing_nodes_attrs` and each of its attributes is recorded in `existing_nodes_by_attr`. -/
+def setNodeAttrs (valid : Val → Bool) (p : P) (id : Nat) (attrs : List Entry) : Option P :=
+  if !(attrs.all (fun e => valid e.2)) then none
+  else if attrs = [] then some p
+  else if id ∈ p.created then some { p with newN := fset p.newN id attrs }
+  else some { p with byAttr := attrs.foldl (fun m e => byAdd m e.1 id) p.byAttr,
+                     existN := fset p.existN id attrs }
+
+/-- `Pending::set_node_attribute`: validate, then record the attribute for a non-created node
+and upsert it into the map the node's `created` membership picks. -/
+def setNodeAttr (valid : Val → Bool) (p : P) (id k : Nat) (v : Val) : Option P :=
+  if !valid v then none
+  else if id ∈ p.created then
+    some { p with newN := fset p.newN id (PA.rustUpsert ((fget p.newN id).getD []) k v) }
+  else
+    some { p with byAttr := byAdd p.byAttr k id,
+                  existN := fset p.existN id (PA.rustUpsert ((fget p.existN id).getD []) k v) }
+
+/-- `Pending::clear_node_attributes` (`new_nodes_attrs` / `existing_nodes_attrs` removals;
+`existing_nodes_by_attr` keeps its entries). -/
+def clearNodeAttrs (p : P) (id : Nat) : P :=
+  { p with newN := frem p.newN id, existN := frem p.existN id }
+
+/-- **`setNodeAttrs_stage`**: on the two attribute maps `set_node_attributes` is `stageAll`
+(`setAttrs_spec`): the `existing_nodes_by_attr` bookkeeping changes neither the verdict nor the maps. -/
+theorem setNodeAttrs_stage (valid : Val → Bool) (p : P) (id : Nat) (attrs : List Entry) :
+    (setNodeAttrs valid p id attrs).map (fun q => (q.newN, q.existN)) =
+      stageAll valid (decide (id ∈ p.created)) p.newN p.existN id attrs := by
+  unfold setNodeAttrs stageAll
+  by_cases h : attrs.all (fun e => valid e.2) = true
+  · by_cases he : attrs = []
+    · simp [h, he]
+    · by_cases hc : id ∈ p.created <;> simp [h, he, hc]
+  · simp [h]
+
+/-- **`setNodeAttr_stage`**: likewise for one attribute (`setAttr_spec`'s `stageOne`). -/
+theorem setNodeAttr_stage (valid : Val → Bool) (p : P) (id k : Nat) (v : Val) :
+    (setNodeAttr valid p id k v).map (fun q => (q.newN, q.existN)) =
+      stageOne valid (decide (id ∈ p.created)) p.newN p.existN id k v := by
+  unfold setNodeAttr stageOne
+  by_cases h : valid v = true
+  · by_cases hc : id ∈ p.created <;> simp [h, hc]
+  · simp [h]
+
+/-- **`setNodeAttrs_byAttr`**: an existing node that gets a non-empty list is recorded under every
+attribute of it; nothing already recorded is lost; and nothing else is added (only this node, only
+under its attributes). A created node leaves `existing_nodes_by_attr` alone. -/
+theorem setNodeAttrs_byAttr (valid : Val → Bool) (p q : P) (id : Nat) (attrs : List Entry)
+    (h : setNodeAttrs valid p id attrs = some q) :
+    (∀ j n, n ∈ (fget p.byAttr j).getD [] → n ∈ (fget q.byAttr j).getD []) ∧
+    (id ∉ p.created → ∀ e ∈ attrs, id ∈ (fget q.byAttr e.1).getD []) ∧
+    (∀ j n, n ∈ (fget q.byAttr j).getD [] →
+      n ∈ (fget p.byAttr j).getD [] ∨ (id ∉ p.created ∧ n = id ∧ j ∈ attrs.map (·.1))) := by
+  unfold setNodeAttrs at h
+  split at h
+  · cases h
+  split at h
+  · cases h; exact ⟨fun _ _ h => h, fun _ e he => by
+      rename_i hv hne; simp_all, fun _ _ h => .inl h⟩
+  split at h
+  · cases h; exact ⟨fun _ _ h => h, fun hn => absurd ‹id ∈ p.created› hn, fun _ _ h => .inl h⟩
+  · rename_i hc
+    cases h
+    refine ⟨fun j n hn => ?_, fun _ e he => ?_, fun j n hn => ?_⟩
+    · exact (mem_foldl_byAdd id attrs _ j n).2 (.inl hn)
+    · exact (mem_foldl_byAdd id attrs _ e.1 id).2 (.inr ⟨rfl, List.mem_map.2 ⟨e, he, rfl⟩⟩)
+    · rcases (mem_foldl_byAdd id attrs _ j n).1 hn with h | ⟨h1, h2⟩
+      · exact .inl h
+      · exact .inr ⟨hc, h1, h2⟩
+
+theorem setNodeAttr_byAttr (valid : Val → Bool) (p q : P) (id k : Nat) (v : Val)
+    (h : setNodeAttr valid p id k v = some q) :
+    (∀ j n, n ∈ (fget p.byAttr j).getD [] → n ∈ (fget q.byAttr j).getD []) ∧
+    (id ∉ p.created → id ∈ (fget q.byAttr k).getD []) ∧
+    (∀ j n, n ∈ (fget q.byAttr j).getD [] →
+      n ∈ (fget p.byAttr j).getD [] ∨ (id ∉ p.created ∧ n = id ∧ j = k)) := by
+  unfold setNodeAttr at h
+  split at h
+  · cases h
+  split at h
+  · cases h; exact ⟨fun _ _ h => h, fun hn => absurd ‹id ∈ p.created› hn, fun _ _ h => .inl h⟩
+  · rename_i hc
+    cases h
+    refine ⟨fun j n hn => ?_, fun _ => ?_, fun j n hn => ?_⟩
+    · exact (mem_byAdd _ _ _ j n).2 (.inl hn)
+    · exact (mem_byAdd _ _ _ k id).2 (.inr ⟨rfl, rfl⟩)
+    · rcases (mem_byAdd _ _ _ j n).1 hn with h | ⟨h1, h2⟩
+      · exact .inl h
+      · exact .inr ⟨hc, h2, h1⟩
+
+/-- The superset invariant `get_pending_nodes_with_labels` relies on: every attribute staged on an
+existing node lists that node in `existing_nodes_by_attr`. -/
+def ByAttrInv (p : P) : Prop :=
+  ∀ id a e, fget p.existN id = some a → e ∈ a → id ∈ (fget p.byAttr e.1).getD []
+
+theorem byAttrInv_empty (p : P) (h : p.existN = []) : ByAttrInv p := by
+  intro id a e hf; simp [h, fget] at hf
+
+/-- `set_node_attributes` keeps the invariant. -/
+theorem setNodeAttrs_inv (valid : Val → Bool) (p q : P) (id : Nat) (attrs : List Entry)
+    (hI : ByAttrInv p) (h : setNodeAttrs valid p id attrs = some q) : ByAttrInv q := by
+  obtain ⟨hmono, hnew, -⟩ := setNodeAttrs_byAttr valid p q id attrs h
+  unfold setNodeAttrs at h
+  split at h
+  · cases h
+  split at h
+  · cases h; exact hI
+  split at h
+  · cases h; exact hI
+  · rename_i hc
+    cases h
+    intro j a e hf he
+    simp only [fget_fset] at hf
+    by_cases hj : j = id
+    · subst hj; simp only [ite_true, Option.some.injEq] at hf; subst hf
+      exact hnew hc e he
+    · simp only [hj, ite_false] at hf
+      exact hmono _ _ (hI j a e hf he)
+
+/-- `set_node_attribute` keeps the invariant (the staged lists are sorted, so the upsert only
+replaces or adds the one attribute). -/
+theorem setNodeAttr_inv (valid : Val → Bool) (p q : P) (id k : Nat) (v : Val)
+    (hI : ByAttrInv p) (hs : SortedMap p.existN) (h : setNodeAttr valid p id k v = some q) :
+    ByAttrInv q := by
+  obtain ⟨hmono, hnew, -⟩ := setNodeAttr_byAttr valid p q id k v h
+  unfold setNodeAttr at h
+  split at h
+  · cases h
+  split at h
+  · cases h; exact hI
+  · rename_i hc
+    cases h
+    intro j a e hf he
+    simp only [fget_fset] at hf
+    by_cases hj : j = id
+    · subst hj; simp only [ite_true, Option.some.injEq] at hf; subst hf
+      have hsd : Sorted ((fget p.existN j).getD []) := by
+        cases hg : fget p.existN j with
+        | none => simp [Sorted]
+        | some a => exact hs j a hg
+      rw [PA.rustUpsert_eq _ hsd] at he
+      -- an entry of `upsert l k v` is `(k, v)` or one of `l`
+      have key : ∀ (l : List Entry) (x : Entry), x ∈ upsert l k v → x = (k, v) ∨ x ∈ l := by
+        intro l; induction l with
+        | nil => intro x hx; simp [upsert] at hx; exact .inl hx
+        | cons y l ih =>
+          intro x hx
+          unfold upsert at hx
+          split at hx
+          · rcases List.mem_cons.1 hx with rfl | hx; exact .inl rfl; exact .inr hx
+          split at hx
+          · rcases List.mem_cons.1 hx with rfl | hx
+            · exact .inl rfl
+            · exact .inr (List.mem_cons_of_mem _ hx)
+          · rcases List.mem_cons.1 hx with rfl | hx
+            · exact .inr (List.mem_cons_self ..)
+            · rcases ih x hx with h | h; exact .inl h; exact .inr (List.mem_cons_of_mem _ h)
+      rcases key _ e he with rfl | hmem
+      · exact hnew hc
+      · cases hg : fget p.existN j with
+        | none => rw [hg] at hmem; simp at hmem
+        | some a' => rw [hg] at hmem; exact hmono _ _ (hI j a' e hg hmem)
+    · simp only [hj, ite_false] at hf
+      exact hmono _ _ (hI j a e hf he)
+
+/-- `clear_node_attributes` / `delete_pending_node` (removals from `existing_nodes_attrs`) keep the
+invariant: the index may then list more nodes than are staged, never fewer. -/
+theorem clearNodeAttrs_inv (p : P) (id : Nat) (hI : ByAttrInv p) : ByAttrInv (clearNodeAttrs p id) := by
+  intro j a e hf he
+  simp only [clearNodeAttrs, fget_frem] at hf
+  by_cases hj : j = id
+  · simp [hj] at hf
+  · simp only [hj, ite_false] at hf
+    exact hI j a e hf he
 
 end PendingCommit.PS

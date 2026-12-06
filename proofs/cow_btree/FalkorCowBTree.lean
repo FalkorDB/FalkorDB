@@ -15,12 +15,35 @@ import FalkorCowBTree.InsertBatchWF
 import FalkorCowBTree.Assert
 import FalkorCowBTree.Page
 import FalkorCowBTree.MergeEscape
+import FalkorCowBTree.StrLeafVarint
+import FalkorCowBTree.StrLeafFormat
+import FalkorCowBTree.StrLeafWriter
+import FalkorCowBTree.StrLeafMerge
+import FalkorCowBTree.StrLeafPacker
+import FalkorCowBTree.StrLeafPage
+import FalkorCowBTree.StrLeafRestart
+import FalkorCowBTree.StrLeafCursor
+import FalkorCowBTree.StrLeafValid
+import FalkorCowBTree.StrTreeRemoveBatch
+import FalkorCowBTree.StrTreeRemove
+import FalkorCowBTree.StrTreeBatch
+import FalkorCowBTree.StrTreeLeafOK
+import FalkorCowBTree.StrTreeInv
+import FalkorCowBTree.StrTreeModel
+import FalkorCowBTree.StrTreeRegCutsD
+import FalkorCowBTree.StrTreeRegCutsC
+import FalkorCowBTree.StrTreeRegCutsB
+import FalkorCowBTree.StrTreeRegCutsA
+import FalkorCowBTree.StrTreeRegData
+import FalkorCowBTree.StrTreeReg
+import FalkorCowBTree.StrTreeFan2
 
 /-!
 # `cow_btree`: Lean 4 model and proofs
 
 Models `graph/src/index/falkordb/data_structures/cow_btree/{mod,node,cursor}.rs` and the list-level
-behaviour of `leaf/mod.rs` (leaf byte encodings are in `proofs/index_layer`), and proves that every
+behaviour of `leaf/mod.rs` (leaf byte encodings are in `proofs/index_layer`), and the string tree's page
+format, merge, packer, page trait and cursor (`str_leaf.rs`, `str_cursor.rs`, `page.rs`: `StrLeaf*.lean`), and proves that every
 tree the API can build is well-formed and that insert, remove, batch ops, cursors and lookups
 match their sorted-set specs.
 See README.md for the theorems, open bugs and gaps; COVERAGE.tsv for the per-fn map.
