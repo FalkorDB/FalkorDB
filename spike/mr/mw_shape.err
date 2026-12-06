@@ -1,0 +1,31 @@
+VBUILD 53584 1.7s (batched, 4 threads)
+VBUILD 109384 4.6s (batched, 4 threads)
+VBUILD 165184 7.6s (batched, 4 threads)
+VBUILD 220984 11.0s (batched, 4 threads)
+VBUILD 276784 14.5s (batched, 4 threads)
+VBUILD 332584 18.1s (batched, 4 threads)
+VBUILD 388384 21.8s (batched, 4 threads)
+VBUILD 444184 25.6s (batched, 4 threads)
+VBUILD walk unmarked=0 room=0 evict=0 failed=0
+VBUILD done 465000 27.2s (batched, 4 threads)
+MR main 465000 built 27.2s
+MR 535000 into W 15.9s: frozen 107, W live 0, W l_build 64
+VBUILD 52768 1.5s (batched, 4 threads)
+VBUILD 112768 4.4s (batched, 4 threads)
+VBUILD 172768 8.0s (batched, 4 threads)
+VBUILD 232768 12.1s (batched, 4 threads)
+VBUILD 292768 16.2s (batched, 4 threads)
+VBUILD 352768 20.4s (batched, 4 threads)
+VBUILD 412768 24.8s (batched, 4 threads)
+VBUILD 472768 29.2s (batched, 4 threads)
+VBUILD 532768 33.8s (batched, 4 threads)
+VBUILD 592768 38.6s (batched, 4 threads)
+VBUILD 652768 43.7s (batched, 4 threads)
+VBUILD 712768 48.5s (batched, 4 threads)
+VBUILD 772768 53.6s (batched, 4 threads)
+VBUILD 832768 58.4s (batched, 4 threads)
+VBUILD 892768 63.2s (batched, 4 threads)
+VBUILD 952768 68.6s (batched, 4 threads)
+VBUILD walk unmarked=0 room=0 evict=0 failed=0
+VBUILD done 1000000 73.8s (batched, 4 threads)
+MR fresh build 1000000 73.8s

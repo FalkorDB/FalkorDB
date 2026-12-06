@@ -1,0 +1,11 @@
+VBUILD 50048 1.3s (batched, 4 threads)
+VBUILD walk unmarked=0 room=0 evict=0 failed=0
+VBUILD done 100000 3.2s (batched, 4 threads)
+MR main 100000 built 3.2s
+MR 100000 into W 4.6s: frozen 20, W live 0, W l_build 64
+VBUILD 52096 1.8s (batched, 4 threads)
+VBUILD 104096 4.0s (batched, 4 threads)
+VBUILD 156096 6.6s (batched, 4 threads)
+VBUILD walk unmarked=0 room=0 evict=0 failed=0
+VBUILD done 200000 9.0s (batched, 4 threads)
+MR fresh build 200000 9.0s

@@ -1,0 +1,10 @@
+
+running 1 test
+{"main":100000,"new":100000,"frozen":20,"threads":4,"frac":0,"rounds":1,"inserted":100000,"merge_dist":337372295,"merge_cpu_ms":13418,"merge_wall_ms":3858,"search_cpu_ms":12800,"back_ms":532,"walk_ms":52,"stranded":0,"rescued":0,"lost":0,"unreachable":0,"recall_ef10_40_100":[0.8264,0.9703,0.9948],"dist_per_q_ef10_40_100":[579,1329,2573],"fresh_recall_ef10_40_100":[0.8688,0.9851,0.9981],"fresh_dist_per_q_ef10_40_100":[576,1330,2552],"before_recall_ef10":0.9556,"before_dist_per_q_ef10":6330}
+{"main":100000,"new":100000,"frozen":20,"threads":4,"frac":0.02,"rounds":35,"inserted":100000,"merge_dist":361254409,"merge_cpu_ms":16331,"merge_wall_ms":5078,"search_cpu_ms":15075,"back_ms":1168,"walk_ms":51,"stranded":0,"rescued":0,"lost":0,"unreachable":0,"recall_ef10_40_100":[0.8793,0.9860,0.9991],"dist_per_q_ef10_40_100":[621,1419,2727],"fresh_recall_ef10_40_100":[0.8688,0.9851,0.9981],"fresh_dist_per_q_ef10_40_100":[576,1330,2552],"before_recall_ef10":0.9556,"before_dist_per_q_ef10":6330}
+{"main":100000,"new":100000,"frozen":20,"threads":1,"frac":0,"rounds":1,"inserted":100000,"merge_dist":337372295,"merge_cpu_ms":12309,"merge_wall_ms":12376,"search_cpu_ms":11689,"back_ms":546,"walk_ms":49,"stranded":0,"rescued":0,"lost":0,"unreachable":0,"recall_ef10_40_100":[0.8264,0.9703,0.9948],"dist_per_q_ef10_40_100":[579,1329,2573],"fresh_recall_ef10_40_100":[0.8688,0.9851,0.9981],"fresh_dist_per_q_ef10_40_100":[576,1330,2552],"before_recall_ef10":0.9556,"before_dist_per_q_ef10":6330}
+{"main":100000,"new":100000,"frozen":20,"threads":1,"frac":0.02,"rounds":35,"inserted":100000,"merge_dist":361254409,"merge_cpu_ms":14053,"merge_wall_ms":14084,"search_cpu_ms":12830,"back_ms":1142,"walk_ms":53,"stranded":0,"rescued":0,"lost":0,"unreachable":0,"recall_ef10_40_100":[0.8793,0.9860,0.9991],"dist_per_q_ef10_40_100":[621,1419,2727],"fresh_recall_ef10_40_100":[0.8688,0.9851,0.9981],"fresh_dist_per_q_ef10_40_100":[576,1330,2552],"before_recall_ef10":0.9556,"before_dist_per_q_ef10":6330}
+test index::falkordb::vector::tests::merge_rounds ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 943 filtered out; finished in 55.60s
+

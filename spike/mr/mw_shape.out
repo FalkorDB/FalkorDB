@@ -1,0 +1,9 @@
+
+running 1 test
+test index::falkordb::vector::tests::merge_rounds has been running for over 60 seconds
+{"main":465000,"new":535000,"frozen":107,"threads":4,"frac":0,"rounds":2,"inserted":535000,"merge_dist":2155307737,"merge_cpu_ms":124052,"merge_wall_ms":35207,"search_cpu_ms":119433,"back_ms":4116,"walk_ms":307,"stranded":0,"rescued":0,"lost":0,"unreachable":0,"recall_ef10_40_100":[0.7550,0.9445,0.9874],"dist_per_q_ef10_40_100":[681,1577,3130],"fresh_recall_ef10_40_100":[0.8313,0.9697,0.9930],"fresh_dist_per_q_ef10_40_100":[678,1576,3124],"before_recall_ef10":0.9410,"before_dist_per_q_ef10":29843}
+{"main":465000,"new":535000,"frozen":107,"threads":4,"frac":0.02,"rounds":39,"inserted":535000,"merge_dist":2305169748,"merge_cpu_ms":134316,"merge_wall_ms":40542,"search_cpu_ms":125480,"back_ms":8292,"walk_ms":317,"stranded":0,"rescued":0,"lost":0,"unreachable":0,"recall_ef10_40_100":[0.8128,0.9692,0.9946],"dist_per_q_ef10_40_100":[710,1666,3319],"fresh_recall_ef10_40_100":[0.8313,0.9697,0.9930],"fresh_dist_per_q_ef10_40_100":[678,1576,3124],"before_recall_ef10":0.9410,"before_dist_per_q_ef10":29843}
+test index::falkordb::vector::tests::merge_rounds ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 943 filtered out; finished in 206.05s
+

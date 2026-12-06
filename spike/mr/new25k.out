@@ -1,0 +1,10 @@
+
+running 1 test
+{"main":100000,"new":25000,"frozen":5,"threads":4,"frac":0,"rounds":1,"inserted":25000,"merge_dist":78920834,"merge_cpu_ms":3277,"merge_wall_ms":990,"search_cpu_ms":3062,"back_ms":168,"walk_ms":31,"stranded":0,"rescued":0,"lost":0,"unreachable":0,"recall_ef10_40_100":[0.8801,0.9872,0.9991],"dist_per_q_ef10_40_100":[541,1234,2341],"fresh_recall_ef10_40_100":[0.8849,0.9863,0.9992],"fresh_dist_per_q_ef10_40_100":[541,1217,2294],"before_recall_ef10":0.9202,"before_dist_per_q_ef10":1892}
+{"main":100000,"new":25000,"frozen":5,"threads":4,"frac":0.02,"rounds":12,"inserted":25000,"merge_dist":79293523,"merge_cpu_ms":3606,"merge_wall_ms":1145,"search_cpu_ms":3300,"back_ms":265,"walk_ms":28,"stranded":0,"rescued":0,"lost":0,"unreachable":0,"recall_ef10_40_100":[0.8850,0.9892,0.9992],"dist_per_q_ef10_40_100":[539,1236,2344],"fresh_recall_ef10_40_100":[0.8849,0.9863,0.9992],"fresh_dist_per_q_ef10_40_100":[541,1217,2294],"before_recall_ef10":0.9202,"before_dist_per_q_ef10":1892}
+{"main":100000,"new":25000,"frozen":5,"threads":1,"frac":0,"rounds":1,"inserted":25000,"merge_dist":78920834,"merge_cpu_ms":3128,"merge_wall_ms":3138,"search_cpu_ms":2953,"back_ms":136,"walk_ms":28,"stranded":0,"rescued":0,"lost":0,"unreachable":0,"recall_ef10_40_100":[0.8801,0.9872,0.9991],"dist_per_q_ef10_40_100":[541,1234,2341],"fresh_recall_ef10_40_100":[0.8849,0.9863,0.9992],"fresh_dist_per_q_ef10_40_100":[541,1217,2294],"before_recall_ef10":0.9202,"before_dist_per_q_ef10":1892}
+{"main":100000,"new":25000,"frozen":5,"threads":1,"frac":0.02,"rounds":12,"inserted":25000,"merge_dist":79293523,"merge_cpu_ms":3078,"merge_wall_ms":3081,"search_cpu_ms":2793,"back_ms":244,"walk_ms":28,"stranded":0,"rescued":0,"lost":0,"unreachable":0,"recall_ef10_40_100":[0.8850,0.9892,0.9992],"dist_per_q_ef10_40_100":[539,1236,2344],"fresh_recall_ef10_40_100":[0.8849,0.9863,0.9992],"fresh_dist_per_q_ef10_40_100":[541,1217,2294],"before_recall_ef10":0.9202,"before_dist_per_q_ef10":1892}
+test index::falkordb::vector::tests::merge_rounds ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 943 filtered out; finished in 18.43s
+
