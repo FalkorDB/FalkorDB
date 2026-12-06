@@ -1,0 +1,6 @@
+VBUILD 52096 8.1s (batched, 4 threads)
+VBUILD 104096 20.6s (batched, 4 threads)
+VBUILD 156096 34.7s (batched, 4 threads)
+VBUILD walk unmarked=0 room=0 evict=0 failed=0
+VBUILD done 200000 46.5s (batched, 4 threads)
+VBUILD job ("V", "e") nodes=200000 threads=4 batched=false 46.5s cpu 145.7s

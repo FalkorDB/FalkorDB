@@ -1,0 +1,10 @@
+/home/lab/va/out/perf_change12_ef40_full.txt: 46213 samples, 924.3 us CPU per query
+  search: fetch + loop (ours)        12373   247.5 us/q
+  parse/bind/plan                     8219   164.4 us/q
+  alloc                               5360   107.2 us/q
+  redis/libc                          5256   105.1 us/q
+  search: vector fetch (ours)         3959    79.2 us/q
+  kernel                              3839    76.8 us/q
+  distance kernel                     3752    75.0 us/q
+  other libfalkordb.so                2965    59.3 us/q
+  index glue, results, atomics         490     9.8 us/q

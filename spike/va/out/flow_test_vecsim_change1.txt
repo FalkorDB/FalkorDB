@@ -1,0 +1,76 @@
+	[31;1mUnhandled exception: Error 61 connecting to localhost:26379. Connection refused.[0m
+Traceback (most recent call last):
+  File "/Users/dvirdukhan/Code/worktrees/FalkorDB/vector-engine-spike/FalkorDB/venv/lib/python3.14/site-packages/redis/connection.py", line 1055, in connect_check_health
+    sock = self._connect()
+  File "/Users/dvirdukhan/Code/worktrees/FalkorDB/vector-engine-spike/FalkorDB/venv/lib/python3.14/site-packages/redis/connection.py", line 1617, in _connect
+    raise err
+  File "/Users/dvirdukhan/Code/worktrees/FalkorDB/vector-engine-spike/FalkorDB/venv/lib/python3.14/site-packages/redis/connection.py", line 1601, in _connect
+    sock.connect(socket_address)
+    ~~~~~~~~~~~~^^^^^^^^^^^^^^^^
+ConnectionRefusedError: [Errno 61] Connection refused
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/Users/dvirdukhan/Code/worktrees/FalkorDB/vector-engine-spike/FalkorDB/venv/lib/python3.14/site-packages/RLTest/__main__.py", line 909, in run_single_test
+    obj = test.create_instance()
+  File "/Users/dvirdukhan/Code/worktrees/FalkorDB/vector-engine-spike/FalkorDB/venv/lib/python3.14/site-packages/RLTest/loader.py", line 71, in create_instance
+    return self.cls(*args, **kwargs)
+           ~~~~~~~~^^^^^^^^^^^^^^^^^
+  File "/Users/dvirdukhan/Code/worktrees/FalkorDB/vector-engine-spike/FalkorDB/tests/flow/test_vecsim.py", line 9, in __init__
+    self.env, self.db = Env()
+                        ~~~^^
+  File "/Users/dvirdukhan/Code/worktrees/FalkorDB/vector-engine-spike/FalkorDB/tests/flow/common.py", line 659, in Env
+    db = _db_handle("localhost", env_obj.port)
+  File "/Users/dvirdukhan/Code/worktrees/FalkorDB/vector-engine-spike/FalkorDB/tests/flow/common.py", line 520, in _db_handle
+    db = FalkorDB(host, port)
+  File "/Users/dvirdukhan/Code/worktrees/FalkorDB/vector-engine-spike/FalkorDB/venv/lib/python3.14/site-packages/falkordb/falkordb.py", line 134, in __init__
+    if Is_Sentinel(conn):
+       ~~~~~~~~~~~^^^^^^
+  File "/Users/dvirdukhan/Code/worktrees/FalkorDB/vector-engine-spike/FalkorDB/venv/lib/python3.14/site-packages/falkordb/sentinel.py", line 144, in Is_Sentinel
+    info = conn.info(section="server")
+  File "/Users/dvirdukhan/Code/worktrees/FalkorDB/vector-engine-spike/FalkorDB/venv/lib/python3.14/site-packages/redis/commands/core.py", line 1692, in info
+    return self.execute_command("INFO", section, *args, **kwargs)
+           ~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/dvirdukhan/Code/worktrees/FalkorDB/vector-engine-spike/FalkorDB/venv/lib/python3.14/site-packages/redis/client.py", line 867, in execute_command
+    return self._execute_command(*args, **options)
+           ~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^
+  File "/Users/dvirdukhan/Code/worktrees/FalkorDB/vector-engine-spike/FalkorDB/venv/lib/python3.14/site-packages/redis/client.py", line 873, in _execute_command
+    conn = self.connection or pool.get_connection()
+                              ~~~~~~~~~~~~~~~~~~~^^
+  File "/Users/dvirdukhan/Code/worktrees/FalkorDB/vector-engine-spike/FalkorDB/venv/lib/python3.14/site-packages/redis/utils.py", line 258, in wrapper
+    return func(*args, **kwargs)
+  File "/Users/dvirdukhan/Code/worktrees/FalkorDB/vector-engine-spike/FalkorDB/venv/lib/python3.14/site-packages/redis/connection.py", line 3273, in get_connection
+    connection.connect()
+    ~~~~~~~~~~~~~~~~~~^^
+  File "/Users/dvirdukhan/Code/worktrees/FalkorDB/vector-engine-spike/FalkorDB/venv/lib/python3.14/site-packages/redis/connection.py", line 1028, in connect
+    self.retry.call_with_retry(
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~^
+        lambda: self.connect_check_health(
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    ...<2 lines>...
+        lambda error: self.disconnect(error),
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/Users/dvirdukhan/Code/worktrees/FalkorDB/vector-engine-spike/FalkorDB/venv/lib/python3.14/site-packages/redis/retry.py", line 132, in call_with_retry
+    raise error
+  File "/Users/dvirdukhan/Code/worktrees/FalkorDB/vector-engine-spike/FalkorDB/venv/lib/python3.14/site-packages/redis/retry.py", line 120, in call_with_retry
+    return do()
+  File "/Users/dvirdukhan/Code/worktrees/FalkorDB/vector-engine-spike/FalkorDB/venv/lib/python3.14/site-packages/redis/connection.py", line 1029, in <lambda>
+    lambda: self.connect_check_health(
+            ~~~~~~~~~~~~~~~~~~~~~~~~~^
+        check_health=True, retry_socket_connect=False
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    ),
+    ^
+  File "/Users/dvirdukhan/Code/worktrees/FalkorDB/vector-engine-spike/FalkorDB/venv/lib/python3.14/site-packages/redis/connection.py", line 1077, in connect_check_health
+    raise e
+redis.exceptions.ConnectionError: Error 61 connecting to localhost:26379. Connection refused.
+[1m
+Test Took: 0 sec[0m
+[1mTotal Tests Run: 0, Total Tests Failed: 1, Total Tests Passed: -1[0m
+[1mFailed Tests Summary:[0m
+	[1mtest_vecsim:testVecsim [__init__][0m
+		[31;1mException raised during test execution. See logs[0m
+exit 1

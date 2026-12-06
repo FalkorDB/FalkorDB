@@ -1,0 +1,2 @@
+[ perf record: Woken up 2 times to write data ]
+[ perf record: Captured and wrote 1.608 MB /home/lab/va/out/perf_today_ef40.data (41254 samples) ]

@@ -1,0 +1,2 @@
+[ perf record: Woken up 3 times to write data ]
+[ perf record: Captured and wrote 1.745 MB /home/lab/va/out/perf_before_ef30.data (44941 samples) ]

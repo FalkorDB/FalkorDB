@@ -1,0 +1,1607 @@
+ Percent |	Source code & Disassembly of libfalkordb.so for cpu-clock (5346 samples, percent: local period)
+---------------------------------------------------------------------------------------------------------------
+         :
+         :
+         :
+         : 3      Disassembly of section .text:
+         :
+         : 5      000000000041ff48 <<graph::index::falkordb::vector::VectorIndex>::search_into>:
+         : 6      <graph::index::falkordb::vector::VectorIndex>::search_into:
+    0.00 :   41ff48: str     d8, [sp, #-112]!
+    0.00 :   41ff4c: stp     x29, x30, [sp, #16]
+    0.00 :   41ff50: stp     x28, x27, [sp, #32]
+    0.00 :   41ff54: stp     x26, x25, [sp, #48]
+    0.00 :   41ff58: stp     x24, x23, [sp, #64]
+    0.00 :   41ff5c: stp     x22, x21, [sp, #80]
+    0.00 :   41ff60: stp     x20, x19, [sp, #96]
+    0.00 :   41ff64: add     x29, sp, #0x10
+    0.00 :   41ff68: sub     sp, sp, #0x810
+    0.00 :   41ff6c: ldr     xzr, [sp]
+    0.00 :   41ff70: ldr     w10, [x1, #200]
+    0.00 :   41ff74: stp     x4, x5, [sp, #352]
+    0.00 :   41ff78: ldp     x8, x9, [x29, #96]
+    0.00 :   41ff7c: stp     x2, x3, [sp, #336]
+    0.00 :   41ff80: cmn     w10, #0x1
+    0.00 :   41ff84: str     w10, [sp, #212]
+    0.00 :   41ff88: stp     x8, x9, [sp, #464]
+    0.00 :   41ff8c: b.eq    420138 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1f0>  // b.none
+    0.00 :   41ff90: ldr     x8, [x1, #88]
+    0.00 :   41ff94: ldr     x23, [x6, #16]
+    0.00 :   41ff98: mov     x26, x6
+    0.00 :   41ff9c: mov     x19, x1
+    0.00 :   41ffa0: str     x7, [sp, #160]
+    0.00 :   41ffa4: cmp     x23, x8
+    0.00 :   41ffa8: str     x0, [sp, #136]
+    0.00 :   41ffac: b.cs    420068 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x120>  // b.hs, b.nlast
+    0.00 :   41ffb0: add     x20, x8, #0x400
+    0.00 :   41ffb4: subs    x21, x20, x23
+    0.00 :   41ffb8: mov     x8, x20
+    0.00 :   41ffbc: b.ls    420010 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xc8>  // b.plast
+    0.00 :   41ffc0: ldr     x8, [x26]
+    0.00 :   41ffc4: sub     x8, x8, x23
+    0.00 :   41ffc8: cmp     x21, x8
+    0.00 :   41ffcc: b.hi    421670 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1728>  // b.pmore
+    0.00 :   41ffd0: mov     x22, x23
+    0.00 :   41ffd4: ldr     x24, [x26, #8]
+    0.00 :   41ffd8: cmp     x21, #0x2
+    0.00 :   41ffdc: add     x0, x24, x23, lsl #2
+    0.00 :   41ffe0: b.cc    420008 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xc0>  // b.lo, b.ul, b.last
+    0.00 :   41ffe4: mvn     x8, x23
+    0.00 :   41ffe8: mov     w1, wzr
+    0.00 :   41ffec: add     x8, x20, x8
+    0.00 :   41fff0: lsl     x2, x8, #2
+    0.00 :   41fff4: bl      1d8280 <memset@plt>
+    0.00 :   41fff8: add     x8, x21, x22
+    0.00 :   41fffc: add     x9, x24, x8, lsl #2
+    0.00 :   420000: sub     x22, x8, #0x1
+    0.00 :   420004: sub     x0, x9, #0x4
+    0.00 :   420008: add     x8, x22, #0x1
+    0.00 :   42000c: str     wzr, [x0]
+    0.00 :   420010: ldr     x21, [x26, #40]
+    0.00 :   420014: str     x8, [x26, #16]
+    0.00 :   420018: subs    x23, x20, x21
+    0.00 :   42001c: b.ls    420064 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x11c>  // b.plast
+    0.00 :   420020: ldr     x8, [x26, #24]
+    0.00 :   420024: sub     x8, x8, x21
+    0.00 :   420028: cmp     x23, x8
+    0.00 :   42002c: b.hi    42169c <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1754>  // b.pmore
+    0.00 :   420030: ldr     x20, [x26, #32]
+    0.00 :   420034: cmp     x23, #0x2
+    0.00 :   420038: add     x8, x20, x21
+    0.00 :   42003c: b.cc    42005c <<graph::index::falkordb::vector::VectorIndex>::search_into+0x114>  // b.lo, b.ul, b.last
+    0.00 :   420040: sub     x23, x23, #0x1
+    0.00 :   420044: add     x0, x20, x21
+    0.00 :   420048: mov     w1, wzr
+    0.00 :   42004c: mov     x2, x23
+    0.00 :   420050: bl      1d8280 <memset@plt>
+    0.00 :   420054: add     x21, x21, x23
+    0.00 :   420058: add     x8, x20, x21
+    0.00 :   42005c: add     x20, x21, #0x1
+    0.00 :   420060: strb    wzr, [x8]
+    0.00 :   420064: str     x20, [x26, #40]
+    0.00 :   420068: ldr     w8, [x26, #72]
+    0.00 :   42006c: adds    w8, w8, #0x1
+    0.00 :   420070: str     w8, [x26, #72]
+    0.00 :   420074: b.cc    420090 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x148>  // b.lo, b.ul, b.last
+    0.00 :   420078: ldp     x0, x8, [x26, #8]
+    0.00 :   42007c: mov     w1, wzr
+    0.00 :   420080: lsl     x2, x8, #2
+    0.00 :   420084: bl      1d8280 <memset@plt>
+    0.00 :   420088: mov     w8, #0x1                        // #1
+    0.00 :   42008c: str     w8, [x26, #72]
+    0.00 :   420090: stur    w8, [x29, #-8]
+    0.00 :   420094: bl      4f7c60 <graph::index::falkordb::vector::dead_mode>
+    0.00 :   420098: str     w0, [sp, #380]
+    0.00 :   42009c: adrp    x0, 2f3d000 <_GLOBAL_OFFSET_TABLE_+0x3870>
+    0.00 :   4200a0: adrp    x1, 2539000 <_fini+0x14d24>
+    0.00 :   4200a4: add     x1, x1, #0x7f8
+    0.00 :   4200a8: ldr     x0, [x0, #2840]
+    0.02 :   4200ac: mov     w2, #0x16                       // #22
+    0.00 :   4200b0: bl      4eaf40 <graph::index::falkordb::vector::env_switch>
+    0.00 :   4200b4: str     w0, [sp, #436]
+    0.00 :   4200b8: bl      2943ac <__rustc::__rust_no_alloc_shim_is_unstable_v2>
+    0.00 :   4200bc: mov     w0, #0x800                      // #2048
+    0.00 :   4200c0: mov     w1, #0x4                        // #4
+    0.00 :   4200c4: bl      2388a8 <__rustc::__rust_alloc>
+    0.00 :   4200c8: cbz     x0, 42177c <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1834>
+    0.00 :   4200cc: mov     w8, #0x100                      // #256
+    0.00 :   4200d0: ldr     x9, [sp, #360]
+    0.00 :   4200d4: mov     x11, x26
+    0.00 :   4200d8: stp     x8, x0, [sp, #480]
+    0.00 :   4200dc: add     x8, sp, #0x1d0
+    0.00 :   4200e0: mov     x10, #0xaaaaaaaaaaaaaaaa        // #-6148914691236517206
+    0.00 :   4200e4: add     x20, x9, #0x1
+    0.00 :   4200e8: movk    x10, #0xaaab
+    0.00 :   4200ec: str     x8, [sp, #520]
+    0.00 :   4200f0: ldr     x8, [x11, #48]!
+    0.00 :   4200f4: add     x9, x20, x20, lsl #1
+    0.00 :   4200f8: movk    x10, #0xaaa, lsl #48
+    0.00 :   4200fc: mov     x21, xzr
+    0.00 :   420100: stp     xzr, xzr, [sp, #496]
+    0.00 :   420104: str     x8, [sp, #144]
+    0.00 :   420108: sub     x8, x10, #0x1
+    0.00 :   42010c: lsl     x23, x9, #2
+    0.00 :   420110: cmp     x20, x8
+    0.00 :   420114: ldr     x8, [x19, #112]
+    0.04 :   420118: str     x19, [sp, #512]
+    0.00 :   42011c: str     x11, [sp, #328]
+    0.00 :   420120: str     x8, [sp, #280]
+    0.00 :   420124: b.ls    420148 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x200>  // b.plast
+    0.00 :   420128: mov     x0, x21
+    0.00 :   42012c: mov     x1, x23
+    0.00 :   420130: bl      20026c <alloc::raw_vec::handle_error>
+    0.00 :   420134: b       421760 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1818>
+    0.00 :   420138: mov     w8, #0x4                        // #4
+    0.00 :   42013c: str     xzr, [x0, #16]
+    0.00 :   420140: stp     xzr, x8, [x0]
+    0.00 :   420144: b       4215a0 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1658>
+    0.00 :   420148: cbz     x23, 420168 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x220>
+    0.00 :   42014c: bl      2943ac <__rustc::__rust_no_alloc_shim_is_unstable_v2>
+    0.00 :   420150: mov     x0, x23
+    0.00 :   420154: mov     w1, #0x4                        // #4
+    0.00 :   420158: mov     w21, #0x4                       // #4
+    0.00 :   42015c: bl      2388a8 <__rustc::__rust_alloc>
+    0.00 :   420160: cbnz    x0, 420170 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x228>
+    0.00 :   420164: b       420128 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1e0>
+    0.00 :   420168: mov     x20, xzr
+    0.00 :   42016c: mov     w0, #0x4                        // #4
+    0.00 :   420170: mov     x8, #0xffffffffffffffff         // #-1
+    0.00 :   420174: str     x20, [sp, #528]
+    0.00 :   420178: str     x0, [sp, #536]
+    0.00 :   42017c: str     xzr, [sp, #544]
+    0.00 :   420180: str     x8, [sp, #552]
+    0.00 :   420184: adrp    x0, 2f3d000 <_GLOBAL_OFFSET_TABLE_+0x3870>
+    0.00 :   420188: adrp    x1, 253a000 <_fini+0x15d24>
+    0.00 :   42018c: add     x1, x1, #0x769
+    0.00 :   420190: ldr     x0, [x0, #2464]
+    0.04 :   420194: mov     w2, #0x18                       // #24
+    0.00 :   420198: bl      521080 <graph::index::falkordb::vector::p1::read>
+    0.00 :   42019c: str     w0, [sp, #228]
+    0.00 :   4201a0: adrp    x0, 2f3d000 <_GLOBAL_OFFSET_TABLE_+0x3870>
+    0.00 :   4201a4: adrp    x1, 253a000 <_fini+0x15d24>
+    0.00 :   4201a8: add     x1, x1, #0x781
+    0.00 :   4201ac: ldr     x0, [x0, #3304]
+    0.04 :   4201b0: mov     w2, #0x19                       // #25
+    0.00 :   4201b4: bl      521080 <graph::index::falkordb::vector::p1::read>
+    0.00 :   4201b8: str     w0, [sp, #204]
+    0.00 :   4201bc: ldp     x8, x9, [x19, #64]
+    0.00 :   4201c0: stp     xzr, xzr, [sp, #168]
+    0.00 :   4201c4: stp     xzr, xzr, [sp, #296]
+    0.00 :   4201c8: stp     xzr, xzr, [sp, #120]
+    0.00 :   4201cc: str     x8, [sp, #216]
+    0.00 :   4201d0: ldr     w8, [sp, #228]
+    0.00 :   4201d4: lsl     x11, x9, #2
+    0.00 :   4201d8: str     x9, [sp, #96]
+    0.00 :   4201dc: tst     w8, #0xff
+    0.00 :   4201e0: cset    w8, ne  // ne = any
+    0.00 :   4201e4: tst     x9, #0xf
+    0.00 :   4201e8: str     wzr, [sp, #156]
+    0.00 :   4201ec: str     w8, [sp, #188]
+    0.00 :   4201f0: ubfx    x8, x9, #4, #58
+    0.00 :   4201f4: ldp     x9, x10, [x19, #96]
+    0.00 :   4201f8: str     xzr, [sp, #256]
+    0.00 :   4201fc: cinc    x8, x8, ne      // ne = any
+    0.00 :   420200: str     x26, [sp, #440]
+    0.00 :   420204: stp     x8, x11, [sp, #72]
+    0.00 :   420208: ldr     x8, [x19, #136]
+    0.00 :   42020c: str     x9, [sp, #192]
+    0.00 :   420210: mov     w9, #0xff                       // #255
+    0.00 :   420214: str     x8, [sp, #320]
+    0.00 :   420218: ldr     w8, [sp, #380]
+    0.00 :   42021c: stp     x10, xzr, [sp, #104]
+    0.00 :   420220: bics    wzr, w9, w8
+    0.00 :   420224: ldrh    w8, [x19, #204]
+    0.00 :   420228: mov     w19, #0x28                      // #40
+    0.00 :   42022c: mov     w9, #0xffffffff                 // #-1
+    0.00 :   420230: str     w8, [sp, #316]
+    0.00 :   420234: lsl     x8, x10, #2
+    0.00 :   420238: str     x8, [sp, #88]
+    0.00 :   42023c: csetm   w8, ne  // ne = any
+    0.00 :   420240: str     w8, [sp, #268]
+    0.00 :   420244: mov     w8, #0x1                        // #1
+    0.00 :   420248: b       4202bc <<graph::index::falkordb::vector::VectorIndex>::search_into+0x374>
+    0.00 :   42024c: cmp     x22, #0x21
+    0.00 :   420250: b.cs    4215f4 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x16ac>  // b.hs, b.nlast
+    0.00 :   420254: ldp     x0, x9, [sp, #320]
+    0.00 :   420258: add     x8, sp, #0x228
+    0.00 :   42025c: str     x8, [sp, #56]
+    0.00 :   420260: add     x8, sp, #0x210
+    0.00 :   420264: ldr     w1, [sp, #316]
+    0.00 :   420268: ldp     x2, x3, [sp, #336]
+    0.00 :   42026c: add     x5, sp, #0x680
+    0.00 :   420270: stp     x8, x9, [sp, #40]
+    0.00 :   420274: ldp     x4, x8, [sp, #352]
+    0.00 :   420278: add     x7, sp, #0x700
+    0.00 :   42027c: mov     x6, x22
+    0.00 :   420280: strb    wzr, [sp, #24]
+    0.00 :   420284: str     xzr, [sp, #16]
+    0.00 :   420288: str     x8, [sp, #32]
+    0.00 :   42028c: mov     w8, #0x8                        // #8
+    0.00 :   420290: stp     x22, x8, [sp]
+    0.00 :   420294: bl      41f184 <<graph::index::falkordb::vector::VectorIndex>::score_batch>
+    0.02 :   420298: mov     x10, #0xffffffffffffffff        // #-1
+    0.00 :   42029c: ldr     x9, [sp, #552]
+    0.00 :   4202a0: mov     w8, wzr
+    0.00 :   4202a4: str     x10, [sp, #552]
+    0.00 :   4202a8: ldr     x10, [sp, #304]
+    0.02 :   4202ac: cmp     x9, x10
+    0.00 :   4202b0: csel    x10, x9, x10, cc        // cc = lo, ul, last
+    0.00 :   4202b4: ldr     x9, [sp, #288]
+    0.00 :   4202b8: str     x10, [sp, #304]
+    0.00 :   4202bc: str     x9, [sp, #288]
+    0.02 :   4202c0: tbz     w8, #0, 4202cc <<graph::index::falkordb::vector::VectorIndex>::search_into+0x384>
+    0.00 :   4202c4: ldr     w1, [sp, #212]
+    0.00 :   4202c8: b       420400 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x4b8>
+    0.00 :   4202cc: ldr     x22, [sp, #544]
+    0.00 :   4202d0: ldr     x23, [sp, #536]
+    0.00 :   4202d4: cbz     x22, 42032c <<graph::index::falkordb::vector::VectorIndex>::search_into+0x3e4>
+    0.00 :   4202d8: ldr     x8, [sp, #304]
+    0.06 :   4202dc: cmp     x8, x22
+    0.00 :   4202e0: b.cs    42142c <<graph::index::falkordb::vector::VectorIndex>::search_into+0x14e4>  // b.hs, b.nlast
+    0.00 :   4202e4: mov     w9, #0xc                        // #12
+    0.00 :   4202e8: madd    x9, x8, x9, x23
+    0.00 :   4202ec: add     x24, x8, #0x2
+    0.00 :   4202f0: add     x8, x9, #0x8
+    0.00 :   4202f4: add     x25, x9, #0x14
+    0.00 :   4202f8: add     x21, x9, #0x20
+    0.02 :   4202fc: ldrb    w9, [x8]
+    0.17 :   420300: cbz     w9, 4210a0 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1158>
+    0.00 :   420304: ldr     x9, [sp, #304]
+    0.04 :   420308: add     x8, x8, #0xc
+    0.00 :   42030c: add     x24, x24, #0x1
+    0.00 :   420310: add     x25, x25, #0xc
+    0.00 :   420314: add     x21, x21, #0xc
+    0.00 :   420318: add     x9, x9, #0x1
+    0.00 :   42031c: cmp     x22, x9
+    0.00 :   420320: str     x9, [sp, #304]
+    0.00 :   420324: b.ne    4202fc <<graph::index::falkordb::vector::VectorIndex>::search_into+0x3b4>  // b.any
+    0.00 :   420328: b       42142c <<graph::index::falkordb::vector::VectorIndex>::search_into+0x14e4>
+    0.00 :   42032c: ldr     w8, [sp, #156]
+    0.00 :   420330: tbnz    w8, #0, 421428 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x14e0>
+    0.00 :   420334: ldr     x8, [sp, #216]
+    0.00 :   420338: mov     w10, #0x2                       // #2
+    0.00 :   42033c: str     xzr, [sp, #1648]
+    0.00 :   420340: str     x10, [sp, #1096]
+    0.00 :   420344: sub     x10, x29, #0x8
+    0.00 :   420348: ldp     x8, x9, [x8, #24]
+    0.00 :   42034c: str     x10, [sp, #1800]
+    0.00 :   420350: str     x26, [sp, #1792]
+    0.00 :   420354: lsl     x20, x9, #3
+    0.00 :   420358: str     x8, [sp, #1632]
+    0.00 :   42035c: add     x10, x8, x20
+    0.00 :   420360: str     x10, [sp, #1640]
+    0.00 :   420364: add     x10, sp, #0x200
+    0.00 :   420368: str     x10, [sp, #1808]
+    0.00 :   42036c: add     x10, sp, #0x1f8
+    0.00 :   420370: str     x10, [sp, #1816]
+    0.00 :   420374: cbz     x9, 4203d0 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x488>
+    0.00 :   420378: mov     x21, xzr
+    0.00 :   42037c: mov     x22, x8
+    0.00 :   420380: ldr     x9, [x22], #8
+    0.00 :   420384: mov     x10, #0xffffffffffffffff        // #-1
+    0.00 :   420388: str     x21, [sp, #576]
+    0.00 :   42038c: cmp     x9, #0x0
+    0.00 :   420390: mov     w9, #0x1                        // #1
+    0.00 :   420394: str     x10, [sp, #584]
+    0.00 :   420398: csel    x8, xzr, x8, eq // eq = none
+    0.00 :   42039c: str     x9, [sp, #560]
+    0.00 :   4203a0: str     x8, [sp, #568]
+    0.00 :   4203a4: str     x22, [sp, #1632]
+    0.00 :   4203a8: str     x10, [sp, #840]
+    0.00 :   4203ac: add     x0, sp, #0x700
+    0.00 :   4203b0: add     x1, sp, #0x230
+    0.00 :   4203b4: bl      3619a4 <<core::iter::adapters::flatten::FlattenCompat<_, _> as core::iter::traits::iterator::Iterator>::try_fold::flatten::<core::iter::adapters::flatten::FlatMap<core::option::Iter<alloc::sync::Arc<graph::index::falkordb::vector::DirPage>>, core::iter::adapters::flatten::FlatMap<core::iter::adapters::enumerate::Enumerate<core::slice::iter::Iter<core::option::Option<alloc::sync::Arc<graph::index::falkordb::vector::Block>>>>, core::iter::adapters::flatten::FlatMap<core::option::Iter<alloc::sync::Arc<graph::index::falkordb::vector::Block>>, core::iter::adapters::map::Map<core::iter::adapters::filter::Filter<core::ops::range::Range<usize>, <graph::index::falkordb::vector::Records>::ids::{closure#0}::{closure#0}::{closure#0}::{closure#0}::{closure#0}>, <graph::index::falkordb::vector::Records>::ids::{closure#0}::{closure#0}::{closure#0}::{closure#0}::{closure#1}>, <graph::index::falkordb::vector::Records>::ids::{closure#0}::{closure#0}::{closure#0}::{closure#0}>, <graph::index::falkordb::vector::Records>::ids::{closure#0}::{closure#0}::{closure#0}>, <graph::index::falkordb::vector::Records>::ids::{closure#0}::{closure#0}>, (), core::ops::control_flow::ControlFlow<u32>, core::iter::traits::iterator::Iterator::find::check<u32, <graph::index::falkordb::vector::VectorIndex>::search_into::{closure#1}>::{closure#0}>::{closure#0}>
+    0.00 :   4203b8: add     x21, x21, #0x1
+    0.00 :   4203bc: str     x21, [sp, #1648]
+    0.00 :   4203c0: tbnz    w0, #0, 4203f8 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x4b0>
+    0.00 :   4203c4: subs    x20, x20, #0x8
+    0.00 :   4203c8: mov     x8, x22
+    0.00 :   4203cc: b.ne    420380 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x438>  // b.any
+    0.00 :   4203d0: ldr     x8, [sp, #1096]
+    0.00 :   4203d4: cmp     x8, #0x2
+    0.00 :   4203d8: mov     w8, #0x2                        // #2
+    0.00 :   4203dc: str     x8, [sp, #560]
+    0.00 :   4203e0: b.eq    421428 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x14e0>  // b.none
+    0.00 :   4203e4: add     x8, sp, #0x230
+    0.00 :   4203e8: add     x0, sp, #0x700
+    0.00 :   4203ec: add     x1, x8, #0x218
+    0.00 :   4203f0: bl      3619a4 <<core::iter::adapters::flatten::FlattenCompat<_, _> as core::iter::traits::iterator::Iterator>::try_fold::flatten::<core::iter::adapters::flatten::FlatMap<core::option::Iter<alloc::sync::Arc<graph::index::falkordb::vector::DirPage>>, core::iter::adapters::flatten::FlatMap<core::iter::adapters::enumerate::Enumerate<core::slice::iter::Iter<core::option::Option<alloc::sync::Arc<graph::index::falkordb::vector::Block>>>>, core::iter::adapters::flatten::FlatMap<core::option::Iter<alloc::sync::Arc<graph::index::falkordb::vector::Block>>, core::iter::adapters::map::Map<core::iter::adapters::filter::Filter<core::ops::range::Range<usize>, <graph::index::falkordb::vector::Records>::ids::{closure#0}::{closure#0}::{closure#0}::{closure#0}::{closure#0}>, <graph::index::falkordb::vector::Records>::ids::{closure#0}::{closure#0}::{closure#0}::{closure#0}::{closure#1}>, <graph::index::falkordb::vector::Records>::ids::{closure#0}::{closure#0}::{closure#0}::{closure#0}>, <graph::index::falkordb::vector::Records>::ids::{closure#0}::{closure#0}::{closure#0}>, <graph::index::falkordb::vector::Records>::ids::{closure#0}::{closure#0}>, (), core::ops::control_flow::ControlFlow<u32>, core::iter::traits::iterator::Iterator::find::check<u32, <graph::index::falkordb::vector::VectorIndex>::search_into::{closure#1}>::{closure#0}>::{closure#0}>
+    0.00 :   4203f4: tbz     w0, #0, 421428 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x14e0>
+    0.00 :   4203f8: mov     w8, #0x1                        // #1
+    0.00 :   4203fc: str     w8, [sp, #156]
+    0.02 :   420400: ldr     w18, [sp, #188]
+    0.00 :   420404: sub     x16, x29, #0x4
+    0.00 :   420408: mov     w8, #0x1                        // #1
+    0.00 :   42040c: stur    w1, [x29, #-4]
+    0.02 :   420410: ldr     w9, [sp, #204]
+    0.00 :   420414: str     xzr, [sp, #240]
+    0.00 :   420418: tst     w9, #0xff
+    0.00 :   42041c: mov     w9, #0x4                        // #4
+    0.00 :   420420: str     x9, [sp, #272]
+    0.00 :   420424: b.eq    420460 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x518>  // b.none
+    0.00 :   420428: cbz     x8, 420460 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x518>
+    0.00 :   42042c: ldr     x9, [x26, #8]
+    0.02 :   420430: ldr     x10, [x26, #32]
+    0.00 :   420434: lsl     x11, x8, #2
+    0.00 :   420438: mov     x12, xzr
+    0.00 :   42043c: mov     x15, x16
+    0.00 :   420440: ldr     w13, [x15, x12]
+    0.00 :   420444: add     x12, x12, #0x4
+    0.00 :   420448: cmp     x11, x12
+    0.00 :   42044c: add     x14, x9, x13, lsl #2
+    0.02 :   420450: prfm    pldl1keep, [x14]
+    2.49 :   420454: add     x13, x10, x13
+    0.00 :   420458: prfm    pldl1keep, [x13]
+    0.75 :   42045c: b.ne    420440 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x4f8>  // b.any
+    0.00 :   420460: movi    v0.2d, #0x0
+    0.00 :   420464: str     xzr, [sp, #496]
+    0.00 :   420468: str     q0, [sp, #1776]
+    0.00 :   42046c: str     q0, [sp, #1760]
+    0.00 :   420470: str     q0, [sp, #1744]
+    0.00 :   420474: str     q0, [sp, #1728]
+    0.00 :   420478: str     q0, [sp, #1712]
+    0.00 :   42047c: str     q0, [sp, #1696]
+    0.00 :   420480: str     q0, [sp, #1680]
+    0.00 :   420484: str     q0, [sp, #1664]
+    0.00 :   420488: str     q0, [sp, #2032]
+    0.00 :   42048c: str     q0, [sp, #2016]
+    0.00 :   420490: str     q0, [sp, #2000]
+    0.00 :   420494: str     q0, [sp, #1984]
+    0.00 :   420498: str     q0, [sp, #1968]
+    0.00 :   42049c: str     q0, [sp, #1952]
+    0.00 :   4204a0: str     q0, [sp, #1936]
+    0.00 :   4204a4: str     q0, [sp, #1920]
+    0.00 :   4204a8: str     q0, [sp, #1904]
+    0.00 :   4204ac: str     q0, [sp, #1888]
+    0.11 :   4204b0: str     q0, [sp, #1872]
+    0.00 :   4204b4: str     q0, [sp, #1856]
+    0.00 :   4204b8: str     q0, [sp, #1840]
+    0.00 :   4204bc: str     q0, [sp, #1824]
+    0.00 :   4204c0: str     q0, [sp, #1808]
+    0.02 :   4204c4: str     q0, [sp, #1792]
+    0.00 :   4204c8: cbz     x8, 420f90 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1048>
+    0.00 :   4204cc: add     x23, x16, x8, lsl #2
+    0.02 :   4204d0: str     w18, [sp, #208]
+    0.07 :   4204d4: mov     x12, x16
+    0.00 :   4204d8: str     xzr, [sp, #384]
+    0.02 :   4204dc: mov     x22, xzr
+    0.00 :   4204e0: str     x23, [sp, #232]
+    0.00 :   4204e4: b       420500 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x5b8>
+    0.06 :   4204e8: ldr     x12, [sp, #248]
+    0.21 :   4204ec: ldr     x23, [sp, #232]
+    0.02 :   4204f0: ldr     x8, [sp, #416]
+    0.49 :   4204f4: cmp     x12, x23
+    0.00 :   4204f8: str     x8, [sp, #496]
+    0.06 :   4204fc: b.eq    420f28 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xfe0>  // b.none
+    0.00 :   420500: ldr     w8, [sp, #436]
+    0.02 :   420504: cbz     w8, 4205c0 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x678>
+    0.00 :   420508: mov     x20, x12
+    0.00 :   42050c: b       42051c <<graph::index::falkordb::vector::VectorIndex>::search_into+0x5d4>
+    0.00 :   420510: cmp     x20, x23
+    0.00 :   420514: mov     x12, x20
+    0.00 :   420518: b.eq    420f28 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xfe0>  // b.none
+    0.00 :   42051c: ldr     w2, [x20], #4
+    0.00 :   420520: ldr     x1, [x26, #16]
+    0.00 :   420524: cmp     x1, x2
+    0.00 :   420528: b.ls    421720 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x17d8>  // b.plast
+    0.00 :   42052c: ldr     x8, [x26, #8]
+    0.00 :   420530: ldur    w9, [x29, #-8]
+    0.00 :   420534: mov     x21, x12
+    0.00 :   420538: ldr     w8, [x8, x2, lsl #2]
+    0.00 :   42053c: cmp     w8, w9
+    0.00 :   420540: b.ne    42060c <<graph::index::falkordb::vector::VectorIndex>::search_into+0x6c4>  // b.any
+    0.00 :   420544: ldr     x1, [x26, #40]
+    0.00 :   420548: cmp     x1, x2
+    0.00 :   42054c: b.ls    421730 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x17e8>  // b.plast
+    0.00 :   420550: ldr     x8, [x26, #32]
+    0.00 :   420554: ldr     w9, [sp, #380]
+    0.00 :   420558: ldrb    w8, [x8, x2]
+    0.00 :   42055c: cmp     w8, w9, uxtb
+    0.00 :   420560: b.cs    420510 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x5c8>  // b.hs, b.nlast
+    0.00 :   420564: ldr     x0, [sp, #512]
+    0.00 :   420568: ldr     x1, [sp, #520]
+    0.00 :   42056c: add     x3, sp, #0x1f8
+    0.00 :   420570: str     x2, [sp, #368]
+    0.00 :   420574: bl      366918 <<graph::index::falkordb::vector::VectorIndex>::search_into::{closure#0}>
+    0.00 :   420578: ldr     x10, [sp, #368]
+    0.00 :   42057c: tbz     w0, #0, 420510 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x5c8>
+    0.00 :   420580: ldr     x1, [x26, #40]
+    0.00 :   420584: cmp     x1, x10
+    0.00 :   420588: b.ls    421788 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1840>  // b.plast
+    0.00 :   42058c: ldr     x8, [x26, #32]
+    0.00 :   420590: ldr     w9, [sp, #380]
+    0.00 :   420594: add     x12, x21, #0x4
+    0.00 :   420598: strb    w9, [x8, x10]
+    0.00 :   42059c: ldr     x8, [sp, #296]
+    0.00 :   4205a0: ldr     x1, [x26, #16]
+    0.00 :   4205a4: add     x8, x8, #0x1
+    0.00 :   4205a8: str     x8, [sp, #296]
+    0.00 :   4205ac: ldr     x0, [sp, #368]
+    0.00 :   4205b0: str     x12, [sp, #248]
+    0.00 :   4205b4: cmp     x1, x0
+    0.00 :   4205b8: b.hi    420624 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x6dc>  // b.pmore
+    0.00 :   4205bc: b       421770 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1828>
+    0.06 :   4205c0: ldp     x8, x1, [x26, #8]
+    0.15 :   4205c4: mov     x10, x12
+    0.00 :   4205c8: ldur    w9, [x29, #-8]
+    0.71 :   4205cc: ldr     w0, [x10], #4
+    0.34 :   4205d0: cmp     x1, x0
+    0.02 :   4205d4: b.ls    421714 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x17cc>  // b.plast
+    0.28 :   4205d8: ldr     w11, [x8, x0, lsl #2]
+   35.20 :   4205dc: cmp     w11, w9
+    0.00 :   4205e0: b.ne    4205f4 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x6ac>  // b.any
+    0.09 :   4205e4: cmp     x10, x23
+    0.51 :   4205e8: mov     x12, x10
+    0.00 :   4205ec: b.ne    4205cc <<graph::index::falkordb::vector::VectorIndex>::search_into+0x684>  // b.any
+    0.02 :   4205f0: b       420f28 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xfe0>
+    0.67 :   4205f4: add     x12, x12, #0x4
+    0.15 :   4205f8: str     x0, [sp, #368]
+    0.11 :   4205fc: str     x12, [sp, #248]
+    0.00 :   420600: cmp     x1, x0
+    0.00 :   420604: b.hi    420624 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x6dc>  // b.pmore
+    0.00 :   420608: b       421770 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1828>
+    0.00 :   42060c: str     x2, [sp, #368]
+    0.00 :   420610: add     x12, x21, #0x4
+    0.00 :   420614: mov     x0, x2
+    0.00 :   420618: str     x12, [sp, #248]
+    0.00 :   42061c: cmp     x1, x2
+    0.00 :   420620: b.ls    421770 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1828>  // b.plast
+    0.09 :   420624: ldr     x8, [x26, #8]
+    0.09 :   420628: ldur    w9, [x29, #-8]
+    0.00 :   42062c: str     w9, [x8, x0, lsl #2]
+    0.52 :   420630: ldr     x1, [x26, #40]
+    0.02 :   420634: cmp     x1, x0
+    0.00 :   420638: b.ls    421764 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x181c>  // b.plast
+    0.13 :   42063c: ldr     x8, [x26, #32]
+    0.06 :   420640: ldr     w9, [sp, #380]
+    0.00 :   420644: mov     x21, xzr
+    0.02 :   420648: strb    w9, [x8, x0]
+    0.24 :   42064c: mov     w8, #0x1                        // #1
+    0.30 :   420650: b       42065c <<graph::index::falkordb::vector::VectorIndex>::search_into+0x714>
+    0.04 :   420654: ldr     x22, [sp, #424]
+    0.09 :   420658: mov     w8, wzr
+    0.00 :   42065c: ldp     x10, x9, [sp, #488]
+    0.56 :   420660: stp     x10, x9, [sp, #408]
+    0.04 :   420664: b       42069c <<graph::index::falkordb::vector::VectorIndex>::search_into+0x754>
+    0.00 :   420668: ldr     x21, [sp, #456]
+    0.28 :   42066c: ldr     w13, [sp, #448]
+    0.02 :   420670: cmp     x22, #0x1f
+    0.02 :   420674: b.hi    4216f8 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x17b0>  // b.pmore
+    0.00 :   420678: add     x9, sp, #0x680
+    0.00 :   42067c: add     x10, sp, #0x700
+    0.02 :   420680: mov     w8, wzr
+    0.09 :   420684: str     w23, [x9, x22, lsl #2]
+    0.00 :   420688: tst     w13, #0xff
+    0.13 :   42068c: mov     w9, w23
+    0.02 :   420690: str     x9, [x10, x22, lsl #3]
+    0.04 :   420694: add     x22, x22, #0x1
+    0.00 :   420698: b.ne    4208e8 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x9a0>  // b.any
+    0.04 :   42069c: str     x22, [sp, #424]
+    0.00 :   4206a0: tbz     w8, #0, 4206d4 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x78c>
+    0.00 :   4206a4: ldr     w8, [sp, #380]
+    0.11 :   4206a8: str     x21, [sp, #456]
+    0.36 :   4206ac: str     w8, [sp, #448]
+    0.00 :   4206b0: ldr     x8, [sp, #368]
+    0.43 :   4206b4: mov     w23, w8
+    0.00 :   4206b8: ldr     x8, [sp, #512]
+    0.02 :   4206bc: ldr     x20, [sp, #520]
+    0.06 :   4206c0: lsr     w25, w23, #16
+    0.00 :   4206c4: ldr     x9, [x8, #128]
+    0.36 :   4206c8: ldr     x8, [x9, #32]
+    1.07 :   4206cc: cbnz    x8, 420714 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x7cc>
+    0.07 :   4206d0: b       420770 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x828>
+    0.00 :   4206d4: cbz     x21, 4204e8 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x5a0>
+    0.00 :   4206d8: ldr     x8, [sp, #408]
+    0.00 :   4206dc: sub     x9, x21, #0x1
+    0.00 :   4206e0: str     x9, [sp, #384]
+    0.00 :   4206e4: add     x8, x8, x9, lsl #3
+    0.00 :   4206e8: str     x9, [sp, #416]
+    0.00 :   4206ec: str     x9, [sp, #456]
+    0.00 :   4206f0: ldr     w23, [x8]
+    0.00 :   4206f4: ldrb    w8, [x8, #4]
+    0.00 :   4206f8: str     w8, [sp, #448]
+    0.00 :   4206fc: ldr     x8, [sp, #512]
+    0.00 :   420700: ldr     x20, [sp, #520]
+    0.00 :   420704: lsr     w25, w23, #16
+    0.00 :   420708: ldr     x9, [x8, #128]
+    0.00 :   42070c: ldr     x8, [x9, #32]
+    0.00 :   420710: cbz     x8, 420770 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x828>
+    0.00 :   420714: ldr     x0, [x9, #24]
+    0.00 :   420718: cmp     x8, #0x1
+    0.00 :   42071c: b.eq    420758 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x810>  // b.none
+    0.00 :   420720: mov     x9, xzr
+    0.00 :   420724: b       420734 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x7ec>
+    0.00 :   420728: sub     x8, x8, x10
+    0.00 :   42072c: cmp     x8, #0x1
+    0.00 :   420730: b.ls    420754 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x80c>  // b.plast
+    0.00 :   420734: lsr     x10, x8, #1
+    0.00 :   420738: add     x11, x10, x9
+    0.00 :   42073c: madd    x12, x11, x19, x0
+    0.00 :   420740: ldrh    w12, [x12, #32]
+    0.00 :   420744: cmp     w12, w25
+    0.00 :   420748: b.hi    420728 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x7e0>  // b.pmore
+    0.00 :   42074c: mov     x9, x11
+    0.00 :   420750: b       420728 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x7e0>
+    0.00 :   420754: madd    x0, x9, x19, x0
+    0.00 :   420758: ldrh    w8, [x0, #32]
+    0.00 :   42075c: cmp     w8, w25
+    0.00 :   420760: b.ne    420770 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x828>  // b.any
+    0.00 :   420764: mov     w1, w23
+    0.00 :   420768: bl      2463368 <<roaring::bitmap::container::Container>::contains>
+    0.00 :   42076c: tbnz    w0, #0, 420860 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x918>
+    0.02 :   420770: ldr     x8, [x20, #8]
+    0.00 :   420774: cbz     x8, 420880 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x938>
+    0.00 :   420778: ldr     x28, [x20]
+    0.00 :   42077c: lsr     w9, w23, #5
+    0.00 :   420780: ldr     x22, [sp, #504]
+    0.00 :   420784: add     x27, x28, x8, lsl #3
+    0.17 :   420788: mov     w8, #0x1                        // #1
+    0.26 :   42078c: lsr     x24, x9, #6
+    0.04 :   420790: lsl     w20, w8, w23
+    0.00 :   420794: and     x26, x9, #0x3f
+    0.02 :   420798: mov     x21, x28
+    0.00 :   42079c: b       4207ac <<graph::index::falkordb::vector::VectorIndex>::search_into+0x864>
+    0.49 :   4207a0: cmp     x21, x27
+    0.02 :   4207a4: mov     x28, x21
+    0.04 :   4207a8: b.eq    420880 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x938>  // b.none
+    0.00 :   4207ac: ldr     x8, [x21], #8
+    0.34 :   4207b0: add     x9, x22, #0x1
+    0.13 :   4207b4: str     x9, [sp, #504]
+    0.15 :   4207b8: ldr     x10, [x8, #128]
+    0.90 :   4207bc: ldr     x9, [x10, #32]
+    1.33 :   4207c0: cbz     x9, 420824 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x8dc>
+    0.00 :   4207c4: ldr     x0, [x10, #24]
+    0.00 :   4207c8: cmp     x9, #0x1
+    0.00 :   4207cc: b.eq    420808 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x8c0>  // b.none
+    0.00 :   4207d0: mov     x10, xzr
+    0.00 :   4207d4: b       4207e4 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x89c>
+    0.00 :   4207d8: sub     x9, x9, x11
+    0.00 :   4207dc: cmp     x9, #0x1
+    0.00 :   4207e0: b.ls    420804 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x8bc>  // b.plast
+    0.00 :   4207e4: lsr     x11, x9, #1
+    0.00 :   4207e8: add     x12, x11, x10
+    0.00 :   4207ec: madd    x13, x12, x19, x0
+    0.00 :   4207f0: ldrh    w13, [x13, #32]
+    0.00 :   4207f4: cmp     w13, w25
+    0.00 :   4207f8: b.hi    4207d8 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x890>  // b.pmore
+    0.00 :   4207fc: mov     x10, x12
+    0.00 :   420800: b       4207d8 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x890>
+    0.00 :   420804: madd    x0, x10, x19, x0
+    0.00 :   420808: ldrh    w9, [x0, #32]
+    0.00 :   42080c: cmp     w9, w25
+    0.00 :   420810: b.ne    420824 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x8dc>  // b.any
+    0.00 :   420814: mov     w1, w23
+    0.00 :   420818: bl      2463368 <<roaring::bitmap::container::Container>::contains>
+    0.00 :   42081c: tbnz    w0, #0, 420860 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x918>
+    0.00 :   420820: ldr     x8, [x28]
+    0.34 :   420824: ldr     x8, [x8, #64]
+    0.06 :   420828: add     x22, x22, #0x2
+    0.00 :   42082c: str     x22, [sp, #504]
+    0.00 :   420830: ldr     x9, [x8, #32]
+    0.58 :   420834: cmp     x24, x9
+    0.00 :   420838: b.cs    4207a0 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x858>  // b.hs, b.nlast
+    0.00 :   42083c: ldr     x8, [x8, #24]
+    0.00 :   420840: ldr     x8, [x8, x24, lsl #3]
+    0.00 :   420844: cbz     x8, 4207a0 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x858>
+    0.00 :   420848: add     x8, x8, x26, lsl #3
+    0.00 :   42084c: ldr     x8, [x8, #16]
+    0.00 :   420850: cbz     x8, 4207a0 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x858>
+    0.00 :   420854: ldr     w8, [x8, #40]
+    0.00 :   420858: tst     w8, w20
+    0.00 :   42085c: b.eq    4207a0 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x858>  // b.none
+    0.00 :   420860: ldr     w13, [sp, #448]
+    0.00 :   420864: ldr     x26, [sp, #440]
+    0.00 :   420868: mov     w8, wzr
+    0.00 :   42086c: ldr     x22, [sp, #424]
+    0.00 :   420870: ldr     x21, [sp, #456]
+    0.00 :   420874: tst     w13, #0xff
+    0.00 :   420878: b.eq    4206a0 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x758>  // b.none
+    0.00 :   42087c: b       420908 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x9c0>
+    0.00 :   420880: ldr     x22, [sp, #424]
+    0.00 :   420884: ldr     x26, [sp, #440]
+    0.00 :   420888: cmp     x22, #0x20
+    0.11 :   42088c: b.ne    420668 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x720>  // b.any
+    0.00 :   420890: ldp     x0, x9, [sp, #320]
+    0.00 :   420894: add     x8, sp, #0x228
+    0.00 :   420898: str     x8, [sp, #56]
+    0.00 :   42089c: add     x8, sp, #0x210
+    0.00 :   4208a0: ldr     w1, [sp, #316]
+    0.00 :   4208a4: ldp     x2, x3, [sp, #336]
+    0.00 :   4208a8: add     x5, sp, #0x680
+    0.00 :   4208ac: stp     x8, x9, [sp, #40]
+    0.00 :   4208b0: ldp     x4, x8, [sp, #352]
+    0.00 :   4208b4: add     x7, sp, #0x700
+    0.00 :   4208b8: mov     w6, #0x20                       // #32
+    0.00 :   4208bc: strb    wzr, [sp, #24]
+    0.00 :   4208c0: str     x8, [sp, #32]
+    0.00 :   4208c4: mov     w8, #0x8                        // #8
+    0.00 :   4208c8: stp     x8, xzr, [sp, #8]
+    0.00 :   4208cc: mov     w8, #0x20                       // #32
+    0.00 :   4208d0: str     x8, [sp]
+    0.00 :   4208d4: bl      41f184 <<graph::index::falkordb::vector::VectorIndex>::score_batch>
+    0.00 :   4208d8: ldr     x21, [sp, #456]
+    0.02 :   4208dc: ldr     w13, [sp, #448]
+    0.00 :   4208e0: mov     x22, xzr
+    0.00 :   4208e4: b       420678 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x730>
+    0.00 :   4208e8: ldr     x9, [sp, #416]
+    0.07 :   4208ec: str     x22, [sp, #424]
+    0.11 :   4208f0: mov     x8, xzr
+    0.00 :   4208f4: mov     w22, #0x4                       // #4
+    0.21 :   4208f8: str     x9, [sp, #496]
+    0.00 :   4208fc: ldr     x9, [sp, #280]
+    0.02 :   420900: cbnz    x9, 4209ec <<graph::index::falkordb::vector::VectorIndex>::search_into+0xaa4>
+    0.02 :   420904: b       420ab0 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xb68>
+    0.00 :   420908: lsr     w8, w23, #5
+    0.00 :   42090c: ldr     x11, [sp, #216]
+    0.00 :   420910: ldr     x10, [x11, #32]
+    0.00 :   420914: lsr     x9, x8, #6
+    0.00 :   420918: cmp     x9, x10
+    0.00 :   42091c: ldr     x10, [sp, #416]
+    0.00 :   420920: str     x10, [sp, #496]
+    0.00 :   420924: b.cs    4209c0 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xa78>  // b.hs, b.nlast
+    0.00 :   420928: ldr     x10, [x11, #24]
+    0.00 :   42092c: ldr     x9, [x10, x9, lsl #3]
+    0.00 :   420930: cbz     x9, 4209c0 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xa78>
+    0.00 :   420934: and     x8, x8, #0x3f
+    0.00 :   420938: add     x8, x9, x8, lsl #3
+    0.00 :   42093c: ldr     x8, [x8, #16]
+    0.00 :   420940: cbz     x8, 4209c4 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xa7c>
+    0.00 :   420944: ldr     w9, [x8, #40]
+    0.00 :   420948: lsr     w10, w9, w23
+    0.00 :   42094c: tbz     w10, #0, 4209c0 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xa78>
+    0.00 :   420950: and     w10, w23, #0x1f
+    0.00 :   420954: mov     w11, #0xffffffff                // #-1
+    0.00 :   420958: ldr     x2, [x8, #32]
+    0.00 :   42095c: lsl     w10, w11, w10
+    0.00 :   420960: bic     w9, w9, w10
+    0.00 :   420964: ldr     x10, [sp, #96]
+    0.00 :   420968: fmov    s0, w9
+    0.00 :   42096c: cnt     v0.8b, v0.8b
+    0.00 :   420970: addv    b0, v0.8b
+    0.00 :   420974: fmov    w9, s0
+    0.00 :   420978: mul     x0, x10, x9
+    0.00 :   42097c: add     x22, x10, x0
+    0.00 :   420980: cmp     x22, x0
+    0.00 :   420984: ccmp    x22, x2, #0x2, cs       // cs = hs, nlast
+    0.00 :   420988: b.hi    421664 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x171c>  // b.pmore
+    0.00 :   42098c: ldr     x8, [x8, #24]
+    0.00 :   420990: mov     x9, xzr
+    0.00 :   420994: add     x8, x8, x0, lsl #2
+    0.00 :   420998: cbz     x10, 4209c4 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xa7c>
+    0.00 :   42099c: ldr     x10, [sp, #80]
+    0.00 :   4209a0: ldr     w11, [x8, x9, lsl #2]
+    0.00 :   4209a4: cmn     w11, #0x1
+    0.00 :   4209a8: b.eq    4209c4 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xa7c>  // b.none
+    0.00 :   4209ac: subs    x10, x10, #0x4
+    0.00 :   4209b0: add     x9, x9, #0x1
+    0.00 :   4209b4: b.ne    4209a0 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xa58>  // b.any
+    0.00 :   4209b8: ldr     x9, [sp, #96]
+    0.00 :   4209bc: b       4209c4 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xa7c>
+    0.00 :   4209c0: mov     x8, xzr
+    0.00 :   4209c4: ldr     x10, [sp, #256]
+    0.00 :   4209c8: cmp     x8, #0x0
+    0.00 :   4209cc: mov     w11, #0x4                       // #4
+    0.00 :   4209d0: csel    x22, x11, x8, eq        // eq = none
+    0.00 :   4209d4: csel    x8, xzr, x9, eq // eq = none
+    0.00 :   4209d8: add     x10, x10, #0x1
+    0.00 :   4209dc: str     x10, [sp, #176]
+    0.00 :   4209e0: str     x10, [sp, #256]
+    0.00 :   4209e4: ldr     x9, [sp, #280]
+    0.00 :   4209e8: cbz     x9, 420ab0 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xb68>
+    0.00 :   4209ec: lsr     w9, w23, #5
+    0.00 :   4209f0: ldr     x12, [sp, #192]
+    0.00 :   4209f4: ldr     x11, [x12, #32]
+    0.00 :   4209f8: lsr     x10, x9, #6
+    0.00 :   4209fc: cmp     x10, x11
+    0.00 :   420a00: b.cs    420aac <<graph::index::falkordb::vector::VectorIndex>::search_into+0xb64>  // b.hs, b.nlast
+    0.00 :   420a04: ldr     x11, [x12, #24]
+    0.00 :   420a08: ldr     x10, [x11, x10, lsl #3]
+    0.00 :   420a0c: cbz     x10, 420aac <<graph::index::falkordb::vector::VectorIndex>::search_into+0xb64>
+    0.00 :   420a10: and     x9, x9, #0x3f
+    0.00 :   420a14: add     x9, x10, x9, lsl #3
+    0.00 :   420a18: ldr     x9, [x9, #16]
+    0.00 :   420a1c: cbz     x9, 420ab0 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xb68>
+    0.00 :   420a20: ldr     w10, [x9, #40]
+    0.00 :   420a24: lsr     w11, w10, w23
+    0.00 :   420a28: tbz     w11, #0, 420aac <<graph::index::falkordb::vector::VectorIndex>::search_into+0xb64>
+    0.00 :   420a2c: and     w11, w23, #0x1f
+    0.00 :   420a30: mov     w12, #0xffffffff                // #-1
+    0.00 :   420a34: ldr     x2, [x9, #32]
+    0.00 :   420a38: lsl     w11, w12, w11
+    0.00 :   420a3c: bic     w10, w10, w11
+    0.00 :   420a40: ldr     x11, [sp, #104]
+    0.00 :   420a44: fmov    s0, w10
+    0.00 :   420a48: cnt     v0.8b, v0.8b
+    0.00 :   420a4c: addv    b0, v0.8b
+    0.00 :   420a50: fmov    w10, s0
+    0.00 :   420a54: mul     x0, x11, x10
+    0.00 :   420a58: add     x10, x11, x0
+    0.00 :   420a5c: cmp     x10, x0
+    0.00 :   420a60: ccmp    x10, x2, #0x2, cs       // cs = hs, nlast
+    0.00 :   420a64: b.hi    421644 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x16fc>  // b.pmore
+    0.00 :   420a68: ldr     x9, [x9, #24]
+    0.00 :   420a6c: add     x24, x9, x0, lsl #2
+    0.00 :   420a70: mov     x9, xzr
+    0.00 :   420a74: cbz     x11, 420ab4 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xb6c>
+    0.00 :   420a78: ldr     x10, [sp, #88]
+    0.00 :   420a7c: ldr     w11, [x24, x9, lsl #2]
+    0.00 :   420a80: cmn     w11, #0x1
+    0.00 :   420a84: b.eq    420a98 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xb50>  // b.none
+    0.00 :   420a88: subs    x10, x10, #0x4
+    0.00 :   420a8c: add     x9, x9, #0x1
+    0.00 :   420a90: b.ne    420a7c <<graph::index::falkordb::vector::VectorIndex>::search_into+0xb34>  // b.any
+    0.00 :   420a94: ldr     x9, [sp, #104]
+    0.00 :   420a98: cbz     x9, 420ab4 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xb6c>
+    0.00 :   420a9c: ldr     x10, [x26, #64]
+    0.00 :   420aa0: add     x10, x10, #0x1
+    0.00 :   420aa4: str     x10, [x26, #64]
+    0.00 :   420aa8: b       420ab4 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xb6c>
+    0.00 :   420aac: mov     x9, xzr
+    0.04 :   420ab0: mov     w24, #0x4                       // #4
+    0.00 :   420ab4: add     x8, x22, x8, lsl #2
+    0.15 :   420ab8: stp     x8, x21, [sp, #448]
+    0.00 :   420abc: add     x8, x24, x9, lsl #2
+    0.24 :   420ac0: str     x8, [sp, #392]
+    0.02 :   420ac4: ldr     w8, [sp, #268]
+    0.02 :   420ac8: add     w8, w13, w8
+    0.00 :   420acc: str     w8, [sp, #404]
+    0.00 :   420ad0: b       420ae0 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xb98>
+    0.00 :   420ad4: ldr     x26, [sp, #440]
+    0.00 :   420ad8: ldr     x21, [sp, #456]
+    0.00 :   420adc: ldr     x24, [sp, #416]
+    0.00 :   420ae0: cbz     x22, 420b08 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xbc0>
+    0.06 :   420ae4: ldr     x8, [sp, #448]
+    0.06 :   420ae8: cmp     x22, x8
+    0.24 :   420aec: b.eq    420b08 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xbc0>  // b.none
+    0.00 :   420af0: add     x8, x22, #0x4
+    0.00 :   420af4: ldr     w23, [x22]
+    0.00 :   420af8: ldr     x1, [x26, #16]
+    0.00 :   420afc: cmp     x1, x23
+    0.00 :   420b00: b.hi    420b38 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xbf0>  // b.pmore
+    0.00 :   420b04: b       421654 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x170c>
+    0.04 :   420b08: cbz     x24, 420654 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x70c>
+    0.06 :   420b0c: ldr     x8, [sp, #392]
+    0.04 :   420b10: cmp     x24, x8
+    0.00 :   420b14: b.eq    420654 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x70c>  // b.none
+    0.00 :   420b18: add     x9, x24, #0x4
+    0.00 :   420b1c: mov     x8, xzr
+    0.00 :   420b20: mov     x22, x24
+    0.00 :   420b24: mov     x24, x9
+    0.00 :   420b28: ldr     w23, [x22]
+    0.00 :   420b2c: ldr     x1, [x26, #16]
+    0.00 :   420b30: cmp     x1, x23
+    0.00 :   420b34: b.ls    421654 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x170c>  // b.plast
+    0.00 :   420b38: mov     x22, x8
+    0.00 :   420b3c: ldr     x8, [x26, #8]
+    0.00 :   420b40: ldur    w9, [x29, #-8]
+    0.00 :   420b44: ldr     w8, [x8, x23, lsl #2]
+    0.00 :   420b48: cmp     w8, w9
+    0.00 :   420b4c: b.ne    420d0c <<graph::index::falkordb::vector::VectorIndex>::search_into+0xdc4>  // b.any
+    0.00 :   420b50: ldr     w8, [sp, #436]
+    0.00 :   420b54: tbz     w8, #0, 420ae0 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xb98>
+    0.00 :   420b58: ldr     x1, [x26, #40]
+    0.00 :   420b5c: cmp     x1, x23
+    0.00 :   420b60: b.ls    4216d8 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1790>  // b.plast
+    0.00 :   420b64: ldr     x8, [x26, #32]
+    0.00 :   420b68: ldr     w9, [sp, #404]
+    0.00 :   420b6c: ldrb    w8, [x8, x23]
+    0.00 :   420b70: cmp     w8, w9, uxtb
+    0.00 :   420b74: b.cs    420ae0 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xb98>  // b.hs, b.nlast
+    0.00 :   420b78: ldr     x8, [sp, #512]
+    0.00 :   420b7c: ldr     x20, [sp, #520]
+    0.00 :   420b80: lsr     w25, w23, #16
+    0.00 :   420b84: str     x24, [sp, #416]
+    0.00 :   420b88: ldr     x9, [x8, #128]
+    0.00 :   420b8c: ldr     x8, [x9, #32]
+    0.00 :   420b90: cbz     x8, 420bf0 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xca8>
+    0.00 :   420b94: ldr     x0, [x9, #24]
+    0.00 :   420b98: cmp     x8, #0x1
+    0.00 :   420b9c: b.eq    420bd8 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xc90>  // b.none
+    0.00 :   420ba0: mov     x9, xzr
+    0.00 :   420ba4: b       420bb4 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xc6c>
+    0.00 :   420ba8: sub     x8, x8, x10
+    0.00 :   420bac: cmp     x8, #0x1
+    0.00 :   420bb0: b.ls    420bd4 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xc8c>  // b.plast
+    0.00 :   420bb4: lsr     x10, x8, #1
+    0.00 :   420bb8: add     x11, x10, x9
+    0.00 :   420bbc: madd    x12, x11, x19, x0
+    0.00 :   420bc0: ldrh    w12, [x12, #32]
+    0.00 :   420bc4: cmp     w12, w25
+    0.00 :   420bc8: b.hi    420ba8 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xc60>  // b.pmore
+    0.00 :   420bcc: mov     x9, x11
+    0.00 :   420bd0: b       420ba8 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xc60>
+    0.00 :   420bd4: madd    x0, x9, x19, x0
+    0.00 :   420bd8: ldrh    w8, [x0, #32]
+    0.00 :   420bdc: cmp     w8, w25
+    0.00 :   420be0: b.ne    420bf0 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xca8>  // b.any
+    0.00 :   420be4: mov     w1, w23
+    0.00 :   420be8: bl      2463368 <<roaring::bitmap::container::Container>::contains>
+    0.00 :   420bec: tbnz    w0, #0, 420cf0 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xda8>
+    0.00 :   420bf0: ldr     x8, [x20, #8]
+    0.00 :   420bf4: ldr     x26, [sp, #440]
+    0.00 :   420bf8: ldr     x21, [sp, #456]
+    0.00 :   420bfc: ldr     x24, [sp, #416]
+    0.00 :   420c00: cbz     x8, 420ae0 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xb98>
+    0.00 :   420c04: ldr     x27, [x20]
+    0.00 :   420c08: ldr     x26, [sp, #504]
+    0.00 :   420c0c: lsr     x20, x23, #11
+    0.00 :   420c10: ubfx    x21, x23, #5, #6
+    0.00 :   420c14: add     x24, x27, x8, lsl #3
+    0.00 :   420c18: mov     w8, #0x1                        // #1
+    0.00 :   420c1c: mov     x28, x27
+    0.00 :   420c20: lsl     w8, w8, w23
+    0.00 :   420c24: str     w8, [sp, #408]
+    0.00 :   420c28: b       420c38 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xcf0>
+    0.00 :   420c2c: cmp     x28, x24
+    0.00 :   420c30: mov     x27, x28
+    0.00 :   420c34: b.eq    420ad4 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xb8c>  // b.none
+    0.00 :   420c38: ldr     x8, [x28], #8
+    0.00 :   420c3c: add     x9, x26, #0x1
+    0.00 :   420c40: str     x9, [sp, #504]
+    0.00 :   420c44: ldr     x10, [x8, #128]
+    0.00 :   420c48: ldr     x9, [x10, #32]
+    0.00 :   420c4c: cbz     x9, 420cb0 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xd68>
+    0.00 :   420c50: ldr     x0, [x10, #24]
+    0.00 :   420c54: cmp     x9, #0x1
+    0.00 :   420c58: b.eq    420c94 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xd4c>  // b.none
+    0.00 :   420c5c: mov     x10, xzr
+    0.00 :   420c60: b       420c70 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xd28>
+    0.00 :   420c64: sub     x9, x9, x11
+    0.00 :   420c68: cmp     x9, #0x1
+    0.00 :   420c6c: b.ls    420c90 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xd48>  // b.plast
+    0.00 :   420c70: lsr     x11, x9, #1
+    0.00 :   420c74: add     x12, x11, x10
+    0.00 :   420c78: madd    x13, x12, x19, x0
+    0.00 :   420c7c: ldrh    w13, [x13, #32]
+    0.00 :   420c80: cmp     w13, w25
+    0.00 :   420c84: b.hi    420c64 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xd1c>  // b.pmore
+    0.00 :   420c88: mov     x10, x12
+    0.00 :   420c8c: b       420c64 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xd1c>
+    0.00 :   420c90: madd    x0, x10, x19, x0
+    0.00 :   420c94: ldrh    w9, [x0, #32]
+    0.00 :   420c98: cmp     w9, w25
+    0.00 :   420c9c: b.ne    420cb0 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xd68>  // b.any
+    0.00 :   420ca0: mov     w1, w23
+    0.00 :   420ca4: bl      2463368 <<roaring::bitmap::container::Container>::contains>
+    0.00 :   420ca8: tbnz    w0, #0, 420cf0 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xda8>
+    0.00 :   420cac: ldr     x8, [x27]
+    0.00 :   420cb0: ldr     x8, [x8, #64]
+    0.00 :   420cb4: add     x26, x26, #0x2
+    0.00 :   420cb8: str     x26, [sp, #504]
+    0.00 :   420cbc: ldr     x9, [x8, #32]
+    0.00 :   420cc0: cmp     x20, x9
+    0.00 :   420cc4: b.cs    420c2c <<graph::index::falkordb::vector::VectorIndex>::search_into+0xce4>  // b.hs, b.nlast
+    0.00 :   420cc8: ldr     x8, [x8, #24]
+    0.00 :   420ccc: ldr     x8, [x8, x20, lsl #3]
+    0.00 :   420cd0: cbz     x8, 420c2c <<graph::index::falkordb::vector::VectorIndex>::search_into+0xce4>
+    0.00 :   420cd4: add     x8, x8, x21, lsl #3
+    0.00 :   420cd8: ldr     x8, [x8, #16]
+    0.00 :   420cdc: cbz     x8, 420c2c <<graph::index::falkordb::vector::VectorIndex>::search_into+0xce4>
+    0.00 :   420ce0: ldr     w8, [x8, #40]
+    0.00 :   420ce4: ldr     w9, [sp, #408]
+    0.00 :   420ce8: tst     w8, w9
+    0.00 :   420cec: b.eq    420c2c <<graph::index::falkordb::vector::VectorIndex>::search_into+0xce4>  // b.none
+    0.00 :   420cf0: ldr     x8, [sp, #296]
+    0.00 :   420cf4: add     x8, x8, #0x1
+    0.00 :   420cf8: str     x8, [sp, #296]
+    0.00 :   420cfc: ldr     w8, [sp, #404]
+    0.00 :   420d00: tst     w8, #0xff
+    0.00 :   420d04: b.eq    420d1c <<graph::index::falkordb::vector::VectorIndex>::search_into+0xdd4>  // b.none
+    0.00 :   420d08: b       420eac <<graph::index::falkordb::vector::VectorIndex>::search_into+0xf64>
+    0.00 :   420d0c: str     x24, [sp, #416]
+    0.00 :   420d10: ldr     w8, [sp, #404]
+    0.00 :   420d14: tst     w8, #0xff
+    0.00 :   420d18: b.ne    420eac <<graph::index::falkordb::vector::VectorIndex>::search_into+0xf64>  // b.any
+    0.00 :   420d1c: ldr     x8, [sp, #512]
+    0.00 :   420d20: ldr     x20, [sp, #520]
+    0.00 :   420d24: lsr     w25, w23, #16
+    0.00 :   420d28: ldr     x26, [sp, #440]
+    0.00 :   420d2c: ldr     x21, [sp, #456]
+    0.00 :   420d30: ldr     x24, [sp, #416]
+    0.00 :   420d34: ldr     x9, [x8, #128]
+    0.00 :   420d38: ldr     x8, [x9, #32]
+    0.00 :   420d3c: cbz     x8, 420da4 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xe5c>
+    0.00 :   420d40: ldr     x0, [x9, #24]
+    0.00 :   420d44: cmp     x8, #0x1
+    0.00 :   420d48: b.eq    420d84 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xe3c>  // b.none
+    0.00 :   420d4c: mov     x9, xzr
+    0.00 :   420d50: b       420d60 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xe18>
+    0.00 :   420d54: sub     x8, x8, x10
+    0.00 :   420d58: cmp     x8, #0x1
+    0.00 :   420d5c: b.ls    420d80 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xe38>  // b.plast
+    0.00 :   420d60: lsr     x10, x8, #1
+    0.00 :   420d64: add     x11, x10, x9
+    0.00 :   420d68: madd    x12, x11, x19, x0
+    0.00 :   420d6c: ldrh    w12, [x12, #32]
+    0.00 :   420d70: cmp     w12, w25
+    0.00 :   420d74: b.hi    420d54 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xe0c>  // b.pmore
+    0.00 :   420d78: mov     x9, x11
+    0.00 :   420d7c: b       420d54 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xe0c>
+    0.00 :   420d80: madd    x0, x9, x19, x0
+    0.00 :   420d84: ldrh    w8, [x0, #32]
+    0.00 :   420d88: cmp     w8, w25
+    0.00 :   420d8c: b.ne    420da4 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xe5c>  // b.any
+    0.00 :   420d90: mov     w1, w23
+    0.00 :   420d94: bl      2463368 <<roaring::bitmap::container::Container>::contains>
+    0.00 :   420d98: cbz     w0, 420da4 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xe5c>
+    0.00 :   420d9c: str     x21, [sp, #456]
+    0.00 :   420da0: b       420ae0 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xb98>
+    0.00 :   420da4: ldr     x8, [x20, #8]
+    0.00 :   420da8: cbz     x8, 420eac <<graph::index::falkordb::vector::VectorIndex>::search_into+0xf64>
+    0.00 :   420dac: ldr     x28, [x20]
+    0.00 :   420db0: ldr     x24, [sp, #504]
+    0.00 :   420db4: lsr     x20, x23, #11
+    0.00 :   420db8: ubfx    x21, x23, #5, #6
+    0.00 :   420dbc: add     x26, x28, x8, lsl #3
+    0.00 :   420dc0: mov     w8, #0x1                        // #1
+    0.00 :   420dc4: mov     x27, x28
+    0.00 :   420dc8: lsl     w8, w8, w23
+    0.00 :   420dcc: str     w8, [sp, #408]
+    0.00 :   420dd0: b       420de0 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xe98>
+    0.00 :   420dd4: cmp     x27, x26
+    0.00 :   420dd8: mov     x28, x27
+    0.00 :   420ddc: b.eq    420eac <<graph::index::falkordb::vector::VectorIndex>::search_into+0xf64>  // b.none
+    0.00 :   420de0: ldr     x8, [x27], #8
+    0.00 :   420de4: add     x9, x24, #0x1
+    0.00 :   420de8: str     x9, [sp, #504]
+    0.00 :   420dec: ldr     x10, [x8, #128]
+    0.00 :   420df0: ldr     x9, [x10, #32]
+    0.00 :   420df4: cbz     x9, 420e58 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xf10>
+    0.00 :   420df8: ldr     x0, [x10, #24]
+    0.00 :   420dfc: cmp     x9, #0x1
+    0.00 :   420e00: b.eq    420e3c <<graph::index::falkordb::vector::VectorIndex>::search_into+0xef4>  // b.none
+    0.00 :   420e04: mov     x10, xzr
+    0.00 :   420e08: b       420e18 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xed0>
+    0.00 :   420e0c: sub     x9, x9, x11
+    0.00 :   420e10: cmp     x9, #0x1
+    0.00 :   420e14: b.ls    420e38 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xef0>  // b.plast
+    0.00 :   420e18: lsr     x11, x9, #1
+    0.00 :   420e1c: add     x12, x11, x10
+    0.00 :   420e20: madd    x13, x12, x19, x0
+    0.00 :   420e24: ldrh    w13, [x13, #32]
+    0.00 :   420e28: cmp     w13, w25
+    0.00 :   420e2c: b.hi    420e0c <<graph::index::falkordb::vector::VectorIndex>::search_into+0xec4>  // b.pmore
+    0.00 :   420e30: mov     x10, x12
+    0.00 :   420e34: b       420e0c <<graph::index::falkordb::vector::VectorIndex>::search_into+0xec4>
+    0.00 :   420e38: madd    x0, x10, x19, x0
+    0.00 :   420e3c: ldrh    w9, [x0, #32]
+    0.00 :   420e40: cmp     w9, w25
+    0.00 :   420e44: b.ne    420e58 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xf10>  // b.any
+    0.00 :   420e48: mov     w1, w23
+    0.00 :   420e4c: bl      2463368 <<roaring::bitmap::container::Container>::contains>
+    0.00 :   420e50: tbnz    w0, #0, 420e98 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xf50>
+    0.00 :   420e54: ldr     x8, [x28]
+    0.00 :   420e58: ldr     x8, [x8, #64]
+    0.00 :   420e5c: add     x24, x24, #0x2
+    0.00 :   420e60: str     x24, [sp, #504]
+    0.00 :   420e64: ldr     x9, [x8, #32]
+    0.00 :   420e68: cmp     x20, x9
+    0.00 :   420e6c: b.cs    420dd4 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xe8c>  // b.hs, b.nlast
+    0.00 :   420e70: ldr     x8, [x8, #24]
+    0.00 :   420e74: ldr     x8, [x8, x20, lsl #3]
+    0.00 :   420e78: cbz     x8, 420dd4 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xe8c>
+    0.00 :   420e7c: add     x8, x8, x21, lsl #3
+    0.00 :   420e80: ldr     x8, [x8, #16]
+    0.00 :   420e84: cbz     x8, 420dd4 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xe8c>
+    0.00 :   420e88: ldr     w8, [x8, #40]
+    0.00 :   420e8c: ldr     w9, [sp, #408]
+    0.00 :   420e90: tst     w8, w9
+    0.00 :   420e94: b.eq    420dd4 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xe8c>  // b.none
+    0.00 :   420e98: ldr     x21, [sp, #456]
+    0.00 :   420e9c: ldr     x26, [sp, #440]
+    0.00 :   420ea0: ldr     x24, [sp, #416]
+    0.00 :   420ea4: str     x21, [sp, #456]
+    0.00 :   420ea8: b       420ae0 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xb98>
+    0.00 :   420eac: ldr     x26, [sp, #440]
+    0.00 :   420eb0: ldr     x1, [x26, #16]
+    0.00 :   420eb4: cmp     x1, x23
+    0.00 :   420eb8: b.ls    421740 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x17f8>  // b.plast
+    0.00 :   420ebc: ldr     x8, [x26, #8]
+    0.00 :   420ec0: ldur    w9, [x29, #-8]
+    0.00 :   420ec4: str     w9, [x8, x23, lsl #2]
+    0.00 :   420ec8: ldr     x1, [x26, #40]
+    0.00 :   420ecc: cmp     x1, x23
+    0.00 :   420ed0: b.ls    421750 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1808>  // b.plast
+    0.00 :   420ed4: ldr     x8, [sp, #480]
+    0.00 :   420ed8: ldr     x10, [sp, #384]
+    0.00 :   420edc: ldr     x9, [x26, #32]
+    0.00 :   420ee0: ldr     x24, [sp, #416]
+    0.00 :   420ee4: cmp     x10, x8
+    0.00 :   420ee8: ldr     w8, [sp, #404]
+    0.00 :   420eec: strb    w8, [x9, x23]
+    0.00 :   420ef0: b.ne    420efc <<graph::index::falkordb::vector::VectorIndex>::search_into+0xfb4>  // b.any
+    0.00 :   420ef4: add     x0, sp, #0x1e0
+    0.00 :   420ef8: bl      1f2c74 <<alloc::raw_vec::RawVec<(f32, u32)>>::grow_one>
+    0.00 :   420efc: ldr     x8, [sp, #488]
+    0.00 :   420f00: ldr     x9, [sp, #384]
+    0.00 :   420f04: add     x8, x8, x9, lsl #3
+    0.00 :   420f08: add     x21, x9, #0x1
+    0.00 :   420f0c: ldr     w9, [sp, #404]
+    0.00 :   420f10: str     x21, [sp, #496]
+    0.00 :   420f14: str     w23, [x8]
+    0.00 :   420f18: strb    w9, [x8, #4]
+    0.00 :   420f1c: str     x21, [sp, #384]
+    0.00 :   420f20: str     x21, [sp, #456]
+    0.00 :   420f24: b       420ae0 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xb98>
+    0.02 :   420f28: ldr     x15, [sp, #272]
+    0.06 :   420f2c: ldr     w8, [sp, #208]
+    0.06 :   420f30: tbz     w8, #0, 42024c <<graph::index::falkordb::vector::VectorIndex>::search_into+0x304>
+    0.02 :   420f34: movi    v0.2d, #0x0
+    0.00 :   420f38: ldr     x8, [sp, #240]
+    0.00 :   420f3c: str     q0, [sp, #1056]
+    0.00 :   420f40: str     q0, [sp, #1040]
+    0.00 :   420f44: stp     q0, q0, [sp, #560]
+    0.00 :   420f48: stp     q0, q0, [sp, #592]
+    0.00 :   420f4c: stp     q0, q0, [sp, #624]
+    0.00 :   420f50: stp     q0, q0, [sp, #656]
+    0.00 :   420f54: stp     q0, q0, [sp, #688]
+    0.02 :   420f58: stp     q0, q0, [sp, #720]
+    0.00 :   420f5c: stp     q0, q0, [sp, #752]
+    0.04 :   420f60: stp     q0, q0, [sp, #784]
+    0.02 :   420f64: stp     q0, q0, [sp, #816]
+    0.09 :   420f68: stp     q0, q0, [sp, #848]
+    0.00 :   420f6c: stp     q0, q0, [sp, #880]
+    0.04 :   420f70: stp     q0, q0, [sp, #912]
+    0.02 :   420f74: stp     q0, q0, [sp, #944]
+    0.00 :   420f78: stp     q0, q0, [sp, #976]
+    0.13 :   420f7c: stp     q0, q0, [sp, #1008]
+    0.02 :   420f80: cbnz    x8, 420fe8 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x10a0>
+    0.00 :   420f84: cmp     x22, #0x21
+    0.00 :   420f88: b.cc    421054 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x110c>  // b.lo, b.ul, b.last
+    0.00 :   420f8c: b       421628 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x16e0>
+    0.00 :   420f90: mov     x22, xzr
+    0.00 :   420f94: tbz     w18, #0, 420254 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x30c>
+    0.00 :   420f98: ldr     x15, [sp, #272]
+    0.00 :   420f9c: ldr     x8, [sp, #240]
+    0.00 :   420fa0: str     q0, [sp, #1056]
+    0.00 :   420fa4: str     q0, [sp, #1040]
+    0.00 :   420fa8: stp     q0, q0, [sp, #560]
+    0.00 :   420fac: stp     q0, q0, [sp, #592]
+    0.00 :   420fb0: stp     q0, q0, [sp, #624]
+    0.00 :   420fb4: stp     q0, q0, [sp, #656]
+    0.00 :   420fb8: stp     q0, q0, [sp, #688]
+    0.00 :   420fbc: stp     q0, q0, [sp, #720]
+    0.00 :   420fc0: stp     q0, q0, [sp, #752]
+    0.00 :   420fc4: stp     q0, q0, [sp, #784]
+    0.00 :   420fc8: stp     q0, q0, [sp, #816]
+    0.00 :   420fcc: stp     q0, q0, [sp, #848]
+    0.00 :   420fd0: stp     q0, q0, [sp, #880]
+    0.00 :   420fd4: stp     q0, q0, [sp, #912]
+    0.00 :   420fd8: stp     q0, q0, [sp, #944]
+    0.00 :   420fdc: stp     q0, q0, [sp, #976]
+    0.00 :   420fe0: stp     q0, q0, [sp, #1008]
+    0.00 :   420fe4: cbz     x8, 421234 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x12ec>
+    0.00 :   420fe8: ldp     x11, x10, [x26, #8]
+    0.00 :   420fec: lsl     x9, x8, #2
+    0.00 :   420ff0: ldur    w12, [x29, #-8]
+    0.00 :   420ff4: mov     x8, xzr
+    0.00 :   420ff8: b       421008 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x10c0>
+    0.02 :   420ffc: subs    x9, x9, #0x4
+    0.45 :   421000: add     x15, x15, #0x4
+    0.09 :   421004: b.eq    421038 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x10f0>  // b.none
+    0.34 :   421008: cmp     x8, #0x40
+    0.19 :   42100c: b.cs    420ffc <<graph::index::falkordb::vector::VectorIndex>::search_into+0x10b4>  // b.hs, b.nlast
+    0.15 :   421010: ldr     w13, [x15]
+    0.39 :   421014: cmp     x10, x13
+    0.00 :   421018: b.ls    420ffc <<graph::index::falkordb::vector::VectorIndex>::search_into+0x10b4>  // b.plast
+    0.21 :   42101c: ldr     w14, [x11, x13, lsl #2]
+   13.90 :   421020: cmp     w14, w12
+    0.00 :   421024: b.eq    420ffc <<graph::index::falkordb::vector::VectorIndex>::search_into+0x10b4>  // b.none
+    0.54 :   421028: add     x14, sp, #0x230
+    0.37 :   42102c: str     x13, [x14, x8, lsl #3]
+    0.34 :   421030: add     x8, x8, #0x1
+    0.06 :   421034: b       420ffc <<graph::index::falkordb::vector::VectorIndex>::search_into+0x10b4>
+    0.02 :   421038: cmp     x22, #0x21
+    0.00 :   42103c: b.cs    421620 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x16d8>  // b.hs, b.nlast
+    0.06 :   421040: cmp     x8, #0x40
+    0.00 :   421044: b.hi    421608 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x16c0>  // b.pmore
+    0.02 :   421048: ldr     x9, [sp, #168]
+    0.00 :   42104c: add     x9, x8, x9
+    0.00 :   421050: str     x9, [sp, #168]
+    0.00 :   421054: ldp     x0, x10, [sp, #320]
+    0.00 :   421058: add     x9, sp, #0x228
+    0.00 :   42105c: str     x9, [sp, #56]
+    0.00 :   421060: add     x9, sp, #0x210
+    0.00 :   421064: ldr     w1, [sp, #316]
+    0.00 :   421068: str     x8, [sp, #16]
+    0.00 :   42106c: add     x8, sp, #0x230
+    0.00 :   421070: add     x5, sp, #0x680
+    0.00 :   421074: stp     x9, x10, [sp, #40]
+    0.00 :   421078: ldp     x4, x9, [sp, #352]
+    0.00 :   42107c: ldp     x2, x3, [sp, #336]
+    0.00 :   421080: add     x7, sp, #0x700
+    0.00 :   421084: stp     x22, x8, [sp]
+    0.02 :   421088: ldr     w8, [sp, #228]
+    0.00 :   42108c: mov     x6, x22
+    0.00 :   421090: str     x9, [sp, #32]
+    0.00 :   421094: strb    w8, [sp, #24]
+    0.00 :   421098: bl      41f184 <<graph::index::falkordb::vector::VectorIndex>::score_batch>
+    0.00 :   42109c: b       420298 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x350>
+    0.00 :   4210a0: mov     w9, #0x1                        // #1
+    0.02 :   4210a4: ldur    w23, [x8, #-4]
+    0.04 :   4210a8: strb    w9, [x8]
+    0.00 :   4210ac: ldr     x9, [sp, #160]
+    0.00 :   4210b0: cbz     x9, 4210ec <<graph::index::falkordb::vector::VectorIndex>::search_into+0x11a4>
+    0.00 :   4210b4: ldr     x20, [x9, #16]
+    0.00 :   4210b8: ldr     x9, [x9]
+    0.00 :   4210bc: ldur    s8, [x8, #-8]
+    0.00 :   4210c0: cmp     x20, x9
+    0.00 :   4210c4: b.ne    4210d0 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1188>  // b.any
+    0.00 :   4210c8: ldr     x0, [sp, #160]
+    0.00 :   4210cc: bl      1f2c74 <<alloc::raw_vec::RawVec<(f32, u32)>>::grow_one>
+    0.00 :   4210d0: ldr     x10, [sp, #160]
+    0.00 :   4210d4: add     x9, x20, #0x1
+    0.00 :   4210d8: ldr     x8, [x10, #8]
+    0.00 :   4210dc: str     x9, [x10, #16]
+    0.00 :   4210e0: add     x8, x8, x20, lsl #3
+    0.00 :   4210e4: str     s8, [x8]
+    0.00 :   4210e8: str     w23, [x8, #4]
+    0.02 :   4210ec: ldr     x10, [sp, #216]
+    0.00 :   4210f0: lsr     x8, x23, #11
+    0.00 :   4210f4: ldr     x9, [x10, #32]
+    0.09 :   4210f8: cmp     x8, x9
+    0.00 :   4210fc: b.cs    421198 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1250>  // b.hs, b.nlast
+    0.04 :   421100: ldr     x10, [x10, #24]
+    0.00 :   421104: ldr     x8, [x10, x8, lsl #3]
+    0.64 :   421108: cbz     x8, 421198 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1250>
+    0.06 :   42110c: ubfx    x10, x23, #5, #6
+    0.00 :   421110: add     x8, x8, x10, lsl #3
+    0.00 :   421114: ldr     x8, [x8, #16]
+    1.72 :   421118: cbz     x8, 421198 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1250>
+    0.02 :   42111c: ldr     w10, [x8, #40]
+    2.06 :   421120: lsr     w11, w10, w23
+    0.00 :   421124: tbz     w11, #0, 421198 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1250>
+    0.02 :   421128: and     w11, w23, #0x1f
+    0.00 :   42112c: mov     w12, #0xffffffff                // #-1
+    0.00 :   421130: ldr     x2, [x8, #32]
+    0.00 :   421134: lsl     w11, w12, w11
+    0.00 :   421138: bic     w10, w10, w11
+    0.00 :   42113c: ldr     x11, [sp, #96]
+    0.00 :   421140: fmov    s0, w10
+    0.00 :   421144: cnt     v0.8b, v0.8b
+    0.00 :   421148: addv    b0, v0.8b
+    0.00 :   42114c: fmov    w10, s0
+    0.00 :   421150: mul     x0, x11, x10
+    0.00 :   421154: add     x10, x11, x0
+    0.00 :   421158: cmp     x10, x0
+    0.00 :   42115c: ccmp    x10, x2, #0x2, cs       // cs = hs, nlast
+    0.00 :   421160: b.hi    4216e8 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x17a0>  // b.pmore
+    0.17 :   421164: ldr     x8, [x8, #24]
+    0.02 :   421168: add     x10, x8, x0, lsl #2
+    0.00 :   42116c: mov     x8, xzr
+    0.00 :   421170: cbz     x11, 42119c <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1254>
+    0.00 :   421174: ldr     x11, [sp, #80]
+    0.22 :   421178: ldr     w12, [x10, x8, lsl #2]
+    4.25 :   42117c: cmn     w12, #0x1
+    0.00 :   421180: b.eq    42119c <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1254>  // b.none
+    0.54 :   421184: subs    x11, x11, #0x4
+    0.00 :   421188: add     x8, x8, #0x1
+    0.02 :   42118c: b.ne    421178 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1230>  // b.any
+    0.00 :   421190: ldr     x8, [sp, #96]
+    0.00 :   421194: b       42119c <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1254>
+    0.00 :   421198: mov     x10, xzr
+    0.00 :   42119c: ldr     w11, [sp, #228]
+    0.19 :   4211a0: cmp     x10, #0x0
+    0.00 :   4211a4: mov     w12, #0x4                       // #4
+    0.00 :   4211a8: csel    x8, xzr, x8, eq // eq = none
+    0.00 :   4211ac: csel    x16, x12, x10, eq       // eq = none
+    0.00 :   4211b0: and     w11, w11, #0xff
+    0.00 :   4211b4: cbz     w11, 42122c <<graph::index::falkordb::vector::VectorIndex>::search_into+0x12e4>
+    0.00 :   4211b8: cmn     w23, #0x1
+    0.00 :   4211bc: b.eq    42122c <<graph::index::falkordb::vector::VectorIndex>::search_into+0x12e4>  // b.none
+    0.00 :   4211c0: ldr     x11, [sp, #288]
+    0.02 :   4211c4: ldr     x10, [sp, #120]
+    0.00 :   4211c8: cmp     w11, w23
+    0.00 :   4211cc: cinc    x10, x10, eq    // eq = none
+    0.00 :   4211d0: cmn     w11, #0x1
+    0.00 :   4211d4: ldr     x11, [sp, #112]
+    0.02 :   4211d8: str     x10, [sp, #120]
+    0.00 :   4211dc: ldr     x10, [sp, #304]
+    0.02 :   4211e0: cinc    x11, x11, ne    // ne = any
+    0.00 :   4211e4: add     x10, x10, #0x1
+    0.00 :   4211e8: str     x11, [sp, #112]
+    0.00 :   4211ec: cmp     x10, x22
+    0.00 :   4211f0: ldr     x10, [sp, #128]
+    0.02 :   4211f4: add     x10, x10, #0x1
+    0.00 :   4211f8: str     x10, [sp, #128]
+    0.00 :   4211fc: b.cs    42121c <<graph::index::falkordb::vector::VectorIndex>::search_into+0x12d4>  // b.hs, b.nlast
+    0.04 :   421200: ldrb    w10, [x25]
+    0.02 :   421204: tbz     w10, #0, 42123c <<graph::index::falkordb::vector::VectorIndex>::search_into+0x12f4>
+    0.00 :   421208: cmp     x24, x22
+    0.06 :   42120c: add     x24, x24, #0x1
+    0.00 :   421210: add     x25, x25, #0xc
+    0.00 :   421214: add     x21, x21, #0xc
+    0.00 :   421218: b.cc    421200 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x12b8>  // b.lo, b.ul, b.last
+    0.00 :   42121c: mov     w9, #0xffffffff                 // #-1
+    0.02 :   421220: mov     w18, #0x1                       // #1
+    0.00 :   421224: str     x9, [sp, #288]
+    0.02 :   421228: b       420410 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x4c8>
+    0.00 :   42122c: ldr     w18, [sp, #188]
+    0.00 :   421230: b       420410 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x4c8>
+    0.00 :   421234: mov     x8, x22
+    0.00 :   421238: b       421054 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x110c>
+    0.00 :   42123c: ldur    w10, [x25, #-4]
+    0.07 :   421240: cmp     x24, x22
+    0.00 :   421244: str     x10, [sp, #288]
+    0.00 :   421248: b.cs    4212f8 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x13b0>  // b.hs, b.nlast
+    0.00 :   42124c: ldrb    w10, [x21]
+    0.02 :   421250: cbz     w10, 421268 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1320>
+    0.00 :   421254: add     x24, x24, #0x1
+    0.02 :   421258: add     x21, x21, #0xc
+    0.00 :   42125c: cmp     x24, x22
+    0.00 :   421260: b.cc    42124c <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1304>  // b.lo, b.ul, b.last
+    0.00 :   421264: b       4212f8 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x13b0>
+    0.07 :   421268: ldur    w11, [x21, #-4]
+    0.02 :   42126c: lsr     x10, x11, #11
+    0.00 :   421270: cmp     x10, x9
+    0.00 :   421274: b.cs    4212f8 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x13b0>  // b.hs, b.nlast
+    0.00 :   421278: ldr     x12, [sp, #216]
+    0.00 :   42127c: ldr     x12, [x12, #24]
+    0.00 :   421280: ldr     x10, [x12, x10, lsl #3]
+    0.37 :   421284: cbz     x10, 4212f8 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x13b0>
+    0.00 :   421288: ubfx    x12, x11, #5, #6
+    0.00 :   42128c: add     x10, x10, x12, lsl #3
+    0.00 :   421290: ldr     x10, [x10, #16]
+    2.04 :   421294: cbz     x10, 4212f8 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x13b0>
+    0.00 :   421298: ldr     w12, [x10, #40]
+    2.69 :   42129c: lsr     w13, w12, w11
+    0.00 :   4212a0: tbz     w13, #0, 4212f8 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x13b0>
+    0.02 :   4212a4: ldr     x13, [sp, #72]
+    0.00 :   4212a8: cbz     x13, 4212f8 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x13b0>
+    0.00 :   4212ac: and     w9, w11, #0x1f
+    0.00 :   4212b0: mov     w11, #0xffffffff                // #-1
+    0.00 :   4212b4: ldr     x10, [x10, #24]
+    0.11 :   4212b8: lsl     w9, w11, w9
+    0.00 :   4212bc: ldr     x11, [sp, #96]
+    0.00 :   4212c0: bic     w9, w12, w9
+    0.02 :   4212c4: fmov    s0, w9
+    0.00 :   4212c8: cnt     v0.8b, v0.8b
+    0.00 :   4212cc: addv    b0, v0.8b
+    0.00 :   4212d0: fmov    w9, s0
+    0.00 :   4212d4: mul     x9, x11, x9
+    0.00 :   4212d8: add     x9, x10, x9, lsl #2
+    0.00 :   4212dc: ldr     x10, [sp, #72]
+    0.00 :   4212e0: prfm    pldl1keep, [x9]
+    3.61 :   4212e4: subs    x10, x10, #0x1
+    0.00 :   4212e8: add     x9, x9, #0x40
+    0.00 :   4212ec: b.ne    4212e0 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1398>  // b.any
+    0.00 :   4212f0: ldr     x9, [sp, #216]
+    0.00 :   4212f4: ldr     x9, [x9, #32]
+    0.00 :   4212f8: ldr     x10, [sp, #288]
+    0.02 :   4212fc: lsr     x10, x10, #11
+    0.00 :   421300: cmp     x10, x9
+    0.00 :   421304: b.cs    4213a8 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1460>  // b.hs, b.nlast
+    0.00 :   421308: ldr     x9, [sp, #216]
+    0.00 :   42130c: ldr     x9, [x9, #24]
+    0.00 :   421310: ldr     x9, [x9, x10, lsl #3]
+    0.02 :   421314: cbz     x9, 4213a8 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1460>
+    0.00 :   421318: ldr     x12, [sp, #288]
+    0.00 :   42131c: ubfx    x10, x12, #5, #6
+    0.00 :   421320: add     x9, x9, x10, lsl #3
+    0.02 :   421324: ldr     x9, [x9, #16]
+    0.13 :   421328: cbz     x9, 4213a8 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1460>
+    0.00 :   42132c: ldr     w10, [x9, #40]
+    0.47 :   421330: lsr     w11, w10, w12
+    0.00 :   421334: tbz     w11, #0, 4213a8 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1460>
+    0.00 :   421338: and     w11, w12, #0x1f
+    0.00 :   42133c: mov     w12, #0xffffffff                // #-1
+    0.00 :   421340: ldr     x2, [x9, #32]
+    0.00 :   421344: lsl     w11, w12, w11
+    0.00 :   421348: bic     w10, w10, w11
+    0.00 :   42134c: ldr     x11, [sp, #96]
+    0.00 :   421350: fmov    s0, w10
+    0.00 :   421354: cnt     v0.8b, v0.8b
+    0.00 :   421358: addv    b0, v0.8b
+    0.00 :   42135c: fmov    w10, s0
+    0.02 :   421360: mul     x0, x11, x10
+    0.00 :   421364: add     x22, x11, x0
+    0.00 :   421368: cmp     x22, x0
+    0.00 :   42136c: ccmp    x22, x2, #0x2, cs       // cs = hs, nlast
+    0.00 :   421370: b.hi    421664 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x171c>  // b.pmore
+    0.06 :   421374: ldr     x9, [x9, #24]
+    0.00 :   421378: add     x10, x9, x0, lsl #2
+    0.00 :   42137c: mov     x9, xzr
+    0.00 :   421380: cbz     x11, 4213ac <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1464>
+    0.00 :   421384: ldr     x11, [sp, #80]
+    0.13 :   421388: ldr     w12, [x10, x9, lsl #2]
+    2.24 :   42138c: cmn     w12, #0x1
+    0.06 :   421390: b.eq    4213ac <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1464>  // b.none
+    0.54 :   421394: subs    x11, x11, #0x4
+    0.02 :   421398: add     x9, x9, #0x1
+    0.00 :   42139c: b.ne    421388 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1440>  // b.any
+    0.00 :   4213a0: ldr     x9, [sp, #96]
+    0.00 :   4213a4: b       4213ac <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1464>
+    0.00 :   4213a8: mov     x10, xzr
+    0.02 :   4213ac: ldr     w11, [sp, #204]
+    0.17 :   4213b0: cmp     x10, #0x0
+    0.00 :   4213b4: mov     w12, #0x4                       // #4
+    0.00 :   4213b8: csel    x13, xzr, x9, eq        // eq = none
+    0.00 :   4213bc: csel    x10, x12, x10, eq       // eq = none
+    0.00 :   4213c0: and     w11, w11, #0xff
+    0.00 :   4213c4: str     x10, [sp, #272]
+    0.00 :   4213c8: cbz     w11, 421410 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x14c8>
+    0.00 :   4213cc: cbz     x13, 42141c <<graph::index::falkordb::vector::VectorIndex>::search_into+0x14d4>
+    0.00 :   4213d0: ldr     x10, [x26, #8]
+    0.02 :   4213d4: ldr     x11, [x26, #32]
+    0.00 :   4213d8: lsl     x12, x13, #2
+    0.00 :   4213dc: ldr     x17, [sp, #272]
+    0.00 :   4213e0: mov     x13, xzr
+    0.02 :   4213e4: ldr     w14, [x17, x13]
+    0.02 :   4213e8: add     x13, x13, #0x4
+    0.06 :   4213ec: mov     w18, #0x1                       // #1
+    0.06 :   4213f0: cmp     x12, x13
+    0.11 :   4213f4: add     x15, x10, x14, lsl #2
+    0.11 :   4213f8: prfm    pldl1keep, [x15]
+    2.49 :   4213fc: add     x14, x11, x14
+    0.07 :   421400: prfm    pldl1keep, [x14]
+    0.88 :   421404: b.ne    4213e4 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x149c>  // b.any
+    0.00 :   421408: str     x9, [sp, #240]
+    0.02 :   42140c: b       420428 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x4e0>
+    0.00 :   421410: str     x13, [sp, #240]
+    0.00 :   421414: mov     w18, #0x1                       // #1
+    0.00 :   421418: b       420460 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x518>
+    0.00 :   42141c: str     xzr, [sp, #240]
+    0.00 :   421420: mov     w18, #0x1                       // #1
+    0.00 :   421424: b       420428 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x4e0>
+    0.00 :   421428: mov     x22, xzr
+    0.00 :   42142c: ldr     w8, [sp, #228]
+    0.00 :   421430: tst     w8, #0xff
+    0.00 :   421434: b.eq    421488 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1540>  // b.none
+    0.00 :   421438: ldr     x0, [sp, #112]
+    0.00 :   42143c: cbz     x0, 42144c <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1504>
+    0.06 :   421440: adrp    x1, 2f3c000 <_GLOBAL_OFFSET_TABLE_+0x2870>
+    0.02 :   421444: ldr     x1, [x1, #1472]
+    0.17 :   421448: bl      f901b0 <__aarch64_ldadd8_relax>
+    0.00 :   42144c: adrp    x19, 2f3c000 <_GLOBAL_OFFSET_TABLE_+0x2870>
+    0.00 :   421450: ldr     x19, [x19, #1472]
+    0.00 :   421454: ldr     x0, [sp, #120]
+    0.00 :   421458: cbz     x0, 421464 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x151c>
+    0.00 :   42145c: add     x1, x19, #0x8
+    0.00 :   421460: bl      f901b0 <__aarch64_ldadd8_relax>
+    0.00 :   421464: ldr     x0, [sp, #168]
+    0.00 :   421468: cbz     x0, 421474 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x152c>
+    0.00 :   42146c: add     x1, x19, #0x10
+    0.00 :   421470: bl      f901b0 <__aarch64_ldadd8_relax>
+    0.00 :   421474: ldr     x8, [sp, #128]
+    0.00 :   421478: cbz     x8, 421488 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1540>
+    0.00 :   42147c: ldr     x0, [sp, #128]
+    0.00 :   421480: add     x1, x19, #0x18
+    0.00 :   421484: bl      f901b0 <__aarch64_ldadd8_relax>
+    0.00 :   421488: ldr     x8, [sp, #504]
+    0.00 :   42148c: ldr     x9, [x26, #56]
+    0.00 :   421490: ldr     x0, [sp, #296]
+    0.00 :   421494: add     x8, x9, x8
+    0.00 :   421498: str     x8, [x26, #56]
+    0.00 :   42149c: cbz     x0, 4214b0 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1568>
+    0.00 :   4214a0: adrp    x8, 2f3f000 <_GLOBAL_OFFSET_TABLE_+0x5870>
+    0.00 :   4214a4: ldr     x8, [x8, #1016]
+    0.00 :   4214a8: add     x1, x8, #0x150
+    0.00 :   4214ac: bl      f901b0 <__aarch64_ldadd8_relax>
+    0.00 :   4214b0: adrp    x0, 2f39000 <dup2@GLIBC_2.17>
+    0.00 :   4214b4: ldr     x1, [x0, #1808]
+    0.02 :   4214b8: add     x0, x0, #0x710
+    0.00 :   4214bc: blr     x1
+    0.00 :   4214c0: mrs     x8, tpidr_el0
+    0.00 :   4214c4: ldr     x11, [sp, #176]
+    0.00 :   4214c8: ldr     x10, [sp, #328]
+    0.00 :   4214cc: ldr     x9, [x8, x0]
+    0.00 :   4214d0: ldr     x10, [x10]
+    0.00 :   4214d4: add     x9, x9, x11
+    0.00 :   4214d8: str     x9, [x8, x0]
+    0.00 :   4214dc: ldr     x9, [sp, #144]
+    0.00 :   4214e0: sub     x9, x10, x9
+    0.00 :   4214e4: adrp    x0, 2f39000 <dup2@GLIBC_2.17>
+    0.00 :   4214e8: ldr     x1, [x0, #1376]
+    0.00 :   4214ec: add     x0, x0, #0x560
+    0.00 :   4214f0: blr     x1
+    0.00 :   4214f4: ldr     x10, [sp, #528]
+    0.00 :   4214f8: ldr     x11, [x8, x0]
+    0.00 :   4214fc: add     x10, x10, x10, lsl #1
+    0.00 :   421500: add     x9, x9, x11
+    0.00 :   421504: str     x9, [x8, x0]
+    0.00 :   421508: lsl     x19, x10, #2
+    0.00 :   42150c: cbz     x22, 421534 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x15ec>
+    0.00 :   421510: add     x8, x23, #0x4
+    0.00 :   421514: add     x9, x23, #0x4
+    0.00 :   421518: mov     x10, x22
+    0.00 :   42151c: ldur    s0, [x8, #-4]
+    0.00 :   421520: ldr     w11, [x8], #12
+    0.00 :   421524: subs    x10, x10, #0x1
+    0.00 :   421528: stur    s0, [x9, #-4]
+    0.00 :   42152c: str     w11, [x9], #8
+    0.00 :   421530: b.ne    42151c <<graph::index::falkordb::vector::VectorIndex>::search_into+0x15d4>  // b.any
+    0.00 :   421534: tbnz    w19, #2, 421554 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x160c>
+    0.00 :   421538: lsr     x9, x19, #3
+    0.00 :   42153c: ldr     x8, [sp, #480]
+    0.00 :   421540: ldr     x10, [sp, #136]
+    0.00 :   421544: stp     x9, x23, [x10]
+    0.00 :   421548: str     x22, [x10, #16]
+    0.00 :   42154c: cbnz    x8, 421590 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1648>
+    0.00 :   421550: b       4215a0 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1658>
+    0.00 :   421554: ands    x20, x19, #0xfffffffffffffff8
+    0.00 :   421558: b.eq    4215c4 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x167c>  // b.none
+    0.00 :   42155c: mov     x0, x23
+    0.00 :   421560: mov     x1, x19
+    0.00 :   421564: mov     w2, #0x4                        // #4
+    0.00 :   421568: mov     x3, x20
+    0.00 :   42156c: bl      238978 <__rustc::__rust_realloc>
+    0.00 :   421570: mov     x21, x0
+    0.00 :   421574: cbz     x0, 4216c8 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1780>
+    0.00 :   421578: lsr     x9, x19, #3
+    0.00 :   42157c: ldr     x8, [sp, #480]
+    0.00 :   421580: ldr     x10, [sp, #136]
+    0.00 :   421584: stp     x9, x21, [x10]
+    0.00 :   421588: str     x22, [x10, #16]
+    0.00 :   42158c: cbz     x8, 4215a0 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1658>
+    0.00 :   421590: ldr     x0, [sp, #488]
+    0.00 :   421594: lsl     x1, x8, #3
+    0.00 :   421598: mov     w2, #0x4                        // #4
+    0.00 :   42159c: bl      238914 <__rustc::__rust_dealloc>
+    0.00 :   4215a0: add     sp, sp, #0x810
+    0.00 :   4215a4: ldp     x20, x19, [sp, #96]
+    0.00 :   4215a8: ldp     x22, x21, [sp, #80]
+    0.00 :   4215ac: ldp     x24, x23, [sp, #64]
+    0.00 :   4215b0: ldp     x26, x25, [sp, #48]
+    0.00 :   4215b4: ldp     x28, x27, [sp, #32]
+    0.00 :   4215b8: ldp     x29, x30, [sp, #16]
+    0.00 :   4215bc: ldr     d8, [sp], #112
+    0.00 :   4215c0: ret
+    0.00 :   4215c4: mov     x0, x23
+    0.00 :   4215c8: mov     x1, x19
+    0.00 :   4215cc: mov     w2, #0x4                        // #4
+    0.00 :   4215d0: mov     w21, #0x4                       // #4
+    0.00 :   4215d4: bl      238914 <__rustc::__rust_dealloc>
+    0.00 :   4215d8: lsr     x9, x19, #3
+    0.00 :   4215dc: ldr     x8, [sp, #480]
+    0.00 :   4215e0: ldr     x10, [sp, #136]
+    0.00 :   4215e4: stp     x9, x21, [x10]
+    0.00 :   4215e8: str     x22, [x10, #16]
+    0.00 :   4215ec: cbnz    x8, 421590 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1648>
+    0.00 :   4215f0: b       4215a0 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1658>
+    0.00 :   4215f4: mov     x0, xzr
+    0.00 :   4215f8: mov     w2, #0x20                       // #32
+    0.00 :   4215fc: adrp    x3, 2de4000 <__do_global_dtors_aux_fini_array_entry+0x6d58>
+    0.00 :   421600: add     x3, x3, #0xb00
+    0.00 :   421604: b       421638 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x16f0>
+    0.00 :   421608: mov     x0, xzr
+    0.00 :   42160c: mov     x22, x8
+    0.00 :   421610: mov     w2, #0x40                       // #64
+    0.00 :   421614: adrp    x3, 2de4000 <__do_global_dtors_aux_fini_array_entry+0x6d58>
+    0.00 :   421618: add     x3, x3, #0xb18
+    0.00 :   42161c: b       421638 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x16f0>
+    0.00 :   421620: mov     x0, xzr
+    0.00 :   421624: b       42162c <<graph::index::falkordb::vector::VectorIndex>::search_into+0x16e4>
+    0.00 :   421628: mov     x0, x8
+    0.00 :   42162c: mov     w2, #0x20                       // #32
+    0.00 :   421630: adrp    x3, 2de4000 <__do_global_dtors_aux_fini_array_entry+0x6d58>
+    0.00 :   421634: add     x3, x3, #0xb30
+    0.00 :   421638: mov     x1, x22
+    0.00 :   42163c: bl      2006d8 <core::slice::index::slice_index_fail>
+    0.00 :   421640: b       421760 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1818>
+    0.00 :   421644: mov     x22, x10
+    0.00 :   421648: adrp    x3, 2de3000 <__do_global_dtors_aux_fini_array_entry+0x5d58>
+    0.00 :   42164c: add     x3, x3, #0xbc8
+    0.00 :   421650: b       421638 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x16f0>
+    0.00 :   421654: mov     x0, x23
+    0.00 :   421658: adrp    x2, 2de4000 <__do_global_dtors_aux_fini_array_entry+0x6d58>
+    0.00 :   42165c: add     x2, x2, #0xaa0
+    0.00 :   421660: b       42175c <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1814>
+    0.00 :   421664: adrp    x3, 2de3000 <__do_global_dtors_aux_fini_array_entry+0x5d58>
+    0.00 :   421668: add     x3, x3, #0xbc8
+    0.00 :   42166c: b       421638 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x16f0>
+    0.00 :   421670: mov     x0, x26
+    0.00 :   421674: mov     x1, x23
+    0.00 :   421678: mov     x2, x21
+    0.00 :   42167c: mov     w3, #0x4                        // #4
+    0.00 :   421680: mov     w4, #0x4                        // #4
+    0.00 :   421684: bl      1eacf8 <<alloc::raw_vec::RawVecInner<_>>::reserve::do_reserve_and_handle::<alloc::alloc::Global>>
+    0.00 :   421688: ldp     x24, x22, [x26, #8]
+    0.00 :   42168c: cmp     x21, #0x2
+    0.00 :   421690: add     x0, x24, x22, lsl #2
+    0.00 :   421694: b.cs    41ffe4 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x9c>  // b.hs, b.nlast
+    0.00 :   421698: b       420008 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xc0>
+    0.00 :   42169c: add     x0, x26, #0x18
+    0.00 :   4216a0: mov     x1, x21
+    0.00 :   4216a4: mov     x2, x23
+    0.00 :   4216a8: mov     w3, #0x1                        // #1
+    0.00 :   4216ac: mov     w4, #0x1                        // #1
+    0.00 :   4216b0: bl      1eacf8 <<alloc::raw_vec::RawVecInner<_>>::reserve::do_reserve_and_handle::<alloc::alloc::Global>>
+    0.00 :   4216b4: ldp     x20, x21, [x26, #32]
+    0.00 :   4216b8: cmp     x23, #0x2
+    0.00 :   4216bc: add     x8, x20, x21
+    0.00 :   4216c0: b.cs    420040 <<graph::index::falkordb::vector::VectorIndex>::search_into+0xf8>  // b.hs, b.nlast
+    0.00 :   4216c4: b       42005c <<graph::index::falkordb::vector::VectorIndex>::search_into+0x114>
+    0.00 :   4216c8: mov     w0, #0x4                        // #4
+    0.00 :   4216cc: mov     x1, x20
+    0.00 :   4216d0: bl      200254 <alloc::alloc::handle_alloc_error>
+    0.00 :   4216d4: b       421760 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1818>
+    0.00 :   4216d8: mov     x0, x23
+    0.00 :   4216dc: adrp    x2, 2de4000 <__do_global_dtors_aux_fini_array_entry+0x6d58>
+    0.00 :   4216e0: add     x2, x2, #0xab8
+    0.00 :   4216e4: b       42175c <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1814>
+    0.00 :   4216e8: adrp    x3, 2de3000 <__do_global_dtors_aux_fini_array_entry+0x5d58>
+    0.00 :   4216ec: add     x3, x3, #0xbc8
+    0.00 :   4216f0: mov     x22, x10
+    0.00 :   4216f4: b       421638 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x16f0>
+    0.00 :   4216f8: ldr     x8, [sp, #416]
+    0.00 :   4216fc: adrp    x2, 2de4000 <__do_global_dtors_aux_fini_array_entry+0x6d58>
+    0.00 :   421700: add     x2, x2, #0xa88
+    0.00 :   421704: mov     w1, #0x20                       // #32
+    0.00 :   421708: mov     x0, x22
+    0.00 :   42170c: str     x8, [sp, #496]
+    0.00 :   421710: b       42175c <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1814>
+    0.00 :   421714: adrp    x2, 2de4000 <__do_global_dtors_aux_fini_array_entry+0x6d58>
+    0.00 :   421718: add     x2, x2, #0xa10
+    0.00 :   42171c: b       42175c <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1814>
+    0.00 :   421720: mov     x0, x2
+    0.00 :   421724: adrp    x2, 2de4000 <__do_global_dtors_aux_fini_array_entry+0x6d58>
+    0.00 :   421728: add     x2, x2, #0xa10
+    0.00 :   42172c: b       42175c <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1814>
+    0.00 :   421730: mov     x0, x2
+    0.00 :   421734: adrp    x2, 2de4000 <__do_global_dtors_aux_fini_array_entry+0x6d58>
+    0.00 :   421738: add     x2, x2, #0xa28
+    0.00 :   42173c: b       42175c <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1814>
+    0.00 :   421740: mov     x0, x23
+    0.00 :   421744: adrp    x2, 2de4000 <__do_global_dtors_aux_fini_array_entry+0x6d58>
+    0.00 :   421748: add     x2, x2, #0xad0
+    0.00 :   42174c: b       42175c <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1814>
+    0.00 :   421750: mov     x0, x23
+    0.00 :   421754: adrp    x2, 2de4000 <__do_global_dtors_aux_fini_array_entry+0x6d58>
+    0.00 :   421758: add     x2, x2, #0xae8
+    0.00 :   42175c: bl      20053c <core::panicking::panic_bounds_check>
+    0.00 :   421760: brk     #0x1
+    0.00 :   421764: adrp    x2, 2de4000 <__do_global_dtors_aux_fini_array_entry+0x6d58>
+    0.00 :   421768: add     x2, x2, #0xa70
+    0.00 :   42176c: b       42175c <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1814>
+    0.00 :   421770: adrp    x2, 2de4000 <__do_global_dtors_aux_fini_array_entry+0x6d58>
+    0.00 :   421774: add     x2, x2, #0xa58
+    0.00 :   421778: b       42175c <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1814>
+    0.00 :   42177c: mov     w0, #0x4                        // #4
+    0.00 :   421780: mov     w1, #0x800                      // #2048
+    0.00 :   421784: bl      20026c <alloc::raw_vec::handle_error>
+    0.00 :   421788: adrp    x2, 2de4000 <__do_global_dtors_aux_fini_array_entry+0x6d58>
+    0.00 :   42178c: add     x2, x2, #0xa40
+    0.00 :   421790: mov     x0, x10
+    0.00 :   421794: b       42175c <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1814>
+    0.00 :   421798: b       4217ec <<graph::index::falkordb::vector::VectorIndex>::search_into+0x18a4>
+    0.00 :   42179c: b       4217ec <<graph::index::falkordb::vector::VectorIndex>::search_into+0x18a4>
+    0.00 :   4217a0: b       4217ec <<graph::index::falkordb::vector::VectorIndex>::search_into+0x18a4>
+    0.00 :   4217a4: b       4217ec <<graph::index::falkordb::vector::VectorIndex>::search_into+0x18a4>
+    0.00 :   4217a8: b       4217ec <<graph::index::falkordb::vector::VectorIndex>::search_into+0x18a4>
+    0.00 :   4217ac: b       4217ec <<graph::index::falkordb::vector::VectorIndex>::search_into+0x18a4>
+    0.00 :   4217b0: b       4217ec <<graph::index::falkordb::vector::VectorIndex>::search_into+0x18a4>
+    0.00 :   4217b4: b       4217e0 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1898>
+    0.00 :   4217b8: b       4217e0 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x1898>
+    0.00 :   4217bc: b       4217ec <<graph::index::falkordb::vector::VectorIndex>::search_into+0x18a4>
+    0.00 :   4217c0: mov     x20, x0
+    0.00 :   4217c4: mov     x0, x23
+    0.00 :   4217c8: mov     x1, x19
+    0.00 :   4217cc: mov     w2, #0x4                        // #4
+    0.00 :   4217d0: bl      238914 <__rustc::__rust_dealloc>
+    0.00 :   4217d4: mov     x0, x20
+    0.00 :   4217d8: b       421818 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x18d0>
+    0.00 :   4217dc: b       4217ec <<graph::index::falkordb::vector::VectorIndex>::search_into+0x18a4>
+    0.00 :   4217e0: ldr     x8, [sp, #416]
+    0.00 :   4217e4: str     x8, [sp, #496]
+    0.00 :   4217e8: b       4217ec <<graph::index::falkordb::vector::VectorIndex>::search_into+0x18a4>
+    0.00 :   4217ec: ldr     x8, [sp, #528]
+    0.00 :   4217f0: cbz     x8, 421818 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x18d0>
+    0.00 :   4217f4: add     x9, x8, x8, lsl #1
+    0.00 :   4217f8: ldr     x8, [sp, #536]
+    0.00 :   4217fc: mov     x19, x0
+    0.00 :   421800: mov     w2, #0x4                        // #4
+    0.00 :   421804: lsl     x1, x9, #2
+    0.00 :   421808: mov     x0, x8
+    0.00 :   42180c: bl      238914 <__rustc::__rust_dealloc>
+    0.00 :   421810: mov     x0, x19
+    0.00 :   421814: b       421818 <<graph::index::falkordb::vector::VectorIndex>::search_into+0x18d0>
+    0.00 :   421818: ldr     x9, [sp, #480]
+    0.00 :   42181c: cbz     x9, 42183c <<graph::index::falkordb::vector::VectorIndex>::search_into+0x18f4>
+    0.00 :   421820: ldr     x8, [sp, #488]
+    0.00 :   421824: lsl     x1, x9, #3
+    0.00 :   421828: mov     x19, x0
+    0.00 :   42182c: mov     w2, #0x4                        // #4
+    0.00 :   421830: mov     x0, x8
+    0.00 :   421834: bl      238914 <__rustc::__rust_dealloc>
+    0.00 :   421838: mov     x0, x19
+    0.00 :   42183c: bl      1d8c80 <_Unwind_Resume@plt>

@@ -1,0 +1,225 @@
+ Percent |	Source code & Disassembly of libfalkordb.so for cpu-clock (4610 samples, percent: local period)
+---------------------------------------------------------------------------------------------------------------
+         :
+         :
+         :
+         : 3      Disassembly of section .text:
+         :
+         : 5      000000000043dd24 <<graph::graph::attribute_store::AttributeStore>::vec_f32_staged>:
+         : 6      <graph::graph::attribute_store::AttributeStore>::vec_f32_staged:
+    0.04 :   43dd24: stp     x29, x30, [sp, #-32]!
+    0.00 :   43dd28: str     x28, [sp, #16]
+    0.02 :   43dd2c: mov     x29, sp
+    0.00 :   43dd30: sub     sp, sp, #0x500
+    0.00 :   43dd34: movi    v0.2d, #0x0
+    0.00 :   43dd38: ldr     xzr, [sp]
+    0.13 :   43dd3c: stp     q0, q0, [sp]
+    0.02 :   43dd40: stp     q0, q0, [sp, #32]
+    0.00 :   43dd44: stp     q0, q0, [sp, #64]
+    0.00 :   43dd48: stp     q0, q0, [sp, #96]
+    0.00 :   43dd4c: stp     q0, q0, [sp, #128]
+    0.00 :   43dd50: stp     q0, q0, [sp, #160]
+    0.00 :   43dd54: stp     q0, q0, [sp, #192]
+    0.00 :   43dd58: stp     q0, q0, [sp, #224]
+    0.02 :   43dd5c: stp     q0, q0, [sp, #256]
+    0.13 :   43dd60: stp     q0, q0, [sp, #288]
+    0.04 :   43dd64: stp     q0, q0, [sp, #320]
+    0.07 :   43dd68: stp     q0, q0, [sp, #352]
+    0.00 :   43dd6c: stp     q0, q0, [sp, #384]
+    0.00 :   43dd70: stp     q0, q0, [sp, #416]
+    0.07 :   43dd74: stp     q0, q0, [sp, #448]
+    0.07 :   43dd78: stp     q0, q0, [sp, #480]
+    0.00 :   43dd7c: cbz     x2, 43e058 <<graph::graph::attribute_store::AttributeStore>::vec_f32_staged+0x334>
+    0.02 :   43dd80: mov     x10, xzr
+    0.00 :   43dd84: and     w9, w3, #0xffff
+    0.00 :   43dd88: add     x8, sp, #0x100
+    0.00 :   43dd8c: mov     x11, sp
+    0.00 :   43dd90: b       43ddac <<graph::graph::attribute_store::AttributeStore>::vec_f32_staged+0x88>
+    0.00 :   43dd94: mov     x12, xzr
+    0.00 :   43dd98: str     xzr, [x11, x10, lsl #3]
+    0.00 :   43dd9c: add     x10, x10, #0x1
+    0.00 :   43dda0: prfm    pldl1keep, [x12]
+    0.00 :   43dda4: cmp     x2, x10
+    0.00 :   43dda8: b.eq    43de00 <<graph::graph::attribute_store::AttributeStore>::vec_f32_staged+0xdc>  // b.none
+    0.00 :   43ddac: ldr     x12, [x1, x10, lsl #3]
+    0.13 :   43ddb0: ldr     x14, [x0, #32]
+    0.15 :   43ddb4: lsr     x13, x12, #12
+    0.00 :   43ddb8: cmp     x13, x14
+    0.04 :   43ddbc: and     x14, x12, #0x3f
+    0.00 :   43ddc0: str     x14, [x8, x10, lsl #3]
+    0.07 :   43ddc4: b.cs    43dd94 <<graph::graph::attribute_store::AttributeStore>::vec_f32_staged+0x70>  // b.hs, b.nlast
+    0.13 :   43ddc8: ldr     x14, [x0, #24]
+    0.07 :   43ddcc: ldr     x13, [x14, x13, lsl #3]
+    0.33 :   43ddd0: cbz     x13, 43dd94 <<graph::graph::attribute_store::AttributeStore>::vec_f32_staged+0x70>
+    0.00 :   43ddd4: ubfx    x12, x12, #6, #6
+    0.00 :   43ddd8: add     x12, x13, x12, lsl #3
+    0.02 :   43dddc: ldr     x12, [x12, #16]
+    5.23 :   43dde0: add     x13, x12, #0x10
+    0.02 :   43dde4: cmp     x12, #0x0
+    0.00 :   43dde8: csel    x12, xzr, x13, eq       // eq = none
+    0.00 :   43ddec: str     x12, [x11, x10, lsl #3]
+    0.02 :   43ddf0: add     x10, x10, #0x1
+    0.00 :   43ddf4: prfm    pldl1keep, [x12]
+    4.71 :   43ddf8: cmp     x2, x10
+    0.02 :   43ddfc: b.ne    43ddac <<graph::graph::attribute_store::AttributeStore>::vec_f32_staged+0x88>  // b.any
+    0.04 :   43de00: mov     x8, xzr
+    0.00 :   43de04: mov     x10, sp
+    0.00 :   43de08: add     x11, sp, #0x100
+    0.00 :   43de0c: b       43de1c <<graph::graph::attribute_store::AttributeStore>::vec_f32_staged+0xf8>
+    0.00 :   43de10: add     x8, x8, #0x1
+    0.00 :   43de14: cmp     x2, x8
+    0.00 :   43de18: b.eq    43de38 <<graph::graph::attribute_store::AttributeStore>::vec_f32_staged+0x114>  // b.none
+    0.02 :   43de1c: ldr     x12, [x10, x8, lsl #3]
+    0.00 :   43de20: cbz     x12, 43de10 <<graph::graph::attribute_store::AttributeStore>::vec_f32_staged+0xec>
+    0.07 :   43de24: ldr     x12, [x12, #8]
+    0.37 :   43de28: ldr     x13, [x11, x8, lsl #3]
+    0.20 :   43de2c: add     x12, x12, x13, lsl #3
+    0.00 :   43de30: prfm    pldl1keep, [x12]
+    3.69 :   43de34: b       43de10 <<graph::graph::attribute_store::AttributeStore>::vec_f32_staged+0xec>
+    0.00 :   43de38: movi    v0.2d, #0x0
+    0.00 :   43de3c: mov     x8, xzr
+    0.00 :   43de40: mov     x10, sp
+    0.00 :   43de44: add     x11, sp, #0x100
+    0.00 :   43de48: add     x12, sp, #0x200
+    0.00 :   43de4c: add     x13, sp, #0x300
+    0.00 :   43de50: mov     w14, #0xc                       // #12
+    0.00 :   43de54: stp     q0, q0, [sp, #512]
+    0.00 :   43de58: stp     q0, q0, [sp, #544]
+    0.02 :   43de5c: stp     q0, q0, [sp, #576]
+    0.00 :   43de60: stp     q0, q0, [sp, #608]
+    0.00 :   43de64: stp     q0, q0, [sp, #640]
+    0.00 :   43de68: stp     q0, q0, [sp, #672]
+    0.00 :   43de6c: stp     q0, q0, [sp, #704]
+    0.04 :   43de70: stp     q0, q0, [sp, #736]
+    0.00 :   43de74: stp     q0, q0, [sp, #768]
+    0.00 :   43de78: stp     q0, q0, [sp, #800]
+    0.02 :   43de7c: stp     q0, q0, [sp, #832]
+    0.02 :   43de80: stp     q0, q0, [sp, #864]
+    0.02 :   43de84: stp     q0, q0, [sp, #896]
+    0.02 :   43de88: stp     q0, q0, [sp, #928]
+    0.00 :   43de8c: stp     q0, q0, [sp, #960]
+    0.02 :   43de90: stp     q0, q0, [sp, #992]
+    0.02 :   43de94: b       43dea8 <<graph::graph::attribute_store::AttributeStore>::vec_f32_staged+0x184>
+    0.00 :   43de98: str     xzr, [x10, x8, lsl #3]
+    0.04 :   43de9c: add     x8, x8, #0x1
+    0.00 :   43dea0: cmp     x2, x8
+    0.11 :   43dea4: b.eq    43def0 <<graph::graph::attribute_store::AttributeStore>::vec_f32_staged+0x1cc>  // b.none
+    0.00 :   43dea8: ldr     x15, [x10, x8, lsl #3]
+    0.00 :   43deac: cbz     x15, 43de9c <<graph::graph::attribute_store::AttributeStore>::vec_f32_staged+0x178>
+    0.04 :   43deb0: ldr     x17, [x15, #16]
+    0.02 :   43deb4: ldr     x16, [x11, x8, lsl #3]
+    0.02 :   43deb8: cmp     x16, x17
+    0.00 :   43debc: b.cs    43de98 <<graph::graph::attribute_store::AttributeStore>::vec_f32_staged+0x174>  // b.hs, b.nlast
+    0.00 :   43dec0: ldr     x17, [x15, #8]
+    0.04 :   43dec4: add     x16, x17, x16, lsl #3
+    0.00 :   43dec8: ldrh    w17, [x16, #6]
+    1.45 :   43decc: cbz     w17, 43de98 <<graph::graph::attribute_store::AttributeStore>::vec_f32_staged+0x174>
+    0.07 :   43ded0: ldr     w17, [x16]
+    0.09 :   43ded4: ldrh    w16, [x16, #4]
+    0.17 :   43ded8: ldr     x15, [x15, #32]
+    0.00 :   43dedc: str     x17, [x12, x8, lsl #3]
+    0.02 :   43dee0: str     x16, [x13, x8, lsl #3]
+    0.04 :   43dee4: umaddl  x15, w17, w14, x15
+    0.00 :   43dee8: prfm    pldl1keep, [x15]
+   13.12 :   43deec: b       43de9c <<graph::graph::attribute_store::AttributeStore>::vec_f32_staged+0x178>
+    0.00 :   43def0: movi    v0.2d, #0x0
+    0.00 :   43def4: mov     x10, xzr
+    0.00 :   43def8: mov     x11, sp
+    0.00 :   43defc: add     x12, sp, #0x200
+    0.00 :   43df00: add     x13, sp, #0x300
+    0.00 :   43df04: mov     w14, #0xc                       // #12
+    0.00 :   43df08: sub     x15, x29, #0x100
+    0.00 :   43df0c: stp     q0, q0, [x29, #-256]
+    0.00 :   43df10: stp     q0, q0, [x29, #-224]
+    0.00 :   43df14: stp     q0, q0, [x29, #-192]
+    0.02 :   43df18: stp     q0, q0, [x29, #-160]
+    0.00 :   43df1c: stp     q0, q0, [x29, #-128]
+    0.00 :   43df20: stp     q0, q0, [x29, #-96]
+    0.00 :   43df24: stp     q0, q0, [x29, #-64]
+    0.00 :   43df28: stp     q0, q0, [x29, #-32]
+    0.00 :   43df2c: b       43df3c <<graph::graph::attribute_store::AttributeStore>::vec_f32_staged+0x218>
+    0.04 :   43df30: add     x10, x10, #0x1
+    0.04 :   43df34: cmp     x10, x2
+    0.00 :   43df38: b.eq    43dfec <<graph::graph::attribute_store::AttributeStore>::vec_f32_staged+0x2c8>  // b.none
+    0.00 :   43df3c: ldr     x16, [x11, x10, lsl #3]
+    0.00 :   43df40: cbz     x16, 43df30 <<graph::graph::attribute_store::AttributeStore>::vec_f32_staged+0x20c>
+    0.00 :   43df44: ldr     x0, [x12, x10, lsl #3]
+    0.00 :   43df48: ldr     x17, [x13, x10, lsl #3]
+    0.15 :   43df4c: ldr     x8, [x16, #40]
+    0.20 :   43df50: adds    x1, x17, x0
+    0.00 :   43df54: b.cs    43e068 <<graph::graph::attribute_store::AttributeStore>::vec_f32_staged+0x344>  // b.hs, b.nlast
+    0.00 :   43df58: cmp     x1, x8
+    0.00 :   43df5c: b.hi    43e068 <<graph::graph::attribute_store::AttributeStore>::vec_f32_staged+0x344>  // b.pmore
+    0.00 :   43df60: cbz     x17, 43df30 <<graph::graph::attribute_store::AttributeStore>::vec_f32_staged+0x20c>
+    0.00 :   43df64: ldr     x8, [x16, #32]
+    0.00 :   43df68: cmp     x17, #0x1
+    0.28 :   43df6c: madd    x8, x0, x14, x8
+    0.17 :   43df70: b.eq    43dfb0 <<graph::graph::attribute_store::AttributeStore>::vec_f32_staged+0x28c>  // b.none
+    0.00 :   43df74: mov     x18, xzr
+    0.02 :   43df78: b       43df88 <<graph::graph::attribute_store::AttributeStore>::vec_f32_staged+0x264>
+    0.00 :   43df7c: sub     x17, x17, x0
+    0.00 :   43df80: cmp     x17, #0x1
+    0.00 :   43df84: b.ls    43dfac <<graph::graph::attribute_store::AttributeStore>::vec_f32_staged+0x288>  // b.plast
+    0.00 :   43df88: lsr     x0, x17, #1
+    0.02 :   43df8c: add     x1, x0, x18
+    0.00 :   43df90: add     x3, x1, x1, lsl #1
+    0.00 :   43df94: lsl     x3, x3, #2
+    0.24 :   43df98: ldrh    w3, [x8, x3]
+    3.93 :   43df9c: cmp     w3, w9
+    0.02 :   43dfa0: b.hi    43df7c <<graph::graph::attribute_store::AttributeStore>::vec_f32_staged+0x258>  // b.pmore
+    0.07 :   43dfa4: mov     x18, x1
+    0.00 :   43dfa8: b       43df7c <<graph::graph::attribute_store::AttributeStore>::vec_f32_staged+0x258>
+    0.15 :   43dfac: madd    x8, x18, x14, x8
+    0.09 :   43dfb0: ldrh    w17, [x8]
+    0.00 :   43dfb4: cmp     w17, w9
+    0.00 :   43dfb8: b.ne    43df30 <<graph::graph::attribute_store::AttributeStore>::vec_f32_staged+0x20c>  // b.any
+    0.00 :   43dfbc: ldrb    w17, [x8, #10]
+    3.73 :   43dfc0: cmp     w17, #0x9
+    0.00 :   43dfc4: b.ne    43df30 <<graph::graph::attribute_store::AttributeStore>::vec_f32_staged+0x20c>  // b.any
+    0.09 :   43dfc8: ldur    w0, [x8, #2]
+    0.28 :   43dfcc: ldr     x1, [x16, #64]
+    7.64 :   43dfd0: cmp     x1, x0
+    0.00 :   43dfd4: b.ls    43e078 <<graph::graph::attribute_store::AttributeStore>::vec_f32_staged+0x354>  // b.plast
+    0.33 :   43dfd8: ldr     x8, [x16, #56]
+    0.00 :   43dfdc: add     x8, x8, x0, lsl #4
+    0.00 :   43dfe0: str     x8, [x15, x10, lsl #3]
+    0.00 :   43dfe4: prfm    pldl1keep, [x8]
+   16.29 :   43dfe8: b       43df30 <<graph::graph::attribute_store::AttributeStore>::vec_f32_staged+0x20c>
+    0.00 :   43dfec: lsl     x9, x4, #2
+    0.00 :   43dff0: mov     x8, xzr
+    0.00 :   43dff4: sub     x10, x29, #0x100
+    0.00 :   43dff8: b       43e008 <<graph::graph::attribute_store::AttributeStore>::vec_f32_staged+0x2e4>
+    0.07 :   43dffc: add     x8, x8, #0x1
+    0.07 :   43e000: cmp     x8, x2
+    0.02 :   43e004: b.eq    43e058 <<graph::graph::attribute_store::AttributeStore>::vec_f32_staged+0x334>  // b.none
+    0.00 :   43e008: ldr     x11, [x10, x8, lsl #3]
+    0.17 :   43e00c: str     xzr, [x5, x8, lsl #3]
+    0.00 :   43e010: cbz     x11, 43dffc <<graph::graph::attribute_store::AttributeStore>::vec_f32_staged+0x2d8>
+    0.00 :   43e014: ldrb    w12, [x11]
+    0.69 :   43e018: cmp     w12, #0xa
+    0.11 :   43e01c: b.ne    43dffc <<graph::graph::attribute_store::AttributeStore>::vec_f32_staged+0x2d8>  // b.any
+    0.20 :   43e020: ldr     w12, [x11, #4]
+    0.04 :   43e024: cmp     x4, x12
+    0.00 :   43e028: b.ne    43dffc <<graph::graph::attribute_store::AttributeStore>::vec_f32_staged+0x2d8>  // b.any
+    0.09 :   43e02c: ldr     x13, [x11, #8]
+    0.04 :   43e030: str     x13, [x5, x8, lsl #3]
+    0.00 :   43e034: and     x11, x13, #0xffffffffffffffc0
+    0.00 :   43e038: add     x12, x9, x13
+    0.11 :   43e03c: cmp     x11, x12
+    0.04 :   43e040: b.cs    43dffc <<graph::graph::attribute_store::AttributeStore>::vec_f32_staged+0x2d8>  // b.hs, b.nlast
+    0.07 :   43e044: prfm    pldl1keep, [x11]
+   32.75 :   43e048: add     x11, x11, #0x40
+    0.15 :   43e04c: cmp     x11, x12
+    0.15 :   43e050: b.cc    43e044 <<graph::graph::attribute_store::AttributeStore>::vec_f32_staged+0x320>  // b.lo, b.ul, b.last
+    0.00 :   43e054: b       43dffc <<graph::graph::attribute_store::AttributeStore>::vec_f32_staged+0x2d8>
+    0.00 :   43e058: add     sp, sp, #0x500
+    0.04 :   43e05c: ldr     x28, [sp, #16]
+    0.00 :   43e060: ldp     x29, x30, [sp], #32
+    0.00 :   43e064: ret
+    0.00 :   43e068: adrp    x3, 2de4000 <__do_global_dtors_aux_fini_array_entry+0x6d88>
+    0.00 :   43e06c: add     x3, x3, #0xea8
+    0.00 :   43e070: mov     x2, x8
+    0.00 :   43e074: bl      200778 <core::slice::index::slice_index_fail>
+    0.00 :   43e078: adrp    x2, 2de4000 <__do_global_dtors_aux_fini_array_entry+0x6d88>
+    0.00 :   43e07c: add     x2, x2, #0xe90
+    0.00 :   43e080: bl      2005dc <core::panicking::panic_bounds_check>

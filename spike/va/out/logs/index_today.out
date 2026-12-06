@@ -1,0 +1,4 @@
+{"t": "13:29:48", "load": 9.365234375, "what": "index", "srv": "today", "build": "today's", "secs": 27.6, "vstats": null}
+{"t": "13:29:53", "load": 8.775390625, "what": "mem", "srv": "today", "build": "today's", "tag": "indexed", "nodes": 200000, "used_memory": 704067424, "used_memory_rss": 922042368, "allocator_allocated": 721127968, "allocator_active": 924581888, "allocator_resident": 987824128, "frag": 1.31, "VmHWM": 1314263040, "VmRSS": 922042368, "AnonHugePages": 4194304}
+{"t": "13:59:52", "load": 8.21923828125, "what": "index", "srv": "today", "build": "today's", "secs": 34.6, "vstats": null}
+{"t": "13:59:57", "load": 8.5224609375, "what": "mem", "srv": "today", "build": "today's", "tag": "indexed", "nodes": 200000, "used_memory": 704059720, "used_memory_rss": 1089998848, "allocator_allocated": 718374888, "allocator_active": 923467776, "allocator_resident": 1009123328, "frag": 1.55, "VmHWM": 1435271168, "VmRSS": 1089998848, "AnonHugePages": 337641472}

@@ -1,0 +1,1094 @@
+   Compiling graph v0.1.0 (/Users/dvirdukhan/Code/worktrees/FalkorDB/vector-engine-spike/FalkorDB/graph)
+warning: linker stderr: ld: duplicate symbol '_ZSTD_isError' in:
+         /Users/dvirdukhan/Code/worktrees/FalkorDB/vector-engine-spike/FalkorDB/target/release/build/graph/b2bfb9582714a2f6/out/rustcreY8u8/libzstd_sys-7c1927b78a2da841.rlib[8](44ff4c55aa9e5133-zstd_common.o)
+         /Users/dvirdukhan/.cache/falkordb/native-deps/graphblas/934275fdd316bf05/lib/libgraphblas.a[1122](GB_zstd.c.o)
+         ld: duplicate symbol '_rust_eh_personality' in:
+         /Users/dvirdukhan/Code/worktrees/FalkorDB/vector-engine-spike/FalkorDB/target/release/build/graph/b2bfb9582714a2f6/out/graph-b2bfb9582714a2f6.graph.d9b8e7f2797ca6ab-cgu.0.rcgu.o
+         /Users/dvirdukhan/Code/worktrees/FalkorDB/vector-engine-spike/FalkorDB/target/release/build/graph/4aa595b3836552e8/out/libredisearch_rs.a[79](std-5b7294fd1957169d.std.d28d9deb04fda6f8-cgu.0.rcgu.o)
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `graph` (lib test) generated 1 warning
+    Finished `release` profile [optimized] target(s) in 1m 40s
+     Running unittests src/lib.rs (target/release/build/graph/b2bfb9582714a2f6/out/graph-b2bfb9582714a2f6)
+
+running 943 tests
+test effects::reader::tests::a_bad_encoding_byte_is_rejected ... ok
+test effects::reader::tests::a_string_without_its_nul_is_rejected ... ok
+test effects::reader::tests::an_absurd_count_is_refused_without_expanding_anything ... ok
+test effects::reader::tests::truncation_is_an_error_not_a_panic ... ok
+test effects::v3::apply::tests::a_buffer_may_create_delete_and_recreate_the_same_id ... ok
+test effects::v3::apply::tests::a_buffer_that_jumps_the_bound_is_refused ... ok
+test effects::v3::apply::tests::a_buffer_may_create_a_node_and_then_delete_it ... ok
+test effects::v3::apply::tests::a_constraint_installs_the_masters_outcome ... ok
+test effects::v3::apply::tests::a_multi_schema_index_is_refused_rather_than_partly_applied ... ok
+test effects::v3::apply::tests::a_schema_id_disagreement_aborts_the_buffer ... ok
+test effects::v3::apply::tests::a_stale_label_id_is_caught_by_its_name ... ok
+test effects::v3::apply::tests::a_vector_statement_carries_its_block_through_apply ... ok
+test effects::v3::apply::tests::an_add_attribute_is_judged_against_the_id_the_name_holds ... ok
+test effects::v3::apply::tests::an_absent_index_option_stays_absent_through_apply ... ok
+test effects::v3::apply::tests::an_all_deleted_graph_still_accepts_recycled_and_fresh_ids ... ok
+test effects::v3::apply::tests::an_attribute_id_disagreement_aborts_the_buffer ... ok
+test effects::v3::apply::tests::a_null_in_a_row_removes_the_property ... ok
+test effects::v3::apply::tests::a_buffer_applies_end_to_end ... ok
+test effects::v3::apply::tests::a_label_added_in_a_later_buffer_widens_the_label_matrix ... ok
+test effects::v3::apply::tests::an_edge_buffer_that_jumps_the_bound_is_refused ... ok
+test effects::v3::apply::tests::an_edge_id_claimed_twice_in_one_buffer_aborts ... ok
+test effects::v3::apply::tests::a_malformed_buffer_is_refused_not_applied ... ok
+test effects::v3::apply::tests::a_pending_survives_the_round_trip_to_a_replica ... ok
+test effects::v3::apply::tests::creating_a_fresh_id_past_the_last_allocated_one_is_allowed ... ok
+test effects::v3::apply::tests::an_unsorted_attribute_set_is_refused_rather_than_stored ... ok
+test effects::v3::apply::tests::creating_an_already_live_id_aborts_the_buffer ... ok
+test effects::v3::apply::tests::a_repeated_node_id_in_one_create_is_refused ... ok
+test effects::v3::apply::tests::deleting_a_never_allocated_id_aborts_the_buffer ... ok
+test effects::v3::apply::tests::an_edge_to_a_node_created_earlier_in_the_buffer_applies ... ok
+test effects::v3::apply::tests::deleting_an_already_recycled_id_aborts_the_buffer ... ok
+test effects::v3::apply::tests::deleting_an_edge_never_allocated_aborts_the_buffer ... ok
+test effects::v3::apply::tests::index_field_type_maps_by_bit_not_ordinal ... ok
+test effects::v3::apply::tests::an_edge_to_a_node_that_is_not_live_is_refused ... ok
+test effects::v3::apply::tests::labels_apply_to_every_node_in_the_record ... ok
+test effects::v3::apply::tests::one_buffer_claiming_an_id_twice_aborts ... ok
+test effects::v3::apply::tests::recreating_a_recycled_id_is_allowed ... ok
+test effects::v3::apply::tests::the_second_announcement_converges_rather_than_duplicates ... ok
+test effects::v3::apply::tests::deleting_the_edges_first_lets_the_node_go ... ok
+test effects::v3::blocks::tests::a_count_larger_than_the_buffer_is_refused_before_allocating ... ok
+test effects::v3::apply::tests::updating_an_edge_that_is_not_live_is_refused ... ok
+test effects::v3::apply::tests::updates_and_labels_on_live_entities_still_apply ... ok
+test effects::v3::blocks::tests::attr_ids_and_values_are_separate_halves ... ok
+test effects::v3::apply::tests::an_edge_onto_a_node_deleted_earlier_in_the_buffer_must_not_survive_it ... ok
+test effects::v3::blocks::tests::attr_values_null_marks_an_absent_property ... ok
+test effects::v3::blocks::tests::label_set_pins_its_bytes ... ok
+test effects::v3::apply::tests::relabelling_a_node_that_is_not_live_is_refused ... ok
+test effects::v3::blocks::tests::rel_type_is_four_signed_bytes ... ok
+test effects::v3::apply::tests::deleting_a_node_that_still_has_edges_is_refused ... ok
+test effects::v3::apply::tests::updating_a_node_that_is_not_live_is_refused ... ok
+test effects::v3::emit::cancelled::a_cancelled_edge_is_a_create_and_a_delete ... ok
+test effects::v3::emit::cancelled::a_cancelled_node_is_a_create_and_a_delete ... ok
+test effects::v3::emit::cancelled::the_cancelled_nodes_bracket_the_cancelled_edges ... ok
+test effects::v3::emit::cancelled::the_pair_comes_last_so_a_reuse_orders_after_it ... ok
+test effects::v3::emit::cancelled::the_survivor_is_still_its_own_record ... ok
+test effects::v3::emit::cascade::the_cascade_leaves_no_empty_group_behind ... ok
+test effects::v3::emit::cancelled::a_cancelled_edge_whose_endpoint_is_already_deleted_still_applies ... ok
+test effects::v3::emit::cascade::an_unregistered_type_is_dropped_rather_than_panicking ... ok
+test effects::v3::emit::tests::a_created_node_carries_its_labels_and_emits_no_set_labels ... ok
+test effects::v3::emit::cancelled::a_replica_applies_a_buffer_that_cancels_an_edge ... ok
+test effects::v3::emit::tests::a_delete_carries_the_labels_captured_at_deletion ... ok
+test effects::v3::emit::tests::a_multi_attribute_node_is_its_own_partition ... ok
+test effects::v3::emit::tests::a_label_less_delete_is_one_partition ... ok
+test effects::v3::emit::tests::a_multi_labeled_node_is_its_own_partition ... ok
+test effects::v3::emit::tests::a_new_attribute_is_announced_once ... ok
+test effects::v3::emit::tests::an_edge_update_carries_its_type_not_labels ... ok
+test effects::v3::emit::tests::an_index_over_an_unregistered_name_is_refused_rather_than_encoded ... ok
+test effects::v3::emit::tests::an_index_statement_carries_its_ids_names_and_options ... ok
+test effects::v3::emit::tests::an_update_is_not_emitted_for_an_edge_the_transaction_deletes ... ok
+test effects::v3::emit::tests::an_update_partitions_on_labels_the_query_never_named ... ok
+test effects::v3::emit::tests::deleted_edges_group_by_relationship_type ... ok
+test effects::v3::emit::tests::differing_shapes_split_into_separate_records ... ok
+test effects::v3::emit::tests::gather_rows_merges_rather_than_searching ... ok
+test effects::v3::emit::tests::grouping_is_testable_without_bytes ... ok
+test effects::v3::emit::tests::grouping_is_deterministic ... ok
+test effects::v3::emit::tests::label_order_does_not_split_a_shape ... ok
+test effects::v3::emit::tests::nodes_of_one_shape_become_one_record ... ok
+test effects::v3::emit::tests::schema_records_precede_the_records_that_use_them ... ok
+test effects::v3::emit::tests::the_scratch_shape_key_groups_exactly_as_a_fresh_one_would ... ok
+test effects::v3::emit::tests::the_digest_is_what_the_bytes_decode_back_to ... ok
+test effects::v3::emit::tests::two_types_do_not_share_one_update_record ... ok
+test effects::v3::emit::tests::updates_group_by_attribute_shape ... ok
+test effects::v3::format::tests::describe_caps_the_bytes_but_reports_the_length ... ok
+test effects::v3::format::tests::describe_decompresses_first ... ok
+test effects::v3::format::tests::describe_falls_back_to_bytes_for_an_unknown_version ... ok
+test effects::v3::format::tests::describe_names_every_record_and_the_bytes ... ok
+test effects::v3::format::tests::describe_reports_an_unreadable_header ... ok
+test effects::v3::format::tests::describe_says_where_decoding_stopped ... ok
+test effects::v3::id_list::collapsed_segments_are_never_recollapsed::a_descending_run_after_a_collapse_keeps_every_id ... ok
+test effects::v3::id_list::collapsed_segments_are_never_recollapsed::an_ascending_run_after_a_collapse_keeps_every_id ... ok
+test effects::v3::id_list::collapsed_segments_are_never_recollapsed::an_id_below_a_collapsed_bitmap_keeps_every_id ... ok
+test effects::v3::id_list::pushing_onto_a_decoded_list::a_descending_tail_is_not_reversed_by_a_later_collapse ... ok
+test effects::v3::id_list::pushing_onto_a_decoded_list::a_repeat_tail_is_not_folded_into_a_later_collapse ... ok
+test effects::v3::id_list::pushing_onto_a_decoded_list::every_tail_shape_survives_being_extended ... ok
+test effects::v3::id_list::repeats_stay_out_of_runs::a_repeat_after_a_collapsing_run_survives ... ok
+test effects::v3::id_list::repeats_stay_out_of_runs::a_repeat_before_a_collapsing_run_survives ... ok
+test effects::v3::id_list::tests::a_collapsed_list_matches_what_the_formula_predicted ... ok
+test effects::v3::emit::tests::the_motivating_query_stays_one_record ... ok
+test effects::v3::apply::tests::a_compressed_id_range_is_not_expanded_when_nothing_needs_the_ids ... ok
+test effects::v3::apply::tests::labels_on_a_long_range_are_written_across_chunk_boundaries ... ok
+test effects::v3::id_list::tests::a_descending_gapped_list_collapses_to_a_bitmap ... ok
+test effects::v3::id_list::tests::a_descending_range_may_not_step_past_zero ... ok
+test effects::v3::id_list::tests::a_descending_range_pins_its_bytes ... ok
+test effects::v3::id_list::tests::a_descending_repeat_is_still_a_repeat ... ok
+test effects::v3::id_list::tests::a_gap_opens_a_new_segment_rather_than_collapsing_the_list ... ok
+test effects::v3::id_list::tests::a_header_with_reserved_bits_set_is_rejected ... ok
+test effects::v3::id_list::tests::a_huge_consecutive_range_decodes_without_expanding ... ok
+test effects::v3::id_list::tests::a_lone_id_marked_descending_is_accepted_though_no_encoder_writes_one ... ok
+test effects::v3::id_list::tests::a_range_must_fit_the_id_space_in_the_direction_it_runs ... ok
+test effects::v3::id_list::tests::a_range_that_would_wrap_is_rejected ... ok
+test effects::v3::id_list::tests::a_repeat_and_a_step_backwards_are_both_just_segments ... ok
+test effects::v3::id_list::tests::a_repeat_marked_descending_is_refused ... ok
+test effects::v3::id_list::tests::a_repeat_is_not_a_range_and_never_becomes_a_bitmap ... ok
+test effects::v3::id_list::tests::a_restarted_run_head_is_folded_into_its_bitmap ... ok
+test effects::v3::id_list::tests::a_repeated_id_is_one_segment_however_many_times ... ok
+test effects::v3::id_list::tests::a_reversal_inside_a_run_does_not_reorder_the_ids ... ok
+test effects::v3::id_list::tests::a_segment_list_that_does_not_total_the_count_is_rejected ... ok
+test effects::v3::id_list::tests::a_segment_longer_than_the_record_is_rejected ... ok
+test effects::v3::id_list::tests::a_singleton_is_a_range_of_one ... ok
+test effects::v3::id_list::tests::an_absurd_count_is_refused_without_expanding_anything ... ok
+test effects::v3::id_list::tests::an_ascending_gapped_list_collapses_to_a_bitmap ... ok
+test effects::v3::id_list::tests::an_ascending_range_may_reach_the_top_of_the_id_space ... ok
+test effects::v3::id_list::tests::construction_order_changes_the_bytes ... ok
+test effects::v3::id_list::tests::a_reversal_ends_a_run_rather_than_extending_it ... ok
+test effects::v3::apply::tests::an_attribute_that_will_not_fit_the_dictionary_is_refused_not_panicked_on ... ok
+test effects::v3::id_list::tests::direction_is_the_header_bit_and_the_blob_is_the_same_bytes ... ok
+test effects::v3::id_list::tests::equality_is_about_the_ids_not_the_segments ... ok
+test effects::v3::id_list::tests::more_segments_than_ids_is_rejected_before_allocating ... ok
+test effects::v3::id_list::tests::narrow_values_are_little_endian_at_every_width ... ok
+test effects::v3::id_list::tests::predicted_matches_roaring ... ok
+test effects::v3::id_list::tests::truncation_is_an_error_not_a_panic ... ok
+test effects::v3::id_list::tests::two_runs_stay_two_ranges_because_a_bitmap_is_dearer ... ok
+test effects::v3::id_list::tests::to_roaring_matches_the_ids_and_costs_one_op_per_segment ... ok
+test effects::v3::id_list::tests::width_boundaries ... ok
+test effects::v3::id_list::top_of_id_space::a_list_of_the_highest_ids_encodes ... ok
+test effects::v3::id_list::top_of_id_space::the_cost_model_survives_the_topmost_bucket ... ok
+test effects::v3::records::tests::a_compressed_payload_states_where_its_frame_ends ... ok
+test effects::v3::records::tests::a_corrupt_frame_is_an_error_not_a_panic ... ok
+test effects::v3::records::tests::a_descending_endpoint_column_survives_a_record ... ok
+test effects::v3::records::tests::a_drop_index_refuses_an_unknown_bit_though_it_has_no_options_block ... ok
+test effects::v3::records::tests::a_foreign_version_is_refused ... ok
+test effects::v3::records::tests::a_frame_whose_lengths_do_not_fit_u32_is_not_written ... ok
+test effects::v3::records::tests::a_multi_field_index_is_one_record ... ok
+test effects::v3::records::tests::a_partly_stated_options_block_pins_where_each_flag_sits ... ok
+test effects::v3::records::tests::a_pre_list_index_record_is_refused_never_misread ... ok
+test effects::v3::records::tests::a_record_built_wrong_is_refused_rather_than_written ... ok
+test effects::v3::records::tests::a_record_covering_no_entities_is_refused ... ok
+test effects::v3::records::tests::a_record_its_own_reader_would_refuse_is_not_written ... ok
+test effects::v3::records::tests::a_singleton_costs_about_what_v2_charged ... ok
+test effects::v3::records::tests::a_compression_bomb_is_capped_by_the_declared_length ... ok
+test effects::v3::records::tests::a_tiny_buffer_with_an_absurd_count_costs_what_it_weighs ... ok
+test effects::v3::records::tests::a_tampered_checksum_is_refused ... ok
+test effects::v3::records::tests::a_truncated_buffer_is_an_error_not_a_panic ... ok
+test effects::v3::records::tests::an_implausible_schema_count_is_refused_before_allocating ... ok
+test effects::v3::records::tests::a_vector_dimension_carries_no_flag_because_it_cannot_be_absent ... ok
+test effects::v3::records::tests::an_index_record_naming_no_schema_entity_is_refused ... ok
+test effects::v3::records::tests::an_index_record_carries_several_schema_entities_in_one_statement ... ok
+test effects::v3::records::tests::an_unknown_flag_is_refused_rather_than_ignored ... ok
+test effects::v3::records::tests::an_unknown_index_field_type_bit_is_refused_not_ignored ... ok
+test effects::v3::records::tests::an_unknown_index_field_type_bit_never_reaches_the_wire ... ok
+test effects::v3::records::tests::an_unknown_opcode_is_refused ... ok
+test effects::v3::records::tests::an_unsorted_schema_list_from_the_wire_is_accepted ... ok
+test effects::v3::records::tests::buffer_header_is_the_version ... ok
+test effects::v3::records::tests::compressing_twice_is_refused ... ok
+test effects::v3::records::tests::compression_is_off_at_zero_and_declines_when_it_would_not_help ... ok
+test effects::v3::records::tests::constraint_property_count_is_one_byte ... ok
+test effects::v3::records::tests::constraint_status_uses_cs_numbering_not_rusts ... ok
+test effects::v3::records::tests::constraints_round_trip_with_their_property_names ... ok
+test effects::v3::records::tests::create_edge_keeps_endpoints_aligned_with_their_edges ... ok
+test effects::v3::records::tests::create_index_keeps_the_name_beside_each_id ... ok
+test effects::v3::records::tests::create_node_is_the_same_record_at_ten_thousand ... ok
+test effects::v3::records::tests::compression_round_trips_and_shrinks ... ok
+test effects::v3::records::tests::create_node_pins_its_bytes_at_count_one ... ok
+test effects::v3::records::tests::ddl_records_carry_no_count ... ok
+test effects::v3::records::tests::drop_index_carries_no_options ... ok
+test effects::v3::records::tests::every_record_type_round_trips ... ok
+test effects::v3::records::tests::every_similarity_code_decodes_and_an_unknown_one_is_refused ... ok
+test effects::v3::id_list::tests::a_consecutive_list_is_one_segment_at_any_count ... ok
+test effects::v3::records::tests::index_field_types_are_c_bit_flags ... ok
+test effects::v3::id_list::tests::a_descending_consecutive_list_is_one_segment_at_any_count ... ok
+test effects::v3::id_list::pushing_onto_a_decoded_list::random_sequences_split_anywhere_survive ... ok
+test effects::v3::records::tests::only_a_create_constraint_carries_a_status ... ok
+test effects::v3::records::tests::schema_entities_are_sorted_by_id_whatever_order_they_were_built_in ... ok
+test effects::v3::records::tests::schema_records_carry_no_count ... ok
+test effects::v3::records::tests::schema_records_carry_their_id ... ok
+test effects::v3::id_list::tests::push_order_survives_the_wire_for_arbitrary_sequences ... ok
+test effects::v3::records::tests::set_labels_carries_the_labels_and_all_their_nodes ... ok
+test effects::v3::records::tests::the_flags_byte_is_reserved_even_though_nothing_sets_it ... ok
+test effects::v3::tests::every_shared_constant_fits_the_wire ... ok
+test effects::v3::value::tests::a_list_nested_in_a_list_round_trips ... ok
+test effects::v3::value::tests::a_map_is_refused_rather_than_decoded ... ok
+test effects::v3::value::tests::a_nested_container_that_runs_out_of_bytes_is_an_error ... ok
+test effects::v3::value::tests::an_unknown_value_tag_is_rejected ... ok
+test effects::v3::value::tests::float_edges_round_trip_bit_for_bit ... ok
+test effects::v3::value::tests::nested_lists_cannot_each_claim_the_whole_remaining_buffer ... ok
+test effects::v3::value::tests::value_point_is_two_f32 ... ok
+test effects::v3::value::tests::value_roundtrips_every_encodable_variant ... ok
+test effects::v3::value::tests::value_string_carries_its_nul ... ok
+test effects::v3::value::tests::deep_nesting_decodes_because_the_primary_already_survived_it ... ok
+test effects::v3::value::tests::value_tags_are_c_bitmasks_not_ordinals ... ok
+test env_snapshot::tests::copies_entries_in_order ... ok
+test env_snapshot::tests::empty_source_is_empty ... ok
+test env_snapshot::tests::null_source_is_empty ... ok
+test env_snapshot::tests::survives_source_being_freed_and_overwritten ... ok
+test graph::attribute_store::tests::batch_get_with_default ... ok
+test graph::attribute_store::tests::compaction_reclaims_abandoned_spans ... ok
+test graph::attribute_store::tests::cross_block_ids ... ok
+test graph::attribute_store::tests::decode_with_count_drops_ids_beyond_the_dictionary ... ok
+test graph::attribute_store::tests::decode_with_count_rejects_ids_too_large_for_u16 ... ok
+test graph::attribute_store::tests::encode_slices_concatenate_to_the_full_walk ... ok
+test graph::attribute_store::tests::heap_free_list_reuse_on_overwrite ... ok
+test graph::attribute_store::tests::insert_and_get ... ok
+test graph::attribute_store::tests::insert_counts_and_null_removal ... ok
+test graph::attribute_store::tests::layout_matches_c ... ok
+test graph::attribute_store::tests::nth_live_id_skips_deleted_ids ... ok
+test graph::attribute_store::tests::mixed_scalar_and_heap_interleaved ... ok
+test graph::attribute_store::tests::remove_absent_slot_does_not_copy_block ... ok
+test graph::attribute_store::tests::remove_all_is_immediate ... ok
+test graph::attribute_store::tests::scalar_entity_memory_matches_c_layout ... ok
+test graph::attribute_store::tests::packed_round_trip_all_storable_variants ... ok
+test graph::attribute_store::tests::snapshot_isolation_heap_values ... ok
+test graph::attribute_store::tests::spans_directory_page_boundary ... ok
+test graph::attribute_store::tests::snapshot_isolation_on_new_version ... ok
+test graph::attribute_store::tests::write_shares_untouched_directory_pages ... ok
+test graph::cow::tests::new_version_write_is_isolated ... ok
+test graph::endpoint_index::cow_bench::cow_cost_of_a_version ... ignored, benchmark; run with --ignored
+test graph::endpoint_index::cow_bench::get_cost_of_paging ... ignored, benchmark; run with --ignored
+test graph::endpoint_index::tests::a_type_written_after_a_snapshot_leaves_the_snapshot_alone ... ok
+test graph::attribute_store::tests::resolved_import_never_overflows_the_slot_length ... ok
+test graph::endpoint_index::tests::early_edges_keep_their_narrow_tier ... ok
+test graph::endpoint_index::tests::gaps_read_as_absent ... ok
+test graph::endpoint_index::tests::prepare_tiers_clamps_unordered_starts ... ok
+test graph::endpoint_index::tests::prepare_tiers_rebuilds_the_layout_growth_produced ... ok
+test graph::endpoint_index::tests::preparing_first_changes_nothing_but_the_cost ... ok
+test graph::endpoint_index::tests::promoting_a_tier_larger_than_a_page_preserves_every_slot ... ok
+test graph::endpoint_index::tests::a_small_tier_does_not_allocate_a_whole_page ... ok
+test graph::endpoint_index::tests::promotion_preserves_pairs_and_tombstones_at_every_tier ... ok
+test graph::endpoint_index::tests::reusing_a_low_id_with_wide_endpoints_promotes_and_preserves ... ok
+test graph::endpoint_index::tests::the_widest_id_of_each_tier_is_not_an_empty_slot ... ok
+test graph::endpoint_index::tests::types_round_trip_and_clear_with_the_endpoints ... ok
+test graph::graph::adjacency_cascade_tests::deleting_both_endpoints_clears_adjacency ... ok
+test graph::graph::adjacency_cascade_tests::pair_stays_adjacent_while_another_type_remains ... ok
+test graph::graph::adjacency_cascade_tests::surviving_edges_keep_their_adjacency ... ok
+test graph::graph::attr_id_space_tests::one_id_per_name_across_entity_kinds ... ok
+test graph::graph::attr_id_space_tests::rdb_attr_list_matches_live_ids ... ok
+test graph::graph::composite_key_tests::any_null_component_yields_empty_key ... ok
+test graph::graph::composite_key_tests::complete_key_is_built_and_discriminates ... ok
+test graph::graph::composite_key_tests::single_property_is_unaffected ... ok
+test graph::graph::edge_type_slot_tests::the_refusal_names_the_type_and_the_limit ... ok
+test graph::graph::edge_type_slot_tests::type_ids_up_to_the_limit_fit_and_the_next_is_refused ... ok
+test graph::graph::falkordb_index_tests::a_batch_frees_the_version_it_replaces_after_the_hosts_lock ... ok
+test effects::v3::records::tests::grouping_makes_one_record_per_shape ... ok
+test graph::graph::falkordb_index_tests::a_batch_frees_what_it_did_not_publish_after_the_hosts_lock ... ok
+test graph::graph::falkordb_index_tests::a_batch_of_size_zero_reads_nothing ... ok
+test graph::graph::falkordb_index_tests::a_batch_refreshes_writers_changes_only_when_that_costs_less_than_inserting_it ... ok
+test graph::graph::falkordb_index_tests::a_batch_publishes_nothing_rather_than_catch_up_past_its_limit ... ok
+test graph::graph::falkordb_index_tests::a_batch_that_waited_while_the_builder_stopped_publishes_nothing ... ok
+test graph::graph::falkordb_index_tests::a_building_columns_progress_stays_with_what_it_read_up_to_the_labels_entities ... ok
+test graph::graph::falkordb_index_tests::a_building_columns_progress_counts_what_its_batches_have_read ... ok
+test graph::graph::falkordb_index_tests::a_building_columns_scan_keeps_what_the_array_tree_answers ... ok
+test graph::graph::falkordb_index_tests::a_building_columns_scan_keeps_what_a_conjunction_answers ... ok
+test graph::graph::falkordb_index_tests::a_commit_hands_the_builder_each_index_it_brings_in_building ... ok
+test graph::graph::falkordb_index_tests::a_building_columns_scan_keeps_what_the_built_column_answers ... ok
+test graph::graph::falkordb_index_tests::a_fork_made_before_an_indexer_batch_commit_is_not_stale ... ok
+test graph::graph::falkordb_index_tests::a_job_does_not_keep_its_graph_alive ... ok
+test graph::graph::falkordb_index_tests::a_job_whose_index_is_dropped_or_created_again_is_cancelled ... ok
+test graph::graph::falkordb_index_tests::a_jobs_batches_shrink_under_writers_and_grow_back ... ok
+test graph::endpoint_index::tests::a_version_that_writes_one_edge_copies_one_page ... ok
+test graph::graph::falkordb_index_tests::a_kind_change_and_a_delete_in_one_batch_leave_nothing ... ok
+test graph::graph::falkordb_index_tests::a_labels_progress_is_the_slower_of_its_column_and_redisearch ... ok
+test graph::graph::falkordb_index_tests::a_labels_progress_is_its_slowest_building_column_out_of_its_nodes ... ok
+test graph::graph::falkordb_index_tests::a_node_batch_reads_at_most_its_size ... ok
+test graph::graph::falkordb_index_tests::a_step_publishes_one_batch_and_says_whether_more_remain ... ok
+test graph::graph::falkordb_index_tests::a_step_that_meets_another_batch_on_its_index_publishes_nothing ... ok
+test graph::graph::falkordb_index_tests::a_job_whose_batch_is_refused_fails_and_leaves_its_index_building ... ok
+test graph::graph::falkordb_index_tests::a_plan_made_on_a_ready_column_reads_right_while_it_builds_again ... ok
+test graph::graph::falkordb_index_tests::a_value_changing_kind_moves_between_trees ... ok
+test graph::graph::falkordb_index_tests::a_writer_creating_past_a_final_batch_is_indexed_in_either_commit_order ... ok
+test graph::graph::falkordb_index_tests::a_writer_overtaken_by_an_indexer_batch_keeps_its_progress ... ok
+test graph::graph::falkordb_index_tests::an_edge_id_reused_across_a_batchs_cursor_is_right_in_either_commit_order ... ok
+test graph::graph::falkordb_index_tests::an_edge_id_reused_ahead_of_the_cursor_leaves_no_tuple_behind ... ok
+test graph::graph::falkordb_index_tests::an_edge_id_reused_by_another_type_stays_out_of_the_column_in_either_commit_order ... ok
+test graph::graph::falkordb_index_tests::an_edge_write_is_placed_by_its_source_then_its_destination ... ok
+test graph::graph::falkordb_index_tests::an_indexer_batch_after_a_writer_catches_up_on_its_changes ... ok
+test graph::graph::falkordb_index_tests::an_indexer_batch_after_another_columns_batch_swaps_its_column_in ... ok
+test graph::graph::falkordb_index_tests::an_indexer_batch_commit_leaves_a_held_published_version_alone ... ok
+test graph::graph::falkordb_index_tests::an_indexer_batch_on_a_dropped_or_recreated_column_publishes_nothing ... ok
+test graph::graph::falkordb_index_tests::an_indexer_batch_with_nothing_committed_since_publishes_its_version ... ok
+test graph::graph::falkordb_index_tests::an_insert_catch_up_adds_the_batchs_strings_to_the_published_copy ... ok
+test graph::attribute_store::tests::minting_stops_at_the_id_space_rather_than_wrapping ... ok
+test graph::graph::falkordb_index_tests::an_insert_catch_up_counts_the_written_entities_it_reads_again ... ok
+test graph::graph::falkordb_index_tests::array_contains_is_routed_to_the_array_tree ... ok
+test graph::graph::falkordb_index_tests::any_batch_size_builds_the_one_pass_column ... ok
+test graph::graph::falkordb_index_tests::batched_build_carries_list_values_under_concurrent_writes ... ok
+test graph::graph::falkordb_index_tests::batched_build_matches_a_one_pass_build_under_concurrent_edge_writes ... ok
+test graph::graph::falkordb_index_tests::batched_build_matches_a_one_pass_build_under_concurrent_node_writes ... ok
+test graph::graph::falkordb_index_tests::create_index_leaves_the_edge_column_to_its_batches ... ok
+test graph::graph::falkordb_index_tests::create_index_leaves_the_node_column_to_its_batches ... ok
+test graph::graph::falkordb_index_tests::delete_removes_from_index ... ok
+test graph::graph::falkordb_index_tests::delete_then_reuse_id_and_value_stays_correct ... ok
+test graph::graph::falkordb_index_tests::dropping_a_building_column_leaves_nothing_behind ... ok
+test graph::graph::falkordb_index_tests::edge_writes_maintain_the_index ... ok
+test graph::graph::falkordb_index_tests::indexing_a_second_attribute_leaves_the_first_build_alone ... ok
+test graph::graph::falkordb_index_tests::new_version_isolates_the_falkordb_index ... ok
+test graph::graph::falkordb_index_tests::of_two_indexer_batches_on_one_column_only_the_first_publishes ... ok
+test graph::graph::falkordb_index_tests::rdb_load_populate_builds_each_column ... ok
+test graph::graph::falkordb_index_tests::recreating_a_building_column_restarts_its_build ... ok
+test graph::graph::falkordb_index_tests::remove_label_drops_tuple_and_no_resurrect_on_reuse ... ok
+test graph::graph::falkordb_index_tests::replica_edge_update_of_type_maintains_the_index ... ok
+test graph::graph::falkordb_index_tests::replica_node_rows_maintain_the_index ... ok
+test graph::graph::falkordb_index_tests::replica_set_labels_indexes_existing_attrs ... ok
+test graph::graph::falkordb_index_tests::set_label_indexes_existing_attrs ... ok
+test graph::graph::falkordb_index_tests::set_null_removes_from_index ... ok
+test graph::graph::falkordb_index_tests::set_then_delete_in_one_batch_during_a_build ... ok
+test graph::graph::falkordb_index_tests::set_then_delete_in_one_batch_leaves_no_entry ... ok
+test effects::v3::records::tests::no_flipped_bit_is_accepted_as_different_data ... ok
+test graph::graph::falkordb_index_tests::the_planner_uses_a_column_only_once_this_version_built_it ... ok
+test graph::graph::falkordb_index_tests::a_stop_that_leaves_a_worker_behind_says_so ... ok
+test graph::graph::falkordb_index_tests::update_removes_the_old_tuple ... ok
+test graph::graph::falkordb_index_tests::what_a_build_has_read_moves_with_its_cursor ... ok
+test graph::graph::grow_cap_tests::growth_stops_at_the_largest_graphblas_dimension ... ok
+test graph::graph::grow_cap_tests::ordinary_growth_is_unchanged ... ok
+test graph::graph::relationship_liveness_tests::deleting_the_last_edge_clears_the_node ... ok
+test graph::graph::relationship_liveness_tests::incoming_only ... ok
+test graph::graph::relationship_liveness_tests::lowest_across_types_and_directions ... ok
+test graph::graph::relationship_liveness_tests::no_node_with_relationships ... ok
+test graph::graph::relationship_liveness_tests::outgoing_only ... ok
+test graph::graph::relationship_liveness_tests::self_loop ... ok
+test graph::graph::relationship_liveness_tests::validate_checks_only_this_batch ... ok
+test graph::graph::relationship_liveness_tests::validate_refuses_an_edge_onto_a_node_that_is_not_live ... ok
+test graph::graph::reservation_tests::a_cancelled_reservation_returns_to_the_bin ... ok
+test graph::graph::reservation_tests::bulk_relationship_create_refuses_slices_that_disagree ... ok
+test graph::graph::reservation_tests::one_batch_spanning_the_bin_and_fresh_ids ... ok
+test graph::graph::reservation_tests::outstanding_covers_ids_reclaimed_by_an_earlier_batch ... ok
+test graph::graph::reservation_tests::reclaims_from_the_bin_before_allocating_fresh ... ok
+test graph::graph::reservation_tests::relationship_ids_reclaim_then_allocate_fresh ... ok
+test graph::graph::reservation_tests::reserving_after_a_cancellation_in_the_same_query ... ok
+test graph::graph::reservation_tests::successive_batches_do_not_overlap ... ok
+test graph::graph::restore_tests::registering_a_known_type_keeps_every_tensor_in_place ... ok
+test graph::graph::restore_tests::restore_never_shrinks_the_saved_matrices ... ok
+test graph::graph::restore_tests::schema_hash_follows_the_name_lists ... ok
+test graph::graphblas::block_scaling_bench::block_scaling_crossover ... ignored, benchmark; run with --ignored
+test graph::graphblas::block_scaling_bench::block_scaling_index_width ... ignored, benchmark; run with --ignored
+test graph::graphblas::block_scaling_bench::block_scaling_top_row_probe ... ignored, benchmark; run with --ignored
+test graph::graphblas::block_scaling_bench::block_scaling_zero_cost ... ignored, benchmark; run with --ignored
+test graph::graphblas::degree_bench::degree_decomposition ... ignored, benchmark; run with --ignored
+test graph::graphblas::fold_cost_bench::fold_cost_dup_vs_nvals ... ignored, measurement, not a correctness check
+test graph::graphblas::fold_cost_bench::fold_cost_empty_matrix_floor ... ignored, measurement, not a correctness check
+test graph::graphblas::fold_cost_bench::fold_cost_fold_vs_base ... ignored, measurement, not a correctness check
+test graph::graphblas::fold_cost_bench::fold_cost_write_cycle ... ignored, measurement, not a correctness check
+test graph::graphblas::fold_cost_bench::grow_cost_post_grow_usage ... ignored, measurement, not a correctness check
+test graph::graphblas::fold_cost_bench::grow_cost_rebuild_vs_resize ... ignored, measurement, not a correctness check
+test graph::graphblas::fold_cost_bench::grow_resize_burble_path ... ignored, measurement, not a correctness check
+test graph::graphblas::matrix::tests::build_bool_is_iso_and_grb_build_is_not ... ok
+test graph::graphblas::matrix::tests::build_bool_tolerates_duplicate_pairs ... ok
+test graph::graphblas::matrix::tests::delta_lmxm_keeps_an_output_one_live_edge_still_reaches ... ok
+test graph::graphblas::matrix::tests::encode_writes_no_heap_addresses ... ok
+test graph::graphblas::matrix::tests::grown_keeps_bool_layers_a_pattern ... ok
+test graph::graphblas::matrix::tests::grown_preserves_entries_at_every_growth_shape ... ok
+test graph::graphblas::matrix::tests::grown_rejects_shrinking - should panic ... ok
+test graph::graphblas::matrix::tests::source_matrix_stays_readable_while_encoding ... ok
+test graph::graphblas::me_delta_bench::me_delta_attach_vs_seek ... ignored, benchmark; run with --ignored
+test graph::graphblas::me_delta_bench::me_delta_step ... ignored, benchmark; run with --ignored
+test graph::graphblas::serialization::tests::deleted_entities_count_that_overflows_is_rejected ... ok
+test graph::graphblas::serialization::tests::deleted_entities_slices_concatenate_to_the_full_encode ... ok
+test graph::graphblas::serialization::tests::state_numbers_match_c ... ok
+test graph::graphblas::tensor::tests::a_pair_emptied_this_transaction_promotes_again_from_scratch ... ok
+test graph::graphblas::tensor::tests::batch_can_demote_and_then_empty_the_same_pair ... ok
+test graph::graphblas::tensor::tests::batch_demote_leaves_every_survivor_inline ... ok
+test graph::graphblas::tensor::tests::blocks_do_not_alias ... ok
+test graph::graphblas::tensor::tests::bulk_remove_and_extract_edge_id_zero ... ok
+test graph::graphblas::tensor::tests::decode_rejects_a_corrupt_multi_edge_blob ... ok
+test graph::graphblas::tensor::tests::decode_rejects_a_multi_edge_pair_without_edge_ids ... ok
+test graph::graph::falkordb_index_tests::the_builder_finishes_its_builds_under_sustained_writes ... ok
+test graph::graphblas::tensor::tests::decode_rejects_edge_ids_for_a_pair_that_is_not_multi_edge ... ok
+test graph::graphblas::tensor::tests::decode_rejects_forward_layers_of_different_sizes ... ok
+test graph::graphblas::tensor::tests::degree_agrees_with_counting_the_iterator ... ok
+test graph::graphblas::tensor::tests::demoting_to_the_committed_value_cancels_to_clean ... ok
+test graph::graphblas::tensor::tests::edge_count_underflow_panics_instead_of_wrapping - should panic ... ok
+test graph::graphblas::tensor::tests::encode_decode_round_trips_across_blocks ... ok
+test graph::graphblas::tensor::tests::encode_decode_round_trips_with_and_without_pending_deltas ... ok
+test graph::graphblas::tensor::tests::deleting_everything_folds_the_tombstones_away ... ok
+test graph::graphblas::tensor::tests::me_widens_for_edge_ids_past_the_narrow_column_space ... ok
+test graph::graphblas::tensor::tests::multi_pairs_after_within_batch_duplicates ... ok
+test graph::graphblas::tensor::tests::one_batch_promotes_a_pair_it_created ... ok
+test graph::graphblas::tensor::tests::promotion_survives_node_ids_past_the_old_key_width ... ok
+test graph::graphblas::tensor::tests::multi_pairs_matches_the_sentinel_count ... ok
+test graph::graphblas::tensor::tests::resize_never_shrinks ... ok
+test graph::graphblas::tensor::tests::the_top_row_key_of_a_block_is_writable ... ok
+test graph::graphblas::tensor::tests::resize_leaves_base_materialized ... ok
+test graph::graphblas::vector::decode_tests::decode_blob_rejects_a_blob_of_another_type ... ok
+test graph::graphblas::vector::decode_tests::decode_blob_rejects_a_corrupt_blob ... ok
+test graph::graphblas::vector::decode_tests::decode_rejects_n_bytes_buffer_length_mismatch ... ok
+test graph::graphblas::vector::decode_tests::decode_rejects_type_name_with_only_interior_nul ... ok
+test graph::graphblas::vector::decode_tests::decode_rejects_type_name_without_trailing_nul ... ok
+test graph::graphblas::versioned_matrix::tests::balance_point_grows_as_sqrt_of_transaction_size ... ok
+test graph::graphblas::versioned_matrix::tests::delta_comparable_to_base_always_folds ... ok
+test graph::graphblas::versioned_matrix::tests::folded_entry_deleted_and_re_added_stays_out_of_dp ... ok
+test graph::graphblas::versioned_matrix::tests::read_path_balance_point_is_flat_in_base_size ... ok
+test graph::graphblas::versioned_matrix::tests::row_filter_never_hides_a_pending_entry ... ok
+test graph::graphblas::versioned_matrix::tests::row_filter_stays_exact_across_both_resize_paths ... ok
+test graph::graphblas::versioned_matrix::tests::seek_after_a_skipped_layer_still_reads_the_delta ... ok
+test graph::graphblas::versioned_matrix::tests::tiny_deltas_and_read_only_transactions_never_fold ... ok
+test graph::graphblas::versioned_matrix::tests::write_path_is_16x_looser_than_read_path ... ok
+test graph::graphblas::versioned_matrix::tests::delta_invariants_hold_across_mutation_sequences ... ok
+test graph::id_space::reclaim_ids_tests::agrees_with_the_contract_on_a_scattered_pool ... ok
+test graph::id_space::reclaim_ids_tests::appends_rather_than_replaces ... ok
+test graph::id_space::reclaim_ids_tests::never_hands_out_an_id_the_caller_holds ... ok
+test graph::graph::falkordb_index_tests::a_stopped_builder_runs_nothing ... ok
+test graph::id_space::reclaim_ids_tests::reports_how_many_it_could_take ... ok
+test graph::id_space::reclaim_ids_tests::takes_the_lowest_ids_of_the_pool ... ok
+test graph::id_space::reclaim_ids_tests::yields_nothing_when_there_is_nothing_free ... ok
+test graph::id_space::tests::a_cancelled_reclaimed_id_is_not_reissued_in_the_same_batch ... ok
+test graph::id_space::tests::a_gap_is_creatable_and_only_verify_objects_to_it ... ok
+test graph::id_space::tests::a_cancelled_reservation_arrives_as_a_pair ... ok
+test graph::id_space::tests::a_node_the_batch_never_recorded_is_caught_by_the_counter ... ok
+test graph::id_space::tests::a_hole_left_at_the_end_is_reported ... ok
+test graph::id_space::tests::a_range_that_starts_above_the_boundary_is_a_hole ... ok
+test graph::id_space::tests::a_reservation_that_outlives_its_batch_is_refused ... ok
+test graph::id_space::tests::a_recycled_id_does_not_grow_the_space ... ok
+test graph::id_space::tests::an_id_cancelled_by_an_earlier_batch_is_not_reissued_in_the_version ... ok
+test graph::id_space::tests::an_id_claimed_twice_is_refused_at_the_record ... ok
+test graph::id_space::tests::an_id_no_matrix_can_hold_is_refused_before_anything_is_sized ... ok
+test graph::id_space::tests::an_id_released_by_an_earlier_batch_is_not_reissued_in_the_version ... ok
+test graph::id_space::tests::an_id_the_batch_already_took_cannot_be_cancelled ... ok
+test graph::id_space::tests::cancelling_a_reclaimed_id_is_still_allowed ... ok
+test graph::id_space::tests::creating_deleting_and_recreating_one_id_in_a_batch ... ok
+test graph::id_space::tests::deleting_a_live_id_from_before_the_batch_is_allowed ... ok
+test graph::id_space::tests::deleting_an_id_never_created_is_refused ... ok
+test graph::id_space::tests::deleting_the_same_id_twice_inside_one_batch_is_refused ... ok
+test graph::id_space::tests::release_frees_the_resolved_and_leaves_the_rest ... ok
+test graph::id_space::tests::ids_arriving_out_of_order_still_fill_the_range ... ok
+test graph::id_space::tests::release_refuses_a_free_id_it_would_not_have_freed ... ok
+test graph::id_space::tests::the_first_id_zero_is_not_read_as_already_handed_out ... ok
+test graph::id_space::tests::the_highest_creatable_id_reaches_verify ... ok
+test graph::id_space::tests::the_last_id_is_refused_rather_than_wrapping_the_arithmetic ... ok
+test graph::mvcc_graph::tests::a_commit_checked_against_a_replaced_version_is_refused ... ok
+test graph::mvcc_graph::tests::a_commit_leaves_a_held_published_version_alone ... ok
+test graph::mvcc_graph::tests::a_fork_blocks_no_writer_and_goes_stale_when_one_commits ... ok
+test graph::mvcc_graph::tests::a_refused_commit_publishes_nothing ... ok
+test graph::schema::tests::from_names_keeps_every_position_and_finds_the_first ... ok
+test graph::schema::tests::get_or_insert_numbers_by_position_and_extends_the_chain_once ... ok
+test graph::schema::tests::schema_hash_covers_the_three_lists ... ok
+test graph::schema_hash::tests::extending_matches_chain_of ... ok
+test graph::schema_hash::tests::golden_values ... ok
+test graph::schema_hash::tests::order_and_list_matter ... ok
+test index::falkordb::cch::customize::tests::a_malformed_weight_csr_is_an_internal_error ... ok
+test index::falkordb::cch::customize::tests::a_self_loop_in_the_weights_is_ignored ... ok
+test index::falkordb::cch::customize::tests::a_shortcut_records_the_apex_it_routes_through ... ok
+test index::falkordb::cch::customize::tests::a_tie_keeps_the_lowest_apex_as_the_mid ... ok
+test index::falkordb::cch::customize::tests::a_tie_with_the_original_edge_keeps_the_edge ... ok
+test index::falkordb::cch::customize::tests::an_empty_and_a_single_node_graph_customize_to_no_arcs ... ok
+test index::falkordb::cch::customize::tests::arcs_match_the_oracle_on_kit_graphs ... ok
+test index::falkordb::cch::customize::tests::bad_weights_are_refused_and_negative_zero_is_a_zero_weight ... ok
+test index::falkordb::cch::customize::tests::build_refuses_an_input_for_another_node_count ... ok
+test index::falkordb::cch::customize::tests::closing_an_edge_gives_the_metric_of_removing_it ... ok
+test index::falkordb::cch::customize::tests::recustomizing_equals_a_fresh_build_with_the_new_metric ... ok
+test index::falkordb::cch::customize::tests::weights_shaped_for_another_graph_are_refused ... ok
+test graph::schema::tests::from_names_drops_names_past_the_capacity ... ok
+test index::falkordb::cch::order::tests::a_graph_past_the_node_ceiling_is_refused ... ok
+test index::falkordb::cch::order::tests::a_malformed_skeleton_is_refused_and_not_ordered ... ok
+test index::falkordb::cch::order::tests::a_non_permutation_is_rejected ... ok
+test index::falkordb::cch::order::tests::a_skeleton_that_is_not_simple_undirected_is_refused ... ok
+test index::falkordb::cch::order::tests::degenerate_skeletons_build_to_no_arcs ... ok
+test index::falkordb::cch::order::tests::hub_first_star_matches_the_c_worked_example ... ok
+test index::falkordb::cch::order::tests::invariants_hold_on_kit_graphs ... ok
+test index::falkordb::cch::order::tests::isolated_nodes_rank_first_and_do_not_change_the_rest ... ok
+test index::falkordb::cch::nd::tests::concurrent_calls_order_alike ... ok
+test index::falkordb::cch::order::tests::memory_usage_counts_every_array_by_length ... ok
+test index::falkordb::cch::order::tests::nested_dissection_beats_node_id_order_on_a_grid ... ok
+test index::falkordb::cch::order::tests::padded_skeleton_orders_in_linear_time ... ignored, timing; run in release
+test index::falkordb::cch::order::tests::ranks_order_by_index_and_none_is_free ... ok
+test index::falkordb::cch::order::tests::the_supergraph_is_the_naive_elimination_game ... ok
+test index::falkordb::cch::query::tests::a_node_outside_the_hierarchy_has_no_path ... ok
+test index::falkordb::cch::query::tests::a_one_way_detour_is_taken_and_not_reversed ... ok
+test index::falkordb::cch::query::tests::erase_loops_keeps_first_visits_and_drops_the_cycles_between ... ok
+test index::falkordb::cch::query::tests::gallop_to_finds_the_first_position_at_or_above_a_rank ... ok
+test index::falkordb::cch::query::tests::paths_are_simple_even_with_many_zero_weight_edges ... ok
+test index::falkordb::cch::order::tests::many_components_order_validly_and_deterministically ... ok
+test index::falkordb::cch::query::tests::queries_match_the_oracle_with_closed_edges ... ok
+test index::falkordb::cch::query::tests::weights_summed_in_another_order_agree_within_the_tolerance ... ok
+test index::falkordb::cch::testkit::maintenance_tests::edit_batch_on_an_empty_graph_only_adds_nodes ... ok
+test index::falkordb::cch::testkit::maintenance_tests::edit_batches_are_deterministic_and_replayable ... ok
+test index::falkordb::cch::testkit::maintenance_tests::edit_graph_cheapest_refuses_a_nan_weight - should panic ... ok
+test index::falkordb::cch::testkit::maintenance_tests::edit_graph_oracle_refuses_a_nan_weight - should panic ... ok
+test index::falkordb::cch::testkit::maintenance_tests::every_edit_kind_occurs_and_means_what_it_says ... ok
+test index::falkordb::cch::testkit::maintenance_tests::removing_the_cheapest_edge_reveals_the_next ... ok
+test index::falkordb::cch::testkit::maintenance_tests::weight_edits_that_cannot_change_the_weight_are_not_drawn ... ok
+test index::falkordb::cch::testkit::self_tests::a_plus_inf_edge_reads_as_no_edge_in_lower_rank_distances ... ok
+test index::falkordb::cch::testkit::self_tests::assert_input_invariants_accepts_to_input_s_own_output ... ok
+test index::falkordb::cch::testkit::self_tests::assert_input_invariants_catches_a_negative_weight - should panic ... ok
+test index::falkordb::cch::testkit::self_tests::assert_input_invariants_catches_a_self_loop_in_weights - should panic ... ok
+test index::falkordb::cch::testkit::self_tests::assert_input_invariants_catches_a_skeleton_pair_with_no_weight - should panic ... ok
+test index::falkordb::cch::testkit::self_tests::assert_input_invariants_catches_a_weight_missing_from_the_skeleton - should panic ... ok
+test index::falkordb::cch::testkit::self_tests::assert_input_invariants_catches_an_asymmetric_skeleton - should panic ... ok
+test index::falkordb::cch::testkit::self_tests::assert_input_invariants_catches_an_unsorted_row - should panic ... ok
+test index::falkordb::cch::testkit::self_tests::lower_rank_distances_agrees_with_brute_force_on_every_generator ... ok
+test index::falkordb::cch::testkit::self_tests::lower_rank_distances_rejects_a_bad_weight_on_a_self_loop - should panic ... ok
+test index::falkordb::cch::testkit::self_tests::lower_rank_distances_rejects_a_nan_weight - should panic ... ok
+test index::falkordb::cch::testkit::self_tests::lower_rank_distances_respects_the_rank_bound_on_the_valley ... ok
+test index::falkordb::cch::testkit::self_tests::to_input_drops_self_loops_from_weights_and_skeleton ... ok
+test index::falkordb::cch::testkit::self_tests::to_input_keeps_an_invalid_weight ... ok
+test index::falkordb::cch::testkit::self_tests::to_input_puts_each_weight_on_its_own_pair ... ok
+test index::falkordb::cch::tests::csr_checks_catch_each_defect ... ok
+test index::falkordb::cch::tests::csr_row_slices_one_row ... ok
+test index::falkordb::cch::tests::equal_sets_are_equal ... ok
+test index::falkordb::cch::tests::new_dedups_rel_types ... ok
+test index::falkordb::cch::tests::new_sorts_rel_types ... ok
+test index::falkordb::cch::tests::new_version_shares_the_hierarchy ... ok
+test index::falkordb::cch::query::tests::queries_match_the_oracle_on_kit_graphs ... ok
+test index::falkordb::data_structures::cow_btree::str_cursor::tests::a_repeated_tuple_in_a_batch_is_stored_once ... ok
+test index::falkordb::data_structures::cow_btree::str_cursor::tests::a_string_held_by_many_entities_spans_pages ... ok
+test index::falkordb::data_structures::cow_btree::str_cursor::tests::a_string_longer_than_a_page ... ok
+test index::falkordb::data_structures::cow_btree::str_cursor::tests::a_repeated_string_costs_about_a_doc_per_entity ... ok
+test graph::graph::falkordb_index_tests::writers_and_indexer_batches_on_threads_keep_every_column_right ... ok
+test index::falkordb::data_structures::cow_btree::str_cursor::tests::removing_before_an_oversized_page_terminates ... ok
+test index::falkordb::data_structures::cow_btree::str_cursor::tests::removing_beside_an_oversized_page_terminates ... ok
+test index::falkordb::data_structures::cow_btree::str_cursor::tests::built_pages_fill_to_their_limits_and_stay_put_under_churn ... ok
+test index::falkordb::data_structures::cow_btree::str_leaf::tests::an_oversized_string_declines_a_split ... ok
+test index::falkordb::data_structures::cow_btree::str_leaf::tests::build_keeps_every_page_within_the_byte_budget ... ok
+test index::falkordb::data_structures::cow_btree::str_leaf::tests::combine_keeps_every_page_within_the_byte_budget ... ok
+test index::falkordb::data_structures::cow_btree::str_leaf::tests::the_largest_doc_survives_a_merge_into_its_group ... ok
+test index::falkordb::data_structures::cow_btree::str_leaf::tests::the_writer_counts_bytes_exactly ... ok
+test index::falkordb::data_structures::cow_btree::str_leaf::tests::varint_len_matches_put_varint ... ok
+test index::falkordb::data_structures::cow_btree::tests::a_reader_reads_the_committed_version_lock_free_during_a_write ... ok
+test index::falkordb::data_structures::cow_btree::tests::aos_splice_insert_remove_edges ... ok
+test index::falkordb::data_structures::cow_btree::tests::block_copy_merge_parity ... ok
+test index::falkordb::data_structures::cow_btree::tests::bulk_build_matches_incremental ... ok
+test index::falkordb::data_structures::cow_btree::tests::bulk_built_thin_tail_deletes_without_panicking ... ok
+test effects::v3::emit::cascade::two_new_types_cannot_share_the_last_slot ... ok
+test index::falkordb::data_structures::cow_btree::tests::clone_is_an_isolated_snapshot ... ok
+test index::falkordb::data_structures::cow_btree::tests::compact_splice_arms_parity ... ok
+test index::falkordb::data_structures::cow_btree::tests::const_generic_branch_size_parity ... ok
+test index::falkordb::data_structures::cow_btree::tests::const_generic_leaf_size_parity ... ok
+test index::falkordb::data_structures::cow_btree::tests::cow_writer_shares_committed_nodes_then_privatizes_on_write ... ok
+test index::falkordb::data_structures::cow_btree::tests::doc_bytes_accepts_exactly_the_readable_widths ... ok
+test index::falkordb::data_structures::cow_btree::tests::empty_and_single ... ok
+test index::falkordb::data_structures::cow_btree::tests::first_doc_does_not_return_a_removed_separator ... ok
+test index::falkordb::data_structures::cow_btree::tests::first_doc_handles_max_key ... ok
+test index::falkordb::data_structures::cow_btree::tests::churn_stays_compact ... ok
+test index::falkordb::data_structures::cow_btree::tests::format_migration ... ok
+test index::falkordb::data_structures::cow_btree::tests::insert_batch_handles_the_maximal_tuple ... ok
+test index::falkordb::data_structures::cow_btree::tests::insert_batch_merge_parity ... ok
+test index::falkordb::data_structures::cow_btree::tests::first_doc_matches_reference_across_configs ... ok
+test index::falkordb::data_structures::cow_btree::tests::insert_split_parity ... ok
+test index::falkordb::data_structures::cow_btree::str_leaf::tests::a_merge_matches_a_sorted_set ... ok
+test index::falkordb::data_structures::cow_btree::tests::integrity_from_sorted_well_formed_across_sizes ... ok
+test index::falkordb::data_structures::cow_btree::tests::is_empty_tracks_emptiness ... ok
+test index::falkordb::data_structures::cow_btree::tests::leaf_bytes_round_trip_through_a_byte_store ... ok
+test index::falkordb::data_structures::cow_btree::tests::leaf_format_roundtrip ... ok
+test index::falkordb::data_structures::cow_btree::tests::integrity_adversarial_ascending_then_cascade_delete ... ok
+test index::falkordb::data_structures::cow_btree::tests::no_index_compact_splice_arms ... ok
+test index::falkordb::data_structures::cow_btree::tests::low_cardinality_parity ... ok
+test index::falkordb::data_structures::cow_btree::tests::remove_batch_handles_the_maximal_tuple ... ok
+test effects::v3::emit::cascade::a_registered_type_past_the_limit_is_refused_too ... ok
+test effects::v3::emit::cascade::a_cancelled_edge_whose_type_does_not_fit_is_refused_before_anything_changes ... ok
+test index::falkordb::data_structures::cow_btree::tests::remove_batch_matches_single_removes_and_stays_valid ... ok
+test index::falkordb::data_structures::cow_btree::tests::remove_batch_never_leaves_a_single_child_branch ... ok
+test index::falkordb::data_structures::cow_btree::tests::remove_merge_parity ... ok
+test index::falkordb::data_structures::cow_btree::tests::strip_empty_middle_child_keeps_a_valid_separator ... ok
+test index::falkordb::docs::tests::a_distinct_union_is_lazy_and_dedups ... ok
+test index::falkordb::data_structures::cow_btree::tests::snapshot_is_isolated_from_a_concurrent_writer ... ok
+test index::falkordb::encode::tests::bool_parity ... ok
+test index::falkordb::encode::tests::bool_shares_a_numeric_key_but_not_an_equality ... ok
+test index::falkordb::encode::tests::encoded_order_matches_value_comparison ... ok
+test index::falkordb::encode::tests::int_float_interleave ... ok
+test index::falkordb::encode::tests::nan_and_non_numeric_reject ... ok
+test index::falkordb::encode::tests::roundtrip ... ok
+test index::falkordb::encode::tests::strictly_monotone_across_the_domain ... ok
+test index::falkordb::encode::tests::temporals_are_not_indexed ... ok
+test index::falkordb::encode::tests::zeros_collide ... ok
+test index::falkordb::falkordb_index::tests::a_building_column_makes_the_intersection_a_scan ... ok
+test index::falkordb::falkordb_index::tests::a_building_column_scans_for_strings_by_value ... ok
+test index::falkordb::falkordb_index::tests::a_building_index_counts_what_writers_left_for_its_next_batch ... ok
+test index::falkordb::falkordb_index::tests::a_column_reports_its_pages ... ok
+test index::falkordb::falkordb_index::tests::a_column_reports_both_trees_pages ... ok
+test index::falkordb::falkordb_index::tests::a_label_is_indexed_while_it_has_a_column ... ok
+test index::falkordb::falkordb_index::tests::a_union_across_columns_combines_and_dedups ... ok
+test effects::v3::emit::cascade::a_cancelled_edge_of_the_last_type_that_fits_is_cancelled ... ok
+test index::falkordb::falkordb_index::tests::a_compact_column_reports_its_pages ... ok
+test index::falkordb::falkordb_index::tests::create_then_lookup ... ok
+test index::falkordb::falkordb_index::tests::cross_attribute_conjunctions_intersect_columns ... ok
+test index::falkordb::falkordb_index::tests::building_column_gates_reads_until_finished ... ok
+test index::falkordb::falkordb_index::tests::equal_candidates_declines_what_it_cannot_rule_out ... ok
+test index::falkordb::falkordb_index::tests::new_version_is_copy_on_write ... ok
+test index::falkordb::falkordb_index::tests::node_and_edge_columns_do_not_collide ... ok
+test index::falkordb::falkordb_index::tests::query_numeric_routes_only_numeric_leaves_per_entity ... ok
+test index::falkordb::falkordb_index::tests::each_version_counts_the_pages_it_shares ... ok
+test index::falkordb::falkordb_index::tests::query_numeric_serves_in_lists_and_same_attribute_unions ... ok
+test index::falkordb::falkordb_index::tests::writes_apply_into_columns ... ok
+test index::falkordb::geo::tests::a_cover_contains_its_rectangle ... ok
+test index::falkordb::falkordb_index::tests::the_index_counts_node_and_edge_columns ... ok
+test index::falkordb::geo::tests::a_search_near_the_origin_narrows_to_its_neighbourhood ... ok
+test index::falkordb::geo::tests::cover_intervals_are_disjoint ... ok
+test index::falkordb::geo::tests::point_equality_answers_the_grid_cell ... ok
+test index::falkordb::geo::tests::polar_and_hemispheric_radii_take_the_whole_range ... ok
+test index::falkordb::geo::tests::remove_and_bulk_build_agree_with_incremental ... ok
+test index::falkordb::geo::tests::the_box_is_drawn_on_the_engines_sphere ... ok
+test index::falkordb::geo::tests::the_cover_holds_every_point_distance_accepts_at_the_edge ... ok
+test index::falkordb::geo::tests::the_grid_separates_distinct_places ... ok
+test index::falkordb::geo::tests::within_excludes_the_far_side_of_the_world_and_rejects_bad_radii ... ok
+test index::falkordb::numeric::tests::a_list_indexes_only_its_numeric_elements ... ok
+test index::falkordb::numeric::tests::a_scalar_and_a_list_element_do_not_share_a_tree ... ok
+test index::falkordb::numeric::tests::a_value_changing_kind_moves_between_trees ... ok
+test index::falkordb::numeric::tests::an_encoded_batch_fills_both_trees ... ok
+test index::falkordb::numeric::tests::batch_ops_match_single_ops ... ok
+test index::falkordb::numeric::tests::bulk_build_matches_incremental ... ok
+test index::falkordb::numeric::tests::duplicate_insert_is_idempotent ... ok
+test index::falkordb::numeric::tests::empty_and_degenerate_ranges ... ok
+test index::falkordb::geo::tests::within_returns_every_point_inside_the_circle ... ok
+test index::falkordb::numeric::tests::every_element_is_indexed_once ... ok
+test index::falkordb::numeric::tests::in_list_serves_all_numeric_and_declines_mixed_or_empty ... ok
+test index::falkordb::numeric::tests::key_sets_intersect_into_one_lookup ... ok
+test index::falkordb::numeric::tests::non_numeric_and_nan_are_not_indexed ... ok
+test index::falkordb::numeric::tests::or_declines_members_targeting_different_attributes ... ok
+test index::falkordb::numeric::tests::or_serves_equalities_and_lists_on_one_attribute ... ok
+test index::falkordb::numeric::tests::point_matches_all_ids_for_a_value ... ok
+test index::falkordb::numeric::tests::push_routes_a_geo_tuple_to_the_geo_slot ... ok
+test index::falkordb::numeric::tests::query_dispatches_leaf_predicates ... ok
+test index::falkordb::numeric::tests::range_inclusive_exclusive_unbounded ... ok
+test index::falkordb::numeric::tests::remove_deletes_one_tuple ... ok
+test index::falkordb::numeric::tests::same_key_conjunctions_fold_to_one_window ... ok
+test index::falkordb::numeric::tests::temporal_values_are_not_returned_by_a_numeric_range ... ok
+test index::falkordb::numeric::tests::union_builds_no_cursor_before_the_first_row ... ok
+test index::falkordb::numeric::tests::union_pins_one_snapshot_across_lazily_built_cursors ... ok
+test index::falkordb::numeric::tests::unservable_conjunctions_are_declined ... ok
+test index::falkordb::online_build::tests::a_batch_reads_what_its_index_has_read_between_the_floor_and_its_limit ... ok
+test index::falkordb::pending_writes::tests::a_change_of_kind_keeps_both_trees_changes ... ok
+test index::falkordb::numeric::tests::or_all_matches_a_fold_of_pairs ... ok
+test index::falkordb::pending_writes::tests::a_staged_change_is_32_bytes ... ok
+test index::falkordb::pending_writes::tests::the_last_change_to_a_string_wins ... ok
+test index::falkordb::pending_writes::tests::the_last_change_to_a_tuple_wins ... ok
+test index::falkordb::pending_writes::tests::untouched_tuples_pass_through_sorted ... ok
+test index::falkordb::pending_writes::tests::the_last_change_wins_in_a_long_log ... ok
+test index::falkordb::range::tests::a_mixed_union_reads_every_kind ... ok
+test index::falkordb::range::tests::a_distance_predicate_reaches_the_geo_kind ... ok
+test index::falkordb::range::tests::a_stored_value_is_found_by_its_own_predicate ... ok
+test index::falkordb::range::tests::a_union_of_values ... ok
+test index::falkordb::range::tests::a_union_over_array_elements_is_declined ... ok
+test index::falkordb::range::tests::a_union_with_ranges_is_served_once_per_doc ... ok
+test index::falkordb::range::tests::a_value_changing_kind_leaves_nothing_behind ... ok
+test index::falkordb::range::tests::batch_ops_match_single_ops ... ok
+test index::falkordb::range::tests::conjunctions_fold_and_intersect ... ok
+test index::falkordb::range::tests::conjunctions_fold_within_a_kind_and_die_across_kinds ... ok
+test index::falkordb::range::tests::cross_type_comparisons_answer_empty ... ok
+test index::falkordb::range::tests::each_type_reaches_its_own_kind ... ok
+test index::falkordb::range::tests::encode_value_keys_on_the_value ... ok
+test index::falkordb::range::tests::key_windows_intersect ... ok
+test index::falkordb::range::tests::list_elements_split_between_the_kinds ... ok
+test index::falkordb::range::tests::null_answers_empty_and_an_unheld_type_declines ... ok
+test index::falkordb::range::tests::points_ranges_and_array_probes_agree_with_the_scan ... ok
+test index::falkordb::tag::tests::a_range_reads_one_run_in_string_order ... ok
+test index::falkordb::tag::tests::a_removed_string_leaves_nothing_behind ... ok
+test index::falkordb::tag::tests::a_scalar_and_a_list_element_do_not_share_a_key_space ... ok
+test index::falkordb::tag::tests::a_selection_matches_by_value_and_intersects ... ok
+test index::falkordb::tag::tests::a_union_of_strings_reads_each_doc_once ... ok
+test index::falkordb::tag::tests::a_value_changing_kind_moves_between_trees ... ok
+test index::falkordb::tag::tests::duplicate_elements_contribute_one_tuple ... ok
+test index::falkordb::tag::tests::equality_is_exact_and_case_sensitive ... ok
+test index::falkordb::tag::tests::intersecting_many_unions_does_not_multiply_them ... ok
+test index::falkordb::tag::tests::lexicographic_range_bounds ... ok
+test index::falkordb::tag::tests::one_string_held_by_several_docs ... ok
+test index::falkordb::tag::tests::removing_an_unknown_string_changes_nothing ... ok
+test index::falkordb::tag::tests::tokenizer_hostile_strings_are_ordinary_keys ... ok
+test index::falkordb::tag::tests::tuples_move_between_copies_by_string ... ok
+test graph::id_space::differential::random_operation_sequences_agree_with_a_reference_model ... ok
+test index::falkordb::vector::tests::delete_only_w_freezes_with_freeze_tombs ... ok
+test index::falkordb::vector::tests::delete_step_arms ... ignored, measurement
+test index::falkordb::online_build::tests::a_local_host_publishes_holding_its_global_lock ... ok
+test index::falkordb::vector::tests::duplicates_stay_reachable ... FAILED
+test index::falkordb::vector::tests::merge_cost ... ignored, measurement
+test graph::endpoint_index::tests::random_edits_and_snapshots_agree_with_a_flat_reference ... ok
+test index::falkordb::vector::tests::reads_with_pending_deletes ... ignored, measurement
+test index::falkordb::vector::tests::churn_with_merges_keeps_every_live_node ... ok
+test index::falkordb::vector::tests::churn_keeps_every_live_node_reachable ... FAILED
+test index::falkordb::vector::tests::merge_after_heavy_deletes_on_a_sparse_graph ... ok
+test index::tests::edge_triple_roundtrip ... ok
+test index::tests::node_key_is_16_lowercase_hex ... ok
+test index::tests::node_key_roundtrip ... ok
+test index::text_index_options::tests::phonetic_off_spellings ... ok
+test mvcc_stats::tests::every_event_is_listed_once_at_its_own_place ... ok
+test narrow_int::tests::boundaries ... ok
+test parser::ast::tests::different_operators_are_not_merged ... ok
+test parser::ast::tests::nested_and_is_flattened_in_order ... ok
+test parser::ast::tests::nested_or_is_flattened ... ok
+test parser::ast::tests::no_operands_give_the_identity ... ok
+test parser::ast::tests::single_operand_collapses ... ok
+test parser::cypher::tests::accepted_expressions_stay_within_the_cap ... ok
+test parser::cypher::tests::bracket_alternatives_still_parse ... ok
+test parser::cypher::tests::chained_unary_signs_parse ... ok
+test index::falkordb::data_structures::cow_btree::tests::packed_compact_mutation_fuzz ... ok
+test parser::cypher::tests::collapsing_nesting_is_not_capped ... ok
+test parser::cypher::tests::invalid_syntax_is_rejected ... ok
+test index::falkordb::vector::tests::recall_against_brute_force ... ok
+test parser::cypher::tests::literal_params_match_the_expression_path ... ok
+test parser::cypher::tests::malformed_params_name_the_parameter ... ok
+test parser::cypher::tests::mismatched_brackets_in_a_list_are_still_rejected ... ok
+test parser::cypher::tests::negated_param_edge_cases ... ok
+test parser::cypher::tests::nested_pattern_comprehension_attempts_are_not_exponential ... ok
+test parser::cypher::tests::nesting_error_survives_the_parameter_wrapper ... ok
+test parser::cypher::tests::non_literal_params_report_what_they_did_before ... ok
+test parser::cypher::tests::not_not_keeps_its_type_check ... ok
+test parser::cypher::tests::ordinary_nesting_still_parses ... ok
+test parser::cypher::tests::parameters_and_remaining_query ... ok
+test parser::cypher::tests::paren_update_targets_and_colon_joined_types_are_rejected ... ok
+test parser::cypher::tests::predicates_chain_after_is_null ... ok
+test parser::cypher::tests::repeated_relationship_variable_is_rejected ... ok
+test parser::cypher::tests::shortest_path_edge_filter_at_end_of_input_is_an_error ... ok
+test parser::cypher::tests::slice_bound_errors_are_reported ... ok
+test parser::cypher::tests::unnegated_min_literal_overflows_under_postfix ... ok
+test parser::cypher::tests::deep_nesting_is_rejected_not_fatal ... ok
+test parser::lexer::tests::backtick_parameter_ascii ... ok
+test parser::lexer::tests::backtick_parameter_three_byte_utf8_does_not_panic ... ok
+test parser::lexer::tests::backtick_parameter_two_byte_utf8_does_not_panic ... ok
+test parser::lexer::tests::backtick_parameter_utf8_within_query_does_not_panic ... ok
+test parser::lexer::tests::block_comment_ends_at_star_slash ... ok
+test parser::lexer::tests::carriage_return_is_whitespace ... ok
+test parser::lexer::tests::every_spelling_of_two_to_the_63_lexes_as_min ... ok
+test parser::lexer::tests::format_error_quotes_a_short_query_whole ... ok
+test parser::lexer::tests::format_error_window_respects_char_boundaries ... ok
+test parser::lexer::tests::format_error_windows_a_long_query ... ok
+test parser::lexer::tests::lone_slash_is_division ... ok
+test parser::lexer::tests::plain_parameter ... ok
+test parser::lexer::tests::unterminated_backtick_parameter_errors_without_panic ... ok
+test parser::lexer::tests::unterminated_block_comment_is_not_a_comment ... ok
+test parser::lexer::tests::zero_with_exponent_is_float ... ok
+test parser::string_escape::tests::test_c_reference_parity_complex ... ok
+test parser::string_escape::tests::test_c_reference_parity_valid_escapes ... ok
+test parser::string_escape::tests::test_edge_case_alternating ... ok
+test parser::string_escape::tests::test_edge_case_long_string ... ok
+test parser::string_escape::tests::test_edge_case_only_backslashes ... ok
+test parser::string_escape::tests::test_edge_case_only_escapes ... ok
+test parser::string_escape::tests::test_edge_case_unrecognized_at_end ... ok
+test parser::string_escape::tests::test_escape_all_special_chars ... ok
+test parser::string_escape::tests::test_escape_backslashes ... ok
+test parser::string_escape::tests::test_escape_double_quote ... ok
+test parser::string_escape::tests::test_escape_empty_string ... ok
+test parser::string_escape::tests::test_escape_mixed_quotes ... ok
+test parser::string_escape::tests::test_escape_newlines_and_tabs ... ok
+test parser::string_escape::tests::test_escape_no_special_chars ... ok
+test parser::string_escape::tests::test_escape_single_quote ... ok
+test parser::string_escape::tests::test_escape_standard_characters ... ok
+test parser::string_escape::tests::test_escape_unicode_preserved ... ok
+test parser::cypher::tests::update_target_without_property_is_bounded ... ok
+test parser::string_escape::tests::test_roundtrip_all_special_chars ... ok
+test parser::string_escape::tests::test_roundtrip_backslashes ... ok
+test parser::string_escape::tests::test_roundtrip_quotes ... ok
+test parser::string_escape::tests::test_roundtrip_simple ... ok
+test parser::string_escape::tests::test_roundtrip_unicode ... ok
+test parser::string_escape::tests::test_unescape_all_escapes_in_one ... ok
+test parser::string_escape::tests::test_unescape_backslash_variations ... ok
+test parser::string_escape::tests::test_unescape_consecutive_escapes ... ok
+test parser::string_escape::tests::test_unescape_double_quote ... ok
+test parser::string_escape::tests::test_unescape_empty_string ... ok
+test parser::string_escape::tests::test_unescape_error_unterminated ... ok
+test parser::string_escape::tests::test_unescape_mixed_content ... ok
+test parser::string_escape::tests::test_unescape_mixed_quotes ... ok
+test parser::string_escape::tests::test_unescape_multiple_escapes ... ok
+test parser::string_escape::tests::test_unescape_no_escapes ... ok
+test parser::string_escape::tests::test_unescape_quotes_escaped ... ok
+test parser::string_escape::tests::test_unescape_single_quote ... ok
+test parser::string_escape::tests::test_unescape_standard_escapes ... ok
+test parser::string_escape::tests::test_unescape_start_and_end ... ok
+test parser::string_escape::tests::test_unescape_unicode_preserved ... ok
+test parser::string_escape::tests::test_unescape_unicode_requires_hex_digits ... ok
+test parser::string_escape::tests::test_unescape_unrecognized_escapes_preserved ... ok
+test planner::binder::tests::constants_equal_compares_mixed_numbers_exactly ... ok
+test planner::binder::tests::an_unnamed_entity_is_one_variable_in_its_own_scope ... ok
+test planner::binder::tests::parentheses_bind_to_the_same_ir ... ok
+test planner::binder::tests::parentheses_that_regroup_still_bind_differently ... ok
+test planner::binder::tests::unnamed_entities_are_never_a_written_name ... ok
+test planner::hop_order::tests::bench ... ignored, timing only
+test planner::hop_order::tests::extra_chains ... ok
+test planner::hop_order::tests::pr_cases ... ok
+test planner::optimizer::push_filters_down::tests::a_disjunction_restricts_each_input_of_a_cartesian_product ... ok
+test planner::optimizer::push_filters_down::tests::a_disjunction_restricts_the_node_bound_before_it ... ok
+test planner::optimizer::push_filters_down::tests::distinct_endpoint_attrs_both_survive ... ok
+test planner::optimizer::push_filters_down::tests::filter_never_lands_on_the_input_of_a_write ... ok
+test planner::optimizer::push_filters_down::tests::no_restriction_where_it_is_not_implied_or_not_safe ... ok
+test planner::optimizer::push_filters_down::tests::user_written_duplicate_is_not_touched ... ok
+test planner::optimizer::reduce_bound_edge::tests::anonymous_edge_in_a_named_path_is_bound ... ok
+test planner::optimizer::reduce_bound_edge::tests::deleted_edge_is_bound ... ok
+test planner::hop_order::tests::matches_reference_on_random_chains ... ok
+test planner::optimizer::reduce_bound_edge::tests::edge_read_after_a_with_barrier_is_bound ... ok
+test planner::optimizer::reduce_bound_edge::tests::filtered_edge_is_bound ... ok
+test planner::optimizer::reduce_bound_edge::tests::named_but_unread_edge_is_not_bound ... ok
+test planner::optimizer::reduce_bound_edge::tests::optional_traverse_keeps_the_distinction ... ok
+test planner::optimizer::reduce_bound_edge::tests::returned_edge_is_bound ... ok
+test planner::optimizer::reduce_bound_edge::tests::unread_edge_is_not_bound ... ok
+test planner::optimizer::reduce_var_len_path::tests::absorbed_edge_filter_lets_unused_path_be_skipped ... ok
+test planner::optimizer::reduce_var_len_path::tests::consumed_path_is_kept_despite_absorption ... ok
+test planner::optimizer::references::tests::finds_a_reference_inside_nested_and_or ... ok
+test planner::optimizer::reduce_var_len_path::tests::path_consumed_through_value_hash_join_is_kept ... ok
+test planner::optimizer::select_scan_node::tests::output_aliases_cover_copies_of_projections_and_aggregations ... ok
+test runtime::batch::tests::concat_ignores_bindings_of_empty_batch ... ok
+test runtime::batch::tests::to_owned_row_keeps_trailing_unbound_slots_in_scope ... ok
+test runtime::eval::tests::range_iter_stops_at_i64_bounds ... ok
+test runtime::f32_vector::tests::one_allocation_shared_by_clones ... ok
+test runtime::functions::conversion::float_to_string_tests::matches_java_double_to_string ... ok
+test runtime::functions::entity::tests::a_bare_number_after_a_string_still_names_the_type ... ok
+test runtime::functions::entity::tests::list_argument_mismatch_names_the_received_type ... ok
+test runtime::functions::entity::tests::node_argument_mismatch_names_the_received_type ... ok
+test runtime::functions::entity::tests::the_accepted_shapes_are_untouched ... ok
+test runtime::functions::entity::tests::the_arity_message_is_untouched ... ok
+test runtime::functions::entity::tests::vararg_mismatch_names_the_received_type ... ok
+test runtime::functions::list::tests::remove_span_clamps_huge_count ... ok
+test runtime::functions::temporal::compact_parser_rejects_junk_tests::colon_less_time_keeps_every_documented_form ... ok
+test runtime::functions::temporal::compact_parser_rejects_junk_tests::colon_less_time_rejects_embedded_letters ... ok
+test runtime::functions::temporal::compact_parser_rejects_junk_tests::compact_date_keeps_every_documented_form ... ok
+test runtime::functions::temporal::compact_parser_rejects_junk_tests::compact_date_rejects_embedded_letters ... ok
+test runtime::functions::temporal::compact_parser_rejects_junk_tests::compact_date_rejects_other_punctuation ... ok
+test runtime::functions::temporal::compact_parser_rejects_junk_tests::the_colon_time_form_is_untouched ... ok
+test runtime::functions::temporal::compact_parser_rejects_junk_tests::the_hyphenated_and_week_forms_are_untouched ... ok
+test runtime::functions::temporal::tests::date_day_of_week_is_iso ... ok
+test runtime::functions::temporal::tests::date_in_range_components_still_work ... ok
+test runtime::functions::temporal::tests::date_out_of_range_components_error_instead_of_panicking ... ok
+test runtime::functions::temporal::tests::date_week_string_with_multibyte_char_errors_instead_of_panicking ... ok
+test runtime::ops::batched_result_emitter::tests::absent_cap_leaves_default_ceiling ... ok
+test runtime::ops::batched_result_emitter::tests::an_uncapped_emitter_stays_at_batch_size ... ok
+test runtime::ops::batched_result_emitter::tests::cap_at_or_above_batch_size_is_ignored ... ok
+test runtime::ops::batched_result_emitter::tests::pack_ceiling_grows_back_to_batch_size ... ok
+test runtime::ops::batched_result_emitter::tests::zero_cap_clamps_to_one ... ok
+test runtime::ops::cartesian_product::tests::any_empty_branch_makes_the_product_empty ... ok
+test runtime::ops::cartesian_product::tests::merge_plan_lets_the_later_branch_win ... ok
+test runtime::ops::cartesian_product::tests::odometer_visits_every_combination_rightmost_first ... ok
+test runtime::ops::cartesian_product::tests::odometer_with_no_branches_wraps_immediately ... ok
+test runtime::ops::cartesian_product::tests::odometer_with_one_branch_counts_its_rows ... ok
+test runtime::ops::cartesian_product::tests::push_planned_matches_chained_push_merged ... ok
+test runtime::ops::edge_by_index_scan::tests::in_list_reaches_the_index_on_the_same_terms_as_an_or_of_its_members ... ok
+test runtime::ops::node_by_index_scan::tests::in_list_reaches_the_index_on_the_same_terms_as_an_or_of_its_members ... ok
+test runtime::ops::value_hash_join::tests::integer_fast_path_never_sees_a_null_bearing_key ... ok
+test runtime::ops::value_hash_join::tests::keys_match_requires_a_conclusive_equality ... ok
+test runtime::ops::value_hash_join::tests::keys_match_still_accepts_legitimate_joins ... ok
+test runtime::ops::value_hash_join::tests::unmatchable_build_keys_never_enter_the_table ... ok
+test runtime::orderset::tests::from_vec_drops_duplicates ... ok
+test runtime::orderset::tests::from_vec_keeps_distinct_elements ... ok
+test runtime::pending::label_effect_tests::cancelled_add_emits_no_set_labels ... ok
+test runtime::pending::label_effect_tests::cancelled_removal_emits_no_remove_labels ... ok
+test runtime::pending::label_effect_tests::cancelling_one_label_of_several_keeps_the_rest ... ok
+test runtime::pending::label_effect_tests::plain_remove_emits_remove_labels ... ok
+test runtime::pending::label_effect_tests::plain_set_emits_set_labels ... ok
+test runtime::pending::native_unique_tests::a_building_column_sends_the_check_to_the_scan ... ok
+test runtime::pending::native_unique_tests::a_composite_key_reads_its_most_selective_column ... ok
+test runtime::pending::native_unique_tests::a_composite_key_with_a_building_column_reads_its_ready_one ... ok
+test runtime::pending::native_unique_tests::a_mixed_key_looks_up_its_number_and_checks_the_whole_key ... ok
+test runtime::pending::native_unique_tests::a_numeric_duplicate_is_found_by_the_native_lookup ... ok
+test runtime::pending::native_unique_tests::a_string_duplicate_is_found_by_the_native_lookup ... ok
+test runtime::pending::native_unique_tests::an_edge_duplicate_is_found_by_the_native_lookup ... ok
+test runtime::pending::native_unique_tests::members_with_the_same_lookups_read_them_once ... ok
+test runtime::pending::property_nesting_tests::a_property_at_the_cap_is_valid ... ok
+test runtime::pending::property_nesting_tests::non_primitive_elements_keep_their_error ... ok
+test runtime::runtime::id_bound_tests::float_bounds_follow_the_f64_cast_of_the_id ... ok
+test runtime::pending::property_nesting_tests::a_property_past_the_cap_is_refused ... ok
+test runtime::string_pool::tests::the_empty_string_is_not_pooled_or_counted ... ok
+test runtime::value::arcstr_tests::concat_str_joins_every_byte_including_multibyte_and_empty ... ok
+test runtime::value::arcstr_tests::heap_size_is_one_allocation_split_across_shares_and_zero_for_literals ... ok
+test runtime::value::arcstr_tests::heap_size_never_exceeds_the_amortized_share_of_an_unshared_string ... ok
+test runtime::value::arcstr_tests::string_plus_string_is_concatenation ... ok
+test runtime::value::arcstr_tests::value_stays_two_words ... ok
+test runtime::value::date_format_tests::extreme_timestamps_keep_their_full_year ... ok
+test runtime::value::is_never_equal_tests::agrees_with_the_self_comparison_it_stands_for ... ok
+test runtime::value::is_never_equal_tests::compare_list_keeps_an_inconclusive_verdict ... ok
+test runtime::value::is_never_equal_tests::ordinary_values_are_not_never_equal ... ok
+test runtime::value::is_never_equal_tests::values_carrying_an_unknown_are_never_equal ... ok
+test runtime::value::nesting_tests::rdb_decode_accepts_the_cap ... ok
+test runtime::value::nesting_tests::rdb_decode_refuses_one_past_the_cap ... ok
+test runtime::value::nesting_tests::rdb_decode_refuses_the_advisory_payload ... ok
+test runtime::value::sort_cmp_tests::int_float_compare_exactly ... ok
+test runtime::value::sort_cmp_tests::nan_sorts_above_every_number_and_below_null ... ok
+test runtime::value::sort_cmp_tests::sort_cmp_equal_keys_hash_equally ... ok
+test runtime::value::nesting_tests::rdb_round_trip_at_the_cap ... ok
+test runtime::value::sort_cmp_tests::sorting_the_panicking_inputs_succeeds ... ok
+test runtime::value::value_of_type_tests::list_of_any_accepts_every_element ... ok
+test runtime::value::value_of_type_tests::size_signature_accepts_a_list_without_walking_it ... ok
+test runtime::value::value_of_type_tests::typed_list_still_checks_elements ... ok
+test runtime::value::vecf32_compare_tests::vecf32_empty_vectors_equal ... ok
+test runtime::value::vecf32_compare_tests::vecf32_equals_identical_vector ... ok
+test runtime::value::sort_cmp_tests::sort_cmp_is_a_total_order ... ok
+test runtime::value::vecf32_compare_tests::vecf32_first_difference_decides_at_any_position ... ok
+test runtime::value::vecf32_compare_tests::vecf32_unequals_different_dimension ... ok
+test runtime::value::vecf32_compare_tests::vecf32_unequals_different_vector ... ok
+test runtime::value::vecf32_compare_tests::vecf32_with_nan_components ... ok
+test runtime::vectorized::tests::test_cmp_op_flip ... ok
+test runtime::vectorized::tests::test_compare_empty ... ok
+test runtime::vectorized::tests::test_compare_f64_basic ... ok
+test runtime::vectorized::tests::test_compare_f64_nan ... ok
+test runtime::vectorized::tests::test_compare_i64_basic ... ok
+test runtime::vectorized::tests::test_compare_i64_with_nulls ... ok
+test runtime::vectorized::tests::test_compare_value_column_neq_keeps_disjoint_types ... ok
+test runtime::vectorized::tests::test_neq_maps_with_disjoint_values ... ok
+test runtime::vectorized::tests::test_compare_value_column_matches_scalar_eval ... ok
+test testkit::checker_tests::a_path_summed_in_another_order_is_valid ... ok
+test testkit::checker_tests::a_repeating_path_passes_the_witness_check ... ok
+test testkit::checker_tests::assert_path_valid_rejects_a_node_outside_the_graph - should panic ... ok
+test testkit::checker_tests::assert_path_valid_rejects_a_wrong_weight - should panic ... ok
+test testkit::checker_tests::checker_accepts_a_correct_index_on_varied_graphs ... ok
+test testkit::checker_tests::checker_catches_a_bogus_path - should panic ... ok
+test testkit::checker_tests::checker_catches_a_missing_path - should panic ... ok
+test testkit::checker_tests::checker_catches_a_path_over_a_closed_edge_with_a_detour - should panic ... ok
+test testkit::checker_tests::checker_catches_a_path_over_a_closed_edge_with_no_other_route - should panic ... ok
+test testkit::checker_tests::checker_catches_a_path_to_an_unreachable_node - should panic ... ok
+test testkit::checker_tests::checker_catches_a_wrong_weight - should panic ... ok
+test testkit::checker_tests::checker_reads_a_plus_inf_edge_as_no_edge ... ok
+test testkit::checker_tests::checker_rejects_a_repeating_path_with_correct_weight_and_hops - should panic ... ok
+test testkit::self_tests::a_plus_inf_edge_reads_as_no_edge ... ok
+test testkit::self_tests::an_overflow_on_a_node_reached_more_cheaply_is_harmless ... ok
+test testkit::self_tests::dijkstra_refuses_a_distance_that_overflows - should panic ... ok
+test testkit::self_tests::dijkstra_rejects_a_nan_weight - should panic ... ok
+test testkit::self_tests::dijkstra_rejects_a_negative_infinite_weight - should panic ... ok
+test testkit::self_tests::dijkstra_rejects_a_negative_weight - should panic ... ok
+test testkit::self_tests::disconnected_components_cannot_reach_across ... ok
+test testkit::self_tests::empty_and_single_node_have_no_edges ... ok
+test testkit::self_tests::generators_have_their_shapes ... ok
+test testkit::self_tests::random_sparse_allows_no_edges_on_a_single_node ... ok
+test testkit::self_tests::random_sparse_draws_no_self_loops ... ok
+test testkit::self_tests::random_sparse_is_deterministic_in_its_seed ... ok
+test testkit::self_tests::random_sparse_refuses_edges_on_a_single_node - should panic ... ok
+test testkit::self_tests::selfloop_unreachable ... ok
+test testkit::self_tests::tied_paths_all_resolve_to_the_same_weight ... ok
+test testkit::self_tests::weights_refuses_a_repeated_pair - should panic ... ok
+test testkit::self_tests::weights_stay_in_range_even_for_wmax_u32_max ... ok
+test testkit::self_tests::zero_weight_cycle_collapses_to_distance_zero ... ok
+test testkit::self_tests::zero_weight_edge_is_a_free_shortcut ... ok
+test testkit::checker_tests::checker_accepts_a_correct_index_on_zero_heavy_graphs ... ok
+test threadpool::tests::named_workers_carry_the_name ... ok
+test threadpool::tests::queue_slot_bounds_and_releases ... ok
+test threadpool::tests::workers_know_they_are_workers ... ok
+test udf::js_classes::tests::a_graph_is_lent_for_the_call_only ... ok
+test udf::type_convert::nesting_tests::a_self_containing_array_is_an_error ... ok
+test udf::type_convert::nesting_tests::js_array_at_the_cap_converts ... ok
+test udf::type_convert::nesting_tests::js_array_past_the_cap_is_an_error ... ok
+test udf::type_convert::nesting_tests::js_objects_count_toward_the_cap ... ok
+test udf::type_convert::nesting_tests::ordinary_nesting_round_trips ... ok
+test index::falkordb::data_structures::cow_btree::tests::integrity_differential_across_sizes ... ok
+test udf::type_convert::nesting_tests::value_to_js_respects_the_cap ... ok
+test index::falkordb::vector::tests::writer_copy_shares_pages_and_readers_keep_theirs ... ok
+test udf::type_convert::nesting_tests::the_advisory_array_is_an_error ... ok
+test parser::cypher::tests::list_literals_parse_in_linear_time ... ok
+test threadpool::tests::shutdown_within_leaves_a_blocked_job_behind ... ok
+test index::falkordb::vector::tests::reissue_and_update_across_graphs ... ok
+test index::falkordb::data_structures::cow_btree::str_cursor::tests::matches_a_sorted_set_under_random_writes ... ok
+test index::falkordb::data_structures::cow_btree::tests::remove_batch_keeps_the_tree_well_formed_for_any_window ... ok
+test index::falkordb::vector::tests::merge_keeps_live_set_reachability_and_recall ... ok
+test graph::graph::falkordb_index_tests::every_order_of_two_writers_and_two_batches_keeps_both_columns_right ... ok
+
+failures:
+
+---- index::falkordb::vector::tests::duplicates_stay_reachable stdout ----
+D1 live 1800 unreachable 7 (no incoming link 7, some incoming 0); guard room 1742 nearest 0 evict 0 failed 14
+  node 8293 (vector #0, 303 copies): indeg 0 (counted 0), in-links 0 of which from reachable 0, own links 2 of which to copies 1
+  node 8294 (vector #0, 303 copies): indeg 0 (counted 0), in-links 0 of which from reachable 0, own links 2 of which to copies 1
+  node 8295 (vector #0, 303 copies): indeg 0 (counted 0), in-links 0 of which from reachable 0, own links 2 of which to copies 1
+  node 8296 (vector #0, 303 copies): indeg 0 (counted 0), in-links 0 of which from reachable 0, own links 2 of which to copies 1
+  node 8297 (vector #0, 303 copies): indeg 0 (counted 0), in-links 0 of which from reachable 0, own links 2 of which to copies 1
+  node 8298 (vector #0, 303 copies): indeg 0 (counted 0), in-links 0 of which from reachable 0, own links 2 of which to copies 1
+  node 8299 (vector #0, 303 copies): indeg 0 (counted 0), in-links 0 of which from reachable 0, own links 2 of which to copies 1
+D1 copies of vector 0: 303; copies-in-own-list histogram {1: 302, 63: 1}
+
+thread 'index::falkordb::vector::tests::duplicates_stay_reachable' (37079358) panicked at graph/src/index/falkordb/vector.rs:6057:9:
+7 live nodes unreachable
+
+---- index::falkordb::vector::tests::churn_keeps_every_live_node_reachable stdout ----
+f=0 tomb=false ghost=0 eager=false step 500: live 323 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 0 nearest 0 evict 0 failed 0
+f=0 tomb=false ghost=0 eager=false step 1000: live 352 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 3 nearest 0 evict 0 failed 0
+f=0 tomb=false ghost=0 eager=false step 1500: live 334 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 4 nearest 0 evict 0 failed 0
+f=0 tomb=false ghost=0 eager=false step 2000: live 360 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 4 nearest 0 evict 0 failed 0
+f=0 tomb=false ghost=0 eager=false step 2500: live 337 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 4 nearest 0 evict 0 failed 0
+f=0 tomb=false ghost=0 eager=false step 3000: live 342 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 5 nearest 0 evict 0 failed 0
+f=100 tomb=false ghost=0 eager=false step 500: live 323 missing 0 extra 0 graphs 6
+f=100 tomb=false ghost=0 eager=false step 1000: live 352 missing 0 extra 0 graphs 9
+f=100 tomb=false ghost=0 eager=false step 1500: live 334 missing 0 extra 0 graphs 12
+f=100 tomb=false ghost=0 eager=false step 2000: live 360 missing 0 extra 0 graphs 15
+f=100 tomb=false ghost=0 eager=false step 2500: live 337 missing 0 extra 0 graphs 18
+f=100 tomb=false ghost=0 eager=false step 3000: live 342 missing 2 extra 0 graphs 21
+U1 MISSING 168: newest record in f6 (of 21), in-links 14 of which dead 14 (their in-links [12, 11, 12, 18, 12, 14, 12, 8, 8, 14, 9, 21, 14, 13]), entry 165
+U1 MISSING 192: newest record in f6 (of 21), in-links 15 of which dead 15 (their in-links [7, 11, 18, 12, 15, 9, 12, 10, 12, 8, 10, 21, 5, 13, 9]), entry 165
+f=100 tomb=true ghost=0 eager=false step 500: live 323 missing 0 extra 0 graphs 6
+f=100 tomb=true ghost=0 eager=false step 1000: live 352 missing 0 extra 0 graphs 9
+f=100 tomb=true ghost=0 eager=false step 1500: live 334 missing 0 extra 0 graphs 12
+f=100 tomb=true ghost=0 eager=false step 2000: live 360 missing 0 extra 0 graphs 15
+f=100 tomb=true ghost=0 eager=false step 2500: live 337 missing 0 extra 0 graphs 18
+f=100 tomb=true ghost=0 eager=false step 3000: live 342 missing 2 extra 0 graphs 21
+U1 MISSING 168: newest record in f6 (of 21), in-links 14 of which dead 0 (their in-links []), entry 165
+U1 MISSING 192: newest record in f6 (of 21), in-links 15 of which dead 0 (their in-links []), entry 165
+f=0 tomb=false ghost=1 eager=false step 500: live 323 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 16 nearest 0 evict 0 failed 0
+f=0 tomb=false ghost=1 eager=false step 1000: live 352 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 27 nearest 0 evict 0 failed 0
+f=0 tomb=false ghost=1 eager=false step 1500: live 334 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 72 nearest 0 evict 0 failed 0
+f=0 tomb=false ghost=1 eager=false step 2000: live 360 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 1755 nearest 0 evict 0 failed 14
+f=0 tomb=false ghost=1 eager=false step 2500: live 337 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 1769 nearest 0 evict 0 failed 14
+f=0 tomb=false ghost=1 eager=false step 3000: live 342 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 1775 nearest 0 evict 0 failed 14
+f=100 tomb=false ghost=1 eager=false step 500: live 323 missing 0 extra 0 graphs 6
+f=100 tomb=false ghost=1 eager=false step 1000: live 352 missing 0 extra 0 graphs 9
+f=100 tomb=false ghost=1 eager=false step 1500: live 334 missing 0 extra 0 graphs 12
+f=100 tomb=false ghost=1 eager=false step 2000: live 360 missing 0 extra 0 graphs 15
+f=100 tomb=false ghost=1 eager=false step 2500: live 337 missing 0 extra 0 graphs 18
+f=100 tomb=false ghost=1 eager=false step 3000: live 342 missing 0 extra 0 graphs 21
+f=100 tomb=true ghost=1 eager=false step 500: live 323 missing 0 extra 0 graphs 6
+f=100 tomb=true ghost=1 eager=false step 1000: live 352 missing 0 extra 0 graphs 9
+f=100 tomb=true ghost=1 eager=false step 1500: live 334 missing 0 extra 0 graphs 12
+f=100 tomb=true ghost=1 eager=false step 2000: live 360 missing 0 extra 0 graphs 15
+f=100 tomb=true ghost=1 eager=false step 2500: live 337 missing 0 extra 0 graphs 18
+f=100 tomb=true ghost=1 eager=false step 3000: live 342 missing 0 extra 0 graphs 21
+f=0 tomb=false ghost=0 eager=true step 500: live 323 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 1815 nearest 0 evict 0 failed 14
+f=0 tomb=false ghost=0 eager=true step 1000: live 352 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 1815 nearest 0 evict 0 failed 14
+f=0 tomb=false ghost=0 eager=true step 1500: live 334 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 1815 nearest 0 evict 0 failed 14
+f=0 tomb=false ghost=0 eager=true step 2000: live 360 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 1815 nearest 0 evict 0 failed 14
+f=0 tomb=false ghost=0 eager=true step 2500: live 337 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 1816 nearest 0 evict 0 failed 14
+f=0 tomb=false ghost=0 eager=true step 3000: live 342 missing 0 extra 0 graphs 1
+D2 unreachable from entry: no incoming 0, some incoming 0; guard room 1816 nearest 0 evict 0 failed 14
+f=100 tomb=false ghost=0 eager=true step 500: live 323 missing 0 extra 0 graphs 6
+f=100 tomb=false ghost=0 eager=true step 1000: live 352 missing 0 extra 0 graphs 9
+f=100 tomb=false ghost=0 eager=true step 1500: live 334 missing 0 extra 0 graphs 12
+f=100 tomb=false ghost=0 eager=true step 2000: live 360 missing 0 extra 0 graphs 15
+f=100 tomb=false ghost=0 eager=true step 2500: live 337 missing 0 extra 0 graphs 18
+f=100 tomb=false ghost=0 eager=true step 3000: live 342 missing 1 extra 0 graphs 21
+U1 MISSING 194: newest record in f12 (of 21), in-links 3 of which dead 3 (their in-links [14, 14, 9]), entry 179
+f=100 tomb=true ghost=0 eager=true step 500: live 323 missing 0 extra 0 graphs 6
+f=100 tomb=true ghost=0 eager=true step 1000: live 352 missing 0 extra 0 graphs 9
+f=100 tomb=true ghost=0 eager=true step 1500: live 334 missing 0 extra 0 graphs 12
+f=100 tomb=true ghost=0 eager=true step 2000: live 360 missing 0 extra 0 graphs 15
+f=100 tomb=true ghost=0 eager=true step 2500: live 337 missing 0 extra 0 graphs 18
+f=100 tomb=true ghost=0 eager=true step 3000: live 342 missing 1 extra 0 graphs 21
+U1 MISSING 194: newest record in f12 (of 21), in-links 3 of which dead 0 (their in-links []), entry 179
+U1 counters: [("u1_rewrites", 7622), ("u1_ns_unlink", 160843829), ("u1_dist_unlink", 1256399), ("u1_ns_rw_insert", 290830891), ("u1_dist_rw_insert", 6187659), ("u1_plain_inserts", 33346), ("u1_ns_plain_insert", 1396657355), ("u1_dist_plain_insert", 20738702), ("u1_shortcut_ok", 989), ("u1_scans", 1539), ("u1_ns_scan", 15120221), ("u1_scan_recs", 527473), ("u1_inlinks", 30094), ("u1_inlinks_dead", 1390), ("u1_verify_mismatch", 0), ("u1_orphans_left", 0), ("u1_entry_moves", 0), ("u1_lists_pruned", 7092), ("u1_guard_added", 22), ("u1_indeg_zero", 16), ("u1_orphans_left_nosrc", 0)]
+
+thread 'index::falkordb::vector::tests::churn_keeps_every_live_node_reachable' (37079293) panicked at graph/src/index/falkordb/vector.rs:4709:9:
+["f=100 tomb=false ghost=0 eager=true step 3000: 1 missing", "f=100 tomb=true ghost=0 eager=true step 3000: 1 missing"]
+
+
+failures:
+    index::falkordb::vector::tests::churn_keeps_every_live_node_reachable
+    index::falkordb::vector::tests::duplicates_stay_reachable
+
+test result: FAILED. 920 passed; 2 failed; 21 ignored; 0 measured; 0 filtered out; finished in 7.89s
+
+error: test failed, to rerun pass `-p graph --lib`
+     Running tests/matrix_concurrent_drop.rs (target/release/build/graph/06539f9d158aff4a/out/matrix_concurrent_drop-06539f9d158aff4a)
+
+running 1 test
+test concurrently_dropped_clones_free_the_matrix_once ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+   Doc-tests graph
+
+running 3 tests
+test graph/src/parser/cypher.rs - parser::cypher::Parser (line 200) ... ignored
+test graph/src/parser/string_escape.rs - parser::string_escape::cypher_escape (line 152) ... ok
+test graph/src/parser/string_escape.rs - parser::string_escape::cypher_unescape (line 63) ... ok
+
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+
+running 2 tests
+test graph/src/planner/tree.rs - planner::tree (line 8) ... ignored
+test graph/src/index/falkordb/data_structures/cow_btree/mod.rs - index::falkordb::data_structures::cow_btree::PageTree (line 140) - compile fail ... ok
+
+test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+all doctests ran in 5.71s; merged doctests compilation took 5.31s
+error: 1 target failed:
+    `-p graph --lib`
+exit 101

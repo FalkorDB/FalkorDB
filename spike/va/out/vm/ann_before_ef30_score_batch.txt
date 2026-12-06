@@ -1,0 +1,890 @@
+ Percent |	Source code & Disassembly of libfalkordb.so for cpu-clock (6679 samples, percent: local period)
+---------------------------------------------------------------------------------------------------------------
+         :
+         :
+         :
+         : 3      Disassembly of section .text:
+         :
+         : 5      000000000041f184 <<graph::index::falkordb::vector::VectorIndex>::score_batch>:
+         : 6      <graph::index::falkordb::vector::VectorIndex>::score_batch:
+    0.00 :   41f184: str     d8, [sp, #-112]!
+    0.00 :   41f188: stp     x29, x30, [sp, #16]
+    0.00 :   41f18c: stp     x28, x27, [sp, #32]
+    0.01 :   41f190: stp     x26, x25, [sp, #48]
+    0.00 :   41f194: stp     x24, x23, [sp, #64]
+    0.00 :   41f198: stp     x22, x21, [sp, #80]
+    0.00 :   41f19c: stp     x20, x19, [sp, #96]
+    0.01 :   41f1a0: add     x29, sp, #0x10
+    0.00 :   41f1a4: sub     sp, sp, #0x1, lsl #12
+    0.00 :   41f1a8: ldr     xzr, [sp]
+    0.10 :   41f1ac: sub     sp, sp, #0x630
+    0.00 :   41f1b0: movi    v0.2d, #0x0
+    0.00 :   41f1b4: ldr     xzr, [sp]
+    0.01 :   41f1b8: ldr     x24, [x29, #96]
+    0.00 :   41f1bc: mov     x26, x7
+    0.00 :   41f1c0: mov     x21, x6
+    0.00 :   41f1c4: mov     x22, x5
+    0.00 :   41f1c8: mov     x20, x4
+    0.00 :   41f1cc: str     x3, [sp, #24]
+    0.00 :   41f1d0: mov     x28, x2
+    0.00 :   41f1d4: mov     w25, w1
+    0.00 :   41f1d8: mov     x23, x0
+    0.00 :   41f1dc: stp     q0, q0, [sp, #32]
+    0.00 :   41f1e0: stp     q0, q0, [sp, #64]
+    0.00 :   41f1e4: stp     q0, q0, [sp, #96]
+    0.00 :   41f1e8: stp     q0, q0, [sp, #128]
+    0.00 :   41f1ec: stp     q0, q0, [sp, #160]
+    0.03 :   41f1f0: stp     q0, q0, [sp, #192]
+    0.03 :   41f1f4: stp     q0, q0, [sp, #224]
+    0.03 :   41f1f8: stp     q0, q0, [sp, #256]
+    0.01 :   41f1fc: bl      520bf4 <graph::index::falkordb::vector::g2::mode>
+    0.00 :   41f200: tst     w0, #0xff
+    0.00 :   41f204: b.eq    41f36c <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x1e8>  // b.none
+    0.00 :   41f208: cbz     x21, 41fb00 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x97c>
+    0.00 :   41f20c: mov     w27, w0
+    0.00 :   41f210: mov     x0, x28
+    0.00 :   41f214: mov     w1, w25
+    0.00 :   41f218: mov     x2, x23
+    0.00 :   41f21c: bl      520a54 <graph::index::falkordb::vector::g2::flat>
+    0.00 :   41f220: and     w8, w27, #0xff
+    0.00 :   41f224: cmp     w8, #0x2
+    0.00 :   41f228: b.ne    41fe18 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xc94>  // b.any
+    0.00 :   41f22c: movi    v0.2d, #0x0
+    0.00 :   41f230: ldr     x8, [x28]
+    0.00 :   41f234: str     q0, [sp, #1296]
+    0.00 :   41f238: str     q0, [sp, #1280]
+    0.00 :   41f23c: str     q0, [sp, #1264]
+    0.00 :   41f240: str     q0, [sp, #1248]
+    0.00 :   41f244: str     q0, [sp, #1232]
+    0.00 :   41f248: str     q0, [sp, #1216]
+    0.00 :   41f24c: str     q0, [sp, #1200]
+    0.00 :   41f250: str     q0, [sp, #1184]
+    0.00 :   41f254: str     q0, [sp, #1168]
+    0.00 :   41f258: str     q0, [sp, #1152]
+    0.00 :   41f25c: str     q0, [sp, #1136]
+    0.00 :   41f260: str     q0, [sp, #1120]
+    0.00 :   41f264: str     q0, [sp, #1104]
+    0.00 :   41f268: str     q0, [sp, #1088]
+    0.00 :   41f26c: str     q0, [sp, #1072]
+    0.00 :   41f270: str     q0, [sp, #1056]
+    0.00 :   41f274: str     q0, [sp, #2064]
+    0.00 :   41f278: str     q0, [sp, #2048]
+    0.00 :   41f27c: str     q0, [sp, #2032]
+    0.00 :   41f280: str     q0, [sp, #2016]
+    0.00 :   41f284: str     q0, [sp, #2000]
+    0.00 :   41f288: str     q0, [sp, #1984]
+    0.00 :   41f28c: str     q0, [sp, #1968]
+    0.00 :   41f290: str     q0, [sp, #1952]
+    0.00 :   41f294: str     q0, [sp, #1936]
+    0.00 :   41f298: str     q0, [sp, #1920]
+    0.00 :   41f29c: str     q0, [sp, #1904]
+    0.00 :   41f2a0: str     q0, [sp, #1888]
+    0.00 :   41f2a4: str     q0, [sp, #1872]
+    0.00 :   41f2a8: str     q0, [sp, #1856]
+    0.00 :   41f2ac: str     q0, [sp, #1840]
+    0.00 :   41f2b0: str     q0, [sp, #1824]
+    0.00 :   41f2b4: cbz     x24, 41fe18 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xc94>
+    0.00 :   41f2b8: mov     x10, xzr
+    0.00 :   41f2bc: add     x9, sp, #0x720
+    0.00 :   41f2c0: add     x11, sp, #0x420
+    0.00 :   41f2c4: b       41f2e0 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x15c>
+    0.00 :   41f2c8: mov     x12, xzr
+    0.00 :   41f2cc: str     xzr, [x11, x10, lsl #3]
+    0.00 :   41f2d0: add     x10, x10, #0x1
+    0.00 :   41f2d4: prfm    pldl1keep, [x12]
+    0.00 :   41f2d8: cmp     x24, x10
+    0.00 :   41f2dc: b.eq    41f334 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x1b0>  // b.none
+    0.00 :   41f2e0: ldr     x12, [x26, x10, lsl #3]
+    0.00 :   41f2e4: ldr     x14, [x8, #32]
+    0.00 :   41f2e8: lsr     x13, x12, #12
+    0.00 :   41f2ec: cmp     x13, x14
+    0.00 :   41f2f0: and     x14, x12, #0x3f
+    0.00 :   41f2f4: str     x14, [x9, x10, lsl #3]
+    0.00 :   41f2f8: b.cs    41f2c8 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x144>  // b.hs, b.nlast
+    0.00 :   41f2fc: ldr     x14, [x8, #24]
+    0.00 :   41f300: ldr     x13, [x14, x13, lsl #3]
+    0.00 :   41f304: cbz     x13, 41f2c8 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x144>
+    0.00 :   41f308: ubfx    x12, x12, #6, #6
+    0.00 :   41f30c: add     x12, x13, x12, lsl #3
+    0.00 :   41f310: ldr     x12, [x12, #16]
+    0.00 :   41f314: add     x13, x12, #0x10
+    0.00 :   41f318: cmp     x12, #0x0
+    0.00 :   41f31c: csel    x12, xzr, x13, eq       // eq = none
+    0.00 :   41f320: str     x12, [x11, x10, lsl #3]
+    0.00 :   41f324: add     x10, x10, #0x1
+    0.00 :   41f328: prfm    pldl1keep, [x12]
+    0.00 :   41f32c: cmp     x24, x10
+    0.00 :   41f330: b.ne    41f2e0 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x15c>  // b.any
+    0.00 :   41f334: mov     x8, xzr
+    0.00 :   41f338: add     x9, sp, #0x420
+    0.00 :   41f33c: add     x10, sp, #0x720
+    0.00 :   41f340: b       41f350 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x1cc>
+    0.00 :   41f344: add     x8, x8, #0x1
+    0.00 :   41f348: cmp     x24, x8
+    0.00 :   41f34c: b.eq    41fb28 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x9a4>  // b.none
+    0.00 :   41f350: ldr     x11, [x9, x8, lsl #3]
+    0.00 :   41f354: cbz     x11, 41f344 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x1c0>
+    0.00 :   41f358: ldr     x11, [x11, #8]
+    0.00 :   41f35c: ldr     x12, [x10, x8, lsl #3]
+    0.00 :   41f360: add     x11, x11, x12, lsl #3
+    0.00 :   41f364: prfm    pldl1keep, [x11]
+    0.00 :   41f368: b       41f344 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x1c0>
+    0.00 :   41f36c: ldr     x27, [x29, #112]
+    0.00 :   41f370: cbz     x27, 41f78c <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x608>
+    0.00 :   41f374: ldrb    w8, [x29, #120]
+    0.00 :   41f378: ldr     x19, [x29, #104]
+    0.00 :   41f37c: add     x0, sp, #0x120
+    0.00 :   41f380: ldr     x28, [x28]
+    0.01 :   41f384: mov     w1, wzr
+    0.00 :   41f388: mov     w2, #0x300                      // #768
+    0.00 :   41f38c: stur    x20, [x29, #-8]
+    0.00 :   41f390: str     w8, [sp, #20]
+    0.00 :   41f394: bl      1d8280 <memset@plt>
+    0.00 :   41f398: lsl     x20, x24, #3
+    0.00 :   41f39c: add     x0, sp, #0x120
+    0.00 :   41f3a0: mov     x1, x26
+    0.00 :   41f3a4: mov     x2, x20
+    0.00 :   41f3a8: bl      1d8830 <memcpy@plt>
+    0.00 :   41f3ac: lsl     x2, x27, #3
+    0.01 :   41f3b0: add     x8, sp, #0x120
+    0.00 :   41f3b4: mov     x1, x19
+    0.00 :   41f3b8: add     x0, x8, x20
+    0.00 :   41f3bc: str     x20, [sp, #8]
+    0.01 :   41f3c0: bl      1d8830 <memcpy@plt>
+    0.00 :   41f3c4: add     x0, sp, #0x420
+    0.00 :   41f3c8: mov     w1, wzr
+    0.00 :   41f3cc: mov     w2, #0x300                      // #768
+    0.00 :   41f3d0: bl      1d8280 <memset@plt>
+    0.01 :   41f3d4: add     x19, x27, x24
+    0.00 :   41f3d8: ldr     w27, [sp, #20]
+    0.06 :   41f3dc: add     x0, sp, #0x720
+    0.00 :   41f3e0: mov     w1, wzr
+    0.00 :   41f3e4: mov     w2, #0x300                      // #768
+    0.00 :   41f3e8: bl      1d8280 <memset@plt>
+    0.00 :   41f3ec: tst     w27, #0xff
+    0.00 :   41f3f0: csel    x8, x24, x19, eq        // eq = none
+    0.00 :   41f3f4: cbz     x8, 41f474 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x2f0>
+    0.00 :   41f3f8: add     x9, sp, #0x420
+    0.00 :   41f3fc: add     x10, sp, #0x720
+    0.00 :   41f400: add     x11, sp, #0x120
+    0.00 :   41f404: b       41f420 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x29c>
+    0.00 :   41f408: mov     x12, xzr
+    0.00 :   41f40c: str     xzr, [x9], #8
+    0.00 :   41f410: subs    x8, x8, #0x1
+    0.00 :   41f414: prfm    pldl1keep, [x12]
+    0.00 :   41f418: add     x10, x10, #0x8
+    0.00 :   41f41c: b.eq    41f474 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x2f0>  // b.none
+    0.04 :   41f420: ldr     x12, [x11], #8
+    0.01 :   41f424: ldr     x14, [x28, #32]
+    0.12 :   41f428: lsr     x13, x12, #12
+    0.00 :   41f42c: and     x15, x12, #0x3f
+    0.03 :   41f430: str     x15, [x10]
+    0.00 :   41f434: cmp     x13, x14
+    0.16 :   41f438: b.cs    41f408 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x284>  // b.hs, b.nlast
+    0.01 :   41f43c: ldr     x14, [x28, #24]
+    0.16 :   41f440: ldr     x13, [x14, x13, lsl #3]
+    0.16 :   41f444: cbz     x13, 41f408 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x284>
+    0.07 :   41f448: ubfx    x12, x12, #6, #6
+    0.00 :   41f44c: add     x12, x13, x12, lsl #3
+    0.04 :   41f450: ldr     x12, [x12, #16]
+    7.73 :   41f454: add     x13, x12, #0x10
+    0.10 :   41f458: cmp     x12, #0x0
+    0.00 :   41f45c: csel    x12, xzr, x13, eq       // eq = none
+    0.06 :   41f460: str     x12, [x9], #8
+    0.04 :   41f464: subs    x8, x8, #0x1
+    0.00 :   41f468: prfm    pldl1keep, [x12]
+    5.78 :   41f46c: add     x10, x10, #0x8
+    0.00 :   41f470: b.ne    41f420 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x29c>  // b.any
+    0.00 :   41f474: tst     w27, #0xfe
+    0.00 :   41f478: ldur    x20, [x29, #-8]
+    0.00 :   41f47c: csel    x8, x19, x24, ne        // ne = any
+    0.00 :   41f480: cbz     x8, 41f4b8 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x334>
+    0.00 :   41f484: add     x9, sp, #0x720
+    0.00 :   41f488: add     x10, sp, #0x420
+    0.01 :   41f48c: b       41f49c <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x318>
+    0.00 :   41f490: subs    x8, x8, #0x1
+    0.09 :   41f494: add     x9, x9, #0x8
+    0.01 :   41f498: b.eq    41f4b8 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x334>  // b.none
+    0.06 :   41f49c: ldr     x11, [x10], #8
+    0.03 :   41f4a0: cbz     x11, 41f490 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x30c>
+    0.16 :   41f4a4: ldr     x11, [x11, #8]
+    0.57 :   41f4a8: ldr     x12, [x9]
+    0.12 :   41f4ac: add     x11, x11, x12, lsl #3
+    0.01 :   41f4b0: prfm    pldl1keep, [x11]
+    6.71 :   41f4b4: b       41f490 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x30c>
+    0.01 :   41f4b8: add     x0, sp, #0xa20
+    0.00 :   41f4bc: mov     w1, wzr
+    0.00 :   41f4c0: mov     w2, #0x300                      // #768
+    0.00 :   41f4c4: bl      1d8280 <memset@plt>
+    0.00 :   41f4c8: add     x0, sp, #0xd20
+    0.00 :   41f4cc: mov     w1, wzr
+    0.00 :   41f4d0: mov     w2, #0x300                      // #768
+    0.00 :   41f4d4: bl      1d8280 <memset@plt>
+    0.00 :   41f4d8: and     w8, w27, #0xff
+    0.01 :   41f4dc: cmp     w8, #0x2
+    0.00 :   41f4e0: csel    x8, x19, x24, hi        // hi = pmore
+    0.00 :   41f4e4: cbz     x8, 41f564 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x3e0>
+    0.00 :   41f4e8: add     x9, sp, #0xd20
+    0.00 :   41f4ec: add     x10, sp, #0xa20
+    0.00 :   41f4f0: add     x11, sp, #0x720
+    0.00 :   41f4f4: add     x12, sp, #0x420
+    0.00 :   41f4f8: mov     w13, #0xc                       // #12
+    0.00 :   41f4fc: b       41f51c <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x398>
+    0.00 :   41f500: str     xzr, [x12]
+    0.00 :   41f504: add     x9, x9, #0x8
+    0.00 :   41f508: subs    x8, x8, #0x1
+    0.00 :   41f50c: add     x10, x10, #0x8
+    0.00 :   41f510: add     x11, x11, #0x8
+    0.00 :   41f514: add     x12, x12, #0x8
+    0.00 :   41f518: b.eq    41f564 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x3e0>  // b.none
+    0.00 :   41f51c: ldr     x14, [x12]
+    0.10 :   41f520: cbz     x14, 41f504 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x380>
+    0.00 :   41f524: ldr     x16, [x14, #16]
+    0.09 :   41f528: ldr     x15, [x11]
+    0.00 :   41f52c: cmp     x15, x16
+    0.00 :   41f530: b.cs    41f500 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x37c>  // b.hs, b.nlast
+    0.00 :   41f534: ldr     x16, [x14, #8]
+    0.01 :   41f538: add     x15, x16, x15, lsl #3
+    0.00 :   41f53c: ldrh    w16, [x15, #6]
+    1.03 :   41f540: cbz     w16, 41f500 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x37c>
+    0.03 :   41f544: ldr     w16, [x15]
+    0.03 :   41f548: ldrh    w15, [x15, #4]
+    0.06 :   41f54c: ldr     x14, [x14, #32]
+    0.00 :   41f550: str     x16, [x10]
+    0.00 :   41f554: umaddl  x14, w16, w13, x14
+    0.00 :   41f558: str     x15, [x9]
+    0.00 :   41f55c: prfm    pldl1keep, [x14]
+    6.92 :   41f560: b       41f504 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x380>
+    0.00 :   41f564: add     x0, sp, #0x1, lsl #12
+    0.01 :   41f568: mov     w1, wzr
+    0.00 :   41f56c: mov     w2, #0x300                      // #768
+    0.00 :   41f570: add     x0, x0, #0x20
+    0.00 :   41f574: add     x26, sp, #0x1, lsl #12
+    0.00 :   41f578: add     x26, x26, #0x20
+    0.00 :   41f57c: bl      1d8280 <memset@plt>
+    0.00 :   41f580: tst     w27, #0xfc
+    0.00 :   41f584: csel    x8, x19, x24, ne        // ne = any
+    0.00 :   41f588: cbz     x8, 41f660 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x4dc>
+    0.00 :   41f58c: mov     x9, xzr
+    0.00 :   41f590: add     x10, sp, #0x420
+    0.01 :   41f594: add     x11, sp, #0xa20
+    0.00 :   41f598: add     x12, sp, #0xd20
+    0.00 :   41f59c: mov     w13, #0xc                       // #12
+    0.00 :   41f5a0: b       41f5b0 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x42c>
+    0.04 :   41f5a4: add     x9, x9, #0x1
+    0.01 :   41f5a8: cmp     x9, x8
+    0.00 :   41f5ac: b.eq    41f660 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x4dc>  // b.none
+    0.00 :   41f5b0: ldr     x14, [x10, x9, lsl #3]
+    0.07 :   41f5b4: cbz     x14, 41f5a4 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x420>
+    0.00 :   41f5b8: ldr     x0, [x11, x9, lsl #3]
+    0.00 :   41f5bc: ldr     x16, [x12, x9, lsl #3]
+    0.07 :   41f5c0: ldr     x2, [x14, #40]
+    0.13 :   41f5c4: adds    x1, x16, x0
+    0.03 :   41f5c8: b.cs    41fec4 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xd40>  // b.hs, b.nlast
+    0.00 :   41f5cc: cmp     x1, x2
+    0.00 :   41f5d0: b.hi    41fec4 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xd40>  // b.pmore
+    0.01 :   41f5d4: cbz     x16, 41f5a4 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x420>
+    0.00 :   41f5d8: ldr     x15, [x14, #32]
+    0.00 :   41f5dc: cmp     x16, #0x1
+    0.12 :   41f5e0: madd    x15, x0, x13, x15
+    0.06 :   41f5e4: b.eq    41f624 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x4a0>  // b.none
+    0.01 :   41f5e8: mov     x17, xzr
+    0.00 :   41f5ec: b       41f5fc <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x478>
+    0.00 :   41f5f0: sub     x16, x16, x18
+    0.00 :   41f5f4: cmp     x16, #0x1
+    0.00 :   41f5f8: b.ls    41f620 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x49c>  // b.plast
+    0.00 :   41f5fc: lsr     x18, x16, #1
+    0.00 :   41f600: add     x0, x18, x17
+    0.00 :   41f604: add     x1, x0, x0, lsl #1
+    0.00 :   41f608: lsl     x1, x1, #2
+    0.06 :   41f60c: ldrh    w1, [x15, x1]
+    2.50 :   41f610: cmp     w1, w25, uxth
+    0.00 :   41f614: b.hi    41f5f0 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x46c>  // b.pmore
+    0.06 :   41f618: mov     x17, x0
+    0.00 :   41f61c: b       41f5f0 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x46c>
+    0.04 :   41f620: madd    x15, x17, x13, x15
+    0.00 :   41f624: ldrh    w16, [x15]
+    0.00 :   41f628: cmp     w16, w25, uxth
+    0.01 :   41f62c: b.ne    41f5a4 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x420>  // b.any
+    0.01 :   41f630: ldrb    w16, [x15, #10]
+    2.32 :   41f634: cmp     w16, #0x9
+    0.00 :   41f638: b.ne    41f5a4 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x420>  // b.any
+    0.01 :   41f63c: ldur    w0, [x15, #2]
+    0.19 :   41f640: ldr     x1, [x14, #64]
+    4.52 :   41f644: cmp     x1, x0
+    0.00 :   41f648: b.ls    41ff3c <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xdb8>  // b.plast
+    0.10 :   41f64c: ldr     x14, [x14, #56]
+    0.00 :   41f650: add     x14, x14, x0, lsl #4
+    0.00 :   41f654: str     x14, [x26, x9, lsl #3]
+    0.00 :   41f658: prfm    pldl1keep, [x14]
+    7.49 :   41f65c: b       41f5a4 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x420>
+    0.00 :   41f660: add     x0, sp, #0x1, lsl #12
+    0.00 :   41f664: mov     w1, wzr
+    0.00 :   41f668: mov     w2, #0x300                      // #768
+    0.00 :   41f66c: add     x0, x0, #0x320
+    0.00 :   41f670: bl      1d8280 <memset@plt>
+    0.01 :   41f674: and     w8, w27, #0xff
+    0.00 :   41f678: cmp     w8, #0x4
+    0.00 :   41f67c: csel    x8, x19, x24, hi        // hi = pmore
+    0.00 :   41f680: cbz     x8, 41f6cc <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x548>
+    0.00 :   41f684: add     x9, sp, #0x1, lsl #12
+    0.01 :   41f688: add     x10, sp, #0x1, lsl #12
+    0.00 :   41f68c: add     x9, x9, #0x320
+    0.00 :   41f690: add     x10, x10, #0x20
+    0.00 :   41f694: b       41f6a4 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x520>
+    0.00 :   41f698: subs    x8, x8, #0x1
+    0.00 :   41f69c: add     x9, x9, #0x8
+    0.03 :   41f6a0: b.eq    41f6cc <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x548>  // b.none
+    0.01 :   41f6a4: ldr     x11, [x10], #8
+    0.01 :   41f6a8: cbz     x11, 41f698 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x514>
+    0.03 :   41f6ac: ldrb    w12, [x11]
+    0.73 :   41f6b0: cmp     w12, #0xa
+    0.03 :   41f6b4: b.ne    41f698 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x514>  // b.any
+    0.06 :   41f6b8: ldr     x11, [x11, #8]
+    0.01 :   41f6bc: add     x11, x11, #0x10
+    0.03 :   41f6c0: str     x11, [x9]
+    0.00 :   41f6c4: prfm    pldl1keep, [x11]
+    5.33 :   41f6c8: b       41f698 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x514>
+    0.00 :   41f6cc: cbz     x24, 41f6e0 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x55c>
+    0.00 :   41f6d0: ldr     x2, [sp, #8]
+    0.00 :   41f6d4: add     x0, sp, #0x20
+    0.00 :   41f6d8: mov     w1, wzr
+    0.00 :   41f6dc: bl      1d8280 <memset@plt>
+    0.00 :   41f6e0: and     w11, w27, #0xff
+    0.00 :   41f6e4: cmp     w11, #0x5
+    0.00 :   41f6e8: csel    x8, x19, x24, hi        // hi = pmore
+    0.01 :   41f6ec: cbz     x8, 41f784 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x600>
+    0.00 :   41f6f0: lsl     x10, x23, #2
+    0.00 :   41f6f4: add     x13, sp, #0x1, lsl #12
+    0.00 :   41f6f8: mov     x9, xzr
+    0.00 :   41f6fc: add     x13, x13, #0x320
+    0.00 :   41f700: add     x14, sp, #0x20
+    0.00 :   41f704: adds    x10, x10, #0x10
+    0.00 :   41f708: cset    w12, ne // ne = any
+    0.00 :   41f70c: cmp     w11, #0x7
+    0.00 :   41f710: csinc   w11, w12, wzr, cs       // cs = hs, nlast
+    0.00 :   41f714: csinc   x12, x10, xzr, cs       // cs = hs, nlast
+    0.00 :   41f718: b       41f728 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x5a4>
+    0.00 :   41f71c: add     x9, x9, #0x1
+    0.00 :   41f720: cmp     x9, x8
+    0.04 :   41f724: b.eq    41f784 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x600>  // b.none
+    0.03 :   41f728: ldr     x15, [x13, x9, lsl #3]
+    0.00 :   41f72c: cbz     x15, 41f71c <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x598>
+    0.00 :   41f730: ldr     x15, [x15]
+    1.20 :   41f734: ldr     x16, [x15]
+   32.82 :   41f738: cmp     x16, x23
+    0.00 :   41f73c: b.ne    41f71c <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x598>  // b.any
+    0.10 :   41f740: cmp     x9, x24
+    0.01 :   41f744: b.cs    41f75c <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x5d8>  // b.hs, b.nlast
+    0.01 :   41f748: add     x16, x15, #0x10
+    0.00 :   41f74c: str     x16, [x14, x9, lsl #3]
+    0.00 :   41f750: mov     x16, x10
+    0.00 :   41f754: cbnz    x10, 41f764 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x5e0>
+    0.00 :   41f758: b       41f71c <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x598>
+    0.00 :   41f75c: mov     x16, x12
+    0.00 :   41f760: cbz     w11, 41f71c <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x598>
+    0.00 :   41f764: lsr     x17, x16, #6
+    0.00 :   41f768: tst     x16, #0x3f
+    0.13 :   41f76c: cinc    x16, x17, ne    // ne = any
+    0.16 :   41f770: prfm    pldl1keep, [x15]
+    0.18 :   41f774: subs    x16, x16, #0x1
+    0.00 :   41f778: add     x15, x15, #0x40
+    0.39 :   41f77c: b.ne    41f770 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x5ec>  // b.any
+    0.00 :   41f780: b       41f71c <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x598>
+    0.00 :   41f784: cbnz    x21, 41f7ac <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x628>
+    0.00 :   41f788: b       41fb00 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x97c>
+    0.03 :   41f78c: cbz     x21, 41fb00 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x97c>
+    0.01 :   41f790: ldr     x0, [x28]
+    0.01 :   41f794: add     x5, sp, #0x20
+    0.00 :   41f798: mov     x1, x26
+    0.00 :   41f79c: mov     x2, x24
+    0.00 :   41f7a0: mov     w3, w25
+    0.00 :   41f7a4: mov     x4, x23
+    0.00 :   41f7a8: bl      43cee0 <<graph::graph::attribute_store::AttributeStore>::vec_f32_staged>
+    0.03 :   41f7ac: mov     w8, #0x4                        // #4
+    0.00 :   41f7b0: movi    v0.2d, #0x0
+    0.00 :   41f7b4: add     x9, sp, #0x1, lsl #12
+    0.00 :   41f7b8: str     x8, [sp, #4896]
+    0.00 :   41f7bc: ldp     x26, x25, [x29, #128]
+    0.00 :   41f7c0: str     x8, [sp, #4912]
+    0.01 :   41f7c4: mov     x24, xzr
+    0.00 :   41f7c8: add     x9, x9, #0x320
+    0.00 :   41f7cc: str     x8, [sp, #4928]
+    0.00 :   41f7d0: add     x10, sp, #0xd20
+    0.00 :   41f7d4: str     x8, [sp, #4944]
+    0.00 :   41f7d8: str     x8, [sp, #4960]
+    0.00 :   41f7dc: str     x8, [sp, #4976]
+    0.00 :   41f7e0: str     x8, [sp, #4992]
+    0.00 :   41f7e4: str     x8, [sp, #5008]
+    0.00 :   41f7e8: str     x8, [sp, #5024]
+    0.00 :   41f7ec: str     x8, [sp, #5040]
+    0.00 :   41f7f0: str     x8, [sp, #5056]
+    0.00 :   41f7f4: str     x8, [sp, #5072]
+    0.00 :   41f7f8: str     x8, [sp, #5088]
+    0.00 :   41f7fc: str     x8, [sp, #5104]
+    0.00 :   41f800: str     x8, [sp, #5120]
+    0.00 :   41f804: str     x8, [sp, #5136]
+    0.00 :   41f808: str     x8, [sp, #5152]
+    0.00 :   41f80c: str     x8, [sp, #5168]
+    0.00 :   41f810: str     x8, [sp, #5184]
+    0.04 :   41f814: str     x8, [sp, #5200]
+    0.04 :   41f818: str     x8, [sp, #5216]
+    0.00 :   41f81c: str     x8, [sp, #5232]
+    0.01 :   41f820: str     x8, [sp, #5248]
+    0.03 :   41f824: str     x8, [sp, #5264]
+    0.01 :   41f828: str     x8, [sp, #5280]
+    0.00 :   41f82c: str     x8, [sp, #5296]
+    0.00 :   41f830: str     x8, [sp, #5312]
+    0.00 :   41f834: str     x8, [sp, #5328]
+    0.03 :   41f838: str     x8, [sp, #5344]
+    0.00 :   41f83c: str     x8, [sp, #5360]
+    0.00 :   41f840: str     x8, [sp, #5376]
+    0.00 :   41f844: str     x8, [sp, #5392]
+    0.00 :   41f848: ldp     x19, x8, [x29, #144]
+    0.00 :   41f84c: str     xzr, [sp, #4904]
+    0.01 :   41f850: str     xzr, [sp, #4920]
+    0.03 :   41f854: stur    x8, [x29, #-8]
+    0.00 :   41f858: add     x8, sp, #0x20
+    0.00 :   41f85c: str     xzr, [sp, #4936]
+    0.03 :   41f860: str     xzr, [sp, #4952]
+    0.01 :   41f864: str     xzr, [sp, #4968]
+    0.00 :   41f868: str     xzr, [sp, #4984]
+    0.00 :   41f86c: str     xzr, [sp, #5000]
+    0.04 :   41f870: str     xzr, [sp, #5016]
+    0.01 :   41f874: str     xzr, [sp, #5032]
+    0.00 :   41f878: str     xzr, [sp, #5048]
+    0.00 :   41f87c: str     xzr, [sp, #5064]
+    0.01 :   41f880: str     xzr, [sp, #5080]
+    0.00 :   41f884: str     xzr, [sp, #5096]
+    0.01 :   41f888: str     xzr, [sp, #5112]
+    0.03 :   41f88c: str     xzr, [sp, #5128]
+    0.00 :   41f890: str     xzr, [sp, #5144]
+    0.00 :   41f894: str     xzr, [sp, #5160]
+    0.03 :   41f898: str     xzr, [sp, #5176]
+    0.01 :   41f89c: str     xzr, [sp, #5192]
+    0.00 :   41f8a0: str     xzr, [sp, #5208]
+    0.00 :   41f8a4: str     xzr, [sp, #5224]
+    0.00 :   41f8a8: str     xzr, [sp, #5240]
+    0.01 :   41f8ac: str     xzr, [sp, #5256]
+    0.01 :   41f8b0: str     xzr, [sp, #5272]
+    0.03 :   41f8b4: str     xzr, [sp, #5288]
+    0.01 :   41f8b8: str     xzr, [sp, #5304]
+    0.01 :   41f8bc: str     xzr, [sp, #5320]
+    0.01 :   41f8c0: str     xzr, [sp, #5336]
+    0.00 :   41f8c4: str     xzr, [sp, #5352]
+    0.01 :   41f8c8: str     xzr, [sp, #5368]
+    0.03 :   41f8cc: str     xzr, [sp, #5384]
+    0.00 :   41f8d0: str     xzr, [sp, #5400]
+    0.01 :   41f8d4: str     q0, [sp, #3472]
+    0.00 :   41f8d8: str     q0, [sp, #3456]
+    0.01 :   41f8dc: str     q0, [sp, #3440]
+    0.00 :   41f8e0: str     q0, [sp, #3424]
+    0.00 :   41f8e4: str     q0, [sp, #3408]
+    0.00 :   41f8e8: str     q0, [sp, #3392]
+    0.01 :   41f8ec: str     q0, [sp, #3376]
+    0.03 :   41f8f0: str     q0, [sp, #3360]
+    0.00 :   41f8f4: b       41f904 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x780>
+    0.22 :   41f8f8: subs    x21, x21, #0x1
+    0.00 :   41f8fc: add     x22, x22, #0x4
+    0.00 :   41f900: b.eq    41f92c <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x7a8>  // b.none
+    0.25 :   41f904: ldr     x11, [x8], #8
+    0.12 :   41f908: cbz     x11, 41f8f8 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x774>
+    0.19 :   41f90c: cmp     x24, #0x1f
+    0.00 :   41f910: b.hi    41ff08 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xd84>  // b.pmore
+    0.18 :   41f914: add     x12, x9, x24, lsl #4
+    0.00 :   41f918: stp     x11, x23, [x12]
+    0.00 :   41f91c: ldr     w11, [x22]
+    0.09 :   41f920: str     w11, [x10, x24, lsl #2]
+    0.00 :   41f924: add     x24, x24, #0x1
+    0.00 :   41f928: b       41f8f8 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x774>
+    0.00 :   41f92c: movi    v0.2d, #0x0
+    0.01 :   41f930: cmp     x24, #0x21
+    0.00 :   41f934: str     q0, [sp, #4240]
+    0.01 :   41f938: str     q0, [sp, #4224]
+    0.00 :   41f93c: str     q0, [sp, #4208]
+    0.01 :   41f940: str     q0, [sp, #4192]
+    0.00 :   41f944: str     q0, [sp, #4176]
+    0.00 :   41f948: str     q0, [sp, #4160]
+    0.00 :   41f94c: str     q0, [sp, #4144]
+    0.00 :   41f950: str     q0, [sp, #4128]
+    0.01 :   41f954: b.cs    41fef0 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xd6c>  // b.hs, b.nlast
+    0.00 :   41f958: add     x2, sp, #0x1, lsl #12
+    0.00 :   41f95c: add     x4, sp, #0x1, lsl #12
+    0.00 :   41f960: ldr     x0, [sp, #24]
+    0.03 :   41f964: add     x2, x2, #0x320
+    0.00 :   41f968: add     x4, x4, #0x20
+    0.00 :   41f96c: mov     x1, x20
+    0.00 :   41f970: mov     x3, x24
+    0.00 :   41f974: mov     x5, x24
+    0.00 :   41f978: add     x21, sp, #0x1, lsl #12
+    0.00 :   41f97c: add     x21, x21, #0x20
+    0.00 :   41f980: bl      4eb9e8 <graph::index::falkordb::vector::sqeuclid_many>
+    0.00 :   41f984: ldr     x8, [x19]
+    0.07 :   41f988: add     x8, x8, x24
+    0.00 :   41f98c: str     x8, [x19]
+    0.00 :   41f990: cbz     x24, 41fb00 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x97c>
+    0.00 :   41f994: ldur    x8, [x29, #-8]
+    0.00 :   41f998: ldr     x20, [x25, #16]
+    0.00 :   41f99c: mov     x22, xzr
+    0.00 :   41f9a0: ldr     x23, [x8]
+    0.00 :   41f9a4: b       41f9c4 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x840>
+    0.00 :   41f9a8: ldur    x9, [x29, #-8]
+    0.04 :   41f9ac: str     x28, [x9]
+    0.03 :   41f9b0: add     x22, x22, #0x1
+    0.00 :   41f9b4: mov     x20, x8
+    0.01 :   41f9b8: mov     x23, x28
+    0.04 :   41f9bc: cmp     x22, x24
+    0.00 :   41f9c0: b.eq    41fb00 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x97c>  // b.none
+    0.34 :   41f9c4: ldr     s8, [x21, x22, lsl #2]
+    0.12 :   41f9c8: cmp     x20, x26
+    0.00 :   41f9cc: b.cs    41f9dc <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x858>  // b.hs, b.nlast
+    0.00 :   41f9d0: cbz     x20, 41fac8 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x944>
+    0.00 :   41f9d4: ldr     x8, [x25, #8]
+    0.00 :   41f9d8: b       41f9f8 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x874>
+    0.01 :   41f9dc: sub     x0, x20, #0x1
+    0.00 :   41f9e0: cbz     x20, 41ff2c <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xda8>
+    0.01 :   41f9e4: ldr     x8, [x25, #8]
+    0.15 :   41f9e8: add     x9, x0, x0, lsl #1
+    0.01 :   41f9ec: ldr     s0, [x8, x9, lsl #2]
+    0.57 :   41f9f0: fcmp    s8, s0
+    0.01 :   41f9f4: b.ge    41fabc <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x938>  // b.tcont
+    0.19 :   41f9f8: cmp     x20, #0x1
+    0.09 :   41f9fc: b.ne    41fa84 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x900>  // b.any
+    0.00 :   41fa00: mov     x9, xzr
+    0.15 :   41fa04: add     x10, x9, x9, lsl #1
+    0.01 :   41fa08: ldr     s0, [x8, x10, lsl #2]
+    0.10 :   41fa0c: fcmp    s0, s8
+    0.03 :   41fa10: cinc    x28, x9, mi     // mi = first
+    0.00 :   41fa14: ldr     x8, [x25]
+    0.03 :   41fa18: add     x9, sp, #0xd20
+    0.00 :   41fa1c: ldr     w27, [x9, x22, lsl #2]
+    0.03 :   41fa20: cmp     x20, x8
+    0.00 :   41fa24: b.eq    41fae0 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x95c>  // b.none
+    0.01 :   41fa28: mov     w9, #0xc                        // #12
+    0.00 :   41fa2c: ldr     x8, [x25, #8]
+    0.00 :   41fa30: madd    x19, x28, x9, x8
+    0.01 :   41fa34: subs    x8, x20, x28
+    0.03 :   41fa38: b.ls    41fa50 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x8cc>  // b.plast
+    0.22 :   41fa3c: add     x8, x8, x8, lsl #1
+    0.00 :   41fa40: add     x0, x19, #0xc
+    0.00 :   41fa44: mov     x1, x19
+    0.00 :   41fa48: lsl     x2, x8, #2
+    0.00 :   41fa4c: bl      1d79e0 <memmove@plt>
+    0.00 :   41fa50: add     x8, x20, #0x1
+    0.01 :   41fa54: cmp     x20, x26
+    0.00 :   41fa58: str     s8, [x19]
+    0.01 :   41fa5c: str     w27, [x19, #4]
+    0.01 :   41fa60: strb    wzr, [x19, #8]
+    0.03 :   41fa64: str     x8, [x25, #16]
+    0.06 :   41fa68: b.cc    41fa74 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x8f0>  // b.lo, b.ul, b.last
+    0.00 :   41fa6c: str     x20, [x25, #16]
+    0.01 :   41fa70: mov     x8, x20
+    0.03 :   41fa74: cmp     x28, x23
+    0.00 :   41fa78: b.cc    41f9a8 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x824>  // b.lo, b.ul, b.last
+    0.00 :   41fa7c: mov     x28, x23
+    0.00 :   41fa80: b       41f9b0 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x82c>
+    0.09 :   41fa84: mov     x9, xzr
+    0.00 :   41fa88: mov     x10, x20
+    0.00 :   41fa8c: b       41fa9c <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x918>
+    0.94 :   41fa90: sub     x10, x10, x11
+    0.24 :   41fa94: cmp     x10, #0x1
+    0.00 :   41fa98: b.ls    41fa04 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x880>  // b.plast
+    0.46 :   41fa9c: lsr     x11, x10, #1
+    0.01 :   41faa0: add     x12, x11, x9
+    0.00 :   41faa4: add     x13, x12, x12, lsl #1
+    0.06 :   41faa8: ldr     s0, [x8, x13, lsl #2]
+    0.55 :   41faac: fcmp    s0, s8
+    0.15 :   41fab0: b.pl    41fa90 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x90c>  // b.nfrst
+    0.58 :   41fab4: mov     x9, x12
+    0.46 :   41fab8: b       41fa90 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x90c>
+    1.18 :   41fabc: mov     x8, x20
+    0.13 :   41fac0: mov     x28, x23
+    0.01 :   41fac4: b       41f9b0 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x82c>
+    0.04 :   41fac8: mov     x28, xzr
+    0.00 :   41facc: ldr     x8, [x25]
+    0.00 :   41fad0: add     x9, sp, #0xd20
+    0.00 :   41fad4: ldr     w27, [x9, x22, lsl #2]
+    0.00 :   41fad8: cmp     x20, x8
+    0.00 :   41fadc: b.ne    41fa28 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x8a4>  // b.any
+    0.00 :   41fae0: mov     x0, x25
+    0.00 :   41fae4: bl      1f2a1c <<alloc::raw_vec::RawVec<graph::index::falkordb::geo::cover::Cell>>::grow_one>
+    0.00 :   41fae8: mov     w9, #0xc                        // #12
+    0.00 :   41faec: ldr     x8, [x25, #8]
+    0.00 :   41faf0: madd    x19, x28, x9, x8
+    0.00 :   41faf4: subs    x8, x20, x28
+    0.00 :   41faf8: b.hi    41fa3c <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x8b8>  // b.pmore
+    0.00 :   41fafc: b       41fa50 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x8cc>
+    0.00 :   41fb00: add     sp, sp, #0x1, lsl #12
+    0.01 :   41fb04: add     sp, sp, #0x630
+    0.00 :   41fb08: ldp     x20, x19, [sp, #96]
+    0.09 :   41fb0c: ldp     x22, x21, [sp, #80]
+    0.00 :   41fb10: ldp     x24, x23, [sp, #64]
+    0.01 :   41fb14: ldp     x26, x25, [sp, #48]
+    0.00 :   41fb18: ldp     x28, x27, [sp, #32]
+    0.04 :   41fb1c: ldp     x29, x30, [sp, #16]
+    0.01 :   41fb20: ldr     d8, [sp], #112
+    0.00 :   41fb24: ret
+    0.00 :   41fb28: movi    v0.2d, #0x0
+    0.00 :   41fb2c: mov     x8, xzr
+    0.00 :   41fb30: add     x9, sp, #0x420
+    0.00 :   41fb34: add     x10, sp, #0x720
+    0.00 :   41fb38: add     x11, sp, #0xa20
+    0.00 :   41fb3c: add     x12, sp, #0xd20
+    0.00 :   41fb40: mov     w13, #0xc                       // #12
+    0.00 :   41fb44: str     q0, [sp, #2832]
+    0.00 :   41fb48: str     q0, [sp, #2816]
+    0.00 :   41fb4c: str     q0, [sp, #2800]
+    0.00 :   41fb50: str     q0, [sp, #2784]
+    0.00 :   41fb54: str     q0, [sp, #2768]
+    0.00 :   41fb58: str     q0, [sp, #2752]
+    0.00 :   41fb5c: str     q0, [sp, #2736]
+    0.00 :   41fb60: str     q0, [sp, #2720]
+    0.00 :   41fb64: str     q0, [sp, #2704]
+    0.00 :   41fb68: str     q0, [sp, #2688]
+    0.00 :   41fb6c: str     q0, [sp, #2672]
+    0.00 :   41fb70: str     q0, [sp, #2656]
+    0.00 :   41fb74: str     q0, [sp, #2640]
+    0.00 :   41fb78: str     q0, [sp, #2624]
+    0.00 :   41fb7c: str     q0, [sp, #2608]
+    0.00 :   41fb80: str     q0, [sp, #2592]
+    0.00 :   41fb84: str     q0, [sp, #3600]
+    0.00 :   41fb88: str     q0, [sp, #3584]
+    0.00 :   41fb8c: str     q0, [sp, #3568]
+    0.00 :   41fb90: str     q0, [sp, #3552]
+    0.00 :   41fb94: str     q0, [sp, #3536]
+    0.00 :   41fb98: str     q0, [sp, #3520]
+    0.00 :   41fb9c: str     q0, [sp, #3504]
+    0.00 :   41fba0: str     q0, [sp, #3488]
+    0.00 :   41fba4: str     q0, [sp, #3472]
+    0.00 :   41fba8: str     q0, [sp, #3456]
+    0.00 :   41fbac: str     q0, [sp, #3440]
+    0.00 :   41fbb0: str     q0, [sp, #3424]
+    0.00 :   41fbb4: str     q0, [sp, #3408]
+    0.00 :   41fbb8: str     q0, [sp, #3392]
+    0.00 :   41fbbc: str     q0, [sp, #3376]
+    0.00 :   41fbc0: str     q0, [sp, #3360]
+    0.00 :   41fbc4: b       41fbd8 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xa54>
+    0.00 :   41fbc8: str     xzr, [x9, x8, lsl #3]
+    0.00 :   41fbcc: add     x8, x8, #0x1
+    0.00 :   41fbd0: cmp     x24, x8
+    0.00 :   41fbd4: b.eq    41fc20 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xa9c>  // b.none
+    0.00 :   41fbd8: ldr     x14, [x9, x8, lsl #3]
+    0.00 :   41fbdc: cbz     x14, 41fbcc <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xa48>
+    0.00 :   41fbe0: ldr     x16, [x14, #16]
+    0.00 :   41fbe4: ldr     x15, [x10, x8, lsl #3]
+    0.00 :   41fbe8: cmp     x15, x16
+    0.00 :   41fbec: b.cs    41fbc8 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xa44>  // b.hs, b.nlast
+    0.00 :   41fbf0: ldr     x16, [x14, #8]
+    0.00 :   41fbf4: add     x15, x16, x15, lsl #3
+    0.00 :   41fbf8: ldrh    w16, [x15, #6]
+    0.00 :   41fbfc: cbz     w16, 41fbc8 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xa44>
+    0.00 :   41fc00: ldr     w16, [x15]
+    0.00 :   41fc04: ldrh    w15, [x15, #4]
+    0.00 :   41fc08: ldr     x14, [x14, #32]
+    0.00 :   41fc0c: str     x16, [x11, x8, lsl #3]
+    0.00 :   41fc10: str     x15, [x12, x8, lsl #3]
+    0.00 :   41fc14: umaddl  x14, w16, w13, x14
+    0.00 :   41fc18: prfm    pldl1keep, [x14]
+    0.00 :   41fc1c: b       41fbcc <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xa48>
+    0.00 :   41fc20: movi    v0.2d, #0x0
+    0.00 :   41fc24: add     x13, sp, #0x1, lsl #12
+    0.00 :   41fc28: mov     x8, xzr
+    0.00 :   41fc2c: add     x9, sp, #0x420
+    0.00 :   41fc30: add     x10, sp, #0xa20
+    0.00 :   41fc34: add     x11, sp, #0xd20
+    0.00 :   41fc38: mov     w12, #0xc                       // #12
+    0.00 :   41fc3c: add     x13, x13, #0x20
+    0.00 :   41fc40: str     q0, [sp, #4368]
+    0.00 :   41fc44: str     q0, [sp, #4352]
+    0.00 :   41fc48: str     q0, [sp, #4336]
+    0.00 :   41fc4c: str     q0, [sp, #4320]
+    0.00 :   41fc50: str     q0, [sp, #4304]
+    0.00 :   41fc54: str     q0, [sp, #4288]
+    0.00 :   41fc58: str     q0, [sp, #4272]
+    0.00 :   41fc5c: str     q0, [sp, #4256]
+    0.00 :   41fc60: str     q0, [sp, #4240]
+    0.00 :   41fc64: str     q0, [sp, #4224]
+    0.00 :   41fc68: str     q0, [sp, #4208]
+    0.00 :   41fc6c: str     q0, [sp, #4192]
+    0.00 :   41fc70: str     q0, [sp, #4176]
+    0.00 :   41fc74: str     q0, [sp, #4160]
+    0.00 :   41fc78: str     q0, [sp, #4144]
+    0.00 :   41fc7c: str     q0, [sp, #4128]
+    0.00 :   41fc80: b       41fca0 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xb1c>
+    0.00 :   41fc84: ldr     x14, [x14, #56]
+    0.00 :   41fc88: add     x14, x14, x0, lsl #4
+    0.00 :   41fc8c: str     x14, [x13, x8, lsl #3]
+    0.00 :   41fc90: prfm    pldl1keep, [x14]
+    0.00 :   41fc94: add     x8, x8, #0x1
+    0.00 :   41fc98: cmp     x8, x24
+    0.00 :   41fc9c: b.eq    41fd48 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xbc4>  // b.none
+    0.00 :   41fca0: ldr     x14, [x9, x8, lsl #3]
+    0.00 :   41fca4: cbz     x14, 41fc94 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xb10>
+    0.00 :   41fca8: ldr     x0, [x10, x8, lsl #3]
+    0.00 :   41fcac: ldr     x16, [x11, x8, lsl #3]
+    0.00 :   41fcb0: ldr     x2, [x14, #40]
+    0.00 :   41fcb4: adds    x1, x16, x0
+    0.00 :   41fcb8: b.cs    41fed0 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xd4c>  // b.hs, b.nlast
+    0.00 :   41fcbc: cmp     x1, x2
+    0.00 :   41fcc0: b.hi    41fed0 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xd4c>  // b.pmore
+    0.00 :   41fcc4: cbz     x16, 41fc94 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xb10>
+    0.00 :   41fcc8: ldr     x15, [x14, #32]
+    0.00 :   41fccc: cmp     x16, #0x1
+    0.00 :   41fcd0: madd    x15, x0, x12, x15
+    0.00 :   41fcd4: b.eq    41fd14 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xb90>  // b.none
+    0.00 :   41fcd8: mov     x17, xzr
+    0.00 :   41fcdc: b       41fcec <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xb68>
+    0.00 :   41fce0: sub     x16, x16, x18
+    0.00 :   41fce4: cmp     x16, #0x1
+    0.00 :   41fce8: b.ls    41fd10 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xb8c>  // b.plast
+    0.00 :   41fcec: lsr     x18, x16, #1
+    0.00 :   41fcf0: add     x0, x18, x17
+    0.00 :   41fcf4: add     x1, x0, x0, lsl #1
+    0.00 :   41fcf8: lsl     x1, x1, #2
+    0.00 :   41fcfc: ldrh    w1, [x15, x1]
+    0.00 :   41fd00: cmp     w1, w25, uxth
+    0.00 :   41fd04: b.hi    41fce0 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xb5c>  // b.pmore
+    0.00 :   41fd08: mov     x17, x0
+    0.00 :   41fd0c: b       41fce0 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xb5c>
+    0.00 :   41fd10: madd    x15, x17, x12, x15
+    0.00 :   41fd14: ldrh    w16, [x15]
+    0.00 :   41fd18: cmp     w16, w25, uxth
+    0.00 :   41fd1c: b.ne    41fc94 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xb10>  // b.any
+    0.00 :   41fd20: ldrb    w16, [x15, #10]
+    0.00 :   41fd24: cmp     w16, #0x9
+    0.00 :   41fd28: b.ne    41fc94 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xb10>  // b.any
+    0.00 :   41fd2c: ldur    w0, [x15, #2]
+    0.00 :   41fd30: ldr     x1, [x14, #64]
+    0.00 :   41fd34: cmp     x1, x0
+    0.00 :   41fd38: b.hi    41fc84 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xb00>  // b.pmore
+    0.00 :   41fd3c: adrp    x2, 2de4000 <__do_global_dtors_aux_fini_array_entry+0x6d58>
+    0.00 :   41fd40: add     x2, x2, #0xed8
+    0.00 :   41fd44: bl      20053c <core::panicking::panic_bounds_check>
+    0.00 :   41fd48: movi    v0.2d, #0x0
+    0.00 :   41fd4c: add     x8, sp, #0x1, lsl #12
+    0.00 :   41fd50: add     x9, sp, #0x1, lsl #12
+    0.00 :   41fd54: add     x8, x8, #0x320
+    0.00 :   41fd58: add     x9, x9, #0x20
+    0.00 :   41fd5c: mov     x10, x24
+    0.00 :   41fd60: str     q0, [sp, #5136]
+    0.00 :   41fd64: str     q0, [sp, #5120]
+    0.00 :   41fd68: str     q0, [sp, #5104]
+    0.00 :   41fd6c: str     q0, [sp, #5088]
+    0.00 :   41fd70: str     q0, [sp, #5072]
+    0.00 :   41fd74: str     q0, [sp, #5056]
+    0.00 :   41fd78: str     q0, [sp, #5040]
+    0.00 :   41fd7c: str     q0, [sp, #5024]
+    0.00 :   41fd80: str     q0, [sp, #5008]
+    0.00 :   41fd84: str     q0, [sp, #4992]
+    0.00 :   41fd88: str     q0, [sp, #4976]
+    0.00 :   41fd8c: str     q0, [sp, #4960]
+    0.00 :   41fd90: str     q0, [sp, #4944]
+    0.00 :   41fd94: str     q0, [sp, #4928]
+    0.00 :   41fd98: str     q0, [sp, #4912]
+    0.00 :   41fd9c: str     q0, [sp, #4896]
+    0.00 :   41fda0: b       41fdb0 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xc2c>
+    0.00 :   41fda4: subs    x10, x10, #0x1
+    0.00 :   41fda8: add     x8, x8, #0x8
+    0.00 :   41fdac: b.eq    41fdd8 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xc54>  // b.none
+    0.00 :   41fdb0: ldr     x11, [x9], #8
+    0.00 :   41fdb4: cbz     x11, 41fda4 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xc20>
+    0.00 :   41fdb8: ldrb    w12, [x11]
+    0.00 :   41fdbc: cmp     w12, #0xa
+    0.00 :   41fdc0: b.ne    41fda4 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xc20>  // b.any
+    0.00 :   41fdc4: ldr     x11, [x11, #8]
+    0.00 :   41fdc8: add     x11, x11, #0x10
+    0.00 :   41fdcc: str     x11, [x8]
+    0.00 :   41fdd0: prfm    pldl1keep, [x11]
+    0.00 :   41fdd4: b       41fda4 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xc20>
+    0.00 :   41fdd8: add     x8, sp, #0x1, lsl #12
+    0.00 :   41fddc: add     x9, sp, #0x20
+    0.00 :   41fde0: mov     w10, #0x4                       // #4
+    0.00 :   41fde4: add     x8, x8, #0x320
+    0.00 :   41fde8: mov     x11, x24
+    0.00 :   41fdec: b       41fdfc <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xc78>
+    0.00 :   41fdf0: subs    x11, x11, #0x1
+    0.00 :   41fdf4: add     x9, x9, #0x8
+    0.00 :   41fdf8: b.eq    41fe18 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xc94>  // b.none
+    0.00 :   41fdfc: ldr     x12, [x8], #8
+    0.00 :   41fe00: str     xzr, [x9]
+    0.00 :   41fe04: cbz     x12, 41fdf0 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xc6c>
+    0.00 :   41fe08: ldr     x12, [x12]
+    0.00 :   41fe0c: cbz     x12, 41fdf0 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xc6c>
+    0.00 :   41fe10: str     x10, [x9]
+    0.00 :   41fe14: b       41fdf0 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xc6c>
+    0.00 :   41fe18: lsl     x9, x23, #2
+    0.00 :   41fe1c: mov     x0, xzr
+    0.00 :   41fe20: adrp    x10, 2f40000 <__dso_handle>
+    0.00 :   41fe24: adrp    x11, 2f40000 <__dso_handle>
+    0.00 :   41fe28: add     x11, x11, #0x7c0
+    0.00 :   41fe2c: adrp    x12, 2f40000 <__dso_handle>
+    0.00 :   41fe30: adrp    x13, 2f40000 <__dso_handle>
+    0.00 :   41fe34: add     x14, sp, #0x20
+    0.00 :   41fe38: b       41fe4c <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xcc8>
+    0.00 :   41fe3c: str     xzr, [x14, x0, lsl #3]
+    0.00 :   41fe40: add     x0, x0, #0x1
+    0.00 :   41fe44: cmp     x0, x21
+    0.00 :   41fe48: b.eq    41f7ac <<graph::index::falkordb::vector::VectorIndex>::score_batch+0x628>  // b.none
+    0.00 :   41fe4c: and     w8, w27, #0xff
+    0.00 :   41fe50: cmp     w8, #0x1
+    0.00 :   41fe54: b.eq    41fe60 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xcdc>  // b.none
+    0.00 :   41fe58: ldr     x8, [x14, x0, lsl #3]
+    0.00 :   41fe5c: cbz     x8, 41fe40 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xcbc>
+    0.00 :   41fe60: cmp     x0, x24
+    0.00 :   41fe64: b.cs    41ff1c <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xd98>  // b.hs, b.nlast
+    0.00 :   41fe68: ldr     x8, [x26, x0, lsl #3]
+    0.00 :   41fe6c: ldr     x15, [x10, #2008]
+    0.00 :   41fe70: cmp     x8, x15
+    0.00 :   41fe74: b.cs    41fe3c <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xcb8>  // b.hs, b.nlast
+    0.00 :   41fe78: ldr     x15, [x12, #2000]
+    0.00 :   41fe7c: ldrb    w15, [x15, x8]
+    0.00 :   41fe80: cbz     w15, 41fe3c <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xcb8>
+    0.00 :   41fe84: ldr     x15, [x11, #32]
+    0.00 :   41fe88: ldr     x1, [x11]
+    0.00 :   41fe8c: mul     x8, x15, x8
+    0.00 :   41fe90: cmp     x8, x1
+    0.00 :   41fe94: b.hi    41fedc <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xd58>  // b.pmore
+    0.00 :   41fe98: ldr     x15, [x13, #1976]
+    0.00 :   41fe9c: add     x8, x15, x8, lsl #2
+    0.00 :   41fea0: str     x8, [x14, x0, lsl #3]
+    0.00 :   41fea4: cbz     x9, 41fe40 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xcbc>
+    0.00 :   41fea8: mov     x15, xzr
+    0.00 :   41feac: add     x16, x8, x15
+    0.00 :   41feb0: add     x15, x15, #0x40
+    0.00 :   41feb4: prfm    pldl1keep, [x16]
+    0.00 :   41feb8: cmp     x15, x9
+    0.00 :   41febc: b.cc    41feac <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xd28>  // b.lo, b.ul, b.last
+    0.00 :   41fec0: b       41fe40 <<graph::index::falkordb::vector::VectorIndex>::score_batch+0xcbc>
+    0.00 :   41fec4: adrp    x3, 2de4000 <__do_global_dtors_aux_fini_array_entry+0x6d58>
+    0.00 :   41fec8: add     x3, x3, #0xf20
+    0.00 :   41fecc: bl      2006d8 <core::slice::index::slice_index_fail>
+    0.00 :   41fed0: adrp    x3, 2de4000 <__do_global_dtors_aux_fini_array_entry+0x6d58>
+    0.00 :   41fed4: add     x3, x3, #0xef0
+    0.00 :   41fed8: bl      2006d8 <core::slice::index::slice_index_fail>
+    0.00 :   41fedc: adrp    x3, 2de2000 <__do_global_dtors_aux_fini_array_entry+0x4d58>
+    0.00 :   41fee0: add     x3, x3, #0xb38
+    0.00 :   41fee4: mov     x0, x8
+    0.00 :   41fee8: mov     x2, x1
+    0.00 :   41feec: bl      2006d8 <core::slice::index::slice_index_fail>
+    0.00 :   41fef0: adrp    x3, 2de4000 <__do_global_dtors_aux_fini_array_entry+0x6d58>
+    0.00 :   41fef4: add     x3, x3, #0x9c8
+    0.00 :   41fef8: mov     x0, xzr
+    0.00 :   41fefc: mov     x1, x24
+    0.00 :   41ff00: mov     w2, #0x20                       // #32
+    0.00 :   41ff04: bl      2006d8 <core::slice::index::slice_index_fail>
+    0.00 :   41ff08: adrp    x2, 2de4000 <__do_global_dtors_aux_fini_array_entry+0x6d58>
+    0.00 :   41ff0c: add     x2, x2, #0x9e0
+    0.00 :   41ff10: mov     x0, x24
+    0.00 :   41ff14: mov     w1, #0x20                       // #32
+    0.00 :   41ff18: bl      20053c <core::panicking::panic_bounds_check>
+    0.00 :   41ff1c: adrp    x2, 2de4000 <__do_global_dtors_aux_fini_array_entry+0x6d58>
+    0.00 :   41ff20: add     x2, x2, #0x9f8
+    0.00 :   41ff24: mov     x1, x24
+    0.00 :   41ff28: bl      20053c <core::panicking::panic_bounds_check>
+    0.00 :   41ff2c: adrp    x2, 2de4000 <__do_global_dtors_aux_fini_array_entry+0x6d58>
+    0.00 :   41ff30: add     x2, x2, #0x9b0
+    0.00 :   41ff34: mov     x1, xzr
+    0.00 :   41ff38: bl      20053c <core::panicking::panic_bounds_check>
+    0.00 :   41ff3c: adrp    x2, 2de4000 <__do_global_dtors_aux_fini_array_entry+0x6d58>
+    0.00 :   41ff40: add     x2, x2, #0xf08
+    0.00 :   41ff44: bl      20053c <core::panicking::panic_bounds_check>

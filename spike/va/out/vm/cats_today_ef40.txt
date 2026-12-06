@@ -1,0 +1,9 @@
+/home/lab/va/out/perf_today_ef40_full.txt: 41254 samples, 825.1 us CPU per query
+  parse/bind/plan                     7733   154.7 us/q
+  search: loop (vecsim)               7624   152.5 us/q
+  redis/libc                          5067   101.3 us/q
+  distance kernel                     5043   100.9 us/q
+  alloc                               5036   100.7 us/q
+  index glue, results, atomics        4106    82.1 us/q
+  kernel                              3471    69.4 us/q
+  other libfalkordb.so                3174    63.5 us/q
