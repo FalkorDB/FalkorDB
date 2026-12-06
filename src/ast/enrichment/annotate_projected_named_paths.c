@@ -178,9 +178,19 @@ void _collect_projected_identifier
 	}
 }
 
-static bool _is_bound(const char **bound, const char *name) {
+// true if `name` is bound by an enclosing comprehension
+static bool _is_bound
+(
+	const char **bound,  // names bound by enclosing comprehensions
+	const char *name     // identifier to look up
+) {
 	uint n = arr_len(bound);
-	for(uint i = 0; i < n; i++) if(strcmp(bound[i], name) == 0) return true;
+	for(uint i = 0; i < n; i++) {
+		if(strcmp(bound[i], name) == 0) {
+			return true;
+		}
+	}
+
 	return false;
 }
 
