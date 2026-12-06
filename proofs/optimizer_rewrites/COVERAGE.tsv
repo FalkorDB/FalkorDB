@@ -13,12 +13,12 @@ graph/src/planner/optimizer/fuse_anonymous_traverse.rs	rel_attrs_empty	41	PROVEN
 graph/src/planner/optimizer/fuse_anonymous_traverse.rs	intermediate_unreferenced	65	PROVEN	References2.wholeRead (whole-plan BFS since #2390): anyRead_plug, wholeRead_covers (sees readers inside and outside the hops), fuse_unread_sound (with refsNew_complete)
 graph/src/planner/optimizer/fuse_anonymous_traverse.rs	can_fuse	82	PROVEN	Helpers.canFuse_spec (all preconditions of Passes.fuse_same_support; #2390: no node_attrs_empty, both edges also unreferenced)
 graph/src/planner/optimizer/fuse_anonymous_traverse.rs	fuse_anonymous_traverse	192	PROVEN	Passes.fuse_same_support, fuse_changes_multiplicity; Helpers.canFuse_spec; References2.fuse_unread_sound
-graph/src/planner/optimizer/references.rs	ir_references_variable	75	PROVEN	References.refsNew: refsNew_complete (every read seen, under the planner invariant PlanInv = planner_build planMatch_stripped), refsNew_sound (only reads or bound vars), refsNew_sees_unwind/create/foreach; refsNew_misses_sibling_edges (W2-traverse-1)
-graph/src/planner/optimizer/references.rs	index_query_references_variable	230	PROVEN	References.iqLoop/iqRefs: iqLoop_iff (explicit stack = some operand mentions v, any And/Or depth), iqRefs_iff
-graph/src/planner/optimizer/references.rs	query_graph_references_variable	262	PROVEN	References.qgRefs (node attrs then rel attrs), within refsNew_complete/refsNew_sound
-graph/src/planner/optimizer/references.rs	set_items_reference_variable	277	PROVEN	References.setItemsRefs: setItemsRefs_iff (= v in SetItem.reads, label by (id, scope))
-graph/src/planner/optimizer/references.rs	expr_references_variable	292	PROVEN	References.exprRefs_iff; Helpers.refsVar_iff (BFS by (id, scope) on the tree model)
-graph/src/planner/optimizer/references.rs	subtree_references_variable	302	PROVEN	References.subtreeRefs_iff; Helpers.refsVar_iff (same BFS on a subtree)
+graph/src/planner/optimizer/references.rs	ir_references_variable	74	PROVEN	References.refsNew: refsNew_complete (every read seen, under the planner invariant PlanInv = planner_build planMatch_stripped), refsNew_sound (only reads or bound vars), refsNew_sees_unwind/create/foreach, refsNew_foreach_loop_var_not_read (#2918: FOREACH loop var not a read); refsNew_misses_sibling_edges (W2-traverse-1)
+graph/src/planner/optimizer/references.rs	index_query_references_variable	336	PROVEN	References.iqLoop/iqRefs: iqLoop_iff (explicit stack = some operand mentions v, any And/Or depth), iqRefs_iff
+graph/src/planner/optimizer/references.rs	query_graph_references_variable	368	PROVEN	References.qgRefs (node attrs then rel attrs), within refsNew_complete/refsNew_sound
+graph/src/planner/optimizer/references.rs	set_items_reference_variable	383	PROVEN	References.setItemsRefs: setItemsRefs_iff (= v in SetItem.reads, label by (id, scope))
+graph/src/planner/optimizer/references.rs	expr_references_variable	398	PROVEN	References.exprRefs_iff; Helpers.refsVar_iff (BFS by (id, scope) on the tree model)
+graph/src/planner/optimizer/references.rs	subtree_references_variable	408	PROVEN	References.subtreeRefs_iff; Helpers.refsVar_iff (same BFS on a subtree)
 graph/src/planner/optimizer/fuse_optional_traverse.rs	fusable_traverse	41	PROVEN	Helpers.fusable_spec (= hypothesis of Passes.fuse_optional_correct)
 graph/src/planner/optimizer/fuse_optional_traverse.rs	fused_traverse	82	PROVEN	Helpers.fusedCT_spec (same traverse, optional = true); Passes.optCT
 graph/src/planner/optimizer/fuse_optional_traverse.rs	fuse_optional_traverse	107	PROVEN	Passes.fuse_optional_correct
@@ -33,7 +33,7 @@ graph/src/planner/optimizer/push_filters_down.rs	implied_restriction	576	PROVEN	
 graph/src/planner/optimizer/push_filters_down.rs	cannot_fail	610	PROVEN	Implied.cannotFail (comparisons of literals/variables/comparisons under AND): cannotFail_ok (Bool or null, never an error), div_not_kept; IN-list, parameters, NOT/OR and path/property typing not in Expr
 graph/src/planner/optimizer/push_filters_down.rs	rebuild_with_cp_split	646	PROVEN	Basic.push_cp_left/right (CP associativity/regrouping of branches as the same identity); #3335 rebuilds the filter with ExprIR::and_of: AndOf.flat_passes (same Filter verdict, errors included), flat_eval
 graph/src/planner/optimizer/push_filters_down.rs	rebuild_node	653	PROVEN	Sequence.rebuildCP_off (copy off target), rebuildCP_on, splitCP_perm (CP children permuted, none lost)
-graph/src/planner/optimizer/reduce_bound_edge.rs	reduce_bound_edge	30	PROVEN	References2.ancestorsRead refsNew (ancestor walk), ancestors_le_outside; main_misses_call_sibling (#2896 sibling case, still open); References.refsNew_complete
+graph/src/planner/optimizer/reduce_bound_edge.rs	reduce_bound_edge	31	PROVEN	References2.variableReadOutside refsNew (#2918 walk): variableReadOutside_iff, variableReadOutside_sound, variableReadOutside_complete, ancestors_le_variableReadOutside, call_sibling_read_seen (#2896 sibling case fixed); References.refsNew_complete
 graph/src/planner/optimizer/reduce_bound_edge.rs	optimized_plan	73	NOT COVERED	TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
 graph/src/planner/optimizer/reduce_bound_edge.rs	bound_edges	88	NOT COVERED	TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
 graph/src/planner/optimizer/reduce_bound_edge.rs	unread_edge_is_not_bound	103	NOT COVERED	TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
@@ -43,17 +43,17 @@ graph/src/planner/optimizer/reduce_bound_edge.rs	filtered_edge_is_bound	123	NOT 
 graph/src/planner/optimizer/reduce_bound_edge.rs	deleted_edge_is_bound	129	NOT COVERED	TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
 graph/src/planner/optimizer/reduce_bound_edge.rs	anonymous_edge_in_a_named_path_is_bound	139	NOT COVERED	TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
 graph/src/planner/optimizer/reduce_bound_edge.rs	edge_read_after_a_with_barrier_is_bound	145	NOT COVERED	TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
-graph/src/planner/optimizer/reduce_bound_edge.rs	optional_traverse_keeps_the_distinction	151	NOT COVERED	TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
+graph/src/planner/optimizer/reduce_bound_edge.rs	optional_traverse_keeps_the_distinction	159	NOT COVERED	TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
 graph/src/planner/optimizer/reduce_count.rs	reduce_count	56	PROVEN	Passes.reduce_count_correct, reduce_count_stale
 graph/src/planner/optimizer/reduce_count.rs	extract_count_variable	198	PROVEN	Helpers.countVar_spec (count(var) -> var.id, scope dropped)
-graph/src/planner/optimizer/reduce_expand_into.rs	reduce_expand_into	19	PROVEN	References2.ancestorsRead refsNew vs readOutside_iff, main_misses_call_sibling (still open); References.refsNew_misses_sibling_edges (W2-traverse-1, still open)
-graph/src/planner/optimizer/reduce_var_len_path.rs	reduce_var_len_path	27	PROVEN	References2.ancestorsRead refsNew (same oracle and walk); References.refsNew_complete (CVLT edge attrs/edge_filter/path_var seen); UNWIND r loss fixed by #2390
-graph/src/planner/optimizer/reduce_var_len_path.rs	optimized_varlen_plan	63	NOT COVERED	TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
-graph/src/planner/optimizer/reduce_var_len_path.rs	emit_paths	76	NOT COVERED	TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
-graph/src/planner/optimizer/reduce_var_len_path.rs	has_value_hash_join	86	NOT COVERED	TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
-graph/src/planner/optimizer/reduce_var_len_path.rs	absorbed_edge_filter_lets_unused_path_be_skipped	93	NOT COVERED	TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
-graph/src/planner/optimizer/reduce_var_len_path.rs	consumed_path_is_kept_despite_absorption	102	NOT COVERED	TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
-graph/src/planner/optimizer/reduce_var_len_path.rs	path_consumed_through_value_hash_join_is_kept	110	NOT COVERED	TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
+graph/src/planner/optimizer/reduce_expand_into.rs	reduce_expand_into	23	PROVEN	References2.variableReadOutside refsNew: variableReadOutside_iff, variableReadOutside_sound, variableReadOutside_complete, call_sibling_read_seen (#2896 fixed), union_branch_not_read, union_body_own_branch_skipped; References.refsNew_misses_sibling_edges (W2-traverse-1, still open)
+graph/src/planner/optimizer/reduce_var_len_path.rs	reduce_var_len_path	30	PROVEN	References2.variableReadOutside refsNew (same oracle and walk): variableReadOutside_complete, variableReadOutside_sound, call_sibling_read_seen; References.refsNew_complete (CVLT edge attrs/edge_filter/path_var seen); UNWIND r loss fixed by #2390
+graph/src/planner/optimizer/reduce_var_len_path.rs	optimized_varlen_plan	65	NOT COVERED	TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
+graph/src/planner/optimizer/reduce_var_len_path.rs	emit_paths	78	NOT COVERED	TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
+graph/src/planner/optimizer/reduce_var_len_path.rs	has_value_hash_join	88	NOT COVERED	TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
+graph/src/planner/optimizer/reduce_var_len_path.rs	absorbed_edge_filter_lets_unused_path_be_skipped	95	NOT COVERED	TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
+graph/src/planner/optimizer/reduce_var_len_path.rs	consumed_path_is_kept_despite_absorption	104	NOT COVERED	TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
+graph/src/planner/optimizer/reduce_var_len_path.rs	path_consumed_through_value_hash_join_is_kept	112	NOT COVERED	TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
 graph/src/planner/optimizer/replace_cartesian_with_hash_join.rs	replace_cartesian_with_hash_join	82	PROVEN	Passes.vhj_correct, hash_join_drops_row; #3468 early return when no Filter sits on a CartesianProduct: Sequence.replaceHJ_eq (same result as the unconditional rebuild)
 graph/src/planner/optimizer/replace_cartesian_with_hash_join.rs	rebuild_with_hash_joins	112	PROVEN	Sequence.rebuildHJ_id (copy when nothing fires), rebuildHJ_sound (congruence + sound local rewrite vhj_correct), rebuildHJ_fires (no Argument guard since #3930; correlated sub-plans rely on the per-origin join, ops_apply VhjSep.vhjPO_sepT)
 graph/src/planner/optimizer/replace_cartesian_with_hash_join.rs	try_hash_join_rewrite	136	PROVEN	Passes.vhj_correct (side selection is the coverage test of push_cp_left); #3335 rebuilds the filter with ExprIR::and_of: AndOf.flat_passes (same Filter verdict, errors included), flat_eval
@@ -99,6 +99,10 @@ graph/src/planner/optimizer/mod.rs	min_label_count	287	NOT COVERED	(#3963) node 
 graph/src/planner/optimizer/mod.rs	collect_expr_variables	87	PROVEN	Passes.routesIdOnly / id_only_routing_unsound (id-only unsound), routesScoped_sound
 graph/src/planner/optimizer/mod.rs	Optimizer::new	230	PROVEN	Sequence.applyAll: the plan the passes run on (a clone of optimize's input); the shared BFS traverser only fixes walk order, which the models abstract (#3468)
 graph/src/planner/optimizer/mod.rs	Optimizer::run	237	PROVEN	Sequence.passes_order, passes_index_seek_before_hash_join (the pass calls moved here from optimize, same order, #3468), optimize_sound
-graph/src/planner/optimizer/references.rs	unread_by_ancestors	32	PROVEN	References2.unreadByAncestors: mem_unreadByAncestors, unreadByAncestors_eq (exactly the nodes whose alias no ancestor reads = ancestorsRead false, the old per-index loop, #3468)
+graph/src/planner/optimizer/references.rs	row_reaches_siblings	238	PROVEN	References2.rowReachesSiblings (used by variableReadOutside_iff), apply_input_not_reached, union_branch_not_read
+graph/src/planner/optimizer/references.rs	ir_binds_variable	249	PROVEN	References2.irBinds (used by keptChildren/visibleOps), union_body_own_branch_skipped
+graph/src/planner/optimizer/references.rs	subtree_reads_variable	272	PROVEN	References2.stackLoop/subtreeReads (the traverser is only the oracle's scratch BFS): stackLoop_iff (explicit stack = some visible op reads v), subtreeReads_iff, visibleOps_sub, union_body_own_branch_skipped
+graph/src/planner/optimizer/references.rs	variable_read_outside	309	PROVEN	References2.variableReadOutside (the traverser is only the oracle's scratch BFS): variableReadOutside_iff, variableReadOutside_sound (only outside ops, readOutside_iff), variableReadOutside_complete, ancestors_le_variableReadOutside, call_sibling_read_seen
+graph/src/planner/optimizer/references.rs	Optimizer::unread_outside_subtree	35	PROVEN	References2.unreadOutsideSubtree: mem_unreadOutsideSubtree, unreadOutsideSubtree_eq (exactly the nodes whose alias variableReadOutside does not see read; was unread_by_ancestors, ancestors-only)
 graph/src/planner/optimizer/reduce_count.rs	count_reduction	93	PROVEN	Passes.reduceCount: reduce_count_correct, reduce_count_stale (the match split out of reduce_count in #3468; reduce_count rewrites the first BFS hit, as before)
 graph/src/planner/optimizer/replace_cartesian_with_hash_join.rs	has_filter_over_cartesian	100	PROVEN	Sequence.hasFOC: rebuildHJ_noFOC (false => rebuild_with_hash_joins is a plain copy), replaceHJ_eq
