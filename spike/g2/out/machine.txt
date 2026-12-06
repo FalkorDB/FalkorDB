@@ -1,0 +1,23 @@
+Sun Dec  6 08:22:05 IST 2026
+ 8:22  up 8 days, 14:39, 27 users, load averages: 4.84 5.40 4.59
+machdep.cpu.brand_string: Apple M5
+hw.perflevel0.name: Super
+hw.perflevel0.physicalcpu: 4
+hw.perflevel0.l1dcachesize: 131072
+hw.perflevel0.l2cachesize: 16777216
+hw.perflevel0.cpusperl2: 4
+hw.perflevel1.name: Efficiency
+hw.perflevel1.physicalcpu: 6
+hw.perflevel1.l1dcachesize: 65536
+hw.perflevel1.l2cachesize: 6291456
+hw.cachelinesize: 128
+hw.pagesize: 16384
+hw.memsize: 34359738368
+ProductName:		macOS
+ProductVersion:		26.6.2
+BuildVersion:		25G83
+vm.swapusage: total = 19456.00M  used = 18364.94M  free = 1091.06M  (encrypted)
+Redis server v=255.255.255 sha=e8240017:0 malloc=libc bits=64 build=a8346aea1255eef2
+Developer mode is currently disabled.
+ours.dylib 614d09fe52934987dc04d1ecd6bf68f52a793c92 built from 3886a552f + G2 control (off)
+today.dylib 1ad3592f98de518baf73fce7419b9868fc7aa294 built from add693e1a

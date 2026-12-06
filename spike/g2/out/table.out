@@ -1,0 +1,30 @@
+rounds per cell: [(('ours', 20), 6), (('ours', 30), 6), (('ours', 40), 6), (('today', 30), 6), (('today', 40), 6), (('today', 50), 6)]
+load average at timed cells: 4.9-6.7
+timed-cell pageins (server): max 0; system decompressions per cell: median 247, max 8450
+
+| engine | ef | recall@10 | dist/query | p50 ms | p99 ms | server CPU us/query | instr/query (M) | cycles/query (k) | IPC | P-core cycle share |
+|---|---|---|---|---|---|---|---|---|---|---|
+| ours | 20 | 0.9246 | 966.6 | 0.222 [0.219-0.223] | 0.281 [0.269-0.325] | 176.9 [175.5-178.0] | 2.605 | 720 | 3.62 | 0.996 |
+| ours | 30 | 0.9572 | 1252.3 | 0.280 [0.275-0.293] | 0.336 [0.321-0.375] | 205.2 [202.7-207.6] | 2.854 | 844 | 3.38 | 0.997 |
+| ours | 40 | 0.9733 | 1528.9 | 0.315 [0.308-0.326] | 0.370 [0.365-0.394] | 230.6 [228.5-235.2] | 3.101 | 953 | 3.25 | 0.998 |
+| today | 30 | 0.9365 | n/a | 0.245 [0.242-0.249] | 0.297 [0.293-0.374] | 182.2 [181.5-186.8] | 2.383 | 747 | 3.19 | 0.999 |
+| today | 40 | 0.9591 | n/a | 0.297 [0.270-0.307] | 0.354 [0.338-0.356] | 208.2 [207.4-209.3] | 2.519 | 857 | 2.94 | 0.998 |
+| today | 50 | 0.9721 | n/a | 0.325 [0.311-0.327] | 0.392 [0.369-0.580] | 230.6 [228.7-240.7] | 2.647 | 951 | 2.78 | 0.998 |
+
+Equal recall 0.9591 (today's ef 40): ours interpolated between ef 30 and 40 (f = 0.118)
+  p50_ms               ours       0.2838   today's       0.2965   ratio 0.957
+  p99_ms               ours       0.3397   today's       0.3539   ratio 0.960
+  mean_ms              ours       0.2851   today's       0.2959   ratio 0.963
+  server_cpu_us        ours     208.2357   today's     208.2000   ratio 1.000
+  instr_per_q          ours 2883514.5155   today's 2519222.0000   ratio 1.145
+  cycles_per_q         ours  857113.8478   today's  856801.0000   ratio 1.000
+  ipc                  ours       3.3668   today's       2.9400   ratio 1.145
+  pcore_cycle_share    ours       0.9971   today's       0.9980   ratio 0.999
+
+Per round, p50 and server CPU ratio ours(interp.)/today's ef 40:
+  r1: p50 0.2818 vs 0.2885 = 0.977; CPU 206.9 vs 208.3 = 0.993; load 6.1
+  r2: p50 0.2810 vs 0.2697 = 1.042; CPU 208.9 vs 207.4 = 1.007; load 5.9
+  r3: p50 0.2860 vs 0.3002 = 0.953; CPU 209.1 vs 209.3 = 0.999; load 5.8
+  r4: p50 0.2949 vs 0.2929 = 1.007; CPU 210.3 vs 208.8 = 1.007; load 5.3
+  r5: p50 0.2801 vs 0.3071 = 0.912; CPU 205.8 vs 207.9 = 0.990; load 5.0
+  r6: p50 0.2948 vs 0.3068 = 0.961; CPU 207.9 vs 208.1 = 0.999; load 5.0

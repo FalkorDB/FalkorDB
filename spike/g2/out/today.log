@@ -1,0 +1,37 @@
+87428:C 06 Dec 2026 08:10:55.050 * oO0OoO0OoO0Oo Redis is starting oO0OoO0OoO0Oo
+87428:C 06 Dec 2026 08:10:55.050 * Redis version=255.255.255, bits=64, commit=e8240017, modified=0, pid=87428, just started
+87428:C 06 Dec 2026 08:10:55.050 * Configuration loaded
+87428:M 06 Dec 2026 08:10:55.050 * monotonic clock: ARM CNTVCT @ 1000 ticks/us
+87428:M 06 Dec 2026 08:10:55.050 * Running mode=standalone, port=26702.
+87428:M 06 Dec 2026 08:10:55.050 # WARNING: The TCP backlog setting of 511 cannot be enforced because kern.ipc.somaxconn is set to the lower value of 128.
+87428:M 06 Dec 2026 08:10:55.658 * <graph> Created new data type 'graphdata'
+87428:M 06 Dec 2026 08:10:55.658 * <graph> Created new data type 'graphmeta'
+87428:M 06 Dec 2026 08:10:55.658 * <graph> Disabled workers threadpool of size 0
+87428:M 06 Dec 2026 08:10:55.658 * <graph> Subscribe to config changes
+87428:M 06 Dec 2026 08:10:55.658 * <graph> Enabled role change notification
+87428:M 06 Dec 2026 08:10:55.658 * <graph> RediSearch initialized successfully.
+87428:M 06 Dec 2026 08:10:55.661 * <graph> Changing workers threadpool size from 0 to 4
+87428:M 06 Dec 2026 08:10:55.661 * <graph> Enabled workers threadpool of size 4
+87428:M 06 Dec 2026 08:10:55.662 * Module 'graph' loaded from /private/tmp/claude-501/s/569783219485/scratchpad/g2-bin/today.dylib
+87428:M 06 Dec 2026 08:10:55.662 * Server initialized
+87428:M 06 Dec 2026 08:10:55.662 * Ready to accept connections tcp
+87428:M 06 Dec 2026 08:16:35.485 * <graph> DocTable capacity increase from 1000 to 1501
+87428:M 06 Dec 2026 08:16:35.487 * <graph> DocTable capacity increase from 1501 to 2252
+87428:M 06 Dec 2026 08:16:35.494 * <graph> DocTable capacity increase from 2252 to 3379
+87428:M 06 Dec 2026 08:16:35.509 * <graph> DocTable capacity increase from 3379 to 5069
+87428:M 06 Dec 2026 08:16:35.535 * <graph> DocTable capacity increase from 5069 to 7604
+87428:M 06 Dec 2026 08:16:35.573 * <graph> DocTable capacity increase from 7604 to 11407
+87428:M 06 Dec 2026 08:16:35.635 * <graph> DocTable capacity increase from 11407 to 17111
+87428:M 06 Dec 2026 08:16:35.745 * <graph> DocTable capacity increase from 17111 to 25667
+87428:M 06 Dec 2026 08:16:35.932 * <graph> DocTable capacity increase from 25667 to 38501
+87428:M 06 Dec 2026 08:16:36.248 * <graph> DocTable capacity increase from 38501 to 57752
+87428:M 06 Dec 2026 08:16:36.782 * <graph> DocTable capacity increase from 57752 to 86629
+87428:M 06 Dec 2026 08:16:37.886 * <graph> DocTable capacity increase from 86629 to 129944
+87428:M 06 Dec 2026 08:16:40.021 * <graph> DocTable capacity increase from 129944 to 194917
+87428:M 06 Dec 2026 08:16:43.953 * <graph> DocTable capacity increase from 194917 to 292376
+87428:M 06 Dec 2026 08:16:50.986 * <graph> DocTable capacity increase from 292376 to 438565
+87428:M 06 Dec 2026 08:17:03.431 * <graph> DocTable capacity increase from 438565 to 657848
+87428:M 06 Dec 2026 08:17:23.716 * <graph> DocTable capacity increase from 657848 to 986773
+87428:M 06 Dec 2026 08:17:56.831 * <graph> DocTable capacity increase from 986773 to 1000000
+87428:M 06 Dec 2026 08:22:02.785 * User requested shutdown...
+87428:M 06 Dec 2026 08:22:02.785 # Redis is now ready to exit, bye bye...
