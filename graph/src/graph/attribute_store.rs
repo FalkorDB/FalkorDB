@@ -1759,6 +1759,7 @@ impl Decode<19> for AttributeStore {
 mod tests {
     use super::*;
     use crate::graph::schema::NameList;
+    use crate::runtime::value::F32Vector;
 
     fn name(s: &str) -> ArcStr {
         ArcStr::from(s)

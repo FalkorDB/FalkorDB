@@ -2275,8 +2275,7 @@ fn decode_value(
 
 #[cfg(test)]
 mod vecf32_compare_tests {
-    use super::{CompareValue, DisjointOrNull, Ordering, Value};
-    use std::sync::Arc;
+    use super::{CompareValue, DisjointOrNull, F32Vector, Ordering, Value};
 
     fn vecf32(values: &[f32]) -> Value {
         Value::VecF32(F32Vector::from_iter(values.iter().copied()))
@@ -2391,6 +2390,7 @@ mod vecf32_compare_tests {
 
 #[cfg(test)]
 mod is_never_equal_tests {
+    use crate::runtime::value::F32Vector;
     use super::{CompareValue, DisjointOrNull, OrderMap, Ordering, Value};
     use arcstr::ArcStr;
     use std::sync::Arc;
@@ -2551,6 +2551,7 @@ mod is_never_equal_tests {
 
 #[cfg(test)]
 mod sort_cmp_tests {
+    use crate::runtime::value::F32Vector;
     use super::{OrderMap, Ordering, Point, Value, sort_cmp_f64};
     use arcstr::ArcStr;
     use std::hash::{Hash, Hasher};

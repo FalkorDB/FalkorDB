@@ -4412,9 +4412,8 @@ pub mod d4 {
 #[allow(clippy::many_single_char_names, reason = "spike test")]
 mod tests {
     use super::*;
-    use crate::runtime::value::Value;
+    use crate::runtime::value::{F32Vector, Value};
     use roaring::RoaringTreemap;
-    use thin_vec::ThinVec;
 
     /// A deterministic vector per id (xorshift), `d` dimensions.
     fn vector(

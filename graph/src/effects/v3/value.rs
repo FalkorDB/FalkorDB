@@ -287,6 +287,7 @@ fn read_one(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::value::F32Vector;
 
     // ── SIValue ──
 
