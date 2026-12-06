@@ -43,7 +43,7 @@ All of this needs the value comparison to be a valid total order. On main it is 
 
 **4. Does `DISTINCT` keep exactly one row per value?**
 
-Only if the hash it keys on never collides. `dedup_injective` proves `DISTINCT` is correct when the hash is injective. `dedup_collision_drops` shows the other side: with a collision, a row is dropped. The engine keys on a 64-bit FxHash, so this is the known #2780. The project also found one new place where DISTINCT state is shared wrongly (see [Bugs found](#bugs-found)).
+Only if the hash it keys on never collides. `dedup_injective` proves `DISTINCT` is correct when the hash is injective. `dedup_collision_drops` shows the other side: with a collision, a row is dropped. The engine keys on a 64-bit FxHash, so this is the known #2780. A per-row `CALL {}` used to wipe an outer `count(DISTINCT)`'s state between batches (W2-agg-1, #2779); since #2968 it resets only its own entries, and `distinct_scoped_clear_exact` proves the outer count exact.
 
 **5. Is `LOAD CSV` safe?**
 
@@ -70,6 +70,7 @@ DNS resolution and path canonicalisation are parameters of the model, not proven
 | `limitOp_spec`, `skipOp_spec` | `LIMIT` is `take`, `SKIP` is `drop`, for any batching | `Ops.lean` |
 | `project_flatten`, `unwind_batches`, `unwind_null` | Project and Unwind do not depend on batching; `UNWIND null` gives no rows | `Ops.lean` |
 | `dedup_injective` | `DISTINCT` is correct when its hash is injective (`dedup_collision_drops` is one counterexample for a collision, not the converse) | `Ops.lean` |
+| `distinct_scoped_clear_exact`, `scopedClear_clears`, `GroupId.gid_lt_length` | The per-row `CALL {}` reset (#2968) clears exactly the sub-plan's `(distinct node, group id)` entries, so an outer `count(DISTINCT)` counts as over one batch | `Ops.lean`, `GroupId.lean` |
 | `drain_all` | The aggregate's `next` emits every group once, 1024 per batch | `AggNext.lean` |
 | `finishGroup_outputs` | Output bindings of a finished group take precedence | `AggNext.lean` |
 | `aggRowSpec_main`, `aggRowSpec_layout` | `next`'s emitted row satisfies `OutputsOwnAcc`, `KeysBound` and `EmitsOnlyScope` for any ids the binder assigns (#3375, #3333, #3368, #3369 fixed by #3579; `fixed3579_*` re-check each issue's query) | `SlotReuse.lean` |
@@ -99,7 +100,6 @@ Every bug was reproduced against a live server before it was recorded (see [`../
 
 | # | Theorem (counterexample) | What it means | Status |
 |---|---|---|---|
-| W2-agg-1 | `distinct_fold_clear_overcounts` | `CALL {}` clears the runtime-wide DISTINCT state after each run (`apply.rs:283`), wiping an outer `count(DISTINCT)`'s state every batch. `UNWIND range(1,3000) AS i CALL { WITH i RETURN i % 2 AS v LIMIT 1 } RETURN count(DISTINCT v)` gives 6; C gives 2 | **Open** |
 | — | `dedup_collision_drops` | `DISTINCT`, `count(DISTINCT)` and the MERGE cache keep only a 64-bit FxHash; a collision drops a row | **Present on main** (#2780 closed as not planned) |
 
 ## Gap closed 2026-10-20: slot ids shared across the projection
