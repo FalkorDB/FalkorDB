@@ -1201,29 +1201,17 @@ impl AttributeStore {
                 prefetch(hv[i].cast());
             }
         }
-        let mut tv = [std::ptr::null::<thin_vec::ThinVec<f32>>(); 32];
-        for i in 0..n {
-            if !hv[i].is_null()
-                && let Value::VecF32(a) = unsafe { &*hv[i] }
-            {
-                tv[i] = Arc::as_ptr(a);
-                prefetch(tv[i].cast());
-            }
-        }
+        // SPIKE VA change 1: the `Value` holds the data pointer and the length, so there is no
+        // `Arc` stage and no header read: prefetch the data lines straight from it.
         for i in 0..n {
             out[i] = std::ptr::null();
-            if !tv[i].is_null() {
-                let t = unsafe { &*tv[i] };
-                if t.len() == d {
-                    let p = t.as_ptr();
-                    out[i] = p;
-                    let mut o = 0;
-                    let bytes = d * 4 + 16;
-                    while o < bytes {
-                        prefetch((p.cast::<u8>()).wrapping_sub(16).wrapping_add(o));
-                        o += 64;
-                    }
-                }
+            if !hv[i].is_null()
+                && let Value::VecF32(v) = unsafe { &*hv[i] }
+                && v.len() == d
+            {
+                let p = v.as_ptr();
+                out[i] = p;
+                prefetch_lines(p.cast(), d * 4);
             }
         }
     }
@@ -1287,23 +1275,15 @@ impl AttributeStore {
                 prefetch(hv[i].cast());
             }
         }
-        let mut tv = [std::ptr::null::<thin_vec::ThinVec<f32>>(); 32];
-        for i in 0..n {
-            if !hv[i].is_null()
-                && let Value::VecF32(a) = unsafe { &*hv[i] }
-            {
-                tv[i] = Arc::as_ptr(a);
-                prefetch(tv[i].cast());
-            }
-        }
+        // SPIKE VA change 1: no `Arc` stage; the chain's last load is the `Value` (its data
+        // pointer), read here, not its target.
         for i in 0..n {
             out[i] = std::ptr::null();
-            if !tv[i].is_null() {
-                // Read the `Arc`'s pointer to the vector (the chain's last load), not its target.
-                let p = unsafe { std::ptr::read_volatile(tv[i].cast::<*const f32>()) };
-                if !p.is_null() {
-                    out[i] = std::ptr::NonNull::<f32>::dangling().as_ptr();
-                }
+            if !hv[i].is_null()
+                && let Value::VecF32(v) = unsafe { &*hv[i] }
+                && !std::hint::black_box(v.as_ptr()).is_null()
+            {
+                out[i] = std::ptr::NonNull::<f32>::dangling().as_ptr();
             }
         }
     }
@@ -1375,33 +1355,26 @@ impl AttributeStore {
                 prefetch(hv[i].cast());
             }
         }
-        let mut tv = [std::ptr::null::<thin_vec::ThinVec<f32>>(); MAX];
-        for i in 0..lim(5) {
-            if !hv[i].is_null()
-                && let Value::VecF32(arc) = unsafe { &*hv[i] }
-            {
-                tv[i] = Arc::as_ptr(arc);
-                prefetch(tv[i].cast());
-            }
-        }
+        // SPIKE VA change 1: no `Arc` stage (stage 5 is gone; depth 5 now acts as depth 4): the
+        // `Value` holds the data pointer and the length.
         out[..cur].fill(std::ptr::null());
         for i in 0..lim(6) {
-            if tv[i].is_null() {
+            if hv[i].is_null() {
                 continue;
             }
-            let data = unsafe { &*tv[i] };
-            if data.len() != dim {
+            let Value::VecF32(v) = (unsafe { &*hv[i] }) else {
+                continue;
+            };
+            if v.len() != dim {
                 continue;
             }
-            let ptr = data.as_ptr();
+            let ptr = v.as_ptr();
             if i < cur {
                 out[i] = ptr;
             }
             // The current batch and depth 7: every line of the data; depth 6: the first line.
-            let bytes = if i < cur || depth >= 7 { dim * 4 + 16 } else { 1 };
-            for line in (0..bytes).step_by(64) {
-                prefetch(ptr.cast::<u8>().wrapping_sub(16).wrapping_add(line));
-            }
+            let bytes = if i < cur || depth >= 7 { dim * 4 } else { 1 };
+            prefetch_lines(ptr.cast(), bytes);
         }
     }
 
@@ -1916,7 +1889,7 @@ mod tests {
                     .into_iter()
                     .collect(),
             )),
-            Value::VecF32(Arc::new([1.0f32, -2.5].into_iter().collect())),
+            Value::VecF32(F32Vector::from_iter([1.0f32, -2.5].into_iter())),
         ];
         let mut store = TestStore::new();
         let pairs: Vec<(u16, Value)> = values
@@ -2557,6 +2530,22 @@ mod tests {
 }
 
 /// SPIKE K1: L1 prefetch hint (no-op off aarch64). SPIKE P1: also used by the vector search.
+#[inline(always)]
+pub(crate) fn prefetch_lines(
+    p: *const u8,
+    bytes: usize,
+) {
+    // SPIKE VA: every 64-byte line of `[p, p + bytes)`: 8 lines for 512 aligned bytes, one more
+    // when the data is not line-aligned (an allocator that does not honour the layout).
+    let first = (p as usize) & !63;
+    let end = p as usize + bytes;
+    let mut a = first;
+    while a < end {
+        prefetch(p.wrapping_add(a.wrapping_sub(p as usize)));
+        a += 64;
+    }
+}
+
 #[inline(always)]
 pub(crate) fn prefetch(p: *const u8) {
     #[cfg(target_arch = "aarch64")]

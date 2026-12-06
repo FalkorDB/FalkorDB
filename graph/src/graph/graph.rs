@@ -4457,7 +4457,7 @@ impl Graph {
         &self,
         label: &ArcStr,
         field: &str,
-        vector: Arc<thin_vec::ThinVec<f32>>,
+        vector: crate::runtime::value::F32Vector,
         k: usize,
     ) -> Result<impl Iterator<Item = (NodeId, f64)> + use<>, String> {
         // Like C, refuse to answer from a half-built index (#3382). C reports
@@ -4501,7 +4501,7 @@ impl Graph {
             return Ok(out.into_iter());
         }
         let metric = self.node_indexer.get_vector_metric(label, &attr);
-        let query_vec = Arc::clone(&vector);
+        let query_vec = vector.clone();
         let raw_iter = self.node_indexer.vector_query(label, field, vector, k)?;
 
         // Resolve the attribute name to its numeric slot once, rather than
@@ -4545,7 +4545,7 @@ impl Graph {
         &self,
         label: &ArcStr,
         field: &str,
-        vector: Arc<thin_vec::ThinVec<f32>>,
+        vector: crate::runtime::value::F32Vector,
         k: usize,
     ) -> Result<impl Iterator<Item = (NodeId, NodeId, RelationshipId, f64)> + use<>, String> {
         // Like C, refuse to answer from a half-built index (#3382). C reports
@@ -4565,7 +4565,7 @@ impl Graph {
             ));
         }
         let metric = self.edge_indexer.get_vector_metric(label, &attr);
-        let query_vec = Arc::clone(&vector);
+        let query_vec = vector.clone();
         // Clamp the user-supplied `k` to the index's capacity (see `vector_query_nodes`).
         let k = k.min(self.relationship_count().max(1) as usize);
         let raw_iter = self

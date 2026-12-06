@@ -1546,7 +1546,7 @@ mod tests {
             Value::Node(NodeId::from(1)),
             Value::Relationship(RelationshipId::from(1)),
             Value::Path(Arc::default()),
-            Value::VecF32(Arc::default()),
+            Value::VecF32(crate::runtime::value::F32Vector::default()),
             Value::Point(Point {
                 latitude: 1.0,
                 longitude: 2.0,

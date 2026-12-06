@@ -4440,7 +4440,7 @@ mod tests {
         let ids: Vec<u64> = ids.collect();
         let rows: Vec<Value> = ids
             .iter()
-            .map(|&i| Value::VecF32(Arc::new(vector(i, d).into_iter().collect::<ThinVec<f32>>())))
+            .map(|&i| Value::VecF32(F32Vector::from_iter(vector(i, d).into_iter())))
             .collect();
         store.insert_attrs_rows(&ids, &[0], &rows).unwrap();
     }
@@ -4453,7 +4453,7 @@ mod tests {
         let mut gone = RoaringTreemap::new();
         gone.insert(id);
         store.remove_all(&gone);
-        let rows = [Value::VecF32(Arc::new(v.iter().copied().collect::<ThinVec<f32>>()))];
+        let rows = [Value::VecF32(F32Vector::from_iter(v.iter().copied()))];
         store.insert_attrs_rows(&[id], &[0], &rows).unwrap();
     }
 
@@ -4856,7 +4856,7 @@ mod tests {
     ) {
         let rows: Vec<Value> = vecs
             .iter()
-            .map(|v| Value::VecF32(Arc::new(v.iter().copied().collect::<ThinVec<f32>>())))
+            .map(|v| Value::VecF32(F32Vector::from_iter(v.iter().copied())))
             .collect();
         store.insert_attrs_rows(ids, &[0], &rows).unwrap();
     }
@@ -6016,7 +6016,7 @@ mod tests {
                 let ids: Vec<u64> = (0..chunk.len() as u64).map(|i| next + gap + i).collect();
                 let rows: Vec<Value> = chunk
                     .iter()
-                    .map(|v| Value::VecF32(Arc::new(v.iter().copied().collect::<ThinVec<f32>>())))
+                    .map(|v| Value::VecF32(F32Vector::from_iter(v.iter().copied())))
                     .collect();
                 store.insert_attrs_rows(&ids, &[0], &rows).unwrap();
                 for &id in &ids {

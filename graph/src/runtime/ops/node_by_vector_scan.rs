@@ -12,7 +12,6 @@
 //! defaults to `BY_SCORE` ordering, which the graph index layer preserves.
 
 use arcstr::ArcStr;
-use std::sync::Arc;
 
 use crate::graph::graph::NodeId;
 use crate::parser::ast::{QueryExpr, Variable};
@@ -24,7 +23,7 @@ use crate::runtime::{
     value::Value,
 };
 use orx_tree::{Dyn, NodeIdx, NodeRef};
-use thin_vec::ThinVec;
+use crate::runtime::value::F32Vector;
 
 use super::batched_result_emitter::{BatchedResultEmitter, RowIter, ScoredColumn};
 
@@ -126,7 +125,7 @@ pub(crate) fn eval_vector_args<'a, R: crate::runtime::row::RowView + ?Sized>(
     vector: &QueryExpr<Variable>,
     vars: &R,
     procedure: &str,
-) -> Result<(ArcStr, ArcStr, usize, Arc<ThinVec<f32>>), String> {
+) -> Result<(ArcStr, ArcStr, usize, F32Vector), String> {
     let invalid = || format!("Invalid arguments for procedure '{procedure}'");
 
     let label_str =

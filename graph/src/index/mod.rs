@@ -524,14 +524,14 @@ impl Drop for ScoredEdgeTripleIter {
 /// the data's lifetime to the iterator.
 pub struct VectorScoredIdIter {
     inner: ScoredIdIter,
-    _vector_owner: Arc<thin_vec::ThinVec<f32>>,
+    _vector_owner: crate::runtime::value::F32Vector,
 }
 
 impl VectorScoredIdIter {
     /// Empty iterator that still pins the vector arc — used when the
     /// label has no index.
     #[must_use]
-    pub fn empty(vector: Arc<thin_vec::ThinVec<f32>>) -> Self {
+    pub fn empty(vector: crate::runtime::value::F32Vector) -> Self {
         Self {
             inner: IndexResultsIter::empty_scored(),
             _vector_owner: vector,
@@ -552,12 +552,12 @@ impl Iterator for VectorScoredIdIter {
 /// vector buffer.
 pub struct VectorScoredEdgeTripleIter {
     inner: ScoredEdgeTripleIter,
-    _vector_owner: Arc<thin_vec::ThinVec<f32>>,
+    _vector_owner: crate::runtime::value::F32Vector,
 }
 
 impl VectorScoredEdgeTripleIter {
     #[must_use]
-    pub const fn empty(vector: Arc<thin_vec::ThinVec<f32>>) -> Self {
+    pub const fn empty(vector: crate::runtime::value::F32Vector) -> Self {
         Self {
             inner: ScoredEdgeTripleIter::empty(),
             _vector_owner: vector,
@@ -1323,7 +1323,7 @@ impl Index {
     pub fn vector_query(
         &self,
         field: &str,
-        vector: Arc<thin_vec::ThinVec<f32>>,
+        vector: crate::runtime::value::F32Vector,
         k: usize,
     ) -> Result<VectorScoredIdIter, String> {
         // The field name in the underlying RediSearch index is prefixed
@@ -1385,7 +1385,7 @@ impl Index {
     pub fn vector_query_edges(
         &self,
         field: &str,
-        vector: Arc<thin_vec::ThinVec<f32>>,
+        vector: crate::runtime::value::F32Vector,
         k: usize,
     ) -> Result<VectorScoredEdgeTripleIter, String> {
         // See [`vector_query`] — RediSearch field name is `vector:<attr>`.

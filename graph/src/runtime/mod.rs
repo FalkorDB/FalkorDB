@@ -50,6 +50,7 @@
 pub mod batch;
 pub mod bitset;
 pub mod eval;
+pub mod f32_vector;
 pub mod functions;
 pub mod index_ddl;
 pub mod ops;

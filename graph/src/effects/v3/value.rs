@@ -267,11 +267,11 @@ fn read_one(
             let n = r.u32()?;
             // Exact, not a lower bound: every element is one `f32`.
             let n = r.guard_count(u64::from(n), size_of::<f32>())?;
-            let mut v = ThinVec::with_capacity(n);
+            let mut v = Vec::with_capacity(n);
             for _ in 0..n {
                 v.push(r.f32()?);
             }
-            Value::VecF32(Arc::new(v))
+            Value::VecF32(v.into())
         }
         si_type::T_DATETIME => Value::Datetime(r.i64()?),
         si_type::T_DATE => Value::Date(r.i64()?),
@@ -351,7 +351,7 @@ mod tests {
                 latitude: 32.07,
                 longitude: 34.79,
             }),
-            Value::VecF32(Arc::new([1.5_f32, -2.5].into_iter().collect())),
+            Value::VecF32(F32Vector::from_iter([1.5_f32, -2.5].into_iter())),
             Value::Datetime(1_700_000_000),
             Value::Date(19_000),
             Value::Time(3_600),

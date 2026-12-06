@@ -334,7 +334,7 @@ fn js_to_value_level(
                 let item: f64 = arr.get(i).map_err(|e| format!("VecF32 item error: {e}"))?;
                 vec.push(item as f32);
             }
-            return Ok(Value::VecF32(Arc::new(vec.into())));
+            return Ok(Value::VecF32(vec.into()));
         }
         let mut items = Vec::with_capacity(arr.len());
         for i in 0..arr.len() {

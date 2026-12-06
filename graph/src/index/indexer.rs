@@ -552,7 +552,7 @@ impl Indexer {
         &self,
         label: &ArcStr,
         field: &str,
-        vector: Arc<thin_vec::ThinVec<f32>>,
+        vector: crate::runtime::value::F32Vector,
         k: usize,
     ) -> Result<VectorScoredIdIter, String> {
         if let Some(index) = self.index.load().get(label) {
@@ -567,7 +567,7 @@ impl Indexer {
         &self,
         label: &ArcStr,
         field: &str,
-        vector: Arc<thin_vec::ThinVec<f32>>,
+        vector: crate::runtime::value::F32Vector,
         k: usize,
     ) -> Result<VectorScoredEdgeTripleIter, String> {
         if let Some(index) = self.index.load().get(label) {

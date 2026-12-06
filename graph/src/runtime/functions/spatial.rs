@@ -30,7 +30,6 @@ use crate::runtime::{
     value::{Point, Value},
     vec_distance,
 };
-use std::sync::Arc;
 
 /// Build a point from the `latitude` / `longitude` entries of its map, with
 /// C's checks and messages: exactly two keys, both present, both numeric, both
@@ -94,9 +93,9 @@ pub fn register(funcs: &mut Functions) {
                             return Err("vecf32 expects an array of numbers".to_string());
                         }
                     }
-                    Ok(Value::VecF32(Arc::new(
+                    Ok(Value::VecF32(
                         vec.iter().map(|v| v.get_numeric() as f32).collect(),
-                    )))
+                    ))
                 }
                 Some(Value::Null) => Ok(Value::Null),
                 _ => unreachable!(),

@@ -38,6 +38,8 @@ use std::{
 
 use thin_vec::{ThinVec, thin_vec};
 
+pub use crate::runtime::f32_vector::F32Vector;
+
 use crate::{
     graph::{
         graph::{LabelId, NodeId, RelationshipId},
@@ -205,8 +207,9 @@ pub enum Value {
     Relationship(RelationshipId),
     /// A path through the graph (alternating nodes and relationships)
     Path(Arc<ThinVec<Self>>),
-    /// Float32 vector (for vector similarity operations)
-    VecF32(Arc<ThinVec<f32>>),
+    /// Float32 vector (for vector similarity operations). SPIKE VA change 1: one allocation,
+    /// the data pointer and the length held here (`F32Vector`).
+    VecF32(F32Vector),
     /// Geographic point (latitude, longitude)
     Point(Point),
     /// DateTime as Unix timestamp in seconds
@@ -277,7 +280,7 @@ impl Clone for Value {
             Self::Node(n) => Self::Node(*n),
             Self::Relationship(r) => Self::Relationship(*r),
             Self::Path(p) => Self::Path(Arc::clone(p)),
-            Self::VecF32(v) => Self::VecF32(Arc::clone(v)),
+            Self::VecF32(v) => Self::VecF32(v.clone()),
             Self::Point(p) => Self::Point(p.clone()),
             Self::Datetime(t) => Self::Datetime(*t),
             Self::Date(t) => Self::Date(*t),
@@ -470,7 +473,7 @@ impl Value {
                 owned / Arc::strong_count(m)
             }
             Self::VecF32(v) => {
-                (ARC_HDR + v.capacity() * std::mem::size_of::<f32>()) / Arc::strong_count(v)
+                F32Vector::alloc_size(v.len()) / F32Vector::strong_count(v)
             }
         }
     }
@@ -2252,7 +2255,7 @@ fn decode_value(
                 return Err("vector buffer too short".into());
             }
             let dim = u32::from_le_bytes(bytes[0..4].try_into().unwrap()) as usize;
-            let mut v = ThinVec::with_capacity(dim);
+            let mut v = Vec::with_capacity(dim);
             for i in 0..dim {
                 let off = 4 + i * 4;
                 if off + 4 > bytes.len() {
@@ -2260,7 +2263,7 @@ fn decode_value(
                 }
                 v.push(f32::from_le_bytes(bytes[off..off + 4].try_into().unwrap()));
             }
-            Ok(Value::VecF32(Arc::new(v)))
+            Ok(Value::VecF32(F32Vector::from_slice(&v)))
         }
         si_type::T_DATETIME => Ok(Value::Datetime(r.read_signed()?)),
         si_type::T_DATE => Ok(Value::Date(r.read_signed()?)),
@@ -2276,7 +2279,7 @@ mod vecf32_compare_tests {
     use std::sync::Arc;
 
     fn vecf32(values: &[f32]) -> Value {
-        Value::VecF32(Arc::new(values.iter().copied().collect()))
+        Value::VecF32(F32Vector::from_iter(values.iter().copied()))
     }
 
     fn eq(
@@ -2406,7 +2409,7 @@ mod is_never_equal_tests {
     }
 
     fn vector(items: Vec<f32>) -> Value {
-        Value::VecF32(Arc::new(items.into_iter().collect()))
+        Value::VecF32(F32Vector::from_iter(items.into_iter()))
     }
 
     /// Every value whose `=` can never be TRUE, at any nesting depth.
@@ -2612,16 +2615,16 @@ mod sort_cmp_tests {
             map(vec![("a", Value::Int(1)), ("b", Value::Int(2))]),
             map(vec![("a", Value::Null)]),
             map(vec![("a", Value::Float(f64::NAN))]),
-            Value::VecF32(Arc::new([1.0, f32::NAN].into_iter().collect())),
-            Value::VecF32(Arc::new([1.0, -f32::NAN].into_iter().collect())),
-            Value::VecF32(Arc::new([1.0, 2.0].into_iter().collect())),
-            Value::VecF32(Arc::new(std::iter::once(-0.0).collect())),
-            Value::VecF32(Arc::new(std::iter::once(0.0).collect())),
-            list(vec![Value::VecF32(Arc::new(
-                std::iter::once(-0.0).collect(),
+            Value::VecF32(F32Vector::from_iter([1.0, f32::NAN].into_iter())),
+            Value::VecF32(F32Vector::from_iter([1.0, -f32::NAN].into_iter())),
+            Value::VecF32(F32Vector::from_iter([1.0, 2.0].into_iter())),
+            Value::VecF32(F32Vector::from_iter(std::iter::once(-0.0))),
+            Value::VecF32(F32Vector::from_iter(std::iter::once(0.0))),
+            list(vec![Value::VecF32(F32Vector::from_iter(
+                std::iter::once(-0.0)
             ))]),
-            list(vec![Value::VecF32(Arc::new(
-                std::iter::once(0.0).collect(),
+            list(vec![Value::VecF32(F32Vector::from_iter(
+                std::iter::once(0.0)
             ))]),
             point(-0.0, 0.0),
             point(0.0, 0.0),
@@ -2660,7 +2663,7 @@ mod sort_cmp_tests {
                 }
             }
         }
-        let vec = |f: f32| Value::VecF32(Arc::new(std::iter::once(f).collect()));
+        let vec = |f: f32| Value::VecF32(F32Vector::from_iter(std::iter::once(f)));
         assert_eq!(vec(f32::NAN).sort_cmp(&vec(-f32::NAN)), Ordering::Equal);
         assert_ne!(vec(-0.0).sort_cmp(&vec(0.0)), Ordering::Equal);
         assert_ne!(point(-0.0, 0.0).sort_cmp(&point(0.0, 0.0)), Ordering::Equal);
