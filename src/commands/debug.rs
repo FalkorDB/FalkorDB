@@ -125,6 +125,21 @@ pub fn graph_debug(
                 ValkeyValue::Integer(i64::from(p1::stamps())),
             ]))
         }
+        // SPIKE G2 CONTROL (never ours): `GRAPH.DEBUG VFLAT [n]` sets the diagnostic flat copy's
+        // mode (0 off, 1 flat only, 2 store chain + flat data); returns the mode and whether the
+        // copy is built.
+        "VFLAT" => {
+            use graph::index::falkordb::vector::g2;
+            let mut a = args_iter;
+            if let Some(v) = a.next() {
+                let n: u8 = v.to_string_lossy().parse().unwrap_or(0).min(2);
+                g2::MODE.store(n, std::sync::atomic::Ordering::Relaxed);
+            }
+            Ok(ValkeyValue::Array(vec![
+                ValkeyValue::Integer(i64::from(g2::mode())),
+                ValkeyValue::Integer(i64::from(g2::built())),
+            ]))
+        }
         "VMERGELOG" => Ok(ValkeyValue::Array(
             graph::index::falkordb::vector::w4::LOG
                 .lock()

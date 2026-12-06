@@ -1228,6 +1228,86 @@ impl AttributeStore {
         }
     }
 
+    /// SPIKE G2 (#4030), CONTROL ONLY: the store chain of [`Self::vec_f32_staged`] (block, slot,
+    /// attribute list, heap `Value`, `Arc`), stopping before the vector's header and data lines:
+    /// `out[i]` is non-null (a dummy) when `keys[i]` has a `vecf32` under `attr_idx`. Used by
+    /// G2's b2 control to walk the chain while the data comes from a flat copy.
+    #[inline]
+    pub fn vec_f32_chain_only(
+        &self,
+        keys: &[u64],
+        attr_idx: u16,
+        out: &mut [*const f32; 32],
+    ) {
+        let n = keys.len();
+        let mut blk = [std::ptr::null::<Block>(); 32];
+        let mut si = [0usize; 32];
+        for i in 0..n {
+            let (bi, s) = DataBlock::locate(keys[i]);
+            si[i] = s;
+            blk[i] = self
+                .data
+                .block(bi)
+                .map_or(std::ptr::null(), |b| std::ptr::from_ref(b));
+            prefetch(blk[i].cast());
+        }
+        for i in 0..n {
+            if !blk[i].is_null() {
+                let b = unsafe { &*blk[i] };
+                prefetch(b.slots.as_ptr().wrapping_add(si[i]).cast());
+            }
+        }
+        let mut off = [0usize; 32];
+        let mut len = [0usize; 32];
+        for i in 0..n {
+            if blk[i].is_null() {
+                continue;
+            }
+            let b = unsafe { &*blk[i] };
+            match b.slots.get(si[i]) {
+                Some(s) if s.cap != 0 => {
+                    off[i] = s.offset as usize;
+                    len[i] = s.len as usize;
+                    prefetch(b.arena.as_ptr().wrapping_add(off[i]).cast());
+                }
+                _ => blk[i] = std::ptr::null(),
+            }
+        }
+        let mut hv = [std::ptr::null::<Value>(); 32];
+        for i in 0..n {
+            if blk[i].is_null() {
+                continue;
+            }
+            let b = unsafe { &*blk[i] };
+            let entries = &b.arena[off[i]..off[i] + len[i]];
+            if let Ok(pos) = entries.binary_search_by_key(&attr_idx, |a| a.id)
+                && entries[pos].tag == Tag::Heap
+            {
+                hv[i] = &raw const b.heap[entries[pos].heap_index()];
+                prefetch(hv[i].cast());
+            }
+        }
+        let mut tv = [std::ptr::null::<thin_vec::ThinVec<f32>>(); 32];
+        for i in 0..n {
+            if !hv[i].is_null()
+                && let Value::VecF32(a) = unsafe { &*hv[i] }
+            {
+                tv[i] = Arc::as_ptr(a);
+                prefetch(tv[i].cast());
+            }
+        }
+        for i in 0..n {
+            out[i] = std::ptr::null();
+            if !tv[i].is_null() {
+                // Read the `Arc`'s pointer to the vector (the chain's last load), not its target.
+                let p = unsafe { std::ptr::read_volatile(tv[i].cast::<*const f32>()) };
+                if !p.is_null() {
+                    out[i] = std::ptr::NonNull::<f32>::dangling().as_ptr();
+                }
+            }
+        }
+    }
+
     /// SPIKE P1 (#4030): [`Self::vec_f32_staged`] for `keys` (up to 32), with `ahead` (up to 64
     /// keys of the next expansion's neighbours) walked alongside through the first `depth` stages:
     /// 1 block, 2 slot, 3 attribute list, 4 heap `Value`, 5 `Arc`, 6 the data's first line, 7 all

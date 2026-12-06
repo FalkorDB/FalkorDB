@@ -546,6 +546,93 @@ pub mod p1 {
     }
 }
 
+/// SPIKE G2: a DIAGNOSTIC FLAT COPY of the vectors. A CONTROL, NEVER OURS: the design keeps no
+/// copy of the vectors ("we will not have contiguous arrays"); this exists only to break the
+/// store chain on purpose and see what the reads cost without it.
+///
+/// `GRAPH.DEBUG VFLAT n` (or env `FALKORDB_G2_FLAT`): 0 off (ours, the store); 1 the query's
+/// distances read the flat copy only, no store chain (control b); 2 the store chain is walked up
+/// to the `Arc` as ours does, then the data is read from the flat copy (control b2). The copy is
+/// built lazily on the first query with a mode on, from the store, for node ids
+/// `0..FALKORDB_G2_FLAT_N` (default 1,000,000); one index per server (spike only). Only the
+/// query path's `score_batch` uses it, and it ignores P1's guessed-expansion keys: run it with
+/// `VP1 EARLY 0`.
+pub mod g2 {
+    use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
+    use std::sync::{Mutex, OnceLock};
+
+    use crate::graph::attribute_store::AttributeStore;
+
+    pub static MODE: AtomicU8 = AtomicU8::new(255);
+
+    pub struct Flat {
+        pub d: usize,
+        pub data: Vec<f32>,
+        pub present: Vec<bool>,
+    }
+
+    static FLAT: OnceLock<Flat> = OnceLock::new();
+    static BUILD: Mutex<()> = Mutex::new(());
+
+    #[must_use]
+    pub fn mode() -> u8 {
+        let m = MODE.load(Relaxed);
+        if m != 255 {
+            return m;
+        }
+        let m = std::env::var("FALKORDB_G2_FLAT").ok().and_then(|v| v.parse().ok()).unwrap_or(0u8).min(2);
+        MODE.store(m, Relaxed);
+        m
+    }
+
+    #[must_use]
+    pub fn built() -> bool {
+        FLAT.get().is_some()
+    }
+
+    pub fn flat(
+        store: &AttributeStore,
+        attr: u16,
+        d: usize,
+    ) -> &'static Flat {
+        if let Some(f) = FLAT.get() {
+            return f;
+        }
+        let _g = BUILD.lock().unwrap();
+        FLAT.get_or_init(|| {
+            let n: usize = std::env::var("FALKORDB_G2_FLAT_N").ok().and_then(|v| v.parse().ok()).unwrap_or(1_000_000);
+            let mut data = vec![0f32; n * d];
+            let mut present = vec![false; n];
+            for k in 0..n {
+                if let Some(v) = store.vec_f32(k as u64, attr)
+                    && v.len() == d
+                {
+                    data[k * d..(k + 1) * d].copy_from_slice(v);
+                    present[k] = true;
+                }
+            }
+            eprintln!("G2 CONTROL: flat copy built, {} of {n} ids present, d {d}", present.iter().filter(|x| **x).count());
+            Flat { d, data, present }
+        })
+    }
+
+    impl Flat {
+        #[inline]
+        #[must_use]
+        pub fn ptr(
+            &self,
+            key: u64,
+        ) -> *const f32 {
+            let k = key as usize;
+            if k < self.present.len() && self.present[k] {
+                self.data[k * self.d..].as_ptr()
+            } else {
+                std::ptr::null()
+            }
+        }
+    }
+}
+
 const EMPTY: u32 = u32::MAX;
 
 /// SPIKE B1 switch: 0 = one vector at a time (today), 1 = batched insert with the batch's own
@@ -1593,7 +1680,30 @@ impl VectorIndex {
     ) {
         let d = self.params.dim;
         let mut ptrs = [std::ptr::null::<f32>(); 32];
-        if ahead.is_empty() {
+        let g2m = g2::mode();
+        if g2m != 0 {
+            // SPIKE G2 CONTROL (never ours): distances from the diagnostic flat copy.
+            if ids.is_empty() {
+                return;
+            }
+            let f = g2::flat(store, self.attr, d);
+            if g2m == 2 {
+                store.vec_f32_chain_only(nodes, self.attr, &mut ptrs);
+            }
+            for i in 0..ids.len() {
+                if g2m == 1 || !ptrs[i].is_null() {
+                    ptrs[i] = f.ptr(nodes[i]);
+                }
+                if !ptrs[i].is_null() {
+                    let p = ptrs[i].cast::<u8>();
+                    let mut o = 0;
+                    while o < d * 4 {
+                        prefetch(p.wrapping_add(o));
+                        o += 64;
+                    }
+                }
+            }
+        } else if ahead.is_empty() {
             if ids.is_empty() {
                 return;
             }
