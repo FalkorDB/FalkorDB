@@ -72,7 +72,7 @@ No. The `next` loops that pack expanded rows into output batches emit every row 
 | `canUse_inListV_eq_or`, `canUseE_inListV_eq_or` | An `IN` list reaches the index on the same terms as the `Or` of `Equal`s it replaced (non-empty, every member indexable), so `IN [NULL]` still falls back | `IndexScan.lean` |
 | `canUse_point`, `canUse_pt`, `canUseE_pt` | #2527: in the RediSearch build a point equality, range or `IN` member is not sent to the index (`holds_point_keys`), and a `distance()` circle reaching past ±85.05° scans (`serves_radius`) | `IndexScan.lean` |
 | `scanRow_spec`, `edgeRow_sound`, `orient_length` | Index scans are sound pre-filters, honour bound endpoints, and read undirected edges both ways | `IndexScan.lean` |
-| `dedupRows_keys_nodup`, `dedupRows_keys_complete` | The bidirectional dedup keeps unique keys and never loses a key (the bugs are in *which* key) | `BidirDedup.lean` |
+| `dedup_exact`, `runBatches_eq`, `stampStart_runs` | The dedup of chained anonymous undirected hops (#3110) keeps every (record, chain start, destination) exactly once, whatever the batching: C's one matrix row per input record | `BidirDedup.lean` |
 | `edgeVerdict_eq_filterEval` | A variable-length edge filter answers every evaluated value exactly as `FilterOp` does, by `StreamOps.filterEval` (non-boolean is a type error) | `VarLen.lean` |
 
 ### How `asp_minimal` is proved
@@ -92,7 +92,6 @@ Every bug was reproduced against a live server and compared with C before it was
 | # | Theorem (counterexample) | What it means | Status |
 |---|---|---|---|
 | W2-traverse-1 | `twoHop_collapse_changes_count` | An unreferenced named edge is collapsed even though a sibling traverse still reads it for uniqueness (`reduce_expand_into.rs`; the oracle is now `optimizer/references.rs`). `MATCH (a)-[r]->(x)<-[s]-(c) RETURN count(*)` on `a⇉b→c`: Rust 1, C 2. Related to #2896 | **Open** |
-| W2-traverse-2 | `drops_outer_rows`, `three_hops_collide`, `batch_split_changes_result` | The dedup for chained anonymous undirected hops (`cond_traverse.rs`) ignores other columns, keys on an intermediate node at 3+ hops, and resets per batch. `UNWIND [1,2] AS x MATCH (a)-[]-()-[]-(b)`: Rust 5 rows, C 10; a 3-hop star: Rust 7, C 12 | **Open** |
 | W2-traverse-3 | `bidir_collapse_duplicates_pair`, `expandInto_bidir_collapse_two_rows` | An undirected anonymous hop collapses per direction, not per pair. With `a→b`, `b→a`, `a→b`, `MATCH (a)-[]-(b) RETURN a.id, b.id`: Rust 4 rows, C 2 | **Open** |
 | W2-binder-1 | none here (see `proofs/binder`) | Consecutive MATCH clauses are merged into one pattern by the parser, so relationship uniqueness spans both. `MATCH (a)-[r]->(b) MATCH (c)-[q]->(b)`: Rust 2 rows, C 4 | **Open** |
 | #3451 | `bug3451_main_violates`, `bug3451_cycle_not_reversed` | PathBuilder infers a var-length segment's direction by comparing its first node with the previous path node (`path_builder.rs:102-110`); on a cycle they are equal, so an incoming `(a)<-[:R*3..3]-(a)` on `0→1→2→0` comes out `[0,1,2,0]`/`[1,2,3]` instead of `[0,2,1,0]`/`[3,2,1]` (C: `[0,2,1,0]`/`[1,2,3]`: right nodes, but its relationship list is also in the wrong order). Property `PathFollowsPattern`; main is right on non-cyclic walks (`vltMain_follows_of_ne`), the plan-time direction flag fixes it (`vltFix_follows`) | **Open** |
@@ -117,7 +116,7 @@ Every bug was reproduced against a live server and compared with C before it was
 | `UnionStream.lean` | `UnionIter` (#3492): the k-way merge of per-type pair streams, `drain_spec`, `union_stream`, the layer-merge order (`layerStream_spec`) |
 | `UnionGlue.lean` | Multi-type matrix selection, `delta_lmxm_into` (`deltaInto_eff`), the iterator builders, `expand_union_row` (`union_emit_*_iff`, `union_collapse_directed_keys_nodup`) |
 | `CTGlue.lean` | CondTraverse/ExpandInto constructors, `build_state`, `trim_to_cap`, null padding, `next`; scan and PathBuilder constructors |
-| `BidirDedup.lean` | The bidirectional dedup block and its three counterexamples |
+| `BidirDedup.lean` | The lineage-keyed bidirectional dedup (`BidirDedup::enter`, the `expand_row` block, `stamp_lineage`) and its exactness |
 | `VarLen.lean` | The variable-length DFS, `varLen_iff`, the absorbed edge filter |
 | `VarLenGlue.lean` | `path_value`, the `VarLenIter` frame machine, the endpoint plan, `new` |
 | `ShortestPaths.lean` | allShortestPaths BFS and backtrack, soundness, the cycle counterexamples, PathBuilder |
