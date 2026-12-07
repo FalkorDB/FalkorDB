@@ -612,6 +612,9 @@ class testEdgeByIndexScanFlow(FlowTestsBase):
             "MATCH (x:P {id:'a'})-[r:E {uuid:'in1'}]-(y) RETURN x.id, y.id, id(r)",
             "MATCH (x:P {id:'a'})-[r:E {uuid:'d1'}]-(y:P {id:'b'}) RETURN x.id, y.id, id(r)",
             "MATCH (x:P {id:'b'})-[r:E {uuid:'d1'}]-(y:P {id:'a'}) RETURN x.id, y.id, id(r)",
+            # dest bound
+            "MATCH (y:P {id:'a'}) MATCH (x)-[r:E {uuid:'in1'}]-(y) RETURN x.id, y.id, id(r)",
+            "MATCH (y:P {id:'a'}) MATCH (x)-[r:E {uuid:'d1'}]-(y) RETURN x.id, y.id, id(r)",
             # src and dest bound
             "MATCH (x:P {id:'a'}), (y:P {id:'b'}) MATCH (x)-[r:E {uuid:'d1'}]-(y) RETURN x.id, y.id, id(r)",
             "MATCH (x:P {id:'a'}), (y:P {id:'b'}) MATCH (x)-[r:E {uuid:'in1'}]-(y) RETURN x.id, y.id, id(r)",

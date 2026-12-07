@@ -120,22 +120,16 @@ static OpResult EdgeIndexScanInit
 }
 
 // populate record with edge, src and destination node
-// returns false if the index hit should be skipped
-static inline bool _UpdateRecord
+// reversed binds the edge's src to the pattern's dest and vice versa
+static inline void _UpdateRecord
 (
 	OpEdgeIndexScan *op,          // executing operation
 	Record r,                     // record to update
-	const EdgeIndexKey *edge_key  // value retrieved from the index
+	const EdgeIndexKey *edge_key, // value retrieved from the index
+	bool reversed                 // orientation
 ) {
 	int res;
 	UNUSED(res);
-
-	bool reversed = (op->pass == 1);
-
-	// an undirected pattern matches a self-loop once
-	if(reversed && edge_key->src_id == edge_key->dest_id) {
-		return false;
-	}
 
 	Edge e = GE_NEW_LABELED_EDGE(op->edge->reltypes[0], op->edge->reltypeIDs[0]);
 
@@ -161,7 +155,30 @@ static inline bool _UpdateRecord
 	}
 
 	Record_AddEdge(r, op->edgeRecIdx, e);
-	return true;
+}
+
+// does the hit agree with the bound endpoints in the given orientation
+static inline bool _OrientationMatches
+(
+	const OpEdgeIndexScan *op,
+	Record r,
+	const EdgeIndexKey *edge_key,
+	bool reversed
+) {
+	EntityID src  = reversed ? edge_key->dest_id : edge_key->src_id ;
+	EntityID dest = reversed ? edge_key->src_id  : edge_key->dest_id ;
+
+	if (op->srcAware &&
+		ENTITY_GET_ID (Record_GetNode (r, op->srcRecIdx)) != src) {
+		return false ;
+	}
+
+	if (op->destAware &&
+		ENTITY_GET_ID (Record_GetNode (r, op->destRecIdx)) != dest) {
+		return false ;
+	}
+
+	return true ;
 }
 
 static inline bool _PassUnresolvedFilters
@@ -177,31 +194,68 @@ static inline bool _PassUnresolvedFilters
 	return FilterTree_applyFilters (unresolved_filters, r) == FILTER_PASS ;
 }
 
-// AND filter with: edge.attr = id
-static FT_FilterNode *_ConstrainEndpoint
+// AND together lhs and rhs, either may be NULL
+static FT_FilterNode *_And
 (
-	FT_FilterNode *filter,  // filter to extend
-	const char *alias,      // edge alias
-	const char *attr,       // _src_id / _dest_id
-	const Node *n           // bound endpoint
+	FT_FilterNode *lhs,
+	FT_FilterNode *rhs
 ) {
-	FT_FilterNode *ft = FilterTree_CreatePredicateFilter(OP_EQUAL,
-		AR_EXP_NewAttributeAccessNode(AR_EXP_NewVariableOperandNode(alias),
-			attr),
-		AR_EXP_NewConstOperandNode(SI_LongVal(ENTITY_GET_ID(n))));
+	if (lhs == NULL) return rhs ;
+	if (rhs == NULL) return lhs ;
 
-	FT_FilterNode *root = FilterTree_CreateConditionFilter(OP_AND);
-	FilterTree_AppendLeftChild(root, filter);
-	FilterTree_AppendRightChild(root, ft);
-	return root;
+	FT_FilterNode *root = FilterTree_CreateConditionFilter (OP_AND) ;
+	FilterTree_AppendLeftChild (root, lhs) ;
+	FilterTree_AppendRightChild (root, rhs) ;
+	return root ;
 }
 
-// (re)create the index iterator for the current pass
+// edge.attr = id(n)
+static FT_FilterNode *_EndpointPredicate
+(
+	const char *alias,  // edge alias
+	const char *attr,   // _src_id / _dest_id
+	const Node *n       // bound endpoint
+) {
+	return FilterTree_CreatePredicateFilter (OP_EQUAL,
+		AR_EXP_NewAttributeAccessNode (AR_EXP_NewVariableOperandNode (alias),
+			attr),
+		AR_EXP_NewConstOperandNode (SI_LongVal (ENTITY_GET_ID (n)))) ;
+}
+
+// constrain the edge's endpoints to the bound nodes
+// returns NULL if no endpoint is bound
+static FT_FilterNode *_EndpointsFilter
+(
+	const OpEdgeIndexScan *op,
+	Record r,
+	bool reversed
+) {
+	const char *alias     = QGEdge_Alias (op->edge) ;
+	const char *src_attr  = reversed ? "_dest_id" : "_src_id"  ;
+	const char *dest_attr = reversed ? "_src_id"  : "_dest_id" ;
+
+	FT_FilterNode *f = NULL ;
+
+	if (op->srcAware) {
+		f = _And (f, _EndpointPredicate (alias, src_attr,
+					Record_GetNode (r, op->srcRecIdx))) ;
+	}
+
+	if (op->destAware) {
+		f = _And (f, _EndpointPredicate (alias, dest_attr,
+					Record_GetNode (r, op->destRecIdx))) ;
+	}
+
+	return f ;
+}
+
+// (re)create the index iterator
 static void _InitIterator
 (
 	OpEdgeIndexScan *op
 ) {
 	RSIndex *rsIdx = Index_RSIndex (op->idx) ;
+	op->reverse_pending = false ;
 
 	if (!op->rebuild_index_query) {
 		// build index query only once, reset it if already initialized
@@ -230,34 +284,20 @@ static void _InitIterator
 
 	Record r = op->child_record ;
 
-	// drop the entities set by the forward pass
-	// so they're not resolved as constants
-	if (op->pass == 1) {
-		Record_Remove (r, op->edgeRecIdx) ;
-		if (!op->srcAware)  Record_Remove (r, op->srcRecIdx) ;
-		if (!op->destAware) Record_Remove (r, op->destRecIdx) ;
-	}
-
 	// rebuild index query, probably relies on runtime values
 	// resolve runtime variables within filter
 	FT_FilterNode *filter = FilterTree_Clone (op->filter) ;
 	FilterTree_ResolveVariables (filter, r) ;
 
-	// constrain bound endpoints
-	// the reversed pass binds the edge's src to the pattern's dest
-	const char *alias     = QGEdge_Alias (op->edge) ;
-	const char *src_attr  = (op->pass == 0) ? "_src_id"  : "_dest_id" ;
-	const char *dest_attr = (op->pass == 0) ? "_dest_id" : "_src_id"  ;
-
-	if (op->srcAware) {
-		filter = _ConstrainEndpoint (filter, alias, src_attr,
-				Record_GetNode (r, op->srcRecIdx)) ;
+	// constrain bound endpoints, an undirected edge in either orientation
+	FT_FilterNode *endpoints = _EndpointsFilter (op, r, false) ;
+	if (endpoints != NULL && op->bidirectional) {
+		FT_FilterNode *or = FilterTree_CreateConditionFilter (OP_OR) ;
+		FilterTree_AppendLeftChild (or, endpoints) ;
+		FilterTree_AppendRightChild (or, _EndpointsFilter (op, r, true)) ;
+		endpoints = or ;
 	}
-
-	if (op->destAware) {
-		filter = _ConstrainEndpoint (filter, alias, dest_attr,
-				Record_GetNode (r, op->destRecIdx)) ;
-	}
+	filter = _And (filter, endpoints) ;
 
 	// make sure there's only one unresolve entity in filter
 	#ifdef RG_DEBUG
@@ -278,32 +318,54 @@ static void _InitIterator
 	op->iter = RediSearch_GetResultsIterator (rs_query_node, rsIdx) ;
 }
 
-// pull the next index hit passing all filters into r
-// an undirected edge continues with the reversed pass
+// populate r with the next match passing all filters
+// an undirected hit yields up to two matches, one per orientation
 static bool _PullIndex
 (
 	OpEdgeIndexScan *op,
 	Record r
 ) {
+	// reversed orientation of the previous hit
+	if (op->reverse_pending) {
+		op->reverse_pending = false ;
+		_UpdateRecord (op, r, &op->pending_key, true) ;
+		if (_PassUnresolvedFilters (op, r)) {
+			return true ;
+		}
+	}
+
 	RSIndex *rsIdx = Index_RSIndex (op->idx) ;
 	const EdgeIndexKey *edgeKey = NULL ;
 
-	while (true) {
-		while ((edgeKey = RediSearch_ResultsIteratorNext (op->iter, rsIdx, NULL))
-				!= NULL) {
-			if (_UpdateRecord (op, r, edgeKey) &&
-				_PassUnresolvedFilters (op, r)) {
+	while ((edgeKey = RediSearch_ResultsIteratorNext (op->iter, rsIdx, NULL))
+			!= NULL) {
+		bool fwd = _OrientationMatches (op, r, edgeKey, false) ;
+
+		// a self-loop is matched once
+		bool rev = op->bidirectional                    &&
+		           edgeKey->src_id != edgeKey->dest_id  &&
+		           _OrientationMatches (op, r, edgeKey, true) ;
+
+		if (fwd) {
+			_UpdateRecord (op, r, edgeKey, false) ;
+			if (_PassUnresolvedFilters (op, r)) {
+				if (rev) {
+					op->pending_key     = *edgeKey ;
+					op->reverse_pending = true ;
+				}
 				return true ;
 			}
 		}
 
-		if (!op->bidirectional || op->pass == 1) {
-			return false ; // depleted
+		if (rev) {
+			_UpdateRecord (op, r, edgeKey, true) ;
+			if (_PassUnresolvedFilters (op, r)) {
+				return true ;
+			}
 		}
-
-		op->pass = 1 ;
-		_InitIterator (op) ;
 	}
+
+	return false ;
 }
 
 static Record EdgeIndexScanConsumeFromChild
@@ -353,7 +415,6 @@ static Record EdgeIndexScanConsumeFromChild
 		}
 
 		// reset index iterator
-		op->pass = 0 ;
 		_InitIterator (op) ;
 	}
 }
@@ -366,7 +427,6 @@ static Record EdgeIndexScanConsume
 
 	// create iterator on first call
 	if(op->iter == NULL) {
-		op->pass = 0;
 		_InitIterator(op);
 	}
 
@@ -394,10 +454,11 @@ static OpResult EdgeIndexScanReset(OpBase *opBase) {
 		op->unresolved_filters = NULL;
 	}
 
-	op->pass = 0;
+	op->reverse_pending = false;
 
 	return OP_OK;
 }
+
 static void EdgeIndexScanFree(OpBase *opBase) {
 	OpEdgeIndexScan *op = (OpEdgeIndexScan *)opBase;
 	// as long as this Index iterator is alive the index is

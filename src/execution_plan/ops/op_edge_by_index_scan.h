@@ -22,8 +22,9 @@ typedef struct {
 	int destRecIdx;                     // record index of destination node
 	bool srcAware;                      // src node already resolved
 	bool destAware;                     // dest node already resolved
-	bool bidirectional;                 // undirected edge, scan both orientations
-	int pass;                           // 0: src->dest, 1: dest->src (undirected only)
+	bool bidirectional;                 // undirected edge, match both orientations
+	bool reverse_pending;               // emit pending_key reversed on next call
+	EdgeIndexKey pending_key;           // index hit awaiting its reversed record
 	RSResultsIterator *iter;            // iterator over an index
 	FT_FilterNode *filter;              // index query
 	FT_FilterNode *unresolved_filters;  // subset of filter, contains filters that couldn't be resolved by index
