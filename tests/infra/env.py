@@ -51,6 +51,7 @@ class _EnvRunnerShim:
 
     def __init__(self, env):
         self._env = env
+        self._detached = False
 
     @property
     def port(self):
@@ -62,7 +63,15 @@ class _EnvRunnerShim:
 
     @property
     def masterProcess(self):
+        if self._detached:
+            return None
         return self._env.masterProcess
+
+    @masterProcess.setter
+    def masterProcess(self, value):
+        """Tests that kill the master themselves clear this so teardown does
+        not wait on it (the RLTest idiom `envRunner.masterProcess = None`)."""
+        self._detached = value is None
 
     def _getFileName(self, role, ext):
         return os.path.basename(self._env.log_path or f"{role}{ext}")
@@ -87,6 +96,13 @@ class FalkorEnv:
     @property
     def log_path(self):
         return self._backend.log_path
+
+    @property
+    def replica_log_path(self):
+        """The replica's log file, or None when there is no replica or its log
+        is not on a path this process can read (the shared service)."""
+        replica = getattr(self._backend, "replica", None)
+        return getattr(replica, "log_path", None)
 
     @property
     def logDir(self):
@@ -134,6 +150,10 @@ class FalkorEnv:
             host, port = shards[idx]
             return make_client(host, port)
         return make_client(self.host, self.port)
+
+    def cmd(self, *args):
+        """Run one command on the master, as RLTest's `env.cmd` did."""
+        return self.getConnection().execute_command(*args)
 
     def getSlaveConnection(self):
         addr = self._backend.replica_addr

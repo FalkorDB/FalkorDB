@@ -305,6 +305,6 @@ class testCreateClause():
         self.g.query("CREATE (:B)")
         q = "OPTIONAL MATCH (b) CREATE (b:Z)-[:T]->()"
         plan = self.g.explain(q)
-        self.env.assertNotIn("Node By Label Scan", str(plan))
+        assert "Node By Label Scan" not in str(plan)
         res = self.g.query(q)
         assert res.relationships_created >= 1

@@ -44,7 +44,7 @@ class testRdbCLayout():
         # These read the RDB off disk, which the shared services container does not
         # expose to the test process.
         if os.getenv("FALKORDB_USE_SERVICE"):
-            Environment.skip(None)
+            pytest.skip("needs a server of its own, not the shared service")
         cls.con = cls.env.getConnection()
         # LZF would defeat every assertion here: a compressed payload contains
         # none of the literals or word framing being looked for.
@@ -75,13 +75,12 @@ class testRdbCLayout():
             # graph; it carries none of these labels, so it is not a confounder.
             keys = [k for k in self.con.execute_command("KEYS", "*")
                     if not str(k).startswith("telemetry")]
-            self.env.assertEquals(len(keys), 1,
-                message="exactly one user graph should exist while dumping; found "
+            assert len(keys) == 1, ("exactly one user graph should exist while dumping; found "
                         f"{keys}. Another graph with the same label would be "
                         "anchored on too")
         self.con.execute_command("SAVE")
-        directory = self.con.execute_command("CONFIG", "GET", "dir")[1]
-        filename = self.con.execute_command("CONFIG", "GET", "dbfilename")[1]
+        directory = self.con.config_get("dir")["dir"]
+        filename = self.con.config_get("dbfilename")["dbfilename"]
         with open(os.path.join(directory, filename), "rb") as f:
             return f.read()
 
@@ -158,8 +157,7 @@ class testRdbCLayout():
         found = self._schema_words(self._dump_bytes(LABEL), LABEL)
 
         matches = [ws for ws in found if ws[:len(expected)] == expected]
-        self.env.assertEquals(len(matches), 1,
-            message="expected exactly one schema entry reading "
+        assert len(matches) == 1, ("expected exactly one schema entry reading "
                     f"{expected} (has_index, constraint count, type, field count); "
                     f"got {found}. A zero word between the type and the field count "
                     "is the status field, which C never writes -- it leaves C's "
@@ -168,8 +166,7 @@ class testRdbCLayout():
                     "one-constraint RDB parsed by luck")
         if matches:
             ids = matches[0][len(expected):len(expected) + n]
-            self.env.assertEquals(sorted(ids), list(range(n)),
-                message=f"the {n} words after the field count must be the "
+            assert sorted(ids) == list(range(n)), (f"the {n} words after the field count must be the "
                         f"constraint's attribute ids; got {ids}")
         graph.delete()
 
@@ -191,15 +188,13 @@ class testRdbCLayout():
 
         statuses = [r[0] for r in graph.query(
             "CALL db.constraints() YIELD status RETURN status").result_set]
-        self.env.assertEquals(statuses, ["FAILED"],
-            message="this test needs a FAILED constraint to be meaningful; "
+        assert statuses == ["FAILED"], ("this test needs a FAILED constraint to be meaningful; "
                     f"got {statuses}")
 
         found = self._schema_words(self._dump_bytes(LABEL), LABEL)
         # has_index=false, then a constraint count of zero.
         matches = [ws for ws in found if ws[:2] == [0, 0]]
-        self.env.assertEquals(len(matches), 1,
-            message="expected the schema to encode zero constraints, reading "
+        assert len(matches) == 1, ("expected the schema to encode zero constraints, reading "
                     f"[0, 0] for (has_index, constraint count); got {found}. A "
                     "count of 1 means the FAILED constraint was encoded, and C "
                     "would load it as active because its format has no field to "
@@ -244,8 +239,7 @@ class testRdbCLayout():
         # terminator.
         idx = blob.find(script.encode())
         assert idx != -1, "the UDF script must be in the RDB"
-        self.env.assertEquals(blob[idx - 1], len(script) + 1,
-            message=f"the UDF script's length prefix must count its NUL terminator: "
+        assert blob[idx - 1] == len(script) + 1, (f"the UDF script's length prefix must count its NUL terminator: "
                     f"expected {len(script) + 1}, found {blob[idx - 1]}. A prefix of "
                     f"{len(script)} means the script was written unterminated, and C "
                     f"reads it as a C string")

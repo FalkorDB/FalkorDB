@@ -473,7 +473,7 @@ class testOptionalFlow(FlowTestsBase):
                                 or ts[-1].startswith("Conditional Traverse | (p)->")), f"{q}\n{plan}"
             # Nothing walks backwards into `o`, and `O` is never scanned.
             assert not any('<-' in t for t in ts), f"{q}\n{plan}"
-            self.env.assertNotIn("Label Scan | (o:O)", plan)
+            assert "Label Scan | (o:O)" not in plan
 
         # Nothing in the pattern is bound by the outer scope: the optional
         # branch is still free to start from the labelled endpoint.

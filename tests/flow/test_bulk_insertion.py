@@ -1105,7 +1105,7 @@ class testGraphBulkInsertFlow(FlowTestsBase):
         self.db.select_graph(graphname).query("CREATE (:Other)")
         loader.join()
 
-        self.env.assertIsInstance(reply[0], redis.ResponseError)
+        assert isinstance(reply[0], redis.ResponseError)
         assert "deleted or replaced" in str(reply[0])
         res = self.db.select_graph(graphname).query(
             "MATCH (n) RETURN labels(n)[0], count(n)")

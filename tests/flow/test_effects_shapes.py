@@ -774,7 +774,7 @@ class testEffects_03_CompoundSequences(_EffectsBase):
         try:
             self.master_graph.query(
                 "CALL db.idx.fulltext.createNodeIndex('Doc', 'body')")
-            self.env.assertTrue(False, 1)
+            pytest.fail("expected an error reply")
         except ResponseError as e:
             assert "expected at most 1" in str(e)
 

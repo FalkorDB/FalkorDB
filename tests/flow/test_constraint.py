@@ -1957,8 +1957,8 @@ class testConstraintWriteLockStateChanges(ConstraintBehindLongReads):
         # the refused CREATE did not apply the constraint to the graph, now
         # at the new key: not in memory, and not after the AOF replay
         renamed = self.db.select_graph(WRITE_LOCK_RENAMED_ID)
-        no_constraint = lambda: self.env.assertEqual(
-            self._constraint_count(renamed), 0)
+        def no_constraint():
+            assert self._constraint_count(renamed) == 0
         self._assert_refused_when_key_loses_graph(rename, check_live=no_constraint)
         assert self.conn.exists(WRITE_LOCK_RENAMED_ID) == 1
         no_constraint()

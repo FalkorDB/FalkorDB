@@ -1006,7 +1006,7 @@ class testGraphInfoReplication():
     def setup_class(cls):
         # replication timing doesn't play well with Valgrind/sanitizers
         if SANITIZER:
-            Environment.skip(None)
+            pytest.skip("replication timing is unreliable under sanitizers")
 
         cls.env, cls.db = Env(env='oss', useSlaves=True, enableDebugCommand=True)
         cls.master  = cls.env.getConnection()

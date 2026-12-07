@@ -2039,7 +2039,7 @@ class test_udf_javascript():
                       "MATCH (b {id:1}) CREATE (b)-[:R]->(n)",
                       f"MATCH (a {{id:0}}) RETURN startNode(protoforge.{f}(a))"]:
                 # a forged object is not an entity: each of these is refused
-                with self.env.assertResponseError():
+                with pytest.raises(ResponseError):
                     self.graph.query(q)
 
         # the server is alive and the graph is unchanged
@@ -2111,7 +2111,7 @@ class test_udf_javascript():
                   "WITH forge.fn(7) AS n MATCH (a {id:0}) CREATE (a)-[:R]->(n)",
                   "MATCH (a {id:0}) RETURN forge.nb(a)",
                   "MATCH (a {id:0}) RETURN forge.tr(a)"]:
-            with self.env.assertResponseError():
+            with pytest.raises(ResponseError):
                 self.graph.query(q)
 
         # the server is alive and the graph is unchanged

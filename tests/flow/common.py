@@ -10,11 +10,14 @@ import os
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from functools import wraps
 
 import redis
 from redis import ResponseError
+from redis.backoff import NoBackoff
+from redis.retry import Retry
 from falkordb import FalkorDB, Graph, Node, Edge, Path, ExecutionPlan
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(
@@ -25,6 +28,7 @@ import pytest
 from base import FlowTestsBase
 from infra import (NO_RETRY, SOCKET_TIMEOUT, Env, FalkorEnv, mountable_mkdtemp,
                    mountable_mkstemp, teardown_all)
+from infra import db_handle as _db_handle  # noqa: F401  (tests import it by name)
 from infra.local import module_path, server_binary
 
 SANITIZER     = os.getenv('SANITIZER', '')      != ''
@@ -113,9 +117,9 @@ def assert_error_reply(env, conn, *cmd):
 __all__ = [
     "Env", "FalkorEnv", "teardown_all", "FlowTestsBase",
     "FalkorDB", "Graph", "Node", "Edge", "Path", "ExecutionPlan",
-    "redis", "ResponseError", "pytest",
+    "redis", "ResponseError", "Retry", "NoBackoff", "pytest",
     "SANITIZER", "CODE_COVERAGE", "OS", "SOCKET_TIMEOUT", "NO_RETRY",
     "mountable_mkdtemp", "mountable_mkstemp", "skip",
     "start_local_server", "wait_for_exit", "read_log", "assert_error_reply",
-    "os", "sys", "time",
+    "os", "sys", "time", "tempfile",
 ]

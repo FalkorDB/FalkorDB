@@ -21,13 +21,13 @@ class testDivergenceReport(FlowTestsBase):
     def setup_class(cls):
         # replication timing doesn't play well with sanitizers
         if SANITIZER:
-            Environment.skip(None)
+            pytest.skip("replication timing is unreliable under sanitizers")
 
         # Makes a replica writable, process-wide, and ends by making that
         # replica resync. On CI's shared services container that would
         # reconfigure replication for every other class in the cell.
         if os.getenv("FALKORDB_USE_SERVICE"):
-            Environment.skip(None)
+            pytest.skip("needs a server of its own, not the shared service")
 
         cls.env, cls.db = Env(env='oss', useSlaves=True)
 
