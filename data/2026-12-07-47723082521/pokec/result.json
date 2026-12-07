@@ -1,0 +1,221 @@
+{
+  "schema": 1,
+  "check": "pokec",
+  "verdict": "pass",
+  "confirmed": false,
+  "summary": "Pass (nightly): 12 runs, 404 rows compared; no row regressed past 1.3x after a re-run, every run finished, no new PING freeze; 18 improvements.",
+  "candidate": {
+    "image": "ghcr.io/falkordb/falkordb-server@sha256:47c9b7f4205a4c8481b575d7eb7f210d65681c57ecc9f972b2fd726bc92a559b",
+    "commit": "426c2b0effff6db347a9775de9f804d63d0f9380",
+    "label": "main@426c2b0"
+  },
+  "baseline": {
+    "image": "falkordb/falkordb-server@sha256:a8fb264e6b90db5c1e6e3a42af5128efcc13590ce2ca8e65d870b456806f24de",
+    "commit": "617955cf660770f33e69fb9765e8b75df03636c1",
+    "label": "6.2.1"
+  },
+  "machine": {
+    "runner": "gce",
+    "type": "n4-standard-16",
+    "cpu": "INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.10GHz",
+    "cores": 16
+  },
+  "started": "2026-12-07T00:34:56Z",
+  "finished": "2026-12-07T00:49:35Z",
+  "findings": [
+    {
+      "name": "throughput [read-only]",
+      "metric": "throughput",
+      "candidate": 724.428,
+      "baseline": 461.148,
+      "ratio": 1.570923,
+      "threshold": 1.3,
+      "direction": "lower_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "all queries [5% writes]",
+      "metric": "p95_ms",
+      "candidate": 154.623,
+      "baseline": 244.735,
+      "ratio": 0.631798,
+      "threshold": 1.3,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "aggregate_age_filtered [read-only]",
+      "metric": "p95_ms",
+      "candidate": 10.559,
+      "baseline": 17.919,
+      "ratio": 0.589263,
+      "threshold": 1.3,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "value_join_cnt [5% writes]",
+      "metric": "p50_ms",
+      "candidate": 2.623,
+      "baseline": 4.863,
+      "ratio": 0.539379,
+      "threshold": 1.3,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "all queries [5% writes]",
+      "metric": "p50_ms",
+      "candidate": 1.807,
+      "baseline": 3.439,
+      "ratio": 0.525443,
+      "threshold": 1.3,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "aggregate_age_filtered [5% writes]",
+      "metric": "p50_ms",
+      "candidate": 4.319,
+      "baseline": 9.599,
+      "ratio": 0.449943,
+      "threshold": 1.3,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "aggregate_age_filtered [read-only]",
+      "metric": "p50_ms",
+      "candidate": 4.255,
+      "baseline": 9.535,
+      "ratio": 0.446251,
+      "threshold": 1.3,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "all queries [read-only]",
+      "metric": "p99_ms",
+      "candidate": 91.135,
+      "baseline": 236.543,
+      "ratio": 0.385279,
+      "threshold": 1.3,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "all queries [read-only]",
+      "metric": "p95_ms",
+      "candidate": 26.623,
+      "baseline": 72.191,
+      "ratio": 0.368786,
+      "threshold": 1.3,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "value_join_cnt [read-only]",
+      "metric": "p50_ms",
+      "candidate": 1.151,
+      "baseline": 3.183,
+      "ratio": 0.361609,
+      "threshold": 1.3,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "shortest_path [read-only]",
+      "metric": "p99_ms",
+      "candidate": 11.455,
+      "baseline": 259.071,
+      "ratio": 0.044216,
+      "threshold": 1.3,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "shortest_path_with_filter [read-only]",
+      "metric": "p99_ms",
+      "candidate": 10.559,
+      "baseline": 257.023,
+      "ratio": 0.041082,
+      "threshold": 1.3,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "shortest_path [read-only]",
+      "metric": "p95_ms",
+      "candidate": 7.423,
+      "baseline": 250.879,
+      "ratio": 0.029588,
+      "threshold": 1.3,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "shortest_path_with_filter [read-only]",
+      "metric": "p95_ms",
+      "candidate": 7.167,
+      "baseline": 248.831,
+      "ratio": 0.028803,
+      "threshold": 1.3,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "shortest_path_with_filter [5% writes]",
+      "metric": "p50_ms",
+      "candidate": 1.543,
+      "baseline": 156.671,
+      "ratio": 0.009849,
+      "threshold": 1.3,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "shortest_path [5% writes]",
+      "metric": "p50_ms",
+      "candidate": 1.343,
+      "baseline": 151.551,
+      "ratio": 0.008862,
+      "threshold": 1.3,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "shortest_path_with_filter [read-only]",
+      "metric": "p50_ms",
+      "candidate": 1.455,
+      "baseline": 171.007,
+      "ratio": 0.008508,
+      "threshold": 1.3,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "shortest_path [read-only]",
+      "metric": "p50_ms",
+      "candidate": 1.183,
+      "baseline": 173.055,
+      "ratio": 0.006836,
+      "threshold": 1.3,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    }
+  ],
+  "error": null,
+  "incomplete": null,
+  "broken": [],
+  "artifacts": [
+    "raw/check.log",
+    "raw/notes.txt",
+    "raw/queries-medium-read.jsonl",
+    "raw/queries-medium-write5.jsonl",
+    "raw/rows.csv",
+    "raw/runs",
+    "raw/runs.csv",
+    "raw/servers.json",
+    "raw/setup.log"
+  ]
+}

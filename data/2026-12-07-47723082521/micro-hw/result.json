@@ -1,0 +1,391 @@
+{
+  "schema": 1,
+  "check": "micro-hw",
+  "verdict": "regression",
+  "confirmed": true,
+  "summary": "2 confirmed regression(s), worst UDF echo scalars [reads] instructions 2.77x; 26 improvement(s); 373 rows on instructions, cycles, branch_misses, l2_misses, alloc_bytes",
+  "candidate": {
+    "image": "ghcr.io/falkordb/falkordb-server@sha256:47c9b7f4205a4c8481b575d7eb7f210d65681c57ecc9f972b2fd726bc92a559b",
+    "commit": "426c2b0effff6db347a9775de9f804d63d0f9380",
+    "label": "main@426c2b0"
+  },
+  "baseline": {
+    "image": "falkordb/falkordb-server@sha256:a8fb264e6b90db5c1e6e3a42af5128efcc13590ce2ca8e65d870b456806f24de",
+    "commit": "617955cf660770f33e69fb9765e8b75df03636c1",
+    "label": "6.2.1"
+  },
+  "machine": {
+    "runner": "gce",
+    "type": "c4-standard-8",
+    "cpu": "INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.30GHz",
+    "cores": 8
+  },
+  "started": "2026-12-07T00:35:54Z",
+  "finished": "2026-12-07T01:06:11Z",
+  "findings": [
+    {
+      "name": "UDF echo scalars [reads]",
+      "metric": "instructions",
+      "candidate": 1578927.9,
+      "baseline": 570668.198476,
+      "ratio": 2.766805,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "regression"
+    },
+    {
+      "name": "UDF echo scalars [reads]",
+      "metric": "cycles",
+      "candidate": 609426.865099,
+      "baseline": 281779.038778,
+      "ratio": 2.162783,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "regression"
+    },
+    {
+      "name": "UNWIND id MATCH edge 100 rows [writes]",
+      "metric": "instructions",
+      "candidate": 3529091.4,
+      "baseline": 3883318.2,
+      "ratio": 0.908782,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "rel entity return [reads]",
+      "metric": "instructions",
+      "candidate": 15909909.0,
+      "baseline": 17764958.3,
+      "ratio": 0.895578,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "multi-edge agg [reads]",
+      "metric": "instructions",
+      "candidate": 12833288.9,
+      "baseline": 14562221.9,
+      "ratio": 0.881273,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "WITH order limit [reads]",
+      "metric": "instructions",
+      "candidate": 16472389.2,
+      "baseline": 18734094.0,
+      "ratio": 0.879273,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "SET indexed edge prop [writes]",
+      "metric": "instructions",
+      "candidate": 8864756.9,
+      "baseline": 10124185.3,
+      "ratio": 0.875602,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "SET unindexed edge prop [writes]",
+      "metric": "instructions",
+      "candidate": 8853671.3,
+      "baseline": 10113475.6,
+      "ratio": 0.875433,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "UNWIND index MATCH edge 100 rows [writes]",
+      "metric": "instructions",
+      "candidate": 10223237.9,
+      "baseline": 11993033.2,
+      "ratio": 0.852431,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "collect [reads]",
+      "metric": "instructions",
+      "candidate": 2126175.3,
+      "baseline": 2829442.7,
+      "ratio": 0.751447,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "ORDER BY + LIMIT [reads]",
+      "metric": "instructions",
+      "candidate": 19857785.0,
+      "baseline": 27909916.9,
+      "ratio": 0.711496,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "edge + type() [reads]",
+      "metric": "instructions",
+      "candidate": 31192630.8,
+      "baseline": 45312868.1,
+      "ratio": 0.688384,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "comprehension to string [reads]",
+      "metric": "alloc_bytes",
+      "candidate": 192996.976,
+      "baseline": 292160.948,
+      "ratio": 0.660584,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "delete edge [writes]",
+      "metric": "instructions",
+      "candidate": 617272.850264,
+      "baseline": 1035424.8,
+      "ratio": 0.596154,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "SKIP + LIMIT [reads]",
+      "metric": "cycles",
+      "candidate": 2137226.2,
+      "baseline": 4020146.9,
+      "ratio": 0.531629,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "SKIP + LIMIT [reads]",
+      "metric": "instructions",
+      "candidate": 6406186.8,
+      "baseline": 12150795.0,
+      "ratio": 0.527224,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "SET += indexed map [writes]",
+      "metric": "instructions",
+      "candidate": 382677.47675,
+      "baseline": 737928.705954,
+      "ratio": 0.518583,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "expr func filter [reads]",
+      "metric": "alloc_bytes",
+      "candidate": 122073.036,
+      "baseline": 236110.272,
+      "ratio": 0.517017,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "SET unindexed prop [writes]",
+      "metric": "instructions",
+      "candidate": 327498.812674,
+      "baseline": 674730.732203,
+      "ratio": 0.485377,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "label churn indexed [writes]",
+      "metric": "instructions",
+      "candidate": 435159.771133,
+      "baseline": 902153.588276,
+      "ratio": 0.482357,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "label churn unindexed [writes]",
+      "metric": "instructions",
+      "candidate": 423431.452056,
+      "baseline": 892531.25111,
+      "ratio": 0.474416,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "SET += unindexed map [writes]",
+      "metric": "instructions",
+      "candidate": 328337.177427,
+      "baseline": 846450.200182,
+      "ratio": 0.387899,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "runtime-bound index range [reads]",
+      "metric": "cycles",
+      "candidate": 141101.197733,
+      "baseline": 453615.657991,
+      "ratio": 0.311059,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "index same-bound and [reads]",
+      "metric": "cycles",
+      "candidate": 1002989.7,
+      "baseline": 4363516.2,
+      "ratio": 0.229858,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "IN list [reads]",
+      "metric": "instructions",
+      "candidate": 139501.597997,
+      "baseline": 737750.778725,
+      "ratio": 0.18909,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "runtime-bound index range [reads]",
+      "metric": "instructions",
+      "candidate": 180789.673392,
+      "baseline": 984797.127251,
+      "ratio": 0.183581,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "index same-bound and [reads]",
+      "metric": "instructions",
+      "candidate": 3121621.3,
+      "baseline": 17176379.4,
+      "ratio": 0.181739,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "string funcs [reads]",
+      "metric": "alloc_bytes",
+      "candidate": 1727.316,
+      "baseline": 21801.68,
+      "ratio": 0.079229,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "reads: median per-row ratio over 305 rows (177 up, 128 down, 0 unchanged)",
+      "metric": "alloc_bytes",
+      "candidate": null,
+      "baseline": null,
+      "ratio": 1.001401,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    },
+    {
+      "name": "writes: median per-row ratio over 68 rows (37 up, 31 down, 0 unchanged)",
+      "metric": "alloc_bytes",
+      "candidate": null,
+      "baseline": null,
+      "ratio": 1.000831,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    },
+    {
+      "name": "writes: median per-row ratio over 68 rows (19 up, 49 down, 0 unchanged)",
+      "metric": "cycles",
+      "candidate": null,
+      "baseline": null,
+      "ratio": 0.975168,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    },
+    {
+      "name": "reads: median per-row ratio over 305 rows (93 up, 212 down, 0 unchanged)",
+      "metric": "cycles",
+      "candidate": null,
+      "baseline": null,
+      "ratio": 0.965124,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    },
+    {
+      "name": "reads: median per-row ratio over 305 rows (69 up, 236 down, 0 unchanged)",
+      "metric": "instructions",
+      "candidate": null,
+      "baseline": null,
+      "ratio": 0.935527,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    },
+    {
+      "name": "writes: median per-row ratio over 68 rows (8 up, 60 down, 0 unchanged)",
+      "metric": "instructions",
+      "candidate": null,
+      "baseline": null,
+      "ratio": 0.88511,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    }
+  ],
+  "error": null,
+  "incomplete": null,
+  "broken": [],
+  "artifacts": [
+    "raw/confirm-measure-baseline-r1.csv",
+    "raw/confirm-measure-baseline-r1.log",
+    "raw/confirm-measure-baseline-r2.csv",
+    "raw/confirm-measure-baseline-r2.log",
+    "raw/confirm-measure-candidate-r1.csv",
+    "raw/confirm-measure-candidate-r1.log",
+    "raw/confirm-measure-candidate-r2.csv",
+    "raw/confirm-measure-candidate-r2.log",
+    "raw/hw.json",
+    "raw/measure-baseline-r1.csv",
+    "raw/measure-baseline-r1.log",
+    "raw/measure-baseline-r2.csv",
+    "raw/measure-baseline-r2.log",
+    "raw/measure-candidate-r1.csv",
+    "raw/measure-candidate-r1.log",
+    "raw/measure-candidate-r2.csv",
+    "raw/measure-candidate-r2.log",
+    "raw/perf-probe.txt",
+    "raw/rows.csv"
+  ]
+}
