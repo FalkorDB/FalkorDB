@@ -289,11 +289,19 @@
               (assoc op :type :info, :error [:rows (count rs)])))
 
           :stats
-          (let [flat (send! j graph-debug "MVCC_STATS")]
+          ;; Only a build with the `test_hooks` feature has the counters; a shipped
+          ;; image answers that the subcommand is unknown, which is no failure.
+          (let [flat (try (send! j graph-debug "MVCC_STATS")
+                          (catch JedisDataException e
+                            (when-not (str/includes? (str (.getMessage e))
+                                                     "Unknown DEBUG subcommand")
+                              (throw e))))]
             (assoc op :type :ok,
-                   :value (into (sorted-map)
-                                (map (fn [[k v]] [(keyword (s k)) v]))
-                                (partition 2 flat))))
+                   :value (if flat
+                            (into (sorted-map)
+                                  (map (fn [[k v]] [(keyword (s k)) v]))
+                                  (partition 2 flat))
+                            :unavailable)))
 
           :dups
           (let [rs (rows (send! j graph-ro-query graph-name

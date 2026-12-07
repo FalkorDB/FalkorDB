@@ -7,7 +7,11 @@
 //! whether a run reaches them, and their results look the same as a run that did not, so each
 //! outcome is counted where it happens and the test asks for the counts. One relaxed atomic add
 //! per outcome; nothing reads them but that command.
+//!
+//! Only with the `test_hooks` feature, which only test builds turn on. Without it [`record`]
+//! is an empty inline function, so a shipped build counts nothing and has no command to ask.
 
+#[cfg(feature = "test_hooks")]
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// One counted outcome.
@@ -50,6 +54,7 @@ pub enum Event {
     BuildingIndexPlan,
 }
 
+#[cfg(feature = "test_hooks")]
 impl Event {
     /// Every event, in the order `GRAPH.DEBUG MVCC_STATS` lists them.
     pub const ALL: [Self; 16] = [
@@ -95,14 +100,22 @@ impl Event {
     }
 }
 
+#[cfg(feature = "test_hooks")]
 static COUNTS: [AtomicU64; Event::ALL.len()] = [const { AtomicU64::new(0) }; Event::ALL.len()];
 
 /// Count one `event`.
+#[cfg(feature = "test_hooks")]
 pub fn record(event: Event) {
     COUNTS[event as usize].fetch_add(1, Ordering::Relaxed);
 }
 
+/// Count nothing: a build without `test_hooks` keeps no counts.
+#[cfg(not(feature = "test_hooks"))]
+#[inline(always)]
+pub const fn record(_event: Event) {}
+
 /// Every event's count, in [`Event::ALL`] order.
+#[cfg(feature = "test_hooks")]
 #[must_use]
 pub fn snapshot() -> Vec<(&'static str, u64)> {
     Event::ALL
@@ -112,13 +125,14 @@ pub fn snapshot() -> Vec<(&'static str, u64)> {
 }
 
 /// Set every count back to zero.
+#[cfg(feature = "test_hooks")]
 pub fn reset() {
     for count in &COUNTS {
         count.store(0, Ordering::Relaxed);
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "test_hooks"))]
 mod tests {
     use super::*;
 

@@ -17,6 +17,9 @@ workspace = true
 # JIT-control choice in matrix.rs is selectable at build time, not from a
 # process env var that could leak into a shipped binary.
 prejit_harvest = []
+# See root Cargo.toml feature of the same name: compiles the `mvcc_stats` counters
+# in; without it `mvcc_stats::record` does nothing.
+test_hooks = []
 
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html

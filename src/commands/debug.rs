@@ -9,8 +9,9 @@
 //!
 //! - `AUX`: the RDB aux-field phases, as C's.
 //! - `MVCC_STATS`: how MVCC writes and native index builds went since start or the last
-//!   `RESET` ([`mvcc_stats`]), as a flat `[name, count, ...]` array. `RESET` sets them to zero
-//!   and replies `OK`. For concurrency tests: they check that a run reached what it is about.
+//!   `RESET` (`graph::mvcc_stats`), as a flat `[name, count, ...]` array. `RESET` sets them to
+//!   zero and replies `OK`. For concurrency tests: they check that a run reached what it is
+//!   about. Only in a build with the `test_hooks` feature; without it the subcommand is unknown.
 //! - `INDEX_BUILD`: every native index build batch reads `batch` entities, then holds what it
 //!   read `delay_ms` before it publishes, as a large batch's read would; `0 0` goes back to the
 //!   builder's own sizing ([`online_build::set_test_sizing`]). For concurrency tests: a
@@ -25,6 +26,7 @@
 use crate::redis_type::{create_virtual_keys, delete_stale_virtual_keys, finalize_pending_graphs};
 use crate::serializers::DECODE_STATE;
 use graph::index::falkordb::online_build;
+#[cfg(feature = "test_hooks")]
 use graph::mvcc_stats;
 use valkey_module::{Context, NextArg, ValkeyError, ValkeyResult, ValkeyString, ValkeyValue};
 
@@ -40,6 +42,7 @@ pub fn graph_debug(
 
     match subcmd.to_uppercase().as_str() {
         "AUX" => debug_aux(ctx, args_iter),
+        #[cfg(feature = "test_hooks")]
         "MVCC_STATS" => debug_mvcc_stats(args_iter),
         "INDEX_BUILD" => debug_index_build(args_iter),
         _ => Err(ValkeyError::String(format!(
@@ -70,6 +73,7 @@ fn debug_aux(
     result
 }
 
+#[cfg(feature = "test_hooks")]
 fn debug_mvcc_stats(mut args: impl Iterator<Item = ValkeyString>) -> ValkeyResult {
     match args.next() {
         None => Ok(ValkeyValue::Array(
