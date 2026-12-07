@@ -12,7 +12,7 @@ import FalkorCore.Value
 | `gatherL`, `Column.gather` | `Column::gather` (`batch.rs`); `none` = panic |
 | `Bits` | `NullBitmap` (`batch.rs`) as its list of bits (word packing is proved in proofs/ops_aggregate) |
 | `intsOf`, `floatsOf`, `classifyNumeric` | `classify_numeric` (`batch.rs`), both `all()` passes |
-| `classifyStored` | `classify_stored_column` (`batch.rs`) |
+| `StoredLane.of`, `StoredLane.column`, `classifyStored`, `classifyStoredSlice` | `StoredLane::of`, `StoredLane::column`, `classify_stored_column`, `classify_stored_slice` (`batch.rs`) |
 | `classifyColumn` / `classifyExact` | `classify_column` / `classify_exact_column` |
 | `extendActive` | `extend_active_slice` (`batch.rs`) |
 -/
@@ -309,14 +309,50 @@ def relsOf : List (V F) → Option (List Nat)
   | .rel n :: vs => (relsOf vs).map (n :: ·)
   | _ :: _ => none
 
-/-- `classify_stored_column` (`batch.rs`). -/
+/-- `StoredLane` (`batch.rs`, #3437): the typed lanes a stored column is promoted to. -/
+inductive StoredLane where
+  | nodes | rels | ints | floats
+  deriving DecidableEq
+
+/-- The `matches!((lane, v), ..)` test of `StoredLane::of`. -/
+def StoredLane.fits : StoredLane → V F → Bool
+  | .nodes, .node _ | .rels, .rel _ | .ints, .int _ | .floats, .float _ => true
+  | _, _ => false
+
+/-- `StoredLane::of` (`batch.rs`): the lane of the first value, if every value fits it;
+`none` for an empty column, a first value of no lane, or a mixed column. -/
+def StoredLane.of : List (V F) → Option StoredLane
+  | [] => none
+  | v :: vs =>
+    let first : Option StoredLane := match v with
+      | .node _ => some .nodes | .rel _ => some .rels
+      | .int _ => some .ints | .float _ => some .floats
+      | _ => none
+    match first with
+    | none => none
+    | some l => if (v :: vs).all l.fits then some l else none
+
+/-- `StoredLane::column` (`batch.rs`): each value's payload through the lane's `get`;
+`none` = the `expect("StoredLane::of checked every value")` panic. -/
+def StoredLane.column [FloatModel F] : StoredLane → List (V F) → Option (Column F)
+  | .nodes, vs => (nodesOf vs).map .nodeIds
+  | .rels, vs => (relsOf vs).map .relIds
+  | .ints, vs => (intsOf false vs).map .ints
+  | .floats, vs => (floatsOf false .pure vs).map .floats
+
+/-- `classify_stored_column` (`batch.rs`): `StoredLane::of`, then `lane.column(..)`, else
+`Column::Values` (`getD` is never reached: `StoredLane.column_isSome`). -/
 def classifyStored [FloatModel F] (vs : List (V F)) : Column F :=
-  if vs = [] then .values vs
-  else match nodesOf vs with
-    | some ns => .nodeIds ns
-    | none => match relsOf vs with
-      | some rs => .relIds rs
-      | none => classifyNumeric vs false .pure
+  match StoredLane.of vs with
+  | some l => (l.column vs).getD (.values vs)
+  | none => .values vs
+
+/-- `classify_stored_slice` (`batch.rs`, #3437): the same classification of a borrowed
+slice (the typed lane is read through `iter()`, only `Values` copies). -/
+def classifyStoredSlice [FloatModel F] (vs : List (V F)) : Column F :=
+  match StoredLane.of vs with
+  | some l => (l.column vs).getD (.values vs)
+  | none => .values vs
 
 /-- `classify_column` (`batch.rs`). -/
 def classifyColumn [FloatModel F] (vs : List (V F)) : Column F × Bits :=
@@ -365,23 +401,77 @@ theorem relsOf_exact : ∀ {vs : List (V F)} {ns : List Nat}, relsOf vs = some n
     obtain ⟨ns', h', rfl⟩ := h
     simp [relsOf_exact h']
 
+/-- A lane's column reads back exactly the values it was built from. -/
+theorem StoredLane.column_toValues :
+    ∀ (l : StoredLane) {vs : List (V F)} {c : Column F}, l.column vs = some c →
+      c.toValues = some vs
+  | .nodes, vs, c, h => by
+    simp only [StoredLane.column, Option.map_eq_some_iff] at h
+    obtain ⟨ns, hn, rfl⟩ := h; simp [Column.toValues, nodesOf_exact hn]
+  | .rels, vs, c, h => by
+    simp only [StoredLane.column, Option.map_eq_some_iff] at h
+    obtain ⟨ns, hn, rfl⟩ := h; simp [Column.toValues, relsOf_exact hn]
+  | .ints, vs, c, h => by
+    simp only [StoredLane.column, Option.map_eq_some_iff] at h
+    obtain ⟨is, hi, rfl⟩ := h; simp [Column.toValues, intsOf_false_exact hi]
+  | .floats, vs, c, h => by
+    simp only [StoredLane.column, Option.map_eq_some_iff] at h
+    obtain ⟨fs, hf, rfl⟩ := h; simp [Column.toValues, floatsOf_false_pure_exact hf]
+
+/-- Every value fitting the lane, its column is built (the `expect` never panics). -/
+theorem StoredLane.column_of_fits :
+    ∀ (l : StoredLane) (vs : List (V F)), vs.all l.fits = true → (l.column vs).isSome
+  | l, [], _ => by cases l <;> rfl
+  | l, v :: vs, h => by
+    simp only [List.all_cons, Bool.and_eq_true] at h
+    have ih := StoredLane.column_of_fits l vs h.2
+    cases l <;> cases v <;>
+      simp_all [StoredLane.fits, StoredLane.column, nodesOf, relsOf, intsOf, floatsOf,
+        Option.isSome_map]
+
+theorem StoredLane.of_fits {vs : List (V F)} {l : StoredLane} (h : StoredLane.of vs = some l) :
+    vs.all l.fits = true := by
+  cases vs with
+  | nil => simp [StoredLane.of] at h
+  | cons v vs =>
+    simp only [StoredLane.of] at h
+    split at h
+    · simp at h
+    · split at h
+      · simp at h; subst h; assumption
+      · simp at h
+
+/-- **`classify_stored_column` never panics**: the lane `StoredLane::of` picks always
+builds (#3437). -/
+theorem StoredLane.column_isSome {vs : List (V F)} {l : StoredLane}
+    (h : StoredLane.of vs = some l) : (l.column vs).isSome :=
+  StoredLane.column_of_fits l vs (StoredLane.of_fits h)
+
 /-- **`classify_stored_column` is lossless**: the classified column reads back
 exactly the input values, at every row. -/
 theorem classifyStored_toValues (vs : List (V F)) : (classifyStored vs).toValues = some vs := by
   unfold classifyStored
   split
+  · rename_i l _
+    cases hc : l.column vs with
+    | none => rfl
+    | some c => exact StoredLane.column_toValues l hc
   · rfl
-  · split
-    · rename_i ns h; simp [Column.toValues, nodesOf_exact h]
-    · split
-      · rename_i rs _ h; simp [Column.toValues, relsOf_exact h]
-      · unfold classifyNumeric
-        split
-        · rename_i is h; simp [Column.toValues, intsOf_false_exact h]
-        · simp only [ne_eq, reduceCtorEq, not_false_eq_true, ↓reduceIte]
-          split
-          · rename_i fs h; simp [Column.toValues, floatsOf_false_pure_exact h]
-          · rfl
+
+/-- `classify_stored_slice` classifies exactly as `classify_stored_column` (#3437). -/
+theorem classifyStoredSlice_eq (vs : List (V F)) : classifyStoredSlice vs = classifyStored vs := rfl
+
+/-- A non-empty all-int column is the `Ints` lane (#3437: `StoredLane::Ints`). -/
+theorem classifyStored_ints (is : List Int) (h : is ≠ []) :
+    classifyStored (is.map (V.int (F := F))) = .ints is := by
+  have hi : ∀ js : List Int, intsOf false (js.map (V.int (F := F))) = some js := by
+    intro js; induction js with
+    | nil => rfl
+    | cons j js ih => simp [intsOf, ih]
+  obtain ⟨i, is', rfl⟩ := List.exists_cons_of_ne_nil h
+  have h' := hi (i :: is')
+  simp only [List.map_cons] at h'
+  simp [classifyStored, StoredLane.of, StoredLane.fits, StoredLane.column, h']
 
 theorem classifyStored_get? (vs : List (V F)) (r : Nat) : (classifyStored vs).get? r = vs[r]? :=
   Column.get?_eq_toValues (classifyStored_toValues vs) r
