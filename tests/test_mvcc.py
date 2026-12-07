@@ -80,7 +80,7 @@ def test_mvcc_history_concurrent_writers():
     version, and the final graph and every index equal it too."""
     c = conn()
     try:
-        mh.check_run(c, HOST, PORT, LIVE, SHADOW, required=CONCURRENT)
+        mh.check_run(c, HOST, PORT, LIVE, SHADOW, bulk=True, required=CONCURRENT + ["bulk_write"])
     finally:
         c.delete(LIVE, SHADOW)
 
@@ -91,7 +91,8 @@ def test_mvcc_history_fulltext_turns_the_lock_on():
     it appeared runs again under the lock. Both modes in one history, checked the same way."""
     c = conn()
     try:
-        mh.check_run(c, HOST, PORT, LIVE, SHADOW, fulltext=True, required=[
+        mh.check_run(c, HOST, PORT, LIVE, SHADOW, fulltext=True, bulk=True, required=[
+            "bulk_write",
             "locked_escalation",
             "concurrent_publish",
             "concurrent_publish_refused",
@@ -175,7 +176,7 @@ def checksum(c, graph):
 
 def dump(c, graph):
     return [mh.canonical(mh.parse_reply(c.execute_command("GRAPH.RO_QUERY", graph, q))[0])
-            for q in (mh.DUMP_NODES, mh.DUMP_EDGES)]
+            for q in (mh.DUMP_NODES, mh.DUMP_EDGES, mh.BULK_COUNT)]
 
 
 @needs_own_server
@@ -294,8 +295,9 @@ def test_mvcc_replica_matches_master(tmp_path):
         while replica.conn.info("replication")["master_link_status"] != "up":
             assert time.monotonic() < deadline, "replica never linked"
             time.sleep(0.05)
-        run, oracle = mh.check_run(master.conn, "127.0.0.1", master.port, LIVE, SHADOW, required=[
-            "concurrent_publish", "concurrent_publish_refused", "stale_rerun",
+        run, oracle = mh.check_run(master.conn, "127.0.0.1", master.port, LIVE, SHADOW, bulk=True,
+                                   required=[
+            "bulk_write", "concurrent_publish", "concurrent_publish_refused", "stale_rerun",
             "building_index_plan", "batch_catch_up_refresh|batch_catch_up_insert",
             "failed_write", "versions_read>=20"], min_s=4)
         acked = master.conn.execute_command("WAIT", 1, 30000)

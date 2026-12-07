@@ -1,6 +1,6 @@
 use crate::dispatch::must_run_inline;
-use crate::graph_core::{MAX_STALE_RETRIES, SLOW_STALE_RUN};
-use crate::query_session::{QuerySession, WriteFacts, hold_gil};
+use crate::graph_core::rerun_as_writer;
+use crate::query_session::{QuerySession, WriteAbort, WriteFacts, hold_gil};
 use crate::{
     config::CONFIGURATION_CACHE_SIZE,
     graph_core::{
@@ -10,7 +10,6 @@ use crate::{
     telemetry,
 };
 use arcstr::ArcStr;
-use graph::mvcc_stats::{self, Event};
 use graph::{
     graph::graph::{Graph, NodeId, RelationshipId},
     identifier_limits::validate_identifier_len,
@@ -1004,7 +1003,11 @@ pub fn graph_bulk_insert(
                         Err(e) => break 'phase Err(e.to_string()),
                     }
                 } else {
-                    QuerySession::begin_with(&graph, facts)
+                    let session = QuerySession::begin_with(&graph, facts);
+                    // As a `GRAPH.QUERY` write is: if the batch stages no RediSearch
+                    // document, it runs beside the readers to its publish (below).
+                    session.allow_concurrent_write();
+                    session
                 };
                 // Phase 1: build the new version into a private fork. As a reader (every
                 // run but an escalated one) that is GIL-free, and forking takes nothing,
@@ -1028,23 +1031,53 @@ pub fn graph_bulk_insert(
                 if let Err(e) = inserted {
                     break 'phase Err(format!("ERR bulk insert failed: {e}"));
                 }
-                // Phase 2: commit + replicate as a writer, so the commit Arc-swap
-                // happens under the GIL and stays fork-safe (#452). Escalation takes
-                // the global lock before the write lock, never the reverse (#726).
-                if let Err(e) = session.upgrade_to_write(Some(&mut fork), true) {
+                // Phase 2: commit + replicate. A batch on a graph with no Fulltext or
+                // Vector index staged no RediSearch document (`docs` holds only the
+                // native index's tuples), so nothing it did is visible before it
+                // publishes: it becomes a concurrent writer, takes no write lock, and
+                // keeps the readers going. Otherwise it escalates to a writer, so the
+                // commit Arc-swap happens under the GIL and stays fork-safe (#452);
+                // escalation takes the global lock before the write lock, never the
+                // reverse (#726).
+                if let Err(e) = session.upgrade_to_write(Some(&mut fork), !docs.is_empty()) {
                     // An inline writer committed while phase 1 built: nothing was
                     // published, so build again on top of its version.
                     if session.is_stale() {
-                        stale_runs += 1;
-                        mvcc_stats::record(Event::StaleRerun);
-                        as_writer = stale_runs >= MAX_STALE_RETRIES
-                            || attempt_start.elapsed() >= SLOW_STALE_RUN;
-                        if as_writer {
-                            mvcc_stats::record(Event::StaleRerunAsWriter);
-                        }
+                        as_writer = rerun_as_writer(&mut stale_runs, attempt_start.elapsed());
                         continue 'phase;
                     }
                     break 'phase Err(e.to_string());
+                }
+                if session.is_concurrent_writer() {
+                    // Published as a `GRAPH.QUERY` concurrent write is (`finish_write`):
+                    // under the GIL, for the publish alone, which `publish_concurrent`
+                    // takes and re-authorizes the write under. `commit_concurrent`
+                    // refuses the version if another writer published since phase 1
+                    // forked, or a Fulltext or Vector index appeared; the batch then
+                    // builds again. Replicated under the same GIL hold, so no later
+                    // write reaches a replica ahead of it.
+                    fork.apply_index_writes(&mut docs);
+                    let published = session.publish_concurrent(|tg| {
+                        let live = key_of_write(&Context::new(ts_ctx), &graph, &admitted)?;
+                        tg.graph.commit_concurrent(fork)?;
+                        // SAFETY: as for the writer's replication below; the GIL is held
+                        // for the closure.
+                        unsafe {
+                            if live != admitted {
+                                held.rekey(live.as_bytes());
+                            }
+                            held.replicate(ts_ctx);
+                        }
+                        Ok(())
+                    });
+                    match published {
+                        Ok(()) => break 'phase Ok(()),
+                        Err(WriteAbort::Stale) => {
+                            as_writer = rerun_as_writer(&mut stale_runs, attempt_start.elapsed());
+                            continue 'phase;
+                        }
+                        Err(e) => break 'phase Err(e.to_string()),
+                    }
                 }
                 // The batch was admitted on the main thread, and a `RENAME`, `MOVE`
                 // or `FLUSHALL` may have run since; the registry check above cannot

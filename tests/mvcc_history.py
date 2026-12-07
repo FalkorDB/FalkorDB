@@ -43,6 +43,7 @@ import asyncio
 import json
 import os
 import random
+import struct
 import time
 
 from redis import Redis
@@ -138,6 +139,14 @@ FULLTEXT_SPEC = ("fulltext", "CREATE FULLTEXT INDEX FOR (n:P) ON (n.s)",
 DUMP_NODES = ("MATCH (n:P) RETURN n.k, n.v, n.s, n.arr, n.loc, n.f, 'Q' IN labels(n)")
 DUMP_EDGES = "MATCH (a)-[r:R]->(b) RETURN r.ek, r.w, a.k, b.k"
 CHECKSUM = "MATCH (n:P) RETURN count(n), sum(n.k * 1000003 + coalesce(n.v, 0))"
+# The bulk writer's nodes, by batch: a label no other write or read touches.
+BULK_COUNT = "MATCH (b:B) RETURN b.batch, count(b)"
+
+
+def bulk_token(batch, size):
+    """A GRAPH.BULK node token: `size` nodes :B {batch, j}, both BI_LONG."""
+    return b"B\0" + struct.pack("=I", 2) + b"batch\0j\0" + b"".join(
+        struct.pack("=BqBq", 4, batch, 4, j) for j in range(size))
 
 # Reads: (id, query, params maker, served by an index once one is built).
 READS = [
@@ -292,12 +301,15 @@ class Run:
     """Concurrent clients on the live graph, recording a history, until the required outcomes."""
 
     def __init__(self, host, port, graph, workload, *, writers, readers, ddl_specs, fulltext=False,
-                 inline_writer=True, long_reader=True, ddl_drops=True):
+                 inline_writer=True, long_reader=True, ddl_drops=True, bulk_writer=False):
         self.host, self.port, self.graph, self.w = host, port, graph, workload
         self.writers, self.readers = writers, readers
         self.ddl_specs = list(ddl_specs)
         self.fulltext = fulltext
         self.inline_writer, self.long_reader, self.ddl_drops = inline_writer, long_reader, ddl_drops
+        self.bulk_writer = bulk_writer
+        self.bulk = {}           # GRAPH.BULK batch -> nodes, once acknowledged
+        self.bulk_reads = []     # {acked: {batch: nodes}, seen: {batch: nodes}}
         self.rng = random.Random(workload.seed + 1)
         self.writes = []         # {version, kind, query, params, counts}
         self.reads = []          # {version, rid, query, params, rows}
@@ -348,6 +360,38 @@ class Run:
                                     "params": params, "counts": counts, "inline": inline})
                 if inline:
                     await asyncio.sleep(0.02)
+        finally:
+            await conn.aclose()
+
+    async def bulk_batches(self):
+        """GRAPH.BULK batches of :B nodes beside the run, each read back once acknowledged.
+
+        The reply carries no graph version, so the batches are not replayed with the writes: the
+        :B nodes are a label nothing else touches, and each read after an acknowledgement must see
+        exactly the batches acknowledged so far, each whole ([`bulk_mismatches`]). One writer, so
+        no other batch is in flight. A batch's version is published as the queries' are, so a
+        batch that overwrote another writer's version shows up in the replay too."""
+        rng = random.Random(self.w.seed * 1000 + 999)
+        conn = self.client()
+        batch = 0
+        try:
+            while not self.stop.is_set():
+                size = rng.randrange(1, 60)
+                try:
+                    reply = await conn.execute_command("GRAPH.BULK", self.graph, size, 0, 1, 0,
+                                                       bulk_token(batch, size))
+                except ResponseError as e:
+                    self.errors.append(f"bulk {batch}: {e}")
+                    return
+                if not str(reply).startswith(f"{size} nodes created"):
+                    self.errors.append(f"bulk {batch}: {reply}")
+                    return
+                self.bulk[batch] = size
+                rows, _, _ = parse_reply(await conn.execute_command("GRAPH.RO_QUERY", self.graph,
+                                                                     BULK_COUNT))
+                self.bulk_reads.append({"acked": dict(self.bulk), "seen": dict(rows)})
+                batch += 1
+                await asyncio.sleep(0.01)
         finally:
             await conn.aclose()
 
@@ -526,6 +570,8 @@ class Run:
             return int(len({r["version"] for r in self.reads}) >= 20)
         if name == "inline_write":
             return sum(1 for w in self.writes if w["inline"])
+        if name == "bulk_write":
+            return len(self.bulk)
         raise KeyError(name)
 
     async def go(self, required, min_s, max_s, spin):
@@ -539,6 +585,8 @@ class Run:
             tasks.append(self.fulltext_once())
         if self.long_reader:
             tasks.append(self.long_reads(spin))
+        if self.bulk_writer:
+            tasks.append(self.bulk_batches())
         tasks.append(self.monitor(required, min_s, max_s))
         await asyncio.gather(*tasks)
 
@@ -725,6 +773,22 @@ def building(conn, graph):
     return parse_reply(conn.execute_command("GRAPH.RO_QUERY", graph, q))[0][0][0] > 0
 
 
+def bulk_mismatches(conn, graph, run):
+    """Where the bulk writer's reads, or the graph now, differ from the batches acknowledged."""
+    out = []
+    for r in run.bulk_reads:
+        if r["seen"] != r["acked"]:
+            out.append({"bulk read": {b: (r["acked"].get(b), r["seen"].get(b))
+                                      for b in set(r["acked"]) | set(r["seen"])
+                                      if r["acked"].get(b) != r["seen"].get(b)}})
+    final = dict(parse_reply(conn.execute_command("GRAPH.RO_QUERY", graph, BULK_COUNT))[0])
+    if final != run.bulk:
+        out.append({"bulk final": {b: (run.bulk.get(b), final.get(b))
+                                   for b in set(run.bulk) | set(final)
+                                   if run.bulk.get(b) != final.get(b)}})
+    return out[:10]
+
+
 def report(seed, run, oracle, missing, extra=None):
     """A failure message, with the history written to mvcc-history-<seed>.json."""
     path = os.path.abspath(f"mvcc-history-{seed}.json")
@@ -748,7 +812,7 @@ def report(seed, run, oracle, missing, extra=None):
 def check_run(conn, host, port, live, shadow, *, seed=None, nodes=None, writers=None,
               readers=None, ddl_specs=INDEX_SPECS, fulltext=False, required=(), min_s=None,
               max_s=None, batch=5, batch_delay_ms=1, ddl_drops=True, load=True,
-              index_samples=8):
+              index_samples=8, bulk=False):
     """One whole check: load, run until `required`, replay, compare. Returns (run, oracle)."""
     seed = seed if seed is not None else env_int("MVCC_SEED", random.randrange(1 << 30))
     nodes = nodes or env_int("MVCC_NODES", 300)
@@ -761,7 +825,7 @@ def check_run(conn, host, port, live, shadow, *, seed=None, nodes=None, writers=
     conn.execute_command("GRAPH.DEBUG", "MVCC_STATS", "RESET")
     run = Run(host, port, live, w, writers=writers or env_int("MVCC_WRITERS", 4),
               readers=readers or env_int("MVCC_READERS", 6), ddl_specs=ddl_specs,
-              fulltext=fulltext, ddl_drops=ddl_drops)
+              fulltext=fulltext, ddl_drops=ddl_drops, bulk_writer=bulk)
     try:
         asyncio.run(run.go(list(required), min_s or env_int("MVCC_MIN_SECONDS", 6),
                            max_s or env_int("MVCC_MAX_SECONDS", 90), spin))
@@ -774,6 +838,8 @@ def check_run(conn, host, port, live, shadow, *, seed=None, nodes=None, writers=
     oracle.final_state()
     # Bugs whatever the timing: a refused indexer batch, two batches on one index.
     bugs = {k: run.counters[k] for k in ("batch_failed", "batch_another_batch") if run.counters.get(k)}
+    if bulk:
+        bugs.update(enumerate(bulk_mismatches(conn, live, run)))
     if fulltext:
         oracle.fulltext_reads()
     if ddl_specs and not run.errors:

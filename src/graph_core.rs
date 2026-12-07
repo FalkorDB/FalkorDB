@@ -825,10 +825,7 @@ pub fn execute_query_write(
         let wasted = attempt_start.elapsed();
         match r {
             Err(WriteAttempt::Stale) => {
-                stale_runs += 1;
-                mvcc_stats::record(Event::StaleRerun);
-                session = if stale_runs >= MAX_STALE_RETRIES || wasted >= SLOW_STALE_RUN {
-                    mvcc_stats::record(Event::StaleRerunAsWriter);
+                session = if rerun_as_writer(&mut stale_runs, wasted) {
                     QuerySession::begin_writer_checked(&graph, facts).map_err(|e| e.to_string())?
                 } else {
                     QuerySession::begin_with(&graph, facts)
@@ -844,6 +841,24 @@ pub fn execute_query_write(
             }
         }
     }
+}
+
+/// Count a stale run of a write that runs again: one that began as a reader, or as a
+/// concurrent writer, and found another writer had published first. `true` when the
+/// next run should be a writer from the start, holding the write lock for the whole
+/// write: after [`MAX_STALE_RETRIES`] stale runs, or one that took [`SLOW_STALE_RUN`],
+/// so a steady stream of other writers cannot starve it.
+pub fn rerun_as_writer(
+    stale_runs: &mut u32,
+    wasted: Duration,
+) -> bool {
+    *stale_runs += 1;
+    mvcc_stats::record(Event::StaleRerun);
+    let as_writer = *stale_runs >= MAX_STALE_RETRIES || wasted >= SLOW_STALE_RUN;
+    if as_writer {
+        mvcc_stats::record(Event::StaleRerunAsWriter);
+    }
+    as_writer
 }
 
 /// Stale runs a write that began as a reader may lose before it runs as a writer
@@ -1745,28 +1760,19 @@ fn commit_and_replicate(
     //   the query has already succeeded and its reply is about to be serialized.
     // - A concurrent writer (`concurrent`) holds no write lock, so another writer
     //   may have published since it forked, or a Fulltext or Vector index appeared
-    //   that its version did not maintain. The closure checks both first and
-    //   refuses the version (`WriteAbort::Stale`): the query runs again, its reply
-    //   not sent yet.
-    let published = runtime.publish(|mut fork| {
+    //   that its version did not maintain. `commit_concurrent` checks both first
+    //   and refuses the version (`WriteAbort::Stale`): the query runs again, its
+    //   reply not sent yet.
+    let published = runtime.publish(|fork| {
         if concurrent {
-            if g.graph.is_stale(&fork) || g.graph.read().has_redisearch_indexes() {
-                return Err(CommitError::Stale);
-            }
-            g.graph.rebase_onto_indexer_batches(&mut fork);
+            g.graph.commit_concurrent(fork)
+        } else {
+            g.graph.commit(fork)
         }
-        g.graph.commit(fork)
     });
     match published {
-        Ok(()) => {
-            if concurrent {
-                mvcc_stats::record(Event::ConcurrentPublish);
-            }
-        }
-        Err(CommitError::Stale) if concurrent => {
-            mvcc_stats::record(Event::ConcurrentPublishRefused);
-            return Err(WriteAbort::Stale);
-        }
+        Ok(()) => {}
+        Err(CommitError::Stale) if concurrent => return Err(WriteAbort::Stale),
         Err(e) => unreachable!("a write query's version is current and verified by now: {e}"),
     }
     // Signal the key as modified so WATCH gets triggered.
