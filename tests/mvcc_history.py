@@ -309,7 +309,7 @@ class Run:
         self.inline_writer, self.long_reader, self.ddl_drops = inline_writer, long_reader, ddl_drops
         self.bulk_writer = bulk_writer
         self.bulk = {}           # GRAPH.BULK batch -> nodes, once acknowledged
-        self.bulk_reads = []     # {acked: {batch: nodes}, seen: {batch: nodes}}
+        self.bulk_reads = []     # {acked: batches 0..acked-1, seen: {batch: nodes}}
         self.rng = random.Random(workload.seed + 1)
         self.writes = []         # {version, kind, query, params, counts}
         self.reads = []          # {version, rid, query, params, rows}
@@ -370,7 +370,8 @@ class Run:
         :B nodes are a label nothing else touches, and each read after an acknowledgement must see
         exactly the batches acknowledged so far, each whole ([`bulk_mismatches`]). One writer, so
         no other batch is in flight. A batch's version is published as the queries' are, so a
-        batch that overwrote another writer's version shows up in the replay too."""
+        batch that overwrote another writer's version loses that writer's changes, which the
+        replay of the writes has, and the comparison with it fails."""
         rng = random.Random(self.w.seed * 1000 + 999)
         conn = self.client()
         batch = 0
@@ -389,7 +390,8 @@ class Run:
                 self.bulk[batch] = size
                 rows, _, _ = parse_reply(await conn.execute_command("GRAPH.RO_QUERY", self.graph,
                                                                      BULK_COUNT))
-                self.bulk_reads.append({"acked": dict(self.bulk), "seen": dict(rows)})
+                # One writer, so the batches acknowledged are 0..batch: keep the count, not a copy.
+                self.bulk_reads.append({"acked": batch + 1, "seen": dict(rows)})
                 batch += 1
                 await asyncio.sleep(0.01)
         finally:
@@ -795,10 +797,11 @@ def bulk_mismatches(conn, graph, run):
     """Where the bulk writer's reads, or the graph now, differ from the batches acknowledged."""
     out = []
     for r in run.bulk_reads:
-        if r["seen"] != r["acked"]:
-            out.append({"bulk read": {b: (r["acked"].get(b), r["seen"].get(b))
-                                      for b in set(r["acked"]) | set(r["seen"])
-                                      if r["acked"].get(b) != r["seen"].get(b)}})
+        acked = {b: run.bulk[b] for b in range(r["acked"])}
+        if r["seen"] != acked:
+            out.append({"bulk read": {b: (acked.get(b), r["seen"].get(b))
+                                      for b in set(acked) | set(r["seen"])
+                                      if acked.get(b) != r["seen"].get(b)}})
     final = dict(parse_reply(conn.execute_command("GRAPH.RO_QUERY", graph, BULK_COUNT))[0])
     if final != run.bulk:
         out.append({"bulk final": {b: (run.bulk.get(b), final.get(b))

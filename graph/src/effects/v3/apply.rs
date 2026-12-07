@@ -64,9 +64,10 @@ pub fn apply_effects(
 
 /// [`apply_effects`] on a version built beside the readers, holding no write lock.
 ///
-/// A record that changes an index or a constraint, which every version shares, is refused
-/// ([`ApplyError::NeedsWriteLock`]) before it touches anything, so the caller can apply the
-/// buffer again under the lock.
+/// A record that changes an index, which every version shares, or a constraint, kept with them
+/// under the same lock (see `changes_shared_state`), is refused ([`ApplyError::NeedsWriteLock`])
+/// before it applies. The records before it have already changed `g`, so the caller must
+/// discard this version and apply the whole buffer again, under the lock, to a new one.
 pub fn apply_effects_beside_readers(
     g: &mut Graph,
     buf: &[u8],

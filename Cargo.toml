@@ -101,6 +101,6 @@ fuzz = []
 prejit_harvest = ["graph/prejit_harvest"]
 # Hooks only tests use: `GRAPH.DEBUG MVCC_STATS` and the counters behind it
 # (graph's `mvcc_stats`). Without it every count is a no-op and the subcommand does
-# not exist. On in CI's test builds (the `test` job's engine and the coverage
+# not exist. Enabled in CI's test builds (the `test` job's engine and the coverage
 # builds), never in a shipped one.
 test_hooks = ["graph/test_hooks"]

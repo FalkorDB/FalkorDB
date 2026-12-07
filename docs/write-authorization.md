@@ -83,7 +83,9 @@ flowchart TD
     A[graph write command] --> B{must_run_inline?<br/>MULTI · REPLICATED · LUA<br/>DENY_BLOCKING · LOADING}
 
     B -->|yes| C[runs inline on the main thread]
-    C --> C1[no session at all — takes the graph<br/>write lock directly and replicates<br/>GRAPH.CONSTRAINT · DELETE · RESTORE<br/>UDF · COPY · EFFECT]
+    C --> C1[no session at all — takes the graph<br/>write lock directly and replicates<br/>GRAPH.CONSTRAINT · DELETE · RESTORE<br/>UDF · COPY · EFFECT with index or constraint<br/>records or on a Fulltext/Vector graph]
+    C --> C3[no session — GRAPH.EFFECT otherwise:<br/>applied under the read lock beside<br/>the readers, published with commit_concurrent]
+    C3 --> CZ
     C --> C2[begin — a reader that runs beside the readers<br/>or escalates; on the main thread<br/>neither re-checks · query_sync · profile_sync · RECORD]
     C1 --> CZ([authorized by Redis at dispatch])
     C2 --> CZ
@@ -129,12 +131,17 @@ but are identical here:
 
 * **with a session** — `query_sync` / `profile_sync` (and an inline `GRAPH.RECORD`) begin
   as a reader, then run beside the readers as a concurrent writer or escalate. Either way
-  the re-check (`reauthorize_write`) returns at once on the main thread, which holds no
-  detached context to ask with;
-* **with no session at all** — `GRAPH.DELETE`, `GRAPH.RESTORE`, `GRAPH.UDF`, `GRAPH.COPY`
-  and `GRAPH.EFFECT` take the graph write lock directly, commit, and replicate inline, and
-  so does `GRAPH.CONSTRAINT` when `must_run_inline` keeps it on the main thread. They never
-  enter this machinery.
+  the re-checks return at once on the main thread: `graph_is_registered` because the command
+  holds the GIL from its key lookup on, so no key can change under it (and a graph the
+  command is creating is registered only after it returns), and `reauthorize_write` because
+  the main thread holds no detached context to ask with;
+* **with no session at all** — `GRAPH.DELETE`, `GRAPH.RESTORE`, `GRAPH.UDF` and `GRAPH.COPY`
+  take the graph write lock directly, commit, and replicate inline, and so does
+  `GRAPH.CONSTRAINT` when `must_run_inline` keeps it on the main thread. `GRAPH.EFFECT`
+  applies its buffer under the read lock, beside the readers, and publishes it with
+  `commit_concurrent`; it takes the write lock instead when the graph has a Fulltext or
+  Vector index or a record creates or drops an index or a constraint. They never enter this
+  machinery.
 
 So `GRAPH.CONSTRAINT` appears **twice** in the table below, and the two rows have
 different answers for different reasons: a client's command waits for the write lock on

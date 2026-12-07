@@ -30,9 +30,11 @@ Run a single file/suite by narrowing the `pytest` args, e.g.
 `pytest tests/test_mvcc.py -vv`.
 
 `test_mvcc.py`'s history tests need the module built with the `test_hooks`
-feature (`cargo build --release --features test_hooks`), which compiles in the
-`GRAPH.DEBUG MVCC_STATS` counters they run until. Against a build without it they
-skip; `FALKORDB_TEST_HOOKS=1` (set in CI) makes them fail instead.
+feature, which compiles in the `GRAPH.DEBUG MVCC_STATS` counters they run until:
+`cargo build --release --features test_hooks`, then
+`FALKORDB_TEST_HOOKS=1 RELEASE=1 pytest tests/test_mvcc.py -vv` (`RELEASE=1` loads
+`target/release`; without it the tests load `target/debug`). Against a build without the
+feature they skip; `FALKORDB_TEST_HOOKS=1` (set in CI) makes them fail instead.
 
 ## TCK tests (openCypher language-compliance suite)
 
