@@ -6770,7 +6770,11 @@ mod tests {
             let vs: Vec<Vec<f32>> = c.iter().map(|&i| pool[i as usize].clone()).collect();
             put_rows(&mut store, c, &vs);
         }
-        let extra = &pool[main_n..];
+        // A SET's value: the vectors beyond the graph, or, when the graph takes the whole pool,
+        // another of its vectors (never the id's own: 7,919 is prime to the pool size).
+        let val = |i: usize| -> &[f32] {
+            if main_n + i < pool.len() { &pool[main_n + i] } else { &pool[(i * 7919 + 1) % pool.len()] }
+        };
         eprintln!("VS1 store {main_n} {:.1}s", t.elapsed().as_secs_f64());
         let params = VectorParams::new(128, 32, 200, 10);
         let t = std::time::Instant::now();
@@ -6852,7 +6856,7 @@ mod tests {
             for (i, &id) in set_ids.iter().enumerate() {
                 let snap = st.new_version();
                 let t = std::time::Instant::now();
-                st.insert_attrs_rows(&[id], &[0], &[Value::VecF32(F32Vector::from_slice(&extra[i]))]).unwrap();
+                st.insert_attrs_rows(&[id], &[0], &[Value::VecF32(F32Vector::from_slice(val(i)))]).unwrap();
                 ns.push(t.elapsed().as_nanos() as u64);
                 drop(snap);
             }
@@ -6863,11 +6867,11 @@ mod tests {
             for (i, &id) in set_ids.iter().enumerate() {
                 let snap = ws.clone();
                 let t = std::time::Instant::now();
-                copied += ws.set(id, &extra[i]);
+                copied += ws.set(id, val(i));
                 ns.push(t.elapsed().as_nanos() as u64);
                 drop(snap);
             }
-            assert_eq!(ws.get(set_ids[sets - 1]).unwrap(), &extra[sets - 1][..]);
+            assert_eq!(ws.get(set_ids[sets - 1]).unwrap(), val(sets - 1));
             println!(
                 "{{\"set\":\"vs1\",\"round\":{round},\"sets\":{sets},{},\"bytes_copied_per_set\":{:.0}}}",
                 stats(ns),
