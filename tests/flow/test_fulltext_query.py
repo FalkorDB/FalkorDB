@@ -479,11 +479,59 @@ class testFulltextIndexLanguage():
         self.env.assertEqual(self.node_ids('English', 'run'), [1, 2])
         self.env.assertEqual(self.node_ids('English', 'cheval'), [4])
 
+    # A vector index on the label creates the RediSearch index first, with the
+    # default language. The full-text index that follows brings its own, for
+    # the queries as for the documents.
+    def test05_language_after_a_vector_index(self):
+        self.graph.query(
+            "CREATE VECTOR INDEX FOR (n:Mixed) ON (n.embedding) "
+            "OPTIONS {dimension: 2, similarityFunction: 'euclidean'}")
+        self.graph.query(
+            "CREATE (:Mixed {id: 1, text: 'les chevaux', embedding: vecf32([1, 0])}), "
+            "(:Mixed {id: 2, text: 'le cheval', embedding: vecf32([0, 1])})")
+        self.graph.query(
+            "CREATE FULLTEXT INDEX FOR (n:Mixed) ON (n.text) OPTIONS {language: 'french'}")
+        wait_for_indices_to_sync(self.graph)
+        self.graph.query(
+            "CREATE (:Mixed {id: 3, text: 'le parking', embedding: vecf32([1, 1])})")
+
+        self.env.assertEqual(self.node_ids('Mixed', 'cheval'), [1, 2])
+        self.env.assertEqual(self.node_ids('Mixed', 'chevaux'), [1, 2])
+        self.env.assertEqual(self.node_ids('Mixed', 'park'), [])
+        self.env.assertEqual(self.node_ids('Mixed', 'parking'), [3])
+
+        # the vector index was rebuilt with it and still answers
+        result = self.graph.query(
+            "CALL db.idx.vector.queryNodes('Mixed', 'embedding', 3, vecf32([1, 0])) "
+            "YIELD node RETURN node.id ORDER BY node.id")
+        self.env.assertEqual([row[0] for row in result.result_set], [1, 2, 3])
+
+    # A full-text index that replaces a dropped one brings its own language
+    # too. The range index keeps the label's entry alive in between.
+    def test06_language_of_a_recreated_index(self):
+        self.graph.query("CREATE INDEX FOR (n:Recreated) ON (n.id)")
+        self.graph.query("CREATE FULLTEXT INDEX FOR (n:Recreated) ON (n.text)")
+        wait_for_indices_to_sync(self.graph)
+        self.graph.query("DROP FULLTEXT INDEX FOR (n:Recreated) ON (n.text)")
+        self.graph.query(
+            "CREATE FULLTEXT INDEX FOR (n:Recreated) ON (n.text) OPTIONS {language: 'french'}")
+        wait_for_indices_to_sync(self.graph)
+        self.graph.query(
+            "CREATE (:Recreated {id: 1, text: 'les chevaux'}), "
+            "(:Recreated {id: 2, text: 'le cheval'})")
+
+        self.env.assertEqual(self.node_ids('Recreated', 'cheval'), [1, 2])
+        self.env.assertEqual(self.node_ids('Recreated', 'chevaux'), [1, 2])
+
     # the indexes are rebuilt from the graph when it is loaded
-    def test05_after_reload(self):
+    def test07_after_reload(self):
         self.env.dumpAndReload()
         self.graph = self.db.select_graph(LANGUAGE_GRAPH_ID)
         wait_for_indices_to_sync(self.graph)
+
+        self.env.assertEqual(self.node_ids('Mixed', 'chevaux'), [1, 2])
+        self.env.assertEqual(self.node_ids('Mixed', 'park'), [])
+        self.env.assertEqual(self.node_ids('Recreated', 'chevaux'), [1, 2])
 
         self.env.assertEqual(self.node_ids('Written', 'cheval'), [1, 2])
         self.env.assertEqual(self.node_ids('Populated', 'chevaux'), [1, 2])

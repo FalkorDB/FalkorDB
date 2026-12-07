@@ -301,6 +301,18 @@ impl Indexer {
         // RediSearch holds only Fulltext and Vector fields; a Range field lives in the native index
         // alone. So a Range index creates no RediSearch spec, and adds no field to one.
         if *index_type != IndexType::Range {
+            // The language and stop words this call brings. The validation above lets them
+            // through only when the label has no full-text field yet, so they replace whatever
+            // an earlier, since dropped, full-text index left behind: the documents are stemmed
+            // in the language recorded here and the queries in the spec's, and the two must be
+            // one.
+            let sets_text_options = language.is_some() || stopwords.is_some();
+            if language.is_some() {
+                label_indexes.set_language(language.clone());
+            }
+            if stopwords.is_some() {
+                label_indexes.set_stopwords(stopwords.clone());
+            }
             if label_indexes.has_rs_index() {
                 // Adding fields to an existing RediSearch index. For most
                 // field types we append to the live spec, but adding a
@@ -310,8 +322,14 @@ impl Indexer {
                 // ADD_REPLACE, leaving KNN queries returning fewer hits
                 // than the data warrants. Matches the C FalkorDB behavior
                 // (Index_Disable + Index_ConstructStructure).
+                //
+                // A spec also keeps the language and stop words it was created
+                // with. One that exists here without a full-text field was
+                // created by a vector index, with the defaults, so a full-text
+                // index that names either rebuilds it too. The C engine
+                // rebuilds the spec for every index it creates.
                 let adds_vector = *index_type == IndexType::Vector;
-                if adds_vector {
+                if adds_vector || sets_text_options {
                     label_indexes.recreate_index(label)?;
                 } else {
                     label_indexes.register_fields(&new_fields, field_options.as_ref())?;
