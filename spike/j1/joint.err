@@ -1,0 +1,48 @@
+J1 store 1000000 0.2s
+VBUILD 52096 1.4s (batched, 4 threads)
+VBUILD 104096 3.7s (batched, 4 threads)
+VBUILD 156096 7.6s (batched, 4 threads)
+VBUILD walk unmarked=0 room=0 evict=0 failed=0
+VBUILD done 200000 10.1s (batched, 4 threads)
+J1 main 200000 built 10.1s
+J1 64000 into W 1.8s: frozen 16
+VBUILD 50432 1.6s (batched, 4 threads)
+VBUILD 103232 4.2s (batched, 4 threads)
+VBUILD 156032 7.0s (batched, 4 threads)
+VBUILD 208832 10.1s (batched, 4 threads)
+VBUILD 261632 13.3s (batched, 4 threads)
+VBUILD walk unmarked=0 room=0 evict=0 failed=0
+VBUILD done 264000 13.5s (batched, 4 threads)
+J1 fresh build 264000 13.5s
+J1 192000 into W 5.6s: frozen 48
+VBUILD 55232 1.6s (batched, 4 threads)
+VBUILD 110112 4.3s (batched, 4 threads)
+VBUILD 164992 8.0s (batched, 4 threads)
+VBUILD 219872 11.5s (batched, 4 threads)
+VBUILD 274752 15.0s (batched, 4 threads)
+VBUILD 329632 18.7s (batched, 4 threads)
+VBUILD 384512 22.4s (batched, 4 threads)
+VBUILD walk unmarked=0 room=0 evict=0 failed=0
+VBUILD done 392000 23.0s (batched, 4 threads)
+J1 fresh build 392000 23.0s
+J1 topics 8 x 24125 assigned 0.3s; centres [419151, 720325, 781961, 405393, 321786, 926290, 943054, 509888]; max rank used [31684, 34867, 30006, 24304, 35856, 32040, 29202, 24308]
+J1 64000 into W 2.1s: frozen 16
+VBUILD 50432 1.5s (batched, 4 threads)
+VBUILD 103232 4.1s (batched, 4 threads)
+VBUILD 156032 7.2s (batched, 4 threads)
+VBUILD 208832 10.5s (batched, 4 threads)
+VBUILD 261632 14.1s (batched, 4 threads)
+VBUILD walk unmarked=0 room=0 evict=0 failed=0
+VBUILD done 264000 14.4s (batched, 4 threads)
+J1 fresh build 264000 14.4s
+J1 192000 into W 6.9s: frozen 48
+VBUILD 55232 2.0s (batched, 4 threads)
+VBUILD 110112 5.2s (batched, 4 threads)
+VBUILD 164992 8.6s (batched, 4 threads)
+VBUILD 219872 12.3s (batched, 4 threads)
+VBUILD 274752 16.1s (batched, 4 threads)
+VBUILD 329632 20.2s (batched, 4 threads)
+VBUILD 384512 24.4s (batched, 4 threads)
+VBUILD walk unmarked=0 room=0 evict=0 failed=0
+VBUILD done 392000 25.1s (batched, 4 threads)
+J1 fresh build 392000 25.1s
