@@ -25,12 +25,13 @@ Faults (`--faults index,pause,kill`):
 
 Extra checks run after the workload:
 
-- **No duplicate keys:** no transaction may see a key held by more than one node, and no duplicates may remain at the end.
+- **No duplicate keys:** no transaction may see a key held by more than one node, and no duplicates may remain at the end. The final check retries until it runs, so a server that never comes back fails the run instead of skipping the check.
+- **Index faults reached:** with `index`, each of the four index operations must succeed at least once, and none may fail with a server error other than finding the index already in the state it asked for.
 - **Server counters:** the server's `GRAPH.DEBUG MVCC_STATS` counters are stored in `results.edn`, as evidence of which code paths the run reached. A `kill` resets them, so they cover only the time since the last restart.
 
 ## Run
 
-You need Leiningen, Java 17 or later, Graphviz and gnuplot. Elle uses Graphviz's `dot` to draw each anomaly it finds, and the perf checker uses gnuplot to plot latency and rate. Without either one, that checker errors and the run reports `:unknown`.
+You need Leiningen, Java 17 or later, Graphviz and gnuplot. Elle uses Graphviz's `dot` to draw each anomaly it finds, and the perf checker uses gnuplot to plot latency and rate. Without `dot`, Elle errors; without gnuplot, the perf checker errors. Either way the run reports `:unknown`.
 
 ```bash
 # A published image, as CI runs it:
@@ -38,7 +39,7 @@ lein run test --image ghcr.io/falkordb/falkordb-server:edge-rs-valkey \
   --time-limit 300 --concurrency 20 --rate 2000 --multi-fraction 0.5 --faults index
 
 # A local build: give it a private copy of the module, since rebuilding under a running server kills it.
-mkdir -p bin && cp ../../target/release/libfalkordb.dylib bin/
+mkdir -p bin && cp ../../target/release/libfalkordb.dylib bin/   # Linux: cp ../../target/release/libfalkordb.so bin/
 lein run test --time-limit 120 --concurrency 10 --faults index,pause,kill
 
 # Browse store/: timeline.html and Elle's anomaly plots.

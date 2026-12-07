@@ -132,6 +132,10 @@ pub(crate) const SIZING: Sizing = Sizing {
     catch_up_max: 10_000,
 };
 
+/// The largest batch [`set_test_sizing`] is given: the builder's own largest, [`SIZING`]'s
+/// cap, so a test's batch holds no more in memory than a build's own does.
+pub const MAX_TEST_BATCH: usize = SIZING.cap;
+
 /// The batch size every builder uses instead of its own sizing, or 0 for its own
 /// ([`set_test_sizing`]).
 static TEST_BATCH: AtomicUsize = AtomicUsize::new(0);

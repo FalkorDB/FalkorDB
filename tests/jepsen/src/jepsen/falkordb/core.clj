@@ -93,14 +93,15 @@
   its AOF."
   [test]
   (wait-ready test)
-  (loop [tries 600]
-    (when (pos? tries)
-      (when-not (try (with-open [j (connect test)]
-                       (send! j graph-ro-query graph-name "RETURN 1") true)
-                     (catch JedisDataException e
-                       (not (re-find #"LOADING" (str (.getMessage e))))))
-        (Thread/sleep 50)
-        (recur (dec tries))))))
+  (loop [tries 2400]
+    (when-not (pos? tries)
+      (throw (ex-info "Server still loading its AOF after 120 s" {:port (:port test)})))
+    (when-not (try (with-open [j (connect test)]
+                     (send! j graph-ro-query graph-name "RETURN 1") true)
+                   (catch JedisDataException e
+                     (not (re-find #"LOADING" (str (.getMessage e))))))
+      (Thread/sleep 50)
+      (recur (dec tries)))))
 
 (defrecord LocalServer [proc]
   db/DB
@@ -274,8 +275,8 @@
   (setup! [this test])
 
   (invoke! [this test op]
-    (let [j (or @conn (reset! conn (connect test)))]
-      (try
+    (try
+      (let [j (or @conn (reset! conn (connect test)))]
         (case (:f op)
           :txn
           (let [txn   (:value op)
@@ -297,16 +298,16 @@
           (let [rs (rows (send! j graph-ro-query graph-name
                                 (str "MATCH (n:K) WITH n.k AS k, count(n) AS c "
                                      "WHERE c > 1 RETURN k, c")))]
-            (assoc op :type :ok, :value (mapv vec rs))))
-        (catch JedisDataException e
-          ;; An error reply: the query aborted and published nothing.
-          (assoc op :type :fail, :error [:server (.getMessage e)]))
-        (catch JedisConnectionException e
-          (try (.close j) (catch Exception _))
-          (reset! conn nil)
-          (assoc op
-                 :type  (if (and (= :txn (:f op)) (not (read-only? (:value op)))) :info :fail)
-                 :error [:conn (.getMessage e)])))))
+            (assoc op :type :ok, :value (mapv vec rs)))))
+      (catch JedisDataException e
+        ;; An error reply: the query aborted and published nothing.
+        (assoc op :type :fail, :error [:server (.getMessage e)]))
+      (catch JedisConnectionException e
+        (when-let [j @conn] (try (.close ^Jedis j) (catch Exception _)))
+        (reset! conn nil)
+        (assoc op
+               :type  (if (and (= :txn (:f op)) (not (read-only? (:value op)))) :info :fail)
+               :error [:conn (.getMessage e)]))))
 
   (teardown! [this test])
 
@@ -334,7 +335,8 @@
              (try (with-open [j (connect test)]
                     (send! j graph-query graph-name (index-ops (:f op)))
                     :done)
-                  (catch Exception e [:error (.getMessage e)]))))
+                  (catch JedisDataException e [:error :server (.getMessage e)])
+                  (catch Exception e [:error :conn (.getMessage e)]))))
     (teardown! [this test])))
 
 (defn index-package [opts]
@@ -350,16 +352,43 @@
 ;; ---------------------------------------------------------------------------
 ;; Checkers
 
+(def ^:private expected-index-error
+  "Server errors an index fault expects: it found the index already in the state it asked for,
+  or a restarted server still loading."
+  #"already indexed|no such index|^LOADING")
+
+(defn index-checker
+  "Every index fault was reached: each of `index-ops` succeeded at least once, and none failed
+  with a server error other than finding the index already in the state it asked for.
+  Connection errors (kill, pause) are expected."
+  []
+  (reify checker/Checker
+    (check [_ test history opts]
+      (let [ops        (filter #(and (= :nemesis (:process %)) (contains? index-ops (:f %))
+                                     (some? (:value %)))
+                               history)
+            done       (frequencies (map :f (filter #(= :done (:value %)) ops)))
+            unexpected (filter #(let [v (:value %)]
+                                  (and (vector? v) (= [:error :server] (subvec v 0 2))
+                                       (not (re-find expected-index-error (str (peek v))))))
+                               ops)
+            missing    (remove #(pos? (get done % 0)) (sort (keys index-ops)))]
+        {:valid?            (and (empty? missing) (empty? unexpected))
+         :done              done
+         :never-done        (vec missing)
+         :unexpected-errors (vec (take 5 unexpected))}))))
+
 (defn rows-checker
   "No transaction may see a key held by more than one node, and none may be left."
   []
   (reify checker/Checker
     (check [_ test history opts]
       (let [multi (filter #(= :rows (first (:error %))) history)
-            dups  (->> history
-                       (filter #(and (= :ok (:type %)) (= :dups (:f %))))
-                       (mapcat :value))]
-        {:valid?          (and (empty? multi) (empty? dups))
+            final (filter #(and (= :ok (:type %)) (= :dups (:f %))) history)
+            dups  (mapcat :value final)]
+        ;; The final duplicate-key check must have run: a failed one proves nothing.
+        {:valid?          (and (empty? multi) (seq final) (empty? dups))
+         :dups-checked?   (boolean (seq final))
          :mvcc-stats      (->> history
                                (filter #(and (= :ok (:type %)) (= :stats (:f %))))
                                (map :value)
@@ -407,12 +436,13 @@
             :client    (Client. nil)
             :nemesis   (or (:nemesis pkg) n/noop)
             :checker   (checker/compose
-                        {:perf       (checker/perf {:nemeses (:perf pkg)})
-                         :timeline   (timeline/html)
-                         :stats      (checker/stats)
-                         :exceptions (checker/unhandled-exceptions)
-                         :elle       (txns-only (:checker workload))
-                         :rows       (rows-checker)})
+                        (cond-> {:perf       (checker/perf {:nemeses (:perf pkg)})
+                                 :timeline   (timeline/html)
+                                 :stats      (checker/stats)
+                                 :exceptions (checker/unhandled-exceptions)
+                                 :elle       (txns-only (:checker workload))
+                                 :rows       (rows-checker)}
+                          (contains? faults :index) (assoc :index (index-checker))))
             :generator ((:wrap-generator workload)
                         (gen/phases
                          (->> (:generator workload)
@@ -422,7 +452,11 @@
                          (gen/nemesis (:final-generator pkg))
                          (gen/sleep 2)
                          (gen/clients (:final-generator workload))
-                         (gen/clients {:f :dups})
+                         ;; Until it runs: the server may still be loading after a kill.
+                         (gen/clients (->> (gen/repeat {:f :dups})
+                                           (gen/stagger 1)
+                                           (gen/until-ok)
+                                           (gen/time-limit 120)))
                          (gen/clients {:f :stats})))})))
 
 (defn- parse-faults [s]
@@ -434,7 +468,10 @@
    [nil "--port PORT" "Server port." :default 6411 :parse-fn parse-long]
    [nil "--image IMAGE" "Run this FalkorDB server image in Docker instead of --server and --module."]
    [nil "--server BIN" "Server binary." :default "/usr/local/bin/valkey-server"]
-   [nil "--module PATH" "FalkorDB module." :default (.getCanonicalPath (io/file "bin/libfalkordb.dylib"))]
+   [nil "--module PATH" "FalkorDB module." :default (.getCanonicalPath
+                (io/file (if (str/includes? (str/lower-case (System/getProperty "os.name")) "mac")
+                           "bin/libfalkordb.dylib"
+                           "bin/libfalkordb.so")))]
    [nil "--rate HZ" "Client operations per second." :default 500.0 :parse-fn parse-double]
    [nil "--multi-fraction F" "Writes sent inside MULTI/EXEC." :default 0.2 :parse-fn parse-double]
    [nil "--key-count N" "Keys active at once." :default 8 :parse-fn parse-long]
