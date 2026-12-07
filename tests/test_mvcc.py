@@ -290,7 +290,10 @@ def test_mvcc_replica_matches_master(tmp_path):
     master = Server(tmp_path / "master")
     replica = None
     try:
-        replica = Server(tmp_path / "replica", "--replicaof", "127.0.0.1", str(master.port))
+        # Writable only so that its MVCC_STATS can be read (GRAPH.DEBUG is a write command);
+        # nothing is written to it but the replication stream.
+        replica = Server(tmp_path / "replica", "--replicaof", "127.0.0.1", str(master.port),
+                         "--replica-read-only", "no")
         deadline = time.monotonic() + 30
         while replica.conn.info("replication")["master_link_status"] != "up":
             assert time.monotonic() < deadline, "replica never linked"
@@ -305,6 +308,11 @@ def test_mvcc_replica_matches_master(tmp_path):
         mh.wait_operational(replica.conn, LIVE)
         assert dump(replica.conn, LIVE) == dump(master.conn, LIVE), \
             "the replica's graph differs from the master's"
+        # The replica applied the master's effects beside its readers (GRAPH.EFFECT with no
+        # index change, on a graph with no Fulltext or Vector index) and the index DDL under
+        # the write lock: both paths ran.
+        replica_stats = mh.sync_stats(replica.conn)
+        assert replica_stats.get("concurrent_publish", 0) > 0, replica_stats
         oracle.indexed_reads(random.Random(11), 10, graph=LIVE, conn=replica.conn, check_plan=False)
         assert not oracle.mismatches, mh.report(run.w.seed, run, oracle, [])
     finally:
