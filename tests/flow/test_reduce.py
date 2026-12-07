@@ -249,3 +249,30 @@ class testReduce():
                 # Expecting an error.
                 self.env.assertContains("Invalid use of aggregating function 'min'", str(e))
                 pass
+
+    def test_streamed_sources(self):
+        # A `range(..)` or list literal source is iterated without building the
+        # list; it must give what the built list would.
+        cases = [
+            ("RETURN reduce(a = 7, x IN range(5, 1) | a + x)", 7),          # empty range -> init
+            ("RETURN reduce(a = 0, x IN range(1, 100) | a + x)", 5050),
+            ("RETURN reduce(a = 0, x IN range(10, 1, -3) | a * 10 + x)", 10741),
+            ("RETURN reduce(a = 0, x IN range(0, 9, 3) | a + x)", 18),
+            ("RETURN reduce(a = 0, x IN [] | a + x)", 0),
+            ("RETURN reduce(a = 1, x IN [2, 3, 4] | a * x)", 24),
+            ("WITH 10 AS k RETURN reduce(a = 0, x IN range(1, 4) | a + x * k)", 100),
+            ("UNWIND [1, 2] AS k RETURN reduce(a = k, x IN range(1, 3) | a + x)", None),
+        ]
+        for query, expected in cases[:-1]:
+            res = self.graph.query(query)
+            self.env.assertEquals(res.result_set[0][0], expected)
+
+        res = self.graph.query(cases[-1][0])
+        self.env.assertEquals([r[0] for r in res.result_set], [7, 8])
+
+        # A step of zero is still an error, raised whether or not the loop runs.
+        try:
+            self.graph.query("RETURN reduce(a = 0, x IN range(1, 3, 0) | a + x)")
+            self.env.assertTrue(False)
+        except redis.ResponseError as e:
+            self.env.assertContains("step argument to range() can't be 0", str(e))

@@ -56,7 +56,7 @@ use thin_vec::{ThinVec, thin_vec};
 
 use crate::{
     graph::graph::NodeId,
-    parser::ast::{ExprIR, QuantifierType, RegexFn, RegexFnKind, Variable},
+    parser::ast::{ExprIR, QuantifierType, ReduceVars, RegexFn, RegexFnKind, Variable},
     runtime::{
         batch::{
             BATCH_SIZE, Batch, BatchRow, Column, FloatLane, NullBitmap, classify_numeric,
@@ -1209,31 +1209,7 @@ impl<'a> ExprEval<'a> {
                     res.push(self.eval_list_comprehension(&node, env, agg_group_key, false)?);
                 }
                 ExprIR::Reduce(vars) => {
-                    let (acc_var, iter_var) = (&vars.accumulator, &vars.iterator);
-                    // child[0] = init, child[1] = list, child[2] = body
-                    let init = self.eval_node(&node.child(0), env, agg_group_key)?;
-                    let list = self.eval_node(&node.child(1), env, agg_group_key)?;
-                    match list {
-                        Value::List(values) => {
-                            let e = env.ok_or_else(|| String::from("Variable not found"))?;
-                            let mut row = e.to_owned_row();
-                            let mut accumulator = init;
-                            for value in values.iter().cloned() {
-                                row.insert(acc_var, accumulator);
-                                row.insert(iter_var, value);
-                                accumulator =
-                                    self.eval_node(&node.child(2), Some(&row), agg_group_key)?;
-                            }
-                            res.push(accumulator);
-                        }
-                        Value::Null => res.push(Value::Null),
-                        value => {
-                            return Err(format!(
-                                "Type mismatch: expected List but was {}",
-                                value.name()
-                            ));
-                        }
-                    }
+                    res.push(self.eval_reduce(&node, vars, env, agg_group_key)?);
                 }
                 ExprIR::PatternComprehension(_) => {
                     unreachable!("PatternComprehension should be handled by the planner")
@@ -1361,6 +1337,65 @@ impl<'a> ExprEval<'a> {
                     &mut LoopSink::Count(&mut counts),
                 )?;
                 Ok(eval_quantifier(quantifier, counts[0], counts[1], counts[2]))
+            }
+            Value::Null => Ok(Value::Null),
+            value => Err(format!(
+                "Type mismatch: expected List but was {}",
+                value.name()
+            )),
+        }
+    }
+
+    /// Evaluates `reduce(acc = init, x IN list | body)`.
+    ///
+    /// Kept out of line, like the other list loops, so its frame is not paid by
+    /// every `eval_compound` call. Each step reads the accumulator the last one
+    /// wrote, so unlike a comprehension it cannot run a chunk at a time; what
+    /// it can share is the source handling: a list literal or `range(..)` is
+    /// streamed instead of built (a 10k-element `range` is a 10k-entry list
+    /// otherwise), and the body is looked up once, not per element.
+    #[inline(never)]
+    fn eval_reduce<R: RowView + ?Sized>(
+        &self,
+        node: &ExprNode<'_>,
+        vars: &ReduceVars<Variable>,
+        env: Option<&R>,
+        agg_group_key: Option<u64>,
+    ) -> Result<Value, String> {
+        let (acc_var, iter_var) = (&vars.accumulator, &vars.iterator);
+        // child[0] = init, child[1] = list, child[2] = body
+        let init = self.eval_node(&node.child(0), env, agg_group_key)?;
+        let source = node.child(1);
+        let body = node.child(2);
+        let streams = matches!(source.data(), ExprIR::List)
+            || matches!(source.data(), ExprIR::FuncInvocation(func) if func.name == "range");
+        if streams {
+            // As in a comprehension: only a literal or `range(..)` streams, since
+            // `eval_iter_expr` would turn null into no rows and a scalar into one.
+            let e = env.ok_or_else(|| String::from("Variable not found"))?;
+            let Some(items) = self.eval_iter_expr(&source, env)? else {
+                return Ok(init);
+            };
+            let mut row = e.to_owned_row();
+            let mut accumulator = init;
+            for value in items {
+                row.insert(acc_var, accumulator);
+                row.insert(iter_var, value);
+                accumulator = self.eval_node(&body, Some(&row), agg_group_key)?;
+            }
+            return Ok(accumulator);
+        }
+        match self.eval_node(&source, env, agg_group_key)? {
+            Value::List(values) => {
+                let e = env.ok_or_else(|| String::from("Variable not found"))?;
+                let mut row = e.to_owned_row();
+                let mut accumulator = init;
+                for value in values.iter().cloned() {
+                    row.insert(acc_var, accumulator);
+                    row.insert(iter_var, value);
+                    accumulator = self.eval_node(&body, Some(&row), agg_group_key)?;
+                }
+                Ok(accumulator)
             }
             Value::Null => Ok(Value::Null),
             value => Err(format!(
