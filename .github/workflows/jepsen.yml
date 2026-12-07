@@ -132,7 +132,12 @@ jobs:
       - name: Pull the image
         env:
           IMAGE: ${{ needs.resolve.outputs.image }}
-        run: docker pull -q "$IMAGE"
+        # The test's own code runs next, and Docker keeps the login in ~/.docker/config.json:
+        # log out once the image is here, so that code never sees the token. A pinned digest
+        # runs from the local image without pulling again.
+        run: |
+          docker pull -q "$IMAGE"
+          docker logout ghcr.io
       - name: Run Jepsen
         env:
           IMAGE: ${{ needs.resolve.outputs.image }}

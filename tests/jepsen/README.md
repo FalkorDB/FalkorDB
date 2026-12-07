@@ -26,7 +26,7 @@ Faults (`--faults index,pause,kill`):
 Extra checks run after the workload:
 
 - **No duplicate keys:** no transaction may see a key held by more than one node, and no duplicates may remain at the end. The final check retries until it runs, so a server that never comes back fails the run instead of skipping the check.
-- **Index faults reached:** with `index`, each of the four index operations must succeed at least once, and none may fail with a server error other than finding the index already in the state it asked for.
+- **Index faults reached:** with `index`, each of the four index operations must succeed at least once, and none may fail with a server error other than finding the index already in the state it asked for, or a restarted server still loading its AOF (`LOADING`).
 - **Server counters:** the server's `GRAPH.DEBUG MVCC_STATS` counters are stored in `results.edn`, as evidence of which code paths the run reached. A `kill` resets them, so they cover only the time since the last restart.
 
 ## Run

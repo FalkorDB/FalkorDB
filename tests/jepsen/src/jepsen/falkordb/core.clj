@@ -124,6 +124,7 @@
             pb  (doto (ProcessBuilder.
                        ^List [(:server test)
                               "--port" (str (:port test))
+                              "--bind" "127.0.0.1"
                               "--dir" dir
                               "--save" ""
                               "--appendonly" "yes"

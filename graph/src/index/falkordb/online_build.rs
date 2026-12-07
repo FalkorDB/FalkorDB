@@ -143,8 +143,8 @@ static TEST_BATCH: AtomicUsize = AtomicUsize::new(0);
 /// How long each batch holds its read before it publishes, in milliseconds ([`set_test_sizing`]).
 static TEST_BATCH_DELAY_MS: AtomicU64 = AtomicU64::new(0);
 
-/// Make every batch read `batch` entities and then sleep `delay_ms` before it publishes, or with
-/// a `batch` of 0 go back to the builder's own sizing (and no sleep).
+/// Make batches read `batch` entities ([`Sizing::test`]) and then sleep `delay_ms` before they
+/// publish, or with a `batch` of 0 go back to the builder's own sizing (and no sleep).
 ///
 /// For a concurrency test of a whole server (`GRAPH.DEBUG INDEX_BUILD`). A graph small enough
 /// for a test builds in one batch of [`SIZING`]'s floor, so no write ever lands between two of
@@ -247,7 +247,7 @@ impl Builder {
     fn sizing(&self) -> Sizing {
         match TEST_BATCH.load(Ordering::Relaxed) {
             0 => self.sizing,
-            batch => Sizing::fixed(batch),
+            batch => Sizing::test(batch),
         }
     }
 
@@ -562,6 +562,22 @@ pub(crate) fn enqueue(
 }
 
 impl Sizing {
+    /// A test's sizing ([`set_test_sizing`]): batches of `batch` entities. Up to the builder's
+    /// floor that is [`Self::fixed`], as a test wants: a batch at the floor never limits its
+    /// catch-up anyway. Above it, the builder's own sizing ([`SIZING`]) with `batch` as its cap:
+    /// a batch limits its catch-up as a build's own does, and one that would catch up on too much
+    /// halves, so a test's batch holds no more than a build's own and never retries at one size.
+    pub(crate) const fn test(batch: usize) -> Self {
+        if batch <= SIZING.floor {
+            Self::fixed(batch)
+        } else {
+            Self {
+                cap: batch,
+                ..SIZING
+            }
+        }
+    }
+
     /// Every batch reads `n` entities, and none limits its catch-up: for tests that set where
     /// batches stop ([`set_test_sizing`] too).
     pub(crate) const fn fixed(n: usize) -> Self {
@@ -578,6 +594,20 @@ mod tests {
     use std::thread;
 
     use super::*;
+
+    /// A test's batch up to the builder's floor is fixed; above it, the builder's own sizing
+    /// capped at it, so its catch-up is limited as a build's own is.
+    #[test]
+    fn a_test_sizing_above_the_floor_limits_its_catch_up() {
+        let small = Sizing::test(25);
+        assert_eq!((small.floor, small.cap), (25, 25));
+        let large = Sizing::test(MAX_TEST_BATCH);
+        assert_eq!(
+            (large.floor, large.cap, large.catch_up_max),
+            (SIZING.floor, MAX_TEST_BATCH, SIZING.catch_up_max)
+        );
+        assert_eq!(large.batch(0, MAX_TEST_BATCH), SIZING.floor);
+    }
 
     /// A batch reads what its index's batches have read, between the floor and its job's limit.
     /// A fixed sizing reads its size whatever the count.
