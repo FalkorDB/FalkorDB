@@ -57,7 +57,7 @@ pub use vector_index_options::VectorIndexOptions;
 use std::{
     collections::HashMap,
     ffi::{CStr, CString},
-    hash::Hash,
+    hash::{BuildHasher, Hash},
     os::raw::{c_char, c_int, c_void},
     ptr::null_mut,
     sync::{
@@ -633,6 +633,32 @@ unsafe fn decode_triple(ptr: *const u8) -> [u64; 3] {
             decode_id(ptr.add(32)),
         ]
     }
+}
+
+/// An index's fields by attribute, in the order the attributes were declared.
+///
+/// A document's fields must always be added in this order. RediSearch numbers the words of a
+/// document across its fields in the order the fields are added, and the distance between two
+/// words is part of a score.
+///
+/// The iteration order of a `HashMap` will not do: each map has its own.
+pub type FieldsInOrder = Vec<(ArcStr, Vec<Arc<Field>>)>;
+
+/// `fields` as [`FieldsInOrder`], following `field_order`.
+#[must_use]
+pub fn fields_in_order<S: BuildHasher>(
+    fields: &HashMap<ArcStr, Vec<Arc<Field>>, S>,
+    field_order: &[ArcStr],
+) -> FieldsInOrder {
+    debug_assert_eq!(fields.len(), field_order.len());
+    field_order
+        .iter()
+        .filter_map(|attr| {
+            fields
+                .get(attr)
+                .map(|fields| (attr.clone(), fields.clone()))
+        })
+        .collect()
 }
 
 /// A document to be indexed, wrapping a RediSearch document.
@@ -1583,6 +1609,12 @@ impl Index {
     #[must_use]
     pub fn field_order(&self) -> &[ArcStr] {
         &self.field_order
+    }
+
+    /// The fields of every attribute, in the order the attributes were declared.
+    #[must_use]
+    pub fn fields_in_order(&self) -> FieldsInOrder {
+        fields_in_order(&self.fields, &self.field_order)
     }
 
     /// Iterate over all Field objects (flattened across all attributes).

@@ -61,11 +61,11 @@ use arc_swap::{ArcSwap, ArcSwapOption};
 use parking_lot::Mutex;
 use roaring::RoaringTreemap;
 
-use super::Index;
 pub use super::{
     Document, Field, IndexInfo, IndexQuery, IndexResultsIter, IndexType, ScoredIdIter,
     TextIndexOptions, VectorIndexOptions, VectorScoredEdgeTripleIter, VectorScoredIdIter,
 };
+use super::{FieldsInOrder, Index};
 use crate::graph::graph::Graph;
 
 pub enum IndexOptions {
@@ -82,6 +82,8 @@ pub struct PopulationTicket {
 #[derive(Clone, Debug)]
 pub struct PopulationSnapshot {
     pub fields: HashMap<ArcStr, Vec<Arc<Field>>>,
+    /// The keys of `fields` in the order they were declared.
+    pub field_order: Vec<ArcStr>,
     pub ticket: PopulationTicket,
 }
 
@@ -645,9 +647,11 @@ impl Indexer {
         let index = index.get(label)?;
         let generation_id = index.id();
         let fields = index.fields().clone();
+        let field_order = index.field_order().to_vec();
         index.increment_pending_for_generation(generation_id);
         Some(PopulationSnapshot {
             fields,
+            field_order,
             ticket: PopulationTicket {
                 label: label.clone(),
                 generation_id,
@@ -668,6 +672,7 @@ impl Indexer {
                 index.increment_pending_for_generation(generation_id);
                 PopulationSnapshot {
                     fields: index.fields().clone(),
+                    field_order: index.field_order().to_vec(),
                     ticket: PopulationTicket {
                         label: label.clone(),
                         generation_id,
@@ -789,6 +794,18 @@ impl Indexer {
             .load()
             .get(label)
             .map_or_default(|index| index.fields().clone())
+    }
+
+    /// The fields of `label`'s index, in the order their attributes were declared.
+    #[must_use]
+    pub fn get_fields_in_order(
+        &self,
+        label: &ArcStr,
+    ) -> FieldsInOrder {
+        self.index
+            .load()
+            .get(label)
+            .map_or_default(|index| index.fields_in_order())
     }
 
     /// Get fields for all labels.

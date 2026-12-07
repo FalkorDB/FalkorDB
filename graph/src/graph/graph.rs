@@ -107,7 +107,7 @@ use crate::{
         schema::{NameMap, Schema},
     },
     index::{
-        Field,
+        Field, FieldsInOrder, fields_in_order,
         indexer::{Document, IndexInfo, IndexOptions, IndexQuery, IndexType, Indexer},
     },
     parser::cypher::Parser,
@@ -124,7 +124,10 @@ use crate::{
 ///
 /// It is per **field**, not per index, so a label carrying both a Range and a Fulltext index keeps
 /// the Fulltext half.
-fn redisearch_fields(fields: HashMap<ArcStr, Vec<Arc<Field>>>) -> HashMap<ArcStr, Vec<Arc<Field>>> {
+///
+/// The order is kept: a document's fields go to RediSearch in the order they were declared, see
+/// [`FieldsInOrder`].
+fn redisearch_fields(fields: FieldsInOrder) -> FieldsInOrder {
     fields
         .into_iter()
         .filter_map(|(key, fields)| {
@@ -530,7 +533,7 @@ fn populate_index(
     let Some(snapshot) = indexer.acquire_population_snapshot(&label) else {
         return;
     };
-    let fields = redisearch_fields(snapshot.fields);
+    let fields = redisearch_fields(fields_in_order(&snapshot.fields, &snapshot.field_order));
     if fields.is_empty() {
         // Every field is the native index's, so RediSearch has nothing to build. The ticket
         // still has to go back: until it does the index reports UNDER CONSTRUCTION and the
@@ -558,7 +561,7 @@ fn populate_index_batch(
     kind: IndexKind,
     label: ArcStr,
     indexer: Indexer,
-    attrs: HashMap<ArcStr, Vec<Arc<Field>>>,
+    attrs: FieldsInOrder,
     mut progress: u64,
     cursor: BatchCursor,
     ticket: crate::index::indexer::PopulationTicket,
@@ -3736,8 +3739,8 @@ impl Graph {
         let node_snapshots = self.node_indexer.acquire_population_snapshots();
         for snapshot in node_snapshots {
             let label = snapshot.ticket.label().clone();
-            let native_attrs = snapshot.fields.clone();
-            let attrs = redisearch_fields(snapshot.fields);
+            let attrs = redisearch_fields(fields_in_order(&snapshot.fields, &snapshot.field_order));
+            let native_attrs = snapshot.fields;
             if !attrs.is_empty()
                 && let Some(lm) = self.get_label_matrix(&label)
             {
@@ -3789,8 +3792,8 @@ impl Graph {
         let edge_snapshots = self.edge_indexer.acquire_population_snapshots();
         for snapshot in edge_snapshots {
             let type_name = snapshot.ticket.label().clone();
-            let native_attrs = snapshot.fields.clone();
-            let attrs = redisearch_fields(snapshot.fields);
+            let attrs = redisearch_fields(fields_in_order(&snapshot.fields, &snapshot.field_order));
+            let native_attrs = snapshot.fields;
             if !attrs.is_empty()
                 && let Some(tensor) = self.get_relationship_matrix(&type_name)
             {
@@ -3936,7 +3939,7 @@ impl Graph {
         let mut add_docs: HashMap<ArcStr, Vec<Document>> = HashMap::new();
         for (type_id, ids) in index_add_edge_docs.drain() {
             let name = &self.schema.relationship_types[type_id as usize];
-            let fields = redisearch_fields(indexer.get_fields(name));
+            let fields = redisearch_fields(indexer.get_fields_in_order(name));
             if fields.is_empty() {
                 // Every field is served natively. Skipping here also skips the endpoint
                 // resolution below, which is a scan over the type's tensor.
@@ -4025,7 +4028,7 @@ impl Graph {
         let mut add_docs = HashMap::new();
         for (slot, ids) in index_add_docs.drain() {
             let name = &names[slot as usize];
-            let fields = redisearch_fields(indexer.get_fields(name));
+            let fields = redisearch_fields(indexer.get_fields_in_order(name));
             if fields.is_empty() {
                 continue; // every field of this label is served natively
             }
