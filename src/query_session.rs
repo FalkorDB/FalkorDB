@@ -141,8 +141,8 @@ pub struct QuerySession {
     /// panics loudly instead of dangling.
     mode: RefCell<Option<Mode>>,
     /// What this write does and where it came from — see [`WriteFacts`]. Moot unless
-    /// the session escalates, so it is unread for a reader and for
-    /// [`Self::begin_writer`].
+    /// the session escalates or publishes as a concurrent writer, so it is unread for a
+    /// reader.
     facts: WriteFacts,
     /// Where this session's write version stands — see [`Self::write_version`].
     version: RefCell<Version>,
@@ -225,32 +225,6 @@ impl QuerySession {
             graph: Arc::clone(graph),
             mode: RefCell::new(Some(Mode::Reader(guard))),
             facts,
-            version: RefCell::new(Version::None),
-            concurrent: Cell::new(false),
-        }
-    }
-
-    /// Enter **writer** mode immediately — GIL, then the per-graph write lock — for
-    /// callers that write for the whole query and have nothing to escalate. On the
-    /// main thread the GIL acquire is the no-op it must be.
-    ///
-    /// Main thread only: it waits for the write lock in one go, which off the main
-    /// thread would hold the GIL for the whole wait. A worker becomes a writer
-    /// through [`Self::upgrade_to_write`] instead.
-    pub fn begin_writer(graph: &Arc<RwLock<ThreadedGraph>>) -> Self {
-        debug_assert!(
-            holds_gil(),
-            "begin_writer holds the GIL while it waits for the write lock: main thread only"
-        );
-        let gil = Gil::acquire();
-        let guard = RwLock::write_arc(graph);
-        Self {
-            graph: Arc::clone(graph),
-            mode: RefCell::new(Some(Mode::Writer { guard, _gil: gil })),
-            // Moot: already a writer, so `escalate` never runs and this is never read.
-            // These are the inline main-thread paths anyway, where Redis's own dispatch
-            // gated the command and no pause or role-change window can open mid-command.
-            facts: WriteFacts::CLIENT,
             version: RefCell::new(Version::None),
             concurrent: Cell::new(false),
         }
@@ -528,8 +502,9 @@ impl QuerySession {
         let gil = Gil::acquire();
         // Under the GIL no writer holds or waits for the write lock: every one waits
         // for it holding the GIL — a worker one slice at a time in `acquire_write`,
-        // giving the GIL back between slices, the main thread (`begin_writer`, inline
-        // RECORD/BULK/CONSTRAINT/EFFECT, RDB load) in one go. So this read lock waits
+        // giving the GIL back between slices, the main thread (an inline write that
+        // cannot run beside the readers, inline BULK/CONSTRAINT/EFFECT, RDB load) in
+        // one go. So this read lock waits
         // on no one. It skips a closed writer gate, but only until the caller's
         // `release_locks` right after the publish, which the gate's writer, asleep
         // between slices, cannot be waiting on yet.

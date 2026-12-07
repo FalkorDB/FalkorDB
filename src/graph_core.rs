@@ -927,9 +927,12 @@ fn try_query_write(
     )));
     // A write that creates or drops no index changes nothing but its own version until it
     // publishes, unless the graph has a Fulltext or Vector index, which the session checks
-    // when the write escalates. Off a thread that holds the GIL: one that does could not let
-    // it go to run beside the readers.
-    if !holds_gil()
+    // when the write escalates. On the main thread too (MULTI, Lua, AOF replay): it holds the
+    // GIL for the whole command, so nothing else publishes before it does and its version is
+    // never stale, and its publish takes no lock it could wait on, so the event loop no longer
+    // waits for the reads running on the graph. Not on another thread that holds the GIL:
+    // one that does could not let it go to run beside the readers.
+    if (is_main_thread() || !holds_gil())
         && !plan
             .iter()
             .any(|n| matches!(n, IR::CreateIndex { .. } | IR::DropIndex { .. }))
@@ -1416,14 +1419,15 @@ fn query_sync(
     match res {
         Ok(read_result) => {
             if read_result.is_write {
-                // Write path: acquire exclusive lock and execute.
+                // Write path. Begun as a reader, as a queued write is: on a graph with
+                // no Fulltext or Vector index it runs beside the readers and publishes
+                // without the write lock, so the main thread — and with it the whole
+                // server — does not wait for the reads running on the graph.
                 let write_start = Instant::now();
                 let running_id2 =
                     telemetry::register_running(received_at, key_name, &query_arc, false);
-                // On the main thread the GIL is already held, so start as a writer:
-                // the order is satisfied and there is nothing to escalate.
                 let res = execute_query_write(
-                    QuerySession::begin_writer(graph),
+                    QuerySession::begin(graph),
                     ctx,
                     key_name,
                     query,
@@ -1620,12 +1624,11 @@ fn profile_sync(
     match res {
         // Read query — already profiled and replied.
         Ok(ProfileDetect::ReadReplied) => {}
-        // Write query. On the main thread, which already holds the GIL implicitly,
-        // so start as a writer and every global-lock acquire below is a no-op.
-        // Mirrors query_sync's write branch, so a profiled write reaches replicas.
+        // Write query, on the main thread. Begun as a reader, as query_sync's write
+        // branch is, which this mirrors, so a profiled write reaches replicas.
         Ok(ProfileDetect::Write) => {
             let res = execute_query_write(
-                QuerySession::begin_writer(graph),
+                QuerySession::begin(graph),
                 ctx,
                 key_name,
                 query,

@@ -84,7 +84,7 @@ flowchart TD
 
     B -->|yes| C[runs inline on the main thread]
     C --> C1[no session at all — takes the graph<br/>write lock directly and replicates<br/>GRAPH.CONSTRAINT · DELETE · RESTORE<br/>UDF · COPY · EFFECT]
-    C --> C2[begin_writer — already a writer,<br/>so escalate never runs<br/>query_sync · profile_sync]
+    C --> C2[begin — a reader that runs beside the readers<br/>or escalates; on the main thread<br/>neither re-checks · query_sync · profile_sync · RECORD]
     C1 --> CZ([authorized by Redis at dispatch])
     C2 --> CZ
 
@@ -127,8 +127,10 @@ main thread, which the command is occupying.
 That is the whole justification, and it covers two shapes that look different in the code
 but are identical here:
 
-* **with a session** — `query_sync` / `profile_sync` use `begin_writer`, which is already
-  a writer, so `escalate` never runs and the check is never consulted;
+* **with a session** — `query_sync` / `profile_sync` (and an inline `GRAPH.RECORD`) begin
+  as a reader, then run beside the readers as a concurrent writer or escalate. Either way
+  the re-check (`reauthorize_write`) returns at once on the main thread, which holds no
+  detached context to ask with;
 * **with no session at all** — `GRAPH.DELETE`, `GRAPH.RESTORE`, `GRAPH.UDF`, `GRAPH.COPY`
   and `GRAPH.EFFECT` take the graph write lock directly, commit, and replicate inline, and
   so does `GRAPH.CONSTRAINT` when `must_run_inline` keeps it on the main thread. They never
