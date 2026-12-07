@@ -1,0 +1,42 @@
+1:M 07 Dec 2026 11:31:09.203 * oO0OoO0OoO0Oo Valkey is starting oO0OoO0OoO0Oo
+1:M 07 Dec 2026 11:31:09.204 * Valkey version=9.2.0, bits=64, commit=d23684e3, modified=1, pid=1, just started
+1:M 07 Dec 2026 11:31:09.204 * Configuration loaded
+1:M 07 Dec 2026 11:31:09.205 * monotonic clock: ARM CNTVCT @ 24 ticks/us
+1:M 07 Dec 2026 11:31:09.205 * Running mode=standalone, port=6379.
+1:M 07 Dec 2026 11:31:09.212 * Legacy Redis Module /var/lib/falkordb/bin/falkordb.so found
+1:M 07 Dec 2026 11:31:09.213 * <graph> Created new data type 'graphdata'
+1:M 07 Dec 2026 11:31:09.214 * <graph> Created new data type 'graphmeta'
+1:M 07 Dec 2026 11:31:09.214 * <graph> Disabled workers threadpool of size 0
+1:M 07 Dec 2026 11:31:09.217 * <graph> Subscribe to config changes
+1:M 07 Dec 2026 11:31:09.217 * <graph> Enabled role change notification
+1:M 07 Dec 2026 11:31:09.218 * <graph> RediSearch initialized successfully.
+1:M 07 Dec 2026 11:31:09.222 * Module 'graph' loaded from /var/lib/falkordb/bin/falkordb.so (version 999999)
+1:M 07 Dec 2026 11:31:09.223 * Static Module 'lua' successfully loaded (version 1)
+1:M 07 Dec 2026 11:31:09.223 * Server initialized
+1:M 07 Dec 2026 11:31:09.223 * Ready to accept connections tcp
+1:M 07 Dec 2026 11:31:13.414 * DB saved on disk
+1:M 07 Dec 2026 11:31:13.414 * Cleaning slot migration log in anticipation of a load operation.
+1:M 07 Dec 2026 11:31:13.414 * RDB signature and version check passed. Flushing old data
+1:M 07 Dec 2026 11:31:13.415 * Loading RDB produced by Valkey version 9.2.0
+1:M 07 Dec 2026 11:31:13.415 * RDB age 0 seconds
+1:M 07 Dec 2026 11:31:13.415 * RDB memory usage when created 3.68 Mb
+1:M 07 Dec 2026 11:31:13.416 * Done loading RDB, keys loaded: 4, keys expired: 0, all fields expired hashes: 0.
+1:M 07 Dec 2026 11:31:13.417 * DB reloaded by DEBUG RELOAD
+1:M 07 Dec 2026 11:31:13.520 * Background saving started by pid 47
+47:C 07 Dec 2026 11:31:13.524 * DB saved on disk
+47:C 07 Dec 2026 11:31:13.524 * Fork CoW for RDB: current 1 MB, peak 1 MB, average 1 MB
+1:M 07 Dec 2026 11:31:13.586 * Background saving terminated with success
+1:M 07 Dec 2026 11:31:13.622 * Cleaning slot migration log in anticipation of a load operation.
+1:M 07 Dec 2026 11:31:13.622 * RDB signature and version check passed. Flushing old data
+1:M 07 Dec 2026 11:31:13.623 * Loading RDB produced by Valkey version 9.2.0
+1:M 07 Dec 2026 11:31:13.623 * RDB age 0 seconds
+1:M 07 Dec 2026 11:31:13.623 * RDB memory usage when created 3.72 Mb
+1:M 07 Dec 2026 11:31:13.624 * Done loading RDB, keys loaded: 4, keys expired: 0, all fields expired hashes: 0.
+1:M 07 Dec 2026 11:31:13.624 * DB reloaded by DEBUG RELOAD
+1:signal-handler (1796643175) Received SIGTERM scheduling shutdown...
+1:M 07 Dec 2026 11:32:55.626 * User requested shutdown...
+1:M 07 Dec 2026 11:32:55.626 * Saving the final RDB snapshot before exiting.
+1:M 07 Dec 2026 11:32:55.634 * DB saved on disk
+1:M 07 Dec 2026 11:32:55.635 * Module lua unloaded
+1:M 07 Dec 2026 11:32:55.635 # Failed to unload module graph: the module exports one or more module-side data types, can't unload
+1:M 07 Dec 2026 11:32:55.636 # Valkey is now ready to exit, bye bye...

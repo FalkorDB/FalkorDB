@@ -1,0 +1,41 @@
+1:M 07 Dec 2026 11:32:01.526 * oO0OoO0OoO0Oo Valkey is starting oO0OoO0OoO0Oo
+1:M 07 Dec 2026 11:32:01.526 * Valkey version=9.2.0, bits=64, commit=d23684e3, modified=1, pid=1, just started
+1:M 07 Dec 2026 11:32:01.527 * Configuration loaded
+1:M 07 Dec 2026 11:32:01.527 * monotonic clock: ARM CNTVCT @ 24 ticks/us
+1:M 07 Dec 2026 11:32:01.528 * Running mode=standalone, port=6379.
+1:M 07 Dec 2026 11:32:01.529 * Legacy Redis Module /var/lib/falkordb/bin/falkordb.so found
+1:M 07 Dec 2026 11:32:01.530 * <graph> Created new data type 'graphdata'
+1:M 07 Dec 2026 11:32:01.530 * <graph> Created new data type 'graphmeta'
+1:M 07 Dec 2026 11:32:01.531 * <graph> Disabled workers threadpool of size 0
+1:M 07 Dec 2026 11:32:01.532 * <graph> Subscribe to config changes
+1:M 07 Dec 2026 11:32:01.532 * <graph> Enabled role change notification
+1:M 07 Dec 2026 11:32:01.532 * <graph> RediSearch initialized successfully.
+1:M 07 Dec 2026 11:32:01.535 * Module 'graph' loaded from /var/lib/falkordb/bin/falkordb.so (version 999999)
+1:M 07 Dec 2026 11:32:01.536 * Static Module 'lua' successfully loaded (version 1)
+1:M 07 Dec 2026 11:32:01.537 * Server initialized
+1:M 07 Dec 2026 11:32:01.537 * Ready to accept connections tcp
+1:signal-handler (1796643187) Received SIGTERM scheduling shutdown...
+1:M 07 Dec 2026 11:33:07.304 * User requested shutdown...
+1:M 07 Dec 2026 11:33:07.304 * Saving the final RDB snapshot before exiting.
+1:M 07 Dec 2026 11:33:07.305 * <module> Created 3 virtual keys for graph flood_4
+1:M 07 Dec 2026 11:33:07.305 * <module> Created 3 virtual keys for graph flood_0
+1:M 07 Dec 2026 11:33:07.306 * <module> Created 3 virtual keys for graph flood_3
+1:M 07 Dec 2026 11:33:07.306 * <module> Created 3 virtual keys for graph flood_5
+1:M 07 Dec 2026 11:33:07.309 * <module> Created 3 virtual keys for graph flood_1
+1:M 07 Dec 2026 11:33:07.310 * <module> Created 3 virtual keys for graph flood_2
+1:M 07 Dec 2026 11:33:07.310 * <module> Created 3 virtual keys for graph flood_6
+1:M 07 Dec 2026 11:33:07.310 * <module> Created 3 virtual keys for graph flood_7
+1:M 07 Dec 2026 11:33:07.311 * <module> Created 29 virtual keys for graph flood_single
+1:M 07 Dec 2026 11:33:07.812 * DB saved on disk
+1:M 07 Dec 2026 11:33:07.812 * <module> Deleted 3 virtual keys for graph flood_0
+1:M 07 Dec 2026 11:33:07.813 * <module> Deleted 3 virtual keys for graph flood_4
+1:M 07 Dec 2026 11:33:07.813 * <module> Deleted 3 virtual keys for graph flood_5
+1:M 07 Dec 2026 11:33:07.814 * <module> Deleted 3 virtual keys for graph flood_2
+1:M 07 Dec 2026 11:33:07.814 * <module> Deleted 3 virtual keys for graph flood_6
+1:M 07 Dec 2026 11:33:07.814 * <module> Deleted 3 virtual keys for graph flood_7
+1:M 07 Dec 2026 11:33:07.814 * <module> Deleted 3 virtual keys for graph flood_1
+1:M 07 Dec 2026 11:33:07.815 * <module> Deleted 29 virtual keys for graph flood_single
+1:M 07 Dec 2026 11:33:07.815 * <module> Deleted 3 virtual keys for graph flood_3
+1:M 07 Dec 2026 11:33:07.816 * Module lua unloaded
+1:M 07 Dec 2026 11:33:07.816 # Failed to unload module graph: the module exports one or more module-side data types, can't unload
+1:M 07 Dec 2026 11:33:07.817 # Valkey is now ready to exit, bye bye...

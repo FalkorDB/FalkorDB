@@ -1,0 +1,11 @@
+1:M 07 Dec 2026 11:31:43.081 * oO0OoO0OoO0Oo Valkey is starting oO0OoO0OoO0Oo
+1:M 07 Dec 2026 11:31:43.083 * Valkey version=9.2.0, bits=64, commit=d23684e3, modified=1, pid=1, just started
+1:M 07 Dec 2026 11:31:43.083 * Configuration loaded
+1:M 07 Dec 2026 11:31:43.085 * monotonic clock: ARM CNTVCT @ 24 ticks/us
+1:M 07 Dec 2026 11:31:43.085 * Running mode=standalone, port=6379.
+1:M 07 Dec 2026 11:31:43.087 * Legacy Redis Module /var/lib/falkordb/bin/falkordb.so found
+1:M 07 Dec 2026 11:31:43.088 * <graph> Created new data type 'graphdata'
+1:M 07 Dec 2026 11:31:43.088 * <graph> Created new data type 'graphmeta'
+1:M 07 Dec 2026 11:31:43.088 # <graph> Failed setting field 'TIMEOUT' with error: The TIMEOUT configuration parameter is deprecated. Please set TIMEOUT_MAX and TIMEOUT_DEFAULT instead
+1:M 07 Dec 2026 11:31:43.089 # Module /var/lib/falkordb/bin/falkordb.so initialization failed. Module not loaded.
+1:M 07 Dec 2026 11:31:43.089 # Can't load module from /var/lib/falkordb/bin/falkordb.so: module initialization failed. Server aborting.

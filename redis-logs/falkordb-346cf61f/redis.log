@@ -1,0 +1,37 @@
+1:M 07 Dec 2026 11:31:02.553 * oO0OoO0OoO0Oo Valkey is starting oO0OoO0OoO0Oo
+1:M 07 Dec 2026 11:31:02.557 * Valkey version=9.2.0, bits=64, commit=d23684e3, modified=1, pid=1, just started
+1:M 07 Dec 2026 11:31:02.560 * Configuration loaded
+1:M 07 Dec 2026 11:31:02.561 * monotonic clock: ARM CNTVCT @ 24 ticks/us
+1:M 07 Dec 2026 11:31:02.562 * Running mode=standalone, port=6379.
+1:M 07 Dec 2026 11:31:02.567 * Legacy Redis Module /var/lib/falkordb/bin/falkordb.so found
+1:M 07 Dec 2026 11:31:02.568 * <graph> Created new data type 'graphdata'
+1:M 07 Dec 2026 11:31:02.570 * <graph> Created new data type 'graphmeta'
+1:M 07 Dec 2026 11:31:02.570 * <graph> Disabled workers threadpool of size 0
+1:M 07 Dec 2026 11:31:02.571 * <graph> Subscribe to config changes
+1:M 07 Dec 2026 11:31:02.571 * <graph> Enabled role change notification
+1:M 07 Dec 2026 11:31:02.572 * <graph> RediSearch initialized successfully.
+1:M 07 Dec 2026 11:31:02.577 * Module 'graph' loaded from /var/lib/falkordb/bin/falkordb.so (version 999999)
+1:M 07 Dec 2026 11:31:02.578 * Static Module 'lua' successfully loaded (version 1)
+1:M 07 Dec 2026 11:31:02.578 * Server initialized
+1:M 07 Dec 2026 11:31:02.579 * Ready to accept connections tcp
+1:M 07 Dec 2026 11:31:02.859 * Replica 172.18.0.22:6379 asks for synchronization
+1:M 07 Dec 2026 11:31:02.859 * Full resync requested by replica 172.18.0.22:6379
+1:M 07 Dec 2026 11:31:02.860 * Replication backlog created, my new replication IDs are 'c34c086cf4c15cfe78fa0d635a42824fa00f396e' and '0000000000000000000000000000000000000000'
+1:M 07 Dec 2026 11:31:02.860 * Delay next BGSAVE for diskless SYNC
+1:M 07 Dec 2026 11:31:07.640 * Starting BGSAVE for SYNC with target: replicas sockets using: normal sync, compression: none, method: fork
+1:M 07 Dec 2026 11:31:07.643 * Background RDB transfer started by pid 41 to pipe through parent process
+41:C 07 Dec 2026 11:31:07.645 * Fork CoW for RDB: current 1 MB, peak 1 MB, average 1 MB
+1:M 07 Dec 2026 11:31:07.645 * Diskless rdb transfer, done reading from pipe, 1 replicas still up.
+1:M 07 Dec 2026 11:31:07.746 * Background RDB transfer terminated with success
+1:M 07 Dec 2026 11:31:07.747 * Streamed RDB transfer with replica 172.18.0.22:6379 succeeded (socket). Waiting for REPLCONF ACK from replica to enable streaming
+1:M 07 Dec 2026 11:31:07.747 * Synchronization with replica 172.18.0.22:6379 succeeded
+1:M 07 Dec 2026 11:31:09.021 * DB saved on disk
+1:M 07 Dec 2026 11:31:09.031 * DB saved on disk
+1:signal-handler (1796643174) Received SIGTERM scheduling shutdown...
+1:M 07 Dec 2026 11:32:54.742 * User requested shutdown...
+1:M 07 Dec 2026 11:32:54.743 * 1 of 1 replicas are in sync when shutting down.
+1:M 07 Dec 2026 11:32:54.743 * Saving the final RDB snapshot before exiting.
+1:M 07 Dec 2026 11:32:54.749 * DB saved on disk
+1:M 07 Dec 2026 11:32:54.749 * Module lua unloaded
+1:M 07 Dec 2026 11:32:54.750 # Failed to unload module graph: the module exports one or more module-side data types, can't unload
+1:M 07 Dec 2026 11:32:54.751 # Valkey is now ready to exit, bye bye...

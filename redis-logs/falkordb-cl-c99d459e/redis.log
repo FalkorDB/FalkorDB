@@ -1,0 +1,37 @@
+1:M 07 Dec 2026 11:32:42.704 * oO0OoO0OoO0Oo Valkey is starting oO0OoO0OoO0Oo
+1:M 07 Dec 2026 11:32:42.704 * Valkey version=9.2.0, bits=64, commit=d23684e3, modified=1, pid=1, just started
+1:M 07 Dec 2026 11:32:42.705 * Configuration loaded
+1:M 07 Dec 2026 11:32:42.705 * monotonic clock: ARM CNTVCT @ 24 ticks/us
+1:M 07 Dec 2026 11:32:42.706 * Running mode=cluster, port=6379.
+1:M 07 Dec 2026 11:32:42.708 * No cluster configuration found, I'm 6e3e45ef79985813cb1c7762c76e0d4e39e92c9d
+1:M 07 Dec 2026 11:32:42.711 * Legacy Redis Module /var/lib/falkordb/bin/falkordb.so found
+1:M 07 Dec 2026 11:32:42.712 * <graph> Created new data type 'graphdata'
+1:M 07 Dec 2026 11:32:42.712 * <graph> Created new data type 'graphmeta'
+1:M 07 Dec 2026 11:32:42.712 * <graph> Disabled workers threadpool of size 0
+1:M 07 Dec 2026 11:32:42.713 * <graph> Subscribe to config changes
+1:M 07 Dec 2026 11:32:42.713 * <graph> Enabled role change notification
+1:M 07 Dec 2026 11:32:42.716 * <graph> RediSearch initialized successfully.
+1:M 07 Dec 2026 11:32:42.719 * Module 'graph' loaded from /var/lib/falkordb/bin/falkordb.so (version 999999)
+1:M 07 Dec 2026 11:32:42.720 * Static Module 'lua' successfully loaded (version 1)
+1:M 07 Dec 2026 11:32:42.720 * Server initialized
+1:M 07 Dec 2026 11:32:42.721 * Ready to accept connections tcp
+1:M 07 Dec 2026 11:32:43.324 * Cluster meet 172.18.0.60:6379 (user request from 'id=7 addr=172.18.0.2:49060 laddr=172.18.0.59:6379 fd=14 name=*redacted* user=*redacted* lib-name=redis-py lib-ver=8.0.1').
+1:M 07 Dec 2026 11:32:43.325 * Cluster meet 172.18.0.61:6379 (user request from 'id=7 addr=172.18.0.2:49060 laddr=172.18.0.59:6379 fd=14 name=*redacted* user=*redacted* lib-name=redis-py lib-ver=8.0.1').
+1:M 07 Dec 2026 11:32:43.351 * IP address for this node updated to 172.18.0.59
+1:M 07 Dec 2026 11:32:43.352 * Successfully completed handshake with b4264e0ace867b040c017ff56236550014826c48 (172.18.0.61:6379)
+1:M 07 Dec 2026 11:32:43.352 * Mismatch in topology information for sender node b4264e0ace867b040c017ff56236550014826c48 (172.18.0.61:6379) in shard d6ca821d9507e5c4eded71fb6efe6717d9bf7c4f
+1:M 07 Dec 2026 11:32:43.352 * configEpoch collision with node b4264e0ace867b040c017ff56236550014826c48 (172.18.0.61:6379). configEpoch set to 1
+1:M 07 Dec 2026 11:32:43.381 * Successfully completed handshake with 30a667dd2745f4a1ce389a12c991ea09b75973b2 (172.18.0.60:6379)
+1:M 07 Dec 2026 11:32:43.381 * Mismatch in topology information for sender node 30a667dd2745f4a1ce389a12c991ea09b75973b2 (172.18.0.60:6379) in shard ecf37c6e3be342703a164995976b3ff0747efa50
+1:M 07 Dec 2026 11:32:44.751 * Cluster state changed: ok
+1:M 07 Dec 2026 11:32:45.676 * DB saved on disk
+1:M 07 Dec 2026 11:32:45.819 * DB saved on disk
+1:M 07 Dec 2026 11:32:45.927 * DB saved on disk
+1:signal-handler (1796643191) Received SIGTERM scheduling shutdown...
+1:M 07 Dec 2026 11:33:11.494 * User requested shutdown...
+1:M 07 Dec 2026 11:33:11.494 * Saving the final RDB snapshot before exiting.
+1:M 07 Dec 2026 11:33:11.498 * DB saved on disk
+1:M 07 Dec 2026 11:33:11.498 * Saving the cluster configuration file before exiting.
+1:M 07 Dec 2026 11:33:11.500 * Module lua unloaded
+1:M 07 Dec 2026 11:33:11.500 # Failed to unload module graph: the module exports one or more module-side data types, can't unload
+1:M 07 Dec 2026 11:33:11.500 # Valkey is now ready to exit, bye bye...

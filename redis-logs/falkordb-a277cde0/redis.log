@@ -1,0 +1,52 @@
+1:S 07 Dec 2026 11:31:55.005 * oO0OoO0OoO0Oo Valkey is starting oO0OoO0OoO0Oo
+1:S 07 Dec 2026 11:31:55.006 * Valkey version=9.2.0, bits=64, commit=d23684e3, modified=1, pid=1, just started
+1:S 07 Dec 2026 11:31:55.006 * Configuration loaded
+1:S 07 Dec 2026 11:31:55.007 * monotonic clock: ARM CNTVCT @ 24 ticks/us
+1:S 07 Dec 2026 11:31:55.007 * Running mode=standalone, port=6379.
+1:S 07 Dec 2026 11:31:55.009 * Legacy Redis Module /var/lib/falkordb/bin/falkordb.so found
+1:S 07 Dec 2026 11:31:55.009 * <graph> Created new data type 'graphdata'
+1:S 07 Dec 2026 11:31:55.009 * <graph> Created new data type 'graphmeta'
+1:S 07 Dec 2026 11:31:55.009 * <graph> Disabled workers threadpool of size 0
+1:S 07 Dec 2026 11:31:55.009 * <graph> Subscribe to config changes
+1:S 07 Dec 2026 11:31:55.010 * <graph> Enabled role change notification
+1:S 07 Dec 2026 11:31:55.010 * <graph> RediSearch initialized successfully.
+1:S 07 Dec 2026 11:31:55.017 * Module 'graph' loaded from /var/lib/falkordb/bin/falkordb.so (version 999999)
+1:S 07 Dec 2026 11:31:55.018 * Static Module 'lua' successfully loaded (version 1)
+1:S 07 Dec 2026 11:31:55.019 * Server initialized
+1:S 07 Dec 2026 11:31:55.019 * Ready to accept connections tcp
+1:S 07 Dec 2026 11:31:55.020 * Connecting to PRIMARY falkordb-0770442a:6379
+1:S 07 Dec 2026 11:31:55.020 * PRIMARY <-> REPLICA sync started
+1:S 07 Dec 2026 11:31:55.020 * Non blocking connect for SYNC fired the event.
+1:S 07 Dec 2026 11:31:55.021 * Primary replied to PING, replication can continue...
+1:S 07 Dec 2026 11:31:55.021 * Partial resynchronization not possible (no cached primary)
+1:S 07 Dec 2026 11:32:00.781 * Full resync from primary: f904ff2d44dcd0ee31caad58d2f08e0d35a1d02d:0
+1:S 07 Dec 2026 11:32:00.785 * Replica main thread creating Bio thread to save RDB to disk
+1:S 07 Dec 2026 11:32:00.785 * Replica bio thread: PRIMARY <-> REPLICA sync: receiving streamed RDB from primary with EOF to disk
+1:S 07 Dec 2026 11:32:00.786 * Replica bio thread: Done downloading RDB
+1:S 07 Dec 2026 11:32:01.101 * Replica main thread detected RDB download completion in Bio thread
+1:S 07 Dec 2026 11:32:01.102 * Loading the RDB and finalizing primary-replica sync...
+1:S 07 Dec 2026 11:32:01.105 * PRIMARY <-> REPLICA sync: Loading DB in memory
+1:S 07 Dec 2026 11:32:01.105 * Cleaning slot migration log in anticipation of a load operation.
+1:S 07 Dec 2026 11:32:01.105 * RDB signature and version check passed. Flushing old data
+1:S 07 Dec 2026 11:32:01.106 * Loading RDB produced by Valkey version 9.2.0
+1:S 07 Dec 2026 11:32:01.106 * RDB age 1 seconds
+1:S 07 Dec 2026 11:32:01.106 * RDB memory usage when created 3.20 Mb
+1:S 07 Dec 2026 11:32:01.106 * Done loading RDB, keys loaded: 0, keys expired: 0, all fields expired hashes: 0.
+1:S 07 Dec 2026 11:32:01.107 * PRIMARY <-> REPLICA sync: Finished with success
+1:S 07 Dec 2026 11:32:59.199 * 10000 changes in 60 seconds. Saving...
+1:S 07 Dec 2026 11:32:59.206 * Background saving started by pid 41
+41:C 07 Dec 2026 11:32:59.219 * DB saved on disk
+41:C 07 Dec 2026 11:32:59.221 * Fork CoW for RDB: current 2 MB, peak 2 MB, average 2 MB
+1:S 07 Dec 2026 11:32:59.313 * Background saving terminated with success
+1:S 07 Dec 2026 11:33:06.733 * Connection with primary lost.
+1:S 07 Dec 2026 11:33:06.734 * Caching the disconnected primary state.
+1:S 07 Dec 2026 11:33:06.734 * Reconnecting to PRIMARY falkordb-0770442a:6379
+1:S 07 Dec 2026 11:33:06.735 * PRIMARY <-> REPLICA sync started
+1:S 07 Dec 2026 11:33:06.735 # Error condition on socket for SYNC: Connection refused
+1:signal-handler (1796643186) Received SIGTERM scheduling shutdown...
+1:S 07 Dec 2026 11:33:07.010 * User requested shutdown...
+1:S 07 Dec 2026 11:33:07.011 * Saving the final RDB snapshot before exiting.
+1:S 07 Dec 2026 11:33:07.020 * DB saved on disk
+1:S 07 Dec 2026 11:33:07.021 * Module lua unloaded
+1:S 07 Dec 2026 11:33:07.021 # Failed to unload module graph: the module exports one or more module-side data types, can't unload
+1:S 07 Dec 2026 11:33:07.025 # Valkey is now ready to exit, bye bye...
