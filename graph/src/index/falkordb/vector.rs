@@ -1417,6 +1417,9 @@ struct Scratch {
     /// SPIKE M1b: the same map as a copy-on-write paged array (`CowVec`, pages of 1,024 ids, the
     /// graph index per id, 0 = main), mode 4.
     cow: Option<CowVec<u16>>,
+    /// SPIKE J3: by graph index in [`VectorSet::j1_list`] (as `j2_gi`), the sample entry points a
+    /// search of that graph scores as its first batch instead of the entry alone; empty = off.
+    j3: Vec<Vec<u32>>,
 }
 
 impl Scratch {
@@ -1985,6 +1988,8 @@ impl VectorIndex {
         let newest = std::mem::take(&mut sc.newest);
         let tree = sc.tree.take();
         let cow = sc.cow.take();
+        // SPIKE J3: this graph's sample entry points, when the caller set them (put back below).
+        let j3e: Vec<u32> = sc.j3.get_mut(j2_gi as usize).map(std::mem::take).unwrap_or_default();
         let hops = dead_mode();
         // SPIKE T3: 255 = no hop limit (a dead node is passed whenever reached, once per query).
         let unlimited = hops == 255;
@@ -2043,8 +2048,12 @@ impl VectorIndex {
             let start_buf: [u32; 1];
             let mut cur = EMPTY;
             let list: &[u32] = if let Some(s) = start.take() {
-                start_buf = [s];
-                &start_buf
+                if j3e.is_empty() {
+                    start_buf = [s];
+                    &start_buf
+                } else {
+                    &j3e
+                }
             } else {
                 while hint < cand.len() && cand[hint].2 {
                     hint += 1;
@@ -2209,6 +2218,9 @@ impl VectorIndex {
         sc.newest = newest;
         sc.tree = tree;
         sc.cow = cow;
+        if let Some(v) = sc.j3.get_mut(j2_gi as usize) {
+            *v = j3e;
+        }
         cand.into_iter().map(|c| (c.0, c.1)).collect()
     }
 
@@ -7214,6 +7226,53 @@ mod tests {
                                 "{{\"q\":1,{},\"recall10\":{:.4},\"dist_per_q\":{:.1},\"lookups_per_q\":{:.1},\"us_per_q\":{:.1},\"cpu_us_per_q\":{:.1},\"differs_from_A\":{diff}}}",
                                 pre(arm, ef, round, -1, -1, -1.0),
                                 j2_recall(&res, &truth), st.dist, st.lk, st.wall, st.cpu
+                            );
+                        }
+                    }
+                }
+            }
+            if parts.contains('3') {
+                // SPIKE J3: every graph's search seeded with P sample entry points (its entry and
+                // every (n / P)-th live id in id order, n its live records) as its first batch,
+                // against the entry alone (P = 0); all with the map's dead check (A1), so the gain
+                // is the search's. ef over `J3_EFS`, `J3_R` rounds, order rotated per round.
+                let ps: Vec<usize> = env("J3_P", "0,8,32,128").split(',').map(|x| x.parse().unwrap()).collect();
+                let efs3: Vec<usize> = env("J3_EFS", "10,20,40,100").split(',').map(|x| x.parse().unwrap()).collect();
+                let rounds3: usize = env("J3_R", "3").parse().unwrap();
+                let seeds: Vec<Vec<Vec<u32>>> = ps
+                    .iter()
+                    .map(|&p| {
+                        list.iter()
+                            .map(|g| {
+                                if p == 0 || g.entry == EMPTY {
+                                    return vec![];
+                                }
+                                let ids: Vec<u32> = g.recs.ids().filter(|&x| !g.dead.contains(x)).collect();
+                                let step = (ids.len() / p).max(1);
+                                let mut e = vec![g.entry];
+                                e.extend(ids.iter().step_by(step).take(p).copied().filter(|&x| x != g.entry));
+                                e
+                            })
+                            .collect()
+                    })
+                    .collect();
+                for &ef in &efs3 {
+                    let mut ss = s.clone();
+                    ss.params.ef_runtime = ef;
+                    for round in 0..rounds3 {
+                        for a in 0..ps.len() {
+                            let pi = (a + round) % ps.len();
+                            SCRATCH.with(|sc| sc.borrow_mut().j3.clone_from(&seeds[pi]));
+                            let (res, st) = j2_time(qs, |q| (ss.query_j2(&store, q, 10, 1), 0, 0));
+                            SCRATCH.with(|sc| sc.borrow_mut().j3.clear());
+                            println!(
+                                "{{\"q\":3,{},\"p\":{},\"recall10\":{:.4},\"dist_per_q\":{:.1},\"us_per_q\":{:.1},\"cpu_us_per_q\":{:.1}}}",
+                                pre(&format!("S{}", ps[pi]), ef, round, -1, -1, -1.0),
+                                ps[pi],
+                                j2_recall(&res, &truth),
+                                st.dist,
+                                st.wall,
+                                st.cpu
                             );
                         }
                     }
