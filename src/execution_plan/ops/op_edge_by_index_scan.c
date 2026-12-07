@@ -339,7 +339,9 @@ static bool _PullIndex
 
 	while ((edgeKey = RediSearch_ResultsIteratorNext (op->iter, rsIdx, NULL))
 			!= NULL) {
-		bool fwd = _OrientationMatches (op, r, edgeKey, false) ;
+		// a directed hit always matches, the index query enforces it
+		bool fwd = !op->bidirectional ||
+		           _OrientationMatches (op, r, edgeKey, false) ;
 
 		// a self-loop is matched once
 		bool rev = op->bidirectional                    &&
@@ -374,49 +376,60 @@ static Record EdgeIndexScanConsumeFromChild
 ) {
 	OpEdgeIndexScan	*op = (OpEdgeIndexScan*) opBase ;
 
-	while (true) {
-		//----------------------------------------------------------------------
-		// pull from index
-		//----------------------------------------------------------------------
+pull_index:
 
-		if (op->iter != NULL && op->child_record != NULL &&
-			_PullIndex (op, op->child_record)) {
-			// clone the held Record, as it will be freed upstream
-			return OpBase_CloneRecord (op->child_record) ;
-		}
+	//--------------------------------------------------------------------------
+	// pull from index
+	//--------------------------------------------------------------------------
 
-		//----------------------------------------------------------------------
-		// index depleted, find a new record to operate on
-		//----------------------------------------------------------------------
-
-		while (true) {
-			// free previous record
-			if (op->child_record != NULL) {
-				OpBase_DeleteRecord (&op->child_record) ;
-			}
-
-			op->child_record = OpBase_Consume (op->op.children [0]) ;
-			if (op->child_record == NULL) {
-				return NULL ; // depleted
-			}
-
-			// make sure bounded nodes exists
-			if (op->srcAware &&
-				Record_GetType (op->child_record, op->srcRecIdx) != REC_TYPE_NODE) {
-					continue ;
-			}
-
-			if (op->destAware &&
-				Record_GetType (op->child_record, op->destRecIdx) != REC_TYPE_NODE) {
-					continue ;
-			}
-
-			break ;
-		}
-
-		// reset index iterator
-		_InitIterator (op) ;
+	if (op->iter != NULL && op->child_record != NULL &&
+		_PullIndex (op, op->child_record)) {
+		// clone the held Record, as it will be freed upstream
+		return OpBase_CloneRecord (op->child_record) ;
 	}
+
+	//--------------------------------------------------------------------------
+	// index depleted
+	//--------------------------------------------------------------------------
+
+	// find a new record to operate on
+	while (true) {
+		// free previous record
+		if (op->child_record != NULL) {
+			OpBase_DeleteRecord (&op->child_record) ;
+		}
+
+		//----------------------------------------------------------------------
+		// pull from child
+		//----------------------------------------------------------------------
+
+		op->child_record = OpBase_Consume (op->op.children [0]) ;
+		if (op->child_record == NULL) {
+			return NULL ; // depleted
+		}
+
+		// make sure bounded nodes exists
+		if (op->srcAware &&
+			Record_GetType (op->child_record, op->srcRecIdx) != REC_TYPE_NODE) {
+				continue ;
+		}
+
+		if (op->destAware &&
+			Record_GetType (op->child_record, op->destRecIdx) != REC_TYPE_NODE) {
+				continue ;
+		}
+
+		break ;
+	}
+
+	//--------------------------------------------------------------------------
+	// reset index iterator
+	//--------------------------------------------------------------------------
+
+	_InitIterator (op) ;
+
+	// repull from index
+	goto pull_index;
 }
 
 static Record EdgeIndexScanConsume

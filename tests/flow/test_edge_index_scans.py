@@ -621,6 +621,11 @@ class testEdgeByIndexScanFlow(FlowTestsBase):
             # self-loop is matched once
             "MATCH (x)-[r:E {uuid:'loop'}]-(y) RETURN x.id, y.id, id(r)",
             "MATCH (x:P {id:'a'})-[r:E {uuid:'loop'}]-(y) RETURN x.id, y.id, id(r)",
+            # multiple input records: query rebuilt / iterator reset per record
+            "MATCH (x:P)-[r:E {uuid:'d1'}]-(y) RETURN x.id, y.id, id(r)",
+            "UNWIND [1, 2] AS i MATCH (x)-[r:E {uuid:'d1'}]-(y) RETURN i, x.id, y.id, id(r)",
+            # op reset while a reversed match is pending
+            "UNWIND [1, 2, 3] AS i CALL { MATCH (x)-[r:E {uuid:'d1'}]-(y) RETURN r LIMIT 1 } RETURN i, count(r)",
         ]
 
         expected = [sorted(self.graph.query(q).result_set) for q in queries]
