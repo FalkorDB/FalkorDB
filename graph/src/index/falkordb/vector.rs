@@ -3068,8 +3068,8 @@ impl VectorSet {
     ///
     /// SHORTCUT, valid only while each id lives in one graph: one visited stamp per id across all
     /// graphs (the real design needs visited state per graph). No fallback for a dead entry with
-    /// nothing live around it. Returns the top k and how many graphs had a node expanded in the
-    /// joint phase.
+    /// nothing live around it. Returns the top k, how many graphs had a node expanded in the
+    /// joint phase, and whether main (the oldest graph) was one of them.
     #[must_use]
     pub fn query_joint(
         &self,
@@ -3077,7 +3077,7 @@ impl VectorSet {
         q: &[f32],
         k: usize,
         descent: bool,
-    ) -> (Vec<(u64, f32)>, u32) {
+    ) -> (Vec<(u64, f32)>, u32, bool) {
         let l = self.params.ef_runtime.max(k);
         let list = self.j1_list();
         let tomb = self.tomb;
@@ -3174,7 +3174,7 @@ impl VectorSet {
         w1::add(w1::Q_LOOKUPS, lookups);
         let graphs = expanded.iter().filter(|&&x| x).count() as u32;
         cand.truncate(k);
-        (cand.into_iter().map(|c| (u64::from(c.1), c.0)).collect(), graphs)
+        (cand.into_iter().map(|c| (u64::from(c.1), c.0)).collect(), graphs, expanded[0])
     }
 
     /// SPIKE J1 arm D: today's per-graph searches in today's order, each stopping its expansions
@@ -5892,15 +5892,16 @@ mod tests {
                 let e0 = w1::C[w1::Q_DIST].load(Relaxed);
                 let l0 = w1::C[w1::Q_LOOKUPS].load(Relaxed);
                 let mut res: Vec<Vec<(u64, f32)>> = Vec::with_capacity(qs.len());
-                let mut gsum = 0u64;
+                let (mut gsum, mut msum) = (0u64, 0u64);
                 let c0 = thread_cpu_ns();
                 let t0 = std::time::Instant::now();
                 for q in qs {
                     match arm {
                         'A' | 'R' => res.push(s.query(store, q, 10)),
                         'B' | 'C' => {
-                            let (r, g) = s.query_joint(store, q, 10, arm == 'C');
+                            let (r, g, mx) = s.query_joint(store, q, 10, arm == 'C');
                             gsum += u64::from(g);
+                            msum += u64::from(mx);
                             res.push(r);
                         }
                         'D' => res.push(s.query_cutoff(store, q, 10)),
@@ -5917,13 +5918,15 @@ mod tests {
                     .map(|(r, t)| r.iter().filter(|x| t.contains(&x.0)).count())
                     .sum();
                 let recall = hits as f64 / (qs.len() * 10) as f64;
+                // B, C: share of queries whose joint phase expanded a node of main; else -1.
+                let main_x = if matches!(arm, 'B' | 'C') { msum as f64 / qs.len() as f64 } else { -1.0 };
                 let graphs = match arm {
                     'A' | 'R' => nonempty as f64,
                     'B' | 'C' => gsum as f64 / qs.len() as f64,
                     _ => -1.0,
                 };
                 println!(
-                    "{{\"work\":\"{work}\",\"frozen\":{frozen},\"arm\":\"{arm}\",\"ef\":{ef},\"recall10\":{recall:.4},\"dist_per_q\":{ev:.1},\"lookups_per_q\":{lk:.1},\"us_per_q\":{wall:.1},\"cpu_us_per_q\":{cpu:.1},\"graphs_searched\":{nonempty},\"graphs_expanded\":{graphs:.2}}}"
+                    "{{\"work\":\"{work}\",\"frozen\":{frozen},\"arm\":\"{arm}\",\"ef\":{ef},\"recall10\":{recall:.4},\"dist_per_q\":{ev:.1},\"lookups_per_q\":{lk:.1},\"us_per_q\":{wall:.1},\"cpu_us_per_q\":{cpu:.1},\"graphs_searched\":{nonempty},\"graphs_expanded\":{graphs:.2},\"main_expanded\":{main_x:.4}}}"
                 );
             }
         }
