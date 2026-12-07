@@ -1176,6 +1176,13 @@ struct Scratch {
     lookups: u64,
     /// SPIKE W3b: ghost records passed through since last taken.
     ghost: u64,
+    /// SPIKE J2 Q1: the dead check of `search_into`: 0 today (every newer graph's tombstones and
+    /// records), 1 one read of `newest`, 2 none past the graph's own set (A0, no deletes only).
+    j2: u8,
+    /// SPIKE J2 Q1: the searched graph's index in [`VectorSet::j1_list`] (mode 1).
+    j2_gi: u16,
+    /// SPIKE J2 Q1: by node id, the index of the newest graph holding a record or tombstone of it.
+    newest: Vec<u16>,
 }
 
 impl Scratch {
@@ -1349,6 +1356,129 @@ fn j1_insert(
             *hint_min = at;
         }
     }
+}
+
+/// SPIKE J2: what one query's per-graph beams share (arms F and E).
+struct J2Ctx<'a> {
+    store: &'a AttributeStore,
+    q: &'a [f32],
+    list: &'a [&'a VectorIndex],
+    tomb: bool,
+    hops: u8,
+    stamps: bool,
+    attr: u16,
+    d: usize,
+    ep: u32,
+}
+
+/// SPIKE J2: reusable buffers of one query.
+#[derive(Default)]
+struct J2Buf {
+    stack: Vec<(u32, u8)>,
+    batch: Vec<(u32, u16)>,
+    scored: Vec<(f32, u32, u16)>,
+    lk: u64,
+}
+
+impl J2Ctx<'_> {
+    /// Score the unvisited live nodes of graph `gi` reached from `from` (dead ones passed through)
+    /// into `buf.scored`, cleared first.
+    fn score_from(
+        &self,
+        gi: usize,
+        from: &[u32],
+        sc: &mut Scratch,
+        buf: &mut J2Buf,
+    ) {
+        if self.stamps {
+            sc.prefetch_stamps(from);
+        }
+        buf.batch.clear();
+        j1_gather(self.list, self.tomb, gi, from, self.hops, sc, self.ep, &mut buf.lk, &mut buf.stack, &mut buf.batch);
+        buf.scored.clear();
+        j1_dist(self.store, self.attr, self.d, self.q, &buf.batch, &mut buf.scored, &mut sc.evals);
+    }
+}
+
+/// SPIKE J2: insert `(dn, x)` into one graph's list (closest first, at most `l`), as
+/// `score_batch` does; the position, or `None` when it did not make the list.
+#[inline]
+fn j2_insert(
+    cand: &mut Vec<(f32, u32, bool)>,
+    l: usize,
+    dn: f32,
+    x: u32,
+) -> Option<usize> {
+    if cand.len() >= l && dn >= cand[cand.len() - 1].0 {
+        return None;
+    }
+    let at = cand.partition_point(|c| c.0 < dn);
+    cand.insert(at, (dn, x, false));
+    if cand.len() > l {
+        cand.pop();
+    }
+    Some(at)
+}
+
+/// SPIKE J2: the k best found so far across all graphs.
+#[inline]
+fn j2_topk(
+    top: &mut Vec<(f32, u32)>,
+    k: usize,
+    dn: f32,
+    x: u32,
+) {
+    if top.len() >= k && dn >= top[top.len() - 1].0 {
+        return;
+    }
+    let at = top.partition_point(|c| c.0 < dn);
+    top.insert(at, (dn, x));
+    if top.len() > k {
+        top.pop();
+    }
+}
+
+/// SPIKE J2 E: continue graph `gi`'s beam search, its expansions limited to the first `width`
+/// candidates of its list (the list keeps up to `l`, so a width-w probe expands exactly what a
+/// beam of w would, and a later call with `width` = L continues from there). Expansions made.
+#[allow(clippy::too_many_arguments)]
+fn j2_expand(
+    ctx: &J2Ctx,
+    gi: usize,
+    cand: &mut Vec<(f32, u32, bool)>,
+    hint: &mut usize,
+    width: usize,
+    l: usize,
+    sc: &mut Scratch,
+    buf: &mut J2Buf,
+    top: &mut Vec<(f32, u32)>,
+    k: usize,
+) -> u32 {
+    let mut n = 0;
+    loop {
+        while *hint < cand.len() && cand[*hint].2 {
+            *hint += 1;
+        }
+        if *hint >= cand.len().min(width) {
+            break;
+        }
+        cand[*hint].2 = true;
+        let p = cand[*hint].1;
+        n += 1;
+        ctx.score_from(gi, ctx.list[gi].links(p), sc, buf);
+        let mut hmin = usize::MAX;
+        for i in 0..buf.scored.len() {
+            let (dn, x, _) = buf.scored[i];
+            j2_topk(top, k, dn, x);
+            if let Some(at) = j2_insert(cand, l, dn, x) {
+                hmin = hmin.min(at);
+            }
+        }
+        if hmin < *hint {
+            *hint = hmin;
+        }
+    }
+    n
 }
 
 #[inline]
@@ -1616,6 +1746,9 @@ impl VectorIndex {
             return vec![];
         }
         let ep = sc.begin(self.recs.end);
+        // SPIKE J2 Q1: the dead-check mode, read once; the map is put back before returning.
+        let (j2, j2_gi) = (sc.j2, sc.j2_gi);
+        let newest = std::mem::take(&mut sc.newest);
         let hops = dead_mode();
         // SPIKE T3: 255 = no hop limit (a dead node is passed whenever reached, once per query).
         let unlimited = hops == 255;
@@ -1630,6 +1763,10 @@ impl VectorIndex {
         let dead = |x: u32, lk: &mut u64| -> bool {
             if self.dead.contains(x) {
                 return true;
+            }
+            if j2 == 1 {
+                *lk += 1;
+                return newest[x as usize] != j2_gi;
             }
             for g in newer {
                 *lk += 1;
@@ -1821,6 +1958,7 @@ impl VectorIndex {
         T3_PASSED.with(|c| c.set(c.get() + passed));
         // SPIKE D5: search distances count in this thread's merge distances too.
         mdist_add(sc.evals - evals0);
+        sc.newest = newest;
         cand.into_iter().map(|c| (c.0, c.1)).collect()
     }
 
@@ -3220,6 +3358,208 @@ impl VectorSet {
         all.retain(|x| seen.insert(x.0));
         all.truncate(k);
         all
+    }
+
+    /// SPIKE J2 Q1: [`Self::query`] with the dead check of `mode`: 0 today, 1 one read of the
+    /// newest-graph map in this thread's scratch (set by the caller), 2 no newer-graph check.
+    #[must_use]
+    pub fn query_j2(
+        &self,
+        store: &AttributeStore,
+        q: &[f32],
+        k: usize,
+        mode: u8,
+    ) -> Vec<(u64, f32)> {
+        let l = self.params.ef_runtime.max(k);
+        let mut all: Vec<(u64, f32)> = Vec::new();
+        let list = self.j1_list();
+        let (evals, lookups) = SCRATCH.with(|sc| {
+            let mut sc = sc.borrow_mut();
+            sc.evals = 0;
+            sc.lookups = 0;
+            sc.j2 = mode;
+            for (i, g) in list.iter().enumerate() {
+                if g.entry == EMPTY {
+                    continue;
+                }
+                sc.j2_gi = i as u16;
+                let newer: &[&VectorIndex] = if self.tomb && mode == 0 { &list[i + 1..] } else { &[] };
+                let mut r = g.search_into(store, q, l, &mut sc, None, newer);
+                r.truncate(k);
+                all.extend(r.into_iter().map(|(d, s)| (u64::from(s), d)));
+            }
+            sc.j2 = 0;
+            (sc.evals, sc.lookups)
+        });
+        w1::add(w1::Q_DIST, evals);
+        w1::add(w1::Q_COUNT, 1);
+        w1::add(w1::Q_LOOKUPS, lookups);
+        all.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let mut seen = std::collections::HashSet::new();
+        all.retain(|x| seen.insert(x.0));
+        all.truncate(k);
+        all
+    }
+
+    /// SPIKE J2 arm F: one global priority queue orders every expansion across graphs by distance
+    /// (seeded with every graph's entry); each graph keeps its own list of L = max(efRuntime, k).
+    /// A popped candidate c of graph g is skipped if it has left g's list, and pruned if both
+    /// d(c) > g's m-th best so far and d(c) > (1 + eps) x the k-th best so far across all graphs
+    /// (each infinite until that many are found; squared L2). Returns the top k and the graphs
+    /// that expanded a node other than their entry. m = usize::MAX with eps = inf is A in another
+    /// order. SHORTCUT: one visited stamp per id across graphs (J1's).
+    #[must_use]
+    pub fn query_f(
+        &self,
+        store: &AttributeStore,
+        q: &[f32],
+        k: usize,
+        m: usize,
+        eps: f32,
+    ) -> (Vec<(u64, f32)>, u32) {
+        use std::cmp::Reverse;
+        let l = self.params.ef_runtime.max(k);
+        let list = self.j1_list();
+        let n = list.len();
+        let end = list.iter().map(|g| g.recs.end).max().unwrap_or(0);
+        let mut cands: Vec<Vec<(f32, u32, bool)>> = vec![Vec::with_capacity(l + 1); n];
+        let mut beyond = vec![false; n];
+        let mut top: Vec<(f32, u32)> = Vec::with_capacity(k + 1);
+        let mut heap: std::collections::BinaryHeap<Reverse<(u32, u16, u32)>> = std::collections::BinaryHeap::new();
+        let scale = 1.0 + eps;
+        let (evals, lookups) = SCRATCH.with(|sc| {
+            let mut sc = sc.borrow_mut();
+            sc.evals = 0;
+            sc.lookups = 0;
+            let ep = sc.begin(end);
+            let ctx = J2Ctx {
+                store,
+                q,
+                list: &list,
+                tomb: self.tomb,
+                hops: dead_mode(),
+                stamps: p1::stamps(),
+                attr: self.attr,
+                d: self.params.dim,
+                ep,
+            };
+            let mut buf = J2Buf::default();
+            for gi in 0..n {
+                if list[gi].entry == EMPTY {
+                    continue;
+                }
+                ctx.score_from(gi, &[list[gi].entry], &mut sc, &mut buf);
+                for &(dn, x, _) in &buf.scored {
+                    j2_topk(&mut top, k, dn, x);
+                    if j2_insert(&mut cands[gi], l, dn, x).is_some() {
+                        heap.push(Reverse((dn.to_bits(), gi as u16, x)));
+                    }
+                }
+            }
+            while let Some(Reverse((bits, g16, p))) = heap.pop() {
+                let dn = f32::from_bits(bits);
+                let gi = g16 as usize;
+                let c = &cands[gi];
+                if c.len() >= l && dn > c[l - 1].0 {
+                    continue;
+                }
+                let own = if c.len() >= m { c[m - 1].0 } else { f32::INFINITY };
+                let glob = if top.len() >= k { top[k - 1].0 * scale } else { f32::INFINITY };
+                if dn > own && dn > glob {
+                    continue;
+                }
+                if p != list[gi].entry {
+                    beyond[gi] = true;
+                }
+                ctx.score_from(gi, list[gi].links(p), &mut sc, &mut buf);
+                for i in 0..buf.scored.len() {
+                    let (dn, x, _) = buf.scored[i];
+                    j2_topk(&mut top, k, dn, x);
+                    if j2_insert(&mut cands[gi], l, dn, x).is_some() {
+                        heap.push(Reverse((dn.to_bits(), g16, x)));
+                    }
+                }
+            }
+            sc.lookups += buf.lk;
+            (sc.evals, sc.lookups)
+        });
+        w1::add(w1::Q_DIST, evals);
+        w1::add(w1::Q_COUNT, 1);
+        w1::add(w1::Q_LOOKUPS, lookups);
+        let b = beyond.iter().filter(|&&x| x).count() as u32;
+        (top.into_iter().map(|(d, x)| (u64::from(x), d)).collect(), b)
+    }
+
+    /// SPIKE J2 arm E: every graph gets a beam search of width `w` from its entry (its list keeps
+    /// up to L); tau = the k-th best across all probes; each graph whose probe best is at most
+    /// (1 + eps) x tau (squared L2) continues from its probe state to a full beam of L; the others
+    /// stop. Returns the top k, the refined graphs as a bit mask (index in [`Self::j1_list`]), and
+    /// how many of them expanded beyond their probe. SHORTCUT: one visited stamp per id (J1's).
+    #[must_use]
+    pub fn query_e(
+        &self,
+        store: &AttributeStore,
+        q: &[f32],
+        k: usize,
+        w: usize,
+        eps: f32,
+    ) -> (Vec<(u64, f32)>, u64, u32) {
+        let l = self.params.ef_runtime.max(k);
+        let list = self.j1_list();
+        let n = list.len();
+        assert!(n <= 64, "E's mask holds 64 graphs");
+        let end = list.iter().map(|g| g.recs.end).max().unwrap_or(0);
+        let mut cands: Vec<Vec<(f32, u32, bool)>> = vec![Vec::with_capacity(l + 1); n];
+        let mut hints = vec![0usize; n];
+        let mut top: Vec<(f32, u32)> = Vec::with_capacity(k + 1);
+        let (mut mask, mut beyond) = (0u64, 0u32);
+        let (evals, lookups) = SCRATCH.with(|sc| {
+            let mut sc = sc.borrow_mut();
+            sc.evals = 0;
+            sc.lookups = 0;
+            let ep = sc.begin(end);
+            let ctx = J2Ctx {
+                store,
+                q,
+                list: &list,
+                tomb: self.tomb,
+                hops: dead_mode(),
+                stamps: p1::stamps(),
+                attr: self.attr,
+                d: self.params.dim,
+                ep,
+            };
+            let mut buf = J2Buf::default();
+            for gi in 0..n {
+                if list[gi].entry == EMPTY {
+                    continue;
+                }
+                ctx.score_from(gi, &[list[gi].entry], &mut sc, &mut buf);
+                for i in 0..buf.scored.len() {
+                    let (dn, x, _) = buf.scored[i];
+                    j2_topk(&mut top, k, dn, x);
+                    j2_insert(&mut cands[gi], l, dn, x);
+                }
+                j2_expand(&ctx, gi, &mut cands[gi], &mut hints[gi], w, l, &mut sc, &mut buf, &mut top, k);
+            }
+            let tau = if top.len() >= k { top[k - 1].0 } else { f32::INFINITY };
+            let bar = (1.0 + eps) * tau;
+            for gi in 0..n {
+                if cands[gi].is_empty() || cands[gi][0].0 > bar {
+                    continue;
+                }
+                mask |= 1u64 << gi;
+                if j2_expand(&ctx, gi, &mut cands[gi], &mut hints[gi], l, l, &mut sc, &mut buf, &mut top, k) > 0 {
+                    beyond += 1;
+                }
+            }
+            sc.lookups += buf.lk;
+            (sc.evals, sc.lookups)
+        });
+        w1::add(w1::Q_DIST, evals);
+        w1::add(w1::Q_COUNT, 1);
+        w1::add(w1::Q_LOOKUPS, lookups);
+        (top.into_iter().map(|(d, x)| (u64::from(x), d)).collect(), mask, beyond)
     }
 
     /// SPIKE W4: whether this version's index wants a merge: (b) only, merges on, and the frozen
@@ -6107,6 +6447,366 @@ mod tests {
                         .collect();
                     eprintln!(
                         "J1 topics {topics} x {max_per} assigned {:.1}s; centres {centres:?}; max rank used {:?}",
+                        t.elapsed().as_secs_f64(),
+                        ptr
+                    );
+                    for &sz in &sizes {
+                        let per = sz * f / topics;
+                        let mut lists: Vec<Vec<u64>> = members
+                            .iter()
+                            .zip(&held_ids)
+                            .map(|(m, h)| m[..per + held].iter().copied().filter(|x| !h.contains(x)).collect())
+                            .collect();
+                        for l in &mut lists {
+                            assert_eq!(l.len(), per);
+                            shuffle(l, &mut next);
+                        }
+                        let ins: Vec<u64> = (0..per * topics).map(|i| lists[i % topics][i / topics]).collect();
+                        let s = backlog(&ins);
+                        run_state("topics", sz, &s, &qs);
+                    }
+                }
+                _ => panic!("J1_WORK: random, topics"),
+            }
+        }
+    }
+
+    /// SPIKE J2: one arm's pass over `qs` in order on this thread: results, and per query wall and
+    /// CPU µs, distances, lookups, `f`'s third value summed (in `extra`), its second kept (`masks`).
+    struct J2Stat {
+        wall: f64,
+        cpu: f64,
+        dist: f64,
+        lk: f64,
+        extra: u64,
+        masks: Vec<u64>,
+    }
+
+    fn j2_time(
+        qs: &[Vec<f32>],
+        mut f: impl FnMut(&[f32]) -> (Vec<(u64, f32)>, u64, u32),
+    ) -> (Vec<Vec<(u64, f32)>>, J2Stat) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let e0 = w1::C[w1::Q_DIST].load(Relaxed);
+        let l0 = w1::C[w1::Q_LOOKUPS].load(Relaxed);
+        let mut res = Vec::with_capacity(qs.len());
+        let mut masks = Vec::with_capacity(qs.len());
+        let mut extra = 0u64;
+        let c0 = thread_cpu_ns();
+        let t0 = std::time::Instant::now();
+        for q in qs {
+            let (r, mk, b) = f(q);
+            res.push(r);
+            masks.push(mk);
+            extra += u64::from(b);
+        }
+        let n = qs.len() as f64;
+        let st = J2Stat {
+            wall: t0.elapsed().as_nanos() as f64 / 1e3 / n,
+            cpu: (thread_cpu_ns() - c0) as f64 / 1e3 / n,
+            dist: (w1::C[w1::Q_DIST].load(Relaxed) - e0) as f64 / n,
+            lk: (w1::C[w1::Q_LOOKUPS].load(Relaxed) - l0) as f64 / n,
+            extra,
+            masks,
+        };
+        (res, st)
+    }
+
+    fn j2_recall(
+        res: &[Vec<(u64, f32)>],
+        truth: &[Vec<u64>],
+    ) -> f64 {
+        let hits: usize = res.iter().zip(truth).map(|(r, t)| r.iter().filter(|x| t.contains(&x.0)).count()).sum();
+        hits as f64 / (res.len() * 10) as f64
+    }
+
+    /// SPIKE J2: queries whose results differ from `base` (ids and distance bits, in order).
+    fn j2_diff(
+        res: &[Vec<(u64, f32)>],
+        base: &[Vec<(u64, f32)>],
+    ) -> i64 {
+        res.iter()
+            .zip(base)
+            .filter(|(a, b)| {
+                a.len() != b.len() || a.iter().zip(b.iter()).any(|(x, y)| x.0 != y.0 || x.1.to_bits() != y.1.to_bits())
+            })
+            .count() as i64
+    }
+
+    /// SPIKE J2: queries whose result id sets differ from `base`.
+    fn j2_diff_sets(
+        res: &[Vec<(u64, f32)>],
+        base: &[Vec<(u64, f32)>],
+    ) -> i64 {
+        res.iter()
+            .zip(base)
+            .filter(|(a, b)| {
+                let mut x: Vec<u64> = a.iter().map(|v| v.0).collect();
+                let mut y: Vec<u64> = b.iter().map(|v| v.0).collect();
+                x.sort_unstable();
+                y.sort_unstable();
+                x != y
+            })
+            .count() as i64
+    }
+
+    /// SPIKE J2: J1's backlog states (same seeds, same workloads). Q1 (`J2_Q` has 1): today's
+    /// dead check (A) against one read of a newest-graph map per check (A1) and none (A0), ef 10
+    /// and 40, `J2_R1` (5) interleaved rounds, results checked identical. Q2 (`J2_Q` has 2): F
+    /// (global queue, a beam per graph, m in {1, 3}, eps in {0, .25, 1}) and E (probe of width w in
+    /// {2, 4}, refine graphs within (1 + eps) x tau, eps in {0, .25}) over `J2_EFS`, A at `J2_A_EFS`,
+    /// `J2_R2` (3) rounds; round 0 also runs F with m = eps = inf, checked against A. One JSON line
+    /// per cell and round.
+    #[test]
+    #[ignore = "measurement"]
+    #[allow(clippy::too_many_lines)]
+    fn dead_checks_and_beams() {
+        use std::io::Read;
+        let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.into());
+        let main_n: usize = env("J1_MAIN", "200000").parse().unwrap();
+        let f: usize = env("J1_F", "4000").parse().unwrap();
+        let sizes: Vec<usize> = env("J1_SIZES", "16,48").split(',').map(|x| x.parse().unwrap()).collect();
+        let works: Vec<String> = env("J1_WORK", "random,topics").split(',').map(String::from).collect();
+        let parts = env("J2_Q", "1,2");
+        let rounds1: usize = env("J2_R1", "5").parse().unwrap();
+        let rounds2: usize = env("J2_R2", "3").parse().unwrap();
+        let efs2: Vec<usize> = env("J2_EFS", "10,20,40,100,200").split(',').map(|x| x.parse().unwrap()).collect();
+        let a_efs: Vec<usize> = env("J2_A_EFS", "10,20").split(',').map(|x| x.parse().unwrap()).collect();
+        let pool_n: usize = env("J1_POOL", "1000000").parse().unwrap();
+        let base = env(
+            "J1_BASE",
+            "/private/tmp/claude-501/s/569783219485/scratchpad/sift1m/sift1m_base.bin",
+        );
+        let t = std::time::Instant::now();
+        let mut fh = std::fs::File::open(&base).expect("SIFT1M raw f32");
+        let mut store = AttributeStore::new();
+        let ids: Vec<u64> = (0..pool_n as u64).collect();
+        for c in ids.chunks(4096) {
+            let mut buf = vec![0u8; c.len() * 128 * 4];
+            fh.read_exact(&mut buf).unwrap();
+            let vs: Vec<Vec<f32>> = buf
+                .chunks_exact(128 * 4)
+                .map(|c| c.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect())
+                .collect();
+            put_rows(&mut store, c, &vs);
+        }
+        eprintln!("J2 store {pool_n} {:.1}s", t.elapsed().as_secs_f64());
+        let params = VectorParams::new(128, 32, 200, 10);
+        let t = std::time::Instant::now();
+        let (m, _) = build_main(params.clone(), 0, &store, &ids[..main_n], 4, true);
+        let main = Arc::new(m);
+        eprintln!("J2 main {main_n} built {:.1}s", t.elapsed().as_secs_f64());
+        let backlog = |ins: &[u64]| -> VectorSet {
+            let t = std::time::Instant::now();
+            let mut s = VectorSet::with(params.clone(), 0, f, true);
+            s.build_main = true;
+            s.main = main.clone();
+            for &id in ins {
+                s.apply(&mut vec![(id, true)], &store);
+            }
+            assert_eq!(s.w.live(), 0, "W empty when queried");
+            s.w = Arc::new(VectorIndex::new(params.clone(), 0));
+            eprintln!("J2 {} into W {:.1}s: frozen {}", ins.len(), t.elapsed().as_secs_f64(), s.frozen.len());
+            s
+        };
+        let mut rng = 0x4A31_5EED_u64;
+        let mut next = move || {
+            rng = rng.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = rng;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        };
+        let shuffle = |v: &mut Vec<u64>, next: &mut dyn FnMut() -> u64| {
+            for i in (1..v.len()).rev() {
+                let j = (next() % (i as u64 + 1)) as usize;
+                v.swap(i, j);
+            }
+        };
+        let run_state = |work: &str, frozen: usize, s: &VectorSet, qs: &[Vec<f32>]| {
+            let live: Vec<u64> = std::iter::once(s.main.as_ref())
+                .chain(s.frozen.iter().map(AsRef::as_ref))
+                .flat_map(|g| g.recs.ids().map(u64::from).collect::<Vec<_>>())
+                .collect();
+            let truth = truth10(&store, &live, qs, 8);
+            // Q1's map, also the owner of each id for E's probe misses (each id in one graph here).
+            let t = std::time::Instant::now();
+            let list = s.j1_list();
+            let end = list.iter().map(|g| g.recs.end).max().unwrap_or(0);
+            let mut newest = vec![u16::MAX; end];
+            for (gi, g) in list.iter().enumerate() {
+                for x in g.recs.ids() {
+                    newest[x as usize] = gi as u16;
+                }
+                for x in g.dead.iter() {
+                    if (x as usize) < end {
+                        newest[x as usize] = gi as u16;
+                    }
+                }
+            }
+            SCRATCH.with(|sc| sc.borrow_mut().newest = newest.clone());
+            let holders: Vec<Vec<u16>> = truth
+                .iter()
+                .map(|t| {
+                    let mut h: Vec<u16> = t.iter().map(|&x| newest[x as usize]).collect();
+                    h.sort_unstable();
+                    h.dedup();
+                    h
+                })
+                .collect();
+            println!(
+                "{{\"work\":\"{work}\",\"frozen\":{frozen},\"state\":1,\"live\":{},\"graphs\":{},\"map_ids\":{end},\"map_build_ms\":{:.1},\"graphs_holding_truth_per_q\":{:.2}}}",
+                live.len(),
+                list.len(),
+                t.elapsed().as_secs_f64() * 1e3,
+                holders.iter().map(Vec::len).sum::<usize>() as f64 / qs.len() as f64
+            );
+            for q in qs {
+                let _ = s.query(&store, q, 10);
+            }
+            let pre = |arm: &str, ef: usize, round: usize, m: i64, w: i64, eps: f64| {
+                format!("\"work\":\"{work}\",\"frozen\":{frozen},\"arm\":\"{arm}\",\"ef\":{ef},\"round\":{round},\"m\":{m},\"w\":{w},\"eps\":{eps}")
+            };
+            if parts.contains('1') {
+                for ef in [10usize, 40] {
+                    let mut ss = s.clone();
+                    ss.params.ef_runtime = ef;
+                    let mut base: Vec<Vec<(u64, f32)>> = vec![];
+                    for round in 0..rounds1 {
+                        for arm in ["A", "A1", "A0"] {
+                            let (res, st) = j2_time(qs, |q| {
+                                let r = match arm {
+                                    "A" => ss.query(&store, q, 10),
+                                    "A1" => ss.query_j2(&store, q, 10, 1),
+                                    _ => ss.query_j2(&store, q, 10, 2),
+                                };
+                                (r, 0, 0)
+                            });
+                            if round == 0 && arm == "A" {
+                                base = res.clone();
+                            }
+                            let diff = if round == 0 { j2_diff(&res, &base) } else { -1 };
+                            println!(
+                                "{{\"q\":1,{},\"recall10\":{:.4},\"dist_per_q\":{:.1},\"lookups_per_q\":{:.1},\"us_per_q\":{:.1},\"cpu_us_per_q\":{:.1},\"differs_from_A\":{diff}}}",
+                                pre(arm, ef, round, -1, -1, -1.0),
+                                j2_recall(&res, &truth), st.dist, st.lk, st.wall, st.cpu
+                            );
+                        }
+                    }
+                }
+            }
+            if parts.contains('2') {
+                let fset: Vec<(usize, f32)> =
+                    [1usize, 3].iter().flat_map(|&m| [0.0f32, 0.25, 1.0].map(|e| (m, e))).collect();
+                let eset: Vec<(usize, f32)> =
+                    [2usize, 4].iter().flat_map(|&w| [0.0f32, 0.25].map(|e| (w, e))).collect();
+                for round in 0..rounds2 {
+                    for &ef in &efs2 {
+                        let mut ss = s.clone();
+                        ss.params.ef_runtime = ef;
+                        let line = |arm: &str, m: i64, w: i64, eps: f64, res: &[Vec<(u64, f32)>], st: &J2Stat, diff: i64| {
+                            let refined = st.masks.iter().map(|x| x.count_ones() as u64).sum::<u64>() as f64 / qs.len() as f64;
+                            let (mut held, mut missed) = (0usize, 0usize);
+                            if arm == "E" {
+                                for (h, &mk) in holders.iter().zip(&st.masks) {
+                                    held += h.len();
+                                    missed += h.iter().filter(|&&g| mk >> g & 1 == 0).count();
+                                }
+                            }
+                            println!(
+                                "{{\"q\":2,{},\"recall10\":{:.4},\"dist_per_q\":{:.1},\"lookups_per_q\":{:.1},\"us_per_q\":{:.1},\"cpu_us_per_q\":{:.1},\"graphs_beyond\":{:.2},\"refined\":{refined:.2},\"probe_miss\":{:.4},\"differs_from_A\":{diff}}}",
+                                pre(arm, ef, round, m, w, eps),
+                                j2_recall(res, &truth), st.dist, st.lk, st.wall, st.cpu,
+                                st.extra as f64 / qs.len() as f64,
+                                if held > 0 { missed as f64 / held as f64 } else { -1.0 },
+                            );
+                        };
+                        let mut base: Vec<Vec<(u64, f32)>> = vec![];
+                        if a_efs.contains(&ef) {
+                            let (res, st) = j2_time(qs, |q| (ss.query(&store, q, 10), 0, 0));
+                            line("A", -1, -1, -1.0, &res, &st, -1);
+                            base = res;
+                        }
+                        if round == 0 && !base.is_empty() {
+                            // Check: F with m = inf and eps = inf is A in another order.
+                            let (res, st) = j2_time(qs, |q| {
+                                let (r, b) = ss.query_f(&store, q, 10, usize::MAX, f32::INFINITY);
+                                (r, 0, b)
+                            });
+                            line("Finf", -1, -1, -1.0, &res, &st, j2_diff_sets(&res, &base));
+                        }
+                        for &(m, e) in &fset {
+                            let (res, st) = j2_time(qs, |q| {
+                                let (r, b) = ss.query_f(&store, q, 10, m, e);
+                                (r, 0, b)
+                            });
+                            line("F", m as i64, -1, f64::from(e), &res, &st, -1);
+                        }
+                        for &(w, e) in &eset {
+                            let (res, st) = j2_time(qs, |q| ss.query_e(&store, q, 10, w, e));
+                            line("E", -1, w as i64, f64::from(e), &res, &st, -1);
+                        }
+                    }
+                }
+            }
+        };
+        for work in &works {
+            match work.as_str() {
+                "random" => {
+                    let qs = read_f32("sift128_200000_query.bin", 0, 1000);
+                    for &sz in &sizes {
+                        let ins: Vec<u64> = ids[main_n..main_n + sz * f].to_vec();
+                        let s = backlog(&ins);
+                        run_state("random", sz, &s, &qs);
+                    }
+                }
+                "topics" => {
+                    let t = std::time::Instant::now();
+                    let topics = 8usize;
+                    let held = 125usize;
+                    let pool: Vec<u64> = ids[main_n..].to_vec();
+                    let mut centres: Vec<u64> = vec![];
+                    while centres.len() < topics {
+                        let c = pool[(next() % pool.len() as u64) as usize];
+                        if !centres.contains(&c) {
+                            centres.push(c);
+                        }
+                    }
+                    let (sorted, _, _) = par_map(topics, &centres, |&c| {
+                        let cv = store.vec_f32(c, 0).unwrap().to_vec();
+                        let mut v: Vec<(f32, u64)> =
+                            pool.iter().map(|&x| (sqeuclid(&cv, store.vec_f32(x, 0).unwrap()), x)).collect();
+                        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+                        v.into_iter().map(|x| x.1).collect::<Vec<u64>>()
+                    });
+                    let max_per = sizes.iter().max().unwrap() * f / topics + held;
+                    let core = sizes.iter().min().unwrap() * f / topics + held;
+                    let mut taken = vec![false; pool_n];
+                    let mut ptr = vec![0usize; topics];
+                    let mut members: Vec<Vec<u64>> = vec![vec![]; topics];
+                    for _ in 0..max_per {
+                        for tp in 0..topics {
+                            while taken[sorted[tp][ptr[tp]] as usize] {
+                                ptr[tp] += 1;
+                            }
+                            let x = sorted[tp][ptr[tp]];
+                            taken[x as usize] = true;
+                            members[tp].push(x);
+                        }
+                    }
+                    // Held out: 125 per topic from the core (the smallest size's members).
+                    let mut held_ids: Vec<Vec<u64>> = vec![];
+                    for m in &members {
+                        let mut c = m[..core].to_vec();
+                        shuffle(&mut c, &mut next);
+                        c.truncate(held);
+                        held_ids.push(c);
+                    }
+                    let qs: Vec<Vec<f32>> = (0..topics * held)
+                        .map(|i| store.vec_f32(held_ids[i % topics][i / topics], 0).unwrap().to_vec())
+                        .collect();
+                    eprintln!(
+                        "J2 topics {topics} x {max_per} assigned {:.1}s; centres {centres:?}; max rank used {:?}",
                         t.elapsed().as_secs_f64(),
                         ptr
                     );
