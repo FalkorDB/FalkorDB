@@ -791,6 +791,19 @@ impl Indexer {
             .map_or_default(|index| index.fields().clone())
     }
 
+    /// The language to create the documents of `label`'s index with, see
+    /// [`Document::new`](crate::index::Document::new).
+    #[must_use]
+    pub fn document_language(
+        &self,
+        label: &ArcStr,
+    ) -> Option<CString> {
+        self.index
+            .load()
+            .get(label)
+            .and_then(|index| index.document_language())
+    }
+
     /// Get fields for all labels.
     #[must_use]
     pub fn get_all_fields(&self) -> Vec<(ArcStr, HashMap<ArcStr, Vec<Arc<Field>>>)> {

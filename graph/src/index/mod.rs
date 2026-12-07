@@ -59,7 +59,7 @@ use std::{
     ffi::{CStr, CString},
     hash::Hash,
     os::raw::{c_char, c_int, c_void},
-    ptr::null_mut,
+    ptr::{null, null_mut},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -663,8 +663,16 @@ impl Drop for Document {
 }
 
 impl Document {
+    /// A document for node `id`, to be stemmed in `language`.
+    ///
+    /// `language` is the index's language. RediSearch stems a document in the language the
+    /// document carries, not in the one its index was created with, and a document with none
+    /// is stemmed in English.
     #[must_use]
-    pub fn new(id: u64) -> Self {
+    pub fn new(
+        id: u64,
+        language: Option<&CStr>,
+    ) -> Self {
         let mut key = [0u8; NODE_DOC_KEY_LEN];
         hex_encode_into(&id.to_le_bytes(), &mut key);
         Self {
@@ -676,7 +684,7 @@ impl Document {
                     NODE_DOC_KEY_LEN,
                     null_mut(),
                     1.0,
-                    null_mut(),
+                    language.map_or(null(), CStr::as_ptr),
                 );
                 debug_assert!(!doc.is_null(), "Failed to create RediSearch document");
                 doc
@@ -688,12 +696,13 @@ impl Document {
     /// triple. Used by edge indexes so query results carry endpoints
     /// directly — no tensor scan needed to materialize `(src, dst)`
     /// after an index hit. Mirrors FalkorDB C's `EdgeIndexKey` in
-    /// `src/index/index_edge.c`.
+    /// `src/index/index_edge.c`. `language` is as for [`Self::new`].
     #[must_use]
     pub fn new_edge(
         src: u64,
         dst: u64,
         edge_id: u64,
+        language: Option<&CStr>,
     ) -> Self {
         let mut key = [0u8; EDGE_DOC_KEY_LEN];
         hex_encode_into(&src.to_le_bytes(), &mut key[0..16]);
@@ -708,7 +717,7 @@ impl Document {
                     EDGE_DOC_KEY_LEN,
                     null_mut(),
                     1.0,
-                    null_mut(),
+                    language.map_or(null(), CStr::as_ptr),
                 );
                 debug_assert!(!doc.is_null(), "Failed to create RediSearch document");
                 doc
@@ -1685,6 +1694,16 @@ impl Index {
     #[must_use]
     pub const fn language(&self) -> Option<&ArcStr> {
         self.language.as_ref()
+    }
+
+    /// The language to create this index's documents with, see [`Document::new`].
+    #[must_use]
+    pub fn document_language(&self) -> Option<CString> {
+        // `create_rs_index` refuses a language holding a NUL, so the conversion does not fail
+        // for an index that exists.
+        self.language
+            .as_ref()
+            .and_then(|language| CString::new(language.as_str()).ok())
     }
 
     /// Set the language for this index.
