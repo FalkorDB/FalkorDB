@@ -327,6 +327,32 @@ theorem commitStepsC_writer (st v m b : Bool) :
 /-- A concurrent writer's stale version is refused before the commit (nothing published). -/
 theorem commitStepsC_stale (v m b : Bool) : commitStepsC true true v m b = some (.error ()) := rfl
 
+/-- `MvccGraph::commit_concurrent` (`mvcc_graph.rs`, #4133): refused as `Stale` when the fork is
+stale or a Fulltext/Vector index exists now (`rs`), before anything else; otherwise rebased (no
+step) and `commit`ted. The `Nat` is the `mvcc_stats` event recorded: `ConcurrentPublish` (4) or
+`ConcurrentPublishRefused` (5), by the result. -/
+def commitConcurrent {E G : Type} (stale rs : Bool) (staleErr : E) (commit : Except E G) :
+    Except E G × Nat :=
+  let r := if stale || rs then .error staleErr else commit
+  (r, match r with | .ok _ => 4 | .error _ => 5)
+
+/-- **Refused before the commit** when stale or a RediSearch index appeared: nothing is
+published, the refusal is counted. -/
+theorem commitConcurrent_refused {E G : Type} (st rs : Bool) (e : E) (c : Except E G)
+    (h : st = true ∨ rs = true) : commitConcurrent st rs e c = (.error e, 5) := by
+  rcases h with rfl | rfl <;> simp [commitConcurrent]
+
+/-- Otherwise it is `commit`'s result, counted as a publish when it succeeds. -/
+theorem commitConcurrent_commit {E G : Type} (e : E) (c : Except E G) :
+    (commitConcurrent false false e c).1 = c ∧
+      (commitConcurrent false false e c).2 = (match c with | .ok _ => 4 | .error _ => 5) := by
+  simp [commitConcurrent]
+
+/-- Its refusals are `commitStepsC`'s for a concurrent writer, `stale` there being either of them. -/
+theorem commitConcurrent_commitStepsC (st rs v m b : Bool) :
+    commitStepsC true (st || rs) v m b = some (.error ()) ↔ (st || rs) = true := by
+  cases st <;> cases rs <;> cases v <;> cases m <;> cases b <;> simp [commitStepsC, commitStepsV]
+
 /-- `finish_write` + `try_query_write` for a concurrent writer: `auth` = `authorize_write`
 passed under the publish's GIL, `keyed` = `key_of_write` found the key, `stale` as above.
 Every refusal abandons (`abandon_write`); a stale one returns `WriteAttempt::Stale` and is
@@ -394,6 +420,22 @@ def loopW (s : Nat) (w : Bool) : List (Bool → Run) → Option Attempt × List 
       let p := loopW (s + 1) (escalateNext (s + 1) (f w).wasted) rest
       (p.1, w :: p.2)
     | a => (some a, [w])
+
+/-- `rerun_as_writer` (#4133, the counting `execute_query_write` did inline): count the stale run,
+then whether the next run begins as a writer. The `List Nat` is the `mvcc_stats` events recorded:
+`StaleRerun` (0), then `StaleRerunAsWriter` (1) when it does. -/
+def rerunAsWriter (staleRuns wasted : Nat) : Nat × Bool × List Nat :=
+  let s := staleRuns + 1
+  let w := escalateNext s wasted
+  (s, w, if w then [0, 1] else [0])
+
+/-- **It is the step `loopW` takes after a stale run**: the count goes up by one and the next
+mode is `escalateNext` of the new count. -/
+theorem rerunAsWriter_loopW (s wasted : Nat) :
+    (rerunAsWriter s wasted).1 = s + 1 ∧ (rerunAsWriter s wasted).2.1 = escalateNext (s + 1) wasted := ⟨rfl, rfl⟩
+
+theorem rerunAsWriter_stats (s wasted : Nat) :
+    (rerunAsWriter s wasted).2.2 = if escalateNext (s + 1) wasted then [0, 1] else [0] := rfl
 
 theorem escalate_after_max (n t : Nat) (h : maxStaleRetries ≤ n) : escalateNext n t = true := by
   simp [escalateNext, h]
@@ -684,7 +726,7 @@ theorem logsTelemetry_iff (r l : Bool) : logsTelemetry r l = true ↔ r = false 
   cases r <;> cases l <;> decide
 
 /-- `query_sync`: read errors return without telemetry; reads log a read entry; writes run
-under `begin_writer` and log a write entry with zero wait, or fail through the divergence
+under `begin`, escalating or concurrent (#4133; `begin_writer` is gone), and log a write entry with zero wait, or fail through the divergence
 guard. Since #3844 an entry is enqueued only if `log_query` (`logsTelemetry` of the
 context); the reply is the same either way. -/
 def syncOutcome (readOk isWrite writeOk logQuery : Bool) : Out :=

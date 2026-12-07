@@ -504,6 +504,35 @@ theorem bulk_flushed_refused (ks : List Char → Option Nat) (reg : GraphCore.Re
     bulkFlow b true v (GraphCore.keyOfWrite false ks reg g a).isSome = (if b then ["discard"] else []) ++ ["error"] := by
   rw [GraphCore.keyOfWrite_unheld ks reg g a hu h]; cases b <;> cases v <;> rfl
 
+/-- `graph_bulk_insert`'s worker as a concurrent writer (#4133): a batch that staged no RediSearch
+document (`upgrade_to_write(fork, !docs.is_empty())` on a graph with no Fulltext or Vector index)
+publishes through `publish_concurrent`: `authorize_write` (`auth`), `key_of_write` (`keyed`),
+then `apply_index_writes` (native only: there is no RediSearch document) and `commit_concurrent`,
+which refuses a stale version (`stale`: rerun, `none`) and validates (`valid`), then replicate.
+A refusal joins the token error, as on the locked path (`bulkFlow`). -/
+def bulkFlowConc (begin ok auth keyed stale valid : Bool) : Option (List String) :=
+  if ok && auth && keyed && stale then none
+  else some (if ok && auth && keyed && valid then ["apply_index_writes", "commit", "replicate", "reply"]
+    else (if begin then ["discard"] else []) ++ ["error"])
+
+/-- A stale concurrent publish publishes nothing and builds the batch again (`rerun_as_writer`). -/
+theorem bulkConc_stale_reruns (b v : Bool) : bulkFlowConc b true true true true v = none := rfl
+
+/-- **The concurrent publish answers as the locked one**: when not stale, it replicates exactly
+when `bulkFlow` (with `keyed` the authorization and the key both found) does, and a `BEGIN` that
+fails discards its graph exactly when `bulkFlow` does. -/
+theorem bulkConc_same_as_locked (b ok a k v : Bool) (l : List String)
+    (h : bulkFlowConc b ok a k false v = some l) :
+    ("replicate" ∈ l ↔ "replicate" ∈ bulkFlow b ok v (a && k)) ∧
+    ("discard" ∈ l ↔ "discard" ∈ bulkFlow b ok v (a && k)) ∧
+    ("error" ∈ l ↔ "error" ∈ bulkFlow b ok v (a && k)) := by
+  cases b <;> cases ok <;> cases a <;> cases k <;> cases v <;> simp [bulkFlowConc] at h <;> subst h <;> decide
+
+/-- No RediSearch indexer is called on the concurrent path. -/
+theorem bulkConc_no_indexer (b ok a k st v : Bool) (l : List String) (h : bulkFlowConc b ok a k st v = some l) :
+    "commit_index" ∉ l ∧ "commit_edge_index" ∉ l := by
+  cases b <;> cases ok <;> cases a <;> cases k <;> cases st <;> cases v <;> simp [bulkFlowConc] at h <;> subst h <;> decide
+
 /-! ## GRAPH.CONFIG GET (`config_get_one`) -/
 
 def getNames : List String :=

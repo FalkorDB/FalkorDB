@@ -6,7 +6,7 @@
 | `Lock.gil < .graph < .indexer` | `graph/src/locks.rs` ordering rule; `query_session.rs` `Mode` |
 | `writerProg`, `pollWriterProg` | `QuerySession::escalate` (`query_session.rs`): release R, then `acquire_write`: per slice GIL, timed W; since #3816 the `WriterGate` closes after two misses |
 | `gate`, `rank3816`, `gateReaderProg` | #3816: `WriterGate`, `read_past_gate` |
-| `inlineWriterProg`             | `QuerySession::begin_writer`: GIL, W |
+| `inlineWriterProg`, `inlineConcurrentProg` | an inline (main-thread) write, `query_sync`/`profile_sync` (#4133: `QuerySession::begin`, then `escalate` under the held GIL, or a concurrent writer's `publish_concurrent`; `begin_writer` is gone) |
 | `retryWriterProg`              | `QuerySession::begin_writer_checked` (#3559) from `execute_query_write`'s / `graph_bulk_insert`'s retry: `begin_with`, then `escalate`; `authorize_write`'s registry check runs under each slice's GIL |
 | `populateProg`                 | `populate_index_batch` (`graph.rs`): indexer lock only |
 | `commitIndexProg`              | `Graph::commit_index` under writer mode (`graph.rs`): GIL, W, indexer |
@@ -95,7 +95,15 @@ def okProg : List Nat → List Op → Bool
 def writerProg : List Op :=
   [.acq graphR, .rel graphR, .acq gil, .acq graphR, .acq indexer, .rel indexer,
    .acq registry, .rel registry, .rel graphR, .rel gil]
-def inlineWriterProg : List Op := [.acq gil, .acq graphR, .acq indexer, .rel indexer, .rel graphR]
+/-- An inline write (#4133): the main thread holds the GIL throughout; `QuerySession::begin`
+(read lock), `escalate` (drop it, the write lock), the commit's indexer lock. -/
+def inlineWriterProg : List Op :=
+  [.acq gil, .acq graphR, .rel graphR, .acq graphR, .acq indexer, .rel indexer, .rel graphR]
+/-- An inline write that runs as a concurrent writer (#4133, `try_query_write` allows it on the
+main thread): `begin` (read lock), `publish_concurrent` (drop it; the GIL is already held, so
+`Gil::acquire` takes nothing; read lock back, commit), released at `release_locks`. -/
+def inlineConcurrentProg : List Op :=
+  [.acq gil, .acq graphR, .rel graphR, .acq graphR, .rel graphR]
 def populateProg : List Op := [.acq indexer, .rel indexer]
 def dropIndexBgProg : List Op := [.acq indexer, .rel indexer]
 def forkProg : List Op := [.acq gil, .acq registry, .rel registry]
@@ -106,6 +114,8 @@ def badEscalateProg : List Op := [.acq graphR, .acq gil]
 theorem all_programs_ordered :
     okProg [] writerProg ∧ okProg [] inlineWriterProg ∧ okProg [] populateProg ∧
     okProg [] dropIndexBgProg ∧ okProg [] forkProg ∧ okProg [] telemetryProg := by decide
+
+theorem inline_concurrent_ordered : okProg [] inlineConcurrentProg = true := by decide
 
 /-- #3559: a queued write that keeps going stale reruns from `begin_writer_checked` on its worker:
 `begin_with` (read lock), then `escalate` — drop the read lock, GIL, `authorize_write`'s registry

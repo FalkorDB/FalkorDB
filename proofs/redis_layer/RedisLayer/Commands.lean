@@ -34,6 +34,12 @@ def countsZero : Counts := List.replicate eventNames.length 0
 /-- `record(event)`: `fetch_add(1)` on the event's counter. -/
 def statsRecord (e : Nat) (c : Counts) : Counts := c.modify e (· + 1)
 
+/-- `record` without the `test_hooks` feature (#4133, every shipped build): an empty
+function, counting nothing. -/
+def statsRecordOff (_e : Nat) (c : Counts) : Counts := c
+
+theorem statsRecordOff_id (e : Nat) (c : Counts) : statsRecordOff e c = c := rfl
+
 /-- `reset`: every count stored 0. -/
 def statsReset (c : Counts) : Counts := c.map (fun _ => 0)
 
@@ -101,8 +107,9 @@ def debugIndexBuild (parseU : String → Option Nat) (rest : List String) : Res 
 every path past its action, the unknown-action error included; `next_str` with no action is
 `WrongArity`, before the replicate). Since #4133 the arity floor is 2 and `MVCC_STATS` /
 `INDEX_BUILD` (`debugMvccStats` / `debugIndexBuild`, this instance's own state) are never
-replicated. -/
-def debugCmd (args : List String) : Res × Bool :=
+replicated. `MVCC_STATS` exists only in a build with the `test_hooks` feature (`testHooks`, #4133);
+without it it is an unknown subcommand. -/
+def debugCmd (args : List String) (testHooks : Bool := true) : Res × Bool :=
   if args.length < 2 then (.wrongArity, false) else
   match args with
   | _ :: sub :: rest =>
@@ -113,7 +120,7 @@ def debugCmd (args : List String) : Res × Bool :=
         if up act = "START" then (.int 1, true)
         else if up act = "END" then (.int 0, true)
         else (.err ("Unknown AUX action: " ++ act), true)
-    else if up sub = "MVCC_STATS" then (.noReply, false)
+    else if testHooks && up sub = "MVCC_STATS" then (.noReply, false)
     else if up sub = "INDEX_BUILD" then (.noReply, false)
     else (.err ("Unknown DEBUG subcommand: " ++ sub), false)
   | _ => (.wrongArity, false)
@@ -124,6 +131,25 @@ theorem debug_bad_action_replicated : (debugCmd ["GRAPH.DEBUG", "AUX", "x"]).2 =
 /-- `GRAPH.DEBUG AUX` with no action is still `WrongArity`, and not replicated (now from
 `next_str`, no longer the arity floor). -/
 theorem debug_aux_no_action : debugCmd ["GRAPH.DEBUG", "AUX"] = (.wrongArity, false) := by decide
+
+/-- **A shipped build (no `test_hooks`) has no `MVCC_STATS`** (#4133): it is an unknown
+subcommand, not replicated; every other subcommand answers as in a test build. -/
+theorem debug_mvcc_stats_shipped (rest : List String) :
+    debugCmd ("GRAPH.DEBUG" :: "MVCC_STATS" :: rest) false =
+      (.err "Unknown DEBUG subcommand: MVCC_STATS", false) := by
+  simp [debugCmd, up]
+
+theorem debug_shipped_same (args : List String) (h : ∀ x, args[1]? = some x → up x ≠ "MVCC_STATS") :
+    debugCmd args false = debugCmd args true := by
+  unfold debugCmd
+  split
+  · rfl
+  · match args, h with
+    | [], _ => rfl
+    | [_], _ => rfl
+    | _ :: sub :: rest, h =>
+      have hs : up sub ≠ "MVCC_STATS" := h sub rfl
+      simp [hs]
 
 /-- The two #4133 subcommands are never replicated (their replies: `debugMvccStats`,
 `debugIndexBuild`). -/
@@ -225,6 +251,85 @@ theorem effect_replicates_iff (e a v : Bool) :
 keep serving a graph that silently stopped following). -/
 theorem effect_refused_resyncs :
     effectCmd false true false = (.failed, ["commit_refused", "divergence_guard"]) := rfl
+
+/-! ### GRAPH.EFFECT beside the readers (#4133)
+
+`graph_effect` now tries `apply_beside_readers` first (read lock only, a fork,
+`EffectsPayload::apply_beside_readers`, `commit_concurrent`) and falls back to `apply_locked`
+(the old path: write lock, `EffectsPayload::apply`, `commit`) when the graph has a Fulltext or
+Vector index (`rs`) or the buffer meets an index or constraint record (`NeedsWriteLock`). A
+record is `(shared, applies)`: whether `changes_shared_state` holds for it, and whether
+`apply_record` accepts it. -/
+
+/-- The locked apply: every record applies. -/
+def lockedApply (recs : List (Bool × Bool)) : Bool := recs.all (·.2)
+
+/-- `apply_effects_beside_readers` on the record stream: `none` is `NeedsWriteLock` (a shared
+record met before any refusal), `some ok` the apply's own verdict. -/
+def besideApply : List (Bool × Bool) → Option Bool
+  | [] => some true
+  | (sh, ok) :: rest => if sh then none else if !ok then some false else besideApply rest
+
+/-- `graph_effect` since #4133. `stale`: `commit_concurrent`'s refusal (another version
+published since the fork, or a Fulltext/Vector index appeared since). -/
+def effectCmd2 (empty rs stale valid : Bool) (recs : List (Bool × Bool)) : EffOut × List String :=
+  if empty then (.okNoop, [])
+  else
+    let beside : Option (EffOut × List String) :=
+      if rs then none
+      else (besideApply recs).map fun ok =>
+        if !ok then (.failed, ["divergence_guard"])
+        else if stale then (.failed, ["commit_refused", "divergence_guard"])
+        else effectCmd false true valid
+    match beside with
+    | some r => r
+    | none => effectCmd false (lockedApply recs) valid
+
+/-- When the beside-readers apply gives a verdict, it is the locked apply's. -/
+theorem besideApply_some (recs : List (Bool × Bool)) (b : Bool) (h : besideApply recs = some b) :
+    b = lockedApply recs := by
+  induction recs with
+  | nil => simp [besideApply] at h; simp [lockedApply, h]
+  | cons r rest ih =>
+    obtain ⟨sh, ok⟩ := r
+    cases sh <;> cases ok <;> simp_all [besideApply, lockedApply]
+
+/-- **GRAPH.EFFECT answers as before** (#4133): whichever path applies it, a buffer is
+applied, committed and replicated, or refused through the divergence guard, exactly as the
+locked apply of `effectCmd` does, unless `commit_concurrent` refuses it as stale. On the main
+thread, holding the GIL, nothing else publishes between the fork and that commit, and a
+Fulltext or Vector index can only appear through a command run there, so `stale` is false. -/
+theorem effectCmd2_eq (empty rs valid : Bool) (recs : List (Bool × Bool)) :
+    effectCmd2 empty rs false valid recs = effectCmd empty (lockedApply recs) valid := by
+  unfold effectCmd2
+  cases empty
+  · cases rs
+    · cases hb : besideApply recs with
+      | none => simp [hb]
+      | some b =>
+        have := besideApply_some recs b hb
+        subst this
+        cases hl : lockedApply recs <;> simp [hb, hl, effectCmd]
+    · simp
+  · simp [effectCmd]
+
+/-- So it replicates exactly when the buffer is non-empty, every record applies and the
+version validates (`effect_replicates_iff`). -/
+theorem effect2_replicates_iff (e rs v : Bool) (recs : List (Bool × Bool)) :
+    "replicate" ∈ (effectCmd2 e rs false v recs).2 ↔ e = false ∧ lockedApply recs = true ∧ v = true := by
+  rw [effectCmd2_eq]; exact effect_replicates_iff _ _ _
+
+/-- An index or constraint record, met before any refusal, sends the whole buffer to the
+locked apply; so does a graph with a Fulltext or Vector index. -/
+theorem effect2_needs_lock (rs st v : Bool) (recs : List (Bool × Bool)) (hn : besideApply recs = none ∨ rs = true) :
+    effectCmd2 false rs st v recs = effectCmd false (lockedApply recs) v := by
+  rcases hn with h | h <;> simp [effectCmd2, h]
+
+/-- A stale concurrent commit is reported as divergence (never on the main thread, see
+`effectCmd2_eq`). -/
+theorem effect2_stale (v : Bool) (recs : List (Bool × Bool)) (h : besideApply recs = some true) :
+    effectCmd2 false false true v recs = (.failed, ["commit_refused", "divergence_guard"]) := by
+  simp [effectCmd2, h]
 
 /-! ## GRAPH.EXPLAIN -/
 
