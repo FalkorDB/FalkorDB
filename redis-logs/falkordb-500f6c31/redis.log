@@ -1,0 +1,63 @@
+1:M 07 Dec 2026 11:37:23.299 * oO0OoO0OoO0Oo Valkey is starting oO0OoO0OoO0Oo
+1:M 07 Dec 2026 11:37:23.300 * Valkey version=9.2.0, bits=64, commit=d23684e3, modified=1, pid=1, just started
+1:M 07 Dec 2026 11:37:23.300 * Configuration loaded
+1:M 07 Dec 2026 11:37:23.302 * monotonic clock: ARM CNTVCT @ 24 ticks/us
+1:M 07 Dec 2026 11:37:23.302 * Running mode=standalone, port=6379.
+1:M 07 Dec 2026 11:37:23.305 * Legacy Redis Module /var/lib/falkordb/bin/falkordb.so found
+1:M 07 Dec 2026 11:37:23.306 * <graph> Created new data type 'graphdata'
+1:M 07 Dec 2026 11:37:23.307 * <graph> Created new data type 'graphmeta'
+1:M 07 Dec 2026 11:37:23.308 * <graph> Disabled workers threadpool of size 0
+1:M 07 Dec 2026 11:37:23.308 * <graph> Subscribe to config changes
+1:M 07 Dec 2026 11:37:23.309 * <graph> Enabled role change notification
+1:M 07 Dec 2026 11:37:23.309 * <graph> RediSearch initialized successfully.
+1:M 07 Dec 2026 11:37:23.315 * Module 'graph' loaded from /var/lib/falkordb/bin/falkordb.so (version 999999)
+1:M 07 Dec 2026 11:37:23.317 * Static Module 'lua' successfully loaded (version 1)
+1:M 07 Dec 2026 11:37:23.318 * Server initialized
+1:M 07 Dec 2026 11:37:23.318 * Ready to accept connections tcp
+1:M 07 Dec 2026 11:37:23.504 * Replica 172.18.0.4:6379 asks for synchronization
+1:M 07 Dec 2026 11:37:23.505 * Full resync requested by replica 172.18.0.4:6379
+1:M 07 Dec 2026 11:37:23.505 * Replication backlog created, my new replication IDs are 'b2ba4905f4ac44bef92ddea5993098c2488d9022' and '0000000000000000000000000000000000000000'
+1:M 07 Dec 2026 11:37:23.506 * Delay next BGSAVE for diskless SYNC
+1:M 07 Dec 2026 11:37:28.482 * Starting BGSAVE for SYNC with target: replicas sockets using: normal sync, compression: none, method: fork
+1:M 07 Dec 2026 11:37:28.485 * Background RDB transfer started by pid 41 to pipe through parent process
+41:C 07 Dec 2026 11:37:28.486 * Fork CoW for RDB: current 0 MB, peak 0 MB, average 0 MB
+1:M 07 Dec 2026 11:37:28.486 * Diskless rdb transfer, done reading from pipe, 1 replicas still up.
+1:M 07 Dec 2026 11:37:28.588 * Background RDB transfer terminated with success
+1:M 07 Dec 2026 11:37:28.589 * Streamed RDB transfer with replica 172.18.0.4:6379 succeeded (socket). Waiting for REPLCONF ACK from replica to enable streaming
+1:M 07 Dec 2026 11:37:28.589 * Synchronization with replica 172.18.0.4:6379 succeeded
+1:S 07 Dec 2026 11:37:29.894 * Before turning into a replica, using my own primary parameters to synthesize a cached primary: I may be able to synchronize with the new primary with just a partial transfer.
+1:S 07 Dec 2026 11:37:29.895 * Connecting to PRIMARY 127.0.0.1:1
+1:S 07 Dec 2026 11:37:29.895 * PRIMARY <-> REPLICA sync started
+1:S 07 Dec 2026 11:37:29.895 * REPLICAOF 127.0.0.1:1 enabled (user request from 'id=10913 addr=172.18.0.2:47376 laddr=172.18.0.3:6379 fd=38 name=*redacted* user=*redacted* lib-name=redis-py lib-ver=8.0.1')
+1:S 07 Dec 2026 11:37:29.895 # Error condition on socket for SYNC: Connection refused
+1:S 07 Dec 2026 11:37:30.497 * Connecting to PRIMARY 127.0.0.1:1
+1:S 07 Dec 2026 11:37:30.497 * PRIMARY <-> REPLICA sync started
+1:S 07 Dec 2026 11:37:30.497 # Error condition on socket for SYNC: Connection refused
+1:S 07 Dec 2026 11:37:31.500 * Connecting to PRIMARY 127.0.0.1:1
+1:S 07 Dec 2026 11:37:31.500 * PRIMARY <-> REPLICA sync started
+1:S 07 Dec 2026 11:37:31.500 # Error condition on socket for SYNC: Connection refused
+1:M 07 Dec 2026 11:37:31.842 * Discarding previously cached primary state.
+1:M 07 Dec 2026 11:37:31.842 * Setting secondary replication ID to b2ba4905f4ac44bef92ddea5993098c2488d9022, valid up to offset: 843682. New replication ID is f4f151e44b88f6953d870037a596ff500417db71
+1:M 07 Dec 2026 11:37:31.842 * Connection with replica 172.18.0.4:6379 lost.
+1:M 07 Dec 2026 11:37:31.843 * PRIMARY MODE enabled (user request from 'id=10913 addr=172.18.0.2:47376 laddr=172.18.0.3:6379 fd=38 name=*redacted* user=*redacted* lib-name=redis-py lib-ver=8.0.1')
+1:M 07 Dec 2026 11:37:31.844 * Replica 172.18.0.4:6379 asks for synchronization
+1:M 07 Dec 2026 11:37:31.844 * Partial resynchronization request from 172.18.0.4:6379 accepted. Sending 102 bytes of backlog starting from offset 843682.
+1:S 07 Dec 2026 11:37:32.408 * Before turning into a replica, using my own primary parameters to synthesize a cached primary: I may be able to synchronize with the new primary with just a partial transfer.
+1:S 07 Dec 2026 11:37:32.409 * Connecting to PRIMARY 127.0.0.1:1
+1:S 07 Dec 2026 11:37:32.409 * PRIMARY <-> REPLICA sync started
+1:S 07 Dec 2026 11:37:32.409 * REPLICAOF 127.0.0.1:1 enabled (user request from 'id=10990 addr=172.18.0.2:47410 laddr=172.18.0.3:6379 fd=13 name=*redacted* user=*redacted* lib-name=redis-py lib-ver=8.0.1')
+1:S 07 Dec 2026 11:37:32.410 # Error condition on socket for SYNC: Connection refused
+1:M 07 Dec 2026 11:37:32.463 * Discarding previously cached primary state.
+1:M 07 Dec 2026 11:37:32.464 * Setting secondary replication ID to f4f151e44b88f6953d870037a596ff500417db71, valid up to offset: 843893. New replication ID is 78e19d232bb9db65caedb01924c012a26fa085a1
+1:M 07 Dec 2026 11:37:32.464 * Connection with replica 172.18.0.4:6379 lost.
+1:M 07 Dec 2026 11:37:32.464 * PRIMARY MODE enabled (user request from 'id=10990 addr=172.18.0.2:47410 laddr=172.18.0.3:6379 fd=13 name=*redacted* user=*redacted* lib-name=redis-py lib-ver=8.0.1')
+1:M 07 Dec 2026 11:37:32.468 * Replica 172.18.0.4:6379 asks for synchronization
+1:M 07 Dec 2026 11:37:32.469 * Partial resynchronization request from 172.18.0.4:6379 accepted. Sending 0 bytes of backlog starting from offset 843893.
+1:signal-handler (1796643452) Received SIGTERM scheduling shutdown...
+1:M 07 Dec 2026 11:37:32.824 * User requested shutdown...
+1:M 07 Dec 2026 11:37:32.824 * 1 of 1 replicas are in sync when shutting down.
+1:M 07 Dec 2026 11:37:32.824 * Saving the final RDB snapshot before exiting.
+1:M 07 Dec 2026 11:37:32.827 * DB saved on disk
+1:M 07 Dec 2026 11:37:32.827 * Module lua unloaded
+1:M 07 Dec 2026 11:37:32.827 # Failed to unload module graph: the module exports one or more module-side data types, can't unload
+1:M 07 Dec 2026 11:37:32.827 # Valkey is now ready to exit, bye bye...

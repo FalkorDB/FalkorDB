@@ -1,0 +1,50 @@
+1:S 07 Dec 2026 11:30:42.756 * oO0OoO0OoO0Oo Valkey is starting oO0OoO0OoO0Oo
+1:S 07 Dec 2026 11:30:42.757 * Valkey version=9.2.0, bits=64, commit=d23684e3, modified=1, pid=1, just started
+1:S 07 Dec 2026 11:30:42.757 * Configuration loaded
+1:S 07 Dec 2026 11:30:42.758 * monotonic clock: ARM CNTVCT @ 24 ticks/us
+1:S 07 Dec 2026 11:30:42.760 * Running mode=standalone, port=6379.
+1:S 07 Dec 2026 11:30:42.766 * Legacy Redis Module /var/lib/falkordb/bin/falkordb.so found
+1:S 07 Dec 2026 11:30:42.768 * <graph> Created new data type 'graphdata'
+1:S 07 Dec 2026 11:30:42.769 * <graph> Created new data type 'graphmeta'
+1:S 07 Dec 2026 11:30:42.769 * <graph> Disabled workers threadpool of size 0
+1:S 07 Dec 2026 11:30:42.770 * <graph> Subscribe to config changes
+1:S 07 Dec 2026 11:30:42.770 * <graph> Enabled role change notification
+1:S 07 Dec 2026 11:30:42.771 * <graph> RediSearch initialized successfully.
+1:S 07 Dec 2026 11:30:42.774 * Module 'graph' loaded from /var/lib/falkordb/bin/falkordb.so (version 999999)
+1:S 07 Dec 2026 11:30:42.774 * Static Module 'lua' successfully loaded (version 1)
+1:S 07 Dec 2026 11:30:42.775 * Server initialized
+1:S 07 Dec 2026 11:30:42.775 * Ready to accept connections tcp
+1:S 07 Dec 2026 11:30:42.776 * Connecting to PRIMARY falkordb-a2c7e816:6379
+1:S 07 Dec 2026 11:30:42.777 * PRIMARY <-> REPLICA sync started
+1:S 07 Dec 2026 11:30:42.778 * Non blocking connect for SYNC fired the event.
+1:S 07 Dec 2026 11:30:42.778 * Primary replied to PING, replication can continue...
+1:S 07 Dec 2026 11:30:42.778 * Partial resynchronization not possible (no cached primary)
+1:S 07 Dec 2026 11:30:47.551 * Full resync from primary: d21b088f985dce7dd9f72ab8acdc075b8537e0e1:0
+1:S 07 Dec 2026 11:30:47.552 * Replica main thread creating Bio thread to save RDB to disk
+1:S 07 Dec 2026 11:30:47.552 * Replica bio thread: PRIMARY <-> REPLICA sync: receiving streamed RDB from primary with EOF to disk
+1:S 07 Dec 2026 11:30:47.553 * Replica bio thread: Done downloading RDB
+1:S 07 Dec 2026 11:30:47.845 * Replica main thread detected RDB download completion in Bio thread
+1:S 07 Dec 2026 11:30:47.845 * Loading the RDB and finalizing primary-replica sync...
+1:S 07 Dec 2026 11:30:47.848 * PRIMARY <-> REPLICA sync: Loading DB in memory
+1:S 07 Dec 2026 11:30:47.848 * Cleaning slot migration log in anticipation of a load operation.
+1:S 07 Dec 2026 11:30:47.848 * RDB signature and version check passed. Flushing old data
+1:S 07 Dec 2026 11:30:47.849 * Loading RDB produced by Valkey version 9.2.0
+1:S 07 Dec 2026 11:30:47.849 * RDB age 0 seconds
+1:S 07 Dec 2026 11:30:47.849 * RDB memory usage when created 3.19 Mb
+1:S 07 Dec 2026 11:30:47.850 * Done loading RDB, keys loaded: 0, keys expired: 0, all fields expired hashes: 0.
+1:S 07 Dec 2026 11:30:47.850 * PRIMARY <-> REPLICA sync: Finished with success
+1:S 07 Dec 2026 11:32:52.052 * Connection with primary lost.
+1:S 07 Dec 2026 11:32:52.054 * Caching the disconnected primary state.
+1:S 07 Dec 2026 11:32:52.056 * Reconnecting to PRIMARY falkordb-a2c7e816:6379
+1:S 07 Dec 2026 11:32:52.060 * PRIMARY <-> REPLICA sync started
+1:S 07 Dec 2026 11:32:52.060 # Error condition on socket for SYNC: Connection refused
+1:S 07 Dec 2026 11:32:52.118 * Connecting to PRIMARY falkordb-a2c7e816:6379
+1:S 07 Dec 2026 11:32:52.119 * PRIMARY <-> REPLICA sync started
+1:S 07 Dec 2026 11:32:52.120 # Error condition on socket for SYNC: Connection refused
+1:signal-handler (1796643172) Received SIGTERM scheduling shutdown...
+1:S 07 Dec 2026 11:32:52.322 * User requested shutdown...
+1:S 07 Dec 2026 11:32:52.322 * Saving the final RDB snapshot before exiting.
+1:S 07 Dec 2026 11:32:52.338 * DB saved on disk
+1:S 07 Dec 2026 11:32:52.339 * Module lua unloaded
+1:S 07 Dec 2026 11:32:52.339 # Failed to unload module graph: the module exports one or more module-side data types, can't unload
+1:S 07 Dec 2026 11:32:52.340 # Valkey is now ready to exit, bye bye...

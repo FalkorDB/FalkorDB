@@ -1,0 +1,150 @@
+1:M 07 Dec 2026 11:32:11.120 * oO0OoO0OoO0Oo Valkey is starting oO0OoO0OoO0Oo
+1:M 07 Dec 2026 11:32:11.121 * Valkey version=9.2.0, bits=64, commit=d23684e3, modified=1, pid=1, just started
+1:M 07 Dec 2026 11:32:11.121 * Configuration loaded
+1:M 07 Dec 2026 11:32:11.122 * monotonic clock: ARM CNTVCT @ 24 ticks/us
+1:M 07 Dec 2026 11:32:11.123 * Running mode=standalone, port=6379.
+1:M 07 Dec 2026 11:32:11.126 * Legacy Redis Module /var/lib/falkordb/bin/falkordb.so found
+1:M 07 Dec 2026 11:32:11.126 * <graph> Created new data type 'graphdata'
+1:M 07 Dec 2026 11:32:11.126 * <graph> Created new data type 'graphmeta'
+1:M 07 Dec 2026 11:32:11.127 * <graph> Disabled workers threadpool of size 0
+1:M 07 Dec 2026 11:32:11.127 * <graph> Subscribe to config changes
+1:M 07 Dec 2026 11:32:11.127 * <graph> Enabled role change notification
+1:M 07 Dec 2026 11:32:11.128 * <graph> RediSearch initialized successfully.
+1:M 07 Dec 2026 11:32:11.131 * Module 'graph' loaded from /var/lib/falkordb/bin/falkordb.so (version 999999)
+1:M 07 Dec 2026 11:32:11.132 * Static Module 'lua' successfully loaded (version 1)
+1:M 07 Dec 2026 11:32:11.132 * Server initialized
+1:M 07 Dec 2026 11:32:11.133 * Ready to accept connections tcp
+1:M 07 Dec 2026 11:32:11.274 * DB saved on disk
+1:M 07 Dec 2026 11:32:11.274 * Cleaning slot migration log in anticipation of a load operation.
+1:M 07 Dec 2026 11:32:11.274 * RDB signature and version check passed. Flushing old data
+1:M 07 Dec 2026 11:32:11.275 * Loading RDB produced by Valkey version 9.2.0
+1:M 07 Dec 2026 11:32:11.278 * RDB age 0 seconds
+1:M 07 Dec 2026 11:32:11.279 * RDB memory usage when created 3.55 Mb
+1:M 07 Dec 2026 11:32:11.281 * Done loading RDB, keys loaded: 1, keys expired: 0, all fields expired hashes: 0.
+1:M 07 Dec 2026 11:32:11.281 * DB reloaded by DEBUG RELOAD
+1:M 07 Dec 2026 11:32:11.295 * DB saved on disk
+1:M 07 Dec 2026 11:32:11.295 * Cleaning slot migration log in anticipation of a load operation.
+1:M 07 Dec 2026 11:32:11.295 * RDB signature and version check passed. Flushing old data
+1:M 07 Dec 2026 11:32:11.296 * Loading RDB produced by Valkey version 9.2.0
+1:M 07 Dec 2026 11:32:11.296 * RDB age 0 seconds
+1:M 07 Dec 2026 11:32:11.296 * RDB memory usage when created 3.85 Mb
+1:M 07 Dec 2026 11:32:11.298 * Done loading RDB, keys loaded: 2, keys expired: 0, all fields expired hashes: 0.
+1:M 07 Dec 2026 11:32:11.298 * DB reloaded by DEBUG RELOAD
+1:M 07 Dec 2026 11:32:11.302 * DB saved on disk
+1:M 07 Dec 2026 11:32:11.308 * DB saved on disk
+1:M 07 Dec 2026 11:32:11.309 * Cleaning slot migration log in anticipation of a load operation.
+1:M 07 Dec 2026 11:32:11.309 * RDB signature and version check passed. Flushing old data
+1:M 07 Dec 2026 11:32:11.310 * Loading RDB produced by Valkey version 9.2.0
+1:M 07 Dec 2026 11:32:11.310 * RDB age 0 seconds
+1:M 07 Dec 2026 11:32:11.311 * RDB memory usage when created 3.94 Mb
+1:M 07 Dec 2026 11:32:11.311 * Done loading RDB, keys loaded: 1, keys expired: 0, all fields expired hashes: 0.
+1:M 07 Dec 2026 11:32:11.311 * DB reloaded by DEBUG RELOAD
+1:M 07 Dec 2026 11:32:11.320 * DB saved on disk
+1:M 07 Dec 2026 11:32:11.320 * Cleaning slot migration log in anticipation of a load operation.
+1:M 07 Dec 2026 11:32:11.321 * RDB signature and version check passed. Flushing old data
+1:M 07 Dec 2026 11:32:11.322 * Loading RDB produced by Valkey version 9.2.0
+1:M 07 Dec 2026 11:32:11.322 * RDB age 0 seconds
+1:M 07 Dec 2026 11:32:11.322 * RDB memory usage when created 3.98 Mb
+1:M 07 Dec 2026 11:32:11.322 * Done loading RDB, keys loaded: 2, keys expired: 0, all fields expired hashes: 0.
+1:M 07 Dec 2026 11:32:11.322 * DB reloaded by DEBUG RELOAD
+1:M 07 Dec 2026 11:32:11.324 * DB saved on disk
+1:M 07 Dec 2026 11:32:11.327 * DB saved on disk
+1:M 07 Dec 2026 11:32:11.327 * Cleaning slot migration log in anticipation of a load operation.
+1:M 07 Dec 2026 11:32:11.327 * RDB signature and version check passed. Flushing old data
+1:M 07 Dec 2026 11:32:11.328 * Loading RDB produced by Valkey version 9.2.0
+1:M 07 Dec 2026 11:32:11.328 * RDB age 0 seconds
+1:M 07 Dec 2026 11:32:11.328 * RDB memory usage when created 3.95 Mb
+1:M 07 Dec 2026 11:32:11.328 * Done loading RDB, keys loaded: 1, keys expired: 0, all fields expired hashes: 0.
+1:M 07 Dec 2026 11:32:11.328 * DB reloaded by DEBUG RELOAD
+1:M 07 Dec 2026 11:32:11.333 * DB saved on disk
+1:M 07 Dec 2026 11:32:11.333 * Cleaning slot migration log in anticipation of a load operation.
+1:M 07 Dec 2026 11:32:11.333 * RDB signature and version check passed. Flushing old data
+1:M 07 Dec 2026 11:32:11.333 * Loading RDB produced by Valkey version 9.2.0
+1:M 07 Dec 2026 11:32:11.333 * RDB age 0 seconds
+1:M 07 Dec 2026 11:32:11.333 * RDB memory usage when created 3.98 Mb
+1:M 07 Dec 2026 11:32:11.334 * Done loading RDB, keys loaded: 2, keys expired: 0, all fields expired hashes: 0.
+1:M 07 Dec 2026 11:32:11.334 * DB reloaded by DEBUG RELOAD
+1:M 07 Dec 2026 11:32:11.336 * DB saved on disk
+1:M 07 Dec 2026 11:32:11.339 * DB saved on disk
+1:M 07 Dec 2026 11:32:11.339 * Cleaning slot migration log in anticipation of a load operation.
+1:M 07 Dec 2026 11:32:11.339 * RDB signature and version check passed. Flushing old data
+1:M 07 Dec 2026 11:32:11.339 * Loading RDB produced by Valkey version 9.2.0
+1:M 07 Dec 2026 11:32:11.339 * RDB age 0 seconds
+1:M 07 Dec 2026 11:32:11.339 * RDB memory usage when created 4.00 Mb
+1:M 07 Dec 2026 11:32:11.339 * Done loading RDB, keys loaded: 1, keys expired: 0, all fields expired hashes: 0.
+1:M 07 Dec 2026 11:32:11.340 * DB reloaded by DEBUG RELOAD
+1:M 07 Dec 2026 11:32:11.342 * DB saved on disk
+1:M 07 Dec 2026 11:32:11.342 * Cleaning slot migration log in anticipation of a load operation.
+1:M 07 Dec 2026 11:32:11.342 * RDB signature and version check passed. Flushing old data
+1:M 07 Dec 2026 11:32:11.342 * Loading RDB produced by Valkey version 9.2.0
+1:M 07 Dec 2026 11:32:11.343 * RDB age 0 seconds
+1:M 07 Dec 2026 11:32:11.343 * RDB memory usage when created 4.05 Mb
+1:M 07 Dec 2026 11:32:11.343 * Done loading RDB, keys loaded: 2, keys expired: 0, all fields expired hashes: 0.
+1:M 07 Dec 2026 11:32:11.343 * DB reloaded by DEBUG RELOAD
+1:M 07 Dec 2026 11:32:11.345 * DB saved on disk
+1:M 07 Dec 2026 11:32:11.406 * <module> Created 1 virtual keys for graph LARGE_GRAPH
+1:M 07 Dec 2026 11:32:11.416 * DB saved on disk
+1:M 07 Dec 2026 11:32:11.416 * <module> Deleted 1 virtual keys for graph LARGE_GRAPH
+1:M 07 Dec 2026 11:32:11.416 * Cleaning slot migration log in anticipation of a load operation.
+1:M 07 Dec 2026 11:32:11.416 * RDB signature and version check passed. Flushing old data
+1:M 07 Dec 2026 11:32:11.417 * Loading RDB produced by Valkey version 9.2.0
+1:M 07 Dec 2026 11:32:11.417 * RDB age 0 seconds
+1:M 07 Dec 2026 11:32:11.417 * RDB memory usage when created 10.78 Mb
+1:M 07 Dec 2026 11:32:11.434 * Done loading RDB, keys loaded: 2, keys expired: 0, all fields expired hashes: 0.
+1:M 07 Dec 2026 11:32:11.434 * <module> Deleted 1 virtual keys left by the RDB load
+1:M 07 Dec 2026 11:32:11.434 * DB reloaded by DEBUG RELOAD
+1:M 07 Dec 2026 11:32:11.461 * DB saved on disk
+1:M 07 Dec 2026 11:32:11.489 * DB saved on disk
+1:M 07 Dec 2026 11:32:11.489 * Cleaning slot migration log in anticipation of a load operation.
+1:M 07 Dec 2026 11:32:11.490 * RDB signature and version check passed. Flushing old data
+1:M 07 Dec 2026 11:32:11.490 * Loading RDB produced by Valkey version 9.2.0
+1:M 07 Dec 2026 11:32:11.490 * RDB age 0 seconds
+1:M 07 Dec 2026 11:32:11.490 * RDB memory usage when created 4.12 Mb
+1:M 07 Dec 2026 11:32:11.490 * Done loading RDB, keys loaded: 1, keys expired: 0, all fields expired hashes: 0.
+1:M 07 Dec 2026 11:32:11.490 * DB reloaded by DEBUG RELOAD
+1:M 07 Dec 2026 11:32:11.493 * DB saved on disk
+1:M 07 Dec 2026 11:32:11.495 * DB saved on disk
+1:M 07 Dec 2026 11:32:11.496 * Cleaning slot migration log in anticipation of a load operation.
+1:M 07 Dec 2026 11:32:11.496 * RDB signature and version check passed. Flushing old data
+1:M 07 Dec 2026 11:32:11.496 * Loading RDB produced by Valkey version 9.2.0
+1:M 07 Dec 2026 11:32:11.496 * RDB age 0 seconds
+1:M 07 Dec 2026 11:32:11.496 * RDB memory usage when created 4.11 Mb
+1:M 07 Dec 2026 11:32:11.496 * Done loading RDB, keys loaded: 1, keys expired: 0, all fields expired hashes: 0.
+1:M 07 Dec 2026 11:32:11.497 * DB reloaded by DEBUG RELOAD
+1:M 07 Dec 2026 11:32:11.500 * DB saved on disk
+1:M 07 Dec 2026 11:32:11.992 * Background saving started by pid 88
+88:C 07 Dec 2026 11:32:12.110 * DB saved on disk
+88:C 07 Dec 2026 11:32:12.111 * Fork CoW for RDB: current 5 MB, peak 5 MB, average 5 MB
+1:M 07 Dec 2026 11:32:12.142 * Background saving terminated with success
+1:M 07 Dec 2026 11:32:12.311 * DB saved on disk
+1:M 07 Dec 2026 11:32:12.312 * Cleaning slot migration log in anticipation of a load operation.
+1:M 07 Dec 2026 11:32:12.312 * RDB signature and version check passed. Flushing old data
+1:M 07 Dec 2026 11:32:12.313 * Loading RDB produced by Valkey version 9.2.0
+1:M 07 Dec 2026 11:32:12.313 * RDB age 0 seconds
+1:M 07 Dec 2026 11:32:12.313 * RDB memory usage when created 80.96 Mb
+1:M 07 Dec 2026 11:32:12.493 * Done loading RDB, keys loaded: 1000, keys expired: 0, all fields expired hashes: 0.
+1:M 07 Dec 2026 11:32:12.493 * DB reloaded by DEBUG RELOAD
+1:M 07 Dec 2026 11:32:12.908 * DB saved on disk
+1:M 07 Dec 2026 11:32:13.063 * Background saving started by pid 2093
+2093:C 07 Dec 2026 11:32:13.094 * DB saved on disk
+2093:C 07 Dec 2026 11:32:13.096 * Fork CoW for RDB: current 10 MB, peak 10 MB, average 10 MB
+1:M 07 Dec 2026 11:32:13.197 * Background saving terminated with success
+1:M 07 Dec 2026 11:32:13.273 * DB saved on disk
+1:M 07 Dec 2026 11:32:13.275 * DB saved on disk
+1:M 07 Dec 2026 11:32:13.279 * DB saved on disk
+1:M 07 Dec 2026 11:32:13.283 * DB saved on disk
+1:M 07 Dec 2026 11:32:13.284 * Cleaning slot migration log in anticipation of a load operation.
+1:M 07 Dec 2026 11:32:13.285 * RDB signature and version check passed. Flushing old data
+1:M 07 Dec 2026 11:32:13.286 * Loading RDB produced by Valkey version 9.2.0
+1:M 07 Dec 2026 11:32:13.286 * RDB age 0 seconds
+1:M 07 Dec 2026 11:32:13.287 * RDB memory usage when created 22.57 Mb
+1:M 07 Dec 2026 11:32:13.287 * Done loading RDB, keys loaded: 2, keys expired: 0, all fields expired hashes: 0.
+1:M 07 Dec 2026 11:32:13.287 * DB reloaded by DEBUG RELOAD
+1:M 07 Dec 2026 11:32:13.290 * DB saved on disk
+1:signal-handler (1796643188) Received SIGTERM scheduling shutdown...
+1:M 07 Dec 2026 11:33:08.120 * User requested shutdown...
+1:M 07 Dec 2026 11:33:08.120 * Saving the final RDB snapshot before exiting.
+1:M 07 Dec 2026 11:33:08.124 * DB saved on disk
+1:M 07 Dec 2026 11:33:08.126 * Module lua unloaded
+1:M 07 Dec 2026 11:33:08.128 # Failed to unload module graph: the module exports one or more module-side data types, can't unload
+1:M 07 Dec 2026 11:33:08.128 # Valkey is now ready to exit, bye bye...

@@ -1,0 +1,11 @@
+1:M 07 Dec 2026 11:30:38.493 * oO0OoO0OoO0Oo Valkey is starting oO0OoO0OoO0Oo
+1:M 07 Dec 2026 11:30:38.493 * Valkey version=9.2.0, bits=64, commit=d23684e3, modified=1, pid=1, just started
+1:M 07 Dec 2026 11:30:38.494 * Configuration loaded
+1:M 07 Dec 2026 11:30:38.495 * monotonic clock: ARM CNTVCT @ 24 ticks/us
+1:M 07 Dec 2026 11:30:38.495 * Running mode=standalone, port=6379.
+1:M 07 Dec 2026 11:30:38.498 * Legacy Redis Module /var/lib/falkordb/bin/falkordb.so found
+1:M 07 Dec 2026 11:30:38.499 * <graph> Created new data type 'graphdata'
+1:M 07 Dec 2026 11:30:38.500 * <graph> Created new data type 'graphmeta'
+1:M 07 Dec 2026 11:30:38.501 # <graph> Failed setting field 'TEMP_FOLDER' with error: TEMP_FOLDER path does not exist
+1:M 07 Dec 2026 11:30:38.501 # Module /var/lib/falkordb/bin/falkordb.so initialization failed. Module not loaded.
+1:M 07 Dec 2026 11:30:38.502 # Can't load module from /var/lib/falkordb/bin/falkordb.so: module initialization failed. Server aborting.

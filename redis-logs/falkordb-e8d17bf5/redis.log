@@ -1,0 +1,20 @@
+1:M 07 Dec 2026 11:31:17.778 * oO0OoO0OoO0Oo Valkey is starting oO0OoO0OoO0Oo
+1:M 07 Dec 2026 11:31:17.780 * Valkey version=9.2.0, bits=64, commit=d23684e3, modified=1, pid=1, just started
+1:M 07 Dec 2026 11:31:17.782 * Configuration loaded
+1:M 07 Dec 2026 11:31:17.783 * monotonic clock: ARM CNTVCT @ 24 ticks/us
+1:M 07 Dec 2026 11:31:17.783 * Running mode=standalone, port=6379.
+1:M 07 Dec 2026 11:31:17.786 * Legacy Redis Module /var/lib/falkordb/bin/falkordb.so found
+1:M 07 Dec 2026 11:31:17.787 * <graph> Created new data type 'graphdata'
+1:M 07 Dec 2026 11:31:17.787 * <graph> Created new data type 'graphmeta'
+1:M 07 Dec 2026 11:31:17.788 * <graph> Disabled workers threadpool of size 0
+1:M 07 Dec 2026 11:31:17.789 * <graph> Subscribe to config changes
+1:M 07 Dec 2026 11:31:17.789 * <graph> Enabled role change notification
+1:M 07 Dec 2026 11:31:17.790 * <graph> RediSearch initialized successfully.
+1:M 07 Dec 2026 11:31:17.795 * Module 'graph' loaded from /var/lib/falkordb/bin/falkordb.so (version 999999)
+1:M 07 Dec 2026 11:31:17.796 * Static Module 'lua' successfully loaded (version 1)
+1:M 07 Dec 2026 11:31:17.797 * Server initialized
+1:M 07 Dec 2026 11:31:17.797 * Ready to accept connections tcp
+1:M 07 Dec 2026 11:31:18.636 * User requested shutdown... (user request from 'id=8 addr=172.18.0.2:33452 laddr=172.18.0.26:6379 fd=11 name=*redacted* user=*redacted* lib-name=redis-py lib-ver=8.0.1')
+1:M 07 Dec 2026 11:31:18.636 * Module lua unloaded
+1:M 07 Dec 2026 11:31:18.636 # Failed to unload module graph: the module exports one or more module-side data types, can't unload
+1:M 07 Dec 2026 11:31:18.636 # Valkey is now ready to exit, bye bye...

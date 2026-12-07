@@ -65,7 +65,14 @@ class _EnvRunnerShim:
     def masterProcess(self):
         if self._detached:
             return None
-        return self._env.masterProcess
+        # RLTest had a process handle only when it spawned the server itself.
+        # Under FALKORDB_TEST_IMAGE the server is a container this process can
+        # neither signal nor reap, which tests read as `None` and skip on.
+        try:
+            proc = self._env.masterProcess
+        except RuntimeError:
+            return None
+        return proc if hasattr(proc, "poll") else None
 
     @masterProcess.setter
     def masterProcess(self, value):

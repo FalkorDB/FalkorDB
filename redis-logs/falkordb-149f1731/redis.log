@@ -1,0 +1,51 @@
+1:M 07 Dec 2026 11:38:15.895 * oO0OoO0OoO0Oo Valkey is starting oO0OoO0OoO0Oo
+1:M 07 Dec 2026 11:38:15.897 * Valkey version=9.2.0, bits=64, commit=d23684e3, modified=1, pid=1, just started
+1:M 07 Dec 2026 11:38:15.897 * Configuration loaded
+1:M 07 Dec 2026 11:38:15.898 * monotonic clock: ARM CNTVCT @ 24 ticks/us
+1:M 07 Dec 2026 11:38:15.899 * Running mode=standalone, port=6379.
+1:M 07 Dec 2026 11:38:15.901 * Legacy Redis Module /var/lib/falkordb/bin/falkordb.so found
+1:M 07 Dec 2026 11:38:15.901 * <graph> Created new data type 'graphdata'
+1:M 07 Dec 2026 11:38:15.902 * <graph> Created new data type 'graphmeta'
+1:M 07 Dec 2026 11:38:15.902 * <graph> Disabled workers threadpool of size 0
+1:M 07 Dec 2026 11:38:15.902 * <graph> Subscribe to config changes
+1:M 07 Dec 2026 11:38:15.903 * <graph> Enabled role change notification
+1:M 07 Dec 2026 11:38:15.903 * <graph> RediSearch initialized successfully.
+1:M 07 Dec 2026 11:38:15.907 * Module 'graph' loaded from /var/lib/falkordb/bin/falkordb.so (version 999999)
+1:M 07 Dec 2026 11:38:15.908 * Static Module 'lua' successfully loaded (version 1)
+1:M 07 Dec 2026 11:38:15.909 * Server initialized
+1:M 07 Dec 2026 11:38:15.909 * Ready to accept connections tcp
+1:M 07 Dec 2026 11:38:16.028 * DB saved on disk
+1:M 07 Dec 2026 11:38:16.033 * DB saved on disk
+1:M 07 Dec 2026 11:38:16.037 * DB saved on disk
+1:M 07 Dec 2026 11:38:16.040 * DB saved on disk
+1:M 07 Dec 2026 11:38:16.042 * DB saved on disk
+1:M 07 Dec 2026 11:38:16.044 * DB saved on disk
+1:M 07 Dec 2026 11:38:16.046 * DB saved on disk
+1:M 07 Dec 2026 11:38:16.050 * DB saved on disk
+1:M 07 Dec 2026 11:38:16.055 * DB saved on disk
+1:M 07 Dec 2026 11:38:16.061 * DB saved on disk
+1:M 07 Dec 2026 11:38:16.069 * DB saved on disk
+1:M 07 Dec 2026 11:38:16.078 * DB saved on disk
+1:M 07 Dec 2026 11:38:16.085 * DB saved on disk
+1:M 07 Dec 2026 11:38:16.143 * DB saved on disk
+1:M 07 Dec 2026 11:38:16.145 * DB saved on disk
+1:M 07 Dec 2026 11:38:16.164 * DB saved on disk
+1:M 07 Dec 2026 11:38:16.175 # <module> FalkorDB panic: panicked at graph/src/graph/graph.rs:3481:9:
+relationship 0 not found
+Backtrace:
+   0: <std::backtrace::Backtrace>::create
+   1: falkordb::module_init::graph_init::{closure#0}
+   2: std::panicking::panic_with_hook
+   3: std::panicking::panic_handler::{closure#0}
+   4: std::sys::backtrace::__rust_end_short_backtrace::<std::panicking::panic_handler::{closure#0}, !>
+   5: __rustc::rust_begin_unwind
+   6: core::panicking::panic_fmt
+   7: <graph::runtime::runtime::Runtime>::get_relationship_endpoints
+   8: graph::runtime::functions::entity::register::start_node
+   9: <graph::runtime::vector_expr::VectorEval>::eval_function
+  10: <graph::runtime::vector_expr::VectorEval>::eval_values
+  11: <graph::runtime::ops::project::ProjectOp as core::iter::traits::iterator::Iterator>::next
+  12: <graph::runtime::batch::BatchOp as core::iter::traits::iterator::Iterator>::next
+  13: <graph::runtime::runtime::Runtime>::query
+  14: falkordb::graph_core::execute_query
+  15: <falkordb::graph_core::query_mut

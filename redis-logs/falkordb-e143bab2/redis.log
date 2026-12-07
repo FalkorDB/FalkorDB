@@ -1,0 +1,73 @@
+1:M 07 Dec 2026 11:37:55.526 * oO0OoO0OoO0Oo Valkey is starting oO0OoO0OoO0Oo
+1:M 07 Dec 2026 11:37:55.527 * Valkey version=9.2.0, bits=64, commit=d23684e3, modified=1, pid=1, just started
+1:M 07 Dec 2026 11:37:55.528 * Configuration loaded
+1:M 07 Dec 2026 11:37:55.529 * monotonic clock: ARM CNTVCT @ 24 ticks/us
+1:M 07 Dec 2026 11:37:55.530 * Running mode=standalone, port=6379.
+1:M 07 Dec 2026 11:37:55.531 * Legacy Redis Module /var/lib/falkordb/bin/falkordb.so found
+1:M 07 Dec 2026 11:37:55.532 * <graph> Created new data type 'graphdata'
+1:M 07 Dec 2026 11:37:55.532 * <graph> Created new data type 'graphmeta'
+1:M 07 Dec 2026 11:37:55.532 * <graph> Disabled workers threadpool of size 0
+1:M 07 Dec 2026 11:37:55.533 * <graph> Subscribe to config changes
+1:M 07 Dec 2026 11:37:55.533 * <graph> Enabled role change notification
+1:M 07 Dec 2026 11:37:55.534 * <graph> RediSearch initialized successfully.
+1:M 07 Dec 2026 11:37:55.537 * Module 'graph' loaded from /var/lib/falkordb/bin/falkordb.so (version 999999)
+1:M 07 Dec 2026 11:37:55.537 * Static Module 'lua' successfully loaded (version 1)
+1:M 07 Dec 2026 11:37:55.538 * Server initialized
+1:M 07 Dec 2026 11:37:55.539 * Ready to accept connections tcp
+1:M 07 Dec 2026 11:37:55.547 * DB saved on disk
+1:M 07 Dec 2026 11:37:55.548 * Creating AOF incr file temp-appendonly.aof.incr on background rewrite
+1:M 07 Dec 2026 11:37:55.550 * Background append only file rewriting started by pid 41
+41:C 07 Dec 2026 11:37:55.551 * Successfully created the temporary AOF base file temp-rewriteaof-bg-41.aof
+41:C 07 Dec 2026 11:37:55.552 * Fork CoW for AOF rewrite: current 0 MB, peak 0 MB, average 0 MB
+1:M 07 Dec 2026 11:37:55.642 * Background AOF rewrite terminated with success
+1:M 07 Dec 2026 11:37:55.642 * Successfully renamed the temporary AOF base file temp-rewriteaof-bg-41.aof into appendonly.aof.1.base.rdb
+1:M 07 Dec 2026 11:37:55.643 * Successfully renamed the temporary AOF incr file temp-appendonly.aof.incr into appendonly.aof.1.incr.aof
+1:M 07 Dec 2026 11:37:55.645 * Background AOF rewrite finished successfully
+1:M 07 Dec 2026 11:37:55.755 * Cleaning slot migration log in anticipation of a load operation.
+1:M 07 Dec 2026 11:37:55.755 * Reading RDB base file on AOF loading...
+1:M 07 Dec 2026 11:37:55.756 * Loading RDB produced by Valkey version 9.2.0
+1:M 07 Dec 2026 11:37:55.756 * RDB age 0 seconds
+1:M 07 Dec 2026 11:37:55.756 * RDB memory usage when created 3.27 Mb
+1:M 07 Dec 2026 11:37:55.756 * RDB is base AOF
+1:M 07 Dec 2026 11:37:55.756 * Done loading RDB, keys loaded: 0, keys expired: 0, all fields expired hashes: 0.
+1:M 07 Dec 2026 11:37:55.756 * DB loaded from base file appendonly.aof.1.base.rdb: 0.001 seconds
+1:M 07 Dec 2026 11:37:55.756 * DB loaded from incr file appendonly.aof.1.incr.aof: 0.000 seconds
+1:M 07 Dec 2026 11:37:55.757 * Append Only File loaded by DEBUG LOADAOF
+1:M 07 Dec 2026 11:37:56.771 * DB saved on disk
+1:M 07 Dec 2026 11:37:56.775 * DB saved on disk
+1:M 07 Dec 2026 11:37:56.777 * Creating AOF incr file temp-appendonly.aof.incr on background rewrite
+1:M 07 Dec 2026 11:37:56.778 * Background append only file rewriting started by pid 44
+44:C 07 Dec 2026 11:37:56.780 * Successfully created the temporary AOF base file temp-rewriteaof-bg-44.aof
+44:C 07 Dec 2026 11:37:56.782 * Fork CoW for AOF rewrite: current 1 MB, peak 1 MB, average 1 MB
+1:M 07 Dec 2026 11:37:56.887 * Background AOF rewrite terminated with success
+1:M 07 Dec 2026 11:37:56.888 * Successfully renamed the temporary AOF base file temp-rewriteaof-bg-44.aof into appendonly.aof.2.base.rdb
+1:M 07 Dec 2026 11:37:56.888 * Successfully renamed the temporary AOF incr file temp-appendonly.aof.incr into appendonly.aof.2.incr.aof
+1:M 07 Dec 2026 11:37:56.891 * Removing the history file appendonly.aof.1.incr.aof in the background
+1:M 07 Dec 2026 11:37:56.891 * Removing the history file appendonly.aof.1.base.rdb in the background
+1:M 07 Dec 2026 11:37:56.892 * Background AOF rewrite finished successfully
+1:M 07 Dec 2026 11:37:57.102 * Creating AOF incr file appendonly.aof.3.incr.aof on background rewrite
+1:M 07 Dec 2026 11:37:57.104 * Background append only file rewriting started by pid 45
+45:C 07 Dec 2026 11:37:57.106 * Successfully created the temporary AOF base file temp-rewriteaof-bg-45.aof
+45:C 07 Dec 2026 11:37:57.106 * Fork CoW for AOF rewrite: current 1 MB, peak 1 MB, average 1 MB
+1:M 07 Dec 2026 11:37:57.198 * Background AOF rewrite terminated with success
+1:M 07 Dec 2026 11:37:57.198 * Successfully renamed the temporary AOF base file temp-rewriteaof-bg-45.aof into appendonly.aof.3.base.rdb
+1:M 07 Dec 2026 11:37:57.201 * Removing the history file appendonly.aof.2.incr.aof in the background
+1:M 07 Dec 2026 11:37:57.202 * Removing the history file appendonly.aof.2.base.rdb in the background
+1:M 07 Dec 2026 11:37:57.204 * Background AOF rewrite finished successfully
+1:M 07 Dec 2026 11:37:57.208 * Cleaning slot migration log in anticipation of a load operation.
+1:M 07 Dec 2026 11:37:57.209 * Reading RDB base file on AOF loading...
+1:M 07 Dec 2026 11:37:57.209 * Loading RDB produced by Valkey version 9.2.0
+1:M 07 Dec 2026 11:37:57.209 * RDB age 0 seconds
+1:M 07 Dec 2026 11:37:57.210 * RDB memory usage when created 3.36 Mb
+1:M 07 Dec 2026 11:37:57.210 * RDB is base AOF
+1:M 07 Dec 2026 11:37:57.210 * Done loading RDB, keys loaded: 1, keys expired: 0, all fields expired hashes: 0.
+1:M 07 Dec 2026 11:37:57.211 * DB loaded from base file appendonly.aof.3.base.rdb: 0.003 seconds
+1:M 07 Dec 2026 11:37:57.212 * Append Only File loaded by DEBUG LOADAOF
+1:M 07 Dec 2026 11:37:57.215 * DB saved on disk
+1:signal-handler (1796643491) Received SIGTERM scheduling shutdown...
+1:M 07 Dec 2026 11:38:11.110 * User requested shutdown...
+1:M 07 Dec 2026 11:38:11.118 * Saving the final RDB snapshot before exiting.
+1:M 07 Dec 2026 11:38:11.122 * DB saved on disk
+1:M 07 Dec 2026 11:38:11.122 * Module lua unloaded
+1:M 07 Dec 2026 11:38:11.123 # Failed to unload module graph: the module exports one or more module-side data types, can't unload
+1:M 07 Dec 2026 11:38:11.123 # Valkey is now ready to exit, bye bye...

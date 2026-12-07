@@ -1,0 +1,23 @@
+1:M 07 Dec 2026 11:31:38.346 * oO0OoO0OoO0Oo Valkey is starting oO0OoO0OoO0Oo
+1:M 07 Dec 2026 11:31:38.348 * Valkey version=9.2.0, bits=64, commit=d23684e3, modified=1, pid=1, just started
+1:M 07 Dec 2026 11:31:38.349 * Configuration loaded
+1:M 07 Dec 2026 11:31:38.350 * monotonic clock: ARM CNTVCT @ 24 ticks/us
+1:M 07 Dec 2026 11:31:38.352 * Running mode=standalone, port=6379.
+1:M 07 Dec 2026 11:31:38.356 * Legacy Redis Module /var/lib/falkordb/bin/falkordb.so found
+1:M 07 Dec 2026 11:31:38.358 * <graph> Created new data type 'graphdata'
+1:M 07 Dec 2026 11:31:38.358 * <graph> Created new data type 'graphmeta'
+1:M 07 Dec 2026 11:31:38.359 * <graph> Disabled workers threadpool of size 0
+1:M 07 Dec 2026 11:31:38.360 * <graph> Subscribe to config changes
+1:M 07 Dec 2026 11:31:38.361 * <graph> Enabled role change notification
+1:M 07 Dec 2026 11:31:38.361 * <graph> RediSearch initialized successfully.
+1:M 07 Dec 2026 11:31:38.365 * Module 'graph' loaded from /var/lib/falkordb/bin/falkordb.so (version 999999)
+1:M 07 Dec 2026 11:31:38.368 * Static Module 'lua' successfully loaded (version 1)
+1:M 07 Dec 2026 11:31:38.369 * Server initialized
+1:M 07 Dec 2026 11:31:38.369 * Ready to accept connections tcp
+1:signal-handler (1796643183) Received SIGTERM scheduling shutdown...
+1:M 07 Dec 2026 11:33:03.113 * User requested shutdown...
+1:M 07 Dec 2026 11:33:03.114 * Saving the final RDB snapshot before exiting.
+1:M 07 Dec 2026 11:33:03.131 * DB saved on disk
+1:M 07 Dec 2026 11:33:03.132 * Module lua unloaded
+1:M 07 Dec 2026 11:33:03.133 # Failed to unload module graph: the module exports one or more module-side data types, can't unload
+1:M 07 Dec 2026 11:33:03.133 # Valkey is now ready to exit, bye bye...

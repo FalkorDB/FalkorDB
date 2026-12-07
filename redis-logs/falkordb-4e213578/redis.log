@@ -1,0 +1,80 @@
+1:M 07 Dec 2026 11:31:20.631 * oO0OoO0OoO0Oo Valkey is starting oO0OoO0OoO0Oo
+1:M 07 Dec 2026 11:31:20.632 * Valkey version=9.2.0, bits=64, commit=d23684e3, modified=1, pid=1, just started
+1:M 07 Dec 2026 11:31:20.632 * Configuration loaded
+1:M 07 Dec 2026 11:31:20.633 * monotonic clock: ARM CNTVCT @ 24 ticks/us
+1:M 07 Dec 2026 11:31:20.633 * Running mode=standalone, port=6379.
+1:M 07 Dec 2026 11:31:20.635 * Legacy Redis Module /var/lib/falkordb/bin/falkordb.so found
+1:M 07 Dec 2026 11:31:20.636 * <graph> Created new data type 'graphdata'
+1:M 07 Dec 2026 11:31:20.636 * <graph> Created new data type 'graphmeta'
+1:M 07 Dec 2026 11:31:20.637 * <graph> Disabled workers threadpool of size 0
+1:M 07 Dec 2026 11:31:20.637 * <graph> Subscribe to config changes
+1:M 07 Dec 2026 11:31:20.637 * <graph> Enabled role change notification
+1:M 07 Dec 2026 11:31:20.638 * <graph> RediSearch initialized successfully.
+1:M 07 Dec 2026 11:31:20.643 * Module 'graph' loaded from /var/lib/falkordb/bin/falkordb.so (version 999999)
+1:M 07 Dec 2026 11:31:20.644 * Static Module 'lua' successfully loaded (version 1)
+1:M 07 Dec 2026 11:31:20.644 * Server initialized
+1:M 07 Dec 2026 11:31:20.644 * Ready to accept connections tcp
+1:M 07 Dec 2026 11:31:20.923 * Replica 172.18.0.28:6379 asks for synchronization
+1:M 07 Dec 2026 11:31:20.923 * Full resync requested by replica 172.18.0.28:6379
+1:M 07 Dec 2026 11:31:20.923 * Replication backlog created, my new replication IDs are '720a294e60c5af3ab82102ff010b37c03caf9cba' and '0000000000000000000000000000000000000000'
+1:M 07 Dec 2026 11:31:20.924 * Delay next BGSAVE for diskless SYNC
+1:M 07 Dec 2026 11:31:25.692 * Starting BGSAVE for SYNC with target: replicas sockets using: normal sync, compression: none, method: fork
+1:M 07 Dec 2026 11:31:25.694 * Background RDB transfer started by pid 40 to pipe through parent process
+40:C 07 Dec 2026 11:31:25.695 * Fork CoW for RDB: current 0 MB, peak 0 MB, average 0 MB
+1:M 07 Dec 2026 11:31:25.696 * Diskless rdb transfer, done reading from pipe, 1 replicas still up.
+1:M 07 Dec 2026 11:31:25.795 * Background RDB transfer terminated with success
+1:M 07 Dec 2026 11:31:25.796 * Streamed RDB transfer with replica 172.18.0.28:6379 succeeded (socket). Waiting for REPLCONF ACK from replica to enable streaming
+1:M 07 Dec 2026 11:31:25.796 * Synchronization with replica 172.18.0.28:6379 succeeded
+1:M 07 Dec 2026 11:31:26.822 * Connection with replica 172.18.0.28:6379 lost.
+1:S 07 Dec 2026 11:31:26.824 * Before turning into a replica, using my own primary parameters to synthesize a cached primary: I may be able to synchronize with the new primary with just a partial transfer.
+1:S 07 Dec 2026 11:31:26.824 * Connecting to PRIMARY falkordb-e1679bcf:6379
+1:S 07 Dec 2026 11:31:26.826 * PRIMARY <-> REPLICA sync started
+1:S 07 Dec 2026 11:31:26.826 * REPLICAOF falkordb-e1679bcf:6379 enabled (user request from 'id=9 addr=172.18.0.2:55654 laddr=172.18.0.27:6379 fd=14 name=*redacted* user=*redacted* lib-name=redis-py lib-ver=8.0.1')
+1:S 07 Dec 2026 11:31:26.826 * Non blocking connect for SYNC fired the event.
+1:S 07 Dec 2026 11:31:26.827 * Primary replied to PING, replication can continue...
+1:S 07 Dec 2026 11:31:26.827 * Trying a partial resynchronization (request 720a294e60c5af3ab82102ff010b37c03caf9cba:1256).
+1:S 07 Dec 2026 11:31:26.828 * Successful partial resynchronization with primary.
+1:S 07 Dec 2026 11:31:26.828 * Primary replication ID changed to 28833b8d7278a4ce65f279425a3c238ee7a85066
+1:S 07 Dec 2026 11:31:26.828 * PRIMARY <-> REPLICA sync: Primary accepted a Partial Resynchronization.
+1:M 07 Dec 2026 11:31:27.038 * Connection with primary lost.
+1:M 07 Dec 2026 11:31:27.038 * Caching the disconnected primary state.
+1:M 07 Dec 2026 11:31:27.039 * Discarding previously cached primary state.
+1:M 07 Dec 2026 11:31:27.039 * Setting secondary replication ID to 28833b8d7278a4ce65f279425a3c238ee7a85066, valid up to offset: 1844. New replication ID is c69a2f5cf5ca961141c05b2267c68677e692aaa3
+1:M 07 Dec 2026 11:31:27.040 * PRIMARY MODE enabled (user request from 'id=9 addr=172.18.0.2:55654 laddr=172.18.0.27:6379 fd=14 name=*redacted* user=*redacted* lib-name=redis-py lib-ver=8.0.1')
+1:S 07 Dec 2026 11:31:27.041 * Before turning into a replica, using my own primary parameters to synthesize a cached primary: I may be able to synchronize with the new primary with just a partial transfer.
+1:S 07 Dec 2026 11:31:27.041 * Connecting to PRIMARY falkordb-e1679bcf:6379
+1:S 07 Dec 2026 11:31:27.042 * PRIMARY <-> REPLICA sync started
+1:S 07 Dec 2026 11:31:27.042 * REPLICAOF falkordb-e1679bcf:6379 enabled (user request from 'id=9 addr=172.18.0.2:55654 laddr=172.18.0.27:6379 fd=14 name=*redacted* user=*redacted* lib-name=redis-py lib-ver=8.0.1')
+1:S 07 Dec 2026 11:31:27.042 * Non blocking connect for SYNC fired the event.
+1:S 07 Dec 2026 11:31:27.043 * Primary replied to PING, replication can continue...
+1:S 07 Dec 2026 11:31:27.043 * Trying a partial resynchronization (request c69a2f5cf5ca961141c05b2267c68677e692aaa3:1844).
+1:S 07 Dec 2026 11:31:32.073 * Full resync from primary: 28833b8d7278a4ce65f279425a3c238ee7a85066:1857
+1:S 07 Dec 2026 11:31:32.079 * Replica main thread creating Bio thread to save RDB to disk
+1:S 07 Dec 2026 11:31:32.080 * Replica bio thread: PRIMARY <-> REPLICA sync: receiving streamed RDB from primary with EOF to disk
+1:S 07 Dec 2026 11:31:32.080 * Replica bio thread: Done downloading RDB
+1:S 07 Dec 2026 11:31:32.797 * Replica main thread detected RDB download completion in Bio thread
+1:S 07 Dec 2026 11:31:32.797 * Loading the RDB and finalizing primary-replica sync...
+1:S 07 Dec 2026 11:31:32.800 * Discarding previously cached primary state.
+1:S 07 Dec 2026 11:31:32.800 * PRIMARY <-> REPLICA sync: Loading DB in memory
+1:S 07 Dec 2026 11:31:32.801 * Cleaning slot migration log in anticipation of a load operation.
+1:S 07 Dec 2026 11:31:32.801 * RDB signature and version check passed. Flushing old data
+1:S 07 Dec 2026 11:31:32.802 * Loading RDB produced by Valkey version 9.2.0
+1:S 07 Dec 2026 11:31:32.802 * RDB age 0 seconds
+1:S 07 Dec 2026 11:31:32.803 * RDB memory usage when created 3.69 Mb
+1:S 07 Dec 2026 11:31:32.804 * Done loading RDB, keys loaded: 2, keys expired: 0, all fields expired hashes: 0.
+1:S 07 Dec 2026 11:31:32.804 * PRIMARY <-> REPLICA sync: Finished with success
+1:M 07 Dec 2026 11:31:32.847 * Connection with primary lost.
+1:M 07 Dec 2026 11:31:32.847 * Caching the disconnected primary state.
+1:M 07 Dec 2026 11:31:32.848 * Discarding previously cached primary state.
+1:M 07 Dec 2026 11:31:32.848 * Setting secondary replication ID to 28833b8d7278a4ce65f279425a3c238ee7a85066, valid up to offset: 1858. New replication ID is 41885e32e419e9a7beae247d247c5dc720157277
+1:M 07 Dec 2026 11:31:32.849 * PRIMARY MODE enabled (user request from 'id=9 addr=172.18.0.2:55654 laddr=172.18.0.27:6379 fd=14 name=*redacted* user=*redacted* lib-name=redis-py lib-ver=8.0.1')
+1:M 07 Dec 2026 11:31:32.855 * Replica 172.18.0.28:6379 asks for synchronization
+1:M 07 Dec 2026 11:31:32.855 * Partial resynchronization request from 172.18.0.28:6379 accepted. Sending 0 bytes of backlog starting from offset 1858.
+1:signal-handler (1796643177) Received SIGTERM scheduling shutdown...
+1:M 07 Dec 2026 11:32:57.132 * User requested shutdown...
+1:M 07 Dec 2026 11:32:57.134 * 1 of 1 replicas are in sync when shutting down.
+1:M 07 Dec 2026 11:32:57.134 * Saving the final RDB snapshot before exiting.
+1:M 07 Dec 2026 11:32:57.139 * DB saved on disk
+1:M 07 Dec 2026 11:32:57.139 * Module lua unloaded
+1:M 07 Dec 2026 11:32:57.140 # Failed to unload module graph: the module exports one or more module-side data types, can't unload
+1:M 07 Dec 2026 11:32:57.141 # Valkey is now ready to exit, bye bye...
