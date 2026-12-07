@@ -54,8 +54,8 @@ class testEffects_01_NonDeterministic(_EffectsBase):
 
         self.env.flush()        # clean slate
 
-        self.master_graph  = Graph(self.master, self.GRAPH_ID)
-        self.replica_graph = Graph(self.replica, self.GRAPH_ID)
+        type(self).master_graph  = Graph(self.master, self.GRAPH_ID)
+        type(self).replica_graph = Graph(self.replica, self.GRAPH_ID)
 
         # each of the following queries contains a non deterministic element
         queries = [
@@ -125,8 +125,8 @@ class testEffects_02_SchemaRollback(_EffectsBase):
 
         # replicate via effects
 
-        self.master_graph  = Graph(self.master, self.GRAPH_ID)
-        self.replica_graph = Graph(self.replica, self.GRAPH_ID)
+        type(self).master_graph  = Graph(self.master, self.GRAPH_ID)
+        type(self).replica_graph = Graph(self.replica, self.GRAPH_ID)
 
         # create a new node schame 'A' mapped to schema id 0
         q = "CREATE (a:A) RETURN a / 0"

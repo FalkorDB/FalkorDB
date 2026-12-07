@@ -1,6 +1,6 @@
 import time
 import threading
-from common import Env, Environment, FlowTestsBase, ResponseError, SANITIZER
+from common import Env, FlowTestsBase, ResponseError, SANITIZER, pytest
 
 GRAPH_ID = "role_change_race"
 
@@ -80,7 +80,7 @@ class testRoleChangeRace(FlowTestsBase):
     def setup_class(cls):
         # replication timing doesn't play well with sanitizers
         if SANITIZER:
-            Environment.skip(None)
+            pytest.skip("replication timing is unreliable under sanitizers")
 
         # useSlaves so the master has a replica attached: propagation is only
         # attempted at all when there is somewhere to propagate to

@@ -549,8 +549,8 @@ class testReplication(FlowTestsBase):
 
         slow = "UNWIND range(1, 20000000) AS x WITH count(x) AS c CREATE (:Slow {c: c})"
         reply = self._while_queued(("GRAPH.QUERY", key, slow),
-                                   lambda: env.assertTrue(source_con.move(key, 1)))
-        env.assertIsInstance(reply, ResponseError)
+                                   lambda: source_con.move(key, 1) or pytest.fail("expected an error reply"))
+        assert isinstance(reply, ResponseError)
         assert "deleted or replaced" in str(reply)
         self._wait_replica_caught_up(source_con, replica_con)
 
@@ -614,11 +614,11 @@ class testReplication(FlowTestsBase):
             reply = self._while_queued(
                 ("GRAPH.BULK", old, "BEGIN", declared, 0, 1, 0,
                  bulk_nodes("N", count, bad_last)),
-                lambda: env.assertTrue(source_con.rename(old, new)))
+                lambda: source_con.rename(old, new) or pytest.fail("expected an error reply"))
             self._wait_replica_caught_up(source_con, replica_con)
 
             if bad_last:
-                env.assertIsInstance(reply, ResponseError)
+                assert isinstance(reply, ResponseError)
                 assert "bulk insert failed" in str(reply)
             else:
                 assert f"{count} nodes created" in reply
@@ -648,8 +648,8 @@ class testReplication(FlowTestsBase):
 
         reply = self._while_queued(
             ("GRAPH.BULK", key, count, 0, 1, 0, bulk_nodes("N", count)),
-            lambda: env.assertTrue(source_con.move(key, 1)))
-        env.assertIsInstance(reply, ResponseError)
+            lambda: source_con.move(key, 1) or pytest.fail("expected an error reply"))
+        assert isinstance(reply, ResponseError)
         assert "deleted or replaced" in str(reply)
         self._wait_replica_caught_up(source_con, replica_con)
 

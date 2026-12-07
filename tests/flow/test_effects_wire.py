@@ -391,8 +391,8 @@ class testEffects_02_Compression(_EffectsBase):
 
     def _run_workload(self, key, compression):
         self.set_effects_config(compression)
-        self.master_graph  = Graph(self.master,  key)
-        self.replica_graph = Graph(self.replica, key)
+        type(self).master_graph  = Graph(self.master,  key)
+        type(self).replica_graph = Graph(self.replica, key)
         self.monitor_mark()
         for q in self.WORKLOAD:
             self.query_and_sync(q)
@@ -430,8 +430,8 @@ class testEffects_02_Compression(_EffectsBase):
         # graph_eq over the compressed run, including its indexes and
         # constraints, rather than only the aggregate probes above.
         self.set_effects_config(1024)
-        self.master_graph  = Graph(self.master,  "effects_comp_on")
-        self.replica_graph = Graph(self.replica, "effects_comp_on")
+        type(self).master_graph  = Graph(self.master,  "effects_comp_on")
+        type(self).replica_graph = Graph(self.replica, "effects_comp_on")
         create_node_range_index(self.master_graph, 'C', 'v', sync=True)
         create_unique_node_constraint(self.master_graph, 'C', 'v')
         self.wait_for_constraint_settled(self.master_graph, 'C')
@@ -459,8 +459,8 @@ class testEffects_02_Compression(_EffectsBase):
         asserting nothing, whichever way the code went.
         """
         key = "effects_comp_constraint"
-        self.master_graph  = Graph(self.master,  key)
-        self.replica_graph = Graph(self.replica, key)
+        type(self).master_graph  = Graph(self.master,  key)
+        type(self).replica_graph = Graph(self.replica, key)
         self.set_effects_config(64)
 
         props = [f"property_with_a_deliberately_long_name_{i:02d}" for i in range(12)]

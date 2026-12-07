@@ -460,7 +460,7 @@ class testRdbLoadRefusesCch():
     @classmethod
     def setup_class(cls):
         if os.getenv("FALKORDB_TEST_IMAGE"):
-            Environment.skip(None)
+            pytest.skip("reads files from the local filesystem, which a container does not share")
         cls.env, cls.db = Env()
         cls.conn = cls.env.getConnection()
 

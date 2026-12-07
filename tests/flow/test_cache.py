@@ -19,6 +19,9 @@ class testCache():
         cls.conn = cls.env.getConnection()
 
     def setup_method(self):
+        # test_14 and test_15 replace the class's server, so the connection
+        # taken in setup_class can point at one that was stopped.
+        self.conn = self.env.getConnection()
         self.conn.delete(*GRAPH_IDS)
 
     def compare_uncached_to_cached_query_plans(self, query, params=None):

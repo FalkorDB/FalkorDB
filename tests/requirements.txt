@@ -17,3 +17,5 @@ pytest
 textual
 textual-dev
 pytest-xdist
+# used by test_persistency; RLTest used to pull it in
+psutil

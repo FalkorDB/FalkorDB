@@ -1,6 +1,6 @@
 import time
 import threading
-from common import Env, Environment, FlowTestsBase, Graph, ResponseError, SANITIZER
+from common import Env, FlowTestsBase, Graph, ResponseError, SANITIZER, pytest
 
 GRAPH_ID = "pause_replication_race"
 
@@ -95,7 +95,7 @@ class testPauseReplicationRace(FlowTestsBase):
     def setup_class(cls):
         # replication timing doesn't play well with sanitizers
         if SANITIZER:
-            Environment.skip(None)
+            pytest.skip("replication timing is unreliable under sanitizers")
 
         cls.env, cls.db = Env(env='oss', useSlaves=True)
 
@@ -154,7 +154,6 @@ class testPauseReplicationRace(FlowTestsBase):
         master_graph = Graph(env.getConnection(), GRAPH_ID)
         actual_count = master_graph.ro_query(
             "MATCH (n:P) RETURN count(n)").result_set[0][0]
-        env.assertEquals(actual_count, expected_count,
-            message="node count diverged from the number of writes "
+        assert actual_count == expected_count, ("node count diverged from the number of writes "
                     "reported successful - possible duplication or loss "
                     "under pause/race stress")

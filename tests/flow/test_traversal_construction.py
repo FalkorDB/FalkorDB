@@ -257,7 +257,7 @@ class testTraversalConstruction():
             expected = g.query(q.replace("{id: $id}", "").replace(
                 "WHERE", "WHERE s.id = $id AND"), {'id': 3}).result_set
             actual = g.query(q, {'id': 3}).result_set
-            self.env.assertEquals(actual, expected)
+            assert actual == expected
             assert len(actual) > 0
 
         g.delete()

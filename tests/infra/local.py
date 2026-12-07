@@ -277,6 +277,10 @@ class RedisProcess:
             return self.proc.wait(timeout=timeout)
         return None
 
+    def poll(self):
+        """The exit code, or None while the process is still running."""
+        return self.proc.poll() if self.proc is not None else None
+
 
 class LocalBackend:
     """Spawns redis-server processes on the host for a single Env()."""
