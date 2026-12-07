@@ -1,0 +1,9 @@
+VS1 store 200000 0.3s
+VBUILD 52096 5.8s (batched, 4 threads)
+VBUILD 104096 15.1s (batched, 4 threads)
+VBUILD 156096 25.9s (batched, 4 threads)
+VBUILD walk unmarked=0 room=0 evict=0 failed=0
+VBUILD done 200000 35.8s (batched, 4 threads)
+VS1 main 200000 built 35.8s
+G2 CONTROL: flat copy built, 200000 of 200000 ids present, d 128
+VS1 PROTOTYPE: store built, 200000 of 200000 ids present, d 128, 8 per page

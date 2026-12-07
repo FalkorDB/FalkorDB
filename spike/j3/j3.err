@@ -1,0 +1,12 @@
+J2 store 1000000 0.2s
+VBUILD 52096 1.9s (batched, 4 threads)
+VBUILD 104096 4.8s (batched, 4 threads)
+VBUILD 156096 8.3s (batched, 4 threads)
+VBUILD walk unmarked=0 room=0 evict=0 failed=0
+VBUILD done 200000 11.4s (batched, 4 threads)
+J2 main 200000 built 11.4s
+J2 64000 into W 2.2s: frozen 16
+J2 192000 into W 6.6s: frozen 48
+J2 topics 8 x 24125 assigned 0.3s; centres [419151, 720325, 781961, 405393, 321786, 926290, 943054, 509888]; max rank used [31684, 34867, 30006, 24304, 35856, 32040, 29202, 24308]
+J2 64000 into W 2.6s: frozen 16
+J2 192000 into W 7.5s: frozen 48
