@@ -657,6 +657,232 @@ pub mod g2 {
     }
 }
 
+/// SPIKE VS1 (#4030): a PROTOTYPE of a vector store separate from the attribute store (decision
+/// 20's idea), to measure its reads and writes against the attribute store's (changes 1 and 2)
+/// and the flat copy. Never ours as is.
+///
+/// Vectors of one attribute by entity id, in pages of `per` consecutive ids holding 4 KB of data
+/// (`per` = 4096 / the vector's padded bytes, at least 1). Each vector is padded to whole 64-byte
+/// lines and a page's data is 64-byte aligned, so a d128 vector is 8 lines, as with change 1. A
+/// page is one std `Arc<[Line]>`: a lifetime per page, no count per vector. A directory holds
+/// `DIR` page pointers and their presence bits; the root is an `Arc<Vec<..>>` of directories. A
+/// snapshot is a clone (one `Arc` bump); a write copies the root, the directory and the page on
+/// its path when a snapshot shares them, as the attribute store's blocks are copied.
+///
+/// `g2::MODE` 3 makes the query path's `score_batch` read from it: built lazily from the store
+/// for ids `0..FALKORDB_G2_FLAT_N` (default 1,000,000), like the flat copy.
+pub mod vs1 {
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    use crate::graph::attribute_store::{AttributeStore, prefetch};
+
+    /// Pages per directory.
+    pub const DIR: usize = 256;
+    /// Data bytes per page.
+    pub const PAGE_DATA: usize = 4096;
+
+    /// One cache line of floats.
+    #[derive(Clone, Copy)]
+    #[repr(C, align(64))]
+    pub struct Line(pub [f32; 16]);
+
+    #[derive(Clone)]
+    pub struct Dir {
+        pages: [Option<Arc<[Line]>>; DIR],
+        pres: [u64; DIR],
+    }
+
+    impl Default for Dir {
+        fn default() -> Self {
+            Self {
+                pages: std::array::from_fn(|_| None),
+                pres: [0; DIR],
+            }
+        }
+    }
+
+    #[derive(Clone)]
+    pub struct VecStore {
+        pub d: usize,
+        /// Lines per vector.
+        pub lpv: usize,
+        /// Vectors per page.
+        pub per: usize,
+        root: Arc<Vec<Option<Arc<Dir>>>>,
+        pub len: usize,
+    }
+
+    impl VecStore {
+        #[must_use]
+        pub fn new(d: usize) -> Self {
+            let lpv = d.div_ceil(16);
+            let per = (PAGE_DATA / (lpv * 64)).clamp(1, 64);
+            Self {
+                d,
+                lpv,
+                per,
+                root: Arc::new(Vec::new()),
+                len: 0,
+            }
+        }
+
+        #[inline]
+        const fn at(
+            &self,
+            k: usize,
+        ) -> (usize, usize, usize) {
+            let pi = k / self.per;
+            (pi / DIR, pi % DIR, k % self.per)
+        }
+
+        /// The data of `key`, if present.
+        #[must_use]
+        pub fn get(
+            &self,
+            key: u64,
+        ) -> Option<&[f32]> {
+            let (di, j, s) = self.at(key as usize);
+            let dir = self.root.get(di)?.as_deref()?;
+            if (dir.pres[j] >> s) & 1 == 0 {
+                return None;
+            }
+            let p = dir.pages[j].as_deref()?;
+            let lines = &p[s * self.lpv..(s + 1) * self.lpv];
+            // SAFETY: a `Line` is 16 `f32`s and nothing else (64 bytes, align 64).
+            let fl = unsafe { std::slice::from_raw_parts(lines.as_ptr().cast::<f32>(), self.lpv * 16) };
+            Some(&fl[..self.d])
+        }
+
+        /// Data pointers of `keys` (null where absent), in two stages like the attribute store's
+        /// staged fetch: each key's directory slot is prefetched; then its page pointer is read
+        /// and the vector's lines prefetched.
+        #[inline]
+        pub fn staged(
+            &self,
+            keys: &[u64],
+            out: &mut [*const f32; 32],
+        ) {
+            let n = keys.len();
+            let mut dirs: [Option<&Dir>; 32] = [None; 32];
+            let mut js = [0usize; 32];
+            let mut ss = [0usize; 32];
+            for i in 0..n {
+                let (di, j, s) = self.at(keys[i] as usize);
+                js[i] = j;
+                ss[i] = s;
+                dirs[i] = self.root.get(di).and_then(Option::as_deref);
+                if let Some(dir) = dirs[i] {
+                    prefetch(std::ptr::from_ref(&dir.pages[j]).cast());
+                    prefetch(std::ptr::from_ref(&dir.pres[j]).cast());
+                }
+            }
+            for i in 0..n {
+                out[i] = std::ptr::null();
+                let Some(dir) = dirs[i] else { continue };
+                if (dir.pres[js[i]] >> ss[i]) & 1 == 0 {
+                    continue;
+                }
+                if let Some(p) = dir.pages[js[i]].as_deref() {
+                    let lines = &p[ss[i] * self.lpv..(ss[i] + 1) * self.lpv];
+                    for l in lines {
+                        prefetch(std::ptr::from_ref(l).cast());
+                    }
+                    out[i] = lines.as_ptr().cast();
+                }
+            }
+        }
+
+        /// Sets `key`'s vector, copying what a snapshot shares on its path (root, directory,
+        /// page). Returns the bytes copied.
+        pub fn set(
+            &mut self,
+            key: u64,
+            v: &[f32],
+        ) -> usize {
+            assert_eq!(v.len(), self.d);
+            let (di, j, s) = self.at(key as usize);
+            let (lpv, n_lines) = (self.lpv, self.per * self.lpv);
+            let mut copied = 0;
+            if Arc::strong_count(&self.root) > 1 {
+                copied += self.root.len() * 8;
+            }
+            let root = Arc::make_mut(&mut self.root);
+            if root.len() <= di {
+                root.resize(di + 1, None);
+            }
+            let slot = root[di].get_or_insert_with(|| Arc::new(Dir::default()));
+            if Arc::strong_count(slot) > 1 {
+                copied += std::mem::size_of::<Dir>();
+            }
+            let dir = Arc::make_mut(slot);
+            let page = dir.pages[j].get_or_insert_with(|| Arc::from(vec![Line([0.0; 16]); n_lines]));
+            if Arc::get_mut(page).is_none() {
+                copied += n_lines * 64;
+                let fresh: Arc<[Line]> = Arc::from(&page[..]);
+                *page = fresh;
+            }
+            let lines = &mut Arc::get_mut(page).expect("unique after the copy")[s * lpv..(s + 1) * lpv];
+            for (li, l) in lines.iter_mut().enumerate() {
+                let a = li * 16;
+                let b = (a + 16).min(v.len());
+                l.0 = [0.0; 16];
+                l.0[..b - a].copy_from_slice(&v[a..b]);
+            }
+            let added = (dir.pres[j] >> s) & 1 == 0;
+            dir.pres[j] |= 1 << s;
+            if added {
+                self.len += 1;
+            }
+            copied
+        }
+
+        /// Heap bytes asked of the allocator: (root and directories, pages), each `Arc`'s counts
+        /// included (a page's padded to its 64-byte alignment).
+        #[must_use]
+        pub fn heap_bytes(&self) -> (usize, usize, usize, usize) {
+            let mut meta = 16 + self.root.capacity() * 8;
+            let (mut pages, mut dirs, mut npages) = (0, 0, 0);
+            for dir in self.root.iter().flatten() {
+                dirs += 1;
+                meta += 16 + std::mem::size_of::<Dir>();
+                for p in dir.pages.iter().flatten() {
+                    npages += 1;
+                    pages += 64 + p.len() * 64;
+                }
+            }
+            (meta, pages, dirs, npages)
+        }
+    }
+
+    static STORE: OnceLock<VecStore> = OnceLock::new();
+    static BUILD: Mutex<()> = Mutex::new(());
+
+    /// The prototype store of `attr`'s vectors, built on first use (one per process, spike only).
+    pub fn get(
+        store: &AttributeStore,
+        attr: u16,
+        d: usize,
+    ) -> &'static VecStore {
+        if let Some(s) = STORE.get() {
+            return s;
+        }
+        let _g = BUILD.lock().unwrap();
+        STORE.get_or_init(|| {
+            let n: usize = std::env::var("FALKORDB_G2_FLAT_N").ok().and_then(|v| v.parse().ok()).unwrap_or(1_000_000);
+            let mut s = VecStore::new(d);
+            for k in 0..n {
+                if let Some(v) = store.vec_f32(k as u64, attr)
+                    && v.len() == d
+                {
+                    s.set(k as u64, v);
+                }
+            }
+            eprintln!("VS1 PROTOTYPE: store built, {} of {n} ids present, d {d}, {} per page", s.len, s.per);
+            s
+        })
+    }
+}
+
 const EMPTY: u32 = u32::MAX;
 
 /// SPIKE B1 switch: 0 = one vector at a time (today), 1 = batched insert with the batch's own
@@ -1188,6 +1414,9 @@ struct Scratch {
     /// per record or tombstone of a graph newer than main, so the first doc is the newest; an id
     /// with no tuple is newest in main.
     tree: Option<CowBTree<256, 256, 4>>,
+    /// SPIKE M1b: the same map as a copy-on-write paged array (`CowVec`, pages of 1,024 ids, the
+    /// graph index per id, 0 = main), mode 4.
+    cow: Option<CowVec<u16>>,
 }
 
 impl Scratch {
@@ -1755,6 +1984,7 @@ impl VectorIndex {
         let (j2, j2_gi) = (sc.j2, sc.j2_gi);
         let newest = std::mem::take(&mut sc.newest);
         let tree = sc.tree.take();
+        let cow = sc.cow.take();
         let hops = dead_mode();
         // SPIKE T3: 255 = no hop limit (a dead node is passed whenever reached, once per query).
         let unlimited = hops == 255;
@@ -1781,6 +2011,10 @@ impl VectorIndex {
                     .and_then(|t| t.first_doc(u64::from(x)))
                     .map_or(0, |d| u64::from(u32::MAX) - d);
                 return gi != u64::from(j2_gi);
+            }
+            if j2 == 4 {
+                *lk += 1;
+                return cow.as_ref().map_or(0, |c| c.get(x as usize)) != j2_gi;
             }
             for g in newer {
                 *lk += 1;
@@ -1974,6 +2208,7 @@ impl VectorIndex {
         mdist_add(sc.evals - evals0);
         sc.newest = newest;
         sc.tree = tree;
+        sc.cow = cow;
         cand.into_iter().map(|c| (c.0, c.1)).collect()
     }
 
@@ -2000,7 +2235,13 @@ impl VectorIndex {
         let d = self.params.dim;
         let mut ptrs = [std::ptr::null::<f32>(); 32];
         let g2m = g2::mode();
-        if g2m != 0 {
+        if g2m == 3 {
+            // SPIKE VS1 (prototype): distances from the separate vector store.
+            if ids.is_empty() {
+                return;
+            }
+            vs1::get(store, self.attr, d).staged(nodes, &mut ptrs);
+        } else if g2m != 0 {
             // SPIKE G2 CONTROL (never ours): distances from the diagnostic flat copy.
             if ids.is_empty() {
                 return;
@@ -3377,7 +3618,8 @@ impl VectorSet {
 
     /// SPIKE J2 Q1: [`Self::query`] with the dead check of `mode`: 0 today, 1 one read of the
     /// newest-graph map in this thread's scratch (set by the caller), 2 no newer-graph check,
-    /// 3 (SPIKE M1) one lookup in the map's B-tree form in the scratch (set by the caller).
+    /// 3 (SPIKE M1) one lookup in the map's B-tree form in the scratch (set by the caller), 4
+    /// (SPIKE M1b) one read of its paged copy-on-write array form (set by the caller).
     #[must_use]
     pub fn query_j2(
         &self,
@@ -6487,6 +6729,164 @@ mod tests {
         }
     }
 
+    /// SPIKE VS1: the prototype vector store's reads (`g2` mode 3) against the attribute store's
+    /// (changes 1 and 2, mode 0) and the flat copy (mode 1, the ceiling, never ours), on one graph
+    /// built by the CREATE INDEX path over the first `VS1_MAIN` SIFT vectors (each holds the same
+    /// vectors); ef in `VS1_EFS`, `VS1_ROUNDS` interleaved rounds (order rotated per round),
+    /// results checked identical to the attribute store's. Then `VS1_SETS` SETs of random ids of
+    /// the graph into each store, each with a snapshot held as a published version holds it,
+    /// timed, with the prototype's bytes copied; and the prototype's memory with every id holding
+    /// a vector and with one id in 4.
+    #[test]
+    #[ignore = "measurement"]
+    #[allow(clippy::too_many_lines)]
+    fn vector_store_reads() {
+        use std::io::Read;
+        use std::sync::atomic::Ordering::Relaxed;
+
+        use super::vs1::{self, VecStore};
+        let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.into());
+        let main_n: usize = env("VS1_MAIN", "200000").parse().unwrap();
+        let rounds: usize = env("VS1_ROUNDS", "5").parse().unwrap();
+        let efs: Vec<usize> = env("VS1_EFS", "10,40,100").split(',').map(|x| x.parse().unwrap()).collect();
+        let sets: usize = env("VS1_SETS", "20000").parse().unwrap();
+        let base = env(
+            "J1_BASE",
+            "/private/tmp/claude-501/s/569783219485/scratchpad/sift1m/sift1m_base.bin",
+        );
+        let pool_n = (main_n + sets).min(1_000_000);
+        let t = std::time::Instant::now();
+        let mut fh = std::fs::File::open(&base).expect("SIFT1M raw f32");
+        let mut buf = vec![0u8; pool_n * 128 * 4];
+        fh.read_exact(&mut buf).unwrap();
+        let pool: Vec<Vec<f32>> = buf
+            .chunks_exact(128 * 4)
+            .map(|c| c.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect())
+            .collect();
+        drop(buf);
+        let mut store = AttributeStore::new();
+        let ids: Vec<u64> = (0..main_n as u64).collect();
+        for c in ids.chunks(4096) {
+            let vs: Vec<Vec<f32>> = c.iter().map(|&i| pool[i as usize].clone()).collect();
+            put_rows(&mut store, c, &vs);
+        }
+        let extra = &pool[main_n..];
+        eprintln!("VS1 store {main_n} {:.1}s", t.elapsed().as_secs_f64());
+        let params = VectorParams::new(128, 32, 200, 10);
+        let t = std::time::Instant::now();
+        let (m, _) = build_main(params.clone(), 0, &store, &ids, 4, true);
+        eprintln!("VS1 main {main_n} built {:.1}s", t.elapsed().as_secs_f64());
+        let mut s = VectorSet::with(params.clone(), 0, 4000, true);
+        s.build_main = true;
+        s.main = Arc::new(m);
+        let qs = read_f32("sift128_200000_query.bin", 0, 1000);
+        let truth = truth10(&store, &ids, &qs, 8);
+        let _ = g2::flat(&store, 0, 128);
+        let vs = vs1::get(&store, 0, 128);
+        let (meta, pages, dirs, npages) = vs.heap_bytes();
+        println!(
+            "{{\"state\":\"vs1\",\"main\":{main_n},\"len\":{},\"per\":{},\"lpv\":{},\"dirs\":{dirs},\"pages\":{npages},\"meta_bytes\":{meta},\"page_bytes\":{pages},\"bytes_per_vector\":{:.1}}}",
+            vs.len,
+            vs.per,
+            vs.lpv,
+            (meta + pages) as f64 / vs.len as f64
+        );
+        // Every vector reads the same from each.
+        let f = g2::flat(&store, 0, 128);
+        for &k in &ids {
+            let a = store.vec_f32(k, 0).unwrap();
+            assert_eq!(vs.get(k).unwrap(), a, "store and prototype agree on {k}");
+            let fp = f.ptr(k);
+            assert_eq!(unsafe { std::slice::from_raw_parts(fp, 128) }, a, "flat copy agrees on {k}");
+        }
+        let arms = [("attr_store", 0u8), ("vs1", 3), ("flat", 1)];
+        for (_, mode) in arms {
+            g2::MODE.store(mode, Relaxed);
+            for q in &qs {
+                let _ = s.query(&store, q, 10);
+            }
+        }
+        for &ef in &efs {
+            let mut ss = s.clone();
+            ss.params.ef_runtime = ef;
+            // The attribute store's results, the reference every arm is checked against.
+            g2::MODE.store(0, Relaxed);
+            let (base_res, _) = j2_time(&qs, |q| (ss.query(&store, q, 10), 0, 0));
+            for round in 0..rounds {
+                for a in 0..arms.len() {
+                    let (arm, mode) = arms[(a + round) % arms.len()];
+                    g2::MODE.store(mode, Relaxed);
+                    let (res, st) = j2_time(&qs, |q| (ss.query(&store, q, 10), 0, 0));
+                    let diff = j2_diff(&res, &base_res);
+                    println!(
+                        "{{\"arm\":\"{arm}\",\"main\":{main_n},\"ef\":{ef},\"round\":{round},\"pos\":{a},\"recall10\":{:.4},\"dist_per_q\":{:.1},\"us_per_q\":{:.1},\"cpu_us_per_q\":{:.1},\"ns_per_dist\":{:.1},\"differs_from_attr_store\":{diff}}}",
+                        j2_recall(&res, &truth),
+                        st.dist,
+                        st.wall,
+                        st.cpu,
+                        st.cpu * 1e3 / st.dist
+                    );
+                }
+            }
+        }
+        g2::MODE.store(0, Relaxed);
+        // SETs: random ids of the graph, values from beyond it, a snapshot held across each.
+        let mut rng = 0x5653_315E_ED00_u64;
+        let mut next = move || {
+            rng = rng.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = rng;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        };
+        let set_ids: Vec<u64> = (0..sets).map(|_| next() % main_n as u64).collect();
+        let stats = |mut ns: Vec<u64>| -> String {
+            let n = ns.len();
+            let mean = ns.iter().sum::<u64>() as f64 / n as f64;
+            ns.sort_unstable();
+            format!("\"ns_mean\":{mean:.0},\"ns_p50\":{},\"ns_p99\":{},\"ns_max\":{}", ns[n / 2], ns[n * 99 / 100], ns[n - 1])
+        };
+        for round in 0..2 {
+            let mut st = store.new_version();
+            let mut ns = Vec::with_capacity(sets);
+            for (i, &id) in set_ids.iter().enumerate() {
+                let snap = st.new_version();
+                let t = std::time::Instant::now();
+                st.insert_attrs_rows(&[id], &[0], &[Value::VecF32(F32Vector::from_slice(&extra[i]))]).unwrap();
+                ns.push(t.elapsed().as_nanos() as u64);
+                drop(snap);
+            }
+            println!("{{\"set\":\"attr_store\",\"round\":{round},\"sets\":{sets},{}}}", stats(ns));
+            let mut ws = vs.clone();
+            let mut ns = Vec::with_capacity(sets);
+            let mut copied = 0usize;
+            for (i, &id) in set_ids.iter().enumerate() {
+                let snap = ws.clone();
+                let t = std::time::Instant::now();
+                copied += ws.set(id, &extra[i]);
+                ns.push(t.elapsed().as_nanos() as u64);
+                drop(snap);
+            }
+            assert_eq!(ws.get(set_ids[sets - 1]).unwrap(), &extra[sets - 1][..]);
+            println!(
+                "{{\"set\":\"vs1\",\"round\":{round},\"sets\":{sets},{},\"bytes_copied_per_set\":{:.0}}}",
+                stats(ns),
+                copied as f64 / sets as f64
+            );
+        }
+        // Memory with one id in 4 holding a vector.
+        let mut sp = VecStore::new(128);
+        for k in 0..main_n / 4 {
+            sp.set((k * 4) as u64, &pool[k]);
+        }
+        let (meta, pages, dirs, npages) = sp.heap_bytes();
+        println!(
+            "{{\"state\":\"vs1_sparse_1_in_4\",\"len\":{},\"dirs\":{dirs},\"pages\":{npages},\"meta_bytes\":{meta},\"page_bytes\":{pages},\"bytes_per_vector\":{:.1}}}",
+            sp.len,
+            (meta + pages) as f64 / sp.len as f64
+        );
+    }
+
     /// SPIKE J2: one arm's pass over `qs` in order on this thread: results, and per query wall and
     /// CPU µs, distances, lookups, `f`'s third value summed (in `extra`), its second kept (`masks`).
     struct J2Stat {
@@ -6694,9 +7094,9 @@ mod tests {
             let mut consumed: Vec<(u64, u64)> = batches[..batches.len() / 2].concat();
             consumed.sort_unstable();
             let mut after = tree.clone();
-            let t = std::time::Instant::now();
+            let tr = std::time::Instant::now();
             after.remove_batch(&consumed);
-            let remove_us = t.elapsed().as_secs_f64() * 1e6;
+            let remove_us = tr.elapsed().as_secs_f64() * 1e6;
             assert_eq!(after.len(), entries - consumed.len(), "cleanup removed exactly the consumed tuples");
             drop(after);
             // Every id's newest graph from the tree matches the array map.
@@ -6725,6 +7125,44 @@ mod tests {
                 consumed.len(),
             );
             SCRATCH.with(|sc| sc.borrow_mut().tree = Some(tree.clone()));
+            // SPIKE M1b: the map as a paged copy-on-write array (`CowVec<u16>`, 0 = main), kept
+            // like the tree: per freeze, the graph's ids set while a reader holds the previous
+            // version; the batch's time and the pages the new version does not share.
+            let mut cow: CowVec<u16> = CowVec::new(0);
+            let (mut cfreeze_us, mut cfresh) = (vec![], vec![]);
+            for (gi, batch) in batches.iter().enumerate() {
+                let reader = cow.clone();
+                let t = std::time::Instant::now();
+                for &(x, _) in batch {
+                    cow.set(x as usize, (gi + 1) as u16);
+                }
+                cfreeze_us.push(t.elapsed().as_secs_f64() * 1e6);
+                cfresh.push(
+                    cow.pages.iter().enumerate().filter(|(i, p)| reader.pages.get(*i).is_none_or(|r| !Arc::ptr_eq(r, p))).count()
+                        * COW_PAGE
+                        * 2,
+                );
+                drop(reader);
+            }
+            for (x, &gi) in newest.iter().enumerate() {
+                if gi != u16::MAX {
+                    assert_eq!(cow.get(x), gi, "paged array and array agree on id {x}");
+                }
+            }
+            cfreeze_us.sort_by(f64::total_cmp);
+            let mut cf = cfresh.clone();
+            cf.sort_unstable();
+            println!(
+                "{{\"work\":\"{work}\",\"frozen\":{frozen},\"state\":\"m1b_cow\",\"pages\":{},\"page_bytes\":{},\"freeze_us_median\":{:.1},\"freeze_us_max\":{:.1},\"freeze_fresh_bytes_median\":{},\"freeze_fresh_bytes_max\":{},\"freeze_fresh_bytes\":{:?}}}",
+                cow.pages.len(),
+                cow.pages.len() * COW_PAGE * 2,
+                cfreeze_us[cfreeze_us.len() / 2],
+                cfreeze_us[cfreeze_us.len() - 1],
+                cf[cf.len() / 2],
+                cf[cf.len() - 1],
+                cfresh,
+            );
+            SCRATCH.with(|sc| sc.borrow_mut().cow = Some(cow.clone()));
             let holders: Vec<Vec<u16>> = truth
                 .iter()
                 .map(|t| {
@@ -6753,12 +7191,13 @@ mod tests {
                     ss.params.ef_runtime = ef;
                     let mut base: Vec<Vec<(u64, f32)>> = vec![];
                     for round in 0..rounds1 {
-                        for arm in ["A", "A1", "A1t", "A0"] {
+                        for arm in ["A", "A1", "A1t", "A1c", "A0"] {
                             let (res, st) = j2_time(qs, |q| {
                                 let r = match arm {
                                     "A" => ss.query(&store, q, 10),
                                     "A1" => ss.query_j2(&store, q, 10, 1),
                                     "A1t" => ss.query_j2(&store, q, 10, 3),
+                                    "A1c" => ss.query_j2(&store, q, 10, 4),
                                     _ => ss.query_j2(&store, q, 10, 2),
                                 };
                                 (r, 0, 0)
