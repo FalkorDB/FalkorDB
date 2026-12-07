@@ -77,87 +77,87 @@ graph/src/graph/graph.rs	get_node_labels	2662	PROVEN	Queries.nodeLabelNames_mem
 graph/src/graph/graph.rs	get_node_attribute	2671	PROVEN	Accessors.getNodeAttribute_spec
 graph/src/graph/graph.rs	get_node_attribute_by_idx	2683	PROVEN	Accessors.getNodeAttribute_spec (byIdx)
 graph/src/graph/graph.rs	get_node_attributes_by_idx	2694	PROVEN	Accessors.getNodeAttributesByIdx_spec
-graph/src/graph/graph.rs	create_relationships_bulk	2717	PROVEN	Delete.createRelsBulk_endpoints (no Nodup hypothesis), createRelsBulk_ragged, createRelsBulk_dup, foldl_set_get; #3967 type slot: createRelsBulk_type_refused (more than maxTypeId+1 types refused before any id), createRelsBulk_types (each new edge reads back its type)
-graph/src/graph/graph.rs	flush_for_bulk	2805	AXIOMATISED	GraphBLAS fold_latched; logical content unchanged (proofs/versioned_matrix fold theorems)
-graph/src/graph/graph.rs	fold_oversized_deltas	2829	AXIOMATISED	GraphBLAS fold_oversized + GrB_wait; logical content unchanged (proofs/versioned_matrix)
-graph/src/graph/graph.rs	wait_all	2848	AXIOMATISED	GrB_Matrix_wait on every matrix (pthread_atfork)
-graph/src/graph/graph.rs	is_synced	2865	PROVEN	Index.isSynced_iff
-graph/src/graph/graph.rs	set_relationships_attributes_of_type	2896	PROVEN	Attrs.track_eq_ofType || the native index's staged `docs.native` (graph_writes, proofs/native_index) is staged beside the modelled effect and changes no graph structure modelled here
-graph/src/graph/graph.rs	is_node_deleted	2912	PROVEN	Ids.isNodeDeleted_return || IdSpaceContract discharged: IdRust.rustIdOps_contract (instances in IdRustUse)
-graph/src/graph/graph.rs	deleted_nodes_count	2920	PROVEN	Accessors.deletedCounts
-graph/src/graph/graph.rs	deleted_nodes	2925	PROVEN	Accessors.deletedCounts
-graph/src/graph/graph.rs	deleted_relationships_count	2930	PROVEN	Accessors.deletedCounts
-graph/src/graph/graph.rs	deleted_relationships	2935	PROVEN	Accessors.deletedCounts
-graph/src/graph/graph.rs	label_matrices	2940	PROVEN	Labels.LabCons (labelMs projection)
-graph/src/graph/graph.rs	adjacency_matrix	2945	PROVEN	Queries.adjMatrix (adj projection)
-graph/src/graph/graph.rs	relationship_tensors	2950	PROVEN	Queries.inDeg_eq (relMs projection)
-graph/src/graph/graph.rs	is_relationship_deleted	2955	PROVEN	Accessors.isRelDeleted_return; Delete.deleteRels_clears || IdSpaceContract discharged: IdRust.rustIdOps_contract (instances in IdRustUse)
-graph/src/graph/graph.rs	delete_relationships	2962	PROVEN	Delete.deleteRels_clears, deleteRels_no_type, deleteRels_adj, deleteRels_refused || IdSpaceContract discharged: IdRust.rustIdOps_contract (instances in IdRustUse)
-graph/src/graph/graph.rs	get_src_dest_relationships	3250	PROVEN	Queries.srcDestRels_mem
-graph/src/graph/graph.rs	build_relationship_matrix_unrestricted	3274	PROVEN	Queries.relMatUnrestricted_mem, relMatUnrestricted_none (#3471: the delta-minus mask is now structural, Descriptor::SC: a stored entry of fwd_dm hides the base entry whatever its value, which is what the logical-set model of set_pattern assumes)
-graph/src/graph/graph.rs	resolve_label_ids	3308	PROVEN	Queries.resolveLabelIds_none
-graph/src/graph/graph.rs	build_relationship_matrix	3318	PROVEN	Queries.relMatrix_mem
-graph/src/graph/graph.rs	get_relationships	3386	PROVEN	Queries.getRelationships_all
-graph/src/graph/graph.rs	get_relationship_type_id	3402	PROVEN	Queries.relTypeId_unique, relTypeId_none (type read from the endpoint index type column, #3967)
-graph/src/graph/graph.rs	endpoints_for_edge	3417	PROVEN	Queries.relEndpoints_eq, Delete.createRelsBulk_endpoints
-graph/src/graph/graph.rs	get_relationship_endpoints	3435	PROVEN	Queries.relEndpoints_eq (panic = none)
-graph/src/graph/graph.rs	get_relationship_attribute	3447	PROVEN	Accessors.getRelAttribute_spec
-graph/src/graph/graph.rs	get_relationship_attribute_by_idx	3460	PROVEN	Accessors.getRelAttribute_spec (byIdx)
-graph/src/graph/graph.rs	relationship_attrs	3474	PROVEN	Accessors (relAttrs projection) getRelAttribute_spec
-graph/src/graph/graph.rs	get_relationship_attributes_by_idx	3481	PROVEN	Accessors.getRelAttributesByIdx_spec
-graph/src/graph/graph.rs	resize_node_matrices	3494	PROVEN	Schema.resize_post (resizeNodeMs)
-graph/src/graph/graph.rs	resize	3506	PROVEN	Schema.resize_post, resize_keeps, resize_keeps_relTypes
-graph/src/graph/graph.rs	attr_by_name	3530	PROVEN	Attrs.attrByName_spec
-graph/src/graph/graph.rs	attr_names	3541	PROVEN	Attrs.attrNames_length
-graph/src/graph/graph.rs	attr_pairs	3552	PROVEN	Attrs.attrPairs_names
-graph/src/graph/graph.rs	get_node_attrs	3567	PROVEN	Accessors.getNodeAttrs_eq
-graph/src/graph/graph.rs	get_node_all_attrs	3575	PROVEN	Accessors.getNodeAttrs_eq
-graph/src/graph/graph.rs	get_node_all_attrs_by_id	3582	PROVEN	Accessors.getNodeAttrCount_eq
-graph/src/graph/graph.rs	get_node_attr_count	3591	PROVEN	Accessors.getNodeAttrCount_eq
-graph/src/graph/graph.rs	get_relationship_attrs	3598	PROVEN	Accessors.getRelAttrs_eq
-graph/src/graph/graph.rs	get_relationship_all_attrs	3606	PROVEN	Accessors.getRelAttrs_eq
-graph/src/graph/graph.rs	get_relationship_all_attrs_by_id	3613	PROVEN	Accessors.getRelAttrCount_eq
-graph/src/graph/graph.rs	get_relationship_attr_count	3622	PROVEN	Accessors.getRelAttrCount_eq
-graph/src/graph/graph.rs	create_index	3629	PROVEN	Index.createIndex_node_spec (Rust also calls graph_writes::create_index for the native column: proofs/native_index)
-graph/src/graph/graph.rs	create_index_sync	3675	PROVEN	Index.createIndex_node_spec (same state effect, no spawn) (also falkordb_index.create_unpopulated: proofs/native_index)
-graph/src/graph/graph.rs	populate_indexes_sync	3720	PROVEN	Index.syncDocs_mem (RediSearch gets redisearch_fields(snapshot.fields) = native_index's redisearchFields; the native columns are built by graph_writes::populate: proofs/native_index)
-graph/src/graph/graph.rs	index_locks	3821	AXIOMATISED	clones of the indexers' parking_lot mutexes
-graph/src/graph/graph.rs	commit_index_docs	3860	PROVEN	Index.commitIndexDocs: commitIndexDocs_skip, commitIndexDocs_native_first, commitIndexDocs_empty (apply_index_writes = native index, proofs/index_layer; commit_index/commit_edge_index = commitDocs/commitEdgeDocs)
-graph/src/graph/graph.rs	commit_index	3874	PROVEN	Index.commitDocs_noop, commitDocs_every_id (takes lock, = commit_index_kind)
-graph/src/graph/graph.rs	commit_index_locked	3887	PROVEN	Index.commitDocs_every_id
-graph/src/graph/graph.rs	commit_edge_index	3897	PROVEN	Index.commitEdgeDocs_mem (takes lock)
-graph/src/graph/graph.rs	commit_index_kind	3990	PROVEN	Index.commitDocs_noop, commitDocs_every_id
-graph/src/graph/graph.rs	drop_index	4041	PROVEN	Index.dropIndex_protects, Index.dropIndex_none_noattr, Constraints.drop_blocked (the native column is dropped by falkordb_index.drop_index after the no-such-index check: proofs/native_index)
-graph/src/graph/graph.rs	is_indexed	4138	AXIOMATISED	RediSearch Indexer::is_label_indexed delegation for Fulltext and Vector (a Range lookup is the native column's is_ready, #3585, #3751: proofs/native_index)
-graph/src/graph/graph.rs	is_edge_indexed	4224	AXIOMATISED	RediSearch Indexer::is_label_indexed delegation for Fulltext and Vector (a Range lookup is the native column's is_ready, #3585, #3751: proofs/native_index)
-graph/src/graph/graph.rs	get_all_edges	4239	PROVEN	Queries.allEdges_unknown
-graph/src/graph/graph.rs	fulltext_query_nodes	4252	AXIOMATISED	RediSearch fulltext_query delegation
-graph/src/graph/graph.rs	fulltext_query_edges	4267	AXIOMATISED	RediSearch fulltext_query_edges delegation
-graph/src/graph/graph.rs	index_info	4418	PROVEN	Index.indexInfo (each info through add_native_build, unconditional since #3751): indexInfo_length, indexInfo_spec, indexInfo_progress_le; per info Index.addNativeBuild_none / _pending / _progress_le
-graph/src/graph/graph.rs	constraints	4493	PROVEN	Constraints.two_phase_eq (constraints projection)
-graph/src/graph/graph.rs	constraints_mut	4497	PROVEN	Constraints.upsert_twice (constraints_mut projection)
-graph/src/graph/graph.rs	add_constraint_raw	4564	PROVEN	Accessors.addRaw_spec
-graph/src/graph/graph.rs	upsert_constraint_raw	4580	PROVEN	Constraints.upsert_twice
-graph/src/graph/graph.rs	get_constraint_entity_count	4602	PROVEN	Constraints.entityCount, Schema.labelNodeCount_eq
-graph/src/graph/graph.rs	validate_constraint	4614	PROVEN	Constraints.validate / two_phase_eq
-graph/src/graph/graph.rs	validate_pending_constraints	4625	PROVEN	Constraints.two_phase_eq
-graph/src/graph/graph.rs	compute_pending_constraint_results	4654	PROVEN	Constraints.lookup_compute, two_phase_eq
-graph/src/graph/graph.rs	apply_constraint_validation_results	4666	PROVEN	Constraints.two_phase_eq
-graph/src/graph/graph.rs	drop_constraint	4797	PROVEN	Constraints.dropC_length, swapRemove_length
-graph/src/graph/graph.rs	has_supporting_index	4820	PROVEN	Constraints.hasSupporting_nil
-graph/src/graph/graph.rs	constraint_depends_on_index	4839	PROVEN	Constraints.drop_blocked
-graph/src/graph/graph.rs	cancel_indexing	4858	AXIOMATISED	RediSearch Indexer::cancel (atomic flag)
-graph/src/graph/graph.rs	set_indexer_graph	4866	AXIOMATISED	Indexer::set_graph (mutex-guarded Arc publish)
-graph/src/graph/graph.rs	build_adjacency_matrix	4878	PROVEN	Queries.adjMatrix_single
-graph/src/graph/graph.rs	build_symmetric_adjacency_matrix	4906	PROVEN	Queries.symAdj_symm
-graph/src/graph/graph.rs	memory_usage_report	4922	PROVEN	Index.labelPass_total, memEstimate_exact, unlabeled_le (indices_sz = RediSearch estimate + the native columns, an opaque summand)
-graph/src/graph/graph.rs	estimate_entity_attr_size	5090	PROVEN	Accessors.estimateSize_eq
-graph/src/graph/graph.rs	encode_payload	5099	PROVEN	Index.encodeOp_nodes
-graph/src/graph/graph.rs	get_node_attribute_names	5156	PROVEN	Accessors.node_rel_same_id
-graph/src/graph/graph.rs	get_relationship_attribute_names	5162	PROVEN	Accessors.node_rel_same_id
-graph/src/graph/graph.rs	add_node_attribute_name	5168	PROVEN	Attrs.addNodeAttrName_eq_insert, nmInsert_cap
-graph/src/graph/graph.rs	add_rel_attribute_name	5180	PROVEN	Attrs.addNodeAttrName_eq_insert, nmInsert_cap
-graph/src/graph/graph.rs	build_global_attrs	5196	PROVEN	Accessors.node_rel_same_id
+graph/src/graph/graph.rs	create_relationships_bulk	2732	PROVEN	Delete.createRelsBulk_endpoints (no Nodup hypothesis), createRelsBulk_ragged, createRelsBulk_dup, foldl_set_get; #3967 type slot: createRelsBulk_type_refused (more than maxTypeId+1 types refused before any id), createRelsBulk_types (each new edge reads back its type)
+graph/src/graph/graph.rs	flush_for_bulk	2820	AXIOMATISED	GraphBLAS fold_latched; logical content unchanged (proofs/versioned_matrix fold theorems)
+graph/src/graph/graph.rs	fold_oversized_deltas	2844	AXIOMATISED	GraphBLAS fold_oversized + GrB_wait; logical content unchanged (proofs/versioned_matrix)
+graph/src/graph/graph.rs	wait_all	2863	AXIOMATISED	GrB_Matrix_wait on every matrix (pthread_atfork)
+graph/src/graph/graph.rs	is_synced	2880	PROVEN	Index.isSynced_iff
+graph/src/graph/graph.rs	set_relationships_attributes_of_type	2911	PROVEN	Attrs.track_eq_ofType || the native index's staged `docs.native` (graph_writes, proofs/native_index) is staged beside the modelled effect and changes no graph structure modelled here
+graph/src/graph/graph.rs	is_node_deleted	2927	PROVEN	Ids.isNodeDeleted_return || IdSpaceContract discharged: IdRust.rustIdOps_contract (instances in IdRustUse)
+graph/src/graph/graph.rs	deleted_nodes_count	2935	PROVEN	Accessors.deletedCounts
+graph/src/graph/graph.rs	deleted_nodes	2940	PROVEN	Accessors.deletedCounts
+graph/src/graph/graph.rs	deleted_relationships_count	2945	PROVEN	Accessors.deletedCounts
+graph/src/graph/graph.rs	deleted_relationships	2950	PROVEN	Accessors.deletedCounts
+graph/src/graph/graph.rs	label_matrices	2955	PROVEN	Labels.LabCons (labelMs projection)
+graph/src/graph/graph.rs	adjacency_matrix	2960	PROVEN	Queries.adjMatrix (adj projection)
+graph/src/graph/graph.rs	relationship_tensors	2965	PROVEN	Queries.inDeg_eq (relMs projection)
+graph/src/graph/graph.rs	is_relationship_deleted	2970	PROVEN	Accessors.isRelDeleted_return; Delete.deleteRels_clears || IdSpaceContract discharged: IdRust.rustIdOps_contract (instances in IdRustUse)
+graph/src/graph/graph.rs	delete_relationships	2977	PROVEN	Delete.deleteRels_clears, deleteRels_no_type, deleteRels_adj, deleteRels_refused || IdSpaceContract discharged: IdRust.rustIdOps_contract (instances in IdRustUse)
+graph/src/graph/graph.rs	get_src_dest_relationships	3265	PROVEN	Queries.srcDestRels_mem
+graph/src/graph/graph.rs	build_relationship_matrix_unrestricted	3289	PROVEN	Queries.relMatUnrestricted_mem, relMatUnrestricted_none (#3471: the delta-minus mask is now structural, Descriptor::SC: a stored entry of fwd_dm hides the base entry whatever its value, which is what the logical-set model of set_pattern assumes)
+graph/src/graph/graph.rs	resolve_label_ids	3323	PROVEN	Queries.resolveLabelIds_none
+graph/src/graph/graph.rs	build_relationship_matrix	3333	PROVEN	Queries.relMatrix_mem
+graph/src/graph/graph.rs	get_relationships	3401	PROVEN	Queries.getRelationships_all
+graph/src/graph/graph.rs	get_relationship_type_id	3417	PROVEN	Queries.relTypeId_unique, relTypeId_none (type read from the endpoint index type column, #3967)
+graph/src/graph/graph.rs	endpoints_for_edge	3432	PROVEN	Queries.relEndpoints_eq, Delete.createRelsBulk_endpoints
+graph/src/graph/graph.rs	get_relationship_endpoints	3450	PROVEN	Queries.relEndpoints_eq (panic = none)
+graph/src/graph/graph.rs	get_relationship_attribute	3462	PROVEN	Accessors.getRelAttribute_spec
+graph/src/graph/graph.rs	get_relationship_attribute_by_idx	3475	PROVEN	Accessors.getRelAttribute_spec (byIdx)
+graph/src/graph/graph.rs	relationship_attrs	3489	PROVEN	Accessors (relAttrs projection) getRelAttribute_spec
+graph/src/graph/graph.rs	get_relationship_attributes_by_idx	3496	PROVEN	Accessors.getRelAttributesByIdx_spec
+graph/src/graph/graph.rs	resize_node_matrices	3509	PROVEN	Schema.resize_post (resizeNodeMs)
+graph/src/graph/graph.rs	resize	3521	PROVEN	Schema.resize_post, resize_keeps, resize_keeps_relTypes
+graph/src/graph/graph.rs	attr_by_name	3545	PROVEN	Attrs.attrByName_spec
+graph/src/graph/graph.rs	attr_names	3556	PROVEN	Attrs.attrNames_length
+graph/src/graph/graph.rs	attr_pairs	3567	PROVEN	Attrs.attrPairs_names
+graph/src/graph/graph.rs	get_node_attrs	3582	PROVEN	Accessors.getNodeAttrs_eq
+graph/src/graph/graph.rs	get_node_all_attrs	3590	PROVEN	Accessors.getNodeAttrs_eq
+graph/src/graph/graph.rs	get_node_all_attrs_by_id	3597	PROVEN	Accessors.getNodeAttrCount_eq
+graph/src/graph/graph.rs	get_node_attr_count	3606	PROVEN	Accessors.getNodeAttrCount_eq
+graph/src/graph/graph.rs	get_relationship_attrs	3613	PROVEN	Accessors.getRelAttrs_eq
+graph/src/graph/graph.rs	get_relationship_all_attrs	3621	PROVEN	Accessors.getRelAttrs_eq
+graph/src/graph/graph.rs	get_relationship_all_attrs_by_id	3628	PROVEN	Accessors.getRelAttrCount_eq
+graph/src/graph/graph.rs	get_relationship_attr_count	3637	PROVEN	Accessors.getRelAttrCount_eq
+graph/src/graph/graph.rs	create_index	3644	PROVEN	Index.createIndex_node_spec (Rust also calls graph_writes::create_index for the native column: proofs/native_index)
+graph/src/graph/graph.rs	create_index_sync	3690	PROVEN	Index.createIndex_node_spec (same state effect, no spawn) (also falkordb_index.create_unpopulated: proofs/native_index)
+graph/src/graph/graph.rs	populate_indexes_sync	3735	PROVEN	Index.syncDocs_mem (RediSearch gets redisearch_fields(snapshot.fields) = native_index's redisearchFields; the native columns are built by graph_writes::populate: proofs/native_index)
+graph/src/graph/graph.rs	index_locks	3836	AXIOMATISED	clones of the indexers' parking_lot mutexes
+graph/src/graph/graph.rs	commit_index_docs	3875	PROVEN	Index.commitIndexDocs: commitIndexDocs_skip, commitIndexDocs_native_first, commitIndexDocs_empty (apply_index_writes = native index, proofs/index_layer; commit_index/commit_edge_index = commitDocs/commitEdgeDocs)
+graph/src/graph/graph.rs	commit_index	3889	PROVEN	Index.commitDocs_noop, commitDocs_every_id (takes lock, = commit_index_kind)
+graph/src/graph/graph.rs	commit_index_locked	3902	PROVEN	Index.commitDocs_every_id
+graph/src/graph/graph.rs	commit_edge_index	3912	PROVEN	Index.commitEdgeDocs_mem (takes lock)
+graph/src/graph/graph.rs	commit_index_kind	4005	PROVEN	Index.commitDocs_noop, commitDocs_every_id
+graph/src/graph/graph.rs	drop_index	4056	PROVEN	Index.dropIndex_protects, Index.dropIndex_none_noattr, Constraints.drop_blocked (the native column is dropped by falkordb_index.drop_index after the no-such-index check: proofs/native_index)
+graph/src/graph/graph.rs	is_indexed	4153	AXIOMATISED	RediSearch Indexer::is_label_indexed delegation for Fulltext and Vector (a Range lookup is the native column's is_ready, #3585, #3751: proofs/native_index)
+graph/src/graph/graph.rs	is_edge_indexed	4239	AXIOMATISED	RediSearch Indexer::is_label_indexed delegation for Fulltext and Vector (a Range lookup is the native column's is_ready, #3585, #3751: proofs/native_index)
+graph/src/graph/graph.rs	get_all_edges	4254	PROVEN	Queries.allEdges_unknown
+graph/src/graph/graph.rs	fulltext_query_nodes	4267	AXIOMATISED	RediSearch fulltext_query delegation
+graph/src/graph/graph.rs	fulltext_query_edges	4282	AXIOMATISED	RediSearch fulltext_query_edges delegation
+graph/src/graph/graph.rs	index_info	4433	PROVEN	Index.indexInfo (each info through add_native_build, unconditional since #3751): indexInfo_length, indexInfo_spec, indexInfo_progress_le; per info Index.addNativeBuild_none / _pending / _progress_le
+graph/src/graph/graph.rs	constraints	4508	PROVEN	Constraints.two_phase_eq (constraints projection)
+graph/src/graph/graph.rs	constraints_mut	4512	PROVEN	Constraints.upsert_twice (constraints_mut projection)
+graph/src/graph/graph.rs	add_constraint_raw	4579	PROVEN	Accessors.addRaw_spec
+graph/src/graph/graph.rs	upsert_constraint_raw	4595	PROVEN	Constraints.upsert_twice
+graph/src/graph/graph.rs	get_constraint_entity_count	4617	PROVEN	Constraints.entityCount, Schema.labelNodeCount_eq
+graph/src/graph/graph.rs	validate_constraint	4629	PROVEN	Constraints.validate / two_phase_eq
+graph/src/graph/graph.rs	validate_pending_constraints	4640	PROVEN	Constraints.two_phase_eq
+graph/src/graph/graph.rs	compute_pending_constraint_results	4669	PROVEN	Constraints.lookup_compute, two_phase_eq
+graph/src/graph/graph.rs	apply_constraint_validation_results	4681	PROVEN	Constraints.two_phase_eq
+graph/src/graph/graph.rs	drop_constraint	4812	PROVEN	Constraints.dropC_length, swapRemove_length
+graph/src/graph/graph.rs	has_supporting_index	4835	PROVEN	Constraints.hasSupporting_nil
+graph/src/graph/graph.rs	constraint_depends_on_index	4854	PROVEN	Constraints.drop_blocked
+graph/src/graph/graph.rs	cancel_indexing	4873	AXIOMATISED	RediSearch Indexer::cancel (atomic flag)
+graph/src/graph/graph.rs	set_indexer_graph	4881	AXIOMATISED	Indexer::set_graph (mutex-guarded Arc publish)
+graph/src/graph/graph.rs	build_adjacency_matrix	4893	PROVEN	Queries.adjMatrix_single
+graph/src/graph/graph.rs	build_symmetric_adjacency_matrix	4921	PROVEN	Queries.symAdj_symm
+graph/src/graph/graph.rs	memory_usage_report	4937	PROVEN	Index.labelPass_total, memEstimate_exact, unlabeled_le (indices_sz = RediSearch estimate + the native columns, an opaque summand)
+graph/src/graph/graph.rs	estimate_entity_attr_size	5105	PROVEN	Accessors.estimateSize_eq
+graph/src/graph/graph.rs	encode_payload	5114	PROVEN	Index.encodeOp_nodes
+graph/src/graph/graph.rs	get_node_attribute_names	5171	PROVEN	Accessors.node_rel_same_id
+graph/src/graph/graph.rs	get_relationship_attribute_names	5177	PROVEN	Accessors.node_rel_same_id
+graph/src/graph/graph.rs	add_node_attribute_name	5183	PROVEN	Attrs.addNodeAttrName_eq_insert, nmInsert_cap
+graph/src/graph/graph.rs	add_rel_attribute_name	5195	PROVEN	Attrs.addNodeAttrName_eq_insert, nmInsert_cap
+graph/src/graph/graph.rs	build_global_attrs	5211	PROVEN	Accessors.node_rel_same_id
 graph/src/graph/constraint.rs	fmt	14	PROVEN	Constraints.str_spec
 graph/src/graph/constraint.rs	fmt	34	PROVEN	Constraints.str_spec
 graph/src/graph/constraint.rs	new	60	PROVEN	Constraints.cnew_fresh
@@ -176,8 +176,8 @@ graph/src/graph/graph.rs	relationship_id_space	1720	PROVEN	Ids.openRelSpace_eq
 graph/src/graph/graph.rs	grow_for_nodes	1786	PROVEN	Ids.growForNodes_spec
 graph/src/graph/graph.rs	first_node_with_relationships	2441	PROVEN	FirstRel.firstNodeWithRels_reads: for ANY graph and any nodes (no hypothesis), the result is none when the adjacency matrix is empty, else the first id of the take_while(id < nrows) prefix of nodes that the matrices it reads mark (adjacency row non-empty, or a tensor's backward column non-empty); GraphBLAS count_in_rows / count_pairs_into / seek+next as the hypothesis structure BulkOps (proofs/graphblas_wrappers, versioned_matrix) || Meaning: firstNodeWithRels_spec (= lowest node of the set with a relationship either way) and firstNodeWithRels_spec_inv hold under AdjExact (adjacency = union of the relation tensors, endpoints in range). AdjInv.lean proves every graph.rs mutator that touches the adjacency matrix or a tensor keeps it (GInv_createRelsBulk, GInv_deleteRels via GInvX_deleteRels, GInv_commitDeletes for delete_implicit_edges then delete_relationships, GInv_resize / GInv_createNodes, GInv_getRelMatMut, GInv_deleteNodes) and the empty graph has it (GInv_newG), so Built_inv / firstNodeWithRels_built: every query-built graph has it || Trusted: a graph decoded from an RDB (decoder/mod.rs decodes the adjacency matrix and Graph::restore takes it as is; nothing compares it with the tensors); GInv_rebuildNodeMs proves rebuild_derived_matrices keeps GInv if the decoded graph is AdjExact. Premises of the create step, discharged by its callers: endpoints are node rows (require_live in effects apply, validate at commit) and created ids are not in a tensor (IdSpace::create refuses a live id) (#3022)
 graph/src/graph/graph.rs	edge_has_type_id	1358	PROVEN	Schema.edgeHasTypeId_iff (reads relTypes, the endpoint index type column, #3967); edgeHasType_iff
-graph/src/graph/graph.rs	Graph::add_native_build	4439	PROVEN	Index.addNativeBuild (#3585, unconditional since #3751): addNativeBuild_none, addNativeBuild_pending, addNativeBuild_progress_le, addNativeBuild_progress_min, nbFold_cols; building_read is proofs/native_index
-graph/src/graph/graph.rs	Graph::native_build_total	4474	PROVEN	Index.nativeBuildTotal (nvals of the label matrix / edge_count of the tensor, 0 when absent): addNativeBuild_pending, addNativeBuild_progress_le
+graph/src/graph/graph.rs	Graph::add_native_build	4454	PROVEN	Index.addNativeBuild (#3585, unconditional since #3751): addNativeBuild_none, addNativeBuild_pending, addNativeBuild_progress_le, addNativeBuild_progress_min, nbFold_cols; building_read is proofs/native_index
+graph/src/graph/graph.rs	Graph::native_build_total	4489	PROVEN	Index.nativeBuildTotal (nvals of the label matrix / edge_count of the tensor, 0 when absent): addNativeBuild_pending, addNativeBuild_progress_le
 graph/src/graph/graph.rs	end_id_quarantine	1047	PROVEN	Ids.endIdQuarantine (#3641): endIdQuarantine_id (IdSpace::end_quarantine empties only `quarantined`, outside IdS: proofs/id_space IdSpace.endQuarantine_spec)
 graph/src/graph/graph.rs	finish_version	1033	PROVEN	Ids.finishVersion (= endIdQuarantine ∘ trimAttrStores, #3641): finishVersion_id (neither changes the logical graph)
 graph/src/graph/schema_hash.rs	extend_chain	37	PROVEN	SchemaHash.push (xxh3_64 over tag ‖ h ‖ len ‖ name, streamed; xxh3 an abstract parameter): chainOf_snoc (push_matches_of), internLabelC_inv, registerRelTypeC_inv

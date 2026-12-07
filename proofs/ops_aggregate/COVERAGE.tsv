@@ -62,8 +62,8 @@ graph/src/runtime/functions/aggregation.rs	finalize_percentile_cont	642	PROVEN	c
 graph/src/runtime/functions/aggregation.rs	finalize_stdev	682	PROVEN	Agg.finalizeStdev: finalizeStdev_small (n<=1 -> 0.0), finalizeStdev_big (divisor n-1), stdev_empty
 graph/src/runtime/functions/aggregation.rs	finalize_stdevp	704	PROVEN	Agg.finalizeStdevp: finalizeStdevp_empty, finalizeStdevp_nonempty (divisor n)
 # columnar owns: graph/src/runtime/batch.rs	any_null	144	(PROVEN there: VExpr constNull_spec (the any() scan of constant_nullness))
-graph/src/runtime/batch.rs	set	150	PROVEN	set_isNull
-graph/src/runtime/batch.rs	clear	160	PROVEN	clear_isNull
+graph/src/runtime/batch.rs	set	151	PROVEN	set_isNull
+graph/src/runtime/batch.rs	clear	161	PROVEN	clear_isNull
 # columnar owns: graph/src/runtime/batch.rs	classify_numeric	191	(PROVEN there: Column classifyNumeric: classifyExact_exact, classifyStored_toValues, classifyCo)
 # columnar owns: graph/src/runtime/batch.rs	classify_stored_column	241	(PROVEN there: Column classifyStored_toValues / classifyStored_get? (lossless))
 # columnar owns: graph/src/runtime/batch.rs	classify_column	279	(PROVEN there: Column classifyColumn_lossy (latent: no caller))

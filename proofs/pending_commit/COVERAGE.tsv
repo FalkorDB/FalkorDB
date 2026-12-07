@@ -4,7 +4,7 @@ graph/src/runtime/ops/delete.rs	staged_label_ids	196	PROVEN	Labels.stagedLabelId
 graph/src/graph/graph.rs	set_nodes_attributes	1882	PROVEN	via insert_attrs: Span.mergeSpan_correct (the store call is unchanged; the native index's `docs.native` staging beside it, graph_writes, is proofs/native_index's and writes nothing the store holds)
 graph/src/graph/graph.rs	import_node_attrs	1918	PROVEN	via import_attrs: Props.read_your_writes_new (store half; the `docs.native` staging beside it is proofs/native_index's)
 graph/src/graph/graph.rs	import_relationship_attrs	2078	PROVEN	via import_attrs: Props.read_your_writes_new (store half; the `docs.native` staging beside it is proofs/native_index's)
-graph/src/graph/graph.rs	set_relationships_attributes	2873	PROVEN	via insert_attrs: Span.mergeSpan_correct (store half; the `docs.native` staging beside it is proofs/native_index's)
+graph/src/graph/graph.rs	set_relationships_attributes	2888	PROVEN	via insert_attrs: Span.mergeSpan_correct (store half; the `docs.native` staging beside it is proofs/native_index's)
 graph/src/graph/attribute_store.rs	get_index_of	144	PROVEN	NameMap.getIndexOf = idOf: accessors
 graph/src/graph/attribute_store.rs	insert	156	PROVEN	NameMap.insert (= getOrInsert MAX, #3757): insert_wf; schema-hash key chain: insertC_inv, insertC_model
 graph/src/graph/attribute_store.rs	get_or_create	183	PROVEN	NameMap.getOrCreate (getOrInsert MAX, then u16::try_from, else NONE; #3757): getOrCreate_spec, getOrCreate_wf, getOrCreate_prefix, mint_cast_exact, uncapped_try_from_none; schema-hash key chain: getOrCreateC_inv, getOrCreateC_model
@@ -50,22 +50,22 @@ graph/src/graph/attribute_store.rs	new	1093	PROVEN	Content.new_spec
 graph/src/graph/attribute_store.rs	new_version	1100	PROVEN	Content.newVersion_eq (value copy)
 graph/src/graph/attribute_store.rs	trim	1105	PROVEN	Content.dtrim_ok
 graph/src/graph/attribute_store.rs	get_attr_by_idx	1112	PROVEN	Content.getAttr_eq
-graph/src/graph/attribute_store.rs	get_attrs_by_idx_batch_into	1123	PROVEN	Content.getBatch_spec
-graph/src/graph/attribute_store.rs	has_attributes	1138	PROVEN	Content.reads_spec
-graph/src/graph/attribute_store.rs	attr_count	1147	PROVEN	Content.reads_spec
-graph/src/graph/attribute_store.rs	entity_memory_usage	1156	PROVEN	Content.reads_spec (+Pack.heapBytes_eq)
-graph/src/graph/attribute_store.rs	get_attr_ids	1167	PROVEN	Content.reads_spec
-graph/src/graph/attribute_store.rs	get_all_attrs_by_id	1177	PROVEN	Content.reads_spec
-graph/src/graph/attribute_store.rs	remove_all	1187	PROVEN	Content.removeAll_spec
-graph/src/graph/attribute_store.rs	insert_attrs_rows	1207	PROVEN	Content.insertAttrs_spec on insertRows (zip view: attrUpdates_view)
-graph/src/graph/attribute_store.rs	insert_attrs	1256	PROVEN	Content.insertAttrs_spec
-graph/src/graph/attribute_store.rs	import_attrs	1292	PROVEN	Content.importAttrs_spec
-graph/src/graph/attribute_store.rs	import_attrs_resolved	1329	PROVEN	Content.importResolved (#3063: sort, dedup_by_key, drop trailing ATTRIBUTE_ID_NONE): importResolved_spec (no length precondition, u16 ids), normResolved_fits (≤ 65535 entries, set_span cast exact; #2539), normResolved_get (first column of a repeated id wins; NONE dropped), normResolved_sorted, importResolved_reads, resolved_duplicate_fixed
-graph/src/graph/attribute_store.rs	structural_memory_usage	1355	PROVEN	Content.structural_partition
-graph/src/graph/attribute_store.rs	encode_with_range	1366	PROVEN	Content.encode_spec (models the pre-#3438 `window … (max count 1)`), encode_decode_roundtrip; #3438 (`take count`, nth_live_id seek): SaveSlice.prEncode_spec, prEncode_eq_main (= pre-#3438 Content.encode for count > 0), count_zero_differs / count_zero_witness (count 0: new code writes nothing, old one entity; unreachable: SaveSlice.encoder_counts_pos), pr_encode_decode_roundtrip, walk_spec; roaring as SaveSlice.RSet (owners' abstraction; crate checked by the randomized test lean3438_roaring_contract)
-graph/src/graph/attribute_store.rs	nth_live_id	1424	PROVEN	SaveNthLive.nthLive_spec (n-th live id of 0..=max_id or None), nthLive_drop, nthLive_empty_deleted, nthLive_past_end, bsearch_spec, mid_bounds (no u64 overflow), rank_le / liveThrough_no_overflow (no u128 under/overflow); RSet.rank (SaveRoaring)
-graph/src/graph/attribute_store.rs	decode	1448	PROVEN	Content.decode_unimplemented
-graph/src/graph/attribute_store.rs	decode_with_count	1458	PROVEN	Content.decode_spec, encode_decode_roundtrip
+graph/src/graph/attribute_store.rs	get_attrs_by_idx_batch_into	1162	PROVEN	Content.getBatch_spec
+graph/src/graph/attribute_store.rs	has_attributes	1177	PROVEN	Content.reads_spec
+graph/src/graph/attribute_store.rs	attr_count	1186	PROVEN	Content.reads_spec
+graph/src/graph/attribute_store.rs	entity_memory_usage	1195	PROVEN	Content.reads_spec (+Pack.heapBytes_eq)
+graph/src/graph/attribute_store.rs	get_attr_ids	1206	PROVEN	Content.reads_spec
+graph/src/graph/attribute_store.rs	get_all_attrs_by_id	1216	PROVEN	Content.reads_spec
+graph/src/graph/attribute_store.rs	remove_all	1226	PROVEN	Content.removeAll_spec
+graph/src/graph/attribute_store.rs	insert_attrs_rows	1246	PROVEN	Content.insertAttrs_spec on insertRows (zip view: attrUpdates_view)
+graph/src/graph/attribute_store.rs	insert_attrs	1295	PROVEN	Content.insertAttrs_spec
+graph/src/graph/attribute_store.rs	import_attrs	1331	PROVEN	Content.importAttrs_spec
+graph/src/graph/attribute_store.rs	import_attrs_resolved	1368	PROVEN	Content.importResolved (#3063: sort, dedup_by_key, drop trailing ATTRIBUTE_ID_NONE): importResolved_spec (no length precondition, u16 ids), normResolved_fits (≤ 65535 entries, set_span cast exact; #2539), normResolved_get (first column of a repeated id wins; NONE dropped), normResolved_sorted, importResolved_reads, resolved_duplicate_fixed
+graph/src/graph/attribute_store.rs	structural_memory_usage	1394	PROVEN	Content.structural_partition
+graph/src/graph/attribute_store.rs	encode_with_range	1405	PROVEN	Content.encode_spec (models the pre-#3438 `window … (max count 1)`), encode_decode_roundtrip; #3438 (`take count`, nth_live_id seek): SaveSlice.prEncode_spec, prEncode_eq_main (= pre-#3438 Content.encode for count > 0), count_zero_differs / count_zero_witness (count 0: new code writes nothing, old one entity; unreachable: SaveSlice.encoder_counts_pos), pr_encode_decode_roundtrip, walk_spec; roaring as SaveSlice.RSet (owners' abstraction; crate checked by the randomized test lean3438_roaring_contract)
+graph/src/graph/attribute_store.rs	nth_live_id	1463	PROVEN	SaveNthLive.nthLive_spec (n-th live id of 0..=max_id or None), nthLive_drop, nthLive_empty_deleted, nthLive_past_end, bsearch_spec, mid_bounds (no u64 overflow), rank_le / liveThrough_no_overflow (no u128 under/overflow); RSet.rank (SaveRoaring)
+graph/src/graph/attribute_store.rs	decode	1487	PROVEN	Content.decode_unimplemented
+graph/src/graph/attribute_store.rs	decode_with_count	1497	PROVEN	Content.decode_spec, encode_decode_roundtrip
 graph/src/runtime/pending.rs	flatten_label_map	55	PROVEN	PA.flatten_spec
 graph/src/runtime/pending.rs	is_valid_property	73	PROVEN	PA.isValidP: validate_spec, validate_depth (lists moved to validate_list_property by #3339)
 graph/src/runtime/pending.rs	validate_list_property	102	PROVEN	PA.validateListProperty/validateItems/validateItem: validateItem_ok (accepted ⇒ old-valid ∧ d + depth ≤ 4096), validateItems_nest, validate_nest (#3339 b080a44c1); save/load: value_math stored_roundtrip (for vectors that fit the u32 dimension, `VecsFit`: validation accepts vectors of any length)
