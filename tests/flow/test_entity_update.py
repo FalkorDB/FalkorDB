@@ -808,6 +808,13 @@ class testEntityUpdate():
         res = self.graph.query("MATCH (n:A) SET n.v = [1.5, sqrt(-1)]")
         self.env.assertEqual(res.properties_set, 0)
 
+        # vectors: NaN replaces a number, and the same NaN vector is not a change
+        self.graph.query("CREATE (:V {v: vecf32([1.0, 2.0])})")
+        res = self.graph.query("MATCH (n:V) SET n.v = vecf32([1.0, sqrt(-1)])")
+        self.env.assertEqual(res.properties_set, 1)
+        res = self.graph.query("MATCH (n:V) SET n.v = vecf32([1.0, sqrt(-1)])")
+        self.env.assertEqual(res.properties_set, 0)
+
         # a point with a NaN coordinate replaces a point
         self.graph.query("CREATE (:P {v: point({latitude: 1, longitude: 2})})")
         res = self.graph.query("MATCH (n:P) SET n.v = point({latitude: sqrt(-1), longitude: 2})")

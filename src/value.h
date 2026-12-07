@@ -252,6 +252,13 @@ SIValue SIValue_Modulo(const SIValue a, const SIValue b);
 // if the the values are not of the same type, the macro DISJOINT is returned in disjointOrNull value. */
 int SIValue_Compare(const SIValue a, const SIValue b, int *disjointOrNull);
 
+// returns true if a and b are equal, treating NaN as a value:
+// a NaN is equal to another NaN and different from every number
+// (SIValue_Compare reports a NaN as equal to any number)
+// applies to doubles, list elements, point coordinates and vector elements
+// maps are not valid property values and are compared with SIValue_Compare
+bool SIValue_Equal_NaN(const SIValue a, const SIValue b);
+
 /* Update the provided hash state with the given SIValue. */
 void SIValue_HashUpdate(SIValue v, XXH64_state_t *state);
 

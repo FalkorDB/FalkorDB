@@ -986,6 +986,53 @@ XXH64_hash_t SIEdge_HashCode
 	return hashCode;
 }
 
+bool SIValue_Equal_NaN
+(
+	const SIValue a,
+	const SIValue b
+) {
+	SIType ta = SI_TYPE(a);
+	SIType tb = SI_TYPE(b);
+
+	if(ta == T_ARRAY && tb == T_ARRAY) {
+		uint32_t n = SIArray_Length(a);
+		if(n != SIArray_Length(b)) return false;
+		for(uint32_t i = 0; i < n; i++) {
+			if(!SIValue_Equal_NaN(SIArray_Get(a, i), SIArray_Get(b, i))) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	if(ta == T_POINT && tb == T_POINT) {
+		float a_lat = Point_lat(a), b_lat = Point_lat(b);
+		float a_lon = Point_lon(a), b_lon = Point_lon(b);
+		return (a_lat == b_lat || (isnan(a_lat) && isnan(b_lat))) &&
+			   (a_lon == b_lon || (isnan(a_lon) && isnan(b_lon)));
+	}
+
+	if(ta == T_VECTOR_F32 && tb == T_VECTOR_F32) {
+		uint32_t dim = SIVector_Dim(a);
+		if(dim != SIVector_Dim(b)) return false;
+		const float *ea = (const float*)SIVector_Elements(a);
+		const float *eb = (const float*)SIVector_Elements(b);
+		for(uint32_t i = 0; i < dim; i++) {
+			if(ea[i] != eb[i] && !(isnan(ea[i]) && isnan(eb[i]))) return false;
+		}
+		return true;
+	}
+
+	// numerics, including int vs double
+	if((ta & SI_NUMERIC) && (tb & SI_NUMERIC)) {
+		double da = SI_GET_NUMERIC(a);
+		double db = SI_GET_NUMERIC(b);
+		if(isnan(da) || isnan(db)) return isnan(da) && isnan(db);
+	}
+
+	return SIValue_Compare(a, b, NULL) == 0;
+}
+
 void SIValue_HashUpdate
 (
 	SIValue v,
