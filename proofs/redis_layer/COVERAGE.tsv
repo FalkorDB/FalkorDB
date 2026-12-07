@@ -273,8 +273,8 @@ src/commands/copy.rs	fork	20	AXIOMATISED	libc fork(2)
 src/commands/copy.rs	_exit	21	AXIOMATISED	libc _exit(2)
 src/commands/copy.rs	waitpid	22	AXIOMATISED	libc waitpid(2)
 src/commands/copy.rs	graph_copy	29	PROVEN	Commands.copyOut/tz/exitCode: copy_ok_iff, exited_iff (trailing_zeros>=7 = WIFEXITED); replica gets GRAPH.RESTORE of VecWriter bytes: BufferedIO.vec_roundtrip
-src/commands/debug.rs	graph_debug	30	PROVEN	Commands.debugCmd (#4133: arity floor 2, AUX with no action WrongArity from next_str, MVCC_STATS / INDEX_BUILD never replicated): debug_start, debug_aux_no_action, debug_new_not_replicated
-src/commands/debug.rs	debug_aux	50	PROVEN	Commands.debugCmd: debug_bad_action_replicated
+src/commands/debug.rs	graph_debug	31	PROVEN	Commands.debugCmd (#4133: arity floor 2, AUX with no action WrongArity from next_str, MVCC_STATS / INDEX_BUILD never replicated): debug_start, debug_aux_no_action, debug_new_not_replicated
+src/commands/debug.rs	debug_aux	51	PROVEN	Commands.debugCmd: debug_bad_action_replicated
 src/commands/effect.rs	graph_effect	25	PROVEN	Commands.effectCmd: effect_replicates_iff
 src/commands/explain.rs	explain	36	PROVEN	Commands.explainLine: explainLine_indent
 src/commands/explain.rs	graph_explain	59	PROVEN	Commands.explainCmd/explainCmdA: explain_missing, explain_inline, explain_flags_first, explain_flags_ok; QueryArgs.explainFront (parse_query_flags, explain.rs:65): four_commands_share
@@ -309,8 +309,8 @@ src/query_session.rs	QuerySession::allow_concurrent_write	287	PROVEN	QuerySessio
 src/query_session.rs	QuerySession::is_concurrent_writer	293	PROVEN	QuerySession.isConcurrentWriter (#4133): upgradeC_concurrent
 src/query_session.rs	QuerySession::become_concurrent_writer	479	PROVEN	QuerySession.becomeConcurrent (#4133): becomeConcurrent_spec (no lock taken; only an allowed reader on a graph with no RediSearch index, or a concurrent writer), becomeConcurrent_not_allowed, becomeConcurrent_rs
 src/query_session.rs	QuerySession::publish_concurrent	519	PROVEN	QuerySession.publishConcurrent (#4133): publishConcurrent_order (read lock dropped before the GIL, back under it, ends a reader without the GIL), publishConcurrent_refused, publishConcurrent_ok, publishConcurrent_panics; SearchConcurrency Locks.concurrent_writer_ordered
-src/commands/debug.rs	debug_mvcc_stats	72	PROVEN	Commands.debugMvccStats (#4133): debug_mvcc_stats_read, debug_mvcc_stats_reset, debug_mvcc_stats_bad
-src/commands/debug.rs	debug_index_build	98	PROVEN	Commands.debugIndexBuild (#4133; parse_unsigned_integer a parameter; delay_ms capped at MAX_BUILD_DELAY_MS = 1000): debug_index_build_ok, debug_index_build_bad, debug_index_build_delay_capped, debug_index_build_delay_le
+src/commands/debug.rs	debug_mvcc_stats	73	PROVEN	Commands.debugMvccStats (#4133): debug_mvcc_stats_read, debug_mvcc_stats_reset, debug_mvcc_stats_bad
+src/commands/debug.rs	debug_index_build	99	PROVEN	Commands.debugIndexBuild (#4133; parse_unsigned_integer a parameter; batch capped at online_build::MAX_TEST_BATCH = 4000000, then delay_ms at MAX_BUILD_DELAY_MS = 1000, each with its own error): debug_index_build_ok, debug_index_build_bad, debug_index_build_batch_capped, debug_index_build_delay_capped, debug_index_build_delay_le
 graph/src/mvcc_stats.rs	Event::name	76	PROVEN	Commands.eventNames (#4133, over Event::ALL): eventNames_nodup, eventNames_length
 graph/src/mvcc_stats.rs	record	101	PROVEN	Commands.statsRecord (one relaxed fetch_add): statsRecord_get
 graph/src/mvcc_stats.rs	snapshot	107	PROVEN	Commands.statsSnapshot: statsSnapshot_names
