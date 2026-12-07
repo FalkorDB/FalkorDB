@@ -641,6 +641,10 @@ unsafe fn decode_triple(ptr: *const u8) -> [u64; 3] {
 /// document across its fields in the order the fields are added, and the distance between two
 /// words is part of a score.
 ///
+/// "Declared" is the order in which the attributes entered the label's index, whichever kind of
+/// index brought them, as in the C engine (`idx->fields`): a range index on `b` followed by a
+/// full-text index on `(a, b)` gives `b, a`.
+///
 /// The iteration order of a `HashMap` will not do: each map has its own.
 pub type FieldsInOrder = Vec<(ArcStr, Vec<Arc<Field>>)>;
 

@@ -450,15 +450,39 @@ class testFulltextFieldOrder():
 
     # the declaration order, not the alphabetical one
     def test03_declaration_order_is_not_alphabetical(self):
-        self.graph.query("CREATE FULLTEXT INDEX FOR (n:Reversed) ON (n.b, n.a)")
-        wait_for_indices_to_sync(self.graph)
+        # population and commit, as in test01
         for id in range(FIELD_ORDER_NODE_COUNT):
             self.create_node('Reversed', id)
+        self.graph.query("CREATE FULLTEXT INDEX FOR (n:Reversed) ON (n.b, n.a)")
+        wait_for_indices_to_sync(self.graph)
+        for id in range(FIELD_ORDER_NODE_COUNT, 2 * FIELD_ORDER_NODE_COUNT):
+            self.create_node('Reversed', id)
 
-        self.env.assertEqual(len(self.scores('Reversed', '"y x"')), FIELD_ORDER_NODE_COUNT)
+        self.env.assertEqual(len(self.scores('Reversed', '"y x"')), 2 * FIELD_ORDER_NODE_COUNT)
         self.env.assertEqual(self.scores('Reversed', '"y z"'), [])
 
-    def test04_relationships(self):
+    # A property keeps the place it took when it first entered the label's
+    # index, whichever kind of index brought it, as in the C engine: a range
+    # index on `b` puts `b` before the `a` of a later full-text index on (a, b).
+    def test04_a_property_keeps_its_first_place(self):
+        self.graph.query("CREATE INDEX FOR (n:Ranged) ON (n.b)")
+        for id in range(FIELD_ORDER_NODE_COUNT):
+            self.create_node('Ranged', id)
+        self.graph.query("CREATE FULLTEXT INDEX FOR (n:Ranged) ON (n.a, n.b)")
+        wait_for_indices_to_sync(self.graph)
+        for id in range(FIELD_ORDER_NODE_COUNT, 2 * FIELD_ORDER_NODE_COUNT):
+            self.create_node('Ranged', id)
+
+        self.env.assertEqual(len(self.scores('Ranged', '"y x"')), 2 * FIELD_ORDER_NODE_COUNT)
+        self.env.assertEqual(self.scores('Ranged', '"y z"'), [])
+
+    def relationship_scores(self, query):
+        result = self.graph.query(
+            f"CALL db.idx.fulltext.queryRelationships('R', '{query}') "
+            "YIELD relationship, score RETURN relationship.id, score ORDER BY relationship.id")
+        return result.result_set
+
+    def test05_relationships(self):
         for id in range(FIELD_ORDER_NODE_COUNT):
             self.graph.query(
                 f"CREATE (:N)-[:R {{id: {id}, a: 'x f1 f2 f3 f4 f5 y', b: 'z y'}}]->(:N)")
@@ -468,16 +492,17 @@ class testFulltextFieldOrder():
             self.graph.query(
                 f"CREATE (:N)-[:R {{id: {id}, a: 'x f1 f2 f3 f4 f5 y', b: 'z y'}}]->(:N)")
 
-        result = self.graph.query(
-            "CALL db.idx.fulltext.queryRelationships('R', 'x y') "
-            "YIELD relationship, score RETURN relationship.id, score ORDER BY relationship.id")
-        self.env.assertEqual([row[0] for row in result.result_set], list(range(2 * FIELD_ORDER_NODE_COUNT)))
-        self.env.assertEqual(len({row[1] for row in result.result_set}), 1)
+        scores = self.relationship_scores('x y')
+        self.env.assertEqual([row[0] for row in scores], list(range(2 * FIELD_ORDER_NODE_COUNT)))
+        self.env.assertEqual(len({row[1] for row in scores}), 1)
+        self.env.assertEqual(len(self.relationship_scores('"y z"')), 2 * FIELD_ORDER_NODE_COUNT)
+        self.env.assertEqual(self.relationship_scores('"y x"'), [])
 
     # the indexes are rebuilt from the graph when it is loaded (#3847)
-    def test05_scores_survive_a_reload(self):
+    def test06_scores_survive_a_reload(self):
         before = [self.assert_one_score('Doc', query, 2 * FIELD_ORDER_NODE_COUNT)
                   for query in ['x y', 'x | y']]
+        relationships_before = self.relationship_scores('x y')
         for _ in range(5):
             self.env.dumpAndReload()
             self.graph = self.db.select_graph(FIELD_ORDER_GRAPH_ID)
@@ -485,4 +510,7 @@ class testFulltextFieldOrder():
             after = [self.assert_one_score('Doc', query, 2 * FIELD_ORDER_NODE_COUNT)
                      for query in ['x y', 'x | y']]
             self.env.assertEqual(after, before)
-            self.env.assertEqual(len(self.scores('Reversed', '"y x"')), FIELD_ORDER_NODE_COUNT)
+            self.env.assertEqual(len(self.scores('Reversed', '"y x"')), 2 * FIELD_ORDER_NODE_COUNT)
+            self.env.assertEqual(len(self.scores('Ranged', '"y x"')), 2 * FIELD_ORDER_NODE_COUNT)
+            self.env.assertEqual(self.relationship_scores('x y'), relationships_before)
+            self.env.assertEqual(self.relationship_scores('"y x"'), [])
