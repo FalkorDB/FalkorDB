@@ -64,6 +64,10 @@ jobs:
       # from this repository: the release gate runs only for those, since its
       # VM gets compute write access.
       same_repo: ${{ steps.fork.outputs.same_repo }}
+      # 'true' when every changed file is an agent instruction file (the
+      # pattern in the `check` step): nothing the engine builds or runs changed,
+      # so the code jobs skip and ci-gate accepts their skips.
+      agent_only: ${{ steps.check.outputs.agent_only }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -144,12 +148,30 @@ jobs:
           # change reads as changed=false, non-deterministically, depending on
           # whether the diff filled the pipe buffer first.
           # shellcheck disable=SC2086
-          git diff --name-only $RANGE > /tmp/changed-files.txt
+          # --no-renames: a file renamed into an agent path (src/a.rs -> CLAUDE.md)
+          # must list its old path too, or the move would read as agent-only.
+          git diff --name-only --no-renames $RANGE > /tmp/changed-files.txt
           echo "pattern=${PATTERN}" >> "$GITHUB_OUTPUT"
           if grep -qE "$PATTERN" /tmp/changed-files.txt; then
             echo "changed=true" | tee -a "$GITHUB_OUTPUT"
           else
             echo "changed=false" | tee -a "$GITHUB_OUTPUT"
+          fi
+          # Agent instruction files: the files that tell a coding agent or a
+          # reviewer what to do, and that no build, test or image reads. True
+          # only for a non-empty list in which every file matches; an empty
+          # list (nothing resolved) must not read as "only agent files".
+          # `grep -q -v` succeeds when some file does NOT match. .claude/ is
+          # included: proof-impact's re-prove reads .claude/skills/proofs, but
+          # it runs only when a verified function changed, and an agent-only
+          # pull request changes none.
+          # Keep in step with paths-ignore in codeql.yml and the pattern in
+          # rust-push.yml's promote-edge.
+          AGENT_PATTERN='^((.*/)?CLAUDE\.md|REVIEW\.md|(.*/)?AGENTS\.md|\.claude/.*|\.github/copilot-instructions\.md|\.github/instructions/.*)$'
+          if [ -s /tmp/changed-files.txt ] && ! grep -qvE "$AGENT_PATTERN" /tmp/changed-files.txt; then
+            echo "agent_only=true" | tee -a "$GITHUB_OUTPUT"
+          else
+            echo "agent_only=false" | tee -a "$GITHUB_OUTPUT"
           fi
 
       # Infrastructure changes from a fork are refused rather than handled.
@@ -295,6 +317,10 @@ jobs:
   # Flow-test file split, shared by the image-free tier below and by the
   # RC pipeline. One definition; both callers read the same buckets.
   flow-test-matrix:
+    needs: check-files
+    # Skipped for an agent-only pull request; `!cancelled()` keeps it running as
+    # before when check-files itself fails (ci-gate fails on that anyway).
+    if: ${{ !cancelled() && needs.check-files.outputs.agent_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -315,6 +341,7 @@ jobs:
     needs: [check-files, docker, flow-test-matrix]
     if: >-
       ${{ !cancelled()
+          && needs.check-files.outputs.agent_only != 'true'
           && (needs.docker.result == 'success' || needs.docker.result == 'skipped')
           && needs.flow-test-matrix.result == 'success' }}
     uses: ./.github/workflows/_ci-pipeline.yml
@@ -343,7 +370,7 @@ jobs:
     needs:
       - check-files
       - docker
-    if: ${{ !cancelled() && (needs.docker.result == 'success' || needs.docker.result == 'skipped') }}
+    if: ${{ !cancelled() && needs.check-files.outputs.agent_only != 'true' && (needs.docker.result == 'success' || needs.docker.result == 'skipped') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -380,7 +407,7 @@ jobs:
     needs:
       - check-files
       - docker
-    if: ${{ !cancelled() && (needs.docker.result == 'success' || needs.docker.result == 'skipped') }}
+    if: ${{ !cancelled() && needs.check-files.outputs.agent_only != 'true' && (needs.docker.result == 'success' || needs.docker.result == 'skipped') }}
     permissions:
       contents: read
     steps:
@@ -444,7 +471,8 @@ jobs:
   # rebuilding it (#3893). A pull request runs it only when
   # labelled `ci-macos` (read from the event, so push after adding the label).
   macos:
-    if: ${{ github.event_name == 'merge_group' || contains(github.event.pull_request.labels.*.name, 'ci-macos') }}
+    needs: check-files
+    if: ${{ !cancelled() && needs.check-files.outputs.agent_only != 'true' && (github.event_name == 'merge_group' || contains(github.event.pull_request.labels.*.name, 'ci-macos')) }}
     uses: ./.github/workflows/_build-macos.yml
     permissions:
       contents: read
@@ -456,7 +484,7 @@ jobs:
     needs:
       - check-files
       - docker
-    if: ${{ !cancelled() && (needs.docker.result == 'success' || needs.docker.result == 'skipped') }}
+    if: ${{ !cancelled() && needs.check-files.outputs.agent_only != 'true' && (needs.docker.result == 'success' || needs.docker.result == 'skipped') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -591,7 +619,7 @@ jobs:
   # merge; a version branch's failure blocks through its image leg instead.
   browser-report:
     needs: [check-files, ci-pipeline]
-    if: ${{ !cancelled() && needs.check-files.outputs.browser_check != 'off' }}
+    if: ${{ !cancelled() && needs.check-files.outputs.agent_only != 'true' && needs.check-files.outputs.browser_check != 'off' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -682,6 +710,7 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
           PERF_REQUIRED: ${{ needs.check-files.outputs.perf_below != '' && needs.check-files.outputs.same_repo == 'true' }}
+          AGENT_ONLY: ${{ needs.check-files.outputs.agent_only }}
         run: |
           set -euo pipefail
           echo "$RESULTS" | jq .
@@ -694,12 +723,26 @@ jobs:
           # `perf` and `perf-cov` (the release gate) must succeed in the merge
           # queue of a version branch for a pull request from this repository,
           # and are skipped everywhere else (a fork's queued pull request too).
-          echo "$RESULTS" | jq -e --arg event "$EVENT" --arg perf "$PERF_REQUIRED" '
-            (.docker.result | . == "success" or . == "skipped")
-            and (.macos.result | . == "success" or (. == "skipped" and $event != "merge_group"))
-            and ([.perf.result, .["perf-cov"].result]
-                 | all(. == "success" or (. == "skipped" and $perf != "true")))
-            and (to_entries
-                 | map(select(.key | IN("docker", "macos", "perf", "perf-cov") | not))
-                 | all(.value.result == "success"))
+          #
+          # One more legitimate skip: a pull request that changes only agent
+          # instruction files (check-files' `agent_only`) skips every code job
+          # by design. That is accepted only when check-files itself succeeded
+          # and said so; there, every other prerequisite must be success or
+          # skipped, so a failure or a cancellation still fails the gate. A
+          # failed check-files leaves agent_only empty, and any skip then falls
+          # under the rule above.
+          echo "$RESULTS" | jq -e --arg event "$EVENT" --arg perf "$PERF_REQUIRED" --arg agent "$AGENT_ONLY" '
+            if $agent == "true" and .["check-files"].result == "success" then
+              to_entries
+              | map(select(.key != "check-files"))
+              | all(.value.result == "success" or .value.result == "skipped")
+            else
+              (.docker.result | . == "success" or . == "skipped")
+              and (.macos.result | . == "success" or (. == "skipped" and $event != "merge_group"))
+              and ([.perf.result, .["perf-cov"].result]
+                   | all(. == "success" or (. == "skipped" and $perf != "true")))
+              and (to_entries
+                   | map(select(.key | IN("docker", "macos", "perf", "perf-cov") | not))
+                   | all(.value.result == "success"))
+            end
           ' > /dev/null

@@ -23,6 +23,17 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+    # An agent-only pull request (rust-pr.yml's `agent_only`): nothing here reads
+    # these files. A filter skips only when EVERY changed file matches. Keep the
+    # list in step with AGENT_PATTERN in rust-pr.yml. CodeQL is not a required
+    # check; if it ever becomes one, this filter must go.
+    paths-ignore:
+      - "**/CLAUDE.md"
+      - "REVIEW.md"
+      - "**/AGENTS.md"
+      - ".claude/**"
+      - ".github/copilot-instructions.md"
+      - ".github/instructions/**"
   schedule:
     # Weekly, matching the cadence default setup was configured with. Offset
     # from master's Monday 05:33 scan so the two do not contend for runners.
