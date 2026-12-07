@@ -494,7 +494,12 @@ class testGraphRestoreResync():
     def __init__(self):
         if SANITIZER:
             Environment.skip(None)  # replication under a sanitizer is not reliable
-        self.env, self.db = Env(env='oss')
+        # A PRIVATE SERVER, and that is what the immutable CACHE_SIZE (at its default) is for:
+        # the flow matrix sends a file whose Env() sets one to a spawned instance rather than
+        # the shared service container. The fake master lives in this process, so the server
+        # has to be somewhere 127.0.0.1 reaches this process; in the service container it is
+        # not, and REPLICAOF NO ONE would also be run against the shared server.
+        self.env, self.db = Env(env='oss', moduleArgs='CACHE_SIZE 25')
         self.conn = self.env.getConnection()
 
     def test01_an_undecodable_replicated_restore_forces_a_full_resync(self):

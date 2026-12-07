@@ -2195,7 +2195,12 @@ impl Decode<19> for Value {
 }
 
 /// The most elements a decoded list reserves room for before any have been read.
-const MAX_LIST_RESERVE: usize = 1024;
+///
+/// Small, because the reservation is made at every nesting level before the elements are
+/// validated: a payload of nested list headers, 16 bytes each, can reach [`MAX_VALUE_NESTING`]
+/// levels, so what it can make the decoder reserve is `MAX_VALUE_NESTING * MAX_LIST_RESERVE`
+/// slots. Lists of any ordinary length fit; a longer one grows from here.
+const MAX_LIST_RESERVE: usize = 16;
 
 /// [`Value::decode`] for a value inside `depth` enclosing arrays.
 ///
