@@ -462,8 +462,9 @@ theorem edgeScanOp_error_iff (g : G) (ep : Nat → Option (Nat × Nat)) (t : Str
 def redisearchFieldsAll (fields : List (String × List Field)) : List (String × List Field) := fields
 
 /-- `redisearch_fields` with `index-falkordb` (`graph.rs`): per key, drop the Range fields
-    (`!matches!(f.ty, IndexType::Range)`), and drop the key when nothing is left. The `HashMap` is an
-    association list with unique keys; the statements are per entry. -/
+    (`!matches!(f.ty, IndexType::Range)`), and drop the key when nothing is left. Since #4167 the input
+    and output are `FieldsInOrder` (a `Vec` in declaration order, built by `fields_in_order`), modelled
+    exactly by the list; the order is kept (`redisearchFields_keys_sublist`). -/
 def redisearchFields (fields : List (String × List Field)) : List (String × List Field) :=
   fields.filterMap (fun kf =>
     let kept := kf.2.filter (fun f => !(f.ty == .range))
@@ -524,6 +525,19 @@ theorem redisearchFields_drops_range_only (fields : List (String × List Field))
   rw [List.filter_eq_nil_iff]
   intro f hf
   simp [h l hl f hf]
+
+/-- **The declaration order is kept** (#4167): the keys fed to RediSearch are the input keys, in the
+    input order, with the Range-only ones dropped. -/
+theorem redisearchFields_keys_sublist (fields : List (String × List Field)) :
+    ((redisearchFields fields).map (·.1)).Sublist (fields.map (·.1)) := by
+  unfold redisearchFields
+  induction fields with
+  | nil => simp
+  | cons kf rest ih =>
+    simp only [List.filterMap_cons, List.map_cons]
+    by_cases he : (kf.2.filter (fun f => !(f.ty == .range))).isEmpty = true
+    · simp only [he, ite_true]; exact ih.cons _
+    · simp only [he, Bool.false_eq_true, ite_false, List.map_cons]; exact ih.cons₂ _
 
 /-- Filtering twice changes nothing. -/
 theorem redisearchFields_idem (fields : List (String × List Field)) :

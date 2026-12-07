@@ -243,6 +243,10 @@ def getVectorMetric (I : Ixr) (l a : String) : Option String := do
 def getVectorDimension (I : Ixr) (l a : String) : Option Nat :=
   (vectorField I l a).bind (fun f => f.vopts.map (·.dimension))
 def getFields (I : Ixr) (l : String) : AMap (List Field) := ((I.map.get l).map (·.fields)).getD []
+/-- `get_fields_in_order` (`indexer.rs`, #4167): the label's `Index::fields_in_order`, empty when
+the label has no index. -/
+def getFieldsInOrder (I : Ixr) (l : String) : List (String × List Field) :=
+  ((I.map.get l).map (·.fieldsInOrder)).getD []
 def getAllFields (I : Ixr) : List (String × AMap (List Field)) :=
   (I.map.filter (fun p => !p.2.isEmpty)).map (fun p => (p.1, p.2.fields))
 /-- `index_info` (`indexer.rs`): non-empty indexes, sorted by label (`le`
@@ -509,6 +513,17 @@ theorem lookups (I : Ixr) (l a : String) (t : IType) :
     I.getFields l = ((I.map.get l).map (·.fields)).getD [] := by
   simp only [hasFieldForLabel, isLabelIndexed, isAttrIndexed, hasIndexedAttr, hasIndex, route, getFields]
   cases I.map.get l <;> simp
+
+/-- **`get_fields_in_order`**: the same entries as `get_fields`, listed in the declaration order of the
+label's attributes (`field_order`); nothing for a label without an index. -/
+theorem getFieldsInOrder_spec (I : Ixr) (l : String) :
+    (I.map.get l = none → I.getFieldsInOrder l = []) ∧
+    ∀ x, I.map.get l = some x → x.Inv →
+      (I.getFieldsInOrder l).map (·.1) = x.order ∧
+      ∀ a fs, (a, fs) ∈ I.getFieldsInOrder l ↔ (I.getFields l).get a = some fs := by
+  refine ⟨fun h => by simp [getFieldsInOrder, h], fun x hx hi => ?_⟩
+  simp only [getFieldsInOrder, getFields, hx, Option.map_some, Option.getD_some]
+  exact Idx.fieldsInOrder_spec x hi
 
 /-- `is_label_indexed` implies `has_field_for_label`: a pending (populating)
 index is never reported as usable. -/

@@ -437,5 +437,59 @@ theorem recreateIndex_ok (x : Idx) (label : String) (langOk : String → Bool) (
         obtain ⟨rf, h1, h2⟩ := a3 f this
         exact ⟨rf, h1, fun g hg => by simp only [bumpId]; exact h2 g hg⟩
 
+/-! ## `fields_in_order` (`mod.rs`, #4167): the field map as a list in declaration order -/
+
+/-- The free fn `fields_in_order` (`mod.rs`): for each attribute of `field_order`, in order, its entry
+of `fields`; an attribute missing from `fields` is skipped (`filter_map`). -/
+def fieldsInOrderOf (m : AMap (List Field)) (order : List String) : List (String × List Field) :=
+  order.filterMap (fun a => (m.get a).map (a, ·))
+
+/-- `Index::fields_in_order` (`mod.rs`). -/
+def fieldsInOrder (x : Idx) : List (String × List Field) := fieldsInOrderOf x.fields x.order
+
+theorem fieldsInOrderOf_mem (m : AMap (List Field)) (order : List String) (a : String) (l : List Field) :
+    (a, l) ∈ fieldsInOrderOf m order ↔ a ∈ order ∧ m.get a = some l := by
+  simp only [fieldsInOrderOf, List.mem_filterMap, Option.map_eq_some_iff, Prod.mk.injEq]
+  constructor
+  · rintro ⟨b, hb, l', hl', rfl, rfl⟩; exact ⟨hb, hl'⟩
+  · rintro ⟨ha, hl⟩; exact ⟨a, ha, l, hl, rfl, rfl⟩
+
+/-- The keys come out in `order`'s order: a sublist of it. -/
+theorem fieldsInOrderOf_keys_sublist (m : AMap (List Field)) (order : List String) :
+    ((fieldsInOrderOf m order).map (·.1)).Sublist order := by
+  induction order with
+  | nil => simp [fieldsInOrderOf]
+  | cons a o ih =>
+    simp only [fieldsInOrderOf, List.filterMap_cons] at *
+    cases m.get a with
+    | none => exact ih.cons a
+    | some l => simpa using ih.cons₂ a
+
+/-- When every attribute of `order` is a key, the keys are exactly `order`. -/
+theorem fieldsInOrderOf_keys (m : AMap (List Field)) (order : List String)
+    (h : ∀ a ∈ order, a ∈ AMap.keys m) : (fieldsInOrderOf m order).map (·.1) = order := by
+  induction order with
+  | nil => rfl
+  | cons a o ih =>
+    have ha := (AMap.get_isSome m a).mpr (h a (by simp))
+    simp only [fieldsInOrderOf, List.filterMap_cons] at *
+    cases hg : m.get a with
+    | none => rw [hg] at ha; cases ha
+    | some l => simp [ih (fun b hb => h b (by simp [hb]))]
+
+/-- **`Index::fields_in_order`**: under the `field_order` invariant it lists every attribute once, in
+declaration order (`field_order`), each with exactly its fields. -/
+theorem fieldsInOrder_spec (x : Idx) (h : Inv x) :
+    x.fieldsInOrder.map (·.1) = x.order ∧
+      ∀ a l, (a, l) ∈ x.fieldsInOrder ↔ x.fields.get a = some l := by
+  obtain ⟨_, _, h3⟩ := h
+  refine ⟨fieldsInOrderOf_keys _ _ (fun a ha => (h3 a).mp ha), fun a l => ?_⟩
+  rw [fieldsInOrder, fieldsInOrderOf_mem]
+  constructor
+  · exact fun h => h.2
+  · intro hl
+    have : (x.fields.get a).isSome := by rw [hl]; rfl
+    exact ⟨(h3 a).mpr ((AMap.get_isSome _ _).mp this), hl⟩
+
 end Idx
 end IndexLayer.Meta
