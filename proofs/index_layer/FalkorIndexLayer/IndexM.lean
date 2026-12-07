@@ -157,6 +157,10 @@ def setProgress (x : Idx) (p t : Nat) : Idx := { x with progress := p, total := 
 def progressOf (x : Idx) : Nat × Nat := (x.progress, x.total)
 def languageOf (x : Idx) : Option String := x.language
 def setLanguage (x : Idx) (l : Option String) : Idx := { x with language := l }
+/-- `Index::document_language` (`mod.rs`): the language as a `CString`, `none`
+when there is none or `CString::new` fails on a NUL. -/
+def documentLanguage (x : Idx) : Option String :=
+  x.language.bind (fun l => if hasNul l then none else some l)
 def stopwordsOf (x : Idx) : Option (List String) := x.stopwords
 def setStopwords (x : Idx) (s : Option (List String)) : Idx := { x with stopwords := s }
 /-- `memory_usage` (`mod.rs`); `mem` = `RediSearch_MemUsage` (FFI). -/
@@ -328,6 +332,19 @@ theorem setters (x : Idx) (p t : Nat) (l : Option String) (s : Option (List Stri
     (x.setStopwords s).stopwordsOf = s ∧ (x.setProgress p t).fields = x.fields ∧
     (x.setLanguage l).fields = x.fields ∧ (x.setStopwords s).fields = x.fields := by
   simp [setProgress, progressOf, setLanguage, languageOf, setStopwords, stopwordsOf]
+/-- `document_language` is the index's language whenever that has no NUL
+(which `create_rs_index` guarantees for an index that exists), else `none`. -/
+theorem documentLanguage_spec (x : Idx) :
+    x.documentLanguage = (match x.language with
+      | some l => if hasNul l then none else some l
+      | none => none) := by
+  unfold documentLanguage; cases x.language <;> rfl
+theorem documentLanguage_clean (x : Idx) (h : ∀ l, x.language = some l → hasNul l = false) :
+    x.documentLanguage = x.languageOf := by
+  unfold documentLanguage languageOf
+  cases hl : x.language with
+  | none => rfl
+  | some l => simp [h l hl]
 theorem memoryUsage_spec (x : Idx) (mem : Nat → Nat) :
     x.memoryUsage mem = if h : x.spec.isSome then mem (x.spec.get h) else 0 := by
   cases hs : x.spec <;> simp [memoryUsage, hs]

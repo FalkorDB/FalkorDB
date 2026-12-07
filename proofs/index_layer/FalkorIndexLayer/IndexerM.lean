@@ -243,6 +243,8 @@ def getVectorMetric (I : Ixr) (l a : String) : Option String := do
 def getVectorDimension (I : Ixr) (l a : String) : Option Nat :=
   (vectorField I l a).bind (fun f => f.vopts.map (·.dimension))
 def getFields (I : Ixr) (l : String) : AMap (List Field) := ((I.map.get l).map (·.fields)).getD []
+/-- `Indexer::document_language` (`indexer.rs`). -/
+def documentLanguage (I : Ixr) (l : String) : Option String := (I.map.get l).bind (·.documentLanguage)
 def getAllFields (I : Ixr) : List (String × AMap (List Field)) :=
   (I.map.filter (fun p => !p.2.isEmpty)).map (fun p => (p.1, p.2.fields))
 /-- `index_info` (`indexer.rs`): non-empty indexes, sorted by label (`le`
@@ -561,6 +563,14 @@ theorem getAllFields_spec (I : Ixr) (l : String) (m : AMap (List Field)) :
   constructor
   · rintro ⟨a, b, ⟨h1, h2⟩, rfl, rfl⟩; exact ⟨b, h1, h2, rfl⟩
   · rintro ⟨x, h1, h2, rfl⟩; exact ⟨l, x, ⟨h1, h2⟩, rfl, rfl⟩
+
+/-- `Indexer::document_language`: the `document_language` of `l`'s index, `none`
+when `l` has none. -/
+theorem documentLanguage_spec (I : Ixr) (l : String) :
+    I.documentLanguage l = (match I.map.get l with
+      | some x => x.documentLanguage
+      | none => none) := by
+  unfold documentLanguage; cases I.map.get l <;> rfl
 
 /-- `index_info`: a permutation of the non-empty indexes, sorted by label
 (given only that `le` is a total preorder, which `String::cmp` is). -/
