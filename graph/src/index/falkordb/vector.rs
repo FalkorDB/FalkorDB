@@ -35,6 +35,7 @@ use roaring::RoaringBitmap;
 use simsimd::SpatialSimilarity;
 
 use crate::graph::attribute_store::{AttributeStore, prefetch};
+use crate::index::falkordb::data_structures::cow_btree::CowBTree;
 
 /// SPIKE W1 temporary timers: nanoseconds and counts, summed across inserts. Read with
 /// `GRAPH.DEBUG VSTATS`.
@@ -1183,6 +1184,10 @@ struct Scratch {
     j2_gi: u16,
     /// SPIKE J2 Q1: by node id, the index of the newest graph holding a record or tombstone of it.
     newest: Vec<u16>,
+    /// SPIKE M1: the same map as a copy-on-write B-tree (mode 3): one tuple (id, u32::MAX - index)
+    /// per record or tombstone of a graph newer than main, so the first doc is the newest; an id
+    /// with no tuple is newest in main.
+    tree: Option<CowBTree<256, 256, 4>>,
 }
 
 impl Scratch {
@@ -1749,6 +1754,7 @@ impl VectorIndex {
         // SPIKE J2 Q1: the dead-check mode, read once; the map is put back before returning.
         let (j2, j2_gi) = (sc.j2, sc.j2_gi);
         let newest = std::mem::take(&mut sc.newest);
+        let tree = sc.tree.take();
         let hops = dead_mode();
         // SPIKE T3: 255 = no hop limit (a dead node is passed whenever reached, once per query).
         let unlimited = hops == 255;
@@ -1767,6 +1773,14 @@ impl VectorIndex {
             if j2 == 1 {
                 *lk += 1;
                 return newest[x as usize] != j2_gi;
+            }
+            if j2 == 3 {
+                *lk += 1;
+                let gi = tree
+                    .as_ref()
+                    .and_then(|t| t.first_doc(u64::from(x)))
+                    .map_or(0, |d| u64::from(u32::MAX) - d);
+                return gi != u64::from(j2_gi);
             }
             for g in newer {
                 *lk += 1;
@@ -1959,6 +1973,7 @@ impl VectorIndex {
         // SPIKE D5: search distances count in this thread's merge distances too.
         mdist_add(sc.evals - evals0);
         sc.newest = newest;
+        sc.tree = tree;
         cand.into_iter().map(|c| (c.0, c.1)).collect()
     }
 
@@ -3361,7 +3376,8 @@ impl VectorSet {
     }
 
     /// SPIKE J2 Q1: [`Self::query`] with the dead check of `mode`: 0 today, 1 one read of the
-    /// newest-graph map in this thread's scratch (set by the caller), 2 no newer-graph check.
+    /// newest-graph map in this thread's scratch (set by the caller), 2 no newer-graph check,
+    /// 3 (SPIKE M1) one lookup in the map's B-tree form in the scratch (set by the caller).
     #[must_use]
     pub fn query_j2(
         &self,
@@ -6645,6 +6661,70 @@ mod tests {
                 }
             }
             SCRATCH.with(|sc| sc.borrow_mut().newest = newest.clone());
+            // SPIKE M1: the map as a copy-on-write B-tree, kept as production would: one
+            // `insert_batch` per freeze, oldest graph first, while a reader holds the previous
+            // version. Per freeze: the batch's time and the bytes of leaf pages the new version does
+            // not share with the previous one. Then a merge's cleanup: the oldest half of the frozen
+            // graphs' tuples removed in one `remove_batch`, on a snapshot.
+            let mut tree: CowBTree<256, 256, 4> = CowBTree::new();
+            let (mut freeze_us, mut fresh_bytes) = (vec![], vec![]);
+            let mut prev_leaves: std::collections::HashSet<usize> = std::collections::HashSet::new();
+            let mut batches: Vec<Vec<(u64, u64)>> = vec![];
+            for (gi, g) in list.iter().enumerate().skip(1) {
+                let doc = u64::from(u32::MAX - gi as u32);
+                let mut batch: Vec<(u64, u64)> = g.recs.ids().map(|x| (u64::from(x), doc)).collect();
+                batch.extend(g.dead.iter().map(|x| (u64::from(x), doc)));
+                batch.sort_unstable();
+                batch.dedup();
+                let reader = tree.clone();
+                let t = std::time::Instant::now();
+                tree.insert_batch(&batch);
+                freeze_us.push(t.elapsed().as_secs_f64() * 1e6);
+                let leaves = tree.leaves();
+                fresh_bytes.push(
+                    leaves.iter().filter(|(_, a)| !prev_leaves.contains(&(a.as_ptr() as usize))).map(|(_, a)| a.len()).sum::<usize>(),
+                );
+                prev_leaves = leaves.iter().map(|(_, a)| a.as_ptr() as usize).collect();
+                drop(reader);
+                batches.push(batch);
+            }
+            let leaves = tree.leaves();
+            let compact = leaves.iter().filter(|(f, _)| matches!(f, crate::index::falkordb::data_structures::cow_btree::LeafFormat::Compact)).count();
+            let entries = tree.len();
+            let mut consumed: Vec<(u64, u64)> = batches[..batches.len() / 2].concat();
+            consumed.sort_unstable();
+            let mut after = tree.clone();
+            let t = std::time::Instant::now();
+            after.remove_batch(&consumed);
+            let remove_us = t.elapsed().as_secs_f64() * 1e6;
+            assert_eq!(after.len(), entries - consumed.len(), "cleanup removed exactly the consumed tuples");
+            drop(after);
+            // Every id's newest graph from the tree matches the array map.
+            for (x, &gi) in newest.iter().enumerate() {
+                if gi == u16::MAX {
+                    continue;
+                }
+                let t = tree.first_doc(x as u64).map_or(0, |d| u64::from(u32::MAX) - d);
+                assert_eq!(t, u64::from(gi), "tree and array agree on id {x}");
+            }
+            let mut fu = freeze_us.clone();
+            fu.sort_by(f64::total_cmp);
+            let mut fb = fresh_bytes.clone();
+            fb.sort_unstable();
+            println!(
+                "{{\"work\":\"{work}\",\"frozen\":{frozen},\"state\":\"m1_tree\",\"entries\":{entries},\"leaves\":{},\"compact_leaves\":{compact},\"heap_bytes\":{},\"array_bytes\":{},\"freeze_batch_us_median\":{:.1},\"freeze_batch_us_max\":{:.1},\"freeze_fresh_leaf_bytes_median\":{},\"freeze_fresh_leaf_bytes_max\":{},\"freeze_us\":{:?},\"freeze_fresh_bytes\":{:?},\"cleanup_tuples\":{},\"cleanup_remove_us\":{remove_us:.1}}}",
+                leaves.len(),
+                tree.heap_bytes(),
+                newest.len() * 2,
+                fu[fu.len() / 2],
+                fu[fu.len() - 1],
+                fb[fb.len() / 2],
+                fb[fb.len() - 1],
+                freeze_us.iter().map(|x| (x * 10.0).round() / 10.0).collect::<Vec<_>>(),
+                fresh_bytes,
+                consumed.len(),
+            );
+            SCRATCH.with(|sc| sc.borrow_mut().tree = Some(tree.clone()));
             let holders: Vec<Vec<u16>> = truth
                 .iter()
                 .map(|t| {
@@ -6673,11 +6753,12 @@ mod tests {
                     ss.params.ef_runtime = ef;
                     let mut base: Vec<Vec<(u64, f32)>> = vec![];
                     for round in 0..rounds1 {
-                        for arm in ["A", "A1", "A0"] {
+                        for arm in ["A", "A1", "A1t", "A0"] {
                             let (res, st) = j2_time(qs, |q| {
                                 let r = match arm {
                                     "A" => ss.query(&store, q, 10),
                                     "A1" => ss.query_j2(&store, q, 10, 1),
+                                    "A1t" => ss.query_j2(&store, q, 10, 3),
                                     _ => ss.query_j2(&store, q, 10, 2),
                                 };
                                 (r, 0, 0)
