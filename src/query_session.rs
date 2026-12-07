@@ -627,8 +627,11 @@ fn authorize_write(
 ) -> Result<(), WriteAbort> {
     // The key could have been deleted or replaced while this query held no
     // per-graph lock, so re-verify the graph is still reachable before mutating
-    // it — as C does by re-opening the key under WRITE.
-    if !graph_is_registered(graph) {
+    // it — as C does by re-opening the key under WRITE. Not on the main thread: the
+    // command holds the GIL from the key lookup on, so no key can change under it, and
+    // a write that creates its graph (MULTI, Lua) runs before its key is set and the
+    // graph registered.
+    if !is_main_thread() && !graph_is_registered(graph) {
         return Err(WriteAbort::GraphUnregistered);
     }
     // The other half of what C re-validates here: this instance may no longer be

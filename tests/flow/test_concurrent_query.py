@@ -925,10 +925,11 @@ class testConcurrentWriteFlow(FlowTestsBase):
         return pool, FalkorDB(connection_pool=pool).select_graph(GRAPH_ID)
 
     def _inline_query(self, *qs):
-        # writes run inline on the main thread, as ones in MULTI/EXEC are: each
-        # holds the GIL and the write lock for the whole query, so the first
-        # waits for every read lock held, a concurrent writer's included.
-        # returns how long the transaction took
+        # writes run inline on the main thread, as ones in MULTI/EXEC are,
+        # holding the GIL for the whole query. one that may run beside the reads
+        # waits for no one; one that may not (index DDL, a Fulltext index on the
+        # graph) takes the write lock, so it waits for every read lock held, a
+        # concurrent writer's included. returns how long the transaction took
         t0 = time.monotonic()
         pipe = self.conn.pipeline(transaction=True)
         for q in qs:
@@ -936,16 +937,20 @@ class testConcurrentWriteFlow(FlowTestsBase):
         pipe.execute()
         return time.monotonic() - t0
 
-    def _assert_ran_again(self, inline_sec, read_sec):
+    def _assert_ran_again(self, inline_sec, read_sec, inline_waited):
         # the version published must come from a run after the inline write:
         # each run counts the (:L) nodes its version holds, and only the inline
-        # write creates one. and the inline write waited for the read lock of
-        # a run already going, whose version, older than the inline write's,
-        # was then refused. so a run that saw no (:L) existed, and lost.
+        # write creates one. the inline write published while a run was already
+        # going, whose version, older than the inline write's, was then
+        # refused. so a run that saw no (:L) existed, and lost.
         seen = self.graph.ro_query("MATCH (x:A) RETURN x.seen").result_set
         self.env.assertEqual(seen, [[1]])
-        self.env.assertGreater(inline_sec, read_sec / 4,
-            message="inline write took %.3fs: it did not wait for the write" % inline_sec)
+        if inline_waited:
+            self.env.assertGreater(inline_sec, read_sec / 4,
+                message="inline write took %.3fs: it did not wait for the write" % inline_sec)
+        else:
+            self.env.assertLess(inline_sec, read_sec / 4,
+                message="inline write took %.3fs: it waited for the write" % inline_sec)
 
     def test_01_write_runs_beside_long_read(self):
         # a write sent behind a long read returns while the read is still
@@ -988,8 +993,8 @@ class testConcurrentWriteFlow(FlowTestsBase):
     def test_02_overtaken_write_runs_again(self):
         # a write that ran beside an inline writer finds its version stale when
         # it publishes, and runs again: each write lands exactly once. the
-        # write's tail after its first Commit is long, so the inline write
-        # (which waits for the read lock the write holds) publishes first.
+        # write's tail after its first Commit is long, so the inline write,
+        # which runs beside it, publishes first.
         self.graph.query("CREATE (:N {v:1})")  # calibrating reads the graph
         n, read_sec = calibrate_long_read(self.graph, 1.5)
         slow_write = (f"OPTIONAL MATCH (l:L) WITH count(l) AS seen "
@@ -1013,7 +1018,8 @@ class testConcurrentWriteFlow(FlowTestsBase):
         a = self.graph.ro_query("MATCH (x:A) RETURN count(x)").result_set[0][0]
         l = self.graph.ro_query("MATCH (x:L) RETURN count(x)").result_set[0][0]
         self.env.assertEqual((a, l), (1, 1))
-        self._assert_ran_again(inline_sec, read_sec)
+        # the inline write ran beside the slow one, so it did not wait for it
+        self._assert_ran_again(inline_sec, read_sec, inline_waited=False)
 
     def test_03_fulltext_index_created_mid_write(self):
         # a Fulltext index created while a write runs beside the reads: the
@@ -1041,7 +1047,8 @@ class testConcurrentWriteFlow(FlowTestsBase):
             return inline_sec
 
         inline_sec = asyncio.run(run(self))
-        self._assert_ran_again(inline_sec, read_sec)
+        # index DDL takes the write lock, so it waited for the slow write's read lock
+        self._assert_ran_again(inline_sec, read_sec, inline_waited=True)
         wait_for_indices_to_sync(self.graph)
         a = self.graph.ro_query("MATCH (x:A) RETURN count(x)").result_set[0][0]
         found = self.graph.ro_query(
