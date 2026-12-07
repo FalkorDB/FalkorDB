@@ -138,7 +138,8 @@ class Server:
         self.dir = str(workdir)
         os.makedirs(self.dir, exist_ok=True)
         self.proc = subprocess.Popen(
-            [common.server_binary(), "--port", str(self.port), "--dir", self.dir, "--save", "",
+            [common.server_binary(), "--port", str(self.port), "--bind", "127.0.0.1",
+             "--dir", self.dir, "--save", "",
              "--enable-debug-command", "yes", "--logfile", "server.log",
              "--loadmodule", module_path(), *extra],
             stdout=subprocess.DEVNULL)
