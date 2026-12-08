@@ -1690,6 +1690,44 @@ impl<'a> Runtime<'a> {
         })
     }
 
+    /// [`IndexQuery::confirms_hit`] for node `id`, a hit of the index.
+    #[must_use]
+    pub fn node_hit_confirmed(
+        &self,
+        id: NodeId,
+        query: &IndexQuery<Value>,
+        attrs: &[(ArcStr, Option<u16>)],
+    ) -> bool {
+        let g = self.graph();
+        query.confirms_hit(&mut |key| {
+            let attr = attrs.iter().find(|(k, _)| k == key)?.1?;
+            self.pending
+                .borrow()
+                .get_node_attribute(id, attr)
+                .cloned()
+                .or_else(|| g.get_node_attribute_by_idx(id, attr))
+        })
+    }
+
+    /// [`Self::node_hit_confirmed`] for relationship `id`.
+    #[must_use]
+    pub fn relationship_hit_confirmed(
+        &self,
+        id: RelationshipId,
+        query: &IndexQuery<Value>,
+        attrs: &[(ArcStr, Option<u16>)],
+    ) -> bool {
+        let g = self.graph();
+        query.confirms_hit(&mut |key| {
+            let attr = attrs.iter().find(|(k, _)| k == key)?.1?;
+            self.pending
+                .borrow()
+                .get_relationship_attribute(id, attr)
+                .cloned()
+                .or_else(|| g.get_relationship_attribute_by_idx(id, attr))
+        })
+    }
+
     /// [`Self::node_holds`] for relationship `id`.
     #[must_use]
     pub fn relationship_holds(

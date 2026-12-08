@@ -2135,6 +2135,22 @@ class testIndexScanFlow():
                           {'ls': [{'a': 1}, [1], 3]})
             self.env.assertEqual(res.result_set, [[3]])
 
+            # `true`/`false` share a key with 1/0 in the index; neither kind may answer the other.
+            g.query("CREATE (:B {v: 1}), (:B {v: 0}), (:B {v: true}), (:B {v: false}), (:B {v: 2})")
+            create_node_range_index(g, 'B', 'v', sync=True)
+            for ls in ([True], [False], [1], [0], [True, 2], [1, False], [0.0], [1.0], [True, 1]):
+                got = g.query("MATCH (n:B) WHERE n.v IN $ls RETURN n.v, toString(n.v) ORDER BY n.v", {'ls': ls})
+                want = g.query("MATCH (n:B) WHERE coalesce(n.v) IN $ls RETURN n.v, toString(n.v) ORDER BY n.v", {'ls': ls})
+                self.env.assertEqual(got.result_set, want.result_set, message=str(ls))
+                lit = "[" + ",".join(str(x).lower() for x in ls) + "]"
+                got = g.query(f"MATCH (n:B) WHERE n.v IN {lit} RETURN n.v, toString(n.v) ORDER BY n.v")
+                self.env.assertEqual(got.result_set, want.result_set, message=lit)
+
+            res = g.query("MATCH (n:B) WHERE n.v IN $ls RETURN toString(n.v) ORDER BY n.v", {'ls': [True]})
+            self.env.assertEqual(res.result_set, [['true']])
+            res = g.query("MATCH (n:B) WHERE n.v IN $ls RETURN toString(n.v) ORDER BY n.v", {'ls': [1]})
+            self.env.assertEqual(res.result_set, [['1']])
+
             # i64::MIN shares an f64 key with its neighbours, so the index cannot answer it.
             lo = -9223372036854775808
             g.query(f"CREATE (:F {{n: {lo}}}), (:F {{n: {lo + 1}}})")

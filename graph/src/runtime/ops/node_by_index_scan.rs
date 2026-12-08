@@ -336,6 +336,14 @@ impl<'a> Iterator for NodeByIndexScanOp<'a> {
                 let served: Option<Box<dyn Iterator<Item = NodeId>>> =
                     if Self::can_utilize_index(&q) {
                         match g.query_index_nodes(self.index, &q) {
+                            Some(Ok(rows)) if q.may_return_false_hits() => {
+                                // The index answers a `Bool` as the number it shares a key with.
+                                let (runtime, q) = (self.runtime, q.clone());
+                                let attrs = runtime.resolve_node_query_attrs(&q);
+                                Some(Box::new(rows.filter(move |&id| {
+                                    runtime.node_hit_confirmed(id, &q, &attrs)
+                                })))
+                            }
                             Some(Ok(rows)) => Some(Box::new(rows)),
                             // The column exists and will serve this once its build reaches every
                             // entity. Until then scan the label for what it will answer: the planner

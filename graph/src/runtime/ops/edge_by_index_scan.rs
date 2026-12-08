@@ -382,6 +382,14 @@ impl<'a> Iterator for EdgeByIndexScanOp<'a> {
                         // Served by the native index's columns, endpoints recovered from the graph's
                         // reverse index.
                         match g.query_index_edges(label, &q) {
+                            Some(Ok(rows)) if q.may_return_false_hits() => {
+                                // The index answers a `Bool` as the number it shares a key with.
+                                let q = q.clone();
+                                let attrs = runtime.resolve_relationship_query_attrs(&q);
+                                Some(Box::new(rows.filter(move |&(_, _, edge)| {
+                                    runtime.relationship_hit_confirmed(edge, &q, &attrs)
+                                })))
+                            }
                             Some(Ok(rows)) => Some(Box::new(rows)),
                             // Still building: scan the type for what the column will answer,
                             // checking the predicate the planner dropped.

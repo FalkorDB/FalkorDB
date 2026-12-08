@@ -810,13 +810,21 @@ class testEdgeByIndexScanRegressionsFlow(FlowTestsBase):
             self.env.assertNotContains("Filter", plan)
 
             g.query("CREATE ()-[:T {v: 9007199254740993}]->()")
-            unindexed = "MATCH ()-[r:T]->() WHERE (r.v + 0) IN $lst RETURN r.v ORDER BY r.v"
+            unindexed = "MATCH ()-[r:T]->() WHERE coalesce(r.v) IN $lst RETURN r.v ORDER BY r.v"
             indexed = "MATCH ()-[r:T]->() WHERE r.v IN $lst RETURN r.v ORDER BY r.v"
             for lst in ([9007199254740993], [1, 9007199254740993], [None], [None, 2],
                         [2, 2, 1.0], [[1]], [{"a": 1}, 2]):
                 self.env.assertEqual(g.query(indexed, {"lst": lst}).result_set,
                                      g.query(unindexed, {"lst": lst}).result_set,
                                      message=str(lst))
+            g.query("CREATE ()-[:T {v: true}]->(), ()-[:T {v: false}]->(), ()-[:T {v: 0}]->()")
+            for lst in ([True], [False], [1], [0], [True, 2], [1.0]):
+                want = g.query("MATCH ()-[r:T]->() WHERE coalesce(r.v) IN $lst RETURN toString(r.v) ORDER BY r.v", {"lst": lst})
+                got = g.query("MATCH ()-[r:T]->() WHERE r.v IN $lst RETURN toString(r.v) ORDER BY r.v", {"lst": lst})
+                self.env.assertEqual(got.result_set, want.result_set, message=str(lst))
+            res = g.query("MATCH ()-[r:T]->() WHERE r.v IN $lst RETURN toString(r.v)", {"lst": [True]})
+            self.env.assertEqual(res.result_set, [["true"]])
+
             lo = -9223372036854775808
             g.query(f"CREATE ()-[:T {{v: {lo}}}]->(), ()-[:T {{v: {lo + 1}}}]->()")
             for lst in ([lo], [lo + 1]):
