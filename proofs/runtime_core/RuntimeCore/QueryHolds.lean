@@ -11,6 +11,8 @@ index declines) scans the label or relationship type and keeps what `IndexQuery:
 | `resolveAttrs`                    | `Runtime::resolve_node_query_attrs`, `resolve_relationship_query_attrs`: each key the query reads, resolved once through the memoized attribute-id lookup (`Accessors.attrIdM`) |
 | `holdsGet`                        | the `get` closure of `Runtime::node_holds` / `relationship_holds`: the staged value first, then the committed one |
 | `nodeHolds`, `relationshipHolds`  | `Runtime::node_holds`, `Runtime::relationship_holds`: `IndexQuery::holds` over `holdsGet` |
+| `hasStaged`                       | `Runtime::has_staged_node_attrs` / `has_staged_relationship_attrs` (#4198): the staging area started (`Lazy::get`) and holding an attribute write |
+| `hitStaged`, `hitConfirmed`       | `Runtime::node_hit_confirmed` / `relationship_hit_confirmed` (#4198): `IndexQuery::confirms_hit` (a parameter, native_index `ScanNew.confirmsHit`) told whether a read attribute of the hit is staged, over `holdsGet` |
 
 `IndexQuery::keys` (the key list) and `IndexQuery::holds` (the predicate over a getter) are other
 functions (index_layer): here they are parameters, and what is proved is what these four methods add:
@@ -93,5 +95,56 @@ theorem holdsGet_eq_noDelete (w : W) (attrs : List (Nat × Option Nat)) (id key 
   | some i =>
     simp only [holdsGet, noDelete, h, hid]
     cases pendingGet w id i <;> rfl
+
+/-- `has_staged_node_attrs` / `has_staged_relationship_attrs`: `Lazy::get(&self.pending)` is `started`,
+`has_node_attrs()` is `w.hasAttrs`. Never starts the staging area. -/
+def hasStaged (started : Bool) (w : W) : Bool := started && w.hasAttrs
+
+/-- **Until the query stages an attribute write, it reads the committed graph** (the index's view): with
+nothing staged, `holdsGet` is the committed value of every resolved attribute. -/
+theorem hasStaged_false_committed (w : W) (attrs : List (Nat × Option Nat)) (id key a : Nat)
+    (hs : hasStaged true w = false) (h : attrs.find? (fun p => p.1 = key) = some (key, some a)) :
+    holdsGet w attrs id key = w.committed id a := by
+  refine holdsGet_committed w attrs id key a h ?_
+  simp [hasStaged] at hs; simp [pendingGet, hs]
+
+/-- An unstarted staging area has nothing staged. -/
+theorem hasStaged_unstarted (w : W) : hasStaged false w = false := rfl
+
+/-- The `staged` argument `node_hit_confirmed` passes to `confirms_hit`: `has_node_attrs()` and some read
+attribute (resolved) of entity `id` has a staged value. -/
+def hitStaged (w : W) (attrs : List (Nat × Option Nat)) (id : Nat) : Bool :=
+  w.hasAttrs && attrs.any fun p => match p.2 with
+    | some a => (pendingGet w id a).isSome
+    | none => false
+
+/-- `Runtime::node_hit_confirmed` (`relationship_hit_confirmed` is the same over the relationship
+stores): `confirms_hit(staged, get)` with `get` the getter of `node_holds`. -/
+def hitConfirmed (confirms : Bool → (Nat → Option Val) → Bool) (w : W) (attrs : List (Nat × Option Nat))
+    (id : Nat) : Bool :=
+  confirms (hitStaged w attrs id) (holdsGet w attrs id)
+
+/-- **A hit with a staged read attribute is flagged**, so `confirms_hit` re-checks it (native_index
+`confirmsHit_staged`). -/
+theorem hitStaged_of_staged (w : W) (attrs : List (Nat × Option Nat)) (id k a : Nat) (v : Val)
+    (hk : (k, some a) ∈ attrs) (hp : pendingGet w id a = some v) : hitStaged w attrs id = true := by
+  have hh : w.hasAttrs = true := by
+    cases h : w.hasAttrs
+    · simp [pendingGet, h] at hp
+    · rfl
+  simp only [hitStaged, hh, Bool.true_and, List.any_eq_true]
+  exact ⟨_, hk, by simp [hp]⟩
+
+/-- **An unflagged hit reads the committed graph**, which the index answered from: every resolved read
+attribute is its committed value. -/
+theorem hitStaged_false_committed (w : W) (attrs : List (Nat × Option Nat)) (id key a : Nat)
+    (hs : hitStaged w attrs id = false) (h : attrs.find? (fun p => p.1 = key) = some (key, some a)) :
+    holdsGet w attrs id key = w.committed id a := by
+  refine holdsGet_committed w attrs id key a h ?_
+  cases hp : pendingGet w id a with
+  | none => rfl
+  | some v =>
+    have := hitStaged_of_staged w attrs id key a v (List.mem_of_find?_eq_some h) hp
+    rw [hs] at this; cases this
 
 end RuntimeCore.QueryHolds

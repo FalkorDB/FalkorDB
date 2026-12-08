@@ -16,6 +16,11 @@ Since #4198 the index's rows for a query that `may_return_false_hits` (an `IN` l
 number sharing a `Bool`'s key: `0`, `1`, `±0.0`, `1.0`) are filtered by `confirms_hit`: a hit whose value is
 ambiguous (a `Bool`, or such a number) is kept only if the query `holds` on it. `falseHit_ambiguous` proves
 every false hit the key folding produces is ambiguous, so the confirm drops exactly the false hits.
+
+The index (and the filtered scan of a building column) answers from the committed graph. So the served rows,
+on both paths, are also confirmed once the query has staged an attribute write (`has_staged_node_attrs`): a
+hit whose read attribute is staged (`staged`) is kept iff the query `holds` on what this query sees
+(`confirmsHit_staged`); the others pass as before.
 -/
 
 namespace NI
@@ -56,31 +61,51 @@ def queryKeysAll : List IndexQuery → List String
   | c :: cs => queryKeys c ++ queryKeysAll cs
 end
 
-/-- `IndexQuery::confirms_hit`: a hit whose attributes (`get`) are all unambiguous passes; any other is kept
-    iff the query `holds` on it (`holds` is `IndexQuery::holds` on the same `get`). -/
-def confirmsHit (q : IndexQuery) (get : String → Option Value) (holds : Bool) : Bool :=
-  !((queryKeys q).any fun k => (get k).any ambiguousV) || holds
+/-- `IndexQuery::confirms_hit`: a hit with a staged read attribute (`staged`) is kept iff the query `holds`
+    on it; else a query that cannot return false hits keeps it; else a hit whose attributes (`get`) are all
+    unambiguous passes, and any other is kept iff the query `holds` on it (`holds` is `IndexQuery::holds` on
+    the same `get`). -/
+def confirmsHit (q : IndexQuery) (staged : Bool) (get : String → Option Value) (holds : Bool) : Bool :=
+  if staged then holds
+  else if !mayReturnFalseHits q then true
+  else !((queryKeys q).any fun k => (get k).any ambiguousV) || holds
 
 /-- A hit the query holds on is always kept. -/
-theorem confirmsHit_of_holds (q : IndexQuery) (get : String → Option Value) :
-    confirmsHit q get true = true := by simp [confirmsHit]
+theorem confirmsHit_of_holds (q : IndexQuery) (staged : Bool) (get : String → Option Value) :
+    confirmsHit q staged get true = true := by
+  cases staged <;> cases mayReturnFalseHits q <;> simp [confirmsHit]
 
-/-- A hit with no ambiguous attribute is kept without evaluating the query. -/
+/-- **A hit with a staged read attribute is kept iff the query holds on what this query sees** (#4198). -/
+theorem confirmsHit_staged (q : IndexQuery) (get : String → Option Value) (holds : Bool) :
+    confirmsHit q true get holds = holds := by simp [confirmsHit]
+
+/-- A hit of a query that cannot return false hits, none of whose read attributes is staged, is kept. -/
+theorem confirmsHit_exact (q : IndexQuery) (get : String → Option Value) (holds : Bool)
+    (hm : mayReturnFalseHits q = false) : confirmsHit q false get holds = true := by
+  simp [confirmsHit, hm]
+
+/-- A hit with no ambiguous attribute and no staged one is kept without evaluating the query. -/
 theorem confirmsHit_unambiguous (q : IndexQuery) (get : String → Option Value) (holds : Bool)
     (h : ∀ k ∈ queryKeys q, ∀ v, get k = some v → ambiguousV v = false) :
-    confirmsHit q get holds = true := by
-  simp only [confirmsHit, Bool.or_eq_true, Bool.not_eq_true', List.any_eq_false]
+    confirmsHit q false get holds = true := by
+  simp only [confirmsHit, Bool.false_eq_true, ↓reduceIte]
+  split; · rfl
+  simp only [Bool.or_eq_true, Bool.not_eq_true', List.any_eq_false]
   left; intro k hk hv
   cases hg : get k with
   | none => simp [hg] at hv
   | some v => simp [hg, h k hk v hg] at hv
 
-/-- An ambiguous hit the query does not hold on is dropped. -/
-theorem confirmsHit_drops (q : IndexQuery) (get : String → Option Value) (k : String) (v : Value)
-    (hk : k ∈ queryKeys q) (hv : get k = some v) (ha : ambiguousV v = true) :
-    confirmsHit q get false = false := by
-  simp only [confirmsHit, Bool.or_false, Bool.not_eq_false', List.any_eq_true]
-  exact ⟨k, hk, by simp [hv, ha]⟩
+/-- An ambiguous hit of a query that may return false hits, which the query does not hold on, is dropped
+    (staged or not). -/
+theorem confirmsHit_drops (q : IndexQuery) (staged : Bool) (get : String → Option Value) (k : String)
+    (v : Value) (hm : mayReturnFalseHits q = true) (hk : k ∈ queryKeys q) (hv : get k = some v)
+    (ha : ambiguousV v = true) : confirmsHit q staged get false = false := by
+  cases staged
+  · simp only [confirmsHit, Bool.false_eq_true, ↓reduceIte, hm, Bool.not_true, Bool.or_false,
+      Bool.not_eq_false', List.any_eq_true]
+    exact ⟨k, hk, by simp [hv, ha]⟩
+  · rfl
 
 /-- **Every false hit of the key folding is ambiguous** (#4198): a stored value `d` sharing its key with a
     `Bool` is a `Bool` or `shares_bool_key`. With `confirmsHit_unambiguous`, `confirms_hit` re-checks every
@@ -124,14 +149,15 @@ theorem falseHit_ambiguous (d : Value) (hd : d.WF) (b : Bool)
     · cases b <;> simp [encodeNumeric, hn] at h <;> exact absurd h (by decide)
   | _ => cases b <;> simp [encodeNumeric] at h <;> exact absurd h (by decide)
 
-/-- What the index serves for one row: its rows (since #4198 filtered by `confirm` when the query may return
-    false hits), the filtered scan, or nothing (`served`). -/
+/-- What the index serves for one row: its rows or the filtered scan of a building column (since #4198 both
+    filtered by `confirm` when the query may return false hits or has staged attribute writes), or nothing
+    (`served`). -/
 def served {α} (utilize : Bool) (answer : Option (Except (ScanFilter String) (List α)))
     (filtered : ScanFilter String → List α) (confirm : Option (α → Bool)) : Option (List α) :=
   if utilize then
     match answer with
     | some (.ok rows) => some (match confirm with | some c => rows.filter c | none => rows)
-    | some (.error f) => some (filtered f)
+    | some (.error f) => some (match confirm with | some c => (filtered f).filter c | none => filtered f)
     | none => none
   else none
 
@@ -161,15 +187,31 @@ theorem scanOpH_served {α} (answer : Option (Except (ScanFilter String) (List �
     (∀ f, answer = some (.error f) → scanOpH true answer filtered none all holds extra = (filtered f).filter extra) := by
   constructor <;> intro r h <;> subst h <;> simp [scanOpH, served]
 
-/-- **#4198: a query that may return false hits keeps only the confirmed rows**; a building column's
-    filtered scan is served as is. -/
+/-- **#4198: a confirmed query keeps only the confirmed rows**, of the index and of a building column's
+    filtered scan alike. -/
 theorem scanOpH_confirmed {α} (answer : Option (Except (ScanFilter String) (List α)))
     (filtered : ScanFilter String → List α) (c : α → Bool) (all : List α) (holds extra : α → Bool) :
     (∀ rows, answer = some (.ok rows) →
       scanOpH true answer filtered (some c) all holds extra = (rows.filter c).filter extra) ∧
     (∀ f, answer = some (.error f) →
-      scanOpH true answer filtered (some c) all holds extra = (filtered f).filter extra) := by
+      scanOpH true answer filtered (some c) all holds extra = ((filtered f).filter c).filter extra) := by
   constructor <;> intro r h <;> subst h <;> simp [scanOpH, served]
+
+/-- **#4198: once the query has staged an attribute write, every served row is confirmed** (index rows and
+    the building scan alike), whatever the query; with no staged write and no possible false hit, the rows
+    are served as they are. -/
+theorem scanOpH_staged {α} (q : IndexQuery) (staged : Bool) (answer : Option (Except (ScanFilter String) (List α)))
+    (filtered : ScanFilter String → List α) (c : α → Bool) (all : List α) (holds extra : α → Bool) :
+    (staged = true → ∀ rows, answer = some (.ok rows) →
+      scanOpH true answer filtered (if mayReturnFalseHits q || staged then some c else none) all holds extra =
+        (rows.filter c).filter extra) ∧
+    (staged = true → ∀ f, answer = some (.error f) →
+      scanOpH true answer filtered (if mayReturnFalseHits q || staged then some c else none) all holds extra =
+        ((filtered f).filter c).filter extra) ∧
+    (staged = false → mayReturnFalseHits q = false →
+      (if mayReturnFalseHits q || staged then some c else none) = none) := by
+  refine ⟨fun hs r h => ?_, fun hs r h => ?_, fun hs hm => by simp [hs, hm]⟩ <;>
+    subst hs h <;> simp [scanOpH, served]
 
 /-- **The index declines exactly when `served` is empty**: `served` answers `none` for a non-index-shaped
     predicate or a declined one, and only then does the op fall back to the checked label scan. -/
@@ -182,28 +224,31 @@ theorem served_none_iff {α} (answer : Option (Except (ScanFilter String) (List 
 
 /-- `NodeByIndexScanOp::next`, one row: `utilize` is `can_utilize_index`, the answer is
     `query_index_nodes`, the label scan is the pattern's labels' nodes; `confirm` is `node_hit_confirmed`,
-    applied when `q.may_return_false_hits()` (#4198). -/
-def nodeScanOpH (g : G) (utilize : Bool) (label : String) (q : IndexQuery) (holds confirm extra : Nat → Bool) :
-    List Nat :=
+    applied (to the index's rows and a building column's filtered scan alike) when
+    `q.may_return_false_hits() || runtime.has_staged_node_attrs()` (`staged`, #4198). -/
+def nodeScanOpH (g : G) (utilize : Bool) (label : String) (q : IndexQuery) (staged : Bool)
+    (holds confirm extra : Nat → Bool) : List Nat :=
   scanOpH utilize (queryIndexNumericNodes g label q) (nodeFilteredScan g label)
-    (if mayReturnFalseHits q then some confirm else none) ((g.labelNodes label).getD []) holds extra
+    (if mayReturnFalseHits q || staged then some confirm else none) ((g.labelNodes label).getD []) holds extra
 
-/-- `EdgeByIndexScanOp::next`, one row (`confirm` is `relationship_hit_confirmed`). -/
+/-- `EdgeByIndexScanOp::next`, one row (`confirm` is `relationship_hit_confirmed`, `staged` is
+    `has_staged_relationship_attrs`). -/
 def edgeScanOpH (g : G) (ep : Nat → Option (Nat × Nat)) (utilize : Bool) (t : String) (q : IndexQuery)
-    (holds confirm extra : Nat × Nat × Nat → Bool) : List (Nat × Nat × Nat) :=
+    (staged : Bool) (holds confirm extra : Nat × Nat × Nat → Bool) : List (Nat × Nat × Nat) :=
   scanOpH utilize (queryIndexNumericEdges g ep t q) (edgeFilteredScan g t)
-    (if mayReturnFalseHits q then some confirm else none) ((g.typeEdges t).getD []) holds extra
+    (if mayReturnFalseHits q || staged then some confirm else none) ((g.typeEdges t).getD []) holds extra
 
 /-- **A node scan the native index declines returns the label's nodes that satisfy the query.** -/
-theorem nodeScanOpH_declined (g : G) (label : String) (q : IndexQuery) (holds confirm extra : Nat → Bool)
-    (h : g.idx.queryColumn .node label q = none) :
-    nodeScanOpH g true label q holds confirm extra = (((g.labelNodes label).getD []).filter holds).filter extra := by
+theorem nodeScanOpH_declined (g : G) (label : String) (q : IndexQuery) (staged : Bool)
+    (holds confirm extra : Nat → Bool) (h : g.idx.queryColumn .node label q = none) :
+    nodeScanOpH g true label q staged holds confirm extra = (((g.labelNodes label).getD []).filter holds).filter extra := by
   apply scanOpH_declined; right
   simp [queryIndexNumericNodes, h]
 
 theorem edgeScanOpH_declined (g : G) (ep : Nat → Option (Nat × Nat)) (t : String) (q : IndexQuery)
-    (holds confirm extra : Nat × Nat × Nat → Bool) (h : g.idx.queryColumn .relationship t q = none) :
-    edgeScanOpH g ep true t q holds confirm extra = (((g.typeEdges t).getD []).filter holds).filter extra := by
+    (staged : Bool) (holds confirm extra : Nat × Nat × Nat → Bool)
+    (h : g.idx.queryColumn .relationship t q = none) :
+    edgeScanOpH g ep true t q staged holds confirm extra = (((g.typeEdges t).getD []).filter holds).filter extra := by
   apply scanOpH_declined; right
   exact (queryIndexNumericEdges_none g ep t q).2 h
 

@@ -245,8 +245,9 @@ theorem ixNew_spec {L : Type} (alias : Nat) (l : L) (ls : List L) :
 
 /-- node_by_index_scan.rs: what the index answers (rows, or `None`), else a label scan that checks
 the predicate itself (`node_holds`, since #3751: the planner dropped it), then the extra-label filter.
-`idx q` is the served rows after the `node_hit_confirmed` filter #4198 applies when the query may
-return `Bool` false hits (native_index `scanOpH_confirmed`, `falseHit_ambiguous`). -/
+`idx q` is the served rows (the index's, or a building column's filtered scan) after the
+`node_hit_confirmed` filter #4198 applies when the query may return `Bool` false hits or has staged
+attribute writes (native_index `scanOpH_confirmed`, `scanOpH_staged`, `falseHit_ambiguous`). -/
 def scanRow {N L : Type} (idx : IQ V → List N) (byLabel : List N) (holds : IQ V → N → Bool)
     (hasLabel : N → L → Bool) (extra : Option (List L)) (q : IQ V) : List N :=
   let base := if canUse q then idx q else byLabel.filter (holds q)
@@ -413,15 +414,17 @@ def servedE {E : Type} (utilize : Bool) (answer : Option (Except (List E) (List 
   if utilize then
     match answer with
     | some (.ok rows) => some (match confirm with | some c => rows.filter c | none => rows)
-    | some (.error scanned) => some scanned
+    | some (.error scanned) => some (match confirm with | some c => scanned.filter c | none => scanned)
     | none => none
   else none
 
 /-- edge_by_index_scan.rs: what the index serves, else the cached full edge list checked by
 `relationship_holds`; oriented (`orient`), then the bound-endpoint and same-alias filter
 (orientation by `transposed`). `confirm` is `some (relationship_hit_confirmed ..)` when
-`q.may_return_false_hits()` (#4198; decided on the float payload `V` does not keep, so a parameter
-here; native_index `mayReturnFalseHits` models it), else `none`. -/
+`q.may_return_false_hits() || runtime.has_staged_relationship_attrs()` (#4198; decided on the float
+payload `V` does not keep and on the staged writes, so a parameter here; native_index
+`mayReturnFalseHits`, `edgeScanOpH` model it), else `none`; it filters the index's rows and a
+building column's filtered scan alike. -/
 def edgeRow (answer : Option (Except (List (Nat × Nat × Nat)) (List (Nat × Nat × Nat))))
     (all : List (Nat × Nat × Nat)) (holds : Nat × Nat × Nat → Bool)
     (confirm : Option (Nat × Nat × Nat → Bool)) (q : IQ V)
@@ -444,11 +447,19 @@ theorem edgeBase_spec {E : Type} (utilize : Bool) (answer : Option (Except (List
   refine ⟨fun h => by simp [servedE, h], fun h => by simp [servedE, h], fun h => ?_⟩
   cases utilize <;> simp [servedE, h]
 
-/-- **#4198**: when the query may return `Bool` false hits, the index's rows are kept only if
-`relationship_hit_confirmed` confirms them. -/
+/-- **#4198**: when the query may return `Bool` false hits or has staged attribute writes, the index's
+rows are kept only if `relationship_hit_confirmed` confirms them. -/
 theorem edgeBase_confirmed {E : Type} (answer : Option (Except (List E) (List E)))
     (all : List E) (holds c : E → Bool) (rows : List E) (h : answer = some (.ok rows)) :
     (servedE true answer (some c)).getD (all.filter holds) = rows.filter c := by
+  simp [servedE, h]
+
+/-- **#4198**: …and so are the rows of a building column's filtered scan; unconfirmed, they are served
+as they are. -/
+theorem edgeBase_building {E : Type} (answer : Option (Except (List E) (List E)))
+    (all : List E) (holds : E → Bool) (scanned : List E) (h : answer = some (.error scanned)) :
+    (∀ c, (servedE true answer (some c)).getD (all.filter holds) = scanned.filter c) ∧
+    (servedE true answer none).getD (all.filter holds) = scanned := by
   simp [servedE, h]
 
 /-- Every emitted edge agrees with the bound endpoints (in pattern orientation) and is a loop

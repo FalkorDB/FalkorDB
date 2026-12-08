@@ -857,7 +857,9 @@ def confirmHit (q : Q) (n : Node) : Bool :=
   !(qkeys q).any (fun k => boolKey (n.prop k)) || qholds q n
 
 /-- The rows a served query yields after #4198: the index's, filtered by `node_hit_confirmed`
-when `may_return_false_hits` (`node_by_index_scan.rs`, `edge_by_index_scan.rs`). -/
+when `may_return_false_hits` (`node_by_index_scan.rs`, `edge_by_index_scan.rs`). A `Node` here is one
+snapshot (no attribute write staged by the query), so `has_staged_node_attrs` is false and
+`confirms_hit`'s `staged` branch never fires (native_index `scanOpH_staged`, `confirmsHit_staged`). -/
 def hitSel (idx : Nat → List Nat) (L : Nat) (q : Q) (n : Node) : Bool :=
   idxSel idx L q n && (!mayFalse q || confirmHit q n)
 
