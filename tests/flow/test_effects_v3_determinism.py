@@ -163,6 +163,18 @@ class testEffectsV3Determinism():
             quiet = quiet + 1 if m == n else 0
             n = m
 
+        # AND SAY SO IF IT NEVER SETTLED. The loop has two exits and only one
+        # of them means "the window closed". Falling out on the deadline
+        # returns a window that was still growing, as though it had settled --
+        # the silent half of exactly the race the comment above describes. The
+        # deadline is 30 seconds against a settle of one, so reaching it is a
+        # broken measurement rather than a slow machine.
+        self.env.assertEqual(
+                quiet, QUIET_SAMPLES,
+                message=f"the payload window never went quiet within 30s "
+                        f"({n} payloads and still arriving); this capture was "
+                        f"still growing when it was returned")
+
         return matched()
 
     def test01_the_same_write_twice_produces_identical_bytes(self):
