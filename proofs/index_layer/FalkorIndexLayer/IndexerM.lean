@@ -113,10 +113,12 @@ def preCheck (existing : Option Idx) (t : IType) (label : String)
   else if p.2.2.1.isSome && t != .fulltext then .error "Text index options are only valid for fulltext indexes"
   else .ok ()
 
-/-- The RS spec step of `create_index` (`indexer.rs`). -/
+/-- The RS spec step of `create_index` (`indexer.rs`). Since #3751 a Range index makes no RediSearch call
+(`if *index_type != IndexType::Range`): the index is left as it is. -/
 def specStep (E : Env) (t : IType) (label : String) (language : Option String)
     (stopwords : Option (List String)) (fo : Option TextOpts) (x1 : Idx) (nf : AMap (List Field)) :
     Except String Idx :=
+  if t = .range then .ok x1 else
   if x1.hasRsIndex then
     (if t = .vector then x1.recreateIndex label E.langOk E.tieredOk E.fresh E.bumpTo
      else x1.registerFields nf fo E.tieredOk)
@@ -163,21 +165,33 @@ theorem finish_fields (t : IType) (l : Option String) (s : Option (List String))
 
 theorem specStep_ok (E : Env) (t : IType) (label : String) (la : Option String) (st : Option (List String))
     (fo : Option TextOpts) (x1 : Idx) (nf : AMap (List Field)) (x2 : Idx)
-    (h : specStep E t label la st fo x1 nf = .ok x2) : x2.fields = x1.fields ∧ x2.hasRsIndex = true := by
+    (hv : t = .vector → ∃ f ∈ x1.allFields, f.ty = .vector)
+    (h : specStep E t label la st fo x1 nf = .ok x2) :
+    x2.fields = x1.fields ∧ (t ≠ .range → x2.hasRsIndex = true) ∧ (t = .range → x2 = x1) := by
   unfold specStep at h
+  by_cases hr : t = .range
+  · simp only [hr, ite_true] at h; cases h; exact ⟨rfl, fun h => absurd hr h, fun _ => rfl⟩
+  simp only [hr, ite_false] at h
+  refine ?_
   split at h
   · next hrs =>
     split at h
-    · obtain ⟨s, f, -⟩ := Idx.recreateIndex_ok _ _ _ _ _ _ _ h
-      exact ⟨f, by simp [Idx.hasRsIndex, s]⟩
+    · next hvec =>
+      obtain ⟨f, -, -, -, hs, -⟩ := Idx.recreateIndex_ok _ _ _ _ _ _ _ h
+      refine ⟨f, fun _ => ?_, fun h => absurd h hr⟩
+      -- a vector field is not Range, so the recreate leaves a spec
+      obtain ⟨g, hg, hgt⟩ := hv (by simpa using hvec)
+      have hany : (Idx.allFieldsOf x1.fields).any (fun f => f.ty != .range) = true := by
+        simp only [List.any_eq_true]; exact ⟨g, hg, by simp [hgt]⟩
+      simp [Idx.hasRsIndex, (hs hany).1]
     · obtain ⟨s, f, -⟩ := Idx.registerFields_ok _ _ _ _ _ h
-      exact ⟨f, by simp [Idx.hasRsIndex, s]; simpa [Idx.hasRsIndex] using hrs⟩
+      exact ⟨f, fun _ => by simp [Idx.hasRsIndex, s]; simpa [Idx.hasRsIndex] using hrs, fun h => absurd h hr⟩
   · split at h
     · cases h
     · next x' hx' =>
       obtain ⟨s1, -, f1, -⟩ := Idx.createRsIndex_ok _ _ _ _ _ _ _ hx'
       obtain ⟨s2, f2, -⟩ := Idx.registerFields_ok _ _ _ _ _ h
-      exact ⟨f2.trans f1, by simp [Idx.hasRsIndex, s2, s1]⟩
+      exact ⟨f2.trans f1, fun _ => by simp [Idx.hasRsIndex, s2, s1], fun h => absurd h hr⟩
 
 /-- `Indexer::create_index` (`indexer.rs`). -/
 def createIndex (E : Env) (I : Ixr) (t : IType) (label : String) (attrs : List String) (total : Nat)
@@ -370,14 +384,22 @@ theorem addAttrs_spec (t : IType) (fo : Option TextOpts) (vo : Option VecOpts) :
 theorem hft_fields (x y : Idx) (h : y.fields = x.fields) (a : String) (t : IType) :
     y.hasFieldWithType a t = x.hasFieldWithType a t := by simp [Idx.hasFieldWithType, h]
 
+theorem amap_get_mem {β : Type} (m : AMap β) (a : String) (v : β) (h : m.get a = some v) :
+    ∃ p ∈ m, p.2 = v := by
+  unfold AMap.get at h
+  cases hf : m.find? (·.1 == a) with
+  | none => simp [hf] at h
+  | some p => simp [hf] at h; exact ⟨p, List.mem_of_find?_eq_some hf, h⟩
+
 /-- **`create_index` success**: only the target label's entry changes; it now
 has a field of the requested type for every requested attribute, its progress
-is `(0, total)`, and it has a RediSearch spec. -/
+is `(0, total)`, and (for a Fulltext or Vector index) it has a RediSearch spec; a Range index makes
+no RediSearch call (#3751). -/
 theorem createIndex_ok (E : Env) (I : Ixr) (t : IType) (l : String) (as : List String) (tot : Nat)
-    (o : Option IdxOptions) (I' : Ixr) (h : createIndex E I t l as tot o = .ok I') :
+    (o : Option IdxOptions) (I' : Ixr) (hne : as ≠ []) (h : createIndex E I t l as tot o = .ok I') :
     (∀ l', l' ≠ l → I'.map.get l' = I.map.get l') ∧
     ∃ x, I'.map.get l = some x ∧ (∀ a ∈ as, x.hasFieldWithType a t = true) ∧
-      x.progressOf = (0, tot) ∧ x.hasRsIndex = true := by
+      x.progressOf = (0, tot) ∧ (t ≠ .range → x.hasRsIndex = true) := by
   unfold createIndex at h
   simp only at h
   split at h; · cases h
@@ -389,13 +411,19 @@ theorem createIndex_ok (E : Env) (I : Ixr) (t : IType) (l : String) (as : List S
   obtain ⟨-, hadd⟩ := addAttrs_spec t _ _ as _ [] x1 nf hr1
   split at h; · cases h
   next x2 hx2 =>
-  obtain ⟨hf2, hs2⟩ := specStep_ok _ _ _ _ _ _ _ _ _ hx2
+  have hvec : t = .vector → ∃ f ∈ x1.allFields, f.ty = .vector := by
+    intro ht
+    obtain ⟨a0, ha0⟩ := List.exists_mem_of_ne_nil as hne
+    obtain ⟨fs, hgf, f, hf, hft⟩ := (Idx.hasFieldWithType_iff x1 a0 t).1 (hadd a0 ha0)
+    obtain ⟨pr, hpm, hp2⟩ := amap_get_mem _ _ _ hgf
+    exact ⟨f, (Idx.allFields_mem x1 f).2 ⟨pr, hpm, hp2 ▸ hf⟩, ht ▸ hft⟩
+  obtain ⟨hf2, hs2, -⟩ := specStep_ok _ _ _ _ _ _ _ _ _ hvec hx2
   cases h
   obtain ⟨ff, fs, fp⟩ := finish_fields t (optParts E.lower o).1 (optParts E.lower o).2.1 tot x2
   obtain ⟨rf, rs, rp⟩ := regen_fields (I.map.get l) E.regenTo (finish t (optParts E.lower o).1 (optParts E.lower o).2.1 tot x2)
   refine ⟨fun l' hl' => by simp [AMap.get_upd, hl'], _, by simp [AMap.get_upd], fun a ha => ?_, rp.trans fp, ?_⟩
   · rw [hft_fields x1 _ (rf.trans (ff.trans hf2))]; exact hadd a ha
-  · simp only [Idx.hasRsIndex, rs, fs]; exact hs2
+  · intro ht; simp only [Idx.hasRsIndex, rs, fs]; exact hs2 ht
 
 /-! ## `drop_index`: never leaves an attribute with an empty field list -/
 
@@ -588,11 +616,12 @@ theorem misc (I : Ixr) (g : Nat) :
   simp [writeLock, cancel, isCancelled, getGraph, setGraph]
 
 /-- `Indexer::recreate_index`: a no-op for an unknown label; otherwise only the
-label's entry changes, to a recreated index (fresh spec, bumped generation,
-same fields). -/
+label's entry changes, to a recreated index (a fresh spec when some field is not Range, bumped
+generation, same fields). -/
 theorem recreate_spec (E : Env) (I I' : Ixr) (l : String) (h : I.recreate E l = .ok I') :
     (∀ l', l' ≠ l → I'.map.get l' = I.map.get l') ∧
-    (∀ x, I.map.get l = some x → ∃ y, I'.map.get l = some y ∧ y.spec = some E.fresh ∧
+    (∀ x, I.map.get l = some x → ∃ y, I'.map.get l = some y ∧
+      ((Idx.allFieldsOf x.fields).any (fun f => f.ty != .range) = true → y.spec = some E.fresh) ∧
       y.fields = x.fields ∧ y.id = E.bumpTo) := by
   unfold recreate at h
   split at h
@@ -601,10 +630,13 @@ theorem recreate_spec (E : Env) (I I' : Ixr) (l : String) (h : I.recreate E l = 
     split at h; · cases h
     next y hy =>
     cases h
-    obtain ⟨s, f, -, i, -⟩ := Idx.recreateIndex_ok _ _ _ _ _ _ _ hy
+    obtain ⟨f, -, i, -, hs, -⟩ := Idx.recreateIndex_ok _ _ _ _ _ _ _ hy
     refine ⟨fun l' hl' => by simp [AMap.get_upd, hl'], fun x' hx' => ?_⟩
     rw [hx] at hx'; cases hx'
-    exact ⟨y, by simp [AMap.get_upd], s, by rw [f, Idx.cloneForUpdate_eq], i⟩
+    refine ⟨y, by simp [AMap.get_upd], ?_, by rw [f, Idx.cloneForUpdate_eq], i⟩
+    intro hany
+    rw [Idx.cloneForUpdate_eq] at hs
+    exact (hs hany).1
   · next hx => cases h; exact ⟨fun _ _ => rfl, fun x h => by rw [h] at hx; cases hx⟩
 
 /-! ## Adding a field to an existing entry starts a new generation -/
@@ -636,10 +668,13 @@ theorem specStep_slots (E : Env) (t : IType) (label : String) (la : Option Strin
     (x2.slots = x1.slots ∧ x2.id = x1.id) ∨
       (x1.hasRsIndex = true ∧ x2.slots = x1.slots.bump E.bumpTo ∧ x2.id = E.bumpTo) := by
   unfold specStep at h
+  by_cases hr : t = .range
+  · simp only [hr, ite_true] at h; cases h; exact Or.inl ⟨rfl, rfl⟩
+  simp only [hr, ite_false] at h
   split at h
   · next hrs =>
     split at h
-    · obtain ⟨-, -, -, i, sl, -⟩ := Idx.recreateIndex_ok _ _ _ _ _ _ _ h
+    · obtain ⟨-, -, i, sl, -⟩ := Idx.recreateIndex_ok _ _ _ _ _ _ _ h
       exact Or.inr ⟨hrs, sl, i⟩
     · obtain ⟨-, -, -, sl, -⟩ := Idx.registerFields_ok _ _ _ _ _ h
       exact Or.inl ⟨sl, registerFields_id _ _ _ _ _ h⟩

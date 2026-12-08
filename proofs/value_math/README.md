@@ -130,7 +130,7 @@ This project has no CONDITIONAL rows.
 | `Nesting.lean` | `MAX_VALUE_NESTING`, the capped decoder, property validation, round-trip |
 | `Registry.lean` | `functions/mod.rs` dispatch, `GraphFn` constructors, `add*`, `init_functions`, the UDF registry and version counter |
 | `AggScalar.lean` | The scalar aggregation bodies (`count`, `sum`, `avg`, `collect`, `stDev`, `percentile*`) and `rand` |
-| `Procedures.lean` | `procedures.rs`, `path.rs` and `entity_type.rs`: YIELD shapes, `dbms.procedures`/`dbms.functions` ordering, `db.meta.stats` |
+| `Procedures.lean` | `procedures.rs`, `path.rs` and `entity_type.rs`: YIELD shapes, `db.indexes` field names for the native range index (`fieldNames_spec`), `dbms.procedures`/`dbms.functions` ordering, `db.meta.stats` |
 | `IndexDdl.lean` | `index_ddl.rs` (stats and effects bookkeeping) |
 | `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
 
@@ -138,20 +138,9 @@ Shared foundations (the engine `Value` as `V F`, `wrap` and the `wrapping_*` hel
 
 ## Coverage
 
-Line numbers are pinned to main 8621212fc.
+Line numbers are pinned to main add693e1a.
 
-`COVERAGE.tsv` has 187 rows: 69 in `value.rs`, 36 in `functions/mod.rs`, 21 in `procedures.rs`, 17 in `math.rs`, 14 in `trig.rs`, 12 in `aggregation.rs`, 11 in `conversion.rs`, 3 each in `path.rs` and `index_ddl.rs`, and 1 in `entity_type.rs`.
-
-| Bucket | Rows |
-|---|---|
-| PROVEN | 165 |
-| MODELLED | 3 |
-| NOT COVERED | 19 |
-
-All non-PROVEN rows are in `value.rs`:
-
-- **MODELLED:** `Point::distance` (proven in `functions_temporal`, `Spatial.lean`), `Value::name` (used by the error-message theorems) and `fmt_json` (only non-finite floats are proven; the rest is `write!` formatting, live-checked against C).
-- **NOT COVERED:** trait method declarations (`order`, `compare_value`, `value_of_type`, `get_type`, `contains`, `fmt_json`); trivial constructors and `clone`; chrono formatting and calendar accessors (`format_datetime`, `get_date_component`, …), which are trusted and live-checked against C; `json_escape` and node JSON writing.
+`COVERAGE.tsv` has 130 rows, all PROVEN: 36 in `functions/mod.rs`, 21 in `procedures.rs`, 16 in `math.rs`, 15 in `value.rs`, 14 in `trig.rs`, 12 in `conversion.rs`, 9 in `aggregation.rs`, 3 each in `path.rs` and `index_ddl.rs`, and 1 in `entity_type.rs`. The other `value.rs` functions have their single row in the project that proves them (one row per function, see `value_order`, `functions_temporal` and `expr_semantics`).
 
 `bash proofs/coverage.sh` counts each function once, in its best bucket across all projects.
 

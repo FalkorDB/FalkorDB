@@ -1,6 +1,6 @@
 # native_index: the native numeric index answers like a label scan plus a filter
 
-This project proves that the native numeric index (#2350, with writes batched by #3307 and a build state with indexer batches since #2351) returns exactly the rows a full label scan plus a `WHERE` filter would return, and models the graph-write staging paths (what each write stages for the index) under the caller premises (`*_hit`: unique attribute ids) and the tree contract documented below; the graph store's own mutation is not modelled. The index is built only with `--features index-falkordb` (off by default in the shipped module); when it is on, it is the **only** Range index (#3547, #2386): RediSearch is not fed Range fields and there is no fallthrough to it. It serves range and equality predicates, `IN` lists and same-attribute `OR`s on indexed numeric properties, answers a read on a column still being built by scanning, and raises an error for any predicate it cannot serve:
+This project proves that the native numeric index (#2350, with writes batched by #3307 and a build state with indexer batches since #2351) returns exactly the rows a full label scan plus a `WHERE` filter would return, and models the graph-write staging paths (what each write stages for the index) under the caller premises (`*_hit`: unique attribute ids) and the tree contract documented below; the graph store's own mutation is not modelled. Since #3751 the native Range index is the default; RediSearch keeps only Fulltext and Vector, and Range fields are not fed to it. It serves range and equality predicates, `IN` lists and same-attribute `OR`s on indexed numeric properties, answers a read on a column still being built by scanning, and, since #3751, a predicate it cannot serve is not an error: the scan op falls back to a label scan filtered by `IndexQuery::holds` (`ScanNew.lean`: `scanOpH_declined`). The `*_error_iff` theorems below describe the pre-#3751 error contract and are kept as the statement of *when the index declines*:
 
 ```cypher
 CREATE INDEX FOR (p:Person) ON (p.age)
@@ -59,13 +59,12 @@ A column is created `Building` (`create_building`) and filled by indexer batches
 
 **4c. What does a read do under `index-falkordb`, and is there a fallthrough? (#3547, #2386)**
 
-`query_numeric` has three outcomes: `Some(Ok(rows))` (a `Ready` column), `Some(Err(scan_filter))` (a servable shape on a `Building` column) and `None` (anything else), which the scan op turns into `unsupported_by_native_index`. Nothing reads RediSearch for a Range index.
+`query_numeric` has three outcomes: `Some(Ok(rows))` (a `Ready` column), `Some(Err(scan_filter))` (a servable shape on a `Building` column) and `None` (anything else), on which the scan op falls back to a label scan filtered by the query itself (`scanOpH_declined`, `ScanNew.lean`). Nothing reads RediSearch for a Range index.
 
-- `scanOp_spec`, `scanOp_none_iff`, `nodeScanOp_error_iff`, `edgeScanOp_error_iff`: the op errors exactly when the native index declines the predicate, never because a column is building;
-- `queryNumeric_range_served`, `nodeScanOp_range_served`, `edgeScanOp_range_served`: a `Range` (bounds `Null` or encodable) on an existing column is never declined, so it is rows or a scan;
+- `served_none_iff`, `nodeServed_none_iff`, `edgeServed_none_iff` (`ScanNew.lean`): the index declines exactly when it has no column or no kind serves the shape, never because a column is building; only then does the op take the checked label scan (`scanOpH_declined`);
+- `queryNumeric_range_served`, `nodeServed_range`, `edgeServed_range`: a `Range` (bounds `Null` or encodable) on an existing column is never declined, so it is rows or a scan;
 - `queryNumeric_null_equal`: `= null` holds for nothing and is answered with no rows, not declined as a value no column indexes (#2386);
 - `nodeFilteredScan_agrees`, `edgeFilteredScan_agrees` (`node_matches` / `relationship_matches`): **the scan that stands in for a building column keeps exactly the ids the built column returns for the same keys**, because both use one `KeySet` (`lookup_fromEntries`). `nodeScan_building_agrees` / `edgeScan_building_agrees` state it for the whole read: if `query_numeric` answers with a `ScanFilter`, the scan equals what the column `CREATE INDEX` would build answers. The planner drops a predicate it hands to an index scan, so this filter is the only check the scanned rows get.
-- `describeK` / `unsupportedByNativeIndex` (`Tag.lean`): the error names the entity, label and predicate shape (`unsupported_spec`). The three union reasons are decided by the flattened members (`describeK_or`); a decline names the operand whose type no kind holds (`describeK_equal`, `describeK_inList`, `describeK_range_named`), and `a = 1 OR a IN []` is a one-attribute union naming no value (`describeK_empty_in`).
 
 **4d. Who feeds RediSearch now? (`redisearch_fields`)**
 
@@ -74,6 +73,8 @@ With the feature, RediSearch gets every field except Range: `redisearchFields_no
 **4e. Where does a unique-constraint check look? (`unique.rs`, #3334)**
 
 `equalCandidates_some` / `_none`: a lookup is made exactly when there is a column, it is not `Building` (it has not seen every entity) and its kind indexes the value; an empty answer from a `Ready` column really means no entity holds the value (`equalCandidates_complete`, `rows_mem`). `nativeUniqueQuery_none_iff`: no lookups exactly when no column can answer exactly. `fewest_eq_minRow`, `fewest_mem`, `fewest_minimal`: the round-robin loop returns the first shortest lookup. `readOnce_first`, `readOnce_repeat`, `readOnce_skip_sound`: a lookup set is read once and a repeat reads nothing (the same ids give the same rows, `rows_eq_of_id_eq`).
+
+**4f. Does the unique-constraint check use this pair correctly? (`UniqueCheck.lean`, `check_node_constraint` / `check_edge_constraint`)** `pending_commit` proves `unique_violated` against an abstract lookup contract `hIdx`; here the pair is the real one (`nativeQuery` = `native_unique_query`, stateful `ReadOnce::candidates`). The abstract `hIdx` is false of it (a skipped repeat returns nothing); `readRows_cover` is what holds: every entity in every row list of a gathered lookup set is among the rows read, read or skipped (`candidates_step`, `readRows_complete`). Unconditionally: `uniqueViolatedN_sound` (a rejection is a real violation, so the check never rejects a valid commit, whatever the index or label matrix holds), `uniqueViolatedN_declined` (a declined member sends the set to the scan; verdict = `UQ.uniqueViolated` over the scan listing for every index), `uniqueViolatedN_exact` (verdict = two members share a key or a row read collides). `uniqueViolatedN_iff`, `checkNodeN_unique_iff`, `checkEdgeN_unique_iff` (= `UQ.uniqueViolated_spec`, never misses a violation) take the two store invariants the Rust relies on and this project does not close: a column that answers holds every live unaffected entity carrying the value (`ColumnCovers`), and the label matrix / relationship tensor lists every live member (`ScanCovers`; an RDB load reads the matrices unchecked).
 
 **5. Do `SET`, `DELETE` and label changes keep the index in step?**
 
@@ -102,7 +103,7 @@ No. `snapshot_isolated` proves a reader holding version `v` gets the same answer
 | `nodeScan_native_inList_agrees` | Node `IN` scan on the native route = label scan + `IN` filter | `Ddl.lean` |
 | `nodeScan_native_agrees` | Node index scan on the native route = label scan + filter | `Ddl.lean` |
 | `nodeFilteredScan_agrees`, `edgeFilteredScan_agrees`, `nodeScan_building_agrees` | The scan standing in for a building column keeps exactly what the built column returns | `Scan.lean` |
-| `queryNumeric_isSome_iff`, `queryNumeric_range_served`, `scanOp_none_iff` | A decline does not depend on the build state; a Range is never declined; the op errors exactly on a decline | `Query.lean`, `Ddl.lean`, `Scan.lean` |
+| `queryNumeric_isSome_iff`, `queryNumeric_range_served`, `nodeServed_none_iff` | A decline does not depend on the build state; a Range is never declined; the op takes the checked label scan exactly on a decline | `Query.lean`, `ScanNew.lean` |
 | `redisearchFields_no_range`, `redisearchFields_keeps_nonrange` | RediSearch is fed every field but Range | `Scan.lean` |
 | `nativeUniqueQuery_none_iff`, `fewest_eq_minRow`, `readOnce_repeat` | The unique-constraint lookups: declines exactly when no column can answer, reads the smallest, reads once | `Unique.lean` |
 | `lastWriteWins_spec` | The collapse keeps exactly each tuple's last staged change | `Pending.lean` |
@@ -161,11 +162,11 @@ Related: `guard_rejects_2p53` and `p53_collision` show the guard correctly rejec
 | `Pending.lean` | Staged writes (`IndexWrite`, `IndexChanges`, `PendingIndexWrites`), `lastWriteWins`, `stateLog`, `writerRecord`, `writerRecord_eq_sequential`, `applyWrites_numeric` |
 | `Writes.lean` | The staging functions of `graph_writes.rs` (`nodeAttrsSet`, `nodesDeleted`, `labelsAdded`, …), `lastOp_ops`, the per-path `*_hit` theorems |
 | `Build.lean` | Indexer batches: `scan`/`scanNodes`/`scanEdges`/`edgeLoop`, `prepareBatch`, `scanNodes_below_cursor`, `scanEdges_below_cursor` |
-| `Ddl.lean` | `createIndex`, `populate`, `buildInOneBatch`, `queryIndexNumericNodes/Edges`, `scanOp`, `nodeScan_native_agrees`, `snapshot_isolated`, `runUnit_spec` |
-| `Scan.lean` | `nodeMatches`, `relationshipMatches`, the filtered scans, `nodeScanOp`/`edgeScanOp`, `redisearchFields` |
+| `Ddl.lean` | `createIndex`, `populate`, `buildInOneBatch`, `queryIndexNumericNodes/Edges`, `nodeScan_native_agrees`, `snapshot_isolated`, `runUnit_spec` |
+| `Scan.lean` | `nodeMatches`, `relationshipMatches`, the filtered scans, `redisearchFields` |
 | `Unique.lean` | `nativeUniqueQuery`, `fewest`, `ReadOnce` |
-| `Decline.lean` | `Pred`, `unionMembers`, `oneKey` (read by `Tag.describeK`) |
-| `Tag.lean` | #3738's tag (string) kind: `encodeValueK`, the four-kind `EncodedTuples` (`et_spec`), `lastWriteWinsT` over `(kind, ColumnKey, id)`, `describeK` |
+| `Decline.lean` | `Pred`, the full `IndexQuery`, and its fold `Pred.toQuery` |
+| `Tag.lean` | #3738's tag (string) kind: `encodeValueK`, the four-kind `EncodedTuples` (`et_spec`), `lastWriteWinsT` over `(kind, ColumnKey, id)` |
 | `TagSel.lean` | #3738's `Selection` with a string share (`StrSel`, `Scalars`, `SelT`): on numbers every builder and `lookup` is the old `Selection` (`matchesT_lift`, `equalT_numeric`, `rangeT_numeric`, `lookupT_lift`); on strings Cypher's semantics (`equalT_string_matches`, `rangeT_string_matches`, `rangeT_mixed`, `andT_matches`, `conjunctionT_matches`) #2527 adds a geo share (`Scalars.geo`, `geoIn`): a point equality reads its Morton cell (`equalT_point_matches`), a point range the whole grid (`rangeT_point`), `distance()` the abstract cover (`withinT_matches`, `withinT_null`, `withinT_not_point`) |
 | `Indexed.lean` | the write hooks' `indexed` pre-filter (#3738, `Staging::indexed`, `indexed_labels`): a label no column names stages nothing (`storedKeys_not_indexed`), so filtering labels and skipping entities left with none stages what the `Writes.lean` models stage (`opChanges_indexedOnly`, `opsChanges_indexed`) |
 | `RangeKinds.lean` | #3738's `RangeIndex { numeric, tag }`: `new`, `for_each_stored_key`, `push_encoded`, `add_encoded`, `remove_encoded`, `is_empty`, `memory_usage` are the old numeric model on the numeric share plus the tag kind's own (`pushEncoded_num`, `addEncoded_numeric`, `isEmpty_iff`, `memoryUsage_kinds`); the tag trees are parameters #2527 adds the geo kind (`geoKey`, `pushEncoded_geo`, `addEncoded_geo`, `removeEncoded_geo`) |
@@ -179,11 +180,11 @@ Path dependencies (`lakefile.toml`): [`../cow_btree`](../cow_btree) for the entr
 
 ## Coverage
 
-`COVERAGE.tsv` has 190 function rows (plus one header row):
+`COVERAGE.tsv` has 192 function rows (plus one header row):
 
 | Bucket | Rows |
 |---|---|
-| PROVEN | 187 |
+| PROVEN | 189 |
 | CONDITIONAL | 3 |
 
 - The 13 rows that read or write the tree (`from_entries` (test-only since #2351), `add`, `remove`, `add_batch`, `remove_batch`, `add_encoded`, `remove_encoded`, `is_empty`, `point`, `range`, `empty`, and `FalkorDbIndex::apply` / `apply_writes`) are PROVEN: `cow_btree` proves every reachable tree is well-formed, and `Contract.lean` ties each operation to its model.
@@ -218,3 +219,21 @@ bash proofs/coverage.sh                # repo-wide coverage report
 3. Re-run the build.
 
 If you change the encoding or the precision guard, re-check `filter_iff_key`; it is the theorem that justifies having no post-filter. If you change `cow_btree`, rebuild this project too, since it imports `cow_btree`. If a theorem stops holding, either the change introduced a bug or the theorem needs a new hypothesis. Either way, say which in the PR.
+
+
+## Wave 1203 additions (re-target to main @ add693e1a)
+
+| Module | Models | Headline theorems |
+|---|---|---|
+| `StrSel.lean` | `tag.rs` `StrSel` (nested `Set`/`Window`/`Any`), `ranges`, `merge_ranges`, `intersect_ranges`, `intersect`, `or`/`or_all`, `is_empty` | `ranges_spec`, `mergeRanges_spec`, `mergeRanges_ord`, `intersectRanges_spec`, `intersect_contains`, `orAll_contains`, `isEmpty_contains` |
+| `KeySetOr.lean` | `numeric.rs` `KeySet::or`/`or_all`, `Scalars::or_all` | `KeySet.orAll_contains` (WF members), `Scalars.orAll_kinds/_tag/_numeric/_geo` |
+| `Disj.lean` | `Selection::disjunction` (member selection parameterised) | `disjunctionWith_spec`, `disjunctionWith_matches` |
+| `TagIndex.lean` | `TagIndex` (scalar and array string trees, content model) | `tree_spec`, `rowsAt_mem`, `addEncoded_spec`, `removeEncoded_spec`, `scalars_mem`, `listsHolding_mem`, `isEmpty_iff` |
+| `Labels.lean` | `FalkorDbIndex` label counts, `insert_column`/`drop_column`/`label_indexed` | `inv_insert`, `inv_drop`, `labelIndexed_iff` |
+| `Staging.lean` | `graph_writes.rs` `Staging` (cached `label_indexed`) | `ask_spec`, `fresh_iff`, `add_spec`, `remove_spec` |
+| `ScanNew.lean` | post-#3751 `NodeByIndexScanOp::next` | `scanOpH_declined`, `scanOpH_served`, `served_none_iff`, `nodeServed_none_iff`, `nodeServed_range` |
+
+| `OfFull.lean` | `Selection::of` with the recursion through nested `AND`/`OR` unrolled (`ofF` with fuel, `ofFull`), `Selection::conjunction` generic in `of` | `ofFull_or`, `ofFull_and`, `ofF_fuel` (fuel never runs out), `atoms_sizeOf`, `conjunctionWith_matches`, `ofFull_and_matches` |
+| `Geo.lean` | `geo.rs`: `spread`/`morton` on `BitVec`, quadtree `Cell` (`rect`, `interval`), BFS `cover` with the `MAX_RANGES` budget and the coalescing pass, `quantise`/`bounding_rect`/`cover_of` over abstract `f64` (`Ieee`, satisfiable by `Ieee.nat`; geodesy is the oracle `Edges`) | `spread_even/odd`, `morton_toNat`, `mortonN_split`, `Cell.interval_sound`, `coverGo_some`, `cover_superset`, `cover_spec` (sorted, disjoint, gapped, well-formed, at most `MAX_RANGES`), `cover_unique`, `mergeIv_spec`, `coverGo_len`, `quantise_mono`, `boundingRect_widen`, `coverOf_superset`, `coverOf_spec` |
+
+Known gaps: `TagSel.ofT`/`disjunctionT` (older, `=`/`IN`-only members) remain as lemmas about leaves; the rows `Selection::of`/`conjunction`/`disjunction` now cite `OfFull`/`Disj`. `cover`'s output is proved a superset of the box (`cover_superset`) and, as its doc promises, sorted by start, pairwise disjoint (indeed gapped: touching ranges are merged), well-formed and at most `MAX_RANGES` long (`cover_spec`, `cover_unique`; `coverOf_spec` for `cover_of`); the disjointness comes from the coalescing pass alone (`mergeIv_spec`), not from the BFS. The float geodesy of `bounding_rect` is an oracle, so that the box contains the disk is not proved (only what is done with the box).

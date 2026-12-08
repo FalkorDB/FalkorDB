@@ -80,7 +80,12 @@ DNS resolution and path canonicalisation are parameters of the model, not proven
 | `validateRemote_spec`, `erRun_le`, `resolvePath_spec` | LOAD CSV: public addresses only, byte cap, path containment | `LoadCsv.lean` |
 | `fixed3443_eachHopValidated` | For a successful `loadRemote` (https_only, no redirects, pinned resolver) every connection is https to an address validated for its own host. A 3xx reply makes `loadRemote` an error without a connection list, so that trace is covered by `noRedirect_single` (the `fetch` trace) and `fixed3443_redirect_is_error` | `LoadCsvRedirect.lean` |
 | `fixed_eachHopValidated` | The general fix shape: with `https_only` and a resolver that validates and pins per request, every hop of any redirect chain is https and goes to an address validated for its own host | `LoadCsvRedirect.lean` |
-| `includePendingMain_exact` | main's `IncludePendingOp` (Phase 1 skipping deleted, label-removed and `extra_nodes`, Phase 2 emitting `extra_nodes`) shows MERGE's node scan each live matching node exactly once, for a non-empty pattern, an uncorrelated scan, and these hypotheses about `Pending`, not discharged here: committed node ids distinct, created ids apart from them, `set_labels`/`remove_labels` keyed uniquely, `set_labels` naming only committed-or-created nodes | `IncludePendingExact.lean` |
+| `includePendingMain_exact` | main's `IncludePendingOp` (with #3751's extra reads: nodes whose watched attribute was updated also count as pending; `initPending_extra_reads`) (Phase 1 skipping deleted, label-removed and `extra_nodes`, Phase 2 emitting `extra_nodes`) shows MERGE's node scan each live matching node exactly once, for a non-empty pattern, an uncorrelated scan, and these hypotheses about `Pending`, not discharged here: committed node ids distinct, created ids apart from them, `set_labels`/`remove_labels` keyed uniquely, `set_labels` naming only committed-or-created nodes. The empty pattern (`MERGE (n)`: the planner wraps an `AllNodeScan` the same way) is `includePendingMain_empty` (what main emits, no hypothesis: the committed nodes not deleted and not created, then every created node, deleted or not) and `includePendingMain_exact_empty` (exact, given `created` is a set and holds no pending-deleted node); `includePendingMain_exact_any` covers every pattern. Those two facts are discharged in `PendingInv.lean`: `reach_inv` proves them for every state reachable by `created_nodes`/`reserve`, `delete_pending_node` and `deleted_node` over id_space's real `IdSpace.reserve`/`cancel` model, and `includePending_empty_reachable` gives the empty-pattern exactness with no hypothesis on those two sets. The one data-flow fact it takes is that a node value reaching DELETE names a real node (below the batch boundary, created, or cancelled by this query) | `ImplicitKeys.lean` | `implicit_keys`, `slot_read`, `replace_with_slots` (#3579): keys sound and complete, lazy vars, fresh slot ids, the reads of the rewritten items |
+| `TopKKeys.lean` | #4012's bulk sort-key fetch in `build_top_k` against per-row evaluation: `newKey_eq_oldKey`, `topk_bulk_eq_take_sort` |
+| `IncludePendingReads.lean` | `committed_reads` and the committed nodes an attribute update pulls into the pending set (`committedReads_spec`, `updatedNodes_mem`, `updatedNodes_nodup`) |
+| `IncludePendingExact.lean` |
+| `sound_visit`, `resid_visit`, `repl_reads` | Each implicit grouping key is aggregate-free, reads a variable and is not loop-bound; no outer read escapes the keys; the rewritten item reads only what it read plus the new slots (#3579) | `ImplicitKeys.lean` |
+| `topk_bulk_eq_take_sort` | The top-k keys fetched in bulk per batch (#4012) give the same result as per-row evaluation | `TopKKeys.lean` |
 | `finishGroup_keys_bound`, `keysBound_main`, `fixed3522_null_key_bound` | `AggregateOp::next` starts the emitted row from the key row and writes no accumulator (#3579; #3522 before it), so every grouping key stays bound, a null key included | `AggNext.lean`, `SlotReuse.lean` |
 
 ### How `vectorized_eq_rowwise` is proved
@@ -121,7 +126,8 @@ On main, `Discharge.lean` proves both hypotheses from `value_order` (`hc_main` f
 |---|---|
 | `Agg.lean` | The aggregate value type `V`, the null-skipping fold, both drivers, every `*_batch` kernel, the batch-independence theorems, `max` and NaN, the percentile first-row rule (`pct_first_wins`) |
 | `LoadCsvRedirect.lean` | LOAD CSV's ureq redirect loop and pinned resolver: `fixed3443_eachHopValidated`, `fixed_eachHopValidated` |
-| `IncludePendingExact.lean` | `IncludePendingOp` composed with `Pending`'s label scans: `includePendingMain_exact`, the three repros as `fixed3453_*` |
+| `PendingInv.lean` | `created_nodes ∩ deleted_nodes = ∅` and `created_nodes` a set, for every reachable pending state (`reach_inv`, `inv_reserve`, `inv_delPending`, `inv_delCommitted`), over id_space's `IdSpace`; `includePending_empty_reachable` |
+| `IncludePendingExact.lean` | `IncludePendingOp` composed with `Pending`'s label scans: `includePendingMain_exact` (non-empty pattern), `includePendingMain_empty`, `includePendingMain_exact_empty`, `includePendingMain_exact_any`, the three repros as `fixed3453_*` |
 | `Ops.lean` | Limit, Skip, the full sort and top-k heap, Project, Unwind, grouping, DISTINCT and its counterexamples, the stack-machine `return`, percentile index bounds and comparator |
 | `SortCmp.lean` | `OrderedKey` and `HeapEntry` comparators, `compare_row_content`, `tiebreak`, over an abstract value comparison `cv` |
 | `SortKey.lean` | `classify_sort_key`: the typed key column reads back the evaluated key |
@@ -140,16 +146,14 @@ This project depends on [`../value_order`](../value_order) (a Lake path dependen
 
 ## Coverage
 
-`COVERAGE.tsv` has 155 rows:
+`COVERAGE.tsv` has 86 rows of its own (all PROVEN) plus comment lines recording rows that `columnar` and `value_order` own:
 
 | Bucket | Rows |
 |---|---|
-| PROVEN | 85 |
-| CONDITIONAL | 1 |
-| MODELLED | 13 |
-| NOT COVERED | 56 |
+| PROVEN | 86 |
+| NOT COVERED | 0 |
 
-All operator files (`aggregate.rs`, `sort.rs`, `limit.rs`, `skip.rs`, `distinct.rs`, `project.rs`, `unwind.rs`, `load_csv.rs`, `filter.rs`, `include_pending.rs`, `procedure_call.rs`, `commit.rs`) are fully PROVEN, except the implicit-grouping-key helpers #3579 added to `aggregate.rs` (`implicit_keys` and `replace_with_slots`), which are NOT COVERED: they walk the full `ExprIR` (CASE, AND/OR/XOR, map projections, quantifiers, `reduce`, maps) and identify subtrees by `orx_tree` node index, none of which the `Ex` model has. `max_variable_id` is PROVEN (`slot_fresh`), and `free_variables` (`freeVars_mem`, `freeVars_nodup`). The rest:
+All operator files (`aggregate.rs`, `sort.rs`, `limit.rs`, `skip.rs`, `distinct.rs`, `project.rs`, `unwind.rs`, `load_csv.rs`, `filter.rs`, `include_pending.rs`, `procedure_call.rs`, `commit.rs`) are fully PROVEN. The implicit-grouping-key helpers #3579 added to `aggregate.rs` are proven in `ImplicitKeys.lean` over an `IT` model of the `ExprIR` shapes the walk looks at (a node's path stands for the `orx_tree` node index): `implicit_keys` (`sound_visit`, `resid_visit`, `lazyVars_mem`, `assign_ids`, `slots_fresh`), `slot_read` (`slotRead_reads`, `slotRead_guarded`) and `replace_with_slots` (`repl_key_unguarded`, `repl_key_guarded`, `repl_reads`). #4012's bulk sort-key fetch in `build_top_k` is proven equal to per-row evaluation (`TopKKeys.topk_bulk_eq_take_sort`), and #3751's `committed_reads` and the extra pending nodes of `init_pending_state` in `IncludePendingReads.lean` / `IncludePendingExact.lean`. `max_variable_id` is PROVEN (`slot_fresh`), and `free_variables` (`freeVars_mem`, `freeVars_nodup`). The rest, which other projects own:
 
 - **NOT COVERED, `batch.rs` (47 rows):** the model treats a batch as its list of active rows, so the typed columns, builders, `concat` and `gather` are abstracted away. `compare_at` and `compare_rows_at` are proven in `value_order` and `columnar` instead.
 - **MODELLED, `batch.rs` (11 rows):** accessors such as `active_indices`, `value_at` and the row iterators are what "a batch is its active rows" stands for; the `agrees_*` Rust tests exercise them.

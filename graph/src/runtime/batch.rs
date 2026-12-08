@@ -33,6 +33,7 @@ use crate::runtime::row::{Row, RowView};
 use crate::runtime::runtime::Runtime;
 use crate::runtime::value::{Value, sort_cmp_f64};
 use orx_tree::{Dyn, NodeIdx};
+use std::borrow::Borrow;
 use std::cmp::Ordering;
 use std::marker::PhantomData;
 
@@ -239,32 +240,92 @@ pub(crate) fn classify_numeric(
 /// `value_at`/`get` continue to round-trip exactly.
 #[must_use]
 pub fn classify_stored_column(values: Vec<Value>) -> Column {
-    if values.is_empty() {
-        return Column::Values(values);
+    // Converted through `into_iter`, so a typed lane reuses the `Vec`'s
+    // allocation in place.
+    match StoredLane::of(&values) {
+        Some(lane) => lane.column(values.into_iter()),
+        None => Column::Values(values),
     }
-    if values.iter().all(|v| matches!(v, Value::Node(_))) {
-        let ids = values
-            .into_iter()
-            .map(|v| match v {
-                Value::Node(id) => id,
-                _ => unreachable!("guarded by all() above"),
+}
+
+/// [`classify_stored_column`] of a borrowed slice: a typed lane is read
+/// straight out of it, and only a [`Column::Values`] result copies it.
+#[must_use]
+pub fn classify_stored_slice(values: &[Value]) -> Column {
+    StoredLane::of(values).map_or_else(
+        || Column::Values(values.to_vec()),
+        |lane| lane.column(values.iter()),
+    )
+}
+
+/// The typed lanes a stored column is promoted to.
+#[derive(Clone, Copy)]
+enum StoredLane {
+    Nodes,
+    Rels,
+    Ints,
+    Floats,
+}
+
+impl StoredLane {
+    /// The lane every value of `values` fits — all nodes, all relationships,
+    /// all ints or all floats — or `None` for an empty or mixed column. No
+    /// null bitmap in the stored layout, so a null disqualifies, and a mixed
+    /// int/float column stays lossless `Values`.
+    fn of(values: &[Value]) -> Option<Self> {
+        let lane = match values.first()? {
+            Value::Node(_) => Self::Nodes,
+            Value::Relationship(_) => Self::Rels,
+            Value::Int(_) => Self::Ints,
+            Value::Float(_) => Self::Floats,
+            _ => return None,
+        };
+        values
+            .iter()
+            .all(|v| {
+                matches!(
+                    (lane, v),
+                    (Self::Nodes, Value::Node(_))
+                        | (Self::Rels, Value::Relationship(_))
+                        | (Self::Ints, Value::Int(_))
+                        | (Self::Floats, Value::Float(_))
+                )
             })
-            .collect();
-        return Column::NodeIds(ids);
+            .then_some(lane)
     }
-    if values.iter().all(|v| matches!(v, Value::Relationship(_))) {
-        let triples = values
-            .into_iter()
-            .map(|v| match v {
-                Value::Relationship(rel) => rel,
-                _ => unreachable!("guarded by all() above"),
-            })
-            .collect();
-        return Column::RelIds(triples);
+
+    /// `values`, every one of which fits this lane, as its column.
+    fn column<V: Borrow<Value>>(
+        self,
+        values: impl Iterator<Item = V>,
+    ) -> Column {
+        fn lane<V: Borrow<Value>, T>(
+            values: impl Iterator<Item = V>,
+            get: impl Fn(&Value) -> Option<T>,
+        ) -> Vec<T> {
+            values
+                .map(|v| get(v.borrow()).expect("StoredLane::of checked every value"))
+                .collect()
+        }
+        match self {
+            Self::Nodes => Column::NodeIds(lane(values, |v| match v {
+                Value::Node(id) => Some(*id),
+                _ => None,
+            })),
+            Self::Rels => Column::RelIds(lane(values, |v| match v {
+                Value::Relationship(rel) => Some(*rel),
+                _ => None,
+            })),
+            Self::Ints => Column::Ints(lane(values, |v| match v {
+                Value::Int(i) => Some(*i),
+                _ => None,
+            })),
+            Self::Floats => Column::Floats(lane(values, |v| match v {
+                Value::Float(f) => Some(*f),
+                _ => None,
+            })),
+        }
     }
-    // No null bitmap in the stored layout, so a null disqualifies; only a pure
-    // float column promotes (a mixed int/float column stays lossless `Values`).
-    classify_numeric(values, false, FloatLane::Pure)
 }
 
 /// Classifies a `Vec<Value>` into the most specific typed Column plus a NullBitmap.

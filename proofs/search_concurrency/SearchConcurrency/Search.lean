@@ -8,9 +8,8 @@ properties into RediSearch calls. RediSearch itself is the FFI boundary and is
 | here | there |
 | --- | --- |
 | `IndexType`, `Field`            | `graph/src/index/mod.rs` `IndexType` `Field` `Field::new` `new_with_vector_options` |
-| `arrNames`                      | `mod.rs` `Field::make_arr_names` |
-| `docSet`                        | `mod.rs` `Document::set` (branch for branch; vector arm; temporal arm) |
-| `docSetPanics`                  | the `unreachable!()` arm, `mod.rs` |
+| `docSet`                        | `mod.rs` `Document::set` (branch for branch; vector arm; fulltext arm) |
+| `docSetPanics`                  | the `debug_assert!` that a Range field never reaches RediSearch, `mod.rs` |
 | `buildDoc`                      | the per-attribute loop in `graph.rs` `commit_index_kind` / `graph.rs` population `build_doc` |
 | `RediSearch`                    | `RediSearch_IndexAddDocument(.., REDISEARCH_ADD_REPLACE)` (`mod.rs` `Index::add_document`) |
 | `fulltextUnknown`               | `graph/src/runtime/runtime.rs` fulltext unknown-key refusal  |
@@ -49,11 +48,6 @@ deriving Repr
 inductive RSAdd where
   | vector (field : String) (nbytes : Nat)
   | text (field : String)
-  | num (field : String)
-  | tag (field : String)
-  | geo (field : String)
-  | numArr (field : String) (n : Nat)
-  | strArr (field : String) (n : Nat)
 deriving Repr, DecidableEq
 
 structure Field where
@@ -65,32 +59,18 @@ structure Field where
   vdim : Option Nat := none
 deriving Repr
 
-/-- `Field::make_arr_names` (mod.rs): only range fields get array sub-fields. -/
-def arrNames (f : Field) : Option (String × String) :=
-  if f.ty = .range then some (f.name ++ ":numeric:arr", f.name ++ ":string:arr") else none
-
 /-- `Field::new` (mod.rs): no vector options. -/
 def Field.new (name : String) (ty : IndexType) : Field := { name, ty }
 
 /-- `Field::new_with_vector_options` (mod.rs): the options' dimension is kept. -/
 def Field.newVec (name : String) (ty : IndexType) (dim : Nat) : Field := { name, ty, vdim := some dim }
 
-/-- **Constructors**: name and type are kept, `vdim` is the options' dimension (`none` for `new`),
-and both derive the array sub-field names with `make_arr_names`, the same for a given type
-(`arrNames` reads only the name and the type). -/
+/-- **Constructors** (plain struct literals since #3751, which removed the array sub-field names): name
+and type are kept, `vdim` is the options' dimension (`none` for `new`). -/
 theorem Field.new_spec (n : String) (t : IndexType) (d : Nat) :
     (Field.new n t).name = n ∧ (Field.new n t).ty = t ∧ (Field.new n t).vdim = none ∧
-    (Field.newVec n t d).name = n ∧ (Field.newVec n t d).ty = t ∧ (Field.newVec n t d).vdim = some d ∧
-    arrNames (Field.new n t) = arrNames (Field.newVec n t d) := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-
-/-- Only a range field gets the `:numeric:arr` / `:string:arr` sub-fields. -/
-theorem Field.new_arr (n : String) (t : IndexType) :
-    (arrNames (Field.new n t)).isSome = true ↔ t = .range := by
-  cases t <;> simp [arrNames, Field.new]
-
-def isNumeric : Val → Bool
-  | .bool _ | .int _ | .float => true
-  | _ => false
+    (Field.newVec n t d).name = n ∧ (Field.newVec n t d).ty = t ∧ (Field.newVec n t d).vdim = some d :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 def isStr : Val → Bool
   | .str _ => true
@@ -99,39 +79,31 @@ def isStr : Val → Bool
 /-- `Document::set` (mod.rs), branch for branch. The vector arm
 (mod.rs, #3087) adds the blob only when
 `field.vector_options.as_ref().is_some_and(|o| o.dimension != 0 && o.dimension == vec.len())`,
-mirrored literally by `Option.any`. -/
+mirrored literally by `Option.any`, and returns. Any other field: the `debug_assert!(ty == Fulltext)` is
+`docSetPanics`; the add itself is `if let Value::String(s) = value` (a release build would add a string
+of a Range field as text, which `redisearch_fields` makes unreachable). A temporal is not a string, so is
+never indexed (#3076). -/
 def docSet (f : Field) (v : Val) : List RSAdd :=
   match f.ty with
   | .vector => match v with
     | .vecf32 d => if f.vdim.any (fun k => k != 0 && k == d) then [.vector f.name (d * 4)] else []
     | _ => []
-  | .fulltext => match v with
+  | _ => match v with
     | .str _ => [.text f.name]
     | _ => []
-  | .range => match v with
-    | .bool _ | .int _ | .float => [.num f.name]
-    | .str _ => [.tag f.name]
-    -- temporals are not indexed (mod.rs)
-    | .temporal => []
-    | .list xs =>
-      let n := (xs.filter isNumeric).length
-      let s := (xs.filter isStr).length
-      (if n > 0 then [.numArr (f.name ++ ":numeric:arr") n] else []) ++
-      (if s > 0 then [.strArr (f.name ++ ":string:arr") s] else [])
-    | .vecf32 _ => []
-    | .point => [.geo f.name]
-    | .null | .map | .node | .rel | .path => []
 
 /-- **#3076: a temporal value is never written to any RediSearch field**, on any
 index type, so no numeric index query can return it. -/
 theorem docSet_temporal_not_indexed (f : Field) : docSet f .temporal = [] := by
   unfold docSet; cases f.ty <;> rfl
 
-/-- The `unreachable!()` arm: `Null`, `Map`, `Node`, `Relationship`, `Path` on a range field. -/
-def docSetPanics (f : Field) (v : Val) : Bool :=
-  match f.ty, v with
-  | .range, .null | .range, .map | .range, .node | .range, .rel | .range, .path => true
-  | _, _ => false
+/-- The `debug_assert!(field.ty == Fulltext, "a Range field reached RediSearch")`: it fires (a debug
+build panics) for every value of a Range field, before the value is looked at. -/
+def docSetPanics (f : Field) (_v : Val) : Bool := decide (f.ty = .range)
+
+/-- Only a Range field trips the assert; Fulltext and Vector never do. -/
+theorem docSetPanics_iff (f : Field) (v : Val) : docSetPanics f v = true ↔ f.ty = .range := by
+  simp [docSetPanics]
 
 /-- The document for one entity: every (field, value) pair of the label's index. -/
 def buildDoc (fv : List (Field × Val)) : List RSAdd :=
@@ -227,16 +199,16 @@ theorem other_fields_never_dropped (rs : RediSearch) (fv : List (Field × Val))
 `CREATE (:L {name:'a', v:vecf32([1,2,3])})` and `MATCH (n:L) WHERE n.name = 'a'`
 (an index scan). Three index shapes: `{dimension:2}`, `{dimension:0}`, no options. -/
 
-def nameF : Field := { name := "range:name", ty := .range }
+def nameF : Field := { name := "name", ty := .fulltext }
 def vecF : Field := { name := "vector:v", ty := .vector, vdim := some 2 }
 def vecF0 : Field := { name := "vector:v", ty := .vector, vdim := some 0 }
 def vecFNone : Field := { name := "vector:v", ty := .vector }
 
 /-- Was `vector_dim_mismatch_drops_range_entry` (BUG 3 / W3-conc-3): fixed by #3087
 (49f698d22). Holds for **every** RediSearch satisfying the contract. -/
-theorem vector_dim_mismatch_keeps_range_entry (rs : RediSearch)
+theorem vector_dim_mismatch_keeps_text_entry (rs : RediSearch)
     (h : rs.dimOf "vector:v" = some 2) :
-    RSAdd.tag "range:name" ∈ rs.stored (buildDoc [(nameF, .str "a"), (vecF, .vecf32 3)]) := by
+    RSAdd.text "name" ∈ rs.stored (buildDoc [(nameF, .str "a"), (vecF, .vecf32 3)]) := by
   apply other_fields_never_dropped rs _ ?_ (nameF, .str "a") (by simp) _ (by simp [docSet, nameF])
   intro p hp hty k hk hk0
   simp at hp
@@ -246,8 +218,8 @@ theorem vector_dim_mismatch_keeps_range_entry (rs : RediSearch)
 
 /-- `{dimension:0}` (Rust still creates it, divergence (a)): the name entry survives,
 for any RediSearch — it does not even need to know the field. -/
-theorem dim0_keeps_range_entry (rs : RediSearch) :
-    RSAdd.tag "range:name" ∈ rs.stored (buildDoc [(nameF, .str "a"), (vecF0, .vecf32 3)]) := by
+theorem dim0_keeps_text_entry (rs : RediSearch) :
+    RSAdd.text "name" ∈ rs.stored (buildDoc [(nameF, .str "a"), (vecF0, .vecf32 3)]) := by
   apply other_fields_never_dropped rs _ ?_ (nameF, .str "a") (by simp) _ (by simp [docSet, nameF])
   intro p hp hty k hk hk0
   simp at hp
@@ -256,8 +228,8 @@ theorem dim0_keeps_range_entry (rs : RediSearch) :
   · simp [vecF0] at hk; omega
 
 /-- No vector options (the W5-idx-2 shape): the name entry survives. -/
-theorem noopts_keeps_range_entry (rs : RediSearch) :
-    RSAdd.tag "range:name" ∈ rs.stored (buildDoc [(nameF, .str "a"), (vecFNone, .vecf32 3)]) := by
+theorem noopts_keeps_text_entry (rs : RediSearch) :
+    RSAdd.text "name" ∈ rs.stored (buildDoc [(nameF, .str "a"), (vecFNone, .vecf32 3)]) := by
   apply other_fields_never_dropped rs _ ?_ (nameF, .str "a") (by simp) _ (by simp [docSet, nameF])
   intro p hp hty k hk hk0
   simp at hp
@@ -266,9 +238,9 @@ theorem noopts_keeps_range_entry (rs : RediSearch) :
   · simp [vecFNone] at hk
 
 /-- The good vector is kept and still indexed. -/
-theorem good_vector_keeps_range_entry (rs : RediSearch)
+theorem good_vector_keeps_text_entry (rs : RediSearch)
     (h : rs.dimOf "vector:v" = some 2) :
-    RSAdd.tag "range:name" ∈ rs.stored (buildDoc [(nameF, .str "a"), (vecF, .vecf32 2)]) ∧
+    RSAdd.text "name" ∈ rs.stored (buildDoc [(nameF, .str "a"), (vecF, .vecf32 2)]) ∧
     RSAdd.vector "vector:v" 8 ∈ rs.stored (buildDoc [(nameF, .str "a"), (vecF, .vecf32 2)]) := by
   have hreg : Registered rs [(nameF, .str "a"), (vecF, .vecf32 2)] := by
     intro p hp hty k hk hk0
@@ -291,15 +263,43 @@ theorem fulltext_only_strings (f : Field) (v : Val) (h : f.ty = .fulltext) :
     docSet f v = (if isStr v then [.text f.name] else []) := by
   unfold docSet; rw [h]; cases v <;> rfl
 
-def RSAdd.isVecOrText : RSAdd → Bool
-  | .vector .. | .text .. => true
-  | _ => false
+/-- A Range field never produces a vector add (it can only reach the string arm, which the assert above
+forbids). -/
+theorem range_never_vector (f : Field) (v : Val) (h : f.ty = .range) :
+    ∀ a ∈ docSet f v, ∃ n, a = RSAdd.text n := by
+  cases v <;> simp [docSet, h]
 
-/-- A range field never produces a vector or text add. -/
-theorem range_never_vector_or_text (f : Field) (v : Val) (h : f.ty = .range) :
-    ∀ a ∈ docSet f v, a.isVecOrText = false := by
-  cases v <;> simp [docSet, h, RSAdd.isVecOrText]
-  all_goals (intro a ha; rcases ha with ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> rfl)
+/-! ## `Indexer::create_index`: which RediSearch call a new field makes (indexer.rs)
+
+Since #3751 `if *index_type != IndexType::Range { if has_rs_index { if adds_vector { recreate_index } else
+{ register_fields } } else { create_rs_index; register_fields } }`: a Range field lives in the native
+index alone. The ticket bookkeeping that follows (`bump_id` iff the entry already existed, then the store)
+is `Tickets.store`, unchanged by #3751 (that file). -/
+
+/-- The RediSearch call `create_index` makes for the fields it just added. -/
+inductive RsAct where
+  | none | recreate | register | createThenRegister
+deriving DecidableEq, Repr
+
+/-- The branch structure of `create_index`, from the index type and `has_rs_index()`. -/
+def createIndexRs (ty : IndexType) (hasRs : Bool) : RsAct :=
+  if ty ≠ .range then
+    if hasRs then (if ty = .vector then .recreate else .register) else .createThenRegister
+  else .none
+
+/-- **A Range index never touches RediSearch** (no spec is created, no field registered, no recreate). -/
+theorem createIndexRs_range (hasRs : Bool) : createIndexRs .range hasRs = .none := by
+  simp [createIndexRs]
+
+/-- A vector field on a live spec forces the drop and rebuild; a fulltext field is appended to it. -/
+theorem createIndexRs_live (hasRs : Bool) (h : hasRs = true) :
+    createIndexRs .vector hasRs = .recreate ∧ createIndexRs .fulltext hasRs = .register := by
+  subst h; simp [createIndexRs]
+
+/-- With no spec yet, a fulltext or vector field creates it and registers its fields. -/
+theorem createIndexRs_fresh (ty : IndexType) (h : ty ≠ .range) :
+    createIndexRs ty false = .createThenRegister := by
+  simp [createIndexRs, h]
 
 /-! ## Index options (`map_to_index_options`, runtime.rs, lines at main 256ab4d3f)
 
