@@ -776,6 +776,52 @@ class testEntityUpdate():
         self.env.assertEqual(actual_node.properties['a'], 4)
         self.env.assertEqual(actual_node.properties['c'], 'str')
 
+    # overwriting a float with NaN must store the NaN (#4148)
+    def test40_overwrite_with_nan(self):
+        self.graph.delete()
+        self.graph.query("CREATE (:T {v: 1.5}), (:T {v: 1.0/0}), (:T {v: -1.0/0})")
+        res = self.graph.query("MATCH (n:T) SET n.v = sqrt(-1)")
+        self.env.assertEqual(res.properties_set, 3)
+        res = self.graph.query("MATCH (n:T) RETURN count(n) , sum(CASE WHEN n.v <> n.v THEN 1 ELSE 0 END)")
+        self.env.assertEqual(res.result_set[0], [3, 3])
+        # the stored value is NaN: it prints as 'nan' and is the only value unequal to itself
+        res = self.graph.query("MATCH (n:T) RETURN toString(n.v)")
+        # glibc prints the sign of the NaN produced by sqrt(-1) as '-nan'
+        self.env.assertEqual([r[0].lstrip('-') for r in res.result_set], ['nan'] * 3)
+
+        # NaN over NaN is not a change
+        res = self.graph.query("MATCH (n:T) SET n.v = sqrt(-1)")
+        self.env.assertEqual(res.properties_set, 0)
+
+        # NaN over a number
+        res = self.graph.query("MATCH (n:T) SET n.v = 2.5")
+        self.env.assertEqual(res.properties_set, 3)
+
+        # an array holding NaN replaces an array of numbers
+        self.graph.query("CREATE (:A {v: [1.5, 2.5]})")
+        res = self.graph.query("MATCH (n:A) SET n.v = [1.5, sqrt(-1)]")
+        self.env.assertEqual(res.properties_set, 1)
+        res = self.graph.query("MATCH (n:A) RETURN n.v[0], n.v[1] <> n.v[1]")
+        self.env.assertEqual(res.result_set[0], [1.5, True])
+
+        # the same array holding NaN is not a change
+        res = self.graph.query("MATCH (n:A) SET n.v = [1.5, sqrt(-1)]")
+        self.env.assertEqual(res.properties_set, 0)
+
+        # vectors: NaN replaces a number, and the same NaN vector is not a change
+        self.graph.query("CREATE (:V {v: vecf32([1.0, 2.0])})")
+        res = self.graph.query("MATCH (n:V) SET n.v = vecf32([1.0, sqrt(-1)])")
+        self.env.assertEqual(res.properties_set, 1)
+        res = self.graph.query("MATCH (n:V) SET n.v = vecf32([1.0, sqrt(-1)])")
+        self.env.assertEqual(res.properties_set, 0)
+
+        # a point with a NaN coordinate replaces a point
+        self.graph.query("CREATE (:P {v: point({latitude: 1, longitude: 2})})")
+        res = self.graph.query("MATCH (n:P) SET n.v = point({latitude: sqrt(-1), longitude: 2})")
+        self.env.assertEqual(res.properties_set, 1)
+        res = self.graph.query("MATCH (n:P) SET n.v = point({latitude: sqrt(-1), longitude: 2})")
+        self.env.assertEqual(res.properties_set, 0)
+
 class testEntityUpdateReplication():
     def __init__(self):
         self.env, self.db = Env(env='oss', useSlaves=True)
@@ -956,3 +1002,16 @@ class testEntityUpdateReplication():
             count = self.replica_graph.ro_query(q).result_set[0][0]
             self.env.assertEqual(count, 2)
 
+    # NaN overwrite replicates to the replica (#4148)
+    def test02_overwrite_with_nan(self):
+        self.master_graph.delete()
+        self.master_graph.query("CREATE (:T {v: 1.5})")
+        res = self.master_graph.query("MATCH (n:T) SET n.v = sqrt(-1)")
+        self.env.assertEqual(res.properties_set, 1)
+
+        self.master.wait(1, 0)
+        q = "MATCH (n:T) RETURN n.v <> n.v, toString(n.v)"
+        for g in (self.master_graph, self.replica_graph):
+            res = g.ro_query(q).result_set[0]
+            # glibc prints the sign of the NaN produced by sqrt(-1) as '-nan'
+            self.env.assertEqual([res[0], res[1].lstrip('-')], [True, 'nan'])

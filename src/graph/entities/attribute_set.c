@@ -396,7 +396,8 @@ static bool AttributeSet_Replace
 	AttributeSet_GetIdx (set, i, &attr_id, &current) ;
 
 	// compare current value to new value, only update if current != new
-	if (unlikely (SIValue_Compare (current, *value, NULL) == 0)) {
+	// NaN is a value: NaN over NaN is not a change, NaN over a number is a change
+	if (unlikely (SIValue_Equal_NaN (current, *value))) {
 		return false ;
 	}
 
