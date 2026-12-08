@@ -309,6 +309,18 @@ impl<'a> NodeByIndexScanOp<'a> {
             }
         }
     }
+
+    /// An evaluated empty `IN` list matches no nodes and does not need a label scan
+    /// or the retained post-filter.
+    fn is_empty_in_list(q: &IndexQuery<Value>) -> bool {
+        matches!(
+            q,
+            IndexQuery::InList {
+                list: Value::List(items),
+                ..
+            } if items.is_empty()
+        )
+    }
 }
 
 impl<'a> Iterator for NodeByIndexScanOp<'a> {
@@ -365,7 +377,9 @@ impl<'a> Iterator for NodeByIndexScanOp<'a> {
                     } else {
                         None
                     };
-                let base: Box<dyn Iterator<Item = NodeId>> = if let Some(rows) = served {
+                let base: Box<dyn Iterator<Item = NodeId>> = if Self::is_empty_in_list(&q) {
+                    Box::new(std::iter::empty())
+                } else if let Some(rows) = served {
                     rows
                 } else {
                     let runtime = self.runtime;
@@ -459,5 +473,15 @@ mod tests {
             }),
             "an InList that does not hold a list never reaches the index"
         );
+    }
+
+    #[test]
+    fn empty_in_list_uses_the_explicit_no_match_path() {
+        let empty = in_list(&[]);
+        assert!(NodeByIndexScanOp::is_empty_in_list(&empty));
+        assert!(!NodeByIndexScanOp::can_utilize_index(&empty));
+        assert!(!NodeByIndexScanOp::is_empty_in_list(&in_list(&[
+            Value::Int(1)
+        ])));
     }
 }
