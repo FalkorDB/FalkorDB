@@ -170,7 +170,12 @@ static bool _corpus_present(char *why, size_t n) {
 void test_effectsV3Wire_corpusMountStatus(void) {
 	char why[1024] = {0};
 	bool fixtures  = _corpus_present(why, sizeof(why));
-	bool required  = getenv("EFFECTS_V3_REQUIRE_CORPUS") != NULL;
+	// SET TO WHAT? The documented value is 1, so 0 has to mean off -- a CI
+	// job that writes EFFECTS_V3_REQUIRE_CORPUS=0 to disable the requirement
+	// would otherwise turn every unmounted build red, which is the opposite
+	// of what it asked for. Presence alone is not the question.
+	const char *req = getenv("EFFECTS_V3_REQUIRE_CORPUS") ;
+	bool required  = req != NULL && req[0] != '\0' && strcmp(req, "0") != 0 ;
 
 #ifdef EFFECTS_V3_HARNESS_PRESENT
 	const bool harness = true;
