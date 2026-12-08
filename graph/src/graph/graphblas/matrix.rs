@@ -1968,10 +1968,10 @@ impl Matrix<bool> {
     /// directly on the base/dp/dm layers of a versioned matrix (or a
     /// `Tensor`'s forward adjacency), mirroring C FalkorDB's `Delta_mxm`.
     ///
-    /// Computes `(self * (m + dp))<!(self * dm)>` without first materializing
-    /// the merged matrix. In the common read-only case (`dp.nvals() == 0 &&
-    /// dm.nvals() == 0`) this is a single `GrB_mxm` against `m`, avoiding
-    /// the eWiseAdd that a materialized merge would otherwise pay.
+    /// Computes `self * (m - dm + dp)` (`dm ⊆ m`) without materializing the
+    /// merged matrix (path counts keep outputs a live edge still reaches; see
+    /// below). In the read-only case (`dp`, `dm` empty) this is a single
+    /// `GrB_mxm` against `m`, avoiding the eWiseAdd a merge would pay.
     ///
     /// Accepts layers of any element type: the `ANY_PAIR_BOOL` semiring only
     /// inspects the sparsity pattern, so a UINT64 relationship matrix (inline

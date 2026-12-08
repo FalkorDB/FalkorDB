@@ -73,7 +73,7 @@ theorem createIndex_fresh_stopwords_agree (E : Env) (I : Ixr) (t : IType) (l : S
     (as : List String) (tot : Nat) (o : Option IdxOptions) (I' : Ixr) (x : Idx)
     (hnew : I.map.get l = none) (h : createIndex E I t l as tot o = .ok I')
     (hx : I'.map.get l = some x) : StopwordsAgree x := by
-  intro _
+  intro hspec
   unfold createIndex at h
   simp only at h
   split at h; · cases h
@@ -91,7 +91,14 @@ theorem createIndex_fresh_stopwords_agree (E : Env) (I : Ixr) (t : IType) (l : S
   have hd : (Idx.default E.freshId).stopwords = none ∧ (Idx.default E.freshId).spec = none := ⟨rfl, rfl⟩
   have hrs : x1.hasRsIndex = false := by simp [Idx.hasRsIndex, sp1, hd.2]
   unfold specStep at hx2
-  simp only [hrs, Bool.false_eq_true, ite_false] at hx2
+  by_cases hr : t = .range
+  · -- a Range index makes no RediSearch call (#3751): the entry has no spec, so the property is vacuous
+    simp only [hr, ite_true] at hx2
+    cases hx2
+    obtain ⟨-, fsp, -⟩ := finish_fields t (optParts E.lower o).1 (optParts E.lower o).2.1 tot x1
+    simp only [regen, Option.isSome_none, Bool.false_eq_true, ite_false, Idx.hasRsIndex, fsp, sp1] at hspec
+    simp [hd.2] at hspec
+  simp only [hr, hrs, Bool.false_eq_true, ite_false] at hx2
   split at hx2; · cases hx2
   next x' hx' =>
   obtain ⟨c1, c2⟩ := createRsIndex_stop _ _ _ _ _ _ _ hx'
@@ -100,8 +107,9 @@ theorem createIndex_fresh_stopwords_agree (E : Env) (I : Ixr) (t : IType) (l : S
   simp only [regen, Option.isSome_none, Bool.false_eq_true, ite_false, f1, f2, r1, r2, c1, c2, st1, hd.1]
   cases (optParts E.lower o).2.1 <;> simp
 
-/-- The live repro: `CREATE INDEX FOR (n:L) ON (n.id)`, then
-`CREATE FULLTEXT INDEX FOR (n:L) ON (n.name) OPTIONS {stopwords: ['router']}`.
+/-- The live repro (since #3751 a Range index creates no RediSearch spec, so the first index must be a
+Vector one): `CREATE VECTOR INDEX FOR (n:L) ON (n.v) OPTIONS {dimension: 2, similarityFunction: 'euclidean'}`,
+then `CREATE FULLTEXT INDEX FOR (n:L) ON (n.name) OPTIONS {stopwords: ['router']}`.
 Observed: (has spec, stopwords the spec applies, stopwords the label reports). -/
 def obs3166 (r : Except String Ixr) : Option (Bool × Option (List String) × Option (List String)) :=
   match r with
@@ -110,17 +118,22 @@ def obs3166 (r : Except String Ixr) : Option (Bool × Option (List String) × Op
 
 def opt3166 : Option IdxOptions := some (.text { stopwords := some ["router"] })
 
-def step1_3166 : Except String Ixr := createIndex E0 I0 .range "L" ["id"] 0 none
+def vopt3166 : Option IdxOptions := some (.vector ⟨2, some "euclidean"⟩)
+
+def step1_3166 : Except String Ixr := createIndex E0 I0 .vector "L" ["v"] 0 vopt3166
 def step2_3166 : Except String Ixr :=
   match step1_3166 with
   | .ok I1 => createIndex E0 I1 .fulltext "L" ["name"] 0 opt3166
   | .error e => .error e
 
 /-- **BUG #3166.** Both `CREATE`s succeed; the label reports stopwords `['router']`
-but its RediSearch spec was created (by the range index) with RediSearch's default
+but its RediSearch spec was created (by the vector index) with RediSearch's default
 list, and the second call only registers the new field on it (`indexer.rs`).
-Live (port 6640 Rust main 9d3869aa8 / 6641 C): `db.idx.fulltext.queryNodes('L', 'router')`
-→ Rust 1 row, C 0; `db.indexes()` reports `[router]` on both. -/
+Live (2026-12-03, Rust main add693e1a / C master build): after the vector index, the fulltext index with
+stopwords and `CREATE (:L {name:'router', v: vecf32([1,2])})`, `db.idx.fulltext.queryNodes('L', 'router')`
+→ Rust 1 row, C 0. (With a Range index first, as in the original report, Rust now returns 0: the range
+index no longer creates a spec, so the fulltext create makes it with the stopwords,
+`createIndex_fresh_stopwords_agree`.) -/
 theorem bug3166_stopwords_not_applied :
     obs3166 step1_3166 = some (true, none, none) ∧
     obs3166 step2_3166 = some (true, none, some ["router"]) := by decide

@@ -38,7 +38,7 @@ No, when batched. `optionalBatched_perm_ref` proves the rows are right, but all 
 
 Without `SET` clauses, yes, for every batch size, on the non-all-bound path (`allBound = false`; the all-bound shortcut that keeps only the first match is outside `mainMerge_noSet_eq_ref`, and the condition that gates it is checked in `MergeEager.lean`: `allBound_path_keeps_all`). Since #3067 `MergeOp::next` matches every input row against the graph as it is before any create, then walks the rows in order; `mainMerge_noSet_eq_ref` proves it ends with the same graph and the same next id as the per-row openCypher meaning and emits exactly the reference's rows in the reference's order. `mainMerge_batch_independent` shows the result does not depend on the batch boundaries. This works because MERGE caches what earlier rows created, and the proof shows the cache exactly simulates "later rows see earlier rows' creations".
 
-With `ON CREATE SET` / `ON MATCH SET`, or with more than one MERGE clause, the theorems above do not apply (see the open MERGE row #3368 below).
+With `ON CREATE SET` / `ON MATCH SET`, or with more than one MERGE clause, the theorems above do not apply.
 
 **4. Does FOREACH run its body exactly once per item?**
 
@@ -73,7 +73,7 @@ Yes:
 | `setFrom_replace`, `setAttrItem_replace_shapes` | `SET e = src` leaves exactly the source's keys (all six shapes) | `SetRemove.lean` |
 | `allTuples_length`, `orbit_valid` | A cartesian product has ∏ lengths rows and visits only valid combinations | `CartVhj.lean` |
 | `applyBatchedW_eq_ref_of_readIndep` | Batched Apply over a writing sub-plan equals per-row Apply when the sub-plan's reads ignore its own writes (the condition a fix for #2738 must meet) | `RowWrites.lean` |
-| `KeyFromBoundNodeOnly`, `MergeBindsOwnNode`, `bug3368_filed_repro_fixed_by_3050` | MERGE over a real row (values + bound bits): the pattern hash reads a value-only slot as the variable's value, the cache hit re-inserts another clause's ids; the fixed key, and #3368 | `MergeSlot.lean` |
+| `KeyFromBoundNodeOnly`, `MergeBindsOwnNode`, `fixed_binds_own_node` | MERGE over a real row (values + bound bits): the pattern hash reads a value-only slot as the variable's value, the cache hit re-inserts another clause's ids; the fixed key binds each row's own node | `MergeSlot.lean` |
 
 ### How `applyBatched_eq_ref` is proved
 
@@ -94,8 +94,6 @@ Every bug was reproduced against a live server and compared with C before it was
 | W2-apply-5 | `optionalBatched_order_differs` | Batched Optional moves the `null` rows after the matched rows. Low severity: order is unspecified, but `collect` shows it | **Open** |
 | #2738 | `bug2738_batched_call_hides_writes`, `canBatchApply_admits_write`; property `WriteSeparable` | A CALL subquery that writes is batched (`can_batch`, `apply.rs:119-133`, does not blacklist Create/Delete/Set/Commit), so its reads for every row of the batch see the graph from before the batch and one Commit flushes all rows' writes. `UNWIND [1,2,3] AS x CALL { MATCH (a:N) CREATE (:N) RETURN 1 AS one } RETURN count(*)` over one `:N`: Rust 3 (4 `:N` after), C 7 (8 after) | **Open** (#2738) |
 | #2729 | `bug2729_batch_split_flips_endpoint_check`; property `PartitionInvariant` | `CreateOp` and `DeleteOp` stream one batch at a time against the shared pending state, so `CREATE (n0)-[:R]->(n0) DETACH DELETE n0` fails with "endpoint was not found" as soon as rows holding the same `n0` reach CREATE in two batches (`create.rs:259-266` sees the earlier batch's pending delete). The issue's query inside `CALL {}` gets a different plan and a different batch split; the same rows at top level arrive in one batch. Also without CALL: `UNWIND range(1,1100) AS x MATCH (n:A {id:1}) CREATE (n)-[:R]->(n) DETACH DELETE n` fails on Rust, works with 1000 rows; C works for both | **Open** (#2729) |
-| #3164 | `bug3164_stale_ref_deletes_recycled_id`; property `NoStaleAlias` | Per-row Apply commits each row's sub-plan; a committed DETACH DELETE releases the node id and the next CREATE reclaims it (`id_space.rs:483-498`), while later outer rows still hold `Value::Node(id)`, so their DELETE removes the new node. `UNWIND [1,2] AS x MATCH (n:A) CALL { WITH n DETACH DELETE n RETURN 1 AS k UNION CREATE (:B) RETURN 2 AS k } RETURN x, id(n), k` on `(:A),(:C)`: Rust deletes 2 nodes and keeps one `:B`; C deletes 1 and keeps two | **Open** (#3164) |
-| #3368 | `same_op_leftover_shares_entry`; properties `KeyFromBoundNodeOnly`, `MergeBindsOwnNode` | `compute_merge_pattern_hash` reads the MERGE variable's slot with `get_by_id` (`merge.rs:189`), bound or not, so a value-only leftover (a `count(*)` accumulator at the variable's id: before #3579, which fixed it: ops_aggregate `fixed3579_3368_merge_slot_free`) replaces the label and properties in the hash. Inside ONE operator, two rows with equal leftovers hash equal and the second binds the first's node (`same_op_leftover_shares_entry`, model only) | **Open** (model only; the same-operator form is unverified live) |
 
 ### CONDITIONAL rows
 
@@ -119,8 +117,8 @@ Six rows rest on one undischarged hypothesis about other Rust code: that the sub
 | `DeleteCancel.lean` | The fallible DELETE proven equal to `Delete.lean` on success |
 | `SetRemove.lean` | Every function of `set.rs` and `remove.rs` over a committed + pending attribute store |
 | `CartVhj.lean` | CartesianProduct (the odometer) and ValueHashJoin (hash table, integer promotion, matching) |
-| `MergeSlot.lean` | MERGE over a real row (values + bound bits): the pattern hash reads a value-only slot as the variable's value, the cache hit re-inserts another clause's ids; `KeyFromBoundNodeOnly`, `MergeBindsOwnNode`, the fixed key, and #3368 |
-| `RowWrites.lean` | Writing sub-plans under Apply (graph state, queued writes, Commit): batched vs per-row write visibility, the batch-split dependence of streaming CREATE/DELETE, and stale node references after id recycling (#2738, #2729, #3164) |
+| `MergeSlot.lean` | MERGE over a real row (values + bound bits): the pattern hash reads a value-only slot as the variable's value, the cache hit re-inserts another clause's ids; `KeyFromBoundNodeOnly`, `MergeBindsOwnNode` and the fixed key (#3368's leftover slot is gone since #3579) |
+| `RowWrites.lean` | Writing sub-plans under Apply (graph state, queued writes, Commit): batched vs per-row write visibility, the batch-split dependence of streaming CREATE/DELETE (#2738, #2729) |
 | `Ctors.lean` | Constructors: `MergeOp::new`, its `OnceCell` resolvers and pattern hash, SemiApply, OR-apply, FOREACH, `UnionOp::store_argument_batch` |
 | `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
 
@@ -142,7 +140,7 @@ The project has no dependencies beyond Lean core. The id-space `reserve` it call
 
 ## What the model does not cover
 
-- **Write visibility** (`RowWrites.lean`) is modelled with an abstract graph state and commit; the concrete counterexamples use small graph models (a node count; `(id, serial)` pairs), not the full graph store.
+- **Write visibility** (`RowWrites.lean`) is modelled with an abstract graph state and commit; the concrete counterexamples use small graph models (a node count), not the full graph store.
 - **Sub-plans are abstract functions.** Separability of each real operator is a hypothesis, except for the per-origin ValueHashJoin model (`vhjPO_sepT`).
 - **MERGE is a single node pattern with one property.** The pattern hash is the key, so hash collisions (#2780) are assumed away. `ON MATCH`/`ON CREATE` are modelled only as updates of that key; relationship patterns and the null-property error are not modelled; the all-bound shortcut is a flag.
 - **`MergeSlot`** models one node pattern, one row per MERGE, no SET; FxHash is taken as injective on the token stream (map key names dropped from the comparison); the aggregation that leaves the value-only slot is restated as the input row, not imported from ops_aggregate.

@@ -24,9 +24,13 @@ edge of any type), and every edge's endpoints are rows of it.
 | `BulkOps.pairsInto` | `t.count_pairs_into(&x)` (`Tensor::count_pairs_into`) |
 | `BulkOps.outNext` / `incNext` | `out.seek(id, id); out.next().is_some()` / `it.seek(id, id); it.next().is_some()` over `adj.iter(0, 0)` / `t.iter(0, 0, true)` |
 
-Headline: `firstNodeWithRels_spec` — for ascending `nodes` (a `RoaringTreemap`),
-the result is exactly the lowest node of `nodes` with a relationship in either
-direction (`List.find? hasRel nodes`).
+Headlines. `firstNodeWithRels_reads`: for any graph and any `nodes` the result is `None` for an
+empty adjacency matrix, else the first id of the `take_while(id < nrows)` prefix that the
+matrices read as having a relationship (`hasRead`: adjacency row or a tensor's backward
+column non-empty); no hypothesis on the graph.
+`firstNodeWithRels_spec`: under `AdjExact`, exactly the lowest node of `nodes` with a
+relationship in either direction (`List.find? hasRel nodes`). `AdjInv.lean` proves every graph
+the mutators build has `AdjExact` (a graph decoded from an RDB is trusted).
 -/
 namespace GQ
 variable {V : Type}
@@ -188,5 +192,86 @@ theorem firstNodeWithRels_spec (g : G V) (hx : AdjExact g) (B : BulkOps g) (node
       · have := (B.pairsInto_pos t ids).mpr ⟨e, he, hi⟩
         have := List.any_eq_false.mp hp t ht
         simp at this; omega
+
+/-! ## What the function returns, with no hypothesis on the graph -/
+
+/-- What the function *reads* about a node: its adjacency row is non-empty, or some
+tensor's backward matrix has an entry in its column. -/
+def hasRead (g : G V) (n : Nat) : Bool :=
+  !(g.adj.row n).isEmpty || g.relMs.any (fun t => !(Ten.inc t n).isEmpty)
+
+/-- The per-id probe is `hasRead`, with no hypothesis on the graph. -/
+theorem probe_eq_hasRead (g : G V) (B : BulkOps g) (id : Nat) :
+    (B.outNext id || g.relMs.any (fun t => B.incNext t id)) = hasRead g id := by
+  unfold hasRead
+  congr 1
+  · apply Bool.eq_iff_iff.mpr
+    have := B.outNext_spec id
+    simp only [List.isEmpty_iff, ne_eq] at this ⊢
+    simp [this]
+  · apply Bool.eq_iff_iff.mpr
+    simp only [List.any_eq_true]
+    constructor
+    · rintro ⟨t, ht, h⟩
+      exact ⟨t, ht, by simpa [List.isEmpty_iff] using (B.incNext_spec t id).mp h⟩
+    · rintro ⟨t, ht, h⟩
+      exact ⟨t, ht, (B.incNext_spec t id).mpr (by simpa [List.isEmpty_iff] using h)⟩
+
+/-- The early-exit test holds iff some id of the set is read. -/
+theorem touched_iff (g : G V) (B : BulkOps g) (ids : List Nat) :
+    (decide (B.countInRows ids > 0) || g.relMs.any (fun t => decide (B.pairsInto t ids > 0))) = true ↔
+      ∃ i ∈ ids, hasRead g i = true := by
+  simp only [Bool.or_eq_true, decide_eq_true_eq, List.any_eq_true, hasRead, Bool.or_eq_true,
+    Bool.not_eq_true', List.isEmpty_eq_false_iff, ne_eq]
+  constructor
+  · rintro (h | ⟨t, ht, h⟩)
+    · rw [B.countInRows_spec] at h
+      obtain ⟨p, hp⟩ := List.exists_mem_of_ne_nil _ (List.length_pos_iff.mp h)
+      rw [List.mem_filter] at hp
+      refine ⟨p.1, by simpa using hp.2, Or.inl ?_⟩
+      intro hnil
+      have : p ∈ g.adj.ents.filter (·.1 == p.1) := List.mem_filter.mpr ⟨hp.1, by simp⟩
+      rw [show g.adj.row p.1 = g.adj.ents.filter (·.1 == p.1) from rfl] at hnil
+      rw [hnil] at this; cases this
+    · obtain ⟨e, he, hi⟩ := (B.pairsInto_pos t ids).mp h
+      refine ⟨e.2.1, hi, Or.inr ⟨t, ht, ?_⟩⟩
+      exact (inc_iff t e.2.1).mpr ⟨e, he, rfl⟩
+  · rintro ⟨i, hi, h | ⟨t, ht, h⟩⟩
+    · left; rw [B.countInRows_spec]
+      obtain ⟨p, hp⟩ := List.exists_mem_of_ne_nil _ h
+      rw [Mat.row, List.mem_filter] at hp
+      exact List.length_pos_of_mem (List.mem_filter.mpr ⟨hp.1, by simpa [beq_iff_eq.mp hp.2] using hi⟩)
+    · right; refine ⟨t, ht, ?_⟩
+      obtain ⟨e, he, rfl⟩ := (inc_iff t i).mp h
+      exact (B.pairsInto_pos t ids).mpr ⟨e, he, hi⟩
+
+/-- **What `first_node_with_relationships` returns, for any graph and ascending `nodes`**
+(given only the GraphBLAS bulk-query spec): `None` if the adjacency matrix is empty, else the
+first id of the `take_while(id < nrows)` prefix that is read as having a relationship. -/
+theorem firstNodeWithRels_reads (g : G V) (B : BulkOps g) (nodes : List Nat) :
+    firstNodeWithRels g B nodes =
+      if g.adj.nvals == 0 then none
+      else (nodes.takeWhile (· < g.adj.nr)).find? (hasRead g) := by
+  generalize hid : nodes.takeWhile (· < g.adj.nr) = ids
+  unfold firstNodeWithRels
+  simp only [hid]
+  by_cases h0 : (g.adj.nvals == 0) = true
+  · simp [h0]
+  · simp only [h0, Bool.or_false, Bool.false_eq_true, ↓reduceIte]
+    by_cases hn : nodes.isEmpty = true
+    · have : nodes = [] := List.isEmpty_iff.mp hn
+      subst this; simp at hid; subst hid; simp
+    · simp only [hn, Bool.false_eq_true, ↓reduceIte]
+      by_cases h1 : ids.isEmpty = true
+      · simp only [h1, ↓reduceIte]; rw [List.isEmpty_iff.mp h1]; rfl
+      · simp only [h1, Bool.false_eq_true, ↓reduceIte]
+        by_cases h2 : (decide (B.countInRows ids > 0) || g.relMs.any (fun t => decide (B.pairsInto t ids > 0))) = true
+        · simp only [h2, Bool.not_true, Bool.false_eq_true, ite_false]
+          congr 1; funext id; exact probe_eq_hasRead g B id
+        · have h3 : ¬ ∃ i ∈ ids, hasRead g i = true := fun h => h2 ((touched_iff g B ids).mpr h)
+          simp only [Bool.not_eq_true] at h2
+          simp only [h2, Bool.not_false, ite_true]
+          symm; apply List.find?_eq_none.mpr
+          intro i hi hr; exact h3 ⟨i, hi, hr⟩
 
 end GQ

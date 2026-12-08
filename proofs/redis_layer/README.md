@@ -154,18 +154,18 @@ All `.lean` files except the root are under `RedisLayer/`. The project has no La
 
 ## Coverage
 
-`COVERAGE.tsv` has 297 rows across `src/`. The biggest files are `buffered_io.rs` (55), `graph_core.rs` (46), `telemetry.rs` (36), `query_session.rs` (24) and `bulk_insert.rs` (22).
+`COVERAGE.tsv` has 305 rows across `src/`. The biggest files are `buffered_io.rs` (55), `graph_core.rs` (46), `telemetry.rs` (36), `query_session.rs` (33) and `bulk_insert.rs` (22).
 
 | Bucket | Rows |
 |---|---|
-| PROVEN | 253 |
-| CONDITIONAL | 1 |
-| AXIOMATISED | 34 |
-| NOT COVERED | 9 |
+| PROVEN | 266 |
+| CONDITIONAL | 0 |
+| AXIOMATISED | 39 |
+| NOT COVERED | 0 |
 
 - **AXIOMATISED:** wrappers around the Redis module API (`RedisModule_*`), libc (`pipe`, `fork`, `_exit`, `waitpid`, `pthread_atfork`), the OS clock and file-descriptor I/O (including the banner's terminal I/O in `banner/mod.rs`). Most are in `graph_core.rs` (15).
-- **CONDITIONAL:** `QuerySession::check_fork`; its reason column names the hypothesis.
-- **NOT COVERED:** `sync_deepbind_environ` (`src/module_init.rs`, Linux-only, bound to ld.so and libc); `RedisBuildHost::publish` and `RedisBuildHost::warn` (`src/graph_core.rs`, the online index build, not modelled yet); and the six functions of `src/divergence_guard.rs`. Those six rows' reason column says "covered by proofs/replication narrative", but `replication` now models them line by line in `Guard.lean` and lists them as PROVEN; `bash proofs/coverage.sh` counts each function once, in its best bucket.
+- **Banner (#3973, #4074):** `graph_init` prints the logo before anything can fail (`ModuleInit.graphInit_banner_first`); `write_bounded` waits for the output queue before each line, so the terminal is not touched after the last line (`Banner.wb_last_is_write`, `wb_failed_wait_no_write`).
+- **`on_shutdown`:** the index builder is stopped unconditionally since the `index-falkordb` feature gate was removed (`ModuleInit.onShutdown`, one parameter: whether every builder worker exited).
 
 ## What the model does not cover
 

@@ -36,6 +36,7 @@ Rust panics when it slices a `&str` at a byte that is not a character boundary, 
 - **Yes, in every spelling.** `int_literal_correct` proves that for any non-empty digit string, decimal, hex, octal or binary, with or without leading zeros, negated or not, the parser produces the literal's value when it fits `i64` and an error otherwise. Overflow is never wrapped.
 - `litExpr_min` proves the literal `2^63` is accepted only when it is directly negated, never under a postfix operator such as `9223372036854775808.x`.
 - `lexNum_zero_exp` proves `0e5` is one float literal.
+- `lexNum_frac_exp` proves an exponent after a fraction, with its sign and digits, is part of the literal: `1.5e10` and `1.5e-2` are one 6-char float each (#4162, reported by EYH0602).
 
 **5. Does the depth guard bound every tree the parser builds?**
 

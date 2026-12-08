@@ -46,13 +46,29 @@ theorem table_defaults_in_range : table.all (fun e => defaultOk e.2) = true := b
 
 /-! ## `graph_init` -/
 
-/-- `graph_init`'s argument step (`module_init.rs`): any `apply_module_args`
-error is logged and refuses the load; otherwise initialisation continues. -/
+/-- `graph_init`'s first steps (`module_init.rs`): `set_main_thread`, then `banner::print`
+(#3973, before anything can fail), then the panic hook, then the argument step: any
+`apply_module_args` error is logged and refuses the load; otherwise initialisation continues.
+Returns the steps done and whether the load went on. -/
+def graphInitHead {ε α : Type} (applyArgs : Except ε α) : List String × Bool :=
+  let pre := ["set_main_thread", "banner::print", "set_hook", "apply_module_args"]
+  match applyArgs with
+  | .ok _ => (pre, true)
+  | .error _ => (pre ++ ["log_warning"], false)
+
+/-- The argument step alone: refused iff `apply_module_args` failed. -/
 def graphInitArgs {ε α : Type} (applyArgs : Except ε α) : Bool :=
-  match applyArgs with | .ok _ => true | .error _ => false
+  (graphInitHead applyArgs).2
 
 theorem graphInitArgs_refuses {ε α : Type} (e : ε) : graphInitArgs (.error e : Except ε α) = false := rfl
 theorem graphInitArgs_ok {ε α : Type} (a : α) : graphInitArgs (.ok a : Except ε α) = true := rfl
+
+/-- The banner is printed on every load, including one the arguments then refuse, and before the
+arguments are applied. -/
+theorem graphInit_banner_first {ε α : Type} (r : Except ε α) :
+    "banner::print" ∈ (graphInitHead r).1 ∧
+    (graphInitHead r).1.take 2 = ["set_main_thread", "banner::print"] := by
+  cases r <;> simp [graphInitHead]
 
 /-! ## Event handlers -/
 
@@ -81,26 +97,28 @@ def onFlush (subevent : Nat) : Bool := subevent == 0
 theorem onFlush_start : onFlush 0 = true := rfl
 theorem onFlush_end : onFlush 1 = false := rfl
 
-/-- `on_shutdown`: the teardown order. With the native index (`nativeIndex`) the index
-builder is stopped before the pool, and GraphBLAS and RediSearch are torn down only if every
-builder worker exited (`builderExited`, what `online_build::stop` returns): one left behind may
-still read or free a graph version. -/
-def onShutdown (nativeIndex builderExited : Bool) : List String :=
-  ["telemetry::shutdown_flusher_thread"] ++
-  (if nativeIndex then ["online_build::stop"] else []) ++
-  ["threadpool::shutdown"] ++
-  (if !nativeIndex || builderExited then ["matrix::shutdown", "RediSearch_CleanupModule"] else [])
-theorem onShutdown_flusher_first (n b : Bool) :
-    (onShutdown n b).head? = some "telemetry::shutdown_flusher_thread" := by
-  cases n <;> cases b <;> rfl
+/-- `on_shutdown`: the teardown order. The telemetry flusher stops first, then the native index
+builder (`online_build::stop`, unconditional since the `index-falkordb` feature gate was removed),
+then the pool; GraphBLAS and RediSearch are torn down only if every builder worker exited
+(`builderExited`, what `online_build::stop` returns): one left behind may still read or free a
+graph version. -/
+def onShutdown (builderExited : Bool) : List String :=
+  ["telemetry::shutdown_flusher_thread", "online_build::stop", "threadpool::shutdown"] ++
+  (if builderExited then ["matrix::shutdown", "RediSearch_CleanupModule"] else [])
+theorem onShutdown_flusher_first (b : Bool) :
+    (onShutdown b).head? = some "telemetry::shutdown_flusher_thread" := by
+  cases b <;> rfl
+/-- The builder is stopped before the pool. -/
+theorem onShutdown_builder_before_pool (b : Bool) :
+    (onShutdown b).take 3 =
+      ["telemetry::shutdown_flusher_thread", "online_build::stop", "threadpool::shutdown"] := by
+  cases b <;> rfl
 /-- GraphBLAS is torn down only once no builder worker is left: never under one still running. -/
 theorem onShutdown_no_teardown_under_a_left_worker :
-    "matrix::shutdown" ∉ onShutdown true false := by decide
-/-- Without the native index, the order is as it was: no builder to stop or wait for. -/
-theorem onShutdown_without_native_index (b : Bool) :
-    onShutdown false b = ["telemetry::shutdown_flusher_thread", "threadpool::shutdown",
-      "matrix::shutdown", "RediSearch_CleanupModule"] := by
-  cases b <;> rfl
+    "matrix::shutdown" ∉ onShutdown false := by decide
+theorem onShutdown_all_exited :
+    onShutdown true = ["telemetry::shutdown_flusher_thread", "online_build::stop",
+      "threadpool::shutdown", "matrix::shutdown", "RediSearch_CleanupModule"] := rfl
 
 /-- `on_fork_child`: abort iff this is the main-thread (BGSAVE) fork and some
 graph is not fully synced. -/

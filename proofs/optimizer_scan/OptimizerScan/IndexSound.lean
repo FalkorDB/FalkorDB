@@ -47,8 +47,6 @@ theorem sel_eq (c : V) (hc : goodV c = true) (hv : faithV (n.prop k) = true)
   cases hp : n.prop k <;> rw [hp] at hv <;> simp only [faithV] at hv <;> (try contradiction) <;>
     cases c <;> simp_all [goodV, build, valueToNumeric, enc, Op.holds, eq3]
 
-def loHolds (il : Bool) (v c : V) : Bool := (if il then Op.ge else Op.gt).holds v c
-def hiHolds (ih : Bool) (v c : V) : Bool := (if ih then Op.le else Op.lt).holds v c
 
 /-- The string trap of `build_string_range_node`: equal string bounds with an exclusive side. -/
 def strTrap (lo hi : Option V) (il ih : Bool) : Bool :=
@@ -115,6 +113,9 @@ theorem buildSome_eqs (cs : List V) (hcs : cs.all goodV = true) (hk : k ∈ idx 
 theorem evalT_good (m : Node) (t : T) (h : goodLitT t = true) : evalT m t = evalC t := by
   cases t <;> simp [goodLitT] at h; rfl
 
+theorem inListItems_prims (vs : List V) (h : vs.all isPrim = true) : inListItems vs = vs := by
+  simp [inListItems, h]
+
 theorem goodV_isPrim (c : V) (h : goodV c = true) : isPrim c = true := by
   cases c <;> simp_all [goodV, isPrim]
 
@@ -131,10 +132,11 @@ theorem sel_inList (ts : List T) (hts : ts.all goodLitT = true) (hv : faithV (n.
     intro t ht
     have := List.all_eq_true.mp hts t ht
     cases t <;> simp_all [goodLitT, evalC, evalT]
-  have hfilt : (ts.map evalC).filter isPrim = ts.map evalC :=
-    List.filter_eq_self.mpr (fun c hc => goodV_isPrim c (List.all_eq_true.mp hgood c hc))
+  have hitems : inListItems (ts.map evalC) = ts.map evalC := by
+    apply inListItems_prims
+    exact List.all_eq_true.mpr (fun c hc => goodV_isPrim c (List.all_eq_true.mp hgood c hc))
   unfold qsem idxSel bsel
-  simp only [evalIQ, listVals, hfilt, build, hL, decide_true, Bool.true_and, hmap]
+  simp only [evalIQ, listVals, hitems, build, hL, decide_true, Bool.true_and, hmap]
   rw [← buildSome_map_eq, buildSome_eqs idx L k n _ hgood hk hv]
   rfl
 

@@ -61,6 +61,7 @@ Yes:
 | `dfc_civil`, `civil_dfc` | Day number ↔ (year, month, day) are mutually inverse: on all integers one way, on all real dates the other | `CalendarLaws.lean` |
 | `civil_valid`, `dfc_injective` | Every day number maps to a real date, and no two dates share a day number | `CalendarLaws.lean` |
 | `fwdOk_all`, `bwdOk_all` | The 400-year Gregorian era checked day by day by the Lean kernel | `EraAll.lean` |
+| `civilFromDaysW_eq`, `civilFromDaysW_callers` | `civil_from_days_wide` over checked `i64` ops: for every day number a caller can pass (`ts.div_euclid(86400)` of any `i64`), no `+ - * /` overflows, so it equals the unbounded model the calendar theorems are about | `Wide.lean` |
 | `daysFromCivilT_eq` | The two Rust copies of `days_from_civil` agree | `Calendar.lean` |
 | `construct_decompose` | Decomposing a duration and rebuilding it gives the same duration | `Duration.lean` |
 | `temporal_order_total` | Date/time/duration ordering is total | `Duration.lean` |
@@ -106,6 +107,7 @@ This project has no CONDITIONAL rows.
 | `Calendar.lean` | `isLeap`, `daysInMonth`, both `days_from_civil` copies, `civil_from_days`, and the named era pieces |
 | `EraDefs.lean`, `EraFwd0-3.lean`, `EraBwd0-3.lean`, `EraAll.lean` | The kernel-checked enumeration of one 400-year era (`fwdOk_all`, `bwdOk_all`) |
 | `CalendarLaws.lean` | `dfc_civil`, `civil_dfc`, `civil_valid`, `dfc_injective`, the `i32` cast |
+| `Wide.lean` | `civil_from_days_wide` with every `i64` operation and `as u32` cast checked (`civilFromDaysW`); `civilFromDaysW_eq` (no overflow for `|z| ≤ 2^62`), `days_wideOk`, `civilFromDaysW_callers` |
 | `Duration.lean` | Duration construct/decompose, `add_duration_to_timestamp`/`sub_duration_from_timestamp`, `Time ± Duration`, temporal ordering |
 | `Constructors.lean` | `date_from_components` (week, quarter and year/month/day branches) and its totality, the `W` string split |
 | `Fns.lean` | Field extractors, `*_pure` constructors, the clock functions, `register` |
@@ -135,7 +137,7 @@ The columnar evaluator (`vector_expr.rs`) and the `f64` conversion functions (`c
 
 - **Floats.** `f64` is abstract. `toString` and `toInteger`/`toFloat` parsing are only live-tested. The antipodal-NaN theorems assume the binary64 facts they use (`NanLaws`/`Flt`: `f64::clamp`, `sqrt`, `atan2`, NaN propagation, magnitude bounds of `sin`/`cos`/`atan2`) rather than deriving them, and `mul_add`'s fused rounding is not modelled.
 - **Chrono.** Formatting, `from_ymd_opt`, `from_isoywd_opt`, the component accessors and `Utc::now` are trusted, as structures (`Chrono`, `ChronoDT`) whose laws come from chrono's docs.
-- **Overflow.** `add_duration_to_timestamp`/`sub_duration_from_timestamp` are range-checked (`addDur`, `shiftMonthsR`, `checkDateRange_iff`); the round-trip laws (`add_sub_months`) are proved on the unchecked arithmetic (`addDurRaw`) over `SmallYear`, and `addDur_eq_raw` links the two.
+- **Overflow.** `civil_from_days_wide` is modelled over machine integers (`Wide.lean`) and proved overflow-free on every caller input. `add_duration_to_timestamp`/`sub_duration_from_timestamp` are range-checked (`addDur`, `shiftMonthsR`, `checkDateRange_iff`); the round-trip laws (`add_sub_months`) are proved on the unchecked arithmetic (`addDurRaw`) over `SmallYear`, and `addDur_eq_raw` links the two.
 - **Columnar coverage.** The columnar proof here covers `AND`/`OR` and the int lane only, not `CASE`, comparisons or the float lane (those are in `columnar` and `expr_semantics`). Which row's error message a batch reports isn't modelled.
 - **simsimd.** The `vec.*` kernels are an FFI parameter.
 

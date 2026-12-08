@@ -1,6 +1,7 @@
 import FalkorTemporal.Calendar
 import FalkorTemporal.EraAll
 import FalkorTemporal.CalendarLaws
+import FalkorTemporal.Wide
 import FalkorTemporal.Duration
 import FalkorTemporal.Constructors
 import FalkorTemporal.VectorExpr

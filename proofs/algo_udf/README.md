@@ -43,7 +43,7 @@ Yes, for every value C round-trips, within the limits listed here (an integral f
 - vectors, including ones holding ±inf: `vecf32_rt`, `vecf32_inf_rt`;
 - maps with a key named `constructor`: `constructor_key_roundtrips`.
 
-A few changes are shared with C and are not bugs: an integral float comes back as an integer (`integral_float_becomes_int`), a `__proto__` key is dropped (`proto_key_dropped`), and array-index keys come first (`index_keys_first`).
+A few changes are shared with C and are not bugs: an integral float comes back as an integer (`integral_float_becomes_int`), a `__proto__` key is dropped (`proto_key_dropped`), and array-index keys come first (`index_keys_first`). An object holding both `a` and its escaped form `__falkor_esc_a` gives one key `a`, in its first place, with the last value (`fromJs_dup_key_last_wins`; `lastWins` models `OrderMap::from_iter`, #4162).
 
 **4. Can a deep or cyclic value crash the server through a UDF?**
 
