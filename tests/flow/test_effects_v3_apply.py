@@ -694,7 +694,12 @@ class testMultiShapeCreate(EffectsV3ApplyBase):
                     message=f"the ids under :{label} differ between master and "
                             f"replica")
 
-        self._assert_sparse("A")
+        # :A:B, NOT :A. `MATCH (n:A)` is the union of two record shapes - the
+        # :A nodes and the :A:B ones - and a union of two CONTIGUOUS blocks is
+        # sparse too, so that assertion passed whether or not any single
+        # record held a sparse id list. :A:B is one exact shape, so it is one
+        # record, and sparsity there is the thing this test is about.
+        self._assert_sparse("A:B")
 
 
 class testInterleavedEdgeCreate(EffectsV3ApplyBase):
