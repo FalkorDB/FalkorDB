@@ -1,4 +1,5 @@
 use crate::dispatch::must_run_inline;
+use crate::log;
 use crate::query_session::{QuerySession, WriteAbort, WriteFacts};
 use crate::{
     config::CONFIGURATION_CACHE_SIZE,
@@ -17,7 +18,6 @@ use graph::threadpool::spawn;
 use parking_lot::RwLock;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use valkey_module::logging::{log_notice, log_warning};
 use valkey_module::{
     Context, ContextFlags, NextArg, ValkeyError, ValkeyResult, ValkeyString, ValkeyValue,
 };
@@ -221,7 +221,7 @@ pub fn settle_constraint(
             Err(reason @ (WriteAbort::ReplicaTrafficPaused | WriteAbort::Stale)) => {
                 if Instant::now() >= deadline {
                     for c in announce {
-                        log_warning(format!(
+                        log::warning(format!(
                             "constraint on {:?} {} ({}) is stuck UNDER CONSTRUCTION: writes were \
                              refused for {}s across {attempts} attempts, so validation could not \
                              publish its result. It is not being enforced. Recover with \
@@ -245,7 +245,7 @@ pub fn settle_constraint(
                 // which is what lets a test assert it was exercised rather
                 // than pass because the window was never hit.
                 if attempts == 1 {
-                    log_notice(format!(
+                    log::notice(format!(
                         "constraint announcement on graph '{key_display}' is deferred ({reason}); \
                          retrying for up to {}s",
                         RETRY_BUDGET.as_secs(),
@@ -263,7 +263,7 @@ pub fn settle_constraint(
             // Logged loudly because the constraint is left unenforced and the id
             // space it was refused over is an engine fault, not a user error.
             Err(WriteAbort::Invalid(e)) => {
-                log_warning(format!(
+                log::warning(format!(
                     "constraint announcement on graph '{key_display}' was refused: {e}. \
                      The constraint is not being enforced."
                 ));
@@ -362,7 +362,7 @@ fn attempt_settle(
                     // nothing can re-drive it because `GRAPH.CONSTRAINT CREATE`
                     // answers "already exists". Silent, and only visible as a
                     // replica that enforces a constraint the master does not.
-                    Err(e) => log_warning(format!(
+                    Err(e) => log::warning(format!(
                         "constraint on {:?} {} ({}) settled locally but could not be \
                          announced ({e}); replicas will keep reporting it UNDER \
                          CONSTRUCTION. Recover with GRAPH.CONSTRAINT DROP on graph \
@@ -707,7 +707,7 @@ fn apply_constraint(
                     find_status(&mutated, ct, entity_type, label, properties).map(Some)
                 };
                 let Some(status) = status else {
-                    log_warning(format!(
+                    log::warning(format!(
                         "constraint CREATE on {entity_type:?} '{label}' was applied but its \
                          status could not be read back, so it was not announced; it will not \
                          reach replicas or the AOF. Recover with GRAPH.CONSTRAINT DROP on \
@@ -743,7 +743,7 @@ fn apply_constraint(
                     // AOF. Same shape as `graph_core`'s "modified but produced
                     // no effects payload", and loud for the same reason: it is
                     // divergence that nothing else will report.
-                    Err(e) => log_warning(format!(
+                    Err(e) => log::warning(format!(
                         "constraint {} on {entity_type:?} '{label}' was applied but could \
                          not be announced ({e}); it will not reach replicas or the AOF",
                         if is_create { "CREATE" } else { "DROP" },

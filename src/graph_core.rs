@@ -63,7 +63,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use valkey_module::logging::{ValkeyLogLevel, log_warning};
+use valkey_module::logging::log_warning;
 use valkey_module::{
     Context, ContextFlags, ValkeyError, ValkeyResult, ValkeyString, ValkeyValue, raw,
 };
@@ -1237,9 +1237,9 @@ pub fn query_mut(
             if enforce_mem {
                 if track_mem {
                     let (allocated, deallocated) = current_thread_usage();
-                    ctx.log(
-                        ValkeyLogLevel::Notice,
-                        &format!(
+                    crate::log::context_notice(
+                        &ctx,
+                        format!(
                             "Allocated: {allocated} bytes, Deallocated: {deallocated} bytes, Net: {}",
                             allocated as isize - deallocated as isize
                         ),
@@ -1717,7 +1717,7 @@ fn commit_and_replicate(
     // nothing to recover it. Loud rather than silent: this is how the
     // first-full-sync window went unnoticed.
     let Some(buf) = wq.effects_buffer else {
-        log_warning(format!(
+        crate::log::warning(format!(
             "graph '{key_name}' was modified but produced no effects payload; \
              the change will not reach replicas or the AOF"
         ));
