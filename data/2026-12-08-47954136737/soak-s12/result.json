@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "check": "soak-s12",
+  "verdict": "pass",
+  "confirmed": false,
+  "summary": "1 of 1 scenarios measured, nightly (300 s per side); no regression",
+  "candidate": {
+    "image": "ghcr.io/falkordb/falkordb-server@sha256:e9511df0caae036c2439ceb266555e78dd8284502218324cbdb953905554477f",
+    "commit": "2ad2e04750e49d820e98409befea5ad4c40f76cd",
+    "label": "main@2ad2e04"
+  },
+  "baseline": {
+    "image": "falkordb/falkordb-server@sha256:a8fb264e6b90db5c1e6e3a42af5128efcc13590ce2ca8e65d870b456806f24de",
+    "commit": "617955cf660770f33e69fb9765e8b75df03636c1",
+    "label": "6.2.1"
+  },
+  "machine": {
+    "runner": "gce",
+    "type": "n4-standard-16",
+    "cpu": "INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.10GHz",
+    "cores": 16
+  },
+  "started": "2026-12-08T01:00:21Z",
+  "finished": "2026-12-08T01:10:45Z",
+  "findings": [
+    {
+      "name": "s12 ingest_batch",
+      "metric": "p50_ms",
+      "candidate": 2.23752,
+      "baseline": 8.105467,
+      "ratio": 0.276051,
+      "threshold": 2.0,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    }
+  ],
+  "error": null,
+  "incomplete": null,
+  "broken": [],
+  "artifacts": [
+    "raw/rows.csv",
+    "raw/runs.csv",
+    "raw/s12_iot_retention",
+    "raw/servers.json"
+  ]
+}
