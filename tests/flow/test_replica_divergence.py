@@ -526,14 +526,32 @@ class testMidStreamRefusal():
             "MATCH (n:P) RETURN id(n) ORDER BY id(n)")
         target_id = res.result_set[0][0]   # removed on the replica below
         keep_id   = res.result_set[1][0]   # survives on both, so SET applies
+        extra_id  = res.result_set[2][0]   # changed on the replica ONLY
 
         # diverge the replica: remove one node there and nowhere else
         replica.config_set("slave-read-only", "no")
         replica_graph.query(f"MATCH (n) WHERE id(n) = {target_id} DELETE n")
+        # AND GIVE THE REPLICA A VALUE THE MASTER NEVER HAD. Without this the
+        # final comparison is satisfied before any repair happens: the master
+        # deletes target_id too, so once the refusal has applied the SET both
+        # sides already agree, and the comparison would pass against a resync
+        # that transferred nothing at all. 404 exists on no master, so only a
+        # replica whose dataset was genuinely replaced can match.
+        replica_graph.query(
+            f"MATCH (n) WHERE id(n) = {extra_id} SET n.v = 404")
         replica.config_set("slave-read-only", "yes")
 
         env.assertEquals(
             replica_graph.ro_query("MATCH (n:P) RETURN count(n)").result_set[0][0], 2)
+        # and the replica-only value really is on the replica. If this write
+        # were silently rejected the comparison at the end would go back to
+        # being satisfiable without a repair, and nothing would say so.
+        env.assertEquals(
+            replica_graph.ro_query(
+                f"MATCH (n) WHERE id(n) = {extra_id} RETURN n.v"
+            ).result_set[0][0], 404,
+            message="the replica-only value was not written, so the final "
+                    "comparison no longer requires a real resync")
 
         # count the refusals already in the log, so the one this test causes is
         # distinguishable from any the earlier classes left behind
@@ -622,7 +640,15 @@ class testMidStreamRefusal():
         # fall through while the replica is still loading the RDB. Reading it
         # in that window answers -LOADING, which redis-py raises, failing this
         # test for a reason that is not the one it is about.
-        master.execute_command("WAIT", "1", "5000")
+        #
+        # Its RESULT is asserted: WAIT returns how many replicas acked, and a
+        # timeout returns a number rather than raising, so an ignored return
+        # is a wait that silently did not happen.
+        acked = master.execute_command("WAIT", "1", "5000")
+        env.assertEquals(acked, 1,
+                         message="WAIT timed out: the replica never acked, so "
+                                 "it had not finished loading and the "
+                                 "comparison below would be racing it")
 
         expected = master_graph.query(
             "MATCH (n) RETURN labels(n), n.v ORDER BY id(n)").result_set
