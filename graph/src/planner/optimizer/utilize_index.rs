@@ -955,18 +955,20 @@ impl Optimizer {
         // Those are the exact cases the `InList` runtime path can push
         // into the index without fallback.
         //
-        // Everything else — empty lists, lists with `$param`,
-        // `date(…)`, sub-expressions, nested lists — must keep the
-        // filter as a post-filter safety net: the runtime can filter
-        // out non-indexable elements and hand the index an `Or([])`
-        // which some backends treat as match-all.
+        // Everything else — empty lists, `date(…)`, sub-expressions,
+        // nested lists — must keep the filter as a post-filter safety
+        // net: the runtime can filter out non-indexable elements and
+        // hand the index an `Or([])` which some backends treat as
+        // match-all.
         //
-        // A bare `$param` list is the exception to "everything else": its members are only
-        // known at run time, but the scan checks them there. A list the index serves is
-        // answered by the index; one it declines (a date, an integer past 2^53, a `NULL`-only
-        // list) falls back to a label scan filtered by `IndexQuery::holds`, which applies the
-        // same `IN` rule the `Filter` would. Keeping that `Filter` re-reads the whole list for
-        // every row the index returns: rows × keys.
+        // The exception is a bare `$param` list: its members are only known at run time, but the
+        // scan checks them there. A list the index serves is answered by the index; one it
+        // declines (an integer past 2^53, a nested list or map, a `NULL`-only list) falls back
+        // to a label scan filtered by `IndexQuery::holds`, which applies the same `IN` rule the
+        // `Filter` would. A parameter cannot hold a point or a temporal (`evaluate_param`
+        // rejects function calls), so no member can be one the index answers only roughly.
+        // Keeping that `Filter` re-reads the whole list for every row the index returns:
+        // rows × keys.
         let rhs = filter.root().child(1);
         let in_on_property = matches!(filter.root().data(), ExprIR::In)
             && matches!(filter.root().child(0).data(), ExprIR::Property(_));

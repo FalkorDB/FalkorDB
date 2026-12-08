@@ -783,12 +783,10 @@ class testEdgeByIndexScanRegressionsFlow(FlowTestsBase):
 
     def test22_in_list_with_parameter(self):
         """
-        Regression for the narrowed `needs_post_filter` whitelist:
-        `WHERE r.v IN $lst` must retain the filter because the list
-        is a runtime `Parameter`, not a scalar-literal `ExprIR::List`.
-        At runtime the parameter could evaluate to non-indexable
-        elements (e.g. a list of dates); the retained filter keeps
-        correctness even when the index path devolves to `Or([])`.
+        `WHERE r.v IN $lst` keeps no filter above the scan: the list is
+        answered by the index, or, when the index declines a member
+        (an int past 2^53, a nested list, a NULL-only or empty list),
+        by the scan's own check, which must agree with an unindexed scan.
         """
         g = self.db.select_graph("edge_index_in_param")
         try:
@@ -806,6 +804,21 @@ class testEdgeByIndexScanRegressionsFlow(FlowTestsBase):
             # must hold on the index path too.
             res = g.query(q, {"lst": [1]})
             self.env.assertEqual(res.result_set, [[1]])
+
+            plan = str(g.explain(q, {"lst": [1]}))
+            self.env.assertContains("Edge By Index Scan", plan)
+            self.env.assertNotContains("Filter", plan)
+
+            g.query("CREATE ()-[:T {v: 9007199254740993}]->()")
+            unindexed = "MATCH ()-[r:T]->() WHERE (r.v + 0) IN $lst RETURN r.v ORDER BY r.v"
+            indexed = "MATCH ()-[r:T]->() WHERE r.v IN $lst RETURN r.v ORDER BY r.v"
+            for lst in ([9007199254740993], [1, 9007199254740993], [None], [None, 2],
+                        [2, 2, 1.0], [[1]], [{"a": 1}, 2]):
+                self.env.assertEqual(g.query(indexed, {"lst": lst}).result_set,
+                                     g.query(unindexed, {"lst": lst}).result_set,
+                                     message=str(lst))
+            res = g.query(indexed, {"lst": [9007199254740993]})
+            self.env.assertEqual(res.result_set, [[9007199254740993]])
         finally:
             g.delete()
 

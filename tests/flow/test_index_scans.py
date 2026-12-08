@@ -2125,9 +2125,14 @@ class testIndexScanFlow():
                 want = g.query(f"MATCH (n:F) WHERE (n.{attr} + 0) IN $ls RETURN n.{attr} ORDER BY n.{attr}", {'ls': ls})
                 self.env.assertEqual(got.result_set, want.result_set, message=str(ls))
 
-            # An int past 2^53, and a temporal member, take the scan's own check.
+            # An int past 2^53 takes the scan's own check. (A parameter cannot hold a date or a
+            # point: `evaluate_param` rejects function calls, so the index only ever sees
+            # scalars, lists and maps here.)
             res = g.query("MATCH (n:F) WHERE n.d IN $ls RETURN n.n ORDER BY n.n",
                           {'ls': [9007199254740993]})
             self.env.assertEqual(res.result_set, [[2000]])
+            res = g.query("MATCH (n:F) WHERE n.n IN $ls RETURN n.n ORDER BY n.n",
+                          {'ls': [{'a': 1}, [1], 3]})
+            self.env.assertEqual(res.result_set, [[3]])
         finally:
             g.delete()
