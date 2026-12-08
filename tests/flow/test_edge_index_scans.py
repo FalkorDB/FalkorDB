@@ -817,6 +817,12 @@ class testEdgeByIndexScanRegressionsFlow(FlowTestsBase):
                 self.env.assertEqual(g.query(indexed, {"lst": lst}).result_set,
                                      g.query(unindexed, {"lst": lst}).result_set,
                                      message=str(lst))
+            lo = -9223372036854775808
+            g.query(f"CREATE ()-[:T {{v: {lo}}}]->(), ()-[:T {{v: {lo + 1}}}]->()")
+            for lst in ([lo], [lo + 1]):
+                self.env.assertEqual(g.query(indexed, {"lst": lst}).result_set,
+                                     g.query(unindexed, {"lst": lst}).result_set,
+                                     message=str(lst))
             res = g.query(indexed, {"lst": [9007199254740993]})
             self.env.assertEqual(res.result_set, [[9007199254740993]])
         finally:

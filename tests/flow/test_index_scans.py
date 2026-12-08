@@ -2134,5 +2134,15 @@ class testIndexScanFlow():
             res = g.query("MATCH (n:F) WHERE n.n IN $ls RETURN n.n ORDER BY n.n",
                           {'ls': [{'a': 1}, [1], 3]})
             self.env.assertEqual(res.result_set, [[3]])
+
+            # i64::MIN shares an f64 key with its neighbours, so the index cannot answer it.
+            lo = -9223372036854775808
+            g.query(f"CREATE (:F {{n: {lo}}}), (:F {{n: {lo + 1}}})")
+            for ls in ([lo], [lo + 1], [lo, 3]):
+                got = g.query("MATCH (n:F) WHERE n.n IN $ls RETURN n.n ORDER BY n.n", {'ls': ls})
+                want = g.query("MATCH (n:F) WHERE (n.n + 0) IN $ls RETURN n.n ORDER BY n.n", {'ls': ls})
+                self.env.assertEqual(got.result_set, want.result_set, message=str(ls))
+            self.env.assertEqual(
+                g.query(f"MATCH (n:F) WHERE n.n IN [{lo}] RETURN n.n").result_set, [[lo]])
         finally:
             g.delete()
