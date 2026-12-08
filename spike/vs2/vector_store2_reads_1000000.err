@@ -1,0 +1,25 @@
+VS2 store 1000000 0.2s
+VBUILD 52768 1.6s (batched, 4 threads)
+VBUILD 112768 4.6s (batched, 4 threads)
+VBUILD 172768 8.2s (batched, 4 threads)
+VBUILD 232768 12.0s (batched, 4 threads)
+VBUILD 292768 16.6s (batched, 4 threads)
+VBUILD 352768 21.1s (batched, 4 threads)
+VBUILD 412768 25.6s (batched, 4 threads)
+VBUILD 472768 30.2s (batched, 4 threads)
+VBUILD 532768 34.9s (batched, 4 threads)
+VBUILD 592768 39.6s (batched, 4 threads)
+VBUILD 652768 44.6s (batched, 4 threads)
+VBUILD 712768 49.4s (batched, 4 threads)
+VBUILD 772768 54.3s (batched, 4 threads)
+VBUILD 832768 59.5s (batched, 4 threads)
+VBUILD 892768 65.0s (batched, 4 threads)
+VBUILD 952768 70.5s (batched, 4 threads)
+VBUILD walk unmarked=0 room=0 evict=0 failed=0
+VBUILD done 1000000 75.1s (batched, 4 threads)
+VS2 main 1000000 built 75.1s
+G2 CONTROL: flat copy built, 1000000 of 1000000 ids present, d 128
+VS1 PROTOTYPE: store built, 1000000 of 1000000 ids present, d 128, 8 per page
+VS2: store built, spread 1, 1000000 of 1000000 ids present, d 128
+VS2: store built, spread 4, 1000000 of 1000000 ids present, d 128
+VS2: store built, spread 100, 1000000 of 1000000 ids present, d 128
