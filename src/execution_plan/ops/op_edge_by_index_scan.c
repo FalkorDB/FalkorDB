@@ -339,19 +339,22 @@ static bool _PullIndex
 
 	while ((edgeKey = RediSearch_ResultsIteratorNext (op->iter, rsIdx, NULL))
 			!= NULL) {
+		// orientations are checked independently: either, both or neither
+		// may match
+
 		// a directed hit always matches, the index query enforces it
-		bool fwd = !op->bidirectional ||
-		           _OrientationMatches (op, r, edgeKey, false) ;
+		bool match_fwd = !op->bidirectional ||
+		                 _OrientationMatches (op, r, edgeKey, false) ;
 
 		// a self-loop is matched once
-		bool rev = op->bidirectional                    &&
-		           edgeKey->src_id != edgeKey->dest_id  &&
-		           _OrientationMatches (op, r, edgeKey, true) ;
+		bool match_rev = op->bidirectional                    &&
+		                 edgeKey->src_id != edgeKey->dest_id  &&
+		                 _OrientationMatches (op, r, edgeKey, true) ;
 
-		if (fwd) {
+		if (match_fwd) {
 			_UpdateRecord (op, r, edgeKey, false) ;
 			if (_PassUnresolvedFilters (op, r)) {
-				if (rev) {
+				if (match_rev) {
 					op->pending_key     = *edgeKey ;
 					op->reverse_pending = true ;
 				}
@@ -359,7 +362,7 @@ static bool _PullIndex
 			}
 		}
 
-		if (rev) {
+		if (match_rev) {
 			_UpdateRecord (op, r, edgeKey, true) ;
 			if (_PassUnresolvedFilters (op, r)) {
 				return true ;
