@@ -1,0 +1,3 @@
+4bbc765a7f65fb9ba7614aa9d25be851d2856de64ccdcdf9f59cdaaabf2ef4f5  graph/src/index/falkordb/vector.rs
+1f9704a430522017d01ab60c40db49444b5c24ff1037bbbaa8c0e612426287a6  graph/src/runtime/f32_vector.rs
+bd4faea0cbb6d80054ef3b7554cef8298001ee9c15ce798352b86bc1a206d598  .handover/data/sift128_200000_query.bin

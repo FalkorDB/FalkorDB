@@ -119,3 +119,8 @@ test index::falkordb::vector::tests::vector_store2_reads has been running for ov
 {"set":"vs1","main":1000000,"round":1,"sets":20000,"ns_mean":15771,"ns_p50":16000,"ns_p99":32720,"ns_max":78001,"bytes_copied_per_set":14152}
 {"set":"vs2","main":1000000,"round":1,"sets":20000,"ns_mean":9443,"ns_p50":9040,"ns_p99":23360,"ns_max":78841,"bytes_copied_per_set":4456}
 {"set":"vs2_s100","main":1000000,"round":1,"sets":20000,"ns_mean":12865,"ns_p50":12160,"ns_p99":32880,"ns_max":772326,"bytes_copied_per_set":4832}
+{"alloc_bytes_per_set":1000,"main":1000000,"attr_store_vector":5160,"attr_store_marker":5308,"vs1":14312,"vs2":5050,"vs2_s100":5053,"vector_alloc_request":576,"value_size":16}
+test index::falkordb::vector::tests::vector_store2_reads ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 951 filtered out; finished in 1180.43s
+

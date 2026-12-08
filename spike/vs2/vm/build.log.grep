@@ -1,0 +1,9 @@
+/home/lab/vs2/build.log:    Finished `release` profile [optimized] target(s) in 8m 53s
+/home/lab/vs2/build.log:  Executable unittests src/lib.rs (target/release/build/graph/a18f12dfe3e0e8d2/out/graph-a18f12dfe3e0e8d2)
+/home/lab/vs2/build_r2.log:    Finished `release` profile [optimized] target(s) in 4m 14s
+/home/lab/vs2/build_r2.log:  Executable unittests src/lib.rs (target/release/build/graph/a18f12dfe3e0e8d2/out/graph-a18f12dfe3e0e8d2)
+/home/lab/vs2/build_r3.log:    Finished `release` profile [optimized] target(s) in 4m 15s
+/home/lab/vs2/build_r3.log:  Executable unittests src/lib.rs (target/release/build/graph/a18f12dfe3e0e8d2/out/graph-a18f12dfe3e0e8d2)
+Model name:                              Neoverse-N1
+6.1.0-57-cloud-arm64
+ldd (Debian GLIBC 2.36-9+deb12u15) 2.36

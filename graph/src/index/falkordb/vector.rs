@@ -8041,6 +8041,24 @@ mod tests {
         }
     }
 
+    /// SPIKE VS2: the allocator's size of the block at `p` (glibc `malloc_usable_size`, macOS
+    /// `malloc_size`).
+    #[cfg(target_os = "linux")]
+    fn vs2_block_size(p: *const u8) -> usize {
+        unsafe extern "C" {
+            fn malloc_usable_size(ptr: *mut std::ffi::c_void) -> usize;
+        }
+        unsafe { malloc_usable_size(p.cast_mut().cast()) }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn vs2_block_size(p: *const u8) -> usize {
+        unsafe extern "C" {
+            fn malloc_size(ptr: *const std::ffi::c_void) -> usize;
+        }
+        unsafe { malloc_size(p.cast()) }
+    }
+
     /// SPIKE VS2: a splitmix64 stream.
     fn vs2_rng(seed: u64) -> impl FnMut() -> u64 {
         let mut rng = seed;
@@ -8499,6 +8517,12 @@ mod tests {
             fresh2.set(*k, F32Vector::from_slice(v));
         }
         let fresh2_cost = vs2_alloc_in_use() as isize - u_g0 as isize;
+        // The vectors' blocks as the allocator sized them (each allocation starts 64 B before
+        // the data), in the newest version and in the first fresh store.
+        let blocks = |st: &VecStore2| -> usize {
+            st.entries().iter().map(|(_, v)| vs2_block_size(v.as_ptr().cast::<u8>().wrapping_sub(64))).sum()
+        };
+        let (vec_blocks_newest, vec_blocks_fresh) = (blocks(&cur), blocks(&fresh));
         drop(fresh2);
         drop(fresh);
         drop(entries);
@@ -8514,7 +8538,7 @@ mod tests {
         let pass_dropped = kept_excess.abs() <= tol;
         let pass_held = held_excess.abs() <= tol;
         println!(
-            "{{\"memory_returns\":true,\"n\":{n},\"alloc_built\":{},\"alloc_after_drop\":{kept_cost},\"fresh_store_of_live_content\":{fresh_cost},\"excess_after_drop\":{kept_excess},\"check_after_drop_passes\":{pass_dropped},\"alloc_with_pre_and_mid_held\":{held_cost},\"excess_with_snapshots_held\":{held_excess},\"check_with_snapshots_held_passes\":{pass_held},\"tolerance\":{tol},\"second_fresh_store\":{fresh2_cost},\"fresh_vs_fresh\":{},\"deleted_vectors_bytes\":{:.0},\"structure_built\":{},\"structure_now\":{},\"structure_fresh\":{}}}",
+            "{{\"memory_returns\":true,\"n\":{n},\"alloc_built\":{},\"alloc_after_drop\":{kept_cost},\"fresh_store_of_live_content\":{fresh_cost},\"excess_after_drop\":{kept_excess},\"check_after_drop_passes\":{pass_dropped},\"alloc_with_pre_and_mid_held\":{held_cost},\"excess_with_snapshots_held\":{held_excess},\"check_with_snapshots_held_passes\":{pass_held},\"tolerance\":{tol},\"second_fresh_store\":{fresh2_cost},\"vector_blocks_newest\":{vec_blocks_newest},\"vector_blocks_fresh\":{vec_blocks_fresh},\"fresh_vs_fresh\":{},\"deleted_vectors_bytes\":{:.0},\"structure_built\":{},\"structure_now\":{},\"structure_fresh\":{}}}",
             u_built - u_start,
             fresh2_cost - fresh_cost,
             dels.len() as f64 * vb,
