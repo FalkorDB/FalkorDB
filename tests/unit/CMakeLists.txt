@@ -22,6 +22,13 @@ foreach(test_src ${TEST_SOURCES})
 	# requires rebuilds whatever depends on it -- in both directions, which
 	# matters because the stale answer is a false GREEN when the harness has
 	# been removed.
+	# THE HARNESS IS THE HEADER. effects_v3_corpus.h is a generated C table,
+	# and its only consumer is test_effects_v3_wire.c, which is committed and
+	# therefore in the glob above whether or not a corpus is mounted. No
+	# fixture executable is generated from "harness sources", so there is no
+	# source list to derive this from; the header's presence is exactly the
+	# condition that decides whether the corpus code compiles in. Review bots
+	# have read this the other way three times, hence the note.
 	if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/effects_v3_corpus.h)
 		target_compile_definitions(${test} PRIVATE EFFECTS_V3_HARNESS_PRESENT=1)
 	endif()
