@@ -883,6 +883,132 @@ pub mod vs1 {
     }
 }
 
+/// SPIKE GB1 (#4030): the search's link reads from a GraphBLAS matrix, against the record blocks
+/// (GraphBLAS matrices for the links were rejected 12-05; design review 1 asked to try them).
+/// Never ours as is. Only the graph whose records root is `OWNER` reads from it, in
+/// `search_into`, at each expansion, by `MODE`: 0 the record blocks (today); 1 the matrix through
+/// `GxB_rowIterator_seekRow`, `getColIndex` and `nextCol`, through the FFI, one iterator attached
+/// per search; 2 the matrix's own arrays (Ap, Aj), unloaded once from a copy into a container and
+/// read directly (the ceiling without the per-row API); 3 a plain Rust CSR. A dead node's links
+/// and P1's guessed expansion still read the records: run it with no deletes and
+/// `FALKORDB_VECTOR_P1_EARLY=0`.
+pub mod gb1 {
+    use std::cell::Cell;
+    use std::ptr::null_mut;
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering::Relaxed};
+
+    use crate::graph::graphblas::{
+        GrB_Info, GrB_Matrix, GxB_Iterator, GxB_Iterator_new, GxB_rowIterator_attach,
+        GxB_rowIterator_getColIndex, GxB_rowIterator_nextCol, GxB_rowIterator_seekRow,
+    };
+
+    pub static MODE: AtomicU8 = AtomicU8::new(0);
+    pub static OWNER: AtomicUsize = AtomicUsize::new(0);
+
+    /// One of the matrix's index arrays, at the width GraphBLAS chose.
+    #[derive(Clone, Copy)]
+    pub enum Arr {
+        U32(&'static [u32]),
+        U64(&'static [u64]),
+    }
+
+    impl Arr {
+        #[inline]
+        #[must_use]
+        pub fn at(
+            self,
+            k: usize,
+        ) -> usize {
+            match self {
+                Self::U32(a) => a[k] as usize,
+                Self::U64(a) => a[k] as usize,
+            }
+        }
+    }
+
+    pub struct Forms {
+        /// The matrix (B): complete, no pending work, only read once set.
+        pub a: GrB_Matrix,
+        /// Its arrays, from a copy (C).
+        pub ap: Arr,
+        pub aj: Arr,
+        /// The plain Rust CSR (A0).
+        pub csr_p: Vec<u32>,
+        pub csr_j: Vec<u32>,
+    }
+
+    // SAFETY: the matrix and the arrays are complete before `FORMS` is set and only read after.
+    unsafe impl Send for Forms {}
+    unsafe impl Sync for Forms {}
+
+    pub static FORMS: OnceLock<Forms> = OnceLock::new();
+
+    thread_local! {
+        static IT: Cell<GxB_Iterator> = const { Cell::new(null_mut()) };
+    }
+
+    /// The forms and the mode for the graph whose records root is `root`: none unless it is the
+    /// owner and a mode is set.
+    #[inline]
+    pub fn for_graph(root: usize) -> Option<(&'static Forms, u8)> {
+        let m = MODE.load(Relaxed);
+        if m != 0 && OWNER.load(Relaxed) == root { FORMS.get().map(|f| (f, m)) } else { None }
+    }
+
+    /// This thread's iterator, attached to the matrix (once per search).
+    pub fn attach(f: &Forms) -> GxB_Iterator {
+        IT.with(|c| {
+            let mut it = c.get();
+            unsafe {
+                if it.is_null() {
+                    assert_eq!(GxB_Iterator_new(&raw mut it), GrB_Info::GrB_SUCCESS);
+                    c.set(it);
+                }
+                assert_eq!(GxB_rowIterator_attach(it, f.a, null_mut()), GrB_Info::GrB_SUCCESS, "row iterator attach");
+            }
+            it
+        })
+    }
+
+    /// Row `id`'s links in form `mode`: a slice of the form's own array, or of `buf`.
+    #[inline]
+    pub fn row<'a>(
+        f: &'static Forms,
+        mode: u8,
+        it: GxB_Iterator,
+        id: u32,
+        buf: &'a mut Vec<u32>,
+    ) -> &'a [u32] {
+        let i = id as usize;
+        match mode {
+            1 => {
+                buf.clear();
+                unsafe {
+                    let mut info = GxB_rowIterator_seekRow(it, u64::from(id));
+                    while info == GrB_Info::GrB_SUCCESS {
+                        buf.push(GxB_rowIterator_getColIndex(it) as u32);
+                        info = GxB_rowIterator_nextCol(it);
+                    }
+                }
+                buf
+            }
+            2 => {
+                let (s, e) = (f.ap.at(i), f.ap.at(i + 1));
+                match f.aj {
+                    Arr::U32(j) => &j[s..e],
+                    Arr::U64(j) => {
+                        buf.clear();
+                        buf.extend(j[s..e].iter().map(|&x| x as u32));
+                        buf
+                    }
+                }
+            }
+            _ => &f.csr_j[f.csr_p[i] as usize..f.csr_p[i + 1] as usize],
+        }
+    }
+}
+
 const EMPTY: u32 = u32::MAX;
 
 /// SPIKE B1 switch: 0 = one vector at a time (today), 1 = batched insert with the batch's own
@@ -1420,6 +1546,8 @@ struct Scratch {
     /// SPIKE J3: by graph index in [`VectorSet::j1_list`] (as `j2_gi`), the sample entry points a
     /// search of that graph scores as its first batch instead of the entry alone; empty = off.
     j3: Vec<Vec<u32>>,
+    /// SPIKE GB1: a row copied out of the matrix (iterator form, or 64-bit column indices).
+    gbuf: Vec<u32>,
 }
 
 impl Scratch {
@@ -1990,6 +2118,13 @@ impl VectorIndex {
         let cow = sc.cow.take();
         // SPIKE J3: this graph's sample entry points, when the caller set them (put back below).
         let j3e: Vec<u32> = sc.j3.get_mut(j2_gi as usize).map(std::mem::take).unwrap_or_default();
+        // SPIKE GB1: where expansions read their links (None: the records); the buffer goes back.
+        let gb = gb1::for_graph(Arc::as_ptr(&self.recs.root).cast::<u8>() as usize);
+        let gbit = match gb {
+            Some((f, 1)) => gb1::attach(f),
+            _ => std::ptr::null_mut(),
+        };
+        let mut gbuf = std::mem::take(&mut sc.gbuf);
         let hops = dead_mode();
         // SPIKE T3: 255 = no hop limit (a dead node is passed whenever reached, once per query).
         let unlimited = hops == 255;
@@ -2083,7 +2218,10 @@ impl VectorIndex {
                     v.push((dp, p));
                 }
                 cur = p;
-                self.links(p)
+                match gb {
+                    Some((f, mode)) => gb1::row(f, mode, gbit, p, &mut gbuf),
+                    None => self.links(p),
+                }
             };
             // SPIKE P1 step 1: guess the next expansion (the first unexpanded candidate after this
             // one) and read its list now; prefetch the list of the guess after it.
@@ -2218,6 +2356,7 @@ impl VectorIndex {
         sc.newest = newest;
         sc.tree = tree;
         sc.cow = cow;
+        sc.gbuf = gbuf;
         if let Some(v) = sc.j3.get_mut(j2_gi as usize) {
             *v = j3e;
         }
@@ -6901,6 +7040,216 @@ mod tests {
             sp.len,
             (meta + pages) as f64 / sp.len as f64
         );
+    }
+
+    /// SPIKE GB1 (#4030), Q1: the search's link reads from a GraphBLAS matrix against the record
+    /// blocks, the same links. One graph by the CREATE INDEX path over the first `GB1_MAIN` SIFT
+    /// vectors (M 32); each record's links sorted once, in place, so every form visits neighbours
+    /// in the same order. Forms: A the record blocks; B a `GrB_BOOL` iso matrix (32-bit indices
+    /// asked for), read per expansion through a row iterator attached per search; C the same
+    /// matrix's arrays, unloaded once from a copy, read directly; A0 a plain Rust CSR. Every row
+    /// checked equal in every form; 1,000 queries at ef `GB1_EFS`, `GB1_ROUNDS` interleaved rounds,
+    /// order rotated, results and distance counts checked against A's.
+    #[test]
+    #[ignore = "measurement"]
+    #[allow(clippy::too_many_lines)]
+    fn graphblas_link_reads() {
+        use std::io::Read;
+        use std::os::raw::c_void;
+        use std::ptr::null_mut;
+        use std::sync::atomic::Ordering::Relaxed;
+
+        use super::gb1::{self, Arr, Forms};
+        use crate::graph::graphblas::{
+            GrB_BOOL, GrB_Info, GrB_Matrix, GrB_Matrix_dup, GrB_Matrix_get_INT32, GrB_Matrix_new,
+            GrB_Matrix_set_INT32, GrB_Matrix_wait, GrB_Scalar, GrB_Scalar_free, GrB_Scalar_new,
+            GrB_Scalar_setElement_BOOL, GrB_Type, GrB_INT32, GrB_INT64, GrB_UINT32, GrB_UINT64, GrB_WaitMode,
+            GxB_Container, GxB_Container_new, GxB_Matrix_build_Scalar, GxB_Matrix_memoryUsage,
+            GxB_Option_Field, GxB_SPARSE, GxB_Vector_unload, GxB_unload_Matrix_into_Container,
+            test_init::ensure_init,
+        };
+        let ok = |i: GrB_Info, what: &str| assert_eq!(i, GrB_Info::GrB_SUCCESS, "{what}");
+        ensure_init();
+        let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.into());
+        let main_n: usize = env("GB1_MAIN", "200000").parse().unwrap();
+        let rounds: usize = env("GB1_ROUNDS", "5").parse().unwrap();
+        let efs: Vec<usize> = env("GB1_EFS", "10,40,100").split(',').map(|x| x.parse().unwrap()).collect();
+        let base = env(
+            "J1_BASE",
+            "/private/tmp/claude-501/s/569783219485/scratchpad/sift1m/sift1m_base.bin",
+        );
+        assert_eq!(p1::early(), 0, "GB1 needs FALKORDB_VECTOR_P1_EARLY=0");
+        let t = std::time::Instant::now();
+        let mut fh = std::fs::File::open(&base).expect("SIFT1M raw f32");
+        let mut buf = vec![0u8; main_n * 128 * 4];
+        fh.read_exact(&mut buf).unwrap();
+        let pool: Vec<Vec<f32>> = buf
+            .chunks_exact(128 * 4)
+            .map(|c| c.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect())
+            .collect();
+        drop(buf);
+        let mut store = AttributeStore::new();
+        let ids: Vec<u64> = (0..main_n as u64).collect();
+        for c in ids.chunks(4096) {
+            let vs: Vec<Vec<f32>> = c.iter().map(|&i| pool[i as usize].clone()).collect();
+            put_rows(&mut store, c, &vs);
+        }
+        drop(pool);
+        eprintln!("GB1 store {main_n} {:.1}s", t.elapsed().as_secs_f64());
+        let params = VectorParams::new(128, 32, 200, 10);
+        let t = std::time::Instant::now();
+        let (mut m, _) = build_main(params.clone(), 0, &store, &ids, 4, true);
+        eprintln!("GB1 main {main_n} built {:.1}s", t.elapsed().as_secs_f64());
+        // Each record's links sorted once, in place: every form then visits neighbours in the same
+        // (ascending id) order, the order a matrix row has.
+        let rec_ids: Vec<u32> = m.recs.ids().collect();
+        let mut nnz = 0usize;
+        for &x in &rec_ids {
+            let mut l = m.recs.get(x).unwrap().to_vec();
+            l.sort_unstable();
+            nnz += l.len();
+            m.recs.set(x, &l);
+        }
+        let n = m.recs.end;
+        // A0: the plain Rust CSR.
+        let mut csr_p = vec![0u32; n + 1];
+        let mut csr_j: Vec<u32> = Vec::with_capacity(nnz);
+        for x in 0..n {
+            if let Some(l) = m.recs.get(x as u32) {
+                csr_j.extend_from_slice(l);
+            }
+            csr_p[x + 1] = csr_j.len() as u32;
+        }
+        // B: the matrix, built from (row, column) tuples in row order, iso true.
+        let mut ri: Vec<u64> = Vec::with_capacity(nnz);
+        for x in 0..n {
+            ri.extend(std::iter::repeat_n(x as u64, (csr_p[x + 1] - csr_p[x]) as usize));
+        }
+        let cj: Vec<u64> = csr_j.iter().map(|&c| u64::from(c)).collect();
+        let t = std::time::Instant::now();
+        let a: GrB_Matrix = unsafe {
+            let mut a: GrB_Matrix = null_mut();
+            ok(GrB_Matrix_new(&raw mut a, GrB_BOOL, n as u64, n as u64), "new");
+            ok(GrB_Matrix_set_INT32(a, GxB_SPARSE as i32, GxB_Option_Field::GxB_SPARSITY_CONTROL as i32), "sparse");
+            for h in [
+                GxB_Option_Field::GxB_ROWINDEX_INTEGER_HINT,
+                GxB_Option_Field::GxB_COLINDEX_INTEGER_HINT,
+                GxB_Option_Field::GxB_OFFSET_INTEGER_HINT,
+            ] {
+                ok(GrB_Matrix_set_INT32(a, 32, h as i32), "32-bit hint");
+            }
+            let mut s: GrB_Scalar = null_mut();
+            ok(GrB_Scalar_new(&raw mut s, GrB_BOOL), "scalar");
+            ok(GrB_Scalar_setElement_BOOL(s, true), "scalar true");
+            ok(GxB_Matrix_build_Scalar(a, ri.as_ptr(), cj.as_ptr(), s, nnz as u64), "build");
+            ok(GrB_Matrix_wait(a, GrB_WaitMode::GrB_MATERIALIZE as i32), "wait");
+            GrB_Scalar_free(&raw mut s);
+            a
+        };
+        let build_ms = t.elapsed().as_secs_f64() * 1e3;
+        drop((ri, cj));
+        let get = |f: GxB_Option_Field| -> i32 {
+            let mut v = 0i32;
+            ok(unsafe { GrB_Matrix_get_INT32(a, &raw mut v, f as i32) }, "get");
+            v
+        };
+        let (rbits, cbits, obits, iso) = (
+            get(GxB_Option_Field::GxB_ROWINDEX_INTEGER_BITS),
+            get(GxB_Option_Field::GxB_COLINDEX_INTEGER_BITS),
+            get(GxB_Option_Field::GxB_OFFSET_INTEGER_BITS),
+            get(GxB_Option_Field::GxB_ISO),
+        );
+        let mut mat_bytes = 0usize;
+        ok(unsafe { GxB_Matrix_memoryUsage(&raw mut mat_bytes, a) }, "memory");
+        // C: a copy's arrays, unloaded into a container once (the copy and the container are kept
+        // for the process's life).
+        let (ap, aj, ap_bytes, aj_bytes) = unsafe {
+            let mut dup: GrB_Matrix = null_mut();
+            ok(GrB_Matrix_dup(&raw mut dup, a), "dup");
+            let mut c: GxB_Container = null_mut();
+            ok(GxB_Container_new(&raw mut c), "container");
+            ok(GxB_unload_Matrix_into_Container(dup, c, null_mut()), "unload");
+            // Offsets may come unsigned and indices signed (GraphBLAS flags zombies by negating
+            // them); every index here is non-negative, so both read as unsigned.
+            let types: [(GrB_Type, &str, bool); 4] =
+                [(GrB_UINT32, "uint32", true), (GrB_INT32, "int32", true), (GrB_UINT64, "uint64", false), (GrB_INT64, "int64", false)];
+            let unload = |v| -> (Arr, u64, &str) {
+                let (mut x, mut ty, mut nn, mut sz, mut h): (*mut c_void, GrB_Type, u64, u64, i32) =
+                    (null_mut(), null_mut(), 0, 0, 0);
+                ok(GxB_Vector_unload(v, &raw mut x, &raw mut ty, &raw mut nn, &raw mut sz, &raw mut h, null_mut()), "vector unload");
+                let &(_, name, narrow) = types.iter().find(|t| t.0 == ty).expect("index type");
+                if narrow {
+                    (Arr::U32(std::slice::from_raw_parts(x as *const u32, nn as usize)), sz, name)
+                } else {
+                    (Arr::U64(std::slice::from_raw_parts(x as *const u64, nn as usize)), sz, name)
+                }
+            };
+            let (ap, apb, apt) = unload((*c).p);
+            let (aj, ajb, ajt) = unload((*c).i);
+            eprintln!("GB1 container: p {apt} ({apb} B), i {ajt} ({ajb} B)");
+            (ap, aj, apb, ajb)
+        };
+        let csr_bytes = (csr_p.len() + csr_j.len()) * 4;
+        let rec_bytes = m.recs.bytes();
+        assert!(gb1::FORMS.set(Forms { a, ap, aj, csr_p, csr_j }).is_ok(), "GB1 forms set once");
+        let mut s = VectorSet::with(params.clone(), 0, 4000, true);
+        s.build_main = true;
+        s.main = Arc::new(m);
+        gb1::OWNER.store(Arc::as_ptr(&s.main.recs.root).cast::<u8>() as usize, Relaxed);
+        // Every row reads the same in every form.
+        {
+            let f = gb1::FORMS.get().unwrap();
+            let it = gb1::attach(f);
+            let mut b = Vec::new();
+            for x in 0..n as u32 {
+                let want = s.main.recs.get(x).unwrap_or(&[]).to_vec();
+                for mode in 1..=3u8 {
+                    assert_eq!(gb1::row(f, mode, it, x, &mut b), &want[..], "row {x}, form {mode}");
+                }
+            }
+        }
+        println!(
+            "{{\"state\":\"gb1\",\"main\":{main_n},\"rows\":{n},\"links\":{nnz},\"links_per_vector\":{:.2},\"width\":{},\"record_bytes\":{rec_bytes},\"record_bytes_per_vector\":{:.1},\"matrix_bytes\":{mat_bytes},\"matrix_bytes_per_vector\":{:.1},\"ap_bytes\":{ap_bytes},\"aj_bytes\":{aj_bytes},\"arrays_bytes_per_vector\":{:.1},\"csr_bytes_per_vector\":{:.1},\"row_bits\":{rbits},\"col_bits\":{cbits},\"offset_bits\":{obits},\"iso\":{iso},\"build_ms\":{build_ms:.1}}}",
+            nnz as f64 / main_n as f64,
+            params.width,
+            rec_bytes as f64 / main_n as f64,
+            mat_bytes as f64 / main_n as f64,
+            (ap_bytes + aj_bytes) as f64 / main_n as f64,
+            csr_bytes as f64 / main_n as f64,
+        );
+        let qs = read_f32("sift128_200000_query.bin", 0, 1000);
+        let truth = truth10(&store, &ids, &qs, 8);
+        let arms = [("A_records", 0u8), ("B_iterator", 1), ("C_arrays", 2), ("A0_csr", 3)];
+        for (_, mode) in arms {
+            gb1::MODE.store(mode, Relaxed);
+            for q in &qs {
+                let _ = s.query(&store, q, 10);
+            }
+        }
+        for &ef in &efs {
+            let mut ss = s.clone();
+            ss.params.ef_runtime = ef;
+            // A's results and distance count, the reference every form is checked against.
+            gb1::MODE.store(0, Relaxed);
+            let (base_res, base_st) = j2_time(&qs, |q| (ss.query(&store, q, 10), 0, 0));
+            for round in 0..rounds {
+                for a in 0..arms.len() {
+                    let (arm, mode) = arms[(a + round) % arms.len()];
+                    gb1::MODE.store(mode, Relaxed);
+                    let (res, st) = j2_time(&qs, |q| (ss.query(&store, q, 10), 0, 0));
+                    println!(
+                        "{{\"arm\":\"{arm}\",\"main\":{main_n},\"ef\":{ef},\"round\":{round},\"pos\":{a},\"recall10\":{:.4},\"dist_per_q\":{:.1},\"us_per_q\":{:.1},\"cpu_us_per_q\":{:.1},\"differs_from_a\":{},\"dist_equal_a\":{}}}",
+                        j2_recall(&res, &truth),
+                        st.dist,
+                        st.wall,
+                        st.cpu,
+                        j2_diff(&res, &base_res),
+                        st.dist.to_bits() == base_st.dist.to_bits()
+                    );
+                }
+            }
+        }
+        gb1::MODE.store(0, Relaxed);
     }
 
     /// SPIKE J2: one arm's pass over `qs` in order on this thread: results, and per query wall and

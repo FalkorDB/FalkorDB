@@ -1,0 +1,8 @@
+GB1 store 200000 0.1s
+VBUILD 52096 1.6s (batched, 4 threads)
+VBUILD 104096 3.9s (batched, 4 threads)
+VBUILD 156096 6.8s (batched, 4 threads)
+VBUILD walk unmarked=0 room=0 evict=0 failed=0
+VBUILD done 200000 9.4s (batched, 4 threads)
+GB1 main 200000 built 9.4s
+GB1 container: p uint32 (800004 B), i int32 (30773844 B)
