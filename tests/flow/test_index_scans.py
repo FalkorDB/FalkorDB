@@ -2095,3 +2095,39 @@ class testIndexScanFlow():
             self.env.assertEqual(res.result_set, [['foo']])
         finally:
             g.delete()
+
+    def test_51_in_param_list_has_no_filter_above_the_scan(self):
+        # `n.k IN $list` is answered by the index, or by the scan's own check when the index
+        # declines a member. A `Filter` above it re-reads the whole list for every row the index
+        # returns: 40k keys took seconds instead of milliseconds.
+        g = self.db.select_graph("in_param_no_filter")
+        try:
+            g.query("UNWIND range(0, 99) AS i CREATE (:F {k: 'key' + toString(i), n: i})")
+            g.query("CREATE (:F {n: 1000, d: date('2020-01-01')}), (:F {n: 2000, d: 9007199254740993})")
+            create_node_range_index(g, 'F', 'k', 'n', 'd', sync=True)
+
+            q = "MATCH (n:F) WHERE n.k IN $ls RETURN count(n)"
+            plan = str(g.explain(q, {'ls': ['key1']}))
+            self.env.assertContains('Node By Index Scan', plan)
+            self.env.assertNotContains('Filter', plan)
+
+            # Served by the index, and by the scan when the index declines the list: every
+            # answer must be the one an unindexed scan gives.
+            for ls in (['key1', 'key2', 'key1'], ['nope'], [], ['key3', None],
+                       [None], ['key4', 7], ['key5', 1.5], ['key6', ['x']]):
+                got = g.query("MATCH (n:F) WHERE n.k IN $ls RETURN n.k ORDER BY n.k", {'ls': ls})
+                want = g.query("MATCH (n:F) WHERE (n.k + '') IN $ls RETURN n.k ORDER BY n.k", {'ls': ls})
+                self.env.assertEqual(got.result_set, want.result_set, message=str(ls))
+
+            for attr, ls in (('n', [1, 2.0, 1000]), ('n', [9007199254740993, 3]),
+                             ('n', [3, 4, 3]), ('n', [1.0]), ('n', [None, 5])):
+                got = g.query(f"MATCH (n:F) WHERE n.{attr} IN $ls RETURN n.{attr} ORDER BY n.{attr}", {'ls': ls})
+                want = g.query(f"MATCH (n:F) WHERE (n.{attr} + 0) IN $ls RETURN n.{attr} ORDER BY n.{attr}", {'ls': ls})
+                self.env.assertEqual(got.result_set, want.result_set, message=str(ls))
+
+            # An int past 2^53, and a temporal member, take the scan's own check.
+            res = g.query("MATCH (n:F) WHERE n.d IN $ls RETURN n.n ORDER BY n.n",
+                          {'ls': [9007199254740993]})
+            self.env.assertEqual(res.result_set, [[2000]])
+        finally:
+            g.delete()

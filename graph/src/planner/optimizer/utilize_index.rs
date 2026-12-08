@@ -960,26 +960,36 @@ impl Optimizer {
         // filter as a post-filter safety net: the runtime can filter
         // out non-indexable elements and hand the index an `Or([])`
         // which some backends treat as match-all.
+        //
+        // A bare `$param` list is the exception to "everything else": its members are only
+        // known at run time, but the scan checks them there. A list the index serves is
+        // answered by the index; one it declines (a date, an integer past 2^53, a `NULL`-only
+        // list) falls back to a label scan filtered by `IndexQuery::holds`, which applies the
+        // same `IN` rule the `Filter` would. Keeping that `Filter` re-reads the whole list for
+        // every row the index returns: rows × keys.
         let rhs = filter.root().child(1);
-        let rhs_is_scalar_literal_list = matches!(filter.root().data(), ExprIR::In)
-            && matches!(filter.root().child(0).data(), ExprIR::Property(_))
-            && matches!(rhs.data(), ExprIR::List)
-            && rhs.num_children() > 0
-            && rhs.children().all(|child| match child.data() {
-                ExprIR::Constant(Value::Bool(_) | Value::Float(_) | Value::String(_)) => true,
-                // Large int64s can't round-trip through f64 exactly,
-                // so the runtime will reject them and fall back to a
-                // full scan — the Filter has to stay above to
-                // re-establish correctness in that case.
-                ExprIR::Constant(Value::Int(v)) => !Index::int_loses_f64_precision(*v),
-                // `Null` is intentionally *not* whitelisted: the runtime
-                // drops `Null` from the IN list when building the index
-                // query, which can collapse to an empty `Or([])` that the
-                // index backend treats as match-all. Keeping the filter
-                // keeps Cypher semantics (`v IN [NULL]` → unknown → row
-                // filtered out).
-                _ => false,
-            });
+        let in_on_property = matches!(filter.root().data(), ExprIR::In)
+            && matches!(filter.root().child(0).data(), ExprIR::Property(_));
+        let rhs_is_param_list = in_on_property && matches!(rhs.data(), ExprIR::Parameter(_));
+        let rhs_is_scalar_literal_list = rhs_is_param_list
+            || in_on_property
+                && matches!(rhs.data(), ExprIR::List)
+                && rhs.num_children() > 0
+                && rhs.children().all(|child| match child.data() {
+                    ExprIR::Constant(Value::Bool(_) | Value::Float(_) | Value::String(_)) => true,
+                    // Large int64s can't round-trip through f64 exactly,
+                    // so the runtime will reject them and fall back to a
+                    // full scan — the Filter has to stay above to
+                    // re-establish correctness in that case.
+                    ExprIR::Constant(Value::Int(v)) => !Index::int_loses_f64_precision(*v),
+                    // `Null` is intentionally *not* whitelisted: the runtime
+                    // drops `Null` from the IN list when building the index
+                    // query, which can collapse to an empty `Or([])` that the
+                    // index backend treats as match-all. Keeping the filter
+                    // keeps Cypher semantics (`v IN [NULL]` → unknown → row
+                    // filtered out).
+                    _ => false,
+                });
         // An OR holding an array probe (`x IN n.prop`) can be declined by the index, and the scan
         // it falls back to accepts a scalar `n.prop` as "holds nothing". A plain scan raises the
         // List type error there, so the filter has to stay to raise it.
