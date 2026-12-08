@@ -85,13 +85,25 @@ class testEffectsV3Promotion():
                 g.ro_query(f"MATCH (n:{label}) RETURN id(n)").result_set)
 
     def _restore(self):
+        # REPORTED, NOT SWALLOWED. This runs from a finally, so it must not
+        # raise -- a raise here would replace whatever the test was actually
+        # failing on. But a restore that quietly did not happen leaves the
+        # shared environment promoted or unlinked, and the next class in the
+        # file then fails for a reason that has nothing to do with it.
+        # env.assertTrue records a failure without raising, which is the one
+        # behaviour that suits both.
+        if not self.master_host:
+            return
         try:
-            if self.master_host:
-                self.replica.execute_command(
-                        "REPLICAOF", self.master_host, self.master_port)
-                self._wait_link()
-        except Exception:
-            pass
+            self.replica.execute_command(
+                    "REPLICAOF", self.master_host, self.master_port)
+            self._wait_link()
+        except Exception as e:
+            self.env.assertTrue(
+                    False,
+                    message=f"could not put the replica back under its "
+                            f"master ({e}); the environment is left in the "
+                            f"wrong topology for whatever runs next")
 
     def test01_a_promoted_replica_allocates_ids_that_do_not_collide(self):
         try:
