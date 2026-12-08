@@ -66,12 +66,17 @@ static void _annotate_named_paths_in_expression
 }
 
 
-static void _annotate_relevant_projected_named_path_identifier
+// attach each identifier in `identifier_map` to the named path it refers to
+// within the clauses [scope_start, scope_end]. with `include_projections` the
+// paths named by pattern comprehensions in RETURN/WITH projections are attached
+// too; without it only MATCH/MERGE named paths are
+static void _annotate_named_paths
 (
 	AST *ast,
 	rax *identifier_map,
 	uint scope_start,
-	uint scope_end
+	uint scope_end,
+	bool include_projections
 ) {
 	AnnotationCtx *named_paths_ctx =
 		AST_AnnotationCtxCollection_GetNamedPathsCtx(ast->anot_ctx_collection);
@@ -106,6 +111,8 @@ static void _annotate_relevant_projected_named_path_identifier
 				_attach_identifier(identifier_map, named_paths_ctx,
 					path_identifier, path);
 			}
+		} else if(!include_projections) {
+			continue;
 		} else if(clause_type == CYPHER_AST_RETURN) {
 			uint return_projection_count =
 				cypher_ast_return_nprojections(clause);
@@ -129,6 +136,16 @@ static void _annotate_relevant_projected_named_path_identifier
 			}
 		}
 	}
+}
+
+static void _annotate_relevant_projected_named_path_identifier
+(
+	AST *ast,
+	rax *identifier_map,
+	uint scope_start,
+	uint scope_end
+) {
+	_annotate_named_paths(ast, identifier_map, scope_start, scope_end, true);
 }
 
 void _collect_projected_identifier
@@ -161,6 +178,158 @@ void _collect_projected_identifier
 	}
 }
 
+// true if `name` is bound by an enclosing comprehension
+static bool _is_bound
+(
+	const char **bound,  // names bound by enclosing comprehensions
+	const char *name     // identifier to look up
+) {
+	uint n = arr_len(bound);
+	for(uint i = 0; i < n; i++) {
+		if(strcmp(bound[i], name) == 0) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+// like _collect_projected_identifier, but skips identifiers bound locally by a
+// comprehension or reduce, e.g. the `p` in `any(p IN list WHERE p = 2)`, which
+// must not resolve to an outer named path `p`
+static void _collect_free_identifiers
+(
+	const cypher_astnode_t *exp,
+	const char ***bound,  // names bound by enclosing comprehensions
+	rax *identifier_map
+) {
+	if(exp == NULL) return;
+
+	if(cypher_astnode_type(exp) == CYPHER_AST_IDENTIFIER) {
+		if(!_is_bound(*bound, cypher_ast_identifier_get_name(exp))) {
+			_collect_projected_identifier(exp, identifier_map);
+		}
+		return;
+	}
+
+	uint depth = arr_len(*bound);
+	if(cypher_astnode_instanceof(exp, CYPHER_AST_LIST_COMPREHENSION)) {
+		// [x IN list WHERE pred | eval], any/all/none/single(x IN list WHERE pred)
+		// the list is evaluated in the outer scope
+		_collect_free_identifiers(
+			cypher_ast_list_comprehension_get_expression(exp), bound,
+			identifier_map);
+		arr_append(*bound, cypher_ast_identifier_get_name(
+			cypher_ast_list_comprehension_get_identifier(exp)));
+		_collect_free_identifiers(
+			cypher_ast_list_comprehension_get_predicate(exp), bound,
+			identifier_map);
+		_collect_free_identifiers(
+			cypher_ast_list_comprehension_get_eval(exp), bound, identifier_map);
+	} else if(cypher_astnode_type(exp) == CYPHER_AST_REDUCE) {
+		// reduce(acc = init, x IN list | eval)
+		_collect_free_identifiers(cypher_ast_reduce_get_init(exp), bound,
+			identifier_map);
+		_collect_free_identifiers(cypher_ast_reduce_get_expression(exp), bound,
+			identifier_map);
+		arr_append(*bound, cypher_ast_identifier_get_name(
+			cypher_ast_reduce_get_accumulator(exp)));
+		arr_append(*bound, cypher_ast_identifier_get_name(
+			cypher_ast_reduce_get_identifier(exp)));
+		_collect_free_identifiers(cypher_ast_reduce_get_eval(exp), bound,
+			identifier_map);
+	} else if(cypher_astnode_type(exp) == CYPHER_AST_PATTERN_COMPREHENSION) {
+		// [q = (a)-->(b) WHERE pred | eval]: q names the local path
+		const cypher_astnode_t *id =
+			cypher_ast_pattern_comprehension_get_identifier(exp);
+		if(id != NULL) {
+			arr_append(*bound, cypher_ast_identifier_get_name(id));
+		}
+		_collect_free_identifiers(
+			cypher_ast_pattern_comprehension_get_pattern(exp), bound,
+			identifier_map);
+		_collect_free_identifiers(
+			cypher_ast_pattern_comprehension_get_predicate(exp), bound,
+			identifier_map);
+		_collect_free_identifiers(
+			cypher_ast_pattern_comprehension_get_eval(exp), bound,
+			identifier_map);
+	} else {
+		uint child_count = cypher_astnode_nchildren(exp);
+		for(uint i = 0; i < child_count; i++) {
+			_collect_free_identifiers(cypher_astnode_get_child(exp, i), bound,
+				identifier_map);
+		}
+	}
+
+	// leave this expression's scope
+	while(arr_len(*bound) > depth) arr_pop(*bound);
+}
+
+// a clause's ORDER BY (and a WITH's WHERE) may reference named paths the
+// clause doesn't project, e.g. `MATCH p = ... RETURN a ORDER BY length(p)`.
+// collect their identifiers too, except those that name one of the clause's
+// own projections (ORDER BY can refer to an alias, which then shadows the path)
+static void _collect_order_by_identifiers
+(
+	const cypher_astnode_t *exp,     // ORDER BY or WHERE expression, may be NULL
+	const cypher_astnode_t *clause,  // the WITH or RETURN clause it belongs to
+	rax *identifier_map
+) {
+	if(exp == NULL) return;
+
+	rax *referenced = raxNew();
+	const char **bound = arr_new(const char *, 4);
+	_collect_free_identifiers(exp, &bound, referenced);
+	arr_free(bound);
+
+	// drop identifiers that name a projection alias of this clause
+	bool is_with = cypher_astnode_type(clause) == CYPHER_AST_WITH;
+	uint nprojections = is_with ? cypher_ast_with_nprojections(clause)
+		: cypher_ast_return_nprojections(clause);
+	for(uint i = 0; i < nprojections; i++) {
+		const cypher_astnode_t *projection = is_with
+			? cypher_ast_with_get_projection(clause, i)
+			: cypher_ast_return_get_projection(clause, i);
+		const cypher_astnode_t *alias =
+			cypher_ast_projection_get_alias(projection);
+		if(alias == NULL) {
+			// an unaliased projection of a bare identifier keeps its name
+			const cypher_astnode_t *e =
+				cypher_ast_projection_get_expression(projection);
+			if(cypher_astnode_type(e) != CYPHER_AST_IDENTIFIER) continue;
+			alias = e;
+		}
+		const char *name = cypher_ast_identifier_get_name(alias);
+		const cypher_astnode_t **exp_arr = raxFind(referenced,
+			(unsigned char *)name, strlen(name));
+		if(exp_arr != raxNotFound) {
+			arr_free(exp_arr);
+			raxRemove(referenced, (unsigned char *)name, strlen(name), NULL);
+		}
+	}
+
+	// merge the remaining identifiers into identifier_map
+	raxIterator it;
+	raxStart(&it, referenced);
+	raxSeek(&it, "^", NULL, 0);
+	while(raxNext(&it)) {
+		const cypher_astnode_t **src = it.data;
+		const cypher_astnode_t **dst = raxFind(identifier_map, it.key, it.key_len);
+		if(dst == raxNotFound) {
+			raxInsert(identifier_map, it.key, it.key_len, (void *)src, NULL);
+		} else {
+			uint n = arr_len(src);
+			for(uint i = 0; i < n; i++) arr_append(dst, src[i]);
+			// arr_append may reallocate
+			raxInsert(identifier_map, it.key, it.key_len, (void *)dst, NULL);
+			arr_free(src);
+		}
+	}
+	raxStop(&it);
+	raxFree(referenced);
+}
+
 static void _annotate_with_clause_projected_named_path
 (
 	AST *ast,
@@ -180,6 +349,17 @@ static void _annotate_with_clause_projected_named_path
 	_annotate_relevant_projected_named_path_identifier(ast, identifier_map,
 													   scope_start, scope_end);
 	raxFreeWithCallback(identifier_map, arr_free);
+
+	// ORDER BY / WHERE references resolve only against outer (MATCH/MERGE)
+	// named paths: a pattern comprehension's path in a projection is local to
+	// that projection and must not capture them
+	rax *order_map = raxNew();
+	_collect_order_by_identifiers(cypher_ast_with_get_order_by(with_clause),
+		with_clause, order_map);
+	_collect_order_by_identifiers(cypher_ast_with_get_predicate(with_clause),
+		with_clause, order_map);
+	_annotate_named_paths(ast, order_map, scope_start, scope_end, false);
+	raxFreeWithCallback(order_map, arr_free);
 }
 
 static void _annotate_delete_clause_projected_named_path
@@ -237,6 +417,13 @@ static void _annotate_return_clause_projected_named_path
 	_annotate_relevant_projected_named_path_identifier(ast, identifier_map,
 													   scope_start, scope_end);
 	raxFreeWithCallback(identifier_map, arr_free);
+
+	// see _annotate_with_clause_projected_named_path
+	rax *order_map = raxNew();
+	_collect_order_by_identifiers(cypher_ast_return_get_order_by(return_clause),
+		return_clause, order_map);
+	_annotate_named_paths(ast, order_map, scope_start, scope_end, false);
+	raxFreeWithCallback(order_map, arr_free);
 }
 
 static void _annotate_match_clause_projected_named_path
