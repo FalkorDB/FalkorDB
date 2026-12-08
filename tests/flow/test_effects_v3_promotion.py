@@ -307,8 +307,16 @@ class testPromotionSettlesInheritedConstraint():
         # a role change to master needs only this instance: REPLICAOF at a port
         # nothing is listening on makes it a replica with no link, and NO ONE
         # promotes it straight back, firing NOW_MASTER
-        port = self.env.envRunner.port
-        self.conn.execute_command("REPLICAOF", "127.0.0.1", str(port + 1))
+        #
+        # PORT 1, not this instance's port + 1. RLTest reserves the port it
+        # hands out but not the one above it, so with --randomize-ports (our
+        # own tests.sh:658 offers it as RANDPORTS=1) the neighbour can be
+        # another test's live server. Pointing REPLICAOF at a live server
+        # starts a real full sync, and if it lands before NO ONE is processed
+        # this instance's dataset is replaced by a stranger's. Port 1 needs
+        # root to bind and is outside RLTest's 10000-20000 range, so "nothing
+        # is listening on it" is a fact rather than a hope.
+        self.conn.execute_command("REPLICAOF", "127.0.0.1", "1")
         self.conn.execute_command("REPLICAOF", "NO", "ONE")
 
         # settling is queued to the indexer pool rather than done on the event
