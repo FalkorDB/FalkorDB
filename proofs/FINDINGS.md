@@ -105,8 +105,6 @@ A bug is **confirmed** only if a repro against the real Rust shows it, and it is
 
 ## Indexes & constraints
 
-- Unconfirmed: between `Indexer::create_index` storing an entry and `populate_index` acquiring its ticket (`graph.rs:3639-3660`, `:523`, `acquire_population_snapshot`) the index reads OPERATIONAL with the new field unpopulated, so a concurrent reader could plan an index scan and miss rows (`store_window_operational_incomplete`); not seen live. Code-checked on add693e1a.
-- #3166 (idx; closed as a duplicate of the open #2449): `CREATE FULLTEXT INDEX … OPTIONS {stopwords}` on a label whose RediSearch spec already exists for a **vector** index only registers the new field on that spec, which keeps the default stopword list. Live on add693e1a: `CREATE (:L {t:'the router is here', v:vecf32([1.0,2.0])})`, `CREATE VECTOR INDEX FOR (n:L) ON (n.v) OPTIONS {dimension:2, similarityFunction:'euclidean'}`, `CREATE FULLTEXT INDEX FOR (n:L) ON (n.t) OPTIONS {stopwords:['router']}`, `CALL db.idx.fulltext.queryNodes('L','router') YIELD node RETURN count(node)` → Rust 1, C 0. Lean `index_layer` `IndexGaps.lean` `bug3166_stopwords_not_applied`, `bug3166_violates`.
 - Index-option validation differs from C: fulltext `OPTIONS {weight:1.0, foo:true}` is refused (Rust "unknown option 'foo'"; C creates it; C only refuses a non-empty map with no known key); live on add693e1a.
 - Shared with C:
   - Bool is indexed as 1/0 (`bool_divergence`, pinned as C-compatible): live on add693e1a, `n.s = 1` on an indexed property returns the `true` node too, on both engines;
