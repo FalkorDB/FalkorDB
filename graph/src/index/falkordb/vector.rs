@@ -1009,6 +1009,482 @@ pub mod gb1 {
     }
 }
 
+/// SPIKE VL1 (#4030): rows of their own length packed inside today's blocks (GB1 found the CSR
+/// layout, not GraphBLAS, read faster and took 0.55-0.59x the memory). Never ours as is.
+///
+/// - `PRecords<B>`: today's directory (root `Arc<Vec<..>>` -> page of 64 blocks -> block of 32
+///   ids, presence bitmap, copy-on-write per block), generic over what a block holds.
+/// - `CBlock` (form A1): today's records (71 slots each, by rank) plus a link count per row in the
+///   block's own struct, next to the presence bits: no scan for the first empty slot.
+/// - `VBlock` (form V): the rows back to back: `k + 1` u16 offsets (k rows present), padded to
+///   whole u32 words, then the links as u32. A read: directory, block, rank, two offsets, links.
+/// - The edit log: `Records::set` and `remove` push each edit while this thread logs (the merge's
+///   and W's real edits, replayed into each form by the tests).
+///
+/// `MODE` makes `search_into` read the graph whose records root is `OWNER` from a form: 0 the
+/// records (A), 1 A1, 2 V, 3 a plain Rust CSR (A0).
+pub mod vl1 {
+    use std::cell::{Cell, RefCell};
+    use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering::Relaxed};
+    use std::sync::{Arc, OnceLock};
+
+    use super::{BLOCK, EMPTY, FANOUT};
+
+    /// One edit the records saw: a row written (kind 0 new, 1 one link appended, 2 replaced), a
+    /// row removed, or the end of one inserted vector's edits (W only).
+    pub enum Edit {
+        Set(u32, Vec<u32>, u8),
+        Remove(u32),
+        Mark,
+    }
+
+    thread_local! {
+        static ON: Cell<bool> = const { Cell::new(false) };
+        static LOG: RefCell<Vec<Edit>> = const { RefCell::new(Vec::new()) };
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn logging() -> bool {
+        ON.with(Cell::get)
+    }
+
+    pub fn push(e: Edit) {
+        LOG.with(|l| l.borrow_mut().push(e));
+    }
+
+    pub fn start() {
+        LOG.with(|l| l.borrow_mut().clear());
+        ON.with(|c| c.set(true));
+    }
+
+    #[must_use]
+    pub fn stop() -> Vec<Edit> {
+        ON.with(|c| c.set(false));
+        LOG.with(|l| std::mem::take(&mut *l.borrow_mut()))
+    }
+
+    /// What a block of 32 ids holds, by rank of the presence bits.
+    pub trait Blk: Clone + Default {
+        fn pres(&self) -> u32;
+        fn set_pres(
+            &mut self,
+            p: u32,
+        );
+        /// The row at rank `r`.
+        fn row(
+            &self,
+            r: usize,
+            w: usize,
+        ) -> &[u32];
+        /// Write the row at rank `r` of `k` rows; `new`: insert it there.
+        fn put(
+            &mut self,
+            r: usize,
+            k: usize,
+            new: bool,
+            list: &[u32],
+            w: usize,
+        );
+        /// Drop the row at rank `r` of `k` rows.
+        fn del(
+            &mut self,
+            r: usize,
+            k: usize,
+            w: usize,
+        );
+        /// The data's bytes, by length.
+        fn data_bytes(&self) -> usize;
+        fn shrink(&mut self);
+    }
+
+    #[derive(Clone)]
+    pub struct CBlock {
+        pres: u32,
+        cnt: [u8; BLOCK],
+        recs: Vec<u32>,
+    }
+
+    impl Default for CBlock {
+        fn default() -> Self {
+            Self { pres: 0, cnt: [0; BLOCK], recs: Vec::new() }
+        }
+    }
+
+    impl Blk for CBlock {
+        #[inline]
+        fn pres(&self) -> u32 {
+            self.pres
+        }
+
+        fn set_pres(
+            &mut self,
+            p: u32,
+        ) {
+            self.pres = p;
+        }
+
+        #[inline]
+        fn row(
+            &self,
+            r: usize,
+            w: usize,
+        ) -> &[u32] {
+            &self.recs[r * w..r * w + self.cnt[r] as usize]
+        }
+
+        fn put(
+            &mut self,
+            r: usize,
+            k: usize,
+            new: bool,
+            list: &[u32],
+            w: usize,
+        ) {
+            if new {
+                self.recs.splice(r * w..r * w, std::iter::repeat_n(EMPTY, w));
+                self.cnt.copy_within(r..k, r + 1);
+            }
+            let rec = &mut self.recs[r * w..(r + 1) * w];
+            rec[..list.len()].copy_from_slice(list);
+            rec[list.len()..].fill(EMPTY);
+            self.cnt[r] = list.len() as u8;
+        }
+
+        fn del(
+            &mut self,
+            r: usize,
+            k: usize,
+            w: usize,
+        ) {
+            self.recs.drain(r * w..(r + 1) * w);
+            self.cnt.copy_within(r + 1..k, r);
+            self.cnt[k - 1] = 0;
+        }
+
+        fn data_bytes(&self) -> usize {
+            self.recs.len() * 4
+        }
+
+        fn shrink(&mut self) {
+            self.recs.shrink_to_fit();
+        }
+    }
+
+    #[derive(Clone, Default)]
+    pub struct VBlock {
+        pres: u32,
+        /// `k + 1` u16 offsets (two per word, low half first), then the links; empty when k = 0.
+        data: Vec<u32>,
+    }
+
+    impl VBlock {
+        #[inline]
+        fn off(
+            &self,
+            i: usize,
+        ) -> usize {
+            let w = self.data[i / 2];
+            (if i % 2 == 0 { w & 0xFFFF } else { w >> 16 }) as usize
+        }
+
+        /// The `k + 1` offsets, decoded.
+        fn offs(
+            &self,
+            k: usize,
+        ) -> [usize; BLOCK + 1] {
+            let mut o = [0usize; BLOCK + 1];
+            if k > 0 {
+                for (i, x) in o.iter_mut().enumerate().take(k + 1) {
+                    *x = self.off(i);
+                }
+            }
+            o
+        }
+
+        /// Replace the header of `h_old` words with `no[..=k2]`, encoded.
+        fn write_hdr(
+            &mut self,
+            h_old: usize,
+            no: &[usize],
+            k2: usize,
+        ) {
+            if k2 == 0 {
+                self.data.clear();
+                return;
+            }
+            let h_new = (k2 + 2) / 2;
+            let words: Vec<u32> = (0..h_new)
+                .map(|j| {
+                    let lo = no[2 * j] as u32;
+                    let hi = if 2 * j + 1 <= k2 { no[2 * j + 1] as u32 } else { 0 };
+                    debug_assert!(lo <= 0xFFFF && hi <= 0xFFFF);
+                    lo | (hi << 16)
+                })
+                .collect();
+            if h_new == h_old {
+                self.data[..h_new].copy_from_slice(&words);
+            } else {
+                self.data.splice(0..h_old, words);
+            }
+        }
+    }
+
+    impl Blk for VBlock {
+        #[inline]
+        fn pres(&self) -> u32 {
+            self.pres
+        }
+
+        fn set_pres(
+            &mut self,
+            p: u32,
+        ) {
+            self.pres = p;
+        }
+
+        #[inline]
+        fn row(
+            &self,
+            r: usize,
+            _w: usize,
+        ) -> &[u32] {
+            let h = (self.pres.count_ones() as usize + 2) / 2;
+            &self.data[h + self.off(r)..h + self.off(r + 1)]
+        }
+
+        fn put(
+            &mut self,
+            r: usize,
+            k: usize,
+            new: bool,
+            list: &[u32],
+            _w: usize,
+        ) {
+            let off = self.offs(k);
+            let h_old = if k == 0 { 0 } else { (k + 2) / 2 };
+            let (s, e) = if new { (off[r], off[r]) } else { (off[r], off[r + 1]) };
+            self.data.splice(h_old + s..h_old + e, list.iter().copied());
+            let len = list.len();
+            let mut no = [0usize; BLOCK + 2];
+            no[..=r].copy_from_slice(&off[..=r]);
+            let k2 = if new {
+                for i in r..=k {
+                    no[i + 1] = off[i] + len;
+                }
+                k + 1
+            } else {
+                for i in r + 1..=k {
+                    no[i] = off[i] + len - (e - s);
+                }
+                k
+            };
+            self.write_hdr(h_old, &no, k2);
+        }
+
+        fn del(
+            &mut self,
+            r: usize,
+            k: usize,
+            _w: usize,
+        ) {
+            let off = self.offs(k);
+            let h_old = (k + 2) / 2;
+            let (s, e) = (off[r], off[r + 1]);
+            self.data.drain(h_old + s..h_old + e);
+            let mut no = [0usize; BLOCK + 2];
+            no[..=r].copy_from_slice(&off[..=r]);
+            for i in r..k {
+                no[i] = off[i + 1] - (e - s);
+            }
+            self.write_hdr(h_old, &no, k - 1);
+        }
+
+        fn data_bytes(&self) -> usize {
+            self.data.len() * 4
+        }
+
+        fn shrink(&mut self) {
+            self.data.shrink_to_fit();
+        }
+    }
+
+    #[derive(Clone)]
+    pub struct PDir<B> {
+        blocks: [Option<Arc<B>>; FANOUT],
+    }
+
+    impl<B> Default for PDir<B> {
+        fn default() -> Self {
+            Self { blocks: std::array::from_fn(|_| None) }
+        }
+    }
+
+    /// Today's directory over blocks of `B`, with what copy-on-write copied (blocks; bytes of
+    /// block data plus 8, as `Records` counts them, and of directory pages and the root).
+    #[derive(Clone)]
+    pub struct PRecords<B> {
+        pub w: usize,
+        root: Arc<Vec<Option<Arc<PDir<B>>>>>,
+        pub count: usize,
+        pub copied_blocks: u64,
+        pub copied_bytes: u64,
+    }
+
+    impl<B: Blk> PRecords<B> {
+        #[must_use]
+        pub fn new(w: usize) -> Self {
+            Self { w, root: Arc::new(Vec::new()), count: 0, copied_blocks: 0, copied_bytes: 0 }
+        }
+
+        #[inline]
+        fn block(
+            &self,
+            bi: usize,
+        ) -> Option<&B> {
+            self.root.get(bi / FANOUT)?.as_ref()?.blocks[bi % FANOUT].as_deref()
+        }
+
+        #[inline]
+        #[must_use]
+        pub fn get(
+            &self,
+            id: u32,
+        ) -> Option<&[u32]> {
+            let i = id as usize;
+            let b = self.block(i / BLOCK)?;
+            let s = i % BLOCK;
+            let p = b.pres();
+            if (p >> s) & 1 == 0 {
+                return None;
+            }
+            let r = (p & ((1u32 << s) - 1)).count_ones() as usize;
+            Some(b.row(r, self.w))
+        }
+
+        fn block_mut(
+            &mut self,
+            bi: usize,
+        ) -> &mut B {
+            let (ri, pi) = (bi / FANOUT, bi % FANOUT);
+            if Arc::strong_count(&self.root) > 1 {
+                self.copied_bytes += (self.root.len() * 8) as u64;
+            }
+            let root = Arc::make_mut(&mut self.root);
+            if root.len() <= ri {
+                root.resize(ri + 1, None);
+            }
+            let dp = root[ri].get_or_insert_with(|| Arc::new(PDir::default()));
+            if Arc::strong_count(dp) > 1 {
+                self.copied_bytes += (FANOUT * 8) as u64;
+            }
+            let dp = Arc::make_mut(dp);
+            let b = dp.blocks[pi].get_or_insert_with(|| Arc::new(B::default()));
+            if Arc::strong_count(b) > 1 {
+                self.copied_blocks += 1;
+                self.copied_bytes += (b.data_bytes() + 8) as u64;
+            }
+            Arc::make_mut(b)
+        }
+
+        pub fn set(
+            &mut self,
+            id: u32,
+            list: &[u32],
+        ) {
+            let i = id as usize;
+            let s = i % BLOCK;
+            let w = self.w;
+            let b = self.block_mut(i / BLOCK);
+            let p = b.pres();
+            let r = (p & ((1u32 << s) - 1)).count_ones() as usize;
+            let new = (p >> s) & 1 == 0;
+            b.put(r, p.count_ones() as usize, new, list, w);
+            if new {
+                b.set_pres(p | (1 << s));
+                self.count += 1;
+            }
+        }
+
+        pub fn remove(
+            &mut self,
+            id: u32,
+        ) -> bool {
+            if self.get(id).is_none() {
+                return false;
+            }
+            let i = id as usize;
+            let s = i % BLOCK;
+            let w = self.w;
+            let b = self.block_mut(i / BLOCK);
+            let p = b.pres();
+            let r = (p & ((1u32 << s) - 1)).count_ones() as usize;
+            b.del(r, p.count_ones() as usize, w);
+            b.set_pres(p & !(1 << s));
+            self.count -= 1;
+            true
+        }
+
+        /// Every block's data trimmed to its length (a fresh build, nothing shared).
+        pub fn shrink(&mut self) {
+            for p in Arc::make_mut(&mut self.root).iter_mut().flatten() {
+                for b in Arc::make_mut(p).blocks.iter_mut().flatten() {
+                    Arc::make_mut(b).shrink();
+                }
+            }
+        }
+
+        /// Bytes by length: the root's pointers, each directory page (its `Arc` counts and
+        /// pointers), each block (its `Arc` counts, its struct and its data).
+        #[must_use]
+        pub fn bytes(&self) -> (usize, usize, usize) {
+            let (mut dirs, mut blocks, mut data) = (self.root.len() * 8, 0, 0);
+            for p in self.root.iter().flatten() {
+                dirs += 16 + FANOUT * 8;
+                for b in p.blocks.iter().flatten() {
+                    blocks += 16 + std::mem::size_of::<B>();
+                    data += b.data_bytes();
+                }
+            }
+            (dirs, blocks, data)
+        }
+    }
+
+    pub struct Forms {
+        pub a1: PRecords<CBlock>,
+        pub v: PRecords<VBlock>,
+        pub csr_p: Vec<u32>,
+        pub csr_j: Vec<u32>,
+    }
+
+    pub static FORMS: OnceLock<Forms> = OnceLock::new();
+    pub static MODE: AtomicU8 = AtomicU8::new(0);
+    pub static OWNER: AtomicUsize = AtomicUsize::new(0);
+
+    #[inline]
+    pub fn for_graph(root: usize) -> Option<(&'static Forms, u8)> {
+        let m = MODE.load(Relaxed);
+        if m != 0 && OWNER.load(Relaxed) == root { FORMS.get().map(|f| (f, m)) } else { None }
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn row(
+        f: &'static Forms,
+        mode: u8,
+        id: u32,
+    ) -> &'static [u32] {
+        match mode {
+            1 => f.a1.get(id).unwrap_or(&[]),
+            2 => f.v.get(id).unwrap_or(&[]),
+            _ => {
+                let i = id as usize;
+                &f.csr_j[f.csr_p[i] as usize..f.csr_p[i + 1] as usize]
+            }
+        }
+    }
+}
+
 const EMPTY: u32 = u32::MAX;
 
 /// SPIKE B1 switch: 0 = one vector at a time (today), 1 = batched insert with the batch's own
@@ -1437,6 +1913,15 @@ impl Records {
         id: u32,
         list: &[u32],
     ) -> bool {
+        // SPIKE VL1: the edit, when this thread logs them (new row, link appended, row replaced).
+        if vl1::logging() {
+            let kind = match self.get(id) {
+                None => 0,
+                Some(old) if list.len() == old.len() + 1 && list[..old.len()] == *old => 1,
+                Some(_) => 2,
+            };
+            vl1::push(vl1::Edit::Set(id, list.to_vec(), kind));
+        }
         let i = id as usize;
         let w = self.width;
         assert!(list.len() <= w);
@@ -1465,6 +1950,9 @@ impl Records {
     ) -> bool {
         if !self.contains(id) {
             return false;
+        }
+        if vl1::logging() {
+            vl1::push(vl1::Edit::Remove(id));
         }
         let i = id as usize;
         let w = self.width;
@@ -2120,6 +2608,8 @@ impl VectorIndex {
         let j3e: Vec<u32> = sc.j3.get_mut(j2_gi as usize).map(std::mem::take).unwrap_or_default();
         // SPIKE GB1: where expansions read their links (None: the records); the buffer goes back.
         let gb = gb1::for_graph(Arc::as_ptr(&self.recs.root).cast::<u8>() as usize);
+        // SPIKE VL1: the same, from the packed-row forms (only when GB1's switch is off).
+        let vl = if gb.is_none() { vl1::for_graph(Arc::as_ptr(&self.recs.root).cast::<u8>() as usize) } else { None };
         let gbit = match gb {
             Some((f, 1)) => gb1::attach(f),
             _ => std::ptr::null_mut(),
@@ -2218,9 +2708,10 @@ impl VectorIndex {
                     v.push((dp, p));
                 }
                 cur = p;
-                match gb {
-                    Some((f, mode)) => gb1::row(f, mode, gbit, p, &mut gbuf),
-                    None => self.links(p),
+                match (gb, vl) {
+                    (Some((f, mode)), _) => gb1::row(f, mode, gbit, p, &mut gbuf),
+                    (None, Some((f, mode))) => vl1::row(f, mode, p),
+                    (None, None) => self.links(p),
                 }
             };
             // SPIKE P1 step 1: guess the next expansion (the first unexpanded candidate after this
@@ -7250,6 +7741,429 @@ mod tests {
             }
         }
         gb1::MODE.store(0, Relaxed);
+    }
+
+    /// SPIKE VL1: SIFT's first `n` vectors in a fresh store, and the graph by the CREATE INDEX
+    /// path (M 32) over the first `main_n` of them.
+    fn vl1_setup(
+        n: usize,
+        main_n: usize,
+    ) -> (AttributeStore, Vec<u64>, VectorParams, VectorIndex) {
+        use std::io::Read;
+        let base = std::env::var("J1_BASE")
+            .unwrap_or_else(|_| "/private/tmp/claude-501/s/569783219485/scratchpad/sift1m/sift1m_base.bin".into());
+        let mut fh = std::fs::File::open(&base).expect("SIFT1M raw f32");
+        let mut buf = vec![0u8; n * 128 * 4];
+        fh.read_exact(&mut buf).unwrap();
+        let pool: Vec<Vec<f32>> = buf
+            .chunks_exact(128 * 4)
+            .map(|c| c.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect())
+            .collect();
+        drop(buf);
+        let mut store = AttributeStore::new();
+        let ids: Vec<u64> = (0..n as u64).collect();
+        for c in ids.chunks(4096) {
+            let vs: Vec<Vec<f32>> = c.iter().map(|&i| pool[i as usize].clone()).collect();
+            put_rows(&mut store, c, &vs);
+        }
+        drop(pool);
+        let params = VectorParams::new(128, 32, 200, 10);
+        let t = std::time::Instant::now();
+        let (m, _) = build_main(params.clone(), 0, &store, &ids[..main_n], 4, true);
+        eprintln!("VL1 main {main_n} of {n} built {:.1}s", t.elapsed().as_secs_f64());
+        (store, ids, params, m)
+    }
+
+    /// SPIKE VL1: a records store's bytes by length, as `vl1::PRecords::bytes` counts them.
+    fn vl1_records_bytes(r: &Records) -> (usize, usize, usize) {
+        let (mut dirs, mut blocks, mut data) = (r.root.len() * 8, 0, 0);
+        for p in r.root.iter().flatten() {
+            dirs += 16 + FANOUT * 8;
+            for b in p.blocks.iter().flatten() {
+                blocks += 16 + std::mem::size_of::<Block>();
+                data += b.recs.len() * 4;
+            }
+        }
+        (dirs, blocks, data)
+    }
+
+    /// SPIKE VL1 (#4030), reads and memory: rows of their own length packed inside today's blocks.
+    /// GB1's graph and checks: one graph by the CREATE INDEX path over the first `VL1_MAIN` SIFT
+    /// vectors (M 32), each record's links sorted once, in place. Forms: A the records as today
+    /// (71 slots, EMPTY-padded, a scan for the first empty slot); A1 the records with a link count
+    /// per row in the block's struct (no scan); V packed blocks (u16 offsets, links back to back);
+    /// A0 a plain Rust CSR. Every row checked equal in every form; 1,000 queries at `VL1_EFS`,
+    /// `VL1_ROUNDS` interleaved rounds, order rotated, results and distance counts checked against
+    /// A's. Then bytes per vector of every form with dense ids, and of A and V with ids spread 1 in
+    /// 4 and 1 in 100 (id i relabelled to 4i or 100i, its links too).
+    #[test]
+    #[ignore = "measurement"]
+    #[allow(clippy::too_many_lines)]
+    fn packed_rows_reads() {
+        use std::sync::atomic::Ordering::Relaxed;
+
+        use super::vl1::{self, CBlock, Forms, PRecords, VBlock};
+        let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.into());
+        let main_n: usize = env("VL1_MAIN", "200000").parse().unwrap();
+        let rounds: usize = env("VL1_ROUNDS", "5").parse().unwrap();
+        let efs: Vec<usize> = env("VL1_EFS", "10,40,100").split(',').map(|x| x.parse().unwrap()).collect();
+        assert_eq!(p1::early(), 0, "VL1 needs FALKORDB_VECTOR_P1_EARLY=0");
+        let (store, ids, params, mut m) = vl1_setup(main_n, main_n);
+        let rec_ids: Vec<u32> = m.recs.ids().collect();
+        let mut nnz = 0usize;
+        for &x in &rec_ids {
+            let mut l = m.recs.get(x).unwrap().to_vec();
+            l.sort_unstable();
+            nnz += l.len();
+            m.recs.set(x, &l);
+        }
+        let n = m.recs.end;
+        let mut a1 = PRecords::<CBlock>::new(params.width);
+        let mut v = PRecords::<VBlock>::new(params.width);
+        let mut csr_p = vec![0u32; n + 1];
+        let mut csr_j: Vec<u32> = Vec::with_capacity(nnz);
+        for x in 0..n {
+            if let Some(l) = m.recs.get(x as u32) {
+                a1.set(x as u32, l);
+                v.set(x as u32, l);
+                csr_j.extend_from_slice(l);
+            }
+            csr_p[x + 1] = csr_j.len() as u32;
+        }
+        a1.shrink();
+        v.shrink();
+        // Memory, dense: bytes by length (directory, block structs, data) per vector.
+        let per = |(d, b, x): (usize, usize, usize), k: usize| -> String {
+            format!(
+                "{{\"dirs\":{d},\"blocks\":{b},\"data\":{x},\"per_vector\":{:.1},\"data_per_vector\":{:.1}}}",
+                (d + b + x) as f64 / k as f64,
+                x as f64 / k as f64
+            )
+        };
+        let csr_bytes = (csr_p.len() + csr_j.len()) * 4;
+        println!(
+            "{{\"memory\":\"dense\",\"main\":{main_n},\"links_per_vector\":{:.2},\"A\":{},\"A_records_bytes_as_counted_today\":{},\"A1\":{},\"V\":{},\"A0_csr_per_vector\":{:.1}}}",
+            nnz as f64 / main_n as f64,
+            per(vl1_records_bytes(&m.recs), main_n),
+            m.recs.bytes(),
+            per(a1.bytes(), main_n),
+            per(v.bytes(), main_n),
+            csr_bytes as f64 / main_n as f64
+        );
+        // Memory, spread ids: id i relabelled to f * i, its links too; A and V; every row checked.
+        for f in [4u32, 100] {
+            let mut ra = Records::new(params.width);
+            let mut rv = PRecords::<VBlock>::new(params.width);
+            for x in 0..n as u32 {
+                if let Some(l) = m.recs.get(x) {
+                    let lr: Vec<u32> = l.iter().map(|&y| y * f).collect();
+                    ra.set(x * f, &lr);
+                    rv.set(x * f, &lr);
+                }
+            }
+            rv.shrink();
+            for x in 0..n as u32 {
+                if let Some(l) = m.recs.get(x) {
+                    let lr: Vec<u32> = l.iter().map(|&y| y * f).collect();
+                    assert_eq!(ra.get(x * f).unwrap(), &lr[..], "spread A row {x}");
+                    assert_eq!(rv.get(x * f).unwrap(), &lr[..], "spread V row {x}");
+                }
+            }
+            println!(
+                "{{\"memory\":\"spread_1_in_{f}\",\"main\":{main_n},\"A\":{},\"V\":{},\"A0_csr_offsets_over_the_id_range_per_vector\":{:.1}}}",
+                per(vl1_records_bytes(&ra), main_n),
+                per(rv.bytes(), main_n),
+                ((n * f as usize + 1) * 4 + nnz * 4) as f64 / main_n as f64
+            );
+        }
+        assert!(vl1::FORMS.set(Forms { a1, v, csr_p, csr_j }).is_ok(), "VL1 forms set once");
+        let mut s = VectorSet::with(params.clone(), 0, 4000, true);
+        s.build_main = true;
+        s.main = Arc::new(m);
+        vl1::OWNER.store(Arc::as_ptr(&s.main.recs.root).cast::<u8>() as usize, Relaxed);
+        {
+            let f = vl1::FORMS.get().unwrap();
+            for x in 0..n as u32 {
+                let want = s.main.recs.get(x).unwrap_or(&[]);
+                for mode in 1..=3u8 {
+                    assert_eq!(vl1::row(f, mode, x), want, "row {x}, form {mode}");
+                }
+            }
+        }
+        let qs = read_f32("sift128_200000_query.bin", 0, 1000);
+        let truth = truth10(&store, &ids, &qs, 8);
+        let arms = [("A_records", 0u8), ("A1_count", 1), ("V_packed", 2), ("A0_csr", 3)];
+        for (_, mode) in arms {
+            vl1::MODE.store(mode, Relaxed);
+            for q in &qs {
+                let _ = s.query(&store, q, 10);
+            }
+        }
+        for &ef in &efs {
+            let mut ss = s.clone();
+            ss.params.ef_runtime = ef;
+            vl1::MODE.store(0, Relaxed);
+            let (base_res, base_st) = j2_time(&qs, |q| (ss.query(&store, q, 10), 0, 0));
+            for round in 0..rounds {
+                for a in 0..arms.len() {
+                    let (arm, mode) = arms[(a + round) % arms.len()];
+                    vl1::MODE.store(mode, Relaxed);
+                    let (res, st) = j2_time(&qs, |q| (ss.query(&store, q, 10), 0, 0));
+                    println!(
+                        "{{\"arm\":\"{arm}\",\"main\":{main_n},\"ef\":{ef},\"round\":{round},\"pos\":{a},\"recall10\":{:.4},\"dist_per_q\":{:.1},\"us_per_q\":{:.1},\"cpu_us_per_q\":{:.1},\"differs_from_a\":{},\"dist_equal_a\":{}}}",
+                        j2_recall(&res, &truth),
+                        st.dist,
+                        st.wall,
+                        st.cpu,
+                        j2_diff(&res, &base_res),
+                        st.dist.to_bits() == base_st.dist.to_bits()
+                    );
+                }
+            }
+        }
+        vl1::MODE.store(0, Relaxed);
+    }
+
+    /// SPIKE VL1 writes: a form the logged edits replay into.
+    trait Vl1Rows: Clone {
+        fn put(
+            &mut self,
+            id: u32,
+            l: &[u32],
+        );
+        fn rm(
+            &mut self,
+            id: u32,
+        );
+        fn row(
+            &self,
+            id: u32,
+        ) -> Option<&[u32]>;
+        fn rows(&self) -> usize;
+        /// Blocks and bytes copy-on-write has copied so far (cumulative).
+        fn copied(&self) -> (u64, u64);
+    }
+
+    impl Vl1Rows for Records {
+        fn put(
+            &mut self,
+            id: u32,
+            l: &[u32],
+        ) {
+            self.set(id, l);
+        }
+
+        fn rm(
+            &mut self,
+            id: u32,
+        ) {
+            self.remove(id);
+        }
+
+        fn row(
+            &self,
+            id: u32,
+        ) -> Option<&[u32]> {
+            self.get(id)
+        }
+
+        fn rows(&self) -> usize {
+            self.count
+        }
+
+        fn copied(&self) -> (u64, u64) {
+            use std::sync::atomic::Ordering::Relaxed;
+            (
+                w1::C[w1::COW_BLOCKS].load(Relaxed),
+                w1::C[w1::COW_BLOCK_B].load(Relaxed) + w1::C[w1::COW_DIR_B].load(Relaxed),
+            )
+        }
+    }
+
+    impl Vl1Rows for super::vl1::PRecords<super::vl1::VBlock> {
+        fn put(
+            &mut self,
+            id: u32,
+            l: &[u32],
+        ) {
+            self.set(id, l);
+        }
+
+        fn rm(
+            &mut self,
+            id: u32,
+        ) {
+            self.remove(id);
+        }
+
+        fn row(
+            &self,
+            id: u32,
+        ) -> Option<&[u32]> {
+            self.get(id)
+        }
+
+        fn rows(&self) -> usize {
+            self.count
+        }
+
+        fn copied(&self) -> (u64, u64) {
+            (self.copied_blocks, self.copied_bytes)
+        }
+    }
+
+    /// SPIKE VL1: replay `log` into a clone of `base` with a version held, as a writer holds the
+    /// published one: from the start (`per_mark` false: the merge, against the published main), or
+    /// renewed at each mark (`per_mark` true: one version per inserted vector). The result, ns per
+    /// edit, wall ns, blocks and bytes copied.
+    fn vl1_replay<R: Vl1Rows>(
+        base: &R,
+        log: &[super::vl1::Edit],
+        per_mark: bool,
+    ) -> (R, Vec<u64>, u64, u64, u64) {
+        use super::vl1::Edit;
+        let mut r = base.clone();
+        let mut held = r.clone();
+        let (b0, y0) = r.copied();
+        let mut ns = Vec::with_capacity(log.len());
+        let t0 = std::time::Instant::now();
+        for e in log {
+            match e {
+                Edit::Set(id, l, _) => {
+                    let t = std::time::Instant::now();
+                    r.put(*id, l);
+                    ns.push(t.elapsed().as_nanos() as u64);
+                }
+                Edit::Remove(id) => {
+                    let t = std::time::Instant::now();
+                    r.rm(*id);
+                    ns.push(t.elapsed().as_nanos() as u64);
+                }
+                Edit::Mark => {
+                    if per_mark {
+                        held = r.clone();
+                    }
+                }
+            }
+        }
+        let wall = t0.elapsed().as_nanos() as u64;
+        drop(held);
+        let (b1, y1) = r.copied();
+        (r, ns, wall, b1 - b0, y1 - y0)
+    }
+
+    /// SPIKE VL1 (#4030), writes: the real edits the records see, replayed into A (records) and V
+    /// (packed blocks). Main of `VL1_MAIN` - 4,096 SIFT vectors by the CREATE INDEX path; the next
+    /// 4,096 inserted one at a time into W (F 4,096: W freezes once, the frozen graph), W's edits
+    /// logged with a mark after each vector (W2); then the merge of that graph into main (4
+    /// threads), its edits logged (W1). W1 replays from the pre-merge main with a copy of it held
+    /// (the published main); W2 from an empty graph, a copy held across each vector's edits (one
+    /// version per vector). `VL1_WROUNDS` rounds, the forms' order alternating; ns per edit
+    /// (`Instant` around each), wall, blocks and bytes copied; replayed rows checked equal across
+    /// forms and to the real result (main', the frozen graph).
+    #[test]
+    #[ignore = "measurement"]
+    #[allow(clippy::too_many_lines)]
+    fn packed_rows_writes() {
+        use super::vl1::{self, Edit, PRecords, VBlock};
+        let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.into());
+        let n: usize = env("VL1_MAIN", "200000").parse().unwrap();
+        let rounds: usize = env("VL1_WROUNDS", "5").parse().unwrap();
+        let f = 4096usize;
+        let (store, ids, params, m) = vl1_setup(n, n - f);
+        let mut s = VectorSet::with(params.clone(), 0, f, true);
+        s.build_main = true;
+        s.main = Arc::new(m);
+        vl1::start();
+        let t = std::time::Instant::now();
+        for &id in &ids[n - f..] {
+            s.apply(&mut vec![(id, true)], &store);
+            vl1::push(Edit::Mark);
+        }
+        let wlog = vl1::stop();
+        eprintln!(
+            "VL1 {f} into W {:.1}s: frozen {}, W live {}",
+            t.elapsed().as_secs_f64(),
+            s.frozen.len(),
+            s.w.live()
+        );
+        assert_eq!(s.frozen.len(), 1, "W froze once");
+        let input = s.merge_input().unwrap();
+        vl1::start();
+        let (m2, st) = merge(&input, &store, 4, 0);
+        let mlog = vl1::stop();
+        println!(
+            "{{\"merge\":{n},\"inserted\":{},\"rounds\":{},\"wall_ms\":{:.1},\"blocks_copied\":{},\"blocks_total\":{},\"rows_after\":{}}}",
+            st.inserted,
+            st.rounds,
+            st.ns_total as f64 / 1e6,
+            st.blocks_copied,
+            st.blocks_total,
+            m2.recs.count
+        );
+        let kinds = |log: &[Edit]| -> String {
+            let mut k = [0u64; 5];
+            let mut links = 0usize;
+            for e in log {
+                match e {
+                    Edit::Set(_, l, kind) => {
+                        k[*kind as usize] += 1;
+                        links += l.len();
+                    }
+                    Edit::Remove(_) => k[3] += 1,
+                    Edit::Mark => k[4] += 1,
+                }
+            }
+            format!(
+                "\"edits\":{},\"new_rows\":{},\"link_appended\":{},\"replaced\":{},\"removed\":{},\"marks\":{},\"links_written\":{links}",
+                k[0] + k[1] + k[2] + k[3],
+                k[0],
+                k[1],
+                k[2],
+                k[3],
+                k[4]
+            )
+        };
+        let pct = |v: &[u64], p: usize| -> u64 {
+            let mut s = v.to_vec();
+            s.sort_unstable();
+            s[(s.len() * p / 100).min(s.len() - 1)]
+        };
+        for (name, log, per_mark) in [("W1_merge", &mlog, false), ("W2_w_inserts", &wlog, true)] {
+            println!("{{\"log\":\"{name}\",\"n\":{n},{}}}", kinds(log));
+            // The starting state and the real result each replay must reach.
+            let (base_a, want): (Records, &Records) = if per_mark {
+                (Records::new(params.width), &input.consumed[0].recs)
+            } else {
+                (input.main.recs.clone(), &m2.recs)
+            };
+            let mut base_v = PRecords::<VBlock>::new(params.width);
+            for x in base_a.ids() {
+                base_v.set(x, base_a.get(x).unwrap());
+            }
+            base_v.shrink();
+            for round in 0..rounds {
+                for a in 0..2 {
+                    let (form, (rows, ns, wall, blocks, bytes)) = if (a + round) % 2 == 0 {
+                        let (r, ns, wall, b, y) = vl1_replay(&base_a, log, per_mark);
+                        let ok = r.rows() == want.count && want.ids().all(|x| r.row(x) == want.get(x));
+                        ("A_records", (ok, ns, wall, b, y))
+                    } else {
+                        let (r, ns, wall, b, y) = vl1_replay(&base_v, log, per_mark);
+                        let ok = r.rows() == want.count && want.ids().all(|x| r.row(x) == want.get(x));
+                        ("V_packed", (ok, ns, wall, b, y))
+                    };
+                    println!(
+                        "{{\"replay\":\"{name}\",\"form\":\"{form}\",\"n\":{n},\"round\":{round},\"pos\":{a},\"edits\":{},\"wall_ms\":{:.2},\"ns_p50\":{},\"ns_p99\":{},\"ns_mean\":{:.0},\"blocks_copied\":{blocks},\"bytes_copied\":{bytes},\"rows_equal_real\":{rows}}}",
+                        ns.len(),
+                        wall as f64 / 1e6,
+                        pct(&ns, 50),
+                        pct(&ns, 99),
+                        ns.iter().sum::<u64>() as f64 / ns.len() as f64
+                    );
+                }
+            }
+        }
     }
 
     /// SPIKE J2: one arm's pass over `qs` in order on this thread: results, and per query wall and

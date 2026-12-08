@@ -1,0 +1,7 @@
+VBUILD 51112 1.3s (batched, 4 threads)
+VBUILD 102046 3.6s (batched, 4 threads)
+VBUILD 152980 6.2s (batched, 4 threads)
+VBUILD walk unmarked=0 room=0 evict=0 failed=0
+VBUILD done 195904 8.5s (batched, 4 threads)
+VL1 main 195904 of 200000 built 8.5s
+VL1 4096 into W 0.1s: frozen 1, W live 0

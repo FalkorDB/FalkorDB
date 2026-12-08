@@ -1,0 +1,29 @@
+
+running 1 test
+{"merge":200000,"inserted":4096,"rounds":1,"wall_ms":328.2,"blocks_copied":6228,"blocks_total":6250,"rows_after":200000}
+{"log":"W1_merge","n":200000,"edits":72595,"new_rows":4096,"link_appended":42027,"replaced":26472,"removed":0,"marks":0,"links_written":3142203}
+{"replay":"W1_merge","form":"A_records","n":200000,"round":0,"pos":0,"edits":72595,"wall_ms":9.22,"ns_p50":41,"ns_p99":1250,"ns_mean":108,"blocks_copied":6100,"bytes_copied":55535520,"rows_equal_real":true}
+{"replay":"W1_merge","form":"V_packed","n":200000,"round":0,"pos":1,"edits":72595,"wall_ms":14.34,"ns_p50":125,"ns_p99":1334,"ns_mean":178,"blocks_copied":6100,"bytes_copied":30543216,"rows_equal_real":true}
+{"replay":"W1_merge","form":"V_packed","n":200000,"round":1,"pos":0,"edits":72595,"wall_ms":11.08,"ns_p50":84,"ns_p99":708,"ns_mean":134,"blocks_copied":6100,"bytes_copied":30543216,"rows_equal_real":true}
+{"replay":"W1_merge","form":"A_records","n":200000,"round":1,"pos":1,"edits":72595,"wall_ms":6.45,"ns_p50":41,"ns_p99":625,"ns_mean":70,"blocks_copied":6100,"bytes_copied":55535520,"rows_equal_real":true}
+{"replay":"W1_merge","form":"A_records","n":200000,"round":2,"pos":0,"edits":72595,"wall_ms":6.20,"ns_p50":41,"ns_p99":583,"ns_mean":67,"blocks_copied":6100,"bytes_copied":55535520,"rows_equal_real":true}
+{"replay":"W1_merge","form":"V_packed","n":200000,"round":2,"pos":1,"edits":72595,"wall_ms":11.20,"ns_p50":84,"ns_p99":708,"ns_mean":136,"blocks_copied":6100,"bytes_copied":30543216,"rows_equal_real":true}
+{"replay":"W1_merge","form":"V_packed","n":200000,"round":3,"pos":0,"edits":72595,"wall_ms":10.85,"ns_p50":84,"ns_p99":666,"ns_mean":131,"blocks_copied":6100,"bytes_copied":30543216,"rows_equal_real":true}
+{"replay":"W1_merge","form":"A_records","n":200000,"round":3,"pos":1,"edits":72595,"wall_ms":6.25,"ns_p50":41,"ns_p99":584,"ns_mean":68,"blocks_copied":6100,"bytes_copied":55535520,"rows_equal_real":true}
+{"replay":"W1_merge","form":"A_records","n":200000,"round":4,"pos":0,"edits":72595,"wall_ms":6.12,"ns_p50":41,"ns_p99":583,"ns_mean":66,"blocks_copied":6100,"bytes_copied":55535520,"rows_equal_real":true}
+{"replay":"W1_merge","form":"V_packed","n":200000,"round":4,"pos":1,"edits":72595,"wall_ms":10.85,"ns_p50":84,"ns_p99":667,"ns_mean":131,"blocks_copied":6100,"bytes_copied":30543216,"rows_equal_real":true}
+{"log":"W2_w_inserts","n":200000,"edits":63167,"new_rows":4096,"link_appended":58983,"replaced":88,"removed":0,"marks":4096,"links_written":1770493}
+{"replay":"W2_w_inserts","form":"A_records","n":200000,"round":0,"pos":0,"edits":63167,"wall_ms":21.74,"ns_p50":250,"ns_p99":708,"ns_mean":285,"blocks_copied":53629,"bytes_copied":477438552,"rows_equal_real":true}
+{"replay":"W2_w_inserts","form":"V_packed","n":200000,"round":0,"pos":1,"edits":63167,"wall_ms":16.95,"ns_p50":208,"ns_p99":458,"ns_mean":220,"blocks_copied":53629,"bytes_copied":178037584,"rows_equal_real":true}
+{"replay":"W2_w_inserts","form":"V_packed","n":200000,"round":1,"pos":0,"edits":63167,"wall_ms":16.75,"ns_p50":208,"ns_p99":458,"ns_mean":218,"blocks_copied":53629,"bytes_copied":178037584,"rows_equal_real":true}
+{"replay":"W2_w_inserts","form":"A_records","n":200000,"round":1,"pos":1,"edits":63167,"wall_ms":17.97,"ns_p50":250,"ns_p99":500,"ns_mean":235,"blocks_copied":53629,"bytes_copied":477438552,"rows_equal_real":true}
+{"replay":"W2_w_inserts","form":"A_records","n":200000,"round":2,"pos":0,"edits":63167,"wall_ms":17.90,"ns_p50":250,"ns_p99":500,"ns_mean":234,"blocks_copied":53629,"bytes_copied":477438552,"rows_equal_real":true}
+{"replay":"W2_w_inserts","form":"V_packed","n":200000,"round":2,"pos":1,"edits":63167,"wall_ms":17.46,"ns_p50":209,"ns_p99":459,"ns_mean":227,"blocks_copied":53629,"bytes_copied":178037584,"rows_equal_real":true}
+{"replay":"W2_w_inserts","form":"V_packed","n":200000,"round":3,"pos":0,"edits":63167,"wall_ms":17.79,"ns_p50":209,"ns_p99":459,"ns_mean":231,"blocks_copied":53629,"bytes_copied":178037584,"rows_equal_real":true}
+{"replay":"W2_w_inserts","form":"A_records","n":200000,"round":3,"pos":1,"edits":63167,"wall_ms":18.36,"ns_p50":250,"ns_p99":500,"ns_mean":240,"blocks_copied":53629,"bytes_copied":477438552,"rows_equal_real":true}
+{"replay":"W2_w_inserts","form":"A_records","n":200000,"round":4,"pos":0,"edits":63167,"wall_ms":18.32,"ns_p50":250,"ns_p99":500,"ns_mean":240,"blocks_copied":53629,"bytes_copied":477438552,"rows_equal_real":true}
+{"replay":"W2_w_inserts","form":"V_packed","n":200000,"round":4,"pos":1,"edits":63167,"wall_ms":17.55,"ns_p50":209,"ns_p99":458,"ns_mean":228,"blocks_copied":53629,"bytes_copied":178037584,"rows_equal_real":true}
+test index::falkordb::vector::tests::packed_rows_writes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 949 filtered out; finished in 9.43s
+
