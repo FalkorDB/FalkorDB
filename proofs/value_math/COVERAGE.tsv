@@ -105,7 +105,7 @@ graph/src/runtime/functions/procedures.rs	register	42	PROVEN	Procedures procRegs
 graph/src/runtime/functions/procedures.rs	db_labels	48	PROVEN	Procedures dbLabels: yields_labels, dbLabels_rows; live = C (empty+populated)
 graph/src/runtime/functions/procedures.rs	db_types	64	PROVEN	Procedures dbTypes: yields_types; live = C
 graph/src/runtime/functions/procedures.rs	db_properties	80	PROVEN	Procedures dbProps: yields_props; live = C
-graph/src/runtime/functions/procedures.rs	db_indexes	95	PROVEN	Procedures dbIndexes: yields_indexes, typesOfFields_spec/_sublist, typesOf_isSome, attrOpts_defaults/_novec, dimToI64_le, statusOf_spec, infoNames_last; #3751: fieldNames_spec, fieldNames_empty (a range field also lists name:numeric:arr and name:string:arr)
+graph/src/runtime/functions/procedures.rs	db_indexes	95	PROVEN	Procedures dbIndexes: yields_indexes, typesOfFields_spec/_sublist, typesOf_isSome, attrOpts_defaults/_novec, dimToI64_le, statusOf_spec, infoNames_last; #3751: fieldNames_spec, fieldNames_empty (a range field also lists name:numeric:arr and name:string:arr); #3643 M/efConstruction/efRuntime via dimToI64: attrOpts_saturates
 graph/src/runtime/functions/procedures.rs	db_meta_stats	288	PROVEN	Procedures dbMetaStats: yields_meta, metaStats_labels (map = label->count, no key overwritten); live = C
 graph/src/runtime/functions/procedures.rs	db_fulltext_create_node_index	328	PROVEN	Procedures ftCreate: stubs (zero-row batch; known stub, live C creates index)
 graph/src/runtime/functions/procedures.rs	db_fulltext_query_nodes	338	PROVEN	Procedures ftQueryNodes: stubs (planner-rewritten)
