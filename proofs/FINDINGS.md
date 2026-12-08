@@ -110,7 +110,6 @@ A bug is **confirmed** only if a repro against the real Rust shows it, and it is
 - Index-option validation differs from C: fulltext `OPTIONS {weight:1.0, foo:true}` is refused (Rust "unknown option 'foo'"; C creates it; C only refuses a non-empty map with no known key); live on add693e1a.
 - Shared with C:
   - Bool is indexed as 1/0 (`bool_divergence`, pinned as C-compatible): live on add693e1a, `n.s = 1` on an indexed property returns the `true` node too, on both engines;
-  - an indexed `n.v > i64::MIN` drops matching rows: `int_loses_f64_precision` (`index/mod.rs:1229-1230`, a `0x7FF0_0000_0000_0000` mask over `unsigned_abs`) rejects every magnitude with bits 52..62 set, but `i64::MIN` (magnitude 2^63) still passes and rounds to the same f64 as its neighbours (`i64min_hole`, #2538, fix open as #2541); live on add693e1a, native Range index, nodes `v` = i64::MIN, i64::MIN+1, 5, 2: `n.v > -9223372036854775807 - 1` omits the i64::MIN+1 node on both engines, and for `=` Rust is right where C returns extra rows. Suggested fix: reject when `unsigned_abs() >= 1<<52`.
 - **Constraints**:
   - the UNIQUE key includes the value's type (`graph.rs:4787`, `build_composite_key`, #2774): live on add693e1a, `UNIQUE NODE L (a)`, `CREATE (:L {a:1})` then `CREATE (:L {a:1.0})` → Rust accepts, C "unique constraint violation";
   - **W4-graph-3** — constraint matching depends on property order (`constraint.rs:79-95`): `UNIQUE NODE L (a,b)` then `(b,a)` creates both; C says "Constraint already exists" (live on add693e1a).

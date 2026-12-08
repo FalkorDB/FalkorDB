@@ -79,9 +79,12 @@ where
   | [] => pure []
   | q :: qs => do let a ← evalIQ ev asList q; let b ← evalL ev asList qs; pure (a :: b)
 
-/-- `Index::int_loses_f64_precision` (index/mod.rs): `i.unsigned_abs() & 0x7FF0_0000_0000_0000 != 0`
-(conservative: any |i| ≥ 2^52 except 2^63 falls back). -/
-def losesPrecision (i : Int) : Bool := (i.natAbs &&& 0x7FF0000000000000) != 0
+/-- `Index::int_loses_f64_precision` (index/mod.rs): `i.unsigned_abs() & 0xFFF0_0000_0000_0000 != 0`
+(conservative: any `i64` with |i| ≥ 2^52 falls back, `i64::MIN` included since #4198). -/
+def losesPrecision (i : Int) : Bool := (i.natAbs &&& 0xFFF0000000000000) != 0
+
+/-- `i64::MIN` falls back to the checked scan (#4198). -/
+theorem losesPrecision_i64_min : losesPrecision (-9223372036854775808) = true := by decide
 
 /-- `is_indexable` (node_by_index_scan.rs; the edge op's is the same): an integer the index holds exactly,
 a float, string, bool, `NULL` or point (since #3751 the native index holds points: its geo kind); a
@@ -241,7 +244,9 @@ theorem ixNew_spec {L : Type} (alias : Nat) (l : L) (ls : List L) :
   cases ls <;> simp [IxSt.new, extraLabels]
 
 /-- node_by_index_scan.rs: what the index answers (rows, or `None`), else a label scan that checks
-the predicate itself (`node_holds`, since #3751: the planner dropped it), then the extra-label filter. -/
+the predicate itself (`node_holds`, since #3751: the planner dropped it), then the extra-label filter.
+`idx q` is the served rows after the `node_hit_confirmed` filter #4198 applies when the query may
+return `Bool` false hits (native_index `scanOpH_confirmed`, `falseHit_ambiguous`). -/
 def scanRow {N L : Type} (idx : IQ V → List N) (byLabel : List N) (holds : IQ V → N → Bool)
     (hasLabel : N → L → Bool) (extra : Option (List L)) (q : IQ V) : List N :=
   let base := if canUse q then idx q else byLabel.filter (holds q)
@@ -403,21 +408,25 @@ def orient (bidir : Bool) (base : List (Nat × Nat × Nat)) : List (Nat × Nat �
 index's answer, or the filtered type scan of a column still building (`Some(Err(scan_filter))`, the rows
 `g.relationship_matches` keeps, `[]` when the filter names an attribute no edge has), or `None` when the
 native index declines the shape. Same shape as native_index's `scanOp`, which proves this part. -/
-def servedE {E : Type} (utilize : Bool) (answer : Option (Except (List E) (List E))) : Option (List E) :=
+def servedE {E : Type} (utilize : Bool) (answer : Option (Except (List E) (List E)))
+    (confirm : Option (E → Bool)) : Option (List E) :=
   if utilize then
     match answer with
-    | some (.ok rows) => some rows
+    | some (.ok rows) => some (match confirm with | some c => rows.filter c | none => rows)
     | some (.error scanned) => some scanned
     | none => none
   else none
 
 /-- edge_by_index_scan.rs: what the index serves, else the cached full edge list checked by
 `relationship_holds`; oriented (`orient`), then the bound-endpoint and same-alias filter
-(orientation by `transposed`). -/
+(orientation by `transposed`). `confirm` is `some (relationship_hit_confirmed ..)` when
+`q.may_return_false_hits()` (#4198; decided on the float payload `V` does not keep, so a parameter
+here; native_index `mayReturnFalseHits` models it), else `none`. -/
 def edgeRow (answer : Option (Except (List (Nat × Nat × Nat)) (List (Nat × Nat × Nat))))
-    (all : List (Nat × Nat × Nat)) (holds : Nat × Nat × Nat → Bool) (q : IQ V)
+    (all : List (Nat × Nat × Nat)) (holds : Nat × Nat × Nat → Bool)
+    (confirm : Option (Nat × Nat × Nat → Bool)) (q : IQ V)
     (bFrom bTo : Option Nat) (sameAlias transposed bidir : Bool) : List (Nat × Nat × Nat) :=
-  let base := orient bidir ((servedE (canUseE q) answer).getD (all.filter holds))
+  let base := orient bidir ((servedE (canUseE q) answer confirm).getD (all.filter holds))
   if bFrom.isSome || bTo.isSome || sameAlias then
     base.filter fun (s, d, _) =>
       let (f, t) := if transposed then (d, s) else (s, d)
@@ -428,23 +437,31 @@ def edgeRow (answer : Option (Except (List (Nat × Nat × Nat)) (List (Nat × Na
 declined (or the value is one no index answers exactly), every edge of the type that
 `relationship_holds` accepts. -/
 theorem edgeBase_spec {E : Type} (utilize : Bool) (answer : Option (Except (List E) (List E)))
-    (all : List E) (holds : E → Bool) (rows : List E) :
-    (utilize = false → (servedE utilize answer).getD (all.filter holds) = all.filter holds) ∧
-    (answer = some (.ok rows) → (servedE true answer).getD (all.filter holds) = rows) ∧
-    (answer = none → (servedE utilize answer).getD (all.filter holds) = all.filter holds) := by
+    (all : List E) (holds : E → Bool) (rows : List E) (confirm : Option (E → Bool)) :
+    (utilize = false → (servedE utilize answer confirm).getD (all.filter holds) = all.filter holds) ∧
+    (answer = some (.ok rows) → (servedE true answer none).getD (all.filter holds) = rows) ∧
+    (answer = none → (servedE utilize answer confirm).getD (all.filter holds) = all.filter holds) := by
   refine ⟨fun h => by simp [servedE, h], fun h => by simp [servedE, h], fun h => ?_⟩
   cases utilize <;> simp [servedE, h]
+
+/-- **#4198**: when the query may return `Bool` false hits, the index's rows are kept only if
+`relationship_hit_confirmed` confirms them. -/
+theorem edgeBase_confirmed {E : Type} (answer : Option (Except (List E) (List E)))
+    (all : List E) (holds c : E → Bool) (rows : List E) (h : answer = some (.ok rows)) :
+    (servedE true answer (some c)).getD (all.filter holds) = rows.filter c := by
+  simp [servedE, h]
 
 /-- Every emitted edge agrees with the bound endpoints (in pattern orientation) and is a loop
 when both endpoints share an alias. -/
 theorem edgeRow_sound (answer : Option (Except (List (Nat × Nat × Nat)) (List (Nat × Nat × Nat))))
-    (all : List (Nat × Nat × Nat)) (holds : Nat × Nat × Nat → Bool) (q : IQ V)
+    (all : List (Nat × Nat × Nat)) (holds : Nat × Nat × Nat → Bool)
+    (confirm : Option (Nat × Nat × Nat → Bool)) (q : IQ V)
     (bf bt : Option Nat) (sa tr bd : Bool) (s d e : Nat)
-    (h : (s, d, e) ∈ edgeRow answer all holds q bf bt sa tr bd) :
+    (h : (s, d, e) ∈ edgeRow answer all holds confirm q bf bt sa tr bd) :
     (∀ x, bf = some x → x = (if tr then d else s)) ∧ (∀ x, bt = some x → x = (if tr then s else d)) ∧
     (sa = true → (if tr then d else s) = (if tr then s else d)) := by
   unfold edgeRow at h
-  generalize orient bd ((servedE (canUseE q) answer).getD (all.filter holds)) = base at h
+  generalize orient bd ((servedE (canUseE q) answer confirm).getD (all.filter holds)) = base at h
   by_cases hc : (bf.isSome || bt.isSome || sa) = true
   · rw [ite_eq_left hc, List.mem_filter] at h
     obtain ⟨_, hp⟩ := h
