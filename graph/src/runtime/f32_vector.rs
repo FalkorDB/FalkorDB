@@ -109,6 +109,26 @@ impl F32Vector {
     pub fn strong_count(this: &Self) -> usize {
         this.count().load(Ordering::Relaxed)
     }
+
+    /// SPIKE VS2 (#4030): this holder as a bare data pointer; its count stays taken.
+    #[must_use]
+    pub fn into_raw(self) -> NonNull<f32> {
+        let data = self.data;
+        std::mem::forget(self);
+        data
+    }
+
+    /// SPIKE VS2 (#4030): a holder from [`Self::into_raw`]'s pointer, taking over its count.
+    ///
+    /// # Safety
+    /// `data` came from `into_raw` of a vector of `len` floats whose count was not given back.
+    #[must_use]
+    pub const unsafe fn from_raw(
+        data: NonNull<f32>,
+        len: usize,
+    ) -> Self {
+        Self { len: len as u32, data }
+    }
 }
 
 impl Clone for F32Vector {

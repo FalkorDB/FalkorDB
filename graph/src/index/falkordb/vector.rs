@@ -883,6 +883,452 @@ pub mod vs1 {
     }
 }
 
+/// SPIKE VS2 (#4030): a vector store keyed by entity id, made of pointer leaves. Never ours as is.
+///
+/// root (`Arc<Vec>`, one slot per 2^21 ids) → upper directory (256) → directory (256) → leaf of
+/// 32 pointers → change 1's per-vector allocation (`F32Vector`, the type the attribute store
+/// holds: a leaf entry is one count of it, so a store can share the attribute store's vectors
+/// with no data copy). A null pointer is "no vector"; a leaf, directory or upper exists only
+/// while some id under it has one. A snapshot is a clone (one `Arc` bump); a write copies the
+/// shared nodes on its path (root, upper, directory, leaf; copying a leaf takes one more count of
+/// each of its vectors). A delete nulls the pointer; the vector is freed when the last version
+/// holding it drops; a node left empty is dropped.
+///
+/// `g2::MODE` 4..=7 make `score_batch` read from one built from the attribute store's vectors
+/// (ids `0..FALKORDB_G2_FLAT_N`), id k held at key k × s: 4 dense, 5 s = 4, 6 s = 100 (two
+/// stages: directories resolved, leaf slot prefetched; then the pointer read and the vector's
+/// lines prefetched), 7 s = 100 with the directory slot prefetched first (three stages).
+pub mod vs2 {
+    use std::ptr::{NonNull, null};
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    use crate::graph::attribute_store::{AttributeStore, prefetch, prefetch_lines};
+    use crate::runtime::f32_vector::F32Vector;
+    use crate::runtime::value::Value;
+
+    pub const FAN: usize = 256;
+    pub const LEAF: usize = 32;
+    /// Requested bytes of each node (`Arc` counts included).
+    pub const LEAF_BYTES: usize = 16 + std::mem::size_of::<Leaf>();
+    pub const DIR_BYTES: usize = 16 + std::mem::size_of::<Dir>();
+    pub const UPPER_BYTES: usize = 16 + std::mem::size_of::<Upper>();
+
+    /// jemalloc's size class of an `n`-byte request (8, 16, then multiples of 16 to 128, then
+    /// four classes per doubling).
+    #[must_use]
+    pub const fn jclass(n: usize) -> usize {
+        if n <= 8 {
+            return 8;
+        }
+        if n <= 128 {
+            return n.div_ceil(16) * 16;
+        }
+        let k = usize::BITS - (n - 1).leading_zeros();
+        let spacing = 1usize << (k - 3);
+        n.div_ceil(spacing) * spacing
+    }
+
+    pub struct Leaf {
+        p: [Option<NonNull<f32>>; LEAF],
+        d: u32,
+        n: u32,
+    }
+
+    // SAFETY: each pointer is one count of an immutable `F32Vector`, as `F32Vector` itself.
+    unsafe impl Send for Leaf {}
+    unsafe impl Sync for Leaf {}
+
+    impl Leaf {
+        const fn new(d: usize) -> Self {
+            Self { p: [None; LEAF], d: d as u32, n: 0 }
+        }
+    }
+
+    impl Clone for Leaf {
+        fn clone(&self) -> Self {
+            for p in self.p.iter().flatten() {
+                // SAFETY: `p` holds a count of a vector of `d` floats; one more is taken for the copy.
+                let v = std::mem::ManuallyDrop::new(unsafe { F32Vector::from_raw(*p, self.d as usize) });
+                let _ = (*v).clone().into_raw();
+            }
+            Self { p: self.p, d: self.d, n: self.n }
+        }
+    }
+
+    impl Drop for Leaf {
+        fn drop(&mut self) {
+            for p in self.p.iter().flatten() {
+                // SAFETY: this leaf's count of the vector is given back.
+                drop(unsafe { F32Vector::from_raw(*p, self.d as usize) });
+            }
+        }
+    }
+
+    #[derive(Clone)]
+    pub struct Dir {
+        c: [Option<Arc<Leaf>>; FAN],
+    }
+
+    #[derive(Clone)]
+    pub struct Upper {
+        c: [Option<Arc<Dir>>; FAN],
+    }
+
+    impl Default for Dir {
+        fn default() -> Self {
+            Self { c: std::array::from_fn(|_| None) }
+        }
+    }
+
+    impl Default for Upper {
+        fn default() -> Self {
+            Self { c: std::array::from_fn(|_| None) }
+        }
+    }
+
+    #[inline]
+    const fn split(key: u64) -> (usize, usize, usize, usize) {
+        let k = key as usize;
+        (k >> 21, (k >> 13) & 255, (k >> 5) & 255, k & 31)
+    }
+
+    /// What a store's structure holds and asks of the allocator.
+    #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+    pub struct Bytes {
+        pub uppers: usize,
+        pub dirs: usize,
+        pub leaves: usize,
+        pub live: usize,
+        pub root_len: usize,
+        /// Requested: the root (its `Arc` and `Vec` header, and its buffer), the nodes.
+        pub requested: usize,
+        /// Each request rounded up to its jemalloc size class.
+        pub class: usize,
+    }
+
+    #[derive(Clone)]
+    pub struct VecStore2 {
+        pub d: usize,
+        root: Arc<Vec<Option<Arc<Upper>>>>,
+        pub len: usize,
+        /// The read hook's multiplier: the index's id k is key k × `spread`.
+        pub spread: u64,
+    }
+
+    impl VecStore2 {
+        #[must_use]
+        pub fn new(d: usize) -> Self {
+            Self { d, root: Arc::new(Vec::new()), len: 0, spread: 1 }
+        }
+
+        #[inline]
+        fn leaf(
+            &self,
+            key: u64,
+        ) -> Option<(&Leaf, usize)> {
+            let (r, u, d, l) = split(key);
+            let leaf = self.root.get(r)?.as_deref()?.c[u].as_deref()?.c[d].as_deref()?;
+            Some((leaf, l))
+        }
+
+        #[must_use]
+        pub fn get(
+            &self,
+            key: u64,
+        ) -> Option<&[f32]> {
+            let (leaf, l) = self.leaf(key)?;
+            let p = leaf.p[l]?;
+            // SAFETY: the leaf holds a count of a vector of `d` floats.
+            Some(unsafe { std::slice::from_raw_parts(p.as_ptr(), self.d) })
+        }
+
+        /// Data pointers of the index's ids `nodes` (key = id × `spread`), null where absent, in two
+        /// stages: the directories resolved (expected in cache) and each key's leaf slot prefetched;
+        /// then the pointer read and the vector's lines prefetched.
+        #[inline]
+        pub fn staged(
+            &self,
+            nodes: &[u64],
+            out: &mut [*const f32; 32],
+        ) {
+            let n = nodes.len();
+            let mut lf: [*const Leaf; 32] = [null(); 32];
+            let mut li = [0usize; 32];
+            for i in 0..n {
+                if let Some((leaf, l)) = self.leaf(nodes[i] * self.spread) {
+                    lf[i] = leaf;
+                    li[i] = l;
+                    prefetch(std::ptr::from_ref(&leaf.p[l]).cast());
+                }
+            }
+            for i in 0..n {
+                out[i] = null();
+                if lf[i].is_null() {
+                    continue;
+                }
+                // SAFETY: a leaf of this store, alive while `&self` is.
+                if let Some(p) = unsafe { (*lf[i]).p[li[i]] } {
+                    out[i] = p.as_ptr();
+                    prefetch_lines(p.as_ptr().cast(), self.d * 4);
+                }
+            }
+        }
+
+        /// [`Self::staged`] with the directory slot prefetched first (three stages).
+        #[inline]
+        pub fn staged3(
+            &self,
+            nodes: &[u64],
+            out: &mut [*const f32; 32],
+        ) {
+            let n = nodes.len();
+            let mut dr: [*const Dir; 32] = [null(); 32];
+            let mut di = [0usize; 32];
+            let mut li = [0usize; 32];
+            for i in 0..n {
+                let (r, u, d, l) = split(nodes[i] * self.spread);
+                if let Some(dir) = self.root.get(r).and_then(Option::as_deref).and_then(|up| up.c[u].as_deref()) {
+                    dr[i] = dir;
+                    di[i] = d;
+                    li[i] = l;
+                    prefetch(std::ptr::from_ref(&dir.c[d]).cast());
+                }
+            }
+            let mut lf: [*const Leaf; 32] = [null(); 32];
+            for i in 0..n {
+                if dr[i].is_null() {
+                    continue;
+                }
+                // SAFETY: a directory of this store, alive while `&self` is.
+                if let Some(leaf) = unsafe { (*dr[i]).c[di[i]].as_deref() } {
+                    lf[i] = leaf;
+                    prefetch(std::ptr::from_ref(&leaf.p[li[i]]).cast());
+                }
+            }
+            for i in 0..n {
+                out[i] = null();
+                if lf[i].is_null() {
+                    continue;
+                }
+                // SAFETY: as above.
+                if let Some(p) = unsafe { (*lf[i]).p[li[i]] } {
+                    out[i] = p.as_ptr();
+                    prefetch_lines(p.as_ptr().cast(), self.d * 4);
+                }
+            }
+        }
+
+        /// The leaf of `key`, writable: the root, upper, directory and leaf are copied when a
+        /// snapshot shares them, created when missing. Adds the requested bytes copied.
+        fn leaf_mut(
+            &mut self,
+            key: u64,
+            copied: &mut usize,
+        ) -> (&mut Leaf, usize) {
+            let (r, u, d, l) = split(key);
+            if Arc::strong_count(&self.root) > 1 {
+                *copied += 16 + 24 + self.root.len() * 8;
+            }
+            let root = Arc::make_mut(&mut self.root);
+            if root.len() <= r {
+                root.resize(r + 1, None);
+            }
+            let up = root[r].get_or_insert_with(|| Arc::new(Upper::default()));
+            if Arc::strong_count(up) > 1 {
+                *copied += UPPER_BYTES;
+            }
+            let up = Arc::make_mut(up);
+            let dir = up.c[u].get_or_insert_with(|| Arc::new(Dir::default()));
+            if Arc::strong_count(dir) > 1 {
+                *copied += DIR_BYTES;
+            }
+            let dir = Arc::make_mut(dir);
+            let dd = self.d;
+            let leaf = dir.c[d].get_or_insert_with(|| Arc::new(Leaf::new(dd)));
+            if Arc::strong_count(leaf) > 1 {
+                *copied += LEAF_BYTES;
+            }
+            (Arc::make_mut(leaf), l)
+        }
+
+        /// Sets `key`'s vector to `v` (this store takes the holder). Returns the bytes copied.
+        pub fn set(
+            &mut self,
+            key: u64,
+            v: F32Vector,
+        ) -> usize {
+            assert_eq!(v.len(), self.d);
+            let d = self.d;
+            let mut copied = 0;
+            let added = {
+                let (leaf, l) = self.leaf_mut(key, &mut copied);
+                match leaf.p[l].replace(v.into_raw()) {
+                    Some(old) => {
+                        // SAFETY: the old pointer was this leaf's count, given back.
+                        drop(unsafe { F32Vector::from_raw(old, d) });
+                        false
+                    }
+                    None => {
+                        leaf.n += 1;
+                        true
+                    }
+                }
+            };
+            if added {
+                self.len += 1;
+            }
+            copied
+        }
+
+        /// Deletes `key`'s vector: its pointer nulled in this version's copy of the path; a leaf,
+        /// directory or upper left empty is dropped (a leaf about to empty is not copied first).
+        /// Returns (whether it had one, the bytes copied).
+        pub fn remove(
+            &mut self,
+            key: u64,
+        ) -> (bool, usize) {
+            let Some((leaf, l)) = self.leaf(key) else { return (false, 0) };
+            if leaf.p[l].is_none() {
+                return (false, 0);
+            }
+            let last = leaf.n == 1;
+            let (r, u, d, _) = split(key);
+            let mut copied = 0;
+            if last {
+                if Arc::strong_count(&self.root) > 1 {
+                    copied += 16 + 24 + self.root.len() * 8;
+                }
+                let root = Arc::make_mut(&mut self.root);
+                let upa = root[r].as_mut().expect("on the path");
+                if Arc::strong_count(upa) > 1 {
+                    copied += UPPER_BYTES;
+                }
+                let up = Arc::make_mut(upa);
+                let dira = up.c[u].as_mut().expect("on the path");
+                if Arc::strong_count(dira) > 1 {
+                    copied += DIR_BYTES;
+                }
+                let dir = Arc::make_mut(dira);
+                dir.c[d] = None;
+                if dir.c.iter().all(Option::is_none) {
+                    up.c[u] = None;
+                    if up.c.iter().all(Option::is_none) {
+                        root[r] = None;
+                        while matches!(root.last(), Some(None)) {
+                            root.pop();
+                        }
+                    }
+                }
+            } else {
+                let dd = self.d;
+                let (leaf, l) = self.leaf_mut(key, &mut copied);
+                let old = leaf.p[l].take().expect("present");
+                leaf.n -= 1;
+                // SAFETY: this leaf's count, given back.
+                drop(unsafe { F32Vector::from_raw(old, dd) });
+            }
+            self.len -= 1;
+            (true, copied)
+        }
+
+        /// The structure's nodes and bytes (the vectors not included), and its invariants
+        /// checked: every leaf's count matches its pointers and is not zero, no directory or upper
+        /// is empty, the live count matches `len`.
+        #[must_use]
+        pub fn bytes(&self) -> Bytes {
+            let rb = (16 + 24, self.root.capacity() * 8);
+            let mut b = Bytes {
+                root_len: self.root.len(),
+                requested: rb.0 + rb.1,
+                class: jclass(rb.0) + if rb.1 > 0 { jclass(rb.1) } else { 0 },
+                ..Bytes::default()
+            };
+            for up in self.root.iter().flatten() {
+                b.uppers += 1;
+                let mut any_dir = false;
+                for dir in up.c.iter().flatten() {
+                    any_dir = true;
+                    b.dirs += 1;
+                    let mut any_leaf = false;
+                    for leaf in dir.c.iter().flatten() {
+                        any_leaf = true;
+                        b.leaves += 1;
+                        let n = leaf.p.iter().flatten().count();
+                        assert!(n > 0 && n == leaf.n as usize, "leaf count {n} / {}", leaf.n);
+                        b.live += n;
+                    }
+                    assert!(any_leaf, "an empty directory was kept");
+                }
+                assert!(any_dir, "an empty upper was kept");
+            }
+            assert_eq!(b.live, self.len, "live count");
+            b.requested += b.uppers * UPPER_BYTES + b.dirs * DIR_BYTES + b.leaves * LEAF_BYTES;
+            b.class += b.uppers * jclass(UPPER_BYTES) + b.dirs * jclass(DIR_BYTES) + b.leaves * jclass(LEAF_BYTES);
+            b
+        }
+
+        /// Every (key, vector) held, in key order.
+        #[must_use]
+        pub fn entries(&self) -> Vec<(u64, F32Vector)> {
+            let mut out = Vec::with_capacity(self.len);
+            for (r, up) in self.root.iter().enumerate() {
+                let Some(up) = up else { continue };
+                for (u, dir) in up.c.iter().enumerate() {
+                    let Some(dir) = dir else { continue };
+                    for (d, leaf) in dir.c.iter().enumerate() {
+                        let Some(leaf) = leaf else { continue };
+                        for (l, p) in leaf.p.iter().enumerate() {
+                            if let Some(p) = p {
+                                // SAFETY: a count of a vector of `d` floats, cloned.
+                                let v = std::mem::ManuallyDrop::new(unsafe { F32Vector::from_raw(*p, self.d) });
+                                out.push((((r << 21) | (u << 13) | (d << 5) | l) as u64, (*v).clone()));
+                            }
+                        }
+                    }
+                }
+            }
+            out
+        }
+    }
+
+    static STORES: [OnceLock<VecStore2>; 3] = [OnceLock::new(), OnceLock::new(), OnceLock::new()];
+    static BUILD: Mutex<()> = Mutex::new(());
+
+    /// The store of `attr`'s vectors with id k at key k × `spread` (1, 4 or 100), built on first use
+    /// from the attribute store's own vectors (clones: no data copied).
+    pub fn get(
+        store: &AttributeStore,
+        attr: u16,
+        d: usize,
+        spread: u64,
+    ) -> &'static VecStore2 {
+        let i = match spread {
+            1 => 0,
+            4 => 1,
+            100 => 2,
+            _ => panic!("VS2 spread 1, 4 or 100"),
+        };
+        if let Some(s) = STORES[i].get() {
+            return s;
+        }
+        let _g = BUILD.lock().unwrap();
+        STORES[i].get_or_init(|| {
+            let n: usize = std::env::var("FALKORDB_G2_FLAT_N").ok().and_then(|v| v.parse().ok()).unwrap_or(1_000_000);
+            let mut s = VecStore2::new(d);
+            s.spread = spread;
+            for k in 0..n as u64 {
+                if let Some(Value::VecF32(v)) = store.get_attr_by_idx(k, attr)
+                    && v.len() == d
+                {
+                    s.set(k * spread, v);
+                }
+            }
+            eprintln!("VS2: store built, spread {spread}, {} of {n} ids present, d {d}", s.len);
+            s
+        })
+    }
+}
+
 /// SPIKE GB1 (#4030): the search's link reads from a GraphBLAS matrix, against the record blocks
 /// (GraphBLAS matrices for the links were rejected 12-05; design review 1 asked to try them).
 /// Never ours as is. Only the graph whose records root is `OWNER` reads from it, in
@@ -2884,6 +3330,18 @@ impl VectorIndex {
                 return;
             }
             vs1::get(store, self.attr, d).staged(nodes, &mut ptrs);
+        } else if g2m >= 4 {
+            // SPIKE VS2: distances from the pointer-leaf store (id k at key k × spread).
+            if ids.is_empty() {
+                return;
+            }
+            let spread = match g2m {
+                4 => 1,
+                5 => 4,
+                _ => 100,
+            };
+            let s = vs2::get(store, self.attr, d, spread);
+            if g2m == 7 { s.staged3(nodes, &mut ptrs) } else { s.staged(nodes, &mut ptrs) }
         } else if g2m != 0 {
             // SPIKE G2 CONTROL (never ours): distances from the diagnostic flat copy.
             if ids.is_empty() {
@@ -7532,6 +7990,530 @@ mod tests {
             sp.len,
             (meta + pages) as f64 / sp.len as f64
         );
+    }
+
+    /// SPIKE VS2: the allocator's bytes in use (glibc: `mallinfo2`, every arena, in-use chunks plus
+    /// mapped ones; macOS: every malloc zone's `size_in_use`).
+    #[cfg(target_os = "linux")]
+    fn vs2_alloc_in_use() -> usize {
+        {
+            #[repr(C)]
+            struct Mi2 {
+                arena: usize,
+                ordblks: usize,
+                smblks: usize,
+                hblks: usize,
+                hblkhd: usize,
+                usmblks: usize,
+                fsmblks: usize,
+                uordblks: usize,
+                fordblks: usize,
+                keepcost: usize,
+            }
+            unsafe extern "C" {
+                fn mallinfo2() -> Mi2;
+            }
+            let m = unsafe { mallinfo2() };
+            m.uordblks + m.hblkhd
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn vs2_alloc_in_use() -> usize {
+        {
+            #[repr(C)]
+            #[derive(Default)]
+            struct Ms {
+                blocks_in_use: u32,
+                size_in_use: usize,
+                max_size_in_use: usize,
+                size_allocated: usize,
+            }
+            unsafe extern "C" {
+                fn malloc_zone_statistics(
+                    zone: *mut std::ffi::c_void,
+                    stats: *mut Ms,
+                );
+            }
+            let mut s = Ms::default();
+            unsafe { malloc_zone_statistics(std::ptr::null_mut(), &raw mut s) };
+            s.size_in_use
+        }
+    }
+
+    /// SPIKE VS2: a splitmix64 stream.
+    fn vs2_rng(seed: u64) -> impl FnMut() -> u64 {
+        let mut rng = seed;
+        move || {
+            rng = rng.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = rng;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+    }
+
+    fn vs2_stats(mut ns: Vec<u64>) -> String {
+        let n = ns.len();
+        let mean = ns.iter().sum::<u64>() as f64 / n as f64;
+        ns.sort_unstable();
+        format!("\"ns_mean\":{mean:.0},\"ns_p50\":{},\"ns_p99\":{},\"ns_max\":{}", ns[n / 2], ns[n * 99 / 100], ns[n - 1])
+    }
+
+    fn vs2_bytes_json(b: &super::vs2::Bytes) -> String {
+        format!(
+            "{{\"uppers\":{},\"dirs\":{},\"leaves\":{},\"live\":{},\"root_len\":{},\"requested\":{},\"class\":{},\"requested_per_vector\":{:.2},\"class_per_vector\":{:.2}}}",
+            b.uppers,
+            b.dirs,
+            b.leaves,
+            b.live,
+            b.root_len,
+            b.requested,
+            b.class,
+            b.requested as f64 / b.live.max(1) as f64,
+            b.class as f64 / b.live.max(1) as f64
+        )
+    }
+
+    /// SPIKE VS2 (#4030), reads and SETs: the pointer-leaf store (`g2` modes 4-7) against the
+    /// attribute store (changes 1 and 2, mode 0), VS1's prototype (3) and the flat copy (1, the
+    /// ceiling, never ours), on one graph by the CREATE INDEX path over the first `VS2_MAIN` SIFT
+    /// vectors. VS2 holds the attribute store's own vectors (clones, no data copied), dense and
+    /// with id k at key 4k and 100k (the read maps id to key with one multiply): only the store's
+    /// sparsity changes. Every id checked to read the same allocation in every VS2 store, the same
+    /// floats in VS1 and the flat copy. ef in `VS2_EFS`, `VS2_ROUNDS` interleaved rounds, order
+    /// rotated, results checked against the attribute store's. Then `VS2_SETS` SETs of random ids
+    /// into each, a snapshot held across each (2 rounds): the attribute store's vector SET and a
+    /// small non-vector SET (the marker), VS1, VS2 dense and at 1 in 100; then the allocator's
+    /// bytes per SET over 1,000 of them.
+    #[test]
+    #[ignore = "measurement"]
+    #[allow(clippy::too_many_lines)]
+    fn vector_store2_reads() {
+        use std::io::Read;
+        use std::sync::atomic::Ordering::Relaxed;
+
+        use super::{vs1, vs2};
+        let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.into());
+        let main_n: usize = env("VS2_MAIN", "200000").parse().unwrap();
+        let rounds: usize = env("VS2_ROUNDS", "5").parse().unwrap();
+        let efs: Vec<usize> = env("VS2_EFS", "10,40,100").split(',').map(|x| x.parse().unwrap()).collect();
+        let sets: usize = env("VS2_SETS", "20000").parse().unwrap();
+        assert_eq!(p1::early(), 0, "VS2 needs FALKORDB_VECTOR_P1_EARLY=0");
+        let base = env(
+            "J1_BASE",
+            "/private/tmp/claude-501/s/569783219485/scratchpad/sift1m/sift1m_base.bin",
+        );
+        let pool_n = (main_n + sets).min(1_000_000);
+        let t = std::time::Instant::now();
+        let mut fh = std::fs::File::open(&base).expect("SIFT1M raw f32");
+        let mut buf = vec![0u8; pool_n * 128 * 4];
+        fh.read_exact(&mut buf).unwrap();
+        let pool: Vec<Vec<f32>> = buf
+            .chunks_exact(128 * 4)
+            .map(|c| c.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect())
+            .collect();
+        drop(buf);
+        let mut store = AttributeStore::new();
+        let ids: Vec<u64> = (0..main_n as u64).collect();
+        for c in ids.chunks(4096) {
+            let vs: Vec<Vec<f32>> = c.iter().map(|&i| pool[i as usize].clone()).collect();
+            put_rows(&mut store, c, &vs);
+        }
+        let val = |i: usize| -> &[f32] {
+            if main_n + i < pool.len() { &pool[main_n + i] } else { &pool[(i * 7919 + 1) % pool.len()] }
+        };
+        eprintln!("VS2 store {main_n} {:.1}s", t.elapsed().as_secs_f64());
+        let params = VectorParams::new(128, 32, 200, 10);
+        let t = std::time::Instant::now();
+        let (m, _) = build_main(params.clone(), 0, &store, &ids, 4, true);
+        eprintln!("VS2 main {main_n} built {:.1}s", t.elapsed().as_secs_f64());
+        let mut s = VectorSet::with(params.clone(), 0, 4000, true);
+        s.build_main = true;
+        s.main = Arc::new(m);
+        let qs = read_f32("sift128_200000_query.bin", 0, 1000);
+        let truth = truth10(&store, &ids, &qs, 8);
+        let f = g2::flat(&store, 0, 128);
+        let v1 = vs1::get(&store, 0, 128);
+        let st2 = [1u64, 4, 100].map(|sp| vs2::get(&store, 0, 128, sp));
+        for (sp, st) in [1u64, 4, 100].iter().zip(&st2) {
+            println!("{{\"state\":\"vs2_read_store\",\"main\":{main_n},\"spread\":{sp},\"structure\":{}}}", vs2_bytes_json(&st.bytes()));
+        }
+        // Every id: the same allocation in every VS2 store as in the attribute store; the same
+        // floats in VS1 and the flat copy.
+        for &k in &ids {
+            let a = store.vec_f32(k, 0).unwrap();
+            for st in &st2 {
+                let v = st.get(k * st.spread).unwrap();
+                assert_eq!(v.as_ptr(), a.as_ptr(), "VS2 (spread {}) holds the attribute store's vector of {k}", st.spread);
+            }
+            assert_eq!(v1.get(k).unwrap(), a, "VS1 agrees on {k}");
+            assert_eq!(unsafe { std::slice::from_raw_parts(f.ptr(k), 128) }, a, "flat copy agrees on {k}");
+        }
+        let arms = [
+            ("attr_store", 0u8),
+            ("vs2", 4),
+            ("vs1", 3),
+            ("flat", 1),
+            ("vs2_s4", 5),
+            ("vs2_s100", 6),
+            ("vs2_s100_dirpf", 7),
+        ];
+        for (_, mode) in arms {
+            g2::MODE.store(mode, Relaxed);
+            for q in &qs {
+                let _ = s.query(&store, q, 10);
+            }
+        }
+        for &ef in &efs {
+            let mut ss = s.clone();
+            ss.params.ef_runtime = ef;
+            g2::MODE.store(0, Relaxed);
+            let (base_res, base_st) = j2_time(&qs, |q| (ss.query(&store, q, 10), 0, 0));
+            for round in 0..rounds {
+                for a in 0..arms.len() {
+                    let (arm, mode) = arms[(a + round) % arms.len()];
+                    g2::MODE.store(mode, Relaxed);
+                    let (res, st) = j2_time(&qs, |q| (ss.query(&store, q, 10), 0, 0));
+                    println!(
+                        "{{\"arm\":\"{arm}\",\"main\":{main_n},\"ef\":{ef},\"round\":{round},\"pos\":{a},\"recall10\":{:.4},\"dist_per_q\":{:.1},\"us_per_q\":{:.1},\"cpu_us_per_q\":{:.1},\"ns_per_dist\":{:.1},\"differs_from_attr_store\":{},\"dist_equal\":{}}}",
+                        j2_recall(&res, &truth),
+                        st.dist,
+                        st.wall,
+                        st.cpu,
+                        st.cpu * 1e3 / st.dist,
+                        j2_diff(&res, &base_res),
+                        st.dist.to_bits() == base_st.dist.to_bits()
+                    );
+                }
+            }
+        }
+        g2::MODE.store(0, Relaxed);
+        // SETs: random ids of the graph, values from beyond it, a snapshot held across each.
+        let mut next = vs2_rng(0x5653_325E_ED00);
+        let set_ids: Vec<u64> = (0..sets).map(|_| next() % main_n as u64).collect();
+        for round in 0..2 {
+            let mut st = store.new_version();
+            let mut ns = Vec::with_capacity(sets);
+            for (i, &id) in set_ids.iter().enumerate() {
+                let snap = st.new_version();
+                let t = std::time::Instant::now();
+                st.insert_attrs_rows(&[id], &[0], &[Value::VecF32(F32Vector::from_slice(val(i)))]).unwrap();
+                ns.push(t.elapsed().as_nanos() as u64);
+                drop(snap);
+            }
+            println!("{{\"set\":\"attr_store_vector\",\"main\":{main_n},\"round\":{round},\"sets\":{sets},{}}}", vs2_stats(ns));
+            let mut st = store.new_version();
+            let mut ns = Vec::with_capacity(sets);
+            for (i, &id) in set_ids.iter().enumerate() {
+                let snap = st.new_version();
+                let t = std::time::Instant::now();
+                st.insert_attrs_rows(&[id], &[1], &[Value::Int(i as i64)]).unwrap();
+                ns.push(t.elapsed().as_nanos() as u64);
+                drop(snap);
+            }
+            println!("{{\"set\":\"attr_store_marker\",\"main\":{main_n},\"round\":{round},\"sets\":{sets},{}}}", vs2_stats(ns));
+            let mut ws = v1.clone();
+            let mut ns = Vec::with_capacity(sets);
+            let mut copied = 0usize;
+            for (i, &id) in set_ids.iter().enumerate() {
+                let snap = ws.clone();
+                let t = std::time::Instant::now();
+                copied += ws.set(id, val(i));
+                ns.push(t.elapsed().as_nanos() as u64);
+                drop(snap);
+            }
+            println!(
+                "{{\"set\":\"vs1\",\"main\":{main_n},\"round\":{round},\"sets\":{sets},{},\"bytes_copied_per_set\":{:.0}}}",
+                vs2_stats(ns),
+                copied as f64 / sets as f64
+            );
+            for (name, st) in [("vs2", st2[0]), ("vs2_s100", st2[2])] {
+                let mut ws = st.clone();
+                let mut ns = Vec::with_capacity(sets);
+                let mut copied = 0usize;
+                for (i, &id) in set_ids.iter().enumerate() {
+                    let snap = ws.clone();
+                    let t = std::time::Instant::now();
+                    copied += ws.set(id * ws.spread, F32Vector::from_slice(val(i)));
+                    ns.push(t.elapsed().as_nanos() as u64);
+                    drop(snap);
+                }
+                assert_eq!(ws.get(set_ids[sets - 1] * ws.spread).unwrap(), val(sets - 1));
+                println!(
+                    "{{\"set\":\"{name}\",\"main\":{main_n},\"round\":{round},\"sets\":{sets},{},\"bytes_copied_per_set\":{:.0}}}",
+                    vs2_stats(ns),
+                    copied as f64 / sets as f64
+                );
+            }
+        }
+        // The allocator's bytes per SET, a snapshot held (what the SET allocated: copies and the
+        // new vector), over the first 1,000 SET ids, untimed.
+        let k = 1000.min(sets);
+        let per = |total: isize| total as f64 / k as f64;
+        let mut st = store.new_version();
+        let mut tot = 0isize;
+        for (i, &id) in set_ids[..k].iter().enumerate() {
+            let snap = st.new_version();
+            let u0 = vs2_alloc_in_use();
+            st.insert_attrs_rows(&[id], &[0], &[Value::VecF32(F32Vector::from_slice(val(i)))]).unwrap();
+            tot += vs2_alloc_in_use() as isize - u0 as isize;
+            drop(snap);
+        }
+        let a_vec = per(tot);
+        let mut st = store.new_version();
+        let mut tot = 0isize;
+        for (i, &id) in set_ids[..k].iter().enumerate() {
+            let snap = st.new_version();
+            let u0 = vs2_alloc_in_use();
+            st.insert_attrs_rows(&[id], &[1], &[Value::Int(i as i64)]).unwrap();
+            tot += vs2_alloc_in_use() as isize - u0 as isize;
+            drop(snap);
+        }
+        let a_marker = per(tot);
+        let mut ws = v1.clone();
+        let mut tot = 0isize;
+        for (i, &id) in set_ids[..k].iter().enumerate() {
+            let snap = ws.clone();
+            let u0 = vs2_alloc_in_use();
+            ws.set(id, val(i));
+            tot += vs2_alloc_in_use() as isize - u0 as isize;
+            drop(snap);
+        }
+        let b_vs1 = per(tot);
+        let mut out = vec![];
+        for st in [st2[0], st2[2]] {
+            let mut ws = st.clone();
+            let mut tot = 0isize;
+            for (i, &id) in set_ids[..k].iter().enumerate() {
+                let snap = ws.clone();
+                let u0 = vs2_alloc_in_use();
+                ws.set(id * ws.spread, F32Vector::from_slice(val(i)));
+                tot += vs2_alloc_in_use() as isize - u0 as isize;
+                drop(snap);
+            }
+            out.push(per(tot));
+        }
+        println!(
+            "{{\"alloc_bytes_per_set\":{k},\"main\":{main_n},\"attr_store_vector\":{a_vec:.0},\"attr_store_marker\":{a_marker:.0},\"vs1\":{b_vs1:.0},\"vs2\":{:.0},\"vs2_s100\":{:.0},\"vector_alloc_request\":{},\"value_size\":{}}}",
+            out[0],
+            out[1],
+            F32Vector::alloc_size(128),
+            std::mem::size_of::<Value>()
+        );
+    }
+
+    /// SPIKE VS2 (#4030), memory, deletes and id reuse: no graph. `VS2_MEM_N` SIFT vectors.
+    /// 1. The structure's bytes per vector (requested, and each node in its jemalloc class) with
+    ///    keys dense and 1 in 4, 100 and 1,000 (the same vectors, cloned), and after deleting 50%
+    ///    and 90% of a dense store at random.
+    /// 2. A dense store of fresh vectors; a snapshot `pre`; 50% of ids deleted at random, one
+    ///    version per delete with the previous held (timed, bytes copied), a snapshot `mid` after
+    ///    the first 25%; new vectors written into half of the freed ids (one version each). Checked:
+    ///    `pre` reads every original vector bit for bit, `mid` its own state, the newest absent for
+    ///    deleted ids and the new vector for reused ones. Then the allocator's bytes in use: with
+    ///    `pre` and `mid` held (the control: the retained vectors must show) and after dropping
+    ///    them, against a store built fresh from the same live content (its structure must be the
+    ///    same, node for node).
+    #[test]
+    #[ignore = "measurement"]
+    #[allow(clippy::too_many_lines)]
+    fn vector_store2_memory() {
+        use std::collections::HashSet;
+        use std::io::Read;
+
+        use super::vs2::{self, VecStore2};
+        let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.into());
+        let n: usize = env("VS2_MEM_N", "200000").parse().unwrap();
+        let base = env(
+            "J1_BASE",
+            "/private/tmp/claude-501/s/569783219485/scratchpad/sift1m/sift1m_base.bin",
+        );
+        let mut fh = std::fs::File::open(&base).expect("SIFT1M raw f32");
+        let mut buf = vec![0u8; n * 128 * 4];
+        fh.read_exact(&mut buf).unwrap();
+        let pool: Vec<Vec<f32>> = buf
+            .chunks_exact(128 * 4)
+            .map(|c| c.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect())
+            .collect();
+        drop(buf);
+        let bits = |v: &[f32]| -> Vec<u32> { v.iter().map(|x| x.to_bits()).collect() };
+        let newv = |k: usize| -> Vec<f32> {
+            let mut v = pool[k].clone();
+            v[0] += 1.0;
+            v
+        };
+        println!(
+            "{{\"nodes\":\"vs2\",\"leaf_requested\":{},\"leaf_class\":{},\"dir_requested\":{},\"dir_class\":{},\"upper_requested\":{},\"upper_class\":{},\"vector_requested_d128\":{},\"vector_class_d128\":{},\"vector_requested_d768\":{},\"vector_class_d768\":{},\"value_size\":{}}}",
+            vs2::LEAF_BYTES,
+            vs2::jclass(vs2::LEAF_BYTES),
+            vs2::DIR_BYTES,
+            vs2::jclass(vs2::DIR_BYTES),
+            vs2::UPPER_BYTES,
+            vs2::jclass(vs2::UPPER_BYTES),
+            F32Vector::alloc_size(128),
+            vs2::jclass(F32Vector::alloc_size(128)),
+            F32Vector::alloc_size(768),
+            vs2::jclass(F32Vector::alloc_size(768)),
+            std::mem::size_of::<Value>()
+        );
+        // The allocator's bytes per vector, from 10,000 of them.
+        let u0 = vs2_alloc_in_use();
+        let probe: Vec<F32Vector> = (0..10_000).map(|i| F32Vector::from_slice(&pool[i % n])).collect();
+        let vb = (vs2_alloc_in_use() - u0) as f64 / 10_000.0;
+        drop(probe);
+        println!("{{\"alloc_bytes_per_vector\":{vb:.1}}}");
+        // 1. Memory by spread.
+        let vecs: Vec<F32Vector> = pool.iter().map(|v| F32Vector::from_slice(v)).collect();
+        for sp in [1u64, 4, 100, 1000] {
+            let mut st = VecStore2::new(128);
+            for (k, v) in vecs.iter().enumerate() {
+                st.set(k as u64 * sp, v.clone());
+            }
+            println!("{{\"memory\":\"spread_1_in_{sp}\",\"n\":{n},\"structure\":{}}}", vs2_bytes_json(&st.bytes()));
+        }
+        for pct in [50usize, 90] {
+            let mut st = VecStore2::new(128);
+            for (k, v) in vecs.iter().enumerate() {
+                st.set(k as u64, v.clone());
+            }
+            let mut next = vs2_rng(0x5653_32DE_1E7E + pct as u64);
+            let mut order: Vec<u64> = (0..n as u64).collect();
+            for i in (1..n).rev() {
+                order.swap(i, (next() % (i as u64 + 1)) as usize);
+            }
+            for &k in &order[..n * pct / 100] {
+                assert!(st.remove(k).0);
+            }
+            println!("{{\"memory\":\"dense_after_deleting_{pct}pct\",\"n\":{n},\"structure\":{}}}", vs2_bytes_json(&st.bytes()));
+        }
+        drop(vecs);
+        // 2. Deletes and reuse under MVCC, fresh vectors. The bookkeeping first, so that the
+        // allocator's readings from `u_start` on see only the stores.
+        let mut next = vs2_rng(0x5653_32DE_1E7E);
+        let mut order: Vec<u64> = (0..n as u64).collect();
+        for i in (1..n).rev() {
+            order.swap(i, (next() % (i as u64 + 1)) as usize);
+        }
+        let dels = order[..n / 2].to_vec();
+        let reuse = order[..n / 4].to_vec();
+        drop(order);
+        let dset: HashSet<u64> = dels.iter().copied().collect();
+        let dmid: HashSet<u64> = dels[..n / 4].iter().copied().collect();
+        let rset: HashSet<u64> = reuse.iter().copied().collect();
+        let mut ns = Vec::with_capacity(dels.len());
+        let mut ns_reuse = Vec::with_capacity(reuse.len());
+        let u_start = vs2_alloc_in_use();
+        let mut cur = VecStore2::new(128);
+        for (k, v) in pool.iter().enumerate() {
+            cur.set(k as u64, F32Vector::from_slice(v));
+        }
+        let b_built = cur.bytes();
+        let u_built = vs2_alloc_in_use();
+        let pre = cur.clone();
+        let mut mid = None;
+        let mut copied = 0usize;
+        for (i, &k) in dels.iter().enumerate() {
+            if i == n / 4 {
+                mid = Some(cur.clone());
+            }
+            let held = cur.clone();
+            let t = std::time::Instant::now();
+            let (had, c) = cur.remove(k);
+            ns.push(t.elapsed().as_nanos() as u64);
+            assert!(had);
+            copied += c;
+            drop(held);
+        }
+        let mid = mid.unwrap();
+        println!(
+            "{{\"delete\":{},\"n\":{n},{},\"bytes_copied_per_delete\":{:.0},\"structure_after\":{}}}",
+            dels.len(),
+            vs2_stats(ns.clone()),
+            copied as f64 / dels.len() as f64,
+            vs2_bytes_json(&cur.bytes())
+        );
+        let mut copied = 0usize;
+        for &k in &reuse {
+            let held = cur.clone();
+            let nv = newv(k as usize);
+            let t = std::time::Instant::now();
+            copied += cur.set(k, F32Vector::from_slice(&nv));
+            ns_reuse.push(t.elapsed().as_nanos() as u64);
+            drop(held);
+        }
+        println!(
+            "{{\"reuse\":{},\"n\":{n},{},\"bytes_copied_per_set\":{:.0},\"structure_after\":{}}}",
+            reuse.len(),
+            vs2_stats(ns_reuse.clone()),
+            copied as f64 / reuse.len() as f64,
+            vs2_bytes_json(&cur.bytes())
+        );
+        // Correctness, every id in every version.
+        let (mut pre_ok, mut mid_ok, mut cur_ok) = (0usize, 0usize, 0usize);
+        for k in 0..n as u64 {
+            let orig = bits(&pool[k as usize]);
+            assert_eq!(bits(pre.get(k).expect("pre holds every original")), orig, "pre, id {k}");
+            pre_ok += 1;
+            if dmid.contains(&k) {
+                assert!(mid.get(k).is_none(), "mid: {k} deleted before it");
+            } else {
+                assert_eq!(bits(mid.get(k).expect("mid holds it")), orig, "mid, id {k}");
+            }
+            mid_ok += 1;
+            if rset.contains(&k) {
+                assert_eq!(bits(cur.get(k).expect("reused")), bits(&newv(k as usize)), "newest, reused {k}");
+            } else if dset.contains(&k) {
+                assert!(cur.get(k).is_none(), "newest: {k} deleted");
+            } else {
+                assert_eq!(bits(cur.get(k).expect("kept")), orig, "newest, kept {k}");
+            }
+            cur_ok += 1;
+        }
+        println!(
+            "{{\"correct\":true,\"pre_ids_checked\":{pre_ok},\"mid_ids_checked\":{mid_ok},\"newest_ids_checked\":{cur_ok},\"pre_len\":{},\"mid_len\":{},\"newest_len\":{}}}",
+            pre.len,
+            mid.len,
+            cur.len
+        );
+        // Memory returns. A store built fresh from the newest version's live content: its
+        // allocator cost is what the newest version alone should cost.
+        let entries = cur.entries();
+        let u_f0 = vs2_alloc_in_use();
+        let mut fresh = VecStore2::new(128);
+        for (k, v) in &entries {
+            fresh.set(*k, F32Vector::from_slice(v));
+        }
+        let fresh_cost = vs2_alloc_in_use() as isize - u_f0 as isize;
+        let (bc, bf) = (cur.bytes(), fresh.bytes());
+        assert_eq!(
+            (bc.uppers, bc.dirs, bc.leaves, bc.live),
+            (bf.uppers, bf.dirs, bf.leaves, bf.live),
+            "the structure matches its live content, node for node"
+        );
+        drop(fresh);
+        drop(entries);
+        let held_cost = vs2_alloc_in_use() as isize - u_start as isize;
+        let held_excess = held_cost - fresh_cost;
+        drop(mid);
+        drop(pre);
+        let kept_cost = vs2_alloc_in_use() as isize - u_start as isize;
+        let kept_excess = kept_cost - fresh_cost;
+        // Pass: the newest version alone costs what a fresh store of its content costs, within
+        // 1% of the deleted vectors' bytes.
+        let tol = (dels.len() as f64 * vb * 0.01) as isize;
+        let pass_dropped = kept_excess.abs() <= tol;
+        let pass_held = held_excess.abs() <= tol;
+        println!(
+            "{{\"memory_returns\":true,\"n\":{n},\"alloc_built\":{},\"alloc_after_drop\":{kept_cost},\"fresh_store_of_live_content\":{fresh_cost},\"excess_after_drop\":{kept_excess},\"check_after_drop_passes\":{pass_dropped},\"alloc_with_pre_and_mid_held\":{held_cost},\"excess_with_snapshots_held\":{held_excess},\"check_with_snapshots_held_passes\":{pass_held},\"tolerance\":{tol},\"deleted_vectors_bytes\":{:.0},\"structure_built\":{},\"structure_now\":{},\"structure_fresh\":{}}}",
+            u_built - u_start,
+            dels.len() as f64 * vb,
+            vs2_bytes_json(&b_built),
+            vs2_bytes_json(&bc),
+            vs2_bytes_json(&bf)
+        );
+        assert!(pass_dropped, "after the snapshots drop, the newest version costs what its content costs");
+        assert!(!pass_held, "the control: with the pre-delete snapshot held, the check sees the retained vectors");
     }
 
     /// SPIKE GB1 (#4030), Q1: the search's link reads from a GraphBLAS matrix against the record
