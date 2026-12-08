@@ -2151,6 +2151,21 @@ class testIndexScanFlow():
             res = g.query("MATCH (n:B) WHERE n.v IN $ls RETURN toString(n.v) ORDER BY n.v", {'ls': [1]})
             self.env.assertEqual(res.result_set, [['1']])
 
+            # A write staged earlier in the query moves a node out of the list; the index still
+            # holds its old key, so the scan has to read the new value (the same for `=` and a
+            # literal list, which never had a Filter).
+            for pred in ("n.v IN $ls", "n.v IN [1, 2]", "n.v = 1"):
+                g.query("MATCH (n:S) DELETE n")
+                g.query("CREATE (:S {v: 1})")
+                if pred == "n.v IN $ls":
+                    create_node_range_index(g, 'S', 'v', sync=True)
+                q = f"UNWIND range(1, 1100) AS i MATCH (n:S) WHERE {{}} SET n.v = 3 RETURN count(*)"
+                g.query("MATCH (n:S) SET n.v = 1")
+                got = g.query(q.format(pred), {'ls': [1, 2]})
+                g.query("MATCH (n:S) SET n.v = 1")
+                want = g.query(q.format(pred.replace("n.v", "coalesce(n.v)")), {'ls': [1, 2]})
+                self.env.assertEqual(got.result_set, want.result_set, message=pred)
+
             # i64::MIN shares an f64 key with its neighbours, so the index cannot answer it.
             lo = -9223372036854775808
             g.query(f"CREATE (:F {{n: {lo}}}), (:F {{n: {lo + 1}}})")

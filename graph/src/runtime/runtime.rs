@@ -1690,6 +1690,19 @@ impl<'a> Runtime<'a> {
         })
     }
 
+    /// Whether this query has staged an attribute write on a node: until it has, the index and
+    /// the graph agree. Does not start the staging area.
+    #[must_use]
+    pub fn has_staged_node_attrs(&self) -> bool {
+        Lazy::get(&self.pending).is_some_and(|p| p.borrow().has_node_attrs())
+    }
+
+    /// [`Self::has_staged_node_attrs`] for relationships.
+    #[must_use]
+    pub fn has_staged_relationship_attrs(&self) -> bool {
+        Lazy::get(&self.pending).is_some_and(|p| p.borrow().has_relationship_attrs())
+    }
+
     /// [`IndexQuery::confirms_hit`] for node `id`, a hit of the index.
     #[must_use]
     pub fn node_hit_confirmed(
@@ -1699,10 +1712,14 @@ impl<'a> Runtime<'a> {
         attrs: &[(ArcStr, Option<u16>)],
     ) -> bool {
         let g = self.graph();
-        query.confirms_hit(&mut |key| {
+        let pending = self.pending.borrow();
+        let staged = pending.has_node_attrs()
+            && attrs
+                .iter()
+                .any(|(_, a)| a.is_some_and(|a| pending.get_node_attribute(id, a).is_some()));
+        query.confirms_hit(staged, &mut |key| {
             let attr = attrs.iter().find(|(k, _)| k == key)?.1?;
-            self.pending
-                .borrow()
+            pending
                 .get_node_attribute(id, attr)
                 .cloned()
                 .or_else(|| g.get_node_attribute_by_idx(id, attr))
@@ -1718,10 +1735,14 @@ impl<'a> Runtime<'a> {
         attrs: &[(ArcStr, Option<u16>)],
     ) -> bool {
         let g = self.graph();
-        query.confirms_hit(&mut |key| {
+        let pending = self.pending.borrow();
+        let staged = pending.has_relationship_attrs()
+            && attrs.iter().any(|(_, a)| {
+                a.is_some_and(|a| pending.get_relationship_attribute(id, a).is_some())
+            });
+        query.confirms_hit(staged, &mut |key| {
             let attr = attrs.iter().find(|(k, _)| k == key)?.1?;
-            self.pending
-                .borrow()
+            pending
                 .get_relationship_attribute(id, attr)
                 .cloned()
                 .or_else(|| g.get_relationship_attribute_by_idx(id, attr))

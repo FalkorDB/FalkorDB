@@ -272,13 +272,25 @@ impl IndexQuery<Value> {
         }
     }
 
-    /// Whether a hit of the index, whose attributes `get` reads, is one this query keeps. Only
-    /// an entity whose value shares a key with a `Bool` can be a false hit, so every other hit
-    /// passes without reading the list: a list of 40k keys is not re-read for each row.
+    /// Whether a hit of the index, whose attributes `get` reads, is one this query keeps.
+    ///
+    /// The index answers from the committed graph, by key. A hit is a false one when the entity
+    /// holds a value that shares a key with a `Bool` (see [`Self::may_return_false_hits`]), or
+    /// when a write staged earlier in this query changed an attribute the query reads (`staged`):
+    /// the index still holds the old key, and the `Filter` that used to sit above the scan is
+    /// what read the new value. Every other hit passes without reading the list, so a list of 40k
+    /// keys is not re-read for each row.
     pub fn confirms_hit(
         &self,
+        staged: bool,
         get: &mut impl FnMut(&ArcStr) -> Option<Value>,
     ) -> bool {
+        if staged {
+            return self.holds(get);
+        }
+        if !self.may_return_false_hits() {
+            return true;
+        }
         let mut keys = Vec::new();
         self.keys(&mut keys);
         let ambiguous = keys.iter().any(|k| {
@@ -1265,9 +1277,9 @@ impl Index {
     }
 
     /// Check if an Int value would lose precision when cast to f64.
-    /// Uses the same bitmask as C FalkorDB's RediSearch INT64 workaround,
+    /// Uses C FalkorDB's RediSearch INT64 workaround bitmask (`0x7FF0...`),
     /// applied to the value's magnitude so negative integers are handled
-    /// correctly.
+    /// correctly, and extended to bit 63.
     ///
     /// The mask covers bit 63 as well: `i64::MIN`'s magnitude is `1 << 63`, whose only set bit
     /// sits above C's `0x7FF0...` mask. It round-trips through `f64` exactly, but its neighbours

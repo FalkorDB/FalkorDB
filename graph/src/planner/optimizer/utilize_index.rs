@@ -966,7 +966,9 @@ impl Optimizer {
         // declines (an integer past 2^53, a nested list or map, a `NULL`-only list) falls back
         // to a label scan filtered by `IndexQuery::holds`, which applies the same `IN` rule the
         // `Filter` would. A parameter cannot hold a point or a temporal (`evaluate_param`
-        // rejects function calls), so no member can be one the index answers only roughly.
+        // rejects function calls), so no member is one the index answers only roughly, bar a
+        // `Bool` (it shares a key with 0/1). The scan confirms those hits one by one, and any hit
+        // whose entity a write staged earlier in the query has changed (`confirms_hit`).
         // Keeping that `Filter` re-reads the whole list for every row the index returns:
         // rows × keys.
         let rhs = filter.root().child(1);

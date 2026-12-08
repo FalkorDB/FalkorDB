@@ -827,10 +827,21 @@ class testEdgeByIndexScanRegressionsFlow(FlowTestsBase):
 
             lo = -9223372036854775808
             g.query(f"CREATE ()-[:T {{v: {lo}}}]->(), ()-[:T {{v: {lo + 1}}}]->()")
-            for lst in ([lo], [lo + 1]):
-                self.env.assertEqual(g.query(indexed, {"lst": lst}).result_set,
-                                     g.query(unindexed, {"lst": lst}).result_set,
+            for lst, want in (([lo], [[lo]]), ([lo + 1], [[lo + 1]])):
+                self.env.assertEqual(g.query(indexed, {"lst": lst}).result_set, want,
                                      message=str(lst))
+                self.env.assertEqual(g.query(unindexed, {"lst": lst}).result_set, want,
+                                     message=str(lst))
+            # A write staged earlier in the query moves an edge out of the list; the index
+            # still holds its old key, so the scan has to read the new value.
+            g.query("CREATE ()-[:U {v: 1}]->()")
+            create_edge_range_index(g, "U", "v", sync=True)
+            staged = ("UNWIND range(1, 1100) AS i MATCH ()-[r:U]->() WHERE r.v IN $lst "
+                      "SET r.v = 3 RETURN count(*)")
+            plain = staged.replace("r.v IN $lst", "coalesce(r.v) IN $lst")
+            got = g.query(staged, {"lst": [1, 2]}).result_set
+            g.query("MATCH ()-[r:U]->() SET r.v = 1")
+            self.env.assertEqual(got, g.query(plain, {"lst": [1, 2]}).result_set)
             res = g.query(indexed, {"lst": [9007199254740993]})
             self.env.assertEqual(res.result_set, [[9007199254740993]])
         finally:
