@@ -1,0 +1,7 @@
+      1     Finished `release` profile [optimized] target(s) in 8m 22s
+      1   Executable tests/matrix_concurrent_drop.rs (target/release/build/graph/f358fd607aa65afb/out/matrix_concurrent_drop-f358fd607aa65afb)
+      1   Executable unittests src/lib.rs (target/release/build/graph/a18f12dfe3e0e8d2/out/graph-a18f12dfe3e0e8d2)
+16
+Model name:                              Neoverse-N1
+6.1.0-57-cloud-arm64
+4096
