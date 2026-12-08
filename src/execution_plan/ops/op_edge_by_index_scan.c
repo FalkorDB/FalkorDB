@@ -53,6 +53,7 @@ OpBase *NewEdgeIndexScanOp
 	op->idx             = idx;
 	op->edge            = e;
 	op->filter          = filter;
+	op->bidirectional   = e->bidirectional;
 
 	// set our Op operations
 	OpBase_Init(
@@ -99,30 +100,8 @@ static OpResult EdgeIndexScanInit
 	}
 
 	if(opBase->childCount > 0) {
-		const char *alias =  QGEdge_Alias(op->edge);
-		if(op->srcAware) {
-			op->current_src_node_id  = AR_EXP_NewConstOperandNode(SI_NullVal());
-			FT_FilterNode *ft = FilterTree_CreatePredicateFilter(OP_EQUAL,
-				AR_EXP_NewAttributeAccessNode(AR_EXP_NewVariableOperandNode(alias), "_src_id"),
-				op->current_src_node_id);
-			FT_FilterNode *root = FilterTree_CreateConditionFilter(OP_AND);
-			FilterTree_AppendLeftChild(root, op->filter);
-			FilterTree_AppendRightChild(root, ft);
-			op->filter = root;
-			op->rebuild_index_query = true;
-		}
-
-		if(op->destAware) {
-			op->current_dest_node_id  = AR_EXP_NewConstOperandNode(SI_NullVal());
-			FT_FilterNode *ft = FilterTree_CreatePredicateFilter(OP_EQUAL,
-				AR_EXP_NewAttributeAccessNode(AR_EXP_NewVariableOperandNode(alias), "_dest_id"),
-				op->current_dest_node_id);
-			FT_FilterNode *root = FilterTree_CreateConditionFilter(OP_AND);
-			FilterTree_AppendLeftChild(root, op->filter);
-			FilterTree_AppendRightChild(root, ft);
-			op->filter = root;
-			op->rebuild_index_query = true;
-		}
+		// bound endpoints are added to the index query per input record
+		op->rebuild_index_query = op->srcAware || op->destAware;
 
 		if(!op->rebuild_index_query) {
 			// find out how many different entities are refered to
@@ -140,13 +119,15 @@ static OpResult EdgeIndexScanInit
 	return OP_OK;
 }
 
+// populate record with edge, src and destination node
+// reversed binds the edge's src to the pattern's dest and vice versa
 static inline void _UpdateRecord
 (
 	OpEdgeIndexScan *op,          // executing operation
 	Record r,                     // record to update
-	const EdgeIndexKey *edge_key  // value retrieved from the index
+	const EdgeIndexKey *edge_key, // value retrieved from the index
+	bool reversed                 // orientation
 ) {
-	// populate Record with edge, src and destination node
 	int res;
 	UNUSED(res);
 
@@ -161,19 +142,43 @@ static inline void _UpdateRecord
 
 	if (!op->srcAware) {
 		Node src = GE_NEW_NODE ();
-		res = Graph_GetNode (op->g, e.src_id, &src) ;
+		res = Graph_GetNode (op->g, reversed ? e.dest_id : e.src_id, &src) ;
 		ASSERT (res != 0) ;
 		Record_AddNode (r, op->srcRecIdx, src) ;
 	}
 
 	if (!op->destAware) {
 		Node dest = GE_NEW_NODE () ;
-		res = Graph_GetNode (op->g, e.dest_id, &dest) ;
+		res = Graph_GetNode (op->g, reversed ? e.src_id : e.dest_id, &dest) ;
 		ASSERT (res != 0) ;
 		Record_AddNode (r, op->destRecIdx, dest) ;
 	}
 
 	Record_AddEdge(r, op->edgeRecIdx, e);
+}
+
+// does the hit agree with the bound endpoints in the given orientation
+static inline bool _OrientationMatches
+(
+	const OpEdgeIndexScan *op,
+	Record r,
+	const EdgeIndexKey *edge_key,
+	bool reversed
+) {
+	EntityID src  = reversed ? edge_key->dest_id : edge_key->src_id ;
+	EntityID dest = reversed ? edge_key->src_id  : edge_key->dest_id ;
+
+	if (op->srcAware &&
+		ENTITY_GET_ID (Record_GetNode (r, op->srcRecIdx)) != src) {
+		return false ;
+	}
+
+	if (op->destAware &&
+		ENTITY_GET_ID (Record_GetNode (r, op->destRecIdx)) != dest) {
+		return false ;
+	}
+
+	return true ;
 }
 
 static inline bool _PassUnresolvedFilters
@@ -189,23 +194,183 @@ static inline bool _PassUnresolvedFilters
 	return FilterTree_applyFilters (unresolved_filters, r) == FILTER_PASS ;
 }
 
-static void UpdateCurrentAwareIds
+// AND together lhs and rhs, either may be NULL
+static FT_FilterNode *_And
 (
-	const OpEdgeIndexScan *op
+	FT_FilterNode *lhs,
+	FT_FilterNode *rhs
 ) {
-	if (op->current_src_node_id) {
-		Node *n = Record_GetNode (op->child_record, op->srcRecIdx) ;
-		ASSERT (n != NULL) ;
-		op->current_src_node_id->operand.constant =
-			SI_LongVal (ENTITY_GET_ID (n)) ;
+	if (lhs == NULL) return rhs ;
+	if (rhs == NULL) return lhs ;
+
+	FT_FilterNode *root = FilterTree_CreateConditionFilter (OP_AND) ;
+	FilterTree_AppendLeftChild (root, lhs) ;
+	FilterTree_AppendRightChild (root, rhs) ;
+	return root ;
+}
+
+// edge.attr = id(n)
+static FT_FilterNode *_EndpointPredicate
+(
+	const char *alias,  // edge alias
+	const char *attr,   // _src_id / _dest_id
+	const Node *n       // bound endpoint
+) {
+	return FilterTree_CreatePredicateFilter (OP_EQUAL,
+		AR_EXP_NewAttributeAccessNode (AR_EXP_NewVariableOperandNode (alias),
+			attr),
+		AR_EXP_NewConstOperandNode (SI_LongVal (ENTITY_GET_ID (n)))) ;
+}
+
+// constrain the edge's endpoints to the bound nodes
+// returns NULL if no endpoint is bound
+static FT_FilterNode *_EndpointsFilter
+(
+	const OpEdgeIndexScan *op,
+	Record r,
+	bool reversed
+) {
+	const char *alias     = QGEdge_Alias (op->edge) ;
+	const char *src_attr  = reversed ? "_dest_id" : "_src_id"  ;
+	const char *dest_attr = reversed ? "_src_id"  : "_dest_id" ;
+
+	FT_FilterNode *f = NULL ;
+
+	if (op->srcAware) {
+		f = _And (f, _EndpointPredicate (alias, src_attr,
+					Record_GetNode (r, op->srcRecIdx))) ;
 	}
 
-	if (op->current_dest_node_id) {
-		Node *n = Record_GetNode (op->child_record, op->destRecIdx) ;
-		ASSERT (n != NULL) ;
-		op->current_dest_node_id->operand.constant =
-			SI_LongVal (ENTITY_GET_ID (n)) ;
+	if (op->destAware) {
+		f = _And (f, _EndpointPredicate (alias, dest_attr,
+					Record_GetNode (r, op->destRecIdx))) ;
 	}
+
+	return f ;
+}
+
+// (re)create the index iterator
+static void _InitIterator
+(
+	OpEdgeIndexScan *op
+) {
+	RSIndex *rsIdx = Index_RSIndex (op->idx) ;
+	op->reverse_pending = false ;
+
+	if (!op->rebuild_index_query) {
+		// build index query only once, reset it if already initialized
+		if (op->iter == NULL) {
+			RSQNode *rs_query_node = Index_BuildQueryTree (
+					&op->unresolved_filters, op->idx, op->filter) ;
+			ASSERT (rs_query_node != NULL) ;
+			op->iter = RediSearch_GetResultsIterator (rs_query_node, rsIdx) ;
+		} else {
+			RediSearch_ResultsIteratorReset (op->iter) ;
+		}
+		return ;
+	}
+
+	// free previous iterator
+	if (op->iter != NULL) {
+		RediSearch_ResultsIteratorFree (op->iter) ;
+		op->iter = NULL ;
+	}
+
+	// free previous unresolved filters
+	if (op->unresolved_filters != NULL) {
+		FilterTree_Free (op->unresolved_filters) ;
+		op->unresolved_filters = NULL ;
+	}
+
+	Record r = op->child_record ;
+
+	// rebuild index query, probably relies on runtime values
+	// resolve runtime variables within filter
+	FT_FilterNode *filter = FilterTree_Clone (op->filter) ;
+	FilterTree_ResolveVariables (filter, r) ;
+
+	// constrain bound endpoints, an undirected edge in either orientation
+	FT_FilterNode *endpoints = _EndpointsFilter (op, r, false) ;
+	if (endpoints != NULL && op->bidirectional) {
+		FT_FilterNode *or = FilterTree_CreateConditionFilter (OP_OR) ;
+		FilterTree_AppendLeftChild (or, endpoints) ;
+		FilterTree_AppendRightChild (or, _EndpointsFilter (op, r, true)) ;
+		endpoints = or ;
+	}
+	filter = _And (filter, endpoints) ;
+
+	// make sure there's only one unresolve entity in filter
+	#ifdef RG_DEBUG
+	{
+		rax *entities = FilterTree_CollectModified (filter) ;
+		ASSERT (raxSize (entities) == 1) ;
+		raxFree (entities) ;
+	}
+	#endif
+
+	// convert filter into a RediSearch query
+	RSQNode *rs_query_node = Index_BuildQueryTree (&op->unresolved_filters,
+			op->idx, filter) ;
+	FilterTree_Free (filter) ;
+
+	// create iterator
+	ASSERT (rs_query_node != NULL) ;
+	op->iter = RediSearch_GetResultsIterator (rs_query_node, rsIdx) ;
+}
+
+// populate r with the next match passing all filters
+// an undirected hit yields up to two matches, one per orientation
+static bool _PullIndex
+(
+	OpEdgeIndexScan *op,
+	Record r
+) {
+	// reversed orientation of the previous hit
+	if (op->reverse_pending) {
+		op->reverse_pending = false ;
+		_UpdateRecord (op, r, &op->pending_key, true) ;
+		if (_PassUnresolvedFilters (op, r)) {
+			return true ;
+		}
+	}
+
+	RSIndex *rsIdx = Index_RSIndex (op->idx) ;
+	const EdgeIndexKey *edgeKey = NULL ;
+
+	while ((edgeKey = RediSearch_ResultsIteratorNext (op->iter, rsIdx, NULL))
+			!= NULL) {
+		// orientations are checked independently: either, both or neither
+		// may match
+
+		// a directed hit always matches, the index query enforces it
+		bool match_fwd = !op->bidirectional ||
+		                 _OrientationMatches (op, r, edgeKey, false) ;
+
+		// a self-loop is matched once
+		bool match_rev = op->bidirectional                    &&
+		                 edgeKey->src_id != edgeKey->dest_id  &&
+		                 _OrientationMatches (op, r, edgeKey, true) ;
+
+		if (match_fwd) {
+			_UpdateRecord (op, r, edgeKey, false) ;
+			if (_PassUnresolvedFilters (op, r)) {
+				if (match_rev) {
+					op->pending_key     = *edgeKey ;
+					op->reverse_pending = true ;
+				}
+				return true ;
+			}
+		}
+
+		if (match_rev) {
+			_UpdateRecord (op, r, edgeKey, true) ;
+			if (_PassUnresolvedFilters (op, r)) {
+				return true ;
+			}
+		}
+	}
+
+	return false ;
 }
 
 static Record EdgeIndexScanConsumeFromChild
@@ -213,8 +378,6 @@ static Record EdgeIndexScanConsumeFromChild
 	OpBase *opBase
 ) {
 	OpEdgeIndexScan	*op = (OpEdgeIndexScan*) opBase ;
-	RSIndex *rsIdx = Index_RSIndex (op->idx) ;
-	const EdgeIndexKey *edgeKey = NULL ;
 
 pull_index:
 
@@ -222,17 +385,10 @@ pull_index:
 	// pull from index
 	//--------------------------------------------------------------------------
 
-	if (op->iter != NULL && op->child_record != NULL) {
-		while ((edgeKey = RediSearch_ResultsIteratorNext (op->iter, rsIdx, NULL))
-				!= NULL) {
-			// populate record with edge
-			_UpdateRecord (op, op->child_record, edgeKey) ;
-			// apply unresolved filters
-			if (_PassUnresolvedFilters (op, op->child_record)) {
-				// clone the held Record, as it will be freed upstream
-				return OpBase_CloneRecord (op->child_record) ;
-			}
-		}
+	if (op->iter != NULL && op->child_record != NULL &&
+		_PullIndex (op, op->child_record)) {
+		// clone the held Record, as it will be freed upstream
+		return OpBase_CloneRecord (op->child_record) ;
 	}
 
 	//--------------------------------------------------------------------------
@@ -273,57 +429,7 @@ pull_index:
 	// reset index iterator
 	//--------------------------------------------------------------------------
 
-	if (op->rebuild_index_query) {
-		// free previous iterator
-		if (op->iter != NULL) {
-			RediSearch_ResultsIteratorFree (op->iter) ;
-			op->iter = NULL ;
-		}
-
-		// free previous unresolved filters
-		if (op->unresolved_filters != NULL) {
-			FilterTree_Free (op->unresolved_filters) ;
-			op->unresolved_filters = NULL ;
-		}
-
-		UpdateCurrentAwareIds (op) ;
-
-		// rebuild index query, probably relies on runtime values
-		// resolve runtime variables within filter
-		FT_FilterNode *filter = FilterTree_Clone(op->filter);
-		FilterTree_ResolveVariables(filter, op->child_record);
-
-		// make sure there's only one unresolve entity in filter
-		#ifdef RG_DEBUG
-		{
-			rax *entities = FilterTree_CollectModified(filter);
-			ASSERT(raxSize(entities) == 1);
-			raxFree(entities);
-		}
-		#endif
-
-		// convert filter into a RediSearch query
-		RSQNode *rs_query_node = Index_BuildQueryTree(&op->unresolved_filters,
-				op->idx, filter);
-		FilterTree_Free(filter);
-
-		// create iterator
-		ASSERT(rs_query_node != NULL);
-		op->iter = RediSearch_GetResultsIterator(rs_query_node, rsIdx);
-	} else {
-		// build index query only once (first call)
-		// reset it if already initialized
-		if(op->iter == NULL) {
-			// first call to consume, create query and iterator
-			RSQNode *rs_query_node = Index_BuildQueryTree(
-					&op->unresolved_filters, op->idx, op->filter);
-			ASSERT(rs_query_node != NULL);
-			op->iter = RediSearch_GetResultsIterator(rs_query_node, rsIdx);
-		} else {
-			// reset existing iterator
-			RediSearch_ResultsIteratorReset(op->iter);
-		}
-	}
+	_InitIterator (op) ;
 
 	// repull from index
 	goto pull_index;
@@ -334,30 +440,16 @@ static Record EdgeIndexScanConsume
 	OpBase *opBase
 ) {
 	OpEdgeIndexScan *op = (OpEdgeIndexScan *)opBase;
-	RSIndex *rsIdx = Index_RSIndex(op->idx);
 
 	// create iterator on first call
 	if(op->iter == NULL) {
-		UpdateCurrentAwareIds(op);
-
-		RSQNode *rs_query_node = Index_BuildQueryTree(&op->unresolved_filters,
-				op->idx, op->filter);
-
-		op->iter = RediSearch_GetResultsIterator(rs_query_node, rsIdx);
+		_InitIterator(op);
 	}
-
-	const EdgeIndexKey *edgeKey = NULL;
 
 	// populate the Record with the actual edge
 	Record r = OpBase_CreateRecord((OpBase *)op);
-	while((edgeKey = RediSearch_ResultsIteratorNext(op->iter, rsIdx, NULL))
-			!= NULL) {
-		// populate record with edge
-		_UpdateRecord(op, r, edgeKey);
-		// apply unresolved filters
-		if(_PassUnresolvedFilters(op, r)) {
-			return r;
-		}
+	if(_PullIndex(op, r)) {
+		return r;
 	}
 
 	OpBase_DeleteRecord(&r);
@@ -377,6 +469,8 @@ static OpResult EdgeIndexScanReset(OpBase *opBase) {
 		FilterTree_Free(op->unresolved_filters);
 		op->unresolved_filters = NULL;
 	}
+
+	op->reverse_pending = false;
 
 	return OP_OK;
 }

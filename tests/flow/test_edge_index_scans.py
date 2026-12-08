@@ -590,3 +590,61 @@ class testEdgeByIndexScanFlow(FlowTestsBase):
         res = self.graph.query(q_dest)
         self.env.assertEquals(res.result_set, [["h1", None, None]])
 
+
+    def test16_undirected_edge_index_scan(self):
+        # an undirected pattern resolved by an edge index scan must match
+        # each edge in both orientations, same as a traversal does
+        self.graph.delete()
+
+        self.graph.query("""CREATE (a:P {id:'a'}), (b:P {id:'b'})
+                            CREATE (a)-[:E {uuid:'d1'}]->(b),
+                                   (b)-[:E {uuid:'d1'}]->(a),
+                                   (a)-[:E {uuid:'out1'}]->(b),
+                                   (b)-[:E {uuid:'in1'}]->(a),
+                                   (a)-[:E {uuid:'loop'}]->(a)""")
+
+        queries = [
+            # no bound endpoint
+            "MATCH (x)-[r:E {uuid:'d1'}]-(y) RETURN x.id, y.id, id(r)",
+            "MATCH (x)-[r:E]-(y) WHERE r.uuid = 'd1' RETURN x.id, y.id, id(r)",
+            "MATCH (x)-[r:E {uuid:'d1'}]->(y) RETURN x.id, y.id, id(r)",
+            # src bound
+            "MATCH (x:P {id:'a'})-[r:E {uuid:'in1'}]-(y) RETURN x.id, y.id, id(r)",
+            "MATCH (x:P {id:'a'})-[r:E {uuid:'d1'}]-(y:P {id:'b'}) RETURN x.id, y.id, id(r)",
+            "MATCH (x:P {id:'b'})-[r:E {uuid:'d1'}]-(y:P {id:'a'}) RETURN x.id, y.id, id(r)",
+            # dest bound
+            "MATCH (y:P {id:'a'}) MATCH (x)-[r:E {uuid:'in1'}]-(y) RETURN x.id, y.id, id(r)",
+            "MATCH (y:P {id:'a'}) MATCH (x)-[r:E {uuid:'d1'}]-(y) RETURN x.id, y.id, id(r)",
+            # src and dest bound
+            "MATCH (x:P {id:'a'}), (y:P {id:'b'}) MATCH (x)-[r:E {uuid:'d1'}]-(y) RETURN x.id, y.id, id(r)",
+            "MATCH (x:P {id:'a'}), (y:P {id:'b'}) MATCH (x)-[r:E {uuid:'in1'}]-(y) RETURN x.id, y.id, id(r)",
+            # self-loop is matched once
+            "MATCH (x)-[r:E {uuid:'loop'}]-(y) RETURN x.id, y.id, id(r)",
+            "MATCH (x:P {id:'a'})-[r:E {uuid:'loop'}]-(y) RETURN x.id, y.id, id(r)",
+            # a reversed match keeps the edge's stored direction
+            "MATCH (x)-[r:E {uuid:'d1'}]-(y) RETURN x.id, y.id, startNode(r).id, endNode(r).id",
+            # multiple input records: query rebuilt / iterator reset per record
+            "MATCH (x:P)-[r:E {uuid:'d1'}]-(y) RETURN x.id, y.id, id(r)",
+            "UNWIND [1, 2] AS i MATCH (x)-[r:E {uuid:'d1'}]-(y) RETURN i, x.id, y.id, id(r)",
+            # op reset while a reversed match is pending
+            "UNWIND [1, 2, 3] AS i CALL { MATCH (x)-[r:E {uuid:'d1'}]-(y) RETURN r LIMIT 1 } RETURN i, count(r)",
+        ]
+
+        expected = [sorted(self.graph.query(q).result_set) for q in queries]
+
+        create_edge_range_index(self.graph, "E", "uuid", sync=True)
+
+        for q, exp in zip(queries, expected):
+            plan = str(self.graph.explain(q))
+            self.env.assertIn("Edge By Index Scan", plan)
+            actual = sorted(self.graph.query(q).result_set)
+            self.env.assertEquals(actual, exp, message=q)
+
+        # a pattern reusing one alias for both endpoints matches self-loops only
+        # it is planned as Expand Into, guard against routing it to the index
+        for q in ["MATCH (x)-[r:E {uuid:'d1'}]-(x) RETURN x.id, id(r)",
+                  "MATCH (x)-[r:E {uuid:'loop'}]-(x) RETURN x.id, id(r)"]:
+            plan = str(self.graph.explain(q))
+            self.env.assertNotIn("Edge By Index Scan", plan)
+            res = self.graph.query(q).result_set
+            self.env.assertEquals(res, [] if 'd1' in q else [['a', 4]], message=q)
