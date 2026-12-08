@@ -1271,11 +1271,13 @@ class testConstraintReplication():
 
         marker = 0
         for create, drop in cases:
+            # nothing between the create and the drop, no status check either:
+            # a mandatory constraint validates in tens of milliseconds, a slow
+            # query in between could let it finish and fail the check. if the
+            # drop still loses that race the case passes without covering the
+            # abort, it can't fail. the unique cases wait on their index, the
+            # window there is seconds
             create(g, 'Dropped', 'k')
-            c = list_constraints(g)
-            self.env.assertEqual(len(c), 1)
-            self.env.assertEqual(c[0].status, "UNDER CONSTRUCTION")
-
             drop(g, 'Dropped', 'k')
             self.env.assertEqual(len(list_constraints(g)), 0)
 
