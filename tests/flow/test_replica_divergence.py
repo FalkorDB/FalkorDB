@@ -635,20 +635,42 @@ class testMidStreamRefusal():
         # a resync converges whether or not the mechanism under test did
         # anything, so this confirms the outcome and cannot establish the cause
         #
-        # WAIT first. sync_full rises when the master STARTS the full sync, and
-        # connected_slaves is already non-zero by then, so the loop above can
-        # fall through while the replica is still loading the RDB. Reading it
-        # in that window answers -LOADING, which redis-py raises, failing this
-        # test for a reason that is not the one it is about.
+        # WAIT FIRST -- BUT WAIT IS NOT ENOUGH ON ITS OWN, and this cost a red
+        # CI run to learn. sync_full rises when the master STARTS the full
+        # sync, and connected_slaves is already non-zero by then, so the loop
+        # above falls through while the replica is still being replaced.
+        # WAIT measures acknowledgement of a replication offset, which a
+        # replica part-way through a full sync does not give, so on a loaded
+        # runner it simply timed out and returned 0 -- and the comparison then
+        # read a replica that still held its pre-resync data.
         #
-        # Its RESULT is asserted: WAIT returns how many replicas acked, and a
-        # timeout returns a number rather than raising, so an ignored return
+        # So wait for the thing actually being waited on: the master reporting
+        # this replica back ONLINE, which is what the end of a full sync looks
+        # like from here. Then WAIT, which now has an online replica to hear
+        # from and covers the gap between "RDB sent" and "RDB loaded".
+        deadline = time.time() + 120
+        state = None
+        while time.time() < deadline:
+            slave0 = master.info("replication").get("slave0")
+            state = (slave0.get("state") if isinstance(slave0, dict)
+                     else str(slave0 or ""))
+            if state and "online" in str(state):
+                break
+            time.sleep(0.2)
+
+        env.assertTrue(state is not None and "online" in str(state),
+                       message=f"the replica never came back online after the "
+                               f"forced resync (last state: {state!r}), so it "
+                               f"was never given the master's data")
+
+        # and its RESULT is asserted: WAIT returns how many replicas acked, and
+        # a timeout returns a number rather than raising, so an ignored return
         # is a wait that silently did not happen.
-        acked = master.execute_command("WAIT", "1", "5000")
+        acked = master.execute_command("WAIT", "1", "30000")
         env.assertEquals(acked, 1,
-                         message="WAIT timed out: the replica never acked, so "
-                                 "it had not finished loading and the "
-                                 "comparison below would be racing it")
+                         message="WAIT timed out even after the replica came "
+                                 "back online, so it had not finished loading "
+                                 "and the comparison below would race it")
 
         expected = master_graph.query(
             "MATCH (n) RETURN labels(n), n.v ORDER BY id(n)").result_set
