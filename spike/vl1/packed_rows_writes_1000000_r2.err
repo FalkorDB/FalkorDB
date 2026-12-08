@@ -1,0 +1,20 @@
+VBUILD 52686 1.4s (batched, 4 threads)
+VBUILD 112440 4.3s (batched, 4 threads)
+VBUILD 172194 7.7s (batched, 4 threads)
+VBUILD 231948 11.5s (batched, 4 threads)
+VBUILD 291702 15.4s (batched, 4 threads)
+VBUILD 351456 19.5s (batched, 4 threads)
+VBUILD 411210 23.7s (batched, 4 threads)
+VBUILD 470964 28.0s (batched, 4 threads)
+VBUILD 530718 32.5s (batched, 4 threads)
+VBUILD 590472 37.2s (batched, 4 threads)
+VBUILD 650226 42.0s (batched, 4 threads)
+VBUILD 709980 46.6s (batched, 4 threads)
+VBUILD 769734 51.4s (batched, 4 threads)
+VBUILD 829488 56.1s (batched, 4 threads)
+VBUILD 889242 60.9s (batched, 4 threads)
+VBUILD 948996 65.9s (batched, 4 threads)
+VBUILD walk unmarked=0 room=0 evict=0 failed=0
+VBUILD done 995904 70.2s (batched, 4 threads)
+VL1 main 995904 of 1000000 built 70.2s
+VL1 4096 into W 0.1s: frozen 1, W live 0

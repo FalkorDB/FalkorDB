@@ -1214,18 +1214,19 @@ pub mod vl1 {
                 return;
             }
             let h_new = (k2 + 2) / 2;
-            let words: Vec<u32> = (0..h_new)
-                .map(|j| {
-                    let lo = no[2 * j] as u32;
-                    let hi = if 2 * j + 1 <= k2 { no[2 * j + 1] as u32 } else { 0 };
-                    debug_assert!(lo <= 0xFFFF && hi <= 0xFFFF);
-                    lo | (hi << 16)
-                })
-                .collect();
+            // Encoded straight into place: no allocation per edit.
+            let enc = |j: usize| {
+                let lo = no[2 * j] as u32;
+                let hi = if 2 * j + 1 <= k2 { no[2 * j + 1] as u32 } else { 0 };
+                debug_assert!(lo <= 0xFFFF && hi <= 0xFFFF);
+                lo | (hi << 16)
+            };
             if h_new == h_old {
-                self.data[..h_new].copy_from_slice(&words);
+                for j in 0..h_new {
+                    self.data[j] = enc(j);
+                }
             } else {
-                self.data.splice(0..h_old, words);
+                self.data.splice(0..h_old, (0..h_new).map(enc));
             }
         }
     }
