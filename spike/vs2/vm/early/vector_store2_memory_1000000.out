@@ -1,0 +1,23 @@
+
+running 1 test
+{"nodes":"vs2","leaf_requested":280,"leaf_class":320,"dir_requested":2064,"dir_class":2560,"upper_requested":2064,"upper_class":2560,"vector_requested_d128":576,"vector_class_d128":640,"vector_requested_d768":3136,"vector_class_d768":3584,"value_size":16}
+{"alloc_bytes_per_vector":604.2}
+{"memory":"spread_1_in_1","n":1000000,"structure":{"uppers":1,"dirs":123,"leaves":31250,"live":1000000,"root_len":1,"requested":9006008,"class":10317520,"requested_per_vector":9.01,"class_per_vector":10.32}}
+{"memory":"spread_1_in_4","n":1000000,"structure":{"uppers":2,"dirs":489,"leaves":125000,"live":1000000,"root_len":2,"requested":36013496,"class":41257040,"requested_per_vector":36.01,"class_per_vector":41.26}}
+{"memory":"spread_1_in_100","n":1000000,"structure":{"uppers":48,"dirs":12208,"leaves":1000000,"live":1000000,"root_len":48,"requested":305296936,"class":351375920,"requested_per_vector":305.30,"class_per_vector":351.38}}
+{"memory":"spread_1_in_1000","n":1000000,"structure":{"uppers":477,"dirs":122071,"leaves":1000000,"live":1000000,"root_len":477,"requested":532943208,"class":633727024,"requested_per_vector":532.94,"class_per_vector":633.73}}
+{"memory":"dense_after_deleting_50pct","n":1000000,"structure":{"uppers":1,"dirs":123,"leaves":31250,"live":500000,"root_len":1,"requested":9006008,"class":10317520,"requested_per_vector":18.01,"class_per_vector":20.64}}
+{"memory":"dense_after_deleting_90pct","n":1000000,"structure":{"uppers":1,"dirs":123,"leaves":30209,"live":100000,"root_len":1,"requested":8714528,"class":9984400,"requested_per_vector":87.15,"class_per_vector":99.84}}
+{"delete":500000,"n":1000000,"ns_mean":7036,"ns_p50":6960,"ns_p99":16799,"ns_max":99878,"bytes_copied_per_delete":4456,"structure_after":{"uppers":1,"dirs":123,"leaves":31250,"live":500000,"root_len":1,"requested":9005984,"class":10317496,"requested_per_vector":18.01,"class_per_vector":20.63}}
+{"reuse":250000,"n":1000000,"ns_mean":7185,"ns_p50":7200,"ns_p99":16800,"ns_max":94118,"bytes_copied_per_set":4456,"structure_after":{"uppers":1,"dirs":123,"leaves":31250,"live":750000,"root_len":1,"requested":9005984,"class":10317496,"requested_per_vector":12.01,"class_per_vector":13.76}}
+{"correct":true,"pre_ids_checked":1000000,"mid_ids_checked":1000000,"newest_ids_checked":1000000,"pre_len":1000000,"mid_len":750000,"newest_len":750000}
+{"memory_returns":true,"n":1000000,"alloc_built":616320912,"alloc_after_drop":461989776,"fresh_store_of_live_content":465119488,"excess_after_drop":-3129712,"check_after_drop_passes":false,"alloc_with_pre_and_mid_held":784047568,"excess_with_snapshots_held":318928080,"check_with_snapshots_held_passes":false,"tolerance":3020752,"deleted_vectors_bytes":302075200,"structure_built":{"uppers":1,"dirs":123,"leaves":31250,"live":1000000,"root_len":1,"requested":9006008,"class":10317520,"requested_per_vector":9.01,"class_per_vector":10.32},"structure_now":{"uppers":1,"dirs":123,"leaves":31250,"live":750000,"root_len":1,"requested":9005984,"class":10317496,"requested_per_vector":12.01,"class_per_vector":13.76},"structure_fresh":{"uppers":1,"dirs":123,"leaves":31250,"live":750000,"root_len":1,"requested":9006008,"class":10317520,"requested_per_vector":12.01,"class_per_vector":13.76}}
+test index::falkordb::vector::tests::vector_store2_memory ... FAILED
+
+failures:
+
+failures:
+    index::falkordb::vector::tests::vector_store2_memory
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 951 filtered out; finished in 13.52s
+

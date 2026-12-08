@@ -8491,6 +8491,15 @@ mod tests {
             (bf.uppers, bf.dirs, bf.leaves, bf.live),
             "the structure matches its live content, node for node"
         );
+        // The allocator's own noise: a second fresh store of the same content, built while the
+        // first is alive.
+        let u_g0 = vs2_alloc_in_use();
+        let mut fresh2 = VecStore2::new(128);
+        for (k, v) in &entries {
+            fresh2.set(*k, F32Vector::from_slice(v));
+        }
+        let fresh2_cost = vs2_alloc_in_use() as isize - u_g0 as isize;
+        drop(fresh2);
         drop(fresh);
         drop(entries);
         let held_cost = vs2_alloc_in_use() as isize - u_start as isize;
@@ -8505,8 +8514,9 @@ mod tests {
         let pass_dropped = kept_excess.abs() <= tol;
         let pass_held = held_excess.abs() <= tol;
         println!(
-            "{{\"memory_returns\":true,\"n\":{n},\"alloc_built\":{},\"alloc_after_drop\":{kept_cost},\"fresh_store_of_live_content\":{fresh_cost},\"excess_after_drop\":{kept_excess},\"check_after_drop_passes\":{pass_dropped},\"alloc_with_pre_and_mid_held\":{held_cost},\"excess_with_snapshots_held\":{held_excess},\"check_with_snapshots_held_passes\":{pass_held},\"tolerance\":{tol},\"deleted_vectors_bytes\":{:.0},\"structure_built\":{},\"structure_now\":{},\"structure_fresh\":{}}}",
+            "{{\"memory_returns\":true,\"n\":{n},\"alloc_built\":{},\"alloc_after_drop\":{kept_cost},\"fresh_store_of_live_content\":{fresh_cost},\"excess_after_drop\":{kept_excess},\"check_after_drop_passes\":{pass_dropped},\"alloc_with_pre_and_mid_held\":{held_cost},\"excess_with_snapshots_held\":{held_excess},\"check_with_snapshots_held_passes\":{pass_held},\"tolerance\":{tol},\"second_fresh_store\":{fresh2_cost},\"fresh_vs_fresh\":{},\"deleted_vectors_bytes\":{:.0},\"structure_built\":{},\"structure_now\":{},\"structure_fresh\":{}}}",
             u_built - u_start,
+            fresh2_cost - fresh_cost,
             dels.len() as f64 * vb,
             vs2_bytes_json(&b_built),
             vs2_bytes_json(&bc),

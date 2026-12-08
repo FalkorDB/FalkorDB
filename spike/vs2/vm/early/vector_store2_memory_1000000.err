@@ -1,0 +1,4 @@
+
+thread 'index::falkordb::vector::tests::vector_store2_memory' (29371) panicked at graph/src/index/falkordb/vector.rs:8515:9:
+after the snapshots drop, the newest version costs what its content costs
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
