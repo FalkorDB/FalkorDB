@@ -23,6 +23,16 @@ GRAPH_ID = "effects_v3_aof"
 # comes back from that snapshot, exercising no effect at all -- the test would
 # pass and mean nothing.
 #
+# IT IS ENABLED THROUGH Env(useAof=True), NOT THROUGH CONFIG SET, and that is
+# the difference between this test working and only appearing to. CONFIG SET
+# appendonly yes changes the running server; it does not change the command
+# line RLTest relaunches with, so the instance came back from env.start() with
+# appendonly OFF and loaded the RDB that SIGTERM had just written on the way
+# out ("DB loaded from disk" in the log). Every probe matched, because an RDB
+# round-trip reproduces the graph perfectly -- and the AOF, the thing named in
+# the test, was never read. The assertion after the restart below is what keeps
+# that from going unnoticed again.
+#
 # Ported from the intention of Rust's testEffectsV3_06e_AofReplay. Their class
 # skips itself when FALKORDB_USE_SERVICE is set, because restarting needs a
 # private server rather than a shared container. That variable does not exist on
@@ -78,13 +88,19 @@ class testEffectsV3Aof():
         # EFFECTS_VERSION 3 because C still emits v2 by default. No replica: the
         # whole point is that this path does not need one.
         self.env, self.db = Env(env='oss',
-                moduleArgs='EFFECTS_THRESHOLD 0 EFFECTS_VERSION 3')
+                moduleArgs='EFFECTS_THRESHOLD 0 EFFECTS_VERSION 3',
+                useAof=True)
         self.con = self.env.getConnection()
 
-    def _enable_aof_on_an_empty_dataset(self):
+    def _settle_aof_on_an_empty_dataset(self):
+        # The runner started the server with --appendonly yes on an empty
+        # dataset, so the base snapshot in the manifest is empty and the graph
+        # can only come back from the incremental records. This waits for that
+        # initial rewrite to finish and checks the instance really is running
+        # on the AOF.
+        #
         # appendfsync always so a query's records are on disk by the time its
         # reply returns, rather than relying on timing
-        self.con.config_set("appendonly", "yes")
         self.con.config_set("appendfsync", "always")
 
         deadline = time.time() + 60
@@ -129,7 +145,7 @@ class testEffectsV3Aof():
         return [g.ro_query(q).result_set for q in self.PROBES]
 
     def test01_a_graph_rebuilds_from_an_effects_only_aof(self):
-        self._enable_aof_on_an_empty_dataset()
+        self._settle_aof_on_an_empty_dataset()
 
         g = Graph(self.con, GRAPH_ID)
         for q in self.WORKLOAD:
@@ -178,6 +194,14 @@ class testEffectsV3Aof():
         self.env.start()
         self.con = self.env.getConnection()
 
+        # THE RESTART HAS TO BE ON THE AOF. Without this the probes below
+        # pass just as well against a server that came back from an RDB, which
+        # is exactly what used to happen -- see the note at the top of the file.
+        self.env.assertEqual(
+                self.con.info("persistence").get("aof_enabled"), 1,
+                message="the restarted instance is not running on the AOF, so "
+                        "the probes below say nothing about effects replay")
+
         after = self._probe_all()
 
         for q, a, b in zip(self.PROBES, before, after):
@@ -190,7 +214,7 @@ class testEffectsV3Aof():
         # Nothing further to assert here. What makes the effects the carrier is
         # established above -- effects present, no queries alongside them, and
         # a base snapshot taken while the dataset was empty, which
-        # _enable_aof_on_an_empty_dataset is what guarantees. An earlier version
+        # _settle_aof_on_an_empty_dataset is what guarantees. An earlier version
         # repeated the effect-count assertion at this point under a comment
         # about the base snapshot, which is a claim that assertion does not
         # make.
