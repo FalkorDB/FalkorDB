@@ -11,7 +11,7 @@ namespace FalkorExpr.Eval
 variable {V : Type} (O : Ops V)
 
 mutual
-/-- `eval_node` (eval.rs) with `eval_compound` (:535) and `eval_case` (:495): the arms in
+/-- `eval_node` (eval.rs) with `eval_compound` and `eval_case`: the arms in
 source order. -/
 def evalNode (ev : Ev V) (c : Compound V) (env : Option (Nat → Option V)) : E V → Except String V
   | .const v => .ok v
@@ -137,7 +137,7 @@ def evalRev (ev : Ev V) (c : Compound V) (env : Option (Nat → Option V)) :
     let r ← evalRev ev c env cs
     let v ← evalNode ev c env ch
     .ok (v :: r)
-/-- `eval_or` (eval.rs:556, `sc = true`) / `eval_and` (eval.rs:587, `sc = false`): children in order,
+/-- `eval_or` (`sc = true`) / `eval_and` (`sc = false`), both dispatched directly from `eval_node` since #2638: children in order,
 the first `Bool(sc)` settles it (later children are not evaluated), `Null` is remembered,
 anything else is a type error. -/
 def andOrLoop (ev : Ev V) (c : Compound V) (env : Option (Nat → Option V)) (sc seenNull : Bool) :

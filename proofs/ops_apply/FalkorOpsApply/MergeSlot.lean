@@ -26,7 +26,7 @@ Where did a value-only slot at a MERGE variable's id come from?  Before #3579, o
 Aggregate `next` (property `EmitsOnlyScope`, now proved there: `fixed3579_3368_merge_slot_free`,
 `fixed3579_3369_merge_slot_free`): a keyless `count(*)` over a 2-variable scope left its
 accumulator, unbound but present, at slot 2; `WITH c0, count(*) AS c1` over `c0, r1, b` left
-it at slot 3. That row shape is restated here (`row2`, `row3_68`, `row3_69`), not imported.
+it at slot 3. Since #3579 no such slot reaches a MERGE; the key theorems below hold for any row.
 
 Properties a fix should prove: `KeyFromBoundNodeOnly` (MERGE takes a pattern variable as given
 only when the row binds it to a node) and `MergeBindsOwnNode` (after MERGE the variable is bound
@@ -359,85 +359,5 @@ theorem fixed_binds_own_node (cl : MClause) (st : St) (r : Row) (hu : r.isBound 
         simp only [List.mem_singleton] at ho; subst ho
         exact ⟨Row.isBound_insert_self _ _ _, ⟨st.next, cl.label, cl.attr r⟩, by simp,
           Row.get_insert_self _ _ _, rfl, rfl⟩
-
-/-! ## The repros (fresh graph): rows restated from ops_aggregate `SlotReuse` -/
-
-/-- Labels `A, B, C` = 0, 1, 2; strings `'a1', 'b1', 'c1'` = 10, 11, 12. -/
-def clA : MClause := ⟨1, 0, 0, 0⟩      -- UNWIND … AS r0 MERGE (a:A {id: r0.id}):      r0, a = 0, 1
-def clB : MClause := ⟨2, 1, 1, 1⟩      -- WITH count(*) AS c0 UNWIND … AS r1 MERGE (b:B …): c0, r1, b = 0, 1, 2
-def clC68 : MClause := ⟨2, 2, 1, 2⟩    -- #3368: WITH count(*) AS c1 UNWIND … AS r2 MERGE (c:C …): c1, r2, c = 0, 1, 2
-def clC69 : MClause := ⟨3, 2, 2, 2⟩    -- #3369: WITH c0, count(*) AS c1 UNWIND … AS r2 MERGE (c:C …): c0, c1, r2, c = 0..3
-
-def st0 : St := ⟨[], 0, []⟩
-def row1 : Row := Row.ofCells [.bound (.map 10)]
-
-/-- Segment 2's MERGE input: `c0` = 1, `r1`, and the first `count(*)`'s accumulator left at
-slot 2 (= `b`), value-only (before #3579; ops_aggregate `fixed3579_countAcc_not_left`). `acc` is its value. -/
-def row2 (acc : MV) : Row := Row.ofCells [.bound (.int 1), .bound (.map 11), .valueOnly acc]
-/-- #3368's last MERGE input: `c1` = 1, `r2`, the second count's accumulator at slot 2 (= `c`). -/
-def row3_68 (acc : MV) : Row := Row.ofCells [.bound (.int 1), .bound (.map 12), .valueOnly acc]
-/-- #3369's last MERGE input: `c0`, `c1`, `r2`, and `WITH c0, count(*)`'s accumulator at slot 3
-(= `c`), value-only (before #3579; ops_aggregate `fixed3579_3369_merge_slot_free`). -/
-def row3_69 (acc : MV) : Row :=
-  Row.ofCells [.bound (.int 1), .bound (.int 1), .bound (.map 12), .valueOnly acc]
-
-/-- Run segments 1 and 2, then the last MERGE on `last`; returns (final state, last outputs). -/
-def run (key : MClause → Row → Key) (acc1 : MV) (cl : MClause) (last : Row) :
-    Except String (St × List Row) :=
-  match mergeRows key clA st0 [row1] with
-  | .error e => .error e
-  | .ok (s1, _) => match mergeRows key clB s1 [row2 acc1] with
-    | .error e => .error e
-    | .ok (s2, _) => mergeRows key cl s2 [last]
-
-def outVar (res : Except String (St × List Row)) (i : Nat) : Option (Option MV) :=
-  match res with
-  | .ok (_, [o]) => some (o.read i)
-  | _ => none
-
-def nodes (res : Except String (St × List Row)) : Option Graph :=
-  match res with
-  | .ok (s, _) => some s.g
-  | _ => none
-
-/-- **#3368 and #3369 as filed no longer reproduce on main.**  `b`'s and `c`'s MERGEs are
-different operators, so `c`'s lookup of `(op c, hash Int 1)` misses `b`'s entry
-`(op b, hash Int 1)`: `c` gets its own new node (id 2, three nodes), even with the
-unchanged `rustKey`. Model only: the live repros were not re-run on main. -/
-theorem bug3368_filed_repro_fixed_by_3050 :
-    outVar (run rustKey (.int 1) clC68 (row3_68 (.int 1))) 2 = some (some (.node 2)) ∧
-    nodes (run rustKey (.int 1) clC68 (row3_68 (.int 1))) =
-      some [⟨0, 0, .str 10⟩, ⟨1, 1, .str 11⟩, ⟨2, 2, .str 12⟩] ∧
-    outVar (run rustKey (.int 1) clC69 (row3_69 (.int 1))) 3 = some (some (.node 2)) := by
-  decide
-
-/-- Segment 2's MERGE input for a second `UNWIND` element (`{id:'b2'}` = 13): the same
-leftover accumulator. -/
-def row2b (acc : MV) : Row := Row.ofCells [.bound (.int 1), .bound (.map 13), .valueOnly acc]
-
-/-- State after segment 1 (`a`'s MERGE). -/
-def seg1 (key : MClause → Row → Key) : St :=
-  match mergeRows key clA st0 [row1] with
-  | .ok (s, _) => s
-  | .error _ => st0
-
-/-- (node count, the MERGE variable's value on each output row). -/
-def summ (res : Except String (St × List Row)) : Option (Nat × List (Option MV)) :=
-  match res with
-  | .ok (s, os) => some (s.g.length, os.map (fun o => o.read 2))
-  | .error _ => none
-
-/-- **Residual, inside one MERGE operator (model only, not re-run live).**  The key is still
-built from the value-only leftover (`KeyFromBoundNodeOnly` still fails for `rustKey`), so two
-rows of the SAME MERGE that carry the same leftover share one `(op, hash)` entry: the second
-row (`b2`) hits the first row's entry, binds `b1` and creates nothing. `fixKey` creates both
-(three nodes). The filed #3368 text already notes this ("its row also hashes `Int 2` and hits
-`b1`'s entry"). -/
-theorem same_op_leftover_shares_entry :
-    summ (mergeRows rustKey clB (seg1 rustKey) [row2 (.int 1), row2b (.int 1)]) =
-      some (2, [some (.node 1), some (.node 1)]) ∧
-    summ (mergeRows fixKey clB (seg1 fixKey) [row2 (.int 1), row2b (.int 1)]) =
-      some (3, [some (.node 1), some (.node 2)]) := by
-  decide
 
 end MergeSlot

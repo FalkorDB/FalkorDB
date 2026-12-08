@@ -126,14 +126,13 @@ The lakefile has no path dependencies. Other projects rely on its results by cit
 
 ## Coverage
 
-`COVERAGE.tsv` has 135 rows: 69 in `versioned_matrix.rs`, 51 in `tensor.rs`, 10 in `mvcc_graph.rs` and 5 in `cow.rs`.
+`COVERAGE.tsv` has 131 rows: 69 in `versioned_matrix.rs`, 51 in `tensor.rs`, 9 in `mvcc_graph.rs` and 2 in `cow.rs`.
 
 | Bucket | Rows |
 |---|---|
-| PROVEN | 134 |
-| CONDITIONAL | 1 |
+| PROVEN | 131 |
 
-- **CONDITIONAL:** `VersionedMatrix::count_in_rows`, on `LayerCount` (above).
+`VersionedMatrix::count_in_rows` is PROVEN: its counter hypothesis `LayerCount` is discharged by `proofs/graphblas_wrappers` (`CountLink.vmCountInRows_linked`). `MvccGraph::commit` and `MvccGraph::prepare` (#3751 made the native index's publish bookkeeping unconditional) keep their models: the index's per-publish work is not logical graph data and is `proofs/native_index`'s.
 
 ## What the model does not cover
 

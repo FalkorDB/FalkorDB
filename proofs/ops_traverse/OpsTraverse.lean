@@ -6,6 +6,7 @@ import OpsTraverse.ShortestPaths
 import OpsTraverse.Scans
 import OpsTraverse.Drive
 import OpsTraverse.IndexScan
+import OpsTraverse.SearchRadius
 import OpsTraverse.VarLenGlue
 import OpsTraverse.CTGlue
 import OpsTraverse.ASPFold

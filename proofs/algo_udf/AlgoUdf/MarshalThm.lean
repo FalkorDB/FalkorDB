@@ -207,6 +207,15 @@ theorem plain_obj_is_map (ps : List (List Char × JsV)) (_h1 : tag ps ≠ some "
 theorem constructor_key_roundtrips :
     rt (.map [("constructor".toList, .map [("name".toList, .str "Date")])]) := rfl
 
+/-- **#4162: a repeated key keeps its first place and its last value**, as `OrderMap::from_iter`
+does: `{b: 1, a: null, __falkor_esc_a: 2}` (the escaped key unescapes to `a`) gives
+`{b: 1, a: 2}`, the result Rust returns. -/
+theorem fromJs_dup_key_last_wins :
+    fromJs (fun _ => .null)
+      (.obj [("b".toList, .num (.integ 1)), ("a".toList, .null),
+        ("__falkor_esc_a".toList, .num (.integ 2))] .plain) =
+      .ok (.map [("b".toList, .int 1), ("a".toList, .int 2)]) := rfl
+
 /-- ... and so does `{constructor: {name: 'RegExp'}}`. -/
 theorem constructor_regexp_roundtrips :
     rt (.map [("constructor".toList, .map [("name".toList, .str "RegExp")])]) := rfl
