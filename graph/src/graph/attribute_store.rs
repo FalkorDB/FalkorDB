@@ -2156,8 +2156,8 @@ mod tests {
         );
     }
 
-    /// The same for a list-valued property: its length is read before its elements, and one the
-    /// stream cannot back has to end in an error, not in a reservation for that many.
+    /// The same for a list-valued property: its length is read before its elements, and one that
+    /// the stream cannot back has to end in an error, not in a reservation for that many.
     #[test]
     fn decode_with_count_refuses_a_list_length_the_stream_cannot_back() {
         let mut store = AttributeStore::default();
@@ -2180,7 +2180,7 @@ mod tests {
     }
 
     /// A vector property carries its dimension in the first four bytes of its buffer, read before
-    /// the elements: one the buffer cannot back has to be refused, not reserved for.
+    /// the elements: one that the buffer cannot back has to be refused, not reserved for.
     #[test]
     fn decode_with_count_refuses_a_vector_dimension_the_buffer_cannot_back() {
         let mut store = AttributeStore::default();

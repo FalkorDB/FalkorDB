@@ -431,7 +431,7 @@ class FakeMaster():
         self.psyncs = []  # the arguments of every PSYNC a replica sent
         self.sock = socket.socket()
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.sock.bind(("127.0.0.1", 0))
+        self.sock.bind(("0.0.0.0", 0))  # the server may be in another container
         self.sock.listen(5)
         self.port = self.sock.getsockname()[1]
         self.stopped = False
@@ -496,18 +496,26 @@ class testGraphRestoreResync():
             Environment.skip(None)  # replication under a sanitizer is not reliable
         # A PRIVATE SERVER, and that is what the immutable CACHE_SIZE (at its default) is for:
         # the flow matrix sends a file whose Env() sets one to a spawned instance rather than
-        # the shared service container. The fake master lives in this process, so the server
-        # has to be somewhere 127.0.0.1 reaches this process; in the service container it is
-        # not, and REPLICAOF NO ONE would also be run against the shared server.
+        # the shared service container, where REPLICAOF NO ONE would be run against the shared
+        # server. A spawned server may itself be a sibling container, so the fake master listens
+        # on every interface and the server is given the address `_master_host` finds.
         self.env, self.db = Env(env='oss', moduleArgs='CACHE_SIZE 25')
         self.conn = self.env.getConnection()
+
+    def _master_host(self):
+        # Where the server finds this process. A local server shares the host. In CI the
+        # server is a sibling container on the job's docker network, which resolves the
+        # job container by its hostname, and 127.0.0.1 there is the server itself.
+        if self.env.host == "localhost":
+            return "127.0.0.1"
+        return socket.gethostname()
 
     def test01_an_undecodable_replicated_restore_forces_a_full_resync(self):
         # a payload no reader can decode: the first byte is a name length, and
         # the payload ends right after it
         master = FakeMaster(b"\x11" + b"\x00" * 40)
         try:
-            self.conn.execute_command("REPLICAOF", "127.0.0.1", master.port)
+            self.conn.execute_command("REPLICAOF", self._master_host(), master.port)
 
             # the replica attaches, takes the restore, cannot decode it and
             # reattaches after REPLICAOF NO ONE, which drops the replication id
