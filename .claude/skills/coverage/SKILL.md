@@ -24,8 +24,7 @@ rm -f cov.profdata codecov.txt codecov.txt.all
 # link without duplicate-symbol errors; drop it with macOS's linker. RUSTDOCFLAGS
 # instruments doctests too, matching CI.
 COV_RUSTFLAGS="-C instrument-coverage -C link-arg=-Wl,--allow-multiple-definition"
-# test_hooks: GRAPH.DEBUG INDEX_BUILD, which test_mvcc.py's history tests need
-RUSTFLAGS="$COV_RUSTFLAGS" RUSTDOCFLAGS="$COV_RUSTFLAGS" cargo build --features test_hooks
+RUSTFLAGS="$COV_RUSTFLAGS" RUSTDOCFLAGS="$COV_RUSTFLAGS" cargo build
 RUSTFLAGS="$COV_RUSTFLAGS" RUSTDOCFLAGS="$COV_RUSTFLAGS" cargo test -p graph
 
 # instrumented Python + flow + TCK suites (module already built above)
@@ -67,7 +66,7 @@ docker build -t falkordb-dev -f .devcontainer/Dockerfile .
 docker run --rm -v $(pwd):/workspace -w /workspace falkordb-dev bash -c "
   find . -name '*.profraw' -delete
   CF='-C instrument-coverage -C link-arg=-Wl,--allow-multiple-definition'
-  RUSTFLAGS=\"\$CF\" RUSTDOCFLAGS=\"\$CF\" cargo build --features test_hooks
+  RUSTFLAGS=\"\$CF\" RUSTDOCFLAGS=\"\$CF\" cargo build
   RUSTFLAGS=\"\$CF\" RUSTDOCFLAGS=\"\$CF\" cargo test -p graph
   source /data/venv/bin/activate
   pytest tests/test_e2e.py tests/test_functions.py tests/test_mvcc.py tests/test_concurrency.py -vv
