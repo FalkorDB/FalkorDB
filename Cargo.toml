@@ -46,7 +46,6 @@ thiserror = "2"
 arcstr = "1.2.0"
 crossfire = "3.1.19"
 graph = { path = "graph", version = "0.1.0" }
-lazy_static = "1.5.0"
 libc = "0.2"
 parking_lot = { version = "0.13.0", features = ["arc_lock"] }
 valkey-module = { version = "0.2.0", features = ["use-redismodule-api"] }

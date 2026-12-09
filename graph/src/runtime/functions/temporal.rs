@@ -47,6 +47,8 @@ use crate::runtime::{ordermap::OrderMap, runtime::Runtime, value::Value};
 use arcstr::ArcStr;
 use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 
+const UNIX_EPOCH_DATE: NaiveDate = NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
+
 fn get_int_field(
     map: &OrderMap<ArcStr, Value>,
     field: &str,
@@ -378,7 +380,7 @@ fn parse_datetime_string(s: &str) -> Result<NaiveDateTime, String> {
     let time = if let Some(tp) = time_part {
         parse_time_string(tp)?
     } else {
-        NaiveTime::from_hms_opt(0, 0, 0).unwrap()
+        NaiveTime::MIN
     };
 
     Ok(NaiveDateTime::new(date, time))
@@ -568,12 +570,12 @@ pub fn date_pure(args: &[Value]) -> Result<Value, String> {
     match args.first() {
         Some(Value::Map(map)) => {
             let d = date_from_map(map)?;
-            let ts = d.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp();
+            let ts = d.and_time(NaiveTime::MIN).and_utc().timestamp();
             Ok(Value::Date(ts))
         }
         Some(Value::String(s)) => {
             let d = parse_date_string(s)?;
-            let ts = d.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp();
+            let ts = d.and_time(NaiveTime::MIN).and_utc().timestamp();
             Ok(Value::Date(ts))
         }
         Some(Value::Null) => Ok(Value::Null),
@@ -585,14 +587,12 @@ pub fn localtime_pure(args: &[Value]) -> Result<Value, String> {
     match args.first() {
         Some(Value::Map(map)) => {
             let t = time_from_map(map)?;
-            let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
-            let dt = NaiveDateTime::new(epoch, t);
+            let dt = NaiveDateTime::new(UNIX_EPOCH_DATE, t);
             Ok(Value::Time(dt.and_utc().timestamp()))
         }
         Some(Value::String(s)) => {
             let t = parse_time_string(s)?;
-            let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
-            let dt = NaiveDateTime::new(epoch, t);
+            let dt = NaiveDateTime::new(UNIX_EPOCH_DATE, t);
             Ok(Value::Time(dt.and_utc().timestamp()))
         }
         Some(Value::Null) => Ok(Value::Null),
@@ -721,7 +721,7 @@ pub fn date_struct_pure(args: &[Value]) -> Result<Value, String> {
         slot_to_int(&args[5]),
         slot_to_int(&args[6]),
     )?;
-    let ts = d.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp();
+    let ts = d.and_time(NaiveTime::MIN).and_utc().timestamp();
     Ok(Value::Date(ts))
 }
 
@@ -732,8 +732,7 @@ pub fn localtime_struct_pure(args: &[Value]) -> Result<Value, String> {
         slot_to_int(&args[1]),
         slot_to_int(&args[2]),
     )?;
-    let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
-    let dt = NaiveDateTime::new(epoch, t);
+    let dt = NaiveDateTime::new(UNIX_EPOCH_DATE, t);
     Ok(Value::Time(dt.and_utc().timestamp()))
 }
 
@@ -783,7 +782,7 @@ pub fn register(funcs: &mut Functions) {
             if args.is_empty() {
                 // Zero args: return current date
                 let now = Utc::now().date_naive();
-                let ts = now.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp();
+                let ts = now.and_time(NaiveTime::MIN).and_utc().timestamp();
                 Ok(Value::Date(ts))
             } else {
                 date_pure(args)
@@ -804,8 +803,7 @@ pub fn register(funcs: &mut Functions) {
             if args.is_empty() {
                 // Zero args: return current local time
                 let now = Utc::now().time();
-                let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
-                let dt = NaiveDateTime::new(epoch, now);
+                let dt = NaiveDateTime::new(UNIX_EPOCH_DATE, now);
                 let ts = dt.and_utc().timestamp();
                 Ok(Value::Time(ts))
             } else {
@@ -851,7 +849,7 @@ pub fn register(funcs: &mut Functions) {
         non_deterministic,
         fn date_transaction_fn(rt, _args) {
             let now = rt.transaction_timestamp.date_naive();
-            let ts = now.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp();
+            let ts = now.and_time(NaiveTime::MIN).and_utc().timestamp();
             Ok(Value::Date(ts))
         }
     );
@@ -863,8 +861,7 @@ pub fn register(funcs: &mut Functions) {
         non_deterministic,
         fn localtime_transaction_fn(rt, _args) {
             let now = rt.transaction_timestamp.time();
-            let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
-            let dt = NaiveDateTime::new(epoch, now);
+            let dt = NaiveDateTime::new(UNIX_EPOCH_DATE, now);
             let ts = dt.and_utc().timestamp();
             Ok(Value::Time(ts))
         }
