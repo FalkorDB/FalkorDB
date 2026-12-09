@@ -6,87 +6,85 @@ src/allocator.rs	disable_tracking	99	PROVEN	Allocator.step .disable: disable_cle
 src/allocator.rs	current_thread_usage	108	PROVEN	Allocator.usage: query_accounting, other_thread_invisible, fresh_thread_counts
 src/allocator.rs	net_thread_usage	116	PROVEN	Allocator.net: net_saturates, query_accounting, other_thread_invisible
 src/allocator.rs	reset_counter	125	PROVEN	Allocator.step .reset: reset_zero, query_accounting
-src/serializers/buffered_io.rs	BufferedWriter::new	43	PROVEN	BufferedIO.writeAll starts from ⟨[],[]⟩: writeAll_flatten
-src/serializers/buffered_io.rs	BufferedWriter::flush	51	PROVEN	BufferedIO.flush: flat_flush, flush_buf, G_bound (never emits an empty chunk)
-src/serializers/buffered_io.rs	BufferedWriter::accommodate	59	PROVEN	BufferedIO.accommodate: flat_accommodate, writer_layout (records never straddle chunks)
-src/serializers/buffered_io.rs	BufferedWriter::write_unsigned	68	PROVEN	BufferedIO.write: flat_write, writeAll_flatten (buffered = concatenation of logical writes, any B), writer_layout, rdb_roundtrip
-src/serializers/buffered_io.rs	BufferedWriter::write_signed	77	PROVEN	BufferedIO.write: flat_write, writeAll_flatten (buffered = concatenation of logical writes, any B), writer_layout, rdb_roundtrip
-src/serializers/buffered_io.rs	BufferedWriter::write_double	86	PROVEN	BufferedIO.write: flat_write, writeAll_flatten (buffered = concatenation of logical writes, any B), writer_layout, rdb_roundtrip
-src/serializers/buffered_io.rs	BufferedWriter::write_float	96	PROVEN	BufferedIO.write: flat_write, writeAll_flatten (buffered = concatenation of logical writes, any B), writer_layout, rdb_roundtrip
-src/serializers/buffered_io.rs	BufferedWriter::write_buffer	107	PROVEN	BufferedIO.write: flat_write, writeAll_flatten (buffered = concatenation of logical writes, any B), writer_layout, rdb_roundtrip
-src/serializers/buffered_io.rs	BufferedWriter::finish	129	PROVEN	BufferedIO.finish/G: writeAll_flatten, rdb_roundtrip
-src/serializers/buffered_io.rs	BufferedWriter::write_unsigned	135	PROVEN	BufferedIO.write: flat_write, writeAll_flatten (buffered = concatenation of logical writes, any B), writer_layout, rdb_roundtrip
-src/serializers/buffered_io.rs	BufferedWriter::write_signed	142	PROVEN	BufferedIO.write: flat_write, writeAll_flatten (buffered = concatenation of logical writes, any B), writer_layout, rdb_roundtrip
-src/serializers/buffered_io.rs	BufferedWriter::write_double	149	PROVEN	BufferedIO.write: flat_write, writeAll_flatten (buffered = concatenation of logical writes, any B), writer_layout, rdb_roundtrip
-src/serializers/buffered_io.rs	BufferedWriter::write_buffer	156	PROVEN	BufferedIO.write: flat_write, writeAll_flatten (buffered = concatenation of logical writes, any B), writer_layout, rdb_roundtrip
-src/serializers/buffered_io.rs	BufferedReader::read_unsigned	177	PROVEN	BufferedIO.readW: readW_inline, rdb_roundtrip (u64/i64 two's complement, f64/f32 bit patterns)
-src/serializers/buffered_io.rs	BufferedReader::read_signed	181	PROVEN	BufferedIO.readW: readW_inline, rdb_roundtrip (u64/i64 two's complement, f64/f32 bit patterns)
-src/serializers/buffered_io.rs	BufferedReader::read_double	185	PROVEN	BufferedIO.readW: readW_inline, rdb_roundtrip (u64/i64 two's complement, f64/f32 bit patterns)
-src/serializers/buffered_io.rs	BufferedReader::read_buffer	189	PROVEN	readW .buf (inline + blob): readW_inline, readW_blob, rdb_roundtrip
-src/serializers/buffered_io.rs	BufferedReader::new	195	PROVEN	listSrc false: rdb_roundtrip, rdb_roundtrip_256k
-src/serializers/buffered_io.rs	BufferedReader::from_slice	203	PROVEN	listSrc true: vec_roundtrip; from_slice_past_end (reads past the end call LoadStringBuffer(NULL), root cause of #2537)
-src/serializers/buffered_io.rs	BufferedReader::load_chunk	212	PROVEN	listSrc.load: rdb_roundtrip (writer chunks are non-empty: G_bound)
-src/serializers/buffered_io.rs	BufferedReader::ensure_available	221	PROVEN	BufferedIO.ensure: ensure_cons, load_head
-src/serializers/buffered_io.rs	BufferedReader::read_tag	229	PROVEN	BufferedIO.readTag: readW_inline
-src/serializers/buffered_io.rs	BufferedReader::read_bytes	246	PROVEN	BufferedIO.readBytes: readW_inline
-src/serializers/buffered_io.rs	BufferedReader::read_array	266	PROVEN	readBytes N + try_into: readW_inline
-src/serializers/buffered_io.rs	BufferedReader::read_unsigned	272	PROVEN	BufferedIO.readW: readW_inline, rdb_roundtrip (u64/i64 two's complement, f64/f32 bit patterns)
-src/serializers/buffered_io.rs	BufferedReader::read_signed	277	PROVEN	BufferedIO.readW: readW_inline, rdb_roundtrip (u64/i64 two's complement, f64/f32 bit patterns)
-src/serializers/buffered_io.rs	BufferedReader::read_double	282	PROVEN	BufferedIO.readW: readW_inline, rdb_roundtrip (u64/i64 two's complement, f64/f32 bit patterns)
-src/serializers/buffered_io.rs	BufferedReader::read_float	288	PROVEN	BufferedIO.readW: readW_inline, rdb_roundtrip (u64/i64 two's complement, f64/f32 bit patterns)
-src/serializers/buffered_io.rs	BufferedReader::read_buffer	294	PROVEN	readW .buf (inline + blob): readW_inline, readW_blob, rdb_roundtrip
-src/serializers/buffered_io.rs	PipeWriter::new	350	PROVEN	PipeWriter = BufferedWriter chunks framed by frame/pipeStream: pipe_roundtrip, pipeLoad_frame, pipeLoad_end
-src/serializers/buffered_io.rs	PipeWriter::flush	357	PROVEN	PipeWriter = BufferedWriter chunks framed by frame/pipeStream: pipe_roundtrip, pipeLoad_frame, pipeLoad_end
-src/serializers/buffered_io.rs	PipeWriter::accommodate	366	PROVEN	PipeWriter = BufferedWriter chunks framed by frame/pipeStream: pipe_roundtrip, pipeLoad_frame, pipeLoad_end
-src/serializers/buffered_io.rs	PipeWriter::finish	376	PROVEN	PipeWriter = BufferedWriter chunks framed by frame/pipeStream: pipe_roundtrip, pipeLoad_frame, pipeLoad_end
-src/serializers/buffered_io.rs	PipeWriter::write_unsigned	386	PROVEN	PipeWriter = BufferedWriter chunks framed by frame/pipeStream: pipe_roundtrip, pipeLoad_frame, pipeLoad_end
-src/serializers/buffered_io.rs	PipeWriter::write_signed	395	PROVEN	PipeWriter = BufferedWriter chunks framed by frame/pipeStream: pipe_roundtrip, pipeLoad_frame, pipeLoad_end
-src/serializers/buffered_io.rs	PipeWriter::write_double	404	PROVEN	PipeWriter = BufferedWriter chunks framed by frame/pipeStream: pipe_roundtrip, pipeLoad_frame, pipeLoad_end
-src/serializers/buffered_io.rs	PipeWriter::write_buffer	413	PROVEN	PipeWriter = BufferedWriter chunks framed by frame/pipeStream: pipe_roundtrip, pipeLoad_frame, pipeLoad_end
-src/serializers/buffered_io.rs	PipeReader::read_unsigned	444	PROVEN	readW over pipeSrc: pipe_roundtrip
-src/serializers/buffered_io.rs	PipeReader::read_signed	450	PROVEN	readW over pipeSrc: pipe_roundtrip
-src/serializers/buffered_io.rs	PipeReader::read_double	456	PROVEN	readW over pipeSrc: pipe_roundtrip
-src/serializers/buffered_io.rs	PipeReader::read_buffer	462	PROVEN	readW over pipeSrc: pipe_roundtrip
-src/serializers/buffered_io.rs	PipeReader::new	488	PROVEN	readW over pipeSrc: pipe_roundtrip
-src/serializers/buffered_io.rs	PipeReader::load_chunk	498	PROVEN	pipeLoad: pipeLoad_frame, pipeLoad_end (zero length = end of stream)
-src/serializers/buffered_io.rs	PipeReader::ensure_available	515	PROVEN	readW over pipeSrc: pipe_roundtrip
-src/serializers/buffered_io.rs	PipeReader::read_tag	522	PROVEN	readW over pipeSrc: pipe_roundtrip
-src/serializers/buffered_io.rs	PipeReader::read_bytes	538	PROVEN	readW over pipeSrc: pipe_roundtrip
-src/serializers/buffered_io.rs	PipeReader::close	555	AXIOMATISED	drops the OwnedFd (close(2)); no logic
-src/serializers/buffered_io.rs	VecWriter::new	576	PROVEN	vecWrite: vecWrite_cons, vec_roundtrip (from_slice reads it back)
-src/serializers/buffered_io.rs	VecWriter::into_vec	581	PROVEN	vecWrite: vecWrite_cons, vec_roundtrip (from_slice reads it back)
-src/serializers/buffered_io.rs	VecWriter::write_unsigned	587	PROVEN	vecWrite: vecWrite_cons, vec_roundtrip (from_slice reads it back)
-src/serializers/buffered_io.rs	VecWriter::write_signed	595	PROVEN	vecWrite: vecWrite_cons, vec_roundtrip (from_slice reads it back)
-src/serializers/buffered_io.rs	VecWriter::write_double	603	PROVEN	vecWrite: vecWrite_cons, vec_roundtrip (from_slice reads it back)
-src/serializers/buffered_io.rs	VecWriter::write_buffer	611	PROVEN	vecWrite: vecWrite_cons, vec_roundtrip (from_slice reads it back)
-src/serializers/buffered_io.rs	write_all_fd	626	AXIOMATISED	std File::write_all/read_exact on the pipe fd (OS I/O); pipeLoad models a short read as Err
-src/serializers/buffered_io.rs	read_all_fd	641	AXIOMATISED	std File::write_all/read_exact on the pipe fd (OS I/O); pipeLoad models a short read as Err
+src/serializers/buffered_io.rs	BufferedWriter::new	40	PROVEN	BufferedIO.writeAll starts from ⟨[],[]⟩: writeAll_flatten
+src/serializers/buffered_io.rs	BufferedWriter::flush	48	PROVEN	BufferedIO.flush: flat_flush, flush_buf, G_bound (never emits an empty chunk)
+src/serializers/buffered_io.rs	BufferedWriter::accommodate	56	PROVEN	BufferedIO.accommodate: flat_accommodate, writer_layout (records never straddle chunks)
+src/serializers/buffered_io.rs	BufferedWriter::write_unsigned	65	PROVEN	BufferedIO.write: flat_write, writeAll_flatten (buffered = concatenation of logical writes, any B), writer_layout, rdb_roundtrip
+src/serializers/buffered_io.rs	BufferedWriter::write_signed	74	PROVEN	BufferedIO.write: flat_write, writeAll_flatten (buffered = concatenation of logical writes, any B), writer_layout, rdb_roundtrip
+src/serializers/buffered_io.rs	BufferedWriter::write_double	83	PROVEN	BufferedIO.write: flat_write, writeAll_flatten (buffered = concatenation of logical writes, any B), writer_layout, rdb_roundtrip
+src/serializers/buffered_io.rs	BufferedWriter::write_buffer	94	PROVEN	BufferedIO.write: flat_write, writeAll_flatten (buffered = concatenation of logical writes, any B), writer_layout, rdb_roundtrip
+src/serializers/buffered_io.rs	BufferedWriter::finish	116	PROVEN	BufferedIO.finish/G: writeAll_flatten, rdb_roundtrip
+src/serializers/buffered_io.rs	BufferedWriter::write_unsigned	122	PROVEN	BufferedIO.write: flat_write, writeAll_flatten (buffered = concatenation of logical writes, any B), writer_layout, rdb_roundtrip
+src/serializers/buffered_io.rs	BufferedWriter::write_signed	129	PROVEN	BufferedIO.write: flat_write, writeAll_flatten (buffered = concatenation of logical writes, any B), writer_layout, rdb_roundtrip
+src/serializers/buffered_io.rs	BufferedWriter::write_double	136	PROVEN	BufferedIO.write: flat_write, writeAll_flatten (buffered = concatenation of logical writes, any B), writer_layout, rdb_roundtrip
+src/serializers/buffered_io.rs	BufferedWriter::write_buffer	143	PROVEN	BufferedIO.write: flat_write, writeAll_flatten (buffered = concatenation of logical writes, any B), writer_layout, rdb_roundtrip
+src/serializers/buffered_io.rs	BufferedReader::read_unsigned	164	PROVEN	BufferedIO.readW: readW_inline, rdb_roundtrip (u64/i64 two's complement, f64 bit patterns)
+src/serializers/buffered_io.rs	BufferedReader::read_signed	168	PROVEN	BufferedIO.readW: readW_inline, rdb_roundtrip (u64/i64 two's complement, f64 bit patterns)
+src/serializers/buffered_io.rs	BufferedReader::read_double	172	PROVEN	BufferedIO.readW: readW_inline, rdb_roundtrip (u64/i64 two's complement, f64 bit patterns)
+src/serializers/buffered_io.rs	BufferedReader::read_buffer	176	PROVEN	readW .buf (inline + blob): readW_inline, readW_blob, rdb_roundtrip
+src/serializers/buffered_io.rs	BufferedReader::new	182	PROVEN	listSrc false: rdb_roundtrip, rdb_roundtrip_256k
+src/serializers/buffered_io.rs	BufferedReader::from_slice	190	PROVEN	listSrc true: vec_roundtrip; from_slice_past_end (reads past the end call LoadStringBuffer(NULL), root cause of #2537)
+src/serializers/buffered_io.rs	BufferedReader::load_chunk	199	PROVEN	listSrc.load: rdb_roundtrip (writer chunks are non-empty: G_bound)
+src/serializers/buffered_io.rs	BufferedReader::ensure_available	208	PROVEN	BufferedIO.ensure: ensure_cons, load_head
+src/serializers/buffered_io.rs	BufferedReader::read_tag	216	PROVEN	BufferedIO.readTag: readW_inline
+src/serializers/buffered_io.rs	BufferedReader::read_bytes	233	PROVEN	BufferedIO.readBytes: readW_inline
+src/serializers/buffered_io.rs	BufferedReader::read_array	253	PROVEN	readBytes N + try_into: readW_inline
+src/serializers/buffered_io.rs	BufferedReader::read_unsigned	259	PROVEN	BufferedIO.readW: readW_inline, rdb_roundtrip (u64/i64 two's complement, f64 bit patterns)
+src/serializers/buffered_io.rs	BufferedReader::read_signed	264	PROVEN	BufferedIO.readW: readW_inline, rdb_roundtrip (u64/i64 two's complement, f64 bit patterns)
+src/serializers/buffered_io.rs	BufferedReader::read_double	269	PROVEN	BufferedIO.readW: readW_inline, rdb_roundtrip (u64/i64 two's complement, f64 bit patterns)
+src/serializers/buffered_io.rs	BufferedReader::read_buffer	275	PROVEN	readW .buf (inline + blob): readW_inline, readW_blob, rdb_roundtrip
+src/serializers/buffered_io.rs	PipeWriter::new	331	PROVEN	PipeWriter = BufferedWriter chunks framed by frame/pipeStream: pipe_roundtrip, pipeLoad_frame, pipeLoad_end
+src/serializers/buffered_io.rs	PipeWriter::flush	338	PROVEN	PipeWriter = BufferedWriter chunks framed by frame/pipeStream: pipe_roundtrip, pipeLoad_frame, pipeLoad_end
+src/serializers/buffered_io.rs	PipeWriter::accommodate	347	PROVEN	PipeWriter = BufferedWriter chunks framed by frame/pipeStream: pipe_roundtrip, pipeLoad_frame, pipeLoad_end
+src/serializers/buffered_io.rs	PipeWriter::finish	357	PROVEN	PipeWriter = BufferedWriter chunks framed by frame/pipeStream: pipe_roundtrip, pipeLoad_frame, pipeLoad_end
+src/serializers/buffered_io.rs	PipeWriter::write_unsigned	367	PROVEN	PipeWriter = BufferedWriter chunks framed by frame/pipeStream: pipe_roundtrip, pipeLoad_frame, pipeLoad_end
+src/serializers/buffered_io.rs	PipeWriter::write_signed	376	PROVEN	PipeWriter = BufferedWriter chunks framed by frame/pipeStream: pipe_roundtrip, pipeLoad_frame, pipeLoad_end
+src/serializers/buffered_io.rs	PipeWriter::write_double	385	PROVEN	PipeWriter = BufferedWriter chunks framed by frame/pipeStream: pipe_roundtrip, pipeLoad_frame, pipeLoad_end
+src/serializers/buffered_io.rs	PipeWriter::write_buffer	394	PROVEN	PipeWriter = BufferedWriter chunks framed by frame/pipeStream: pipe_roundtrip, pipeLoad_frame, pipeLoad_end
+src/serializers/buffered_io.rs	PipeReader::read_unsigned	425	PROVEN	readW over pipeSrc: pipe_roundtrip
+src/serializers/buffered_io.rs	PipeReader::read_signed	431	PROVEN	readW over pipeSrc: pipe_roundtrip
+src/serializers/buffered_io.rs	PipeReader::read_double	437	PROVEN	readW over pipeSrc: pipe_roundtrip
+src/serializers/buffered_io.rs	PipeReader::read_buffer	443	PROVEN	readW over pipeSrc: pipe_roundtrip
+src/serializers/buffered_io.rs	PipeReader::new	469	PROVEN	readW over pipeSrc: pipe_roundtrip
+src/serializers/buffered_io.rs	PipeReader::load_chunk	479	PROVEN	pipeLoad: pipeLoad_frame, pipeLoad_end (zero length = end of stream)
+src/serializers/buffered_io.rs	PipeReader::ensure_available	496	PROVEN	readW over pipeSrc: pipe_roundtrip
+src/serializers/buffered_io.rs	PipeReader::read_tag	503	PROVEN	readW over pipeSrc: pipe_roundtrip
+src/serializers/buffered_io.rs	PipeReader::read_bytes	519	PROVEN	readW over pipeSrc: pipe_roundtrip
+src/serializers/buffered_io.rs	PipeReader::close	536	AXIOMATISED	drops the OwnedFd (close(2)); no logic
+src/serializers/buffered_io.rs	VecWriter::new	557	PROVEN	vecWrite: vecWrite_cons, vec_roundtrip (from_slice reads it back)
+src/serializers/buffered_io.rs	VecWriter::into_vec	562	PROVEN	vecWrite: vecWrite_cons, vec_roundtrip (from_slice reads it back)
+src/serializers/buffered_io.rs	VecWriter::write_unsigned	568	PROVEN	vecWrite: vecWrite_cons, vec_roundtrip (from_slice reads it back)
+src/serializers/buffered_io.rs	VecWriter::write_signed	576	PROVEN	vecWrite: vecWrite_cons, vec_roundtrip (from_slice reads it back)
+src/serializers/buffered_io.rs	VecWriter::write_double	584	PROVEN	vecWrite: vecWrite_cons, vec_roundtrip (from_slice reads it back)
+src/serializers/buffered_io.rs	VecWriter::write_buffer	592	PROVEN	vecWrite: vecWrite_cons, vec_roundtrip (from_slice reads it back)
+src/serializers/buffered_io.rs	write_all_fd	607	AXIOMATISED	std File::write_all/read_exact on the pipe fd (OS I/O); pipeLoad models a short read as Err
+src/serializers/buffered_io.rs	read_all_fd	622	AXIOMATISED	std File::write_all/read_exact on the pipe fd (OS I/O); pipeLoad models a short read as Err
 src/serializers/mod.rs	VirtualKeyState::new	48	PROVEN	Serial.VKS.new: VKS.clear_eq_new
 src/serializers/mod.rs	VirtualKeyState::clear	55	PROVEN	Serial.VKS.clear: VKS.clear_eq_new
 src/serializers/mod.rs	DecodeState::new	110	PROVEN	Serial.DS.new: DS.new_empty
-src/serializers/mod.rs	DecodeState::clear	120	PROVEN	Serial.DS.clear: DS.clear_eq_new
-src/serializers/mod.rs	Header::encode	145	PROVEN	Serial.encH: decH_encH
-src/serializers/mod.rs	Header::null_terminated	149	PROVEN	Serial.nullTerm: strip_nullTerm
-src/serializers/mod.rs	Header::decode	174	PROVEN	Serial.decH: decH_encH, decH_flag_nonzero
-src/serializers/mod.rs	Header::from_graph	222	PROVEN	Serial.fromGraph: fromGraph_inv (flag count = rc)
-src/serializers/mod.rs	null_terminated	254	PROVEN	Serial.nullTerm: strip_nullTerm
-src/serializers/mod.rs	strip_null_terminator	262	PROVEN	Serial.strip: strip_nullTerm, strip_noterm
-src/serializers/mod.rs	Schema::encode	271	PROVEN	Serial.encSchema: decSchema_encSchema (decode∘encode = normSchema)
-src/serializers/mod.rs	encode_schema_index_block	347	PROVEN	Serial.encIdx: decIdx_enc; #3514: phonetic off written as C's "no" (Serial.encPh, encPh_c_on_iff)
-src/serializers/mod.rs	encode_constraint_block	453	PROVEN	Serial.encCons: decConsBlock, cons_unknown_prop (unknown prop -> id 0, latent)
-src/serializers/mod.rs	Schema::decode	481	PROVEN	Serial.decSchema: decSchema_encSchema
-src/serializers/mod.rs	decode_schema_entry	543	PROVEN	Serial.decEntry/decIdx/decCons1: decEntry_enc, decCons1_enc
-src/serializers/mod.rs	decode_index_field	645	PROVEN	Serial.decField (#3514, main: one field per set type, no type/unknown bit refused, C "no" phonetic read as off; name verbatim since #3252): decField_encField (Rust round trip, every attribute name), field_name_kept, field_prefix_kept; SerialCLayout: decField_encFieldC (every C multi-type entry decodes to exactly its types), decField_empty_refused, decField_unknown_bit_refused, decField_c_phonetic_no_off; W4-redis-2 and #3514 counterexamples removed (17ccc5412) (#3484 fixed by #3514 a0ba12950)
-src/serializers/mod.rs	Schema::from_graph	735	PROVEN	Serial.schemaFromGraph: schemaFromGraph_fields
+src/serializers/mod.rs	DecodeState::clear	119	PROVEN	Serial.DS.clear: DS.clear_eq_new
+src/serializers/mod.rs	Header::encode	143	PROVEN	Serial.encH: decH_encH
+src/serializers/mod.rs	Header::null_terminated	147	PROVEN	Serial.nullTerm: strip_nullTerm
+src/serializers/mod.rs	Header::decode	172	PROVEN	Serial.decH: decH_encH, decH_flag_nonzero
+src/serializers/mod.rs	Header::from_graph	220	PROVEN	Serial.fromGraph: fromGraph_inv (flag count = rc)
+src/serializers/mod.rs	null_terminated	252	PROVEN	Serial.nullTerm: strip_nullTerm
+src/serializers/mod.rs	strip_null_terminator	260	PROVEN	Serial.strip: strip_nullTerm, strip_noterm
+src/serializers/mod.rs	Schema::encode	269	PROVEN	Serial.encSchema: decSchema_encSchema (decode∘encode = normSchema)
+src/serializers/mod.rs	encode_schema_index_block	345	PROVEN	Serial.encIdx: decIdx_enc; #3514: phonetic off written as C's "no" (Serial.encPh, encPh_c_on_iff)
+src/serializers/mod.rs	encode_constraint_block	451	PROVEN	Serial.encCons: decConsBlock, cons_unknown_prop (unknown prop -> id 0, latent)
+src/serializers/mod.rs	Schema::decode	479	PROVEN	Serial.decSchema: decSchema_encSchema
+src/serializers/mod.rs	decode_schema_entry	541	PROVEN	Serial.decEntry/decIdx/decCons1: decEntry_enc, decCons1_enc
+src/serializers/mod.rs	decode_index_field	643	PROVEN	Serial.decField (#3514, main: one field per set type, no type/unknown bit refused, C "no" phonetic read as off; name verbatim since #3252): decField_encField (Rust round trip, every attribute name), field_name_kept, field_prefix_kept; SerialCLayout: decField_encFieldC (every C multi-type entry decodes to exactly its types), decField_empty_refused, decField_unknown_bit_refused, decField_c_phonetic_no_off; W4-redis-2 and #3514 counterexamples removed (17ccc5412) (#3484 fixed by #3514 a0ba12950)
+src/serializers/mod.rs	Schema::from_graph	733	PROVEN	Serial.schemaFromGraph: schemaFromGraph_fields
 src/reply.rs	write_f	42	PROVEN	Resp.wf (#3043): wf_c (= C %f, NaN as nan), fmtS_floats_c, fmtS_vec_c
 src/reply.rs	format_value_to_string	55	PROVEN	Resp.fmtS (verbose list/map/path/vec leaf): verbose_emits; floats/vectors print as C (fmtS_floats_c, fmtS_vec_c, #3043)
 src/reply.rs	reply_with_str	119	AXIOMATISED	RM_ReplyWithStringBuffer: Resp.Call.str (bulk leaf)
 src/reply.rs	format_g	129	AXIOMATISED	libc snprintf %.*g: Compact.Env.fmt (abstract)
-src/reply.rs	reply_compact_value	151	PROVEN	Resp.encC call stream given the entity lookups: compact_emits (= Compact.encPair, decoded by Compact.dec_enc); postponed label array closed by Emits.postponed. Lookups: RelLookup.compactRel; OPEN BUG #3447 deleted edge of an unregistered type panics at :260 (bug3447_compact_cancelled_new_type_panics; replyTotal_of_registered under RegisteredTypes)
-src/reply.rs	reply_verbose_value	363	PROVEN	Resp.encVb: verbose_emits given the entity lookups (node/edge postponed arrays closed with exact counts); lookups RelLookup.verboseRel (deleted -> pending -> graph via Runtime::get_relationship_type since #3462; verboseRelFixed_total, fixed3449_record_abort); postponed_wrong_len; top-level point = C text (pointStr_c, verbose_point_c, #3043)
-src/reply.rs	reply_stats	545	PROVEN	Resp.statCalls: stats_emits, statsLen_eq (announced length = lines sent)
-src/reply.rs	reply_query	685	PROVEN	Resp.queryCalls (ReplyFormat::Verbose = (false, None), Compact{schema} = (true, schema), #3757) over Resp.resultCalls: query_verbose_reply, query_verbose_noreturn (verbose never sends the schema element), query_compact_reply + Compact.decReply_enc, query_compact_schema_reply, query_schema_noreturn; resultCalls: compact_reply, verbose_reply, noreturn_reply, noreturn_schema_reply, compact_schema_reply, verbose_schema_reply; bytes_of_emits (RESP2 bytes)
-src/reply.rs	reply_schema	641	PROVEN	Resp.schemaCalls (#3757): schema_emits (hash alone, or hash + labels/relationshipTypes/propertyKeys as a 2n-element map), i64OfU64_spec (u64 hash sent as its i64 bit pattern)
+src/reply.rs	reply_compact_value	150	PROVEN	Resp.encC call stream given the entity lookups: compact_emits (= Compact.encPair, decoded by Compact.dec_enc); postponed label array closed by Emits.postponed. Lookups: RelLookup.compactRel; OPEN BUG #3447 deleted edge of an unregistered type panics at :260 (bug3447_compact_cancelled_new_type_panics; replyTotal_of_registered under RegisteredTypes)
+src/reply.rs	reply_verbose_value	361	PROVEN	Resp.encVb: verbose_emits given the entity lookups (node/edge postponed arrays closed with exact counts); lookups RelLookup.verboseRel (deleted -> pending -> graph via Runtime::get_relationship_type since #3462; verboseRelFixed_total, fixed3449_record_abort); postponed_wrong_len; top-level point = C text (pointStr_c, verbose_point_c, #3043)
+src/reply.rs	reply_stats	543	PROVEN	Resp.statCalls: stats_emits, statsLen_eq (announced length = lines sent)
+src/reply.rs	reply_query	683	PROVEN	Resp.queryCalls (ReplyFormat::Verbose = (false, None), Compact{schema} = (true, schema), #3757) over Resp.resultCalls: query_verbose_reply, query_verbose_noreturn (verbose never sends the schema element), query_compact_reply + Compact.decReply_enc, query_compact_schema_reply, query_schema_noreturn; resultCalls: compact_reply, verbose_reply, noreturn_reply, noreturn_schema_reply, compact_schema_reply, verbose_schema_reply; bytes_of_emits (RESP2 bytes)
+src/reply.rs	reply_schema	639	PROVEN	Resp.schemaCalls (#3757): schema_emits (hash alone, or hash + labels/relationshipTypes/propertyKeys as a 2n-element map), i64OfU64_spec (u64 hash sent as its i64 bit pattern)
 src/graph_core.rs	c_graph_name	104	PROVEN	GraphCore.cGraphName: cGraphName_key (name = lossy(c_graph_key)); GraphCore.Lossy (from_utf8_lossy kept as a core-library hypothesis structure; KeyName.lossy is a separate concrete model, not bridged to it) — #2653: bug2653_nonutf8_key_mangled
 src/graph_core.rs	register_graph	140	PROVEN	GraphCore.register: register_registered, register_get; MultiDb.query (registry keyed by name only, keyspace by (db,key)) — #2782 open: bug2782_same_name_other_db_aborts refutes KeyspaceRegistered/WritesSucceed
 src/graph_core.rs	graph_is_registered	186	PROVEN	GraphCore.isRegistered: free_unregisters, free_keeps_others; MultiDb.existing_ok (under KeyspaceRegistered), bug2782_invariant_broken: OPEN BUG #2782 refutes KeyspaceRegistered on main (kept PROVEN, bug named)
@@ -283,11 +281,11 @@ src/commands/info.rs	format_avg	92	PROVEN	Commands.formatAvg: formatAvg_int
 src/commands/list.rs	c_reply_name	48	PROVEN	Commands.cReplyName: cReplyName_nonul
 src/commands/list.rs	reply_bytes	59	PROVEN	Commands.replyBytes: replyBytes_str, replyBytes_nonstr (CallReply string bytes = FFI input)
 src/commands/list.rs	graph_list	67	PROVEN	Commands.scanLoop (each element through replyBytes): scanLoop_nonul, scanLoop_strs, scanPage_nonstr, scanLoop_page_none
-src/commands/memory.rs	c_schema_name	69	PROVEN	Commands.cSchemaName = cReplyName: cReplyName_nonul
-src/commands/memory.rs	memory_report	73	PROVEN	Commands.memTotal/memFields: memTotal_sum
-src/commands/memory.rs	graph_memory	184	PROVEN	Commands.memArgs: memArgs_default, memArgs_samples (SAMPLES 0 accepted, #3053), memArgs_samples_err, memArgs_subcmd_err, memArgs_kw_err (C error texts, PR #3257)
+src/commands/memory.rs	c_schema_name	68	PROVEN	Commands.cSchemaName = cReplyName: cReplyName_nonul
+src/commands/memory.rs	memory_report	72	PROVEN	Commands.memTotal/memFields: memTotal_sum
+src/commands/memory.rs	graph_memory	183	PROVEN	Commands.memArgs: memArgs_default, memArgs_samples (SAMPLES 0 accepted, #3053), memArgs_samples_err, memArgs_subcmd_err, memArgs_kw_err (C error texts, PR #3257)
 src/commands/profile.rs	graph_profile	18	PROVEN	QueryArgs.profileFront (parse_query_flags, profile.rs:22): four_commands_share, profile_timeout_parsed, profile_timeout_garbage_rejected (#3009 fixed 557f18868), profile_other_args_ignored
-src/commands/query.rs	graph_query	42	PROVEN	QueryArgs.queryFront (parse_query_flags, query.rs:46-51, ReplyFormat): four_commands_share, rust_c_agree_except_schema, rust_ok_c_ok, COUNTEREXAMPLES rust_c_agree_refuted (#3757: SCHEMA_HASH abc refused, C skips it) and rust_c_agree_except_schemaParse_refuted (SCHEMA_HASH without --compact refused, C skips it), parse_ok_iff, parse_documented; key/graph-creation part MODELLED in MultiDb.query (#2782 bug2782_same_name_other_db_aborts) and KeyName.rustReplicatedKey (#2653 bug2653_nonutf8_key_mangled refutes ReplicatedKeyIsStored)
+src/commands/query.rs	graph_query	41	PROVEN	QueryArgs.queryFront (parse_query_flags, query.rs:46-51, ReplyFormat): four_commands_share, rust_c_agree_except_schema, rust_ok_c_ok, COUNTEREXAMPLES rust_c_agree_refuted (#3757: SCHEMA_HASH abc refused, C skips it) and rust_c_agree_except_schemaParse_refuted (SCHEMA_HASH without --compact refused, C skips it), parse_ok_iff, parse_documented; key/graph-creation part MODELLED in MultiDb.query (#2782 bug2782_same_name_other_db_aborts) and KeyName.rustReplicatedKey (#2653 bug2653_nonutf8_key_mangled refutes ReplicatedKeyIsStored)
 src/commands/record.rs	record_mut	44	PROVEN	Commands.recordShape: recordShape_two, reply shape only (+ GraphCore.writeSteps: a refused finish_write is abandoned, unkeyed_refused; write_version: QuerySession.writeVersion_takes_nothing); rendering of recorded rows: RelLookup.recordDelete/s3449abort, #3449 fixed by #3462 (inspect || snapshot_required): fixed3449_record_snapshot, fixed3449_record_abort
 src/commands/record.rs	graph_record	189	PROVEN	Commands.recordKey: recordKey_creates
 src/commands/restore.rs	graph_restore	14	PROVEN	Commands.restoreCmd: restore_no_overwrite; payload via BufferedIO.vec_roundtrip/from_slice_past_end
