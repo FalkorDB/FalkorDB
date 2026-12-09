@@ -64,7 +64,6 @@
 //! `nodeLabels`, `relationshipTypes`, `samplingSize`, `maxIterations`,
 //! etc.  Invalid keys are rejected via `validate_config_map`.
 
-#![allow(clippy::unnecessary_wraps)]
 #![allow(unsafe_op_in_unsafe_fn)]
 
 use super::{FnType, Functions, Type, empty_procedure_batch};
@@ -3237,7 +3236,6 @@ fn register_maxflow(funcs: &mut Functions) {
             {
                 None | Some(Value::Null) => None,
                 Some(Value::Float(f)) if *f >= 0.0 => Some(*f),
-                #[allow(clippy::cast_precision_loss)]
                 Some(Value::Int(i)) if *i >= 0 => Some(*i as f64),
                 _ => return Err(String::from(
                     "algo.maxFlow: 'defaultCapacity' must be a non-negative number",
@@ -3305,7 +3303,6 @@ fn register_maxflow(funcs: &mut Functions) {
                 let (s, d) = src_dst;
                 let parsed = match value {
                     Value::Float(f) if f >= 0.0 => Some(f),
-                    #[allow(clippy::cast_precision_loss)]
                     Value::Int(i) if i >= 0 => Some(i as f64),
                     _ => None,
                 };
@@ -3366,7 +3363,6 @@ fn register_maxflow(funcs: &mut Functions) {
 
                     let mut src_id = u64::from(srcs[0]) as usize;
                     let mut sink_id = u64::from(sinks[0]) as usize;
-                    #[allow(clippy::cast_lossless)]
                     let big_cap: f64 = i32::MAX as f64;
                     if multi_srcs {
                         src_id = super_src;
@@ -3443,7 +3439,6 @@ fn register_maxflow(funcs: &mut Functions) {
                     let mut sink_id = *id_to_compact
                         .get(&u64::from(sinks[0]))
                         .ok_or_else(|| String::from("algo.maxFlow: sink node is not in graph"))?;
-                    #[allow(clippy::cast_lossless)]
                     let big_cap: f64 = i32::MAX as f64;
                     if multi_srcs {
                         src_id = super_src;
@@ -3474,7 +3469,6 @@ fn register_maxflow(funcs: &mut Functions) {
                     )
                 };
 
-            #[allow(clippy::cast_lossless)]
             let overflow_factor = u32::MAX as f64;
             if min_cap.is_finite() && max_cap >= min_cap * overflow_factor {
                 return Err(String::from(

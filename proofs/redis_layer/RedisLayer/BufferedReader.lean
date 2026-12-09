@@ -45,7 +45,7 @@ def readTag (e : Nat) (r : Rd σ) : Res (Rd σ) :=
 def readBytes (n : Nat) (r : Rd σ) : Res (Bytes × Rd σ) :=
   if n ≤ r.rest.length then .ok (r.rest.take n, ⟨r.rest.drop n, r.src⟩) else .err
 
-/-- `read_unsigned/signed/double/float/buffer`; the `W` argument only says which. -/
+/-- `read_unsigned/signed/double/buffer`; the `W` argument only says which. -/
 def readW : W → Rd σ → Res (W × Rd σ)
   | .u _, r => (readTag S TYPE_UNSIGNED r).bind fun r =>
       (readBytes 8 r).bind fun (b, r) => .ok (.u (fromLE b), r)
@@ -53,8 +53,6 @@ def readW : W → Rd σ → Res (W × Rd σ)
       (readBytes 8 r).bind fun (b, r) => .ok (.s (ofU (fromLE b)), r)
   | .d _, r => (readTag S TYPE_DOUBLE r).bind fun r =>
       (readBytes 8 r).bind fun (b, r) => .ok (.d (fromLE b), r)
-  | .f _, r => (readTag S TYPE_FLOAT r).bind fun r =>
-      (readBytes 4 r).bind fun (b, r) => .ok (.f (fromLE b), r)
   | .buf _, r => (ensure S r).bind fun r =>
       match r.rest with
       | [] => .crash

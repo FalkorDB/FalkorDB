@@ -41,26 +41,26 @@ graph/src/runtime/ops/unwind.rs	next	90	PROVEN	unwind_batches, chunks_flatten, u
 # value_math owns: graph/src/runtime/functions/aggregation.rs	collect	55	(PROVEN there: AggScalar.collect: collect_fold)
 # value_math owns: graph/src/runtime/functions/aggregation.rs	count	77	(PROVEN there: AggScalar.count: count_fold)
 # value_math owns: graph/src/runtime/functions/aggregation.rs	sum	95	(PROVEN there: AggScalar.sum (FM structure): sum_fold (unreachable arm dead))
-graph/src/runtime/functions/aggregation.rs	max	119	PROVEN	MaxScalar.maxV_spec (the body on value_order's cmpV), maxV_eq_batch: maxScalar_eq_batch instantiated for compare_value on NaN-free non-null scalars (anti_scalar, nanFlag_scalar, nullFlag_scalar proved); a list with a nested NaN breaks the equivalence but the scalar body is dead (batch_agg always preferred), max_batch is covered by Agg.minmax_hom
+graph/src/runtime/functions/aggregation.rs	max	115	PROVEN	MaxScalar.maxV_spec (the body on value_order's cmpV), maxV_eq_batch: maxScalar_eq_batch instantiated for compare_value on NaN-free non-null scalars (anti_scalar, nanFlag_scalar, nullFlag_scalar proved); a list with a nested NaN breaks the equivalence but the scalar body is dead (batch_agg always preferred), max_batch is covered by Agg.minmax_hom
 # value_math owns: graph/src/runtime/functions/aggregation.rs	min	142	(PROVEN there: AggScalar.min (NaN comparisons ignored, #2917): min_step, min_from_null, min_nan)
 # value_math owns: graph/src/runtime/functions/aggregation.rs	avg	166	(PROVEN there: AggScalar.avg/avgStep: avg_count, avgStep_plain)
 # value_math owns: graph/src/runtime/functions/aggregation.rs	percentile	230	(PROVEN there: AggScalar.percentile (#3007: stored only while nothing is collected): percentile)
 # value_math owns: graph/src/runtime/functions/aggregation.rs	stdev	293	(PROVEN there: AggScalar.stdev: stdev_collects)
-graph/src/runtime/functions/aggregation.rs	about_to_overflow	338	PROVEN	Agg.aboutToOverflow: avgStep_switch_iff (avg_batch switches to incremental averaging exactly when ovf || about_to_overflow, and stays switched); avg_no_overflow_is_sum; #eval vs C (avg of [MAX,MAX,-MAX])
-graph/src/runtime/functions/aggregation.rs	count_batch	350	PROVEN	countBatch_spec, countStar_hom, countStar_rowwise, count_hom
-graph/src/runtime/functions/aggregation.rs	collect_batch	371	PROVEN	collectBatch_spec, collect_hom
-graph/src/runtime/functions/aggregation.rs	sum_batch	394	PROVEN	sum_hom (f64 accumulator: #eval of i64::MAX+1)
+graph/src/runtime/functions/aggregation.rs	about_to_overflow	334	PROVEN	Agg.aboutToOverflow: avgStep_switch_iff (avg_batch switches to incremental averaging exactly when ovf || about_to_overflow, and stays switched); avg_no_overflow_is_sum; #eval vs C (avg of [MAX,MAX,-MAX])
+graph/src/runtime/functions/aggregation.rs	count_batch	347	PROVEN	countBatch_spec, countStar_hom, countStar_rowwise, count_hom
+graph/src/runtime/functions/aggregation.rs	collect_batch	369	PROVEN	collectBatch_spec, collect_hom
+graph/src/runtime/functions/aggregation.rs	sum_batch	393	PROVEN	sum_hom (f64 accumulator: #eval of i64::MAX+1)
 graph/src/runtime/functions/aggregation.rs	max_batch	421	PROVEN	mmBatch (null and NaN comparisons ignored, #2917): minmax_hom
-graph/src/runtime/functions/aggregation.rs	avg_batch	451	PROVEN	avg_count, avg_no_overflow_is_sum, avg_hom
-graph/src/runtime/functions/aggregation.rs	min_batch	498	PROVEN	mmBatch (null and NaN comparisons ignored, #2917): minmax_hom; proofs/value_order min_nan_ignored
-graph/src/runtime/functions/aggregation.rs	percentile_batch	531	PROVEN	pctFold: pct_first_wins, pct_stable, pct_repro_first_row (W2-agg-4 fixed by #3007: first row's percentile, as C)
-graph/src/runtime/functions/aggregation.rs	stdev_batch	564	PROVEN	stdev_hom
-graph/src/runtime/functions/aggregation.rs	finalize_avg	598	PROVEN	avg_empty
-graph/src/runtime/functions/aggregation.rs	finalize_percentile_disc	616	PROVEN	disc_index_in_bounds; sort by sort_cmp_f64 (#2912): pctCmp_total (W2-agg-3 NaN panic fixed)
-graph/src/runtime/functions/aggregation.rs	finalize_percentile_cont	642	PROVEN	cont_index_in_bounds; sort by sort_cmp_f64 (#2912): pctCmp_total (W2-agg-3 fixed)
+graph/src/runtime/functions/aggregation.rs	avg_batch	452	PROVEN	avg_count, avg_no_overflow_is_sum, avg_hom
+graph/src/runtime/functions/aggregation.rs	min_batch	500	PROVEN	mmBatch (null and NaN comparisons ignored, #2917): minmax_hom; proofs/value_order min_nan_ignored
+graph/src/runtime/functions/aggregation.rs	percentile_batch	534	PROVEN	pctFold: pct_first_wins, pct_stable, pct_repro_first_row (W2-agg-4 fixed by #3007: first row's percentile, as C)
+graph/src/runtime/functions/aggregation.rs	stdev_batch	568	PROVEN	stdev_hom
+graph/src/runtime/functions/aggregation.rs	finalize_avg	602	PROVEN	avg_empty
+graph/src/runtime/functions/aggregation.rs	finalize_percentile_disc	620	PROVEN	disc_index_in_bounds; sort by sort_cmp_f64 (#2912): pctCmp_total (W2-agg-3 NaN panic fixed)
+graph/src/runtime/functions/aggregation.rs	finalize_percentile_cont	646	PROVEN	cont_index_in_bounds; sort by sort_cmp_f64 (#2912): pctCmp_total (W2-agg-3 fixed)
 # value_math owns: graph/src/runtime/functions/aggregation.rs	modf	676	(PROVEN there: AggScalar.modf: modf_recombine)
-graph/src/runtime/functions/aggregation.rs	finalize_stdev	682	PROVEN	Agg.finalizeStdev: finalizeStdev_small (n<=1 -> 0.0), finalizeStdev_big (divisor n-1), stdev_empty
-graph/src/runtime/functions/aggregation.rs	finalize_stdevp	704	PROVEN	Agg.finalizeStdevp: finalizeStdevp_empty, finalizeStdevp_nonempty (divisor n)
+graph/src/runtime/functions/aggregation.rs	finalize_stdev	685	PROVEN	Agg.finalizeStdev: finalizeStdev_small (n<=1 -> 0.0), finalizeStdev_big (divisor n-1), stdev_empty
+graph/src/runtime/functions/aggregation.rs	finalize_stdevp	707	PROVEN	Agg.finalizeStdevp: finalizeStdevp_empty, finalizeStdevp_nonempty (divisor n)
 # columnar owns: graph/src/runtime/batch.rs	any_null	144	(PROVEN there: VExpr constNull_spec (the any() scan of constant_nullness))
 graph/src/runtime/batch.rs	set	151	PROVEN	set_isNull
 graph/src/runtime/batch.rs	clear	161	PROVEN	clear_isNull

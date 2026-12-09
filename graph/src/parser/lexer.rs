@@ -347,7 +347,6 @@ impl<'a> Lexer<'a> {
     }
 
     #[inline]
-    #[allow(clippy::too_many_lines)]
     fn get_token(
         str: &'a str,
         pos: usize,
@@ -520,7 +519,6 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    #[allow(clippy::too_many_lines)]
     fn lex_numeric(
         str: &'a str,
         mut chars: Chars,

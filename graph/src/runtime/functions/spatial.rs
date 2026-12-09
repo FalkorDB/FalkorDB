@@ -21,9 +21,6 @@
 //! - Reject inputs of mismatched dimension with `"Vector dimension mismatch"`.
 //! - Are pinned by `tests/flow/test_vecsim.py::test01_vector_distance`.
 
-#![allow(clippy::unnecessary_wraps)]
-#![allow(clippy::cast_precision_loss)]
-
 use super::{FnType, Functions, Type};
 use crate::runtime::{
     runtime::Runtime,

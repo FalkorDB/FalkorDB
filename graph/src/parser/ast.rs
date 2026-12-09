@@ -1326,7 +1326,6 @@ impl<TVar: VarKind + Eq + Hash + Display> QueryIR<TVar> {
         self.inner_validate(std::iter::empty())
     }
 
-    #[allow(clippy::too_many_lines)]
     #[allow(clippy::cognitive_complexity)]
     fn inner_validate<'a, T>(
         &self,
