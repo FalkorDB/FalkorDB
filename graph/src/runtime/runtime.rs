@@ -33,10 +33,6 @@
 //! Write operations (CREATE, DELETE, SET) are batched in [`Pending`] and
 //! applied atomically by [`CommitOp`] at the end of the query.
 
-#![allow(clippy::cast_sign_loss)]
-#![allow(clippy::cast_possible_wrap)]
-#![allow(clippy::cast_possible_truncation)]
-#![allow(clippy::cast_precision_loss)]
 use crate::effects::EffectsBuffer;
 use crate::{
     graph::graph::{Graph, LabelId, NodeId, RelationshipId},

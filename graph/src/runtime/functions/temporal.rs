@@ -38,10 +38,6 @@
 //! ordinal dates (YYYYDDD), ISO week dates (YYYY-Www-D), and
 //! quarter dates (via `quarter` + `dayOfQuarter` map fields).
 
-#![allow(clippy::unnecessary_wraps)]
-#![allow(clippy::cast_precision_loss)]
-#![allow(clippy::cast_possible_truncation)]
-
 use super::{FnType, Functions, Type};
 use crate::runtime::{ordermap::OrderMap, runtime::Runtime, value::Value};
 use arcstr::ArcStr;

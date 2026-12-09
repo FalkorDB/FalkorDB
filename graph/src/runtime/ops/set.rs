@@ -147,7 +147,6 @@ impl Runtime<'_> {
         Ok(())
     }
 
-    #[allow(clippy::too_many_lines)]
     fn set_inner<R: RowView + ?Sized>(
         &self,
         items: &Vec<SetItem<LabelId, Variable>>,

@@ -38,7 +38,6 @@ use valkey_module::{Context, NextArg, ValkeyResult, ValkeyString, ValkeyValue};
 #[cfg(feature = "fuzz")]
 static FILE_ID: AtomicI32 = AtomicI32::new(0);
 
-#[allow(unused_imports)]
 pub fn graph_query(
     ctx: &Context,
     args: Vec<ValkeyString>,

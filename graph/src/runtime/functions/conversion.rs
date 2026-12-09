@@ -27,12 +27,6 @@
 //! reuse the same implementation functions but accept `Type::Any` so
 //! unsupported input types return `Null` instead of a type error.
 
-#![allow(clippy::unnecessary_wraps)]
-#![allow(clippy::cast_sign_loss)]
-#![allow(clippy::cast_possible_wrap)]
-#![allow(clippy::cast_precision_loss)]
-#![allow(clippy::cast_possible_truncation)]
-
 use super::{FnType, Functions, Type};
 use crate::runtime::{runtime::Runtime, value::Value};
 use arcstr::ArcStr;
@@ -62,14 +56,11 @@ pub fn register(funcs: &mut Functions) {
                     match s.parse::<f64>() {
                         Ok(f) if f.is_finite() => {
                             let floored = f.floor();
-                            #[allow(clippy::cast_precision_loss)]
                             let i64_max_as_f64 = i64::MAX as f64;
-                            #[allow(clippy::cast_precision_loss)]
                             let i64_min_as_f64 = i64::MIN as f64;
                             if floored >= i64_max_as_f64 || floored < i64_min_as_f64 {
                                 return Ok(Value::Null);
                             }
-                            #[allow(clippy::cast_possible_truncation)]
                             Ok(Value::Int(floored as i64))
                         }
                         _ => Ok(Value::Null),
@@ -81,7 +72,6 @@ pub fn register(funcs: &mut Functions) {
                         return Ok(Value::Null);
                     }
                     let floored = f.floor();
-                    #[allow(clippy::cast_possible_truncation)]
                     Ok(Value::Int(floored as i64))
                 }
                 Some(&Value::Bool(b)) => Ok(Value::Int(i64::from(b))),

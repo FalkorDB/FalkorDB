@@ -357,7 +357,6 @@ impl Binder {
         self.parent_to_child_scope.clear();
     }
 
-    #[allow(clippy::too_many_lines)]
     fn bind_ir(
         &mut self,
         ir: RawQueryIR,
@@ -1927,11 +1926,7 @@ impl Binder {
         Ok(Arc::new(self.bind_expr_node(expr, &root, locals)?))
     }
 
-    #[allow(
-        clippy::only_used_in_recursion,
-        clippy::too_many_lines,
-        clippy::needless_pass_by_value
-    )]
+    #[allow(clippy::only_used_in_recursion, clippy::needless_pass_by_value)]
     fn bind_expr_node(
         &mut self,
         expr: &DynTree<ExprIR<ArcStr>>,

@@ -473,7 +473,6 @@ struct PlanTree {
     udf_version: u64,
 }
 
-#[allow(clippy::non_send_fields_in_send_ty)]
 unsafe impl Send for PlanTree {}
 unsafe impl Sync for PlanTree {}
 
@@ -2649,7 +2648,6 @@ impl Graph {
         )
     }
 
-    #[allow(clippy::cast_possible_truncation)]
     pub fn get_node_label_ids(
         &self,
         id: NodeId,

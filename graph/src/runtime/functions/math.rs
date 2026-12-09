@@ -28,11 +28,6 @@
 //! `apply_pow` is the only `pub` item (re-exported from `mod.rs`) because
 //! the runtime expression evaluator uses it directly for the `^` operator.
 
-#![allow(clippy::unnecessary_wraps)]
-#![allow(clippy::cast_sign_loss)]
-#![allow(clippy::cast_possible_wrap)]
-#![allow(clippy::cast_precision_loss)]
-
 use super::{FnType, Functions, Type};
 use crate::runtime::{runtime::Runtime, value::Value};
 use arcstr::ArcStr;
