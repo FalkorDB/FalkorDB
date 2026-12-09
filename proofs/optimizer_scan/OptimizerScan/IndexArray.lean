@@ -229,7 +229,7 @@ theorem utilize_sound_ac (opq : Nat → Node → Bool) (f : F) (hf : goodFAC f =
     unfold utilize
     have hsc : ∀ L' q, L' = L → (Plan.idxScan [L] L' q).sel idx opq n = false := by
       intro L' q h; subst h
-      simp [Plan.sel, idxSel, hasAll_single, hL]
+      simp [Plan.sel, hitSel, idxSel, hasAll_single, hL]
     split
     · simp [Plan.sel, hasAll_single, hL]
     · next L' q rem hp =>
@@ -253,12 +253,12 @@ theorem utilize_sound_ac (opq : Nat → Node → Bool) (f : F) (hf : goodFAC f =
         | or as => simp [goodFAC] at hf
       subst L'
       simp only
-      split <;> (try split) <;> simp [Plan.sel, idxSel, hasAll_single, hL]
+      split <;> (try split) <;> simp [Plan.sel, hitSel, idxSel, hasAll_single, hL]
   case pos =>
     have hsel : ∀ q, (Plan.idxScan [L] L q).sel idx opq n =
-        (if canUtilize (evalIQ q) then qsem idx L q n else qholds (evalIQ q) n) := by
+        (if canUtilize (evalIQ q) then hitSel idx L (evalIQ q) n else qholds (evalIQ q) n) := by
       intro q
-      simp [Plan.sel, hL, qsem, hasAll]
+      simp [Plan.sel, hL, hasAll]
     have href : (reference [L] f).sel idx opq n = evalF opq n f := by
       simp [reference, Plan.sel, hasAll_single, hL]
     rw [href]
@@ -304,16 +304,28 @@ theorem utilize_sound_ac (opq : Nat → Node → Bool) (f : F) (hf : goodFAC f =
         | or as => simp [goodFAC] at hf
       obtain ⟨rfl, hsem, hcu⟩ := key
       have hs := hsem n hn hL
+      -- #4198: the confirmation keeps a subset of the hits, and every hit the filter accepts
+      have hle : hitSel idx L' (evalIQ q) n = true → qsem idx L' q n = true := fun h => by
+        simp only [hitSel, Bool.and_eq_true] at h; exact h.1
+      have heq : evalF opq n f = true → hitSel idx L' (evalIQ q) n = qsem idx L' q n :=
+        fun he => hitSel_eq idx L' _ n (fun _ => hH he)
+      have bridge : ∀ X : Bool, (qsem idx L' q n && X) = evalF opq n f →
+          (hitSel idx L' (evalIQ q) n && X) = evalF opq n f := by
+        intro X hx
+        cases hh : hitSel idx L' (evalIQ q) n <;> cases hq : qsem idx L' q n <;>
+          cases he : evalF opq n f <;> cases X <;> simp_all
       have sel_filter : ∀ (g : F) (p : Plan), (Plan.filter g p).sel idx opq n =
           (p.sel idx opq n && evalF opq n g) := fun _ _ => rfl
       cases hk : needsPost f <;> cases hr : rem.isEmpty <;>
         simp only [ite_true, ite_false, Bool.false_eq_true, sel_filter, hsel]
-      · rw [ite_eq_left (hcu hk)]; exact hs
+      · rw [ite_eq_left (hcu hk)]; exact bridge _ hs
       · have : rem = [] := List.isEmpty_iff.mp hr
         subst this
-        rw [ite_eq_left (hcu hk)]; simpa using hs
-      · split <;> cases hq : qsem idx L' q n <;> cases hf' : evalF opq n f <;> simp_all
-      · split <;> cases hq : qsem idx L' q n <;> cases hf' : evalF opq n f <;> simp_all
+        rw [ite_eq_left (hcu hk)]; simpa using bridge true (by simpa using hs)
+      · split <;> cases hh : hitSel idx L' (evalIQ q) n <;> cases hq : qsem idx L' q n <;>
+          cases hf' : evalF opq n f <;> simp_all
+      · split <;> cases hh : hitSel idx L' (evalIQ q) n <;> cases hq : qsem idx L' q n <;>
+          cases hf' : evalF opq n f <;> simp_all
 
 /-- **An array probe in an `OR` keeps the filter** (#3751, `needs_post_filter`'s `OR` check; it
 fixes W9-scan-1, where the OR branch used to drop the filter of an array-contains disjunct and the

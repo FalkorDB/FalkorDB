@@ -155,11 +155,12 @@ theorem nodeKey_injective (a b : Nat) (ha : a < 2 ^ 64) (hb : b < 2 ^ 64)
 
 /-! ## `int_loses_f64_precision` -/
 
-theorem mask_bits : ∀ i, i < 63 → 52 ≤ i → (MASK).testBit i = true := by decide
+theorem mask_bits : ∀ i, i < 64 → 52 ≤ i → (MASK).testBit i = true := by decide
 
 /-- If `int_loses_f64_precision` says "exact", `|i| < 2^52` (exactly
-representable, with a spare bit) or `|i| ≥ 2^63` (only `i64::MIN`, which is
-`-2^63`, a power of two, also exact). -/
+representable, with a spare bit) or `|i| ≥ 2^63` (beyond `i64`; since #4198
+the mask covers bit 63, so `i64::MIN` is no longer let through:
+`intLosesPrecision_exact`). -/
 theorem intLosesPrecision_sound (i : Int) (hm : intLosesPrecision i = false) :
     i.natAbs < 2 ^ 52 ∨ 2 ^ 63 ≤ i.natAbs := by
   simp only [intLosesPrecision, bne_eq_false_iff_eq] at hm
@@ -168,13 +169,30 @@ theorem intLosesPrecision_sound (i : Int) (hm : intLosesPrecision i = false) :
   · left
     apply Nat.lt_pow_two_of_testBit
     intro j hj
-    by_cases hj2 : j < 63
+    by_cases hj2 : j < 64
     · have := congrArg (fun x => x.testBit j) hm
       simp only [Nat.testBit_and, Nat.zero_testBit, mask_bits j hj2 hj, Bool.and_true] at this
       exact this
     · apply Nat.testBit_lt_two_pow
       have : 2 ^ 63 ≤ 2 ^ j := Nat.pow_le_pow_right (by decide) (by omega)
       omega
+
+/-- **#4198 (fixes `i64min_hole`, #2538)**: on every `i64` (`|i| ≤ 2^63`), "exact" means
+`|i| < 2^52`; `i64::MIN`, whose neighbours share its `f64`, now falls back to the scan. -/
+theorem intLosesPrecision_exact (i : Int) (hi : i.natAbs ≤ 2 ^ 63) (hm : intLosesPrecision i = false) :
+    i.natAbs < 2 ^ 52 := by
+  simp only [intLosesPrecision, bne_eq_false_iff_eq] at hm
+  apply Nat.lt_pow_two_of_testBit
+  intro j hj
+  by_cases hj2 : j < 64
+  · have := congrArg (fun x => x.testBit j) hm
+    simp only [Nat.testBit_and, Nat.zero_testBit, mask_bits j hj2 hj, Bool.and_true] at this
+    exact this
+  · apply Nat.testBit_lt_two_pow
+    have : 2 ^ 64 ≤ 2 ^ j := Nat.pow_le_pow_right (by decide) (by omega)
+    omega
+
+theorem intLosesPrecision_i64_min : intLosesPrecision (-9223372036854775808) = true := by decide
 
 /-! ## RediSearch semantics facts -/
 

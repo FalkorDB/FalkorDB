@@ -219,8 +219,9 @@ def edgeKey (src dst eid : Nat) : List Nat := nodeKey src ++ nodeKey dst ++ node
 
 /-! ## `int_loses_f64_precision` (`mod.rs`) -/
 
-def MASK : Nat := 0x7FF0000000000000
-/-- `i.unsigned_abs() & 0x7FF0_0000_0000_0000 != 0`. -/
+def MASK : Nat := 0xFFF0000000000000
+/-- `i.unsigned_abs() & 0xFFF0_0000_0000_0000 != 0` (bit 63 joined the mask with #4198, so
+`i64::MIN` is rejected too). -/
 def intLosesPrecision (i : Int) : Bool := i.natAbs &&& MASK != 0
 
 /-! ## RediSearch documents and queries (the axiomatised boundary) -/

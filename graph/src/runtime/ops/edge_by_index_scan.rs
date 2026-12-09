@@ -406,12 +406,25 @@ impl<'a> Iterator for EdgeByIndexScanOp<'a> {
                         None
                     };
                 let base: Box<dyn Iterator<Item = EdgeRow>> =
-                    served.unwrap_or_else(|| {
+                    if let Some(rows) = served {
+                        // The index (and the scan while it builds) answers from the committed graph,
+                        // by key. Confirm a hit that key can get wrong (a `Bool` shares one with 0/1)
+                        // or that a write staged in this query has since changed: no `Filter` above
+                        // does that for a `$param` list.
+                        if q.may_return_false_hits() || runtime.has_staged_relationship_attrs() {
+                            let attrs = runtime.resolve_relationship_query_attrs(&q);
+                            Box::new(rows.filter(move |&(_, _, edge)| {
+                                runtime.relationship_hit_confirmed(edge, &q, &attrs)
+                            }))
+                        } else {
+                            rows
+                        }
+                    } else {
                         let attrs = runtime.resolve_relationship_query_attrs(&q);
                         Box::new(scan_type().filter(move |&(_, _, edge)| {
                             runtime.relationship_holds(edge, &q, &attrs)
                         }))
-                    });
+                    };
 
                 // An undirected pattern matches each edge in both
                 // orientations (a self-loop once), as `CondTraverse` does;

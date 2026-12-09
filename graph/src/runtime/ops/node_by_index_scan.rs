@@ -365,10 +365,19 @@ impl<'a> Iterator for NodeByIndexScanOp<'a> {
                     } else {
                         None
                     };
+                let runtime = self.runtime;
                 let base: Box<dyn Iterator<Item = NodeId>> = if let Some(rows) = served {
-                    rows
+                    // The index (and the scan while it builds) answers from the committed graph,
+                    // by key. Confirm a hit that key can get wrong (a `Bool` shares one with 0/1)
+                    // or that a write staged in this query has since changed: no `Filter` above
+                    // does that for a `$param` list.
+                    if q.may_return_false_hits() || runtime.has_staged_node_attrs() {
+                        let attrs = runtime.resolve_node_query_attrs(&q);
+                        Box::new(rows.filter(move |&id| runtime.node_hit_confirmed(id, &q, &attrs)))
+                    } else {
+                        rows
+                    }
                 } else {
-                    let runtime = self.runtime;
                     let attrs = runtime.resolve_node_query_attrs(&q);
                     Box::new(
                         g.get_nodes(&self.node_pattern.labels, 0)

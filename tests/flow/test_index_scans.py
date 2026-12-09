@@ -2095,3 +2095,85 @@ class testIndexScanFlow():
             self.env.assertEqual(res.result_set, [['foo']])
         finally:
             g.delete()
+
+    def test_51_in_param_list_has_no_filter_above_the_scan(self):
+        # `n.k IN $list` is answered by the index, or by the scan's own check when the index
+        # declines a member. A `Filter` above it re-reads the whole list for every row the index
+        # returns: 40k keys took seconds instead of milliseconds.
+        g = self.db.select_graph("in_param_no_filter")
+        try:
+            g.query("UNWIND range(0, 99) AS i CREATE (:F {k: 'key' + toString(i), n: i})")
+            g.query("CREATE (:F {n: 1000, d: date('2020-01-01')}), (:F {n: 2000, d: 9007199254740993})")
+            create_node_range_index(g, 'F', 'k', 'n', 'd', sync=True)
+
+            q = "MATCH (n:F) WHERE n.k IN $ls RETURN count(n)"
+            plan = str(g.explain(q, {'ls': ['key1']}))
+            self.env.assertContains('Node By Index Scan', plan)
+            self.env.assertNotContains('Filter', plan)
+
+            # Served by the index, and by the scan when the index declines the list: every
+            # answer must be the one an unindexed scan gives.
+            for ls in (['key1', 'key2', 'key1'], ['nope'], [], ['key3', None],
+                       [None], ['key4', 7], ['key5', 1.5], ['key6', ['x']]):
+                got = g.query("MATCH (n:F) WHERE n.k IN $ls RETURN n.k ORDER BY n.k", {'ls': ls})
+                want = g.query("MATCH (n:F) WHERE (n.k + '') IN $ls RETURN n.k ORDER BY n.k", {'ls': ls})
+                self.env.assertEqual(got.result_set, want.result_set, message=str(ls))
+
+            for attr, ls in (('n', [1, 2.0, 1000]), ('n', [9007199254740993, 3]),
+                             ('n', [3, 4, 3]), ('n', [1.0]), ('n', [None, 5])):
+                got = g.query(f"MATCH (n:F) WHERE n.{attr} IN $ls RETURN n.{attr} ORDER BY n.{attr}", {'ls': ls})
+                want = g.query(f"MATCH (n:F) WHERE (n.{attr} + 0) IN $ls RETURN n.{attr} ORDER BY n.{attr}", {'ls': ls})
+                self.env.assertEqual(got.result_set, want.result_set, message=str(ls))
+
+            # An int past 2^53 takes the scan's own check. (A parameter cannot hold a date or a
+            # point: `evaluate_param` rejects function calls, so the index only ever sees
+            # scalars, lists and maps here.)
+            res = g.query("MATCH (n:F) WHERE n.d IN $ls RETURN n.n ORDER BY n.n",
+                          {'ls': [9007199254740993]})
+            self.env.assertEqual(res.result_set, [[2000]])
+            res = g.query("MATCH (n:F) WHERE n.n IN $ls RETURN n.n ORDER BY n.n",
+                          {'ls': [{'a': 1}, [1], 3]})
+            self.env.assertEqual(res.result_set, [[3]])
+
+            # `true`/`false` share a key with 1/0 in the index; neither kind may answer the other.
+            g.query("CREATE (:B {v: 1}), (:B {v: 0}), (:B {v: true}), (:B {v: false}), (:B {v: 2})")
+            create_node_range_index(g, 'B', 'v', sync=True)
+            for ls in ([True], [False], [1], [0], [True, 2], [1, False], [0.0], [1.0], [True, 1]):
+                got = g.query("MATCH (n:B) WHERE n.v IN $ls RETURN n.v, toString(n.v) ORDER BY n.v", {'ls': ls})
+                want = g.query("MATCH (n:B) WHERE coalesce(n.v) IN $ls RETURN n.v, toString(n.v) ORDER BY n.v", {'ls': ls})
+                self.env.assertEqual(got.result_set, want.result_set, message=str(ls))
+                lit = "[" + ",".join(str(x).lower() for x in ls) + "]"
+                got = g.query(f"MATCH (n:B) WHERE n.v IN {lit} RETURN n.v, toString(n.v) ORDER BY n.v")
+                self.env.assertEqual(got.result_set, want.result_set, message=lit)
+
+            res = g.query("MATCH (n:B) WHERE n.v IN $ls RETURN toString(n.v) ORDER BY n.v", {'ls': [True]})
+            self.env.assertEqual(res.result_set, [['true']])
+            res = g.query("MATCH (n:B) WHERE n.v IN $ls RETURN toString(n.v) ORDER BY n.v", {'ls': [1]})
+            self.env.assertEqual(res.result_set, [['1']])
+
+            # A write staged earlier in the query moves a node out of the list; the index still
+            # holds its old key, so the scan has to read the new value (the same for `=` and a
+            # literal list, which never had a Filter).
+            for pred in ("n.v IN $ls", "n.v IN [1, 2]", "n.v = 1"):
+                g.query("MATCH (n:S) DELETE n")
+                g.query("CREATE (:S {v: 1})")
+                if pred == "n.v IN $ls":
+                    create_node_range_index(g, 'S', 'v', sync=True)
+                q = f"UNWIND range(1, 1100) AS i MATCH (n:S) WHERE {{}} SET n.v = 3 RETURN count(*)"
+                g.query("MATCH (n:S) SET n.v = 1")
+                got = g.query(q.format(pred), {'ls': [1, 2]})
+                g.query("MATCH (n:S) SET n.v = 1")
+                want = g.query(q.format(pred.replace("n.v", "coalesce(n.v)")), {'ls': [1, 2]})
+                self.env.assertEqual(got.result_set, want.result_set, message=pred)
+
+            # i64::MIN shares an f64 key with its neighbours, so the index cannot answer it.
+            lo = -9223372036854775808
+            g.query(f"CREATE (:F {{n: {lo}}}), (:F {{n: {lo + 1}}})")
+            for ls in ([lo], [lo + 1], [lo, 3]):
+                got = g.query("MATCH (n:F) WHERE n.n IN $ls RETURN n.n ORDER BY n.n", {'ls': ls})
+                want = g.query("MATCH (n:F) WHERE (n.n + 0) IN $ls RETURN n.n ORDER BY n.n", {'ls': ls})
+                self.env.assertEqual(got.result_set, want.result_set, message=str(ls))
+            self.env.assertEqual(
+                g.query(f"MATCH (n:F) WHERE n.n IN [{lo}] RETURN n.n").result_set, [[lo]])
+        finally:
+            g.delete()

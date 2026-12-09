@@ -183,7 +183,7 @@ pub struct IndexInfo {
     pub entity_type: String,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum IndexQuery<T> {
     Equal {
         key: ArcStr,
@@ -244,6 +244,61 @@ impl<T> IndexQuery<T> {
 }
 
 impl IndexQuery<Value> {
+    /// Whether the index can return rows this query rejects. The native index folds `true`/`false`
+    /// into the numeric key space (`1`/`0`), so an `IN` list holding a `Bool`, or a `0` or `1`,
+    /// also returns the entities holding the other kind. [`Self::confirms_hit`] weeds those out.
+    #[must_use]
+    pub fn may_return_false_hits(&self) -> bool {
+        match self {
+            Self::InList {
+                list: Value::List(items),
+                ..
+            } => items
+                .iter()
+                .any(|v| matches!(v, Value::Bool(_)) || Self::shares_bool_key(v)),
+            Self::And(children) | Self::Or(children) => {
+                children.iter().any(Self::may_return_false_hits)
+            }
+            _ => false,
+        }
+    }
+
+    /// A number whose key is the one `false` or `true` has.
+    fn shares_bool_key(v: &Value) -> bool {
+        match v {
+            Value::Int(i) => matches!(i, 0 | 1),
+            Value::Float(f) => *f == 0.0 || *f == 1.0,
+            _ => false,
+        }
+    }
+
+    /// Whether a hit of the index, whose attributes `get` reads, is one this query keeps.
+    ///
+    /// The index answers from the committed graph, by key. A hit is a false one when the entity
+    /// holds a value that shares a key with a `Bool` (see [`Self::may_return_false_hits`]), or
+    /// when a write staged earlier in this query changed an attribute the query reads (`staged`):
+    /// the index still holds the old key, and the `Filter` that used to sit above the scan is
+    /// what read the new value. Every other hit passes without reading the list, so a list of 40k
+    /// keys is not re-read for each row.
+    pub fn confirms_hit(
+        &self,
+        staged: bool,
+        get: &mut impl FnMut(&ArcStr) -> Option<Value>,
+    ) -> bool {
+        if staged {
+            return self.holds(get);
+        }
+        if !self.may_return_false_hits() {
+            return true;
+        }
+        let mut keys = Vec::new();
+        self.keys(&mut keys);
+        let ambiguous = keys.iter().any(|k| {
+            get(k).is_some_and(|v| matches!(v, Value::Bool(_)) || Self::shares_bool_key(&v))
+        });
+        !ambiguous || self.holds(get)
+    }
+
     /// Whether an entity whose attributes `get` reads satisfies this query, by the same rules the
     /// `Filter` it was pushed down from applies: Cypher `=`, `<`/`<=`, `IN` and `distance()`. A
     /// comparison that is `null` (a missing attribute, disjoint types, NaN) does not hold.
@@ -1222,12 +1277,17 @@ impl Index {
     }
 
     /// Check if an Int value would lose precision when cast to f64.
-    /// Uses the same bitmask as C FalkorDB's RediSearch INT64 workaround,
+    /// Uses C FalkorDB's RediSearch INT64 workaround bitmask (`0x7FF0...`),
     /// applied to the value's magnitude so negative integers are handled
-    /// correctly.
+    /// correctly, and extended to bit 63.
+    ///
+    /// The mask covers bit 63 as well: `i64::MIN`'s magnitude is `1 << 63`, whose only set bit
+    /// sits above C's `0x7FF0...` mask. It round-trips through `f64` exactly, but its neighbours
+    /// up to `i64::MIN + 512` collapse onto the same `f64`, so a lookup for it needs the exact
+    /// check a scan gives.
     #[must_use]
     pub const fn int_loses_f64_precision(i: i64) -> bool {
-        i.unsigned_abs() & 0x7FF0_0000_0000_0000 != 0
+        i.unsigned_abs() & 0xFFF0_0000_0000_0000 != 0
     }
 
     /// Execute a fulltext query and return matching entity IDs with scores.

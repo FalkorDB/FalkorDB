@@ -13,9 +13,10 @@ and its key satisfies `<op>` against the bound's key. `Bool` is excluded on both
 Refuted (counterexamples):
 * `bool_divergence` — a `Bool` and a number share a key, the evaluator never equates them. Pinned in
   the Rust (`encode.rs`) as the engine-wide behaviour C and the RediSearch path share.
-* `i64min_hole` — the precision guard (`int_loses_f64_precision`, `index/mod.rs`) admits
-  `i64::MIN` (its `unsigned_abs` is `2^63`, outside the mask), but `i64::MIN + 1 … i64::MIN + 512`
-  round to the same `f64`: `n.v > -9223372036854775808` misses them, `=` returns them.
+
+Fixed (#4198): the precision guard (`int_loses_f64_precision`, `index/mod.rs`) now rejects
+`i64::MIN` too (`i64min_guarded`), whose neighbours `i64::MIN + 1 … i64::MIN + 512` round to its
+`f64` (`i64min_window`); every bound the guard admits is a `GoodBound` (`guard_goodBound`).
 -/
 
 namespace NI
@@ -146,12 +147,17 @@ theorem bool_divergence :
     encodeNumeric (.bool true) = encodeNumeric (.int 1) ∧ cmpPred .eq (.bool true) (.int 1) = some false := by
   decide
 
-/-- **`i64::MIN` passes the guard but is not safe**: `i64::MIN + 1 > i64::MIN` in the Filter, yet both
-    encode to one key, so the range scan (`lo = key + 1`) drops the row and an `Equal` scan adds it. -/
-theorem i64min_hole :
-    intLosesPrecision (-9223372036854775808) = false ∧
+/-- **#4198**: every `i64` bound the guard admits is a `GoodBound`, so `filter_iff_key` covers it:
+    the index answers it exactly. -/
+theorem guard_goodBound (j : Int) (hj : I64 j) (hg : intLosesPrecision j = false) : GoodBound (.int j) := by
+  refine ⟨hj, guard_exact j ?_ hg⟩
+  unfold I64 at hj; omega
+
+/-- **#4198 (was `i64min_hole`)**: `i64::MIN`, which shares its key with `i64::MIN + 1` though the Filter
+    tells them apart, is rejected by the guard, so its query takes the checked scan. -/
+theorem i64min_guarded :
+    intLosesPrecision (-9223372036854775808) = true ∧
     cmpPred .gt (.int (-9223372036854775807)) (.int (-9223372036854775808)) = some true ∧
-    cmpPred .eq (.int (-9223372036854775807)) (.int (-9223372036854775808)) = some false ∧
     encodeNumeric (.int (-9223372036854775807)) = encodeNumeric (.int (-9223372036854775808)) := by
   decide
 

@@ -195,6 +195,10 @@ pub struct Runtime<'a> {
     /// expression trees it points into are immutable for the query lifetime.
     pub value_dedupers:
         RefCell<rustc_hash::FxHashMap<(NodeIdx<Dyn<ExprIR<Variable>>>, u64), ValuesDeduper>>,
+    /// Hashed views of long row-invariant `IN` lists, keyed by the list's
+    /// address (see `Eval::in_list`); `None` records a list that cannot be hashed.
+    pub in_sets:
+        RefCell<rustc_hash::FxHashMap<usize, Option<std::rc::Rc<crate::runtime::eval::InSet>>>>,
     /// Variables to return in query results
     pub return_names: Vec<Variable>,
     /// Debug mode: record operator execution
@@ -548,6 +552,7 @@ impl<'a> Runtime<'a> {
             write_escalation,
             return_names,
             value_dedupers: RefCell::new(rustc_hash::FxHashMap::default()),
+            in_sets: RefCell::new(rustc_hash::FxHashMap::default()),
             inspect,
             record: RefCell::new(vec![]),
             import_folder,
@@ -1687,6 +1692,65 @@ impl<'a> Runtime<'a> {
                 .get_node_attribute(id, attr)
                 .cloned()
                 .or_else(|| g.get_node_attribute_by_idx(id, attr))
+        })
+    }
+
+    /// Whether this query has staged an attribute write on a node: until it has, the index and
+    /// the graph agree. Does not start the staging area.
+    #[must_use]
+    pub fn has_staged_node_attrs(&self) -> bool {
+        Lazy::get(&self.pending).is_some_and(|p| p.borrow().has_node_attrs())
+    }
+
+    /// [`Self::has_staged_node_attrs`] for relationships.
+    #[must_use]
+    pub fn has_staged_relationship_attrs(&self) -> bool {
+        Lazy::get(&self.pending).is_some_and(|p| p.borrow().has_relationship_attrs())
+    }
+
+    /// [`IndexQuery::confirms_hit`] for node `id`, a hit of the index.
+    #[must_use]
+    pub fn node_hit_confirmed(
+        &self,
+        id: NodeId,
+        query: &IndexQuery<Value>,
+        attrs: &[(ArcStr, Option<u16>)],
+    ) -> bool {
+        let g = self.graph();
+        let pending = self.pending.borrow();
+        let staged = pending.has_node_attrs()
+            && attrs
+                .iter()
+                .any(|(_, a)| a.is_some_and(|a| pending.get_node_attribute(id, a).is_some()));
+        query.confirms_hit(staged, &mut |key| {
+            let attr = attrs.iter().find(|(k, _)| k == key)?.1?;
+            pending
+                .get_node_attribute(id, attr)
+                .cloned()
+                .or_else(|| g.get_node_attribute_by_idx(id, attr))
+        })
+    }
+
+    /// [`Self::node_hit_confirmed`] for relationship `id`.
+    #[must_use]
+    pub fn relationship_hit_confirmed(
+        &self,
+        id: RelationshipId,
+        query: &IndexQuery<Value>,
+        attrs: &[(ArcStr, Option<u16>)],
+    ) -> bool {
+        let g = self.graph();
+        let pending = self.pending.borrow();
+        let staged = pending.has_relationship_attrs()
+            && attrs.iter().any(|(_, a)| {
+                a.is_some_and(|a| pending.get_relationship_attribute(id, a).is_some())
+            });
+        query.confirms_hit(staged, &mut |key| {
+            let attr = attrs.iter().find(|(k, _)| k == key)?.1?;
+            pending
+                .get_relationship_attribute(id, attr)
+                .cloned()
+                .or_else(|| g.get_relationship_attribute_by_idx(id, attr))
         })
     }
 
