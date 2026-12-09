@@ -23,23 +23,29 @@ graph/src/index/mod.rs	drop	653	PROVEN	Iter.DocLife.freed_once (consumed gate: e
 graph/src/index/mod.rs	new	667	PROVEN	nodeKey; decodeId_nodeKey, nodeKey_injective, nodeKey_length
 graph/src/index/mod.rs	new_edge	693	PROVEN	edgeKey; decode_edgeKey, Iter.edgeKey_length
 graph/src/index/mod.rs	id	720	PROVEN	Meta.Idx.idOf_spec (Document.id = id/edge_id; Iter.delKey_spec)
-graph/src/index/mod.rs	from_owned	828	PROVEN	Iter.RC.create/RC.clone (NULL => None), RC.create_inv
-graph/src/index/mod.rs	as_ptr	833	PROVEN	Iter.RC (transient handle; not_freed while owned)
-graph/src/index/mod.rs	try_clone	839	PROVEN	Iter.RC.clone_inv, RC.clone_after_drop
-graph/src/index/mod.rs	into_raw	846	PROVEN	Iter.RC.into_raw_needed, dropSpec_inv
-graph/src/index/mod.rs	drop	854	PROVEN	Iter.RC.release_inv, RC.not_freed
-graph/src/index/mod.rs	new	884	PROVEN	Iter.RC.create_inv (SpecHandle)
-graph/src/index/mod.rs	as_ptr	889	PROVEN	Iter.RC.not_freed
-graph/src/index/mod.rs	try_clone_ref	895	PROVEN	Iter.RC.clone_inv, clone_after_drop
-graph/src/index/mod.rs	drop	901	PROVEN	Iter.RC.dropSpec_inv, into_raw_needed
-graph/src/index/mod.rs	default	919	PROVEN	Meta.Idx.default_spec, default_inv
-graph/src/index/mod.rs	id	945	PROVEN	Meta.Idx.idOf_spec
-graph/src/index/mod.rs	bump_id	954	PROVEN	Slots.bump; bump_total, bump_fresh, ok_bump; Meta.Idx.bumpId via Ixr.regen (createIndex_regen)
-graph/src/index/mod.rs	clone_for_update	973	PROVEN	Meta.Idx.cloneForUpdate_eq
-graph/src/index/mod.rs	has_rs_index	993	PROVEN	Meta.Idx.hasRsIndex_spec
-graph/src/index/mod.rs	rs_ptr	1000	PROVEN	Meta.Idx.hasRsIndex_spec (rsPtr)
-graph/src/index/mod.rs	create_rs_index	1006	PROVEN	Meta.Idx.createRsIndex_ok, createRsIndex_lang_err_cleanLabel (FFI create = fresh handle; #3274: label NUL is reported before an unsupported language); #3166 gap: records the spec's stopword list as Idx.rsStop (IndexGaps.createRsIndex_stop)
-graph/src/index/mod.rs	register_fields	1093	PROVEN	Meta.Idx.registerOne_range (#3751: Range = ok [], no RediSearch schema)/_text/_vector_err, registerAll_ok, registerFields_ok, metricOf_ok; never changes the spec stopwords (IndexGaps.registerFields_stop); phonetic flag = TextOpts.phoneticEnabled: registerOne_text
+graph/src/index/mod.rs	from_owned	845	PROVEN	Iter.RC.create/RC.clone (NULL => None), RC.create_inv
+graph/src/index/mod.rs	as_ptr	850	PROVEN	Iter.RC (transient handle; not_freed while owned)
+graph/src/index/mod.rs	try_clone	856	PROVEN	Iter.RC.clone_inv, RC.clone_after_drop
+graph/src/index/mod.rs	into_raw	863	PROVEN	Iter.RC.into_raw_needed, dropSpec_inv
+graph/src/index/mod.rs	drop	871	PROVEN	Iter.RC.release_inv, RC.not_freed
+graph/src/index/mod.rs	new	901	PROVEN	Iter.RC.create_inv (SpecHandle)
+graph/src/index/mod.rs	as_ptr	906	PROVEN	Iter.RC.not_freed
+graph/src/index/mod.rs	try_clone_ref	912	PROVEN	Iter.RC.clone_inv, clone_after_drop
+graph/src/index/mod.rs	drop	918	PROVEN	Iter.RC.dropSpec_inv (doom, then dropDoomed when the pool job runs), doom_inv, into_raw_needed
+graph/src/index/mod.rs	drop	942	PROVEN	Iter.RC.dropDoomed_inv, RC.doomed_not_freed (DoomedSpec: the creation ref, released once, by the pool job or in place)
+graph/src/index/mod.rs	default	953	PROVEN	Meta.Idx.default_spec, default_inv
+graph/src/index/mod.rs	id	981	PROVEN	Meta.Idx.idOf_spec
+graph/src/index/mod.rs	bump_id	990	PROVEN	Slots.bump; bump_total, bump_fresh, ok_bump; Meta.Idx.bumpId via Idx.forkForDdl (forkForDdl_spec; Ixr.createIndex_regen)
+graph/src/index/mod.rs	fork_for_ddl	1015	PROVEN	Meta.Idx.forkForDdl_spec (spec kept only when shared; counters reset; new id); Meta.Ixr.createIndex_regen, createIndex_slots, createIndex_old_ticket_stale
+graph/src/index/mod.rs	defer_fields	1046	PROVEN	Meta.Idx.deferFields_spec
+graph/src/index/mod.rs	register_deferred_fields	1056	PROVEN	Meta.Idx.registerDeferred_spec, registerDeferredAux_spec
+graph/src/index/mod.rs	owe_population	1069	PROVEN	Meta.Idx.owePopulation_spec; Meta.Ixr.createIndex_owed, dropIndex_rebuilt_owes
+graph/src/index/mod.rs	take_population_owed	1077	PROVEN	Meta.Idx.takePopulationOwed_spec; Meta.Ixr.changesSince_once
+graph/src/index/mod.rs	has_rs_index	1087	PROVEN	Meta.Idx.hasRsIndex_spec
+graph/src/index/mod.rs	rs_ptr	1094	PROVEN	Meta.Idx.hasRsIndex_spec (rsPtr)
+graph/src/index/mod.rs	create_rs_index	1100	PROVEN	Meta.Idx.createRsIndex_shape, createRsIndex_ok, createRsIndex_lang_err_cleanLabel (FFI create = fresh handle; English in any case is not passed; #3274: label NUL is reported before an unsupported language); records the spec's stopword list as Idx.rsStop (IndexGaps.createRsIndex_stop)
+graph/src/index/mod.rs	register_all_fields	1197	PROVEN	Meta.Idx.registerAllFields_ok (in field_order, every field registered; stopwords untouched)
+graph/src/index/mod.rs	register_fields	1208	PROVEN	Meta.Idx.registerOne_range (#3751: Range = ok [], no RediSearch schema)/_text/_vector_err, registerAll_ok, registerFields_ok, metricOf_ok; never changes the spec stopwords (IndexGaps.registerFields_stop); phonetic flag = TextOpts.phoneticEnabled: registerOne_text
 graph/src/index/text_index_options.rs	phonetic_enabled	48	PROVEN	Meta.TextOpts.phoneticEnabled: phoneticEnabled_off_spellings, phoneticEnabled_code, phoneticEnabled_iff_ne_no; fixed3514_phonetic_no_is_off (#3514)
 graph/src/index/mod.rs	int_loses_f64_precision	1229	PROVEN	intLosesPrecision; intLosesPrecision_sound
 graph/src/index/mod.rs	fulltext_query	1234	PROVEN	Iter.fulltextQ_exact, fulltextQ_errors (FtSpec abstract RS full-text match)

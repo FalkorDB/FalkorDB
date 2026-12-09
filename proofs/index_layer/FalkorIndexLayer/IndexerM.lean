@@ -1,12 +1,12 @@
 import FalkorIndexLayer.IndexM
 import FalkorIndexLayer.Proofs
 /-
-# `Indexer` (`graph/src/index/indexer.rs`, origin/main 3fec7d7c9)
+# `Indexer` (`graph/src/index/indexer.rs`, #3680)
 
-The `ArcSwap<HashMap<label, Arc<Index>>>` is `map : AMap Idx`; a store is a
-functional update (readers see either the old or the new map, which is what
-`ArcSwap` guarantees). `write_lock` is an identity (`lock`), `cancelled` and
-the graph slot are plain fields. FFI results are parameters, as in `IndexM`.
+This version's `Arc<HashMap<label, Arc<Index>>>` is `map : AMap Idx`; schema changes
+(`&mut self`) replace it, so a version is a value. The `Shared` part every version of one
+indexer has (`write_lock`, `cancelled`, the graph slot) is `lock`, `cancelled`, `graph`.
+FFI results are parameters, as in `IndexM`.
 -/
 namespace IndexLayer.Meta
 
@@ -60,8 +60,8 @@ structure Env where
   tieredOk : Bool
   fresh : Nat        -- new RS spec handle
   freshId : Nat      -- `NEXT_INDEX_ID` for `Index::default`
-  bumpTo : Nat       -- `NEXT_INDEX_ID` for `bump_id`
-  regenTo : Nat      -- `NEXT_INDEX_ID` for `create_index`'s own `bump_id` (#3086)
+  bumpTo : Nat       -- `NEXT_INDEX_ID` for `recreate_index`'s `bump_id`
+  regenTo : Nat      -- `NEXT_INDEX_ID` for `fork_for_ddl`'s `bump_id`
   lower : String → String
 
 namespace Ixr
@@ -113,49 +113,48 @@ def preCheck (existing : Option Idx) (t : IType) (label : String)
   else if p.2.2.1.isSome && t != .fulltext then .error "Text index options are only valid for fulltext indexes"
   else .ok ()
 
-/-- The RS spec step of `create_index` (`indexer.rs`). Since #3751 a Range index makes no RediSearch call
-(`if *index_type != IndexType::Range`): the index is left as it is. -/
-def specStep (E : Env) (t : IType) (label : String) (language : Option String)
-    (stopwords : Option (List String)) (fo : Option TextOpts) (x1 : Idx) (nf : AMap (List Field)) :
-    Except String Idx :=
-  if t = .range then .ok x1 else
-  if x1.hasRsIndex then
-    (if t = .vector then x1.recreateIndex label E.langOk E.tieredOk E.fresh E.bumpTo
-     else x1.registerFields nf fo E.tieredOk)
-  else match x1.createRsIndex label (stopwords.or x1.stopwords) (language.or x1.language) E.langOk E.fresh with
-    | .error e => .error e
-    | .ok x' => x'.registerFields nf fo E.tieredOk
+/-- `share_spec` (`indexer.rs`): the entry has a spec and the statement is a Range
+index, or (owing its population) only adds non-vector fields with no language or stopwords. -/
+def shareSpec (existing : Option Idx) (t : IType) (owes : Bool)
+    (p : Option String × Option (List String) × Option TextOpts × Option VecOpts) : Bool :=
+  existing.any (·.hasRsIndex) && (t == .range || (owes && t != .vector && p.1.isNone && p.2.1.isNone))
 
-/-- Language/stopwords defaults and progress (`indexer.rs`). -/
+/-- The RS spec step of `create_index` (`indexer.rs`). A Range index makes no RediSearch call
+(#3751); a shared spec gets the new fields at publish (`defer_fields`); otherwise a fresh spec is
+created with the statement's (else the entry's) stopwords and language, and every field registered. -/
+def specStep (E : Env) (t : IType) (label : String) (language : Option String)
+    (stopwords : Option (List String)) (fo : Option TextOpts) (share : Bool) (x1 : Idx)
+    (nf : AMap (List Field)) : Except String Idx :=
+  if t = .range then .ok x1 else
+  if share then .ok (x1.deferFields nf fo) else
+  match x1.createRsIndex label (stopwords.or x1.stopwords) (language.or x1.language) E.langOk E.fresh with
+    | .error e => .error e
+    | .ok x' => x'.registerAllFields E.tieredOk
+
+/-- Language/stopwords and progress (`indexer.rs`): an explicit language or stopword list
+is recorded; a fulltext index with no language defaults to "english". -/
 def finish (t : IType) (language : Option String) (stopwords : Option (List String)) (total : Nat)
     (x2 : Idx) : Idx :=
-  let x3 := if x2.language.isNone && t = .fulltext then
-      x2.setLanguage (some (language.getD "english"))
-    else if language.isSome && x2.language.isNone then x2.setLanguage language else x2
-  let x4 := if stopwords.isSome && x3.stopwords.isNone then x3.setStopwords stopwords else x3
+  let x3 := match language with
+    | some l => x2.setLanguage (some l)
+    | none => if x2.language.isNone ∧ t = IType.fulltext then x2.setLanguage (some "english") else x2
+  let x4 := if stopwords.isSome then x3.setStopwords stopwords else x3
   x4.setProgress 0 total
 
-/-- #3086 (73077bb4a, `indexer.rs`): every field added to an existing
-entry starts a new population generation (`bump_id`), after every fallible step. -/
-def regen (existing : Option Idx) (g : Nat) (x : Idx) : Idx :=
-  if existing.isSome then x.bumpId g else x
-
-theorem regen_fields (ex : Option Idx) (g : Nat) (x : Idx) :
-    (regen ex g x).fields = x.fields ∧ (regen ex g x).spec = x.spec ∧
-    (regen ex g x).progressOf = x.progressOf := by
-  unfold regen; split <;> simp [Idx.bumpId, Idx.progressOf]
-
-/-- Everything after validation (`indexer.rs`). -/
+/-- Everything after validation (`indexer.rs`): fork the entry (sharing its spec when
+`shareSpec`), add the fields, the spec step, settings, and owe the population when `owes`. -/
 def build (E : Env) (I : Ixr) (t : IType) (label : String) (attrs : List String) (total : Nat)
-    (p : Option String × Option (List String) × Option TextOpts × Option VecOpts) : Except String Ixr :=
-  let x0 := match I.map.get label with | some x => x.cloneForUpdate | none => Idx.default E.freshId
+    (p : Option String × Option (List String) × Option TextOpts × Option VecOpts) (owes : Bool) :
+    Except String Ixr :=
+  let sh := shareSpec (I.map.get label) t owes p
+  let x0 := match I.map.get label with | some x => x.forkForDdl sh E.regenTo | none => Idx.default E.freshId
   match addAttrs t p.2.2.1 p.2.2.2 x0 [] attrs with
   | .error e => .error e
-  | .ok (x1, nf) => match specStep E t label p.1 p.2.1 p.2.2.1 x1 nf with
+  | .ok (x1, nf) => match specStep E t label p.1 p.2.1 p.2.2.1 sh x1 nf with
     | .error e => .error e
     | .ok x2 =>
-      let x3 := regen (I.map.get label) E.regenTo (finish t p.1 p.2.1 total x2)
-      .ok { I with map := I.map.upd label x3 }
+      let x3 := finish t p.1 p.2.1 total x2
+      .ok { I with map := I.map.upd label (if owes then x3.owePopulation else x3) }
 
 theorem finish_fields (t : IType) (l : Option String) (s : Option (List String)) (n : Nat) (x : Idx) :
     (finish t l s n x).fields = x.fields ∧ (finish t l s n x).spec = x.spec ∧
@@ -164,44 +163,34 @@ theorem finish_fields (t : IType) (l : Option String) (s : Option (List String))
   all_goals simp [Idx.setLanguage, Idx.setStopwords, Idx.setProgress, Idx.progressOf]
 
 theorem specStep_ok (E : Env) (t : IType) (label : String) (la : Option String) (st : Option (List String))
-    (fo : Option TextOpts) (x1 : Idx) (nf : AMap (List Field)) (x2 : Idx)
-    (hv : t = .vector → ∃ f ∈ x1.allFields, f.ty = .vector)
-    (h : specStep E t label la st fo x1 nf = .ok x2) :
+    (fo : Option TextOpts) (sh : Bool) (x1 : Idx) (nf : AMap (List Field)) (x2 : Idx)
+    (hs : sh = true → x1.hasRsIndex = true)
+    (h : specStep E t label la st fo sh x1 nf = .ok x2) :
     x2.fields = x1.fields ∧ (t ≠ .range → x2.hasRsIndex = true) ∧ (t = .range → x2 = x1) := by
   unfold specStep at h
   by_cases hr : t = .range
   · simp only [hr, ite_true] at h; cases h; exact ⟨rfl, fun h => absurd hr h, fun _ => rfl⟩
   simp only [hr, ite_false] at h
-  refine ?_
   split at h
-  · next hrs =>
-    split at h
-    · next hvec =>
-      obtain ⟨f, -, -, -, hs, -⟩ := Idx.recreateIndex_ok _ _ _ _ _ _ _ h
-      refine ⟨f, fun _ => ?_, fun h => absurd h hr⟩
-      -- a vector field is not Range, so the recreate leaves a spec
-      obtain ⟨g, hg, hgt⟩ := hv (by simpa using hvec)
-      have hany : (Idx.allFieldsOf x1.fields).any (fun f => f.ty != .range) = true := by
-        simp only [List.any_eq_true]; exact ⟨g, hg, by simp [hgt]⟩
-      simp [Idx.hasRsIndex, (hs hany).1]
-    · obtain ⟨s, f, -⟩ := Idx.registerFields_ok _ _ _ _ _ h
-      exact ⟨f, fun _ => by simp [Idx.hasRsIndex, s]; simpa [Idx.hasRsIndex] using hrs, fun h => absurd h hr⟩
+  · next hsh =>
+    cases h
+    exact ⟨rfl, fun _ => by simpa [Idx.deferFields, Idx.hasRsIndex] using hs hsh, fun h => absurd h hr⟩
   · split at h
     · cases h
     · next x' hx' =>
-      obtain ⟨s1, -, f1, -⟩ := Idx.createRsIndex_ok _ _ _ _ _ _ _ hx'
-      obtain ⟨s2, f2, -⟩ := Idx.registerFields_ok _ _ _ _ _ h
+      obtain ⟨s1, -, f1, -⟩ := Idx.createRsIndex_shape _ _ _ _ _ _ _ hx'
+      obtain ⟨s2, f2, -⟩ := Idx.registerAllFields_ok _ _ _ h
       exact ⟨f2.trans f1, fun _ => by simp [Idx.hasRsIndex, s2, s1], fun h => absurd h hr⟩
 
 /-- `Indexer::create_index` (`indexer.rs`). -/
 def createIndex (E : Env) (I : Ixr) (t : IType) (label : String) (attrs : List String) (total : Nat)
-    (opts : Option IdxOptions) : Except String Ixr :=
+    (opts : Option IdxOptions) (owes : Bool) : Except String Ixr :=
   let p := optParts E.lower opts
   match preCheck (I.map.get label) t label p with
   | .error e => .error e
   | .ok () => match validate (I.map.get label) t [] attrs with
     | .error e => .error e
-    | .ok () => build E I t label attrs total p
+    | .ok () => build E I t label attrs total p owes
 
 /-- The drop loop (`indexer.rs`). -/
 def dropAttrs (t : IType) : Idx → Bool → List String → Idx × Bool
@@ -214,24 +203,27 @@ def dropAttrs (t : IType) : Idx → Bool → List String → Idx × Bool
         dropAttrs t (if fs.length = 1 then (x.removeField a).2 else x.retainFields a t) true as
       else dropAttrs t x r as
 
-/-- `Indexer::drop_index` (`indexer.rs`). -/
-def dropIndex (I : Ixr) (label : String) (attrs : List String) (t : IType) (total : Nat) :
-    Option (Nat × Nat) × Ixr :=
+/-- `Indexer::drop_index` (`indexer.rs`): on a fork of the entry (no spec shared);
+nothing removed ⇒ the map is unchanged; no field left ⇒ the label leaves the map; otherwise
+the entry is rebuilt (`recreate_index`, whose error is the result), reset to `(0, total)`
+and owes its population. -/
+def dropIndex (E : Env) (I : Ixr) (label : String) (attrs : List String) (t : IType) (total : Nat) :
+    Except String (Option (Nat × Nat) × Ixr) :=
   match I.map.get label with
-  | none => (none, I)
+  | none => .ok (none, I)
   | some x0 =>
-    let x := x0.cloneForUpdate
+    let x := x0.forkForDdl false E.regenTo
     let before := x.indexCount
     let targets := if attrs.isEmpty then (x.fields.filter (·.2.any (·.ty == t))).map (·.1) else attrs
-    let (x', removed) := dropAttrs t x false targets
-    let x'' := if removed then x'.setProgress 0 total else x'
-    (some (before - x''.indexCount, x''.indexCount), { I with map := I.map.upd label x'' })
-
-/-- `Indexer::remove_if_empty` (`indexer.rs`, #3856; was `remove`): erase the
-entry only while it still has no fields (`index_count() == 0`), since a
-`CREATE INDEX` may have re-filled it before the background drop ran. -/
-def removeIfEmpty (I : Ixr) (label : String) : Ixr :=
-  if (I.map.get label).any (·.indexCount == 0) then { I with map := I.map.erase label } else I
+    match dropAttrs t x false targets with
+    | (_, false) => .ok (some (0, before), I)
+    | (x', true) =>
+    let after := x'.indexCount
+    if after = 0 then .ok (some (before - after, after), { I with map := I.map.erase label })
+    else match x'.recreateIndex label E.langOk E.tieredOk E.fresh E.bumpTo with
+      | .error e => .error e
+      | .ok y => .ok (some (before - after, after),
+          { I with map := I.map.upd label (y.setProgress 0 total).owePopulation })
 
 def hasFieldForLabel (I : Ixr) (l a : String) (t : IType) : Bool :=
   match I.map.get l with | some x => x.hasFieldWithType a t | none => false
@@ -275,12 +267,6 @@ def updateProgress (I : Ixr) (l : String) (p : Nat) : Ixr :=
 def writeLock (I : Ixr) : Nat := I.lock
 def cancel (I : Ixr) : Ixr := { I with cancelled := true, graph := none }
 def isCancelled (I : Ixr) : Bool := I.cancelled
-def recreate (E : Env) (I : Ixr) (l : String) : Except String Ixr :=
-  match I.map.get l with
-  | some x => do
-    let y ← x.cloneForUpdate.recreateIndex l E.langOk E.tieredOk E.fresh E.bumpTo
-    pure { I with map := I.map.upd l y }
-  | none => .ok I
 def setGraph (I : Ixr) (g : Nat) : Ixr := { I with graph := some g }
 def getGraph (I : Ixr) : Option Nat := I.graph
 
@@ -312,7 +298,7 @@ re-adds a type an attribute already has (so each attribute keeps at most one
 field per type), and `create_index` with text options on a non-fulltext index
 fails. -/
 theorem createIndex_validates (E : Env) (I : Ixr) (t : IType) (l : String) (as : List String) (tot : Nat)
-    (o : Option IdxOptions) (I' : Ixr) (h : createIndex E I t l as tot o = .ok I') :
+    (o : Option IdxOptions) (ow : Bool) (I' : Ixr) (h : createIndex E I t l as tot o ow = .ok I') :
     as.Nodup ∧ ∀ a ∈ as, (I.map.get l).all (fun x => !x.hasFieldWithType a t) = true := by
   unfold createIndex at h
   simp only at h
@@ -323,8 +309,8 @@ theorem createIndex_validates (E : Env) (I : Ixr) (t : IType) (l : String) (as :
   exact ⟨h2, fun a ha => (h1 a ha).2⟩
 
 theorem createIndex_textopts_err (E : Env) (I : Ixr) (t : IType) (l : String) (as : List String) (tot : Nat)
-    (o : TextOpts) (ht : t ≠ .fulltext) (hf : (I.map.get l).any (·.hasFulltextField) = false) :
-    createIndex E I t l as tot (some (.text o)) = .error "Text index options are only valid for fulltext indexes" := by
+    (o : TextOpts) (ow : Bool) (ht : t ≠ .fulltext) (hf : (I.map.get l).any (·.hasFulltextField) = false) :
+    createIndex E I t l as tot (some (.text o)) ow = .error "Text index options are only valid for fulltext indexes" := by
   have : (t != .fulltext) = true := by cases t <;> simp_all
   simp [createIndex, preCheck, optParts, hf, this]
 
@@ -395,8 +381,74 @@ theorem amap_get_mem {β : Type} (m : AMap β) (a : String) (v : β) (h : m.get 
 has a field of the requested type for every requested attribute, its progress
 is `(0, total)`, and (for a Fulltext or Vector index) it has a RediSearch spec; a Range index makes
 no RediSearch call (#3751). -/
+theorem addAttrs_slots (t : IType) (fo : Option TextOpts) (vo : Option VecOpts) :
+    ∀ (as : List String) (x : Idx) (nf : AMap (List Field)) (y : Idx) (nf' : AMap (List Field)),
+      addAttrs t fo vo x nf as = .ok (y, nf') → y.slots = x.slots ∧ y.id = x.id ∧ y.spec = x.spec
+  | [], x, nf, y, nf', h => by simp [addAttrs] at h; obtain ⟨rfl, -⟩ := h; exact ⟨rfl, rfl, rfl⟩
+  | a :: as, x, nf, y, nf', h => by
+    simp only [addAttrs] at h
+    split at h; · cases h
+    have ih := addAttrs_slots t fo vo as _ _ y nf' h
+    refine ⟨ih.1.trans ?_, ih.2.1.trans ?_, ih.2.2.trans ?_⟩ <;>
+      (split <;> simp [Idx.addFieldToExisting, Idx.insertField] <;> split <;> rfl)
+
+theorem addAttrs_owed (t : IType) (fo : Option TextOpts) (vo : Option VecOpts) :
+    ∀ (as : List String) (x : Idx) (nf : AMap (List Field)) (y : Idx) (nf' : AMap (List Field)),
+      addAttrs t fo vo x nf as = .ok (y, nf') → y.owed = x.owed
+  | [], x, nf, y, nf', h => by simp [addAttrs] at h; obtain ⟨rfl, -⟩ := h; rfl
+  | a :: as, x, nf, y, nf', h => by
+    simp only [addAttrs] at h
+    split at h; · cases h
+    rw [addAttrs_owed t fo vo as _ _ y nf' h]
+    split <;> simp [Idx.addFieldToExisting, Idx.insertField] <;> split <;> rfl
+
+theorem specStep_owed (E : Env) (t : IType) (label : String) (la : Option String)
+    (st : Option (List String)) (fo : Option TextOpts) (sh : Bool) (x1 : Idx) (nf : AMap (List Field)) (x2 : Idx)
+    (h : specStep E t label la st fo sh x1 nf = .ok x2) : x2.owed = x1.owed := by
+  unfold specStep at h
+  by_cases hr : t = .range
+  · simp only [hr, ite_true] at h; cases h; rfl
+  simp only [hr, ite_false] at h
+  split at h
+  · cases h; rfl
+  · split at h
+    · cases h
+    · next x' hx' =>
+      unfold Idx.registerAllFields at h; split at h <;> cases h
+      unfold Idx.createRsIndex at hx'
+      split at hx'; · cases hx'
+      split at hx' <;> (repeat' split at hx') <;> cases hx' <;> rfl
+
+theorem finish_owe (t : IType) (la : Option String) (st : Option (List String)) (n : Nat) (x : Idx) (ow : Bool) :
+    (if ow then (finish t la st n x).owePopulation else finish t la st n x).fields = x.fields ∧
+    (if ow then (finish t la st n x).owePopulation else finish t la st n x).spec = x.spec ∧
+    (if ow then (finish t la st n x).owePopulation else finish t la st n x).progressOf = (0, n) := by
+  obtain ⟨f1, f2, f3⟩ := finish_fields t la st n x
+  cases ow <;> simp_all [Idx.owePopulation, Idx.progressOf]
+
+theorem shareSpec_rs (ex : Option Idx) (t : IType) (ow : Bool)
+    (p : Option String × Option (List String) × Option TextOpts × Option VecOpts)
+    (h : shareSpec ex t ow p = true) : ex.any (·.hasRsIndex) = true := by
+  simp only [shareSpec, Bool.and_eq_true] at h; exact h.1
+
+/-- The fork the statement works on, sharing the spec only if `shareSpec`. -/
+theorem fork_rs (E : Env) (I : Ixr) (l : String) (sh : Bool) (hs : sh = true → (I.map.get l).any (·.hasRsIndex) = true) :
+    sh = true → (match I.map.get l with | some x => x.forkForDdl sh E.regenTo | none => Idx.default E.freshId).hasRsIndex = true := by
+  intro h
+  have := hs h
+  cases hx : I.map.get l with
+  | none => simp [hx] at this
+  | some x =>
+    simp only [hx, Option.any_some] at this
+    simp only [Idx.hasRsIndex] at this ⊢
+    rw [(Idx.forkForDdl_spec x sh E.regenTo).2.2.2.2.2.2.1, h]; simpa using this
+
+/-- **`create_index` success**: only the target label's entry changes; it now
+has a field of the requested type for every requested attribute, its progress
+is `(0, total)`, and (for a Fulltext or Vector index) it has a RediSearch spec; a Range index makes
+no RediSearch call (#3751). -/
 theorem createIndex_ok (E : Env) (I : Ixr) (t : IType) (l : String) (as : List String) (tot : Nat)
-    (o : Option IdxOptions) (I' : Ixr) (hne : as ≠ []) (h : createIndex E I t l as tot o = .ok I') :
+    (o : Option IdxOptions) (ow : Bool) (I' : Ixr) (h : createIndex E I t l as tot o ow = .ok I') :
     (∀ l', l' ≠ l → I'.map.get l' = I.map.get l') ∧
     ∃ x, I'.map.get l = some x ∧ (∀ a ∈ as, x.hasFieldWithType a t = true) ∧
       x.progressOf = (0, tot) ∧ (t ≠ .range → x.hasRsIndex = true) := by
@@ -409,21 +461,19 @@ theorem createIndex_ok (E : Env) (I : Ixr) (t : IType) (l : String) (as : List S
   split at h; · cases h
   next x1 nf hr1 =>
   obtain ⟨-, hadd⟩ := addAttrs_spec t _ _ as _ [] x1 nf hr1
+  obtain ⟨-, -, sp1⟩ := addAttrs_slots t _ _ as _ [] x1 nf hr1
   split at h; · cases h
   next x2 hx2 =>
-  have hvec : t = .vector → ∃ f ∈ x1.allFields, f.ty = .vector := by
-    intro ht
-    obtain ⟨a0, ha0⟩ := List.exists_mem_of_ne_nil as hne
-    obtain ⟨fs, hgf, f, hf, hft⟩ := (Idx.hasFieldWithType_iff x1 a0 t).1 (hadd a0 ha0)
-    obtain ⟨pr, hpm, hp2⟩ := amap_get_mem _ _ _ hgf
-    exact ⟨f, (Idx.allFields_mem x1 f).2 ⟨pr, hpm, hp2 ▸ hf⟩, ht ▸ hft⟩
-  obtain ⟨hf2, hs2, -⟩ := specStep_ok _ _ _ _ _ _ _ _ _ hvec hx2
+  have hs : shareSpec (I.map.get l) t ow (optParts E.lower o) = true → x1.hasRsIndex = true := by
+    intro hh
+    have := fork_rs E I l _ (shareSpec_rs _ _ _ _) hh
+    simpa [Idx.hasRsIndex, sp1] using this
+  obtain ⟨hf2, hs2, -⟩ := specStep_ok _ _ _ _ _ _ _ _ _ _ hs hx2
   cases h
-  obtain ⟨ff, fs, fp⟩ := finish_fields t (optParts E.lower o).1 (optParts E.lower o).2.1 tot x2
-  obtain ⟨rf, rs, rp⟩ := regen_fields (I.map.get l) E.regenTo (finish t (optParts E.lower o).1 (optParts E.lower o).2.1 tot x2)
-  refine ⟨fun l' hl' => by simp [AMap.get_upd, hl'], _, by simp [AMap.get_upd], fun a ha => ?_, rp.trans fp, ?_⟩
-  · rw [hft_fields x1 _ (rf.trans (ff.trans hf2))]; exact hadd a ha
-  · intro ht; simp only [Idx.hasRsIndex, rs, fs]; exact hs2 ht
+  obtain ⟨ff, fs, fp⟩ := finish_owe t (optParts E.lower o).1 (optParts E.lower o).2.1 tot x2 ow
+  refine ⟨fun l' hl' => by simp [AMap.get_upd, hl'], _, by simp [AMap.get_upd], fun a ha => ?_, fp, ?_⟩
+  · rw [hft_fields x1 _ (ff.trans hf2)]; exact hadd a ha
+  · intro ht; simp only [Idx.hasRsIndex, fs]; exact hs2 ht
 
 /-! ## `drop_index`: never leaves an attribute with an empty field list -/
 
@@ -471,62 +521,86 @@ theorem dropAttrs_wf (t : IType) :
           · exact h b gs hb
       · exact dropAttrs_wf t as x r h
 
+theorem wf_fields (x y : Idx) (h : y.fields = x.fields) : WF y ↔ WF x := by
+  simp only [WF, h]
+
+theorem indexCount_fields (x y : Idx) (h : y.fields = x.fields) : y.indexCount = x.indexCount := by
+  simp only [Idx.indexCount, h]
+
 /-- **`drop_index`**: `None` exactly when the label has no index; otherwise the
 reported `(dropped, remaining)` counts are `(before - after, after)`, only the
-label's entry changes, and a well-formed entry stays well-formed (no attribute
-is left with an empty field list). -/
-theorem dropIndex_spec (I : Ixr) (l : String) (as : List String) (t : IType) (tot : Nat) :
-    ((I.dropIndex l as t tot).1 = none ↔ I.map.get l = none) ∧
-    (∀ l', l' ≠ l → (I.dropIndex l as t tot).2.map.get l' = I.map.get l') ∧
+label's entry changes, a well-formed entry stays well-formed (no attribute
+is left with an empty field list), and an entry the drop left with no field leaves the map. -/
+theorem dropIndex_spec (E : Env) (I : Ixr) (l : String) (as : List String) (t : IType) (tot : Nat)
+    (r : Option (Nat × Nat)) (I' : Ixr) (h : dropIndex E I l as t tot = .ok (r, I')) :
+    (r = none ↔ I.map.get l = none) ∧
+    (∀ l', l' ≠ l → I'.map.get l' = I.map.get l') ∧
     (∀ x, I.map.get l = some x → WF x →
-      ∃ y, (I.dropIndex l as t tot).2.map.get l = some y ∧ WF y ∧
-        (I.dropIndex l as t tot).1 = some (x.indexCount - y.indexCount, y.indexCount)) := by
-  unfold dropIndex
-  split
-  · next h => simp [h]
+      ∃ c, r = some (x.indexCount - c, c) ∧
+        match I'.map.get l with
+        | none => c = 0
+        | some y => WF y ∧ y.indexCount = c) := by
+  unfold dropIndex at h
+  split at h
+  · next h0 => cases h; simp [h0]
   · next x0 h0 =>
-    refine ⟨by simp [h0], fun l' hl' => by simp [AMap.get_upd, hl'], fun x hx hw => ?_⟩
-    rw [h0] at hx; cases hx
-    have key : ∀ tg r, WF (dropAttrs t x0.cloneForUpdate r tg).1 := fun tg r =>
-      dropAttrs_wf t tg _ r (by rw [Idx.cloneForUpdate_eq]; exact hw)
-    refine ⟨_, by simp [AMap.get_upd], ?_, rfl⟩
-    repeat' split
-    all_goals first | exact key _ _ | (intro a gs hg; exact key _ _ a gs (by simpa [Idx.setProgress] using hg))
+    have ff := (Idx.forkForDdl_spec x0 false E.regenTo).2.2.1
+    simp only at h
+    split at h
+    · next hd =>
+      cases h
+      refine ⟨by simp [h0], fun _ _ => rfl, fun x hx hw => ?_⟩
+      rw [h0] at hx; cases hx
+      refine ⟨x0.indexCount, by rw [indexCount_fields _ _ ff]; simp, ?_⟩
+      simp only [h0]; exact ⟨hw, by trivial⟩
+    · next x' hd =>
+      have hw' : WF x0 → WF x' := fun hw => by
+        have h1 := dropAttrs_wf t (if as.isEmpty = true then List.map (fun x => x.fst)
+          (List.filter (fun x => x.snd.any fun x => x.ty == t) (x0.forkForDdl false E.regenTo).fields) else as)
+          (x0.forkForDdl false E.regenTo) false ((wf_fields _ _ ff).2 hw)
+        rw [hd] at h1; exact h1
+      split at h
+      · next hz =>
+        cases h
+        refine ⟨by simp [h0], fun l' hl' => by simp [AMap.get_erase, hl'], fun x hx hw => ?_⟩
+        rw [h0] at hx; cases hx
+        refine ⟨_, by rw [indexCount_fields _ _ ff], ?_⟩
+        simp only [AMap.get_erase, ite_true]; exact hz
+      · split at h
+        · cases h
+        · next y hy =>
+          cases h
+          refine ⟨by simp [h0], fun l' hl' => by simp [AMap.get_upd, hl'], fun x hx hw => ?_⟩
+          rw [h0] at hx; cases hx
+          obtain ⟨fy, -⟩ := Idx.recreateIndex_fields _ _ _ _ _ _ _ hy
+          have fz : ((y.setProgress 0 tot).owePopulation).fields = y.fields := rfl
+          refine ⟨_, by rw [indexCount_fields _ _ ff], ?_⟩
+          simp only [AMap.get_upd, ite_true]
+          exact ⟨(wf_fields _ _ (fz.trans fy)).2 (hw' hw), indexCount_fields _ _ (fz.trans fy)⟩
 
-/-- **PROVEN** (`remove_if_empty`): a fieldless entry for `l` is erased, every
-other entry (and a filled entry for `l`) is untouched. -/
-theorem removeIfEmpty_spec (I : Ixr) (l l' : String) :
-    (I.removeIfEmpty l).map.get l' =
-      if l' = l ∧ (I.map.get l).any (·.indexCount == 0) then none else I.map.get l' := by
-  unfold removeIfEmpty; split
-  · next h => rw [AMap.get_erase]; by_cases hl : l' = l <;> simp [hl, h]
-  · next h => simp [h]
-
-/-- **PROVEN** (#3856): an entry a racing `CREATE INDEX` re-filled survives. -/
-theorem removeIfEmpty_keeps_filled (I : Ixr) (l : String) (x : Idx)
-    (hx : I.map.get l = some x) (hn : x.indexCount ≠ 0) :
-    (I.removeIfEmpty l).map.get l = some x := by
-  rw [removeIfEmpty_spec]; simp [hx, hn]
-
-/-- **PROVEN**: the old `remove_spec` contract still holds on the path
-`drop_index` → `drop_index_bg` with no interleaving: `drop_index` reported
-`remaining = 0`, so the entry is fieldless and `remove_if_empty` erases it. -/
-theorem dropIndex_removeIfEmpty_erases (I : Ixr) (l l' : String) (as : List String) (t : IType) (tot d : Nat)
-    (h : (I.dropIndex l as t tot).1 = some (d, 0)) :
-    ((I.dropIndex l as t tot).2.removeIfEmpty l).map.get l' =
-      if l' = l then none else I.map.get l' := by
-  have hs := dropIndex_spec I l as t tot
-  rw [removeIfEmpty_spec]
-  by_cases hl : l' = l
-  · subst hl
-    have hz : ((I.dropIndex l' as t tot).2.map.get l').any (·.indexCount == 0) = true := by
-      unfold dropIndex at h ⊢; split
-      · next h0 => simp [h0] at h
-      · next x0 h0 =>
-        simp only [h0, Option.some.injEq, Prod.mk.injEq] at h
-        simp only [AMap.get_upd, ite_true, Option.any_some, beq_iff_eq]; exact h.2
-    simp [hz]
-  · simp [hl, hs.2.1 l' hl]
+/-- A drop that leaves fields rebuilds the entry under a new generation, which owes its
+population (UNDER CONSTRUCTION until the publisher's job finishes). -/
+theorem dropIndex_rebuilt_owes (E : Env) (I : Ixr) (l : String) (as : List String) (t : IType) (tot : Nat)
+    (d c : Nat) (I' : Ixr) (y : Idx) (hc : c ≠ 0) (h : dropIndex E I l as t tot = .ok (some (d, c), I'))
+    (hy : I'.map.get l = some y) (hd : d ≠ 0) :
+    y.owed = true ∧ y.id = E.bumpTo ∧ y.slots.cur = 1 ∧ y.progressOf = (0, tot) := by
+  unfold dropIndex at h
+  split at h
+  · cases h
+  · next x0 h0 =>
+    simp only at h
+    split at h
+    · cases h; exact absurd rfl hd
+    · split at h
+      · cases h; exact absurd ‹_› hc
+      · split at h
+        · cases h
+        · next y' hy' =>
+          cases h
+          simp only [AMap.get_upd, ite_true, Option.some.injEq] at hy
+          subst hy
+          obtain ⟨-, -, hid, hsl⟩ := Idx.recreateIndex_fields _ _ _ _ _ _ _ hy'
+          simp [Idx.owePopulation, Idx.setProgress, Idx.progressOf, hid, hsl, Slots.inc, Slots.bump]
 
 theorem lookups (I : Ixr) (l a : String) (t : IType) :
     I.hasFieldForLabel l a t = (I.map.get l).any (·.hasFieldWithType a t) ∧
@@ -615,118 +689,110 @@ theorem misc (I : Ixr) (g : Nat) :
     (I.setGraph g).map = I.map := by
   simp [writeLock, cancel, isCancelled, getGraph, setGraph]
 
-/-- `Indexer::recreate_index`: a no-op for an unknown label; otherwise only the
-label's entry changes, to a recreated index (a fresh spec when some field is not Range, bumped
-generation, same fields). -/
-theorem recreate_spec (E : Env) (I I' : Ixr) (l : String) (h : I.recreate E l = .ok I') :
-    (∀ l', l' ≠ l → I'.map.get l' = I.map.get l') ∧
-    (∀ x, I.map.get l = some x → ∃ y, I'.map.get l = some y ∧
-      ((Idx.allFieldsOf x.fields).any (fun f => f.ty != .range) = true → y.spec = some E.fresh) ∧
-      y.fields = x.fields ∧ y.id = E.bumpTo) := by
-  unfold recreate at h
-  split at h
-  · next x hx =>
-    simp only [bind, Except.bind, pure, Except.pure] at h
-    split at h; · cases h
-    next y hy =>
-    cases h
-    obtain ⟨f, -, i, -, hs, -⟩ := Idx.recreateIndex_ok _ _ _ _ _ _ _ hy
-    refine ⟨fun l' hl' => by simp [AMap.get_upd, hl'], fun x' hx' => ?_⟩
-    rw [hx] at hx'; cases hx'
-    refine ⟨y, by simp [AMap.get_upd], ?_, by rw [f, Idx.cloneForUpdate_eq], i⟩
-    intro hany
-    rw [Idx.cloneForUpdate_eq] at hs
-    exact (hs hany).1
-  · next hx => cases h; exact ⟨fun _ _ => rfl, fun x h => by rw [h] at hx; cases hx⟩
-
-/-! ## Adding a field to an existing entry starts a new generation -/
+/-! ## A DDL statement publishes its entry under a new generation -/
 
 /-- `is_ticket_current` (`indexer.rs`). -/
 def isTicketCurrent (I : Ixr) (tk : Ticket) : Bool :=
   match I.map.get tk.label with | some x => x.id == tk.gen | none => false
 
-theorem addAttrs_slots (t : IType) (fo : Option TextOpts) (vo : Option VecOpts) :
-    ∀ (as : List String) (x : Idx) (nf : AMap (List Field)) (y : Idx) (nf' : AMap (List Field)),
-      addAttrs t fo vo x nf as = .ok (y, nf') → y.slots = x.slots ∧ y.id = x.id ∧ y.spec = x.spec
-  | [], x, nf, y, nf', h => by simp [addAttrs] at h; obtain ⟨rfl, -⟩ := h; exact ⟨rfl, rfl, rfl⟩
-  | a :: as, x, nf, y, nf', h => by
-    simp only [addAttrs] at h
-    split at h; · cases h
-    have ih := addAttrs_slots t fo vo as _ _ y nf' h
-    refine ⟨ih.1.trans ?_, ih.2.1.trans ?_, ih.2.2.trans ?_⟩ <;>
-      (split <;> simp [Idx.addFieldToExisting, Idx.insertField] <;> split <;> rfl)
-
-theorem registerFields_id (x : Idx) (m : AMap (List Field)) (fo : Option TextOpts) (tk : Bool) (y : Idx)
-    (h : x.registerFields m fo tk = .ok y) : y.id = x.id := by
-  unfold Idx.registerFields at h; split at h <;> cases h; rfl
-
-/-- The RS step keeps the generation, except a vector field added to an existing
-spec, which recreates it under `bumpTo`. -/
+/-- The RS step keeps the generation and its counters. -/
 theorem specStep_slots (E : Env) (t : IType) (label : String) (la : Option String)
-    (st : Option (List String)) (fo : Option TextOpts) (x1 : Idx) (nf : AMap (List Field)) (x2 : Idx)
-    (h : specStep E t label la st fo x1 nf = .ok x2) :
-    (x2.slots = x1.slots ∧ x2.id = x1.id) ∨
-      (x1.hasRsIndex = true ∧ x2.slots = x1.slots.bump E.bumpTo ∧ x2.id = E.bumpTo) := by
+    (st : Option (List String)) (fo : Option TextOpts) (sh : Bool) (x1 : Idx) (nf : AMap (List Field)) (x2 : Idx)
+    (h : specStep E t label la st fo sh x1 nf = .ok x2) : x2.slots = x1.slots ∧ x2.id = x1.id := by
   unfold specStep at h
   by_cases hr : t = .range
-  · simp only [hr, ite_true] at h; cases h; exact Or.inl ⟨rfl, rfl⟩
+  · simp only [hr, ite_true] at h; cases h; exact ⟨rfl, rfl⟩
   simp only [hr, ite_false] at h
   split at h
-  · next hrs =>
-    split at h
-    · obtain ⟨-, -, i, sl, -⟩ := Idx.recreateIndex_ok _ _ _ _ _ _ _ h
-      exact Or.inr ⟨hrs, sl, i⟩
-    · obtain ⟨-, -, -, sl, -⟩ := Idx.registerFields_ok _ _ _ _ _ h
-      exact Or.inl ⟨sl, registerFields_id _ _ _ _ _ h⟩
+  · cases h; exact ⟨rfl, rfl⟩
   · split at h
     · cases h
     · next x' hx' =>
-      obtain ⟨-, -, -, -, sl1, i1, -⟩ := Idx.createRsIndex_ok _ _ _ _ _ _ _ hx'
-      obtain ⟨-, -, -, sl2, -⟩ := Idx.registerFields_ok _ _ _ _ _ h
-      exact Or.inl ⟨sl2.trans sl1, (registerFields_id _ _ _ _ _ h).trans i1⟩
+      obtain ⟨-, -, -, -, sl1, i1, -⟩ := Idx.createRsIndex_shape _ _ _ _ _ _ _ hx'
+      obtain ⟨-, -, -, sl2, i2, -⟩ := Idx.registerAllFields_ok _ _ _ h
+      exact ⟨sl2.trans sl1, i2.trans i1⟩
 
 theorem finish_slots (t : IType) (l : Option String) (s : Option (List String)) (n : Nat) (x : Idx) :
     (finish t l s n x).slots = x.slots ∧ (finish t l s n x).id = x.id := by
   simp only [finish]; repeat' split
   all_goals simp [Idx.setLanguage, Idx.setStopwords, Idx.setProgress]
 
-/-- **#3086 on main**: `create_index` on a label that already has an entry
-publishes it under the fresh generation `regenTo` with no pending ticket of that
-generation, and every ticket outstanding before (any generation) is still
-counted, now as stale, so the old job's release stays balanced. -/
-theorem createIndex_regen (E : Env) (I : Ixr) (t : IType) (l : String) (as : List String) (tot : Nat)
-    (o : Option IdxOptions) (I' : Ixr) (x0 : Idx) (hx0 : I.map.get l = some x0)
-    (h : createIndex E I t l as tot o = .ok I') :
-    ∃ x, I'.map.get l = some x ∧ x.id = E.regenTo ∧ x.slots.gen = E.regenTo ∧ x.slots.cur = 0 ∧
-      x.slots.cur + x.slots.stale = x0.slots.cur + x0.slots.stale := by
+/-- The entry a successful `create_index` publishes: its generation and counters. -/
+theorem createIndex_slots (E : Env) (I : Ixr) (t : IType) (l : String) (as : List String) (tot : Nat)
+    (o : Option IdxOptions) (ow : Bool) (I' : Ixr) (h : createIndex E I t l as tot o ow = .ok I') :
+    ∃ x, I'.map.get l = some x ∧
+      x.id = (match I.map.get l with | some _ => E.regenTo | none => E.freshId) ∧
+      x.slots = ⟨x.id, if ow then 1 else 0, 0⟩ ∧ x.owed = ow := by
   unfold createIndex at h
   simp only at h
   split at h; · cases h
   split at h; · cases h
   unfold build at h
-  simp only [hx0, Idx.cloneForUpdate_eq] at h
+  simp only at h
   split at h; · cases h
   next x1 nf hr1 =>
-  obtain ⟨sl1, -, -⟩ := addAttrs_slots t _ _ as _ [] x1 nf hr1
+  obtain ⟨sl1, i1, -⟩ := addAttrs_slots t _ _ as _ [] x1 nf hr1
   split at h; · cases h
   next x2 hx2 =>
   cases h
-  obtain ⟨sl3, -⟩ := finish_slots t (optParts E.lower o).1 (optParts E.lower o).2.1 tot x2
-  refine ⟨regen (some x0) E.regenTo (finish t (optParts E.lower o).1 (optParts E.lower o).2.1 tot x2),
-    by simp [AMap.get_upd], ?_⟩
-  simp only [regen, Option.isSome_some, ite_true, Idx.bumpId, Slots.bump, sl3, true_and]
-  rcases specStep_slots _ _ _ _ _ _ _ _ _ hx2 with ⟨sl2, -⟩ | ⟨-, sl2, -⟩
-  · rw [sl2, sl1]; omega
-  · rw [sl2, sl1]; simp [Slots.bump]; omega
+  obtain ⟨sl2, i2⟩ := specStep_slots _ _ _ _ _ _ _ _ _ _ hx2
+  obtain ⟨sl3, i3⟩ := finish_slots t (optParts E.lower o).1 (optParts E.lower o).2.1 tot x2
+  simp only [AMap.get_upd, ↓reduceIte]
+  refine ⟨_, rfl, ?_⟩
+  have hx0 : ∃ g, x1.id = g ∧ x1.slots = ⟨g, 0, 0⟩ ∧ x1.owed = false ∧
+      g = (match I.map.get l with | some _ => E.regenTo | none => E.freshId) := by
+    cases hx : I.map.get l with
+    | none =>
+      simp only [hx] at sl1 i1 ⊢
+      exact ⟨_, i1, sl1, by rw [addAttrs_owed _ _ _ _ _ _ _ _ hr1, hx]; rfl, rfl⟩
+    | some x =>
+      simp only [hx] at sl1 i1 ⊢
+      obtain ⟨fi, fs, -, -, -, -, -, -, fo⟩ := Idx.forkForDdl_spec x (shareSpec (some x) t ow (optParts E.lower o)) E.regenTo
+      refine ⟨_, i1.trans fi, sl1.trans fs, by rw [addAttrs_owed _ _ _ _ _ _ _ _ hr1, hx]; exact fo, rfl⟩
+  obtain ⟨g, hg1, hg2, hg3, hg4⟩ := hx0
+  have ho2 : x2.owed = false := by rw [specStep_owed _ _ _ _ _ _ _ _ _ _ hx2]; exact hg3
+  rw [← hg4]
+  cases ow
+  · simp only [Bool.false_eq_true, ite_false]
+    refine ⟨by rw [i3, i2, hg1], by rw [sl3, sl2, hg2, i3, i2, hg1], ?_⟩
+    simp only [finish] at ho2 ⊢; repeat' split
+    all_goals simp_all [Idx.setLanguage, Idx.setStopwords, Idx.setProgress]
+  · simp only [ite_true, Idx.owePopulation]
+    refine ⟨by rw [i3, i2, hg1], ?_, by trivial⟩
+    rw [sl3, sl2, hg2, i3, i2, hg1]; simp [Slots.inc]
 
-/-- Hence the job `populate_index` spawns for `regenTo` passes `is_ticket_current`, and a populate job
+/-- **#3086, per version (#3680)**: `create_index` on a label that already has an entry
+publishes a fork of it under the fresh generation `regenTo` with its own counters: the
+one ticket the population it owes takes (`owe_population`), nothing stale. -/
+theorem createIndex_regen (E : Env) (I : Ixr) (t : IType) (l : String) (as : List String) (tot : Nat)
+    (o : Option IdxOptions) (ow : Bool) (I' : Ixr) (x0 : Idx) (hx0 : I.map.get l = some x0)
+    (h : createIndex E I t l as tot o ow = .ok I') :
+    ∃ x, I'.map.get l = some x ∧ x.id = E.regenTo ∧ x.slots.gen = E.regenTo ∧
+      x.slots.cur = (if ow then 1 else 0) ∧ x.slots.stale = 0 := by
+  obtain ⟨x, hx, hid, hsl, -⟩ := createIndex_slots E I t l as tot o ow I' h
+  simp only [hx0] at hid
+  exact ⟨x, hx, hid, by rw [hsl, hid], by rw [hsl], by rw [hsl]⟩
+
+/-- So a job still running for an earlier generation releases its ticket through the stale
+slot of the new entry, which never touches the current count (`try_decrement_pending_for_generation`
+saturates): the published entry's own work stays counted. -/
+theorem createIndex_old_release_keeps_current (E : Env) (I : Ixr) (t : IType) (l : String) (as : List String)
+    (tot : Nat) (o : Option IdxOptions) (ow : Bool) (I' : Ixr) (x0 : Idx) (hx0 : I.map.get l = some x0)
+    (h : createIndex E I t l as tot o ow = .ok I') (g : Nat) (hg : g ≠ E.regenTo) :
+    ∃ x, I'.map.get l = some x ∧ (x.slots.dec g).cur = x.slots.cur ∧ (x.slots.dec g).stale = 0 := by
+  obtain ⟨x, hx, -, hgen, -, hst⟩ := createIndex_regen E I t l as tot o ow I' x0 hx0 h
+  refine ⟨x, hx, ?_⟩
+  have : g ≠ x.slots.gen := by rw [hgen]; exact hg
+  simp [Slots.dec, this, hst]
+
+/-- Hence the population owed for `regenTo` passes `is_ticket_current`, and a populate job
 of any generation other than `regenTo` fails it at its next batch (`createIndex_old_ticket_stale_ne`;
 an earlier generation is stale exactly when it is not `regenTo`). -/
 theorem createIndex_old_ticket_stale (E : Env) (I : Ixr) (t : IType) (l : String) (as : List String)
-    (tot : Nat) (o : Option IdxOptions) (I' : Ixr) (x0 : Idx) (hx0 : I.map.get l = some x0)
-    (h : createIndex E I t l as tot o = .ok I') (g : Nat) :
+    (tot : Nat) (o : Option IdxOptions) (ow : Bool) (I' : Ixr) (x0 : Idx) (hx0 : I.map.get l = some x0)
+    (h : createIndex E I t l as tot o ow = .ok I') (g : Nat) :
     I'.isTicketCurrent ⟨l, g⟩ = (g == E.regenTo) := by
-  obtain ⟨x, hx, hid, -⟩ := createIndex_regen E I t l as tot o I' x0 hx0 h
+  obtain ⟨x, hx, hid, -⟩ := createIndex_regen E I t l as tot o ow I' x0 hx0 h
   simp only [isTicketCurrent, hx, hid]
   by_cases hg : g = E.regenTo
   · subst hg; simp only [beq_self_eq_true]
@@ -735,37 +801,123 @@ theorem createIndex_old_ticket_stale (E : Env) (I : Ixr) (t : IType) (l : String
 
 /-- A populate job of a generation other than `regenTo` (in particular any earlier one) is stale. -/
 theorem createIndex_old_ticket_stale_ne (E : Env) (I : Ixr) (t : IType) (l : String) (as : List String)
-    (tot : Nat) (o : Option IdxOptions) (I' : Ixr) (x0 : Idx) (hx0 : I.map.get l = some x0)
-    (h : createIndex E I t l as tot o = .ok I') (g : Nat) (hg : g ≠ E.regenTo) :
+    (tot : Nat) (o : Option IdxOptions) (ow : Bool) (I' : Ixr) (x0 : Idx) (hx0 : I.map.get l = some x0)
+    (h : createIndex E I t l as tot o ow = .ok I') (g : Nat) (hg : g ≠ E.regenTo) :
     I'.isTicketCurrent ⟨l, g⟩ = false := by
-  rw [createIndex_old_ticket_stale E I t l as tot o I' x0 hx0 h g]
+  rw [createIndex_old_ticket_stale E I t l as tot o ow I' x0 hx0 h g]
   exact beq_false_of_ne hg
 
-/-- A brand-new entry is not bumped: it keeps `Index::default`'s generation. -/
+/-- A brand-new entry keeps `Index::default`'s generation, with the one ticket it owes. -/
 theorem createIndex_new_entry (E : Env) (I : Ixr) (t : IType) (l : String) (as : List String) (tot : Nat)
-    (o : Option IdxOptions) (I' : Ixr) (hx0 : I.map.get l = none)
-    (h : createIndex E I t l as tot o = .ok I') :
-    ∃ x, I'.map.get l = some x ∧ x.id = E.freshId ∧ x.slots = ⟨E.freshId, 0, 0⟩ := by
-  unfold createIndex at h
-  simp only at h
-  split at h; · cases h
-  split at h; · cases h
-  unfold build at h
-  simp only [hx0] at h
-  split at h; · cases h
-  next x1 nf hr1 =>
-  obtain ⟨sl1, i1, sp1⟩ := addAttrs_slots t _ _ as _ [] x1 nf hr1
-  split at h; · cases h
-  next x2 hx2 =>
-  cases h
-  obtain ⟨sl3, i3⟩ := finish_slots t (optParts E.lower o).1 (optParts E.lower o).2.1 tot x2
-  refine ⟨regen none E.regenTo (finish t (optParts E.lower o).1 (optParts E.lower o).2.1 tot x2),
-    by simp [AMap.get_upd], ?_⟩
-  simp only [regen, Option.isSome_none, Bool.false_eq_true, ite_false, sl3, i3]
-  rcases specStep_slots _ _ _ _ _ _ _ _ _ hx2 with ⟨sl2, i2⟩ | ⟨hrs, -, -⟩
-  · rw [sl2, sl1, i2, i1]; exact ⟨rfl, rfl⟩
-  · have : x1.hasRsIndex = false := by simp [Idx.hasRsIndex, sp1, Idx.default]
-    rw [this] at hrs; cases hrs
+    (o : Option IdxOptions) (ow : Bool) (I' : Ixr) (hx0 : I.map.get l = none)
+    (h : createIndex E I t l as tot o ow = .ok I') :
+    ∃ x, I'.map.get l = some x ∧ x.id = E.freshId ∧ x.slots = ⟨E.freshId, if ow then 1 else 0, 0⟩ := by
+  obtain ⟨x, hx, hid, hsl, -⟩ := createIndex_slots E I t l as tot o ow I' h
+  simp only [hx0] at hid
+  exact ⟨x, hx, hid, by rw [hsl, hid]⟩
+
+/-- `create_index` with `owes_population` leaves the entry owing it, which publishing
+reports (`changesSince`); without, it owes nothing. -/
+theorem createIndex_owed (E : Env) (I : Ixr) (t : IType) (l : String) (as : List String) (tot : Nat)
+    (o : Option IdxOptions) (ow : Bool) (I' : Ixr) (h : createIndex E I t l as tot o ow = .ok I') :
+    ∃ x, I'.map.get l = some x ∧ x.owed = ow ∧ (operational x = !ow) := by
+  obtain ⟨x, hx, -, hsl, ho⟩ := createIndex_slots E I t l as tot o ow I' h
+  refine ⟨x, hx, ho, ?_⟩
+  simp only [operational, hsl]; cases ow <;> simp
+
+/-! ## Publishing: `changes_since`, `register_deferred_fields`, `owed_population_snapshot`, `handle` -/
+
+/-- `Indexer::changes_since` (`indexer.rs`): `same l` is "the previous version's map has
+the same `Arc<Index>` for `l`" (all `true` when the two maps are the same `Arc`). Every other
+label whose index owes its population is reported, and its flag taken (the flag is an
+atomic of the shared `Index`, so the taking is visible in the result map). -/
+def changesSince (I : Ixr) (same : String → Bool) : List String × Ixr :=
+  let rep := I.map.filter (fun p => !same p.1 && p.2.owed)
+  (rep.map (·.1), { I with map := I.map.map (fun p => if !same p.1 then (p.1, p.2.takePopulationOwed.2) else p) })
+
+/-- `IndexChanges::is_empty`. -/
+def changesEmpty (owed : List String) : Bool := owed.isEmpty
+
+theorem changesSince_owed (I : Ixr) (same : String → Bool) (l : String) :
+    l ∈ (I.changesSince same).1 ↔ ∃ x, (l, x) ∈ I.map ∧ same l = false ∧ x.owed = true := by
+  simp only [changesSince, List.mem_map, List.mem_filter, Bool.and_eq_true, Bool.not_eq_true']
+  constructor
+  · rintro ⟨⟨a, x⟩, ⟨hm, hs, ho⟩, rfl⟩; exact ⟨x, hm, hs, ho⟩
+  · rintro ⟨x, hm, hs, ho⟩; exact ⟨(l, x), ⟨hm, hs, ho⟩, rfl⟩
+
+/-- Each owed population is reported once: the same comparison again reports nothing. -/
+theorem changesSince_once (I : Ixr) (same : String → Bool) :
+    ((I.changesSince same).2.changesSince same).1 = [] := by
+  simp only [changesSince, List.map_eq_nil_iff, List.filter_eq_nil_iff, List.mem_map]
+  rintro p ⟨q, -, rfl⟩
+  by_cases h : same q.1 <;> simp [h, Idx.takePopulationOwed]
+
+/-- A version that ran no index DDL (its map is the predecessor's) reports nothing. -/
+theorem changesSince_same (I : Ixr) : (I.changesSince (fun _ => true)).1 = [] := by
+  simp [changesSince]
+
+theorem changesEmpty_spec (o : List String) : changesEmpty o = true ↔ o = [] := by
+  simp [changesEmpty]
+
+/-- `Indexer::register_deferred_fields` (`indexer.rs`). -/
+def registerDeferredFields (I : Ixr) (l : String) (tk : Bool) : Ixr :=
+  match I.map.get l with
+  | some x => { I with map := I.map.upd l (x.registerDeferred tk) }
+  | none => I
+
+theorem registerDeferredFields_spec (I : Ixr) (l l' : String) (tk : Bool) :
+    (I.registerDeferredFields l tk).map.get l' =
+      if l' = l then (I.map.get l).map (·.registerDeferred tk) else I.map.get l' := by
+  unfold registerDeferredFields; split
+  · next x hx => rw [AMap.get_upd]; by_cases h : l' = l <;> simp [h, hx]
+  · next hx =>
+    by_cases h : l' = l
+    · subst h; simp [hx]
+    · simp [h]
+
+/-- `PopulationSnapshot` (`indexer.rs`). -/
+structure Snapshot where
+  fields : AMap (List Field)
+  ticket : Ticket
+
+/-- `Indexer::owed_population_snapshot` (`indexer.rs`): the entry's fields and a ticket for
+its generation; nothing is incremented. -/
+def owedPopulationSnapshot (I : Ixr) (l : String) : Option Snapshot :=
+  (I.map.get l).map (fun x => ⟨x.fields, ⟨l, x.id⟩⟩)
+
+/-- The snapshot's ticket is current on the version it was taken from, and the snapshot
+holds that entry's fields. -/
+theorem owedPopulationSnapshot_spec (I : Ixr) (l : String) (sn : Snapshot)
+    (h : I.owedPopulationSnapshot l = some sn) :
+    I.isTicketCurrent sn.ticket = true ∧ sn.ticket.label = l ∧
+    ∃ x, I.map.get l = some x ∧ sn.fields = x.fields ∧ sn.ticket.gen = x.id := by
+  unfold owedPopulationSnapshot at h
+  cases hx : I.map.get l with
+  | none => simp [hx] at h
+  | some x =>
+    simp only [hx, Option.map_some, Option.some.injEq] at h
+    subst h
+    simp [isTicketCurrent, hx]
+
+/-- `IndexerHandle` (`indexer.rs`): the `Shared` part of the indexer, no version's map. -/
+structure Handle where
+  cancelled : Bool
+  graph : Option Nat
+  lock : Nat
+
+/-- `Indexer::handle`. -/
+def handle (I : Ixr) : Handle := ⟨I.cancelled, I.graph, I.lock⟩
+/-- `IndexerHandle::get_graph`, `is_cancelled`, `write_lock`. -/
+def Handle.getGraph (h : Handle) : Option Nat := h.graph
+def Handle.isCancelled (h : Handle) : Bool := h.cancelled
+def Handle.writeLock (h : Handle) : Nat := h.lock
+
+/-- A handle answers as the indexer it came from, for every version: the map is not part of it. -/
+theorem handle_spec (I : Ixr) (m : AMap Idx) :
+    I.handle.getGraph = I.getGraph ∧ I.handle.isCancelled = I.isCancelled ∧
+    I.handle.writeLock = I.writeLock ∧ { I with map := m }.handle = I.handle ∧
+    I.cancel.handle.isCancelled = true ∧ I.cancel.handle.getGraph = none := by
+  simp [handle, Handle.getGraph, Handle.isCancelled, Handle.writeLock, getGraph, isCancelled, writeLock, cancel]
 
 /-! ## W4-index-1 (fixed by #2527): a range index on an attribute that already has a
 fulltext index is queried through its Range field. `build_query_node` once took the
@@ -776,9 +928,13 @@ def E0 : Env := { langOk := fun _ => true, tieredOk := true, fresh := 7, freshId
                   regenTo := 101, lower := id }
 def I0 : Ixr := { map := [], cancelled := false, graph := none, lock := 0 }
 
+/-- `Indexer::default`: no index, not cancelled, no committed graph. -/
+theorem default_spec : I0.hasIndices = false ∧ I0.isCancelled = false ∧ I0.getGraph = none := by
+  decide
+
 def scenario : Option (Option Field) :=
-  match createIndex E0 I0 .fulltext "L" ["s"] 0 none with
-  | .ok I1 => match createIndex E0 I1 .range "L" ["s"] 0 none with
+  match createIndex E0 I0 .fulltext "L" ["s"] 0 none true with
+  | .ok I1 => match createIndex E0 I1 .range "L" ["s"] 0 none true with
     | .ok I2 => some ((I2.route "L").bind (·.queryField "s"))
     | .error _ => none
   | .error _ => none

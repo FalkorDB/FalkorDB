@@ -135,6 +135,12 @@ INDEX_SPECS = [
 ]
 FULLTEXT_SPEC = ("fulltext", "CREATE FULLTEXT INDEX FOR (n:P) ON (n.s)",
                  "DROP FULLTEXT INDEX FOR (n:P) ON (n.s)")
+# A second field on the label's Fulltext index: adding it shares the index's spec with the version
+# before, dropping it builds a new spec. Its values are no text; what is exercised is the DDL.
+# `k`, because the DDL client of `INDEX_SPECS` keeps native indexes on the other attributes, and
+# an attribute indexed twice by one kind is refused.
+FULLTEXT_FIELD_SPEC = ("fulltext field", "CREATE FULLTEXT INDEX FOR (n:P) ON (n.k)",
+                       "DROP FULLTEXT INDEX FOR (n:P) ON (n.k)")
 
 DUMP_NODES = ("MATCH (n:P) RETURN n.k, n.v, n.s, n.arr, n.loc, n.f, 'Q' IN labels(n)")
 DUMP_EDGES = "MATCH (a)-[r:R]->(b) RETURN r.ek, r.w, a.k, b.k"
@@ -301,11 +307,13 @@ class Run:
     """Concurrent clients on the live graph, recording a history, until the required outcomes."""
 
     def __init__(self, host, port, graph, workload, *, writers, readers, ddl_specs, fulltext=False,
-                 inline_writer=True, long_reader=True, ddl_drops=True, bulk_writer=False):
+                 inline_writer=True, long_reader=True, ddl_drops=True, bulk_writer=False,
+                 fulltext_cycles=False):
         self.host, self.port, self.graph, self.w = host, port, graph, workload
         self.writers, self.readers = writers, readers
         self.ddl_specs = list(ddl_specs)
         self.fulltext = fulltext
+        self.fulltext_cycles = fulltext_cycles
         self.inline_writer, self.long_reader, self.ddl_drops = inline_writer, long_reader, ddl_drops
         self.bulk_writer = bulk_writer
         self.bulk = {}           # GRAPH.BULK batch -> nodes, once acknowledged
@@ -473,6 +481,53 @@ class Run:
         finally:
             await conn.aclose()
 
+    async def fulltext_ddl(self):
+        """Fulltext DDL in cycles, under the writers: each step creates one of two fields of the
+        label's Fulltext index, or drops it if it is there. So the index is created, given a
+        second field (which shares its spec with the version before), loses one (which builds a
+        new spec), loses its last field (which drops it), and is created again, in any order.
+        Each statement is a version of its own; the index it builds starts populating when that
+        version is published, from the graph then committed, while the writers go on; one it
+        replaced or dropped is retired when its last reader is gone. Sometimes the next
+        statement follows at once, while the first batch of the population reads: it must find
+        its index replaced.
+
+        The run ends with the index on the string field in place, built under writers, which
+        `Oracle.fulltext_reads` then reads: a document a population missed, or one a retired
+        index left behind, shows there."""
+        conn = self.client()
+        specs = {"s": FULLTEXT_SPEC, "k": FULLTEXT_FIELD_SPEC}
+        present = set()  # the fields the Fulltext index has now
+
+        async def run(q):
+            try:
+                reply = await conn.execute_command("GRAPH.QUERY", self.graph, q)
+            except ResponseError as e:
+                self.errors.append(f"fulltext ddl {q}: {e}")
+                return False
+            _, version, _ = parse_reply(reply)
+            self.committed(version)
+            self.writes.append({"version": version, "kind": "ddl", "query": q, "params": {},
+                                "counts": {}, "inline": False})
+            return True
+
+        try:
+            await asyncio.sleep(self.rng.uniform(0.2, 0.8))
+            while not (self.stop.is_set() or self.settle.is_set()):
+                field = self.rng.choice(sorted(specs))
+                _, create, drop = specs[field]
+                if not await run(drop if field in present else create):
+                    return
+                present.symmetric_difference_update({field})
+                if self.rng.random() < 0.3:
+                    await asyncio.sleep(self.rng.uniform(0.002, 0.02))
+                else:
+                    await asyncio.sleep(self.rng.uniform(0.05, 0.3))
+            if "s" not in present:
+                await run(FULLTEXT_SPEC[1])
+        finally:
+            await conn.aclose()
+
     async def build_all_under_load(self, conn, present):
         """Create every index the run lacks and wait, writers still running, until all are
         built; a little more writing on them Ready; then stop the run. The final index check then
@@ -585,6 +640,8 @@ class Run:
             tasks.append(self.ddl())
         if self.fulltext:
             tasks.append(self.fulltext_once())
+        if self.fulltext_cycles:
+            tasks.append(self.fulltext_ddl())
         if self.long_reader:
             tasks.append(self.long_reads(spin))
         if self.bulk_writer:
@@ -815,7 +872,7 @@ def report(seed, run, oracle, missing, extra=None):
 def check_run(conn, host, port, live, shadow, *, seed=None, nodes=None, writers=None,
               readers=None, ddl_specs=INDEX_SPECS, fulltext=False, required=(), min_s=None,
               max_s=None, batch=5, batch_delay_ms=1, ddl_drops=True, load=True,
-              index_samples=8, bulk=False):
+              index_samples=8, bulk=False, fulltext_cycles=False):
     """One whole check: load, run until `required`, replay, compare. Returns (run, oracle)."""
     seed = seed if seed is not None else env_int("MVCC_SEED", random.randrange(1 << 30))
     nodes = nodes or env_int("MVCC_NODES", 300)
@@ -828,7 +885,8 @@ def check_run(conn, host, port, live, shadow, *, seed=None, nodes=None, writers=
     conn.execute_command("GRAPH.DEBUG", "MVCC_STATS", "RESET")
     run = Run(host, port, live, w, writers=writers or env_int("MVCC_WRITERS", 4),
               readers=readers or env_int("MVCC_READERS", 6), ddl_specs=ddl_specs,
-              fulltext=fulltext, ddl_drops=ddl_drops, bulk_writer=bulk)
+              fulltext=fulltext, ddl_drops=ddl_drops, bulk_writer=bulk,
+              fulltext_cycles=fulltext_cycles)
     try:
         asyncio.run(run.go(list(required), min_s or env_int("MVCC_MIN_SECONDS", 6),
                            max_s or env_int("MVCC_MAX_SECONDS", 90), spin))
@@ -843,7 +901,7 @@ def check_run(conn, host, port, live, shadow, *, seed=None, nodes=None, writers=
     bugs = {k: run.counters[k] for k in ("batch_failed", "batch_another_batch") if run.counters.get(k)}
     if bulk:
         bugs.update(enumerate(bulk_mismatches(conn, live, run)))
-    if fulltext:
+    if fulltext or fulltext_cycles:
         oracle.fulltext_reads()
     if ddl_specs and not run.errors:
         ensure_indexes(conn, live, ddl_specs)

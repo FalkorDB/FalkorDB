@@ -485,7 +485,7 @@ impl QuerySession {
     /// or the instance paused or demoted, while it ran. Then it takes the read lock
     /// back to reach the graph and checks the graph still has no Fulltext or Vector
     /// index, whose documents the write did not maintain ([`WriteAbort::NeedsWriteLock`]):
-    /// the index map is shared by every version, not versioned, so only a look at it now
+    /// a fork's own map is as of its fork, so only a look at the committed graph's map now
     /// can tell. `publish` does the rest — the stale check, the swap, WATCH and
     /// replication — while the GIL keeps every other publisher out.
     ///

@@ -40,6 +40,11 @@ structure Idx where
   (`mod.rs`) adds fields to the spec and never touches it. `none` = the
   `SetStopwords(null, 0)` arm (`mod.rs`), i.e. RediSearch's own default. -/
   rsStop : Option (List String) := none
+  /-- `deferred_fields` (`mod.rs`): fields a DDL statement added to a spec it shares
+  with the published version, registered in it at publish (`register_deferred_fields`). -/
+  deferred : List (AMap (List Field) × Option TextOpts) := []
+  /-- `population_owed` (`mod.rs`): set by `owe_population`, taken by `take_population_owed`. -/
+  owed : Bool := false
 
 namespace Idx
 
@@ -52,12 +57,21 @@ def default (id : Nat) : Idx :=
 def idOf (x : Idx) : Nat := x.id
 /-- `Index::bump_id` (`mod.rs`), `g'` the next value of the static counter. -/
 def bumpId (x : Idx) (g' : Nat) : Idx := { x with id := g', slots := x.slots.bump g' }
-/-- `Index::clone_for_update` (`mod.rs`): every component copied; `spec`
-and `pending_slots` are the *same* `Arc`s (shared, not copied). -/
-def cloneForUpdate (x : Idx) : Idx :=
-  { id := x.id, spec := x.spec, rs := x.rs, fields := x.fields, order := x.order, slots := x.slots,
-    progress := x.progress, total := x.total, language := x.language, stopwords := x.stopwords,
-    rsStop := x.rsStop }
+/-- `Index::fork_for_ddl` (`mod.rs`): a private copy of the entry for a DDL statement.
+The spec (and its registered fields, creation stopwords and deferred fields) is carried
+only when `share`; the copy gets fresh pending counters for the old id, then `bump_id`
+(`g'` the next `NEXT_INDEX_ID`); it owes nothing. -/
+def forkForDdl (x : Idx) (share : Bool) (g' : Nat) : Idx :=
+  bumpId { x with spec := if share then x.spec else none, rs := if share then x.rs else [],
+                  rsStop := if share then x.rsStop else none, slots := ⟨x.id, 0, 0⟩,
+                  deferred := if share then x.deferred else [], owed := false } g'
+/-- `defer_fields` (`mod.rs`). -/
+def deferFields (x : Idx) (m : AMap (List Field)) (fo : Option TextOpts) : Idx :=
+  { x with deferred := x.deferred ++ [(m, fo)] }
+/-- `owe_population` (`mod.rs`): one pending ticket of this generation, and the flag. -/
+def owePopulation (x : Idx) : Idx := { x with slots := x.slots.inc x.id, owed := true }
+/-- `take_population_owed` (`mod.rs`): the flag, cleared (`swap(false)`). -/
+def takePopulationOwed (x : Idx) : Bool × Idx := (x.owed, { x with owed := false })
 /-- `has_rs_index` (`mod.rs`). -/
 def hasRsIndex (x : Idx) : Bool := x.spec.isSome
 /-- `rs_ptr` (`mod.rs`): `none` is the null pointer. -/
@@ -65,16 +79,20 @@ def rsPtr (x : Idx) : Option Nat := x.spec
 
 def hasNul (s : String) : Bool := s.toList.contains (Char.ofNat 0)
 
+/-- `eq_ignore_ascii_case("english")`. -/
+def isEnglish (l : String) : Bool := l.toList.map Char.toLower == "english".toList
+
 /-- `create_rs_index` (`mod.rs`). Error order as in Rust (#3274): stopwords
 `CString::new` (1113-1120), language `CString::new` (1127-1129), label
 `CString::new` (1130), all before the options block is allocated; then
-unsupported language (1156-1160). On success the spec is fresh and carries only
-`NONE_INDEXABLE_FIELDS` (1175-1186), and (#3166 gap) is created with the stopword
-list `stop` (`mod.rs`), recorded as `rsStop`. -/
+unsupported language. On success the spec is fresh and carries only
+`NONE_INDEXABLE_FIELDS`, and is created with the stopword
+list `stop` (`mod.rs`), recorded as `rsStop`. English (any ASCII case) is RediSearch's
+default and is not passed (`language.filter(|l| !l.eq_ignore_ascii_case("english"))`). -/
 def createRsIndex (x : Idx) (label : String) (stop : Option (List String)) (lang : Option String)
     (langOk : String → Bool) (fresh : Nat) : Except String Idx :=
   if (stop.getD []).any hasNul then .error "nul" else
-  match lang with
+  match lang.filter (fun l => !isEnglish l) with
   | some l => if hasNul l then .error "nul" else if hasNul label then .error "nul"
               else if !langOk l then .error s!"Language is not supported: {l}"
               else .ok { x with spec := some fresh, rs := [⟨"NONE_INDEXABLE_FIELDS", .noneTag⟩], rsStop := stop }
@@ -120,6 +138,16 @@ def registerAll (fo : Option TextOpts) (tieredOk : Bool) : List Field → Except
     | .error e => .error e
 
 def allFieldsOf (m : AMap (List Field)) : List Field := m.flatMap (·.2)
+
+/-- The fields in `field_order`, attribute by attribute. -/
+def orderedFields (x : Idx) : List Field := x.order.flatMap (fun a => (x.fields.get a).getD [])
+
+/-- `register_all_fields` (`mod.rs`): `register_fields({attr: fields}, None)` per
+attribute of `field_order`; the per-attribute calls concatenate to one `registerAll`. -/
+def registerAllFields (x : Idx) (tieredOk : Bool) : Except String Idx :=
+  match registerAll none tieredOk x.orderedFields with
+  | .ok r => .ok { x with rs := x.rs ++ r }
+  | .error e => .error e
 
 /-- `register_fields` (`mod.rs`), applied to the spec. -/
 def registerFields (x : Idx) (m : AMap (List Field)) (fo : Option TextOpts) (tieredOk : Bool) :
@@ -194,7 +222,7 @@ def recreateIndex (x : Idx) (label : String) (langOk : String → Bool) (tieredO
   if (allFieldsOf x0.fields).any (fun f => f.ty != .range) then
     match createRsIndex x0 label x.stopwords x.language langOk fresh with
     | .error e => .error e
-    | .ok x2 => match registerFields x2 x2.fields none tieredOk with
+    | .ok x2 => match registerAllFields x2 tieredOk with
       | .error e => .error e
       | .ok x3 => .ok (x3.bumpId g')
   else .ok (x0.bumpId g')
@@ -212,34 +240,85 @@ theorem bumpId_spec (x : Idx) (g' : Nat) :
     (x.bumpId g').id = g' ∧ (x.bumpId g').slots = { gen := g', cur := 0, stale := x.slots.stale + x.slots.cur } ∧
     (x.bumpId g').fields = x.fields ∧ (x.bumpId g').spec = x.spec := ⟨rfl, rfl, rfl, rfl⟩
 
-/-- `clone_for_update` is observationally the same index (same spec handle, same
-ticket slots, equal metadata). -/
-theorem cloneForUpdate_eq (x : Idx) : x.cloneForUpdate = x := by cases x; rfl
+/-- `fork_for_ddl`: the same metadata under the new generation `g'` with no pending
+ticket (of any generation); the spec only when shared; owes nothing. -/
+theorem forkForDdl_spec (x : Idx) (sh : Bool) (g' : Nat) :
+    (x.forkForDdl sh g').id = g' ∧ (x.forkForDdl sh g').slots = ⟨g', 0, 0⟩ ∧
+    (x.forkForDdl sh g').fields = x.fields ∧ (x.forkForDdl sh g').order = x.order ∧
+    (x.forkForDdl sh g').language = x.language ∧ (x.forkForDdl sh g').stopwords = x.stopwords ∧
+    (x.forkForDdl sh g').spec = (if sh then x.spec else none) ∧
+    (sh = true → (x.forkForDdl sh g').rsStop = x.rsStop) ∧ (x.forkForDdl sh g').owed = false := by
+  cases sh <;> simp [forkForDdl, bumpId, Slots.bump]
+
+theorem owePopulation_spec (x : Idx) :
+    x.owePopulation.slots = x.slots.inc x.id ∧ x.owePopulation.owed = true ∧
+    x.owePopulation.fields = x.fields ∧ x.owePopulation.spec = x.spec ∧ x.owePopulation.id = x.id := by
+  simp [owePopulation]
+
+/-- `defer_fields` only queues the fields: the shared spec, its registrations and the
+entry's fields are untouched until publish (`registerDeferred`). -/
+theorem deferFields_spec (x : Idx) (m : AMap (List Field)) (fo : Option TextOpts) :
+    (x.deferFields m fo).deferred = x.deferred ++ [(m, fo)] ∧ (x.deferFields m fo).spec = x.spec ∧
+    (x.deferFields m fo).rs = x.rs ∧ (x.deferFields m fo).rsStop = x.rsStop ∧
+    (x.deferFields m fo).fields = x.fields ∧ (x.deferFields m fo).slots = x.slots := by
+  simp [deferFields]
+
+/-- `take_population_owed` reports the flag once: the cleared entry reports `false`. -/
+theorem takePopulationOwed_spec (x : Idx) :
+    x.takePopulationOwed.1 = x.owed ∧ x.takePopulationOwed.2.takePopulationOwed.1 = false ∧
+    x.takePopulationOwed.2 = { x with owed := false } := by
+  simp [takePopulationOwed]
 
 theorem hasRsIndex_spec (x : Idx) : x.hasRsIndex = true ↔ x.rsPtr ≠ none := by
   cases h : x.spec <;> simp [hasRsIndex, rsPtr, h]
 
-theorem createRsIndex_ok (x : Idx) (label : String) (stop : Option (List String)) (lang : Option String)
+/-- What `create_rs_index` does on success, for any FFI: a fresh spec with only
+`NONE_INDEXABLE_FIELDS`, metadata and generation kept; the language it passed is supported. -/
+theorem createRsIndex_shape (x : Idx) (label : String) (stop : Option (List String)) (lang : Option String)
     (langOk : String → Bool) (fresh : Nat) (y : Idx) (h : createRsIndex x label stop lang langOk fresh = .ok y) :
     y.spec = some fresh ∧ y.rs = [⟨"NONE_INDEXABLE_FIELDS", .noneTag⟩] ∧ y.fields = x.fields ∧
-    y.order = x.order ∧ y.slots = x.slots ∧ y.id = x.id ∧ (lang.all langOk) = true := by
+    y.order = x.order ∧ y.slots = x.slots ∧ y.id = x.id ∧
+    ((lang.filter (fun l => !isEnglish l)).all langOk) = true := by
   unfold createRsIndex at h
   split at h; · cases h
   split at h
   · split at h; · cases h
     split at h; · cases h
     split at h; · cases h
-    next l _ _ h2 _ => cases h; simp_all
+    next l hl _ _ h2 => cases h; simp_all
   · split at h; · cases h
-    cases h; simp
+    next hl _ => cases h; simp [hl]
+
+/-- `hEn`: RediSearch supports English (`RSLanguage_Find` is case-insensitive), the
+language the code no longer passes it. -/
+theorem createRsIndex_ok (x : Idx) (label : String) (stop : Option (List String)) (lang : Option String)
+    (langOk : String → Bool) (fresh : Nat) (y : Idx) (h : createRsIndex x label stop lang langOk fresh = .ok y)
+    (hEn : ∀ l, isEnglish l = true → langOk l = true) :
+    y.spec = some fresh ∧ y.rs = [⟨"NONE_INDEXABLE_FIELDS", .noneTag⟩] ∧ y.fields = x.fields ∧
+    y.order = x.order ∧ y.slots = x.slots ∧ y.id = x.id ∧ (lang.all langOk) = true := by
+  have hs := createRsIndex_shape x label stop lang langOk fresh y h
+  refine ⟨hs.1, hs.2.1, hs.2.2.1, hs.2.2.2.1, hs.2.2.2.2.1, hs.2.2.2.2.2.1, ?_⟩
+  cases hl : lang with
+  | none => rfl
+  | some l =>
+    by_cases he : isEnglish l = true
+    · simp [hEn l he]
+    · have := hs.2.2.2.2.2.2
+      simp [hl, Option.filter, he] at this
+      simpa using this
 
 /-- What still holds on the new code: an unsupported language is reported when
 the stopwords, language and label are all NUL-free. -/
 theorem createRsIndex_lang_err_cleanLabel (x : Idx) (label : String) (stop : Option (List String))
     (l : String) (langOk : String → Bool) (fresh : Nat) (h1 : (stop.getD []).any hasNul = false)
-    (h2 : hasNul l = false) (h4 : hasNul label = false) (h3 : langOk l = false) :
+    (h2 : hasNul l = false) (h4 : hasNul label = false) (h3 : langOk l = false)
+    (hEn : ∀ l, isEnglish l = true → langOk l = true) :
     createRsIndex x label stop (some l) langOk fresh = .error s!"Language is not supported: {l}" := by
-  simp [createRsIndex, h1, h2, h3, h4]
+  have he : isEnglish l = false := by
+    cases h : isEnglish l
+    · rfl
+    · rw [hEn l h] at h3; cases h3
+  simp [createRsIndex, Option.filter, h1, h2, h3, h4, he]
 
 theorem metricOf_ok (sim : Option String) (m : String) (h : metricOf sim = .ok m) :
     sim.getD "euclidean" ∈ ["euclidean", "ip", "cosine"] := by
@@ -296,6 +375,32 @@ theorem registerFields_ok (x : Idx) (m : AMap (List Field)) (fo : Option TextOpt
     obtain ⟨rf, h1, h2⟩ := registerAll_ok fo tk _ r hr f hf
     exact ⟨rf, h1, fun g hg => List.mem_append_right _ (h2 g hg)⟩
   · cases h
+
+theorem registerAllFields_ok (x : Idx) (tk : Bool) (y : Idx) (h : x.registerAllFields tk = .ok y) :
+    y.spec = x.spec ∧ y.fields = x.fields ∧ y.order = x.order ∧ y.slots = x.slots ∧ y.id = x.id ∧
+    y.rsStop = x.rsStop ∧ y.stopwords = x.stopwords ∧ (∀ r ∈ x.rs, r ∈ y.rs) ∧
+    ∀ f ∈ x.orderedFields, ∃ rf, registerOne none tk f = .ok rf ∧ ∀ g ∈ rf, g ∈ y.rs := by
+  unfold registerAllFields at h
+  split at h
+  · next r hr =>
+    cases h
+    refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun r h => List.mem_append_left _ h, fun f hf => ?_⟩
+    obtain ⟨rf, h1, h2⟩ := registerAll_ok none tk _ r hr f hf
+    exact ⟨rf, h1, fun g hg => List.mem_append_right _ (h2 g hg)⟩
+  · cases h
+
+theorem amap_get_of_mem {β : Type} : ∀ (m : AMap β) (p : String × β),
+    (AMap.keys m).Nodup → p ∈ m → m.get p.1 = some p.2
+  | [], _, _, h => by cases h
+  | q :: m, p, hn, h => by
+    simp only [AMap.keys, List.map_cons, List.nodup_cons] at hn
+    rw [AMap.get_cons]
+    rcases List.mem_cons.mp h with rfl | h
+    · simp
+    · have hne : q.1 ≠ p.1 := by
+        intro e; apply hn.1; rw [e]; exact List.mem_map_of_mem h
+      simp only [hne, ite_false]
+      exact amap_get_of_mem m p hn.2 h
 
 /-! Field map -/
 
@@ -409,7 +514,7 @@ theorem retainFields_inv (x : Idx) (a : String) (t : IType) (h : Inv x) : Inv (x
 /-- `recreate_index`, whatever the fields: the metadata is unchanged and the generation is bumped (so stale
 populate workers bail: `Maintenance.bump_fresh`). -/
 theorem recreateIndex_ok (x : Idx) (label : String) (langOk : String → Bool) (tk : Bool)
-    (fresh g' : Nat) (y : Idx) (h : recreateIndex x label langOk tk fresh g' = .ok y) :
+    (fresh g' : Nat) (y : Idx) (h : recreateIndex x label langOk tk fresh g' = .ok y) (hi : Inv x) :
     y.fields = x.fields ∧ y.order = x.order ∧ y.id = g' ∧ y.slots = x.slots.bump g' ∧
     ((allFieldsOf x.fields).any (fun f => f.ty != .range) = true →
       y.spec = some fresh ∧ ⟨"NONE_INDEXABLE_FIELDS", .noneTag⟩ ∈ y.rs ∧
@@ -421,12 +526,12 @@ theorem recreateIndex_ok (x : Idx) (label : String) (langOk : String → Bool) (
     split at h
     · cases h
     · next x2 h2 =>
-      obtain ⟨s2, r2, f2, o2, sl2, -, -⟩ := createRsIndex_ok _ _ _ _ _ _ _ h2
+      obtain ⟨s2, r2, f2, o2, sl2, -, -⟩ := createRsIndex_shape _ _ _ _ _ _ _ h2
       split at h
       · cases h
       · next x3 h3 =>
         cases h
-        obtain ⟨s3, f3, o3, sl3, r3, a3⟩ := registerFields_ok _ _ _ _ _ h3
+        obtain ⟨s3, f3, o3, sl3, -, -, -, r3, a3⟩ := registerAllFields_ok _ _ _ h3
         simp only at f2 o2 sl2
         refine ⟨?_, ?_, rfl, ?_, fun _ => ⟨?_, ?_, ?_⟩, fun hf => absurd hc (by simp [hf])⟩
         · simp only [bumpId]; rw [f3, f2]
@@ -435,13 +540,38 @@ theorem recreateIndex_ok (x : Idx) (label : String) (langOk : String → Bool) (
         · simp only [bumpId]; rw [s3, s2]
         · simp only [bumpId]; exact r3 _ (by rw [r2]; simp)
         · intro f hf
-          have : f ∈ allFieldsOf x2.fields := by rw [f2]; exact hf
+          have : f ∈ x2.orderedFields := by
+            obtain ⟨hk, -, ho⟩ := hi
+            obtain ⟨pr, hpr, hfp⟩ := (allFields_mem x f).1 hf
+            simp only [orderedFields, List.mem_flatMap]
+            refine ⟨pr.1, ?_, ?_⟩
+            · rw [o2]; exact (ho pr.1).2 (List.mem_map_of_mem hpr)
+            · rw [f2, amap_get_of_mem _ pr hk hpr]; exact hfp
           obtain ⟨rf, h1, h2⟩ := a3 f this
           exact ⟨rf, h1, fun g hg => by simp only [bumpId]; exact h2 g hg⟩
   · have hc' : (allFieldsOf x.fields).any (fun f => f.ty != .range) = false := by simpa using hc
     simp only [hc', Bool.false_eq_true, ite_false] at h
     cases h
     exact ⟨rfl, rfl, rfl, rfl, fun hh => absurd hh (by simp [hc']), fun _ => ⟨rfl, rfl⟩⟩
+
+/-- `recreate_index` keeps the fields and their order, and bumps the generation to `g'`. -/
+theorem recreateIndex_fields (x : Idx) (label : String) (langOk : String → Bool) (tk : Bool)
+    (fresh g' : Nat) (y : Idx) (h : recreateIndex x label langOk tk fresh g' = .ok y) :
+    y.fields = x.fields ∧ y.order = x.order ∧ y.id = g' ∧ y.slots = x.slots.bump g' := by
+  unfold recreateIndex at h
+  simp only at h
+  split at h
+  · split at h
+    · cases h
+    · next x2 h2 =>
+      obtain ⟨-, -, f2, o2, sl2, -⟩ := createRsIndex_shape _ _ _ _ _ _ _ h2
+      split at h
+      · cases h
+      · next x3 h3 =>
+        cases h
+        obtain ⟨-, f3, o3, sl3, -⟩ := registerAllFields_ok _ _ _ h3
+        exact ⟨f3.trans f2, o3.trans o2, rfl, by simp only [bumpId]; rw [sl3, sl2]⟩
+  · cases h; exact ⟨rfl, rfl, rfl, rfl⟩
 
 /-- A label left with only Range fields gets no spec back from `recreate_index`. -/
 theorem recreateIndex_range_only (x : Idx) (label : String) (langOk : String → Bool) (tk : Bool)
