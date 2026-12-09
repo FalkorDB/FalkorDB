@@ -90,6 +90,7 @@ use crate::index::falkordb::{
     graph_writes,
 };
 use crate::index::index_docs::IndexDocs;
+use crate::mvcc_stats::{self, Event};
 use crate::{
     entity_type::EntityType,
     graph::{
@@ -1857,7 +1858,7 @@ impl Graph {
         ));
         let (nremoved, nset) = self.node_attrs.insert_attrs_rows(ids, attr_ids, rows)?;
 
-        if self.node_indexer.has_indices() {
+        if self.node_indexer.has_redisearch_indexes() {
             for &label_id in label_ids {
                 let Some(label) = self.schema.labels.get(label_id as usize) else {
                     continue;
@@ -1868,7 +1869,7 @@ impl Graph {
                     self.schema
                         .property_keys
                         .get(attr_id as usize)
-                        .is_some_and(|key| self.node_indexer.has_indexed_attr(label, key))
+                        .is_some_and(|key| self.node_indexer.has_redisearch_attr(label, key))
                 });
                 if indexed {
                     let docs = index_add_docs.entry(label_id).or_default();
@@ -1890,7 +1891,7 @@ impl Graph {
             .extend(graph_writes::node_attrs_set(self, attrs));
         let (nremoved, nset) = self.node_attrs.insert_attrs(attrs)?;
 
-        if self.node_indexer.has_indices() {
+        if self.node_indexer.has_redisearch_indexes() {
             for (id, attrs) in attrs {
                 for (_, label_id) in self.node_labels_matrix.iter(*id, *id) {
                     let label = &self.schema.labels[label_id as usize];
@@ -1898,7 +1899,7 @@ impl Graph {
                         let Some(key) = self.schema.property_keys.get(*attr_id as usize) else {
                             continue;
                         };
-                        if self.node_indexer.has_indexed_attr(label, key) {
+                        if self.node_indexer.has_redisearch_attr(label, key) {
                             index_add_docs.entry(label_id).or_default().insert(*id);
                         }
                     }
@@ -1927,7 +1928,7 @@ impl Graph {
         docs.native
             .extend(graph_writes::new_node_attrs(self, attrs, new_labels));
 
-        if self.node_indexer.has_indices() {
+        if self.node_indexer.has_redisearch_indexes() {
             for (id, attrs) in attrs {
                 let Some(label_ids) = new_labels.get(id) else {
                     continue;
@@ -1938,7 +1939,7 @@ impl Graph {
                         let Some(key) = self.schema.property_keys.get(*attr_id as usize) else {
                             continue;
                         };
-                        if self.node_indexer.has_indexed_attr(label, key) {
+                        if self.node_indexer.has_redisearch_attr(label, key) {
                             index_add_docs.entry(label_id).or_default().insert(*id);
                         }
                     }
@@ -1972,7 +1973,7 @@ impl Graph {
         docs.native
             .extend(graph_writes::bulk_node_attrs(self, data, label_ids));
 
-        if self.node_indexer.has_indices() {
+        if self.node_indexer.has_redisearch_indexes() {
             for (id, attrs) in data.iter() {
                 for label_id in label_ids {
                     let label = &self.schema.labels[label_id.0];
@@ -1980,7 +1981,7 @@ impl Graph {
                         let Some(key) = self.schema.property_keys.get(*attr_id as usize) else {
                             continue;
                         };
-                        if self.node_indexer.has_indexed_attr(label, key) {
+                        if self.node_indexer.has_redisearch_attr(label, key) {
                             index_add_docs
                                 .entry(label_id.0 as u64)
                                 .or_default()
@@ -2103,7 +2104,7 @@ impl Graph {
         attrs: impl IntoIterator<Item = (&'a u64, &'a Vec<(u16, Value)>)>,
         index_add_edge_docs: &mut FxHashMap<u64, RoaringTreemap>,
     ) {
-        if !self.edge_indexer.has_indices() {
+        if !self.edge_indexer.has_redisearch_indexes() {
             return;
         }
         let type_name = &self.schema.relationship_types[type_id.0];
@@ -2112,7 +2113,7 @@ impl Graph {
                 let Some(key) = self.schema.property_keys.get(*attr_id as usize) else {
                     continue;
                 };
-                if self.edge_indexer.has_indexed_attr(type_name, key) {
+                if self.edge_indexer.has_redisearch_attr(type_name, key) {
                     index_add_edge_docs
                         .entry(type_id.0 as u64)
                         .or_default()
@@ -2127,7 +2128,7 @@ impl Graph {
         attrs: impl IntoIterator<Item = (&'a u64, &'a Vec<(u16, Value)>)>,
         index_add_edge_docs: &mut FxHashMap<u64, RoaringTreemap>,
     ) {
-        if !self.edge_indexer.has_indices() {
+        if !self.edge_indexer.has_redisearch_indexes() {
             return;
         }
         for (id, attrs) in attrs {
@@ -2137,7 +2138,7 @@ impl Graph {
                 let Some(key) = self.schema.property_keys.get(*attr_id as usize) else {
                     continue;
                 };
-                if self.edge_indexer.has_indexed_attr(type_name, key) {
+                if self.edge_indexer.has_redisearch_attr(type_name, key) {
                     index_add_edge_docs
                         .entry(type_id.0 as u64)
                         .or_default()
@@ -2178,27 +2179,20 @@ impl Graph {
                 self.schema
                     .labels
                     .get(lid as usize)
-                    .is_some_and(|label| self.node_indexer.has_index(label))
+                    .is_some_and(|label| self.node_indexer.has_redisearch_index(label))
             })
             .collect();
         for lid in indexed {
             let label = self.schema.labels[lid as usize].clone();
             for &id in ids {
                 // The node has to hold an attribute this label *indexes*, not
-                // merely some attribute.
-                //
-                // The point is symmetry with the remove side rather than a
-                // demonstrated leak. `delete_nodes` has always tested exactly
-                // this, so with the looser test here a node whose attributes
-                // are none of them indexed was added to the index and never
-                // matched by a removal. Whether RediSearch materializes a
-                // document for a node with no indexed field is not observable
-                // from outside the module — it is linked in, so `FT.INFO` is
-                // not reachable — so this makes the two predicates the same
-                // rather than fixing something measured.
+                // merely some attribute: a node with nothing to index gets no
+                // document. Removals (`delete_nodes`, `remove_nodes_labels`)
+                // tombstone under every RediSearch-indexed label regardless, so
+                // they reach any document that does exist.
                 if self
                     .attr_names(&self.node_attrs, id)
-                    .any(|attr| self.node_indexer.has_indexed_attr(&label, &attr))
+                    .any(|attr| self.node_indexer.has_redisearch_attr(&label, &attr))
                 {
                     index_add_docs.entry(lid).or_default().insert(id);
                 }
@@ -2256,8 +2250,14 @@ impl Graph {
         for (&id, &label_id) in label_rows.iter().zip(label_cols.iter()) {
             by_label[label_id as usize].push(id);
 
+            // The same test as `set_node_labels_product`: the node holds an
+            // attribute this label keeps in RediSearch.
             let label = &self.schema.labels[label_id as usize];
-            if self.node_indexer.has_index(label) && self.node_attrs.has_attributes(id) {
+            if self.node_indexer.has_redisearch_index(label)
+                && self
+                    .attr_names(&self.node_attrs, id)
+                    .any(|attr| self.node_indexer.has_redisearch_attr(label, &attr))
+            {
                 index_add_docs.entry(label_id).or_default().insert(id);
             }
         }
@@ -2297,7 +2297,7 @@ impl Graph {
             self.node_labels_matrix.remove(id, label_id);
             self.labels_matices[label_id as usize].remove(id, id);
             let label = &self.schema.labels[label_id as usize];
-            if self.node_indexer.has_index(label) {
+            if self.node_indexer.has_redisearch_index(label) {
                 remove_docs.entry(label_id).or_default().insert(id);
             }
         }
@@ -2387,13 +2387,12 @@ impl Graph {
             let lid = label_id as usize;
 
             let label = &self.schema.labels[lid];
-            if self.node_indexer.has_index(label) {
-                for attr in self.attr_names(&self.node_attrs, node_id) {
-                    if self.node_indexer.has_indexed_attr(label, &attr) {
-                        remove_docs.entry(label_id).or_default().insert(node_id);
-                        break;
-                    }
-                }
+            // Under every label with a RediSearch index, whatever attributes the node
+            // holds now, as `remove_nodes_labels` does: a document can outlive its last
+            // indexed attribute (`REMOVE n.name` republishes it with no fields), and
+            // one left behind is a deleted node that `queryNodes(label, '*')` returns.
+            if self.node_indexer.has_redisearch_index(label) {
+                remove_docs.entry(label_id).or_default().insert(node_id);
             }
 
             self.labels_matices[lid].remove(node_id, node_id);
@@ -3031,7 +3030,7 @@ impl Graph {
             // Stage index document removals for indexed relationship types.
             if self
                 .edge_indexer
-                .has_index(&self.schema.relationship_types[type_idx])
+                .has_redisearch_index(&self.schema.relationship_types[type_idx])
             {
                 let docs = index_remove_edge_docs.entry(type_id).or_default();
                 for &(edge_id, src, dst) in type_rels {
@@ -3155,7 +3154,7 @@ impl Graph {
             let type_id = type_idx as u64;
             let del_keys: RoaringTreemap = rels.iter().map(|&(id, _, _)| id).collect();
             let type_name = &self.schema.relationship_types[type_idx];
-            let is_indexed = self.edge_indexer.has_index(type_name);
+            let is_indexed = self.edge_indexer.has_redisearch_index(type_name);
             for &(edge_id, src, dst) in &rels {
                 all_implicit.push(DeletedEdge {
                     id: RelationshipId(edge_id),
@@ -4143,6 +4142,18 @@ impl Graph {
         }
     }
 
+    /// Whether the graph has a Fulltext or Vector index on nodes or edges: an index RediSearch
+    /// holds, outside the graph's versions and changed in place by a writer's commit. With none,
+    /// a write touches nothing that a reader of another version could see before it is
+    /// published, so the host can let it run beside the readers.
+    ///
+    /// The indexers are shared by every version, so this is the state now, whichever version
+    /// it is asked of.
+    #[must_use]
+    pub fn has_redisearch_indexes(&self) -> bool {
+        self.node_indexer.has_redisearch_indexes() || self.edge_indexer.has_redisearch_indexes()
+    }
+
     /// Whether the planner may answer `label.field` from an index of `index_type`.
     ///
     /// A Range lookup is the native column's alone, and the column is part
@@ -4157,9 +4168,25 @@ impl Graph {
         index_type: &IndexType,
     ) -> bool {
         if *index_type == IndexType::Range {
-            return self.falkordb_index.is_ready(EntityType::Node, label, field);
+            return self.native_column_ready(EntityType::Node, label, field);
         }
         self.node_indexer.is_label_indexed(label, field, index_type)
+    }
+
+    /// Whether the native column `(entity, label, field)` serves reads in this version, counting
+    /// a column the planner passes over because it is still being built
+    /// ([`Event::BuildingIndexPlan`]).
+    fn native_column_ready(
+        &self,
+        entity: EntityType,
+        label: &ArcStr,
+        field: &ArcStr,
+    ) -> bool {
+        let ready = self.falkordb_index.is_ready(entity, label, field);
+        if !ready && self.falkordb_index.has_column(entity, label, field) {
+            mvcc_stats::record(Event::BuildingIndexPlan);
+        }
+        ready
     }
 
     /// Node ids for `query` from the native index column. Wraps [`FalkorDbIndex::query_column`],
@@ -4172,9 +4199,13 @@ impl Graph {
         label: &ArcStr,
         query: &IndexQuery<Value>,
     ) -> Option<Result<impl Iterator<Item = NodeId> + use<>, ScanFilter>> {
-        self.falkordb_index
-            .query_column(EntityType::Node, label, query)
-            .map(|answer| answer.map(|rows| rows.map(NodeId)))
+        let answer = self
+            .falkordb_index
+            .query_column(EntityType::Node, label, query)?;
+        if answer.is_err() {
+            mvcc_stats::record(Event::BuildingIndexScan);
+        }
+        Some(answer.map(|rows| rows.map(NodeId)))
     }
 
     /// Answer an EDGE query from the native index columns for `type_name`
@@ -4193,6 +4224,9 @@ impl Graph {
         let answer =
             self.falkordb_index
                 .query_column(EntityType::Relationship, type_name, query)?;
+        if answer.is_err() {
+            mvcc_stats::record(Event::BuildingIndexScan);
+        }
         // Own the reverse index rather than borrowing `self`, so the iterator stays lazy: the
         // signature is `+ use<>` (captures no lifetime), which is why this used to `collect()`
         // into a Vec. `edge_endpoints` is an `Arc`, so cloning is a refcount bump, and `get` is
@@ -4243,9 +4277,7 @@ impl Graph {
         index_type: &IndexType,
     ) -> bool {
         if *index_type == IndexType::Range {
-            return self
-                .falkordb_index
-                .is_ready(EntityType::Relationship, label, field);
+            return self.native_column_ready(EntityType::Relationship, label, field);
         }
         self.edge_indexer.is_label_indexed(label, field, index_type)
     }

@@ -1,0 +1,5 @@
+store/
+data/
+bin/
+target/
+*.log

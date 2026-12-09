@@ -44,6 +44,70 @@ deriving DecidableEq
 
 def Job.new (sz : Sizing) (generation : Nat) : Job := ⟨generation, sz.cap⟩
 
+/-! ### The test sizing (#4133, `GRAPH.DEBUG INDEX_BUILD`)
+
+`set_test_sizing`, `Sizing::test`, `MAX_TEST_BATCH`, `TEST_BATCH` and the batch delay are in every
+build (#4133 dropped the `test_hooks` feature); while `TEST_BATCH` is 0, as it is unless
+`GRAPH.DEBUG INDEX_BUILD` set one, `Builder::sizing` is the builder's own, `builderSizing own 0`
+(`builderSizing_own`). -/
+
+/-- `Sizing::fixed(n)`: floor = cap = `n`, catch-up unlimited (`u64::MAX`). -/
+def Sizing.fixed (n : Nat) : Sizing := ⟨n, n, 2 ^ 64 - 1⟩
+
+/-- `set_test_sizing(batch, delay_ms)`: the `(TEST_BATCH, TEST_BATCH_DELAY_MS)` it stores. -/
+def setTestSizing (batch delayMs : Nat) : Nat × Nat := (batch, if batch = 0 then 0 else delayMs)
+
+/-- `SIZING`, the builder's own: floor 10,000, cap 4,000,000, catch-up at most 10,000. -/
+def SIZING : Sizing := ⟨10000, 4000000, 10000⟩
+
+/-- `MAX_TEST_BATCH` = `SIZING.cap`, the largest batch `GRAPH.DEBUG INDEX_BUILD` accepts. -/
+def MAX_TEST_BATCH : Nat := SIZING.cap
+
+/-- `Sizing::test(batch)`: `Sizing::fixed(batch)` up to `SIZING`'s floor, above it `SIZING` with `batch`
+    as its cap (so its catch-up stays limited at `SIZING.catch_up_max`). -/
+def Sizing.test (batch : Nat) : Sizing :=
+  if batch ≤ SIZING.floor then Sizing.fixed batch else { SIZING with cap := batch }
+
+/-- `Builder::sizing`: the builder's own while `TEST_BATCH` is 0, else `Sizing::test(TEST_BATCH)`. -/
+def builderSizing (own : Sizing) (testBatch : Nat) : Sizing :=
+  if testBatch = 0 then own else Sizing.test testBatch
+
+/-- Going back to the builder's sizing (`0`) clears the delay too: no test sleep is left behind. -/
+theorem setTestSizing_zero (d : Nat) : setTestSizing 0 d = (0, 0) := rfl
+
+theorem builderSizing_own (own : Sizing) : builderSizing own 0 = own := rfl
+
+/-- `Sizing::test` keeps `floor ≤ cap`. -/
+theorem sizingTest_floor_le_cap (b : Nat) : (Sizing.test b).floor ≤ (Sizing.test b).cap := by
+  unfold Sizing.test; split
+  · exact Nat.le_refl _
+  · simp [SIZING] at *; omega
+
+/-- Every sizing a step can use keeps `floor ≤ cap`, the premise of `jobStep_limit_le_cap`. -/
+theorem builderSizing_floor_le_cap (own : Sizing) (hf : own.floor ≤ own.cap) (b : Nat) :
+    (builderSizing own b).floor ≤ (builderSizing own b).cap := by
+  unfold builderSizing; split
+  · exact hf
+  · exact sizingTest_floor_le_cap b
+
+/-- A test batch up to the floor is fixed: floor = cap = `b`. -/
+theorem sizingTest_small (b : Nat) (h : b ≤ SIZING.floor) : Sizing.test b = Sizing.fixed b := by
+  simp [Sizing.test, h]
+
+/-- A test batch above the floor is `SIZING` capped at `b`: the builder's floor and catch-up limit, so a
+    batch reads at most `b` and limits its catch-up as a build's own does. -/
+theorem sizingTest_large (b : Nat) (h : SIZING.floor < b) :
+    (Sizing.test b).floor = SIZING.floor ∧ (Sizing.test b).cap = b ∧
+      (Sizing.test b).catchUpMax = SIZING.catchUpMax := by
+  have : ¬ b ≤ SIZING.floor := Nat.not_le.mpr h
+  simp [Sizing.test, this]
+
+/-- Any batch `GRAPH.DEBUG INDEX_BUILD` accepts (`b ≤ MAX_TEST_BATCH`) gives a cap no larger than `SIZING`'s. -/
+theorem sizingTest_cap_le (b : Nat) (h : b ≤ MAX_TEST_BATCH) : (Sizing.test b).cap ≤ SIZING.cap := by
+  unfold Sizing.test; split
+  · simp [Sizing.fixed, SIZING] at *; omega
+  · simpa [MAX_TEST_BATCH] using h
+
 /-- The system a job acts on: the published entry of its index, whether the builder was stopped, whether the
     graph is still alive (`Weak::upgrade`). -/
 structure World where
@@ -53,14 +117,17 @@ structure World where
 
 /-- `Job::read`: the batch size and the snapshot entry the batch is built on (`new_build_version` then
     `indexer_prepare`: `Never None`, the index is `Building` in this version), or the step that ends the job
-    before reading. -/
+    before reading. Since #4133 the limit is clamped to the sizing's cap (`self.limit.min(sizing.cap)`), and
+    `sz` is `Builder::sizing()`: the builder's own, or `Sizing::test(batch)` while `GRAPH.DEBUG INDEX_BUILD`
+    set one (`TEST_BATCH`; `Job::step` and `Job::read` each load it, so a command between the two loads
+    gives them different sizings: `jobStepRace`; the test delay is a sleep, no state). -/
 def readPhase (sz : Sizing) (w : World) (j : Job) : Except Step (Nat × EN) :=
   if w.stopped then .error .cancelled
   else if !w.alive then .error .cancelled
   else match standing w.pub j.generation with
     | some st => .error st
     | none => match w.pub with
-      | some e => .ok (sizingBatch sz.floor ((indexBuildRead w.pub).getD 0) j.limit, e)
+      | some e => .ok (sizingBatch sz.floor ((indexBuildRead w.pub).getD 0) (min j.limit sz.cap), e)
       | none => .error .cancelled
 
 /-- What the host's commit does with a batch whose fit against the published entry was not discarded (a
@@ -217,7 +284,21 @@ theorem readPhase_size (sz : Sizing) (w : World) (j : Job) (n : Nat) (e : EN) (h
     · cases hs : standing w.pub j.generation <;> simp [hs] at h
       cases hp : w.pub <;> simp [hp] at h
       obtain ⟨rfl, _⟩ := h
-      exact ⟨(sizingBatch_spec _ _ _).1, (sizingBatch_spec _ _ _).2.1⟩
+      exact ⟨(sizingBatch_spec _ _ _).1, Nat.le_trans (sizingBatch_spec _ _ _).2.1 (by omega)⟩
+
+/-- #4133: **a batch never reads more than the sizing in force allows**, whatever limit the job grew to
+    under another sizing (`set_test_sizing` shrinking the cap): at most the larger of its cap and floor. -/
+theorem readPhase_size_cap (sz : Sizing) (w : World) (j : Job) (n : Nat) (e : EN)
+    (h : readPhase sz w j = .ok (n, e)) : n ≤ max sz.cap sz.floor := by
+  unfold readPhase at h
+  split at h
+  · cases h
+  · split at h
+    · cases h
+    · cases hs : standing w.pub j.generation <;> simp [hs] at h
+      cases hp : w.pub <;> simp [hp] at h
+      obtain ⟨rfl, _⟩ := h
+      exact Nat.le_trans (sizingBatch_spec _ _ _).2.1 (by omega)
 
 /-- **The limit stays within `[?, cap]`**: a `More` step doubles up to the cap, a `TooLarge` one halves the
     batch, never below the floor and never past the cap (given `floor ≤ cap` and `limit ≤ cap`). -/
@@ -235,6 +316,35 @@ theorem jobStep_limit_le_cap (sz : Sizing) (hf : sz.floor ≤ sz.cap) (work : En
   | ok r =>
     obtain ⟨_, h2⟩ := readPhase_size sz w j r.1 r.2 hr
     exact nextLimit_le_cap sz hf _ _ _ hl h2
+
+/-- `Job::step` exactly (#4133): `Builder::sizing()` is loaded once by `step` (`szStep`, for the next limit)
+    and once more by `read` (`szRead`, for the batch), and `GRAPH.DEBUG INDEX_BUILD` (every build) may change
+    `TEST_BATCH` between the two loads. With no such change it is `jobStep` (`jobStepRace_same`). -/
+def jobStepRace (szStep szRead : Sizing) (work : EncodedTuples) (next : Option BuildCursor) (o : Outcome)
+    (w mid : World) (j : Job) : Step × World × Job :=
+  match readPhase szRead w j with
+  | .error st => (st, w, j)
+  | .ok (entities, snap) =>
+    let r := publishPhase snap work next entities j.generation o mid
+    (r.1, r.2, { j with limit := nextLimit szStep r.1 entities j.limit })
+
+theorem jobStepRace_same (sz : Sizing) (work : EncodedTuples) (next : Option BuildCursor) (o : Outcome)
+    (w mid : World) (j : Job) : jobStepRace sz sz work next o w mid j = jobStep sz work next o w mid j := rfl
+
+/-- Under a sizing change between the two loads the limit stays bounded by the two sizings and the old limit,
+    and the next read clamps it to the sizing then in force anyway (`readPhase_size_cap`). -/
+theorem jobStepRace_limit_le (szStep szRead : Sizing) (work : EncodedTuples) (next : Option BuildCursor)
+    (o : Outcome) (w mid : World) (j : Job) :
+    (jobStepRace szStep szRead work next o w mid j).2.2.limit ≤
+      max j.limit (max szStep.cap (max szStep.floor (max szRead.cap szRead.floor))) := by
+  unfold jobStepRace
+  cases hr : readPhase szRead w j with
+  | error st => exact Nat.le_max_left _ _
+  | ok r =>
+    have h := readPhase_size_cap szRead w j r.1 r.2 hr
+    simp only
+    generalize (publishPhase r.2 work next r.1 j.generation o mid).1 = st
+    cases st <;> simp [nextLimit] <;> omega
 
 /-- A published batch that did not reach the end adds its size to the entry's `read` count (saturating), so
     the next batch can be as large as everything read so far. -/

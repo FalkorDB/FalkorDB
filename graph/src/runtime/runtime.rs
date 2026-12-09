@@ -664,7 +664,21 @@ impl<'a> Runtime<'a> {
     /// [`WriteEscalation`]: crate::locks::WriteEscalation
     pub fn upgrade_to_write(&self) -> Result<(), String> {
         self.write_escalation
-            .upgrade_to_write(&mut self.graph_mut())
+            .upgrade_to_write(&mut self.graph_mut(), true)
+    }
+
+    /// Become a writer to publish this `Commit`'s index documents: as
+    /// [`Self::upgrade_to_write`], telling the host whether there are any RediSearch
+    /// documents to publish. Without them the commit changes nothing outside this
+    /// query's version, so the host may keep the query beside the readers.
+    ///
+    /// # Errors
+    ///
+    /// If the host refuses the escalation.
+    pub fn upgrade_to_commit(&self) -> Result<(), String> {
+        let shared = !self.pending.borrow().deferred_docs.is_empty();
+        self.write_escalation
+            .upgrade_to_write(&mut self.graph_mut(), shared)
     }
 
     /// Undo the index documents earlier `Commit`s published, after this query
