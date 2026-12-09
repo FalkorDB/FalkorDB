@@ -73,7 +73,6 @@ use thiserror::Error;
 use crate::graph::graph::{Graph, NodeOpError};
 use crate::index::falkordb::online_build;
 use crate::index::falkordb::versioned::{IndexerCommit, PreparedBatch};
-#[cfg(feature = "test_hooks")]
 use crate::mvcc_stats::{self, Event};
 
 /// MVCC coordinator for concurrent graph access.
@@ -202,7 +201,6 @@ impl MvccGraph {
             self.rebase_onto_indexer_batches(&mut fork);
             self.commit(fork)
         };
-        #[cfg(feature = "test_hooks")]
         mvcc_stats::record(match result {
             Ok(_) => Event::ConcurrentPublish,
             Err(_) => Event::ConcurrentPublishRefused,

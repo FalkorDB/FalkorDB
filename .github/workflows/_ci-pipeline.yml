@@ -94,7 +94,7 @@ jobs:
       artifact_name: release-binary
       unit_tests: true
       # A test build, never shipped: `test` and the fork flow matrix run it. The
-      # feature gives test_mvcc.py its counters (GRAPH.DEBUG MVCC_STATS).
+      # feature gives test_mvcc.py its build sizing (GRAPH.DEBUG INDEX_BUILD).
       features: test_hooks
 
   build-engine-coverage:

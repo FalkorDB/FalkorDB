@@ -36,12 +36,10 @@ use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
-#[cfg(feature = "test_hooks")]
 use super::versioned::CatchUp;
 use super::versioned::{Discarded, IndexId, IndexerCommit, PreparedBatch};
 use crate::graph::graph::Graph;
 use crate::graph::mvcc_graph::{CommitError, MvccGraph};
-#[cfg(feature = "test_hooks")]
 use crate::mvcc_stats::{self, Event};
 use crate::threadpool::ThreadPool;
 #[cfg(test)]
@@ -431,7 +429,6 @@ impl Job {
             };
             _replaced = Some(mvcc.read());
             let committed = builder.commit(&mvcc, prepared, &batch);
-            #[cfg(feature = "test_hooks")]
             mvcc_stats::record(match &committed {
                 Ok(IndexerCommit::Same) => Event::BatchSame,
                 Ok(IndexerCommit::Swap) => Event::BatchSwap,

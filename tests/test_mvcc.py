@@ -2,10 +2,10 @@
 
 Each history test runs concurrent clients against a graph and checks every read and the final
 state against a serial replay of the committed writes (see `mvcc_history`). It runs until the
-server's counters show the interleavings it is about, and fails if they never happen. The
-counters (`GRAPH.DEBUG MVCC_STATS`) need a build with the `test_hooks` feature
-(`cargo build --release --features test_hooks`); against one without it those tests skip, or
-fail when FALKORDB_TEST_HOOKS=1.
+server's counters (`GRAPH.DEBUG MVCC_STATS`) show the interleavings it is about, and fails if
+they never happen. The tests size index builds with `GRAPH.DEBUG INDEX_BUILD`, which needs a
+build with the `test_hooks` feature (`cargo build --release --features test_hooks`); against one
+without it they skip, or fail when FALKORDB_TEST_HOOKS=1.
 
 Knobs, all optional: MVCC_SEED, MVCC_NODES, MVCC_WRITERS, MVCC_READERS, MVCC_MIN_SECONDS,
 MVCC_MAX_SECONDS. A soak is the same tests with a larger MVCC_MIN_SECONDS, run in a loop.

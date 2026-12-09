@@ -595,17 +595,18 @@ class Run:
 
 def require_test_hooks(conn):
     """Skip the calling test if the server was built without the `test_hooks` feature, which
-    `GRAPH.DEBUG MVCC_STATS` needs: a shipped build has no counters, so a history run could not
-    tell when it reached what it is about. With FALKORDB_TEST_HOOKS=1 (set by CI's test builds,
-    which turn the feature on) a server without it fails the test instead, so a build that lost
-    the feature does not turn these tests into skips unnoticed."""
+    `GRAPH.DEBUG INDEX_BUILD` needs: a shipped build sizes index builds only its own way, so a
+    test-sized graph builds in one batch and no write lands between two. The probe, `0 0`, is
+    that own sizing. With FALKORDB_TEST_HOOKS=1 (set by CI's test builds, which turn the feature
+    on) a server without it fails the test instead, so a build that lost the feature does not
+    turn these tests into skips unnoticed."""
     import pytest
     try:
-        conn.execute_command("GRAPH.DEBUG", "MVCC_STATS")
+        conn.execute_command("GRAPH.DEBUG", "INDEX_BUILD", 0, 0)
     except ResponseError as e:
         if "Unknown DEBUG subcommand" not in str(e):
             raise
-        why = "the server was built without the test_hooks feature (GRAPH.DEBUG MVCC_STATS)"
+        why = "the server was built without the test_hooks feature (GRAPH.DEBUG INDEX_BUILD)"
         if os.environ.get("FALKORDB_TEST_HOOKS") == "1":
             pytest.fail(why + ", which FALKORDB_TEST_HOOKS=1 requires")
         pytest.skip(why)

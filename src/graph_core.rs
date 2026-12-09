@@ -45,7 +45,6 @@ use crossfire::{
     mpsc::{List, unbounded_blocking},
 };
 use graph::index::falkordb::online_build::BuildHost;
-#[cfg(feature = "test_hooks")]
 use graph::mvcc_stats::{self, Event};
 use graph::{
     effects::payload::take_effects_buffer,
@@ -854,10 +853,8 @@ pub fn rerun_as_writer(
     wasted: Duration,
 ) -> bool {
     *stale_runs += 1;
-    #[cfg(feature = "test_hooks")]
     mvcc_stats::record(Event::StaleRerun);
     let as_writer = *stale_runs >= MAX_STALE_RETRIES || wasted >= SLOW_STALE_RUN;
-    #[cfg(feature = "test_hooks")]
     if as_writer {
         mvcc_stats::record(Event::StaleRerunAsWriter);
     }

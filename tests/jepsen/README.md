@@ -19,7 +19,7 @@ Faults (`--faults index,pause,kill`):
 
 | fault | what it does |
 |---|---|
-| `index` | Creates and drops a Range index on `K.k` and a Fulltext index on `K.s`, every `--index-interval` s. The Range index builds in the background beside the writers, slowed with `GRAPH.DEBUG INDEX_BUILD` to many batches; reads use it once it is built. The Fulltext index switches writes between running beside the readers and taking the write lock. |
+| `index` | Creates and drops a Range index on `K.k` and a Fulltext index on `K.s`, every `--index-interval` s. The Range index builds in the background beside the writers, slowed with `GRAPH.DEBUG INDEX_BUILD` to many batches where the module has it (a build with the `test_hooks` feature; a shipped image has not, and builds a graph this small in one batch); reads use it once it is built. The Fulltext index switches writes between running beside the readers and taking the write lock. |
 | `pause` | `SIGSTOP` / `SIGCONT` the server (`docker pause` / `unpause` with `--image`). |
 | `kill` | `kill -9` the server, then restart it from its AOF (`appendfsync always`). With `--image` this is `docker kill` / `start`, and the AOF lives in a volume. Every acknowledged append must survive. |
 
@@ -27,7 +27,7 @@ Extra checks run after the workload:
 
 - **No duplicate keys:** no transaction may see a key held by more than one node, and no duplicates may remain at the end. The final check retries until it runs, so a server that never comes back fails the run instead of skipping the check.
 - **Index faults reached:** with `index`, each of the four index operations must succeed at least once, and none may fail with a server error other than finding the index already in the state it asked for, or a restarted server still loading its AOF (`LOADING`).
-- **Server counters:** the server's `GRAPH.DEBUG MVCC_STATS` counters are stored in `results.edn`, as evidence of which code paths the run reached. A `kill` resets them, so they cover only the time since the last restart. Only a module built with the `test_hooks` feature has them; against a shipped image, such as the ones the workflow tests, they are recorded as `:unavailable`.
+- **Server counters:** the server's `GRAPH.DEBUG MVCC_STATS` counters are stored in `results.edn`, as evidence of which code paths the run reached. A `kill` resets them, so they cover only the time since the last restart. An image from before the counters existed answers that the subcommand is unknown; they are then recorded as `:unavailable`.
 
 ## Run
 

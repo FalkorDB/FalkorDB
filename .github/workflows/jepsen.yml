@@ -18,9 +18,8 @@
 #
 # A leg fails when Elle finds an anomaly or cannot decide (`lein run test` exits
 # non-zero), or when a transaction sees a key held by more than one node. Its
-# store/ directory (history, Elle's anomaly plots, the timeline, results.edn) and
-# the server's log are uploaded either way. results.edn's MVCC_STATS counters are
-# :unavailable here: shipped images are built without the test_hooks feature.
+# store/ directory (history, Elle's anomaly plots, the timeline, results.edn with
+# the server's MVCC_STATS counters) and the server's log are uploaded either way.
 
 name: Jepsen
 

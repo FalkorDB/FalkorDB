@@ -24,7 +24,7 @@ rm -f cov.profdata codecov.txt codecov.txt.all
 # link without duplicate-symbol errors; drop it with macOS's linker. RUSTDOCFLAGS
 # instruments doctests too, matching CI.
 COV_RUSTFLAGS="-C instrument-coverage -C link-arg=-Wl,--allow-multiple-definition"
-# test_hooks: the GRAPH.DEBUG MVCC_STATS counters test_mvcc.py's history tests need
+# test_hooks: GRAPH.DEBUG INDEX_BUILD, which test_mvcc.py's history tests need
 RUSTFLAGS="$COV_RUSTFLAGS" RUSTDOCFLAGS="$COV_RUSTFLAGS" cargo build --features test_hooks
 RUSTFLAGS="$COV_RUSTFLAGS" RUSTDOCFLAGS="$COV_RUSTFLAGS" cargo test -p graph
 

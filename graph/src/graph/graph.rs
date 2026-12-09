@@ -90,7 +90,6 @@ use crate::index::falkordb::{
     graph_writes,
 };
 use crate::index::index_docs::IndexDocs;
-#[cfg(feature = "test_hooks")]
 use crate::mvcc_stats::{self, Event};
 use crate::{
     entity_type::EntityType,
@@ -4174,9 +4173,9 @@ impl Graph {
         self.node_indexer.is_label_indexed(label, field, index_type)
     }
 
-    /// Whether the native column `(entity, label, field)` serves reads in this version. A
-    /// `test_hooks` build also counts a column the planner passes over because it is still being
-    /// built (`Event::BuildingIndexPlan`).
+    /// Whether the native column `(entity, label, field)` serves reads in this version, counting
+    /// a column the planner passes over because it is still being built
+    /// ([`Event::BuildingIndexPlan`]).
     fn native_column_ready(
         &self,
         entity: EntityType,
@@ -4184,7 +4183,6 @@ impl Graph {
         field: &ArcStr,
     ) -> bool {
         let ready = self.falkordb_index.is_ready(entity, label, field);
-        #[cfg(feature = "test_hooks")]
         if !ready && self.falkordb_index.has_column(entity, label, field) {
             mvcc_stats::record(Event::BuildingIndexPlan);
         }
@@ -4204,7 +4202,6 @@ impl Graph {
         let answer = self
             .falkordb_index
             .query_column(EntityType::Node, label, query)?;
-        #[cfg(feature = "test_hooks")]
         if answer.is_err() {
             mvcc_stats::record(Event::BuildingIndexScan);
         }
@@ -4227,7 +4224,6 @@ impl Graph {
         let answer =
             self.falkordb_index
                 .query_column(EntityType::Relationship, type_name, query)?;
-        #[cfg(feature = "test_hooks")]
         if answer.is_err() {
             mvcc_stats::record(Event::BuildingIndexScan);
         }

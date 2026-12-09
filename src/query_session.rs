@@ -63,7 +63,6 @@ use crate::config::WRITE_LOCK_POLL_INTERVAL;
 use crate::graph_core::{ThreadedGraph, ffi, graph_is_registered};
 use graph::graph::{graph::Graph, mvcc_graph::CommitError};
 use graph::locks::WriteEscalation;
-#[cfg(feature = "test_hooks")]
 use graph::mvcc_stats::{self, Event};
 use graph::thread_id::{is_main_thread, is_pool_thread};
 use parking_lot::{ArcRwLockReadGuard, ArcRwLockWriteGuard, RawRwLock, RwLock, RwLockWriteGuard};
@@ -471,7 +470,6 @@ impl QuerySession {
                     unreachable!("matched a reader above");
                 };
                 *mode = Some(Mode::ConcurrentWriter(guard));
-                #[cfg(feature = "test_hooks")]
                 mvcc_stats::record(Event::ConcurrentWriter);
                 true
             }
@@ -525,7 +523,6 @@ impl QuerySession {
             .and_then(|()| {
                 if guard.graph.read().has_redisearch_indexes() {
                     // Refused at its publish, as a stale version is in `commit_concurrent`.
-                    #[cfg(feature = "test_hooks")]
                     mvcc_stats::record(Event::ConcurrentPublishRefused);
                     Err(WriteAbort::NeedsWriteLock)
                 } else {
@@ -566,7 +563,6 @@ impl QuerySession {
         }) {
             Ok((guard, gil)) => {
                 *mode = Some(Mode::Writer { guard, _gil: gil });
-                #[cfg(feature = "test_hooks")]
                 mvcc_stats::record(Event::LockedEscalation);
                 Ok(true)
             }

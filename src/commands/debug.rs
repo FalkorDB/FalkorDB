@@ -11,7 +11,7 @@
 //! - `MVCC_STATS`: how MVCC writes and native index builds went since start or the last
 //!   `RESET` (`graph::mvcc_stats`), as a flat `[name, count, ...]` array. `RESET` sets them to
 //!   zero and replies `OK`. For concurrency tests: they check that a run reached what it is
-//!   about. Only in a build with the `test_hooks` feature; without it the subcommand is unknown.
+//!   about, and an operator can see which MVCC paths writes and builds take.
 //! - `INDEX_BUILD`: every native index build batch reads `batch` entities, then holds what it
 //!   read `delay_ms` before it publishes, as a large batch's read would; `0 0` goes back to the
 //!   builder's own sizing (`online_build::set_test_sizing`). For concurrency tests: a
@@ -19,7 +19,7 @@
 //!   same index. `batch` is at most `online_build::MAX_TEST_BATCH`, the builder's own largest
 //!   batch, and `delay_ms` at most `MAX_BUILD_DELAY_MS`, so a stray call slows builds but cannot
 //!   stall them or hold more in memory than a build does. Only in a build with the `test_hooks`
-//!   feature, as `MVCC_STATS`: a shipped build has neither subcommand.
+//!   feature, which only test builds turn on: a shipped build does not have it.
 //!
 //! `MVCC_STATS` and `INDEX_BUILD` are this instance's own state, so neither is replicated.
 
@@ -27,7 +27,6 @@ use crate::redis_type::{create_virtual_keys, delete_stale_virtual_keys, finalize
 use crate::serializers::DECODE_STATE;
 #[cfg(feature = "test_hooks")]
 use graph::index::falkordb::online_build;
-#[cfg(feature = "test_hooks")]
 use graph::mvcc_stats;
 use valkey_module::{Context, NextArg, ValkeyError, ValkeyResult, ValkeyString, ValkeyValue};
 
@@ -43,7 +42,6 @@ pub fn graph_debug(
 
     match subcmd.to_uppercase().as_str() {
         "AUX" => debug_aux(ctx, args_iter),
-        #[cfg(feature = "test_hooks")]
         "MVCC_STATS" => debug_mvcc_stats(args_iter),
         #[cfg(feature = "test_hooks")]
         "INDEX_BUILD" => debug_index_build(args_iter),
@@ -75,7 +73,6 @@ fn debug_aux(
     result
 }
 
-#[cfg(feature = "test_hooks")]
 fn debug_mvcc_stats(mut args: impl Iterator<Item = ValkeyString>) -> ValkeyResult {
     match args.next() {
         None => Ok(ValkeyValue::Array(

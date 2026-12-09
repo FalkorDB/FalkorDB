@@ -30,7 +30,7 @@ Run a single file/suite by narrowing the `pytest` args, e.g.
 `pytest tests/test_mvcc.py -vv`.
 
 `test_mvcc.py`'s history tests need the module built with the `test_hooks`
-feature, which compiles in the `GRAPH.DEBUG MVCC_STATS` counters they run until:
+feature, which compiles in `GRAPH.DEBUG INDEX_BUILD`, the build sizing they need:
 `cargo build --release --features test_hooks`, then
 `FALKORDB_TEST_HOOKS=1 RELEASE=1 pytest tests/test_mvcc.py -vv` (`RELEASE=1` loads
 `target/release`; without it the tests load `target/debug`). Against a build without the

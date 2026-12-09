@@ -158,7 +158,7 @@ jobs:
           env-vars: "RUSTFLAGS"
       - name: Run code coverage
         run: |
-          # test_hooks: test_mvcc.py below needs its counters (GRAPH.DEBUG MVCC_STATS).
+          # test_hooks: test_mvcc.py below sizes index builds (GRAPH.DEBUG INDEX_BUILD).
           RUSTFLAGS="-C instrument-coverage -C link-arg=-Wl,--allow-multiple-definition" cargo build --features test_hooks
           RUSTDOCFLAGS="-C instrument-coverage -C link-arg=-Wl,--allow-multiple-definition" RUSTFLAGS="-C instrument-coverage -C link-arg=-Wl,--allow-multiple-definition" cargo test -p graph
           # The root crate's own unit tests (src/), which `-p graph` skips.
