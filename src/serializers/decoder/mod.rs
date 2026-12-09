@@ -853,7 +853,10 @@ mod tests {
         let err = Header::decode(&mut StreamReader::new(&bytes))
             .err()
             .expect("a short payload cannot hold that many flags");
-        assert!(err.contains("need 8 bytes"), "unexpected error: {err}");
+        assert!(
+            err.contains("the payload claims 18446744073709551615 entries"),
+            "unexpected error: {err}"
+        );
     }
 
     /// A length that outruns the payload is an error, not an allocation of that size.

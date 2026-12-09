@@ -41,7 +41,7 @@ use thin_vec::{ThinVec, thin_vec};
 use crate::{
     graph::{
         graph::{LabelId, NodeId, RelationshipId},
-        graphblas::serialization::{Decode, Encode, Reader, Writer, si_type},
+        graphblas::serialization::{Decode, Encode, Reader, Writer, entries_to_reserve, si_type},
     },
     runtime::{
         functions::{
@@ -2194,14 +2194,6 @@ impl Decode<19> for Value {
     }
 }
 
-/// The most elements a decoded list reserves room for before any have been read.
-///
-/// Small, because the reservation is made at every nesting level before the elements are
-/// validated: a payload of nested list headers, 16 bytes each, can reach [`MAX_VALUE_NESTING`]
-/// levels, so what it can make the decoder reserve is `MAX_VALUE_NESTING * MAX_LIST_RESERVE`
-/// slots. Lists of any ordinary length fit; a longer one grows from here.
-const MAX_LIST_RESERVE: usize = 16;
-
 /// [`Value::decode`] for a value inside `depth` enclosing arrays.
 ///
 /// Recursive, so the depth is counted and a value inside more than
@@ -2240,12 +2232,16 @@ fn decode_value(
         }
         si_type::T_ARRAY => {
             let len = r.read_unsigned()?;
-            // Reserved for the elements the list says it has, up to a bound: `len` comes off the
-            // wire before anything checks it, and a payload that claims `u64::MAX` elements must
-            // end in an error, not an allocation. A longer list grows from there.
-            let mut items = ThinVec::with_capacity(
-                usize::try_from(len).map_or(MAX_LIST_RESERVE, |n| n.min(MAX_LIST_RESERVE)),
-            );
+            // Reserved for the elements the list says it has; refused first when the payload
+            // cannot hold that many. ThinVec has no `try_reserve`, so its size-overflow half is
+            // checked here: `with_capacity` would panic on it.
+            let n = entries_to_reserve(&*r, len)?;
+            if n.checked_mul(std::mem::size_of::<Value>())
+                .is_none_or(|bytes| bytes > isize::MAX as usize / 2)
+            {
+                return Err(format!("cannot reserve {len} list elements"));
+            }
+            let mut items = ThinVec::with_capacity(n);
             for _ in 0..len {
                 items.push(decode_value(r, depth + 1)?);
             }

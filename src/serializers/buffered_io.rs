@@ -178,6 +178,14 @@ impl Reader for BufferedReader {
         self.read_unsigned()
     }
 
+    /// Known only for a reader over a slice (`from_slice`, a `GRAPH.RESTORE` payload): a reader
+    /// over an RDB holds one chunk and is handed the next by Redis.
+    fn remaining(&self) -> Option<usize> {
+        self.rdb
+            .is_null()
+            .then(|| self.buf.len().saturating_sub(self.pos))
+    }
+
     fn read_signed(&mut self) -> Result<i64, String> {
         self.read_signed()
     }
@@ -679,6 +687,10 @@ impl<'a> StreamReader<'a> {
 impl Reader for StreamReader<'_> {
     fn read_unsigned(&mut self) -> Result<u64, String> {
         Ok(u64::from_le_bytes(self.take_array()?))
+    }
+
+    fn remaining(&self) -> Option<usize> {
+        Some(self.data.len() - self.pos)
     }
 
     fn read_signed(&mut self) -> Result<i64, String> {

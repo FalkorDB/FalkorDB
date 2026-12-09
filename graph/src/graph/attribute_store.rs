@@ -119,7 +119,7 @@ use std::sync::Arc;
 use roaring::RoaringTreemap;
 use rustc_hash::FxHashMap;
 
-use super::graphblas::serialization::{Decode, Encode, Reader, Writer};
+use super::graphblas::serialization::{Decode, Encode, Reader, Writer, reserve_entries};
 use super::schema::NameMap;
 use crate::runtime::value::Value;
 
@@ -1505,11 +1505,9 @@ impl Decode<19> for AttributeStore {
             let attr_count = r.read_unsigned()?;
 
             // Reserved for the attributes the entity says it has, so a load does not regrow this
-            // once per entity, but never for more than the attribute dictionary holds: the count
-            // comes off the wire before anything checks it, and a payload that claims `u64::MAX`
-            // of them must end in an error, not an allocation.
-            let reserve = usize::try_from(attr_count).map_or(attr_limit, |n| n.min(attr_limit));
-            let mut entries: Vec<(u16, Value)> = Vec::with_capacity(reserve);
+            // once per entity; refused first when the payload cannot hold that many.
+            let mut entries: Vec<(u16, Value)> = Vec::new();
+            reserve_entries(&mut entries, &*r, attr_count)?;
             for _ in 0..attr_count {
                 // Narrow with `try_from`, not `as`: the id is a u64 on the wire, and
                 // truncating first would turn an encoded 65_536 into 0, which then
@@ -2149,10 +2147,12 @@ mod tests {
         };
         let mut dict = AttrNameMap::PropertyKeys(NameList::default());
         dict.insert(&ArcStr::from("a"));
-        // the stream ends where the first attribute should start: that is what refused it
-        assert_eq!(
-            store.decode_with_count(&mut r, 1, dict.len()).unwrap_err(),
-            "replay: end"
+        // This reader cannot tell what is left (as an RDB's cannot), so the reservation itself
+        // refuses the count: its size overflows, which `try_reserve` reports instead of panicking.
+        let err = store.decode_with_count(&mut r, 1, dict.len()).unwrap_err();
+        assert!(
+            err.starts_with("cannot reserve 18446744073709551615 entries"),
+            "{err}"
         );
     }
 
@@ -2172,10 +2172,11 @@ mod tests {
         };
         let mut dict = AttrNameMap::PropertyKeys(NameList::default());
         dict.insert(&ArcStr::from("a"));
-        // the stream ends where the first element should start: that is what refused it
+        // This reader cannot tell what is left, so the size check refuses the length: its
+        // allocation would overflow, and `ThinVec::with_capacity` would panic on it.
         assert_eq!(
             store.decode_with_count(&mut r, 1, dict.len()).unwrap_err(),
-            "replay: end"
+            "cannot reserve 18446744073709551615 list elements"
         );
     }
 

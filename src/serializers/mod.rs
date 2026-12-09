@@ -11,7 +11,9 @@ use graph::entity_type::EntityType;
 use graph::graph::attribute_store::{AttrNameMap, AttributeStore};
 use graph::graph::constraint::{Constraint, ConstraintStatus, ConstraintType};
 use graph::graph::graph::Graph;
-use graph::graph::graphblas::serialization::{Decode, Encode, Reader, Writer, index_field_type};
+use graph::graph::graphblas::serialization::{
+    Decode, Encode, Reader, Writer, index_field_type, reserve_entries,
+};
 use graph::graph::graphblas::tensor::Tensor;
 use graph::graph::graphblas::versioned_matrix::VersionedMatrix;
 use graph::index::text_index_options::PHONETIC_OFF;
@@ -127,20 +129,6 @@ impl DecodeState {
 
 pub use graph::graph::graphblas::serialization::{EncodeState, PayloadEntry};
 
-/// The most entries a decoder reserves room for before any have been read.
-///
-/// The counts that size the header's and the schema's vectors come off the wire before anything
-/// checks them, and a client can send any `GRAPH.RESTORE` payload: reserving for `u64::MAX` entries
-/// aborted the server. So a count reserves what it says up to this bound, which any real graph's
-/// schema fits, and a longer one grows from there as entries are read; a payload that cannot back
-/// its count ends the loop with an error.
-const MAX_DECODE_RESERVE: usize = 1024;
-
-/// `count` entries' worth of room, up to [`MAX_DECODE_RESERVE`].
-fn reserve_for(count: u64) -> usize {
-    usize::try_from(count).map_or(MAX_DECODE_RESERVE, |n| n.min(MAX_DECODE_RESERVE))
-}
-
 /// Graph header — shared between RDB encode and decode.
 #[allow(dead_code)]
 pub struct Header {
@@ -200,7 +188,8 @@ impl Decode<19> for Header {
         let label_count = r.read_unsigned()?;
         let relationship_count = r.read_unsigned()?;
 
-        let mut multi_edge = Vec::with_capacity(reserve_for(relationship_count));
+        let mut multi_edge = Vec::new();
+        reserve_entries(&mut multi_edge, &*r, relationship_count)?;
         for _ in 0..relationship_count {
             let flag = r.read_unsigned()?;
             multi_edge.push(flag != 0);
@@ -494,9 +483,11 @@ fn encode_constraint_block(
 impl Decode<19> for Schema {
     fn decode(r: &mut dyn Reader) -> Result<Self, String> {
         // --- Attribute keys ---
-        // The vectors below reserve their count up to `MAX_DECODE_RESERVE`, see there.
+        // Each count comes off the wire before anything checks it: `reserve_entries` refuses one
+        // the payload cannot hold before it reserves room for it.
         let attr_count = r.read_unsigned()?;
-        let mut attribute_names = Vec::with_capacity(reserve_for(attr_count));
+        let mut attribute_names = Vec::new();
+        reserve_entries(&mut attribute_names, &*r, attr_count)?;
         for _ in 0..attr_count {
             let buf = r.read_buffer()?;
             attribute_names.push(ArcStr::from(strip_null_terminator(&buf)));
@@ -504,7 +495,8 @@ impl Decode<19> for Schema {
 
         // --- Node schemas ---
         let node_schema_count = r.read_unsigned()?;
-        let mut node_labels = Vec::with_capacity(reserve_for(node_schema_count));
+        let mut node_labels = Vec::new();
+        reserve_entries(&mut node_labels, &*r, node_schema_count)?;
         let mut indexes = Vec::new();
         let mut constraints = Vec::new();
         for _ in 0..node_schema_count {
@@ -528,7 +520,8 @@ impl Decode<19> for Schema {
         // `rebuild_indexes` calls `create_index_sync` with the right
         // entity type.
         let rel_schema_count = r.read_unsigned()?;
-        let mut relationship_types = Vec::with_capacity(reserve_for(rel_schema_count));
+        let mut relationship_types = Vec::new();
+        reserve_entries(&mut relationship_types, &*r, rel_schema_count)?;
         for _ in 0..rel_schema_count {
             let (type_name, info, mut schema_constraints) =
                 decode_schema_entry(r, &attribute_names)?;
@@ -570,7 +563,8 @@ fn decode_schema_entry(
         let language = strip_null_terminator(&lang_buf);
 
         let sw_count = r.read_unsigned()?;
-        let mut stopwords = Vec::with_capacity(reserve_for(sw_count));
+        let mut stopwords = Vec::new();
+        reserve_entries(&mut stopwords, &*r, sw_count)?;
         for _ in 0..sw_count {
             let sw_buf = r.read_buffer()?;
             stopwords.push(ArcStr::from(strip_null_terminator(&sw_buf)));
@@ -614,7 +608,8 @@ fn decode_schema_entry(
     };
 
     let constraint_count = r.read_unsigned()?;
-    let mut constraints = Vec::with_capacity(reserve_for(constraint_count));
+    let mut constraints = Vec::new();
+    reserve_entries(&mut constraints, &*r, constraint_count)?;
     for _ in 0..constraint_count {
         let constraint_type_id = r.read_unsigned()?;
         let ct = match constraint_type_id {
@@ -624,7 +619,8 @@ fn decode_schema_entry(
         // No status field: see `encode_constraint_block`. Both engines write only active
         // constraints, so anything present here is operational by construction.
         let fields_count = r.read_unsigned()?;
-        let mut properties = Vec::with_capacity(reserve_for(fields_count));
+        let mut properties = Vec::new();
+        reserve_entries(&mut properties, &*r, fields_count)?;
         for _ in 0..fields_count {
             let attr_id = r.read_unsigned()? as usize;
             let prop_name = if attr_id < attribute_names.len() {
@@ -861,8 +857,9 @@ mod tests {
             let err = Schema::decode(&mut BufferedReader::from_slice(&bytes))
                 .err()
                 .unwrap_or_else(|| panic!("a {what} the payload cannot back was accepted"));
+            // refused at the count, before anything is reserved: the slice knows what is left
             assert!(
-                err.contains("payload ends at"),
+                err.contains("the payload claims 18446744073709551615 entries"),
                 "{what}: unexpected error: {err}"
             );
         }
