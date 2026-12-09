@@ -223,12 +223,12 @@ src/slow_log.rs	SlowLog::add	97	PROVEN	SlowLog.add: add_bounded, add_nodup, add_
 src/slow_log.rs	SlowLog::reset	171	PROVEN	SlowLog.reset: reset_empty
 src/slow_log.rs	SlowLog::reply	181	PROVEN	SlowLog.replyLen: replyLen_len
 src/slow_log.rs	unix_now	218	AXIOMATISED	SystemTime::now (OS clock)
-src/config.rs	get_thread_count	141	PROVEN	ModuleInit.threadCount: threadCount_pos
-src/config.rs	normalize_node_creation_buffer	151	PROVEN	ModuleInit.normalizeNCB: normalizeNCB_ge, normalizeNCB_examples
-src/config.rs	validate_temp_folder	218	PROVEN	LoadArgs.validateTempFolder (FS = libc/std::fs hypothesis): step_agree (= C's TEMP_FOLDER checks under FsOk)
-src/config.rs	validate_load_only	236	PROVEN	LoadArgs.validateLoadOnly: step_agree, fixed3328_counterexamples, rust_only_names
-src/config.rs	apply_load_arg	269	PROVEN	LoadArgs.applyLoadArg/applied: ok_applies_each_pair, error_applies_nothing
-src/config.rs	apply_module_args	314	PROVEN	LoadArgs.applyModuleArgs: rust_c_same_accept, error_applies_nothing, ok_applies_each_pair, fixed3328_counterexamples, both_refuse; DIVERGENCES leading_space_divergence (confirmed live), rust_only_names
+src/config.rs	get_thread_count	142	PROVEN	ModuleInit.threadCount: threadCount_pos
+src/config.rs	normalize_node_creation_buffer	152	PROVEN	ModuleInit.normalizeNCB: normalizeNCB_ge, normalizeNCB_examples
+src/config.rs	validate_temp_folder	219	PROVEN	LoadArgs.validateTempFolder (FS = libc/std::fs hypothesis): step_agree (= C's TEMP_FOLDER checks under FsOk)
+src/config.rs	validate_load_only	237	PROVEN	LoadArgs.validateLoadOnly: step_agree, fixed3328_counterexamples, rust_only_names
+src/config.rs	apply_load_arg	270	PROVEN	LoadArgs.applyLoadArg/applied: ok_applies_each_pair, error_applies_nothing
+src/config.rs	apply_module_args	315	PROVEN	LoadArgs.applyModuleArgs: rust_c_same_accept, error_applies_nothing, ok_applies_each_pair, fixed3328_counterexamples, both_refuse; DIVERGENCES leading_space_divergence (confirmed live), rust_only_names
 src/commands/bulk_insert.rs	read_cstring	39	PROVEN	Bulk.cstr: cstr_enc, cstr_len
 src/commands/bulk_insert.rs	read_u32_ne	55	PROVEN	Bulk.readNe (w = 4; from_ne_bytes = any total decoder): readNe_ok_iff, readNe_ok (slice has w bytes, no panic, cursor +w)
 src/commands/bulk_insert.rs	read_u64_ne	67	PROVEN	Bulk.readNe (w = 8; from_ne_bytes = any total decoder): readNe_ok_iff, readNe_ok (slice has w bytes, no panic, cursor +w), the Codec round trip readNe_enc8 is not counted here: it rests on the core law from_ne_bytes . to_ne_bytes = id (Codec.dec_enc8), a std guarantee kept as a structure field

@@ -14,7 +14,7 @@
 
 use arcstr::ArcStr;
 
-use once_cell::unsync::OnceCell;
+use std::cell::OnceCell;
 
 use crate::graph::graph::{LabelId, NodeId, RelationshipId};
 use crate::parser::ast::{ExprIR, SetItem, Variable};
