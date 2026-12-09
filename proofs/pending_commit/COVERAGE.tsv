@@ -1,10 +1,10 @@
 file	function	line	bucket	lean_name_or_reason
 graph/src/runtime/ops/commit.rs	new	45	PROVEN	CommitOpNext.commitNew: commit_new_ro (RO runtime refused), commit_new_write, commit_new_ok_iff; proofs/ops_aggregate CommitSt.new
 graph/src/runtime/ops/delete.rs	staged_label_ids	196	PROVEN	Labels.stagedLabelIds_eq_overlay, stagedLabelIds_run, deleted_snapshot_examples (#3288: committed ids with the staged adds/removes applied = the live view; fixes W4-fn-1 / #3245)
-graph/src/graph/graph.rs	set_nodes_attributes	1888	PROVEN	via insert_attrs: Span.mergeSpan_correct (the store call is unchanged; the native index's `docs.native` staging beside it, graph_writes, is proofs/native_index's and writes nothing the store holds)
-graph/src/graph/graph.rs	import_node_attrs	1924	PROVEN	via import_attrs: Props.read_your_writes_new (store half; the `docs.native` staging beside it is proofs/native_index's)
-graph/src/graph/graph.rs	import_relationship_attrs	2084	PROVEN	via import_attrs: Props.read_your_writes_new (store half; the `docs.native` staging beside it is proofs/native_index's)
-graph/src/graph/graph.rs	set_relationships_attributes	2894	PROVEN	via insert_attrs: Span.mergeSpan_correct (store half; the `docs.native` staging beside it is proofs/native_index's)
+graph/src/graph/graph.rs	set_nodes_attributes	1883	PROVEN	via insert_attrs: Span.mergeSpan_correct (the store call is unchanged; the native index's `docs.native` staging beside it, graph_writes, is proofs/native_index's and writes nothing the store holds) || #4133 only narrows the RediSearch staging to Fulltext/Vector (has_redisearch_*): the abstract index predicate / unmodelled RediSearch docs
+graph/src/graph/graph.rs	import_node_attrs	1919	PROVEN	via import_attrs: Props.read_your_writes_new (store half; the `docs.native` staging beside it is proofs/native_index's) || #4133 only narrows the RediSearch staging to Fulltext/Vector (has_redisearch_*): the abstract index predicate / unmodelled RediSearch docs
+graph/src/graph/graph.rs	import_relationship_attrs	2079	PROVEN	via import_attrs: Props.read_your_writes_new (store half; the `docs.native` staging beside it is proofs/native_index's)
+graph/src/graph/graph.rs	set_relationships_attributes	2887	PROVEN	via insert_attrs: Span.mergeSpan_correct (store half; the `docs.native` staging beside it is proofs/native_index's)
 graph/src/graph/attribute_store.rs	get_index_of	144	PROVEN	NameMap.getIndexOf = idOf: accessors
 graph/src/graph/attribute_store.rs	insert	156	PROVEN	NameMap.insert (= getOrInsert MAX, #3757): insert_wf; schema-hash key chain: insertC_inv, insertC_model
 graph/src/graph/attribute_store.rs	get_or_create	183	PROVEN	NameMap.getOrCreate (getOrInsert MAX, then u16::try_from, else NONE; #3757): getOrCreate_spec, getOrCreate_wf, getOrCreate_prefix, mint_cast_exact, uncapped_try_from_none; schema-hash key chain: getOrCreateC_inv, getOrCreateC_model

@@ -93,22 +93,23 @@ graph/src/effects/mod.rs	EffectsFormat::build_index	178	PROVEN	trait decl; sole 
 graph/src/effects/mod.rs	EffectsFormat::build_constraint	192	PROVEN	trait decl; sole impl: fmtBuildConstraint_eq
 graph/src/effects/mod.rs	EffectsPayload::describe	245	PROVEN	ModRs.describeTop/chunks32: describeTop_spec, chunks32_flatten
 graph/src/effects/mod.rs	EffectsPayload::apply	291	PROVEN	ModRs.applyTop: applyTop_spec
-graph/src/effects/mod.rs	EffectEncode::encode	327	PROVEN	trait decl; impls proven: encRecord (readRecord_encRecord), blocks (Blk.rt), Value (decodeV_encV)
-graph/src/effects/mod.rs	EffectDecode::decode	339	PROVEN	trait decl; impls proven: readRecord, rLabelSet/rAttrIds, bU32 (RelType)
-graph/src/effects/mod.rs	EffectEncodeSized::encode_sized	365	PROVEN	trait decl; impls: bOpts (IndexFieldOptions), AttrValues (bRows)
-graph/src/effects/mod.rs	EffectDecodeSized::decode_sized	392	PROVEN	trait decl; impls: bOpts.rt, bRows.rt, IdList (proofs/id_list)
-graph/src/effects/mod.rs	EffectsBuffer::write	421	PROVEN	ModRs.ebWrite: ebWrite_spec
-graph/src/effects/mod.rs	EffectsBuffer::flush	429	PROVEN	ModRs.ebFlush: ebWrite_spec
-graph/src/effects/mod.rs	EffectsBuffer::bytes	435	PROVEN	ModRs.ebEffectWrite = vecWrite: eb_is_vec, vec_bytes
-graph/src/effects/mod.rs	EffectsBuffer::written	442	PROVEN	eb_is_vec, vec_written
-graph/src/effects/mod.rs	EffectsBuffer::reserve	446	PROVEN	eb_is_vec, vec_reserve
-graph/src/effects/mod.rs	EffectsBuffer::default	455	PROVEN	ModRs.ebNew: ebNew_eq
-graph/src/effects/mod.rs	EffectsBuffer::new	463	PROVEN	ModRs.ebNew: ebNew_eq, ebNew_isEmpty
-graph/src/effects/mod.rs	EffectsBuffer::is_empty	472	PROVEN	fmtIsEmpty: fmtIsEmpty_iff
-graph/src/effects/mod.rs	EffectsBuffer::build	483	PROVEN	delegates to format build: build_ok
-graph/src/effects/mod.rs	EffectsBuffer::build_index	496	PROVEN	delegates: fmtBuildIndex_eq
-graph/src/effects/mod.rs	EffectsBuffer::build_constraint	513	PROVEN	delegates: fmtBuildConstraint_eq
-graph/src/effects/mod.rs	EffectsBuffer::replicate	529	PROVEN	delegates: fmtReplicate_transparent
+graph/src/effects/mod.rs	EffectsPayload::apply_beside_readers	316	PROVEN	ModRs.applyTop with v3apply := apply_effects_beside_readers (#4133; same version dispatch): applyTop_spec
+graph/src/effects/mod.rs	EffectEncode::encode	348	PROVEN	trait decl; impls proven: encRecord (readRecord_encRecord), blocks (Blk.rt), Value (decodeV_encV)
+graph/src/effects/mod.rs	EffectDecode::decode	360	PROVEN	trait decl; impls proven: readRecord, rLabelSet/rAttrIds, bU32 (RelType)
+graph/src/effects/mod.rs	EffectEncodeSized::encode_sized	386	PROVEN	trait decl; impls: bOpts (IndexFieldOptions), AttrValues (bRows)
+graph/src/effects/mod.rs	EffectDecodeSized::decode_sized	413	PROVEN	trait decl; impls: bOpts.rt, bRows.rt, IdList (proofs/id_list)
+graph/src/effects/mod.rs	EffectsBuffer::write	442	PROVEN	ModRs.ebWrite: ebWrite_spec
+graph/src/effects/mod.rs	EffectsBuffer::flush	450	PROVEN	ModRs.ebFlush: ebWrite_spec
+graph/src/effects/mod.rs	EffectsBuffer::bytes	456	PROVEN	ModRs.ebEffectWrite = vecWrite: eb_is_vec, vec_bytes
+graph/src/effects/mod.rs	EffectsBuffer::written	463	PROVEN	eb_is_vec, vec_written
+graph/src/effects/mod.rs	EffectsBuffer::reserve	467	PROVEN	eb_is_vec, vec_reserve
+graph/src/effects/mod.rs	EffectsBuffer::default	476	PROVEN	ModRs.ebNew: ebNew_eq
+graph/src/effects/mod.rs	EffectsBuffer::new	484	PROVEN	ModRs.ebNew: ebNew_eq, ebNew_isEmpty
+graph/src/effects/mod.rs	EffectsBuffer::is_empty	493	PROVEN	fmtIsEmpty: fmtIsEmpty_iff
+graph/src/effects/mod.rs	EffectsBuffer::build	504	PROVEN	delegates to format build: build_ok
+graph/src/effects/mod.rs	EffectsBuffer::build_index	517	PROVEN	delegates: fmtBuildIndex_eq
+graph/src/effects/mod.rs	EffectsBuffer::build_constraint	534	PROVEN	delegates: fmtBuildConstraint_eq
+graph/src/effects/mod.rs	EffectsBuffer::replicate	550	PROVEN	delegates: fmtReplicate_transparent
 graph/src/effects/announce.rs	SchemaBaseline::of	39	PROVEN	Format.baselineOf: baselineOf_spec
 graph/src/effects/payload.rs	take_effects_buffer	25	PROVEN	Format.takeEffectsBuffer: takeEffectsBuffer_spec
-graph/src/effects/error.rs	LocalName::fmt	460	PROVEN	Format.localName: localName_none, localName_some
+graph/src/effects/error.rs	LocalName::fmt	469	PROVEN	Format.localName: localName_none, localName_some

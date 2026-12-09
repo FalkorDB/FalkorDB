@@ -255,6 +255,17 @@ impl Indexer {
         !self.index.is_empty()
     }
 
+    /// Whether any label (or type) has a Fulltext or Vector index: something RediSearch holds.
+    /// The map is shared by every version of the graph, so this is the state now, not the state
+    /// of any one version.
+    #[must_use]
+    pub fn has_redisearch_indexes(&self) -> bool {
+        self.index
+            .load()
+            .values()
+            .any(|index| index.has_redisearch_field())
+    }
+
     #[must_use]
     pub fn memory_usage(&self) -> usize {
         self.index.values().map(|index| index.memory_usage()).sum()
@@ -971,6 +982,34 @@ impl Indexer {
         label: &ArcStr,
     ) -> bool {
         self.index.contains_key(label)
+    }
+
+    /// Whether `label` has a Fulltext or Vector index: one RediSearch holds documents for. A
+    /// label indexed by Range alone has none, since the native index serves Range.
+    #[must_use]
+    pub fn has_redisearch_index(
+        &self,
+        label: &ArcStr,
+    ) -> bool {
+        self.index
+            .load()
+            .get(label)
+            .is_some_and(|index| index.has_redisearch_field())
+    }
+
+    /// Whether `field` of `label` is in a Fulltext or Vector index, so writing it changes the
+    /// label's RediSearch document. A Range field is the native index's, so writing it does not.
+    #[must_use]
+    pub fn has_redisearch_attr(
+        &self,
+        label: &ArcStr,
+        field: &ArcStr,
+    ) -> bool {
+        self.index.load().get(label).is_some_and(|index| {
+            index
+                .get_fields(field)
+                .is_some_and(|fields| fields.iter().any(|f| f.ty != IndexType::Range))
+        })
     }
 
     #[must_use]

@@ -945,5 +945,88 @@ theorem fixed_range_after_fulltext :
     (scenario.map (·.map (fun f => f.ty))) = some (some .range) := by
   decide
 
+/-! ### The RediSearch-only predicates (#4133)
+
+`has_redisearch_indexes` / `has_redisearch_index` / `has_redisearch_attr` (`indexer.rs`) and
+`Graph::has_redisearch_indexes` (`graph.rs`): the `has_indices` / `has_index` /
+`has_indexed_attr` questions restricted to Fulltext and Vector fields. -/
+
+def hasRedisearchIndexes (I : Ixr) : Bool := I.map.any (·.2.hasRedisearchField)
+def hasRedisearchIndex (I : Ixr) (l : String) : Bool := (I.map.get l).any (·.hasRedisearchField)
+def hasRedisearchAttr (I : Ixr) (l a : String) : Bool :=
+  (I.map.get l).any fun x => (x.getFields a).any (·.any (·.ty != .range))
+
+/-- `Graph::has_redisearch_indexes`: the node indexer's or the edge indexer's. -/
+def graphHasRedisearchIndexes (nodes edges : Ixr) : Bool :=
+  nodes.hasRedisearchIndexes || edges.hasRedisearchIndexes
+
+theorem hasRedisearchIndexes_iff (I : Ixr) :
+    I.hasRedisearchIndexes = true ↔ ∃ p ∈ I.map, p.2.hasRedisearchField = true := by
+  simp [hasRedisearchIndexes]
+
+/-- Some index holds RediSearch fields only if there is an index at all. -/
+theorem hasRedisearchIndexes_imp (I : Ixr) (h : I.hasRedisearchIndexes = true) :
+    I.hasIndices = true := by
+  obtain ⟨p, hp, -⟩ := (hasRedisearchIndexes_iff I).1 h
+  rw [hasIndices_iff]; intro e; rw [e] at hp; simp at hp
+
+/-- An indexer of Range indexes only has no RediSearch index. -/
+theorem hasRedisearchIndexes_range_only (I : Ixr)
+    (h : ∀ p ∈ I.map, ∀ q ∈ p.2.fields, ∀ f ∈ q.2, f.ty = .range) :
+    I.hasRedisearchIndexes = false := by
+  cases e : I.hasRedisearchIndexes
+  · rfl
+  · obtain ⟨p, hp, hr⟩ := (hasRedisearchIndexes_iff I).1 e
+    rw [Idx.hasRedisearchField_range_only p.2 (h p hp)] at hr; cases hr
+
+theorem hasRedisearchIndex_spec (I : Ixr) (l : String) :
+    I.hasRedisearchIndex l = true ↔ ∃ x, I.map.get l = some x ∧ x.hasRedisearchField = true := by
+  simp only [hasRedisearchIndex]
+  cases I.map.get l <;> simp
+
+/-- `has_redisearch_index` implies `has_index`. -/
+theorem hasRedisearchIndex_imp (I : Ixr) (l : String) (h : I.hasRedisearchIndex l = true) :
+    I.hasIndex l = true := by
+  obtain ⟨x, hx, -⟩ := (hasRedisearchIndex_spec I l).1 h
+  simp [hasIndex, hx]
+
+theorem any_not_range (fs : List Field) :
+    (fs.any (·.ty != .range)) = (fs.any (·.ty == .fulltext) || fs.any (·.ty == .vector)) := by
+  induction fs with
+  | nil => rfl
+  | cons f fs ih =>
+    simp only [List.any_cons, ih]
+    generalize (fs.any fun x => x.ty == IType.fulltext) = a
+    generalize (fs.any fun x => x.ty == IType.vector) = b
+    cases f.ty <;> cases a <;> cases b <;> decide
+
+/-- `has_redisearch_attr` is `has_field_for_label` for Fulltext or Vector. -/
+theorem hasRedisearchAttr_spec (I : Ixr) (l a : String) :
+    I.hasRedisearchAttr l a = (I.hasFieldForLabel l a .fulltext || I.hasFieldForLabel l a .vector) := by
+  simp only [hasRedisearchAttr, hasFieldForLabel]
+  cases I.map.get l with
+  | none => rfl
+  | some x =>
+    simp only [Option.any_some, Idx.hasFieldWithType, Idx.getFields]
+    cases x.fields.get a with
+    | none => rfl
+    | some fs => exact any_not_range fs
+
+/-- `has_redisearch_attr` implies `has_indexed_attr`: a RediSearch field is an indexed one. -/
+theorem hasRedisearchAttr_imp (I : Ixr) (l a : String) (h : I.hasRedisearchAttr l a = true) :
+    I.hasIndexedAttr l a = true := by
+  simp only [hasRedisearchAttr, hasIndexedAttr] at *
+  cases hx : I.map.get l with
+  | none => simp [hx] at h
+  | some x =>
+    simp only [hx, Option.any_some, Idx.getFields] at h
+    simp only [Idx.containsField]
+    cases hf : x.fields.get a <;> simp_all
+
+theorem graphHasRedisearchIndexes_iff (nodes edges : Ixr) :
+    graphHasRedisearchIndexes nodes edges = true ↔
+      nodes.hasRedisearchIndexes = true ∨ edges.hasRedisearchIndexes = true := by
+  simp [graphHasRedisearchIndexes]
+
 end Ixr
 end IndexLayer.Meta

@@ -581,44 +581,35 @@ theorem recreateIndex_range_only (x : Idx) (label : String) (langOk : String →
     simp only [List.any_eq_false]; intro f hf; have := h f hf; simp [this]
   simp [recreateIndex, hc, bumpId]
 
-/-- `Index::register_deferred_fields` (`mod.rs`): take the deferred list, register each
-batch with its options in order, ignoring an error (`let _ =`). -/
-def registerDeferredAux (tk : Bool) : Idx → List (AMap (List Field) × Option TextOpts) → Idx
-  | x, [] => x
-  | x, (m, fo) :: ds =>
-    registerDeferredAux tk (match x.registerFields m fo tk with | .ok y => y | .error _ => x) ds
-def registerDeferred (x : Idx) (tk : Bool) : Idx := registerDeferredAux tk { x with deferred := [] } x.deferred
+/-! ### `has_redisearch_field` (#4133) -/
 
-theorem registerDeferredAux_spec (tk : Bool) :
-    ∀ (ds : List (AMap (List Field) × Option TextOpts)) (x : Idx),
-      (registerDeferredAux tk x ds).spec = x.spec ∧ (registerDeferredAux tk x ds).fields = x.fields ∧
-      (registerDeferredAux tk x ds).slots = x.slots ∧ (registerDeferredAux tk x ds).deferred = x.deferred ∧
-      (registerDeferredAux tk x ds).id = x.id ∧ ∀ r ∈ x.rs, r ∈ (registerDeferredAux tk x ds).rs
-  | [], x => ⟨rfl, rfl, rfl, rfl, rfl, fun _ h => h⟩
-  | (m, fo) :: ds, x => by
-    simp only [registerDeferredAux]
-    have step : ∃ y, (match x.registerFields m fo tk with | .ok y => y | .error _ => x) = y ∧
-        y.spec = x.spec ∧ y.fields = x.fields ∧ y.slots = x.slots ∧ y.deferred = x.deferred ∧
-        y.id = x.id ∧ ∀ r ∈ x.rs, r ∈ y.rs := by
-      split
-      · next y hy =>
-        obtain ⟨s1, f1, -, sl1, r1, -⟩ := registerFields_ok _ _ _ _ _ hy
-        unfold registerFields at hy; split at hy <;> cases hy
-        exact ⟨_, rfl, rfl, rfl, rfl, rfl, rfl, fun r h => List.mem_append_left _ h⟩
-      · exact ⟨x, rfl, rfl, rfl, rfl, rfl, rfl, fun _ h => h⟩
-    obtain ⟨y, hy, s1, f1, sl1, d1, i1, r1⟩ := step
-    rw [hy]
-    obtain ⟨s2, f2, sl2, d2, i2, r2⟩ := registerDeferredAux_spec tk ds y
-    exact ⟨s2.trans s1, f2.trans f1, sl2.trans sl1, d2.trans d1, i2.trans i1, fun r h => r2 r (r1 r h)⟩
+/-- `has_redisearch_field`: some field is not `Range` (Fulltext or Vector: the fields
+RediSearch holds documents for; Range is the native index's). -/
+def hasRedisearchField (x : Idx) : Bool := x.fields.any (·.2.any (·.ty != .range))
 
-/-- Registering the deferred fields leaves the deferred list empty and keeps the spec, the
-fields, the generation and its counters, and every field the spec already had. -/
-theorem registerDeferred_spec (x : Idx) (tk : Bool) :
-    (x.registerDeferred tk).deferred = [] ∧ (x.registerDeferred tk).spec = x.spec ∧
-    (x.registerDeferred tk).fields = x.fields ∧ (x.registerDeferred tk).slots = x.slots ∧
-    (x.registerDeferred tk).id = x.id ∧ ∀ r ∈ x.rs, r ∈ (x.registerDeferred tk).rs := by
-  obtain ⟨a, b, c, d, e, f⟩ := registerDeferredAux_spec tk x.deferred { x with deferred := [] }
-  exact ⟨d, a, b, c, e, f⟩
+theorem hasRedisearchField_iff (x : Idx) :
+    x.hasRedisearchField = true ↔
+      ∃ p ∈ x.fields, ∃ f ∈ p.2, f.ty = .fulltext ∨ f.ty = .vector := by
+  simp only [hasRedisearchField, List.any_eq_true, bne_iff_ne, ne_eq]
+  constructor
+  · rintro ⟨p, hp, f, hf, ht⟩
+    exact ⟨p, hp, f, hf, by cases h : f.ty <;> simp_all⟩
+  · rintro ⟨p, hp, f, hf, ht⟩
+    exact ⟨p, hp, f, hf, by rcases ht with h | h <;> simp [h]⟩
+
+/-- A Fulltext field is a RediSearch field. -/
+theorem hasRedisearchField_of_fulltext (x : Idx) (h : x.hasFulltextField = true) :
+    x.hasRedisearchField = true := by
+  obtain ⟨p, hp, f, hf, ht⟩ := (hasFulltextField_iff x).1 h
+  exact (hasRedisearchField_iff x).2 ⟨p, hp, f, hf, .inl ht⟩
+
+/-- An index of Range fields only holds nothing in RediSearch. -/
+theorem hasRedisearchField_range_only (x : Idx) (h : ∀ p ∈ x.fields, ∀ f ∈ p.2, f.ty = .range) :
+    x.hasRedisearchField = false := by
+  cases e : x.hasRedisearchField
+  · rfl
+  · obtain ⟨p, hp, f, hf, ht⟩ := (hasRedisearchField_iff x).1 e
+    rw [h p hp f hf] at ht; simp at ht
 
 end Idx
 end IndexLayer.Meta
