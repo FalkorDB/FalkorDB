@@ -31,8 +31,7 @@ abbrev Counts := List Nat
 
 def countsZero : Counts := List.replicate eventNames.length 0
 
-/-- `record(event)`: `fetch_add(1)` on the event's counter. The module exists only in a
-`test_hooks` build (#4133); a shipped build has no counters and no call to `record`. -/
+/-- `record(event)`: `fetch_add(1)` on the event's counter (#4133, in every build). -/
 def statsRecord (e : Nat) (c : Counts) : Counts := c.modify e (· + 1)
 
 /-- `reset`: every count stored 0. -/
@@ -102,9 +101,8 @@ def debugIndexBuild (parseU : String → Option Nat) (rest : List String) : Res 
 every path past its action, the unknown-action error included; `next_str` with no action is
 `WrongArity`, before the replicate). Since #4133 the arity floor is 2 and `MVCC_STATS` /
 `INDEX_BUILD` (`debugMvccStats` / `debugIndexBuild`, this instance's own state) are never
-replicated. `MVCC_STATS` and `INDEX_BUILD` exist only in a build with the `test_hooks` feature
-(`testHooks`, #4133); without it each is an unknown subcommand. -/
-def debugCmd (args : List String) (testHooks : Bool := true) : Res × Bool :=
+replicated. Both ship in every build (#4133 dropped the `test_hooks` feature). -/
+def debugCmd (args : List String) : Res × Bool :=
   if args.length < 2 then (.wrongArity, false) else
   match args with
   | _ :: sub :: rest =>
@@ -115,8 +113,8 @@ def debugCmd (args : List String) (testHooks : Bool := true) : Res × Bool :=
         if up act = "START" then (.int 1, true)
         else if up act = "END" then (.int 0, true)
         else (.err ("Unknown AUX action: " ++ act), true)
-    else if testHooks && up sub = "MVCC_STATS" then (.noReply, false)
-    else if testHooks && up sub = "INDEX_BUILD" then (.noReply, false)
+    else if up sub = "MVCC_STATS" then (.noReply, false)
+    else if up sub = "INDEX_BUILD" then (.noReply, false)
     else (.err ("Unknown DEBUG subcommand: " ++ sub), false)
   | _ => (.wrongArity, false)
 
@@ -127,31 +125,18 @@ theorem debug_bad_action_replicated : (debugCmd ["GRAPH.DEBUG", "AUX", "x"]).2 =
 `next_str`, no longer the arity floor). -/
 theorem debug_aux_no_action : debugCmd ["GRAPH.DEBUG", "AUX"] = (.wrongArity, false) := by decide
 
-/-- **A shipped build (no `test_hooks`) has no `MVCC_STATS`** (#4133): it is an unknown
-subcommand, not replicated; nor `INDEX_BUILD` (`debug_index_build_shipped`); every other
-subcommand answers as in a test build. -/
-theorem debug_mvcc_stats_shipped (rest : List String) :
-    debugCmd ("GRAPH.DEBUG" :: "MVCC_STATS" :: rest) false =
-      (.err "Unknown DEBUG subcommand: MVCC_STATS", false) := by
-  simp [debugCmd, up]
+/-- **`MVCC_STATS` and `INDEX_BUILD` are dispatched in every build** (#4133, since the
+`test_hooks` feature was dropped): any case of the name reaches its handler and is not
+replicated; it is never the unknown-subcommand error. -/
+theorem debug_mvcc_stats_dispatched (rest : List String) :
+    debugCmd ("GRAPH.DEBUG" :: "mvcc_stats" :: rest) = (.noReply, false) ∧
+    debugCmd ("GRAPH.DEBUG" :: "MVCC_STATS" :: rest) = (.noReply, false) := by
+  constructor <;> simp [debugCmd, up]
 
-theorem debug_index_build_shipped (rest : List String) :
-    debugCmd ("GRAPH.DEBUG" :: "INDEX_BUILD" :: rest) false =
-      (.err "Unknown DEBUG subcommand: INDEX_BUILD", false) := by
-  simp [debugCmd, up]
-
-theorem debug_shipped_same (args : List String)
-    (h : ∀ x, args[1]? = some x → up x ≠ "MVCC_STATS" ∧ up x ≠ "INDEX_BUILD") :
-    debugCmd args false = debugCmd args true := by
-  unfold debugCmd
-  split
-  · rfl
-  · match args, h with
-    | [], _ => rfl
-    | [_], _ => rfl
-    | _ :: sub :: rest, h =>
-      have hs := h sub rfl
-      simp [hs.1, hs.2]
+theorem debug_index_build_dispatched (rest : List String) :
+    debugCmd ("GRAPH.DEBUG" :: "index_build" :: rest) = (.noReply, false) ∧
+    debugCmd ("GRAPH.DEBUG" :: "INDEX_BUILD" :: rest) = (.noReply, false) := by
+  constructor <;> simp [debugCmd, up]
 
 /-- The two #4133 subcommands are never replicated (their replies: `debugMvccStats`,
 `debugIndexBuild`). -/

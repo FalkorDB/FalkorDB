@@ -332,7 +332,7 @@ theorem commitStepsC_stale (v m b : Bool) : commitStepsC true true v m b = some 
 stale, before anything else; otherwise rebased (no step) and `commit`ted. Whether the graph has a
 Fulltext or Vector index is no longer checked here but by the caller that chose to write beside
 the readers (`QuerySession.publishConcurrent`, `GRAPH.EFFECT`'s `apply_beside_readers`). The
-`Nat` is the `mvcc_stats` event a `test_hooks` build records: `ConcurrentPublish` (4) or
+`Nat` is the `mvcc_stats` event it records: `ConcurrentPublish` (4) or
 `ConcurrentPublishRefused` (5), by the result. -/
 def commitConcurrent {E G : Type} (stale : Bool) (staleErr : E) (commit : Except E G) :
     Except E G × Nat :=
