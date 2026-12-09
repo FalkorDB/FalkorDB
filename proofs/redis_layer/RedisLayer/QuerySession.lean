@@ -94,8 +94,11 @@ def withGraphMut (s : S) : Bool :=
   | _ => false
 
 /-- `WriteAbort` (query_session.rs). `stale` comes from two places: `check_fork`'s refusal and
-`commit`'s stale refusal (`From<CommitError>`, `ofCommit`); `invalid` (#2846) is `commit`'s only. `WriteSlotBusy` is gone with the write slot (#3657). -/
+`commit`'s stale refusal (`From<CommitError>`, `ofCommit`); `invalid` (#2846) is `commit`'s only. `WriteSlotBusy` is gone with the write slot (#3657).
+`needsWriteLock` (#4133) is `publish_concurrent`'s refusal of a concurrent writer whose graph has a
+Fulltext or Vector index at its publish. -/
 inductive WriteAbort | replicaTrafficPaused | notAMaster | graphUnregistered | stale
+  | needsWriteLock
   | invalid (msg : String)
   deriving DecidableEq, Repr
 
@@ -105,6 +108,7 @@ def writeAbortMsg : WriteAbort → String
   | .notAMaster => "Write query aborted: this instance is not a master"
   | .graphUnregistered => "graph was deleted or replaced while the query was running, aborting"
   | .stale => "Write query aborted: the graph was written while this query was matching"
+  | .needsWriteLock => "Write query aborted: a Fulltext or Vector index was created while this query ran"
   | .invalid m => m
 
 theorem writeAbortMsg_invalid (m : String) : writeAbortMsg (.invalid m) = m := rfl
@@ -881,12 +885,14 @@ theorem escalate_concWriter_order (t : Th) (hm : t.main = false) (hc : t.ctx = f
     simp [escalate, dropMode, acquireWrite, pollLoop, gilAcquire, holdsGil, openGate, hm, hc, hi]
 
 /-- `publish_concurrent`: take the concurrent writer's read guard and drop it, take the GIL,
-take the read lock back, run `authorize_write` and only if it passes `publish` (the stale check,
-commit, WATCH and replication: `GraphCore.commitStepsC`), give the GIL back, and stay a reader
-holding the read lock whatever the result. `none`: the panic on a session that is not a
-concurrent writer. -/
+take the read lock back, run `authorize_write`; if it passes, refuse the write as
+`NeedsWriteLock` when the graph has a Fulltext or Vector index now (`rs`,
+`guard.graph.read().has_redisearch_indexes()`), else run `publish` (the stale check, commit,
+WATCH and replication: `GraphCore.commitStepsC`); give the GIL back, and stay a reader holding
+the read lock whatever the result. `none`: the panic on a session that is not a concurrent
+writer. -/
 def publishConcurrent {R : Type} (registered : Bool) (ctx : Option (Bool × Bool)) (f : Facts)
-    (publish : Except WriteAbort R) (s : S) : Option (Except WriteAbort R × S) :=
+    (rs : Bool) (publish : Except WriteAbort R) (s : S) : Option (Except WriteAbort R × S) :=
   match s.mode with
   | some .concWriter =>
     let t0 := { s.th with log := s.th.log ++ [.readUnlock] }
@@ -895,34 +901,42 @@ def publishConcurrent {R : Type} (registered : Bool) (ctx : Option (Bool × Bool
     let r : Except WriteAbort R :=
       match authorize s.th.main registered ctx f with
       | some e => .error e
-      | none => publish
+      | none => if rs then .error .needsWriteLock else publish
     some (r, ⟨some .reader, gilDrop nr t2⟩)
   | _ => none
 
 /-- **The publish takes the GIL holding no graph lock** (#726 order), takes the read lock back
 under it, and leaves holding the read lock but not the GIL. -/
 theorem publishConcurrent_order {R : Type} (reg : Bool) (c : Option (Bool × Bool)) (f : Facts)
-    (p : Except WriteAbort R) (t : Th) (hm : t.main = false) (hc : t.ctx = false) :
-    (publishConcurrent reg c f p ⟨some .concWriter, t⟩).map (fun r => (r.2.mode, r.2.th.ctx, r.2.th.log)) =
+    (rs : Bool) (p : Except WriteAbort R) (t : Th) (hm : t.main = false) (hc : t.ctx = false) :
+    (publishConcurrent reg c f rs p ⟨some .concWriter, t⟩).map (fun r => (r.2.mode, r.2.th.ctx, r.2.th.log)) =
       some (some .reader, false, t.log ++ [.readUnlock, .gilLock, .readLock, .gilUnlock]) := by
   simp [publishConcurrent, gilAcquire, holdsGil, gilDrop, hm, hc]
 
 /-- A refused authorization (graph deleted, replica paused, demoted) publishes nothing. -/
 theorem publishConcurrent_refused {R : Type} (reg : Bool) (c : Option (Bool × Bool)) (f : Facts)
-    (p : Except WriteAbort R) (t : Th) (e : WriteAbort) (h : authorize t.main reg c f = some e) :
-    (publishConcurrent reg c f p ⟨some .concWriter, t⟩).map (·.1) = some (.error e) := by
+    (rs : Bool) (p : Except WriteAbort R) (t : Th) (e : WriteAbort) (h : authorize t.main reg c f = some e) :
+    (publishConcurrent reg c f rs p ⟨some .concWriter, t⟩).map (·.1) = some (.error e) := by
   simp [publishConcurrent, h]
 
-/-- Authorized, the result is `publish`'s. -/
+/-- **A Fulltext or Vector index at the publish refuses it** (#4133, moved here from
+`commit_concurrent`): authorized, the write is refused as `NeedsWriteLock` before `publish` runs
+(nothing committed or replicated), whatever `publish` would have done. -/
+theorem publishConcurrent_rs {R : Type} (reg : Bool) (c : Option (Bool × Bool)) (f : Facts)
+    (p : Except WriteAbort R) (t : Th) (h : authorize t.main reg c f = none) :
+    (publishConcurrent reg c f true p ⟨some .concWriter, t⟩).map (·.1) = some (.error .needsWriteLock) := by
+  simp [publishConcurrent, h]
+
+/-- Authorized on a graph with no Fulltext or Vector index, the result is `publish`'s. -/
 theorem publishConcurrent_ok {R : Type} (reg : Bool) (c : Option (Bool × Bool)) (f : Facts)
     (p : Except WriteAbort R) (t : Th) (h : authorize t.main reg c f = none) :
-    (publishConcurrent reg c f p ⟨some .concWriter, t⟩).map (·.1) = some p := by
+    (publishConcurrent reg c f false p ⟨some .concWriter, t⟩).map (·.1) = some p := by
   simp [publishConcurrent, h]
 
 /-- Only a concurrent writer publishes this way; anything else panics. -/
 theorem publishConcurrent_panics {R : Type} (reg : Bool) (c : Option (Bool × Bool)) (f : Facts)
-    (p : Except WriteAbort R) (s : S) (h : s.mode ≠ some .concWriter) :
-    publishConcurrent reg c f p s = none := by
+    (rs : Bool) (p : Except WriteAbort R) (s : S) (h : s.mode ≠ some .concWriter) :
+    publishConcurrent reg c f rs p s = none := by
   unfold publishConcurrent; split <;> simp_all
 
 end RedisLayer.QuerySession

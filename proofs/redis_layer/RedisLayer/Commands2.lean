@@ -170,8 +170,10 @@ theorem findStatus_none {C S} (m : C → Bool) (st : C → S) (cs : List C) (h :
 
 /-- `WriteAbort` as the settle loop sees it (`WriteSlotBusy` is gone since #3657); `invalid` is
 `WriteAbort::Invalid` (#2846) and `stale` is `WriteAbort::Stale`: the two refusals of
-`MvccGraph::commit`, passed on by `?` through `From<CommitError>`. -/
-inductive Abort | paused | unregistered | notMaster | invalid | stale
+`MvccGraph::commit`, passed on by `?` through `From<CommitError>`. `needsWriteLock` (#4133) is
+`WriteAbort::NeedsWriteLock`, a concurrent writer's refusal: `attempt_settle` holds the write
+lock and never meets it, but `settle_constraint` retries it like `stale`. -/
+inductive Abort | paused | unregistered | notMaster | invalid | stale | needsWriteLock
   deriving DecidableEq, Repr
 
 /-- `attempt_settle`'s outcome given: nothing pending, the upgrade result, and `commit`'s
@@ -200,7 +202,7 @@ def settle : List (Option Abort) → Nat → Nat × Bool
   | o :: os, budget =>
     match o with
     | none => (1, true)
-    | some .paused | some .stale =>   -- transient (constraint.rs)
+    | some .paused | some .stale | some .needsWriteLock =>   -- transient (constraint.rs)
       if budget = 0 then (1, false) else let r := settle os (budget - 1); (r.1 + 1, r.2)
     | some _ => (1, false)   -- unregistered, notMaster, invalid (constraint.rs): break
 
@@ -218,7 +220,15 @@ theorem settle_bounded (os : List (Option Abort)) (b : Nat) : (settle os b).1 �
     · split
       · simp
       · have := ih (b - 1); simp; omega
+    · split
+      · simp
+      · have := ih (b - 1); simp; omega
     · simp
+
+/-- `NeedsWriteLock` is retried like a stale version (#4133). -/
+theorem settle_needsWriteLock_retries (os : List (Option Abort)) (b : Nat) :
+    settle (some .needsWriteLock :: os) (b + 1) = ((settle os b).1 + 1, (settle os b).2) := by
+  simp [settle]
 
 /-- A stale version is retried like a pause, never reported as settled. -/
 theorem settle_stale_retries (os : List (Option Abort)) (b : Nat) :
@@ -509,14 +519,22 @@ document (`upgrade_to_write(fork, !docs.is_empty())` on a graph with no Fulltext
 publishes through `publish_concurrent`: `authorize_write` (`auth`), `key_of_write` (`keyed`),
 then `apply_index_writes` (native only: there is no RediSearch document) and `commit_concurrent`,
 which refuses a stale version (`stale`: rerun, `none`) and validates (`valid`), then replicate.
+`rs`: the graph has a Fulltext or Vector index at the publish, which `publish_concurrent` refuses
+after `auth` and before `key_of_write` (`NeedsWriteLock`: rerun, `none`).
 A refusal joins the token error, as on the locked path (`bulkFlow`). -/
-def bulkFlowConc (begin ok auth keyed stale valid : Bool) : Option (List String) :=
-  if ok && auth && keyed && stale then none
+def bulkFlowConc (begin ok auth keyed stale valid : Bool) (rs : Bool := false) : Option (List String) :=
+  if ok && auth && rs then none
+  else if ok && auth && keyed && stale then none
   else some (if ok && auth && keyed && valid then ["apply_index_writes", "commit", "replicate", "reply"]
     else (if begin then ["discard"] else []) ++ ["error"])
 
 /-- A stale concurrent publish publishes nothing and builds the batch again (`rerun_as_writer`). -/
 theorem bulkConc_stale_reruns (b v : Bool) : bulkFlowConc b true true true true v = none := rfl
+
+/-- A Fulltext or Vector index at the publish (#4133, `NeedsWriteLock`) publishes nothing and
+builds the batch again, whatever the key and the stale check say. -/
+theorem bulkConc_rs_reruns (b k st v : Bool) : bulkFlowConc b true true k st v true = none := by
+  simp [bulkFlowConc]
 
 /-- **The concurrent publish answers as the locked one**: when not stale, it replicates exactly
 when `bulkFlow` (with `keyed` the authorization and the key both found) does, and a `BEGIN` that
@@ -532,6 +550,12 @@ theorem bulkConc_same_as_locked (b ok a k v : Bool) (l : List String)
 theorem bulkConc_no_indexer (b ok a k st v : Bool) (l : List String) (h : bulkFlowConc b ok a k st v = some l) :
     "commit_index" ∉ l ∧ "commit_edge_index" ∉ l := by
   cases b <;> cases ok <;> cases a <;> cases k <;> cases st <;> cases v <;> simp [bulkFlowConc] at h <;> subst h <;> decide
+
+/-- The same with any `rs`. -/
+theorem bulkConc_no_indexer_rs (b ok a k st v rs : Bool) (l : List String)
+    (h : bulkFlowConc b ok a k st v rs = some l) : "commit_index" ∉ l ∧ "commit_edge_index" ∉ l := by
+  cases b <;> cases ok <;> cases a <;> cases k <;> cases st <;> cases v <;> cases rs <;>
+    simp [bulkFlowConc] at h <;> subst h <;> decide
 
 /-! ## GRAPH.CONFIG GET (`config_get_one`) -/
 

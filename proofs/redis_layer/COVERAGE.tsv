@@ -87,70 +87,70 @@ src/reply.rs	reply_verbose_value	363	PROVEN	Resp.encVb: verbose_emits given the 
 src/reply.rs	reply_stats	545	PROVEN	Resp.statCalls: stats_emits, statsLen_eq (announced length = lines sent)
 src/reply.rs	reply_query	685	PROVEN	Resp.queryCalls (ReplyFormat::Verbose = (false, None), Compact{schema} = (true, schema), #3757) over Resp.resultCalls: query_verbose_reply, query_verbose_noreturn (verbose never sends the schema element), query_compact_reply + Compact.decReply_enc, query_compact_schema_reply, query_schema_noreturn; resultCalls: compact_reply, verbose_reply, noreturn_reply, noreturn_schema_reply, compact_schema_reply, verbose_schema_reply; bytes_of_emits (RESP2 bytes)
 src/reply.rs	reply_schema	641	PROVEN	Resp.schemaCalls (#3757): schema_emits (hash alone, or hash + labels/relationshipTypes/propertyKeys as a 2n-element map), i64OfU64_spec (u64 hash sent as its i64 bit pattern)
-src/graph_core.rs	c_graph_name	110	PROVEN	GraphCore.cGraphName: cGraphName_key (name = lossy(c_graph_key)); GraphCore.Lossy (from_utf8_lossy kept as a core-library hypothesis structure; KeyName.lossy is a separate concrete model, not bridged to it) — #2653: bug2653_nonutf8_key_mangled
-src/graph_core.rs	register_graph	146	PROVEN	GraphCore.register: register_registered, register_get; MultiDb.query (registry keyed by name only, keyspace by (db,key)) — #2782 open: bug2782_same_name_other_db_aborts refutes KeyspaceRegistered/WritesSucceed
-src/graph_core.rs	graph_is_registered	192	PROVEN	GraphCore.isRegistered: free_unregisters, free_keeps_others; MultiDb.existing_ok (under KeyspaceRegistered), bug2782_invariant_broken: OPEN BUG #2782 refutes KeyspaceRegistered on main (kept PROVEN, bug named)
-src/graph_core.rs	key_of_write	225	PROVEN	GraphCore.keyOfWrite (#3850/#3851; key_holds_graph as keyspace lookup, TelemetryLoop.keyHolds_iff): keyOfWrite_main, keyOfWrite_admitted, keyOfWrite_renamed, keyOfWrite_holds, keyOfWrite_unheld
-src/graph_core.rs	WriteQueryOk::new	308	PROVEN	GraphCore.modified: modified_zero, modified_replicates_or_warns
-src/graph_core.rs	ffi::sanitise_error	367	PROVEN	GraphCore.sanitise: sanitise_nonul, sanitise_len, sanitise_id
-src/graph_core.rs	ffi::block_client	382	AXIOMATISED	one RedisModule_* call (Redis module API contract)
-src/graph_core.rs	ffi::unblock_client	393	AXIOMATISED	one RedisModule_* call (Redis module API contract)
-src/graph_core.rs	ffi::get_thread_safe_context	402	AXIOMATISED	one RedisModule_* call (Redis module API contract)
-src/graph_core.rs	ffi::free_thread_safe_context	413	AXIOMATISED	one RedisModule_* call (Redis module API contract)
-src/graph_core.rs	ffi::reply_error	422	AXIOMATISED	one RedisModule_* call (Redis module API contract)
-src/graph_core.rs	ffi::signal_modified_key	439	AXIOMATISED	one RedisModule_* call (Redis module API contract)
-src/graph_core.rs	ffi::yield_ctx	461	AXIOMATISED	one RedisModule_* call (Redis module API contract)
-src/graph_core.rs	ffi::measure_time_start	478	AXIOMATISED	one RedisModule_* call (Redis module API contract)
-src/graph_core.rs	ffi::measure_time_end	488	AXIOMATISED	one RedisModule_* call (Redis module API contract)
-src/graph_core.rs	ffi::hold_string	505	AXIOMATISED	one RedisModule_* call (Redis module API contract)
-src/graph_core.rs	ffi::free_string	516	AXIOMATISED	one RedisModule_* call (Redis module API contract)
-src/graph_core.rs	ffi::trim_string_allocation	531	AXIOMATISED	one RedisModule_* call (Redis module API contract)
-src/graph_core.rs	ffi::replicate_argv	546	AXIOMATISED	one RedisModule_* call (Redis module API contract)
-src/graph_core.rs	ThreadedGraph::new	605	PROVEN	GraphCore.TG.new: TG.new_idle (unbounded write channel, #3014)
-src/graph_core.rs	ThreadedGraph::from_mvcc	622	PROVEN	GraphCore.TG.fromMvcc: TG.new_idle (unbounded write channel, #3014)
-src/graph_core.rs	execute_query_write	795	PROVEN	GraphCore.executeWrite (#3290 retry loop): executeWrite_first, stale_run_silent; GraphCore.loopW/escalateNext (#3559 bounded retry): escalate_after_max, reader_before_max, loopW_readers, loopW_length, loopW_bounded, loopW_has_result, loopW_decided, loopW_not_stale, loopW_first (writer runs never stale: QuerySession.writer_never_stale); #4133 a stale concurrent publish reruns as the writer (rerun_as_writer): rerunAsWriter_loopW
-src/graph_core.rs	try_query_write	905	PROVEN	GraphCore.writeSteps/abandonSteps (#3657 infallible write_version, Stale on abandon; #3850/#3851 refused finish_write abandons and fails; #3559 one timeout for all runs: a run past it fails before forking, no write step): reply_after_commit, reply_only_after_commit, failed_no_commit, unkeyed_refused, stale_run_silent, unregistered_not_stale; GraphCore.resolveT/runBudget (#3559): resolveT_kept, runBudget_le, runBudget_unlimited; #4133 allow_concurrent_write off the GIL without index DDL, a Stale publish re-runs: GraphCore.writeStepsConc/concAttempt: conc_stale_silent, conc_refused_no_commit; allow_concurrent_write also on the main thread (#4133): QuerySession.allowQueryWrite: allow_no_ddl, allowQueryWrite_gil_worker, allowQueryWrite_main
-src/graph_core.rs	WriteAttempt::from	883	PROVEN	GraphCore.Attempt.ofString: ofString_not_stale
-src/graph_core.rs	BlockedClient::new	1076	AXIOMATISED	RM_BlockClient/UnblockClient + BlockedClientMeasureTime* (Redis API)
-src/graph_core.rs	BlockedClient::drop	1084	AXIOMATISED	RM_BlockClient/UnblockClient + BlockedClientMeasureTime* (Redis API)
-src/graph_core.rs	query_sync	1370	PROVEN	GraphCore.syncOutcome/logsTelemetry (#3844 log_query): sync_err, sync_write_logs, sync_read_logs, sync_unserved_silent, sync_log_only
-src/graph_core.rs	profile_mut	1507	PROVEN	GraphCore.profileOutcome/dispatch (admitQ, #3014): profile_write_runs_as_write, profile_read_replied, capped
-src/graph_core.rs	finish_write	1678	PROVEN	GraphCore.writeSteps (commit if escalated, else nothing: the version drops with the runtime, #3657; escalated: published under GraphCore.keyOfWrite's key, or refused, #3850/#3851): reply_after_commit, reply_only_after_commit, unkeyed_refused, unescalated_silent; #4133 concurrent writer through publish_concurrent: GraphCore.writeStepsConc: conc_reply_only_after_commit, conc_ok_eq_writer, conc_refused_no_commit
-src/graph_core.rs	abandon_write	1720	PROVEN	GraphCore.abandonSteps (resync only if version_is_current, nothing to release, #3657): failed_no_commit, stale_run_silent
-src/graph_core.rs	commit_and_replicate	1742	PROVEN	GraphCore.commitSteps: modified_replicates_or_warns, unmodified_silent; replicated key bytes = utf8(lossy(key)): KeyName.bug2653_nonutf8_key_mangled (#2653); #4133 returns Result, concurrent stale/RediSearch-index refusal before commit: GraphCore.commitStepsC: commitStepsC_writer (= commitStepsV when not concurrent), commitStepsC_stale; publish via MvccGraph::commit_concurrent: commitConcurrent_commitStepsC
-src/graph_core.rs	process_write_queued_query	1836	PROVEN	GraphCore.loopExit: loopExit_safe (no stranded message on exit); slot dropped on dequeue: SearchConcurrency Pool.paths_release_once
-src/graph_core.rs	CtxSink::replicate	1984	PROVEN	GraphCore.replicateArgv: replicateArgv_shape
-src/graph_core.rs	graph_free	1997	PROVEN	GraphCore.free: free_unregisters, free_keeps_others; Telemetry.graphFree (#3844 queues the freed keys' streams): graphFree_registry, graphFree_queues, freed_stream_stripped
-src/query_session.rs	QuerySession::begin	212	PROVEN	QuerySession.begin: escalate_order
-src/query_session.rs	QuerySession::begin_with	219	PROVEN	QuerySession.beginWith/readPastGate (#3816: past the WriterGate first; facts parameter): beginWith_open, beginWith_nowait, readPastGate_ends_reading, upgrade_unregistered, reauth_replay
-src/query_session.rs	QuerySession::facts	273	PROVEN	QuerySession.Facts (returns the facts it was begun with): reauth_replay
-src/query_session.rs	QuerySession::write_version	287	PROVEN	QuerySession.writeVersion: writeVersion_takes_nothing (infallible; reader Unchecked(ver+1), writer Current; #3657)
-src/query_session.rs	QuerySession::is_stale	303	PROVEN	QuerySession.isStale: stale_sticky
-src/query_session.rs	QuerySession::is_writer	315	PROVEN	QuerySession.SS.writer: writeVersion_takes_nothing
-src/query_session.rs	QuerySession::check_fork	327	PROVEN	QuerySession.checkFork: checkFork_spec, checkFork_noop, current_kept, stale_sticky, upgrade_stale; #3567 rebase_onto_indexer_batches (index progress only; native_index Rebase.V.rebased_keeps_data), unconditional since the `index-falkordb` gate was removed (#3751); since #3683 the rebase returns () so checkFork covers the whole function
-src/query_session.rs	QuerySession::version_is_current	311	PROVEN	QuerySession.versionIsCurrent: writeVersion_takes_nothing, current_kept (abandonSteps resyncs iff current: GraphCore.failed_no_commit)
-src/query_session.rs	WriteAbort::from	126	PROVEN	QuerySession.WriteAbort.ofCommit: ofCommit_stale, ofCommit_invalid, ofCommit_ne (Stale ↦ retry, Invalid ↦ permanent)
-src/query_session.rs	QuerySession::release_locks	364	PROVEN	QuerySession.release: release_none, release_order
-src/query_session.rs	QuerySession::graph_arc	372	PROVEN	QuerySession.graphArc: graphArc_id
-src/query_session.rs	QuerySession::with_graph	381	PROVEN	QuerySession.withGraph: withGraph_released, concWriter_graph (#4133)
-src/query_session.rs	QuerySession::with_graph_mut	397	PROVEN	QuerySession.withGraphMut: escalate_writer (after a successful escalation), escalate_refused_reader (refused: None), concWriter_graph (#4133: a concurrent writer gets None)
-src/query_session.rs	QuerySession::upgrade_to_write	429	PROVEN	QuerySession.upgrade/upgradeS (#3816: authorize_write per slice before the lock; check_fork last, #3657): upgrade_twice (after success), upgrade_refused_rechecks, upgrade_unregistered, upgrade_state, upgrade_stale, upgradeSt_stale_visible (a Stale report leaves Version::Stale, so is_stale is true for the retry); #4133 `shared`: QuerySession.upgradeC: upgradeC_shared (= upgrade), upgradeC_declined, upgradeC_concurrent, upgradeC_concurrent_twice
-src/query_session.rs	QuerySession::escalate	526	PROVEN	QuerySession.escalate (#3816: refusal re-takes the read lock): escalate_order, escalate_order_slices, escalate_mode, escalate_writer, escalate_refused_reader, writer_holds_gil; #4133 from a concurrent writer like a reader: escalate_concWriter_order; the writer a read-begun session escalates to (begin_writer gone, #4133): release_order
-src/query_session.rs	acquire_write	588	PROVEN	QuerySession.acquireWrite/pollLoop (#3816; the world decides per slice whether the lock came and what the check says): pollLoop_spec, acquire_gate_open, acquire_blocking, one_miss_gate_stays_open, escalate_order_slices
-src/query_session.rs	authorize_write	624	PROVEN	QuerySession.authorize (#4133: the main thread skips the registry check, then reauthorize_write): authorize_main, authorize_unregistered, authorize_registered, upgrade_unregistered, upgrade_refused_rechecks
-src/query_session.rs	read_past_gate	655	PROVEN	QuerySession.readPastGate: readPastGate_ends_reading, beginWith_open, beginWith_nowait
-src/query_session.rs	may_wait_at_gate	679	PROVEN	QuerySession.mayWaitAtGate (pool worker without the GIL): gate_waiter_holds_nothing
-src/query_session.rs	WriterGate::is_closed	700	AXIOMATISED	parking_lot Mutex<bool> read; QuerySession.readPastGate input (the gate states it sees)
-src/query_session.rs	WriterGate::close	704	AXIOMATISED	parking_lot Mutex<bool> + Condvar; QuerySession.Ev.gateClose/gateOpen (guard drop notifies all), gateBal balanced by pollLoop_spec
-src/query_session.rs	WriterGate::wait_until_open	708	AXIOMATISED	parking_lot Condvar wait loop; QuerySession.Ev.gateWait
-src/query_session.rs	QuerySession::upgrade_to_write	770	PROVEN	QuerySession.upgrade: upgrade_twice, upgrade_refused_rechecks, upgrade_unregistered, upgrade_state; #4133 passes `shared`: upgradeC_shared, upgradeC_concurrent
-src/query_session.rs	QuerySession::drop	784	PROVEN	QuerySession.release: release_none
-src/query_session.rs	hold_gil	806	PROVEN	QuerySession.gilAcquire (via holdsGil): gil_nested, gil_stack, gil_main, gil_out_of_order
-src/query_session.rs	holds_gil	813	PROVEN	QuerySession.holdsGil (main thread or GIL_CTX set): gil_main, gil_nested, gate_waiter_holds_nothing
-src/query_session.rs	Gil::acquire	833	PROVEN	QuerySession.gilAcquire (no-op iff holdsGil): gil_nested, gil_main, gil_stack
-src/query_session.rs	Gil::drop	856	PROVEN	QuerySession.gilDrop: gil_stack, gil_out_of_order
-src/query_session.rs	lock_gil	877	AXIOMATISED	RM_ThreadSafeContextLock/Unlock + FreeThreadSafeContext (Redis API); QuerySession.Ev.gilLock/gilUnlock
-src/query_session.rs	release_gil	890	AXIOMATISED	RM_ThreadSafeContextLock/Unlock + FreeThreadSafeContext (Redis API); QuerySession.Ev.gilLock/gilUnlock
+src/graph_core.rs	c_graph_name	111	PROVEN	GraphCore.cGraphName: cGraphName_key (name = lossy(c_graph_key)); GraphCore.Lossy (from_utf8_lossy kept as a core-library hypothesis structure; KeyName.lossy is a separate concrete model, not bridged to it) — #2653: bug2653_nonutf8_key_mangled
+src/graph_core.rs	register_graph	147	PROVEN	GraphCore.register: register_registered, register_get; MultiDb.query (registry keyed by name only, keyspace by (db,key)) — #2782 open: bug2782_same_name_other_db_aborts refutes KeyspaceRegistered/WritesSucceed
+src/graph_core.rs	graph_is_registered	193	PROVEN	GraphCore.isRegistered: free_unregisters, free_keeps_others; MultiDb.existing_ok (under KeyspaceRegistered), bug2782_invariant_broken: OPEN BUG #2782 refutes KeyspaceRegistered on main (kept PROVEN, bug named)
+src/graph_core.rs	key_of_write	226	PROVEN	GraphCore.keyOfWrite (#3850/#3851; key_holds_graph as keyspace lookup, TelemetryLoop.keyHolds_iff): keyOfWrite_main, keyOfWrite_admitted, keyOfWrite_renamed, keyOfWrite_holds, keyOfWrite_unheld
+src/graph_core.rs	WriteQueryOk::new	309	PROVEN	GraphCore.modified: modified_zero, modified_replicates_or_warns
+src/graph_core.rs	ffi::sanitise_error	368	PROVEN	GraphCore.sanitise: sanitise_nonul, sanitise_len, sanitise_id
+src/graph_core.rs	ffi::block_client	383	AXIOMATISED	one RedisModule_* call (Redis module API contract)
+src/graph_core.rs	ffi::unblock_client	394	AXIOMATISED	one RedisModule_* call (Redis module API contract)
+src/graph_core.rs	ffi::get_thread_safe_context	403	AXIOMATISED	one RedisModule_* call (Redis module API contract)
+src/graph_core.rs	ffi::free_thread_safe_context	414	AXIOMATISED	one RedisModule_* call (Redis module API contract)
+src/graph_core.rs	ffi::reply_error	423	AXIOMATISED	one RedisModule_* call (Redis module API contract)
+src/graph_core.rs	ffi::signal_modified_key	440	AXIOMATISED	one RedisModule_* call (Redis module API contract)
+src/graph_core.rs	ffi::yield_ctx	462	AXIOMATISED	one RedisModule_* call (Redis module API contract)
+src/graph_core.rs	ffi::measure_time_start	479	AXIOMATISED	one RedisModule_* call (Redis module API contract)
+src/graph_core.rs	ffi::measure_time_end	489	AXIOMATISED	one RedisModule_* call (Redis module API contract)
+src/graph_core.rs	ffi::hold_string	506	AXIOMATISED	one RedisModule_* call (Redis module API contract)
+src/graph_core.rs	ffi::free_string	517	AXIOMATISED	one RedisModule_* call (Redis module API contract)
+src/graph_core.rs	ffi::trim_string_allocation	532	AXIOMATISED	one RedisModule_* call (Redis module API contract)
+src/graph_core.rs	ffi::replicate_argv	547	AXIOMATISED	one RedisModule_* call (Redis module API contract)
+src/graph_core.rs	ThreadedGraph::new	606	PROVEN	GraphCore.TG.new: TG.new_idle (unbounded write channel, #3014)
+src/graph_core.rs	ThreadedGraph::from_mvcc	623	PROVEN	GraphCore.TG.fromMvcc: TG.new_idle (unbounded write channel, #3014)
+src/graph_core.rs	execute_query_write	796	PROVEN	GraphCore.executeWrite (#3290 retry loop): executeWrite_first, stale_run_silent; GraphCore.loopW/escalateNext (#3559 bounded retry): escalate_after_max, reader_before_max, loopW_readers, loopW_length, loopW_bounded, loopW_has_result, loopW_decided, loopW_not_stale, loopW_first (writer runs never stale: QuerySession.writer_never_stale); #4133 a stale concurrent publish reruns as the writer (rerun_as_writer): rerunAsWriter_loopW
+src/graph_core.rs	try_query_write	908	PROVEN	GraphCore.writeSteps/abandonSteps (#3657 infallible write_version, Stale on abandon; #3850/#3851 refused finish_write abandons and fails; #3559 one timeout for all runs: a run past it fails before forking, no write step): reply_after_commit, reply_only_after_commit, failed_no_commit, unkeyed_refused, stale_run_silent, unregistered_not_stale; GraphCore.resolveT/runBudget (#3559): resolveT_kept, runBudget_le, runBudget_unlimited; #4133 allow_concurrent_write off the GIL without index DDL, a Stale publish re-runs: GraphCore.writeStepsConc/concAttempt: conc_stale_silent, conc_refused_no_commit; a NeedsWriteLock publish (Fulltext/Vector index at publish) re-runs like Stale: conc_rs_reruns, conc_rs_no_commit; allow_concurrent_write also on the main thread (#4133): QuerySession.allowQueryWrite: allow_no_ddl, allowQueryWrite_gil_worker, allowQueryWrite_main
+src/graph_core.rs	WriteAttempt::from	886	PROVEN	GraphCore.Attempt.ofString: ofString_not_stale
+src/graph_core.rs	BlockedClient::new	1080	AXIOMATISED	RM_BlockClient/UnblockClient + BlockedClientMeasureTime* (Redis API)
+src/graph_core.rs	BlockedClient::drop	1088	AXIOMATISED	RM_BlockClient/UnblockClient + BlockedClientMeasureTime* (Redis API)
+src/graph_core.rs	query_sync	1374	PROVEN	GraphCore.syncOutcome/logsTelemetry (#3844 log_query): sync_err, sync_write_logs, sync_read_logs, sync_unserved_silent, sync_log_only
+src/graph_core.rs	profile_mut	1511	PROVEN	GraphCore.profileOutcome/dispatch (admitQ, #3014): profile_write_runs_as_write, profile_read_replied, capped
+src/graph_core.rs	finish_write	1682	PROVEN	GraphCore.writeSteps (commit if escalated, else nothing: the version drops with the runtime, #3657; escalated: published under GraphCore.keyOfWrite's key, or refused, #3850/#3851): reply_after_commit, reply_only_after_commit, unkeyed_refused, unescalated_silent; #4133 concurrent writer through publish_concurrent: GraphCore.writeStepsConc: conc_reply_only_after_commit, conc_ok_eq_writer, conc_refused_no_commit, conc_reply_only_after_commit_rs, conc_rs_no_commit (publish_concurrent refuses NeedsWriteLock before key_of_write: QuerySession.publishConcurrent_rs)
+src/graph_core.rs	abandon_write	1724	PROVEN	GraphCore.abandonSteps (resync only if version_is_current, nothing to release, #3657): failed_no_commit, stale_run_silent
+src/graph_core.rs	commit_and_replicate	1746	PROVEN	GraphCore.commitSteps: modified_replicates_or_warns, unmodified_silent; replicated key bytes = utf8(lossy(key)): KeyName.bug2653_nonutf8_key_mangled (#2653); #4133 returns Result, concurrent stale refusal before commit (the Fulltext/Vector-index refusal is publish_concurrent's, before this): GraphCore.commitStepsC: commitStepsC_writer (= commitStepsV when not concurrent), commitStepsC_stale; publish via MvccGraph::commit_concurrent: commitConcurrent_commitStepsC
+src/graph_core.rs	process_write_queued_query	1840	PROVEN	GraphCore.loopExit: loopExit_safe (no stranded message on exit); slot dropped on dequeue: SearchConcurrency Pool.paths_release_once
+src/graph_core.rs	CtxSink::replicate	1988	PROVEN	GraphCore.replicateArgv: replicateArgv_shape
+src/graph_core.rs	graph_free	2001	PROVEN	GraphCore.free: free_unregisters, free_keeps_others; Telemetry.graphFree (#3844 queues the freed keys' streams): graphFree_registry, graphFree_queues, freed_stream_stripped
+src/query_session.rs	QuerySession::begin	219	PROVEN	QuerySession.begin: escalate_order
+src/query_session.rs	QuerySession::begin_with	226	PROVEN	QuerySession.beginWith/readPastGate (#3816: past the WriterGate first; facts parameter): beginWith_open, beginWith_nowait, readPastGate_ends_reading, upgrade_unregistered, reauth_replay
+src/query_session.rs	QuerySession::facts	280	PROVEN	QuerySession.Facts (returns the facts it was begun with): reauth_replay
+src/query_session.rs	QuerySession::write_version	294	PROVEN	QuerySession.writeVersion: writeVersion_takes_nothing (infallible; reader Unchecked(ver+1), writer Current; #3657)
+src/query_session.rs	QuerySession::is_stale	310	PROVEN	QuerySession.isStale: stale_sticky
+src/query_session.rs	QuerySession::is_writer	322	PROVEN	QuerySession.SS.writer: writeVersion_takes_nothing
+src/query_session.rs	QuerySession::check_fork	334	PROVEN	QuerySession.checkFork: checkFork_spec, checkFork_noop, current_kept, stale_sticky, upgrade_stale; #3567 rebase_onto_indexer_batches (index progress only; native_index Rebase.V.rebased_keeps_data), unconditional since the `index-falkordb` gate was removed (#3751); since #3683 the rebase returns () so checkFork covers the whole function
+src/query_session.rs	QuerySession::version_is_current	318	PROVEN	QuerySession.versionIsCurrent: writeVersion_takes_nothing, current_kept (abandonSteps resyncs iff current: GraphCore.failed_no_commit)
+src/query_session.rs	WriteAbort::from	133	PROVEN	QuerySession.WriteAbort.ofCommit: ofCommit_stale, ofCommit_invalid, ofCommit_ne (Stale ↦ retry, Invalid ↦ permanent)
+src/query_session.rs	QuerySession::release_locks	371	PROVEN	QuerySession.release: release_none, release_order
+src/query_session.rs	QuerySession::graph_arc	379	PROVEN	QuerySession.graphArc: graphArc_id
+src/query_session.rs	QuerySession::with_graph	388	PROVEN	QuerySession.withGraph: withGraph_released, concWriter_graph (#4133)
+src/query_session.rs	QuerySession::with_graph_mut	404	PROVEN	QuerySession.withGraphMut: escalate_writer (after a successful escalation), escalate_refused_reader (refused: None), concWriter_graph (#4133: a concurrent writer gets None)
+src/query_session.rs	QuerySession::upgrade_to_write	436	PROVEN	QuerySession.upgrade/upgradeS (#3816: authorize_write per slice before the lock; check_fork last, #3657): upgrade_twice (after success), upgrade_refused_rechecks, upgrade_unregistered, upgrade_state, upgrade_stale, upgradeSt_stale_visible (a Stale report leaves Version::Stale, so is_stale is true for the retry); #4133 `shared`: QuerySession.upgradeC: upgradeC_shared (= upgrade), upgradeC_declined, upgradeC_concurrent, upgradeC_concurrent_twice
+src/query_session.rs	QuerySession::escalate	549	PROVEN	QuerySession.escalate (#3816: refusal re-takes the read lock): escalate_order, escalate_order_slices, escalate_mode, escalate_writer, escalate_refused_reader, writer_holds_gil; #4133 from a concurrent writer like a reader: escalate_concWriter_order; the writer a read-begun session escalates to (begin_writer gone, #4133): release_order
+src/query_session.rs	acquire_write	612	PROVEN	QuerySession.acquireWrite/pollLoop (#3816; the world decides per slice whether the lock came and what the check says): pollLoop_spec, acquire_gate_open, acquire_blocking, one_miss_gate_stays_open, escalate_order_slices
+src/query_session.rs	authorize_write	648	PROVEN	QuerySession.authorize (#4133: the main thread skips the registry check, then reauthorize_write): authorize_main, authorize_unregistered, authorize_registered, upgrade_unregistered, upgrade_refused_rechecks
+src/query_session.rs	read_past_gate	679	PROVEN	QuerySession.readPastGate: readPastGate_ends_reading, beginWith_open, beginWith_nowait
+src/query_session.rs	may_wait_at_gate	703	PROVEN	QuerySession.mayWaitAtGate (pool worker without the GIL): gate_waiter_holds_nothing
+src/query_session.rs	WriterGate::is_closed	724	AXIOMATISED	parking_lot Mutex<bool> read; QuerySession.readPastGate input (the gate states it sees)
+src/query_session.rs	WriterGate::close	728	AXIOMATISED	parking_lot Mutex<bool> + Condvar; QuerySession.Ev.gateClose/gateOpen (guard drop notifies all), gateBal balanced by pollLoop_spec
+src/query_session.rs	WriterGate::wait_until_open	732	AXIOMATISED	parking_lot Condvar wait loop; QuerySession.Ev.gateWait
+src/query_session.rs	QuerySession::upgrade_to_write	794	PROVEN	QuerySession.upgrade: upgrade_twice, upgrade_refused_rechecks, upgrade_unregistered, upgrade_state; #4133 passes `shared`: upgradeC_shared, upgradeC_concurrent
+src/query_session.rs	QuerySession::drop	808	PROVEN	QuerySession.release: release_none
+src/query_session.rs	hold_gil	830	PROVEN	QuerySession.gilAcquire (via holdsGil): gil_nested, gil_stack, gil_main, gil_out_of_order
+src/query_session.rs	holds_gil	837	PROVEN	QuerySession.holdsGil (main thread or GIL_CTX set): gil_main, gil_nested, gate_waiter_holds_nothing
+src/query_session.rs	Gil::acquire	857	PROVEN	QuerySession.gilAcquire (no-op iff holdsGil): gil_nested, gil_main, gil_stack
+src/query_session.rs	Gil::drop	880	PROVEN	QuerySession.gilDrop: gil_stack, gil_out_of_order
+src/query_session.rs	lock_gil	901	AXIOMATISED	RM_ThreadSafeContextLock/Unlock + FreeThreadSafeContext (Redis API); QuerySession.Ev.gilLock/gilUnlock
+src/query_session.rs	release_gil	914	AXIOMATISED	RM_ThreadSafeContextLock/Unlock + FreeThreadSafeContext (Redis API); QuerySession.Ev.gilLock/gilUnlock
 src/module_init.rs	pthread_atfork	94	AXIOMATISED	libc pthread_atfork declaration
 src/module_init.rs	on_fork_child	121	PROVEN	ModuleInit.forkChildAborts: fork_gc_never_aborts, fork_all_synced
 src/module_init.rs	sync_deepbind_environ	157	PROVEN	EnvBuild.syncDeepbind: sync_unchanged (NULL dlopen handle, NULL dlsym, or the symbol is this module's own environ: environ untouched, the path CI reaches), sync_installs (otherwise environ becomes a NULL-terminated snapshot of the live array's strings); dlopen/dlsym/dlclose results are the inputs of `Ld`, the libc side being FFI
@@ -251,7 +251,7 @@ src/commands/bulk_insert.rs	bulk_insert_sync	599	PROVEN	Commands.processTokens f
 src/commands/bulk_insert.rs	bulk_insert_sync_yield	647	PROVEN	Commands.processTokens true: sync_is_yield_without_yields
 src/commands/bulk_insert.rs	parse_count	698	PROVEN	Bulk.parseCount: parseCount_rejects (decide)
 src/commands/bulk_insert.rs	max_records	734	PROVEN	Bulk.ceiling_sound; phase-loop retry (#3559) = GraphCore.loopW: loopW_bounded, loopW_decided (never rejects honest payloads)
-src/commands/bulk_insert.rs	graph_bulk_insert	748	PROVEN	Commands.bulkFlow/bulkReply: publishOps (commit_index_docs since #3307): publishOps_nonempty, publishOps_no_indexer; bulk_begin_failure_discards, bulk_append_failure_keeps, bulk_unkeyed_refused, bulk_flushed_refused (worker key_of_write since #3863), bulkArgv_admitted, bulkArgv_renamed (replicated under the live key), bulk_reply_c (reply wording = C since #3301; rfl between two copies of the text, a record not a regression guard); Bulk.ceiling_sound; #4133 concurrent path (no Fulltext/Vector index): Commands2.bulkFlowConc: bulkConc_stale_reruns, bulkConc_same_as_locked, bulkConc_no_indexer
+src/commands/bulk_insert.rs	graph_bulk_insert	748	PROVEN	Commands.bulkFlow/bulkReply: publishOps (commit_index_docs since #3307): publishOps_nonempty, publishOps_no_indexer; bulk_begin_failure_discards, bulk_append_failure_keeps, bulk_unkeyed_refused, bulk_flushed_refused (worker key_of_write since #3863), bulkArgv_admitted, bulkArgv_renamed (replicated under the live key), bulk_reply_c (reply wording = C since #3301; rfl between two copies of the text, a record not a regression guard); Bulk.ceiling_sound; #4133 concurrent path (no Fulltext/Vector index): Commands2.bulkFlowConc: bulkConc_stale_reruns, bulkConc_same_as_locked, bulkConc_no_indexer; NeedsWriteLock at publish re-runs: bulkConc_rs_reruns, bulkConc_no_indexer_rs
 src/commands/config_cmd.rs	config_get_one	59	PROVEN	Commands.getNames/getOne/ompGet: get_covers_documented, get_extra, ompGet_pos, getOne_unknown_text
 src/commands/config_cmd.rs	validate_config_set	123	PROVEN	Config.validate: vkey_ok_nonneg, jsheap_ok_ge, cmdinfo_ok_iff, fixed3021_counterexamples, maxinfo_clamped (subset of names)
 src/commands/config_cmd.rs	validate_timeout_cross_constraints	216	PROVEN	Config.cross = load + check_timeout_constraints (LoadArgs.cross_eq): rustSet_inv, rustSet_timeout_deprecated, c_breaks_inv
@@ -263,17 +263,17 @@ src/commands/config_cmd.rs	graph_config	331	PROVEN	Config.dispatch: get_extra_wr
 src/commands/constraint.rs	is_valid_identifier	27	PROVEN	Commands.validIdent: validIdent_nonempty, validIdent_no_digit_start
 src/commands/constraint.rs	register_constraint_schema	71	PROVEN	Commands.registerSchema: registerSchema_contains
 src/commands/constraint.rs	find_status	90	PROVEN	Commands.findStatus: findStatus_none
-src/commands/constraint.rs	settle_constraint	179	PROVEN	Commands.settle (Stale/paused transient, Invalid permanent; #3657 dropped WriteSlotBusy): settle_bounded, settle_permanent, settle_stale_retries
-src/commands/constraint.rs	attempt_settle	285	PROVEN	Commands.attempt (commit refusal passed on by `?` through From<CommitError>; #3657): attempt_nothing, attempt_ok, attempt_upgrade_fail, attempt_stale, attempt_invalid
-src/commands/constraint.rs	graph_constraint	385	PROVEN	Commands.consArgs/string2ll: consArgs_ok, cons_label_refused, cons_edge_refused, cons_count_noncanonical, cons_node_ok (#3053); pool path Commands.consWorker: consWorker_announce, consWorker_signal, consWorker_key_gone (#3819)
-src/commands/constraint.rs	apply_constraint	600	PROVEN	Commands.applyCons: applyCons_replayed_silent, applyCons_commit_refused, applyCons_aof_duplicate, applyCons_ok (#3819; create_constraint/drop_constraint/commit/find_status/build_constraint results are inputs)
+src/commands/constraint.rs	settle_constraint	179	PROVEN	Commands.settle (Stale/paused transient, Invalid permanent; #3657 dropped WriteSlotBusy): settle_bounded, settle_permanent, settle_stale_retries, settle_needsWriteLock_retries (NeedsWriteLock transient like Stale, #4133)
+src/commands/constraint.rs	attempt_settle	291	PROVEN	Commands.attempt (commit refusal passed on by `?` through From<CommitError>; #3657): attempt_nothing, attempt_ok, attempt_upgrade_fail, attempt_stale, attempt_invalid
+src/commands/constraint.rs	graph_constraint	391	PROVEN	Commands.consArgs/string2ll: consArgs_ok, cons_label_refused, cons_edge_refused, cons_count_noncanonical, cons_node_ok (#3053); pool path Commands.consWorker: consWorker_announce, consWorker_signal, consWorker_key_gone (#3819)
+src/commands/constraint.rs	apply_constraint	606	PROVEN	Commands.applyCons: applyCons_replayed_silent, applyCons_commit_refused, applyCons_aof_duplicate, applyCons_ok (#3819; create_constraint/drop_constraint/commit/find_status/build_constraint results are inputs)
 src/commands/copy.rs	pipe	19	AXIOMATISED	libc pipe(2)
 src/commands/copy.rs	fork	20	AXIOMATISED	libc fork(2)
 src/commands/copy.rs	_exit	21	AXIOMATISED	libc _exit(2)
 src/commands/copy.rs	waitpid	22	AXIOMATISED	libc waitpid(2)
 src/commands/copy.rs	graph_copy	29	PROVEN	Commands.copyOut/tz/exitCode: copy_ok_iff, exited_iff (trailing_zeros>=7 = WIFEXITED); replica gets GRAPH.RESTORE of VecWriter bytes: BufferedIO.vec_roundtrip
-src/commands/debug.rs	graph_debug	33	PROVEN	Commands.debugCmd (#4133: arity floor 2, AUX with no action WrongArity from next_str, MVCC_STATS / INDEX_BUILD never replicated): debug_start, debug_aux_no_action, debug_new_not_replicated; MVCC_STATS only in a test_hooks build: debug_mvcc_stats_shipped, debug_shipped_same
-src/commands/debug.rs	debug_aux	54	PROVEN	Commands.debugCmd: debug_bad_action_replicated
+src/commands/debug.rs	graph_debug	34	PROVEN	Commands.debugCmd (#4133: arity floor 2, AUX with no action WrongArity from next_str, MVCC_STATS / INDEX_BUILD never replicated): debug_start, debug_aux_no_action, debug_new_not_replicated; MVCC_STATS and INDEX_BUILD only in a test_hooks build: debug_mvcc_stats_shipped, debug_index_build_shipped, debug_shipped_same
+src/commands/debug.rs	debug_aux	56	PROVEN	Commands.debugCmd: debug_bad_action_replicated
 src/commands/effect.rs	graph_effect	25	PROVEN	Commands.effectCmd: effect_replicates_iff; #4133 off the main thread the effects run beside the readers unless they change shared state (apply_beside_readers, then apply_locked): Commands.effectCmd2: effectCmd2_eq, effect2_replicates_iff, effect2_needs_lock, effect2_stale
 src/commands/explain.rs	explain	36	PROVEN	Commands.explainLine: explainLine_indent
 src/commands/explain.rs	graph_explain	59	PROVEN	Commands.explainCmd/explainCmdA: explain_missing, explain_inline, explain_flags_first, explain_flags_ok; QueryArgs.explainFront (parse_query_flags, explain.rs:65): four_commands_share
@@ -301,21 +301,20 @@ src/commands/udf.rs	udf_delete	141	PROVEN	Commands.udfCmd DELETE: udf_delete_one
 src/commands/udf.rs	udf_flush	170	PROVEN	Commands.udfCmd FLUSH: udf_flush_noargs
 src/commands/udf.rs	udf_list	189	PROVEN	Commands.udfListArgs: udf_list_two_filters, udf_list_withcode_anywhere
 # Online index build (#2355): fns the background builder added, not modelled yet.
-src/graph_core.rs	RedisBuildHost::publish	1819	PROVEN	EnvBuild.publish: publish_holds (the GIL is held while f runs), publish_nested (already holding: no lock events), publish_log (else gilLock, f's events, gilUnlock and no context left)
-src/graph_core.rs	RedisBuildHost::warn	1828	PROVEN	EnvBuild.warn: warn_appends (log_warning appends exactly the message)
-src/query_session.rs	QuerySession::begin_writer_checked	245	PROVEN	QuerySession.beginWriterChecked (#3559, begin_with then escalate): beginWriterChecked_refusal (same refusal as upgrade_to_write), beginWriterChecked_ok, beginWriterChecked_refused_releases, writer_never_stale
-src/query_session.rs	QuerySession::allow_concurrent_write	261	PROVEN	QuerySession.becomeConcurrent's `allow` (#4133): becomeConcurrent_not_allowed
-src/query_session.rs	QuerySession::is_concurrent_writer	267	PROVEN	QuerySession.isConcurrentWriter (#4133): upgradeC_concurrent
-src/query_session.rs	QuerySession::become_concurrent_writer	453	PROVEN	QuerySession.becomeConcurrent (#4133): becomeConcurrent_spec (no lock taken; only an allowed reader on a graph with no RediSearch index, or a concurrent writer), becomeConcurrent_not_allowed, becomeConcurrent_rs
-src/query_session.rs	QuerySession::publish_concurrent	493	PROVEN	QuerySession.publishConcurrent (#4133): publishConcurrent_order (read lock dropped before the GIL, back under it, ends a reader without the GIL), publishConcurrent_refused, publishConcurrent_ok, publishConcurrent_panics; SearchConcurrency Locks.concurrent_writer_ordered
-src/commands/debug.rs	debug_mvcc_stats	77	PROVEN	Commands.debugMvccStats (#4133): debug_mvcc_stats_read, debug_mvcc_stats_reset, debug_mvcc_stats_bad
-src/commands/debug.rs	debug_index_build	103	PROVEN	Commands.debugIndexBuild (#4133; parse_unsigned_integer a parameter; batch capped at online_build::MAX_TEST_BATCH = 4000000, then delay_ms at MAX_BUILD_DELAY_MS = 1000, each with its own error): debug_index_build_ok, debug_index_build_bad, debug_index_build_batch_capped, debug_index_build_delay_capped, debug_index_build_delay_le
-graph/src/mvcc_stats.rs	Event::name	81	PROVEN	Commands.eventNames (#4133, over Event::ALL): eventNames_nodup, eventNames_length
-graph/src/mvcc_stats.rs	record	108	PROVEN	Commands.statsRecord (one relaxed fetch_add): statsRecord_get
-graph/src/mvcc_stats.rs	record	115	PROVEN	Commands.statsRecordOff (no test_hooks: counts nothing): statsRecordOff_id
-graph/src/graph/mvcc_graph.rs	commit_concurrent	194	PROVEN	GraphCore.commitConcurrent (#4133: refused Stale when the graph moved since the fork, else validate + commit like commit_and_replicate): commitConcurrent_refused, commitConcurrent_commit, commitConcurrent_commitStepsC
+src/graph_core.rs	RedisBuildHost::publish	1823	PROVEN	EnvBuild.publish: publish_holds (the GIL is held while f runs), publish_nested (already holding: no lock events), publish_log (else gilLock, f's events, gilUnlock and no context left)
+src/graph_core.rs	RedisBuildHost::warn	1832	PROVEN	EnvBuild.warn: warn_appends (log_warning appends exactly the message)
+src/query_session.rs	QuerySession::begin_writer_checked	252	PROVEN	QuerySession.beginWriterChecked (#3559, begin_with then escalate): beginWriterChecked_refusal (same refusal as upgrade_to_write), beginWriterChecked_ok, beginWriterChecked_refused_releases, writer_never_stale
+src/query_session.rs	QuerySession::allow_concurrent_write	268	PROVEN	QuerySession.becomeConcurrent's `allow` (#4133): becomeConcurrent_not_allowed
+src/query_session.rs	QuerySession::is_concurrent_writer	274	PROVEN	QuerySession.isConcurrentWriter (#4133): upgradeC_concurrent
+src/query_session.rs	QuerySession::become_concurrent_writer	460	PROVEN	QuerySession.becomeConcurrent (#4133): becomeConcurrent_spec (no lock taken; only an allowed reader on a graph with no RediSearch index, or a concurrent writer), becomeConcurrent_not_allowed, becomeConcurrent_rs
+src/query_session.rs	QuerySession::publish_concurrent	505	PROVEN	QuerySession.publishConcurrent (#4133): publishConcurrent_order (read lock dropped before the GIL, back under it, ends a reader without the GIL), publishConcurrent_refused, publishConcurrent_rs (a Fulltext/Vector index at publish: NeedsWriteLock, publish not run), publishConcurrent_ok, publishConcurrent_panics; SearchConcurrency Locks.concurrent_writer_ordered
+src/commands/debug.rs	debug_mvcc_stats	79	PROVEN	Commands.debugMvccStats (#4133): debug_mvcc_stats_read, debug_mvcc_stats_reset, debug_mvcc_stats_bad
+src/commands/debug.rs	debug_index_build	107	PROVEN	Commands.debugIndexBuild (#4133; parse_unsigned_integer a parameter; batch capped at online_build::MAX_TEST_BATCH = 4000000, then delay_ms at MAX_BUILD_DELAY_MS = 1000, each with its own error): debug_index_build_ok, debug_index_build_bad, debug_index_build_batch_capped, debug_index_build_delay_capped, debug_index_build_delay_le
+graph/src/mvcc_stats.rs	Event::name	80	PROVEN	Commands.eventNames (#4133, over Event::ALL): eventNames_nodup, eventNames_length
+graph/src/mvcc_stats.rs	record	105	PROVEN	Commands.statsRecord (one relaxed fetch_add): statsRecord_get
+graph/src/graph/mvcc_graph.rs	commit_concurrent	195	PROVEN	GraphCore.commitConcurrent (#4133: refused Stale only when the graph moved since the fork, else validate + commit like commit_and_replicate; the Fulltext/Vector check is the caller's: QuerySession.publishConcurrent_rs, effectCmd2 rs): commitConcurrent_refused, commitConcurrent_commit, commitConcurrent_commitStepsC
 src/commands/effect.rs	apply_beside_readers	96	PROVEN	Commands.besideApply/effectCmd2 (#4133): besideApply_some, effectCmd2_eq, effect2_stale, effect2_needs_lock
 src/commands/effect.rs	apply_locked	120	PROVEN	Commands.lockedApply = the pre-#4133 effectCmd body: effect_replicates_iff, effect_refused_resyncs, effectCmd2_eq
-src/graph_core.rs	rerun_as_writer	851	PROVEN	GraphCore.rerunAsWriter (#4133): rerunAsWriter_loopW, rerunAsWriter_stats
-graph/src/mvcc_stats.rs	snapshot	120	PROVEN	Commands.statsSnapshot: statsSnapshot_names
-graph/src/mvcc_stats.rs	reset	129	PROVEN	Commands.statsReset: statsReset_snapshot
+src/graph_core.rs	rerun_as_writer	852	PROVEN	GraphCore.rerunAsWriter (#4133): rerunAsWriter_loopW, rerunAsWriter_stats
+graph/src/mvcc_stats.rs	snapshot	111	PROVEN	Commands.statsSnapshot: statsSnapshot_names
+graph/src/mvcc_stats.rs	reset	119	PROVEN	Commands.statsReset: statsReset_snapshot

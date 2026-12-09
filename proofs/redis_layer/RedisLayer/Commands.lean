@@ -31,14 +31,9 @@ abbrev Counts := List Nat
 
 def countsZero : Counts := List.replicate eventNames.length 0
 
-/-- `record(event)`: `fetch_add(1)` on the event's counter. -/
+/-- `record(event)`: `fetch_add(1)` on the event's counter. The module exists only in a
+`test_hooks` build (#4133); a shipped build has no counters and no call to `record`. -/
 def statsRecord (e : Nat) (c : Counts) : Counts := c.modify e (· + 1)
-
-/-- `record` without the `test_hooks` feature (#4133, every shipped build): an empty
-function, counting nothing. -/
-def statsRecordOff (_e : Nat) (c : Counts) : Counts := c
-
-theorem statsRecordOff_id (e : Nat) (c : Counts) : statsRecordOff e c = c := rfl
 
 /-- `reset`: every count stored 0. -/
 def statsReset (c : Counts) : Counts := c.map (fun _ => 0)
@@ -107,8 +102,8 @@ def debugIndexBuild (parseU : String → Option Nat) (rest : List String) : Res 
 every path past its action, the unknown-action error included; `next_str` with no action is
 `WrongArity`, before the replicate). Since #4133 the arity floor is 2 and `MVCC_STATS` /
 `INDEX_BUILD` (`debugMvccStats` / `debugIndexBuild`, this instance's own state) are never
-replicated. `MVCC_STATS` exists only in a build with the `test_hooks` feature (`testHooks`, #4133);
-without it it is an unknown subcommand. -/
+replicated. `MVCC_STATS` and `INDEX_BUILD` exist only in a build with the `test_hooks` feature
+(`testHooks`, #4133); without it each is an unknown subcommand. -/
 def debugCmd (args : List String) (testHooks : Bool := true) : Res × Bool :=
   if args.length < 2 then (.wrongArity, false) else
   match args with
@@ -121,7 +116,7 @@ def debugCmd (args : List String) (testHooks : Bool := true) : Res × Bool :=
         else if up act = "END" then (.int 0, true)
         else (.err ("Unknown AUX action: " ++ act), true)
     else if testHooks && up sub = "MVCC_STATS" then (.noReply, false)
-    else if up sub = "INDEX_BUILD" then (.noReply, false)
+    else if testHooks && up sub = "INDEX_BUILD" then (.noReply, false)
     else (.err ("Unknown DEBUG subcommand: " ++ sub), false)
   | _ => (.wrongArity, false)
 
@@ -133,13 +128,20 @@ theorem debug_bad_action_replicated : (debugCmd ["GRAPH.DEBUG", "AUX", "x"]).2 =
 theorem debug_aux_no_action : debugCmd ["GRAPH.DEBUG", "AUX"] = (.wrongArity, false) := by decide
 
 /-- **A shipped build (no `test_hooks`) has no `MVCC_STATS`** (#4133): it is an unknown
-subcommand, not replicated; every other subcommand answers as in a test build. -/
+subcommand, not replicated; nor `INDEX_BUILD` (`debug_index_build_shipped`); every other
+subcommand answers as in a test build. -/
 theorem debug_mvcc_stats_shipped (rest : List String) :
     debugCmd ("GRAPH.DEBUG" :: "MVCC_STATS" :: rest) false =
       (.err "Unknown DEBUG subcommand: MVCC_STATS", false) := by
   simp [debugCmd, up]
 
-theorem debug_shipped_same (args : List String) (h : ∀ x, args[1]? = some x → up x ≠ "MVCC_STATS") :
+theorem debug_index_build_shipped (rest : List String) :
+    debugCmd ("GRAPH.DEBUG" :: "INDEX_BUILD" :: rest) false =
+      (.err "Unknown DEBUG subcommand: INDEX_BUILD", false) := by
+  simp [debugCmd, up]
+
+theorem debug_shipped_same (args : List String)
+    (h : ∀ x, args[1]? = some x → up x ≠ "MVCC_STATS" ∧ up x ≠ "INDEX_BUILD") :
     debugCmd args false = debugCmd args true := by
   unfold debugCmd
   split
@@ -148,8 +150,8 @@ theorem debug_shipped_same (args : List String) (h : ∀ x, args[1]? = some x �
     | [], _ => rfl
     | [_], _ => rfl
     | _ :: sub :: rest, h =>
-      have hs : up sub ≠ "MVCC_STATS" := h sub rfl
-      simp [hs]
+      have hs := h sub rfl
+      simp [hs.1, hs.2]
 
 /-- The two #4133 subcommands are never replicated (their replies: `debugMvccStats`,
 `debugIndexBuild`). -/
@@ -270,8 +272,9 @@ def besideApply : List (Bool × Bool) → Option Bool
   | [] => some true
   | (sh, ok) :: rest => if sh then none else if !ok then some false else besideApply rest
 
-/-- `graph_effect` since #4133. `stale`: `commit_concurrent`'s refusal (another version
-published since the fork, or a Fulltext/Vector index appeared since). -/
+/-- `graph_effect` since #4133. `rs`: `apply_beside_readers`' own check, before it forks, that the
+graph has a Fulltext or Vector index (on the main thread nothing changes it until the commit).
+`stale`: `commit_concurrent`'s refusal (another version published since the fork). -/
 def effectCmd2 (empty rs stale valid : Bool) (recs : List (Bool × Bool)) : EffOut × List String :=
   if empty then (.okNoop, [])
   else

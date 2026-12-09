@@ -311,9 +311,10 @@ theorem stale_run_silent (w k m b : Bool) :
 `commit_and_replicate(…, concurrent)` now returns a `Result`. Called with `concurrent = false`
 (the escalated writer, as before) it is `commitStepsV`. A concurrent writer
 (`QuerySession.publishConcurrent`) built its version beside every other publisher, so the
-publish first refuses it as `Stale` when `is_stale(fork)` or a Fulltext/Vector index exists
-now (`stale`), before committing anything; otherwise it rebases onto the index builder's
-batches (no step here) and commits. -/
+publish first refuses it as `Stale` when `is_stale(fork)` (`stale`), before committing anything;
+otherwise it rebases onto the index builder's batches (no step here) and commits. A Fulltext or
+Vector index that appeared meanwhile is refused before this, by `publish_concurrent` itself
+(`WriteAbort::NeedsWriteLock`, `QuerySession.publishConcurrent_rs`). -/
 
 /-- `commit_and_replicate`: `.error ()` is `Err(WriteAbort::Stale)`, `none` the panic. -/
 def commitStepsC (conc stale valid mod hasBuf : Bool) : Option (Except Unit (List Step)) :=
@@ -328,49 +329,60 @@ theorem commitStepsC_writer (st v m b : Bool) :
 theorem commitStepsC_stale (v m b : Bool) : commitStepsC true true v m b = some (.error ()) := rfl
 
 /-- `MvccGraph::commit_concurrent` (`mvcc_graph.rs`, #4133): refused as `Stale` when the fork is
-stale or a Fulltext/Vector index exists now (`rs`), before anything else; otherwise rebased (no
-step) and `commit`ted. The `Nat` is the `mvcc_stats` event recorded: `ConcurrentPublish` (4) or
+stale, before anything else; otherwise rebased (no step) and `commit`ted. Whether the graph has a
+Fulltext or Vector index is no longer checked here but by the caller that chose to write beside
+the readers (`QuerySession.publishConcurrent`, `GRAPH.EFFECT`'s `apply_beside_readers`). The
+`Nat` is the `mvcc_stats` event a `test_hooks` build records: `ConcurrentPublish` (4) or
 `ConcurrentPublishRefused` (5), by the result. -/
-def commitConcurrent {E G : Type} (stale rs : Bool) (staleErr : E) (commit : Except E G) :
+def commitConcurrent {E G : Type} (stale : Bool) (staleErr : E) (commit : Except E G) :
     Except E G × Nat :=
-  let r := if stale || rs then .error staleErr else commit
+  let r := if stale then .error staleErr else commit
   (r, match r with | .ok _ => 4 | .error _ => 5)
 
-/-- **Refused before the commit** when stale or a RediSearch index appeared: nothing is
-published, the refusal is counted. -/
-theorem commitConcurrent_refused {E G : Type} (st rs : Bool) (e : E) (c : Except E G)
-    (h : st = true ∨ rs = true) : commitConcurrent st rs e c = (.error e, 5) := by
-  rcases h with rfl | rfl <;> simp [commitConcurrent]
+/-- **Refused before the commit** when stale: nothing is published, the refusal is counted. -/
+theorem commitConcurrent_refused {E G : Type} (e : E) (c : Except E G) :
+    commitConcurrent true e c = (.error e, 5) := by
+  simp [commitConcurrent]
 
 /-- Otherwise it is `commit`'s result, counted as a publish when it succeeds. -/
 theorem commitConcurrent_commit {E G : Type} (e : E) (c : Except E G) :
-    (commitConcurrent false false e c).1 = c ∧
-      (commitConcurrent false false e c).2 = (match c with | .ok _ => 4 | .error _ => 5) := by
+    (commitConcurrent false e c).1 = c ∧
+      (commitConcurrent false e c).2 = (match c with | .ok _ => 4 | .error _ => 5) := by
   simp [commitConcurrent]
 
-/-- Its refusals are `commitStepsC`'s for a concurrent writer, `stale` there being either of them. -/
+/-- Its refusals are `commitStepsC`'s for a concurrent writer; together with `publish_concurrent`'s
+(`rs`, checked first) a concurrent writer is refused exactly when `st || rs`. -/
 theorem commitConcurrent_commitStepsC (st rs v m b : Bool) :
     commitStepsC true (st || rs) v m b = some (.error ()) ↔ (st || rs) = true := by
   cases st <;> cases rs <;> cases v <;> cases m <;> cases b <;> simp [commitStepsC, commitStepsV]
 
 /-- `finish_write` + `try_query_write` for a concurrent writer: `auth` = `authorize_write`
-passed under the publish's GIL, `keyed` = `key_of_write` found the key, `stale` as above.
-Every refusal abandons (`abandon_write`); a stale one returns `WriteAttempt::Stale` and is
-re-run. -/
-def writeStepsConc (ok auth keyed stale cur mod hasBuf : Bool) : List Step :=
-  if !ok || !auth || !keyed || stale then abandonSteps cur
+passed under the publish's GIL, `rs` = the graph had a Fulltext or Vector index then
+(`NeedsWriteLock`, checked before `key_of_write`), `keyed` = `key_of_write` found the key,
+`stale` as above. Every refusal abandons (`abandon_write`); a stale or `NeedsWriteLock` one
+returns `WriteAttempt::Stale` and is re-run. -/
+def writeStepsConc (ok auth keyed stale cur mod hasBuf : Bool) (rs : Bool := false) : List Step :=
+  if !ok || !auth || rs || !keyed || stale then abandonSteps cur
   else commitSteps mod hasBuf ++ [.release, .reply]
 
-/-- `try_query_write`'s outcome for a concurrent writer that ran (`ok`): a stale publish is
-`Stale` (re-run), another refusal `Failed`. -/
-def concAttempt (auth keyed stale : Bool) : Attempt :=
-  if !auth || !keyed then .failed "refused" else if stale then .stale else .ok
+/-- `try_query_write`'s outcome for a concurrent writer that ran (`ok`): a stale publish, or one
+refused as `NeedsWriteLock` (`rs`), is `Stale` (re-run), another refusal `Failed`. -/
+def concAttempt (auth keyed stale : Bool) (rs : Bool := false) : Attempt :=
+  if !auth then .failed "refused" else if rs then .stale
+  else if !keyed then .failed "refused" else if stale then .stale else .ok
 
 /-- **A concurrent writer replies only after committing**, as an escalated one does. -/
 theorem conc_reply_only_after_commit (ok a k st h m b : Bool)
     (hr : .reply ∈ writeStepsConc ok a k st h m b) :
     writeStepsConc ok a k st h m b = commitSteps m b ++ [.release, .reply] := by
   cases ok <;> cases a <;> cases k <;> cases st <;> cases h <;> simp_all [writeStepsConc, abandonSteps]
+
+/-- The same with any `rs`. -/
+theorem conc_reply_only_after_commit_rs (ok a k st h m b rs : Bool)
+    (hr : .reply ∈ writeStepsConc ok a k st h m b rs) :
+    writeStepsConc ok a k st h m b rs = commitSteps m b ++ [.release, .reply] := by
+  cases ok <;> cases a <;> cases k <;> cases st <;> cases h <;> cases rs <;>
+    simp_all [writeStepsConc, abandonSteps]
 
 /-- Its successful publish takes the same steps as an escalated writer's. -/
 theorem conc_ok_eq_writer (h m b : Bool) :
@@ -384,10 +396,23 @@ theorem conc_stale_silent (a k m b : Bool) :
     (a = true → k = true → concAttempt a k true = .stale) := by
   refine ⟨by simp [writeStepsConc, abandonSteps], fun ha hk => by simp [concAttempt, ha, hk]⟩
 
+/-- **A Fulltext or Vector index at the publish** (#4133, `NeedsWriteLock`): an authorized
+concurrent run is invisible and re-run (`WriteAttempt::Stale`), whatever `key_of_write` and the
+stale check would say; the re-run's `become_concurrent_writer` then declines
+(`QuerySession.becomeConcurrent_rs`) and it takes the write lock. -/
+theorem conc_rs_reruns (k st m b : Bool) :
+    writeStepsConc true true k st false m b true = [] ∧ concAttempt true k st true = .stale := by
+  simp [writeStepsConc, abandonSteps, concAttempt]
+
 /-- A concurrent writer that is refused never commits or replies here. -/
 theorem conc_refused_no_commit (ok a k st h m b : Bool) (hf : ok = false ∨ a = false ∨ k = false ∨ st = true) :
     .commit ∉ writeStepsConc ok a k st h m b ∧ .reply ∉ writeStepsConc ok a k st h m b := by
   rcases hf with rfl | rfl | rfl | rfl <;> cases h <;> simp [writeStepsConc, abandonSteps]
+
+/-- Nor one refused as `NeedsWriteLock`. -/
+theorem conc_rs_no_commit (ok a k st h m b : Bool) :
+    .commit ∉ writeStepsConc ok a k st h m b true ∧ .reply ∉ writeStepsConc ok a k st h m b true := by
+  cases h <;> simp [writeStepsConc, abandonSteps]
 
 /-! ### The bounded retry (#3559)
 

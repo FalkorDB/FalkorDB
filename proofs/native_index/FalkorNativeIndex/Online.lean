@@ -44,7 +44,11 @@ deriving DecidableEq
 
 def Job.new (sz : Sizing) (generation : Nat) : Job := ⟨generation, sz.cap⟩
 
-/-! ### The test sizing (#4133, `GRAPH.DEBUG INDEX_BUILD`) -/
+/-! ### The test sizing (#4133, `GRAPH.DEBUG INDEX_BUILD`)
+
+All of it (`set_test_sizing`, `Sizing::test`, `MAX_TEST_BATCH`, `TEST_BATCH`, the batch delay) is
+compiled only with the `test_hooks` feature; a shipped build's `Builder::sizing` is the builder's
+own, `builderSizing own 0` (`builderSizing_own`). -/
 
 /-- `Sizing::fixed(n)`: floor = cap = `n`, catch-up unlimited (`u64::MAX`). -/
 def Sizing.fixed (n : Nat) : Sizing := ⟨n, n, 2 ^ 64 - 1⟩
