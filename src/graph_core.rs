@@ -45,6 +45,7 @@ use crossfire::{
     mpsc::{List, unbounded_blocking},
 };
 use graph::index::falkordb::online_build::BuildHost;
+#[cfg(feature = "test_hooks")]
 use graph::mvcc_stats::{self, Event};
 use graph::{
     effects::payload::take_effects_buffer,
@@ -853,8 +854,10 @@ pub fn rerun_as_writer(
     wasted: Duration,
 ) -> bool {
     *stale_runs += 1;
+    #[cfg(feature = "test_hooks")]
     mvcc_stats::record(Event::StaleRerun);
     let as_writer = *stale_runs >= MAX_STALE_RETRIES || wasted >= SLOW_STALE_RUN;
+    #[cfg(feature = "test_hooks")]
     if as_writer {
         mvcc_stats::record(Event::StaleRerunAsWriter);
     }
@@ -999,8 +1002,9 @@ fn try_query_write(
     if let Err(abort) = finish_write(&session, ctx, key_name, &runtime, &result.stats) {
         abandon_write(&session, &runtime);
         // A concurrent writer's version is checked only as it is published: another
-        // writer published first, so it runs again, as a stale fork does.
-        if matches!(abort, WriteAbort::Stale) {
+        // writer published first, so it runs again, as a stale fork does; or a Fulltext
+        // or Vector index appeared, so it runs again, taking the write lock this time.
+        if matches!(abort, WriteAbort::Stale | WriteAbort::NeedsWriteLock) {
             return Err(WriteAttempt::Stale);
         }
         return Err(WriteAttempt::Failed(abort.to_string()));
@@ -1762,10 +1766,10 @@ fn commit_and_replicate(
     //   for the same reason. There is also nothing this could do about a refusal:
     //   the query has already succeeded and its reply is about to be serialized.
     // - A concurrent writer (`concurrent`) holds no write lock, so another writer
-    //   may have published since it forked, or a Fulltext or Vector index appeared
-    //   that its version did not maintain. `commit_concurrent` checks both first
-    //   and refuses the version (`WriteAbort::Stale`): the query runs again, its
-    //   reply not sent yet.
+    //   may have published since it forked: `commit_concurrent` refuses the version
+    //   (`WriteAbort::Stale`), and the query runs again, its reply not sent yet. A
+    //   Fulltext or Vector index that appeared meanwhile was refused before this, by
+    //   `publish_concurrent` (`WriteAbort::NeedsWriteLock`), and runs it again too.
     let published = runtime.publish(|fork| {
         if concurrent {
             g.graph.commit_concurrent(fork)

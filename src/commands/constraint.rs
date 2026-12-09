@@ -218,7 +218,13 @@ pub fn settle_constraint(
             // `attempt_settle` has dropped its session, and with it the GIL and
             // the write lock — so sleeping is safe. A pause or failover ends, and
             // a stale version is rebuilt on top of the commit that overtook it.
-            Err(reason @ (WriteAbort::ReplicaTrafficPaused | WriteAbort::Stale)) => {
+            // (`NeedsWriteLock` is a concurrent writer's, which this never is; were it
+            // one, running again would take the lock.)
+            Err(
+                reason @ (WriteAbort::ReplicaTrafficPaused
+                | WriteAbort::Stale
+                | WriteAbort::NeedsWriteLock),
+            ) => {
                 if Instant::now() >= deadline {
                     for c in announce {
                         log_warning(format!(

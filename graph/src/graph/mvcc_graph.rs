@@ -73,6 +73,7 @@ use thiserror::Error;
 use crate::graph::graph::{Graph, NodeOpError};
 use crate::index::falkordb::online_build;
 use crate::index::falkordb::versioned::{IndexerCommit, PreparedBatch};
+#[cfg(feature = "test_hooks")]
 use crate::mvcc_stats::{self, Event};
 
 /// MVCC coordinator for concurrent graph access.
@@ -182,11 +183,11 @@ impl MvccGraph {
     /// writers, with no write lock held, and so checked only now.
     ///
     /// Refused as [`CommitError::Stale`] when another version was published since `fork` was
-    /// made, or when a Fulltext or Vector index appeared since, whose documents the writer did
-    /// not write: its caller runs the write again. Otherwise brought onto the indexer batches
+    /// made: its caller runs the write again. Otherwise brought onto the indexer batches
     /// published meanwhile ([`Self::rebase_onto_indexer_batches`]) and committed. Under the
     /// host's global lock, as [`Self::commit`], which keeps every other publisher out until it
-    /// returns. Counted in [`mvcc_stats`] either way.
+    /// returns. Whether the graph may be written beside the readers at all (no Fulltext or
+    /// Vector index) is the caller's to know: it decided to build the version that way.
     ///
     /// # Errors
     ///
@@ -195,12 +196,13 @@ impl MvccGraph {
         self: &Arc<Self>,
         mut fork: Graph,
     ) -> Result<Arc<Graph>, CommitError> {
-        let result = if self.is_stale(&fork) || self.read().has_redisearch_indexes() {
+        let result = if self.is_stale(&fork) {
             Err(CommitError::Stale)
         } else {
             self.rebase_onto_indexer_batches(&mut fork);
             self.commit(fork)
         };
+        #[cfg(feature = "test_hooks")]
         mvcc_stats::record(match result {
             Ok(_) => Event::ConcurrentPublish,
             Err(_) => Event::ConcurrentPublishRefused,

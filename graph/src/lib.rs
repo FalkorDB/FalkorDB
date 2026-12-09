@@ -79,6 +79,9 @@ pub mod graph;
 pub mod identifier_limits;
 pub mod index;
 pub mod locks;
+// Only tests count these (`GRAPH.DEBUG MVCC_STATS`): a build without `test_hooks` compiles
+// neither the counters nor the code that records them.
+#[cfg(feature = "test_hooks")]
 pub mod mvcc_stats;
 pub mod narrow_int;
 pub mod parser;

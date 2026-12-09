@@ -1072,7 +1072,7 @@ pub fn graph_bulk_insert(
                     });
                     match published {
                         Ok(()) => break 'phase Ok(()),
-                        Err(WriteAbort::Stale) => {
+                        Err(WriteAbort::Stale | WriteAbort::NeedsWriteLock) => {
                             as_writer = rerun_as_writer(&mut stale_runs, attempt_start.elapsed());
                             continue 'phase;
                         }

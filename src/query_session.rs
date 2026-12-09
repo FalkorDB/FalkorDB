@@ -63,6 +63,7 @@ use crate::config::WRITE_LOCK_POLL_INTERVAL;
 use crate::graph_core::{ThreadedGraph, ffi, graph_is_registered};
 use graph::graph::{graph::Graph, mvcc_graph::CommitError};
 use graph::locks::WriteEscalation;
+#[cfg(feature = "test_hooks")]
 use graph::mvcc_stats::{self, Event};
 use graph::thread_id::{is_main_thread, is_pool_thread};
 use parking_lot::{ArcRwLockReadGuard, ArcRwLockWriteGuard, RawRwLock, RwLock, RwLockWriteGuard};
@@ -116,6 +117,12 @@ pub enum WriteAbort {
     /// again from the start.
     #[error("Write query aborted: the graph was written while this query was matching")]
     Stale,
+    /// A concurrent writer found the graph with a Fulltext or Vector index at its publish, which
+    /// its version did not maintain: RediSearch's documents are not versioned, so such a graph
+    /// is written only under the write lock. Nothing was published: the caller runs the write
+    /// again, which takes the lock this time ([`QuerySession::upgrade_to_write`]).
+    #[error("Write query aborted: a Fulltext or Vector index was created while this query ran")]
+    NeedsWriteLock,
     /// The version this write produced failed `Graph::validate`, so it was not
     /// published. An engine fault rather than a reason to retry.
     #[error("{0}")]
@@ -464,6 +471,7 @@ impl QuerySession {
                     unreachable!("matched a reader above");
                 };
                 *mode = Some(Mode::ConcurrentWriter(guard));
+                #[cfg(feature = "test_hooks")]
                 mvcc_stats::record(Event::ConcurrentWriter);
                 true
             }
@@ -477,15 +485,19 @@ impl QuerySession {
     /// per-graph lock is held (#726). Under the GIL the write is authorized again,
     /// as an escalation would ([`authorize_write`]): the graph may have been deleted,
     /// or the instance paused or demoted, while it ran. Then it takes the read lock
-    /// back to reach the graph, and `publish` does the rest — the stale check, the
-    /// swap, WATCH and replication — while the GIL keeps every other publisher out.
+    /// back to reach the graph and checks the graph still has no Fulltext or Vector
+    /// index, whose documents the write did not maintain ([`WriteAbort::NeedsWriteLock`]):
+    /// the index map is shared by every version, not versioned, so only a look at it now
+    /// can tell. `publish` does the rest — the stale check, the swap, WATCH and
+    /// replication — while the GIL keeps every other publisher out.
     ///
     /// Afterwards the session is a reader holding the read lock, whatever `publish`
     /// returned, so [`Self::with_graph`] works on the way out.
     ///
     /// # Errors
     ///
-    /// The refusal [`authorize_write`] gives, or whatever `publish` returns.
+    /// The refusal [`authorize_write`] gives, [`WriteAbort::NeedsWriteLock`], or whatever
+    /// `publish` returns.
     ///
     /// # Panics
     ///
@@ -509,7 +521,18 @@ impl QuerySession {
         // `release_locks` right after the publish, which the gate's writer, asleep
         // between slices, cannot be waiting on yet.
         let guard = RwLock::read_arc(&self.graph);
-        let result = authorize_write(&self.graph, self.facts).and_then(|()| publish(&guard));
+        let result = authorize_write(&self.graph, self.facts)
+            .and_then(|()| {
+                if guard.graph.read().has_redisearch_indexes() {
+                    // Refused at its publish, as a stale version is in `commit_concurrent`.
+                    #[cfg(feature = "test_hooks")]
+                    mvcc_stats::record(Event::ConcurrentPublishRefused);
+                    Err(WriteAbort::NeedsWriteLock)
+                } else {
+                    Ok(())
+                }
+            })
+            .and_then(|()| publish(&guard));
         drop(gil);
         *mode = Some(Mode::Reader(guard));
         result
@@ -543,6 +566,7 @@ impl QuerySession {
         }) {
             Ok((guard, gil)) => {
                 *mode = Some(Mode::Writer { guard, _gil: gil });
+                #[cfg(feature = "test_hooks")]
                 mvcc_stats::record(Event::LockedEscalation);
                 Ok(true)
             }
