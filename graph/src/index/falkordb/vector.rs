@@ -9694,6 +9694,347 @@ mod tests {
         }
     }
 
+    /// SPIKE FC1: fold `graphs` (oldest first) into a copy of `base`: P. With `recount`, P's
+    /// in-degrees are recounted first (a freeze drops a frozen graph's; W's insert needs them).
+    /// Then, per graph, its tombstones and dead records mark the id dead in P (as a tombstone
+    /// when P has no live record of it), and its live records are inserted one at a time with
+    /// W's own insert and settings (P keeps the frozen graphs' params: W's, L_build from
+    /// `FALKORDB_VECTOR_W_LBUILD`), an older record of the id in P removed first, so the newest
+    /// record per id wins. Single-threaded. Returns P and per step (vectors inserted, thread CPU
+    /// ns, wall ns, distances), the recount first when done.
+    fn fc1_fold(
+        base: &VectorIndex,
+        graphs: &[Arc<VectorIndex>],
+        store: &AttributeStore,
+        recount: bool,
+    ) -> (VectorIndex, Vec<(u64, u64, u64, u64)>) {
+        let mut p = base.clone();
+        let mut per = vec![];
+        if recount {
+            let c0 = thread_cpu_ns();
+            let t0 = std::time::Instant::now();
+            p.indeg = CowVec::new(0);
+            let ids: Vec<u32> = p.recs.ids().collect();
+            for id in ids {
+                let links = p.links(id).to_vec();
+                for x in links {
+                    let d = p.indeg.get(x as usize);
+                    p.indeg.set(x as usize, d + 1);
+                }
+            }
+            per.push((0, thread_cpu_ns() - c0, t0.elapsed().as_nanos() as u64, 0));
+        }
+        for g in graphs {
+            let c0 = thread_cpu_ns();
+            let t0 = std::time::Instant::now();
+            let d0 = mdist();
+            let mut n = 0u64;
+            for x in g.dead.iter() {
+                if !p.remove(u64::from(x)) && !p.dead.contains(x) {
+                    p.mark_dead(x);
+                }
+            }
+            let live: Vec<u32> = g.recs.ids().filter(|&x| !g.is_dead(x)).collect();
+            for x in live {
+                p.remove(u64::from(x));
+                p.insert(store, u64::from(x));
+                n += 1;
+            }
+            per.push((n, thread_cpu_ns() - c0, t0.elapsed().as_nanos() as u64, mdist() - d0));
+        }
+        (p, per)
+    }
+
+    /// SPIKE FC1: on J2's backlog states (same setup, seeds and order, so A matches J2's), the
+    /// waiting frozen graphs folded into one pending graph P by [`fc1_fold`], in three passes:
+    /// the oldest n - 3 (P4's P), then 2 more (P2's P), then the newest (P1's P). Arms, per state:
+    /// A (today's search over main + every frozen graph, today's dead check), A1 (the same, the
+    /// newest-graph map), P1 (main + P of all n), P2 (main + P of n - 1 + the newest graph), P4
+    /// (main + P of n - 3 + the newest 3), P1m / P4m (with the map), M (one CREATE INDEX build of
+    /// main and every frozen graph's records: the merged floor). ef over `FC1_EFS` (10, 40), `FC1_R` (3)
+    /// interleaved rounds, A first; every arm warmed once. One JSON line per arm and round, and
+    /// one per fold and per W backlog (its thread CPU).
+    #[test]
+    #[ignore = "measurement"]
+    #[allow(clippy::too_many_lines)]
+    fn fold_backlog() {
+        use std::io::Read;
+        let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.into());
+        let main_n: usize = env("J1_MAIN", "200000").parse().unwrap();
+        let f: usize = env("J1_F", "4000").parse().unwrap();
+        let sizes: Vec<usize> = env("J1_SIZES", "16,48").split(',').map(|x| x.parse().unwrap()).collect();
+        let works: Vec<String> = env("J1_WORK", "random,topics").split(',').map(String::from).collect();
+        let rounds: usize = env("FC1_R", "3").parse().unwrap();
+        let do_m = env("FC1_M", "1") == "1";
+        let efs: Vec<usize> = env("FC1_EFS", "10,40").split(',').map(|x| x.parse().unwrap()).collect();
+        // A and A1 run only at these efs (all of `FC1_EFS` when unset).
+        let a_efs: Vec<usize> = std::env::var("FC1_A_EFS")
+            .map_or_else(|_| efs.clone(), |v| v.split(',').map(|x| x.parse().unwrap()).collect());
+        let pool_n: usize = env("J1_POOL", "1000000").parse().unwrap();
+        let base = env(
+            "J1_BASE",
+            "/private/tmp/claude-501/s/569783219485/scratchpad/sift1m/sift1m_base.bin",
+        );
+        let t = std::time::Instant::now();
+        let mut fh = std::fs::File::open(&base).expect("SIFT1M raw f32");
+        let mut store = AttributeStore::new();
+        let ids: Vec<u64> = (0..pool_n as u64).collect();
+        for c in ids.chunks(4096) {
+            let mut buf = vec![0u8; c.len() * 128 * 4];
+            fh.read_exact(&mut buf).unwrap();
+            let vs: Vec<Vec<f32>> = buf
+                .chunks_exact(128 * 4)
+                .map(|c| c.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect())
+                .collect();
+            put_rows(&mut store, c, &vs);
+        }
+        eprintln!("FC1 store {pool_n} {:.1}s", t.elapsed().as_secs_f64());
+        let params = VectorParams::new(128, 32, 200, 10);
+        let t = std::time::Instant::now();
+        let (m, _) = build_main(params.clone(), 0, &store, &ids[..main_n], 4, true);
+        let main = Arc::new(m);
+        eprintln!("FC1 main {main_n} built {:.1}s", t.elapsed().as_secs_f64());
+        let backlog = |work: &str, ins: &[u64]| -> VectorSet {
+            let t = std::time::Instant::now();
+            let c0 = thread_cpu_ns();
+            let d0 = mdist();
+            let mut s = VectorSet::with(params.clone(), 0, f, true);
+            s.build_main = true;
+            s.main = main.clone();
+            for &id in ins {
+                s.apply(&mut vec![(id, true)], &store);
+            }
+            assert_eq!(s.w.live(), 0, "W empty when queried");
+            s.w = Arc::new(VectorIndex::new(params.clone(), 0));
+            let wall = t.elapsed().as_secs_f64();
+            let cpu = (thread_cpu_ns() - c0) as f64;
+            println!(
+                "{{\"work\":\"{work}\",\"frozen\":{},\"state\":\"w_backlog\",\"inserts\":{},\"w_cpu_us_per_vec\":{:.2},\"w_wall_us_per_vec\":{:.2},\"w_dist_per_vec\":{:.1}}}",
+                s.frozen.len(),
+                ins.len(),
+                cpu / 1e3 / ins.len() as f64,
+                wall * 1e6 / ins.len() as f64,
+                (mdist() - d0) as f64 / ins.len() as f64
+            );
+            eprintln!("FC1 {} into W {wall:.1}s: frozen {}", ins.len(), s.frozen.len());
+            s
+        };
+        let mut rng = 0x4A31_5EED_u64;
+        let mut next = move || {
+            rng = rng.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = rng;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        };
+        let shuffle = |v: &mut Vec<u64>, next: &mut dyn FnMut() -> u64| {
+            for i in (1..v.len()).rev() {
+                let j = (next() % (i as u64 + 1)) as usize;
+                v.swap(i, j);
+            }
+        };
+        let set_map = |x: &VectorSet| {
+            let list = x.j1_list();
+            let end = list.iter().map(|g| g.recs.end).max().unwrap_or(0);
+            let mut newest = vec![u16::MAX; end];
+            for (gi, g) in list.iter().enumerate() {
+                for id in g.recs.ids() {
+                    newest[id as usize] = gi as u16;
+                }
+                for id in g.dead.iter() {
+                    if (id as usize) < end {
+                        newest[id as usize] = gi as u16;
+                    }
+                }
+            }
+            SCRATCH.with(|sc| sc.borrow_mut().newest = newest);
+        };
+        let run_state = |work: &str, frozen: usize, s: &VectorSet, qs: &[Vec<f32>]| {
+            let live: Vec<u64> = std::iter::once(s.main.as_ref())
+                .chain(s.frozen.iter().map(AsRef::as_ref))
+                .flat_map(|g| g.recs.ids().map(u64::from).collect::<Vec<_>>())
+                .collect();
+            let truth = truth10(&store, &live, qs, 8);
+            let n = s.frozen.len();
+            assert_eq!(n, frozen);
+            let fz: Vec<Arc<VectorIndex>> = s.frozen.iter().cloned().collect();
+            let (p4, per4) = fc1_fold(&fz[0], &fz[1..n - 3], &store, true);
+            let (p2, per2) = fc1_fold(&p4, &fz[n - 3..n - 1], &store, false);
+            let (p1, per1) = fc1_fold(&p2, &fz[n - 1..n], &store, false);
+            let steps: Vec<(u64, u64, u64, u64)> = per4.iter().chain(&per2).chain(&per1).copied().collect();
+            let ins: u64 = steps.iter().map(|x| x.0).sum();
+            let cpu: u64 = steps.iter().map(|x| x.1).sum();
+            let wall: u64 = steps.iter().map(|x| x.2).sum();
+            let dist: u64 = steps.iter().map(|x| x.3).sum();
+            println!(
+                "{{\"work\":\"{work}\",\"frozen\":{frozen},\"state\":\"fold\",\"inserted\":{ins},\"cpu_us_per_vec\":{:.2},\"wall_us_per_vec\":{:.2},\"dist_per_vec\":{:.1},\"vec_per_s_cpu\":{:.0},\"recount_us\":{:.1},\"p4_live\":{},\"p2_live\":{},\"p1_live\":{},\"steps\":{:?}}}",
+                cpu as f64 / 1e3 / ins as f64,
+                wall as f64 / 1e3 / ins as f64,
+                dist as f64 / ins as f64,
+                ins as f64 / (cpu as f64 / 1e9),
+                per4[0].1 as f64 / 1e3,
+                p4.live,
+                p2.live,
+                p1.live,
+                steps,
+            );
+            let mk = |list: Vec<Arc<VectorIndex>>| {
+                let mut x = s.clone();
+                x.frozen = Arc::new(list);
+                x
+            };
+            let s_p1 = mk(vec![Arc::new(p1)]);
+            let s_p2 = mk(vec![Arc::new(p2), fz[n - 1].clone()]);
+            let s_p4 = mk(vec![Arc::new(p4), fz[n - 3].clone(), fz[n - 2].clone(), fz[n - 1].clone()]);
+            let mut arms: Vec<(&str, VectorSet, u8)> = vec![
+                ("A", s.clone(), 0),
+                ("A1", s.clone(), 1),
+                ("P1", s_p1.clone(), 0),
+                ("P1m", s_p1, 1),
+                ("P2", s_p2, 0),
+                ("P4", s_p4.clone(), 0),
+                ("P4m", s_p4, 1),
+            ];
+            if do_m {
+                let t = std::time::Instant::now();
+                let (mg, _) = build_main(params.clone(), 0, &store, &live, 4, true);
+                eprintln!("FC1 {work} {frozen} M {} built {:.1}s", live.len(), t.elapsed().as_secs_f64());
+                let mut s_m = s.clone();
+                s_m.main = Arc::new(mg);
+                s_m.frozen = Arc::new(vec![]);
+                arms.push(("M", s_m, 0));
+            }
+            let pass = |x: &VectorSet, mode: u8, q: &[f32]| {
+                if mode == 0 {
+                    x.query(&store, q, 10)
+                } else {
+                    x.query_j2(&store, q, 10, 1)
+                }
+            };
+            for (_, x, mode) in &arms {
+                if *mode == 1 {
+                    set_map(x);
+                }
+                for q in qs {
+                    let _ = pass(x, *mode, q);
+                }
+            }
+            for &ef in &efs {
+                let at: Vec<(&str, VectorSet, u8)> = arms
+                    .iter()
+                    .map(|(a, x, m)| {
+                        let mut y = x.clone();
+                        y.params.ef_runtime = ef;
+                        (*a, y, *m)
+                    })
+                    .collect();
+                let mut base: Vec<Vec<(u64, f32)>> = vec![];
+                for round in 0..rounds {
+                    for (arm, x, mode) in &at {
+                        if (*arm == "A" || *arm == "A1") && !a_efs.contains(&ef) {
+                            continue;
+                        }
+                        if *mode == 1 {
+                            set_map(x);
+                        }
+                        let (res, st) = j2_time(qs, |q| (pass(x, *mode, q), 0, 0));
+                        if round == 0 && *arm == "A" {
+                            base = res.clone();
+                        }
+                        let diff = if round == 0 && !base.is_empty() { j2_diff(&res, &base) } else { -1 };
+                        println!(
+                            "{{\"work\":\"{work}\",\"frozen\":{frozen},\"arm\":\"{arm}\",\"ef\":{ef},\"round\":{round},\"graphs\":{},\"recall10\":{:.4},\"dist_per_q\":{:.1},\"lookups_per_q\":{:.1},\"us_per_q\":{:.1},\"cpu_us_per_q\":{:.1},\"differs_from_A\":{diff}}}",
+                            x.j1_list().iter().filter(|g| g.entry != EMPTY).count(),
+                            j2_recall(&res, &truth),
+                            st.dist,
+                            st.lk,
+                            st.wall,
+                            st.cpu
+                        );
+                    }
+                }
+            }
+        };
+        for work in &works {
+            match work.as_str() {
+                "random" => {
+                    let qs = read_f32("sift128_200000_query.bin", 0, 1000);
+                    for &sz in &sizes {
+                        let ins: Vec<u64> = ids[main_n..main_n + sz * f].to_vec();
+                        let s = backlog("random", &ins);
+                        run_state("random", sz, &s, &qs);
+                    }
+                }
+                "topics" => {
+                    let t = std::time::Instant::now();
+                    let topics = 8usize;
+                    let held = 125usize;
+                    let pool: Vec<u64> = ids[main_n..].to_vec();
+                    let mut centres: Vec<u64> = vec![];
+                    while centres.len() < topics {
+                        let c = pool[(next() % pool.len() as u64) as usize];
+                        if !centres.contains(&c) {
+                            centres.push(c);
+                        }
+                    }
+                    let (sorted, _, _) = par_map(topics, &centres, |&c| {
+                        let cv = store.vec_f32(c, 0).unwrap().to_vec();
+                        let mut v: Vec<(f32, u64)> =
+                            pool.iter().map(|&x| (sqeuclid(&cv, store.vec_f32(x, 0).unwrap()), x)).collect();
+                        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+                        v.into_iter().map(|x| x.1).collect::<Vec<u64>>()
+                    });
+                    let max_per = sizes.iter().max().unwrap() * f / topics + held;
+                    let core = sizes.iter().min().unwrap() * f / topics + held;
+                    let mut taken = vec![false; pool_n];
+                    let mut ptr = vec![0usize; topics];
+                    let mut members: Vec<Vec<u64>> = vec![vec![]; topics];
+                    for _ in 0..max_per {
+                        for tp in 0..topics {
+                            while taken[sorted[tp][ptr[tp]] as usize] {
+                                ptr[tp] += 1;
+                            }
+                            let x = sorted[tp][ptr[tp]];
+                            taken[x as usize] = true;
+                            members[tp].push(x);
+                        }
+                    }
+                    let mut held_ids: Vec<Vec<u64>> = vec![];
+                    for m in &members {
+                        let mut c = m[..core].to_vec();
+                        shuffle(&mut c, &mut next);
+                        c.truncate(held);
+                        held_ids.push(c);
+                    }
+                    let qs: Vec<Vec<f32>> = (0..topics * held)
+                        .map(|i| store.vec_f32(held_ids[i % topics][i / topics], 0).unwrap().to_vec())
+                        .collect();
+                    eprintln!(
+                        "FC1 topics {topics} x {max_per} assigned {:.1}s; centres {centres:?}; max rank used {:?}",
+                        t.elapsed().as_secs_f64(),
+                        ptr
+                    );
+                    for &sz in &sizes {
+                        let per = sz * f / topics;
+                        let mut lists: Vec<Vec<u64>> = members
+                            .iter()
+                            .zip(&held_ids)
+                            .map(|(m, h)| m[..per + held].iter().copied().filter(|x| !h.contains(x)).collect())
+                            .collect();
+                        for l in &mut lists {
+                            assert_eq!(l.len(), per);
+                            shuffle(l, &mut next);
+                        }
+                        let ins: Vec<u64> = (0..per * topics).map(|i| lists[i % topics][i / topics]).collect();
+                        let s = backlog("topics", &ins);
+                        run_state("topics", sz, &s, &qs);
+                    }
+                }
+                _ => panic!("J1_WORK: random, topics"),
+            }
+        }
+    }
+
     /// SPIKE T1: (mean out-degree, 1st-percentile out-degree, nodes no record links to (entry
     /// excepted), nodes unreachable from the entry).
     fn graph_stats(g: &VectorIndex) -> (f64, usize, usize, usize) {
