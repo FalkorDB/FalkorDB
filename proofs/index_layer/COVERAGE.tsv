@@ -39,43 +39,43 @@ graph/src/index/mod.rs	clone_for_update	973	PROVEN	Meta.Idx.cloneForUpdate_eq
 graph/src/index/mod.rs	has_rs_index	993	PROVEN	Meta.Idx.hasRsIndex_spec
 graph/src/index/mod.rs	rs_ptr	1000	PROVEN	Meta.Idx.hasRsIndex_spec (rsPtr)
 graph/src/index/mod.rs	create_rs_index	1006	PROVEN	Meta.Idx.createRsIndex_ok, createRsIndex_lang_err_cleanLabel (FFI create = fresh handle; #3274: label NUL is reported before an unsupported language); #3166 gap: records the spec's stopword list as Idx.rsStop (IndexGaps.createRsIndex_stop)
-graph/src/index/mod.rs	register_fields	1093	PROVEN	Meta.Idx.registerOne_range (#3751: Range = ok [], no RediSearch schema)/_text/_vector_err, registerAll_ok, registerFields_ok, metricOf_ok; never changes the spec stopwords (IndexGaps.registerFields_stop); phonetic flag = TextOpts.phoneticEnabled: registerOne_text
+graph/src/index/mod.rs	register_fields	1092	PROVEN	Meta.Idx.registerOne_range (#3751: Range = ok [], no RediSearch schema)/_text/_vector_err, registerAll_ok, registerFields_ok, metricOf_ok; never changes the spec stopwords (IndexGaps.registerFields_stop); phonetic flag = TextOpts.phoneticEnabled: registerOne_text
 graph/src/index/text_index_options.rs	phonetic_enabled	48	PROVEN	Meta.TextOpts.phoneticEnabled: phoneticEnabled_off_spellings, phoneticEnabled_code, phoneticEnabled_iff_ne_no; fixed3514_phonetic_no_is_off (#3514)
-graph/src/index/mod.rs	int_loses_f64_precision	1229	PROVEN	intLosesPrecision; intLosesPrecision_sound
-graph/src/index/mod.rs	fulltext_query	1234	PROVEN	Iter.fulltextQ_exact, fulltextQ_errors (FtSpec abstract RS full-text match)
-graph/src/index/mod.rs	fulltext_query_edges	1263	PROVEN	Iter.fulltextQ_errors + queryE_mem shape (48-char keys, decTriple_edgeKey)
-graph/src/index/mod.rs	vector_query	1300	PROVEN	Iter.vectorQ_sound (KnnSpec: <= k stored vector docs), vectorField_spec
-graph/src/index/mod.rs	vector_query_edges	1362	PROVEN	Iter.vectorQ_sound (edge keys via decTriple_edgeKey)
-graph/src/index/mod.rs	add_document	1409	PROVEN	Documents.addDocument_nospec (no spec: dropped, not consumed), addDocument_spec (ADD_REPLACE + consumed), addDocument_replace; Table.add; commit_lookup
-graph/src/index/mod.rs	delete_document	1436	PROVEN	Documents.deleteDocument_nospec/_spec/_other/_self; Iter.delKey_spec
-graph/src/index/mod.rs	delete_edge_document	1456	PROVEN	Documents.deleteEdgeDocument_nospec/_spec/_other; Iter.delEdgeKey_spec
-graph/src/index/mod.rs	has_fulltext_field	1482	PROVEN	Meta.Idx.hasFulltextField_iff
-graph/src/index/mod.rs	contains_field	1490	PROVEN	Meta.Idx.containsField_iff
-graph/src/index/mod.rs	has_field_with_type	1499	PROVEN	Meta.Idx.hasFieldWithType_iff
-graph/src/index/mod.rs	get_fields	1511	PROVEN	Meta.Idx.getFields_spec
-graph/src/index/mod.rs	add_field_to_existing	1519	PROVEN	Meta.Idx.addFieldToExisting_get, addFieldToExisting_inv
-graph/src/index/mod.rs	insert_field	1530	PROVEN	Meta.Idx.insertField_get, insertField_inv (field_order = keys, nodup)
-graph/src/index/mod.rs	remove_field	1542	PROVEN	Meta.Idx.removeField_spec, removeField_inv
-graph/src/index/mod.rs	retain_fields	1554	PROVEN	Meta.Idx.retainFields_get, retainFields_inv, IndexerM.retain_nonempty
-graph/src/index/mod.rs	is_empty	1566	PROVEN	Meta.Idx.isEmpty_iff
-graph/src/index/mod.rs	field_keys	1572	PROVEN	Meta.Idx.containsField_iff (fieldKeys)
-graph/src/index/mod.rs	fields	1578	PROVEN	Meta.Idx.accessors
-graph/src/index/mod.rs	field_order	1584	PROVEN	Meta.Idx.accessors, Inv
-graph/src/index/mod.rs	all_fields	1589	PROVEN	Meta.Idx.allFields_mem
-graph/src/index/mod.rs	is_operational	1597	PROVEN	Slots.countFor s.gen = 0; bump_fresh, dec_stale_keeps_current
-graph/src/index/mod.rs	set_progress	1602	PROVEN	Meta.Idx.setters, accessors
-graph/src/index/mod.rs	progress	1613	PROVEN	Meta.Idx.setters, accessors
-graph/src/index/mod.rs	increment_pending_for_generation	1624	PROVEN	Slots.inc; inc_dec_cur, inc_dec_stale, ok_inc, inc_stale_keeps_current
-graph/src/index/mod.rs	try_decrement_pending_for_generation	1642	PROVEN	Slots.dec; ok_dec, dec_stale_keeps_current
-graph/src/index/mod.rs	pending_count_for_generation	1664	PROVEN	Slots.countFor; bump_fresh
-graph/src/index/mod.rs	pending_count	1678	PROVEN	Slots.countFor s.gen; bump_fresh
-graph/src/index/mod.rs	language	1686	PROVEN	Meta.Idx.setters, accessors
-graph/src/index/mod.rs	set_language	1691	PROVEN	Meta.Idx.setters, accessors
-graph/src/index/mod.rs	stopwords	1702	PROVEN	Meta.Idx.setters, accessors
-graph/src/index/mod.rs	set_stopwords	1707	PROVEN	Meta.Idx.setters, accessors
-graph/src/index/mod.rs	memory_usage	1718	PROVEN	Meta.Idx.memoryUsage_spec (RediSearch_MemUsage passthrough)
-graph/src/index/mod.rs	index_count	1728	PROVEN	Meta.Idx.indexCount_eq
-graph/src/index/mod.rs	recreate_index	1732	PROVEN	Meta.Idx.recreateIndex_ok (fields/order/id kept, ticket generation bumped), recreateIndex_range_only (#3751: no RS index for a Range-only label)
+graph/src/index/mod.rs	int_loses_f64_precision	1228	PROVEN	intLosesPrecision; intLosesPrecision_sound
+graph/src/index/mod.rs	fulltext_query	1233	PROVEN	Iter.fulltextQ_exact, fulltextQ_errors (FtSpec abstract RS full-text match)
+graph/src/index/mod.rs	fulltext_query_edges	1262	PROVEN	Iter.fulltextQ_errors + queryE_mem shape (48-char keys, decTriple_edgeKey)
+graph/src/index/mod.rs	vector_query	1299	PROVEN	Iter.vectorQ_sound (KnnSpec: <= k stored vector docs), vectorField_spec
+graph/src/index/mod.rs	vector_query_edges	1361	PROVEN	Iter.vectorQ_sound (edge keys via decTriple_edgeKey)
+graph/src/index/mod.rs	add_document	1408	PROVEN	Documents.addDocument_nospec (no spec: dropped, not consumed), addDocument_spec (ADD_REPLACE + consumed), addDocument_replace; Table.add; commit_lookup
+graph/src/index/mod.rs	delete_document	1435	PROVEN	Documents.deleteDocument_nospec/_spec/_other/_self; Iter.delKey_spec
+graph/src/index/mod.rs	delete_edge_document	1455	PROVEN	Documents.deleteEdgeDocument_nospec/_spec/_other; Iter.delEdgeKey_spec
+graph/src/index/mod.rs	has_fulltext_field	1481	PROVEN	Meta.Idx.hasFulltextField_iff
+graph/src/index/mod.rs	contains_field	1489	PROVEN	Meta.Idx.containsField_iff
+graph/src/index/mod.rs	has_field_with_type	1498	PROVEN	Meta.Idx.hasFieldWithType_iff
+graph/src/index/mod.rs	get_fields	1510	PROVEN	Meta.Idx.getFields_spec
+graph/src/index/mod.rs	add_field_to_existing	1518	PROVEN	Meta.Idx.addFieldToExisting_get, addFieldToExisting_inv
+graph/src/index/mod.rs	insert_field	1529	PROVEN	Meta.Idx.insertField_get, insertField_inv (field_order = keys, nodup)
+graph/src/index/mod.rs	remove_field	1541	PROVEN	Meta.Idx.removeField_spec, removeField_inv
+graph/src/index/mod.rs	retain_fields	1553	PROVEN	Meta.Idx.retainFields_get, retainFields_inv, IndexerM.retain_nonempty
+graph/src/index/mod.rs	is_empty	1565	PROVEN	Meta.Idx.isEmpty_iff
+graph/src/index/mod.rs	field_keys	1571	PROVEN	Meta.Idx.containsField_iff (fieldKeys)
+graph/src/index/mod.rs	fields	1577	PROVEN	Meta.Idx.accessors
+graph/src/index/mod.rs	field_order	1583	PROVEN	Meta.Idx.accessors, Inv
+graph/src/index/mod.rs	all_fields	1588	PROVEN	Meta.Idx.allFields_mem
+graph/src/index/mod.rs	is_operational	1596	PROVEN	Slots.countFor s.gen = 0; bump_fresh, dec_stale_keeps_current
+graph/src/index/mod.rs	set_progress	1601	PROVEN	Meta.Idx.setters, accessors
+graph/src/index/mod.rs	progress	1612	PROVEN	Meta.Idx.setters, accessors
+graph/src/index/mod.rs	increment_pending_for_generation	1623	PROVEN	Slots.inc; inc_dec_cur, inc_dec_stale, ok_inc, inc_stale_keeps_current
+graph/src/index/mod.rs	try_decrement_pending_for_generation	1641	PROVEN	Slots.dec; ok_dec, dec_stale_keeps_current
+graph/src/index/mod.rs	pending_count_for_generation	1663	PROVEN	Slots.countFor; bump_fresh
+graph/src/index/mod.rs	pending_count	1677	PROVEN	Slots.countFor s.gen; bump_fresh
+graph/src/index/mod.rs	language	1685	PROVEN	Meta.Idx.setters, accessors
+graph/src/index/mod.rs	set_language	1690	PROVEN	Meta.Idx.setters, accessors
+graph/src/index/mod.rs	stopwords	1701	PROVEN	Meta.Idx.setters, accessors
+graph/src/index/mod.rs	set_stopwords	1706	PROVEN	Meta.Idx.setters, accessors
+graph/src/index/mod.rs	memory_usage	1717	PROVEN	Meta.Idx.memoryUsage_spec (RediSearch_MemUsage passthrough)
+graph/src/index/mod.rs	index_count	1727	PROVEN	Meta.Idx.indexCount_eq
+graph/src/index/mod.rs	recreate_index	1731	PROVEN	Meta.Idx.recreateIndex_ok (fields/order/id kept, ticket generation bumped), recreateIndex_range_only (#3751: no RS index for a Range-only label)
 graph/src/index/mod.rs	IndexQuery::keys	223	PROVEN	Holds.Q.mem_keys (exactly the named attributes), Q.nodup_keys (once each), Q.keys_prefix (first-occurrence order)
 graph/src/index/mod.rs	IndexQuery::holds	257	PROVEN	Holds.Q.holds; holds_raises, holds_of_not_raises, holds_and_raises
 graph/src/index/mod.rs	IndexQuery::raises	270	PROVEN	Holds.Q.raises; raises_and/_or (any member), raises_point, raises_arrayContains, arrayContains_scalar_kept
