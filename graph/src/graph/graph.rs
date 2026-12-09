@@ -555,6 +555,7 @@ fn populate_owed_index(
         indexer.release_population_ticket(&snapshot.ticket);
         return;
     }
+    mvcc_stats::record(Event::IndexPopulationStarted);
     populate_index_batch(
         kind,
         label,
@@ -632,6 +633,7 @@ fn populate_index_batch(
                     // current schema. Release only this generation's
                     // ticket so stale workers never decrement the fresh
                     // generation's pending counter.
+                    mvcc_stats::record(Event::IndexPopulationStale);
                     indexer.release_population_ticket(&ticket);
                     return;
                 }
@@ -4147,8 +4149,8 @@ impl Graph {
     /// a write touches nothing that a reader of another version could see before it is
     /// published, so the host can let it run beside the readers.
     ///
-    /// The indexers are shared by every version, so this is the state now, whichever version
-    /// it is asked of.
+    /// Each version owns its indexers' maps, so this is the state of the version it is asked
+    /// of; ask the committed graph for the state now.
     #[must_use]
     pub fn has_redisearch_indexes(&self) -> bool {
         self.node_indexer.has_redisearch_indexes() || self.edge_indexer.has_redisearch_indexes()

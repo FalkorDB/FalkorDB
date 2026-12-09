@@ -43,6 +43,7 @@ CONCURRENT = [
     "failed_write",
     "long_read_span",  # a long read stayed on its snapshot while others committed
     "versions_read>=20",
+    "index_ddl_publish",  # a version that ran index DDL was published, with its own index map
 ]
 
 
@@ -101,6 +102,26 @@ def test_mvcc_history_fulltext_turns_the_lock_on():
             "stale_rerun",
             "building_index_plan",
             "failed_write",
+            "versions_read>=20",
+        ])
+    finally:
+        c.delete(LIVE, SHADOW)
+
+
+def test_mvcc_history_fulltext_ddl_cycles():
+    """Fulltext DDL under the writers: an index is created, given a second field, loses it, is
+    dropped, and again, each statement a version of its own. Every index change reaches readers
+    only when its version is published; the population it owes starts then, from the graph
+    committed by then, so the index ends up holding every document the writers made while it
+    built; one it replaced is retired once nobody reads it. Reads and the final graph equal the
+    serial replay, and the final Fulltext index finds what a scan of the replay does."""
+    c = conn()
+    try:
+        mh.check_run(c, HOST, PORT, LIVE, SHADOW, fulltext_cycles=True, required=[
+            "index_ddl_publish",  # a version that ran index DDL was published
+            "index_population_started",  # and started the population its index owed
+            "index_spec_retired",  # a replaced or dropped index's spec was freed
+            "locked_escalation",  # writes took the lock while a Fulltext index was there
             "versions_read>=20",
         ])
     finally:

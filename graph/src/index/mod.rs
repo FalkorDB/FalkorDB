@@ -68,7 +68,11 @@ use std::{
 
 use parking_lot::Mutex;
 
-use crate::{runtime::value::Value, threadpool::try_spawn};
+use crate::{
+    mvcc_stats::{self, Event},
+    runtime::value::Value,
+    threadpool::try_spawn,
+};
 
 use redisearch::{
     DEFAULT_BLOCK_SIZE, GC_POLICY_FORK, HNSW_DEFAULT_EPSILON, HNSWParams, REDISEARCH_ADD_REPLACE,
@@ -926,6 +930,7 @@ impl Drop for SpecHandle {
         // it: the old synchronous behaviour, never a leak and never a spawn during unload.
         let owned = unsafe { std::mem::ManuallyDrop::take(&mut self.0) };
         let doomed = DoomedSpec(owned.into_raw());
+        mvcc_stats::record(Event::IndexSpecRetired);
         if let Err(job) = try_spawn(move || drop(doomed), Some(0)) {
             drop(job);
         }

@@ -73,6 +73,7 @@ pub use super::{
     TextIndexOptions, VectorIndexOptions, VectorScoredEdgeTripleIter, VectorScoredIdIter,
 };
 use crate::graph::graph::Graph;
+use crate::mvcc_stats::{self, Event};
 
 #[derive(Clone)]
 pub enum IndexOptions {
@@ -256,12 +257,12 @@ impl Indexer {
     }
 
     /// Whether any label (or type) has a Fulltext or Vector index: something RediSearch holds.
-    /// The map is shared by every version of the graph, so this is the state now, not the state
-    /// of any one version.
+    /// Each version owns its map, so this is the state of the version it is asked of: a fork's
+    /// is the committed map as it was when the fork was taken, plus the fork's own DDL. Ask the
+    /// committed graph for the state now.
     #[must_use]
     pub fn has_redisearch_indexes(&self) -> bool {
         self.index
-            .load()
             .values()
             .any(|index| index.has_redisearch_field())
     }
@@ -551,6 +552,7 @@ impl Indexer {
         if Arc::ptr_eq(new, old) {
             return IndexChanges::default();
         }
+        mvcc_stats::record(Event::IndexDdlPublish);
         let mut changes = IndexChanges::default();
         for (label, index) in new.iter() {
             if old.get(label).is_some_and(|o| Arc::ptr_eq(o, index)) {
@@ -992,7 +994,6 @@ impl Indexer {
         label: &ArcStr,
     ) -> bool {
         self.index
-            .load()
             .get(label)
             .is_some_and(|index| index.has_redisearch_field())
     }
@@ -1005,7 +1006,7 @@ impl Indexer {
         label: &ArcStr,
         field: &ArcStr,
     ) -> bool {
-        self.index.load().get(label).is_some_and(|index| {
+        self.index.get(label).is_some_and(|index| {
             index
                 .get_fields(field)
                 .is_some_and(|fields| fields.iter().any(|f| f.ty != IndexType::Range))
