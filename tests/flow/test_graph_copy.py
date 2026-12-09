@@ -1,8 +1,11 @@
+import os
+import socket
+import threading
 import time
 from graph_utils import graph_eq
 from redis import BusyLoadingError, ResponseError
 from constraint_utils import create_constraint
-from common import Env, FalkorDB, SANITIZER
+from common import Env, Environment, FalkorDB, SANITIZER
 from random_graph import create_random_schema, create_random_graph
 
 GRAPH_ID = "graph_copy"
@@ -362,3 +365,173 @@ class testGraphCopy():
 
         # clean up
         self.conn.flushall()
+
+    def test_10_restore_a_payload_written_by_c(self):
+        # GRAPH.COPY replicates GRAPH.RESTORE <dest> <payload>. The payload a C
+        # master sends is C's stream layout (no type tags), and a Rust replica
+        # has to read it. The file is a payload captured from a C master's
+        # GRAPH.COPY of a two-node graph.
+        path = os.path.join(os.path.dirname(__file__), "resources",
+                            "c_graph_copy_payload.bin")
+        with open(path, "rb") as f:
+            payload = f.read()
+
+        self.conn = self.env.getConnection()
+        self.conn.flushall()
+
+        self.conn.execute_command("GRAPH.RESTORE", "restored", payload)
+
+        graph = self.db.select_graph("restored")
+        res = graph.ro_query("MATCH (n) RETURN count(n)")
+        self.env.assertEquals(res.result_set[0][0], 2)
+
+        # clean up
+        self.conn.flushall()
+
+    def test_11_a_client_restore_that_cannot_be_decoded_is_only_refused(self):
+        # A GRAPH.RESTORE that a replica cannot decode forces a full resync when
+        # it was replicated, because the master already made the copy and the
+        # replica would silently go without it. A client sends the same command
+        # to any server, so there it has to be an error and nothing more: no
+        # resync, no shutdown.
+        self.conn = self.env.getConnection()
+        self.conn.flushall()
+
+        for payload in (b"", b"\x11" + b"\x00" * 40, b"\x00" * 8):
+            try:
+                self.conn.execute_command("GRAPH.RESTORE", "undecodable", payload)
+                self.env.assertTrue(False, message="the payload was accepted")
+            except ResponseError:
+                # the refusal this test is after; the next payload
+                continue
+
+        self.env.assertEquals(self.conn.exists("undecodable"), 0)
+        self.env.assertTrue(self.conn.ping())
+
+
+# A REPLICA THAT CANNOT DECODE A REPLICATED GRAPH.RESTORE has to ask its master
+# for a full resync. The master already made the copy before it replicated the
+# command, and Redis does not break the link over a module command's error
+# reply, so without the resync the replica goes on without the key and nothing
+# says so. A real master cannot produce an undecodable payload (a Rust master
+# writes what a Rust replica reads, and no C master is available here), so this
+# is a stand-in that speaks just enough of the replication protocol: it answers
+# the handshake, hands over an empty RDB and streams one undecodable
+# GRAPH.RESTORE. A replica that resyncs comes back with a PSYNC that does not
+# continue the master's replication stream.
+EMPTY_RDB = bytes.fromhex(
+    "524544495330303131fa0972656469732d76657205372e322e30fa0a72656469732d62697473"
+    "c040fa056374696d65c26d08bc65fa08757365642d6d656dc2b0c41000fa08616f662d626173"
+    "65c000fff06e3bfec0ff5aa2")
+
+
+class FakeMaster():
+    def __init__(self, restore_payload):
+        self.restore_payload = restore_payload
+        self.psyncs = []  # the arguments of every PSYNC a replica sent
+        self.sock = socket.socket()
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.bind(("0.0.0.0", 0))  # the server may be in another container
+        self.sock.listen(5)
+        self.port = self.sock.getsockname()[1]
+        self.stopped = False
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def stop(self):
+        self.stopped = True
+        self.sock.close()
+
+    def _accept(self):
+        while not self.stopped:
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
+
+    @staticmethod
+    def _command(stream):
+        line = stream.readline()
+        if not line:
+            return None
+        args = []
+        for _ in range(int(line[1:])):
+            length = int(stream.readline()[1:])
+            args.append(stream.read(length))
+            stream.read(2)
+        return args
+
+    def _serve(self, conn):
+        stream = conn.makefile("rb")
+        try:
+            while True:
+                args = self._command(stream)
+                if args is None:
+                    return
+                name = args[0].upper()
+                if name == b"PING":
+                    conn.sendall(b"+PONG\r\n")
+                elif name == b"REPLCONF":
+                    # ACK and GETACK take no reply: an answer would be read as
+                    # a command of the stream
+                    if args[1].upper() not in (b"ACK", b"GETACK"):
+                        conn.sendall(b"+OK\r\n")
+                elif name == b"PSYNC":
+                    first = len(self.psyncs) == 0
+                    self.psyncs.append([a.decode() for a in args[1:]])
+                    conn.sendall(b"+FULLRESYNC " + b"a" * 40 + b" 0\r\n")
+                    conn.sendall(b"$%d\r\n" % len(EMPTY_RDB) + EMPTY_RDB)
+                    if first:
+                        time.sleep(0.5)
+                        conn.sendall(
+                            b"*3\r\n$13\r\nGRAPH.RESTORE\r\n$1\r\ng\r\n$%d\r\n%s\r\n"
+                            % (len(self.restore_payload), self.restore_payload))
+        except (OSError, ValueError):
+            return
+
+
+class testGraphRestoreResync():
+    def __init__(self):
+        if SANITIZER:
+            Environment.skip(None)  # replication under a sanitizer is not reliable
+        # A PRIVATE SERVER, and that is what the immutable CACHE_SIZE (at its default) is for:
+        # the flow matrix sends a file whose Env() sets one to a spawned instance rather than
+        # the shared service container, where REPLICAOF NO ONE would be run against the shared
+        # server. A spawned server may itself be a sibling container, so the fake master listens
+        # on every interface and the server is given the address `_master_host` finds.
+        self.env, self.db = Env(env='oss', moduleArgs='CACHE_SIZE 25')
+        self.conn = self.env.getConnection()
+
+    def _master_host(self):
+        # Where the server finds this process. A local server shares the host. In CI the
+        # server is a sibling container on the job's docker network, which resolves the
+        # job container by its hostname, and 127.0.0.1 there is the server itself.
+        if self.env.host == "localhost":
+            return "127.0.0.1"
+        return socket.gethostname()
+
+    def test01_an_undecodable_replicated_restore_forces_a_full_resync(self):
+        # a payload no reader can decode: the first byte is a name length, and
+        # the payload ends right after it
+        master = FakeMaster(b"\x11" + b"\x00" * 40)
+        try:
+            self.conn.execute_command("REPLICAOF", self._master_host(), master.port)
+
+            # the replica attaches, takes the restore, cannot decode it and
+            # reattaches after REPLICAOF NO ONE, which drops the replication id
+            # it had from this master
+            deadline = time.time() + 30
+            while time.time() < deadline and len(master.psyncs) < 2:
+                time.sleep(0.2)
+
+            self.env.assertGreaterEqual(len(master.psyncs), 2,
+                    message="the replica never asked again: it went on without "
+                            "the key")
+            # a partial resync would continue the stream the replica just
+            # diverged from: it would name this master's replication id. The
+            # reconnect names a different one (its own) or none, which this
+            # master can only answer with a full resync.
+            self.env.assertNotEqual(master.psyncs[1][0], "a" * 40)
+        finally:
+            self.conn.execute_command("REPLICAOF", "NO", "ONE")
+            master.stop()

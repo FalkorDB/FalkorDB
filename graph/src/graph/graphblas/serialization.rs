@@ -57,6 +57,50 @@ pub trait Reader {
     fn read_signed(&mut self) -> Result<i64, String>;
     fn read_double(&mut self) -> Result<f64, String>;
     fn read_buffer(&mut self) -> Result<Vec<u8>, String>;
+
+    /// How many bytes are left to read, for a reader that holds its whole input: the readers
+    /// over a `GRAPH.RESTORE` payload, which any client can send. `None` for a reader fed in
+    /// chunks (an RDB, the `GRAPH.COPY` pipe), which cannot know.
+    fn remaining(&self) -> Option<usize> {
+        None
+    }
+}
+
+/// The fewest bytes one entry of a counted sequence takes on the wire: every value starts with
+/// at least one 8-byte word (an integer, a type id or a buffer's length).
+pub const MIN_ENTRY_BYTES: usize = 8;
+
+/// `count`, read off the wire before anything checked it, as a number of entries to reserve.
+///
+/// Refused when the reader knows how much input is left and that cannot hold `count` entries:
+/// a `GRAPH.RESTORE` payload claiming more than it carries ends here, before any allocation.
+/// A reader that cannot know (an RDB) gets the count as it is.
+pub fn entries_to_reserve(
+    r: &dyn Reader,
+    count: u64,
+) -> Result<usize, String> {
+    let n =
+        usize::try_from(count).map_err(|_| format!("a count of {count} entries is too large"))?;
+    if let Some(left) = r.remaining()
+        && n > left / MIN_ENTRY_BYTES
+    {
+        return Err(format!(
+            "the payload claims {count} entries but has {left} bytes left"
+        ));
+    }
+    Ok(n)
+}
+
+/// Reserve room for `count` entries read off the wire: [`entries_to_reserve`], then
+/// `try_reserve`, so a count whose size overflows is an error rather than a panic.
+pub fn reserve_entries<T>(
+    v: &mut Vec<T>,
+    r: &dyn Reader,
+    count: u64,
+) -> Result<(), String> {
+    let n = entries_to_reserve(r, count)?;
+    v.try_reserve(n)
+        .map_err(|e| format!("cannot reserve {count} entries: {e}"))
 }
 
 /// Types that can deserialize themselves from a [`Reader`].
@@ -258,6 +302,43 @@ impl Decode<19> for RoaringTreemap {
 
 #[cfg(test)]
 mod tests {
+
+    /// A reader whose only job is to say how much input is left.
+    struct Left(Option<usize>);
+    impl Reader for Left {
+        fn read_unsigned(&mut self) -> Result<u64, String> {
+            Err("unused".into())
+        }
+        fn read_signed(&mut self) -> Result<i64, String> {
+            Err("unused".into())
+        }
+        fn read_double(&mut self) -> Result<f64, String> {
+            Err("unused".into())
+        }
+        fn read_buffer(&mut self) -> Result<Vec<u8>, String> {
+            Err("unused".into())
+        }
+        fn remaining(&self) -> Option<usize> {
+            self.0
+        }
+    }
+
+    /// A reader that knows what is left (a `GRAPH.RESTORE` payload) refuses a count those bytes
+    /// cannot hold, at 8 bytes an entry, and lets through one they can. A reader that cannot know
+    /// (an RDB) lets any count through to the reservation, which refuses one whose size overflows.
+    #[test]
+    fn a_count_is_held_to_the_bytes_left_when_the_reader_knows_them() {
+        assert_eq!(entries_to_reserve(&Left(Some(16)), 2), Ok(2));
+        let err = entries_to_reserve(&Left(Some(16)), 3).unwrap_err();
+        assert_eq!(err, "the payload claims 3 entries but has 16 bytes left");
+        assert_eq!(entries_to_reserve(&Left(None), 1 << 40), Ok(1 << 40));
+
+        let mut v: Vec<u64> = Vec::new();
+        reserve_entries(&mut v, &Left(Some(80)), 10).unwrap();
+        assert!(v.capacity() >= 10, "reserved what the count said");
+        let err = reserve_entries(&mut v, &Left(None), u64::MAX).unwrap_err();
+        assert!(err.starts_with("cannot reserve"), "{err}");
+    }
     use super::*;
 
     struct OneBuffer(Option<Vec<u8>>);

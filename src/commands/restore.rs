@@ -1,5 +1,6 @@
 use crate::{
     config::CONFIGURATION_CACHE_SIZE,
+    divergence_guard,
     graph_core::{ThreadedGraph, register_graph, up_to_nul},
     redis_type::{GRAPH_TYPE, wrong_type_compat},
     serializers,
@@ -48,8 +49,18 @@ pub fn graph_restore(
     let cache_size = *CONFIGURATION_CACHE_SIZE.lock(ctx) as usize;
 
     let data = data_arg.as_slice();
-    let new_graph = serializers::decoder::vec_load_graph(data, cache_size, graph_name)
-        .map_err(ValkeyError::String)?;
+    let new_graph = match serializers::decoder::vec_load_graph(data, cache_size, graph_name) {
+        Ok(graph) => graph,
+        Err(e) => {
+            // The master made this copy before it replicated the command, so a replica that
+            // cannot decode it ends up without the key, and Redis does not break the link over
+            // a module command's error reply. `on_failure` forces a full resync when the
+            // command was replicated or replayed, and does nothing for a client request, which
+            // only gets the error. The payload is not logged: its description is for effects.
+            divergence_guard::on_failure(ctx, dest_name, "GRAPH.RESTORE", &e, None);
+            return Err(ValkeyError::String(e));
+        }
+    };
 
     // Wrap the decoded graph and set on dest key.
     let mvcc = MvccGraph::from_graph(new_graph);

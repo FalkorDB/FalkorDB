@@ -17,7 +17,7 @@ use valkey_module::raw::RedisModuleIO;
 use super::EncodeState;
 use super::Header;
 use super::Schema;
-use super::buffered_io::BufferedReader;
+use super::buffered_io::{BufferedReader, StreamReader, is_tagged_restore_payload};
 use super::{DECODE_MIN_VERSION, ENCODING_VERSION};
 use super::{DECODE_STATE, PendingGraph};
 
@@ -508,15 +508,21 @@ pub fn pipe_load_graph(
 
 /// Decode a graph from a byte buffer (for GRAPH.RESTORE on replicas).
 ///
-/// Uses `BufferedReader::from_slice` to read the v19-encoded data produced by
-/// `vec_save_graph`.
+/// Reads either layout a `GRAPH.RESTORE` payload comes in, told apart by its first bytes: the
+/// tagged one a Rust master writes (`vec_save_graph`), and the untagged one a C master's
+/// `GRAPH.COPY` writes, which has no type byte in front of a value.
 pub fn vec_load_graph(
     data: &[u8],
     cache_size: usize,
     dest_name: &str,
 ) -> Result<Graph, String> {
-    let mut r = BufferedReader::from_slice(data);
-    load_graph_from_reader(&mut r, cache_size, dest_name)
+    if is_tagged_restore_payload(data) {
+        let mut r = BufferedReader::from_slice(data);
+        load_graph_from_reader(&mut r, cache_size, dest_name)
+    } else {
+        let mut r = StreamReader::new(data);
+        load_graph_from_reader(&mut r, cache_size, dest_name)
+    }
 }
 
 /// Shared single-key decode logic used by both `pipe_load_graph` and `vec_load_graph`.
@@ -770,5 +776,115 @@ mod tests {
             err.contains("unknown encode state: 12"),
             "unexpected error: {err}"
         );
+    }
+    /// C's stream layout, byte for byte as `Stream_Write*` in C's `serializer_io.c` writes it:
+    /// no tags, 8 raw bytes per integer, a buffer as an 8-byte length then its bytes. The bytes
+    /// are the start of a payload captured from a C master's `GRAPH.COPY`: the destination's
+    /// name, then two counts. A Rust replica used to read the first byte as a tag and refuse
+    /// every copy from C.
+    #[test]
+    fn the_stream_layout_is_what_c_writes() {
+        use graph::graph::graphblas::serialization::Reader;
+        let mut bytes = vec![0x11, 0, 0, 0, 0, 0, 0, 0]; // length 17
+        bytes.extend_from_slice(b"proto_copy283030\0");
+        bytes.extend_from_slice(&[2, 0, 0, 0, 0, 0, 0, 0]); // 2 (unsigned)
+        bytes.extend_from_slice(&(-1i64).to_le_bytes()); // -1 (signed)
+        bytes.extend_from_slice(&1.5f64.to_le_bytes()); // 1.5 (double)
+        assert!(!is_tagged_restore_payload(&bytes));
+
+        let mut r = StreamReader::new(&bytes);
+        assert_eq!(r.read_buffer().unwrap(), b"proto_copy283030\0");
+        assert_eq!(r.read_unsigned().unwrap(), 2);
+        assert_eq!(r.read_signed().unwrap(), -1);
+        assert!((r.read_double().unwrap() - 1.5).abs() < f64::EPSILON);
+        assert!(r.read_unsigned().is_err(), "past the end is an error");
+    }
+
+    /// Every read of the stream layout checks what is left, so a payload cut anywhere is an
+    /// error naming how much was needed, never a panic.
+    #[test]
+    fn a_cut_stream_is_refused_at_every_kind_of_read() {
+        use graph::graph::graphblas::serialization::Reader;
+        let short = [1u8, 2, 3];
+        for err in [
+            StreamReader::new(&short).read_unsigned().unwrap_err(),
+            StreamReader::new(&short).read_signed().unwrap_err(),
+            StreamReader::new(&short).read_double().unwrap_err(),
+            StreamReader::new(&short).read_buffer().unwrap_err(),
+        ] {
+            assert!(
+                err.contains("need 8 bytes at pos 0") && err.contains("payload is 3 bytes"),
+                "unexpected error: {err}"
+            );
+        }
+        // a buffer whose length fits but whose bytes do not
+        let mut cut = 5u64.to_le_bytes().to_vec();
+        cut.extend_from_slice(b"ab");
+        let err = StreamReader::new(&cut).read_buffer().unwrap_err();
+        assert!(
+            err.contains("need 5 bytes at pos 8"),
+            "unexpected error: {err}"
+        );
+    }
+
+    /// A payload too short to hold a tag and a length, or not starting with the bytes tag, is
+    /// not the tagged layout.
+    #[test]
+    fn a_payload_that_cannot_be_tagged_is_not() {
+        assert!(!is_tagged_restore_payload(&[]));
+        assert!(!is_tagged_restore_payload(&[0]));
+        assert!(!is_tagged_restore_payload(&[0, 1, 0, 0, 0, 0, 0, 0]));
+        // a tag other than bytes
+        assert!(!is_tagged_restore_payload(&[4, 1, 0, 0, 0, 0, 0, 0, 0, 7]));
+        // the bytes tag and a length that fits
+        assert!(is_tagged_restore_payload(&[0, 1, 0, 0, 0, 0, 0, 0, 0, 7]));
+    }
+
+    /// The header's relationship count comes off the wire before anything checks it, so a
+    /// huge one on a short payload is an error, not a request for that much memory.
+    #[test]
+    fn a_header_claiming_an_enormous_relationship_count_is_refused() {
+        // a name, five counts, then a relationship count and no flag after it
+        let mut bytes = 2u64.to_le_bytes().to_vec();
+        bytes.extend_from_slice(b"g\0");
+        for count in [1u64, 0, 0, 0, 0, u64::MAX] {
+            bytes.extend_from_slice(&count.to_le_bytes());
+        }
+        let err = Header::decode(&mut StreamReader::new(&bytes))
+            .err()
+            .expect("a short payload cannot hold that many flags");
+        assert!(
+            err.contains("the payload claims 18446744073709551615 entries"),
+            "unexpected error: {err}"
+        );
+    }
+
+    /// A length that outruns the payload is an error, not an allocation of that size.
+    #[test]
+    fn a_stream_buffer_longer_than_the_payload_is_refused() {
+        use graph::graph::graphblas::serialization::Reader;
+        let mut bytes = u64::MAX.to_le_bytes().to_vec();
+        bytes.extend_from_slice(b"abc");
+        let err = StreamReader::new(&bytes).read_buffer().unwrap_err();
+        assert!(
+            err.contains("need 18446744073709551615 bytes") && err.contains("payload is 11 bytes"),
+            "unexpected error: {err}"
+        );
+    }
+
+    /// A payload a Rust master writes (tagged) is told from one a C master writes (untagged),
+    /// including the C payload whose first byte is also zero.
+    #[test]
+    fn the_tagged_layout_is_told_from_the_stream_one() {
+        let mut w = VecWriter::new();
+        w.write_buffer(b"g\0");
+        w.write_unsigned(7);
+        assert!(is_tagged_restore_payload(&w.into_vec()));
+        // C's stream layout for a 256-byte name begins with a zero byte as well.
+        let mut stream = 256u64.to_le_bytes().to_vec();
+        stream.extend_from_slice(&[b'x'; 255]);
+        stream.push(0);
+        assert!(!is_tagged_restore_payload(&stream));
+        assert!(!is_tagged_restore_payload(&[]));
     }
 }

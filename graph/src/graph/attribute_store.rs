@@ -119,7 +119,7 @@ use std::sync::Arc;
 use roaring::RoaringTreemap;
 use rustc_hash::FxHashMap;
 
-use super::graphblas::serialization::{Decode, Encode, Reader, Writer};
+use super::graphblas::serialization::{Decode, Encode, Reader, Writer, reserve_entries};
 use super::schema::NameMap;
 use crate::runtime::value::Value;
 
@@ -1504,7 +1504,10 @@ impl Decode<19> for AttributeStore {
             let entity_id = r.read_unsigned()?;
             let attr_count = r.read_unsigned()?;
 
-            let mut entries: Vec<(u16, Value)> = Vec::with_capacity(attr_count as usize);
+            // Reserved for the attributes the entity says it has, so a load does not regrow this
+            // once per entity; refused first when the payload cannot hold that many.
+            let mut entries: Vec<(u16, Value)> = Vec::new();
+            reserve_entries(&mut entries, &*r, attr_count)?;
             for _ in 0..attr_count {
                 // Narrow with `try_from`, not `as`: the id is a u64 on the wire, and
                 // truncating first would turn an encoded 65_536 into 0, which then
@@ -2129,6 +2132,74 @@ mod tests {
         Replay {
             ops: rec.ops.into(),
         }
+    }
+
+    /// The attribute count of an entity comes off the wire before anything checks it: a count
+    /// the payload cannot back has to end in an error, not in a reservation for that many.
+    #[test]
+    fn decode_with_count_refuses_an_attribute_count_the_stream_cannot_back() {
+        let mut store = AttributeStore::default();
+        let mut rec = Recorder::default();
+        rec.write_unsigned(3); // entity id
+        rec.write_unsigned(u64::MAX); // attribute count, and no attribute follows
+        let mut r = Replay {
+            ops: rec.ops.into(),
+        };
+        let mut dict = AttrNameMap::PropertyKeys(NameList::default());
+        dict.insert(&ArcStr::from("a"));
+        // This reader cannot tell what is left (as an RDB's cannot), so the reservation itself
+        // refuses the count: its size overflows, which `try_reserve` reports instead of panicking.
+        let err = store.decode_with_count(&mut r, 1, dict.len()).unwrap_err();
+        assert!(
+            err.starts_with("cannot reserve 18446744073709551615 entries"),
+            "{err}"
+        );
+    }
+
+    /// The same for a list-valued property: its length is read before its elements, and one that
+    /// the stream cannot back has to end in an error, not in a reservation for that many.
+    #[test]
+    fn decode_with_count_refuses_a_list_length_the_stream_cannot_back() {
+        let mut store = AttributeStore::default();
+        let mut rec = Recorder::default();
+        rec.write_unsigned(3); // entity id
+        rec.write_unsigned(1); // one attribute
+        rec.write_unsigned(0); // attribute id
+        rec.write_unsigned(crate::graph::graphblas::serialization::si_type::T_ARRAY);
+        rec.write_unsigned(u64::MAX); // elements, and none follow
+        let mut r = Replay {
+            ops: rec.ops.into(),
+        };
+        let mut dict = AttrNameMap::PropertyKeys(NameList::default());
+        dict.insert(&ArcStr::from("a"));
+        // This reader cannot tell what is left, so the size check refuses the length: its
+        // allocation would overflow, and `ThinVec::with_capacity` would panic on it.
+        assert_eq!(
+            store.decode_with_count(&mut r, 1, dict.len()).unwrap_err(),
+            "cannot reserve 18446744073709551615 list elements"
+        );
+    }
+
+    /// A vector property carries its dimension in the first four bytes of its buffer, read before
+    /// the elements: one that the buffer cannot back has to be refused, not reserved for.
+    #[test]
+    fn decode_with_count_refuses_a_vector_dimension_the_buffer_cannot_back() {
+        let mut store = AttributeStore::default();
+        let mut rec = Recorder::default();
+        rec.write_unsigned(3); // entity id
+        rec.write_unsigned(1); // one attribute
+        rec.write_unsigned(0); // attribute id
+        rec.write_unsigned(crate::graph::graphblas::serialization::si_type::T_VECTOR_F32);
+        rec.write_buffer(&u32::MAX.to_le_bytes()); // dimension, and no element follows
+        let mut r = Replay {
+            ops: rec.ops.into(),
+        };
+        let mut dict = AttrNameMap::PropertyKeys(NameList::default());
+        dict.insert(&ArcStr::from("a"));
+        assert_eq!(
+            store.decode_with_count(&mut r, 1, dict.len()).unwrap_err(),
+            "vector data truncated"
+        );
     }
 
     #[test]

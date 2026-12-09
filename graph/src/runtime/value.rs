@@ -41,7 +41,7 @@ use thin_vec::{ThinVec, thin_vec};
 use crate::{
     graph::{
         graph::{LabelId, NodeId, RelationshipId},
-        graphblas::serialization::{Decode, Encode, Reader, Writer, si_type},
+        graphblas::serialization::{Decode, Encode, Reader, Writer, entries_to_reserve, si_type},
     },
     runtime::{
         functions::{
@@ -2232,7 +2232,16 @@ fn decode_value(
         }
         si_type::T_ARRAY => {
             let len = r.read_unsigned()?;
-            let mut items = ThinVec::with_capacity(len as usize);
+            // Reserved for the elements the list says it has; refused first when the payload
+            // cannot hold that many. ThinVec has no `try_reserve`, so its size-overflow half is
+            // checked here: `with_capacity` would panic on it.
+            let n = entries_to_reserve(&*r, len)?;
+            if n.checked_mul(std::mem::size_of::<Value>())
+                .is_none_or(|bytes| bytes > isize::MAX as usize / 2)
+            {
+                return Err(format!("cannot reserve {len} list elements"));
+            }
+            let mut items = ThinVec::with_capacity(n);
             for _ in 0..len {
                 items.push(decode_value(r, depth + 1)?);
             }
@@ -2252,6 +2261,11 @@ fn decode_value(
                 return Err("vector buffer too short".into());
             }
             let dim = u32::from_le_bytes(bytes[0..4].try_into().unwrap()) as usize;
+            // The dimension comes off the wire before anything checks it: a 4-byte buffer
+            // saying `u32::MAX` must be refused before room is reserved for that many.
+            if dim > (bytes.len() - 4) / 4 {
+                return Err("vector data truncated".into());
+            }
             let mut v = ThinVec::with_capacity(dim);
             for i in 0..dim {
                 let off = 4 + i * 4;
