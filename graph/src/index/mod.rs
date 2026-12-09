@@ -1076,10 +1076,9 @@ impl Index {
 
             // Create the special NONE_INDEXABLE_FIELDS tag field used for
             // attribute-existence queries and reported in db.indexes() info.
-            let none_field = CString::new("NONE_INDEXABLE_FIELDS").unwrap();
             let field_id = RediSearch_CreateField(
                 self.rs_ptr(),
-                none_field.as_ptr(),
+                c"NONE_INDEXABLE_FIELDS".as_ptr(),
                 RSFLDTYPE_TAG,
                 RSFLDOPT_NONE,
             );
