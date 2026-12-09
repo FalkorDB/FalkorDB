@@ -983,7 +983,7 @@ impl<'a> ExprEval<'a> {
                 ExprIR::In => {
                     let value = self.eval_node(&node.child(0), env, agg_group_key)?;
                     let list = self.eval_node(&node.child(1), env, agg_group_key)?;
-                    res.push(list_contains(&list, value)?);
+                    res.push(self.in_list(&node.child(1), &list, value)?);
                 }
                 ExprIR::Add => res.push(
                     node.children()
@@ -2264,6 +2264,107 @@ where
         Ok(Value::Bool(true))
     } else {
         Err(String::from("Eq operator requires at least two arguments"))
+    }
+}
+
+/// Shortest list worth hashing: below this the linear scan is as cheap as the
+/// set build and lookup.
+const IN_SET_MIN_LEN: usize = 16;
+
+/// A hashed view of a row-invariant `IN` list, so `x IN $list` costs one
+/// lookup per row instead of a scan of the whole list.
+///
+/// Only a list whose non-null members are all strings, or all integers, gets
+/// one. Cypher equality across other types (`1 = 1.0`, `NaN`, nested lists
+/// holding `NULL`) is not plain hash equality, so those lists, and a probe of
+/// another type, keep the linear scan that defines the semantics.
+pub enum InSet {
+    Strings(rustc_hash::FxHashSet<ArcStr>, bool),
+    Ints(rustc_hash::FxHashSet<i64>, bool),
+}
+
+impl InSet {
+    fn build(list: &[Value]) -> Option<Self> {
+        let has_null = list.iter().any(|v| matches!(v, Value::Null));
+        if list
+            .iter()
+            .all(|v| matches!(v, Value::String(_) | Value::Null))
+        {
+            Some(Self::Strings(
+                list.iter()
+                    .filter_map(|v| match v {
+                        Value::String(s) => Some(s.clone()),
+                        _ => None,
+                    })
+                    .collect(),
+                has_null,
+            ))
+        } else if list
+            .iter()
+            .all(|v| matches!(v, Value::Int(_) | Value::Null))
+        {
+            Some(Self::Ints(
+                list.iter()
+                    .filter_map(|v| match v {
+                        Value::Int(i) => Some(*i),
+                        _ => None,
+                    })
+                    .collect(),
+                has_null,
+            ))
+        } else {
+            None
+        }
+    }
+
+    /// `x IN list` when `value` has the set's type; `None` leaves it to the scan.
+    fn contains(
+        &self,
+        value: &Value,
+    ) -> Option<Value> {
+        let (found, has_null) = match (self, value) {
+            (Self::Strings(set, n), Value::String(s)) => (set.contains(s), *n),
+            (Self::Ints(set, n), Value::Int(i)) => (set.contains(i), *n),
+            _ => return None,
+        };
+        Some(if found {
+            Value::Bool(true)
+        } else if has_null {
+            Value::Null
+        } else {
+            Value::Bool(false)
+        })
+    }
+}
+
+impl ExprEval<'_> {
+    /// `value IN list`, hashing the list when it is the same for every row (a
+    /// parameter or a constant) and long enough to pay for it.
+    fn in_list(
+        &self,
+        list_node: &ExprNode<'_>,
+        list: &Value,
+        value: Value,
+    ) -> Result<Value, String> {
+        if let Value::List(l) = list
+            && l.len() >= IN_SET_MIN_LEN
+            && matches!(list_node.data(), ExprIR::Parameter(_) | ExprIR::Constant(_))
+            && let Ok(rt) = self.rt()
+        {
+            // The list stays alive for the query (the parameter map or the plan
+            // holds it), so its address names it for the query's duration.
+            let key = Arc::as_ptr(l) as usize;
+            let set = rt
+                .in_sets
+                .borrow_mut()
+                .entry(key)
+                .or_insert_with(|| InSet::build(l).map(std::rc::Rc::new))
+                .clone();
+            if let Some(found) = set.as_ref().and_then(|s| s.contains(&value)) {
+                return Ok(found);
+            }
+        }
+        list_contains(list, value)
     }
 }
 

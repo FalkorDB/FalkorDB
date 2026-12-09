@@ -195,6 +195,10 @@ pub struct Runtime<'a> {
     /// expression trees it points into are immutable for the query lifetime.
     pub value_dedupers:
         RefCell<rustc_hash::FxHashMap<(NodeIdx<Dyn<ExprIR<Variable>>>, u64), ValuesDeduper>>,
+    /// Hashed views of long row-invariant `IN` lists, keyed by the list's
+    /// address (see `Eval::in_list`); `None` records a list that cannot be hashed.
+    pub in_sets:
+        RefCell<rustc_hash::FxHashMap<usize, Option<std::rc::Rc<crate::runtime::eval::InSet>>>>,
     /// Variables to return in query results
     pub return_names: Vec<Variable>,
     /// Debug mode: record operator execution
@@ -548,6 +552,7 @@ impl<'a> Runtime<'a> {
             write_escalation,
             return_names,
             value_dedupers: RefCell::new(rustc_hash::FxHashMap::default()),
+            in_sets: RefCell::new(rustc_hash::FxHashMap::default()),
             inspect,
             record: RefCell::new(vec![]),
             import_folder,
