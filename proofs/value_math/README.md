@@ -48,6 +48,7 @@ No:
 
 - `decode_reach`: whatever the input, the RDB/`RESTORE` decoder never recurses deeper than `MAX_VALUE_NESTING + 1`;
 - `decodeValue_agrees`: below the cap, the decoder accepts exactly what the uncapped decoder accepted;
+- `decodeValueG_agrees`, `decode_value_guarded`: the list-length guard added in #4120 (`entries_to_reserve` and the size check) refuses only lengths the input cannot hold, so it changes neither of the above;
 - `validateProperty_depth`: every value a property write accepts is within the cap;
 - `stored_roundtrip`: every accepted value saves and loads back unchanged, for vectors under 2³² dimensions.
 
@@ -73,6 +74,7 @@ The divergences that remain are listed under [Bugs found](#bugs-found).
 | `mayFail_sound` | The `may_fail_self_match` pre-filter is sound: when it says "can't fail", `v = v` is conclusively true | `SelfCompare.lean` |
 | `chunked_eq_firstDiff` | The 16-lane vector comparison finds the same first difference as an element-by-element scan | `SelfCompare.lean` |
 | `decode_reach`, `decodeValue_agrees`, `stored_roundtrip` | Decoding is depth-bounded, unchanged below the cap, and every accepted property round-trips | `Nesting.lean` |
+| `decodeValueG_agrees`, `decode_value_guarded` | The list-length guard refuses no list the input holds: decoding still round-trips exactly the values within the cap | `NestingGuard.lean` |
 | `heap_le_amortized` | For unshared values, the amortized memory figure is at least the plain heap size | `Misc.lean` |
 | `arcstrShare_le`, `concatStr_eq` | An `ArcStr`'s holders are charged at most its one allocation (a static string nothing); `concat_str` is concatenation | `Misc.lean` |
 | `registerAll_ok` | Registering the built-ins never panics when the lowered names are distinct | `Registry.lean` |

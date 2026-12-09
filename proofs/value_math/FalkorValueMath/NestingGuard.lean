@@ -1,0 +1,517 @@
+import FalkorValueMath.Nesting
+/-!
+# The list-length guard in `decode_value` (#4120)
+
+`decode_value` (value.rs) reads a list's length off the wire and, before decoding any
+element, refuses one the input cannot back (`Err`, `DErr.other`):
+
+* `entries_to_reserve(r, len)` (serialization.rs): when the reader knows how many bytes are
+  left (`Reader::remaining`, `Some` for `BufferedReader::from_slice` and `StreamReader`, the
+  `GRAPH.RESTORE` readers; `None` for an RDB or the `GRAPH.COPY` pipe), `len > left /
+  MIN_ENTRY_BYTES` is refused. `usize::try_from(len)` is total on the 64-bit targets.
+* the `ThinVec` size check: `len.checked_mul(size_of::<Value>())` overflowing or above
+  `isize::MAX / 2` is refused (`sz` below is `size_of::<Value>()`).
+
+The vector arm's new `dim > (bytes.len() - 4) / 4` check is `readVec`'s `body.length < 4 * dim`
+already (the same condition), so only the list arm changes.
+
+| Lean | Rust |
+| --- | --- |
+| `decodeValueG (arrGuard rm sz)` | `decode_value(r, depth)` value.rs |
+| `Rem`, `Rem.left` | `Reader::remaining` over the tokens left |
+| `entriesOk` | `entries_to_reserve` (serialization.rs) |
+| `arrGuard` | `entries_to_reserve` + the `ThinVec` size check |
+
+`decodeValue` (Nesting.lean) is the same decoder with every length admitted. The guard only
+refuses a length whose elements the input cannot hold (`arrGuard_sound`: each token takes at
+least 8 bytes, and the input is smaller than memory), so:
+
+* `decodeValueG_refuses_past_cap`, `decodeValueG_reach` — the cap and the recursion bound, for
+  any guard and any input;
+* `decodeValueG_agrees` — below the cap, the `Ok` results are the uncapped decoder's results
+  `within` the cap (as `decodeValue_agrees`);
+* `decodeValueG_encode`, `decodeValueG_encode_deep` — an encoded value round-trips iff `within`,
+  else the nesting error;
+* `decode_value_guarded` — the same for the real guard `arrGuard`.
+-/
+
+namespace ValueMath
+open FalkorCore
+
+variable {F : Type}
+variable (co : CodecOps F)
+
+/-- `decode_value(r, depth)` (value.rs) with the list arm's guard `g len rest` (true =
+admitted), checked after the length is read and before any element. -/
+def decodeValueG (g : Nat → List (Tok F) → Bool) : Nat → Nat → List (Tok F) → Except DErr (V F × List (Tok F))
+  | 0, depth, _ => if depth > MAX_VALUE_NESTING then .error .nesting else .error .other
+  | fuel + 1, depth, toks =>
+    if depth > MAX_VALUE_NESTING then .error .nesting else
+    match toks with
+    | .u tag :: rest =>
+      if tag = T_NULL then .ok (.null, rest)
+      else if tag = T_BOOL then match rest with
+        | .s i :: r => .ok (.bool (i ≠ 0), r) | _ => .error .other
+      else if tag = T_INT64 then match rest with
+        | .s i :: r => .ok (.int i, r) | _ => .error .other
+      else if tag = T_DOUBLE then match rest with
+        | .d f :: r => .ok (.float f, r) | _ => .error .other
+      else if tag = T_STRING ∨ tag = T_INTERN + T_STRING then match rest with
+        | .buf b :: r =>
+          .ok (.str (co.fromUtf8Lossy (if b.getLast? = some 0 then b.dropLast else b)), r)
+        | _ => .error .other
+      else if tag = T_ARRAY then match rest with
+        | .u len :: r =>
+          if g len r then (decodeN fuel (depth + 1) len r).map (fun (l, r') => (.list l, r'))
+          else .error .other
+        | _ => .error .other
+      else if tag = T_POINT then match rest with
+        | .d a :: .d b :: r => .ok (.point (co.narrow a) (co.narrow b), r) | _ => .error .other
+      else if tag = T_VECTOR_F32 then match rest with
+        | .buf b :: r => match readVec co b with
+          | some v => .ok (.vec v, r)
+          | none => .error .other
+        | _ => .error .other
+      else if tag = T_DATETIME then match rest with
+        | .s i :: r => .ok (.datetime i, r) | _ => .error .other
+      else if tag = T_DATE then match rest with
+        | .s i :: r => .ok (.date i, r) | _ => .error .other
+      else if tag = T_TIME then match rest with
+        | .s i :: r => .ok (.time i, r) | _ => .error .other
+      else if tag = T_DURATION then match rest with
+        | .s i :: r => .ok (.duration i, r) | _ => .error .other
+      else .error .other
+    | _ => .error .other
+where
+  /-- `for _ in 0..len { items.push(decode_value(r, depth + 1)?) }`. -/
+  decodeN : Nat → Nat → Nat → List (Tok F) → Except DErr (List (V F) × List (Tok F))
+  | _, _, 0, r => .ok ([], r)
+  | fuel, depth, n + 1, r => match decodeValueG g fuel depth r with
+    | .ok (x, r') => (decodeN fuel depth n r').map (fun (xs, r'') => (x :: xs, r''))
+    | .error e => .error e
+
+/-! ## The real guard -/
+
+/-- `Reader::remaining`: `unknown` is the trait default (`None`: an RDB, the `GRAPH.COPY`
+pipe); `bytes w` is a reader over the whole payload (`BufferedReader::from_slice`,
+`StreamReader`), where token `t` takes `w t` bytes. -/
+inductive Rem (F : Type) where
+  | unknown
+  | bytes (w : Tok F → Nat)
+
+def Rem.left : Rem F → List (Tok F) → Option Nat
+  | .unknown, _ => none
+  | .bytes w, r => some (r.map w).sum
+
+/-- Every token takes at least 8 bytes: an 8-byte word (after a tag byte in the tagged
+layout), and a buffer's bytes after its length (redis_layer `vecWrite`, `Stream.sRecord`). -/
+def Rem.WF : Rem F → Prop
+  | .unknown => True
+  | .bytes w => ∀ t, 8 ≤ w t
+
+def MIN_ENTRY_BYTES : Nat := 8
+def ISIZE_MAX : Nat := 2 ^ 63 - 1
+
+/-- `entries_to_reserve(r, count)` (serialization.rs) succeeds. -/
+def entriesOk (left : Option Nat) (count : Nat) : Bool :=
+  match left with
+  | some k => !(decide (count > k / MIN_ENTRY_BYTES))
+  | none => true
+
+/-- The list arm's guard: `entries_to_reserve`, then `n.checked_mul(sz).is_none_or(|b| b >
+isize::MAX / 2)` refused (an overflowing product is above `isize::MAX / 2` too). -/
+def arrGuard (rm : Rem F) (sz : Nat) (len : Nat) (r : List (Tok F)) : Bool :=
+  entriesOk (rm.left r) len && decide (len * sz ≤ ISIZE_MAX / 2)
+
+/-- A guard that admits every length the tokens left can back, on inputs of at most `N`
+tokens. -/
+def SoundUpTo (g : Nat → List (Tok F) → Bool) (N : Nat) : Prop :=
+  ∀ n r, n ≤ r.length → r.length ≤ N → g n r = true
+
+theorem sum_map_ge (w : Tok F → Nat) (hw : ∀ t, 8 ≤ w t) (r : List (Tok F)) :
+    8 * r.length ≤ (r.map w).sum := by
+  induction r with
+  | nil => simp
+  | cons t r ih => have := hw t; simp only [List.map_cons, List.sum_cons, List.length_cons]; omega
+
+/-- **The guard admits what the input holds**: a length the tokens left can back passes
+`entries_to_reserve` (8 bytes a token) and the size check, on any input of at most
+`isize::MAX / 2 / size_of::<Value>()` tokens (`≥ 2^58` for any `Value` of at most 32 bytes:
+more than memory holds). -/
+theorem arrGuard_sound (rm : Rem F) (hrm : rm.WF) (sz : Nat) :
+    SoundUpTo (arrGuard rm sz) (ISIZE_MAX / 2 / sz) := by
+  intro n r hn hN
+  have hsz : n * sz ≤ ISIZE_MAX / 2 :=
+    Nat.le_trans (Nat.mul_le_mul_right sz (Nat.le_trans hn hN)) (Nat.div_mul_le_self _ _)
+  cases rm with
+  | unknown => simp [arrGuard, Rem.left, entriesOk, hsz]
+  | bytes w =>
+    have h8 := sum_map_ge w hrm r
+    have : n ≤ (r.map w).sum / MIN_ENTRY_BYTES :=
+      (Nat.le_div_iff_mul_le (by decide)).2 (by simp only [MIN_ENTRY_BYTES]; omega)
+    simp [arrGuard, Rem.left, entriesOk, hsz]; omega
+
+/-- **What the guard refuses**: on a reader that knows what is left, a length above
+`left / 8` (the `GRAPH.RESTORE` test `the payload claims … entries`). -/
+theorem arrGuard_refuses (w : Tok F → Nat) (sz len : Nat) (r : List (Tok F))
+    (h : len > (r.map w).sum / MIN_ENTRY_BYTES) : arrGuard (.bytes w) sz len r = false := by
+  simp [arrGuard, Rem.left, entriesOk, h]
+
+/-! ## The cap and the recursion bound, for any guard -/
+
+theorem decodeValueG_refuses_past_cap (g : Nat → List (Tok F) → Bool) (fuel d : Nat) (toks : List (Tok F))
+    (h : d > MAX_VALUE_NESTING) : decodeValueG co g fuel d toks = .error .nesting := by
+  cases fuel <;> (unfold decodeValueG; simp [h])
+
+/-- The deepest `decode_value` call a decode makes (ghost, mirrors `decodeValueG`). -/
+def reachG (g : Nat → List (Tok F) → Bool) : Nat → Nat → List (Tok F) → Nat
+  | 0, depth, _ => depth
+  | fuel + 1, depth, toks =>
+    if depth > MAX_VALUE_NESTING then depth else
+    match toks with
+    | .u tag :: .u len :: r =>
+      if tag = T_ARRAY then (if g len r then max depth (reachN fuel (depth + 1) len r) else depth)
+      else depth
+    | _ => depth
+where
+  reachN : Nat → Nat → Nat → List (Tok F) → Nat
+  | _, depth, 0, _ => depth
+  | fuel, depth, n + 1, r => max (reachG g fuel depth r) (match decodeValueG co g fuel depth r with
+    | .ok (_, r') => reachN fuel depth n r'
+    | .error _ => depth)
+
+/-- **Bounded recursion**: from the top-level call, no call is made at a depth above
+`MAX + 1`, whatever the guard and the input. -/
+theorem decodeValueG_reach (g : Nat → List (Tok F) → Bool) : ∀ (fuel d : Nat) (toks : List (Tok F)),
+    d ≤ MAX_VALUE_NESTING + 1 → reachG co g fuel d toks ≤ MAX_VALUE_NESTING + 1 := by
+  intro fuel
+  induction fuel with
+  | zero => intro d toks h; simp [reachG]; omega
+  | succ f ih =>
+    intro d toks h
+    have hN : ∀ n d r, d ≤ MAX_VALUE_NESTING + 1 → reachG.reachN co g f d n r ≤ MAX_VALUE_NESTING + 1 := by
+      intro n
+      induction n with
+      | zero => intro d r h; simp [reachG.reachN]; omega
+      | succ n ihn =>
+        intro d r h
+        simp only [reachG.reachN]
+        refine Nat.max_le.2 ⟨ih d r h, ?_⟩
+        split
+        · exact ihn _ _ h
+        · exact h
+    unfold reachG
+    repeat' split
+    all_goals first
+      | exact h
+      | exact Nat.max_le.2 ⟨h, hN _ _ _ (by omega)⟩
+
+/-! ## Agreement with the unguarded decoder -/
+
+/-- `n` elements consume at least `n` tokens, given that one value consumes at least one. -/
+theorem decodeN_consumes (f : Nat)
+    (hA : ∀ d toks x r', decodeValue co f d toks = .ok (x, r') → r'.length < toks.length) :
+    ∀ d n r l r', decodeValue.decodeN co f d n r = .ok (l, r') → n + r'.length ≤ r.length := by
+  intro d n
+  induction n with
+  | zero => intro r l r' h; simp [decodeValue.decodeN] at h; obtain ⟨-, rfl⟩ := h; simp
+  | succ n ihn =>
+    intro r l r' h
+    simp only [decodeValue.decodeN] at h
+    split at h
+    · rename_i x r1 hx
+      have h1 := hA _ _ _ _ hx
+      cases hq : decodeValue.decodeN co f d n r1 with
+      | error e => rw [hq] at h; cases h
+      | ok q =>
+        obtain ⟨l2, r2⟩ := q
+        rw [hq] at h
+        simp [Except.map] at h
+        obtain ⟨-, rfl⟩ := h
+        have := ihn _ _ _ hq
+        omega
+    · cases h
+
+/-- A successful decode consumes at least one token. -/
+theorem decodeValue_consumes : ∀ fuel d toks x r',
+    decodeValue co fuel d toks = .ok (x, r') → r'.length < toks.length := by
+  intro fuel
+  induction fuel with
+  | zero => intro d toks x r' h; unfold decodeValue at h; split at h <;> cases h
+  | succ f ih =>
+    intro d toks x r' h
+    have hN := decodeN_consumes co f ih
+    unfold decodeValue at h
+    by_cases hd : d > MAX_VALUE_NESTING
+    · rw [ite_eq_left hd] at h; cases h
+    rw [ite_eq_right hd] at h
+    rcases toks with _ | ⟨t, rest⟩
+    · cases h
+    cases t with
+    | s _ => cases h
+    | d _ => cases h
+    | buf _ => cases h
+    | u tag =>
+      simp only at h
+      by_cases t0 : tag = T_NULL
+      · rw [ite_eq_left t0] at h
+        repeat' split at h
+        all_goals first | (cases h; done) | (cases h; simp; done) | (cases h; simp; omega)
+      rw [ite_eq_right t0] at h
+      by_cases t1 : tag = T_BOOL
+      · rw [ite_eq_left t1] at h
+        repeat' split at h
+        all_goals first | (cases h; done) | (cases h; simp; done) | (cases h; simp; omega)
+      rw [ite_eq_right t1] at h
+      by_cases t2 : tag = T_INT64
+      · rw [ite_eq_left t2] at h
+        repeat' split at h
+        all_goals first | (cases h; done) | (cases h; simp; done) | (cases h; simp; omega)
+      rw [ite_eq_right t2] at h
+      by_cases t3 : tag = T_DOUBLE
+      · rw [ite_eq_left t3] at h
+        repeat' split at h
+        all_goals first | (cases h; done) | (cases h; simp; done) | (cases h; simp; omega)
+      rw [ite_eq_right t3] at h
+      by_cases t4 : tag = T_STRING ∨ tag = T_INTERN + T_STRING
+      · rw [ite_eq_left t4] at h
+        repeat' split at h
+        all_goals first | (cases h; done) | (cases h; simp; done) | (cases h; simp; omega)
+      rw [ite_eq_right t4] at h
+      by_cases t5 : tag = T_ARRAY
+      · rw [ite_eq_left t5] at h
+        split at h
+        · rename_i len r
+          cases hq : decodeValue.decodeN co f (d + 1) len r with
+          | error e => rw [hq] at h; cases h
+          | ok q =>
+            obtain ⟨l, r2⟩ := q
+            rw [hq] at h
+            simp only [Except.map, Except.ok.injEq, Prod.mk.injEq] at h
+            obtain ⟨-, rfl⟩ := h
+            have := hN _ _ _ _ _ hq
+            simp; omega
+        · cases h
+      rw [ite_eq_right t5] at h
+      by_cases t6 : tag = T_POINT
+      · rw [ite_eq_left t6] at h
+        repeat' split at h
+        all_goals first | (cases h; done) | (cases h; simp; done) | (cases h; simp; omega)
+      rw [ite_eq_right t6] at h
+      by_cases t7 : tag = T_VECTOR_F32
+      · rw [ite_eq_left t7] at h
+        repeat' split at h
+        all_goals first | (cases h; done) | (cases h; simp; done) | (cases h; simp; omega)
+      rw [ite_eq_right t7] at h
+      by_cases t8 : tag = T_DATETIME
+      · rw [ite_eq_left t8] at h
+        repeat' split at h
+        all_goals first | (cases h; done) | (cases h; simp; done) | (cases h; simp; omega)
+      rw [ite_eq_right t8] at h
+      by_cases t9 : tag = T_DATE
+      · rw [ite_eq_left t9] at h
+        repeat' split at h
+        all_goals first | (cases h; done) | (cases h; simp; done) | (cases h; simp; omega)
+      rw [ite_eq_right t9] at h
+      by_cases t10 : tag = T_TIME
+      · rw [ite_eq_left t10] at h
+        repeat' split at h
+        all_goals first | (cases h; done) | (cases h; simp; done) | (cases h; simp; omega)
+      rw [ite_eq_right t10] at h
+      by_cases t11 : tag = T_DURATION
+      · rw [ite_eq_left t11] at h
+        repeat' split at h
+        all_goals first | (cases h; done) | (cases h; simp; done) | (cases h; simp; omega)
+      rw [ite_eq_right t11] at h
+      cases h
+
+/-- What the guard changes: either nothing, or an `Err` (`other`) where the unguarded decoder
+fails too, on any input the guard is sound for. -/
+def GRel {α : Type} (a b : Except DErr α) : Prop :=
+  a = b ∨ (a = .error .other ∧ ∀ p, b ≠ .ok p)
+
+theorem decodeValueG_rel (g : Nat → List (Tok F) → Bool) (N : Nat) (hg : SoundUpTo g N) :
+    ∀ fuel d toks, toks.length ≤ N →
+      GRel (decodeValueG co g fuel d toks) (decodeValue co fuel d toks) := by
+  intro fuel
+  induction fuel with
+  | zero => intro d toks _; left; simp [decodeValueG, decodeValue]
+  | succ f ih =>
+    have hN : ∀ n d r, r.length ≤ N →
+        GRel (decodeValueG.decodeN co g f d n r) (decodeValue.decodeN co f d n r) := by
+      intro n
+      induction n with
+      | zero => intro d r _; left; simp [decodeValueG.decodeN, decodeValue.decodeN]
+      | succ n ihn =>
+        intro d r hr
+        simp only [decodeValueG.decodeN, decodeValue.decodeN]
+        rcases ih d r hr with heq | ⟨hG, hO⟩
+        · rw [heq]
+          cases hv : decodeValue co f d r with
+          | error e => left; rfl
+          | ok q =>
+            obtain ⟨x, r1⟩ := q
+            have h1 := decodeValue_consumes co f d r x r1 hv
+            rcases ihn d r1 (by omega) with heq2 | ⟨hG2, hO2⟩
+            · left; simp only []; rw [heq2]
+            · right
+              simp only [hG2, Except.map, true_and]
+              intro p hp
+              cases hq : decodeValue.decodeN co f d n r1 with
+              | error e => rw [hq] at hp; cases hp
+              | ok q => exact hO2 q hq
+        · rw [hG]
+          right
+          refine ⟨rfl, fun p hp => ?_⟩
+          cases hv : decodeValue co f d r with
+          | error e => rw [hv] at hp; cases hp
+          | ok q => exact hO q hv
+    intro d toks htoks
+    by_cases hd : d > MAX_VALUE_NESTING
+    · left
+      rw [decodeValueG_refuses_past_cap co g _ _ _ hd, decodeValue_refuses_past_cap co _ _ _ hd]
+    rcases toks with _ | ⟨t, rest⟩
+    · left; simp [decodeValueG, decodeValue, hd]
+    cases t with
+    | s _ => left; simp [decodeValueG, decodeValue, hd]
+    | d _ => left; simp [decodeValueG, decodeValue, hd]
+    | buf _ => left; simp [decodeValueG, decodeValue, hd]
+    | u tag =>
+      by_cases ta : tag = T_ARRAY
+      · subst ta
+        rcases rest with _ | ⟨t2, r⟩
+        · left
+          simp [decodeValueG, decodeValue, hd, T_NULL, T_BOOL, T_INT64, T_DOUBLE, T_STRING, T_INTERN, T_ARRAY]
+        cases t2 with
+        | u len =>
+          have hr : r.length ≤ N := by simp at htoks; omega
+          have eG : decodeValueG co g (f + 1) d (.u T_ARRAY :: .u len :: r) =
+              if g len r then (decodeValueG.decodeN co g f (d + 1) len r).map (fun (l, r') => (.list l, r'))
+              else .error .other := by
+            simp [decodeValueG, hd, T_NULL, T_BOOL, T_INT64, T_DOUBLE, T_STRING, T_INTERN, T_ARRAY]
+          have eO : decodeValue co (f + 1) d (.u T_ARRAY :: .u len :: r) =
+              (decodeValue.decodeN co f (d + 1) len r).map (fun (l, r') => (.list l, r')) := by
+            simp [decodeValue, hd, T_NULL, T_BOOL, T_INT64, T_DOUBLE, T_STRING, T_INTERN, T_ARRAY]
+          rw [eG, eO]
+          by_cases hgl : g len r = true
+          · rw [ite_eq_left hgl]
+            rcases hN len (d + 1) r hr with heq | ⟨hG, hO⟩
+            · left; rw [heq]
+            · right
+              simp only [hG, Except.map, true_and]
+              intro p hp
+              cases hq : decodeValue.decodeN co f (d + 1) len r with
+              | error e => rw [hq] at hp; cases hp
+              | ok q => exact hO q hq
+          · simp only [hgl]
+            right
+            refine ⟨rfl, fun p hp => ?_⟩
+            cases hq : decodeValue.decodeN co f (d + 1) len r with
+            | error e => rw [hq] at hp; cases hp
+            | ok q =>
+              obtain ⟨l, r'⟩ := q
+              have := decodeN_consumes co f (decodeValue_consumes co f) _ _ _ _ _ hq
+              exact hgl (hg len r (by omega) hr)
+        | _ => left; simp [decodeValueG, decodeValue, hd, T_NULL, T_BOOL, T_INT64, T_DOUBLE, T_STRING, T_INTERN, T_ARRAY]
+      · left
+        unfold decodeValueG decodeValue
+        rw [ite_eq_right hd, ite_eq_right hd]
+        simp only [ta, ite_false]
+        rfl
+
+/-! ## The headline properties, for the guarded decoder -/
+
+/-- **Decodes exactly as before below the cap**: with a sound guard, `decode_value(r, d)`
+succeeds with `(v, rest)` iff the uncapped decoder does and `v` is `within` the cap. -/
+theorem decodeValueG_agrees (g : Nat → List (Tok F) → Bool) (N : Nat) (hg : SoundUpTo g N)
+    (fuel d : Nat) (toks : List (Tok F)) (htoks : toks.length ≤ N) :
+    (decodeValueG co g fuel d toks).toOption = capped d (decodeUncapped co fuel toks) := by
+  rw [← decodeValue_agrees]
+  rcases decodeValueG_rel co g N hg fuel d toks htoks with h | ⟨h1, h2⟩
+  · rw [h]
+  · rw [h1]
+    cases hv : decodeValue co fuel d toks with
+    | error e => rfl
+    | ok p => exact absurd hv (h2 p)
+
+/-- **Round-trip below the cap**: a storable value `within` the cap decodes to itself. -/
+theorem decodeValueG_encode (g : Nat → List (Tok F) → Bool) (N : Nat) (hg : SoundUpTo g N)
+    (fuel d : Nat) (v : V F) (rest : List (Tok F)) (hs : sizeOf v < fuel)
+    (hst : Storable v) (hw : within d v = true) (hN : (encode co v ++ rest).length ≤ N) :
+    decodeValueG co g fuel d (encode co v ++ rest) = .ok (v, rest) := by
+  have h := decodeValue_encode co fuel d v rest hs hst hw
+  rcases decodeValueG_rel co g N hg fuel d _ hN with h1 | ⟨-, h2⟩
+  · rw [h1, h]
+  · exact absurd h (h2 _)
+
+theorem encode_length_pos (v : V F) : 1 ≤ (encode co v).length := by
+  cases v <;> simp [encode]
+
+theorem encodeList_length_ge (l : List (V F)) : l.length ≤ (encodeList co l).length := by
+  induction l with
+  | nil => simp
+  | cons x xs ih =>
+    have := encode_length_pos co x
+    simp only [encodeList, List.length_append, List.length_cons]; omega
+
+/-- **Refused past the cap**: a storable value that is not `within` the cap is the nesting
+error, not the guard's: every list length in an encoded value is backed by its elements. -/
+theorem decodeValueG_encode_deep (g : Nat → List (Tok F) → Bool) (N : Nat) (hg : SoundUpTo g N) :
+    ∀ (fuel d : Nat) (v : V F) (rest : List (Tok F)), sizeOf v < fuel → Storable v →
+      within d v = false → (encode co v ++ rest).length ≤ N →
+      decodeValueG co g fuel d (encode co v ++ rest) = .error .nesting := by
+  intro fuel
+  induction fuel with
+  | zero => intro d v rest h; omega
+  | succ f ih =>
+    intro d v rest hs hst hw hlen
+    by_cases hd : d > MAX_VALUE_NESTING
+    · exact decodeValueG_refuses_past_cap co g _ _ _ hd
+    have hd' : d ≤ MAX_VALUE_NESTING := by omega
+    have hN : ∀ (d' : Nat) (l : List (V F)) (r : List (Tok F)), sizeOf l < f → StorableList l →
+        withinL d' l = false → (encodeList co l ++ r).length ≤ N →
+        decodeValueG.decodeN co g f d' l.length (encodeList co l ++ r) = .error .nesting := by
+      intro d' l
+      induction l with
+      | nil => intro r _ _ h; simp [withinL] at h
+      | cons x xs ihl =>
+        intro r hsz hsl hwl hl
+        simp only [StorableList] at hsl
+        simp only [encodeList, List.length_cons, List.append_assoc, decodeValueG.decodeN]
+        simp only [encodeList, List.append_assoc] at hl
+        have hl' : (encodeList co xs ++ r).length ≤ N := by
+          simp only [List.length_append] at hl ⊢; omega
+        by_cases hx : within d' x = true
+        · rw [decodeValueG_encode co g N hg f d' x _ (by simp at hsz; omega) hsl.1 hx hl]
+          have hxs : withinL d' xs = false := by simpa [withinL, hx] using hwl
+          simp [ihl r (by simp at hsz; omega) hsl.2 hxs hl', Except.map]
+        · rw [ih d' x _ (by simp at hsz; omega) hsl.1 (by simpa using hx) hl]
+    cases v with
+    | list l =>
+      simp only [Storable] at hst
+      have hwl : withinL (d + 1) l = false := by simpa [within, hd'] using hw
+      simp only [encode, List.cons_append, List.nil_append] at hlen ⊢
+      have hl : (encodeList co l ++ rest).length ≤ N := by simp only [List.length_cons] at hlen; omega
+      have hgl : g l.length (encodeList co l ++ rest) = true :=
+        hg _ _ (by have := encodeList_length_ge co l; simp only [List.length_append]; omega) hl
+      unfold decodeValueG
+      simp [hd, T_NULL, T_BOOL, T_INT64, T_DOUBLE, T_STRING, T_INTERN, T_ARRAY, hgl,
+        hN (d + 1) l rest (by simp at hs; omega) hst hwl hl, Except.map]
+    | _ => simp [within, hd'] at hw
+
+/-! ## The real guard -/
+
+/-- `decode_value` over any reader (`rm`, `sz = size_of::<Value>()`) on an input of fewer
+than `isize::MAX / 2 / sz` tokens: below the cap it decodes exactly what the unguarded
+decoder does, and an encoded value round-trips iff `within` the cap, else the nesting error. -/
+theorem decode_value_guarded (rm : Rem F) (hrm : rm.WF) (sz fuel d : Nat) (v : V F)
+    (rest : List (Tok F)) (hs : sizeOf v < fuel) (hst : Storable v)
+    (hlen : (encode co v ++ rest).length ≤ ISIZE_MAX / 2 / sz) :
+    decodeValueG co (arrGuard rm sz) fuel d (encode co v ++ rest) =
+      if within d v then .ok (v, rest) else .error .nesting := by
+  have hg := arrGuard_sound rm hrm sz
+  cases hw : within d v
+  · exact decodeValueG_encode_deep co _ _ hg fuel d v rest hs hst hw hlen
+  · exact decodeValueG_encode co _ _ hg fuel d v rest hs hst hw hlen
+
+end ValueMath

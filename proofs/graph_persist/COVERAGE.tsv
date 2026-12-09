@@ -9,12 +9,15 @@ graph/src/graph/graphblas/serialization.rs	read_double	58	AXIOMATISED	trait meth
 graph/src/graph/graphblas/serialization.rs	read_buffer	59	AXIOMATISED	trait method = Tok constructor (Codec.Tok); BufferedWriter/Reader tagged words assumed inverse
 graph/src/graph/graphblas/serialization.rs	encode	34	PROVEN	Traits.encode_call (the required method: a call through the trait runs the implementor's; implementors are rows 15/16)
 graph/src/graph/graphblas/serialization.rs	encode_with_range	40	PROVEN	Traits.encode_with_range_default_panics (the default is unimplemented!(): panics whatever the arguments, writes nothing), encode_with_range_override
-graph/src/graph/graphblas/serialization.rs	decode	64	PROVEN	Traits.decode_call (the required method: a call through the trait runs the implementor's; implementors are rows 17/18)
-graph/src/graph/graphblas/serialization.rs	decode_with_count	76	PROVEN	Traits.decode_with_count_default_panics (unimplemented!(): panics whatever the arguments, reads nothing), decode_with_count_override
-graph/src/graph/graphblas/serialization.rs	from_u64	150	PROVEN	Persist.St.ofU_iff (from_u64 v = Some s iff s as u64 = v), St.ofU_none (v >= 12 refused: CchIndices = 10, Final = 11 are the last tags), St.ofU_toU
-graph/src/graph/graphblas/serialization.rs	encode	178	PROVEN	Layout.roaring_roundtrip, encoded_len_mult8
-graph/src/graph/graphblas/serialization.rs	decode	206	PROVEN	Layout.roaring_roundtrip, encoded_len_mult8 (length check never rejects own output)
-graph/src/graph/graphblas/serialization.rs	decode_with_count	227	PROVEN	Layout.roaring_roundtrip; count check (#2996: try_from + checked_mul): countCheck_in_bounds (every bytes[i*8..(i+1)*8] in range), countCheck_own; before #2996 a count of 2^61 matched an empty buffer
+graph/src/graph/graphblas/serialization.rs	remaining	64	PROVEN	value_math NestingGuard.Rem.unknown (Rem.left = none): arrGuard_sound
+graph/src/graph/graphblas/serialization.rs	entries_to_reserve	78	PROVEN	value_math NestingGuard.entriesOk (usize::try_from total on 64-bit): arrGuard_sound (admits every count the input holds, 8 bytes an entry), arrGuard_refuses
+graph/src/graph/graphblas/serialization.rs	reserve_entries	96	PROVEN	value_math NestingGuard.entriesOk, then Vec::try_reserve (allocator, Err not panic): arrGuard_sound, arrGuard_refuses
+graph/src/graph/graphblas/serialization.rs	decode	108	PROVEN	Traits.decode_call (the required method: a call through the trait runs the implementor's; implementors are rows 17/18)
+graph/src/graph/graphblas/serialization.rs	decode_with_count	120	PROVEN	Traits.decode_with_count_default_panics (unimplemented!(): panics whatever the arguments, reads nothing), decode_with_count_override
+graph/src/graph/graphblas/serialization.rs	from_u64	194	PROVEN	Persist.St.ofU_iff (from_u64 v = Some s iff s as u64 = v), St.ofU_none (v >= 12 refused: CchIndices = 10, Final = 11 are the last tags), St.ofU_toU
+graph/src/graph/graphblas/serialization.rs	encode	222	PROVEN	Layout.roaring_roundtrip, encoded_len_mult8
+graph/src/graph/graphblas/serialization.rs	decode	250	PROVEN	Layout.roaring_roundtrip, encoded_len_mult8 (length check never rejects own output)
+graph/src/graph/graphblas/serialization.rs	decode_with_count	271	PROVEN	Layout.roaring_roundtrip; count check (#2996: try_from + checked_mul): countCheck_in_bounds (every bytes[i*8..(i+1)*8] in range), countCheck_own; before #2996 a count of 2^61 matched an empty buffer
 src/redis_type.rs	io_cache_size	72	PROVEN	RedisType.ioCacheSize: ioCacheSize_spec, cache_size_on_load (RedisModule_GetContextFromIO = FFI; the configured CACHE_SIZE is the input)
 src/redis_type.rs	io_key_name	87	PROVEN	RedisType.ioKeyName: ioKeyName_spec (GetKeyNameFromIO/StringPtrLen results are inputs)
 src/redis_type.rs	graph_rdb_load	100	PROVEN	RedisType.loadWhole/loadPartial: load_main_last, load_main_first (registry Arc = key value = finished graph, no vkey registered, any key order); decoder Persist.multi_load; cacheOnLoad: cache_size_on_load (W5-rdb-1 fixed by #3262 361f62ac1)
@@ -49,10 +52,10 @@ graph/src/graph/graph.rs	build_composite_key	4794	PROVEN	Constraint.rust_C_uniqu
 src/serializers/encoder/mod.rs	rdb_save_graph	12	PROVEN	Persist.buildPayloads + encodeGraph (key_count 1): load_encode; byte layer redis_layer rdb_roundtrip
 src/serializers/encoder/mod.rs	rdb_save_graph_key	22	PROVEN	Persist.encodeGraph: load_encode, key_rt (any key_count); byte layer redis_layer rdb_roundtrip
 src/serializers/encoder/mod.rs	pipe_save_graph	45	PROVEN	Persist.encodeGraph (name = graph.name): load_encode; byte layer redis_layer pipe_roundtrip
-src/serializers/encoder/mod.rs	vec_save_graph	60	PROVEN	Persist.encodeGraph: load_encode, truncated_payload_eof; byte layer redis_layer vec_roundtrip
-src/serializers/encoder/mod.rs	encode_graph	69	PROVEN	Persist.encodeGraph/encDir/encPayload: load_encode, key_rt, decDir_rt, payload_rt, entry_rt
-src/serializers/encoder/mod.rs	build_multi_key_payloads	96	PROVEN	Persist.buildMulti/fillKey/keysFrom: fillKey_spec, multi_key_tiles, multi_key_bound, multi_key_all_placed, multi_key_matrices
-src/serializers/encoder/mod.rs	build_payloads	193	PROVEN	Persist.buildPayloads: load_encode, fold_build, buildPayloads_bounds
+src/serializers/encoder/mod.rs	vec_save_graph	62	PROVEN	Persist.encodeGraph: load_encode, truncated_payload_eof; byte layer redis_layer vec_roundtrip
+src/serializers/encoder/mod.rs	encode_graph	71	PROVEN	Persist.encodeGraph/encDir/encPayload: load_encode, key_rt, decDir_rt, payload_rt, entry_rt
+src/serializers/encoder/mod.rs	build_multi_key_payloads	98	PROVEN	Persist.buildMulti/fillKey/keysFrom: fillKey_spec, multi_key_tiles, multi_key_bound, multi_key_all_placed, multi_key_matrices
+src/serializers/encoder/mod.rs	build_payloads	195	PROVEN	Persist.buildPayloads: load_encode, fold_build, buildPayloads_bounds
 src/serializers/decoder/mod.rs	push_tensor	56	PROVEN	Persist.decTn/decTns (decode a tensor, then check_type_fits on its index): decTns_rt, decTns_rt0, decTn_refuses
 src/serializers/decoder/mod.rs	check_type_fits	67	PROVEN	Persist.checkTypeFits: checkTypeFits_false (index > maxTypeId = 65534 with edges refused), decTn_refuses
 src/serializers/decoder/mod.rs	decode_payload_directory	80	PROVEN	Persist.decDir/decDirEntry/St.accepted: decDir_rt (with buildPayloads_accepted, EntryOK.accepted), decDirEntry_refuses, decDir_refuses_cch
