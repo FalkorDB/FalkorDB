@@ -427,7 +427,6 @@ pip install -r tests/requirements.txt
 - run e2e and function tests with `pytest tests/test_e2e.py tests/test_functions.py -vv`
 
 - run MVCC and concurrency tests with `pytest tests/test_mvcc.py tests/test_concurrency.py -vv`
-  (`test_mvcc.py`'s history tests need a module built with `--features test_hooks`, and skip without it)
 
 - run flow tests with `./flow.sh`
 

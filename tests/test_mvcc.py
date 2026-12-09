@@ -3,9 +3,8 @@
 Each history test runs concurrent clients against a graph and checks every read and the final
 state against a serial replay of the committed writes (see `mvcc_history`). It runs until the
 server's counters (`GRAPH.DEBUG MVCC_STATS`) show the interleavings it is about, and fails if
-they never happen. The tests size index builds with `GRAPH.DEBUG INDEX_BUILD`, which needs a
-build with the `test_hooks` feature (`cargo build --release --features test_hooks`); against one
-without it they skip, or fail when FALKORDB_TEST_HOOKS=1.
+they never happen. The tests size index builds with `GRAPH.DEBUG INDEX_BUILD`, so a test-sized
+graph builds in many batches.
 
 Knobs, all optional: MVCC_SEED, MVCC_NODES, MVCC_WRITERS, MVCC_READERS, MVCC_MIN_SECONDS,
 MVCC_MAX_SECONDS. A soak is the same tests with a larger MVCC_MIN_SECONDS, run in a loop.
@@ -190,7 +189,6 @@ def test_mvcc_index_build_survives_rdb_snapshot_and_reload(tmp_path):
     srv = Server(tmp_path / "server")
     c = srv.conn
     try:
-        mh.require_test_hooks(c)
         seed = mh.env_int("MVCC_SEED", random.randrange(1 << 30))
         w = mh.Workload(seed, mh.env_int("MVCC_NODES", 300) * 6)
         w.load(c, LIVE)
@@ -302,7 +300,6 @@ def test_mvcc_replica_matches_master(tmp_path):
         while replica.conn.info("replication")["master_link_status"] != "up":
             assert time.monotonic() < deadline, "replica never linked"
             time.sleep(0.05)
-        mh.require_test_hooks(master.conn)
         run, oracle = mh.check_run(master.conn, "127.0.0.1", master.port, LIVE, SHADOW, bulk=True,
                                    required=[
             "bulk_write", "concurrent_publish", "concurrent_publish_refused", "stale_rerun",

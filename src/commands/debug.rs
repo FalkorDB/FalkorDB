@@ -14,18 +14,16 @@
 //!   about, and an operator can see which MVCC paths writes and builds take.
 //! - `INDEX_BUILD`: every native index build batch reads `batch` entities, then holds what it
 //!   read `delay_ms` before it publishes, as a large batch's read would; `0 0` goes back to the
-//!   builder's own sizing (`online_build::set_test_sizing`). For concurrency tests: a
+//!   builder's own sizing ([`online_build::set_test_sizing`]). For concurrency tests: a
 //!   test-sized graph otherwise builds in one batch. It only slows builds; every size builds the
-//!   same index. `batch` is at most `online_build::MAX_TEST_BATCH`, the builder's own largest
-//!   batch, and `delay_ms` at most `MAX_BUILD_DELAY_MS`, so a stray call slows builds but cannot
-//!   stall them or hold more in memory than a build does. Only in a build with the `test_hooks`
-//!   feature, which only test builds turn on: a shipped build does not have it.
+//!   same index. `batch` is at most [`online_build::MAX_TEST_BATCH`], the builder's own largest
+//!   batch, and `delay_ms` at most [`MAX_BUILD_DELAY_MS`], so a stray call slows builds but
+//!   cannot stall them or hold more in memory than a build does.
 //!
 //! `MVCC_STATS` and `INDEX_BUILD` are this instance's own state, so neither is replicated.
 
 use crate::redis_type::{create_virtual_keys, delete_stale_virtual_keys, finalize_pending_graphs};
 use crate::serializers::DECODE_STATE;
-#[cfg(feature = "test_hooks")]
 use graph::index::falkordb::online_build;
 use graph::mvcc_stats;
 use valkey_module::{Context, NextArg, ValkeyError, ValkeyResult, ValkeyString, ValkeyValue};
@@ -43,7 +41,6 @@ pub fn graph_debug(
     match subcmd.to_uppercase().as_str() {
         "AUX" => debug_aux(ctx, args_iter),
         "MVCC_STATS" => debug_mvcc_stats(args_iter),
-        #[cfg(feature = "test_hooks")]
         "INDEX_BUILD" => debug_index_build(args_iter),
         _ => Err(ValkeyError::String(format!(
             "Unknown DEBUG subcommand: {subcmd}"
@@ -97,10 +94,8 @@ fn debug_mvcc_stats(mut args: impl Iterator<Item = ValkeyString>) -> ValkeyResul
 }
 
 /// The longest `GRAPH.DEBUG INDEX_BUILD` lets a batch hold its read.
-#[cfg(feature = "test_hooks")]
 const MAX_BUILD_DELAY_MS: u64 = 1000;
 
-#[cfg(feature = "test_hooks")]
 fn debug_index_build(mut args: impl Iterator<Item = ValkeyString>) -> ValkeyResult {
     const USAGE: &str = "Usage: GRAPH.DEBUG INDEX_BUILD <batch> <delay_ms>";
     let (Ok(batch), Ok(delay_ms), None) = (args.next_u64(), args.next_u64(), args.next()) else {

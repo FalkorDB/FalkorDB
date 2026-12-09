@@ -93,9 +93,6 @@ jobs:
       cache_key: release
       artifact_name: release-binary
       unit_tests: true
-      # A test build, never shipped: `test` and the fork flow matrix run it. The
-      # feature gives test_mvcc.py its build sizing (GRAPH.DEBUG INDEX_BUILD).
-      features: test_hooks
 
   build-engine-coverage:
     uses: ./.github/workflows/_build-engine.yml
@@ -127,8 +124,7 @@ jobs:
       - name: Run tests
         run: |
           . /data/venv/bin/activate
-          # The engine has test_hooks: test_mvcc.py fails, not skips, without them.
-          FALKORDB_TEST_HOOKS=1 RELEASE=1 pytest tests/test_e2e.py tests/test_functions.py tests/test_mvcc.py tests/test_concurrency.py -vv
+          RELEASE=1 pytest tests/test_e2e.py tests/test_functions.py tests/test_mvcc.py tests/test_concurrency.py -vv
       - name: Run TCK tests
         run: |
           . /data/venv/bin/activate

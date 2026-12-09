@@ -593,25 +593,6 @@ class Run:
         await asyncio.gather(*tasks)
 
 
-def require_test_hooks(conn):
-    """Skip the calling test if the server was built without the `test_hooks` feature, which
-    `GRAPH.DEBUG INDEX_BUILD` needs: a shipped build sizes index builds only its own way, so a
-    test-sized graph builds in one batch and no write lands between two. The probe, `0 0`, is
-    that own sizing. With FALKORDB_TEST_HOOKS=1 (set by CI's test builds, which turn the feature
-    on) a server without it fails the test instead, so a build that lost the feature does not
-    turn these tests into skips unnoticed."""
-    import pytest
-    try:
-        conn.execute_command("GRAPH.DEBUG", "INDEX_BUILD", 0, 0)
-    except ResponseError as e:
-        if "Unknown DEBUG subcommand" not in str(e):
-            raise
-        why = "the server was built without the test_hooks feature (GRAPH.DEBUG INDEX_BUILD)"
-        if os.environ.get("FALKORDB_TEST_HOOKS") == "1":
-            pytest.fail(why + ", which FALKORDB_TEST_HOOKS=1 requires")
-        pytest.skip(why)
-
-
 async def stats(conn):
     flat = await conn.execute_command("GRAPH.DEBUG", "MVCC_STATS")
     return dict(zip(flat[::2], flat[1::2]))
@@ -836,7 +817,6 @@ def check_run(conn, host, port, live, shadow, *, seed=None, nodes=None, writers=
               max_s=None, batch=5, batch_delay_ms=1, ddl_drops=True, load=True,
               index_samples=8, bulk=False):
     """One whole check: load, run until `required`, replay, compare. Returns (run, oracle)."""
-    require_test_hooks(conn)
     seed = seed if seed is not None else env_int("MVCC_SEED", random.randrange(1 << 30))
     nodes = nodes or env_int("MVCC_NODES", 300)
     w = Workload(seed, nodes)

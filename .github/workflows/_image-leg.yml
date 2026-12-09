@@ -339,9 +339,7 @@ jobs:
           for license in LICENSE LICENSE-SSPL LICENSE-AGPL; do
             docker exec "$SERVICE_CONTAINER" test -s "/usr/local/share/licenses/falkordb/$license"
           done
-      # The Rust unit tests run once, in build-engine (_ci-pipeline.yml). The RC image
-      # is a shipped build, without test_hooks, so test_mvcc.py's history tests skip
-      # here; `test` (_ci-pipeline.yml) runs them on a test build.
+      # The Rust unit tests run once, in build-engine (_ci-pipeline.yml).
       - name: Run pytest tests against the RC image
         id: pytest
         run: |

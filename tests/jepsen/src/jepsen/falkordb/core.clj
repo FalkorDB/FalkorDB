@@ -16,7 +16,6 @@
     index  create and drop a Range index on the key (builds beside writers, reads
            served by it once built) and a Fulltext index (turns the write lock on
            and off), with GRAPH.DEBUG INDEX_BUILD making builds take many batches
-           where the module has it (a test_hooks build; not a shipped image)
     pause  SIGSTOP / SIGCONT the server (docker pause / unpause)
     kill   kill -9 and restart it (docker kill / start); with appendfsync
            always, every acknowledged write must survive"
@@ -84,18 +83,10 @@
             :else (do (Thread/sleep 50) (recur (dec tries)))))))
 
 (defn- configure! [test]
-  ;; Process state, so again after every restart. Only a module built with the
-  ;; `test_hooks` feature has INDEX_BUILD; a shipped image does not, and its
-  ;; builds keep the builder's own sizing: a graph this small builds in one batch.
+  ;; Process state, so again after every restart.
   (with-open [j (connect test)]
-    (try
-      (send! j graph-debug "INDEX_BUILD"
-             (str (:build-batch test)) (str (:build-delay-ms test)))
-      (catch JedisDataException e
-        (if (str/includes? (str (.getMessage e)) "Unknown DEBUG subcommand")
-          (warn "GRAPH.DEBUG INDEX_BUILD unavailable (a build without test_hooks):"
-                "index builds keep the builder's own sizing")
-          (throw e))))))
+    (send! j graph-debug "INDEX_BUILD"
+           (str (:build-batch test)) (str (:build-delay-ms test)))))
 
 (defn- wait-loaded
   "Waits until the server answers queries: a restarted one may still be loading
@@ -298,19 +289,11 @@
               (assoc op :type :info, :error [:rows (count rs)])))
 
           :stats
-          ;; An image from before the counters answers that the subcommand is
-          ;; unknown, which is no failure.
-          (let [flat (try (send! j graph-debug "MVCC_STATS")
-                          (catch JedisDataException e
-                            (when-not (str/includes? (str (.getMessage e))
-                                                     "Unknown DEBUG subcommand")
-                              (throw e))))]
+          (let [flat (send! j graph-debug "MVCC_STATS")]
             (assoc op :type :ok,
-                   :value (if flat
-                            (into (sorted-map)
-                                  (map (fn [[k v]] [(keyword (s k)) v]))
-                                  (partition 2 flat))
-                            :unavailable)))
+                   :value (into (sorted-map)
+                                (map (fn [[k v]] [(keyword (s k)) v]))
+                                (partition 2 flat))))
 
           :dups
           (let [rs (rows (send! j graph-ro-query graph-name

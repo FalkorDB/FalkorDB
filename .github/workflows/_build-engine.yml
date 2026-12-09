@@ -75,20 +75,15 @@ jobs:
           cargo "$@"
       - name: Run unit tests
         if: ${{ inputs.unit_tests }}
-        env:
-          FEATURES: ${{ inputs.features }}
         run: |
-          # The features the engine was built with, so the tests of what it ships are run.
-          set --
-          if [ -n "$FEATURES" ]; then set -- --features "$FEATURES"; fi
           # Doctests are linked separately by rustdoc, which ignores RUSTFLAGS and
           # the .cargo rustflags, so the duplicate-symbol allowance for
           # libredisearch_rs.a's bundled std has to come via RUSTDOCFLAGS. Release
           # LTO is off for the test build: the embedded C/Rust archives carry no
           # LLVM bitcode, so a release-LTO doctest fails on a missing .llvmbc.
-          CARGO_PROFILE_RELEASE_LTO=false RUSTDOCFLAGS="-C link-arg=-Wl,--allow-multiple-definition" cargo test --release -p graph "$@"
+          CARGO_PROFILE_RELEASE_LTO=false RUSTDOCFLAGS="-C link-arg=-Wl,--allow-multiple-definition" cargo test --release -p graph
           # The module crate's own unit tests (the RDB codec); `--lib` skips doctests.
-          CARGO_PROFILE_RELEASE_LTO=false cargo test --release -p falkordb-rs --lib "$@"
+          CARGO_PROFILE_RELEASE_LTO=false cargo test --release -p falkordb-rs --lib
       - name: Upload the engine
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

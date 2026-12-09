@@ -30,9 +30,7 @@
 //! [`MvccGraph::commit`]: crate::graph::mvcc_graph::MvccGraph::commit
 //! [`MvccGraph::commit_indexer_batch`]: crate::graph::mvcc_graph::MvccGraph::commit_indexer_batch
 
-use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(feature = "test_hooks")]
-use std::sync::atomic::{AtomicU64, AtomicUsize};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
@@ -135,21 +133,15 @@ pub(crate) const SIZING: Sizing = Sizing {
     catch_up_max: 10_000,
 };
 
-// `GRAPH.DEBUG INDEX_BUILD`'s sizing, with its statics: only in a build with the `test_hooks`
-// feature, which only test builds turn on. Without it every batch uses the builder's own sizing.
-
 /// The largest batch [`set_test_sizing`] is given: the builder's own largest, [`SIZING`]'s
 /// cap, so a test's batch holds no more in memory than a build's own does.
-#[cfg(feature = "test_hooks")]
 pub const MAX_TEST_BATCH: usize = SIZING.cap;
 
 /// The batch size every builder uses instead of its own sizing, or 0 for its own
 /// ([`set_test_sizing`]).
-#[cfg(feature = "test_hooks")]
 static TEST_BATCH: AtomicUsize = AtomicUsize::new(0);
 
 /// How long each batch holds its read before it publishes, in milliseconds ([`set_test_sizing`]).
-#[cfg(feature = "test_hooks")]
 static TEST_BATCH_DELAY_MS: AtomicU64 = AtomicU64::new(0);
 
 /// Make batches read `batch` entities ([`Sizing::test`]) and then sleep `delay_ms` before they
@@ -162,7 +154,6 @@ static TEST_BATCH_DELAY_MS: AtomicU64 = AtomicU64::new(0);
 /// dropped or created again, which its publish then catches up on or finds gone. Slower builds
 /// are all it costs: every size keeps the index right, which is what the builder's own tests
 /// check over sizes ([`Sizing::fixed`]).
-#[cfg(feature = "test_hooks")]
 pub fn set_test_sizing(
     batch: usize,
     delay_ms: u64,
@@ -252,18 +243,13 @@ impl Builder {
         })
     }
 
-    /// The sizing a batch uses now: the test's (`set_test_sizing`, `test_hooks` builds only)
-    /// while one is set, otherwise the builder's own.
-    #[allow(
-        clippy::missing_const_for_fn,
-        reason = "const only without test_hooks, whose atomic load is not const"
-    )]
+    /// The sizing a batch uses now: the test's ([`set_test_sizing`]) while one is set, otherwise
+    /// the builder's own.
     fn sizing(&self) -> Sizing {
-        #[cfg(feature = "test_hooks")]
-        if let batch @ 1.. = TEST_BATCH.load(Ordering::Relaxed) {
-            return Sizing::test(batch);
+        match TEST_BATCH.load(Ordering::Relaxed) {
+            0 => self.sizing,
+            batch => Sizing::test(batch),
         }
-        self.sizing
     }
 
     /// Start the pool with `threads` workers (at least one). Once: a later start does nothing, and
@@ -488,12 +474,9 @@ impl Job {
         if entities > sizing.floor {
             batch.limit_catch_up(sizing.catch_up_max);
         }
-        #[cfg(feature = "test_hooks")]
-        {
-            let delay_ms = TEST_BATCH_DELAY_MS.load(Ordering::Relaxed);
-            if delay_ms > 0 {
-                std::thread::sleep(Duration::from_millis(delay_ms));
-            }
+        let delay_ms = TEST_BATCH_DELAY_MS.load(Ordering::Relaxed);
+        if delay_ms > 0 {
+            std::thread::sleep(Duration::from_millis(delay_ms));
         }
         #[cfg(test)]
         let hold = self.builder.while_reading.lock().take();
@@ -585,7 +568,6 @@ impl Sizing {
     /// catch-up anyway. Above it, the builder's own sizing ([`SIZING`]) with `batch` as its cap:
     /// a batch limits its catch-up as a build's own does, and one that would catch up on too much
     /// halves, so a test's batch holds no more than a build's own and never retries at one size.
-    #[cfg(feature = "test_hooks")]
     pub(crate) const fn test(batch: usize) -> Self {
         if batch <= SIZING.floor {
             Self::fixed(batch)
@@ -599,7 +581,6 @@ impl Sizing {
 
     /// Every batch reads `n` entities, and none limits its catch-up: for tests that set where
     /// batches stop (`set_test_sizing` too).
-    #[cfg(any(test, feature = "test_hooks"))]
     pub(crate) const fn fixed(n: usize) -> Self {
         Self {
             floor: n,
@@ -617,7 +598,6 @@ mod tests {
 
     /// A test's batch up to the builder's floor is fixed; above it, the builder's own sizing
     /// capped at it, so its catch-up is limited as a build's own is.
-    #[cfg(feature = "test_hooks")]
     #[test]
     fn a_test_sizing_above_the_floor_limits_its_catch_up() {
         let small = Sizing::test(25);
