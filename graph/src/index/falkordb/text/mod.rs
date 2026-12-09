@@ -65,7 +65,7 @@ use std::sync::Arc;
 
 use arcstr::ArcStr;
 
-use super::data_structures::cow_btree::{StrRange, StrTree};
+use super::data_structures::cow_btree::{StrRange, StrTree, spike_fixed};
 use super::docs::DocIter;
 use super::encode::{ColumnKey, KeyKind};
 use super::tuples::EncodedTuples;
@@ -251,10 +251,18 @@ impl TextConfig {
     }
 }
 
+/// SPIKE P5: the fan-out of a text column's tree, by build feature (256 as built).
+#[cfg(feature = "ft-fanout-64")]
+pub const TEXT_FANOUT: usize = 64;
+#[cfg(feature = "ft-fanout-16")]
+pub const TEXT_FANOUT: usize = 16;
+#[cfg(not(any(feature = "ft-fanout-64", feature = "ft-fanout-16")))]
+pub const TEXT_FANOUT: usize = 256;
+
 /// One text column: the postings of one attribute of one label or type.
 #[derive(Clone)]
 pub struct TextIndex {
-    tree: StrTree,
+    tree: StrTree<TEXT_FANOUT>,
     /// How many docs the [`ALL_DOCS`] run lists.
     docs: u64,
     config: Arc<TextConfig>,
@@ -372,6 +380,9 @@ impl TextIndex {
         &mut self,
         tuples: &EncodedTuples,
     ) {
+        if spike_fixed() {
+            return self.add_encoded_fixed(tuples);
+        }
         let (all, postings) = postings_of(tuples.tags(KeyKind::Text));
         self.tree.insert_batch(&postings);
         // A term already in the dictionary is left alone: re-adding it would rebuild its page.
@@ -399,6 +410,9 @@ impl TextIndex {
         &mut self,
         tuples: &EncodedTuples,
     ) {
+        if spike_fixed() {
+            return self.remove_encoded_fixed(tuples);
+        }
         let (all, postings) = postings_of(tuples.tags(KeyKind::Text));
         self.tree.remove_batch(&postings);
         // A term no doc holds any more leaves the dictionary.
@@ -419,6 +433,75 @@ impl TextIndex {
                 self.docs -= 1;
             }
         }
+    }
+
+    /// SPIKE P5: [`Self::add_encoded`] with the write-profile's fixes. The insert says which
+    /// keys it brought to the tree, so the dictionary is asked only about a key that landed at
+    /// the end of a page (it may go on in the next one); the [`ALL_DOCS`] tuples go in as one
+    /// batch, which counts those that were not there.
+    fn add_encoded_fixed(
+        &mut self,
+        tuples: &EncodedTuples,
+    ) {
+        let (all, postings) = postings_of(tuples.tags(KeyKind::Text));
+        let mut gained = Vec::new();
+        self.tree
+            .insert_batch_reporting(&postings, Some(&mut gained));
+        let mut new: Vec<ArcStr> = gained
+            .iter()
+            .filter_map(|(key, settled)| {
+                let entry = dictionary_entry(key)?;
+                (*settled || !self.has_key(&entry)).then_some(entry)
+            })
+            .collect();
+        new.sort_unstable();
+        let variants: Vec<ArcStr> = self.variant_entries(&new).collect();
+        let mut new: Vec<(ArcStr, u64)> = variants
+            .into_iter()
+            .chain(new)
+            .map(|entry| (entry, 0))
+            .collect();
+        new.sort_unstable();
+        self.tree.insert_batch(&new);
+        let marker = ArcStr::from(ALL_DOCS);
+        let all: Vec<(ArcStr, u64)> = all.into_iter().map(|doc| (marker.clone(), doc)).collect();
+        self.docs += self.tree.insert_batch_reporting(&all, None) as u64;
+    }
+
+    /// SPIKE P5: [`Self::remove_encoded`] with the same fixes.
+    fn remove_encoded_fixed(
+        &mut self,
+        tuples: &EncodedTuples,
+    ) {
+        let (all, postings) = postings_of(tuples.tags(KeyKind::Text));
+        let mut lost = Vec::new();
+        self.tree
+            .remove_batch_reporting(&postings, Some(&mut lost));
+        let mut gone: Vec<ArcStr> = lost
+            .iter()
+            .filter_map(|(key, settled)| {
+                let entry = dictionary_entry(key)?;
+                (*settled || !self.has_key(key)).then_some(entry)
+            })
+            .collect();
+        gone.sort_unstable();
+        let variants: Vec<ArcStr> = self.variant_entries(&gone).collect();
+        let mut gone: Vec<(ArcStr, u64)> = variants
+            .into_iter()
+            .chain(gone)
+            .map(|entry| (entry, 0))
+            .collect();
+        gone.sort_unstable();
+        self.tree.remove_batch(&gone);
+        let marker = ArcStr::from(ALL_DOCS);
+        let all: Vec<(ArcStr, u64)> = all.into_iter().map(|doc| (marker.clone(), doc)).collect();
+        self.docs -= self.tree.remove_batch_reporting(&all, None) as u64;
+    }
+
+    /// SPIKE P5: the tree's shape, see [`StrTree::spike_shape`].
+    #[must_use]
+    pub fn spike_shape(&self) -> (usize, usize, Vec<(usize, usize)>) {
+        self.tree.spike_shape()
     }
 
     /// The `\x06` variant entries of the exact terms among dictionary entries `entries`: one per
@@ -476,13 +559,27 @@ impl TextIndex {
         &self,
         key: &ArcStr,
     ) -> DocIter {
-        DocIter::Strings(Box::new(super::data_structures::cow_btree::StrRanges::new(
+        // Spike: `DocIter::Strings` is fixed at the default fan-out, so another fan-out
+        // materialises the stream. The harness does not go through here.
+        let ranges = super::data_structures::cow_btree::StrRanges::new(
             &self.tree,
             vec![(
                 std::ops::Bound::Included(key.clone()),
                 std::ops::Bound::Included(key.clone()),
             )],
-        )))
+        );
+        #[cfg(not(any(feature = "ft-fanout-64", feature = "ft-fanout-16")))]
+        {
+            DocIter::Strings(Box::new(ranges))
+        }
+        #[cfg(any(feature = "ft-fanout-64", feature = "ft-fanout-16"))]
+        {
+            DocIter::Set(
+                ranges
+                    .collect::<std::collections::HashSet<u64>>()
+                    .into_iter(),
+            )
+        }
     }
 
     /// A cursor over the tuples from `lo` on, for the query evaluator: it stops when it likes.
@@ -490,7 +587,7 @@ impl TextIndex {
     pub fn cursor_from(
         &self,
         lo: &ArcStr,
-    ) -> StrRange {
+    ) -> StrRange<TEXT_FANOUT> {
         self.tree.range(
             &std::ops::Bound::Included(lo.clone()),
             std::ops::Bound::Unbounded,
@@ -552,6 +649,15 @@ fn dictionary_entries(postings: &[(ArcStr, u64)]) -> impl Iterator<Item = ArcStr
     // Posting keys sort stems and codes first; their words (`+`, `<`) sort among the terms.
     entries.sort_unstable();
     entries.into_iter()
+}
+
+/// SPIKE P5: the dictionary entry (`\x04word`) of posting key `key`, if it has one.
+fn dictionary_entry(key: &str) -> Option<ArcStr> {
+    let word = dictionary_word(key)?;
+    let mut entry = String::with_capacity(word.len() + 1);
+    entry.push(DICT);
+    entry.push_str(&word);
+    Some(ArcStr::from(entry))
 }
 
 /// The dictionary word of posting key `key`, as RediSearch's term trie spells it.

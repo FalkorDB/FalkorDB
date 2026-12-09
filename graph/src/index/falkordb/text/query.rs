@@ -82,6 +82,29 @@ pub fn search_lucene(
     Ok(hits)
 }
 
+/// SPIKE P5: [`search`] without the slop divisor (the pass that reads positions to score), so
+/// the harness can time matching and tf-idf apart from it.
+///
+/// # Errors
+/// As [`search`].
+pub fn spike_search_no_slop(
+    columns: &[Column<'_>],
+    query: &str,
+) -> Result<Hits, String> {
+    let Some(lucene) = redisearch_syntax::to_lucene(query)? else {
+        return Ok(Vec::new());
+    };
+    let ast = tantivy_query_grammar::parse_query(&lucene)
+        .map_err(|_| format!("Syntax error: cannot parse '{lucene}'"))?;
+    let eval = Eval {
+        columns,
+        docs: columns.iter().map(|c| c.index.docs()).max().unwrap_or(0),
+        dfs: RefCell::default(),
+        variants: RefCell::default(),
+    };
+    Ok(eval.ast(&ast)?.unwrap_or_default())
+}
+
 struct Eval<'q, 'c> {
     columns: &'q [Column<'c>],
     /// `N` of the idf: the docs indexed.
@@ -1245,7 +1268,7 @@ enum Visit {
 /// One key's run of postings (or positions), read forward entity by entity: an entity far ahead
 /// is sought, not stepped to, since a frequent term's run is long.
 struct Run {
-    cur: StrRange,
+    cur: StrRange<{ super::TEXT_FANOUT }>,
     key: Vec<u8>,
     /// The next posting not yet passed.
     next: Option<u64>,

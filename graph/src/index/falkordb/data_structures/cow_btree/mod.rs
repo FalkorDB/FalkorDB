@@ -42,7 +42,24 @@ mod tests;
 pub use cursor::{DocExtract, Extract, RangeIter, TupleExtract};
 pub use leaf::Leaf;
 pub use leaf::LeafFormat;
-use node::{Branch, Node, Split, build_root};
+use node::{BatchReport, Branch, Node, Split, build_root, build_root_fixed};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// SPIKE P5: whether the batch paths run with the write-profile's branch-layer fixes
+/// ([`Node::apply_batch_fixed`]) or as built. One switch for the process, so one binary measures
+/// both.
+static SPIKE_FIXED: AtomicBool = AtomicBool::new(false);
+
+/// SPIKE P5: choose the batch paths, see [`SPIKE_FIXED`].
+pub fn spike_set_fixed(fixed: bool) {
+    SPIKE_FIXED.store(fixed, Ordering::Relaxed);
+}
+
+/// SPIKE P5: which batch paths run.
+#[must_use]
+pub fn spike_fixed() -> bool {
+    SPIKE_FIXED.load(Ordering::Relaxed)
+}
 pub use page::{Page, Tuple};
 pub use str_cursor::{StrBounds, StrRange, StrRanges};
 pub use str_leaf::StrLeaf;
@@ -255,7 +272,98 @@ impl<P: Page, const BRANCH_MAX: usize> PageTree<P, BRANCH_MAX> {
             sorted_adds.windows(2).all(|w| w[0] <= w[1]),
             "insert_batch input must be sorted"
         );
+        if spike_fixed() {
+            let mut report = BatchReport::new(false);
+            self.root = build_root_fixed(self.root.apply_batch_fixed(sorted_adds, &mut report));
+            return;
+        }
         self.root = build_root(self.root.apply_batch(sorted_adds));
+    }
+
+    /// SPIKE P5: [`Self::insert_batch`] on the fixed path, returning how many tuples were not
+    /// there before and pushing to `gained` (when given) each key the batch brought to a page
+    /// that did not hold it, with whether the tree is known not to have held it either.
+    pub fn insert_batch_reporting(
+        &mut self,
+        sorted_adds: &[Tuple<P::Key>],
+        gained: Option<&mut Vec<(P::Key, bool)>>,
+    ) -> usize {
+        if sorted_adds.is_empty() {
+            return 0;
+        }
+        assert!(
+            sorted_adds.windows(2).all(|w| w[0] <= w[1]),
+            "insert_batch input must be sorted"
+        );
+        let mut report = BatchReport::new(gained.is_some());
+        self.root = build_root_fixed(self.root.apply_batch_fixed(sorted_adds, &mut report));
+        if let Some(gained) = gained {
+            gained.append(&mut report.keys);
+        }
+        report.tuples
+    }
+
+    /// SPIKE P5: [`Self::remove_batch`] on the fixed path, returning how many tuples were removed
+    /// and pushing to `lost` (when given) each key a page lost its last tuple of, with whether the
+    /// tree is known to hold it no more.
+    pub fn remove_batch_reporting(
+        &mut self,
+        sorted_removes: &[Tuple<P::Key>],
+        lost: Option<&mut Vec<(P::Key, bool)>>,
+    ) -> usize {
+        if sorted_removes.is_empty() {
+            return 0;
+        }
+        assert!(
+            sorted_removes.windows(2).all(|w| w[0] <= w[1]),
+            "remove_batch input must be sorted"
+        );
+        let mut report = BatchReport::new(lost.is_some());
+        self.root = self.root.remove_batch_fixed(sorted_removes, &mut report);
+        self.collapse_root();
+        if let Some(lost) = lost {
+            lost.append(&mut report.keys);
+        }
+        report.tuples
+    }
+
+    fn collapse_root(&mut self) {
+        while let Node::Branch(branch) = &self.root {
+            if branch.children.len() == 1 {
+                let only_child = branch.children[0].clone();
+                self.root = only_child;
+            } else {
+                break;
+            }
+        }
+    }
+
+    /// SPIKE P5: leaves, leaf bytes, and per branch level from the root `(nodes, children)`.
+    #[must_use]
+    pub fn spike_shape(&self) -> (usize, usize, Vec<(usize, usize)>) {
+        fn walk<P: Page, const BRANCH_MAX: usize>(
+            node: &Node<P, BRANCH_MAX>,
+            depth: usize,
+            out: &mut (usize, usize, Vec<(usize, usize)>),
+        ) {
+            match node {
+                Node::Leaf(leaf) => {
+                    out.0 += 1;
+                    out.1 += leaf.heap_bytes();
+                }
+                Node::Branch(branch) => {
+                    if out.2.len() <= depth {
+                        out.2.resize(depth + 1, (0, 0));
+                    }
+                    out.2[depth].0 += 1;
+                    out.2[depth].1 += branch.children.len();
+                    branch.children.iter().for_each(|c| walk(c, depth + 1, out));
+                }
+            }
+        }
+        let mut out = (0, 0, Vec::new());
+        walk(&self.root, 0, &mut out);
+        out
     }
 
     /// Remove a single `(key, doc)`; merges underflowing pages so the tree stays compact. A missing
@@ -304,6 +412,12 @@ impl<P: Page, const BRANCH_MAX: usize> PageTree<P, BRANCH_MAX> {
             sorted_removes.windows(2).all(|w| w[0] <= w[1]),
             "remove_batch input must be sorted"
         );
+        if spike_fixed() {
+            let mut report = BatchReport::new(false);
+            self.root = self.root.remove_batch_fixed(sorted_removes, &mut report);
+            self.collapse_root();
+            return;
+        }
         self.root = self.root.remove_batch(sorted_removes);
         // A branch root that merged down to a single child loses a level.
         while let Node::Branch(branch) = &self.root {

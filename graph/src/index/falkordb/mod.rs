@@ -12,6 +12,8 @@ pub mod data_structures;
 pub mod cch;
 
 pub mod docs;
+/// SPIKE P5 (never merged): the segment draft, for the tree-versus-segments harness.
+pub mod ftspike;
 
 pub mod encode;
 

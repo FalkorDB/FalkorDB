@@ -65,6 +65,30 @@ pub trait Page: Clone + Sized {
         batch: &[Tuple<Self::Key>],
     ) -> Self;
 
+    /// SPIKE P5: [`Self::merge_batch`], also pushing to `report`, for each key of `batch` the
+    /// page did not hold, the index in `batch` of its first tuple and whether the page alone
+    /// shows the tree did not hold it (the key sorts between two keys the page held). A page
+    /// format that cannot tell reports nothing.
+    fn merge_batch_reporting(
+        &self,
+        batch: &[Tuple<Self::Key>],
+        _report: &mut Vec<(usize, bool)>,
+    ) -> Vec<Self> {
+        self.merge_batch(batch)
+    }
+
+    /// SPIKE P5: [`Self::remove_batch`], also pushing to `report`, for each key the page lost
+    /// its last tuple of, the index in `batch` of the key's first tuple and whether the page
+    /// alone shows the tree no longer holds it.
+    #[must_use]
+    fn remove_batch_reporting(
+        &self,
+        batch: &[Tuple<Self::Key>],
+        _report: &mut Vec<(usize, bool)>,
+    ) -> Self {
+        self.remove_batch(batch)
+    }
+
     /// This page and its right sibling `right` as one page, or as two balanced pages and the
     /// separator between them (the second page's first tuple).
     fn combine(

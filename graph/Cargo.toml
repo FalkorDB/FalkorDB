@@ -17,6 +17,9 @@ workspace = true
 # JIT-control choice in matrix.rs is selectable at build time, not from a
 # process env var that could leak into a shipped binary.
 prejit_harvest = []
+# SPIKE P5 (never merged): the fan-out of a text column's tree.
+ft-fanout-64 = []
+ft-fanout-16 = []
 
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
@@ -25,6 +28,7 @@ prejit_harvest = []
 ahash = "0.8"
 arc-swap = "1"
 arcstr = "1.2.0"
+imbl = "7.0.2"
 chrono = "0.4.45"
 crossfire = "3.1.19"
 csv = "1.4.0"

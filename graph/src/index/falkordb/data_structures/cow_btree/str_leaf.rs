@@ -699,23 +699,49 @@ fn merge(
     add: bool,
     out: &mut impl Sink,
 ) -> bool {
+    merge_reporting(blob, batch, add, out, None)
+}
+
+/// SPIKE P5: [`merge`], also saying which strings of `batch` the page gained (`add`) or lost: for
+/// each, the index in `batch` of its first tuple and whether that settles it for the whole tree.
+/// It does when the string sorts between two groups the page held before: every tuple of it
+/// would lie between them. A string at either end of the page may go on in a neighbour.
+fn merge_reporting(
+    blob: &[u8],
+    batch: &[Tuple<ArcStr>],
+    add: bool,
+    out: &mut impl Sink,
+    mut report: Option<&mut Vec<(usize, bool)>>,
+) -> bool {
     let mut page = PageTuples::new(blob);
     let mut ops = batch.iter().peekable();
     let mut changed = false;
+    let mut first_group = true;
     while let Some(docs) = page.next_group() {
         // Batch tuples whose string sorts before this group's.
+        let mut last_new: Option<&[u8]> = None;
         while ops.peek().is_some_and(|(k, _)| k.as_bytes() < page.key()) {
+            let at = batch.len() - ops.len();
             let (k, d) = next_op(&mut ops).expect("peeked");
             if add {
                 out.tuple(k, d);
                 changed = true;
+                if let Some(report) = report.as_deref_mut()
+                    && last_new != Some(k)
+                {
+                    report.push((at, !first_group));
+                    last_new = Some(k);
+                }
             }
         }
+        let was_first = std::mem::replace(&mut first_group, false);
         if ops.peek().is_none_or(|(k, _)| k.as_bytes() != page.key()) {
             let deltas = page.skip_docs();
             out.group(page.key(), docs, deltas);
             continue;
         }
+        let group_at = batch.len() - ops.len();
+        let mut taken = 0usize;
         // The batch touches this group. Between its tuples, the group's own docs are copied as
         // stored; only a doc whose predecessor changed is re-encoded.
         let mut state = Carry::Fresh;
@@ -742,14 +768,32 @@ fn merge(
                 };
             } else if present {
                 changed = true;
+                taken += 1;
                 state = Carry::Shifted;
             }
         }
+        if !add
+            && taken == docs
+            && let Some(report) = report.as_deref_mut()
+        {
+            report.push((group_at, !was_first && page.groups_left > 0));
+        }
     }
-    while let Some((k, d)) = next_op(&mut ops) {
+    let mut last_new: Option<&[u8]> = None;
+    loop {
+        let at = batch.len() - ops.len();
+        let Some((k, d)) = next_op(&mut ops) else {
+            break;
+        };
         if add {
             out.tuple(k, d);
             changed = true;
+            if let Some(report) = report.as_deref_mut()
+                && last_new != Some(k)
+            {
+                report.push((at, false));
+                last_new = Some(k);
+            }
         }
     }
     changed
@@ -890,6 +934,34 @@ impl StrLeaf {
         merge(&self.blob, batch, false, &mut page).then(|| page.finish())
     }
 
+    /// SPIKE P5: [`Page::merge_batch`] with [`merge_reporting`]'s report.
+    pub(super) fn added_reporting(
+        &self,
+        batch: &[Tuple<ArcStr>],
+        report: &mut Vec<(usize, bool)>,
+    ) -> Vec<Self> {
+        let mut pages = Packer::default();
+        if merge_reporting(&self.blob, batch, true, &mut pages, Some(report)) {
+            pages.finish()
+        } else {
+            vec![self.clone()]
+        }
+    }
+
+    /// SPIKE P5: [`Page::remove_batch`] with [`merge_reporting`]'s report.
+    pub(super) fn removed_reporting(
+        &self,
+        batch: &[Tuple<ArcStr>],
+        report: &mut Vec<(usize, bool)>,
+    ) -> Self {
+        let mut page = PageWriter::default();
+        if merge_reporting(&self.blob, batch, false, &mut page, Some(report)) {
+            page.finish()
+        } else {
+            self.clone()
+        }
+    }
+
     /// Every tuple, in order. For tests.
     #[cfg(test)]
     pub(super) fn tuples(&self) -> Vec<(Vec<u8>, u64)> {
@@ -981,6 +1053,22 @@ impl Page for StrLeaf {
         batch: &[Tuple<ArcStr>],
     ) -> Self {
         self.removed(batch).unwrap_or_else(|| self.clone())
+    }
+
+    fn merge_batch_reporting(
+        &self,
+        batch: &[Tuple<ArcStr>],
+        report: &mut Vec<(usize, bool)>,
+    ) -> Vec<Self> {
+        self.added_reporting(batch, report)
+    }
+
+    fn remove_batch_reporting(
+        &self,
+        batch: &[Tuple<ArcStr>],
+        report: &mut Vec<(usize, bool)>,
+    ) -> Self {
+        self.removed_reporting(batch, report)
     }
 
     /// The two pages' groups joined, as one page if they fit, or split in two at half the tuples.

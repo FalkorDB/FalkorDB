@@ -565,6 +565,209 @@ impl<P: Page, const BRANCH_MAX: usize> Node<P, BRANCH_MAX> {
     }
 }
 
+// ---- SPIKE P5: the batch paths with the write-profile's branch-layer fixes ----------------------
+
+/// What a fixed batch did: the tuples it added or removed, and (when `want_keys`) the keys the
+/// tree gained or lost, each with whether that is settled (see [`Page::merge_batch_reporting`]).
+pub(super) struct BatchReport<K> {
+    pub(super) want_keys: bool,
+    pub(super) keys: Vec<(K, bool)>,
+    pub(super) tuples: usize,
+    scratch: Vec<(usize, bool)>,
+}
+
+impl<K> BatchReport<K> {
+    pub(super) const fn new(want_keys: bool) -> Self {
+        Self {
+            want_keys,
+            keys: Vec::new(),
+            tuples: 0,
+            scratch: Vec::new(),
+        }
+    }
+}
+
+/// `children` (with `seps` between them) as one branch, or, over `BRANCH_MAX`, as the fewest
+/// branches that hold them, of equal size: never one full branch and a remainder of two. Returns
+/// the branches and the separators between them.
+fn branches_of<P: Page, const BRANCH_MAX: usize>(
+    mut children: Vec<Node<P, BRANCH_MAX>>,
+    mut seps: Vec<Tuple<P::Key>>,
+) -> (Vec<Node<P, BRANCH_MAX>>, Vec<Tuple<P::Key>>) {
+    debug_assert_eq!(seps.len() + 1, children.len());
+    if children.len() <= BRANCH_MAX {
+        return (
+            vec![Node::Branch(Arc::new(Branch { seps, children }))],
+            Vec::new(),
+        );
+    }
+    let parts = children.len().div_ceil(BRANCH_MAX);
+    let (base, extra) = (children.len() / parts, children.len() % parts);
+    let mut nodes = Vec::with_capacity(parts);
+    let mut between = Vec::with_capacity(parts - 1);
+    // Cut from the back, so each cut moves only the part cut off.
+    for part in (1..parts).rev() {
+        let size = base + usize::from(part < extra);
+        let at = children.len() - size;
+        let part_children = children.split_off(at);
+        let part_seps = seps.split_off(at);
+        between.push(seps.pop().expect("a separator before the part"));
+        nodes.push(Node::Branch(Arc::new(Branch {
+            seps: part_seps,
+            children: part_children,
+        })));
+    }
+    nodes.push(Node::Branch(Arc::new(Branch { seps, children })));
+    nodes.reverse();
+    between.reverse();
+    (nodes, between)
+}
+
+/// [`build_root`] for fragments that come with their separators.
+pub(super) fn build_root_fixed<P: Page, const BRANCH_MAX: usize>(
+    (mut fragments, mut seps): (Vec<Node<P, BRANCH_MAX>>, Vec<Tuple<P::Key>>)
+) -> Node<P, BRANCH_MAX> {
+    while fragments.len() > 1 {
+        (fragments, seps) = branches_of(fragments, seps);
+    }
+    fragments.pop().unwrap_or_else(|| Node::Leaf(P::empty()))
+}
+
+impl<P: Page, const BRANCH_MAX: usize> Node<P, BRANCH_MAX> {
+    /// [`Self::apply_batch`] with the fixes: a batch tuple finds its child by binary search over
+    /// the separators, the new branch's children and separators are cloned once, straight into
+    /// their place, and a branch that overflows is cut into equal parts. Returns the replacement
+    /// nodes and the separators between them.
+    pub(super) fn apply_batch_fixed(
+        &self,
+        batch: &[Tuple<P::Key>],
+        report: &mut BatchReport<P::Key>,
+    ) -> (Vec<Self>, Vec<Tuple<P::Key>>) {
+        match self {
+            Self::Leaf(leaf) => {
+                let before = leaf.count();
+                let pages = if report.want_keys {
+                    let mut scratch = std::mem::take(&mut report.scratch);
+                    scratch.clear();
+                    let pages = leaf.merge_batch_reporting(batch, &mut scratch);
+                    report
+                        .keys
+                        .extend(scratch.iter().map(|&(at, settled)| (batch[at].0.clone(), settled)));
+                    report.scratch = scratch;
+                    pages
+                } else {
+                    leaf.merge_batch(batch)
+                };
+                report.tuples += pages.iter().map(Page::count).sum::<usize>() - before;
+                let seps = pages.iter().skip(1).map(Page::min).collect();
+                (pages.into_iter().map(Node::Leaf).collect(), seps)
+            }
+            Self::Branch(branch) => {
+                let old = branch.children.len();
+                let mut children: Vec<Self> = Vec::with_capacity(old + 2);
+                let mut seps: Vec<Tuple<P::Key>> = Vec::with_capacity(old + 1);
+                // Old children before `shared` are in `children` already.
+                let mut shared = 0usize;
+                let mut cursor = 0usize;
+                while cursor < batch.len() {
+                    let (key, doc) = &batch[cursor];
+                    let at = shared
+                        + branch.seps[shared..].partition_point(|sep| (&sep.0, sep.1) <= (key, *doc));
+                    let end = if at + 1 == old {
+                        batch.len()
+                    } else {
+                        let upper = &branch.seps[at];
+                        cursor + batch[cursor..].partition_point(|tuple| tuple < upper)
+                    };
+                    // The children between, untouched, with the separators before them.
+                    children.extend_from_slice(&branch.children[shared..at]);
+                    seps.extend_from_slice(
+                        &branch.seps[shared.saturating_sub(1)..at.saturating_sub(1)],
+                    );
+                    let (fragments, between) =
+                        branch.children[at].apply_batch_fixed(&batch[cursor..end], report);
+                    if at > 0 {
+                        seps.push(branch.seps[at - 1].clone());
+                    }
+                    let mut between = between.into_iter();
+                    for (k, fragment) in fragments.into_iter().enumerate() {
+                        if k > 0 {
+                            seps.push(between.next().expect("a separator per later fragment"));
+                        }
+                        children.push(fragment);
+                    }
+                    shared = at + 1;
+                    cursor = end;
+                }
+                children.extend_from_slice(&branch.children[shared..]);
+                seps.extend_from_slice(&branch.seps[shared.saturating_sub(1)..]);
+                branches_of(children, seps)
+            }
+        }
+    }
+
+    /// [`Self::remove_batch`] with the fixes: binary-search routing, and the repair passes
+    /// ([`strip_empty`], [`merge_underfull`]) only when a child the batch touched needs one;
+    /// they read every child's page.
+    pub(super) fn remove_batch_fixed(
+        &self,
+        batch: &[Tuple<P::Key>],
+        report: &mut BatchReport<P::Key>,
+    ) -> Self {
+        match self {
+            Self::Leaf(leaf) => {
+                let before = leaf.count();
+                let page = if report.want_keys {
+                    let mut scratch = std::mem::take(&mut report.scratch);
+                    scratch.clear();
+                    let page = leaf.remove_batch_reporting(batch, &mut scratch);
+                    report
+                        .keys
+                        .extend(scratch.iter().map(|&(at, settled)| (batch[at].0.clone(), settled)));
+                    report.scratch = scratch;
+                    page
+                } else {
+                    leaf.remove_batch(batch)
+                };
+                report.tuples += before - page.count();
+                Self::Leaf(page)
+            }
+            Self::Branch(branch) => {
+                let old = branch.children.len();
+                let mut children = branch.children.clone();
+                let mut seps = branch.seps.clone();
+                let mut repair = false;
+                let mut shared = 0usize;
+                let mut cursor = 0usize;
+                while cursor < batch.len() {
+                    let (key, doc) = &batch[cursor];
+                    let at = shared
+                        + branch.seps[shared..].partition_point(|sep| (&sep.0, sep.1) <= (key, *doc));
+                    let end = if at + 1 == old {
+                        batch.len()
+                    } else {
+                        let upper = &branch.seps[at];
+                        cursor + batch[cursor..].partition_point(|tuple| tuple < upper)
+                    };
+                    let child = branch.children[at].remove_batch_fixed(&batch[cursor..end], report);
+                    repair |= child.is_empty_node() || child.is_underfull();
+                    children[at] = child;
+                    shared = at + 1;
+                    cursor = end;
+                }
+                if repair {
+                    strip_empty(&mut children, &mut seps);
+                    if children.is_empty() {
+                        return Self::Leaf(P::empty());
+                    }
+                    merge_underfull(&mut children, &mut seps);
+                }
+                Self::Branch(Arc::new(Branch { seps, children }))
+            }
+        }
+    }
+}
+
 /// Copy-on-write: replace `arc` with a private clone and hand back a mutable reference into it. Unlike
 /// `Arc::make_mut` this ALWAYS clones — the writer's working tree shares the committed version's nodes, so
 /// every branch it touches must be copied to keep the committed version immutable for any concurrent
