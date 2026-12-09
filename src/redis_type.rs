@@ -41,7 +41,12 @@
 //! ```
 
 use crate::config::{CONFIGURATION_CACHE_SIZE, CONFIGURATION_VKEY_MAX_ENTITY_COUNT};
-use crate::graph_core::{GRAPH_REGISTRY, ThreadedGraph, graph_free, register_graph};
+use crate::graph_core::{
+    GRAPH_REGISTRY, GRAPH_REGISTRY_FORK_LOCK, GraphRegistry, ThreadedGraph, graph_free,
+    register_graph,
+};
+#[cfg(test)]
+use crate::module_init::tests::{ForkLockPoint, observe_fork_lock};
 use crate::serializers;
 use crate::serializers::decoder::LoadedKey;
 use crate::serializers::encoder::build_multi_key_payloads;
@@ -50,9 +55,10 @@ use crate::telemetry;
 use graph::graph::mvcc_graph::MvccGraph;
 use graph::runtime::functions::{GraphFn, register_udf};
 use graph::udf::get_udf_repo;
-use parking_lot::RwLock;
+use parking_lot::{MutexGuard as RegistryGuard, RwLock};
+use std::cell::Cell;
 use std::ffi::{CStr, CString};
-use std::sync::Arc;
+use std::sync::{Arc, MutexGuard as ForkGuard, PoisonError};
 use std::{os::raw::c_void, ptr::null_mut};
 use valkey_module::key::KeyFlags;
 use valkey_module::logging::{log_notice, log_warning};
@@ -340,6 +346,17 @@ unsafe extern "C" fn graph_aux_load(
 // Persistence event handler -- creates/deletes virtual keys
 // ---------------------------------------------------------------------------
 
+type ForkGuards = (
+    RegistryGuard<'static, GraphRegistry>,
+    ForkGuard<'static, ()>,
+);
+
+thread_local! {
+    // Both guards stay on the forking thread until its matching callback.
+    // Non-main-thread forks never put guards here.
+    static FORK_REGISTRY: Cell<Option<ForkGuards>> = const { Cell::new(None) };
+}
+
 /// pthread_atfork prepare handler: materialize all pending GraphBLAS operations
 /// before fork so the child process doesn't encounter held internal locks.
 ///
@@ -361,11 +378,34 @@ pub unsafe extern "C" fn pre_fork_prepare() {
     if !graph::thread_id::is_main_thread() {
         return;
     }
+    let fork_guard = {
+        #[cfg(test)]
+        observe_fork_lock(ForkLockPoint::PrepareGateRequest);
+        GRAPH_REGISTRY_FORK_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    };
     let registry = GRAPH_REGISTRY.lock();
     for graph_arc in registry.values() {
         let tg: &ThreadedGraph = unsafe { &*graph_arc.data_ptr() };
         let graph = tg.graph.read();
         graph.wait_all();
+    }
+    // graph_free can run without the GIL. Keep it out until fork has finished,
+    // not just until the matrix walk has finished.
+    // Tuple fields drop in order: release the registry before admitting any
+    // lazy-free contender through the fork lock.
+    FORK_REGISTRY.set(Some((registry, fork_guard)));
+}
+
+/// Release the prepare handler's guards in both parent and child (also on a
+/// failed fork). This must precede any registry access in the child.
+///
+/// # Safety
+/// Called by libc on the same thread that ran pre_fork_prepare.
+pub unsafe extern "C" fn post_fork() {
+    if graph::thread_id::is_main_thread() {
+        drop(FORK_REGISTRY.take());
     }
 }
 

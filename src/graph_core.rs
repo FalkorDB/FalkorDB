@@ -31,6 +31,8 @@
 //! [`crate::query_session::QuerySession`], which owns its locks and documents the
 //! reader→writer protocol.
 
+#[cfg(test)]
+use crate::module_init::tests::{ForkLockPoint, observe_fork_lock};
 use crate::{
     config::{
         CONFIGURATION_IMPORT_FOLDER, MAX_QUEUED_QUERIES, QUERY_MEM_CAPACITY, RESULTSET_SIZE,
@@ -64,7 +66,7 @@ use std::{
     collections::HashMap,
     os::raw::{c_char, c_void},
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -135,6 +137,13 @@ pub fn c_graph_key(
     let end = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
     ValkeyString::create_from_slice(ctx.get_raw(), &bytes[..end])
 }
+
+pub type GraphRegistry = HashMap<String, Arc<RwLock<ThreadedGraph>>>;
+
+// All parent-side registry users except graph_free hold the GIL. Exclude
+// lazy-free before taking the registry for fork: parking_lot's child-side
+// unlock must not enter a waiter table inherited from other parent threads.
+pub static GRAPH_REGISTRY_FORK_LOCK: Mutex<()> = Mutex::new(());
 
 /// Global registry of all live graph instances.
 /// Used by the pthread_atfork prepare handler to sync all GraphBLAS matrices
@@ -2004,13 +2013,22 @@ pub unsafe extern "C" fn graph_free(value: *mut c_void) {
         let boxed = Box::from_raw(value.cast::<Arc<RwLock<ThreadedGraph>>>());
         let data_ptr = boxed.data_ptr() as usize;
         let (names, removed): (Vec<String>, Vec<Arc<RwLock<ThreadedGraph>>>) = {
-            let mut reg = GRAPH_REGISTRY.lock();
+            let _fork_guard = GRAPH_REGISTRY_FORK_LOCK
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let mut reg = {
+                #[cfg(test)]
+                observe_fork_lock(ForkLockPoint::FreeRegistryRequest);
+                GRAPH_REGISTRY.lock()
+            };
             let keys: Vec<String> = reg
                 .iter()
                 .filter(|(_, arc)| arc.data_ptr() as usize == data_ptr)
                 .map(|(k, _)| k.clone())
                 .collect();
             let removed = keys.iter().filter_map(|k| reg.remove(k)).collect();
+            #[cfg(test)]
+            observe_fork_lock(ForkLockPoint::FreeRegistryDone);
             (keys, removed)
         };
         // The graph has just left the registry, and the registry is what the
