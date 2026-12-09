@@ -1026,7 +1026,15 @@ fn ranges_select_without_a_list() {
     assert_eq!(past_the_end.unwrap_err().kind, ErrorKind::IndexOutOfBounds);
 
     let mut w = Vector::<u64>::new(3).unwrap();
-    vector::assign_scalar(&mut w, Mask::NONE, NoAccum, 9, Indices::range(1..), Desc::NONE).unwrap();
+    vector::assign_scalar(
+        &mut w,
+        Mask::NONE,
+        NoAccum,
+        9,
+        Indices::range(1..),
+        Desc::NONE,
+    )
+    .unwrap();
     assert_eq!(vector_entries(&w), vec![(1, 9), (2, 9)]);
 }
 
@@ -3303,4 +3311,68 @@ fn load_keeps_the_settings_of_the_matrix_it_replaces() {
         "the sparsity control came along"
     );
     assert_eq!(expected_entries(&target), [(1, 1, 11)]);
+}
+
+// ───────────────────────────── unloaded vectors ─────────────────────────────
+
+#[test]
+fn an_unloaded_vector_is_written_in_place_and_goes_back() {
+    setup();
+    let mut v = Vector::<u64>::new(4).unwrap();
+    for i in 0..4 {
+        v.set_element(i, i * 10).unwrap();
+    }
+    let mut values = v.unload().unwrap();
+    assert_eq!(*values, [0, 10, 20, 30]);
+    assert!(!values.is_read_only());
+    values.as_mut_slice().unwrap()[2] = 7;
+    let v = values.into_vector();
+    assert_eq!(v.size(), 4);
+    assert_eq!(vector_entries(&v), vec![(0, 0), (1, 10), (2, 7), (3, 30)]);
+}
+
+#[test]
+fn an_iso_vector_unloads_expanded() {
+    setup();
+    let mut v = Vector::<i32>::new(3).unwrap();
+    vector::assign_scalar(&mut v, Mask::NONE, NoAccum, -5, Indices::All, Desc::NONE).unwrap();
+    let values = v.unload().unwrap();
+    assert_eq!(*values, [-5, -5, -5]);
+    drop(values);
+
+    let empty = Vector::<i32>::new(0).unwrap().unload().unwrap();
+    assert!(empty.is_empty());
+    assert_eq!(empty.into_vector().size(), 0);
+}
+
+#[test]
+fn a_vector_missing_an_entry_comes_back_from_unload() {
+    setup();
+    let mut v = Vector::<u64>::new(3).unwrap();
+    v.set_element(1, 9).unwrap();
+    let refused = v.unload().unwrap_err();
+    assert_eq!(refused.error().kind, ErrorKind::InvalidObject);
+    let v = refused.into_vector();
+    assert_eq!(vector_entries(&v), vec![(1, 9)]);
+
+    let as_error = || -> crate::Result<()> {
+        Vector::<u64>::new(2)?.unload()?;
+        Ok(())
+    };
+    assert_eq!(as_error().unwrap_err().kind, ErrorKind::InvalidObject);
+}
+
+#[test]
+fn a_user_defined_vector_unloads_typed() {
+    setup();
+    let mut v = Vector::<Edge>::new(2).unwrap();
+    v.set_element(0, Edge { weight: 0.5, id: 1 }).unwrap();
+    v.set_element(1, Edge { weight: 2.0, id: 2 }).unwrap();
+    let mut values = v.unload().unwrap();
+    values.as_mut_slice().unwrap()[1].id = 3;
+    let v = values.into_vector();
+    assert_eq!(
+        v.extract_element(1).unwrap(),
+        Some(Edge { weight: 2.0, id: 3 })
+    );
 }

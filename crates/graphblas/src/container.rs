@@ -39,7 +39,6 @@
 
 use std::{
     ffi::{CStr, CString, c_char, c_int, c_void},
-    marker::PhantomData,
     ptr::null_mut,
 };
 
@@ -48,6 +47,7 @@ use crate::{
     error::{Error, check, expect_success},
     handle, init,
     sys::{self, GrB_Index, GrB_Info, GrB_Type, GrB_Vector, GxB_Container, GxB_Option_Field},
+    unloaded::RawArray,
 };
 
 /// Which of a container's five arrays.
@@ -207,30 +207,18 @@ impl Container {
         &mut self,
         part: Part,
     ) -> Result<Array> {
-        let vector = self.part(part);
-        let mut array = Array {
-            data: null_mut(),
-            element_type: null_mut(),
-            len: 0,
-            size: 0,
-            handling: 0,
-            _not_sync: PhantomData,
-        };
-        // SAFETY: a live vector of this container and valid out-pointers.
-        // On success the array is the caller's, and `Array` gives it back
-        // to GraphBLAS to free with the handling GraphBLAS reported.
-        check(unsafe {
-            sys::GxB_Vector_unload(
-                vector,
-                &raw mut array.data,
-                &raw mut array.element_type,
-                &raw mut array.len,
-                &raw mut array.size,
-                &raw mut array.handling,
-                null_mut(),
-            )
-        })?;
-        Ok(array)
+        // The home is made first, so that giving the array back to
+        // GraphBLAS later needs no allocation.
+        let home = empty_vector(<bool as GrbType>::grb_type())?;
+        // SAFETY: a live vector of this container, and an empty one owned
+        // here, which the array owns on success.
+        match unsafe { RawArray::unload(self.part(part), home) } {
+            Ok(raw) => Ok(Array { raw }),
+            Err(error) => {
+                free_vector(home);
+                Err(error)
+            }
+        }
     }
 
     /// Move an array in as one part, replacing what that part held.
@@ -243,22 +231,9 @@ impl Container {
         part: Part,
         mut array: Array,
     ) -> Result<()> {
-        let vector = self.part(part);
-        // SAFETY: a live vector and an array GraphBLAS can adopt with its
-        // handling: one it unloaded itself, or one `from_bytes` allocated
-        // with its default allocator. On success GraphBLAS nulls `data`
-        // and owns the array; on failure `array` still owns it.
-        check(unsafe {
-            sys::GxB_Vector_load(
-                vector,
-                &raw mut array.data,
-                array.element_type,
-                array.len,
-                array.size,
-                array.handling,
-                null_mut(),
-            )
-        })
+        // SAFETY: a live vector of this container. On success it owns the
+        // array; on failure `array` still does, and frees it.
+        check(unsafe { array.raw.load_into(self.part(part)) })
     }
 }
 
@@ -284,53 +259,25 @@ const fn orientation_to_container(orientation: Orientation) -> i32 {
 }
 
 /// One part of a [`Container`]: a dense array of a built-in or
-/// user-defined type, owned here and freed by GraphBLAS.
+/// user-defined type, owned here and freed by GraphBLAS, the way an
+/// [`Unloaded`](crate::Unloaded) is.
 pub struct Array {
-    data: *mut c_void,
-    element_type: GrB_Type,
-    /// Number of elements.
-    len: u64,
-    /// Bytes allocated, at least `len` elements' worth.
-    size: u64,
-    /// GraphBLAS's `handling` code: who frees `data`, and from which arena.
-    handling: c_int,
-    _not_sync: PhantomData<*mut c_void>,
+    raw: RawArray,
 }
 
-// SAFETY: the array is plain memory that nothing else references.
-unsafe impl Send for Array {}
+/// `GrB_Vector_new` of length 0.
+fn empty_vector(element_type: GrB_Type) -> Result<GrB_Vector> {
+    let mut vector = null_mut();
+    // SAFETY: a valid out-pointer and a live type.
+    check(unsafe { sys::GrB_Vector_new(&raw mut vector, element_type, 0) })?;
+    Ok(vector)
+}
 
-impl Drop for Array {
-    fn drop(&mut self) {
-        if self.data.is_null() {
-            return;
-        }
-        // Hand the array to a throwaway vector and free that: GraphBLAS
-        // then frees it the way `handling` says, from the right arena.
-        let mut vector = null_mut();
-        // SAFETY: a valid out-pointer, then a live vector adopting an array
-        // GraphBLAS made or `from_bytes` allocated for it.
-        unsafe {
-            let info = sys::GrB_Vector_new(&raw mut vector, self.element_type, 0);
-            if info != GrB_Info::GrB_SUCCESS {
-                // Out of memory: the array leaks rather than being freed
-                // through the wrong allocator.
-                return;
-            }
-            let info = sys::GxB_Vector_load(
-                vector,
-                &raw mut self.data,
-                self.element_type,
-                self.len,
-                self.size,
-                self.handling,
-                null_mut(),
-            );
-            debug_assert_eq!(info, GrB_Info::GrB_SUCCESS);
-            let info = sys::GrB_Vector_free(&raw mut vector);
-            debug_assert_eq!(info, GrB_Info::GrB_SUCCESS);
-        }
-    }
+/// `GrB_Vector_free` of a vector owned by the caller.
+fn free_vector(mut vector: GrB_Vector) {
+    // SAFETY: a live vector, freed once.
+    let info = unsafe { sys::GrB_Vector_free(&raw mut vector) };
+    debug_assert_eq!(info, GrB_Info::GrB_SUCCESS);
 }
 
 /// `GxB_Type_size`.
@@ -346,12 +293,12 @@ impl Array {
     /// Number of elements.
     #[must_use]
     pub const fn len(&self) -> u64 {
-        self.len
+        self.raw.len
     }
 
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.len == 0
+        self.raw.len == 0
     }
 
     /// The element type's GraphBLAS name: `"GrB_UINT64"`, or the name a
@@ -367,7 +314,7 @@ impl Array {
         // GraphBLAS fills with a NUL-terminated name.
         let info = unsafe {
             sys::GrB_Type_get_String(
-                self.element_type,
+                self.raw.element_type,
                 name.as_mut_ptr(),
                 sys::GxB_Option_Field::GrB_NAME as c_int,
             )
@@ -389,14 +336,14 @@ impl Array {
     /// formats, which is what the engine saves, have neither.
     #[must_use]
     pub fn bytes(&self) -> &[u8] {
-        if self.data.is_null() {
+        if self.raw.data.is_null() {
             return &[];
         }
-        let used = usize::try_from(self.len).expect("an array in memory fits in usize")
-            * type_size(self.element_type);
+        let used = usize::try_from(self.raw.len).expect("an array in memory fits in usize")
+            * type_size(self.raw.element_type);
         // SAFETY: GraphBLAS allocated at least `len` elements at `data`
         // and filled them; the borrow of `self` keeps the array alive.
-        unsafe { std::slice::from_raw_parts(self.data.cast::<u8>(), used) }
+        unsafe { std::slice::from_raw_parts(self.raw.data.cast::<u8>(), used) }
     }
 
     /// An array of a built-in type, named as [`element_type_name`]
@@ -482,12 +429,14 @@ impl Array {
                 )
             })?;
         let mut array = Self {
-            data: null_mut(),
-            element_type,
-            len,
-            size: used as u64,
-            handling: sys::GrB_Desc_Value::GrB_DEFAULT as c_int,
-            _not_sync: PhantomData,
+            raw: RawArray {
+                home: empty_vector(element_type)?,
+                data: null_mut(),
+                element_type,
+                len,
+                size: used as u64,
+                handling: sys::GrB_Desc_Value::GrB_DEFAULT as c_int,
+            },
         };
         if used > 0 {
             let malloc = default_malloc()?;
@@ -499,7 +448,7 @@ impl Array {
             // SAFETY: `data` holds `used` bytes, as does the front of
             // `bytes`; the two do not overlap.
             unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), data.cast::<u8>(), used) };
-            array.data = data;
+            array.raw.data = data;
         }
         Ok(array)
     }

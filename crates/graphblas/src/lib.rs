@@ -151,6 +151,7 @@ mod ops;
 pub mod scalar;
 mod settings;
 mod types;
+mod unloaded;
 
 /// The supertraits that keep [`GrbType`], [`Operand`], [`AsMask`] and the
 /// typecast rules closed to this crate: every implementation hands a raw
@@ -219,4 +220,5 @@ pub use types::{
     Accepts, BuiltinPattern, BuiltinType, Domain, GrbType, MonoidTypecast, PassesThrough, Pattern,
     Produces, Typecast, TypecastFrom,
 };
+pub use unloaded::{UnloadError, Unloaded};
 pub use vector::{Vector, mxv, vxm};

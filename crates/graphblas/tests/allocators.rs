@@ -97,4 +97,21 @@ fn init_with_allocators_routes_every_allocation() {
         "the matrices allocated through the hook"
     );
     assert!(FREES.load(Ordering::Relaxed) > 0, "and freed through it");
+
+    // An unloaded array and a container's part go back to GraphBLAS's
+    // `free` when dropped: nothing allocated in between stays live.
+    let live = || MALLOCS.load(Ordering::Relaxed) - FREES.load(Ordering::Relaxed);
+    let before = live();
+    {
+        let mut v = Vector::<u64>::new(1000).unwrap();
+        vector::assign_scalar(&mut v, Mask::NONE, NoAccum, 7, Indices::All, Desc::NONE).unwrap();
+        let values = v.unload().unwrap();
+        assert_eq!(values.len(), 1000);
+        let mut a = Matrix::<u64>::new(10, 10).unwrap();
+        a.set_element(1, 2, 3).unwrap();
+        let mut container = a.unload().unwrap();
+        let indices = container.take(Part::Indices).unwrap();
+        assert_eq!(indices.len(), 1);
+    }
+    assert_eq!(live(), before, "every array freed through the hook");
 }
