@@ -15,6 +15,8 @@ import FalkorEffectsEmitApply.Digests
 | `checkAttrShape`, `attrMap` | |
 | `indexOptions`, `singleIndexLabel` | |
 | `applyEffects` | `apply_effects` |
+| `applyEffectsWith`, `applyEffectsBesideReaders` | `apply_effects_with`, `apply_effects_beside_readers` |
+| `RecTag`, `changesSharedState` | `Record`'s variant, `changes_shared_state` |
 -/
 namespace FalkorEA
 
@@ -37,6 +39,8 @@ inductive AErr where
   | nodeHasRelationships (id : Nat)
   /-- #3022: the buffer left a relationship it created on a node that is not live. -/
   | danglingRelationship (id : Nat)
+  /-- An index or constraint record met beside the readers (`apply_effects_beside_readers`). -/
+  | needsWriteLock
 deriving DecidableEq, Repr
 
 /-- `impl From<String> for ApplyError`. -/
@@ -458,5 +462,121 @@ theorem applyEffects_validate_refused {G R D} (openP applyRec commit) (verifyN v
     (hv : validateG verifyN verifyE dangling g' = .error e) :
     applyEffects openP applyRec (validateG verifyN verifyE dangling) commit g d = .error (fromNodeOp e) := by
   simp [applyEffects, ho, hf, hv]
+
+/-! ### `apply_effects_with`, `apply_effects_beside_readers`, `changes_shared_state` -/
+
+/-- A record's variant, as `changes_shared_state` reads it. -/
+inductive RecTag where
+  | createIndex | dropIndex | createConstraint | dropConstraint | other
+deriving DecidableEq, Repr
+
+/-- `changes_shared_state`: the index and constraint records. -/
+def changesSharedState : RecTag → Bool
+  | .createIndex | .dropIndex | .createConstraint | .dropConstraint => true
+  | .other => false
+
+theorem changesSharedState_spec (t : RecTag) :
+    changesSharedState t = true ↔
+      t = .createIndex ∨ t = .dropIndex ∨ t = .createConstraint ∨ t = .dropConstraint := by
+  cases t <;> simp [changesSharedState]
+
+/-- One step of `apply_effects_with`'s loop: unless `shared`, a record that changes shared
+state is refused with `NeedsWriteLock` before `apply_record` runs. -/
+def stepWith {G R D} (shared : Bool) (isShared : R → Bool) (applyRec : G → D → R → Except AErr (G × D))
+    (st : G × D) (r : R) : Except AErr (G × D) :=
+  if !shared && isShared r then .error .needsWriteLock else applyRec st.1 st.2 r
+
+/-- `apply_effects_with`: `applyEffects` with the `shared` check in the record loop. -/
+def applyEffectsWith {G R D} (shared : Bool) (isShared : R → Bool) (openP : Except AErr (List R))
+    (applyRec : G → D → R → Except AErr (G × D))
+    (validate : G → Except NodeOpErr Unit) (commit : G → D → G) (g : G) (d : D) :
+    Except AErr G :=
+  applyEffects openP (fun g d r => stepWith shared isShared applyRec (g, d) r) validate commit g d
+
+/-- `apply_effects_beside_readers`. -/
+def applyEffectsBesideReaders {G R D} (isShared : R → Bool) (openP : Except AErr (List R))
+    (applyRec : G → D → R → Except AErr (G × D))
+    (validate : G → Except NodeOpErr Unit) (commit : G → D → G) (g : G) (d : D) : Except AErr G :=
+  applyEffectsWith false isShared openP applyRec validate commit g d
+
+/-- **`apply_effects` is `apply_effects_with(.., true)`, the old model unchanged.** -/
+theorem applyEffects_eq_with_shared {G R D} (isShared : R → Bool) (openP : Except AErr (List R))
+    (applyRec : G → D → R → Except AErr (G × D)) (validate : G → Except NodeOpErr Unit)
+    (commit : G → D → G) (g : G) (d : D) :
+    applyEffects openP applyRec validate commit g d =
+      applyEffectsWith true isShared openP applyRec validate commit g d := by
+  simp [applyEffectsWith, stepWith]
+
+theorem foldlM_stepWith_noShared {G R D} (isShared : R → Bool) (applyRec : G → D → R → Except AErr (G × D)) :
+    ∀ (recs : List R) (st : G × D), (∀ r ∈ recs, isShared r = false) →
+      recs.foldlM (fun (st : G × D) r => stepWith false isShared applyRec st r) st =
+        recs.foldlM (fun (st : G × D) r => applyRec st.1 st.2 r) st
+  | [], _, _ => rfl
+  | r :: rs, st, h => by
+    have hr : isShared r = false := h r (by simp)
+    simp only [List.foldlM_cons, stepWith, hr, Bool.and_false, Bool.false_eq_true, if_false]
+    cases applyRec st.1 st.2 r with
+    | error e => rfl
+    | ok st' => exact foldlM_stepWith_noShared isShared applyRec rs st' (fun x hx => h x (by simp [hx]))
+
+/-- **Beside the readers, a buffer with no index or constraint record applies exactly as
+under the lock.** -/
+theorem besideReaders_eq_of_noShared {G R D} (isShared : R → Bool) (recs : List R)
+    (applyRec : G → D → R → Except AErr (G × D)) (validate : G → Except NodeOpErr Unit)
+    (commit : G → D → G) (g : G) (d : D) (h : ∀ r ∈ recs, isShared r = false) :
+    applyEffectsBesideReaders isShared (.ok recs) applyRec validate commit g d =
+      applyEffects (.ok recs) applyRec validate commit g d := by
+  simp only [applyEffectsBesideReaders, applyEffectsWith, applyEffects]
+  rw [foldlM_stepWith_noShared isShared applyRec recs (g, d) h]
+
+/-- **Beside the readers, a buffer that holds an index or constraint record never succeeds**:
+its first such record is refused with `NeedsWriteLock`, or an earlier one refused first. -/
+theorem besideReaders_ok_noShared {G R D} (isShared : R → Bool) (recs : List R)
+    (applyRec : G → D → R → Except AErr (G × D)) (validate : G → Except NodeOpErr Unit)
+    (commit : G → D → G) (g g' : G) (d : D)
+    (h : applyEffectsBesideReaders isShared (.ok recs) applyRec validate commit g d = .ok g') :
+    ∀ r ∈ recs, isShared r = false := by
+  unfold applyEffectsBesideReaders applyEffectsWith at h
+  obtain ⟨recs', g1, d1, ho, hf, -, -⟩ := applyEffects_ok _ _ _ _ _ _ _ h
+  injection ho with ho; subst ho
+  suffices ∀ (rs : List R) (st st' : G × D),
+      rs.foldlM (fun (st : G × D) r => stepWith false isShared applyRec st r) st = .ok st' →
+      ∀ r ∈ rs, isShared r = false from this recs _ _ hf
+  intro rs
+  induction rs with
+  | nil => intro _ _ _ r hr; cases hr
+  | cons x xs ih =>
+    intro st st' hx r hr
+    simp only [List.foldlM_cons] at hx
+    cases hs : stepWith false isShared applyRec st x with
+    | error e => rw [hs] at hx; cases hx
+    | ok st1 =>
+      rw [hs] at hx
+      rcases List.mem_cons.mp hr with rfl | hr'
+      · cases hc : isShared r
+        · rfl
+        · simp [stepWith, hc] at hs
+      · exact ih st1 st' hx r hr'
+
+/-- **The refusal comes before the record applies**: when the records before a shared one
+applied to `st`, the loop stops there with `NeedsWriteLock`; `apply_record` never sees it. -/
+theorem besideReaders_refuses_at_shared {G R D} (isShared : R → Bool) (pre post : List R) (r : R)
+    (applyRec : G → D → R → Except AErr (G × D)) (validate : G → Except NodeOpErr Unit)
+    (commit : G → D → G) (g : G) (d : D) (st : G × D) (hr : isShared r = true)
+    (hpre : pre.foldlM (fun (st : G × D) r => stepWith false isShared applyRec st r) (g, d) = .ok st) :
+    applyEffectsBesideReaders isShared (.ok (pre ++ r :: post)) applyRec validate commit g d =
+      .error .needsWriteLock := by
+  simp only [applyEffectsBesideReaders, applyEffectsWith, applyEffects]
+  rw [List.foldlM_append, hpre]
+  simp [List.foldlM_cons, stepWith, hr, bind, Except.bind]
+
+/-- **Under the lock (`shared`), nothing is refused with `NeedsWriteLock` that the old
+`apply_effects` would not refuse the same way.** -/
+theorem applyEffectsWith_true {G R D} (isShared : R → Bool) (openP : Except AErr (List R))
+    (applyRec : G → D → R → Except AErr (G × D)) (validate : G → Except NodeOpErr Unit)
+    (commit : G → D → G) (g : G) (d : D) :
+    applyEffectsWith true isShared openP applyRec validate commit g d =
+      applyEffects openP applyRec validate commit g d :=
+  (applyEffects_eq_with_shared isShared openP applyRec validate commit g d).symm
 
 end FalkorEA
