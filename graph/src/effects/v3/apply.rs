@@ -59,6 +59,28 @@ pub fn apply_effects(
     g: &mut Graph,
     buf: &[u8],
 ) -> Result<(), ApplyError> {
+    apply_effects_with(g, buf, true)
+}
+
+/// [`apply_effects`] on a version built beside the readers, holding no write lock.
+///
+/// A record that changes an index, which every version shares, or a constraint, kept with them
+/// under the same lock (see `changes_shared_state`), is refused ([`ApplyError::NeedsWriteLock`])
+/// before it applies. The records before it have already changed `g`, so the caller must
+/// discard this version and apply the whole buffer again, under the lock, to a new one.
+pub fn apply_effects_beside_readers(
+    g: &mut Graph,
+    buf: &[u8],
+) -> Result<(), ApplyError> {
+    apply_effects_with(g, buf, false)
+}
+
+/// [`apply_effects`], refusing a record that changes shared state unless `shared`.
+fn apply_effects_with(
+    g: &mut Graph,
+    buf: &[u8],
+    shared: bool,
+) -> Result<(), ApplyError> {
     // Decode one record, apply it, drop it. The alternative — decoding every
     // record first — holds the whole buffer's worth of owned ids, labels and
     // values before touching the graph, and walks that memory twice. Streaming
@@ -76,7 +98,11 @@ pub fn apply_effects(
     // and only has to be whole at the end.
     let mut docs = IndexDocs::default();
     for record in payload.records() {
-        apply_record(g, record?, &mut docs)?;
+        let record = record?;
+        if !shared && changes_shared_state(&record) {
+            return Err(ApplyError::NeedsWriteLock);
+        }
+        apply_record(g, record, &mut docs)?;
     }
 
     // Refusing a divergent buffer is this function's contract, and the refusal
@@ -95,6 +121,19 @@ pub fn apply_effects(
     // entry's last change.
     g.commit_index_docs(&mut docs);
     Ok(())
+}
+
+/// Whether `record` changes what every version of the graph shares rather than only the version
+/// it is applied to: the indexes (the indexer map, and RediSearch for a Fulltext or Vector one),
+/// and — kept with them, though the list is the version's own — the constraints.
+const fn changes_shared_state(record: &Record) -> bool {
+    matches!(
+        record,
+        Record::CreateIndex { .. }
+            | Record::DropIndex { .. }
+            | Record::CreateConstraint { .. }
+            | Record::DropConstraint { .. }
+    )
 }
 
 /// A refusal from a bulk node operation, as the divergence it is.
@@ -1749,6 +1788,56 @@ mod tests {
 
         // Nothing is built on the way to refusing either: `single_index_label`
         // runs before `Graph::create_index` is called at all.
+    }
+
+    #[test]
+    fn beside_the_readers_an_index_change_is_refused_before_it_applies() {
+        // `GRAPH.EFFECT` applies a buffer holding only the read lock when it can; one that
+        // changes an index, which every version shares, must be refused before it touches
+        // anything, so the same buffer can then be applied whole under the write lock.
+        let mut g = graph();
+        g.get_label_id_mut("A");
+        g.add_node_attribute_name("p");
+        let mut buf = new_buffer();
+        Record::AddLabel {
+            id: 1,
+            name: "B".to_owned(),
+        }
+        .encode(&mut buf)
+        .unwrap();
+        Record::CreateIndex {
+            schema_type: EntityType::Node,
+            schemas: vec![SchemaRef {
+                id: 0,
+                name: "A".to_owned(),
+            }],
+            field_type: INDEX_FLD_RANGE,
+            fields: vec![AttrRef {
+                id: 0,
+                name: "p".to_owned(),
+            }],
+            options: IndexFieldOptions::none_given(None),
+        }
+        .encode(&mut buf)
+        .unwrap();
+
+        let err = apply_effects_beside_readers(&mut g.new_version(), &buf)
+            .expect_err("an index change was applied beside the readers");
+        assert!(matches!(err, ApplyError::NeedsWriteLock), "{err:?}");
+        // Refused before the index was made: under the lock the whole buffer applies, which
+        // it would not if the index were there already.
+        apply_effects(&mut g, &buf).expect("the same buffer must apply under the lock");
+
+        // A buffer with no such record applies beside the readers as it would under the lock.
+        let mut g = graph();
+        let mut buf = new_buffer();
+        Record::AddLabel {
+            id: 0,
+            name: "C".to_owned(),
+        }
+        .encode(&mut buf)
+        .unwrap();
+        apply_effects_beside_readers(&mut g, &buf).expect("a label change applies");
     }
 
     #[test]

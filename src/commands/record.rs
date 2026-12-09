@@ -33,6 +33,7 @@ use graph::{
     graph::graph::Plan,
     planner::IR,
     runtime::runtime::{GetVariables, QueryGraph, Runtime},
+    thread_id::is_main_thread,
     threadpool::spawn,
 };
 use orx_tree::{Bfs, Collection, NodeRef};
@@ -58,6 +59,13 @@ fn record_mut(
     // caller (MULTI / replication stream, on the main thread) reaches the same check but
     // returns early from it, because the main thread holds the GIL implicitly and there
     // is no window to re-check.
+    //
+    // A concurrent writer (`QuerySession::allow_concurrent_write`) only on the main thread.
+    // One is refused at its publish when another writer published first, and must then run
+    // again, as `execute_query_write` does; RECORD runs once, with its trace. On the main
+    // thread nothing else can publish before it does, so it is never refused, and it need not
+    // wait for the reads running on the graph. In the background it keeps the write lock from
+    // its first `Commit` and finds a stale version there instead.
     let session = QuerySession::begin(graph);
     let Plan {
         plan, parameters, ..
@@ -70,6 +78,15 @@ fn record_mut(
             IR::Commit | IR::CreateIndex { .. } | IR::DropIndex { .. }
         )
     });
+    // Index DDL changes the indexes every version shares, so it always takes the lock.
+    if is_write
+        && is_main_thread()
+        && !plan
+            .iter()
+            .any(|n| matches!(n, IR::CreateIndex { .. } | IR::DropIndex { .. }))
+    {
+        session.allow_concurrent_write();
+    }
     // Writes build a private version instead of mutating the published one in
     // place (checked against the published graph when the query escalates);
     // reads run on the committed snapshot.
