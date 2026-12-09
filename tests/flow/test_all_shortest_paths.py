@@ -347,3 +347,21 @@ class testAllShortestPaths():
         actual_result = self.graph.query(q)
         self.env.assertEqual(len(actual_result.result_set), 0)
 
+
+    def test08_all_shortest_paths_single_hop_range(self):
+        # *1 and *1..1 are one-hop ranges, not plain edges
+        for hops in ["*1", "*1..1"]:
+            q = f"""MATCH (v1 {{v: 1}}), (v2 {{v: 2}})
+                    WITH v1, v2
+                    MATCH p = allShortestPaths((v1)-[{hops}]->(v2))
+                    RETURN length(p)"""
+            actual_result = self.graph.query(q)
+            self.env.assertEqual(actual_result.result_set, [[1]])
+
+            # v4 is three hops from v1, beyond the range
+            q = f"""MATCH (v1 {{v: 1}}), (v4 {{v: 4}})
+                    WITH v1, v4
+                    MATCH p = allShortestPaths((v1)-[{hops}]->(v4))
+                    RETURN p"""
+            actual_result = self.graph.query(q)
+            self.env.assertEqual(actual_result.result_set, [])
