@@ -538,6 +538,197 @@ theorem contains_false_iff (cmp : α → Ordering × Dis) (xs : List α) :
 /-- The empty list never contains anything, not even null. -/
 theorem contains_nil (cmp : α → Ordering × Dis) : contains cmp [] = .f := rfl
 
+/-! ## `x IN list` hashed — `InSet` / `ExprEval::in_list` (`eval.rs`, #4198)
+
+The `In` arm of `eval_compound` calls `in_list`: a row-invariant list (a `Parameter` or
+`Constant` node, ≥ `IN_SET_MIN_LEN` items) gets a per-query `InSet`, cached in
+`Runtime::in_sets` by the list's address; otherwise, or when the set declines, it is
+`list_contains`. The theorems show the hashed answer is the scan's (`contains`) for every
+list and probe. -/
+
+/-- The `Value`s `InSet` tells apart: `String`, `Int`, `Null`; `other r` is any other variant
+with its `Value::order` rank `r`. -/
+inductive IV where | str (s : String) | int (i : Int) | null | other (rank : Nat)
+
+/-- `Value::order` (value.rs). -/
+def IV.order : IV → Nat
+  | .null => 32768 | .str _ => 2048 | .int _ => 8192 | .other r => r
+
+/-- `compare_value(probe, item)` (value.rs) on these variants: the String/String and Int/Int arms,
+the Null arm (type order, `ComparedNull`); `oc` is every remaining arm (Float, Bool, List, …). -/
+def ivCmp (oc : IV → IV → Ordering × Dis) (a b : IV) : Ordering × Dis :=
+  match a, b with
+  | .str x, .str y => (compare x y, .none)
+  | .int x, .int y => (compare x y, .none)
+  | .null, _ => (compare a.order b.order, .null)
+  | _, .null => (compare a.order b.order, .null)
+  | _, _ => oc a b
+
+/-- `InSet` (eval.rs); a hash set is modelled by its members. -/
+inductive InSet where
+  | strs (set : List String) (hasNull : Bool)
+  | ints (set : List Int) (hasNull : Bool)
+
+def IV.isNull : IV → Bool | .null => true | _ => false
+def IV.strOrNull : IV → Bool | .str _ | .null => true | _ => false
+def IV.intOrNull : IV → Bool | .int _ | .null => true | _ => false
+def IV.asStr : IV → Option String | .str s => some s | _ => none
+def IV.asInt : IV → Option Int | .int i => some i | _ => none
+
+/-- `InSet::build`: all strings (plus NULL), else all ints (plus NULL), else none. -/
+def InSet.build (l : List IV) : Option InSet :=
+  let hasNull := l.any IV.isNull
+  if l.all IV.strOrNull then some (.strs (l.filterMap IV.asStr) hasNull)
+  else if l.all IV.intOrNull then some (.ints (l.filterMap IV.asInt) hasNull)
+  else none
+
+/-- `InSet::contains`: `none` (probe of another type) leaves it to the scan. -/
+def InSet.contains : InSet → IV → Option K
+  | .strs set n, .str s => some (if s ∈ set then .t else if n then .n else .f)
+  | .ints set n, .int i => some (if i ∈ set then .t else if n then .n else .f)
+  | _, _ => none
+
+/-- `ExprEval::in_list` on `Value::List(l)` (any other list value goes to `list_contains`
+unchanged). `eligible` is the guard (`len ≥ IN_SET_MIN_LEN`, `Parameter`/`Constant` node,
+`rt()` ok); `entry` is the `in_sets` entry for the list's address before the lookup
+(`or_insert_with(|| build(l))`). -/
+def inList (oc : IV → IV → Ordering × Dis) (eligible : Bool) (entry : Option (Option InSet))
+    (l : List IV) (p : IV) : K :=
+  if eligible then
+    match ((entry.getD (InSet.build l)).bind (·.contains p)) with
+    | some r => r
+    | none => contains (ivCmp oc p) l
+  else contains (ivCmp oc p) l
+
+/-- The `in_sets` entry after the lookup: `or_insert_with` keeps a present entry. -/
+def inSetsEntryAfter (entry : Option (Option InSet)) (l : List IV) : Option InSet :=
+  entry.getD (InSet.build l)
+
+theorem containsLoop_strs (oc : IV → IV → Ordering × Dis) (x : String) :
+    ∀ (l : List IV) (b : Bool), l.all IV.strOrNull →
+      containsLoop (ivCmp oc (.str x)) b l =
+        if x ∈ l.filterMap IV.asStr then .t else if b || l.any IV.isNull then .n else .f := by
+  intro l
+  induction l with
+  | nil => intro b _; cases b <;> simp [containsLoop]
+  | cons v l ih =>
+    intro b hall
+    simp only [List.all_cons, Bool.and_eq_true] at hall
+    cases v with
+    | str y =>
+      by_cases hxy : x = y
+      · subst hxy; simp [containsLoop, ivCmp, IV.asStr]
+      · have hc : compare x y ≠ .eq := fun h => hxy (Std.compare_eq_iff_eq.mp h)
+        have hb : (compare x y == Ordering.eq) = false := by simpa using hc
+        simp only [containsLoop, ivCmp, hb, Bool.false_eq_true, ite_false]
+        rw [ih _ hall.2]
+        simp [IV.asStr, IV.isNull, hxy]
+    | null =>
+      simp only [containsLoop, ivCmp]
+      have hb : (compare (IV.str x).order IV.null.order == Ordering.eq) = false := rfl
+      simp only [hb, Bool.false_eq_true, ite_false]
+      rw [ih _ hall.2]
+      simp [IV.asStr, IV.isNull]
+    | int _ => simp [IV.strOrNull] at hall
+    | other _ => simp [IV.strOrNull] at hall
+
+theorem containsLoop_ints (oc : IV → IV → Ordering × Dis) (x : Int) :
+    ∀ (l : List IV) (b : Bool), l.all IV.intOrNull →
+      containsLoop (ivCmp oc (.int x)) b l =
+        if x ∈ l.filterMap IV.asInt then .t else if b || l.any IV.isNull then .n else .f := by
+  intro l
+  induction l with
+  | nil => intro b _; cases b <;> simp [containsLoop]
+  | cons v l ih =>
+    intro b hall
+    simp only [List.all_cons, Bool.and_eq_true] at hall
+    cases v with
+    | int y =>
+      by_cases hxy : x = y
+      · subst hxy; simp [containsLoop, ivCmp, IV.asInt]
+      · have hc : compare x y ≠ .eq := fun h => hxy (Std.compare_eq_iff_eq.mp h)
+        have hb : (compare x y == Ordering.eq) = false := by simpa using hc
+        simp only [containsLoop, ivCmp, hb, Bool.false_eq_true, ite_false]
+        rw [ih _ hall.2]
+        simp [IV.asInt, IV.isNull, hxy]
+    | null =>
+      simp only [containsLoop, ivCmp]
+      have hb : (compare (IV.int x).order IV.null.order == Ordering.eq) = false := rfl
+      simp only [hb, Bool.false_eq_true, ite_false]
+      rw [ih _ hall.2]
+      simp [IV.asInt, IV.isNull]
+    | str _ => simp [IV.intOrNull] at hall
+    | other _ => simp [IV.intOrNull] at hall
+
+/-- The hashed answer, when the set gives one, is the linear scan's: `InSet` agrees with
+`Contains::contains` for every list and probe. -/
+theorem inSet_contains_sound (oc : IV → IV → Ordering × Dis) (l : List IV) (s : InSet) (p : IV)
+    (r : K) (hb : InSet.build l = some s) (hc : s.contains p = some r) :
+    r = contains (ivCmp oc p) l := by
+  unfold InSet.build at hb
+  by_cases hs : l.all IV.strOrNull
+  · simp only [hs, ite_true, Option.some.injEq] at hb
+    subst hb
+    cases p with
+    | str x =>
+      simp only [InSet.contains, Option.some.injEq] at hc
+      subst hc
+      unfold contains; rw [containsLoop_strs oc x l false hs]; simp
+    | _ => simp [InSet.contains] at hc
+  · by_cases hi : l.all IV.intOrNull
+    · simp only [hs, hi, ite_true, Bool.false_eq_true, ite_false, Option.some.injEq] at hb
+      subst hb
+      cases p with
+      | int x =>
+        simp only [InSet.contains, Option.some.injEq] at hc
+        subst hc
+        unfold contains; rw [containsLoop_ints oc x l false hi]; simp
+      | _ => simp [InSet.contains] at hc
+    · simp [hs, hi] at hb
+
+/-- `in_list` is `list_contains`: whatever the guard, as long as the cached entry for the list's
+address was built from that list (the list is immutable and kept alive by the parameter map or
+the plan for the whole query, so no other list has its address while the entry exists). -/
+theorem inList_eq_contains (oc : IV → IV → Ordering × Dis) (eligible : Bool)
+    (entry : Option (Option InSet)) (l : List IV) (p : IV)
+    (hcoh : ∀ e, entry = some e → e = InSet.build l) :
+    inList oc eligible entry l p = contains (ivCmp oc p) l := by
+  unfold inList
+  have hg : entry.getD (InSet.build l) = InSet.build l := by
+    cases entry with
+    | none => rfl
+    | some e => simpa using hcoh e rfl
+  cases eligible with
+  | false => rfl
+  | true =>
+    simp only [ite_true, hg]
+    cases hb : InSet.build l with
+    | none => rfl
+    | some s =>
+      cases hc : s.contains p with
+      | none => simp [hc]
+      | some r => simpa [hc] using inSet_contains_sound oc l s p r hb hc
+
+/-- The lookup keeps the cache coherent: the entry after it is the list's own `build`. -/
+theorem inSetsEntryAfter_coherent (entry : Option (Option InSet)) (l : List IV)
+    (hcoh : ∀ e, entry = some e → e = InSet.build l) :
+    inSetsEntryAfter entry l = InSet.build l := by
+  cases entry with
+  | none => rfl
+  | some e => simpa [inSetsEntryAfter] using hcoh e rfl
+
+/-- A probe of another type than the set (here `NULL`, or an `Int` against strings) is never
+answered by the set. -/
+theorem inSet_contains_null (s : InSet) : s.contains .null = none := by
+  cases s <;> rfl
+
+/-- A string list with a NULL and no match is `null`, as the scan says. -/
+theorem inList_strs_null_example (oc : IV → IV → Ordering × Dis) :
+    inList oc true none [.str "a", .null, .str "b"] (.str "c") = .n ∧
+    inList oc true none [.str "a", .null, .str "b"] (.str "b") = .t ∧
+    inList oc true none [.int 1, .int 2] (.int 3) = .f := by
+  refine ⟨rfl, rfl, rfl⟩
+
 /-! ## Comprehension / reduce / quantifier sources
 
 `[x IN src ...]` (`eval.rs`) streams a list literal or
