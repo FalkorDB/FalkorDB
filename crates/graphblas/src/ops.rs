@@ -382,6 +382,16 @@ impl<X, Y, Z> Semiring<X, Y, Z> {
     }
 }
 
+/// An optional operator as its C argument: null when absent. For `build`'s
+/// `dup`, which is not an accumulator.
+#[allow(
+    clippy::redundant_pub_crate,
+    reason = "`ops` is re-exported whole, and this is not part of the API"
+)]
+pub(crate) fn op_or_null<X, Y, Z>(op: Option<&BinaryOp<X, Y, Z>>) -> GrB_BinaryOp {
+    op.map_or(null_mut(), BinaryOp::as_raw)
+}
+
 // The built-ins the engine uses. The type on the left is the one place each
 // symbol's domains are written down; an operator that never reads an input
 // is declared with `Pattern` there. A test checks every line against what
