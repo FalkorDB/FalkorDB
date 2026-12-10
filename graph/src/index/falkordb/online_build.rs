@@ -609,11 +609,30 @@ static PL_THREADS: OnceLock<()> = OnceLock::new();
 static PL_REG: std::sync::Mutex<Vec<(Weak<MvccGraph>, super::falkordb_index::IndexKey)>> =
     std::sync::Mutex::new(Vec::new());
 
-/// SPIKE PL: remember an index for the quiet-second check.
+/// SPIKE PL: start the folder threads, once (`FALKORDB_VECTOR_PL_FOLDERS`). No builder (unit
+/// tests): none.
+fn pl_start_folders() -> bool {
+    if BUILDER.get().is_none() {
+        return false;
+    }
+    PL_THREADS.get_or_init(|| {
+        for i in 0..super::vector::pl::folders() {
+            std::thread::Builder::new()
+                .name(format!("vfold{i}"))
+                .spawn(move || pl_folder(i))
+                .expect("a folder thread");
+        }
+    });
+    true
+}
+
+/// SPIKE PL: remember an index for the quiet-second check, and start the folders (folder 0 runs
+/// the check: a write of a few graphs pushes no task, so the threads must not wait for one).
 pub(crate) fn pl_register(
     graph: Weak<MvccGraph>,
     key: &super::falkordb_index::IndexKey,
 ) {
+    pl_start_folders();
     let mut r = PL_REG.lock().unwrap();
     if !r.iter().any(|(g, k)| Weak::ptr_eq(g, &graph) && k == key) {
         r.retain(|(g, _)| g.strong_count() > 0);
@@ -630,20 +649,12 @@ pub(crate) fn pl_push(
     refold: bool,
 ) {
     use super::vector::{pl, w4};
-    if BUILDER.get().is_none() {
+    if !pl_start_folders() {
         for g in &run {
             g.pl.release();
         }
         return;
     }
-    PL_THREADS.get_or_init(|| {
-        for i in 0..pl::folders() {
-            std::thread::Builder::new()
-                .name(format!("vfold{i}"))
-                .spawn(move || pl_folder(i))
-                .expect("a folder thread");
-        }
-    });
     pl::add(if refold { pl::REFOLDS } else { pl::TASKS }, 1);
     let mut q = PL_Q.lock().unwrap();
     q.push_back(PlTask { graph, key, run, refold, t_push: w4::unix_ns() });

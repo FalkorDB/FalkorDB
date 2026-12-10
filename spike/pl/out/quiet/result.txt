@@ -1,0 +1,8 @@
+binary: 3eb82c53dec33577 Dec 10 22:46:15 2026
++0.0 s: m_published	0 mw_frozen	3 mw_main_live	0 pl_tasks	0 pl_quiet_tasks	0 pl_ready_full	0 
++0.5 s: m_published	0 mw_frozen	3 mw_main_live	0 pl_tasks	0 pl_quiet_tasks	0 pl_ready_full	0 
++2.0 s: m_published	1 mw_frozen	0 mw_main_live	3 pl_tasks	1 pl_quiet_tasks	1 pl_ready_full	0 
++3.0 s: m_published	1 mw_frozen	0 mw_main_live	3 pl_tasks	1 pl_quiet_tasks	1 pl_ready_full	0 
+KNN k 3: 3
+fold log:
+{"kind":"plfold","refold":0,"t_push":1796935578251282000,"t_start":1796935578251295000,"t_end":1796935578251891000,"published":1,"inputs":3,"in_entries":3,"in_spans":3,"vectors":2,"ns_cpu":518083,"ns_wall":528000,"dist":4,"p_live":3,"p_span":3,"at":0,"out_of_order":0,"list_len":1,"ns_pub_hold":36459}

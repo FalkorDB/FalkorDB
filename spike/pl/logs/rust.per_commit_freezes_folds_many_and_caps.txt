@@ -1,0 +1,6 @@
+
+running 1 test
+test index::falkordb::vector::tests::per_commit_freezes_folds_many_and_caps ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 955 filtered out; finished in 1.62s
+

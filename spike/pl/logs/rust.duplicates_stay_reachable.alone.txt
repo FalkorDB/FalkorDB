@@ -1,0 +1,27 @@
+
+running 1 test
+test index::falkordb::vector::tests::duplicates_stay_reachable ... FAILED
+
+failures:
+
+---- index::falkordb::vector::tests::duplicates_stay_reachable stdout ----
+D1 live 1800 unreachable 7 (no incoming link 7, some incoming 0); guard room 1702 nearest 0 evict 0 failed 14
+  node 8293 (vector #0, 303 copies): indeg 0 (counted 0), in-links 0 of which from reachable 0, own links 2 of which to copies 1
+  node 8294 (vector #0, 303 copies): indeg 0 (counted 0), in-links 0 of which from reachable 0, own links 2 of which to copies 1
+  node 8295 (vector #0, 303 copies): indeg 0 (counted 0), in-links 0 of which from reachable 0, own links 2 of which to copies 1
+  node 8296 (vector #0, 303 copies): indeg 0 (counted 0), in-links 0 of which from reachable 0, own links 2 of which to copies 1
+  node 8297 (vector #0, 303 copies): indeg 0 (counted 0), in-links 0 of which from reachable 0, own links 2 of which to copies 1
+  node 8298 (vector #0, 303 copies): indeg 0 (counted 0), in-links 0 of which from reachable 0, own links 2 of which to copies 1
+  node 8299 (vector #0, 303 copies): indeg 0 (counted 0), in-links 0 of which from reachable 0, own links 2 of which to copies 1
+D1 copies of vector 0: 303; copies-in-own-list histogram {1: 302, 63: 1}
+
+thread 'index::falkordb::vector::tests::duplicates_stay_reachable' (56603740) panicked at graph/src/index/falkordb/vector.rs:12456:9:
+7 live nodes unreachable
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    index::falkordb::vector::tests::duplicates_stay_reachable
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 955 filtered out; finished in 0.05s
+

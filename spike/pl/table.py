@@ -66,6 +66,10 @@ for a in ARMS:
     f_in = [f["inputs"] for f in folds]
     r_in = [f["inputs"] for f in refolds]
     ooo = sum(f["out_of_order"] for f in tasks)
+    # A fold of new graphs that publishes while a re-fold runs finished before an older task:
+    # the re-fold's Ps are older than every graph not yet folded (no fold of graphs finished out
+    # of order: `ooo`).
+    ooo_r = sum(1 for y in folds if y["published"] and any(x["t_start"] < y["t_end"] < x["t_end"] for x in refolds))
     disc = sum(1 - f["published"] for f in tasks)
     m_cpu = sum(m["cpu_total"] for m in merges) / 1e9
     q_wait = [(f["t_start"] - f["t_push"]) / 1e6 for f in tasks]
@@ -82,7 +86,7 @@ for a in ARMS:
         "refolds": (f"{len(refolds):,}; {np.mean(r_in):.1f} / {max(r_in)} entries per re-fold; "
                     f"{r_cpu:.1f} s CPU, {r_cpu * 1e6 / max(1, r_vec):.0f} µs per vector ({r_vec:,} re-inserted)") if refolds else "0",
         "extra": f"{r_cpu / max(1e-9, f_cpu) * 100:.0f}% of the first folds' CPU" if refolds else "0",
-        "ooo": f"{ooo:,} of {len(tasks):,} tasks; {disc} discarded",
+        "ooo": f"{ooo + ooo_r:,} of {len(tasks):,} tasks ({ooo} before an older fold, {ooo_r} while an older re-fold ran); {disc} discarded",
         "qwait": f"p50 {pct(q_wait, 50):.1f}, p99 {pct(q_wait, 99):.1f}, max {max(q_wait, default=float('nan')):.0f} ms" if q_wait else "–",
         "blocked": f"{ing.get('pl_head_blocked', 0) + ing.get('pl_head_blocked_settle', 0)} times; {(ing.get('pl_ns_head_blocked', 0) + ing.get('pl_ns_head_blocked_settle', 0)) / 1e9:.2f} s in all",
         "list": f"{max(ing.get('pl_list_max', 0), 0)}; one read max {ing.get('fc_q_graphs_max')}",
@@ -95,6 +99,7 @@ for a in ARMS:
         "one": f"{ing['one_graph_after_last_s']}" + ("" if ing["one_graph_reached"] else " (not reached)"),
         "recall": " / ".join(f"{rec.get(ef, float('nan')):.4f}".lstrip("0") for ef in (10, 40, 100)),
         "rss": f"{rss:,.0f}",
+        "main": f"{json.load(op(os.path.join(OUT, f'{a}.vstats.json')))['mw_main_live']:,}",
         "load1": f"{min(load1):.1f}-{max(load1):.1f}" if load1 else "–",
     }
 
@@ -112,7 +117,7 @@ LABELS = [
     ("r_after30", "reads in the 30 s after the last write, ms"),
     ("graphs", "graphs per read during the load"),
     ("r_after", "reads after one graph, ms"), ("one", "last write → one graph, s"),
-    ("recall", "recall@10 ef 10 / 40 / 100"), ("rss", "server RSS peak (sampled), MiB"),
+    ("recall", "recall@10 ef 10 / 40 / 100"), ("main", "main's live nodes at the end"), ("rss", "server RSS peak (sampled), MiB"),
     ("load1", "Mac load average (1 min)"),
 ]
 NAMES = {"B1": "B1: 1M batches, 1 folder", "B1b": "B1b: repeat", "B2": "B2: 1M batches, 2 folders",

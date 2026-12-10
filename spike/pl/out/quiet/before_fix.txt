@@ -1,0 +1,10 @@
+The quiet-second smoke test on the arms' binary (f52e3ceca, built 22:20), run by hand at 22:35
+before spike/pl/quiet.sh existed (same settings; output copied from the terminal):
+
+t+0.0s: m_published 0 mw_frozen 3 mw_main_live 0 pl_tasks 0 pl_quiet_tasks 0
+t+0.5s: m_published 0 mw_frozen 3 mw_main_live 0 pl_tasks 0 pl_quiet_tasks 0
+t+2.0s: m_published 0 mw_frozen 3 mw_main_live 0 pl_tasks 0 pl_quiet_tasks 0
+KNN k 3: count(node) 3
+
+The folder threads started only with the first pushed task, and folder 0 runs the quiet-second
+check, so 3 graphs (under the 8-graph trigger) were never folded or merged.

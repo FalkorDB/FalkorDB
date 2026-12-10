@@ -1,0 +1,11 @@
+S1 start 22:25:03
+S1 exit 0 22:26:20
+S2 start 22:26:20
+S2 exit 0 22:27:41
+B1 start 22:27:41
+B1 exit 0 22:30:08
+B2 start 22:30:08
+B2 exit 0 22:32:39
+L start 22:32:39
+L exit 0 22:36:59
+PL_DONE

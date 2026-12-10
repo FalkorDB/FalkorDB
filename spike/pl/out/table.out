@@ -1,0 +1,27 @@
+| | B1: 1M batches, 1 folder | B2: 1M batches, 2 folders | L: 1M batches, 1 merge thread, 2 folders | S1: 200k single, 1 folder | S2: 200k single, 2 folders |
+|---|---|---|---|---|---|
+| load time, s | 103.9 | 106.3 | 109.3 | 39.0 | 42.4 |
+| vectors per second | 9,625 | 9,407 | 9,149 | 5,128 | 4,717 |
+| write latency p50 / p99 / p99.9 / max, ms | 101.91 / 139.25 / 206.39 / 241.9 | 104.11 / 140.69 / 146.92 / 170.1 | 95.43 / 583.55 / 772.00 / 772.2 | 0.17 / 0.49 / 0.64 / 15.4 | 0.18 / 0.52 / 0.90 / 15.1 |
+| writer thread CPU per vector, µs | 102.8 | 105.1 | 99.1 | 132.6 | 141.1 |
+| server CPU per vector during the load, µs | 503 | 513 | 425 | 606 | 652 |
+| graphs frozen | 1,000 | 1,000 | 1,000 | 200,000 | 200,000 |
+| fold tasks | 200 (0 by the quiet second); 5.0 / 5 graphs per task (mean / max); 35.1 s CPU, 44 µs per vector (800,000) | 200 (0 by the quiet second); 5.0 / 5 graphs per task (mean / max); 36.2 s CPU, 45 µs per vector (800,000) | 200 (0 by the quiet second); 5.0 / 5 graphs per task (mean / max); 34.6 s CPU, 43 µs per vector (800,000) | 25,000 (0 by the quiet second); 8.0 / 8 graphs per task (mean / max); 1.1 s CPU, 6 µs per vector (175,000) | 25,000 (0 by the quiet second); 8.0 / 8 graphs per task (mean / max); 1.1 s CPU, 6 µs per vector (175,000) |
+| re-folds | 12; 4.0 / 4 entries per re-fold; 12.0 s CPU, 67 µs per vector (180,000 re-inserted) | 10; 4.0 / 4 entries per re-fold; 10.4 s CPU, 69 µs per vector (150,000 re-inserted) | 54; 4.0 / 4 entries per re-fold; 90.8 s CPU, 108 µs per vector (840,000 re-inserted) | 6,897; 4.0 / 4 entries per re-fold; 2.8 s CPU, 17 µs per vector (165,528 re-inserted) | 7,056; 4.0 / 4 entries per re-fold; 3.0 s CPU, 18 µs per vector (169,344 re-inserted) |
+| extra fold CPU (re-folds) | 34% of the first folds' CPU | 29% of the first folds' CPU | 262% of the first folds' CPU | 256% of the first folds' CPU | 271% of the first folds' CPU |
+| folds that finished before an older one | 0 of 212 tasks (0 before an older fold, 0 while an older re-fold ran); 0 discarded | 13 of 210 tasks (0 before an older fold, 13 while an older re-fold ran); 0 discarded | 140 of 254 tasks (0 before an older fold, 140 while an older re-fold ran); 0 discarded | 0 of 31,897 tasks (0 before an older fold, 0 while an older re-fold ran); 0 discarded | 0 of 32,056 tasks (0 before an older fold, 0 while an older re-fold ran); 0 discarded |
+| fold task queue wait | p50 0.0, p99 691.1, max 733 ms | p50 0.0, p99 0.0, max 0 ms | p50 0.0, p99 48.4, max 549 ms | p50 0.0, p99 0.0, max 0 ms | p50 0.0, p99 0.0, max 1 ms |
+| merger held by a head not ready | 0 times; 0.00 s in all | 2 times; 0.98 s in all | 3 times; 3.46 s in all | 0 times; 0.00 s in all | 0 times; 0.00 s in all |
+| most graphs in the list (at a fold's publish) | 14; one read max 18 | 11; one read max 15 | 14; one read max 18 | 10; one read max 16 | 10; one read max 16 |
+| merges | 111 during the load, 112 in all; 283 s CPU; vectors per merge p50 5,000, max 35,000; entries per merge p50 1, max 3 | 114 during the load, 115 in all; 287 s CPU; vectors per merge p50 5,000, max 45,000; entries per merge p50 1, max 3 | 18 during the load, 19 in all; 218 s CPU; vectors per merge p50 5,000, max 460,000; entries per merge p50 1, max 6 | 2598 during the load, 2599 in all; 59 s CPU; vectors per merge p50 24, max 688; entries per merge p50 1, max 4 | 2392 during the load, 2393 in all; 63 s CPU; vectors per merge p50 24, max 696; entries per merge p50 1, max 4 |
+| most graphs in the list / entries unfolded (sampled at writes) | 17 / 14,000 | 15 / 7,000 | 17 / 11,000 | 15 / 9 | 15 / 9 |
+| writer waits | 2; 0.08 s; p50 41, max 61 ms | 0 | 53; 9.46 s; p50 93, max 616 ms | 0 | 0 |
+| reads during the load, p50 / p99 / p99.9 ms | 0.72 / 1.70 / 3.39 | 0.72 / 1.67 / 3.32 | 1.09 / 2.29 / 3.31 | 0.30 / 0.70 / 0.85 | 0.32 / 0.73 / 1.12 |
+| reads in the 30 s after the last write, ms | 0.33 / 0.92 / 1.62 | 0.33 / 1.09 / 1.36 | 0.70 / 1.03 / 1.82 | 0.25 / 0.31 / 0.79 | 0.25 / 0.31 / 0.53 |
+| graphs per read during the load | 7.04; per second p50 8.1, p99 14.6, max 15.1; one read max 18 | 6.79; per second p50 7.8, p99 11.8, max 11.9; one read max 15 | 11.30; per second p50 14.9, p99 17.1, max 17.2; one read max 18 | 8.15; per second p50 8.9, p99 9.5, max 9.6; one read max 16 | 8.08; per second p50 8.8, p99 9.4, max 9.4; one read max 16 |
+| reads after one graph, ms | 0.33 / 0.66 / 2.71 | 0.33 / 0.45 / 0.98 | 0.34 / 0.47 / 1.46 | 0.25 / 0.32 / 0.78 | 0.25 / 0.31 / 0.53 |
+| last write → one graph, s | 5.3 | 5.5 | 114.4 | 0.2 | 0.2 |
+| recall@10 ef 10 / 40 / 100 | .8232 / .9706 / .9939 | .8165 / .9684 / .9937 | .8177 / .9703 / .9957 | .8713 / .9864 / .9985 | .8743 / .9856 / .9985 |
+| main's live nodes at the end | 1,000,000 | 1,000,000 | 1,000,000 | 200,000 | 200,000 |
+| server RSS peak (sampled), MiB | 1,637 | 1,690 | 1,687 | 363 | 353 |
+| Mac load average (1 min) | 3.7-7.5 | 5.5-12.4 | 3.1-8.6 | 3.7-4.9 | 4.0-4.9 |
