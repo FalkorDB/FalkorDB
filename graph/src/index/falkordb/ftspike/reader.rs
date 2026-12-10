@@ -258,6 +258,10 @@ impl Place for SegmentPlace<'_> {
         &self,
         hits: &mut [(u64, f64)],
     ) {
+        // P7, pricing only: leave the norm out (the scores are then wrong, the hit sets are not).
+        if std::env::var_os("FTP_NO_NORM").is_some() {
+            return;
+        }
         if spike_merge_runs() {
             self.segment.divide_by_maximum_frequency(hits);
         } else {

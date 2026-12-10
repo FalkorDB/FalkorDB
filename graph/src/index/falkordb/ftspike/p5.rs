@@ -2236,6 +2236,11 @@ fn ftp5_measure() {
         );
     }
     if let Some(segments) = &segments {
+        println!(
+            "P7F side={} seals that folded their head's frequency changes under the commit lock: {}",
+            segments.name(),
+            super::maintenance::FOLDS_UNDER_LOCK.load(Ordering::Relaxed)
+        );
         println!("P6S side={} at the end: {}", segments.name(), skip_report(segments));
     }
     if let Some(buffered) = &buffered {
