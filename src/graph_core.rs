@@ -1919,6 +1919,13 @@ pub fn process_write_queued_query(graph: &Arc<RwLock<ThreadedGraph>>) {
         // re-authorizes it against the pause state and role that are live *then* — both
         // can have changed since it was admitted and queued. Replicated commands never
         // reach here; they run inline (see `query_mut`).
+        // SPIKE MF: holding no lock, wait while a native vector index is capped (W full with
+        // N graphs waiting to be folded) until a fold publishes. Here, before the session: a
+        // write to a graph with no RediSearch index runs as a concurrent writer and never
+        // escalates, so the wait in `escalate` does not see it.
+        let mvcc = Arc::clone(&graph.read().graph);
+        mvcc.wait_vector_cap();
+        drop(mvcc);
         let res = execute_query_write(
             QuerySession::begin(graph),
             &ctx,

@@ -165,7 +165,14 @@ pub fn graph_debug(
         "VFOLDLOG" => {
             let mut log = graph::index::falkordb::vector::fc::LOG.lock().unwrap();
             let mut a = args_iter;
-            if a.next().is_some() {
+            if let Some(v) = a.next() {
+                // SPIKE MF: `VFOLDLOG FREEZE`: the next write's apply freezes a non-empty W
+                // whatever its size (the driver's end of a phase); anything else clears the log.
+                if v.to_string_lossy().eq_ignore_ascii_case("FREEZE") {
+                    graph::index::falkordb::vector::fc::FORCE
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                    return Ok(ValkeyValue::SimpleStringStatic("OK"));
+                }
                 log.clear();
                 return Ok(ValkeyValue::SimpleStringStatic("OK"));
             }

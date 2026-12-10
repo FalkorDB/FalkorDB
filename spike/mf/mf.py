@@ -132,6 +132,13 @@ def start(cfg):
     if cap is not None:  # MF: folding on, the cap N; the fold job gets a builder thread of its own
         env["FALKORDB_VECTOR_FOLD"] = "1"
         env["FALKORDB_VECTOR_FOLD_CAP"] = str(cap)
+    # MF smoke only: a smaller F and fewer merge threads, so the writer outruns the merge on the Mac
+    if os.environ.get("MF_F"):
+        env["FALKORDB_VECTOR_F"] = os.environ["MF_F"]
+    if os.environ.get("MF_MERGE_THREADS"):
+        env["FALKORDB_VECTOR_MERGE_THREADS"] = os.environ["MF_MERGE_THREADS"]
+    if os.environ.get("MF_MERGE_DELAY_MS"):
+        env["FALKORDB_VECTOR_MERGE_DELAY_MS"] = os.environ["MF_MERGE_DELAY_MS"]
     so = os.environ.get("MF_SO") or os.path.join(HOME, binname, "target", "release", "libfalkordb.so")
     args = ["redis-server", "--port", str(port), "--save", "", "--appendonly", "no",
             "--logfile", os.path.join(OUT, f"{cfg}.log"), "--loadmodule", so, "THREAD_COUNT", "16"]
@@ -247,7 +254,37 @@ def settle_rss(c, p, cap=120):
         time.sleep(2)
 
 
-def phase(c, p, cfg, tag, ours, smp, name, texts, port):
+def flush(c, ours, keep_id):
+    """MF: in MW every W froze on a batch (5 batches of 1,000 to F 4,096; 1,000 batches), so W was
+    empty after the last one. With the cap, a W that fills while N graphs wait freezes one or more
+    batches later, so the last freeze need not fall on the last batch. So the driver sets a one-shot
+    flag (`VFOLDLOG FREEZE`: the next write's apply freezes a non-empty W, unless capped) before the
+    last batch. If W still holds anything after it (that apply saw the cap), up to 5 times: the flag
+    again, then a surviving node's vector set to itself plus 0.5 in its first dimension and back
+    (two updates; the same value is not a change). Returns (seconds, W's entries before, writes)
+    or None if W was empty."""
+    if not ours:
+        return None
+    st = vstats(c)
+    w = st["mw_w_live"] + st["mw_w_dead"]
+    if w == 0:
+        return None
+    v = np.array(base()[keep_id], dtype=np.float32)
+    v2 = v.copy()
+    v2[0] += 0.5
+    t, n = time.perf_counter(), 0
+    for _ in range(5):
+        c.execute_command("GRAPH.DEBUG", "VFOLDLOG", "FREEZE")
+        for x in (v2, v):
+            c.execute_command("GRAPH.QUERY", G, f"MATCH (n:V) WHERE id(n) = {keep_id} SET n.e = vecf32({vec(x)})")
+            n += 1
+        st = vstats(c)
+        if st["mw_w_live"] + st["mw_w_dead"] == 0:
+            break
+    return round(time.perf_counter() - t, 3), w, n
+
+
+def phase(c, p, cfg, tag, ours, smp, name, texts, port, keep_id=0):
     """Run `texts` as writes with the reader on; then wait for one graph + 30 s."""
     stop_ev = mp.Event()
     rp = mp.Process(target=reader, args=(port, stop_ev, os.path.join(OUT, f"{tag}.{name}.reader.npy"), 40))
@@ -256,10 +293,16 @@ def phase(c, p, cfg, tag, ours, smp, name, texts, port):
     rp.start()
     time.sleep(1)
     lat, t0 = [], time.time()
-    for text in texts:
+    texts = iter(texts)
+    nxt = next(texts, None)
+    while nxt is not None:
+        text, nxt = nxt, next(texts, None)
+        if nxt is None and ours:  # MF: the last batch freezes W (see flush)
+            c.execute_command("GRAPH.DEBUG", "VFOLDLOG", "FREEZE")
         a, t = time.time(), time.perf_counter()
         c.execute_command("GRAPH.QUERY", G, text)
         lat.append((a, time.perf_counter() - t))
+    fl = flush(c, ours, keep_id)  # MF
     t_last = time.time()
     th1 = threads(p)
     st1 = vstats(c) if ours else {}
@@ -276,7 +319,7 @@ def phase(c, p, cfg, tag, ours, smp, name, texts, port):
                p50_ms=round(float(np.percentile(L, 50)), 1), p99_ms=round(float(np.percentile(L, 99)), 1),
                max_ms=round(float(L.max()), 1),
                cpu_writes={k: round(th1[k] - th0[k], 1) for k in th0},
-               cpu_settle={k: round(th2[k] - th1[k], 1) for k in th0})
+               cpu_settle={k: round(th2[k] - th1[k], 1) for k in th0}, flush=fl)
     if ours:
         row["write_cpu_s"] = round((st1["mw_ns_write_cpu"] - st0["mw_ns_write_cpu"]) / 1e9, 2)
         row["writes"] = st1["mw_writes"] - st0["mw_writes"]
@@ -297,6 +340,7 @@ def clear_refs(pid):
 
 def cmd_run(cfg, tag, deletes=False):
     binname, port, w, cap = CFG[cfg]
+    w = int(os.environ.get("MF_MERGE_THREADS") or w)  # MF smoke only
     ours = binname == "ours"
     p, c, args, env = start(cfg)
     clear_refs(p.pid)
@@ -328,7 +372,8 @@ def cmd_run(cfg, tag, deletes=False):
                       for s in range(0, len(perm), 1000)]
             rec(tag, phase="explain", plan=c.execute_command(
                 "GRAPH.EXPLAIN", G, "UNWIND [1, 2] AS i MATCH (n:V) WHERE id(n) = i DELETE n"))
-            phase(c, p.pid, cfg, tag, ours, smp, "deletes", dtexts, port)
+            survivor = int(np.setdiff1d(np.arange(min(N, 10000)), dele)[0])
+            phase(c, p.pid, cfg, tag, ours, smp, "deletes", dtexts, port, keep_id=survivor)
             cnt = c.execute_command("GRAPH.RO_QUERY", G, "MATCH (n:V) RETURN count(n)")[1][0][0]
             rec(tag, phase="count", cfg=cfg, count=cnt, rss=status(p.pid)["VmRSS"], hwm=status(p.pid)["VmHWM"])
             # exact top 10 over the survivors, first 1,000 queries

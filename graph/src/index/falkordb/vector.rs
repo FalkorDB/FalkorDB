@@ -588,6 +588,10 @@ pub mod fc {
     pub fn bug() -> u8 {
         std::env::var("FALKORDB_VECTOR_FOLD_BUG").ok().and_then(|v| v.parse().ok()).unwrap_or(0)
     }
+    /// One-shot: the next write's apply freezes a non-empty W whatever its size, unless capped
+    /// (then the flag stays for the write after). `GRAPH.DEBUG VFOLDLOG FREEZE`: the driver ends
+    /// a phase with it, since with the cap the last freeze need not fall on the last batch.
+    pub static FORCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     /// One JSON row per fold step and per writer wait: `GRAPH.DEBUG VFOLDLOG [CLEAR]`.
     pub static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
     static GEN: Mutex<u64> = Mutex::new(0);
@@ -4477,14 +4481,16 @@ impl VectorSet {
         (at == end).then_some(self.frozen.len())
     }
 
-    /// SPIKE MF: frozen graphs waiting behind the running merge that are not folded (span 1).
+    /// SPIKE MF: frozen graphs waiting behind the running merge to be folded: all the entries
+    /// the merge did not take but the first, which is P (or the oldest graph, which the first
+    /// fold step copies as P's start). A read searches P plus these.
     #[must_use]
     pub fn unfolded(&self) -> usize {
         if !fc::on() {
             return 0;
         }
         self.fold_tail()
-            .map_or(0, |i| self.frozen[i..].iter().filter(|g| g.span == 1).count())
+            .map_or(0, |i| self.frozen.len().saturating_sub(i + 1))
     }
 
     /// SPIKE MF: W's entries as the freeze counts them.
@@ -4662,12 +4668,16 @@ impl VectorSet {
         let mut froze = false;
         // SPIKE MW: with FREEZE_TOMBS, tombstones and dead records count as entries too.
         let entries = self.w.live() + if mw::tombs() { self.w.dead_count() } else { 0 };
-        if self.f > 0 && entries >= self.f as u64 {
+        let force = entries > 0 && fc::FORCE.swap(false, std::sync::atomic::Ordering::SeqCst);
+        if self.f > 0 && (entries >= self.f as u64 || force) {
             // SPIKE MF: with the cap, W does not freeze while N graphs wait unfolded.
             let cap = fc::cap();
             if cap > 0 && self.unfolded() as u64 >= cap {
                 fc::add(fc::CAP_SKIPS, 1);
                 fc::max(fc::W_MAX, entries);
+                if force {
+                    fc::FORCE.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
             } else {
                 self.freeze_w();
                 froze = true;
@@ -7642,7 +7652,8 @@ mod tests {
             wl.phase(main_n, 60, true, 0);
         }
         assert_eq!(wl.s.frozen.len(), 6);
-        assert_eq!(wl.s.unfolded(), 4);
+        // The oldest of the four is the fold's base: three wait to be folded into it.
+        assert_eq!(wl.s.unfolded(), 3);
         knn_all_is(&wl.s, &wl.store, &wl.live, "4 graphs behind the merge, unfolded");
         let mut steps = 0;
         let mut fork_checked = false;
@@ -7724,12 +7735,15 @@ mod tests {
         knn_all_is(&merged2, &wl.store, &wl.live, "the second merge, which took P");
         wl.s = merged2;
 
-        // The cap, N = 2: a merge runs (taking nothing new), two graphs wait unfolded.
+        // The cap, N = 2: a merge runs (taking nothing new), a base and two graphs wait.
         fc::CAP.store(2, SeqCst);
         wl.phase(main_n, 0, true, 0);
         let input3 = wl.s.merge_input().unwrap();
         wl.s.merge_end_cell().store(input3.end(), SeqCst);
         wl.phase(main_n, 0, true, 0);
+        wl.phase(main_n, 0, true, 0);
+        assert_eq!(wl.s.unfolded(), 1);
+        assert!(!wl.s.capped());
         wl.phase(main_n, 0, true, 0);
         assert_eq!(wl.s.unfolded(), 2);
         let frozen_n = wl.s.frozen.len();
