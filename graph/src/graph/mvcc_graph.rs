@@ -328,22 +328,22 @@ impl MvccGraph {
     /// SPIKE MF: (W's entries, graphs waiting unfolded) of the first vector index of the
     /// published version whose writes must wait ([`VectorSet::capped`]), if any.
     #[must_use]
-    pub fn vector_capped(&self) -> Option<(u64, usize)> {
+    pub fn vector_capped(&self) -> Option<(u64, usize, u64)> {
         let g = self.graph.load();
         g.falkordb_index
             .vector_sets()
             .find(|(_, s)| s.capped())
-            .map(|(_, s)| (s.w_entries(), s.unfolded()))
+            .map(|(_, s)| (s.w_entries(), s.unfolded(), s.unfolded_vecs()))
     }
 
     /// SPIKE MF: as a writer escalates, holding no lock: wait while a vector index of the
     /// published version is capped, until a fold publishes. Logs and counts the wait.
     pub fn wait_vector_cap(&self) {
-        use crate::index::falkordb::vector::{fc, w4};
-        if fc::cap() == 0 {
+        use crate::index::falkordb::vector::{fc, w4, wc};
+        if fc::cap() == 0 && !wc::on() {
             return;
         }
-        let Some((w_entries, unfolded)) = self.vector_capped() else {
+        let Some((w_entries, unfolded, unfolded_vecs)) = self.vector_capped() else {
             return;
         };
         let t_start = w4::unix_ns();
@@ -352,7 +352,7 @@ impl MvccGraph {
         fc::add(fc::NS_WAIT, ns);
         fc::max(fc::NS_WAIT_MAX, ns);
         fc::LOG.lock().unwrap().push(format!(
-            "{{\"kind\":\"wait\",\"t_start\":{t_start},\"ns\":{ns},\"w_entries\":{w_entries},\"unfolded\":{unfolded}}}"
+            "{{\"kind\":\"wait\",\"t_start\":{t_start},\"ns\":{ns},\"w_entries\":{w_entries},\"unfolded\":{unfolded},\"unfolded_vecs\":{unfolded_vecs}}}"
         ));
     }
 
@@ -364,7 +364,7 @@ impl MvccGraph {
         &self,
         key: &crate::index::falkordb::falkordb_index::IndexKey,
         base: &Arc<crate::index::falkordb::vector::VectorIndex>,
-        next: &Arc<crate::index::falkordb::vector::VectorIndex>,
+        next: &[Arc<crate::index::falkordb::vector::VectorIndex>],
         p: Arc<crate::index::falkordb::vector::VectorIndex>,
     ) -> (Result<Option<bool>, CommitError>, Arc<Graph>) {
         let published = self.graph.load_full();

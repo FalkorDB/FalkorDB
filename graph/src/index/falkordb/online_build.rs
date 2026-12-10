@@ -765,9 +765,15 @@ fn run_vector_fold(
         };
         let unfolded_before = set.unfolded();
         fc::add(fc::STARTED, 1);
+        fc::add(fc::INPUTS, next.len() as u64);
         let t_start = w4::unix_ns();
         let t = std::time::Instant::now();
-        let (p, n, cpu, dist) = vector::fold_step(&base, &next, read.node_attrs());
+        // SPIKE WC: every waiting graph in one step; MF: one graph per step.
+        let (p, n, cpu, dist) = if vector::wc::on() {
+            vector::fold_many(&base, &next, read.node_attrs())
+        } else {
+            vector::fold_step(&base, &next[0], read.node_attrs())
+        };
         let wall = t.elapsed().as_nanos() as u64;
         let (p_live, p_span, base_span) = (p.live(), p.span, base.span);
         let p = Arc::new(p);
@@ -799,10 +805,11 @@ fn run_vector_fold(
             concat!(
                 "{{\"kind\":\"fold\",\"t_start\":{},\"t_end\":{},\"published\":{},",
                 "\"vectors\":{},\"ns_cpu\":{},\"ns_wall\":{},\"dist\":{},\"p_live\":{},",
-                "\"p_span\":{},\"base_span\":{},\"unfolded_before\":{},\"ns_pub_hold\":{}}}"
+                "\"p_span\":{},\"base_span\":{},\"unfolded_before\":{},\"ns_pub_hold\":{},",
+                "\"inputs\":{}}}"
             ),
             t_start, w4::unix_ns(), u8::from(published), n, cpu, wall, dist, p_live, p_span,
-            base_span, unfolded_before, ns_hold,
+            base_span, unfolded_before, ns_hold, next.len(),
         ));
         drop(read);
         fc::notify();

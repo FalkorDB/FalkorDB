@@ -173,6 +173,14 @@ pub fn graph_debug(
                         .store(true, std::sync::atomic::Ordering::SeqCst);
                     return Ok(ValkeyValue::SimpleStringStatic("OK"));
                 }
+                // SPIKE WC: `VFOLDLOG DRAIN [OFF]`: merges take the first graph whatever its
+                // size (the driver's end of ingest, to reach one graph).
+                if v.to_string_lossy().eq_ignore_ascii_case("DRAIN") {
+                    let on = !a.next().is_some_and(|x| x.to_string_lossy().eq_ignore_ascii_case("OFF"));
+                    graph::index::falkordb::vector::wc::DRAIN
+                        .store(on, std::sync::atomic::Ordering::SeqCst);
+                    return Ok(ValkeyValue::SimpleStringStatic("OK"));
+                }
                 log.clear();
                 return Ok(ValkeyValue::SimpleStringStatic("OK"));
             }
