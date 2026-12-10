@@ -363,6 +363,22 @@ fn list_output_capacity(
     Ok((required > old_capacity).then(|| required.max(old_capacity.saturating_mul(2)).max(4)))
 }
 
+/// Check the known temporary value-buffer size before columnar projection.
+/// The projection's heap payloads are checked separately after evaluation.
+#[inline]
+fn check_list_projection_buffer(
+    rt: &Runtime<'_>,
+    rows: usize,
+) -> Result<(), String> {
+    if !rt.has_mem_capacity_tracking() {
+        return Ok(());
+    }
+    let bytes = std::alloc::Layout::array::<Value>(rows)
+        .map_err(|_| "Query's mem consumption exceeded capacity")?
+        .size();
+    rt.check_mem_capacity_for(bytes)
+}
+
 /// True for `size(<list comprehension>)`, which
 /// [`ExprEval::eval_list_comprehension`] answers by counting.
 pub(crate) fn counts_comprehension(node: &ExprNode<'_>) -> bool {
@@ -1781,6 +1797,7 @@ impl<'a> ExprEval<'a> {
                 }
                 Some(p) => {
                     if !passed.is_empty() {
+                        check_list_projection_buffer(rt, passed.len())?;
                         let values = ve.eval_values(p, &batch, &passed)?;
                         // Check the materialized values even when the output
                         // buffer does not need to grow.
@@ -2509,6 +2526,16 @@ mod tests {
         assert!(reserve_list_output(Some(&runtime), &mut output, 2).is_err());
         assert_eq!(output.len(), 1);
         assert_eq!(output.capacity(), capacity);
+
+        // The temporary projection buffer has its own cost even when the
+        // destination has spare capacity. Exact fit is allowed.
+        let value_size = i64::try_from(std::mem::size_of::<Value>()).unwrap();
+        runtime.mem_capacity = 1024 + value_size;
+        assert!(check_list_projection_buffer(&runtime, 1).is_ok());
+        assert!(check_list_projection_buffer(&runtime, 2).is_err());
+        assert!(check_list_projection_buffer(&runtime, usize::MAX).is_err());
+        runtime.mem_capacity = 0;
+        assert!(check_list_projection_buffer(&runtime, 2).is_ok());
     }
 
     #[test]
