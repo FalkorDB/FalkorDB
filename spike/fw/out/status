@@ -1,0 +1,10 @@
+C start 11:39:20
+C exit 0 11:42:00
+S start 11:42:00
+S exit 0 11:49:29
+T start 11:49:29
+T exit 0 11:51:27
+FW_DONE
+T1 start 11:51:53
+T1 exit 0 11:54:29
+FW_DONE

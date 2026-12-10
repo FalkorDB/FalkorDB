@@ -1,0 +1,18 @@
+| | C: 4 merge threads | S: 1 merge thread | T: two graphs of 500k | T1: two graphs, 1 merge thread each | MF, ARM (4 merge threads) |
+|---|---|---|---|---|---|
+| load time, s | 117.0 | 111.8 | 75.8 (mwa 75.8, mwb 75.7) | 71.1 (mwa 71.1, mwb 70.4) | 287.5 |
+| write batch p50 / p99 / max, ms | 114 / 166 / 310 | 110 / 149 / 369 | 145 / 263 / 309 | 142 / 185 / 256 | 289 / 351 / 375 |
+| writer waits | 0 | 9 | 0 | 0 | 0 |
+| waited: total; p50 / p99 / max ms | – | 1.0 s; 121 / 179 / 181 | – | – | – |
+| P's size when the waits began | – | 221,000-295,000 (median 271,000) | – | – | – |
+| P's largest (live) | 20,000 | 301,000 | 10,000 | 175,000 | 80,000 |
+| fold µs CPU per vector, median by P band (steps) | 59 (0-50k, 62) | 73 (0-50k, 51); 99 (50-100k, 38); 118 (100-200k, 52); 138 (200-400k, 31) | 72 (0-50k, 16) | 91 (0-50k, 84); 131 (50-100k, 43); 155 (100-200k, 31) | 201 (P < 50k), 315 (50-100k) |
+| reads during the load, p50 / p99 / p99.9 ms | 0.52 / 1.10 / 2.34 | 0.71 / 1.37 / 1.95 | 0.65 / 2.17 / 10.71 | 0.86 / 1.46 / 3.55 | 1.79 / 2.94 / 3.78 |
+| reads, last 60 s of the load | 0.69 / 1.17 / 2.52 | 0.90 / 1.47 / 2.83 | 0.73 / 2.23 / 10.86 | 0.95 / 1.59 / 4.32 | 2.43 / 3.46 / 4.10 |
+| reads, 30 s after one graph | 0.32 / 0.38 / 0.54 | 0.33 / 0.38 / 0.61 | 0.29 / 0.41 / 0.83 | 0.29 / 0.38 / 0.69 | 1.25 / 1.67 / 2.65 |
+| graphs per read during the load | 3.41 | 6.09 | 2.75 | 4.84 | 4.35 |
+| last write → one graph, s | 2.6 | 300.0 (not reached: cap) | 2.5 | 46.3 | 33.7 |
+| merges | 138 | 23 | 185 | 43 | 79 |
+| recall@10 ef 10 / 40 / 100 | .8194 / .9698 / .9939 | .8273 / .9753 / .9959 | .8357 / .9777 / .9970 | .8442 / .9819 / .9976 | .8353 / .9762 / .9960 |
+| server RSS peak, MiB | 1,659 (sampled) | 1,667 (sampled) | 1,643 (sampled) | 1,596 (sampled) | 2,063 (VmHWM) |
+| Mac load average (1 min) | 2.3-5.8 | 2.9-5.8 | 3.1-29.9 | 6.3-12.8 | – |
