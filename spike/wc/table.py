@@ -1,11 +1,16 @@
 """WC (#4030): today's design against design B, from spike/wc/out.   table.py <out dir>"""
-import json, os, sys
+import gzip, json, os, sys
 import numpy as np
+
+
+def op(path, mode="rt"):
+    """The file, or its .gz (the large outputs are committed gzipped)."""
+    return open(path, mode) if os.path.exists(path) else gzip.open(path + ".gz", mode)
 
 OUT = sys.argv[1]
 rows = [json.loads(x) for x in open(os.path.join(OUT, "rows.jsonl"))]
-ARMS = [a for a in ("B0", "B1", "S0", "S1") if any(r["arm"] == a and r["phase"] == "ingest" for r in rows)]
-N = {"B0": 1_000_000, "B1": 1_000_000, "S0": 200_000, "S1": 200_000}
+ARMS = [a for a in ("B0", "B0b", "B1", "B1b", "B2", "B2b", "B3", "B3b", "S0", "S0b", "S1", "S1b", "S1c", "S0c") if any(r["arm"] == a and r["phase"] == "ingest" for r in rows)]
+N = {a: (1_000_000 if a[0] == "B" else 200_000) for a in ("B0", "B0b", "B1", "B1b", "B2", "B2b", "B3", "B3b", "S0", "S0b", "S1", "S1b", "S1c", "S0c")}
 
 
 def get(arm, phase):
@@ -24,20 +29,20 @@ col = {}
 for a in ARMS:
     ing = get(a, "ingest")[0]
     n = N[a]
-    lat = np.array([x[1] for x in json.load(open(os.path.join(OUT, f"{a}.mw.writes.json")))["lat"]]) * 1000
-    logs = [json.loads(x) for x in open(os.path.join(OUT, f"{a}.folds.jsonl")) if x.strip()]
+    lat = np.array([x[1] for x in json.load(op(os.path.join(OUT, f"{a}.mw.writes.json")))["lat"]]) * 1000
+    logs = [json.loads(x) for x in op(os.path.join(OUT, f"{a}.folds.jsonl")) if x.strip()]
     waits = [f for f in logs if f["kind"] == "wait"]
     steps = [f for f in logs if f["kind"] == "fold"]
     pub = [f for f in steps if f["published"]]
     wms = np.array([w["ns"] for w in waits]) / 1e6
-    merges = [json.loads(x) for x in open(os.path.join(OUT, f"{a}.merges.jsonl")) if x.strip()]
+    merges = [json.loads(x) for x in op(os.path.join(OUT, f"{a}.merges.jsonl")) if x.strip()]
     t0, t_last, t_one = ing["t0"], ing["t_last"], ing["t_one"]
     m_in = [m for m in merges if m["t_start"] / 1e9 < t_last]
-    rd = np.load(os.path.join(OUT, f"{a}.mw.reader.npy"))
+    rd = np.load(op(os.path.join(OUT, f"{a}.mw.reader.npy"), "rb"))
     ms = rd[:, 1] * 1000
     in_load = (rd[:, 0] >= t0) & (rd[:, 0] < t_last)
     after = rd[:, 0] >= t_one
-    S = json.load(open(os.path.join(OUT, f"{a}.samples.json")))
+    S = json.load(op(os.path.join(OUT, f"{a}.samples.json")))
     sl = [s for s in S if t0 <= s["t"] <= t_last and s.get("q_count") is not None]
     per_s = []
     for x, y in zip(sl, sl[1:]):
@@ -88,7 +93,10 @@ LABELS = [
     ("load1", "Mac load average (1 min)"),
 ]
 NAMES = {"B0": "B0: 1M batches, today", "B1": "B1: 1M batches, design B",
-         "S0": "S0: 200k single, today", "S1": "S1: 200k single, design B"}
+         "S0": "S0: 200k single, today", "S1": "S1: 200k single, design B",
+         "B0b": "B0b: repeat", "B1b": "B1b: repeat", "S0b": "S0b: repeat", "S1b": "S1b: repeat",
+         "B2": "B2: P frozen at F, first build", "B2b": "B2b: repeat",
+         "B3": "B3: P frozen at F (every full graph waits)", "B3b": "B3b: repeat", "S1c": "S1c: repeat", "S0c": "S0c: repeat"}
 print("| | " + " | ".join(NAMES[a] for a in ARMS) + " |")
 print("|---|" + "---|" * len(ARMS))
 for k, label in LABELS:

@@ -684,6 +684,21 @@ pub mod wc {
     pub fn drain() -> bool {
         DRAIN.load(Relaxed)
     }
+    pub static PFREEZE: AtomicU8 = AtomicU8::new(255);
+    /// `FALKORDB_VECTOR_WC_PFREEZE=1` (added after arm B1): P stops taking folds once it has F
+    /// entries, whether or not a merge runs; the fold starts the next P behind it. Without it, a
+    /// P behind a running merge keeps growing, and the next merge can take it while a fold step
+    /// is folding into it (that step is then discarded).
+    #[must_use]
+    pub fn pfreeze() -> bool {
+        let m = PFREEZE.load(Relaxed);
+        if m != 255 {
+            return m == 1;
+        }
+        let m = u8::from(std::env::var("FALKORDB_VECTOR_WC_PFREEZE").is_ok_and(|v| v == "1"));
+        PFREEZE.store(m, Relaxed);
+        m == 1
+    }
 }
 
 /// SPIKE P1: early prefetch in the greedy search (`search_into`, so reads, W inserts and merge
@@ -4585,6 +4600,31 @@ impl VectorSet {
     /// or the one after the first graph when that graph is ready for the next merge.
     fn wc_base(&self) -> Option<usize> {
         let i = self.fold_tail()?;
+        if wc::pfreeze() {
+            // Every full graph behind the merge waits for a merge as it is: the base is the first
+            // one under F (B2's first build checked only the first, so a second full P kept
+            // growing, and its steps were discarded when the merge took the first).
+            let mut b = i;
+            if i == 0
+                && wc::drain()
+                && self.merge_end.load(std::sync::atomic::Ordering::SeqCst) == 0
+                && !self.frozen.is_empty()
+            {
+                b = 1;
+            }
+            while self
+                .frozen
+                .get(b)
+                .is_some_and(|g| self.f > 0 && Self::entries_of(g) >= self.f as u64)
+            {
+                b += 1;
+                // Planted bug 5: B2's first build, the first graph behind the merge checked alone.
+                if fc::bug() == 5 {
+                    break;
+                }
+            }
+            return Some(b);
+        }
         Some(if i == 0 && self.wc_ready() { 1 } else { i })
     }
 
@@ -8300,6 +8340,42 @@ mod tests {
         knn_all_is(&wl.s, &wl.store, &wl.live, "after the capped fold");
         wl.s.merge_end_cell().store(0, SeqCst);
         wc::VECS.store(16384, SeqCst);
+
+        // 8. PFREEZE: every full graph behind the running merge waits as it is; the fold's base
+        // is the first one under F, and a step on it publishes after the next merge takes the
+        // next full graph. (B2's first build checked only the first graph behind the merge: its
+        // base here was the second full graph.)
+        wc::PFREEZE.store(1, SeqCst);
+        let mut wl = workload(2000, 4096, 13000);
+        let _ = batch(&mut wl, 4096, &[], &[]);
+        assert!(wl.s.wants_merge());
+        let input5 = wl.s.merge_input().unwrap();
+        wl.s.merge_end_cell().store(input5.end(), SeqCst);
+        let store5 = wl.store.new_version();
+        for _ in 0..2 {
+            let _ = batch(&mut wl, 4096, &[], &[]);
+        }
+        let _ = batch(&mut wl, 10, &[], &[]);
+        let _ = batch(&mut wl, 10, &[], &[]);
+        let full: Vec<bool> = wl.s.frozen.iter().map(|g| VectorSet::entries_of(g) >= 4096).collect();
+        assert_eq!(full, vec![true, true, true, false, false]);
+        let (b, n) = wl.s.fold_input().unwrap();
+        assert!(Arc::ptr_eq(&b, &wl.s.frozen[3]), "the base is the first graph under F");
+        assert_eq!(n.len(), 1);
+        let (p, _, _, _) = fold_many(&b, &n, &wl.store);
+        // Meanwhile the merge publishes and the next merge takes the next full graph.
+        let (main5, _) = merge(&input5, &store5, 4, 0);
+        wl.s.merge_end_cell().store(0, SeqCst);
+        wl.s = wl.s.install_merge(&input5, Arc::new(main5), 0).unwrap();
+        let input6 = wl.s.merge_input().unwrap();
+        assert_eq!(input6.consumed.len(), 1);
+        assert!(VectorSet::entries_of(&input6.consumed[0]) >= 4096);
+        wl.s.merge_end_cell().store(input6.end(), SeqCst);
+        wl.s = wl.s.install_fold(&b, &n, Arc::new(p)).expect("the step still fits");
+        assert_eq!(wl.s.frozen.len(), 3);
+        knn_all_is(&wl.s, &wl.store, &wl.live, "PFREEZE: a step published over the next merge");
+        wl.s.merge_end_cell().store(0, SeqCst);
+        wc::PFREEZE.store(0, SeqCst);
         wc::ON.store(0, SeqCst);
         fc::ON.store(0, SeqCst);
     }

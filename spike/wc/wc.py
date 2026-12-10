@@ -29,7 +29,22 @@ WC_HOME = os.environ["WC_HOME"]
 ARMS = {"B0": (26811, 4, 2, 0, ("mw",), False, "batch"),
         "B1": (26812, 4, 2, 0, ("mw",), True, "batch"),
         "S0": (26813, 4, 2, 0, ("mw",), False, "single"),
-        "S1": (26814, 4, 2, 0, ("mw",), True, "single")}
+        "S1": (26814, 4, 2, 0, ("mw",), True, "single"),
+        # repeats, run after the first four (B1 ran while the Mac's load average reached 35)
+        "B1b": (26815, 4, 2, 0, ("mw",), True, "batch"),
+        "B0b": (26816, 4, 2, 0, ("mw",), False, "batch"),
+        "S1b": (26817, 4, 2, 0, ("mw",), True, "single"),
+        "S0b": (26818, 4, 2, 0, ("mw",), False, "single"),
+        # added after B1: design B with P frozen at F whether or not a merge runs
+        "B2": (26819, 4, 2, 0, ("mw",), True, "batch"),
+        "B2b": (26820, 4, 2, 0, ("mw",), True, "batch"),
+        # B2's build checked only the first graph behind the merge; B3 skips every full graph
+        "B3": (26821, 4, 2, 0, ("mw",), True, "batch"),
+        "B3b": (26822, 4, 2, 0, ("mw",), True, "batch"),
+        # S1b overlapped a test compile: a third S pair, run after B3
+        "S1c": (26823, 4, 2, 0, ("mw",), True, "single"),
+        "S0c": (26824, 4, 2, 0, ("mw",), False, "single")}
+EXTRA_ENV = {a: {"FALKORDB_VECTOR_WC_PFREEZE": "1"} for a in ("B2", "B2b", "B3", "B3b")}
 OURS_ENV = {  # MF's (mf.py OURS_ENV) plus folding and the cap
     "FALKORDB_NATIVE_VECTOR": "1", "FALKORDB_VECTOR_TOMB": "1", "FALKORDB_VECTOR_DUP": "1",
     "FALKORDB_VECTOR_DEAD": "1", "FALKORDB_VECTOR_WALK": "1", "FALKORDB_VECTOR_GUARD": "2",
@@ -80,6 +95,7 @@ def start(arm):
     env.update(OURS_ENV)
     if per_commit:
         env["FALKORDB_VECTOR_W_PER_COMMIT"] = "1"
+    env.update(EXTRA_ENV.get(arm, {}))
     env["FALKORDB_VECTOR_MERGE_THREADS"] = str(w)
     if delay:
         env["FALKORDB_VECTOR_MERGE_DELAY_MS"] = str(delay)

@@ -1,0 +1,31 @@
+S1 start 14:30:58
+S1 exit 0 14:32:32
+S0 start 14:32:32
+S0 exit 0 14:34:30
+B1 start 14:34:30
+B1 exit 0 14:37:45
+B0 start 14:37:45
+B0 exit 0 14:40:56
+WC_DONE
+B1b start 14:41:58
+B1b exit 0 14:44:41
+B0b start 14:44:41
+B0b exit 0 14:48:04
+B2 start 14:48:04
+B2 exit 0 14:50:48
+B2b start 14:50:48
+B2b exit 0 14:53:39
+S1b start 14:53:39
+S1b exit 0 14:55:15
+S0b start 14:55:15
+S0b exit 0 14:56:50
+WC_DONE
+B3 start 14:59:48
+B3 exit 0 15:03:12
+B3b start 15:03:12
+B3b exit 0 15:06:14
+S1c start 15:06:14
+S1c exit 0 15:07:50
+S0c start 15:07:50
+S0c exit 0 15:09:18
+WC_DONE
