@@ -1,0 +1,4 @@
+   Compiling native-deps v0.1.0 (/home/lab/ours/native-deps)
+   Compiling falkordb-rs v99.99.99 (/home/lab/ours)
+   Compiling graph v0.1.0 (/home/lab/ours/graph)
+    Finished `release` profile [optimized] target(s) in 1m 57s

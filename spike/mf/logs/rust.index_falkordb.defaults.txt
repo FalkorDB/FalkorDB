@@ -1,0 +1,5 @@
+test index::falkordb::vector::tests::duplicates_stay_reachable ... FAILED
+test index::falkordb::vector::tests::churn_keeps_every_live_node_reachable ... FAILED
+thread 'index::falkordb::vector::tests::duplicates_stay_reachable' (54784707) panicked at graph/src/index/falkordb/vector.rs:11197:9:
+thread 'index::falkordb::vector::tests::churn_keeps_every_live_node_reachable' (54784698) panicked at graph/src/index/falkordb/vector.rs:7086:9:
+test result: FAILED. 224 passed; 2 failed; 15 ignored; 0 measured; 713 filtered out; finished in 2.53s

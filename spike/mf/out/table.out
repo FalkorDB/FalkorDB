@@ -1,0 +1,99 @@
+# MF tables (N = 1,000,000)
+
+## Ingest (1 writer, UNWINDs of 1,000; the reader on throughout)
+| run | ingest s | rate /s | batch p50 / p99 / max ms | last write to one graph s | writer CPU µs/vector | pool CPU µs/vector (writes + reads) | bg CPU s (writes; settle) | freezes |
+|---|---|---|---|---|---|---|---|---|
+| folding, cap 4, 4 merge threads | 287.5 | 3478 | 289.1 / 350.9 / 375.4 | 33.7 | 286 | 503 | 211.6; 17.3 | 200 |
+
+## Graphs waiting (ours: frozen graphs in the latest version, sampled once a second)
+| run | phase | max | median | mean | at the last write | W live max |
+|---|---|---|---|---|---|---|
+| folding, cap 4, 4 merge threads | ingest | 7 | 3 | 2.9 | 6 | 4000 |
+| folding, cap 4, 4 merge threads | deletes | 2 | 2 | 2.0 | 2 | 0 |
+
+## Reader (1 client, KNN k 40 = ef 40), per phase: ms; distances and graphs per query (ours, VSTATS)
+| run | phase | queries | p50 | p99 | p99.9 | max | dist/query | graphs/query |
+|---|---|---|---|---|---|---|---|---|
+| folding, cap 4, 4 merge threads | ingest | 158358 | 1.793 | 2.940 | 3.782 | 24.5 | 3448 | 4.35 |
+| folding, cap 4, 4 merge threads | last 60 s of the writes | 24546 | 2.431 | 3.464 | 4.102 | 21.1 | 5117 | 6.62 |
+| folding, cap 4, 4 merge threads | settle | 19575 | 1.676 | 2.830 | 3.549 | 7.4 | 2922 | 2.45 |
+| folding, cap 4, 4 merge threads | after (30 s) | 23903 | 1.250 | 1.666 | 2.646 | 2.8 | 1685 | 1.00 |
+| folding, cap 4, 4 merge threads | deletes | 639 | 2.041 | 6.948 | 7.492 | 7.6 | 3158 | 1.00 |
+| folding, cap 4, 4 merge threads | last 60 s of the writes | 927 | 1.653 | 6.597 | 7.434 | 7.6 | 2335 | 1.00 |
+| folding, cap 4, 4 merge threads | settle | 13514 | 2.869 | 4.218 | 4.799 | 23.7 | 4461 | 1.00 |
+| folding, cap 4, 4 merge threads | after (30 s) | 23414 | 1.276 | 1.685 | 2.699 | 2.8 | 1704 | 1.00 |
+
+## Reader per 30 s window (from the phase start): p50 / p99 ms [dist/query, graphs/query, frozen at window end]
+- folding, cap 4, 4 merge threads, ingest (last write at 287 s, one graph at 321 s):
+  0s 1.15/1.65 [1609, 2.20, 1]; 30s 1.47/1.93 [2262, 2.70, 1]; 60s 1.59/2.13 [2864, 3.62, 3]; 90s 1.82/2.34 [3566, 4.54, 3]
+  120s 1.89/2.43 [3820, 4.83, 3]; 150s 2.01/2.58 [4028, 4.90, 4]; 180s 2.13/2.80 [4341, 5.34, 3]; 210s 2.26/3.21 [4686, 5.72, 4]
+  240s 2.43/3.37 [5053, 6.60, 5]; 270s 2.32/3.32 [4734, 5.58, 1]; 300s 1.47/2.48 [2323, 1.67, 0]; 330s 1.25/1.67 [1341, 1.00, 0]
+- folding, cap 4, 4 merge threads, deletes (last write at 2 s, one graph at 40 s):
+  0s 2.84/4.41 [4380, 1.00, 1]; 30s 1.29/3.64 [2193, 1.00, 0]; 60s 1.31/1.70 [1806, 1.00, 0]
+
+## The fold and the writer's waits (MF; <tag>.folds.jsonl, one row per fold step and per wait)
+- folding, cap 4, 4 merge threads, ingest: 119 fold steps (100 published, 19 discarded: the merge took their base first); 595,000 vectors folded in 137.5 s CPU, 137.5 s wall (the fold running 43% of the phase); 231 µs CPU per vector, 4,328 vectors/s while folding, against the writer's 3,478 vectors/s; P's largest 80,000 live (span 16); publish hold max 69 µs
+  P 0-50,000: 82 steps, 201 µs CPU per vector (median)
+  P 50,000-100,000: 18 steps, 315 µs CPU per vector (median)
+  writer waits: 0
+  counters in the phase row: cap skips 0, waits 0, wait s 0.00; flush None
+- folding, cap 4, 4 merge threads, deletes: 8 fold steps (8 published, 0 discarded: the merge took their base first); 0 vectors folded in 0.0 s CPU, 0.0 s wall (the fold running 0% of the phase); P's largest 0 live (span 9); publish hold max 86 µs
+  writer waits: 0
+  counters in the phase row: cap skips 0, waits 0, wait s 0.00; flush None
+
+## Merges (ours)
+- folding, cap 4, 4 merge threads, ingest: 79 merges (79 published), all took every graph waiting at start: True; wall 299.9 s in all, a merge running 93% of the phase; graphs per merge median 1 max 3; waiting at publish max 3
+  split s: delete 1.3, search 208.6, apply 1.4, back 69.3, entry 3.8, walk 15.2, blocks 0.0, publish (wait + hold) 0.00; blocks copied 623,774; walk visited 39,930,000; rescued 0, lost 0; merge CPU 925 s, 925 µs per vector taken
+  part with main (walk + entry + block count), fit: -0.06 s + 1.27 s per 1M of main (at 1M: 1.21 s)
+  insert part per vector taken (wall, search + apply + reverse links), fit: 158 µs + 300 µs per 1M of main (at 1M: 458 µs); merge CPU per vector: 117 at main 0, 1110 at 920,000
+    main 0.00-0.25M: 50 merges, insert part 209 µs/vector wall, CPU 698 µs/vector, part with main 0.10 s
+    main 0.25-0.50M: 20 merges, insert part 284 µs/vector wall, CPU 941 µs/vector, part with main 0.30 s
+    main 0.50-0.75M: 6 merges, insert part 318 µs/vector wall, CPU 1051 µs/vector, part with main 0.70 s
+    main 0.75-1.00M: 3 merges, insert part 319 µs/vector wall, CPU 1059 µs/vector, part with main 1.10 s
+  | # | start s | main live | graphs | records | tombs | waiting after | wall s | delete | search | back | walk | entry | blocks copied | cpu s |
+  |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+  | 0 | 1.5 | 0 | 1 | 5,000 | 0 | 0 | 0.17 | 0.00 | 0.14 | 0.03 | 0.00 | 0.00 | 157 | 0.6 |
+  | 1 | 2.9 | 5,000 | 1 | 5,000 | 0 | 0 | 0.24 | 0.00 | 0.20 | 0.03 | 0.00 | 0.00 | 313 | 0.8 |
+  | 2 | 4.4 | 10,000 | 1 | 5,000 | 0 | 0 | 0.36 | 0.00 | 0.29 | 0.06 | 0.00 | 0.00 | 469 | 1.2 |
+  | 3 | 5.9 | 15,000 | 1 | 5,000 | 0 | 0 | 0.43 | 0.00 | 0.34 | 0.08 | 0.01 | 0.00 | 625 | 1.4 |
+  | 4 | 7.3 | 20,000 | 1 | 5,000 | 0 | 0 | 0.46 | 0.00 | 0.36 | 0.08 | 0.01 | 0.00 | 782 | 1.6 |
+  | 5 | 8.8 | 25,000 | 1 | 5,000 | 0 | 0 | 0.46 | 0.00 | 0.37 | 0.07 | 0.01 | 0.00 | 938 | 1.6 |
+  | 36 | 53.4 | 180,000 | 1 | 5,000 | 0 | 1 | 1.56 | 0.01 | 1.02 | 0.37 | 0.11 | 0.04 | 5,766 | 4.6 |
+  | 37 | 54.9 | 185,000 | 1 | 5,000 | 0 | 1 | 1.39 | 0.01 | 0.88 | 0.34 | 0.12 | 0.04 | 5,938 | 4.0 |
+  | 38 | 56.3 | 190,000 | 1 | 5,000 | 0 | 1 | 1.41 | 0.01 | 0.89 | 0.34 | 0.13 | 0.04 | 6,094 | 4.1 |
+  | 39 | 57.7 | 195,000 | 1 | 5,000 | 0 | 1 | 1.57 | 0.02 | 1.00 | 0.39 | 0.12 | 0.04 | 6,236 | 4.6 |
+  | 40 | 59.3 | 200,000 | 1 | 5,000 | 0 | 1 | 1.57 | 0.01 | 1.00 | 0.39 | 0.13 | 0.04 | 6,401 | 4.5 |
+  | 41 | 60.9 | 205,000 | 1 | 5,000 | 0 | 1 | 1.51 | 0.01 | 0.93 | 0.38 | 0.13 | 0.04 | 6,563 | 4.3 |
+  | 67 | 133.1 | 435,000 | 1 | 20,000 | 0 | 2 | 5.97 | 0.03 | 4.12 | 1.37 | 0.35 | 0.09 | 14,219 | 18.3 |
+  | 68 | 139.1 | 455,000 | 2 | 25,000 | 0 | 2 | 7.83 | 0.03 | 5.49 | 1.79 | 0.38 | 0.09 | 14,999 | 24.3 |
+  | 69 | 146.9 | 480,000 | 2 | 25,000 | 0 | 2 | 8.47 | 0.03 | 5.89 | 2.00 | 0.41 | 0.10 | 15,780 | 26.1 |
+  | 70 | 155.4 | 505,000 | 2 | 30,000 | 0 | 1 | 10.24 | 0.04 | 7.23 | 2.40 | 0.43 | 0.10 | 16,714 | 31.9 |
+  | 71 | 165.6 | 535,000 | 1 | 35,000 | 0 | 2 | 10.76 | 0.04 | 7.53 | 2.53 | 0.49 | 0.11 | 17,813 | 33.3 |
+  | 72 | 176.4 | 570,000 | 2 | 40,000 | 0 | 2 | 13.24 | 0.04 | 9.48 | 2.99 | 0.55 | 0.12 | 19,063 | 41.6 |
+  | 73 | 189.6 | 610,000 | 2 | 45,000 | 0 | 2 | 13.80 | 0.04 | 9.81 | 3.14 | 0.60 | 0.13 | 20,469 | 43.2 |
+  | 74 | 203.4 | 655,000 | 2 | 50,000 | 0 | 2 | 17.12 | 0.05 | 11.98 | 4.17 | 0.70 | 0.14 | 22,032 | 53.0 |
+  | 75 | 220.5 | 705,000 | 2 | 55,000 | 0 | 3 | 20.17 | 0.05 | 14.13 | 4.98 | 0.75 | 0.15 | 23,750 | 62.5 |
+  | 76 | 240.7 | 760,000 | 3 | 75,000 | 0 | 3 | 23.98 | 0.05 | 17.11 | 5.62 | 0.87 | 0.16 | 26,094 | 75.3 |
+  | 77 | 264.7 | 835,000 | 3 | 85,000 | 0 | 1 | 28.30 | 0.06 | 20.59 | 6.35 | 0.92 | 0.18 | 28,750 | 90.0 |
+  | 78 | 293.0 | 920,000 | 1 | 80,000 | 0 | 0 | 28.07 | 0.07 | 20.25 | 6.44 | 0.97 | 0.19 | 31,250 | 88.8 |
+- folding, cap 4, 4 merge threads, deletes: 2 merges (2 published), all took every graph waiting at start: True; wall 39.4 s in all, a merge running 99% of the phase; graphs per merge median 1 max 1; waiting at publish max 1
+  split s: delete 37.1, search 0.0, apply 0.0, back 0.0, entry 0.4, walk 1.8, blocks 0.0, publish (wait + hold) 0.00; blocks copied 62,439; walk visited 3,890,000; rescued 0, lost 0; merge CPU 39 s, 786 µs per vector taken
+  delete-only merge: 5,000 tombstones, delete step 5.84 s (1169 µs per tombstone), repruned 13,966, wall 6.99 s
+  delete-only merge: 45,000 tombstones, delete step 31.28 s (695 µs per tombstone), repruned 112,691, wall 32.41 s
+  | # | start s | main live | graphs | records | tombs | waiting after | wall s | delete | search | back | walk | entry | blocks copied | cpu s |
+  |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+  | 0 | 0.2 | 1,000,000 | 1 | 0 | 5,000 | 1 | 6.99 | 5.84 | 0.00 | 0.00 | 0.94 | 0.19 | 31,189 | 7.0 |
+  | 1 | 7.2 | 995,000 | 1 | 0 | 45,000 | 0 | 32.41 | 31.28 | 0.00 | 0.00 | 0.86 | 0.19 | 31,250 | 32.3 |
+
+## Recall@10 of the final graph (10,000 queries, 1 client, k = ef; after deletes: first 1,000 queries, exact top 10 over the survivors)
+| run | when | ef 10 | ef 40 | ef 100 | p50 ms ef 10 / 40 / 100 | dist/query (ours) |
+|---|---|---|---|---|---|---|
+| folding, cap 4, 4 merge threads | after ingest | 0.8353 | 0.9762 | 0.996 | 0.763 / 1.246 / 2.128 | 713.9 / 1677.3 / 3350.6 |
+| folding, cap 4, 4 merge threads | after deletes | 0.8251 | 0.9744 | 0.9949 | 0.815 / 1.317 / 2.215 | 753.8 / 1765.5 / 3522.1 |
+
+## Memory (MiB)
+| run | sampled peak, ingest | VmHWM, ingest | settled after ingest | VmHWM, deletes | settled after deletes |
+|---|---|---|---|---|---|
+| folding, cap 4, 4 merge threads | 2058 | 2062.5 | 1252.6 | 2652.1 | 1340.1 |
+
+folding, cap 4, 4 merge threads deletes: 50 batches in 1.5 s, batch p50 / p99 31.0 / 37.2 ms, one graph 38.2 s after the last; freezes 10

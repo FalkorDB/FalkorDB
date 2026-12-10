@@ -1,0 +1,13 @@
+== FALKORDB_VECTOR_FOLD_BUG=1
+thread 'index::falkordb::vector::tests::fold_with_deletes_rewrites_and_the_cap' (54785654) panicked at graph/src/index/falkordb/vector.rs:7672:13:
+P's state is wrong for 15 ids: [561, 2578, 3013, 3324, 3959, 4009, 4072, 4201, 4332, 4506]
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 953 filtered out; finished in 0.22s
+== FALKORDB_VECTOR_FOLD_BUG=2
+thread 'index::falkordb::vector::tests::fold_with_deletes_rewrites_and_the_cap' (54785702) panicked at graph/src/index/falkordb/vector.rs:7679:13:
+assertion `left == right` failed
+  left: 0
+ right: 1
+== FALKORDB_VECTOR_FOLD_BUG=3
+thread 'index::falkordb::vector::tests::fold_with_deletes_rewrites_and_the_cap' (54785729) panicked at graph/src/index/falkordb/vector.rs:7672:13:
+P's state is wrong for 1 ids: [4854]
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 953 filtered out; finished in 0.24s

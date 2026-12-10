@@ -1,0 +1,5 @@
+test index::falkordb::vector::tests::merge_after_heavy_deletes_on_a_sparse_graph ... FAILED
+test index::falkordb::vector::tests::churn_keeps_every_live_node_reachable ... FAILED
+thread 'index::falkordb::vector::tests::merge_after_heavy_deletes_on_a_sparse_graph' (54597132) panicked at graph/src/index/falkordb/vector.rs:7813:9:
+thread 'index::falkordb::vector::tests::churn_keeps_every_live_node_reachable' (54597127) panicked at graph/src/index/falkordb/vector.rs:7076:9:
+test result: FAILED. 224 passed; 2 failed; 15 ignored; 0 measured; 713 filtered out; finished in 2.88s
