@@ -1,0 +1,86 @@
+{
+  "schema": 1,
+  "check": "soak-s01",
+  "verdict": "pass",
+  "confirmed": false,
+  "summary": "1 of 1 scenarios measured, nightly (300 s per side); no regression; 4 p99 shift(s) reported, not gated (largest s01 w_new_like 0.02x)",
+  "candidate": {
+    "image": "ghcr.io/falkordb/falkordb-server@sha256:9edc435ed5192b64d3fbfa6626c405351913677210a35d8a7bde9390bba12627",
+    "commit": "fb66dab9e8a73a4e8c068bd32b4732b137cfa3c7",
+    "label": "main@fb66dab"
+  },
+  "baseline": {
+    "image": "falkordb/falkordb-server@sha256:a8fb264e6b90db5c1e6e3a42af5128efcc13590ce2ca8e65d870b456806f24de",
+    "commit": "617955cf660770f33e69fb9765e8b75df03636c1",
+    "label": "6.2.1"
+  },
+  "machine": {
+    "runner": "gce",
+    "type": "n4-standard-16",
+    "cpu": "INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.10GHz",
+    "cores": 16
+  },
+  "started": "2026-12-10T00:36:27Z",
+  "finished": "2026-12-10T00:49:17Z",
+  "findings": [
+    {
+      "name": "s01 setup wall time",
+      "metric": "p50_ms",
+      "candidate": 22800.0,
+      "baseline": 116500.0,
+      "ratio": 0.195708,
+      "threshold": 1.5,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "s01 w_new_like (p99 shift, not gated)",
+      "metric": "p99_ms",
+      "candidate": 0.954904,
+      "baseline": 49.13531,
+      "ratio": 0.019434,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    },
+    {
+      "name": "s01 w_new_friendship (p99 shift, not gated)",
+      "metric": "p99_ms",
+      "candidate": 1.013351,
+      "baseline": 32.418289,
+      "ratio": 0.031259,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    },
+    {
+      "name": "s01 w_delete_like (p99 shift, not gated)",
+      "metric": "p99_ms",
+      "candidate": 1.69576,
+      "baseline": 40.308068,
+      "ratio": 0.04207,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    },
+    {
+      "name": "s01 w_new_post (p99 shift, not gated)",
+      "metric": "p99_ms",
+      "candidate": 5.675119,
+      "baseline": 59.895668,
+      "ratio": 0.09475,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    }
+  ],
+  "error": null,
+  "incomplete": null,
+  "broken": [],
+  "artifacts": [
+    "raw/rows.csv",
+    "raw/runs.csv",
+    "raw/s01_social_feed",
+    "raw/servers.json"
+  ]
+}

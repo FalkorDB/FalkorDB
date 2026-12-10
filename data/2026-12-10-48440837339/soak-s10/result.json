@@ -1,0 +1,266 @@
+{
+  "schema": 1,
+  "check": "soak-s10",
+  "verdict": "pass",
+  "confirmed": false,
+  "summary": "1 of 1 scenarios measured, nightly (300 s per side); no regression; fixed on the candidate (the baseline breaks it): s10 after build person_age: indexed result == ground truth, s10 after build person_city: indexed result == ground truth, s10 before restart: Person.age indexed results == ground truth; known flaky, broke on the baseline only: s10 Live: index-path count == scan-path count (same query) (#3095), s10 during build person_age: result == ground truth (#3512); 8 p99 shift(s) reported, no\u2026",
+  "candidate": {
+    "image": "ghcr.io/falkordb/falkordb-server@sha256:9edc435ed5192b64d3fbfa6626c405351913677210a35d8a7bde9390bba12627",
+    "commit": "fb66dab9e8a73a4e8c068bd32b4732b137cfa3c7",
+    "label": "main@fb66dab"
+  },
+  "baseline": {
+    "image": "falkordb/falkordb-server@sha256:a8fb264e6b90db5c1e6e3a42af5128efcc13590ce2ca8e65d870b456806f24de",
+    "commit": "617955cf660770f33e69fb9765e8b75df03636c1",
+    "label": "6.2.1"
+  },
+  "machine": {
+    "runner": "gce",
+    "type": "n4-standard-16",
+    "cpu": "INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.10GHz",
+    "cores": 16
+  },
+  "started": "2026-12-10T00:51:51Z",
+  "finished": "2026-12-10T01:03:28Z",
+  "findings": [
+    {
+      "name": "s10 after build person_age: indexed result == ground truth",
+      "metric": "invariant",
+      "candidate": 1,
+      "baseline": 0,
+      "ratio": null,
+      "threshold": null,
+      "direction": "lower_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "s10 after build person_city: indexed result == ground truth",
+      "metric": "invariant",
+      "candidate": 1,
+      "baseline": 0,
+      "ratio": null,
+      "threshold": null,
+      "direction": "lower_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "s10 before restart: Person.age indexed results == ground truth",
+      "metric": "invariant",
+      "candidate": 1,
+      "baseline": 0,
+      "ratio": null,
+      "threshold": null,
+      "direction": "lower_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "s10 point_1hop",
+      "metric": "p50_ms",
+      "candidate": 0.361869,
+      "baseline": 5.347791,
+      "ratio": 0.067667,
+      "threshold": 2.0,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "s10 setup wall time",
+      "metric": "p50_ms",
+      "candidate": 4200.0,
+      "baseline": 60200.0,
+      "ratio": 0.069767,
+      "threshold": 1.5,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "s10 point_2hop",
+      "metric": "p50_ms",
+      "candidate": 0.407523,
+      "baseline": 5.454747,
+      "ratio": 0.07471,
+      "threshold": 2.0,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "s10 live_cmp",
+      "metric": "p50_ms",
+      "candidate": 2.026591,
+      "baseline": 19.759948,
+      "ratio": 0.102561,
+      "threshold": 2.0,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "s10 live_update",
+      "metric": "p50_ms",
+      "candidate": 0.559442,
+      "baseline": 4.655574,
+      "ratio": 0.120166,
+      "threshold": 2.0,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "s10 live_insert",
+      "metric": "p50_ms",
+      "candidate": 0.537718,
+      "baseline": 3.133068,
+      "ratio": 0.171627,
+      "threshold": 2.0,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "s10 live_delete",
+      "metric": "p50_ms",
+      "candidate": 0.582043,
+      "baseline": 2.837716,
+      "ratio": 0.20511,
+      "threshold": 2.0,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "s10 verify_person_city",
+      "metric": "p50_ms",
+      "candidate": 9.88052,
+      "baseline": 27.668697,
+      "ratio": 0.357101,
+      "threshold": 2.0,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "s10 order_path",
+      "metric": "p50_ms",
+      "candidate": 2.327916,
+      "baseline": 6.142931,
+      "ratio": 0.378958,
+      "threshold": 2.0,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "s10 verify_person_age",
+      "metric": "p50_ms",
+      "candidate": 10.279693,
+      "baseline": 24.087266,
+      "ratio": 0.426769,
+      "threshold": 2.0,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "s10 Live: index-path count == scan-path count (same query)",
+      "metric": "invariant",
+      "candidate": 1,
+      "baseline": 0,
+      "ratio": null,
+      "threshold": null,
+      "direction": "lower_is_worse",
+      "status": "info"
+    },
+    {
+      "name": "s10 during build person_age: result == ground truth",
+      "metric": "invariant",
+      "candidate": null,
+      "baseline": 0,
+      "ratio": null,
+      "threshold": null,
+      "direction": "lower_is_worse",
+      "status": "info"
+    },
+    {
+      "name": "s10 live_insert (p99 shift, not gated)",
+      "metric": "p99_ms",
+      "candidate": 38.742856,
+      "baseline": 280.678283,
+      "ratio": 0.138033,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    },
+    {
+      "name": "s10 live_update (p99 shift, not gated)",
+      "metric": "p99_ms",
+      "candidate": 38.742856,
+      "baseline": 280.678283,
+      "ratio": 0.138033,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    },
+    {
+      "name": "s10 live_delete (p99 shift, not gated)",
+      "metric": "p99_ms",
+      "candidate": 42.775244,
+      "baseline": 275.174787,
+      "ratio": 0.155448,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    },
+    {
+      "name": "s10 point_1hop (p99 shift, not gated)",
+      "metric": "p99_ms",
+      "candidate": 35.792411,
+      "baseline": 148.937245,
+      "ratio": 0.240319,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    },
+    {
+      "name": "s10 point_2hop (p99 shift, not gated)",
+      "metric": "p99_ms",
+      "candidate": 36.508259,
+      "baseline": 148.937245,
+      "ratio": 0.245125,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    },
+    {
+      "name": "s10 order_path (p99 shift, not gated)",
+      "metric": "p99_ms",
+      "candidate": 37.238424,
+      "baseline": 151.915989,
+      "ratio": 0.245125,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    },
+    {
+      "name": "s10 live_cmp (p99 shift, not gated)",
+      "metric": "p99_ms",
+      "candidate": 41.114229,
+      "baseline": 148.937245,
+      "ratio": 0.276051,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    },
+    {
+      "name": "s10 verify_email (p99 shift, not gated)",
+      "metric": "p99_ms",
+      "candidate": 45.393431,
+      "baseline": 161.214463,
+      "ratio": 0.281572,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    }
+  ],
+  "error": null,
+  "incomplete": null,
+  "broken": [],
+  "artifacts": [
+    "raw/rows.csv",
+    "raw/runs.csv",
+    "raw/s10_schema_under_load",
+    "raw/servers.json"
+  ]
+}

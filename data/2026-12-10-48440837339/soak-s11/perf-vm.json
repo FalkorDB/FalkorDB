@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "check": "soak-s11",
+  "vm_name": null,
+  "zone": null,
+  "machine_type": null,
+  "fallback_used": false,
+  "create_error": "no VM came up: n4-standard-16 in us-central1-a: the VM was created but its runner never came up (Deleted [https://www.googleapis.com/compute/v1/projects/\u2026/zones/us-central1-a/instances/gce-gh-48440837339-60-10088].)",
+  "command_exit": null,
+  "timed_out": false,
+  "pmu": null
+}

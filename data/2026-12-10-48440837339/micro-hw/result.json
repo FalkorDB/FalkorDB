@@ -1,0 +1,551 @@
+{
+  "schema": 1,
+  "check": "micro-hw",
+  "verdict": "regression",
+  "confirmed": true,
+  "summary": "2 confirmed regression(s), worst UDF echo scalars [reads] instructions 2.76x; 47 improvement(s); 373 rows on instructions, cycles, branch_misses, l2_misses, alloc_bytes",
+  "candidate": {
+    "image": "ghcr.io/falkordb/falkordb-server@sha256:9edc435ed5192b64d3fbfa6626c405351913677210a35d8a7bde9390bba12627",
+    "commit": "fb66dab9e8a73a4e8c068bd32b4732b137cfa3c7",
+    "label": "main@fb66dab"
+  },
+  "baseline": {
+    "image": "falkordb/falkordb-server@sha256:a8fb264e6b90db5c1e6e3a42af5128efcc13590ce2ca8e65d870b456806f24de",
+    "commit": "617955cf660770f33e69fb9765e8b75df03636c1",
+    "label": "6.2.1"
+  },
+  "machine": {
+    "runner": "gce",
+    "type": "c4-standard-8",
+    "cpu": "INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.30GHz",
+    "cores": 8
+  },
+  "started": "2026-12-10T00:36:34Z",
+  "finished": "2026-12-10T01:06:37Z",
+  "findings": [
+    {
+      "name": "UDF echo scalars [reads]",
+      "metric": "instructions",
+      "candidate": 1577193.3,
+      "baseline": 570802.933244,
+      "ratio": 2.763114,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "regression"
+    },
+    {
+      "name": "UDF echo scalars [reads]",
+      "metric": "cycles",
+      "candidate": 618014.557085,
+      "baseline": 281726.115001,
+      "ratio": 2.193672,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "regression"
+    },
+    {
+      "name": "rel entity return [reads]",
+      "metric": "instructions",
+      "candidate": 15909859.3,
+      "baseline": 17765526.1,
+      "ratio": 0.895547,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "multi-edge agg [reads]",
+      "metric": "instructions",
+      "candidate": 12833283.5,
+      "baseline": 14562027.2,
+      "ratio": 0.881284,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "WITH order limit [reads]",
+      "metric": "instructions",
+      "candidate": 16461199.1,
+      "baseline": 18734360.6,
+      "ratio": 0.878664,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "SET unindexed edge prop [writes]",
+      "metric": "instructions",
+      "candidate": 8853595.5,
+      "baseline": 10103154.8,
+      "ratio": 0.87632,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "SET indexed edge prop [writes]",
+      "metric": "instructions",
+      "candidate": 8861210.5,
+      "baseline": 10123622.1,
+      "ratio": 0.8753,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "nested comprehension long [reads]",
+      "metric": "instructions",
+      "candidate": 7856101.4,
+      "baseline": 9200038.3,
+      "ratio": 0.853921,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "UNWIND index MATCH edge 100 rows [writes]",
+      "metric": "instructions",
+      "candidate": 10201183.1,
+      "baseline": 11991731.3,
+      "ratio": 0.850685,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "collect [reads]",
+      "metric": "instructions",
+      "candidate": 2110812.4,
+      "baseline": 2829884.2,
+      "ratio": 0.745901,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "ORDER BY + LIMIT [reads]",
+      "metric": "instructions",
+      "candidate": 19851299.7,
+      "baseline": 27909884.5,
+      "ratio": 0.711264,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "edge + type() [reads]",
+      "metric": "instructions",
+      "candidate": 31162285.6,
+      "baseline": 45312703.7,
+      "ratio": 0.687716,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "comprehension outer var [reads]",
+      "metric": "instructions",
+      "candidate": 16413338.5,
+      "baseline": 24177141.0,
+      "ratio": 0.678878,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "BFS + filter comprehension [reads]",
+      "metric": "instructions",
+      "candidate": 3219204.5,
+      "baseline": 4797365.1,
+      "ratio": 0.671036,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "concurrent BFS filter [reads]",
+      "metric": "instructions",
+      "candidate": 3219327.7,
+      "baseline": 4801169.6,
+      "ratio": 0.67053,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "delete edge [writes]",
+      "metric": "instructions",
+      "candidate": 616796.246971,
+      "baseline": 1036100.6,
+      "ratio": 0.595305,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "comprehension node project [reads]",
+      "metric": "instructions",
+      "candidate": 6621163.2,
+      "baseline": 11203682.7,
+      "ratio": 0.590981,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "comprehension outer var [reads]",
+      "metric": "alloc_bytes",
+      "candidate": 625631.46,
+      "baseline": 1066860.2,
+      "ratio": 0.586423,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "comprehension node filter [reads]",
+      "metric": "alloc_bytes",
+      "candidate": 616237.896,
+      "baseline": 1066637.6,
+      "ratio": 0.577739,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "comprehension node project [reads]",
+      "metric": "cycles",
+      "candidate": 2405288.5,
+      "baseline": 4356004.7,
+      "ratio": 0.552178,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "SKIP + LIMIT [reads]",
+      "metric": "cycles",
+      "candidate": 2152465.9,
+      "baseline": 4015223.0,
+      "ratio": 0.536076,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "SKIP + LIMIT [reads]",
+      "metric": "instructions",
+      "candidate": 6439610.6,
+      "baseline": 12150769.7,
+      "ratio": 0.529976,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "all over node list [reads]",
+      "metric": "instructions",
+      "candidate": 6330602.0,
+      "baseline": 12100358.7,
+      "ratio": 0.523175,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "comprehension to string [reads]",
+      "metric": "instructions",
+      "candidate": 6730804.8,
+      "baseline": 12910767.5,
+      "ratio": 0.521333,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "SET += indexed map [writes]",
+      "metric": "instructions",
+      "candidate": 377413.180566,
+      "baseline": 737458.87553,
+      "ratio": 0.511775,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "expr func filter [reads]",
+      "metric": "alloc_bytes",
+      "candidate": 121615.82,
+      "baseline": 240436.06,
+      "ratio": 0.505814,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "comprehension node filter [reads]",
+      "metric": "instructions",
+      "candidate": 6390298.5,
+      "baseline": 12806152.7,
+      "ratio": 0.499002,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "SET unindexed prop [writes]",
+      "metric": "instructions",
+      "candidate": 327926.621371,
+      "baseline": 674701.091089,
+      "ratio": 0.486032,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "label churn indexed [writes]",
+      "metric": "instructions",
+      "candidate": 427890.924516,
+      "baseline": 902464.396715,
+      "ratio": 0.474136,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "label churn unindexed [writes]",
+      "metric": "instructions",
+      "candidate": 423812.390911,
+      "baseline": 905430.909003,
+      "ratio": 0.468078,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "all over node list [reads]",
+      "metric": "cycles",
+      "candidate": 2218111.9,
+      "baseline": 4744019.4,
+      "ratio": 0.46756,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "comprehension node filter [reads]",
+      "metric": "cycles",
+      "candidate": 2200156.0,
+      "baseline": 4876080.6,
+      "ratio": 0.451214,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "comprehension node project [reads]",
+      "metric": "alloc_bytes",
+      "candidate": 616129.436,
+      "baseline": 1394290.3,
+      "ratio": 0.441895,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "any over node list [reads]",
+      "metric": "instructions",
+      "candidate": 6360802.4,
+      "baseline": 15062777.2,
+      "ratio": 0.422286,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "comprehension to string [reads]",
+      "metric": "cycles",
+      "candidate": 1895678.3,
+      "baseline": 4689601.3,
+      "ratio": 0.40423,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "SET += unindexed map [writes]",
+      "metric": "instructions",
+      "candidate": 329377.511719,
+      "baseline": 846139.613273,
+      "ratio": 0.389271,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "any over node list [reads]",
+      "metric": "cycles",
+      "candidate": 2225890.1,
+      "baseline": 6176625.1,
+      "ratio": 0.360373,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "runtime-bound index range [reads]",
+      "metric": "cycles",
+      "candidate": 153944.510568,
+      "baseline": 459204.94383,
+      "ratio": 0.335241,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "index same-bound and [reads]",
+      "metric": "cycles",
+      "candidate": 998855.378654,
+      "baseline": 4401966.1,
+      "ratio": 0.226911,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "comprehension kept list [reads]",
+      "metric": "instructions",
+      "candidate": 1425777.8,
+      "baseline": 6446544.0,
+      "ratio": 0.221169,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "list comprehension [reads]",
+      "metric": "instructions",
+      "candidate": 1558155.4,
+      "baseline": 7767055.1,
+      "ratio": 0.200611,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "comprehension kept list [reads]",
+      "metric": "cycles",
+      "candidate": 574471.016593,
+      "baseline": 2878011.0,
+      "ratio": 0.199607,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "IN list [reads]",
+      "metric": "instructions",
+      "candidate": 139721.683888,
+      "baseline": 738005.184651,
+      "ratio": 0.189323,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "runtime-bound index range [reads]",
+      "metric": "instructions",
+      "candidate": 179325.260667,
+      "baseline": 985300.603642,
+      "ratio": 0.182001,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "index same-bound and [reads]",
+      "metric": "instructions",
+      "candidate": 3120969.6,
+      "baseline": 17176126.9,
+      "ratio": 0.181704,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "list comprehension [reads]",
+      "metric": "cycles",
+      "candidate": 613535.582999,
+      "baseline": 3475935.9,
+      "ratio": 0.176509,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "string funcs [reads]",
+      "metric": "alloc_bytes",
+      "candidate": 1727.968,
+      "baseline": 21762.132,
+      "ratio": 0.079403,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "list comprehension [reads]",
+      "metric": "alloc_bytes",
+      "candidate": 2102.896,
+      "baseline": 288403.084,
+      "ratio": 0.007292,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "comprehension to string [reads]",
+      "metric": "alloc_bytes",
+      "candidate": 1790.7,
+      "baseline": 299412.04,
+      "ratio": 0.005981,
+      "threshold": 1.1,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "writes: median per-row ratio over 68 rows (39 up, 29 down, 0 unchanged)",
+      "metric": "alloc_bytes",
+      "candidate": null,
+      "baseline": null,
+      "ratio": 1.00497,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    }
+  ],
+  "error": null,
+  "incomplete": null,
+  "broken": [],
+  "artifacts": [
+    "raw/confirm-measure-baseline-r1.csv",
+    "raw/confirm-measure-baseline-r1.log",
+    "raw/confirm-measure-baseline-r2.csv",
+    "raw/confirm-measure-baseline-r2.log",
+    "raw/confirm-measure-candidate-r1.csv",
+    "raw/confirm-measure-candidate-r1.log",
+    "raw/confirm-measure-candidate-r2.csv",
+    "raw/confirm-measure-candidate-r2.log",
+    "raw/hw.json",
+    "raw/measure-baseline-r1.csv",
+    "raw/measure-baseline-r1.log",
+    "raw/measure-baseline-r2.csv",
+    "raw/measure-baseline-r2.log",
+    "raw/measure-candidate-r1.csv",
+    "raw/measure-candidate-r1.log",
+    "raw/measure-candidate-r2.csv",
+    "raw/measure-candidate-r2.log",
+    "raw/perf-probe.txt",
+    "raw/rows.csv"
+  ]
+}

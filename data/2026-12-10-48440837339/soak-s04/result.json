@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "check": "soak-s04",
+  "verdict": "pass",
+  "confirmed": false,
+  "summary": "1 of 1 scenarios measured, nightly (300 s per side); no regression",
+  "candidate": {
+    "image": "ghcr.io/falkordb/falkordb-server@sha256:9edc435ed5192b64d3fbfa6626c405351913677210a35d8a7bde9390bba12627",
+    "commit": "fb66dab9e8a73a4e8c068bd32b4732b137cfa3c7",
+    "label": "main@fb66dab"
+  },
+  "baseline": {
+    "image": "falkordb/falkordb-server@sha256:a8fb264e6b90db5c1e6e3a42af5128efcc13590ce2ca8e65d870b456806f24de",
+    "commit": "617955cf660770f33e69fb9765e8b75df03636c1",
+    "label": "6.2.1"
+  },
+  "machine": {
+    "runner": "gce",
+    "type": "n4-standard-16",
+    "cpu": "INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.10GHz",
+    "cores": 16
+  },
+  "started": "2026-12-10T00:36:08Z",
+  "finished": "2026-12-10T00:47:42Z",
+  "findings": [
+    {
+      "name": "s04 setup wall time",
+      "metric": "p50_ms",
+      "candidate": 7800.0,
+      "baseline": 64800.0,
+      "ratio": 0.12037,
+      "threshold": 1.5,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "s04 batch_user_counts",
+      "metric": "p50_ms",
+      "candidate": 1.629912,
+      "baseline": 5.242933,
+      "ratio": 0.310878,
+      "threshold": 2.0,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "s04 batch_products",
+      "metric": "p50_ms",
+      "candidate": 1.835546,
+      "baseline": 4.387052,
+      "ratio": 0.418401,
+      "threshold": 2.0,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    }
+  ],
+  "error": null,
+  "incomplete": null,
+  "broken": [],
+  "artifacts": [
+    "raw/rows.csv",
+    "raw/runs.csv",
+    "raw/s04_recommendation",
+    "raw/servers.json"
+  ]
+}
