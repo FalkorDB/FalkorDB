@@ -73,4 +73,4 @@ At 4 threads, search and prune take 1,106 ms of CPU; the rest is the same.
 
 ## Commits (`spike/vector-engine`, local, not pushed)
 
-- `<pending>`: the `ic` counters (insert distances by phase and back-edge re-prunes, in `VectorIndex::insert_inner` and `back_edges`), the `insert_cost` test, and `spike/ic/` (run script, table script, outputs).
+- `ec526efa1`: the `ic` counters (insert distances by phase and back-edge re-prunes, in `VectorIndex::insert_inner` and `back_edges`), the `insert_cost` test, and `spike/ic/` (run script, table script, outputs).
