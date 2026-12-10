@@ -333,7 +333,9 @@ fn reserve_list_output(
         return Ok(());
     };
     let Some(capacity) = list_output_capacity(output.len(), output.capacity(), additional)? else {
-        return Ok(());
+        // Projection payloads can increase tracked usage even when the
+        // backing buffer has space for the values.
+        return rt.check_mem_capacity_for(0);
     };
     // Count the full replacement buffer: the allocator may have both the
     // old and new buffers live during reallocation. ThinVec stores a header
@@ -1780,7 +1782,9 @@ impl<'a> ExprEval<'a> {
                 Some(p) => {
                     if !passed.is_empty() {
                         let values = ve.eval_values(p, &batch, &passed)?;
-                        reserve_list_output(Some(rt), acc, passed.len())?;
+                        // Check the materialized values even when the output
+                        // buffer does not need to grow.
+                        reserve_list_output(Some(rt), acc, values.len())?;
                         acc.extend(values);
                     }
                 }
@@ -2494,6 +2498,17 @@ mod tests {
         reserve_list_output(Some(&runtime), &mut output, 1).unwrap();
         output.push(Value::Int(1));
         assert_eq!(output.len(), 1);
+
+        // The allocator can report higher usage with the same available
+        // output slots. Check both a single result and a projected batch.
+        let capacity = output.capacity();
+        assert!(capacity - output.len() >= 2);
+        reserve_list_output(Some(&runtime), &mut output, 2).unwrap();
+        runtime.mem_capacity = 1023;
+        assert!(reserve_list_output(Some(&runtime), &mut output, 1).is_err());
+        assert!(reserve_list_output(Some(&runtime), &mut output, 2).is_err());
+        assert_eq!(output.len(), 1);
+        assert_eq!(output.capacity(), capacity);
     }
 
     #[test]
