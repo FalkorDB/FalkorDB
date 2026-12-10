@@ -586,15 +586,41 @@ fn run_vector_merge(
     let Some(mvcc) = graph.upgrade() else {
         return;
     };
-    let read = mvcc.read();
+    let mut read = mvcc.read();
     let Some(set) = read.falkordb_index.vector_set(key) else {
         return;
     };
     let flag = set.merging_flag();
-    let Some(input) = set.merge_input() else {
+    let end_cell = set.merge_end_cell();
+    let Some(mut input) = set.merge_input() else {
         flag.store(false, Ordering::SeqCst);
         return;
     };
+    // SPIKE MF: with folding, the merge takes its input and marks its prefix under the host's
+    // global lock, where folds publish, so no fold replaces a graph the merge took.
+    if vector::fc::on() {
+        let mut picked = None;
+        builder.host.publish(&mut || {
+            let now = mvcc.read();
+            if let Some(inp) = now.falkordb_index.vector_set(key).and_then(vector::VectorSet::merge_input) {
+                end_cell.store(inp.end(), Ordering::SeqCst);
+                picked = Some((now, inp));
+            }
+        });
+        let Some((now, inp)) = picked else {
+            flag.store(false, Ordering::SeqCst);
+            return;
+        };
+        if inp.consumed.len() != input.consumed.len()
+            || !inp.consumed.iter().zip(&input.consumed).all(|(a, b)| Arc::ptr_eq(a, b))
+        {
+            vector::fc::add(vector::fc::MERGE_REPICKS, 1);
+        }
+        read = now;
+        input = inp;
+        // A fold may start now, behind this merge.
+        mvcc.start_vector_merges(&read);
+    }
     w4::add(w4::STARTED, 1);
     let t_start = w4::unix_ns();
     let bug = w4::bug();
@@ -633,6 +659,8 @@ fn run_vector_merge(
         w4::add(w4::NS_GIL, ns);
         w4::max(w4::NS_GIL_MAX, ns);
         ns_hold = ns;
+        // SPIKE MF: the prefix is gone from the list, or the merge is discarded: no merge runs.
+        end_cell.store(0, Ordering::SeqCst);
         let now = mvcc.read();
         if let Some(s) = now.falkordb_index.vector_set(key) {
             waiting_after = s.frozen.len() as u64;
@@ -641,6 +669,8 @@ fn run_vector_merge(
         _replaced = Some(replaced);
         outcome = Some(r);
     });
+    end_cell.store(0, Ordering::SeqCst);
+    vector::fc::notify();
     let t_end = w4::unix_ns();
     vector::mw::LOG.lock().unwrap().push(format!(
         concat!(
@@ -679,6 +709,106 @@ fn run_vector_merge(
     flag.store(false, Ordering::SeqCst);
     drop(read);
     drop(input);
+    if !builder.stopped() {
+        let now = mvcc.read();
+        mvcc.start_vector_merges(&now);
+    }
+}
+
+/// SPIKE MF: run the fold of vector index `key` of `graph` on the builder's pool; whether it was
+/// queued (no builder: unit tests, so the caller clears the index's fold flag).
+pub(crate) fn enqueue_vector_fold(
+    graph: Weak<MvccGraph>,
+    key: super::falkordb_index::IndexKey,
+) -> bool {
+    let Some(builder) = BUILDER.get() else {
+        return false;
+    };
+    let Some(pool) = builder.pool.get() else {
+        return false;
+    };
+    let b = Arc::clone(builder);
+    pool.spawn(move || run_vector_fold(&b, &graph, &key), None);
+    true
+}
+
+/// SPIKE MF: the fold job: while a merge runs and two entries wait behind it, fold the second
+/// into a copy of the first ([`vector::fold_step`]) with no lock, publish it under the host's
+/// global lock ([`MvccGraph::commit_vector_fold`]), and go on. One JSON row per step.
+fn run_vector_fold(
+    builder: &Builder,
+    graph: &Weak<MvccGraph>,
+    key: &super::falkordb_index::IndexKey,
+) {
+    use super::vector::{self, fc, w4};
+    let Some(mvcc) = graph.upgrade() else {
+        return;
+    };
+    fc::add(fc::JOBS, 1);
+    let flag = {
+        let read = mvcc.read();
+        let Some(set) = read.falkordb_index.vector_set(key) else {
+            return;
+        };
+        set.folding_flag()
+    };
+    loop {
+        if builder.stopped() {
+            break;
+        }
+        let read = mvcc.read();
+        let Some(set) = read.falkordb_index.vector_set(key) else {
+            break;
+        };
+        let Some((base, next)) = set.fold_input() else {
+            break;
+        };
+        let unfolded_before = set.unfolded();
+        fc::add(fc::STARTED, 1);
+        let t_start = w4::unix_ns();
+        let t = std::time::Instant::now();
+        let (p, n, cpu, dist) = vector::fold_step(&base, &next, read.node_attrs());
+        let wall = t.elapsed().as_nanos() as u64;
+        let (p_live, p_span, base_span) = (p.live(), p.span, base.span);
+        let p = Arc::new(p);
+        let mut outcome = None;
+        let mut ns_hold = 0u64;
+        builder.host.publish(&mut || {
+            if builder.stopped() {
+                return;
+            }
+            let t = std::time::Instant::now();
+            let (r, _replaced) = mvcc.commit_vector_fold(key, &base, &next, Arc::clone(&p));
+            ns_hold = t.elapsed().as_nanos() as u64;
+            outcome = Some(r);
+        });
+        let published = matches!(outcome, Some(Ok(Some(true))));
+        fc::add(if published { fc::PUBLISHED } else { fc::DISCARDED }, 1);
+        fc::add(fc::VECTORS, n);
+        fc::add(fc::NS_CPU, cpu);
+        fc::add(fc::NS_WALL, wall);
+        fc::add(fc::DIST, dist);
+        fc::add(fc::NS_PUB_GIL, ns_hold);
+        if published {
+            fc::max(fc::P_MAX, p_live);
+        }
+        if let Some(Err(ref e)) = outcome {
+            builder.host.warn(&format!("vector fold not published: {e}"));
+        }
+        fc::LOG.lock().unwrap().push(format!(
+            concat!(
+                "{{\"kind\":\"fold\",\"t_start\":{},\"t_end\":{},\"published\":{},",
+                "\"vectors\":{},\"ns_cpu\":{},\"ns_wall\":{},\"dist\":{},\"p_live\":{},",
+                "\"p_span\":{},\"base_span\":{},\"unfolded_before\":{},\"ns_pub_hold\":{}}}"
+            ),
+            t_start, w4::unix_ns(), u8::from(published), n, cpu, wall, dist, p_live, p_span,
+            base_span, unfolded_before, ns_hold,
+        ));
+        drop(read);
+        fc::notify();
+    }
+    flag.store(false, Ordering::SeqCst);
+    // A graph may have frozen after the last check: start again if there is work.
     if !builder.stopped() {
         let now = mvcc.read();
         mvcc.start_vector_merges(&now);

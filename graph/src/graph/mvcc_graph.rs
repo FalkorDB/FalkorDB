@@ -315,7 +315,77 @@ impl MvccGraph {
                         .store(false, std::sync::atomic::Ordering::SeqCst);
                 }
             }
+            // SPIKE MF: and a fold of the graphs waiting behind the running merge.
+            if set.fold_input().is_some() && set.try_begin_fold() {
+                if !online_build::enqueue_vector_fold(Arc::downgrade(self), key.clone()) {
+                    set.folding_flag()
+                        .store(false, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
         }
+    }
+
+    /// SPIKE MF: (W's entries, graphs waiting unfolded) of the first vector index of the
+    /// published version whose writes must wait ([`VectorSet::capped`]), if any.
+    #[must_use]
+    pub fn vector_capped(&self) -> Option<(u64, usize)> {
+        let g = self.graph.load();
+        g.falkordb_index
+            .vector_sets()
+            .find(|(_, s)| s.capped())
+            .map(|(_, s)| (s.w_entries(), s.unfolded()))
+    }
+
+    /// SPIKE MF: as a writer escalates, holding no lock: wait while a vector index of the
+    /// published version is capped, until a fold publishes. Logs and counts the wait.
+    pub fn wait_vector_cap(&self) {
+        use crate::index::falkordb::vector::{fc, w4};
+        if fc::cap() == 0 {
+            return;
+        }
+        let Some((w_entries, unfolded)) = self.vector_capped() else {
+            return;
+        };
+        let t_start = w4::unix_ns();
+        let ns = fc::wait_while(|| self.vector_capped().is_some());
+        fc::add(fc::WAITS, 1);
+        fc::add(fc::NS_WAIT, ns);
+        fc::max(fc::NS_WAIT_MAX, ns);
+        fc::LOG.lock().unwrap().push(format!(
+            "{{\"kind\":\"wait\",\"t_start\":{t_start},\"ns\":{ns},\"w_entries\":{w_entries},\"unfolded\":{unfolded}}}"
+        ));
+    }
+
+    /// SPIKE MF: publish a fold of index `key`: under the host's global lock, like a merge,
+    /// keeping the data version. The published index takes `p` in place of `base` and `next`
+    /// only if they are still adjacent in its frozen list, behind the running merge (by
+    /// identity); otherwise nothing is published.
+    pub(crate) fn commit_vector_fold(
+        &self,
+        key: &crate::index::falkordb::falkordb_index::IndexKey,
+        base: &Arc<crate::index::falkordb::vector::VectorIndex>,
+        next: &Arc<crate::index::falkordb::vector::VectorIndex>,
+        p: Arc<crate::index::falkordb::vector::VectorIndex>,
+    ) -> (Result<Option<bool>, CommitError>, Arc<Graph>) {
+        let published = self.graph.load_full();
+        let Some(set) = published.falkordb_index.vector_set(key) else {
+            return (Ok(None), published);
+        };
+        let Some(set) = set.install_fold(base, next, p) else {
+            return (Ok(Some(false)), published);
+        };
+        if crate::index::falkordb::vector::d4::on() {
+            crate::index::falkordb::vector::d4::set_ver(published.version);
+            set.d4_check(published.node_attrs(), "publish(fold)");
+        }
+        crate::index::falkordb::vector::mw::set_state(&set);
+        let mut graph = published.new_build_version();
+        graph.falkordb_index.set_vector_set(key, set);
+        if let Err(e) = Self::prepare(&published, &mut graph, false) {
+            return (Err(e), published);
+        }
+        let r = self.publish(&published, Arc::new(graph)).map(|_| Some(true));
+        (r, published)
     }
 
     /// SPIKE W4: publish a vector merge of index `key`: under the host's global lock, like an

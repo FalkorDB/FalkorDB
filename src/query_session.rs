@@ -580,9 +580,14 @@ impl QuerySession {
         // The wait below holds no lock to reach the gate through, so it keeps its own
         // handle: the one `Arc` clone a write pays for the gate.
         let gate = Arc::clone(&guard.writer_gate);
+        // SPIKE MF: the published graph, for the cap's wait below.
+        let mvcc = Arc::clone(&guard.graph);
         // Drop the read lock FIRST: holding it across the GIL acquire below is the
         // #726 inversion, and this drop is what guarantees we never do.
         drop(guard);
+        // SPIKE MF: holding no lock (no read lock, no GIL), wait while a native vector index is
+        // capped: W full with N graphs waiting unfolded. Reads and folds go on meanwhile.
+        mvcc.wait_vector_cap();
 
         match acquire_write(&self.graph, &gate, || {
             authorize_write(&self.graph, self.facts)

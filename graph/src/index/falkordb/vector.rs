@@ -469,6 +469,9 @@ pub mod mw {
         C[FROZEN_TOMBS].store(s.frozen.iter().map(|g| g.dead_count()).sum(), Relaxed);
         C[MAIN_LIVE].store(s.main.live(), Relaxed);
         C[STATE_SETS].fetch_add(1, Relaxed);
+        if super::fc::on() {
+            super::fc::set(super::fc::UNFOLDED, s.unfolded() as u64);
+        }
     }
     pub fn add(i: usize, v: u64) { C[i].fetch_add(v, Relaxed); }
     #[must_use]
@@ -498,6 +501,115 @@ pub mod mw {
                 add(WRITES, 1);
             }
         }
+    }
+}
+
+/// SPIKE MF: folding in the server path. While a merge into main runs, the frozen graphs it did
+/// not take are folded, one at a time on the builder's pool, into one pending graph P (FC1's
+/// fold: a copy of the oldest, then the next graph's tombstones and live records through W's own
+/// insert), and P is published after each graph folded. A frozen-list entry stands for `span`
+/// frozen graphs (1, or P's count), so the merge and the writer's rebase count graphs by span.
+/// The cap (`FALKORDB_VECTOR_FOLD_CAP` = N, 0 = none): when W is full and N graphs wait unfolded
+/// behind the running merge, W does not freeze, and the next write waits, holding no lock, until
+/// a fold publishes ([`VectorSet::capped`]; the wait is in the query session's escalation).
+pub mod fc {
+    use std::sync::{
+        Condvar, Mutex,
+        atomic::{AtomicU64, AtomicU8, Ordering::Relaxed},
+    };
+    pub static ON: AtomicU8 = AtomicU8::new(255);
+    pub static CAP: AtomicU64 = AtomicU64::new(u64::MAX);
+    #[must_use]
+    pub fn on() -> bool {
+        let m = ON.load(Relaxed);
+        if m != 255 {
+            return m == 1;
+        }
+        let m = u8::from(std::env::var("FALKORDB_VECTOR_FOLD").is_ok_and(|v| v == "1"));
+        ON.store(m, Relaxed);
+        m == 1
+    }
+    /// The cap N (0: none). Only with folding on.
+    #[must_use]
+    pub fn cap() -> u64 {
+        if !on() {
+            return 0;
+        }
+        let m = CAP.load(Relaxed);
+        if m != u64::MAX {
+            return m;
+        }
+        let m = std::env::var("FALKORDB_VECTOR_FOLD_CAP")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        CAP.store(m, Relaxed);
+        m
+    }
+    pub const STARTED: usize = 0;
+    pub const PUBLISHED: usize = 1;
+    pub const DISCARDED: usize = 2;
+    pub const VECTORS: usize = 3;
+    pub const NS_CPU: usize = 4;
+    pub const NS_WALL: usize = 5;
+    pub const CAP_SKIPS: usize = 6;
+    pub const WAITS: usize = 7;
+    pub const NS_WAIT: usize = 8;
+    pub const NS_WAIT_MAX: usize = 9;
+    pub const W_MAX: usize = 10;
+    pub const P_MAX: usize = 11;
+    pub const UNFOLDED: usize = 12;
+    pub const P_LIVE: usize = 13;
+    pub const DIST: usize = 14;
+    pub const NS_PUB_GIL: usize = 15;
+    pub const MERGE_REPICKS: usize = 16;
+    pub const JOBS: usize = 17;
+    const NAMES: [&str; 18] = [
+        "fc_started", "fc_published", "fc_discarded", "fc_vectors", "fc_ns_cpu", "fc_ns_wall",
+        "fc_cap_skips", "fc_waits", "fc_ns_wait", "fc_ns_wait_max", "fc_w_max", "fc_p_max",
+        "fc_unfolded", "fc_p_live", "fc_dist", "fc_ns_pub_gil", "fc_merge_repicks", "fc_jobs",
+    ];
+    pub static C: [AtomicU64; 18] = [const { AtomicU64::new(0) }; 18];
+    pub fn add(i: usize, v: u64) { C[i].fetch_add(v, Relaxed); }
+    pub fn max(i: usize, v: u64) { C[i].fetch_max(v, Relaxed); }
+    pub fn set(i: usize, v: u64) { C[i].store(v, Relaxed); }
+    #[must_use]
+    pub fn snapshot() -> Vec<(&'static str, u64)> {
+        NAMES.iter().zip(&C).map(|(n, c)| (*n, c.load(Relaxed))).collect()
+    }
+    pub fn reset() {
+        for c in &C { c.store(0, Relaxed); }
+        LOG.lock().unwrap().clear();
+    }
+    /// Planted bug (env `FALKORDB_VECTOR_FOLD_BUG`, default 0): 1 = the fold skips `next`'s
+    /// tombstones; 2 = a fold's publish does not count itself (writers do not rebase over it);
+    /// 3 = the fold keeps the oldest record of an id (no newest-wins).
+    #[must_use]
+    pub fn bug() -> u8 {
+        std::env::var("FALKORDB_VECTOR_FOLD_BUG").ok().and_then(|v| v.parse().ok()).unwrap_or(0)
+    }
+    /// One JSON row per fold step and per writer wait: `GRAPH.DEBUG VFOLDLOG [CLEAR]`.
+    pub static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    static GEN: Mutex<u64> = Mutex::new(0);
+    static CV: Condvar = Condvar::new();
+    /// A fold or a merge published: wake the waiting writers.
+    pub fn notify() {
+        *GEN.lock().unwrap() += 1;
+        CV.notify_all();
+    }
+    /// Wait until `still` is false, re-checking at each publish (and every 5 ms). Returns the ns
+    /// waited, 0 when it was already false.
+    pub fn wait_while(mut still: impl FnMut() -> bool) -> u64 {
+        if !still() {
+            return 0;
+        }
+        let t = std::time::Instant::now();
+        let mut g = GEN.lock().unwrap();
+        while still() {
+            g = CV.wait_timeout(g, std::time::Duration::from_millis(5)).unwrap().0;
+        }
+        drop(g);
+        t.elapsed().as_nanos() as u64
     }
 }
 
@@ -2876,6 +2988,8 @@ pub struct VectorIndex {
     entry: u32,
     /// SPIKE T1: each node's degree at its last full prune (written only when `PDEG_ON`).
     pdeg: CowVec<u8>,
+    /// SPIKE MF: how many frozen graphs this frozen-list entry stands for (P: those folded).
+    pub span: u32,
 }
 
 impl VectorIndex {
@@ -2894,6 +3008,7 @@ impl VectorIndex {
             dead: Arc::new(RoaringBitmap::new()),
             live: 0,
             entry: EMPTY,
+            span: 1,
         }
     }
 
@@ -4283,6 +4398,13 @@ pub struct VectorSet {
     /// SPIKE C1: main is still being built on the builder pool: KNN answers "under construction",
     /// and no merge starts. Cleared only by the build's publish (or a writer's rebase onto it).
     pub building: bool,
+    /// SPIKE MF: folds published into this index (a fold changes the frozen list, not `merged`).
+    pub folds: u64,
+    /// SPIKE MF: where the running merge's consumed prefix ends, in frozen-graph count (`merged`
+    /// plus the spans it took); 0 when no merge runs. Shared by every version, like `merging`.
+    merge_end: Arc<std::sync::atomic::AtomicU64>,
+    /// SPIKE MF: set while this index's fold job runs (one at a time).
+    folding: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl VectorSet {
@@ -4323,7 +4445,115 @@ impl VectorSet {
             merging: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             build_main: false,
             building: false,
+            folds: 0,
+            merge_end: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            folding: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
+    }
+
+    /// SPIKE MF: frozen graphs this version's list stands for, past `merged` (spans summed).
+    #[must_use]
+    pub fn frozen_span(&self) -> u64 {
+        self.frozen.iter().map(|g| u64::from(g.span)).sum()
+    }
+
+    /// SPIKE MF: the index in the frozen list of the first entry the running merge did not take
+    /// (0 when no merge runs), if its prefix ends on an entry boundary of this list.
+    fn fold_tail(&self) -> Option<usize> {
+        let end = self.merge_end.load(std::sync::atomic::Ordering::SeqCst);
+        if end == 0 {
+            return Some(0);
+        }
+        if end < self.merged {
+            return None;
+        }
+        let mut at = self.merged;
+        for (i, g) in self.frozen.iter().enumerate() {
+            if at == end {
+                return Some(i);
+            }
+            at += u64::from(g.span);
+        }
+        (at == end).then_some(self.frozen.len())
+    }
+
+    /// SPIKE MF: frozen graphs waiting behind the running merge that are not folded (span 1).
+    #[must_use]
+    pub fn unfolded(&self) -> usize {
+        if !fc::on() {
+            return 0;
+        }
+        self.fold_tail()
+            .map_or(0, |i| self.frozen[i..].iter().filter(|g| g.span == 1).count())
+    }
+
+    /// SPIKE MF: W's entries as the freeze counts them.
+    #[must_use]
+    pub fn w_entries(&self) -> u64 {
+        self.w.live() + if mw::tombs() { self.w.dead_count() } else { 0 }
+    }
+
+    /// SPIKE MF: whether writes must wait: the cap is on, W is full, and N graphs wait unfolded.
+    #[must_use]
+    pub fn capped(&self) -> bool {
+        let cap = fc::cap();
+        cap > 0 && self.f > 0 && self.w_entries() >= self.f as u64 && self.unfolded() as u64 >= cap
+    }
+
+    /// SPIKE MF: what the fold folds next: the first entry behind the running merge (P, or the
+    /// oldest graph) and the one after it. `None` when there is nothing to fold.
+    #[must_use]
+    pub fn fold_input(&self) -> Option<(Arc<VectorIndex>, Arc<VectorIndex>)> {
+        if !fc::on() {
+            return None;
+        }
+        let i = self.fold_tail()?;
+        (self.frozen.len() >= i + 2)
+            .then(|| (Arc::clone(&self.frozen[i]), Arc::clone(&self.frozen[i + 1])))
+    }
+
+    /// SPIKE MF: claim this index's fold job; whether this caller got it.
+    #[must_use]
+    pub fn try_begin_fold(&self) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.folding.compare_exchange(false, true, SeqCst, SeqCst).is_ok()
+    }
+
+    /// SPIKE MF: the flag `try_begin_fold` set, for the job to clear.
+    #[must_use]
+    pub fn folding_flag(&self) -> Arc<std::sync::atomic::AtomicBool> {
+        Arc::clone(&self.folding)
+    }
+
+    /// SPIKE MF: the running merge's prefix end (see `merge_end`), for the merge job to set and
+    /// clear.
+    #[must_use]
+    pub fn merge_end_cell(&self) -> Arc<std::sync::atomic::AtomicU64> {
+        Arc::clone(&self.merge_end)
+    }
+
+    /// SPIKE MF: this published version with `base` and `next` (adjacent, behind the running
+    /// merge, by identity) replaced by `p`, if they still are. `None`: discard.
+    #[must_use]
+    pub fn install_fold(
+        &self,
+        base: &Arc<VectorIndex>,
+        next: &Arc<VectorIndex>,
+        p: Arc<VectorIndex>,
+    ) -> Option<Self> {
+        let i = self.fold_tail()?;
+        let j = (i..self.frozen.len().saturating_sub(1)).find(|&j| {
+            Arc::ptr_eq(&self.frozen[j], base) && Arc::ptr_eq(&self.frozen[j + 1], next)
+        })?;
+        let mut list: Vec<Arc<VectorIndex>> = self.frozen[..j].to_vec();
+        list.push(p);
+        list.extend(self.frozen[j + 2..].iter().cloned());
+        let mut s = self.clone();
+        s.frozen = Arc::new(list);
+        if fc::bug() != 2 {
+            s.folds += 1;
+        }
+        Some(s)
     }
 
     #[must_use]
@@ -4433,8 +4663,15 @@ impl VectorSet {
         // SPIKE MW: with FREEZE_TOMBS, tombstones and dead records count as entries too.
         let entries = self.w.live() + if mw::tombs() { self.w.dead_count() } else { 0 };
         if self.f > 0 && entries >= self.f as u64 {
-            self.freeze_w();
-            froze = true;
+            // SPIKE MF: with the cap, W does not freeze while N graphs wait unfolded.
+            let cap = fc::cap();
+            if cap > 0 && self.unfolded() as u64 >= cap {
+                fc::add(fc::CAP_SKIPS, 1);
+                fc::max(fc::W_MAX, entries);
+            } else {
+                self.freeze_w();
+                froze = true;
+            }
         }
         mw::set_state(self);
         if d4::on() {
@@ -4996,7 +5233,8 @@ impl VectorSet {
         let mut s = self.clone();
         s.main = main2;
         s.frozen = Arc::new(rest);
-        s.merged += k as u64;
+        // SPIKE MF: a consumed P counts as the graphs folded into it.
+        s.merged += input.consumed.iter().map(|g| u64::from(g.span)).sum::<u64>();
         s.merges += 1;
         Some(s)
     }
@@ -5008,7 +5246,9 @@ impl VectorSet {
         published: &Self,
     ) -> bool {
         Arc::ptr_eq(&self.merging, &published.merging)
-            && (published.merged != self.merged || (self.building && !published.building))
+            && (published.merged != self.merged
+                || published.folds != self.folds
+                || (self.building && !published.building))
     }
 
     /// SPIKE W4: whether this fork's version would undo a merge `published` has.
@@ -5018,7 +5258,9 @@ impl VectorSet {
         published: &Self,
     ) -> bool {
         Arc::ptr_eq(&self.merging, &published.merging)
-            && (self.merged < published.merged || (self.building && !published.building))
+            && (self.merged < published.merged
+                || self.folds < published.folds
+                || (self.building && !published.building))
     }
 
     /// SPIKE W4, the writer's rebase: a fork made before a merge published takes the published
@@ -5034,22 +5276,40 @@ impl VectorSet {
         if !self.overtaken_by_merge(published) || bug == 1 {
             return false;
         }
-        let pub_end = published.merged + published.frozen.len() as u64;
-        let fork_end = self.merged + self.frozen.len() as u64;
+        // SPIKE MF: graphs are counted by span (a P stands for the graphs folded into it).
+        let pub_end = published.merged + published.frozen_span();
+        let fork_end = self.merged + self.frozen_span();
         if published.merged < self.merged || pub_end > fork_end || pub_end < published.merged {
             w4::add(w4::ANOMALY, 1);
             return false;
         }
-        let own_from = (pub_end - self.merged) as usize;
-        let overlap_from = (published.merged - self.merged) as usize;
-        // The overlap must be the same graphs, or the fork is not on the published base.
-        let overlap_ok = overlap_from <= own_from
-            && self.frozen[overlap_from.min(own_from)..own_from]
-                .iter()
-                .zip(published.frozen.iter())
-                .all(|(a, b)| Arc::ptr_eq(a, b));
-        if !overlap_ok {
-            w4::add(w4::ANOMALY, 1);
+        // The fork's own graphs: its entries from the one that starts at `pub_end`.
+        let mut at = self.merged;
+        let mut own_from = None;
+        for (i, g) in self.frozen.iter().enumerate() {
+            if at == pub_end {
+                own_from = Some(i);
+                break;
+            }
+            at += u64::from(g.span);
+        }
+        let own_from = own_from.unwrap_or_else(|| {
+            if at != pub_end {
+                w4::add(w4::ANOMALY, 1);
+            }
+            self.frozen.len()
+        });
+        if !fc::on() {
+            let overlap_from = (published.merged - self.merged) as usize;
+            // The overlap must be the same graphs, or the fork is not on the published base.
+            let overlap_ok = overlap_from <= own_from
+                && self.frozen[overlap_from.min(own_from)..own_from]
+                    .iter()
+                    .zip(published.frozen.iter())
+                    .all(|(a, b)| Arc::ptr_eq(a, b));
+            if !overlap_ok {
+                w4::add(w4::ANOMALY, 1);
+            }
         }
         let mut list = published.frozen.as_ref().clone();
         list.extend(self.frozen[own_from..].iter().cloned());
@@ -5057,6 +5317,7 @@ impl VectorSet {
         self.main = Arc::clone(&published.main);
         self.merged = published.merged;
         self.merges = published.merges;
+        self.folds = published.folds;
         // SPIKE C1: a build published since the fork: take its main.
         if self.building && !published.building {
             c1::add(c1::REBASES, 1);
@@ -5103,6 +5364,61 @@ impl VectorSet {
     }
 }
 
+/// SPIKE MF: one fold step: a copy of `base` (its in-degrees recounted when it is a frozen
+/// graph, whose freeze dropped them; a P keeps its own), then `next`'s tombstones and dead records
+/// mark the id dead in it (a tombstone when it has no live record of the id), and `next`'s live
+/// records are inserted one at a time with W's own insert (an older record of the id removed
+/// first, so the newest record per id wins). The result stands for both graphs' spans.
+/// Returns P and (vectors inserted, thread CPU ns, distances).
+#[must_use]
+pub fn fold_step(
+    base: &VectorIndex,
+    next: &VectorIndex,
+    store: &AttributeStore,
+) -> (VectorIndex, u64, u64, u64) {
+    let c0 = thread_cpu_ns();
+    let d0 = mdist();
+    let mut p = base.clone();
+    if base.span == 1 {
+        p.indeg = CowVec::new(0);
+        let ids: Vec<u32> = p.recs.ids().collect();
+        for id in ids {
+            let links = p.links(id).to_vec();
+            for x in links {
+                let d = p.indeg.get(x as usize);
+                p.indeg.set(x as usize, d + 1);
+            }
+        }
+    }
+    let bug = fc::bug();
+    for x in next.dead.iter() {
+        if bug == 1 {
+            break;
+        }
+        if !p.remove(u64::from(x)) && !p.dead.contains(x) {
+            p.mark_dead(x);
+        }
+    }
+    let live: Vec<u32> = next
+        .recs
+        .ids()
+        .filter(|&x| !next.is_dead(x) && !(bug == 3 && p.recs.contains(x)))
+        .collect();
+    let mut n = 0u64;
+    for x in live {
+        p.remove(u64::from(x));
+        p.insert(store, u64::from(x));
+        // No vector in the fold's store (deleted since `next` froze; a newer graph has its
+        // tombstone): P still hides older records of the id, as `next` did.
+        if !p.recs.contains(x) && !p.dead.contains(x) {
+            p.mark_dead(x);
+        }
+        n += 1;
+    }
+    p.span = base.span + next.span;
+    (p, n, thread_cpu_ns() - c0, mdist() - d0)
+}
+
 /// SPIKE W4: what a merge reads from one published version: all immutable.
 pub struct MergeInput {
     pub main: Arc<VectorIndex>,
@@ -5114,6 +5430,14 @@ pub struct MergeInput {
     pub read_frozen: Arc<Vec<Arc<VectorIndex>>>,
     /// SPIKE D4: this merge's number, for the check's lines.
     pub d4_id: u64,
+}
+
+impl MergeInput {
+    /// SPIKE MF: where the consumed prefix ends, in frozen-graph count (spans summed).
+    #[must_use]
+    pub fn end(&self) -> u64 {
+        self.merged + self.consumed.iter().map(|g| u64::from(g.span)).sum::<u64>()
+    }
 }
 
 /// SPIKE W4: what one merge did and what it cost (ns; CPU summed over threads).
@@ -7253,6 +7577,198 @@ mod tests {
         let merged2 = fork.install_merge(&input2, Arc::new(main3), bug).unwrap();
         knn_all_is(&merged2, &wl.store, &wl.live, "after a second merge");
         assert!(merged2.frozen.is_empty() && merged2.merges == 2);
+    }
+
+    /// SPIKE MF: what an id's state in a fold's result must be: `next`'s if it has the id (a
+    /// record or a tombstone), else `base`'s; live only if `store` (the fold's) still has its
+    /// vector (one deleted since has a tombstone in a newer graph). Returns ids P gets wrong.
+    fn fold_state_wrong(
+        base: &VectorIndex,
+        next: &VectorIndex,
+        p: &VectorIndex,
+        store: &AttributeStore,
+    ) -> Vec<u32> {
+        let mut ids: std::collections::BTreeSet<u32> = base.recs.ids().collect();
+        ids.extend(base.dead.iter());
+        ids.extend(next.recs.ids());
+        ids.extend(next.dead.iter());
+        ids.into_iter()
+            .filter(|&x| {
+                let in_next = next.recs.contains(x) || next.dead.contains(x);
+                // A record taken from `next` needs its vector in the fold's store (one deleted since
+                // is dead in P, and a newer graph has its tombstone); `base`'s are copied as they are.
+                let want_live = if in_next {
+                    next.contains(u64::from(x)) && store.vec_f32(u64::from(x), 0).is_some_and(|v| v.len() == 128)
+                } else {
+                    base.contains(u64::from(x))
+                };
+                // A dead id must still hide older graphs' records: a record or a tombstone in P.
+                let hides = p.recs.contains(x) || p.dead.contains(x);
+                // Newest wins: a live record taken from `next` over one `base` had is a new
+                // insert (with the id's current vector), not `base`'s record kept.
+                let stale = in_next && want_live && base.recs.contains(x) && p.links(x) == base.links(x);
+                p.contains(u64::from(x)) != want_live || !hides || stale
+            })
+            .collect()
+    }
+
+    /// SPIKE MF: folding with deletes and rewrites, and the cap. Main (4,000 SIFT) plus frozen
+    /// graphs of 300 with inserts, deletes, label removals, updates and reissues in each (main's
+    /// ids, older graphs', W's own). A merge takes the first two graphs; the graphs frozen behind
+    /// it are folded one at a time into P, with writes between the steps, a writer's fork rebased
+    /// over a fold, then the merge published and a second merge taking P. At every step: KNN
+    /// (k = all) is exactly the live set with no id from two graphs, each P holds the newest
+    /// state of every id it covers, and each updated id's current vector finds it at distance 0.
+    /// Then the cap (N = 2): W stays unfrozen, a waiting writer is held until a fold publishes.
+    /// Sets the process-wide fold switches, so it is ignored by default: run it by name.
+    #[test]
+    #[ignore = "sets the process-wide fold switches"]
+    #[allow(clippy::too_many_lines)]
+    fn fold_with_deletes_rewrites_and_the_cap() {
+        use std::sync::atomic::Ordering::SeqCst;
+        fc::ON.store(1, SeqCst);
+        fc::CAP.store(0, SeqCst);
+        let main_n = 4000u64;
+        let mut wl = workload(main_n as usize, 300, 9000);
+        wl.phase(main_n, 60, true, 0);
+        wl.phase(main_n, 60, true, 0);
+        assert_eq!(wl.s.frozen.len(), 2);
+        // The merge takes these two.
+        let input = wl.s.merge_input().unwrap();
+        let store_v = wl.store.new_version();
+        wl.s.merge_end_cell().store(input.end(), SeqCst);
+        assert_eq!(wl.s.unfolded(), 0);
+        for _ in 0..4 {
+            wl.phase(main_n, 60, true, 0);
+        }
+        assert_eq!(wl.s.frozen.len(), 6);
+        assert_eq!(wl.s.unfolded(), 4);
+        knn_all_is(&wl.s, &wl.store, &wl.live, "4 graphs behind the merge, unfolded");
+        let mut steps = 0;
+        let mut fork_checked = false;
+        while let Some((base, next)) = wl.s.fold_input() {
+            let (p, n, _, _) = fold_step(&base, &next, &wl.store);
+            let wrong = fold_state_wrong(&base, &next, &p, &wl.store);
+            if !wrong.is_empty() {
+                for &x in wrong.iter().take(6) {
+                    eprintln!(
+                        "id {x}: base rec {} dead {} | next rec {} dead {} | p rec {} dead {} | store {} | base span {}",
+                        base.recs.contains(x), base.dead.contains(x), next.recs.contains(x), next.dead.contains(x),
+                        p.recs.contains(x), p.dead.contains(x), wl.store.vec_f32(u64::from(x), 0).is_some(), base.span
+                    );
+                }
+            }
+            assert!(wrong.is_empty(), "P's state is wrong for {} ids: {:?}", wrong.len(), &wrong[..wrong.len().min(10)]);
+            assert_eq!(p.span, base.span + next.span);
+            assert!(n > 0);
+            let before = wl.s.clone();
+            // A writer forks before the fold publishes, and freezes a graph of its own.
+            let mut fork = if fork_checked { None } else { Some(wl.s.clone()) };
+            let published = wl.s.install_fold(&base, &next, Arc::new(p)).expect("the fold fits");
+            assert_eq!(published.folds, before.folds + 1);
+            assert_eq!(published.frozen_span(), before.frozen_span());
+            knn_all_is(&published, &wl.store, &wl.live, "after a fold step");
+            if let Some(f) = fork.as_mut() {
+                // The fork writes and freezes on the old list, then rebases onto the fold.
+                std::mem::swap(&mut wl.s, f);
+                wl.phase(main_n, 30, true, 0);
+                std::mem::swap(&mut wl.s, f);
+                let own = f.frozen.last().cloned().unwrap();
+                assert!(f.overtaken_by_merge(&published));
+                assert!(f.rebase_onto(&published, 0));
+                assert!(!f.undoes_merge(&published));
+                assert!(Arc::ptr_eq(f.frozen.last().unwrap(), &own), "the fork keeps its own graph");
+                assert_eq!(f.frozen.len(), published.frozen.len() + 1);
+                assert_eq!(f.frozen_span(), published.frozen_span() + 1);
+                knn_all_is(f, &wl.store, &wl.live, "a fork rebased over a fold");
+                wl.s = f.clone();
+                fork_checked = true;
+            } else {
+                wl.s = published;
+            }
+            // More writes between the steps.
+            wl.phase(main_n, 20, false, 50);
+            knn_all_is(&wl.s, &wl.store, &wl.live, "writes after a fold step");
+            steps += 1;
+        }
+        assert!(steps >= 4, "steps {steps}");
+        assert!(fork_checked);
+        let tail: Vec<u32> = wl.s.frozen.iter().map(|g| g.span).collect();
+        println!("after {steps} fold steps: spans {tail:?}, W {}", wl.s.w.live());
+        // Each updated id's current vector finds it at distance 0, and nothing else at that id.
+        let mut s1 = wl.s.clone();
+        s1.params.ef_runtime = 200;
+        let mut checked = 0;
+        for &id in wl.live.iter().filter(|&&x| x >= main_n).step_by(37).take(60) {
+            let v = wl.store.vec_f32(id, 0).unwrap().to_vec();
+            let got = s1.query(&wl.store, &v, 5);
+            assert!(got.iter().any(|&(x, d)| x == id && d == 0.0), "id {id}: {got:?}");
+            checked += 1;
+        }
+        assert!(checked > 20);
+        // The merge publishes (it took the first two graphs); then a second merge takes P.
+        let (main2, _) = merge(&input, &store_v, 4, 0);
+        assert!(unreachable(&main2).is_empty());
+        wl.s.merge_end_cell().store(0, SeqCst);
+        let merged = wl.s.install_merge(&input, Arc::new(main2), 0).expect("the merge fits the folded list");
+        assert_eq!(merged.merged, 2);
+        knn_all_is(&merged, &wl.store, &wl.live, "the first merge published over the folds");
+        let input2 = merged.merge_input().unwrap();
+        assert!(input2.consumed[0].span >= 2, "the second merge takes P");
+        let span_all = merged.frozen_span();
+        let (main3, _) = merge(&input2, &wl.store, 4, 0);
+        assert!(unreachable(&main3).is_empty());
+        let merged2 = merged.install_merge(&input2, Arc::new(main3), 0).unwrap();
+        assert_eq!(merged2.merged, 2 + span_all);
+        assert!(merged2.frozen.is_empty());
+        knn_all_is(&merged2, &wl.store, &wl.live, "the second merge, which took P");
+        wl.s = merged2;
+
+        // The cap, N = 2: a merge runs (taking nothing new), two graphs wait unfolded.
+        fc::CAP.store(2, SeqCst);
+        wl.phase(main_n, 0, true, 0);
+        let input3 = wl.s.merge_input().unwrap();
+        wl.s.merge_end_cell().store(input3.end(), SeqCst);
+        wl.phase(main_n, 0, true, 0);
+        wl.phase(main_n, 0, true, 0);
+        assert_eq!(wl.s.unfolded(), 2);
+        let frozen_n = wl.s.frozen.len();
+        let skips0 = fc::C[fc::CAP_SKIPS].load(SeqCst);
+        while wl.s.w_entries() < 300 + 10 {
+            wl.insert();
+        }
+        assert_eq!(wl.s.frozen.len(), frozen_n, "W froze past the cap");
+        assert!(fc::C[fc::CAP_SKIPS].load(SeqCst) > skips0);
+        assert!(wl.s.capped());
+        let published = std::sync::Mutex::new(wl.s.clone());
+        let (base, next) = wl.s.fold_input().unwrap();
+        let released = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|sc| {
+            let h = sc.spawn(|| {
+                let ns = fc::wait_while(|| published.lock().unwrap().capped());
+                released.store(true, SeqCst);
+                ns
+            });
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            assert!(!released.load(SeqCst), "the writer was not held");
+            let (p, _, _, _) = fold_step(&base, &next, &wl.store);
+            let s2 = published.lock().unwrap().install_fold(&base, &next, Arc::new(p)).unwrap();
+            assert!(!s2.capped());
+            *published.lock().unwrap() = s2;
+            fc::notify();
+            let ns = h.join().unwrap();
+            assert!(ns >= 100_000_000, "held {ns} ns");
+            assert!(released.load(SeqCst));
+        });
+        wl.s = published.into_inner().unwrap();
+        knn_all_is(&wl.s, &wl.store, &wl.live, "after the capped fold");
+        // The next write freezes the over-full W.
+        let n = wl.s.frozen.len();
+        wl.insert();
+        assert_eq!(wl.s.frozen.len(), n + 1, "W did not freeze once released");
+        knn_all_is(&wl.s, &wl.store, &wl.live, "after the release");
+        fc::CAP.store(0, SeqCst);
+        fc::ON.store(0, SeqCst);
     }
 
     /// SPIKE W4: a delete-heavy merge on a sparse graph (M 4, so R 8): 40% of main's 3,000 SIFT

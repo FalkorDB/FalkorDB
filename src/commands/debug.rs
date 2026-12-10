@@ -161,6 +161,18 @@ pub fn graph_debug(
                 log.iter().map(|s| ValkeyValue::BulkString(s.clone())).collect(),
             ))
         }
+        // SPIKE MF: one JSON row per fold step and per writer wait; `CLEAR` empties the log.
+        "VFOLDLOG" => {
+            let mut log = graph::index::falkordb::vector::fc::LOG.lock().unwrap();
+            let mut a = args_iter;
+            if a.next().is_some() {
+                log.clear();
+                return Ok(ValkeyValue::SimpleStringStatic("OK"));
+            }
+            Ok(ValkeyValue::Array(
+                log.iter().map(|s| ValkeyValue::BulkString(s.clone())).collect(),
+            ))
+        }
         "VBUG" => {
             let mut a = args_iter;
             if let Some(v) = a.next() {
@@ -190,6 +202,7 @@ pub fn graph_debug(
                     .chain(graph::index::falkordb::vector::p1::snapshot())
                     .chain(graph::index::falkordb::vector::u1::snapshot())
                     .chain(graph::index::falkordb::vector::mw::snapshot())
+                    .chain(graph::index::falkordb::vector::fc::snapshot())
                     .flat_map(|(n, c)| {
                         [
                             ValkeyValue::SimpleStringStatic(n),
