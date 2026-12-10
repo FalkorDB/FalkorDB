@@ -580,9 +580,24 @@ impl<'a> Runtime<'a> {
 
     #[inline]
     pub fn check_mem_capacity(&self) -> Result<(), String> {
+        self.check_mem_capacity_for(0)
+    }
+
+    #[inline]
+    pub(crate) const fn has_mem_capacity_tracking(&self) -> bool {
+        self.mem_capacity > 0 && self.current_usage_fn.is_some()
+    }
+
+    /// Check the existing query budget before committing to an allocation.
+    #[inline]
+    pub(crate) fn check_mem_capacity_for(
+        &self,
+        additional_bytes: usize,
+    ) -> Result<(), String> {
         if self.mem_capacity > 0
             && let Some(usage_fn) = self.current_usage_fn
-            && usage_fn() as i64 > self.mem_capacity
+            && !i64::try_from(usage_fn().saturating_add(additional_bytes))
+                .is_ok_and(|total| total <= self.mem_capacity)
         {
             return Err("Query's mem consumption exceeded capacity".to_string());
         }
