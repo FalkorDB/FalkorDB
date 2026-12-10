@@ -1,0 +1,15 @@
+
+running 1 test
+test index::falkordb::vector::tests::pipeline2_slots_min_merge_and_cap ... 
+thread 'index::falkordb::vector::tests::pipeline2_slots_min_merge_and_cap' (56741965) panicked at graph/src/index/falkordb/vector.rs:8460:9:
+the fold stops at P_MAX: 6 graphs, 393 entries (bug 11)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+
+failures:
+
+failures:
+    index::falkordb::vector::tests::pipeline2_slots_min_merge_and_cap
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 957 filtered out; finished in 0.12s
+

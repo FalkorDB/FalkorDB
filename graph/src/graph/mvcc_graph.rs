@@ -311,6 +311,52 @@ impl MvccGraph {
             }
             // SPIKE PL: the writer's fold tasks, then the merger (a one-graph run may have just
             // been marked ready), then a re-fold behind a running merge.
+            // SPIKE PL2: the merger first (it pops the ready head run once it holds the
+            // minimum, or after the quiet second), then one fold while more than N graphs wait.
+            if crate::index::falkordb::vector::pl::v2() {
+                use crate::index::falkordb::vector::{pl, VectorSet};
+                online_build::pl_register(Arc::downgrade(self), key);
+                if set.wants_merge() {
+                    if set.try_begin_merge() {
+                        let (_, below) = set.pl2_merge_ok();
+                        let run = set.pl_merge_run();
+                        let claimed = !run.is_empty() && VectorSet::pl_claim_all(&run);
+                        if claimed {
+                            for g in &run {
+                                g.pl.set_by_merger();
+                            }
+                            if below {
+                                pl::add(pl::IDLE_MERGES, 1);
+                            }
+                        }
+                        if !claimed
+                            || !online_build::enqueue_vector_merge_pl(
+                                Arc::downgrade(self),
+                                key.clone(),
+                                run.clone(),
+                            )
+                        {
+                            if claimed {
+                                for g in &run {
+                                    g.pl.release();
+                                }
+                            }
+                            set.merging_flag()
+                                .store(false, std::sync::atomic::Ordering::SeqCst);
+                        }
+                    }
+                } else if !set.merge_running() {
+                    if set.pl_head_blocked() {
+                        pl::blocked();
+                    } else if set.pl2_merge_ok().1 {
+                        pl::add(pl::BELOW_MIN, 1);
+                    }
+                }
+                if let Some(run) = set.pl2_claim_fold() {
+                    online_build::pl_push(Arc::downgrade(self), key.clone(), run, false);
+                }
+                continue;
+            }
             if crate::index::falkordb::vector::pl::on() {
                 online_build::pl_register(Arc::downgrade(self), key);
                 for run in set.pl_claim_folds(false) {
@@ -368,11 +414,21 @@ impl MvccGraph {
     /// published version whose writes must wait ([`VectorSet::capped`]), if any.
     #[must_use]
     pub fn vector_capped(&self) -> Option<(u64, usize, u64)> {
+        self.vector_capped_why().map(|(a, b, c, _, _)| (a, b, c))
+    }
+
+    /// SPIKE PL2: as [`Self::vector_capped`], plus main's live nodes and the reason
+    /// ([`VectorSet::cap_reason`]; 0 outside PL2).
+    #[must_use]
+    pub fn vector_capped_why(&self) -> Option<(u64, usize, u64, u64, u8)> {
         let g = self.graph.load();
         g.falkordb_index
             .vector_sets()
             .find(|(_, s)| s.capped())
-            .map(|(_, s)| (s.w_entries(), s.unfolded(), s.unfolded_vecs()))
+            .map(|(_, s)| {
+                let why = if crate::index::falkordb::vector::pl::v2() { s.cap_reason() } else { 0 };
+                (s.w_entries(), s.unfolded(), s.unfolded_vecs(), s.main.live(), why)
+            })
     }
 
     /// SPIKE MF: as a writer escalates, holding no lock: wait while a vector index of the
@@ -382,7 +438,7 @@ impl MvccGraph {
         if fc::cap() == 0 && !wc::on() {
             return;
         }
-        let Some((w_entries, unfolded, unfolded_vecs)) = self.vector_capped() else {
+        let Some((w_entries, unfolded, unfolded_vecs, main_live, why)) = self.vector_capped_why() else {
             return;
         };
         let t_start = w4::unix_ns();
@@ -391,7 +447,7 @@ impl MvccGraph {
         fc::add(fc::NS_WAIT, ns);
         fc::max(fc::NS_WAIT_MAX, ns);
         fc::LOG.lock().unwrap().push(format!(
-            "{{\"kind\":\"wait\",\"t_start\":{t_start},\"ns\":{ns},\"w_entries\":{w_entries},\"unfolded\":{unfolded},\"unfolded_vecs\":{unfolded_vecs}}}"
+            "{{\"kind\":\"wait\",\"t_start\":{t_start},\"ns\":{ns},\"w_entries\":{w_entries},\"unfolded\":{unfolded},\"unfolded_vecs\":{unfolded_vecs},\"main_live\":{main_live},\"why\":{why}}}"
         ));
     }
 

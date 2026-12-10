@@ -741,14 +741,43 @@ pub mod pl {
     pub fn on() -> bool {
         let m = ON.load(Relaxed);
         if m != 255 {
-            return m == 1;
+            return m == 1 || m == 2;
         }
-        let m = u8::from(
-            super::wc::on() && std::env::var("FALKORDB_VECTOR_PIPELINE").is_ok_and(|v| v == "1"),
-        );
+        let m = if super::wc::on() {
+            match std::env::var("FALKORDB_VECTOR_PIPELINE").as_deref() {
+                Ok("1") => 1,
+                Ok("2") => 2,
+                _ => 0,
+            }
+        } else {
+            0
+        };
         ON.store(m, Relaxed);
-        m == 1
+        m >= 1
     }
+    /// SPIKE PL2: `FALKORDB_VECTOR_PIPELINE=2`: push with ordered merge slots. Every frozen graph
+    /// is ready (a filled slot) when published; a fold runs only while more than `N` graphs a read
+    /// searches (besides main and the merge's inputs) wait, over a run of ready graphs in a row of
+    /// at most `P_MAX` entries; the merger pops the ready run at the head once it holds
+    /// max(`MIN_FRAC` of main, `MIN_FLOOR`) entries, or after the quiet second; the cap counts
+    /// every graph and every entry not yet in main.
+    #[must_use]
+    pub fn v2() -> bool {
+        on() && ON.load(Relaxed) == 2
+    }
+    pub const N: usize = 4;
+    pub const MIN_FRAC: f64 = 0.02;
+    pub const CAP_FRAC: f64 = 0.10;
+    /// `P_MAX` 50,000, `MIN_FLOOR` 4,096, `CAP_FLOOR` 65,536; the unit test scales them down.
+    pub static P_MAX: AtomicU64 = AtomicU64::new(50_000);
+    pub static MIN_FLOOR: AtomicU64 = AtomicU64::new(4096);
+    pub static CAP_FLOOR: AtomicU64 = AtomicU64::new(65_536);
+    #[must_use]
+    pub fn p_max() -> u64 { P_MAX.load(Relaxed) }
+    #[must_use]
+    pub fn min_floor() -> u64 { MIN_FLOOR.load(Relaxed) }
+    #[must_use]
+    pub fn cap_floor() -> u64 { CAP_FLOOR.load(Relaxed) }
     fn env(
         cell: &AtomicU64,
         name: &str,
@@ -785,13 +814,18 @@ pub mod pl {
     pub const QUEUE_MAX: usize = 12;
     pub const NS_CPU_FOLD: usize = 13;
     pub const VEC_FOLD: usize = 14;
-    const NAMES: [&str; 15] = [
+    /// SPIKE PL2: merges released by the quiet second below the minimum; times the merger was free
+    /// with a ready head run below the minimum; fold runs cut by `P_MAX`.
+    pub const IDLE_MERGES: usize = 15;
+    pub const BELOW_MIN: usize = 16;
+    pub const CUT_BY_PMAX: usize = 17;
+    const NAMES: [&str; 18] = [
         "pl_tasks", "pl_refolds", "pl_quiet_tasks", "pl_ready_full", "pl_out_of_order",
         "pl_head_blocked", "pl_ns_head_blocked", "pl_ns_cpu_refold", "pl_vec_refold",
         "pl_claim_fails", "pl_discarded", "pl_list_max", "pl_queue_max", "pl_ns_cpu_fold",
-        "pl_vec_fold",
+        "pl_vec_fold", "pl_idle_merges", "pl_below_min", "pl_cut_by_pmax",
     ];
-    pub static C: [AtomicU64; 15] = [const { AtomicU64::new(0) }; 15];
+    pub static C: [AtomicU64; 18] = [const { AtomicU64::new(0) }; 18];
     pub fn add(i: usize, v: u64) { C[i].fetch_add(v, Relaxed); }
     pub fn max(i: usize, v: u64) { C[i].fetch_max(v, Relaxed); }
     #[must_use]
@@ -824,6 +858,8 @@ pub struct PlMark {
     pub claimed: std::sync::atomic::AtomicBool,
     pub ready: std::sync::atomic::AtomicBool,
     pub t_frozen: std::sync::atomic::AtomicU64,
+    /// SPIKE PL2: the merger owns it (a merge's input), as opposed to a fold task.
+    pub by_merger: std::sync::atomic::AtomicBool,
 }
 
 impl Clone for PlMark {
@@ -839,7 +875,15 @@ impl PlMark {
         self.claimed.compare_exchange(false, true, SeqCst, SeqCst).is_ok()
     }
     pub fn release(&self) {
+        self.by_merger.store(false, std::sync::atomic::Ordering::SeqCst);
         self.claimed.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+    #[must_use]
+    pub fn is_by_merger(&self) -> bool {
+        self.by_merger.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    pub fn set_by_merger(&self) {
+        self.by_merger.store(true, std::sync::atomic::Ordering::SeqCst);
     }
     #[must_use]
     pub fn is_claimed(&self) -> bool {
@@ -4801,6 +4845,16 @@ impl VectorSet {
         if !wc::on() {
             return 0;
         }
+        // SPIKE PL2: every entry not yet in main (every graph in the list, the merge's inputs
+        // and folded graphs too). Planted bug 10: only graphs no fold made (PL's miss).
+        if pl::v2() {
+            return self
+                .frozen
+                .iter()
+                .filter(|g| fc::bug() != 10 || g.span <= 1)
+                .map(|g| Self::entries_of(g))
+                .sum();
+        }
         // SPIKE PL: entries not yet folded (unready graphs).
         if pl::on() {
             return self
@@ -4828,12 +4882,130 @@ impl VectorSet {
     /// SPIKE MF: whether writes must wait: the cap is on, W is full, and N graphs wait unfolded.
     #[must_use]
     pub fn capped(&self) -> bool {
+        if pl::v2() {
+            return self.cap_reason() != 0;
+        }
         if wc::on() {
             let (g, v) = (wc::cap_graphs(), wc::cap_vecs());
             return (g > 0 && self.unfolded() as u64 > g) || (v > 0 && self.unfolded_vecs() > v);
         }
         let cap = fc::cap();
         cap > 0 && self.f > 0 && self.w_entries() >= self.f as u64 && self.unfolded() as u64 >= cap
+    }
+
+    /// SPIKE PL2: the bound on entries not yet in main: max(`CAP_FRAC` of main, `CAP_FLOOR`).
+    #[must_use]
+    pub fn pl2_cap_vecs(&self) -> u64 {
+        ((self.main.live as f64 * pl::CAP_FRAC) as u64).max(pl::cap_floor())
+    }
+
+    /// SPIKE PL2: why writes must wait: 1 = more than `WC_CAP_GRAPHS` graphs a read searches
+    /// besides main, 2 = more entries not in main than [`Self::pl2_cap_vecs`], 3 = both, 0 = none.
+    #[must_use]
+    pub fn cap_reason(&self) -> u8 {
+        let g = wc::cap_graphs();
+        let graphs = g > 0 && self.frozen.len() as u64 > g;
+        let vecs = self.unfolded_vecs() > self.pl2_cap_vecs();
+        u8::from(graphs) | (u8::from(vecs) << 1)
+    }
+
+    /// SPIKE PL2: the smallest run the merger pops: max(`MIN_FRAC` of main, `MIN_FLOOR`).
+    #[must_use]
+    pub fn pl2_min_merge(&self) -> u64 {
+        ((self.main.live as f64 * pl::MIN_FRAC) as u64).max(pl::min_floor())
+    }
+
+    /// SPIKE PL2: no commit for the quiet second: the newest graph in the list froze (or its
+    /// inputs did, for a P) over `QUIET_NS` ago.
+    #[must_use]
+    pub fn pl2_idle(&self) -> bool {
+        let newest = self
+            .frozen
+            .iter()
+            .map(|g| g.pl.t_frozen.load(std::sync::atomic::Ordering::SeqCst))
+            .max()
+            .unwrap_or(0);
+        w4::unix_ns().saturating_sub(newest) >= pl::QUIET_NS
+    }
+
+    /// SPIKE PL2: whether the merger may pop the ready run at the head now: it holds the minimum,
+    /// or the quiet second passed (or DRAIN). Returns (may, below the minimum).
+    /// Planted bug 9: any ready head run (no minimum).
+    #[must_use]
+    pub fn pl2_merge_ok(&self) -> (bool, bool) {
+        let run = self.pl_merge_run();
+        if run.is_empty() {
+            return (false, false);
+        }
+        let n: u64 = run.iter().map(|g| Self::entries_of(g)).sum();
+        let below = n < self.pl2_min_merge();
+        (!below || fc::bug() == 9 || wc::drain() || self.pl2_idle(), below)
+    }
+
+    /// SPIKE PL2: graphs a read searches besides main and the merge's inputs, counting each run a
+    /// fold task owns as the one graph it becomes.
+    #[must_use]
+    pub fn pl2_waiting(&self) -> usize {
+        let mut n = 0;
+        let mut in_fold = false;
+        for g in self.frozen.iter() {
+            if g.pl.is_by_merger() {
+                in_fold = false;
+                continue;
+            }
+            if g.pl.is_claimed() {
+                if !in_fold {
+                    n += 1;
+                }
+                in_fold = true;
+            } else {
+                n += 1;
+                in_fold = false;
+            }
+        }
+        n
+    }
+
+    /// SPIKE PL2: a fold to claim, if more than `N` graphs wait ([`Self::pl2_waiting`]): the first
+    /// run, oldest first, of at least two ready, unclaimed graphs in a row, each under `P_MAX`
+    /// entries, cut where it would pass `P_MAX`. Claimed. Planted bug 11: no `P_MAX`.
+    #[must_use]
+    pub fn pl2_claim_fold(&self) -> Option<Vec<Arc<VectorIndex>>> {
+        if self.pl2_waiting() <= pl::N {
+            return None;
+        }
+        let cap = if fc::bug() == 11 { u64::MAX } else { pl::p_max() };
+        let ok = |g: &Arc<VectorIndex>| {
+            g.pl.is_ready() && !g.pl.is_claimed() && Self::entries_of(g) < cap
+        };
+        let n = self.frozen.len();
+        let mut i = 0;
+        while i < n {
+            if !ok(&self.frozen[i]) {
+                i += 1;
+                continue;
+            }
+            let mut total = 0u64;
+            let mut j = i;
+            while j < n && ok(&self.frozen[j]) {
+                let e = Self::entries_of(&self.frozen[j]);
+                if total + e > cap {
+                    pl::add(pl::CUT_BY_PMAX, 1);
+                    break;
+                }
+                total += e;
+                j += 1;
+            }
+            if j - i >= 2 {
+                let run = self.frozen[i..j].to_vec();
+                if Self::pl_claim_all(&run) {
+                    return Some(run);
+                }
+                return None;
+            }
+            i += 1;
+        }
+        None
     }
 
     /// SPIKE MF: what the fold folds next: the first entry behind the running merge (P, or the
@@ -5065,7 +5237,12 @@ impl VectorSet {
         if bug == 6 {
             list.push(Arc::clone(p));
         }
-        let out_of_order = self.frozen[..at].iter().any(|g| !g.pl.is_ready());
+        // SPIKE PL2: an older slot a fold still owns (every graph is ready there).
+        let out_of_order = if pl::v2() {
+            self.frozen[..at].iter().any(|g| g.pl.is_claimed() && !g.pl.is_by_merger())
+        } else {
+            self.frozen[..at].iter().any(|g| !g.pl.is_ready())
+        };
         let mut s = self.clone();
         s.frozen = Arc::new(list);
         s.folds += 1;
@@ -5113,8 +5290,9 @@ impl VectorSet {
         Arc::make_mut(&mut full).indeg = CowVec::new(0);
         if pl::on() {
             full.pl.t_frozen.store(w4::unix_ns(), std::sync::atomic::Ordering::SeqCst);
-            // A graph of F entries goes to the merger as it is.
-            if self.f > 0 && Self::entries_of(&full) >= self.f as u64 {
+            // A graph of F entries goes to the merger as it is. SPIKE PL2: every graph does (a
+            // filled slot); a fold is only a compaction of filled slots.
+            if pl::v2() || (self.f > 0 && Self::entries_of(&full) >= self.f as u64) {
                 full.pl.set_ready();
                 pl::add(pl::READY_FULL, 1);
             }
@@ -5745,6 +5923,9 @@ impl VectorSet {
     pub fn wants_merge(&self) -> bool {
         if !self.tomb || !w4::on() || self.frozen.is_empty() || self.building {
             return false;
+        }
+        if pl::v2() {
+            return !self.merging.load(std::sync::atomic::Ordering::SeqCst) && self.pl2_merge_ok().0;
         }
         if pl::on() {
             return !self.merging.load(std::sync::atomic::Ordering::SeqCst)
@@ -8191,6 +8372,237 @@ mod tests {
         assert!(!wl.s.capped());
         check(&wl.s, &wl, "after the cap");
         println!("pipeline test: {merges} merges, {p_count} Ps behind the first merge, bug {bug}");
+    }
+
+    /// SPIKE PL2: push with ordered merge slots (`FALKORDB_VECTOR_PIPELINE=2`), limits scaled down
+    /// (P_MAX 300, minimum merge 500, cap floor 1,500 entries; main 3,000 SIFT). Every frozen
+    /// graph is a filled slot. A fold runs only while more than 4 graphs wait, over ready graphs
+    /// in a row up to P_MAX entries; three folds (A, B, C) are claimed over runs whose later writes
+    /// delete, update, re-label and re-insert the earlier runs' ids; C publishes first, then B,
+    /// then A. The merger is blocked while A (the head) is folding, pops the head run once it
+    /// holds the minimum, never below it until the quiet second, and a fold never takes its
+    /// inputs. The cap holds on graphs (17) and on entries not in main, folded or not, and
+    /// releases on a fold (graphs) or a merge (entries). At every version: the newest holder of
+    /// each id decides, and KNN (k = all) is the live set. Planted bugs: 6 (P at the end), 7 (the
+    /// merger takes a ready run not at the head), 9 (no minimum merge), 10 (the entry cap misses
+    /// folded graphs), 11 (no P_MAX). Run by name.
+    #[test]
+    #[ignore = "sets the process-wide fold switches"]
+    #[allow(clippy::too_many_lines)]
+    fn pipeline2_slots_min_merge_and_cap() {
+        use std::sync::atomic::Ordering::SeqCst;
+        fc::ON.store(1, SeqCst);
+        fc::CAP.store(0, SeqCst);
+        wc::ON.store(1, SeqCst);
+        wc::GRAPHS.store(16, SeqCst);
+        wc::VECS.store(16384, SeqCst);
+        wc::DRAIN.store(false, SeqCst);
+        wc::PFREEZE.store(0, SeqCst);
+        pl::ON.store(2, SeqCst);
+        pl::P_MAX.store(300, SeqCst);
+        pl::MIN_FLOOR.store(500, SeqCst);
+        pl::CAP_FLOOR.store(1500, SeqCst);
+        mw::TOMBS.store(1, SeqCst);
+        let bug = fc::bug();
+        let mut wl = workload(3000, 4096, 20000);
+        let check = |s: &VectorSet, wl: &Wl, what: &str| {
+            let wrong = pl_state_wrong(s, &wl.live);
+            assert!(
+                wrong.is_empty(),
+                "{what}: {} ids in the wrong state by position (bug {bug}): {:?}",
+                wrong.len(),
+                &wrong[..wrong.len().min(10)]
+            );
+            knn_all_is(s, &wl.store, &wl.live, what);
+        };
+        let fold = |run: &[Arc<VectorIndex>], wl: &Wl| -> Arc<VectorIndex> {
+            let (p, _, _, _) = fold_many(&run[0], &run[1..], &wl.store);
+            p.pl.set_ready();
+            let t = run.iter().map(|g| g.pl.t_frozen.load(SeqCst)).max().unwrap_or(0);
+            p.pl.t_frozen.store(t, SeqCst);
+            Arc::new(p)
+        };
+        let not_in_main = |s: &VectorSet| -> u64 { s.frozen.iter().map(|g| VectorSet::entries_of(g)).sum() };
+        let entries = |run: &[Arc<VectorIndex>]| -> u64 { run.iter().map(|g| VectorSet::entries_of(g)).sum() };
+        let merge_run = |wl: &mut Wl, run: Vec<Arc<VectorIndex>>| {
+            assert!(VectorSet::pl_claim_all(&run));
+            for g in &run {
+                g.pl.set_by_merger();
+            }
+            let input = MergeInput {
+                main: Arc::clone(&wl.s.main),
+                consumed: run,
+                merged: wl.s.merged,
+                read_frozen: Arc::clone(&wl.s.frozen),
+                d4_id: 0,
+            };
+            let (main2, _) = merge(&input, &wl.store, 2, 0);
+            wl.s = wl.s.install_merge(&input, Arc::new(main2), 0).expect("the merge fits");
+        };
+
+        // 1. Six writes (run A's ids): every graph is a filled slot; more than 4 wait, so a fold
+        // is claimed from the head, cut at P_MAX.
+        let mut a_ids: Vec<u64> = vec![];
+        let mut a_deleted: Vec<u64> = vec![];
+        for i in 0..6u64 {
+            let older: Vec<u64> = a_ids.iter().copied().filter(|x| wl.live.contains(x)).collect();
+            let dels: Vec<u64> = vec![10 * i + 1, 10 * i + 2];
+            let ups: Vec<u64> = older.iter().copied().step_by(17).take(3).collect();
+            a_deleted.extend(&dels);
+            let ids = pl_write(&mut wl, 60, &dels, &[10 * i + 5], &ups, &[]);
+            a_ids.extend(ids);
+            check(&wl.s, &wl, &format!("write A{i}"));
+        }
+        assert_eq!(wl.s.frozen.len(), 6);
+        assert!(wl.s.frozen.iter().all(|g| g.pl.is_ready()), "every frozen graph is a filled slot");
+        let run_a = wl.s.pl2_claim_fold().expect("6 graphs wait: more than 4");
+        assert!(Arc::ptr_eq(&run_a[0], &wl.s.frozen[0]), "the fold starts at the oldest ready graph");
+        assert!(
+            run_a.len() < 6 && entries(&run_a) <= 300,
+            "the fold stops at P_MAX: {} graphs, {} entries (bug {bug})",
+            run_a.len(),
+            entries(&run_a)
+        );
+        assert!(wl.s.pl2_claim_fold().is_none(), "with A in flight, {} wait", wl.s.pl2_waiting());
+
+        // 2. Six more writes (B's) on A's ids: delete, update, re-label, re-insert A's deletes.
+        let a_live: Vec<u64> = a_ids.iter().copied().filter(|x| wl.live.contains(x)).collect();
+        let mut b_new: Vec<u64> = vec![];
+        for i in 0..6usize {
+            let dels: Vec<u64> = a_live.iter().copied().skip(i * 7).take(3).collect();
+            let ups: Vec<u64> = a_live.iter().copied().skip(i * 7 + 3).take(2).collect();
+            let offs: Vec<u64> = a_live.iter().copied().skip(i * 7 + 5).take(1).collect();
+            let re: Vec<u64> = a_deleted.iter().copied().skip(i * 2).take(1).collect();
+            b_new.extend(pl_write(&mut wl, 40, &dels, &offs, &ups, &re));
+            check(&wl.s, &wl, &format!("write B{i}"));
+        }
+        let run_b = wl.s.pl2_claim_fold().expect("more than 4 wait again");
+        // C's writes delete B's new ids and re-insert the rest of A's deletes, until a third fold
+        // is claimed.
+        let mut run_c = None;
+        for i in 0..12usize {
+            let dels: Vec<u64> = b_new.iter().copied().skip(i * 5).take(2).filter(|x| wl.live.contains(x)).collect();
+            let re: Vec<u64> = a_deleted.iter().copied().skip(2 * i + 1).take(1).filter(|x| !wl.live.contains(x)).collect();
+            pl_write(&mut wl, 30, &dels, &[], &[], &re);
+            check(&wl.s, &wl, &format!("write C{i}"));
+            run_c = wl.s.pl2_claim_fold();
+            if run_c.is_some() {
+                break;
+            }
+        }
+        let run_c = run_c.expect("a third fold");
+        let pos = |s: &VectorSet, g: &Arc<VectorIndex>| s.frozen.iter().position(|x| Arc::ptr_eq(x, g)).unwrap();
+        assert!(pos(&wl.s, &run_a[0]) < pos(&wl.s, &run_b[0]) && pos(&wl.s, &run_b[0]) < pos(&wl.s, &run_c[0]));
+
+        // 3. C publishes first, then B: slots filled out of order. The head (A) is a reserved,
+        // empty slot: the merger pops nothing.
+        let p_c = fold(&run_c, &wl);
+        let (s1, _, ooo) = wl.s.install_pl_fold(&run_c, &p_c).expect("C's run is there");
+        assert!(ooo);
+        wl.s = s1;
+        check(&wl.s, &wl, "C folded first");
+        assert!(wl.s.pl_merge_run().is_empty() && !wl.s.wants_merge(), "A's slot is empty: the merger waits (bug {bug})");
+        assert!(wl.s.pl_head_blocked());
+        let p_b = fold(&run_b, &wl);
+        wl.s = wl.s.install_pl_fold(&run_b, &p_b).expect("B's run is there").0;
+        check(&wl.s, &wl, "B folded second");
+        assert!(wl.s.pl_merge_run().is_empty(), "still blocked by A (bug {bug})");
+        let p_a = fold(&run_a, &wl);
+        wl.s = wl.s.install_pl_fold(&run_a, &p_a).expect("A's run is there").0;
+        check(&wl.s, &wl, "A folded last");
+        assert!(Arc::ptr_eq(&wl.s.frozen[0], &p_a));
+
+        // 4. The merger pops the head run (it holds the minimum); a fold never takes its inputs.
+        let head = wl.s.pl_merge_run();
+        assert!(entries(&head) >= wl.s.pl2_min_merge(), "{} >= {}", entries(&head), wl.s.pl2_min_merge());
+        assert!(wl.s.wants_merge());
+        assert!(wl.s.try_begin_merge());
+        assert!(VectorSet::pl_claim_all(&head));
+        for g in &head {
+            g.pl.set_by_merger();
+        }
+        let input = MergeInput {
+            main: Arc::clone(&wl.s.main),
+            consumed: head.clone(),
+            merged: wl.s.merged,
+            read_frozen: Arc::clone(&wl.s.frozen),
+            d4_id: 0,
+        };
+        let store_v = wl.store.new_version();
+        for _ in 0..4 {
+            wl.insert();
+        }
+        assert_eq!(wl.s.pl2_waiting(), 4, "the merge's inputs do not count");
+        assert!(wl.s.pl2_claim_fold().is_none(), "4 wait: no fold");
+        wl.insert();
+        let run = wl.s.pl2_claim_fold().expect("5 wait behind the merge");
+        assert!(run.iter().all(|g| !head.iter().any(|h| Arc::ptr_eq(g, h))), "never the merger's inputs");
+        let p = fold(&run, &wl);
+        wl.s = wl.s.install_pl_fold(&run, &p).expect("the run").0;
+        check(&wl.s, &wl, "a fold behind the merge");
+        let (main2, _) = merge(&input, &store_v, 2, 0);
+        wl.s = wl.s.install_merge(&input, Arc::new(main2), 0).expect("the merge fits");
+        wl.s.merging_flag().store(false, SeqCst);
+        check(&wl.s, &wl, "after the first merge");
+
+        // 5. The minimum: the rest (one P of 5) is below it, so the merger waits, until the quiet
+        // second.
+        assert_eq!(wl.s.frozen.len(), 1);
+        let (ok, below) = wl.s.pl2_merge_ok();
+        assert!(below && !ok && !wl.s.wants_merge(), "a run of 5 is below the minimum (bug {bug})");
+        let old = w4::unix_ns() - 2 * pl::QUIET_NS;
+        for g in wl.s.frozen.iter() {
+            g.pl.t_frozen.store(old, SeqCst);
+        }
+        assert!(wl.s.pl2_idle() && wl.s.wants_merge(), "the quiet second releases it");
+        let run = wl.s.pl_merge_run();
+        merge_run(&mut wl, run);
+        assert!(wl.s.frozen.is_empty());
+        check(&wl.s, &wl, "after the quiet merge");
+
+        // 6. The cap on graphs: 17 hold writes; a fold frees them.
+        for _ in 0..17 {
+            assert_eq!(wl.s.cap_reason(), 0);
+            wl.insert();
+        }
+        assert_eq!(wl.s.cap_reason(), 1, "17 graphs");
+        while let Some(run) = wl.s.pl2_claim_fold() {
+            let p = fold(&run, &wl);
+            wl.s = wl.s.install_pl_fold(&run, &p).expect("the run").0;
+            if !wl.s.capped() {
+                break;
+            }
+        }
+        assert!(!wl.s.capped(), "a fold frees the graph bound");
+        check(&wl.s, &wl, "after the graph cap");
+
+        // 7. The cap on entries not in main: folded graphs count until a merge takes them.
+        let cap = wl.s.pl2_cap_vecs();
+        while not_in_main(&wl.s) <= cap {
+            pl_write(&mut wl, 150, &[], &[], &[], &[]);
+            while let Some(run) = wl.s.pl2_claim_fold() {
+                let p = fold(&run, &wl);
+                wl.s = wl.s.install_pl_fold(&run, &p).expect("the run").0;
+            }
+        }
+        assert!(wl.s.frozen.len() <= 16);
+        assert!(
+            wl.s.cap_reason() & 2 != 0,
+            "{} entries not in main, folded included, pass {cap} (bug {bug})",
+            not_in_main(&wl.s)
+        );
+        check(&wl.s, &wl, "at the entry cap");
+        while !wl.s.frozen.is_empty() {
+            let run = wl.s.pl_merge_run();
+            assert!(!run.is_empty());
+            merge_run(&mut wl, run);
+        }
+        assert!(!wl.s.capped(), "a merge frees the entry bound");
+        check(&wl.s, &wl, "after the entry cap");
+        println!("pipeline2 test: main {} live, bug {bug}", wl.s.main.live());
+        pl::P_MAX.store(50_000, SeqCst);
+        pl::MIN_FLOOR.store(4096, SeqCst);
+        pl::CAP_FLOOR.store(65_536, SeqCst);
     }
 
     // ---------------------------------------------------------------- SPIKE W4

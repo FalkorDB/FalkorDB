@@ -693,7 +693,7 @@ fn pl_folder(i: usize) {
 /// SPIKE PL: the quiet second: an index whose newest unclaimed graph froze over a second ago
 /// gets its runs folded whatever their size.
 fn pl_tick() {
-    use super::vector::{pl, w4};
+    use super::vector::{self, pl, w4};
     let reg: Vec<_> = PL_REG.lock().unwrap().clone();
     let now = w4::unix_ns();
     for (graph, key) in reg {
@@ -704,6 +704,13 @@ fn pl_tick() {
         let Some(set) = read.falkordb_index.vector_set(&key) else {
             continue;
         };
+        // SPIKE PL2: the quiet second releases a head run below the minimum.
+        if vector::pl::v2() {
+            if set.pl2_idle() && !set.frozen.is_empty() && !set.merge_running() {
+                mvcc.start_vector_merges(&read);
+            }
+            continue;
+        }
         let t = set.pl_newest_free_frozen();
         if t == 0 || now.saturating_sub(t) < pl::QUIET_NS {
             continue;
@@ -743,6 +750,9 @@ fn run_pl_fold(t: PlTask) {
     let ns_wall = wall.elapsed().as_nanos() as u64;
     let (p_live, p_span) = (p.live(), p.span);
     p.pl.set_ready();
+    // SPIKE PL2: P froze when its newest input did (the quiet second reads it).
+    let t_in = t.run.iter().map(|g| g.pl.t_frozen.load(std::sync::atomic::Ordering::SeqCst)).max().unwrap_or(0);
+    p.pl.t_frozen.store(t_in, std::sync::atomic::Ordering::SeqCst);
     let p = Arc::new(p);
     let mut outcome = None;
     let mut ns_hold = 0u64;
