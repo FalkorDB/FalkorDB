@@ -21,7 +21,10 @@ use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
 
-use super::backends::{FwdOps, Hybrid, PostOps};
+use super::backends::{
+    FwdOps, Hybrid, PH_DELETE, PH_FORK, PH_FORWARD, PH_POST_INSERT, PH_POST_REMOVE, PH_PUBLISH, PH_RETIRE,
+    PH_STAGED, PH_TERMS_DEC, PH_TERMS_INC, PostOps, prof_since,
+};
 use super::maintenance::Head;
 use super::query::Query;
 use super::reader::{
@@ -101,32 +104,45 @@ impl Layer {
         change: Prepared,
     ) {
         let id = change.id;
+        let mut clock = Instant::now();
         if change.in_head {
             let old = FwdOps::get(&self.head.forward, id).expect("the writer saw it in the head");
+            prof_since(PH_FORWARD, &mut clock);
             for term in &old.terms {
                 PostOps::remove(&mut self.head.postings, &term.term, id);
             }
+            prof_since(PH_POST_REMOVE, &mut clock);
             FwdOps::remove(&mut self.head.forward, id);
             self.head.tokens -= old.tokens as usize;
             self.head.documents -= 1;
+            prof_since(PH_FORWARD, &mut clock);
             self.staged.remove(&id);
+            prof_since(PH_STAGED, &mut clock);
             self.bump(&old, -1);
+            prof_since(PH_TERMS_DEC, &mut clock);
         } else if let Some((old, tuples)) = change.old {
             self.removals.insert(id, tuples);
+            prof_since(PH_STAGED, &mut clock);
             self.supersedes.insert(id);
             self.work_tokens += old.tokens as usize;
+            prof_since(PH_DELETE, &mut clock);
             self.bump(&old, -1);
+            prof_since(PH_TERMS_DEC, &mut clock);
         }
         if let Some((document, tuples)) = change.new {
             for term in &document.terms {
                 PostOps::insert(&mut self.head.postings, &term.term, id);
             }
+            prof_since(PH_POST_INSERT, &mut clock);
             self.head.tokens += document.tokens as usize;
             self.head.documents += 1;
             self.work_tokens += document.tokens as usize;
             self.bump(&document, 1);
+            prof_since(PH_TERMS_INC, &mut clock);
             FwdOps::insert(&mut self.head.forward, id, document);
+            prof_since(PH_FORWARD, &mut clock);
             self.staged.insert(id, tuples);
+            prof_since(PH_STAGED, &mut clock);
         }
     }
 }
@@ -216,6 +232,7 @@ impl BufVersion {
             want,
             &mut out,
         );
+        let mut ends = vec![out.len()];
         for (at, layer) in self.frozen.iter().enumerate() {
             evaluate(
                 &HeadPlace {
@@ -227,6 +244,7 @@ impl BufVersion {
                 want,
                 &mut out,
             );
+            ends.push(out.len());
         }
         evaluate(
             &HeadPlace {
@@ -238,7 +256,8 @@ impl BufVersion {
             want,
             &mut out,
         );
-        finish(out, self.frozen.len() + 2, want)
+        ends.push(out.len());
+        finish(out, &ends, want)
     }
 }
 
@@ -322,8 +341,10 @@ impl BufStore {
         changes: Vec<Prepared>,
         flush: bool,
     ) {
+        let mut phase = Instant::now();
         let base = self.published.load_full();
         let mut next = (*base).clone();
+        prof_since(PH_FORK, &mut phase);
         for change in changes {
             next.head.apply(change);
         }
@@ -332,6 +353,7 @@ impl BufStore {
             let frozen = std::mem::replace(&mut next.head, fresh);
             Arc::make_mut(&mut next.frozen).push(Arc::new(frozen));
         }
+        let mut phase = Instant::now();
         let guard = self.lock.lock().unwrap();
         let current = self.published.load_full();
         if !Arc::ptr_eq(&current, &base) {
@@ -346,12 +368,14 @@ impl BufStore {
         self.most_frozen.fetch_max(next.frozen.len() as u64, Ordering::Relaxed);
         let old = self.published.swap(Arc::new(next));
         drop(guard);
+        prof_since(PH_PUBLISH, &mut phase);
         self.writer_commits.fetch_add(1, Ordering::Relaxed);
         // The writer may be the last holder of the version a merge replaced: it then frees the
         // pages the merge rewrote.
         let clock = Instant::now();
         drop((old, current, base));
         let took = clock.elapsed().as_nanos() as u64;
+        prof_since(PH_RETIRE, &mut phase);
         self.longest_writer_drop.fetch_max(took, Ordering::Relaxed);
         if took > 1_000_000 {
             self.slow_writer_drops.fetch_add(1, Ordering::Relaxed);

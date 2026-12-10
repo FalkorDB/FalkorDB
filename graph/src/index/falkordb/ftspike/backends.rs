@@ -369,7 +369,7 @@ impl DocsOps for CowDocs {
 
 /// Spike profiling: ns spent in [term lookups, term remove_batch, term insert_batch, postings
 /// batch], then the P4 phases of `Version::apply` (see `PHASES`).
-pub static PROF: [std::sync::atomic::AtomicU64; 12] = [const { std::sync::atomic::AtomicU64::new(0) }; 12];
+pub static PROF: [std::sync::atomic::AtomicU64; 16] = [const { std::sync::atomic::AtomicU64::new(0) }; 16];
 
 /// P4 phases of one `Version::apply`, indices into `PROF`.
 pub const PH_TERMS_DEC: usize = 4; // old document's terms: segment term-list walk + df - 1
@@ -379,7 +379,17 @@ pub const PH_POST_INSERT: usize = 7; // head postings, new document (batched: th
 pub const PH_DOCS: usize = 8; // document table get / remove / set
 pub const PH_FORWARD: usize = 9; // head forward records
 pub const PH_DELETE: usize = 10; // delete set of the old document's container
-pub const PHASES: [(&str, usize); 7] = [
+/// P7: the buffered tree's staged tree tuples (adds and removals), and on every side the fork of
+/// the published version, the publish, and the drop of what the commit replaced.
+pub const PH_STAGED: usize = 11;
+pub const PH_FORK: usize = 12;
+pub const PH_PUBLISH: usize = 13;
+pub const PH_RETIRE: usize = 14;
+pub const PHASES: [(&str, usize); 11] = [
+    ("staged-tuples", PH_STAGED),
+    ("fork", PH_FORK),
+    ("publish", PH_PUBLISH),
+    ("retire", PH_RETIRE),
     ("terms-", PH_TERMS_DEC),
     ("terms+", PH_TERMS_INC),
     ("post-", PH_POST_REMOVE),

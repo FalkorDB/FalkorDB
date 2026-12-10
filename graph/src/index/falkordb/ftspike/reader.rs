@@ -27,6 +27,92 @@ use crate::index::falkordb::text::{
 
 pub type Hits = Vec<(u64, f64)>;
 
+/// P7: put per-run and per-place results in id order by merging the runs, which are each
+/// ascending, instead of sorting their concatenation (P6). Off = P6's behaviour.
+static MERGE_RUNS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn spike_set_merge_runs(on: bool) {
+    MERGE_RUNS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn spike_merge_runs() -> bool {
+    MERGE_RUNS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Two ascending runs into `out`, ascending; a document both hold gets the sum of its two
+/// scores. Runs whose id ranges do not overlap are copied one after the other.
+fn merge_two(
+    left: &[(u64, f64)],
+    right: &[(u64, f64)],
+    out: &mut Hits,
+) {
+    let (Some(left_last), Some(right_last)) = (left.last(), right.last()) else {
+        out.extend_from_slice(left);
+        out.extend_from_slice(right);
+        return;
+    };
+    if left_last.0 < right[0].0 {
+        out.extend_from_slice(left);
+        out.extend_from_slice(right);
+        return;
+    }
+    if right_last.0 < left[0].0 {
+        out.extend_from_slice(right);
+        out.extend_from_slice(left);
+        return;
+    }
+    let (mut at_left, mut at_right) = (0, 0);
+    while at_left < left.len() && at_right < right.len() {
+        let (a, b) = (left[at_left], right[at_right]);
+        if a.0 < b.0 {
+            out.push(a);
+            at_left += 1;
+        } else if b.0 < a.0 {
+            out.push(b);
+            at_right += 1;
+        } else {
+            out.push((a.0, a.1 + b.1));
+            at_left += 1;
+            at_right += 1;
+        }
+    }
+    out.extend_from_slice(&left[at_left..]);
+    out.extend_from_slice(&right[at_right..]);
+}
+
+/// `hits[start..]` is a row of ascending runs, run `i` ending at `ends[i]` (an index into
+/// `hits`). Merge them pairwise into one ascending run, summing the scores of a document several
+/// runs hold.
+pub fn merge_runs(
+    hits: &mut Hits,
+    start: usize,
+    ends: &[usize],
+) {
+    if ends.len() < 2 {
+        return;
+    }
+    let mut source = hits.split_off(start);
+    let mut ends: Vec<usize> = ends.iter().map(|end| end - start).collect();
+    let mut target: Hits = Vec::with_capacity(source.len());
+    while ends.len() > 1 {
+        target.clear();
+        let mut merged_ends = Vec::with_capacity(ends.len() / 2 + 1);
+        let mut from = 0;
+        for pair in ends.chunks(2) {
+            match *pair {
+                [middle, end] => merge_two(&source[from..middle], &source[middle..end], &mut target),
+                [end] => target.extend_from_slice(&source[from..end]),
+                _ => unreachable!(),
+            }
+            from = pair[pair.len() - 1];
+            merged_ends.push(target.len());
+        }
+        std::mem::swap(&mut source, &mut target);
+        ends = merged_ends;
+    }
+    hits.append(&mut source);
+}
+
 pub trait Cursor {
     /// The current document, `u64::MAX` past the end.
     fn doc(&self) -> u64;
@@ -75,6 +161,19 @@ pub trait Place {
         &self,
         id: u64,
     ) -> f64;
+    /// P7: divide each of `hits`, ascending by id, by its norm.
+    fn divide_by_norms(
+        &self,
+        hits: &mut [(u64, f64)],
+    ) {
+        for hit in hits {
+            hit.1 /= self.norm(hit.0);
+        }
+    }
+    /// P7: whether no document of this place is dead (no filter is then needed).
+    fn none_dead(&self) -> bool {
+        false
+    }
 }
 
 // ---- a blocked sealed segment -------------------------------------------------------------------
@@ -137,6 +236,23 @@ impl Place for SegmentPlace<'_> {
         id: u64,
     ) -> f64 {
         f64::from(self.segment.maximum_frequency(id).max(1))
+    }
+
+    fn divide_by_norms(
+        &self,
+        hits: &mut [(u64, f64)],
+    ) {
+        if spike_merge_runs() {
+            self.segment.divide_by_maximum_frequency(hits);
+        } else {
+            for hit in hits {
+                hit.1 /= self.norm(hit.0);
+            }
+        }
+    }
+
+    fn none_dead(&self) -> bool {
+        spike_merge_runs() && self.deleted.len() == 0
     }
 }
 
@@ -223,6 +339,10 @@ impl<B: Backend> Place for HeadPlace<'_, B> {
         id: u64,
     ) -> bool {
         self.dead.iter().any(|set| set.contains(id))
+    }
+
+    fn none_dead(&self) -> bool {
+        spike_merge_runs() && self.dead.iter().all(|set| set.len() == 0)
     }
 
     fn norm(
@@ -554,10 +674,15 @@ pub fn evaluate<P: Place>(
                 keys.iter().filter_map(|(key, idf)| Some((place.cursor(key)?, *idf))).collect();
             if want == Want::All {
                 let runs = cursors.len();
+                let merge = spike_merge_runs();
+                let mut ends = Vec::with_capacity(runs);
                 for (cursor, idf) in &mut cursors {
                     cursor.drain(scored, &mut |doc, weight| out.push((doc, weight * *idf)));
+                    ends.push(out.len());
                 }
-                if runs > 1 {
+                if merge {
+                    merge_runs(out, start, &ends);
+                } else if runs > 1 {
                     out[start..].sort_unstable_by_key(|hit| hit.0);
                     let mut kept = start;
                     for at in start..out.len() {
@@ -570,18 +695,18 @@ pub fn evaluate<P: Place>(
                     }
                     out.truncate(kept);
                 }
-                let mut kept = start;
-                for at in start..out.len() {
-                    if !place.dead(out[at].0) {
-                        out[kept] = out[at];
-                        kept += 1;
+                if !place.none_dead() {
+                    let mut kept = start;
+                    for at in start..out.len() {
+                        if !place.dead(out[at].0) {
+                            out[kept] = out[at];
+                            kept += 1;
+                        }
                     }
+                    out.truncate(kept);
                 }
-                out.truncate(kept);
                 if scored {
-                    for hit in &mut out[start..] {
-                        hit.1 /= place.norm(hit.0);
-                    }
+                    place.divide_by_norms(&mut out[start..]);
                 }
             } else {
                 let mut node = UnionNode::new(cursors);
@@ -675,13 +800,16 @@ pub fn evaluate<P: Place>(
     }
 }
 
-/// Close a search over several places: by id, and cut to the limit.
+/// Close a search over several places (place `i`'s hits end at `ends[i]`): by id, and cut to
+/// the limit. A live document is in one place only, so no two places give the same id.
 pub fn finish(
     mut hits: Hits,
-    places: usize,
+    ends: &[usize],
     want: Want,
 ) -> Hits {
-    if places > 1 {
+    if spike_merge_runs() {
+        merge_runs(&mut hits, 0, ends);
+    } else if ends.len() > 1 {
         hits.sort_unstable_by_key(|hit| hit.0);
     }
     if let Want::First(k) = want {
@@ -715,13 +843,26 @@ pub fn search_segments<B: Backend>(
     let Some(plan) = plan(
         query,
         version.live_documents,
-        |key| version.terms.df(key),
-        |prefix| terms_with_prefix(&version.terms, prefix),
+        |key| version.document_frequency(key),
+        |prefix| {
+            let mut terms = terms_with_prefix(&version.terms, prefix);
+            let more = version.delta_terms_with_prefix(prefix);
+            if !more.is_empty() {
+                terms.extend(more);
+                terms.sort_unstable();
+                terms.dedup();
+            }
+            terms
+        },
     ) else {
         return Hits::new();
     };
     let mut out = Hits::new();
-    for container in version.containers.iter() {
+    let mut ends = Vec::with_capacity(version.containers.len() + 1);
+    for (slot, container) in version.containers.iter().enumerate() {
+        if slot > 0 {
+            ends.push(out.len());
+        }
         match &container.data {
             ContainerData::Frozen(head) => evaluate(
                 &HeadPlace {
@@ -745,6 +886,9 @@ pub fn search_segments<B: Backend>(
             ),
         }
     }
+    if !version.containers.is_empty() {
+        ends.push(out.len());
+    }
     evaluate(
         &HeadPlace {
             head: &version.head,
@@ -755,7 +899,8 @@ pub fn search_segments<B: Backend>(
         want,
         &mut out,
     );
-    finish(out, version.containers.len() + 1, want)
+    ends.push(out.len());
+    finish(out, &ends, want)
 }
 
 /// The same search over one tree-backed index (side A read through the cursors).

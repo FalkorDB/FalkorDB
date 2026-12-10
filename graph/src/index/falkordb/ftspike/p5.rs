@@ -22,15 +22,15 @@ use std::time::{Duration, Instant};
 use arc_swap::ArcSwap;
 use arcstr::ArcStr;
 
-use super::backends::Hybrid;
+use super::backends::{Hybrid, PHASES, PROF};
 use super::counting::live;
 use super::maintenance::{
-    ContainerData, HomeUpdate, MaintenanceJob, MaintenanceResult, MergeCandidate, MergeReason,
+    ContainerData, HomeUpdate, MaintenanceJob, spike_delta_terms, spike_set_delta_terms, MaintenanceResult, MergeCandidate, MergeReason,
     RebaseStrategy, Store, Tiered, Version,
 };
 use super::buffered::{BufStore, MergeEvent, Prepared};
 use super::query::{Query, imbl_terms_with_prefix, search as segment_search};
-use super::reader::{Want, search_segments, search_tree, top_by_score};
+use super::reader::{Want, search_segments, search_tree, spike_set_merge_runs, top_by_score};
 use super::segment::{spike_blocked, spike_set_blocked};
 use super::{Doc, DocTerm};
 use crate::index::falkordb::data_structures::cow_btree::{spike_fixed, spike_set_fixed};
@@ -651,7 +651,12 @@ impl Drop for SegmentSide {
 
 impl Side for SegmentSide {
     fn name(&self) -> String {
-        format!("segments-{}k{}", if spike_blocked() { "skip-" } else { "" }, self.policy.k)
+        format!(
+            "segments-{}{}k{}",
+            if spike_blocked() { "skip-" } else { "" },
+            if spike_delta_terms() { "delta-" } else { "" },
+            self.policy.k
+        )
     }
 
     fn modes(&self) -> Vec<(Mode, &'static str)> {
@@ -1240,6 +1245,8 @@ fn ftp6_agree() {
     let queries = query_set(analyzer, &lines[..documents], per_shape, 11);
     spike_set_fixed(true);
     spike_set_blocked(true);
+    spike_set_delta_terms(env_u64("FTP_DELTA_TERMS", 0) == 1);
+    spike_set_merge_runs(env_u64("FTP_MERGE", 0) == 1);
     let tree = TreeSide::new();
     let seal_tokens = env_u64("FTP_SEAL_TOKENS", 4096) as usize;
     let k = env_u64("FTP_K", 4) as usize;
@@ -1314,7 +1321,7 @@ fn ftp6_agree() {
             for key in key_lists {
                 assert_eq!(
                     buffered_version.document_frequency(key),
-                    super::TermsOps::df(&segment_version.terms, key),
+                    segment_version.document_frequency(key),
                     "{name}: document frequency of {key:?}"
                 );
                 keys += 1;
@@ -1388,6 +1395,8 @@ fn ftp6_agree() {
     );
     spike_set_fixed(false);
     spike_set_blocked(false);
+    spike_set_delta_terms(false);
+    spike_set_merge_runs(false);
 }
 
 // ---- measurement ---------------------------------------------------------------------------------
@@ -1477,6 +1486,7 @@ impl Run<'_> {
         let before = live();
         let (mut apply, mut total, mut analysis) =
             (Vec::with_capacity(commits), Vec::with_capacity(commits), Duration::ZERO);
+        let phases_before: Vec<u64> = PROF.iter().map(|slot| slot.load(Ordering::Relaxed)).collect();
         let started = Instant::now();
         for _ in 0..commits {
             let changes = workload.changes(kind, per_commit);
@@ -1489,6 +1499,22 @@ impl Run<'_> {
         let in_flight = self.side.state();
         let applied: u64 = apply.iter().sum();
         let documents = (commits * per_commit) as f64;
+        // P7: where the apply time went, per document, from the phase timers of the two stores
+        // with a head (the tree alone has none); "untimed" is the apply time no timer covers.
+        let mut timed = 0u64;
+        let mut phases = String::new();
+        for (phase, slot) in PHASES {
+            let spent = PROF[slot].load(Ordering::Relaxed) - phases_before[slot];
+            timed += spent;
+            phases.push_str(&format!(" {phase} {:.2}", spent as f64 / 1e3 / documents));
+        }
+        if timed > 0 {
+            println!(
+                "P7PHASE side={name} phase={label} us per document:{phases} untimed {:.2} total {:.2}",
+                (applied as f64 - timed as f64) / 1e3 / documents,
+                applied as f64 / 1e3 / documents
+            );
+        }
         println!(
             "P5W side={name} phase={label} commits={commits} docs_per_commit={per_commit}\n   apply per commit, us: {}\n   apply + analysis per commit, us: {}\n   per document: apply {:.1} us, analysis {:.1} us; wall {:.2} s, {:.0} documents/s\n   {}\n   state when the writer stopped: {in_flight}\n   state at rest: {}",
             summary(&mut apply),
@@ -1699,6 +1725,32 @@ fn skip_report(side: &SegmentSide) -> String {
             documents += segment.document_ids().len();
         }
     }
+    // P7: do the segments' id ranges overlap? Sorted by first id, a segment overlaps when it
+    // starts at or before the highest id seen so far.
+    let mut ranges: Vec<(u64, u64, usize)> = version
+        .containers
+        .iter()
+        .filter_map(|container| match &container.data {
+            ContainerData::Sealed(segment) => {
+                let ids = segment.document_ids();
+                Some((*ids.first()?, *ids.last()?, ids.len()))
+            }
+            _ => None,
+        })
+        .collect();
+    ranges.sort_unstable();
+    let (mut overlapping, mut highest) = (0, None);
+    for &(first, last, _) in &ranges {
+        if highest.is_some_and(|highest| first <= highest) {
+            overlapping += 1;
+        }
+        highest = Some(highest.map_or(last, |highest: u64| highest.max(last)));
+    }
+    println!(
+        "P7R side={} id ranges of the {} sealed segments (first id, last id, documents), {overlapping} starting inside an earlier one's range: {ranges:?}",
+        side.name(),
+        ranges.len()
+    );
     format!(
         "sealed segments hold {documents} documents in {:.1} MB ({:.0} B/doc held); skip data and the offsets it needs {:.1} MB ({:.1} B/doc held, {:.2}% of the segments), of which the skip entries {:.1} MB and the per-term offsets (positions 8 B, skip 4 B a term) the rest",
         all as f64 / 1e6,
@@ -1812,6 +1864,8 @@ fn ftp5_measure() {
     let head_tokens = env_u64("FTP_HEAD_TOKENS", SEAL_TOKENS as u64) as usize;
     let segment_side = side_name == "seg" || side_name == "seg-skip";
     spike_set_blocked(side_name == "seg-skip");
+    spike_set_delta_terms(segment_side && env_u64("FTP_DELTA_TERMS", 0) == 1);
+    spike_set_merge_runs(env_u64("FTP_MERGE", 0) == 1);
     match side_name.as_str() {
         "buf" => {
             spike_set_fixed(true);
@@ -1960,4 +2014,6 @@ fn ftp5_measure() {
     println!("P5 side={} done: {}", side.name(), side.state());
     spike_set_fixed(false);
     spike_set_blocked(false);
+    spike_set_delta_terms(false);
+    spike_set_merge_runs(false);
 }

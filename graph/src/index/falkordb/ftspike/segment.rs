@@ -691,6 +691,27 @@ impl Segment {
         Some(cursor)
     }
 
+    /// P7: divide each of `hits` (documents of this segment, ascending) by its document's maximum
+    /// term frequency, walking the document list forward instead of searching it per hit.
+    pub fn divide_by_maximum_frequency(
+        &self,
+        hits: &mut [(u64, f64)],
+    ) {
+        let mut at = 0;
+        for hit in hits {
+            let ids = &self.doc_ids[at..];
+            let (mut low, mut step) = (0, 1);
+            while low + step < ids.len() && ids[low + step] <= hit.0 {
+                low += step;
+                step *= 2;
+            }
+            let high = (low + step + 1).min(ids.len());
+            at += low + ids[low..high].partition_point(|&id| id < hit.0);
+            debug_assert_eq!(self.doc_ids[at], hit.0);
+            hit.1 /= f64::from(self.doc_max[at].max(1));
+        }
+    }
+
     /// The maximum term frequency of document `id`, which this segment holds.
     pub fn maximum_frequency(
         &self,

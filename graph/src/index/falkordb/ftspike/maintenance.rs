@@ -20,6 +20,7 @@
 //!   is the whole of the rebase.
 
 use std::collections::{BTreeMap, HashSet};
+use super::Term;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -28,7 +29,7 @@ use arc_swap::ArcSwap;
 
 use super::backends::{
     Backend, DocsOps, FwdOps, PH_DELETE, PH_DOCS, PH_FORWARD, PH_POST_INSERT, PH_POST_REMOVE,
-    PH_TERMS_DEC, PH_TERMS_INC, PostOps, TermsOps, prof_since,
+    PH_FORK, PH_PUBLISH, PH_RETIRE, PH_TERMS_DEC, PH_TERMS_INC, PostOps, TermsOps, prof_since,
 };
 use super::segment::Segment;
 use super::{DeleteSet, Doc};
@@ -57,6 +58,32 @@ pub enum RebaseStrategy {
     ReplayChanges,
 }
 
+/// P7: keep document-frequency changes in the head that made them (as the buffered tree does)
+/// instead of writing every one into the version-wide term table. The table then moves only when
+/// a head is sealed, which folds the head's changes in off the commit lock.
+static DELTA_TERMS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn spike_set_delta_terms(on: bool) {
+    DELTA_TERMS.store(on, Ordering::Relaxed);
+}
+
+pub fn spike_delta_terms() -> bool {
+    DELTA_TERMS.load(Ordering::Relaxed)
+}
+
+fn bump_delta(
+    delta: &mut imbl::OrdMap<Term, i64>,
+    term: &str,
+    by: i64,
+) {
+    match delta.get_mut(term) {
+        Some(held) => *held += by,
+        None => {
+            delta.insert(Term::from(term), by);
+        }
+    }
+}
+
 fn pack_home(
     home: ContainerId,
     maximum_frequency: u32,
@@ -73,6 +100,9 @@ pub struct Head<B: Backend> {
     pub postings: B::Post,
     pub tokens: usize,
     pub documents: usize,
+    /// P7 ([`spike_set_delta_terms`]): per term, documents this head's commits added less
+    /// documents they took away, wherever those lived.
+    pub df_delta: imbl::OrdMap<Term, i64>,
 }
 
 impl<B: Backend> Head<B> {
@@ -83,6 +113,7 @@ impl<B: Backend> Head<B> {
             postings: Default::default(),
             tokens: 0,
             documents: 0,
+            df_delta: imbl::OrdMap::new(),
         }
     }
 }
@@ -127,7 +158,11 @@ pub struct Version<B: Backend> {
     pub maintenance_sequence: u64,
     pub live_documents: u64,
     pub total_tokens: u64,
+    /// With [`spike_set_delta_terms`]: the table as of the last sealed head; a version's
+    /// frequencies are this plus the deltas of its head and frozen heads.
     pub terms: B::Terms,
+    /// How many seals folded their head's changes into `terms`.
+    pub terms_sequence: u64,
     pub document_table: B::Docs,
     pub head: Head<B>,
     /// Frozen heads and sealed segments, ascending by id.
@@ -140,10 +175,13 @@ pub struct Version<B: Backend> {
 
 /// What an off-lock job produced, as a change any version descended from the job's snapshot
 /// can take.
-pub enum MaintenanceResult {
+pub enum MaintenanceResult<B: Backend> {
     Sealed {
         container: ContainerId,
         segment: Arc<Segment>,
+        /// P7: the term table with the head's changes folded in, and the `terms_sequence` of
+        /// the table it was folded into.
+        folded: Option<(B::Terms, u64)>,
     },
     Merged {
         /// Each input with its delete set as the job saw it.
@@ -151,6 +189,20 @@ pub enum MaintenanceResult {
         /// `None` when no document survived.
         output: Option<(ContainerId, Arc<Segment>)>,
     },
+}
+
+/// Seals that had to fold their head's frequency changes under the commit lock.
+pub static FOLDS_UNDER_LOCK: AtomicU64 = AtomicU64::new(0);
+
+fn fold<T: TermsOps>(
+    terms: &mut T,
+    delta: &imbl::OrdMap<Term, i64>,
+) {
+    for (term, by) in delta.iter() {
+        if *by != 0 {
+            terms.bump(term, *by);
+        }
+    }
 }
 
 impl<B: Backend> Version<B> {
@@ -189,6 +241,7 @@ impl<B: Backend> Version<B> {
         if B::BATCH {
             return self.apply_batched(id, new, container_ids);
         }
+        let delta_terms = spike_delta_terms();
         let mut clock = Instant::now();
         let packed = self.document_table.get(id);
         prof_since(PH_DOCS, &mut clock);
@@ -202,8 +255,14 @@ impl<B: Backend> Version<B> {
                     self.head.postings.remove(&term.term, id);
                 }
                 prof_since(PH_POST_REMOVE, &mut clock);
-                for term in &old.terms {
-                    self.terms.bump(&term.term, -1);
+                if delta_terms {
+                    for term in &old.terms {
+                        bump_delta(&mut self.head.df_delta, &term.term, -1);
+                    }
+                } else {
+                    for term in &old.terms {
+                        self.terms.bump(&term.term, -1);
+                    }
                 }
                 prof_since(PH_TERMS_DEC, &mut clock);
                 self.head.forward.remove(id);
@@ -219,12 +278,20 @@ impl<B: Backend> Version<B> {
                     ContainerData::Frozen(head) => {
                         let old = head.forward.get(id).expect("frozen document has a record");
                         for term in &old.terms {
-                            self.terms.bump(&term.term, -1);
+                            if delta_terms {
+                                bump_delta(&mut self.head.df_delta, &term.term, -1);
+                            } else {
+                                self.terms.bump(&term.term, -1);
+                            }
                         }
                         tokens = old.tokens;
                     }
                     ContainerData::Sealed(segment) => {
-                        segment.for_each_doc_term(id, |term| self.terms.bump_str(term, -1));
+                        if delta_terms {
+                            segment.for_each_doc_term(id, |term| bump_delta(&mut self.head.df_delta, term, -1));
+                        } else {
+                            segment.for_each_doc_term(id, |term| self.terms.bump_str(term, -1));
+                        }
                         tokens = segment.document_statistics(id).expect("segment holds it").1;
                     }
                 }
@@ -243,8 +310,14 @@ impl<B: Backend> Version<B> {
                 self.head.postings.insert(&term.term, id);
             }
             prof_since(PH_POST_INSERT, &mut clock);
-            for term in &document.terms {
-                self.terms.bump(&term.term, 1);
+            if delta_terms {
+                for term in &document.terms {
+                    bump_delta(&mut self.head.df_delta, &term.term, 1);
+                }
+            } else {
+                for term in &document.terms {
+                    self.terms.bump(&term.term, 1);
+                }
             }
             prof_since(PH_TERMS_INC, &mut clock);
             self.document_table.set(id, pack_home(self.head.id, document.max_freq));
@@ -367,13 +440,28 @@ impl<B: Backend> Version<B> {
     /// published version and on a writer's fork alike, which is what makes it the rebase.
     pub fn apply_maintenance(
         &mut self,
-        result: &MaintenanceResult,
+        result: &MaintenanceResult<B>,
     ) {
         match result {
-            MaintenanceResult::Sealed { container, segment } => {
+            MaintenanceResult::Sealed { container, segment, folded } => {
                 let slot = self.container_slot(*container).expect("sealed container exists");
                 let entry = &mut Arc::make_mut(&mut self.containers)[slot];
-                assert!(matches!(entry.data, ContainerData::Frozen(_)), "sealed twice");
+                let ContainerData::Frozen(head) = &entry.data else {
+                    panic!("sealed twice");
+                };
+                // The head's frequency changes move into the table in the same step that stops
+                // the head being counted as a frozen one.
+                if spike_delta_terms() {
+                    match folded {
+                        Some((terms, onto)) if *onto == self.terms_sequence => self.terms = terms.clone(),
+                        // Another seal folded first: fold here, under the commit lock.
+                        _ => {
+                            FOLDS_UNDER_LOCK.fetch_add(1, Ordering::Relaxed);
+                            fold(&mut self.terms, &head.df_delta);
+                        }
+                    }
+                    self.terms_sequence += 1;
+                }
                 // Same id, same delete set: documents deleted since the freeze stay deleted.
                 entry.data = ContainerData::Sealed(segment.clone());
             }
@@ -438,11 +526,49 @@ impl<B: Backend> Version<B> {
         self.maintenance_sequence += 1;
     }
 
+    /// Exact for this version: the table, plus what the head and the frozen heads changed.
     pub fn document_frequency(
         &self,
         term: &str,
     ) -> u64 {
-        self.terms.df(term)
+        let base = self.terms.df(term);
+        if !spike_delta_terms() {
+            return base;
+        }
+        let mut held = base as i64 + self.head.df_delta.get(term).copied().unwrap_or(0);
+        for container in self.containers.iter() {
+            if let ContainerData::Frozen(head) = &container.data {
+                held += head.df_delta.get(term).copied().unwrap_or(0);
+            }
+        }
+        held.max(0) as u64
+    }
+
+    /// The terms starting with `prefix` that only a head's changes know (a superset: a term
+    /// whose changes sum to zero is listed too).
+    pub fn delta_terms_with_prefix(
+        &self,
+        prefix: &str,
+    ) -> Vec<String> {
+        let mut terms = Vec::new();
+        if !spike_delta_terms() {
+            return terms;
+        }
+        let mut take = |delta: &imbl::OrdMap<Term, i64>| {
+            terms.extend(
+                delta
+                    .range(Term::from(prefix)..)
+                    .take_while(|(term, _)| term.starts_with(prefix))
+                    .map(|(term, _)| term.to_string()),
+            );
+        };
+        take(&self.head.df_delta);
+        for container in self.containers.iter() {
+            if let ContainerData::Frozen(head) = &container.data {
+                take(&head.df_delta);
+            }
+        }
+        terms
     }
 
     fn head_postings(
@@ -578,6 +704,8 @@ pub enum MaintenanceJob<B: Backend> {
     Seal {
         container: ContainerId,
         head: Arc<Head<B>>,
+        /// P7: the term table when the job was taken, with its `terms_sequence`.
+        terms: Option<(B::Terms, u64)>,
     },
     Merge {
         inputs: Vec<MergeInput>,
@@ -587,16 +715,21 @@ pub enum MaintenanceJob<B: Backend> {
 
 impl<B: Backend> MaintenanceJob<B> {
     /// The heavy work. Holds no lock and reads only immutable data.
-    pub fn run(self) -> MaintenanceResult {
+    pub fn run(self) -> MaintenanceResult<B> {
         match self {
-            Self::Seal { container, head } => {
+            Self::Seal { container, head, terms } => {
                 // Every document of the head as it froze; later deletes stay in the delete set.
                 let documents = head.forward.sorted();
                 let segment =
                     Segment::build(documents.iter().map(|(id, document)| (*id, &**document)));
+                let folded = terms.map(|(mut table, onto)| {
+                    fold(&mut table, &head.df_delta);
+                    (table, onto)
+                });
                 MaintenanceResult::Sealed {
                     container,
                     segment: Arc::new(segment),
+                    folded,
                 }
             }
             Self::Merge { inputs, output } => {
@@ -694,12 +827,12 @@ impl Tiered {
 // ---- the store -------------------------------------------------------------------------------
 
 type MaintenanceObserver<B> =
-    Box<dyn Fn(&Version<B>, &Version<B>, &MaintenanceResult) + Send + Sync>;
+    Box<dyn Fn(&Version<B>, &Version<B>, &MaintenanceResult<B>) + Send + Sync>;
 
 struct CommitState<B: Backend> {
     /// Maintenance results since the current writer forked, oldest first, by the
     /// `maintenance_sequence` they produced.
-    log: Vec<(u64, Arc<MaintenanceResult>)>,
+    log: Vec<(u64, Arc<MaintenanceResult<B>>)>,
     /// Containers some job holds.
     in_flight: HashSet<ContainerId>,
     observer: Option<MaintenanceObserver<B>>,
@@ -749,7 +882,9 @@ impl<B: Backend> Transaction<'_, B> {
         new: Option<Arc<Doc>>,
     ) {
         if self.store.rebase == RebaseStrategy::ReplayChanges {
+            let mut phase = Instant::now();
             self.changes.insert(id, new.clone());
+            prof_since(PH_FORK, &mut phase);
         }
         self.version.apply(id, new, &self.store.container_ids);
     }
@@ -774,6 +909,7 @@ impl<B: Backend> Store<B> {
             live_documents: 0,
             total_tokens: 0,
             terms: Default::default(),
+            terms_sequence: 0,
             document_table: Default::default(),
             head: Head::new(0),
             containers: Arc::default(),
@@ -861,7 +997,7 @@ impl<B: Backend> Store<B> {
     /// version after and the result (the tests check D4 here).
     pub fn observe_maintenance(
         &self,
-        observer: impl Fn(&Version<B>, &Version<B>, &MaintenanceResult) + Send + Sync + 'static,
+        observer: impl Fn(&Version<B>, &Version<B>, &MaintenanceResult<B>) + Send + Sync + 'static,
     ) {
         self.commit.lock().unwrap().observer = Some(Box::new(observer));
     }
@@ -873,12 +1009,14 @@ impl<B: Backend> Store<B> {
 
     /// Fork the published version. Blocks while another writer is open.
     pub fn begin(&self) -> Transaction<'_, B> {
+        let mut phase = Instant::now();
         let writer = self.writer.lock().unwrap();
         let mut state = self.commit.lock().unwrap();
         // No writer is open, so nobody needs the older maintenance results any more.
         state.log.clear();
         let version = (**self.published.load()).clone();
         drop(state);
+        prof_since(PH_FORK, &mut phase);
         Transaction {
             store: self,
             version,
@@ -943,9 +1081,13 @@ impl<B: Backend> Store<B> {
             "the fork missed a maintenance commit"
         );
         version.commit_sequence += 1;
+        let mut phase = Instant::now();
         let version = Arc::new(version);
-        self.published.store(version.clone());
+        let replaced = self.published.swap(version.clone());
         drop(state);
+        prof_since(PH_PUBLISH, &mut phase);
+        drop(replaced);
+        prof_since(PH_RETIRE, &mut phase);
         self.metrics.writer_commits.fetch_add(1, Ordering::Relaxed);
         if rebased > 0 {
             self.metrics.rebased_commits.fetch_add(1, Ordering::Relaxed);
@@ -968,6 +1110,7 @@ impl<B: Backend> Store<B> {
                 return Some(MaintenanceJob::Seal {
                     container: container.id,
                     head: head.clone(),
+                    terms: spike_delta_terms().then(|| (published.terms.clone(), published.terms_sequence)),
                 });
             }
         }
@@ -1022,7 +1165,7 @@ impl<B: Backend> Store<B> {
     /// Publish a job's result. Returns how long the commit lock was held.
     pub fn commit_maintenance(
         &self,
-        result: MaintenanceResult,
+        result: MaintenanceResult<B>,
     ) -> Duration {
         let mut state = self.commit.lock().unwrap();
         let started = Instant::now();

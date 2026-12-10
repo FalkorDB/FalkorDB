@@ -187,7 +187,7 @@ pub fn search<B: Backend>(
     let weigh = |keys: &[String]| -> Vec<(String, f64)> {
         keys.iter()
             .filter_map(|key| {
-                let df = version.terms.df(key);
+                let df = version.document_frequency(key);
                 (df > 0).then(|| (key.clone(), idf(version.live_documents, df)))
             })
             .collect()
@@ -201,7 +201,7 @@ pub fn search<B: Backend>(
                     return Hits::new();
                 }
                 // Rarest child first.
-                weighed.sort_by_key(|keys| keys.iter().map(|(key, _)| version.terms.df(key)).sum::<u64>());
+                weighed.sort_by_key(|keys| keys.iter().map(|(key, _)| version.document_frequency(key)).sum::<u64>());
             }
             weighed
         }
@@ -213,7 +213,13 @@ pub fn search<B: Backend>(
             }
             weighed
         }
-        Query::Prefix(prefix) => vec![weigh(&terms_with_prefix(&version.terms, prefix))],
+        Query::Prefix(prefix) => {
+            let mut terms = terms_with_prefix(&version.terms, prefix);
+            terms.extend(version.delta_terms_with_prefix(prefix));
+            terms.sort_unstable();
+            terms.dedup();
+            vec![weigh(&terms)]
+        }
     };
     let mut places: Vec<Place<'_, B>> = version
         .containers
@@ -247,7 +253,7 @@ pub fn search<B: Backend>(
             Query::Phrase(tokens) => {
                 // Rarest token first for the candidate set.
                 let mut order: Vec<usize> = (0..tokens.len()).collect();
-                order.sort_by_key(|&slot| version.terms.df(&tokens[slot]));
+                order.sort_by_key(|&slot| version.document_frequency(&tokens[slot]));
                 let mut hits = place.union_hits(&children[order[0]], scored);
                 for &slot in &order[1..] {
                     if hits.is_empty() {
