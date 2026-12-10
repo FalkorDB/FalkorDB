@@ -301,7 +301,11 @@ pub fn graph_init(
         //            lock-free `ArcSwap` snapshot, so the child can read it
         //            (`index_info` during RDB encoding) regardless of what
         //            the parent's writer thread was doing at fork time.
-        register_fork_handlers();
+        let res = register_fork_handlers();
+        if res != 0 {
+            ctx.log_warning(&format!("Failed to register fork handlers: code {res}"));
+            return Status::Err;
+        }
 
         let res = RedisModule_SubscribeToServerEvent.unwrap()(
             ctx.ctx,
