@@ -601,9 +601,35 @@ impl TextIndex {
     }
 }
 
+/// SPIKE P7: where a term's positions go. 0: one tuple per position under `\x05term` (as
+/// built). 1: one tuple per position under the term's own key, right after the document's
+/// posting ([`INLINE_POSITION`]). 2: nowhere, so no phrase can be answered.
+static SPIKE_POSITIONS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub fn spike_set_positions(mode: u8) {
+    SPIKE_POSITIONS.store(mode, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[must_use]
+pub fn spike_positions() -> u8 {
+    SPIKE_POSITIONS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// SPIKE P7, positions mode 1. Under an exact term's key a document has one header tuple,
+/// `id << 16 | tf << 8 | mf` with `tf` capped at 127 so bit 15 is clear, then one tuple per
+/// position, `id << 16 | 0x8000 | position` (position capped at 0x7fff). The header sorts
+/// first, and the whole group is contiguous, so it lands in one leaf page.
+pub const INLINE_POSITION: u64 = 0x8000;
+
+/// SPIKE P7: calls of [`postings_of`] (one per add or remove batch), tuples and distinct keys
+/// they staged.
+pub static SPIKE_STAGED: [std::sync::atomic::AtomicU64; 3] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
 /// The docs of the staged [`ALL_DOCS`] tuples, and the others as postings: `(term, posting)`,
 /// sorted and distinct.
 fn postings_of(tuples: &[(ArcStr, u64)]) -> (Vec<u64>, Vec<(ArcStr, u64)>) {
+    let mode = spike_positions();
     let mut all = Vec::new();
     let mut postings = Vec::with_capacity(tuples.len());
     let term_of = |term: &[u8]| ArcStr::from(std::str::from_utf8(term).expect("a key is UTF-8"));
@@ -617,17 +643,44 @@ fn postings_of(tuples: &[(ArcStr, u64)]) -> (Vec<u64>, Vec<(ArcStr, u64)>) {
             all.push(position(*id, mf));
         } else if bytes.first() == Some(&(POSITIONS as u8)) {
             let (term, positions) = decode_positions_key(bytes).expect("a staged positions key");
-            let term = term_of(term);
-            postings.extend(positions.map(|pos| (term.clone(), position(*id, pos))));
+            match mode {
+                0 => {
+                    let term = term_of(term);
+                    postings.extend(positions.map(|pos| (term.clone(), position(*id, pos))));
+                }
+                1 => {
+                    let term = term_of(&term[1..]);
+                    postings.extend(positions.map(|pos| {
+                        (term.clone(), (*id << FREQ_BITS) | INLINE_POSITION | u64::from(pos.min(0x7fff)))
+                    }));
+                }
+                _ => {}
+            }
         } else {
             let (term, tf, mf) = decode_key(bytes).expect("a staged term key");
-            postings.push((term_of(term), posting(*id, tf, mf)));
+            let mut value = posting(*id, tf, mf);
+            // An exact term (no namespace byte) holds its positions inline: keep bit 15 clear.
+            if mode == 1 && term.first().is_some_and(|&b| b > 6) {
+                let (_, tf, mf) = posting_parts(value);
+                value = (*id << FREQ_BITS) | (u64::from(tf.min(127)) << 8) | u64::from(mf);
+            }
+            postings.push((term_of(term), value));
         }
     }
     all.sort_unstable();
     all.dedup();
     postings.sort_unstable();
     postings.dedup();
+    let keys = postings
+        .iter()
+        .enumerate()
+        .filter(|&(at, (key, _))| at == 0 || postings[at - 1].0 != *key)
+        .count()
+        + usize::from(!all.is_empty());
+    let relaxed = std::sync::atomic::Ordering::Relaxed;
+    SPIKE_STAGED[0].fetch_add(1, relaxed);
+    SPIKE_STAGED[1].fetch_add((postings.len() + all.len()) as u64, relaxed);
+    SPIKE_STAGED[2].fetch_add(keys as u64, relaxed);
     (all, postings)
 }
 

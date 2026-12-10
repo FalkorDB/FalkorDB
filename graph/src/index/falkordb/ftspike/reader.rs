@@ -22,7 +22,8 @@ use super::query::Query;
 use super::segment::{Segment, SegmentCursor};
 use crate::index::falkordb::data_structures::cow_btree::StrRange;
 use crate::index::falkordb::text::{
-    POSITIONS, TEXT_FANOUT, TextIndex, position, position_parts, posting_parts,
+    INLINE_POSITION, POSITIONS, TEXT_FANOUT, TextIndex, position, position_parts, posting_parts,
+    spike_positions,
 };
 
 pub type Hits = Vec<(u64, f64)>;
@@ -89,6 +90,21 @@ pub fn merge_runs(
     ends: &[usize],
 ) {
     if ends.len() < 2 {
+        return;
+    }
+    // Many short runs (a prefix's hundreds of terms): sorting is cheaper than log(runs) passes.
+    if ends.len() > 16 || (hits.len() - start) / ends.len() < 64 {
+        hits[start..].sort_unstable_by_key(|hit| hit.0);
+        let mut kept = start;
+        for at in start..hits.len() {
+            if kept > start && hits[kept - 1].0 == hits[at].0 {
+                hits[kept - 1].1 += hits[at].1;
+            } else {
+                hits[kept] = hits[at];
+                kept += 1;
+            }
+        }
+        hits.truncate(kept);
         return;
     }
     let mut source = hits.split_off(start);
@@ -413,10 +429,31 @@ pub struct TreeCursor<'v> {
     index: &'v TextIndex,
     run: TreeRun,
     positions: Option<TreeRun>,
+    /// P7, positions mode 1: this key's run holds each document's positions after its posting.
+    inline: bool,
+    /// Inline only: the document the cursor is on and its header tuple.
+    here: u64,
+    header: u64,
+}
+
+fn inline_weight(header: u64) -> f64 {
+    ((header >> 8) & 0x7f) as f64 / ((header & 0xff).max(1)) as f64
+}
+
+impl TreeCursor<'_> {
+    /// Inline: the run is on a document's header tuple, or past the end.
+    fn arrive(&mut self) -> u64 {
+        self.header = self.run.current.unwrap_or(0);
+        self.here = self.run.current.map_or(u64::MAX, |tuple| tuple >> 16);
+        self.here
+    }
 }
 
 impl Cursor for TreeCursor<'_> {
     fn doc(&self) -> u64 {
+        if self.inline {
+            return self.here;
+        }
         self.run.current.map_or(u64::MAX, |posting| posting >> 16)
     }
 
@@ -425,15 +462,28 @@ impl Cursor for TreeCursor<'_> {
         target: u64,
     ) -> u64 {
         self.run.skip_to(target);
+        if self.inline {
+            return self.arrive();
+        }
         self.doc()
     }
 
     fn next(&mut self) -> u64 {
+        if self.inline {
+            // Pass what is left of this document's group: its header and its positions.
+            while self.run.current.is_some_and(|tuple| tuple >> 16 == self.here) {
+                self.run.step();
+            }
+            return self.arrive();
+        }
         self.run.step();
         self.doc()
     }
 
     fn weight(&mut self) -> f64 {
+        if self.inline {
+            return inline_weight(self.header);
+        }
         let (_, frequency, maximum) = posting_parts(self.run.current.expect("on a posting"));
         f64::from(frequency) / f64::from(maximum.max(1))
     }
@@ -443,6 +493,19 @@ impl Cursor for TreeCursor<'_> {
         out: &mut Vec<u32>,
     ) {
         out.clear();
+        if self.inline {
+            if self.run.current == Some(self.header) {
+                self.run.step();
+            }
+            while let Some(tuple) = self.run.current {
+                if tuple >> 16 != self.here || tuple & INLINE_POSITION == 0 {
+                    break;
+                }
+                out.push((tuple & 0x7fff) as u32);
+                self.run.step();
+            }
+            return;
+        }
         let doc = self.doc();
         let index = self.index;
         let key = &self.run.key;
@@ -468,6 +531,17 @@ impl Cursor for TreeCursor<'_> {
         let Some(posting) = self.run.current.take() else {
             return;
         };
+        if self.inline {
+            self.here = u64::MAX;
+            let mut emit = |tuple: u64| {
+                if tuple & INLINE_POSITION == 0 {
+                    visit(tuple >> 16, if scored { inline_weight(tuple) } else { 0.0 });
+                }
+            };
+            emit(posting);
+            self.run.cursor.drain_run(emit);
+            return;
+        }
         let mut emit = |posting: u64| {
             let (id, frequency, maximum) = posting_parts(posting);
             visit(id, if scored { f64::from(frequency) / f64::from(maximum.max(1)) } else { 0.0 });
@@ -489,10 +563,17 @@ impl Place for TreePlace<'_> {
         key: &str,
     ) -> Option<TreeCursor<'_>> {
         let run = TreeRun::new(self.index, key);
-        run.current.is_some().then(|| TreeCursor {
-            index: self.index,
-            run,
-            positions: None,
+        run.current.is_some().then(|| {
+            let mut cursor = TreeCursor {
+                index: self.index,
+                run,
+                positions: None,
+                inline: spike_positions() == 1 && key.as_bytes().first().is_some_and(|&b| b > 6),
+                here: u64::MAX,
+                header: 0,
+            };
+            cursor.arrive();
+            cursor
         })
     }
 
@@ -910,10 +991,22 @@ pub fn search_tree(
     scored: bool,
     want: Want,
 ) -> Hits {
+    search_tree_with(index, query, scored, want, &|key| tree_df(index, key))
+}
+
+/// [`search_tree`] with the document frequencies from `df` (P7: with positions inline a run's
+/// tuple count is no longer the number of documents).
+pub fn search_tree_with(
+    index: &TextIndex,
+    query: &Query,
+    scored: bool,
+    want: Want,
+    df: &dyn Fn(&str) -> u64,
+) -> Hits {
     let Some(plan) = plan(
         query,
         index.docs(),
-        |key| tree_df(index, key),
+        |key| df(key),
         |prefix| tree_terms_with_prefix(index, prefix),
     ) else {
         return Hits::new();

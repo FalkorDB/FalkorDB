@@ -16,27 +16,32 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, BufReader};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
 use arcstr::ArcStr;
 
 use super::backends::{Hybrid, PHASES, PROF};
-use super::counting::live;
+use super::counting::{live, uncounted};
 use super::maintenance::{
     ContainerData, HomeUpdate, MaintenanceJob, spike_delta_terms, spike_set_delta_terms, MaintenanceResult, MergeCandidate, MergeReason,
     RebaseStrategy, Store, Tiered, Version,
 };
 use super::buffered::{BufStore, MergeEvent, Prepared};
 use super::query::{Query, imbl_terms_with_prefix, search as segment_search};
-use super::reader::{Want, search_segments, search_tree, spike_set_merge_runs, top_by_score};
+use super::reader::{
+    Want, search_segments, search_tree, search_tree_with, spike_set_merge_runs, top_by_score, tree_df,
+};
 use super::segment::{spike_blocked, spike_set_blocked};
 use super::{Doc, DocTerm};
 use crate::index::falkordb::data_structures::cow_btree::{spike_fixed, spike_set_fixed};
 use crate::index::falkordb::text::analyzer::Analyzer;
 use crate::index::falkordb::text::query::{Column, search as tree_search, spike_search_no_slop};
-use crate::index::falkordb::text::{STEM, TEXT_FANOUT, TextConfig, TextIndex};
+use crate::index::falkordb::text::{
+    SPIKE_STAGED, STEM, TEXT_FANOUT, TextConfig, TextIndex, decode_key, spike_positions,
+    spike_set_positions,
+};
 use crate::index::falkordb::tuples::EncodedTuples;
 use crate::runtime::value::Value;
 
@@ -364,14 +369,80 @@ trait Side: Send + Sync {
 struct TreeSide {
     published: ArcSwap<TextIndex>,
     attribute: ArcStr,
+    /// P7: where this tree keeps positions (`spike_set_positions`): 0 as built, 1 inline, 2 none.
+    positions: u8,
+    /// P7, positions inline only: documents per exact term. A stand-in, kept outside the
+    /// timings and the memory count, for the count a page header would give if a posting were
+    /// one variable-length value; with one tuple per position the run's count is no use.
+    frequencies: RwLock<HashMap<Box<str>, u32>>,
 }
 
 impl TreeSide {
     fn new() -> Self {
+        Self::with_positions(0)
+    }
+
+    fn with_positions(positions: u8) -> Self {
+        Self::over(TextIndex::new(config()), positions)
+    }
+
+    fn over(
+        index: TextIndex,
+        positions: u8,
+    ) -> Self {
         Self {
-            published: ArcSwap::from_pointee(TextIndex::new(config())),
+            published: ArcSwap::from_pointee(index),
             attribute: ArcStr::from("text"),
+            positions,
+            frequencies: RwLock::default(),
         }
+    }
+
+    /// Positions inline: move the stand-in frequencies by the staged exact-term keys.
+    fn count(
+        &self,
+        tuples: &EncodedTuples,
+        by: i64,
+    ) {
+        uncounted(|| {
+            let mut frequencies = self.frequencies.write().unwrap();
+            for (key, _) in tuples.tags(crate::index::falkordb::encode::KeyKind::Text) {
+                let bytes = key.as_bytes();
+                if bytes[0] <= 6 {
+                    continue;
+                }
+                let (term, _, _) = decode_key(bytes).expect("a staged term key");
+                let term = std::str::from_utf8(term).expect("a key is UTF-8");
+                match frequencies.get_mut(term) {
+                    Some(held) => *held = (i64::from(*held) + by) as u32,
+                    None => {
+                        frequencies.insert(Box::from(term), by as u32);
+                    }
+                }
+            }
+        });
+    }
+
+    fn frequency(
+        &self,
+        index: &TextIndex,
+        key: &str,
+    ) -> u64 {
+        if self.positions == 1 && key.as_bytes().first().is_some_and(|&b| b > 6) {
+            self.frequencies.read().unwrap().get(key).map_or(0, |&held| u64::from(held))
+        } else {
+            tree_df(index, key)
+        }
+    }
+
+    fn by_cursors(
+        &self,
+        index: &TextIndex,
+        query: &QuerySpec,
+        scored: bool,
+        want: Want,
+    ) -> Vec<(u64, f64)> {
+        search_tree_with(index, &query.segment, scored, want, &|key| self.frequency(index, key))
     }
 
     /// Every tuple of the tree, hashed in order, and how many.
@@ -407,8 +478,9 @@ impl TreeSide {
 impl Side for TreeSide {
     fn name(&self) -> String {
         format!(
-            "tree-{}-fanout{TEXT_FANOUT}",
-            if spike_fixed() { "fixed" } else { "asbuilt" }
+            "tree-{}-fanout{TEXT_FANOUT}{}",
+            if spike_fixed() { "fixed" } else { "asbuilt" },
+            ["", "-positions-inline", "-no-positions"][self.positions as usize]
         )
     }
 
@@ -416,6 +488,7 @@ impl Side for TreeSide {
         &self,
         changes: &[Change<'_>],
     ) -> Cost {
+        spike_set_positions(self.positions);
         let started = Instant::now();
         let current = self.published.load_full();
         let (mut removes, mut adds) = (EncodedTuples::default(), EncodedTuples::default());
@@ -428,6 +501,10 @@ impl Side for TreeSide {
             }
         }
         let analysis = started.elapsed();
+        if self.positions == 1 {
+            self.count(&removes, -1);
+            self.count(&adds, 1);
+        }
         let started = Instant::now();
         let mut fork = (*current).clone();
         if !removes.is_empty() {
@@ -451,21 +528,30 @@ impl Side for TreeSide {
         query: &QuerySpec,
         mode: Mode,
     ) -> Vec<u64> {
+        spike_set_positions(self.positions);
         let index = self.published.load_full();
         let columns = [Column {
             attr: &self.attribute,
             index: &index,
         }];
+        // Positions inline: the engine's evaluator does not read that layout, so every mode goes
+        // through the cursors.
+        let mode = match mode {
+            Mode::Plain if self.positions == 1 => Mode::CursorHits,
+            Mode::Alternate if self.positions == 1 => Mode::CursorScored,
+            Mode::EngineTop if self.positions == 1 => Mode::TopScore,
+            mode => mode,
+        };
         match mode {
             Mode::Plain => ids(tree_search(&columns, &query.text).expect("the query parses")),
             Mode::Alternate => ids(spike_search_no_slop(&columns, &query.text).expect("the query parses")),
             Mode::EngineTop => {
                 ids(top_by_score(tree_search(&columns, &query.text).expect("the query parses"), LIMIT))
             }
-            Mode::CursorHits => ids(search_tree(&index, &query.segment, false, Want::All)),
-            Mode::CursorScored => ids(search_tree(&index, &query.segment, true, Want::All)),
-            Mode::TopScore => ids(top_by_score(search_tree(&index, &query.segment, true, Want::All), LIMIT)),
-            Mode::First => ids(search_tree(&index, &query.segment, false, Want::First(LIMIT))),
+            Mode::CursorHits => ids(self.by_cursors(&index, query, false, Want::All)),
+            Mode::CursorScored => ids(self.by_cursors(&index, query, true, Want::All)),
+            Mode::TopScore => ids(top_by_score(self.by_cursors(&index, query, true, Want::All), LIMIT)),
+            Mode::First => ids(self.by_cursors(&index, query, false, Want::First(LIMIT))),
         }
     }
 
@@ -473,10 +559,20 @@ impl Side for TreeSide {
         &self,
         query: &QuerySpec,
     ) -> Vec<(u64, f64)> {
-        search_tree(&self.published.load_full(), &query.segment, true, Want::All)
+        spike_set_positions(self.positions);
+        let index = self.published.load_full();
+        self.by_cursors(&index, query, true, Want::All)
     }
 
     fn modes(&self) -> Vec<(Mode, &'static str)> {
+        if self.positions == 1 {
+            return vec![
+                (Mode::CursorHits, "cursors: hit set only"),
+                (Mode::CursorScored, "cursors: scored tf-idf, no slop"),
+                (Mode::TopScore, "limit 10 by score"),
+                (Mode::First, "limit 10 by id, early stop"),
+            ];
+        }
         vec![
             (Mode::Plain, "scored with slop (as built)"),
             (Mode::Alternate, "scored, no slop pass"),
@@ -1364,10 +1460,7 @@ fn ftp6_agree() {
     // Flushed and at rest the buffered tree is the plain tree: the same tuples as side A.
     buffered.store.flush();
     buffered.rest();
-    let buffered_tree = TreeSide {
-        published: ArcSwap::from_pointee(buffered.store.snapshot().tree.clone()),
-        attribute: ArcStr::from("text"),
-    };
+    let buffered_tree = TreeSide::over(buffered.store.snapshot().tree.clone(), 0);
     let (left, right) = (tree.tuples(), buffered_tree.tuples());
     let head_empty = buffered.store.snapshot().head.head.documents == 0
         && buffered.store.snapshot().head.removals.is_empty();
@@ -1397,6 +1490,138 @@ fn ftp6_agree() {
     spike_set_blocked(false);
     spike_set_delta_terms(false);
     spike_set_merge_runs(false);
+    spike_set_positions(0);
+}
+
+/// P7, question A: the tree with positions inline (mode 1) and with no positions (mode 2)
+/// against a naive scan and against the tree as built read through the same cursors.
+#[test]
+#[ignore = "spike P7: needs FTB_CORPUS"]
+fn ftp7_agree() {
+    let documents = env_u64("FTB_DOCS", 30_000) as usize;
+    let per_shape = env_u64("FTP_QUERIES", 40) as usize;
+    let lines = load_lines(documents * 3);
+    let configuration = config();
+    let analyzer = &configuration.analyzer;
+    let models: HashMap<u32, ModelDoc> =
+        lines.iter().enumerate().map(|(i, line)| (i as u32, model_doc(analyzer, line))).collect();
+    let queries = query_set(analyzer, &lines[..documents], per_shape, 11);
+    spike_set_fixed(true);
+    spike_set_merge_runs(env_u64("FTP_MERGE", 1) == 1);
+    let plain = TreeSide::with_positions(0);
+    let inline = TreeSide::with_positions(1);
+    let none = TreeSide::with_positions(2);
+    let mut workload = Workload::new(&lines, documents * 3, 7);
+    let (mut compared, mut frequencies) = (0u64, 0u64);
+    // [same ids, same scores but other ids (ties), scores differ], inline then none
+    let mut tops = [[0u64; 3]; 2];
+    let mut check = |name: &str, workload: &Workload<'_>| {
+        let live = workload.live.len() as u64;
+        for side in [&plain, &inline, &none] {
+            assert_eq!(side.documents(), live, "{name}: {} documents", side.name());
+        }
+        for query in &queries {
+            let phrase = matches!(query.model, Shape::Phrase(_));
+            let expected = workload.scan(analyzer, &models, query);
+            let first: Vec<u64> = expected.iter().copied().take(LIMIT).collect();
+            let reference = top_by_score(plain.search_scored(query), LIMIT);
+            let sides: [(&TreeSide, &[Mode]); 2] = [
+                (&inline, &[Mode::CursorHits, Mode::CursorScored]),
+                (&none, &[Mode::Plain, Mode::Alternate, Mode::CursorHits, Mode::CursorScored]),
+            ];
+            for (slot, (side, modes)) in sides.into_iter().enumerate() {
+                if phrase && side.positions == 2 {
+                    assert!(side.search(query, Mode::CursorHits).is_empty(), "no positions, yet a phrase matched");
+                    continue;
+                }
+                for &mode in modes {
+                    let found = side.search(query, mode);
+                    assert!(
+                        found == expected,
+                        "{name}: {} {mode:?} differs from the scan on {:?}: {} against {}",
+                        side.name(),
+                        query.model,
+                        found.len(),
+                        expected.len()
+                    );
+                }
+                assert!(side.search(query, Mode::First) == first, "{name}: {} first {LIMIT}", side.name());
+                let top = top_by_score(side.search_scored(query), LIMIT);
+                let same_ids = reference.iter().map(|hit| hit.0).eq(top.iter().map(|hit| hit.0));
+                let same_scores = reference.len() == top.len()
+                    && reference.iter().zip(&top).all(|(a, b)| (a.1 - b.1).abs() <= 1e-9 * a.1.abs().max(1.0));
+                tops[slot][if same_ids { 0 } else if same_scores { 1 } else { 2 }] += 1;
+            }
+            // The stand-in frequencies of the inline tree against the plain tree's run counts.
+            let keys: Vec<&String> = match &query.segment {
+                Query::Term(keys) => keys.iter().collect(),
+                Query::And(children) | Query::Or(children) => children.iter().flatten().collect(),
+                Query::Phrase(tokens) => tokens.iter().collect(),
+                Query::Prefix(_) => Vec::new(),
+            };
+            let (plain_index, inline_index) = (plain.published.load_full(), inline.published.load_full());
+            for key in keys {
+                assert_eq!(
+                    inline.frequency(&inline_index, key),
+                    tree_df(&plain_index, key),
+                    "{name}: document frequency of {key:?}"
+                );
+                frequencies += 1;
+            }
+            compared += expected.len() as u64;
+        }
+        println!("P7AGREE {name}: {live} live documents, {} queries: inline and no-positions hit sets identical to the scan (no phrases for the latter), first {LIMIT} by id identical", queries.len());
+    };
+    let run = |workload: &mut Workload<'_>, kind: Kind, commits: usize, per_commit: usize| {
+        for _ in 0..commits {
+            let changes = workload.changes(kind, per_commit);
+            plain.commit(&changes);
+            inline.commit(&changes);
+            none.commit(&changes);
+        }
+    };
+    run(&mut workload, Kind::Create, documents / 2, 1);
+    run(&mut workload, Kind::Create, documents / 200, 100);
+    check("after creates", &workload);
+    run(&mut workload, Kind::Update, documents / 4, 1);
+    run(&mut workload, Kind::Update, documents / 400, 100);
+    check("after updates", &workload);
+    run(&mut workload, Kind::Delete, documents / 4, 1);
+    run(&mut workload, Kind::Delete, documents / 400, 100);
+    check("after deletes", &workload);
+    run(&mut workload, Kind::Create, documents / 4, 1);
+    run(&mut workload, Kind::Update, documents / 4, 10);
+    run(&mut workload, Kind::Delete, documents / 8, 1);
+    check("after a second round", &workload);
+    // Content: no positions is the plain tree less its `\x05` runs; inline holds as many tuples
+    // as the plain tree, under fewer keys.
+    let (plain_tuples, inline_tuples, none_tuples) = (plain.tuples(), inline.tuples(), none.tuples());
+    let without: Vec<(Vec<u8>, u64)> =
+        plain_tuples.iter().filter(|(key, _)| key.first() != Some(&5)).cloned().collect();
+    assert!(without == none_tuples, "the tree with no positions is not the plain tree less its position runs");
+    assert_eq!(plain_tuples.len(), inline_tuples.len(), "inline holds another number of tuples");
+    let distinct = |tuples: &[(Vec<u8>, u64)]| {
+        tuples.iter().enumerate().filter(|&(at, (key, _))| at == 0 || tuples[at - 1].0 != *key).count()
+    };
+    println!(
+        "P7AGREE content: plain {} tuples under {} keys; inline {} tuples under {} keys; no positions {} tuples under {} keys (the plain tree less its position runs, identical)",
+        plain_tuples.len(),
+        distinct(&plain_tuples),
+        inline_tuples.len(),
+        distinct(&inline_tuples),
+        none_tuples.len(),
+        distinct(&none_tuples)
+    );
+    for (slot, name) in ["positions inline", "no positions"].into_iter().enumerate() {
+        println!(
+            "P7AGREE top {LIMIT} by the shared score, {name} against the plain tree by cursors: {} queries with the same ids, {} with the same scores and other ids, {} with scores that differ",
+            tops[slot][0], tops[slot][1], tops[slot][2]
+        );
+    }
+    println!("P7AGREE {compared} hits compared; {frequencies} document frequencies of the inline stand-in equal to the plain tree's run counts");
+    spike_set_fixed(false);
+    spike_set_merge_runs(false);
+    spike_set_positions(0);
 }
 
 // ---- measurement ---------------------------------------------------------------------------------
@@ -1487,6 +1712,7 @@ impl Run<'_> {
         let (mut apply, mut total, mut analysis) =
             (Vec::with_capacity(commits), Vec::with_capacity(commits), Duration::ZERO);
         let phases_before: Vec<u64> = PROF.iter().map(|slot| slot.load(Ordering::Relaxed)).collect();
+        let staged_before: Vec<u64> = SPIKE_STAGED.iter().map(|slot| slot.load(Ordering::Relaxed)).collect();
         let started = Instant::now();
         for _ in 0..commits {
             let changes = workload.changes(kind, per_commit);
@@ -1507,6 +1733,20 @@ impl Run<'_> {
             let spent = PROF[slot].load(Ordering::Relaxed) - phases_before[slot];
             timed += spent;
             phases.push_str(&format!(" {phase} {:.2}", spent as f64 / 1e3 / documents));
+        }
+        if name.starts_with("tree") {
+            let staged: Vec<u64> = SPIKE_STAGED
+                .iter()
+                .zip(&staged_before)
+                .map(|(slot, before)| slot.load(Ordering::Relaxed) - before)
+                .collect();
+            println!(
+                "P7KEYS side={name} phase={label}: {:.1} tuples and {:.1} distinct keys staged per add or remove batch ({} batches), {:.1} tuples per document",
+                staged[1] as f64 / staged[0].max(1) as f64,
+                staged[2] as f64 / staged[0].max(1) as f64,
+                staged[0],
+                staged[1] as f64 / documents / if kind == Kind::Update { 2.0 } else { 1.0 },
+            );
         }
         if timed > 0 {
             println!(
@@ -1843,9 +2083,19 @@ fn ftp5_measure() {
     assert!(lines.len() > documents, "the corpus holds a pool after the base documents");
     let configuration = config();
     let analyzer = &configuration.analyzer;
-    let queries = query_set(analyzer, &lines[..documents], per_shape, 11);
+    let mut queries = query_set(analyzer, &lines[..documents], per_shape, 11);
+    // P7: where the tree keeps positions. With none it cannot answer a phrase: those queries
+    // are left out (the per-query digests of the other shapes still compare across runs).
+    let positions = match std::env::var("FTP_POSITIONS").as_deref() {
+        Ok("inline") => 1u8,
+        Ok("none") => 2,
+        _ => 0,
+    };
+    if positions == 2 {
+        queries.retain(|query| !matches!(query.model, Shape::Phrase(_)));
+    }
     // The base documents, then every create and update takes the next line of the pool.
-    let needed = 2 * (ops + batches * 100) + 3 * concurrent + 16;
+    let needed = 2 * (2 * ops + batches * 100) + 3 * concurrent + 16;
     assert!(lines.len() - documents >= needed, "pool too small");
     let mut workload = Workload::new(&lines, documents + needed, seed);
     let sample: usize =
@@ -1873,7 +2123,7 @@ fn ftp5_measure() {
         }
         "tree-asbuilt" | "tree-fixed" => {
             spike_set_fixed(side_name == "tree-fixed");
-            tree = Some(TreeSide::new());
+            tree = Some(TreeSide::with_positions(positions));
         }
         "seg" | "seg-skip" => {
             // Item 2, the bulk build, on a store of its own: one sealed segment.
@@ -1961,6 +2211,10 @@ fn ftp5_measure() {
     run.write_phase(&mut workload, "create-x1", Kind::Create, ops, 1);
     run.write_phase(&mut workload, "update-x1", Kind::Update, ops, 1);
     run.write_phase(&mut workload, "delete-x1", Kind::Delete, ops, 1);
+    // P7: small batches, the same number of documents as the single-document phases.
+    run.write_phase(&mut workload, "create-x10", Kind::Create, ops / 10, 10);
+    run.write_phase(&mut workload, "update-x10", Kind::Update, ops / 10, 10);
+    run.write_phase(&mut workload, "delete-x10", Kind::Delete, ops / 10, 10);
     run.write_phase(&mut workload, "create-x100", Kind::Create, batches, 100);
     run.write_phase(&mut workload, "update-x100", Kind::Update, batches, 100);
     run.write_phase(&mut workload, "delete-x100", Kind::Delete, batches, 100);
@@ -2000,10 +2254,7 @@ fn ftp5_measure() {
         );
         store.flush();
         buffered.rest();
-        let merged = TreeSide {
-            published: ArcSwap::from_pointee(store.snapshot().tree.clone()),
-            attribute: ArcStr::from("text"),
-        };
+        let merged = TreeSide::over(store.snapshot().tree.clone(), 0);
         let (count, hash) = merged.content_digest();
         println!("P5CONTENT tuples={count} digest={hash:016x}");
     }
@@ -2016,4 +2267,5 @@ fn ftp5_measure() {
     spike_set_blocked(false);
     spike_set_delta_terms(false);
     spike_set_merge_runs(false);
+    spike_set_positions(0);
 }
