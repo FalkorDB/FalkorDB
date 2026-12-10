@@ -1,0 +1,13 @@
+
+running 1 test
+test index::falkordb::vector::tests::insert_cost ... {"kind":"build","size":4000,"threads":8,"wall_s":0.1,"cpu_s":0.2,"load":"2.27 2.88 3.68"}
+{"kind":"insert","size":4000,"l_build":64,"rep":0,"cpu_us":41.9,"wall_us":41.9,"dist":1158,"dist_search":840,"dist_prune":288,"dist_back":30,"back_prunes":0.04,"ns_per_dist":36.2,"us_search":30.7,"us_prune":4.1,"us_back":6.5,"us_back_prune":0.3,"us_cow":0.2,"cow_pages":0.26,"cow_kb":2.3,"load":"2.27 2.88 3.68"}
+{"kind":"build","size":20000,"threads":8,"wall_s":0.4,"cpu_s":1.6,"load":"2.27 2.88 3.68"}
+{"kind":"insert","size":20000,"l_build":64,"rep":0,"cpu_us":54.4,"wall_us":54.5,"dist":1567,"dist_search":1206,"dist_prune":309,"dist_back":52,"back_prunes":0.07,"ns_per_dist":34.7,"us_search":41.6,"us_prune":4.3,"us_back":8.2,"us_back_prune":0.5,"us_cow":1.4,"cow_pages":1.29,"cow_kb":11.5,"load":"2.27 2.88 3.68"}
+{"kind":"insert","size":20000,"l_build":100,"rep":0,"cpu_us":73.5,"wall_us":73.6,"dist":2180,"dist_search":1607,"dist_prune":510,"dist_back":63,"back_prunes":0.08,"ns_per_dist":33.7,"us_search":57.7,"us_prune":6.6,"us_back":8.9,"us_back_prune":0.6,"us_cow":0.8,"cow_pages":1.29,"cow_kb":11.5,"load":"2.27 2.88 3.68"}
+{"kind":"merge","size":20000,"threads":1,"rep":0,"inserted":500,"rounds":1,"cpu_us_per_vec":80.0,"wall_us_per_vec":80.0,"dist_per_vec":2335,"ns_per_dist":34.3,"cpu_search_ms":32.7,"ns_search_ms":32.7,"ns_back_ms":3.7,"ns_apply_ms":0.2,"ns_entry_ms":0.7,"cpu_walk_ms":2.2,"ns_walk_ms":2.2,"walk_dist":0,"ns_blocks_ms":0.0,"ns_delete_ms":0.5,"cpu_total_ms":40.0,"ns_total_ms":40.0,"repruned":0,"blocks_copied":641,"blocks_total":641,"load":"2.27 2.88 3.68"}
+{"kind":"merge","size":20000,"threads":4,"rep":0,"inserted":500,"rounds":1,"cpu_us_per_vec":85.8,"wall_us_per_vec":32.9,"dist_per_vec":2335,"ns_per_dist":36.7,"cpu_search_ms":35.7,"ns_search_ms":9.4,"ns_back_ms":3.6,"ns_apply_ms":0.1,"ns_entry_ms":0.7,"cpu_walk_ms":2.1,"ns_walk_ms":2.1,"walk_dist":0,"ns_blocks_ms":0.0,"ns_delete_ms":0.5,"cpu_total_ms":42.9,"ns_total_ms":16.4,"repruned":0,"blocks_copied":641,"blocks_total":641,"load":"2.27 2.88 3.68"}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 956 filtered out; finished in 0.86s
+

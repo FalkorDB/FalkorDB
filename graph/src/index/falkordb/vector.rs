@@ -39,6 +39,22 @@ use crate::index::falkordb::data_structures::cow_btree::CowBTree;
 
 /// SPIKE W1 temporary timers: nanoseconds and counts, summed across inserts. Read with
 /// `GRAPH.DEBUG VSTATS`.
+/// SPIKE IC (#4030): this thread's insert distances by phase (search, prune, back edges) and
+/// back-edge re-prunes, for `VectorIndex::insert` only (the merge counts its own).
+pub mod ic {
+    use std::cell::Cell;
+    thread_local! {
+        pub static D: [Cell<u64>; 4] = const { [Cell::new(0), Cell::new(0), Cell::new(0), Cell::new(0)] };
+    }
+    pub const SEARCH: usize = 0;
+    pub const PRUNE: usize = 1;
+    pub const BACK: usize = 2;
+    pub const BACK_PRUNES: usize = 3;
+    pub fn add(i: usize, n: u64) { D.with(|d| d[i].set(d[i].get() + n)); }
+    #[must_use]
+    pub fn get(i: usize) -> u64 { D.with(|d| d[i].get()) }
+}
+
 pub mod w1 {
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
     use std::time::Instant;
@@ -3961,6 +3977,7 @@ impl VectorIndex {
             let t_bp = std::time::Instant::now();
             let nl = self.robust_prune(store, m, &mut pool, self.params.r);
             w1::since(w1::BACK_PRUNE, t_bp);
+            ic::add(ic::BACK_PRUNES, 1);
             self.set_list(m, &nl);
             self.note_prune(m, nl.len());
             for x in cur.iter().copied().chain(std::iter::once(id)) {
@@ -4107,6 +4124,7 @@ impl VectorIndex {
             return;
         }
         let mut pool = vec![];
+        let ic_d0 = mdist();
         let t_s = std::time::Instant::now();
         SCRATCH.with(|sc| {
             self.search_into(
@@ -4119,9 +4137,13 @@ impl VectorIndex {
             );
         });
         w1::since(w1::SEARCH, t_s);
+        let ic_d1 = mdist();
+        ic::add(ic::SEARCH, ic_d1 - ic_d0);
         let t_p = std::time::Instant::now();
         let out = self.robust_prune(store, id, &mut pool, self.params.r);
         w1::since(w1::PRUNE, t_p);
+        let ic_d2 = mdist();
+        ic::add(ic::PRUNE, ic_d2 - ic_d1);
         self.set_list(id, &out);
         self.note_prune(id, out.len());
         self.clear_dead(id);
@@ -4129,6 +4151,7 @@ impl VectorIndex {
         let t_b = std::time::Instant::now();
         self.back_edges(store, id, &out);
         w1::since(w1::BACK, t_b);
+        ic::add(ic::BACK, mdist() - ic_d2);
         if let Some(old) = old {
             w1::add(w1::REISSUES, 1);
             self.keep_orphans(id, &old);
@@ -11532,6 +11555,151 @@ mod tests {
             per.push((n, thread_cpu_ns() - c0, t0.elapsed().as_nanos() as u64, mdist() - d0));
         }
         (p, per)
+    }
+
+    /// SPIKE IC (#4030): the fold/merge insert gap, split. Targets: prefixes of SIFT1M
+    /// (`IC_SIZES`, default 4,000 / 50,000 / 300,000 / 995,000), each built once by the CREATE
+    /// INDEX path (`build_main`, main's settings, `IC_BUILD_T` threads). The same `IC_N` (5,000)
+    /// vectors, SIFT1M's last, are inserted one at a time on this thread by `VectorIndex::insert`
+    /// (W's and the fold's insert) into a clone of the target, its pages shared until written as
+    /// a fold's copy is, with L_build 64 (and `IC_WIDE`, 100, on the largest); then merged into the
+    /// largest by `merge` with `IC_MERGE_T` (1, 4) threads. `IC_R` (3) runs per cell. One JSON line
+    /// per build and per run.
+    #[test]
+    #[ignore = "measurement"]
+    #[allow(clippy::too_many_lines)]
+    fn insert_cost() {
+        use std::io::Read;
+        use std::sync::atomic::Ordering::Relaxed;
+        let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.into());
+        let list = |k: &str, d: &str| -> Vec<usize> {
+            env(k, d).split(',').filter(|x| !x.is_empty()).map(|x| x.parse().unwrap()).collect()
+        };
+        let sizes = list("IC_SIZES", "4000,50000,300000,995000");
+        let n_ins: usize = env("IC_N", "5000").parse().unwrap();
+        let reps: usize = env("IC_R", "3").parse().unwrap();
+        let build_t: usize = env("IC_BUILD_T", "8").parse().unwrap();
+        let wide = list("IC_WIDE", "100");
+        let merge_t = list("IC_MERGE_T", "1,4");
+        let total = 1_000_000usize;
+        let base = env(
+            "IC_BASE",
+            "/private/tmp/claude-501/s/569783219485/scratchpad/sift1m/sift1m_base.bin",
+        );
+        let load = || {
+            std::process::Command::new("sysctl")
+                .args(["-n", "vm.loadavg"])
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().replace(['{', '}'], "").trim().to_string())
+                .unwrap_or_default()
+        };
+        let t = std::time::Instant::now();
+        let mut fh = std::fs::File::open(&base).expect("SIFT1M raw f32");
+        let mut buf = vec![0u8; total * 128 * 4];
+        fh.read_exact(&mut buf).unwrap();
+        let mut store = AttributeStore::new();
+        let ids: Vec<u64> = (0..total as u64).collect();
+        for (k, c) in ids.chunks(4096).enumerate() {
+            let vs: Vec<Vec<f32>> = buf[k * 4096 * 512..(k * 4096 + c.len()) * 512]
+                .chunks_exact(512)
+                .map(|r| r.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect())
+                .collect();
+            put_rows(&mut store, c, &vs);
+        }
+        drop(buf);
+        eprintln!("IC store {total} {:.1}s", t.elapsed().as_secs_f64());
+        let ins: Vec<u64> = ids[total - n_ins..].to_vec();
+        let params = VectorParams::new(128, 32, 200, 10);
+        let largest = *sizes.iter().max().unwrap();
+        assert!(largest <= total - n_ins);
+        let w1_idx = [w1::SEARCH, w1::PRUNE, w1::BACK, w1::BACK_PRUNE, w1::COW, w1::COW_N, w1::COW_B];
+        for &size in &sizes {
+            let l0 = load();
+            let t = std::time::Instant::now();
+            let c = thread_cpu_ns();
+            let (mut target, wcpu) = build_main(params.clone(), 0, &store, &ids[..size], build_t, true);
+            println!(
+                "{{\"kind\":\"build\",\"size\":{size},\"threads\":{build_t},\"wall_s\":{:.1},\"cpu_s\":{:.1},\"load\":\"{l0}\"}}",
+                t.elapsed().as_secs_f64(),
+                (thread_cpu_ns() - c + wcpu) as f64 / 1e9
+            );
+            // In-degrees for W's insert (its reachability guard), as `fc1_fold` recounts them.
+            target.indeg = CowVec::new(0);
+            let tids: Vec<u32> = target.recs.ids().collect();
+            for id in tids {
+                let links = target.links(id).to_vec();
+                for x in links {
+                    let d = target.indeg.get(x as usize);
+                    target.indeg.set(x as usize, d + 1);
+                }
+            }
+            let mut widths = vec![64usize];
+            if size == largest {
+                widths.extend(&wide);
+            }
+            for &w in &widths {
+                for rep in 0..reps {
+                    let l0 = load();
+                    let mut p = target.clone();
+                    p.params.l_build = w;
+                    let a0: Vec<u64> = w1_idx.iter().map(|&i| w1::C[i].load(Relaxed)).collect();
+                    let i0: Vec<u64> = (0..4).map(ic::get).collect();
+                    let d0 = mdist();
+                    let c0 = thread_cpu_ns();
+                    let t0 = std::time::Instant::now();
+                    for &x in &ins {
+                        p.insert(&store, x);
+                    }
+                    let cpu = (thread_cpu_ns() - c0) as f64 / 1e3 / n_ins as f64;
+                    let wall = t0.elapsed().as_nanos() as f64 / 1e3 / n_ins as f64;
+                    let dist = (mdist() - d0) as f64 / n_ins as f64;
+                    let a: Vec<f64> = w1_idx
+                        .iter()
+                        .zip(&a0)
+                        .map(|(&i, &v)| (w1::C[i].load(Relaxed) - v) as f64 / n_ins as f64)
+                        .collect();
+                    let iv: Vec<f64> = (0..4).map(|i| (ic::get(i) - i0[i]) as f64 / n_ins as f64).collect();
+                    println!(
+                        "{{\"kind\":\"insert\",\"size\":{size},\"l_build\":{w},\"rep\":{rep},\"cpu_us\":{cpu:.1},\"wall_us\":{wall:.1},\"dist\":{dist:.0},\"dist_search\":{:.0},\"dist_prune\":{:.0},\"dist_back\":{:.0},\"back_prunes\":{:.2},\"ns_per_dist\":{:.1},\"us_search\":{:.1},\"us_prune\":{:.1},\"us_back\":{:.1},\"us_back_prune\":{:.1},\"us_cow\":{:.1},\"cow_pages\":{:.2},\"cow_kb\":{:.1},\"load\":\"{l0}\"}}",
+                        iv[0], iv[1], iv[2], iv[3],
+                        cpu * 1e3 / dist,
+                        a[0] / 1e3, a[1] / 1e3, a[2] / 1e3, a[3] / 1e3, a[4] / 1e3, a[5], a[6] / 1e3,
+                    );
+                }
+            }
+            if size == largest && !merge_t.is_empty() {
+                let mut s = VectorSet::with(params.clone(), 0, n_ins, true);
+                s.build_main = true;
+                s.main = Arc::new(target);
+                for &id in &ins {
+                    s.apply(&mut vec![(id, true)], &store);
+                }
+                assert_eq!(s.frozen.len(), 1, "the {n_ins} inserts freeze as one graph");
+                let input = s.merge_input().unwrap();
+                for &th in &merge_t {
+                    for rep in 0..reps {
+                        let l0 = load();
+                        let (m2, st) = merge(&input, &store, th, 0);
+                        let n = st.inserted.max(1) as f64;
+                        println!(
+                            "{{\"kind\":\"merge\",\"size\":{size},\"threads\":{th},\"rep\":{rep},\"inserted\":{},\"rounds\":{},\"cpu_us_per_vec\":{:.1},\"wall_us_per_vec\":{:.1},\"dist_per_vec\":{:.0},\"ns_per_dist\":{:.1},\"cpu_search_ms\":{:.1},\"ns_search_ms\":{:.1},\"ns_back_ms\":{:.1},\"ns_apply_ms\":{:.1},\"ns_entry_ms\":{:.1},\"cpu_walk_ms\":{:.1},\"ns_walk_ms\":{:.1},\"walk_dist\":{},\"ns_blocks_ms\":{:.1},\"ns_delete_ms\":{:.1},\"cpu_total_ms\":{:.1},\"ns_total_ms\":{:.1},\"repruned\":{},\"blocks_copied\":{},\"blocks_total\":{},\"load\":\"{l0}\"}}",
+                            st.inserted, st.rounds,
+                            st.cpu_total as f64 / 1e3 / n,
+                            st.ns_total as f64 / 1e3 / n,
+                            st.dist_total as f64 / n,
+                            st.cpu_total as f64 / st.dist_total.max(1) as f64,
+                            st.cpu_search as f64 / 1e6, st.ns_search as f64 / 1e6,
+                            st.ns_back as f64 / 1e6, st.ns_apply as f64 / 1e6, st.ns_entry as f64 / 1e6,
+                            st.cpu_walk as f64 / 1e6, st.ns_walk as f64 / 1e6, st.walk_dist,
+                            st.ns_blocks as f64 / 1e6, st.ns_delete as f64 / 1e6,
+                            st.cpu_total as f64 / 1e6, st.ns_total as f64 / 1e6,
+                            st.repruned, st.blocks_copied, st.blocks_total,
+                        );
+                        drop(m2);
+                    }
+                }
+            }
+        }
     }
 
     /// SPIKE FC1: on J2's backlog states (same setup, seeds and order, so A matches J2's), the
