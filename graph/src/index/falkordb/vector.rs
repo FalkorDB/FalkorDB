@@ -701,6 +701,143 @@ pub mod wc {
     }
 }
 
+/// SPIKE PL (#4030, the pipeline): Writer → Folder(s) → Merger over one ordered list per version
+/// (main, then graphs oldest to newest). Needs design B (`FALKORDB_VECTOR_W_PER_COMMIT=1`).
+/// - The writer, after each commit, claims each consecutive run of unclaimed, unready frozen
+///   graphs once it holds `RUN_VECS` entries or `RUN_GRAPHS` graphs (or it can no longer grow: a
+///   ready or claimed entry follows it; or the quiet second; or DRAIN) and pushes a fold task. A
+///   frozen graph of F entries is ready as it is (no fold).
+/// - Folders (`FALKORDB_VECTOR_PL_FOLDERS` threads) fold a run into P (a copy of its largest
+///   graph, the others inserted oldest first, newest wins) and publish P in place of exactly that
+///   run, so folds may finish in any order. P is ready.
+/// - The merger, one at a time, takes the longest run of ready, unclaimed entries starting at the
+///   head, in list order; when the head is not ready it waits for the next signal.
+/// - Re-fold: while a merge runs, more than `REFOLD` ready unclaimed entries in a row behind it
+///   are claimed and folded into one P.
+/// - Each entry is owned by at most one task: a claim flag on the graph ([`PlMark`]).
+/// - The cap: writes wait while the list holds more than `WC_CAP_GRAPHS` graphs or more than
+///   `WC_CAP_VECS` entries wait unfolded (unready).
+pub mod pl {
+    use std::sync::atomic::{AtomicU64, AtomicU8, Ordering::Relaxed};
+    pub static ON: AtomicU8 = AtomicU8::new(255);
+    pub static FOLDERS: AtomicU64 = AtomicU64::new(u64::MAX);
+    #[must_use]
+    pub fn on() -> bool {
+        let m = ON.load(Relaxed);
+        if m != 255 {
+            return m == 1;
+        }
+        let m = u8::from(
+            super::wc::on() && std::env::var("FALKORDB_VECTOR_PIPELINE").is_ok_and(|v| v == "1"),
+        );
+        ON.store(m, Relaxed);
+        m == 1
+    }
+    fn env(
+        cell: &AtomicU64,
+        name: &str,
+        default: u64,
+    ) -> u64 {
+        let m = cell.load(Relaxed);
+        if m != u64::MAX {
+            return m;
+        }
+        let m = std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default);
+        cell.store(m, Relaxed);
+        m
+    }
+    #[must_use]
+    pub fn folders() -> usize {
+        env(&FOLDERS, "FALKORDB_VECTOR_PL_FOLDERS", 1).max(1) as usize
+    }
+    pub const RUN_VECS: u64 = 4096;
+    pub const RUN_GRAPHS: usize = 8;
+    pub const REFOLD: usize = 3;
+    pub const QUIET_NS: u64 = 1_000_000_000;
+    pub const TASKS: usize = 0;
+    pub const REFOLDS: usize = 1;
+    pub const QUIET_TASKS: usize = 2;
+    pub const READY_FULL: usize = 3;
+    pub const OUT_OF_ORDER: usize = 4;
+    pub const HEAD_BLOCKED: usize = 5;
+    pub const NS_HEAD_BLOCKED: usize = 6;
+    pub const NS_CPU_REFOLD: usize = 7;
+    pub const VEC_REFOLD: usize = 8;
+    pub const CLAIM_FAILS: usize = 9;
+    pub const DISCARDED: usize = 10;
+    pub const LIST_MAX: usize = 11;
+    pub const QUEUE_MAX: usize = 12;
+    pub const NS_CPU_FOLD: usize = 13;
+    pub const VEC_FOLD: usize = 14;
+    const NAMES: [&str; 15] = [
+        "pl_tasks", "pl_refolds", "pl_quiet_tasks", "pl_ready_full", "pl_out_of_order",
+        "pl_head_blocked", "pl_ns_head_blocked", "pl_ns_cpu_refold", "pl_vec_refold",
+        "pl_claim_fails", "pl_discarded", "pl_list_max", "pl_queue_max", "pl_ns_cpu_fold",
+        "pl_vec_fold",
+    ];
+    pub static C: [AtomicU64; 15] = [const { AtomicU64::new(0) }; 15];
+    pub fn add(i: usize, v: u64) { C[i].fetch_add(v, Relaxed); }
+    pub fn max(i: usize, v: u64) { C[i].fetch_max(v, Relaxed); }
+    #[must_use]
+    pub fn snapshot() -> Vec<(&'static str, u64)> {
+        NAMES.iter().zip(&C).map(|(n, c)| (*n, c.load(Relaxed))).collect()
+    }
+    /// Since when (unix ns) the merger is free, the head is not ready and a ready entry waits
+    /// behind it; 0 when not.
+    pub static BLOCKED_SINCE: AtomicU64 = AtomicU64::new(0);
+    /// A merge starts: close a blocked episode.
+    pub fn merge_starts() {
+        let s = BLOCKED_SINCE.swap(0, Relaxed);
+        if s > 0 {
+            add(NS_HEAD_BLOCKED, super::w4::unix_ns().saturating_sub(s));
+        }
+    }
+    /// The merger found the head not ready with ready work behind it.
+    pub fn blocked() {
+        if BLOCKED_SINCE.compare_exchange(0, super::w4::unix_ns(), Relaxed, Relaxed).is_ok() {
+            add(HEAD_BLOCKED, 1);
+        }
+    }
+}
+
+/// SPIKE PL: a frozen graph's pipeline state, shared by every version holding it (the graph is
+/// immutable; these flags are not part of it): whether a task owns it, whether the merger may take
+/// it, and when it froze. A clone (a fold's copy) starts unclaimed, unready.
+#[derive(Default)]
+pub struct PlMark {
+    pub claimed: std::sync::atomic::AtomicBool,
+    pub ready: std::sync::atomic::AtomicBool,
+    pub t_frozen: std::sync::atomic::AtomicU64,
+}
+
+impl Clone for PlMark {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PlMark {
+    #[must_use]
+    pub fn claim(&self) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.claimed.compare_exchange(false, true, SeqCst, SeqCst).is_ok()
+    }
+    pub fn release(&self) {
+        self.claimed.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+    #[must_use]
+    pub fn is_claimed(&self) -> bool {
+        self.claimed.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    #[must_use]
+    pub fn is_ready(&self) -> bool {
+        self.ready.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    pub fn set_ready(&self) {
+        self.ready.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 /// SPIKE P1: early prefetch in the greedy search (`search_into`, so reads, W inserts and merge
 /// inserts alike). Off by default; nothing the search decides changes, only when loads start.
 ///
@@ -3078,6 +3215,8 @@ pub struct VectorIndex {
     pdeg: CowVec<u8>,
     /// SPIKE MF: how many frozen graphs this frozen-list entry stands for (P: those folded).
     pub span: u32,
+    /// SPIKE PL: claim, ready and freeze time (not copied by a clone).
+    pub pl: PlMark,
 }
 
 impl VectorIndex {
@@ -3097,6 +3236,7 @@ impl VectorIndex {
             live: 0,
             entry: EMPTY,
             span: 1,
+            pl: PlMark::default(),
         }
     }
 
@@ -4573,6 +4713,10 @@ impl VectorSet {
         if !fc::on() {
             return 0;
         }
+        // SPIKE PL: the graphs a read searches beyond main.
+        if pl::on() {
+            return self.frozen.len();
+        }
         if wc::on() {
             return self
                 .wc_base()
@@ -4634,6 +4778,15 @@ impl VectorSet {
         if !wc::on() {
             return 0;
         }
+        // SPIKE PL: entries not yet folded (unready graphs).
+        if pl::on() {
+            return self
+                .frozen
+                .iter()
+                .filter(|g| !g.pl.is_ready())
+                .map(|g| Self::entries_of(g))
+                .sum();
+        }
         self.wc_base().map_or(0, |b| {
             self.frozen
                 .iter()
@@ -4665,7 +4818,7 @@ impl VectorSet {
     /// SPIKE WC: the base and every graph after it (all that wait behind it).
     #[must_use]
     pub fn fold_input(&self) -> Option<(Arc<VectorIndex>, Vec<Arc<VectorIndex>>)> {
-        if !fc::on() {
+        if !fc::on() || pl::on() {
             return None;
         }
         if wc::on() {
@@ -4736,6 +4889,182 @@ impl VectorSet {
         self.params.dim
     }
 
+    /// SPIKE PL: claim every graph of `run`, or none (a graph another task claimed first: the
+    /// ones taken are released).
+    #[must_use]
+    pub fn pl_claim_all(run: &[Arc<VectorIndex>]) -> bool {
+        for (i, g) in run.iter().enumerate() {
+            if !g.pl.claim() {
+                for h in &run[..i] {
+                    h.pl.release();
+                }
+                pl::add(pl::CLAIM_FAILS, 1);
+                return false;
+            }
+        }
+        true
+    }
+
+    /// SPIKE PL: the longest run of ready, unclaimed entries starting at the head; empty when the
+    /// head is not ready or a task owns it. Planted bug 7: the first such run anywhere.
+    #[must_use]
+    pub fn pl_merge_run(&self) -> Vec<Arc<VectorIndex>> {
+        let ok = |g: &Arc<VectorIndex>| g.pl.is_ready() && !g.pl.is_claimed();
+        let from = if fc::bug() == 7 {
+            self.frozen.iter().position(ok).unwrap_or(self.frozen.len())
+        } else {
+            0
+        };
+        self.frozen[from..].iter().take_while(|g| ok(g)).cloned().collect()
+    }
+
+    /// SPIKE PL: whether the head is not ready (or owned) while a ready, unclaimed entry waits
+    /// behind it: the merger is held by order.
+    #[must_use]
+    pub fn pl_head_blocked(&self) -> bool {
+        self.frozen.first().is_some_and(|h| !h.pl.is_ready() || h.pl.is_claimed())
+            && self.frozen.iter().any(|g| g.pl.is_ready() && !g.pl.is_claimed())
+    }
+
+    /// SPIKE PL: the writer's fold tasks: each maximal run of consecutive unclaimed, unready
+    /// graphs, cut into runs of `RUN_VECS` entries or `RUN_GRAPHS` graphs; the rest of a run too
+    /// when it can no longer grow (an entry follows it) or `all` (the quiet second; DRAIN). A rest
+    /// of one graph is marked ready instead (nothing to fold). Each returned run is claimed.
+    #[must_use]
+    pub fn pl_claim_folds(
+        &self,
+        all: bool,
+    ) -> Vec<Vec<Arc<VectorIndex>>> {
+        let all = all || wc::drain();
+        let free = |g: &Arc<VectorIndex>| !g.pl.is_ready() && !g.pl.is_claimed();
+        let n = self.frozen.len();
+        let mut runs = vec![];
+        let mut i = 0;
+        while i < n {
+            if !free(&self.frozen[i]) {
+                i += 1;
+                continue;
+            }
+            let mut j = i;
+            while j < n && free(&self.frozen[j]) {
+                j += 1;
+            }
+            let mut s = i;
+            let mut vecs = 0u64;
+            for k in i..j {
+                vecs += Self::entries_of(&self.frozen[k]);
+                if vecs >= pl::RUN_VECS || k + 1 - s >= pl::RUN_GRAPHS {
+                    runs.push(self.frozen[s..=k].to_vec());
+                    s = k + 1;
+                    vecs = 0;
+                }
+            }
+            if s < j && (j < n || all) {
+                runs.push(self.frozen[s..j].to_vec());
+            }
+            i = j;
+        }
+        runs.retain(|run| {
+            if !Self::pl_claim_all(run) {
+                return false;
+            }
+            if run.len() == 1 {
+                run[0].pl.set_ready();
+                run[0].pl.release();
+                return false;
+            }
+            true
+        });
+        runs
+    }
+
+    /// SPIKE PL: re-fold: the first run of more than `REFOLD` ready, unclaimed entries in a row,
+    /// claimed (the caller checks a merge runs). Planted bug 8: every ready, unclaimed entry,
+    /// in a row or not.
+    #[must_use]
+    pub fn pl_claim_refold(&self) -> Option<Vec<Arc<VectorIndex>>> {
+        let ok = |g: &Arc<VectorIndex>| g.pl.is_ready() && !g.pl.is_claimed();
+        if fc::bug() == 8 {
+            let run: Vec<_> = self.frozen.iter().filter(|g| ok(g)).cloned().collect();
+            return (run.len() > pl::REFOLD && Self::pl_claim_all(&run)).then_some(run);
+        }
+        let n = self.frozen.len();
+        let mut i = 0;
+        while i < n {
+            if !ok(&self.frozen[i]) {
+                i += 1;
+                continue;
+            }
+            let mut j = i;
+            while j < n && ok(&self.frozen[j]) {
+                j += 1;
+            }
+            if j - i > pl::REFOLD {
+                let run = self.frozen[i..j].to_vec();
+                if Self::pl_claim_all(&run) {
+                    return Some(run);
+                }
+            }
+            i = j;
+        }
+        None
+    }
+
+    /// SPIKE PL: this published version with `p` in place of exactly `run` (consecutive, by
+    /// identity), if it still is there. Returns the version, P's position and whether an older
+    /// entry is still unfolded (this fold finished before an older one). Planted bug 6: P goes
+    /// to the end of the list; bug 8 (with its re-fold): a run not in a row goes where its first
+    /// graph was.
+    #[must_use]
+    pub fn install_pl_fold(
+        &self,
+        run: &[Arc<VectorIndex>],
+        p: &Arc<VectorIndex>,
+    ) -> Option<(Self, usize, bool)> {
+        let pos: Vec<usize> = run
+            .iter()
+            .map(|g| self.frozen.iter().position(|x| Arc::ptr_eq(x, g)))
+            .collect::<Option<_>>()?;
+        let bug = fc::bug();
+        if !pos.windows(2).all(|w| w[1] == w[0] + 1) && bug != 8 {
+            return None;
+        }
+        let at = pos[0];
+        let mut list = Vec::with_capacity(self.frozen.len() + 1 - run.len());
+        for (i, g) in self.frozen.iter().enumerate() {
+            if i == at && bug != 6 {
+                list.push(Arc::clone(p));
+            }
+            if !pos.contains(&i) {
+                list.push(Arc::clone(g));
+            }
+        }
+        if bug == 6 {
+            list.push(Arc::clone(p));
+        }
+        let out_of_order = self.frozen[..at].iter().any(|g| !g.pl.is_ready());
+        let mut s = self.clone();
+        s.frozen = Arc::new(list);
+        s.folds += 1;
+        Some((s, at, out_of_order))
+    }
+
+    /// SPIKE PL: whether this index's merge flag is set (a merge runs).
+    #[must_use]
+    pub fn merge_running(&self) -> bool {
+        self.merging.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// SPIKE PL: when the newest unclaimed, unready graph froze (unix ns); 0 when none.
+    #[must_use]
+    pub fn pl_newest_free_frozen(&self) -> u64 {
+        self.frozen
+            .iter()
+            .rev()
+            .find(|g| !g.pl.is_ready() && !g.pl.is_claimed())
+            .map_or(0, |g| g.pl.t_frozen.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
     /// Graphs searched per query: main (once it has nodes), the frozen ones and W.
     #[must_use]
     pub fn graphs(&self) -> usize {
@@ -4759,6 +5088,14 @@ impl VectorSet {
         );
         // A frozen graph's links never change: its in-degrees are not needed.
         Arc::make_mut(&mut full).indeg = CowVec::new(0);
+        if pl::on() {
+            full.pl.t_frozen.store(w4::unix_ns(), std::sync::atomic::Ordering::SeqCst);
+            // A graph of F entries goes to the merger as it is.
+            if self.f > 0 && Self::entries_of(&full) >= self.f as u64 {
+                full.pl.set_ready();
+                pl::add(pl::READY_FULL, 1);
+            }
+        }
         Arc::make_mut(&mut self.frozen).push(full);
         w1::add(w1::FREEZES, 1);
     }
@@ -5386,6 +5723,10 @@ impl VectorSet {
         if !self.tomb || !w4::on() || self.frozen.is_empty() || self.building {
             return false;
         }
+        if pl::on() {
+            return !self.merging.load(std::sync::atomic::Ordering::SeqCst)
+                && !self.pl_merge_run().is_empty();
+        }
         if wc::on() {
             return self.wc_ready();
         }
@@ -5417,11 +5758,20 @@ impl VectorSet {
         if self.frozen.is_empty() {
             return None;
         }
-        // SPIKE WC: the merge takes the first graph (P) alone.
-        let take = if wc::on() { 1 } else { self.frozen.len() };
+        // SPIKE WC: the merge takes the first graph (P) alone. SPIKE PL: the ready run at the head.
+        let consumed = if pl::on() {
+            let run = self.pl_merge_run();
+            if run.is_empty() {
+                return None;
+            }
+            run
+        } else {
+            let take = if wc::on() { 1 } else { self.frozen.len() };
+            self.frozen[..take].to_vec()
+        };
         Some(MergeInput {
             main: Arc::clone(&self.main),
-            consumed: self.frozen[..take].to_vec(),
+            consumed,
             merged: self.merged,
             read_frozen: Arc::clone(&self.frozen),
             d4_id: d4::MERGE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1,
@@ -5439,6 +5789,27 @@ impl VectorSet {
         bug: u8,
     ) -> Option<Self> {
         let k = input.consumed.len();
+        // SPIKE PL: planted bug 7 merges a ready run that is not at the head: it leaves the list
+        // wherever it is.
+        if pl::on() && fc::bug() == 7 {
+            if !Arc::ptr_eq(&self.main, &input.main)
+                || !input.consumed.iter().all(|c| self.frozen.iter().any(|g| Arc::ptr_eq(g, c)))
+            {
+                return None;
+            }
+            let mut s = self.clone();
+            s.main = main2;
+            s.frozen = Arc::new(
+                self.frozen
+                    .iter()
+                    .filter(|g| !input.consumed.iter().any(|c| Arc::ptr_eq(g, c)))
+                    .cloned()
+                    .collect(),
+            );
+            s.merged += input.consumed.iter().map(|g| u64::from(g.span)).sum::<u64>();
+            s.merges += 1;
+            return Some(s);
+        }
         if !Arc::ptr_eq(&self.main, &input.main)
             || self.merged != input.merged
             || self.frozen.len() < k
@@ -5707,7 +6078,7 @@ pub fn fold_many(
     let c0 = thread_cpu_ns();
     let d0 = mdist();
     let all: Vec<&VectorIndex> = std::iter::once(base).chain(next.iter().map(AsRef::as_ref)).collect();
-    let start = if base.span > 1 {
+    let start = if base.span > 1 && !pl::on() {
         0
     } else {
         // The largest by records; the oldest of equals.
@@ -7504,6 +7875,299 @@ mod tests {
             check_set(&mut s, &store, &live, d);
             println!("tomb={tomb}: graphs {}, W live {}", s.graphs(), s.w.live());
         }
+    }
+
+    // ---------------------------------------------------------------- SPIKE PL
+
+    /// SPIKE PL: ids whose state the list gets wrong by position: the newest graph holding the id
+    /// (a record or a tombstone; main is the oldest) must hold a live record exactly when the id
+    /// is live, and every live id needs a holder.
+    fn pl_state_wrong(
+        s: &VectorSet,
+        live: &std::collections::BTreeSet<u64>,
+    ) -> Vec<u64> {
+        let list: Vec<&VectorIndex> =
+            std::iter::once(s.main.as_ref()).chain(s.frozen.iter().map(AsRef::as_ref)).collect();
+        let mut ids: std::collections::BTreeSet<u64> = live.clone();
+        for g in &list {
+            ids.extend(g.recs.ids().map(u64::from));
+            ids.extend(g.dead.iter().map(u64::from));
+        }
+        ids.into_iter()
+            .filter(|&x| {
+                let holder = list
+                    .iter()
+                    .rev()
+                    .find(|g| g.recs.contains(x as u32) || g.dead.contains(x as u32));
+                holder.is_some_and(|g| g.contains(x)) != live.contains(&x)
+            })
+            .collect()
+    }
+
+    /// SPIKE PL: one write of `n` new vectors plus deletes, label removals, updates and
+    /// re-inserts of the given ids (one graph in design B). Returns the new ids.
+    #[allow(clippy::too_many_arguments)]
+    fn pl_write(
+        wl: &mut Wl,
+        n: usize,
+        deletes: &[u64],
+        label_off: &[u64],
+        updates: &[u64],
+        reinserts: &[u64],
+    ) -> Vec<u64> {
+        let mut ch = vec![];
+        let mut ids = vec![];
+        for _ in 0..n {
+            let id = wl.next_id;
+            wl.next_id += 1;
+            let v = wl.vector();
+            put_vec(&mut wl.store, id, &v);
+            ch.push((id, true));
+            ids.push(id);
+        }
+        for &id in updates.iter().chain(reinserts) {
+            let v = wl.vector();
+            put_vec(&mut wl.store, id, &v);
+            ch.push((id, false));
+            ch.push((id, true));
+        }
+        for &id in deletes.iter().chain(label_off) {
+            ch.push((id, false));
+        }
+        wl.s.apply(&mut ch, &wl.store);
+        let mut gone = RoaringTreemap::new();
+        for &id in deletes {
+            gone.insert(id);
+            wl.live.remove(&id);
+        }
+        wl.store.remove_all(&gone);
+        for &id in label_off {
+            wl.live.remove(&id);
+            wl.out.push(id);
+        }
+        wl.live.extend(ids.iter().copied().chain(reinserts.iter().copied()));
+        ids
+    }
+
+    /// SPIKE PL: the pipeline's order with deletes and rewrites. Main (3,000 SIFT), then 12
+    /// writes as two fold tasks, A (graphs 0-5) and B (6-11); B deletes, updates and re-labels ids
+    /// A inserted, and re-inserts ids A deleted. B's fold publishes first (out of order), a
+    /// writer's fork rebases over it, then A's. The merger takes only the ready run at the head
+    /// (none while A is folding). While the merge runs, folds of 8 single-entry writes make Ps
+    /// behind it with a fold task still in flight between them; the re-fold takes only ready
+    /// entries in a row, never the merger's. Then merges until one graph. At every version: the
+    /// newest holder of each id decides (no resurrection, the newest state kept), KNN (k = all)
+    /// is the live set, and no id comes from two graphs. Planted bugs (`FALKORDB_VECTOR_FOLD_BUG`):
+    /// 6 = P goes to the end of the list; 7 = the merger takes a ready run that is not at the
+    /// head; 8 = the re-fold takes ready entries that are not in a row. Run by name.
+    #[test]
+    #[ignore = "sets the process-wide fold switches"]
+    #[allow(clippy::too_many_lines)]
+    fn pipeline_order_with_out_of_order_folds() {
+        use std::sync::atomic::Ordering::SeqCst;
+        fc::ON.store(1, SeqCst);
+        fc::CAP.store(0, SeqCst);
+        wc::ON.store(1, SeqCst);
+        wc::GRAPHS.store(16, SeqCst);
+        wc::VECS.store(16384, SeqCst);
+        wc::DRAIN.store(false, SeqCst);
+        wc::PFREEZE.store(0, SeqCst);
+        pl::ON.store(1, SeqCst);
+        mw::TOMBS.store(1, SeqCst);
+        let bug = fc::bug();
+        let main_n = 3000u64;
+        let mut wl = workload(main_n as usize, 4096, 20000);
+        let check = |s: &VectorSet, wl: &Wl, what: &str| {
+            let wrong = pl_state_wrong(s, &wl.live);
+            assert!(
+                wrong.is_empty(),
+                "{what}: {} ids in the wrong state by position (bug {bug}): {:?}",
+                wrong.len(),
+                &wrong[..wrong.len().min(10)]
+            );
+            knn_all_is(s, &wl.store, &wl.live, what);
+        };
+        let fold = |run: &[Arc<VectorIndex>], wl: &Wl| -> Arc<VectorIndex> {
+            let (p, _, _, _) = fold_many(&run[0], &run[1..], &wl.store);
+            p.pl.set_ready();
+            Arc::new(p)
+        };
+
+        // 1. Run A: six writes over main and themselves.
+        let mut a_ids: Vec<u64> = vec![];
+        let mut a_deleted: Vec<u64> = vec![];
+        for i in 0..6u64 {
+            let older: Vec<u64> = a_ids.iter().copied().filter(|x| wl.live.contains(x)).collect();
+            let dels: Vec<u64> = vec![10 * i + 1, 10 * i + 2];
+            let ups: Vec<u64> = older.iter().copied().step_by(17).take(3).collect();
+            let offs: Vec<u64> = vec![10 * i + 5];
+            a_deleted.extend(&dels);
+            let ids = pl_write(&mut wl, 60, &dels, &offs, &ups, &[]);
+            a_ids.extend(ids);
+            check(&wl.s, &wl, &format!("run A write {i}"));
+        }
+        assert_eq!(wl.s.frozen.len(), 6);
+        assert!(wl.s.frozen.iter().all(|g| !g.pl.is_ready()), "graphs under F are not ready");
+        assert!(wl.s.pl_claim_folds(false).is_empty(), "an open run of 6 small graphs waits");
+        let runs = wl.s.pl_claim_folds(true);
+        assert_eq!(runs.len(), 1);
+        let run_a = runs[0].clone();
+        assert_eq!(run_a.len(), 6);
+        assert!(run_a.iter().all(|g| g.pl.is_claimed()));
+
+        // 2. Run B: six writes that delete, update and re-label A's ids and re-insert A's deletes.
+        let a_live: Vec<u64> = a_ids.iter().copied().filter(|x| wl.live.contains(x)).collect();
+        for i in 0..6usize {
+            let dels: Vec<u64> = a_live.iter().copied().skip(i * 7).take(3).collect();
+            let ups: Vec<u64> = a_live.iter().copied().skip(i * 7 + 3).take(2).collect();
+            let offs: Vec<u64> = a_live.iter().copied().skip(i * 7 + 5).take(1).collect();
+            let re: Vec<u64> = a_deleted.iter().copied().skip(i * 2).take(1).collect();
+            pl_write(&mut wl, 40, &dels, &offs, &ups, &re);
+            check(&wl.s, &wl, &format!("run B write {i}"));
+        }
+        assert_eq!(wl.s.frozen.len(), 12);
+        let runs = wl.s.pl_claim_folds(true);
+        assert_eq!(runs.len(), 1, "A is claimed: B is a run of its own");
+        let run_b = runs[0].clone();
+        assert!(Arc::ptr_eq(&run_b[0], &wl.s.frozen[6]) && run_b.len() == 6);
+
+        // 3. B's fold publishes first. A writer forked before it rebases over it.
+        let p_b = fold(&run_b, &wl);
+        let fork = wl.s.clone();
+        let (published, at, ooo) = wl.s.install_pl_fold(&run_b, &p_b).expect("B's run is in the list");
+        assert_eq!((at, ooo), (6, true), "B's P is in B's place, ahead of A's");
+        assert_eq!(published.frozen.len(), 7);
+        check(&published, &wl, "B folded before A");
+        assert!(
+            published.pl_merge_run().is_empty(),
+            "the merger must not take B while A (the head) is folding (bug {bug})"
+        );
+        assert!(published.pl_head_blocked());
+        wl.s = fork;
+        let late = pl_write(&mut wl, 5, &[a_live[60]], &[], &[a_live[61]], &[]);
+        assert!(wl.s.overtaken_by_merge(&published));
+        assert!(wl.s.rebase_onto(&published, 0));
+        assert_eq!(wl.s.frozen.len(), 8);
+        assert!(Arc::ptr_eq(&wl.s.frozen[6], &p_b));
+        assert!(wl.s.frozen[7].recs.contains(late[0] as u32));
+        check(&wl.s, &wl, "a fork rebased over B's fold");
+
+        // 4. A's fold publishes; the merger takes A and B, in order.
+        let p_a = fold(&run_a, &wl);
+        let (published, at, ooo) = wl.s.install_pl_fold(&run_a, &p_a).expect("A's run is in the list");
+        assert_eq!((at, ooo), (0, false));
+        wl.s = published;
+        check(&wl.s, &wl, "A folded after B");
+        let head = wl.s.pl_merge_run();
+        assert_eq!(head.len(), 2, "the ready run at the head is A, B");
+        assert!(Arc::ptr_eq(&head[0], &p_a) && Arc::ptr_eq(&head[1], &p_b));
+        assert!(wl.s.try_begin_merge());
+        assert!(VectorSet::pl_claim_all(&head));
+        let input = MergeInput {
+            main: Arc::clone(&wl.s.main),
+            consumed: head.clone(),
+            merged: wl.s.merged,
+            read_frozen: Arc::clone(&wl.s.frozen),
+            d4_id: 0,
+        };
+        let store_v = wl.store.new_version();
+
+        // 5. While the merge runs: Ps behind it, with a fold task in flight between them.
+        let mut p_count = 0;
+        let mut inflight: Option<Vec<Arc<VectorIndex>>> = None;
+        let mut r_ids: Vec<u64> = vec![];
+        for round in 0..7 {
+            let mut runs = vec![];
+            for _ in 0..8 {
+                let id = wl.insert();
+                if round == 2 {
+                    r_ids.push(id);
+                }
+                runs = wl.s.pl_claim_folds(false);
+                if !runs.is_empty() {
+                    break;
+                }
+            }
+            assert_eq!(runs.len(), 1, "8 graphs make a fold task");
+            if round == 2 {
+                inflight = Some(runs[0].clone());
+                continue;
+            }
+            if round >= 3 {
+                // These writes delete and update ids the in-flight run inserted.
+                let d = r_ids[round - 3];
+                wl.delete(d);
+                let (new_runs, ok) = (wl.s.pl_claim_folds(false), true);
+                assert!(ok && new_runs.is_empty());
+            }
+            let p = fold(&runs[0], &wl);
+            let (published, _, _) = wl.s.install_pl_fold(&runs[0], &p).expect("the run is there");
+            wl.s = published;
+            p_count += 1;
+            check(&wl.s, &wl, &format!("P {p_count} behind the merge"));
+            assert!(head.iter().all(|g| g.pl.is_claimed()), "the merger's run stays its own");
+        }
+        // The rest of the open run (the deletes' graphs) as one more task.
+        for run in wl.s.pl_claim_folds(true) {
+            let p = fold(&run, &wl);
+            wl.s = wl.s.install_pl_fold(&run, &p).expect("the run is there").0;
+            check(&wl.s, &wl, "the rest folded");
+        }
+        // The list: A, B (the merger's), P1, P2, [in flight], P3..; only the Ps after the gap
+        // are a run of more than 3.
+        let refold = wl.s.pl_claim_refold().expect("more than 3 ready Ps in a row");
+        let inflight = inflight.unwrap();
+        let first = wl.s.frozen.iter().position(|g| Arc::ptr_eq(g, &refold[0])).unwrap();
+        let gap = wl.s.frozen.iter().position(|g| Arc::ptr_eq(g, &inflight[0])).unwrap();
+        assert!(first > gap, "the re-fold takes only entries in a row behind the in-flight run (bug {bug})");
+        assert!(refold.iter().all(|g| !head.iter().any(|h| Arc::ptr_eq(g, h))));
+        let p_r = fold(&refold, &wl);
+        wl.s = wl.s.install_pl_fold(&refold, &p_r).expect("the re-fold run is in a row").0;
+        check(&wl.s, &wl, "after the re-fold");
+        let p_i = fold(&inflight, &wl);
+        wl.s = wl.s.install_pl_fold(&inflight, &p_i).expect("the in-flight run").0;
+        check(&wl.s, &wl, "the in-flight run folded last");
+
+        // 6. The merge publishes; then merges of the ready head run until one graph.
+        let (main2, _) = merge(&input, &store_v, 2, 0);
+        wl.s = wl.s.install_merge(&input, Arc::new(main2), 0).expect("the merge fits");
+        wl.s.merging_flag().store(false, SeqCst);
+        check(&wl.s, &wl, "after merging A and B");
+        let mut merges = 1;
+        while !wl.s.frozen.is_empty() {
+            for run in wl.s.pl_claim_folds(true) {
+                let p = fold(&run, &wl);
+                wl.s = wl.s.install_pl_fold(&run, &p).unwrap().0;
+            }
+            let run = wl.s.pl_merge_run();
+            assert!(!run.is_empty(), "the head is ready");
+            assert!(VectorSet::pl_claim_all(&run));
+            let input = MergeInput {
+                main: Arc::clone(&wl.s.main),
+                consumed: run,
+                merged: wl.s.merged,
+                read_frozen: Arc::clone(&wl.s.frozen),
+                d4_id: 0,
+            };
+            let (main2, _) = merge(&input, &wl.store, 2, 0);
+            wl.s = wl.s.install_merge(&input, Arc::new(main2), 0).expect("the merge fits");
+            merges += 1;
+            check(&wl.s, &wl, &format!("merge {merges}"));
+        }
+
+        // 7. The cap: more than 16 graphs in the list hold writes; a fold frees them.
+        for _ in 0..17 {
+            assert!(!wl.s.capped());
+            wl.insert();
+        }
+        assert!(wl.s.capped(), "17 graphs in the list");
+        for run in wl.s.pl_claim_folds(true) {
+            let p = fold(&run, &wl);
+            wl.s = wl.s.install_pl_fold(&run, &p).unwrap().0;
+        }
+        assert!(!wl.s.capped());
+        check(&wl.s, &wl, "after the cap");
+        println!("pipeline test: {merges} merges, {p_count} Ps behind the first merge, bug {bug}");
     }
 
     // ---------------------------------------------------------------- SPIKE W4

@@ -309,6 +309,45 @@ impl MvccGraph {
                 }
                 continue;
             }
+            // SPIKE PL: the writer's fold tasks, then the merger (a one-graph run may have just
+            // been marked ready), then a re-fold behind a running merge.
+            if crate::index::falkordb::vector::pl::on() {
+                online_build::pl_register(Arc::downgrade(self), key);
+                for run in set.pl_claim_folds(false) {
+                    online_build::pl_push(Arc::downgrade(self), key.clone(), run, false);
+                }
+                if set.wants_merge() {
+                    // The merger owns its run from here: no re-fold can take it.
+                    if set.try_begin_merge() {
+                        let run = set.pl_merge_run();
+                        let claimed = !run.is_empty()
+                            && crate::index::falkordb::vector::VectorSet::pl_claim_all(&run);
+                        if !claimed
+                            || !online_build::enqueue_vector_merge_pl(
+                                Arc::downgrade(self),
+                                key.clone(),
+                                run.clone(),
+                            )
+                        {
+                            if claimed {
+                                for g in &run {
+                                    g.pl.release();
+                                }
+                            }
+                            set.merging_flag()
+                                .store(false, std::sync::atomic::Ordering::SeqCst);
+                        }
+                    }
+                } else if !set.merge_running() && set.pl_head_blocked() {
+                    crate::index::falkordb::vector::pl::blocked();
+                }
+                if set.merge_running() {
+                    if let Some(run) = set.pl_claim_refold() {
+                        online_build::pl_push(Arc::downgrade(self), key.clone(), run, true);
+                    }
+                }
+                continue;
+            }
             if set.wants_merge() && set.try_begin_merge() {
                 if !online_build::enqueue_vector_merge(Arc::downgrade(self), key.clone()) {
                     set.merging_flag()
@@ -385,6 +424,35 @@ impl MvccGraph {
             return (Err(e), published);
         }
         let r = self.publish(&published, Arc::new(graph)).map(|_| Some(true));
+        (r, published)
+    }
+
+    /// SPIKE PL: publish a fold task of index `key`: under the host's global lock, like a merge,
+    /// keeping the data version. The published index takes `p` in place of exactly `run`
+    /// ([`VectorSet::install_pl_fold`]); `Ok(Some(None))` when the run is no longer there.
+    /// Returns (P's position, an older entry still unfolded, the list's length) when published.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn commit_vector_pl_fold(
+        &self,
+        key: &crate::index::falkordb::falkordb_index::IndexKey,
+        run: &[Arc<crate::index::falkordb::vector::VectorIndex>],
+        p: &Arc<crate::index::falkordb::vector::VectorIndex>,
+    ) -> (Result<Option<Option<(usize, bool, usize)>>, CommitError>, Arc<Graph>) {
+        let published = self.graph.load_full();
+        let Some(set) = published.falkordb_index.vector_set(key) else {
+            return (Ok(None), published);
+        };
+        let Some((set, at, ooo)) = set.install_pl_fold(run, p) else {
+            return (Ok(Some(None)), published);
+        };
+        let len = set.frozen.len();
+        crate::index::falkordb::vector::mw::set_state(&set);
+        let mut graph = published.new_build_version();
+        graph.falkordb_index.set_vector_set(key, set);
+        if let Err(e) = Self::prepare(&published, &mut graph, false) {
+            return (Err(e), published);
+        }
+        let r = self.publish(&published, Arc::new(graph)).map(|_| Some(Some((at, ooo, len))));
         (r, published)
     }
 

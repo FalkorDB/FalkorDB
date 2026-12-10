@@ -1,0 +1,15 @@
+
+running 1 test
+test index::falkordb::vector::tests::pipeline_order_with_out_of_order_folds ... 
+thread 'index::falkordb::vector::tests::pipeline_order_with_out_of_order_folds' (56518806) panicked at graph/src/index/falkordb/vector.rs:8122:9:
+the re-fold takes only entries in a row behind the in-flight run (bug 8)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+
+failures:
+
+failures:
+    index::falkordb::vector::tests::pipeline_order_with_out_of_order_folds
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 955 filtered out; finished in 0.15s
+

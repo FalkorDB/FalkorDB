@@ -1,0 +1,15 @@
+
+running 1 test
+test index::falkordb::vector::tests::pipeline_order_with_out_of_order_folds ... 
+thread 'index::falkordb::vector::tests::pipeline_order_with_out_of_order_folds' (56518792) panicked at graph/src/index/falkordb/vector.rs:8041:9:
+the merger must not take B while A (the head) is folding (bug 7)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+
+failures:
+
+failures:
+    index::falkordb::vector::tests::pipeline_order_with_out_of_order_folds
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 955 filtered out; finished in 0.13s
+

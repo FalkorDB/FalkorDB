@@ -570,8 +570,231 @@ pub(crate) fn enqueue_vector_merge(
         return false;
     };
     let b = Arc::clone(builder);
-    pool.spawn(move || run_vector_merge(&b, &graph, &key), None);
+    pool.spawn(move || run_vector_merge(&b, &graph, &key, None), None);
     true
+}
+
+/// SPIKE PL: run a merge of the claimed head run `run` of vector index `key`; whether it was
+/// queued (when not, the caller releases the run and clears the merge flag).
+pub(crate) fn enqueue_vector_merge_pl(
+    graph: Weak<MvccGraph>,
+    key: super::falkordb_index::IndexKey,
+    run: Vec<Arc<super::vector::VectorIndex>>,
+) -> bool {
+    let Some(builder) = BUILDER.get() else {
+        return false;
+    };
+    let Some(pool) = builder.pool.get() else {
+        return false;
+    };
+    let b = Arc::clone(builder);
+    pool.spawn(move || run_vector_merge(&b, &graph, &key, Some(run)), None);
+    true
+}
+
+/// SPIKE PL: a fold task: a claimed run of one index, pushed by the writer (or a re-fold).
+struct PlTask {
+    graph: Weak<MvccGraph>,
+    key: super::falkordb_index::IndexKey,
+    run: Vec<Arc<super::vector::VectorIndex>>,
+    refold: bool,
+    t_push: u64,
+}
+
+static PL_Q: std::sync::Mutex<std::collections::VecDeque<PlTask>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+static PL_CV: std::sync::Condvar = std::sync::Condvar::new();
+static PL_THREADS: OnceLock<()> = OnceLock::new();
+#[allow(clippy::type_complexity)]
+static PL_REG: std::sync::Mutex<Vec<(Weak<MvccGraph>, super::falkordb_index::IndexKey)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// SPIKE PL: remember an index for the quiet-second check.
+pub(crate) fn pl_register(
+    graph: Weak<MvccGraph>,
+    key: &super::falkordb_index::IndexKey,
+) {
+    let mut r = PL_REG.lock().unwrap();
+    if !r.iter().any(|(g, k)| Weak::ptr_eq(g, &graph) && k == key) {
+        r.retain(|(g, _)| g.strong_count() > 0);
+        r.push((graph, key.clone()));
+    }
+}
+
+/// SPIKE PL: queue a fold task for the folders (started on first use). No builder (unit tests):
+/// the run is released.
+pub(crate) fn pl_push(
+    graph: Weak<MvccGraph>,
+    key: super::falkordb_index::IndexKey,
+    run: Vec<Arc<super::vector::VectorIndex>>,
+    refold: bool,
+) {
+    use super::vector::{pl, w4};
+    if BUILDER.get().is_none() {
+        for g in &run {
+            g.pl.release();
+        }
+        return;
+    }
+    PL_THREADS.get_or_init(|| {
+        for i in 0..pl::folders() {
+            std::thread::Builder::new()
+                .name(format!("vfold{i}"))
+                .spawn(move || pl_folder(i))
+                .expect("a folder thread");
+        }
+    });
+    pl::add(if refold { pl::REFOLDS } else { pl::TASKS }, 1);
+    let mut q = PL_Q.lock().unwrap();
+    q.push_back(PlTask { graph, key, run, refold, t_push: w4::unix_ns() });
+    pl::max(pl::QUEUE_MAX, q.len() as u64);
+    drop(q);
+    PL_CV.notify_one();
+}
+
+/// SPIKE PL: a folder: fold tasks in queue order; folder 0, when idle for 200 ms, runs the
+/// quiet-second check.
+fn pl_folder(i: usize) {
+    loop {
+        let task = {
+            let mut q = PL_Q.lock().unwrap();
+            loop {
+                if let Some(t) = q.pop_front() {
+                    break Some(t);
+                }
+                let (g, to) = PL_CV.wait_timeout(q, Duration::from_millis(200)).unwrap();
+                q = g;
+                if to.timed_out() && i == 0 && q.is_empty() {
+                    break None;
+                }
+            }
+        };
+        if BUILDER.get().is_some_and(|b| b.stopped()) {
+            return;
+        }
+        match task {
+            Some(t) => run_pl_fold(t),
+            None => pl_tick(),
+        }
+    }
+}
+
+/// SPIKE PL: the quiet second: an index whose newest unclaimed graph froze over a second ago
+/// gets its runs folded whatever their size.
+fn pl_tick() {
+    use super::vector::{pl, w4};
+    let reg: Vec<_> = PL_REG.lock().unwrap().clone();
+    let now = w4::unix_ns();
+    for (graph, key) in reg {
+        let Some(mvcc) = graph.upgrade() else {
+            continue;
+        };
+        let read = mvcc.read();
+        let Some(set) = read.falkordb_index.vector_set(&key) else {
+            continue;
+        };
+        let t = set.pl_newest_free_frozen();
+        if t == 0 || now.saturating_sub(t) < pl::QUIET_NS {
+            continue;
+        }
+        for run in set.pl_claim_folds(true) {
+            pl::add(pl::QUIET_TASKS, 1);
+            pl_push(Weak::clone(&graph), key.clone(), run, false);
+        }
+        mvcc.start_vector_merges(&read);
+    }
+}
+
+/// SPIKE PL: one fold task: P from the run ([`vector::fold_many`]: a copy of its largest graph,
+/// the others inserted oldest first), with no lock; published in place of exactly the run under
+/// the host's global lock; then the merger is signalled. One JSON row per task.
+fn run_pl_fold(t: PlTask) {
+    use super::vector::{self, fc, pl, w4};
+    let release = |run: &[Arc<vector::VectorIndex>]| {
+        for g in run {
+            g.pl.release();
+        }
+    };
+    let (Some(mvcc), Some(builder)) = (t.graph.upgrade(), BUILDER.get()) else {
+        release(&t.run);
+        return;
+    };
+    let read = mvcc.read();
+    if read.falkordb_index.vector_set(&t.key).is_none() {
+        release(&t.run);
+        return;
+    }
+    fc::add(fc::STARTED, 1);
+    fc::add(fc::INPUTS, t.run.len() as u64);
+    let t_start = w4::unix_ns();
+    let wall = std::time::Instant::now();
+    let (p, n, cpu, dist) = vector::fold_many(&t.run[0], &t.run[1..], read.node_attrs());
+    let ns_wall = wall.elapsed().as_nanos() as u64;
+    let (p_live, p_span) = (p.live(), p.span);
+    p.pl.set_ready();
+    let p = Arc::new(p);
+    let mut outcome = None;
+    let mut ns_hold = 0u64;
+    builder.host.publish(&mut || {
+        if builder.stopped() {
+            return;
+        }
+        let h = std::time::Instant::now();
+        let (r, _replaced) = mvcc.commit_vector_pl_fold(&t.key, &t.run, &p);
+        ns_hold = h.elapsed().as_nanos() as u64;
+        outcome = Some(r);
+    });
+    let placed = match outcome {
+        Some(Ok(Some(Some(x)))) => Some(x),
+        _ => None,
+    };
+    if let Some((_, ooo, len)) = placed {
+        fc::add(fc::PUBLISHED, 1);
+        fc::max(fc::P_MAX, p_live);
+        pl::max(pl::LIST_MAX, len as u64);
+        if ooo {
+            pl::add(pl::OUT_OF_ORDER, 1);
+        }
+    } else {
+        fc::add(fc::DISCARDED, 1);
+        pl::add(pl::DISCARDED, 1);
+        release(&t.run);
+    }
+    if let Some(Err(ref e)) = outcome {
+        builder.host.warn(&format!("vector fold not published: {e}"));
+    }
+    fc::add(fc::VECTORS, n);
+    fc::add(fc::NS_CPU, cpu);
+    fc::add(fc::NS_WALL, ns_wall);
+    fc::add(fc::DIST, dist);
+    fc::add(fc::NS_PUB_GIL, ns_hold);
+    if t.refold {
+        pl::add(pl::NS_CPU_REFOLD, cpu);
+        pl::add(pl::VEC_REFOLD, n);
+    } else {
+        pl::add(pl::NS_CPU_FOLD, cpu);
+        pl::add(pl::VEC_FOLD, n);
+    }
+    let in_entries: u64 = t.run.iter().map(|g| g.live() + g.dead_count()).sum();
+    let in_spans: u64 = t.run.iter().map(|g| u64::from(g.span)).sum();
+    let (at, ooo, len) = placed.map_or((-1i64, false, 0usize), |(a, o, l)| (a as i64, o, l));
+    fc::LOG.lock().unwrap().push(format!(
+        concat!(
+            "{{\"kind\":\"plfold\",\"refold\":{},\"t_push\":{},\"t_start\":{},\"t_end\":{},",
+            "\"published\":{},\"inputs\":{},\"in_entries\":{},\"in_spans\":{},\"vectors\":{},",
+            "\"ns_cpu\":{},\"ns_wall\":{},\"dist\":{},\"p_live\":{},\"p_span\":{},\"at\":{},",
+            "\"out_of_order\":{},\"list_len\":{},\"ns_pub_hold\":{}}}"
+        ),
+        u8::from(t.refold), t.t_push, t_start, w4::unix_ns(), u8::from(placed.is_some()),
+        t.run.len(), in_entries, in_spans, n, cpu, ns_wall, dist, p_live, p_span, at,
+        u8::from(ooo), len, ns_hold,
+    ));
+    drop(read);
+    fc::notify();
+    if !builder.stopped() {
+        let now = mvcc.read();
+        mvcc.start_vector_merges(&now);
+    }
 }
 
 /// SPIKE W4: one merge: read the published version with no lock, build main', publish it under
@@ -581,6 +804,7 @@ fn run_vector_merge(
     builder: &Builder,
     graph: &Weak<MvccGraph>,
     key: &super::falkordb_index::IndexKey,
+    pl_run: Option<Vec<Arc<super::vector::VectorIndex>>>,
 ) {
     use super::vector::{self, w4};
     let Some(mvcc) = graph.upgrade() else {
@@ -592,13 +816,26 @@ fn run_vector_merge(
     };
     let flag = set.merging_flag();
     let end_cell = set.merge_end_cell();
-    let Some(mut input) = set.merge_input() else {
+    // SPIKE PL: the run the starter claimed (at the head: nothing is ever put before it).
+    let pl_claimed = pl_run.clone();
+    let pl_input = pl_run.map(|run| vector::MergeInput {
+        main: Arc::clone(&set.main),
+        consumed: run,
+        merged: set.merged,
+        read_frozen: Arc::clone(&set.frozen),
+        d4_id: vector::d4::MERGE_ID.fetch_add(1, Ordering::Relaxed) + 1,
+    });
+    let is_pl = pl_input.is_some();
+    if is_pl {
+        vector::pl::merge_starts();
+    }
+    let Some(mut input) = pl_input.or_else(|| set.merge_input()) else {
         flag.store(false, Ordering::SeqCst);
         return;
     };
     // SPIKE MF: with folding, the merge takes its input and marks its prefix under the host's
     // global lock, where folds publish, so no fold replaces a graph the merge took.
-    if vector::fc::on() {
+    if vector::fc::on() && !is_pl {
         let mut picked = None;
         builder.host.publish(&mut || {
             let now = mvcc.read();
@@ -694,6 +931,12 @@ fn run_vector_merge(
         stats.walk_room + stats.walk_evict, stats.stranded, stats.lost, stats.blocks_copied,
         stats.blocks_total,
     ));
+    // SPIKE PL: a discarded merge gives its run back.
+    if !matches!(outcome, Some(Ok(Some(true)))) {
+        for g in pl_claimed.iter().flatten() {
+            g.pl.release();
+        }
+    }
     match outcome {
         Some(Ok(Some(true))) => w4::add(w4::PUBLISHED, 1),
         Some(Ok(Some(false))) => w4::add(w4::DISCARDED, 1),
