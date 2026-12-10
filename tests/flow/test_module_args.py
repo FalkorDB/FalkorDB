@@ -1,5 +1,9 @@
+import errno
 import os
+import platform
+import subprocess
 import tempfile
+from unittest.mock import patch
 from common import *
 
 # Module-load arguments (`--loadmodule falkordb.so NAME VALUE ...`) are parsed
@@ -144,3 +148,47 @@ class testModuleArgs():
         text = lambda s: s if isinstance(s, str) else s.decode()
         env.assertEqual({text(k): text(v) for k, v in reply.items()},
                         {"graph.INDEX_BUILD_THREAD_COUNT": "3"})
+
+    def test06_atfork_registration_failure(self):
+        """Refuse initialization if the registry fork handlers cannot register."""
+        if (SANITIZER or os.getenv("FALKORDB_TEST_IMAGE") or OS != "linux"
+                or platform.libc_ver()[0] != "glibc"):
+            self.env.skip()
+
+        module = Defaults.module
+        if isinstance(module, (list, tuple)):
+            module = module[0]
+        module = os.path.abspath(module)
+        symbols = subprocess.check_output(["nm", "-an", module], text=True)
+        offsets = [line.split()[0] for line in symbols.splitlines()
+                   if line.endswith("16pre_fork_prepare")]
+        self.env.assertEqual(len(offsets), 1, message="registry prepare symbol")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            shim = os.path.join(tmp, "atfork_error.so")
+            subprocess.run(["cc", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC",
+                            os.path.join(os.path.dirname(__file__), "atfork_error.c"),
+                            "-ldl", "-o", shim], check=True)
+            # Use the real Redis even in Valkey artifact jobs: Valkey's
+            # RTLD_DEEPBIND prevents this preload from intercepting the call.
+            for fault in (False, True):
+                workdir = os.path.join(tmp, str(fault))
+                os.mkdir(workdir)
+                injected_env = {"LD_PRELOAD": shim, "ATFORK_MODULE": module,
+                                "ATFORK_PREPARE_OFFSET": offsets[0] if fault else ""}
+                with patch.object(Defaults, "binary", "redis-server"), \
+                     patch.object(Defaults, "module", module), \
+                     patch.dict(os.environ, injected_env):
+                    proc, log_path = start_local_server(workdir, "--save", "")
+                rc = wait_for_exit(proc, 20)
+                log = read_log(log_path)
+                self.env.assertNotEqual(rc, None, message=log)
+                if fault:
+                    self.env.assertNotEqual(rc, 0, message=log)
+                    self.env.assertContains(
+                        f"Failed to register fork handlers: code {errno.ENOMEM}", log)
+                    self.env.assertContains("initialization failed. Module not loaded", log)
+                    self.env.assertNotContains("Module 'graph' loaded from", log)
+                else:
+                    self.env.assertContains("Module 'graph' loaded from", log)
+                    self.env.assertNotContains("Failed to register fork handlers", log)
