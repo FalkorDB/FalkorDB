@@ -320,6 +320,47 @@ enum LoopSink<'s> {
     Tally(&'s mut usize),
 }
 
+/// Reserve the output of a comprehension before growing its backing buffer.
+/// A query retains completed nested results while building the next one, so
+/// checking only at the next operator misses growth within one expression.
+#[inline]
+fn reserve_list_output(
+    runtime: Option<&Runtime<'_>>,
+    output: &mut ThinVec<Value>,
+    additional: usize,
+) -> Result<(), String> {
+    let Some(rt) = runtime.filter(|rt| rt.has_mem_capacity_tracking()) else {
+        return Ok(());
+    };
+    let Some(capacity) = list_output_capacity(output.len(), output.capacity(), additional)? else {
+        return Ok(());
+    };
+    // Count the full replacement buffer: the allocator may have both the
+    // old and new buffers live during reallocation. ThinVec stores a header
+    // containing len/cap followed by its aligned elements.
+    let bytes = capacity
+        .checked_mul(std::mem::size_of::<Value>())
+        .and_then(|n| {
+            n.checked_add(2 * std::mem::size_of::<usize>() + std::mem::align_of::<Value>() - 1)
+        })
+        .filter(|&n| n <= isize::MAX as usize)
+        .ok_or("Query's mem consumption exceeded capacity")?;
+    rt.check_mem_capacity_for(bytes)?;
+    output.reserve_exact(capacity - output.len());
+    Ok(())
+}
+
+fn list_output_capacity(
+    len: usize,
+    old_capacity: usize,
+    additional: usize,
+) -> Result<Option<usize>, String> {
+    let required = len
+        .checked_add(additional)
+        .ok_or("Query's mem consumption exceeded capacity")?;
+    Ok((required > old_capacity).then(|| required.max(old_capacity.saturating_mul(2)).max(4)))
+}
+
 /// True for `size(<list comprehension>)`, which
 /// [`ExprEval::eval_list_comprehension`] answers by counting.
 pub(crate) fn counts_comprehension(node: &ExprNode<'_>) -> bool {
@@ -1386,6 +1427,10 @@ impl<'a> ExprEval<'a> {
             unreachable!("caller passes a list comprehension")
         };
         let e = env.ok_or_else(|| String::from("Variable not found"))?;
+        if let Some(rt) = self.runtime {
+            rt.check_mem_capacity()?;
+        }
+        let budgeted = self.runtime.is_some_and(Runtime::has_mem_capacity_tracking);
         let mut acc = thin_vec![];
         let mut passed = 0usize;
         let mut sink = if count {
@@ -1416,11 +1461,13 @@ impl<'a> ExprEval<'a> {
                     // once instead of growing it by doubling (a copy of the
                     // list so far each time), and give back what the filter
                     // left unused.
-                    if let LoopSink::Collect(acc) = &mut sink {
+                    if let LoopSink::Collect(acc) = &mut sink
+                        && !budgeted
+                    {
                         acc.reserve(values.len());
                     }
                     self.list_loop(&mut lp, e, agg_group_key, &values, &mut sink)?;
-                    if acc.capacity() / 2 > acc.len() {
+                    if !budgeted && acc.capacity() / 2 > acc.len() {
                         acc.shrink_to_fit();
                     }
                 }
@@ -1483,7 +1530,16 @@ impl<'a> ExprEval<'a> {
     ) -> Result<(), String> {
         if lp.predicate.is_none() && lp.projection.is_none() {
             match sink {
-                LoopSink::Collect(acc) => acc.extend(items),
+                LoopSink::Collect(acc) => {
+                    if self.runtime.is_some_and(Runtime::has_mem_capacity_tracking) {
+                        for value in items {
+                            reserve_list_output(self.runtime, acc, 1)?;
+                            acc.push(value);
+                        }
+                    } else {
+                        acc.extend(items);
+                    }
+                }
                 LoopSink::Count(counts) => counts[0] += items.count(),
                 LoopSink::Tally(n) => **n += items.count(),
             }
@@ -1530,7 +1586,10 @@ impl<'a> ExprEval<'a> {
     ) -> Result<(), String> {
         if lp.predicate.is_none() && lp.projection.is_none() {
             match sink {
-                LoopSink::Collect(acc) => acc.extend_from_slice(chunk),
+                LoopSink::Collect(acc) => {
+                    reserve_list_output(self.runtime, acc, chunk.len())?;
+                    acc.extend_from_slice(chunk);
+                }
                 LoopSink::Count(counts) => counts[0] += chunk.len(),
                 LoopSink::Tally(n) => **n += chunk.len(),
             }
@@ -1599,10 +1658,14 @@ impl<'a> ExprEval<'a> {
         match sink {
             LoopSink::Count(counts) => counts[slot] += 1,
             _ if slot != 0 => {}
-            LoopSink::Collect(acc) => acc.push(match projection {
-                Some(p) => self.eval_node(p, Some(&*row), agg_group_key)?,
-                None => value.clone(),
-            }),
+            LoopSink::Collect(acc) => {
+                let value = match projection {
+                    Some(p) => self.eval_node(p, Some(&*row), agg_group_key)?,
+                    None => value.clone(),
+                };
+                reserve_list_output(self.runtime, acc, 1)?;
+                acc.push(value);
+            }
             LoopSink::Tally(n) => {
                 // Evaluated for its errors only.
                 if let Some(p) = projection {
@@ -1706,11 +1769,19 @@ impl<'a> ExprEval<'a> {
                 **n += counts[0];
             }
             LoopSink::Collect(acc) => match projection {
-                None if counts[0] == len => acc.extend_from_slice(chunk),
-                None => acc.extend(passed.iter().map(|&i| chunk[i].clone())),
+                None if counts[0] == len => {
+                    reserve_list_output(Some(rt), acc, chunk.len())?;
+                    acc.extend_from_slice(chunk);
+                }
+                None => {
+                    reserve_list_output(Some(rt), acc, passed.len())?;
+                    acc.extend(passed.iter().map(|&i| chunk[i].clone()));
+                }
                 Some(p) => {
                     if !passed.is_empty() {
-                        acc.extend(ve.eval_values(p, &batch, &passed)?);
+                        let values = ve.eval_values(p, &batch, &passed)?;
+                        reserve_list_output(Some(rt), acc, passed.len())?;
+                        acc.extend(values);
                     }
                 }
             },
@@ -2372,6 +2443,57 @@ mod tests {
             v => panic!("expected Int, got {v:?}"),
         })
         .collect()
+    }
+
+    #[test]
+    fn list_output_capacity_accounts_for_growth_and_overflow() {
+        assert_eq!(list_output_capacity(0, 0, 1).unwrap(), Some(4));
+        assert_eq!(list_output_capacity(4, 8, 4).unwrap(), None);
+        assert_eq!(list_output_capacity(8, 8, 1).unwrap(), Some(16));
+        assert_eq!(list_output_capacity(8, 8, 20).unwrap(), Some(28));
+        assert!(list_output_capacity(usize::MAX, usize::MAX, 1).is_err());
+    }
+
+    #[test]
+    fn list_output_checks_query_budget_before_allocating() {
+        use crate::{
+            graph::graph::Graph, locks::WriteEscalation, runtime::functions::init_functions,
+        };
+
+        struct ReadOnly;
+        impl WriteEscalation for ReadOnly {
+            fn upgrade_to_write(
+                &self,
+                _: &mut Graph,
+                _: bool,
+            ) -> Result<(), String> {
+                Err("test is read-only".into())
+            }
+        }
+
+        let _ = init_functions();
+        let graph = Graph::new(64, 64, 10, 1, "list-output-budget");
+        let plan = graph.get_plan("RETURN 1").unwrap();
+        let mut runtime = Runtime::new(
+            Arc::new(graph),
+            plan.parameters,
+            plan.plan,
+            false,
+            String::new(),
+            -1,
+            false,
+            None,
+            1024,
+            Some(|| 1024),
+            &ReadOnly,
+        );
+        let mut output = ThinVec::new();
+        assert!(reserve_list_output(Some(&runtime), &mut output, 1).is_err());
+        assert_eq!(output.capacity(), 0);
+        runtime.mem_capacity = 2048;
+        reserve_list_output(Some(&runtime), &mut output, 1).unwrap();
+        output.push(Value::Int(1));
+        assert_eq!(output.len(), 1);
     }
 
     #[test]
