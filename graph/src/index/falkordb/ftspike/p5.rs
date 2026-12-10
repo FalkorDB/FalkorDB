@@ -765,6 +765,8 @@ struct BufferedSide {
     configuration: Arc<TextConfig>,
     head_tokens: usize,
     stop: Arc<AtomicBool>,
+    /// The merger is in a merge, or still retiring what it replaced.
+    busy: Arc<AtomicBool>,
     events: Arc<Mutex<Vec<MergeEvent>>>,
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
@@ -778,11 +780,15 @@ impl BufferedSide {
         let store = Arc::new(BufStore::new(TextIndex::new(configuration.clone()), head_tokens));
         let stop = Arc::new(AtomicBool::new(false));
         let events: Arc<Mutex<Vec<MergeEvent>>> = Arc::default();
+        let busy = Arc::new(AtomicBool::new(false));
         let thread = {
-            let (store, stop, events) = (store.clone(), stop.clone(), events.clone());
+            let (store, stop, events, busy) = (store.clone(), stop.clone(), events.clone(), busy.clone());
             std::thread::spawn(move || {
                 while !stop.load(Ordering::Relaxed) {
-                    match store.merge_one() {
+                    busy.store(true, Ordering::SeqCst);
+                    let merged = store.merge_one();
+                    busy.store(false, Ordering::SeqCst);
+                    match merged {
                         Some(event) => events.lock().unwrap().push(event),
                         None => std::thread::sleep(Duration::from_micros(500)),
                     }
@@ -794,6 +800,7 @@ impl BufferedSide {
             configuration,
             head_tokens,
             stop,
+            busy,
             events,
             thread: Mutex::new(Some(thread)),
         }
@@ -888,8 +895,16 @@ impl Side for BufferedSide {
     }
 
     fn rest(&self) {
-        while !self.store.snapshot().frozen.is_empty() {
-            std::thread::sleep(Duration::from_micros(500));
+        // Nothing frozen and the merger idle, seen twice in a row: its last merge has also let
+        // go of the tree it replaced.
+        let mut quiet = 0;
+        while quiet < 3 {
+            if self.store.snapshot().frozen.is_empty() && !self.busy.load(Ordering::SeqCst) {
+                quiet += 1;
+            } else {
+                quiet = 0;
+            }
+            std::thread::sleep(Duration::from_micros(700));
         }
     }
 
@@ -1919,13 +1934,15 @@ fn ftp5_measure() {
         buffered_report(buffered, "after ingest", seen, bytes_per_token);
         let store = &buffered.store;
         println!(
-            "P6M side={} writer commits {}, rebased {}, longest rebase {:.1} us, longest commit-lock hold by a merge {:.1} us, most frozen heads waiting {}",
+            "P6M side={} writer commits {}, rebased {}, longest rebase {:.1} us, longest commit-lock hold by a merge {:.1} us, most frozen heads waiting {}, longest retiring of old versions by the writer {:.1} us ({} over 1 ms)",
             buffered.name(),
             store.writer_commits.load(Ordering::Relaxed),
             store.rebased_commits.load(Ordering::Relaxed),
             store.longest_rebase.load(Ordering::Relaxed) as f64 / 1e3,
             store.longest_maintenance_hold.load(Ordering::Relaxed) as f64 / 1e3,
             store.most_frozen.load(Ordering::Relaxed),
+            store.longest_writer_drop.load(Ordering::Relaxed) as f64 / 1e3,
+            store.slow_writer_drops.load(Ordering::Relaxed),
         );
         store.flush();
         buffered.rest();

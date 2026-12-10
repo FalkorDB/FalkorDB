@@ -268,6 +268,9 @@ pub struct BufStore {
     pub longest_maintenance_hold: AtomicU64,
     /// The most frozen heads a version ever held.
     pub most_frozen: AtomicU64,
+    /// The writer retiring the versions it held after a commit: longest, and how many over 1 ms.
+    pub longest_writer_drop: AtomicU64,
+    pub slow_writer_drops: AtomicU64,
 }
 
 impl BufStore {
@@ -289,6 +292,8 @@ impl BufStore {
             longest_rebase: AtomicU64::new(0),
             longest_maintenance_hold: AtomicU64::new(0),
             most_frozen: AtomicU64::new(0),
+            longest_writer_drop: AtomicU64::new(0),
+            slow_writer_drops: AtomicU64::new(0),
         }
     }
 
@@ -342,7 +347,15 @@ impl BufStore {
         let old = self.published.swap(Arc::new(next));
         drop(guard);
         self.writer_commits.fetch_add(1, Ordering::Relaxed);
+        // The writer may be the last holder of the version a merge replaced: it then frees the
+        // pages the merge rewrote.
+        let clock = Instant::now();
         drop((old, current, base));
+        let took = clock.elapsed().as_nanos() as u64;
+        self.longest_writer_drop.fetch_max(took, Ordering::Relaxed);
+        if took > 1_000_000 {
+            self.slow_writer_drops.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     /// Merge every frozen head there is into the tree, as one batch: build the new tree off the
