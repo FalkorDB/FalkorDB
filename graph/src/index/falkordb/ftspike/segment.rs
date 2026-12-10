@@ -14,6 +14,15 @@ pub struct Segment {
     df: Box<[u32]>,
     post_off: Box<[u64]>, // len = terms + 1
     postings: Box<[u8]>,
+    /// P6, blocked format only: the positions of every posting, apart from the document stream;
+    /// per term its start (len = terms + 1).
+    pos_off: Box<[u64]>,
+    positions: Box<[u8]>,
+    /// P6, blocked format only: one entry per block of [`BLOCK`] postings, for the terms that
+    /// have more than one block (len of the offsets = terms + 1).
+    skip_off: Box<[u32]>,
+    skip: Box<[Skip]>,
+    blocked: bool,
     doc_ids: Box<[u64]>,
     doc_max: Box<[u32]>,
     doc_tokens: Box<[u32]>,
@@ -49,40 +58,148 @@ fn get_varint(
     }
 }
 
+/// Postings per block in the blocked format (P2's).
+pub const BLOCK: usize = 128;
+
+static BLOCKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// SPIKE P6: segments built or merged from now on keep postings in blocks with skip data and the
+/// positions in a stream of their own. Set once, before any segment exists.
+pub fn spike_set_blocked(on: bool) {
+    BLOCKED.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn spike_blocked() -> bool {
+    BLOCKED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Where a block ends: its last document, and the ends of its bytes in the term's document
+/// stream and position stream.
+#[derive(Clone, Copy, Debug)]
+pub struct Skip {
+    last: u64,
+    end: u32,
+    positions_end: u32,
+}
+
+/// One term's postings being written, in either format.
+#[derive(Default)]
 struct Building {
     bytes: Vec<u8>,
+    positions: Vec<u8>,
+    skips: Vec<Skip>,
     last: u64,
     df: u32,
+}
+
+impl Building {
+    fn clear(&mut self) {
+        self.bytes.clear();
+        self.positions.clear();
+        self.skips.clear();
+        self.last = 0;
+        self.df = 0;
+    }
+
+    /// Append a posting; `position_bytes` are its `frequency` position deltas, encoded.
+    fn push(
+        &mut self,
+        blocked: bool,
+        id: u64,
+        frequency: u32,
+        position_bytes: &[u8],
+    ) {
+        put_varint(&mut self.bytes, id - self.last);
+        self.last = id;
+        self.df += 1;
+        put_varint(&mut self.bytes, u64::from(frequency));
+        if blocked {
+            self.positions.extend_from_slice(position_bytes);
+            if self.df as usize % BLOCK == 0 {
+                self.skips.push(Skip {
+                    last: id,
+                    end: self.bytes.len() as u32,
+                    positions_end: self.positions.len() as u32,
+                });
+            }
+        } else {
+            self.bytes.extend_from_slice(position_bytes);
+        }
+    }
+
+    /// Close the term into the segment's arrays.
+    fn finish(
+        &mut self,
+        out: &mut Arrays,
+    ) {
+        if self.df as usize <= BLOCK {
+            self.skips.clear();
+        } else if self.df as usize % BLOCK != 0 {
+            self.skips.push(Skip {
+                last: self.last,
+                end: self.bytes.len() as u32,
+                positions_end: self.positions.len() as u32,
+            });
+        }
+        out.df.push(self.df);
+        out.postings.extend_from_slice(&self.bytes);
+        out.post_off.push(out.postings.len() as u64);
+        out.positions.extend_from_slice(&self.positions);
+        out.pos_off.push(out.positions.len() as u64);
+        out.skip.extend_from_slice(&self.skips);
+        out.skip_off.push(out.skip.len() as u32);
+    }
+}
+
+/// The per-term arrays of a segment being written.
+struct Arrays {
+    df: Vec<u32>,
+    post_off: Vec<u64>,
+    postings: Vec<u8>,
+    pos_off: Vec<u64>,
+    positions: Vec<u8>,
+    skip_off: Vec<u32>,
+    skip: Vec<Skip>,
+}
+
+impl Arrays {
+    fn new() -> Self {
+        Self {
+            df: Vec::new(),
+            post_off: vec![0],
+            postings: Vec::new(),
+            pos_off: vec![0],
+            positions: Vec::new(),
+            skip_off: vec![0],
+            skip: Vec::new(),
+        }
+    }
 }
 
 impl Segment {
     /// Documents in strictly ascending id order.
     pub fn build<'a>(docs: impl Iterator<Item = (u64, &'a Doc)>) -> Self {
+        let blocked = spike_blocked();
         let mut per_term: HashMap<Term, Building, ahash::RandomState> = HashMap::default();
         let mut ids = Vec::new();
         let mut maxes = Vec::new();
         let mut token_counts = Vec::new();
         let mut doc_term_lists: Vec<Vec<Term>> = Vec::new();
+        let mut position_bytes = Vec::new();
         for (id, doc) in docs {
             ids.push(id);
             maxes.push(doc.max_freq);
             token_counts.push(doc.tokens);
             let mut list = Vec::with_capacity(doc.terms.len());
             for t in &doc.terms {
-                let b = per_term.entry(t.term.clone()).or_insert_with(|| Building {
-                    bytes: Vec::new(),
-                    last: 0,
-                    df: 0,
-                });
-                put_varint(&mut b.bytes, id - b.last);
-                b.last = id;
-                b.df += 1;
-                put_varint(&mut b.bytes, u64::from(t.freq));
+                let b = per_term.entry(t.term.clone()).or_default();
+                position_bytes.clear();
                 let mut prev = 0;
                 for &p in t.positions.iter() {
-                    put_varint(&mut b.bytes, u64::from(p - prev));
+                    put_varint(&mut position_bytes, u64::from(p - prev));
                     prev = p;
                 }
+                b.push(blocked, id, t.freq, &position_bytes);
                 list.push(t.term.clone());
             }
             doc_term_lists.push(list);
@@ -93,15 +210,11 @@ impl Segment {
         ordinal.reserve(terms.len());
         let mut term_bytes = Vec::new();
         let mut term_off = vec![0u32];
-        let mut df = Vec::with_capacity(terms.len());
-        let mut post_off = vec![0u64];
-        let mut postings = Vec::new();
-        for (i, (t, b)) in terms.into_iter().enumerate() {
+        let mut arrays = Arrays::new();
+        for (i, (t, mut b)) in terms.into_iter().enumerate() {
             term_bytes.extend_from_slice(t.as_bytes());
             term_off.push(term_bytes.len() as u32);
-            df.push(b.df);
-            postings.extend_from_slice(&b.bytes);
-            post_off.push(postings.len() as u64);
+            b.finish(&mut arrays);
             ordinal.insert(t, i as u32);
         }
         let mut doc_off = vec![0u64];
@@ -118,14 +231,51 @@ impl Segment {
         Self {
             term_bytes: term_bytes.into(),
             term_off: term_off.into(),
-            df: df.into(),
-            post_off: post_off.into(),
-            postings: postings.into(),
+            df: arrays.df.into(),
+            post_off: arrays.post_off.into(),
+            postings: arrays.postings.into(),
+            pos_off: arrays.pos_off.into(),
+            positions: arrays.positions.into(),
+            skip_off: arrays.skip_off.into(),
+            skip: arrays.skip.into(),
+            blocked,
             doc_ids: ids.into(),
             doc_max: maxes.into(),
             doc_tokens: token_counts.into(),
             doc_off: doc_off.into(),
             doc_terms: doc_terms.into(),
+        }
+    }
+
+    /// `(id, frequency, encoded position deltas)` of every posting of term `ordinal`, ascending,
+    /// in either format.
+    fn for_each_raw<'s>(
+        &'s self,
+        ordinal: usize,
+        mut visit: impl FnMut(u64, u32, &'s [u8]),
+    ) {
+        let (mut at, end) = (
+            self.post_off[ordinal] as usize,
+            self.post_off[ordinal + 1] as usize,
+        );
+        let mut position_at = if self.blocked { self.pos_off[ordinal] as usize } else { 0 };
+        let mut id = 0u64;
+        while at < end {
+            id += get_varint(&self.postings, &mut at);
+            let frequency = get_varint(&self.postings, &mut at) as u32;
+            let (bytes, cursor) = if self.blocked {
+                (&self.positions, &mut position_at)
+            } else {
+                (&self.postings, &mut at)
+            };
+            let start = *cursor;
+            for _ in 0..frequency {
+                while bytes[*cursor] >= 0x80 {
+                    *cursor += 1;
+                }
+                *cursor += 1;
+            }
+            visit(id, frequency, &bytes[start..*cursor]);
         }
     }
 
@@ -192,6 +342,12 @@ impl Segment {
         let Some(i) = self.find_term(term) else {
             return;
         };
+        if self.blocked {
+            return self.for_each_raw(i, |id, freq, _| {
+                let d = self.doc_ids.binary_search(&id).expect("posting of a held doc");
+                f(id, freq, self.doc_max[d]);
+            });
+        }
         let (mut at, end) = (self.post_off[i] as usize, self.post_off[i + 1] as usize);
         let mut id = 0u64;
         while at < end {
@@ -236,6 +392,19 @@ impl Segment {
         let Some(ordinal) = self.find_term(term) else {
             return;
         };
+        if self.blocked {
+            let mut positions = Vec::new();
+            return self.for_each_raw(ordinal, |id, frequency, bytes| {
+                positions.clear();
+                let (mut at, mut position) = (0, 0u32);
+                while at < bytes.len() {
+                    position += get_varint(bytes, &mut at) as u32;
+                    positions.push(position);
+                }
+                let slot = self.doc_ids.binary_search(&id).expect("posting of a held doc");
+                visit(id, frequency, self.doc_max[slot], &positions);
+            });
+        }
         let (mut at, end) = (
             self.post_off[ordinal] as usize,
             self.post_off[ordinal + 1] as usize,
@@ -291,53 +460,38 @@ impl Segment {
             .map(|(segment, _)| vec![DROPPED; segment.term_count()])
             .collect();
 
+        let blocked = spike_blocked();
         let mut term_bytes = Vec::new();
         let mut term_off = vec![0u32];
-        let mut df = Vec::new();
-        let mut post_off = vec![0u64];
-        let mut postings = Vec::new();
+        let mut arrays = Arrays::new();
+        let mut building = Building::default();
         // (id, frequency, encoded position deltas)
         let mut entries: Vec<(u64, u32, &[u8])> = Vec::new();
         for (term, sources) in &union {
             entries.clear();
             for &(input, ordinal) in sources {
                 let (segment, deleted) = inputs[input];
-                let (mut at, end) = (
-                    segment.post_off[ordinal] as usize,
-                    segment.post_off[ordinal + 1] as usize,
-                );
-                let mut id = 0u64;
-                while at < end {
-                    id += get_varint(&segment.postings, &mut at);
-                    let frequency = get_varint(&segment.postings, &mut at) as u32;
-                    let positions_start = at;
-                    for _ in 0..frequency {
-                        get_varint(&segment.postings, &mut at);
-                    }
+                segment.for_each_raw(ordinal, |id, frequency, position_bytes| {
                     if !deleted.contains(id) {
-                        entries.push((id, frequency, &segment.postings[positions_start..at]));
+                        entries.push((id, frequency, position_bytes));
                     }
-                }
+                });
             }
             if entries.is_empty() {
                 continue;
             }
             entries.sort_unstable_by_key(|entry| entry.0);
-            let ordinal = df.len() as u32;
+            let ordinal = arrays.df.len() as u32;
             for &(input, old) in sources {
                 new_ordinal[input][old] = ordinal;
             }
-            let mut last = 0u64;
+            building.clear();
             for &(id, frequency, position_bytes) in &entries {
-                put_varint(&mut postings, id - last);
-                last = id;
-                put_varint(&mut postings, u64::from(frequency));
-                postings.extend_from_slice(position_bytes);
+                building.push(blocked, id, frequency, position_bytes);
             }
+            building.finish(&mut arrays);
             term_bytes.extend_from_slice(term.as_bytes());
             term_off.push(term_bytes.len() as u32);
-            df.push(entries.len() as u32);
-            post_off.push(postings.len() as u64);
         }
 
         let mut doc_ids = Vec::with_capacity(documents.len());
@@ -368,9 +522,14 @@ impl Segment {
         Some(Self {
             term_bytes: term_bytes.into(),
             term_off: term_off.into(),
-            df: df.into(),
-            post_off: post_off.into(),
-            postings: postings.into(),
+            df: arrays.df.into(),
+            post_off: arrays.post_off.into(),
+            postings: arrays.postings.into(),
+            pos_off: arrays.pos_off.into(),
+            positions: arrays.positions.into(),
+            skip_off: arrays.skip_off.into(),
+            skip: arrays.skip.into(),
+            blocked,
             doc_ids: doc_ids.into(),
             doc_max: doc_max.into(),
             doc_tokens: doc_tokens.into(),
@@ -388,6 +547,7 @@ impl Segment {
         term: &str,
         mut visit: impl FnMut(u64, u32),
     ) {
+        assert!(!self.blocked, "the P5 stub reads the inline format");
         let Some(ordinal) = self.find_term(term) else {
             return;
         };
@@ -418,6 +578,7 @@ impl Segment {
         wanted: &[u64],
         mut visit: impl FnMut(usize, &[u32]),
     ) {
+        assert!(!self.blocked, "the P5 stub reads the inline format");
         let Some(ordinal) = self.find_term(term) else {
             return;
         };
@@ -459,10 +620,189 @@ impl Segment {
             + self.df.len() * 4
             + self.post_off.len() * 8
             + self.postings.len()
+            + self.pos_off.len() * 8
+            + self.positions.len()
+            + self.skip_off.len() * 4
+            + self.skip.len() * std::mem::size_of::<Skip>()
             + self.doc_ids.len() * 8
             + self.doc_max.len() * 4
             + self.doc_tokens.len() * 4
             + self.doc_off.len() * 8
             + self.doc_terms.len()
+    }
+}
+
+// ---- spike P6: a cursor over one term's blocks, skipping by the skip data ---------------------
+
+/// One term's postings in a blocked segment, read forward. [`Self::advance`] passes whole blocks
+/// by their last document without decoding them; positions are only touched when asked for.
+pub struct SegmentCursor<'s> {
+    documents: &'s [u8],
+    positions: &'s [u8],
+    skips: &'s [Skip],
+    /// The block decoded into `ids` and `frequencies`.
+    block: usize,
+    ids: [u64; BLOCK],
+    frequencies: [u32; BLOCK],
+    len: usize,
+    at: usize,
+    /// Where the positions of posting `position_index` of this block start.
+    position_at: usize,
+    position_index: usize,
+    exhausted: bool,
+}
+
+impl Segment {
+    /// How many bytes the skip data and the offsets it needs take.
+    pub fn skip_bytes(&self) -> usize {
+        self.skip_off.len() * 4 + self.skip.len() * std::mem::size_of::<Skip>() + self.pos_off.len() * 8
+    }
+
+    /// The skip entries alone.
+    pub fn skip_entry_bytes(&self) -> usize {
+        self.skip.len() * std::mem::size_of::<Skip>()
+    }
+
+    pub fn is_blocked(&self) -> bool {
+        self.blocked
+    }
+
+    /// A cursor on the first posting of `term`, if the segment holds it. Blocked format only.
+    pub fn cursor(
+        &self,
+        term: &str,
+    ) -> Option<SegmentCursor<'_>> {
+        assert!(self.blocked, "a cursor reads the blocked format");
+        let ordinal = self.find_term(term)?;
+        let mut cursor = SegmentCursor {
+            documents: &self.postings[self.post_off[ordinal] as usize..self.post_off[ordinal + 1] as usize],
+            positions: &self.positions[self.pos_off[ordinal] as usize..self.pos_off[ordinal + 1] as usize],
+            skips: &self.skip[self.skip_off[ordinal] as usize..self.skip_off[ordinal + 1] as usize],
+            block: 0,
+            ids: [0; BLOCK],
+            frequencies: [0; BLOCK],
+            len: 0,
+            at: 0,
+            position_at: 0,
+            position_index: 0,
+            exhausted: false,
+        };
+        cursor.load(0);
+        Some(cursor)
+    }
+
+    /// The maximum term frequency of document `id`, which this segment holds.
+    pub fn maximum_frequency(
+        &self,
+        id: u64,
+    ) -> u32 {
+        self.doc_max[self.doc_ids.binary_search(&id).expect("held")]
+    }
+}
+
+impl SegmentCursor<'_> {
+    fn load(
+        &mut self,
+        block: usize,
+    ) {
+        let (mut at, mut id, position_start) = if block == 0 {
+            (0, 0, 0)
+        } else {
+            let before = self.skips[block - 1];
+            (before.end as usize, before.last, before.positions_end as usize)
+        };
+        let end = if self.skips.is_empty() {
+            self.documents.len()
+        } else {
+            self.skips[block].end as usize
+        };
+        let mut len = 0;
+        while at < end {
+            id += get_varint(self.documents, &mut at);
+            self.ids[len] = id;
+            self.frequencies[len] = get_varint(self.documents, &mut at) as u32;
+            len += 1;
+        }
+        self.block = block;
+        self.len = len;
+        self.at = 0;
+        self.position_at = position_start;
+        self.position_index = 0;
+    }
+
+    /// The current document, `u64::MAX` past the end.
+    pub fn doc(&self) -> u64 {
+        if self.exhausted { u64::MAX } else { self.ids[self.at] }
+    }
+
+    pub fn frequency(&self) -> u32 {
+        self.frequencies[self.at]
+    }
+
+    /// Move to the first posting at or after `target`.
+    pub fn advance(
+        &mut self,
+        target: u64,
+    ) -> u64 {
+        if self.exhausted {
+            return u64::MAX;
+        }
+        if self.ids[self.len - 1] < target {
+            // Past this block: the first later block whose last document reaches the target.
+            let later = self.block + 1;
+            if later >= self.skips.len() {
+                self.exhausted = true;
+                return u64::MAX;
+            }
+            let found = later + self.skips[later..].partition_point(|skip| skip.last < target);
+            if found >= self.skips.len() {
+                self.exhausted = true;
+                return u64::MAX;
+            }
+            self.load(found);
+        }
+        while self.ids[self.at] < target {
+            self.at += 1;
+        }
+        self.ids[self.at]
+    }
+
+    pub fn next(&mut self) -> u64 {
+        if self.exhausted {
+            return u64::MAX;
+        }
+        if self.at + 1 < self.len {
+            self.at += 1;
+            return self.ids[self.at];
+        }
+        if self.block + 1 < self.skips.len() {
+            self.load(self.block + 1);
+            return self.ids[0];
+        }
+        self.exhausted = true;
+        u64::MAX
+    }
+
+    /// The positions of the current posting, into `out`.
+    pub fn positions(
+        &mut self,
+        out: &mut Vec<u32>,
+    ) {
+        out.clear();
+        while self.position_index < self.at {
+            for _ in 0..self.frequencies[self.position_index] {
+                while self.positions[self.position_at] >= 0x80 {
+                    self.position_at += 1;
+                }
+                self.position_at += 1;
+            }
+            self.position_index += 1;
+        }
+        let mut at = self.position_at;
+        let mut position = 0u32;
+        for _ in 0..self.frequencies[self.at] {
+            position += get_varint(self.positions, &mut at) as u32;
+            out.push(position);
+        }
     }
 }

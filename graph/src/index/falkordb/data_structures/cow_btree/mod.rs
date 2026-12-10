@@ -51,6 +51,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 static SPIKE_FIXED: AtomicBool = AtomicBool::new(false);
 
 /// SPIKE P5: choose the batch paths, see [`SPIKE_FIXED`].
+/// SPIKE P6: `[leaf pages, leaf bytes, branch nodes, branch child slots]` written by the fixed
+/// batch paths so far.
+pub fn spike_rewrites() -> [u64; 4] {
+    std::array::from_fn(|slot| node::SPIKE_REWRITES[slot].load(std::sync::atomic::Ordering::Relaxed))
+}
+
 pub fn spike_set_fixed(fixed: bool) {
     SPIKE_FIXED.store(fixed, Ordering::Relaxed);
 }

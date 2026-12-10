@@ -595,6 +595,8 @@ fn branches_of<P: Page, const BRANCH_MAX: usize>(
     mut seps: Vec<Tuple<P::Key>>,
 ) -> (Vec<Node<P, BRANCH_MAX>>, Vec<Tuple<P::Key>>) {
     debug_assert_eq!(seps.len() + 1, children.len());
+    spike_count(2, children.len().div_ceil(BRANCH_MAX));
+    spike_count(3, children.len());
     if children.len() <= BRANCH_MAX {
         return (
             vec![Node::Branch(Arc::new(Branch { seps, children }))],
@@ -633,6 +635,23 @@ pub(super) fn build_root_fixed<P: Page, const BRANCH_MAX: usize>(
     fragments.pop().unwrap_or_else(|| Node::Leaf(P::empty()))
 }
 
+/// SPIKE P6: what the fixed batch paths have written since the process started: leaf pages, their
+/// bytes, branch nodes, and the child slots of those branches. (A repair pass after a removal
+/// rewrites pages this does not count.)
+pub static SPIKE_REWRITES: [std::sync::atomic::AtomicU64; 4] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
+
+fn spike_count(
+    slot: usize,
+    by: usize,
+) {
+    SPIKE_REWRITES[slot].fetch_add(by as u64, std::sync::atomic::Ordering::Relaxed);
+}
+
 impl<P: Page, const BRANCH_MAX: usize> Node<P, BRANCH_MAX> {
     /// [`Self::apply_batch`] with the fixes: a batch tuple finds its child by binary search over
     /// the separators, the new branch's children and separators are cloned once, straight into
@@ -659,6 +678,8 @@ impl<P: Page, const BRANCH_MAX: usize> Node<P, BRANCH_MAX> {
                     leaf.merge_batch(batch)
                 };
                 report.tuples += pages.iter().map(Page::count).sum::<usize>() - before;
+                spike_count(0, pages.len());
+                spike_count(1, pages.iter().map(Page::heap_bytes).sum());
                 let seps = pages.iter().skip(1).map(Page::min).collect();
                 (pages.into_iter().map(Node::Leaf).collect(), seps)
             }
@@ -730,6 +751,8 @@ impl<P: Page, const BRANCH_MAX: usize> Node<P, BRANCH_MAX> {
                     leaf.remove_batch(batch)
                 };
                 report.tuples += before - page.count();
+                spike_count(0, 1);
+                spike_count(1, page.heap_bytes());
                 Self::Leaf(page)
             }
             Self::Branch(branch) => {
@@ -762,6 +785,8 @@ impl<P: Page, const BRANCH_MAX: usize> Node<P, BRANCH_MAX> {
                     }
                     merge_underfull(&mut children, &mut seps);
                 }
+                spike_count(2, 1);
+                spike_count(3, children.len());
                 Self::Branch(Arc::new(Branch { seps, children }))
             }
         }

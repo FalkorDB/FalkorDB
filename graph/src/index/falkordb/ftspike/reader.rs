@@ -1,0 +1,788 @@
+//! SPIKE P6: a query path over cursors, shared by the three stores. A place (a blocked sealed
+//! segment, a head, a tree-backed `TextIndex`) hands out one cursor per key; the evaluation is
+//! the same whatever the place:
+//!
+//! - a union (term, OR, prefix) reads every key's run and merges;
+//! - AND and a phrase leapfrog: the rarest child leads and the others are advanced to its
+//!   document, which a blocked segment answers from its skip data and the tree by a seek;
+//! - a phrase reads positions only for the documents every token holds;
+//! - with [`Want::First`], evaluation stops in each place at the first `k` live matches in id
+//!   order, which is exact for "the first `k` by id" since the places are merged by id.
+//!
+//! Scoring is the same formula in every place: the sum over the matched keys of
+//! `frequency * idf / maximum frequency of the document`. There is no score bound per block, so a
+//! limit by score ([`top_by_score`]) still visits every match and only keeps `k`.
+
+use arcstr::ArcStr;
+
+use super::DeleteSet;
+use super::backends::{Backend, FwdOps, PostOps, TermsOps};
+use super::maintenance::{ContainerData, Head, Version};
+use super::query::Query;
+use super::segment::{Segment, SegmentCursor};
+use crate::index::falkordb::data_structures::cow_btree::StrRange;
+use crate::index::falkordb::text::{
+    POSITIONS, TEXT_FANOUT, TextIndex, position, position_parts, posting_parts,
+};
+
+pub type Hits = Vec<(u64, f64)>;
+
+pub trait Cursor {
+    /// The current document, `u64::MAX` past the end.
+    fn doc(&self) -> u64;
+    /// To the first posting at or after `target`, which is after the current document.
+    fn advance(
+        &mut self,
+        target: u64,
+    ) -> u64;
+    fn next(&mut self) -> u64;
+    /// The current posting's frequency, over the document's maximum frequency where the place
+    /// keeps that in the posting.
+    fn weight(&mut self) -> f64;
+    fn positions(
+        &mut self,
+        out: &mut Vec<u32>,
+    );
+    /// Every posting from the current one on.
+    fn drain(
+        &mut self,
+        scored: bool,
+        visit: &mut dyn FnMut(u64, f64),
+    ) {
+        let mut doc = self.doc();
+        while doc != u64::MAX {
+            let weight = if scored { self.weight() } else { 0.0 };
+            visit(doc, weight);
+            doc = self.next();
+        }
+    }
+}
+
+pub trait Place {
+    type C<'a>: Cursor
+    where
+        Self: 'a;
+    fn cursor(
+        &self,
+        key: &str,
+    ) -> Option<Self::C<'_>>;
+    fn dead(
+        &self,
+        id: u64,
+    ) -> bool;
+    /// What a hit's summed weight is divided by: 1 when the cursor's weight already holds it.
+    fn norm(
+        &self,
+        id: u64,
+    ) -> f64;
+}
+
+// ---- a blocked sealed segment -------------------------------------------------------------------
+
+pub struct SegmentPlace<'v> {
+    pub segment: &'v Segment,
+    pub deleted: &'v DeleteSet,
+}
+
+impl Cursor for SegmentCursor<'_> {
+    fn doc(&self) -> u64 {
+        SegmentCursor::doc(self)
+    }
+
+    fn advance(
+        &mut self,
+        target: u64,
+    ) -> u64 {
+        SegmentCursor::advance(self, target)
+    }
+
+    fn next(&mut self) -> u64 {
+        SegmentCursor::next(self)
+    }
+
+    fn weight(&mut self) -> f64 {
+        f64::from(self.frequency())
+    }
+
+    fn positions(
+        &mut self,
+        out: &mut Vec<u32>,
+    ) {
+        SegmentCursor::positions(self, out);
+    }
+}
+
+impl Place for SegmentPlace<'_> {
+    type C<'a>
+        = SegmentCursor<'a>
+    where
+        Self: 'a;
+
+    fn cursor(
+        &self,
+        key: &str,
+    ) -> Option<SegmentCursor<'_>> {
+        self.segment.cursor(key)
+    }
+
+    fn dead(
+        &self,
+        id: u64,
+    ) -> bool {
+        self.deleted.contains(id)
+    }
+
+    fn norm(
+        &self,
+        id: u64,
+    ) -> f64 {
+        f64::from(self.segment.maximum_frequency(id).max(1))
+    }
+}
+
+// ---- a head (active or frozen) ------------------------------------------------------------------
+
+pub struct HeadPlace<'v, B: Backend> {
+    pub head: &'v Head<B>,
+    /// A document in any of these is dead in this head.
+    pub dead: Vec<&'v DeleteSet>,
+}
+
+pub struct HeadCursor<'v, B: Backend> {
+    head: &'v Head<B>,
+    key: String,
+    ids: Vec<u64>,
+    at: usize,
+}
+
+impl<B: Backend> Cursor for HeadCursor<'_, B> {
+    fn doc(&self) -> u64 {
+        self.ids.get(self.at).copied().unwrap_or(u64::MAX)
+    }
+
+    fn advance(
+        &mut self,
+        target: u64,
+    ) -> u64 {
+        self.at += self.ids[self.at..].partition_point(|&id| id < target);
+        self.doc()
+    }
+
+    fn next(&mut self) -> u64 {
+        if self.at < self.ids.len() {
+            self.at += 1;
+        }
+        self.doc()
+    }
+
+    fn weight(&mut self) -> f64 {
+        let document = self.head.forward.get(self.ids[self.at]).expect("head posting has a record");
+        document
+            .terms
+            .binary_search_by(|candidate| candidate.term.as_str().cmp(self.key.as_str()))
+            .map_or(0.0, |at| f64::from(document.terms[at].freq))
+    }
+
+    fn positions(
+        &mut self,
+        out: &mut Vec<u32>,
+    ) {
+        out.clear();
+        let document = self.head.forward.get(self.ids[self.at]).expect("head posting has a record");
+        if let Ok(found) = document
+            .terms
+            .binary_search_by(|candidate| candidate.term.as_str().cmp(self.key.as_str()))
+        {
+            out.extend_from_slice(&document.terms[found].positions);
+        }
+    }
+}
+
+impl<B: Backend> Place for HeadPlace<'_, B> {
+    type C<'a>
+        = HeadCursor<'a, B>
+    where
+        Self: 'a;
+
+    fn cursor(
+        &self,
+        key: &str,
+    ) -> Option<HeadCursor<'_, B>> {
+        let mut ids = Vec::new();
+        self.head.postings.ids(key, &mut ids);
+        (!ids.is_empty()).then(|| HeadCursor {
+            head: self.head,
+            key: key.to_owned(),
+            ids,
+            at: 0,
+        })
+    }
+
+    fn dead(
+        &self,
+        id: u64,
+    ) -> bool {
+        self.dead.iter().any(|set| set.contains(id))
+    }
+
+    fn norm(
+        &self,
+        id: u64,
+    ) -> f64 {
+        f64::from(self.head.forward.get(id).expect("held").max_freq.max(1))
+    }
+}
+
+// ---- the tree-backed index ----------------------------------------------------------------------
+
+pub struct TreePlace<'v> {
+    pub index: &'v TextIndex,
+    pub dead: Vec<&'v DeleteSet>,
+}
+
+/// One key's run in the tree, as the engine's evaluator reads it: step, and seek when the target
+/// is far.
+struct TreeRun {
+    cursor: StrRange<{ TEXT_FANOUT }>,
+    key: Vec<u8>,
+    /// The tuple under the cursor.
+    current: Option<u64>,
+}
+
+impl TreeRun {
+    fn new(
+        index: &TextIndex,
+        key: &str,
+    ) -> Self {
+        let mut run = Self {
+            cursor: index.cursor_from(&ArcStr::from(key)),
+            key: key.as_bytes().to_vec(),
+            current: None,
+        };
+        run.step();
+        run
+    }
+
+    fn step(&mut self) {
+        self.current = self.cursor.next().filter(|_| self.cursor.current_key() == self.key);
+    }
+
+    /// Pass the tuples of documents below `id`.
+    fn skip_to(
+        &mut self,
+        id: u64,
+    ) {
+        const STEPS_BEFORE_SEEK: usize = 8;
+        let mut steps = 0;
+        while let Some(tuple) = self.current {
+            if tuple >> 16 >= id {
+                return;
+            }
+            if steps == STEPS_BEFORE_SEEK {
+                self.cursor.seek_tuple(&self.key, position(id, 0));
+                steps = 0;
+            } else {
+                steps += 1;
+            }
+            self.step();
+        }
+    }
+}
+
+pub struct TreeCursor<'v> {
+    index: &'v TextIndex,
+    run: TreeRun,
+    positions: Option<TreeRun>,
+}
+
+impl Cursor for TreeCursor<'_> {
+    fn doc(&self) -> u64 {
+        self.run.current.map_or(u64::MAX, |posting| posting >> 16)
+    }
+
+    fn advance(
+        &mut self,
+        target: u64,
+    ) -> u64 {
+        self.run.skip_to(target);
+        self.doc()
+    }
+
+    fn next(&mut self) -> u64 {
+        self.run.step();
+        self.doc()
+    }
+
+    fn weight(&mut self) -> f64 {
+        let (_, frequency, maximum) = posting_parts(self.run.current.expect("on a posting"));
+        f64::from(frequency) / f64::from(maximum.max(1))
+    }
+
+    fn positions(
+        &mut self,
+        out: &mut Vec<u32>,
+    ) {
+        out.clear();
+        let doc = self.doc();
+        let index = self.index;
+        let key = &self.run.key;
+        let run = self.positions.get_or_insert_with(|| {
+            let key = std::str::from_utf8(key).expect("a key is UTF-8");
+            TreeRun::new(index, &format!("{POSITIONS}{key}"))
+        });
+        run.skip_to(doc);
+        while let Some((id, at)) = run.current.map(position_parts) {
+            if id != doc {
+                break;
+            }
+            out.push(at);
+            run.step();
+        }
+    }
+
+    fn drain(
+        &mut self,
+        scored: bool,
+        visit: &mut dyn FnMut(u64, f64),
+    ) {
+        let Some(posting) = self.run.current.take() else {
+            return;
+        };
+        let mut emit = |posting: u64| {
+            let (id, frequency, maximum) = posting_parts(posting);
+            visit(id, if scored { f64::from(frequency) / f64::from(maximum.max(1)) } else { 0.0 });
+        };
+        emit(posting);
+        // The cursor is in this key's run: the rest of it, across pages.
+        self.run.cursor.drain_run(emit);
+    }
+}
+
+impl Place for TreePlace<'_> {
+    type C<'a>
+        = TreeCursor<'a>
+    where
+        Self: 'a;
+
+    fn cursor(
+        &self,
+        key: &str,
+    ) -> Option<TreeCursor<'_>> {
+        let run = TreeRun::new(self.index, key);
+        run.current.is_some().then(|| TreeCursor {
+            index: self.index,
+            run,
+            positions: None,
+        })
+    }
+
+    fn dead(
+        &self,
+        id: u64,
+    ) -> bool {
+        self.dead.iter().any(|set| set.contains(id))
+    }
+
+    fn norm(
+        &self,
+        _id: u64,
+    ) -> f64 {
+        1.0
+    }
+}
+
+/// How many documents hold `key` in the tree, from page headers.
+pub fn tree_df(
+    index: &TextIndex,
+    key: &str,
+) -> u64 {
+    let cursor = index.cursor_from(&ArcStr::from(key));
+    if cursor.at_key(key.as_bytes()) { cursor.count_run() as u64 } else { 0 }
+}
+
+/// The exact terms of the tree starting with `prefix`, in order.
+pub fn tree_terms_with_prefix(
+    index: &TextIndex,
+    prefix: &str,
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut cursor = index.cursor_from(&ArcStr::from(prefix));
+    while cursor.next().is_some() {
+        let key = cursor.current_key();
+        if !key.starts_with(prefix.as_bytes()) {
+            break;
+        }
+        // A key's run may go on in the next page, where it shows up again.
+        if out.last().is_none_or(|last| last.as_bytes() != key) {
+            out.push(String::from_utf8(key.to_vec()).expect("a key is UTF-8"));
+        }
+        cursor.skip_current_group();
+    }
+    out
+}
+
+// ---- the plan and its evaluation ------------------------------------------------------------------
+
+/// Keys with their idf.
+pub type Weighted = Vec<(String, f64)>;
+
+pub enum Plan {
+    /// Any of these keys (a term's expansions, the children of an OR, a prefix's terms).
+    Union(Weighted),
+    /// Every child, each a union; rarest first.
+    And(Vec<Weighted>),
+    /// These tokens adjacent and in order; `order` is rarest first.
+    Phrase {
+        tokens: Weighted,
+        order: Vec<usize>,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Want {
+    All,
+    /// Stop each place at its first `k` live matches in id order.
+    First(usize),
+}
+
+fn idf(
+    live: u64,
+    df: u64,
+) -> f64 {
+    (1.0 + (live + 1) as f64 / df as f64).log2().floor()
+}
+
+/// The plan of `query` for a version with these statistics; `None` when nothing can match.
+pub fn plan(
+    query: &Query,
+    live: u64,
+    df: impl Fn(&str) -> u64,
+    terms_with_prefix: impl Fn(&str) -> Vec<String>,
+) -> Option<Plan> {
+    let weigh = |keys: &[String]| -> Weighted {
+        keys.iter()
+            .filter_map(|key| {
+                let held = df(key);
+                (held > 0).then(|| (key.clone(), idf(live, held)))
+            })
+            .collect()
+    };
+    match query {
+        Query::Term(keys) => Some(Plan::Union(weigh(keys))),
+        // A key two children share counts once per child, as their union would.
+        Query::Or(children) => Some(Plan::Union(children.iter().flat_map(|keys| weigh(keys)).collect())),
+        Query::Prefix(prefix) => Some(Plan::Union(weigh(&terms_with_prefix(prefix)))),
+        Query::And(children) => {
+            let mut weighed: Vec<(u64, Weighted)> = children
+                .iter()
+                .map(|keys| (keys.iter().map(|key| df(key)).sum(), weigh(keys)))
+                .collect();
+            if weighed.iter().any(|(_, keys)| keys.is_empty()) {
+                return None;
+            }
+            weighed.sort_by_key(|(size, _)| *size);
+            Some(Plan::And(weighed.into_iter().map(|(_, keys)| keys).collect()))
+        }
+        Query::Phrase(tokens) => {
+            let sizes: Vec<u64> = tokens.iter().map(|token| df(token)).collect();
+            if sizes.contains(&0) {
+                return None;
+            }
+            let mut order: Vec<usize> = (0..tokens.len()).collect();
+            order.sort_by_key(|&slot| sizes[slot]);
+            Some(Plan::Phrase {
+                tokens: tokens.iter().zip(&sizes).map(|(token, &size)| (token.clone(), idf(live, size))).collect(),
+                order,
+            })
+        }
+    }
+}
+
+struct UnionNode<C> {
+    cursors: Vec<(C, f64)>,
+    doc: u64,
+}
+
+impl<C: Cursor> UnionNode<C> {
+    fn new(cursors: Vec<(C, f64)>) -> Self {
+        let doc = cursors.iter().map(|(cursor, _)| cursor.doc()).min().unwrap_or(u64::MAX);
+        Self {
+            cursors,
+            doc,
+        }
+    }
+
+    fn advance(
+        &mut self,
+        target: u64,
+    ) -> u64 {
+        let mut least = u64::MAX;
+        for (cursor, _) in &mut self.cursors {
+            let doc = if cursor.doc() < target { cursor.advance(target) } else { cursor.doc() };
+            least = least.min(doc);
+        }
+        self.doc = least;
+        least
+    }
+
+    fn score(&mut self) -> f64 {
+        let doc = self.doc;
+        self.cursors
+            .iter_mut()
+            .filter(|(cursor, _)| cursor.doc() == doc)
+            .map(|(cursor, idf)| cursor.weight() * *idf)
+            .sum()
+    }
+}
+
+/// The live matches of `plan` in `place`, appended to `out` ascending by id.
+pub fn evaluate<P: Place>(
+    place: &P,
+    plan: &Plan,
+    scored: bool,
+    want: Want,
+    out: &mut Hits,
+) {
+    let limit = match want {
+        Want::All => usize::MAX,
+        Want::First(k) => k,
+    };
+    let start = out.len();
+    match plan {
+        Plan::Union(keys) => {
+            let mut cursors: Vec<(P::C<'_>, f64)> =
+                keys.iter().filter_map(|(key, idf)| Some((place.cursor(key)?, *idf))).collect();
+            if want == Want::All {
+                let runs = cursors.len();
+                for (cursor, idf) in &mut cursors {
+                    cursor.drain(scored, &mut |doc, weight| out.push((doc, weight * *idf)));
+                }
+                if runs > 1 {
+                    out[start..].sort_unstable_by_key(|hit| hit.0);
+                    let mut kept = start;
+                    for at in start..out.len() {
+                        if kept > start && out[kept - 1].0 == out[at].0 {
+                            out[kept - 1].1 += out[at].1;
+                        } else {
+                            out[kept] = out[at];
+                            kept += 1;
+                        }
+                    }
+                    out.truncate(kept);
+                }
+                let mut kept = start;
+                for at in start..out.len() {
+                    if !place.dead(out[at].0) {
+                        out[kept] = out[at];
+                        kept += 1;
+                    }
+                }
+                out.truncate(kept);
+                if scored {
+                    for hit in &mut out[start..] {
+                        hit.1 /= place.norm(hit.0);
+                    }
+                }
+            } else {
+                let mut node = UnionNode::new(cursors);
+                while node.doc != u64::MAX && out.len() - start < limit {
+                    let doc = node.doc;
+                    if !place.dead(doc) {
+                        let score = if scored { node.score() / place.norm(doc) } else { 0.0 };
+                        out.push((doc, score));
+                    }
+                    node.advance(doc + 1);
+                }
+            }
+        }
+        Plan::And(children) => {
+            let mut nodes = Vec::with_capacity(children.len());
+            for child in children {
+                let cursors: Vec<(P::C<'_>, f64)> =
+                    child.iter().filter_map(|(key, idf)| Some((place.cursor(key)?, *idf))).collect();
+                if cursors.is_empty() {
+                    return;
+                }
+                nodes.push(UnionNode::new(cursors));
+            }
+            let mut doc = nodes[0].doc;
+            'candidates: while doc != u64::MAX && out.len() - start < limit {
+                for other in 1..nodes.len() {
+                    let reached = nodes[other].advance(doc);
+                    if reached > doc {
+                        doc = nodes[0].advance(reached);
+                        continue 'candidates;
+                    }
+                }
+                if !place.dead(doc) {
+                    let score = if scored {
+                        nodes.iter_mut().map(UnionNode::score).sum::<f64>() / place.norm(doc)
+                    } else {
+                        0.0
+                    };
+                    out.push((doc, score));
+                }
+                doc = nodes[0].advance(doc + 1);
+            }
+        }
+        Plan::Phrase {
+            tokens,
+            order,
+        } => {
+            let mut cursors = Vec::with_capacity(tokens.len());
+            for (token, idf) in tokens {
+                let Some(cursor) = place.cursor(token) else {
+                    return;
+                };
+                cursors.push((cursor, *idf));
+            }
+            let mut positions: Vec<Vec<u32>> = vec![Vec::new(); tokens.len()];
+            let lead = order[0];
+            let mut doc = cursors[lead].0.doc();
+            'candidates: while doc != u64::MAX && out.len() - start < limit {
+                for &slot in &order[1..] {
+                    let cursor = &mut cursors[slot].0;
+                    let reached = if cursor.doc() < doc { cursor.advance(doc) } else { cursor.doc() };
+                    if reached > doc {
+                        doc = cursors[lead].0.advance(reached);
+                        continue 'candidates;
+                    }
+                }
+                if !place.dead(doc) {
+                    for (slot, (cursor, _)) in cursors.iter_mut().enumerate() {
+                        cursor.positions(&mut positions[slot]);
+                    }
+                    let adjacent = positions[0].iter().any(|&first| {
+                        positions
+                            .iter()
+                            .zip(first..)
+                            .skip(1)
+                            .all(|(next, want)| next.binary_search(&want).is_ok())
+                    });
+                    if adjacent {
+                        let score = if scored {
+                            cursors.iter_mut().map(|(cursor, idf)| cursor.weight() * *idf).sum::<f64>()
+                                / place.norm(doc)
+                        } else {
+                            0.0
+                        };
+                        out.push((doc, score));
+                    }
+                }
+                doc = cursors[lead].0.next();
+            }
+        }
+    }
+}
+
+/// Close a search over several places: by id, and cut to the limit.
+pub fn finish(
+    mut hits: Hits,
+    places: usize,
+    want: Want,
+) -> Hits {
+    if places > 1 {
+        hits.sort_unstable_by_key(|hit| hit.0);
+    }
+    if let Want::First(k) = want {
+        hits.truncate(k);
+    }
+    hits
+}
+
+/// The `k` best of `hits` by score, ties by id, best first.
+pub fn top_by_score(
+    mut hits: Hits,
+    k: usize,
+) -> Hits {
+    let order = |a: &(u64, f64), b: &(u64, f64)| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0));
+    if hits.len() > k {
+        hits.select_nth_unstable_by(k, order);
+        hits.truncate(k);
+    }
+    hits.sort_unstable_by(order);
+    hits
+}
+
+/// [`super::query::search`] for a store of blocked segments, through the cursors.
+pub fn search_segments<B: Backend>(
+    version: &Version<B>,
+    query: &Query,
+    scored: bool,
+    want: Want,
+    terms_with_prefix: impl Fn(&B::Terms, &str) -> Vec<String>,
+) -> Hits {
+    let Some(plan) = plan(
+        query,
+        version.live_documents,
+        |key| version.terms.df(key),
+        |prefix| terms_with_prefix(&version.terms, prefix),
+    ) else {
+        return Hits::new();
+    };
+    let mut out = Hits::new();
+    for container in version.containers.iter() {
+        match &container.data {
+            ContainerData::Frozen(head) => evaluate(
+                &HeadPlace {
+                    head: &**head,
+                    dead: vec![&container.deleted],
+                },
+                &plan,
+                scored,
+                want,
+                &mut out,
+            ),
+            ContainerData::Sealed(segment) => evaluate(
+                &SegmentPlace {
+                    segment,
+                    deleted: &container.deleted,
+                },
+                &plan,
+                scored,
+                want,
+                &mut out,
+            ),
+        }
+    }
+    evaluate(
+        &HeadPlace {
+            head: &version.head,
+            dead: Vec::new(),
+        },
+        &plan,
+        scored,
+        want,
+        &mut out,
+    );
+    finish(out, version.containers.len() + 1, want)
+}
+
+/// The same search over one tree-backed index (side A read through the cursors).
+pub fn search_tree(
+    index: &TextIndex,
+    query: &Query,
+    scored: bool,
+    want: Want,
+) -> Hits {
+    let Some(plan) = plan(
+        query,
+        index.docs(),
+        |key| tree_df(index, key),
+        |prefix| tree_terms_with_prefix(index, prefix),
+    ) else {
+        return Hits::new();
+    };
+    let mut out = Hits::new();
+    evaluate(
+        &TreePlace {
+            index,
+            dead: Vec::new(),
+        },
+        &plan,
+        scored,
+        want,
+        &mut out,
+    );
+    out
+}

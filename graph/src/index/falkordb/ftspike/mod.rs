@@ -14,7 +14,9 @@
 
 pub mod backends;
 pub mod maintenance;
+pub mod buffered;
 pub mod query;
+pub mod reader;
 pub mod segment;
 #[cfg(test)]
 mod counting;

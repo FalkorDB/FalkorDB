@@ -76,7 +76,7 @@ pub struct Head<B: Backend> {
 }
 
 impl<B: Backend> Head<B> {
-    fn new(id: ContainerId) -> Self {
+    pub fn new(id: ContainerId) -> Self {
         Self {
             id,
             forward: Default::default(),

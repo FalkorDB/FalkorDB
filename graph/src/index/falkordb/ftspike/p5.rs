@@ -28,7 +28,10 @@ use super::maintenance::{
     ContainerData, HomeUpdate, MaintenanceJob, MaintenanceResult, MergeCandidate, MergeReason,
     RebaseStrategy, Store, Tiered, Version,
 };
+use super::buffered::{BufStore, MergeEvent, Prepared};
 use super::query::{Query, imbl_terms_with_prefix, search as segment_search};
+use super::reader::{Want, search_segments, search_tree, top_by_score};
+use super::segment::{spike_blocked, spike_set_blocked};
 use super::{Doc, DocTerm};
 use crate::index::falkordb::data_structures::cow_btree::{spike_fixed, spike_set_fixed};
 use crate::index::falkordb::text::analyzer::Analyzer;
@@ -313,6 +316,23 @@ enum Mode {
     Plain,
     /// Side A without the slop pass; side B with tf-idf over maximum frequency.
     Alternate,
+    /// P6. Side A read through the shared cursors: hit set only.
+    CursorHits,
+    /// P6. Side A read through the shared cursors, scored as the other sides score.
+    CursorScored,
+    /// P6. Side A as built (slop), then the best [`LIMIT`] by its own score.
+    EngineTop,
+    /// P6. Scored with the shared formula, the best [`LIMIT`] by score (ties by id). Every match
+    /// is still visited.
+    TopScore,
+    /// P6. The first [`LIMIT`] matches by id, not scored: evaluation stops early.
+    First,
+}
+
+const LIMIT: usize = 10;
+
+fn ids(hits: Vec<(u64, f64)>) -> Vec<u64> {
+    hits.into_iter().map(|(doc, _)| doc).collect()
 }
 
 trait Side: Send + Sync {
@@ -330,6 +350,15 @@ trait Side: Send + Sync {
     /// Wait until background work has nothing to do.
     fn rest(&self) {}
     fn state(&self) -> String;
+    /// The modes this side is timed in, with their names in the output.
+    fn modes(&self) -> Vec<(Mode, &'static str)>;
+    /// [`Side::search`] with the scores, for comparing ranks.
+    fn search_scored(
+        &self,
+        _query: &QuerySpec,
+    ) -> Vec<(u64, f64)> {
+        Vec::new()
+    }
 }
 
 struct TreeSide {
@@ -427,12 +456,36 @@ impl Side for TreeSide {
             attr: &self.attribute,
             index: &index,
         }];
-        let hits = match mode {
-            Mode::Plain => tree_search(&columns, &query.text),
-            Mode::Alternate => spike_search_no_slop(&columns, &query.text),
+        match mode {
+            Mode::Plain => ids(tree_search(&columns, &query.text).expect("the query parses")),
+            Mode::Alternate => ids(spike_search_no_slop(&columns, &query.text).expect("the query parses")),
+            Mode::EngineTop => {
+                ids(top_by_score(tree_search(&columns, &query.text).expect("the query parses"), LIMIT))
+            }
+            Mode::CursorHits => ids(search_tree(&index, &query.segment, false, Want::All)),
+            Mode::CursorScored => ids(search_tree(&index, &query.segment, true, Want::All)),
+            Mode::TopScore => ids(top_by_score(search_tree(&index, &query.segment, true, Want::All), LIMIT)),
+            Mode::First => ids(search_tree(&index, &query.segment, false, Want::First(LIMIT))),
         }
-        .expect("the query parses");
-        hits.into_iter().map(|(doc, _)| doc).collect()
+    }
+
+    fn search_scored(
+        &self,
+        query: &QuerySpec,
+    ) -> Vec<(u64, f64)> {
+        search_tree(&self.published.load_full(), &query.segment, true, Want::All)
+    }
+
+    fn modes(&self) -> Vec<(Mode, &'static str)> {
+        vec![
+            (Mode::Plain, "scored with slop (as built)"),
+            (Mode::Alternate, "scored, no slop pass"),
+            (Mode::CursorHits, "cursors: hit set only"),
+            (Mode::CursorScored, "cursors: scored tf-idf, no slop"),
+            (Mode::EngineTop, "limit 10 by the engine's score (slop)"),
+            (Mode::TopScore, "limit 10 by score"),
+            (Mode::First, "limit 10 by id, early stop"),
+        ]
     }
 
     fn documents(&self) -> u64 {
@@ -598,7 +651,28 @@ impl Drop for SegmentSide {
 
 impl Side for SegmentSide {
     fn name(&self) -> String {
-        format!("segments-k{}", self.policy.k)
+        format!("segments-{}k{}", if spike_blocked() { "skip-" } else { "" }, self.policy.k)
+    }
+
+    fn modes(&self) -> Vec<(Mode, &'static str)> {
+        vec![
+            (Mode::Plain, "hit set only"),
+            (Mode::Alternate, "scored tf-idf, no slop"),
+            (Mode::TopScore, "limit 10 by score"),
+            (Mode::First, "limit 10 by id, early stop"),
+        ]
+    }
+
+    fn search_scored(
+        &self,
+        query: &QuerySpec,
+    ) -> Vec<(u64, f64)> {
+        let version = self.store.snapshot();
+        if spike_blocked() {
+            search_segments(&version, &query.segment, true, Want::All, imbl_terms_with_prefix)
+        } else {
+            segment_search(&version, &query.segment, true, imbl_terms_with_prefix)
+        }
     }
 
     fn commit(
@@ -630,15 +704,19 @@ impl Side for SegmentSide {
         mode: Mode,
     ) -> Vec<u64> {
         let version = self.store.snapshot();
-        segment_search(
-            &version,
-            &query.segment,
-            mode == Mode::Alternate,
-            imbl_terms_with_prefix,
-        )
-        .into_iter()
-        .map(|(doc, _)| doc)
-        .collect()
+        let scored = matches!(mode, Mode::Alternate | Mode::TopScore);
+        if !spike_blocked() {
+            // The P5 stub: no skipping and no early stop; a limit cuts the full result.
+            let hits = segment_search(&version, &query.segment, scored, imbl_terms_with_prefix);
+            return match mode {
+                Mode::TopScore => ids(top_by_score(hits, LIMIT)),
+                Mode::First => ids(hits).into_iter().take(LIMIT).collect(),
+                _ => ids(hits),
+            };
+        }
+        let want = if mode == Mode::First { Want::First(LIMIT) } else { Want::All };
+        let hits = search_segments(&version, &query.segment, scored, want, imbl_terms_with_prefix);
+        if mode == Mode::TopScore { ids(top_by_score(hits, LIMIT)) } else { ids(hits) }
     }
 
     fn documents(&self) -> u64 {
@@ -676,6 +754,156 @@ impl Side for SegmentSide {
             held - alive,
             (held - alive) as f64 * 100.0 / held.max(1) as f64,
             version.aliases.len(),
+        )
+    }
+}
+
+// ---- P6: the buffered tree ------------------------------------------------------------------------
+
+struct BufferedSide {
+    store: Arc<BufStore>,
+    configuration: Arc<TextConfig>,
+    head_tokens: usize,
+    stop: Arc<AtomicBool>,
+    events: Arc<Mutex<Vec<MergeEvent>>>,
+    thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+impl BufferedSide {
+    /// An empty tree (the fixed paths must be on) behind a head of `head_tokens`, with one
+    /// background thread merging frozen heads into it.
+    fn new(head_tokens: usize) -> Self {
+        assert!(spike_fixed(), "the buffered tree uses the fixed batch paths");
+        let configuration = config();
+        let store = Arc::new(BufStore::new(TextIndex::new(configuration.clone()), head_tokens));
+        let stop = Arc::new(AtomicBool::new(false));
+        let events: Arc<Mutex<Vec<MergeEvent>>> = Arc::default();
+        let thread = {
+            let (store, stop, events) = (store.clone(), stop.clone(), events.clone());
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    match store.merge_one() {
+                        Some(event) => events.lock().unwrap().push(event),
+                        None => std::thread::sleep(Duration::from_micros(500)),
+                    }
+                }
+            })
+        };
+        Self {
+            store,
+            configuration,
+            head_tokens,
+            stop,
+            events,
+            thread: Mutex::new(Some(thread)),
+        }
+    }
+}
+
+impl Drop for BufferedSide {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.lock().unwrap().take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Side for BufferedSide {
+    fn name(&self) -> String {
+        format!("buffered-tree-head{}-fanout{TEXT_FANOUT}", self.head_tokens)
+    }
+
+    fn commit(
+        &self,
+        changes: &[Change<'_>],
+    ) -> Cost {
+        let started = Instant::now();
+        let analyzer = &self.configuration.analyzer;
+        let version = self.store.snapshot();
+        // What the head is queried by (the segment side's document) and what the tree gets (side
+        // A's staged tuples): two analyses of the same text, a cost of this harness only.
+        let analyse = |id: u64, text: &str| {
+            let document = doc_of(analyzer, text)?;
+            let mut tuples = EncodedTuples::default();
+            version.tree.push_encoded(&Value::String(ArcStr::from(text)), id, &mut tuples);
+            Some((document, Arc::new(tuples)))
+        };
+        let prepared: Vec<Prepared> = changes
+            .iter()
+            .map(|change| {
+                // One writer: the head it will commit to is the one of this snapshot.
+                let in_head = change.old.is_some() && version.head.head.forward.contains_key(&change.id);
+                Prepared {
+                    id: change.id,
+                    old: match change.old {
+                        Some(old) if !in_head => analyse(change.id, old),
+                        _ => None,
+                    },
+                    in_head,
+                    new: change.new.and_then(|new| analyse(change.id, new)),
+                }
+            })
+            .collect();
+        drop(version);
+        let analysis = started.elapsed();
+        let started = Instant::now();
+        self.store.commit(prepared);
+        Cost {
+            analysis,
+            apply: started.elapsed(),
+        }
+    }
+
+    fn search(
+        &self,
+        query: &QuerySpec,
+        mode: Mode,
+    ) -> Vec<u64> {
+        let version = self.store.snapshot();
+        let scored = matches!(mode, Mode::Alternate | Mode::TopScore);
+        let want = if mode == Mode::First { Want::First(LIMIT) } else { Want::All };
+        let hits = version.search(&query.segment, scored, want);
+        if mode == Mode::TopScore { ids(top_by_score(hits, LIMIT)) } else { ids(hits) }
+    }
+
+    fn search_scored(
+        &self,
+        query: &QuerySpec,
+    ) -> Vec<(u64, f64)> {
+        self.store.snapshot().search(&query.segment, true, Want::All)
+    }
+
+    fn modes(&self) -> Vec<(Mode, &'static str)> {
+        vec![
+            (Mode::Plain, "hit set only"),
+            (Mode::Alternate, "scored tf-idf, no slop"),
+            (Mode::TopScore, "limit 10 by score"),
+            (Mode::First, "limit 10 by id, early stop"),
+        ]
+    }
+
+    fn documents(&self) -> u64 {
+        self.store.snapshot().live_documents()
+    }
+
+    fn rest(&self) {
+        while !self.store.snapshot().frozen.is_empty() {
+            std::thread::sleep(Duration::from_micros(500));
+        }
+    }
+
+    fn state(&self) -> String {
+        let version = self.store.snapshot();
+        let (leaves, bytes, levels) = version.tree.spike_shape();
+        format!(
+            "tree of {} documents, {leaves} leaves, {:.0} bytes per leaf, branch levels (nodes, children): {levels:?}; {} frozen heads; head: {} documents, {} superseded, {} work tokens",
+            version.tree.docs(),
+            bytes as f64 / leaves.max(1) as f64,
+            version.frozen.len(),
+            version.head.head.documents,
+            version.head.removals.len(),
+            version.head.work_tokens,
         )
     }
 }
@@ -980,6 +1208,173 @@ fn ftp5_agree() {
     spike_set_fixed(false);
 }
 
+/// P6: the same check with the blocked segments read through their skip data, the buffered tree,
+/// and side A read through the shared cursors; then the first ten by id on every side against
+/// the scan, the top ten by the shared score between the sides, and the buffered tree's
+/// per-version statistics against the segment store's term table.
+#[test]
+#[ignore = "spike: needs FTB_CORPUS"]
+fn ftp6_agree() {
+    let documents = env_u64("FTB_DOCS", 30_000) as usize;
+    let per_shape = env_u64("FTP_QUERIES", 40) as usize;
+    let lines = load_lines(documents * 3);
+    let configuration = config();
+    let analyzer = &configuration.analyzer;
+    let models: HashMap<u32, ModelDoc> =
+        lines.iter().enumerate().map(|(i, line)| (i as u32, model_doc(analyzer, line))).collect();
+    let queries = query_set(analyzer, &lines[..documents], per_shape, 11);
+    spike_set_fixed(true);
+    spike_set_blocked(true);
+    let tree = TreeSide::new();
+    let seal_tokens = env_u64("FTP_SEAL_TOKENS", 4096) as usize;
+    let k = env_u64("FTP_K", 4) as usize;
+    let segments = SegmentSide::new(&[], seal_tokens, seal_tokens as f64 / 55.0, k, 2);
+    let buffered = BufferedSide::new(env_u64("FTP_HEAD_TOKENS", 4096) as usize);
+    let mut workload = Workload::new(&lines, documents * 3, 7);
+    let mut compared = 0u64;
+    // [same ids, same scores but other ids (ties), scores differ]
+    let mut tops = [[0u64; 3]; 2];
+    let mut check = |name: &str, workload: &Workload<'_>, at_rest: bool| {
+        if at_rest {
+            segments.rest();
+            buffered.rest();
+        }
+        let live = workload.live.len() as u64;
+        assert_eq!(tree.documents(), live, "{name}: tree documents");
+        assert_eq!(segments.documents(), live, "{name}: segment documents");
+        assert_eq!(buffered.documents(), live, "{name}: buffered documents");
+        let sides: [(&dyn Side, &[Mode]); 3] = [
+            (&tree, &[Mode::Plain, Mode::CursorHits, Mode::CursorScored]),
+            (&segments, &[Mode::Plain, Mode::Alternate]),
+            (&buffered, &[Mode::Plain, Mode::Alternate]),
+        ];
+        let (segment_version, buffered_version) = (segments.store.snapshot(), buffered.store.snapshot());
+        let mut keys = 0u64;
+        for query in &queries {
+            let expected = workload.scan(analyzer, &models, query);
+            let first: Vec<u64> = expected.iter().copied().take(LIMIT).collect();
+            let mut ranked: Vec<Vec<(u64, f64)>> = Vec::new();
+            for (side, modes) in sides {
+                for &mode in modes {
+                    let found = side.search(query, mode);
+                    assert!(
+                        found == expected,
+                        "{name}: {} {mode:?} differs from the scan on {:?}: {} against {}",
+                        side.name(),
+                        query.model,
+                        found.len(),
+                        expected.len()
+                    );
+                }
+                assert!(
+                    side.search(query, Mode::First) == first,
+                    "{name}: {} first {LIMIT} differ from the scan on {:?}",
+                    side.name(),
+                    query.model
+                );
+                let top = top_by_score(side.search_scored(query), LIMIT);
+                assert!(
+                    side.search(query, Mode::TopScore) == top.iter().map(|hit| hit.0).collect::<Vec<_>>(),
+                    "{name}: {} limit by score is not the best of its scored hits",
+                    side.name()
+                );
+                ranked.push(top);
+            }
+            // The segments and the buffered tree against side A through the cursors.
+            for (slot, other) in [1usize, 2].into_iter().enumerate() {
+                let (left, right) = (&ranked[0], &ranked[other]);
+                let same_ids = left.iter().map(|hit| hit.0).eq(right.iter().map(|hit| hit.0));
+                let same_scores = left.len() == right.len()
+                    && left.iter().zip(right).all(|(a, b)| (a.1 - b.1).abs() <= 1e-9 * a.1.abs().max(1.0));
+                tops[slot][if same_ids { 0 } else if same_scores { 1 } else { 2 }] += 1;
+            }
+            // Statistics of this version: the buffered tree's corrected counts against the
+            // segment store's term table.
+            let key_lists: Vec<&String> = match &query.segment {
+                Query::Term(keys) => keys.iter().collect(),
+                Query::And(children) | Query::Or(children) => children.iter().flatten().collect(),
+                Query::Phrase(tokens) => tokens.iter().collect(),
+                Query::Prefix(_) => Vec::new(),
+            };
+            for key in key_lists {
+                assert_eq!(
+                    buffered_version.document_frequency(key),
+                    super::TermsOps::df(&segment_version.terms, key),
+                    "{name}: document frequency of {key:?}"
+                );
+                keys += 1;
+            }
+            compared += expected.len() as u64;
+        }
+        println!(
+            "P6AGREE {name} ({}): {live} live documents, {} queries: hit sets identical to the scan (tree as built, tree by cursors plain and scored, blocked segments plain and scored, buffered tree plain and scored); first {LIMIT} by id identical on the three sides; {keys} document frequencies identical between buffered tree and segments\n   segments: {}\n   buffered: {}",
+            if at_rest { "at rest" } else { "maintenance running" },
+            queries.len(),
+            segments.state(),
+            buffered.state()
+        );
+    };
+    let run = |workload: &mut Workload<'_>, kind: Kind, commits: usize, per_commit: usize| {
+        for _ in 0..commits {
+            let changes = workload.changes(kind, per_commit);
+            tree.commit(&changes);
+            segments.commit(&changes);
+            buffered.commit(&changes);
+        }
+    };
+    run(&mut workload, Kind::Create, documents / 2, 1);
+    run(&mut workload, Kind::Create, documents / 200, 100);
+    check("after creates", &workload, false);
+    check("after creates", &workload, true);
+    run(&mut workload, Kind::Update, documents / 4, 1);
+    run(&mut workload, Kind::Update, documents / 400, 100);
+    check("after updates", &workload, false);
+    check("after updates", &workload, true);
+    run(&mut workload, Kind::Delete, documents / 4, 1);
+    run(&mut workload, Kind::Delete, documents / 400, 100);
+    check("after deletes", &workload, false);
+    check("after deletes", &workload, true);
+    run(&mut workload, Kind::Create, documents / 4, 1);
+    run(&mut workload, Kind::Update, documents / 4, 1);
+    run(&mut workload, Kind::Delete, documents / 8, 1);
+    check("after a second round", &workload, false);
+    check("after a second round", &workload, true);
+    // Flushed and at rest the buffered tree is the plain tree: the same tuples as side A.
+    buffered.store.flush();
+    buffered.rest();
+    let buffered_tree = TreeSide {
+        published: ArcSwap::from_pointee(buffered.store.snapshot().tree.clone()),
+        attribute: ArcStr::from("text"),
+    };
+    let (left, right) = (tree.tuples(), buffered_tree.tuples());
+    let head_empty = buffered.store.snapshot().head.head.documents == 0
+        && buffered.store.snapshot().head.removals.is_empty();
+    println!(
+        "P6AGREE buffered tree at rest against side A's tree: {} and {} tuples{}",
+        right.len(),
+        left.len(),
+        if head_empty {
+            assert!(left == right, "the merged tree differs from side A's");
+            ", identical"
+        } else {
+            " (the head still holds documents, so the trees are not compared)"
+        }
+    );
+    for (slot, name) in ["blocked segments", "buffered tree"].into_iter().enumerate() {
+        println!(
+            "P6AGREE top {LIMIT} by the shared score, {name} against side A by cursors: {} queries with the same ids, {} with the same scores and other ids (ties at the cut), {} with scores that differ",
+            tops[slot][0], tops[slot][1], tops[slot][2]
+        );
+    }
+    println!(
+        "P6AGREE {compared} hits compared in all; {} seals and merges of segments, {} merges into the buffered tree",
+        segments.events.lock().unwrap().len(),
+        buffered.events.lock().unwrap().len()
+    );
+    spike_set_fixed(false);
+    spike_set_blocked(false);
+}
+
 // ---- measurement ---------------------------------------------------------------------------------
 
 /// The highest `live()` seen since the last reset, sampled every 250 microseconds.
@@ -1115,7 +1510,7 @@ impl Run<'_> {
                         let mut hits: BTreeMap<usize, Vec<u64>> = BTreeMap::new();
                         let mut round = 0;
                         loop {
-                            for (m, mode) in [Mode::Plain, Mode::Alternate].into_iter().enumerate() {
+                            for (m, (mode, _)) in side.modes().into_iter().enumerate() {
                                 for query in queries {
                                     let shape = SHAPES.iter().position(|s| *s == query.shape).unwrap();
                                     let clock = Instant::now();
@@ -1151,11 +1546,7 @@ impl Run<'_> {
             wall.as_secs_f64(),
             self.side.state()
         );
-        let modes = if name.starts_with("tree") {
-            ["scored with slop (as built)", "scored, no slop pass"]
-        } else {
-            ["hit set only", "scored tf-idf, no slop"]
-        };
+        let modes: Vec<&'static str> = side.modes().into_iter().map(|(_, name)| name).collect();
         for (shape, shape_name) in SHAPES.iter().enumerate() {
             let mut hits: Vec<u64> = results[0].1.get(&shape).cloned().unwrap_or_default();
             hits.sort_unstable();
@@ -1233,6 +1624,13 @@ impl Run<'_> {
             self.side.documents(),
             queries.len()
         );
+        // P6: the first ten by id, which every side must agree on to the document.
+        let mut first = 0xcbf2_9ce4_8422_2325u64;
+        for query in queries {
+            let found = self.side.search(query, Mode::First);
+            first = (first ^ hash_ids(&found)).wrapping_mul(0x0000_0100_0000_01B3);
+        }
+        println!("P6FIRST side={name} stage={label} limit={LIMIT} digest={first:016x}");
     }
 }
 
@@ -1274,6 +1672,92 @@ fn event_report(
     events.len()
 }
 
+/// P6: what the skip data and the separate position stream take in the sealed segments.
+fn skip_report(side: &SegmentSide) -> String {
+    let version = side.store.snapshot();
+    let (mut skip, mut all, mut documents, mut entries) = (0usize, 0usize, 0usize, 0usize);
+    for container in version.containers.iter() {
+        if let ContainerData::Sealed(segment) = &container.data {
+            skip += if segment.is_blocked() { segment.skip_bytes() } else { 0 };
+            entries += if segment.is_blocked() { segment.skip_entry_bytes() } else { 0 };
+            all += segment.heap_bytes();
+            documents += segment.document_ids().len();
+        }
+    }
+    format!(
+        "sealed segments hold {documents} documents in {:.1} MB ({:.0} B/doc held); skip data and the offsets it needs {:.1} MB ({:.1} B/doc held, {:.2}% of the segments), of which the skip entries {:.1} MB and the per-term offsets (positions 8 B, skip 4 B a term) the rest",
+        all as f64 / 1e6,
+        all as f64 / documents.max(1) as f64,
+        skip as f64 / 1e6,
+        skip as f64 / documents.max(1) as f64,
+        skip as f64 * 100.0 / all.max(1) as f64,
+        entries as f64 / 1e6,
+    )
+}
+
+/// P6: the merges of frozen heads into the buffered tree since event `from`.
+fn buffered_report(
+    side: &BufferedSide,
+    label: &str,
+    from: usize,
+    bytes_per_token: f64,
+) -> usize {
+    let events = side.events.lock().unwrap();
+    let list = &events[from..];
+    if list.is_empty() {
+        return events.len();
+    }
+    let column = |f: &dyn Fn(&MergeEvent) -> u64| -> (u64, u64, u64) {
+        let mut values: Vec<u64> = list.iter().map(f).collect();
+        values.sort_unstable();
+        (percentile(&values, 0.5), percentile(&values, 0.99), *values.last().unwrap())
+    };
+    let layers = column(&|e| e.layers);
+    let documents = column(&|e| e.head_documents);
+    let removed = column(&|e| e.removed_documents);
+    let off = column(&|e| e.off_lock.as_nanos() as u64);
+    let held = column(&|e| e.held.as_nanos() as u64);
+    let leaves = column(&|e| e.rewrote[0]);
+    let leaf_bytes = column(&|e| e.rewrote[1]);
+    let branches = column(&|e| e.rewrote[2]);
+    let slots = column(&|e| e.rewrote[3]);
+    let written: u64 = list.iter().map(|e| e.rewrote[1]).sum();
+    let branch_written: u64 = list.iter().map(|e| e.rewrote[3] * 16).sum();
+    let tokens: u64 = list.iter().map(|e| e.work_tokens).sum();
+    println!(
+        "P6M side={} {label}: {} merges; frozen heads in one merge p50 {} max {}; head documents p50 {} max {}; documents superseded p50 {} max {}; off the lock ms p50 {:.1} p99 {:.1} max {:.1}; commit lock held us p50 {:.1} p99 {:.1} max {:.1}\n   one merge writes: leaf pages p50 {} max {}; leaf bytes p50 {} max {}; branch nodes p50 {} max {}; branch child slots p50 {} max {}\n   write amplification: {:.1} MB of leaf pages (and about {:.1} MB of branch nodes at 16 B a slot) written for {} tokens of work, which take {:.1} MB in the tree at rest ({:.2} B a token): {:.2} bytes written per byte at rest",
+        side.name(),
+        list.len(),
+        layers.0,
+        layers.2,
+        documents.0,
+        documents.2,
+        removed.0,
+        removed.2,
+        off.0 as f64 / 1e6,
+        off.1 as f64 / 1e6,
+        off.2 as f64 / 1e6,
+        held.0 as f64 / 1e3,
+        held.1 as f64 / 1e3,
+        held.2 as f64 / 1e3,
+        leaves.0,
+        leaves.2,
+        leaf_bytes.0,
+        leaf_bytes.2,
+        branches.0,
+        branches.2,
+        slots.0,
+        slots.2,
+        written as f64 / 1e6,
+        branch_written as f64 / 1e6,
+        tokens,
+        tokens as f64 * bytes_per_token / 1e6,
+        bytes_per_token,
+        (written + branch_written) as f64 / (tokens as f64 * bytes_per_token).max(1.0),
+    );
+    events.len()
+}
+
 /// `FTP_SIDE=tree-asbuilt|tree-fixed|seg`; the same documents, the same changes and the same
 /// queries whatever the side (`FTP_SEED`).
 #[test]
@@ -1309,12 +1793,20 @@ fn ftp5_measure() {
     let baseline = live();
     let mut tree: Option<TreeSide> = None;
     let mut segments: Option<SegmentSide> = None;
+    let mut buffered: Option<BufferedSide> = None;
+    let head_tokens = env_u64("FTP_HEAD_TOKENS", SEAL_TOKENS as u64) as usize;
+    let segment_side = side_name == "seg" || side_name == "seg-skip";
+    spike_set_blocked(side_name == "seg-skip");
     match side_name.as_str() {
+        "buf" => {
+            spike_set_fixed(true);
+            buffered = Some(BufferedSide::new(head_tokens));
+        }
         "tree-asbuilt" | "tree-fixed" => {
             spike_set_fixed(side_name == "tree-fixed");
             tree = Some(TreeSide::new());
         }
-        "seg" => {
+        "seg" | "seg-skip" => {
             // Item 2, the bulk build, on a store of its own: one sealed segment.
             let clock = Instant::now();
             let analysed: Vec<(u64, Arc<Doc>)> = lines[..documents]
@@ -1341,10 +1833,11 @@ fn ftp5_measure() {
         }
         other => panic!("FTP_SIDE={other}"),
     }
-    let (tree, segments) = (tree, segments);
-    let side: &dyn Side = match (&tree, &segments) {
-        (Some(tree), _) => tree,
-        (_, Some(segments)) => segments,
+    let (tree, segments, buffered) = (tree, segments, buffered);
+    let side: &dyn Side = match (&tree, &segments, &buffered) {
+        (Some(tree), _, _) => tree,
+        (_, Some(segments), _) => segments,
+        (_, _, Some(buffered)) => buffered,
         _ => unreachable!(),
     };
     let run = Run {
@@ -1354,7 +1847,7 @@ fn ftp5_measure() {
     };
     // Reach the base documents: the tree in 5000-document commits (the engine's online build),
     // the segment store one document per commit with maintenance running (P4's ingest).
-    if side_name == "seg" {
+    if segment_side || buffered.is_some() {
         run.write_phase(&mut workload, "ingest-x1", Kind::Create, documents, 1);
     } else {
         run.write_phase(&mut workload, "bulk-build-x5000", Kind::Create, documents / 5000, 5000);
@@ -1362,8 +1855,38 @@ fn ftp5_measure() {
     let mut seen = 0;
     if let Some(segments) = &segments {
         seen = event_report(segments, "ingest", seen);
+        println!("P6S side={} after ingest: {}", segments.name(), skip_report(segments));
+    }
+    // Bytes a token of ingested text takes in the tree at rest, for the write amplification.
+    let mut bytes_per_token = 0.0;
+    if let Some(buffered) = &buffered {
+        buffered.store.flush();
+        buffered.rest();
+        let ingested: u64 = buffered.events.lock().unwrap().iter().map(|e| e.work_tokens).sum();
+        let (_, leaf_bytes, _) = buffered.store.snapshot().tree.spike_shape();
+        bytes_per_token = leaf_bytes as f64 / ingested.max(1) as f64;
+        seen = buffered_report(buffered, "ingest", seen, bytes_per_token);
     }
     run.digests(&queries, "base");
+    if let Ok(profile) = std::env::var("FTP_PROFILE") {
+        // `shape:mode index:seconds`: loop one shape in one mode for an outside sampler.
+        let parts: Vec<&str> = profile.split(':').collect();
+        let (mode, name) = side.modes()[parts[1].parse::<usize>().unwrap()];
+        let seconds: u64 = parts[2].parse().unwrap();
+        let chosen: Vec<&QuerySpec> = queries.iter().filter(|q| q.shape == parts[0]).collect();
+        println!("P6PROFILE pid={} side={} shape={} mode=\"{name}\" for {seconds} s: {}", std::process::id(), side.name(), parts[0], side.state());
+        std::thread::sleep(Duration::from_secs(3));
+        let until = Instant::now() + Duration::from_secs(seconds);
+        let mut rounds = 0u64;
+        while Instant::now() < until {
+            for query in &chosen {
+                std::hint::black_box(side.search(query, mode));
+            }
+            rounds += 1;
+        }
+        println!("P6PROFILE done, {rounds} rounds");
+        return;
+    }
     run.query_phase(&queries, "at-rest-base", rounds, 1, None);
     run.query_phase(&queries, "at-rest-base", rounds, 4, None);
     run.write_phase(&mut workload, "create-x1", Kind::Create, ops, 1);
@@ -1389,10 +1912,35 @@ fn ftp5_measure() {
             metrics.slow_fork_drops.load(Ordering::Relaxed),
         );
     }
+    if let Some(segments) = &segments {
+        println!("P6S side={} at the end: {}", segments.name(), skip_report(segments));
+    }
+    if let Some(buffered) = &buffered {
+        buffered_report(buffered, "after ingest", seen, bytes_per_token);
+        let store = &buffered.store;
+        println!(
+            "P6M side={} writer commits {}, rebased {}, longest rebase {:.1} us, longest commit-lock hold by a merge {:.1} us, most frozen heads waiting {}",
+            buffered.name(),
+            store.writer_commits.load(Ordering::Relaxed),
+            store.rebased_commits.load(Ordering::Relaxed),
+            store.longest_rebase.load(Ordering::Relaxed) as f64 / 1e3,
+            store.longest_maintenance_hold.load(Ordering::Relaxed) as f64 / 1e3,
+            store.most_frozen.load(Ordering::Relaxed),
+        );
+        store.flush();
+        buffered.rest();
+        let merged = TreeSide {
+            published: ArcSwap::from_pointee(store.snapshot().tree.clone()),
+            attribute: ArcStr::from("text"),
+        };
+        let (count, hash) = merged.content_digest();
+        println!("P5CONTENT tuples={count} digest={hash:016x}");
+    }
     if let Some(tree) = &tree {
         let (count, hash) = tree.content_digest();
         println!("P5CONTENT tuples={count} digest={hash:016x}");
     }
     println!("P5 side={} done: {}", side.name(), side.state());
     spike_set_fixed(false);
+    spike_set_blocked(false);
 }
