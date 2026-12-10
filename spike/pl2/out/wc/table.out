@@ -1,0 +1,20 @@
+| | B0: 1M batches, today | B1: 1M batches, design B | S0: 200k single, today | S1: 200k single, design B |
+|---|---|---|---|---|
+| load time, s | 112.9 | 101.6 | 44.5 | 38.8 |
+| vectors per second | 8,857 | 9,843 | 4,494 | 5,155 |
+| write latency p50 / p99 / p99.9 / max, ms | 111.07 / 148.92 / 158.44 / 169.9 | 100.46 / 126.74 / 138.38 / 139.9 | 0.20 / 0.52 / 0.66 / 27.5 | 0.17 / 0.49 / 0.62 / 9.5 |
+| writer thread CPU per vector, µs | 112.3 | 101.0 | 166.4 | 131.8 |
+| server CPU per vector during the load, µs | 490 | 497 | 516 | 519 |
+| graphs frozen | 200 | 1,002 | 49 | 200,002 |
+| fold steps | 31 published (28 discarded); 1.00 / 1 graphs per step (mean / max) | 886 published (34 discarded); 1.00 / 2 graphs per step (mean / max) | – | 199,918 published (0 discarded); 1.00 / 9 graphs per step (mean / max) |
+| fold CPU | 8.2 s (8.4 wasted); 53 µs per vector folded (155,000) | 47.3 s (2.0 wasted); 53 µs per vector folded (885,002) | – | 9.1 s (0.0 wasted); 46 µs per vector folded (199,952) |
+| merges | 140 during the load, 141 in all; 278 s CPU | 114 during the load, 115 in all; 276 s CPU | 49 during the load, 49 in all; 33 s CPU | 49 during the load, 50 in all; 34 s CPU |
+| most graphs / entries waiting to be folded | 1 / 0 | 3 / 2,000 | 0 / 0 | 9 / 9 |
+| writer waits | 0 | 0 | 0 | 0 |
+| reads during the load, p50 / p99 / p99.9 ms | 0.48 / 1.01 / 1.60 | 0.51 / 0.97 / 1.86 | 0.27 / 0.69 / 0.82 | 0.29 / 0.71 / 0.84 |
+| graphs per read during the load | 3.22; per second p50 3.9, p99 5.2, max 5.3; one read max 6 | 3.10; per second p50 3.5, p99 3.7, max 3.8; one read max 5 | 2.05; per second p50 2.2, p99 2.3, max 2.3; one read max 3 | 2.37; per second p50 2.6, p99 2.8, max 2.8; one read max 11 |
+| reads after one graph, ms | 0.33 / 0.37 / 0.62 | 0.33 / 0.37 / 0.64 | 0.25 / 0.28 / 0.51 | 0.25 / 0.28 / 0.47 |
+| last write → one graph, s | 2.5 | 3.7 | 0.4 | 0.4 |
+| recall@10 ef 10 / 40 / 100 | .8234 / .9678 / .9939 | .8257 / .9706 / .9942 | .8798 / .9881 / .9986 | .8798 / .9881 / .9986 |
+| server RSS peak (sampled), MiB | 1,675 | 1,626 | 343 | 431 |
+| Mac load average (1 min) | 3.8-5.5 | 3.5-5.1 | 5.3-11.2 | 3.8-5.3 |
