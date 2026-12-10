@@ -5,6 +5,7 @@
 
 #include "RG.h"
 #include "../graph/graphcontext.h"
+#include "../replication/divergence_guard.h"
 #include "../serializers/serializer_io.h"
 #include "../serializers/decoders/current/v20/decode_v20.h"
 
@@ -48,6 +49,20 @@ int Graph_Restore
 
 	// key exists, fail
 	if(key_type != REDISMODULE_KEYTYPE_EMPTY) {
+		// the master installs the copy and replicates GRAPH.RESTORE under
+		// the GIL, only once it found the key empty, and the AOF logs the
+		// command at the same point. so a GRAPH.RESTORE that came from the
+		// master or is being replayed from disk and still finds the key
+		// taken means this node holds a graph its master doesn't: diverged.
+		// a client calling GRAPH.RESTORE directly just gets the error
+		int flags = RedisModule_GetContextFlags(ctx);
+		if(flags & (REDISMODULE_CTX_FLAGS_REPLICATED |
+					REDISMODULE_CTX_FLAGS_LOADING)) {
+			DivergenceGuard_OnFailure(ctx,
+					RedisModule_StringPtrLen(argv[1], NULL), "GRAPH.RESTORE",
+					"restore graph failed, key already exists");
+		}
+
 		RedisModule_ReplyWithError(ctx, "restore graph failed, key already exists");
 		return REDISMODULE_OK;
 	}
@@ -87,6 +102,21 @@ int Graph_Restore
 	SerializerIO_Free(&io);
 
 	fclose(stream);
+
+	//--------------------------------------------------------------------------
+	// propagate
+	//--------------------------------------------------------------------------
+
+	// a module command reaches this node's AOF and its own replicas only if
+	// it replicates itself. without this, a replica that received
+	// GRAPH.RESTORE from its master (GRAPH.COPY) held the copy in memory but
+	// never logged it: later GRAPH.EFFECTs on the copy were logged, and a
+	// restart replayed them against a graph that didn't exist, so the
+	// replica diverged and could not load its own AOF. sub-replicas never got
+	// the copy at all
+	RedisModule_ReplicateVerbatim(ctx);
+
+	RedisModule_ReplyWithSimpleString(ctx, "OK");
 
 	return REDISMODULE_OK;
 }
