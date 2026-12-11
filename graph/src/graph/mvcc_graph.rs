@@ -345,6 +345,21 @@ impl MvccGraph {
                             .store(false, std::sync::atomic::Ordering::SeqCst);
                     }
                 }
+                // SPIKE PL5: the free merger's wait: for the fold step that owns the open P (the
+                // seal waits for it to publish), or for the minimum. A merge's start closes it.
+                if pl::v5() {
+                    match set.pl5_hold() {
+                        Some(true) => {
+                            pl::hold_close(&pl::HOLD_MIN_SINCE, "min");
+                            pl::hold_open(&pl::HOLD_FOLD_SINCE);
+                        }
+                        Some(false) => {
+                            pl::hold_close(&pl::HOLD_FOLD_SINCE, "fold");
+                            pl::hold_open(&pl::HOLD_MIN_SINCE);
+                        }
+                        None => {}
+                    }
+                }
                 pl::comp(set.pl4_comp());
                 continue;
             }
