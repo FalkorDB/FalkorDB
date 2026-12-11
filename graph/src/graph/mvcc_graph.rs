@@ -497,9 +497,25 @@ impl MvccGraph {
     /// SPIKE MF: as a writer escalates, holding no lock: wait while a vector index of the
     /// published version is capped, until a fold publishes. Logs and counts the wait.
     pub fn wait_vector_cap(&self) {
-        use crate::index::falkordb::vector::{fc, w4, wc};
+        use crate::index::falkordb::vector::{fc, pl6, w4, wc};
         if fc::cap() == 0 && !wc::on() {
             return;
+        }
+        // SPIKE PL6: the writer cap off.
+        if pl6::nocap() {
+            return;
+        }
+        // SPIKE PL6: the paced wait first; the hard cap below stays as the backstop.
+        if pl6::pace() {
+            let t_start = w4::unix_ns();
+            if let Some(p) = pl6::pace_wait(|| self.vector_backlog()) {
+                if p.ns > 0 {
+                    fc::LOG.lock().unwrap().push(format!(
+                        "{{\"kind\":\"wait\",\"reason\":\"paced\",\"t_start\":{t_start},\"ns\":{},\"n\":{},\"backlog\":{},\"soft\":{},\"cap\":{},\"r\":{:.0},\"half\":{},\"early\":{}}}",
+                        p.ns, p.n, p.backlog, p.soft, p.cap, p.r, u8::from(p.half), u8::from(p.early)
+                    ));
+                }
+            }
         }
         let Some((w_entries, unfolded, unfolded_vecs, main_live, why)) = self.vector_capped_why() else {
             return;
@@ -509,9 +525,27 @@ impl MvccGraph {
         fc::add(fc::WAITS, 1);
         fc::add(fc::NS_WAIT, ns);
         fc::max(fc::NS_WAIT_MAX, ns);
+        let reason = match why {
+            1 => "cap_graphs",
+            2 => "cap_vecs",
+            3 => "cap_both",
+            _ => "cap",
+        };
+        let r = pl6::rate().unwrap_or(0.0);
         fc::LOG.lock().unwrap().push(format!(
-            "{{\"kind\":\"wait\",\"t_start\":{t_start},\"ns\":{ns},\"w_entries\":{w_entries},\"unfolded\":{unfolded},\"unfolded_vecs\":{unfolded_vecs},\"main_live\":{main_live},\"why\":{why}}}"
+            "{{\"kind\":\"wait\",\"reason\":\"{reason}\",\"t_start\":{t_start},\"ns\":{ns},\"w_entries\":{w_entries},\"unfolded\":{unfolded},\"unfolded_vecs\":{unfolded_vecs},\"backlog\":{unfolded_vecs},\"main_live\":{main_live},\"why\":{why},\"r\":{r:.0}}}"
         ));
+    }
+
+    /// SPIKE PL6: (entries not in main, the vector cap) of the first native vector index of the
+    /// published version; (0, max) with none.
+    #[must_use]
+    pub fn vector_backlog(&self) -> (u64, u64) {
+        let g = self.graph.load();
+        g.falkordb_index
+            .vector_sets()
+            .next()
+            .map_or((0, u64::MAX), |(_, s)| (s.unfolded_vecs(), s.pl2_cap_vecs()))
     }
 
     /// SPIKE MF: publish a fold of index `key`: under the host's global lock, like a merge,

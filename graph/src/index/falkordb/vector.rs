@@ -644,6 +644,156 @@ pub mod fc {
         drop(g);
         t.elapsed().as_nanos() as u64
     }
+    /// SPIKE PL6: wait until `deadline`, or until `done` (re-checked at each publish and every
+    /// 5 ms). Returns (ns waited, whether `done` ended it early).
+    pub fn wait_until(
+        deadline: std::time::Instant,
+        mut done: impl FnMut() -> bool,
+    ) -> (u64, bool) {
+        let t = std::time::Instant::now();
+        let mut g = GEN.lock().unwrap();
+        let mut early = false;
+        loop {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                break;
+            }
+            if done() {
+                early = true;
+                break;
+            }
+            let left = (deadline - now).min(std::time::Duration::from_millis(5));
+            g = CV.wait_timeout(g, left).unwrap().0;
+        }
+        drop(g);
+        (t.elapsed().as_nanos() as u64, early)
+    }
+}
+
+/// SPIKE PL6 (#4030): the writer cap's switches, for mode 5.
+/// - `FALKORDB_VECTOR_NOCAP=1`: no writer waits at all (no graph or vector cap, no pacing).
+/// - `FALKORDB_VECTOR_PACE=1`: pace the writer. Above the soft limit S (half the vector cap:
+///   max(5% of main, 32,768) entries not in main), a write waits until `t_next`, and the write
+///   of n vectors moves `t_next` to max(release, `t_next`) + n / r, r being the merger's rate
+///   (vectors merged per second of merge wall time, over the last `K` published merges; no pacing
+///   before the first). Above 3/4 of the vector cap, r / 2. Below S no wait, and `t_next` resets.
+///   A write's n is known only after it runs, so it is charged at the next write's wait (one
+///   writer: the same schedule). The hard cap stays behind it as the backstop.
+/// - Planted bug 20 (`FALKORDB_VECTOR_PACE_BUG=20`): a paced write waits until the backlog falls
+///   to S (the hard stop again).
+pub mod pl6 {
+    use std::collections::VecDeque;
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicU64, AtomicU8, Ordering::Relaxed},
+    };
+    use std::time::{Duration, Instant};
+    pub static NOCAP: AtomicU8 = AtomicU8::new(255);
+    pub static PACE: AtomicU8 = AtomicU8::new(255);
+    pub static BUG: AtomicU8 = AtomicU8::new(255);
+    fn flag(
+        cell: &AtomicU8,
+        name: &str,
+    ) -> u8 {
+        let m = cell.load(Relaxed);
+        if m != 255 {
+            return m;
+        }
+        let m = std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+        cell.store(m, Relaxed);
+        m
+    }
+    #[must_use]
+    pub fn nocap() -> bool { flag(&NOCAP, "FALKORDB_VECTOR_NOCAP") == 1 }
+    #[must_use]
+    pub fn pace() -> bool { flag(&PACE, "FALKORDB_VECTOR_PACE") == 1 }
+    #[must_use]
+    pub fn bug() -> u8 { flag(&BUG, "FALKORDB_VECTOR_PACE_BUG") }
+    /// Entries frozen by writers, in all.
+    pub static WRITTEN: AtomicU64 = AtomicU64::new(0);
+    pub fn written(n: u64) { WRITTEN.fetch_add(n, Relaxed); }
+    pub const K: usize = 4;
+    struct State {
+        merges: VecDeque<(u64, u64)>,
+        t_next: Option<Instant>,
+        seen: u64,
+    }
+    static ST: Mutex<State> = Mutex::new(State { merges: VecDeque::new(), t_next: None, seen: 0 });
+    /// A merge of `vectors` published after `wall_ns` of merge wall time.
+    pub fn note_merge(
+        vectors: u64,
+        wall_ns: u64,
+    ) {
+        let mut st = ST.lock().unwrap();
+        st.merges.push_back((vectors, wall_ns.max(1)));
+        while st.merges.len() > K {
+            st.merges.pop_front();
+        }
+    }
+    fn rate_of(st: &State) -> Option<f64> {
+        let (v, ns) = st.merges.iter().fold((0u64, 0u64), |a, m| (a.0 + m.0, a.1 + m.1));
+        (v > 0).then(|| v as f64 / (ns as f64 / 1e9))
+    }
+    #[must_use]
+    pub fn rate() -> Option<f64> { rate_of(&ST.lock().unwrap()) }
+    pub fn reset() {
+        let mut st = ST.lock().unwrap();
+        st.merges.clear();
+        st.t_next = None;
+        st.seen = WRITTEN.load(Relaxed);
+    }
+    /// One paced wait.
+    #[derive(Debug, Clone, Copy)]
+    pub struct Paced {
+        pub ns: u64,
+        /// The vectors charged (the previous write's).
+        pub n: u64,
+        pub backlog: u64,
+        pub soft: u64,
+        pub cap: u64,
+        /// The rate used (already halved above 3/4 of the cap).
+        pub r: f64,
+        pub half: bool,
+        /// The backlog fell to S during the wait, which ended it.
+        pub early: bool,
+    }
+    /// The pacing decision for one write. `level` reads (entries not in main, the vector cap)
+    /// from the published version. `None`: no pacing (no merge yet, or at most S not in main).
+    pub fn pace_wait(mut level: impl FnMut() -> (u64, u64)) -> Option<Paced> {
+        let (backlog, cap) = level();
+        let soft = cap / 2;
+        let mut st = ST.lock().unwrap();
+        let total = WRITTEN.load(Relaxed);
+        let n = total.saturating_sub(st.seen);
+        st.seen = total;
+        let r = rate_of(&st)?;
+        if backlog <= soft {
+            st.t_next = None;
+            return None;
+        }
+        let half = backlog > cap / 4 * 3;
+        let r = if half { r / 2.0 } else { r };
+        let now = Instant::now();
+        let target = match st.t_next {
+            None => now,
+            Some(t) => t + Duration::from_secs_f64(n as f64 / r),
+        };
+        drop(st);
+        let mut below = || {
+            let (b, c) = level();
+            b <= c / 2
+        };
+        let (ns, early) = if bug() == 20 {
+            (super::fc::wait_while(|| !below()), false)
+        } else if target > now {
+            super::fc::wait_until(target, below)
+        } else {
+            (0, false)
+        };
+        let mut st = ST.lock().unwrap();
+        st.t_next = if early { None } else { Some(Instant::now().max(target)) };
+        Some(Paced { ns, n, backlog, soft, cap, r, half, early })
+    }
 }
 
 /// SPIKE WC (#4030, design B): W is private to a write. It freezes when it reaches F entries
@@ -5682,6 +5832,7 @@ impl VectorSet {
                 pl::add(pl::READY_FULL, 1);
             }
         }
+        pl6::written(Self::entries_of(&full));
         Arc::make_mut(&mut self.frozen).push(full);
         w1::add(w1::FREEZES, 1);
     }
@@ -9748,6 +9899,108 @@ mod tests {
         pl::P_MAX.store(50_000, SeqCst);
         pl::MIN_FLOOR.store(4096, SeqCst);
         pl::CAP_FLOOR.store(65_536, SeqCst);
+    }
+
+    /// SPIKE PL6: the paced writer (`FALKORDB_VECTOR_PACE=1`) against a slow merger. The vector
+    /// cap is 1,000 (S 500, 3/4 at 750); writes of 200 vectors, each instant; the backlog is a
+    /// level the test sets. The merger's rate is 2,000 vectors/s (one merge noted, 2,000 in 1 s),
+    /// and its next merge publishes only at 3 s, bringing the backlog under S.
+    /// - Before the first merge: no pacing.
+    /// - Above S: the first write passes, each next waits about n / r (100 ms) and never more than
+    ///   n / r + 40 ms: the wait is spread over the writes, not held until the backlog falls.
+    /// - Above 3/4 of the cap: about 2 n / r (r / 2).
+    /// - The merger publishes: the wait in progress ends; below S no wait, and `t_next` resets (the
+    ///   first write back above S passes).
+    ///
+    /// Planted bug 20 (`FALKORDB_VECTOR_PACE_BUG=20`: the paced write waits until the backlog
+    /// falls to S, the hard stop): the first paced wait lasts until the publish at 3 s and fails
+    /// the n / r bound. Run by name.
+    #[test]
+    #[ignore = "sets the process-wide pacing state"]
+    #[allow(clippy::too_many_lines)]
+    fn pipeline6_paced_writer() {
+        use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+        use std::time::{Duration, Instant};
+        let bug = std::env::var("FALKORDB_VECTOR_PACE_BUG").ok().and_then(|v| v.parse().ok()).unwrap_or(0u8);
+        pl6::PACE.store(1, SeqCst);
+        pl6::BUG.store(bug, SeqCst);
+        pl6::reset();
+        let (cap, n, r) = (1000u64, 200u64, 2000.0f64);
+        let n_over_r_ms = n as f64 / r * 1e3;
+        let backlog = AtomicU64::new(600);
+        let level = || (backlog.load(SeqCst), cap);
+        // 0. No merge published yet: no pacing.
+        for _ in 0..3 {
+            assert!(pl6::pace_wait(level).is_none(), "no pacing before the first merge publishes");
+            pl6::written(n);
+        }
+        pl6::note_merge(2000, 1_000_000_000);
+        assert!((pl6::rate().unwrap() - r).abs() < 1.0);
+        let t0 = Instant::now();
+        std::thread::scope(|sc| {
+            // The slow merger: its next merge publishes at 3 s.
+            sc.spawn(|| {
+                std::thread::sleep(Duration::from_millis(3000));
+                backlog.store(300, SeqCst);
+                fc::notify();
+            });
+            // 1. Above S, below 3/4.
+            let bound = n_over_r_ms + 40.0;
+            let mut waits = vec![];
+            for i in 0..6 {
+                let p = pl6::pace_wait(level).expect("paced above S");
+                pl6::written(n);
+                let ms = p.ns as f64 / 1e6;
+                assert!(
+                    ms <= bound,
+                    "write {i}: a paced wait of {ms:.0} ms, over n / r + 40 = {bound:.0} ms: the writer was held until the backlog fell (bug 20)"
+                );
+                assert!(!p.half && (p.r - r).abs() < 1.0);
+                waits.push(ms);
+            }
+            assert!(waits[0] < 1.0, "the first write above S passes: {:.1} ms", waits[0]);
+            let paced: f64 = waits[1..].iter().sum();
+            assert!(paced >= 5.0 * (n_over_r_ms - 20.0), "the writes were not paced: {paced:.0} ms over 5 writes, {waits:?}");
+            // 2. Above 3/4 of the cap: r / 2.
+            backlog.store(800, SeqCst);
+            for i in 0..3 {
+                let p = pl6::pace_wait(level).unwrap();
+                pl6::written(n);
+                let ms = p.ns as f64 / 1e6;
+                assert!(p.half && (p.r - r / 2.0).abs() < 1.0, "above 3/4 the rate is halved");
+                assert!(
+                    (2.0 * n_over_r_ms - 50.0..=2.0 * n_over_r_ms + 40.0).contains(&ms),
+                    "write {i} above 3/4: {ms:.0} ms, want about 2 n / r = {:.0}",
+                    2.0 * n_over_r_ms
+                );
+            }
+            // 3. Paced until the merger publishes: the wait in progress ends early (or, if the
+            // publish fell between two writes, the next write is not paced).
+            let mut paced_n = 0;
+            loop {
+                match pl6::pace_wait(level) {
+                    Some(p) if p.early => break,
+                    Some(p) => {
+                        let ms = p.ns as f64 / 1e6;
+                        assert!(ms <= 2.0 * n_over_r_ms + 40.0, "a paced wait of {ms:.0} ms above 3/4");
+                        paced_n += 1;
+                    }
+                    None => break,
+                }
+                pl6::written(n);
+            }
+            assert!(t0.elapsed() >= Duration::from_millis(2990), "paced until the publish");
+            assert!(paced_n >= 5, "{paced_n} paced writes before the publish");
+            assert!(pl6::pace_wait(level).is_none(), "below S: no wait");
+            pl6::written(n);
+            backlog.store(600, SeqCst);
+            let p = pl6::pace_wait(level).unwrap();
+            assert!(p.ns < 1_000_000, "t_next reset below S: the first write back above S passes ({} ns)", p.ns);
+        });
+        println!("pipeline6 test: bug {bug}, paced until {:.2} s", t0.elapsed().as_secs_f64());
+        pl6::PACE.store(0, SeqCst);
+        pl6::BUG.store(0, SeqCst);
+        pl6::reset();
     }
 
     // ---------------------------------------------------------------- SPIKE W4

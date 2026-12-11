@@ -960,6 +960,10 @@ fn run_vector_merge(
         outcome = Some(r);
     });
     end_cell.store(0, Ordering::SeqCst);
+    // SPIKE PL6: the merger's rate for the paced writer, before the writers wake.
+    if matches!(outcome, Some(Ok(Some(true)))) {
+        vector::pl6::note_merge(taken_recs, w4::unix_ns().saturating_sub(t_start));
+    }
     vector::fc::notify();
     let t_end = w4::unix_ns();
     vector::mw::LOG.lock().unwrap().push(format!(
