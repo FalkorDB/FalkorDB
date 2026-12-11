@@ -108,7 +108,7 @@ impl HeadRows {
         (chunk as usize, (slot - Self::FIRST * ((1 << chunk) - 1)) as usize)
     }
 
-    fn set(
+    pub fn set(
         &self,
         slot: u64,
         row: Row,

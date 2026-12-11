@@ -22,13 +22,15 @@ use std::time::{Duration, Instant};
 use arc_swap::ArcSwap;
 
 use super::backends::{
-    FwdOps, Hybrid, PH_DELETE, PH_FORK, PH_FORWARD, PH_POST_INSERT, PH_POST_REMOVE, PH_PUBLISH, PH_RETIRE,
+    CowDocs, DocsOps, FwdOps, Hybrid, PH_DELETE, PH_DOCS, PH_FORK, PH_FORWARD, PH_POST_INSERT, PH_POST_REMOVE, PH_PUBLISH, PH_RETIRE,
     PH_STAGED, PH_TERMS_DEC, PH_TERMS_INC, PostOps, prof_since,
 };
-use super::maintenance::Head;
+use super::maintenance::{Head, HeadRows};
+use super::segment::Row;
 use super::query::Query;
 use super::reader::{
-    HeadPlace, Hits, TreePlace, Want, evaluate, finish, plan, tree_df, tree_terms_with_prefix,
+    HeadPlace, Hits, PRICE_NO_ENTITY, TreePlace, Want, evaluate, finish, plan, pricing, tree_df,
+    tree_terms_with_prefix,
 };
 use super::{DeleteSet, Doc, Term};
 use crate::index::falkordb::data_structures::cow_btree::spike_rewrites;
@@ -48,7 +50,20 @@ pub struct Prepared {
     /// The version being replaced or removed is in the active head.
     pub in_head: bool,
     pub new: Option<Analysed>,
+    /// P8 ([`BufVersion::ids`]): the document ids of the old and the new version; `id` is then
+    /// the entity, and the tuples of `old` and `new` carry these ids.
+    pub old_document: u64,
+    pub new_document: u64,
 }
+
+/// P8: how the buffered tree names documents. [`IDS_ENTITY`] is P6's: by entity id.
+/// [`IDS_DOCUMENT`]: every create and update takes the next document id, so a posting added to a
+/// term's run goes at its end; an entity map (entity -> document id) and a flat document table
+/// (document id -> entity) come with it. [`IDS_LAZY`]: as that, and the old version of an
+/// updated or deleted document is only marked dead in a bitmap; its postings stay in the tree.
+pub const IDS_ENTITY: u8 = 0;
+pub const IDS_DOCUMENT: u8 = 1;
+pub const IDS_LAZY: u8 = 2;
 
 #[derive(Clone)]
 pub struct Layer {
@@ -102,8 +117,14 @@ impl Layer {
     fn apply(
         &mut self,
         change: Prepared,
+        ids: u8,
+        dead: &mut DeleteSet,
     ) {
-        let id = change.id;
+        let (id, new_id) = if ids == IDS_ENTITY {
+            (change.id, change.id)
+        } else {
+            (change.old_document, change.new_document)
+        };
         let mut clock = Instant::now();
         if change.in_head {
             let old = FwdOps::get(&self.head.forward, id).expect("the writer saw it in the head");
@@ -120,6 +141,12 @@ impl Layer {
             prof_since(PH_STAGED, &mut clock);
             self.bump(&old, -1);
             prof_since(PH_TERMS_DEC, &mut clock);
+        } else if let Some((old, _)) = change.old.as_ref().filter(|_| ids == IDS_LAZY) {
+            // The old version stays where it is (the tree or a frozen head): one bit.
+            dead.insert(id);
+            prof_since(PH_DELETE, &mut clock);
+            self.bump(old, -1);
+            prof_since(PH_TERMS_DEC, &mut clock);
         } else if let Some((old, tuples)) = change.old {
             self.removals.insert(id, tuples);
             prof_since(PH_STAGED, &mut clock);
@@ -130,6 +157,7 @@ impl Layer {
             prof_since(PH_TERMS_DEC, &mut clock);
         }
         if let Some((document, tuples)) = change.new {
+            let id = new_id;
             for term in &document.terms {
                 PostOps::insert(&mut self.head.postings, &term.term, id);
             }
@@ -156,12 +184,26 @@ pub struct BufVersion {
     pub head: Layer,
     /// The sequence of the last layer merged into `tree`.
     pub merged_through: u64,
+    /// P8: [`IDS_ENTITY`], [`IDS_DOCUMENT`] or [`IDS_LAZY`].
+    pub ids: u8,
+    /// P8, with document ids: entity -> the document id of its live version.
+    pub document_table: CowDocs,
+    /// P8, with document ids: document id -> entity (and the statistics of the document), one row
+    /// per id ever handed out, written once and shared by every version.
+    pub rows: Arc<HeadRows>,
+    /// P8, [`IDS_LAZY`]: the document ids whose postings are still in the tree or in a frozen head
+    /// though the document is gone.
+    pub dead: DeleteSet,
+    /// P8, [`IDS_LAZY`]: per key, the live documents less the tree's count, as of the last merge
+    /// (zero entries are dropped); and the same for the document count.
+    pub correction: imbl::OrdMap<Term, i64>,
+    pub live_correction: i64,
 }
 
 impl BufVersion {
     pub fn live_documents(&self) -> u64 {
         let delta: i64 = self.frozen.iter().map(|layer| layer.live_delta).sum::<i64>() + self.head.live_delta;
-        (self.tree.docs() as i64 + delta) as u64
+        (self.tree.docs() as i64 + self.live_correction + delta) as u64
     }
 
     /// Exact for this version: the tree's count from its page headers, corrected by what the
@@ -170,7 +212,7 @@ impl BufVersion {
         &self,
         key: &str,
     ) -> u64 {
-        let mut held = tree_df(&self.tree, key) as i64;
+        let mut held = tree_df(&self.tree, key) as i64 + self.correction.get(key).copied().unwrap_or(0);
         for layer in self.frozen.iter().map(|layer| &**layer).chain(std::iter::once(&self.head)) {
             if let Some(delta) = layer.df_delta.get(key) {
                 held += *delta;
@@ -216,6 +258,9 @@ impl BufVersion {
         };
         let mut out = Hits::new();
         let newer_than = |from: usize| -> Vec<&DeleteSet> {
+            if self.ids == IDS_LAZY {
+                return vec![&self.dead];
+            }
             self.frozen[from..]
                 .iter()
                 .map(|layer| &layer.supersedes)
@@ -257,7 +302,15 @@ impl BufVersion {
             &mut out,
         );
         ends.push(out.len());
-        finish(out, &ends, want)
+        // With document ids the places follow one another in id order (the tree holds the oldest
+        // ids, the head the newest), so `finish` only joins them; the hits are in document order.
+        let mut hits = finish(out, &ends, want);
+        if self.ids != IDS_ENTITY && !pricing(PRICE_NO_ENTITY) {
+            for hit in &mut hits {
+                hit.0 = self.rows.get(hit.0).entity;
+            }
+        }
+        hits
     }
 }
 
@@ -268,6 +321,8 @@ pub struct MergeEvent {
     pub layers: u64,
     pub head_documents: u64,
     pub removed_documents: u64,
+    /// P8, [`IDS_LAZY`]: documents of the heads that were dead before the merge and never went in.
+    pub skipped_documents: u64,
     pub work_tokens: u64,
     pub tuples_removed: u64,
     pub tuples_added: u64,
@@ -297,12 +352,26 @@ impl BufStore {
         tree: TextIndex,
         seal_tokens: usize,
     ) -> Self {
+        Self::with_ids(tree, seal_tokens, IDS_ENTITY)
+    }
+
+    pub fn with_ids(
+        tree: TextIndex,
+        seal_tokens: usize,
+        ids: u8,
+    ) -> Self {
         Self {
             published: ArcSwap::from_pointee(BufVersion {
                 tree,
                 frozen: Arc::new(Vec::new()),
                 head: Layer::new(1),
                 merged_through: 0,
+                ids,
+                document_table: CowDocs::default(),
+                rows: Arc::default(),
+                dead: DeleteSet::default(),
+                correction: imbl::OrdMap::new(),
+                live_correction: 0,
             }),
             lock: Mutex::new(()),
             seal_tokens,
@@ -345,8 +414,28 @@ impl BufStore {
         let base = self.published.load_full();
         let mut next = (*base).clone();
         prof_since(PH_FORK, &mut phase);
+        let ids = next.ids;
         for change in changes {
-            next.head.apply(change);
+            if ids == IDS_ENTITY {
+                next.head.apply(change, ids, &mut next.dead);
+                continue;
+            }
+            let (entity, document) = (change.id, change.new_document);
+            let had = change.in_head || change.old.is_some();
+            let row = change.new.as_ref().map(|(new, _)| Row {
+                entity,
+                maximum_frequency: new.max_freq,
+                tokens: new.tokens,
+            });
+            next.head.apply(change, ids, &mut next.dead);
+            let mut clock = Instant::now();
+            if let Some(row) = row {
+                next.document_table.set(entity, document);
+                next.rows.set(document, row);
+            } else if had {
+                next.document_table.remove(entity);
+            }
+            prof_since(PH_DOCS, &mut clock);
         }
         if next.head.work_tokens >= self.seal_tokens || (flush && next.head.work_tokens > 0) {
             let fresh = Layer::new(next.head.sequence + 1);
@@ -360,6 +449,8 @@ impl BufStore {
             let clock = Instant::now();
             next.tree = current.tree.clone();
             next.merged_through = current.merged_through;
+            next.correction = current.correction.clone();
+            next.live_correction = current.live_correction;
             let merged = next.merged_through;
             Arc::make_mut(&mut next.frozen).retain(|layer| layer.sequence > merged);
             self.rebased_commits.fetch_add(1, Ordering::Relaxed);
@@ -393,7 +484,20 @@ impl BufStore {
         let clock = Instant::now();
         let mut pending: std::collections::BTreeMap<u64, &Arc<EncodedTuples>> = std::collections::BTreeMap::new();
         let (mut removes, mut adds) = (EncodedTuples::default(), EncodedTuples::default());
+        let lazy = version.ids == IDS_LAZY;
+        let mut skipped = 0u64;
         for layer in &layers {
+            if lazy {
+                // Nothing is taken out of the tree; a document already dead does not go in.
+                for (id, tuples) in layer.staged.iter() {
+                    if version.dead.contains(*id) {
+                        skipped += 1;
+                    } else {
+                        pending.insert(*id, tuples);
+                    }
+                }
+                continue;
+            }
             for (id, tuples) in layer.removals.iter() {
                 if pending.remove(id).is_none() {
                     for (key, id) in tuples.tags(KeyKind::Text) {
@@ -408,6 +512,35 @@ impl BufStore {
         for tuples in pending.values() {
             for (key, id) in tuples.tags(KeyKind::Text) {
                 adds.push(KeyKind::Text, ColumnKey::Tag(key.clone()), *id);
+            }
+        }
+        // Lazy: the tree's counts move by what goes in only, so what the heads took away (and
+        // what they added that did not go in) moves into the correction.
+        let (mut correction, mut live_correction) = (version.correction.clone(), version.live_correction);
+        if lazy {
+            let mut change = |term: &Term, by: i64| {
+                let held = correction.get(term).copied().unwrap_or(0) + by;
+                if held == 0 {
+                    correction.remove(term);
+                } else {
+                    correction.insert(term.clone(), held);
+                }
+            };
+            for layer in &layers {
+                for (term, by) in layer.df_delta.iter() {
+                    if *by != 0 {
+                        change(term, *by);
+                    }
+                }
+                live_correction += layer.live_delta;
+                for (id, document) in layer.head.forward.sorted() {
+                    if pending.contains_key(&id) {
+                        for term in &document.terms {
+                            change(&term.term, -1);
+                        }
+                        live_correction -= 1;
+                    }
+                }
             }
         }
         drop(pending);
@@ -429,6 +562,8 @@ impl BufStore {
         let current = self.published.load_full();
         let mut next = (*current).clone();
         next.tree = tree;
+        next.correction = correction;
+        next.live_correction = live_correction;
         next.merged_through = last;
         Arc::make_mut(&mut next.frozen).retain(|held| held.sequence > last);
         let old = self.published.swap(Arc::new(next));
@@ -440,6 +575,7 @@ impl BufStore {
             layers: layers.len() as u64,
             head_documents: layers.iter().map(|layer| layer.head.documents as u64).sum(),
             removed_documents: layers.iter().map(|layer| layer.removals.len() as u64).sum(),
+            skipped_documents: skipped,
             work_tokens: layers.iter().map(|layer| layer.work_tokens as u64).sum(),
             tuples_removed,
             tuples_added,

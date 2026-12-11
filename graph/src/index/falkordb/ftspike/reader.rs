@@ -50,7 +50,7 @@ pub fn spike_set_pricing(bits: u8) {
     PRICING.store(bits, std::sync::atomic::Ordering::Relaxed);
 }
 
-fn pricing(bit: u8) -> bool {
+pub fn pricing(bit: u8) -> bool {
     PRICING.load(std::sync::atomic::Ordering::Relaxed) & bit != 0
 }
 

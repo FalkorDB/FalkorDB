@@ -15,7 +15,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, BufReader};
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -28,7 +28,8 @@ use super::maintenance::{
     ContainerData, HomeUpdate, MAP_REWRITES, MAP_REWRITE_NANOSECONDS, MaintenanceJob, spike_delta_terms, spike_set_delta_terms, MaintenanceResult, MergeCandidate, MergeReason,
     RebaseStrategy, Store, Tiered, Version,
 };
-use super::buffered::{BufStore, MergeEvent, Prepared};
+use super::buffered::{BufStore, IDS_ENTITY, IDS_LAZY, MergeEvent, Prepared};
+use super::backends::DocsOps;
 use super::query::{Query, imbl_terms_with_prefix, search as segment_search};
 use super::reader::{
     PRICE_NO_ENTITY, PRICE_NO_NORM, spike_set_pricing, Want, search_segments, search_tree, search_tree_with, spike_set_merge_runs, top_by_score, tree_df,
@@ -885,6 +886,10 @@ struct BufferedSide {
     store: Arc<BufStore>,
     configuration: Arc<TextConfig>,
     head_tokens: usize,
+    /// P8: how documents are named ([`super::buffered::IDS_DOCUMENT`] and the like), and the next
+    /// document id.
+    ids: u8,
+    next_document: AtomicU64,
     stop: Arc<AtomicBool>,
     /// The merger is in a merge, or still retiring what it replaced.
     busy: Arc<AtomicBool>,
@@ -896,9 +901,16 @@ impl BufferedSide {
     /// An empty tree (the fixed paths must be on) behind a head of `head_tokens`, with one
     /// background thread merging frozen heads into it.
     fn new(head_tokens: usize) -> Self {
+        Self::with_ids(head_tokens, IDS_ENTITY)
+    }
+
+    fn with_ids(
+        head_tokens: usize,
+        ids: u8,
+    ) -> Self {
         assert!(spike_fixed(), "the buffered tree uses the fixed batch paths");
         let configuration = config();
-        let store = Arc::new(BufStore::new(TextIndex::new(configuration.clone()), head_tokens));
+        let store = Arc::new(BufStore::with_ids(TextIndex::new(configuration.clone()), head_tokens, ids));
         let stop = Arc::new(AtomicBool::new(false));
         let events: Arc<Mutex<Vec<MergeEvent>>> = Arc::default();
         let busy = Arc::new(AtomicBool::new(false));
@@ -920,6 +932,8 @@ impl BufferedSide {
             store,
             configuration,
             head_tokens,
+            ids,
+            next_document: AtomicU64::new(0),
             stop,
             busy,
             events,
@@ -939,7 +953,15 @@ impl Drop for BufferedSide {
 
 impl Side for BufferedSide {
     fn name(&self) -> String {
-        format!("buffered-tree-head{}-fanout{TEXT_FANOUT}", self.head_tokens)
+        format!(
+            "buffered-tree-{}head{}-fanout{TEXT_FANOUT}",
+            ["", "ids-", "ids-lazy-"][self.ids as usize],
+            self.head_tokens
+        )
+    }
+
+    fn in_document_order(&self) -> bool {
+        self.ids != IDS_ENTITY
     }
 
     fn commit(
@@ -957,19 +979,51 @@ impl Side for BufferedSide {
             version.tree.push_encoded(&Value::String(ArcStr::from(text)), id, &mut tuples);
             Some((document, Arc::new(tuples)))
         };
+        // P8, lazy: the old version's terms are still needed (the statistics), its tuples are not.
+        let terms_only = |text: &str| Some((doc_of(analyzer, text)?, Arc::new(EncodedTuples::default())));
+        // A batch can change an entity twice: the second change sees the first one's document id.
+        let mut in_batch: HashMap<u64, Option<u64>> = HashMap::new();
         let prepared: Vec<Prepared> = changes
             .iter()
             .map(|change| {
-                // One writer: the head it will commit to is the one of this snapshot.
-                let in_head = change.old.is_some() && version.head.head.forward.contains_key(&change.id);
+                if self.ids == IDS_ENTITY {
+                    // One writer: the head it will commit to is the one of this snapshot.
+                    let in_head = change.old.is_some() && version.head.head.forward.contains_key(&change.id);
+                    return Prepared {
+                        id: change.id,
+                        old: match change.old {
+                            Some(old) if !in_head => analyse(change.id, old),
+                            _ => None,
+                        },
+                        in_head,
+                        new: change.new.and_then(|new| analyse(change.id, new)),
+                        old_document: 0,
+                        new_document: 0,
+                    };
+                }
+                let held = match in_batch.get(&change.id) {
+                    Some(held) => *held,
+                    None => version.document_table.get(change.id),
+                };
+                let old_document = held.filter(|_| change.old.is_some());
+                let in_head = old_document.is_some_and(|document| {
+                    version.head.head.forward.contains_key(&document) || in_batch.contains_key(&change.id)
+                });
+                let new_document = self.next_document.fetch_add(1, Ordering::Relaxed);
+                let new = change.new.and_then(|new| analyse(new_document, new));
+                in_batch.insert(change.id, new.is_some().then_some(new_document));
                 Prepared {
                     id: change.id,
-                    old: match change.old {
-                        Some(old) if !in_head => analyse(change.id, old),
+                    old: match (change.old, old_document) {
+                        (Some(old), Some(document)) if !in_head => {
+                            if self.ids == IDS_LAZY { terms_only(old) } else { analyse(document, old) }
+                        }
                         _ => None,
                     },
                     in_head,
-                    new: change.new.and_then(|new| analyse(change.id, new)),
+                    new,
+                    old_document: old_document.unwrap_or(0),
+                    new_document,
                 }
             })
             .collect();
@@ -1033,8 +1087,9 @@ impl Side for BufferedSide {
         let version = self.store.snapshot();
         let (leaves, bytes, levels) = version.tree.spike_shape();
         format!(
-            "tree of {} documents, {leaves} leaves, {:.0} bytes per leaf, branch levels (nodes, children): {levels:?}; {} frozen heads; head: {} documents, {} superseded, {} work tokens",
+            "tree of {} documents ({} of them dead), {leaves} leaves, {:.0} bytes per leaf, branch levels (nodes, children): {levels:?}; {} frozen heads; head: {} documents, {} superseded, {} work tokens",
             version.tree.docs(),
+            -version.live_correction,
             bytes as f64 / leaves.max(1) as f64,
             version.frozen.len(),
             version.head.head.documents,
@@ -1678,6 +1733,180 @@ fn ftp8_agree() {
     spike_set_delta_terms(false);
     spike_set_merge_runs(false);
     spike_set_slots(false);
+}
+
+/// P8, part B: the buffered tree keyed by increasing document ids, removing old versions from
+/// the tree at the merge (eager) or only marking them dead (lazy), against a naive scan and the
+/// plain tree. The statistics of both are compared with the plain tree's on every round.
+#[test]
+#[ignore = "spike P8: needs FTB_CORPUS"]
+fn ftp8_agree_buffered() {
+    let documents = env_u64("FTB_DOCS", 30_000) as usize;
+    let per_shape = env_u64("FTP_QUERIES", 40) as usize;
+    let lines = load_lines(documents * 3);
+    let configuration = config();
+    let analyzer = &configuration.analyzer;
+    let models: HashMap<u32, ModelDoc> =
+        lines.iter().enumerate().map(|(i, line)| (i as u32, model_doc(analyzer, line))).collect();
+    let queries = query_set(analyzer, &lines[..documents], per_shape, 11);
+    spike_set_fixed(true);
+    spike_set_merge_runs(true);
+    let tree = TreeSide::new();
+    let head_tokens = env_u64("FTP_HEAD_TOKENS", 4096) as usize;
+    let sides = [
+        BufferedSide::with_ids(head_tokens, super::buffered::IDS_DOCUMENT),
+        BufferedSide::with_ids(head_tokens, IDS_LAZY),
+    ];
+    let mut workload = Workload::new(&lines, documents * 3, 7);
+    let mut compared = 0u64;
+    let mut tops = [[0u64; 3]; 2];
+    let mut check = |name: &str, workload: &Workload<'_>, at_rest: bool| {
+        let live = workload.live.len() as u64;
+        assert_eq!(tree.documents(), live, "{name}: tree documents");
+        let tree_index = tree.published.load_full();
+        for (slot, side) in sides.iter().enumerate() {
+            if at_rest {
+                side.rest();
+            }
+            assert_eq!(side.documents(), live, "{name}: {} documents", side.name());
+            let version = side.store.snapshot();
+            // Document order is ascending document id.
+            let place = |entity: &u64| version.document_table.get(*entity).expect("a hit is a live entity");
+            let (mut keys, mut scores) = (0u64, 0u64);
+            for query in &queries {
+                let expected = workload.scan(analyzer, &models, query);
+                for mode in [Mode::Plain, Mode::Alternate] {
+                    let found = side.search(query, mode);
+                    assert!(
+                        found.windows(2).all(|pair| place(&pair[0]) < place(&pair[1])),
+                        "{name}: {} {mode:?} hits are not in document order on {:?}",
+                        side.name(),
+                        query.model
+                    );
+                    let mut by_id = found;
+                    by_id.sort_unstable();
+                    assert!(
+                        by_id == expected,
+                        "{name}: {} {mode:?} differs from the scan on {:?}: {} against {}",
+                        side.name(),
+                        query.model,
+                        by_id.len(),
+                        expected.len()
+                    );
+                }
+                let mut ordered = expected.clone();
+                ordered.sort_unstable_by_key(place);
+                ordered.truncate(LIMIT);
+                assert!(
+                    side.search(query, Mode::First) == ordered,
+                    "{name}: {} first {LIMIT} in document order differ from the scan on {:?}",
+                    side.name(),
+                    query.model
+                );
+                let mut ours = side.search_scored(query);
+                ours.sort_unstable_by_key(|hit| hit.0);
+                let theirs = tree.search_scored(query);
+                assert_eq!(ours.len(), theirs.len());
+                for (a, b) in ours.iter().zip(&theirs) {
+                    assert_eq!(a.0, b.0);
+                    assert!(
+                        (a.1 - b.1).abs() <= 1e-9 * a.1.abs().max(1.0),
+                        "{name}: {} score of {} differs on {:?}: {} against {}",
+                        side.name(),
+                        a.0,
+                        query.model,
+                        a.1,
+                        b.1
+                    );
+                    scores += 1;
+                }
+                let top = top_by_score(ours, LIMIT);
+                assert!(
+                    side.search(query, Mode::TopScore) == top.iter().map(|hit| hit.0).collect::<Vec<_>>(),
+                    "{name}: {} limit by score is not the best of the scored hits",
+                    side.name()
+                );
+                let best = top_by_score(theirs, LIMIT);
+                let same_ids = best.iter().map(|hit| hit.0).eq(top.iter().map(|hit| hit.0));
+                let same_scores = best.len() == top.len()
+                    && best.iter().zip(&top).all(|(a, b)| (a.1 - b.1).abs() <= 1e-9 * a.1.abs().max(1.0));
+                tops[slot][if same_ids { 0 } else if same_scores { 1 } else { 2 }] += 1;
+                let key_lists: Vec<&String> = match &query.segment {
+                    Query::Term(keys) => keys.iter().collect(),
+                    Query::And(children) | Query::Or(children) => children.iter().flatten().collect(),
+                    Query::Phrase(tokens) => tokens.iter().collect(),
+                    Query::Prefix(_) => Vec::new(),
+                };
+                for key in key_lists {
+                    assert_eq!(
+                        version.document_frequency(key),
+                        tree_df(&tree_index, key),
+                        "{name}: {} document frequency of {key:?}",
+                        side.name()
+                    );
+                    keys += 1;
+                }
+                compared += expected.len() as u64;
+            }
+            println!(
+                "P8AGREE {name} ({}), {}: {live} live documents, {} queries: hit sets (plain and scored) identical to the scan and in document order; first {LIMIT} in document order identical to the scan's; {scores} scores identical to the plain tree's; {keys} document frequencies identical to the plain tree's\n   {}",
+                if at_rest { "at rest" } else { "merges running" },
+                side.name(),
+                queries.len(),
+                side.state(),
+            );
+        }
+    };
+    let run = |workload: &mut Workload<'_>, kind: Kind, commits: usize, per_commit: usize| {
+        for _ in 0..commits {
+            let changes = workload.changes(kind, per_commit);
+            tree.commit(&changes);
+            for side in &sides {
+                side.commit(&changes);
+            }
+        }
+    };
+    run(&mut workload, Kind::Create, documents / 2, 1);
+    run(&mut workload, Kind::Create, documents / 200, 100);
+    check("after creates", &workload, false);
+    check("after creates", &workload, true);
+    run(&mut workload, Kind::Update, documents / 4, 1);
+    run(&mut workload, Kind::Update, documents / 400, 100);
+    check("after updates", &workload, false);
+    check("after updates", &workload, true);
+    run(&mut workload, Kind::Delete, documents / 4, 1);
+    run(&mut workload, Kind::Delete, documents / 400, 100);
+    check("after deletes", &workload, false);
+    check("after deletes", &workload, true);
+    run(&mut workload, Kind::Create, documents / 4, 1);
+    run(&mut workload, Kind::Update, documents / 4, 1);
+    run(&mut workload, Kind::Delete, documents / 8, 1);
+    check("after a second round", &workload, false);
+    check("after a second round", &workload, true);
+    let plain = tree.tuples().len();
+    for (slot, side) in sides.iter().enumerate() {
+        side.store.flush();
+        side.rest();
+        let version = side.store.snapshot();
+        let held = TreeSide::over(version.tree.clone(), 0).tuples().len();
+        println!(
+            "P8AGREE {} flushed: {held} tuples against the plain tree's {plain} ({:.1}% of its tuples are of dead documents); {} tree documents of which {} dead; correction entries {}; top {LIMIT} by the shared score against the plain tree: {} queries with the same ids, {} ties at the cut, {} with scores that differ",
+            side.name(),
+            (held as f64 - plain as f64) * 100.0 / held as f64,
+            version.tree.docs(),
+            -version.live_correction,
+            version.correction.len(),
+            tops[slot][0],
+            tops[slot][1],
+            tops[slot][2]
+        );
+        if side.ids != IDS_LAZY {
+            assert_eq!(held, plain, "the eager tree holds a tuple the plain tree does not");
+        }
+    }
+    println!("P8AGREE {compared} hits compared in all");
+    spike_set_fixed(false);
+    spike_set_merge_runs(false);
 }
 
 /// P7, question A: the tree with positions inline (mode 1) and with no positions (mode 2)
@@ -2363,7 +2592,7 @@ fn ftp5_measure() {
     match side_name.as_str() {
         "buf" => {
             spike_set_fixed(true);
-            buffered = Some(BufferedSide::new(head_tokens));
+            buffered = Some(BufferedSide::with_ids(head_tokens, env_u64("FTP_BUF_IDS", 0) as u8));
         }
         "tree-asbuilt" | "tree-fixed" => {
             spike_set_fixed(side_name == "tree-fixed");
@@ -2520,6 +2749,23 @@ fn ftp5_measure() {
         );
         store.flush();
         buffered.rest();
+        let version = store.snapshot();
+        let live = version.live_documents().max(1) as f64;
+        println!(
+            "P8BUF side={} at the end, flushed: {} live documents; tree documents {} of which dead {} ({:.1}%); skipped at a merge because already dead {}; B per live document: entity map {:.1}, document table (16 B a document id ever handed out, {} ids) {:.1}, dead bitmap {:.1}; statistics correction {} terms",
+            buffered.name(),
+            version.live_documents(),
+            version.tree.docs(),
+            -version.live_correction,
+            -version.live_correction as f64 * 100.0 / version.tree.docs().max(1) as f64,
+            buffered.events.lock().unwrap().iter().map(|e| e.skipped_documents).sum::<u64>(),
+            version.document_table.heap_bytes() as f64 / live,
+            buffered.next_document.load(Ordering::Relaxed),
+            version.rows.heap_bytes() as f64 / live,
+            version.dead.heap_bytes() as f64 / live,
+            version.correction.len(),
+        );
+        drop(version);
         let merged = TreeSide::over(store.snapshot().tree.clone(), 0);
         let (count, hash) = merged.content_digest();
         println!("P5CONTENT tuples={count} digest={hash:016x}");
