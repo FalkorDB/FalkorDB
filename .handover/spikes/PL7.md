@@ -1,6 +1,6 @@
 # PL7 (#4030): the paced writer after a big write, and a cap on any single wait
 
-Ran 21:42 to 22:30 IST on 12-11, on the Mac. Approved at 21:35 IST.
+Ran 21:42 to 22:19 IST on 12-11, on the Mac. Approved at 21:35 IST.
 
 **Why.** PL6's paced writer was measured only with writes of 1,000. The worry: after one write of 100,000, either the pacer charges the next small write 100,000 / r, or the backlog jumps over the hard cap and the next writes stop until merges drain it. Either way a small write could wait tens of seconds. So:
 1. Under PL6's pacing, what happens to the writes after a big write?
