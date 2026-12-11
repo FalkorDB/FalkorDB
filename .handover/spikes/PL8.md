@@ -1,6 +1,6 @@
 # PL8 (#4030): fewer graphs from a big write
 
-Ran 22:26 to __END__ IST on 12-11, on the Mac. Approved at 22:25 IST.
+Ran 22:26 to 23:08 IST on 12-11, on the Mac. Approved at 22:25 IST.
 
 **Why.** PL7 settled the writer rule (paced, no single wait over 250 ms). But right after each UNWIND 100,000 the reads searched that write's own 25 graphs (up to 33 per read), and read p99 in the 15-18 s after it was 2.4-2.6 ms against 1.6-1.9 with the hard cap. Pacing cannot fix that: the 25 graphs arrive at one commit. So: if a big write publishes one or two graphs instead of 25, what do the reads after it, and the big write's own latency, look like?
 
@@ -240,4 +240,6 @@ Writer thread CPU inside the per-commit apply (W insert, freezes, F's fold), per
 ## Commits
 
 On `spike/vector-engine`, not pushed:
-__COMMITS__
+- `8483c1124`: the switches `FALKORDB_VECTOR_W_MAX` (G) and `FALKORDB_VECTOR_W_FOLD` (F), both off by default; the per-commit apply counters in VSTATS; the test `pipeline8_big_write_graphs` with planted bugs 23, 24 and 25; the driver, runner and table; the tests' logs and the build's sha256.
+- `0755933e4`: the run outputs and this report.
+- The next commit adds only this list and the end time.
