@@ -35,7 +35,12 @@ WC_HOME = os.environ["WC_HOME"]
 # arm -> (port, merge threads, builder threads, folder threads, graphs, per-commit, workload)
 ARMS = {"P1": (26851, 4, 2, 1, ("mw",), True, "batch"),
         "P2": (26852, 4, 2, 2, ("mw",), True, "batch"),
-        "PS": (26853, 4, 2, 1, ("mw",), True, "single")}
+        "PS": (26853, 4, 2, 1, ("mw",), True, "single"),
+        # a repeat of P1, paired with WC's B1b, after the Mac's load reached 31 during B1
+        "P1b": (26854, 4, 2, 1, ("mw",), True, "batch"),
+        # P2 had no fold finish out of order: every 4th fold task waits 800 ms before it
+        # publishes (FALKORDB_VECTOR_PL_DELAY), so the next one finishes first
+        "P2d": (26855, 4, 2, 2, ("mw",), True, "batch")}
 WC_ARMS = {"B0": (26811, 4, 2, 0, ("mw",), False, "batch"),
         "B1": (26812, 4, 2, 0, ("mw",), True, "batch"),
         "S0": (26813, 4, 2, 0, ("mw",), False, "single"),
@@ -54,7 +59,7 @@ WC_ARMS = {"B0": (26811, 4, 2, 0, ("mw",), False, "batch"),
         # S1b overlapped a test compile: a third S pair, run after B3
         "S1c": (26823, 4, 2, 0, ("mw",), True, "single"),
         "S0c": (26824, 4, 2, 0, ("mw",), False, "single")}
-EXTRA_ENV = {}
+EXTRA_ENV = {"P2d": {"FALKORDB_VECTOR_PL_DELAY": "4:800"}}
 OURS_ENV = {  # MF's (mf.py OURS_ENV) plus folding and the cap
     "FALKORDB_NATIVE_VECTOR": "1", "FALKORDB_VECTOR_TOMB": "1", "FALKORDB_VECTOR_DUP": "1",
     "FALKORDB_VECTOR_DEAD": "1", "FALKORDB_VECTOR_WALK": "1", "FALKORDB_VECTOR_GUARD": "2",

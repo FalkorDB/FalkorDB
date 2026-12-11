@@ -1,0 +1,19 @@
+P1 start 07:28:14 { 2.09 2.42 2.15 }
+P1 exit 0 07:30:41
+B1 start 07:30:41 { 4.06 3.39 2.60 }
+B1 exit 0 07:33:37
+P2 start 07:33:37 { 16.98 10.74 5.80 }
+P2 exit 0 07:36:02
+PS start 07:36:02 { 5.30 8.63 5.74 }
+PS exit 0 07:37:22
+PL3_DONE (first run.sh: its tail broke after run.sh was edited mid-run; arms unaffected)
+B1b start 07:41:20 { 1.41 4.25 4.61 }
+B1b exit 1 07:41:20
+P1b start 07:41:20 { 1.41 4.25 4.61 }
+P1b exit 0 07:43:46
+PL3_DONE
+P2d start 07:43:46 { 3.94 4.65 4.74 }
+P2d exit 0 07:46:16
+PL3_DONE
+B1b start 07:46:19 { 4.89 5.10 4.92 }
+B1b exit 0 07:48:45

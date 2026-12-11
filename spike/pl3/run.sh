@@ -4,7 +4,9 @@
 R=$(cd "$(dirname "$0")/../.." && pwd)
 export MF_HOME=/private/tmp/claude-501/s/569783219485/scratchpad/fw
 export WC_HOME=/private/tmp/claude-501/s/569783219485/scratchpad/wc
-export MF_SO=$R/target/release/libfalkordb.dylib
+# The arms' module: a copy of the 35de90501 build, so arms queued behind a rebuild run the same
+# bytes; PL3_SO overrides it (the delayed-fold arm runs the build after it).
+export MF_SO=${PL3_SO:-/private/tmp/claude-501/s/569783219485/scratchpad/pl3/libfalkordb.35de90501.dylib}
 OUT=$R/spike/pl3/out
 mkdir -p $OUT $OUT/wc
 ( while true; do echo "$(date +%T) $(sysctl -n vm.loadavg)" >> $OUT/load.log; sleep 10; done ) &

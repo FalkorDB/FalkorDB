@@ -1,0 +1,17 @@
+78169:C 11 Dec 2026 07:33:37.917 * oO0OoO0OoO0Oo Redis is starting oO0OoO0OoO0Oo
+78169:C 11 Dec 2026 07:33:37.917 * Redis version=255.255.255, bits=64, commit=e8240017, modified=0, pid=78169, just started
+78169:C 11 Dec 2026 07:33:37.917 * Configuration loaded
+78169:M 11 Dec 2026 07:33:37.917 * monotonic clock: ARM CNTVCT @ 1000 ticks/us
+78169:M 11 Dec 2026 07:33:37.918 * Running mode=standalone, port=26852.
+78169:M 11 Dec 2026 07:33:37.918 # WARNING: The TCP backlog setting of 511 cannot be enforced because kern.ipc.somaxconn is set to the lower value of 128.
+78169:M 11 Dec 2026 07:33:37.921 * <graph> Created new data type 'graphdata'
+78169:M 11 Dec 2026 07:33:37.921 * <graph> Created new data type 'graphmeta'
+78169:M 11 Dec 2026 07:33:37.921 * <graph> Disabled workers threadpool of size 0
+78169:M 11 Dec 2026 07:33:37.921 * <graph> Subscribe to config changes
+78169:M 11 Dec 2026 07:33:37.921 * <graph> Enabled role change notification
+78169:M 11 Dec 2026 07:33:37.921 * <graph> RediSearch initialized successfully.
+78169:M 11 Dec 2026 07:33:37.924 * Module 'graph' loaded from /Users/dvirdukhan/Code/worktrees/FalkorDB/vector-engine-spike/FalkorDB/target/release/libfalkordb.dylib
+78169:M 11 Dec 2026 07:33:37.924 * Server initialized
+78169:M 11 Dec 2026 07:33:37.924 * Ready to accept connections tcp
+78169:M 11 Dec 2026 07:35:57.602 * User requested shutdown...
+78169:M 11 Dec 2026 07:35:57.602 # Redis is now ready to exit, bye bye...

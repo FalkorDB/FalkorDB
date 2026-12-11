@@ -1,0 +1,10 @@
+B1 during a merge 139,287 reads, 0.74 / 3.14 / 12.28; none running 29,364, 0.31 / 0.54 / 0.81; merges ran 93% of the load
+B1 4.03 = main 1 + the merge's input 0.93 + the rest 2.10
+B1b during a merge 145,238 reads, 0.65 / 1.18 / 3.90; none running 29,334, 0.30 / 0.50 / 1.27; merges ran 92% of the load
+B1b 3.09 = main 1 + the merge's input 0.92 + the rest 1.18
+B during a merge 113,748 reads, 0.74 / 1.41 / 2.52; none running 30,069, 0.36 / 0.64 / 1.18; merges ran 89% of the load
+B 6.73 = main 1 + the merge's input 3.07 + the rest 2.66
+B1 during a merge 148,298 reads, 0.61 / 0.99 / 2.12; none running 29,960, 0.30 / 0.43 / 0.76; merges ran 91% of the load
+B1 3.10 = main 1 + the merge's input 0.91 + the rest 1.18
+B0 during a merge 167,418 reads, 0.55 / 1.03 / 1.78; none running 44,828, 0.30 / 0.39 / 0.73; merges ran 89% of the load
+B0 3.22 = main 1 + the merge's input 1.24 + the rest 0.98

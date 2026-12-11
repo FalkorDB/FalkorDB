@@ -1,0 +1,20 @@
+| | B1: 1M batches, design B | B1b: repeat |
+|---|---|---|
+| load time, s | 131.7 | 104.8 |
+| vectors per second | 7,593 | 9,542 |
+| write latency p50 / p99 / p99.9 / max, ms | 107.77 / 518.35 / 1172.52 / 3846.2 | 102.84 / 147.65 / 219.98 / 846.2 |
+| writer thread CPU per vector, µs | 110.1 | 102.4 |
+| server CPU per vector during the load, µs | 555 | 507 |
+| graphs frozen | 1,002 | 1,002 |
+| fold steps | 785 published (37 discarded); 1.14 / 17 graphs per step (mean / max) | 890 published (28 discarded); 1.00 / 2 graphs per step (mean / max) |
+| fold CPU | 58.2 s (5.3 wasted); 65 µs per vector folded (892,002) | 49.1 s (1.9 wasted); 55 µs per vector folded (889,002) |
+| merges | 107 during the load, 108 in all; 304 s CPU | 110 during the load, 111 in all; 285 s CPU |
+| most graphs / entries waiting to be folded | 17 / 17,000 | 3 / 2,000 |
+| writer waits | 6; 6.05 s; p50 587, max 3519 ms | 0 |
+| reads during the load, p50 / p99 / p99.9 ms | 0.66 / 2.86 / 11.13 | 0.54 / 1.14 / 3.57 |
+| graphs per read during the load | 4.03; per second p50 3.5, p99 19.8, max 20.0; one read max 20 | 3.09; per second p50 3.4, p99 3.8, max 3.8; one read max 5 |
+| reads after one graph, ms | 0.34 / 0.51 / 0.99 | 0.33 / 0.38 / 0.64 |
+| last write → one graph, s | 6.1 | 4.3 |
+| recall@10 ef 10 / 40 / 100 | .8246 / .9706 / .9946 | .8307 / .9704 / .9941 |
+| server RSS peak (sampled), MiB | 1,626 | 1,643 |
+| Mac load average (1 min) | 4.1-32.6 | 4.7-8.8 |

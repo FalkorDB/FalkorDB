@@ -747,6 +747,18 @@ fn run_pl_fold(t: PlTask) {
     let t_start = w4::unix_ns();
     let wall = std::time::Instant::now();
     let (p, n, cpu, dist) = vector::fold_many(&t.run[0], &t.run[1..], read.node_attrs());
+    // SPIKE PL3: `FALKORDB_VECTOR_PL_DELAY=<every>:<ms>`: every `every`-th fold task waits `ms`
+    // before it publishes, so that with two folders a later fold finishes first (out of order)
+    // in the server. Off by default.
+    if let Some((every, ms)) = std::env::var("FALKORDB_VECTOR_PL_DELAY").ok().and_then(|v| {
+        let (a, b) = v.split_once(':')?;
+        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
+    }) {
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        if every > 0 && N.fetch_add(1, Ordering::Relaxed) % every == 0 {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
+    }
     let ns_wall = wall.elapsed().as_nanos() as u64;
     let (p_live, p_span) = (p.live(), p.span);
     p.pl.set_ready();

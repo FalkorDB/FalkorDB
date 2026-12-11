@@ -1,0 +1,3 @@
+spike/pl3/run.sh: line 20: syntax error near unexpected token `;;'
+spike/pl3/run.sh: line 20: ` $R/venv/bin/python -I $R/spike/wc/wc.py run $a > $OUT/wc/$a.run.log 2>&1 ;;'
+spike/pl3/run.sh: line 10: 88807 Terminated: 15          sleep 10

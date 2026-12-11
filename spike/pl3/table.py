@@ -15,9 +15,9 @@ def op(path, mode="rt"):
 
 OUT = sys.argv[1]
 rows = [json.loads(x) for x in open(os.path.join(OUT, "rows.jsonl"))]
-ORDER = ("P1", "P2", "PS")
+ORDER = ("P1", "P1b", "P2", "P2d", "PS")
 ARMS = [a for a in ORDER if any(r["arm"] == a and r["phase"] == "ingest" for r in rows)]
-N = {"P1": 1_000_000, "P2": 1_000_000, "PS": 200_000}
+N = {"P1": 1_000_000, "P1b": 1_000_000, "P2": 1_000_000, "P2d": 1_000_000, "PS": 200_000}
 
 
 def get(arm, phase):
@@ -59,8 +59,22 @@ def rmerge(out, arm):
             f"merges ran {busy / t_load * 100:.0f}% of the load")
 
 
+def gsplit(out, arm):
+    """The same split for any driver's outputs (WC's folds have no t_push: fold steps count from
+    their start)."""
+    rows_ = [json.loads(x) for x in open(os.path.join(out, "rows.jsonl"))]
+    ing = [r for r in rows_ if r["arm"] == arm and r["phase"] == "ingest"][0]
+    t0, t_last = ing["t0"], ing["t_last"]
+    tl = t_last - t0
+    merges = [json.loads(x) for x in op(os.path.join(out, f"{arm}.merges.jsonl")) if x.strip()]
+    gpr = ing["q_graphs"] / max(1, ing["q_count"])
+    g_merge = sum(max(0.0, min(m["t_end"] / 1e9, t_last) - max(m["t_start"] / 1e9, t0)) * m["taken_graphs"] for m in merges) / tl
+    return f"{gpr:.2f} = main 1 + the merge's input {g_merge:.2f} + the rest {gpr - 1 - g_merge:.2f}"
+
+
 if len(sys.argv) > 2 and sys.argv[2] == "rmerge":
     print(sys.argv[3], rmerge(OUT, sys.argv[3]))
+    print(sys.argv[3], gsplit(OUT, sys.argv[3]))
     sys.exit(0)
 
 col = {}
@@ -140,7 +154,18 @@ for a in ARMS:
             nxt = next((g for g in pub[i + 1:] if g["at"] < f["at"]), None)
             if nxt is not None:
                 ooo_w.append((nxt["t_end"] - f["t_end"]) / 1e6)
+    # Where a read's graphs come from, time-averaged over the load: main (a query skips an empty
+    # graph, and design B never publishes W), the merge's input from its start to its end, an
+    # in-flight fold's inputs from its push to its publish, and the rest (graphs waiting,
+    # unclaimed).
+    tl = t_last - t0
+    def tavg(spans):
+        return sum(max(0.0, min(b, t_last) - max(x, t0)) * k for x, b, k in spans) / tl
+    g_merge = tavg([(m["t_start"] / 1e9, m["t_end"] / 1e9, m["taken_graphs"]) for m in merges])
+    g_fold = tavg([(f["t_push"] / 1e9, f["t_end"] / 1e9, f["inputs"]) for f in tasks])
+    g_main = 1.0
     col[a] = {
+        "gsplit": f"{gpr:.2f} = main {g_main:.0f} + the merge's input {g_merge:.2f} + in-flight folds' inputs {g_fold:.2f} + waiting {gpr - g_main - g_merge - g_fold:.2f}",
         "hfolds": f"{tot('pl_head_folds'):,} head folds; second-level re-insertions {tot('pl_vec_reins'):,} = {tot('pl_vec_reins') / n:.2f} per vector written",
         "hold_fold": (f"{len(hf)}; {hf.sum() / 1000:.2f} s in all; p50 {pct(hf, 50):.0f}, p99 {pct(hf, 99):.0f}, max {hf.max():.0f} ms") if len(hf) else "0",
         "hold_min": (f"{len(hm)}; {hm.sum() / 1000:.2f} s in all; p50 {pct(hm, 50):.0f}, p99 {pct(hm, 99):.0f}, max {hm.max():.0f} ms") if len(hm) else "0",
@@ -202,11 +227,12 @@ LABELS = [
     ("r_after30", "reads in the 30 s after the last write, ms"),
     ("graphs", "graphs per read during the load"),
     ("rmerge", "reads during the load by whether a merge ran, p50 / p99 / p99.9 ms"),
+    ("gsplit", "graphs per read, time-averaged split"),
     ("r_after", "reads after one graph, ms"), ("one", "last write → one graph, s"),
     ("recall", "recall@10 ef 10 / 40 / 100"), ("main", "main's live nodes at the end"), ("rss", "server RSS peak (sampled), MiB"),
     ("load1", "Mac load average (1 min)"),
 ]
-NAMES = {"P1": "PL3 P1: 1M batches, 1 folder", "P2": "PL3 P2: 1M batches, 2 folders", "PS": "PL3 PS: 200k single, 1 folder"}
+NAMES = {"P1": "PL3 P1: 1M batches, 1 folder", "P1b": "PL3 P1b: P1 repeated", "P2": "PL3 P2: 1M batches, 2 folders", "P2d": "PL3 P2d: P2, every 4th fold delayed 800 ms", "PS": "PL3 PS: 200k single, 1 folder"}
 print("| | " + " | ".join(NAMES[a] for a in ARMS) + " |")
 print("|---|" + "---|" * len(ARMS))
 for k, label in LABELS:
