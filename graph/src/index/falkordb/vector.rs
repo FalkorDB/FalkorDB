@@ -471,11 +471,20 @@ pub mod mw {
     pub const WRITE_CPU: usize = 6;
     pub const WRITES: usize = 7;
     pub const STATE_SETS: usize = 8;
-    const NAMES: [&str; 9] = [
+    /// SPIKE PL8: a write's apply in design B (per commit): thread CPU, entries it put in W
+    /// (inserts, tombstones), the graphs its commit published, and F's fold (CPU, vectors).
+    pub const APPLY_CPU: usize = 9;
+    pub const APPLY_ENTRIES: usize = 10;
+    pub const APPLY_GRAPHS: usize = 11;
+    pub const F_FOLD_CPU: usize = 12;
+    pub const F_FOLD_VECS: usize = 13;
+    pub const APPLY_GRAPHS_MAX: usize = 14;
+    const NAMES: [&str; 15] = [
         "mw_w_live", "mw_w_dead", "mw_frozen", "mw_frozen_recs", "mw_frozen_tombs", "mw_main_live",
-        "mw_ns_write_cpu", "mw_writes", "mw_state_sets",
+        "mw_ns_write_cpu", "mw_writes", "mw_state_sets", "mw_ns_apply_cpu", "mw_apply_entries",
+        "mw_apply_graphs", "mw_ns_f_fold_cpu", "mw_f_fold_vecs", "mw_apply_graphs_max",
     ];
-    pub static C: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
+    pub static C: [AtomicU64; 15] = [const { AtomicU64::new(0) }; 15];
     pub static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
     pub fn set_state(s: &super::VectorSet) {
         C[W_LIVE].store(s.w.live(), Relaxed);
@@ -702,6 +711,57 @@ pub mod fc {
 ///   writer: the same schedule). The hard cap stays behind it as the backstop.
 /// - Planted bug 20 (`FALKORDB_VECTOR_PACE_BUG=20`): a paced write waits until the backlog falls
 ///   to S (the hard stop again).
+/// SPIKE PL8 (#4030): fewer graphs from a big write (design B, per commit). Both off by default.
+/// - G, `FALKORDB_VECTOR_W_MAX=n`: a write's W keeps growing past F, up to min(n, `P_MAX`)
+///   entries, before it freezes. A write of F entries or fewer is unchanged (it freezes at its
+///   commit). A 100,000-vector write publishes 2 graphs of 50,000.
+/// - F, `FALKORDB_VECTOR_W_FOLD=1`: W still freezes at F, but the writing thread folds each
+///   frozen graph at once into one private graph of its own (the first frozen graph is its start,
+///   as the folder's copy of its base; the next ones go in with W's insert, tombstones first, the
+///   newest record per id winning, as [`super::fold_into`] does), capped at `P_MAX`: a graph that
+///   would take it past `P_MAX` publishes it and starts the next. The commit publishes those
+///   graphs. A published graph of more than one frozen graph keeps its in-degrees (like a
+///   fold's P), so the folder can take it as a base.
+///
+/// Planted bugs (`FALKORDB_VECTOR_PL8_BUG`): 23 = F drops the last frozen graph (the commit's
+/// remainder is neither folded nor published); 24 = F's fold carries the records but drops the
+/// frozen graph's tombstones and dead records (an older record of a deleted id stays visible);
+/// 25 = G ignores the cap (W grows to the whole write).
+pub mod pl8 {
+    use std::sync::atomic::{AtomicU64, AtomicU8, Ordering::Relaxed};
+    pub static W_MAX: AtomicU64 = AtomicU64::new(u64::MAX);
+    pub static FOLD: AtomicU8 = AtomicU8::new(255);
+    pub static BUG: AtomicU8 = AtomicU8::new(255);
+    /// G's W limit (0 = off).
+    #[must_use]
+    pub fn w_max() -> u64 {
+        let m = W_MAX.load(Relaxed);
+        if m != u64::MAX {
+            return m;
+        }
+        let m = std::env::var("FALKORDB_VECTOR_W_MAX").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+        W_MAX.store(m, Relaxed);
+        m
+    }
+    fn flag(
+        cell: &AtomicU8,
+        name: &str,
+    ) -> u8 {
+        let m = cell.load(Relaxed);
+        if m != 255 {
+            return m;
+        }
+        let m = std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+        cell.store(m, Relaxed);
+        m
+    }
+    /// F on.
+    #[must_use]
+    pub fn fold() -> bool { flag(&FOLD, "FALKORDB_VECTOR_W_FOLD") == 1 }
+    #[must_use]
+    pub fn bug() -> u8 { flag(&BUG, "FALKORDB_VECTOR_PL8_BUG") }
+}
+
 pub mod pl6 {
     use std::collections::VecDeque;
     use std::sync::{
@@ -6044,27 +6104,120 @@ impl VectorSet {
         adds: Vec<u64>,
         store: &AttributeStore,
     ) {
+        let c0 = thread_cpu_ns();
+        let n_frozen0 = self.frozen.len();
         let f = if self.f > 0 { self.f as u64 } else { u64::MAX };
+        // SPIKE PL8 G: W grows past F up to min(W_MAX, P_MAX) (planted bug 25: no limit).
+        let g = pl8::w_max();
+        let f = if self.f > 0 && g > 0 {
+            if pl8::bug() == 25 { u64::MAX } else { g.min(pl::p_max()).max(f) }
+        } else {
+            f
+        };
+        // SPIKE PL8 F: the write's private fold graph (None while off or before the first freeze).
+        let fold = self.f > 0 && pl8::fold();
+        let mut acc: Option<VectorIndex> = None;
+        let mut entries = 0u64;
         // Every changed node is removed first (`last_changes`); a node that is also added is
         // removed and inserted as one unit, so W never freezes between the two (a new id's
         // tombstone is cleared by its insert).
         let added: std::collections::HashSet<u64> = adds.iter().copied().collect();
         for node in removed.into_iter().filter(|n| !added.contains(n)) {
             self.remove_everywhere(node);
+            entries += 1;
             if self.w_entries() >= f {
-                self.freeze_w();
+                self.pl8_freeze(fold, &mut acc, store, false);
             }
         }
         for node in adds {
             self.remove_everywhere(node);
             Arc::make_mut(&mut self.w).insert(store, node);
+            entries += 1;
             if self.w_entries() >= f {
-                self.freeze_w();
+                self.pl8_freeze(fold, &mut acc, store, false);
             }
         }
         if self.w_entries() > 0 {
-            self.freeze_w();
+            self.pl8_freeze(fold, &mut acc, store, true);
         }
+        if let Some(p) = acc.take() {
+            self.pl8_publish(p);
+        }
+        let graphs = (self.frozen.len() - n_frozen0) as u64;
+        mw::add(mw::APPLY_CPU, thread_cpu_ns().saturating_sub(c0));
+        mw::add(mw::APPLY_ENTRIES, entries);
+        mw::add(mw::APPLY_GRAPHS, graphs);
+        mw::C[mw::APPLY_GRAPHS_MAX].fetch_max(graphs, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// SPIKE PL8: freeze W: to the list (off), or, with F on, into the write's private fold
+    /// graph `acc` (see [`pl8`]). `last`: the commit's remainder (planted bug 23 drops it).
+    fn pl8_freeze(
+        &mut self,
+        fold: bool,
+        acc: &mut Option<VectorIndex>,
+        store: &AttributeStore,
+        last: bool,
+    ) {
+        if !fold {
+            self.freeze_w();
+            return;
+        }
+        let w = std::mem::replace(
+            &mut self.w,
+            Arc::new(VectorIndex::new(Self::w_params(&self.params), self.attr)),
+        );
+        if last && pl8::bug() == 23 && acc.is_some() {
+            return;
+        }
+        // W keeps its in-degrees here: it is the fold graph's start or goes into it.
+        let w = Arc::try_unwrap(w).unwrap_or_else(|a| (*a).clone());
+        let e = Self::entries_of(&w);
+        match acc {
+            Some(p) if Self::entries_of(p) + e <= pl::p_max() => {
+                let c0 = thread_cpu_ns();
+                let k = if pl8::bug() == 24 {
+                    // Planted bug 24: the records only, no tombstones or dead records.
+                    let mut n = 0u64;
+                    let live: Vec<u32> = w.recs.ids().filter(|&x| !w.is_dead(x)).collect();
+                    for x in live {
+                        p.remove(u64::from(x));
+                        p.insert(store, u64::from(x));
+                        n += 1;
+                    }
+                    n
+                } else {
+                    fold_into(p, &w, store, |_| false)
+                };
+                p.span += w.span;
+                mw::add(mw::F_FOLD_CPU, thread_cpu_ns().saturating_sub(c0));
+                mw::add(mw::F_FOLD_VECS, k);
+            }
+            _ => {
+                if let Some(p) = acc.take() {
+                    self.pl8_publish(p);
+                }
+                *acc = Some(w);
+            }
+        }
+    }
+
+    /// SPIKE PL8 F: publish the write's fold graph to the list, as [`Self::freeze_w`] does a W.
+    /// A single frozen graph drops its in-degrees as a freeze does; a fold of several keeps them
+    /// (a P keeps its own: the folder's copy of a base of span > 1 does not recount them).
+    fn pl8_publish(
+        &mut self,
+        mut g: VectorIndex,
+    ) {
+        if g.span <= 1 {
+            g.indeg = CowVec::new(0);
+        }
+        if pl::on() {
+            g.pl.t_frozen.store(w4::unix_ns(), std::sync::atomic::Ordering::SeqCst);
+        }
+        pl6::written(Self::entries_of(&g));
+        Arc::make_mut(&mut self.frozen).push(Arc::new(g));
+        w1::add(w1::FREEZES, 1);
     }
 
     /// SPIKE D4: check every graph of this version (see [`d4`]).
@@ -10198,6 +10351,154 @@ mod tests {
         pl6::BUG.store(0, SeqCst);
         pl6::MAXWAIT_MS.store(0, SeqCst);
         pl6::reset();
+    }
+
+    /// SPIKE PL8: a big write publishes few graphs. The freeze size F is 50, `P_MAX` 200, main
+    /// 3,000 SIFT, mode 5. Three writes of 30, then one big write of 10 x F new vectors, plus 70
+    /// deletes (60 of main's ids, 10 of the third small write's: more than F, so tombstones land
+    /// past the first frozen graph), and a delete then a rewrite of the same id for 15 ids (10 of
+    /// main's, 5 of the third small write's): 585 entries. (Deleting ids of the first small
+    /// write, which the first fold step copies as its start, fails arm B, both switches off: the
+    /// fold moves P's entry off a deleted record to one from which 33 of 115 records cannot be
+    /// reached. That is the folder's own path, not PL8's; PL8's report notes it.) Arms:
+    /// - B (both switches off): one graph per F, 12 (the default path unchanged);
+    /// - G (`W_MAX` = `P_MAX`) and F (the writer's own fold): at most ceil(585 / 200) + 1 = 4
+    ///   graphs, none over `P_MAX`.
+    ///
+    /// In every arm a write of 30 publishes one graph; after the big write the newest holder of
+    /// each id decides (the deleted ids dead, each rewritten id held by one of the big write's
+    /// graphs) and KNN (k = all) is the live set. Then the folder and merger run to one graph: a
+    /// full graph (`P_MAX` entries) is sealed as it is, never an input of a fold step; the state
+    /// is checked at every step. Planted bugs (`FALKORDB_VECTOR_PL8_BUG`): 23 (F drops the last
+    /// frozen graph) and 24 (F's fold drops tombstones) fail F; 25 (G ignores the cap) fails G.
+    /// Run by name.
+    #[test]
+    #[ignore = "sets the process-wide fold switches"]
+    #[allow(clippy::too_many_lines)]
+    fn pipeline8_big_write_graphs() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let bug = pl8::bug();
+        let (f, p_max) = (50usize, 200u64);
+        for arm in ["B", "G", "F"] {
+            fc::ON.store(1, SeqCst);
+            fc::CAP.store(0, SeqCst);
+            wc::ON.store(1, SeqCst);
+            wc::GRAPHS.store(16, SeqCst);
+            wc::VECS.store(16384, SeqCst);
+            wc::DRAIN.store(false, SeqCst);
+            wc::PFREEZE.store(0, SeqCst);
+            pl::ON.store(5, SeqCst);
+            pl::P_MAX.store(p_max, SeqCst);
+            pl::MIN_FLOOR.store(100, SeqCst);
+            pl::CAP_FLOOR.store(3000, SeqCst);
+            mw::TOMBS.store(1, SeqCst);
+            pl8::W_MAX.store(if arm == "G" { p_max } else { 0 }, SeqCst);
+            pl8::FOLD.store(u8::from(arm == "F"), SeqCst);
+            let mut wl = workload(3000, f, 20000);
+            let check = |s: &VectorSet, wl: &Wl, what: &str| {
+                let wrong = pl_state_wrong(s, &wl.live);
+                assert!(
+                    wrong.is_empty(),
+                    "{arm} {what}: {} ids in the wrong state by position (bug {bug}): {:?}",
+                    wrong.len(),
+                    &wrong[..wrong.len().min(10)]
+                );
+                knn_all_is(s, &wl.store, &wl.live, &format!("{arm} {what} (bug {bug})"));
+            };
+            let mut small = vec![];
+            for i in 0..3 {
+                let n0 = wl.s.frozen.len();
+                small.extend(pl_write(&mut wl, 30, &[], &[], &[], &[]));
+                assert_eq!(wl.s.frozen.len(), n0 + 1, "{arm}: a write of 30 publishes one graph");
+                check(&wl.s, &wl, &format!("small write {i}"));
+            }
+            // The big write.
+            let dels: Vec<u64> = (0..60u64).chain(small[60..70].iter().copied()).collect();
+            let rewrites: Vec<u64> = (100..110u64).chain(small[70..75].iter().copied()).collect();
+            let n0 = wl.s.frozen.len();
+            let new_ids = pl_write(&mut wl, 10 * f, &dels, &[], &rewrites, &[]);
+            assert_eq!(new_ids.len(), 10 * f);
+            let entries = (10 * f + dels.len() + rewrites.len()) as u64;
+            let sizes: Vec<u64> = wl.s.frozen[n0..].iter().map(|g| VectorSet::entries_of(g)).collect();
+            eprintln!("PL8 {arm}: the big write published {} graphs {sizes:?}", sizes.len());
+            check(&wl.s, &wl, "the big write");
+            let total: u64 = sizes.iter().sum();
+            assert_eq!(total, entries, "{arm}: the big write's graphs hold its {entries} entries: {sizes:?} (bug {bug})");
+            if arm == "B" {
+                assert_eq!(sizes.len(), entries.div_ceil(f as u64) as usize, "B: one graph per F: {sizes:?}");
+            } else {
+                let most = entries.div_ceil(p_max) as usize + 1;
+                assert!(
+                    sizes.len() <= most,
+                    "{arm}: the big write published {} graphs, want at most ceil({entries} / {p_max}) + 1 = {most}: {sizes:?} (bug {bug})",
+                    sizes.len()
+                );
+                assert!(
+                    sizes.iter().all(|&e| e <= p_max),
+                    "{arm}: a published graph over P_MAX: {sizes:?} (bug {bug})"
+                );
+            }
+            // Each rewritten id is held (newest holder) by one of the big write's graphs, live;
+            // each deleted id's newest holder is one of them too, dead.
+            let decided: Vec<(u64, bool)> =
+                rewrites.iter().map(|&x| (x, true)).chain(dels.iter().map(|&x| (x, false))).collect();
+            for (x, live) in decided {
+                let at = wl.s.frozen.iter().rposition(|g| g.recs.contains(x as u32) || g.dead.contains(x as u32));
+                assert!(
+                    at.is_some_and(|i| i >= n0 && wl.s.frozen[i].contains(x) == live),
+                    "{arm}: id {x} ({}) is not decided by the big write: newest holder {at:?}, big write from {n0} (bug {bug})",
+                    if live { "rewritten" } else { "deleted" }
+                );
+            }
+            // The folder and the merger, to one graph.
+            let mut steps = 0;
+            while !wl.s.frozen.is_empty() {
+                steps += 1;
+                assert!(steps < 100, "{arm}: no progress to one graph");
+                if let Some(run) = wl.s.pl4_claim_fold() {
+                    assert!(
+                        run.iter().all(|g| VectorSet::entries_of(g) < p_max),
+                        "{arm}: a full graph (P_MAX entries) was folded again: {:?}",
+                        run.iter().map(|g| VectorSet::entries_of(g)).collect::<Vec<_>>()
+                    );
+                    let (p, _, _, _) = fold_many(&run[0], &run[1..], &wl.store);
+                    wl.s.pl4_seal_if_full(&p, false);
+                    let t = run.iter().map(|g| g.pl.t_frozen.load(SeqCst)).max().unwrap_or(0);
+                    p.pl.t_frozen.store(t, SeqCst);
+                    wl.s = wl.s.install_pl_fold(&run, &Arc::new(p)).expect("the run is there").0;
+                    check(&wl.s, &wl, &format!("fold step {steps}"));
+                    continue;
+                }
+                if wl.s.wants_merge() {
+                    let run = wl.s.pl_merge_run();
+                    assert!(run.len() == 1 && run[0].pl.is_ready());
+                    assert!(VectorSet::pl_claim_all(&run));
+                    run[0].pl.set_by_merger();
+                    assert!(wl.s.try_begin_merge());
+                    let input = MergeInput {
+                        main: Arc::clone(&wl.s.main),
+                        consumed: run,
+                        merged: wl.s.merged,
+                        read_frozen: Arc::clone(&wl.s.frozen),
+                        d4_id: 0,
+                    };
+                    let (main2, _) = merge(&input, &wl.store, 2, 0);
+                    wl.s = wl.s.install_merge(&input, Arc::new(main2), 0).expect("the merge fits");
+                    wl.s.merging_flag().store(false, SeqCst);
+                    check(&wl.s, &wl, &format!("merge at step {steps}"));
+                    continue;
+                }
+                // Nothing to do: let the quiet second pass.
+                let old = w4::unix_ns() - 2 * pl::QUIET_NS;
+                for g in wl.s.frozen.iter() {
+                    g.pl.t_frozen.store(old, SeqCst);
+                }
+            }
+            assert_eq!(wl.s.main.live() as usize, wl.live.len(), "{arm}: main holds the live set");
+            eprintln!("PL8 {arm}: one graph after {steps} steps");
+        }
+        pl8::W_MAX.store(0, SeqCst);
+        pl8::FOLD.store(0, SeqCst);
     }
 
     // ---------------------------------------------------------------- SPIKE W4
