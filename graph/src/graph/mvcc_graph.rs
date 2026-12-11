@@ -346,6 +346,19 @@ impl MvccGraph {
                         }
                     }
                 } else if !set.merge_running() {
+                    // SPIKE PL3: a head below the minimum is folded with the filled slots behind
+                    // it into one graph, which the merger then takes alone.
+                    if let Some(run) = set.pl3_claim_head_fold() {
+                        pl::add(pl::HEAD_FOLDS, 1);
+                        pl::hold_close(&pl::HOLD_MIN_SINCE, "min");
+                        pl::hold_open(&pl::HOLD_FOLD_SINCE);
+                        online_build::pl_push(Arc::downgrade(self), key.clone(), run, false);
+                    } else if pl::v3() && set.pl3_head_folding() {
+                        pl::hold_close(&pl::HOLD_MIN_SINCE, "min");
+                        pl::hold_open(&pl::HOLD_FOLD_SINCE);
+                    } else if pl::v3() && set.pl2_merge_ok().1 {
+                        pl::hold_open(&pl::HOLD_MIN_SINCE);
+                    }
                     if set.pl_head_blocked() {
                         pl::blocked();
                     } else if set.pl2_merge_ok().1 {

@@ -769,7 +769,11 @@ fn run_pl_fold(t: PlTask) {
         Some(Ok(Some(Some(x)))) => Some(x),
         _ => None,
     };
-    if let Some((_, ooo, len)) = placed {
+    if let Some((at, ooo, len)) = placed {
+        // SPIKE PL3: the head's fold published: the merger no longer waits for it.
+        if at == 0 && vector::pl::v3() {
+            pl::hold_close(&pl::HOLD_FOLD_SINCE, "fold");
+        }
         fc::add(fc::PUBLISHED, 1);
         fc::max(fc::P_MAX, p_live);
         pl::max(pl::LIST_MAX, len as u64);

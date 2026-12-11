@@ -1,0 +1,18 @@
+
+running 1 test
+test index::falkordb::vector::tests::pipeline3_one_graph_merge ... FAILED
+
+failures:
+
+---- index::falkordb::vector::tests::pipeline3_one_graph_merge stdout ----
+
+thread 'index::falkordb::vector::tests::pipeline3_one_graph_merge' (58028106) panicked at graph/src/index/falkordb/vector.rs:8887:9:
+the head fold stops at the minimum: 6 graphs, 612 entries (bug 14)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    index::falkordb::vector::tests::pipeline3_one_graph_merge
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 958 filtered out; finished in 0.16s
+
