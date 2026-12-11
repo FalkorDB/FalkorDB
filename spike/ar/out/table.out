@@ -1,0 +1,33 @@
+| | R1: v6.2.1, 0 workers | O1: mode 5, 4 threads | R2: v6.2.1, repeat | O2: mode 5, repeat | O3: mode 5, 2 threads |
+|---|---|---|---|---|---|
+| reads during the load, p50 / p99 / p99.9 / max ms | 1.25 / 3.16 / 1082.57 / 1264.05 (151,689 reads) | 1.83 / 2.75 / 3.43 / 24.13 (174,102 reads) | 1.27 / 3.33 / 1127.71 / 1323.16 (143,766 reads) | 1.84 / 2.70 / 3.53 / 29.90 (180,449 reads) | 1.81 / 2.60 / 3.36 / 26.30 (276,547 reads) |
+| reads in the 30 s after the last write, p50 / p99 / p99.9 / max ms | 1.27 / 1.73 / 2.69 / 8.38 (23,322) | 1.73 / 2.77 / 3.32 / 5.72 (17,178) | 1.27 / 1.93 / 2.71 / 11.11 (23,329) | 1.50 / 2.58 / 3.11 / 14.84 (19,354) | 1.72 / 2.74 / 3.29 / 10.52 (17,314) |
+| reader errors | 0 | 0 | 0 | 0 | 0 |
+| load time, s | 1086.3 (921 vectors/s) | 317.3 (3,152 vectors/s) | 1107.0 (903 vectors/s) | 330.3 (3,028 vectors/s) | 497.7 (2,009 vectors/s) |
+| write latency p50 / p99 / max, ms | 1115 / 1417 / 1456 | 237 / 4208 / 8697 | 1132 / 1476 / 1509 | 237 / 4367 / 10007 | 237 / 11275 / 22299 |
+| writer CPU per vector, µs | – | 240 | – | 240 | 242 |
+| graphs per read during the load (ours): mean; median, p99, max; split | – | 3.67; median 4, p99 8, max 13; main 1 + merge input 0.96 + sealed waiting 0.18 + open P 0.79 + fold inputs 0.72 + waiting 0.16 | – | 3.69; median 4, p99 8, max 10; main 1 + merge input 0.96 + sealed waiting 0.21 + open P 0.76 + fold inputs 0.72 + waiting 0.17 | 3.47; median 3, p99 7, max 10; main 1 + merge input 0.99 + sealed waiting 0.47 + open P 0.51 + fold inputs 0.47 + waiting 0.10 |
+| reads during a merge / none running (ours) | – | 2.76 / 1.92 p99; merge running 96% of the load | – | 2.72 / 1.96 p99; merge running 96% of the load | 2.60 / 1.82 p99; merge running 99% of the load |
+| writer waits (ours) | – | 19; 76.46 s; max 8295 ms | – | 20; 89.25 s; max 9608 ms | 24; 256.10 s; max 21886 ms |
+| merges (ours) | – | 59; vectors p50 6,000, max 48,000; 977 µs CPU per vector; graphs per merge max 1 | – | 58; vectors p50 6,500, max 47,000; 989 µs CPU per vector; graphs per merge max 1 | 43; vectors p50 29,000, max 50,000; 942 µs CPU per vector; graphs per merge max 1 |
+| fold steps discarded (ours) | – | 0 | – | 0 | 0 |
+| last write → one graph, s (ours) | – | 27.8 | – | 20.1 | 36.2 |
+| most not yet in main (ours) | – | 88,000 records in frozen graphs (sampled); 88,000 not in main (at publishes) | – | 91,000 records in frozen graphs (sampled); 91,000 not in main (at publishes) | 89,000 records in frozen graphs (sampled); 89,000 not in main (at publishes) |
+| count(n) after | 1,000,000 | 1,000,000 | 1,000,000 | 1,000,000 | 1,000,000 |
+| recall@10 at ef 10 / 40 / 100 | .7769 / .9594 / .9921 | .8356 / .9761 / .9960 | .7769 / .9594 / .9921 | .8356 / .9760 / .9961 | .8348 / .9759 / .9961 |
+| idle reads after the load, p50 / p99 ms | ef 10: 0.85 / 1.09 ; ef 40: 1.26 / 1.66 ; ef 100: 2.05 / 2.95 | ef 10: 0.81 / 1.07 ; ef 40: 1.29 / 1.83 ; ef 100: 2.21 / 3.01 | ef 10: 0.82 / 1.04 ; ef 40: 1.27 / 1.70 ; ef 100: 2.06 / 2.96 | ef 10: 0.82 / 1.08 ; ef 40: 1.31 / 2.41 ; ef 100: 2.21 / 2.99 | ef 10: 0.82 / 1.09 ; ef 40: 1.32 / 2.15 ; ef 100: 2.19 / 3.01 |
+| RSS peak, MiB | 2,449 | 2,195 | 2,496 | 2,203 | 2,023 |
+| load average (1 min) during the run | 0.9-1.3 | 0.9-5.7 | 1.0-1.7 | 1.0-5.1 | 1.4-3.7 |
+
+Verdict (reads during the load, ms): ours against rel
+  O1 vs R1 p99: ours 2.75, rel 3.16, ours/rel 0.87x -> meets
+  O1 vs R1 p99.9: ours 3.43, rel 1082.57, ours/rel 0.00x -> meets
+  O2 vs R2 p99: ours 2.70, rel 3.33, ours/rel 0.81x -> meets
+  O2 vs R2 p99.9: ours 3.53, rel 1127.71, ours/rel 0.00x -> meets
+  O3 vs R1 p99: ours 2.60, rel 3.16, ours/rel 0.82x -> meets
+  O3 vs R1 p99.9: ours 3.36, rel 1082.57, ours/rel 0.00x -> meets
+  O3 vs R2 p99: ours 2.60, rel 3.33, ours/rel 0.78x -> meets
+  O3 vs R2 p99.9: ours 3.36, rel 1127.71, ours/rel 0.00x -> meets
+  pooled O1+O2 vs R1+R2 p50: ours 1.84, rel 1.26, ours/rel 1.46x
+  pooled O1+O2 vs R1+R2 p99: ours 2.73, rel 3.24, ours/rel 0.84x
+  pooled O1+O2 vs R1+R2 p99.9: ours 3.48, rel 1103.61, ours/rel 0.00x
