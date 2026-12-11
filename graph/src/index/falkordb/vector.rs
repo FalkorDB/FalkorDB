@@ -651,6 +651,27 @@ pub mod fc {
         mut done: impl FnMut() -> bool,
     ) -> (u64, bool) {
         let t = std::time::Instant::now();
+        // SPIKE PL6 (added after the first five arms): `FALKORDB_VECTOR_PACE_SPIN=1` spins
+        // instead of sleeping, to see whether a write that slept runs slower after it.
+        if super::pl6::spin() {
+            let mut early = false;
+            let mut checked = t;
+            loop {
+                let now = std::time::Instant::now();
+                if now >= deadline {
+                    break;
+                }
+                if now.duration_since(checked) >= std::time::Duration::from_micros(500) {
+                    checked = now;
+                    if done() {
+                        early = true;
+                        break;
+                    }
+                }
+                std::hint::spin_loop();
+            }
+            return (t.elapsed().as_nanos() as u64, early);
+        }
         let mut g = GEN.lock().unwrap();
         let mut early = false;
         loop {
@@ -709,6 +730,9 @@ pub mod pl6 {
     pub fn pace() -> bool { flag(&PACE, "FALKORDB_VECTOR_PACE") == 1 }
     #[must_use]
     pub fn bug() -> u8 { flag(&BUG, "FALKORDB_VECTOR_PACE_BUG") }
+    pub static SPIN: AtomicU8 = AtomicU8::new(255);
+    #[must_use]
+    pub fn spin() -> bool { flag(&SPIN, "FALKORDB_VECTOR_PACE_SPIN") == 1 }
     /// Entries frozen by writers, in all.
     pub static WRITTEN: AtomicU64 = AtomicU64::new(0);
     pub fn written(n: u64) { WRITTEN.fetch_add(n, Relaxed); }

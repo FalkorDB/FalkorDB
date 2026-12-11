@@ -1,0 +1,2 @@
+4c4bcbf733aa1c3acb96a5b89118542514c8202aa9fd288a41da39dfa19bf921  /private/tmp/claude-501/s/569783219485/scratchpad/pl6/pl6.so
+451048f6b83b9a8c9028ed30e087e42d5c96a7624f8812136e7ec9689311f7ab  /private/tmp/claude-501/s/569783219485/scratchpad/pl6/pl6b.so

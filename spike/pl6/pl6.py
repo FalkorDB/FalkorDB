@@ -8,6 +8,10 @@ PL5's driver (spike/pl5/pl5.py), with these arms (all mode 5, 2 merge threads):
           max(10% of main, 65,536) entries not in main): the control
   N       the writer cap off (FALKORDB_VECTOR_NOCAP=1): no writer waits at all
   P  Pb   the paced writer (FALKORDB_VECTOR_PACE=1) with the hard cap behind it
+  P2 PS   added after the first five, on a second build: P again, and P with the paced wait
+          spinning instead of sleeping (FALKORDB_VECTOR_PACE_SPIN=1)
+  P3 C3   P and C again on the second build, with GRAPH.DEBUG MVCC_STATS before and after the load
+  PK      P on the second build with CACHE_SIZE 1000 (the plan cache; default 25)
 MF_HOME, WC_HOME, FW_OUT, MF_SO as PL5's.
 """
 import json, multiprocessing as mp, os, signal, subprocess, sys, threading, time
@@ -27,10 +31,21 @@ ARMS = {"C": (26891, 2, 2, 1, ("mw",), True, "batch", "5"),
         "N": (26892, 2, 2, 1, ("mw",), True, "batch", "5"),
         "P": (26893, 2, 2, 1, ("mw",), True, "batch", "5"),
         "Pb": (26894, 2, 2, 1, ("mw",), True, "batch", "5"),
-        "Cb": (26895, 2, 2, 1, ("mw",), True, "batch", "5")}
+        "Cb": (26895, 2, 2, 1, ("mw",), True, "batch", "5"),
+        "P2": (26896, 2, 2, 1, ("mw",), True, "batch", "5"),
+        "PS": (26897, 2, 2, 1, ("mw",), True, "batch", "5"),
+        "P3": (26898, 2, 2, 1, ("mw",), True, "batch", "5"),
+        "C3": (26899, 2, 2, 1, ("mw",), True, "batch", "5"),
+        "PK": (26900, 2, 2, 1, ("mw",), True, "batch", "5")}
 PACE = float(os.environ.get("PL5_PACE", "5000"))  # vectors/s for the paced arms
 EXTRA_ENV = {"N": {"FALKORDB_VECTOR_NOCAP": "1"},
-             "P": {"FALKORDB_VECTOR_PACE": "1"}, "Pb": {"FALKORDB_VECTOR_PACE": "1"}}
+             "P": {"FALKORDB_VECTOR_PACE": "1"}, "Pb": {"FALKORDB_VECTOR_PACE": "1"},
+             "P2": {"FALKORDB_VECTOR_PACE": "1"},
+             "PS": {"FALKORDB_VECTOR_PACE": "1", "FALKORDB_VECTOR_PACE_SPIN": "1"},
+             "P3": {"FALKORDB_VECTOR_PACE": "1"}, "PK": {"FALKORDB_VECTOR_PACE": "1"}}
+# Extra module arguments per arm. PK: the plan cache at 1,000 entries (default 25), so the
+# reader's distinct KNN texts do not evict a waiting write's plan.
+EXTRA_ARGS = {"PK": ["CACHE_SIZE", "1000"]}
 # Design B: WC's env exactly (spike/wc/wc.py OURS_ENV): no pipeline, WC's caps, no round cap.
 WC_ENV = {
     "FALKORDB_NATIVE_VECTOR": "1", "FALKORDB_VECTOR_TOMB": "1", "FALKORDB_VECTOR_DUP": "1",
@@ -92,6 +107,17 @@ def vstats(c):
     return dict(zip(flat[::2], flat[1::2]))
 
 
+def mvcc_stats(c):
+    """GRAPH.DEBUG MVCC_STATS as a dict (None if the command fails)."""
+    try:
+        flat = c.execute_command("GRAPH.DEBUG", "MVCC_STATS")
+    except redis.RedisError:
+        return None
+    if isinstance(flat, dict):
+        return flat
+    return dict(zip(flat[::2], flat[1::2]))
+
+
 def loadavg():
     return [round(x, 2) for x in os.getloadavg()]
 
@@ -109,7 +135,7 @@ def start(arm):
     log = os.path.join(OUT, f"{arm}.log")
     args = ["redis-server", "--port", str(port), "--save", "", "--appendonly", "no",
             "--logfile", log, "--loadmodule", SO, "THREAD_COUNT", "16",
-            "INDEX_BUILD_THREAD_COUNT", str(builders)]
+            "INDEX_BUILD_THREAD_COUNT", str(builders)] + EXTRA_ARGS.get(arm, [])
     err = open(os.path.join(OUT, f"{arm}.err"), "a")
     p = subprocess.Popen(args, env=env, stdout=err, stderr=err, stdin=subprocess.DEVNULL,
                          start_new_session=True)
@@ -280,6 +306,7 @@ def cmd_run(arm):
         rps = [mp.Process(target=reader, args=(port, g, stop_ev, os.path.join(OUT, f"{arm}.{g}.reader.npy")))
                for g in graphs]
         st0 = vstats(c)
+        mv0 = mvcc_stats(c)
         for r in rps:
             r.start()
         time.sleep(1)
@@ -301,6 +328,9 @@ def cmd_run(arm):
             fl = {g: drain_flush(c, g) for g in graphs}
         t_last = time.time()
         st1 = vstats(c)
+        mv1 = mvcc_stats(c)
+        if mv0 is not None and mv1 is not None:
+            rec(arm, phase="mvcc_stats", during_load={k: mv1.get(k, 0) - mv0.get(k, 0) for k in mv1})
         t_one = one_graph(c, t_last, cap)
         reached = t_one is not None
         t_one = t_one or time.time()
