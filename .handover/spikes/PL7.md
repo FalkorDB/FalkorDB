@@ -279,3 +279,10 @@ S1 (single writes):
 - **The single-vector arm never engaged pacing** (the backlog stayed under S). So it shows no cost when pacing is off, not the cost of pacing single writes over S.
 - **The constants are untuned:** W_max at 250 and 100 only, S at half the cap, r/2 above 3/4. The min(n, backlog − S) charge was tried only in its one form.
 - **The server-wide stalls are not traced:** B at 147 s, B2 at 20 s, and PINGs of 15-28 ms in H and H2, which have no pacing.
+
+## Commits
+
+On `spike/vector-engine`, not pushed:
+- `9713fa989`: the switch `FALKORDB_VECTOR_PACE_MAXWAIT_MS` (off by default), the test `pipeline7_maxwait_debt` with planted bugs 21 and 22, the driver, runner and table, and the tests' logs.
+- `4e5ea70d9`: the run outputs, the driver's repeat arms A2 and H2, and this report.
+- The next commit adds only this list.
