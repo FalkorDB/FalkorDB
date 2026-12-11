@@ -392,7 +392,9 @@ pub const PH_STAGED: usize = 11;
 pub const PH_FORK: usize = 12;
 pub const PH_PUBLISH: usize = 13;
 pub const PH_RETIRE: usize = 14;
-pub const PHASES: [(&str, usize); 11] = [
+/// P9: the trees' document lengths (BM25), set by the writer.
+pub const PH_LENGTHS: usize = 15;
+pub const PHASES: [(&str, usize); 12] = [
     ("staged-tuples", PH_STAGED),
     ("fork", PH_FORK),
     ("publish", PH_PUBLISH),
@@ -404,6 +406,7 @@ pub const PHASES: [(&str, usize); 11] = [
     ("doctable", PH_DOCS),
     ("forward", PH_FORWARD),
     ("deleteset", PH_DELETE),
+    ("lengths", PH_LENGTHS),
 ];
 
 pub fn prof_since(

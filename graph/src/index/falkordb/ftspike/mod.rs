@@ -49,6 +49,48 @@ pub struct DocTerm {
     pub positions: Box<[u32]>,
 }
 
+/// SPIKE P9: the trees' document lengths (BM25's `docLen`, RediSearch's forward-index
+/// `totalFreq`: one per token at field weight 1) by entity id, and their exact total for this
+/// version. A persistent vector of `u32`: setting one length copies the path to its 64-entry
+/// leaf, and a clone is O(1). A posting has no spare bits for a length (`id << 16 | tf << 8 |
+/// mf`), so a scored hit reads it here.
+#[derive(Clone, Default)]
+pub struct Lengths {
+    pub by_entity: imbl::Vector<u32>,
+    pub total: u64,
+}
+
+impl Lengths {
+    /// Give `entity` its new length (`None`: it has no document any more); returns the old one.
+    pub fn set(
+        &mut self,
+        entity: u64,
+        length: Option<u32>,
+    ) -> u32 {
+        let at = entity as usize;
+        while self.by_entity.len() <= at {
+            self.by_entity.push_back(0);
+        }
+        let old = self.by_entity.set(at, length.unwrap_or(0));
+        self.total = self.total - u64::from(old) + u64::from(length.unwrap_or(0));
+        old
+    }
+
+    pub fn get(
+        &self,
+        entity: u64,
+    ) -> u32 {
+        self.by_entity.get(entity as usize).copied().unwrap_or(0)
+    }
+
+    /// Leaves of 64 lengths (256 B and a 16 B header) and the branches above them (64
+    /// pointers a node): an estimate from the vector's length, not a measurement.
+    pub fn heap_bytes(&self) -> usize {
+        let leaves = self.by_entity.len().div_ceil(64);
+        leaves * (256 + 16) + leaves.div_ceil(64) * (64 * 8 + 16) * 2
+    }
+}
+
 /// SPIKE P8: a document is addressed as (container, slot); slots are handed out in the order
 /// documents are indexed. Postings, delete sets and the per-container document tables are over
 /// slots, and the entity id is a column of the document table. Set once, before a store exists.

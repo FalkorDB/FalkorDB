@@ -23,16 +23,16 @@ use arc_swap::ArcSwap;
 
 use super::backends::{
     CowDocs, DocsOps, FwdOps, Hybrid, PH_DELETE, PH_DOCS, PH_FORK, PH_FORWARD, PH_POST_INSERT, PH_POST_REMOVE, PH_PUBLISH, PH_RETIRE,
-    PH_STAGED, PH_TERMS_DEC, PH_TERMS_INC, PostOps, prof_since,
+    PH_LENGTHS, PH_STAGED, PH_TERMS_DEC, PH_TERMS_INC, PostOps, prof_since,
 };
 use super::maintenance::{Head, HeadRows};
 use super::segment::Row;
 use super::query::Query;
 use super::reader::{
-    HeadPlace, Hits, PRICE_NO_ENTITY, TreePlace, Want, evaluate, finish, plan, pricing, tree_df,
+    HeadPlace, Hits, PRICE_NO_ENTITY, TreePlace, Want, evaluate, finish, plan, pricing, spike_bm25, tree_df,
     tree_terms_with_prefix,
 };
-use super::{DeleteSet, Doc, Term};
+use super::{DeleteSet, Doc, Lengths, Term};
 use crate::index::falkordb::data_structures::cow_btree::spike_rewrites;
 use crate::index::falkordb::encode::{ColumnKey, KeyKind};
 use crate::index::falkordb::text::TextIndex;
@@ -198,6 +198,9 @@ pub struct BufVersion {
     /// (zero entries are dropped); and the same for the document count.
     pub correction: imbl::OrdMap<Term, i64>,
     pub live_correction: i64,
+    /// P9, [`IDS_ENTITY`]: every live document's length by entity, and their total; kept by the
+    /// writer (a merge does not change a length).
+    pub lengths: Lengths,
 }
 
 impl BufVersion {
@@ -251,6 +254,7 @@ impl BufVersion {
         let Some(plan) = plan(
             query,
             self.live_documents(),
+            self.lengths.total,
             |key| self.document_frequency(key),
             |prefix| self.terms_with_prefix(prefix),
         ) else {
@@ -268,10 +272,7 @@ impl BufVersion {
                 .collect()
         };
         evaluate(
-            &TreePlace {
-                index: &self.tree,
-                dead: newer_than(0),
-            },
+            &TreePlace::new(&self.tree, newer_than(0), Some(&self.lengths)),
             &plan,
             scored,
             want,
@@ -372,6 +373,7 @@ impl BufStore {
                 dead: DeleteSet::default(),
                 correction: imbl::OrdMap::new(),
                 live_correction: 0,
+                lengths: Lengths::default(),
             }),
             lock: Mutex::new(()),
             seal_tokens,
@@ -415,8 +417,15 @@ impl BufStore {
         let mut next = (*base).clone();
         prof_since(PH_FORK, &mut phase);
         let ids = next.ids;
+        let bm25 = spike_bm25();
+        assert!(!bm25 || ids == IDS_ENTITY, "P9 scores BM25 on the buffered tree by entity ids only");
         for change in changes {
             if ids == IDS_ENTITY {
+                if bm25 {
+                    let mut clock = Instant::now();
+                    next.lengths.set(change.id, change.new.as_ref().map(|(new, _)| new.tokens));
+                    prof_since(PH_LENGTHS, &mut clock);
+                }
                 next.head.apply(change, ids, &mut next.dead);
                 continue;
             }

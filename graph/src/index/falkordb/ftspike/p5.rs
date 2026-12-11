@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use arc_swap::ArcSwap;
 use arcstr::ArcStr;
 
-use super::backends::{Hybrid, PHASES, PROF};
+use super::backends::{Hybrid, PH_LENGTHS, PHASES, PROF, prof_since};
 use super::counting::{live, uncounted};
 use super::maintenance::{
     ContainerData, HomeUpdate, MAP_REWRITES, MAP_REWRITE_NANOSECONDS, MaintenanceJob, spike_delta_terms, spike_set_delta_terms, MaintenanceResult, MergeCandidate, MergeReason,
@@ -32,10 +32,10 @@ use super::buffered::{BufStore, IDS_ENTITY, IDS_LAZY, MergeEvent, Prepared};
 use super::backends::DocsOps;
 use super::query::{Query, imbl_terms_with_prefix, search as segment_search};
 use super::reader::{
-    PRICE_NO_ENTITY, PRICE_NO_NORM, spike_set_pricing, Want, search_segments, search_tree, search_tree_with, spike_set_merge_runs, top_by_score, tree_df,
+    PRICE_NO_ENTITY, PRICE_NO_LENGTH, PRICE_NO_NORM, bm25_idf, bm25_term, spike_bm25, spike_set_bm25, spike_set_pricing, Want, search_segments, search_tree, search_tree_with, spike_set_merge_runs, top_by_score, tree_df,
 };
 use super::segment::{spike_blocked, spike_set_blocked};
-use super::{Doc, DocTerm, spike_set_slots, spike_slots};
+use super::{Doc, DocTerm, Lengths, spike_set_slots, spike_slots};
 use crate::index::falkordb::data_structures::cow_btree::{spike_fixed, spike_set_fixed};
 use crate::index::falkordb::text::analyzer::Analyzer;
 use crate::index::falkordb::text::query::{Column, search as tree_search, spike_search_no_slop};
@@ -371,8 +371,29 @@ trait Side: Send + Sync {
     }
 }
 
+/// P9: one published version of the tree side: the tree and, for BM25, its lengths.
+#[derive(Clone)]
+struct TreeVersion {
+    index: TextIndex,
+    lengths: Lengths,
+}
+
+impl std::ops::Deref for TreeVersion {
+    type Target = TextIndex;
+
+    fn deref(&self) -> &TextIndex {
+        &self.index
+    }
+}
+
+impl std::ops::DerefMut for TreeVersion {
+    fn deref_mut(&mut self) -> &mut TextIndex {
+        &mut self.index
+    }
+}
+
 struct TreeSide {
-    published: ArcSwap<TextIndex>,
+    published: ArcSwap<TreeVersion>,
     attribute: ArcStr,
     /// P7: where this tree keeps positions (`spike_set_positions`): 0 as built, 1 inline, 2 none.
     positions: u8,
@@ -396,7 +417,10 @@ impl TreeSide {
         positions: u8,
     ) -> Self {
         Self {
-            published: ArcSwap::from_pointee(index),
+            published: ArcSwap::from_pointee(TreeVersion {
+                index,
+                lengths: Lengths::default(),
+            }),
             attribute: ArcStr::from("text"),
             positions,
             frequencies: RwLock::default(),
@@ -442,12 +466,13 @@ impl TreeSide {
 
     fn by_cursors(
         &self,
-        index: &TextIndex,
+        version: &TreeVersion,
         query: &QuerySpec,
         scored: bool,
         want: Want,
     ) -> Vec<(u64, f64)> {
-        search_tree_with(index, &query.segment, scored, want, &|key| self.frequency(index, key))
+        let index = &version.index;
+        search_tree_with(index, &query.segment, scored, want, &|key| self.frequency(index, key), Some(&version.lengths))
     }
 
     /// Every tuple of the tree, hashed in order, and how many.
@@ -483,9 +508,10 @@ impl TreeSide {
 impl Side for TreeSide {
     fn name(&self) -> String {
         format!(
-            "tree-{}-fanout{TEXT_FANOUT}{}",
+            "tree-{}-fanout{TEXT_FANOUT}{}{}",
             if spike_fixed() { "fixed" } else { "asbuilt" },
-            ["", "-positions-inline", "-no-positions"][self.positions as usize]
+            ["", "-positions-inline", "-no-positions"][self.positions as usize],
+            if spike_bm25() { "-bm25" } else { "" }
         )
     }
 
@@ -497,12 +523,19 @@ impl Side for TreeSide {
         let started = Instant::now();
         let current = self.published.load_full();
         let (mut removes, mut adds) = (EncodedTuples::default(), EncodedTuples::default());
+        let bm25 = spike_bm25();
+        let mut lengths = Vec::new();
         for change in changes {
             if let Some(old) = change.old {
                 current.push_encoded(&Value::String(ArcStr::from(old)), change.id, &mut removes);
             }
             if let Some(new) = change.new {
                 current.push_encoded(&Value::String(ArcStr::from(new)), change.id, &mut adds);
+            }
+            if bm25 {
+                // The engine would count tokens in the analysis pass; the harness tokenizes again.
+                let length = change.new.map(|new| current.config().analyzer.tokens(new).len() as u32);
+                lengths.push((change.id, length));
             }
         }
         let analysis = started.elapsed();
@@ -518,6 +551,11 @@ impl Side for TreeSide {
         if !adds.is_empty() {
             fork.add_encoded(&adds);
         }
+        let mut clock = Instant::now();
+        for (id, length) in lengths {
+            fork.lengths.set(id, length);
+        }
+        prof_since(PH_LENGTHS, &mut clock);
         drop((removes, adds));
         let old = self.published.swap(Arc::new(fork));
         drop(current);
@@ -763,11 +801,12 @@ impl Drop for SegmentSide {
 impl Side for SegmentSide {
     fn name(&self) -> String {
         format!(
-            "segments-{}{}{}k{}",
+            "segments-{}{}{}k{}{}",
             if spike_blocked() { "skip-" } else { "" },
             if spike_delta_terms() { "delta-" } else { "" },
             if spike_slots() { "slots-" } else { "" },
-            self.policy.k
+            self.policy.k,
+            if spike_bm25() { "-bm25" } else { "" }
         )
     }
 
@@ -954,9 +993,10 @@ impl Drop for BufferedSide {
 impl Side for BufferedSide {
     fn name(&self) -> String {
         format!(
-            "buffered-tree-{}head{}-fanout{TEXT_FANOUT}",
+            "buffered-tree-{}head{}-fanout{TEXT_FANOUT}{}",
             ["", "ids-", "ids-lazy-"][self.ids as usize],
-            self.head_tokens
+            self.head_tokens,
+            if spike_bm25() { "-bm25" } else { "" }
         )
     }
 
@@ -1909,6 +1949,288 @@ fn ftp8_agree_buffered() {
     spike_set_merge_runs(false);
 }
 
+/// P9: the BM25STD score a query gives one document, from the documents alone (no index): the
+/// statistics are counted over the live documents, the keys are the query's as the sides expand
+/// them, and the formula is the one the sides call ([`bm25_term`], [`bm25_idf`]).
+struct Bm25Model {
+    documents: u64,
+    total_length: u64,
+    holding: HashMap<String, u64>,
+}
+
+impl Bm25Model {
+    fn new<'d>(live: impl Iterator<Item = &'d Doc>) -> Self {
+        let (mut documents, mut total_length, mut holding) = (0u64, 0u64, HashMap::<String, u64>::new());
+        for doc in live {
+            documents += 1;
+            total_length += u64::from(doc.tokens);
+            for term in &doc.terms {
+                *holding.entry(term.term.to_string()).or_default() += 1;
+            }
+        }
+        Self {
+            documents,
+            total_length,
+            holding,
+        }
+    }
+
+    fn score(
+        &self,
+        query: &Query,
+        doc: &Doc,
+    ) -> f64 {
+        let average = self.total_length as f64 / self.documents as f64;
+        let part = |key: &str| -> f64 {
+            match doc.terms.binary_search_by(|term| term.term.as_str().cmp(key)) {
+                Ok(at) => bm25_term(
+                    bm25_idf(self.documents, self.holding[key]),
+                    f64::from(doc.terms[at].freq),
+                    doc.tokens,
+                    average,
+                ),
+                Err(_) => 0.0,
+            }
+        };
+        match query {
+            Query::Term(keys) => keys.iter().map(|key| part(key)).sum(),
+            Query::And(children) | Query::Or(children) => children.iter().flatten().map(|key| part(key)).sum(),
+            Query::Phrase(tokens) => tokens.iter().map(|key| part(key)).sum(),
+            Query::Prefix(prefix) => {
+                let mut terms: Vec<&String> = self
+                    .holding
+                    .keys()
+                    .filter(|term| term.starts_with(prefix.as_str()) && term.as_bytes()[0] > 6)
+                    .collect();
+                terms.sort_unstable();
+                terms.into_iter().map(|key| part(key)).sum()
+            }
+        }
+    }
+}
+
+/// P9: BM25STD on the three sides (the plain tree by cursors, segments by slot as in P8, the
+/// buffered tree by entity as in P7): hit sets against the scan, every score against the
+/// document-only model and against the tree's, and the statistics (documents, total length,
+/// each query key's document count) against the model, through the usual write rounds.
+#[test]
+#[ignore = "spike P9: needs FTB_CORPUS"]
+fn ftp9_agree() {
+    let documents = env_u64("FTB_DOCS", 30_000) as usize;
+    let per_shape = env_u64("FTP_QUERIES", 40) as usize;
+    let lines = load_lines(documents * 3);
+    let configuration = config();
+    let analyzer = &configuration.analyzer;
+    let models: HashMap<u32, ModelDoc> =
+        lines.iter().enumerate().map(|(i, line)| (i as u32, model_doc(analyzer, line))).collect();
+    let analysed: Vec<Option<Arc<Doc>>> = lines.iter().map(|line| doc_of(analyzer, line)).collect();
+    let queries = query_set(analyzer, &lines[..documents], per_shape, 11);
+    spike_set_bm25(true);
+    spike_set_fixed(true);
+    spike_set_blocked(true);
+    spike_set_delta_terms(true);
+    spike_set_merge_runs(true);
+    spike_set_slots(true);
+    let tree = TreeSide::new();
+    let seal_tokens = env_u64("FTP_SEAL_TOKENS", 4096) as usize;
+    let k = env_u64("FTP_K", 4) as usize;
+    let segments = SegmentSide::new(&[], seal_tokens, seal_tokens as f64 / 55.0, k, 2);
+    let buffered = BufferedSide::with_ids(env_u64("FTP_HEAD_TOKENS", 4096) as usize, IDS_ENTITY);
+    let mut workload = Workload::new(&lines, documents * 3, 7);
+    let (mut compared, mut worst) = (0u64, 0f64);
+    let mut tops = [[0u64; 3]; 2];
+    let mut check = |name: &str, workload: &Workload<'_>, at_rest: bool| {
+        if at_rest {
+            segments.rest();
+            buffered.rest();
+        }
+        let model = Bm25Model::new(
+            workload.live.iter().map(|&id| &**analysed[workload.line_of[id as usize] as usize].as_ref().expect("a live document has tokens")),
+        );
+        let live = workload.live.len() as u64;
+        assert_eq!(model.documents, live);
+        let (tree_version, segment_version, buffered_version) =
+            (tree.published.load_full(), segments.store.snapshot(), buffered.store.snapshot());
+        // The statistics BM25 reads, on each side, against the documents.
+        assert_eq!(tree_version.docs(), live, "{name}: tree documents");
+        assert_eq!(tree_version.lengths.total, model.total_length, "{name}: tree total length");
+        assert_eq!(segment_version.live_documents, live, "{name}: segment documents");
+        assert_eq!(segment_version.total_tokens, model.total_length, "{name}: segment total length");
+        assert_eq!(buffered_version.live_documents(), live, "{name}: buffered documents");
+        assert_eq!(buffered_version.lengths.total, model.total_length, "{name}: buffered total length");
+        let (mut keys, mut scores) = (0u64, 0u64);
+        for query in &queries {
+            let expected = workload.scan(analyzer, &models, query);
+            let theirs = tree.search_scored(query);
+            assert!(ids(theirs.clone()) == expected, "{name}: tree hits differ from the scan on {:?}", query.model);
+            for (entity, score) in &theirs {
+                let doc = analysed[workload.line_of[*entity as usize] as usize].as_ref().expect("live");
+                let want = model.score(&query.segment, doc);
+                let off = (score - want).abs() / want.abs().max(1.0);
+                worst = worst.max(off);
+                assert!(off <= 1e-12, "{name}: tree score of {entity} on {:?}: {score} against the model's {want}", query.model);
+            }
+            for (slot, side) in [&segments as &dyn Side, &buffered as &dyn Side].into_iter().enumerate() {
+                let mut ours = side.search_scored(query);
+                ours.sort_unstable_by_key(|hit| hit.0);
+                assert!(ids(ours.clone()) == expected, "{name}: {} hits differ from the scan on {:?}", side.name(), query.model);
+                for (a, b) in ours.iter().zip(&theirs) {
+                    let off = (a.1 - b.1).abs() / a.1.abs().max(1.0);
+                    worst = worst.max(off);
+                    assert!(
+                        off <= 1e-12,
+                        "{name}: {} score of {} on {:?}: {} against the tree's {}",
+                        side.name(),
+                        a.0,
+                        query.model,
+                        a.1,
+                        b.1
+                    );
+                    scores += 1;
+                }
+                let top = top_by_score(ours, LIMIT);
+                assert!(
+                    side.search(query, Mode::TopScore) == top.iter().map(|hit| hit.0).collect::<Vec<_>>(),
+                    "{name}: {} limit by score is not the best of the scored hits",
+                    side.name()
+                );
+                let best = top_by_score(theirs.clone(), LIMIT);
+                let same_ids = best.iter().map(|hit| hit.0).eq(top.iter().map(|hit| hit.0));
+                let same_scores = best.len() == top.len()
+                    && best.iter().zip(&top).all(|(a, b)| (a.1 - b.1).abs() <= 1e-12 * a.1.abs().max(1.0));
+                tops[slot][if same_ids { 0 } else if same_scores { 1 } else { 2 }] += 1;
+            }
+            let key_lists: Vec<&String> = match &query.segment {
+                Query::Term(keys) => keys.iter().collect(),
+                Query::And(children) | Query::Or(children) => children.iter().flatten().collect(),
+                Query::Phrase(tokens) => tokens.iter().collect(),
+                Query::Prefix(_) => Vec::new(),
+            };
+            for key in key_lists {
+                let want = model.holding.get(key.as_str()).copied().unwrap_or(0);
+                assert_eq!(tree_df(&tree_version, key), want, "{name}: tree document count of {key:?}");
+                assert_eq!(segment_version.document_frequency(key), want, "{name}: segment document count of {key:?}");
+                assert_eq!(buffered_version.document_frequency(key), want, "{name}: buffered document count of {key:?}");
+                keys += 1;
+            }
+            compared += expected.len() as u64;
+        }
+        println!(
+            "P9AGREE {name} ({}): {live} live documents, total length {}, {} queries: documents, total length and {keys} key document counts equal to the documents' on the three sides; hit sets identical to the scan; tree scores equal to the document-only model, {scores} segment and buffered scores equal to the tree's (relative difference at most 1e-12)\n   segments: {}\n   buffered: {}",
+            if at_rest { "at rest" } else { "maintenance running" },
+            model.total_length,
+            queries.len(),
+            segments.state(),
+            buffered.state(),
+        );
+    };
+    let run = |workload: &mut Workload<'_>, kind: Kind, commits: usize, per_commit: usize| {
+        for _ in 0..commits {
+            let changes = workload.changes(kind, per_commit);
+            tree.commit(&changes);
+            segments.commit(&changes);
+            buffered.commit(&changes);
+        }
+    };
+    run(&mut workload, Kind::Create, documents / 2, 1);
+    run(&mut workload, Kind::Create, documents / 200, 100);
+    check("after creates", &workload, false);
+    check("after creates", &workload, true);
+    run(&mut workload, Kind::Update, documents / 4, 1);
+    run(&mut workload, Kind::Update, documents / 400, 100);
+    check("after updates", &workload, false);
+    check("after updates", &workload, true);
+    run(&mut workload, Kind::Delete, documents / 4, 1);
+    run(&mut workload, Kind::Delete, documents / 400, 100);
+    check("after deletes", &workload, false);
+    check("after deletes", &workload, true);
+    run(&mut workload, Kind::Create, documents / 4, 1);
+    run(&mut workload, Kind::Update, documents / 4, 1);
+    run(&mut workload, Kind::Delete, documents / 8, 1);
+    check("after a second round", &workload, false);
+    check("after a second round", &workload, true);
+    println!(
+        "P9AGREE top {LIMIT} by BM25 against the tree's: segments {} same ids, {} ties at the cut, {} differ; buffered {} same ids, {} ties at the cut, {} differ",
+        tops[0][0], tops[0][1], tops[0][2], tops[1][0], tops[1][1], tops[1][2]
+    );
+    println!("P9AGREE {compared} hits compared in all; largest relative score difference {worst:e}");
+    spike_set_bm25(false);
+    spike_set_fixed(false);
+    spike_set_blocked(false);
+    spike_set_delta_terms(false);
+    spike_set_merge_runs(false);
+    spike_set_slots(false);
+}
+
+/// P9, the differential check: the plain tree's BM25 scores for the first `FTB_DOCS` corpus
+/// lines, fresh (creates only, entity id = line), written as `shape <TAB> query <TAB> entity
+/// <TAB> score` with the query in RediSearch syntax, for comparison with the engine's
+/// scores. The queries are the measurement's for the same count.
+#[test]
+#[ignore = "spike P9: needs FTB_CORPUS and FTP_DUMP"]
+fn ftp9_dump() {
+    use std::io::Write;
+    let documents = env_u64("FTB_DOCS", 100_000) as usize;
+    let lines = load_lines(documents);
+    let configuration = config();
+    let analyzer = &configuration.analyzer;
+    let mut queries = query_set(analyzer, &lines, env_u64("FTP_QUERIES", 40) as usize, 11);
+    // `FTP_EXTRA`: more queries, `;`-separated, each a term or space-separated terms (AND).
+    if let Ok(extra) = std::env::var("FTP_EXTRA") {
+        queries = extra
+            .split(';')
+            .map(|text| {
+                let tokens: Vec<String> = text.split(' ').map(str::to_owned).collect();
+                if tokens.len() == 1 {
+                    spec(analyzer, "extra", Shape::Term(tokens[0].clone()))
+                } else {
+                    spec(analyzer, "extra", Shape::And(tokens))
+                }
+            })
+            .collect();
+    }
+    spike_set_bm25(true);
+    spike_set_fixed(true);
+    let tree = TreeSide::new();
+    let mut workload = Workload::new(&lines, documents, 7);
+    for _ in 0..documents / 1000 {
+        tree.commit(&workload.changes(Kind::Create, 1000));
+    }
+    let path = std::env::var("FTP_DUMP").expect("FTP_DUMP names the output file");
+    let mut out = std::io::BufWriter::new(std::fs::File::create(&path).expect("create the dump"));
+    let version = tree.published.load_full();
+    writeln!(out, "#\tdocuments {}\ttotal length {}", version.docs(), version.lengths.total).unwrap();
+    // Every hit of a query with at most `FTP_DUMP_ALL` hits, every 20th entity of a larger one.
+    let all = env_u64("FTP_DUMP_ALL", 50_000) as usize;
+    for query in &queries {
+        let hits = tree.search_scored(query);
+        let every = if hits.len() <= all { 1 } else { 20 };
+        writeln!(out, "#\t{}\t{}\thits {}\tevery {every}", query.shape, query.text, hits.len()).unwrap();
+        for (entity, score) in hits {
+            if entity % every == 0 {
+                writeln!(out, "{}\t{}\t{entity}\t{score:.17e}", query.shape, query.text).unwrap();
+                // A prefix hit: each matching term's own contribution, in term order.
+                if let Query::Prefix(prefix) = &query.segment {
+                    let doc = doc_of(analyzer, &lines[entity as usize]).expect("a hit has tokens");
+                    let average = version.lengths.total as f64 / version.docs() as f64;
+                    let parts: Vec<String> = doc
+                        .terms
+                        .iter()
+                        .filter(|term| term.term.starts_with(prefix.as_str()))
+                        .map(|term| {
+                            let idf = bm25_idf(version.docs(), tree_df(&version, &term.term));
+                            format!("{}:{:.17e}", term.term, bm25_term(idf, f64::from(term.freq), doc.tokens, average))
+                        })
+                        .collect();
+                    writeln!(out, "P\t{}\t{entity}\t{}", query.text, parts.join(",")).unwrap();
+                }
+            }
+        }
+    }
+    spike_set_bm25(false);
+    spike_set_fixed(false);
+}
+
 /// P7, question A: the tree with positions inline (mode 1) and with no positions (mode 2)
 /// against a naive scan and against the tree as built read through the same cursors.
 #[test]
@@ -2585,9 +2907,11 @@ fn ftp5_measure() {
     spike_set_delta_terms(segment_side && env_u64("FTP_DELTA_TERMS", 0) == 1);
     spike_set_merge_runs(env_u64("FTP_MERGE", 0) == 1);
     spike_set_slots(segment_side && env_u64("FTP_SLOTS", 0) == 1);
+    spike_set_bm25(env_u64("FTP_BM25", 0) == 1);
     spike_set_pricing(
         if std::env::var_os("FTP_NO_NORM").is_some() { PRICE_NO_NORM } else { 0 }
-            | if std::env::var_os("FTP_NO_ENTITY").is_some() { PRICE_NO_ENTITY } else { 0 },
+            | if std::env::var_os("FTP_NO_ENTITY").is_some() { PRICE_NO_ENTITY } else { 0 }
+            | if std::env::var_os("FTP_NO_LENGTH").is_some() { PRICE_NO_LENGTH } else { 0 },
     );
     match side_name.as_str() {
         "buf" => {
@@ -2774,6 +3098,25 @@ fn ftp5_measure() {
         let (count, hash) = tree.content_digest();
         println!("P5CONTENT tuples={count} digest={hash:016x}");
     }
+    if spike_bm25() {
+        let lengths = if let Some(tree) = &tree {
+            Some((tree.published.load_full().lengths.clone(), tree.documents()))
+        } else {
+            buffered.as_ref().map(|buffered| {
+                let version = buffered.store.snapshot();
+                (version.lengths.clone(), version.live_documents())
+            })
+        };
+        if let Some((lengths, live)) = lengths {
+            println!(
+                "P9LEN side={} lengths by entity: {} entries, about {:.1} B per live document (an estimate from the vector's shape), total length {} over {live} documents",
+                side.name(),
+                lengths.by_entity.len(),
+                lengths.heap_bytes() as f64 / live.max(1) as f64,
+                lengths.total,
+            );
+        }
+    }
     println!("P5 side={} done: {}", side.name(), side.state());
     spike_set_fixed(false);
     spike_set_blocked(false);
@@ -2782,4 +3125,28 @@ fn ftp5_measure() {
     spike_set_positions(0);
     spike_set_slots(false);
     spike_set_pricing(0);
+}
+
+/// P9: one corpus line as the harness analyses it (`FTP_LINE`, from 0): its length and the
+/// frequency of each key named in `FTP_KEYS` (comma-separated; a leading `+` is the stem key).
+#[test]
+#[ignore = "spike P9: needs FTB_CORPUS, FTP_LINE and FTP_KEYS"]
+fn ftp9_explain() {
+    let line = env_u64("FTP_LINE", 0) as usize;
+    let lines = load_lines(line + 1);
+    let configuration = config();
+    let analyzer = &configuration.analyzer;
+    let doc = doc_of(analyzer, &lines[line]).expect("tokens");
+    println!("P9EXPLAIN line {line}: length {}", doc.tokens);
+    for key in std::env::var("FTP_KEYS").unwrap_or_default().split(',') {
+        let key = key.strip_prefix('+').map_or(key.to_owned(), |stem| format!("{STEM}{stem}"));
+        let found = doc.terms.iter().find(|term| term.term.as_str() == key);
+        println!("P9EXPLAIN {key:?}: frequency {:?}, positions {:?}", found.map(|term| term.freq), found.map(|term| &term.positions));
+    }
+    let tokens = analyzer.tokens(&lines[line]);
+    for (i, token) in tokens.iter().enumerate() {
+        if ["to", "saint", "and"].contains(&token.as_str()) || analyzer.indexed_stem(token).as_deref() == Some("saint") {
+            println!("P9EXPLAIN position {}: {token:?}", i + 1);
+        }
+    }
 }

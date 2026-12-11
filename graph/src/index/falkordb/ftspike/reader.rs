@@ -15,7 +15,7 @@
 
 use arcstr::ArcStr;
 
-use super::{DeleteSet, spike_slots};
+use super::{DeleteSet, Lengths, spike_slots};
 use super::backends::{Backend, FwdOps, PostOps, TermsOps};
 use super::maintenance::{ContainerData, Head, Version};
 use super::query::Query;
@@ -45,6 +45,8 @@ pub fn spike_merge_runs() -> bool {
 static PRICING: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 pub const PRICE_NO_NORM: u8 = 1;
 pub const PRICE_NO_ENTITY: u8 = 2;
+/// P9: BM25 takes every document's length as the average instead of reading it.
+pub const PRICE_NO_LENGTH: u8 = 4;
 
 pub fn spike_set_pricing(bits: u8) {
     PRICING.store(bits, std::sync::atomic::Ordering::Relaxed);
@@ -52,6 +54,68 @@ pub fn spike_set_pricing(bits: u8) {
 
 pub fn pricing(bit: u8) -> bool {
     PRICING.load(std::sync::atomic::Ordering::Relaxed) & bit != 0
+}
+
+/// P9: score with RediSearch's BM25STD instead of the tf-idf over maximum frequency. Set before
+/// a store exists.
+static BM25: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn spike_set_bm25(on: bool) {
+    BM25.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn spike_bm25() -> bool {
+    BM25.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// BM25STD's idf as RediSearch computes it (`CalculateIDF_BM25`, `inverted_index_iterator.c`):
+/// `log(1.0F + (totalDocs - termDocs + 0.5F) / (termDocs + 0.5F))`. The quotient is computed in
+/// `float`: the counts are converted to `float` and `0.5F` is a `float`, so the arithmetic is
+/// single precision up to the `log`, and is reproduced here as such.
+pub fn bm25_idf(
+    documents: u64,
+    holding: u64,
+) -> f64 {
+    let documents = documents.max(holding);
+    let quotient = ((documents - holding) as f32 + 0.5f32) / (holding as f32 + 0.5f32);
+    f64::from(1.0f32 + quotient).ln()
+}
+
+/// One term's BM25STD contribution (`CalculateBM25Std`, `default.c`) at query weight 1, with
+/// C's mixed precision: `k1` and `b` are `float`, `k1 + 1` is a `float` sum, `b * (float)docLen`
+/// a `float` product, and the rest double.
+pub fn bm25_term(
+    idf: f64,
+    frequency: f64,
+    length: u32,
+    average: f64,
+) -> f64 {
+    const B: f32 = 0.75;
+    const K1: f32 = 1.2;
+    let numerator = idf * frequency * f64::from(K1 + 1.0);
+    let denominator = frequency + f64::from(K1) * (f64::from(1.0f32 - B) + f64::from(B * length as f32) / average);
+    numerator / denominator
+}
+
+/// How a matched key's weight becomes its part of the score.
+#[derive(Clone, Copy)]
+pub struct Scorer {
+    pub bm25: bool,
+    /// BM25: the version's average document length (`totalDocsLen / numDocuments`).
+    pub average: f64,
+}
+
+impl Scorer {
+    /// `weight` is the frequency over the norm's numerator (tf-idf) or the raw frequency (BM25).
+    #[inline]
+    fn term(
+        self,
+        weight: f64,
+        idf: f64,
+        length: u32,
+    ) -> f64 {
+        if self.bm25 { bm25_term(idf, weight, length, self.average) } else { weight * idf }
+    }
 }
 
 /// Two ascending runs into `out`, ascending; a document both hold gets the sum of its two
@@ -204,6 +268,11 @@ pub trait Place {
     fn none_dead(&self) -> bool {
         false
     }
+    /// P9: the document's length in tokens (BM25's `docLen`).
+    fn length(
+        &self,
+        id: u64,
+    ) -> u32;
     /// The last step over a union's live hits, ascending: the norms when scored. P8: a place
     /// that addresses documents by slot also puts the entity id in place of the slot here, from
     /// the row the norm is in. Returns whether it did.
@@ -212,7 +281,7 @@ pub trait Place {
         hits: &mut [(u64, f64)],
         scored: bool,
     ) -> bool {
-        if scored {
+        if scored && !spike_bm25() {
             self.divide_by_norms(hits);
         }
         false
@@ -301,20 +370,31 @@ impl Place for SegmentPlace<'_> {
         spike_merge_runs() && self.deleted.len() == 0
     }
 
+    fn length(
+        &self,
+        id: u64,
+    ) -> u32 {
+        if spike_slots() {
+            return self.segment.rows()[id as usize].tokens;
+        }
+        self.segment.document_statistics(id).map_or(0, |(_, tokens)| tokens)
+    }
+
     fn close(
         &self,
         hits: &mut [(u64, f64)],
         scored: bool,
     ) -> bool {
         if !spike_slots() {
-            if scored {
+            if scored && !spike_bm25() {
                 self.divide_by_norms(hits);
             }
             return false;
         }
         // One read of the document's row gives both the norm and the entity.
         let rows = self.segment.rows();
-        let (norm, entity) = (scored && !pricing(PRICE_NO_NORM), !pricing(PRICE_NO_ENTITY));
+        let (norm, entity) =
+            (scored && !spike_bm25() && !pricing(PRICE_NO_NORM), !pricing(PRICE_NO_ENTITY));
         for hit in hits {
             let row = &rows[hit.0 as usize];
             if norm {
@@ -417,6 +497,13 @@ impl<B: Backend> Place for HeadPlace<'_, B> {
         spike_merge_runs() && self.dead.iter().all(|set| set.len() == 0)
     }
 
+    fn length(
+        &self,
+        id: u64,
+    ) -> u32 {
+        self.head.forward.get(id).expect("held").tokens
+    }
+
     fn norm(
         &self,
         id: u64,
@@ -430,6 +517,25 @@ impl<B: Backend> Place for HeadPlace<'_, B> {
 pub struct TreePlace<'v> {
     pub index: &'v TextIndex,
     pub dead: Vec<&'v DeleteSet>,
+    /// P9, BM25: the lengths by entity, read through a focus (hits come ascending by id, so
+    /// the focus mostly stays on its leaf).
+    pub lengths: Option<std::cell::RefCell<LengthFocus<'v>>>,
+}
+
+pub type LengthFocus<'v> = imbl::vector::Focus<'v, u32, imbl::shared_ptr::DefaultSharedPtr>;
+
+impl<'v> TreePlace<'v> {
+    pub fn new(
+        index: &'v TextIndex,
+        dead: Vec<&'v DeleteSet>,
+        lengths: Option<&'v Lengths>,
+    ) -> Self {
+        Self {
+            index,
+            dead,
+            lengths: lengths.filter(|_| spike_bm25()).map(|lengths| std::cell::RefCell::new(lengths.by_entity.focus())),
+        }
+    }
 }
 
 /// One key's run in the tree, as the engine's evaluator reads it: step, and seek when the target
@@ -490,10 +596,26 @@ pub struct TreeCursor<'v> {
     /// Inline only: the document the cursor is on and its header tuple.
     here: u64,
     header: u64,
+    /// P9, BM25: the weight is the raw frequency, not over the maximum.
+    raw: bool,
 }
 
-fn inline_weight(header: u64) -> f64 {
+fn inline_weight(
+    header: u64,
+    raw: bool,
+) -> f64 {
+    if raw {
+        return ((header >> 8) & 0x7f) as f64;
+    }
     ((header >> 8) & 0x7f) as f64 / ((header & 0xff).max(1)) as f64
+}
+
+fn posting_weight(
+    posting: u64,
+    raw: bool,
+) -> f64 {
+    let (_, frequency, maximum) = posting_parts(posting);
+    if raw { f64::from(frequency) } else { f64::from(frequency) / f64::from(maximum.max(1)) }
 }
 
 impl TreeCursor<'_> {
@@ -538,10 +660,9 @@ impl Cursor for TreeCursor<'_> {
 
     fn weight(&mut self) -> f64 {
         if self.inline {
-            return inline_weight(self.header);
+            return inline_weight(self.header, self.raw);
         }
-        let (_, frequency, maximum) = posting_parts(self.run.current.expect("on a posting"));
-        f64::from(frequency) / f64::from(maximum.max(1))
+        posting_weight(self.run.current.expect("on a posting"), self.raw)
     }
 
     fn positions(
@@ -589,18 +710,19 @@ impl Cursor for TreeCursor<'_> {
         };
         if self.inline {
             self.here = u64::MAX;
+            let raw = self.raw;
             let mut emit = |tuple: u64| {
                 if tuple & INLINE_POSITION == 0 {
-                    visit(tuple >> 16, if scored { inline_weight(tuple) } else { 0.0 });
+                    visit(tuple >> 16, if scored { inline_weight(tuple, raw) } else { 0.0 });
                 }
             };
             emit(posting);
             self.run.cursor.drain_run(emit);
             return;
         }
+        let raw = self.raw;
         let mut emit = |posting: u64| {
-            let (id, frequency, maximum) = posting_parts(posting);
-            visit(id, if scored { f64::from(frequency) / f64::from(maximum.max(1)) } else { 0.0 });
+            visit(posting >> 16, if scored { posting_weight(posting, raw) } else { 0.0 });
         };
         emit(posting);
         // The cursor is in this key's run: the rest of it, across pages.
@@ -627,6 +749,7 @@ impl Place for TreePlace<'_> {
                 inline: spike_positions() == 1 && key.as_bytes().first().is_some_and(|&b| b > 6),
                 here: u64::MAX,
                 header: 0,
+                raw: spike_bm25(),
             };
             cursor.arrive();
             cursor
@@ -645,6 +768,19 @@ impl Place for TreePlace<'_> {
         _id: u64,
     ) -> f64 {
         1.0
+    }
+
+    fn length(
+        &self,
+        id: u64,
+    ) -> u32 {
+        self.lengths
+            .as_ref()
+            .expect("BM25 over a tree needs its lengths")
+            .borrow_mut()
+            .get(id as usize)
+            .copied()
+            .unwrap_or(0)
     }
 }
 
@@ -695,6 +831,12 @@ pub enum Plan {
     },
 }
 
+/// A plan and how it scores.
+pub struct Planned {
+    pub plan: Plan,
+    pub scorer: Scorer,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Want {
     All,
@@ -709,13 +851,21 @@ fn idf(
     (1.0 + (live + 1) as f64 / df as f64).log2().floor()
 }
 
-/// The plan of `query` for a version with these statistics; `None` when nothing can match.
+/// The plan of `query` for a version with these statistics (`total_length`: the live
+/// documents' lengths summed, read by BM25 only); `None` when nothing can match.
 pub fn plan(
     query: &Query,
     live: u64,
+    total_length: u64,
     df: impl Fn(&str) -> u64,
     terms_with_prefix: impl Fn(&str) -> Vec<String>,
-) -> Option<Plan> {
+) -> Option<Planned> {
+    let bm25 = spike_bm25();
+    let scorer = Scorer {
+        bm25,
+        average: if live == 0 { 0.0 } else { total_length as f64 / live as f64 },
+    };
+    let idf = |live: u64, held: u64| if bm25 { bm25_idf(live, held) } else { idf(live, held) };
     let weigh = |keys: &[String]| -> Weighted {
         keys.iter()
             .filter_map(|key| {
@@ -724,6 +874,21 @@ pub fn plan(
             })
             .collect()
     };
+    let plan = plan_shape(query, &weigh, &df, &terms_with_prefix, &idf, live)?;
+    Some(Planned {
+        plan,
+        scorer,
+    })
+}
+
+fn plan_shape(
+    query: &Query,
+    weigh: &dyn Fn(&[String]) -> Weighted,
+    df: &dyn Fn(&str) -> u64,
+    terms_with_prefix: &dyn Fn(&str) -> Vec<String>,
+    idf: &dyn Fn(u64, u64) -> f64,
+    live: u64,
+) -> Option<Plan> {
     match query {
         Query::Term(keys) => Some(Plan::Union(weigh(keys))),
         // A key two children share counts once per child, as their union would.
@@ -782,12 +947,16 @@ impl<C: Cursor> UnionNode<C> {
         least
     }
 
-    fn score(&mut self) -> f64 {
+    fn score(
+        &mut self,
+        scorer: Scorer,
+        length: u32,
+    ) -> f64 {
         let doc = self.doc;
         self.cursors
             .iter_mut()
             .filter(|(cursor, _)| cursor.doc() == doc)
-            .map(|(cursor, idf)| cursor.weight() * *idf)
+            .map(|(cursor, idf)| scorer.term(cursor.weight(), *idf, length))
             .sum()
     }
 }
@@ -795,11 +964,20 @@ impl<C: Cursor> UnionNode<C> {
 /// The live matches of `plan` in `place`, appended to `out` ascending by id.
 pub fn evaluate<P: Place>(
     place: &P,
-    plan: &Plan,
+    planned: &Planned,
     scored: bool,
     want: Want,
     out: &mut Hits,
 ) {
+    let (plan, scorer) = (&planned.plan, planned.scorer);
+    // tf-idf divides a document's sum by its norm; BM25 reads the length once per document.
+    let norm = |doc: u64| if scorer.bm25 { 1.0 } else { place.norm(doc) };
+    let fixed = pricing(PRICE_NO_LENGTH).then_some(scorer.average as u32);
+    let length = |doc: u64| match fixed {
+        Some(length) => length,
+        None if scorer.bm25 => place.length(doc),
+        None => 0,
+    };
     let limit = match want {
         Want::All => usize::MAX,
         Want::First(k) => k,
@@ -814,7 +992,14 @@ pub fn evaluate<P: Place>(
                 let merge = spike_merge_runs();
                 let mut ends = Vec::with_capacity(runs);
                 for (cursor, idf) in &mut cursors {
-                    cursor.drain(scored, &mut |doc, weight| out.push((doc, weight * *idf)));
+                    let idf = *idf;
+                    if scored && scorer.bm25 {
+                        cursor.drain(true, &mut |doc, weight| {
+                            out.push((doc, bm25_term(idf, weight, length(doc), scorer.average)))
+                        });
+                    } else {
+                        cursor.drain(scored, &mut |doc, weight| out.push((doc, weight * idf)));
+                    }
                     ends.push(out.len());
                 }
                 if merge {
@@ -848,7 +1033,7 @@ pub fn evaluate<P: Place>(
                 while node.doc != u64::MAX && out.len() - start < limit {
                     let doc = node.doc;
                     if !place.dead(doc) {
-                        let score = if scored { node.score() / place.norm(doc) } else { 0.0 };
+                        let score = if scored { node.score(scorer, length(doc)) / norm(doc) } else { 0.0 };
                         out.push((doc, score));
                     }
                     node.advance(doc + 1);
@@ -876,7 +1061,8 @@ pub fn evaluate<P: Place>(
                 }
                 if !place.dead(doc) {
                     let score = if scored {
-                        nodes.iter_mut().map(UnionNode::score).sum::<f64>() / place.norm(doc)
+                        let length = length(doc);
+                        nodes.iter_mut().map(|node| node.score(scorer, length)).sum::<f64>() / norm(doc)
                     } else {
                         0.0
                     };
@@ -921,8 +1107,12 @@ pub fn evaluate<P: Place>(
                     });
                     if adjacent {
                         let score = if scored {
-                            cursors.iter_mut().map(|(cursor, idf)| cursor.weight() * *idf).sum::<f64>()
-                                / place.norm(doc)
+                            let length = length(doc);
+                            cursors
+                                .iter_mut()
+                                .map(|(cursor, idf)| scorer.term(cursor.weight(), *idf, length))
+                                .sum::<f64>()
+                                / norm(doc)
                         } else {
                             0.0
                         };
@@ -978,6 +1168,7 @@ pub fn search_segments<B: Backend>(
     let Some(plan) = plan(
         query,
         version.live_documents,
+        version.total_tokens,
         |key| version.document_frequency(key),
         |prefix| {
             let mut terms = terms_with_prefix(&version.terms, prefix);
@@ -1049,7 +1240,7 @@ pub fn search_segments<B: Backend>(
 /// order (the order the documents were last indexed), not by entity id.
 fn search_slots<B: Backend>(
     version: &Version<B>,
-    plan: &Plan,
+    plan: &Planned,
     scored: bool,
     want: Want,
 ) -> Hits {
@@ -1062,7 +1253,7 @@ fn search_slots<B: Backend>(
         Want::First(k) => Want::First(k - out.len()),
     };
     // A union read to its end closes its own hits (norm and entity from one row).
-    let closed = matches!(plan, Plan::Union(_)) && want == Want::All;
+    let closed = matches!(plan.plan, Plan::Union(_)) && want == Want::All;
     let entity = !pricing(PRICE_NO_ENTITY);
     let mut out = Hits::new();
     for container in version.containers.iter() {
@@ -1137,7 +1328,7 @@ pub fn search_tree(
     scored: bool,
     want: Want,
 ) -> Hits {
-    search_tree_with(index, query, scored, want, &|key| tree_df(index, key))
+    search_tree_with(index, query, scored, want, &|key| tree_df(index, key), None)
 }
 
 /// [`search_tree`] with the document frequencies from `df` (P7: with positions inline a run's
@@ -1148,10 +1339,12 @@ pub fn search_tree_with(
     scored: bool,
     want: Want,
     df: &dyn Fn(&str) -> u64,
+    lengths: Option<&Lengths>,
 ) -> Hits {
     let Some(plan) = plan(
         query,
         index.docs(),
+        lengths.map_or(0, |lengths| lengths.total),
         |key| df(key),
         |prefix| tree_terms_with_prefix(index, prefix),
     ) else {
@@ -1159,10 +1352,7 @@ pub fn search_tree_with(
     };
     let mut out = Hits::new();
     evaluate(
-        &TreePlace {
-            index,
-            dead: Vec::new(),
-        },
+        &TreePlace::new(index, Vec::new(), lengths),
         &plan,
         scored,
         want,
