@@ -10,6 +10,7 @@ PL6's driver (spike/pl6/pl6.py), with these arms (all mode 5, 2 merge threads):
   H       the hard cap only (no pacing): the control
   B100    pacing plus the per-wait cap at 100 ms
   S1      B's settings, 200,000 CREATEs of one vector each (no recall: the ground truth is 1M's)
+  A2 H2   added after S1: A and H again
 MF_HOME, WC_HOME, FW_OUT, MF_SO as PL6's.
 """
 import json, multiprocessing as mp, os, signal, subprocess, sys, threading, time
@@ -30,12 +31,14 @@ ARMS = {"A": (26911, 2, 2, 1, ("mw",), True, "big", "5"),
         "H": (26913, 2, 2, 1, ("mw",), True, "big", "5"),
         "B100": (26914, 2, 2, 1, ("mw",), True, "big", "5"),
         "B2": (26915, 2, 2, 1, ("mw",), True, "big", "5"),
-        "S1": (26916, 2, 2, 1, ("mw",), True, "single", "5")}
+        "S1": (26916, 2, 2, 1, ("mw",), True, "single", "5"),
+        "A2": (26917, 2, 2, 1, ("mw",), True, "big", "5"),
+        "H2": (26918, 2, 2, 1, ("mw",), True, "big", "5")}
 # The big load: (vectors per write, writes), in order; 1,000,000 vectors in all.
 SCHED = [(1000, 300), (100_000, 1), (1000, 300), (100_000, 1), (1000, 200)]
 N_SINGLE = 200_000
 PACE = float(os.environ.get("PL5_PACE", "5000"))  # vectors/s for the paced arms
-EXTRA_ENV = {"A": {"FALKORDB_VECTOR_PACE": "1"},
+EXTRA_ENV = {"A": {"FALKORDB_VECTOR_PACE": "1"}, "A2": {"FALKORDB_VECTOR_PACE": "1"},
              "B": {"FALKORDB_VECTOR_PACE": "1", "FALKORDB_VECTOR_PACE_MAXWAIT_MS": "250"},
              "B2": {"FALKORDB_VECTOR_PACE": "1", "FALKORDB_VECTOR_PACE_MAXWAIT_MS": "250"},
              "B100": {"FALKORDB_VECTOR_PACE": "1", "FALKORDB_VECTOR_PACE_MAXWAIT_MS": "100"},
