@@ -1,0 +1,8 @@
+| | P2 | PS | P3 | PK | C3 |
+|---|---|---|---|---|---|
+| a write's own time (latency less its waits) p50 / p99 / max, ms | 92.6 / 176.7 / 240.0 | 94.8 / 177.9 / 209.8 | 93.6 / 178.5 / 197.7 | 93.7 / 124.2 / 193.7 | 95.2 / 167.6 / 202.7 |
+| writes with a wait of 10 ms or more: the write before and after the wait | 280 writes; before the wait p50 64 ms; after it p50 90, p99 110 ms | 290 writes; before the wait p50 66 ms; after it p50 91, p99 111 ms | 282 writes; before the wait p50 65 ms; after it p50 90, p99 112 ms | 527 writes; before the wait p50 67 ms; after it p50 27, p99 42 ms | 20 writes; before the wait p50 68 ms; after it p50 98, p99 105 ms |
+| merger throughput during the load | 7,478 vectors/s (61 merges published during the load) | 7,376 vectors/s (61 merges published during the load) | 7,261 vectors/s (60 merges published during the load) | 7,416 vectors/s (61 merges published during the load) | 7,281 vectors/s (54 merges published during the load) |
+| first write → one graph, s | 134.1 (load 127.3 + 6.8) | 136.2 (load 129.6 + 6.6) | 134.6 (load 127.9 + 6.6) | 135.8 (load 129.2 + 6.6) | 136.3 (load 127.6 + 8.7) |
+| not yet in main at the last write (sampled) | 48,000 | 44,000 | 71,000 | 42,000 | 71,000 |
+| share of the load's 1 s samples with entries not in main | above S 67%, above 3/4 of the cap 10%, above the cap 0% (126 samples) | above S 69%, above 3/4 of the cap 11%, above the cap 0% (128 samples) | above S 70%, above 3/4 of the cap 13%, above the cap 0% (127 samples) | above S 67%, above 3/4 of the cap 17%, above the cap 0% (128 samples) | above S 80%, above 3/4 of the cap 51%, above the cap 25% (126 samples) |
