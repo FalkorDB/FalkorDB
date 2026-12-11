@@ -110,4 +110,6 @@ Ran 16:21 to 20:20 IST on 12-11. The runs themselves took 16:39 to 17:43 IST (14
 `spike/ar/delete.sh` at 20:20:11 IST deleted `lab-ar-arm`. A filtered `gcloud compute instances list --filter=name=lab-ar-arm` afterwards returns no instance (`spike/ar/out/delete.log`). No `gce-gh-*` instance was touched. No project number appears in any output.
 
 ## Commits
-The commit that adds this file, with `spike/ar/`: the driver, the scripts, `table.py`, and the outputs in `spike/ar/out/` (the large files gzipped).
+- `3c3c4da00`: this report and `spike/ar/`: the driver `ar.py`, `run.sh`, `table.py`, and the VM scripts.
+- `d78d7208f`: the outputs in `spike/ar/out/`, force-added because `.gitignore` excludes `out`. The large files are gzipped.
+- This note on the commit list is a third commit.
