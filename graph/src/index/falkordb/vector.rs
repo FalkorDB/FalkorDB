@@ -733,6 +733,47 @@ pub mod pl6 {
     pub static SPIN: AtomicU8 = AtomicU8::new(255);
     #[must_use]
     pub fn spin() -> bool { flag(&SPIN, "FALKORDB_VECTOR_PACE_SPIN") == 1 }
+    /// SPIKE PL7: `FALKORDB_VECTOR_PACE_MAXWAIT_MS` (unset or 0 = off), the most one write waits.
+    /// With it set:
+    /// - a paced wait is cut at W_max and its remainder stays in `t_next` (later writes pay it,
+    ///   each at most W_max);
+    /// - the first paced write after a reset is charged min(n, backlog - S) / r, not nothing, so
+    ///   a big write that crosses S still leaves its debt;
+    /// - more than the graph cap forces r / 2 like above 3/4 of the vector cap;
+    /// - the hard cap no longer stops the writer: when the pacer ran for the write (it has a rate
+    ///   and the backlog is above S) the write goes on, paced at r / 2; otherwise it waits while
+    ///   capped for at most W_max ([`cap_wait`]).
+    ///
+    /// Planted bugs: 21 = a cut wait's remainder is dropped (`t_next` = the release); 22 = the
+    /// cap is not applied to the hard cap's wait (the writer stops until a publish, as before).
+    pub static MAXWAIT_MS: AtomicU64 = AtomicU64::new(u64::MAX);
+    #[must_use]
+    pub fn maxwait() -> Option<Duration> {
+        let mut m = MAXWAIT_MS.load(Relaxed);
+        if m == u64::MAX {
+            m = std::env::var("FALKORDB_VECTOR_PACE_MAXWAIT_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+            MAXWAIT_MS.store(m, Relaxed);
+        }
+        (m > 0).then(|| Duration::from_millis(m))
+    }
+    /// SPIKE PL7: the hard cap's wait with `FALKORDB_VECTOR_PACE_MAXWAIT_MS` set: `None` with it
+    /// off (the caller stops the writer as before) and with planted bug 22. `paced`: the pacer
+    /// ran for this write, so the writer goes on: (0, false). Otherwise wait while `capped`, for
+    /// at most W_max: (ns waited, whether W_max cut it).
+    pub fn cap_wait(
+        mut capped: impl FnMut() -> bool,
+        paced: bool,
+    ) -> Option<(u64, bool)> {
+        let w = maxwait()?;
+        if bug() == 22 {
+            return None;
+        }
+        if paced {
+            return Some((0, false));
+        }
+        let (ns, early) = super::fc::wait_until(Instant::now() + w, || !capped());
+        Some((ns, !early))
+    }
     /// Entries frozen by writers, in all.
     pub static WRITTEN: AtomicU64 = AtomicU64::new(0);
     pub fn written(n: u64) { WRITTEN.fetch_add(n, Relaxed); }
@@ -780,10 +821,24 @@ pub mod pl6 {
         pub half: bool,
         /// The backlog fell to S during the wait, which ended it.
         pub early: bool,
+        /// SPIKE PL7: W_max cut the wait short.
+        pub cut: bool,
+        /// SPIKE PL7: the wait carried to later writes (`t_next` less the release), ns.
+        pub debt_ns: u64,
+        /// SPIKE PL7: the backlog was above the vector cap, or the graphs above the graph cap.
+        pub over: bool,
     }
     /// The pacing decision for one write. `level` reads (entries not in main, the vector cap)
     /// from the published version. `None`: no pacing (no merge yet, or at most S not in main).
-    pub fn pace_wait(mut level: impl FnMut() -> (u64, u64)) -> Option<Paced> {
+    pub fn pace_wait(level: impl FnMut() -> (u64, u64)) -> Option<Paced> {
+        pace_wait_ext(level, false)
+    }
+    /// SPIKE PL7: [`pace_wait`]; `graphs_over`: more graphs than the graph cap (with
+    /// `FALKORDB_VECTOR_PACE_MAXWAIT_MS` set it forces r / 2).
+    pub fn pace_wait_ext(
+        mut level: impl FnMut() -> (u64, u64),
+        graphs_over: bool,
+    ) -> Option<Paced> {
         let (backlog, cap) = level();
         let soft = cap / 2;
         let mut st = ST.lock().unwrap();
@@ -795,10 +850,14 @@ pub mod pl6 {
             st.t_next = None;
             return None;
         }
-        let half = backlog > cap / 4 * 3;
+        let maxwait = maxwait();
+        let over = backlog > cap || graphs_over;
+        let half = backlog > cap / 4 * 3 || (maxwait.is_some() && graphs_over);
         let r = if half { r / 2.0 } else { r };
         let now = Instant::now();
         let target = match st.t_next {
+            // SPIKE PL7: charge the part of the last write above S.
+            None if maxwait.is_some() => now + Duration::from_secs_f64(n.min(backlog - soft) as f64 / r),
             None => now,
             Some(t) => t + Duration::from_secs_f64(n as f64 / r),
         };
@@ -807,16 +866,27 @@ pub mod pl6 {
             let (b, c) = level();
             b <= c / 2
         };
+        // SPIKE PL7: no single wait longer than W_max.
+        let deadline = maxwait.map_or(target, |w| target.min(now + w));
         let (ns, early) = if bug() == 20 {
             (super::fc::wait_while(|| !below()), false)
-        } else if target > now {
-            super::fc::wait_until(target, below)
+        } else if deadline > now {
+            super::fc::wait_until(deadline, below)
         } else {
             (0, false)
         };
+        let cut = !early && deadline < target;
         let mut st = ST.lock().unwrap();
-        st.t_next = if early { None } else { Some(Instant::now().max(target)) };
-        Some(Paced { ns, n, backlog, soft, cap, r, half, early })
+        let release = Instant::now();
+        st.t_next = if early {
+            None
+        } else if bug() == 21 {
+            Some(release)
+        } else {
+            Some(release.max(target))
+        };
+        let debt_ns = st.t_next.map_or(0, |t| t.saturating_duration_since(release).as_nanos() as u64);
+        Some(Paced { ns, n, backlog, soft, cap, r, half, early, cut, debt_ns, over })
     }
 }
 
@@ -10024,6 +10094,109 @@ mod tests {
         println!("pipeline6 test: bug {bug}, paced until {:.2} s", t0.elapsed().as_secs_f64());
         pl6::PACE.store(0, SeqCst);
         pl6::BUG.store(0, SeqCst);
+        pl6::reset();
+    }
+
+    /// SPIKE PL7: the per-wait cap (`FALKORDB_VECTOR_PACE_MAXWAIT_MS`, here 50 ms) after a big
+    /// write. The vector cap is 1,000 (S 500, 3/4 at 750), the merger's rate 2,000 vectors/s, the
+    /// backlog a level the test sets (600: paced at r). A write of 2,000 vectors (1 s at r) is
+    /// followed by writes of 20 (10 ms each), each instant.
+    /// - No single wait is longer than W_max + 15 ms; the write after the big one is cut.
+    /// - The debt is paid: the waits until the debt is gone add up to about (2,000 + the small
+    ///   writes' n) / r, within 10%.
+    /// - The hard cap's wait is at most W_max (and none when the pacer ran); over the vector cap
+    ///   or the graph cap the pacer runs at r / 2.
+    /// - Below S no wait; the first write back above S is charged min(n, backlog - S) / r.
+    ///
+    /// Planted bugs: 21 (`FALKORDB_VECTOR_PACE_BUG=21`, a cut wait's remainder dropped) fails the
+    /// debt check; 22 (the cap not applied to the hard cap's wait) fails the hard-cap check. Run
+    /// by name.
+    #[test]
+    #[ignore = "sets the process-wide pacing state"]
+    #[allow(clippy::too_many_lines)]
+    fn pipeline7_maxwait_debt() {
+        use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+        use std::time::Instant;
+        let bug = std::env::var("FALKORDB_VECTOR_PACE_BUG").ok().and_then(|v| v.parse().ok()).unwrap_or(0u8);
+        pl6::PACE.store(1, SeqCst);
+        pl6::BUG.store(bug, SeqCst);
+        pl6::MAXWAIT_MS.store(50, SeqCst);
+        pl6::reset();
+        let (cap, r, w_max_ms, slack_ms) = (1000u64, 2000.0f64, 50.0f64, 15.0f64);
+        let backlog = AtomicU64::new(600);
+        let level = || (backlog.load(SeqCst), cap);
+        pl6::note_merge(2000, 1_000_000_000);
+        // 0. The first write above S is charged the part of the last write above S: min(200, 100).
+        pl6::written(200);
+        let p = pl6::pace_wait(level).expect("paced above S");
+        let ms = p.ns as f64 / 1e6;
+        assert!((40.0..=50.0 + slack_ms).contains(&ms), "first write above S: {ms:.0} ms, want 100 / r = 50 ms");
+        // 1. The big write, then writes of 20 until the debt is gone.
+        pl6::written(2000);
+        let t0 = Instant::now();
+        let (mut total_ms, mut small_n, mut writes, mut max_ms) = (0.0f64, 0u64, 0, 0.0f64);
+        let mut first_debt_ns = 0u64;
+        loop {
+            let p = pl6::pace_wait(level).expect("paced above S");
+            let ms = p.ns as f64 / 1e6;
+            assert!(
+                ms <= w_max_ms + slack_ms,
+                "write {writes} after the big write: a wait of {ms:.0} ms, over W_max + {slack_ms} = {:.0} ms",
+                w_max_ms + slack_ms
+            );
+            if writes == 0 {
+                assert!(p.cut, "the write after the big one is cut at W_max");
+                first_debt_ns = p.debt_ns;
+            }
+            total_ms += ms;
+            max_ms = max_ms.max(ms);
+            writes += 1;
+            if !p.cut || writes > 200 {
+                break;
+            }
+            pl6::written(20);
+            small_n += 20;
+        }
+        let want_ms = (2000 + small_n) as f64 / r * 1e3;
+        println!(
+            "pipeline7 test: bug {bug}: {writes} writes paid the debt in {:.2} s, waits {total_ms:.0} ms (want {want_ms:.0}), max {max_ms:.1} ms",
+            t0.elapsed().as_secs_f64()
+        );
+        assert!(
+            (0.9 * want_ms..=1.1 * want_ms).contains(&total_ms),
+            "the debt was not paid: waits of {total_ms:.0} ms over {writes} writes, want about (2000 + {small_n}) / r = {want_ms:.0} ms (bug 21 drops the remainder)"
+        );
+        assert!(first_debt_ns > 800_000_000, "the remainder is carried: {} ms", first_debt_ns / 1_000_000);
+        // 2. The hard cap's wait: none when the pacer ran, at most W_max otherwise.
+        let hard = pl6::cap_wait(|| true, false);
+        let Some((ns, cut)) = hard else {
+            panic!("the hard cap's wait is not capped: the writer stops until a publish (bug 22)");
+        };
+        let ms = ns as f64 / 1e6;
+        assert!(cut && (w_max_ms - 5.0..=w_max_ms + slack_ms).contains(&ms), "the hard cap's wait: {ms:.0} ms, cut {cut}");
+        assert_eq!(pl6::cap_wait(|| true, true), Some((0, false)), "no hard-cap wait when the pacer ran");
+        // 3. Over the vector cap, or the graph cap: r / 2, still at most W_max.
+        backlog.store(1500, SeqCst);
+        pl6::written(20);
+        let p = pl6::pace_wait(level).unwrap();
+        assert!(p.over && p.half && (p.r - r / 2.0).abs() < 1.0, "over the vector cap: r / 2");
+        assert!(p.ns as f64 / 1e6 <= w_max_ms + slack_ms);
+        backlog.store(600, SeqCst);
+        pl6::written(20);
+        let p = pl6::pace_wait_ext(level, true).unwrap();
+        assert!(p.over && p.half, "over the graph cap: r / 2");
+        // 4. Below S: no wait, `t_next` resets; back above S, charged min(n, backlog - S) / r.
+        backlog.store(300, SeqCst);
+        pl6::written(20);
+        assert!(pl6::pace_wait(level).is_none(), "below S: no wait");
+        backlog.store(510, SeqCst);
+        pl6::written(20);
+        let p = pl6::pace_wait(level).unwrap();
+        let ms = p.ns as f64 / 1e6;
+        assert!((2.0..=5.0 + slack_ms).contains(&ms), "back above S: {ms:.1} ms, want min(20, 10) / r = 5 ms");
+        pl6::PACE.store(0, SeqCst);
+        pl6::BUG.store(0, SeqCst);
+        pl6::MAXWAIT_MS.store(0, SeqCst);
         pl6::reset();
     }
 

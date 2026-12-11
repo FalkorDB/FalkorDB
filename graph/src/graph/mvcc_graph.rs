@@ -506,13 +506,21 @@ impl MvccGraph {
             return;
         }
         // SPIKE PL6: the paced wait first; the hard cap below stays as the backstop.
+        // SPIKE PL7: with `FALKORDB_VECTOR_PACE_MAXWAIT_MS` the hard cap only paces (see
+        // `pl6::maxwait`), and every pacing decision is logged (ns 0 included).
+        let maxwait = pl6::maxwait().is_some();
+        let mut paced = false;
         if pl6::pace() {
+            let graphs_over = maxwait && self.vector_capped_why().is_some_and(|c| c.4 & 1 != 0);
             let t_start = w4::unix_ns();
-            if let Some(p) = pl6::pace_wait(|| self.vector_backlog()) {
-                if p.ns > 0 {
+            if let Some(p) = pl6::pace_wait_ext(|| self.vector_backlog(), graphs_over) {
+                paced = true;
+                if p.ns > 0 || maxwait {
+                    let reason = if p.cut { "paced_cut" } else { "paced" };
                     fc::LOG.lock().unwrap().push(format!(
-                        "{{\"kind\":\"wait\",\"reason\":\"paced\",\"t_start\":{t_start},\"ns\":{},\"n\":{},\"backlog\":{},\"soft\":{},\"cap\":{},\"r\":{:.0},\"half\":{},\"early\":{}}}",
-                        p.ns, p.n, p.backlog, p.soft, p.cap, p.r, u8::from(p.half), u8::from(p.early)
+                        "{{\"kind\":\"wait\",\"reason\":\"{reason}\",\"t_start\":{t_start},\"ns\":{},\"n\":{},\"backlog\":{},\"soft\":{},\"cap\":{},\"r\":{:.0},\"half\":{},\"early\":{},\"cut\":{},\"debt_ns\":{},\"over\":{},\"graphs_over\":{}}}",
+                        p.ns, p.n, p.backlog, p.soft, p.cap, p.r, u8::from(p.half), u8::from(p.early),
+                        u8::from(p.cut), p.debt_ns, u8::from(p.over), u8::from(graphs_over)
                     ));
                 }
             }
@@ -520,6 +528,22 @@ impl MvccGraph {
         let Some((w_entries, unfolded, unfolded_vecs, main_live, why)) = self.vector_capped_why() else {
             return;
         };
+        // SPIKE PL7: the hard cap's wait is at most W_max, and none when the pacer ran.
+        if let Some((ns, cut)) = pl6::cap_wait(|| self.vector_capped().is_some(), paced) {
+            let reason = match (paced, why) {
+                (true, _) => "over_cap_paced",
+                (false, 1) => "capw_graphs",
+                (false, 2) => "capw_vecs",
+                (false, 3) => "capw_both",
+                _ => "capw",
+            };
+            let t_start = w4::unix_ns();
+            fc::LOG.lock().unwrap().push(format!(
+                "{{\"kind\":\"wait\",\"reason\":\"{reason}\",\"t_start\":{t_start},\"ns\":{ns},\"cut\":{},\"unfolded\":{unfolded},\"backlog\":{unfolded_vecs},\"main_live\":{main_live},\"why\":{why}}}",
+                u8::from(cut)
+            ));
+            return;
+        }
         let t_start = w4::unix_ns();
         let ns = fc::wait_while(|| self.vector_capped().is_some());
         fc::add(fc::WAITS, 1);
