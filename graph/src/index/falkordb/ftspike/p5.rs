@@ -25,16 +25,16 @@ use arcstr::ArcStr;
 use super::backends::{Hybrid, PHASES, PROF};
 use super::counting::{live, uncounted};
 use super::maintenance::{
-    ContainerData, HomeUpdate, MaintenanceJob, spike_delta_terms, spike_set_delta_terms, MaintenanceResult, MergeCandidate, MergeReason,
+    ContainerData, HomeUpdate, MAP_REWRITES, MAP_REWRITE_NANOSECONDS, MaintenanceJob, spike_delta_terms, spike_set_delta_terms, MaintenanceResult, MergeCandidate, MergeReason,
     RebaseStrategy, Store, Tiered, Version,
 };
 use super::buffered::{BufStore, MergeEvent, Prepared};
 use super::query::{Query, imbl_terms_with_prefix, search as segment_search};
 use super::reader::{
-    Want, search_segments, search_tree, search_tree_with, spike_set_merge_runs, top_by_score, tree_df,
+    PRICE_NO_ENTITY, PRICE_NO_NORM, spike_set_pricing, Want, search_segments, search_tree, search_tree_with, spike_set_merge_runs, top_by_score, tree_df,
 };
 use super::segment::{spike_blocked, spike_set_blocked};
-use super::{Doc, DocTerm};
+use super::{Doc, DocTerm, spike_set_slots, spike_slots};
 use crate::index::falkordb::data_structures::cow_btree::{spike_fixed, spike_set_fixed};
 use crate::index::falkordb::text::analyzer::Analyzer;
 use crate::index::falkordb::text::query::{Column, search as tree_search, spike_search_no_slop};
@@ -364,6 +364,10 @@ trait Side: Send + Sync {
     ) -> Vec<(u64, f64)> {
         Vec::new()
     }
+    /// P8: hits come out in document order (the order documents were last indexed), not by id.
+    fn in_document_order(&self) -> bool {
+        false
+    }
 }
 
 struct TreeSide {
@@ -620,15 +624,25 @@ fn candidates_of(version: &Version<Hybrid>) -> Vec<MergeCandidate> {
     version
         .containers
         .iter()
-        .filter_map(|container| match &container.data {
+        .enumerate()
+        .filter_map(|(position, container)| match &container.data {
             ContainerData::Sealed(segment) => Some(MergeCandidate {
+                position,
                 container: container.id,
-                documents: segment.document_ids().len() as u64,
+                documents: segment.doc_count() as u64,
                 live_documents: container.live_documents,
             }),
             ContainerData::Frozen(_) => None,
         })
         .collect()
+}
+
+/// The policy's choice: with slots a merge takes neighbours in document order only.
+fn select(
+    policy: &Tiered,
+    candidates: &[MergeCandidate],
+) -> Option<(MergeReason, Vec<u32>)> {
+    if spike_slots() { policy.select_neighbours(candidates) } else { policy.select(candidates) }
 }
 
 fn frozen_of(version: &Version<Hybrid>) -> usize {
@@ -675,7 +689,7 @@ impl SegmentSide {
                     let MaintenanceResult::Sealed { segment, .. } = &result else {
                         unreachable!()
                     };
-                    let output_documents = segment.document_ids().len() as u64;
+                    let output_documents = segment.doc_count() as u64;
                     let held = store.commit_maintenance(result);
                     events.lock().unwrap().push(Event {
                         reason: None,
@@ -691,7 +705,7 @@ impl SegmentSide {
             threads.push(std::thread::spawn(move || {
                 while !stop.load(Ordering::Relaxed) {
                     let mut chosen = None;
-                    let job = store.next_merge_job(|candidates| match policy.select(candidates) {
+                    let job = store.next_merge_job(|candidates| match select(&policy, candidates) {
                         Some((reason, containers)) => {
                             chosen = Some(reason);
                             containers
@@ -710,7 +724,7 @@ impl SegmentSide {
                         unreachable!()
                     };
                     let output_documents =
-                        output.as_ref().map_or(0, |(_, s)| s.document_ids().len() as u64);
+                        output.as_ref().map_or(0, |(_, s)| s.doc_count() as u64);
                     let held = store.commit_maintenance(result);
                     events.lock().unwrap().push(Event {
                         reason: chosen,
@@ -748,9 +762,10 @@ impl Drop for SegmentSide {
 impl Side for SegmentSide {
     fn name(&self) -> String {
         format!(
-            "segments-{}{}k{}",
+            "segments-{}{}{}k{}",
             if spike_blocked() { "skip-" } else { "" },
             if spike_delta_terms() { "delta-" } else { "" },
+            if spike_slots() { "slots-" } else { "" },
             self.policy.k
         )
     }
@@ -760,8 +775,13 @@ impl Side for SegmentSide {
             (Mode::Plain, "hit set only"),
             (Mode::Alternate, "scored tf-idf, no slop"),
             (Mode::TopScore, "limit 10 by score"),
+            // With slots this is the first 10 in document order: another question, same column.
             (Mode::First, "limit 10 by id, early stop"),
         ]
+    }
+
+    fn in_document_order(&self) -> bool {
+        spike_slots()
     }
 
     fn search_scored(
@@ -829,7 +849,7 @@ impl Side for SegmentSide {
             let version = self.store.snapshot();
             if frozen_of(&version) == 0
                 && self.store.in_flight() == 0
-                && self.policy.select(&candidates_of(&self.store.snapshot())).is_none()
+                && select(&self.policy, &candidates_of(&self.store.snapshot())).is_none()
                 && self.store.in_flight() == 0
             {
                 return;
@@ -1491,6 +1511,173 @@ fn ftp6_agree() {
     spike_set_delta_terms(false);
     spike_set_merge_runs(false);
     spike_set_positions(0);
+    spike_set_slots(false);
+    spike_set_pricing(0);
+}
+
+/// P8, part A: the segment store with documents addressed by slot against a naive scan and
+/// against the tree read through the same cursors. Hits come out in document order, so sets and
+/// scores are compared, not sequences; the sequence is checked to be the document order.
+#[test]
+#[ignore = "spike P8: needs FTB_CORPUS"]
+fn ftp8_agree() {
+    let documents = env_u64("FTB_DOCS", 30_000) as usize;
+    let per_shape = env_u64("FTP_QUERIES", 40) as usize;
+    let lines = load_lines(documents * 3);
+    let configuration = config();
+    let analyzer = &configuration.analyzer;
+    let models: HashMap<u32, ModelDoc> =
+        lines.iter().enumerate().map(|(i, line)| (i as u32, model_doc(analyzer, line))).collect();
+    let queries = query_set(analyzer, &lines[..documents], per_shape, 11);
+    spike_set_fixed(true);
+    spike_set_blocked(true);
+    spike_set_delta_terms(true);
+    spike_set_merge_runs(true);
+    spike_set_slots(true);
+    let tree = TreeSide::new();
+    let seal_tokens = env_u64("FTP_SEAL_TOKENS", 4096) as usize;
+    let k = env_u64("FTP_K", 4) as usize;
+    let segments = SegmentSide::new(&[], seal_tokens, seal_tokens as f64 / 55.0, k, 2);
+    let mut workload = Workload::new(&lines, documents * 3, 7);
+    let mut compared = 0u64;
+    // [same ids, same scores but other ids (ties), scores differ]
+    let mut tops = [0u64; 3];
+    let mut check = |name: &str, workload: &Workload<'_>, at_rest: bool| {
+        if at_rest {
+            segments.rest();
+        }
+        let live = workload.live.len() as u64;
+        assert_eq!(tree.documents(), live, "{name}: tree documents");
+        assert_eq!(segments.documents(), live, "{name}: segment documents");
+        // Writers are stopped, and maintenance keeps the order of the live documents.
+        let version = segments.store.snapshot();
+        version.check_slots();
+        let order = version.entities_in_document_order();
+        let place: HashMap<u64, usize> = order.iter().enumerate().map(|(at, entity)| (*entity, at)).collect();
+        let tree_index = tree.published.load_full();
+        let (mut keys, mut scores) = (0u64, 0u64);
+        for query in &queries {
+            let expected = workload.scan(analyzer, &models, query);
+            for mode in [Mode::CursorHits, Mode::CursorScored] {
+                assert!(tree.search(query, mode) == expected, "{name}: tree {mode:?} differs from the scan");
+            }
+            for mode in [Mode::Plain, Mode::Alternate] {
+                let found = segments.search(query, mode);
+                assert!(
+                    found.windows(2).all(|pair| place[&pair[0]] < place[&pair[1]]),
+                    "{name}: {mode:?} hits are not in document order on {:?}",
+                    query.model
+                );
+                let mut by_id = found;
+                by_id.sort_unstable();
+                assert!(
+                    by_id == expected,
+                    "{name}: {mode:?} differs from the scan on {:?}: {} against {}",
+                    query.model,
+                    by_id.len(),
+                    expected.len()
+                );
+            }
+            // The first in document order, from the scan's hits put in that order.
+            let mut ordered = expected.clone();
+            ordered.sort_unstable_by_key(|entity| place[entity]);
+            ordered.truncate(LIMIT);
+            assert!(
+                segments.search(query, Mode::First) == ordered,
+                "{name}: first {LIMIT} in document order differ from the scan on {:?}",
+                query.model
+            );
+            // Every score against the tree's, by entity.
+            let mut ours = segments.search_scored(query);
+            ours.sort_unstable_by_key(|hit| hit.0);
+            let theirs = tree.search_scored(query);
+            assert_eq!(ours.len(), theirs.len());
+            for (a, b) in ours.iter().zip(&theirs) {
+                assert_eq!(a.0, b.0);
+                assert!(
+                    (a.1 - b.1).abs() <= 1e-9 * a.1.abs().max(1.0),
+                    "{name}: score of {} differs on {:?}: {} against {}",
+                    a.0,
+                    query.model,
+                    a.1,
+                    b.1
+                );
+                scores += 1;
+            }
+            let top = top_by_score(ours, LIMIT);
+            assert!(
+                segments.search(query, Mode::TopScore) == top.iter().map(|hit| hit.0).collect::<Vec<_>>(),
+                "{name}: limit by score is not the best of the scored hits"
+            );
+            let best = top_by_score(theirs, LIMIT);
+            let same_ids = best.iter().map(|hit| hit.0).eq(top.iter().map(|hit| hit.0));
+            let same_scores = best.len() == top.len()
+                && best.iter().zip(&top).all(|(a, b)| (a.1 - b.1).abs() <= 1e-9 * a.1.abs().max(1.0));
+            tops[if same_ids { 0 } else if same_scores { 1 } else { 2 }] += 1;
+            let key_lists: Vec<&String> = match &query.segment {
+                Query::Term(keys) => keys.iter().collect(),
+                Query::And(children) | Query::Or(children) => children.iter().flatten().collect(),
+                Query::Phrase(tokens) => tokens.iter().collect(),
+                Query::Prefix(_) => Vec::new(),
+            };
+            for key in key_lists {
+                assert_eq!(
+                    version.document_frequency(key),
+                    tree_df(&tree_index, key),
+                    "{name}: document frequency of {key:?}"
+                );
+                keys += 1;
+            }
+            compared += expected.len() as u64;
+        }
+        println!(
+            "P8AGREE {name} ({}): {live} live documents, {} queries: every live document is where the entity map says; hit sets (plain and scored) identical to the scan and in document order; first {LIMIT} in document order identical to the scan's; {scores} scores identical to the tree's by cursors; {keys} document frequencies identical to the tree's\n   segments: {}",
+            if at_rest { "at rest" } else { "maintenance running" },
+            queries.len(),
+            segments.state(),
+        );
+    };
+    let run = |workload: &mut Workload<'_>, kind: Kind, commits: usize, per_commit: usize| {
+        for _ in 0..commits {
+            let changes = workload.changes(kind, per_commit);
+            tree.commit(&changes);
+            segments.commit(&changes);
+        }
+    };
+    run(&mut workload, Kind::Create, documents / 2, 1);
+    run(&mut workload, Kind::Create, documents / 200, 100);
+    check("after creates", &workload, false);
+    check("after creates", &workload, true);
+    run(&mut workload, Kind::Update, documents / 4, 1);
+    run(&mut workload, Kind::Update, documents / 400, 100);
+    check("after updates", &workload, false);
+    check("after updates", &workload, true);
+    run(&mut workload, Kind::Delete, documents / 4, 1);
+    run(&mut workload, Kind::Delete, documents / 400, 100);
+    check("after deletes", &workload, false);
+    check("after deletes", &workload, true);
+    run(&mut workload, Kind::Create, documents / 4, 1);
+    run(&mut workload, Kind::Update, documents / 4, 1);
+    run(&mut workload, Kind::Delete, documents / 8, 1);
+    check("after a second round", &workload, false);
+    check("after a second round", &workload, true);
+    println!(
+        "P8AGREE top {LIMIT} by the shared score against the tree by cursors: {} queries with the same ids, {} with the same scores and other ids (ties at the cut), {} with scores that differ",
+        tops[0], tops[1], tops[2]
+    );
+    let events = segments.events.lock().unwrap();
+    println!(
+        "P8AGREE {compared} hits compared in all; {} seals, {} merges; {} entity-map entries rewritten by merge commits",
+        events.iter().filter(|e| e.reason.is_none()).count(),
+        events.iter().filter(|e| e.reason.is_some()).count(),
+        MAP_REWRITES.load(Ordering::Relaxed),
+    );
+    drop(events);
+    spike_set_fixed(false);
+    spike_set_blocked(false);
+    spike_set_delta_terms(false);
+    spike_set_merge_runs(false);
+    spike_set_slots(false);
 }
 
 /// P7, question A: the tree with positions inline (mode 1) and with no positions (mode 2)
@@ -1622,6 +1809,8 @@ fn ftp7_agree() {
     spike_set_fixed(false);
     spike_set_merge_runs(false);
     spike_set_positions(0);
+    spike_set_slots(false);
+    spike_set_pricing(0);
 }
 
 // ---- measurement ---------------------------------------------------------------------------------
@@ -1893,7 +2082,11 @@ impl Run<'_> {
         let mut all = 0xcbf2_9ce4_8422_2325u64;
         let mut hits = 0u64;
         for (i, query) in queries.iter().enumerate() {
-            let found = self.side.search(query, Mode::Plain);
+            let mut found = self.side.search(query, Mode::Plain);
+            if self.side.in_document_order() {
+                // The digest is of the hit set: put it in the order the other sides give it.
+                found.sort_unstable();
+            }
             let hash = hash_ids(&found);
             all = (all ^ hash).wrapping_mul(0x0000_0100_0000_01B3);
             hits += found.len() as u64;
@@ -1911,7 +2104,10 @@ impl Run<'_> {
             let found = self.side.search(query, Mode::First);
             first = (first ^ hash_ids(&found)).wrapping_mul(0x0000_0100_0000_01B3);
         }
-        println!("P6FIRST side={name} stage={label} limit={LIMIT} digest={first:016x}");
+        println!(
+            "P6FIRST side={name} stage={label} limit={LIMIT} digest={first:016x}{}",
+            if self.side.in_document_order() { " (first in document order: not comparable with the first by id)" } else { "" }
+        );
     }
 }
 
@@ -1962,7 +2158,7 @@ fn skip_report(side: &SegmentSide) -> String {
             skip += if segment.is_blocked() { segment.skip_bytes() } else { 0 };
             entries += if segment.is_blocked() { segment.skip_entry_bytes() } else { 0 };
             all += segment.heap_bytes();
-            documents += segment.document_ids().len();
+            documents += segment.doc_count();
         }
     }
     // P7: do the segments' id ranges overlap? Sorted by first id, a segment overlaps when it
@@ -2000,6 +2196,49 @@ fn skip_report(side: &SegmentSide) -> String {
         skip as f64 * 100.0 / all.max(1) as f64,
         entries as f64 / 1e6,
     )
+}
+
+/// P8: where the segment store's bytes are, array by array, per live document.
+fn memory_report(
+    side: &SegmentSide,
+    label: &str,
+) {
+    let version = side.store.snapshot();
+    let live = version.live_documents.max(1) as f64;
+    let mut parts: Vec<(String, usize)> = Vec::new();
+    let mut add = |name: &str, bytes: usize| match parts.iter_mut().find(|(held, _)| held == name) {
+        Some(part) => part.1 += bytes,
+        None => parts.push((name.to_owned(), bytes)),
+    };
+    let (mut held, mut deletes) = (0usize, 0usize);
+    for container in version.containers.iter() {
+        deletes += container.deleted.heap_bytes();
+        if let ContainerData::Sealed(segment) = &container.data {
+            held += segment.doc_count();
+            for (name, bytes) in segment.term_section() {
+                add(&format!("per term: {name}"), bytes);
+            }
+            for (name, bytes) in segment.document_section() {
+                add(&format!("per document: {name}"), bytes);
+            }
+        }
+    }
+    add("delete sets", deletes);
+    add("entity map (document table)", version.document_table.heap_bytes());
+    add("head's document table", version.head.rows.heap_bytes());
+    let total: usize = parts.iter().map(|(_, bytes)| bytes).sum();
+    let listed: Vec<String> = parts
+        .iter()
+        .filter(|(_, bytes)| *bytes > 0)
+        .map(|(name, bytes)| format!("{name} {:.1}", *bytes as f64 / live))
+        .collect();
+    println!(
+        "P8MEM side={} {label}: {} live documents, {held} documents or slots held in sealed segments; B per live document, {:.1} in all (the head's maps and the term table are not in this list): {}",
+        side.name(),
+        version.live_documents,
+        total as f64 / live,
+        listed.join("; ")
+    );
 }
 
 /// P6: the merges of frozen heads into the buffered tree since event `from`.
@@ -2116,6 +2355,11 @@ fn ftp5_measure() {
     spike_set_blocked(side_name == "seg-skip");
     spike_set_delta_terms(segment_side && env_u64("FTP_DELTA_TERMS", 0) == 1);
     spike_set_merge_runs(env_u64("FTP_MERGE", 0) == 1);
+    spike_set_slots(segment_side && env_u64("FTP_SLOTS", 0) == 1);
+    spike_set_pricing(
+        if std::env::var_os("FTP_NO_NORM").is_some() { PRICE_NO_NORM } else { 0 }
+            | if std::env::var_os("FTP_NO_ENTITY").is_some() { PRICE_NO_ENTITY } else { 0 },
+    );
     match side_name.as_str() {
         "buf" => {
             spike_set_fixed(true);
@@ -2175,6 +2419,7 @@ fn ftp5_measure() {
     if let Some(segments) = &segments {
         seen = event_report(segments, "ingest", seen);
         println!("P6S side={} after ingest: {}", segments.name(), skip_report(segments));
+        memory_report(segments, "after ingest");
     }
     // Bytes a token of ingested text takes in the tree at rest, for the write amplification.
     let mut bytes_per_token = 0.0;
@@ -2242,6 +2487,22 @@ fn ftp5_measure() {
             super::maintenance::FOLDS_UNDER_LOCK.load(Ordering::Relaxed)
         );
         println!("P6S side={} at the end: {}", segments.name(), skip_report(segments));
+        memory_report(segments, "at the end");
+        let events = segments.events.lock().unwrap();
+        let sealed: u64 = events.iter().filter(|e| e.reason.is_none()).map(|e| e.output_documents).sum();
+        let merged: u64 = events.iter().filter(|e| e.reason.is_some()).map(|e| e.output_documents).sum();
+        println!(
+            "P8W side={} documents written by seals {sealed}, by merges {merged}: each sealed document was rewritten {:.2} times by merges; {} merge jobs",
+            segments.name(),
+            merged as f64 / sealed.max(1) as f64,
+            events.iter().filter(|e| e.reason.is_some()).count(),
+        );
+        println!(
+            "P8MAP side={} entity-map entries rewritten by merge commits {}, in {:.1} ms under the commit lock in all",
+            segments.name(),
+            MAP_REWRITES.load(Ordering::Relaxed),
+            MAP_REWRITE_NANOSECONDS.load(Ordering::Relaxed) as f64 / 1e6,
+        );
     }
     if let Some(buffered) = &buffered {
         buffered_report(buffered, "after ingest", seen, bytes_per_token);
@@ -2273,4 +2534,6 @@ fn ftp5_measure() {
     spike_set_delta_terms(false);
     spike_set_merge_runs(false);
     spike_set_positions(0);
+    spike_set_slots(false);
+    spike_set_pricing(0);
 }

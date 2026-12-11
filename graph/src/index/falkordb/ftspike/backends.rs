@@ -328,6 +328,13 @@ impl Default for CowDocs {
     }
 }
 
+impl CowDocs {
+    /// P8: bytes of the tree's nodes.
+    pub fn heap_bytes(&self) -> usize {
+        self.0.heap_bytes()
+    }
+}
+
 impl DocsOps for CowDocs {
     fn get(
         &self,

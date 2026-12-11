@@ -15,7 +15,7 @@
 
 use arcstr::ArcStr;
 
-use super::DeleteSet;
+use super::{DeleteSet, spike_slots};
 use super::backends::{Backend, FwdOps, PostOps, TermsOps};
 use super::maintenance::{ContainerData, Head, Version};
 use super::query::Query;
@@ -38,6 +38,20 @@ pub fn spike_set_merge_runs(on: bool) {
 
 pub fn spike_merge_runs() -> bool {
     MERGE_RUNS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Pricing only (the results are then wrong): bit 0 leaves the segments' norm out of the score
+/// (P7), bit 1 leaves a hit's slot in place of its entity id (P8).
+static PRICING: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+pub const PRICE_NO_NORM: u8 = 1;
+pub const PRICE_NO_ENTITY: u8 = 2;
+
+pub fn spike_set_pricing(bits: u8) {
+    PRICING.store(bits, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn pricing(bit: u8) -> bool {
+    PRICING.load(std::sync::atomic::Ordering::Relaxed) & bit != 0
 }
 
 /// Two ascending runs into `out`, ascending; a document both hold gets the sum of its two
@@ -190,6 +204,19 @@ pub trait Place {
     fn none_dead(&self) -> bool {
         false
     }
+    /// The last step over a union's live hits, ascending: the norms when scored. P8: a place
+    /// that addresses documents by slot also puts the entity id in place of the slot here, from
+    /// the row the norm is in. Returns whether it did.
+    fn close(
+        &self,
+        hits: &mut [(u64, f64)],
+        scored: bool,
+    ) -> bool {
+        if scored {
+            self.divide_by_norms(hits);
+        }
+        false
+    }
 }
 
 // ---- a blocked sealed segment -------------------------------------------------------------------
@@ -258,8 +285,7 @@ impl Place for SegmentPlace<'_> {
         &self,
         hits: &mut [(u64, f64)],
     ) {
-        // P7, pricing only: leave the norm out (the scores are then wrong, the hit sets are not).
-        if std::env::var_os("FTP_NO_NORM").is_some() {
+        if pricing(PRICE_NO_NORM) {
             return;
         }
         if spike_merge_runs() {
@@ -273,6 +299,32 @@ impl Place for SegmentPlace<'_> {
 
     fn none_dead(&self) -> bool {
         spike_merge_runs() && self.deleted.len() == 0
+    }
+
+    fn close(
+        &self,
+        hits: &mut [(u64, f64)],
+        scored: bool,
+    ) -> bool {
+        if !spike_slots() {
+            if scored {
+                self.divide_by_norms(hits);
+            }
+            return false;
+        }
+        // One read of the document's row gives both the norm and the entity.
+        let rows = self.segment.rows();
+        let (norm, entity) = (scored && !pricing(PRICE_NO_NORM), !pricing(PRICE_NO_ENTITY));
+        for hit in hits {
+            let row = &rows[hit.0 as usize];
+            if norm {
+                hit.1 /= f64::from(row.maximum_frequency.max(1));
+            }
+            if entity {
+                hit.0 = row.entity;
+            }
+        }
+        true
     }
 }
 
@@ -790,9 +842,7 @@ pub fn evaluate<P: Place>(
                     }
                     out.truncate(kept);
                 }
-                if scored {
-                    place.divide_by_norms(&mut out[start..]);
-                }
+                place.close(&mut out[start..], scored);
             } else {
                 let mut node = UnionNode::new(cursors);
                 while node.doc != u64::MAX && out.len() - start < limit {
@@ -942,6 +992,9 @@ pub fn search_segments<B: Backend>(
     ) else {
         return Hits::new();
     };
+    if spike_slots() {
+        return search_slots(version, &plan, scored, want);
+    }
     let mut out = Hits::new();
     let mut ends = Vec::with_capacity(version.containers.len() + 1);
     for (slot, container) in version.containers.iter().enumerate() {
@@ -986,6 +1039,95 @@ pub fn search_segments<B: Backend>(
     );
     ends.push(out.len());
     finish(out, &ends, want)
+}
+
+/// P8: the search when documents are addressed by slot. The places are read in document order
+/// (the containers in the version's order, the active head last) and each gives its hits by
+/// ascending slot, so the result is the places' results one after the other: nothing is merged
+/// or sorted across places, and a limit stops at the place that fills it. Each hit's slot is
+/// replaced by the entity id from the place's document table. The hits come out in document
+/// order (the order the documents were last indexed), not by entity id.
+fn search_slots<B: Backend>(
+    version: &Version<B>,
+    plan: &Plan,
+    scored: bool,
+    want: Want,
+) -> Hits {
+    let limit = match want {
+        Want::All => usize::MAX,
+        Want::First(k) => k,
+    };
+    let still = |out: &Hits| match want {
+        Want::All => Want::All,
+        Want::First(k) => Want::First(k - out.len()),
+    };
+    // A union read to its end closes its own hits (norm and entity from one row).
+    let closed = matches!(plan, Plan::Union(_)) && want == Want::All;
+    let entity = !pricing(PRICE_NO_ENTITY);
+    let mut out = Hits::new();
+    for container in version.containers.iter() {
+        if out.len() >= limit {
+            return out;
+        }
+        let start = out.len();
+        match &container.data {
+            ContainerData::Frozen(head) => {
+                evaluate(
+                    &HeadPlace {
+                        head: &**head,
+                        dead: vec![&container.deleted],
+                    },
+                    plan,
+                    scored,
+                    still(&out),
+                    &mut out,
+                );
+                if entity {
+                    for hit in &mut out[start..] {
+                        hit.0 = head.rows.get(hit.0).entity;
+                    }
+                }
+            }
+            ContainerData::Sealed(segment) => {
+                evaluate(
+                    &SegmentPlace {
+                        segment,
+                        deleted: &container.deleted,
+                    },
+                    plan,
+                    scored,
+                    still(&out),
+                    &mut out,
+                );
+                if entity && !closed {
+                    let rows = segment.rows();
+                    for hit in &mut out[start..] {
+                        hit.0 = rows[hit.0 as usize].entity;
+                    }
+                }
+            }
+        }
+    }
+    if out.len() >= limit {
+        return out;
+    }
+    let start = out.len();
+    evaluate(
+        &HeadPlace {
+            head: &version.head,
+            dead: Vec::new(),
+        },
+        plan,
+        scored,
+        still(&out),
+        &mut out,
+    );
+    if entity {
+        for hit in &mut out[start..] {
+            hit.0 = version.head.rows.get(hit.0).entity;
+        }
+    }
+    out
 }
 
 /// The same search over one tree-backed index (side A read through the cursors).

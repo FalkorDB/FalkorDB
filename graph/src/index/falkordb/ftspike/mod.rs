@@ -49,10 +49,32 @@ pub struct DocTerm {
     pub positions: Box<[u32]>,
 }
 
-/// Delete set of one segment: copy-on-write per 2^16-id container.
+/// SPIKE P8: a document is addressed as (container, slot); slots are handed out in the order
+/// documents are indexed. Postings, delete sets and the per-container document tables are over
+/// slots, and the entity id is a column of the document table. Set once, before a store exists.
+static SLOTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn spike_set_slots(on: bool) {
+    SLOTS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn spike_slots() -> bool {
+    SLOTS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Bits per chunk of a slot bitmap: a chunk is 4 KiB.
+const CHUNK_BITS: u64 = 1 << 15;
+type Chunk = [u64; (CHUNK_BITS / 64) as usize];
+
+/// Delete set of one container. As built (P1): roaring, copy-on-write per 2^16 ids. With
+/// [`spike_set_slots`] (P8): a plain bitmap over the container's slots in chunks of 2^15 bits;
+/// a version shares every chunk it did not write with the version it forked from, so a published
+/// set never changes and marking a slot copies the chunk list and one chunk at most once per
+/// transaction.
 #[derive(Clone, Default)]
 pub struct DeleteSet {
     containers: Arc<BTreeMap<u64, Arc<RoaringBitmap>>>,
+    chunks: Arc<Vec<Option<Arc<Chunk>>>>,
     len: u64,
 }
 
@@ -61,6 +83,20 @@ impl DeleteSet {
         &mut self,
         id: u64,
     ) {
+        if spike_slots() {
+            let chunks = Arc::make_mut(&mut self.chunks);
+            let chunk = (id / CHUNK_BITS) as usize;
+            if chunks.len() <= chunk {
+                chunks.resize(chunk + 1, None);
+            }
+            let words = Arc::make_mut(chunks[chunk].get_or_insert_with(|| Arc::new([0; (CHUNK_BITS / 64) as usize])));
+            let (word, bit) = (((id % CHUNK_BITS) / 64) as usize, 1u64 << (id % 64));
+            if words[word] & bit == 0 {
+                words[word] |= bit;
+                self.len += 1;
+            }
+            return;
+        }
         let map = Arc::make_mut(&mut self.containers);
         let c = map.entry(id >> 16).or_default();
         if Arc::make_mut(c).insert((id & 0xffff) as u32) {
@@ -68,10 +104,18 @@ impl DeleteSet {
         }
     }
 
+    #[inline]
     pub fn contains(
         &self,
         id: u64,
     ) -> bool {
+        if spike_slots() {
+            return self
+                .chunks
+                .get((id / CHUNK_BITS) as usize)
+                .and_then(Option::as_ref)
+                .is_some_and(|words| words[((id % CHUNK_BITS) / 64) as usize] & (1u64 << (id % 64)) != 0);
+        }
         self.containers
             .get(&(id >> 16))
             .is_some_and(|c| c.contains((id & 0xffff) as u32))
@@ -89,6 +133,26 @@ impl DeleteSet {
         earlier: &Self,
     ) -> Vec<u64> {
         let mut added = Vec::new();
+        if spike_slots() {
+            if Arc::ptr_eq(&self.chunks, &earlier.chunks) {
+                return added;
+            }
+            for (at, chunk) in self.chunks.iter().enumerate() {
+                let Some(words) = chunk else { continue };
+                let old = earlier.chunks.get(at).and_then(Option::as_ref);
+                if old.is_some_and(|old| Arc::ptr_eq(old, words)) {
+                    continue;
+                }
+                for (word, &bits) in words.iter().enumerate() {
+                    let mut new = bits & !old.map_or(0, |old| old[word]);
+                    while new != 0 {
+                        added.push(at as u64 * CHUNK_BITS + word as u64 * 64 + u64::from(new.trailing_zeros()));
+                        new &= new - 1;
+                    }
+                }
+            }
+            return added;
+        }
         if Arc::ptr_eq(&self.containers, &earlier.containers) {
             return added;
         }
@@ -109,6 +173,14 @@ impl DeleteSet {
         &self,
         earlier: &Self,
     ) -> bool {
+        if spike_slots() {
+            return earlier.chunks.iter().enumerate().all(|(at, old)| {
+                let Some(old) = old else { return true };
+                self.chunks.get(at).and_then(Option::as_ref).is_some_and(|words| {
+                    Arc::ptr_eq(old, words) || old.iter().zip(words.iter()).all(|(old, new)| old & !new == 0)
+                })
+            });
+        }
         earlier.containers.iter().all(|(high, old)| {
             self.containers
                 .get(high)
@@ -117,6 +189,10 @@ impl DeleteSet {
     }
 
     pub fn heap_bytes(&self) -> usize {
+        if spike_slots() {
+            return self.chunks.len() * 8
+                + self.chunks.iter().flatten().count() * (std::mem::size_of::<Chunk>() + 16);
+        }
         self.containers
             .values()
             .map(|c| c.serialized_size() + 48)

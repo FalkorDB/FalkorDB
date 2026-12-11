@@ -31,8 +31,8 @@ use super::backends::{
     Backend, DocsOps, FwdOps, PH_DELETE, PH_DOCS, PH_FORWARD, PH_POST_INSERT, PH_POST_REMOVE,
     PH_FORK, PH_PUBLISH, PH_RETIRE, PH_TERMS_DEC, PH_TERMS_INC, PostOps, TermsOps, prof_since,
 };
-use super::segment::Segment;
-use super::{DeleteSet, Doc};
+use super::segment::{DROPPED, NO_ENTITY, Row, Segment};
+use super::{DeleteSet, Doc, spike_slots};
 
 pub type ContainerId = u32;
 
@@ -84,6 +84,69 @@ fn bump_delta(
     }
 }
 
+/// P8: a head's document table. One row per slot, written once by the writer before the version
+/// that counts the slot is published, and never changed: every version of the head shares the
+/// table and reads only the slots below its own count. Chunk `i` holds `1024 << i` rows, so a
+/// row never moves.
+pub struct HeadRows {
+    chunks: [std::sync::OnceLock<Box<[AtomicU64]>>; 22],
+}
+
+impl Default for HeadRows {
+    fn default() -> Self {
+        Self {
+            chunks: [const { std::sync::OnceLock::new() }; 22],
+        }
+    }
+}
+
+impl HeadRows {
+    const FIRST: u64 = 1024;
+
+    fn place(slot: u64) -> (usize, usize) {
+        let chunk = (slot / Self::FIRST + 1).ilog2();
+        (chunk as usize, (slot - Self::FIRST * ((1 << chunk) - 1)) as usize)
+    }
+
+    fn set(
+        &self,
+        slot: u64,
+        row: Row,
+    ) {
+        let (chunk, at) = Self::place(slot);
+        let words = self.chunks[chunk].get_or_init(|| {
+            (0..2 * (Self::FIRST << chunk)).map(|_| AtomicU64::new(0)).collect()
+        });
+        words[2 * at].store(row.entity, Ordering::Relaxed);
+        words[2 * at + 1]
+            .store((u64::from(row.maximum_frequency) << 32) | u64::from(row.tokens), Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub fn get(
+        &self,
+        slot: u64,
+    ) -> Row {
+        let (chunk, at) = Self::place(slot);
+        let words = self.chunks[chunk].get().expect("slot below the head's count");
+        let packed = words[2 * at + 1].load(Ordering::Relaxed);
+        Row {
+            entity: words[2 * at].load(Ordering::Relaxed),
+            maximum_frequency: (packed >> 32) as u32,
+            tokens: packed as u32,
+        }
+    }
+
+    pub fn heap_bytes(&self) -> usize {
+        self.chunks.iter().filter_map(|chunk| chunk.get()).map(|words| words.len() * 8).sum()
+    }
+}
+
+/// P8: entries of the entity map rewritten by merge commits, and the nanoseconds that took
+/// (under the commit lock).
+pub static MAP_REWRITES: AtomicU64 = AtomicU64::new(0);
+pub static MAP_REWRITE_NANOSECONDS: AtomicU64 = AtomicU64::new(0);
+
 fn pack_home(
     home: ContainerId,
     maximum_frequency: u32,
@@ -103,6 +166,10 @@ pub struct Head<B: Backend> {
     /// P7 ([`spike_set_delta_terms`]): per term, documents this head's commits added less
     /// documents they took away, wherever those lived.
     pub df_delta: imbl::OrdMap<Term, i64>,
+    /// P8 ([`spike_slots`]): the document table of this head and how many slots it has handed
+    /// out; `forward` and `postings` are then keyed by slot.
+    pub rows: Arc<HeadRows>,
+    pub slots: u64,
 }
 
 impl<B: Backend> Head<B> {
@@ -114,6 +181,8 @@ impl<B: Backend> Head<B> {
             tokens: 0,
             documents: 0,
             df_delta: imbl::OrdMap::new(),
+            rows: Arc::default(),
+            slots: 0,
         }
     }
 }
@@ -188,6 +257,10 @@ pub enum MaintenanceResult<B: Backend> {
         inputs: Vec<(ContainerId, DeleteSet)>,
         /// `None` when no document survived.
         output: Option<(ContainerId, Arc<Segment>)>,
+        /// P8: per input, each slot's slot in the output.
+        renumbering: Vec<Vec<u32>>,
+        /// P8: `(entity, slot in the output)` of every document the merge moved, by entity.
+        moved: Vec<(u64, u32)>,
     },
 }
 
@@ -210,6 +283,10 @@ impl<B: Backend> Version<B> {
         &self,
         id: ContainerId,
     ) -> Option<usize> {
+        if spike_slots() {
+            // In document order, not by id: a merge's output takes its inputs' place.
+            return self.containers.iter().position(|container| container.id == id);
+        }
         self.containers.binary_search_by_key(&id, |container| container.id).ok()
     }
 
@@ -238,6 +315,9 @@ impl<B: Backend> Version<B> {
         new: Option<Arc<Doc>>,
         container_ids: &AtomicU32,
     ) {
+        if spike_slots() {
+            return self.apply_slots(id, new, container_ids);
+        }
         if B::BATCH {
             return self.apply_batched(id, new, container_ids);
         }
@@ -331,6 +411,159 @@ impl<B: Backend> Version<B> {
         }
         if self.head.tokens >= self.seal_tokens {
             self.freeze(container_ids);
+        }
+    }
+
+    /// P8: `apply` with documents addressed by slot. The old version of `entity`, wherever the
+    /// entity map says it is, is taken out of the head or marked in its container's bitmap; the
+    /// new one gets the head's next slot and a row in the head's table.
+    fn apply_slots(
+        &mut self,
+        entity: u64,
+        new: Option<Arc<Doc>>,
+        container_ids: &AtomicU32,
+    ) {
+        assert!(spike_delta_terms(), "with slots the frequency changes stay in the head");
+        let mut clock = Instant::now();
+        let packed = self.document_table.get(entity);
+        prof_since(PH_DOCS, &mut clock);
+        if let Some(packed) = packed {
+            let (home, slot) = ((packed >> 32) as ContainerId, packed & 0xffff_ffff);
+            let tokens;
+            if home == self.head.id {
+                let old = self.head.forward.get(slot).expect("head document has a forward record");
+                prof_since(PH_FORWARD, &mut clock);
+                for term in &old.terms {
+                    self.head.postings.remove(&term.term, slot);
+                }
+                prof_since(PH_POST_REMOVE, &mut clock);
+                for term in &old.terms {
+                    bump_delta(&mut self.head.df_delta, &term.term, -1);
+                }
+                prof_since(PH_TERMS_DEC, &mut clock);
+                self.head.forward.remove(slot);
+                self.head.tokens -= old.tokens as usize;
+                self.head.documents -= 1;
+                tokens = old.tokens;
+                prof_since(PH_FORWARD, &mut clock);
+            } else {
+                let at = self.container_slot(home).expect("the entity map names a container");
+                let container = &mut Arc::make_mut(&mut self.containers)[at];
+                prof_since(PH_DELETE, &mut clock);
+                match &container.data {
+                    ContainerData::Frozen(head) => {
+                        let old = head.forward.get(slot).expect("frozen document has a record");
+                        for term in &old.terms {
+                            bump_delta(&mut self.head.df_delta, &term.term, -1);
+                        }
+                        tokens = old.tokens;
+                    }
+                    ContainerData::Sealed(segment) => {
+                        segment.for_each_doc_term(slot, |term| bump_delta(&mut self.head.df_delta, term, -1));
+                        tokens = segment.rows()[slot as usize].tokens;
+                    }
+                }
+                prof_since(PH_TERMS_DEC, &mut clock);
+                container.deleted.insert(slot);
+                container.live_documents -= 1;
+                prof_since(PH_DELETE, &mut clock);
+            }
+            if new.is_none() {
+                self.document_table.remove(entity);
+            }
+            self.live_documents -= 1;
+            self.total_tokens -= u64::from(tokens);
+            prof_since(PH_DOCS, &mut clock);
+        }
+        if let Some(document) = new {
+            let slot = self.head.slots;
+            self.head.slots += 1;
+            for term in &document.terms {
+                self.head.postings.insert(&term.term, slot);
+            }
+            prof_since(PH_POST_INSERT, &mut clock);
+            for term in &document.terms {
+                bump_delta(&mut self.head.df_delta, &term.term, 1);
+            }
+            prof_since(PH_TERMS_INC, &mut clock);
+            self.document_table.set(entity, (u64::from(self.head.id) << 32) | slot);
+            prof_since(PH_DOCS, &mut clock);
+            self.head.rows.set(
+                slot,
+                Row {
+                    entity,
+                    maximum_frequency: document.max_freq,
+                    tokens: document.tokens,
+                },
+            );
+            self.head.tokens += document.tokens as usize;
+            self.head.documents += 1;
+            self.live_documents += 1;
+            self.total_tokens += u64::from(document.tokens);
+            self.head.forward.insert(slot, document);
+            prof_since(PH_FORWARD, &mut clock);
+        }
+        if self.head.tokens >= self.seal_tokens {
+            self.freeze(container_ids);
+        }
+    }
+
+    /// P8: the live documents' entities in document order: the containers in their order, each
+    /// by slot, the active head last.
+    pub fn entities_in_document_order(&self) -> Vec<u64> {
+        let mut out = Vec::with_capacity(self.live_documents as usize);
+        let of_head = |head: &Head<B>, deleted: Option<&DeleteSet>, out: &mut Vec<u64>| {
+            for (slot, _) in head.forward.sorted() {
+                if !deleted.is_some_and(|deleted| deleted.contains(slot)) {
+                    out.push(head.rows.get(slot).entity);
+                }
+            }
+        };
+        for container in self.containers.iter() {
+            match &container.data {
+                ContainerData::Frozen(head) => of_head(head, Some(&container.deleted), &mut out),
+                ContainerData::Sealed(segment) => {
+                    for (slot, row) in segment.rows().iter().enumerate() {
+                        if row.entity != NO_ENTITY && !container.deleted.contains(slot as u64) {
+                            out.push(row.entity);
+                        }
+                    }
+                }
+            }
+        }
+        of_head(&self.head, None, &mut out);
+        out
+    }
+
+    /// P8: panics unless every live document is where the entity map says, exactly once.
+    pub fn check_slots(&self) {
+        let order = self.entities_in_document_order();
+        assert_eq!(order.len() as u64, self.live_documents, "live documents against the tables");
+        let mut seen = HashSet::with_capacity(order.len());
+        for &entity in &order {
+            assert!(seen.insert(entity), "entity {entity} is live in two slots");
+            let packed = self.document_table.get(entity).expect("live entity is in the map");
+            let (home, slot) = ((packed >> 32) as ContainerId, packed & 0xffff_ffff);
+            let held = if home == self.head.id {
+                self.head.rows.get(slot).entity
+            } else {
+                let container = &self.containers[self.container_slot(home).expect("mapped container")];
+                assert!(!container.deleted.contains(slot), "the map names a dead slot");
+                match &container.data {
+                    ContainerData::Frozen(head) => head.rows.get(slot).entity,
+                    ContainerData::Sealed(segment) => segment.rows()[slot as usize].entity,
+                }
+            };
+            assert_eq!(held, entity, "the map's slot holds another entity");
+        }
+        for container in self.containers.iter() {
+            let held = match &container.data {
+                ContainerData::Frozen(head) => head.documents as u64,
+                ContainerData::Sealed(segment) => {
+                    segment.rows().iter().filter(|row| row.entity != NO_ENTITY).count() as u64
+                }
+            };
+            assert_eq!(container.live_documents, held - container.deleted.len(), "live count of a container");
         }
     }
 
@@ -431,6 +664,11 @@ impl<B: Backend> Version<B> {
             deleted: DeleteSet::default(),
         };
         let containers = Arc::make_mut(&mut self.containers);
+        if spike_slots() {
+            // The newest documents: last in document order.
+            containers.push(container);
+            return;
+        }
         let at = containers.partition_point(|existing| existing.id < container.id);
         containers.insert(at, container);
     }
@@ -465,7 +703,57 @@ impl<B: Backend> Version<B> {
                 // Same id, same delete set: documents deleted since the freeze stay deleted.
                 entry.data = ContainerData::Sealed(segment.clone());
             }
-            MaintenanceResult::Merged { inputs, output } => {
+            MaintenanceResult::Merged {
+                inputs,
+                output,
+                renumbering,
+                moved,
+            } if spike_slots() => {
+                // The inputs are neighbours: the output takes their place in the order, and
+                // what this version marked in them after the job's snapshot is marked in it.
+                let containers = Arc::make_mut(&mut self.containers);
+                let mut deleted_since = DeleteSet::default();
+                let mut place = None;
+                for (input, (id, snapshot)) in inputs.iter().enumerate() {
+                    let at = containers
+                        .iter()
+                        .position(|container| container.id == *id)
+                        .expect("merge input exists");
+                    assert_eq!(*place.get_or_insert(at), at, "merge inputs are not neighbours in order");
+                    let container = containers.remove(at);
+                    assert!(
+                        container.deleted.is_superset_of(snapshot),
+                        "a delete the merge job saw is missing from this version"
+                    );
+                    for slot in container.deleted.added_since(snapshot) {
+                        let new = renumbering[input][slot as usize];
+                        assert_ne!(new, DROPPED, "a slot marked after the snapshot was dropped by the merge");
+                        deleted_since.insert(u64::from(new));
+                    }
+                }
+                if let Some((output_id, segment)) = output {
+                    let started = Instant::now();
+                    let mut rewritten = 0u64;
+                    for &(entity, slot) in moved {
+                        if !deleted_since.contains(u64::from(slot)) {
+                            self.document_table.set(entity, (u64::from(*output_id) << 32) | u64::from(slot));
+                            rewritten += 1;
+                        }
+                    }
+                    MAP_REWRITES.fetch_add(rewritten, Ordering::Relaxed);
+                    MAP_REWRITE_NANOSECONDS.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                    containers.insert(
+                        place.expect("a merge has inputs"),
+                        Container {
+                            id: *output_id,
+                            data: ContainerData::Sealed(segment.clone()),
+                            live_documents: moved.len() as u64 - deleted_since.len(),
+                            deleted: deleted_since,
+                        },
+                    );
+                }
+            }
+            MaintenanceResult::Merged { inputs, output, .. } => {
                 // What this version deleted from the inputs after the job's snapshot.
                 let mut deleted_since = DeleteSet::default();
                 let containers = Arc::make_mut(&mut self.containers);
@@ -720,8 +1008,24 @@ impl<B: Backend> MaintenanceJob<B> {
             Self::Seal { container, head, terms } => {
                 // Every document of the head as it froze; later deletes stay in the delete set.
                 let documents = head.forward.sorted();
-                let segment =
-                    Segment::build(documents.iter().map(|(id, document)| (*id, &**document)));
+                let segment = if spike_slots() {
+                    // Slots stay as the head handed them out, so the entity map needs no change;
+                    // a slot whose document left the head keeps an empty row until a merge.
+                    let mut rows = vec![
+                        Row {
+                            entity: NO_ENTITY,
+                            maximum_frequency: 0,
+                            tokens: 0,
+                        };
+                        head.slots as usize
+                    ];
+                    for (slot, _) in &documents {
+                        rows[*slot as usize] = head.rows.get(*slot);
+                    }
+                    Segment::build_slots(rows, documents.iter().map(|(slot, document)| (*slot, &**document)))
+                } else {
+                    Segment::build(documents.iter().map(|(id, document)| (*id, &**document)))
+                };
                 let folded = terms.map(|(mut table, onto)| {
                     fold(&mut table, &head.df_delta);
                     (table, onto)
@@ -737,8 +1041,18 @@ impl<B: Backend> MaintenanceJob<B> {
                     .iter()
                     .map(|input| (&*input.segment, &input.deleted))
                     .collect();
-                let merged = Segment::merge(&borrowed);
+                let (merged, renumbering) = Segment::merge_renumbering(&borrowed);
+                let mut moved: Vec<(u64, u32)> = Vec::new();
+                if spike_slots()
+                    && let Some(segment) = &merged
+                {
+                    moved.extend(segment.rows().iter().enumerate().map(|(slot, row)| (row.entity, slot as u32)));
+                    // By entity, so the commit walks the map forward.
+                    moved.sort_unstable();
+                }
                 MaintenanceResult::Merged {
+                    renumbering,
+                    moved,
                     output: merged.map(|segment| (output, Arc::new(segment))),
                     inputs: inputs
                         .into_iter()
@@ -753,6 +1067,8 @@ impl<B: Backend> MaintenanceJob<B> {
 /// A sealed container a merge may take.
 #[derive(Clone, Copy, Debug)]
 pub struct MergeCandidate {
+    /// Where the container is in the version's list (P8: its place in document order).
+    pub position: usize,
     pub container: ContainerId,
     pub documents: u64,
     pub live_documents: u64,
@@ -814,6 +1130,13 @@ impl Tiered {
                 return Some((MergeReason::Level(level), members));
             }
         }
+        self.select_dead(candidates)
+    }
+
+    fn select_dead(
+        &self,
+        candidates: &[MergeCandidate],
+    ) -> Option<(MergeReason, Vec<ContainerId>)> {
         candidates
             .iter()
             .find(|candidate| {
@@ -821,6 +1144,37 @@ impl Tiered {
                     > candidate.documents * self.dead_percent
             })
             .map(|candidate| (MergeReason::Dead, vec![candidate.container]))
+    }
+
+    /// P8: as [`Self::select`] when a merge may only take neighbours in document order. A level
+    /// is full when `k` idle segments of it stand next to one another (`candidates` are in list
+    /// order, and two are neighbours when their positions follow); the first `k` of the lowest
+    /// such run are merged, and the output takes their place.
+    pub fn select_neighbours(
+        &self,
+        candidates: &[MergeCandidate],
+    ) -> Option<(MergeReason, Vec<ContainerId>)> {
+        let mut best: Option<(u32, usize)> = None;
+        let mut start = 0;
+        while start < candidates.len() {
+            let level = self.level(candidates[start].live_documents);
+            let mut end = start + 1;
+            while end < candidates.len()
+                && candidates[end].position == candidates[end - 1].position + 1
+                && self.level(candidates[end].live_documents) == level
+            {
+                end += 1;
+            }
+            if end - start >= self.k && best.is_none_or(|(lowest, _)| level < lowest) {
+                best = Some((level, start));
+            }
+            start = end;
+        }
+        if let Some((level, start)) = best {
+            let members = candidates[start..start + self.k].iter().map(|candidate| candidate.container).collect();
+            return Some((MergeReason::Level(level), members));
+        }
+        self.select_dead(candidates)
     }
 }
 
@@ -919,14 +1273,32 @@ impl<B: Backend> Store<B> {
         };
         if !documents.is_empty() {
             let id = container_ids.fetch_add(1, Ordering::Relaxed);
-            let segment =
-                Segment::build(documents.iter().map(|(id, document)| (*id, &**document)));
+            let segment = if spike_slots() {
+                Segment::build_slots(
+                    documents
+                        .iter()
+                        .map(|(entity, document)| Row {
+                            entity: *entity,
+                            maximum_frequency: document.max_freq,
+                            tokens: document.tokens,
+                        })
+                        .collect(),
+                    documents.iter().enumerate().map(|(slot, (_, document))| (slot as u64, &**document)),
+                )
+            } else {
+                Segment::build(documents.iter().map(|(id, document)| (*id, &**document)))
+            };
             version.terms.bulk_load(segment.terms_with_df().collect());
             version.document_table.bulk_load(
                 documents
                     .iter()
-                    .map(|(document_id, document)| {
-                        (*document_id, pack_home(id, document.max_freq))
+                    .enumerate()
+                    .map(|(slot, (document_id, document))| {
+                        if spike_slots() {
+                            (*document_id, (u64::from(id) << 32) | slot as u64)
+                        } else {
+                            (*document_id, pack_home(id, document.max_freq))
+                        }
                     })
                     .collect(),
             );
@@ -1127,11 +1499,13 @@ impl<B: Backend> Store<B> {
         let candidates: Vec<MergeCandidate> = published
             .containers
             .iter()
-            .filter_map(|container| match &container.data {
+            .enumerate()
+            .filter_map(|(position, container)| match &container.data {
                 ContainerData::Sealed(segment) if !state.in_flight.contains(&container.id) => {
                     Some(MergeCandidate {
+                        position,
                         container: container.id,
-                        documents: segment.document_ids().len() as u64,
+                        documents: segment.doc_count() as u64,
                         live_documents: container.live_documents,
                     })
                 }
@@ -1141,6 +1515,11 @@ impl<B: Backend> Store<B> {
         let chosen = select(&candidates);
         if chosen.is_empty() {
             return None;
+        }
+        let mut chosen = chosen;
+        if spike_slots() {
+            // A merge reads its inputs in document order.
+            chosen.sort_unstable_by_key(|id| published.container_slot(*id));
         }
         let mut inputs = Vec::with_capacity(chosen.len());
         for id in chosen {

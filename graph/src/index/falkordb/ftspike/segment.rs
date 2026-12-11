@@ -28,7 +28,27 @@ pub struct Segment {
     doc_tokens: Box<[u32]>,
     doc_off: Box<[u64]>, // len = docs + 1
     doc_terms: Box<[u8]>,
+    /// P8 ([`super::spike_set_slots`]): the document table, one row per slot; postings then
+    /// carry slots, and `doc_ids`, `doc_max` and `doc_tokens` are empty.
+    rows: Box<[Row]>,
+    slots: bool,
 }
+
+/// P8: one document of a container, at its slot.
+#[derive(Clone, Copy, Debug)]
+#[repr(C)]
+pub struct Row {
+    /// [`NO_ENTITY`] for a slot whose document left the head before it was sealed.
+    pub entity: u64,
+    pub maximum_frequency: u32,
+    /// The document's length in tokens (BM25 would read it).
+    pub tokens: u32,
+}
+
+pub const NO_ENTITY: u64 = u64::MAX;
+
+/// In a merge's renumbering: the slot's document did not survive.
+pub const DROPPED: u32 = u32::MAX;
 
 fn put_varint(
     out: &mut Vec<u8>,
@@ -179,6 +199,22 @@ impl Arrays {
 impl Segment {
     /// Documents in strictly ascending id order.
     pub fn build<'a>(docs: impl Iterator<Item = (u64, &'a Doc)>) -> Self {
+        Self::build_with(docs, None)
+    }
+
+    /// P8: `rows` is the container's document table; `docs` are the documents still held, by
+    /// ascending slot.
+    pub fn build_slots<'a>(
+        rows: Vec<Row>,
+        docs: impl Iterator<Item = (u64, &'a Doc)>,
+    ) -> Self {
+        Self::build_with(docs, Some(rows))
+    }
+
+    fn build_with<'a>(
+        docs: impl Iterator<Item = (u64, &'a Doc)>,
+        rows: Option<Vec<Row>>,
+    ) -> Self {
         let blocked = spike_blocked();
         let mut per_term: HashMap<Term, Building, ahash::RandomState> = HashMap::default();
         let mut ids = Vec::new();
@@ -187,9 +223,14 @@ impl Segment {
         let mut doc_term_lists: Vec<Vec<Term>> = Vec::new();
         let mut position_bytes = Vec::new();
         for (id, doc) in docs {
-            ids.push(id);
-            maxes.push(doc.max_freq);
-            token_counts.push(doc.tokens);
+            if rows.is_some() {
+                // Slots with no document keep an empty term list.
+                doc_term_lists.resize_with(id as usize, Vec::new);
+            } else {
+                ids.push(id);
+                maxes.push(doc.max_freq);
+                token_counts.push(doc.tokens);
+            }
             let mut list = Vec::with_capacity(doc.terms.len());
             for t in &doc.terms {
                 let b = per_term.entry(t.term.clone()).or_default();
@@ -203,6 +244,9 @@ impl Segment {
                 list.push(t.term.clone());
             }
             doc_term_lists.push(list);
+        }
+        if let Some(rows) = &rows {
+            doc_term_lists.resize_with(rows.len(), Vec::new);
         }
         let mut terms: Vec<(Term, Building)> = per_term.into_iter().collect();
         terms.sort_unstable_by(|a, b| a.0.cmp(&b.0));
@@ -244,7 +288,35 @@ impl Segment {
             doc_tokens: token_counts.into(),
             doc_off: doc_off.into(),
             doc_terms: doc_terms.into(),
+            slots: rows.is_some(),
+            rows: rows.unwrap_or_default().into(),
         }
+    }
+
+    /// Where document `id` sits in the per-document arrays: the id itself when ids are slots.
+    #[inline]
+    fn slot_of(
+        &self,
+        id: u64,
+    ) -> Option<usize> {
+        if self.slots {
+            ((id as usize) < self.rows.len()).then_some(id as usize)
+        } else {
+            self.doc_ids.binary_search(&id).ok()
+        }
+    }
+
+    #[inline]
+    fn maximum_at(
+        &self,
+        slot: usize,
+    ) -> u32 {
+        if self.slots { self.rows[slot].maximum_frequency } else { self.doc_max[slot] }
+    }
+
+    /// P8: the document table.
+    pub fn rows(&self) -> &[Row] {
+        &self.rows
     }
 
     /// `(id, frequency, encoded position deltas)` of every posting of term `ordinal`, ascending,
@@ -283,8 +355,9 @@ impl Segment {
         self.df.len()
     }
 
+    /// Documents held, or with slots the slots (a slot may hold no document).
     pub fn doc_count(&self) -> usize {
-        self.doc_ids.len()
+        if self.slots { self.rows.len() } else { self.doc_ids.len() }
     }
 
     fn term(
@@ -322,7 +395,7 @@ impl Segment {
         id: u64,
         mut f: impl FnMut(&str),
     ) {
-        let Ok(d) = self.doc_ids.binary_search(&id) else {
+        let Some(d) = self.slot_of(id) else {
             return;
         };
         let (mut at, end) = (self.doc_off[d] as usize, self.doc_off[d + 1] as usize);
@@ -344,8 +417,8 @@ impl Segment {
         };
         if self.blocked {
             return self.for_each_raw(i, |id, freq, _| {
-                let d = self.doc_ids.binary_search(&id).expect("posting of a held doc");
-                f(id, freq, self.doc_max[d]);
+                let d = self.slot_of(id).expect("posting of a held doc");
+                f(id, freq, self.maximum_at(d));
             });
         }
         let (mut at, end) = (self.post_off[i] as usize, self.post_off[i + 1] as usize);
@@ -356,8 +429,8 @@ impl Segment {
             for _ in 0..freq {
                 get_varint(&self.postings, &mut at);
             }
-            let d = self.doc_ids.binary_search(&id).expect("posting of a held doc");
-            f(id, freq, self.doc_max[d]);
+            let d = self.slot_of(id).expect("posting of a held doc");
+            f(id, freq, self.maximum_at(d));
         }
     }
 
@@ -365,6 +438,9 @@ impl Segment {
 
     /// P4: tokens of every document this segment holds (deleted or not).
     pub fn total_tokens(&self) -> u64 {
+        if self.slots {
+            return self.rows.iter().map(|row| u64::from(row.tokens)).sum();
+        }
         self.doc_tokens.iter().map(|&t| u64::from(t)).sum()
     }
 
@@ -378,7 +454,10 @@ impl Segment {
         &self,
         id: u64,
     ) -> Option<(u32, u32)> {
-        let slot = self.doc_ids.binary_search(&id).ok()?;
+        let slot = self.slot_of(id)?;
+        if self.slots {
+            return Some((self.rows[slot].maximum_frequency, self.rows[slot].tokens));
+        }
         Some((self.doc_max[slot], self.doc_tokens[slot]))
     }
 
@@ -401,8 +480,8 @@ impl Segment {
                     position += get_varint(bytes, &mut at) as u32;
                     positions.push(position);
                 }
-                let slot = self.doc_ids.binary_search(&id).expect("posting of a held doc");
-                visit(id, frequency, self.doc_max[slot], &positions);
+                let slot = self.slot_of(id).expect("posting of a held doc");
+                visit(id, frequency, self.maximum_at(slot), &positions);
             });
         }
         let (mut at, end) = (
@@ -420,8 +499,8 @@ impl Segment {
                 position += get_varint(&self.postings, &mut at) as u32;
                 positions.push(position);
             }
-            let slot = self.doc_ids.binary_search(&id).expect("posting of a held doc");
-            visit(id, frequency, self.doc_max[slot], &positions);
+            let slot = self.slot_of(id).expect("posting of a held doc");
+            visit(id, frequency, self.maximum_at(slot), &positions);
         }
     }
 
@@ -429,9 +508,30 @@ impl Segment {
     /// encoded postings (position bytes are copied, never decoded). `None` when no document
     /// survives. The caller guarantees a document id is live in at most one input (D1).
     pub fn merge(inputs: &[(&Segment, &DeleteSet)]) -> Option<Self> {
+        Self::merge_renumbering(inputs).0
+    }
+
+    /// [`Self::merge`]. P8, with slots: the inputs are neighbours in document order and are
+    /// given in that order; the survivors are numbered densely in it, and the second value is,
+    /// per input, each slot's slot in the output ([`DROPPED`] when its document did not
+    /// survive). No run is sorted: the inputs' runs follow one another.
+    pub fn merge_renumbering(inputs: &[(&Segment, &DeleteSet)]) -> (Option<Self>, Vec<Vec<u32>>) {
+        let slots = super::spike_slots();
         // (id, input, slot in the input), ascending by id.
         let mut documents: Vec<(u64, usize, usize)> = Vec::new();
+        let mut renumbering: Vec<Vec<u32>> = Vec::new();
         for (input, (segment, deleted)) in inputs.iter().enumerate() {
+            if slots {
+                let mut new = vec![DROPPED; segment.rows.len()];
+                for (slot, row) in segment.rows.iter().enumerate() {
+                    if row.entity != NO_ENTITY && !deleted.contains(slot as u64) {
+                        new[slot] = documents.len() as u32;
+                        documents.push((documents.len() as u64, input, slot));
+                    }
+                }
+                renumbering.push(new);
+                continue;
+            }
             for (slot, &id) in segment.doc_ids.iter().enumerate() {
                 if !deleted.contains(id) {
                     documents.push((id, input, slot));
@@ -439,11 +539,13 @@ impl Segment {
             }
         }
         if documents.is_empty() {
-            return None;
+            return (None, renumbering);
         }
-        documents.sort_unstable();
-        for pair in documents.windows(2) {
-            assert_ne!(pair[0].0, pair[1].0, "document live in two merge inputs (D1)");
+        if !slots {
+            documents.sort_unstable();
+            for pair in documents.windows(2) {
+                assert_ne!(pair[0].0, pair[1].0, "document live in two merge inputs (D1)");
+            }
         }
 
         // The union of the dictionaries, in term order.
@@ -454,7 +556,6 @@ impl Segment {
                 union.entry(segment.term(ordinal)).or_default().push((input, ordinal));
             }
         }
-        const DROPPED: u32 = u32::MAX;
         let mut new_ordinal: Vec<Vec<u32>> = inputs
             .iter()
             .map(|(segment, _)| vec![DROPPED; segment.term_count()])
@@ -471,6 +572,15 @@ impl Segment {
             entries.clear();
             for &(input, ordinal) in sources {
                 let (segment, deleted) = inputs[input];
+                if slots {
+                    let new = &renumbering[input];
+                    segment.for_each_raw(ordinal, |id, frequency, position_bytes| {
+                        if new[id as usize] != DROPPED {
+                            entries.push((u64::from(new[id as usize]), frequency, position_bytes));
+                        }
+                    });
+                    continue;
+                }
                 segment.for_each_raw(ordinal, |id, frequency, position_bytes| {
                     if !deleted.contains(id) {
                         entries.push((id, frequency, position_bytes));
@@ -480,7 +590,9 @@ impl Segment {
             if entries.is_empty() {
                 continue;
             }
-            entries.sort_unstable_by_key(|entry| entry.0);
+            if !slots {
+                entries.sort_unstable_by_key(|entry| entry.0);
+            }
             let ordinal = arrays.df.len() as u32;
             for &(input, old) in sources {
                 new_ordinal[input][old] = ordinal;
@@ -499,11 +611,16 @@ impl Segment {
         let mut doc_tokens = Vec::with_capacity(documents.len());
         let mut doc_off = vec![0u64];
         let mut doc_terms = Vec::new();
+        let mut rows = Vec::with_capacity(if slots { documents.len() } else { 0 });
         for &(id, input, slot) in &documents {
             let segment = inputs[input].0;
-            doc_ids.push(id);
-            doc_max.push(segment.doc_max[slot]);
-            doc_tokens.push(segment.doc_tokens[slot]);
+            if slots {
+                rows.push(segment.rows[slot]);
+            } else {
+                doc_ids.push(id);
+                doc_max.push(segment.doc_max[slot]);
+                doc_tokens.push(segment.doc_tokens[slot]);
+            }
             let (mut at, end) = (
                 segment.doc_off[slot] as usize,
                 segment.doc_off[slot + 1] as usize,
@@ -519,7 +636,7 @@ impl Segment {
             }
             doc_off.push(doc_terms.len() as u64);
         }
-        Some(Self {
+        let merged = Self {
             term_bytes: term_bytes.into(),
             term_off: term_off.into(),
             df: arrays.df.into(),
@@ -535,7 +652,10 @@ impl Segment {
             doc_tokens: doc_tokens.into(),
             doc_off: doc_off.into(),
             doc_terms: doc_terms.into(),
-        })
+            rows: rows.into(),
+            slots,
+        };
+        (Some(merged), renumbering)
     }
 
     // ---- spike P5 additions: what the minimal query path reads --------------------------------
@@ -624,11 +744,29 @@ impl Segment {
             + self.positions.len()
             + self.skip_off.len() * 4
             + self.skip.len() * std::mem::size_of::<Skip>()
-            + self.doc_ids.len() * 8
-            + self.doc_max.len() * 4
-            + self.doc_tokens.len() * 4
-            + self.doc_off.len() * 8
-            + self.doc_terms.len()
+            + self.document_section().iter().map(|(_, bytes)| bytes).sum::<usize>()
+    }
+
+    /// P8: the per-document arrays and their bytes.
+    pub fn document_section(&self) -> [(&'static str, usize); 6] {
+        [
+            ("ids (8 B)", self.doc_ids.len() * 8),
+            ("maximum frequency (4 B)", self.doc_max.len() * 4),
+            ("tokens (4 B)", self.doc_tokens.len() * 4),
+            ("rows: entity, maximum frequency, tokens (16 B)", self.rows.len() * std::mem::size_of::<Row>()),
+            ("term-list offsets (8 B)", self.doc_off.len() * 8),
+            ("term lists", self.doc_terms.len()),
+        ]
+    }
+
+    /// P8: the per-term arrays and their bytes.
+    pub fn term_section(&self) -> [(&'static str, usize); 4] {
+        [
+            ("dictionary", self.term_bytes.len() + self.term_off.len() * 4 + self.df.len() * 4 + self.post_off.len() * 8),
+            ("postings (documents, frequencies)", self.postings.len()),
+            ("positions", self.positions.len() + self.pos_off.len() * 8),
+            ("skip data", self.skip_off.len() * 4 + self.skip.len() * std::mem::size_of::<Skip>()),
+        ]
     }
 }
 
@@ -697,6 +835,12 @@ impl Segment {
         &self,
         hits: &mut [(u64, f64)],
     ) {
+        if self.slots {
+            for hit in hits {
+                hit.1 /= f64::from(self.rows[hit.0 as usize].maximum_frequency.max(1));
+            }
+            return;
+        }
         let mut at = 0;
         for hit in hits {
             let ids = &self.doc_ids[at..];
@@ -717,7 +861,7 @@ impl Segment {
         &self,
         id: u64,
     ) -> u32 {
-        self.doc_max[self.doc_ids.binary_search(&id).expect("held")]
+        self.maximum_at(self.slot_of(id).expect("held"))
     }
 }
 
