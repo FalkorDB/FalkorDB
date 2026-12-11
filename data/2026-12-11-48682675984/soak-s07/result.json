@@ -1,0 +1,116 @@
+{
+  "schema": 1,
+  "check": "soak-s07",
+  "verdict": "pass",
+  "confirmed": false,
+  "summary": "1 of 1 scenarios measured, nightly (300 s per side); no regression; 7 p99 shift(s) reported, not gated (largest s07 account_create 0.01x)",
+  "candidate": {
+    "image": "ghcr.io/falkordb/falkordb-server@sha256:9edc435ed5192b64d3fbfa6626c405351913677210a35d8a7bde9390bba12627",
+    "commit": "fb66dab9e8a73a4e8c068bd32b4732b137cfa3c7",
+    "label": "main@fb66dab"
+  },
+  "baseline": {
+    "image": "falkordb/falkordb-server@sha256:a8fb264e6b90db5c1e6e3a42af5128efcc13590ce2ca8e65d870b456806f24de",
+    "commit": "617955cf660770f33e69fb9765e8b75df03636c1",
+    "label": "6.2.1"
+  },
+  "machine": {
+    "runner": "gce",
+    "type": "n4-standard-16",
+    "cpu": "INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.10GHz",
+    "cores": 16
+  },
+  "started": "2026-12-11T00:50:27Z",
+  "finished": "2026-12-11T01:03:41Z",
+  "findings": [
+    {
+      "name": "s07 transfer_peak",
+      "metric": "throughput",
+      "candidate": 7041.846154,
+      "baseline": 2963.56044,
+      "ratio": 2.376144,
+      "threshold": 0.7,
+      "direction": "lower_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "s07 account_create (p99 shift, not gated)",
+      "metric": "p99_ms",
+      "candidate": 1.566621,
+      "baseline": 208.548099,
+      "ratio": 0.007512,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    },
+    {
+      "name": "s07 account_delete_own (p99 shift, not gated)",
+      "metric": "p99_ms",
+      "candidate": 1.835546,
+      "baseline": 221.312911,
+      "ratio": 0.008294,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    },
+    {
+      "name": "s07 read_point (p99 shift, not gated)",
+      "metric": "p99_ms",
+      "candidate": 0.668585,
+      "baseline": 63.561762,
+      "ratio": 0.010519,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    },
+    {
+      "name": "s07 edge_delete (p99 shift, not gated)",
+      "metric": "p99_ms",
+      "candidate": 3.195729,
+      "baseline": 230.253952,
+      "ratio": 0.013879,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    },
+    {
+      "name": "s07 transfer (p99 shift, not gated)",
+      "metric": "p99_ms",
+      "candidate": 1.363837,
+      "baseline": 96.338424,
+      "ratio": 0.014157,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    },
+    {
+      "name": "s07 fail_expected_constraint (p99 shift, not gated)",
+      "metric": "p99_ms",
+      "candidate": 4.052958,
+      "baseline": 204.45892,
+      "ratio": 0.019823,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    },
+    {
+      "name": "s07 fail_expected_division (p99 shift, not gated)",
+      "metric": "p99_ms",
+      "candidate": 6.26579,
+      "baseline": 249.234283,
+      "ratio": 0.02514,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    }
+  ],
+  "error": null,
+  "incomplete": null,
+  "broken": [],
+  "artifacts": [
+    "raw/rows.csv",
+    "raw/runs.csv",
+    "raw/s07_mvcc_consistency",
+    "raw/servers.json"
+  ]
+}

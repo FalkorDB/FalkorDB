@@ -1,0 +1,196 @@
+{
+  "schema": 1,
+  "check": "soak-s06",
+  "verdict": "pass",
+  "confirmed": false,
+  "summary": "1 of 1 scenarios measured, nightly (300 s per side); no regression; 5 p99 shift(s) reported, not gated (largest s06 lookup_junction 0.00x)",
+  "candidate": {
+    "image": "ghcr.io/falkordb/falkordb-server@sha256:9edc435ed5192b64d3fbfa6626c405351913677210a35d8a7bde9390bba12627",
+    "commit": "fb66dab9e8a73a4e8c068bd32b4732b137cfa3c7",
+    "label": "main@fb66dab"
+  },
+  "baseline": {
+    "image": "falkordb/falkordb-server@sha256:a8fb264e6b90db5c1e6e3a42af5128efcc13590ce2ca8e65d870b456806f24de",
+    "commit": "617955cf660770f33e69fb9765e8b75df03636c1",
+    "label": "6.2.1"
+  },
+  "machine": {
+    "runner": "gce",
+    "type": "n4-standard-16",
+    "cpu": "INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.10GHz",
+    "cores": 16
+  },
+  "started": "2026-12-11T00:52:17Z",
+  "finished": "2026-12-11T01:03:29Z",
+  "findings": [
+    {
+      "name": "s06 lookup_author",
+      "metric": "throughput",
+      "candidate": 89.943333,
+      "baseline": 13.85906,
+      "ratio": 6.489858,
+      "threshold": 0.7,
+      "direction": "lower_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "s06 lookup_junction",
+      "metric": "throughput",
+      "candidate": 60.03,
+      "baseline": 9.362126,
+      "ratio": 6.412005,
+      "threshold": 0.7,
+      "direction": "lower_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "s06 lookup_cited_by",
+      "metric": "throughput",
+      "candidate": 120.0,
+      "baseline": 18.76412,
+      "ratio": 6.395184,
+      "threshold": 0.7,
+      "direction": "lower_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "s06 lookup_paper",
+      "metric": "throughput",
+      "candidate": 179.456667,
+      "baseline": 28.162791,
+      "ratio": 6.372119,
+      "threshold": 0.7,
+      "direction": "lower_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "s06 lookup_cites_out",
+      "metric": "throughput",
+      "candidate": 150.049834,
+      "baseline": 23.879195,
+      "ratio": 6.283706,
+      "threshold": 0.7,
+      "direction": "lower_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "s06 write_create_draft",
+      "metric": "throughput",
+      "candidate": 8.44,
+      "baseline": 1.591973,
+      "ratio": 5.301597,
+      "threshold": 0.7,
+      "direction": "lower_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "s06 write_delete_draft",
+      "metric": "throughput",
+      "candidate": 3.533333,
+      "baseline": 0.688136,
+      "ratio": 5.134647,
+      "threshold": 0.7,
+      "direction": "lower_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "s06 write_set_views",
+      "metric": "throughput",
+      "candidate": 12.026667,
+      "baseline": 2.344595,
+      "ratio": 5.129529,
+      "threshold": 0.7,
+      "direction": "lower_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "s06 write_delete_draft",
+      "metric": "p50_ms",
+      "candidate": 1.187303,
+      "baseline": 3.324837,
+      "ratio": 0.357101,
+      "threshold": 2.0,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "s06 an_shortestPath",
+      "metric": "p50_ms",
+      "candidate": 13.835113,
+      "baseline": 33.066655,
+      "ratio": 0.418401,
+      "threshold": 2.0,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "s06 an_shortestPath",
+      "metric": "throughput",
+      "candidate": 1.326667,
+      "baseline": 0.73913,
+      "ratio": 1.794902,
+      "threshold": 0.7,
+      "direction": "lower_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "s06 lookup_junction (p99 shift, not gated)",
+      "metric": "p99_ms",
+      "candidate": 0.799021,
+      "baseline": 1993.543954,
+      "ratio": 0.000401,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    },
+    {
+      "name": "s06 lookup_paper (p99 shift, not gated)",
+      "metric": "p99_ms",
+      "candidate": 0.723698,
+      "baseline": 902.856949,
+      "ratio": 0.000802,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    },
+    {
+      "name": "s06 lookup_cites_out (p99 shift, not gated)",
+      "metric": "p99_ms",
+      "candidate": 0.799021,
+      "baseline": 902.856949,
+      "ratio": 0.000885,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    },
+    {
+      "name": "s06 lookup_cited_by (p99 shift, not gated)",
+      "metric": "p99_ms",
+      "candidate": 0.831301,
+      "baseline": 920.914088,
+      "ratio": 0.000903,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    },
+    {
+      "name": "s06 lookup_author (p99 shift, not gated)",
+      "metric": "p99_ms",
+      "candidate": 3.391334,
+      "baseline": 920.914088,
+      "ratio": 0.003683,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    }
+  ],
+  "error": null,
+  "incomplete": null,
+  "broken": [],
+  "artifacts": [
+    "raw/rows.csv",
+    "raw/runs.csv",
+    "raw/s06_large_analytics",
+    "raw/servers.json"
+  ]
+}
