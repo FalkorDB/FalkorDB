@@ -704,6 +704,13 @@ fn pl_tick() {
         let Some(set) = read.falkordb_index.vector_set(&key) else {
             continue;
         };
+        // SPIKE PL4: the quiet second seals the open P (`pl4_claim_fold`, from the merge starter).
+        if vector::pl::v4() {
+            if set.pl2_idle() && set.pl4_open().is_some() {
+                mvcc.start_vector_merges(&read);
+            }
+            continue;
+        }
         // SPIKE PL2: the quiet second releases a head run below the minimum.
         if vector::pl::v2() {
             if set.pl2_idle() && !set.frozen.is_empty() && !set.merge_running() {
@@ -761,7 +768,16 @@ fn run_pl_fold(t: PlTask) {
     }
     let ns_wall = wall.elapsed().as_nanos() as u64;
     let (p_live, p_span) = (p.live(), p.span);
-    p.pl.set_ready();
+    // SPIKE PL4: P is sealed only once it holds the minimum or `P_MAX`; otherwise it stays the
+    // open P, the next step's base.
+    let sealed = if vector::pl::v4() {
+        read.falkordb_index
+            .vector_set(&t.key)
+            .is_some_and(|s| s.pl4_seal_if_full(&p, false))
+    } else {
+        p.pl.set_ready();
+        true
+    };
     // SPIKE PL2: P froze when its newest input did (the quiet second reads it).
     let t_in = t.run.iter().map(|g| g.pl.t_frozen.load(std::sync::atomic::Ordering::SeqCst)).max().unwrap_or(0);
     p.pl.t_frozen.store(t_in, std::sync::atomic::Ordering::SeqCst);
@@ -820,11 +836,11 @@ fn run_pl_fold(t: PlTask) {
             "{{\"kind\":\"plfold\",\"refold\":{},\"t_push\":{},\"t_start\":{},\"t_end\":{},",
             "\"published\":{},\"inputs\":{},\"in_entries\":{},\"in_spans\":{},\"vectors\":{},",
             "\"ns_cpu\":{},\"ns_wall\":{},\"dist\":{},\"p_live\":{},\"p_span\":{},\"at\":{},",
-            "\"out_of_order\":{},\"list_len\":{},\"ns_pub_hold\":{}}}"
+            "\"out_of_order\":{},\"list_len\":{},\"ns_pub_hold\":{},\"sealed\":{}}}"
         ),
         u8::from(t.refold), t.t_push, t_start, w4::unix_ns(), u8::from(placed.is_some()),
         t.run.len(), in_entries, in_spans, n, cpu, ns_wall, dist, p_live, p_span, at,
-        u8::from(ooo), len, ns_hold,
+        u8::from(ooo), len, ns_hold, u8::from(sealed),
     ));
     drop(read);
     fc::notify();

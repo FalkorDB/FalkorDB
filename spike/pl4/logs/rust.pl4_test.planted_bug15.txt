@@ -1,0 +1,15 @@
+
+running 1 test
+
+thread 'index::falkordb::vector::tests::pipeline4_continuous_fold_and_seal' (58338821) panicked at graph/src/index/falkordb/vector.rs:9180:13:
+write 1: the merger never takes the open P (bug 15)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test index::falkordb::vector::tests::pipeline4_continuous_fold_and_seal ... FAILED
+
+failures:
+
+failures:
+    index::falkordb::vector::tests::pipeline4_continuous_fold_and_seal
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 959 filtered out; finished in 0.12s
+

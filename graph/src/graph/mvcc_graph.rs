@@ -313,6 +313,41 @@ impl MvccGraph {
             // been marked ready), then a re-fold behind a running merge.
             // SPIKE PL2: the merger first (it pops the ready head run once it holds the
             // minimum, or after the quiet second), then one fold while more than N graphs wait.
+            // SPIKE PL4: the next fold step (one at a time: it seals on the way), then the
+            // merger (the sealed head alone), then the list's composition is noted.
+            if crate::index::falkordb::vector::pl::v4() {
+                use crate::index::falkordb::vector::{pl, VectorSet};
+                online_build::pl_register(Arc::downgrade(self), key);
+                if let Some(run) = set.pl4_claim_fold() {
+                    online_build::pl_push(Arc::downgrade(self), key.clone(), run, false);
+                }
+                if set.wants_merge() && set.try_begin_merge() {
+                    let run = set.pl_merge_run();
+                    let claimed = !run.is_empty() && VectorSet::pl_claim_all(&run);
+                    if claimed {
+                        for g in &run {
+                            g.pl.set_by_merger();
+                        }
+                    }
+                    if !claimed
+                        || !online_build::enqueue_vector_merge_pl(
+                            Arc::downgrade(self),
+                            key.clone(),
+                            run.clone(),
+                        )
+                    {
+                        if claimed {
+                            for g in &run {
+                                g.pl.release();
+                            }
+                        }
+                        set.merging_flag()
+                            .store(false, std::sync::atomic::Ordering::SeqCst);
+                    }
+                }
+                pl::comp(set.pl4_comp());
+                continue;
+            }
             if crate::index::falkordb::vector::pl::v2() {
                 use crate::index::falkordb::vector::{pl, VectorSet};
                 online_build::pl_register(Arc::downgrade(self), key);

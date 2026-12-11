@@ -1,0 +1,15 @@
+
+running 1 test
+
+thread 'index::falkordb::vector::tests::pipeline4_continuous_fold_and_seal' (58338896) panicked at graph/src/index/falkordb/vector.rs:9173:13:
+step 1: 1 ids in the wrong state by position (bug 17): [0]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test index::falkordb::vector::tests::pipeline4_continuous_fold_and_seal ... FAILED
+
+failures:
+
+failures:
+    index::falkordb::vector::tests::pipeline4_continuous_fold_and_seal
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 959 filtered out; finished in 0.12s
+

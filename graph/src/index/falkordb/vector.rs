@@ -741,13 +741,14 @@ pub mod pl {
     pub fn on() -> bool {
         let m = ON.load(Relaxed);
         if m != 255 {
-            return (1..=3).contains(&m);
+            return (1..=4).contains(&m);
         }
         let m = if super::wc::on() {
             match std::env::var("FALKORDB_VECTOR_PIPELINE").as_deref() {
                 Ok("1") => 1,
                 Ok("2") => 2,
                 Ok("3") => 3,
+                Ok("4") => 4,
                 _ => 0,
             }
         } else {
@@ -764,7 +765,7 @@ pub mod pl {
     /// every graph and every entry not yet in main.
     #[must_use]
     pub fn v2() -> bool {
-        on() && matches!(ON.load(Relaxed), 2 | 3)
+        on() && matches!(ON.load(Relaxed), 2 | 3 | 4)
     }
     /// SPIKE PL3: `FALKORDB_VECTOR_PIPELINE=3`: PL2, with a merge that always takes exactly one
     /// graph (slot). A head below the minimum merge is folded with the filled slots behind it
@@ -773,6 +774,17 @@ pub mod pl {
     #[must_use]
     pub fn v3() -> bool {
         on() && ON.load(Relaxed) == 3
+    }
+    /// SPIKE PL4: `FALKORDB_VECTOR_PIPELINE=4`: PL3's slots and one-graph merge, with design B's
+    /// continuous fold. One folder; each fold step takes every frozen graph waiting at its start
+    /// into the open P (the oldest unsealed entry), published once per step. The open P is sealed
+    /// (ready: a filled slot, never changed again) when it reaches max(`MIN_FRAC` of main,
+    /// `MIN_FLOOR`) entries or `P_MAX`, or after the quiet second; the folder then opens a new P.
+    /// The merger takes one sealed slot at a time, from the head, never the open P and never past
+    /// an unsealed head. The cap is PL2's.
+    #[must_use]
+    pub fn v4() -> bool {
+        on() && ON.load(Relaxed) == 4
     }
     pub const N: usize = 4;
     pub const MIN_FRAC: f64 = 0.02;
@@ -839,15 +851,49 @@ pub mod pl {
     pub const HOLD_MIN_N: usize = 23;
     pub const NS_HOLD_MIN: usize = 24;
     pub const NS_HOLD_MIN_MAX: usize = 25;
-    const NAMES: [&str; 26] = [
+    /// SPIKE PL4: seals by reason (the minimum, `P_MAX`, the quiet second, and a lone unsealed
+    /// graph already at the minimum, sealed with no fold); then the time-weighted composition of
+    /// the list (graph·ns per kind, over `COMP_NS`): the merge's input, sealed slots waiting, the
+    /// open P, the inputs a fold in flight claimed behind it, and frozen graphs waiting unclaimed.
+    pub const SEAL_MIN: usize = 26;
+    pub const SEAL_PMAX: usize = 27;
+    pub const SEAL_IDLE: usize = 28;
+    pub const SEAL_LONE: usize = 29;
+    pub const COMP_NS: usize = 30;
+    pub const G_MERGE: usize = 31;
+    const NAMES: [&str; 36] = [
         "pl_tasks", "pl_refolds", "pl_quiet_tasks", "pl_ready_full", "pl_out_of_order",
         "pl_head_blocked", "pl_ns_head_blocked", "pl_ns_cpu_refold", "pl_vec_refold",
         "pl_claim_fails", "pl_discarded", "pl_list_max", "pl_queue_max", "pl_ns_cpu_fold",
         "pl_vec_fold", "pl_idle_merges", "pl_below_min", "pl_cut_by_pmax", "pl_head_folds",
         "pl_vec_reins", "pl_hold_fold_n", "pl_ns_hold_fold", "pl_ns_hold_fold_max",
         "pl_hold_min_n", "pl_ns_hold_min", "pl_ns_hold_min_max",
+        "pl_seal_min", "pl_seal_pmax", "pl_seal_idle", "pl_seal_lone", "pl_comp_ns",
+        "pl_g_merge", "pl_g_sealed", "pl_g_open", "pl_g_fold", "pl_g_wait",
     ];
-    pub static C: [AtomicU64; 26] = [const { AtomicU64::new(0) }; 26];
+    pub static C: [AtomicU64; 36] = [const { AtomicU64::new(0) }; 36];
+    /// SPIKE PL4: graphs searched per query, a histogram (the last bucket: 32 or more). Every
+    /// mode, design B included.
+    pub static QG: [AtomicU64; 33] = [const { AtomicU64::new(0) }; 33];
+    pub fn qg(graphs: u64) {
+        QG[(graphs as usize).min(32)].fetch_add(1, Relaxed);
+    }
+    /// SPIKE PL4: the composition last noted and when (unix ns).
+    static COMP: std::sync::Mutex<(u64, [u64; 5])> = std::sync::Mutex::new((0, [0; 5]));
+    /// SPIKE PL4: note the list's composition now ([merge input, sealed waiting, open P, fold
+    /// inputs, waiting]); the previous one is weighted by the time since it was noted.
+    pub fn comp(counts: [u64; 5]) {
+        let now = super::w4::unix_ns();
+        let mut g = COMP.lock().unwrap();
+        if g.0 != 0 {
+            let dt = now.saturating_sub(g.0);
+            add(COMP_NS, dt);
+            for (i, k) in g.1.iter().enumerate() {
+                add(G_MERGE + i, dt * k);
+            }
+        }
+        *g = (now, counts);
+    }
     /// SPIKE PL3: since when (unix ns) the merger is free while a fold owns the head (0: not).
     pub static HOLD_FOLD_SINCE: AtomicU64 = AtomicU64::new(0);
     /// SPIKE PL3: since when the merger is free with a ready head below the minimum and not
@@ -883,7 +929,16 @@ pub mod pl {
     pub fn max(i: usize, v: u64) { C[i].fetch_max(v, Relaxed); }
     #[must_use]
     pub fn snapshot() -> Vec<(&'static str, u64)> {
-        NAMES.iter().zip(&C).map(|(n, c)| (*n, c.load(Relaxed))).collect()
+        static QG_NAMES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+        let qn = QG_NAMES.get_or_init(|| {
+            (0..33).map(|i| &*Box::leak(format!("pl_qg_{i}").into_boxed_str())).collect()
+        });
+        NAMES
+            .iter()
+            .zip(&C)
+            .map(|(n, c)| (*n, c.load(Relaxed)))
+            .chain(qn.iter().zip(&QG).map(|(n, c)| (*n, c.load(Relaxed))))
+            .collect()
     }
     /// Since when (unix ns) the merger is free, the head is not ready and a ready entry waits
     /// behind it; 0 when not.
@@ -5060,6 +5115,121 @@ impl VectorSet {
             && self.frozen.first().is_some_and(|h| h.pl.is_claimed() && !h.pl.is_by_merger())
     }
 
+    /// SPIKE PL4: the open P: the oldest unsealed entry (everything before it is sealed: a filled
+    /// slot). `None` when every entry is sealed.
+    #[must_use]
+    pub fn pl4_open(&self) -> Option<usize> {
+        self.frozen.iter().position(|g| !g.pl.is_ready())
+    }
+
+    /// SPIKE PL4: seal `g` (a filled slot from now on) if it holds the minimum merge or `P_MAX`
+    /// entries; whether it did. `lone`: a graph sealed with no fold (counted apart).
+    pub fn pl4_seal_if_full(
+        &self,
+        g: &VectorIndex,
+        lone: bool,
+    ) -> bool {
+        let e = Self::entries_of(g);
+        let (min, cap) = (self.pl2_min_merge(), pl::p_max());
+        if e < min && e < cap {
+            return false;
+        }
+        g.pl.set_ready();
+        pl::add(
+            if lone {
+                pl::SEAL_LONE
+            } else if e >= min {
+                pl::SEAL_MIN
+            } else {
+                pl::SEAL_PMAX
+            },
+            1,
+        );
+        true
+    }
+
+    /// SPIKE PL4: the next fold step, claimed: the open P and every frozen graph waiting behind
+    /// it, oldest first, cut where P would pass `P_MAX`. None while a fold owns the open P (one
+    /// step at a time), or when nothing waits behind it. On the way it seals: an open entry
+    /// already at the minimum or `P_MAX` (a lone graph: no fold), an open P the next graph would
+    /// take past `P_MAX`, and, after the quiet second, an open P with nothing behind it.
+    /// Planted bug 16: the step starts at the first unclaimed entry, sealed or not (a sealed P
+    /// keeps growing).
+    #[must_use]
+    pub fn pl4_claim_fold(&self) -> Option<Vec<Arc<VectorIndex>>> {
+        let n = self.frozen.len();
+        let mut i = if fc::bug() == 16 {
+            self.frozen.iter().position(|g| !g.pl.is_claimed())?
+        } else {
+            self.pl4_open()?
+        };
+        loop {
+            let base = &self.frozen[i];
+            if base.pl.is_claimed() {
+                return None;
+            }
+            if fc::bug() != 16 && self.pl4_seal_if_full(base, true) {
+                i += 1;
+                if i >= n {
+                    return None;
+                }
+                continue;
+            }
+            if i + 1 >= n {
+                if self.pl2_idle() && !base.pl.is_ready() {
+                    base.pl.set_ready();
+                    pl::add(pl::SEAL_IDLE, 1);
+                }
+                return None;
+            }
+            let cap = pl::p_max();
+            let mut total = Self::entries_of(base);
+            let mut j = i + 1;
+            while j < n {
+                let e = Self::entries_of(&self.frozen[j]);
+                if total + e > cap {
+                    pl::add(pl::CUT_BY_PMAX, 1);
+                    break;
+                }
+                total += e;
+                j += 1;
+            }
+            if j == i + 1 {
+                // The next graph alone would take P past `P_MAX`: P is as full as it gets.
+                base.pl.set_ready();
+                pl::add(pl::SEAL_PMAX, 1);
+                i += 1;
+                continue;
+            }
+            let run = self.frozen[i..j].to_vec();
+            return Self::pl_claim_all(&run).then_some(run);
+        }
+    }
+
+    /// SPIKE PL4: the list's composition, as [`pl::comp`] takes it: the merge's input, sealed
+    /// slots waiting, the open P, the inputs a fold in flight claimed behind it, and frozen graphs
+    /// waiting unclaimed (main not counted; an empty graph counted too).
+    #[must_use]
+    pub fn pl4_comp(&self) -> [u64; 5] {
+        let mut c = [0u64; 5];
+        let open = self.pl4_open();
+        for (i, g) in self.frozen.iter().enumerate() {
+            let k = if g.pl.is_by_merger() {
+                0
+            } else if g.pl.is_ready() {
+                1
+            } else if Some(i) == open {
+                2
+            } else if g.pl.is_claimed() {
+                3
+            } else {
+                4
+            };
+            c[k] += 1;
+        }
+        c
+    }
+
     /// SPIKE PL2: graphs a read searches besides main and the merge's inputs, counting each run a
     /// fold task owns as the one graph it becomes.
     #[must_use]
@@ -5223,6 +5393,17 @@ impl VectorSet {
     #[must_use]
     pub fn pl_merge_run(&self) -> Vec<Arc<VectorIndex>> {
         let ok = |g: &Arc<VectorIndex>| g.pl.is_ready() && !g.pl.is_claimed();
+        // SPIKE PL4: the sealed head alone. Planted bug 15: the head whether sealed or not (the
+        // merger takes the open P).
+        if pl::v4() {
+            return self
+                .frozen
+                .first()
+                .filter(|g| !g.pl.is_claimed() && (g.pl.is_ready() || fc::bug() == 15))
+                .cloned()
+                .into_iter()
+                .collect();
+        }
         // SPIKE PL3: exactly one graph, the head. Planted bug 12: the first ready graph anywhere
         // (P2 while slot 1 is empty); bug 13: the whole head run (PL2's rule).
         if pl::v3() && fc::bug() != 13 {
@@ -5420,7 +5601,8 @@ impl VectorSet {
             full.pl.t_frozen.store(w4::unix_ns(), std::sync::atomic::Ordering::SeqCst);
             // A graph of F entries goes to the merger as it is. SPIKE PL2: every graph does (a
             // filled slot); a fold is only a compaction of filled slots.
-            if pl::v2() || (self.f > 0 && Self::entries_of(&full) >= self.f as u64) {
+            // SPIKE PL4: a frozen graph waits for the fold (or a lone seal: `pl4_claim_fold`).
+            if !pl::v4() && (pl::v2() || (self.f > 0 && Self::entries_of(&full) >= self.f as u64)) {
                 full.pl.set_ready();
                 pl::add(pl::READY_FULL, 1);
             }
@@ -5657,6 +5839,7 @@ impl VectorSet {
         w1::add(w1::Q_COUNT, 1);
         w1::add(w1::Q_GRAPHS, graphs);
         fc::max(fc::Q_GRAPHS_MAX, graphs);
+        pl::qg(graphs as u64);
         w1::add(w1::Q_LOOKUPS, lookups);
         // Stable: equal distances keep each graph's search order (frozen graphs first).
         all.sort_by(|a, b| a.1.total_cmp(&b.1));
@@ -6052,6 +6235,11 @@ impl VectorSet {
         if !self.tomb || !w4::on() || self.frozen.is_empty() || self.building {
             return false;
         }
+        // SPIKE PL4: a sealed head (the seal already holds the minimum, or the quiet second).
+        if pl::v4() {
+            return !self.merging.load(std::sync::atomic::Ordering::SeqCst)
+                && !self.pl_merge_run().is_empty();
+        }
         if pl::v2() {
             return !self.merging.load(std::sync::atomic::Ordering::SeqCst) && self.pl2_merge_ok().0;
         }
@@ -6376,6 +6564,11 @@ fn fold_into(
 ) -> u64 {
     for x in g.dead.iter() {
         if skip(x) {
+            continue;
+        }
+        // SPIKE PL4: planted bug 17: a tombstone whose id P holds no record of is dropped (a
+        // delete of a record in an older, sealed slot is lost).
+        if fc::bug() == 17 && !p.recs.contains(x) {
             continue;
         }
         if !p.remove(u64::from(x)) && !p.dead.contains(x) {
@@ -8936,6 +9129,245 @@ mod tests {
         assert!(wl.s.frozen.is_empty());
         check(&wl.s, &wl, "one graph");
         println!("pipeline3 test: main {} live, bug {bug}", wl.s.main.live());
+        pl::P_MAX.store(50_000, SeqCst);
+        pl::MIN_FLOOR.store(4096, SeqCst);
+        pl::CAP_FLOOR.store(65_536, SeqCst);
+    }
+
+    /// SPIKE PL4: the continuous fold into an open P, sealed for the merger
+    /// (`FALKORDB_VECTOR_PIPELINE=4`), limits scaled down (main 3,000 SIFT; minimum 200, P_MAX
+    /// 300). Part 1: writes of 60 that delete, rewrite and re-insert ids of the write before and
+    /// of main; each fold step takes the open P and every graph behind it, one step at a time (a
+    /// write while a step is in flight starts none); the open P grows across steps and is sealed
+    /// at the first step that reaches the minimum; the merger never takes the open P. Part 2:
+    /// deletes and rewrites of records in a sealed P, while it waits and while it is merged,
+    /// folded into the next P; then everything sealed (the quiet second) and merged. Part 3
+    /// (minimum above P_MAX): seals at P_MAX, no sealed P past it. Part 4: the quiet second seals a
+    /// lone open P. At every version: the newest holder of each id decides, KNN (k = all) is the
+    /// live set, and no node comes from two graphs. Planted bugs: 15 (the merger takes the open
+    /// P), 16 (a fold step starts at a sealed slot), 17 (a fold drops a tombstone whose record is
+    /// in an older graph). Run by name.
+    #[test]
+    #[ignore = "sets the process-wide fold switches"]
+    #[allow(clippy::too_many_lines)]
+    fn pipeline4_continuous_fold_and_seal() {
+        use std::sync::atomic::Ordering::SeqCst;
+        fc::ON.store(1, SeqCst);
+        fc::CAP.store(0, SeqCst);
+        wc::ON.store(1, SeqCst);
+        wc::GRAPHS.store(16, SeqCst);
+        wc::VECS.store(16384, SeqCst);
+        wc::DRAIN.store(false, SeqCst);
+        wc::PFREEZE.store(0, SeqCst);
+        pl::ON.store(4, SeqCst);
+        pl::P_MAX.store(300, SeqCst);
+        pl::MIN_FLOOR.store(200, SeqCst);
+        pl::CAP_FLOOR.store(1500, SeqCst);
+        mw::TOMBS.store(1, SeqCst);
+        let bug = fc::bug();
+        let seals = |i: usize| pl::C[i].load(SeqCst);
+        let (s_min0, s_pmax0, s_idle0) = (seals(pl::SEAL_MIN), seals(pl::SEAL_PMAX), seals(pl::SEAL_IDLE));
+        let mut wl = workload(3000, 4096, 20000);
+        let check = |s: &VectorSet, wl: &Wl, what: &str| {
+            let wrong = pl_state_wrong(s, &wl.live);
+            assert!(
+                wrong.is_empty(),
+                "{what}: {} ids in the wrong state by position (bug {bug}): {:?}",
+                wrong.len(),
+                &wrong[..wrong.len().min(10)]
+            );
+            knn_all_is(s, &wl.store, &wl.live, what);
+            assert!(
+                s.pl_merge_run().iter().all(|g| g.pl.is_ready()),
+                "{what}: the merger never takes the open P (bug {bug})"
+            );
+        };
+        // A fold step as the folder runs it: P from the run, sealed if full, in the run's place.
+        let step = |wl: &mut Wl, run: &[Arc<VectorIndex>]| -> Arc<VectorIndex> {
+            assert!(
+                run.iter().all(|g| !g.pl.is_ready()),
+                "a sealed P never changes again: a fold step took a sealed slot (bug {bug})"
+            );
+            let (p, _, _, _) = fold_many(&run[0], &run[1..], &wl.store);
+            wl.s.pl4_seal_if_full(&p, false);
+            let t = run.iter().map(|g| g.pl.t_frozen.load(SeqCst)).max().unwrap_or(0);
+            p.pl.t_frozen.store(t, SeqCst);
+            let p = Arc::new(p);
+            wl.s = wl.s.install_pl_fold(run, &p).expect("the run is there").0;
+            p
+        };
+        let begin_merge = |wl: &Wl| -> MergeInput {
+            assert!(wl.s.wants_merge(), "a sealed head is merged");
+            let run = wl.s.pl_merge_run();
+            assert!(run.len() == 1 && Arc::ptr_eq(&run[0], &wl.s.frozen[0]) && run[0].pl.is_ready());
+            assert!(VectorSet::pl_claim_all(&run));
+            run[0].pl.set_by_merger();
+            MergeInput {
+                main: Arc::clone(&wl.s.main),
+                consumed: run,
+                merged: wl.s.merged,
+                read_frozen: Arc::clone(&wl.s.frozen),
+                d4_id: 0,
+            }
+        };
+        let finish_merge = |wl: &mut Wl, input: &MergeInput| {
+            let (main2, _) = merge(input, &wl.store, 2, 0);
+            wl.s = wl.s.install_merge(input, Arc::new(main2), 0).expect("the merge fits");
+        };
+        let main_ids: Vec<u64> = wl.live.iter().copied().take(400).collect();
+        let mut k = 0usize;
+        let mut deleted: Vec<u64> = vec![];
+        // A write of `n` that deletes and rewrites an id of `prev` and of main, and re-inserts an
+        // id deleted two writes ago.
+        let mut churn = |wl: &mut Wl, prev: &[u64], n: usize| -> Vec<u64> {
+            let lp: Vec<u64> = prev.iter().copied().filter(|x| wl.live.contains(x)).collect();
+            let dels: Vec<u64> = lp.iter().take(1).copied().chain([main_ids[k]]).collect();
+            let ups: Vec<u64> = lp.iter().skip(1).take(1).copied().chain([main_ids[k + 1]]).collect();
+            k += 2;
+            let re: Vec<u64> = if deleted.len() >= 4 { vec![deleted[deleted.len() - 4]] } else { vec![] };
+            deleted.retain(|x| !re.contains(x));
+            deleted.extend(dels.iter().copied());
+            pl_write(wl, n, &dels, &[], &ups, &re)
+        };
+
+        // Part 1. The open P grows across steps and is sealed at the minimum.
+        let mut prev = churn(&mut wl, &[], 60);
+        check(&wl.s, &wl, "write 1");
+        assert!(wl.s.pl4_claim_fold().is_none(), "one graph, below the minimum, not quiet: no step");
+        assert!(!wl.s.wants_merge(), "the merger never takes the open P (bug {bug})");
+        let mut steps = 0;
+        let mut sealed = None;
+        for w in 2..14 {
+            prev = churn(&mut wl, &prev, 60);
+            check(&wl.s, &wl, &format!("write {w}"));
+            let open = wl.s.pl4_open().expect("an open P");
+            let run = wl.s.pl4_claim_fold().expect("the open P and the graph behind it");
+            assert!(Arc::ptr_eq(&run[0], &wl.s.frozen[open]), "the step starts at the open P");
+            // A write while the step is in flight starts no second step.
+            prev = churn(&mut wl, &prev, 60);
+            check(&wl.s, &wl, &format!("write {w}b, a step in flight"));
+            assert!(wl.s.pl4_claim_fold().is_none(), "one fold step at a time");
+            let p = step(&mut wl, &run);
+            steps += 1;
+            check(&wl.s, &wl, &format!("step {steps}"));
+            if p.pl.is_ready() {
+                sealed = Some(p);
+                break;
+            }
+            assert!(!wl.s.wants_merge(), "the merger never takes the open P (bug {bug})");
+        }
+        let ps = sealed.expect("the open P was sealed");
+        let e = VectorSet::entries_of(&ps);
+        assert!(steps >= 2, "the open P grew across steps before its seal: {steps}");
+        assert!((200..=300).contains(&e), "sealed at the minimum: {e} entries");
+        assert!(Arc::ptr_eq(&wl.s.frozen[0], &ps) && wl.s.pl4_open() == Some(1), "the sealed P is the head slot; the write behind it is the open P");
+        assert!(seals(pl::SEAL_MIN) > s_min0);
+
+        // Part 2. Deletes and rewrites of records in the sealed P: while it waits, and while it
+        // is merged.
+        let in_ps = |wl: &Wl| -> Vec<u64> {
+            ps.recs.ids().map(u64::from).filter(|&x| wl.live.contains(&x) && ps.contains(x) && !wl.s.frozen[1..].iter().any(|g| g.recs.contains(x as u32) || g.dead.contains(x as u32))).collect()
+        };
+        let ids = in_ps(&wl);
+        assert!(ids.len() >= 8, "records of the sealed P to delete and rewrite");
+        pl_write(&mut wl, 60, &ids[0..2], &ids[2..3], &ids[3..5], &[]);
+        check(&wl.s, &wl, "deletes and rewrites of the waiting sealed P");
+        let run = wl.s.pl4_claim_fold().expect("a step behind the sealed P");
+        step(&mut wl, &run);
+        check(&wl.s, &wl, "folded behind the waiting sealed P");
+        assert!(Arc::ptr_eq(&wl.s.frozen[0], &ps), "the sealed P is unchanged");
+        let input = begin_merge(&wl);
+        let ids = in_ps(&wl);
+        assert!(ids.len() >= 4);
+        pl_write(&mut wl, 60, &ids[0..2], &[], &ids[2..4], &[]);
+        check(&wl.s, &wl, "deletes and rewrites of the sealed P being merged");
+        if let Some(run) = wl.s.pl4_claim_fold() {
+            step(&mut wl, &run);
+            check(&wl.s, &wl, "folded behind the merge");
+        }
+        finish_merge(&mut wl, &input);
+        check(&wl.s, &wl, "the sealed P merged");
+        // Everything sealed by the quiet second and merged, one slot at a time.
+        let old = w4::unix_ns() - 2 * pl::QUIET_NS;
+        let mut rounds = 0;
+        while !wl.s.frozen.is_empty() {
+            rounds += 1;
+            assert!(rounds < 20);
+            for g in wl.s.frozen.iter() {
+                g.pl.t_frozen.store(old, SeqCst);
+            }
+            if let Some(run) = wl.s.pl4_claim_fold() {
+                step(&mut wl, &run);
+                check(&wl.s, &wl, "a last step");
+                continue;
+            }
+            if wl.s.wants_merge() {
+                let input = begin_merge(&wl);
+                finish_merge(&mut wl, &input);
+                check(&wl.s, &wl, "a last merge");
+            }
+        }
+        assert!(seals(pl::SEAL_IDLE) > s_idle0, "the quiet second sealed the last P");
+
+        // Part 3. The minimum above P_MAX: P is sealed at P_MAX, never past it.
+        pl::MIN_FLOOR.store(10_000, SeqCst);
+        let mut prev = churn(&mut wl, &[], 100);
+        for w in 0..8 {
+            prev = churn(&mut wl, &prev, 100);
+            check(&wl.s, &wl, &format!("P_MAX write {w}"));
+            if let Some(run) = wl.s.pl4_claim_fold() {
+                step(&mut wl, &run);
+                check(&wl.s, &wl, &format!("P_MAX step {w}"));
+            }
+            for g in wl.s.frozen.iter().filter(|g| g.pl.is_ready()) {
+                assert!(VectorSet::entries_of(g) <= 300, "no sealed P past P_MAX: {}", VectorSet::entries_of(g));
+            }
+        }
+        assert!(seals(pl::SEAL_PMAX) > s_pmax0, "sealed at P_MAX");
+        pl::MIN_FLOOR.store(200, SeqCst);
+        while !wl.s.frozen.is_empty() {
+            for g in wl.s.frozen.iter() {
+                g.pl.t_frozen.store(old, SeqCst);
+            }
+            if let Some(run) = wl.s.pl4_claim_fold() {
+                step(&mut wl, &run);
+                check(&wl.s, &wl, "P_MAX: a last step");
+            } else if wl.s.wants_merge() {
+                let input = begin_merge(&wl);
+                finish_merge(&mut wl, &input);
+                check(&wl.s, &wl, "P_MAX: a last merge");
+            }
+        }
+
+        // Part 4. The quiet second seals a lone open P.
+        pl_write(&mut wl, 50, &[], &[], &[], &[]);
+        assert!(wl.s.pl4_claim_fold().is_none() && !wl.s.wants_merge(), "a lone open P, not quiet");
+        for g in wl.s.frozen.iter() {
+            g.pl.t_frozen.store(old, SeqCst);
+        }
+        let idle0 = seals(pl::SEAL_IDLE);
+        assert!(wl.s.pl4_claim_fold().is_none() && wl.s.frozen[0].pl.is_ready() && seals(pl::SEAL_IDLE) == idle0 + 1, "the quiet second seals it");
+        // Two writes behind the small sealed P: the step takes them, never the sealed P.
+        let small = Arc::clone(&wl.s.frozen[0]);
+        let prev = churn(&mut wl, &[], 40);
+        churn(&mut wl, &prev, 40);
+        check(&wl.s, &wl, "two writes behind a small sealed P");
+        let run = wl.s.pl4_claim_fold().expect("a step of the two writes");
+        step(&mut wl, &run);
+        check(&wl.s, &wl, "the step behind the small sealed P");
+        assert!(Arc::ptr_eq(&wl.s.frozen[0], &small), "the small sealed P is unchanged");
+        let input = begin_merge(&wl);
+        finish_merge(&mut wl, &input);
+        check(&wl.s, &wl, "the small sealed P merged");
+        for g in wl.s.frozen.iter() {
+            g.pl.t_frozen.store(old, SeqCst);
+        }
+        assert!(wl.s.pl4_claim_fold().is_none() && wl.s.wants_merge(), "the quiet second seals the last P");
+        let input = begin_merge(&wl);
+        finish_merge(&mut wl, &input);
+        assert!(wl.s.frozen.is_empty());
+        check(&wl.s, &wl, "one graph");
+        println!("pipeline4 test: main {} live, {steps} steps to the first seal, bug {bug}", wl.s.main.live());
         pl::P_MAX.store(50_000, SeqCst);
         pl::MIN_FLOOR.store(4096, SeqCst);
         pl::CAP_FLOOR.store(65_536, SeqCst);
