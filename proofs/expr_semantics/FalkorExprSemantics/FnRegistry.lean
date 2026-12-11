@@ -33,7 +33,7 @@ def rustNames : List String := [
   "list.insert", "list.insertlistelements", "list.remove", "list.sort", "localdatetime",
   "localdatetime.transaction", "localtime", "localtime.transaction", "log", "log10",
   "ltrim", "max", "min", "nodes", "outdegree", "percentilecont", "percentiledisc", "pi",
-  "point", "pow", "properties", "radians", "rand", "randomuuid", "range", "regex_matches",
+  "point", "point.distance", "pow", "properties", "radians", "rand", "randomuuid", "range", "regex_matches",
   "relationships", "replace", "reverse", "right", "round", "rtrim", "sign", "sin", "size",
   "split", "sqrt", "startnode", "starts_with", "stdev", "stdevp", "string.join",
   "string.matchregex", "string.replaceregex", "substring", "sum", "tail", "tan",
