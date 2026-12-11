@@ -25,7 +25,7 @@ use arcstr::ArcStr;
 use super::backends::{Hybrid, PH_LENGTHS, PHASES, PROF, prof_since};
 use super::counting::{live, uncounted};
 use super::maintenance::{
-    ContainerData, HomeUpdate, MAP_REWRITES, MAP_REWRITE_NANOSECONDS, MaintenanceJob, spike_delta_terms, spike_set_delta_terms, MaintenanceResult, MergeCandidate, MergeReason,
+    ContainerData, HomeUpdate, REMAP_LOOKUPS, REMAP_STEPS, spike_map_remap, spike_set_map_remap, MAP_OFF_LOCK_COUNTERS, spike_map_off_lock, spike_set_map_off_lock, spike_set_map_under_lock_max, spike_set_map_rewrite_pause, MAP_REWRITES, MAP_REWRITE_NANOSECONDS, MaintenanceJob, spike_delta_terms, spike_set_delta_terms, MaintenanceResult, MergeCandidate, MergeReason,
     RebaseStrategy, Store, Tiered, Version,
 };
 use super::buffered::{BufStore, IDS_ENTITY, IDS_LAZY, MergeEvent, Prepared};
@@ -648,6 +648,9 @@ struct Event {
     output_documents: u64,
     off_lock: u64,
     held: u64,
+    /// P10: the merge commit's time before it took the lock for good (the map rewrite and its
+    /// catch-up rounds, off the lock), nanoseconds; 0 when the map is rewritten under the lock.
+    rewrite: u64,
 }
 
 struct SegmentSide {
@@ -734,6 +737,7 @@ impl SegmentSide {
                         reason: None,
                         output_documents,
                         off_lock,
+                        rewrite: 0,
                         held: held.as_nanos() as u64,
                     });
                 }
@@ -764,11 +768,22 @@ impl SegmentSide {
                     };
                     let output_documents =
                         output.as_ref().map_or(0, |(_, s)| s.doc_count() as u64);
-                    let held = store.commit_maintenance(result);
+                    let committing = Instant::now();
+                    let held = if spike_map_off_lock() {
+                        store.commit_merge_map_off_lock(result)
+                    } else {
+                        store.commit_maintenance(result)
+                    };
+                    let rewrite = if spike_map_off_lock() {
+                        committing.elapsed().saturating_sub(held).as_nanos() as u64
+                    } else {
+                        0
+                    };
                     events.lock().unwrap().push(Event {
                         reason: chosen,
                         output_documents,
                         off_lock,
+                        rewrite,
                         held: held.as_nanos() as u64,
                     });
                 }
@@ -801,10 +816,11 @@ impl Drop for SegmentSide {
 impl Side for SegmentSide {
     fn name(&self) -> String {
         format!(
-            "segments-{}{}{}k{}{}",
+            "segments-{}{}{}{}k{}{}",
             if spike_blocked() { "skip-" } else { "" },
             if spike_delta_terms() { "delta-" } else { "" },
             if spike_slots() { "slots-" } else { "" },
+            if spike_map_off_lock() { "maplater-" } else if spike_map_remap() { "remap-" } else { "" },
             self.policy.k,
             if spike_bm25() { "-bm25" } else { "" }
         )
@@ -1629,10 +1645,36 @@ fn ftp8_agree() {
     spike_set_delta_terms(true);
     spike_set_merge_runs(true);
     spike_set_slots(true);
+    // P10: the merge's map rewrite off the commit lock, a bound on what is left for the lock, and
+    // a pause in the rewrite so that writers commit during it.
+    let off_lock = env_u64("FTP_MAP_OFF_LOCK", 0) == 1;
+    spike_set_map_off_lock(off_lock);
+    let remap = env_u64("FTP_MAP_REMAP", 0) == 1;
+    spike_set_map_remap(remap);
+    spike_set_map_under_lock_max(env_u64("FTP_MAP_UNDER_LOCK_MAX", 256));
+    spike_set_map_rewrite_pause(env_u64("FTP_MAP_PAUSE_MICROSECONDS", 0));
     let tree = TreeSide::new();
     let seal_tokens = env_u64("FTP_SEAL_TOKENS", 4096) as usize;
     let k = env_u64("FTP_K", 4) as usize;
     let segments = SegmentSide::new(&[], seal_tokens, seal_tokens as f64 / 55.0, k, 2);
+    // P10: at every maintenance commit, the version before (which readers may still hold) and
+    // the version after both have every live document where their map says, once.
+    let every_commit = env_u64("FTP_CHECK_EVERY_COMMIT", 0) == 1;
+    let checked_commits = Arc::new(AtomicU64::new(0));
+    if every_commit {
+        let checked = checked_commits.clone();
+        segments.store.observe_maintenance(move |before, after, _| {
+            before.check_slots();
+            after.check_slots();
+            assert_eq!(before.live_documents, after.live_documents, "maintenance changed the live documents");
+            assert_eq!(
+                before.entities_in_document_order(),
+                after.entities_in_document_order(),
+                "maintenance changed the document order"
+            );
+            checked.fetch_add(1, Ordering::Relaxed);
+        });
+    }
     let mut workload = Workload::new(&lines, documents * 3, 7);
     let mut compared = 0u64;
     // [same ids, same scores but other ids (ties), scores differ]
@@ -1768,6 +1810,21 @@ fn ftp8_agree() {
         MAP_REWRITES.load(Ordering::Relaxed),
     );
     drop(events);
+    if every_commit {
+        println!(
+            "P10AGREE {} maintenance commits checked: before and after, every live document where the map says, once; same live documents, same document order",
+            checked_commits.load(Ordering::Relaxed)
+        );
+    }
+    if off_lock {
+        println!("P10AGREE {}", map_off_lock_summary(&segments.store));
+    }
+    if remap {
+        println!("P10AGREE {}", remap_summary(&segments.store));
+    }
+    spike_set_map_off_lock(false);
+    spike_set_map_remap(false);
+    spike_set_map_rewrite_pause(0);
     spike_set_fixed(false);
     spike_set_blocked(false);
     spike_set_delta_terms(false);
@@ -2681,9 +2738,20 @@ fn event_report(
         let mut documents: Vec<u64> = list.iter().map(|e| e.output_documents).collect();
         let mut off_lock: Vec<u64> = list.iter().map(|e| e.off_lock).collect();
         let mut held: Vec<u64> = list.iter().map(|e| e.held).collect();
+        let mut rewrite: Vec<u64> = list.iter().map(|e| e.rewrite).collect();
         documents.sort_unstable();
         off_lock.sort_unstable();
         held.sort_unstable();
+        rewrite.sort_unstable();
+        if *rewrite.last().unwrap() > 0 {
+            println!(
+                "P10M side={} {label} {kind}: {} jobs, map rewrite off the lock (from the job's end to taking the lock for the commit) ms p50 {:.1} max {:.1}",
+                side.name(),
+                list.len(),
+                percentile(&rewrite, 0.5) as f64 / 1e6,
+                *rewrite.last().unwrap() as f64 / 1e6,
+            );
+        }
         println!(
             "P5M side={} {label} {kind}: {} jobs, documents out p50 {} max {}, off the lock ms p50 {:.1} max {:.1}, commit lock held us p50 {:.1} p99 {:.1} max {:.1}",
             side.name(),
@@ -2907,6 +2975,9 @@ fn ftp5_measure() {
     spike_set_delta_terms(segment_side && env_u64("FTP_DELTA_TERMS", 0) == 1);
     spike_set_merge_runs(env_u64("FTP_MERGE", 0) == 1);
     spike_set_slots(segment_side && env_u64("FTP_SLOTS", 0) == 1);
+    spike_set_map_off_lock(segment_side && env_u64("FTP_MAP_OFF_LOCK", 0) == 1);
+    spike_set_map_remap(segment_side && env_u64("FTP_MAP_REMAP", 0) == 1);
+    spike_set_map_under_lock_max(env_u64("FTP_MAP_UNDER_LOCK_MAX", 256));
     spike_set_bm25(env_u64("FTP_BM25", 0) == 1);
     spike_set_pricing(
         if std::env::var_os("FTP_NO_NORM").is_some() { PRICE_NO_NORM } else { 0 }
@@ -3056,6 +3127,12 @@ fn ftp5_measure() {
             MAP_REWRITES.load(Ordering::Relaxed),
             MAP_REWRITE_NANOSECONDS.load(Ordering::Relaxed) as f64 / 1e6,
         );
+        if spike_map_off_lock() {
+            println!("P10MAP side={} {}", segments.name(), map_off_lock_summary(&segments.store));
+        }
+        if spike_map_remap() {
+            println!("P10MAP side={} {}", segments.name(), remap_summary(&segments.store));
+        }
     }
     if let Some(buffered) = &buffered {
         buffered_report(buffered, "after ingest", seen, bytes_per_token);
@@ -3149,4 +3226,43 @@ fn ftp9_explain() {
             println!("P9EXPLAIN position {}: {token:?}", i + 1);
         }
     }
+}
+
+/// P10: the off-lock map rewrite's counters, one line.
+fn map_off_lock_summary(store: &Store<Hybrid>) -> String {
+    let c = &MAP_OFF_LOCK_COUNTERS;
+    let load = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
+    format!(
+        "map off the lock: {} merges; first pass {} entries; off the lock {:.1} ms in all; {} catch-up rounds off the lock over {} entries; {} entries caught up under the lock (most in one commit {}) in {:.1} ms in all, longest {:.1} us; {} writer commits and {} merge commits logged during a rewrite; {} moved documents updated or deleted during the rewrite, {} between the job's snapshot and the rewrite; {} looks that found too much left (longest {:.1} us); longest maintenance hold {:.1} us",
+        load(&c.merges),
+        load(&c.first_pass_entries),
+        load(&c.off_lock_nanoseconds) as f64 / 1e6,
+        load(&c.rounds),
+        load(&c.caught_up_off_lock),
+        load(&c.caught_up_under_lock),
+        load(&c.most_under_lock),
+        load(&c.under_lock_nanoseconds) as f64 / 1e6,
+        load(&c.longest_under_lock) as f64 / 1e3,
+        load(&c.logged_writer_commits),
+        load(&c.logged_merge_commits),
+        load(&c.moved_then_changed),
+        load(&c.changed_before_rewrite),
+        load(&c.lock_retries),
+        load(&c.longest_look) as f64 / 1e3,
+        store.metrics.longest_maintenance_hold.load(Ordering::Relaxed) as f64 / 1e3,
+    )
+}
+
+/// P10 B: the remaps' size and use, one line.
+fn remap_summary(store: &Store<Hybrid>) -> String {
+    let version = store.snapshot();
+    format!(
+        "remaps: {} retired inputs held, {:.1} MB ({:.1} B per live document); writers' lookups that followed a remap {}, steps followed {}; longest maintenance hold {:.1} us",
+        version.remaps.len(),
+        version.remap_bytes() as f64 / 1e6,
+        version.remap_bytes() as f64 / version.live_documents.max(1) as f64,
+        REMAP_LOOKUPS.load(Ordering::Relaxed),
+        REMAP_STEPS.load(Ordering::Relaxed),
+        store.metrics.longest_maintenance_hold.load(Ordering::Relaxed) as f64 / 1e3,
+    )
 }

@@ -147,6 +147,107 @@ impl HeadRows {
 pub static MAP_REWRITES: AtomicU64 = AtomicU64::new(0);
 pub static MAP_REWRITE_NANOSECONDS: AtomicU64 = AtomicU64::new(0);
 
+/// P10: build the merge's entity map off the commit lock (`Store::commit_merge_map_off_lock`).
+/// The merger clones the published map, rewrites the moved documents' entries in the clone, then
+/// catches up, still off the lock, on the entities whose entry changed in the published versions
+/// since (writers' commits and other merges log them while a rewrite is in progress). When at
+/// most [`spike_map_under_lock_max`] entries are left it takes the lock, catches up on those,
+/// and publishes the clone as the version's map.
+static MAP_OFF_LOCK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static MAP_UNDER_LOCK_MAX: AtomicU64 = AtomicU64::new(256);
+/// P10 tests: a pause after the first pass and after each catch-up round, so writers commit
+/// during the rewrite.
+static MAP_REWRITE_PAUSE_MICROSECONDS: AtomicU64 = AtomicU64::new(0);
+
+/// P10, variant B: a merge commit leaves the entity map alone and records, per input, where its
+/// slots went (`Version::remaps`). A writer that looks an entity up follows the remaps from the
+/// container its entry names; an entry is rewritten only when its document is next written.
+static MAP_REMAP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// P10 B: remap steps followed by writers' lookups, and lookups that followed at least one.
+pub static REMAP_STEPS: AtomicU64 = AtomicU64::new(0);
+pub static REMAP_LOOKUPS: AtomicU64 = AtomicU64::new(0);
+
+pub fn spike_set_map_remap(on: bool) {
+    MAP_REMAP.store(on, Ordering::Relaxed);
+}
+
+pub fn spike_map_remap() -> bool {
+    MAP_REMAP.load(Ordering::Relaxed)
+}
+
+pub fn spike_set_map_off_lock(on: bool) {
+    MAP_OFF_LOCK.store(on, Ordering::Relaxed);
+}
+
+pub fn spike_map_off_lock() -> bool {
+    MAP_OFF_LOCK.load(Ordering::Relaxed)
+}
+
+pub fn spike_set_map_under_lock_max(entries: u64) {
+    MAP_UNDER_LOCK_MAX.store(entries, Ordering::Relaxed);
+}
+
+pub fn spike_map_under_lock_max() -> u64 {
+    MAP_UNDER_LOCK_MAX.load(Ordering::Relaxed)
+}
+
+pub fn spike_set_map_rewrite_pause(microseconds: u64) {
+    MAP_REWRITE_PAUSE_MICROSECONDS.store(microseconds, Ordering::Relaxed);
+}
+
+/// P10 counters, summed over every merge commit that built its map off the lock.
+#[derive(Default)]
+pub struct MapOffLockCounters {
+    /// Merges whose map was built off the lock.
+    pub merges: AtomicU64,
+    /// Entries rewritten in the first pass (off the lock).
+    pub first_pass_entries: AtomicU64,
+    /// Nanoseconds of the first pass and the catch-up rounds (off the lock, pauses excluded).
+    pub off_lock_nanoseconds: AtomicU64,
+    /// Catch-up rounds run off the lock.
+    pub rounds: AtomicU64,
+    /// Logged entities caught up off the lock, and under it.
+    pub caught_up_off_lock: AtomicU64,
+    pub caught_up_under_lock: AtomicU64,
+    /// The most entries caught up under the lock in one commit.
+    pub most_under_lock: AtomicU64,
+    /// Nanoseconds of the catch-up under the lock, and the longest one.
+    pub under_lock_nanoseconds: AtomicU64,
+    pub longest_under_lock: AtomicU64,
+    /// Of the caught-up entities, those the merge had moved and a writer updated or deleted
+    /// during the rewrite.
+    pub moved_then_changed: AtomicU64,
+    /// Moved documents a writer deleted or updated between the merge job's snapshot and the start
+    /// of the rewrite (the delete set carries them; the map's first pass reads them as gone).
+    pub changed_before_rewrite: AtomicU64,
+    /// Writer commits that logged their entities because a rewrite was in progress, and merge
+    /// commits that logged theirs for another rewrite.
+    pub logged_writer_commits: AtomicU64,
+    pub logged_merge_commits: AtomicU64,
+    /// Times the merger took the lock, found more than the bound left, and let it go again.
+    pub lock_retries: AtomicU64,
+    /// Longest hold by those looks, nanoseconds (counted in `longest_maintenance_hold` too).
+    pub longest_look: AtomicU64,
+}
+
+pub static MAP_OFF_LOCK_COUNTERS: MapOffLockCounters = MapOffLockCounters {
+    merges: AtomicU64::new(0),
+    first_pass_entries: AtomicU64::new(0),
+    off_lock_nanoseconds: AtomicU64::new(0),
+    rounds: AtomicU64::new(0),
+    caught_up_off_lock: AtomicU64::new(0),
+    caught_up_under_lock: AtomicU64::new(0),
+    most_under_lock: AtomicU64::new(0),
+    under_lock_nanoseconds: AtomicU64::new(0),
+    longest_under_lock: AtomicU64::new(0),
+    moved_then_changed: AtomicU64::new(0),
+    changed_before_rewrite: AtomicU64::new(0),
+    logged_writer_commits: AtomicU64::new(0),
+    logged_merge_commits: AtomicU64::new(0),
+    lock_retries: AtomicU64::new(0),
+    longest_look: AtomicU64::new(0),
+};
+
 fn pack_home(
     home: ContainerId,
     maximum_frequency: u32,
@@ -240,6 +341,9 @@ pub struct Version<B: Backend> {
     pub aliases: Arc<BTreeMap<ContainerId, ContainerId>>,
     pub seal_tokens: usize,
     pub home_update: HomeUpdate,
+    /// P10 B ([`spike_map_remap`]): retired merge input -> (the merge's output, each input
+    /// slot's slot in the output). Never shrinks in this spike.
+    pub remaps: Arc<BTreeMap<ContainerId, (ContainerId, Arc<Vec<u32>>)>>,
 }
 
 /// What an off-lock job produced, as a change any version descended from the job's snapshot
@@ -258,9 +362,12 @@ pub enum MaintenanceResult<B: Backend> {
         /// `None` when no document survived.
         output: Option<(ContainerId, Arc<Segment>)>,
         /// P8: per input, each slot's slot in the output.
-        renumbering: Vec<Vec<u32>>,
+        renumbering: Vec<Arc<Vec<u32>>>,
         /// P8: `(entity, slot in the output)` of every document the merge moved, by entity.
         moved: Vec<(u64, u32)>,
+        /// P10: the entity map, already rewritten off the commit lock, for the version this
+        /// result is published on. `None`: the commit rewrites the moved entries itself.
+        map: Option<B::Docs>,
     },
 }
 
@@ -288,6 +395,38 @@ impl<B: Backend> Version<B> {
             return self.containers.iter().position(|container| container.id == id);
         }
         self.containers.binary_search_by_key(&id, |container| container.id).ok()
+    }
+
+    /// P10 B: the (container, slot) an entity-map entry names today, following the remaps of
+    /// the merges since the entry was written.
+    pub fn resolve_entry(
+        &self,
+        packed: u64,
+    ) -> u64 {
+        self.resolve_entry_counting(packed).0
+    }
+
+    /// `resolve_entry`, with the number of remaps followed.
+    fn resolve_entry_counting(
+        &self,
+        mut packed: u64,
+    ) -> (u64, u64) {
+        if self.remaps.is_empty() {
+            return (packed, 0);
+        }
+        let mut steps = 0;
+        while let Some((output, renumbering)) = self.remaps.get(&((packed >> 32) as ContainerId)) {
+            let slot = renumbering[(packed & 0xffff_ffff) as usize];
+            assert_ne!(slot, DROPPED, "a live entry names a slot the merge dropped");
+            packed = (u64::from(*output) << 32) | u64::from(slot);
+            steps += 1;
+        }
+        (packed, steps)
+    }
+
+    /// P10 B: bytes the remaps hold (the arrays, and about 48 B an entry for the map).
+    pub fn remap_bytes(&self) -> usize {
+        self.remaps.values().map(|(_, renumbering)| renumbering.len() * 4 + 48).sum()
     }
 
     /// The container a document-table home names today.
@@ -425,7 +564,14 @@ impl<B: Backend> Version<B> {
     ) {
         assert!(spike_delta_terms(), "with slots the frequency changes stay in the head");
         let mut clock = Instant::now();
-        let packed = self.document_table.get(entity);
+        let packed = self.document_table.get(entity).map(|packed| {
+            let (packed, steps) = self.resolve_entry_counting(packed);
+            if steps > 0 {
+                REMAP_STEPS.fetch_add(steps, Ordering::Relaxed);
+                REMAP_LOOKUPS.fetch_add(1, Ordering::Relaxed);
+            }
+            packed
+        });
         prof_since(PH_DOCS, &mut clock);
         if let Some(packed) = packed {
             let (home, slot) = ((packed >> 32) as ContainerId, packed & 0xffff_ffff);
@@ -542,7 +688,7 @@ impl<B: Backend> Version<B> {
         let mut seen = HashSet::with_capacity(order.len());
         for &entity in &order {
             assert!(seen.insert(entity), "entity {entity} is live in two slots");
-            let packed = self.document_table.get(entity).expect("live entity is in the map");
+            let packed = self.resolve_entry(self.document_table.get(entity).expect("live entity is in the map"));
             let (home, slot) = ((packed >> 32) as ContainerId, packed & 0xffff_ffff);
             let held = if home == self.head.id {
                 self.head.rows.get(slot).entity
@@ -708,6 +854,7 @@ impl<B: Backend> Version<B> {
                 output,
                 renumbering,
                 moved,
+                map,
             } if spike_slots() => {
                 // The inputs are neighbours: the output takes their place in the order, and
                 // what this version marked in them after the job's snapshot is marked in it.
@@ -732,16 +879,29 @@ impl<B: Backend> Version<B> {
                     }
                 }
                 if let Some((output_id, segment)) = output {
-                    let started = Instant::now();
-                    let mut rewritten = 0u64;
-                    for &(entity, slot) in moved {
-                        if !deleted_since.contains(u64::from(slot)) {
-                            self.document_table.set(entity, (u64::from(*output_id) << 32) | u64::from(slot));
-                            rewritten += 1;
+                    if let Some(map) = map {
+                        // P10: built off the lock for the published version; O(1) here.
+                        self.document_table = map.clone();
+                    } else if spike_map_remap() {
+                        // P10 B: O(inputs); entries naming an input are translated on lookup.
+                        let remaps = Arc::make_mut(&mut self.remaps);
+                        for (input, (id, _)) in inputs.iter().enumerate() {
+                            remaps.insert(*id, (*output_id, renumbering[input].clone()));
                         }
+                    } else {
+                        let started = Instant::now();
+                        let mut rewritten = 0u64;
+                        for &(entity, slot) in moved {
+                            if !deleted_since.contains(u64::from(slot)) {
+                                self.document_table
+                                    .set(entity, (u64::from(*output_id) << 32) | u64::from(slot));
+                                rewritten += 1;
+                            }
+                        }
+                        MAP_REWRITES.fetch_add(rewritten, Ordering::Relaxed);
+                        MAP_REWRITE_NANOSECONDS
+                            .fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
                     }
-                    MAP_REWRITES.fetch_add(rewritten, Ordering::Relaxed);
-                    MAP_REWRITE_NANOSECONDS.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
                     containers.insert(
                         place.expect("a merge has inputs"),
                         Container {
@@ -1051,8 +1211,9 @@ impl<B: Backend> MaintenanceJob<B> {
                     moved.sort_unstable();
                 }
                 MaintenanceResult::Merged {
-                    renumbering,
+                    renumbering: renumbering.into_iter().map(Arc::new).collect(),
                     moved,
+                    map: None,
                     output: merged.map(|segment| (output, Arc::new(segment))),
                     inputs: inputs
                         .into_iter()
@@ -1190,6 +1351,12 @@ struct CommitState<B: Backend> {
     /// Containers some job holds.
     in_flight: HashSet<ContainerId>,
     observer: Option<MaintenanceObserver<B>>,
+    /// P10: entities whose map entry a published commit changed while a rewrite was in progress,
+    /// in commit order; `map_log[i]` is entry `map_log_base + i`. Emptied when no rewrite is.
+    map_log: Vec<u64>,
+    map_log_base: u64,
+    /// P10: merges rewriting the map off the lock right now.
+    rewriters: usize,
 }
 
 #[derive(Default)]
@@ -1270,6 +1437,7 @@ impl<B: Backend> Store<B> {
             aliases: Arc::default(),
             seal_tokens,
             home_update,
+            remaps: Arc::default(),
         };
         if !documents.is_empty() {
             let id = container_ids.fetch_add(1, Ordering::Relaxed);
@@ -1319,6 +1487,9 @@ impl<B: Backend> Store<B> {
                 log: Vec::new(),
                 in_flight: HashSet::new(),
                 observer: None,
+                map_log: Vec::new(),
+                map_log_base: 0,
+                rewriters: 0,
             }),
             writer: Mutex::new(()),
             container_ids,
@@ -1340,6 +1511,9 @@ impl<B: Backend> Store<B> {
                 log: Vec::new(),
                 in_flight: HashSet::new(),
                 observer: None,
+                map_log: Vec::new(),
+                map_log_base: 0,
+                rewriters: 0,
             }),
             writer: Mutex::new(()),
             container_ids: AtomicU32::new(next_container),
@@ -1410,14 +1584,24 @@ impl<B: Backend> Store<B> {
             _writer,
             ..
         } = transaction;
-        let state = self.commit.lock().unwrap();
+        let mut state = self.commit.lock().unwrap();
         let started = Instant::now();
         let mut rebased = 0u64;
+        if state.rewriters > 0 {
+            // P10: a merge is rewriting the map off the lock; tell it which entries moved.
+            assert_eq!(self.rebase, RebaseStrategy::ReplayChanges, "the writer's changes are its log");
+            state.map_log.extend(changes.keys().copied());
+            MAP_OFF_LOCK_COUNTERS.logged_writer_commits.fetch_add(1, Ordering::Relaxed);
+        }
         match self.rebase {
             RebaseStrategy::ApplyResults => {
                 for (sequence, result) in &state.log {
                     if *sequence > version.maintenance_sequence {
                         assert_eq!(*sequence, version.maintenance_sequence + 1, "gap in the log");
+                        assert!(
+                            !matches!(&**result, MaintenanceResult::Merged { map: Some(_), .. }),
+                            "P10: a map built off the lock replaces the fork's; rebase by replay"
+                        );
                         version.apply_maintenance(result);
                         rebased += 1;
                     }
@@ -1546,8 +1730,18 @@ impl<B: Backend> Store<B> {
         &self,
         result: MaintenanceResult<B>,
     ) -> Duration {
-        let mut state = self.commit.lock().unwrap();
+        let state = self.commit.lock().unwrap();
         let started = Instant::now();
+        self.commit_maintenance_locked(state, started, result)
+    }
+
+    /// The publish of `commit_maintenance`, with the lock already held since `started`.
+    fn commit_maintenance_locked(
+        &self,
+        mut state: MutexGuard<'_, CommitState<B>>,
+        started: Instant,
+        result: MaintenanceResult<B>,
+    ) -> Duration {
         let before = self.published.load_full();
         let mut version = (*before).clone();
         version.apply_maintenance(&result);
@@ -1575,5 +1769,148 @@ impl<B: Backend> Store<B> {
             .longest_maintenance_hold
             .fetch_max(held.as_nanos() as u64, Ordering::Relaxed);
         held
+    }
+}
+
+impl<B: Backend> Store<B> {
+    /// P10: publish a merge whose entity map is rewritten off the commit lock. Returns how long
+    /// the lock was held by the final step (the looks that found too much left count in
+    /// `longest_maintenance_hold` but not here).
+    ///
+    /// Assumes the writers rebase by replaying their changes (their change list is the log) and
+    /// that entries move only by writers' commits and merges (a seal keeps slots). Any number of
+    /// merges may rewrite at once: each logs its moved entities for the others.
+    pub fn commit_merge_map_off_lock(
+        &self,
+        mut result: MaintenanceResult<B>,
+    ) -> Duration {
+        let MaintenanceResult::Merged {
+            inputs,
+            output: Some((output_id, _)),
+            renumbering,
+            moved,
+            map,
+        } = &mut result
+        else {
+            // Nothing survived: no entry names the output.
+            return self.commit_maintenance(result);
+        };
+        let output_id = *output_id;
+        let counters = &MAP_OFF_LOCK_COUNTERS;
+        let pause = Duration::from_micros(MAP_REWRITE_PAUSE_MICROSECONDS.load(Ordering::Relaxed));
+        let bound = spike_map_under_lock_max();
+        let input_of: BTreeMap<ContainerId, usize> =
+            inputs.iter().enumerate().map(|(at, (id, _))| (*id, at)).collect();
+        // An entry that names an input slot names the same document in the output.
+        let translate = |packed: u64| -> u64 {
+            let (home, slot) = ((packed >> 32) as ContainerId, packed & 0xffff_ffff);
+            match input_of.get(&home) {
+                Some(&input) => {
+                    let new = renumbering[input][slot as usize];
+                    assert_ne!(new, DROPPED, "a live entry names a slot the merge dropped");
+                    (u64::from(output_id) << 32) | u64::from(new)
+                }
+                None => packed,
+            }
+        };
+        let moved_entity = |entity: u64| moved.binary_search_by_key(&entity, |(moved, _)| *moved).is_ok();
+        let catch_up = |map: &mut B::Docs, current: &Version<B>, entity: u64| {
+            match current.document_table.get(entity) {
+                Some(packed) => {
+                    if moved_entity(entity) && !input_of.contains_key(&((packed >> 32) as ContainerId)) {
+                        counters.moved_then_changed.fetch_add(1, Ordering::Relaxed);
+                    }
+                    map.set(entity, translate(packed));
+                }
+                None => {
+                    if moved_entity(entity) {
+                        counters.moved_then_changed.fetch_add(1, Ordering::Relaxed);
+                    }
+                    map.remove(entity);
+                }
+            }
+        };
+
+        // Register, and read the version the first pass starts from, in one step.
+        let (mut cursor, start) = {
+            let mut state = self.commit.lock().unwrap();
+            state.rewriters += 1;
+            (state.map_log_base + state.map_log.len() as u64, self.published.load_full())
+        };
+        let clock = Instant::now();
+        let mut new_map = start.document_table.clone();
+        let mut first = 0u64;
+        for &(entity, _) in moved.iter() {
+            match start.document_table.get(entity) {
+                Some(packed) => {
+                    let translated = translate(packed);
+                    if translated == packed {
+                        // Updated since the job's snapshot: the entry names the head now.
+                        counters.changed_before_rewrite.fetch_add(1, Ordering::Relaxed);
+                    } else {
+                        new_map.set(entity, translated);
+                        first += 1;
+                    }
+                }
+                None => {
+                    counters.changed_before_rewrite.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+        drop(start);
+        let mut off_lock = clock.elapsed();
+        counters.first_pass_entries.fetch_add(first, Ordering::Relaxed);
+        loop {
+            if !pause.is_zero() {
+                std::thread::sleep(pause);
+            }
+            let mut state = self.commit.lock().unwrap();
+            let looked = Instant::now();
+            let end = state.map_log_base + state.map_log.len() as u64;
+            let left = end - cursor;
+            if left <= bound {
+                let current = self.published.load_full();
+                let from = (cursor - state.map_log_base) as usize;
+                for at in from..state.map_log.len() {
+                    catch_up(&mut new_map, &current, state.map_log[at]);
+                }
+                drop(current);
+                let caught_up = looked.elapsed().as_nanos() as u64;
+                counters.under_lock_nanoseconds.fetch_add(caught_up, Ordering::Relaxed);
+                counters.longest_under_lock.fetch_max(caught_up, Ordering::Relaxed);
+                counters.caught_up_under_lock.fetch_add(left, Ordering::Relaxed);
+                counters.most_under_lock.fetch_max(left, Ordering::Relaxed);
+                state.rewriters -= 1;
+                if state.rewriters > 0 {
+                    // The other rewriters started from versions where these entries named the
+                    // inputs.
+                    state.map_log.extend(moved.iter().map(|(entity, _)| *entity));
+                    counters.logged_merge_commits.fetch_add(1, Ordering::Relaxed);
+                } else {
+                    state.map_log_base += state.map_log.len() as u64;
+                    state.map_log.clear();
+                }
+                *map = Some(new_map);
+                counters.merges.fetch_add(1, Ordering::Relaxed);
+                counters.off_lock_nanoseconds.fetch_add(off_lock.as_nanos() as u64, Ordering::Relaxed);
+                return self.commit_maintenance_locked(state, looked, result);
+            }
+            let from = (cursor - state.map_log_base) as usize;
+            let entities = state.map_log[from..].to_vec();
+            let current = self.published.load_full();
+            let took = looked.elapsed().as_nanos() as u64;
+            drop(state);
+            counters.lock_retries.fetch_add(1, Ordering::Relaxed);
+            counters.longest_look.fetch_max(took, Ordering::Relaxed);
+            self.metrics.longest_maintenance_hold.fetch_max(took, Ordering::Relaxed);
+            let round = Instant::now();
+            for entity in entities {
+                catch_up(&mut new_map, &current, entity);
+            }
+            off_lock += round.elapsed();
+            counters.rounds.fetch_add(1, Ordering::Relaxed);
+            counters.caught_up_off_lock.fetch_add(left, Ordering::Relaxed);
+            cursor = end;
+        }
     }
 }
