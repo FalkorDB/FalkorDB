@@ -43,6 +43,22 @@ class testPath():
         expected_distance = 20037518
         self.assert_distance(a, b, expected_distance)
 
+    def test_point_distance_alias(self):
+        q = """WITH point({latitude: 32.070794860, longitude: 34.820751118}) AS a,
+                    point({latitude: 32.070109656, longitude: 34.822351298}) AS b
+               RETURN distance(a, b),
+                      point.distance(a, b),
+                      point.distance(a, a),
+                      point.distance(a, null),
+                      point.distance(null, b)"""
+        row = self.graph.query(q).result_set[0]
+        self.env.assertAlmostEqual(row[0], row[1], 1e-9)
+        self.env.assertEqual(row[2], 0)
+        self.env.assertEqual(row[3], None)
+        self.env.assertEqual(row[4], None)
+        with self.env.assertRaises(ResponseError):
+            self.graph.query("RETURN point.distance(1, point({latitude: 0, longitude: 0}))")
+
     def test_point_values(self):
         try:
             # latitude > 90

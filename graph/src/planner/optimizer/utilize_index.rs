@@ -698,7 +698,9 @@ impl Optimizer {
             .find(|l| T::is_indexed(graph, l, &attr, IndexType::Range))?
             .clone();
         match filter.node(attr_side).data() {
-            ExprIR::FuncInvocation(func) if func.name.as_str() == "distance" => {
+            ExprIR::FuncInvocation(func)
+                if crate::runtime::functions::spatial::is_distance_fn(func.name.as_str()) =>
+            {
                 let constant_node = filter.node(constant_side).clone_as_tree();
                 self.try_distance_index_scan(
                     subject,

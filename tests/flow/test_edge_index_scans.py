@@ -961,6 +961,30 @@ class testEdgeByIndexScanRegressionsFlow(FlowTestsBase):
         finally:
             g.delete()
 
+    def test_point_distance_alias_uses_edge_index(self):
+        g = self.db.select_graph("edge_index_distance_alias")
+        try:
+            g.query("""
+                CREATE (:A)-[:DistanceAlias {i: 0, loc: point({latitude: 30.03, longitude: 30.04})}]->(:B),
+                       (:A)-[:DistanceAlias {i: 1, loc: point({latitude: 35.03, longitude: 35.04})}]->(:B),
+                       (:A)-[:DistanceAlias {i: 2}]->(:B)
+            """)
+            p = "point({latitude: 30.03, longitude: 30.04})"
+            query = (f"MATCH ()-[r:DistanceAlias]->() WHERE point.distance(r.loc, {p}) < 1000 "
+                     f"RETURN r.i, distance(r.loc, {p}) ORDER BY r.i")
+            scan_plan = str(g.explain(query))
+            self.env.assertNotContains("Edge By Index Scan", scan_plan)
+            expected = g.query(query).result_set
+            self.env.assertEqual(expected, [[0, 0]])
+            create_edge_range_index(g, "DistanceAlias", "loc", sync=True)
+            plan = str(g.explain(query))
+            self.env.assertContains("Edge By Index Scan", plan)
+            self.env.assertContains("Filter", plan)
+            self.env.assertTrue(plan.index("Filter") < plan.index("Edge By Index Scan"))
+            self.env.assertEqual(g.query(query).result_set, expected)
+        finally:
+            g.delete()
+
     def test31_point_predicates_match_a_scan_on_either_build(self):
         """
         Every point predicate on an indexed relationship answers what a
