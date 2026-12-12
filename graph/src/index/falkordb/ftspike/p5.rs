@@ -26,7 +26,8 @@ use super::backends::{Hybrid, PH_LENGTHS, PHASES, PROF, prof_since};
 use super::counting::{live, uncounted};
 use super::maintenance::{
     ContainerData, HomeUpdate, REMAP_LOOKUPS, REMAP_STEPS, spike_map_remap, spike_set_map_remap, MAP_OFF_LOCK_COUNTERS, spike_map_off_lock, spike_set_map_off_lock, spike_set_map_under_lock_max, spike_set_map_rewrite_pause, MAP_REWRITES, MAP_REWRITE_NANOSECONDS, MaintenanceJob, spike_delta_terms, spike_set_delta_terms, MaintenanceResult, MergeCandidate, MergeReason,
-    RebaseStrategy, Store, Tiered, Version,
+    RebaseStrategy, Store, Tiered, Version, CAP_GATE, CAP_LOCK, CommitTimeline, MAP_CAP_COUNTERS,
+    spike_set_map_cap_action, spike_set_map_catch_up_delay, spike_set_map_rounds_max,
 };
 use super::buffered::{BufStore, IDS_ENTITY, IDS_LAZY, MergeEvent, Prepared};
 use super::backends::DocsOps;
@@ -911,14 +912,25 @@ impl Side for SegmentSide {
         let analysis = started.elapsed();
         let started = Instant::now();
         let mut transaction = self.store.begin();
+        let begun = started.elapsed();
         for (id, document) in documents {
             transaction.apply(id, document);
         }
+        let applied = started.elapsed();
         self.store.commit(transaction);
-        Cost {
-            analysis,
-            apply: started.elapsed(),
-        }
+        let apply = started.elapsed();
+        // P12: keep the slowest commits with what they waited on.
+        let timeline = *self.store.timeline.lock().unwrap();
+        note_slow_commit(SlowCommit {
+            total: apply.as_nanos() as u64,
+            begin: begun.as_nanos() as u64,
+            apply: (applied - begun).as_nanos() as u64,
+            commit: (apply - applied).as_nanos() as u64,
+            documents: changes.len(),
+            phase: CURRENT_PHASE.lock().unwrap().clone(),
+            timeline,
+        });
+        Cost { analysis, apply }
     }
 
     fn search(
@@ -1701,6 +1713,7 @@ fn ftp8_agree() {
     spike_set_map_remap(remap);
     spike_set_map_under_lock_max(env_u64("FTP_MAP_UNDER_LOCK_MAX", 256));
     spike_set_map_rewrite_pause(env_u64("FTP_MAP_PAUSE_MICROSECONDS", 0));
+    map_cap_from_environment();
     let tree = TreeSide::with_positions(positions);
     let seal_tokens = env_u64("FTP_SEAL_TOKENS", 4096) as usize;
     let k = env_u64("FTP_K", 4) as usize;
@@ -1727,7 +1740,56 @@ fn ftp8_agree() {
     let mut compared = 0u64;
     // [same ids, same scores but other ids (ties), scores differ]
     let mut tops = [0u64; 3];
+    // P12: a version taken at one check (maintenance running) and its expected answers, read
+    // again at the next one, after the writes and merge commits in between.
+    struct Held {
+        version: Arc<Version<Hybrid>>,
+        name: String,
+        expected: Vec<Vec<u64>>,
+        scores: Vec<Vec<(u64, f64)>>,
+        merge_commits: u64,
+    }
+    let mut held: Option<Held> = None;
+    let mut held_checks = (0u64, 0u64, 0u64, 0u64);
     let mut check = |name: &str, workload: &Workload<'_>, at_rest: bool| {
+        if !at_rest && let Some(old) = held.take() {
+            let current = segments.store.snapshot();
+            let gone = old
+                .version
+                .containers
+                .iter()
+                .filter(|container| current.container_slot(container.id).is_none())
+                .count();
+            let merges = segments.store.metrics.merge_commits.load(Ordering::Relaxed) - old.merge_commits;
+            let mut hits = 0u64;
+            for (at, query) in queries.iter().enumerate() {
+                let mut found: Vec<u64> = search_segments(&old.version, &query.segment, false, Want::All, imbl_terms_with_prefix)
+                    .into_iter()
+                    .map(|hit| hit.0)
+                    .collect();
+                found.sort_unstable();
+                assert!(found == old.expected[at], "held version of {}: hits differ on {:?}", old.name, query.model);
+                let mut scored = search_segments(&old.version, &query.segment, true, Want::All, imbl_terms_with_prefix);
+                scored.sort_unstable_by_key(|hit| hit.0);
+                assert_eq!(scored.len(), old.scores[at].len());
+                for (a, b) in scored.iter().zip(&old.scores[at]) {
+                    assert!(a.0 == b.0 && (a.1 - b.1).abs() <= 1e-9 * a.1.abs().max(1.0), "held version of {}: score differs", old.name);
+                }
+                hits += found.len() as u64;
+            }
+            old.version.check_slots();
+            println!(
+                "P12HELD version held since {} ({} containers), read at {name}: {} merge commits since, {gone} of its containers no longer published; {} queries, {hits} hits and their scores identical to what they were when it was taken",
+                old.name,
+                old.version.containers.len(),
+                merges,
+                queries.len(),
+            );
+            held_checks.0 += 1;
+            held_checks.1 += merges;
+            held_checks.2 += gone as u64;
+            held_checks.3 += hits;
+        }
         if at_rest {
             segments.rest();
         }
@@ -1741,6 +1803,7 @@ fn ftp8_agree() {
         let place: HashMap<u64, usize> = order.iter().enumerate().map(|(at, entity)| (*entity, at)).collect();
         let tree_index = tree.published.load_full();
         let (mut keys, mut scores) = (0u64, 0u64);
+        let (mut held_expected, mut held_scores) = (Vec::new(), Vec::new());
         for query in &queries {
             let expected = workload.scan(analyzer, &models, query);
             for mode in [Mode::CursorHits, Mode::CursorScored] {
@@ -1776,6 +1839,10 @@ fn ftp8_agree() {
             let mut ours = segments.search_scored(query);
             ours.sort_unstable_by_key(|hit| hit.0);
             let theirs = tree.search_scored(query);
+            if !at_rest {
+                held_expected.push(expected.clone());
+                held_scores.push(ours.clone());
+            }
             assert_eq!(ours.len(), theirs.len());
             for (a, b) in ours.iter().zip(&theirs) {
                 assert_eq!(a.0, b.0);
@@ -1814,6 +1881,15 @@ fn ftp8_agree() {
                 keys += 1;
             }
             compared += expected.len() as u64;
+        }
+        if !at_rest {
+            held = Some(Held {
+                version: version.clone(),
+                name: name.to_string(),
+                expected: held_expected,
+                scores: held_scores,
+                merge_commits: segments.store.metrics.merge_commits.load(Ordering::Relaxed),
+            });
         }
         println!(
             "P8AGREE {name} ({}): {live} live documents, {} queries: every live document is where the entity map says; hit sets (plain and scored) identical to the scan and in document order; first {LIMIT} in document order identical to the scan's; {scores} scores identical to the tree's by cursors; {keys} document frequencies identical to the tree's\n   segments: {}",
@@ -1866,13 +1942,20 @@ fn ftp8_agree() {
     }
     if off_lock {
         println!("P10AGREE {}", map_off_lock_summary(&segments.store));
+        println!("P12AGREE {}", map_cap_summary());
     }
+    println!(
+        "P12AGREE held versions: {} read again after later writes, {} merge commits in between, {} of their containers no longer published when read, {} hits identical",
+        held_checks.0, held_checks.1, held_checks.2, held_checks.3
+    );
     if remap {
         println!("P10AGREE {}", remap_summary(&segments.store));
     }
     spike_set_map_off_lock(false);
     spike_set_map_remap(false);
     spike_set_map_rewrite_pause(0);
+    spike_set_map_rounds_max(0);
+    spike_set_map_catch_up_delay(0);
     spike_set_positions(0);
     spike_set_fixed(false);
     spike_set_blocked(false);
@@ -2566,6 +2649,7 @@ impl Run<'_> {
         commits: usize,
         per_commit: usize,
     ) {
+        *CURRENT_PHASE.lock().unwrap() = label.to_string();
         let name = self.side.name();
         self.side.rest();
         self.peak.reset();
@@ -2723,6 +2807,7 @@ impl Run<'_> {
         let done = AtomicBool::new(false);
         let label = format!("while-writing-{readers}r");
         let mut apply = Vec::with_capacity(commits);
+        *CURRENT_PHASE.lock().unwrap() = label.clone();
         std::thread::scope(|scope| {
             let reader = scope.spawn(|| self.query_phase(queries, &label, 1, readers, Some(&done)));
             // Let the readers get going before the writer starts.
@@ -3042,6 +3127,7 @@ fn ftp5_measure() {
     spike_set_map_off_lock(segment_side && env_u64("FTP_MAP_OFF_LOCK", 0) == 1);
     spike_set_map_remap(segment_side && env_u64("FTP_MAP_REMAP", 0) == 1);
     spike_set_map_under_lock_max(env_u64("FTP_MAP_UNDER_LOCK_MAX", 256));
+    map_cap_from_environment();
     spike_set_bm25(env_u64("FTP_BM25", 0) == 1);
     // P11: no positions on every side, not only the plain tree (P7). The segments need the
     // blocked format (positions in a stream of their own).
@@ -3203,6 +3289,7 @@ fn ftp5_measure() {
             seal_off_lock.0 / 1e6, seal_off_lock.1 / 1e6, seal_off_lock.2 / 1e6,
             merge_off_lock.0 / 1e6, merge_off_lock.1 / 1e6, merge_off_lock.2 / 1e6,
         );
+        slow_commit_report(&segments.name());
         println!(
             "P8MAP side={} entity-map entries rewritten by merge commits {}, in {:.1} ms under the commit lock in all",
             segments.name(),
@@ -3211,6 +3298,7 @@ fn ftp5_measure() {
         );
         if spike_map_off_lock() {
             println!("P10MAP side={} {}", segments.name(), map_off_lock_summary(&segments.store));
+            println!("P12CAP side={} {}", segments.name(), map_cap_summary());
         }
         if spike_map_remap() {
             println!("P10MAP side={} {}", segments.name(), remap_summary(&segments.store));
@@ -3463,4 +3551,93 @@ fn percentiles(mut values: Vec<u64>) -> (f64, f64, f64) {
     values.sort_unstable();
     let at = |q: f64| values[((values.len() - 1) as f64 * q).round() as usize] as f64;
     (at(0.5), at(0.99), *values.last().unwrap() as f64)
+}
+
+/// P12: the write phase running (for the slowest commits' report).
+static CURRENT_PHASE: Mutex<String> = Mutex::new(String::new());
+
+/// P12: one of the slowest writer commits of the segments side, with its timeline.
+#[derive(Clone, Debug)]
+struct SlowCommit {
+    /// The whole apply (begin, the changes, commit), nanoseconds.
+    total: u64,
+    begin: u64,
+    apply: u64,
+    commit: u64,
+    documents: usize,
+    phase: String,
+    timeline: CommitTimeline,
+}
+
+static SLOW_COMMITS: Mutex<Vec<SlowCommit>> = Mutex::new(Vec::new());
+const SLOW_KEPT: usize = 12;
+
+fn note_slow_commit(commit: SlowCommit) {
+    let mut slow = SLOW_COMMITS.lock().unwrap();
+    if slow.len() < SLOW_KEPT || commit.total > slow.last().map_or(0, |last| last.total) {
+        slow.push(commit);
+        slow.sort_unstable_by(|a, b| b.total.cmp(&a.total));
+        slow.truncate(SLOW_KEPT);
+    }
+}
+
+/// P12: the slowest commits, each as a timeline in microseconds.
+fn slow_commit_report(side: &str) {
+    let slow = SLOW_COMMITS.lock().unwrap();
+    let us = |nanoseconds: u64| nanoseconds as f64 / 1e3;
+    for (rank, commit) in slow.iter().enumerate() {
+        let t = &commit.timeline;
+        let accounted = t.begin_writer_wait + t.begin_lock_wait + t.begin_clone;
+        let committed = t.commit_lock_wait + t.fork_drop + t.replay + t.publish + t.retire;
+        println!(
+            "P12T side={side} slow commit {}: {:.1} us in phase {} ({} documents) = begin {:.1} (writer mutex {:.1}, commit lock {:.1}, clone {:.1}, other {:.1}) + apply the changes {:.1} + commit {:.1} (commit lock {:.1} of which at a gate {:.1}, fork drop {:.1}, replay {:.1} after {} maintenance commits, publish {:.1}, retire the old version {:.1}, other {:.1})",
+            rank + 1,
+            us(commit.total),
+            commit.phase,
+            commit.documents,
+            us(commit.begin),
+            us(t.begin_writer_wait),
+            us(t.begin_lock_wait),
+            us(t.begin_clone),
+            us(commit.begin.saturating_sub(accounted)),
+            us(commit.apply),
+            us(commit.commit),
+            us(t.commit_lock_wait),
+            us(t.gate_wait),
+            us(t.fork_drop),
+            us(t.replay),
+            t.rebased,
+            us(t.publish),
+            us(t.retire),
+            us(commit.commit.saturating_sub(committed)),
+        );
+    }
+}
+
+/// P12: the cap's counters.
+fn map_cap_summary() -> String {
+    let c = &MAP_CAP_COUNTERS;
+    let load = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
+    format!(
+        "cap: reached by {} merges, entries left then {} in all (most {}); most rounds in one merge {}; {} writer commits waited at a gate, {:.1} ms in all, longest {:.1} us; longest a gate stayed closed {:.1} us",
+        load(&c.caps_reached),
+        load(&c.left_at_cap),
+        load(&c.most_left_at_cap),
+        load(&c.most_rounds),
+        load(&c.gate_waits),
+        load(&c.gate_wait_nanoseconds) as f64 / 1e6,
+        load(&c.longest_gate_wait) as f64 / 1e3,
+        load(&c.longest_gate_closed) as f64 / 1e3,
+    )
+}
+
+/// P12: the cap's switches from the environment.
+fn map_cap_from_environment() {
+    spike_set_map_rounds_max(env_u64("FTP_MAP_ROUNDS_MAX", 0));
+    spike_set_map_cap_action(match std::env::var("FTP_MAP_CAP_ACTION").as_deref() {
+        Ok("gate") => CAP_GATE,
+        Ok("lock") | Err(_) => CAP_LOCK,
+        Ok(other) => panic!("FTP_MAP_CAP_ACTION={other}: lock or gate"),
+    });
+    spike_set_map_catch_up_delay(env_u64("FTP_MAP_CATCH_UP_DELAY_NANOSECONDS", 0));
 }

@@ -195,6 +195,91 @@ pub fn spike_set_map_rewrite_pause(microseconds: u64) {
     MAP_REWRITE_PAUSE_MICROSECONDS.store(microseconds, Ordering::Relaxed);
 }
 
+/// SPIKE P12: the cap on variant A's catch-up. After [`spike_map_rounds_max`] catch-up rounds
+/// off the lock (0: no cap, as P10) with still more than the bound left, the merge does what
+/// [`spike_map_cap_action`] says: [`CAP_LOCK`] takes the commit lock and catches up on all that
+/// is left under it; [`CAP_GATE`] closes a gate that holds writers' commits back, catches up on
+/// what is left off the lock (no writer adds to it meanwhile), then takes the lock for the few
+/// entries other merges logged, opens the gate and publishes.
+static MAP_ROUNDS_MAX: AtomicU64 = AtomicU64::new(0);
+static MAP_CAP_ACTION: AtomicU64 = AtomicU64::new(0);
+pub const CAP_LOCK: u64 = 0;
+pub const CAP_GATE: u64 = 1;
+/// P12 tests: a busy wait per entity caught up in an off-lock round before the cap is reached, so
+/// that the writers outpace the catch-up. After the cap (under the lock, or off it behind a
+/// closed gate) the catch-up runs at its real speed.
+static MAP_CATCH_UP_DELAY_NANOSECONDS: AtomicU64 = AtomicU64::new(0);
+
+pub fn spike_set_map_rounds_max(rounds: u64) {
+    MAP_ROUNDS_MAX.store(rounds, Ordering::Relaxed);
+}
+
+pub fn spike_map_rounds_max() -> u64 {
+    MAP_ROUNDS_MAX.load(Ordering::Relaxed)
+}
+
+pub fn spike_set_map_cap_action(action: u64) {
+    MAP_CAP_ACTION.store(action, Ordering::Relaxed);
+}
+
+pub fn spike_map_cap_action() -> u64 {
+    MAP_CAP_ACTION.load(Ordering::Relaxed)
+}
+
+pub fn spike_set_map_catch_up_delay(nanoseconds: u64) {
+    MAP_CATCH_UP_DELAY_NANOSECONDS.store(nanoseconds, Ordering::Relaxed);
+}
+
+/// P12 counters.
+pub struct MapCapCounters {
+    /// Merges that reached the cap.
+    pub caps_reached: AtomicU64,
+    /// Entries left when the cap was reached: the most, and in all.
+    pub most_left_at_cap: AtomicU64,
+    pub left_at_cap: AtomicU64,
+    /// Writer commits that waited at a closed gate, the longest wait and the sum, nanoseconds.
+    pub gate_waits: AtomicU64,
+    pub longest_gate_wait: AtomicU64,
+    pub gate_wait_nanoseconds: AtomicU64,
+    /// How long gates stayed closed: the longest, nanoseconds.
+    pub longest_gate_closed: AtomicU64,
+    /// The most catch-up rounds one merge ran.
+    pub most_rounds: AtomicU64,
+}
+
+pub static MAP_CAP_COUNTERS: MapCapCounters = MapCapCounters {
+    caps_reached: AtomicU64::new(0),
+    most_left_at_cap: AtomicU64::new(0),
+    left_at_cap: AtomicU64::new(0),
+    gate_waits: AtomicU64::new(0),
+    longest_gate_wait: AtomicU64::new(0),
+    gate_wait_nanoseconds: AtomicU64::new(0),
+    longest_gate_closed: AtomicU64::new(0),
+    most_rounds: AtomicU64::new(0),
+};
+
+/// SPIKE P12: what the last writer commit spent where, nanoseconds (one writer at a time, so the
+/// store keeps the last one; the harness reads it after each commit).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CommitTimeline {
+    /// `begin`: waiting for the writer mutex, for the commit lock, cloning the published version.
+    pub begin_writer_wait: u64,
+    pub begin_lock_wait: u64,
+    pub begin_clone: u64,
+    /// `commit`: waiting for the commit lock, of which at a closed gate (P12).
+    pub commit_lock_wait: u64,
+    pub gate_wait: u64,
+    /// Rebase by replay: dropping the fork, replaying the changes on the published version.
+    pub fork_drop: u64,
+    pub replay: u64,
+    /// Maintenance commits published since the fork (0: no rebase).
+    pub rebased: u64,
+    /// The new version into its `Arc` and the swap, under the lock.
+    pub publish: u64,
+    /// Dropping the replaced version, after the lock.
+    pub retire: u64,
+}
+
 /// P10 counters, summed over every merge commit that built its map off the lock.
 #[derive(Default)]
 pub struct MapOffLockCounters {
@@ -386,7 +471,7 @@ fn fold<T: TermsOps>(
 }
 
 impl<B: Backend> Version<B> {
-    fn container_slot(
+    pub fn container_slot(
         &self,
         id: ContainerId,
     ) -> Option<usize> {
@@ -1357,6 +1442,8 @@ struct CommitState<B: Backend> {
     map_log_base: u64,
     /// P10: merges rewriting the map off the lock right now.
     rewriters: usize,
+    /// P12: merges that closed the gate ([`CAP_GATE`]); writers' commits wait while any has.
+    gates: usize,
 }
 
 #[derive(Default)]
@@ -1384,6 +1471,10 @@ pub struct Store<B: Backend> {
     container_ids: AtomicU32,
     rebase: RebaseStrategy,
     pub metrics: Metrics,
+    /// P12: signalled when a gate opens.
+    gate_opened: std::sync::Condvar,
+    /// P12: the last writer commit's timeline.
+    pub timeline: Mutex<CommitTimeline>,
 }
 
 /// A writer's fork of the version that was published when it began.
@@ -1490,11 +1581,14 @@ impl<B: Backend> Store<B> {
                 map_log: Vec::new(),
                 map_log_base: 0,
                 rewriters: 0,
+                gates: 0,
             }),
             writer: Mutex::new(()),
             container_ids,
             rebase: RebaseStrategy::ApplyResults,
             metrics: Metrics::default(),
+            gate_opened: std::sync::Condvar::new(),
+            timeline: Mutex::new(CommitTimeline::default()),
         }
     }
 
@@ -1514,11 +1608,14 @@ impl<B: Backend> Store<B> {
                 map_log: Vec::new(),
                 map_log_base: 0,
                 rewriters: 0,
+                gates: 0,
             }),
             writer: Mutex::new(()),
             container_ids: AtomicU32::new(next_container),
             rebase: RebaseStrategy::ApplyResults,
             metrics: Metrics::default(),
+            gate_opened: std::sync::Condvar::new(),
+            timeline: Mutex::new(CommitTimeline::default()),
         }
     }
 
@@ -1556,12 +1653,22 @@ impl<B: Backend> Store<B> {
     /// Fork the published version. Blocks while another writer is open.
     pub fn begin(&self) -> Transaction<'_, B> {
         let mut phase = Instant::now();
+        let clock = Instant::now();
         let writer = self.writer.lock().unwrap();
+        let writer_waited = clock.elapsed();
         let mut state = self.commit.lock().unwrap();
+        let lock_waited = clock.elapsed();
         // No writer is open, so nobody needs the older maintenance results any more.
         state.log.clear();
         let version = (**self.published.load()).clone();
         drop(state);
+        let cloned = clock.elapsed();
+        *self.timeline.lock().unwrap() = CommitTimeline {
+            begin_writer_wait: writer_waited.as_nanos() as u64,
+            begin_lock_wait: (lock_waited - writer_waited).as_nanos() as u64,
+            begin_clone: (cloned - lock_waited).as_nanos() as u64,
+            ..CommitTimeline::default()
+        };
         prof_since(PH_FORK, &mut phase);
         Transaction {
             store: self,
@@ -1584,8 +1691,24 @@ impl<B: Backend> Store<B> {
             _writer,
             ..
         } = transaction;
+        let waiting = Instant::now();
         let mut state = self.commit.lock().unwrap();
+        // P12: a merge that reached its cap holds writers back until its map is caught up.
+        let mut gate_wait = Duration::ZERO;
+        if state.gates > 0 {
+            let gated = Instant::now();
+            while state.gates > 0 {
+                state = self.gate_opened.wait(state).unwrap();
+            }
+            gate_wait = gated.elapsed();
+            let counters = &MAP_CAP_COUNTERS;
+            counters.gate_waits.fetch_add(1, Ordering::Relaxed);
+            counters.longest_gate_wait.fetch_max(gate_wait.as_nanos() as u64, Ordering::Relaxed);
+            counters.gate_wait_nanoseconds.fetch_add(gate_wait.as_nanos() as u64, Ordering::Relaxed);
+        }
+        let lock_wait = waiting.elapsed();
         let started = Instant::now();
+        let (mut fork_drop, mut replay) = (Duration::ZERO, Duration::ZERO);
         let mut rebased = 0u64;
         if state.rewriters > 0 {
             // P10: a merge is rewriting the map off the lock; tell it which entries moved.
@@ -1617,7 +1740,9 @@ impl<B: Backend> Store<B> {
                     let fork = std::mem::replace(&mut version, (**published).clone());
                     let dropping = Instant::now();
                     drop(fork);
-                    let took = dropping.elapsed().as_nanos() as u64;
+                    fork_drop = dropping.elapsed();
+                    let replaying = Instant::now();
+                    let took = fork_drop.as_nanos() as u64;
                     self.metrics.longest_fork_drop.fetch_max(took, Ordering::Relaxed);
                     if took > 500_000 {
                         self.metrics.slow_fork_drops.fetch_add(1, Ordering::Relaxed);
@@ -1628,6 +1753,7 @@ impl<B: Backend> Store<B> {
                     if froze_explicitly {
                         version.freeze(&self.container_ids);
                     }
+                    replay = replaying.elapsed();
                 }
             }
         }
@@ -1638,12 +1764,26 @@ impl<B: Backend> Store<B> {
         );
         version.commit_sequence += 1;
         let mut phase = Instant::now();
+        let publishing = Instant::now();
         let version = Arc::new(version);
         let replaced = self.published.swap(version.clone());
         drop(state);
+        let published = publishing.elapsed();
         prof_since(PH_PUBLISH, &mut phase);
+        let retiring = Instant::now();
         drop(replaced);
+        let retired = retiring.elapsed();
         prof_since(PH_RETIRE, &mut phase);
+        {
+            let mut timeline = self.timeline.lock().unwrap();
+            timeline.commit_lock_wait = lock_wait.as_nanos() as u64;
+            timeline.gate_wait = gate_wait.as_nanos() as u64;
+            timeline.fork_drop = fork_drop.as_nanos() as u64;
+            timeline.replay = replay.as_nanos() as u64;
+            timeline.rebased = rebased;
+            timeline.publish = published.as_nanos() as u64;
+            timeline.retire = retired.as_nanos() as u64;
+        }
         self.metrics.writer_commits.fetch_add(1, Ordering::Relaxed);
         if rebased > 0 {
             self.metrics.rebased_commits.fetch_add(1, Ordering::Relaxed);
@@ -1799,6 +1939,13 @@ impl<B: Backend> Store<B> {
         let counters = &MAP_OFF_LOCK_COUNTERS;
         let pause = Duration::from_micros(MAP_REWRITE_PAUSE_MICROSECONDS.load(Ordering::Relaxed));
         let bound = spike_map_under_lock_max();
+        // P12: the cap, what it does, and the test delay.
+        let rounds_max = spike_map_rounds_max();
+        let cap_action = spike_map_cap_action();
+        let delay = MAP_CATCH_UP_DELAY_NANOSECONDS.load(Ordering::Relaxed);
+        let mut rounds = 0u64;
+        let mut gate_closed: Option<Instant> = None;
+        let cap_counters = &MAP_CAP_COUNTERS;
         let input_of: BTreeMap<ContainerId, usize> =
             inputs.iter().enumerate().map(|(at, (id, _))| (*id, at)).collect();
         // An entry that names an input slot names the same document in the output.
@@ -1868,7 +2015,18 @@ impl<B: Backend> Store<B> {
             let looked = Instant::now();
             let end = state.map_log_base + state.map_log.len() as u64;
             let left = end - cursor;
-            if left <= bound {
+            let capped = rounds_max > 0 && rounds >= rounds_max && left > bound && gate_closed.is_none();
+            if capped {
+                cap_counters.caps_reached.fetch_add(1, Ordering::Relaxed);
+                cap_counters.most_left_at_cap.fetch_max(left, Ordering::Relaxed);
+                cap_counters.left_at_cap.fetch_add(left, Ordering::Relaxed);
+                if cap_action == CAP_GATE {
+                    // Hold the writers back; what is left is caught up off the lock below.
+                    state.gates += 1;
+                    gate_closed = Some(Instant::now());
+                }
+            }
+            if left <= bound || (capped && cap_action == CAP_LOCK) {
                 let current = self.published.load_full();
                 let from = (cursor - state.map_log_base) as usize;
                 for at in from..state.map_log.len() {
@@ -1893,6 +2051,15 @@ impl<B: Backend> Store<B> {
                 *map = Some(new_map);
                 counters.merges.fetch_add(1, Ordering::Relaxed);
                 counters.off_lock_nanoseconds.fetch_add(off_lock.as_nanos() as u64, Ordering::Relaxed);
+                cap_counters.most_rounds.fetch_max(rounds, Ordering::Relaxed);
+                if let Some(closed) = gate_closed {
+                    // The gate opens with the publish: the writers then rebase onto this version.
+                    state.gates -= 1;
+                    let held = self.commit_maintenance_locked(state, looked, result);
+                    cap_counters.longest_gate_closed.fetch_max(closed.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                    self.gate_opened.notify_all();
+                    return held;
+                }
                 return self.commit_maintenance_locked(state, looked, result);
             }
             let from = (cursor - state.map_log_base) as usize;
@@ -1906,8 +2073,17 @@ impl<B: Backend> Store<B> {
             let round = Instant::now();
             for entity in entities {
                 catch_up(&mut new_map, &current, entity);
+                // The slowdown stands for writers competing with the catch-up: none once the gate
+                // holds them back, as none under the lock.
+                if delay > 0 && gate_closed.is_none() {
+                    let until = Instant::now() + Duration::from_nanos(delay);
+                    while Instant::now() < until {
+                        std::hint::spin_loop();
+                    }
+                }
             }
             off_lock += round.elapsed();
+            rounds += 1;
             counters.rounds.fetch_add(1, Ordering::Relaxed);
             counters.caught_up_off_lock.fetch_add(left, Ordering::Relaxed);
             cursor = end;
