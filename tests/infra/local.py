@@ -25,6 +25,24 @@ FLOW_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FLOW_DIR = os.path.join(FLOW_DIR, "flow")
 LOG_DIR = os.path.join(FLOW_DIR, "logs")
 REDIS_CONF = os.path.join(FLOW_DIR, "redis.conf")
+REPO_ROOT = os.path.dirname(os.path.dirname(FLOW_DIR))
+
+
+def _child_env():
+    """The environment for a spawned server.
+
+    A coverage build writes its profile to LLVM_PROFILE_FILE, by default
+    `default_%m.profraw` in the process's working directory. Redis chdir()s
+    into `--dir`, a temp directory that is deleted when the server stops, so
+    the profile would be written there and lost, and the coverage job's
+    `find .` would find nothing. Pin it to the workspace; `%p` keeps the
+    many servers one run spawns from overwriting each other.
+    """
+    env = dict(os.environ)
+    if env.get("CODE_COVERAGE") and not env.get("LLVM_PROFILE_FILE"):
+        env["LLVM_PROFILE_FILE"] = os.path.join(
+            REPO_ROOT, "target", "profraw", "falkordb-%p-%m.profraw")
+    return env
 
 # Module args whose value is a filesystem path. Callers write them relative
 # to the repo root, but redis chdir()s into `--dir` before loading modules
@@ -174,9 +192,10 @@ class RedisProcess:
         # the spawn follows immediately.
         if reservation is not None:
             reservation.release()
+        self._link_fuzz_corpus()
         self._stderr = open(self.stderr_path, "ab", buffering=0)
         self.proc = subprocess.Popen(argv, stdout=subprocess.DEVNULL,
-                                     stderr=self._stderr)
+                                     stderr=self._stderr, env=_child_env())
         # Registered before the readiness wait, not after: a module that is
         # slow to load (coverage, sanitizer) can time out below, and the
         # process is very much alive at that point.
@@ -184,6 +203,20 @@ class RedisProcess:
             _LIVE_PROCS.append(self)
         self._wait_ready()
         return self
+
+    def _link_fuzz_corpus(self):
+        """Keep `fuzz/corpus/...` reachable from the server's working dir.
+
+        A module built with `--features fuzz` writes each query to the
+        relative path `fuzz/corpus/fuzz_target_runtime/`
+        (src/commands/query.rs). Redis chdir()s into `--dir`, so without
+        this link that write fails and the first query errors. The link is
+        made only when the corpus directory exists, i.e. in the fuzz job.
+        """
+        corpus = os.path.join(REPO_ROOT, "fuzz", "corpus", "fuzz_target_runtime")
+        link = os.path.join(self.workdir, "fuzz")
+        if os.path.isdir(corpus) and not os.path.lexists(link):
+            os.symlink(os.path.join(REPO_ROOT, "fuzz"), link)
 
     def _wait_ready(self, attempts=600, interval=0.05):
         r = probe_client(self.host, self.port)
@@ -287,8 +320,13 @@ class LocalBackend:
 
     name = "local"
 
-    def __init__(self, module_args=None, use_slaves=False, shards=None):
+    def __init__(self, module_args=None, use_slaves=False, shards=None,
+                 port=None):
         self.module_args = module_args or ""
+        # Bind the (single) master here instead of a reserved free port. Only
+        # the root suites ask: some read the port at import time, before any
+        # server exists, so it has to be the one the environment names.
+        self._fixed_port = port
         self.nodes = []
         self.master = None
         self.replica = None
@@ -324,7 +362,7 @@ class LocalBackend:
         # Appended before start() so a failed spawn is still reclaimable by
         # the except clause above.
         self.nodes.append(node)
-        node.start()
+        node.start(port=self._fixed_port if role == "master" else None)
         return node
 
     def _start_cluster(self, shards):

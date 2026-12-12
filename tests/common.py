@@ -28,6 +28,19 @@ _saved_addr = None
 GRAPH_ID = "test"
 
 
+def server_binary() -> str:
+    """Absolute path of the server executable: /usr/local/bin/<server>-server.
+
+    FALKORDB_SERVER picks the server -- `valkey` (default) or `redis` -- as
+    it does in flow.sh. Suites use this to decide whether they can spawn a
+    server of their own.
+    """
+    server = os.environ.get("FALKORDB_SERVER") or "valkey"
+    if server not in ("redis", "valkey"):
+        raise ValueError(f"FALKORDB_SERVER must be redis or valkey, not {server!r}")
+    return f"/usr/local/bin/{server}-server"
+
+
 def start_redis(release=None, moduleEnvs=()):
     """Bring up a server and bind the `client` / `g` globals to it.
 
@@ -54,7 +67,10 @@ def start_redis(release=None, moduleEnvs=()):
                 " whatever values it was started with.",
                 stacklevel=2)
         module_args = " ".join(f"{k} {v}" for k, v in mutable)
-    env, client = Env(moduleArgs=module_args)
+    # A locally spawned server listens where the environment says (6379 by
+    # default), as it always did: some suites read the port at import time.
+    port = int(os.environ.get("FALKORDB_PORT", os.environ.get("PORT", "6379")))
+    env, client = Env(moduleArgs=module_args, port=port)
     # Several suites fan work out over multiprocessing pools. Those children
     # re-import this module from scratch (macOS spawns rather than forks), so
     # the address has to travel in the environment for falkordb() to find it.
