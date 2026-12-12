@@ -1,0 +1,17 @@
+{
+ "train_type": "large_list<item: float>",
+ "test_type": "large_list<item: float>",
+ "n_train": 1000000,
+ "n_test": 1000,
+ "gt_width": 1000,
+ "train_id_min": 0,
+ "train_id_max": 999999,
+ "train_norm_min": 12.258187508474478,
+ "train_norm_max": 17.47417594277844,
+ "train_norm_mean": 13.81296439444032,
+ "test_norm_min": 12.342848403821039,
+ "test_norm_max": 16.224666648505472,
+ "unit_norm_max_dev": 1.9874879852999072e-08,
+ "train_ids_in_row_order": false,
+ "secs": 11.1
+}

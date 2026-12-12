@@ -1,0 +1,29 @@
+{"arm": "RB32", "t": "17:20:31", "phase": "start", "pid": 46118, "args": "--port 26806 --save  --appendonly no --logfile /home/lab/r768/out/RB32.log --loadmodule /home/lab/rel/target/release/libfalkordb.so THREAD_COUNT 16 INDEX_WORKER_THREADS 8", "loadavg": [1.9, 2.75, 2.13], "kind": "rel", "way": "built", "m": 32, "env": {}, "workers": ["INDEX_WORKER_THREADS", 8], "redis": "7.0.15", "so": "/home/lab/rel/target/release/libfalkordb.so"}
+17:20:51 RB32 writes 50 secs 19.5 last_ms 390
+17:21:10 RB32 writes 100 secs 38.9 last_ms 388
+17:21:29 RB32 writes 150 secs 58.4 last_ms 389
+17:21:49 RB32 writes 200 secs 77.9 last_ms 387
+17:22:08 RB32 writes 250 secs 97.4 last_ms 389
+17:22:28 RB32 writes 300 secs 116.8 last_ms 391
+17:22:47 RB32 writes 350 secs 136.3 last_ms 387
+17:23:07 RB32 writes 400 secs 155.9 last_ms 388
+17:23:26 RB32 writes 450 secs 175.3 last_ms 389
+17:23:46 RB32 writes 500 secs 194.9 last_ms 392
+17:24:05 RB32 writes 550 secs 214.4 last_ms 391
+17:24:25 RB32 writes 600 secs 233.8 last_ms 390
+17:24:44 RB32 writes 650 secs 253.4 last_ms 389
+17:25:04 RB32 writes 700 secs 272.9 last_ms 391
+17:25:23 RB32 writes 750 secs 292.3 last_ms 392
+17:25:43 RB32 writes 800 secs 311.9 last_ms 394
+17:26:02 RB32 writes 850 secs 331.4 last_ms 392
+17:26:22 RB32 writes 900 secs 350.9 last_ms 388
+17:26:41 RB32 writes 950 secs 370.4 last_ms 388
+17:27:01 RB32 writes 1000 secs 389.9 last_ms 389
+{"arm": "RB32", "t": "17:27:01", "phase": "writes", "writes": 1000, "vectors": 1000000, "secs": 389.9, "p50_ms": 389.4, "p99_ms": 403.6, "max_ms": 444.5, "loadavg": [1.0, 1.47, 1.73]}
+{"arm": "RB32", "t": "17:33:38", "phase": "build", "text": "CREATE VECTOR INDEX FOR (n:V) ON (n.e) OPTIONS {dimension: 768, similarityFunction: 'euclidean', M: 32, efConstruction: 200, efRuntime: 10}", "create_returned_s": 0.0, "available": true, "available_s": 390.2, "info": "[[\"label\", \"properties\", \"types\", \"options\", \"language\", \"stopwords\", \"entitytype\", \"status\", \"info\"], [[\"V\", \"[e]\", \"{e: [VECTOR]}\", \"{e: {dimension: 768, similarityFunction: euclidean, M: 32, efConstruction: 200, efRuntime: 10}}\", \"english\", \"[]\", \"NODE\", \"OPERATIONAL\", \"{fields: [{name: vector:e}, {name: NONE_INDEXABLE_FIELDS}]}\"]], [\"Cached execution: 1\", \"Query internal execution time: 0.036880 milliseconds\", \"Graph version: 1001\"]]", "idle": true, "idle_s": 391.7, "done_s": 391.7, "load_secs": 389.9, "loadavg": [7.2, 6.55, 4.1], "killed": false}
+{"arm": "RB32", "t": "17:33:38", "phase": "count", "count": 1000000, "id_ne_i": 0, "indexes": [["label", "properties", "types", "options", "language", "stopwords", "entitytype", "status", "info"], [["V", "[e]", "{e: [VECTOR]}", "{e: {dimension: 768, similarityFunction: euclidean, M: 32, efConstruction: 200, efRuntime: 10}}", "english", "[]", "NODE", "OPERATIONAL", "{fields: [{name: vector:e}, {name: NONE_INDEXABLE_FIELDS}]}"]], ["Cached execution: 1", "Query internal execution time: 0.028680 milliseconds", "Graph version: 1001"]]}
+{"arm": "RB32", "t": "17:33:41", "phase": "recall", "ef": 10, "k": 10, "nq": 1000, "recall": 0.8307, "p50_ms": 0.988, "p99_ms": 1.861, "p999_ms": 2.493, "max_ms": 15.252, "n_lat": 3000, "passes_identical": true, "queries_under_10": 0}
+{"arm": "RB32", "t": "17:33:46", "phase": "recall", "ef": 40, "k": 40, "nq": 1000, "recall": 0.9525, "p50_ms": 1.658, "p99_ms": 2.732, "p999_ms": 3.26, "max_ms": 3.413, "n_lat": 3000, "passes_identical": true, "queries_under_10": 0}
+{"arm": "RB32", "t": "17:33:56", "phase": "recall", "ef": 100, "k": 100, "nq": 1000, "recall": 0.9823, "p50_ms": 2.987, "p99_ms": 4.044, "p999_ms": 4.87, "max_ms": 4.992, "n_lat": 3000, "passes_identical": true, "queries_under_10": 0}
+{"arm": "RB32", "t": "17:33:56", "phase": "kernel", "top1": {"pairs": 100, "max_abs": 0.24999753348959428, "max_rel": 3.44565567646814, "mean_rel": 1.2660037409234448, "sqrt_max_rel": 1.3505545895371252e-07}, "top10": {"pairs": 1000, "max_abs": 0.24999999704197962, "max_rel": 3.44565567646814, "mean_rel": 1.0391886760301583, "sqrt_max_rel": 2.1766099040882053e-07}}
+{"arm": "RB32", "t": "17:34:01", "phase": "stop", "rss_max_mib": 7467.8, "killed": false, "loadavg": [4.94, 6.07, 4.01]}

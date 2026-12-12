@@ -1,0 +1,6 @@
+setup 14:57:46
+dl shuffle_train.parquet 3134418448 15:00:05
+dl test.parquet 3133165 15:00:06
+dl neighbors.parquet 3704127 15:00:06
+DL_DONE 15:00:18
+SETUP_DONE

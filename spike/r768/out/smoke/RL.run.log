@@ -1,0 +1,18 @@
+{"arm": "RL", "t": "15:09:16", "phase": "start", "pid": 32291, "args": "--port 26804 --save  --appendonly no --logfile /home/lab/r768/smoke/RL.log --loadmodule /home/lab/rel/target/release/libfalkordb.so THREAD_COUNT 16 INDEX_WORKER_THREADS 0", "loadavg": [0.97, 3.54, 3.06], "kind": "rel", "way": "loaded", "m": 16, "env": {}, "workers": ["INDEX_WORKER_THREADS", 0], "redis": "7.0.15", "so": "/home/lab/rel/target/release/libfalkordb.so"}
+{"arm": "RL", "t": "15:09:16", "phase": "index", "text": "CREATE VECTOR INDEX FOR (n:V) ON (n.e) OPTIONS {dimension: 768, similarityFunction: 'euclidean', M: 16, efConstruction: 200, efRuntime: 10}", "indexes": [["label", "properties", "types", "options", "language", "stopwords", "entitytype", "status", "info"], [["V", "[e]", "{e: [VECTOR]}", "{e: {dimension: 768, similarityFunction: euclidean, M: 16, efConstruction: 200, efRuntime: 10}}", "english", "[]", "NODE", "[Indexing] 0/0: UNDER CONSTRUCTION", "{fields: [{name: vector:e}, {name: NONE_INDEXABLE_FIELDS}]}"]], ["Cached execution: 0", "Query internal execution time: 0.042000 milliseconds", "Graph version: 1"]]}
+{"arm": "RL", "t": "15:09:42", "phase": "writes", "writes": 20, "vectors": 20000, "secs": 25.3, "p50_ms": 1302.2, "p99_ms": 1650.6, "max_ms": 1655.1, "loadavg": [0.98, 3.33, 3.01]}
+{"arm": "RL", "t": "15:09:48", "phase": "settle", "available": true, "available_after_last_s": 0.0, "info": "[[\"label\", \"properties\", \"types\", \"options\", \"language\", \"stopwords\", \"entitytype\", \"status\", \"info\"], [[\"V\", \"[e]\", \"{e: [VECTOR]}\", \"{e: {dimension: 768, similarityFunction: euclidean, M: 16, efConstruction: 200, efRuntime: 10}}\", \"english\", \"[]\", \"NODE\", \"OPERATIONAL\", \"{fields: [{name: vector:e}, {name: NONE_INDEXABLE_FIELDS}]}\"]], [\"Cached execution: 1\", \"Query internal execution time: 0.054200 milliseconds\", \"Graph version: 21\"]]", "idle": true, "idle_s": 1.5, "done_s": 1.5, "load_secs": 25.3, "loadavg": [0.9, 3.28, 2.99], "killed": false}
+{"arm": "RL", "t": "15:09:48", "phase": "count", "count": 20000, "id_ne_i": 0, "indexes": [["label", "properties", "types", "options", "language", "stopwords", "entitytype", "status", "info"], [["V", "[e]", "{e: [VECTOR]}", "{e: {dimension: 768, similarityFunction: euclidean, M: 16, efConstruction: 200, efRuntime: 10}}", "english", "[]", "NODE", "OPERATIONAL", "{fields: [{name: vector:e}, {name: NONE_INDEXABLE_FIELDS}]}"]], ["Cached execution: 1", "Query internal execution time: 0.048360 milliseconds", "Graph version: 21"]]}
+{"arm": "RL", "t": "15:09:48", "phase": "recall", "ef": 10, "k": 10, "nq": 50, "recall": 0.01, "p50_ms": 0.725, "p99_ms": 1.176, "p999_ms": 1.361, "max_ms": 1.386, "n_lat": 150, "passes_identical": true, "queries_under_10": 0}
+{"arm": "RL", "t": "15:09:48", "phase": "recall", "ef": 40, "k": 40, "nq": 50, "recall": 0.01, "p50_ms": 1.187, "p99_ms": 1.602, "p999_ms": 1.818, "max_ms": 1.854, "n_lat": 150, "passes_identical": true, "queries_under_10": 0}
+{"arm": "RL", "t": "15:09:49", "phase": "recall", "ef": 100, "k": 100, "nq": 50, "recall": 0.01, "p50_ms": 2.006, "p99_ms": 2.504, "p999_ms": 13.916, "max_ms": 15.907, "n_lat": 150, "passes_identical": true, "queries_under_10": 0}
+{"arm": "RL", "t": "15:09:54", "phase": "stop", "rss_max_mib": 427.8, "killed": false, "loadavg": [0.84, 3.19, 2.96]}
+Traceback (most recent call last):
+  File "/home/lab/r768/r768.py", line 370, in <module>
+    cmd_run(sys.argv[2])
+  File "/home/lab/r768/r768.py", line 347, in cmd_run
+    kernel_check(arm)
+  File "/home/lab/r768/r768.py", line 273, in kernel_check
+    if ids[qi, j] < 0:
+       ~~~^^^^^^^
+IndexError: index 50 is out of bounds for axis 0 with size 50

@@ -1,0 +1,17 @@
+{"arm": "RB", "t": "15:08:19", "phase": "start", "pid": 31680, "args": "--port 26802 --save  --appendonly no --logfile /home/lab/r768/smoke/RB.log --loadmodule /home/lab/rel/target/release/libfalkordb.so THREAD_COUNT 16 INDEX_WORKER_THREADS 0", "loadavg": [1.05, 4.07, 3.2], "kind": "rel", "way": "built", "m": 16, "env": {}, "workers": ["INDEX_WORKER_THREADS", 0], "redis": "7.0.15", "so": "/home/lab/rel/target/release/libfalkordb.so"}
+{"arm": "RB", "t": "15:08:27", "phase": "writes", "writes": 20, "vectors": 20000, "secs": 7.9, "p50_ms": 394.2, "p99_ms": 457.9, "max_ms": 472.0, "loadavg": [1.05, 4.02, 3.19]}
+{"arm": "RB", "t": "15:08:52", "phase": "build", "text": "CREATE VECTOR INDEX FOR (n:V) ON (n.e) OPTIONS {dimension: 768, similarityFunction: 'euclidean', M: 16, efConstruction: 200, efRuntime: 10}", "create_returned_s": 0.03, "available": true, "available_s": 18.0, "info": "[[\"label\", \"properties\", \"types\", \"options\", \"language\", \"stopwords\", \"entitytype\", \"status\", \"info\"], [[\"V\", \"[e]\", \"{e: [VECTOR]}\", \"{e: {dimension: 768, similarityFunction: euclidean, M: 16, efConstruction: 200, efRuntime: 10}}\", \"english\", \"[]\", \"NODE\", \"OPERATIONAL\", \"{fields: [{name: vector:e}, {name: NONE_INDEXABLE_FIELDS}]}\"]], [\"Cached execution: 1\", \"Query internal execution time: 0.067640 milliseconds\", \"Graph version: 21\"]]", "idle": true, "idle_s": 19.5, "done_s": 19.5, "load_secs": 7.9, "loadavg": [0.95, 3.76, 3.12], "killed": false}
+{"arm": "RB", "t": "15:08:52", "phase": "count", "count": 20000, "id_ne_i": 0, "indexes": [["label", "properties", "types", "options", "language", "stopwords", "entitytype", "status", "info"], [["V", "[e]", "{e: [VECTOR]}", "{e: {dimension: 768, similarityFunction: euclidean, M: 16, efConstruction: 200, efRuntime: 10}}", "english", "[]", "NODE", "OPERATIONAL", "{fields: [{name: vector:e}, {name: NONE_INDEXABLE_FIELDS}]}"]], ["Cached execution: 1", "Query internal execution time: 0.028000 milliseconds", "Graph version: 21"]]}
+{"arm": "RB", "t": "15:08:52", "phase": "recall", "ef": 10, "k": 10, "nq": 50, "recall": 0.01, "p50_ms": 0.729, "p99_ms": 1.173, "p999_ms": 1.318, "max_ms": 1.337, "n_lat": 150, "passes_identical": true, "queries_under_10": 0}
+{"arm": "RB", "t": "15:08:52", "phase": "recall", "ef": 40, "k": 40, "nq": 50, "recall": 0.01, "p50_ms": 1.215, "p99_ms": 1.856, "p999_ms": 3.148, "max_ms": 3.342, "n_lat": 150, "passes_identical": true, "queries_under_10": 0}
+{"arm": "RB", "t": "15:08:53", "phase": "recall", "ef": 100, "k": 100, "nq": 50, "recall": 0.01, "p50_ms": 2.005, "p99_ms": 2.364, "p999_ms": 14.423, "max_ms": 16.531, "n_lat": 150, "passes_identical": true, "queries_under_10": 0}
+{"arm": "RB", "t": "15:08:57", "phase": "stop", "rss_max_mib": 526.3, "killed": false, "loadavg": [0.88, 3.7, 3.1]}
+Traceback (most recent call last):
+  File "/home/lab/r768/r768.py", line 370, in <module>
+    cmd_run(sys.argv[2])
+  File "/home/lab/r768/r768.py", line 347, in cmd_run
+    kernel_check(arm)
+  File "/home/lab/r768/r768.py", line 273, in kernel_check
+    if ids[qi, j] < 0:
+       ~~~^^^^^^^
+IndexError: index 50 is out of bounds for axis 0 with size 50

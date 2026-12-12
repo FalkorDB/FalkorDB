@@ -1,0 +1,30 @@
+| | OB: ours, built | RB: rel, built | OL: ours, loaded | RL: rel, loaded | OB32: ours, built, M 32 | RB32: rel, built, M 32 |
+|---|---|---|---|---|---|---|
+| server | ours, mode 5, 4 merge threads | v6.2.1, INDEX_WORKER_THREADS 0 | ours, mode 5, 4 merge threads | v6.2.1, INDEX_WORKER_THREADS 0 | ours, mode 5, 4 merge threads | v6.2.1, INDEX_WORKER_THREADS 8 |
+| writes: count, s (vectors/s) | 1000, 391.0 (2,558) | 1000, 389.5 (2,567) | 1000, 615.7 (1,624) | 1000, 2,578.3 (388) | 1000, 391.5 (2,554) | 1000, 389.9 (2,565) |
+| write latency p50 / p99 / max, ms | 390.6 / 404.0 / 441.5 | 389.0 / 402.9 / 441.7 | 589.7 / 739.0 / 766.6 | 2,656.7 / 2,809.5 / 2,855.7 | 391.2 / 402.1 / 442.2 | 389.4 / 403.6 / 444.5 |
+| index ready | CREATE → answers 470.2 s; one graph 470.2 s | CREATE → answers 2,102.9 s; idle 2,104.4 s | last write → answers 0.0 s; one graph 27.0 s | last write → answers 0.0 s; idle 1.5 s | CREATE → answers 634.3 s; one graph 634.3 s | CREATE → answers 390.2 s; idle 391.7 s |
+| build time (built: CREATE → ready) or load time (loaded: first write → ready), s | 470.2 | 2,104.4 | 642.7 | 2,579.8 | 634.3 | 391.7 |
+| count(n) after (id(n) ≠ n.i) | 1,000,000 (0) | 1,000,000 (0) | 1,000,000 (0) | 1,000,000 (0) | 1,000,000 (0) | 1,000,000 (0) |
+| recall@10, ef 10 | 0.7906 | 0.7464 | 0.7833 | 0.7464 | 0.8639 | 0.8307 |
+| recall@10, ef 40 | 0.9302 | 0.9220 | 0.9330 | 0.9220 | 0.9637 | 0.9525 |
+| recall@10, ef 100 | 0.9691 | 0.9663 | 0.9745 | 0.9663 | 0.9857 | 0.9823 |
+| idle KNN p50 / p99 ms, ef 10 | 0.86 / 2.07 | 0.93 / 1.28 | 0.88 / 1.45 | 0.90 / 1.32 | 1.00 / 2.29 | 0.99 / 1.86 |
+| idle KNN p50 / p99 ms, ef 40 | 1.40 / 2.57 | 1.49 / 2.67 | 1.43 / 2.65 | 1.46 / 2.59 | 1.70 / 2.74 | 1.66 / 2.73 |
+| idle KNN p50 / p99 ms, ef 100 | 2.42 / 3.56 | 2.57 / 3.48 | 2.53 / 3.19 | 2.53 / 3.12 | 3.10 / 4.20 | 2.99 / 4.04 |
+| idle KNN p50 / p99 ms, ef 10, passes 2-3 only | 0.86 / 1.29 | 0.93 / 1.27 | 0.89 / 1.25 | 0.89 / 1.28 | 1.00 / 1.52 | 0.98 / 1.43 |
+| idle KNN p50 / p99 ms, ef 40, passes 2-3 only | 1.40 / 2.58 | 1.49 / 2.67 | 1.43 / 2.66 | 1.47 / 2.47 | 1.70 / 2.73 | 1.65 / 2.71 |
+| idle KNN p50 / p99 ms, ef 100, passes 2-3 only | 2.42 / 3.55 | 2.57 / 3.44 | 2.53 / 3.50 | 2.53 / 3.12 | 3.10 / 4.19 | 2.99 / 4.02 |
+| 3 passes identical (ef 10 / 40 / 100) | True / True / True | True / True / True | True / True / True | True / True / True | True / True / True | True / True / True |
+| RSS peak, MiB | 3,885 | 7,122 | 4,400 | 7,238 | 4,036 | 7,468 |
+| score against numpy's euclidean distance, max relative error (pairs) | top1 9.2e-08 (100); top10 1.4e-07 (1000) | top1 1.4e-07 (100); top10 1.9e-07 (1000) | top1 9.2e-08 (100); top10 1.3e-07 (1000) | top1 1.4e-07 (100); top10 1.9e-07 (1000) | top1 9.5e-08 (100); top10 1.4e-07 (1000) | top1 1.4e-07 (100); top10 2.2e-07 (1000) |
+
+OB vs RB ef 10: ours 0.7906 rel 0.7464 diff +0.0442
+OB vs RB ef 40: ours 0.9302 rel 0.9220 diff +0.0082
+OB vs RB ef 100: ours 0.9691 rel 0.9663 diff +0.0028
+OL vs RL ef 10: ours 0.7833 rel 0.7464 diff +0.0369
+OL vs RL ef 40: ours 0.9330 rel 0.9220 diff +0.0110
+OL vs RL ef 100: ours 0.9745 rel 0.9663 diff +0.0082
+OB32 vs RB32 ef 10: ours 0.8639 rel 0.8307 diff +0.0332
+OB32 vs RB32 ef 40: ours 0.9637 rel 0.9525 diff +0.0112
+OB32 vs RB32 ef 100: ours 0.9857 rel 0.9823 diff +0.0034

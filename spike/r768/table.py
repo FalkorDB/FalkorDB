@@ -1,5 +1,6 @@
 """R768: the table from rows.jsonl.  table.py <rows.jsonl>"""
-import json, sys
+import json, os, sys
+import numpy as np
 
 rows = [json.loads(x) for x in open(sys.argv[1])]
 ARMS = [a for a in ("OB", "RB", "OL", "RL", "OB32", "RB32", "OL32", "RL32")
@@ -33,7 +34,8 @@ def row(label, f):
     lines.append(f"| {label} | " + " | ".join(f(a) for a in ARMS) + " |")
 
 
-row("server", lambda a: f"{get(a, 'start').get('kind')}, workers {get(a, 'start').get('workers', ['', '?'])[1]}")
+row("server", lambda a: (lambda st: f"ours, mode 5, {st.get('env', {}).get('FALKORDB_VECTOR_MERGE_THREADS')} merge threads"
+    if st.get("kind") == "ours" else f"v6.2.1, INDEX_WORKER_THREADS {st.get('workers', ['', '?'])[1]}")(get(a, "start")))
 row("writes: count, s (vectors/s)", lambda a: (lambda w: f"{w.get('writes')}, {fmt(w.get('secs'))} "
     f"({fmt(round(w['vectors'] / w['secs']) if w.get('secs') else None)})")(get(a, "writes")))
 row("write latency p50 / p99 / max, ms", lambda a: (lambda w: f"{fmt(w.get('p50_ms'))} / {fmt(w.get('p99_ms'))} / "
@@ -60,7 +62,7 @@ def ready(a):
 
 
 row("index ready", ready)
-row("build or load time, s", lambda a: fmt((get(a, "build") or {}).get("done_s")) if get(a, "build")
+row("build time (built: CREATE → ready) or load time (loaded: first write → ready), s", lambda a: fmt((get(a, "build") or {}).get("done_s")) if get(a, "build")
     else fmt((get(a, "settle").get("load_secs") or 0) + (get(a, "settle").get("done_s") or 0)))
 row("count(n) after (id(n) ≠ n.i)", lambda a: f"{fmt(get(a, 'count').get('count'))} ({fmt(get(a, 'count').get('id_ne_i'))})")
 for ef in (10, 40, 100):
@@ -68,10 +70,24 @@ for ef in (10, 40, 100):
 for ef in (10, 40, 100):
     row(f"idle KNN p50 / p99 ms, ef {ef}", lambda a, ef=ef: (lambda r: f"{fmt(r.get('p50_ms'), 2)} / "
         f"{fmt(r.get('p99_ms'), 2)}")(get(a, "recall", ef=ef)))
+DIR = os.path.dirname(os.path.abspath(sys.argv[1]))
+
+
+def warm(a, ef):
+    """p50 / p99 of passes 2 and 3 only (the first pass is the cold one), from <arm>.lat_ef<ef>.npy."""
+    path = os.path.join(DIR, f"{a}.lat_ef{ef}.npy")
+    if not os.path.exists(path):
+        return "–"
+    L = np.load(path)[1000:]
+    return f"{np.percentile(L, 50):.2f} / {np.percentile(L, 99):.2f}"
+
+
+for ef in (10, 40, 100):
+    row(f"idle KNN p50 / p99 ms, ef {ef}, passes 2-3 only", lambda a, ef=ef: warm(a, ef))
 row("3 passes identical (ef 10 / 40 / 100)", lambda a: " / ".join(
     str(get(a, "recall", ef=ef).get("passes_identical")) for ef in (10, 40, 100)))
 row("RSS peak, MiB", lambda a: fmt(get(a, "stop").get("rss_max_mib"), 0))
-row("score vs numpy sqrt(|q-x|^2), max rel. error (pairs)", lambda a: (lambda k: f"top1 {k.get('top1', {}).get('sqrt_max_rel', 0):.1e} "
+row("score against numpy's euclidean distance, max relative error (pairs)", lambda a: (lambda k: f"top1 {k.get('top1', {}).get('sqrt_max_rel', 0):.1e} "
     f"({k.get('top1', {}).get('pairs')}); top10 {k.get('top10', {}).get('sqrt_max_rel', 0):.1e} ({k.get('top10', {}).get('pairs')})")(get(a, "kernel")))
 print("\n".join(lines))
 print()

@@ -1,0 +1,6 @@
+Deleted [https://www.googleapis.com/compute/v1/projects/<p>/zones/us-central1-a/instances/lab-r768-arm].
+list after delete:
+WARNING: The following filter keys were not present in any resource : name
+(end of list)
+19:36:29 IST
+gcloud compute instances list, names matching lab-r768 after the delete: 0 (19:36:41 IST)

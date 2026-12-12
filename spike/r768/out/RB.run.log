@@ -1,0 +1,29 @@
+{"arm": "RB", "t": "15:25:33", "phase": "start", "pid": 34160, "args": "--port 26802 --save  --appendonly no --logfile /home/lab/r768/out/RB.log --loadmodule /home/lab/rel/target/release/libfalkordb.so THREAD_COUNT 16 INDEX_WORKER_THREADS 0", "loadavg": [1.79, 2.32, 2.4], "kind": "rel", "way": "built", "m": 16, "env": {}, "workers": ["INDEX_WORKER_THREADS", 0], "redis": "7.0.15", "so": "/home/lab/rel/target/release/libfalkordb.so"}
+15:25:52 RB writes 50 secs 19.5 last_ms 390
+15:26:11 RB writes 100 secs 38.9 last_ms 386
+15:26:31 RB writes 150 secs 58.3 last_ms 388
+15:26:50 RB writes 200 secs 77.7 last_ms 388
+15:27:10 RB writes 250 secs 97.2 last_ms 389
+15:27:29 RB writes 300 secs 116.6 last_ms 388
+15:27:49 RB writes 350 secs 136.1 last_ms 388
+15:28:08 RB writes 400 secs 155.6 last_ms 391
+15:28:28 RB writes 450 secs 175.1 last_ms 390
+15:28:47 RB writes 500 secs 194.6 last_ms 390
+15:29:07 RB writes 550 secs 214.1 last_ms 391
+15:29:26 RB writes 600 secs 233.5 last_ms 393
+15:29:46 RB writes 650 secs 253.0 last_ms 389
+15:30:05 RB writes 700 secs 272.5 last_ms 390
+15:30:25 RB writes 750 secs 292.0 last_ms 391
+15:30:44 RB writes 800 secs 311.5 last_ms 390
+15:31:04 RB writes 850 secs 331.0 last_ms 394
+15:31:23 RB writes 900 secs 350.5 last_ms 388
+15:31:43 RB writes 950 secs 370.0 last_ms 389
+15:32:02 RB writes 1000 secs 389.5 last_ms 389
+{"arm": "RB", "t": "15:32:02", "phase": "writes", "writes": 1000, "vectors": 1000000, "secs": 389.5, "p50_ms": 389.0, "p99_ms": 402.9, "max_ms": 441.7, "loadavg": [1.09, 1.38, 1.92]}
+{"arm": "RB", "t": "16:07:11", "phase": "build", "text": "CREATE VECTOR INDEX FOR (n:V) ON (n.e) OPTIONS {dimension: 768, similarityFunction: 'euclidean', M: 16, efConstruction: 200, efRuntime: 10}", "create_returned_s": 0.0, "available": true, "available_s": 2102.9, "info": "[[\"label\", \"properties\", \"types\", \"options\", \"language\", \"stopwords\", \"entitytype\", \"status\", \"info\"], [[\"V\", \"[e]\", \"{e: [VECTOR]}\", \"{e: {dimension: 768, similarityFunction: euclidean, M: 16, efConstruction: 200, efRuntime: 10}}\", \"english\", \"[]\", \"NODE\", \"OPERATIONAL\", \"{fields: [{name: vector:e}, {name: NONE_INDEXABLE_FIELDS}]}\"]], [\"Cached execution: 1\", \"Query internal execution time: 0.037320 milliseconds\", \"Graph version: 1001\"]]", "idle": true, "idle_s": 2104.4, "done_s": 2104.4, "load_secs": 389.5, "loadavg": [0.85, 0.97, 1.05], "killed": false}
+{"arm": "RB", "t": "16:07:12", "phase": "count", "count": 1000000, "id_ne_i": 0, "indexes": [["label", "properties", "types", "options", "language", "stopwords", "entitytype", "status", "info"], [["V", "[e]", "{e: [VECTOR]}", "{e: {dimension: 768, similarityFunction: euclidean, M: 16, efConstruction: 200, efRuntime: 10}}", "english", "[]", "NODE", "OPERATIONAL", "{fields: [{name: vector:e}, {name: NONE_INDEXABLE_FIELDS}]}"]], ["Cached execution: 1", "Query internal execution time: 0.033360 milliseconds", "Graph version: 1001"]]}
+{"arm": "RB", "t": "16:07:15", "phase": "recall", "ef": 10, "k": 10, "nq": 1000, "recall": 0.7464, "p50_ms": 0.928, "p99_ms": 1.28, "p999_ms": 2.327, "max_ms": 16.663, "n_lat": 3000, "passes_identical": true, "queries_under_10": 0}
+{"arm": "RB", "t": "16:07:20", "phase": "recall", "ef": 40, "k": 40, "nq": 1000, "recall": 0.922, "p50_ms": 1.493, "p99_ms": 2.671, "p999_ms": 2.886, "max_ms": 3.323, "n_lat": 3000, "passes_identical": true, "queries_under_10": 0}
+{"arm": "RB", "t": "16:07:28", "phase": "recall", "ef": 100, "k": 100, "nq": 1000, "recall": 0.9663, "p50_ms": 2.566, "p99_ms": 3.477, "p999_ms": 4.043, "max_ms": 4.158, "n_lat": 3000, "passes_identical": true, "queries_under_10": 0}
+{"arm": "RB", "t": "16:07:28", "phase": "kernel", "top1": {"pairs": 100, "max_abs": 0.24999753348959428, "max_rel": 3.44565567646814, "mean_rel": 1.2419487827489117, "sqrt_max_rel": 1.3505545895371252e-07}, "top10": {"pairs": 1000, "max_abs": 0.24999998573818627, "max_rel": 3.44565567646814, "mean_rel": 1.0269676703484243, "sqrt_max_rel": 1.8560193024435874e-07}}
+{"arm": "RB", "t": "16:07:32", "phase": "stop", "rss_max_mib": 7121.6, "killed": false, "loadavg": [0.67, 0.92, 1.03]}

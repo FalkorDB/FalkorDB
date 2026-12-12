@@ -1,0 +1,30 @@
+{"arm": "RL", "t": "16:19:04", "phase": "start", "pid": 40055, "args": "--port 26804 --save  --appendonly no --logfile /home/lab/r768/out/RL.log --loadmodule /home/lab/rel/target/release/libfalkordb.so THREAD_COUNT 16 INDEX_WORKER_THREADS 0", "loadavg": [2.46, 3.66, 2.7], "kind": "rel", "way": "loaded", "m": 16, "env": {}, "workers": ["INDEX_WORKER_THREADS", 0], "redis": "7.0.15", "so": "/home/lab/rel/target/release/libfalkordb.so"}
+{"arm": "RL", "t": "16:19:04", "phase": "index", "text": "CREATE VECTOR INDEX FOR (n:V) ON (n.e) OPTIONS {dimension: 768, similarityFunction: 'euclidean', M: 16, efConstruction: 200, efRuntime: 10}", "indexes": [["label", "properties", "types", "options", "language", "stopwords", "entitytype", "status", "info"], [["V", "[e]", "{e: [VECTOR]}", "{e: {dimension: 768, similarityFunction: euclidean, M: 16, efConstruction: 200, efRuntime: 10}}", "english", "[]", "NODE", "OPERATIONAL", "{fields: [{name: vector:e}, {name: NONE_INDEXABLE_FIELDS}]}"]], ["Cached execution: 0", "Query internal execution time: 0.069040 milliseconds", "Graph version: 1"]]}
+16:20:30 RL writes 50 secs 85.4 last_ms 2100
+16:22:21 RL writes 100 secs 197.3 last_ms 2318
+16:24:21 RL writes 150 secs 316.5 last_ms 2474
+16:26:23 RL writes 200 secs 438.7 last_ms 2457
+16:28:33 RL writes 250 secs 568.7 last_ms 2577
+16:30:44 RL writes 300 secs 699.8 last_ms 2602
+16:32:55 RL writes 350 secs 830.8 last_ms 2600
+16:35:07 RL writes 400 secs 962.4 last_ms 2688
+16:37:18 RL writes 450 secs 1094.1 last_ms 2636
+16:39:31 RL writes 500 secs 1227.2 last_ms 2645
+16:41:45 RL writes 550 secs 1360.5 last_ms 2755
+16:43:57 RL writes 600 secs 1493.0 last_ms 2638
+16:46:11 RL writes 650 secs 1626.7 last_ms 2692
+16:48:25 RL writes 700 secs 1761.0 last_ms 2683
+16:50:41 RL writes 750 secs 1897.1 last_ms 2684
+16:52:57 RL writes 800 secs 2032.8 last_ms 2676
+16:55:13 RL writes 850 secs 2168.8 last_ms 2683
+16:57:29 RL writes 900 secs 2305.0 last_ms 2699
+16:59:46 RL writes 950 secs 2441.5 last_ms 2852
+17:02:03 RL writes 1000 secs 2578.3 last_ms 2753
+{"arm": "RL", "t": "17:02:03", "phase": "writes", "writes": 1000, "vectors": 1000000, "secs": 2578.3, "p50_ms": 2656.7, "p99_ms": 2809.5, "max_ms": 2855.7, "loadavg": [1.0, 1.0, 1.08]}
+{"arm": "RL", "t": "17:02:09", "phase": "settle", "available": true, "available_after_last_s": 0.0, "info": "[[\"label\", \"properties\", \"types\", \"options\", \"language\", \"stopwords\", \"entitytype\", \"status\", \"info\"], [[\"V\", \"[e]\", \"{e: [VECTOR]}\", \"{e: {dimension: 768, similarityFunction: euclidean, M: 16, efConstruction: 200, efRuntime: 10}}\", \"english\", \"[]\", \"NODE\", \"OPERATIONAL\", \"{fields: [{name: vector:e}, {name: NONE_INDEXABLE_FIELDS}]}\"]], [\"Cached execution: 1\", \"Query internal execution time: 0.057800 milliseconds\", \"Graph version: 1001\"]]", "idle": true, "idle_s": 1.5, "done_s": 1.5, "load_secs": 2578.3, "loadavg": [0.85, 0.97, 1.06], "killed": false}
+{"arm": "RL", "t": "17:02:09", "phase": "count", "count": 1000000, "id_ne_i": 0, "indexes": [["label", "properties", "types", "options", "language", "stopwords", "entitytype", "status", "info"], [["V", "[e]", "{e: [VECTOR]}", "{e: {dimension: 768, similarityFunction: euclidean, M: 16, efConstruction: 200, efRuntime: 10}}", "english", "[]", "NODE", "OPERATIONAL", "{fields: [{name: vector:e}, {name: NONE_INDEXABLE_FIELDS}]}"]], ["Cached execution: 1", "Query internal execution time: 0.040200 milliseconds", "Graph version: 1001"]]}
+{"arm": "RL", "t": "17:02:12", "phase": "recall", "ef": 10, "k": 10, "nq": 1000, "recall": 0.7464, "p50_ms": 0.896, "p99_ms": 1.321, "p999_ms": 2.283, "max_ms": 14.367, "n_lat": 3000, "passes_identical": true, "queries_under_10": 0}
+{"arm": "RL", "t": "17:02:17", "phase": "recall", "ef": 40, "k": 40, "nq": 1000, "recall": 0.922, "p50_ms": 1.464, "p99_ms": 2.59, "p999_ms": 2.887, "max_ms": 3.022, "n_lat": 3000, "passes_identical": true, "queries_under_10": 0}
+{"arm": "RL", "t": "17:02:25", "phase": "recall", "ef": 100, "k": 100, "nq": 1000, "recall": 0.9663, "p50_ms": 2.527, "p99_ms": 3.116, "p999_ms": 4.029, "max_ms": 4.107, "n_lat": 3000, "passes_identical": true, "queries_under_10": 0}
+{"arm": "RL", "t": "17:02:25", "phase": "kernel", "top1": {"pairs": 100, "max_abs": 0.24999753348959428, "max_rel": 3.44565567646814, "mean_rel": 1.2419487827489117, "sqrt_max_rel": 1.3505545895371252e-07}, "top10": {"pairs": 1000, "max_abs": 0.24999998573818627, "max_rel": 3.44565567646814, "mean_rel": 1.0269676703484243, "sqrt_max_rel": 1.8560193024435874e-07}}
+{"arm": "RL", "t": "17:02:29", "phase": "stop", "rss_max_mib": 7238.0, "killed": false, "loadavg": [0.61, 0.9, 1.04]}

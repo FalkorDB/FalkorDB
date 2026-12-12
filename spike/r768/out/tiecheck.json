@@ -1,0 +1,222 @@
+{
+ "OB_ef10": {
+  "recall_by_id": 0.7906,
+  "recall_by_distance": 0.7906,
+  "queries_no_hit": 65,
+  "no_hit_first": [
+   21,
+   23,
+   35,
+   48,
+   96,
+   100,
+   141,
+   163,
+   173,
+   179
+  ]
+ },
+ "OB_ef40": {
+  "recall_by_id": 0.9302,
+  "recall_by_distance": 0.9302,
+  "queries_no_hit": 7,
+  "no_hit_first": [
+   278,
+   456,
+   480,
+   499,
+   520,
+   633,
+   986
+  ]
+ },
+ "OB_ef100": {
+  "recall_by_id": 0.9691,
+  "recall_by_distance": 0.9691,
+  "queries_no_hit": 2,
+  "no_hit_first": [
+   456,
+   480
+  ]
+ },
+ "RB_ef10": {
+  "recall_by_id": 0.7464,
+  "recall_by_distance": 0.7464,
+  "queries_no_hit": 78,
+  "no_hit_first": [
+   21,
+   29,
+   54,
+   69,
+   73,
+   79,
+   97,
+   118,
+   122,
+   162
+  ]
+ },
+ "RB_ef40": {
+  "recall_by_id": 0.922,
+  "recall_by_distance": 0.922,
+  "queries_no_hit": 7,
+  "no_hit_first": [
+   73,
+   79,
+   268,
+   455,
+   456,
+   818,
+   904
+  ]
+ },
+ "RB_ef100": {
+  "recall_by_id": 0.9663,
+  "recall_by_distance": 0.9663,
+  "queries_no_hit": 1,
+  "no_hit_first": [
+   456
+  ]
+ },
+ "OL_ef10": {
+  "recall_by_id": 0.7833,
+  "recall_by_distance": 0.7833,
+  "queries_no_hit": 75,
+  "no_hit_first": [
+   19,
+   21,
+   23,
+   35,
+   54,
+   79,
+   96,
+   97,
+   102,
+   192
+  ]
+ },
+ "OL_ef40": {
+  "recall_by_id": 0.933,
+  "recall_by_distance": 0.933,
+  "queries_no_hit": 6,
+  "no_hit_first": [
+   312,
+   455,
+   456,
+   480,
+   679,
+   986
+  ]
+ },
+ "OL_ef100": {
+  "recall_by_id": 0.9745,
+  "recall_by_distance": 0.9745,
+  "queries_no_hit": 1,
+  "no_hit_first": [
+   456
+  ]
+ },
+ "RL_ef10": {
+  "recall_by_id": 0.7464,
+  "recall_by_distance": 0.7464,
+  "queries_no_hit": 78,
+  "no_hit_first": [
+   21,
+   29,
+   54,
+   69,
+   73,
+   79,
+   97,
+   118,
+   122,
+   162
+  ]
+ },
+ "RL_ef40": {
+  "recall_by_id": 0.922,
+  "recall_by_distance": 0.922,
+  "queries_no_hit": 7,
+  "no_hit_first": [
+   73,
+   79,
+   268,
+   455,
+   456,
+   818,
+   904
+  ]
+ },
+ "RL_ef100": {
+  "recall_by_id": 0.9663,
+  "recall_by_distance": 0.9663,
+  "queries_no_hit": 1,
+  "no_hit_first": [
+   456
+  ]
+ },
+ "OB32_ef10": {
+  "recall_by_id": 0.8639,
+  "recall_by_distance": 0.8639,
+  "queries_no_hit": 25,
+  "no_hit_first": [
+   23,
+   29,
+   139,
+   198,
+   221,
+   268,
+   282,
+   289,
+   312,
+   352
+  ]
+ },
+ "OB32_ef40": {
+  "recall_by_id": 0.9637,
+  "recall_by_distance": 0.9637,
+  "queries_no_hit": 2,
+  "no_hit_first": [
+   455,
+   456
+  ]
+ },
+ "OB32_ef100": {
+  "recall_by_id": 0.9857,
+  "recall_by_distance": 0.9857,
+  "queries_no_hit": 0,
+  "no_hit_first": []
+ },
+ "RB32_ef10": {
+  "recall_by_id": 0.8307,
+  "recall_by_distance": 0.8307,
+  "queries_no_hit": 32,
+  "no_hit_first": [
+   21,
+   73,
+   75,
+   88,
+   118,
+   139,
+   154,
+   221,
+   234,
+   239
+  ]
+ },
+ "RB32_ef40": {
+  "recall_by_id": 0.9525,
+  "recall_by_distance": 0.9525,
+  "queries_no_hit": 2,
+  "no_hit_first": [
+   139,
+   442
+  ]
+ },
+ "RB32_ef100": {
+  "recall_by_id": 0.9823,
+  "recall_by_distance": 0.9823,
+  "queries_no_hit": 0,
+  "no_hit_first": []
+ }
+}
