@@ -18,18 +18,18 @@ graph/src/runtime/functions/string.rs	join_with_preallocate	348	PROVEN	joinStr_l
 graph/src/runtime/functions/string.rs	string_match_reg_ex	401	PROVEN	Misc.matchRegEx (Rx structure): matchRegEx_null, capturesList_shape
 graph/src/runtime/functions/string.rs	string_replace_reg_ex	424	PROVEN	Misc.replaceRegEx: replaceRegEx_default, replaceRegEx_null; replaceRegex_literal, spliceLit_single (BUG E fixed, #3604)
 graph/src/runtime/functions/string.rs	regex_captures_list	474	PROVEN	Misc.capturesList: capturesList_shape
-graph/src/runtime/functions/list.rs	remove_span	36	PROVEN	removeSpan: removeSpan_wf, removeSpan_clamps_huge_count, listRemove_eq_spec
-graph/src/runtime/functions/list.rs	register	51	PROVEN	Misc.listRegistered: listRegistered_nodup
-graph/src/runtime/functions/list.rs	size	59	PROVEN	size_le_bytes, str_size_concat, size_reverse
-graph/src/runtime/functions/list.rs	head	75	PROVEN	head_eq
-graph/src/runtime/functions/list.rs	last	96	PROVEN	last_eq_head_reverse
-graph/src/runtime/functions/list.rs	tail	111	PROVEN	tail_eq, tail_length
-graph/src/runtime/functions/list.rs	reverse	137	PROVEN	reverse_involutive, reverse_agrees_C
-graph/src/runtime/functions/list.rs	list_remove	160	PROVEN	listRemove_eq_spec, listRemove_huge_count; BUG B, fixed by #2952
-graph/src/runtime/functions/list.rs	list_sort	195	PROVEN	Misc.listSort (Sorter structure: permutation law): listSort_perm, listSort_default, listSort_badAsc; comparator sort_cmp (#2912): listSort_float_cmp_antisymmetric (+ value_order Main.scMain_total); BUG A fixed
-graph/src/runtime/functions/list.rs	list_insert	229	PROVEN	insertNorm_safe, insertNorm_minus_one
-graph/src/runtime/functions/list.rs	list_insert_list_elements	280	PROVEN	insertNorm_safe (same normalisation)
-graph/src/runtime/functions/list.rs	list_dedup	336	PROVEN	Misc.listDedup/dedupLoop: listDedup_spec (sublist + pairwise not =)
+graph/src/runtime/functions/list.rs	remove_span	128	PROVEN	removeSpan: removeSpan_wf, removeSpan_clamps_huge_count, listRemove_eq_spec
+graph/src/runtime/functions/list.rs	register	143	PROVEN	Misc.listRegistered: listRegistered_nodup
+graph/src/runtime/functions/list.rs	size	151	PROVEN	size_le_bytes, str_size_concat, size_reverse
+graph/src/runtime/functions/list.rs	head	167	PROVEN	head_eq
+graph/src/runtime/functions/list.rs	last	188	PROVEN	last_eq_head_reverse
+graph/src/runtime/functions/list.rs	tail	203	PROVEN	tail_eq, tail_length
+graph/src/runtime/functions/list.rs	reverse	229	PROVEN	reverse_involutive, reverse_agrees_C
+graph/src/runtime/functions/list.rs	list_remove	252	PROVEN	listRemove_eq_spec, listRemove_huge_count; BUG B, fixed by #2952
+graph/src/runtime/functions/list.rs	list_sort	287	PROVEN	Misc.listSort (Sorter structure: permutation law): listSort_perm, listSort_default, listSort_badAsc; comparator sort_cmp (#2912): listSort_float_cmp_antisymmetric (+ value_order Main.scMain_total); BUG A fixed
+graph/src/runtime/functions/list.rs	list_insert	321	PROVEN	insertNorm_safe, insertNorm_minus_one
+graph/src/runtime/functions/list.rs	list_insert_list_elements	372	PROVEN	insertNorm_safe (same normalisation)
+graph/src/runtime/functions/list.rs	list_dedup	428	PROVEN	Misc.listDedup/dedupLoop (= the linear path, and the whole fn before #4236): listDedup_spec (sublist + pairwise not =); since #4236 the body is dedup_list, proven equal to that loop on every path for every hasher in value_order Dedup.dedupList_eq_linLoop, Dedup.dedupList_spec
 graph/src/runtime/functions/internal.rs	register	29	PROVEN	Misc.internalRegistered: internalRegistered_nodup
 graph/src/runtime/functions/internal.rs	internal_starts_with	37	PROVEN	startsWith_nonString, startsWith_empty, prefix_chars_to_bytes
 graph/src/runtime/functions/internal.rs	internal_ends_with	55	PROVEN	Misc.internalEndsWith: internalEndsWith_spec, internal_null
