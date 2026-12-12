@@ -950,6 +950,246 @@ pub mod pl6 {
     }
 }
 
+/// SPIKE PL9 (#4030): arm C, "wait before commit" (`FALKORDB_VECTOR_PRECOMMIT=1`, off by default).
+/// - Only a write that added entries to a native vector index waits; one that added none never
+///   does (and the door's wait, [`crate::graph::mvcc_graph::MvccGraph::wait_vector_cap`], with its
+///   pacer and hard cap, does not run at all).
+/// - It waits after it has run and before its publish takes the GIL, holding no GIL and no
+///   exclusive lock: a concurrent writer still holds its shared read lock and its turn in the
+///   graph's write queue.
+/// - Per index, level = the entries not in main in the head (the published version) plus the
+///   entries this write publishes; S = half the vector cap ([`super::VectorSet::pl2_cap_vecs`]).
+///   wait = 0 at or below S, else W_max x min(1, (level - S) / (cap - S)); W_max is
+///   `FALKORDB_VECTOR_PACE_MAXWAIT_MS` (250 when unset). No rate, no debt, no process-wide state.
+/// - A write to several indexes waits once, for the largest of their waits.
+/// - The wait ends at its deadline, or earlier when every index it waits for is back at S or
+///   below (the head's entries not in main plus this write's).
+///
+/// Planted bugs (`FALKORDB_VECTOR_PL9_BUG`): 26 = a write with no vector entries waits as a
+/// vector write (with 0 entries, on every index of the head); 27 = the wait has no deadline (it
+/// waits until the level falls to S); 28 = the GIL is taken before the wait.
+pub mod pl9 {
+    use std::cell::{Cell, RefCell};
+    use std::sync::atomic::{AtomicU64, AtomicU8, Ordering::Relaxed};
+    use std::time::{Duration, Instant};
+    pub static ON: AtomicU8 = AtomicU8::new(255);
+    pub static BUG: AtomicU8 = AtomicU8::new(255);
+    fn flag(
+        cell: &AtomicU8,
+        name: &str,
+    ) -> u8 {
+        let m = cell.load(Relaxed);
+        if m != 255 {
+            return m;
+        }
+        let m = std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+        cell.store(m, Relaxed);
+        m
+    }
+    #[must_use]
+    pub fn on() -> bool { flag(&ON, "FALKORDB_VECTOR_PRECOMMIT") == 1 }
+    #[must_use]
+    pub fn bug() -> u8 { flag(&BUG, "FALKORDB_VECTOR_PL9_BUG") }
+    /// W_max: `FALKORDB_VECTOR_PACE_MAXWAIT_MS`, 250 ms when unset.
+    #[must_use]
+    pub fn w_max() -> Duration { super::pl6::maxwait().unwrap_or(Duration::from_millis(250)) }
+    /// Decisions (writes with vector entries), writes that waited, ns waited, the longest wait,
+    /// waits ended early, waits that ran with the GIL held (must stay 0), writes with no vector
+    /// entries (no decision).
+    pub const DECISIONS: usize = 0;
+    pub const WAITED: usize = 1;
+    pub const NS: usize = 2;
+    pub const NS_MAX: usize = 3;
+    pub const EARLY: usize = 4;
+    pub const GIL: usize = 5;
+    pub const NONE: usize = 6;
+    const NAMES: [&str; 7] = [
+        "pc_decisions", "pc_waited", "pc_ns", "pc_ns_max", "pc_early", "pc_gil", "pc_none",
+    ];
+    pub static C: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
+    #[must_use]
+    pub fn snapshot() -> Vec<(&'static str, u64)> {
+        NAMES.iter().zip(&C).map(|(n, c)| (*n, c.load(Relaxed))).collect()
+    }
+    thread_local! {
+        /// The entries this thread's write put in each native vector index (its frozen graphs).
+        static PENDING: RefCell<Vec<(String, u64)>> = const { RefCell::new(Vec::new()) };
+        /// ns this thread's last write waited before its commit.
+        static LAST: Cell<u64> = const { Cell::new(0) };
+    }
+    /// A write (one run of it) starts: nothing pending.
+    pub fn begin_write() {
+        PENDING.with(|p| p.borrow_mut().clear());
+        LAST.set(0);
+    }
+    /// The write's apply put `n` entries in index `key`.
+    pub fn note(
+        key: String,
+        n: u64,
+    ) {
+        if n == 0 {
+            return;
+        }
+        PENDING.with(|p| {
+            let mut p = p.borrow_mut();
+            if let Some(e) = p.iter_mut().find(|e| e.0 == key) {
+                e.1 += n;
+            } else {
+                p.push((key, n));
+            }
+        });
+    }
+    #[must_use]
+    pub fn pending() -> Vec<(String, u64)> { PENDING.with(|p| p.borrow().clone()) }
+    /// (ns waited before the commit, vector entries) of this thread's last write.
+    #[must_use]
+    pub fn last() -> (u64, u64) { (LAST.get(), PENDING.with(|p| p.borrow().iter().map(|e| e.1).sum())) }
+    /// One index's wait: 0 at or below S = cap / 2, else W_max x min(1, (level - S) / (cap - S)).
+    #[must_use]
+    pub fn wait_of(
+        level: u64,
+        cap: u64,
+        w_max: Duration,
+    ) -> Duration {
+        let s = cap / 2;
+        if level <= s || cap <= s {
+            return Duration::ZERO;
+        }
+        w_max.mul_f64(((level - s) as f64 / (cap - s) as f64).min(1.0))
+    }
+    /// One decision.
+    #[derive(Debug, Clone)]
+    pub struct Pre {
+        /// ns waited.
+        pub ns: u64,
+        /// The wait decided (the largest index's), ns.
+        pub target_ns: u64,
+        /// The index that decided it, its level, its head entries not in main, this write's
+        /// entries in it, its S and cap.
+        pub key: String,
+        pub level: u64,
+        pub backlog: u64,
+        pub entries: u64,
+        pub soft: u64,
+        pub cap: u64,
+        /// Indexes this write put entries in; how many of them asked for a wait.
+        pub indexes: usize,
+        pub waits: usize,
+        /// The level fell to S before the deadline.
+        pub early: bool,
+        /// The GIL was held during the wait (must never be).
+        pub gil: bool,
+    }
+    /// The wait. `pending`: (index, entries this write publishes). `head`: (index, entries not in
+    /// main, vector cap) of every native vector index of the head. `gil_held`: whether this thread
+    /// holds the GIL. `None` for a write with no vector entries.
+    #[allow(clippy::cast_possible_truncation, reason = "spike")]
+    pub fn wait(
+        pending: &[(String, u64)],
+        head: impl Fn() -> Vec<(String, u64, u64)>,
+        gil_held: impl Fn() -> bool,
+    ) -> Option<Pre> {
+        let mut pending: Vec<(String, u64)> = pending.iter().filter(|p| p.1 > 0).cloned().collect();
+        if pending.is_empty() {
+            if bug() != 26 {
+                C[NONE].fetch_add(1, Relaxed);
+                return None;
+            }
+            pending = head().into_iter().map(|(k, _, _)| (k, 0)).collect();
+        }
+        let gil = gil_held();
+        if gil {
+            C[GIL].fetch_add(1, Relaxed);
+        }
+        let w_max = w_max();
+        let h = head();
+        let mut best: Option<(Duration, String, u64, u64, u64, u64)> = None;
+        let mut waiting: Vec<(String, u64, u64)> = vec![];
+        for (k, n) in &pending {
+            let Some((_, b, cap)) = h.iter().find(|x| &x.0 == k) else {
+                continue;
+            };
+            let level = b + n;
+            let w = wait_of(level, *cap, w_max);
+            if !w.is_zero() {
+                waiting.push((k.clone(), *n, cap / 2));
+            }
+            if best.as_ref().is_none_or(|x| w > x.0) {
+                best = Some((w, k.clone(), level, *b, *n, *cap));
+            }
+        }
+        let (w, key, level, backlog, entries, cap) = best?;
+        C[DECISIONS].fetch_add(1, Relaxed);
+        let done = || {
+            let h = head();
+            waiting
+                .iter()
+                .all(|(k, n, s)| h.iter().find(|x| &x.0 == k).is_none_or(|x| x.1 + n <= *s))
+        };
+        let (ns, early) = if w.is_zero() {
+            (0, false)
+        } else if bug() == 27 {
+            (super::fc::wait_while(|| !done()), true)
+        } else {
+            super::fc::wait_until(Instant::now() + w, done)
+        };
+        if ns > 0 {
+            C[WAITED].fetch_add(1, Relaxed);
+            C[NS].fetch_add(ns, Relaxed);
+            C[NS_MAX].fetch_max(ns, Relaxed);
+        }
+        if early {
+            C[EARLY].fetch_add(1, Relaxed);
+        }
+        LAST.set(ns);
+        let p = Pre {
+            ns,
+            target_ns: w.as_nanos() as u64,
+            key,
+            level,
+            backlog,
+            entries,
+            soft: cap / 2,
+            cap,
+            indexes: pending.len(),
+            waits: waiting.len(),
+            early,
+            gil,
+        };
+        let reason = if w.is_zero() {
+            "precommit_none"
+        } else if early {
+            "precommit_early"
+        } else {
+            "precommit"
+        };
+        super::fc::LOG.lock().unwrap().push(format!(
+            "{{\"kind\":\"wait\",\"reason\":\"{reason}\",\"t_start\":{},\"ns\":{},\"target_ns\":{},\"level\":{},\"backlog\":{},\"entries\":{},\"soft\":{},\"cap\":{},\"indexes\":{},\"waits\":{},\"early\":{},\"gil\":{}}}",
+            super::w4::unix_ns().saturating_sub(ns), p.ns, p.target_ns, p.level, p.backlog, p.entries, p.soft,
+            p.cap, p.indexes, p.waits, u8::from(p.early), u8::from(p.gil)
+        ));
+        Some(p)
+    }
+    /// A concurrent writer's tail with C on: the wait, then `take_gil` (which lets go of the
+    /// shared read lock and takes the GIL), then `publish`. Planted bug 28 takes the GIL first.
+    pub fn precommit_then<G, R>(
+        pending: &[(String, u64)],
+        head: impl Fn() -> Vec<(String, u64, u64)>,
+        gil_held: impl Fn() -> bool,
+        take_gil: impl FnOnce() -> G,
+        publish: impl FnOnce(G) -> R,
+    ) -> (Option<Pre>, R) {
+        if bug() == 28 {
+            let g = take_gil();
+            let p = wait(pending, head, gil_held);
+            return (p, publish(g));
+        }
+        let p = wait(pending, head, gil_held);
+        let g = take_gil();
+        (p, publish(g))
+    }
+}
+
 /// SPIKE WC (#4030, design B): W is private to a write. It freezes when it reaches F entries
 /// (a write of more than F makes several graphs) and at the end of every write, so a published
 /// version's W is always empty. Folding is always on (needs `FALKORDB_VECTOR_FOLD=1`): a fold
@@ -10499,6 +10739,146 @@ mod tests {
         }
         pl8::W_MAX.store(0, SeqCst);
         pl8::FOLD.store(0, SeqCst);
+    }
+
+    /// SPIKE PL9: arm C, the wait before commit (`FALKORDB_VECTOR_PRECOMMIT=1`), against a head
+    /// the test sets: two indexes, `V.a` and `V.b`, each with a vector cap of 1,000 (S 500);
+    /// W_max 100 ms; no merger, so nothing publishes unless the test does. Each write goes through
+    /// [`pl9::precommit_then`] with a stand-in GIL: taking it sets a flag, the publish clears it.
+    /// - (a) a write with no vector entries never waits, even with the backlog over the cap;
+    /// - (c) with no publish at all, a wait ends by W_max;
+    /// - (b) a vector write waits only when level > S: none at S; W_max x (level - S) / (cap - S)
+    ///   above it; W_max at or over the cap; a publish that brings the level to S ends it early;
+    /// - (d) a write to both indexes waits once, for the larger of the two waits;
+    /// - in every write the GIL is not held during the wait, and the publish comes after it.
+    ///
+    /// Planted bugs (`FALKORDB_VECTOR_PL9_BUG`): 26 (a write with no vector entries waits as a
+    /// vector write) fails (a); 27 (no deadline: the wait lasts until the level falls to S) fails
+    /// (c), whose wait a late publish at 1.5 s ends so that the test ends; 28 (the GIL taken
+    /// before the wait) fails the GIL check. Run by name.
+    #[test]
+    #[ignore = "sets the process-wide PL9 switches"]
+    #[allow(clippy::too_many_lines)]
+    fn pipeline9_precommit_wait() {
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+        use std::time::{Duration, Instant};
+        static GIL: AtomicBool = AtomicBool::new(false);
+        let bug = std::env::var("FALKORDB_VECTOR_PL9_BUG").ok().and_then(|v| v.parse().ok()).unwrap_or(0u8);
+        pl9::ON.store(1, SeqCst);
+        pl9::BUG.store(bug, SeqCst);
+        pl6::MAXWAIT_MS.store(100, SeqCst);
+        let (cap, w_max_ms, slack_ms) = (1000u64, 100.0f64, 20.0f64);
+        let a = AtomicU64::new(0);
+        let b = AtomicU64::new(0);
+        let head = || vec![("V.a".to_string(), a.load(SeqCst), cap), ("V.b".to_string(), b.load(SeqCst), cap)];
+        let gil_held = || GIL.load(SeqCst);
+        // One write: its wait, then the GIL, then its publish.
+        let write = |pending: &[(String, u64)]| -> Option<pl9::Pre> {
+            let t = Instant::now();
+            let (p, publish_ms) = pl9::precommit_then(
+                pending,
+                &head,
+                &gil_held,
+                || GIL.store(true, SeqCst),
+                |()| {
+                    let ms = t.elapsed().as_secs_f64() * 1e3;
+                    GIL.store(false, SeqCst);
+                    ms
+                },
+            );
+            if let Some(p) = &p {
+                assert!(!p.gil, "the GIL was held during the wait (bug 28): {p:?}");
+                assert!(publish_ms + 0.5 >= p.ns as f64 / 1e6, "the publish came before the wait ended");
+            }
+            p
+        };
+        // A write, with the test's publish (at ms, the level both indexes fall to), and a late
+        // publish at 1.5 s that ends any wait still running (bug 27's, so the test ends).
+        let timed = |pending: &[(String, u64)], publish: Option<(u64, u64)>| -> Option<pl9::Pre> {
+            let finished = AtomicBool::new(false);
+            std::thread::scope(|sc| {
+                sc.spawn(|| {
+                    let t = Instant::now();
+                    let mut published = false;
+                    while !finished.load(SeqCst) {
+                        let ms = t.elapsed().as_millis() as u64;
+                        if let Some((at, level)) = publish {
+                            if !published && ms >= at {
+                                a.store(level, SeqCst);
+                                b.store(level, SeqCst);
+                                fc::notify();
+                                published = true;
+                            }
+                        }
+                        if ms >= 1500 {
+                            a.store(0, SeqCst);
+                            b.store(0, SeqCst);
+                            fc::notify();
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                });
+                let p = write(pending);
+                finished.store(true, SeqCst);
+                p
+            })
+        };
+        let ms = |p: &pl9::Pre| p.ns as f64 / 1e6;
+        let one = |k: &str, n: u64| vec![(k.to_string(), n)];
+        // (a) No vector entries: no wait, with both indexes over the cap.
+        for pending in [vec![], one("V.a", 0)] {
+            a.store(5000, SeqCst);
+            b.store(5000, SeqCst);
+            if let Some(p) = timed(&pending, None) {
+                panic!("(a) a write with no vector entries waited {:.1} ms as a vector write (bug 26): {p:?}", ms(&p));
+            }
+        }
+        // (c) Over the cap, no publish: the wait ends at W_max.
+        a.store(5000, SeqCst);
+        b.store(0, SeqCst);
+        let p = timed(&one("V.a", 10), None).expect("a vector write decides");
+        assert!(
+            ms(&p) <= w_max_ms + slack_ms,
+            "(c) with no publish the wait outlived W_max: {:.0} ms (bug 27): {p:?}",
+            ms(&p)
+        );
+        assert!(ms(&p) >= w_max_ms - 5.0 && !p.early, "(c) the wait ran to W_max: {p:?}");
+        // (b) At S: no wait. Above S: W_max x (level - S) / (cap - S). At or over the cap: W_max.
+        a.store(450, SeqCst);
+        let p = timed(&one("V.a", 50), None).unwrap();
+        assert!(p.ns == 0 && p.target_ns == 0 && p.level == 500, "(b) level = S waited: {p:?}");
+        a.store(450, SeqCst);
+        let p = timed(&one("V.a", 51), None).unwrap();
+        assert!(p.level == 501 && p.target_ns > 0 && p.target_ns < 1_000_000, "(b) level S + 1: {p:?}");
+        for (backlog, want_ms) in [(700u64, 50.0f64), (950, 100.0), (3000, 100.0)] {
+            a.store(backlog, SeqCst);
+            let p = timed(&one("V.a", 50), None).unwrap();
+            let got = ms(&p);
+            assert!(
+                (want_ms - 5.0..=want_ms + slack_ms).contains(&got) && !p.early,
+                "(b) level {}: waited {got:.1} ms, want W_max x (level - S) / (cap - S) = {want_ms:.0}: {p:?}",
+                p.level
+            );
+        }
+        // A publish at 30 ms brings the level to S or below: the wait ends early.
+        a.store(2000, SeqCst);
+        let p = timed(&one("V.a", 50), Some((30, 100))).unwrap();
+        assert!(p.early && (25.0..=30.0 + slack_ms).contains(&ms(&p)), "(b) a publish to S ended the wait early: {p:?}");
+        // (d) Two indexes: V.a asks 25 ms, V.b 75 ms; the write waits once, 75 ms.
+        a.store(600, SeqCst);
+        b.store(850, SeqCst);
+        let p = timed(&[("V.a".to_string(), 25), ("V.b".to_string(), 25)], None).unwrap();
+        assert!(p.indexes == 2 && p.waits == 2 && p.key == "V.b", "(d) the larger index decides: {p:?}");
+        assert!(
+            (70.0..=75.0 + slack_ms).contains(&ms(&p)),
+            "(d) two indexes: waited {:.1} ms, want the larger wait, 75 ms, once: {p:?}",
+            ms(&p)
+        );
+        println!("pipeline9 test: bug {bug}: ok; counters {:?}", pl9::snapshot());
+        pl9::ON.store(0, SeqCst);
+        pl9::BUG.store(0, SeqCst);
+        pl6::MAXWAIT_MS.store(0, SeqCst);
     }
 
     // ---------------------------------------------------------------- SPIKE W4

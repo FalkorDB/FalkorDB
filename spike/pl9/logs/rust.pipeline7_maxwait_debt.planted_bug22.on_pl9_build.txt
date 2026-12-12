@@ -1,0 +1,20 @@
+
+running 1 test
+test index::falkordb::vector::tests::pipeline7_maxwait_debt ... FAILED
+
+failures:
+
+---- index::falkordb::vector::tests::pipeline7_maxwait_debt stdout ----
+pipeline7 test: bug 22: 25 writes paid the debt in 1.24 s, waits 1240 ms (want 1240), max 50.9 ms
+
+thread 'index::falkordb::vector::tests::pipeline7_maxwait_debt' (61319096) panicked at graph/src/index/falkordb/vector.rs:10566:13:
+the hard cap's wait is not capped: the writer stops until a publish (bug 22)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    index::falkordb::vector::tests::pipeline7_maxwait_debt
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 964 filtered out; finished in 1.29s
+
+EXIT 101

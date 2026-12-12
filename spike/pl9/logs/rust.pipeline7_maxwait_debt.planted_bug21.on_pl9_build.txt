@@ -1,0 +1,20 @@
+
+running 1 test
+test index::falkordb::vector::tests::pipeline7_maxwait_debt ... FAILED
+
+failures:
+
+---- index::falkordb::vector::tests::pipeline7_maxwait_debt stdout ----
+pipeline7 test: bug 21: 2 writes paid the debt in 0.06 s, waits 60 ms (want 1010), max 50.1 ms
+
+thread 'index::falkordb::vector::tests::pipeline7_maxwait_debt' (61319076) panicked at graph/src/index/falkordb/vector.rs:10558:9:
+the debt was not paid: waits of 60 ms over 2 writes, want about (2000 + 20) / r = 1010 ms (bug 21 drops the remainder)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    index::falkordb::vector::tests::pipeline7_maxwait_debt
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 964 filtered out; finished in 0.11s
+
+EXIT 101

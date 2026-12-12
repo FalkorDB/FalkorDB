@@ -521,14 +521,26 @@ impl QuerySession {
         &self,
         publish: impl FnOnce(&ThreadedGraph) -> Result<R, WriteAbort>,
     ) -> Result<R, WriteAbort> {
-        use graph::index::falkordb::vector::w4;
+        use graph::index::falkordb::vector::{pl9, w4};
         let mut mode = self.mode.borrow_mut();
         let Some(Mode::ConcurrentWriter(guard)) = mode.take() else {
             panic!("publish_concurrent on a session that is not a concurrent writer");
         };
-        drop(guard);
-        let t_wait = std::time::Instant::now();
-        let gil = Gil::acquire();
+        // SPIKE PL9 (C): a write that put entries in a native vector index waits here, after it
+        // ran and before the GIL: it holds only this shared read lock (`guard`) and its turn in
+        // the graph's write queue. Then the read lock goes and the GIL is taken, as before.
+        let mvcc = pl9::on().then(|| Arc::clone(&guard.graph));
+        let take_gil = move || {
+            drop(guard);
+            let t_wait = std::time::Instant::now();
+            (Gil::acquire(), t_wait)
+        };
+        let (gil, t_wait) = if let Some(mvcc) = mvcc {
+            let pending = pl9::pending();
+            pl9::precommit_then(&pending, || mvcc.vector_levels(), holds_gil, take_gil, |g| g).1
+        } else {
+            take_gil()
+        };
         let t_hold = std::time::Instant::now();
         graph::index::falkordb::vector::w1::since(graph::index::falkordb::vector::w1::GIL_WAIT, t_wait);
         // Under the GIL no writer holds or waits for the write lock: every one waits

@@ -1,0 +1,8 @@
+
+running 1 test
+pipeline3 test: main 4134 live, bug 0
+test index::falkordb::vector::tests::pipeline3_one_graph_merge ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 964 filtered out; finished in 0.20s
+
+EXIT 0

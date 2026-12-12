@@ -1,0 +1,8 @@
+
+running 1 test
+pipeline2 test: main 5115 live, bug 0
+test index::falkordb::vector::tests::pipeline2_slots_min_merge_and_cap ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 964 filtered out; finished in 0.26s
+
+EXIT 0

@@ -496,15 +496,21 @@ impl MvccGraph {
 
     /// SPIKE MF: as a writer escalates, holding no lock: wait while a vector index of the
     /// published version is capped, until a fold publishes. Logs and counts the wait.
-    pub fn wait_vector_cap(&self) {
-        use crate::index::falkordb::vector::{fc, pl6, w4, wc};
+    /// SPIKE PL9: returns the ns this write waited here (paced and hard cap together).
+    pub fn wait_vector_cap(&self) -> u64 {
+        use crate::index::falkordb::vector::{fc, pl6, pl9, w4, wc};
         if fc::cap() == 0 && !wc::on() {
-            return;
+            return 0;
         }
         // SPIKE PL6: the writer cap off.
         if pl6::nocap() {
-            return;
+            return 0;
         }
+        // SPIKE PL9: with the pre-commit wait (C) the door goes: no pacer, no hard cap.
+        if pl9::on() {
+            return 0;
+        }
+        let mut waited = 0u64;
         // SPIKE PL6: the paced wait first; the hard cap below stays as the backstop.
         // SPIKE PL7: with `FALKORDB_VECTOR_PACE_MAXWAIT_MS` the hard cap only paces (see
         // `pl6::maxwait`), and every pacing decision is logged (ns 0 included).
@@ -515,6 +521,7 @@ impl MvccGraph {
             let t_start = w4::unix_ns();
             if let Some(p) = pl6::pace_wait_ext(|| self.vector_backlog(), graphs_over) {
                 paced = true;
+                waited += p.ns;
                 if p.ns > 0 || maxwait {
                     let reason = if p.cut { "paced_cut" } else { "paced" };
                     fc::LOG.lock().unwrap().push(format!(
@@ -526,7 +533,7 @@ impl MvccGraph {
             }
         }
         let Some((w_entries, unfolded, unfolded_vecs, main_live, why)) = self.vector_capped_why() else {
-            return;
+            return waited;
         };
         // SPIKE PL7: the hard cap's wait is at most W_max, and none when the pacer ran.
         if let Some((ns, cut)) = pl6::cap_wait(|| self.vector_capped().is_some(), paced) {
@@ -542,7 +549,7 @@ impl MvccGraph {
                 "{{\"kind\":\"wait\",\"reason\":\"{reason}\",\"t_start\":{t_start},\"ns\":{ns},\"cut\":{},\"unfolded\":{unfolded},\"backlog\":{unfolded_vecs},\"main_live\":{main_live},\"why\":{why}}}",
                 u8::from(cut)
             ));
-            return;
+            return waited + ns;
         }
         let t_start = w4::unix_ns();
         let ns = fc::wait_while(|| self.vector_capped().is_some());
@@ -559,6 +566,18 @@ impl MvccGraph {
         fc::LOG.lock().unwrap().push(format!(
             "{{\"kind\":\"wait\",\"reason\":\"{reason}\",\"t_start\":{t_start},\"ns\":{ns},\"w_entries\":{w_entries},\"unfolded\":{unfolded},\"unfolded_vecs\":{unfolded_vecs},\"backlog\":{unfolded_vecs},\"main_live\":{main_live},\"why\":{why},\"r\":{r:.0}}}"
         ));
+        waited + ns
+    }
+
+    /// SPIKE PL9: (index, entries not in main, vector cap) of every native vector index of the
+    /// head (the published version).
+    #[must_use]
+    pub fn vector_levels(&self) -> Vec<(String, u64, u64)> {
+        let g = self.graph.load();
+        g.falkordb_index
+            .vector_sets()
+            .map(|(k, s)| (format!("{}.{}", k.0, k.1), s.unfolded_vecs(), s.pl2_cap_vecs()))
+            .collect()
     }
 
     /// SPIKE PL6: (entries not in main, the vector cap) of the first native vector index of the

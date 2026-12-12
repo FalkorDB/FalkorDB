@@ -1,0 +1,19 @@
+
+running 1 test
+test index::falkordb::vector::tests::pipeline6_paced_writer ... FAILED
+
+failures:
+
+---- index::falkordb::vector::tests::pipeline6_paced_writer stdout ----
+
+thread 'index::falkordb::vector::tests::pipeline6_paced_writer' (61318800) panicked at graph/src/index/falkordb/vector.rs:10441:17:
+write 0: a paced wait of 3005 ms, over n / r + 40 = 140 ms: the writer was held until the backlog fell (bug 20)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    index::falkordb::vector::tests::pipeline6_paced_writer
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 964 filtered out; finished in 3.01s
+
+EXIT 101

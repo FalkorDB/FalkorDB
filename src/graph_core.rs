@@ -901,6 +901,8 @@ fn try_query_write(
     profile: bool,
     wall_start: Instant,
 ) -> Result<(usize, f64), WriteAttempt> {
+    // SPIKE PL9: this run's vector entries start at none (a stale run's are not published).
+    graph::index::falkordb::vector::pl9::begin_write();
     let Plan {
         plan,
         parameters,
@@ -1924,7 +1926,7 @@ pub fn process_write_queued_query(graph: &Arc<RwLock<ThreadedGraph>>) {
         // write to a graph with no RediSearch index runs as a concurrent writer and never
         // escalates, so the wait in `escalate` does not see it.
         let mvcc = Arc::clone(&graph.read().graph);
-        mvcc.wait_vector_cap();
+        let door_ns = mvcc.wait_vector_cap();
         drop(mvcc);
         let res = execute_query_write(
             QuerySession::begin(graph),
@@ -1941,6 +1943,22 @@ pub fn process_write_queued_query(graph: &Arc<RwLock<ThreadedGraph>>) {
             disable_tracking();
         }
         let write_wall_ms = write_start.elapsed().as_secs_f64() * 1000.0;
+        // SPIKE PL9: one row per queued write, with the folding log on: its time queued behind
+        // other writes, its own waits (the door's, the pre-commit one), its vector entries and
+        // its whole time from dequeue to the end of its publish.
+        {
+            use graph::index::falkordb::vector::{fc, pl9, w4, wc};
+            if fc::on() && wc::on() {
+                let (pre_ns, entries) = pl9::last();
+                let queue_ns = write_start.duration_since(enqueue_instant).as_nanos();
+                fc::LOG.lock().unwrap().push(format!(
+                    "{{\"kind\":\"wq\",\"key\":\"{key_name}\",\"t_end\":{},\"queue_ns\":{queue_ns},\"door_ns\":{door_ns},\"pre_ns\":{pre_ns},\"entries\":{entries},\"run_ns\":{},\"ok\":{}}}",
+                    w4::unix_ns(),
+                    (write_wall_ms * 1e6) as u64,
+                    u8::from(res.is_ok())
+                ));
+            }
+        }
         if let Some(rid) = running_id {
             telemetry::unregister_running(rid);
         }

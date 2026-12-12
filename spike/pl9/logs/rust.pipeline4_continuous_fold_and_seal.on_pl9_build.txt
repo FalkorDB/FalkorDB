@@ -1,0 +1,8 @@
+
+running 1 test
+pipeline4 test: main 4429 live, 2 steps to the first seal, bug 0
+test index::falkordb::vector::tests::pipeline4_continuous_fold_and_seal ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 964 filtered out; finished in 0.23s
+
+EXIT 0

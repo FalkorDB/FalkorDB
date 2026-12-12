@@ -819,7 +819,19 @@ impl FalkorDbIndex {
     ) {
         for (key, mut changes) in writes.drain_vectors() {
             if let Some(index) = self.vector_indexes.get_mut(&key) {
+                // SPIKE PL9: the entries this apply froze (design B: all of them), for the
+                // pre-commit wait.
+                // Counted in both arms (design B only), for the per-write log; a sum over the
+                // frozen list, read before and after.
+                let track = crate::index::falkordb::vector::wc::on();
+                let before = if track { index.unfolded_vecs() } else { 0 };
                 index.apply(&mut changes, store);
+                if track {
+                    crate::index::falkordb::vector::pl9::note(
+                        format!("{}.{}", key.0, key.1),
+                        index.unfolded_vecs().saturating_sub(before),
+                    );
+                }
             }
         }
     }
