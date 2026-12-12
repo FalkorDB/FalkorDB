@@ -103,6 +103,6 @@ Started 18:11 IST on 12-12 (by `date`), on the Mac; item 8 of the run the engine
 ## Commits
 
 - `641b8cee7`: the pool switch, the gauges, `VBP`, the driver, runner, table and ground-truth prep.
-- The outputs and this report: the commit after it. Its hash is in `git log -- spike/bp/out`.
+- `ad87c0c76`: the outputs, the S6_4 and S12_4 arms, the table per K and this report; the commit after it names it here.
 - The driver gained arms S6_4 and S12_4 between batches. Each batch ran a scratchpad copy that was checked equal to the repo file with `cmp` before it started. The table script's grouping was edited after the runs.
 - Local only, nothing pushed.
