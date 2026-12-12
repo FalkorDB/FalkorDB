@@ -1,0 +1,42 @@
+44123:C 12 Dec 2026 10:15:17.144 * oO0OoO0OoO0Oo Redis is starting oO0OoO0OoO0Oo
+44123:C 12 Dec 2026 10:15:17.144 * Redis version=255.255.255, bits=64, commit=e8240017, modified=0, pid=44123, just started
+44123:C 12 Dec 2026 10:15:17.144 * Configuration loaded
+44123:M 12 Dec 2026 10:15:17.144 * monotonic clock: ARM CNTVCT @ 1000 ticks/us
+44123:M 12 Dec 2026 10:15:17.144 * Running mode=standalone, port=26392.
+44123:M 12 Dec 2026 10:15:17.144 # WARNING: The TCP backlog setting of 511 cannot be enforced because kern.ipc.somaxconn is set to the lower value of 128.
+44123:M 12 Dec 2026 10:15:17.147 * <graph> Created new data type 'graphdata'
+44123:M 12 Dec 2026 10:15:17.147 * <graph> Created new data type 'graphmeta'
+44123:M 12 Dec 2026 10:15:17.147 * <graph> Disabled workers threadpool of size 0
+44123:M 12 Dec 2026 10:15:17.147 * <graph> Subscribe to config changes
+44123:M 12 Dec 2026 10:15:17.147 * <graph> Enabled role change notification
+44123:M 12 Dec 2026 10:15:17.147 * <graph> RediSearch initialized successfully.
+44123:M 12 Dec 2026 10:15:17.149 * Module 'graph' loaded from /private/tmp/claude-501/s/569783219485/scratchpad/pl10/pl10.so
+44123:M 12 Dec 2026 10:15:17.150 * Server initialized
+44123:M 12 Dec 2026 10:15:17.150 * Loading RDB produced by version 255.255.255
+44123:M 12 Dec 2026 10:15:17.150 * RDB age 65 seconds
+44123:M 12 Dec 2026 10:15:17.150 * RDB memory usage when created 2.91 Mb
+44123:M 12 Dec 2026 10:15:17.150 * Done loading RDB, keys loaded: 0, keys expired: 0.
+44123:M 12 Dec 2026 10:15:17.150 * DB loaded from disk: 0.000 seconds
+44123:M 12 Dec 2026 10:15:17.150 * Ready to accept connections tcp
+44123:S 12 Dec 2026 10:15:17.166 * Before turning into a replica, using my own master parameters to synthesize a cached master: I may be able to synchronize with the new master with just a partial transfer.
+44123:S 12 Dec 2026 10:15:17.166 * Connecting to MASTER 127.0.0.1:26391
+44123:S 12 Dec 2026 10:15:17.166 * MASTER <-> REPLICA sync started
+44123:S 12 Dec 2026 10:15:17.166 * REPLICAOF 127.0.0.1:26391 enabled (user request from 'id=8 addr=[::1]:60903 laddr=[::1]:26392 fd=10 name= age=0 idle=0 flags=N db=0 sub=0 psub=0 ssub=0 multi=-1 watch=0 qbuf=45 qbuf-free=20429 argv-mem=23 multi-mem=0 rbs=16384 rbp=16384 obl=0 oll=0 omem=0 tot-mem=37935 events=r cmd=replicaof user=default redir=-1 resp=3 lib-name=redis-py lib-ver=8.1.0 io-thread=0 tot-net-in=342 tot-net-out=523 tot-cmds=5')
+44123:S 12 Dec 2026 10:15:17.166 * Non blocking connect for SYNC fired the event.
+44123:S 12 Dec 2026 10:15:17.166 * Master replied to PING, replication can continue...
+44123:S 12 Dec 2026 10:15:17.166 * Trying a partial resynchronization (request c21270d8f53d5f347f0e1cd2b66f613c03175b7b:1).
+44123:S 12 Dec 2026 10:15:17.166 * PSYNC is not possible, initialize RDB channel.
+44123:S 12 Dec 2026 10:15:22.207 * Starting to receive RDB and replication stream in parallel.
+44123:S 12 Dec 2026 10:15:22.210 * MASTER <-> REPLICA sync: receiving streamed RDB from master with EOF to disk
+44123:S 12 Dec 2026 10:15:22.210 * Discarding previously cached master state.
+44123:S 12 Dec 2026 10:15:22.210 * MASTER <-> REPLICA sync: Loading DB in memory
+44123:S 12 Dec 2026 10:15:22.218 * MASTER <-> REPLICA sync: Flushing old data
+44123:S 12 Dec 2026 10:15:22.219 * Loading RDB produced by version 255.255.255
+44123:S 12 Dec 2026 10:15:22.219 * RDB age 0 seconds
+44123:S 12 Dec 2026 10:15:22.219 * RDB memory usage when created 2.95 Mb
+44123:S 12 Dec 2026 10:15:22.219 * Done loading RDB, keys loaded: 0, keys expired: 0.
+44123:S 12 Dec 2026 10:15:22.219 * MASTER <-> REPLICA sync: Finished with success
+44123:S 12 Dec 2026 10:15:22.220 * MASTER <-> REPLICA sync: Starting to stream replication buffer into the db (0 bytes).
+44123:S 12 Dec 2026 10:15:22.220 * MASTER <-> REPLICA sync: Successfully streamed replication buffer into the db (0 bytes in total)
+44123:S 12 Dec 2026 10:19:14.392 * User requested shutdown...
+44123:S 12 Dec 2026 10:19:14.392 # Redis is now ready to exit, bye bye...

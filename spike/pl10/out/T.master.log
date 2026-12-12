@@ -1,0 +1,55 @@
+57151:C 12 Dec 2026 10:24:06.198 * oO0OoO0OoO0Oo Redis is starting oO0OoO0OoO0Oo
+57151:C 12 Dec 2026 10:24:06.198 * Redis version=255.255.255, bits=64, commit=e8240017, modified=0, pid=57151, just started
+57151:C 12 Dec 2026 10:24:06.198 * Configuration loaded
+57151:M 12 Dec 2026 10:24:06.198 * monotonic clock: ARM CNTVCT @ 1000 ticks/us
+57151:M 12 Dec 2026 10:24:06.198 * Running mode=standalone, port=26397.
+57151:M 12 Dec 2026 10:24:06.199 # WARNING: The TCP backlog setting of 511 cannot be enforced because kern.ipc.somaxconn is set to the lower value of 128.
+57151:M 12 Dec 2026 10:24:06.201 * <graph> Created new data type 'graphdata'
+57151:M 12 Dec 2026 10:24:06.201 * <graph> Created new data type 'graphmeta'
+57151:M 12 Dec 2026 10:24:06.201 * <graph> Disabled workers threadpool of size 0
+57151:M 12 Dec 2026 10:24:06.202 * <graph> Subscribe to config changes
+57151:M 12 Dec 2026 10:24:06.202 * <graph> Enabled role change notification
+57151:M 12 Dec 2026 10:24:06.202 * <graph> RediSearch initialized successfully.
+57151:M 12 Dec 2026 10:24:06.204 * Module 'graph' loaded from /private/tmp/claude-501/s/569783219485/scratchpad/pl10/pl10.so
+57151:M 12 Dec 2026 10:24:06.204 * Server initialized
+57151:M 12 Dec 2026 10:24:06.204 * Loading RDB produced by version 255.255.255
+57151:M 12 Dec 2026 10:24:06.204 * RDB age 68 seconds
+57151:M 12 Dec 2026 10:24:06.204 * RDB memory usage when created 2.95 Mb
+57151:M 12 Dec 2026 10:24:06.204 * Done loading RDB, keys loaded: 0, keys expired: 0.
+57151:M 12 Dec 2026 10:24:06.204 * DB loaded from disk: 0.000 seconds
+57151:M 12 Dec 2026 10:24:06.204 * Ready to accept connections tcp
+57151:M 12 Dec 2026 10:24:06.245 * Replica 127.0.0.1:26398 asks for synchronization
+57151:M 12 Dec 2026 10:24:06.245 * Partial resynchronization not accepted: Replication ID mismatch (Replica asked for '2ee183f0d5125969a894821e4f8158300fdf0f16', my replication IDs are 'a704075517954135873918d85c6d063f0ef458a0' and 'defd6cabf6cb021a3548d07e9c3074ad219535a9')
+57151:M 12 Dec 2026 10:24:06.245 * Replica 127.0.0.1:26398 is capable of rdb channel synchronization, and partial sync isn't possible. Full sync will continue with dedicated rdb channel.
+57151:M 12 Dec 2026 10:24:06.245 * Replica 127.0.0.1:26398 asks for synchronization
+57151:M 12 Dec 2026 10:24:06.246 * Full resync requested by replica 127.0.0.1:26398 (rdb-channel)
+57151:M 12 Dec 2026 10:24:06.246 * Delay next BGSAVE for diskless SYNC
+57151:M 12 Dec 2026 10:24:11.282 * Starting BGSAVE for SYNC with target: replicas sockets (rdb-channel)
+57151:M 12 Dec 2026 10:24:11.282 * Starting to deliver RDB and replication stream to replica: 127.0.0.1:26398
+57151:M 12 Dec 2026 10:24:11.284 * Background RDB transfer started by pid 57355 to replica socket
+57355:C 12 Dec 2026 10:24:11.285 * BGSAVE done, 0 keys saved, 0 keys skipped, 254 bytes written.
+57355:C 12 Dec 2026 10:24:11.285 * Fork CoW for RDB: current 0 MB, peak 0 MB, average 0 MB
+57151:M 12 Dec 2026 10:24:11.293 * Connection with replica (rdbchannel) 127.0.0.1:26398 lost.
+57151:M 12 Dec 2026 10:24:11.293 * Synchronization with replica 127.0.0.1:26398 succeeded
+57151:M 12 Dec 2026 10:24:11.384 * Background RDB transfer terminated with success
+57151:M 12 Dec 2026 10:24:12.675 * <graph> DocTable capacity increase from 1000 to 1501
+57151:M 12 Dec 2026 10:24:12.758 * <graph> DocTable capacity increase from 1501 to 2252
+57151:M 12 Dec 2026 10:24:12.856 * <graph> DocTable capacity increase from 2252 to 3379
+57151:M 12 Dec 2026 10:24:12.977 * <graph> DocTable capacity increase from 3379 to 5069
+57151:M 12 Dec 2026 10:24:13.201 * <graph> DocTable capacity increase from 5069 to 7604
+57151:M 12 Dec 2026 10:24:13.474 * <graph> DocTable capacity increase from 7604 to 11407
+57151:M 12 Dec 2026 10:24:13.972 * <graph> DocTable capacity increase from 11407 to 17111
+57151:M 12 Dec 2026 10:24:14.806 * <graph> DocTable capacity increase from 17111 to 25667
+57151:M 12 Dec 2026 10:24:16.090 * <graph> DocTable capacity increase from 25667 to 38501
+57151:M 12 Dec 2026 10:24:18.281 * <graph> DocTable capacity increase from 38501 to 57752
+57151:M 12 Dec 2026 10:24:21.643 * <graph> DocTable capacity increase from 57752 to 86629
+57151:M 12 Dec 2026 10:24:28.327 * <graph> DocTable capacity increase from 86629 to 129944
+57151:M 12 Dec 2026 10:24:39.754 * <graph> DocTable capacity increase from 129944 to 194917
+57151:M 12 Dec 2026 10:24:59.678 * <graph> DocTable capacity increase from 194917 to 292376
+57151:M 12 Dec 2026 10:25:32.249 * <graph> DocTable capacity increase from 292376 to 438565
+57151:M 12 Dec 2026 10:26:26.168 * <graph> DocTable capacity increase from 438565 to 657848
+57151:M 12 Dec 2026 10:27:47.346 * <graph> DocTable capacity increase from 657848 to 986773
+57151:M 12 Dec 2026 10:30:00.199 * <graph> DocTable capacity increase from 986773 to 1000000
+57151:M 12 Dec 2026 10:30:58.638 * Connection with replica 127.0.0.1:26398 lost.
+57151:M 12 Dec 2026 10:31:01.643 * User requested shutdown...
+57151:M 12 Dec 2026 10:31:01.643 # Redis is now ready to exit, bye bye...

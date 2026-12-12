@@ -1196,10 +1196,12 @@ pub mod pl9 {
         let g = take_gil();
         (p, publish(g))
     }
-    /// SPIKE PL10: the inline rule. A write that runs inline, on the main thread (a replica
-    /// applying its master's effects, MULTI/EXEC, Lua, AOF load: everything `must_run_inline`
-    /// covers), never waits, whatever the level: it holds the GIL, so a wait would stop the
-    /// server. A write with vector entries gets a decision of 0 ns, logged as `inline_none` with
+    /// SPIKE PL10: the inline rule: a write that runs inline never waits.
+    ///
+    /// It runs on the main thread (a replica applying its master's effects, MULTI/EXEC, Lua, AOF
+    /// load: everything `must_run_inline` covers), whatever the level: it holds the GIL, so a
+    /// wait would stop the server. A write with vector entries gets a decision of 0 ns, logged as
+    /// `inline_none` with
     /// the level it would have seen; one with none gets nothing. Then `publish`. Planted bug 29:
     /// the inline write waits as a concurrent writer would (holding the GIL).
     pub fn inline_then<R>(
@@ -1262,9 +1264,10 @@ pub mod pl9 {
         ));
         Some(p)
     }
-    /// SPIKE PL10: one effects apply on a replica, on its main thread: the time from the
-    /// handler's start to the commit's end, split into the graph's write lock wait, the apply
-    /// and the commit; the payload's bytes and the vector entries it applied.
+    /// SPIKE PL10: one effects apply on a replica, on its main thread.
+    ///
+    /// The time from the handler's start to the commit's end, split into the graph's write lock
+    /// wait, the apply and the commit; the payload's bytes and the vector entries it applied.
     #[allow(clippy::cast_possible_truncation, reason = "spike")]
     pub fn effect_row(
         key: &str,
@@ -11023,7 +11026,7 @@ mod tests {
         let one = |n: u64| vec![("V.a".to_string(), n)];
         // (control) A concurrent write over the cap waits W_max (no GIL held during it).
         a.store(5000, SeqCst);
-        let (p, ()) = pl9::precommit_then(&one(10), &head, || false, || (), |()| ());
+        let (p, ()) = pl9::precommit_then(&one(10), head, || false, || (), |()| ());
         let p = p.expect("a concurrent vector write decides");
         assert!(ms(&p) >= w_max_ms - 5.0 && !p.gil, "(control) the concurrent write waited W_max: {p:?}");
         // (e) Inline, with the GIL held: no wait at the cap, over it, and far over it.
@@ -11031,7 +11034,7 @@ mod tests {
             a.store(backlog, SeqCst);
             let inline0 = pl9::C[pl9::INLINE].load(SeqCst);
             let t = Instant::now();
-            let (p, publish_ms) = pl9::inline_then(&one(10), &head, || true, || t.elapsed().as_secs_f64() * 1e3);
+            let (p, publish_ms) = pl9::inline_then(&one(10), head, || true, || t.elapsed().as_secs_f64() * 1e3);
             let p = p.expect("an inline vector write gets a decision");
             assert!(
                 p.ns == 0 && publish_ms < 5.0,
@@ -11047,7 +11050,7 @@ mod tests {
         // (f) Inline with no vector entries: no decision.
         a.store(5000, SeqCst);
         for pending in [vec![], one(0)] {
-            let (p, ()) = pl9::inline_then(&pending, &head, || true, || ());
+            let (p, ()) = pl9::inline_then(&pending, head, || true, || ());
             assert!(p.is_none(), "(f) an inline write with no vector entries decided: {p:?}");
         }
         println!("pipeline10 test: bug {bug}: ok; counters {:?}", pl9::snapshot());

@@ -1,0 +1,15 @@
+
+running 1 test
+
+thread 'index::falkordb::vector::tests::pipeline10_inline_never_waits' (61556027) panicked at graph/src/index/falkordb/vector.rs:11039:13:
+(e) an inline write waited 100.9 ms before its publish (100.9 ms) at level 1000 (bug 29): Pre { ns: 100882792, target_ns: 100000000, key: "V.a", level: 1000, backlog: 990, entries: 10, soft: 500, cap: 1000, indexes: 1, waits: 1, early: false, gil: true }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test index::falkordb::vector::tests::pipeline10_inline_never_waits ... FAILED
+
+failures:
+
+failures:
+    index::falkordb::vector::tests::pipeline10_inline_never_waits
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 965 filtered out; finished in 0.20s
+

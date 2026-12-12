@@ -105,6 +105,17 @@ for a in ARMS:
     # The replica's applies of the two big writes: the effects with 100,000 entries.
     beff = [x for x in eff if x["entries"] >= 100_000]
     beff_end = [(x["t_start"] + x["ns"]) / 1e9 for x in beff]
+    native = any(r.get("main_live") for r in get(a, "count"))
+    if not beff:
+        # Today's engine (T): no FALKORDB_VECTOR_FOLD, so no effect rows. The replica's apply of each
+        # big write: the longest replica PING sent from the master's big write's start to 60 s
+        # after its end; it ends when that PING's reply comes.
+        pgr = np.load(op(os.path.join(OUT, f"{a}.replica.ping.npy"), "rb"))
+        for i, e in zip(big, big_end):
+            w = pgr[(pgr[:, 0] >= wa[i]) & (pgr[:, 0] < e + 60)]
+            k = int(np.argmax(w[:, 1]))
+            beff.append({"t_start": int(w[k, 0] * 1e9), "ns": int(w[k, 1] * 1e9), "ping_only": True})
+        beff_end = [(x["t_start"] + x["ns"]) / 1e9 for x in beff]
     for role in ROLES:
         c = {}
         S = SS[role]
@@ -133,9 +144,22 @@ for a in ARMS:
                 s0 = x["t_start"] / 1e9
                 pb = pg[(pg[:, 0] >= s0 - 0.2) & (pg[:, 0] < s0 + x["ns"] / 1e9)]
                 c[f"blkping{j}"] = f"{pb[:, 1].max() * 1000:,.0f} ms (PINGs sent during it: {len(pb)})" if len(pb) else "–"
+        if role == "replica" and not eff:
+            fin = [s for s in S if t0 <= s["t"] <= t_end + 120]
+            if fin:
+                n_fx = fin[-1]["fx_applies"] - fin[0]["fx_applies"]
+                busy = (fin[-1]["fx_ns"] - fin[0]["fx_ns"]) / 1e9
+                c["fx_busy"] = f"{busy:,.1f} s of {t_end - t0:,.1f} s ({100 * busy / (t_end - t0):.0f}%), {n_fx:,} applies (fx_ counters)"
+                c["fx_max"] = f"{fin[-1]['fx_ns_max'] / 1e9:.2f} s"
+            for j, x in enumerate(beff):
+                c[f"blk{j}"] = f"{x['ns'] / 1e9:.2f} s, the longest PING from the master's big write to 60 s after it (no effect rows in T)"
+                c[f"blkping{j}"] = f"{x['ns'] / 1e6:,.0f} ms"
         if role == "master":
             for j, i in enumerate(big):
-                c[f"blk{j}"] = f"write latency {W['lat'][i][1]:.2f} s (concurrent writer; main thread only for the publish)"
+                if native:
+                    c[f"blk{j}"] = f"write latency {W['lat'][i][1]:.2f} s (concurrent writer; main thread only for the publish)"
+                else:
+                    c[f"blk{j}"] = f"write latency {W['lat'][i][1]:.2f} s (locked writer: holds the GIL from its first mutation)"
                 pb = pg[(pg[:, 0] >= wa[i]) & (pg[:, 0] < big_end[j])]
                 c[f"blkping{j}"] = f"{pb[:, 1].max() * 1000:,.1f} ms (PINGs sent during it: {len(pb)})" if len(pb) else "–"
         # Backlog.
@@ -148,9 +172,10 @@ for a in ARMS:
 
         bl = [(s["t"], s.get("fc_unfolded_vecs") or 0) for s in S if t0 <= s["t"] <= t_last + 400]
         over = [(t, b) for t, b in bl if b > cap_at(t)]
-        c["peak"] = f"{max((b for _, b in bl), default=0):,}"
-        c["over"] = f"{len(over)} s"
-        for j, e in enumerate(commits):
+        if native:
+            c["peak"] = f"{max((b for _, b in bl), default=0):,}"
+            c["over"] = f"{len(over)} s"
+        for j, e in enumerate(commits if native else []):
             ov = []
             for t, b in bl:
                 if t < e:
@@ -195,13 +220,14 @@ for a in ARMS:
         else:
             inl_rows = [x for x in ws if x["reason"] == "inline_none"]
             wo = [x for x in inl_rows if x.get("would_ns", 0) > 0]
-            c["would"] = (f"{len(wo):,} of {len(inl_rows):,} inline decisions were above S (a concurrent writer would have waited "
+            c["would"] = "–" if not inl_rows else (f"{len(wo):,} of {len(inl_rows):,} inline decisions were above S (a concurrent writer would have waited "
                           f"{sum(x['would_ns'] for x in wo) / 1e9:.1f} s in all, max {max((x['would_ns'] for x in wo), default=0) / 1e6:.0f} ms)")
         # Correctness.
         cnt = get(a, "count", role=role)
         if cnt:
             v = cnt[0]["vids"][0] if cnt[0]["vids"] else None
-            c["count"] = f"{cnt[0]['count']:,} V nodes; main live {cnt[0]['main_live']:,}; frozen {cnt[0]['frozen']}, W {cnt[0]['w_live']}"
+            c["count"] = (f"{cnt[0]['count']:,} V nodes; main live {cnt[0]['main_live']:,}; frozen {cnt[0]['frozen']}, W {cnt[0]['w_live']}"
+                          if native else f"{cnt[0]['count']:,} V nodes (RediSearch's index: no VIDS)")
             c["vids"] = f"{v[3]:,} ids; sum {v[4]:,}; xor {v[6] & 0xFFFFFFFFFFFFFFFF:016x}" if v else "–"
         rc = get(a, "recall", role=role)
         if rc:
@@ -227,7 +253,7 @@ for a in ARMS:
     if lagb:
         pk = max(lagb, key=lambda x: x[1])
         c["lag_b"] = f"peak {pk[1] / 2**20:,.1f} MiB at +{pk[0] - t0:.0f} s; median {np.median([x[1] for x in lagb]) / 2**20:,.2f} MiB; samples over 10 MiB: {sum(1 for x in lagb if x[1] > 10 * 2**20)}"
-    if lage:
+    if lage and native:
         pk = max(lage, key=lambda x: x[1])
         c["lag_e"] = f"peak {pk[1]:,} entries at +{pk[0] - t0:.0f} s; median {int(np.median([x[1] for x in lage])):,}; samples over 50,000: {sum(1 for x in lage if x[1] > 50_000)}"
     s_lag = [f"{beff_end[j] - big_end[j]:+.2f} s" for j in range(min(len(beff_end), len(big_end)))]
@@ -262,6 +288,7 @@ LABELS = [
     ("fx_novec", "effects applies with no vector (N's writes, O's): p50 / p99 / max ms (n)"),
     ("fx_busy", "main thread in effects applies, from the load's start to 120 s after its end"),
     ("fx_lock", "time waiting for the graph's write lock (readers in flight)"),
+    ("fx_max", "longest effects apply (fx_ns_max)"),
     ("**backlog**", None),
     ("peak", "most not in main (1 s samples)"),
     ("over", "1 s samples over the cap, whole load and drain"),

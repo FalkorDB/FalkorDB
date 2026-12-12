@@ -11,6 +11,8 @@ of VSTATS, INFO replication and RSS; a watchdog that kills both past 12 GB of RS
 Arms (one master + replica pair each):
   R    ours: C plus the inline rule, master + replica, PL9's load
   Rs   smoke: the first 100 writes of 1,000 only
+  T    today's engine at 0 workers (RediSearch's HNSW in the same build, no FALKORDB_ env,
+       INDEX_WORKER_THREADS 0), master + replica, the same load; Ts its smoke
 The replica is attached (REPLICAOF) before the index and before any data, and the load starts only
 once the master's INFO replication shows slave0 state=online. The replica runs with
 replica-read-only no, because a read-only replica refuses GRAPH.DEBUG (a write command there).
@@ -29,7 +31,11 @@ N = 1_000_000
 TEXTS = os.path.join(HOME, "mf", f"texts_{N}.txt")
 RSS_CAP = 12 * 2**30  # both servers together
 # arm -> (master port, replica port, workload)
-ARMS = {"R": (26391, 26392, "big"), "Rs": (26395, 26396, "smoke")}
+ARMS = {"R": (26391, 26392, "big"), "Rs": (26395, 26396, "smoke"),
+        "T": (26397, 26398, "big"), "Ts": (26399, 26400, "smoke")}
+# Today's engine: the same build with no FALKORDB_ env (RediSearch's HNSW, as K1 and W1 ran it on the
+# Mac), INDEX_WORKER_THREADS 0.
+TODAY = ("T", "Ts")
 SCHED = [(1000, 300), (100_000, 1), (1000, 300), (100_000, 1), (1000, 200)]
 C_ENV = {"FALKORDB_VECTOR_PRECOMMIT": "1", "FALKORDB_VECTOR_PACE_MAXWAIT_MS": "250",
          "FALKORDB_VECTOR_W_MAX": "50000"}
@@ -89,12 +95,15 @@ def loadavg():
 
 def start_server(arm, role, port, extra):
     env = {k: v for k, v in os.environ.items() if not k.startswith("FALKORDB_")}
-    env.update(OURS_ENV)
-    env.update(C_ENV)
+    mod = ["THREAD_COUNT", "16", "INDEX_BUILD_THREAD_COUNT", "2"]
+    if arm in TODAY:
+        mod += ["INDEX_WORKER_THREADS", "0"]
+    else:
+        env.update(OURS_ENV)
+        env.update(C_ENV)
     log = os.path.join(OUT, f"{arm}.{role}.log")
     args = ["redis-server", "--port", str(port), "--save", "", "--appendonly", "no",
-            "--logfile", log] + extra + ["--loadmodule", SO, "THREAD_COUNT", "16",
-                                         "INDEX_BUILD_THREAD_COUNT", "2"]
+            "--logfile", log] + extra + ["--loadmodule", SO] + mod
     err = open(os.path.join(OUT, f"{arm}.{role}.err"), "a")
     p = subprocess.Popen(args, env=env, stdout=err, stderr=err, stdin=subprocess.DEVNULL,
                          start_new_session=True)
