@@ -297,7 +297,10 @@ theorem listSort_default (S : Sorter) (cmp : SV → SV → Ordering) (vs : List 
 theorem listSort_badAsc (S : Sorter) (cmp : SV → SV → Ordering) (vs : List SV) (i : Int) :
     listSort S cmp [.list vs, .int i] = .ok .null := rfl
 
-/-- `list.dedup` (list.rs): `seen.contains(v)` is `PartialEq` (`compare_value == Equal`). -/
+/-- `list.dedup` (list.rs): `seen.contains(v)` is `PartialEq` (`compare_value == Equal`).
+Since #4236 the body is `dedup_list`, whose three paths (linear, all-`Int` `HashSet`,
+`hash_dedup_value` buckets) return exactly this loop's result for every hasher:
+proofs/value_order `Dedup.dedupList_eq_linLoop` (on `ValueOrder.V` with the real `eqV`). -/
 def dedupLoop (eq : SV → SV → Bool) : List SV → List SV → List SV
   | [], seen => seen
   | v :: vs, seen => dedupLoop eq vs (if seen.any (fun s => eq s v) then seen else seen ++ [v])

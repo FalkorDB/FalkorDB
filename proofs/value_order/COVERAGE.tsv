@@ -38,3 +38,5 @@ graph/src/runtime/value.rs	sort_cmp_f32	1959	PROVEN	Main.scF32: Main.scF32_key (
 graph/src/runtime/value.rs	f32_hash_bits	1973	PROVEN	f32HashBits (Model): Main.f32HashBits_of_eq, Main.main_nans_one_key
 graph/src/runtime/value.rs	sort_cmp_int_float	1985	PROVEN	SC.scIntFloat: SC.scIntFloat_key (exact, no rounding, every i64)
 graph/src/runtime/batch.rs	Batch::compare_rows_at	1350	PROVEN	Main.compareRowsAt: Main.compareRowsAt_eq_scMain (Unbound ties, else sort_cmp)
+graph/src/runtime/functions/list.rs	hash_dedup_value	39	PROVEN	Dedup.dwords/fzWord: Dedup.dwords_consistent (Value::eq => equal hashed words, every modelled value: Int as f64, signed zeros, nested lists, maps by keys only), Dedup.dedup_pr_cases; Path/Rel/temporal arms not modelled (as Hash::hash)
+graph/src/runtime/functions/list.rs	dedup_list	92	PROVEN	Dedup.dedupList (linLoop/intLoop/bucketLoop, any hasher): Dedup.dedupList_eq_linLoop (= pre-#4236 list.dedup loop), Dedup.dedupList_spec (sublist + pairwise not =)
