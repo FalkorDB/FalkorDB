@@ -1,6 +1,6 @@
 # PL9 (#4030): wait before commit
 
-Ran 08:45 to 09:04 IST on 12-12, on the Mac. Approved at about 08:40 IST.
+Ran 08:45 to 09:04 IST on 12-12, on the Mac; report finished 09:08. Approved at about 08:40 IST.
 
 **Why.** The decided writer rule (PL7's B, at the door) makes every write to a graph with a native vector index wait, and its state is process-wide. The engineer decided a new rule on 12-12: C, "wait before commit". Only a write that added vector entries waits, after it ran and before its publish takes the GIL, for a time set by the backlog level alone. Does C keep the vector writes and the reads where PL8's G had them, while writes that touch no vector stop waiting for the pacer?
 
@@ -318,4 +318,7 @@ On `spike/vector-engine`, not pushed:
   - the test `pipeline9_precommit_wait` with planted bugs 26, 27 and 28;
   - the driver, runner and table;
   - the tests' logs and the build's sha256.
-- The next commit adds the run outputs and this report.
+- `4eca7267d`: the run outputs and this report.
+- The next commit adds only this list and the end time.
+
+Report finished 09:08 IST.
