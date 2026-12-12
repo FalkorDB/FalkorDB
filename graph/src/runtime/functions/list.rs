@@ -48,6 +48,19 @@ fn hash_dedup_value(
             0_u8.hash(state);
             (if *n == 0.0 { 0 } else { n.to_bits() }).hash(state);
         }
+        Value::VecF32(items) => {
+            5_u8.hash(state);
+            items.len().hash(state);
+            for &item in items.iter() {
+                (if item == 0.0 { 0 } else { item.to_bits() }).hash(state);
+            }
+        }
+        Value::Point(point) => {
+            6_u8.hash(state);
+            for coord in [point.latitude, point.longitude] {
+                (if coord == 0.0 { 0 } else { coord.to_bits() }).hash(state);
+            }
+        }
         Value::List(items) | Value::Path(items) => {
             (if matches!(value, Value::List(_)) {
                 1_u8
@@ -478,6 +491,19 @@ mod tests {
             Value::Bool(false), Value::Int(a), Value::Int(b), Value::List(_),
             Value::Map(_), Value::Float(zero), Value::Float(nan1), Value::Float(nan2)
         ] if a == int && b == int + 1 && zero.is_sign_negative() && nan1.is_nan() && nan2.is_nan()));
+    }
+
+    #[test]
+    fn dedup_hash_preserves_signed_zero_in_vectors() {
+        let mut values = vec![Value::Int(0); DEDUP_LINEAR_LIMIT];
+        values.extend([
+            Value::VecF32(Arc::new(thin_vec![-0.0])),
+            Value::VecF32(Arc::new(thin_vec![0.0])),
+        ]);
+        let result = dedup_list(&values);
+        assert!(
+            matches!(&result[..], [Value::Int(0), Value::VecF32(vector)] if vector[0].is_sign_negative())
+        );
     }
 
     #[test]
