@@ -1,0 +1,37 @@
+5213:C 12 Dec 2026 16:52:51.557 * oO0OoO0OoO0Oo Redis is starting oO0OoO0OoO0Oo
+5213:C 12 Dec 2026 16:52:51.558 * Redis version=255.255.255, bits=64, commit=e8240017, modified=0, pid=5213, just started
+5213:C 12 Dec 2026 16:52:51.558 * Configuration loaded
+5213:M 12 Dec 2026 16:52:51.558 * monotonic clock: ARM CNTVCT @ 1000 ticks/us
+5213:M 12 Dec 2026 16:52:51.558 * Running mode=standalone, port=26391.
+5213:M 12 Dec 2026 16:52:51.558 # WARNING: The TCP backlog setting of 511 cannot be enforced because kern.ipc.somaxconn is set to the lower value of 128.
+5213:M 12 Dec 2026 16:52:51.561 * <graph> Created new data type 'graphdata'
+5213:M 12 Dec 2026 16:52:51.561 * <graph> Created new data type 'graphmeta'
+5213:M 12 Dec 2026 16:52:51.561 * <graph> Disabled workers threadpool of size 0
+5213:M 12 Dec 2026 16:52:51.561 * <graph> Subscribe to config changes
+5213:M 12 Dec 2026 16:52:51.561 * <graph> Enabled role change notification
+5213:M 12 Dec 2026 16:52:51.561 * <graph> RediSearch initialized successfully.
+5213:M 12 Dec 2026 16:52:51.564 * Module 'graph' loaded from /private/tmp/claude-501/s/569783219485/scratchpad/pl11/pl11.so
+5213:M 12 Dec 2026 16:52:51.564 * Server initialized
+5213:M 12 Dec 2026 16:52:51.564 * Loading RDB produced by version 255.255.255
+5213:M 12 Dec 2026 16:52:51.564 * RDB age 67 seconds
+5213:M 12 Dec 2026 16:52:51.564 * RDB memory usage when created 2.91 Mb
+5213:M 12 Dec 2026 16:52:51.564 * Done loading RDB, keys loaded: 0, keys expired: 0.
+5213:M 12 Dec 2026 16:52:51.564 * DB loaded from disk: 0.000 seconds
+5213:M 12 Dec 2026 16:52:51.564 * Ready to accept connections tcp
+5213:M 12 Dec 2026 16:52:51.585 * Replica 127.0.0.1:26392 asks for synchronization
+5213:M 12 Dec 2026 16:52:51.585 * Partial resynchronization not accepted: Replication ID mismatch (Replica asked for '71c80f2f51c15448493de796b0c0e04d3dbfd3a4', my replication IDs are '01e75ea591ce91163e2834ba5275db753988e69d' and 'dc25601bc5160f84e8f755f3b7473bfb405d62f4')
+5213:M 12 Dec 2026 16:52:51.585 * Replica 127.0.0.1:26392 is capable of rdb channel synchronization, and partial sync isn't possible. Full sync will continue with dedicated rdb channel.
+5213:M 12 Dec 2026 16:52:51.585 * Replica 127.0.0.1:26392 asks for synchronization
+5213:M 12 Dec 2026 16:52:51.585 * Full resync requested by replica 127.0.0.1:26392 (rdb-channel)
+5213:M 12 Dec 2026 16:52:51.585 * Delay next BGSAVE for diskless SYNC
+5213:M 12 Dec 2026 16:52:56.652 * Starting BGSAVE for SYNC with target: replicas sockets (rdb-channel)
+5213:M 12 Dec 2026 16:52:56.652 * Starting to deliver RDB and replication stream to replica: 127.0.0.1:26392
+5213:M 12 Dec 2026 16:52:56.654 * Background RDB transfer started by pid 5413 to replica socket
+5413:C 12 Dec 2026 16:52:56.655 * BGSAVE done, 0 keys saved, 0 keys skipped, 254 bytes written.
+5413:C 12 Dec 2026 16:52:56.656 * Fork CoW for RDB: current 0 MB, peak 0 MB, average 0 MB
+5213:M 12 Dec 2026 16:52:56.667 * Connection with replica (rdbchannel) 127.0.0.1:26392 lost.
+5213:M 12 Dec 2026 16:52:56.667 * Synchronization with replica 127.0.0.1:26392 succeeded
+5213:M 12 Dec 2026 16:52:56.756 * Background RDB transfer terminated with success
+5213:M 12 Dec 2026 16:57:05.001 * Connection with replica 127.0.0.1:26392 lost.
+5213:M 12 Dec 2026 16:57:07.998 * User requested shutdown...
+5213:M 12 Dec 2026 16:57:07.999 # Redis is now ready to exit, bye bye...
