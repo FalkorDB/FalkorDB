@@ -1808,8 +1808,8 @@ class test_udf_javascript():
         res = self.graph.query(
             "RETURN [x IN range(1, 16) WHERE lib_comprehension_state.inc(x) % 2 = 1"
             " | lib_comprehension_state.inc(x)]").result_set[0][0]
-        self.env.assertGreater(len(res), 1)
-        self.env.assertEqual({b - a for a, b in zip(res, res[1:])}, {2})
+        assert len(res) > 1
+        assert {b - a for a, b in zip(res, res[1:])} == {2}
 
     def test_register_anonymous_function(self):
         """
