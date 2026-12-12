@@ -11,15 +11,17 @@ from redis.asyncio import Redis as AsyncRedis
 GRAPH_ID = "constraints"
 
 class testConstraintNodes():
-    def __init__(self):
-        self.env, self.db = Env()
-        self.con = self.env.getConnection()
-        self.con.delete(GRAPH_ID)
-        self.g = self.db.select_graph(GRAPH_ID)
-        self.populate_graph()
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
+        cls.con = cls.env.getConnection()
+        cls.con.delete(GRAPH_ID)
+        cls.g = cls.db.select_graph(GRAPH_ID)
+        cls.populate_graph()
 
-    def populate_graph(self):
-        g = self.g
+    @classmethod
+    def populate_graph(cls):
+        g = cls.g
         g.query("CREATE (:Engineer:Person {name: 'Mike', age: 10, height: 180, loc: point({latitude:1, longitude:2})})")
         g.query("CREATE (:Engineer:Person {name: 'Tim', age: 20, height: 190, loc: point({latitude:2, longitude:2})})")
         g.query("CREATE (:Person:Engineer {name: 'Rick', age: 30, height: 200, loc: point({latitude:3, longitude:2})})")
@@ -36,7 +38,7 @@ class testConstraintNodes():
 
         # create unique node constraint over Person height
         result = create_unique_node_constraint(self.g, 'Person', 'height')
-        self.env.assertEqual(result, "PENDING")
+        assert result == "PENDING"
 
         # create unique node constraint over Person name and age
         create_unique_node_constraint(self.g, 'Person', 'name', 'age')
@@ -52,9 +54,9 @@ class testConstraintNodes():
 
         # validate constrains
         constraints = list_constraints(self.g)
-        self.env.assertEqual(len(constraints), 6)
+        assert len(constraints) == 6
         for c in constraints:
-            self.env.assertTrue(c.status != 'FAILED')
+            assert c.status != 'FAILED'
 
     def test02_constraint_violations(self):
         # active constrains:
@@ -76,9 +78,9 @@ class testConstraintNodes():
 
         try:
             g.query("CREATE (:Person)")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("mandatory constraint violation: node with label Person missing property height", str(e))
+            assert "mandatory constraint violation: node with label Person missing property height" in str(e)
 
         #-----------------------------------------------------------------------
         # create a node that violates the unique constraint on point data ignored
@@ -86,9 +88,9 @@ class testConstraintNodes():
 
         try:
             g.query("MATCH (p:Person) CREATE (n:Person{height:p.height + 1, loc: p.loc}) DELETE n")
-            self.env.assertTrue(True)
+            assert True
         except ResponseError as e:
-            self.env.assertTrue(False)
+            assert False
 
         #-----------------------------------------------------------------------
         # create a node that violates the unique constraint
@@ -96,9 +98,9 @@ class testConstraintNodes():
 
         try:
             g.query("MATCH (p:Person) CREATE (:Person{height:p.height})")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("unique constraint violation on node of type Person", str(e))
+            assert "unique constraint violation on node of type Person" in str(e)
 
         #-----------------------------------------------------------------------
         # create a node that violates the composite unique constraint
@@ -106,9 +108,9 @@ class testConstraintNodes():
 
         try:
             g.query("MATCH (p:Person) CREATE (:Person{height:rand(), name:p.name, age:p.age})")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("unique constraint violation on node of type Person", str(e))
+            assert "unique constraint violation on node of type Person" in str(e)
 
         #-----------------------------------------------------------------------
         # node update that violates the mandatory constraint
@@ -116,9 +118,9 @@ class testConstraintNodes():
 
         try:
             g.query("MATCH (n:Person) SET n.height = NULL")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("mandatory constraint violation: node with label Person missing property height", str(e))
+            assert "mandatory constraint violation: node with label Person missing property height" in str(e)
 
         #-----------------------------------------------------------------------
         # node update that violates the unique constraint
@@ -126,9 +128,9 @@ class testConstraintNodes():
 
         try:
             g.query("MATCH (a:Person), (b:Person) WHERE a<>b SET a.height = b.height")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("unique constraint violation on node of type Person", str(e))
+            assert "unique constraint violation on node of type Person" in str(e)
 
         #-----------------------------------------------------------------------
         # node update that violates the composite unique constraint
@@ -136,9 +138,9 @@ class testConstraintNodes():
 
         try:
             g.query("MATCH (a:Person), (b:Person) WHERE a<>b SET a.name = b.name, a.age = b.age")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("unique constraint violation on node of type Person", str(e))
+            assert "unique constraint violation on node of type Person" in str(e)
 
         #-----------------------------------------------------------------------
         # node merge-match that violates the mandatory constraint
@@ -146,9 +148,9 @@ class testConstraintNodes():
 
         try:
             g.query("MERGE (n:Person {name: 'Andrew'}) ON MATCH SET n.height = NULL")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("mandatory constraint violation: node with label Person missing property height", str(e))
+            assert "mandatory constraint violation: node with label Person missing property height" in str(e)
 
         #-----------------------------------------------------------------------
         # node merge-match that violates the unique constraint
@@ -156,9 +158,9 @@ class testConstraintNodes():
 
         try:
             g.query("MERGE (p:Person {height:180}) ON MATCH SET p.height = 190")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("unique constraint violation on node of type Person", str(e))
+            assert "unique constraint violation on node of type Person" in str(e)
 
         #-----------------------------------------------------------------------
         # node merge-match that violates the composite unique constraint
@@ -166,9 +168,9 @@ class testConstraintNodes():
 
         try:
             g.query("MERGE (p:Person {name:'Mike'}) ON MATCH SET p.age = 20, p.height = 190")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("unique constraint violation on node of type Person", str(e))
+            assert "unique constraint violation on node of type Person" in str(e)
 
         #-----------------------------------------------------------------------
         # node merge-create that violates the mandatory constraint
@@ -176,9 +178,9 @@ class testConstraintNodes():
 
         try:
             g.query("MERGE (n:Person {name: 'Dor', height: 187}) ON CREATE SET n.height = NULL")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("mandatory constraint violation: node with label Person missing property height", str(e))
+            assert "mandatory constraint violation: node with label Person missing property height" in str(e)
 
         #-----------------------------------------------------------------------
         # node merge-create that violates the unique constraint
@@ -186,9 +188,9 @@ class testConstraintNodes():
 
         try:
             g.query("MERGE (p:Person {name: 'Dor', height:187}) ON CREATE SET p.height = 190")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("unique constraint violation on node of type Person", str(e))
+            assert "unique constraint violation on node of type Person" in str(e)
 
         #-----------------------------------------------------------------------
         # node merge-create that violates the composite unique constraint
@@ -196,9 +198,9 @@ class testConstraintNodes():
 
         try:
             g.query("MERGE (p:Person {name:'Dor', height:187}) ON CREATE SET p.age = 10, p.name = 'Mike'")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("unique constraint violation on node of type Person", str(e))
+            assert "unique constraint violation on node of type Person" in str(e)
 
         #-----------------------------------------------------------------------
         # node merge that violates the mandatory constraint
@@ -206,9 +208,9 @@ class testConstraintNodes():
 
         try:
             g.query("MERGE (n:Person {name: 'Dor'})")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("mandatory constraint violation: node with label Person missing property height", str(e))
+            assert "mandatory constraint violation: node with label Person missing property height" in str(e)
 
         #-----------------------------------------------------------------------
         # node merge that violates the unique constraint
@@ -216,9 +218,9 @@ class testConstraintNodes():
 
         try:
             g.query("MERGE (p:Person {name: 'Dor', height:180})")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("unique constraint violation on node of type Person", str(e))
+            assert "unique constraint violation on node of type Person" in str(e)
 
         #-----------------------------------------------------------------------
         # node merge that violates the composite unique constraint
@@ -226,9 +228,9 @@ class testConstraintNodes():
 
         try:
             g.query("MERGE (p:Person {v:12, name:'Mike', age:10})")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("mandatory constraint violation: node with label Person missing property height", str(e))
+            assert "mandatory constraint violation: node with label Person missing property height" in str(e)
 
         #-----------------------------------------------------------------------
         # node label update which will conflict with mandatory constraint
@@ -245,9 +247,9 @@ class testConstraintNodes():
 
         try:
             g.query("MATCH (n:Architect) SET n:Person")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("mandatory constraint violation: node with label Person missing property height", str(e))
+            assert "mandatory constraint violation: node with label Person missing property height" in str(e)
 
         # add attributes to Architect which will conflict with both unique constraints
         g.query("MATCH (n:Architect) SET n.name = 'Mike', n.age = 10, n.height = 180")
@@ -258,40 +260,40 @@ class testConstraintNodes():
 
         try:
             g.query("MATCH (n:Architect) SET n:Person")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("unique constraint violation on node of type Person", str(e))
+            assert "unique constraint violation on node of type Person" in str(e)
 
         # delete Architect
         g.query("MATCH (n:Architect) DELETE n")
 
         # validate graph did not changed
         actual_result_set = self.g.query("MATCH (n) RETURN n ORDER BY ID(n)").result_set
-        self.env.assertEqual(actual_result_set, expected_result_set)
+        assert actual_result_set == expected_result_set
 
         try:
             g.query("CREATE CONSTRAINT ON (n:N) ASSERT n.v IS UNIQUE")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("Invalid constraint command use the GRAPH.CONSTRAINT command instead", str(e))
+            assert "Invalid constraint command use the GRAPH.CONSTRAINT command instead" in str(e)
 
         try:
             g.query("DROP CONSTRAINT ON (n:N) ASSERT n.v IS UNIQUE")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("Invalid constraint command use the GRAPH.CONSTRAINT command instead", str(e))
+            assert "Invalid constraint command use the GRAPH.CONSTRAINT command instead" in str(e)
 
         try:
             g.query("CREATE CONSTRAINT ON ()-[r:R]->() ASSERT r.v")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("Invalid constraint command use the GRAPH.CONSTRAINT command instead", str(e))
+            assert "Invalid constraint command use the GRAPH.CONSTRAINT command instead" in str(e)
 
         try:
             g.query("DROP CONSTRAINT ON ()-[r:R]->() ASSERT r.v")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("Invalid constraint command use the GRAPH.CONSTRAINT command instead", str(e))
+            assert "Invalid constraint command use the GRAPH.CONSTRAINT command instead" in str(e)
 
 
     def test03_drop_constraint(self):
@@ -308,7 +310,7 @@ class testConstraintNodes():
 
         # validate graph doesn't contains any constraints
         constraints = list_constraints(self.g)
-        self.env.assertEqual(len(constraints), 0)
+        assert len(constraints) == 0
 
     def test04_invalid_constraint_command(self):
         # constraint create command:
@@ -319,81 +321,81 @@ class testConstraintNodes():
         #-----------------------------------------------------------------------
         try:
             self.con.execute_command("GRAPH.CONSTRAINT", "LIST", GRAPH_ID)
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("wrong number of arguments for 'graph.CONSTRAINT' command", str(e))
+            assert "wrong number of arguments for 'graph.CONSTRAINT' command" in str(e)
 
         #-----------------------------------------------------------------------
         # invalid constraint operation
         #-----------------------------------------------------------------------
         try:
             self.con.execute_command("GRAPH.CONSTRAINT", GRAPH_ID, "INVALID_OP", "unique", "LABEL", "New_Label", "PROPERTIES", 1, "New_Attr")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("Invalid constraint operation", str(e))
+            assert "Invalid constraint operation" in str(e)
 
         #-----------------------------------------------------------------------
         # invalid constraint type
         #-----------------------------------------------------------------------
         try:
             self.con.execute_command("GRAPH.CONSTRAINT", "CREATE", GRAPH_ID, "INVALID_CT", "New_Label", "Person", "PROPERTIES", 1, "New_Attr")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("Invalid constraint type", str(e))
+            assert "Invalid constraint type" in str(e)
 
         #-----------------------------------------------------------------------
         # invalid entity type
         #-----------------------------------------------------------------------
         try:
             self.con.execute_command("GRAPH.CONSTRAINT", "CREATE", GRAPH_ID, "MANDATORY", "INVALID_ENTITY_TYPE", "New_Label", "PROPERTIES", 1, "New_Attr")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("Invalid constraint entity type", str(e))
+            assert "Invalid constraint entity type" in str(e)
 
         #-----------------------------------------------------------------------
         # invalid label name
         #-----------------------------------------------------------------------
         try:
             self.con.execute_command("GRAPH.CONSTRAINT", "CREATE", GRAPH_ID, "MANDATORY", "NODE", "1ab", "PROPERTIES", 1, "New_Attr")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("Label name 1ab is invalid", str(e))
+            assert "Label name 1ab is invalid" in str(e)
 
         #-----------------------------------------------------------------------
         # invalid property name
         #-----------------------------------------------------------------------
         try:
             self.con.execute_command("GRAPH.CONSTRAINT", "CREATE", GRAPH_ID, "MANDATORY", "NODE", "label", "PROPERTIES", 2, 1, 2)
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("Property name 1 is invalid", str(e))
+            assert "Property name 1 is invalid" in str(e)
 
         #-----------------------------------------------------------------------
         # invalid property name
         #-----------------------------------------------------------------------
         try:
             self.con.execute_command("GRAPH.CONSTRAINT", "CREATE", GRAPH_ID, "MANDATORY", "NODE", "label", "PROPERTIES", 2, 'a1', '2pb')
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("Property name 2pb is invalid", str(e))
+            assert "Property name 2pb is invalid" in str(e)
 
         #-----------------------------------------------------------------------
         # invalid property count
         #-----------------------------------------------------------------------
         try:
             self.con.execute_command("GRAPH.CONSTRAINT", "CREATE", GRAPH_ID, "MANDATORY", "NODE", "label", "PROPERTIES", 0)
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("Number of properties must be an integer between 1 and 255", str(e))
+            assert "Number of properties must be an integer between 1 and 255" in str(e)
 
         #-----------------------------------------------------------------------
         # invalid property count
         #-----------------------------------------------------------------------
         try:
             self.con.execute_command("GRAPH.CONSTRAINT", "CREATE", GRAPH_ID, "MANDATORY", "NODE", "label", "PROPERTIES", -1, 12)
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("Number of properties must be an integer between 1 and 255", str(e))
+            assert "Number of properties must be an integer between 1 and 255" in str(e)
 
         #-----------------------------------------------------------------------
         # property count is read as C's string2ll: no sign, no leading zeros
@@ -401,9 +403,9 @@ class testConstraintNodes():
         for count in ["+1", "01", " 1", "1x"]:
             try:
                 self.con.execute_command("GRAPH.CONSTRAINT", "CREATE", GRAPH_ID, "MANDATORY", "NODE", "label", "PROPERTIES", count, "New_Attr")
-                self.env.assertTrue(False)
+                assert False
             except ResponseError as e:
-                self.env.assertContains("Number of properties must be an integer between 1 and 255", str(e))
+                assert "Number of properties must be an integer between 1 and 255" in str(e)
 
         #-----------------------------------------------------------------------
         # the entity type is NODE or RELATIONSHIP, as in C
@@ -411,27 +413,27 @@ class testConstraintNodes():
         for entity in ["LABEL", "EDGE"]:
             try:
                 self.con.execute_command("GRAPH.CONSTRAINT", "CREATE", GRAPH_ID, "MANDATORY", entity, "New_Label", "PROPERTIES", 1, "New_Attr")
-                self.env.assertTrue(False)
+                assert False
             except ResponseError as e:
-                self.env.assertContains("Invalid constraint entity type", str(e))
+                assert "Invalid constraint entity type" in str(e)
 
         #-----------------------------------------------------------------------
         # del constraint on non exsisting label
         #-----------------------------------------------------------------------
         try:
             drop_unique_node_constraint(self.g, "None_Existing_Label", "age")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("Unable to drop constraint, no such constraint.", str(e))
+            assert "Unable to drop constraint, no such constraint." in str(e)
 
         #-----------------------------------------------------------------------
         # del constraint on non exsisting attribute
         #-----------------------------------------------------------------------
         try:
             drop_unique_node_constraint(self.g, "Person", "None_Existing_Attr")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("Unable to drop constraint, no such constraint.", str(e))
+            assert "Unable to drop constraint, no such constraint." in str(e)
 
         #-----------------------------------------------------------------------
         # create constraint which already exists
@@ -439,19 +441,19 @@ class testConstraintNodes():
         create_unique_node_constraint(self.g, "Person", "age", sync=True)
         try:
             create_unique_node_constraint(self.g, "Person", "age")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("Constraint already exists", str(e))
+            assert "Constraint already exists" in str(e)
 
         # validate labels and attributes were not created for failed operations
         # not expecting None_Existing_Label, New_Label, None_Existing_Attr and New_Attr
         # to be added to the graph
         labels = self.g.query("CALL db.labels()").result_set
         attributes = self.g.query("CALL db.propertyKeys()").result_set
-        self.env.assertFalse("New_Label" in labels)
-        self.env.assertFalse("None_Existing_Label" in labels)
-        self.env.assertFalse("New_Attr" in attributes)
-        self.env.assertFalse("None_Existing_Attr" in attributes)
+        assert not "New_Label" in labels
+        assert not "None_Existing_Label" in labels
+        assert not "New_Attr" in attributes
+        assert not "None_Existing_Attr" in attributes
 
         #-----------------------------------------------------------------------
         # unique constraint missing supporting exact-match index
@@ -461,7 +463,7 @@ class testConstraintNodes():
         # make sure there are no constraints in the graph
         for c in list_constraints(self.g):
             drop_constraint(self.g, c.type, c.entity_type, c.label, *c.attributes)
-        self.env.assertEqual(0, len(list_constraints(self.g)))
+        assert 0 == len(list_constraints(self.g))
 
         # create 500K new entities
         self.g.query("UNWIND range(0, 500000) AS x CREATE (:MarineBiologist {age: x})")
@@ -471,16 +473,16 @@ class testConstraintNodes():
 
         # make sure constraint is pending
         constraints = list_constraints(self.g)
-        self.env.assertEqual(len(constraints), 1)
+        assert len(constraints) == 1
         c = constraints[0]
-        self.env.assertEqual(c.status, "UNDER CONSTRUCTION")
+        assert c.status == "UNDER CONSTRUCTION"
 
         # delete constraint
         drop_unique_node_constraint(self.g, "MarineBiologist", "age")
 
         # constraint should be dropped immediately
         constraints = list_constraints(self.g)
-        self.env.assertEqual(len(constraints), 0)
+        assert len(constraints) == 0
 
         # try to create two nodes which would have conflicted
         self.g.query("CREATE (:MarineBiologist {age: 35}), (:MarineBiologist {age: 35})")
@@ -504,8 +506,8 @@ class testConstraintNodes():
 
         # make sure constraint creation faile
         constraints = list_constraints(self.g)
-        self.env.assertEqual(len(constraints), 1)
-        self.env.assertEqual(constraints[0].status, "FAILED")
+        assert len(constraints) == 1
+        assert constraints[0].status == "FAILED"
 
         # fix name uniqueness by deleting duplicated node
         self.g.query("MATCH (p:Person {name:'jerry'}) WITH p LIMIT 1 DELETE p")
@@ -518,8 +520,8 @@ class testConstraintNodes():
 
         # make sure constraint creation succeeded
         constraints = list_constraints(self.g)
-        self.env.assertEqual(len(constraints), 1)
-        self.env.assertEqual(constraints[0].status, "OPERATIONAL")
+        assert len(constraints) == 1
+        assert constraints[0].status == "OPERATIONAL"
 
         #-----------------------------------------------------------------------
         # try to create mandatory constraint over Person name
@@ -529,12 +531,12 @@ class testConstraintNodes():
 
         # make sure constraint creation faile
         constraints = list_constraints(self.g)
-        self.env.assertEqual(len(constraints), 2)
+        assert len(constraints) == 2
         for c in constraints:
             if c.type == "UNIQUE":
-                self.env.assertEqual(c.status, "OPERATIONAL")
+                assert c.status == "OPERATIONAL"
             else:
-                self.env.assertEqual(c.status, "FAILED")
+                assert c.status == "FAILED"
 
         #-----------------------------------------------------------------------
         # try deleting a failed constraint
@@ -544,11 +546,11 @@ class testConstraintNodes():
 
         # make sure constraint was deleted
         constraints = list_constraints(self.g)
-        self.env.assertEqual(len(constraints), 1)
+        assert len(constraints) == 1
         c = constraints[0]
-        self.env.assertEqual(c.label, "Person")
-        self.env.assertEqual(c.type, "UNIQUE")
-        self.env.assertEqual(c.status, "OPERATIONAL")
+        assert c.label == "Person"
+        assert c.type == "UNIQUE"
+        assert c.status == "OPERATIONAL"
 
         #-----------------------------------------------------------------------
         # re-create mandatory constraint
@@ -561,9 +563,9 @@ class testConstraintNodes():
 
         # make sure constraint creation succeeded
         constraints = list_constraints(self.g)
-        self.env.assertEqual(len(constraints), 2)
-        self.env.assertEqual(constraints[0].status, "OPERATIONAL")
-        self.env.assertEqual(constraints[1].status, "OPERATIONAL")
+        assert len(constraints) == 2
+        assert constraints[0].status == "OPERATIONAL"
+        assert constraints[1].status == "OPERATIONAL"
 
     def test07_constraint_creation_with_new_label_attr(self):
         # create a constraint against a new label and a new attribute
@@ -573,17 +575,17 @@ class testConstraintNodes():
         # make sure constraint is enforced
         try:
             self.g.query("CREATE (:Artist {nickname: 'Banksy'})")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("unique constraint violation on node of type Artist", str(e))
+            assert "unique constraint violation on node of type Artist" in str(e)
 
     def test08_remove_supporting_index(self):
         # try to create unique index without a supporting index
         try:
             create_constraint(self.g, "unique", "node", "Author", "nickname", "birthdate")
-            self.assertFalse(1)
+            assert not 1
         except ResponseError as e:
-            self.env.assertContains("missing supporting exact-match index", str(e))
+            assert "missing supporting exact-match index" in str(e)
 
         # create supporting index
         create_node_range_index(self.g, "Author", "nickname", "birthdate")
@@ -595,12 +597,12 @@ class testConstraintNodes():
         try:
             drop_node_range_index(self.g, "Author", "nickname")
         except ResponseError as e:
-            self.env.assertContains("Index supports constraint", str(e))
+            assert "Index supports constraint" in str(e)
 
         try:
             drop_node_range_index(self.g, "Author", "birthdate")
         except ResponseError as e:
-            self.env.assertContains("Index supports constraint", str(e))
+            assert "Index supports constraint" in str(e)
 
         # drop constraint
         drop_unique_node_constraint(self.g, "Author", "nickname", "birthdate")
@@ -627,29 +629,29 @@ class testConstraintNodes():
         # constrained label must still be rejected
         try:
             self.g.query("MATCH (n:Rejoin {v: 1}) REMOVE n:Rejoin SET n:Rejoin CREATE (:Rejoin {v: 1})")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("unique constraint violation on node of type Rejoin", str(e))
+            assert "unique constraint violation on node of type Rejoin" in str(e)
 
         # the rejected query must not have left anything behind
-        self.env.assertEqual(self.g.query("MATCH (n:Rejoin) RETURN count(n)").result_set[0][0], 1)
+        assert self.g.query("MATCH (n:Rejoin) RETURN count(n)").result_set[0][0] == 1
 
         # a node that re-acquires the label must also collide with an existing
         # value it is updated into
         self.g.query("CREATE (:Rejoin {v: 2})")
         try:
             self.g.query("MATCH (n:Rejoin {v: 2}) REMOVE n:Rejoin SET n:Rejoin SET n.v = 1")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("unique constraint violation on node of type Rejoin", str(e))
-        self.env.assertEqual(self.g.query("MATCH (n:Rejoin {v: 2}) RETURN count(n)").result_set[0][0], 1)
+            assert "unique constraint violation on node of type Rejoin" in str(e)
+        assert self.g.query("MATCH (n:Rejoin {v: 2}) RETURN count(n)").result_set[0][0] == 1
 
         # genuinely dropping the label frees the value — the constraint must
         # not be over-enforced
         result = self.g.query("MATCH (n:Rejoin {v: 1}) REMOVE n:Rejoin CREATE (:Rejoin {v: 1})")
-        self.env.assertEqual(result.labels_removed, 1)
-        self.env.assertEqual(result.nodes_created, 1)
-        self.env.assertEqual(self.g.query("MATCH (n:Rejoin) RETURN count(n)").result_set[0][0], 2)
+        assert result.labels_removed == 1
+        assert result.nodes_created == 1
+        assert self.g.query("MATCH (n:Rejoin) RETURN count(n)").result_set[0][0] == 2
 
         #-----------------------------------------------------------------------
         # mandatory constraint
@@ -661,15 +663,15 @@ class testConstraintNodes():
         # re-added must be rejected — the node still ends up labelled
         try:
             self.g.query("MATCH (n:Mandate) REMOVE n:Mandate SET n:Mandate SET n.p = NULL")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("mandatory constraint violation", str(e))
-        self.env.assertEqual(self.g.query("MATCH (n:Mandate) RETURN n.p").result_set[0][0], 1)
+            assert "mandatory constraint violation" in str(e)
+        assert self.g.query("MATCH (n:Mandate) RETURN n.p").result_set[0][0] == 1
 
         # dropping the label for real releases the node from the constraint
         result = self.g.query("MATCH (n:Mandate) REMOVE n:Mandate SET n.p = NULL")
-        self.env.assertEqual(result.labels_removed, 1)
-        self.env.assertEqual(self.g.query("MATCH (n:Mandate) RETURN count(n)").result_set[0][0], 0)
+        assert result.labels_removed == 1
+        assert self.g.query("MATCH (n:Mandate) RETURN count(n)").result_set[0][0] == 0
 
     def test10_constraint_in_multi(self):
         # a client's GRAPH.CONSTRAINT runs on a worker with the client blocked,
@@ -683,24 +685,26 @@ class testConstraintNodes():
             pipe.execute_command(*cmd)
             return [r.decode() if isinstance(r, bytes) else r for r in pipe.execute()]
 
-        self.env.assertEqual(exec_in_multi(create), ["PENDING"])
+        assert exec_in_multi(create) == ["PENDING"]
         wait_on_constraint(self.g, "MANDATORY", "NODE", "InMulti", "v")
         c = get_constraint(self.g, "MANDATORY", "NODE", "InMulti", "v")
-        self.env.assertEqual(c.status, "OPERATIONAL")
+        assert c.status == "OPERATIONAL"
 
-        self.env.assertEqual(exec_in_multi(drop), ["OK"])
-        self.env.assertEqual(get_constraint(self.g, "MANDATORY", "NODE", "InMulti", "v"), None)
+        assert exec_in_multi(drop) == ["OK"]
+        assert get_constraint(self.g, "MANDATORY", "NODE", "InMulti", "v") == None
 
 class testConstraintEdges():
-    def __init__(self):
-        self.env, self.db = Env()
-        self.con = self.env.getConnection()
-        self.con.delete(GRAPH_ID)
-        self.g = self.db.select_graph(GRAPH_ID)
-        self.populate_graph()
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
+        cls.con = cls.env.getConnection()
+        cls.con.delete(GRAPH_ID)
+        cls.g = cls.db.select_graph(GRAPH_ID)
+        cls.populate_graph()
 
-    def populate_graph(self):
-        g = self.g
+    @classmethod
+    def populate_graph(cls):
+        g = cls.g
         g.query("CREATE ()-[:Person {name: 'Mike', age: 10, height: 180}]->()")
         g.query("CREATE ()-[:Person {name: 'Tim', age: 20, height: 190}]->()")
         g.query("CREATE ()-[:Person {name: 'Rick', age: 30, height: 200}]->()")
@@ -722,9 +726,9 @@ class testConstraintEdges():
 
         # validate constrains
         constraints = list_constraints(self.g)
-        self.env.assertEqual(len(constraints), 3)
+        assert len(constraints) == 3
         for c in constraints:
-            self.env.assertTrue(c.status == 'OPERATIONAL')
+            assert c.status == 'OPERATIONAL'
 
     def test02_edge_constraint_violations(self):
         # active constrains:
@@ -743,9 +747,9 @@ class testConstraintEdges():
 
         try:
             g.query("CREATE ()-[:Person]->()")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("mandatory constraint violation: edge with relationship-type Person missing property height", str(e))
+            assert "mandatory constraint violation: edge with relationship-type Person missing property height" in str(e)
 
         #-----------------------------------------------------------------------
         # create an edge that violates the unique constraint
@@ -753,9 +757,9 @@ class testConstraintEdges():
 
         try:
             g.query("MATCH ()-[e:Person]->() CREATE ()-[:Person{height:e.height}]->()")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("unique constraint violation, on edge of relationship-type Person", str(e))
+            assert "unique constraint violation, on edge of relationship-type Person" in str(e)
 
         #-----------------------------------------------------------------------
         # create an edge that violates the composite unique constraint
@@ -763,9 +767,9 @@ class testConstraintEdges():
 
         try:
             g.query("MATCH ()-[e:Person]->() CREATE ()-[:Person{height:rand(), name:e.name, age:e.age}]->()")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("unique constraint violation, on edge of relationship-type Person", str(e))
+            assert "unique constraint violation, on edge of relationship-type Person" in str(e)
 
         #-----------------------------------------------------------------------
         # edge update that violates the mandatory constraint
@@ -773,9 +777,9 @@ class testConstraintEdges():
 
         try:
             g.query("MATCH ()-[e:Person]->() SET e.height = NULL")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("mandatory constraint violation: edge with relationship-type Person missing property height", str(e))
+            assert "mandatory constraint violation: edge with relationship-type Person missing property height" in str(e)
 
         #-----------------------------------------------------------------------
         # edge update that violates the unique constraint
@@ -783,9 +787,9 @@ class testConstraintEdges():
 
         try:
             g.query("MATCH ()-[a:Person]->(), ()-[b:Person]->() WHERE a<>b SET a.height = b.height")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("unique constraint violation, on edge of relationship-type Person", str(e))
+            assert "unique constraint violation, on edge of relationship-type Person" in str(e)
 
         #-----------------------------------------------------------------------
         # edge update that violates the composite unique constraint
@@ -793,9 +797,9 @@ class testConstraintEdges():
 
         try:
             g.query("MATCH ()-[a:Person]->(), ()-[b:Person]->() WHERE a<>b SET a.name = b.name, a.age = b.age")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("unique constraint violation, on edge of relationship-type Person", str(e))
+            assert "unique constraint violation, on edge of relationship-type Person" in str(e)
 
         #-----------------------------------------------------------------------
         # edge merge-match that violates the mandatory constraint
@@ -803,9 +807,9 @@ class testConstraintEdges():
 
         try:
             g.query("MERGE ()-[e:Person {name: 'Andrew'}]->() ON MATCH SET e.height = NULL")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("mandatory constraint violation: edge with relationship-type Person missing property height", str(e))
+            assert "mandatory constraint violation: edge with relationship-type Person missing property height" in str(e)
 
         #-----------------------------------------------------------------------
         # edge merge-match that violates the unique constraint
@@ -813,9 +817,9 @@ class testConstraintEdges():
 
         try:
             g.query("MERGE ()-[e:Person {height:180}]->() ON MATCH SET e.height = 190")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("unique constraint violation, on edge of relationship-type Person", str(e))
+            assert "unique constraint violation, on edge of relationship-type Person" in str(e)
 
         #-----------------------------------------------------------------------
         # edge merge-match that violates the composite unique constraint
@@ -823,9 +827,9 @@ class testConstraintEdges():
 
         try:
             g.query("MERGE ()-[e:Person {name:'Mike'}]->() ON MATCH SET e.age = 20, e.height = 190")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("unique constraint violation, on edge of relationship-type Person", str(e))
+            assert "unique constraint violation, on edge of relationship-type Person" in str(e)
 
         #-----------------------------------------------------------------------
         # edge merge-create that violates the mandatory constraint
@@ -833,9 +837,9 @@ class testConstraintEdges():
 
         try:
             g.query("MERGE ()-[e:Person {name: 'Dor', height: 187}]->() ON CREATE SET e.height = NULL")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("mandatory constraint violation: edge with relationship-type Person missing property height", str(e))
+            assert "mandatory constraint violation: edge with relationship-type Person missing property height" in str(e)
 
         #-----------------------------------------------------------------------
         # edge merge-create that violates the unique constraint
@@ -843,9 +847,9 @@ class testConstraintEdges():
 
         try:
             g.query("MERGE ()-[e:Person {name: 'Dor', height:187}]->() ON CREATE SET e.height = 190")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("unique constraint violation, on edge of relationship-type Person", str(e))
+            assert "unique constraint violation, on edge of relationship-type Person" in str(e)
 
         #-----------------------------------------------------------------------
         # edge merge-create that violates the composite unique constraint
@@ -853,9 +857,9 @@ class testConstraintEdges():
 
         try:
             g.query("MERGE ()-[e:Person {name:'Dor', height:187}]->() ON CREATE SET e.age = 10, e.name = 'Mike'")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("unique constraint violation, on edge of relationship-type Person", str(e))
+            assert "unique constraint violation, on edge of relationship-type Person" in str(e)
 
         #-----------------------------------------------------------------------
         # edge merge that violates the mandatory constraint
@@ -863,9 +867,9 @@ class testConstraintEdges():
 
         try:
             g.query("MERGE ()-[e:Person {name: 'Dor'}]->()")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("mandatory constraint violation: edge with relationship-type Person missing property height", str(e))
+            assert "mandatory constraint violation: edge with relationship-type Person missing property height" in str(e)
 
         #-----------------------------------------------------------------------
         # edge merge that violates the unique constraint
@@ -873,9 +877,9 @@ class testConstraintEdges():
 
         try:
             g.query("MERGE ()-[e:Person {name: 'Dor', height:180}]->()")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("unique constraint violation, on edge of relationship-type Person", str(e))
+            assert "unique constraint violation, on edge of relationship-type Person" in str(e)
 
         #-----------------------------------------------------------------------
         # edge merge that violates the composite unique constraint
@@ -883,13 +887,13 @@ class testConstraintEdges():
 
         try:
             g.query("MERGE ()-[e:Person {v:12, name:'Mike', age:10}]->()")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("mandatory constraint violation: edge with relationship-type Person missing property height", str(e))
+            assert "mandatory constraint violation: edge with relationship-type Person missing property height" in str(e)
 
         # validate graph did not changed
         actual_result_set = self.g.query("MATCH ()-[e]->() RETURN e ORDER BY ID(e)").result_set
-        self.env.assertEqual(actual_result_set, expected_result_set)
+        assert actual_result_set == expected_result_set
 
     def test03_drop_constraint(self):
         #-----------------------------------------------------------------------
@@ -905,7 +909,7 @@ class testConstraintEdges():
 
         # validate graph doesn't contains any constraints
         constraints = list_constraints(self.g)
-        self.env.assertEqual(len(constraints), 0)
+        assert len(constraints) == 0
 
     def test04_invalid_constraint_command(self):
         # constraint create command:
@@ -916,54 +920,54 @@ class testConstraintEdges():
         #-----------------------------------------------------------------------
         try:
             self.con.execute_command("GRAPH.CONSTRAINT", "INVALID_OP", GRAPH_ID, "unique", "RELATIONSHIP", "New_Label", "PROPERTIES", 1, "New_Attr")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("Invalid constraint operation", str(e))
+            assert "Invalid constraint operation" in str(e)
 
         #-----------------------------------------------------------------------
         # invalid constraint type
         #-----------------------------------------------------------------------
         try:
             self.con.execute_command("GRAPH.CONSTRAINT", "CREATE", GRAPH_ID, "INVALID_CT", "New_Label", "Person", "PROPERTIES", 1, "New_Attr")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("Invalid constraint type", str(e))
+            assert "Invalid constraint type" in str(e)
 
         #-----------------------------------------------------------------------
         # invalid entity type
         #-----------------------------------------------------------------------
         try:
             self.con.execute_command("GRAPH.CONSTRAINT", "CREATE", GRAPH_ID, "MANDATORY", "INVALID_ENTITY_TYPE", "New_Label", "PROPERTIES", 1, "New_Attr")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("Invalid constraint entity type", str(e))
+            assert "Invalid constraint entity type" in str(e)
 
         #-----------------------------------------------------------------------
         # del constraint on non exsisting label
         #-----------------------------------------------------------------------
         try:
             drop_unique_edge_constraint(self.g, "None_Existing_Label", "age")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("Unable to drop constraint, no such constraint.", str(e))
+            assert "Unable to drop constraint, no such constraint." in str(e)
 
         #-----------------------------------------------------------------------
         # del constraint on non exsisting attribute type
         #-----------------------------------------------------------------------
         try:
             drop_unique_edge_constraint(self.g, "Person", "None_Existing_Attr")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("Unable to drop constraint, no such constraint.", str(e))
+            assert "Unable to drop constraint, no such constraint." in str(e)
 
         #-----------------------------------------------------------------------
         # create constraint with duplicate attributes
         #-----------------------------------------------------------------------
         try:
             create_unique_edge_constraint(self.g, "Person", "age", "height", "weight", "height", sync=True)
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("Properties cannot contain duplicates", str(e))
+            assert "Properties cannot contain duplicates" in str(e)
 
         #-----------------------------------------------------------------------
         # create constraint which already exists
@@ -971,25 +975,25 @@ class testConstraintEdges():
         create_unique_edge_constraint(self.g, "Person", "age", sync=True)
         try:
             create_unique_edge_constraint(self.g, "Person", "age")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("Constraint already exists", str(e))
+            assert "Constraint already exists" in str(e)
 
         # validate labels and attributes were not created for failed operations
         # not expecting None_Existing_Label, New_Label, None_Existing_Attr and New_Attr
         # to be added to the graph
         labels = self.g.query("CALL db.labels()").result_set
         attributes = self.g.query("CALL db.propertyKeys()").result_set
-        self.env.assertFalse("New_Label" in labels)
-        self.env.assertFalse("None_Existing_Label" in labels)
-        self.env.assertFalse("New_Attr" in attributes)
-        self.env.assertFalse("None_Existing_Attr" in attributes)
+        assert not "New_Label" in labels
+        assert not "None_Existing_Label" in labels
+        assert not "New_Attr" in attributes
+        assert not "None_Existing_Attr" in attributes
 
     def test05_constraint_create_drop_simultanously(self):
         # make sure there are no constraints in the graph
         for c in list_constraints(self.g):
             drop_constraint(self.g, c.type, c.entity_type, c.label, *c.attributes)
-        self.env.assertEqual(0, len(list_constraints(self.g)))
+        assert 0 == len(list_constraints(self.g))
 
         # create 500K new entities
         self.g.query("UNWIND range(0, 500000) AS x CREATE ()-[:MarineBiologist {age: x}]->()")
@@ -999,16 +1003,16 @@ class testConstraintEdges():
 
         # make sure constraint is pending
         constraints = list_constraints(self.g)
-        self.env.assertEqual(len(constraints), 1)
+        assert len(constraints) == 1
         c = constraints[0]
-        self.env.assertEqual(c.status, "UNDER CONSTRUCTION")
+        assert c.status == "UNDER CONSTRUCTION"
 
         # delete constraint
         drop_unique_edge_constraint(self.g, "MarineBiologist", "age")
 
         # constraint should be dropped immediately
         constraints = list_constraints(self.g)
-        self.env.assertEqual(len(constraints), 0)
+        assert len(constraints) == 0
 
         # try to create two edges which would have conflicted
         self.g.query("CREATE ()-[:MarineBiologist {age: 35}]->(), ()-[:MarineBiologist {age: 35}]->()")
@@ -1032,8 +1036,8 @@ class testConstraintEdges():
 
         # make sure constraint creation faile
         constraints = list_constraints(self.g)
-        self.env.assertEqual(len(constraints), 1)
-        self.env.assertEqual(constraints[0].status, "FAILED")
+        assert len(constraints) == 1
+        assert constraints[0].status == "FAILED"
 
         # fix name uniqueness by deleting duplicated edge
         self.g.query("MATCH ()-[e:Person {name:'jerry'}]->() WITH e LIMIT 1 DELETE e")
@@ -1046,8 +1050,8 @@ class testConstraintEdges():
 
         # make sure constraint creation succeeded
         constraints = list_constraints(self.g)
-        self.env.assertEqual(len(constraints), 1)
-        self.env.assertEqual(constraints[0].status, "OPERATIONAL")
+        assert len(constraints) == 1
+        assert constraints[0].status == "OPERATIONAL"
 
         #-----------------------------------------------------------------------
         # try to create mandatory constraint over Person name
@@ -1057,12 +1061,12 @@ class testConstraintEdges():
 
         # make sure constraint creation faile
         constraints = list_constraints(self.g)
-        self.env.assertEqual(len(constraints), 2)
+        assert len(constraints) == 2
         for c in constraints:
             if c.type == "UNIQUE":
-                self.env.assertEqual(c.status, "OPERATIONAL")
+                assert c.status == "OPERATIONAL"
             else:
-                self.env.assertEqual(c.status, "FAILED")
+                assert c.status == "FAILED"
 
         #-----------------------------------------------------------------------
         # try deleting a failed constraint
@@ -1072,11 +1076,11 @@ class testConstraintEdges():
 
         # make sure constraint was deleted
         constraints = list_constraints(self.g)
-        self.env.assertEqual(len(constraints), 1)
+        assert len(constraints) == 1
         c = constraints[0]
-        self.env.assertEqual(c.label, "Person")
-        self.env.assertEqual(c.type, "UNIQUE")
-        self.env.assertEqual(c.status, "OPERATIONAL")
+        assert c.label == "Person"
+        assert c.type == "UNIQUE"
+        assert c.status == "OPERATIONAL"
 
         #-----------------------------------------------------------------------
         # re-create mandatory constraint
@@ -1089,9 +1093,9 @@ class testConstraintEdges():
 
         # make sure constraint creation succeeded
         constraints = list_constraints(self.g)
-        self.env.assertEqual(len(constraints), 2)
-        self.env.assertEqual(constraints[0].status, "OPERATIONAL")
-        self.env.assertEqual(constraints[1].status, "OPERATIONAL")
+        assert len(constraints) == 2
+        assert constraints[0].status == "OPERATIONAL"
+        assert constraints[1].status == "OPERATIONAL"
 
     def test07_constraint_creation_with_new_relation_attr(self):
         # create a constraint against a new relationship-type and a new attribute
@@ -1101,9 +1105,9 @@ class testConstraintEdges():
         # make sure constraint is enforced
         try:
             self.g.query("CREATE ()-[:Artist {nickname: 'Banksy'}]->()")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("unique constraint violation, on edge of relationship-type Artist", str(e))
+            assert "unique constraint violation, on edge of relationship-type Artist" in str(e)
 
 # a composite UNIQUE constraint is vacuously satisfied when ANY of the
 # constrained properties is NULL / absent: the composite key is unknown, and an
@@ -1111,18 +1115,19 @@ class testConstraintEdges():
 COMPOSITE_NULL_GRAPH_ID = "composite_unique_nulls"
 
 class testCompositeUniqueConstraintNulls():
-    def __init__(self):
-        self.env, self.db = Env()
-        self.con = self.env.getConnection()
-        self.con.delete(COMPOSITE_NULL_GRAPH_ID)
-        self.g = self.db.select_graph(COMPOSITE_NULL_GRAPH_ID)
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
+        cls.con = cls.env.getConnection()
+        cls.con.delete(COMPOSITE_NULL_GRAPH_ID)
+        cls.g = cls.db.select_graph(COMPOSITE_NULL_GRAPH_ID)
 
     def test01_partial_nodes_accepted(self):
         g = self.g
 
         create_unique_node_constraint(g, "P", "a", "b", sync=True)
         c = get_constraint(g, "UNIQUE", "NODE", "P", "a", "b")
-        self.env.assertEqual(c.status, "OPERATIONAL")
+        assert c.status == "OPERATIONAL"
 
         # two nodes agreeing on 'a', both missing 'b'
         g.query("CREATE (:P {a: 1})")
@@ -1135,7 +1140,7 @@ class testCompositeUniqueConstraintNulls():
         # an explicit NULL is equivalent to an absent property
         g.query("CREATE (:P {a: 1, b: NULL})")
 
-        self.env.assertEqual(g.query("MATCH (n:P) RETURN count(n)").result_set[0][0], 5)
+        assert g.query("MATCH (n:P) RETURN count(n)").result_set[0][0] == 5
 
     def test02_full_duplicate_still_rejected(self):
         g = self.g
@@ -1145,14 +1150,14 @@ class testCompositeUniqueConstraintNulls():
 
         try:
             g.query("CREATE (:P {a: 5, b: 6})")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("unique constraint violation on node of type P", str(e))
+            assert "unique constraint violation on node of type P" in str(e)
 
         # a key sharing only one component is still distinct
         g.query("CREATE (:P {a: 5, b: 7})")
 
-        self.env.assertEqual(g.query("MATCH (n:P) RETURN count(n)").result_set[0][0], 7)
+        assert g.query("MATCH (n:P) RETURN count(n)").result_set[0][0] == 7
 
     def test03_completing_a_partial_key_is_enforced(self):
         g = self.g
@@ -1164,9 +1169,9 @@ class testCompositeUniqueConstraintNulls():
         g.query("CREATE (:P {a: 100, b: 200})")
         try:
             g.query("MATCH (n:P {tag: 'partial'}) SET n.b = 200")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("unique constraint violation on node of type P", str(e))
+            assert "unique constraint violation on node of type P" in str(e)
 
         # completing it to a distinct key is fine, and dropping the property
         # makes the key unknown again
@@ -1179,15 +1184,15 @@ class testCompositeUniqueConstraintNulls():
 
         create_unique_node_constraint(g, "S", "a", sync=True)
         c = get_constraint(g, "UNIQUE", "NODE", "S", "a")
-        self.env.assertEqual(c.status, "OPERATIONAL")
+        assert c.status == "OPERATIONAL"
 
         g.query("CREATE (:S {a: 1})")
 
         try:
             g.query("CREATE (:S {a: 1})")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("unique constraint violation on node of type S", str(e))
+            assert "unique constraint violation on node of type S" in str(e)
 
         g.query("CREATE (:S {a: 2})")
 
@@ -1195,7 +1200,7 @@ class testCompositeUniqueConstraintNulls():
         g.query("CREATE (:S {z: 1})")
         g.query("CREATE (:S {z: 2})")
 
-        self.env.assertEqual(g.query("MATCH (n:S) RETURN count(n)").result_set[0][0], 4)
+        assert g.query("MATCH (n:S) RETURN count(n)").result_set[0][0] == 4
 
     def test05_constraint_creation_over_existing_partial_data(self):
         g = self.g
@@ -1205,20 +1210,20 @@ class testCompositeUniqueConstraintNulls():
         g.query("CREATE (:E {a: 1}), (:E {a: 1}), (:E {b: 2}), (:E {b: 2}), (:E {a: 3, b: 3})")
         create_unique_node_constraint(g, "E", "a", "b", sync=True)
         c = get_constraint(g, "UNIQUE", "NODE", "E", "a", "b")
-        self.env.assertEqual(c.status, "OPERATIONAL")
+        assert c.status == "OPERATIONAL"
 
         # ...but genuine duplicates must
         g.query("CREATE (:D {a: 1, b: 1}), (:D {a: 1, b: 1})")
         create_unique_node_constraint(g, "D", "a", "b", sync=True)
         c = get_constraint(g, "UNIQUE", "NODE", "D", "a", "b")
-        self.env.assertEqual(c.status, "FAILED")
+        assert c.status == "FAILED"
 
     def test06_partial_edges_accepted(self):
         g = self.g
 
         create_unique_edge_constraint(g, "R", "a", "b", sync=True)
         c = get_constraint(g, "UNIQUE", "RELATIONSHIP", "R", "a", "b")
-        self.env.assertEqual(c.status, "OPERATIONAL")
+        assert c.status == "OPERATIONAL"
 
         g.query("CREATE (:N {i: 1}), (:N {i: 2})")
 
@@ -1230,11 +1235,11 @@ class testCompositeUniqueConstraintNulls():
         g.query("MATCH (x:N {i:1}), (y:N {i:2}) CREATE (x)-[:R {a: 2, b: 2}]->(y)")
         try:
             g.query("MATCH (x:N {i:1}), (y:N {i:2}) CREATE (x)-[:R {a: 2, b: 2}]->(y)")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("unique constraint violation, on edge of relationship-type R", str(e))
+            assert "unique constraint violation, on edge of relationship-type R" in str(e)
 
-        self.env.assertEqual(g.query("MATCH ()-[r:R]->() RETURN count(r)").result_set[0][0], 3)
+        assert g.query("MATCH ()-[r:R]->() RETURN count(r)").result_set[0][0] == 3
 
 BULK_UNIQUE_GRAPH_ID = "unique_bulk_writes"
 
@@ -1243,26 +1248,27 @@ class testUniqueConstraintBulkWrites():
     duplicates among the query's own entities and against existing ones are
     caught, and enforcement is linear in the label size (it used to rescan the
     whole label for every affected entity)."""
-    def __init__(self):
-        self.env, self.db = Env()
-        self.con = self.env.getConnection()
-        self.con.delete(BULK_UNIQUE_GRAPH_ID)
-        self.g = self.db.select_graph(BULK_UNIQUE_GRAPH_ID)
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
+        cls.con = cls.env.getConnection()
+        cls.con.delete(BULK_UNIQUE_GRAPH_ID)
+        cls.g = cls.db.select_graph(BULK_UNIQUE_GRAPH_ID)
 
     def _rejects(self, q, msg):
         try:
             self.g.query(q)
-            self.env.assertTrue(False, message=q)
+            assert False, q
         except ResponseError as e:
-            self.env.assertContains(msg, str(e))
+            assert msg in str(e)
 
     def _assert_operational(self):
         # a constraint that is not OPERATIONAL enforces nothing, which would
         # make every rejection check below meaningless
         constraints = list_constraints(self.g)
-        self.env.assertGreaterEqual(len(constraints), 1)
+        assert len(constraints) >= 1
         for c in constraints:
-            self.env.assertEqual(c.status, "OPERATIONAL")
+            assert c.status == "OPERATIONAL"
 
     def test01_nodes(self):
         g = self.g
@@ -1273,7 +1279,7 @@ class testUniqueConstraintBulkWrites():
         # quadratic, tens of milliseconds now
         start = time.time()
         g.query("UNWIND range(1, 20000) AS x CREATE (:B {v: x, id: x})")
-        self.env.assertLess(time.time() - start, 10)
+        assert time.time() - start < 10
 
         msg = "unique constraint violation on node of type B"
         # duplicate within the query's own nodes
@@ -1283,13 +1289,13 @@ class testUniqueConstraintBulkWrites():
         # an existing node updated to another existing node's value
         self._rejects("MATCH (n:B {v: 1}) SET n.v = 20000", msg)
         # the rejected SET changed nothing
-        self.env.assertEqual(g.query("MATCH (n:B {id: 1}) RETURN n.v").result_set, [[1]])
-        self.env.assertEqual(g.query("MATCH (n:B {v: 20000}) RETURN count(n)").result_set[0][0], 1)
+        assert g.query("MATCH (n:B {id: 1}) RETURN n.v").result_set == [[1]]
+        assert g.query("MATCH (n:B {v: 20000}) RETURN count(n)").result_set[0][0] == 1
         # swapping two values in one query leaves no duplicate
         g.query("MATCH (a:B {v: 1}), (b:B {v: 2}) SET a.v = 2, b.v = 1")
-        self.env.assertEqual(g.query("MATCH (n:B {id: 1}) RETURN n.v").result_set, [[2]])
-        self.env.assertEqual(g.query("MATCH (n:B {id: 2}) RETURN n.v").result_set, [[1]])
-        self.env.assertEqual(g.query("MATCH (n:B) RETURN count(n)").result_set[0][0], 20000)
+        assert g.query("MATCH (n:B {id: 1}) RETURN n.v").result_set == [[2]]
+        assert g.query("MATCH (n:B {id: 2}) RETURN n.v").result_set == [[1]]
+        assert g.query("MATCH (n:B) RETURN count(n)").result_set[0][0] == 20000
 
     def test02_edges(self):
         g = self.g
@@ -1299,48 +1305,50 @@ class testUniqueConstraintBulkWrites():
 
         start = time.time()
         g.query("MATCH (a:A), (z:Z) UNWIND range(1, 20000) AS x CREATE (a)-[:T {v: x, id: x}]->(z)")
-        self.env.assertLess(time.time() - start, 10)
+        assert time.time() - start < 10
 
         msg = "unique constraint violation, on edge of relationship-type T"
         self._rejects("MATCH (a:A), (z:Z) UNWIND [-1, -2, -1] AS x CREATE (a)-[:T {v: x}]->(z)", msg)
         self._rejects("MATCH (a:A), (z:Z) UNWIND range(20001, 21000) + [500] AS x CREATE (a)-[:T {v: x}]->(z)", msg)
         self._rejects("MATCH ()-[e:T {v: 1}]->() SET e.v = 20000", msg)
         # the rejected SET changed nothing
-        self.env.assertEqual(g.query("MATCH ()-[e:T {id: 1}]->() RETURN e.v").result_set, [[1]])
-        self.env.assertEqual(g.query("MATCH ()-[e:T {v: 20000}]->() RETURN count(e)").result_set[0][0], 1)
-        self.env.assertEqual(g.query("MATCH ()-[e:T]->() RETURN count(e)").result_set[0][0], 20000)
+        assert g.query("MATCH ()-[e:T {id: 1}]->() RETURN e.v").result_set == [[1]]
+        assert g.query("MATCH ()-[e:T {v: 20000}]->() RETURN count(e)").result_set[0][0] == 1
+        assert g.query("MATCH ()-[e:T]->() RETURN count(e)").result_set[0][0] == 20000
 
 MONITOR_ATTACHED = False
 
 class testConstraintReplication():
-    def __init__(self):
-        self.env, self.db = Env(env='oss', useSlaves=True)
-        self.source  = self.env.getConnection()
-        self.replica = self.env.getSlaveConnection()
-        self.monitor = []
-        self.g = self.db.select_graph(GRAPH_ID)
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env(env='oss', useSlaves=True)
+        cls.source  = cls.env.getConnection()
+        cls.replica = cls.env.getSlaveConnection()
+        cls.monitor = []
+        cls.g = cls.db.select_graph(GRAPH_ID)
 
-        self.monitor_thread = threading.Thread(target=self.monitor_thread, daemon=True)
-        self.monitor_thread.start()
+        cls.monitor_thread = threading.Thread(target=cls.monitor_thread, daemon=True)
+        cls.monitor_thread.start()
 
         # wait for monitor thread to attach
         while MONITOR_ATTACHED is False:
             time.sleep(0.2)
 
         # clear DB
-        self.source.delete(GRAPH_ID)
+        cls.source.delete(GRAPH_ID)
 
         # the WAIT command forces master slave sync to complete
-        self.source.execute_command("WAIT", 1, 0)
+        cls.source.execute_command("WAIT", 1, 0)
 
-    def monitor_thread(self):
+    @classmethod
+    def monitor_thread(cls):
         global MONITOR_ATTACHED
         try:
-            with self.replica.monitor() as m:
+            with cls.replica.monitor() as m:
                 MONITOR_ATTACHED = True
                 for cmd in m.listen():
                     if 'GRAPH.EFFECT' in cmd['command']:
-                        self.monitor.append(cmd)
+                        cls.monitor.append(cmd)
         except:
             pass
 
@@ -1376,9 +1384,9 @@ class testConstraintReplication():
         # that is `testEffectsV3_03_ConstraintConvergence`, which asserts both
         # of them are CREATE_CONSTRAINT records rather than merely two effects.
         constraints = list_constraints(self.g)
-        self.env.assertEqual(len(constraints), 6)
+        assert len(constraints) == 6
         for c in constraints:
-            self.env.assertEqual(c.status, 'OPERATIONAL')
+            assert c.status == 'OPERATIONAL'
 
         # What is worth asserting here is *which command* carries a constraint to
         # a replica, and that the replica converges — not how many payloads went
@@ -1413,12 +1421,12 @@ class testConstraintReplication():
             time.sleep(0.25)
 
         replica_constraints = list_constraints(replica_g)
-        self.env.assertEqual(len(replica_constraints), 6)
+        assert len(replica_constraints) == 6
         for c in replica_constraints:
-            self.env.assertEqual(c.status, 'OPERATIONAL')
+            assert c.status == 'OPERATIONAL'
 
         # And the mechanism: effects carried them.
-        self.env.assertGreater(len(self.monitor), 0)
+        assert len(self.monitor) > 0
 
         # That no verbatim GRAPH.CONSTRAINT was replayed is asked of the
         # replica's own command counters rather than of MONITOR, so it does not
@@ -1434,8 +1442,7 @@ class testConstraintReplication():
                 )
             }
         replayed = [k for k in stats if 'constraint' in k.lower()]
-        self.env.assertEqual(replayed, [],
-            message=f"the replica executed a verbatim constraint command: {replayed}")
+        assert replayed == [], f"the replica executed a verbatim constraint command: {replayed}"
 
     def test_02_async_validation_reaches_operational_on_replica(self):
         # Regression guard for the pause/role re-check added in #2371.
@@ -1467,9 +1474,9 @@ class testConstraintReplication():
             time.sleep(0.25)
 
         master_c = get_constraint(self.g, 'MANDATORY', 'NODE', lbl, 'v')
-        self.env.assertEqual(master_c.status, 'OPERATIONAL')
-        self.env.assertIsNotNone(c)
-        self.env.assertEqual(c.status, 'OPERATIONAL')
+        assert master_c.status == 'OPERATIONAL'
+        assert c is not None
+        assert c.status == 'OPERATIONAL'
 
 
 class testConstraintSchemaRegistration():
@@ -1484,11 +1491,12 @@ class testConstraintSchemaRegistration():
        Not reachable through UNIQUE, which needs a supporting range index first and so
        interns the property on the way. MANDATORY on an empty label is the case."""
 
-    def __init__(self):
+    @classmethod
+    def setup_class(cls):
         # enableDebugCommand: this reloads via DEBUG RELOAD, which redis refuses
         # by default.
-        self.env, self.db = Env(env='oss', enableDebugCommand=True)
-        self.con = self.env.getConnection()
+        cls.env, cls.db = Env(env='oss', enableDebugCommand=True)
+        cls.con = cls.env.getConnection()
 
     def test01_a_constraint_on_an_unused_property_survives_a_reload(self):
         g = self.db.select_graph("constraint_schema_registration")
@@ -1504,16 +1512,16 @@ class testConstraintSchemaRegistration():
 
         # Interned by the create, not by any entity: no node has ever had `z`.
         keys = [r[0] for r in g.query("CALL db.propertyKeys()").result_set]
-        self.env.assertContains("z", keys)
+        assert "z" in keys
 
         before = g.query("CALL db.constraints() YIELD label, properties").result_set
-        self.env.assertEqual(before, [["Q", ["z"]]])
+        assert before == [["Q", ["z"]]]
 
         self.con.execute_command("DEBUG", "RELOAD")
 
         # Without the registration this comes back as ["a"] — attribute id 0.
         after = g.query("CALL db.constraints() YIELD label, properties").result_set
-        self.env.assertEqual(after, before)
+        assert after == before
 
     def test02_a_refused_create_interns_nothing(self):
         g = self.db.select_graph("constraint_schema_refused")
@@ -1527,12 +1535,12 @@ class testConstraintSchemaRegistration():
             self.con.execute_command(
                 "GRAPH.CONSTRAINT", "CREATE", "constraint_schema_refused",
                 "UNIQUE", "NODE", "R", "PROPERTIES", "1", "neverseen")
-            self.env.assertTrue(False, message="UNIQUE without an index must be refused")
+            assert False, "UNIQUE without an index must be refused"
         except ResponseError as e:
-            self.env.assertContains("missing supporting exact-match index", str(e))
+            assert "missing supporting exact-match index" in str(e)
 
         after = sorted(r[0] for r in g.query("CALL db.propertyKeys()").result_set)
-        self.env.assertEqual(after, before)
+        assert after == before
 
 
 UNIQUE_LOOKUP_GRAPH_ID = "unique_constraint_lookup"
@@ -1544,18 +1552,19 @@ class testUniqueConstraintLookup():
        lags the commit being checked, so these cover the cases where what it holds and
        what the graph holds differ."""
 
-    def __init__(self):
-        self.env, self.db = Env()
-        self.con = self.env.getConnection()
-        self.con.delete(UNIQUE_LOOKUP_GRAPH_ID)
-        self.g = self.db.select_graph(UNIQUE_LOOKUP_GRAPH_ID)
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
+        cls.con = cls.env.getConnection()
+        cls.con.delete(UNIQUE_LOOKUP_GRAPH_ID)
+        cls.g = cls.db.select_graph(UNIQUE_LOOKUP_GRAPH_ID)
 
     def _violates(self, q, msg="unique constraint violation on node of type U"):
         try:
             self.g.query(q)
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains(msg, str(e))
+            assert msg in str(e)
 
     def _count(self, q):
         return self.g.query(q).result_set[0][0]
@@ -1567,19 +1576,19 @@ class testUniqueConstraintLookup():
         g.query("UNWIND range(1, 10000) AS i CREATE (:U {id: i})")
         start = time.time()
         g.query("UNWIND range(10001, 20000) AS i CREATE (:U {id: i})")
-        self.env.assertLess(time.time() - start, 10)
+        assert time.time() - start < 10
 
         # a duplicate of an existing node, and within the batch, still fail
         self._violates("CREATE (:U {id: 7})")
         self._violates("UNWIND [30000, 30000] AS i CREATE (:U {id: i})")
-        self.env.assertEqual(self._count("MATCH (n:U) RETURN count(n)"), 20000)
+        assert self._count("MATCH (n:U) RETURN count(n)") == 20000
 
     def test02_set_onto_an_existing_value(self):
         self._violates("MATCH (n:U {id: 1}) SET n.id = 2")
         # swapping two values is fine: both are written, neither collides
         self.g.query("MATCH (a:U {id: 1}), (b:U {id: 2}) SET a.id = 2, b.id = 1")
-        self.env.assertEqual(self._count("MATCH (n:U {id: 1}) RETURN count(n)"), 1)
-        self.env.assertEqual(self._count("MATCH (n:U {id: 2}) RETURN count(n)"), 1)
+        assert self._count("MATCH (n:U {id: 1}) RETURN count(n)") == 1
+        assert self._count("MATCH (n:U {id: 2}) RETURN count(n)") == 1
 
     def test03_freed_value_is_reusable_in_the_same_query(self):
         # the index still holds the deleted / unlabelled node
@@ -1587,13 +1596,13 @@ class testUniqueConstraintLookup():
         self.g.query("MATCH (n:U {id: 4}) REMOVE n:U CREATE (:U {id: 4})")
         # re-adding the label collides with the node that took the value
         self._violates("MATCH (n {id: 4}) WHERE NOT n:U SET n:U")
-        self.env.assertEqual(self._count("MATCH (n:U {id: 4}) RETURN count(n)"), 1)
+        assert self._count("MATCH (n:U {id: 4}) RETURN count(n)") == 1
 
     def test04_earlier_commit_in_the_same_query(self):
         # the MATCH forces the first CREATE to commit before the second
         self._violates("CREATE (:U {id: 40000}) WITH 1 AS x "
                        "MATCH (m:U {id: 40000}) CREATE (:U {id: 40000})")
-        self.env.assertEqual(self._count("MATCH (n:U {id: 40000}) RETURN count(n)"), 0)
+        assert self._count("MATCH (n:U {id: 40000}) RETURN count(n)") == 0
 
     def test05_values_the_index_cannot_match(self):
         g = self.g
@@ -1622,7 +1631,7 @@ class testUniqueConstraintLookup():
         self._violates("MATCH ()-[r:R {id: 1}]->() SET r.id = 2", msg)
         g.query("MATCH ()-[r:R {id: 1}]->() DELETE r WITH 1 AS x "
                 "MATCH (a:E) WITH a LIMIT 1 CREATE (a)-[:R {id: 1}]->(a)")
-        self.env.assertEqual(self._count("MATCH ()-[r:R]->() RETURN count(r)"), 1000)
+        assert self._count("MATCH ()-[r:R]->() RETURN count(r)") == 1000
 
     def test08_composite_bulk_insert_is_linear(self):
         # every node shares `tenant`, so its lookup returns the whole label for
@@ -1634,12 +1643,12 @@ class testUniqueConstraintLookup():
         g.query("UNWIND range(1, 10000) AS i CREATE (:T {tenant: 1, id: i})")
         start = time.time()
         g.query("UNWIND range(10001, 20000) AS i CREATE (:T {tenant: 1, id: i})")
-        self.env.assertLess(time.time() - start, 10)
+        assert time.time() - start < 10
 
         self._violates("CREATE (:T {tenant: 1, id: 7})", msg)
         self._violates("UNWIND [30000, 30000] AS i CREATE (:T {tenant: 1, id: i})", msg)
         g.query("CREATE (:T {tenant: 2, id: 7})")
-        self.env.assertEqual(self._count("MATCH (n:T) RETURN count(n)"), 20001)
+        assert self._count("MATCH (n:T) RETURN count(n)") == 20001
 
     def test09_composite_bulk_insert_with_string_ids_is_linear(self):
         # every node shares `tenant`; a string `id` is looked up by no native
@@ -1652,11 +1661,11 @@ class testUniqueConstraintLookup():
         g.query("UNWIND range(1, 10000) AS i CREATE (:S {tenant: 1, id: 'u' + toString(i)})")
         start = time.time()
         g.query("UNWIND range(10001, 20000) AS i CREATE (:S {tenant: 1, id: 'u' + toString(i)})")
-        self.env.assertLess(time.time() - start, 10)
+        assert time.time() - start < 10
 
         self._violates("CREATE (:S {tenant: 1, id: 'u7'})", msg)
         g.query("CREATE (:S {tenant: 2, id: 'u7'})")
-        self.env.assertEqual(self._count("MATCH (n:S) RETURN count(n)"), 20001)
+        assert self._count("MATCH (n:S) RETURN count(n)") == 20001
 
 # GRAPH.CONSTRAINT CREATE / DROP need both the GIL and the graph WRITE lock.
 # run inline on the main thread, the command waited for the write lock there,
@@ -1780,7 +1789,7 @@ class ConstraintBehindLongReads():
 
         # the reads exist only to hold the lock; an error means the setup broke
         # (or the server died), which would make the assertions vacuous
-        self.env.assertEqual(read_errors, [], message=str(read_errors[:3]))
+        assert read_errors == [], str(read_errors[:3])
 
         replies   = [r for r, _ in results]
         latencies = [l for _, l in results]
@@ -1794,17 +1803,16 @@ class ConstraintBehindLongReads():
     # wait (with the freeze, the worst PING ~= the command's latency)
     def _assert_waits_without_freezing(self, cmd, expected):
         replies, latencies, worst = self._behind_long_reads([cmd], probe=True)
-        self.env.assertEqual(replies[0], expected)
-        self.env.assertGreater(latencies[0], 0.3 * self.read_dur)
-        self.env.assertLess(worst, 0.5 * latencies[0])
+        assert replies[0] == expected
+        assert latencies[0] > 0.3 * self.read_dur
+        assert worst < 0.5 * latencies[0]
 
     # run `cmd` behind the reads with `action` landing while it waits: it must
     # fail with an error containing `expected_err`
     def _assert_aborted_by(self, cmd, action, expected_err):
         replies, _, _ = self._behind_long_reads([cmd], action=action)
-        self.env.assertTrue(isinstance(replies[0], ResponseError),
-                            message=repr(replies[0]))
-        self.env.assertContains(expected_err, str(replies[0]))
+        assert isinstance(replies[0], ResponseError), repr(replies[0])
+        assert expected_err in str(replies[0])
 
     def _constraint_count(self, graph=None):
         if graph is None:
@@ -1815,7 +1823,7 @@ class ConstraintBehindLongReads():
     def _assert_operational(self, ct_type):
         wait_on_constraint(self.graph, ct_type, 'NODE', 'P', 'v')
         c = get_constraint(self.graph, ct_type, 'NODE', 'P', 'v')
-        self.env.assertEqual(c.status, 'OPERATIONAL')
+        assert c.status == 'OPERATIONAL'
 
 class testConstraintWriteLock(ConstraintBehindLongReads):
     def __init__(self):
@@ -1835,7 +1843,7 @@ class testConstraintWriteLock(ConstraintBehindLongReads):
         self._populate(unique_index=True)
         create_unique_node_constraint(self.graph, 'P', 'v', sync=True)
         self._assert_waits_without_freezing(DROP_UNIQUE, "OK")
-        self.env.assertEqual(self._constraint_count(), 0)
+        assert self._constraint_count() == 0
 
     def test_04_duplicate_create_during_wait(self):
         # two identical CREATEs queue behind the same reads. the second must be
@@ -1844,20 +1852,20 @@ class testConstraintWriteLock(ConstraintBehindLongReads):
         replies, _, _ = self._behind_long_reads([CREATE_UNIQUE, CREATE_UNIQUE])
 
         errs = [r for r in replies if isinstance(r, ResponseError)]
-        self.env.assertEqual(replies.count("PENDING"), 1)
-        self.env.assertEqual(len(errs), 1)
-        self.env.assertContains("Constraint already exists", str(errs[0]))
+        assert replies.count("PENDING") == 1
+        assert len(errs) == 1
+        assert "Constraint already exists" in str(errs[0])
 
         self._assert_operational('UNIQUE')
-        self.env.assertEqual(self._constraint_count(), 1)
+        assert self._constraint_count() == 1
 
         # the graph still accepts writes and enforces the constraint
         self.graph.query("CREATE (:P {v:-1})")
         try:
             self.graph.query("CREATE (:P {v:-1})")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("unique constraint violation", str(e))
+            assert "unique constraint violation" in str(e)
 
     def test_05_watch_sees_the_commit(self):
         # a client WATCHes the graph while CREATE waits: CREATE's commit
@@ -1873,8 +1881,8 @@ class testConstraintWriteLock(ConstraintBehindLongReads):
 
         replies, _, _ = self._behind_long_reads([CREATE_MANDATORY],
                 action=watch, after=exec_after)
-        self.env.assertEqual(replies[0], "PENDING")
-        self.env.assertEqual(self.after_result, None)
+        assert replies[0] == "PENDING"
+        assert self.after_result == None
 
 # a server of its own with AOF on: a GRAPH.EFFECT replicated at the wrong time
 # either crashes the server (inside a pause) or is replayed by DEBUG LOADAOF.
@@ -1895,8 +1903,7 @@ class testConstraintWriteLockStateChanges(ConstraintBehindLongReads):
             if not (p.get("aof_rewrite_in_progress", 0) or
                     p.get("aof_rewrite_scheduled", 0)):
                 return
-            self.env.assertLess(time.time(), deadline,
-                                message="AOF rewrite did not finish")
+            assert time.time() < deadline, "AOF rewrite did not finish"
             time.sleep(0.1)
 
     def test_01_client_pause_during_wait(self):
@@ -1916,8 +1923,8 @@ class testConstraintWriteLockStateChanges(ConstraintBehindLongReads):
         finally:
             self.conn.execute_command("CLIENT", "UNPAUSE")
 
-        self.env.assertTrue(self.conn.ping())
-        self.env.assertEqual(self._constraint_count(), 0)
+        assert self.conn.ping()
+        assert self._constraint_count() == 0
 
     # `action` deletes the graph's key, or moves the graph off it, while
     # CREATE waits. CREATE announces under the key it was sent to, and a
@@ -1930,12 +1937,12 @@ class testConstraintWriteLockStateChanges(ConstraintBehindLongReads):
         self._populate()
         self._assert_aborted_by(CREATE_MANDATORY, action,
                                 "graph was deleted or replaced")
-        self.env.assertEqual(self.conn.exists(WRITE_LOCK_GRAPH_ID), 0)
+        assert self.conn.exists(WRITE_LOCK_GRAPH_ID) == 0
         if check_live is not None:
             check_live()
 
         self.conn.execute_command("DEBUG", "LOADAOF")
-        self.env.assertEqual(self.conn.exists(WRITE_LOCK_GRAPH_ID), 0)
+        assert self.conn.exists(WRITE_LOCK_GRAPH_ID) == 0
 
     def test_02_graph_deleted_during_wait(self):
         async def delete(admin):
@@ -1950,10 +1957,10 @@ class testConstraintWriteLockStateChanges(ConstraintBehindLongReads):
         # the refused CREATE did not apply the constraint to the graph, now
         # at the new key: not in memory, and not after the AOF replay
         renamed = self.db.select_graph(WRITE_LOCK_RENAMED_ID)
-        no_constraint = lambda: self.env.assertEqual(
-            self._constraint_count(renamed), 0)
+        def no_constraint():
+            assert self._constraint_count(renamed) == 0
         self._assert_refused_when_key_loses_graph(rename, check_live=no_constraint)
-        self.env.assertEqual(self.conn.exists(WRITE_LOCK_RENAMED_ID), 1)
+        assert self.conn.exists(WRITE_LOCK_RENAMED_ID) == 1
         no_constraint()
 
     def test_04_graph_moved_during_wait(self):
@@ -1965,7 +1972,7 @@ class testConstraintWriteLockStateChanges(ConstraintBehindLongReads):
         self._assert_refused_when_key_loses_graph(move)
         # the graph lives on in the other database
         with redis.Redis(host=self.env.host, port=self.env.port, db=1) as db1:
-            self.env.assertEqual(db1.exists(WRITE_LOCK_GRAPH_ID), 1)
+            assert db1.exists(WRITE_LOCK_GRAPH_ID) == 1
 
 # a constraint on a large label is validated in the background: the settle reads
 # one version of the graph and publishes its verdict on whatever version is
@@ -1975,12 +1982,13 @@ class testConstraintWriteLockStateChanges(ConstraintBehindLongReads):
 # 20 tries on a million-node label; never on C, which enforces a constraint from
 # the moment it is created)
 class testConstraintSettleRace():
-    def __init__(self):
-        self.env, self.db = Env()
-        self.g = self.db.select_graph("constraint_settle_race")
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
+        cls.g = cls.db.select_graph("constraint_settle_race")
         # above the size a constraint is validated inline at
-        self.g.query("UNWIND range(0, 499999) AS x CREATE (:L {v: x})")
-        create_node_range_index(self.g, "L", "v", sync=True)
+        cls.g.query("UNWIND range(0, 499999) AS x CREATE (:L {v: x})")
+        create_node_range_index(cls.g, "L", "v", sync=True)
 
     def _race(self, ct_type, create, violating_write, violations):
         con = self.env.getConnection()
@@ -1990,13 +1998,12 @@ class testConstraintSettleRace():
                 # refused, unless it gets in before the constraint is created
                 self.g.query(violating_write)
             except ResponseError as e:
-                self.env.assertContains("constraint violation", str(e))
+                assert "constraint violation" in str(e)
             wait_on_constraint(self.g, ct_type, "NODE", "L", "v")
             c = get_constraint(self.g, ct_type, "NODE", "L", "v")
             bad = self.g.ro_query(violations).result_set[0][0]
             # OPERATIONAL means the data satisfies it
-            self.env.assertFalse(c.status == "OPERATIONAL" and bad > 0,
-                                 message=f"{ct_type} is OPERATIONAL over {bad} violating nodes")
+            assert not (c.status == "OPERATIONAL" and bad > 0), f"{ct_type} is OPERATIONAL over {bad} violating nodes"
             drop_constraint(self.g, ct_type, "NODE", "L", "v")
             con.execute_command("GRAPH.QUERY", "constraint_settle_race",
                                 "MATCH (n:L) WHERE n.w = 1 DELETE n")

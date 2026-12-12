@@ -66,7 +66,7 @@ to follow this import, or move that `Env(...)` back into the files that need it.
 
 A skip here is a skip EVERYWHERE, for the same reason. All of these files are
 in `services_files` and none is in `spawn_files`, so a guard of the form
-`if os.getenv("FALKORDB_USE_SERVICE"): Environment.skip(None)` does not mean
+`if os.getenv("FALKORDB_USE_SERVICE"): pytest.skip(...)` does not mean
 "runs in the other mode" -- it means the class never runs in CI at all. The
 `SANITIZER` guard in `_setup` is the one deliberate exception: replication
 under sanitizer is unreliable (`test_replication.py` says the same), so the
@@ -112,49 +112,52 @@ class _EffectsBase():
     # setup
     #-------------------------------------------------------------------------
 
-    def _setup(self, compression=0):
+    @classmethod
+    def _setup(cls, compression=0):
         # replication under sanitizer is unreliable, as test_replication.py notes
         if SANITIZER:
-            Environment.skip(None)
+            pytest.skip("replication timing is unreliable under sanitizers")
 
         # No `enableDebugCommand`: every class here runs against the shared
         # services container under CI (`test_matrix_split.py` puts all nine
         # files in `services_files`), and `common.py:564` documents the flag as
         # a no-op in that mode anyway. Nothing here needs DEBUG.
-        self.env, self.db = Env(env='oss', useSlaves=True)
-        self.master  = self.env.getConnection()
-        self.replica = self.env.getSlaveConnection()
+        cls.env, cls.db = Env(env='oss', useSlaves=True)
+        cls.master  = cls.env.getConnection()
+        cls.replica = cls.env.getSlaveConnection()
 
-        self.monitor = []
-        self.monitor_filter = ()
+        cls.monitor = []
+        cls.monitor_filter = ()
         # Per-instance, not the module-level flag test_effects.py and
         # test_constraint.py use: several classes here each attach their own
         # MONITOR, and a global latched True by the first would let the rest
         # run before their listener was on the socket.
-        self.monitor_attached = False
-        self.monitor_thread = None
-        self._marks = itertools.count(1)
+        cls.monitor_attached = False
+        cls.monitor_thread = None
+        cls._marks = itertools.count(1)
 
         # A previous class in a reused env may have left keys behind.
-        self.master.flushall()
+        cls.master.flushall()
 
         # The link takes seconds to come up and RLTest does not gate on it.
-        self.wait_for_replica_link()
-        self.set_effects_config(compression)
+        cls.wait_for_replica_link()
+        cls.set_effects_config(compression)
 
-        self.master_graph  = Graph(self.master,  self.GRAPH_ID)
-        self.replica_graph = Graph(self.replica, self.GRAPH_ID)
+        cls.master_graph  = Graph(cls.master,  cls.GRAPH_ID)
+        cls.replica_graph = Graph(cls.replica, cls.GRAPH_ID)
 
-    def set_effects_config(self, compression=0):
+    @classmethod
+    def set_effects_config(cls, compression=0):
         # Effects are the only replication mechanism and v3 the only format, so
         # compression is the one thing left to choose.
-        self.db.config_set("EFFECTS_COMPRESSION", compression)
+        cls.db.config_set("EFFECTS_COMPRESSION", compression)
 
     #-------------------------------------------------------------------------
     # waiting
     #-------------------------------------------------------------------------
 
-    def wait_for_replica_link(self, timeout=60):
+    @classmethod
+    def wait_for_replica_link(cls, timeout=60):
         """Block until the replica reports a live, finished link.
 
         Polled rather than slept: the handshake takes a few seconds and its
@@ -163,7 +166,7 @@ class _EffectsBase():
         deadline = time.time() + timeout
         last = None
         while time.time() < deadline:
-            last = self.replica.info("replication")
+            last = cls.replica.info("replication")
             if (last.get("master_link_status") == "up"
                     and int(last.get("master_sync_in_progress", 1)) == 0):
                 return
@@ -172,7 +175,8 @@ class _EffectsBase():
             f"replica link did not come up within {timeout}s; last INFO "
             f"replication: {last}")
 
-    def wait_for_replica_offset(self, timeout=180):
+    @classmethod
+    def wait_for_replica_offset(cls, timeout=180):
         """Block until the replica has applied everything the primary has
         propagated so far.
 
@@ -181,52 +185,57 @@ class _EffectsBase():
         something. Two of the writes these tests care about are issued by
         threads inside the module — the constraint validation thread's
         re-announcement, and the post-promotion hook — over contexts this
-        connection knows nothing about, so `self.master`'s `woff` never covers
+        connection knows nothing about, so `cls.master`'s `woff` never covers
         them and WAIT takes its "already acked" fast path. Compare offsets.
         """
-        target = self.master.info("replication")["master_repl_offset"]
+        target = cls.master.info("replication")["master_repl_offset"]
         deadline = time.time() + timeout
         while time.time() < deadline:
-            if self.replica.info("replication").get("slave_repl_offset", -1) >= target:
+            if cls.replica.info("replication").get("slave_repl_offset", -1) >= target:
                 return
             time.sleep(0.01)
         raise AssertionError(
             f"replica did not reach primary offset {target} within {timeout}s")
 
-    def query_and_sync(self, q, params=None):
+    @classmethod
+    def query_and_sync(cls, q, params=None):
         """Write on the primary, then block until the replica has applied it."""
-        res = self.master_graph.query(q, params)
-        self.wait_for_replica_offset()
+        res = cls.master_graph.query(q, params)
+        cls.wait_for_replica_offset()
         return res
 
     #-------------------------------------------------------------------------
     # reading both sides
     #-------------------------------------------------------------------------
 
-    def probe(self, q, params=None):
+    @classmethod
+    def probe(cls, q, params=None):
         """Run one read query on both sides, returning (primary, replica).
 
         Both go through GRAPH.RO_QUERY: GRAPH.QUERY against a replica is
         rejected with READONLY regardless of what the query actually does.
         """
-        m = self.master_graph.ro_query(q, params).result_set
-        r = self.replica_graph.ro_query(q, params).result_set
+        m = cls.master_graph.ro_query(q, params).result_set
+        r = cls.replica_graph.ro_query(q, params).result_set
         return m, r
 
-    def assert_agree(self, q, expected, params=None):
+    @classmethod
+    def assert_agree(cls, q, expected, params=None):
         """The primary produces `expected`, and the replica produces the same.
 
         Both halves matter. Equality alone would also pass on the day the
         primary stops doing the thing under test.
         """
-        m, r = self.probe(q, params)
-        self.env.assertEqual(m, expected)
-        self.env.assertEqual(r, m)
+        m, r = cls.probe(q, params)
+        assert m == expected
+        assert r == m
 
-    def assert_graph_eq(self):
-        self.env.assertTrue(graph_eq(self.master_graph, self.replica_graph))
+    @classmethod
+    def assert_graph_eq(cls):
+        assert graph_eq(cls.master_graph, cls.replica_graph)
 
-    def replica_log_count(self, needle):
+    @classmethod
+    def replica_log_count(cls, needle):
         """How many times `needle` appears across the master and replica logs.
 
         Counting a *specific* refusal is what separates asserting the mechanism
@@ -235,7 +244,7 @@ class _EffectsBase():
         names a mechanism in its comment and then watches `sync_full` passes
         for any of the other twelve.
         """
-        path = self.env.log_path
+        path = cls.env.log_path
         if not path:
             # `None`, not `0`. CI's services mode sets `env.log_path = None`
             # (`common.py`), because the servers are Docker containers whose
@@ -244,15 +253,15 @@ class _EffectsBase():
             # `assertEqual(diverged(), before)` is `0 == 0` whatever happened.
             # Callers must branch on `None` and assert something else.
             return None
-        slave = path.replace("master-1", "slave-2")
         total = 0
-        for p in (path, slave):
-            if os.path.exists(p):
+        for p in (path, cls.env.replica_log_path):
+            if p and os.path.exists(p):
                 with open(p, "rb") as f:
                     total += f.read().count(needle)
         return total
 
-    def replica_log_diverged(self):
+    @classmethod
+    def replica_log_diverged(cls):
         """How many divergence refusals the replica has logged so far.
 
         `sync_full` alone would miss a refusal on a graph the guard could not
@@ -260,9 +269,10 @@ class _EffectsBase():
         would show up as a dead replica rather than as a resync, and counting
         the log lines catches both.
         """
-        return self.replica_log_count(b"diverged")
+        return cls.replica_log_count(b"diverged")
 
-    def effect_failures(self):
+    @classmethod
+    def effect_failures(cls):
         """How many `GRAPH.EFFECT` calls the replica has refused.
 
         The observable that survives every mode, because it comes back over the
@@ -271,7 +281,7 @@ class _EffectsBase():
         — it says a buffer was refused, not *which* check refused it — so it is
         the fallback where the log is unreadable, not the preferred assertion.
         """
-        stats = self.replica.execute_command("INFO", "commandstats")
+        stats = cls.replica.execute_command("INFO", "commandstats")
         if not isinstance(stats, dict):
             stats = {
                 k.strip(): v.strip()
@@ -289,7 +299,8 @@ class _EffectsBase():
         m = re.search(r"failed_calls=(\d+)", str(entry))
         return int(m.group(1)) if m else 0
 
-    def constraint_rows(self, graph, label):
+    @classmethod
+    def constraint_rows(cls, graph, label):
         q = """CALL db.constraints()
                YIELD type, label, properties, entitytype, status
                WHERE label = $lbl
@@ -297,7 +308,8 @@ class _EffectsBase():
                ORDER BY type, properties"""
         return graph.ro_query(q, {'lbl': label}).result_set
 
-    def wait_for_constraint_settled(self, graph, label, timeout=120):
+    @classmethod
+    def wait_for_constraint_settled(cls, graph, label, timeout=120):
         """Poll until `label` has at least one constraint and none of them read
         UNDER CONSTRUCTION. Returns the rows.
 
@@ -308,7 +320,7 @@ class _EffectsBase():
         deadline = time.time() + timeout
         rows = None
         while time.time() < deadline:
-            rows = self.constraint_rows(graph, label)
+            rows = cls.constraint_rows(graph, label)
             if rows and all(row[4] != 'UNDER CONSTRUCTION' for row in rows):
                 return rows
             time.sleep(0.05)
@@ -320,30 +332,33 @@ class _EffectsBase():
     # MONITOR on the replica
     #-------------------------------------------------------------------------
 
-    def start_monitor(self, *interesting):
+    @classmethod
+    def start_monitor(cls, *interesting):
         """Attach MONITOR to the replica, recording commands whose text
         contains one of `interesting` (the fence-post key is always kept)."""
-        self.monitor_filter = tuple(interesting) + (MONITOR_MARK_KEY,)
+        cls.monitor_filter = tuple(interesting) + (MONITOR_MARK_KEY,)
         # daemon=True so a stuck listen() cannot outlive the test process
-        self.monitor_thread = threading.Thread(target=self._monitor_loop, daemon=True)
-        self.monitor_thread.start()
+        cls.monitor_thread = threading.Thread(target=cls._monitor_loop, daemon=True)
+        cls.monitor_thread.start()
         deadline = time.time() + 30
-        while not self.monitor_attached:
+        while not cls.monitor_attached:
             if time.time() > deadline:
                 raise AssertionError("MONITOR did not attach to the replica within 30s")
             time.sleep(0.05)
 
-    def _monitor_loop(self):
+    @classmethod
+    def _monitor_loop(cls):
         try:
-            with self.replica.monitor() as m:
-                self.monitor_attached = True
+            with cls.replica.monitor() as m:
+                cls.monitor_attached = True
                 for cmd in m.listen():
-                    if any(f in cmd['command'] for f in self.monitor_filter):
-                        self.monitor.append(cmd['command'])
+                    if any(f in cmd['command'] for f in cls.monitor_filter):
+                        cls.monitor.append(cmd['command'])
         except Exception:
             pass
 
-    def monitor_mark(self, timeout=60):
+    @classmethod
+    def monitor_mark(cls, timeout=60):
         """Fence the replica's MONITOR feed, and return everything recorded
         before the fence (dropping it from the buffer).
 
@@ -359,14 +374,14 @@ class _EffectsBase():
         The fence is a plain SET on the primary. It replicates verbatim, so it
         appears in the replica's feed carrying a token this process chose.
         """
-        token = f"mark-{next(self._marks)}"
-        self.master.set(MONITOR_MARK_KEY, token)
+        token = f"mark-{next(cls._marks)}"
+        cls.master.set(MONITOR_MARK_KEY, token)
         deadline = time.time() + timeout
         while time.time() < deadline:
-            for i, cmd in enumerate(self.monitor):
+            for i, cmd in enumerate(cls.monitor):
                 if token in cmd:
-                    window = list(self.monitor[:i])
-                    del self.monitor[:i + 1]
+                    window = list(cls.monitor[:i])
+                    del cls.monitor[:i + 1]
                     return window
             time.sleep(0.02)
         raise AssertionError(
@@ -376,7 +391,8 @@ class _EffectsBase():
     def count_in(window, cmd):
         return sum(1 for c in window if cmd in c)
 
-    def assert_effect_emitted(self, count=None):
+    @classmethod
+    def assert_effect_emitted(cls, count=None):
         """Fence the replica's feed and assert on the effects since the last
         fence. Returns the window.
 
@@ -398,12 +414,12 @@ class _EffectsBase():
         the line then shows up inside a later test's window, where it reads as
         that test's effect. See `monitor_mark`.
         """
-        window = self.monitor_mark()
-        seen = self.count_in(window, 'GRAPH.EFFECT')
+        window = cls.monitor_mark()
+        seen = cls.count_in(window, 'GRAPH.EFFECT')
         if count is None:
-            self.env.assertGreaterEqual(seen, 1)
+            assert seen >= 1
         else:
-            self.env.assertEqual(seen, count)
+            assert seen == count
         return window
 
     # A v3 buffer opens with `u8 version · u8 flags`, and bit 0 of the flags

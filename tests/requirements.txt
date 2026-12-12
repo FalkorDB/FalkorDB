@@ -16,4 +16,6 @@ hypothesis
 pytest
 textual
 textual-dev
-RLTest>=0.7.32
+pytest-xdist
+# used by test_persistency; RLTest used to pull it in
+psutil

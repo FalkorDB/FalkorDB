@@ -7,10 +7,11 @@ GRAPH_ID = "attr_id_space"
 
 
 class testAttributeIdSpace(FlowTestsBase):
-    def __init__(self):
+    @classmethod
+    def setup_class(cls):
         # replication timing doesn't play well with sanitizers
         if SANITIZER:
-            Environment.skip(None)
+            pytest.skip("replication timing is unreliable under sanitizers")
 
         # This test repoints the replica with REPLICAOF and forces EFFECTS_THRESHOLD to 0,
         # both of which are process-wide. On CI's shared services container that would
@@ -22,11 +23,11 @@ class testAttributeIdSpace(FlowTestsBase):
         # tests/flow/test_matrix_split.py) arrives with #2450. Once that lands, add this
         # file there and drop the skip.
         if os.getenv("FALKORDB_USE_SERVICE"):
-            Environment.skip(None)
+            pytest.skip("needs a server of its own, not the shared service")
 
         # enableDebugCommand: test02 reloads via DEBUG RELOAD, which redis refuses
         # by default.
-        self.env, self.db = Env(env='oss', useSlaves=True, enableDebugCommand=True)
+        cls.env, cls.db = Env(env='oss', useSlaves=True, enableDebugCommand=True)
 
     def test01_effect_after_full_sync_lands_on_the_right_attribute(self):
         # Regression for #2457.
@@ -70,8 +71,7 @@ class testAttributeIdSpace(FlowTestsBase):
         # Sanity: the full sync itself is consistent. If this fails the test is not
         # exercising what it claims — the divergence below would predate the effect.
         synced = replica.ro_query("MATCH ()-[r:R]->() RETURN r.since").result_set[0][0]
-        env.assertEquals(synced, 1900,
-            message="full sync did not carry the edge property; the rest of this "
+        assert synced == 1900, ("full sync did not carry the edge property; the rest of this "
                     "test would be measuring the wrong thing")
 
         # The write whose effect the replica must interpret with the same numbering.
@@ -83,23 +83,18 @@ class testAttributeIdSpace(FlowTestsBase):
         replica_props = replica.ro_query(
             "MATCH ()-[r:R]->() RETURN properties(r)").result_set[0][0]
 
-        env.assertEquals(replica_props, master_props,
-            message=f"replica diverged: master {master_props}, replica {replica_props} "
+        assert replica_props == master_props, (f"replica diverged: master {master_props}, replica {replica_props} "
                     "— an effect's attribute id resolved to a different attribute")
-
         # State the failure directly too, so a regression names itself rather than
         # showing up as a dict comparison.
         stale = replica.ro_query(
             "MATCH ()-[r:R]->() WHERE r.since = 9999 RETURN count(r)").result_set[0][0]
-        env.assertEquals(stale, 1,
-            message="the replica's edge did not receive the new `since` value")
+        assert stale == 1, "the replica's edge did not receive the new `since` value"
 
         wrong = replica.ro_query(
             "MATCH ()-[r:R]->() WHERE r.a IS NOT NULL RETURN count(r)").result_set[0][0]
-        env.assertEquals(wrong, 0,
-            message="the value landed on `a` — a node attribute that should not exist "
+        assert wrong == 0, ("the value landed on `a` — a node attribute that should not exist "
                     "on an edge — which is the #2457 id-space collision")
-
     def _wait_for_sync(self, replica, timeout=30):
         while timeout > 0:
             info = replica.execute_command("INFO", "replication")
@@ -150,16 +145,13 @@ class testAttributeIdSpace(FlowTestsBase):
             # Proves the row order really is id order rather than something sorted:
             # these names were created in an order alphabetical sorting would not
             # reproduce.
-            self.env.assertEquals(order["labels"], self.LABELS,
-                message="db.labels() must report ids in creation order, not sorted; "
+            assert order["labels"] == self.LABELS, ("db.labels() must report ids in creation order, not sorted; "
                         f"got {order['labels']}")
-            self.env.assertEquals(order["types"], self.TYPES,
-                message="db.relationshipTypes() must report ids in creation order; "
+            assert order["types"] == self.TYPES, ("db.relationshipTypes() must report ids in creation order; "
                         f"got {order['types']}")
             # Attributes include the ones the edges carry, appended after the node
             # ones, so compare only the prefix this test controls.
-            self.env.assertEquals(order["attrs"][:len(self.ATTRS)], self.ATTRS,
-                message="db.propertyKeys() must report ids in creation order; "
+            assert order["attrs"][:len(self.ATTRS)] == self.ATTRS, ("db.propertyKeys() must report ids in creation order; "
                         f"got {order['attrs']}")
         return order
 
@@ -183,16 +175,13 @@ class testAttributeIdSpace(FlowTestsBase):
         self.env.dumpAndReload()
 
         after = self._schema_order(graph)
-        self.env.assertEquals(after, before,
-            message=f"schema ids shifted across a reload: before {before}, after "
+        assert after == before, (f"schema ids shifted across a reload: before {before}, after "
                     f"{after}. An id is meaningless on its own, so a shift silently "
                     "repoints every effect and every stored span")
         # And the data still reads back through those ids.
         for i, label in enumerate(self.LABELS):
-            self.env.assertEquals(
-                graph.ro_query(f"MATCH (n:{label}) RETURN n.{self.ATTRS[i]}")
-                    .result_set[0][0], i,
-                message=f"{label}.{self.ATTRS[i]} did not survive the reload")
+            assert (graph.ro_query(f"MATCH (n:{label}) RETURN n.{self.ATTRS[i]}")
+                    .result_set[0][0]) == i, f"{label}.{self.ATTRS[i]} did not survive the reload"
         graph.delete()
 
     def test03_schema_ids_match_on_a_replica_after_full_sync(self):
@@ -220,19 +209,16 @@ class testAttributeIdSpace(FlowTestsBase):
 
         # Nothing on the replica yet, so whatever it reports afterwards came from the
         # sync rather than from having been there all along.
-        self.env.assertEquals(replica_con.execute_command("KEYS", "*"), [],
-            message="replica must start empty for this to be a full-sync test")
+        assert replica_con.execute_command("KEYS", "*") == [], "replica must start empty for this to be a full-sync test"
 
         replica_con.execute_command("REPLICAOF", "localhost", str(self.env.port))
         self._wait_for_sync(replica_con)
 
-        self.env.assertGreater(self._full_sync_count(master_con), syncs_before,
-            message="no full sync was performed, so this test would be measuring the "
+        assert self._full_sync_count(master_con) > syncs_before, ("no full sync was performed, so this test would be measuring the "
                     "effect-replay path instead of the RDB decoder")
 
         replica = self._schema_order(Graph(replica_con, GRAPH_ID + "_sync"))
-        self.env.assertEquals(replica, master,
-            message="replica disagrees with master on schema ids after full sync: "
+        assert replica == master, ("replica disagrees with master on schema ids after full sync: "
                     f"master {master}, replica {replica}. Every subsequent effect "
                     "carries these ids with no name to verify against")
         graph.delete()

@@ -37,12 +37,13 @@ def bulk_nodes(label, count, bad_last=False):
 
 class testReplication(FlowTestsBase):
 
-    def __init__(self):
+    @classmethod
+    def setup_class(cls):
         # skip test if we're running under sanitizer
         if SANITIZER:
-            Environment.skip(None) # sanitizer is not working correctly with replication
+            pytest.skip("sanitizer is not working correctly with replication")
 
-        self.env, self.db = Env(env='oss', useSlaves=True)
+        cls.env, cls.db = Env(env='oss', useSlaves=True)
 
     def test_CRUD_replication(self):
         # create a simple graph
@@ -116,23 +117,23 @@ class testReplication(FlowTestsBase):
         params = {'age': 10, 'name': 'jerry'}
 
         result = src.query(q, params)
-        self.env.assertEqual(result.nodes_created, 2)
+        assert result.nodes_created == 2
 
         create_unique_node_constraint(src, "Actor", "age", sync=True)
         c = get_constraint(src, "UNIQUE", "LABEL", "Actor", "age")
-        self.env.assertEqual(c.status, "FAILED")
+        assert c.status == "FAILED"
 
         # update entity
         q = "MATCH (n:L {id:$id}) SET n.id = $new_id"
         params = {'id': 1, 'new_id': 2}
         result = src.query(q, params)
-        self.env.assertEqual(result.properties_set, 1)
+        assert result.properties_set == 1
 
         # delete entity
         q = "MATCH (n:L {id:$id}) DELETE n"
         params = {'id': 0}
         result = src.query(q, params)
-        self.env.assertEqual(result.nodes_deleted, 1)
+        assert result.nodes_deleted == 1
 
         # the WAIT command forces master slave sync to complete
         source_con.execute_command("WAIT", "1", "0")
@@ -144,31 +145,31 @@ class testReplication(FlowTestsBase):
         q = "MATCH (s:L {id:2}) RETURN s.name"
         plan = str(src.explain(q))
         replica_plan = str(replica.explain(q))
-        env.assertContains("Index Scan", plan)
-        env.assertEqual(replica_plan, plan)
+        assert "Index Scan" in plan
+        assert replica_plan == plan
 
         # issue query on both source and replica
         # make sure results are the same
         result = src.ro_query(q).result_set
         replica_result = replica.ro_query(q).result_set
-        env.assertEqual(replica_result, result)
+        assert replica_result == result
 
         # make sure node count on both primary and replica is the same
         q = "MATCH (n) RETURN count(n)"
         result = src.ro_query(q).result_set
         replica_result = replica.ro_query(q).result_set
-        env.assertEqual(replica_result, result)
+        assert replica_result == result
 
         # make sure nodes are in sync
         q = "MATCH (n) RETURN n ORDER BY n"
         result = src.ro_query(q).result_set
         replica_result = replica.ro_query(q).result_set
-        env.assertEqual(replica_result, result)
+        assert replica_result == result
 
         # remove label
         q = "MATCH (s:L {id:2}) REMOVE s:L"
         result = src.query(q)
-        env.assertEqual(result.labels_removed, 1)
+        assert result.labels_removed == 1
 
         # the WAIT command forces master slave sync to complete
         source_con.execute_command("WAIT", "1", "0")
@@ -176,15 +177,15 @@ class testReplication(FlowTestsBase):
         q = "MATCH (s:L {id:2}) RETURN s"
         result = src.ro_query(q).result_set
         replica_result = replica.ro_query(q).result_set
-        env.assertEqual(len(result), 0)
-        env.assertEqual(replica_result, result)
+        assert len(result) == 0
+        assert replica_result == result
 
         # remove property
         q = "MATCH (s {id:$id}) SET s.id = $new_id RETURN s"
         params = {'id': 2, 'new_id': None}
 
         result = src.query(q, params)
-        env.assertEqual(result.properties_removed, 1)
+        assert result.properties_removed == 1
 
         # the WAIT command forces master slave sync to complete
         source_con.execute_command("WAIT", "1", "0")
@@ -192,14 +193,14 @@ class testReplication(FlowTestsBase):
         q = "MATCH (s {id:2}) RETURN s"
         result = src.ro_query(q).result_set
         replica_result = replica.ro_query(q).result_set
-        env.assertEqual(len(result), 0)
-        env.assertEqual(replica_result, result)
+        assert len(result) == 0
+        assert replica_result == result
 
         # make sure both primary and replica have the same set of indexes
         q = "CALL db.indexes() YIELD label, properties, language, stopwords, entitytype"
         result = src.ro_query(q).result_set
         replica_result = replica.ro_query(q).result_set
-        env.assertEqual(replica_result, result)
+        assert replica_result == result
 
         # the comparison above is symmetric: it passes just as well when BOTH
         # sides lost the OPTIONS, so it cannot see an option dropped on the way
@@ -208,14 +209,14 @@ class testReplication(FlowTestsBase):
         # what reached it is checked rather than merely agreed on.
         q = "CALL db.indexes() YIELD label, language, stopwords"
         l1 = [r for r in replica.ro_query(q).result_set if r[0] == 'L1']
-        env.assertEqual(len(l1), 1)
-        env.assertEqual(l1[0][1], 'german')
-        env.assertEqual(sorted(l1[0][2]), ['a', 'b'])
+        assert len(l1) == 1
+        assert l1[0][1] == 'german'
+        assert sorted(l1[0][2]) == ['a', 'b']
 
         # drop fulltext index
         q = "CALL db.idx.fulltext.drop('L')"
         result = src.query(q)
-        env.assertEqual(result.indices_deleted, 3)
+        assert result.indices_deleted == 3
 
         # the WAIT command forces master slave sync to complete
         source_con.execute_command("WAIT", "1", "0")
@@ -228,12 +229,12 @@ class testReplication(FlowTestsBase):
         q = "CALL db.indexes() YIELD label, properties, language, stopwords, entitytype"
         result = src.ro_query(q).result_set
         replica_result = replica.ro_query(q).result_set
-        env.assertEqual(replica_result, result)
+        assert replica_result == result
 
         # make sure both primary and replica have the same set of constraints
         origin_result = list_constraints(src)
         replica_result = list_constraints(replica)
-        env.assertEqual(replica_result, origin_result)
+        assert replica_result == origin_result
 
         # drop constraint
         drop_unique_node_constraint(src, "L", "id")
@@ -244,7 +245,7 @@ class testReplication(FlowTestsBase):
         # make sure both primary and replica have the same set of constraints
         origin_result = list_constraints(src)
         replica_result = list_constraints(replica)
-        env.assertEqual(replica_result, origin_result)
+        assert replica_result == origin_result
 
         # drop failed constraint
         drop_unique_node_constraint(src, "Actor", "age")
@@ -255,7 +256,7 @@ class testReplication(FlowTestsBase):
         # make sure both primary and replica have the same set of constraints
         origin_result = list_constraints(src)
         replica_result = list_constraints(replica)
-        env.assertEqual(replica_result, origin_result)
+        assert replica_result == origin_result
 
     # GRAPH.BULK must reach replicas too.
     #
@@ -377,14 +378,14 @@ class testReplication(FlowTestsBase):
             # No full resync happened, so anything the replica has, it got from the
             # replication stream. Pin this first: without it a re-synced replica
             # would satisfy the count assertions below with the fix reverted.
-            env.assertEqual(source_con.info("stats")["sync_full"], sync_full_before)
+            assert source_con.info("stats")["sync_full"] == sync_full_before
 
             # Assert the absolute counts, not just master == replica. With the bug
             # both batches are missing on the replica, and a bare equality check
             # would also pass the day the master stops receiving the rows.
             for label, expected in (('N', 100), ('M', 50)):
-                env.assertEqual(node_count(src, label), expected)
-                env.assertEqual(node_count(replica, label), expected)
+                assert node_count(src, label) == expected
+                assert node_count(replica, label) == expected
 
     # start `cmd` on `key` in a thread and return once it has been admitted and is
     # still running: admission creates the key on the main thread, before the
@@ -419,9 +420,9 @@ class testReplication(FlowTestsBase):
                 admitted = self._bounded(env.getConnection(), deadline).exists(key) == 1
                 if not admitted:
                     time.sleep(0.001)
-            env.assertTrue(admitted)
+            assert admitted
             # admitted and still running, so the caller's change overlaps the write
-            env.assertTrue(writer.is_alive())
+            assert writer.is_alive()
         except BaseException:
             # the caller never gets the writer to join: do it here
             writer.join()
@@ -492,7 +493,7 @@ class testReplication(FlowTestsBase):
                 if "BUSY" not in str(e):
                     raise
             time.sleep(0.05)
-        self.env.assertTrue(False, message=f"replica did not reach offset {target} in 30 s")
+        assert False, f"replica did not reach offset {target} in 30 s"
 
     # a queued write is admitted under the key the client named and commits
     # later, from a worker. a RENAME in between moves the graph to another key.
@@ -507,29 +508,29 @@ class testReplication(FlowTestsBase):
         old, new = "rename_during_write_a", "rename_during_write_b"
         source_con.delete(old, new)
         # bounded: an unbounded WAIT never returns if the replica dropped
-        env.assertEqual(source_con.execute_command("WAIT", "1", "10000"), 1)
+        assert source_con.execute_command("WAIT", "1", "10000") == 1
         sync_full_before = source_con.info("stats")["sync_full"]
 
         reply = []
         writer = self._start_slow_write("GRAPH.QUERY", old, reply)
         try:
-            env.assertTrue(source_con.rename(old, new))
+            assert source_con.rename(old, new)
         finally:
             # joined even if RENAME raised, so the write cannot outlive the test
             writer.join()
-        env.assertEqual(len(reply), 1)
-        env.assertFalse(isinstance(reply[0], Exception))
+        assert len(reply) == 1
+        assert not isinstance(reply[0], Exception)
 
         self._wait_replica_caught_up(source_con, replica_con)
 
         # the write landed on the renamed graph, on both sides, and reached the
         # replica as a replicated command, not through a forced resync
         for con in (source_con, replica_con):
-            env.assertEqual(con.exists(old), 0)
-            env.assertEqual(con.exists(new), 1)
+            assert con.exists(old) == 0
+            assert con.exists(new) == 1
             res = Graph(con, new).ro_query("MATCH (n:Slow) RETURN count(n)")
-            env.assertEqual(res.result_set[0][0], 1)
-        env.assertEqual(source_con.info("stats")["sync_full"], sync_full_before)
+            assert res.result_set[0][0] == 1
+        assert source_con.info("stats")["sync_full"] == sync_full_before
 
     # the same, with MOVE: the graph leaves this database, so no key here holds
     # it, and the write is refused, as C refuses it. committed, it was
@@ -543,22 +544,22 @@ class testReplication(FlowTestsBase):
         for con in (source_con, in_db(source_con, 1)):
             con.delete(key)
         source_con.execute_command("GRAPH.QUERY", key, "CREATE (:Seed)")
-        env.assertEqual(source_con.execute_command("WAIT", "1", "10000"), 1)
+        assert source_con.execute_command("WAIT", "1", "10000") == 1
         sync_full_before = source_con.info("stats")["sync_full"]
 
         slow = "UNWIND range(1, 20000000) AS x WITH count(x) AS c CREATE (:Slow {c: c})"
         reply = self._while_queued(("GRAPH.QUERY", key, slow),
-                                   lambda: env.assertTrue(source_con.move(key, 1)))
-        env.assertIsInstance(reply, ResponseError)
-        env.assertContains("deleted or replaced", str(reply))
+                                   lambda: source_con.move(key, 1) or pytest.fail("expected an error reply"))
+        assert isinstance(reply, ResponseError)
+        assert "deleted or replaced" in str(reply)
         self._wait_replica_caught_up(source_con, replica_con)
 
         for con in (source_con, replica_con):
-            env.assertEqual(con.exists(key), 0)
+            assert con.exists(key) == 0
             res = Graph(in_db(con, 1), key).ro_query(
                 "MATCH (n) RETURN labels(n)[0], count(n)")
-            env.assertEqual(res.result_set, [["Seed", 1]])
-        env.assertEqual(source_con.info("stats")["sync_full"], sync_full_before)
+            assert res.result_set == [["Seed", 1]]
+        assert source_con.info("stats")["sync_full"] == sync_full_before
 
     # a GRAPH.RECORD write whose key is deleted while it runs is undone, like the
     # same GRAPH.QUERY, and its trace ends with that refusal on the root. (A DEL
@@ -571,27 +572,26 @@ class testReplication(FlowTestsBase):
         replica_con = env.getSlaveConnection()
         key = "record_delete_during_write"
         source_con.delete(key)
-        env.assertEqual(source_con.execute_command("WAIT", "1", "10000"), 1)
+        assert source_con.execute_command("WAIT", "1", "10000") == 1
 
         reply = []
         writer = self._start_slow_write("GRAPH.RECORD", key, reply)
         try:
-            env.assertEqual(source_con.delete(key), 1)
+            assert source_con.delete(key) == 1
         finally:
             writer.join()
-        env.assertEqual(len(reply), 1)
-        env.assertFalse(isinstance(reply[0], Exception))
+        assert len(reply) == 1
+        assert not isinstance(reply[0], Exception)
         trace = reply[0][0]
         # [operator, ok, value]: the last entry is the refusal, on the root
-        env.assertEqual(trace[-1][0], 0)
-        env.assertEqual(trace[-1][1], 0)
-        env.assertContains("graph was deleted or replaced while the query was running",
-                           trace[-1][2].decode())
+        assert trace[-1][0] == 0
+        assert trace[-1][1] == 0
+        assert "graph was deleted or replaced while the query was running" in trace[-1][2].decode()
 
         # nothing was published: no key on either side
         self._wait_replica_caught_up(source_con, replica_con)
         for con in (source_con, replica_con):
-            env.assertEqual(con.exists(key), 0)
+            assert con.exists(key) == 0
 
     # GRAPH.BULK builds a batch on a worker too, and replicates the command
     # itself, key and all. a BEGIN batch that fails is taken back out of the key
@@ -604,7 +604,7 @@ class testReplication(FlowTestsBase):
         source_con = env.getConnection()
         replica_con = env.getSlaveConnection()
         old, new = "rename_during_bulk_a", "rename_during_bulk_b"
-        env.assertEqual(source_con.execute_command("WAIT", "1", "10000"), 1)
+        assert source_con.execute_command("WAIT", "1", "10000") == 1
         sync_full_before = source_con.info("stats")["sync_full"]
         count = 2000000
 
@@ -614,21 +614,21 @@ class testReplication(FlowTestsBase):
             reply = self._while_queued(
                 ("GRAPH.BULK", old, "BEGIN", declared, 0, 1, 0,
                  bulk_nodes("N", count, bad_last)),
-                lambda: env.assertTrue(source_con.rename(old, new)))
+                lambda: source_con.rename(old, new) or pytest.fail("expected an error reply"))
             self._wait_replica_caught_up(source_con, replica_con)
 
             if bad_last:
-                env.assertIsInstance(reply, ResponseError)
-                env.assertContains("bulk insert failed", str(reply))
+                assert isinstance(reply, ResponseError)
+                assert "bulk insert failed" in str(reply)
             else:
-                env.assertContains(f"{count} nodes created", reply)
+                assert f"{count} nodes created" in reply
             for con in (source_con, replica_con):
-                env.assertEqual(con.exists(old), 0)
-                env.assertEqual(con.exists(new), 0 if bad_last else 1)
+                assert con.exists(old) == 0
+                assert con.exists(new) == (0 if bad_last else 1)
                 if not bad_last:
                     res = Graph(con, new).ro_query("MATCH (n:N) RETURN count(n)")
-                    env.assertEqual(res.result_set[0][0], count)
-        env.assertEqual(source_con.info("stats")["sync_full"], sync_full_before)
+                    assert res.result_set[0][0] == count
+        assert source_con.info("stats")["sync_full"] == sync_full_before
 
     # a bulk append whose graph is moved to another database is refused, as a
     # query is. committed, it was replicated under a key the replica no longer
@@ -642,20 +642,20 @@ class testReplication(FlowTestsBase):
         for con in (source_con, in_db(source_con, 1)):
             con.delete(key)
         source_con.execute_command("GRAPH.QUERY", key, "CREATE (:Seed)")
-        env.assertEqual(source_con.execute_command("WAIT", "1", "10000"), 1)
+        assert source_con.execute_command("WAIT", "1", "10000") == 1
         sync_full_before = source_con.info("stats")["sync_full"]
         count = 2000000
 
         reply = self._while_queued(
             ("GRAPH.BULK", key, count, 0, 1, 0, bulk_nodes("N", count)),
-            lambda: env.assertTrue(source_con.move(key, 1)))
-        env.assertIsInstance(reply, ResponseError)
-        env.assertContains("deleted or replaced", str(reply))
+            lambda: source_con.move(key, 1) or pytest.fail("expected an error reply"))
+        assert isinstance(reply, ResponseError)
+        assert "deleted or replaced" in str(reply)
         self._wait_replica_caught_up(source_con, replica_con)
 
         for con in (source_con, replica_con):
-            env.assertEqual(con.exists(key), 0)
+            assert con.exists(key) == 0
             res = Graph(in_db(con, 1), key).ro_query(
                 "MATCH (n) RETURN labels(n)[0], count(n)")
-            env.assertEqual(res.result_set, [["Seed", 1]])
-        env.assertEqual(source_con.info("stats")["sync_full"], sync_full_before)
+            assert res.result_set == [["Seed", 1]]
+        assert source_con.info("stats")["sync_full"] == sync_full_before

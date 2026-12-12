@@ -31,9 +31,10 @@ class testEffects_01_ConstraintAsEffect(_EffectsBase):
 
     GRAPH_ID = "effects_constraint"
 
-    def __init__(self):
-        self._setup()
-        self.start_monitor('GRAPH.EFFECT', 'GRAPH.CONSTRAINT')
+    @classmethod
+    def setup_class(cls):
+        cls._setup()
+        cls.start_monitor('GRAPH.EFFECT', 'GRAPH.CONSTRAINT')
 
     def test01_v3_announces_as_one_effect(self):
         self.set_effects_config()
@@ -54,18 +55,15 @@ class testEffects_01_ConstraintAsEffect(_EffectsBase):
         # constraints at all.
         # One announcement, and it already carries the settled status — there
         # is no UNDER CONSTRUCTION phase to observe when validation ran inline.
-        self.env.assertEqual(
-            self.constraint_announcements(window, self.GRAPH_ID),
-            [('MANDATORY', 'NODE', 'OPERATIONAL')])
-        self.env.assertEqual(self.count_in(window, 'GRAPH.EFFECT'), 1)
-        self.env.assertEqual(self.count_in(window, 'GRAPH.CONSTRAINT'), 0)
+        assert self.constraint_announcements(window, self.GRAPH_ID) == [('MANDATORY', 'NODE', 'OPERATIONAL')]
+        assert self.count_in(window, 'GRAPH.EFFECT') == 1
+        assert self.count_in(window, 'GRAPH.CONSTRAINT') == 0
 
         # the status the primary reached is the status the replica holds
         master_rows  = self.constraint_rows(self.master_graph,  'Small')
         replica_rows = self.wait_for_constraint_settled(self.replica_graph, 'Small')
-        self.env.assertEqual(master_rows,
-                             [['MANDATORY', 'Small', ['v'], 'NODE', 'OPERATIONAL']])
-        self.env.assertEqual(replica_rows, master_rows)
+        assert master_rows == [['MANDATORY', 'Small', ['v'], 'NODE', 'OPERATIONAL']]
+        assert replica_rows == master_rows
 
     def test02_v3_announces_a_drop_as_an_effect(self):
         self.set_effects_config()
@@ -76,12 +74,11 @@ class testEffects_01_ConstraintAsEffect(_EffectsBase):
         self.wait_for_replica_offset()
         window = self.monitor_mark()
 
-        self.env.assertEqual(
-            self.leading_opcodes(window, self.GRAPH_ID), ['DROP_CONSTRAINT'])
-        self.env.assertEqual(self.count_in(window, 'GRAPH.CONSTRAINT'), 0)
+        assert self.leading_opcodes(window, self.GRAPH_ID) == ['DROP_CONSTRAINT']
+        assert self.count_in(window, 'GRAPH.CONSTRAINT') == 0
 
-        self.env.assertEqual(self.constraint_rows(self.master_graph, 'Small'), [])
-        self.env.assertEqual(self.constraint_rows(self.replica_graph, 'Small'), [])
+        assert self.constraint_rows(self.master_graph, 'Small') == []
+        assert self.constraint_rows(self.replica_graph, 'Small') == []
 
     def test03_a_failed_constraint_replicates_its_failure(self):
         # The status travels, so FAILED has to arrive as FAILED. A replica that
@@ -96,20 +93,17 @@ class testEffects_01_ConstraintAsEffect(_EffectsBase):
         self.wait_for_constraint_settled(self.master_graph, 'Dup')
         self.wait_for_replica_offset()
         window = self.monitor_mark()
-        self.env.assertEqual(self.count_in(window, 'GRAPH.CONSTRAINT'), 0)
+        assert self.count_in(window, 'GRAPH.CONSTRAINT') == 0
         # UNIQUE builds its supporting index first, so the window opens with a
         # CREATE_INDEX. What matters is that the failure is on the wire — the
         # replica installs FAILED because it was told, not because it re-ran a
         # scan and reached the same conclusion.
-        self.env.assertEqual(
-            self.constraint_announcements(window, self.GRAPH_ID),
-            [('UNIQUE', 'NODE', 'FAILED')])
+        assert self.constraint_announcements(window, self.GRAPH_ID) == [('UNIQUE', 'NODE', 'FAILED')]
 
         master_rows  = self.constraint_rows(self.master_graph,  'Dup')
         replica_rows = self.wait_for_constraint_settled(self.replica_graph, 'Dup')
-        self.env.assertEqual(master_rows,
-                             [['UNIQUE', 'Dup', ['v'], 'NODE', 'FAILED']])
-        self.env.assertEqual(replica_rows, master_rows)
+        assert master_rows == [['UNIQUE', 'Dup', ['v'], 'NODE', 'FAILED']]
+        assert replica_rows == master_rows
 
     def test04_a_type_registered_by_a_constraint_does_not_stick_to_deleted_edges(self):
         # #3244. A constraint on a relationship type nothing uses yet registers
@@ -131,12 +125,8 @@ class testEffects_01_ConstraintAsEffect(_EffectsBase):
         self.wait_for_replica_offset()
 
         for g in (master, replica):
-            self.env.assertEqual(
-                g.ro_query("MATCH ()-[r]->() RETURN id(r), type(r)").result_set,
-                [[0, 'C']])
-            self.env.assertEqual(
-                g.ro_query("MATCH ()-[r:A]->() RETURN count(r)").result_set,
-                [[0]])
+            assert g.ro_query("MATCH ()-[r]->() RETURN id(r), type(r)").result_set == [[0, 'C']]
+            assert g.ro_query("MATCH ()-[r:A]->() RETURN count(r)").result_set == [[0]]
 
 
 #-----------------------------------------------------------------------------
@@ -162,9 +152,10 @@ class testEffects_02_ConstraintConvergence(_EffectsBase):
     # before the command returns and there is nothing to re-announce.
     BIG = 10_500
 
-    def __init__(self):
-        self._setup()
-        self.start_monitor('GRAPH.EFFECT', 'GRAPH.CONSTRAINT')
+    @classmethod
+    def setup_class(cls):
+        cls._setup()
+        cls.start_monitor('GRAPH.EFFECT', 'GRAPH.CONSTRAINT')
 
     def test01_two_announcements_leave_exactly_one_constraint(self):
         self.set_effects_config()
@@ -175,7 +166,7 @@ class testEffects_02_ConstraintConvergence(_EffectsBase):
         self.monitor_mark()
         res = create_mandatory_node_constraint(self.master_graph, 'Big', 'v')
         # the command returns before validation finishes
-        self.env.assertEqual(res, 'PENDING')
+        assert res == 'PENDING'
 
         master_rows  = self.wait_for_constraint_settled(self.master_graph,  'Big')
         replica_rows = self.wait_for_constraint_settled(self.replica_graph, 'Big')
@@ -190,18 +181,15 @@ class testEffects_02_ConstraintConvergence(_EffectsBase):
         #
         # MANDATORY needs no supporting index, so these two are the whole
         # window.
-        self.env.assertEqual(
-            self.constraint_announcements(window, self.GRAPH_ID),
-            [('MANDATORY', 'NODE', 'UNDER_CONSTRUCTION'),
-             ('MANDATORY', 'NODE', 'OPERATIONAL')])
-        self.env.assertEqual(self.count_in(window, 'GRAPH.EFFECT'), 2)
-        self.env.assertEqual(self.count_in(window, 'GRAPH.CONSTRAINT'), 0)
+        assert self.constraint_announcements(window, self.GRAPH_ID) == [('MANDATORY', 'NODE', 'UNDER_CONSTRUCTION'),
+             ('MANDATORY', 'NODE', 'OPERATIONAL')]
+        assert self.count_in(window, 'GRAPH.EFFECT') == 2
+        assert self.count_in(window, 'GRAPH.CONSTRAINT') == 0
 
         # the convergence property — one constraint, not two, at the settled
         # status and not stuck pending
-        self.env.assertEqual(master_rows,
-                             [['MANDATORY', 'Big', ['v'], 'NODE', 'OPERATIONAL']])
-        self.env.assertEqual(replica_rows, master_rows)
+        assert master_rows == [['MANDATORY', 'Big', ['v'], 'NODE', 'OPERATIONAL']]
+        assert replica_rows == master_rows
         self.assert_agree(
             "CALL db.constraints() YIELD label WHERE label = 'Big' RETURN count(1)",
             [[1]])
@@ -220,9 +208,8 @@ class testEffects_02_ConstraintConvergence(_EffectsBase):
         master_rows  = self.wait_for_constraint_settled(self.master_graph,  'BigU')
         replica_rows = self.wait_for_constraint_settled(self.replica_graph, 'BigU')
 
-        self.env.assertEqual(master_rows,
-                             [['UNIQUE', 'BigU', ['u'], 'NODE', 'OPERATIONAL']])
-        self.env.assertEqual(replica_rows, master_rows)
+        assert master_rows == [['UNIQUE', 'BigU', ['u'], 'NODE', 'OPERATIONAL']]
+        assert replica_rows == master_rows
         self.assert_agree(
             "CALL db.constraints() YIELD label WHERE label = 'BigU' RETURN count(1)",
             [[1]])
@@ -230,9 +217,9 @@ class testEffects_02_ConstraintConvergence(_EffectsBase):
         # the constraint is enforced on the primary...
         try:
             self.master_graph.query("CREATE (:BigU {u: 1})")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("unique constraint violation", str(e))
+            assert "unique constraint violation" in str(e)
 
         wait_for_indices_to_sync(self.master_graph)
         wait_for_indices_to_sync(self.replica_graph)
@@ -259,14 +246,15 @@ class testEffects_04_IndexAndConstraint(_EffectsBase):
         wait_for_indices_to_sync(self.replica_graph)
         m_idx = list_indicies(self.master_graph).result_set
         r_idx = list_indicies(self.replica_graph).result_set
-        self.env.assertEqual(r_idx, m_idx)
+        assert r_idx == m_idx
         m_con = list_constraints(self.master_graph)
         r_con = list_constraints(self.replica_graph)
-        self.env.assertEqual(r_con, m_con)
+        assert r_con == m_con
         return m_idx, m_con
 
-    def __init__(self):
-        self._setup()
+    @classmethod
+    def setup_class(cls):
+        cls._setup()
 
     def test01_index_then_constraint_then_drops(self):
         self.query_and_sync(
@@ -276,8 +264,8 @@ class testEffects_04_IndexAndConstraint(_EffectsBase):
         create_node_range_index(self.master_graph, 'Person', 'email', sync=True)
         self.wait_for_replica_offset()
         idx, con = self._both_agree_on_schema()
-        self.env.assertEqual(len(idx), 1)
-        self.env.assertEqual(len(con), 0)
+        assert len(idx) == 1
+        assert len(con) == 0
 
         # 2. a unique constraint that depends on that index
         create_unique_node_constraint(self.master_graph, 'Person', 'email')
@@ -285,34 +273,34 @@ class testEffects_04_IndexAndConstraint(_EffectsBase):
         self.wait_for_constraint_settled(self.replica_graph, 'Person')
         self.wait_for_replica_offset()
         idx, con = self._both_agree_on_schema()
-        self.env.assertEqual(len(idx), 1)
-        self.env.assertEqual(len(con), 1)
-        self.env.assertEqual(con[0].status, 'OPERATIONAL')
+        assert len(idx) == 1
+        assert len(con) == 1
+        assert con[0].status == 'OPERATIONAL'
 
         # the index cannot be dropped while it supports the constraint, and
         # that refusal must leave both sides exactly as they were
         try:
             drop_node_range_index(self.master_graph, 'Person', 'email')
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("Index supports constraint", str(e))
+            assert "Index supports constraint" in str(e)
         self.wait_for_replica_offset()
         idx, con = self._both_agree_on_schema()
-        self.env.assertEqual(len(idx), 1)
-        self.env.assertEqual(len(con), 1)
+        assert len(idx) == 1
+        assert len(con) == 1
 
         # 3. drop the constraint, then the index
         drop_unique_node_constraint(self.master_graph, 'Person', 'email')
         self.wait_for_replica_offset()
         idx, con = self._both_agree_on_schema()
-        self.env.assertEqual(len(idx), 1)
-        self.env.assertEqual(len(con), 0)
+        assert len(idx) == 1
+        assert len(con) == 0
 
         drop_node_range_index(self.master_graph, 'Person', 'email')
         self.wait_for_replica_offset()
         idx, con = self._both_agree_on_schema()
-        self.env.assertEqual(len(idx), 0)
-        self.env.assertEqual(len(con), 0)
+        assert len(idx) == 0
+        assert len(con) == 0
 
         self.assert_graph_eq()
 
@@ -328,7 +316,7 @@ class testEffects_04_IndexAndConstraint(_EffectsBase):
 
         q = "MATCH (d:Doc {n: 1234}) RETURN d.tag"
         master_plan = str(self.master_graph.explain(q))
-        self.env.assertContains("Index Scan", master_plan)
+        assert "Index Scan" in master_plan
         # Every FalkorDB command carries Redis's `write` flag, GRAPH.EXPLAIN
         # included, so a read-only replica refuses it with READONLY. Lift the
         # flag only for the duration of the comparison — leaving the replica
@@ -338,7 +326,7 @@ class testEffects_04_IndexAndConstraint(_EffectsBase):
             replica_plan = str(self.replica_graph.explain(q))
         finally:
             self.replica.config_set("slave-read-only", "yes")
-        self.env.assertEqual(replica_plan, master_plan)
+        assert replica_plan == master_plan
         self.assert_agree(q, [['t' + str(1234 % 7)]])
 
         # a range scan over the whole index, not just one key
@@ -373,9 +361,10 @@ class testEffects_05_IndexDDLMechanism(_EffectsBase):
 
     GRAPH_ID = "effects_index_ddl"
 
-    def __init__(self):
-        self._setup()
-        self.start_monitor('GRAPH.EFFECT', 'GRAPH.QUERY', 'graph.query')
+    @classmethod
+    def setup_class(cls):
+        cls._setup()
+        cls.start_monitor('GRAPH.EFFECT', 'GRAPH.QUERY', 'graph.query')
 
     @staticmethod
     def _verbatim(window):
@@ -387,17 +376,16 @@ class testEffects_05_IndexDDLMechanism(_EffectsBase):
         self.master_graph.query("CREATE INDEX FOR (n:P) ON (n.name)")
         self.wait_for_replica_offset()
         window = self.monitor_mark()
-        self.env.assertEqual(self.count_in(window, 'GRAPH.EFFECT'), 1)
-        self.env.assertEqual(self._verbatim(window), 0)
+        assert self.count_in(window, 'GRAPH.EFFECT') == 1
+        assert self._verbatim(window) == 0
 
         self.monitor_mark()
         self.master_graph.query("DROP INDEX FOR (n:P) ON (n.name)")
         self.wait_for_replica_offset()
         window = self.monitor_mark()
-        self.env.assertEqual(self.count_in(window, 'GRAPH.EFFECT'), 1)
-        self.env.assertEqual(self._verbatim(window), 0)
-        self.env.assertEqual(list_indicies(self.replica_graph).result_set,
-                             list_indicies(self.master_graph).result_set)
+        assert self.count_in(window, 'GRAPH.EFFECT') == 1
+        assert self._verbatim(window) == 0
+        assert list_indicies(self.replica_graph).result_set == list_indicies(self.master_graph).result_set
 
     def test03_a_multi_attribute_statement_crosses_as_one_statement(self):
         # Every other index statement in this suite names a single attribute, so
@@ -423,10 +411,9 @@ class testEffects_05_IndexDDLMechanism(_EffectsBase):
         self.master_graph.query("CREATE INDEX FOR (n:Multi) ON (n.first, n.second)")
         self.wait_for_replica_offset()
         window = self.monitor_mark()
-        self.env.assertEqual(self.count_in(window, 'GRAPH.EFFECT'), 1)
-        self.env.assertEqual(self._verbatim(window), 0)
-        self.env.assertEqual(
-            self.leading_opcodes(window, self.GRAPH_ID), ['CREATE_INDEX'])
+        assert self.count_in(window, 'GRAPH.EFFECT') == 1
+        assert self._verbatim(window) == 0
+        assert self.leading_opcodes(window, self.GRAPH_ID) == ['CREATE_INDEX']
 
         # Both attributes arrived, in the statement's order.
         q = ("CALL db.indexes() YIELD label, properties "
@@ -440,10 +427,9 @@ class testEffects_05_IndexDDLMechanism(_EffectsBase):
         self.master_graph.query("DROP INDEX FOR (n:Multi) ON (n.first, n.second)")
         self.wait_for_replica_offset()
         window = self.monitor_mark()
-        self.env.assertEqual(self.count_in(window, 'GRAPH.EFFECT'), 1)
-        self.env.assertEqual(self._verbatim(window), 0)
-        self.env.assertEqual(
-            self.leading_opcodes(window, self.GRAPH_ID), ['DROP_INDEX'])
+        assert self.count_in(window, 'GRAPH.EFFECT') == 1
+        assert self._verbatim(window) == 0
+        assert self.leading_opcodes(window, self.GRAPH_ID) == ['DROP_INDEX']
         self.assert_agree(
             "CALL db.indexes() YIELD label WHERE label = 'Multi' RETURN count(*)",
             [[0]])
@@ -457,8 +443,8 @@ class testEffects_05_IndexDDLMechanism(_EffectsBase):
         self.wait_for_replica_offset()
         window = self.monitor_mark()
         # the case v2 had to send verbatim
-        self.env.assertEqual(self.count_in(window, 'GRAPH.EFFECT'), 1)
-        self.env.assertEqual(self._verbatim(window), 0)
+        assert self.count_in(window, 'GRAPH.EFFECT') == 1
+        assert self._verbatim(window) == 0
 
         # and the map itself round-tripped, rather than the replica falling back
         # to a default-configured fulltext index
@@ -490,8 +476,9 @@ class testEffects_06_ConstraintSettlingRaces(_EffectsBase):
     N = 1_000_000
     PROPS = ('a', 'b', 'c')
 
-    def __init__(self):
-        self._setup()
+    @classmethod
+    def setup_class(cls):
+        cls._setup()
 
     def _build(self):
         self.set_effects_config()
@@ -507,7 +494,7 @@ class testEffects_06_ConstraintSettlingRaces(_EffectsBase):
         res = self.master_graph.execute_command(
             "GRAPH.CONSTRAINT", "CREATE", self.GRAPH_ID, "UNIQUE", "NODE",
             "Huge", "PROPERTIES", len(self.PROPS), *self.PROPS)
-        self.env.assertEqual(res, 'PENDING')
+        assert res == 'PENDING'
 
     def test01_a_paused_escalation_is_retried_not_abandoned(self):
         # The settling thread has to become a writer to publish the outcome, and
@@ -519,22 +506,17 @@ class testEffects_06_ConstraintSettlingRaces(_EffectsBase):
         # Inside the validation window, so the escalation at the end of it is the
         # call that gets refused.
         self.master.execute_command("CLIENT", "PAUSE", 3000, "WRITE")
-        self.env.assertEqual(
-            self.constraint_rows(self.master_graph, 'Huge'),
-            [['UNIQUE', 'Huge', list(self.PROPS), 'NODE', 'UNDER CONSTRUCTION']],
-            message="the pause must land while the constraint is still building")
+        assert self.constraint_rows(self.master_graph, 'Huge') == [['UNIQUE', 'Huge', list(self.PROPS), 'NODE', 'UNDER CONSTRUCTION']], "the pause must land while the constraint is still building"
 
         # It waits the window out and settles. The timeout is well past the 3s
         # pause, so a failure here means it gave up rather than that it was slow.
         settled = self.wait_for_constraint_settled(self.master_graph, 'Huge')
-        self.env.assertEqual(
-            settled, [['UNIQUE', 'Huge', list(self.PROPS), 'NODE', 'OPERATIONAL']])
+        assert settled == [['UNIQUE', 'Huge', list(self.PROPS), 'NODE', 'OPERATIONAL']]
 
         # And the replica hears the settled status, so the retry re-announces
         # rather than only fixing the master.
         self.wait_for_replica_offset()
-        self.env.assertEqual(
-            self.wait_for_constraint_settled(self.replica_graph, 'Huge'), settled)
+        assert self.wait_for_constraint_settled(self.replica_graph, 'Huge') == settled
 
         # It really is enforcing now, not merely labelled OPERATIONAL.
         rejected = None
@@ -542,9 +524,7 @@ class testEffects_06_ConstraintSettlingRaces(_EffectsBase):
             self.master_graph.query("CREATE (:Huge {a: 1, b: 1, c: 1})")
         except Exception as e:
             rejected = str(e).lower()
-        self.env.assertTrue(
-            rejected is not None and "unique constraint violation" in rejected,
-            message=f"a duplicate must be rejected, got {rejected!r}")
+        assert rejected is not None and "unique constraint violation" in rejected, f"a duplicate must be rejected, got {rejected!r}"
 
     def test02_a_drop_during_validation_is_not_resurrected(self):
         # `drop_constraint` has no UNDER CONSTRUCTION guard, and
@@ -652,13 +632,13 @@ class testEffects_06_ConstraintSettlingRaces(_EffectsBase):
             time.sleep(0.05)
 
         # Gone on both sides and not recreated behind our backs.
-        self.env.assertEqual(self.master.exists(self.GRAPH_ID), 0)
-        self.env.assertEqual(self.replica.exists(self.GRAPH_ID), 0)
+        assert self.master.exists(self.GRAPH_ID) == 0
+        assert self.replica.exists(self.GRAPH_ID) == 0
 
         # Both servers are still healthy — a panic in that thread would abort the
         # process, and the panic hook in module_init exits.
-        self.env.assertEqual(self.master.ping(), True)
-        self.env.assertEqual(self.replica.ping(), True)
+        assert self.master.ping() == True
+        assert self.replica.ping() == True
 
         # And the pair still replicates, so nothing was left wedged.
         self.master_graph.query("CREATE (:After {v: 1})")
@@ -688,8 +668,9 @@ class testEffects_03_ImplicitIndexes(_EffectsBase):
 
     GRAPH_ID = "effects_derived_indexes"
 
-    def __init__(self):
-        self._setup()
+    @classmethod
+    def setup_class(cls):
+        cls._setup()
 
     def _assert_uses_index(self, q, op):
         # Otherwise the assertions below pass on a full scan and prove nothing
@@ -706,7 +687,7 @@ class testEffects_03_ImplicitIndexes(_EffectsBase):
         # extent that the replica's planner makes the same choice, which is an
         # inference. `test04` closes that hole: a fulltext procedure reads the
         # index and nothing else, so there is no plan to infer about.
-        self.env.assertContains(op, str(self.master_graph.explain(q)))
+        assert op in str(self.master_graph.explain(q))
 
     def test01_a_second_label_index_the_query_never_mentioned(self):
         self.set_effects_config()
@@ -723,7 +704,7 @@ class testEffects_03_ImplicitIndexes(_EffectsBase):
 
         # only :A is named, and only the :A:B node and the :A node match
         res = self.query_and_sync("MATCH (n:A) SET n.x = 2")
-        self.env.assertEqual(res.properties_set, 2)
+        assert res.properties_set == 2
 
         # B's index has to have followed the :A:B node to its new value. The
         # sharp assertion is the second one: a stale index still holds x = 1,
@@ -755,7 +736,7 @@ class testEffects_03_ImplicitIndexes(_EffectsBase):
 
         # untyped — the query never says R
         res = self.query_and_sync("MATCH ()-[r]->() SET r.x = 2")
-        self.env.assertEqual(res.properties_set, 2)
+        assert res.properties_set == 2
 
         self.assert_agree(by_r, [[2]], params={'v': 2})
         self.assert_agree(by_r, [[0]], params={'v': 1})
@@ -779,7 +760,7 @@ class testEffects_03_ImplicitIndexes(_EffectsBase):
             "MATCH ()-[r:IX]->() WHERE r.x > 10 RETURN count(r)", [[10]])
 
         res = self.query_and_sync("MATCH ()-[r:IX|NOIX]->() SET r.x = r.x + 100")
-        self.env.assertEqual(res.properties_set, 40)
+        assert res.properties_set == 40
 
         self.assert_agree(
             "MATCH ()-[r:IX]->() WHERE r.x > 110 RETURN count(r)", [[10]])
@@ -813,7 +794,7 @@ class testEffects_03_ImplicitIndexes(_EffectsBase):
 
         # only :FA is named; :FB's index has to follow the same node
         res = self.query_and_sync("MATCH (n:FA) SET n.body = 'omega'")
-        self.env.assertEqual(res.properties_set, 1)
+        assert res.properties_set == 1
 
         self.assert_agree(probe, [[1]], params={'t': 'omega'})
         # and the old term is gone from it — a stale index still answers 'alpha'
@@ -848,7 +829,7 @@ class testEffects_03_ImplicitIndexes(_EffectsBase):
 
         # only :DFA is named
         res = self.query_and_sync("MATCH (n:DFA) DELETE n")
-        self.env.assertEqual(res.nodes_deleted, 1)
+        assert res.nodes_deleted == 1
 
         # gone from :DFB's index too, and the :DFB-only node is untouched
         self.assert_agree(probe, [[0]], params={'t': 'alpha'})

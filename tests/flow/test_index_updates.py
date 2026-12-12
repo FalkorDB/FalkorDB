@@ -14,13 +14,15 @@ node_ctr = 0
 
 
 class testIndexUpdatesFlow(FlowTestsBase):
-    def __init__(self):
-        self.env, self.db = Env()
-        self.graph = self.db.select_graph(GRAPH_ID)
-        self.populate_graph()
-        self.build_indices()
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
+        cls.graph = cls.db.select_graph(GRAPH_ID)
+        cls.populate_graph()
+        cls.build_indices()
 
-    def new_node(self):
+    @classmethod
+    def new_node(cls):
         return Node(labels = labels[node_ctr % 2],
                     properties = {'unique': node_ctr,
                                   'group': random.choice(groups),
@@ -28,26 +30,28 @@ class testIndexUpdatesFlow(FlowTestsBase):
                                   'intval': random.randint(1, 10000),
                                   'stringval': ''.join(random.choice(string.ascii_lowercase) for x in range(6))})
 
-    def populate_graph(self):
+    @classmethod
+    def populate_graph(cls):
         global node_ctr
         nodes = []
         for i in range(1000):
-            nodes.append(self.new_node())
+            nodes.append(cls.new_node())
             node_ctr += 1
         nodes_str = [str(node) for node in nodes]
-        self.graph.query(f"CREATE {','.join(nodes_str)}")
+        cls.graph.query(f"CREATE {','.join(nodes_str)}")
 
-    def build_indices(self):
+    @classmethod
+    def build_indices(cls):
         for field in fields:
-            self.graph.create_node_range_index('label_a', field)
-            self.graph.create_node_range_index('label_b', field)
-        wait_for_indices_to_sync(self.graph)
+            cls.graph.create_node_range_index('label_a', field)
+            cls.graph.create_node_range_index('label_b', field)
+        wait_for_indices_to_sync(cls.graph)
 
     # Validate that all properties are indexed
     def validate_indexed(self):
         for field in fields:
             resp = str(self.graph.explain(f"MATCH (a:label_a) WHERE a.{field} > 0 RETURN a"))
-            self.env.assertContains('Node By Index Scan', resp)
+            assert 'Node By Index Scan' in resp
 
     # So long as 'unique' is not modified, label_a.unique will always be even and label_b.unique will always be odd
     def validate_unique(self):
@@ -55,38 +59,38 @@ class testIndexUpdatesFlow(FlowTestsBase):
         # Remove the header
         result.result_set.pop(0)
         for val in result.result_set:
-            self.env.assertEqual(int(float(val[0])) % 2, 0)
+            assert int(float(val[0])) % 2 == 0
 
         result = self.graph.query("MATCH (b:label_b) RETURN b.unique")
         # Remove the header
         result.result_set.pop(0)
         for val in result.result_set:
-            self.env.assertEqual(int(float(val[0])) % 2, 1)
+            assert int(float(val[0])) % 2 == 1
 
     # The index scan ought to return identical results to a label scan over the same range of values.
     def validate_doubleval(self):
         for label in labels:
             resp = str(self.graph.explain(f"MATCH (a:{label}) WHERE a.doubleval < 100 RETURN a.doubleval ORDER BY a.doubleval"))
-            self.env.assertContains('Node By Index Scan', resp)
+            assert 'Node By Index Scan' in resp
             indexed_result = self.graph.query("""MATCH (a:%s) WHERE a.doubleval < 100 RETURN a.doubleval ORDER BY a.doubleval""" % (label))
             scan_result = self.graph.query("""MATCH (a:%s) RETURN a.doubleval ORDER BY a.doubleval""" % (label))
 
-            self.env.assertEqual(len(indexed_result.result_set), len(scan_result.result_set))
+            assert len(indexed_result.result_set) == len(scan_result.result_set)
             # Collect any elements between the two result sets that fail a string comparison
             # so that we may compare them as doubles (specifically, -0 and 0 should be considered equal)
             differences = [[i[0], j[0]] for i, j in zip(indexed_result.result_set, scan_result.result_set) if i != j]
             for pair in differences:
-                self.env.assertEqual(float(pair[0]), float(pair[1]))
+                assert float(pair[0]) == float(pair[1])
 
     # The intval property can be assessed similar to doubleval, but the result sets should be identical
     def validate_intval(self):
         for label in labels:
             resp = str(self.graph.explain(f"MATCH (a:{label}) WHERE a.intval > 0 RETURN a.intval ORDER BY a.intval"))
-            self.env.assertContains('Node By Index Scan', resp)
+            assert 'Node By Index Scan' in resp
             indexed_result = self.graph.query(f"MATCH (a:{label}) WHERE a.intval > 0 RETURN a.intval ORDER BY a.intval")
             scan_result = self.graph.query(f"MATCH (a:{label}) RETURN a.intval ORDER BY a.intval")
 
-            self.env.assertEqual(indexed_result.result_set, scan_result.result_set)
+            assert indexed_result.result_set == scan_result.result_set
 
     # Validate a series of premises to ensure that the graph has not been modified unexpectedly
     def validate_state(self):
@@ -98,7 +102,7 @@ class testIndexUpdatesFlow(FlowTestsBase):
     # Modify a property, triggering updates to all nodes in two indices
     def test01_full_property_update(self):
         result = self.graph.query("MATCH (a) SET a.doubleval = a.doubleval + 1.1")
-        self.env.assertEqual(result.properties_set, 1000)
+        assert result.properties_set == 1000
         # Verify that index scans still function and return correctly
         self.validate_state()
 
@@ -125,13 +129,13 @@ class testIndexUpdatesFlow(FlowTestsBase):
         # Delete nodes one at a time
         for i in range(0, 100, 2):
             result = self.graph.query("MATCH (a) WHERE ID(a) = %d DELETE a" % (i))
-            self.env.assertEqual(result.nodes_deleted, 1)
+            assert result.nodes_deleted == 1
             node_ctr -= 1
         self.validate_state()
 
         # Delete all nodes matching a filter
         result = self.graph.query("MATCH (a:label_a) WHERE a.group = 'Group A' DELETE a")
-        self.env.assertGreater(result.nodes_deleted, 0)
+        assert result.nodes_deleted > 0
         self.validate_state()
 
     def test05_unindexed_property_update(self):
@@ -144,32 +148,32 @@ class testIndexUpdatesFlow(FlowTestsBase):
         query = f"""MATCH (a {{unique: {unique_prop} }}) SET a.unindexed = 5, a.unique = {unique_prop} RETURN a.unindexed, a.unique"""
         result = self.graph.query(query)
         expected_result = [[5, unique_prop]]
-        self.env.assertEqual(result.result_set, expected_result)
-        self.env.assertEqual(result.properties_set, 1)
+        assert result.result_set == expected_result
+        assert result.properties_set == 1
 
     # Validate that after deleting an indexed property, that property can no longer be found in the index.
     def test06_remove_indexed_prop(self):
         # Create a new node with a single indexed property
         query = """CREATE (:NEW {v: 5})"""
         result = self.graph.query(query)
-        self.env.assertEqual(result.properties_set, 1)
-        self.env.assertEqual(result.labels_added, 1)
+        assert result.properties_set == 1
+        assert result.labels_added == 1
         create_node_range_index(self.graph, 'NEW', 'v', sync=True)
 
         # Delete the entity's property
         query = """MATCH (a:NEW {v: 5}) SET a.v = NULL"""
         result = self.graph.query(query)
-        self.env.assertEqual(result.properties_set, 0)
-        self.env.assertEqual(result.properties_removed, 1)
+        assert result.properties_set == 0
+        assert result.properties_removed == 1
 
         # Query the index for the entity
         query = """MATCH (a:NEW {v: 5}) RETURN a"""
         plan = str(self.graph.explain(query))
-        self.env.assertContains("Node By Index Scan", plan)
+        assert "Node By Index Scan" in plan
         result = self.graph.query(query)
         # No entities should be returned
         expected_result = []
-        self.env.assertEqual(result.result_set, expected_result)
+        assert result.result_set == expected_result
 
     # Validate that when a label has both exact-match and full-text indexes
     # on different properties, an update operation checks all indexes to
@@ -183,20 +187,20 @@ class testIndexUpdatesFlow(FlowTestsBase):
 
         # Add a full-text index on the property
         result = create_node_fulltext_index(self.graph, 'label_a', 'group', sync=True)
-        self.env.assertEqual(result.indices_created, 1)
+        assert result.indices_created == 1
 
         # Modify the values of the property
         result = self.graph.query("MATCH (a:label_a) WHERE a.group = 'Group C' SET a.group = 'Group NEW'")
         modified_count = result.properties_set
-        self.env.assertGreater(modified_count, 0)
+        assert modified_count > 0
 
         # Validate that the full-text index reflects the update
         result = self.graph.query("CALL db.idx.fulltext.queryNodes('label_a', 'Group NEW')")
-        self.env.assertEqual(len(result.result_set), modified_count)
+        assert len(result.result_set) == modified_count
 
         # Validate that the previous value has been removed
         result = self.graph.query("CALL db.idx.fulltext.queryNodes('label_a', 'Group C')")
-        self.env.assertEqual(len(result.result_set), 0)
+        assert len(result.result_set) == 0
 
     # A query that fails *after* an inner Commit already published index documents
     # must leave nothing behind: the rollback discards the entities those documents
@@ -210,17 +214,17 @@ class testIndexUpdatesFlow(FlowTestsBase):
         try:
             self.graph.query(
                 "CREATE (n:RB {v: 1}) WITH n UNWIND [1, 0] AS d RETURN n.v / d")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("Division by zero", str(e))
+            assert "Division by zero" in str(e)
 
         # The node itself is rolled back ...
         result = self.graph.query("MATCH (n:RB) RETURN count(n)")
-        self.env.assertEqual(result.result_set[0][0], 0)
+        assert result.result_set[0][0] == 0
 
         # ... and so is its index document (an index scan must not find a phantom).
         result = self.graph.query("MATCH (n:RB) WHERE n.v = 1 RETURN count(n)")
-        self.env.assertEqual(result.result_set[0][0], 0)
+        assert result.result_set[0][0] == 0
 
     # The undo for a failed *update* must restore the previous document, not delete
     # it: the entity still exists with its old value, so deleting would drop a live
@@ -230,27 +234,27 @@ class testIndexUpdatesFlow(FlowTestsBase):
         self.graph.query("CREATE (:RBU {v: 10})")
 
         result = self.graph.query("MATCH (n:RBU) WHERE n.v = 10 RETURN count(n)")
-        self.env.assertEqual(result.result_set[0][0], 1)
+        assert result.result_set[0][0] == 1
 
         try:
             self.graph.query(
                 """MATCH (n:RBU) WHERE n.v = 10 SET n.v = 20
                    WITH n UNWIND [1, 0] AS d RETURN n.v / d""")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("Division by zero", str(e))
+            assert "Division by zero" in str(e)
 
         # The old value is still indexed ...
         result = self.graph.query("MATCH (n:RBU) WHERE n.v = 10 RETURN count(n)")
-        self.env.assertEqual(result.result_set[0][0], 1)
+        assert result.result_set[0][0] == 1
 
         # ... the rolled-back new value is not ...
         result = self.graph.query("MATCH (n:RBU) WHERE n.v = 20 RETURN count(n)")
-        self.env.assertEqual(result.result_set[0][0], 0)
+        assert result.result_set[0][0] == 0
 
         # ... and the graph agrees with the index.
         result = self.graph.query("MATCH (n:RBU) RETURN n.v")
-        self.env.assertEqual(result.result_set, [[10]])
+        assert result.result_set == [[10]]
 
     # An index scan above a nested Commit must see what an earlier part of the same
     # query wrote (read-your-own-writes across a write -> read boundary).
@@ -262,10 +266,10 @@ class testIndexUpdatesFlow(FlowTestsBase):
         result = self.graph.query(
             """CREATE (n:RYOW {v: 77}) WITH n
                MATCH (m:RYOW) WHERE m.v = 77 CREATE (:RYOW {v: 78})""")
-        self.env.assertEqual(result.nodes_created, 2)
+        assert result.nodes_created == 2
 
         result = self.graph.query("MATCH (n:RYOW) WHERE n.v = 78 RETURN count(n)")
-        self.env.assertEqual(result.result_set[0][0], 1)
+        assert result.result_set[0][0] == 1
 
     # A query that publishes index documents and then fails must not disturb a
     # background index population running over the same graph version.
@@ -285,9 +289,9 @@ class testIndexUpdatesFlow(FlowTestsBase):
         for _ in range(300):
             try:
                 g.query("CREATE (n:PopRace {v: -1}) WITH n UNWIND [1, 0] AS d RETURN 1/d")
-                self.env.assertTrue(False)
+                assert False
             except ResponseError as e:
-                self.env.assertContains("Division by zero", str(e))
+                assert "Division by zero" in str(e)
             status = g.ro_query(
                 "CALL db.indexes() YIELD status RETURN status").result_set
             if status and status[0][0] == 'OPERATIONAL':
@@ -299,9 +303,9 @@ class testIndexUpdatesFlow(FlowTestsBase):
         # The index holds exactly the committed nodes: no phantom document for the
         # rolled-back `v: -1`, and nothing dropped by the resync either.
         result = g.query("MATCH (n:PopRace) WHERE n.v = -1 RETURN count(n)")
-        self.env.assertEqual(result.result_set[0][0], 0)
+        assert result.result_set[0][0] == 0
         result = g.query("MATCH (n:PopRace) WHERE n.v > 0 RETURN count(n)")
-        self.env.assertEqual(result.result_set[0][0], 20000)
+        assert result.result_set[0][0] == 20000
         g.delete()
 
     # Rolling back a failed query must restore the edge index exactly, also when the
@@ -324,21 +328,21 @@ class testIndexUpdatesFlow(FlowTestsBase):
                        MATCH (c:C), (d:D) CREATE (c)-[:R {w: 1}]->(d)
                        WITH 1 AS x
                        RETURN 1 / 0""")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("Division by zero", str(e))
+            assert "Division by zero" in str(e)
 
         expected = [['a', 0, 'b']]
         # the index scan sees only the committed edge ...
         query = "MATCH (s)-[r:R]->(t) WHERE r.w = 1 RETURN s.n, id(r), t.n"
         plan = str(g.explain(query))
-        self.env.assertContains("Edge By Index Scan", plan)
-        self.env.assertEqual(g.query(query).result_set, expected)
+        assert "Edge By Index Scan" in plan
+        assert g.query(query).result_set == expected
 
         # ... as a full scan does
         query = "MATCH (s)-[r:R]->(t) WHERE r.w + 0 = 1 RETURN s.n, id(r), t.n"
-        self.env.assertNotContains("Edge By Index Scan", str(g.explain(query)))
-        self.env.assertEqual(g.query(query).result_set, expected)
+        assert "Edge By Index Scan" not in str(g.explain(query))
+        assert g.query(query).result_set == expected
 
         # the id reused by an edge of another type, between the same endpoints:
         # the committed R document stays, the S one is deleted
@@ -349,15 +353,15 @@ class testIndexUpdatesFlow(FlowTestsBase):
                        MATCH (a:A), (b:B) CREATE (a)-[:S {w: 1}]->(b)
                        WITH 1 AS x
                        RETURN 1 / 0""")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("Division by zero", str(e))
+            assert "Division by zero" in str(e)
 
         query = "MATCH (s)-[r:R]->(t) WHERE r.w = 1 RETURN s.n, id(r), t.n"
-        self.env.assertEqual(g.query(query).result_set, expected)
+        assert g.query(query).result_set == expected
         query = "MATCH (s)-[r:S]->(t) WHERE r.w = 1 RETURN s.n, id(r), t.n"
-        self.env.assertContains("Edge By Index Scan", str(g.explain(query)))
-        self.env.assertEqual(g.query(query).result_set, [])
+        assert "Edge By Index Scan" in str(g.explain(query))
+        assert g.query(query).result_set == []
 
         # the replacement edge is deleted again by the segment that then fails: the
         # failure comes from the Commit itself, before that deletion is published,
@@ -370,13 +374,13 @@ class testIndexUpdatesFlow(FlowTestsBase):
                        WITH 1 AS x
                        MATCH ()-[r:R]->() DELETE r
                        CREATE (:K)""")
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("mandatory constraint violation", str(e))
+            assert "mandatory constraint violation" in str(e)
 
         query = "MATCH (s)-[r:R]->(t) WHERE r.w = 1 RETURN s.n, id(r), t.n"
-        self.env.assertContains("Edge By Index Scan", str(g.explain(query)))
-        self.env.assertEqual(g.query(query).result_set, expected)
+        assert "Edge By Index Scan" in str(g.explain(query))
+        assert g.query(query).result_set == expected
 
     def _build_while_writing(self, g, acked, create):
         # Starts the build once the writer has had a mutation acknowledged, polls until the index is
@@ -387,7 +391,7 @@ class testIndexUpdatesFlow(FlowTestsBase):
         # build, not before CREATE INDEX returned and not in the sleep after the build finished.
         deadline = time.monotonic() + 60
         while not acked:
-            self.env.assertLess(time.monotonic(), deadline, message="the writer made no progress")
+            assert time.monotonic() < deadline, "the writer made no progress"
             time.sleep(0.01)
         create()
         created = time.monotonic()
@@ -399,7 +403,7 @@ class testIndexUpdatesFlow(FlowTestsBase):
             if g.ro_query(q).result_set[0][0] == 0:
                 break
             still_building = polled
-            self.env.assertLess(polled, deadline, message="the index was not operational in 300 s")
+            assert polled < deadline, "the index was not operational in 300 s"
             time.sleep(0.005)
         return sum(1 for t in list(acked) if created < t <= still_building)
 
@@ -447,20 +451,20 @@ class testIndexUpdatesFlow(FlowTestsBase):
             finally:
                 stop.set()
                 t.join(timeout=60)
-            self.env.assertFalse(t.is_alive(), message="writer thread did not stop")
-            self.env.assertEqual(errors, [])
+            assert not t.is_alive(), "writer thread did not stop"
+            assert errors == []
 
             # every value's index count agrees with a label scan
             for v, expected in g.ro_query(
                     "MATCH (n:PW) RETURN n.v, count(n) ORDER BY n.v").result_set:
                 q = "MATCH (n:PW) WHERE n.v = $v RETURN count(n)"
-                self.env.assertIn("Node By Index Scan", str(g.explain(q, {'v': v})))
+                assert "Node By Index Scan" in str(g.explain(q, {'v': v}))
                 actual = g.ro_query(q, {'v': v}).result_set[0][0]
-                self.env.assertEqual(actual, expected, message=f"v = {v}")
+                assert actual == expected, f"v = {v}"
 
             g.query("DROP INDEX FOR (n:PW) ON (n.v)")
         # Without it the rounds above could all have run before or after the build.
-        self.env.assertGreater(overlapped, 0, message="no write was acknowledged during a build")
+        assert overlapped > 0, "no write was acknowledged during a build"
         g.delete()
 
     def test15_concurrent_edge_writes_during_index_population(self):
@@ -503,19 +507,19 @@ class testIndexUpdatesFlow(FlowTestsBase):
             finally:
                 stop.set()
                 t.join(timeout=60)
-            self.env.assertFalse(t.is_alive(), message="writer thread did not stop")
-            self.env.assertEqual(errors, [])
+            assert not t.is_alive(), "writer thread did not stop"
+            assert errors == []
 
             # every value's index count agrees with an edge scan
             for v, expected in g.ro_query(
                     "MATCH ()-[r:PR]->() RETURN r.v, count(r) ORDER BY r.v").result_set:
                 q = "MATCH ()-[r:PR]->() WHERE r.v = $v RETURN count(r)"
-                self.env.assertIn("Edge By Index Scan", str(g.explain(q, {'v': v})))
+                assert "Edge By Index Scan" in str(g.explain(q, {'v': v}))
                 actual = g.ro_query(q, {'v': v}).result_set[0][0]
-                self.env.assertEqual(actual, expected, message=f"v = {v}")
+                assert actual == expected, f"v = {v}"
 
             drop_edge_range_index(g, 'PR', 'v')
-        self.env.assertGreater(overlapped, 0, message="no write was acknowledged during a build")
+        assert overlapped > 0, "no write was acknowledged during a build"
         g.delete()
 
     def test16_index_scan_sees_attributes_set_earlier_in_the_query(self):
@@ -543,9 +547,9 @@ class testIndexUpdatesFlow(FlowTestsBase):
         data = "CREATE (:PS {v: 0})"
         expected = run('pending_scan_truth', False, data, make, node_queries)
         actual = run('pending_scan_index', True, data, make, node_queries)
-        self.env.assertEqual(actual, expected)
-        self.env.assertEqual(expected[0], [[1]])
-        self.env.assertEqual(expected[1], [[1]])
+        assert actual == expected
+        assert expected[0] == [[1]]
+        assert expected[1] == [[1]]
 
         edge_queries = [
             "MATCH ()-[r:PR]->() SET r.v = 5 WITH r MATCH ()-[m:PR]->() WHERE m.v = 5 RETURN count(m)",
@@ -556,8 +560,8 @@ class testIndexUpdatesFlow(FlowTestsBase):
         data = "CREATE (:PE)-[:PR {v: 0}]->(:PE)"
         expected = run('pending_edge_scan_truth', False, data, make, edge_queries)
         actual = run('pending_edge_scan_index', True, data, make, edge_queries)
-        self.env.assertEqual(actual, expected)
-        self.env.assertEqual(expected[2], [[1]])
+        assert actual == expected
+        assert expected[2] == [[1]]
 
     def test20_merge_after_set_enumerates_only_the_columns_it_scans(self):
         # A node SET earlier in the query is re-offered to a later MERGE's index scan only when the
@@ -582,14 +586,14 @@ class testIndexUpdatesFlow(FlowTestsBase):
             if indexed:
                 # One record per MERGE row, not one per row per updated node.
                 pending = g.profile(queries[0]).collect_operations("Include Pending")
-                self.env.assertEqual([op.records_produced for op in pending], [n])
+                assert [op.records_produced for op in pending] == [n]
             else:
                 g.query(queries[0])
             results.append([g.query(q).result_set for q in queries])
             g.delete()
-        self.env.assertEqual(results[1], results[0])
+        assert results[1] == results[0]
         # No MERGE created a node: each matched the one SET before it.
-        self.env.assertEqual(results[0][2][0][0], n)
+        assert results[0][2][0][0] == n
 
     def test19_distance_type_error_survives_a_null_operand(self):
         # A NULL or missing operand makes `distance()` null, but the other operand's type error
@@ -632,8 +636,8 @@ class testIndexUpdatesFlow(FlowTestsBase):
                 except ResponseError as e:
                     outcomes.append(str(e))
                 g.delete()
-            self.env.assertContains("Type mismatch", str(outcomes[0]), message=query)
-            self.env.assertEqual(outcomes[1], outcomes[0], message=query)
+            assert "Type mismatch" in str(outcomes[0]), query
+            assert outcomes[1] == outcomes[0], query
 
     def test18_edge_scan_keeps_a_raising_conjunct_and_staged_sets(self):
         # The edge counterpart of test17's array case, and a staged SET of an unindexed attribute
@@ -655,15 +659,15 @@ class testIndexUpdatesFlow(FlowTestsBase):
         data = "CREATE (:PE)-[:PX {a: 3}]->(:PE), (:PE)-[:PX {v: date('2020-01-01'), a: []}]->(:PE)"
         query = "MATCH ()-[r:PX]->() WHERE r.v = date('2020-01-01') AND 1 IN r.a RETURN count(r)"
         expected = outcome('edge_array_truth', False, data, query)
-        self.env.assertContains("Type mismatch", str(expected))
-        self.env.assertEqual(outcome('edge_array_index', True, data, query), expected)
+        assert "Type mismatch" in str(expected)
+        assert outcome('edge_array_index', True, data, query) == expected
 
         data = "UNWIND range(0, 49) AS i CREATE (:PM {id: i})"
         query = ("UNWIND range(0, 49) AS i MATCH (n:PM {id: i}) SET n.scratch = i "
                  "MERGE (m:PM {id: i}) RETURN count(m)")
         expected = outcome('merge_scratch_truth', False, data, query)
-        self.env.assertEqual(expected, [[50]])
-        self.env.assertEqual(outcome('merge_scratch_index', True, data, query), expected)
+        assert expected == [[50]]
+        assert outcome('merge_scratch_index', True, data, query) == expected
 
     def test17_invalid_distance_operand_raises_on_an_indexed_scan(self):
         # A property `distance()` rejects must reach the filter that raises the type error, as it
@@ -688,16 +692,16 @@ class testIndexUpdatesFlow(FlowTestsBase):
             return result
 
         expected = outcome('distance_operand_truth', False)
-        self.env.assertContains("Type mismatch", str(expected))
-        self.env.assertEqual(outcome('distance_operand_index', True), expected)
+        assert "Type mismatch" in str(expected)
+        assert outcome('distance_operand_index', True) == expected
 
         # A row the scan's own predicate rejects (here a missing `v`) must not hide another
         # conjunct's error: `1 IN n.a` over a property that is not a list is a type error.
         query = ("MATCH (n:PD) WHERE n.v = date('2020-01-01') AND 1 IN n.a RETURN count(n)")
         data = "CREATE (:PD {a: 3}), (:PD {v: date('2020-01-01'), a: []})"
         expected = outcome('array_operand_truth', False)
-        self.env.assertContains("Type mismatch", str(expected))
-        self.env.assertEqual(outcome('array_operand_index', True), expected)
+        assert "Type mismatch" in str(expected)
+        assert outcome('array_operand_index', True) == expected
 
 class testNativeOnlyFeedFlow(FlowTestsBase):
     # The native index is the only Range index, so nothing may also feed Range fields to
@@ -705,9 +709,10 @@ class testNativeOnlyFeedFlow(FlowTestsBase):
     # `indices_sz_mb` in GRAPH.MEMORY USAGE is what makes those feeds visible from a client:
     # RediSearch's own memory plus the native columns, which cost several times less than a
     # RediSearch copy of the same entries.
-    def __init__(self):
+    @classmethod
+    def setup_class(cls):
         # enableDebugCommand: the test reloads via DEBUG RELOAD, which redis refuses by default.
-        self.env, self.db = Env(enableDebugCommand=True)
+        cls.env, cls.db = Env(enableDebugCommand=True)
 
     def test01_native_only_build_feeds_no_range_fields_to_redisearch(self):
         key = 'native_only_feed'
@@ -737,8 +742,8 @@ class testNativeOnlyFeedFlow(FlowTestsBase):
 
         def answers(queries):
             for q, scan in queries:
-                self.env.assertContains(scan, str(g.explain(q)))
-                self.env.assertEqual(g.query(q).result_set, [[7]])
+                assert scan in str(g.explain(q))
+                assert g.query(q).result_set == [[7]]
 
         answers(written)
 
@@ -748,8 +753,8 @@ class testNativeOnlyFeedFlow(FlowTestsBase):
         # attribute (`n.v = 1 OR n.v > 7`), so that shape would not reach the scan.
         g.query("MATCH (n:NF {v: 7}) SET n.u = 3")
         declined = "MATCH (n:NF) WHERE n.v = 1 OR n.u = 3 RETURN count(n)"
-        self.env.assertContains("Node By Label Scan", str(g.explain(declined)))
-        self.env.assertEqual(g.query(declined).result_set, [[2]])
+        assert "Node By Label Scan" in str(g.explain(declined))
+        assert g.query(declined).result_set == [[2]]
 
         # The build after CREATE INDEX: the data exists before the indexes.
         g.query("UNWIND range(1, 50000) AS i CREATE (:NB {v: i})")
@@ -771,10 +776,10 @@ class testNativeOnlyFeedFlow(FlowTestsBase):
         def native_mb(entries):
             return entries * 32 // (1 << 20) + 1
 
-        self.env.assertLessEqual(after_nodes, native_mb(50000))
-        self.env.assertLessEqual(after_writes, native_mb(100000))
-        self.env.assertLessEqual(after_build, native_mb(200000))
-        self.env.assertLessEqual(after_reload, native_mb(200000))
+        assert after_nodes <= native_mb(50000)
+        assert after_writes <= native_mb(100000)
+        assert after_build <= native_mb(200000)
+        assert after_reload <= native_mb(200000)
         # Both builds, and the reload of what the writes filled, still leave an index the planner
         # uses and that answers.
         answers(written + built)
@@ -792,7 +797,7 @@ class testNativeOnlyFeedFlow(FlowTestsBase):
                 self.env.dumpAndReload()
             for label, v in [('NFT', 1), ('NFB', 2)]:
                 q = f"CALL db.idx.fulltext.queryNodes('{label}', 'needle') YIELD node RETURN node.v"
-                self.env.assertEqual(g.query(q).result_set, [[v]])
+                assert g.query(q).result_set == [[v]]
 
         # Removing the Fulltext value: with its Range field served natively, the entity's document
         # is left with no fields, and replacing the old document with that empty one is what takes
@@ -803,9 +808,9 @@ class testNativeOnlyFeedFlow(FlowTestsBase):
         node_q = "CALL db.idx.fulltext.queryNodes('NFT', 'needle') YIELD node RETURN node.v"
         edge_q = ("CALL db.idx.fulltext.queryRelationships('EFT', 'needle') YIELD relationship "
                   "RETURN relationship.w")
-        self.env.assertEqual(g.query(edge_q).result_set, [[1]])
+        assert g.query(edge_q).result_set == [[1]]
         g.query("MATCH (n:NFT) SET n.t = null")
         g.query("MATCH ()-[r:EFT]->() SET r.t = null")
-        self.env.assertEqual(g.query(node_q).result_set, [])
-        self.env.assertEqual(g.query(edge_q).result_set, [])
+        assert g.query(node_q).result_set == []
+        assert g.query(edge_q).result_set == []
         g.delete()

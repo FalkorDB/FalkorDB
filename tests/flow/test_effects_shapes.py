@@ -28,16 +28,17 @@ class testEffects_01_Shapes(_EffectsBase):
 
     GRAPH_ID = "effects_shapes"
 
-    def __init__(self):
-        self._setup()
+    @classmethod
+    def setup_class(cls):
+        cls._setup()
 
     def test01_multi_label_nodes(self):
         # Three label sets in one CREATE is three record partitions: the writer
         # groups by label set, so this is the smallest query that exercises
         # partitioning at all.
         res = self.query_and_sync("CREATE (:A), (:B), (:A:B)")
-        self.env.assertEqual(res.nodes_created, 3)
-        self.env.assertEqual(res.labels_added, 2)
+        assert res.nodes_created == 3
+        assert res.labels_added == 2
 
         self.assert_agree("MATCH (n) RETURN count(n)", [[3]])
         self.assert_agree("MATCH (n:A) RETURN count(n)", [[2]])
@@ -61,22 +62,22 @@ class testEffects_01_Shapes(_EffectsBase):
         # this time keyed on the attribute set rather than the label set.
         res = self.query_and_sync(
             "CREATE (:S {a: 1}), (:S {a: 1, b: 2}), (:S {b: 2, c: 3}), (:S)")
-        self.env.assertEqual(res.nodes_created, 4)
+        assert res.nodes_created == 4
 
         m, r = self.probe("MATCH (n:S) RETURN keys(n) ORDER BY keys(n)")
-        self.env.assertEqual(m, [[[]], [['a']], [['a', 'b']], [['b', 'c']]])
-        self.env.assertEqual(r, m)
+        assert m == [[[]], [['a']], [['a', 'b']], [['b', 'c']]]
+        assert r == m
         self.assert_agree("MATCH (n:S) RETURN sum(n.a), sum(n.b), sum(n.c)",
                           [[2, 4, 3]])
 
         # and the same for edges
         res = self.query_and_sync(
             "CREATE ()-[:E {x: 1}]->(), ()-[:E]->(), ()-[:F {y: 's', z: [1, 2]}]->()")
-        self.env.assertEqual(res.relationships_created, 3)
+        assert res.relationships_created == 3
         m, r = self.probe(
             "MATCH ()-[e]->() RETURN type(e), keys(e) ORDER BY type(e), keys(e)")
-        self.env.assertEqual(m, [['E', []], ['E', ['x']], ['F', ['y', 'z']]])
-        self.env.assertEqual(r, m)
+        assert m == [['E', []], ['E', ['x']], ['F', ['y', 'z']]]
+        assert r == m
 
         self.assert_graph_eq()
 
@@ -95,11 +96,11 @@ class testEffects_01_Shapes(_EffectsBase):
         # value on both sides is what pins that the wire carried the structure
         # rather than something that merely counts the same.
         m, r = self.probe("MATCH (n:Geo) RETURN n.p, n.l, n.empty")
-        self.env.assertEqual(len(m), 1)
-        self.env.assertEqual(r, m)
+        assert len(m) == 1
+        assert r == m
         m, r = self.probe("MATCH ()-[e:GEO]->() RETURN e.p, e.l")
-        self.env.assertEqual(len(m), 1)
-        self.env.assertEqual(r, m)
+        assert len(m) == 1
+        assert r == m
 
         self.assert_agree("MATCH (n:Geo) RETURN size(n.l), size(n.empty)", [[4, 0]])
         self.assert_agree(
@@ -116,7 +117,7 @@ class testEffects_01_Shapes(_EffectsBase):
         N = 100_000
         res = self.query_and_sync(
             f"UNWIND range(1, {N}) AS x CREATE (:Bulk {{v: x, s: 's' + x}})")
-        self.env.assertEqual(res.nodes_created, N)
+        assert res.nodes_created == N
 
         self.assert_agree("MATCH (n:Bulk) RETURN count(n)", [[N]])
         self.assert_agree(
@@ -135,7 +136,7 @@ class testEffects_01_Shapes(_EffectsBase):
             f"""MATCH (a:Bulk), (b:Bulk)
                 WHERE a.v <= {E} AND b.v = a.v + 1
                 CREATE (a)-[:NEXT {{w: a.v}}]->(b)""")
-        self.env.assertEqual(res.relationships_created, E)
+        assert res.relationships_created == E
         self.assert_agree("MATCH ()-[e:NEXT]->() RETURN count(e), sum(e.w)",
                           [[E, E * (E + 1) // 2]])
 
@@ -146,8 +147,8 @@ class testEffects_01_Shapes(_EffectsBase):
             """MATCH (n:Bulk) WHERE n.v % 2 = 0 DELETE n
                WITH count(1) AS x
                UNWIND range(1, 100) AS i CREATE (:Fresh {i: i})""")
-        self.env.assertEqual(res.nodes_deleted, 50_000)
-        self.env.assertEqual(res.nodes_created, 100)
+        assert res.nodes_deleted == 50_000
+        assert res.nodes_created == 100
 
         self.assert_agree("MATCH (n:Bulk) RETURN count(n)", [[50_000]])
         self.assert_agree("MATCH (n:Bulk) WHERE n.v % 2 = 0 RETURN count(n)", [[0]])
@@ -163,7 +164,7 @@ class testEffects_01_Shapes(_EffectsBase):
             """MATCH ()-[e:TMP]->() DELETE e
                WITH count(1) AS x
                CREATE (:AfterEdgeDelete)""")
-        self.env.assertEqual(res.relationships_deleted, 2)
+        assert res.relationships_deleted == 2
         self.assert_agree("MATCH ()-[e:TMP]->() RETURN count(e)", [[0]])
         self.assert_agree("MATCH (n:AfterEdgeDelete) RETURN count(n)", [[1]])
 
@@ -180,23 +181,23 @@ class testEffects_01_Shapes(_EffectsBase):
 
         res = self.query_and_sync(
             "UNWIND range(1, 100) AS i CREATE (:Recycled {i: i})")
-        self.env.assertEqual(res.nodes_created, 100)
+        assert res.nodes_created == 100
 
         self.assert_agree("MATCH (n:Recycled) RETURN count(n), sum(n.i)",
                           [[100, 5050]])
         # the ids really were reused — the new nodes sit inside the range the
         # deleted ones occupied, so this is not just "100 nodes arrived"
         m, r = self.probe("MATCH (n:Recycled) RETURN min(ID(n)), max(ID(n))")
-        self.env.assertEqual(r, m)
-        self.env.assertLessEqual(m[0][0], before[1])
+        assert r == m
+        assert m[0][0] <= before[1]
 
         # round-trip it again, this time deleting and recreating in one query
         res = self.query_and_sync(
             """MATCH (n:Recycled) DELETE n
                WITH count(1) AS x
                UNWIND range(1, 100) AS i CREATE (:Recycled2 {i: i})""")
-        self.env.assertEqual(res.nodes_deleted, 100)
-        self.env.assertEqual(res.nodes_created, 100)
+        assert res.nodes_deleted == 100
+        assert res.nodes_created == 100
         self.assert_agree("MATCH (n:Recycled) RETURN count(n)", [[0]])
         self.assert_agree("MATCH (n:Recycled2) RETURN count(n), sum(n.i)",
                           [[100, 5050]])
@@ -218,8 +219,8 @@ class testEffects_01_Shapes(_EffectsBase):
 
         res = m.query("CREATE (n:Doomed) WITH n DELETE n "
                       "WITH 1 AS z CREATE (:Reborn)")
-        self.env.assertEqual(res.nodes_created, 2)
-        self.env.assertEqual(res.nodes_deleted, 1)
+        assert res.nodes_created == 2
+        assert res.nodes_deleted == 1
         self.wait_for_replica_offset()
 
         # The primary kept exactly one node. It is on a fresh id, not the freed
@@ -228,15 +229,11 @@ class testEffects_01_Shapes(_EffectsBase):
         # create/delete/create-of-one-id shape this test was written to hand
         # the replica; the replica's handling of it stays covered by the id
         # space unit tests, and what is checked here is that both sides agree.
-        self.env.assertEqual(
-            m.ro_query("MATCH (n) RETURN count(n), labels(n)[0], ID(n)").result_set,
-            [[1, "Reborn", 1]])
+        assert m.ro_query("MATCH (n) RETURN count(n), labels(n)[0], ID(n)").result_set == [[1, "Reborn", 1]]
         # And the replica must hold the same. Refusing the recreate discards the
         # whole payload, so the failure here is an empty graph, not a wrong one.
-        self.env.assertEqual(
-            r.ro_query("MATCH (n) RETURN count(n), labels(n)[0], ID(n)").result_set,
-            m.ro_query("MATCH (n) RETURN count(n), labels(n)[0], ID(n)").result_set)
-        self.env.assertTrue(graph_eq(m, r))
+        assert r.ro_query("MATCH (n) RETURN count(n), labels(n)[0], ID(n)").result_set == m.ro_query("MATCH (n) RETURN count(n), labels(n)[0], ID(n)").result_set
+        assert graph_eq(m, r)
 
     def test07b_cancelled_edge_of_an_unregistered_type_leaves_no_id_hole(self):
         # The edge `:R` is created and cancelled by the DETACH DELETE in the same
@@ -250,13 +247,13 @@ class testEffects_01_Shapes(_EffectsBase):
 
         res = m.query("CREATE (a)-[:R]->(b) DETACH DELETE a "
                       "WITH b CREATE (b)-[:S]->(:X)")
-        self.env.assertEqual(res.relationships_created, 1)
+        assert res.relationships_created == 1
         self.wait_for_replica_offset()
 
         q = "MATCH ()-[r]->() RETURN type(r), ID(r)"
-        self.env.assertEqual(m.ro_query(q).result_set, [["S", 1]])
-        self.env.assertEqual(r.ro_query(q).result_set, [["S", 1]])
-        self.env.assertTrue(graph_eq(m, r))
+        assert m.ro_query(q).result_set == [["S", 1]]
+        assert r.ro_query(q).result_set == [["S", 1]]
+        assert graph_eq(m, r)
 
     def test08_everything_still_agrees(self):
         # A whole-graph comparison once the shapes above have all been applied.
@@ -285,8 +282,9 @@ class testEffects_02_HarderShapes(_EffectsBase):
 
     GRAPH_ID = "effects_harder_shapes"
 
-    def __init__(self):
-        self._setup()
+    @classmethod
+    def setup_class(cls):
+        cls._setup()
 
     def test01_an_edge_whose_endpoints_are_the_same_node(self):
         # `IdList` exists because endpoints deduplicate neither by value nor by
@@ -295,7 +293,7 @@ class testEffects_02_HarderShapes(_EffectsBase):
         self.set_effects_config()
         res = self.query_and_sync(
             "CREATE (a:Loop {v: 1}) WITH a CREATE (a)-[:SELF {w: 1}]->(a)")
-        self.env.assertEqual(res.relationships_created, 1)
+        assert res.relationships_created == 1
         self.assert_agree(
             "MATCH (a:Loop)-[e:SELF]->(b) RETURN ID(a) = ID(b), count(e)",
             [[True, 1]])
@@ -305,7 +303,7 @@ class testEffects_02_HarderShapes(_EffectsBase):
         self.query_and_sync("UNWIND range(1, 500) AS i CREATE (:Ring {i: i})")
         res = self.query_and_sync(
             "MATCH (n:Ring) CREATE (n)-[:SELF2 {w: n.i}]->(n)")
-        self.env.assertEqual(res.relationships_created, 500)
+        assert res.relationships_created == 500
         self.assert_agree(
             """MATCH (a:Ring)-[e:SELF2]->(b) WHERE ID(a) = ID(b)
                RETURN count(e), sum(e.w)""",
@@ -313,8 +311,8 @@ class testEffects_02_HarderShapes(_EffectsBase):
 
         # ... and they come off cleanly, endpoints and all
         res = self.query_and_sync("MATCH (n:Ring) WHERE n.i % 2 = 0 DETACH DELETE n")
-        self.env.assertEqual(res.nodes_deleted, 250)
-        self.env.assertEqual(res.relationships_deleted, 250)
+        assert res.nodes_deleted == 250
+        assert res.relationships_deleted == 250
         self.assert_agree("MATCH ()-[e:SELF2]->() RETURN count(e)", [[250]])
         self.assert_graph_eq()
 
@@ -351,19 +349,19 @@ class testEffects_02_HarderShapes(_EffectsBase):
         self.set_effects_config()
         res = self.query_and_sync(
             "UNWIND range(1, 100) AS i MERGE (:Merged {i: i})")
-        self.env.assertEqual(res.nodes_created, 100)
+        assert res.nodes_created == 100
         # a second run of the same MERGE creates nothing, so the buffer is
         # empty and nothing must be replicated for it either
         res = self.query_and_sync(
             "UNWIND range(1, 100) AS i MERGE (:Merged {i: i})")
-        self.env.assertEqual(res.nodes_created, 0)
+        assert res.nodes_created == 0
         self.assert_agree("MATCH (n:Merged) RETURN count(n), sum(n.i)",
                           [[100, 5050]])
 
         # MERGE that matches some and creates others, in one query
         res = self.query_and_sync(
             "UNWIND range(50, 150) AS i MERGE (:Merged {i: i})")
-        self.env.assertEqual(res.nodes_created, 50)
+        assert res.nodes_created == 50
         self.assert_agree("MATCH (n:Merged) RETURN count(n), sum(n.i)",
                           [[150, 11325]])
 
@@ -378,7 +376,7 @@ class testEffects_02_HarderShapes(_EffectsBase):
         # FOREACH, which commits once per iteration
         res = self.query_and_sync(
             "FOREACH (i IN range(1, 100) | CREATE (:Foreach {i: i}))")
-        self.env.assertEqual(res.nodes_created, 100)
+        assert res.nodes_created == 100
         self.assert_agree("MATCH (n:Foreach) RETURN count(n), sum(n.i)",
                           [[100, 5050]])
 
@@ -402,7 +400,7 @@ class testEffects_02_HarderShapes(_EffectsBase):
                WITH 1 AS x CREATE (:Chain {s: 2})
                WITH 1 AS x CREATE (:Chain {s: 3})
                WITH 1 AS x MATCH (c:Chain) SET c.seen = true""")
-        self.env.assertEqual(res.nodes_created, 3)
+        assert res.nodes_created == 3
         self.assert_agree("MATCH (n:Chain) RETURN count(n), count(n.seen)",
                           [[3, 3]])
 
@@ -425,8 +423,8 @@ class testEffects_02_HarderShapes(_EffectsBase):
             "MATCH (a:Hub {i: 1}) RETURN size((a)--())", [[399]])
 
         res = self.query_and_sync("MATCH (a:Hub {i: 1}) DETACH DELETE a")
-        self.env.assertEqual(res.nodes_deleted, 1)
-        self.env.assertEqual(res.relationships_deleted, 399)
+        assert res.nodes_deleted == 1
+        assert res.relationships_deleted == 399
         # scoped by type: the class shares one graph, and the earlier tests
         # left edges of their own in it
         self.assert_agree(
@@ -439,8 +437,8 @@ class testEffects_02_HarderShapes(_EffectsBase):
                CREATE (a)-[:E1]->(b), (a)-[:E2]->(b)""")
         res = self.query_and_sync(
             "MATCH (a:Hub {i: 2})-[e:E1]->() DELETE e, a")
-        self.env.assertEqual(res.nodes_deleted, 1)
-        self.env.assertEqual(res.relationships_deleted, 2)
+        assert res.nodes_deleted == 1
+        assert res.relationships_deleted == 2
         self.assert_agree("MATCH ()-[e:E1|E2]->() RETURN count(e)", [[0]])
         self.assert_graph_eq()
 
@@ -457,7 +455,7 @@ class testEffects_02_HarderShapes(_EffectsBase):
 
         res = self.query_and_sync(
             "MATCH (a:Doomed)-[e:GONE]->(b) SET e.w = 99 DELETE e")
-        self.env.assertEqual(res.relationships_deleted, 1)
+        assert res.relationships_deleted == 1
         self.assert_agree("MATCH ()-[e:GONE]->() RETURN count(e)", [[0]])
         # both endpoints survive: only the edge was named
         self.assert_agree("MATCH (n:Doomed) RETURN count(n)", [[2]])
@@ -469,7 +467,7 @@ class testEffects_02_HarderShapes(_EffectsBase):
                CREATE (:Src {i: i})-[:ALSOGONE {w: i}]->(:Dst {i: i})""")
         res = self.query_and_sync(
             "MATCH ()-[e:ALSOGONE]->() SET e.w = e.w * 2 DELETE e")
-        self.env.assertEqual(res.relationships_deleted, 200)
+        assert res.relationships_deleted == 200
         self.assert_agree("MATCH ()-[e:ALSOGONE]->() RETURN count(e)", [[0]])
         self.assert_graph_eq()
 
@@ -485,7 +483,7 @@ class testEffects_02_HarderShapes(_EffectsBase):
 
         res = self.query_and_sync(
             "MATCH ()-[e:TA|TB]->() SET e.w = e.w + 1000")
-        self.env.assertEqual(res.properties_set, 100)
+        assert res.properties_set == 100
         self.assert_agree(
             """MATCH ()-[e:TA]->() RETURN count(e), min(e.w), max(e.w)""",
             [[50, 1001, 1050]])
@@ -513,12 +511,10 @@ class testEffects_02_HarderShapes(_EffectsBase):
                       (c:Cascade)-[r2:EXISTING]->(d:Cascade)
                DETACH DELETE a""")
 
-        self.env.assertEqual(self.effect_failures(), failures_before,
-            message="the replica refused the buffer")
-        self.env.assertEqual(self.master.info()["sync_full"], full_before,
-            message="the cancelled edge forced a resync")
+        assert self.effect_failures() == failures_before, "the replica refused the buffer"
+        assert self.master.info()["sync_full"] == full_before, "the cancelled edge forced a resync"
         if diverged_before is not None:
-            self.env.assertEqual(self.replica_log_diverged(), diverged_before)
+            assert self.replica_log_diverged() == diverged_before
         self.assert_agree(
             "MATCH (n:Cascade) RETURN count(n)", [[3]])
         self.assert_agree(
@@ -537,8 +533,8 @@ class testEffects_02_HarderShapes(_EffectsBase):
             self.master_graph.ro_query(
                 "MATCH ()-[e:CASCADED_TYPE]->() RETURN count(e), collect(id(e))"
             ).result_set)
-        self.env.assertEqual(self.effect_failures(), failures_before)
-        self.env.assertEqual(self.master.info()["sync_full"], full_before)
+        assert self.effect_failures() == failures_before
+        assert self.master.info()["sync_full"] == full_before
         self.assert_graph_eq()
 
     def test08_a_cascaded_edge_of_a_new_type_with_nothing_surviving(self):
@@ -555,10 +551,8 @@ class testEffects_02_HarderShapes(_EffectsBase):
         self.query_and_sync(
             "CREATE (a)-[:ONLY_CANCELLED_TYPE]->(b) DETACH DELETE a, b")
 
-        self.env.assertEqual(self.effect_failures(), failures_before,
-            message="the replica refused the buffer")
-        self.env.assertEqual(self.master.info()["sync_full"], full_before,
-            message="the cancelled edge forced a resync")
+        assert self.effect_failures() == failures_before, "the replica refused the buffer"
+        assert self.master.info()["sync_full"] == full_before, "the cancelled edge forced a resync"
         self.assert_agree(
             "CALL db.relationshipTypes() YIELD relationshipType "
             "WHERE relationshipType = 'ONLY_CANCELLED_TYPE' "
@@ -591,9 +585,10 @@ class testEffects_03_CompoundSequences(_EffectsBase):
 
     GRAPH_ID = "effects_compound"
 
-    def __init__(self):
-        self._setup()
-        self.start_monitor('GRAPH.EFFECT')
+    @classmethod
+    def setup_class(cls):
+        cls._setup()
+        cls.start_monitor('GRAPH.EFFECT')
 
     def test01_schema_and_data_ride_one_buffer(self):
         # A label, a relationship type and three attributes that do not exist
@@ -611,9 +606,7 @@ class testEffects_03_CompoundSequences(_EffectsBase):
         # node it describes. That is the assertion: a buffer that led with
         # CREATE_NODE would name a label id the replica has not interned.
         leading = self.leading_opcodes(window, self.GRAPH_ID)
-        self.env.assertTrue(
-            leading and leading[0] in ('ADD_SCHEMA', 'ADD_ATTRIBUTE'),
-            message=f"a buffer introducing new schema must lead with it, led with {leading}")
+        assert leading and leading[0] in ('ADD_SCHEMA', 'ADD_ATTRIBUTE'), f"a buffer introducing new schema must lead with it, led with {leading}"
 
         self.assert_agree("MATCH (n:Fresh) RETURN count(n)", [[2]])
         self.assert_agree(
@@ -675,8 +668,7 @@ class testEffects_03_CompoundSequences(_EffectsBase):
         self.assert_agree(
             "MATCH (n:Indexed) WHERE n.k > 100 RETURN count(n)", [[3]])
         self.assert_agree("MATCH (n:Indexed) RETURN count(n)", [[5]])
-        self.env.assertEqual(list_indicies(self.replica_graph).result_set,
-                             list_indicies(self.master_graph).result_set)
+        assert list_indicies(self.replica_graph).result_set == list_indicies(self.master_graph).result_set
         self.assert_graph_eq()
 
     def test04_a_violating_write_beside_a_valid_one_commits_neither(self):
@@ -699,9 +691,7 @@ class testEffects_03_CompoundSequences(_EffectsBase):
                 "CREATE (:Uniq {u: 2}), (:Uniq {u: 1})")
         except Exception as e:
             rejected = str(e).lower()
-        self.env.assertTrue(
-            rejected is not None and "unique constraint violation" in rejected,
-            message=f"the duplicate must be refused, got {rejected!r}")
+        assert rejected is not None and "unique constraint violation" in rejected, f"the duplicate must be refused, got {rejected!r}"
 
         self.wait_for_replica_offset()
         # Neither row survives: the valid one was in the same statement.
@@ -709,10 +699,8 @@ class testEffects_03_CompoundSequences(_EffectsBase):
         self.assert_agree("MATCH (n:Uniq {u: 2}) RETURN count(n)", [[0]])
         # And nothing was refused on the replica -- a refused write should send
         # nothing, rather than sending something the replica then rejects.
-        self.env.assertEqual(self.effect_failures(), failures_before,
-            message="a refused write still put a buffer on the wire")
-        self.env.assertEqual(self.master.info()["sync_full"], full_before,
-            message="a refused write forced a resync")
+        assert self.effect_failures() == failures_before, "a refused write still put a buffer on the wire"
+        assert self.master.info()["sync_full"] == full_before, "a refused write forced a resync"
         self.assert_graph_eq()
 
     def test05_new_schema_and_a_delete_of_the_same_label_in_one_statement(self):
@@ -751,8 +739,7 @@ class testEffects_03_CompoundSequences(_EffectsBase):
 
         self.assert_agree("MATCH (n:Seq) WHERE n.k = 7 RETURN count(n)", [[1]])
         self.assert_agree("MATCH (n:Seq) WHERE n.k > 15 RETURN count(n)", [[5]])
-        self.env.assertEqual(list_indicies(self.replica_graph).result_set,
-                             list_indicies(self.master_graph).result_set)
+        assert list_indicies(self.replica_graph).result_set == list_indicies(self.master_graph).result_set
         self.assert_graph_eq()
 
     def test07_an_index_procedure_inside_a_write_query(self):
@@ -787,9 +774,9 @@ class testEffects_03_CompoundSequences(_EffectsBase):
         try:
             self.master_graph.query(
                 "CALL db.idx.fulltext.createNodeIndex('Doc', 'body')")
-            self.env.assertTrue(False, 1)
+            pytest.fail("expected an error reply")
         except ResponseError as e:
-            self.env.assertContains("expected at most 1", str(e))
+            assert "expected at most 1" in str(e)
 
         self.query_and_sync(
             "CREATE (:Pre {id: 100})-[:REL {w: 1}]->(:Pre {id: 101}) "
@@ -818,8 +805,8 @@ class testEffects_03_CompoundSequences(_EffectsBase):
 
         # And it all rode effects, with no verbatim GRAPH.QUERY fallback.
         window = self.monitor_mark()
-        self.env.assertEqual(self.count_in(window, 'GRAPH.EFFECT'), 1)
-        self.env.assertEqual(self.count_in(window, 'GRAPH.QUERY'), 0)
+        assert self.count_in(window, 'GRAPH.EFFECT') == 1
+        assert self.count_in(window, 'GRAPH.QUERY') == 0
         self.assert_graph_eq()
 
     def test08_a_non_deterministic_write_replicates_its_outcome(self):
@@ -846,19 +833,19 @@ class testEffects_03_CompoundSequences(_EffectsBase):
         # The id SET, not just its size: two graphs can hold the same number of
         # nodes and disagree about which ones, and a count alone cannot see it.
         m, r = self.probe("MATCH (n:Rnd) RETURN n.id ORDER BY n.id")
-        self.env.assertEqual(r, m)
+        assert r == m
 
         # `i = 0` is unconditional, so the write is never empty — without it a
         # run where every `rand()` fell the wrong way would compare two empty
         # graphs and pass without replicating anything.
-        self.env.assertTrue(len(m) >= 1)
-        self.env.assertTrue(len(m) <= 41)
+        assert len(m) >= 1
+        assert len(m) <= 41
 
         # The stored `rand()` values too. These are the tightest pin in the
         # file: they are not derivable from the query, not derivable from the
         # ids, and a replica that re-executed would have its own.
         m, r = self.probe("MATCH (n:Rnd) RETURN n.id, n.r ORDER BY n.id")
-        self.env.assertEqual(r, m)
+        assert r == m
 
         # And the values have to be real randoms, or the comparison above is
         # two columns of the same constant agreeing with each other. `rand()`
@@ -866,14 +853,14 @@ class testEffects_03_CompoundSequences(_EffectsBase):
         # the test stopped meaning anything.
         distinct = self.master_graph.ro_query(
             "MATCH (n:Rnd) RETURN count(DISTINCT n.r), count(n)").result_set
-        self.env.assertEqual(distinct[0][0], distinct[0][1])
-        self.env.assertTrue(distinct[0][0] >= 1)
+        assert distinct[0][0] == distinct[0][1]
+        assert distinct[0][0] >= 1
 
         # One buffer, and no verbatim fallback -- a `rand()` write replicated
         # verbatim is exactly the bug this test exists to catch.
         window = self.monitor_mark()
-        self.env.assertEqual(self.count_in(window, 'GRAPH.EFFECT'), 1)
-        self.env.assertEqual(self.count_in(window, 'GRAPH.QUERY'), 0)
+        assert self.count_in(window, 'GRAPH.EFFECT') == 1
+        assert self.count_in(window, 'GRAPH.QUERY') == 0
         self.assert_graph_eq()
 
     def test09_a_label_removed_from_a_node_that_never_had_it_committed(self):
@@ -889,12 +876,12 @@ class testEffects_03_CompoundSequences(_EffectsBase):
 
         res = self.query_and_sync("CREATE (n:Foo3448) REMOVE n:Foo3448 DELETE n")
         # Counted as C counts it, although nothing is removed at commit.
-        self.env.assertEqual(res.labels_removed, 1)
+        assert res.labels_removed == 1
 
         self.query_and_sync("CREATE (:Keep3448)")
         res = self.query_and_sync(
             "MATCH (n:Keep3448) SET n:Tmp3448 REMOVE n:Tmp3448")
-        self.env.assertEqual(res.labels_removed, 1)
+        assert res.labels_removed == 1
         self.assert_agree("MATCH (n:Keep3448) RETURN labels(n)", [[["Keep3448"]]])
         # The add was cancelled, but `Tmp3448` stays registered on both sides.
         self.assert_agree("CALL db.labels() YIELD label WHERE label = 'Tmp3448' "
@@ -903,13 +890,11 @@ class testEffects_03_CompoundSequences(_EffectsBase):
         # Re-setting a committed label and removing it does remove it.
         res = self.query_and_sync(
             "MATCH (n:Keep3448) SET n:Keep3448 REMOVE n:Keep3448")
-        self.env.assertEqual(res.labels_removed, 1)
+        assert res.labels_removed == 1
         self.assert_agree("MATCH (n:Keep3448) RETURN count(n)", [[0]])
 
-        self.env.assertEqual(self.effect_failures(), failures_before,
-            message="the replica refused a payload")
-        self.env.assertEqual(self.master.info()["sync_full"], full_before,
-            message="a staged-only label removal forced a resync")
+        assert self.effect_failures() == failures_before, "the replica refused a payload"
+        assert self.master.info()["sync_full"] == full_before, "a staged-only label removal forced a resync"
         if diverged_before is not None:
-            self.env.assertEqual(self.replica_log_diverged(), diverged_before)
+            assert self.replica_log_diverged() == diverged_before
         self.assert_graph_eq()

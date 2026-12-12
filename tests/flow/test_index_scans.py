@@ -7,16 +7,17 @@ GRAPH_ID = social.social_utils.graph_name
 
 
 class testIndexScanFlow():
-    def __init__(self):
-        self.env, self.db = Env()
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
 
-    def setUp(self):
+    def setup_method(self):
         redis_con = self.env.getConnection()
         self.graph = self.db.select_graph(GRAPH_ID)
         social.social_utils.populate_graph(redis_con, self.graph)
         self.build_indices()
 
-    def tearDown(self):
+    def teardown_method(self):
         self.graph.delete()
 
     def build_indices(self):
@@ -28,34 +29,34 @@ class testIndexScanFlow():
     def test01_cartesian_product_mixed_scans(self):
         query = "MATCH (p:person), (c:country) WHERE p.age > 0 RETURN p.age, c.name ORDER BY p.age, c.name"
         plan = str(self.graph.explain(query))
-        self.env.assertContains('Node By Index Scan', plan)
-        self.env.assertContains('Label Scan', plan)
+        assert 'Node By Index Scan' in plan
+        assert 'Label Scan' in plan
         indexed_result = self.graph.query(query)
 
         query = "MATCH (p:person), (c:country) RETURN p.age, c.name ORDER BY p.age, c.name"
         plan = str(self.graph.explain(query))
-        self.env.assertNotContains('Node By Index Scan', plan)
-        self.env.assertContains('Label Scan', plan)
+        assert 'Node By Index Scan' not in plan
+        assert 'Label Scan' in plan
         unindexed_result = self.graph.query(query)
 
-        self.env.assertEqual(indexed_result.result_set, unindexed_result.result_set)
+        assert indexed_result.result_set == unindexed_result.result_set
 
     # Validate that Cartesian products using just index scans succeed
     def test02_cartesian_product_index_scans_only(self):
         query = "MATCH (p:person), (c:country) WHERE p.age > 0 AND c.name > '' RETURN p.age, c.name ORDER BY p.age, c.name"
         plan = str(self.graph.explain(query))
         # The two streams should both use index scans
-        self.env.assertEqual(plan.count('Node By Index Scan'), 2)
-        self.env.assertNotContains('Label Scan', plan)
+        assert plan.count('Node By Index Scan') == 2
+        assert 'Label Scan' not in plan
         indexed_result = self.graph.query(query)
 
         query = "MATCH (p:person), (c:country) RETURN p.age, c.name ORDER BY p.age, c.name"
         plan = str(self.graph.explain(query))
-        self.env.assertNotContains('Node By Index Scan', plan)
-        self.env.assertContains('Label Scan', plan)
+        assert 'Node By Index Scan' not in plan
+        assert 'Label Scan' in plan
         unindexed_result = self.graph.query(query)
 
-        self.env.assertEqual(indexed_result.result_set, unindexed_result.result_set)
+        assert indexed_result.result_set == unindexed_result.result_set
 
     # Validate that the appropriate bounds are respected when a Cartesian product uses the same index in two streams
     def test03_cartesian_product_reused_index(self):
@@ -63,73 +64,73 @@ class testIndexScanFlow():
         query = "MATCH (a:person {name: 'Omri Traub'}), (b:person) WHERE b.age <= 30 RETURN a.name, b.name ORDER BY a.name, b.name"
         plan = str(self.graph.explain(query))
         # The two streams should both use index scans
-        self.env.assertEqual(plan.count('Node By Index Scan'), 2)
-        self.env.assertNotContains('Label Scan', plan)
+        assert plan.count('Node By Index Scan') == 2
+        assert 'Label Scan' not in plan
 
 
         expected_result = [['Omri Traub', 'Gal Derriere'],
                            ['Omri Traub', 'Lucy Yanfital']]
         result = self.graph.query(query)
 
-        self.env.assertEqual(result.result_set, expected_result)
+        assert result.result_set == expected_result
 
     # Validate index utilization when filtering on a numeric field with the `IN` keyword.
     def test04_test_in_operator_numerics(self):
         # Validate the transformation of IN to multiple OR expressions.
         query = "MATCH (p:person) WHERE p.age IN [1,2,3] RETURN p"
         plan = str(self.graph.explain(query))
-        self.env.assertContains('Node By Index Scan', plan)
+        assert 'Node By Index Scan' in plan
 
         # Validate that nested arrays are not scanned in index.
         query = "MATCH (p:person) WHERE p.age IN [[1,2],3] RETURN p"
         plan = str(self.graph.explain(query))
-        self.env.assertNotContains('Node By Index Scan', plan)
-        self.env.assertContains('Label Scan', plan)
+        assert 'Node By Index Scan' not in plan
+        assert 'Label Scan' in plan
 
         # Validate the transformation of IN to multiple OR, over a range.
         query = "MATCH (p:person) WHERE p.age IN range(0,30) RETURN p.name ORDER BY p.name"
         plan = str(self.graph.explain(query))
-        self.env.assertContains('Node By Index Scan', plan)
+        assert 'Node By Index Scan' in plan
 
         expected_result = [['Gal Derriere'], ['Lucy Yanfital']]
         result = self.graph.query(query)
-        self.env.assertEqual(result.result_set, expected_result)
+        assert result.result_set == expected_result
 
          # Validate the transformation of IN to empty index iterator.
         query = "MATCH (p:person) WHERE p.age IN [] RETURN p.name"
         plan = str(self.graph.explain(query))
-        self.env.assertContains('Node By Index Scan', plan)
+        assert 'Node By Index Scan' in plan
 
         expected_result = []
         result = self.graph.query(query)
-        self.env.assertEqual(result.result_set, expected_result)
+        assert result.result_set == expected_result
 
         # Validate the transformation of IN OR IN to empty index iterators.
         query = "MATCH (p:person) WHERE p.age IN [] OR p.age IN [] RETURN p.name"
         plan = str(self.graph.explain(query))
-        self.env.assertContains('Node By Index Scan', plan)
+        assert 'Node By Index Scan' in plan
 
         expected_result = []
         result = self.graph.query(query)
-        self.env.assertEqual(result.result_set, expected_result)
+        assert result.result_set == expected_result
 
         # Validate the transformation of multiple IN filters.
         query = "MATCH (p:person) WHERE p.age IN [26, 27, 30] OR p.age IN [33, 34, 35] RETURN p.name ORDER BY p.age"
         plan = str(self.graph.explain(query))
-        self.env.assertContains('Node By Index Scan', plan)
+        assert 'Node By Index Scan' in plan
 
         expected_result = [['Gal Derriere'], ['Lucy Yanfital'], ['Omri Traub'], ['Noam Nativ']]
         result = self.graph.query(query)
-        self.env.assertEqual(result.result_set, expected_result)
+        assert result.result_set == expected_result
 
         # Validate the transformation of multiple IN filters.
         query = "MATCH (p:person) WHERE p.age IN [26, 27, 30] OR p.age IN [33, 34, 35] OR p.age IN [] RETURN p.name ORDER BY p.age"
         plan = str(self.graph.explain(query))
-        self.env.assertContains('Node By Index Scan', plan)
+        assert 'Node By Index Scan' in plan
 
         expected_result = [['Gal Derriere'], ['Lucy Yanfital'], ['Omri Traub'], ['Noam Nativ']]
         result = self.graph.query(query)
-        self.env.assertEqual(result.result_set, expected_result)
+        assert result.result_set == expected_result
 
         # Validate the transformation of IN filters 1 not on attribute.
         query = """MATCH (p:person)
@@ -143,11 +144,11 @@ class testIndexScanFlow():
                    RETURN p.name ORDER BY p.age"""
 
         plan = str(self.graph.explain(query, params={'ids': ids}))
-        self.env.assertContains('Node By Index Scan', plan)
+        assert 'Node By Index Scan' in plan
 
         expected_result = [['Omri Traub'], ['Noam Nativ']]
         result = self.graph.ro_query(query, params={'ids': ids})
-        self.env.assertEqual(result.result_set, expected_result)
+        assert result.result_set == expected_result
 
     # Validate index utilization when filtering on string fields with the `IN` keyword.
     def test05_test_in_operator_string_props(self):
@@ -156,51 +157,51 @@ class testIndexScanFlow():
         # Validate the transformation of IN to multiple OR expressions over string properties.
         query = "MATCH (p:person) WHERE p.name IN ['Gal Derriere', 'Lucy Yanfital'] RETURN p.name ORDER BY p.name"
         plan = str(self.graph.explain(query))
-        self.env.assertContains('Node By Index Scan', plan)
-        self.env.assertNotContains('Label Scan', plan)
+        assert 'Node By Index Scan' in plan
+        assert 'Label Scan' not in plan
 
         expected_result = [['Gal Derriere'], ['Lucy Yanfital']]
         result = self.graph.query(query)
-        self.env.assertEqual(result.result_set, expected_result)
+        assert result.result_set == expected_result
 
         # Combine numeric and string filters specified by IN.
         query = "MATCH (p:person) WHERE p.name IN ['Gal Derriere', 'Lucy Yanfital'] AND p.age in [30] RETURN p.name ORDER BY p.name"
         plan = str(self.graph.explain(query))
-        self.env.assertContains('Node By Index Scan', plan)
-        self.env.assertNotContains('Label Scan', plan)
+        assert 'Node By Index Scan' in plan
+        assert 'Label Scan' not in plan
 
         expected_result = [['Lucy Yanfital']]
         result = self.graph.query(query)
-        self.env.assertEqual(result.result_set, expected_result)
+        assert result.result_set == expected_result
 
          # Validate an empty index on IN with multiple indexes
         query = "MATCH (p:person) WHERE p.name IN [] OR p.age IN [] RETURN p.name"
         plan = str(self.graph.explain(query))
-        self.env.assertContains('Node By Index Scan', plan)
+        assert 'Node By Index Scan' in plan
 
         expected_result = []
         result = self.graph.query(query)
-        self.env.assertEqual(result.result_set, expected_result)
+        assert result.result_set == expected_result
 
         # Combine IN filters with other relational filters.
         query = "MATCH (p:person) WHERE p.name IN ['Gal Derriere', 'Lucy Yanfital'] AND p.name < 'H' RETURN p.name ORDER BY p.name"
         plan = str(self.graph.explain(query))
-        self.env.assertContains('Node By Index Scan', plan)
-        self.env.assertNotContains('Label Scan', plan)
+        assert 'Node By Index Scan' in plan
+        assert 'Label Scan' not in plan
 
         expected_result = [['Gal Derriere']]
         result = self.graph.query(query)
-        self.env.assertEqual(result.result_set, expected_result)
+        assert result.result_set == expected_result
 
         query = "MATCH (p:person) WHERE p.name IN ['Gal Derriere', 'Lucy Yanfital'] OR p.age = 33 RETURN p.name ORDER BY p.name"
         plan = str(self.graph.explain(query))
-        self.env.assertContains('Node By Index Scan', plan)
-        self.env.assertNotContains('Label Scan', plan)
+        assert 'Node By Index Scan' in plan
+        assert 'Label Scan' not in plan
 
         expected_result = [['Gal Derriere'], ['Lucy Yanfital'], ['Omri Traub']]
         result = self.graph.query(query)
         result = self.graph.query(query)
-        self.env.assertEqual(result.result_set, expected_result)
+        assert result.result_set == expected_result
 
     # ',' is the default separator for tag indices
     # we've updated our separator to '\0' this test verifies issue 696:
@@ -217,73 +218,73 @@ class testIndexScanFlow():
         query = """MATCH (a:Node{value:"A ValuePartition is a pattern that describes a restricted set of classes from which a property can be associated. The parent class is used in restrictions, and the covering axiom means that only members of the subclasses may be used as values."}) RETURN a"""
         plan = str(self.graph.explain(query))
         result_set = self.graph.query(query).result_set
-        self.env.assertContains('Node By Index Scan', plan)
-        self.env.assertEqual(len(result_set), 1)
+        assert 'Node By Index Scan' in plan
+        assert len(result_set) == 1
 
     def test07_index_scan_and_id(self):
         self.graph.delete()
         self.graph.query("UNWIND range(0, 9) AS i CREATE (a:person {age: i})")
 
         query_result = create_node_range_index(self.graph, 'person', 'age', sync=True)
-        self.env.assertEqual(1, query_result.indices_created)
+        assert 1 == query_result.indices_created
 
         query = """MATCH (n:person)
                    WHERE id(n)>=7 AND n.age<9
                    RETURN id(n) ORDER BY n.age"""
         plan = str(self.graph.explain(query))
-        self.env.assertContains('Node By Index Scan', plan)
-        self.env.assertContains('Filter', plan)
+        assert 'Node By Index Scan' in plan
+        assert 'Filter' in plan
         query_result = self.graph.query(query)
 
-        self.env.assertEqual(2, len(query_result.result_set))
+        assert 2 == len(query_result.result_set)
         expected_result = [[7], [8]]
-        self.env.assertEqual(expected_result, query_result.result_set)
+        assert expected_result == query_result.result_set
 
     # Validate placement of index scans and filter ops when not all filters can be replaced.
     def test08_index_scan_multiple_filters(self):
         query = "MATCH (p:person) WHERE p.age = 30 AND NOT EXISTS(p.fakeprop) RETURN p.name"
         plan = str(self.graph.explain(query))
-        self.env.assertContains('Node By Index Scan', plan)
-        self.env.assertNotContains('Label Scan', plan)
-        self.env.assertContains('Filter', plan)
+        assert 'Node By Index Scan' in plan
+        assert 'Label Scan' not in plan
+        assert 'Filter' in plan
 
         query_result = self.graph.query(query)
         expected_result = ["Lucy Yanfital"]
-        self.env.assertEqual(query_result.result_set[0], expected_result)
+        assert query_result.result_set[0] == expected_result
 
     def test09_index_scan_with_params(self):
         query = "MATCH (p:person) WHERE p.age = $age RETURN p.name"
         params = {'age': 30}
         plan = str(self.graph.explain(query, params=params))
-        self.env.assertContains('Node By Index Scan', plan)
+        assert 'Node By Index Scan' in plan
         query_result = self.graph.query(query, params=params)
         expected_result = ["Lucy Yanfital"]
-        self.env.assertEqual(query_result.result_set[0], expected_result)
+        assert query_result.result_set[0] == expected_result
 
     def test10_index_scan_with_param_array(self):
         query = "MATCH (p:person) WHERE p.age in $ages RETURN p.name"
         params = {'ages': [30]}
         plan = str(self.graph.explain(query, params=params))
-        self.env.assertContains('Node By Index Scan', plan)
+        assert 'Node By Index Scan' in plan
         query_result = self.graph.query(query, params=params)
         expected_result = ["Lucy Yanfital"]
-        self.env.assertEqual(query_result.result_set[0], expected_result)
+        assert query_result.result_set[0] == expected_result
 
     def test11_single_index_multiple_scans(self):
         query = "MERGE (p1:person {age: 40}) MERGE (p2:person {age: 41})"
         plan = str(self.graph.explain(query))
         # Two index scans should be performed.
-        self.env.assertEqual(plan.count("Node By Index Scan"), 2)
+        assert plan.count("Node By Index Scan") == 2
 
         query_result = self.graph.query(query)
         # Two new nodes should be created.
-        self.env.assertEqual(query_result.nodes_created, 2)
+        assert query_result.nodes_created == 2
 
     def test12_remove_scans_before_index(self):
         query = "MATCH (a:person {age: 32})-[]->(b) WHERE (b:person)-[]->(a) RETURN a"
         plan = str(self.graph.explain(query))
         # One index scan should be performed.
-        self.env.assertEqual(plan.count("Node By Index Scan"), 1)
+        assert plan.count("Node By Index Scan") == 1
 
     def test13_point_index_scan(self):
         # create index
@@ -300,7 +301,7 @@ class testIndexScanFlow():
 
         # make sure index is used
         plan = str(self.graph.explain(q))
-        self.env.assertContains("Node By Index Scan", plan)
+        assert "Node By Index Scan" in plan
 
         # refine query from '<' to '<='
         q = """MATCH (r:restaurant)
@@ -309,7 +310,7 @@ class testIndexScanFlow():
 
         # make sure index is used
         plan = str(self.graph.explain(q))
-        self.env.assertContains("Node By Index Scan", plan)
+        assert "Node By Index Scan" in plan
 
         # index should NOT be used when searching for points outside of a circle
         # testing operand: '>', '>=' and '='
@@ -319,7 +320,7 @@ class testIndexScanFlow():
 
         # make sure index is NOT used
         plan = str(self.graph.explain(q))
-        self.env.assertNotContains("Node By Index Scan", plan)
+        assert "Node By Index Scan" not in plan
 
         q = """MATCH (r:restaurant)
         WHERE distance(r.location, point({latitude:30.27822306, longitude:-97.75134723})) >= 1000
@@ -327,7 +328,7 @@ class testIndexScanFlow():
 
         # make sure index is NOT used
         plan = str(self.graph.explain(q))
-        self.env.assertNotContains("Node By Index Scan", plan)
+        assert "Node By Index Scan" not in plan
 
         q = """MATCH (r:restaurant)
         WHERE distance(r.location, point({latitude:30.27822306, longitude:-97.75134723})) = 1000
@@ -335,7 +336,7 @@ class testIndexScanFlow():
 
         # make sure index is NOT used
         plan = str(self.graph.explain(q))
-        self.env.assertNotContains("Node By Index Scan", plan)
+        assert "Node By Index Scan" not in plan
 
         # a negative radius can never match: no distance is below zero. Handing
         # such a range to the index used to hang the server, and later to
@@ -348,22 +349,22 @@ class testIndexScanFlow():
             q = f"""MATCH (r:restaurant)
             WHERE {dist} < -20000
             RETURN r"""
-            self.env.assertContains("Node By Index Scan", str(self.graph.explain(q)))
-            self.env.assertEqual(self.graph.query(q).result_set, [])
+            assert "Node By Index Scan" in str(self.graph.explain(q))
+            assert self.graph.query(q).result_set == []
 
         # the same when the negative bound is computed rather than a literal
         # https://github.com/FalkorDB/FalkorDB/issues/281
         q = """MATCH (r:restaurant)
         WHERE distance(r.location, point({latitude:30.27822306, longitude:-97.75134723})) <= -(round(0.7784249186515808))
         RETURN r"""
-        self.env.assertContains("Node By Index Scan", str(self.graph.explain(q)))
-        self.env.assertEqual(self.graph.query(q).result_set, [])
+        assert "Node By Index Scan" in str(self.graph.explain(q))
+        assert self.graph.query(q).result_set == []
 
         # #281 reproduced against an empty index too, which is a different path
         # through the iterator than one holding an entry
         self.graph.query("MATCH (r:restaurant) DELETE r")
-        self.env.assertContains("Node By Index Scan", str(self.graph.explain(q)))
-        self.env.assertEqual(self.graph.query(q).result_set, [])
+        assert "Node By Index Scan" in str(self.graph.explain(q))
+        assert self.graph.query(q).result_set == []
 
         # restore the node the remaining assertions match against
         self.graph.query("CREATE (:restaurant {location: point({latitude:30.27822306, longitude:-97.75134723})})")
@@ -373,44 +374,44 @@ class testIndexScanFlow():
         q = """MATCH (r:restaurant)
         WHERE distance(r.location, point({latitude:40.4, longitude:30.3})) < 0
         RETURN r"""
-        self.env.assertContains("Node By Index Scan", str(self.graph.explain(q)))
-        self.env.assertEqual(self.graph.query(q).result_set, [])
+        assert "Node By Index Scan" in str(self.graph.explain(q))
+        assert self.graph.query(q).result_set == []
 
         # the crash was asynchronous - the reply arrived and the server died
         # afterwards - so the index must still be queryable
         q = """MATCH (r:restaurant)
         WHERE distance(r.location, point({latitude:30.27822306, longitude:-97.75134723})) < 1000
         RETURN count(r)"""
-        self.env.assertContains("Node By Index Scan", str(self.graph.explain(q)))
-        self.env.assertEqual(self.graph.query(q).result_set, [[1]])
+        assert "Node By Index Scan" in str(self.graph.explain(q))
+        assert self.graph.query(q).result_set == [[1]]
 
     def test14_index_scan_utilize_array(self):
         # Querying indexed properties using IN a constant array should utilize indexes.
         query = "MATCH (a:person) WHERE a.age IN [34, 33] RETURN a.name ORDER BY a.name"
         plan = str(self.graph.explain(query))
         # One index scan should be performed.
-        self.env.assertEqual(plan.count("Node By Index Scan"), 1)
+        assert plan.count("Node By Index Scan") == 1
         query_result = self.graph.query(query)
         expected_result = [["Noam Nativ"],
                            ["Omri Traub"]]
-        self.env.assertEqual(query_result.result_set, expected_result)
+        assert query_result.result_set == expected_result
 
         # Querying indexed properties using IN a generated array should utilize indexes.
         query = "MATCH (a:person) WHERE a.age IN range(33, 34) RETURN a.name ORDER BY a.name"
         plan = str(self.graph.explain(query))
         # One index scan should be performed.
-        self.env.assertEqual(plan.count("Node By Index Scan"), 1)
+        assert plan.count("Node By Index Scan") == 1
         query_result = self.graph.query(query)
         expected_result = [["Noam Nativ"],
                            ["Omri Traub"]]
-        self.env.assertEqual(query_result.result_set, expected_result)
+        assert query_result.result_set == expected_result
 
         # Querying indexed properties using IN a non-constant array should not utilize indexes.
         query = "MATCH (a:person)-[]->(b) WHERE a.age IN b.arr RETURN a"
         plan = str(self.graph.explain(query))
         # No index scans should be performed.
-        self.env.assertEqual(plan.count("Label Scan"), 1)
-        self.env.assertEqual(plan.count("Node By Index Scan"), 0)
+        assert plan.count("Label Scan") == 1
+        assert plan.count("Node By Index Scan") == 0
 
         # Querying indexed properties using IN a with array with stop word.
         query = "CREATE (:country { name: 'a' })"
@@ -419,10 +420,10 @@ class testIndexScanFlow():
         query = "MATCH (a:country) WHERE a.name IN ['a'] RETURN a.name ORDER BY a.name"
         plan = str(self.graph.explain(query))
         # One index scan should be performed.
-        self.env.assertEqual(plan.count("Node By Index Scan"), 1)
+        assert plan.count("Node By Index Scan") == 1
         query_result = self.graph.query(query)
         expected_result = [['a']]
-        self.env.assertEqual(query_result.result_set, expected_result)
+        assert query_result.result_set == expected_result
 
         query = "MATCH (a:country { name: 'a' }) DELETE a"
         self.graph.query(query)
@@ -445,7 +446,7 @@ class testIndexScanFlow():
         res = g.query(q)
         actual = res.result_set
         expected = [['hello world hello', 1.5], ['hello world hello world', 2]]
-        self.env.assertEqual(expected, actual)
+        assert expected == actual
 
     def test16_runtime_index_utilization(self):
         # find all person nodes with age in the range 33-37
@@ -456,10 +457,10 @@ class testIndexScanFlow():
         RETURN p.name
         ORDER BY p.name"""
         plan = str(self.graph.explain(q))
-        self.env.assertContains('Node By Index Scan', plan)
+        assert 'Node By Index Scan' in plan
         query_result = self.graph.query(q)
         expected_result = [["Noam Nativ"], ["Omri Traub"]]
-        self.env.assertEqual(query_result.result_set, expected_result)
+        assert query_result.result_set == expected_result
 
         # similar to the query above, only this time the filter is specified
         # by an OR condition
@@ -469,10 +470,10 @@ class testIndexScanFlow():
         RETURN p.name
         ORDER BY p.name"""
         plan = str(self.graph.explain(q))
-        self.env.assertContains('Node By Index Scan', plan)
+        assert 'Node By Index Scan' in plan
         query_result = self.graph.query(q)
         expected_result = [["Noam Nativ"], ["Omri Traub"]]
-        self.env.assertEqual(query_result.result_set, expected_result)
+        assert query_result.result_set == expected_result
 
         # find all person nodes with age equals 33 'x'
         # 'x' value is known only at runtime
@@ -481,10 +482,10 @@ class testIndexScanFlow():
         RETURN p.name
         ORDER BY p.name"""
         plan = str(self.graph.explain(q))
-        self.env.assertContains('Node By Index Scan', plan)
+        assert 'Node By Index Scan' in plan
         query_result = self.graph.query(q)
         expected_result = [["Omri Traub"]]
-        self.env.assertEqual(query_result.result_set, expected_result)
+        assert query_result.result_set == expected_result
 
         # find all person nodes with age equals x + 1
         # the expression x+1 is evaluated to the constant 33 only at runtime
@@ -495,10 +496,10 @@ class testIndexScanFlow():
         RETURN p.name
         ORDER BY p.name"""
         plan = str(self.graph.explain(q))
-        self.env.assertContains('Node By Index Scan', plan)
+        assert 'Node By Index Scan' in plan
         query_result = self.graph.query(q)
         expected_result = [["Omri Traub"]]
-        self.env.assertEqual(query_result.result_set, expected_result)
+        assert query_result.result_set == expected_result
 
         # same idea as previous query only we've switched the position of the
         # operands, queried entity (p.age) is now on the right hand side of the
@@ -509,10 +510,10 @@ class testIndexScanFlow():
         RETURN p.name
         ORDER BY p.name"""
         plan = str(self.graph.explain(q))
-        self.env.assertContains('Node By Index Scan', plan)
+        assert 'Node By Index Scan' in plan
         query_result = self.graph.query(q)
         expected_result = [["Omri Traub"]]
-        self.env.assertEqual(query_result.result_set, expected_result)
+        assert query_result.result_set == expected_result
 
         # find all person nodes 'b' with age greater than node 'a'
         # a's age value is determined only at runtime
@@ -525,10 +526,10 @@ class testIndexScanFlow():
         RETURN b.name
         ORDER BY b.name"""
         plan = str(self.graph.explain(q))
-        self.env.assertContains('Node By Index Scan', plan)
+        assert 'Node By Index Scan' in plan
         query_result = self.graph.query(q)
         expected_result = [["Noam Nativ"]]
-        self.env.assertEqual(query_result.result_set, expected_result)
+        assert query_result.result_set == expected_result
 
         # same idea as previous query, only this time we've switched filter
         # operands position, queries entity is on the right hand side
@@ -539,10 +540,10 @@ class testIndexScanFlow():
         RETURN b.name
         ORDER BY b.name"""
         plan = str(self.graph.explain(q))
-        self.env.assertContains('Node By Index Scan', plan)
+        assert 'Node By Index Scan' in plan
         query_result = self.graph.query(q)
         expected_result = [["Noam Nativ"]]
-        self.env.assertEqual(query_result.result_set, expected_result)
+        assert query_result.result_set == expected_result
 
         # check that the value is evaluated before sending it to index query
         q = """MATCH (b:person)
@@ -550,10 +551,10 @@ class testIndexScanFlow():
         RETURN b.name
         ORDER BY b.name"""
         plan = str(self.graph.explain(q))
-        self.env.assertContains('Node By Index Scan', plan)
+        assert 'Node By Index Scan' in plan
         query_result = self.graph.query(q)
         expected_result = [['Ailon Velger'], ['Alon Fital'], ['Ori Laslo'], ['Roi Lipman'], ['Tal Doron']]
-        self.env.assertEqual(query_result.result_set, expected_result)
+        assert query_result.result_set == expected_result
 
         # check that the value is evaluated before sending it to index query
         q = """MATCH (a:person)
@@ -561,9 +562,9 @@ class testIndexScanFlow():
         RETURN a.name
         ORDER BY a.name"""
         plan = str(self.graph.explain(q))
-        self.env.assertContains('Node By Index Scan', plan)
+        assert 'Node By Index Scan' in plan
         query_result = self.graph.query(q)
-        self.env.assertEqual(query_result.result_set, expected_result)
+        assert query_result.result_set == expected_result
 
         # TODO: The following query uses the "Value Hash Join" where it would be
         # better to use "Index Scan"
@@ -585,10 +586,10 @@ class testIndexScanFlow():
                MATCH (a:person {age:age})
                RETURN a.name"""
         plan = str(self.graph.explain(q))
-        self.env.assertContains('Node By Index Scan', plan)
+        assert 'Node By Index Scan' in plan
         query_result = self.graph.query(q)
         expected_result = [["leonard"]]
-        self.env.assertEqual(query_result.result_set, expected_result)
+        assert query_result.result_set == expected_result
 
         # find all person nodes with age > [33]
         q = """WITH [33] AS age
@@ -596,10 +597,10 @@ class testIndexScanFlow():
                WHERE a.age > age
                RETURN a.name"""
         plan = str(self.graph.explain(q))
-        self.env.assertContains('Node By Index Scan', plan)
+        assert 'Node By Index Scan' in plan
         query_result = self.graph.query(q)
         expected_result = [["leonard"], [["maynard"]]]
-        self.env.assertEqual(query_result.result_set, expected_result)
+        assert query_result.result_set == expected_result
 
         # combine indexable value with none-indexable value index query
         q = """WITH [33] AS age, 'leonard' AS name
@@ -607,10 +608,10 @@ class testIndexScanFlow():
                WHERE a.age >= age AND a.name = name
                RETURN a.name"""
         plan = str(self.graph.explain(q))
-        self.env.assertContains('Node By Index Scan', plan)
+        assert 'Node By Index Scan' in plan
         query_result = self.graph.query(q)
         expected_result = [["leonard"]]
-        self.env.assertEqual(query_result.result_set, expected_result)
+        assert query_result.result_set == expected_result
 
     # test for https://github.com/RedisGraph/RedisGraph/issues/1980
     def test18_index_scan_inside_apply(self):
@@ -619,7 +620,7 @@ class testIndexScanFlow():
         result = self.graph.query("UNWIND range(1, 5) AS id OPTIONAL MATCH (u:L1{id: 5}) RETURN u.id")
 
         expected_result = [[5], [5], [5], [5], [5]]
-        self.env.assertEqual(result.result_set, expected_result)
+        assert result.result_set == expected_result
 
     def test19_index_scan_numeric_accuracy(self):
         create_node_range_index(self.graph, 'L1', 'id', sync=True)
@@ -637,7 +638,7 @@ class testIndexScanFlow():
                                      RETURN u.id"""
         )
         expected_result = [[990000000262240069]]
-        self.env.assertEqual(result.result_set, expected_result)
+        assert result.result_set == expected_result
 
         # test index search from child
         result = self.graph.query("""MATCH (u:L1)
@@ -646,7 +647,7 @@ class testIndexScanFlow():
                                      RETURN u.id"""
         )
         expected_result = [[990000000262240069]]
-        self.env.assertEqual(result.result_set, expected_result)
+        assert result.result_set == expected_result
 
         # test index search with or
         result = self.graph.query("""MATCH (u:L1)
@@ -656,7 +657,7 @@ class testIndexScanFlow():
                                      ORDER BY u.id"""
         )
         expected_result = [[990000000262240069], [990000000262240070]]
-        self.env.assertEqual(result.result_set, expected_result)
+        assert result.result_set == expected_result
 
         # test resetting index scan operation
         result = self.graph.query("""MATCH (u1:L1), (u2:L1)
@@ -665,7 +666,7 @@ class testIndexScanFlow():
                                      RETURN u1.id, u2.id
                                      ORDER BY u1.id, u2.id""")
         expected_result = [[990000000262240069, 990000000262240070], [990000000262240069, 990000000262240071]]
-        self.env.assertEqual(result.result_set, expected_result)
+        assert result.result_set == expected_result
 
         # test resetting index scan operation when using the consume from child function
         result = self.graph.query("""MATCH (u:L1)
@@ -676,7 +677,7 @@ class testIndexScanFlow():
                                      RETURN u1.id, u2.id
                                      ORDER BY u1.id, u2.id""")
         expected_result = [[990000000262240069, 990000000262240070], [990000000262240069, 990000000262240071]]
-        self.env.assertEqual(result.result_set, expected_result)
+        assert result.result_set == expected_result
 
         # test resetting index scan operation when rebuild index is required
         result = self.graph.query("""MATCH (u:L1)
@@ -687,7 +688,7 @@ class testIndexScanFlow():
                                      RETURN u1.id, u2.id
                                      ORDER BY u1.id, u2.id""")
         expected_result = [[990000000262240069, 990000000262240070], [990000000262240069, 990000000262240071]]
-        self.env.assertEqual(result.result_set, expected_result)
+        assert result.result_set == expected_result
 
         # test index scan with 2 different attributes
         result = self.graph.query("""MATCH (u:L2)
@@ -695,7 +696,7 @@ class testIndexScanFlow():
                                            u.id2 = 990000000262240067
                                      RETURN u.id1, u.id2""")
         expected_result = [[990000000262240069, 990000000262240067]]
-        self.env.assertEqual(result.result_set, expected_result)
+        assert result.result_set == expected_result
 
     def test20_index_scan_stopwords(self):
         #-----------------------------------------------------------------------
@@ -722,12 +723,12 @@ class testIndexScanFlow():
         # expecting node to return as stopwords are not enforced
         result = self.graph.query("MATCH (u:User {id: 'not'}) RETURN u")
         user = Node(labels='User', properties={'id': 'not'})
-        self.env.assertEqual(result.result_set[0][0], user)
+        assert result.result_set[0][0] == user
 
         # query fulltext index for user
         # expecting no results as stopwords are enforced
         result = self.graph.query("CALL db.idx.fulltext.queryNodes('User', 'stop')")
-        self.env.assertEqual(result.result_set, [])
+        assert result.result_set == []
     
     def test21_invalid_distance_query(self):
         # create exact match index over User id
@@ -739,9 +740,9 @@ class testIndexScanFlow():
         # invalid query - distance() receives only 1 argument instead of 2
         try:
             self.graph.query("MATCH (u:User) WHERE distance(u.loc) < 20000 RETURN u")
-            self.env.assertTrue(False)
+            assert False
         except redis.ResponseError as e:
-            self.env.assertContains("Received 1 arguments to function 'distance', expected at least 2", str(e))
+            assert "Received 1 arguments to function 'distance', expected at least 2" in str(e)
 
     def test_22_pickup_on_index_creation(self):
         g = Graph(self.env.getConnection(), 'late_index_creation')
@@ -755,18 +756,18 @@ class testIndexScanFlow():
         plan = str(g.explain(q))
 
         # expecting no index scan operation, as we've yet to create an index
-        self.env.assertNotContains('Node By Index Scan', plan)
+        assert 'Node By Index Scan' not in plan
 
         # create an index
         resultset = create_node_range_index(g, 'N', 'v', sync=True)
-        self.env.assertEqual(1, resultset.indices_created)
+        assert 1 == resultset.indices_created
 
         # re-issue the same query
         q = "MATCH (n:N) WHERE n.v = 1 RETURN n"
         plan = str(g.explain(q))
 
         # expecting an index scan operation
-        self.env.assertContains('Node By Index Scan', plan)
+        assert 'Node By Index Scan' in plan
 
     def test_23_do_not_utilize_index_(self):
         # create graph
@@ -777,18 +778,18 @@ class testIndexScanFlow():
         plan = str(self.graph.explain(q))
 
         # expecting no index scan operation
-        self.env.assertNotContains('Node By Index Scan', plan)
+        assert 'Node By Index Scan' not in plan
 
         # create an index
         resultset = create_node_range_index(self.graph, 'N', 'v', sync=True)
-        self.env.assertEqual(1, resultset.indices_created)
+        assert 1 == resultset.indices_created
 
         # re-issue the same query
         q = "MATCH (n:N) WHERE id(n) IN [0] RETURN n"
         plan = str(self.graph.explain(q))
 
         # expecting an no index scan operation
-        self.env.assertNotContains('Node By Index Scan', plan)
+        assert 'Node By Index Scan' not in plan
 
     def test_24_multitype_index(self):
         # create index with multiple types
@@ -802,10 +803,10 @@ class testIndexScanFlow():
         # search using range
         q = "MATCH (p:person) WHERE p.name = 'Ailon Velger' RETURN p.name"
         plan = str(self.graph.explain(q))
-        self.env.assertContains('Node By Index Scan', plan)
+        assert 'Node By Index Scan' in plan
 
         result = self.graph.query(q).result_set
-        self.env.assertEqual(len(result), 1)
+        assert len(result) == 1
 
         # search usign fulltext
         q = """CALL db.idx.fulltext.queryNodes('person', 'A*') YIELD node
@@ -813,10 +814,10 @@ class testIndexScanFlow():
                ORDER BY name
                RETURN collect(name)"""
         names = self.graph.query(q).result_set[0][0]
-        self.env.assertContains('Alon Fital', names)
-        self.env.assertContains('Ailon Velger', names)
-        self.env.assertContains('Boaz Arad', names)
-        self.env.assertContains('Valerie Abigail Arad', names)
+        assert 'Alon Fital' in names
+        assert 'Ailon Velger' in names
+        assert 'Boaz Arad' in names
+        assert 'Valerie Abigail Arad' in names
 
     def test_25_unescaped_string(self):
         # make sure range index doesn't alter strings
@@ -827,11 +828,11 @@ class testIndexScanFlow():
         url = "http://mapper.acme.com/?ll=35.33977,-111.64513&z=13&t=R&marker0=37.17417%2C-113.32611%2CHurricane%2C%20Utah&marker1=33.34950%2C-110.99262%2CTop%20of%20the%20World\\%2C%20AZ&marker2=36.14666%2C-111.03209%2CCoal%20Mine%20Canyon\\%2C%20AZ&marker3=34.72585%2C-111.55126%2CApache%20Maid%20Mountain&marker4=35.34640%2C-111.67849%2CSan%20Francisco%20Peaks\\%2C%20Flagstaff&marker5=33.46420%2C-113.36047%2CCourthouse%20Rock\\%2C%20Maricopa%20County%20AZ&marker6=35.64082%2C-115.35916%2CRoach\\%2C%20Nevada&marker7=37.25276%2C-113.36773%2CSilver%20Reef&marker8=35.33001%2C-111.64627%2CDoyle%20Peak\\%2C%20Arizona&marker9=34.20086%2C-112.15294%2CBumble%20Bee\\%2C%20AZ"
         params = {'url': url}
         res = self.graph.query("CREATE (:Page {url: $url})", params)
-        self.env.assertEqual(res.nodes_created, 1)
+        assert res.nodes_created == 1
 
         # make sure we're able to locate node using index scan
         res = self.graph.query("MATCH (p:Page {url: $url}) RETURN p.url", params)
-        self.env.assertEqual(url, res.result_set[0][0])
+        assert url == res.result_set[0][0]
 
     def test_26_index_scan_with_other_filters(self):
         # make sure index is utilized when the compared value is not a trivial
@@ -889,7 +890,7 @@ class testIndexScanFlow():
 
         for q in queries:
             plan = self.graph.explain(q)
-            self.env.assertContains('Node By Index Scan', plan)
+            assert 'Node By Index Scan' in plan
 
     def test_27_multi_index_scan(self):
         # make sure multiple index scans are utilized
@@ -950,7 +951,7 @@ class testIndexScanFlow():
 
         for q in queries:
             plan = self.graph.explain(q)
-            self.env.assertContains('Node By Index Scan', plan)
+            assert 'Node By Index Scan' in plan
 
     def test_28_array_index(self):
         # test array indexing
@@ -975,15 +976,15 @@ class testIndexScanFlow():
         for sample in samples:
             # make sure index is utilized
             plan = str(self.graph.explain(q, {'x':sample}))
-            self.env.assertNotContains('Label Scan', plan) # not expecting label scan
-            self.env.assertContains('Node By Index Scan', plan) # expecting index scan
+            assert 'Label Scan' not in plan # not expecting label scan
+            assert 'Node By Index Scan' in plan # expecting index scan
 
             res = self.graph.query(q, {'x':sample}).result_set
-            self.env.assertEqual(len(res), 1)
+            assert len(res) == 1
 
         # try searching for a non existing sample
         res = self.graph.query(q, {'x':12345}).result_set
-        self.env.assertEqual(len(res), 0)
+        assert len(res) == 0
 
         #----------------------------------------------------------------------
         # strings array
@@ -999,15 +1000,15 @@ class testIndexScanFlow():
         for sample in samples:
             # make sure index is utilized
             plan = str(self.graph.explain(q, {'x':sample}))
-            self.env.assertNotContains('Label Scan', plan) # not expecting label scan
-            self.env.assertContains('Node By Index Scan', plan) # expecting index scan
+            assert 'Label Scan' not in plan # not expecting label scan
+            assert 'Node By Index Scan' in plan # expecting index scan
 
             res = self.graph.query(q, {'x':sample}).result_set
-            self.env.assertEqual(len(res), 1)
+            assert len(res) == 1
 
         # try searching for a non existing sample
         res = self.graph.query(q, {'x':'non existing'}).result_set
-        self.env.assertEqual(len(res), 0)
+        assert len(res) == 0
 
         #----------------------------------------------------------------------
         # mix numerics & strings array
@@ -1023,18 +1024,18 @@ class testIndexScanFlow():
         for sample in samples:
             # make sure index is utilized
             plan = str(self.graph.explain(q, {'x':sample}))
-            self.env.assertNotContains('Label Scan', plan) # not expecting label scan
-            self.env.assertContains('Node By Index Scan', plan) # expecting index scan
+            assert 'Label Scan' not in plan # not expecting label scan
+            assert 'Node By Index Scan' in plan # expecting index scan
 
             res = self.graph.query(q, {'x':sample}).result_set
-            self.env.assertEqual(len(res), 2)
+            assert len(res) == 2
 
         # try searching for a non existing samples
         res = self.graph.query(q, {'x':'non existing'}).result_set
-        self.env.assertEqual(len(res), 0)
+        assert len(res) == 0
 
         res = self.graph.query(q, {'x':12345}).result_set
-        self.env.assertEqual(len(res), 0)
+        assert len(res) == 0
 
     def test_29_array_index(self):
         # test array indexing where the search entry is produced
@@ -1060,11 +1061,11 @@ class testIndexScanFlow():
 
         # make sure index is utilized
         plan = str(self.graph.explain(q))
-        self.env.assertNotContains('Label Scan', plan) # not expecting label scan
-        self.env.assertContains('Node By Index Scan', plan) # expecting index scan
+        assert 'Label Scan' not in plan # not expecting label scan
+        assert 'Node By Index Scan' in plan # expecting index scan
 
         res = self.graph.query(q).result_set
-        self.env.assertEqual(len(res), 6)
+        assert len(res) == 6
 
         # look up entity using exact match
         q = """WITH range(0, 10, 2) AS arr
@@ -1074,11 +1075,11 @@ class testIndexScanFlow():
 
         # make sure index is utilized
         plan = str(self.graph.explain(q))
-        self.env.assertNotContains('Label Scan', plan) # not expecting label scan
-        self.env.assertContains('Node By Index Scan', plan) # expecting index scan
+        assert 'Label Scan' not in plan # not expecting label scan
+        assert 'Node By Index Scan' in plan # expecting index scan
 
         res = self.graph.query(q).result_set
-        self.env.assertEqual(len(res), 1)
+        assert len(res) == 1
 
         # look up entity using exact match
         q = """WITH range(0, 10, 2) AS arr
@@ -1088,11 +1089,11 @@ class testIndexScanFlow():
 
         # make sure index is utilized
         plan = str(self.graph.explain(q))
-        self.env.assertNotContains('Label Scan', plan) # not expecting label scan
-        self.env.assertContains('Node By Index Scan', plan) # expecting index scan
+        assert 'Label Scan' not in plan # not expecting label scan
+        assert 'Node By Index Scan' in plan # expecting index scan
 
         res = self.graph.query(q).result_set
-        self.env.assertEqual(len(res), 1)
+        assert len(res) == 1
 
     def test_30_update_array_index(self):
         # test index update of array attributes
@@ -1111,11 +1112,11 @@ class testIndexScanFlow():
         for sample in samples:
             # make sure index is utilized
             plan = str(self.graph.explain(q, {'x':sample}))
-            self.env.assertNotContains('Label Scan', plan) # not expecting label scan
-            self.env.assertContains('Node By Index Scan', plan) # expecting index scan
+            assert 'Label Scan' not in plan # not expecting label scan
+            assert 'Node By Index Scan' in plan # expecting index scan
 
             res = self.graph.query(q, {'x':sample}).result_set
-            self.env.assertEqual(len(res), 1)
+            assert len(res) == 1
 
         # update the person node with a new set of samples
         new_samples = [51, 50, 46, 'a', 'ab']
@@ -1129,18 +1130,18 @@ class testIndexScanFlow():
         for sample in new_samples:
             # make sure index is utilized
             plan = str(self.graph.explain(q, {'x':sample}))
-            self.env.assertNotContains('Label Scan', plan) # not expecting label scan
-            self.env.assertContains('Node By Index Scan', plan) # expecting index scan
+            assert 'Label Scan' not in plan # not expecting label scan
+            assert 'Node By Index Scan' in plan # expecting index scan
 
             res = self.graph.query(q, {'x':sample}).result_set
-            self.env.assertEqual(len(res), 1)
+            assert len(res) == 1
 
         # use an old sample value and make sure node couldn't be located
         q = """MATCH (p:person)
                WHERE $x in p.samples
                RETURN p"""
         res = self.graph.query(q, {'x': samples[0]}).result_set
-        self.env.assertEqual(len(res), 0)
+        assert len(res) == 0
 
     def test_31_remove_array_index(self):
         # make sure removing an array attribute causes the entity
@@ -1160,11 +1161,11 @@ class testIndexScanFlow():
         for sample in samples:
             # make sure index is utilized
             plan = str(self.graph.explain(q, {'x':sample}))
-            self.env.assertNotContains('Label Scan', plan) # not expecting label scan
-            self.env.assertContains('Node By Index Scan', plan) # expecting index scan
+            assert 'Label Scan' not in plan # not expecting label scan
+            assert 'Node By Index Scan' in plan # expecting index scan
 
             res = self.graph.query(q, {'x':sample}).result_set
-            self.env.assertEqual(len(res), 1)
+            assert len(res) == 1
 
         # delete the array from the node
         q = """MATCH (p:person)
@@ -1178,11 +1179,11 @@ class testIndexScanFlow():
         for sample in samples:
             # make sure index is utilized
             plan = str(self.graph.explain(q, {'x':sample}))
-            self.env.assertNotContains('Label Scan', plan) # not expecting label scan
-            self.env.assertContains('Node By Index Scan', plan) # expecting index scan
+            assert 'Label Scan' not in plan # not expecting label scan
+            assert 'Node By Index Scan' in plan # expecting index scan
 
             res = self.graph.query(q, {'x':sample}).result_set
-            self.env.assertEqual(len(res), 0)
+            assert len(res) == 0
 
     def test_32_multiple_array_indexed_entities(self):
         # test array index lookup in situations where there are multiple
@@ -1205,11 +1206,11 @@ class testIndexScanFlow():
 
         # make sure index is utilized
         plan = str(self.graph.explain(q))
-        self.env.assertNotContains('Label Scan', plan) # not expecting label scan
-        self.env.assertContains('Node By Index Scan', plan) # expecting index scan
+        assert 'Label Scan' not in plan # not expecting label scan
+        assert 'Node By Index Scan' in plan # expecting index scan
 
         res = self.graph.query(q).result_set
-        self.env.assertEqual(res[0][0], 11)
+        assert res[0][0] == 11
 
     def test_33_non_supported_array_entries(self):
         # make sure we can find entities which contains non supported
@@ -1232,11 +1233,11 @@ class testIndexScanFlow():
 
         # make sure index is utilized
         plan = str(self.graph.explain(q))
-        self.env.assertNotContains('Label Scan', plan) # not expecting label scan
-        self.env.assertContains('Node By Index Scan', plan) # expecting index scan
+        assert 'Label Scan' not in plan # not expecting label scan
+        assert 'Node By Index Scan' in plan # expecting index scan
 
         res = self.graph.query(q).result_set
-        self.env.assertEqual(len(res), 1)
+        assert len(res) == 1
 
         # try to find an unsupported data type
         q = """WITH point({latitude: 10, longitude: 20}) AS entry
@@ -1246,11 +1247,11 @@ class testIndexScanFlow():
 
         # make sure index is utilized
         plan = str(self.graph.explain(q))
-        self.env.assertNotContains('Label Scan', plan) # not expecting label scan
-        self.env.assertContains('Node By Index Scan', plan) # expecting index scan
+        assert 'Label Scan' not in plan # not expecting label scan
+        assert 'Node By Index Scan' in plan # expecting index scan
 
         res = self.graph.query(q).result_set
-        self.env.assertEqual(len(res), 1)
+        assert len(res) == 1
 
     def test_34_exact_match_array_value(self):
         # make sure we can locate entities using exact match
@@ -1273,11 +1274,11 @@ class testIndexScanFlow():
 
         # make sure index is utilized
         plan = str(self.graph.explain(q, {'entries': entries}))
-        self.env.assertNotContains('Label Scan', plan) # not expecting label scan
-        self.env.assertContains('Node By Index Scan', plan) # expecting index scan
+        assert 'Label Scan' not in plan # not expecting label scan
+        assert 'Node By Index Scan' in plan # expecting index scan
 
         res = self.graph.query(q, {'entries': entries}).result_set
-        self.env.assertEqual(len(res), 1)
+        assert len(res) == 1
 
     def test_35_non_indexable_literal_retains_filter(self):
         # Regression (PR #393 review): `WHERE n.v = [1,2,3]` must not
@@ -1293,7 +1294,7 @@ class testIndexScanFlow():
         q = "MATCH (n:L) WHERE n.v = [1, 2, 3] RETURN n.v"
         res = self.graph.query(q).result_set
         # `n.v` is a scalar int, never a list — no row should match.
-        self.env.assertEqual(res, [])
+        assert res == []
 
     def test_39_in_needs_the_bare_property(self):
         # `abs(n.a) IN [1]` and `2 IN [n.a, n.b]` only contain n.a; they
@@ -1311,17 +1312,16 @@ class testIndexScanFlow():
                       "MATCH (n:L) WHERE n.a + 1 IN [2] RETURN n.k",
                       "MATCH (n:L) WHERE 2 IN [n.a, n.b] RETURN n.k",
                       "MATCH (n:L) WHERE -1 IN [n.a] RETURN n.k"]:
-                self.env.assertNotContains('Node By Index Scan', str(with_idx.explain(q)), message=q)
-                self.env.assertEqual(sorted(with_idx.query(q).result_set),
-                                     sorted(no_idx.query(q).result_set), message=q)
+                assert 'Node By Index Scan' not in str(with_idx.explain(q)), q
+                assert sorted(with_idx.query(q).result_set) == sorted(no_idx.query(q).result_set), q
             # the bare property is still served by the index
             q = "MATCH (n:L) WHERE n.a IN [1, 2] RETURN n.k"
-            self.env.assertContains('Node By Index Scan', str(with_idx.explain(q)))
-            self.env.assertEqual(sorted(with_idx.query(q).result_set), [[1], [3]])
+            assert 'Node By Index Scan' in str(with_idx.explain(q))
+            assert sorted(with_idx.query(q).result_set) == [[1], [3]]
             # ... also when parenthesized
             q = "MATCH (n:L) WHERE (n.a) IN [1, 2] RETURN n.k"
-            self.env.assertContains('Node By Index Scan', str(with_idx.explain(q)), message=q)
-            self.env.assertEqual(sorted(with_idx.query(q).result_set), [[1], [3]])
+            assert 'Node By Index Scan' in str(with_idx.explain(q)), q
+            assert sorted(with_idx.query(q).result_set) == [[1], [3]]
         finally:
             with_idx.delete()
             no_idx.delete()
@@ -1342,12 +1342,12 @@ class testIndexScanFlow():
             no_idx.query(setup)
             for i, q in enumerate(queries):
                 if expect_index:
-                    self.env.assertContains('Node By Index Scan', str(with_idx.explain(q)))
+                    assert 'Node By Index Scan' in str(with_idx.explain(q))
                 expected = sorted(no_idx.query(q).result_set)
                 actual = sorted(with_idx.query(q).result_set)
-                self.env.assertEqual(actual, expected, message=q)
+                assert actual == expected, q
                 if expected_rows is not None:
-                    self.env.assertEqual(actual, sorted(expected_rows[i]), message=q)
+                    assert actual == sorted(expected_rows[i]), q
         finally:
             with_idx.delete()
             no_idx.delete()
@@ -1398,7 +1398,7 @@ class testIndexScanFlow():
         wait_for_indices_to_sync(g)
 
         expected = g.query("MATCH (n:A) WHERE n.k = 7 AND n.s = 1 RETURN count(n)").result_set
-        self.env.assertEqual(expected, [[1]])
+        assert expected == [[1]]
         queries = [
             ("MATCH (n:A) WHERE (n.k = 7 AND n.s = 1) RETURN count(n)", None),
             ("MATCH (n:A) WHERE (n.k = 7) AND n.s = 1 RETURN count(n)", None),
@@ -1411,9 +1411,9 @@ class testIndexScanFlow():
         ]
         for q, params in queries:
             plan = str(g.explain(q, params))
-            self.env.assertContains('Node By Index Scan', plan, message=q)
-            self.env.assertNotContains('Label Scan', plan, message=q)
-            self.env.assertEqual(g.query(q, params).result_set, expected, message=q)
+            assert 'Node By Index Scan' in plan, q
+            assert 'Label Scan' not in plan, q
+            assert g.query(q, params).result_set == expected, q
 
         g.delete()
 
@@ -1434,9 +1434,9 @@ class testIndexScanFlow():
         ]
         for q in queries:
             plan = str(g.explain(q))
-            self.env.assertContains('Node By Index Scan', plan, message=q)
-            self.env.assertNotContains('Label Scan', plan, message=q)
-            self.env.assertEqual(g.query(q).result_set, expected, message=q)
+            assert 'Node By Index Scan' in plan, q
+            assert 'Label Scan' not in plan, q
+            assert g.query(q).result_set == expected, q
 
         g.delete()
 
@@ -1451,8 +1451,8 @@ class testIndexScanFlow():
         g.query("CREATE (:L {v: [true, 2]}), (:L {v: [1, 2]})")
 
         q = "MATCH (n:L) WHERE 1 IN n.v AND 2 IN n.v RETURN n.v"
-        self.env.assertContains('Node By Index Scan', str(g.explain(q)))
-        self.env.assertEqual(g.query(q).result_set, [[[1, 2]]])
+        assert 'Node By Index Scan' in str(g.explain(q))
+        assert g.query(q).result_set == [[[1, 2]]]
 
         g.delete()
 
@@ -1476,36 +1476,36 @@ class testIndexScanFlow():
              "MATCH (s:Sensor {id: e.sid}) MATCH (p:Reading {ts: e.pts}) "
              "RETURN s.id, p.ts ORDER BY s.id")
         plan = str(g.explain(q))
-        self.env.assertEqual(plan.count('Node By Index Scan'), 2)
-        self.env.assertNotContains('Value Hash Join', plan)
-        self.env.assertNotContains('Label Scan', plan)
-        self.env.assertEqual(g.query(q).result_set, [[1, 5], [1, 5], [2, 7]])
+        assert plan.count('Node By Index Scan') == 2
+        assert 'Value Hash Join' not in plan
+        assert 'Label Scan' not in plan
+        assert g.query(q).result_set == [[1, 5], [1, 5], [2, 7]]
 
         # a WHERE conjunct that reads the outer row too
         q = ("UNWIND [{sid: 1, pts: 5, k: 5}, {sid: 2, pts: 7, k: 8}] AS e "
              "MATCH (s:Sensor {id: e.sid}) MATCH (p:Reading {ts: e.pts}) WHERE p.nts = e.k "
              "RETURN s.id, p.ts ORDER BY s.id")
-        self.env.assertNotContains('Value Hash Join', str(g.explain(q)))
-        self.env.assertEqual(g.query(q).result_set, [[1, 5], [1, 5]])
+        assert 'Value Hash Join' not in str(g.explain(q))
+        assert g.query(q).result_set == [[1, 5], [1, 5]]
 
         # many outer rows against a small label: one scan beats a lookup per row
         q = ("UNWIND range(0, 999) AS i MATCH (s:Sensor {id: i % 10}) "
              "MATCH (p:Reading {ts: i}) RETURN count(*)")
-        self.env.assertContains('Value Hash Join', str(g.explain(q)))
-        self.env.assertEqual(g.query(q).result_set, [[1001]])
+        assert 'Value Hash Join' in str(g.explain(q))
+        assert g.query(q).result_set == [[1001]]
 
         # no index on the joined property: only the hash join reads the label once
         q = ("UNWIND [{sid: 1, pts: 5}, {sid: 2, pts: 7}] AS e "
              "MATCH (s:Sensor {id: e.sid}) MATCH (p:Reading {nts: e.pts}) "
              "RETURN s.id, p.nts ORDER BY s.id")
         plan = str(g.explain(q))
-        self.env.assertContains('Value Hash Join', plan)
-        self.env.assertEqual(g.query(q).result_set, [[1, 5], [1, 5], [2, 7]])
+        assert 'Value Hash Join' in plan
+        assert g.query(q).result_set == [[1, 5], [1, 5], [2, 7]]
 
         # the later MATCH is a separate isomorphism scope (#2923): `p` may be `s`'s twin
         q = ("UNWIND [5] AS x MATCH (a:Reading {ts: x}) MATCH (b:Reading {ts: x}) "
              "RETURN count(*)")
-        self.env.assertEqual(g.query(q).result_set, [[4]])
+        assert g.query(q).result_set == [[4]]
 
         g.delete()
 
@@ -1528,21 +1528,21 @@ class testIndexScanFlow():
         q = ("UNWIND [{sid: 1, pts: 0, q: 10}] AS e "
              "MATCH (s:Sensor {id: e.sid}) MATCH (p:Reading) "
              "WHERE p.ts = e.pts AND p.nts <> 0 AND e.q / p.nts > 0 RETURN count(*)")
-        self.env.assertEqual(g.query(q).result_set, [[0]])
+        assert g.query(q).result_set == [[0]]
 
         # A key that reads the scanned node cannot be evaluated before the scan.
         q = ("UNWIND [{sid: 1, pts: 5}, {sid: 2, pts: 7}] AS e "
              "MATCH (s:Sensor {id: e.sid}) MATCH (p:Reading) "
              "WHERE p.ts = e.pts + id(p) * 0 RETURN s.id, p.ts ORDER BY s.id")
-        self.env.assertEqual(g.query(q).result_set, [[1, 5], [2, 7]])
+        assert g.query(q).result_set == [[1, 5], [2, 7]]
 
         # A key that is not deterministic would be evaluated twice.
         q = ("UNWIND [{sid: 1, pts: 5}, {sid: 2, pts: 7}] AS e "
              "MATCH (s:Sensor {id: e.sid}) MATCH (p:Reading) "
              "WHERE p.ts = e.pts + toInteger(rand() * 0) RETURN s.id, p.ts ORDER BY s.id")
         # only `s` is read from an index
-        self.env.assertEqual(str(g.explain(q)).count('Node By Index Scan'), 1)
-        self.env.assertEqual(g.query(q).result_set, [[1, 5], [2, 7]])
+        assert str(g.explain(q)).count('Node By Index Scan') == 1
+        assert g.query(q).result_set == [[1, 5], [2, 7]]
 
         # A filter on the scanned branch that is not deterministic runs per
         # outer row after the rewrite, so the branch is left alone.
@@ -1550,21 +1550,21 @@ class testIndexScanFlow():
              "MATCH (s:Sensor {id: e.sid}) MATCH (p:Reading) "
              "WHERE p.ts = e.pts AND p.nts + toInteger(rand() * 0) >= 0 "
              "RETURN s.id, p.ts ORDER BY s.id")
-        self.env.assertEqual(str(g.explain(q)).count('Node By Index Scan'), 1)
-        self.env.assertEqual(g.query(q).result_set, [[1, 5], [2, 7]])
+        assert str(g.explain(q)).count('Node By Index Scan') == 1
+        assert g.query(q).result_set == [[1, 5], [2, 7]]
 
         # Two conjuncts served by indexes of different labels: one lookup can
         # use only one of them, and the other must still be checked.
         q = ("UNWIND [{sid: 1, a: 1, b: 2}] AS e "
              "MATCH (s:Sensor {id: e.sid}) MATCH (p:A:B) "
              "WHERE p.a = e.a AND p.b = e.b RETURN count(*)")
-        self.env.assertEqual(g.query(q).result_set, [[1]])
+        assert g.query(q).result_set == [[1]]
 
         # A disjunction whose branches need different labels' indexes.
         q = ("UNWIND [{sid: 1, a: 9, b: 2}] AS e "
              "MATCH (s:Sensor {id: e.sid}) MATCH (p:A:B) "
              "WHERE p.a = e.a OR p.b = e.b RETURN count(*)")
-        self.env.assertEqual(g.query(q).result_set, [[1]])
+        assert g.query(q).result_set == [[1]]
 
         # A range key that can fail stays behind the scanned branch's guard:
         # every `G` node is rejected by `p.nts <> 0`, so `e.q / e.d` never runs.
@@ -1574,12 +1574,12 @@ class testIndexScanFlow():
         q = ("UNWIND [{sid: 1, q: 5, d: 0}] AS e "
              "MATCH (s:Sensor {id: e.sid}) MATCH (p:G) "
              "WHERE p.nts <> 0 AND p.ts > e.q / e.d RETURN count(*)")
-        self.env.assertEqual(g.query(q).result_set, [[0]])
+        assert g.query(q).result_set == [[0]]
         # Arithmetic can fail too: `'x' * 1` is a type error.
         q = ("UNWIND [{sid: 1, w: 'x'}] AS e "
              "MATCH (s:Sensor {id: e.sid}) MATCH (p:G) "
              "WHERE p.nts <> 0 AND p.ts > e.w * 1 RETURN count(*)")
-        self.env.assertEqual(g.query(q).result_set, [[0]])
+        assert g.query(q).result_set == [[0]]
 
         # A disjunction is evaluated whole by the index query, so a failing
         # disjunct is not moved: every `H` node matches the first disjunct,
@@ -1590,7 +1590,7 @@ class testIndexScanFlow():
         q = ("UNWIND [{sid: 1, pts: 1, q: 5, d: 0}] AS e "
              "MATCH (s:Sensor {id: e.sid}) MATCH (p:H) "
              "WHERE p.ts = e.pts OR p.ts > e.q / e.d RETURN count(*)")
-        self.env.assertEqual(g.query(q).result_set, [[600]])
+        assert g.query(q).result_set == [[600]]
 
         g.delete()
 
@@ -1649,15 +1649,15 @@ class testIndexScanFlow():
         ]
         for q, control, seeks in cases:
             plan = str(self.graph.explain(q))
-            self.env.assertEqual(plan.count('Node By Index Scan'), seeks, message=plan)
-            self.env.assertNotContains('Node By Index Scan', str(self.graph.explain(control)))
+            assert plan.count('Node By Index Scan') == seeks, plan
+            assert 'Node By Index Scan' not in str(self.graph.explain(control))
             expected = self.graph.query(control).result_set
-            self.env.assertEqual(self.graph.query(q).result_set, expected, message=q)
+            assert self.graph.query(q).result_set == expected, q
 
         # The controls are not vacuous: each non-null case finds something.
         for q, _, _ in cases[:1] + cases[2:]:
-            self.env.assertNotEqual(self.graph.query(q).result_set, [[0]], message=q)
-            self.env.assertNotEqual(self.graph.query(q).result_set, [], message=q)
+            assert self.graph.query(q).result_set != [[0]], q
+            assert self.graph.query(q).result_set != [], q
 
     def test_46a_disjunction_keeps_a_conjunct_that_can_fail(self):
         # Only what cannot fail moves down. Moved onto every `a`,
@@ -1669,15 +1669,15 @@ class testIndexScanFlow():
         expected = self.graph.query("""MATCH (a:person)-[:friend]->(b:person)
                                        WHERE b.age = 31 AND a.age = 32
                                        RETURN a.name, b.name ORDER BY a.name, b.name""").result_set
-        self.env.assertNotEqual(expected, [])
-        self.env.assertEqual(self.graph.query(q).result_set, expected)
+        assert expected != []
+        assert self.graph.query(q).result_set == expected
 
         # A parameter the query was not given fails only when read, and
         # `b.age = 99` keeps the disjunction from reading `$x`.
         q = """MATCH (a:person)-[:friend]->(b:person)
                WHERE (b.age = 99 AND a.age = $x) OR (b.age = 31 AND a.age = 32)
                RETURN a.name, b.name ORDER BY a.name, b.name"""
-        self.env.assertEqual(self.graph.query(q).result_set, expected)
+        assert self.graph.query(q).result_set == expected
 
     def test_46b_disjunction_stays_above_an_earlier_skip_or_limit(self):
         # `WITH *` keeps `a` a node, so its part of the disjunction qualifies to
@@ -1685,12 +1685,12 @@ class testIndexScanFlow():
         # the one picked.
         g = self.db.select_graph('disjunction_paging')
         g.query("CREATE (:A {p: 5})-[:R]->(:B {p: 1}), (:A {p: 1})-[:R]->(:B {p: 2})")
-        self.env.assertEqual(g.query("MATCH (a:A) WITH * LIMIT 1 RETURN a.p").result_set, [[5]])
+        assert g.query("MATCH (a:A) WITH * LIMIT 1 RETURN a.p").result_set == [[5]]
         where = "WHERE (a.p = 1 AND b.p = 2) OR (a.p = 2 AND b.p = 1) RETURN a.p, b.p"
         q = f"MATCH (a:A) WITH * LIMIT 1 MATCH (a)-[:R]->(b:B) {where}"
-        self.env.assertEqual(g.query(q).result_set, [])
+        assert g.query(q).result_set == []
         q = f"MATCH (a:A) WITH * SKIP 1 MATCH (a)-[:R]->(b:B) {where}"
-        self.env.assertEqual(g.query(q).result_set, [[1, 2]])
+        assert g.query(q).result_set == [[1, 2]]
         g.delete()
 
     def test_46c_disjunction_keeps_the_seek_of_a_joined_input(self):
@@ -1708,9 +1708,9 @@ class testIndexScanFlow():
              "WHERE p.ts = toInteger(e.pts) AND ((p.nts = 5 AND e.k = 1) OR (p.nts = 7 AND e.k = 2)) "
              "RETURN count(*)")
         plan = str(g.explain(q))
-        self.env.assertNotContains('Value Hash Join', plan)
-        self.env.assertEqual(plan.count('Node By Index Scan'), 2)
-        self.env.assertEqual(g.query(q).result_set, [[1]])
+        assert 'Value Hash Join' not in plan
+        assert plan.count('Node By Index Scan') == 2
+        assert g.query(q).result_set == [[1]]
         g.delete()
 
     def test_47_disjunction_over_two_labels_indexes(self):
@@ -1723,15 +1723,15 @@ class testIndexScanFlow():
         wait_for_indices_to_sync(g)
         g.query("CREATE (:A:B {a: 1, b: 2}), (:C {x: 2})")
         q = "MATCH (p:A:B) WHERE p.a = 9 OR p.b = 2 RETURN count(*)"
-        self.env.assertEqual(g.query(q).result_set, [[1]])
+        assert g.query(q).result_set == [[1]]
         q = ("MATCH (p:A:B), (q:C) WHERE (p.a = 9 AND q.x = 1) OR (p.b = 2 AND q.x = 2) "
              "RETURN count(*)")
-        self.env.assertEqual(g.query(q).result_set, [[1]])
+        assert g.query(q).result_set == [[1]]
         # Next to `p.b = 2`, which seeks B's index, the OR on A's stays a filter,
         # wherever it is written.
         for q in ["MATCH (p:A:B) WHERE (p.a = 1 OR p.a = 9) AND p.b = 2 RETURN count(*)",
                   "MATCH (p:A:B) WHERE p.b = 2 AND (p.a = 1 OR p.a = 9) RETURN count(*)"]:
-            self.env.assertEqual(g.query(q).result_set, [[1]], message=q)
+            assert g.query(q).result_set == [[1]], q
         g.delete()
 
     def test_47a_disjunction_over_two_attributes_stays_a_filter(self):
@@ -1747,9 +1747,9 @@ class testIndexScanFlow():
                  ("MATCH (n:L) WHERE n.q = 1 AND (n.p = 2 OR n.p = 0) RETURN count(n)", False, 3)]
         for q, filtered, count in cases:
             plan = str(g.explain(q))
-            self.env.assertContains('Node By Index Scan', plan)
-            self.env.assertEqual('Filter' in plan, filtered, message=plan)
-            self.env.assertEqual(g.query(q).result_set, [[count]], message=q)
+            assert 'Node By Index Scan' in plan
+            assert ('Filter' in plan) == filtered, plan
+            assert g.query(q).result_set == [[count]], q
         g.delete()
 
     def test_48_point_predicates_match_a_scan(self):
@@ -1780,8 +1780,8 @@ class testIndexScanFlow():
         wait_for_indices_to_sync(g)
         g.query(create)
         for q, want in zip(queries, expected):
-            self.env.assertContains('Node By Index Scan', str(g.explain(q)), message=q)
-            self.env.assertEqual(g.query(q).result_set, want, message=q)
+            assert 'Node By Index Scan' in str(g.explain(q)), q
+            assert g.query(q).result_set == want, q
         g.delete()
 
         # An IN list holding a member no kind holds (a date) beside a point must
@@ -1794,12 +1794,12 @@ class testIndexScanFlow():
         truth.query(create)
         want = truth.query(q).result_set
         truth.delete()
-        self.env.assertEqual(len(want), 2)
+        assert len(want) == 2
         g = self.db.select_graph('point_date_in_index')
         g.create_node_range_index('D', 'v')
         wait_for_indices_to_sync(g)
         g.query(create)
-        self.env.assertEqual(g.query(q).result_set, want, message=q)
+        assert g.query(q).result_set == want, q
         g.delete()
 
     def test_49_point_predicates_match_a_scan_on_either_build(self):
@@ -1829,11 +1829,11 @@ class testIndexScanFlow():
         g.query(create)
         expected = [g.query(q).result_set for q in queries]
         for q, e in zip(queries, expected):
-            self.env.assertEqual(len(e), 1, message=q)
+            assert len(e) == 1, q
         g.create_node_range_index('L', 'loc')
         wait_for_indices_to_sync(g)
         for q, want in zip(queries, expected):
-            self.env.assertEqual(g.query(q).result_set, want, message=q)
+            assert g.query(q).result_set == want, q
         g.delete()
 
     def test_50_range_index_after_a_fulltext_index_on_the_same_property(self):
@@ -1857,13 +1857,13 @@ class testIndexScanFlow():
         ]
         expected = [g.query(q).result_set for q in queries]
         for q, e in zip(queries, expected):
-            self.env.assertGreater(len(e), 0, message=q)
+            assert len(e) > 0, q
         g.query("CREATE FULLTEXT INDEX FOR (x:L) ON (x.s, x.n, x.loc)")
         g.create_node_range_index('L', 's', 'n', 'loc')
         wait_for_indices_to_sync(g)
         for q, want in zip(queries, expected):
-            self.env.assertIn("Index Scan", str(g.explain(q)), message=q)
-            self.env.assertEqual(g.query(q).result_set, want, message=q)
+            assert "Index Scan" in str(g.explain(q)), q
+            assert g.query(q).result_set == want, q
         g.delete()
 
     def test_36_scalar_array_scalar_round_trip(self):
@@ -1892,40 +1892,40 @@ class testIndexScanFlow():
             return self.graph.query(q, {'x': x}).result_set[0][0]
 
         # scalar
-        self.env.assertEqual(eq(1), 1)
-        self.env.assertEqual(contains(1), 0)
+        assert eq(1) == 1
+        assert contains(1) == 0
 
         # -> array. The scalar tuple must be gone, not merely shadowed.
         self.graph.query("MATCH (n:rt) SET n.v = [1, 2]")
-        self.env.assertEqual(eq(1), 0)
-        self.env.assertEqual(contains(1), 1)
-        self.env.assertEqual(contains(2), 1)
+        assert eq(1) == 0
+        assert contains(1) == 1
+        assert contains(2) == 1
 
         # -> array with one element dropped
         self.graph.query("MATCH (n:rt) SET n.v = [2]")
-        self.env.assertEqual(contains(1), 0)
-        self.env.assertEqual(contains(2), 1)
+        assert contains(1) == 0
+        assert contains(2) == 1
 
         # -> back to a scalar holding a value that was previously an *element*.
         # The same key crosses back, which is the case a kind-confused remove
         # gets wrong in both directions at once.
         self.graph.query("MATCH (n:rt) SET n.v = 2")
-        self.env.assertEqual(eq(2), 1)
-        self.env.assertEqual(contains(2), 0)
+        assert eq(2) == 1
+        assert contains(2) == 0
 
         # Both transitions inside a single transaction: the pending layer
         # collapses multi-SET to (first_old, final_new), so the intermediate
         # array must never reach the index at all.
         self.graph.query("MATCH (n:rt) SET n.v = [7, 8] SET n.v = 9")
-        self.env.assertEqual(eq(9), 1)
-        self.env.assertEqual(contains(7), 0)
-        self.env.assertEqual(contains(8), 0)
+        assert eq(9) == 1
+        assert contains(7) == 0
+        assert contains(8) == 0
 
         # Deleting the entity must clear whichever side currently holds it.
         self.graph.query("MATCH (n:rt) SET n.v = [4, 5]")
         self.graph.query("MATCH (n:rt) DELETE n")
-        self.env.assertEqual(contains(4), 0)
-        self.env.assertEqual(eq(9), 0)
+        assert contains(4) == 0
+        assert eq(9) == 0
 
     def test_47_unservable_values_match_a_scan(self):
         # A value no index lookup answers exactly (a date, an integer past 2^53)
@@ -1968,8 +1968,8 @@ class testIndexScanFlow():
             # The plan must be the index scan whose own fallback is under test: a plain label
             # or relationship scan would pass on result parity alone.
             plan = str(g.explain(q))
-            self.env.assertContains("Index Scan", plan, message=f"{q}\n{plan}")
-            self.env.assertEqual(g.query(q).result_set, want, message=f"{q}\n{plan}")
+            assert "Index Scan" in plan, f"{q}\n{plan}"
+            assert g.query(q).result_set == want, f"{q}\n{plan}"
         g.delete()
 
     def test_46_declined_shapes_match_a_scan(self):
@@ -2024,8 +2024,8 @@ class testIndexScanFlow():
         g.query(create)
         for q, want, scan in zip(node_queries + edge_queries, expected, scans):
             plan = str(g.explain(q))
-            self.env.assertContains(scan, plan, message=f"{q}\n{plan}")
-            self.env.assertEqual(g.query(q).result_set, want, message=f"{q}\n{plan}")
+            assert scan in plan, f"{q}\n{plan}"
+            assert g.query(q).result_set == want, f"{q}\n{plan}"
         g.delete()
 
     def test_47b_or_of_array_probes_on_a_scalar_raises_like_a_scan(self):
@@ -2053,7 +2053,7 @@ class testIndexScanFlow():
         expected = [outcome(truth, q) for q in queries]
         truth.delete()
         for want in expected:
-            self.env.assertContains("Type mismatch", want)
+            assert "Type mismatch" in want
 
         g = self.db.select_graph('array_probe_index')
         g.create_node_range_index('AP', 'a')
@@ -2067,9 +2067,9 @@ class testIndexScanFlow():
         scans = ["Node By Index Scan", "Edge By Index Scan", "Node By Label Scan", "Conditional Traverse"]
         for q, want, scan in zip(queries, expected, scans):
             plan = str(g.explain(q))
-            self.env.assertContains(scan, plan, message=f"{q}\n{plan}")
-            self.env.assertContains("Filter", plan, message=f"{q}\n{plan}")
-            self.env.assertEqual(outcome(g, q), want, message=q)
+            assert scan in plan, f"{q}\n{plan}"
+            assert "Filter" in plan, f"{q}\n{plan}"
+            assert outcome(g, q) == want, q
         g.delete()
 
     def test_48_range_index_beside_fulltext_index(self):
@@ -2088,10 +2088,10 @@ class testIndexScanFlow():
                     ("MATCH (n:L) WHERE n.s IN ['foo', 'dog'] RETURN n.s", [['dog'], ['foo']]),
                     ("MATCH (n:L) WHERE n.v = 2 RETURN n.s", [['bar']]),
                     ("MATCH (n:L) WHERE n.v >= 2 RETURN n.s", [['bar'], ['dog']])]:
-                self.env.assertContains('Node By Index Scan', str(g.explain(q)))
-                self.env.assertEqual(sorted(g.query(q).result_set), expected, message=q)
+                assert 'Node By Index Scan' in str(g.explain(q))
+                assert sorted(g.query(q).result_set) == expected, q
             # The fulltext index still answers fulltext queries.
             res = g.query("CALL db.idx.fulltext.queryNodes('L', 'foo') YIELD node RETURN node.s")
-            self.env.assertEqual(res.result_set, [['foo']])
+            assert res.result_set == [['foo']]
         finally:
             g.delete()

@@ -19,10 +19,11 @@ SLOT_MIGRATION_HANDLED = "Got ASM"
 
 
 class testAuthentication():
-    def __init__(self):
-        self.env, self.db = Env()
-        self.conn = self.env.getConnection()
-        self.graph = self.db.select_graph(GRAPH_ID)
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
+        cls.conn = cls.env.getConnection()
+        cls.graph = cls.db.select_graph(GRAPH_ID)
 
     def client(self):
         # RESP2, so the client sends no HELLO of its own on connect and the
@@ -38,7 +39,7 @@ class testAuthentication():
             return None
         with open(self.env.log_path) as f:
             log = f.read()
-        self.env.assertContains(CONFIG_SUBSCRIBED, log)
+        assert CONFIG_SUBSCRIBED in log
         return log
 
     def test01_slot_migration_events_not_subscribed(self):
@@ -46,7 +47,7 @@ class testAuthentication():
         if log is None:
             self.env.skip()
             return
-        self.env.assertNotContains(SLOT_MIGRATION_SUBSCRIBED, log)
+        assert SLOT_MIGRATION_SUBSCRIBED not in log
 
     def test02_auth_attempts_leave_the_server_up(self):
         self.graph.query("CREATE (:Person {name: 'a'})")
@@ -58,26 +59,26 @@ class testAuthentication():
             # through AUTH and through HELLO alike.
             granted = self.client()
             granted.execute_command("AUTH", USER, PASSWORD)
-            self.env.assertEqual(granted.execute_command("ACL", "WHOAMI"), USER)
+            assert granted.execute_command("ACL", "WHOAMI") == USER
 
             denied = self.client()
             try:
                 denied.execute_command("AUTH", USER, "wrong-password")
-                self.env.assertTrue(False, message="a wrong password was accepted")
+                assert False, "a wrong password was accepted"
             except redis.exceptions.AuthenticationError as e:
                 # redis-py's mapping of the server's WRONGPASS reply.
-                self.env.assertContains("invalid username-password pair", str(e))
+                assert "invalid username-password pair" in str(e)
 
             hello = self.client()
             hello.execute_command("HELLO", 2, "AUTH", USER, PASSWORD)
-            self.env.assertEqual(hello.execute_command("ACL", "WHOAMI"), USER)
+            assert hello.execute_command("ACL", "WHOAMI") == USER
         finally:
             self.conn.execute_command("ACL", "DELUSER", USER)
 
-        self.env.assertTrue(self.conn.ping())
+        assert self.conn.ping()
         res = self.graph.query("MATCH (p:Person {name: 'a'}) RETURN count(p)")
-        self.env.assertEqual(res.result_set, [[1]])
+        assert res.result_set == [[1]]
 
         log = self.server_log()
         if log is not None:
-            self.env.assertNotContains(SLOT_MIGRATION_HANDLED, log)
+            assert SLOT_MIGRATION_HANDLED not in log

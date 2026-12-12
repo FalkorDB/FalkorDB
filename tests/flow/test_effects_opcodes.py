@@ -37,19 +37,20 @@ class testEffects_01_OpcodeWalk(_EffectsBase):
 
     GRAPH_ID = "effects_opcodes"
 
-    def __init__(self):
-        self._setup()
-        self.start_monitor('GRAPH.EFFECT')
+    @classmethod
+    def setup_class(cls):
+        cls._setup()
+        cls.start_monitor('GRAPH.EFFECT')
 
         # create indices
-        create_node_range_index(self.master_graph, "L", "a", "b", "c")
-        create_edge_range_index(self.master_graph, "R", "a", "b", "c")
-        self.wait_for_replica_offset()
+        create_node_range_index(cls.master_graph, "L", "a", "b", "c")
+        create_edge_range_index(cls.master_graph, "R", "a", "b", "c")
+        cls.wait_for_replica_offset()
 
         # Index DDL ships as effects of its own. Discard them so the first
         # test's window starts empty and `assert_effect_emitted` counts only
         # what that test wrote.
-        self.monitor_mark()
+        cls.monitor_mark()
 
     def test01_add_schema_effect(self):
         # test the introduction of a schema by an effect
@@ -57,7 +58,7 @@ class testEffects_01_OpcodeWalk(_EffectsBase):
         # introduce a new label which in turn creates a new schema
         q = "CREATE (:L)"
         res = self.query_and_sync(q)
-        self.env.assertEqual(res.nodes_created, 1)
+        assert res.nodes_created == 1
 
         self.assert_effect_emitted()
 
@@ -66,8 +67,8 @@ class testEffects_01_OpcodeWalk(_EffectsBase):
         # introduce multiple labels
         q = "CREATE (:X:Y)"
         res = self.query_and_sync(q)
-        self.env.assertEqual(res.labels_added, 2)
-        self.env.assertEqual(res.nodes_created, 1)
+        assert res.labels_added == 2
+        assert res.nodes_created == 1
 
         self.assert_effect_emitted()
 
@@ -99,7 +100,7 @@ class testEffects_01_OpcodeWalk(_EffectsBase):
             """
 
         res = self.query_and_sync(q)
-        self.env.assertEqual(res.properties_set, 5)
+        assert res.properties_set == 5
 
         self.assert_effect_emitted()
 
@@ -114,7 +115,7 @@ class testEffects_01_OpcodeWalk(_EffectsBase):
             """
 
         res = self.query_and_sync(q)
-        self.env.assertEqual(res.properties_set, 4)
+        assert res.properties_set == 4
 
         self.assert_effect_emitted()
 
@@ -159,7 +160,7 @@ class testEffects_01_OpcodeWalk(_EffectsBase):
         queries = [q0, q1, q2, q3]
         for q in queries:
             res = self.query_and_sync(q)
-            self.env.assertEqual(res.nodes_created, 1)
+            assert res.nodes_created == 1
 
             self.assert_effect_emitted()
 
@@ -195,7 +196,7 @@ class testEffects_01_OpcodeWalk(_EffectsBase):
         queries = [q1, q2, q3, q4]
         for q in queries:
             res = self.query_and_sync(q)
-            self.env.assertEqual(res.relationships_created, 1)
+            assert res.relationships_created == 1
 
             self.assert_effect_emitted()
 
@@ -221,7 +222,7 @@ class testEffects_01_OpcodeWalk(_EffectsBase):
                     n.v = vecf32([-1.0, -2.0, -3.0])"""
 
         res = self.query_and_sync(q)
-        self.env.assertGreater(res.properties_set, 0)
+        assert res.properties_set > 0
 
         self.assert_effect_emitted()
 
@@ -236,7 +237,7 @@ class testEffects_01_OpcodeWalk(_EffectsBase):
                     n.xa = n.xa + 1"""
 
         res = self.query_and_sync(q)
-        self.env.assertEqual(res.properties_set, 1)
+        assert res.properties_set == 1
 
         self.assert_effect_emitted()
 
@@ -257,8 +258,8 @@ class testEffects_01_OpcodeWalk(_EffectsBase):
                 v: vecf32([-1.1, 2.2, -3.3])}"""
 
         res = self.query_and_sync(q)
-        self.env.assertGreater(res.properties_set, 0)
-        self.env.assertGreater(res.properties_removed, 0)
+        assert res.properties_set > 0
+        assert res.properties_removed > 0
 
         self.assert_effect_emitted()
 
@@ -279,7 +280,7 @@ class testEffects_01_OpcodeWalk(_EffectsBase):
                 v: vecf32([-1.2, 2.4, -3.6])}"""
 
         res = self.query_and_sync(q)
-        self.env.assertGreater(res.properties_set, 0)
+        assert res.properties_set > 0
 
         self.assert_effect_emitted()
 
@@ -290,7 +291,7 @@ class testEffects_01_OpcodeWalk(_EffectsBase):
         q = "MATCH (n:L) WITH n LIMIT 1 SET n.b = NULL"
 
         res = self.query_and_sync(q)
-        self.env.assertEqual(res.properties_removed, 1)
+        assert res.properties_removed == 1
 
         self.assert_effect_emitted()
 
@@ -301,7 +302,7 @@ class testEffects_01_OpcodeWalk(_EffectsBase):
         q = "MATCH (n:L) WITH n LIMIT 1 SET n = {}"
 
         res = self.query_and_sync(q)
-        self.env.assertGreater(res.properties_removed, 0)
+        assert res.properties_removed > 0
 
         self.assert_effect_emitted()
 
@@ -318,7 +319,7 @@ class testEffects_01_OpcodeWalk(_EffectsBase):
                SET n.v = 'value2'"""
 
         res = self.query_and_sync(q)
-        self.env.assertGreater(res.properties_removed, 0)
+        assert res.properties_removed > 0
 
         self.assert_effect_emitted()
 
@@ -331,8 +332,8 @@ class testEffects_01_OpcodeWalk(_EffectsBase):
                SET n += {x:1, v:NULL, y:2}"""
 
         res = self.query_and_sync(q)
-        self.env.assertGreater(res.properties_set, 0)
-        self.env.assertGreater(res.properties_removed, 0)
+        assert res.properties_set > 0
+        assert res.properties_removed > 0
 
         self.assert_effect_emitted()
 
@@ -358,7 +359,7 @@ class testEffects_01_OpcodeWalk(_EffectsBase):
                     e.v = vecf32([-1.0, -2.0, -3.0])"""
 
         res = self.query_and_sync(q)
-        self.env.assertGreater(res.properties_set, 0)
+        assert res.properties_set > 0
 
         self.assert_effect_emitted()
 
@@ -373,7 +374,7 @@ class testEffects_01_OpcodeWalk(_EffectsBase):
                     e.a = e.a + 1"""
 
         res = self.query_and_sync(q)
-        self.env.assertEqual(res.properties_set, 1)
+        assert res.properties_set == 1
 
         self.assert_effect_emitted()
 
@@ -394,8 +395,8 @@ class testEffects_01_OpcodeWalk(_EffectsBase):
                 v: vecf32([-1.1, 2.2, -3.3])}"""
 
         res = self.query_and_sync(q)
-        self.env.assertGreater(res.properties_set, 0)
-        self.env.assertGreater(res.properties_removed, 0)
+        assert res.properties_set > 0
+        assert res.properties_removed > 0
 
         self.assert_effect_emitted()
 
@@ -416,7 +417,7 @@ class testEffects_01_OpcodeWalk(_EffectsBase):
                 v: vecf32([-1.2, 2.4, -3.6])}"""
 
         res = self.query_and_sync(q)
-        self.env.assertGreater(res.properties_set, 0)
+        assert res.properties_set > 0
 
         self.assert_effect_emitted()
 
@@ -427,7 +428,7 @@ class testEffects_01_OpcodeWalk(_EffectsBase):
         q = "MATCH ()-[e]->() WITH e LIMIT 1 SET e.b = NULL"
 
         res = self.query_and_sync(q)
-        self.env.assertEqual(res.properties_removed, 1)
+        assert res.properties_removed == 1
 
         self.assert_effect_emitted()
 
@@ -438,7 +439,7 @@ class testEffects_01_OpcodeWalk(_EffectsBase):
         q = "MATCH ()-[e]->() WITH e LIMIT 1 SET e = {}"
 
         res = self.query_and_sync(q)
-        self.env.assertGreater(res.properties_removed, 0)
+        assert res.properties_removed > 0
 
         self.assert_effect_emitted()
 
@@ -455,7 +456,7 @@ class testEffects_01_OpcodeWalk(_EffectsBase):
                SET e.v = 'value2'"""
 
         res = self.query_and_sync(q)
-        self.env.assertGreater(res.properties_removed, 0)
+        assert res.properties_removed > 0
 
         self.assert_effect_emitted()
 
@@ -468,8 +469,8 @@ class testEffects_01_OpcodeWalk(_EffectsBase):
                SET e += {x:1, v:NULL, y:2}"""
 
         res = self.query_and_sync(q)
-        self.env.assertGreater(res.properties_set, 0)
-        self.env.assertGreater(res.properties_removed, 0)
+        assert res.properties_set > 0
+        assert res.properties_removed > 0
 
         self.assert_effect_emitted()
 
@@ -483,7 +484,7 @@ class testEffects_01_OpcodeWalk(_EffectsBase):
 
         q = """MATCH (n:A:B) SET n:C"""
         res = self.query_and_sync(q)
-        self.env.assertEqual(res.labels_added, 1)
+        assert res.labels_added == 1
 
         self.assert_effect_emitted()
 
@@ -492,7 +493,7 @@ class testEffects_01_OpcodeWalk(_EffectsBase):
         # test the addition of an existing and anew node label by an effect
         q = """MATCH (n:A:B:C) SET n:C:D"""
         res = self.query_and_sync(q)
-        self.env.assertEqual(res.labels_added, 1)
+        assert res.labels_added == 1
 
         self.assert_effect_emitted()
 
@@ -506,7 +507,7 @@ class testEffects_01_OpcodeWalk(_EffectsBase):
 
         q = """MATCH (n:C) REMOVE n:C RETURN n"""
         res = self.query_and_sync(q)
-        self.env.assertEqual(res.labels_removed, 1)
+        assert res.labels_removed == 1
 
         self.assert_effect_emitted()
 
@@ -520,7 +521,7 @@ class testEffects_01_OpcodeWalk(_EffectsBase):
 
         q = """MATCH ()-[e]->() WITH e LIMIT 1 DELETE e"""
         res = self.query_and_sync(q)
-        self.env.assertEqual(res.relationships_deleted, 1)
+        assert res.relationships_deleted == 1
 
         self.assert_effect_emitted()
 
@@ -535,7 +536,7 @@ class testEffects_01_OpcodeWalk(_EffectsBase):
         # using 'n' and 'x' to try and introduce "duplicated" deletions
         q = "MATCH (n) WITH n as n, n as x DELETE n, x"
         res = self.query_and_sync(q)
-        self.env.assertGreater(res.nodes_deleted, 1)
+        assert res.nodes_deleted > 1
 
         self.assert_effect_emitted()
 
@@ -553,12 +554,13 @@ class testEffects_02_Merge(_EffectsBase):
 
     GRAPH_ID = "effects_merge"
 
-    def __init__(self):
-        self._setup()
-        self.start_monitor('GRAPH.EFFECT')
+    @classmethod
+    def setup_class(cls):
+        cls._setup()
+        cls.start_monitor('GRAPH.EFFECT')
         # Discard anything setup put on the wire so the first test's window
         # starts empty and `assert_effect_emitted` counts only what it wrote.
-        self.monitor_mark()
+        cls.monitor_mark()
 
     def test01_merge_node(self):
         # test create and update of a node by an effect
@@ -570,8 +572,8 @@ class testEffects_02_Merge(_EffectsBase):
                ON MATCH SET n.v = 'green'
                ON CREATE SET n.v = 'blue'"""
         res = self.query_and_sync(q)
-        self.env.assertEqual(res.nodes_created, 1)
-        self.env.assertEqual(res.properties_set, 1)
+        assert res.nodes_created == 1
+        assert res.properties_set == 1
 
         self.assert_effect_emitted()
 
@@ -582,8 +584,8 @@ class testEffects_02_Merge(_EffectsBase):
                ON MATCH SET n.v = 'green'
                ON CREATE SET n.v = 'red'"""
         res = self.query_and_sync(q)
-        self.env.assertEqual(res.properties_set, 1)
-        self.env.assertEqual(res.properties_removed, 1)
+        assert res.properties_set == 1
+        assert res.properties_removed == 1
 
         self.assert_effect_emitted()
 
@@ -600,8 +602,8 @@ class testEffects_02_Merge(_EffectsBase):
                ON MATCH SET e.v = 'green'
                ON CREATE SET e.v = 'blue'"""
         res = self.query_and_sync(q)
-        self.env.assertEqual(res.properties_set, 2)
-        self.env.assertEqual(res.relationships_created, 1)
+        assert res.properties_set == 2
+        assert res.relationships_created == 1
 
         self.assert_effect_emitted()
 
@@ -613,8 +615,8 @@ class testEffects_02_Merge(_EffectsBase):
                ON MATCH SET e.v = 'green'
                ON CREATE SET e.v = 'red'"""
         res = self.query_and_sync(q)
-        self.env.assertEqual(res.properties_set, 1)
-        self.env.assertEqual(res.properties_removed, 1)
+        assert res.properties_set == 1
+        assert res.properties_removed == 1
 
         self.assert_effect_emitted()
 

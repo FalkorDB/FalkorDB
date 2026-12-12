@@ -79,19 +79,20 @@ def _load_locally(module_args):
 
 
 class testModuleArgs():
-    def __init__(self):
-        self.env, self.db = Env()
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
 
     def test01_defaults(self):
         """No module arguments: every config keeps its default."""
         for name, expected in DEFAULTS.items():
-            self.env.assertEqual(self.db.config_get(name), expected, message=name)
+            assert self.db.config_get(name) == expected, name
 
     def test02_accepted(self):
         """Valid arguments take effect, whatever the case of their name."""
         for args, name, expected in ACCEPTED:
             env, db = Env(moduleArgs=args)
-            env.assertEqual(db.config_get(name), expected, message=args)
+            assert db.config_get(name) == expected, args
 
     def test03_refused(self):
         """Invalid arguments refuse the load, as in C."""
@@ -106,33 +107,32 @@ class testModuleArgs():
                 env.getConnection().ping()
             except Exception:
                 loaded = False
-            self.env.assertFalse(loaded, message=args)
+            assert not loaded, args
 
         # Locally, also check the server exits and logs why.
         if os.getenv("FALKORDB_TEST_IMAGE"):
             return
         for args, err in REFUSED:
             rc, log = _load_locally(args)
-            self.env.assertNotEqual(rc, None, message=args)
-            self.env.assertNotEqual(rc, 0, message=args)
-            self.env.assertContains(err, log, message=args)
-            self.env.assertContains("initialization failed. Module not loaded", log, message=args)
+            assert rc != None, args
+            assert rc != 0, args
+            assert err in log, args
+            assert "initialization failed. Module not loaded" in log, args
 
     def test04_ignored_configs_logged(self):
         """C configs this engine does not act on are accepted, stored, and
         logged as deprecated."""
         args = "ASYNC_DELETE no delay_indexing yes DELTA_MAX_PENDING_CHANGES 5 EFFECTS_THRESHOLD 7"
         env, db = Env(moduleArgs=args)
-        env.assertEqual(db.config_get("ASYNC_DELETE"), 0)
-        env.assertEqual(db.config_get("DELAY_INDEXING"), 1)
-        env.assertEqual(db.config_get("DELTA_MAX_PENDING_CHANGES"), 5)
-        env.assertEqual(db.config_get("EFFECTS_THRESHOLD"), 7)
+        assert db.config_get("ASYNC_DELETE") == 0
+        assert db.config_get("DELAY_INDEXING") == 1
+        assert db.config_get("DELTA_MAX_PENDING_CHANGES") == 5
+        assert db.config_get("EFFECTS_THRESHOLD") == 7
         if env.log_path is not None:
             with open(env.log_path) as f:
                 log = f.read()
             for name in IGNORED:
-                env.assertContains(
-                    f"configuration field '{name}' is deprecated and has no effect", log)
+                assert f"configuration field '{name}' is deprecated and has no effect" in log
 
     def test05_index_build_thread_count(self):
         """INDEX_BUILD_THREAD_COUNT, a load-time setting of this engine's own,
@@ -142,5 +142,4 @@ class testModuleArgs():
         conn = env.getConnection()
         reply = conn.config_get("graph.INDEX_BUILD_THREAD_COUNT")
         text = lambda s: s if isinstance(s, str) else s.decode()
-        env.assertEqual({text(k): text(v) for k, v in reply.items()},
-                        {"graph.INDEX_BUILD_THREAD_COUNT": "3"})
+        assert {text(k): text(v) for k, v in reply.items()} == {"graph.INDEX_BUILD_THREAD_COUNT": "3"}

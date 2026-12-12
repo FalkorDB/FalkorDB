@@ -25,18 +25,19 @@ class testEffects_01_NonDeterministic(_EffectsBase):
 
     GRAPH_ID = "effects_nondeterministic"
 
-    def __init__(self):
-        self._setup()
-        self.start_monitor('GRAPH.EFFECT')
+    @classmethod
+    def setup_class(cls):
+        cls._setup()
+        cls.start_monitor('GRAPH.EFFECT')
         # Discard anything setup put on the wire so the first test's window
         # starts empty and `assert_effect_emitted` counts only what it wrote.
-        self.monitor_mark()
+        cls.monitor_mark()
 
     def test01_create_node_with_random_and_timestamp(self):
         q = "CREATE ({r:rand(), t:timestamp()})"
         res = self.query_and_sync(q)
-        self.env.assertEqual(res.nodes_created, 1)
-        self.env.assertEqual(res.properties_set, 2)
+        assert res.nodes_created == 1
+        assert res.properties_set == 2
 
         self.assert_effect_emitted()
         self.assert_graph_eq()
@@ -53,8 +54,8 @@ class testEffects_01_NonDeterministic(_EffectsBase):
 
         self.env.flush()        # clean slate
 
-        self.master_graph  = Graph(self.master, self.GRAPH_ID)
-        self.replica_graph = Graph(self.replica, self.GRAPH_ID)
+        type(self).master_graph  = Graph(self.master, self.GRAPH_ID)
+        type(self).replica_graph = Graph(self.replica, self.GRAPH_ID)
 
         # each of the following queries contains a non deterministic element
         queries = [
@@ -108,8 +109,9 @@ class testEffects_02_SchemaRollback(_EffectsBase):
 
     GRAPH_ID = "effects_schema_rollback"
 
-    def __init__(self):
-        self._setup()
+    @classmethod
+    def setup_class(cls):
+        cls._setup()
 
     def test01_schema_replication(self):
         """
@@ -123,15 +125,15 @@ class testEffects_02_SchemaRollback(_EffectsBase):
 
         # replicate via effects
 
-        self.master_graph  = Graph(self.master, self.GRAPH_ID)
-        self.replica_graph = Graph(self.replica, self.GRAPH_ID)
+        type(self).master_graph  = Graph(self.master, self.GRAPH_ID)
+        type(self).replica_graph = Graph(self.replica, self.GRAPH_ID)
 
         # create a new node schame 'A' mapped to schema id 0
         q = "CREATE (a:A) RETURN a / 0"
         try:
             self.master_graph.query (q)
             # we shouldn't be here
-            self.env.assertTrue(False)
+            assert False
         except Exception:
             # as expected
             pass
@@ -139,19 +141,19 @@ class testEffects_02_SchemaRollback(_EffectsBase):
         # graph should remain empty
         q = "CALL db.labels()"
         res = self.master_graph.ro_query(q).result_set
-        self.env.assertEqual(len(res), 0)
+        assert len(res) == 0
 
         # try to create a second label
         q = "CREATE (b:B)"
         #res = self.master_graph.query (q)
         res = self.query_and_sync(q)
-        self.env.assertEqual(res.labels_added, 1)
+        assert res.labels_added == 1
 
         q = "CALL db.meta.stats()"
         master_stats  = self.master_graph.ro_query  (q).result_set
         replica_stats = self.replica_graph.ro_query (q).result_set
 
-        self.env.assertEqual(master_stats, replica_stats)
+        assert master_stats == replica_stats
 
 
 class testEffects_03_UpdateThenDelete(_EffectsBase):
@@ -159,12 +161,13 @@ class testEffects_03_UpdateThenDelete(_EffectsBase):
 
     GRAPH_ID = "effects_update_then_delete"
 
-    def __init__(self):
-        self._setup()
-        self.start_monitor('GRAPH.EFFECT')
+    @classmethod
+    def setup_class(cls):
+        cls._setup()
+        cls.start_monitor('GRAPH.EFFECT')
         # Discard anything setup put on the wire so the first test's window
         # starts empty and `assert_effect_emitted` counts only what it wrote.
-        self.monitor_mark()
+        cls.monitor_mark()
 
     def test01_update_then_delete_in_one_transaction(self):
         # An entity updated and deleted by the same query. The update is not
@@ -198,18 +201,16 @@ class testEffects_03_UpdateThenDelete(_EffectsBase):
             res = self.query_and_sync(q)
 
             # The SET ran. What the payload carries is a separate question.
-            self.env.assertEqual(res.properties_set, 1, message=name)
+            assert res.properties_set == 1, name
 
             self.assert_effect_emitted()
             self.assert_graph_eq()
 
             # And the master is still here — this is the regression.
-            self.env.assertEqual(self.master.ping(), True, message=name)
+            assert self.master.ping() == True, name
 
         # Neither engine kept a trace of the deleted entities.
         for g in (self.master_graph, self.replica_graph):
-            self.env.assertEqual(
-                g.ro_query("MATCH ()-[e:UDR]->() RETURN count(e)").result_set[0][0], 0)
+            assert g.ro_query("MATCH ()-[e:UDR]->() RETURN count(e)").result_set[0][0] == 0
             for label in ("UDb", "UDc", "UDd"):
-                self.env.assertEqual(
-                    g.ro_query(f"MATCH (n:{label}) RETURN count(n)").result_set[0][0], 0)
+                assert g.ro_query(f"MATCH (n:{label}) RETURN count(n)").result_set[0][0] == 0

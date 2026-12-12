@@ -17,18 +17,19 @@ class testDivergenceReport(FlowTestsBase):
     formatting detail.
     """
 
-    def __init__(self):
+    @classmethod
+    def setup_class(cls):
         # replication timing doesn't play well with sanitizers
         if SANITIZER:
-            Environment.skip(None)
+            pytest.skip("replication timing is unreliable under sanitizers")
 
         # Makes a replica writable, process-wide, and ends by making that
         # replica resync. On CI's shared services container that would
         # reconfigure replication for every other class in the cell.
         if os.getenv("FALKORDB_USE_SERVICE"):
-            Environment.skip(None)
+            pytest.skip("needs a server of its own, not the shared service")
 
-        self.env, self.db = Env(env='oss', useSlaves=True)
+        cls.env, cls.db = Env(env='oss', useSlaves=True)
 
     def _wait_for_sync(self, replica, timeout=30):
         while timeout > 0:
@@ -42,8 +43,7 @@ class testDivergenceReport(FlowTestsBase):
                 return
             sleep(0.5)
             timeout -= 0.5
-        self.env.assertTrue(
-            False, message="replica never reached master_link_status:up")
+        assert False, "replica never reached master_link_status:up"
 
     def _replica_log(self):
         name = self.env.envRunner._getFileName("slave", ".log")
@@ -110,7 +110,7 @@ class testDivergenceReport(FlowTestsBase):
             l for l in self._wait_for_log("Diverged payload", since=since).splitlines()
             if "Diverged payload" in l
         ]
-        self.env.assertTrue(len(lines) > 0, message="nothing was reported")
+        assert len(lines) > 0, "nothing was reported"
         return "\n".join(lines)
 
     def _assert_record(self, blob, kind, *fragments):
@@ -122,11 +122,11 @@ class testDivergenceReport(FlowTestsBase):
         """
         env = self.env
         line = next((l for l in blob.splitlines() if kind in l), None)
-        env.assertTrue(line is not None, message=f"no {kind} record in:\n{blob}")
+        assert line is not None, f"no {kind} record in:\n{blob}"
         if line is None:
             return
         for fragment in fragments:
-            env.assertContains(fragment, line)
+            assert fragment in line
 
     # ------------------------------------------------------------------
     # The report's shape. Not per-record: these are properties of the log
@@ -138,7 +138,7 @@ class testDivergenceReport(FlowTestsBase):
         graph, replica_con = self._setup("CREATE (:Seed)")
 
         replica = Graph(replica_con, GRAPH_ID)
-        env.assertEqual(replica.ro_query("MATCH (n) RETURN count(n)").result_set[0][0], 1)
+        assert replica.ro_query("MATCH (n) RETURN count(n)").result_set[0][0] == 1
 
         blob = self._report(graph, replica_con, "RogueShape",
                             "CREATE (:Diverges {marker: 'find me', n: 42})")
@@ -149,16 +149,16 @@ class testDivergenceReport(FlowTestsBase):
 
         # What arrived: the bytes are the half that still works when the
         # decoding is the thing that is wrong.
-        env.assertContains("bytes[0x0000] ", blob)
+        assert "bytes[0x0000] " in blob
 
         # Redis truncates a log message at LOG_MAX_LEN, silently. A line that
         # reaches it is a line being cut off with nothing to say so.
         too_long = [l for l in blob.splitlines() if len(l) > 1024]
-        env.assertEqual(too_long, [], message="log lines hit the redis truncation limit")
+        assert too_long == [], "log lines hit the redis truncation limit"
 
         # And the guard still did its job: the report is an addition to the
         # resync, not a replacement for it.
-        env.assertContains("Forced full resync", self._replica_log())
+        assert "Forced full resync" in self._replica_log()
 
     # ------------------------------------------------------------------
     # One record kind each. Every kind renders through the same `{record:?}`,
