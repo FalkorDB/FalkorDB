@@ -92,3 +92,4 @@ tests/fixtures/effects_v3/
 # native-deps per-checkout locks and restore journals
 deps/.native-deps/
 redis-logs/
+tests/flow/.ci-tmp/
