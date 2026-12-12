@@ -26,8 +26,87 @@
 use super::{FnType, Functions, Type};
 use crate::runtime::{runtime::Runtime, value::Value};
 use arcstr::ArcStr;
+use itertools::Itertools;
+use rustc_hash::FxHashMap;
+use smallvec::SmallVec;
+use std::collections::{HashSet, hash_map::RandomState};
+use std::hash::{BuildHasher, Hash, Hasher};
 use std::sync::Arc;
 use thin_vec::{ThinVec, thin_vec};
+
+const DEDUP_LINEAR_LIMIT: usize = 16;
+
+fn hash_dedup_value(
+    value: &Value,
+    state: &mut impl Hasher,
+) {
+    match value {
+        // Mixed numeric equality rounds integers to f64. Keep exact integer
+        // equality (and non-reflexive NaN comparisons) in the bucket check.
+        Value::Int(n) => hash_dedup_value(&Value::Float(*n as f64), state),
+        Value::Float(n) => {
+            0_u8.hash(state);
+            (if *n == 0.0 { 0 } else { n.to_bits() }).hash(state);
+        }
+        Value::List(items) | Value::Path(items) => {
+            (if matches!(value, Value::List(_)) {
+                1_u8
+            } else {
+                2
+            })
+            .hash(state);
+            items.len().hash(state);
+            for item in items.iter() {
+                hash_dedup_value(item, state);
+            }
+        }
+        // Map comparison can return Equal at a null or disjoint member
+        // without comparing later values. Only the keys must match.
+        Value::Map(map) => {
+            3_u8.hash(state);
+            map.len().hash(state);
+            for key in map.keys().sorted_unstable() {
+                key.hash(state);
+            }
+        }
+        other => {
+            4_u8.hash(state);
+            other.hash(state);
+        }
+    }
+}
+
+fn dedup_list(values: &[Value]) -> ThinVec<Value> {
+    let mut result = ThinVec::new();
+    if values.len() <= DEDUP_LINEAR_LIMIT {
+        for value in values {
+            if !result.contains(value) {
+                result.push(value.clone());
+            }
+        }
+    } else if values.iter().all(|value| matches!(value, Value::Int(_))) {
+        let mut seen = HashSet::new();
+        for value in values {
+            let Value::Int(n) = value else { unreachable!() };
+            if seen.insert(*n) {
+                result.push(value.clone());
+            }
+        }
+    } else {
+        let hash_builder = RandomState::new();
+        let mut seen = FxHashMap::<u64, SmallVec<[&Value; 1]>>::default();
+        for value in values {
+            let mut hasher = hash_builder.build_hasher();
+            hash_dedup_value(value, &mut hasher);
+            let bucket = seen.entry(hasher.finish()).or_default();
+            if !bucket.contains(&value) {
+                bucket.push(value);
+                result.push(value.clone());
+            }
+        }
+    }
+    result
+}
 
 /// The `start..end` span `list.remove(list, idx, count)` drops from a list of
 /// `len` elements: a negative `idx` counts from the end, and the span is
@@ -336,15 +415,7 @@ pub fn register(funcs: &mut Functions) {
         fn list_dedup(_, args) {
             match &args[0] {
                 Value::Null => Ok(Value::Null),
-                Value::List(vs) => {
-                    let mut seen = ThinVec::<Value>::new();
-                    for v in vs.iter() {
-                        if !seen.contains(v) {
-                            seen.push(v.clone());
-                        }
-                    }
-                    Ok(Value::List(Arc::new(seen)))
-                }
+                Value::List(vs) => Ok(Value::List(Arc::new(dedup_list(vs)))),
                 _ => unreachable!(),
             }
         }
@@ -353,7 +424,61 @@ pub fn register(funcs: &mut Functions) {
 
 #[cfg(test)]
 mod tests {
-    use super::remove_span;
+    use super::{DEDUP_LINEAR_LIMIT, dedup_list, remove_span};
+    use crate::runtime::value::Value;
+    use std::sync::Arc;
+    use thin_vec::thin_vec;
+
+    #[test]
+    fn dedup_preserves_first_occurrences_across_cutoff() {
+        for size in [
+            0,
+            DEDUP_LINEAR_LIMIT - 1,
+            DEDUP_LINEAR_LIMIT,
+            DEDUP_LINEAR_LIMIT + 1,
+            4096,
+        ] {
+            let values: Vec<_> = (0..size)
+                .rev()
+                .map(|i| Value::Int((i / 2) as i64))
+                .collect();
+            let expected: Vec<_> = (0..size.div_ceil(2))
+                .rev()
+                .map(|i| Value::Int(i as i64))
+                .collect();
+            assert_eq!(&dedup_list(&values)[..], expected);
+        }
+    }
+
+    #[test]
+    fn dedup_hash_preserves_non_transitive_numeric_and_map_equality() {
+        let int = 1_i64 << 53;
+        let nested = |value| Value::List(Arc::new(thin_vec![value]));
+        let map = |a, b| {
+            Value::Map(Arc::new(
+                [("a".into(), a), ("b".into(), b)].into_iter().collect(),
+            ))
+        };
+        let mut values = vec![Value::Bool(false); DEDUP_LINEAR_LIMIT + 1];
+        values.extend([
+            Value::Int(int),
+            Value::Float(int as f64),
+            Value::Int(int + 1),
+            nested(Value::Int(int + 1)),
+            nested(Value::Float(int as f64)),
+            map(Value::Null, Value::Int(1)),
+            map(Value::Int(0), Value::Int(2)),
+            Value::Float(-0.0),
+            Value::Int(0),
+            Value::Float(f64::NAN),
+            Value::Float(f64::NAN),
+        ]);
+        let result = dedup_list(&values);
+        assert!(matches!(result[..], [
+            Value::Bool(false), Value::Int(a), Value::Int(b), Value::List(_),
+            Value::Map(_), Value::Float(zero), Value::Float(nan1), Value::Float(nan2)
+        ] if a == int && b == int + 1 && zero.is_sign_negative() && nan1.is_nan() && nan2.is_nan()));
+    }
 
     #[test]
     fn remove_span_clamps_huge_count() {
