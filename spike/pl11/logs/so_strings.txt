@@ -1,0 +1,5 @@
+FALKORDB_VECTOR_SHIP_GRAPHS: 1
+"kind":"ship_inst: 1
+sh_fallbacks: 1
+VGS1: 0
+FALKORDB_VECTOR_PL11_BUG: 1

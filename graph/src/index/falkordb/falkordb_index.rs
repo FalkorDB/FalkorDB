@@ -28,7 +28,7 @@ use super::graph_writes;
 use super::pending_writes::{IndexWrite, PendingIndexWrites, last_write_wins};
 use super::range::{RangeIndex, Selection, attributes_of};
 use super::tuples::EncodedTuples;
-use super::vector::VectorSet;
+use super::vector::{VectorSet, pl11};
 use super::versioned::{BuildState, IndexEntry, VersionedIndex};
 use crate::graph::attribute_store::AttributeStore;
 
@@ -825,7 +825,38 @@ impl FalkorDbIndex {
                 // frozen list, read before and after.
                 let track = crate::index::falkordb::vector::wc::on();
                 let before = if track { index.unfolded_vecs() } else { 0 };
-                index.apply(&mut changes, store);
+                // SPIKE PL11: with the switch on, a replica installs the graphs its master
+                // shipped for this apply (falling back to inserting when the check fails), and
+                // a master encodes the graphs this apply published for the write's effect.
+                let ship = pl11::on();
+                let n0 = index.frozen.len();
+                let skey = format!("{}.{}", key.0, key.1);
+                let shipped = if ship { pl11::take_in(&skey) } else { None };
+                if let Some(graphs) = shipped {
+                    let t = std::time::Instant::now();
+                    match index.pl11_install(&mut changes, store, graphs) {
+                        Ok((n, _, _)) => {
+                            let ns = t.elapsed().as_nanos() as u64;
+                            pl11::add(pl11::INST_APPLIES, 1);
+                            pl11::add(pl11::INST_GRAPHS, n);
+                            pl11::add(pl11::INST_NS, ns);
+                            pl11::max(pl11::INST_NS_MAX, ns);
+                        }
+                        Err(why) => {
+                            pl11::add(pl11::FALLBACKS, 1);
+                            pl11::row(format!(
+                                "{{\"kind\":\"ship_fallback\",\"key\":\"{skey}\",\"why\":\"{}\"}}",
+                                why.replace('"', "'")
+                            ));
+                            index.apply(&mut changes, store);
+                        }
+                    }
+                } else {
+                    index.apply(&mut changes, store);
+                    if ship && !pl11::applying() {
+                        index.pl11_encode_new(skey, n0);
+                    }
+                }
                 if track {
                     crate::index::falkordb::vector::pl9::note(
                         format!("{}.{}", key.0, key.1),

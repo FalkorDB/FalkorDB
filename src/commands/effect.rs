@@ -19,7 +19,7 @@ use crate::{
 };
 use crate::query_session::holds_gil;
 use graph::effects::EffectsPayload;
-use graph::index::falkordb::vector::{pl9, w4};
+use graph::index::falkordb::vector::{pl9, pl11, w4};
 use parking_lot::RwLock;
 use std::sync::Arc;
 use std::time::Instant;
@@ -32,6 +32,8 @@ pub fn graph_effect(
     let mut args = args.into_iter().skip(1);
     let key_str = args.next_arg()?;
     let effects_buf = args.next_arg()?;
+    // SPIKE PL11: the graph sections the master shipped for this write, when it did.
+    let vector_graphs = args.next();
 
     let buf = effects_buf.as_slice();
     if buf.is_empty() {
@@ -75,6 +77,35 @@ pub fn graph_effect(
     let tg = graph.write();
     let lock_ns = t_lock.elapsed().as_nanos() as u64;
     let t_apply = Instant::now();
+    // SPIKE PL11: decode the sections before the apply (on this thread, inside the timed apply);
+    // the vector apply installs them. A malformed trailer means inserting, counted.
+    let mut graphs_bytes = 0usize;
+    if pl11::on() {
+        let shipped = vector_graphs.as_ref().map(|t| {
+            let t = t.as_slice();
+            graphs_bytes = t.len();
+            let t0 = Instant::now();
+            let d = pl11::decode_trailer(t);
+            let ns = t0.elapsed().as_nanos() as u64;
+            pl11::add(pl11::DEC_EFFECTS, 1);
+            pl11::add(pl11::DEC_NS, ns);
+            pl11::row(format!(
+                "{{\"kind\":\"ship_dec\",\"t\":{},\"bytes\":{},\"dec_ns\":{ns},\"ok\":{}}}",
+                w4::unix_ns(),
+                t.len(),
+                d.is_ok()
+            ));
+            d
+        });
+        match shipped {
+            Some(Ok(v)) => pl11::set_in(Some(v)),
+            Some(Err(_)) => {
+                pl11::add(pl11::FALLBACKS, 1);
+                pl11::set_in(None);
+            }
+            None => pl11::set_in(None),
+        }
+    }
     let mut fork = tg.graph.fork();
 
     // Dispatched on the version the buffer declares, not on the one this
@@ -83,6 +114,9 @@ pub fn graph_effect(
     // than a compatibility case; `apply` rejects it and the guard below
     // forces a resync.
     let result = EffectsPayload::apply(&mut fork, buf).map_err(|e| e.to_string());
+    if pl11::on() {
+        pl11::clear_in();
+    }
     let apply_ns = t_apply.elapsed().as_nanos() as u64;
     let t_commit = Instant::now();
 
@@ -115,7 +149,7 @@ pub fn graph_effect(
         lock_ns,
         apply_ns,
         t_commit.elapsed().as_nanos() as u64,
-        buf.len(),
+        buf.len() + graphs_bytes,
     );
 
     match result {

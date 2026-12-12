@@ -1,0 +1,26 @@
+   Compiling graph v0.1.0 (/Users/dvirdukhan/Code/worktrees/FalkorDB/vector-engine-spike/FalkorDB/graph)
+warning: linker stderr: ld: duplicate symbol '_ZSTD_isError' in:
+         /Users/dvirdukhan/Code/worktrees/FalkorDB/vector-engine-spike/FalkorDB/target/release/build/graph/b2bfb9582714a2f6/out/rustct3KIgT/libzstd_sys-7c1927b78a2da841.rlib[8](44ff4c55aa9e5133-zstd_common.o)
+         /Users/dvirdukhan/.cache/falkordb/native-deps/graphblas/016e781ed85209b4/lib/libgraphblas.a[1122](GB_zstd.c.o)
+         ld: duplicate symbol '_rust_eh_personality' in:
+         /Users/dvirdukhan/Code/worktrees/FalkorDB/vector-engine-spike/FalkorDB/target/release/build/graph/b2bfb9582714a2f6/out/graph-b2bfb9582714a2f6.graph.d9b8e7f2797ca6ab-cgu.0.rcgu.o
+         /Users/dvirdukhan/Code/worktrees/FalkorDB/vector-engine-spike/FalkorDB/target/release/build/graph/4aa595b3836552e8/out/libredisearch_rs.a[79](std-5b7294fd1957169d.std.d28d9deb04fda6f8-cgu.0.rcgu.o)
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `graph` (lib test) generated 1 warning
+    Finished `release` profile [optimized] target(s) in 1m 45s
+     Running unittests src/lib.rs (target/release/build/graph/b2bfb9582714a2f6/out/graph-b2bfb9582714a2f6)
+
+running 1 test
+PL11 (a): 1500 records, 3 dead, entry 594, 151496 bytes (101.0 per record)
+PL11 (b): write 0 of 30 changes: 1 graphs (spans [1]), 1176 bytes; KNN equal on 100 queries
+PL11 (b): write 1 of 30 changes: 1 graphs (spans [1]), 1208 bytes; KNN equal on 100 queries
+PL11 (b): write 2 of 30 changes: 1 graphs (spans [1]), 984 bytes; KNN equal on 100 queries
+PL11 (b): write 3 of 600 changes: 4 graphs (spans [3, 3, 3, 1]), 35367 bytes; KNN equal on 100 queries
+PL11 (c): refused: Err("add 3590: no vector of dimension 128")
+pipeline11 test: bug 0: ok; counters [("sh_enc_writes", 0), ("sh_enc_graphs", 0), ("sh_enc_bytes", 0), ("sh_enc_ns", 0), ("sh_enc_ns_max", 0), ("sh_unshippable", 0), ("sh_dec_effects", 0), ("sh_dec_ns", 0), ("sh_inst_applies", 0), ("sh_inst_graphs", 0), ("sh_inst_ns", 0), ("sh_inst_ns_max", 0), ("sh_fallbacks", 0), ("sh_mismatch", 0)]
+test index::falkordb::vector::tests::pipeline11_ship_graphs ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 966 filtered out; finished in 0.20s
+

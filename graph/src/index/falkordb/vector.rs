@@ -1291,6 +1291,507 @@ pub mod pl9 {
     }
 }
 
+/// SPIKE PL11 (#4030, option (b)): a replica installs the graphs its master built for a write,
+/// links included, instead of inserting each vector again. `FALKORDB_VECTOR_SHIP_GRAPHS=1` on
+/// both servers; off by default, and then nothing here runs.
+///
+/// - **The master.** After a write's vector apply, every graph that apply published
+///   (`frozen[n0..]`) is encoded into a self-contained section ([`super::VectorIndex::encode_section`]),
+///   per index. The write's `GRAPH.EFFECT` carries them as a third argument, after the v3 payload,
+///   which is unchanged ([`take_trailer`]). The vectors still travel as attribute values in the
+///   payload: a section holds ids and links only.
+/// - **The replica.** `GRAPH.EFFECT` decodes the third argument before the v3 apply
+///   ([`decode_trailer`], [`set_in`]); the vector apply then installs the decoded graphs as frozen
+///   graphs published by that apply ([`super::VectorSet::pl11_install`]) in place of the inserts,
+///   after a cheap check: every entry's entity has its vector in the replica's version, and the
+///   entries match the apply's changes. A failed check falls back to inserting, counted.
+///
+/// Planted bug 30 (`FALKORDB_VECTOR_PL11_BUG=30`): the decoder drops the last link of the
+/// middle entry that has links.
+pub mod pl11 {
+    use std::cell::{Cell, RefCell};
+    use std::sync::atomic::{AtomicU64, AtomicU8, Ordering::Relaxed};
+    pub static ON: AtomicU8 = AtomicU8::new(255);
+    pub static BUG: AtomicU8 = AtomicU8::new(255);
+    fn flag(
+        cell: &AtomicU8,
+        name: &str,
+    ) -> u8 {
+        let m = cell.load(Relaxed);
+        if m != 255 {
+            return m;
+        }
+        let m = std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+        cell.store(m, Relaxed);
+        m
+    }
+    #[must_use]
+    pub fn on() -> bool { flag(&ON, "FALKORDB_VECTOR_SHIP_GRAPHS") == 1 }
+    #[must_use]
+    pub fn bug() -> u8 { flag(&BUG, "FALKORDB_VECTOR_PL11_BUG") }
+
+    /// The section's magic, version 1.
+    pub const MAGIC: [u8; 4] = *b"VGS1";
+    /// Master: writes that shipped graphs, graphs, section bytes, encode ns (sum, max), writes
+    /// whose graphs could not be shipped (ghost records). Replica: effects that carried graphs,
+    /// decode ns, applies that installed, graphs installed, check + install ns (sum, max),
+    /// fallbacks to inserting, installed graphs whose re-encoding differs from the bytes received.
+    pub const ENC_WRITES: usize = 0;
+    pub const ENC_GRAPHS: usize = 1;
+    pub const ENC_BYTES: usize = 2;
+    pub const ENC_NS: usize = 3;
+    pub const ENC_NS_MAX: usize = 4;
+    pub const UNSHIPPABLE: usize = 5;
+    pub const DEC_EFFECTS: usize = 6;
+    pub const DEC_NS: usize = 7;
+    pub const INST_APPLIES: usize = 8;
+    pub const INST_GRAPHS: usize = 9;
+    pub const INST_NS: usize = 10;
+    pub const INST_NS_MAX: usize = 11;
+    pub const FALLBACKS: usize = 12;
+    pub const MISMATCH: usize = 13;
+    const NAMES: [&str; 14] = [
+        "sh_enc_writes", "sh_enc_graphs", "sh_enc_bytes", "sh_enc_ns", "sh_enc_ns_max",
+        "sh_unshippable", "sh_dec_effects", "sh_dec_ns", "sh_inst_applies", "sh_inst_graphs",
+        "sh_inst_ns", "sh_inst_ns_max", "sh_fallbacks", "sh_mismatch",
+    ];
+    pub static C: [AtomicU64; 14] = [const { AtomicU64::new(0) }; 14];
+    #[must_use]
+    pub fn snapshot() -> Vec<(&'static str, u64)> {
+        NAMES.iter().zip(&C).map(|(n, c)| (*n, c.load(Relaxed))).collect()
+    }
+    pub fn add(
+        i: usize,
+        v: u64,
+    ) {
+        C[i].fetch_add(v, Relaxed);
+    }
+    pub fn max(
+        i: usize,
+        v: u64,
+    ) {
+        C[i].fetch_max(v, Relaxed);
+    }
+
+    /// Graphs decoded on the replica for one index: (graph, hash of the bytes received, bytes).
+    pub type Shipped = Vec<(super::VectorIndex, u64, usize)>;
+    thread_local! {
+        /// Master: the sections this thread's write encoded, per index key, in publish order.
+        static OUT: RefCell<Vec<(String, Vec<Vec<u8>>)>> = const { RefCell::new(Vec::new()) };
+        /// Replica: the graphs the effect being applied carried, per index key.
+        static IN: RefCell<Option<Vec<(String, Shipped)>>> = const { RefCell::new(None) };
+        /// Set while this thread applies a received effect (no encoding then).
+        static APPLYING: Cell<bool> = const { Cell::new(false) };
+    }
+    /// A write (one run of it) starts: nothing encoded yet.
+    pub fn begin_write() { OUT.with(|o| o.borrow_mut().clear()); }
+    #[must_use]
+    pub fn applying() -> bool { APPLYING.get() }
+    /// Master: the sections of one index's apply.
+    pub fn push_out(
+        key: String,
+        sections: Vec<Vec<u8>>,
+    ) {
+        OUT.with(|o| o.borrow_mut().push((key, sections)));
+    }
+
+    /// FNV-1a, 64 bits: the hash the master and the replica log for each section.
+    #[must_use]
+    pub fn fnv64(b: &[u8]) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for &x in b {
+            h ^= u64::from(x);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        h
+    }
+
+    /// Master: this write's sections as `GRAPH.EFFECT`'s third argument, empty when there are
+    /// none: `u32` index count; per index a `u16` key length, the key (`label.attribute`), a `u32`
+    /// section count, and per section a `u32` length and the section ([`super::VectorIndex::encode_section`]).
+    #[must_use]
+    pub fn take_trailer() -> Vec<u8> {
+        let out = OUT.with(|o| std::mem::take(&mut *o.borrow_mut()));
+        if out.is_empty() {
+            return vec![];
+        }
+        let n: usize = out.iter().map(|(k, s)| 6 + k.len() + s.iter().map(|x| 4 + x.len()).sum::<usize>()).sum();
+        let mut t = Vec::with_capacity(4 + n);
+        t.extend_from_slice(&(out.len() as u32).to_le_bytes());
+        for (k, secs) in &out {
+            t.extend_from_slice(&(k.len() as u16).to_le_bytes());
+            t.extend_from_slice(k.as_bytes());
+            t.extend_from_slice(&(secs.len() as u32).to_le_bytes());
+            for s in secs {
+                t.extend_from_slice(&(s.len() as u32).to_le_bytes());
+                t.extend_from_slice(s);
+            }
+        }
+        t
+    }
+
+    fn rd<const N: usize>(
+        b: &[u8],
+        at: &mut usize,
+    ) -> Result<[u8; N], String> {
+        let s = b.get(*at..*at + N).ok_or_else(|| format!("short read at {}", *at))?;
+        *at += N;
+        Ok(s.try_into().unwrap())
+    }
+
+    /// Replica: decode `GRAPH.EFFECT`'s third argument (see [`take_trailer`]).
+    ///
+    /// # Errors
+    /// A malformed trailer or section.
+    pub fn decode_trailer(t: &[u8]) -> Result<Vec<(String, Shipped)>, String> {
+        let mut at = 0;
+        let n = u32::from_le_bytes(rd(t, &mut at)?);
+        let mut out = Vec::with_capacity(n as usize);
+        for _ in 0..n {
+            let kl = u16::from_le_bytes(rd(t, &mut at)?) as usize;
+            let key = String::from_utf8_lossy(t.get(at..at + kl).ok_or("short key")?).into_owned();
+            at += kl;
+            let ns = u32::from_le_bytes(rd(t, &mut at)?);
+            let mut gs = Vec::with_capacity(ns as usize);
+            for _ in 0..ns {
+                let l = u32::from_le_bytes(rd(t, &mut at)?) as usize;
+                let s = t.get(at..at + l).ok_or("short section")?;
+                at += l;
+                gs.push((super::VectorIndex::decode_section(s, 0)?, fnv64(s), l));
+            }
+            out.push((key, gs));
+        }
+        Ok(out)
+    }
+
+    /// Replica: the graphs of the effect about to be applied (None: the effect carried none).
+    pub fn set_in(v: Option<Vec<(String, Shipped)>>) {
+        APPLYING.set(true);
+        IN.with(|i| *i.borrow_mut() = v);
+    }
+    /// Replica: the effect's apply is over.
+    pub fn clear_in() {
+        APPLYING.set(false);
+        IN.with(|i| *i.borrow_mut() = None);
+    }
+    /// Replica: the graphs received for index `key`, if any (taken).
+    #[must_use]
+    pub fn take_in(key: &str) -> Option<Shipped> {
+        IN.with(|i| {
+            let mut i = i.borrow_mut();
+            let v = i.as_mut()?;
+            let at = v.iter().position(|(k, _)| k == key)?;
+            Some(v.swap_remove(at).1)
+        })
+    }
+
+    /// A row in `VFOLDLOG` (when the fold log is on).
+    pub fn row(s: String) {
+        if super::fc::on() {
+            super::fc::LOG.lock().unwrap().push(s);
+        }
+    }
+}
+
+/// SPIKE PL11: the section codec. One built graph, self-contained, little-endian:
+/// - `VGS1` (4 bytes);
+/// - the settings: dimension `u32`, metric `u8` (0: Euclidean, the only one the native index
+///   computes), element type `u8` (0: f32), R `u32` (2M, the prune target), list width `u32`,
+///   `L_build` `u32`, efRuntime `u32`, max candidates `u32`, alpha `f32`;
+/// - span `u32` (how many frozen graphs this one stands for), the entry point `u32` (`u32::MAX`
+///   for none), live entries `u64`, entry count `u32`;
+/// - per entry, ascending by id: the entity id `u32`, flags `u8` (bit 0: tombstone, the id is
+///   dead in this graph; bit 1: the id has a record), link count `u16`, the links (`u32` ids, as
+///   the packed lists hold them).
+///
+/// No vector, ever: the replica reads each entity's vector from its own attribute store.
+impl VectorIndex {
+    /// Append this graph's section to `out`. `None` (nothing written) for a graph that holds
+    /// ghost records, which the section does not carry.
+    pub fn encode_section(
+        &self,
+        out: &mut Vec<u8>,
+    ) -> Option<()> {
+        if self.ghosts.count > 0 {
+            return None;
+        }
+        let p = &self.params;
+        let n_dead_only = self.dead.iter().filter(|&x| !self.recs.contains(x)).count();
+        let n = self.recs.count + n_dead_only;
+        out.reserve(64 + n * 7 + self.recs.count * p.width * 4);
+        out.extend_from_slice(&pl11::MAGIC);
+        out.extend_from_slice(&(p.dim as u32).to_le_bytes());
+        out.push(0);
+        out.push(0);
+        for v in [p.r, p.width, p.l_build, p.ef_runtime, p.max_candidates] {
+            out.extend_from_slice(&(v as u32).to_le_bytes());
+        }
+        out.extend_from_slice(&p.alpha.to_le_bytes());
+        out.extend_from_slice(&self.span.to_le_bytes());
+        out.extend_from_slice(&self.entry.to_le_bytes());
+        out.extend_from_slice(&self.live.to_le_bytes());
+        out.extend_from_slice(&(n as u32).to_le_bytes());
+        let mut put = |id: u32, links: &[u32], rec: bool| {
+            out.extend_from_slice(&id.to_le_bytes());
+            out.push(u8::from(self.dead.contains(id)) | (u8::from(rec) << 1));
+            out.extend_from_slice(&(links.len() as u16).to_le_bytes());
+            for &x in links {
+                out.extend_from_slice(&x.to_le_bytes());
+            }
+        };
+        // Records and tombstones without a record, merged in id order.
+        let mut dead_only = self.dead.iter().filter(|&x| !self.recs.contains(x)).peekable();
+        for id in self.recs.ids() {
+            while let Some(&d) = dead_only.peek() {
+                if d >= id {
+                    break;
+                }
+                put(d, &[], false);
+                dead_only.next();
+            }
+            put(id, self.recs.get(id).unwrap_or(&[]), true);
+        }
+        for d in dead_only {
+            put(d, &[], false);
+        }
+        Some(())
+    }
+
+    /// Decode a section ([`Self::encode_section`]) into a graph of attribute `attr`. In-degrees
+    /// are recounted from the links for a graph of span > 1 (a fold keeps its own), and dropped
+    /// otherwise, as a freeze does.
+    ///
+    /// # Errors
+    /// A malformed section: bad magic, a short read, a list over the width, or a live count that
+    /// does not match the entries.
+    pub fn decode_section(
+        b: &[u8],
+        attr: u16,
+    ) -> Result<Self, String> {
+        let mut at = 0usize;
+        let u32_at = |at: &mut usize| -> Result<u32, String> {
+            let s = b.get(*at..*at + 4).ok_or_else(|| format!("short read at {}", *at))?;
+            *at += 4;
+            Ok(u32::from_le_bytes(s.try_into().unwrap()))
+        };
+        if b.get(0..4) != Some(&pl11::MAGIC[..]) {
+            return Err("bad magic".into());
+        }
+        at += 4;
+        let dim = u32_at(&mut at)? as usize;
+        let (metric, elem) = (*b.get(at).ok_or("short")?, *b.get(at + 1).ok_or("short")?);
+        at += 2;
+        if metric != 0 || elem != 0 {
+            return Err(format!("metric {metric} / element {elem} not supported"));
+        }
+        let r = u32_at(&mut at)? as usize;
+        let width = u32_at(&mut at)? as usize;
+        let l_build = u32_at(&mut at)? as usize;
+        let ef_runtime = u32_at(&mut at)? as usize;
+        let max_candidates = u32_at(&mut at)? as usize;
+        let alpha = f32::from_bits(u32_at(&mut at)?);
+        let span = u32_at(&mut at)?;
+        let entry = u32_at(&mut at)?;
+        let live = u64::from(u32_at(&mut at)?) | (u64::from(u32_at(&mut at)?) << 32);
+        let n = u32_at(&mut at)? as usize;
+        let params = VectorParams { dim, r, width, l_build, ef_runtime, alpha, max_candidates };
+        let mut g = Self::new(params, attr);
+        g.span = span;
+        g.entry = entry;
+        let mut dead = RoaringBitmap::new();
+        let mut links: Vec<u32> = Vec::with_capacity(width);
+        let bug_at = if pl11::bug() == 30 { n / 2 } else { usize::MAX };
+        let mut bug_done = false;
+        let mut n_live = 0u64;
+        for k in 0..n {
+            let id = u32_at(&mut at)?;
+            let flags = *b.get(at).ok_or("short flags")?;
+            let nl = u16::from_le_bytes(b.get(at + 1..at + 3).ok_or("short count")?.try_into().unwrap()) as usize;
+            at += 3;
+            if nl > width {
+                return Err(format!("entry {id}: {nl} links over the width {width}"));
+            }
+            let raw = b.get(at..at + nl * 4).ok_or("short links")?;
+            at += nl * 4;
+            links.clear();
+            links.extend(raw.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())));
+            // Planted bug 30: the middle entry with links loses its last link.
+            if k >= bug_at && !bug_done && !links.is_empty() {
+                links.pop();
+                bug_done = true;
+            }
+            if flags & 2 != 0 {
+                g.recs.set(id, &links);
+                if flags & 1 == 0 {
+                    n_live += 1;
+                }
+            }
+            if flags & 1 != 0 {
+                dead.insert(id);
+            }
+        }
+        if at != b.len() {
+            return Err(format!("{} trailing bytes", b.len() - at));
+        }
+        if n_live != live {
+            return Err(format!("live {live} in the header, {n_live} in the entries"));
+        }
+        g.dead = Arc::new(dead);
+        g.live = live;
+        if span > 1 {
+            let ids: Vec<u32> = g.recs.ids().collect();
+            for id in ids {
+                for x in g.links(id).to_vec() {
+                    let d = g.indeg.get(x as usize);
+                    g.indeg.set(x as usize, d + 1);
+                }
+            }
+        }
+        Ok(g)
+    }
+}
+
+impl VectorSet {
+    /// SPIKE PL11: the master's end. Encode the graphs this apply published (`frozen[n0..]`) and
+    /// queue them for the write's effect under `key`. Nothing when a graph cannot be shipped (the
+    /// replica then inserts, as without the switch).
+    pub fn pl11_encode_new(
+        &self,
+        key: String,
+        n0: usize,
+    ) {
+        if self.frozen.len() <= n0 {
+            return;
+        }
+        let t = std::time::Instant::now();
+        let mut secs = Vec::with_capacity(self.frozen.len() - n0);
+        for g in &self.frozen[n0..] {
+            let mut s = Vec::new();
+            if g.encode_section(&mut s).is_none() {
+                pl11::add(pl11::UNSHIPPABLE, 1);
+                return;
+            }
+            secs.push(s);
+        }
+        let enc_ns = t.elapsed().as_nanos() as u64;
+        let t = std::time::Instant::now();
+        let hashes: Vec<String> = secs.iter().map(|s| format!("\"{:016x}\"", pl11::fnv64(s))).collect();
+        let hash_ns = t.elapsed().as_nanos() as u64;
+        let bytes: usize = secs.iter().map(Vec::len).sum();
+        let sizes: Vec<String> = self.frozen[n0..].iter().map(|g| Self::entries_of(g).to_string()).collect();
+        pl11::add(pl11::ENC_WRITES, 1);
+        pl11::add(pl11::ENC_GRAPHS, secs.len() as u64);
+        pl11::add(pl11::ENC_BYTES, bytes as u64);
+        pl11::add(pl11::ENC_NS, enc_ns);
+        pl11::max(pl11::ENC_NS_MAX, enc_ns);
+        pl11::row(format!(
+            "{{\"kind\":\"ship_enc\",\"key\":\"{key}\",\"t\":{},\"graphs\":{},\"entries\":[{}],\"bytes\":{bytes},\"enc_ns\":{enc_ns},\"hash_ns\":{hash_ns},\"hashes\":[{}]}}",
+            w4::unix_ns(),
+            secs.len(),
+            sizes.join(","),
+            hashes.join(",")
+        ));
+        pl11::push_out(key, secs);
+    }
+
+    /// SPIKE PL11: the replica's end. Install the graphs the master built for this apply as
+    /// frozen graphs published by it, in place of inserting `changes`. The check: per-commit W
+    /// and tombstones (b) on, W empty, the settings equal to W's; the graphs' live entries are
+    /// exactly the apply's adds, each with its vector in `store`; their tombstones number the
+    /// apply's removals. On `Err` nothing changed: the caller inserts (`changes` untouched).
+    ///
+    /// # Errors
+    /// Why the graphs were not installed.
+    pub fn pl11_install(
+        &mut self,
+        changes: &mut Vec<(u64, bool)>,
+        store: &AttributeStore,
+        graphs: Shipped11,
+    ) -> Result<(u64, u64, u64), String> {
+        let t0 = std::time::Instant::now();
+        if !wc::on() || !self.tomb || self.w_entries() != 0 {
+            return Err("mode".into());
+        }
+        let wp = Self::w_params(&self.params);
+        for (g, _, _) in &graphs {
+            let p = &g.params;
+            if p.dim != wp.dim || p.r != wp.r || p.width != wp.width {
+                return Err(format!("settings dim {} r {} width {}", p.dim, p.r, p.width));
+            }
+        }
+        let mut c2 = changes.clone();
+        let mut removed: Vec<u64> = vec![];
+        let adds = last_changes(&mut c2, |node| removed.push(node));
+        let added: std::collections::HashSet<u64> = adds.iter().copied().collect();
+        let n_removed = removed.iter().filter(|n| !added.contains(n)).count() as u64;
+        let live: u64 = graphs.iter().map(|(g, _, _)| g.live).sum();
+        let dead: u64 = graphs.iter().map(|(g, _, _)| g.dead_count()).sum();
+        if live != adds.len() as u64 || dead != n_removed {
+            return Err(format!("entries: live {live} for {} adds, dead {dead} for {n_removed} removals", adds.len()));
+        }
+        for &node in &adds {
+            let Some(g) = graphs.iter().find(|(g, _, _)| g.contains(node)) else {
+                return Err(format!("add {node} in no graph"));
+            };
+            if g.0.vec_of(store, node as u32).is_none() {
+                return Err(format!("add {node}: no vector of dimension {}", wp.dim));
+            }
+        }
+        let check_ns = t0.elapsed().as_nanos() as u64;
+        let t1 = std::time::Instant::now();
+        changes.clear();
+        let n = graphs.len() as u64;
+        let mut kept = Vec::with_capacity(graphs.len());
+        for (mut g, h, l) in graphs {
+            g.attr = self.attr;
+            if g.span <= 1 {
+                g.indeg = CowVec::new(0);
+            }
+            if pl::on() {
+                g.pl.t_frozen.store(w4::unix_ns(), std::sync::atomic::Ordering::SeqCst);
+            }
+            pl6::written(Self::entries_of(&g));
+            let g = Arc::new(g);
+            Arc::make_mut(&mut self.frozen).push(Arc::clone(&g));
+            w1::add(w1::FREEZES, 1);
+            kept.push((g, h, l));
+        }
+        mw::add(mw::APPLY_ENTRIES, adds.len() as u64 + n_removed);
+        mw::add(mw::APPLY_GRAPHS, n);
+        mw::C[mw::APPLY_GRAPHS_MAX].fetch_max(n, std::sync::atomic::Ordering::Relaxed);
+        mw::set_state(self);
+        let inst_ns = t1.elapsed().as_nanos() as u64;
+        // The check that the installed graphs are the master's: re-encode each and hash it
+        // (timed apart; not part of the install).
+        let t2 = std::time::Instant::now();
+        let mut same = 0u64;
+        let mut hashes = Vec::with_capacity(kept.len());
+        for (g, h, _) in &kept {
+            let mut s = Vec::new();
+            let h2 = g.encode_section(&mut s).map(|()| pl11::fnv64(&s));
+            if h2 == Some(*h) {
+                same += 1;
+            } else {
+                pl11::add(pl11::MISMATCH, 1);
+            }
+            hashes.push(format!("\"{h:016x}\""));
+        }
+        let verify_ns = t2.elapsed().as_nanos() as u64;
+        let bytes: usize = kept.iter().map(|x| x.2).sum();
+        let sizes: Vec<String> = kept.iter().map(|x| Self::entries_of(&x.0).to_string()).collect();
+        pl11::row(format!(
+            "{{\"kind\":\"ship_inst\",\"t\":{},\"graphs\":{n},\"entries\":[{}],\"bytes\":{bytes},\"check_ns\":{check_ns},\"inst_ns\":{inst_ns},\"verify_ns\":{verify_ns},\"same\":{same},\"hashes\":[{}]}}",
+            w4::unix_ns(),
+            sizes.join(","),
+            hashes.join(",")
+        ));
+        Ok((n, check_ns, inst_ns))
+    }
+}
+
+/// SPIKE PL11: what the replica received for one index.
+pub type Shipped11 = pl11::Shipped;
+
 /// SPIKE WC (#4030, design B): W is private to a write. It freezes when it reaches F entries
 /// (a write of more than F makes several graphs) and at the end of every write, so a published
 /// version's W is always empty. Folding is always on (needs `FALKORDB_VECTOR_FOLD=1`): a fold
@@ -11057,6 +11558,192 @@ mod tests {
         pl9::ON.store(0, SeqCst);
         pl9::BUG.store(0, SeqCst);
         pl6::MAXWAIT_MS.store(0, SeqCst);
+    }
+
+    /// SPIKE PL11: option (b), a built graph shipped as a section.
+    /// - (a) Round trip: a W built by 1,500 inserts, with two tombstones (no record) and one dead
+    ///   record, is encoded and decoded. The decoded graph has the same records (ids), the same
+    ///   list per id, the same tombstones, entry point, live count and span, and encodes to the
+    ///   same bytes.
+    /// - (b) The replica's end: a master's `VectorSet` and a replica's (a clone before the writes)
+    ///   take the same writes: three small ones, then a big one with deletes and rewrites, with
+    ///   W growing past F and the write's fold graph on (PL8's G and F together, as the server
+    ///   runs). The master's new graphs are encoded; the replica installs them with
+    ///   `pl11_install` in place of inserting. Every installed graph encodes to the master's
+    ///   bytes, and KNN at k 40 over 100 queries answers exactly as the master's (ids and
+    ///   distances), at the same version (one store).
+    /// - (c) A failed check (an added entity with no vector in the replica's version) refuses the
+    ///   install and leaves `changes` and the frozen list as they were (the caller then inserts).
+    ///
+    /// Planted bug 30 (`FALKORDB_VECTOR_PL11_BUG=30`: the decoder drops the last link of the
+    /// middle entry with links) fails (a). Run by name.
+    #[test]
+    #[ignore = "sets the process-wide fold switches"]
+    #[allow(clippy::too_many_lines)]
+    fn pipeline11_ship_graphs() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let bug = pl11::bug();
+        let (f, p_max) = (50usize, 200u64);
+        fc::ON.store(1, SeqCst);
+        fc::CAP.store(0, SeqCst);
+        wc::ON.store(1, SeqCst);
+        wc::GRAPHS.store(16, SeqCst);
+        wc::VECS.store(16384, SeqCst);
+        wc::DRAIN.store(false, SeqCst);
+        wc::PFREEZE.store(0, SeqCst);
+        pl::ON.store(5, SeqCst);
+        pl::P_MAX.store(p_max, SeqCst);
+        pl::MIN_FLOOR.store(100, SeqCst);
+        pl::CAP_FLOOR.store(3000, SeqCst);
+        mw::TOMBS.store(1, SeqCst);
+        // W grows to 60 (past F); the write's fold graph takes Ws up to P_MAX, so a big write
+        // publishes graphs of span 3.
+        pl8::W_MAX.store(60, SeqCst);
+        pl8::FOLD.store(1, SeqCst);
+        let mut wl = workload(3000, f, 20000);
+
+        // (a) the round trip of a built W.
+        let mut w = VectorIndex::new(VectorSet::w_params(&wl.s.params), 0);
+        for id in 0..1500u64 {
+            w.insert(&wl.store, id);
+        }
+        w.mark_dead(1600);
+        w.mark_dead(1601);
+        w.mark_dead(10);
+        w.live -= 1;
+        let mut bytes = vec![];
+        w.encode_section(&mut bytes).expect("no ghosts");
+        let d = VectorIndex::decode_section(&bytes, 0).expect("(a) decodes");
+        assert_eq!(d.entry, w.entry, "(a) the entry point (bug {bug})");
+        assert_eq!((d.live, d.span), (w.live, w.span), "(a) live, span (bug {bug})");
+        let ids_w: Vec<u32> = w.recs.ids().collect();
+        let ids_d: Vec<u32> = d.recs.ids().collect();
+        assert_eq!(ids_d, ids_w, "(a) the records' ids (bug {bug})");
+        for &id in &ids_w {
+            assert_eq!(d.links(id), w.links(id), "(a) entry {id}'s list (bug {bug})");
+        }
+        assert_eq!(*d.dead, *w.dead, "(a) the tombstones (bug {bug})");
+        let mut again = vec![];
+        d.encode_section(&mut again).expect("no ghosts");
+        assert!(again == bytes, "(a) the decoded graph encodes to other bytes (bug {bug})");
+        eprintln!(
+            "PL11 (a): {} records, {} dead, entry {}, {} bytes ({:.1} per record)",
+            ids_w.len(),
+            w.dead.len(),
+            w.entry,
+            bytes.len(),
+            bytes.len() as f64 / ids_w.len() as f64
+        );
+
+        // (b) master and replica take the same writes; the replica installs the master's graphs.
+        let mut rep = wl.s.clone();
+        let qs = read_f32("sift128_200000_base.bin", 150_000, 100);
+        let mut small: Vec<u64> = vec![];
+        let writes: Vec<(usize, Vec<u64>, Vec<u64>)> = vec![
+            (30, vec![], vec![]),
+            (30, vec![], vec![]),
+            (30, vec![], vec![]),
+            (10 * f, (0..60u64).collect(), (100..110u64).collect()),
+        ];
+        for (i, (n, mut dels, mut rewrites)) in writes.into_iter().enumerate() {
+            if i == 3 {
+                dels.extend(small[60..70].iter().copied());
+                rewrites.extend(small[70..75].iter().copied());
+            }
+            let mut ch = vec![];
+            for _ in 0..n {
+                let id = wl.next_id;
+                wl.next_id += 1;
+                let v = wl.vector();
+                put_vec(&mut wl.store, id, &v);
+                ch.push((id, true));
+                small.push(id);
+            }
+            for &id in &rewrites {
+                let v = wl.vector();
+                put_vec(&mut wl.store, id, &v);
+                ch.push((id, false));
+                ch.push((id, true));
+            }
+            for &id in &dels {
+                ch.push((id, false));
+            }
+            let mut ch2 = ch.clone();
+            let n0 = wl.s.frozen.len();
+            wl.s.apply(&mut ch, &wl.store);
+            let secs: Vec<Vec<u8>> = wl.s.frozen[n0..]
+                .iter()
+                .map(|g| {
+                    let mut b = vec![];
+                    g.encode_section(&mut b).expect("no ghosts");
+                    b
+                })
+                .collect();
+            let shipped: Shipped11 = secs
+                .iter()
+                .map(|s| (VectorIndex::decode_section(s, 0).expect("(b) decodes"), pl11::fnv64(s), s.len()))
+                .collect();
+            let r0 = rep.frozen.len();
+            let got = rep.pl11_install(&mut ch2, &wl.store, shipped);
+            assert!(got.is_ok(), "(b) write {i}: not installed: {got:?}");
+            assert!(ch2.is_empty(), "(b) write {i}: the changes were not taken");
+            assert_eq!(rep.frozen.len() - r0, secs.len(), "(b) write {i}: graphs installed");
+            for (k, g) in rep.frozen[r0..].iter().enumerate() {
+                let mut b = vec![];
+                g.encode_section(&mut b).expect("no ghosts");
+                assert!(b == secs[k], "(b) write {i}: installed graph {k} encodes to other bytes (bug {bug})");
+            }
+            let mut gone = RoaringTreemap::new();
+            for &id in &dels {
+                gone.insert(id);
+            }
+            wl.store.remove_all(&gone);
+            let spans: Vec<u32> = rep.frozen[r0..].iter().map(|g| g.span).collect();
+            for (qi, q) in qs.iter().enumerate() {
+                let a = wl.s.query(&wl.store, q, 40);
+                let b = rep.query(&wl.store, q, 40);
+                assert_eq!(a, b, "(b) write {i}, query {qi}: KNN differs (bug {bug})");
+            }
+            eprintln!(
+                "PL11 (b): write {i} of {} changes: {} graphs (spans {spans:?}), {} bytes; KNN equal on {} queries",
+                n + 2 * rewrites.len() + dels.len(),
+                secs.len(),
+                secs.iter().map(Vec::len).sum::<usize>(),
+                qs.len()
+            );
+        }
+
+        // (c) a failed check falls back: an added entity without its vector.
+        let mut ch = vec![];
+        for _ in 0..5 {
+            let id = wl.next_id;
+            wl.next_id += 1;
+            let v = wl.vector();
+            put_vec(&mut wl.store, id, &v);
+            ch.push((id, true));
+        }
+        let mut ch2 = ch.clone();
+        let n0 = wl.s.frozen.len();
+        wl.s.apply(&mut ch, &wl.store);
+        let shipped: Shipped11 = wl.s.frozen[n0..]
+            .iter()
+            .map(|g| {
+                let mut b = vec![];
+                g.encode_section(&mut b).expect("no ghosts");
+                (VectorIndex::decode_section(&b, 0).expect("(c) decodes"), pl11::fnv64(&b), b.len())
+            })
+            .collect();
+        let mut gone = RoaringTreemap::new();
+        gone.insert(ch2[0].0);
+        wl.store.remove_all(&gone);
+        let r0 = rep.frozen.len();
+        let got = rep.pl11_install(&mut ch2, &wl.store, shipped);
+        assert!(got.is_err(), "(c) installed although an add has no vector");
+        assert_eq!((ch2.len(), rep.frozen.len()), (5, r0), "(c) the refusal changed something");
+        eprintln!("PL11 (c): refused: {got:?}");
+        println!("pipeline11 test: bug {bug}: ok; counters {:?}", pl11::snapshot());
+        pl8::W_MAX.store(0, SeqCst);
+        pl8::FOLD.store(0, SeqCst);
     }
 
     // ---------------------------------------------------------------- SPIKE W4

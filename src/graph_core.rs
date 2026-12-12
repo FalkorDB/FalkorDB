@@ -298,6 +298,9 @@ pub struct WriteMessage {
 struct WriteQueryOk {
     effects_buffer: Option<EffectsBuffer>,
     modified: bool,
+    /// SPIKE PL11: the graph sections this write's vector applies encoded (empty when the switch
+    /// is off): `GRAPH.EFFECT`'s third argument.
+    vector_graphs: Vec<u8>,
 }
 
 impl WriteQueryOk {
@@ -313,6 +316,7 @@ impl WriteQueryOk {
     ) -> Self {
         Self {
             effects_buffer: take_effects_buffer(runtime),
+            vector_graphs: graph::index::falkordb::vector::pl11::take_trailer(),
             // `effects_count` as well as the counters: a query can replicate an
             // effect without moving any of them — index DDL does.
             modified: stats.nodes_created > 0
@@ -903,6 +907,8 @@ fn try_query_write(
 ) -> Result<(usize, f64), WriteAttempt> {
     // SPIKE PL9: this run's vector entries start at none (a stale run's are not published).
     graph::index::falkordb::vector::pl9::begin_write();
+    // SPIKE PL11: and no graph sections encoded yet.
+    graph::index::falkordb::vector::pl11::begin_write();
     let Plan {
         plan,
         parameters,
@@ -1828,8 +1834,26 @@ fn commit_and_replicate(
     // index DDL is in — and that timing is the only thing this module knows
     // about it. What the bytes are, and what still has to happen to them, is
     // the format's.
-    buf.replicate(&CtxSink(ctx), key_name.as_bytes());
+    if wq.vector_graphs.is_empty() {
+        buf.replicate(&CtxSink(ctx), key_name.as_bytes());
+    } else {
+        // SPIKE PL11: the payload as it is, and the graph sections as a third argument.
+        buf.replicate(&ShipSink(ctx, &wq.vector_graphs), key_name.as_bytes());
+    }
     Ok(())
+}
+
+/// SPIKE PL11: `GRAPH.EFFECT <key> <payload> <graph sections>`.
+struct ShipSink<'a>(&'a Context, &'a [u8]);
+
+impl ReplicationSink for ShipSink<'_> {
+    fn replicate(
+        &self,
+        key: &[u8],
+        payload: &[u8],
+    ) {
+        self.0.replicate(EFFECT_COMMAND, &[key, payload, self.1]);
+    }
 }
 
 // ---- The native index builder's host ----
