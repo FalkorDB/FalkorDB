@@ -1,0 +1,30 @@
+S1 start 17:23:26 { 3.38 3.03 4.21 }
+S1 exit 0 17:26:23
+S2 start 17:26:23 { 4.89 4.06 4.43 }
+S2 exit 0 17:29:22
+S3 start 17:29:22 { 5.06 4.65 4.61 }
+S3 exit 0 17:32:25
+ST_DONE
+A1 start 17:32:27 { 3.89 4.61 4.62 }
+A1 exit (runner stopped after A1 to lower the threshold) 17:35:22
+S4 start 17:35:23 { 3.70 4.55 4.61 }
+S4 killed at 17:35:51 (to rebuild with the thread-state probe; S4 discarded)
+S4 start 17:36:53 { 2.50 4.07 4.43 }
+S4 exit 0 17:39:50
+A2 start 17:39:50 { 3.83 4.13 4.39 }
+A2 exit 0 17:42:48
+S5 start 17:42:48 { 4.78 4.57 4.52 }
+S5 exit (runner stopped after S5 to add the QoS switch) 17:45:57
+Q1 start 17:46:52 { 2.97 4.23 4.41 }
+Q1 exit 0 17:50:02
+S6 start 17:50:02 { 3.86 4.27 4.40 }
+S6 exit 0 17:53:02
+Q2 start 17:53:02 { 3.88 4.20 4.35 }
+Q2 exit 0 17:55:55
+S7 start 17:55:55 { 4.34 4.37 4.39 }
+S7 exit 0 17:58:47
+Q3 start 17:58:47 { 3.83 4.31 4.37 }
+Q3 exit 0 18:01:44
+S8 start 18:01:44 { 4.33 4.48 4.43 }
+S8 exit 0 18:04:36
+ST_DONE

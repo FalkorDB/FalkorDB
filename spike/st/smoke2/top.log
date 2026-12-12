@@ -1,0 +1,672 @@
+Processes: 804 total, 4 running, 800 sleeping, 6289 threads 
+2026/12/12 17:40:03
+Load Avg: 4.01, 4.16, 4.39 
+CPU usage: 59.73% user, 15.95% sys, 24.30% idle 
+SharedLibs: 769M resident, 182M data, 243M linkedit.
+MemRegions: 584740 total, 7124M resident, 177M private, 2149M shared.
+PhysMem: 30G used (3693M wired, 12G compressor), 1184M unused.
+VM: 341T vsize, 6144M framework vsize, 10314524(0) swapins, 12779155(0) swapouts.
+Networks: packets: 580892126/356G in, 595874600/462G out.
+Disks: 1907062529/13T read, 80800707/2586G written.
+
+PID    COMMAND          %CPU #TH MEM  
+98746  com.apple.mail.S 0.0  3   6353K
+98042  com.apple.WebKit 0.0  11  43M  
+97470  PasswordBreachAg 0.0  2   7009K
+97041  rust-analyzer-pr 0.0  1   10M  
+96990  rust-analyzer    0.0  32  1123M
+96985  node             0.0  7   51M  
+96750  node             0.0  12  43M  
+96633  XprotectService  0.0  2   3552K
+96570  node             0.0  12  44M  
+96569  node             0.0  14  408M 
+96510  2.1.335          0.0  25  801M 
+95949  com.apple.WebKit 0.0  14  1373M
+Processes: 814 total, 5 running, 809 sleeping, 6350 threads 
+2026/12/12 17:40:04
+Load Avg: 4.01, 4.16, 4.39 
+CPU usage: 58.46% user, 7.87% sys, 33.66% idle 
+SharedLibs: 769M resident, 182M data, 243M linkedit.
+MemRegions: 2028 total, 917M resident, 177M private, 2152M shared.
+PhysMem: 30G used (3772M wired, 12G compressor), 914M unused.
+VM: 345T vsize, 6144M framework vsize, 10314524(0) swapins, 12779155(0) swapouts.
+Networks: packets: 580920384/356G in, 595902858/462G out.
+Disks: 1907063590/13T read, 80800722/2586G written.
+
+PID    COMMAND          %CPU  #TH    MEM   
+78115  redis-server     252.1 53/5   259M+ 
+92998  com.apple.WebKit 13.5  9      1333M+
+78117  Python           13.5  1      44M+  
+0      kernel_task      8.9   787/10 102M+ 
+78500  top              6.6   1/1    16M+  
+73951  top              5.3   1      12M+  
+25535  TextEdit         3.1   3      30M   
+21106  tccd             2.9   3      5792K-
+376    opendirectoryd   2.8   10     14M-  
+685    Activity Monitor 2.2   5      79M   
+1081   sysmond          2.2   3      1904K 
+4764   com.apple.WebKit 2.0   67     211M+ 
+Processes: 814 total, 6 running, 808 sleeping, 6347 threads 
+2026/12/12 17:40:05
+Load Avg: 4.01, 4.16, 4.39 
+CPU usage: 67.35% user, 7.91% sys, 24.73% idle 
+SharedLibs: 769M resident, 182M data, 243M linkedit.
+MemRegions: 0 total, 0B resident, 177M private, 2152M shared.
+PhysMem: 30G used (3694M wired, 12G compressor), 876M unused.
+VM: 345T vsize, 6144M framework vsize, 10314524(0) swapins, 12779155(0) swapouts.
+Networks: packets: 580938188/356G in, 595920662/462G out.
+Disks: 1907064592/13T read, 80800722/2586G written.
+
+PID    COMMAND          %CPU  #TH    MEM   
+78115  redis-server     397.3 56/6   261M+ 
+78507  redis-server     225.0 29/6   86M+  
+78509  Python           21.6  1      40M+  
+78117  Python           20.2  1      45M+  
+78517  sample           19.7  5/1    15M+  
+78516  sample           19.6  5/1    59M+  
+73951  top              9.8   1      12M   
+78500  top              9.4   1/1    16M+  
+0      kernel_task      8.0   787/10 102M- 
+25535  TextEdit         4.0   3      30M   
+46276  2.1.332          3.7   25     486M- 
+340    mediaremoted     1.4   10     9809K 
+Processes: 812 total, 5 running, 807 sleeping, 6353 threads 
+2026/12/12 17:40:06
+Load Avg: 4.41, 4.24, 4.42 
+CPU usage: 78.90% user, 6.2% sys, 15.6% idle 
+SharedLibs: 769M resident, 182M data, 243M linkedit.
+MemRegions: 0 total, 0B resident, 177M private, 2152M shared.
+PhysMem: 30G used (3693M wired, 12G compressor), 921M unused.
+VM: 344T vsize, 6144M framework vsize, 10314524(0) swapins, 12779155(0) swapouts.
+Networks: packets: 580952911/356G in, 595935650/462G out.
+Disks: 1907064919/13T read, 80801080/2586G written.
+
+PID    COMMAND          %CPU  #TH    MEM   
+78115  redis-server     391.4 57/5   262M+ 
+78507  redis-server     304.4 25/3   95M+  
+78509  Python           23.6  1      39M-  
+78117  Python           19.9  1      45M+  
+0      kernel_task      9.6   787/10 102M+ 
+78500  top              8.2   1/1    16M+  
+73951  top              8.2   1      12M   
+1      launchd          7.2   3      27M   
+96569  node             6.0   14     409M+ 
+25535  TextEdit         4.3   3/1    30M   
+84032  node             3.7   14     203M+ 
+96510  2.1.335          3.2   24     802M+ 
+Processes: 809 total, 4 running, 805 sleeping, 6364 threads 
+2026/12/12 17:40:08
+Load Avg: 4.41, 4.24, 4.42 
+CPU usage: 82.78% user, 6.15% sys, 11.5% idle 
+SharedLibs: 769M resident, 182M data, 243M linkedit.
+MemRegions: 0 total, 0B resident, 177M private, 2152M shared.
+PhysMem: 30G used (3692M wired, 12G compressor), 859M unused.
+VM: 343T vsize, 6144M framework vsize, 10314524(0) swapins, 12779155(0) swapouts.
+Networks: packets: 580966547/356G in, 595949527/462G out.
+Disks: 1907064943/13T read, 80801086/2586G written.
+
+PID    COMMAND          %CPU  #TH    MEM   
+78115  redis-server     394.3 61/3   267M+ 
+78507  redis-server     334.2 25/2   103M+ 
+78509  Python           21.8  1      39M+  
+78117  Python           19.2  1      45M+  
+84032  node             13.3  14     202M- 
+71334  node             11.8  14     218M  
+73951  top              9.2   1      12M   
+0      kernel_task      8.5   787/11 102M+ 
+78500  top              7.8   1/1    16M   
+96510  2.1.335          6.8   25     803M+ 
+46276  2.1.332          6.5   25     476M- 
+25535  TextEdit         4.5   3      30M   
+Processes: 820 total, 6 running, 814 sleeping, 6492 threads 
+2026/12/12 17:40:09
+Load Avg: 4.41, 4.24, 4.42 
+CPU usage: 85.37% user, 8.35% sys, 6.26% idle 
+SharedLibs: 769M resident, 182M data, 243M linkedit.
+MemRegions: 847 total, 26M resident, 177M private, 2152M shared.
+PhysMem: 31G used (3696M wired, 12G compressor), 607M unused.
+VM: 347T vsize, 6144M framework vsize, 10314524(0) swapins, 12779155(0) swapouts.
+Networks: packets: 580978440/356G in, 595961503/462G out.
+Disks: 1907066957/13T read, 80801086/2586G written.
+
+PID    COMMAND          %CPU  #TH    MEM   
+78115  redis-server     385.3 71/4   279M+ 
+78507  redis-server     335.1 25/3   115M+ 
+33144  mediaanalysisd   26.3  25/1   163M+ 
+78509  Python           19.8  1      39M+  
+78117  Python           17.6  1      45M+  
+0      kernel_task      8.7   787/10 102M  
+78500  top              8.4   1/1    16M+  
+73951  top              7.9   1      12M   
+78660  com.apple.Virtua 7.8   25     2581M 
+22461  spotlightknowled 4.8   7      17M+  
+96569  node             4.6   14     410M+ 
+25535  TextEdit         4.2   3      30M   
+Processes: 822 total, 6 running, 816 sleeping, 6487 threads 
+2026/12/12 17:40:10
+Load Avg: 4.41, 4.24, 4.42 
+CPU usage: 88.26% user, 6.31% sys, 5.42% idle 
+SharedLibs: 769M resident, 182M data, 243M linkedit.
+MemRegions: 73 total, 3264K resident, 177M private, 2152M shared.
+PhysMem: 31G used (3693M wired, 12G compressor), 448M unused.
+VM: 348T vsize, 6144M framework vsize, 10314524(0) swapins, 12779155(0) swapouts.
+Networks: packets: 580992081/356G in, 595975213/462G out.
+Disks: 1907069329/13T read, 80801167/2586G written.
+
+PID    COMMAND          %CPU  #TH    MEM   
+78115  redis-server     423.5 76/12  290M+ 
+78507  redis-server     342.7 25/16  128M+ 
+33144  mediaanalysisd   64.4  25/2   162M- 
+78509  Python           23.8  1      40M+  
+78117  Python           20.2  1      46M+  
+0      kernel_task      9.9   787/11 102M  
+78500  top              9.7   1/1    16M   
+73951  top              8.0   1      12M+  
+46276  2.1.332          5.9   25     476M- 
+25535  TextEdit         4.8   3      30M   
+96510  2.1.335          4.4   25     803M+ 
+22461  spotlightknowled 4.4   7      16M-  
+Processes: 821 total, 6 running, 815 sleeping, 6474 threads 
+2026/12/12 17:40:11
+Load Avg: 4.41, 4.24, 4.42 
+CPU usage: 82.6% user, 4.93% sys, 13.0% idle 
+SharedLibs: 769M resident, 182M data, 243M linkedit.
+MemRegions: 0 total, 0B resident, 177M private, 2152M shared.
+PhysMem: 31G used (3692M wired, 12G compressor), 453M unused.
+VM: 348T vsize, 6144M framework vsize, 10314524(0) swapins, 12779155(0) swapouts.
+Networks: packets: 581005985/356G in, 595989129/462G out.
+Disks: 1907069329/13T read, 80801167/2586G written.
+
+PID    COMMAND          %CPU  #TH    MEM   
+78115  redis-server     406.0 76/3   296M+ 
+78507  redis-server     334.3 25/3   127M- 
+78509  Python           22.9  1      40M+  
+78117  Python           19.5  1      46M+  
+33144  mediaanalysisd   14.5  25     155M- 
+78500  top              8.8   1/1    16M+  
+73951  top              8.7   1      12M   
+0      kernel_task      7.9   787/10 102M  
+25535  TextEdit         4.4   3/1    30M   
+52739  mds_stores       4.1   8      168M+ 
+96510  2.1.335          3.0   25     803M  
+86095  2.1.332          2.3   22     341M  
+Processes: 821 total, 6 running, 815 sleeping, 6473 threads 
+2026/12/12 17:40:12
+Load Avg: 5.02, 4.36, 4.46 
+CPU usage: 80.77% user, 5.84% sys, 13.38% idle 
+SharedLibs: 769M resident, 182M data, 243M linkedit.
+MemRegions: 0 total, 0B resident, 177M private, 2152M shared.
+PhysMem: 31G used (3693M wired, 12G compressor), 375M unused.
+VM: 348T vsize, 6144M framework vsize, 10314524(0) swapins, 12779155(0) swapouts.
+Networks: packets: 581019156/357G in, 596002311/462G out.
+Disks: 1907069329/13T read, 80801169/2586G written.
+
+PID    COMMAND          %CPU  #TH    MEM   
+78115  redis-server     415.7 77/9   309M+ 
+78507  redis-server     331.3 27/12  144M+ 
+78509  Python           21.7  1      40M+  
+78117  Python           18.4  1      46M+  
+73951  top              11.3  1      12M   
+78500  top              8.8   1/1    16M   
+0      kernel_task      7.4   787/10 102M  
+46276  2.1.332          5.8   25/1   476M  
+25535  TextEdit         4.5   3      30M   
+96510  2.1.335          1.6   25     803M  
+42236  zoom.us          1.0   104    335M  
+408    WindowServer     0.8   18     1047M 
+Processes: 822 total, 8 running, 814 sleeping, 6462 threads 
+2026/12/12 17:40:13
+Load Avg: 5.02, 4.36, 4.46 
+CPU usage: 91.92% user, 5.56% sys, 2.51% idle 
+SharedLibs: 769M resident, 182M data, 243M linkedit.
+MemRegions: 65 total, 1696K resident, 177M private, 2152M shared.
+PhysMem: 31G used (3692M wired, 12G compressor), 390M unused.
+VM: 348T vsize, 6144M framework vsize, 10314524(0) swapins, 12779155(0) swapouts.
+Networks: packets: 581031045/357G in, 596014222/462G out.
+Disks: 1907069331/13T read, 80801170/2586G written.
+
+PID    COMMAND          %CPU  #TH    MEM   
+78115  redis-server     397.6 82/19  314M+ 
+78507  redis-server     379.3 29/19  152M+ 
+78509  Python           19.5  1      40M-  
+78117  Python           17.8  1      46M+  
+73951  top              10.4  1      12M   
+78500  top              8.8   1/1    16M   
+0      kernel_task      7.8   787/10 102M+ 
+25535  TextEdit         4.9   3      30M   
+46276  2.1.332          2.5   24     476M- 
+88957  2.1.333          2.0   23     386M  
+685    Activity Monitor 1.5   5      79M   
+96510  2.1.335          1.3   25     803M+ 
+Processes: 822 total, 12 running, 810 sleeping, 6390 threads 
+2026/12/12 17:40:14
+Load Avg: 5.02, 4.36, 4.46 
+CPU usage: 92.27% user, 5.68% sys, 2.4% idle 
+SharedLibs: 769M resident, 182M data, 243M linkedit.
+MemRegions: 65 total, 1536K resident, 624K private, 2152M shared.
+PhysMem: 31G used (3692M wired, 12G compressor), 317M unused.
+VM: 348T vsize, 6144M framework vsize, 10314524(0) swapins, 12779155(0) swapouts.
+Networks: packets: 581042497/357G in, 596025679/462G out.
+Disks: 1907069331/13T read, 80801171/2586G written.
+
+PID    COMMAND          %CPU  #TH    MEM   
+78115  redis-server     400.3 87/20  323M+ 
+78507  redis-server     372.2 30/19  158M+ 
+78509  Python           18.0  1/1    40M+  
+78117  Python           16.6  1      46M+  
+78500  top              8.7   1/1    16M+  
+73951  top              8.7   1      12M+  
+25744  Docker Desktop H 8.6   19     91M-  
+0      kernel_task      7.4   787/10 102M- 
+78660  com.apple.Virtua 5.2   25     2581M 
+25535  TextEdit         4.6   3/1    30M   
+1081   sysmond          3.7   3      1904K 
+685    Activity Monitor 2.5   5/1    79M   
+Processes: 821 total, 5 running, 816 sleeping, 6410 threads 
+2026/12/12 17:40:15
+Load Avg: 5.02, 4.36, 4.46 
+CPU usage: 85.66% user, 4.89% sys, 9.44% idle 
+SharedLibs: 769M resident, 182M data, 243M linkedit.
+MemRegions: 0 total, 0B resident, 624K private, 2152M shared.
+PhysMem: 31G used (3692M wired, 12G compressor), 290M unused.
+VM: 348T vsize, 6144M framework vsize, 10314524(0) swapins, 12779155(0) swapouts.
+Networks: packets: 581055359/357G in, 596038539/462G out.
+Disks: 1907069340/13T read, 80801173/2586G written.
+
+PID    COMMAND          %CPU  #TH    MEM   
+78115  redis-server     404.6 96/17  336M+ 
+78507  redis-server     366.0 33/18  170M+ 
+78509  Python           21.1  1      40M+  
+78117  Python           18.3  1      47M+  
+78500  top              10.9  1/1    16M   
+73951  top              8.2   1      12M   
+0      kernel_task      7.4   787/10 102M  
+25535  TextEdit         4.8   3      30M   
+46276  2.1.332          2.0   24     476M  
+685    Activity Monitor 1.7   5      79M   
+96510  2.1.335          1.5   25     803M  
+42236  zoom.us          1.1   104    335M  
+Processes: 819 total, 4 running, 815 sleeping, 6351 threads 
+2026/12/12 17:40:17
+Load Avg: 5.18, 4.41, 4.48 
+CPU usage: 80.38% user, 6.17% sys, 13.44% idle 
+SharedLibs: 769M resident, 182M data, 243M linkedit.
+MemRegions: 0 total, 0B resident, 624K private, 2152M shared.
+PhysMem: 31G used (3692M wired, 12G compressor), 340M unused.
+VM: 347T vsize, 6144M framework vsize, 10314524(0) swapins, 12779155(0) swapouts.
+Networks: packets: 581067863/357G in, 596051048/462G out.
+Disks: 1907069340/13T read, 80801178/2586G written.
+
+PID    COMMAND          %CPU  #TH    MEM   
+78115  redis-server     391.5 101/4  297M- 
+78507  redis-server     341.1 35/2   177M+ 
+78509  Python           21.1  1      40M+  
+78117  Python           18.6  1      47M+  
+73951  top              9.2   1      12M   
+78500  top              9.2   1/1    16M   
+0      kernel_task      7.9   787/11 102M  
+25535  TextEdit         4.5   3      30M   
+96510  2.1.335          3.3   25     803M+ 
+89606  2.1.332          2.8   16     376M- 
+340    mediaremoted     1.5   10     9809K 
+42236  zoom.us          1.1   104    335M  
+Processes: 819 total, 4 running, 815 sleeping, 6332 threads 
+2026/12/12 17:40:18
+Load Avg: 5.18, 4.41, 4.48 
+CPU usage: 59.9% user, 4.81% sys, 36.9% idle 
+SharedLibs: 769M resident, 182M data, 243M linkedit.
+MemRegions: 0 total, 0B resident, 624K private, 2152M shared.
+PhysMem: 31G used (3692M wired, 12G compressor), 312M unused.
+VM: 347T vsize, 6144M framework vsize, 10314524(0) swapins, 12779155(0) swapouts.
+Networks: packets: 581083899/357G in, 596067083/462G out.
+Disks: 1907069340/13T read, 80801179/2586G written.
+
+PID    COMMAND          %CPU  #TH    MEM   
+78115  redis-server     411.9 103/5  313M+ 
+78507  redis-server     122.7 33     172M- 
+78509  Python           26.3  1      41M+  
+78117  Python           19.6  1/1    47M+  
+0      kernel_task      9.0   787/10 102M  
+73951  top              8.8   1      12M   
+78500  top              8.5   1/1    16M   
+25535  TextEdit         3.9   3      30M   
+46276  2.1.332          3.3   24     476M  
+96510  2.1.335          2.2   18     803M- 
+685    Activity Monitor 1.1   5      79M   
+42236  zoom.us          0.9   104    335M  
+Processes: 820 total, 6 running, 814 sleeping, 6346 threads 
+2026/12/12 17:40:19
+Load Avg: 5.18, 4.41, 4.48 
+CPU usage: 51.28% user, 4.94% sys, 43.77% idle 
+SharedLibs: 769M resident, 182M data, 243M linkedit.
+MemRegions: 122 total, 7280K resident, 624K private, 2152M shared.
+PhysMem: 31G used (3692M wired, 12G compressor), 285M unused.
+VM: 347T vsize, 6144M framework vsize, 10314524(0) swapins, 12779155(0) swapouts.
+Networks: packets: 581101740/357G in, 596084924/462G out.
+Disks: 1907069342/13T read, 80801179/2586G written.
+
+PID    COMMAND          %CPU  #TH    MEM   
+78115  redis-server     377.3 104/4  323M+ 
+78507  redis-server     70.0  33/1   172M  
+78509  Python           26.3  1/1    41M+  
+78117  Python           19.7  1      47M+  
+0      kernel_task      9.5   787/10 102M  
+73951  top              8.5   1      12M   
+78500  top              8.2   1/1    16M   
+78660  com.apple.Virtua 7.6   25     2581M+
+25526  com.docker.backe 4.2   47     142M- 
+25535  TextEdit         3.7   3      30M   
+96510  2.1.335          2.2   18     803M  
+42236  zoom.us          0.9   105    335M+ 
+Processes: 820 total, 5 running, 815 sleeping, 6340 threads 
+2026/12/12 17:40:20
+Load Avg: 5.18, 4.41, 4.48 
+CPU usage: 55.65% user, 5.47% sys, 38.86% idle 
+SharedLibs: 769M resident, 182M data, 243M linkedit.
+MemRegions: 0 total, 0B resident, 624K private, 2152M shared.
+PhysMem: 31G used (3692M wired, 12G compressor), 254M unused.
+VM: 347T vsize, 6144M framework vsize, 10314524(0) swapins, 12779155(0) swapouts.
+Networks: packets: 581118516/357G in, 596101713/462G out.
+Disks: 1907069348/13T read, 80801284/2586G written.
+
+PID    COMMAND          %CPU  #TH    MEM   
+78115  redis-server     421.6 109/4  352M+ 
+78507  redis-server     71.8  33     172M  
+78509  Python           27.4  1/1    42M+  
+78117  Python           20.3  1/1    48M+  
+78500  top              8.7   1/1    16M   
+0      kernel_task      8.6   787/10 102M+ 
+73951  top              8.5   1      12M   
+96510  2.1.335          5.0   18     804M+ 
+46276  2.1.332          3.9   24     476M  
+25535  TextEdit         3.7   3      30M   
+685    Activity Monitor 3.5   5      79M   
+1081   sysmond          3.3   3      1904K 
+Processes: 819 total, 5 running, 814 sleeping, 6328 threads 
+2026/12/12 17:40:21
+Load Avg: 5.18, 4.41, 4.48 
+CPU usage: 50.59% user, 4.57% sys, 44.83% idle 
+SharedLibs: 769M resident, 182M data, 243M linkedit.
+MemRegions: 0 total, 0B resident, 624K private, 2152M shared.
+PhysMem: 31G used (3692M wired, 12G compressor), 259M unused.
+VM: 347T vsize, 6144M framework vsize, 10314524(0) swapins, 12779155(0) swapouts.
+Networks: packets: 581136463/357G in, 596119662/462G out.
+Disks: 1907069348/13T read, 80801284/2586G written.
+
+PID    COMMAND          %CPU  #TH    MEM   
+78115  redis-server     383.4 113/2  354M+ 
+78507  redis-server     71.1  33/1   172M  
+78509  Python           26.6  1/1    42M+  
+78117  Python           19.0  1      48M+  
+0      kernel_task      9.5   787/10 102M  
+78500  top              8.6   1/1    16M   
+73951  top              7.9   1      12M   
+25535  TextEdit         3.5   3      30M   
+96510  2.1.335          1.4   18     804M- 
+78660  com.apple.Virtua 1.1   25     2581M 
+42236  zoom.us          1.1   105    335M  
+408    WindowServer     0.7   18     1047M-
+Processes: 819 total, 6 running, 813 sleeping, 6358 threads 
+2026/12/12 17:40:22
+Load Avg: 5.32, 4.45, 4.49 
+CPU usage: 53.14% user, 4.46% sys, 42.38% idle 
+SharedLibs: 769M resident, 182M data, 243M linkedit.
+MemRegions: 0 total, 0B resident, 624K private, 2152M shared.
+PhysMem: 31G used (3692M wired, 12G compressor), 243M unused.
+VM: 347T vsize, 6144M framework vsize, 10314524(0) swapins, 12779155(0) swapouts.
+Networks: packets: 581153863/357G in, 596137066/462G out.
+Disks: 1907069348/13T read, 80801284/2586G written.
+
+PID    COMMAND          %CPU  #TH    MEM   
+78115  redis-server     403.7 117/4  362M+ 
+78507  redis-server     71.7  33/1   172M  
+78509  Python           27.2  1      43M+  
+78117  Python           20.5  1      48M+  
+0      kernel_task      8.9   787/10 102M  
+78500  top              8.8   1/1    16M   
+73951  top              8.1   1      12M   
+25535  TextEdit         3.6   3      30M   
+46276  2.1.332          3.1   24/1   476M  
+96510  2.1.335          2.4   18     804M+ 
+42236  zoom.us          1.0   105/1  335M  
+408    WindowServer     0.7   18     1047M 
+Processes: 819 total, 4 running, 815 sleeping, 6360 threads 
+2026/12/12 17:40:23
+Load Avg: 5.32, 4.45, 4.49 
+CPU usage: 52.80% user, 5.87% sys, 41.32% idle 
+SharedLibs: 769M resident, 182M data, 243M linkedit.
+MemRegions: 29 total, 416K resident, 624K private, 2152M shared.
+PhysMem: 31G used (3692M wired, 12G compressor), 230M unused.
+VM: 347T vsize, 6144M framework vsize, 10314524(0) swapins, 12779155(0) swapouts.
+Networks: packets: 581171068/357G in, 596154277/462G out.
+Disks: 1907069350/13T read, 80801289/2586G written.
+
+PID    COMMAND          %CPU  #TH    MEM   
+78115  redis-server     393.5 121/4  375M+ 
+78507  redis-server     70.9  33/1   172M  
+78509  Python           26.8  1      43M+  
+78117  Python           19.1  1      49M+  
+73951  top              11.5  1      12M   
+0      kernel_task      9.0   787/10 102M+ 
+78500  top              8.7   1/1    16M   
+96510  2.1.335          5.6   18     806M+ 
+46276  2.1.332          3.9   24     476M  
+25535  TextEdit         3.7   3      30M   
+63085  2.1.337          1.8   17     341M  
+340    mediaremoted     1.5   10     9809K 
+Processes: 819 total, 5 running, 814 sleeping, 6345 threads 
+2026/12/12 17:40:24
+Load Avg: 5.32, 4.45, 4.49 
+CPU usage: 48.53% user, 6.13% sys, 45.32% idle 
+SharedLibs: 769M resident, 182M data, 243M linkedit.
+MemRegions: 29 total, 416K resident, 624K private, 2152M shared.
+PhysMem: 31G used (3692M wired, 12G compressor), 212M unused.
+VM: 347T vsize, 6144M framework vsize, 10314524(0) swapins, 12779155(0) swapouts.
+Networks: packets: 581189246/357G in, 596172450/462G out.
+Disks: 1907069350/13T read, 80801290/2586G written.
+
+PID    COMMAND          %CPU  #TH    MEM   
+78115  redis-server     353.5 125/4  389M+ 
+78507  redis-server     70.3  33/1   172M  
+78509  Python           26.3  1      43M+  
+78117  Python           19.8  1/1    49M+  
+0      kernel_task      10.5  787/10 102M- 
+78500  top              8.5   1/1    16M   
+73951  top              8.1   1      12M   
+25535  TextEdit         3.7   3      30M   
+96510  2.1.335          1.8   18     806M+ 
+42236  zoom.us          0.9   105    335M  
+408    WindowServer     0.8   18     1047M 
+25744  Docker Desktop H 0.7   19     92M   
+Processes: 819 total, 5 running, 814 sleeping, 6367 threads 
+2026/12/12 17:40:25
+Load Avg: 5.32, 4.45, 4.49 
+CPU usage: 50.68% user, 5.82% sys, 43.49% idle 
+SharedLibs: 769M resident, 182M data, 243M linkedit.
+MemRegions: 0 total, 0B resident, 0B private, 2152M shared.
+PhysMem: 31G used (3800M wired, 12G compressor), 57M unused.
+VM: 347T vsize, 6144M framework vsize, 10314524(0) swapins, 12779155(0) swapouts.
+Networks: packets: 581210868/357G in, 596194070/462G out.
+Disks: 1907069357/13T read, 80801318/2586G written.
+
+PID    COMMAND          %CPU  #TH    MEM   
+78115  redis-server     369.2 125/4  716M+ 
+78507  redis-server     71.0  33/1   165M- 
+78509  Python           27.2  1      44M+  
+78117  Python           21.6  1      49M+  
+0      kernel_task      11.0  787/10 102M  
+78500  top              8.4   1/1    16M   
+73951  top              8.0   1      12M   
+73367  com.apple.WebKit 7.4   14     1490M+
+25535  TextEdit         3.6   3      30M   
+4777   com.apple.WebKit 3.2   40     118M+ 
+1081   sysmond          3.1   3      1904K 
+685    Activity Monitor 3.1   5      79M   
+Processes: 819 total, 5 running, 814 sleeping, 6372 threads 
+2026/12/12 17:40:27
+Load Avg: 5.30, 4.46, 4.49 
+CPU usage: 48.3% user, 5.25% sys, 46.70% idle 
+SharedLibs: 769M resident, 182M data, 243M linkedit.
+MemRegions: 0 total, 0B resident, 0B private, 2152M shared.
+PhysMem: 31G used (3696M wired, 12G compressor), 65M unused.
+VM: 347T vsize, 6144M framework vsize, 10314524(0) swapins, 12779155(0) swapouts.
+Networks: packets: 581228982/357G in, 596212185/462G out.
+Disks: 1907069546/13T read, 80801322/2586G written.
+
+PID    COMMAND          %CPU  #TH    MEM   
+78115  redis-server     358.1 125/4  954M+ 
+78507  redis-server     71.1  33/1   147M- 
+78509  Python           26.9  1      44M+  
+78117  Python           21.6  1      49M+  
+78500  top              10.7  1/1    16M-  
+0      kernel_task      10.3  787/10 102M  
+73951  top              7.9   1      12M   
+25535  TextEdit         3.4   3      30M   
+96510  2.1.335          2.9   18     806M+ 
+46276  2.1.332          1.7   24     476M  
+42236  zoom.us          1.0   105    335M  
+26823  linkd            0.7   3      7425K-
+Processes: 819 total, 3 running, 816 sleeping, 6337 threads 
+2026/12/12 17:40:28
+Load Avg: 5.30, 4.46, 4.49 
+CPU usage: 45.74% user, 5.37% sys, 48.88% idle 
+SharedLibs: 769M resident, 182M data, 243M linkedit.
+MemRegions: 0 total, 0B resident, 0B private, 2152M shared.
+PhysMem: 31G used (3753M wired, 12G compressor), 63M unused.
+VM: 347T vsize, 6144M framework vsize, 10314524(0) swapins, 12779155(0) swapouts.
+Networks: packets: 581248522/357G in, 596231724/462G out.
+Disks: 1907069551/13T read, 80801322/2586G written.
+
+PID    COMMAND          %CPU  #TH    MEM   
+78115  redis-server     333.1 123/3  1280M+
+78507  redis-server     70.1  33     136M- 
+78509  Python           26.3  1      45M+  
+78117  Python           23.0  1      50M+  
+0      kernel_task      11.7  787/10 102M  
+73951  top              8.2   1      12M   
+78500  top              7.7   1/1    12M-  
+25535  TextEdit         3.4   3      30M   
+46276  2.1.332          3.3   24     476M+ 
+96510  2.1.335          1.4   18     807M+ 
+88957  2.1.333          1.3   17     386M+ 
+42236  zoom.us          1.0   105    335M+ 
+Processes: 814 total, 3 running, 811 sleeping, 6399 threads 
+2026/12/12 17:40:29
+Load Avg: 5.30, 4.46, 4.49 
+CPU usage: 22.49% user, 5.78% sys, 71.71% idle 
+SharedLibs: 769M resident, 182M data, 243M linkedit.
+MemRegions: 124 total, 8176K resident, 0B private, 2152M shared.
+PhysMem: 31G used (3696M wired, 12G compressor), 64M unused.
+VM: 345T vsize, 6144M framework vsize, 10314524(0) swapins, 12779155(0) swapouts.
+Networks: packets: 581263468/357G in, 596246669/462G out.
+Disks: 1907069588/13T read, 80801335/2586G written.
+
+PID    COMMAND          %CPU  #TH    MEM   
+78115  redis-server     171.0 123/2  1671M+
+78117  Python           22.9  1      50M+  
+0      kernel_task      15.5  787/10 102M- 
+78500  top              7.5   1/1    12M   
+78660  com.apple.Virtua 7.5   25     2581M+
+73951  top              7.1   1      12M   
+78507  redis-server     5.4   33     136M  
+25535  TextEdit         3.7   3      30M   
+340    mediaremoted     1.8   10     9905K+
+96510  2.1.335          1.4   18     807M+ 
+25526  com.docker.backe 1.2   47     142M  
+42236  zoom.us          1.0   105    335M- 
+Processes: 813 total, 3 running, 810 sleeping, 6348 threads 
+2026/12/12 17:40:30
+Load Avg: 5.30, 4.46, 4.49 
+CPU usage: 18.97% user, 9.39% sys, 71.62% idle 
+SharedLibs: 769M resident, 182M data, 243M linkedit.
+MemRegions: 0 total, 0B resident, 0B private, 2152M shared.
+PhysMem: 31G used (3696M wired, 12G compressor), 66M unused.
+VM: 344T vsize, 6144M framework vsize, 10314524(0) swapins, 12779155(0) swapouts.
+Networks: packets: 581276723/357G in, 596259928/462G out.
+Disks: 1907069599/13T read, 80801342/2586G written.
+
+PID    COMMAND          %CPU  #TH    MEM   
+78115  redis-server     167.4 123/2  2778M+
+0      kernel_task      49.7  787/10 102M  
+78117  Python           20.3  1      51M+  
+73951  top              7.2   1      12M   
+78500  top              7.0   1/1    12M   
+46276  2.1.332          4.5   24     477M+ 
+25535  TextEdit         4.5   3      30M   
+42236  zoom.us          1.8   105    335M  
+78660  com.apple.Virtua 1.7   25     2581M 
+96510  2.1.335          1.7   18     809M+ 
+408    WindowServer     1.1   19     1047M 
+95432  logioptionsplus_ 0.9   143    148M  
+Processes: 819 total, 4 running, 815 sleeping, 6375 threads 
+2026/12/12 17:40:31
+Load Avg: 5.30, 4.46, 4.49 
+CPU usage: 21.65% user, 14.83% sys, 63.51% idle 
+SharedLibs: 769M resident, 182M data, 243M linkedit.
+MemRegions: 310 total, 10M resident, 0B private, 2153M shared.
+PhysMem: 31G used (3697M wired, 13G compressor), 67M unused.
+VM: 347T vsize, 6144M framework vsize, 10314524(0) swapins, 12779155(0) swapouts.
+Networks: packets: 581290477/357G in, 596273686/462G out.
+Disks: 1907069888/13T read, 80801362/2586G written.
+
+PID    COMMAND          %CPU  #TH    MEM   
+78115  redis-server     159.9 123/1  3719M+
+0      kernel_task      72.3  787/13 102M+ 
+78117  Python           20.7  1/1    51M+  
+52739  mds_stores       9.4   8      166M- 
+73951  top              7.5   1      12M   
+78500  top              7.3   1/1    12M+  
+685    Activity Monitor 7.2   5      79M   
+1081   sysmond          6.7   3      1888K+
+25535  TextEdit         5.3   3      30M   
+96510  2.1.335          3.1   18     810M+ 
+78660  com.apple.Virtua 2.1   25     2581M 
+42236  zoom.us          2.0   105    335M  
+Processes: 819 total, 3 running, 816 sleeping, 6369 threads 
+2026/12/12 17:40:32
+Load Avg: 5.03, 4.42, 4.48 
+CPU usage: 15.13% user, 19.54% sys, 65.32% idle 
+SharedLibs: 769M resident, 182M data, 243M linkedit.
+MemRegions: 0 total, 0B resident, 0B private, 2153M shared.
+PhysMem: 31G used (3698M wired, 14G compressor), 65M unused.
+VM: 347T vsize, 6144M framework vsize, 10314524(0) swapins, 12779155(0) swapouts.
+Networks: packets: 581304191/357G in, 596287403/462G out.
+Disks: 1907069909/13T read, 80801363/2586G written.
+
+PID    COMMAND          %CPU  #TH    MEM   
+78115  redis-server     143.6 123/1  3577M-
+0      kernel_task      111.1 787/13 102M+ 
+78117  Python           21.2  1      52M+  
+78500  top              7.5   1/1    12M   
+73951  top              7.0   1      12M   
+25535  TextEdit         5.1   3      30M   
+46276  2.1.332          2.6   24     478M+ 
+340    mediaremoted     1.7   10     9921K-
+42236  zoom.us          1.3   105    335M+ 
+408    WindowServer     1.2   18     1047M 
+95432  logioptionsplus_ 1.0   143    148M  
+378    launchservicesd  0.8   2      11M+  
+Processes: 819 total, 4 running, 815 sleeping, 6382 threads 
+2026/12/12 17:40:33
+Load Avg: 5.03, 4.42, 4.48 
+CPU usage: 13.77% user, 20.79% sys, 65.43% idle 
+SharedLibs: 769M resident, 182M data, 243M linkedit.
+MemRegions: 29 total, 384K resident, 0B private, 2153M shared.
+PhysMem: 31G used (3694M wired, 15G compressor), 332M unused.
+VM: 347T vsize, 6144M framework vsize, 10314524(0) swapins, 12779155(0) swapouts.
+Networks: packets: 581318578/357G in, 596301801/462G out.
+Disks: 1907070217/13T read, 80801368/2586G written.
+
+PID    COMMAND          %CPU  #TH    MEM   
+78115  redis-server     138.4 123/1  2740M-
+0      kernel_task      130.6 787/10 102M+ 
+78117  Python           21.1  1/1    53M+  
+96510  2.1.335          8.3   24     803M- 
+73951  top              7.5   1      12M   
+78500  top              7.2   1/1    12M   
+25535  TextEdit         4.6   3      30M   
+685    Activity Monitor 1.7   5      79M   
+46276  2.1.332          1.6   24     479M+ 
+60913  Claude           1.5   61     193M  
+42236  zoom.us          1.5   105    335M  
+69015  WhatsApp         1.1   47     221M+ 
