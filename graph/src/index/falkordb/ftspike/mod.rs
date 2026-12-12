@@ -243,3 +243,93 @@ impl DeleteSet {
     }
 }
 
+
+/// SPIKE P13: free replaced versions on a thread of their own. A writer that drops the last
+/// reference to a version maintenance replaced frees what only that version held (a frozen head a
+/// seal turned into a segment, the pages a buffered merge rewrote) inside its commit; with this
+/// on, [`retire`] hands the value to the reclaimer thread instead. Set once, before a store exists.
+/// 0: off; 1: every retired value; 2 (selective): only values that may free what maintenance
+/// replaced (see [`retire_if`]).
+static RECLAIM: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub fn spike_set_reclaim(mode: u8) {
+    RECLAIM.store(mode, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn spike_reclaim() -> bool {
+    RECLAIM.load(std::sync::atomic::Ordering::Relaxed) != 0
+}
+
+pub fn spike_reclaim_mode() -> u8 {
+    RECLAIM.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// What the reclaimer did: values handed over, still waiting, the longest single drop and all
+/// drops, nanoseconds.
+pub struct ReclaimCounters {
+    pub handed: std::sync::atomic::AtomicU64,
+    pub pending: std::sync::atomic::AtomicU64,
+    pub longest_drop: std::sync::atomic::AtomicU64,
+    pub drop_nanoseconds: std::sync::atomic::AtomicU64,
+}
+
+pub static RECLAIM_COUNTERS: ReclaimCounters = ReclaimCounters {
+    handed: std::sync::atomic::AtomicU64::new(0),
+    pending: std::sync::atomic::AtomicU64::new(0),
+    longest_drop: std::sync::atomic::AtomicU64::new(0),
+    drop_nanoseconds: std::sync::atomic::AtomicU64::new(0),
+};
+
+type Retired = Box<dyn Send>;
+
+fn reclaimer() -> &'static std::sync::Mutex<std::sync::mpsc::Sender<Retired>> {
+    static SENDER: std::sync::OnceLock<std::sync::Mutex<std::sync::mpsc::Sender<Retired>>> =
+        std::sync::OnceLock::new();
+    SENDER.get_or_init(|| {
+        let (sender, receiver) = std::sync::mpsc::channel::<Retired>();
+        std::thread::Builder::new()
+            .name("ftspike-reclaim".into())
+            .spawn(move || {
+                let relaxed = std::sync::atomic::Ordering::Relaxed;
+                for value in receiver {
+                    let started = std::time::Instant::now();
+                    drop(value);
+                    let took = started.elapsed().as_nanos() as u64;
+                    RECLAIM_COUNTERS.longest_drop.fetch_max(took, relaxed);
+                    RECLAIM_COUNTERS.drop_nanoseconds.fetch_add(took, relaxed);
+                    RECLAIM_COUNTERS.pending.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            })
+            .expect("the reclaimer thread starts");
+        std::sync::Mutex::new(sender)
+    })
+}
+
+/// Drop `value` here, or on the reclaimer thread when [`spike_reclaim`] is on.
+pub fn retire<T: Send + 'static>(value: T) {
+    retire_if(value, true);
+}
+
+/// [`retire`], except that the selective reclaimer (mode 2) drops `value` here unless
+/// `after_maintenance`: the caller saw a maintenance commit replace something since it took the
+/// value, so the value may hold the last reference to what that commit replaced.
+pub fn retire_if<T: Send + 'static>(
+    value: T,
+    after_maintenance: bool,
+) {
+    let mode = spike_reclaim_mode();
+    if mode == 0 || (mode == 2 && !after_maintenance) {
+        drop(value);
+        return;
+    }
+    RECLAIM_COUNTERS.handed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    RECLAIM_COUNTERS.pending.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    reclaimer().lock().unwrap().send(Box::new(value)).expect("the reclaimer is running");
+}
+
+/// Wait until the reclaimer has freed everything handed to it.
+pub fn reclaim_settle() {
+    while RECLAIM_COUNTERS.pending.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+        std::thread::sleep(std::time::Duration::from_micros(200));
+    }
+}

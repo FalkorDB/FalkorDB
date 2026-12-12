@@ -32,7 +32,7 @@ use super::backends::{
     PH_FORK, PH_PUBLISH, PH_RETIRE, PH_TERMS_DEC, PH_TERMS_INC, PostOps, TermsOps, prof_since,
 };
 use super::segment::{DROPPED, NO_ENTITY, Row, Segment};
-use super::{DeleteSet, Doc, spike_slots};
+use super::{DeleteSet, Doc, retire, retire_if, spike_slots};
 
 pub type ContainerId = u32;
 
@@ -278,6 +278,9 @@ pub struct CommitTimeline {
     pub publish: u64,
     /// Dropping the replaced version, after the lock.
     pub retire: u64,
+    /// P13, buffered tree only: applying the changes to the fork (the segments' harness times
+    /// that itself).
+    pub changes: u64,
 }
 
 /// P10 counters, summed over every merge commit that built its map off the lock.
@@ -1739,7 +1742,8 @@ impl<B: Backend> Store<B> {
                     // reference to a frozen head a seal just replaced.
                     let fork = std::mem::replace(&mut version, (**published).clone());
                     let dropping = Instant::now();
-                    drop(fork);
+                    // P13: with the reclaimer on, the fork is freed on its thread.
+                    retire(fork);
                     fork_drop = dropping.elapsed();
                     let replaying = Instant::now();
                     let took = fork_drop.as_nanos() as u64;
@@ -1771,7 +1775,7 @@ impl<B: Backend> Store<B> {
         let published = publishing.elapsed();
         prof_since(PH_PUBLISH, &mut phase);
         let retiring = Instant::now();
-        drop(replaced);
+        retire_if(replaced, rebased > 0);
         let retired = retiring.elapsed();
         prof_since(PH_RETIRE, &mut phase);
         {

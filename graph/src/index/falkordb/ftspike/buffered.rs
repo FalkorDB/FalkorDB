@@ -32,7 +32,8 @@ use super::reader::{
     HeadPlace, Hits, PRICE_NO_ENTITY, TreePlace, Want, evaluate, finish, plan, pricing, spike_bm25, tree_df,
     tree_terms_with_prefix,
 };
-use super::{DeleteSet, Doc, Lengths, Term};
+use super::{DeleteSet, Doc, Lengths, Term, retire_if};
+use super::maintenance::CommitTimeline;
 use crate::index::falkordb::data_structures::cow_btree::spike_rewrites;
 use crate::index::falkordb::encode::{ColumnKey, KeyKind};
 use crate::index::falkordb::text::TextIndex;
@@ -346,6 +347,24 @@ pub struct BufStore {
     /// The writer retiring the versions it held after a commit: longest, and how many over 1 ms.
     pub longest_writer_drop: AtomicU64,
     pub slow_writer_drops: AtomicU64,
+    /// P13: the last writer commit's timeline.
+    pub timeline: Mutex<CommitTimeline>,
+    /// P13: merges the bound cut short (frozen heads left for the next one), and the most heads
+    /// left behind by one.
+    pub bounded_merges: AtomicU64,
+    pub most_heads_left: AtomicU64,
+}
+
+/// SPIKE P13: the most work (tokens) one merge takes from the frozen heads, oldest first; at
+/// least one head. 0: every frozen head there is (as built).
+static MERGE_MAX_TOKENS: AtomicU64 = AtomicU64::new(0);
+
+pub fn spike_set_merge_max_tokens(tokens: u64) {
+    MERGE_MAX_TOKENS.store(tokens, Ordering::Relaxed);
+}
+
+pub fn spike_merge_max_tokens() -> u64 {
+    MERGE_MAX_TOKENS.load(Ordering::Relaxed)
 }
 
 impl BufStore {
@@ -384,6 +403,9 @@ impl BufStore {
             most_frozen: AtomicU64::new(0),
             longest_writer_drop: AtomicU64::new(0),
             slow_writer_drops: AtomicU64::new(0),
+            timeline: Mutex::new(CommitTimeline::default()),
+            bounded_merges: AtomicU64::new(0),
+            most_heads_left: AtomicU64::new(0),
         }
     }
 
@@ -413,8 +435,10 @@ impl BufStore {
         flush: bool,
     ) {
         let mut phase = Instant::now();
+        let clock = Instant::now();
         let base = self.published.load_full();
         let mut next = (*base).clone();
+        let cloned = clock.elapsed();
         prof_since(PH_FORK, &mut phase);
         let ids = next.ids;
         let bm25 = spike_bm25();
@@ -451,10 +475,15 @@ impl BufStore {
             let frozen = std::mem::replace(&mut next.head, fresh);
             Arc::make_mut(&mut next.frozen).push(Arc::new(frozen));
         }
+        let changed = clock.elapsed() - cloned;
         let mut phase = Instant::now();
+        let waiting = Instant::now();
         let guard = self.lock.lock().unwrap();
+        let lock_wait = waiting.elapsed();
+        let adopting = Instant::now();
         let current = self.published.load_full();
-        if !Arc::ptr_eq(&current, &base) {
+        let rebased = !Arc::ptr_eq(&current, &base);
+        if rebased {
             let clock = Instant::now();
             next.tree = current.tree.clone();
             next.merged_through = current.merged_through;
@@ -466,16 +495,30 @@ impl BufStore {
             self.longest_rebase.fetch_max(clock.elapsed().as_nanos() as u64, Ordering::Relaxed);
         }
         self.most_frozen.fetch_max(next.frozen.len() as u64, Ordering::Relaxed);
+        let adopted = adopting.elapsed();
+        let publishing = Instant::now();
         let old = self.published.swap(Arc::new(next));
         drop(guard);
+        let published = publishing.elapsed();
         prof_since(PH_PUBLISH, &mut phase);
         self.writer_commits.fetch_add(1, Ordering::Relaxed);
         // The writer may be the last holder of the version a merge replaced: it then frees the
         // pages the merge rewrote.
         let clock = Instant::now();
-        drop((old, current, base));
+        // P13: with the reclaimer on, the replaced versions are freed on its thread.
+        retire_if((old, current, base), rebased);
         let took = clock.elapsed().as_nanos() as u64;
         prof_since(PH_RETIRE, &mut phase);
+        *self.timeline.lock().unwrap() = CommitTimeline {
+            begin_clone: cloned.as_nanos() as u64,
+            changes: changed.as_nanos() as u64,
+            commit_lock_wait: lock_wait.as_nanos() as u64,
+            replay: adopted.as_nanos() as u64,
+            rebased: u64::from(rebased),
+            publish: published.as_nanos() as u64,
+            retire: took,
+            ..CommitTimeline::default()
+        };
         self.longest_writer_drop.fetch_max(took, Ordering::Relaxed);
         if took > 1_000_000 {
             self.slow_writer_drops.fetch_add(1, Ordering::Relaxed);
@@ -487,8 +530,26 @@ impl BufStore {
     /// batch supersedes never reaches the tree: its add and the removal cancel.
     pub fn merge_one(&self) -> Option<MergeEvent> {
         let version = self.published.load_full();
-        let last = version.frozen.last()?.sequence;
-        let layers: Vec<Arc<Layer>> = version.frozen.iter().cloned().collect();
+        version.frozen.last()?;
+        // P13: a bounded merge takes the oldest heads up to the budget, at least one.
+        let budget = MERGE_MAX_TOKENS.load(Ordering::Relaxed);
+        let mut taken_tokens = 0u64;
+        let layers: Vec<Arc<Layer>> = version
+            .frozen
+            .iter()
+            .take_while(|layer| {
+                let take = budget == 0 || taken_tokens == 0 || taken_tokens + layer.work_tokens as u64 <= budget;
+                taken_tokens += layer.work_tokens as u64;
+                take
+            })
+            .cloned()
+            .collect();
+        let last = layers.last().expect("at least one head").sequence;
+        let left = (version.frozen.len() - layers.len()) as u64;
+        if left > 0 {
+            self.bounded_merges.fetch_add(1, Ordering::Relaxed);
+            self.most_heads_left.fetch_max(left, Ordering::Relaxed);
+        }
         let before = spike_rewrites();
         let clock = Instant::now();
         let mut pending: std::collections::BTreeMap<u64, &Arc<EncodedTuples>> = std::collections::BTreeMap::new();

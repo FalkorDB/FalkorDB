@@ -410,6 +410,21 @@ trait Side: Send + Sync {
     fn in_document_order(&self) -> bool {
         false
     }
+    /// P14: take the published version and drop it, as a reader does around a query:
+    /// nanoseconds for each.
+    fn version_probe(&self) -> (u64, u64) {
+        (0, 0)
+    }
+}
+
+/// Time taking a version with `take`, then dropping it.
+fn probe<T>(take: impl FnOnce() -> T) -> (u64, u64) {
+    let clock = Instant::now();
+    let version = take();
+    let taken = clock.elapsed().as_nanos() as u64;
+    let clock = Instant::now();
+    drop(version);
+    (taken, clock.elapsed().as_nanos() as u64)
 }
 
 /// P9: one published version of the tree side: the tree and, for BM25, its lengths.
@@ -861,6 +876,10 @@ impl Drop for SegmentSide {
 }
 
 impl Side for SegmentSide {
+    fn version_probe(&self) -> (u64, u64) {
+        probe(|| self.store.snapshot())
+    }
+
     fn name(&self) -> String {
         format!(
             "segments-{}{}{}{}k{}{}",
@@ -871,6 +890,7 @@ impl Side for SegmentSide {
             self.policy.k,
             if spike_bm25() { "-bm25" } else { "" }
         ) + if spike_positions() == 2 { "-no-positions" } else { "" }
+            + ["", "-reclaim", "-reclaim-selective"][super::spike_reclaim_mode() as usize]
     }
 
     fn modes(&self) -> Vec<(Mode, &'static str)> {
@@ -920,7 +940,9 @@ impl Side for SegmentSide {
         let published = self.store.commit(transaction);
         // The returned version: the last reference when maintenance has replaced it already.
         let dropping = Instant::now();
-        drop(published);
+        // Replaced already: perhaps by maintenance, and this is its last reference.
+        let replaced = !Arc::ptr_eq(&published, &self.store.snapshot());
+        super::retire_if(published, replaced);
         let returned_drop = dropping.elapsed().as_nanos() as u64;
         let apply = started.elapsed();
         // P12: keep the slowest commits with what they waited on.
@@ -971,6 +993,7 @@ impl Side for SegmentSide {
                 && select(&self.policy, &candidates_of(&self.store.snapshot())).is_none()
                 && self.store.in_flight() == 0
             {
+                super::reclaim_settle();
                 return;
             }
             std::thread::sleep(Duration::from_millis(1));
@@ -1032,10 +1055,15 @@ impl BufferedSide {
         let stop = Arc::new(AtomicBool::new(false));
         let events: Arc<Mutex<Vec<MergeEvent>>> = Arc::default();
         let busy = Arc::new(AtomicBool::new(false));
+        // P13 checks: the merger waits this long before each merge, so frozen heads pile up.
+        let merge_delay = Duration::from_micros(env_u64("FTP_BUF_MERGE_DELAY_MICROSECONDS", 0));
         let thread = {
             let (store, stop, events, busy) = (store.clone(), stop.clone(), events.clone(), busy.clone());
             std::thread::spawn(move || {
                 while !stop.load(Ordering::Relaxed) {
+                    if !merge_delay.is_zero() && !store.snapshot().frozen.is_empty() {
+                        std::thread::sleep(merge_delay);
+                    }
                     busy.store(true, Ordering::SeqCst);
                     let merged = store.merge_one();
                     busy.store(false, Ordering::SeqCst);
@@ -1070,6 +1098,10 @@ impl Drop for BufferedSide {
 }
 
 impl Side for BufferedSide {
+    fn version_probe(&self) -> (u64, u64) {
+        probe(|| self.store.snapshot())
+    }
+
     fn name(&self) -> String {
         format!(
             "buffered-tree-{}head{}-fanout{TEXT_FANOUT}{}",
@@ -1077,6 +1109,11 @@ impl Side for BufferedSide {
             self.head_tokens,
             if spike_bm25() { "-bm25" } else { "" }
         ) + if spike_positions() == 2 { "-no-positions" } else { "" }
+            + ["", "-reclaim", "-reclaim-selective"][super::spike_reclaim_mode() as usize]
+            + &match super::buffered::spike_merge_max_tokens() {
+                0 => String::new(),
+                tokens => format!("-merge-max{tokens}"),
+            }
     }
 
     fn in_document_order(&self) -> bool {
@@ -1146,14 +1183,29 @@ impl Side for BufferedSide {
                 }
             })
             .collect();
-        drop(version);
+        // The version the analysis read: the last reference when a merge replaced it meanwhile.
+        let dropping = Instant::now();
+        let replaced = !Arc::ptr_eq(&version, &self.store.snapshot());
+        super::retire_if(version, replaced);
+        let read_drop = dropping.elapsed().as_nanos() as u64;
         let analysis = started.elapsed();
         let started = Instant::now();
+        let documents = prepared.len();
         self.store.commit(prepared);
-        Cost {
-            analysis,
-            apply: started.elapsed(),
-        }
+        let apply = started.elapsed();
+        // P13: keep the slowest commits with their timeline.
+        let timeline = *self.store.timeline.lock().unwrap();
+        note_slow_commit(SlowCommit {
+            total: apply.as_nanos() as u64,
+            begin: timeline.begin_clone,
+            apply: timeline.changes,
+            commit: (apply.as_nanos() as u64).saturating_sub(timeline.begin_clone + timeline.changes),
+            documents,
+            phase: CURRENT_PHASE.lock().unwrap().clone(),
+            timeline,
+            returned_drop: read_drop,
+        });
+        Cost { analysis, apply }
     }
 
     fn search(
@@ -1191,6 +1243,7 @@ impl Side for BufferedSide {
     fn rest(&self) {
         // Nothing frozen and the merger idle, seen twice in a row: its last merge has also let
         // go of the tree it replaced.
+        super::reclaim_settle();
         let mut quiet = 0;
         while quiet < 3 {
             if self.store.snapshot().frozen.is_empty() && !self.busy.load(Ordering::SeqCst) {
@@ -1533,6 +1586,7 @@ fn ftp6_agree() {
     let models: HashMap<u32, ModelDoc> =
         lines.iter().enumerate().map(|(i, line)| (i as u32, model_doc(analyzer, line))).collect();
     let queries = query_set(analyzer, &lines[..documents], per_shape, 11);
+    p13_switches();
     spike_set_fixed(true);
     spike_set_blocked(true);
     spike_set_delta_terms(env_u64("FTP_DELTA_TERMS", 0) == 1);
@@ -1585,11 +1639,29 @@ fn ftp6_agree() {
                     query.model
                 );
                 let top = top_by_score(side.search_scored(query), LIMIT);
-                assert!(
-                    side.search(query, Mode::TopScore) == top.iter().map(|hit| hit.0).collect::<Vec<_>>(),
-                    "{name}: {} limit by score is not the best of its scored hits",
-                    side.name()
-                );
+                let limited = side.search(query, Mode::TopScore);
+                if limited != top.iter().map(|hit| hit.0).collect::<Vec<_>>() {
+                    // P13: say whether a second look, one right after the other, agrees.
+                    let scored = side.search_scored(query);
+                    let again_top = top_by_score(scored.clone(), LIMIT);
+                    let again_limited = side.search(query, Mode::TopScore);
+                    let score_of = |id: u64| scored.iter().find(|hit| hit.0 == id).map(|hit| hit.1);
+                    let agrees = again_limited == again_top.iter().map(|hit| hit.0).collect::<Vec<_>>();
+                    // With maintenance running the two calls may read two versions, and a merge
+                    // commit can move a document and so the tie order at the cut. At rest, never.
+                    if agrees && !at_rest {
+                        TOP_RACES.fetch_add(1, Ordering::Relaxed);
+                        ranked.push(again_top);
+                        continue;
+                    }
+                    panic!(
+                        "{name}: {} limit by score is not the best of its scored hits on {:?}\n  first look: limit {limited:?}\n  top of scored {top:?}\n  second look agrees: {}; scores now of the limit's ids {:?}",
+                        side.name(),
+                        query.model,
+                        agrees,
+                        limited.iter().map(|id| (*id, score_of(*id))).collect::<Vec<_>>(),
+                    );
+                }
                 ranked.push(top);
             }
             // The segments and the buffered tree against side A through the cursors.
@@ -1680,6 +1752,11 @@ fn ftp6_agree() {
         segments.events.lock().unwrap().len(),
         buffered.events.lock().unwrap().len()
     );
+    println!("P13AGREE buffered: {}", bounded_merge_summary(&buffered.store));
+    println!(
+        "P13AGREE limit by score read against the scored hits on another version (a merge commit in between, the second look agreeing): {} times",
+        TOP_RACES.load(Ordering::Relaxed)
+    );
     spike_set_fixed(false);
     spike_set_blocked(false);
     spike_set_delta_terms(false);
@@ -1687,6 +1764,7 @@ fn ftp6_agree() {
     spike_set_positions(0);
     spike_set_slots(false);
     spike_set_pricing(0);
+    p13_switches_off();
 }
 
 /// P8, part A: the segment store with documents addressed by slot against a naive scan and
@@ -1705,6 +1783,7 @@ fn ftp8_agree() {
     let mut queries = query_set(analyzer, &lines[..documents], per_shape, 11);
     // P11: `FTP_POSITIONS=none` stores no positions on either side (no phrase queries then).
     let positions = no_positions_switch(&mut queries);
+    p13_switches();
     spike_set_fixed(true);
     spike_set_blocked(true);
     spike_set_delta_terms(true);
@@ -1962,6 +2041,7 @@ fn ftp8_agree() {
     spike_set_map_rounds_max(0);
     spike_set_map_catch_up_delay(0);
     spike_set_positions(0);
+    p13_switches_off();
     spike_set_fixed(false);
     spike_set_blocked(false);
     spike_set_delta_terms(false);
@@ -1984,6 +2064,7 @@ fn ftp8_agree_buffered() {
         lines.iter().enumerate().map(|(i, line)| (i as u32, model_doc(analyzer, line))).collect();
     let mut queries = query_set(analyzer, &lines[..documents], per_shape, 11);
     let positions = no_positions_switch(&mut queries);
+    p13_switches();
     spike_set_fixed(true);
     spike_set_merge_runs(true);
     let tree = TreeSide::with_positions(positions);
@@ -2140,6 +2221,10 @@ fn ftp8_agree_buffered() {
         }
     }
     println!("P8AGREE {compared} hits compared in all");
+    for side in &sides {
+        println!("P13AGREE {}: {}", side.name(), bounded_merge_summary(&side.store));
+    }
+    p13_switches_off();
     spike_set_positions(0);
     spike_set_fixed(false);
     spike_set_merge_runs(false);
@@ -2873,6 +2958,256 @@ impl Run<'_> {
     }
 }
 
+// ---- P14: queries while writes run ----------------------------------------------------------
+
+/// The query shapes P14 mixes, with the mode each is asked in.
+const P14_SHAPES: [(&str, &[&str], Mode); 6] = [
+    ("term", &["term-common", "term-rare"], Mode::Plain),
+    ("and", &["and2", "and3"], Mode::Plain),
+    ("union-unscored", &["or3"], Mode::Plain),
+    ("union-scored-top10", &["or3"], Mode::TopScore),
+    ("prefix", &["prefix"], Mode::Plain),
+    ("phrase", &["phrase2"], Mode::Plain),
+];
+
+/// What one P14 interval measured.
+#[derive(Default)]
+struct P14Interval {
+    /// Per shape of [`P14_SHAPES`]: query latencies, nanoseconds.
+    queries: Vec<Vec<u64>>,
+    /// Taking a version, and dropping it, nanoseconds (the probe before every query).
+    version_take: Vec<u64>,
+    version_drop: Vec<u64>,
+    /// Writer commits (apply), nanoseconds; how late the writer started a commit against its
+    /// schedule, nanoseconds.
+    commits: Vec<u64>,
+    lateness: Vec<u64>,
+    wall: Duration,
+}
+
+impl Run<'_> {
+    /// P14: `readers` threads run the shape mix in a closed loop (each starts its next query when
+    /// the last returns, no think time; thread `t` starts at job `t` of the mix and goes round
+    /// it) for `seconds`, while one writer commits single-document updates at `rate` commits a
+    /// second (open loop: commit `n` is due at `n / rate` seconds from the start; a late writer
+    /// commits at once and its lateness is recorded; `rate` 0 is as fast as it can, `None` is no
+    /// writer). Maintenance runs on its own threads throughout.
+    fn p14_interval(
+        &self,
+        workload: &mut Workload<'_>,
+        jobs: &[(usize, &QuerySpec)],
+        readers: usize,
+        rate: Option<u64>,
+        seconds: f64,
+    ) -> P14Interval {
+        let side = self.side;
+        let done = AtomicBool::new(false);
+        let duration = Duration::from_secs_f64(seconds);
+        let mut interval = P14Interval::default();
+        let started = Instant::now();
+        let reader_results: Vec<(Vec<Vec<u64>>, Vec<u64>, Vec<u64>)> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..readers)
+                .map(|thread| {
+                    let done = &done;
+                    scope.spawn(move || {
+                        let mut latencies = vec![Vec::new(); P14_SHAPES.len()];
+                        let (mut takes, mut drops) = (Vec::new(), Vec::new());
+                        let mut at = thread % jobs.len();
+                        while !done.load(Ordering::Relaxed) {
+                            let (shape, query) = jobs[at];
+                            at = (at + 1) % jobs.len();
+                            let (take, dropped) = side.version_probe();
+                            takes.push(take);
+                            drops.push(dropped);
+                            let clock = Instant::now();
+                            std::hint::black_box(side.search(query, P14_SHAPES[shape].2));
+                            latencies[shape].push(clock.elapsed().as_nanos() as u64);
+                        }
+                        (latencies, takes, drops)
+                    })
+                })
+                .collect();
+            match rate {
+                None => std::thread::sleep(duration),
+                Some(rate) => {
+                    let mut n = 0u64;
+                    while started.elapsed() < duration {
+                        if rate > 0 {
+                            let due = Duration::from_secs_f64(n as f64 / rate as f64);
+                            let now = started.elapsed();
+                            if now < due {
+                                std::thread::sleep(due - now);
+                            }
+                            interval.lateness.push(started.elapsed().saturating_sub(due).as_nanos() as u64);
+                        }
+                        let changes = workload.changes(Kind::Update, 1);
+                        interval.commits.push(side.commit(&changes).apply.as_nanos() as u64);
+                        n += 1;
+                    }
+                }
+            }
+            done.store(true, Ordering::Relaxed);
+            handles.into_iter().map(|handle| handle.join().unwrap()).collect()
+        });
+        interval.wall = started.elapsed();
+        interval.queries = vec![Vec::new(); P14_SHAPES.len()];
+        for (latencies, takes, drops) in reader_results {
+            for (shape, samples) in latencies.into_iter().enumerate() {
+                interval.queries[shape].extend(samples);
+            }
+            interval.version_take.extend(takes);
+            interval.version_drop.extend(drops);
+        }
+        interval
+    }
+
+    fn p14(
+        &self,
+        workload: &mut Workload<'_>,
+        queries: &[QuerySpec],
+    ) {
+        let name = self.side.name();
+        let readers = env_u64("FTP_P14_READERS", 4) as usize;
+        let seconds = env_u64("FTP_P14_SECONDS", 20) as f64;
+        let rates: Vec<u64> = std::env::var("FTP_P14_RATES")
+            .unwrap_or_else(|_| "1000,4000,0".to_owned())
+            .split(',')
+            .map(|rate| rate.trim().parse().expect("FTP_P14_RATES: commits a second, 0 for unpaced"))
+            .collect();
+        // The mix: every query of each shape, shapes interleaved.
+        let mut per_shape: Vec<Vec<(usize, &QuerySpec)>> = P14_SHAPES
+            .iter()
+            .enumerate()
+            .map(|(shape, (_, from, _))| {
+                queries.iter().filter(|query| from.contains(&query.shape)).map(|query| (shape, query)).collect()
+            })
+            .collect();
+        per_shape.retain(|list| !list.is_empty());
+        let longest = per_shape.iter().map(Vec::len).max().unwrap_or(0);
+        let mut jobs = Vec::new();
+        for index in 0..longest {
+            for list in &per_shape {
+                jobs.push(list[index % list.len()]);
+            }
+        }
+        println!(
+            "P14 side={name} {readers} reader threads, closed loop over a mix of {} queries ({} shapes interleaved, each thread starting at its own place); one writer of single-document updates, open loop at {rates:?} commits a second (0: unpaced); {seconds} s an interval; maintenance on its own threads",
+            jobs.len(),
+            per_shape.len()
+        );
+        *CURRENT_PHASE.lock().unwrap() = "p14-quiet".to_owned();
+        self.side.rest();
+        let quiet_reads = self.p14_interval(workload, &jobs, readers, None, seconds);
+        self.p14_print(&name, "quiet-reads", &quiet_reads, None);
+        self.side.rest();
+        let quiet_writes = self.p14_interval(workload, &jobs, 0, Some(0), seconds.min(5.0));
+        self.p14_print(&name, "quiet-writes-unpaced", &quiet_writes, None);
+        for rate in rates {
+            self.side.rest();
+            let label = if rate == 0 { "unpaced".to_owned() } else { format!("{rate}-per-second") };
+            *CURRENT_PHASE.lock().unwrap() = format!("p14-{label}");
+            self.peak.reset();
+            let before = live();
+            let interval = self.p14_interval(workload, &jobs, readers, Some(rate), seconds);
+            self.p14_print(&name, &label, &interval, Some((&quiet_reads, &quiet_writes)));
+            println!("   {}", self.memory_line(before));
+        }
+    }
+
+    fn p14_print(
+        &self,
+        name: &str,
+        label: &str,
+        interval: &P14Interval,
+        quiet: Option<(&P14Interval, &P14Interval)>,
+    ) {
+        let us = |nanoseconds: u64| nanoseconds as f64 / 1e3;
+        let stats = |samples: &[u64]| -> (u64, u64, u64) {
+            let mut sorted = samples.to_vec();
+            sorted.sort_unstable();
+            (percentile(&sorted, 0.5), percentile(&sorted, 0.99), sorted.last().copied().unwrap_or(0))
+        };
+        let ratio = |now: u64, then: u64| if then == 0 { f64::NAN } else { now as f64 / then as f64 };
+        let wall = interval.wall.as_secs_f64();
+        let commits = interval.commits.len();
+        println!(
+            "P14 side={name} interval={label}: {:.1} s, {} queries ({:.0} a second), {commits} writer commits ({:.0} a second)",
+            wall,
+            interval.queries.iter().map(Vec::len).sum::<usize>(),
+            interval.queries.iter().map(Vec::len).sum::<usize>() as f64 / wall,
+            commits as f64 / wall,
+        );
+        for (shape, (shape_name, _, _)) in P14_SHAPES.iter().enumerate() {
+            let samples = &interval.queries[shape];
+            if samples.is_empty() {
+                continue;
+            }
+            let (p50, p99, max) = stats(samples);
+            let against = quiet
+                .map(|(reads, _)| {
+                    let (q50, q99, qmax) = stats(&reads.queries[shape]);
+                    format!(
+                        "; quiet p50 {:.1} p99 {:.1} max {:.1}; ratio p50 {:.2} p99 {:.2} max {:.2}",
+                        us(q50),
+                        us(q99),
+                        us(qmax),
+                        ratio(p50, q50),
+                        ratio(p99, q99),
+                        ratio(max, qmax)
+                    )
+                })
+                .unwrap_or_default();
+            println!(
+                "P14Q side={name} interval={label} shape={shape_name} samples={} us: p50 {:.1} p99 {:.1} max {:.1}{against}",
+                samples.len(),
+                us(p50),
+                us(p99),
+                us(max)
+            );
+        }
+        if commits > 0 {
+            let (p50, p99, max) = stats(&interval.commits);
+            let against = quiet
+                .map(|(_, writes)| {
+                    let (q50, q99, qmax) = stats(&writes.commits);
+                    format!(
+                        "; quiet p50 {:.1} p99 {:.1} max {:.1}; ratio p50 {:.2} p99 {:.2} max {:.2}",
+                        us(q50),
+                        us(q99),
+                        us(qmax),
+                        ratio(p50, q50),
+                        ratio(p99, q99),
+                        ratio(max, qmax)
+                    )
+                })
+                .unwrap_or_default();
+            println!("P14W side={name} interval={label} commits={commits} apply us: p50 {:.1} p99 {:.1} max {:.1}{against}", us(p50), us(p99), us(max));
+            if !interval.lateness.is_empty() {
+                let (l50, l99, lmax) = stats(&interval.lateness);
+                println!(
+                    "P14W side={name} interval={label} writer behind its schedule, us: p50 {:.1} p99 {:.1} max {:.1}",
+                    us(l50),
+                    us(l99),
+                    us(lmax)
+                );
+            }
+        }
+        if !interval.version_take.is_empty() {
+            let (t50, t99, tmax) = stats(&interval.version_take);
+            let (d50, d99, dmax) = stats(&interval.version_drop);
+            println!(
+                "P14V side={name} interval={label} a reader taking a version, us: p50 {:.2} p99 {:.2} max {:.1}; dropping it: p50 {:.2} p99 {:.2} max {:.1}",
+                us(t50),
+                us(t99),
+                us(tmax),
+                us(d50),
+                us(d99),
+                us(dmax)
+            );
+        }
+    }
+}
+
 fn event_report(
     side: &SegmentSide,
     label: &str,
@@ -3133,6 +3468,7 @@ fn ftp5_measure() {
     spike_set_map_remap(segment_side && env_u64("FTP_MAP_REMAP", 0) == 1);
     spike_set_map_under_lock_max(env_u64("FTP_MAP_UNDER_LOCK_MAX", 256));
     map_cap_from_environment();
+    p13_switches();
     spike_set_bm25(env_u64("FTP_BM25", 0) == 1);
     // P11: no positions on every side, not only the plain tree (P7). The segments need the
     // blocked format (positions in a stream of their own).
@@ -3215,6 +3551,41 @@ fn ftp5_measure() {
         seen = buffered_report(buffered, "ingest", seen, bytes_per_token);
     }
     run.digests(&queries, "base");
+    if env_u64("FTP_P14", 0) == 1 {
+        // P14 only: queries while writes run, on the base documents, then the end.
+        run.p14(&mut workload, &queries);
+        if let Some(segments) = &segments {
+            let metrics = &segments.store.metrics;
+            println!(
+                "P14M side={} writer commits {}, rebased {}, longest commit-lock hold by maintenance {:.1} us",
+                segments.name(),
+                metrics.writer_commits.load(Ordering::Relaxed),
+                metrics.rebased_commits.load(Ordering::Relaxed),
+                metrics.longest_maintenance_hold.load(Ordering::Relaxed) as f64 / 1e3,
+            );
+            if spike_map_off_lock() {
+                println!("P14M side={} {}", segments.name(), map_off_lock_summary(&segments.store));
+            }
+            event_report(segments, "p14", seen);
+        }
+        if let Some(buffered) = &buffered {
+            let store = &buffered.store;
+            println!(
+                "P14M side={} writer commits {}, rebased {}, longest commit-lock hold by a merge {:.1} us, most frozen heads waiting {}, longest retiring of old versions by the writer {:.1} us",
+                buffered.name(),
+                store.writer_commits.load(Ordering::Relaxed),
+                store.rebased_commits.load(Ordering::Relaxed),
+                store.longest_maintenance_hold.load(Ordering::Relaxed) as f64 / 1e3,
+                store.most_frozen.load(Ordering::Relaxed),
+                store.longest_writer_drop.load(Ordering::Relaxed) as f64 / 1e3,
+            );
+            buffered_report(buffered, "p14", seen, bytes_per_token);
+        }
+        slow_commit_report(&side.name());
+        println!("P5 side={} done: {}", side.name(), side.state());
+        p13_switches_off();
+        return;
+    }
     if let Ok(profile) = std::env::var("FTP_PROFILE") {
         // `shape:mode index:seconds`: loop one shape in one mode for an outside sampler.
         let parts: Vec<&str> = profile.split(':').collect();
@@ -3323,6 +3694,8 @@ fn ftp5_measure() {
             store.longest_writer_drop.load(Ordering::Relaxed) as f64 / 1e3,
             store.slow_writer_drops.load(Ordering::Relaxed),
         );
+        println!("P13M side={} {}", buffered.name(), bounded_merge_summary(store));
+        slow_commit_report(&buffered.name());
         store.flush();
         buffered.rest();
         let version = store.snapshot();
@@ -3572,7 +3945,8 @@ struct SlowCommit {
     documents: usize,
     phase: String,
     timeline: CommitTimeline,
-    /// Dropping the version `commit` returned, nanoseconds.
+    /// Segments: dropping the version `commit` returned. Buffered tree: dropping the version the
+    /// analysis read (counted in the analysis, not in the total). Nanoseconds.
     returned_drop: u64,
 }
 
@@ -3594,16 +3968,51 @@ fn note_slow_commit(commit: SlowCommit) {
 }
 
 /// P12: the slowest commits, each as a timeline in microseconds.
+/// P13: free replaced versions on a thread of their own (`FTP_RECLAIM=1`); bound one buffered
+/// merge (`FTP_BUF_MERGE_MAX_TOKENS`).
+fn p13_switches() {
+    super::spike_set_reclaim(env_u64("FTP_RECLAIM", 0) as u8);
+    super::buffered::spike_set_merge_max_tokens(env_u64("FTP_BUF_MERGE_MAX_TOKENS", 0));
+}
+
+fn bounded_merge_summary(store: &super::buffered::BufStore) -> String {
+    format!(
+        "{} merges cut short by the bound (FTP_BUF_MERGE_MAX_TOKENS={}), most frozen heads left behind by one {}",
+        store.bounded_merges.load(Ordering::Relaxed),
+        super::buffered::spike_merge_max_tokens(),
+        store.most_heads_left.load(Ordering::Relaxed)
+    )
+}
+
+/// P13: times `ftp6_agree` compared a limit by score with scored hits read from another version.
+static TOP_RACES: AtomicU64 = AtomicU64::new(0);
+
+fn p13_switches_off() {
+    super::reclaim_settle();
+    super::spike_set_reclaim(0);
+    super::buffered::spike_set_merge_max_tokens(0);
+}
+
 fn slow_commit_report(side: &str) {
+    if super::spike_reclaim() {
+        let counters = &super::RECLAIM_COUNTERS;
+        println!(
+            "P13R side={side} reclaimer: {} values handed over, longest single drop {:.1} us, {:.1} ms of drops in all",
+            counters.handed.load(Ordering::Relaxed),
+            counters.longest_drop.load(Ordering::Relaxed) as f64 / 1e3,
+            counters.drop_nanoseconds.load(Ordering::Relaxed) as f64 / 1e6,
+        );
+    }
     let mut slow = SLOW_COMMITS.lock().unwrap().clone();
     slow.sort_by(|a, b| a.phase.cmp(&b.phase).then(b.total.cmp(&a.total)));
     let us = |nanoseconds: u64| nanoseconds as f64 / 1e3;
     for (rank, commit) in slow.iter().enumerate() {
         let t = &commit.timeline;
         let accounted = t.begin_writer_wait + t.begin_lock_wait + t.begin_clone;
-        let committed = t.commit_lock_wait + t.fork_drop + t.replay + t.publish + t.retire + commit.returned_drop;
+        let committed = t.commit_lock_wait + t.fork_drop + t.replay + t.publish + t.retire
+            + if t.changes == 0 { commit.returned_drop } else { 0 };
         println!(
-            "P12T side={side} slow commit {}: {:.1} us in phase {} ({} documents) = begin {:.1} (writer mutex {:.1}, commit lock {:.1}, clone {:.1}, other {:.1}) + apply the changes {:.1} + commit {:.1} (commit lock {:.1} of which at a gate {:.1}, fork drop {:.1}, replay {:.1} after {} maintenance commits, publish {:.1}, retire the old version {:.1}, drop the returned version {:.1}, other {:.1})",
+            "P12T side={side} slow commit {}: {:.1} us in phase {} ({} documents) = begin {:.1} (writer mutex {:.1}, commit lock {:.1}, clone {:.1}, other {:.1}) + apply the changes {:.1} + commit {:.1} (commit lock {:.1} of which at a gate {:.1}, fork drop {:.1}, replay {:.1} after {} maintenance commits, publish {:.1}, retire the old versions {:.1}, drop of a version the writer held {:.1} [buffered: the one its analysis read, not in the total], other {:.1})",
             rank + 1,
             us(commit.total),
             commit.phase,
