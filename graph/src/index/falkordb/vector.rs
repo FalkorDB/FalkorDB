@@ -645,7 +645,30 @@ pub mod st {
     pub struct Role(&'static str);
     #[must_use]
     pub fn role(r: &'static str) -> Role {
+        qos();
         Role(ROLE.with(|c| c.replace(r)))
+    }
+
+    static QOS: AtomicU8 = AtomicU8::new(255);
+    thread_local! {
+        static QOS_SET: Cell<bool> = const { Cell::new(false) };
+    }
+    /// The switch `FALKORDB_ST_QOS=1`: the first time a thread takes a role (writer, reader,
+    /// merger, folder), it asks macOS for the user-interactive QoS class (no root needed), so the
+    /// scheduler runs it ahead of default, utility and background work.
+    fn qos() {
+        if !flag(&QOS, "FALKORDB_ST_QOS") || QOS_SET.with(Cell::get) {
+            return;
+        }
+        QOS_SET.with(|c| c.set(true));
+        #[cfg(target_os = "macos")]
+        unsafe {
+            unsafe extern "C" {
+                fn pthread_set_qos_class_self_np(qos: u32, rel: libc::c_int) -> libc::c_int;
+            }
+            // QOS_CLASS_USER_INTERACTIVE
+            pthread_set_qos_class_self_np(0x21, 0);
+        }
     }
     impl Drop for Role {
         fn drop(&mut self) {
@@ -803,6 +826,50 @@ pub mod st {
             RUN_SINCE[slot()].store(unix_ns(), Relaxed);
         }
     }
+    /// Every thread of this process: (thread id, Mach run state, user + system CPU in µs). States:
+    /// 1 running or runnable, 3 waiting (blocked), 4 uninterruptible (in the kernel), 2 stopped.
+    #[cfg(target_os = "macos")]
+    #[allow(deprecated, clippy::cast_sign_loss, clippy::cast_possible_truncation, reason = "spike")]
+    fn thread_states() -> Vec<(u64, i32, u64)> {
+        unsafe extern "C" {
+            fn mach_port_deallocate(task: libc::mach_port_t, name: libc::mach_port_t) -> libc::c_int;
+        }
+        let mut out = Vec::new();
+        unsafe {
+            let task = libc::mach_task_self();
+            let mut list: libc::thread_act_array_t = std::ptr::null_mut();
+            let mut n: libc::mach_msg_type_number_t = 0;
+            if libc::task_threads(task, &raw mut list, &raw mut n) != 0 {
+                return out;
+            }
+            for i in 0..n as usize {
+                let th = *list.add(i);
+                let mut bi: libc::thread_basic_info = std::mem::zeroed();
+                let mut c1 = libc::THREAD_BASIC_INFO_COUNT;
+                let mut ii: libc::thread_identifier_info = std::mem::zeroed();
+                let mut c2 = libc::THREAD_IDENTIFIER_INFO_COUNT;
+                if libc::thread_info(th, libc::THREAD_BASIC_INFO as u32, (&raw mut bi).cast(), &raw mut c1) == 0
+                    && libc::thread_info(th, libc::THREAD_IDENTIFIER_INFO as u32, (&raw mut ii).cast(), &raw mut c2) == 0
+                {
+                    let us = (bi.user_time.seconds + bi.system_time.seconds) as u64 * 1_000_000
+                        + (bi.user_time.microseconds + bi.system_time.microseconds) as u64;
+                    out.push((ii.thread_id, bi.run_state, us));
+                }
+                mach_port_deallocate(task, th);
+            }
+            libc::vm_deallocate(
+                task,
+                list as libc::vm_address_t,
+                (n as usize * std::mem::size_of::<libc::thread_act_t>()) as libc::vm_size_t,
+            );
+        }
+        out
+    }
+    #[cfg(not(target_os = "macos"))]
+    fn thread_states() -> Vec<(u64, i32, u64)> {
+        Vec::new()
+    }
+
     fn start_watchdog() {
         WATCH.get_or_init(|| {
             let ms: u64 = std::env::var("FALKORDB_ST_SAMPLE_MS")
@@ -817,13 +884,42 @@ pub mod st {
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(8);
             let dir = std::env::var("FALKORDB_ST_DIR").unwrap_or_else(|_| "/tmp".into());
+            // The thread-state probe: while a small write has run this long, every thread's Mach
+            // run state and CPU every tick (`ststate` rows; 0 = off), at most `STATES_MAX` rows.
+            let states_ms: u64 = std::env::var("FALKORDB_ST_STATES_MS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
             std::thread::Builder::new()
                 .name("stwatch".into())
                 .spawn(move || {
                     let pid = std::process::id().to_string();
+                    let me = tid();
+                    let mut state_rows = 0u32;
                     loop {
                         std::thread::sleep(std::time::Duration::from_millis(5));
                         let now = unix_ns();
+                        if states_ms > 0 && state_rows < 6000 {
+                            let long = (0..NSLOT).map(|i| RUN_SINCE[i].load(Relaxed)).filter(|&s| {
+                                s != 0 && now.saturating_sub(s) >= states_ms * 1_000_000
+                            }).min();
+                            if let Some(s) = long {
+                                let ts = thread_states();
+                                let mut row = format!(
+                                    "{{\"kind\":\"ststate\",\"t\":{},\"since\":{s},\"me\":{me},\"th\":[",
+                                    unix_ns()
+                                );
+                                for (k, (t, st, us)) in ts.iter().enumerate() {
+                                    if k > 0 {
+                                        row.push(',');
+                                    }
+                                    row.push_str(&format!("[{t},{st},{us}]"));
+                                }
+                                row.push_str("]}");
+                                super::fc::LOG.lock().unwrap().push(row);
+                                state_rows += 1;
+                            }
+                        }
                         let Some((i, s)) = (0..NSLOT)
                             .map(|i| (i, RUN_SINCE[i].load(Relaxed)))
                             .find(|&(i, s)| {

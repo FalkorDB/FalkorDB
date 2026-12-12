@@ -1,3 +1,7 @@
 de03f0063f440eaf2dbfcfd7674f3a19dfdb432cbf37dc1b56472b6f99655aa9  /private/tmp/claude-501/s/569783219485/scratchpad/st/st.so
-built 17:21:31-17:22:18 IST by cargo +1.100.0 build --release from the source of this commit; target/release/libfalkordb.dylib copied to st.so
-strings in st.so (grep -c -a -F): kind":"stdrop 1, stsample 1, FALKORDB_ST_ASYNC_DROP 1, "slot": 1, vindex_handoff 1, FALKORDB_ST_SAMPLE_MS 1
+  build 1 (S1-S3, A1, smoke): built 17:21:31-17:22:18 IST; strings (grep -c -a -F): kind":"stdrop 1, stsample 1, FALKORDB_ST_ASYNC_DROP 1, "slot": 1, vindex_handoff 1, FALKORDB_ST_SAMPLE_MS 1
+2b9318089ebe162c4a5d6789b54b9b64f8f4db30d0f9bb7e9c3ba20d48431c2e  /private/tmp/claude-501/s/569783219485/scratchpad/st/st2.so
+  build 2 (S4, A2, S5, smoke2): built 17:35:54-17:36:41; strings: ststate 1, FALKORDB_ST_STATES_MS 1, stsample 1, vindex_handoff 1
+397c77374f2cb31419e850b33bca685385df73c7715ff548d428b184653558f1  /private/tmp/claude-501/s/569783219485/scratchpad/st/st3.so
+  build 3 (Q1-Q3, S6-S8): built 17:45:57-17:46:45; strings: FALKORDB_ST_QOS 1
+QoS call check: a C test calling pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0) on this Mac returned 0 and pthread_get_qos_class_np read back 0x21 (ps still prints PRI 31T for it, so ps cannot show the class).

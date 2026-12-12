@@ -40,9 +40,22 @@ RULE = {"FALKORDB_VECTOR_PACE": "1", "FALKORDB_VECTOR_PACE_MAXWAIT_MS": "250"}
 D_ENV = dict(RULE, FALKORDB_VECTOR_W_MAX="50000")
 C_ENV = {"FALKORDB_VECTOR_PRECOMMIT": "1", "FALKORDB_VECTOR_PACE_MAXWAIT_MS": "250",
          "FALKORDB_VECTOR_W_MAX": "50000"}
-ST_ENV = dict(C_ENV, FALKORDB_ST="1", FALKORDB_ST_SAMPLE_MS="150", FALKORDB_ST_SAMPLE_MAX="12")
+# The watchdog's threshold: 150 ms for S1-S3 and A1; 70 ms from S4 on (ST_SAMPLE_MS), after S3
+# showed a stall of 294 ms whose sample began too late, while no write that stayed on its CPU ran
+# over 50 ms in S1-S3.
+ST_ENV = dict(C_ENV, FALKORDB_ST="1", FALKORDB_ST_SAMPLE_MS=os.environ.get("ST_SAMPLE_MS", "150"),
+              FALKORDB_ST_SAMPLE_MAX="12",
+              # The thread-state probe (build 2 on): every thread's Mach state and CPU every 5 ms
+              # while a small write has run over ST_STATES_MS (S4 on: 50).
+              FALKORDB_ST_STATES_MS=os.environ.get("ST_STATES_MS", "0"))
 ST_ASYNC = dict(ST_ENV, FALKORDB_ST_ASYNC_DROP="1")
-EXTRA_ENV = {a: (ST_ASYNC if a.startswith("A") else ST_ENV) for a in ARMS}
+# Q1..Q4 (build 3): the switch for the cause found, FALKORDB_ST_QOS=1 (the writer, reader, merger
+# and folder threads ask for the user-interactive QoS class), on 26501..26504.
+ARMS.update({a: (26500 + i, 2, 2, 1, ("mw",), True, "big", "5")
+             for i, a in enumerate(("Q1", "Q2", "Q3", "Q4"), start=1)})
+ST_QOS = dict(ST_ENV, FALKORDB_ST_QOS="1")
+EXTRA_ENV = {a: (ST_ASYNC if a.startswith("A") else ST_QOS if a.startswith("Q") else ST_ENV)
+             for a in ARMS}
 # The smoke checks the sampler too: a threshold every write of 1,000 passes.
 EXTRA_ENV["Ss"] = dict(ST_ENV, FALKORDB_ST_SAMPLE_MS="20", FALKORDB_ST_SAMPLE_MAX="2")
 SMOKE = ("Ss",)
