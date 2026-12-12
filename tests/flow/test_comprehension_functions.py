@@ -742,52 +742,31 @@ class testComprehensionFunctions(FlowTestsBase):
 
             # A null property never passes; a string is unequal to any int.
             non_null = [i for i in ids if i % 7 != 0]
-            self.env.assertEqual(
-                q(ns + "RETURN [m IN ns WHERE m.v <> 5 | m.id]"),
-                [i for i in non_null if i != 5])
-            self.env.assertEqual(
-                q(ns + "RETURN size([m IN ns WHERE m.v <> 5])"),
-                len(non_null) - 1)
-            self.env.assertEqual(
-                q(ns + "RETURN size([m IN ns WHERE m.v > 5])"),
-                len([i for i in ints if i > 5]))
-            self.env.assertEqual(
-                q(ns + "RETURN size([m IN ns WHERE m.v IS NULL])"),
-                len([i for i in ids if i % 7 == 0]))
-            self.env.assertEqual(
-                q(ns + "RETURN [m IN ns WHERE m.v = 'str' | m.id][0..3]"),
-                [11, 22, 33])
+            assert q(ns + "RETURN [m IN ns WHERE m.v <> 5 | m.id]") == [i for i in non_null if i != 5]
+            assert q(ns + "RETURN size([m IN ns WHERE m.v <> 5])") == len(non_null) - 1
+            assert q(ns + "RETURN size([m IN ns WHERE m.v > 5])") == len([i for i in ints if i > 5])
+            assert q(ns + "RETURN size([m IN ns WHERE m.v IS NULL])") == len([i for i in ids if i % 7 == 0])
+            assert q(ns + "RETURN [m IN ns WHERE m.v = 'str' | m.id][0..3]") == [11, 22, 33]
             # A negative literal compares like any other constant.
-            self.env.assertEqual(
-                q(ns + "RETURN [m IN ns WHERE m.v > -1 AND m.id < 4 | -m.id]"),
-                [-1, -2, -3])
+            assert q(ns + "RETURN [m IN ns WHERE m.v > -1 AND m.id < 4 | -m.id]") == [-1, -2, -3]
 
             # Outer variables and parameters reach the body.
-            self.env.assertEqual(
-                q(ns + "WITH ns, 1000 AS k RETURN size([m IN ns WHERE m.id > k])"),
-                2000)
-            self.env.assertEqual(
-                q(ns + "RETURN size([m IN ns WHERE m.id > $k])", {"k": 2990}),
-                10)
-            self.env.assertEqual(
-                q(ns + "WITH ns, null AS k RETURN size([m IN ns WHERE m.id > k])"),
-                0)
+            assert q(ns + "WITH ns, 1000 AS k RETURN size([m IN ns WHERE m.id > k])") == 2000
+            assert q(ns + "RETURN size([m IN ns WHERE m.id > $k])", {"k": 2990}) == 10
+            assert q(ns + "WITH ns, null AS k RETURN size([m IN ns WHERE m.id > k])") == 0
 
             # Quantifiers count true / false / null over every element.
-            self.env.assertEqual(q(ns + "RETURN all(m IN ns WHERE m.v > 0)"), None)
-            self.env.assertEqual(q(ns + "RETURN any(m IN ns WHERE m.v = 3000)"), True)
-            self.env.assertEqual(q(ns + "RETURN any(m IN ns WHERE m.v = 3001)"), None)
-            self.env.assertEqual(q(ns + "RETURN any(m IN ns WHERE m.id = -1)"), False)
-            self.env.assertEqual(q(ns + "RETURN single(m IN ns WHERE m.id = 2999)"), True)
-            self.env.assertEqual(q(ns + "RETURN none(m IN ns WHERE m.id < 0)"), True)
+            assert q(ns + "RETURN all(m IN ns WHERE m.v > 0)") == None
+            assert q(ns + "RETURN any(m IN ns WHERE m.v = 3000)") == True
+            assert q(ns + "RETURN any(m IN ns WHERE m.v = 3001)") == None
+            assert q(ns + "RETURN any(m IN ns WHERE m.id = -1)") == False
+            assert q(ns + "RETURN single(m IN ns WHERE m.id = 2999)") == True
+            assert q(ns + "RETURN none(m IN ns WHERE m.id < 0)") == True
 
             # Streamed sources, nested comprehensions.
-            self.env.assertEqual(
-                q("RETURN size([x IN range(1, 5000) WHERE x % 3 = 0])"), 1666)
-            self.env.assertEqual(
-                q("""WITH range(1, 3000) AS l
-                     RETURN [x IN l WHERE size([y IN l WHERE y < x]) = 2]"""),
-                [3])
+            assert q("RETURN size([x IN range(1, 5000) WHERE x % 3 = 0])") == 1666
+            assert q("""WITH range(1, 3000) AS l
+                     RETURN [x IN l WHERE size([y IN l WHERE y < x]) = 2]""") == [3]
 
             # The error raised is the first one in element order, whichever of
             # the predicate and the projection raises it.
@@ -804,9 +783,9 @@ class testComprehensionFunctions(FlowTestsBase):
             ]:
                 try:
                     g.query(query)
-                    self.env.assertTrue(False, message=f"{query} unexpectedly succeeded")
+                    assert False, f"{query} unexpectedly succeeded"
                 except ResponseError as e:
-                    self.env.assertContains(error, str(e))
+                    assert error in str(e)
         finally:
             g.delete()
 
@@ -824,9 +803,9 @@ class testComprehensionFunctions(FlowTestsBase):
         ]:
             try:
                 self.graph.query(query)
-                self.env.assertTrue(False, message=f"{query} unexpectedly succeeded")
+                assert False, f"{query} unexpectedly succeeded"
             except ResponseError as e:
-                self.env.assertContains("Type mismatch", str(e))
+                assert "Type mismatch" in str(e)
 
     def test26_size_of_comprehension_inside_a_list(self):
         # `size([...])` counts inside a list literal and a function's arguments
@@ -837,7 +816,7 @@ class testComprehensionFunctions(FlowTestsBase):
             ("RETURN coalesce(null, size([x IN range(1, 4) WHERE x % 2 = 0])) + 1", 3),
             ("RETURN [[size([x IN range(1, 3) | x])]]", [[3]]),
         ]:
-            self.env.assertEqual(self.graph.query(query).result_set[0][0], expected, depth=1)
+            assert self.graph.query(query).result_set[0][0] == expected
 
     def test25_pattern_comprehension_labels_do_not_constrain_the_match(self):
         # A label on a shared node inside a pattern comprehension filters the
