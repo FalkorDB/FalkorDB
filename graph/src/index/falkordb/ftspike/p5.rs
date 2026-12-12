@@ -917,7 +917,11 @@ impl Side for SegmentSide {
             transaction.apply(id, document);
         }
         let applied = started.elapsed();
-        self.store.commit(transaction);
+        let published = self.store.commit(transaction);
+        // The returned version: the last reference when maintenance has replaced it already.
+        let dropping = Instant::now();
+        drop(published);
+        let returned_drop = dropping.elapsed().as_nanos() as u64;
         let apply = started.elapsed();
         // P12: keep the slowest commits with what they waited on.
         let timeline = *self.store.timeline.lock().unwrap();
@@ -929,6 +933,7 @@ impl Side for SegmentSide {
             documents: changes.len(),
             phase: CURRENT_PHASE.lock().unwrap().clone(),
             timeline,
+            returned_drop,
         });
         Cost { analysis, apply }
     }
@@ -3567,30 +3572,38 @@ struct SlowCommit {
     documents: usize,
     phase: String,
     timeline: CommitTimeline,
+    /// Dropping the version `commit` returned, nanoseconds.
+    returned_drop: u64,
 }
 
 static SLOW_COMMITS: Mutex<Vec<SlowCommit>> = Mutex::new(Vec::new());
-const SLOW_KEPT: usize = 12;
+/// The slowest commits kept per write phase.
+const SLOW_KEPT: usize = 3;
 
 fn note_slow_commit(commit: SlowCommit) {
     let mut slow = SLOW_COMMITS.lock().unwrap();
-    if slow.len() < SLOW_KEPT || commit.total > slow.last().map_or(0, |last| last.total) {
+    let in_phase: Vec<u64> = slow.iter().filter(|kept| kept.phase == commit.phase).map(|kept| kept.total).collect();
+    if in_phase.len() < SLOW_KEPT {
         slow.push(commit);
-        slow.sort_unstable_by(|a, b| b.total.cmp(&a.total));
-        slow.truncate(SLOW_KEPT);
+    } else if let Some(&least) = in_phase.iter().min()
+        && commit.total > least
+    {
+        let at = slow.iter().position(|kept| kept.phase == commit.phase && kept.total == least).unwrap();
+        slow[at] = commit;
     }
 }
 
 /// P12: the slowest commits, each as a timeline in microseconds.
 fn slow_commit_report(side: &str) {
-    let slow = SLOW_COMMITS.lock().unwrap();
+    let mut slow = SLOW_COMMITS.lock().unwrap().clone();
+    slow.sort_by(|a, b| a.phase.cmp(&b.phase).then(b.total.cmp(&a.total)));
     let us = |nanoseconds: u64| nanoseconds as f64 / 1e3;
     for (rank, commit) in slow.iter().enumerate() {
         let t = &commit.timeline;
         let accounted = t.begin_writer_wait + t.begin_lock_wait + t.begin_clone;
-        let committed = t.commit_lock_wait + t.fork_drop + t.replay + t.publish + t.retire;
+        let committed = t.commit_lock_wait + t.fork_drop + t.replay + t.publish + t.retire + commit.returned_drop;
         println!(
-            "P12T side={side} slow commit {}: {:.1} us in phase {} ({} documents) = begin {:.1} (writer mutex {:.1}, commit lock {:.1}, clone {:.1}, other {:.1}) + apply the changes {:.1} + commit {:.1} (commit lock {:.1} of which at a gate {:.1}, fork drop {:.1}, replay {:.1} after {} maintenance commits, publish {:.1}, retire the old version {:.1}, other {:.1})",
+            "P12T side={side} slow commit {}: {:.1} us in phase {} ({} documents) = begin {:.1} (writer mutex {:.1}, commit lock {:.1}, clone {:.1}, other {:.1}) + apply the changes {:.1} + commit {:.1} (commit lock {:.1} of which at a gate {:.1}, fork drop {:.1}, replay {:.1} after {} maintenance commits, publish {:.1}, retire the old version {:.1}, drop the returned version {:.1}, other {:.1})",
             rank + 1,
             us(commit.total),
             commit.phase,
@@ -3609,6 +3622,7 @@ fn slow_commit_report(side: &str) {
             t.rebased,
             us(t.publish),
             us(t.retire),
+            us(commit.returned_drop),
             us(commit.commit.saturating_sub(committed)),
         );
     }
