@@ -354,7 +354,10 @@ fn js_to_value_level(
             return Ok(entity);
         }
 
-        let keys: Vec<String> = obj.keys::<String>().filter_map(Result::ok).collect();
+        let keys: Vec<String> = obj
+            .keys::<String>()
+            .collect::<Result<_, _>>()
+            .map_err(|e| format!("Object keys error: {e}"))?;
         if keys.iter().any(|key| key == "__falkor_type")
             && let Ok(ftype) = obj.get::<_, String>("__falkor_type")
             && ftype == "point"
@@ -567,6 +570,17 @@ mod nesting_tests {
             ]));
             let js = value_to_js(ctx, &v, &g, None).unwrap();
             assert_eq!(js_to_value(js).unwrap(), v);
+        });
+    }
+
+    #[test]
+    fn object_key_enumeration_failure_is_an_error() {
+        in_js_on_worker_stack(|ctx| {
+            let object: JsValue = ctx
+                .eval("new Proxy({a: 1}, { ownKeys() { throw new Error('cannot enumerate'); } })")
+                .unwrap();
+            let err = js_to_value(object).unwrap_err();
+            assert!(err.starts_with("Object keys error:"), "{err}");
         });
     }
 
