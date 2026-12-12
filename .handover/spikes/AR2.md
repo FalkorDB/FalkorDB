@@ -1,6 +1,6 @@
 # AR2: both targets on ARM with the decided writer rule, against the release at 0 workers (#4030)
 
-Ran 16:50 to 18:33 IST on 12-12 (by `date`). The measured runs took 17:05 to 18:25 IST (15:05 to 16:25 UTC on the VM). The VM was deleted at 18:26:32 IST.
+Ran 16:50 to 18:29 IST on 12-12 (by `date`). The measured runs took 17:05 to 18:25 IST (15:05 to 16:25 UTC on the VM). The VM was deleted at 18:26:32 IST.
 
 ## Verdict
 
@@ -160,4 +160,7 @@ Ran 16:50 to 18:33 IST on 12-12 (by `date`). The measured runs took 17:05 to 18:
 
 On `spike/vector-engine`, not pushed:
 - `a5e23cc8f`: `spike/ar2/`: the driver `ar2.py`, `run.sh`, `table.py`, and the VM scripts.
-- the outputs in `spike/ar2/out/` (force-added: `.gitignore` excludes `out`; the large files gzipped) and this report: see the next commit's list.
+- `efce018df`: the outputs in `spike/ar2/out/`, force-added because `.gitignore` excludes `out` (the large files gzipped), and this report.
+- The next commit adds only this list and the end time.
+
+Report finished 18:29 IST.
