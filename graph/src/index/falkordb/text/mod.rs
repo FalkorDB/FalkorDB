@@ -340,6 +340,8 @@ impl TextIndex {
         }
         // One staged key per term holds all its positions; the column applies each as a tuple.
         // A change removes before it adds, so a position the old and new values share stays.
+        // SPIKE P11: with no positions (mode 2) the analyser kept no token list and no position
+        // key is built; P7's mode 2 built them here and dropped them in `postings_of`.
         let mut positions: std::collections::HashMap<&str, String> =
             std::collections::HashMap::with_capacity(terms.exact.len());
         for (i, token) in terms.tokens.iter().enumerate() {

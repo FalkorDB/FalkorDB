@@ -94,6 +94,9 @@ fn doc_of(
     analyzer: &Analyzer,
     text: &str,
 ) -> Option<Arc<Doc>> {
+    if spike_positions() == 2 {
+        return doc_without_positions(analyzer, text);
+    }
     let tokens = analyzer.tokens(text);
     if tokens.is_empty() {
         return None;
@@ -118,6 +121,43 @@ fn doc_of(
             term: ArcStr::from(term),
             freq,
             positions: positions.into_boxed_slice(),
+        });
+    }
+    Some(Arc::new(doc))
+}
+
+/// SPIKE P11: [`doc_of`] when no positions are stored. The same terms and frequencies, counted
+/// per distinct token instead of collected per occurrence: no token list, no position vectors,
+/// and each distinct token is stemmed once (its stem counts as often as the token).
+fn doc_without_positions(
+    analyzer: &Analyzer,
+    text: &str,
+) -> Option<Arc<Doc>> {
+    let counts = analyzer.token_counts(text);
+    if counts.is_empty() {
+        return None;
+    }
+    let mut tokens = 0u32;
+    let mut by_term: BTreeMap<String, u32> = BTreeMap::new();
+    for (token, count) in counts {
+        tokens += count;
+        if let Some(stem) = analyzer.indexed_stem(&token) {
+            *by_term.entry(format!("{STEM}{stem}")).or_default() += count;
+        }
+        *by_term.entry(token).or_default() += count;
+    }
+    let mut doc = Doc {
+        terms: Vec::with_capacity(by_term.len()),
+        max_freq: 0,
+        tokens,
+    };
+    let empty: Box<[u32]> = Box::new([]);
+    for (term, freq) in by_term {
+        doc.max_freq = doc.max_freq.max(freq);
+        doc.terms.push(DocTerm {
+            term: ArcStr::from(term),
+            freq,
+            positions: empty.clone(),
         });
     }
     Some(Arc::new(doc))
@@ -651,6 +691,8 @@ struct Event {
     /// P10: the merge commit's time before it took the lock for good (the map rewrite and its
     /// catch-up rounds, off the lock), nanoseconds; 0 when the map is rewritten under the lock.
     rewrite: u64,
+    /// P11: the bytes of the segment the job wrote (its in-memory image, `heap_bytes`).
+    output_bytes: u64,
 }
 
 struct SegmentSide {
@@ -732,10 +774,12 @@ impl SegmentSide {
                         unreachable!()
                     };
                     let output_documents = segment.doc_count() as u64;
+                    let output_bytes = segment.heap_bytes() as u64;
                     let held = store.commit_maintenance(result);
                     events.lock().unwrap().push(Event {
                         reason: None,
                         output_documents,
+                        output_bytes,
                         off_lock,
                         rewrite: 0,
                         held: held.as_nanos() as u64,
@@ -768,6 +812,7 @@ impl SegmentSide {
                     };
                     let output_documents =
                         output.as_ref().map_or(0, |(_, s)| s.doc_count() as u64);
+                    let output_bytes = output.as_ref().map_or(0, |(_, s)| s.heap_bytes() as u64);
                     let committing = Instant::now();
                     let held = if spike_map_off_lock() {
                         store.commit_merge_map_off_lock(result)
@@ -782,6 +827,7 @@ impl SegmentSide {
                     events.lock().unwrap().push(Event {
                         reason: chosen,
                         output_documents,
+                        output_bytes,
                         off_lock,
                         rewrite,
                         held: held.as_nanos() as u64,
@@ -823,7 +869,7 @@ impl Side for SegmentSide {
             if spike_map_off_lock() { "maplater-" } else if spike_map_remap() { "remap-" } else { "" },
             self.policy.k,
             if spike_bm25() { "-bm25" } else { "" }
-        )
+        ) + if spike_positions() == 2 { "-no-positions" } else { "" }
     }
 
     fn modes(&self) -> Vec<(Mode, &'static str)> {
@@ -1013,7 +1059,7 @@ impl Side for BufferedSide {
             ["", "ids-", "ids-lazy-"][self.ids as usize],
             self.head_tokens,
             if spike_bm25() { "-bm25" } else { "" }
-        )
+        ) + if spike_positions() == 2 { "-no-positions" } else { "" }
     }
 
     fn in_document_order(&self) -> bool {
@@ -1639,7 +1685,9 @@ fn ftp8_agree() {
     let analyzer = &configuration.analyzer;
     let models: HashMap<u32, ModelDoc> =
         lines.iter().enumerate().map(|(i, line)| (i as u32, model_doc(analyzer, line))).collect();
-    let queries = query_set(analyzer, &lines[..documents], per_shape, 11);
+    let mut queries = query_set(analyzer, &lines[..documents], per_shape, 11);
+    // P11: `FTP_POSITIONS=none` stores no positions on either side (no phrase queries then).
+    let positions = no_positions_switch(&mut queries);
     spike_set_fixed(true);
     spike_set_blocked(true);
     spike_set_delta_terms(true);
@@ -1653,7 +1701,7 @@ fn ftp8_agree() {
     spike_set_map_remap(remap);
     spike_set_map_under_lock_max(env_u64("FTP_MAP_UNDER_LOCK_MAX", 256));
     spike_set_map_rewrite_pause(env_u64("FTP_MAP_PAUSE_MICROSECONDS", 0));
-    let tree = TreeSide::new();
+    let tree = TreeSide::with_positions(positions);
     let seal_tokens = env_u64("FTP_SEAL_TOKENS", 4096) as usize;
     let k = env_u64("FTP_K", 4) as usize;
     let segments = SegmentSide::new(&[], seal_tokens, seal_tokens as f64 / 55.0, k, 2);
@@ -1825,6 +1873,7 @@ fn ftp8_agree() {
     spike_set_map_off_lock(false);
     spike_set_map_remap(false);
     spike_set_map_rewrite_pause(0);
+    spike_set_positions(0);
     spike_set_fixed(false);
     spike_set_blocked(false);
     spike_set_delta_terms(false);
@@ -1845,10 +1894,11 @@ fn ftp8_agree_buffered() {
     let analyzer = &configuration.analyzer;
     let models: HashMap<u32, ModelDoc> =
         lines.iter().enumerate().map(|(i, line)| (i as u32, model_doc(analyzer, line))).collect();
-    let queries = query_set(analyzer, &lines[..documents], per_shape, 11);
+    let mut queries = query_set(analyzer, &lines[..documents], per_shape, 11);
+    let positions = no_positions_switch(&mut queries);
     spike_set_fixed(true);
     spike_set_merge_runs(true);
-    let tree = TreeSide::new();
+    let tree = TreeSide::with_positions(positions);
     let head_tokens = env_u64("FTP_HEAD_TOKENS", 4096) as usize;
     let sides = [
         BufferedSide::with_ids(head_tokens, super::buffered::IDS_DOCUMENT),
@@ -1985,7 +2035,7 @@ fn ftp8_agree_buffered() {
         side.store.flush();
         side.rest();
         let version = side.store.snapshot();
-        let held = TreeSide::over(version.tree.clone(), 0).tuples().len();
+        let held = TreeSide::over(version.tree.clone(), positions).tuples().len();
         println!(
             "P8AGREE {} flushed: {held} tuples against the plain tree's {plain} ({:.1}% of its tuples are of dead documents); {} tree documents of which {} dead; correction entries {}; top {LIMIT} by the shared score against the plain tree: {} queries with the same ids, {} ties at the cut, {} with scores that differ",
             side.name(),
@@ -2002,8 +2052,22 @@ fn ftp8_agree_buffered() {
         }
     }
     println!("P8AGREE {compared} hits compared in all");
+    spike_set_positions(0);
     spike_set_fixed(false);
     spike_set_merge_runs(false);
+}
+
+/// P11: `FTP_POSITIONS=none` (mode 2, no positions stored anywhere) or as built (mode 0). With
+/// none, the phrase queries are dropped: nothing can answer them.
+fn no_positions_switch(queries: &mut Vec<QuerySpec>) -> u8 {
+    let positions = if std::env::var("FTP_POSITIONS").as_deref() == Ok("none") { 2 } else { 0 };
+    spike_set_positions(positions);
+    if positions == 2 {
+        let before = queries.len();
+        queries.retain(|query| !matches!(query.model, Shape::Phrase(_)));
+        println!("P11 no positions stored: {} of {before} queries kept (phrases dropped)", queries.len());
+    }
+    positions
 }
 
 /// P9: the BM25STD score a query gives one document, from the documents alone (no index): the
@@ -2979,6 +3043,10 @@ fn ftp5_measure() {
     spike_set_map_remap(segment_side && env_u64("FTP_MAP_REMAP", 0) == 1);
     spike_set_map_under_lock_max(env_u64("FTP_MAP_UNDER_LOCK_MAX", 256));
     spike_set_bm25(env_u64("FTP_BM25", 0) == 1);
+    // P11: no positions on every side, not only the plain tree (P7). The segments need the
+    // blocked format (positions in a stream of their own).
+    spike_set_positions(positions);
+    assert!(positions != 2 || !segment_side || side_name == "seg-skip", "FTP_POSITIONS=none needs FTP_SIDE=seg-skip");
     spike_set_pricing(
         if std::env::var_os("FTP_NO_NORM").is_some() { PRICE_NO_NORM } else { 0 }
             | if std::env::var_os("FTP_NO_ENTITY").is_some() { PRICE_NO_ENTITY } else { 0 }
@@ -3120,6 +3188,20 @@ fn ftp5_measure() {
             segments.name(),
             merged as f64 / sealed.max(1) as f64,
             events.iter().filter(|e| e.reason.is_some()).count(),
+        );
+        let sealed_bytes: u64 = events.iter().filter(|e| e.reason.is_none()).map(|e| e.output_bytes).sum();
+        let merged_bytes: u64 = events.iter().filter(|e| e.reason.is_some()).map(|e| e.output_bytes).sum();
+        let largest_merge = events.iter().filter(|e| e.reason.is_some()).map(|e| e.output_bytes).max().unwrap_or(0);
+        let seal_off_lock = percentiles(events.iter().filter(|e| e.reason.is_none()).map(|e| e.off_lock).collect());
+        let merge_off_lock = percentiles(events.iter().filter(|e| e.reason.is_some()).map(|e| e.off_lock).collect());
+        println!(
+            "P11W side={} segment bytes written (in-memory image) over the whole run: by seals {:.1} MB, by merges {:.1} MB, largest merge output {:.1} MB; seal job ms p50 {:.2} p99 {:.2} max {:.2}; merge job ms p50 {:.2} p99 {:.2} max {:.2}",
+            segments.name(),
+            sealed_bytes as f64 / 1e6,
+            merged_bytes as f64 / 1e6,
+            largest_merge as f64 / 1e6,
+            seal_off_lock.0 / 1e6, seal_off_lock.1 / 1e6, seal_off_lock.2 / 1e6,
+            merge_off_lock.0 / 1e6, merge_off_lock.1 / 1e6, merge_off_lock.2 / 1e6,
         );
         println!(
             "P8MAP side={} entity-map entries rewritten by merge commits {}, in {:.1} ms under the commit lock in all",
@@ -3265,4 +3347,120 @@ fn remap_summary(store: &Store<Hybrid>) -> String {
         REMAP_STEPS.load(Ordering::Relaxed),
         store.metrics.longest_maintenance_hold.load(Ordering::Relaxed) as f64 / 1e3,
     )
+}
+
+/// P11: what storing no positions changes before any timing. (1) The analysis: for every line,
+/// the document and the tree's indexed terms counted per distinct token (no token list, no
+/// positions) equal the ones collected per occurrence, less their positions. (2) What the
+/// positions did for the score: the engine's TF-IDF divides an intersection's score by its
+/// *slop*, read from the positions; with none it cannot. The plain tree with positions scores
+/// every non-phrase query with and without that division, and this counts the change.
+#[test]
+#[ignore = "spike P11: needs FTB_CORPUS"]
+fn ftp11_positions_off() {
+    let documents = env_u64("FTB_DOCS", 30_000) as usize;
+    let per_shape = env_u64("FTP_QUERIES", 40) as usize;
+    let lines = load_lines(documents * 3);
+    let configuration = config();
+    let analyzer = &configuration.analyzer;
+    // (1) The analysis.
+    let mut terms = 0u64;
+    for line in &lines {
+        spike_set_positions(0);
+        let with = doc_of(analyzer, line);
+        // No phonetic codes: rphonetic 4.0.2 panics on some non-ASCII tokens (it slices by byte).
+        let indexed_with = analyzer.index_terms(line, true, false);
+        spike_set_positions(2);
+        let without = doc_of(analyzer, line);
+        let indexed_without = analyzer.index_terms(line, true, false);
+        let stripped = with.map(|doc| {
+            let mut doc = (*doc).clone();
+            for term in &mut doc.terms {
+                assert_eq!(term.positions.len() as u32, term.freq, "a position per occurrence");
+                term.positions = Box::new([]);
+            }
+            Arc::new(doc)
+        });
+        assert_eq!(stripped, without, "the document without positions differs on {line:?}");
+        assert_eq!(indexed_with.exact, indexed_without.exact);
+        assert_eq!(indexed_with.stems, indexed_without.stems);
+        assert_eq!(indexed_with.phonetic, indexed_without.phonetic);
+        assert_eq!(indexed_with.max_freq, indexed_without.max_freq);
+        assert!(indexed_without.tokens.is_empty(), "no token list without positions");
+        terms += without.map_or(0, |doc| doc.terms.len() as u64);
+    }
+    spike_set_positions(0);
+    println!(
+        "P11AGREE analysis: {} lines, {terms} document terms: documents and the tree's indexed terms (exact, stems, maximum frequency; phonetic codes not compared) identical with and without positions, less the positions",
+        lines.len()
+    );
+    // (2) The slop: the plain tree with positions, the base documents in batches of 5000.
+    spike_set_fixed(true);
+    spike_set_merge_runs(true);
+    let mut queries = query_set(analyzer, &lines[..documents], per_shape, 11);
+    queries.retain(|query| !matches!(query.model, Shape::Phrase(_)));
+    let tree = TreeSide::with_positions(0);
+    let mut workload = Workload::new(&lines, documents * 3, 7);
+    for _ in 0..documents / 5000 {
+        tree.commit(&workload.changes(Kind::Create, 5000));
+    }
+    let index = tree.published.load_full();
+    let columns = [Column {
+        attr: &tree.attribute,
+        index: &index,
+    }];
+    // shape -> [queries, hits, hits whose score changed, queries whose top 10 ids changed,
+    //           queries whose top 10 order or membership changed], and the slops seen.
+    let mut by_shape: BTreeMap<&str, [u64; 5]> = BTreeMap::new();
+    let mut slops: BTreeMap<u64, u64> = BTreeMap::new();
+    for query in &queries {
+        let with = tree_search(&columns, &query.text).expect("the query parses");
+        let without = spike_search_no_slop(&columns, &query.text).expect("the query parses");
+        let mut a = with.clone();
+        let mut b = without.clone();
+        a.sort_unstable_by_key(|hit| hit.0);
+        b.sort_unstable_by_key(|hit| hit.0);
+        assert!(a.iter().map(|hit| hit.0).eq(b.iter().map(|hit| hit.0)), "the slop changed the hit set");
+        let row = by_shape.entry(query.shape).or_default();
+        row[0] += 1;
+        row[1] += a.len() as u64;
+        for (x, y) in a.iter().zip(&b) {
+            if (x.1 - y.1).abs() > 1e-9 * y.1.abs().max(1.0) {
+                row[2] += 1;
+                *slops.entry((y.1 / x.1).round() as u64).or_default() += 1;
+            }
+        }
+        let top_with: Vec<u64> = top_by_score(with, LIMIT).iter().map(|hit| hit.0).collect();
+        let top_without: Vec<u64> = top_by_score(without, LIMIT).iter().map(|hit| hit.0).collect();
+        let mut set_with = top_with.clone();
+        let mut set_without = top_without.clone();
+        set_with.sort_unstable();
+        set_without.sort_unstable();
+        row[3] += u64::from(set_with != set_without);
+        row[4] += u64::from(top_with != top_without);
+    }
+    for (shape, row) in &by_shape {
+        println!(
+            "P11SLOP {shape}: {} queries, {} hits, {} hits whose TF-IDF score the slop divides ({:.1}%); top {LIMIT}: {} queries with other ids, {} with another order or other ids",
+            row[0],
+            row[1],
+            row[2],
+            row[2] as f64 * 100.0 / row[1].max(1) as f64,
+            row[3],
+            row[4]
+        );
+    }
+    println!("P11SLOP divisors seen (slop: hits): {slops:?}");
+    spike_set_fixed(false);
+    spike_set_merge_runs(false);
+}
+
+/// P11: p50, p99 and max of `values`, as f64 (zeros when empty).
+fn percentiles(mut values: Vec<u64>) -> (f64, f64, f64) {
+    if values.is_empty() {
+        return (0.0, 0.0, 0.0);
+    }
+    values.sort_unstable();
+    let at = |q: f64| values[((values.len() - 1) as f64 * q).round() as usize] as f64;
+    (at(0.5), at(0.99), *values.last().unwrap() as f64)
 }

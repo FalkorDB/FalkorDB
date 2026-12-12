@@ -7,6 +7,14 @@ use std::collections::HashMap;
 use arcstr::ArcStr;
 
 use super::{DeleteSet, Doc, Term};
+use crate::index::falkordb::text::spike_positions;
+
+/// SPIKE P11: no positions at all (`spike_set_positions(2)`): a blocked segment then has no
+/// position stream and no per-term position offsets. The skip entries keep their
+/// `positions_end` word (it sits in what would be padding of the 16-byte entry).
+fn positions_kept() -> bool {
+    spike_positions() != 2
+}
 
 pub struct Segment {
     term_bytes: Box<[u8]>,
@@ -164,8 +172,12 @@ impl Building {
         out.df.push(self.df);
         out.postings.extend_from_slice(&self.bytes);
         out.post_off.push(out.postings.len() as u64);
-        out.positions.extend_from_slice(&self.positions);
-        out.pos_off.push(out.positions.len() as u64);
+        if positions_kept() {
+            out.positions.extend_from_slice(&self.positions);
+            out.pos_off.push(out.positions.len() as u64);
+        } else {
+            assert!(self.positions.is_empty(), "P11: a posting brought positions");
+        }
         out.skip.extend_from_slice(&self.skips);
         out.skip_off.push(out.skip.len() as u32);
     }
@@ -188,7 +200,7 @@ impl Arrays {
             df: Vec::new(),
             post_off: vec![0],
             postings: Vec::new(),
-            pos_off: vec![0],
+            pos_off: if positions_kept() { vec![0] } else { Vec::new() },
             positions: Vec::new(),
             skip_off: vec![0],
             skip: Vec::new(),
@@ -330,11 +342,17 @@ impl Segment {
             self.post_off[ordinal] as usize,
             self.post_off[ordinal + 1] as usize,
         );
-        let mut position_at = if self.blocked { self.pos_off[ordinal] as usize } else { 0 };
+        let mut position_at = if self.blocked { self.pos_off.get(ordinal).copied().unwrap_or(0) as usize } else { 0 };
         let mut id = 0u64;
+        // P11: no positions at all, so no position bytes to step over.
+        let without = self.blocked && self.pos_off.is_empty();
         while at < end {
             id += get_varint(&self.postings, &mut at);
             let frequency = get_varint(&self.postings, &mut at) as u32;
+            if without {
+                visit(id, frequency, &[]);
+                continue;
+            }
             let (bytes, cursor) = if self.blocked {
                 (&self.positions, &mut position_at)
             } else {
@@ -814,7 +832,11 @@ impl Segment {
         let ordinal = self.find_term(term)?;
         let mut cursor = SegmentCursor {
             documents: &self.postings[self.post_off[ordinal] as usize..self.post_off[ordinal + 1] as usize],
-            positions: &self.positions[self.pos_off[ordinal] as usize..self.pos_off[ordinal + 1] as usize],
+            positions: if self.pos_off.is_empty() {
+                &[]
+            } else {
+                &self.positions[self.pos_off[ordinal] as usize..self.pos_off[ordinal + 1] as usize]
+            },
             skips: &self.skip[self.skip_off[ordinal] as usize..self.skip_off[ordinal + 1] as usize],
             block: 0,
             ids: [0; BLOCK],

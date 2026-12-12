@@ -257,6 +257,26 @@ impl Analyzer {
         out
     }
 
+    /// SPIKE P11: each distinct token of `text` and how often it occurs, with no token list.
+    #[must_use]
+    pub fn token_counts(
+        &self,
+        text: &str,
+    ) -> HashMap<String, u32> {
+        let mut base = self.base.clone();
+        let mut stream = base.token_stream(text);
+        let mut out: HashMap<String, u32> = HashMap::new();
+        while let Some(token) = stream.next() {
+            match out.get_mut(token.text.as_str()) {
+                Some(count) => *count += 1,
+                None => {
+                    out.insert(token.text.clone(), 1);
+                }
+            }
+        }
+        out
+    }
+
     /// The stem of `token` (already lowercased), when this index stems and it differs.
     #[must_use]
     pub fn stem(
@@ -332,6 +352,34 @@ impl Analyzer {
         let mut base = self.base.clone();
         let mut stream = base.token_stream(text);
         let mut tokens = Vec::new();
+        // SPIKE P11: with no positions stored, the token list is not kept; stems and codes are
+        // taken once per distinct token, counted as often as it occurs.
+        if super::spike_positions() == 2 {
+            while let Some(token) = stream.next() {
+                match terms.exact.get_mut(token.text.as_str()) {
+                    Some(count) => *count += 1,
+                    None => {
+                        terms.exact.insert(token.text.clone(), 1);
+                    }
+                }
+            }
+            if stem && self.stemmer.is_some() {
+                for (token, &count) in &terms.exact {
+                    if let Some(stemmed) = self.indexed_stem(token) {
+                        *terms.stems.entry(stemmed).or_default() += count;
+                    }
+                }
+            }
+            if phonetic {
+                for (token, &count) in &terms.exact {
+                    for code in self.indexed_codes(token) {
+                        *terms.phonetic.entry(code).or_default() += count;
+                    }
+                }
+            }
+            terms.max_freq = terms.exact.values().copied().max().unwrap_or(0);
+            return terms;
+        }
         while let Some(token) = stream.next() {
             *terms.exact.entry(token.text.clone()).or_default() += 1;
             tokens.push(token.text.clone());
