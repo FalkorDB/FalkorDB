@@ -199,6 +199,40 @@ pub fn graph_debug(
                 graph::index::falkordb::vector::w4::bug(),
             )))
         }
+        // SPIKE PL10: `GRAPH.DEBUG VIDS <graph>`: per native vector index of the graph's published
+        // version, [index, frozen graphs, W live, main's live ids: count, sum, sum of squares,
+        // mixed xor], to compare a replica's index with its master's after the drain.
+        "VIDS" => {
+            use crate::graph_core::ThreadedGraph;
+            use crate::redis_type::GRAPH_TYPE;
+            use parking_lot::RwLock;
+            use std::sync::Arc;
+            let mut a = args_iter;
+            let Some(name) = a.next() else {
+                return Err(ValkeyError::Str("VIDS <graph>"));
+            };
+            let key = ctx.open_key(&name);
+            let Ok(Some(g)) = key.get_value::<Arc<RwLock<ThreadedGraph>>>(&GRAPH_TYPE) else {
+                return Ok(ValkeyValue::Null);
+            };
+            let rows = g.read().graph.vector_id_fingerprints();
+            let int = |x: u64| ValkeyValue::Integer(x as i64);
+            Ok(ValkeyValue::Array(
+                rows.into_iter()
+                    .map(|(k, frozen, w, (n, sum, sq, x))| {
+                        ValkeyValue::Array(vec![
+                            ValkeyValue::BulkString(k),
+                            int(frozen),
+                            int(w),
+                            int(n),
+                            int(sum),
+                            int(sq),
+                            int(x),
+                        ])
+                    })
+                    .collect(),
+            ))
+        }
         "VSTATS" => {
             let mut a = args_iter;
             if a.next().is_some() {

@@ -995,7 +995,9 @@ pub mod pl9 {
     pub fn w_max() -> Duration { super::pl6::maxwait().unwrap_or(Duration::from_millis(250)) }
     /// Decisions (writes with vector entries), writes that waited, ns waited, the longest wait,
     /// waits ended early, waits that ran with the GIL held (must stay 0), writes with no vector
-    /// entries (no decision).
+    /// entries (no decision), SPIKE PL10: inline writes with vector entries (never a wait), and
+    /// the replica's effects applies: count, ns on the main thread (lock wait, apply, commit),
+    /// the longest, and the vector entries they applied.
     pub const DECISIONS: usize = 0;
     pub const WAITED: usize = 1;
     pub const NS: usize = 2;
@@ -1003,10 +1005,16 @@ pub mod pl9 {
     pub const EARLY: usize = 4;
     pub const GIL: usize = 5;
     pub const NONE: usize = 6;
-    const NAMES: [&str; 7] = [
+    pub const INLINE: usize = 7;
+    pub const EFFECTS: usize = 8;
+    pub const EFFECT_NS: usize = 9;
+    pub const EFFECT_NS_MAX: usize = 10;
+    pub const EFFECT_ENTRIES: usize = 11;
+    const NAMES: [&str; 12] = [
         "pc_decisions", "pc_waited", "pc_ns", "pc_ns_max", "pc_early", "pc_gil", "pc_none",
+        "pc_inline", "fx_applies", "fx_ns", "fx_ns_max", "fx_entries",
     ];
-    pub static C: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
+    pub static C: [AtomicU64; 12] = [const { AtomicU64::new(0) }; 12];
     #[must_use]
     pub fn snapshot() -> Vec<(&'static str, u64)> {
         NAMES.iter().zip(&C).map(|(n, c)| (*n, c.load(Relaxed))).collect()
@@ -1187,6 +1195,96 @@ pub mod pl9 {
         let p = wait(pending, head, gil_held);
         let g = take_gil();
         (p, publish(g))
+    }
+    /// SPIKE PL10: the inline rule. A write that runs inline, on the main thread (a replica
+    /// applying its master's effects, MULTI/EXEC, Lua, AOF load: everything `must_run_inline`
+    /// covers), never waits, whatever the level: it holds the GIL, so a wait would stop the
+    /// server. A write with vector entries gets a decision of 0 ns, logged as `inline_none` with
+    /// the level it would have seen; one with none gets nothing. Then `publish`. Planted bug 29:
+    /// the inline write waits as a concurrent writer would (holding the GIL).
+    pub fn inline_then<R>(
+        pending: &[(String, u64)],
+        head: impl Fn() -> Vec<(String, u64, u64)>,
+        gil_held: impl Fn() -> bool,
+        publish: impl FnOnce() -> R,
+    ) -> (Option<Pre>, R) {
+        if bug() == 29 {
+            let p = wait(pending, head, gil_held);
+            return (p, publish());
+        }
+        (inline_none(pending, &head, &gil_held), publish())
+    }
+    #[allow(clippy::cast_possible_truncation, reason = "spike")]
+    fn inline_none(
+        pending: &[(String, u64)],
+        head: impl Fn() -> Vec<(String, u64, u64)>,
+        gil_held: impl Fn() -> bool,
+    ) -> Option<Pre> {
+        let pending: Vec<&(String, u64)> = pending.iter().filter(|p| p.1 > 0).collect();
+        if pending.is_empty() {
+            return None;
+        }
+        C[INLINE].fetch_add(1, Relaxed);
+        LAST.set(0);
+        let h = head();
+        // The level and the wait the write would have had: the largest index's.
+        let mut best: Option<(Duration, String, u64, u64, u64, u64)> = None;
+        let mut waits = 0;
+        for (k, n) in &pending {
+            let Some((_, b, cap)) = h.iter().find(|x| &x.0 == k) else {
+                continue;
+            };
+            let w = wait_of(b + n, *cap, w_max());
+            waits += usize::from(!w.is_zero());
+            if best.as_ref().is_none_or(|x| w > x.0) {
+                best = Some((w, k.clone(), b + n, *b, *n, *cap));
+            }
+        }
+        let (w, key, level, backlog, entries, cap) = best?;
+        let p = Pre {
+            ns: 0,
+            target_ns: 0,
+            key,
+            level,
+            backlog,
+            entries,
+            soft: cap / 2,
+            cap,
+            indexes: pending.len(),
+            waits: 0,
+            early: false,
+            gil: gil_held(),
+        };
+        super::fc::LOG.lock().unwrap().push(format!(
+            "{{\"kind\":\"wait\",\"reason\":\"inline_none\",\"t_start\":{},\"ns\":0,\"target_ns\":0,\"would_ns\":{},\"would_waits\":{waits},\"level\":{},\"backlog\":{},\"entries\":{},\"soft\":{},\"cap\":{},\"indexes\":{},\"waits\":0,\"early\":0,\"gil\":{}}}",
+            super::w4::unix_ns(), w.as_nanos() as u64, p.level, p.backlog, p.entries, p.soft, p.cap,
+            p.indexes, u8::from(p.gil)
+        ));
+        Some(p)
+    }
+    /// SPIKE PL10: one effects apply on a replica, on its main thread: the time from the
+    /// handler's start to the commit's end, split into the graph's write lock wait, the apply
+    /// and the commit; the payload's bytes and the vector entries it applied.
+    #[allow(clippy::cast_possible_truncation, reason = "spike")]
+    pub fn effect_row(
+        key: &str,
+        t_start_unix_ns: u64,
+        lock_ns: u64,
+        apply_ns: u64,
+        commit_ns: u64,
+        bytes: usize,
+    ) {
+        let entries: u64 = PENDING.with(|p| p.borrow().iter().map(|e| e.1).sum());
+        let ns = lock_ns + apply_ns + commit_ns;
+        C[EFFECTS].fetch_add(1, Relaxed);
+        C[EFFECT_NS].fetch_add(ns, Relaxed);
+        C[EFFECT_NS_MAX].fetch_max(ns, Relaxed);
+        C[EFFECT_ENTRIES].fetch_add(entries, Relaxed);
+        if super::fc::on() {
+            super::fc::LOG.lock().unwrap().push(format!(
+                "{{\"kind\":\"effect\",\"key\":\"{key}\",\"t_start\":{t_start_unix_ns},\"ns\":{ns},\"lock_ns\":{lock_ns},\"apply_ns\":{apply_ns},\"commit_ns\":{commit_ns},\"bytes\":{bytes},\"entries\":{entries}}}"
+            ));
+        }
     }
 }
 
@@ -4006,6 +4104,21 @@ impl VectorIndex {
     #[must_use]
     pub fn record_bytes(&self) -> usize {
         self.recs.bytes()
+    }
+
+    /// SPIKE PL10: (count, sum, sum of squares, a mixed xor) of the ids with a live record in this
+    /// graph: a fingerprint of the id set, to compare a replica's index with its master's.
+    #[must_use]
+    pub fn live_id_fingerprint(&self) -> (u64, u64, u64, u64) {
+        let mut out = (0u64, 0u64, 0u64, 0u64);
+        for id in self.recs.ids().filter(|&id| !self.dead.contains(id)) {
+            let x = u64::from(id);
+            out.0 += 1;
+            out.1 = out.1.wrapping_add(x);
+            out.2 = out.2.wrapping_add(x.wrapping_mul(x));
+            out.3 ^= (x ^ 0x9E37_79B9_7F4A_7C15).wrapping_mul(0xBF58_476D_1CE4_E5B9).rotate_left(31);
+        }
+        out
     }
 
     /// Whether node `node` has a live record in this graph (by this graph's own dead set).
@@ -10876,6 +10989,68 @@ mod tests {
             ms(&p)
         );
         println!("pipeline9 test: bug {bug}: ok; counters {:?}", pl9::snapshot());
+        pl9::ON.store(0, SeqCst);
+        pl9::BUG.store(0, SeqCst);
+        pl6::MAXWAIT_MS.store(0, SeqCst);
+    }
+
+    /// SPIKE PL10: the inline rule. A write that runs inline (on the main thread, holding the
+    /// GIL: a replica's effects apply, MULTI/EXEC, Lua) never waits before its commit, even with
+    /// its index over the cap. Against a head the test sets (`V.a`, cap 1,000, S 500; W_max
+    /// 100 ms; no merger), each write goes through [`pl9::inline_then`], the function the server
+    /// calls for an inline write, with the GIL held throughout, as on the main thread:
+    /// - (control) a concurrent write at the same level, through [`pl9::precommit_then`], waits
+    ///   W_max, so the level is one that asks for a wait;
+    /// - (e) an inline write with vector entries, the level at and over the cap, gets a decision
+    ///   of 0 ns, logged as `inline_none`, and publishes at once (under 5 ms);
+    /// - (f) an inline write with no vector entries gets no decision.
+    ///
+    /// Planted bug 29 (`FALKORDB_VECTOR_PL9_BUG=29`: the inline write waits as a concurrent writer
+    /// would) fails (e). Run by name.
+    #[test]
+    #[ignore = "sets the process-wide PL9 switches"]
+    fn pipeline10_inline_never_waits() {
+        use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+        use std::time::Instant;
+        let bug = std::env::var("FALKORDB_VECTOR_PL9_BUG").ok().and_then(|v| v.parse().ok()).unwrap_or(0u8);
+        pl9::ON.store(1, SeqCst);
+        pl9::BUG.store(bug, SeqCst);
+        pl6::MAXWAIT_MS.store(100, SeqCst);
+        let (cap, w_max_ms) = (1000u64, 100.0f64);
+        let a = AtomicU64::new(0);
+        let head = || vec![("V.a".to_string(), a.load(SeqCst), cap)];
+        let ms = |p: &pl9::Pre| p.ns as f64 / 1e6;
+        let one = |n: u64| vec![("V.a".to_string(), n)];
+        // (control) A concurrent write over the cap waits W_max (no GIL held during it).
+        a.store(5000, SeqCst);
+        let (p, ()) = pl9::precommit_then(&one(10), &head, || false, || (), |()| ());
+        let p = p.expect("a concurrent vector write decides");
+        assert!(ms(&p) >= w_max_ms - 5.0 && !p.gil, "(control) the concurrent write waited W_max: {p:?}");
+        // (e) Inline, with the GIL held: no wait at the cap, over it, and far over it.
+        for backlog in [990u64, 2000, 50_000] {
+            a.store(backlog, SeqCst);
+            let inline0 = pl9::C[pl9::INLINE].load(SeqCst);
+            let t = Instant::now();
+            let (p, publish_ms) = pl9::inline_then(&one(10), &head, || true, || t.elapsed().as_secs_f64() * 1e3);
+            let p = p.expect("an inline vector write gets a decision");
+            assert!(
+                p.ns == 0 && publish_ms < 5.0,
+                "(e) an inline write waited {:.1} ms before its publish ({publish_ms:.1} ms) at level {} (bug 29): {p:?}",
+                ms(&p),
+                p.level
+            );
+            assert!(p.level == backlog + 10 && p.level > p.cap / 2, "(e) the level is over S: {p:?}");
+            assert_eq!(pl9::C[pl9::INLINE].load(SeqCst), inline0 + 1, "(e) counted as inline");
+            let row = fc::LOG.lock().unwrap().last().cloned().unwrap_or_default();
+            assert!(row.contains("\"reason\":\"inline_none\""), "(e) logged as inline_none: {row}");
+        }
+        // (f) Inline with no vector entries: no decision.
+        a.store(5000, SeqCst);
+        for pending in [vec![], one(0)] {
+            let (p, ()) = pl9::inline_then(&pending, &head, || true, || ());
+            assert!(p.is_none(), "(f) an inline write with no vector entries decided: {p:?}");
+        }
+        println!("pipeline10 test: bug {bug}: ok; counters {:?}", pl9::snapshot());
         pl9::ON.store(0, SeqCst);
         pl9::BUG.store(0, SeqCst);
         pl6::MAXWAIT_MS.store(0, SeqCst);

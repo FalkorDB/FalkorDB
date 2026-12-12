@@ -1,0 +1,7 @@
+
+running 1 test
+pipeline10 test: bug 0: ok; counters [("pc_decisions", 1), ("pc_waited", 1), ("pc_ns", 100830125), ("pc_ns_max", 100830125), ("pc_early", 0), ("pc_gil", 0), ("pc_none", 0), ("pc_inline", 3), ("fx_applies", 0), ("fx_ns", 0), ("fx_ns_max", 0), ("fx_entries", 0)]
+test index::falkordb::vector::tests::pipeline10_inline_never_waits ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 965 filtered out; finished in 0.10s
+

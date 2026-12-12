@@ -580,6 +580,24 @@ impl MvccGraph {
             .collect()
     }
 
+    /// SPIKE PL10: per native vector index of the head: (index, frozen graphs, W's live entries,
+    /// main's live-id fingerprint: count, sum, sum of squares, mixed xor).
+    #[must_use]
+    pub fn vector_id_fingerprints(&self) -> Vec<(String, u64, u64, (u64, u64, u64, u64))> {
+        let g = self.graph.load();
+        g.falkordb_index
+            .vector_sets()
+            .map(|(k, s)| {
+                (
+                    format!("{}.{}", k.0, k.1),
+                    s.frozen.len() as u64,
+                    s.w.live(),
+                    s.main.live_id_fingerprint(),
+                )
+            })
+            .collect()
+    }
+
     /// SPIKE PL6: (entries not in main, the vector cap) of the first native vector index of the
     /// published version; (0, max) with none.
     #[must_use]

@@ -1,0 +1,15 @@
+
+running 1 test
+
+thread 'index::falkordb::vector::tests::pipeline9_precommit_wait' (61487297) panicked at graph/src/index/falkordb/vector.rs:10939:9:
+(c) with no publish the wait outlived W_max: 1501 ms (bug 27): Pre { ns: 1500924666, target_ns: 100000000, key: "V.a", level: 5010, backlog: 5000, entries: 10, soft: 500, cap: 1000, indexes: 1, waits: 1, early: true, gil: false }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test index::falkordb::vector::tests::pipeline9_precommit_wait ... FAILED
+
+failures:
+
+failures:
+    index::falkordb::vector::tests::pipeline9_precommit_wait
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 965 filtered out; finished in 1.50s
+

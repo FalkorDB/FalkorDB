@@ -1,0 +1,15 @@
+
+running 1 test
+
+thread 'index::falkordb::vector::tests::pipeline9_precommit_wait' (61487293) panicked at graph/src/index/falkordb/vector.rs:10932:17:
+(a) a write with no vector entries waited 100.9 ms as a vector write (bug 26): Pre { ns: 100890292, target_ns: 100000000, key: "V.a", level: 5000, backlog: 5000, entries: 0, soft: 500, cap: 1000, indexes: 2, waits: 2, early: false, gil: false }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test index::falkordb::vector::tests::pipeline9_precommit_wait ... FAILED
+
+failures:
+
+failures:
+    index::falkordb::vector::tests::pipeline9_precommit_wait
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 965 filtered out; finished in 0.10s
+

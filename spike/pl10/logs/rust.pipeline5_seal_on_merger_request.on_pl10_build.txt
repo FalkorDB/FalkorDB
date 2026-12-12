@@ -1,0 +1,7 @@
+
+running 1 test
+pipeline5 test: main 4724 live; seals min 2 ask 2 pmax 1 idle 1; bug 0
+test index::falkordb::vector::tests::pipeline5_seal_on_merger_request ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 965 filtered out; finished in 0.27s
+

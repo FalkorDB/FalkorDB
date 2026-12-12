@@ -17,9 +17,12 @@ use crate::{
     graph_core::{ThreadedGraph, c_graph_key, c_graph_name, register_graph},
     redis_type::{GRAPH_TYPE, wrong_type_compat},
 };
+use crate::query_session::holds_gil;
 use graph::effects::EffectsPayload;
+use graph::index::falkordb::vector::{pl9, w4};
 use parking_lot::RwLock;
 use std::sync::Arc;
+use std::time::Instant;
 use valkey_module::{Context, NextArg, ValkeyError, ValkeyResult, ValkeyString, ValkeyValue};
 
 pub fn graph_effect(
@@ -64,7 +67,14 @@ pub fn graph_effect(
         g
     };
 
+    // SPIKE PL10: the replica's main thread, timed: the graph's write lock, the apply, the
+    // commit. The apply's vector entries are counted from none.
+    let t_lock = Instant::now();
+    let t_start = w4::unix_ns();
+    pl9::begin_write();
     let tg = graph.write();
+    let lock_ns = t_lock.elapsed().as_nanos() as u64;
+    let t_apply = Instant::now();
     let mut fork = tg.graph.fork();
 
     // Dispatched on the version the buffer declares, not on the one this
@@ -73,6 +83,8 @@ pub fn graph_effect(
     // than a compatibility case; `apply` rejects it and the guard below
     // forces a resync.
     let result = EffectsPayload::apply(&mut fork, buf).map_err(|e| e.to_string());
+    let apply_ns = t_apply.elapsed().as_nanos() as u64;
+    let t_commit = Instant::now();
 
     // Folded into the same result rather than handled in the `Ok` arm. `commit`
     // validates before publishing, and a version it refuses is dropped — so
@@ -81,11 +93,30 @@ pub fn graph_effect(
     // separately, it replied with an error the master will not act on and left
     // this replica serving a graph that had silently stopped following.
     let result = result.and_then(|()| {
-        tg.graph
-            .commit(fork)
-            .map(|_published| ())
-            .map_err(|e| e.to_string())
+        let commit = || {
+            tg.graph
+                .commit(fork)
+                .map(|_published| ())
+                .map_err(|e| e.to_string())
+        };
+        // SPIKE PL10: the inline rule. An effects apply runs inline on the replica's main
+        // thread, so it never waits before its commit; with C on, its vector entries get an
+        // `inline_none` decision.
+        if pl9::on() {
+            let pending = pl9::pending();
+            pl9::inline_then(&pending, || tg.graph.vector_levels(), holds_gil, commit).1
+        } else {
+            commit()
+        }
     });
+    pl9::effect_row(
+        &key_str.to_string(),
+        t_start,
+        lock_ns,
+        apply_ns,
+        t_commit.elapsed().as_nanos() as u64,
+        buf.len(),
+    );
 
     match result {
         Ok(()) => {

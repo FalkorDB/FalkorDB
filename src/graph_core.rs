@@ -1681,6 +1681,7 @@ pub fn finish_write(
     runtime: &Runtime<'_>,
     stats: &QueryStatistics,
 ) -> Result<(), WriteAbort> {
+    use graph::index::falkordb::vector::pl9;
     let wq = WriteQueryOk::new(runtime, stats);
     let graph = session.graph_arc();
     // A concurrent writer holds no GIL and no write lock: it takes the GIL here, for the
@@ -1702,6 +1703,19 @@ pub fn finish_write(
             // so what the keyspace says now is what it said then, and stays so
             // until the commit and its payload are out.
             let key_name = key_of_write(ctx, &graph, key_name)?;
+            // SPIKE PL10: the inline rule. A write that runs inline (on the main thread:
+            // MULTI/EXEC, Lua, AOF load, a C master's query on a replica) never waits before
+            // its commit; with C on, its vector entries get an `inline_none` decision.
+            if pl9::on() && is_main_thread() {
+                let pending = pl9::pending();
+                return pl9::inline_then(
+                    &pending,
+                    || tg.graph.vector_levels(),
+                    holds_gil,
+                    || commit_and_replicate(tg, ctx, &key_name, runtime, wq, false),
+                )
+                .1;
+            }
             commit_and_replicate(tg, ctx, &key_name, runtime, wq, false)
         })
         .unwrap_or(Ok(()))
