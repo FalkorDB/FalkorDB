@@ -1,0 +1,18 @@
+38527:C 12 Dec 2026 15:57:37.167 # oO0OoO0OoO0Oo Redis is starting oO0OoO0OoO0Oo
+38527:C 12 Dec 2026 15:57:37.167 # Redis version=7.0.15, bits=64, commit=00000000, modified=0, pid=38527, just started
+38527:C 12 Dec 2026 15:57:37.167 # Configuration loaded
+38527:M 12 Dec 2026 15:57:37.168 * Increased maximum number of open files to 10032 (it was originally set to 1024).
+38527:M 12 Dec 2026 15:57:37.168 * monotonic clock: POSIX clock_gettime
+38527:M 12 Dec 2026 15:57:37.168 * Running mode=standalone, port=26805.
+38527:M 12 Dec 2026 15:57:37.168 # Server initialized
+38527:M 12 Dec 2026 15:57:37.168 # WARNING Memory overcommit must be enabled! Without it, a background save or replication may fail under low memory condition. Being disabled, it can can also cause failures without low memory condition, see https://github.com/jemalloc/jemalloc/issues/1328. To fix this issue add 'vm.overcommit_memory = 1' to /etc/sysctl.conf and then reboot or run the command 'sysctl vm.overcommit_memory=1' for this to take effect.
+38527:M 12 Dec 2026 15:57:37.172 * <graph> Created new data type 'graphdata'
+38527:M 12 Dec 2026 15:57:37.172 * <graph> Created new data type 'graphmeta'
+38527:M 12 Dec 2026 15:57:37.173 * <graph> Disabled workers threadpool of size 0
+38527:M 12 Dec 2026 15:57:37.173 * <graph> Subscribe to config changes
+38527:M 12 Dec 2026 15:57:37.173 * <graph> Enabled role change notification
+38527:M 12 Dec 2026 15:57:37.173 * <graph> RediSearch initialized successfully.
+38527:M 12 Dec 2026 15:57:37.178 * Module 'graph' loaded from /home/lab/ours/target/release/libfalkordb.so
+38527:M 12 Dec 2026 15:57:37.180 * Ready to accept connections
+38527:M 12 Dec 2026 16:05:43.396 # User requested shutdown...
+38527:M 12 Dec 2026 16:05:43.396 # Redis is now ready to exit, bye bye...

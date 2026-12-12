@@ -1,0 +1,9 @@
+{"arm": "R2", "t": "15:30:57", "phase": "start", "pid": 35254, "args": "--port 26803 --save  --appendonly no --logfile /home/lab/ar2/out/R2.log --loadmodule /home/lab/rel/target/release/libfalkordb.so THREAD_COUNT 16 INDEX_WORKER_THREADS 0", "loadavg": [1.49, 2.67, 2.33], "kind": "rel", "env": {}, "workers": ["INDEX_WORKER_THREADS", 0], "threads": ["THREAD_COUNT", 16], "redis": "7.0.15", "so": "/home/lab/rel/target/release/libfalkordb.so"}
+{"arm": "R2", "t": "15:30:58", "phase": "texts", "writes": 1000, "vectors": 1000000}
+{"arm": "R2", "t": "15:49:28", "phase": "writes", "graph": "mw", "batches": 1000, "t0": 1797089459.1614876, "t_end": 1797090538.152635, "secs": 1079.0, "p50_ms": 1105.7, "p99_ms": 1423.4, "p999_ms": 1485.6, "max_ms": 1512.8, "big_s": []}
+{"arm": "R2", "t": "15:49:28", "phase": "ingest", "kind": "rel", "load": "main", "t0": 1797089459.1614876, "t_end": 1797090538.152635, "t_last": 1797090538.152956, "t_one": 1797090538.152956, "secs": 1079.0, "proc_cpu_ingest_s": 1218.3, "one_graph_reached": true, "one_graph_after_last_s": 0.0, "loadavg": [1.12, 1.17, 1.49], "killed": false}
+{"arm": "R2", "t": "15:49:28", "phase": "count", "graph": "mw", "count": 1000000}
+{"arm": "R2", "t": "15:49:37", "phase": "recall", "graph": "mw", "ef": 10, "nq": 10000, "ret": "id(node)", "recall": 0.7769, "p50_ms": 0.844, "p99_ms": 1.476, "p999_ms": 5.354, "evals": null, "graphs": null}
+{"arm": "R2", "t": "15:49:51", "phase": "recall", "graph": "mw", "ef": 40, "nq": 10000, "ret": "id(node)", "recall": 0.9594, "p50_ms": 1.281, "p99_ms": 1.684, "p999_ms": 2.732, "evals": null, "graphs": null}
+{"arm": "R2", "t": "15:50:12", "phase": "recall", "graph": "mw", "ef": 100, "nq": 10000, "ret": "id(node)", "recall": 0.9921, "p50_ms": 2.035, "p99_ms": 2.923, "p999_ms": 3.398, "evals": null, "graphs": null}
+{"arm": "R2", "t": "15:50:16", "phase": "stop", "rss_max_mib": 2484.3, "killed": false, "loadavg": [0.94, 1.12, 1.45]}

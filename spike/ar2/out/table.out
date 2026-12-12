@@ -1,0 +1,69 @@
+| | R1: v6.2.1, 0 workers | O1: ours, 4 merge threads | R2: v6.2.1, repeat | O2: ours, repeat | OB: ours, big-write load | RB: v6.2.1, big-write load |
+|---|---|---|---|---|---|---|
+| vector writes, p50 / p99 / p99.9 / max ms (n) | 1,088.3 / 1,359.0 / 1,389.2 / 1,399.9 (1,000) | 295.4 / 484.7 / 494.8 / 497.7 (1,000) | 1,105.7 / 1,423.4 / 1,485.6 / 1,512.8 (1,000) | 321.3 / 501.7 / 535.0 / 537.7 (1,000) | 386.8 / 504.5 / 41,448.9 / 42,354.8 (802) | 1,119.7 / 1,397.6 / 113,629.0 / 119,351.0 (802) |
+| writes of 1,000 (big load), p50 / p99 / p99.9 / max ms (n) | – | – | – | – | 386.2 / 503.8 / 512.9 / 517.1 (800) | 1,119.4 / 1,389.0 / 1,443.3 / 1,481.2 (800) |
+| writes of 100,000 (big load), client latency | – | – | – | – | 42.35 s, 41.22 s | 112.21 s, 119.35 s |
+| load time, s | 1,053.4 (1,000 writes, 949 vectors/s) | 314.3 (1,000 writes, 3,182 vectors/s) | 1,079.0 (1,000 writes, 927 vectors/s) | 334.7 (1,000 writes, 2,988 vectors/s) | 382.0 (802 writes, 2,618 vectors/s) | 1,095.0 (802 writes, 913 vectors/s) |
+| ours' waits before commit (VFOLDLOG wait rows) | – | 699 waits; 75.79 s in all; max 250 ms; to the deadline 692, ended early 7; no wait 301; inline 0; GIL held 0 | – | 748 waits; 95.62 s in all; max 250 ms; to the deadline 744, ended early 4; no wait 252; inline 0; GIL held 0 | 554 waits; 106.94 s in all; max 250 ms; to the deadline 553, ended early 1; no wait 248; inline 0; GIL held 0 | – |
+| wait rows by reason: count (total, max, gil) | – | precommit 692 (75.22 s, max 250 ms, gil 0); precommit_early 7 (0.56 s, max 139 ms, gil 0); precommit_none 301 (0.00 s, max 0 ms, gil 0) | – | precommit 744 (95.24 s, max 250 ms, gil 0); precommit_early 4 (0.38 s, max 182 ms, gil 0); precommit_none 252 (0.00 s, max 0 ms, gil 0) | precommit 553 (106.73 s, max 250 ms, gil 0); precommit_early 1 (0.22 s, max 219 ms, gil 0); precommit_none 248 (0.00 s, max 0 ms, gil 0) | – |
+| VSTATS pc_ counters at the end | – | decisions 1000, waited 699, early 7, ns 75.79 s, max 250 ms, none 1, inline 0, pc_gil 0 | – | decisions 1000, waited 748, early 4, ns 95.62 s, max 250 ms, none 1, inline 0, pc_gil 0 | decisions 802, waited 554, early 1, ns 106.94 s, max 250 ms, none 38195, inline 0, pc_gil 0 | – |
+| reads during the load, p50 / p99 / p99.9 / max ms | 1.21 / 3.06 / 1,049.62 / 1,214.44 (150,403 reads) | 1.76 / 2.46 / 3.25 / 25.76 (180,688 reads) | 1.23 / 3.12 / 1,103.96 / 1,331.55 (148,390 reads) | 1.89 / 2.66 / 3.43 / 23.74 (179,546 reads) | 1.77 / 2.88 / 3.75 / 49.14 (216,331 reads) | 1.40 / 1,119.93 / 1,237.20 / 101,763.47 (8,925 reads) |
+| reads during the load over 10 / 100 / 1,000 ms | 1001 / 999 / 290 | 8 / 0 / 0 | 1001 / 999 / 353 | 20 / 0 / 0 | 19 / 0 / 0 | 1634 / 1603 / 338 |
+| reader errors; empty reads | 0 errors; 385 empty (before the first commit) | 0 errors; 526 empty (before the first commit) | 0 errors; 388 empty (before the first commit) | 0 errors; 524 empty (before the first commit) | 0 errors; 519 empty (before the first commit) | 0 errors; 54 empty (before the first commit) |
+| graphs per read during the load (ours): mean; median, p99, max | – | 3.41; median 3, p99 4, max 4 | – | 3.43; median 3, p99 4, max 5 | 2.97; median 3, p99 5, max 5 | – |
+| backlog (ours): entries not in main | – | peak 88,000 (1 s samples), 90,000 (at publishes); over the cap 2 s (2 s during the load) | – | peak 93,000 (1 s samples), 95,000 (at publishes); over the cap 24 s (24 s during the load) | peak 141,000 (1 s samples), 142,000 (at publishes); over the cap 142 s (138 s during the load) | – |
+| last write -> one graph, s (ours) | – | 21.9 | – | 23.3 | 24.7 | – |
+| merges (ours): count; vectors p50, max | – | 62; vectors p50 6,500, max 47,000 | – | 57; vectors p50 8,000, max 48,000 | 55; vectors p50 6,000, max 50,000 | – |
+| PING every 100 ms during the load, p50 / p99 / p99.9 / max ms (n) | 0.14 / 1,031.26 / 1,144.95 / 1,189.95 (10,527); over 10 / 100 ms: 999 / 998 | 0.28 / 0.56 / 1.55 / 1.60 (3,144); over 10 / 100 ms: 0 / 0 | 0.13 / 1,081.15 / 1,197.47 / 1,328.22 (10,782); over 10 / 100 ms: 999 / 998 | 0.29 / 0.88 / 1.69 / 2.19 (3,348); over 10 / 100 ms: 0 / 0 | 0.26 / 0.97 / 1.83 / 1.96 (3,821); over 10 / 100 ms: 0 / 0 | 0.16 / 1,058.22 / 1,175.61 / 101,716.28 (10,950); over 10 / 100 ms: 801 / 800 |
+| N (no vector, same graph), p50 / p99 / max ms | – | – | – | – | 0.5 / 304.0 / 24,930.4 (19,089; over 100 / 250 ms: 515 / 358; errors 0) | 169.0 / 1,209.5 / 102,891.6 (1,643; over 100 / 250 ms: 1600 / 795; errors 0) |
+| O (no vector, second graph), p50 / p99 / max ms | – | – | – | – | 0.6 / 1.8 / 62.5 (19,104; over 100 / 250 ms: 0 / 0; errors 0) | 0.5 / 853.6 / 101,756.3 (54,692; over 100 / 250 ms: 801 / 793; errors 0) |
+| reads in the 30 s after the last write, p50 / p99 / p99.9 / max ms | 1.24 / 1.68 / 2.65 / 2.85 (23,927) | 1.52 / 2.58 / 3.13 / 15.36 (19,316) | 1.26 / 2.12 / 2.70 / 3.23 (23,375) | 1.64 / 2.73 / 3.43 / 15.07 (18,018) | 1.66 / 2.88 / 3.41 / 15.04 (17,993) | 1.27 / 1.87 / 2.88 / 23.15 (23,233) |
+| count(n) after | 1,000,000 | 1,000,000 | 1,000,000 | 1,000,000 | 1,000,000 | 1,000,000 |
+| recall@10 at ef 10 / 40 / 100 (10,000 queries) | .7769 / .9594 / .9921 | .8351 / .9759 / .9963 | .7769 / .9594 / .9921 | .8357 / .9758 / .9960 | .8350 / .9754 / .9960 | .7769 / .9594 / .9921 |
+| idle reads after the load, p50 / p99 ms | ef 10: 0.78 / 1.02 ; ef 40: 1.22 / 1.63 ; ef 100: 2.03 / 2.97 | ef 10: 0.78 / 1.03 ; ef 40: 1.27 / 1.67 ; ef 100: 2.15 / 2.99 | ef 10: 0.84 / 1.48 ; ef 40: 1.28 / 1.68 ; ef 100: 2.04 / 2.92 | ef 10: 0.87 / 1.21 ; ef 40: 1.34 / 1.74 ; ef 100: 2.25 / 3.04 | ef 10: 0.82 / 1.09 ; ef 40: 1.32 / 1.85 ; ef 100: 2.26 / 3.18 | ef 10: 0.83 / 1.10 ; ef 40: 1.25 / 1.78 ; ef 100: 2.06 / 3.13 |
+| RSS peak, MiB | 2,500 | 2,029 | 2,484 | 2,011 | 4,405 | 4,725 |
+| load average (1 min) during the load | 1.0-1.4 | 0.9-4.6 | 1.0-1.5 | 0.9-5.1 | 1.7-5.0 | 1.0-1.5 |
+
+Read target (reads during the load, ms): ours against rel
+  O1 vs R1 p99: ours 2.46, rel 3.06, ours/rel 0.805x -> meets
+  O1 vs R1 p99.9: ours 3.25, rel 1,049.62, ours/rel 0.003x -> meets
+  O2 vs R2 p99: ours 2.66, rel 3.12, ours/rel 0.850x -> meets
+  O2 vs R2 p99.9: ours 3.43, rel 1,103.96, ours/rel 0.003x -> meets
+  strictest p99: ours' worst O2 2.66 vs rel's best R1 3.06, 0.868x -> meets
+  strictest p99.9: ours' worst O2 3.43 vs rel's best R1 1,049.62, 0.003x -> meets
+  pooled O1+O2 vs R1+R2 p50: ours 1.82, rel 1.22, ours/rel 1.493x
+  pooled O1+O2 vs R1+R2 p99: ours 2.59, rel 3.09, ours/rel 0.837x -> meets
+  pooled O1+O2 vs R1+R2 p99.9: ours 3.35, rel 1,072.19, ours/rel 0.003x -> meets
+  run-to-run spread p99 O1/O2: 2.46, 2.66 (max/min 1.079x)
+  run-to-run spread p99 R1/R2: 3.06, 3.12 (max/min 1.021x)
+
+Write target (vector writes, ms; within 1.1x): ours against rel
+  O1 vs R1 p99: ours 484.75, rel 1,359.03, ours/rel 0.357x -> meets
+  O2 vs R2 p99: ours 501.68, rel 1,423.35, ours/rel 0.352x -> meets
+  strictest p99: ours' worst O2 501.68 vs rel's best R1 1,359.03, 0.369x -> meets
+  pooled O1+O2 vs R1+R2 p50: ours 307.28, rel 1,098.48, ours/rel 0.280x
+  pooled O1+O2 vs R1+R2 p99: ours 497.72, rel 1,406.01, ours/rel 0.354x -> meets
+  run-to-run spread p99 O1/O2: 484.75, 501.68 (max/min 1.035x)
+  run-to-run spread p99 R1/R2: 1,359.03, 1,423.35 (max/min 1.047x)
+
+Big-write load, reads: ours against rel
+  OB vs RB p99: ours 2.88, rel 1,119.93, ours/rel 0.003x -> meets
+  OB vs RB p99.9: ours 3.75, rel 1,237.20, ours/rel 0.003x -> meets
+  strictest p99: ours' worst OB 2.88 vs rel's best RB 1,119.93, 0.003x -> meets
+  strictest p99.9: ours' worst OB 3.75 vs rel's best RB 1,237.20, 0.003x -> meets
+  pooled OB vs RB p50: ours 1.77, rel 1.40, ours/rel 1.265x
+  pooled OB vs RB p99: ours 2.88, rel 1,119.93, ours/rel 0.003x -> meets
+  pooled OB vs RB p99.9: ours 3.75, rel 1,237.20, ours/rel 0.003x -> meets
+  run-to-run spread p99 OB: 2.88
+  run-to-run spread p99 RB: 1,119.93
+
+Big-write load, all vector writes: ours against rel
+  OB vs RB p99: ours 504.51, rel 1,397.58, ours/rel 0.361x -> meets
+  OB vs RB p99.9: ours 41,448.92, rel 113,629.00, ours/rel 0.365x -> meets
+  strictest p99: ours' worst OB 504.51 vs rel's best RB 1,397.58, 0.361x -> meets
+  strictest p99.9: ours' worst OB 41,448.92 vs rel's best RB 113,629.00, 0.365x -> meets
+  pooled OB vs RB p50: ours 386.77, rel 1,119.74, ours/rel 0.345x
+  pooled OB vs RB p99: ours 504.51, rel 1,397.58, ours/rel 0.361x -> meets
+  pooled OB vs RB p99.9: ours 41,448.92, rel 113,629.00, ours/rel 0.365x -> meets
+  run-to-run spread p99 OB: 504.51
+  run-to-run spread p99 RB: 1,397.58
