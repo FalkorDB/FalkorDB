@@ -667,7 +667,7 @@ impl Display for Type {
             Self::Node => write!(f, "Node"),
             Self::Relationship => write!(f, "Edge"),
             Self::Path => write!(f, "Path"),
-            Self::VecF32 => write!(f, "VecF32"),
+            Self::VecF32 => write!(f, "Vectorf32"),
             Self::Point => write!(f, "Point"),
             Self::Datetime => write!(f, "Datetime"),
             Self::Date => write!(f, "Date"),
