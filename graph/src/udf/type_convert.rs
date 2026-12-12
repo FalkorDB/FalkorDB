@@ -354,7 +354,9 @@ fn js_to_value_level(
             return Ok(entity);
         }
 
-        if let Ok(ftype) = obj.get::<_, String>("__falkor_type")
+        let keys: Vec<String> = obj.keys::<String>().filter_map(Result::ok).collect();
+        if keys.iter().any(|key| key == "__falkor_type")
+            && let Ok(ftype) = obj.get::<_, String>("__falkor_type")
             && ftype == "point"
         {
             let lat: f64 = obj.get("latitude").map_err(|e| format!("{e}"))?;
@@ -401,9 +403,8 @@ fn js_to_value_level(
             return Err(udf_nesting_error());
         }
         // Filter out internal __falkor_* metadata, but keep escaped user keys (__falkor_esc_*)
-        let keys: Vec<String> = obj
-            .keys::<String>()
-            .filter_map(Result::ok)
+        let keys: Vec<String> = keys
+            .into_iter()
             .filter(|k| !k.starts_with("__falkor_") || k.starts_with("__falkor_esc_"))
             .collect();
         let mut map = Vec::with_capacity(keys.len());
@@ -566,6 +567,38 @@ mod nesting_tests {
             ]));
             let js = value_to_js(ctx, &v, &g, None).unwrap();
             assert_eq!(js_to_value(js).unwrap(), v);
+        });
+    }
+
+    #[test]
+    fn proto_point_key_does_not_change_map_type() {
+        ensure_init();
+        in_js_on_worker_stack(|ctx| {
+            let g = Graph::new(16, 16, 1, 0, "udf_proto_key");
+            let v = Value::Map(Arc::new(
+                [
+                    (ArcStr::from("a"), Value::Int(1)),
+                    (
+                        ArcStr::from("__proto__"),
+                        Value::Point(crate::runtime::value::Point::new(1.0, 2.0)),
+                    ),
+                    (ArcStr::from("b"), Value::Int(2)),
+                ]
+                .into_iter()
+                .collect(),
+            ));
+
+            let js = value_to_js(ctx, &v, &g, None).unwrap();
+            let round_tripped = js_to_value(js).unwrap();
+            let expected = Value::Map(Arc::new(
+                [
+                    (ArcStr::from("a"), Value::Int(1)),
+                    (ArcStr::from("b"), Value::Int(2)),
+                ]
+                .into_iter()
+                .collect(),
+            ));
+            assert_eq!(round_tripped, expected);
         });
     }
 }
