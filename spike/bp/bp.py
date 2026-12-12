@@ -13,6 +13,8 @@ Arms (name: graphs, pool threads (0 = off), INDEX_BUILD_THREAD_COUNT, folder thr
   S4_1 / S4_2 / S4_4  FALKORDB_BP_POOL=4: every merge chunk and fold on one pool of 4
   S1_2              FALKORDB_BP_POOL=1, K=2
   G2b, S4_2b        repeats
+  second batch: S8_4, S6_4, S2_2 (pool sizes 8, 6, 2), G4b, S4_4b (repeats)
+  third: S12_4 (a pool as large as G4's 12 build threads: the pool's scheduling at G4's budget)
   Gs                smoke: K=2, 40 writes per graph
 
 Once a second: RSS (kill past 12 GiB), process CPU, threads, load average, VSTATS (bp_* gauges
@@ -40,7 +42,8 @@ ARMS = {
     "S1_2": (26597, 2, 1, 2, 2), "G2b": (26598, 2, 0, 2, 2), "S4_2b": (26599, 2, 4, 2, 2),
     "Gs": (26600, 2, 0, 2, 2), "Ss": (26601, 2, 4, 2, 2),
     "G4b": (26602, 4, 0, 4, 4), "S4_4b": (26603, 4, 4, 4, 4), "S2_4": (26604, 4, 2, 4, 4),
-    "S8_4": (26605, 4, 8, 4, 4), "S2_2": (26606, 2, 2, 2, 2),
+    "S8_4": (26605, 4, 8, 4, 4), "S2_2": (26606, 2, 2, 2, 2), "S6_4": (26607, 4, 6, 4, 4),
+    "S12_4": (26608, 4, 12, 4, 4),
 }
 SMOKE = ("Gs", "Ss")
 OURS_ENV = {  # ST's (spike/st/st.py OURS_ENV), mode 5

@@ -1,0 +1,17 @@
+63296:C 12 Dec 2026 18:35:29.881 * oO0OoO0OoO0Oo Redis is starting oO0OoO0OoO0Oo
+63296:C 12 Dec 2026 18:35:29.881 * Redis version=255.255.255, bits=64, commit=e8240017, modified=0, pid=63296, just started
+63296:C 12 Dec 2026 18:35:29.881 * Configuration loaded
+63296:M 12 Dec 2026 18:35:29.881 * monotonic clock: ARM CNTVCT @ 1000 ticks/us
+63296:M 12 Dec 2026 18:35:29.882 * Running mode=standalone, port=26599.
+63296:M 12 Dec 2026 18:35:29.882 # WARNING: The TCP backlog setting of 511 cannot be enforced because kern.ipc.somaxconn is set to the lower value of 128.
+63296:M 12 Dec 2026 18:35:29.885 * <graph> Created new data type 'graphdata'
+63296:M 12 Dec 2026 18:35:29.885 * <graph> Created new data type 'graphmeta'
+63296:M 12 Dec 2026 18:35:29.885 * <graph> Disabled workers threadpool of size 0
+63296:M 12 Dec 2026 18:35:29.885 * <graph> Subscribe to config changes
+63296:M 12 Dec 2026 18:35:29.885 * <graph> Enabled role change notification
+63296:M 12 Dec 2026 18:35:29.885 * <graph> RediSearch initialized successfully.
+63296:M 12 Dec 2026 18:35:29.889 * Module 'graph' loaded from /private/tmp/claude-501/s/569783219485/scratchpad/bp/bp1.dylib
+63296:M 12 Dec 2026 18:35:29.889 * Server initialized
+63296:M 12 Dec 2026 18:35:29.889 * Ready to accept connections tcp
+63296:M 12 Dec 2026 18:36:53.394 * User requested shutdown...
+63296:M 12 Dec 2026 18:36:53.394 # Redis is now ready to exit, bye bye...

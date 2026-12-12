@@ -5,7 +5,11 @@ import gzip, json, os, sys
 import numpy as np
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), "out")
-ARMS = sys.argv[2:] or ["G1", "S4_1", "G2", "G2b", "S4_2", "S4_2b", "S1_2", "G4", "S4_4"]
+# Groups of arms, one table each (on the command line: arms, groups split by "/").
+_a = " ".join(sys.argv[2:])
+GROUPS = ([g.split() for g in _a.split("/") if g.split()] if _a else
+          [["G1", "S4_1"], ["G2", "G2b", "S4_2", "S4_2b", "S2_2", "S1_2"],
+           ["G4", "G4b", "S4_4", "S4_4b", "S6_4", "S8_4", "S12_4"]])
 
 
 def op(p, mode="r"):
@@ -128,10 +132,18 @@ def summary(a):
 
 
 def main():
-    have = [a for a in ARMS if get(a, "ingest") and get(a, "stop")]
-    S = {a: summary(a) for a in have}
+    S, tables = {}, []
+    for grp in GROUPS:
+        have = [a for a in grp if get(a, "ingest") and get(a, "stop")]
+        S.update({a: summary(a) for a in have})
+        if have:
+            tables.append(one_table(S, have))
     json.dump(S, open(os.path.join(OUT, "summary.json"), "w"), indent=1)
-    cols = have
+    open(os.path.join(OUT, "table.md"), "w").write("\n\n".join(tables) + "\n")
+    print("\n\n".join(tables))
+
+
+def one_table(S, cols):
 
     def row(label, fn):
         cells = []
@@ -162,15 +174,14 @@ def main():
     L.append(row("folds: count; push → publish p50 / p99 / max ms", lambda s: f"{s['folds']['n']}; " + "{:.0f} / {:.0f} / {:.0f}".format(*s['folds']['push_to_end_ms'][:3])))
     L.append(row("folds: wait in the pool's queue p50 / p99 / max ms", lambda s: "{:.1f} / {:.1f} / {:.1f}".format(*s['folds']['pool_qwait_ms'][:3]) if s["pool"] else "–"))
     L.append(row("process CPU in the load, cores: mean / max (1 s)", lambda s: f"{s['cores'][0]:.2f} / {s['cores'][1]:.2f}"))
-    L.append(row("build threads busy (1 s means): mean / max; busiest instant", lambda s: f"{s['busy_threads'][0]:.2f} / {s['busy_threads'][1]:.2f}; {s['busy_max']}"))
+    L.append(row("build threads busy: mean in the load; most at one instant", lambda s: f"{s['busy_threads'][0]:.2f}; {s['busy_max']}"))
     L.append(row("build threads alive (1 s samples): mean / max; most ever", lambda s: f"{s['alive'][0]:.1f} / {s['alive'][1]}; {s['alive_max']}"))
     L.append(row("OS threads in the process: at start; max", lambda s: f"{s['os_threads0']}; {s['os_threads_max']}"))
     L.append(row("load average (1 min): mean in the load; max", lambda s: f"{s['load_mean_in_load']:.1f}; {s['load_max']:.1f}"))
     L.append(row("PING p50 / p99 / max ms", lambda s: "{:.2f} / {:.2f} / {:.1f}".format(*s["ping"][:3])))
     L.append(row("peak RSS MiB (1 s samples)", lambda s: f"{s['rss_mib']:,.0f}"))
     L.append(row("recall@40 (200 q) per graph; ids match", lambda s: ", ".join(f"{g} {c['r40']:.4f}" for g, c in s["check"].items()) + "; " + ("all" if all(c["ids_ok"] for c in s["check"].values()) and len(s["check"]) == s["K"] else "NO")))
-    open(os.path.join(OUT, "table.md"), "w").write("\n".join(L) + "\n")
-    print("\n".join(L))
+    return "\n".join(L)
 
 
 main()
