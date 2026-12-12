@@ -3109,8 +3109,11 @@ impl Run<'_> {
             self.peak.reset();
             let before = live();
             let interval = self.p14_interval(workload, &jobs, readers, Some(rate), seconds);
+            // The state as the interval ends, before any rest: what maintenance left behind.
+            let state = self.side.state();
             self.p14_print(&name, &label, &interval, Some((&quiet_reads, &quiet_writes)));
             println!("   {}", self.memory_line(before));
+            println!("P14S side={name} interval={label} at its end: {state}");
         }
     }
 
