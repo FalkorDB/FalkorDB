@@ -619,7 +619,11 @@ fn pl_start_folders() -> bool {
         for i in 0..super::vector::pl::folders() {
             std::thread::Builder::new()
                 .name(format!("vfold{i}"))
-                .spawn(move || pl_folder(i))
+                .spawn(move || {
+                    // SPIKE BP: a folder is a build thread unless the pool runs the folds.
+                    let _alive = (!super::vector::bp::on()).then(super::vector::bp::Alive::new);
+                    pl_folder(i);
+                })
                 .expect("a folder thread");
         }
     });
@@ -754,7 +758,14 @@ fn run_pl_fold(t: PlTask) {
     fc::add(fc::INPUTS, t.run.len() as u64);
     let t_start = w4::unix_ns();
     let wall = std::time::Instant::now();
-    let (p, n, cpu, dist) = vector::fold_many(&t.run[0], &t.run[1..], read.node_attrs());
+    // SPIKE BP: with the server pool on, the fold runs there (ahead of merge chunks) and this
+    // folder thread waits; `bp_qwait` is its time in the pool's queue.
+    let ((p, n, cpu, dist), bp_qwait) = if vector::bp::on() {
+        vector::bp::run_fold(|| vector::fold_many(&t.run[0], &t.run[1..], read.node_attrs()))
+    } else {
+        let _busy = vector::bp::Busy::new();
+        (vector::fold_many(&t.run[0], &t.run[1..], read.node_attrs()), 0)
+    };
     // SPIKE PL3: `FALKORDB_VECTOR_PL_DELAY=<every>:<ms>`: every `every`-th fold task waits `ms`
     // before it publishes, so that with two folders a later fold finishes first (out of order)
     // in the server. Off by default.
@@ -837,11 +848,13 @@ fn run_pl_fold(t: PlTask) {
             "{{\"kind\":\"plfold\",\"refold\":{},\"t_push\":{},\"t_start\":{},\"t_end\":{},",
             "\"published\":{},\"inputs\":{},\"in_entries\":{},\"in_spans\":{},\"vectors\":{},",
             "\"ns_cpu\":{},\"ns_wall\":{},\"dist\":{},\"p_live\":{},\"p_span\":{},\"at\":{},",
-            "\"out_of_order\":{},\"list_len\":{},\"ns_pub_hold\":{},\"sealed\":{}}}"
+            "\"out_of_order\":{},\"list_len\":{},\"ns_pub_hold\":{},\"sealed\":{},",
+            "\"bp_qwait\":{},\"key\":\"{}\"}}"
         ),
         u8::from(t.refold), t.t_push, t_start, w4::unix_ns(), u8::from(placed.is_some()),
         t.run.len(), in_entries, in_spans, n, cpu, ns_wall, dist, p_live, p_span, at,
-        u8::from(ooo), len, ns_hold, u8::from(sealed),
+        u8::from(ooo), len, ns_hold, u8::from(sealed), bp_qwait,
+        t.graph.upgrade().map_or(0, |g| Arc::as_ptr(&g) as usize),
     ));
     drop(read);
     fc::notify();

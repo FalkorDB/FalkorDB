@@ -8838,12 +8838,20 @@ fn par_map<T: Sync, R: Send>(
         let r = items.iter().map(&f).collect();
         return (r, thread_cpu_ns() - c0, true);
     }
+    // SPIKE BP: the server pool runs the chunks; this thread only waits.
+    if bp::on() {
+        let (r, cpu, dists) = bp::par_map(items, &f);
+        mdist_add(dists);
+        return (r, cpu, false);
+    }
     let next = std::sync::atomic::AtomicUsize::new(0);
     let dists = std::sync::atomic::AtomicU64::new(0);
     let parts: Vec<(Vec<(usize, R)>, u64)> = std::thread::scope(|s| {
         let hs: Vec<_> = (0..threads)
             .map(|_| {
                 s.spawn(|| {
+                    let _alive = bp::Alive::new();
+                    let _busy = bp::Busy::new();
                     let c0 = thread_cpu_ns();
                     let d0 = mdist();
                     let mut out = vec![];
@@ -8868,6 +8876,262 @@ fn par_map<T: Sync, R: Send>(
     let mut all: Vec<(usize, R)> = parts.into_iter().flat_map(|p| p.0).collect();
     all.sort_unstable_by_key(|x| x.0);
     (all.into_iter().map(|x| x.1).collect(), cpu, false)
+}
+
+/// SPIKE BP (#4030): one server pool for every vector index's merge work and folds
+/// (`FALKORDB_BP_POOL=<n>`; unset or 0 = off, and nothing below runs but the gauges: merges
+/// spawn their own scoped threads and folds run on the folder threads, as before).
+/// - The pool's `n` threads (`vbp0`..) run two kinds of task: a fold step (one task: the whole
+///   [`fold_many`]) and a chunk of 16 items of a merge's parallel phase ([`par_map`]).
+/// - Scheduling: folds first, oldest first; then merge chunks, round-robin over the parallel
+///   phases in flight (one per running merge, so one per graph). A fold waits for at most one
+///   running task per pool thread, never for another graph's whole merge; two graphs' merges
+///   share the pool evenly. No cap per merge: a lone merge may use every pool thread.
+/// - The folder thread and the merge's own thread only wait while their tasks run. The merge's
+///   serial steps (entry, walk, apply, delete; about 3% of its wall time in ST's merges) still run
+///   on the merge's own thread, outside the pool.
+/// - Gauges in every mode (`bp_*` in VSTATS): build threads alive and busy now, the busiest
+///   moment, their busy ns, and the folds' and chunks' queue waits.
+pub mod bp {
+    use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+    use std::sync::{Arc, Condvar, Mutex, OnceLock};
+    use std::time::Instant;
+
+    type Task = Box<dyn FnOnce() + Send + 'static>;
+    static SIZE: OnceLock<usize> = OnceLock::new();
+    #[must_use]
+    pub fn size() -> usize {
+        *SIZE.get_or_init(|| {
+            std::env::var("FALKORDB_BP_POOL").ok().and_then(|v| v.parse().ok()).unwrap_or(0)
+        })
+    }
+    #[must_use]
+    pub fn on() -> bool {
+        size() > 0
+    }
+
+    struct Q {
+        folds: VecDeque<Task>,
+        merges: VecDeque<VecDeque<Task>>,
+    }
+    static QUEUE: Mutex<Q> = Mutex::new(Q { folds: VecDeque::new(), merges: VecDeque::new() });
+    static CV: Condvar = Condvar::new();
+    static STARTED: OnceLock<()> = OnceLock::new();
+
+    pub const ALIVE: usize = 0;
+    pub const ALIVE_MAX: usize = 1;
+    pub const BUSY: usize = 2;
+    pub const BUSY_MAX: usize = 3;
+    pub const BUSY_NS: usize = 4;
+    pub const FOLDS: usize = 5;
+    pub const FOLD_QWAIT_NS: usize = 6;
+    pub const FOLD_QWAIT_MAX: usize = 7;
+    pub const CHUNKS: usize = 8;
+    pub const CHUNK_QWAIT_NS: usize = 9;
+    pub const CHUNK_QWAIT_MAX: usize = 10;
+    pub const POOL: usize = 11;
+    const NAMES: [&str; 12] = [
+        "bp_alive", "bp_alive_max", "bp_busy", "bp_busy_max", "bp_busy_ns", "bp_folds",
+        "bp_fold_qwait_ns", "bp_fold_qwait_max", "bp_chunks", "bp_chunk_qwait_ns",
+        "bp_chunk_qwait_max", "bp_pool",
+    ];
+    pub static C: [AtomicU64; 12] = [const { AtomicU64::new(0) }; 12];
+    fn add(
+        i: usize,
+        v: u64,
+    ) {
+        C[i].fetch_add(v, Relaxed);
+    }
+    fn max(
+        i: usize,
+        v: u64,
+    ) {
+        C[i].fetch_max(v, Relaxed);
+    }
+    #[must_use]
+    pub fn snapshot() -> Vec<(&'static str, u64)> {
+        NAMES.iter().zip(&C).map(|(n, c)| (*n, c.load(Relaxed))).collect()
+    }
+
+    /// A build thread, alive while held.
+    pub struct Alive;
+    impl Alive {
+        #[must_use]
+        pub fn new() -> Self {
+            let n = C[ALIVE].fetch_add(1, Relaxed) + 1;
+            max(ALIVE_MAX, n);
+            Self
+        }
+    }
+    impl Drop for Alive {
+        fn drop(&mut self) {
+            C[ALIVE].fetch_sub(1, Relaxed);
+        }
+    }
+    /// A build thread at work (a merge chunk or worker, a fold), while held.
+    pub struct Busy(Instant);
+    impl Busy {
+        #[must_use]
+        pub fn new() -> Self {
+            let n = C[BUSY].fetch_add(1, Relaxed) + 1;
+            max(BUSY_MAX, n);
+            Self(Instant::now())
+        }
+    }
+    impl Drop for Busy {
+        fn drop(&mut self) {
+            C[BUSY].fetch_sub(1, Relaxed);
+            add(BUSY_NS, self.0.elapsed().as_nanos() as u64);
+        }
+    }
+
+    fn start() {
+        STARTED.get_or_init(|| {
+            C[POOL].store(size() as u64, Relaxed);
+            for i in 0..size() {
+                std::thread::Builder::new()
+                    .name(format!("vbp{i}"))
+                    .spawn(worker)
+                    .expect("a pool thread");
+            }
+        });
+    }
+
+    fn worker() {
+        let _alive = Alive::new();
+        let _r = super::st::role("pool");
+        loop {
+            let task = {
+                let mut q = QUEUE.lock().unwrap();
+                loop {
+                    if let Some(t) = q.folds.pop_front() {
+                        break t;
+                    }
+                    if let Some(mut ts) = q.merges.pop_front() {
+                        let t = ts.pop_front().expect("a queued phase holds a task");
+                        if !ts.is_empty() {
+                            q.merges.push_back(ts);
+                        }
+                        break t;
+                    }
+                    q = CV.wait(q).unwrap();
+                }
+            };
+            let _busy = Busy::new();
+            task();
+        }
+    }
+
+    struct Job<R> {
+        out: Mutex<Vec<(usize, R)>>,
+        left: Mutex<usize>,
+        cv: Condvar,
+        cpu: AtomicU64,
+        dists: AtomicU64,
+        panicked: AtomicBool,
+    }
+
+    /// [`super::par_map`] on the pool: chunks of 16 items, round-robin with other merges'
+    /// chunks; the caller waits. Results in order, the CPU and distances of the chunks.
+    pub fn par_map<T: Sync, R: Send, F: Fn(&T) -> R + Sync>(
+        items: &[T],
+        f: &F,
+    ) -> (Vec<R>, u64, u64) {
+        const B: usize = 16;
+        start();
+        let chunks = items.len().div_ceil(B);
+        let job = Arc::new(Job {
+            out: Mutex::new(Vec::with_capacity(items.len())),
+            left: Mutex::new(chunks),
+            cv: Condvar::new(),
+            cpu: AtomicU64::new(0),
+            dists: AtomicU64::new(0),
+            panicked: AtomicBool::new(false),
+        });
+        let t_push = Instant::now();
+        let mut tasks: VecDeque<Task> = VecDeque::with_capacity(chunks);
+        for c in 0..chunks {
+            let (lo, hi) = (c * B, (c * B + B).min(items.len()));
+            let job = Arc::clone(&job);
+            let task: Box<dyn FnOnce() + Send + '_> = Box::new(move || {
+                let w = t_push.elapsed().as_nanos() as u64;
+                add(CHUNKS, 1);
+                add(CHUNK_QWAIT_NS, w);
+                max(CHUNK_QWAIT_MAX, w);
+                let c0 = super::thread_cpu_ns();
+                let d0 = super::mdist();
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    (lo..hi).map(|j| (j, f(&items[j]))).collect::<Vec<_>>()
+                }));
+                job.dists.fetch_add(super::mdist() - d0, Relaxed);
+                job.cpu.fetch_add(super::thread_cpu_ns() - c0, Relaxed);
+                match r {
+                    Ok(v) => job.out.lock().unwrap().extend(v),
+                    Err(_) => job.panicked.store(true, Relaxed),
+                }
+                let mut left = job.left.lock().unwrap();
+                *left -= 1;
+                if *left == 0 {
+                    job.cv.notify_all();
+                }
+            });
+            // SAFETY: the task borrows `items` and `f` only; this call waits below until every
+            // task of the job has run, so neither is dropped while a task can still use it.
+            tasks.push_back(unsafe {
+                std::mem::transmute::<Box<dyn FnOnce() + Send + '_>, Task>(task)
+            });
+        }
+        QUEUE.lock().unwrap().merges.push_back(tasks);
+        CV.notify_all();
+        let mut left = job.left.lock().unwrap();
+        while *left > 0 {
+            left = job.cv.wait(left).unwrap();
+        }
+        drop(left);
+        assert!(!job.panicked.load(Relaxed), "a pool merge chunk panicked");
+        let mut all = std::mem::take(&mut *job.out.lock().unwrap());
+        all.sort_unstable_by_key(|x| x.0);
+        (
+            all.into_iter().map(|x| x.1).collect(),
+            job.cpu.load(Relaxed),
+            job.dists.load(Relaxed),
+        )
+    }
+
+    /// `f` as a fold task on the pool, ahead of every merge chunk; the caller waits. Its result
+    /// and the ns it waited in the queue.
+    pub fn run_fold<R: Send>(f: impl FnOnce() -> R + Send) -> (R, u64) {
+        start();
+        type Slot<R> = Arc<(Mutex<Option<(std::thread::Result<R>, u64)>>, Condvar)>;
+        let slot: Slot<R> = Arc::new((Mutex::new(None), Condvar::new()));
+        let t_push = Instant::now();
+        let s2 = Arc::clone(&slot);
+        let task: Box<dyn FnOnce() + Send + '_> = Box::new(move || {
+            let w = t_push.elapsed().as_nanos() as u64;
+            add(FOLDS, 1);
+            add(FOLD_QWAIT_NS, w);
+            max(FOLD_QWAIT_MAX, w);
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+            *s2.0.lock().unwrap() = Some((r, w));
+            s2.1.notify_all();
+        });
+        // SAFETY: as in `par_map`: this call waits below until the task has run.
+        let task = unsafe { std::mem::transmute::<Box<dyn FnOnce() + Send + '_>, Task>(task) };
+        QUEUE.lock().unwrap().folds.push_back(task);
+        CV.notify_all();
+        let mut g = slot.0.lock().unwrap();
+        loop {
+            if let Some((r, w)) = g.take() {
+                drop(g);
+                return match r {
+                    Ok(v) => (v, w),
+                    Err(e) => std::panic::resume_unwind(e),
+                };
+            }
+            g = slot.1.wait(g).unwrap();
+        }
+    }
 }
 
 /// SPIKE W4: build main' from `input` (main and the consumed frozen graphs, all immutable), reading

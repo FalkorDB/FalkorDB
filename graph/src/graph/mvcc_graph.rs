@@ -613,6 +613,22 @@ impl MvccGraph {
             .collect()
     }
 
+    /// SPIKE BP: per native vector index of the published version: (key, [entries not in main,
+    /// the vector cap, frozen graphs, main live, W live]).
+    #[must_use]
+    pub fn vector_bp_state(&self) -> Vec<(String, [u64; 5])> {
+        let g = self.graph.load();
+        g.falkordb_index
+            .vector_sets()
+            .map(|(k, s)| {
+                (
+                    format!("{}.{}", k.0, k.1),
+                    [s.unfolded_vecs(), s.pl2_cap_vecs(), s.frozen.len() as u64, s.main.live(), s.w.live()],
+                )
+            })
+            .collect()
+    }
+
     /// SPIKE PL6: (entries not in main, the vector cap) of the first native vector index of the
     /// published version; (0, max) with none.
     #[must_use]

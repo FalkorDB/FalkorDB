@@ -202,6 +202,33 @@ pub fn graph_debug(
         // SPIKE PL10: `GRAPH.DEBUG VIDS <graph>`: per native vector index of the graph's published
         // version, [index, frozen graphs, W live, main's live ids: count, sum, sum of squares,
         // mixed xor], to compare a replica's index with its master's after the drain.
+        // SPIKE BP: `GRAPH.DEBUG VBP <graph>`: per native vector index of the graph's published
+        // version, [key, entries not in main, the vector cap, frozen graphs, main live, W live].
+        "VBP" => {
+            use crate::graph_core::ThreadedGraph;
+            use crate::redis_type::GRAPH_TYPE;
+            use parking_lot::RwLock;
+            use std::sync::Arc;
+            let mut a = args_iter;
+            let Some(name) = a.next() else {
+                return Err(ValkeyError::Str("VBP <graph>"));
+            };
+            let key = ctx.open_key(&name);
+            let Ok(Some(g)) = key.get_value::<Arc<RwLock<ThreadedGraph>>>(&GRAPH_TYPE) else {
+                return Ok(ValkeyValue::Null);
+            };
+            let rows = g.read().graph.vector_bp_state();
+            let int = |x: u64| ValkeyValue::Integer(i64::try_from(x).unwrap_or(i64::MAX));
+            Ok(ValkeyValue::Array(
+                rows.into_iter()
+                    .map(|(k, v)| {
+                        let mut out = vec![ValkeyValue::BulkString(k)];
+                        out.extend(v.into_iter().map(int));
+                        ValkeyValue::Array(out)
+                    })
+                    .collect(),
+            ))
+        }
         "VIDS" => {
             use crate::graph_core::ThreadedGraph;
             use crate::redis_type::GRAPH_TYPE;
@@ -255,6 +282,7 @@ pub fn graph_debug(
                     .chain(graph::index::falkordb::vector::pl::snapshot())
                     .chain(graph::index::falkordb::vector::pl9::snapshot())
                     .chain(graph::index::falkordb::vector::pl11::snapshot())
+                    .chain(graph::index::falkordb::vector::bp::snapshot())
                     .flat_map(|(n, c)| {
                         [
                             ValkeyValue::SimpleStringStatic(n),
