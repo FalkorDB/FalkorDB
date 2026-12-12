@@ -531,17 +531,24 @@ impl QuerySession {
         // the graph's write queue. Then the read lock goes and the GIL is taken, as before.
         let mvcc = pl9::on().then(|| Arc::clone(&guard.graph));
         let take_gil = move || {
+            // SPIKE ST: the planned wait is over; the watchdog counts from here.
+            graph::index::falkordb::vector::st::resume();
             drop(guard);
             let t_wait = std::time::Instant::now();
             (Gil::acquire(), t_wait)
         };
         let (gil, t_wait) = if let Some(mvcc) = mvcc {
             let pending = pl9::pending();
+            graph::index::falkordb::vector::st::pause();
             pl9::precommit_then(&pending, || mvcc.vector_levels(), holds_gil, take_gil, |g| g).1
         } else {
             take_gil()
         };
         let t_hold = std::time::Instant::now();
+        graph::index::falkordb::vector::st::ph_add(
+            graph::index::falkordb::vector::st::P_GIL,
+            t_hold.duration_since(t_wait).as_nanos() as u64,
+        );
         graph::index::falkordb::vector::w1::since(graph::index::falkordb::vector::w1::GIL_WAIT, t_wait);
         // Under the GIL no writer holds or waits for the write lock: every one waits
         // for it holding the GIL — a worker one slice at a time in `acquire_write`,
@@ -558,6 +565,7 @@ impl QuerySession {
         let rebased = w4::C[w4::REBASES].load(std::sync::atomic::Ordering::Relaxed) != rebases;
         drop(gil);
         let hold = t_hold.elapsed().as_nanos() as u64;
+        graph::index::falkordb::vector::st::ph_add(graph::index::falkordb::vector::st::P_HOLD, hold);
         if rebased {
             w4::add(w4::PUB_REB_NS, hold);
             w4::add(w4::PUB_REB_N, 1);

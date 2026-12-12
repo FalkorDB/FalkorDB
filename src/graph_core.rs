@@ -45,6 +45,7 @@ use crossfire::{
     mpsc::{List, unbounded_blocking},
 };
 use graph::index::falkordb::online_build::BuildHost;
+use graph::index::falkordb::vector::st;
 use graph::mvcc_stats::{self, Event};
 use graph::{
     effects::payload::take_effects_buffer,
@@ -654,6 +655,7 @@ pub fn execute_query(
     per_query_timeout: Option<i64>,
     admission: &mut Option<QueueSlot>,
 ) -> Result<ReadQueryResult, String> {
+    let _st_role = st::role("reader");
     let wall_start = Instant::now();
     let Plan {
         plan,
@@ -832,6 +834,7 @@ pub fn execute_query_write(
         match r {
             Err(WriteAttempt::Stale) => {
                 stale_runs += 1;
+                st::ph_add(st::P_STALE, 1);
                 mvcc_stats::record(Event::StaleRerun);
                 session = if stale_runs >= MAX_STALE_RETRIES || wasted >= SLOW_STALE_RUN {
                     mvcc_stats::record(Event::StaleRerunAsWriter);
@@ -1688,6 +1691,8 @@ pub fn finish_write(
     stats: &QueryStatistics,
 ) -> Result<(), WriteAbort> {
     use graph::index::falkordb::vector::pl9;
+    st::ph_set(st::P_FIN_IN, st::unix_ns());
+    let _st_out = StFinOut;
     let wq = WriteQueryOk::new(runtime, stats);
     let graph = session.graph_arc();
     // A concurrent writer holds no GIL and no write lock: it takes the GIL here, for the
@@ -1725,6 +1730,14 @@ pub fn finish_write(
             commit_and_replicate(tg, ctx, &key_name, runtime, wq, false)
         })
         .unwrap_or(Ok(()))
+}
+
+/// SPIKE ST: stamps the end of `finish_write` on every path out.
+struct StFinOut;
+impl Drop for StFinOut {
+    fn drop(&mut self) {
+        st::ph_set(st::P_FIN_OUT, st::unix_ns());
+    }
 }
 
 /// Discard a write that failed, leaving the published state as it was.
@@ -1785,11 +1798,13 @@ fn commit_and_replicate(
     //   that its version did not maintain. The closure checks both first and
     //   refuses the version (`WriteAbort::Stale`): the query runs again, its reply
     //   not sent yet.
+    let st_commit = st::time(st::P_COMMIT);
     let published = runtime.publish(|mut fork| {
         if concurrent {
             if g.graph.is_stale(&fork) || g.graph.read().has_redisearch_indexes() {
                 return Err(CommitError::Stale);
             }
+            let _t = st::time(st::P_REBASE);
             g.graph.rebase_onto_indexer_batches(&mut fork);
         }
         // SPIKE C1: the shared part of a native vector CREATE INDEX, now that the version is
@@ -1812,6 +1827,8 @@ fn commit_and_replicate(
         }
         Err(e) => unreachable!("a write query's version is current and verified by now: {e}"),
     }
+    drop(st_commit);
+    let _st_repl = st::time(st::P_REPL);
     // Signal the key as modified so WATCH gets triggered.
     unsafe { ffi::signal_modified_key(ctx.ctx, key_name.as_bytes()) };
 
@@ -1933,6 +1950,16 @@ pub fn process_write_queued_query(graph: &Arc<RwLock<ThreadedGraph>>) {
         // Dequeued: no longer counts as queued.
         drop(slot);
         let running_id = telemetry::transition_waiting_to_running(waiting_id);
+        // SPIKE ST: the write's phases, thread CPU and the process's faults; the watchdog
+        // samples the server when a small write runs long.
+        let _st_role = st::role("writer");
+        st::ph_reset();
+        let st_t0 = st::unix_ns();
+        let st_cpu0 = st::thread_cpu_ns();
+        let st_ru0 = st::rusage();
+        if st::on() && query.len() < (4 << 20) {
+            st::arm(st_t0);
+        }
         let write_start = Instant::now();
         let wait_ms = write_start.duration_since(enqueue_instant).as_secs_f64() * 1000.0;
         let ctx = unsafe { ffi::get_thread_safe_context(bc.inner) };
@@ -1966,8 +1993,15 @@ pub fn process_write_queued_query(graph: &Arc<RwLock<ThreadedGraph>>) {
         let mvcc = Arc::clone(&graph.read().graph);
         let door_ns = mvcc.wait_vector_cap();
         drop(mvcc);
+        let st_session = {
+            let t = Instant::now();
+            let s = QuerySession::begin(graph);
+            #[allow(clippy::cast_possible_truncation, reason = "spike")]
+            st::ph_set(st::P_BEGIN, t.elapsed().as_nanos() as u64);
+            s
+        };
         let res = execute_query_write(
-            QuerySession::begin(graph),
+            st_session,
             &ctx,
             &key_name,
             &query,
@@ -1981,6 +2015,7 @@ pub fn process_write_queued_query(graph: &Arc<RwLock<ThreadedGraph>>) {
             disable_tracking();
         }
         let write_wall_ms = write_start.elapsed().as_secs_f64() * 1000.0;
+        st::disarm();
         // SPIKE PL9: one row per queued write, with the folding log on: its time queued behind
         // other writes, its own waits (the door's, the pre-commit one), its vector entries and
         // its whole time from dequeue to the end of its publish.
@@ -1989,8 +2024,13 @@ pub fn process_write_queued_query(graph: &Arc<RwLock<ThreadedGraph>>) {
             if fc::on() && wc::on() {
                 let (pre_ns, entries) = pl9::last();
                 let queue_ns = write_start.duration_since(enqueue_instant).as_nanos();
+                let extra = if st::on() {
+                    st::write_row_extra(st_t0, st_cpu0, st_ru0)
+                } else {
+                    String::new()
+                };
                 fc::LOG.lock().unwrap().push(format!(
-                    "{{\"kind\":\"wq\",\"key\":\"{key_name}\",\"t_end\":{},\"queue_ns\":{queue_ns},\"door_ns\":{door_ns},\"pre_ns\":{pre_ns},\"entries\":{entries},\"run_ns\":{},\"ok\":{}}}",
+                    "{{\"kind\":\"wq\",\"key\":\"{key_name}\",\"t_end\":{},\"queue_ns\":{queue_ns},\"door_ns\":{door_ns},\"pre_ns\":{pre_ns},\"entries\":{entries},\"run_ns\":{},\"ok\":{}{extra}}}",
                     w4::unix_ns(),
                     (write_wall_ms * 1e6) as u64,
                     u8::from(res.is_ok())

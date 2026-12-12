@@ -533,6 +533,332 @@ pub mod mw {
     }
 }
 
+/// SPIKE ST: the stall trace. With `FALKORDB_ST=1`:
+/// - every drop of a native vector graph (`VectorIndex`: main, P, a sealed or frozen graph, W)
+///   whose records are its own and large, or that took over 1 ms, logs a `stdrop` row: the thread
+///   and its role, the time, the thread CPU, the size;
+/// - each queued write logs its phases in its `wq` row (`write_row_extra`);
+/// - a watchdog runs `/usr/bin/sample` on the server when a small write has run longer than
+///   `FALKORDB_ST_SAMPLE_MS` outside its planned pre-commit wait (`FALKORDB_ST_DIR`, at most
+///   `FALKORDB_ST_SAMPLE_MAX`).
+///
+/// The switch `FALKORDB_ST_ASYNC_DROP=1` hands every drop of a vector graph whose records are its
+/// own and large to one background thread (`stdrop`).
+pub mod st {
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicU64, AtomicU8, Ordering::Relaxed};
+    use std::sync::{Mutex, OnceLock, mpsc};
+
+    static ON: AtomicU8 = AtomicU8::new(255);
+    static ASYNC: AtomicU8 = AtomicU8::new(255);
+    fn flag(
+        cell: &AtomicU8,
+        var: &str,
+    ) -> bool {
+        let m = cell.load(Relaxed);
+        if m != 255 {
+            return m == 1;
+        }
+        let m = u8::from(std::env::var(var).is_ok_and(|v| v == "1"));
+        cell.store(m, Relaxed);
+        m == 1
+    }
+    #[must_use]
+    pub fn on() -> bool {
+        flag(&ON, "FALKORDB_ST")
+    }
+    #[must_use]
+    pub fn async_drop() -> bool {
+        flag(&ASYNC, "FALKORDB_ST_ASYNC_DROP")
+    }
+    #[must_use]
+    pub fn thread_cpu_ns() -> u64 {
+        super::thread_cpu_ns()
+    }
+    #[must_use]
+    pub fn unix_ns() -> u64 {
+        super::w4::unix_ns()
+    }
+
+    pub const P_GIL: usize = 0;
+    pub const P_HOLD: usize = 1;
+    pub const P_REBASE: usize = 2;
+    pub const P_PREPARE: usize = 3;
+    pub const P_PUBLISH: usize = 4;
+    pub const P_MERGES: usize = 5;
+    pub const P_COMMIT: usize = 6;
+    pub const P_REPL: usize = 7;
+    pub const P_FIN_IN: usize = 8;
+    pub const P_FIN_OUT: usize = 9;
+    pub const P_DROP_NS: usize = 10;
+    pub const P_DROP_N: usize = 11;
+    pub const P_STALE: usize = 12;
+    pub const P_BEGIN: usize = 13;
+    pub const NPH: usize = 14;
+    const PH_NAMES: [&str; NPH] = [
+        "gil_ns", "hold_ns", "rebase_ns", "prepare_ns", "mvpub_ns", "mstart_ns", "commit_ns",
+        "repl_ns", "fin_in", "fin_out", "drop_ns", "drop_n", "stale", "begin_ns",
+    ];
+
+    thread_local! {
+        static ROLE: Cell<&'static str> = const { Cell::new("") };
+        static PH: [Cell<u64>; NPH] = const { [const { Cell::new(0) }; NPH] };
+        static ARMED: Cell<bool> = const { Cell::new(false) };
+    }
+    pub fn ph_reset() {
+        PH.with(|p| {
+            for c in p {
+                c.set(0);
+            }
+        });
+    }
+    pub fn ph_add(
+        i: usize,
+        v: u64,
+    ) {
+        PH.with(|p| p[i].set(p[i].get() + v));
+    }
+    pub fn ph_set(
+        i: usize,
+        v: u64,
+    ) {
+        PH.with(|p| p[i].set(v));
+    }
+    #[must_use]
+    pub fn ph(i: usize) -> u64 {
+        PH.with(|p| p[i].get())
+    }
+    /// Time a scope into phase `i` of this thread's write.
+    pub struct PhT(usize, std::time::Instant);
+    #[must_use]
+    pub fn time(i: usize) -> PhT {
+        PhT(i, std::time::Instant::now())
+    }
+    impl Drop for PhT {
+        #[allow(clippy::cast_possible_truncation, reason = "spike")]
+        fn drop(&mut self) {
+            ph_add(self.0, self.1.elapsed().as_nanos() as u64);
+        }
+    }
+
+    /// The thread's role until the guard drops.
+    pub struct Role(&'static str);
+    #[must_use]
+    pub fn role(r: &'static str) -> Role {
+        Role(ROLE.with(|c| c.replace(r)))
+    }
+    impl Drop for Role {
+        fn drop(&mut self) {
+            ROLE.with(|c| c.set(self.0));
+        }
+    }
+    #[must_use]
+    pub fn tid() -> u64 {
+        #[allow(unused_mut)]
+        let mut t = 0u64;
+        #[cfg(target_os = "macos")]
+        unsafe {
+            libc::pthread_threadid_np(libc::pthread_self(), &raw mut t);
+        }
+        t
+    }
+    fn who() -> String {
+        let r = ROLE.with(Cell::get);
+        let cur = std::thread::current();
+        format!(
+            "\"role\":\"{}\",\"thread\":\"{}\",\"tid\":{}",
+            if r.is_empty() { "?" } else { r },
+            cur.name().unwrap_or(""),
+            tid()
+        )
+    }
+
+    /// Process-wide (minor faults, major faults, voluntary, involuntary context switches).
+    #[must_use]
+    pub fn rusage() -> [i64; 4] {
+        let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
+        unsafe { libc::getrusage(libc::RUSAGE_SELF, &raw mut ru) };
+        [ru.ru_minflt, ru.ru_majflt, ru.ru_nvcsw, ru.ru_nivcsw]
+    }
+
+    /// The extra fields of a write's `wq` row: its phases, its thread CPU, and the process's
+    /// faults and context switches over it.
+    #[must_use]
+    pub fn write_row_extra(
+        t_start: u64,
+        cpu0: u64,
+        ru0: [i64; 4],
+    ) -> String {
+        let cpu = thread_cpu_ns().saturating_sub(cpu0);
+        let ru = rusage();
+        let mut s = format!(
+            ",\"t_start\":{t_start},\"tid\":{},\"cpu_ns\":{cpu},\"minflt\":{},\"majflt\":{},\"nvcsw\":{},\"nivcsw\":{}",
+            tid(),
+            ru[0] - ru0[0],
+            ru[1] - ru0[1],
+            ru[2] - ru0[2],
+            ru[3] - ru0[3]
+        );
+        PH.with(|p| {
+            for (n, c) in PH_NAMES.iter().zip(p) {
+                s.push_str(&format!(",\"{n}\":{}", c.get()));
+            }
+        });
+        s
+    }
+
+    /// One drop of a vector graph, timed by the caller.
+    #[allow(clippy::too_many_arguments, clippy::cast_possible_truncation, reason = "spike")]
+    pub fn log_drop(
+        what: &str,
+        t0: std::time::Instant,
+        c0: u64,
+        slots: usize,
+        live: u64,
+        span: u32,
+        own: bool,
+    ) {
+        let ns = t0.elapsed().as_nanos() as u64;
+        let cpu = thread_cpu_ns().saturating_sub(c0);
+        ph_add(P_DROP_NS, ns);
+        ph_add(P_DROP_N, 1);
+        if ns < 1_000_000 && !(own && slots >= 10_000) {
+            return;
+        }
+        super::fc::LOG.lock().unwrap().push(format!(
+            "{{\"kind\":\"stdrop\",\"what\":\"{what}\",{},\"t_end\":{},\"ns\":{ns},\"cpu_ns\":{cpu},\"slots\":{slots},\"live\":{live},\"span\":{span},\"own\":{}}}",
+            who(),
+            unix_ns(),
+            u8::from(own)
+        ));
+    }
+
+    pub type Parts = Box<dyn std::any::Any + Send>;
+    static TX: OnceLock<Mutex<mpsc::Sender<(Parts, usize, u64, u32)>>> = OnceLock::new();
+    /// Hand a graph's parts to the background dropper.
+    pub fn defer(
+        parts: Parts,
+        slots: usize,
+        live: u64,
+        span: u32,
+    ) {
+        let tx = TX.get_or_init(|| {
+            let (tx, rx) = mpsc::channel::<(Parts, usize, u64, u32)>();
+            std::thread::Builder::new()
+                .name("stdrop".into())
+                .spawn(move || {
+                    let _r = role("bgdrop");
+                    while let Ok((p, slots, live, span)) = rx.recv() {
+                        let t0 = std::time::Instant::now();
+                        let c0 = thread_cpu_ns();
+                        drop(p);
+                        log_drop("vindex_bg", t0, c0, slots, live, span, true);
+                    }
+                })
+                .expect("the st drop thread");
+            Mutex::new(tx)
+        });
+        let _ = tx.lock().unwrap().send((parts, slots, live, span));
+    }
+
+    // ---- the watchdog sampler ----
+    /// One slot per writer thread (a graph's writes run on one thread at a time, but two graphs'
+    /// writers run at once), so one writer's disarm does not hide another's stall.
+    const NSLOT: usize = 32;
+    static RUN_SINCE: [AtomicU64; NSLOT] = [const { AtomicU64::new(0) }; NSLOT];
+    static SAMPLED: [AtomicU64; NSLOT] = [const { AtomicU64::new(0) }; NSLOT];
+    static NEXT_SLOT: AtomicU64 = AtomicU64::new(0);
+    static N_SAMPLES: AtomicU64 = AtomicU64::new(0);
+    static WATCH: OnceLock<()> = OnceLock::new();
+    thread_local! {
+        static SLOT: Cell<usize> = const { Cell::new(usize::MAX) };
+    }
+    #[allow(clippy::cast_possible_truncation, reason = "spike")]
+    fn slot() -> usize {
+        SLOT.with(|s| {
+            if s.get() == usize::MAX {
+                s.set(NEXT_SLOT.fetch_add(1, Relaxed) as usize % NSLOT);
+            }
+            s.get()
+        })
+    }
+    /// A small write starts its run (`since`, unix ns).
+    pub fn arm(since: u64) {
+        start_watchdog();
+        ARMED.with(|a| a.set(true));
+        RUN_SINCE[slot()].store(since, Relaxed);
+    }
+    pub fn disarm() {
+        ARMED.with(|a| a.set(false));
+        RUN_SINCE[slot()].store(0, Relaxed);
+    }
+    /// The planned wait starts: the watchdog does not count it.
+    pub fn pause() {
+        if ARMED.with(Cell::get) {
+            RUN_SINCE[slot()].store(0, Relaxed);
+        }
+    }
+    pub fn resume() {
+        if ARMED.with(Cell::get) {
+            RUN_SINCE[slot()].store(unix_ns(), Relaxed);
+        }
+    }
+    fn start_watchdog() {
+        WATCH.get_or_init(|| {
+            let ms: u64 = std::env::var("FALKORDB_ST_SAMPLE_MS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+            if ms == 0 {
+                return;
+            }
+            let max: u64 = std::env::var("FALKORDB_ST_SAMPLE_MAX")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(8);
+            let dir = std::env::var("FALKORDB_ST_DIR").unwrap_or_else(|_| "/tmp".into());
+            std::thread::Builder::new()
+                .name("stwatch".into())
+                .spawn(move || {
+                    let pid = std::process::id().to_string();
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                        let now = unix_ns();
+                        let Some((i, s)) = (0..NSLOT)
+                            .map(|i| (i, RUN_SINCE[i].load(Relaxed)))
+                            .find(|&(i, s)| {
+                                s != 0
+                                    && SAMPLED[i].load(Relaxed) != s
+                                    && now.saturating_sub(s) >= ms * 1_000_000
+                            })
+                        else {
+                            continue;
+                        };
+                        SAMPLED[i].store(s, Relaxed);
+                        let n = N_SAMPLES.fetch_add(1, Relaxed);
+                        super::fc::LOG.lock().unwrap().push(format!(
+                            "{{\"kind\":\"stsample\",\"slot\":{i},\"since\":{s},\"t_trigger\":{now},\"n\":{n},\"sampled\":{}}}",
+                            u8::from(n < max)
+                        ));
+                        if n >= max {
+                            continue;
+                        }
+                        let file = format!("{dir}/stall_{s}.txt");
+                        if let Ok(mut child) = std::process::Command::new("/usr/bin/sample")
+                            .args([pid.as_str(), "1", "1", "-mayDie", "-file", file.as_str()])
+                            .stdout(std::process::Stdio::null())
+                            .stderr(std::process::Stdio::null())
+                            .spawn()
+                        {
+                            std::thread::spawn(move || child.wait());
+                        }
+                    }
+                })
+                .expect("the st watchdog");
+        });
+    }
+}
+
 /// SPIKE MF: folding in the server path. While a merge into main runs, the frozen graphs it did
 /// not take are folded, one at a time on the builder's pool, into one pending graph P (FC1's
 /// fold: a copy of the oldest, then the next graph's tombstones and live records through W's own
@@ -4546,6 +4872,34 @@ pub struct VectorIndex {
     pub span: u32,
     /// SPIKE PL: claim, ready and freeze time (not copied by a clone).
     pub pl: PlMark,
+}
+
+/// SPIKE ST: every drop of a vector graph is timed (`st::log_drop`); with the switch, a graph
+/// whose records are its own and large goes to the background dropper instead.
+impl Drop for VectorIndex {
+    fn drop(&mut self) {
+        if !st::on() {
+            return;
+        }
+        let own = Arc::strong_count(&self.recs.root) == 1;
+        let (slots, live, span) = (self.recs.count, self.live, self.span);
+        let t0 = std::time::Instant::now();
+        let c0 = st::thread_cpu_ns();
+        let parts = (
+            std::mem::replace(&mut self.recs, Records::new(0)),
+            std::mem::replace(&mut self.ghosts, Records::new(0)),
+            std::mem::replace(&mut self.indeg, CowVec::new(0)),
+            std::mem::replace(&mut self.pdeg, CowVec::new(0)),
+            std::mem::take(&mut self.dead),
+        );
+        if st::async_drop() && own && slots >= 10_000 {
+            st::defer(Box::new(parts), slots, live, span);
+            st::log_drop("vindex_handoff", t0, c0, slots, live, span, own);
+            return;
+        }
+        drop(parts);
+        st::log_drop("vindex", t0, c0, slots, live, span, own);
+    }
 }
 
 impl VectorIndex {

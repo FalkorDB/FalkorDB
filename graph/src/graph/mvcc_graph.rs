@@ -212,12 +212,27 @@ impl MvccGraph {
         {
             crate::index::falkordb::vector::w4::add(crate::index::falkordb::vector::w4::UNDONE, 1);
         }
-        Self::prepare(&published, &mut fork, true)?;
+        {
+            use crate::index::falkordb::vector::st;
+            let _t = st::time(st::P_PREPARE);
+            Self::prepare(&published, &mut fork, true)?;
+        }
         // The indexes to build, asked of the version this one replaces before it is replaced.
         let to_build = fork.indexes_to_build_since(&published);
-        let version = self.publish(&published, Arc::new(fork))?;
+        // SPIKE ST: the publish, and the release of this thread's handle on the old version.
+        let version = {
+            use crate::index::falkordb::vector::st;
+            let _t = st::time(st::P_PUBLISH);
+            let v = self.publish(&published, Arc::new(fork))?;
+            drop(published);
+            v
+        };
         // SPIKE W4: start a merge of each vector index that wants one and has none running.
-        self.start_vector_merges(&version);
+        {
+            use crate::index::falkordb::vector::st;
+            let _t = st::time(st::P_MERGES);
+            self.start_vector_merges(&version);
+        }
         // Each `Building` index this version brings in, new or created again, starts its build: a
         // job per generation, started only by the commit that brings it in, so a commit made during
         // the build, an indexer batch's included, starts nothing.

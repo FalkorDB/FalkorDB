@@ -666,6 +666,7 @@ pub(crate) fn pl_push(
 /// SPIKE PL: a folder: fold tasks in queue order; folder 0, when idle for 200 ms, runs the
 /// quiet-second check.
 fn pl_folder(i: usize) {
+    let _st_role = super::vector::st::role("folder");
     loop {
         let task = {
             let mut q = PL_Q.lock().unwrap();
@@ -859,6 +860,7 @@ fn run_vector_merge(
     key: &super::falkordb_index::IndexKey,
     pl_run: Option<Vec<Arc<super::vector::VectorIndex>>>,
 ) {
+    let _st_role = super::vector::st::role("merger");
     use super::vector::{self, w4};
     let Some(mvcc) = graph.upgrade() else {
         return;

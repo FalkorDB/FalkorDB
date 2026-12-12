@@ -1,0 +1,3 @@
+de03f0063f440eaf2dbfcfd7674f3a19dfdb432cbf37dc1b56472b6f99655aa9  /private/tmp/claude-501/s/569783219485/scratchpad/st/st.so
+built 17:21:31-17:22:18 IST by cargo +1.100.0 build --release from the source of this commit; target/release/libfalkordb.dylib copied to st.so
+strings in st.so (grep -c -a -F): kind":"stdrop 1, stsample 1, FALKORDB_ST_ASYNC_DROP 1, "slot": 1, vindex_handoff 1, FALKORDB_ST_SAMPLE_MS 1
