@@ -196,10 +196,7 @@ mod tests {
         let bytes = [0u8; 64];
         let r = BufferedReader::from_slice(&bytes);
         let err = tensor_count(&r, &hdr).unwrap_err();
-        assert!(
-            err.contains("exceeds") || err.contains("claims"),
-            "unexpected error: {err}"
-        );
+        assert!(err.contains("exceeds"), "unexpected error: {err}");
 
         let mut w = VecWriter::new();
         w.write_unsigned((1 << 20) + 2); // more label matrices than the header's labels
@@ -229,10 +226,10 @@ mod tests {
         let bytes = w.into_vec();
         let mut r = BufferedReader::from_slice(&bytes);
         let mut store = AttributeStore::with_id_bound(8);
-        // The loop ends at the end of the payload.
+        // The attribute count is refused before its loop: no bytes are left for it.
         let err = store.decode_with_count(&mut r, 1, 1).unwrap_err();
         assert!(
-            err.contains("end of data") || err.contains("bytes left"),
+            err.contains("attribute count 1 exceeds the 0 bytes left"),
             "unexpected error: {err}"
         );
 
@@ -241,10 +238,7 @@ mod tests {
         let err = AttributeStore::with_id_bound(8)
             .decode_with_count(&mut r, u64::MAX, 1)
             .unwrap_err();
-        assert!(
-            err.contains("exceeds") || err.contains("claims"),
-            "unexpected error: {err}"
-        );
+        assert!(err.contains("exceeds"), "unexpected error: {err}");
     }
 
     /// The payload ending is an error, not a call into Redis with no handle.

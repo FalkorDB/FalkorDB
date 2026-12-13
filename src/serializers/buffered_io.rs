@@ -165,14 +165,6 @@ impl Reader for BufferedReader {
         self.read_unsigned()
     }
 
-    /// Known only for a reader over a slice (`from_slice`, a `GRAPH.RESTORE` payload): a reader
-    /// over an RDB holds one chunk and is handed the next by Redis.
-    fn remaining(&self) -> Option<usize> {
-        self.rdb
-            .is_null()
-            .then(|| self.buf.len().saturating_sub(self.pos))
-    }
-
     fn read_signed(&mut self) -> Result<i64, String> {
         self.read_signed()
     }
@@ -183,6 +175,14 @@ impl Reader for BufferedReader {
 
     fn read_buffer(&mut self) -> Result<Vec<u8>, String> {
         self.read_buffer()
+    }
+
+    fn remaining(&self) -> Option<usize> {
+        // A slice-backed reader holds the whole payload. A stream reader holds
+        // one chunk of it, which says nothing about what follows.
+        self.rdb
+            .is_null()
+            .then(|| self.buf.len().saturating_sub(self.pos))
     }
 }
 
@@ -205,14 +205,11 @@ impl BufferedReader {
 
     /// Load the next chunk from Redis.
     fn load_chunk(&mut self) -> Result<(), String> {
-        // A reader over a byte slice (`from_slice`) has no Redis handle: past its last byte there
-        // is nothing to load, and asking Redis through a null one killed the server on a
-        // `GRAPH.RESTORE` payload cut between two values.
+        // Readers built with `from_slice` have no Redis IO handle, so there is
+        // no next chunk to load. Reaching this point means the payload ended
+        // early. Calling into Redis with the null handle crashes the server.
         if self.rdb.is_null() {
-            return Err(format!(
-                "BufferedReader: payload ends at {} bytes, more is needed",
-                self.buf.len()
-            ));
+            return Err("BufferedReader: unexpected end of data".to_string());
         }
         let chunk = raw::load_string_buffer(self.rdb)
             .map_err(|e| format!("BufferedReader: load chunk: {e}"))?;

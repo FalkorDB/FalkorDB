@@ -1543,7 +1543,7 @@ impl Decode<19> for AttributeStore {
             // Reserved for the attributes the entity says it has, so a load does not regrow this
             // once per entity; refused first when the payload cannot hold that many.
             let mut entries: Vec<(u16, Value)> = Vec::new();
-            reserve_entries(&mut entries, &*r, attr_count)?;
+            reserve_entries(&mut entries, r, "attribute", attr_count, 16)?;
             for _ in 0..attr_count {
                 // Narrow with `try_from`, not `as`: the id is a u64 on the wire, and
                 // truncating first would turn an encoded 65_536 into 0, which then
@@ -2242,7 +2242,7 @@ mod tests {
         dict.insert(&ArcStr::from("a"));
         assert_eq!(
             store.decode_with_count(&mut r, 1, dict.len()).unwrap_err(),
-            "vector data truncated"
+            "vector dim 4294967295 exceeds its buffer"
         );
     }
 
