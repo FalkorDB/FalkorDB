@@ -2108,8 +2108,8 @@ class testIndexScanFlow():
 
             q = "MATCH (n:F) WHERE n.k IN $ls RETURN count(n)"
             plan = str(g.explain(q, {'ls': ['key1']}))
-            self.env.assertContains('Node By Index Scan', plan)
-            self.env.assertNotContains('Filter', plan)
+            assert 'Node By Index Scan' in plan
+            assert 'Filter' not in plan
 
             # Served by the index, and by the scan when the index declines the list: every
             # answer must be the one an unindexed scan gives.
@@ -2117,23 +2117,23 @@ class testIndexScanFlow():
                        [None], ['key4', 7], ['key5', 1.5], ['key6', ['x']]):
                 got = g.query("MATCH (n:F) WHERE n.k IN $ls RETURN n.k ORDER BY n.k", {'ls': ls})
                 want = g.query("MATCH (n:F) WHERE (n.k + '') IN $ls RETURN n.k ORDER BY n.k", {'ls': ls})
-                self.env.assertEqual(got.result_set, want.result_set, message=str(ls))
+                assert got.result_set == want.result_set, str(ls)
 
             for attr, ls in (('n', [1, 2.0, 1000]), ('n', [9007199254740993, 3]),
                              ('n', [3, 4, 3]), ('n', [1.0]), ('n', [None, 5])):
                 got = g.query(f"MATCH (n:F) WHERE n.{attr} IN $ls RETURN n.{attr} ORDER BY n.{attr}", {'ls': ls})
                 want = g.query(f"MATCH (n:F) WHERE (n.{attr} + 0) IN $ls RETURN n.{attr} ORDER BY n.{attr}", {'ls': ls})
-                self.env.assertEqual(got.result_set, want.result_set, message=str(ls))
+                assert got.result_set == want.result_set, str(ls)
 
             # An int past 2^53 takes the scan's own check. (A parameter cannot hold a date or a
             # point: `evaluate_param` rejects function calls, so the index only ever sees
             # scalars, lists and maps here.)
             res = g.query("MATCH (n:F) WHERE n.d IN $ls RETURN n.n ORDER BY n.n",
                           {'ls': [9007199254740993]})
-            self.env.assertEqual(res.result_set, [[2000]])
+            assert res.result_set == [[2000]]
             res = g.query("MATCH (n:F) WHERE n.n IN $ls RETURN n.n ORDER BY n.n",
                           {'ls': [{'a': 1}, [1], 3]})
-            self.env.assertEqual(res.result_set, [[3]])
+            assert res.result_set == [[3]]
 
             # `true`/`false` share a key with 1/0 in the index; neither kind may answer the other.
             g.query("CREATE (:B {v: 1}), (:B {v: 0}), (:B {v: true}), (:B {v: false}), (:B {v: 2})")
@@ -2141,15 +2141,15 @@ class testIndexScanFlow():
             for ls in ([True], [False], [1], [0], [True, 2], [1, False], [0.0], [1.0], [True, 1]):
                 got = g.query("MATCH (n:B) WHERE n.v IN $ls RETURN n.v, toString(n.v) ORDER BY n.v", {'ls': ls})
                 want = g.query("MATCH (n:B) WHERE coalesce(n.v) IN $ls RETURN n.v, toString(n.v) ORDER BY n.v", {'ls': ls})
-                self.env.assertEqual(got.result_set, want.result_set, message=str(ls))
+                assert got.result_set == want.result_set, str(ls)
                 lit = "[" + ",".join(str(x).lower() for x in ls) + "]"
                 got = g.query(f"MATCH (n:B) WHERE n.v IN {lit} RETURN n.v, toString(n.v) ORDER BY n.v")
-                self.env.assertEqual(got.result_set, want.result_set, message=lit)
+                assert got.result_set == want.result_set, lit
 
             res = g.query("MATCH (n:B) WHERE n.v IN $ls RETURN toString(n.v) ORDER BY n.v", {'ls': [True]})
-            self.env.assertEqual(res.result_set, [['true']])
+            assert res.result_set == [['true']]
             res = g.query("MATCH (n:B) WHERE n.v IN $ls RETURN toString(n.v) ORDER BY n.v", {'ls': [1]})
-            self.env.assertEqual(res.result_set, [['1']])
+            assert res.result_set == [['1']]
 
             # A write staged earlier in the query moves a node out of the list; the index still
             # holds its old key, so the scan has to read the new value (the same for `=` and a
@@ -2164,7 +2164,7 @@ class testIndexScanFlow():
                 got = g.query(q.format(pred), {'ls': [1, 2]})
                 g.query("MATCH (n:S) SET n.v = 1")
                 want = g.query(q.format(pred.replace("n.v", "coalesce(n.v)")), {'ls': [1, 2]})
-                self.env.assertEqual(got.result_set, want.result_set, message=pred)
+                assert got.result_set == want.result_set, pred
 
             # i64::MIN shares an f64 key with its neighbours, so the index cannot answer it.
             lo = -9223372036854775808
@@ -2172,8 +2172,7 @@ class testIndexScanFlow():
             for ls in ([lo], [lo + 1], [lo, 3]):
                 got = g.query("MATCH (n:F) WHERE n.n IN $ls RETURN n.n ORDER BY n.n", {'ls': ls})
                 want = g.query("MATCH (n:F) WHERE (n.n + 0) IN $ls RETURN n.n ORDER BY n.n", {'ls': ls})
-                self.env.assertEqual(got.result_set, want.result_set, message=str(ls))
-            self.env.assertEqual(
-                g.query(f"MATCH (n:F) WHERE n.n IN [{lo}] RETURN n.n").result_set, [[lo]])
+                assert got.result_set == want.result_set, str(ls)
+            assert g.query(f"MATCH (n:F) WHERE n.n IN [{lo}] RETURN n.n").result_set == [[lo]]
         finally:
             g.delete()
