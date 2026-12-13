@@ -62,6 +62,7 @@
 //! - [`graph::graphblas`]: GraphBLAS FFI bindings (auto-generated)
 //! - [`index`]: Index types, management, and RediSearch FFI bindings
 //! - [`locks`]: The lock seam the host provides (escalate a query to writer mode)
+//! - [`mvcc_stats`]: Counts of MVCC write and index build outcomes, for concurrency tests
 //! - [`runtime`]: Query execution engine and built-in functions
 //! - [`storage`]: Shared storage seam (per-store backend registry; an in-memory
 //!   backend by default, an alternate backend swapped in by a statically-linked add-on)
@@ -78,6 +79,7 @@ pub mod graph;
 pub mod identifier_limits;
 pub mod index;
 pub mod locks;
+pub mod mvcc_stats;
 pub mod narrow_int;
 pub mod parser;
 pub mod planner;

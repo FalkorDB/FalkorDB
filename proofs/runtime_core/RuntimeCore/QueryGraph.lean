@@ -396,4 +396,30 @@ theorem upgrade_read_panics {G : Type} (esc : G → Except String Unit × G) (g 
     upgradeToWrite esc (new (QueryGraph.published g)) = .panic := by
   simp [upgradeToWrite, graphMut, new, borrowMut]
 
+/-! ### `upgrade_to_commit` (#4133) -/
+
+/-- `Runtime::upgrade_to_commit`: the host's `upgrade_to_write(fork, shared)` with
+`shared = !pending.deferred_docs.is_empty()` (`docsEmpty`); the `pending` borrow ends before
+`graph_mut()`. `Runtime::upgrade_to_write` is `upgradeToWrite (esc true)`. -/
+def upgradeToCommit {G : Type} (esc : Bool → G → Except String Unit × G) (docsEmpty : Bool)
+    (rt : Rt G) : R (Except String Unit × Rt G) :=
+  upgradeToWrite (esc (!docsEmpty)) rt
+
+/-- The host sees exactly the fork, and `shared` iff there are RediSearch documents to publish. -/
+theorem upgradeToCommit_spec {G : Type} (esc : Bool → G → Except String Unit × G) (d : Bool) (f : G) :
+    upgradeToCommit esc d (new (QueryGraph.fork f)) =
+      .ok ((esc (!d) f).1, { (new (QueryGraph.fork f)) with fork := some (esc (!d) f).2 }) :=
+  upgrade_spec (esc (!d)) f
+
+/-- With documents to publish it is `upgrade_to_write` (`shared = true`). -/
+theorem upgradeToCommit_docs {G : Type} (esc : Bool → G → Except String Unit × G) (rt : Rt G) :
+    upgradeToCommit esc false rt = upgradeToWrite (esc true) rt := rfl
+
+theorem upgradeToCommit_release {G : Type} (esc : Bool → G → Except String Unit × G) (d : Bool)
+    (rt rt' : Rt G) (r : Except String Unit) (h : upgradeToCommit esc d rt = .ok (r, rt')) :
+    rt'.forkB = .shared 0 := upgrade_release _ rt rt' r h
+
+theorem upgradeToCommit_read_panics {G : Type} (esc : Bool → G → Except String Unit × G) (d : Bool) (g : G) :
+    upgradeToCommit esc d (new (QueryGraph.published g)) = .panic := upgrade_read_panics _ g
+
 end RuntimeCore.QG

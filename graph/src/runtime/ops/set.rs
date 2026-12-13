@@ -14,7 +14,7 @@
 
 use arcstr::ArcStr;
 
-use once_cell::unsync::OnceCell;
+use std::cell::OnceCell;
 
 use crate::graph::graph::{LabelId, NodeId, RelationshipId};
 use crate::parser::ast::{ExprIR, SetItem, Variable};
@@ -147,7 +147,6 @@ impl Runtime<'_> {
         Ok(())
     }
 
-    #[allow(clippy::too_many_lines)]
     fn set_inner<R: RowView + ?Sized>(
         &self,
         items: &Vec<SetItem<LabelId, Variable>>,

@@ -450,6 +450,15 @@ pub enum ApplyError {
     /// failures distinguishable from the graph's.
     #[error("{0}")]
     Graph(String),
+
+    /// Applied beside the readers ([`EffectsPayload::apply_beside_readers`]), the buffer
+    /// reached a record that changes what every version shares — an index or a constraint.
+    /// Refused before that record touched anything: the caller drops the version and applies
+    /// the buffer again holding the write lock. Not a divergence.
+    ///
+    /// [`EffectsPayload::apply_beside_readers`]: crate::effects::EffectsPayload::apply_beside_readers
+    #[error("the effects buffer changes an index or a constraint, which needs the write lock")]
+    NeedsWriteLock,
 }
 
 /// What an id names locally, rendered for the `IdMismatch` message.

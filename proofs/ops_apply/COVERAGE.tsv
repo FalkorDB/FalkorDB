@@ -52,7 +52,7 @@ graph/src/runtime/ops/set.rs	new	40	PROVEN	SetRemove.SetSt.new: setNew_spec
 graph/src/runtime/ops/set.rs	next	59	PROVEN	SetRemove.opNext: opNext_spec
 graph/src/runtime/ops/set.rs	set_batch	76	PROVEN	SetRemove.perRow: perRow_spec
 graph/src/runtime/ops/set.rs	resolve_set_items	96	PROVEN	SetRemove.resolveItems: resolveItems_length, resolveItems_attr
-graph/src/runtime/ops/set.rs	set_inner	151	PROVEN	SetRemove.setAttrItem/setProp/setFrom/clearForReplace/setLabelItem: setProp_spec, setAll_get, setFrom_replace, setFrom_merge_keeps, setAttrItem_replace_shapes (#3524: every branch clears; all six shapes), setAttrItem_spec, setLabelItem_live; fixed by #3524 af45ca776: fixed3524_clears_pending
+graph/src/runtime/ops/set.rs	set_inner	150	PROVEN	SetRemove.setAttrItem/setProp/setFrom/clearForReplace/setLabelItem: setProp_spec, setAll_get, setFrom_replace, setFrom_merge_keeps, setAttrItem_replace_shapes (#3524: every branch clears; all six shapes), setAttrItem_spec, setLabelItem_live; fixed by #3524 af45ca776: fixed3524_clears_pending
 graph/src/runtime/ops/set.rs	clear_node_attrs_for_replace	125	PROVEN	SetRemove.clearForReplace: setFrom_replace (staged and committed keys gone before the source is written), fixed3524_clears_pending
 graph/src/runtime/ops/set.rs	clear_relationship_attrs_for_replace	138	PROVEN	SetRemove.clearForReplace: setFrom_replace, setAttrItem_replace_shapes (relationship targets), fixed3524_clears_pending
 graph/src/runtime/ops/remove.rs	new	30	PROVEN	SetRemove.RemoveSt.new: removeNew_spec

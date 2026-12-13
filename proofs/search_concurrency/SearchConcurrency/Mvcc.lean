@@ -580,7 +580,8 @@ theorem reader_cannot_commit : ∀ t, ((step (fun _ => true) init (.forkW 1)).bi
 /-! ## The MULTI write while a queued write matches
 
 Queued write `1` forks as a reader and matches; an inline writer `0` (`MULTI`/`EXEC`,
-`query_sync` → `begin_writer`, main thread, GIL and write lock) runs in that window. -/
+`query_sync`, main thread, GIL; since #4133 `QuerySession::begin` then `escalate` to the write
+lock, `escalate 0` here) runs in that window. -/
 
 def run (s : S) : List Ev → Option S
   | [] => some s

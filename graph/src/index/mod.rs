@@ -1131,10 +1131,9 @@ impl Index {
 
             // Create the special NONE_INDEXABLE_FIELDS tag field used for
             // attribute-existence queries and reported in db.indexes() info.
-            let none_field = CString::new("NONE_INDEXABLE_FIELDS").unwrap();
             let field_id = RediSearch_CreateField(
                 self.rs_ptr(),
-                none_field.as_ptr(),
+                c"NONE_INDEXABLE_FIELDS".as_ptr(),
                 RSFLDTYPE_TAG,
                 RSFLDOPT_NONE,
             );
@@ -1536,6 +1535,15 @@ impl Index {
     }
 
     // --- fields ---
+
+    /// Whether RediSearch holds any field of this index: a Fulltext or Vector one. A Range field
+    /// is the native index's, so an index of Range fields only has nothing in RediSearch.
+    #[must_use]
+    pub fn has_redisearch_field(&self) -> bool {
+        self.fields
+            .values()
+            .any(|fields| fields.iter().any(|f| f.ty != IndexType::Range))
+    }
 
     /// Check if any field has the Fulltext index type.
     #[must_use]

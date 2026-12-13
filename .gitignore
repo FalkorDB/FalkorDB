@@ -60,6 +60,8 @@ logs/
 *.profile.json.gz
 profile.json.gz
 day6_*.json
+# tests/mvcc_history.py: the report a failing MVCC history run writes
+mvcc-history-*.json
 falkordb-arm.so
 rust_out
 _thread_bench_data/

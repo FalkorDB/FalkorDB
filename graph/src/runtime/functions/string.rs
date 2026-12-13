@@ -21,8 +21,6 @@
 //!  string.replaceRegEx(...)   string_replace_reg_ex()
 //! ```
 
-#![allow(clippy::unnecessary_wraps)]
-
 use super::{FnType, Functions, Type};
 use crate::runtime::{runtime::Runtime, string_pool, value::Value};
 use arcstr::ArcStr;

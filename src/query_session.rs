@@ -10,6 +10,12 @@
 //! * **Writer** — the GIL *and* the per-graph write lock, entered on the first
 //!   mutation ([`QuerySession::upgrade_to_write`]) and held to the end of the
 //!   query, so later steps — including reads of the shared index — are exclusive.
+//! * **Concurrent writer** — the per-graph read lock only, as a reader holds. A
+//!   write enters it instead of writer mode when it may
+//!   ([`QuerySession::allow_concurrent_write`]) and the graph has no Fulltext or
+//!   Vector index: everything it changes is then in its own MVCC version, which no
+//!   reader sees until it is published, so the readers keep running. It takes the
+//!   GIL only to publish ([`QuerySession::publish_concurrent`]).
 //!
 //! The guards are `Arc`-owned (`parking_lot`'s `arc_lock`), which is what lets one
 //! session hold them across a whole query and swap read for write mid-flight.
@@ -31,11 +37,33 @@
 //! ([`acquire_write`]), and readers that would slip in during those hand-offs wait
 //! at the graph's [`WriterGate`] instead. This is C's `QueryCtx_AcquireWriteLock`
 //! (#3422, #3685).
+//!
+//! ## Writing beside the readers
+//!
+//! The write lock exists for what is not versioned: RediSearch's Fulltext and Vector
+//! indexes, which a write changes in place and readers query directly. Everything
+//! else a write changes — matrices, attributes, the native Range index — is in the
+//! private version it builds ([`QuerySession::write_version`]). So on a graph with
+//! no Fulltext or Vector index a write does not need to wait for the reads already
+//! running, nor hold new ones back: it becomes a concurrent writer, keeps the read
+//! lock it matched under, and publishes its version under the GIL alone. The GIL
+//! still orders every publish, so the version is checked there: if another writer
+//! published first (an inline one, or a bulk load), the version is stale and the
+//! write runs again, as a stale fork does today.
+//!
+//! The GIL is never taken while a per-graph lock is held (#726), so the publish lets
+//! go of the read lock, takes the GIL, and takes the read lock back under it: the
+//! order every writer takes its locks in.
+//!
+//! A concurrent writer that does reach shared state — a Fulltext index created
+//! while it ran, so its `Commit` has RediSearch documents — escalates to writer mode
+//! then, and finds its version stale.
 
 use crate::config::WRITE_LOCK_POLL_INTERVAL;
 use crate::graph_core::{ThreadedGraph, ffi, graph_is_registered};
 use graph::graph::{graph::Graph, mvcc_graph::CommitError};
 use graph::locks::WriteEscalation;
+use graph::mvcc_stats::{self, Event};
 use graph::thread_id::{is_main_thread, is_pool_thread};
 use parking_lot::{ArcRwLockReadGuard, ArcRwLockWriteGuard, RawRwLock, RwLock, RwLockWriteGuard};
 use std::{
@@ -59,6 +87,9 @@ enum Mode {
         guard: ArcRwLockWriteGuard<RawRwLock, ThreadedGraph>,
         _gil: Gil,
     },
+    /// Per-graph read lock only, for a write whose changes are all in its own
+    /// version: no GIL, and the readers keep running. See the module docs.
+    ConcurrentWriter(ArcRwLockReadGuard<RawRwLock, ThreadedGraph>),
 }
 
 /// Why an escalation to writer mode was refused.
@@ -85,6 +116,12 @@ pub enum WriteAbort {
     /// again from the start.
     #[error("Write query aborted: the graph was written while this query was matching")]
     Stale,
+    /// A concurrent writer found the graph with a Fulltext or Vector index at its publish, which
+    /// its version did not maintain: RediSearch's documents are not versioned, so such a graph
+    /// is written only under the write lock. Nothing was published: the caller runs the write
+    /// again, which takes the lock this time ([`QuerySession::upgrade_to_write`]).
+    #[error("Write query aborted: a Fulltext or Vector index was created while this query ran")]
+    NeedsWriteLock,
     /// The version this write produced failed `Graph::validate`, so it was not
     /// published. An engine fault rather than a reason to retry.
     #[error("{0}")]
@@ -110,11 +147,14 @@ pub struct QuerySession {
     /// panics loudly instead of dangling.
     mode: RefCell<Option<Mode>>,
     /// What this write does and where it came from — see [`WriteFacts`]. Moot unless
-    /// the session escalates, so it is unread for a reader and for
-    /// [`Self::begin_writer`].
+    /// the session escalates or publishes as a concurrent writer, so it is unread for a
+    /// reader.
     facts: WriteFacts,
     /// Where this session's write version stands — see [`Self::write_version`].
     version: RefCell<Version>,
+    /// Whether this session may become a concurrent writer — see
+    /// [`Self::allow_concurrent_write`].
+    concurrent: Cell<bool>,
 }
 
 /// Where a session's write version stands against the published graph.
@@ -192,31 +232,7 @@ impl QuerySession {
             mode: RefCell::new(Some(Mode::Reader(guard))),
             facts,
             version: RefCell::new(Version::None),
-        }
-    }
-
-    /// Enter **writer** mode immediately — GIL, then the per-graph write lock — for
-    /// callers that write for the whole query and have nothing to escalate. On the
-    /// main thread the GIL acquire is the no-op it must be.
-    ///
-    /// Main thread only: it waits for the write lock in one go, which off the main
-    /// thread would hold the GIL for the whole wait. A worker becomes a writer
-    /// through [`Self::upgrade_to_write`] instead.
-    pub fn begin_writer(graph: &Arc<RwLock<ThreadedGraph>>) -> Self {
-        debug_assert!(
-            holds_gil(),
-            "begin_writer holds the GIL while it waits for the write lock: main thread only"
-        );
-        let gil = Gil::acquire();
-        let guard = RwLock::write_arc(graph);
-        Self {
-            graph: Arc::clone(graph),
-            mode: RefCell::new(Some(Mode::Writer { guard, _gil: gil })),
-            // Moot: already a writer, so `escalate` never runs and this is never read.
-            // These are the inline main-thread paths anyway, where Redis's own dispatch
-            // gated the command and no pause or role-change window can open mid-command.
-            facts: WriteFacts::CLIENT,
-            version: RefCell::new(Version::None),
+            concurrent: Cell::new(false),
         }
     }
 
@@ -236,9 +252,26 @@ impl QuerySession {
         graph: &Arc<RwLock<ThreadedGraph>>,
         facts: WriteFacts,
     ) -> Result<Self, WriteAbort> {
+        // Never allowed to write concurrently: `escalate` takes the write lock outright.
         let session = Self::begin_with(graph, facts);
         session.escalate()?;
         Ok(session)
+    }
+
+    /// Let this session become a concurrent writer on its first mutation, if the
+    /// graph has no Fulltext or Vector index then (see the module docs).
+    ///
+    /// For a write that runs on a worker thread and creates or drops no index: index
+    /// DDL changes RediSearch's state, and a thread holding the GIL cannot let it go
+    /// to wait for it again at the publish.
+    pub fn allow_concurrent_write(&self) {
+        self.concurrent.set(true);
+    }
+
+    /// Whether this session is a concurrent writer, so the write is published through
+    /// [`Self::publish_concurrent`].
+    pub fn is_concurrent_writer(&self) -> bool {
+        matches!(*self.mode.borrow(), Some(Mode::ConcurrentWriter(_)))
     }
 
     /// The facts this session was begun with, to begin another for the same
@@ -358,7 +391,7 @@ impl QuerySession {
         // Both arms hold a guard that derefs to `&ThreadedGraph`; only the variant
         // differs.
         match self.mode.borrow().as_ref().expect("session holds no lock") {
-            Mode::Reader(guard) => f(guard),
+            Mode::Reader(guard) | Mode::ConcurrentWriter(guard) => f(guard),
             Mode::Writer { guard, .. } => f(guard),
         }
     }
@@ -373,7 +406,7 @@ impl QuerySession {
     ) -> Option<R> {
         match self.mode.borrow_mut().as_mut()? {
             Mode::Writer { guard, .. } => Some(f(guard)),
-            Mode::Reader(_) => None,
+            Mode::Reader(_) | Mode::ConcurrentWriter(_) => None,
         }
     }
 
@@ -391,13 +424,22 @@ impl QuerySession {
     /// `fork` is the version from [`Self::write_version`], if the session took
     /// one: it is checked against the published graph here.
     ///
+    /// `shared` is whether the caller is about to change state outside `fork`. When
+    /// it is not, a session allowed to ([`Self::allow_concurrent_write`]) on a graph
+    /// with no Fulltext or Vector index becomes a concurrent writer instead, and
+    /// takes no lock at all: its version is checked when it is published.
+    ///
     /// Refused before the lock is taken, the session is a reader again, so
     /// calling this again runs every check again. Refused by the fork check, it
     /// is a writer holding both locks, and the caller drops it.
     pub fn upgrade_to_write(
         &self,
         fork: Option<&mut Graph>,
+        shared: bool,
     ) -> Result<(), WriteAbort> {
+        if !shared && self.become_concurrent_writer(fork.as_deref()) {
+            return Ok(());
+        }
         if self.escalate()? {
             // Only now, under the write lock, find out whether an inline writer
             // committed while this query waited, making the version built while
@@ -406,6 +448,91 @@ impl QuerySession {
             self.check_fork(fork)?;
         }
         Ok(())
+    }
+
+    /// Become a concurrent writer, or stay one: `true` if this session is one now.
+    ///
+    /// Only a reader allowed to ([`Self::allow_concurrent_write`]) becomes one, and
+    /// only while the graph has no Fulltext or Vector index. The index map is shared
+    /// by every version, so `fork` answers for the graph as it is now. It keeps the
+    /// read lock it holds; the readers it shares the graph with keep theirs.
+    fn become_concurrent_writer(
+        &self,
+        fork: Option<&Graph>,
+    ) -> bool {
+        let mut mode = self.mode.borrow_mut();
+        match *mode {
+            Some(Mode::ConcurrentWriter(_)) => true,
+            Some(Mode::Reader(_))
+                if self.concurrent.get() && fork.is_some_and(|f| !f.has_redisearch_indexes()) =>
+            {
+                let Some(Mode::Reader(guard)) = mode.take() else {
+                    unreachable!("matched a reader above");
+                };
+                *mode = Some(Mode::ConcurrentWriter(guard));
+                mvcc_stats::record(Event::ConcurrentWriter);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Publish a concurrent writer's version: the one step it takes the GIL for.
+    ///
+    /// It lets go of the read lock first, since the GIL is never taken while a
+    /// per-graph lock is held (#726). Under the GIL the write is authorized again,
+    /// as an escalation would ([`authorize_write`]): the graph may have been deleted,
+    /// or the instance paused or demoted, while it ran. Then it takes the read lock
+    /// back to reach the graph and checks the graph still has no Fulltext or Vector
+    /// index, whose documents the write did not maintain ([`WriteAbort::NeedsWriteLock`]):
+    /// the index map is shared by every version, not versioned, so only a look at it now
+    /// can tell. `publish` does the rest — the stale check, the swap, WATCH and
+    /// replication — while the GIL keeps every other publisher out.
+    ///
+    /// Afterwards the session is a reader holding the read lock, whatever `publish`
+    /// returned, so [`Self::with_graph`] works on the way out.
+    ///
+    /// # Errors
+    ///
+    /// The refusal [`authorize_write`] gives, [`WriteAbort::NeedsWriteLock`], or whatever
+    /// `publish` returns.
+    ///
+    /// # Panics
+    ///
+    /// If this session is not a concurrent writer.
+    pub fn publish_concurrent<R>(
+        &self,
+        publish: impl FnOnce(&ThreadedGraph) -> Result<R, WriteAbort>,
+    ) -> Result<R, WriteAbort> {
+        let mut mode = self.mode.borrow_mut();
+        let Some(Mode::ConcurrentWriter(guard)) = mode.take() else {
+            panic!("publish_concurrent on a session that is not a concurrent writer");
+        };
+        drop(guard);
+        let gil = Gil::acquire();
+        // Under the GIL no writer holds or waits for the write lock: every one waits
+        // for it holding the GIL — a worker one slice at a time in `acquire_write`,
+        // giving the GIL back between slices, the main thread (an inline write that
+        // cannot run beside the readers, inline BULK/CONSTRAINT/EFFECT, RDB load) in
+        // one go. So this read lock waits
+        // on no one. It skips a closed writer gate, but only until the caller's
+        // `release_locks` right after the publish, which the gate's writer, asleep
+        // between slices, cannot be waiting on yet.
+        let guard = RwLock::read_arc(&self.graph);
+        let result = authorize_write(&self.graph, self.facts)
+            .and_then(|()| {
+                if guard.graph.read().has_redisearch_indexes() {
+                    // Refused at its publish, as a stale version is in `commit_concurrent`.
+                    mvcc_stats::record(Event::ConcurrentPublishRefused);
+                    Err(WriteAbort::NeedsWriteLock)
+                } else {
+                    Ok(())
+                }
+            })
+            .and_then(|()| publish(&guard));
+        drop(gil);
+        *mode = Some(Mode::Reader(guard));
+        result
     }
 
     /// Release the read lock, then take the GIL and the write lock through
@@ -421,7 +548,7 @@ impl QuerySession {
         if matches!(*mode, Some(Mode::Writer { .. })) {
             return Ok(false);
         }
-        let Some(Mode::Reader(guard)) = mode.take() else {
+        let Some(Mode::Reader(guard) | Mode::ConcurrentWriter(guard)) = mode.take() else {
             unreachable!("session holds no lock");
         };
         // The wait below holds no lock to reach the gate through, so it keeps its own
@@ -436,6 +563,7 @@ impl QuerySession {
         }) {
             Ok((guard, gil)) => {
                 *mode = Some(Mode::Writer { guard, _gil: gil });
+                mvcc_stats::record(Event::LockedEscalation);
                 Ok(true)
             }
             Err(abort) => {
@@ -519,8 +647,11 @@ fn authorize_write(
 ) -> Result<(), WriteAbort> {
     // The key could have been deleted or replaced while this query held no
     // per-graph lock, so re-verify the graph is still reachable before mutating
-    // it — as C does by re-opening the key under WRITE.
-    if !graph_is_registered(graph) {
+    // it — as C does by re-opening the key under WRITE. Not on the main thread: the
+    // command holds the GIL from the key lookup on, so no key can change under it, and
+    // a write that creates its graph (MULTI, Lua) runs before its key is set and the
+    // graph registered.
+    if !is_main_thread() && !graph_is_registered(graph) {
         return Err(WriteAbort::GraphUnregistered);
     }
     // The other half of what C re-validates here: this instance may no longer be
@@ -659,11 +790,12 @@ impl WriteEscalation for QuerySession {
     fn upgrade_to_write(
         &self,
         fork: &mut Graph,
+        shared: bool,
     ) -> Result<(), String> {
         // `graph::locks::WriteEscalation` is defined in the `graph` crate, which knows
         // nothing about Redis roles or pauses, so its contract stays a plain message and
         // the typed reason is flattened here at the boundary.
-        Self::upgrade_to_write(self, Some(fork)).map_err(|e| e.to_string())
+        Self::upgrade_to_write(self, Some(fork), shared).map_err(|e| e.to_string())
     }
 }
 
