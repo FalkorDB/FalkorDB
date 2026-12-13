@@ -868,8 +868,8 @@ updating clause.")
 
         # validate the results
         assert len(res.result_set) == 2
-        assert res.result_set[0][0] == None
-        assert res.result_set[1][0] == None
+        assert res.result_set[0][0] is None
+        assert res.result_set[1][0] is None
 
     def test19_aggregation_in_subquery(self):
         """Tests that we deal properly with aggregations in a subquery"""
