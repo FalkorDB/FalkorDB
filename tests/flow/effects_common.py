@@ -35,17 +35,16 @@ service containers. Three things that bought:
     class alphabetically after it.
   - the cells run in parallel, and these suites are slow -- million-node
     builds, 100k-node batches, 120-second settle timeouts.
-  - RLTest hands consecutive classes with identical `Env(...)` parameters the
-    *same* server, so sharing a file means sharing server state. That coupling
-    is now bounded to the classes grouped together on purpose.
+  - a file is the unit CI schedules, so the coupling between classes (their
+    graph keys, their flushes) is bounded to the classes grouped together on
+    purpose.
 
 Run order WITHIN a file is the sorted order of the class prefixes, not the
-order they are written: `RLTest/loader.py:124` is `for symbol in dir(module)`,
-and `dir()` sorts. Order ACROSS files is not guaranteed and nothing here
+order they are written: pytest collects a module's classes alphabetically. Order ACROSS files is not guaranteed and nothing here
 depends on it -- each file gets its own pair.
 
 Everything here is Rust-to-Rust. `Env(env='oss', useSlaves=True)` builds
-RLTest's own primary and replica, both running this module; no C engine is
+a primary and a replica, both running this module; no C engine is
 involved, so nothing in these files is a cross-engine claim.
 
 A TRAP THE SPLIT INTRODUCED, for whoever edits `_setup` below. CI decides
@@ -100,12 +99,12 @@ MONITOR_MARK_KEY = "__effects_mark__"
 class _EffectsBase():
     """A primary/replica pair with v3 selected, plus the waiting helpers.
 
-    Not discovered as a test: RLTest only collects module-level names starting
-    with "test".
+    Not discovered as a test: pytest only collects classes matching
+    `python_classes` (`test*`, `Test*`) in pytest.ini.
     """
 
-    # Overridden per class so no two classes share a graph key. RLTest may hand
-    # them the same server.
+    # Overridden per class so no two classes share a graph key, in case they
+    # ever share a server.
     GRAPH_ID = "effects_base"
 
     #-------------------------------------------------------------------------
@@ -139,7 +138,7 @@ class _EffectsBase():
         # A previous class in a reused env may have left keys behind.
         cls.master.flushall()
 
-        # The link takes seconds to come up and RLTest does not gate on it.
+        # The link takes seconds to come up and nothing else gates on it.
         cls.wait_for_replica_link()
         cls.set_effects_config(compression)
 

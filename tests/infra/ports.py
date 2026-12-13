@@ -1,7 +1,7 @@
 """Free TCP port allocation that survives xdist parallelism.
 
-RLTest handed out ports from a single in-process counter, which is safe only
-because one RLTest process owned every server. Under `pytest -n`, each worker
+A single in-process port counter is safe only while one process owns every
+server. Under `pytest -n`, each worker
 is a separate process, so a plain "bind :0, close, reuse" allocator races:
 two workers can be handed the same port between the probe and the eventual
 server bind.

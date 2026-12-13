@@ -77,12 +77,12 @@ redis-server --port 7431 --loadmodule "$MOD" --daemonize yes --save ''
 # wait for PING (RediSearch init takes a few seconds), run queries, then: redis-cli -p 7431 shutdown nosave
 ```
 
-Flow tests: use RLTest alone (it spawns its own server on the port; do not also start one by hand on that port).
+Flow tests: use pytest alone (the harness spawns its own server; do not also start one by hand on the port).
 
 ```bash
-RLTest -t tests/flow/test_x.py --module "$MOD" --redis-config-file "$PWD/tests/flow/server.conf" -p 7432
+TARGET="$MOD" python -m pytest tests/flow/test_x.py
 ```
 
-Use `-p <port>`, not `--randomize-ports`: `Env()` in `tests/flow/common.py` connects
-to the port given by `-p` (default 6379), so randomized runs still hit 6379. Make
-sure nothing stale listens on the port you pick.
+`Env()` picks a free port for every server it spawns (a separate band per
+xdist worker), so runs do not collide with each other or with a server already
+on 6379. Only the root suites (`tests/test_*.py`) bind 6379, or `FALKORDB_PORT`.

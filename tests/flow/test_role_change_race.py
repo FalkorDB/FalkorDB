@@ -11,7 +11,7 @@ DEMOTE_AT_SEC       = 1.0  # demote this far into the stress window
 
 # A demotion is driven by pointing the master at a master that does not exist:
 # it becomes a replica (READONLY / SLAVE set, master_link_status:down) without
-# disturbing the real replica RLTest attached, and `REPLICAOF NO ONE` restores it.
+# disturbing the real replica Env() attached, and `REPLICAOF NO ONE` restores it.
 DEAD_MASTER_HOST = "127.0.0.1"
 DEAD_MASTER_PORT = "1"
 
@@ -88,7 +88,7 @@ class testRoleChangeRace(FlowTestsBase):
         cls.env, cls.db = Env(env='oss', useSlaves=True)
 
     def teardown_method(self):
-        # Always hand the instance back as a master, or RLTest's teardown and
+        # Always hand the instance back as a master, or the teardown and
         # every later class inherit a read-only server.
         try:
             self.env.getConnection().execute_command("REPLICAOF", "NO", "ONE")

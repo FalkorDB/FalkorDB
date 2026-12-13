@@ -60,7 +60,7 @@ class testAOFReplay():
         # same fake loading client a restart would — it reproduces the crash exactly
         # (verified: SIGSEGV, aof.c:1692) without needing to stop the server.
         #
-        # Deliberately not RLTest's restartAndReload(): it calls BGREWRITEAOF first,
+        # Deliberately not a plain restartAndReload(): it calls BGREWRITEAOF first,
         # and with aof-use-rdb-preamble on (the default) the rewritten AOF is an RDB
         # preamble, so the graph returns via RDB load and the command is never
         # replayed. Such a test passes against the unfixed build and proves nothing.

@@ -477,9 +477,7 @@ class testEffects_02_Compression(_EffectsBase):
         payloads = self.effect_payloads(self.monitor_mark(), key)
 
         assert len(payloads) > 0
-        # A plain `raise`, not `env.assertTrue(cond, msg)` — RLTest's second
-        # positional argument is `depth`, an int, so a message there is a
-        # TypeError rather than a failure report.
+        # A plain `raise`, so the failure report carries the message.
         if not any(p.startswith(self.HEADER_COMPRESSED) for p in payloads):
             raise AssertionError(
                 f"the constraint announcement was not sealed: {len(payloads)} "

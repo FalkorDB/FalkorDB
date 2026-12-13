@@ -79,9 +79,9 @@ def pollUntil(f, description, timeout=30, interval=0.01):
        Raises AssertionError once `timeout` seconds have elapsed.
 
        Bounded on purpose: an unbounded `while True` poll turns a condition that
-       is never met into a hang — the run dies minutes later with RLTest's
-       "Failed to get job result" instead of reporting a failed test. Callers
-       must also keep env.assert* out of `f`: every assertion is recorded, and a
+       is never met into a hang — the run dies minutes later on the
+       suite's timeout instead of reporting a failed test. Callers
+       must also keep assertions out of `f`: every assertion is recorded, and a
        poll running at thousands of iterations per second grows the result set
        without bound."""
 
@@ -849,15 +849,15 @@ class testGraphInfoShutdownUnderLoad():
     def setup_class(cls):
         # The shutdown handler is only subscribed when RS_GLOBAL_DTORS is set (see
         # module_init.rs), i.e. the sanitizer/valgrind runs — without it nothing calls
-        # `shutdown_flusher_thread` and there is no deadlock to have. RLTest snapshots
-        # os.environ when it builds the runner, so this has to be set before Env(),
+        # `shutdown_flusher_thread` and there is no deadlock to have. The server inherits
+        # os.environ when Env() spawns it, so this has to be set before Env(),
         # and is put back straight after so no later env inherits it.
         saved = os.environ.get('RS_GLOBAL_DTORS')
         os.environ['RS_GLOBAL_DTORS'] = '1'
         try:
             # A moduleArgs value distinct from every other class in this file, so
-            # RLTest starts a fresh server for it rather than reusing one that was
-            # spawned without RS_GLOBAL_DTORS.
+            # it is easy to tell apart from the other classes, none of which
+            # is spawned with RS_GLOBAL_DTORS.
             cls.env, cls.db = Env(moduleArgs="MAX_INFO_QUERIES 100000")
         finally:
             if saved is None:
@@ -1011,7 +1011,7 @@ class testGraphInfoReplication():
         # where each server is reached by the other one, for REPLICAOF: the
         # master's address is the one the replica already follows, and the
         # replica's is a sibling container under a CI image run, or the port
-        # RLTest spawned it on locally
+        # it was spawned on locally
         info = cls.replica.info("replication")
         cls.master_address = (info["master_host"], info["master_port"])
         cls.replica_address = (cls.env.replica_host, cls.env.replica_port)

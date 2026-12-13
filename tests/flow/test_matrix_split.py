@@ -57,8 +57,8 @@ from infra.module_args import IMMUTABLE_MODULE_ARGS  # noqa: E402
 
 # Lifecycle control the shared service can't provide: a test that stops,
 # starts or restarts its server, or reaches for the server process itself,
-# needs an instance of its own. Under RLTest these silently ran against the
-# shared service in CI and only appeared to pass.
+# needs an instance of its own. Run against the shared service they
+# would only appear to pass.
 #
 # The match is syntactic: it can't tell reachable
 # code from a skipped test body, and over-routing to spawn is the safe

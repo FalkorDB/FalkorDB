@@ -98,8 +98,7 @@ class FalkorEnv:
     def getConnection(self, shardId=1):
         """A client for the master, or for shard N in cluster mode.
 
-        shardId is 1-based to mirror RLTest's API (test code passes
-        shardId=1..N directly).
+        shardId is 1-based: tests pass shardId=1..N directly.
         """
         shards = self._backend.shard_addrs
         if shards:
@@ -112,7 +111,7 @@ class FalkorEnv:
         return make_client(self.host, self.port)
 
     def cmd(self, *args):
-        """Run one command on the master, as RLTest's `env.cmd` did."""
+        """Run one command on the master."""
         return self.getConnection().execute_command(*args)
 
     def getSlaveConnection(self):
@@ -137,7 +136,7 @@ class FalkorEnv:
     def dumpAndReload(self):
         """Round-trip the dataset through the RDB encoder in place.
 
-        DEBUG RELOAD is what RLTest used, and it is the point of the
+        DEBUG RELOAD is what this uses, and it is the point of the
         persistency tests: it exercises the module's serialize/deserialize
         path without losing the connection.
         """
@@ -215,7 +214,7 @@ def Env(moduleArgs=None, env='oss', useSlaves=False, enableDebugCommand=False,
 
     shards = None
     if env == 'oss-cluster' or shardsCount:
-        # RLTest's native oss-cluster Env defaults to 3 shards when
+        # An oss-cluster Env defaults to 3 shards when
         # shardsCount is omitted; mirror that so test classes can write
         # `Env(env='oss-cluster')` without specifying a count.
         shards = int(shardsCount) if shardsCount else 3

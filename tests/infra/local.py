@@ -3,9 +3,9 @@
 This is the local-development counterpart to the CI docker backends, and it
 is deliberately shaped to match CI spawn mode 1:1 — a fresh server per
 `Env()` call, module args passed at load time via `--loadmodule`, replicas
-and cluster shards as sibling processes. RLTest used to reuse a server across
-classes whose parameters matched, which made local runs diverge from CI in
-exactly the cases that matter (leftover keys, leftover configs).
+and cluster shards as sibling processes. Reusing a server across classes whose
+parameters match would make local runs diverge from CI in exactly the cases
+that matter (leftover keys, leftover configs), so none is reused.
 """
 
 import atexit
@@ -166,7 +166,7 @@ class ServerProcess:
             "--logfile", self.log_path,
             "--save", "",
             # flow.sh passed --enable-debug-command / --enable-protected-configs
-            # to RLTest for every test, so these were always on locally. Keep
+            # for every test, so these were always on locally. Keep
             # them unconditionally: the per-Env enableDebugCommand flag then
             # stays a no-op here exactly as it is in CI services mode, rather
             # than being a third behaviour to reason about.

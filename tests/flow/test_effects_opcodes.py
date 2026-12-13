@@ -26,8 +26,8 @@ class testEffects_01_OpcodeWalk(_EffectsBase):
     the `:A:B` node `test03` created carrying eight properties, so SET_LABELS
     is exercised against a real attribute set rather than a bare one, and
     `test08` then removes a label `test07` added. `test02` and `test05` both
-    update the `:L` node `test01` introduced. RLTest runs a class's tests in
-    sorted order (`RLTest/loader.py:124` iterates `dir(module)`, which sorts),
+    update the `:L` node `test01` introduced. pytest runs a class's tests in
+    definition order, which is the sorted order here,
     so the order holds -- but a test inserted between them has to leave those
     nodes alone.
 

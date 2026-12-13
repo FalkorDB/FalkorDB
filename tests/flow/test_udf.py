@@ -2183,7 +2183,7 @@ class testUDFShutdown():
 
     @classmethod
     def setup_class(cls):
-        # A moduleArgs value unique to this class, so RLTest starts a fresh
+        # A moduleArgs value unique to this class, so Env() starts a fresh
         # server that this test is free to shut down.
         cls.env, cls.db = Env(moduleArgs="MAX_INFO_QUERIES 1001")
         cls.conn = cls.env.getConnection()

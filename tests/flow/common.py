@@ -45,10 +45,9 @@ OS = {'darwin': 'macos', 'linux': 'linux', 'win32': 'windows'}.get(sys.platform,
 def skip(reason="unconditionally skipped"):
     """Decorator form of an unconditional skip, kept for existing call sites.
 
-    Deliberately narrower than RLTest's `skip`, which also took `cluster=`,
-    `macos=`, `asan=` and friends: a conditional skip belongs in
-    `@pytest.mark.skipif`. Passing one of those keywords raises TypeError
-    rather than silently skipping under the wrong condition.
+    Deliberately unconditional: a conditional skip (cluster, macOS, sanitizer)
+    belongs in `@pytest.mark.skipif`. Passing a keyword other than `reason`
+    raises TypeError rather than silently skipping under the wrong condition.
     """
     def decorate(f):
         @wraps(f)

@@ -9,7 +9,7 @@
 # - CI services mode (+ FALKORDB_USE_SERVICE=1): the shared `master` service
 #   at FALKORDB_HOST:FALKORDB_PORT.
 #
-# Interface (unchanged from the RLTest runner):
+# Interface (unchanged from the previous runner):
 #   TEST         narrow the run; see the examples below
 #   TESTS_FILE   file listing the tests to run (default flow_tests_done.txt)
 #   RELEASE=1    use target/release instead of target/debug
@@ -70,7 +70,7 @@ if ! [[ "$PARALLELISM" =~ ^[0-9]+$ ]]; then
   exit 2
 fi
 
-# Translate the RLTest selector syntax to pytest node ids:
+# Translate the `file:Class.test` selector syntax to pytest node ids:
 #   tests/flow/test_x                    -> tests/flow/test_x.py
 #   tests/flow/test_x:testCls.test_fn    -> tests/flow/test_x.py::testCls::test_fn
 #   test_x                               -> tests/flow/test_x.py
@@ -97,7 +97,7 @@ else
   fi
   # `|| [[ -n "$entry" ]]` catches a final line with no trailing newline —
   # flow_tests_done.txt has exactly that, so a plain `while read` silently
-  # drops its last entry. RLTest read the file in Python and never noticed.
+  # drops its last entry. The previous runner read the file in Python and never noticed.
   while read -r entry || [[ -n "$entry" ]]; do
     [[ -z "$entry" ]] && continue
     TARGETS+=("$(to_nodeid "$entry")")

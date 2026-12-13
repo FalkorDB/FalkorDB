@@ -25,7 +25,7 @@ class testBFS(FlowTestsBase):
         CREATE (d)-[de:E1 {v:'e'}]->(e)
         RETURN a, b, c, d, e, ab, bc, bd, de"""
 
-        res = cls.graph.query(q).result_set
+        cls.graph.query(q)
 
     # Verify that the contents of two arrays are equal without respect to order.
     def compare_unsorted_arrays(self, a, b):

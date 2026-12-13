@@ -19,9 +19,8 @@ class testEffects_01_Bulk(_EffectsBase):
     """Thousands of entities created and deleted in single statements.
 
     Each test starts with `env.flush()`. That is FLUSHALL against the server,
-    not just this graph -- which is why this class is on its own file: RLTest
-    hands consecutive classes with identical `Env(...)` parameters the *same*
-    server, so a class that flushes is hostile to anything sharing it.
+    not just this graph -- which is why this class is on its own file: a class
+    that flushes is hostile to anything that shares its server.
     """
 
     GRAPH_ID = "effects_bulk"

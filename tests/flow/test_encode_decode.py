@@ -204,7 +204,7 @@ class test_encode_decode(FlowTestsBase):
     # the number of virtual keys created
     def test_10_vkey_max_entity_count(self):
         # env.log_path is redis's --logfile output, bind-mounted from the
-        # spawned container under CI or written directly by RLTest in local
+        # spawned container under CI or written directly by the server in local
         # dev. Same attribute, same file-handle semantics, no per-mode branch.
         with open(self.env.log_path) as logfile:
             # advance past startup logs; the regex below only matches save events

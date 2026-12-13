@@ -338,7 +338,7 @@ class testReplication(FlowTestsBase):
                     out.writerow([i])
 
             # The replica MUST be attached and in sync before the first bulk batch.
-            # RLTest's replica is still handshaking when the class starts
+            # The replica is still handshaking when the class starts
             # (master_link_status:down, master_repl_offset:0), and a replica that
             # attaches *after* the load gets the graph through a full RDB transfer —
             # which masks this bug completely, since the data then arrives no matter

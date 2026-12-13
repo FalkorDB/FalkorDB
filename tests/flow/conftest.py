@@ -1,7 +1,7 @@
 """Pytest wiring for the flow suite.
 
-Two things happen here that RLTest used to do for us: reclaiming the servers
-a test class started, and making `from common import *` resolve.
+Two things happen here: reclaiming the servers a test class started, and
+making `from common import *` resolve.
 """
 
 import os
