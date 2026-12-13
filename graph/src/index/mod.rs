@@ -280,15 +280,19 @@ impl IndexQuery<Value> {
     /// the index still holds the old key, and the `Filter` that used to sit above the scan is
     /// what read the new value. Every other hit passes without reading the list, so a list of 40k
     /// keys is not re-read for each row.
+    ///
+    /// `may_return_false_hits` is [`Self::may_return_false_hits`], which the caller computes once
+    /// per query: it walks the whole list, so asking it per hit would make a scan O(rows × keys).
     pub fn confirms_hit(
         &self,
         staged: bool,
+        may_return_false_hits: bool,
         get: &mut impl FnMut(&ArcStr) -> Option<Value>,
     ) -> bool {
         if staged {
             return self.holds(get);
         }
-        if !self.may_return_false_hits() {
+        if !may_return_false_hits {
             return true;
         }
         let mut keys = Vec::new();

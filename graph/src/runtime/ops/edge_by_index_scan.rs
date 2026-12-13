@@ -411,10 +411,11 @@ impl<'a> Iterator for EdgeByIndexScanOp<'a> {
                         // by key. Confirm a hit that key can get wrong (a `Bool` shares one with 0/1)
                         // or that a write staged in this query has since changed: no `Filter` above
                         // does that for a `$param` list.
-                        if q.may_return_false_hits() || runtime.has_staged_relationship_attrs() {
+                        let ambiguous = q.may_return_false_hits();
+                        if ambiguous || runtime.has_staged_relationship_attrs() {
                             let attrs = runtime.resolve_relationship_query_attrs(&q);
                             Box::new(rows.filter(move |&(_, _, edge)| {
-                                runtime.relationship_hit_confirmed(edge, &q, &attrs)
+                                runtime.relationship_hit_confirmed(edge, &q, ambiguous, &attrs)
                             }))
                         } else {
                             rows

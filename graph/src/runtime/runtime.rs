@@ -1723,6 +1723,7 @@ impl<'a> Runtime<'a> {
         &self,
         id: NodeId,
         query: &IndexQuery<Value>,
+        may_return_false_hits: bool,
         attrs: &[(ArcStr, Option<u16>)],
     ) -> bool {
         let g = self.graph();
@@ -1731,7 +1732,7 @@ impl<'a> Runtime<'a> {
             && attrs
                 .iter()
                 .any(|(_, a)| a.is_some_and(|a| pending.get_node_attribute(id, a).is_some()));
-        query.confirms_hit(staged, &mut |key| {
+        query.confirms_hit(staged, may_return_false_hits, &mut |key| {
             let attr = attrs.iter().find(|(k, _)| k == key)?.1?;
             pending
                 .get_node_attribute(id, attr)
@@ -1746,6 +1747,7 @@ impl<'a> Runtime<'a> {
         &self,
         id: RelationshipId,
         query: &IndexQuery<Value>,
+        may_return_false_hits: bool,
         attrs: &[(ArcStr, Option<u16>)],
     ) -> bool {
         let g = self.graph();
@@ -1754,7 +1756,7 @@ impl<'a> Runtime<'a> {
             && attrs.iter().any(|(_, a)| {
                 a.is_some_and(|a| pending.get_relationship_attribute(id, a).is_some())
             });
-        query.confirms_hit(staged, &mut |key| {
+        query.confirms_hit(staged, may_return_false_hits, &mut |key| {
             let attr = attrs.iter().find(|(k, _)| k == key)?.1?;
             pending
                 .get_relationship_attribute(id, attr)
