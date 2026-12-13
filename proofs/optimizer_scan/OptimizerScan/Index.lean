@@ -31,7 +31,9 @@ their `sel` agree on every node of the graph.
 | `utilize`                  | `apply_filter_pushdown` + `try_index_rewrite`, `utilize_index.rs` |
 | `inListItems`              | the `IndexQuery::InList` arm of `NodeByIndexScanOp::evaluate_index_query`, `node_by_index_scan.rs` |
 | `qraises`, `qvalues`, `qholds` | `IndexQuery::{raises, holds_values, holds}` (`index/mod.rs`), what `Runtime::node_holds` / `relationship_holds` (`runtime.rs`) keep |
-| `Plan.idxScan` sel         | `NodeByIndexScanOp::next` / `EdgeByIndexScanOp::next`: the index's rows, or (when `can_utilize_index` refuses) the label scan keeping the entities the query holds on (`node_holds`), then the extra labels |
+| `boolKey`, `mayFalse`, `qkeys`, `confirmHit` | `shares_bool_key`, `may_return_false_hits`, `keys`, `confirms_hit` (`index/mod.rs`) |
+| `hitSel`                   | the served rows filtered by `node_hit_confirmed` / `relationship_hit_confirmed` (`runtime.rs`) when `may_return_false_hits` |
+| `Plan.idxScan` sel         | `NodeByIndexScanOp::next` / `EdgeByIndexScanOp::next`: the index's rows (`hitSel`), or (when `can_utilize_index` refuses) the label scan keeping the entities the query holds on (`node_holds`), then the extra labels |
 -/
 namespace OptimizerScan.Index
 
@@ -142,8 +144,9 @@ def valueToNumeric : V → Option Int
   | .b x => some (bI x)
   | _ => none
 
-/-- `int_loses_f64_precision`: `unsigned_abs & 0x7FF0_0000_0000_0000 != 0`. -/
-def lossy (x : Int) : Bool := (x.natAbs &&& 0x7FF0000000000000) != 0
+/-- `int_loses_f64_precision`: `unsigned_abs & 0xFFF0_0000_0000_0000 != 0` (#4198: `i64::MIN`
+included). -/
+def lossy (x : Int) : Bool := (x.natAbs &&& 0xFFF0000000000000) != 0
 
 def geB (x c : Int) (incl : Bool) : Bool := if incl then decide (c ≤ x) else decide (c < x)
 def leB (x c : Int) (incl : Bool) : Bool := if incl then decide (x ≤ c) else decide (x < c)
@@ -291,7 +294,8 @@ theorem canUtilize_inList_eq_or (k : Nat) (vs : List V) :
 inductive T
   | prop (k : Nat)              -- `n.k` on the scanned node
   | lit (v : V)                 -- a literal (after the planner's constant folding)
-  | param (v : V)               -- `$p`, or a variable bound by another operator
+  | param (v : V)               -- `$p` (`ExprIR::Parameter`)
+  | var (v : V)                 -- a variable bound by another operator
   | abs (t : T)                 -- a FuncInvocation (`abs(...)`, …)
   | add (a b : T)               -- `ExprIR::Add` (not a FuncInvocation!)
   deriving Repr
@@ -314,7 +318,7 @@ inductive F | atom (a : A) | and (as : List A) | or (as : List A)
 def evalT (n : Node) : T → V
   | .prop k => n.prop k
   | .lit v => v
-  | .param v => v
+  | .param v | .var v => v
   | .abs t => match evalT n t with
     | .i x => .i x.natAbs
     | _ => .null
@@ -358,7 +362,7 @@ def evalF (opq : Nat → Node → Bool) (n : Node) : F → Bool
 
 def hasT : T → Bool
   | .prop _ => true
-  | .lit _ | .param _ => false
+  | .lit _ | .param _ | .var _ => false
   | .abs t => hasT t
   | .add a b => hasT a || hasT b
 
@@ -370,7 +374,7 @@ def hasR : R → Bool
 agrees on every subtree with at most one property per depth — all shapes used below). -/
 def firstP : T → Option Nat
   | .prop k => some k
-  | .lit _ | .param _ => none
+  | .lit _ | .param _ | .var _ => none
   | .abs t => firstP t
   | .add a b => (firstP a).orElse (fun _ => firstP b)
 
@@ -386,7 +390,7 @@ def litFlag : V → Bool
 def nonIdxT : T → Bool
   | .prop _ => false
   | .lit v => litFlag v
-  | .param _ => true
+  | .param _ | .var _ => true
   | .abs _ => true
   | .add a b => nonIdxT a || nonIdxT b
 
@@ -420,10 +424,12 @@ def scalarLit : T → Bool
   | _ => false
 
 /-- The scalar-literal whitelist and the structural walk of `needs_post_filter`
-(`utilize_index.rs`): the part after the `OR` array-probe check. -/
+(`utilize_index.rs`): the part after the `OR` array-probe check. Since #4198 a bare `$param`
+right-hand side is whitelisted too (`rhs_is_param_list`): the scan checks its members at run time. -/
 def needsPostBase : F → Bool
   | .atom (.inn (.prop _) (.list ts)) =>
     if !ts.isEmpty && ts.all scalarLit then false else true
+  | .atom (.inn (.prop _) (.term (.param _))) => false
   | .atom a => nonIdxA a
   | .and as => as.any nonIdxA
   | .or as => as.any nonIdxA
@@ -815,11 +821,69 @@ inductive Plan
 
 def hasAll (ls : List Nat) (n : Node) : Bool := ls.all (· ∈ n.labels)
 
+/-- A value whose index key is `false`'s or `true`'s (`Bool`, or `shares_bool_key`: `0`, `1`). -/
+def boolKey : V → Bool
+  | .b _ => true
+  | .i x => x == 0 || x == 1
+  | _ => false
+
+mutual
+/-- `IndexQuery::may_return_false_hits` (`index/mod.rs`, #4198): an `IN` list holding a `Bool`,
+`0` or `1`, anywhere under `And`/`Or`. -/
+def mayFalse : Q → Bool
+  | .inList _ vs => vs.any boolKey
+  | .and qs => mayFalseAny qs
+  | .or qs => mayFalseAny qs
+  | _ => false
+def mayFalseAny : List Q → Bool
+  | [] => false
+  | q :: qs => mayFalse q || mayFalseAny qs
+end
+
+mutual
+/-- `IndexQuery::keys`: the attributes the query reads. -/
+def qkeys : Q → List Nat
+  | .eq k _ | .range k .. | .inList k _ | .contains k _ => [k]
+  | .and qs => qkeysAll qs
+  | .or qs => qkeysAll qs
+def qkeysAll : List Q → List Nat
+  | [] => []
+  | q :: qs => qkeys q ++ qkeysAll qs
+end
+
+/-- `IndexQuery::confirms_hit` (`index/mod.rs`, #4198): a hit none of whose read attributes shares
+a key with a `Bool` passes; any other is kept iff the query `holds` on it. -/
+def confirmHit (q : Q) (n : Node) : Bool :=
+  !(qkeys q).any (fun k => boolKey (n.prop k)) || qholds q n
+
+/-- The rows a served query yields after #4198: the index's, filtered by `node_hit_confirmed`
+when `may_return_false_hits` (`node_by_index_scan.rs`, `edge_by_index_scan.rs`). A `Node` here is one
+snapshot (no attribute write staged by the query), so `has_staged_node_attrs` is false and
+`confirms_hit`'s `staged` branch never fires (native_index `scanOpH_staged`, `confirmsHit_staged`). -/
+def hitSel (idx : Nat → List Nat) (L : Nat) (q : Q) (n : Node) : Bool :=
+  idxSel idx L q n && (!mayFalse q || confirmHit q n)
+
+/-- The confirmation never drops a hit the query holds on. -/
+theorem hitSel_eq (idx : Nat → List Nat) (L : Nat) (q : Q) (n : Node)
+    (h : idxSel idx L q n = true → qholds q n = true) : hitSel idx L q n = idxSel idx L q n := by
+  unfold hitSel confirmHit
+  cases hs : idxSel idx L q n
+  · rfl
+  · simp [h hs]
+
+/-- …and drops every false hit of a query that may return them, on an entity whose read
+attributes share a key with a `Bool`. -/
+theorem hitSel_confirms (idx : Nat → List Nat) (L : Nat) (q : Q) (n : Node)
+    (hm : mayFalse q = true) (h : hitSel idx L q n = true)
+    (ha : (qkeys q).any (fun k => boolKey (n.prop k)) = true) : qholds q n = true := by
+  simp only [hitSel, confirmHit, hm, ha, Bool.not_true, Bool.false_or, Bool.and_eq_true] at h
+  exact h.2
+
 def Plan.sel (idx : Nat → List Nat) (opq : Nat → Node → Bool) : Plan → Node → Bool
   | .labelScan ls, n => hasAll ls n
   | .idxScan ls L q, n =>
     let qv := evalIQ q
-    (if canUtilize qv then idxSel idx L qv n else hasAll ls n && qholds qv n) && hasAll (ls.erase L) n
+    (if canUtilize qv then hitSel idx L qv n else hasAll ls n && qholds qv n) && hasAll (ls.erase L) n
   | .filter f p, n => Plan.sel idx opq p n && evalF opq n f
 
 /-- `apply_filter_pushdown` driven by `try_index_rewrite` (`utilize_index.rs`). -/

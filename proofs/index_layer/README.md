@@ -65,7 +65,7 @@ Yes, for all three page formats (AoS, compact, compact-indexed): build and read 
 4. **Prove each predicate shape exact.** `equal_exact`, `numRange_exact`, `strRange_exact` and the others each prove `indexHit = holds` for one shape, by cases on the stored value and the bounds.
 5. **Combine.** `RunSpec` says RediSearch returns the keys of exactly the stored documents that match. With the maintenance invariant (the table holds `docOf` of every entity with the label), the per-entity exactness lifts to the whole query.
 
-The hypotheses: the RediSearch specification (`RunSpec`, the 82 AXIOMATISED rows); the maintenance invariant, which `commit_preserves_inv` proves given consistent add and remove sets from the graph; and each shape's exactness conditions. Stored integers of 2⁵³ or more are not modelled (`i as f64` is taken as exact; the query-side guard is proven by `intLosesPrecision_sound`).
+The hypotheses: the RediSearch specification (`RunSpec`, the 82 AXIOMATISED rows); the maintenance invariant, which `commit_preserves_inv` proves given consistent add and remove sets from the graph; and each shape's exactness conditions. Stored integers of 2⁵³ or more are not modelled (`i as f64` is taken as exact; the query-side guard is proven by `intLosesPrecision_sound`, and since #4198 `intLosesPrecision_exact`: every `i64` it passes has `|i| < 2⁵²`).
 
 ## Bugs found
 
@@ -85,7 +85,7 @@ C-only, not a Rust bug: C crashes on `distance(n.v, point(…)) <= 0` with a ran
 | File | What's in it |
 |---|---|
 | `Model.lean` | The executable model of `mod.rs`/`indexer.rs`: `ENum`, `tagEnc`, node and edge keys, `Document::set` (`docOf`), the query builders (`buildQ`), the RediSearch spec (`rsMatch`), `commit`, `Slots` |
-| `Proofs.lean` | Key round trips, `tagEnc_injective`, `intLosesPrecision_sound`, `equal_exact`, `inList_exact`, `numRange_exact` |
+| `Proofs.lean` | Key round trips, `tagEnc_injective`, `intLosesPrecision_sound`, `intLosesPrecision_exact`, `equal_exact`, `inList_exact`, `numRange_exact` |
 | `Strings.lean` | `strRange_exact` and the byte-order lemmas (`lexLt_total`, `tagEnc_id`) |
 | `Temporal.lean` | `temporal_not_indexed`, `temporal_numRange_exact`, `temporal_equal_exact` |
 | `Maintenance.lean` | `Indexer::commit` (`commit_lookup`, `commit_preserves_inv`, `commit_both_removes`) and the ticket counters |
@@ -133,7 +133,7 @@ Suspected, unconfirmed: `Indexer::commit` applies removes after adds, so an id i
 
 ## What the model does not cover
 
-- **Large stored integers.** Integers of 2⁵³ or more are rounded when stored as `f64`; the model takes `i as f64` as exact. The query-side guard is proven ([`../native_index`](../native_index) has a bit-level model with the `i64::MIN` hole).
+- **Large stored integers.** Integers of 2⁵³ or more are rounded when stored as `f64`; the model takes `i as f64` as exact. The query-side guard is proven ([`../native_index`](../native_index) has a bit-level model; since #4198 the guard also rejects `i64::MIN`, `intLosesPrecision_exact`).
 - **RediSearch internals.** Vector (HNSW) search, full-text scoring and geo distance are left to RediSearch. Geo appears only as a value kind; there are no distance theorems. A circle reaching past RediSearch's ±85.05° latitude limit is not sent to the index since #2527 (ops_traverse `canUse_pt`).
 - **Concurrency.** Refcounts are modelled as counters; `ArcSwap` and the locks are not modelled.
 - **Index options.** `create_rs_index` and `register_fields` options are FFI results passed as parameters.

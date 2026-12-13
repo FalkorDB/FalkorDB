@@ -44,6 +44,7 @@ Yes:
 - `all` is a Kleene AND fold and `any` a Kleene OR fold (`all_is_kand`, `any_is_kor`);
 - `none` is `NOT any` (`none_is_not_any`), and `single` is characterised by `single_spec`;
 - `x IN l` is `false` exactly when no element compares equal and none involves `null` (`contains_false_iff`). So `1 IN [2, null]` is `null`.
+- A long row-invariant `IN` list of only strings or only ints (plus `null`) is hashed per query (`InSet`, #4198); the hashed answer is the linear scan's for every list and probe (`inList_eq_contains`, `inSet_contains_sound`).
 
 **4. Do the string functions agree with C?**
 
@@ -76,6 +77,7 @@ The team decided on 2026-09-25 that a deleted entity keeps returning *all* its d
 | `rangeLazy_eq_range`, `rangeIter_eq_range` | The lazy `UNWIND range()` yields exactly the eager `range()` result (empty and `step = 0` cases included) and never overflows, for every `i64` input; `rangeIter_eq_range` is the iterator itself on non-empty results | `FalkorStrList.lean` |
 | `all_is_kand`, `any_is_kor`, `none_is_not_any`, `single_spec` | The list quantifiers are three-valued logic | `FalkorStrList.lean` |
 | `contains_false_iff` | When `IN` returns `false` rather than `null` | `FalkorStrList.lean` |
+| `inList_eq_contains` | The hashed `IN` (`InSet`, `in_list`) returns what `list_contains` does | `FalkorStrList.lean` |
 | `substring3_agrees_C`, `left_agrees_C`, `right_agrees_C`, `trim_agrees_C`, `reverse_agrees_C`, `split_agrees_C` | These string functions equal C on every input (`split`: given that C's byte matching coincides with code-point matching, see the note under the table) | `FalkorStrList.lean` |
 | `joinLen_correct` | `string.join`'s precomputed length is exact | `FalkorStrList.lean` |
 | `toLower_total`, `case_agrees_C_if_simple` | `toLower`/`toUpper` never error, and equal C under a simple (one character to one character) mapping | `FalkorStrList.lean` |

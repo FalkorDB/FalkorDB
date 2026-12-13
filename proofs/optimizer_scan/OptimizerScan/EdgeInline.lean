@@ -212,11 +212,12 @@ def evalIQE (q : IQ) : Except String Q :=
   | _ => .ok (evalIQ q)
 
 /-- One input row of `NodeByIndexScanOp::next` (`node_by_index_scan.rs`):
-the index when `can_utilize_index`, else `get_nodes(labels)` keeping the nodes the query holds on
+the index when `can_utilize_index` (its hits confirmed when `may_return_false_hits`, #4198), else
+`get_nodes(labels)` keeping the nodes the query holds on
 (`node_holds`), then the extra labels. -/
 def scanRow (idx : Nat → List Nat) (ls : List Nat) (L : Nat) (q : IQ) (n : Node) : Bool :=
   let qv := evalIQ q
-  (if canUtilize qv then idxSel idx L qv n else hasAll ls n && qholds qv n) &&
+  (if canUtilize qv then hitSel idx L qv n else hasAll ls n && qholds qv n) &&
   (match extraLabels ls with | some ex => ex.all (· ∈ n.labels) | none => true)
 
 theorem extraLabels_spec (L : Nat) (rest : List Nat) :
