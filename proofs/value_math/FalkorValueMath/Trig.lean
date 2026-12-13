@@ -17,7 +17,7 @@ bit-for-bit given the same libm. Live (ports 18920/18921): 25 calls incl. `cot(0
 | Lean | Rust (trig.rs) |
 | --- | --- |
 | `applyUnary` | `apply_unary_float`  |
-| `tSin … tHaversin`, `tAtan2`, `tPi` | the `cypher_fn!` bodies :47 :53 :59 :65 :73 :79 :85 :94 :109 :115 :121 :130 |
+| `tSin … tHaversin`, `tAtan2`, `tPi` | the `cypher_fn!` bodies :44 :50 :56 :63 :70 :76 :82 :91 :106 :112 :118 :128 |
 | `trigSigs` | `register`  (names, `args:`, `ret:`) |
 | `cUnary`, `cAtan2` | C `AR_*` (null check, `SI_GET_NUMERIC`) |
 -/
@@ -47,7 +47,7 @@ structure TrigOps (F : Type) where
 
 variable (T : TrigOps F)
 
-/-- `apply_unary_float` (:31). `none` = panic (`unreachable!()` or `args[0]` on `[]`). -/
+/-- `apply_unary_float` (:28; returns `Value`, each caller wraps it in `Ok`). `none` = panic (`unreachable!()` or `args[0]` on `[]`). -/
 def applyUnary (f : F → F) : List (V F) → Option (V F)
   | .int n :: _ => some (.float (f (T.ofInt n)))
   | .float v :: _ => some (.float (f v))
@@ -55,10 +55,10 @@ def applyUnary (f : F → F) : List (V F) → Option (V F)
   | _ => none
 
 /-- The per-function `f64 → f64` maps, exactly as written in trig.rs. -/
-def fCot (x : F) : F := T.div (T.cos x) (T.sin x)                          -- :66
+def fCot (x : F) : F := T.div (T.cos x) (T.sin x)                          -- :63
 def fDegrees (x : F) : F := T.mul x (T.div (T.lit 180) T.pi)               -- f64::to_degrees
 def fRadians (x : F) : F := T.mul x (T.div T.pi (T.lit 180))               -- f64::to_radians
-def fHaversin (x : F) : F := T.div (T.sub (T.lit 1) (T.cos x)) (T.lit 2)   -- :131
+def fHaversin (x : F) : F := T.div (T.sub (T.lit 1) (T.cos x)) (T.lit 2)   -- :128
 
 def tSin := applyUnary T T.sin
 def tCos := applyUnary T T.cos
@@ -71,7 +71,7 @@ def tDegrees := applyUnary T (fDegrees T)
 def tRadians := applyUnary T (fRadians T)
 def tHaversin := applyUnary T (fHaversin T)
 
-/-- `atan2` (:94-102), arms in source order. -/
+/-- `atan2` (:91-99), arms in source order. -/
 def tAtan2 : List (V F) → Option (V F)
   | .int y :: .int x :: _ => some (.float (T.atan2 (T.ofInt y) (T.ofInt x)))
   | .float y :: .float x :: _ => some (.float (T.atan2 y x))
@@ -81,7 +81,7 @@ def tAtan2 : List (V F) → Option (V F)
   | _ :: .null :: _ => some .null
   | _ => none
 
-/-- `pi` (:121): `debug_assert!(args.is_empty())` — a panic in debug builds only. -/
+/-- `pi` (:118): `debug_assert!(args.is_empty())` — a panic in debug builds only. -/
 def tPi (debug : Bool) (args : List (V F)) : Option (V F) :=
   if debug && !args.isEmpty then none else some (.float T.pi)
 
@@ -114,7 +114,7 @@ def cDegrees (x : F) : F := T.mul x (T.div (T.lit 180) T.pi)
 def cRadians (x : F) : F := T.mul x (T.div T.pi (T.lit 180))
 def cHaversin (x : F) : F := T.div (T.sub (T.lit 1) (T.cos x)) (T.lit 2)
 
-/-! ## Registration (`register`, :43) -/
+/-! ## Registration (`register`, :40) -/
 
 /-- `(name, args, ret)` for every `cypher_fn!` in `register`, in source order. -/
 def trigSigs : List (String × List Ty × Ty) :=

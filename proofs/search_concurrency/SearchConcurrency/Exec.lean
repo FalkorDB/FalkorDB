@@ -180,10 +180,11 @@ theorem execProfile_agrees_execQuery (plan : List Node) (adm tmo : Bool) :
 
 open SC.Locks in
 /-- `profile_sync` as a lock program: the detect phase takes the read lock in
-`QuerySession::begin` and drops it with the session (the block ); a write then runs
-under `begin_writer` (GIL, write lock) and commits like an inline `GRAPH.QUERY` write. -/
-def profileSyncProg : PDetect → List Op
-  | .write => [.acq graphR, .rel graphR] ++ inlineWriterProg
+`QuerySession::begin` and drops it with the session (the block); a write then runs from a new
+`QuerySession::begin` (#4133, no longer `begin_writer`) through `execute_query_write`, like an
+inline `GRAPH.QUERY` write: escalated (`conc = false`) or as a concurrent writer (`conc`). -/
+def profileSyncProg (conc : Bool) : PDetect → List Op
+  | .write => [.acq graphR, .rel graphR] ++ (if conc then inlineConcurrentProg else inlineWriterProg)
   | _ => [.acq graphR, .rel graphR]
 
 open SC.Locks in
@@ -191,9 +192,11 @@ open SC.Locks in
 write path is exactly the inline writer of `all_programs_ordered`, so `Mvcc.inline_write_ok`
 applies to a profiled write. -/
 theorem profileSync_ordered :
-    (∀ d, okProg [] (profileSyncProg d) = true) ∧ profileSyncProg .write = [.acq graphR, .rel graphR] ++ inlineWriterProg := by
-  refine ⟨fun d => ?_, rfl⟩
-  cases d <;> decide
+    (∀ c d, okProg [] (profileSyncProg c d) = true ∧ noReacquire [] (profileSyncProg c d) = true) ∧
+      profileSyncProg false .write = [.acq graphR, .rel graphR] ++ inlineWriterProg ∧
+      profileSyncProg true .write = [.acq graphR, .rel graphR] ++ inlineConcurrentProg := by
+  refine ⟨fun c d => ?_, rfl, rfl⟩
+  cases c <;> cases d <;> decide
 
 /-! ## `compute_effective_timeout` -/
 

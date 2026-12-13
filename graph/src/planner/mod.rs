@@ -3290,7 +3290,6 @@ impl Planner {
     /// Each `QueryIR` variant maps to one or more IR operators.  Compound
     /// queries (`QueryIR::Query`) are handled by `plan_query`, which stitches
     /// multiple clause plans together.
-    #[allow(clippy::too_many_lines)]
     #[must_use]
     pub fn plan(
         &mut self,

@@ -96,9 +96,6 @@ theorem readW_inline (x : W) (r : Rd σ) (T : Bytes) (s : σ) (hx : x.ok)
   | d n =>
     simp [readW, readTag, he, Res.bind, record, TYPE_DOUBLE, readBytes]
     simp [W.ok] at hx; simp [fromLE_le 8 n hx]
-  | f n =>
-    simp [readW, readTag, he, Res.bind, record, TYPE_FLOAT, readBytes]
-    simp [W.ok] at hx; simp [fromLE_le 4 n hx]
   | buf ds =>
     simp [W.ok] at hx
     simp [readW, he, Res.bind, record, TYPE_BYTES, readBytes, fromLE_le 8 _ hx]

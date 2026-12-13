@@ -17,7 +17,7 @@ use crate::{
     graph_core::{ThreadedGraph, c_graph_key, c_graph_name, register_graph},
     redis_type::{GRAPH_TYPE, wrong_type_compat},
 };
-use graph::effects::EffectsPayload;
+use graph::effects::{EffectsPayload, error::ApplyError};
 use parking_lot::RwLock;
 use std::sync::Arc;
 use valkey_module::{Context, NextArg, ValkeyError, ValkeyResult, ValkeyString, ValkeyValue};
@@ -64,29 +64,7 @@ pub fn graph_effect(
         g
     };
 
-    let tg = graph.write();
-    let mut fork = tg.graph.fork();
-
-    // Dispatched on the version the buffer declares, not on the one this
-    // build writes — during a rolling upgrade the primary is routinely on a
-    // different build. A version with no impl at all is divergence rather
-    // than a compatibility case; `apply` rejects it and the guard below
-    // forces a resync.
-    let result = EffectsPayload::apply(&mut fork, buf).map_err(|e| e.to_string());
-
-    // Folded into the same result rather than handled in the `Ok` arm. `commit`
-    // validates before publishing, and a version it refuses is dropped — so
-    // the master's write is missing here exactly as it would be if `apply` had
-    // rejected the buffer, and it needs the same forced resync. Answered
-    // separately, it replied with an error the master will not act on and left
-    // this replica serving a graph that had silently stopped following.
-    let result = result.and_then(|()| {
-        tg.graph
-            .commit(fork)
-            .map(|_published| ())
-            .map_err(|e| e.to_string())
-    });
-
+    let result = apply_beside_readers(&graph, buf).unwrap_or_else(|| apply_locked(&graph, buf));
     match result {
         Ok(()) => {
             ctx.replicate_verbatim();
@@ -104,4 +82,65 @@ pub fn graph_effect(
             Err(ValkeyError::String(format!("ERR effect apply failed: {e}")))
         }
     }
+}
+
+/// Apply `buf` beside the readers, holding only the read lock: on a graph with no Fulltext or
+/// Vector index, a buffer that changes no index or constraint changes nothing but the version
+/// it builds until that version is published, so the replica's reads keep running and the
+/// replication stream does not wait for them. `None` when the buffer needs the write lock
+/// ([`apply_locked`]); nothing was published then.
+///
+/// On the main thread, which holds the GIL: nothing else publishes before this does, so the
+/// version is never stale; `commit_concurrent` checks it anyway, as for every writer that
+/// built its version without the write lock.
+fn apply_beside_readers(
+    graph: &Arc<RwLock<ThreadedGraph>>,
+    buf: &[u8],
+) -> Option<Result<(), String>> {
+    let tg = graph.read();
+    if tg.graph.read().has_redisearch_indexes() {
+        return None;
+    }
+    let mut fork = tg.graph.fork();
+    match EffectsPayload::apply_beside_readers(&mut fork, buf) {
+        Err(ApplyError::NeedsWriteLock) => None,
+        Err(e) => Some(Err(e.to_string())),
+        Ok(()) => Some(
+            tg.graph
+                .commit_concurrent(fork)
+                .map(|_published| ())
+                .map_err(|e| e.to_string()),
+        ),
+    }
+}
+
+/// Apply `buf` holding the write lock: a buffer that changes an index or a constraint, which
+/// every version shares, or any buffer on a graph with a Fulltext or Vector index, whose
+/// documents RediSearch changes in place.
+fn apply_locked(
+    graph: &Arc<RwLock<ThreadedGraph>>,
+    buf: &[u8],
+) -> Result<(), String> {
+    let tg = graph.write();
+    let mut fork = tg.graph.fork();
+
+    // Dispatched on the version the buffer declares, not on the one this
+    // build writes — during a rolling upgrade the primary is routinely on a
+    // different build. A version with no impl at all is divergence rather
+    // than a compatibility case; `apply` rejects it and the caller's guard
+    // forces a resync.
+    let result = EffectsPayload::apply(&mut fork, buf).map_err(|e| e.to_string());
+
+    // Folded into the same result rather than handled in the `Ok` arm. `commit`
+    // validates before publishing, and a version it refuses is dropped — so
+    // the master's write is missing here exactly as it would be if `apply` had
+    // rejected the buffer, and it needs the same forced resync. Answered
+    // separately, it replied with an error the master will not act on and left
+    // this replica serving a graph that had silently stopped following.
+    result.and_then(|()| {
+        tg.graph
+            .commit(fork)
+            .map(|_published| ())
+            .map_err(|e| e.to_string())
+    })
 }

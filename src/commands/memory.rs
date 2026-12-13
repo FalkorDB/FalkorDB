@@ -56,7 +56,6 @@ const MB: usize = 1 << 20;
 
 /// Take the graph read lock, sample the attribute stores, build the flat key-value
 /// reply array. Runs on a worker thread, or synchronously for MULTI/REPLICATED.
-#[allow(clippy::too_many_lines)]
 /// A schema name as `GRAPH.MEMORY` replies it: ended at its first NUL, and
 /// length-framed.
 ///

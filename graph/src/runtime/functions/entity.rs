@@ -24,8 +24,6 @@
 //! provided for graph access (e.g. resolving node labels from the
 //! label matrices).
 
-#![allow(clippy::unnecessary_wraps)]
-
 use super::{FnType, Functions, Type};
 use crate::graph::graph::NodeId;
 use crate::runtime::value::ValueGetType;

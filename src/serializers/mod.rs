@@ -120,7 +120,6 @@ impl DecodeState {
         }
     }
 
-    #[allow(dead_code)]
     pub fn clear(&mut self) {
         self.pending.clear();
         self.placeholders.clear();
@@ -132,7 +131,6 @@ impl DecodeState {
 pub use graph::graph::graphblas::serialization::{EncodeState, PayloadEntry};
 
 /// Graph header — shared between RDB encode and decode.
-#[allow(dead_code)]
 pub struct Header {
     pub graph_name: String,
     pub node_count: u64,
