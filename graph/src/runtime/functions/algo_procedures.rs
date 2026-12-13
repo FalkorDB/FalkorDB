@@ -1208,7 +1208,7 @@ fn register_bfs(funcs: &mut Functions) {
                     compact_source,
                     max_level,
                     -1, // no specific destination
-                    false, // many_expected
+                    max_depth < 0, // unbounded BFS may visit a large part of the graph
                     msg.as_mut_ptr(),
                 );
 
