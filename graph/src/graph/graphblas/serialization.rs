@@ -218,13 +218,22 @@ pub fn capacity_to_reserve(
 /// [`capacity_to_reserve`] says how many, and `try_reserve` reserves them, so a size that
 /// overflows is an error rather than a panic. `Vec::new` does not allocate, so `try_reserve`
 /// makes the one allocation (`Vec::try_with_capacity` is not stable).
+///
+/// On a reader that knows the bytes left, the reservation is also held to them: an entry can
+/// take more memory than its `min_bytes` on the wire (a `Constraint` is 48 bytes, at least 16
+/// on the wire), so a count that fits the bytes left could otherwise reserve several times the
+/// payload. A real payload's counts are far below that bound and are reserved exactly; past it
+/// the vector grows as entries are read.
 pub fn vec_for_entries<T>(
     r: &dyn Reader,
     what: &str,
     count: u64,
     min_bytes: usize,
 ) -> Result<Vec<T>, String> {
-    let n = capacity_to_reserve(r, what, count, min_bytes)?;
+    let mut n = capacity_to_reserve(r, what, count, min_bytes)?;
+    if let Some(left) = r.remaining() {
+        n = n.min(left / size_of::<T>().max(1));
+    }
     let mut v = Vec::new();
     v.try_reserve(n)
         .map_err(|e| format!("cannot reserve {n} {what} entries: {e}"))?;
@@ -428,6 +437,15 @@ mod tests {
     fn vec_for_entries_holds_a_count_to_the_bytes_left_then_reserves_it_exactly() {
         let v: Vec<u64> = vec_for_entries(&Left(Some(80)), "word", 10, 8).unwrap();
         assert!(v.capacity() >= 10, "reserved what the count said");
+
+        // 1000 entries of 8 bytes fit the 8000 bytes left, but 1000 slots of 64 bytes would be
+        // eight times the payload: no more than the bytes left is reserved.
+        let v: Vec<[u64; 8]> = vec_for_entries(&Left(Some(8000)), "slot", 1000, 8).unwrap();
+        assert!(
+            v.capacity() <= 8000 / 64,
+            "held to the bytes left: {}",
+            v.capacity()
+        );
 
         let err = vec_for_entries::<u64>(&Left(Some(16)), "word", 3, 8).unwrap_err();
         assert_eq!(err, "word count 3 exceeds the 16 bytes left in the payload");
