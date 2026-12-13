@@ -2,7 +2,7 @@ import string
 import time
 import random
 from common import *
-from common import _db_handle
+from infra.clients import db_handle
 from index_utils import *
 from constraint_utils import create_mandatory_node_constraint
 
@@ -427,7 +427,7 @@ class testIndexUpdatesFlow(FlowTestsBase):
             def writer():
                 try:
                     # own client: redis connections are not shared across threads
-                    wg = _db_handle(self.env.host, self.env.port).select_graph('idx_pop_writes')
+                    wg = db_handle(self.env.host, self.env.port).select_graph('idx_pop_writes')
                     i = 0
                     while not stop.is_set():
                         # a fixed key space and a few distinct values keep the
@@ -485,7 +485,7 @@ class testIndexUpdatesFlow(FlowTestsBase):
 
             def writer():
                 try:
-                    wg = _db_handle(self.env.host, self.env.port).select_graph('idx_pop_edge_writes')
+                    wg = db_handle(self.env.host, self.env.port).select_graph('idx_pop_edge_writes')
                     i = 0
                     while not stop.is_set():
                         wg.query("MATCH ()-[r:PR]->() WHERE id(r) = $id SET r.v = (r.v + 1) % 8", {'id': (i * 7919) % n})

@@ -27,11 +27,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(
 import pytest
 
 from base import FlowTestsBase
-from infra import (NO_RETRY, SOCKET_TIMEOUT, Env, FalkorEnv, mountable_mkdtemp,
-                   mountable_mkstemp, partition, teardown_all,
-                   uses_existing_service)
-from infra import db_handle as _db_handle  # noqa: F401  (tests import it by name)
+from infra.clients import NO_RETRY, SOCKET_TIMEOUT
+from infra.docker import mountable_mkdtemp, mountable_mkstemp
+from infra.env import Env, FalkorEnv, teardown_all, uses_existing_service
 from infra.local import module_path, server_binary
+from infra.module_args import partition
 
 SANITIZER     = os.getenv('SANITIZER', '')      != ''
 CODE_COVERAGE = os.getenv('CODE_COVERAGE', '0') == '1'

@@ -23,7 +23,6 @@ NOT spawn-forcing (the services job handles these directly):
 Outputs are emitted as `services_files=<json>` and `spawn_files=<json>` lines
 suitable for `>> $GITHUB_OUTPUT`."""
 
-import importlib.util
 import json
 import os
 import re
@@ -47,29 +46,14 @@ CLUSTER_RE = re.compile(
 # is assumed runtime-mutable via GRAPH.CONFIG SET and can ride a shared
 # service container.
 #
-# Loaded straight off its path rather than imported as `infra.module_args`
-# because this script also runs as a bare `python3 tests/flow/test_matrix_split.py`
-# CI step, before the test requirements exist, and `tests/infra/__init__.py`
-# would drag in pytest and redis. The list lives there so the service backend
-# and the root suites agree with this classifier instead of keeping a second
-# copy.
-#
-# Deliberately not `sys.path.insert(.../infra)`: pytest imports this file
-# during collection of tests/flow, so that would prepend the infra directory
-# to sys.path for the whole session and make `clients`, `docker`, `env`,
-# `local` and friends resolvable as top-level modules — shadowing e.g. the
-# PyPI `docker` SDK if it were ever added.
-def _load_immutable_module_args():
-    path = os.path.join(
-        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-        "infra", "module_args.py")
-    spec = importlib.util.spec_from_file_location("_falkor_module_args", path)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod.IMMUTABLE_MODULE_ARGS
+# The list lives in tests/infra/module_args.py so the service backend and the
+# root suites agree with this classifier instead of keeping a second copy. This
+# file also runs as a bare `python3 tests/flow/test_matrix_split.py` CI step,
+# where only the script's own directory is on sys.path, so add tests/ the way
+# pytest does for the suites.
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-
-IMMUTABLE_MODULE_ARGS = _load_immutable_module_args()
+from infra.module_args import IMMUTABLE_MODULE_ARGS  # noqa: E402
 
 # Lifecycle control the shared service can't provide: a test that stops,
 # starts or restarts its server, or reaches for the server process itself,
