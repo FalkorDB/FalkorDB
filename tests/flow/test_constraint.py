@@ -691,7 +691,7 @@ class testConstraintNodes():
         assert c.status == "OPERATIONAL"
 
         assert exec_in_multi(drop) == ["OK"]
-        assert get_constraint(self.g, "MANDATORY", "NODE", "InMulti", "v") == None
+        assert get_constraint(self.g, "MANDATORY", "NODE", "InMulti", "v") is None
 
 class testConstraintEdges():
     @classmethod
