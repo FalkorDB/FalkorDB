@@ -185,9 +185,9 @@ impl Decode<19> for Header {
         let deleted_edge_count = r.read_unsigned()?;
         let label_count = r.read_unsigned()?;
         let relationship_count = r.read_unsigned()?;
-        // One flag per relationship type, 8 bytes each in C's layout: refuse a count the
-        // remaining bytes cannot hold, then reserve exactly. There is no fixed cap: a graph may
-        // have any number of types, and its own encoding must decode.
+        // One flag per relationship type, 8 bytes each in C's layout. The count is not capped:
+        // a graph may have any number of types, and its own encoding must decode. A count the
+        // payload cannot hold is refused; `reserve_entries` says how much is reserved.
         let mut multi_edge = Vec::new();
         reserve_entries(
             &mut multi_edge,
@@ -490,7 +490,7 @@ impl Decode<19> for Schema {
     fn decode(r: &mut dyn Reader) -> Result<Self, String> {
         // --- Attribute keys ---
         // Each count comes off the wire before anything checks it: `reserve_entries` refuses one
-        // the payload cannot hold, then reserves it exactly.
+        // the payload cannot hold before it reserves room for it.
         let attr_count = r.read_unsigned()?;
         let mut attribute_names = Vec::new();
         reserve_entries(&mut attribute_names, r, "attribute name", attr_count, 8)?;

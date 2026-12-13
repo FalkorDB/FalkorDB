@@ -178,12 +178,43 @@ pub fn check_count_fits(
     Ok(())
 }
 
-/// Reserve room for `count` entries of at least `min_bytes` each, read from the payload.
+/// Largest capacity a decoder reserves up front for a count read from the
+/// payload.
 ///
-/// [`check_count_fits`] refuses a count the payload cannot hold, before anything is reserved;
-/// the count itself is then reserved with `try_reserve`, so a real load does not regrow the
-/// vector and a size that overflows is an error rather than a panic. A reader that cannot say
-/// what is left (an RDB) gets the overflow check only.
+/// Counts are raw u64 values and GRAPH.RESTORE accepts them from a client, so
+/// they can't be trusted to size an allocation. The decode loops stop at the
+/// first missing element anyway, so a real payload only pays for a few extra
+/// reallocations. GRAPH.BULK caps its allocations for the same reason.
+const MAX_DECODE_PREALLOC: usize = 1024;
+
+/// Capacity to reserve for `count` elements declared by the payload.
+#[must_use]
+pub fn decode_capacity(count: u64) -> usize {
+    usize::try_from(count).map_or(MAX_DECODE_PREALLOC, |n| n.min(MAX_DECODE_PREALLOC))
+}
+
+/// How many of `count` entries, at least `min_bytes` each, to reserve before reading them.
+///
+/// A reader that knows the bytes left (a `GRAPH.RESTORE` payload) refuses a count they cannot
+/// hold ([`check_count_fits`]) and reserves exactly the rest, so a load does not regrow the
+/// vector. One that cannot know (an RDB, the `GRAPH.COPY` pipe) has nothing to check the count
+/// against until the entries are read: it reserves at most [`decode_capacity`], and the vector
+/// grows past that as they are.
+pub fn capacity_to_reserve(
+    r: &dyn Reader,
+    what: &str,
+    count: u64,
+    min_bytes: usize,
+) -> Result<usize, String> {
+    if r.remaining().is_none() {
+        return Ok(decode_capacity(count));
+    }
+    check_count_fits(r, what, count, min_bytes)?;
+    usize::try_from(count).map_err(|_| format!("{what} count {count} is too large"))
+}
+
+/// Reserve room for `count` entries read from the payload: [`capacity_to_reserve`], then
+/// `try_reserve`, so a size that overflows is an error rather than a panic.
 pub fn reserve_entries<T>(
     v: &mut Vec<T>,
     r: &dyn Reader,
@@ -191,10 +222,9 @@ pub fn reserve_entries<T>(
     count: u64,
     min_bytes: usize,
 ) -> Result<(), String> {
-    check_count_fits(r, what, count, min_bytes)?;
-    let n = usize::try_from(count).map_err(|_| format!("{what} count {count} is too large"))?;
+    let n = capacity_to_reserve(r, what, count, min_bytes)?;
     v.try_reserve(n)
-        .map_err(|e| format!("cannot reserve {count} {what} entries: {e}"))
+        .map_err(|e| format!("cannot reserve {n} {what} entries: {e}"))
 }
 
 /// Bounds the payload's own header puts on everything else in it.
@@ -388,8 +418,8 @@ mod tests {
     }
 
     /// A reader that knows what is left (a `GRAPH.RESTORE` payload) refuses a count those bytes
-    /// cannot hold and reserves exactly one they can. A reader that cannot know (an RDB) lets the
-    /// count through to `try_reserve`, which refuses one whose size overflows.
+    /// cannot hold and reserves exactly one they can. A reader that cannot know (an RDB, the
+    /// `GRAPH.COPY` pipe) reserves no more than the cap, whatever the count says.
     #[test]
     fn reserve_entries_holds_a_count_to_the_bytes_left_then_reserves_it_exactly() {
         let mut v: Vec<u64> = Vec::new();
@@ -400,11 +430,17 @@ mod tests {
             reserve_entries(&mut Vec::<u64>::new(), &Left(Some(16)), "word", 3, 8).unwrap_err();
         assert_eq!(err, "word count 3 exceeds the 16 bytes left in the payload");
 
-        let err =
-            reserve_entries(&mut Vec::<u64>::new(), &Left(None), "word", u64::MAX, 8).unwrap_err();
+        assert_eq!(
+            capacity_to_reserve(&Left(None), "word", u64::MAX, 8),
+            Ok(MAX_DECODE_PREALLOC)
+        );
+        assert_eq!(capacity_to_reserve(&Left(None), "word", 3, 8), Ok(3));
+        let mut v: Vec<u64> = Vec::new();
+        reserve_entries(&mut v, &Left(None), "word", u64::MAX, 8).unwrap();
         assert!(
-            err.starts_with("cannot reserve 18446744073709551615 word entries"),
-            "{err}"
+            v.capacity() < 2 * MAX_DECODE_PREALLOC,
+            "capped: {}",
+            v.capacity()
         );
     }
 

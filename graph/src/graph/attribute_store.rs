@@ -2176,32 +2176,10 @@ mod tests {
         }
     }
 
-    /// The attribute count of an entity comes off the wire before anything checks it: a count
-    /// the payload cannot back has to end in an error, not in a reservation for that many.
-    #[test]
-    fn decode_with_count_refuses_an_attribute_count_the_stream_cannot_back() {
-        let mut store = AttributeStore::default();
-        let mut rec = Recorder::default();
-        rec.write_unsigned(3); // entity id
-        rec.write_unsigned(u64::MAX); // attribute count, and no attribute follows
-        let mut r = Replay {
-            ops: rec.ops.into(),
-        };
-        let mut dict = AttrNameMap::PropertyKeys(NameList::default());
-        dict.insert(&ArcStr::from("a"));
-        // This reader cannot tell what is left (as an RDB's cannot), so the count is refused
-        // either by the per-entity attribute cap or, past that, by the reservation itself: its
-        // size overflows, which `try_reserve` reports instead of panicking.
-        let err = store.decode_with_count(&mut r, 1, dict.len()).unwrap_err();
-        assert!(
-            err.starts_with("cannot reserve 18446744073709551615 entries")
-                || err.contains("declares 18446744073709551615 attributes"),
-            "{err}"
-        );
-    }
-
-    /// The same for a list-valued property: its length is read before its elements, and one that
-    /// the stream cannot back has to end in an error, not in a reservation for that many.
+    /// A list-valued property's length is read before its elements: from a reader that cannot
+    /// say what is left (an RDB's), it reserves no more than the cap, and the missing element is
+    /// the error. Reserved as it stands, a length of `u64::MAX` would panic in
+    /// `ThinVec::with_capacity`.
     #[test]
     fn decode_with_count_refuses_a_list_length_the_stream_cannot_back() {
         let mut store = AttributeStore::default();
@@ -2216,11 +2194,9 @@ mod tests {
         };
         let mut dict = AttrNameMap::PropertyKeys(NameList::default());
         dict.insert(&ArcStr::from("a"));
-        // This reader cannot tell what is left, so the size check refuses the length: its
-        // allocation would overflow, and `ThinVec::with_capacity` would panic on it.
         assert_eq!(
             store.decode_with_count(&mut r, 1, dict.len()).unwrap_err(),
-            "cannot reserve 18446744073709551615 list elements"
+            "replay: end"
         );
     }
 

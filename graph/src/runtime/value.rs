@@ -39,7 +39,7 @@ use thin_vec::{ThinVec, thin_vec};
 use crate::{
     graph::{
         graph::{LabelId, NodeId, RelationshipId},
-        graphblas::serialization::{Decode, Encode, Reader, Writer, check_count_fits, si_type},
+        graphblas::serialization::{Decode, Encode, Reader, Writer, capacity_to_reserve, si_type},
     },
     runtime::{
         functions::{
@@ -2229,18 +2229,10 @@ fn decode_value(
         }
         si_type::T_ARRAY => {
             let len = r.read_unsigned()?;
-            // Reserved for the elements the list says it has, each at least its 8-byte type id;
-            // refused first when the payload cannot hold that many. ThinVec has no
-            // `try_reserve`, so its size-overflow half is checked here: `with_capacity` would
-            // panic on it.
-            check_count_fits(r, "array", len, 8)?;
-            let n = usize::try_from(len).map_err(|_| format!("array count {len} is too large"))?;
-            if n.checked_mul(std::mem::size_of::<Value>())
-                .is_none_or(|bytes| bytes > isize::MAX as usize / 2)
-            {
-                return Err(format!("cannot reserve {len} list elements"));
-            }
-            let mut items = ThinVec::with_capacity(n);
+            // Every element is at least its 8-byte type id: a count the payload cannot hold is
+            // refused before it reserves anything, and one that can is reserved exactly. A
+            // reader that cannot say what is left reserves no more than the cap.
+            let mut items = ThinVec::with_capacity(capacity_to_reserve(r, "array", len, 8)?);
             for _ in 0..len {
                 items.push(decode_value(r, depth + 1)?);
             }
