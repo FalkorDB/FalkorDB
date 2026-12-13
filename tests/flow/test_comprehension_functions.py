@@ -756,7 +756,7 @@ class testComprehensionFunctions(FlowTestsBase):
             assert q(ns + "WITH ns, null AS k RETURN size([m IN ns WHERE m.id > k])") == 0
 
             # Quantifiers count true / false / null over every element.
-            assert q(ns + "RETURN all(m IN ns WHERE m.v > 0)") == None
+            assert q(ns + "RETURN all(m IN ns WHERE m.v > 0)") is None
             assert q(ns + "RETURN any(m IN ns WHERE m.v = 3000)") == True
             assert q(ns + "RETURN any(m IN ns WHERE m.v = 3001)") is None
             assert q(ns + "RETURN any(m IN ns WHERE m.id = -1)") == False
