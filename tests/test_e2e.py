@@ -20,6 +20,8 @@ is_extra = False
 def setup_module(module):
     global is_extra
     is_extra = "extra" in common.pytest_config.getoption("-m")
+    # The Docker backend mounts the import folder only if it already exists.
+    os.makedirs("data", exist_ok=True)
     common.start_server(moduleEnvs=["IMPORT_FOLDER", "data/"])
 
 
