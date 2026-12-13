@@ -60,6 +60,10 @@ def setup_function(function):
 
 
 def conn():
+    # The address of the server start_server() brought up, which is not the
+    # import-time default when the backend is a container.
+    if common.env is not None:
+        return mh.no_retry_client(common.env.host, common.env.port)
     return mh.no_retry_client(HOST, PORT)
 
 

@@ -124,7 +124,7 @@ def assert_error_reply(env, conn, *cmd):
 env = None
 client = None
 g = None
-shutdown = False
+pytest_config = None  # set by tests/conftest.py
 _saved_addr = {}
 
 GRAPH_ID = "test"
@@ -136,7 +136,7 @@ def start_server(release=None, moduleEnvs=()):
     `moduleEnvs` is the flat `[KEY, VALUE, ...]` argv form the suites pass;
     `release` overrides the RELEASE environment variable for module lookup.
     """
-    global env, client, g, shutdown
+    global env, client, g
     if release is not None:
         os.environ["RELEASE"] = "1" if release else "0"
     module_args = " ".join(moduleEnvs)
@@ -158,7 +158,8 @@ def start_server(release=None, moduleEnvs=()):
     # A locally spawned server listens where the environment says (6379 by
     # default): some suites read the port at import time.
     port = int(os.environ.get("FALKORDB_PORT", os.environ.get("PORT", "6379")))
-    env, client = Env(moduleArgs=module_args, port=port)
+    # An existing server is attached to, never flushed: it may not be ours.
+    env, client = Env(moduleArgs=module_args, port=port, flush=False)
     # Several suites fan work out over multiprocessing pools. Those children
     # re-import this module from scratch (macOS spawns rather than forks), so
     # the address has to travel in the environment for falkordb() to find it.
@@ -169,7 +170,6 @@ def start_server(release=None, moduleEnvs=()):
     os.environ["FALKORDB_HOST"] = str(env.host)
     os.environ["FALKORDB_PORT"] = str(env.port)
     g = client.select_graph(GRAPH_ID)
-    shutdown = True
 
 
 def falkordb():
@@ -187,10 +187,9 @@ def falkordb():
 
 
 def shutdown_server():
-    global env, client, g, shutdown
+    global env, client, g
     teardown_all()
     env = client = g = None
-    shutdown = False
     # Leaving our address set would point a later falkordb() at a dead
     # server; blanket-deleting would drop CI's service address.
     for name, prev in _saved_addr.items():

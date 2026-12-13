@@ -16,7 +16,7 @@ import uuid
 
 from .clients import probe_client
 from .cluster import bootstrap_cluster
-from .local import _PATH_ARG_KEYS, wait_for_replication
+from .local import _PATH_ARG_KEYS, _absolutize_paths, wait_for_replication
 from .module_args import partition
 
 import redis
@@ -246,6 +246,11 @@ def spawn_falkordb(image, falkordb_args="", server_args="", alias=None,
     #   - the path must currently exist, so tests that intentionally pass
     #     non-existent paths (testConfigTempFolder.test_02) still see the
     #     module fail validation
+    # A relative path means nothing inside the container, and the bind mount
+    # below only takes absolute ones: resolve against the caller's cwd, which
+    # is what the local backend does too.
+    if falkordb_args:
+        falkordb_args = " ".join(_absolutize_paths(falkordb_args.split()))
     extra_args = []
     for key, val in _path_args_in(falkordb_args):
         host_path, covered = host_path_for(val)
@@ -423,7 +428,7 @@ class ServiceBackend:
     name = "service"
 
     def __init__(self, module_args=None, use_slaves=False, shards=None,
-                 enable_debug_command=False):
+                 enable_debug_command=False, port=None, flush=True):
         if shards:
             raise RuntimeError(
                 "Services-mode Env() doesn't support oss-cluster / "
@@ -433,11 +438,15 @@ class ServiceBackend:
         self.host = os.getenv(
             "FALKORDB_HOST",
             "falkordb" if os.getenv("FALKORDB_TEST_IMAGE") else "localhost")
-        self.port = int(os.getenv("FALKORDB_PORT", "6379"))
+        # FALKORDB_PORT wins; otherwise the caller's port (the root suites pass
+        # the PORT they were given), then the default.
+        self.port = int(os.getenv("FALKORDB_PORT") or port or 6379)
         self.shards = []
         # Wipe the shared service back to a clean state so each class starts
         # fresh — mirrors the per-class isolation spawn mode gets for free.
-        probe_client(self.host, self.port).flushall()
+        # The root suites attach to a server someone may own, so they opt out.
+        if flush:
+            probe_client(self.host, self.port).flushall()
         if module_args:
             apply_module_args_via_config_set(self.host, self.port, module_args)
         self.replica = None

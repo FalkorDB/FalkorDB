@@ -181,7 +181,7 @@ def uses_existing_service():
 
 
 def Env(moduleArgs=None, env='oss', useSlaves=False, enableDebugCommand=False,
-        shardsCount=None, port=None):
+        shardsCount=None, port=None, flush=True):
     """Build a FalkorDB environment and a client for it.
 
     Returns `(FalkorEnv, FalkorDB)` — the same tuple flow tests already
@@ -199,8 +199,10 @@ def Env(moduleArgs=None, env='oss', useSlaves=False, enableDebugCommand=False,
        call with -e FALKORDB_ARGS so load-time validation fires the same way
        --loadmodule would.
 
-    `port` pins the local single-node server's port; the other modes ignore it
-    (a service or container has its own address). Flow tests never pass it.
+    `port` pins the local single-node server's port, and is the fallback port
+    when attaching to an existing server (FALKORDB_PORT wins); a spawned
+    container has its own address. `flush=False` attaches to an existing
+    server without wiping it. Flow tests pass neither.
 
     `enableDebugCommand` is accepted and ignored: every mode now enables the
     DEBUG command unconditionally (local always did, via flow.sh; the CI
@@ -225,7 +227,8 @@ def Env(moduleArgs=None, env='oss', useSlaves=False, enableDebugCommand=False,
     if use_service:
         backend = ServiceBackend(module_args=moduleArgs, use_slaves=useSlaves,
                                  shards=shards,
-                                 enable_debug_command=enableDebugCommand)
+                                 enable_debug_command=enableDebugCommand,
+                                 port=port, flush=flush)
     elif not image:
         backend = LocalBackend(module_args=moduleArgs, use_slaves=useSlaves,
                                shards=shards, port=port)

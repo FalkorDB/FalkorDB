@@ -34,7 +34,7 @@ class test_read_only_query(FlowTestsBase):
             assert(False)
         except redis.ResponseError as e:
             # Expecting an error.
-            assert str(e) in "graph.RO_QUERY is to be executed only on read-only queries"
+            assert "graph.RO_QUERY is to be executed only on read-only queries" in str(e)
             pass
     
     def test02_test_RO_QUERY_fail_on_write_operations(self):
@@ -59,7 +59,7 @@ class test_read_only_query(FlowTestsBase):
                 assert(False)
             except redis.ResponseError as e:
                 # Expecting an error.
-                assert str(e) in "graph.RO_QUERY is to be executed only on read-only queries"
+                assert "graph.RO_QUERY is to be executed only on read-only queries" in str(e)
                 pass
 
     def test03_test_replica_read_only(self):
@@ -78,7 +78,7 @@ class test_read_only_query(FlowTestsBase):
             assert(False)
         except redis.ResponseError as e:
             # Expecting an error.
-            assert str(e) in "You can't write against a read only replica."
+            assert "You can't write against a read only replica." in str(e)
             pass
 
     def test04_read_only_should_not_create_graph(self):
@@ -89,5 +89,5 @@ class test_read_only_query(FlowTestsBase):
             assert False
         except redis.ResponseError as e:
             # Expecting an error.
-            assert str(e) in "Invalid graph operation on empty key"
+            assert "Invalid graph operation on empty key" in str(e)
             pass

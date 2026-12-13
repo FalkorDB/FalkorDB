@@ -7,5 +7,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "flo
 
 
 def pytest_configure(config):
-    global pytest_config
-    pytest_config = config
+    # Kept on `common`, not in this module: tests/flow/conftest.py is also named
+    # `conftest`, so a mixed flow + root run cannot import it from here.
+    import common
+    common.pytest_config = config
