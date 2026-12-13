@@ -296,8 +296,8 @@ updating clause.")
         assert len(res.result_set) == 4
         assert res.result_set[0][0] == Node(labels='N', properties={'name': 'Raz', 'v': 1})
         assert res.result_set[1][0] == Node(labels='N', properties={'name': 'Raz', 'v': 4})
-        assert res.result_set[2][0] == None
-        assert res.result_set[3][0] == None
+        assert res.result_set[2][0] is None
+        assert res.result_set[3][0] is None
 
     def test08_filtering(self):
         """Tests filtering within the subquery"""
