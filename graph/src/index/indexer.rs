@@ -786,28 +786,6 @@ impl Indexer {
         })
     }
 
-    /// Capture a field snapshot and ticket for one label while holding the
-    /// same index read lock, so the schema used to build documents matches
-    /// the generation the ticket was taken from.
-    #[must_use]
-    pub fn acquire_population_snapshot(
-        &self,
-        label: &ArcStr,
-    ) -> Option<PopulationSnapshot> {
-        let index = &self.index;
-        let index = index.get(label)?;
-        let generation_id = index.id();
-        let fields = index.fields().clone();
-        index.increment_pending_for_generation(generation_id);
-        Some(PopulationSnapshot {
-            fields,
-            ticket: PopulationTicket {
-                label: label.clone(),
-                generation_id,
-            },
-        })
-    }
-
     /// Capture field snapshots and tickets for all currently indexed labels.
     /// Used by synchronous population so each label's field set is coupled to
     /// the ticket acquired for the same read-side snapshot.
