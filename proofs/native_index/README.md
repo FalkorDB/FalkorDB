@@ -22,7 +22,7 @@ Each indexed value becomes a `u64` key (`encode_f64`): set the sign bit of a non
 
 **2. Are integers safe, given they are stored as `f64`?**
 
-An `Int` is indexed as `i as f64`, which loses precision above 2⁵³ (`p53_collision`: 2⁵³ and 2⁵³+1 get one key). The planner guards against this with `int_loses_f64_precision` on the query bound. `int_cmp_agrees` proves the guard is sound for bounds with `|b| < 2⁵²`: against such a bound, comparing the `f64` images gives the exact `i64` order for every stored integer. The guard has one hole, `i64::MIN` (see [Bugs found](#bugs-found)).
+An `Int` is indexed as `i as f64`, which loses precision above 2⁵³ (`p53_collision`: 2⁵³ and 2⁵³+1 get one key). The planner guards against this with `int_loses_f64_precision` on the query bound. `int_cmp_agrees` proves the guard is sound for bounds with `|b| < 2⁵²`: against such a bound, comparing the `f64` images gives the exact `i64` order for every stored integer. Since #4198 the guard passes exactly those bounds (`guard_exact`): `i64::MIN`, whose neighbours `i64::MIN+1 … i64::MIN+512` share its `f64`, falls back to the scan (`i64min_guarded`).
 
 **3. Does an index scan return exactly what a label scan plus filter returns?**
 
@@ -43,7 +43,7 @@ Yes for a non-empty list whose members are all guarded numerics, and it declines
 - `queryNumeric_spec`: the facade routes an `IN` list to its attribute's column and an `OR` by its first member's attribute, which `unionKeys` rechecks;
 - `nodeScan_native_inList_agrees`: end to end, a non-empty guarded `IN` list on a built column returns exactly the ids the filter keeps.
 
-Order is deliberately unspecified (the chain is not merged into id order), so every statement is about membership. Uniqueness of ids rests on the encoder rejecting lists (a doc has one key per column) and is not modelled. A `Bool` member shares a key with `0`/`1` as in `bool_divergence`.
+Order is deliberately unspecified (the chain is not merged into id order), so every statement is about membership. Uniqueness of ids rests on the encoder rejecting lists (a doc has one key per column) and is not modelled. A `Bool` member shares a key with `0`/`1` as in `bool_divergence`; since #4198 the scan op re-checks such hits: when `may_return_false_hits` (a `Bool`, `0` or `1` member) a served row is kept only if `confirms_hit` (`scanOpH_confirmed`), which drops every row whose value only shares the member's key (`falseHit_ambiguous`, `confirmsHit_drops`) and keeps every row the query holds on (`confirmsHit_of_holds`). The index and a building column's scan answer from the committed graph, so once the query has staged an attribute write (`has_staged_node_attrs`) their rows are confirmed too, and a hit whose read attribute is staged is kept iff the query holds on what the query sees (`scanOpH_staged`, `confirmsHit_staged`).
 
 **4. Does batching writes per unit of work (#3307) change the result?**
 
@@ -132,15 +132,14 @@ No. `snapshot_isolated` proves a reader holding version `v` gets the same answer
 The hypotheses on `range_agrees`:
 
 - **No `Bool` data** (`NotBool`). A `Bool` shares a key with `0`/`1` (`bool_divergence`). This matches C and the RediSearch path, and is pinned in a Rust test.
-- **A guarded bound** (`GoodBound`): a non-NaN float, or an int with `|b| < 2⁵²`. The planner only routes such bounds to the index, except for `i64::MIN`.
+- **A guarded bound** (`GoodBound`): a non-NaN float, or an int with `|b| < 2⁵²`. The planner only routes such bounds to the index (`guard_goodBound`).
 - **The tree contents** follow `cow_btree`'s specs. Those are proven under `TreeWF`, and every tree the API can build satisfies it (`cow_btree` `Reachable_wf_asserted`), so well-formedness is not a hypothesis. Reachability alone is not the whole premise, though: `contract_insert`, `contract_remove`, `contract_insertBatch`, `contract_removeBatch` and `contract_range` also assume the configuration assertion `constAssert c.L c.B D = true`; the inserted key (and every batch element) must be below `HI` (`contract_removeBatch` has no key bound); `contract_insertBatch` and `contract_removeBatch` require a sorted batch (`SortedLe`); `contract_range` requires a collection bound `n` at least the tree's length; and `contract_fromSorted` requires a sorted input below `HI`. `Contract.lean` (`contract_insert`, `contract_remove`, `contract_insertBatch`, `contract_removeBatch`, `contract_fromSorted`, `contract_range`) proves each Rust tree operation equals its `Tree.lean` model on every reachable tree.
 
 ## Bugs found
 
 | # | Theorem (counterexample) | What it means | Status |
 |---|---|---|---|
-| 1 | `i64min_hole`, `i64min_window` | The guard lets `i64::MIN` through, but `i64::MIN+1 … i64::MIN+512` round to the same `f64`. In the model, a `>` range scan (which starts at `key + 1`) misses those rows and an `=` scan would include them. Confirmed live for `>`: `WHERE n.v > -9223372036854775808` dropped `i64::MIN+1` and `i64::MIN+100` | **Open.** Shared with C on `>` (C returns the same rows), so not a native-index regression; on `=` the live Rust returned only the correct row while C returned the extra ones. Suggested fix: reject `unsigned_abs() >= 1 << 52` |
-| 2 | `bool_divergence` | `true` and `1` share a key, but `true = 1` is false in the filter | Harmless: C and the RediSearch path behave the same; pinned in `encode.rs` tests |
+| 1 | `bool_divergence` | `true` and `1` share a key, but `true = 1` is false in the filter | Harmless: C and the RediSearch path behave the same; pinned in `encode.rs` tests. Since #4198 an `IN` list's false hits are dropped by `confirms_hit` (`falseHit_ambiguous`, `confirmsHit_drops`, `scanOpH_confirmed`) |
 
 Related: `guard_rejects_2p53` and `p53_collision` show the guard correctly rejects 2⁵³, whose collision with 2⁵³+1 is real.
 
@@ -152,8 +151,8 @@ Related: `guard_rejects_2p53` and `p53_collision` show the guard correctly rejec
 |---|---|
 | `Float.lean` | `f64` as bits, `isNaN`, `fpcmp`, `encodeF64`; `encodeF64_cmp`, `encodeF64_inj`, `encodeF64_bounds` |
 | `IntF.lean` | `i as f64` (`magBits`, `i64ToF64`), exact and monotone below 2⁵³ |
-| `Value.lean` | `Value`, `compareValue`, `cmpPred`, `encodeNumeric`, the guard `intLosesPrecision`; `guard_sound`, `int_cmp_agrees` |
-| `Agree.lean` | `filter_iff_key`; counterexamples `bool_divergence`, `i64min_hole`, `p53_collision` |
+| `Value.lean` | `Value`, `compareValue`, `cmpPred`, `encodeNumeric`, the guard `intLosesPrecision`; `guard_sound`, `guard_exact`, `int_cmp_agrees` |
+| `Agree.lean` | `filter_iff_key`, `guard_goodBound`, `i64min_guarded`; counterexamples `bool_divergence`, `p53_collision` |
 | `Tree.lean` | The `CowBTree` contract as its contents (`tInsert`, `tRemoveBatch`, `tRange`, …) |
 | `Contract.lean` | The contract discharged: on every reachable tree each `CowBTree` operation (the `cow_btree` model) equals its `Tree.lean` model (`contract_*`) |
 | `Numeric.lean` | `NumericIndex`, `KeySet`, `rangeBounds`, `range_keys`, `range_agrees`, `point_agrees`, `IndexQuery` (with `inList` and `or`), `keysOf`, `lookup`, `inListKeys`, `unionKeys`, `unionNext`, `lookup_fromEntries`, per-write contents specs #2527 `KeySet::Windows`: `ofWindows_contains`, `windowsHold_spec`, `overlaps_contains`, `overlaps_ok`, `windowNext_spec`, `windowIter_initial` |
@@ -231,7 +230,7 @@ If you change the encoding or the precision guard, re-check `filter_iff_key`; it
 | `TagIndex.lean` | `TagIndex` (scalar and array string trees, content model) | `tree_spec`, `rowsAt_mem`, `addEncoded_spec`, `removeEncoded_spec`, `scalars_mem`, `listsHolding_mem`, `isEmpty_iff` |
 | `Labels.lean` | `FalkorDbIndex` label counts, `insert_column`/`drop_column`/`label_indexed` | `inv_insert`, `inv_drop`, `labelIndexed_iff` |
 | `Staging.lean` | `graph_writes.rs` `Staging` (cached `label_indexed`) | `ask_spec`, `fresh_iff`, `add_spec`, `remove_spec` |
-| `ScanNew.lean` | post-#3751 `NodeByIndexScanOp::next` | `scanOpH_declined`, `scanOpH_served`, `served_none_iff`, `nodeServed_none_iff`, `nodeServed_range` |
+| `ScanNew.lean` | post-#3751 `NodeByIndexScanOp::next`; #4198 `may_return_false_hits`, `confirms_hit` | `scanOpH_declined`, `scanOpH_served`, `scanOpH_confirmed`, `scanOpH_staged`, `served_none_iff`, `nodeServed_none_iff`, `nodeServed_range`, `confirmsHit_of_holds`, `confirmsHit_staged`, `confirmsHit_exact`, `confirmsHit_unambiguous`, `confirmsHit_drops`, `falseHit_ambiguous` |
 
 | `OfFull.lean` | `Selection::of` with the recursion through nested `AND`/`OR` unrolled (`ofF` with fuel, `ofFull`), `Selection::conjunction` generic in `of` | `ofFull_or`, `ofFull_and`, `ofF_fuel` (fuel never runs out), `atoms_sizeOf`, `conjunctionWith_matches`, `ofFull_and_matches` |
 | `Geo.lean` | `geo.rs`: `spread`/`morton` on `BitVec`, quadtree `Cell` (`rect`, `interval`), BFS `cover` with the `MAX_RANGES` budget and the coalescing pass, `quantise`/`bounding_rect`/`cover_of` over abstract `f64` (`Ieee`, satisfiable by `Ieee.nat`; geodesy is the oracle `Edges`) | `spread_even/odd`, `morton_toNat`, `mortonN_split`, `Cell.interval_sound`, `coverGo_some`, `cover_superset`, `cover_spec` (sorted, disjoint, gapped, well-formed, at most `MAX_RANGES`), `cover_unique`, `mergeIv_spec`, `coverGo_len`, `quantise_mono`, `boundingRect_widen`, `coverOf_superset`, `coverOf_spec` |
