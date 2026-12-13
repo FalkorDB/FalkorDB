@@ -322,7 +322,12 @@
   {:range-on     "CREATE INDEX FOR (n:K) ON (n.k)"
    :range-off    "DROP INDEX FOR (n:K) ON (n.k)"
    :fulltext-on  "CREATE FULLTEXT INDEX FOR (n:K) ON (n.s)"
-   :fulltext-off "DROP FULLTEXT INDEX FOR (n:K) ON (n.s)"})
+   :fulltext-off "DROP FULLTEXT INDEX FOR (n:K) ON (n.s)"
+   ;; A second Fulltext field. Created while the one on `s` is there it is added to that
+   ;; index, whose spec the versions before share; dropped, the index gets a new spec. Created
+   ;; while it is not, it is an index of its own.
+   :fulltext-field-on  "CREATE FULLTEXT INDEX FOR (n:K) ON (n.t)"
+   :fulltext-field-off "DROP FULLTEXT INDEX FOR (n:K) ON (n.t)"})
 
 (defn index-nemesis []
   (reify
@@ -345,7 +350,9 @@
    :generator       (->> (gen/mix [(gen/repeat {:type :info, :f :range-on})
                                    (gen/repeat {:type :info, :f :range-off})
                                    (gen/repeat {:type :info, :f :fulltext-on})
-                                   (gen/repeat {:type :info, :f :fulltext-off})])
+                                   (gen/repeat {:type :info, :f :fulltext-off})
+                                   (gen/repeat {:type :info, :f :fulltext-field-on})
+                                   (gen/repeat {:type :info, :f :fulltext-field-off})])
                          (gen/stagger (:index-interval opts)))
    :final-generator nil
    :perf            #{{:name "index", :fs (set (keys index-ops)), :color "#A0C8E9"}}})
@@ -361,7 +368,13 @@
 (defn index-checker
   "Every index fault was reached: each of `index-ops` succeeded at least once, and none failed
   with a server error other than finding the index already in the state it asked for.
-  Connection errors (kill, pause) are expected."
+  Connection errors (kill, pause) are expected.
+
+  And the server published versions that ran index DDL (`index_ddl_publish` in its
+  `GRAPH.DEBUG MVCC_STATS`): a run whose statements all failed, or that never reached the
+  publish, proves nothing about versioned index DDL. Skipped where the counter is not
+  comparable: a server that does not have it (an older image), and a leg with `kill`, which
+  resets the counters, so they cover only the time since the last restart."
   []
   (reify checker/Checker
     (check [_ test history opts]
@@ -373,11 +386,20 @@
                                   (and (vector? v) (= [:error :server] (subvec v 0 2))
                                        (not (re-find expected-index-error (str (peek v))))))
                                ops)
-            missing    (remove #(pos? (get done % 0)) (sort (keys index-ops)))]
-        {:valid?            (and (empty? missing) (empty? unexpected))
+            missing    (remove #(pos? (get done % 0)) (sort (keys index-ops)))
+            stats      (->> history
+                            (filter #(and (= :ok (:type %)) (= :stats (:f %))))
+                            (map :value)
+                            last)
+            counted?   (and (contains? stats :index_ddl_publish)
+                            (not (contains? (:faults test) :kill)))
+            ddl-seen   (get stats :index_ddl_publish)
+            no-publish (and counted? (not (pos? ddl-seen)))]
+        {:valid?            (and (empty? missing) (empty? unexpected) (not no-publish))
          :done              done
          :never-done        (vec missing)
-         :unexpected-errors (vec (take 5 unexpected))}))))
+         :unexpected-errors (vec (take 5 unexpected))
+         :ddl-publishes     (if counted? ddl-seen :unavailable)}))))
 
 (defn rows-checker
   "No transaction may see a key held by more than one node, and none may be left."

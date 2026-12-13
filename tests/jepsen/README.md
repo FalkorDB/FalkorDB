@@ -19,15 +19,16 @@ Faults (`--faults index,pause,kill`):
 
 | fault | what it does |
 |---|---|
-| `index` | Creates and drops a Range index on `K.k` and a Fulltext index on `K.s`, every `--index-interval` s. The Range index builds in the background beside the writers, slowed with `GRAPH.DEBUG INDEX_BUILD` to many batches; reads use it once it is built. The Fulltext index switches writes between running beside the readers and taking the write lock. |
+| `index` | Creates and drops a Range index on `K.k` and a Fulltext index on `K.s`, every `--index-interval` s. The Range index builds in the background beside the writers, slowed with `GRAPH.DEBUG INDEX_BUILD` to many batches; reads use it once it is built. The Fulltext index switches writes between running beside the readers and taking the write lock. A second Fulltext field on `K.t` is created and dropped the same way: with the one on `K.s` there it is added to that index and dropped from it, without it, it is an index of its own. Each statement is a version of its own, which owes its index's population, and frees the spec of one it replaced, when it is published. |
 | `pause` | `SIGSTOP` / `SIGCONT` the server (`docker pause` / `unpause` with `--image`). |
 | `kill` | `kill -9` the server, then restart it from its AOF (`appendfsync always`). With `--image` this is `docker kill` / `start`, and the AOF lives in a volume. Every acknowledged append must survive. |
 
 Extra checks run after the workload:
 
 - **No duplicate keys:** no transaction may see a key held by more than one node, and no duplicates may remain at the end. The final check retries until it runs, so a server that never comes back fails the run instead of skipping the check.
-- **Index faults reached:** with `index`, each of the four index operations must succeed at least once, and none may fail with a server error other than finding the index already in the state it asked for, or a restarted server still loading its AOF (`LOADING`).
+- **Index faults reached:** with `index`, each of the six index operations must succeed at least once, and none may fail with a server error other than finding the index already in the state it asked for, or a restarted server still loading its AOF (`LOADING`).
 - **Server counters:** the server's `GRAPH.DEBUG MVCC_STATS` counters are stored in `results.edn`, as evidence of which code paths the run reached. A `kill` resets them, so they cover only the time since the last restart.
+- **Index DDL published:** with `index` and no `kill`, the server's `index_ddl_publish` counter must be above zero at the end: the server published versions that ran index DDL. Not checked against a server that has no such counter (an image from before it), or with `kill`, whose reset leaves a count that need not include any.
 
 ## Run
 
