@@ -862,6 +862,26 @@ mod tests {
         );
     }
 
+    /// An entity is an id and an attribute count: two 8-byte words in C's layout, so a C payload
+    /// ending in entities without attributes holds 16 bytes for each, and the count check has to
+    /// accept that. At 18 bytes an entity, the tagged layout's size, a C master's `GRAPH.COPY` of
+    /// 200,000 nodes without properties was refused.
+    #[test]
+    fn a_stream_of_entities_without_attributes_is_not_refused_as_short() {
+        use graph::graph::attribute_store::AttributeStore;
+        use graph::graph::graphblas::serialization::Reader;
+        let mut bytes = Vec::new();
+        for id in 0..3u64 {
+            bytes.extend_from_slice(&id.to_le_bytes()); // entity id
+            bytes.extend_from_slice(&0u64.to_le_bytes()); // no attributes
+        }
+        let mut r = StreamReader::new(&bytes);
+        AttributeStore::with_id_bound(8)
+            .decode_with_count(&mut r, 3, 0)
+            .expect("three entities without attributes fill the 48 bytes exactly");
+        assert_eq!(r.remaining(), Some(0));
+    }
+
     /// A payload too short to hold a tag and a length, or not starting with the bytes tag, is
     /// not the tagged layout.
     #[test]

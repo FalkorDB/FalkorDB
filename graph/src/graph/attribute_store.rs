@@ -1517,8 +1517,10 @@ impl Decode<19> for AttributeStore {
         count: u64,
         attr_limit: usize,
     ) -> Result<(), String> {
-        // An entity is an id and an attribute count, nine bytes each.
-        check_count_fits(r, "entity", count, 18)?;
+        // An entity is an id and an attribute count: 16 bytes in C's layout (8 a word), 18 in
+        // the tagged one. A C payload ending in entities without attributes holds exactly 16
+        // bytes for each, so 16 is the bound.
+        check_count_fits(r, "entity", count, 16)?;
         for _ in 0..count {
             let entity_id = r.read_unsigned()?;
             if let Some(bound) = self.id_bound
