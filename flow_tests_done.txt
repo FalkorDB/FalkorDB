@@ -50,7 +50,6 @@ tests/flow/test_graph_versioning.py
 tests/flow/test_hashjoin.py
 tests/flow/test_identifier_limits
 tests/flow/test_imdb
-tests/flow/test_in_list_filter.py
 tests/flow/test_index_create
 tests/flow/test_index_delete.py
 tests/flow/test_index_scans.py
