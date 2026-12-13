@@ -32,7 +32,7 @@ use crate::config::{
 };
 use crate::graph_core::RedisBuildHost;
 use crate::graph_core::rename_graph;
-use crate::redis_type::on_persistence;
+use crate::redis_type::{on_persistence, post_fork, pre_fork_prepare};
 use crate::telemetry;
 use arcstr::ArcStr;
 use graph::graph::constraint::ConstraintStatus;
@@ -98,10 +98,15 @@ unsafe extern "C" {
     ) -> c_int;
 }
 
+unsafe fn register_fork_handlers() -> c_int {
+    unsafe { pthread_atfork(Some(pre_fork_prepare), Some(post_fork), Some(on_fork_child)) }
+}
+
 /// Called in the forked child process (via `pthread_atfork`). Mirrors
 /// the C port's `_AfterForkChild` (`module_event_handlers.c:586`).
 ///
-/// Three responsibilities, in order:
+/// Release the registry guard retained by prepare before any child code can
+/// lock it again. Then, as in the parent-independent C child handler:
 ///
 /// 1. Mark this process as a fork child so downstream code can detect
 ///    it isn't the original parent.
@@ -119,6 +124,7 @@ unsafe extern "C" {
 ///    parent-held mutexes in the fork child, and ASAN registers a
 ///    leak-check atexit that takes seconds to walk the heap.
 unsafe extern "C" fn on_fork_child() {
+    unsafe { post_fork() };
     graph::thread_id::set_process_is_child(true);
     graph::graph::graphblas::matrix::set_nthreads(1);
 
@@ -286,20 +292,20 @@ pub fn graph_init(
         //            (RediSearch's ForkGC) we return immediately, mirroring
         //            the C port's `_ForkPrepare`. See
         //            [`crate::redis_type::pre_fork_prepare`].
-        // - PARENT:  nothing — writers serialize against BGSAVE via the GIL
-        //            during their commit phase; BGSAVE forks on the main
-        //            thread which holds the GIL, so no per-fork release.
-        // - CHILD:   force GraphBLAS/OpenMP to single-threaded mode so they
-        //            don't touch the parent's (now-invalid) thread pools.
+        // - PARENT:  release the registry guard retained by PREPARE. The GIL
+        //            excludes writers, but not the server's lazy-free thread.
+        // - CHILD:   release that guard too, then force GraphBLAS/OpenMP to
+        //            single-threaded mode so they don't touch the parent's
+        //            (now-invalid) thread pools.
         //            Index state needs no quiescing: the indexer map is a
         //            lock-free `ArcSwap` snapshot, so the child can read it
         //            (`index_info` during RDB encoding) regardless of what
         //            the parent's writer thread was doing at fork time.
-        pthread_atfork(
-            Some(crate::redis_type::pre_fork_prepare),
-            None,
-            Some(on_fork_child),
-        );
+        let res = register_fork_handlers();
+        if res != 0 {
+            ctx.log_warning(&format!("Failed to register fork handlers: code {res}"));
+            return Status::Err;
+        }
 
         let res = RedisModule_SubscribeToServerEvent.unwrap()(
             ctx.ctx,
@@ -717,3 +723,6 @@ unsafe extern "C" fn on_keyspace_event(
     }
     0
 }
+
+#[cfg(test)]
+pub mod tests;
