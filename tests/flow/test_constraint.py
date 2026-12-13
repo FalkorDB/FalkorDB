@@ -1882,7 +1882,7 @@ class testConstraintWriteLock(ConstraintBehindLongReads):
         replies, _, _ = self._behind_long_reads([CREATE_MANDATORY],
                 action=watch, after=exec_after)
         assert replies[0] == "PENDING"
-        assert self.after_result == None
+        assert self.after_result is None
 
 # a server of its own with AOF on: a GRAPH.EFFECT replicated at the wrong time
 # either crashes the server (inside a pause) or is replayed by DEBUG LOADAOF.
