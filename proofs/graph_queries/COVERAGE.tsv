@@ -1,18 +1,16 @@
 file	function	line	bucket	lean_name_or_reason
 # Online index build (#2355): fns the background builder added, not modelled yet.
 graph/src/graph/graph.rs	from_str	190	PROVEN	Queries.dirOfStr_spec
-graph/src/graph/graph.rs	from	201	PROVEN	Accessors newtype identity (LabelId.0)
-graph/src/graph/graph.rs	from	207	PROVEN	Accessors newtype identity (TypeId.0)
-graph/src/graph/graph.rs	from	213	PROVEN	Accessors.nodeId_roundtrip
-graph/src/graph/graph.rs	from	219	PROVEN	Accessors.nodeId_roundtrip
-graph/src/graph/graph.rs	from	225	PROVEN	Accessors.nodeId_roundtrip (RelId)
-graph/src/graph/graph.rs	from	231	PROVEN	Accessors.nodeId_roundtrip (RelId)
-graph/src/graph/graph.rs	new	238	PROVEN	Accessors.planNew_spec
-graph/src/graph/graph.rs	from	386	PROVEN	Accessors.nodeOpErrorOf_spec
-graph/src/graph/graph.rs	populate_index	523	PROVEN	Index.populateStart_spec
-graph/src/graph/graph.rs	drop_index_bg	775	PROVEN	Index.dropBg_spec, dropBg_after_drop, dropBg_keeps_filled, dropBg_other (#3856 remove_if_empty)
+graph/src/graph/graph.rs	from	205	PROVEN	Accessors newtype identity (LabelId.0)
+graph/src/graph/graph.rs	from	211	PROVEN	Accessors newtype identity (TypeId.0)
+graph/src/graph/graph.rs	from	217	PROVEN	Accessors.nodeId_roundtrip
+graph/src/graph/graph.rs	from	223	PROVEN	Accessors.nodeId_roundtrip
+graph/src/graph/graph.rs	from	229	PROVEN	Accessors.nodeId_roundtrip (RelId)
+graph/src/graph/graph.rs	from	235	PROVEN	Accessors.nodeId_roundtrip (RelId)
+graph/src/graph/graph.rs	new	242	PROVEN	Accessors.planNew_spec
+graph/src/graph/graph.rs	from	390	PROVEN	Accessors.nodeOpErrorOf_spec
 graph/src/graph/graph.rs	grow_cap	832	PROVEN	Schema.growCap/growStep: growCap_ge_needed (needed <= GrB_INDEX_MAX), growCap_le_max, growCap_reaches, growCap_ge_cap, growCap_noop, growCap_chunked, growStep_small (#2911 checked/clamped step; total)
-graph/src/graph/graph.rs	new	848	PROVEN	Ids.newG_spec; chains (#3757): SchemaHash.newGC_inv (falkordb_index = FalkorDbIndex::new(): proofs/native_index)
+graph/src/graph/graph.rs	new	856	PROVEN	Ids.newG_spec; chains (#3757): SchemaHash.newGC_inv (falkordb_index = FalkorDbIndex::new(): proofs/native_index)
 graph/src/graph/graph.rs	rebuild_derived_matrices	1007	PROVEN	Ids.rebuild_keeps_relTypes (the type column lives in the endpoint index since #3967; restored by endpoint_index EndpointGraph.restoreT); #3250 node half Ids.rebuildNodeMs (node_cap = max(node_cap, saved)): rebuild_never_shrinks, rebuild_keeps_entries (tensor rebuild_backward = GraphBLAS transpose; tensor dims not on Ten; Tensor::resize in versioned_matrix)
 graph/src/graph/graph.rs	trim_attr_stores	1040	PROVEN	Ids.trimAttrStores_id (private since #3641; called by finish_version)
 graph/src/graph/graph.rs	new_version	1054	PROVEN	Ids.newVersion_spec (fresh batch per version); chains copied (#3757): SchemaHash.newVersionGC_inv, newVersionGC_model (falkordb_index cloned: proofs/native_index)
@@ -118,8 +116,8 @@ graph/src/graph/graph.rs	get_relationship_attrs	3612	PROVEN	Accessors.getRelAttr
 graph/src/graph/graph.rs	get_relationship_all_attrs	3620	PROVEN	Accessors.getRelAttrs_eq
 graph/src/graph/graph.rs	get_relationship_all_attrs_by_id	3627	PROVEN	Accessors.getRelAttrCount_eq
 graph/src/graph/graph.rs	get_relationship_attr_count	3636	PROVEN	Accessors.getRelAttrCount_eq
-graph/src/graph/graph.rs	create_index	3643	PROVEN	Index.createIndex_node_spec (Rust also calls graph_writes::create_index for the native column: proofs/native_index)
-graph/src/graph/graph.rs	create_index_sync	3689	PROVEN	Index.createIndex_node_spec (same state effect, no spawn) (also falkordb_index.create_unpopulated: proofs/native_index)
+graph/src/graph/graph.rs	create_index	3693	PROVEN	Index.createIndex_node_spec (Rust also calls graph_writes::create_index for the native column: proofs/native_index)
+graph/src/graph/graph.rs	create_index_sync	3739	PROVEN	Index.createIndex_node_spec (same state effect, no spawn) (also falkordb_index.create_unpopulated: proofs/native_index)
 graph/src/graph/graph.rs	populate_indexes_sync	3734	PROVEN	Index.syncDocs_mem (RediSearch gets redisearch_fields(snapshot.fields) = native_index's redisearchFields; the native columns are built by graph_writes::populate: proofs/native_index)
 graph/src/graph/graph.rs	index_locks	3835	AXIOMATISED	clones of the indexers' parking_lot mutexes
 graph/src/graph/graph.rs	commit_index_docs	3874	PROVEN	Index.commitIndexDocs: commitIndexDocs_skip, commitIndexDocs_native_first, commitIndexDocs_empty (apply_index_writes = native index, proofs/index_layer; commit_index/commit_edge_index = commitDocs/commitEdgeDocs)
@@ -127,7 +125,7 @@ graph/src/graph/graph.rs	commit_index	3888	PROVEN	Index.commitDocs_noop, commitD
 graph/src/graph/graph.rs	commit_index_locked	3901	PROVEN	Index.commitDocs_every_id
 graph/src/graph/graph.rs	commit_edge_index	3911	PROVEN	Index.commitEdgeDocs_mem (takes lock)
 graph/src/graph/graph.rs	commit_index_kind	4004	PROVEN	Index.commitDocs_noop, commitDocs_every_id
-graph/src/graph/graph.rs	drop_index	4055	PROVEN	Index.dropIndex_protects, Index.dropIndex_none_noattr, Constraints.drop_blocked (the native column is dropped by falkordb_index.drop_index after the no-such-index check: proofs/native_index)
+graph/src/graph/graph.rs	drop_index	4105	PROVEN	Index.dropIndex_protects, Index.dropIndex_none_noattr, Index.dropIndex_indexer, Constraints.drop_blocked (the native column is dropped by falkordb_index.drop_index after the indexer confirmed the drop: proofs/native_index)
 graph/src/graph/graph.rs	is_indexed	4164	AXIOMATISED	RediSearch Indexer::is_label_indexed delegation for Fulltext and Vector (a Range lookup is the native column's is_ready, #3585, #3751: proofs/native_index)
 graph/src/graph/graph.rs	is_edge_indexed	4273	AXIOMATISED	RediSearch Indexer::is_label_indexed delegation for Fulltext and Vector (a Range lookup is the native column's is_ready, #3585, #3751: proofs/native_index)
 graph/src/graph/graph.rs	get_all_edges	4286	PROVEN	Queries.allEdges_unknown
