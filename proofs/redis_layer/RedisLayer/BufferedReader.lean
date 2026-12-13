@@ -4,7 +4,8 @@ import RedisLayer.BufferedIO
 
 `BufferedReader` (`buffered_io.rs`) and `PipeReader` share their
 read logic and differ only in where a chunk comes from: `Src.load` is `load_chunk`
-( /) and `Src.blob` is the `TYPE_BLOB` arm of `read_buffer` ( /). `Res.crash` is a Rust panic or UB (indexing `buf[pos]` of an empty chunk).
+( /) and `Src.blob` is the `TYPE_BLOB` arm of `read_buffer` ( /). `Res.crash` is a Rust panic or UB (indexing `buf[pos]` of an empty chunk,
+`load_string_buffer(NULL)`).
 -/
 namespace RedisLayer.BufferedIO
 
@@ -44,7 +45,7 @@ def readTag (e : Nat) (r : Rd σ) : Res (Rd σ) :=
 def readBytes (n : Nat) (r : Rd σ) : Res (Bytes × Rd σ) :=
   if n ≤ r.rest.length then .ok (r.rest.take n, ⟨r.rest.drop n, r.src⟩) else .err
 
-/-- `read_unsigned/signed/double/float/buffer`; the `W` argument only says which. -/
+/-- `read_unsigned/signed/double/buffer`; the `W` argument only says which. -/
 def readW : W → Rd σ → Res (W × Rd σ)
   | .u _, r => (readTag S TYPE_UNSIGNED r).bind fun r =>
       (readBytes 8 r).bind fun (b, r) => .ok (.u (fromLE b), r)
@@ -52,8 +53,6 @@ def readW : W → Rd σ → Res (W × Rd σ)
       (readBytes 8 r).bind fun (b, r) => .ok (.s (ofU (fromLE b)), r)
   | .d _, r => (readTag S TYPE_DOUBLE r).bind fun r =>
       (readBytes 8 r).bind fun (b, r) => .ok (.d (fromLE b), r)
-  | .f _, r => (readTag S TYPE_FLOAT r).bind fun r =>
-      (readBytes 4 r).bind fun (b, r) => .ok (.f (fromLE b), r)
   | .buf _, r => (ensure S r).bind fun r =>
       match r.rest with
       | [] => .crash
@@ -73,12 +72,13 @@ def readSeq : List W → Rd σ → Res (List W × Rd σ)
 /-! ## Sources -/
 
 /-- `BufferedReader::new` (`rdb` live) / `from_slice` (`rdb` NULL): chunks are the RDB's
-string buffers. `load_chunk` and the blob arm both check NULL first and error (#4120: the
-load arm used to call `load_string_buffer(NULL)`, #2537). -/
+string buffers. `load_chunk` (buffered_io.rs:220) errors on a NULL `rdb` (no
+`load_string_buffer(NULL)` since #3643) and on an empty chunk; the blob arm checks NULL
+first and errors. -/
 def listSrc (null : Bool) : Src (List Bytes) where
   load := fun l => if null then .err else match l with
     | [] => .err
-    | c :: cs => .ok (c, cs)
+    | c :: cs => if c = [] then .err else .ok (c, cs)
   blob := fun l => if null then .err else match l with
     | [] => .err
     | c :: cs => .ok (c, cs)

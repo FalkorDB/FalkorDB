@@ -21,8 +21,6 @@
 //! full-text index creation procedure uses the `write procedure:`
 //! macro arm so it can be used inside write queries.
 
-#![allow(clippy::unnecessary_wraps)]
-
 use super::{
     FnArguments, FnType, Functions, Type, empty_procedure_batch, get_functions, get_udf_functions,
 };
@@ -181,15 +179,15 @@ pub fn register(funcs: &mut Functions) {
                                     );
                                     attr_opts.insert(
                                         ArcStr::from("M"),
-                                        Value::Int(vopts.m.unwrap_or(16) as i64),
+                                        Value::Int(i64::try_from(vopts.m.unwrap_or(16)).unwrap_or(i64::MAX)),
                                     );
                                     attr_opts.insert(
                                         ArcStr::from("efConstruction"),
-                                        Value::Int(vopts.ef_construction.unwrap_or(200) as i64),
+                                        Value::Int(i64::try_from(vopts.ef_construction.unwrap_or(200)).unwrap_or(i64::MAX)),
                                     );
                                     attr_opts.insert(
                                         ArcStr::from("efRuntime"),
-                                        Value::Int(vopts.ef_runtime.unwrap_or(10) as i64),
+                                        Value::Int(i64::try_from(vopts.ef_runtime.unwrap_or(10)).unwrap_or(i64::MAX)),
                                     );
                                 }
                                 options_map.insert(attr.clone(), Value::Map(Arc::new(attr_opts)));

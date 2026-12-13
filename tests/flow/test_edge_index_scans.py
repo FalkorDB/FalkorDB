@@ -783,12 +783,10 @@ class testEdgeByIndexScanRegressionsFlow(FlowTestsBase):
 
     def test22_in_list_with_parameter(self):
         """
-        Regression for the narrowed `needs_post_filter` whitelist:
-        `WHERE r.v IN $lst` must retain the filter because the list
-        is a runtime `Parameter`, not a scalar-literal `ExprIR::List`.
-        At runtime the parameter could evaluate to non-indexable
-        elements (e.g. a list of dates); the retained filter keeps
-        correctness even when the index path devolves to `Or([])`.
+        `WHERE r.v IN $lst` keeps no filter above the scan: the list is
+        answered by the index, or, when the index declines a member
+        (an int past 2^53, a nested list, a NULL-only or empty list),
+        by the scan's own check, which must agree with an unindexed scan.
         """
         g = self.db.select_graph("edge_index_in_param")
         try:
@@ -806,6 +804,46 @@ class testEdgeByIndexScanRegressionsFlow(FlowTestsBase):
             # must hold on the index path too.
             res = g.query(q, {"lst": [1]})
             self.env.assertEqual(res.result_set, [[1]])
+
+            plan = str(g.explain(q, {"lst": [1]}))
+            self.env.assertContains("Edge By Index Scan", plan)
+            self.env.assertNotContains("Filter", plan)
+
+            g.query("CREATE ()-[:T {v: 9007199254740993}]->()")
+            unindexed = "MATCH ()-[r:T]->() WHERE coalesce(r.v) IN $lst RETURN r.v ORDER BY r.v"
+            indexed = "MATCH ()-[r:T]->() WHERE r.v IN $lst RETURN r.v ORDER BY r.v"
+            for lst in ([9007199254740993], [1, 9007199254740993], [None], [None, 2],
+                        [2, 2, 1.0], [[1]], [{"a": 1}, 2]):
+                self.env.assertEqual(g.query(indexed, {"lst": lst}).result_set,
+                                     g.query(unindexed, {"lst": lst}).result_set,
+                                     message=str(lst))
+            g.query("CREATE ()-[:T {v: true}]->(), ()-[:T {v: false}]->(), ()-[:T {v: 0}]->()")
+            for lst in ([True], [False], [1], [0], [True, 2], [1.0]):
+                want = g.query("MATCH ()-[r:T]->() WHERE coalesce(r.v) IN $lst RETURN toString(r.v) ORDER BY r.v", {"lst": lst})
+                got = g.query("MATCH ()-[r:T]->() WHERE r.v IN $lst RETURN toString(r.v) ORDER BY r.v", {"lst": lst})
+                self.env.assertEqual(got.result_set, want.result_set, message=str(lst))
+            res = g.query("MATCH ()-[r:T]->() WHERE r.v IN $lst RETURN toString(r.v)", {"lst": [True]})
+            self.env.assertEqual(res.result_set, [["true"]])
+
+            lo = -9223372036854775808
+            g.query(f"CREATE ()-[:T {{v: {lo}}}]->(), ()-[:T {{v: {lo + 1}}}]->()")
+            for lst, want in (([lo], [[lo]]), ([lo + 1], [[lo + 1]])):
+                self.env.assertEqual(g.query(indexed, {"lst": lst}).result_set, want,
+                                     message=str(lst))
+                self.env.assertEqual(g.query(unindexed, {"lst": lst}).result_set, want,
+                                     message=str(lst))
+            # A write staged earlier in the query moves an edge out of the list; the index
+            # still holds its old key, so the scan has to read the new value.
+            g.query("CREATE ()-[:U {v: 1}]->()")
+            create_edge_range_index(g, "U", "v", sync=True)
+            staged = ("UNWIND range(1, 1100) AS i MATCH ()-[r:U]->() WHERE r.v IN $lst "
+                      "SET r.v = 3 RETURN count(*)")
+            plain = staged.replace("r.v IN $lst", "coalesce(r.v) IN $lst")
+            got = g.query(staged, {"lst": [1, 2]}).result_set
+            g.query("MATCH ()-[r:U]->() SET r.v = 1")
+            self.env.assertEqual(got, g.query(plain, {"lst": [1, 2]}).result_set)
+            res = g.query(indexed, {"lst": [9007199254740993]})
+            self.env.assertEqual(res.result_set, [[9007199254740993]])
         finally:
             g.delete()
 

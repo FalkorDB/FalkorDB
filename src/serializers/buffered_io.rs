@@ -20,12 +20,9 @@ use valkey_module::raw::RedisModuleIO;
 const BUFFER_SIZE: usize = 256_000;
 
 const TYPE_BYTES: u8 = 0;
-const TYPE_FLOAT: u8 = 1;
 const TYPE_DOUBLE: u8 = 2;
 const TYPE_SIGNED: u8 = 3;
 const TYPE_UNSIGNED: u8 = 4;
-#[allow(dead_code)]
-const TYPE_LONG_DOUBLE: u8 = 5;
 const TYPE_BLOB: u8 = 6;
 
 // ---------------------------------------------------------------------------
@@ -89,16 +86,6 @@ impl BufferedWriter {
     ) {
         self.accommodate(1 + 8);
         self.buf.push(TYPE_DOUBLE);
-        self.buf.extend_from_slice(&val.to_le_bytes());
-    }
-
-    #[allow(dead_code)]
-    pub fn write_float(
-        &mut self,
-        val: f32,
-    ) {
-        self.accommodate(1 + 4);
-        self.buf.push(TYPE_FLOAT);
         self.buf.extend_from_slice(&val.to_le_bytes());
     }
 
@@ -229,6 +216,11 @@ impl BufferedReader {
         }
         let chunk = raw::load_string_buffer(self.rdb)
             .map_err(|e| format!("BufferedReader: load chunk: {e}"))?;
+        // The writer never flushes an empty chunk, and every caller indexes the
+        // next byte after loading, so an empty one is a corrupt payload.
+        if chunk.as_ref().is_empty() {
+            return Err("BufferedReader: unexpected empty chunk".to_string());
+        }
         self.buf = chunk.as_ref().to_vec();
         self.pos = 0;
         Ok(())
@@ -299,12 +291,6 @@ impl BufferedReader {
     pub fn read_double(&mut self) -> Result<f64, String> {
         self.read_tag(TYPE_DOUBLE)?;
         Ok(f64::from_le_bytes(self.read_array()?))
-    }
-
-    #[allow(dead_code)]
-    pub fn read_float(&mut self) -> Result<f32, String> {
-        self.read_tag(TYPE_FLOAT)?;
-        Ok(f32::from_le_bytes(self.read_array()?))
     }
 
     /// Read a byte buffer. Handles both inline (TYPE_BYTES) and blob (TYPE_BLOB).
@@ -556,7 +542,11 @@ impl PipeReader {
         &mut self,
         n: usize,
     ) -> Result<&[u8], String> {
-        if self.pos + n > self.buf.len() {
+        if self
+            .pos
+            .checked_add(n)
+            .is_none_or(|end| end > self.buf.len())
+        {
             return Err(format!(
                 "PipeReader: need {n} bytes at pos {}, but buffer len is {}",
                 self.pos,

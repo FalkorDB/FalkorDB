@@ -22,8 +22,6 @@
 //! - Different types have a defined ordering for sorting
 //! - Nodes/Relationships compare by their IDs
 
-#![allow(clippy::cast_precision_loss)]
-
 use arcstr::ArcStr;
 use json_escape::escape_str;
 use std::{
@@ -1713,7 +1711,6 @@ impl Value {
 }
 
 impl DisplayJson for Value {
-    #[allow(clippy::too_many_lines)]
     fn fmt_json(
         &self,
         f: &mut fmt::Formatter<'_>,
@@ -2273,6 +2270,14 @@ fn decode_value(
                     return Err("vector data truncated".into());
                 }
                 v.push(f32::from_le_bytes(bytes[off..off + 4].try_into().unwrap()));
+            }
+            // Both writers emit exactly `4 + 4 * dim` bytes, so a longer buffer
+            // is corrupt: `dim` floats would silently restore a truncated vector.
+            if bytes.len() != 4 + 4 * dim {
+                return Err(format!(
+                    "vector dim {dim} does not match its {}-byte buffer",
+                    bytes.len()
+                ));
             }
             Ok(Value::VecF32(Arc::new(v)))
         }

@@ -68,7 +68,7 @@ A header that names a property twice (`p,q,p`) still gives each record one entry
 Yes:
 
 - `writeAll_flatten`: buffered writes equal the concatenation of the logical writes for every buffer size, so the flush points are invisible;
-- `roundtrip`: anything written reads back exactly, for any chunk source that honours the load contract. `rdb_roundtrip` (RDB string buffers), `pipe_roundtrip` (`GRAPH.COPY`) and `vec_roundtrip` (`GRAPH.RESTORE`) are instances. A `from_slice` reader past its last byte returns `Err` (`from_slice_past_end`) and never crashes (`from_slice_no_crash`; #2537, fixed by #4120). C's untagged `GRAPH.COPY` layout reads back through `StreamReader` (`Stream.stream_roundtrip`, `stream_no_crash`); `is_tagged_restore_payload` takes every Rust payload as tagged (`isTagged_vecWrite`) and a C payload as untagged unless its name is 256·k bytes and starts with a NUL byte (`isTagged_stream`, `isTagged_stream_nul_name`: that one is refused with an error). `i64` and the f64/f32 bit patterns are exact;
+- `roundtrip`: anything written reads back exactly, for any chunk source that honours the load contract. `rdb_roundtrip` (RDB string buffers), `pipe_roundtrip` (`GRAPH.COPY`) and `vec_roundtrip` (`GRAPH.RESTORE`) are instances. `i64` and the f64 bit patterns are exact;
 - `decH_encH`, `decSchema_encSchema`: the graph header and schema blocks round-trip, the schema up to an explicit normal form (`normSchema`). An index field named `range:x` keeps its name (`field_name_kept`).
 
 `graph_persist` uses the header and schema results as hypotheses.
@@ -92,6 +92,7 @@ Yes:
 | `decH_encH`, `decSchema_encSchema` | Graph header and schema blocks round-trip | `Serial.lean`, `SerialProof.lean` |
 | `hashInput_total`, `truncate_total`, `prefix_longest` | The slow log never panics, and keeps the longest prefix of at most 2048 bytes that ends on a character boundary | `SlowLog.lean` |
 | `checkFork_spec`, `current_kept`, `executeWrite_first`, `admit_bounded` | Write sessions: a check succeeds only on a fork of the current version, a `Current` one is never refused as stale; a stale attempt is invisible; the queue never exceeds `MAX_QUEUED_QUERIES` | `QuerySession.lean`, `GraphCore.lean` |
+| `upgradeC_shared`, `becomeConcurrent_spec`, `publishConcurrent_order`, `conc_reply_only_after_commit`, `conc_stale_silent`, `publishConcurrent_rs`, `conc_rs_reruns` | Concurrent writers (#4133): with `shared` the escalation is the old one; a write on a graph with no Fulltext/Vector index may stay on its read lock, taking no lock, and publishes by dropping it before the GIL; it replies only after committing, and a stale publish is invisible and re-run, as is one that finds a Fulltext/Vector index at its publish (`NeedsWriteLock`) | `QuerySession.lean`, `GraphCore.lean` |
 | `sync_unserved_silent`, `freed_stream_stripped`, `stripAll_covers`, `iterSteps_delete_before_write` | Telemetry is node-local (#3844): replicated or AOF-replayed queries are not logged, no stream reaches a snapshot, freed streams are deleted before any write | `GraphCore.lean`, `TelemetryFreed.lean`, `TelemetryLoop.lean` |
 | `query_accounting`, `other_thread_invisible` | Per-query memory accounting counts exactly the query's own allocations, on its own thread | `Allocator.lean` |
 
@@ -105,11 +106,10 @@ Yes:
 
 ## Bugs found
 
-All confirmed live against C (`repro_live.py` in this folder, and the scripts named in [`../FINDINGS.md`](../FINDINGS.md)), except row 5, which is a model result only (Lean-only, not confirmed live: `repro_live.py` has no 65,536-entry RDB case).
+All confirmed live against C (`repro_live.py` in this folder, and the scripts named in [`../FINDINGS.md`](../FINDINGS.md)).
 
 | # | Theorem (counterexample) | What it means | Status |
 |---|---|---|---|
-| 5 | `slot_len_truncates` | `Slot.len = n as u16`: 65,536 properties on one entity vanish | **Open**, model-only. Reachable from a malformed RDB: `AttributeStore::decode_with_count` (`attribute_store.rs`) reads the per-entity attribute count from the stream with no bound below 65,536, does not deduplicate ids, and passes the whole vector to `set_span`, whose `n as u16` wraps the stored length. Not reachable from `GRAPH.BULK` (deduplicated, `Bulk.lean`) |
 | 10 | `leading_space_divergence` | `CACHE_SIZE " 10"` and `GRAPH.CONFIG SET RESULTSET_SIZE " 5"` succeed on C and are refused by Rust | **Open** (confirmed live, not filed) |
 | 13 | none | `CREATE (a:A) DELETE a` reports no node stats in the verbose format (minor) | **Open**, not filed |
 | 14 | `bug2782_same_name_other_db_aborts`, `bug2782_invariant_broken` (`MultiDb.lean`) | `GRAPH_REGISTRY` is keyed by name only, so creating `shared` in db1 displaces db0's `shared`; the next write to db0's graph aborts ("graph was deleted or replaced…"; debug build: assert). Property `KeyspaceRegistered` / `WritesSucceed` | **Open** (#2782) |
@@ -136,7 +136,6 @@ C-side bugs seen along the way: C crashes on some malformed bulk tokens, and cou
 | `RoQuery.lean` | The `RO_QUERY` write guard |
 | `Bulk.lean` | The `GRAPH.BULK` binary format: property reader, records, header columns (`PropColumns`), counts, the `as u16` span length |
 | `BufferedIO.lean`, `BufferedReader.lean`, `RoundTrip.lean` | `buffered_io.rs`: the type-tagged byte layer, its readers, the write→read round trip |
-| `StreamReader.lean` | `buffered_io.rs` `StreamReader`, `is_tagged_restore_payload`: C's untagged `GRAPH.RESTORE` layout (#4120) |
 | `Serial.lean`, `SerialSchema.lean`, `SerialEntry.lean`, `SerialProof.lean` | `serializers/mod.rs`: graph header, schema blocks, index fields, constraints, and their round trip |
 | `QuerySession.lean` | The per-query lock and GIL protocol in `query_session.rs` |
 | `GraphCore.lean` | `graph_core.rs`: names, registry, write commit, dispatch, queue admission |

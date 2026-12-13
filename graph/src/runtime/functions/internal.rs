@@ -23,8 +23,6 @@
 //! and generic (`CASE WHEN cond THEN ...`) forms, encoded as a list
 //! of `[condition, result]` pairs plus an optional else clause.
 
-#![allow(clippy::unnecessary_wraps)]
-
 use super::{FnType, Functions, Type};
 use crate::runtime::{runtime::Runtime, value::Value};
 

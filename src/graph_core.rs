@@ -25,7 +25,9 @@
 //!
 //! The key design goal is predictable write ordering with high read throughput.
 //! Reads are lock-light and concurrent; writes are serialized through an explicit
-//! queue guarded by `write_loop`. Every query runs under a
+//! queue guarded by `write_loop`. On a graph with no Fulltext or Vector index a queued
+//! write also runs beside the reads, and takes the GIL only to publish its version
+//! (see `crate::query_session`). Every query runs under a
 //! [`crate::query_session::QuerySession`], which owns its locks and documents the
 //! reader→writer protocol.
 
@@ -43,10 +45,14 @@ use crossfire::{
     mpsc::{List, unbounded_blocking},
 };
 use graph::index::falkordb::online_build::BuildHost;
+use graph::mvcc_stats::{self, Event};
 use graph::{
     effects::payload::take_effects_buffer,
     effects::{EffectsBuffer, ReplicationSink},
-    graph::{graph::Plan, mvcc_graph::MvccGraph},
+    graph::{
+        graph::Plan,
+        mvcc_graph::{CommitError, MvccGraph},
+    },
     planner::IR,
     runtime::runtime::{QueryStatistics, Runtime},
     thread_id::is_main_thread,
@@ -73,8 +79,8 @@ use crate::allocator::{
 };
 use crate::dispatch::{logs_telemetry, must_run_inline};
 use crate::divergence_guard;
-use crate::query_session::hold_gil;
 use crate::query_session::{QuerySession, WriteAbort, WriterGate};
+use crate::query_session::{hold_gil, holds_gil};
 use crate::redis_type::key_holds_graph;
 
 /// The prefix of `s` before its first NUL byte, or all of `s` if it holds none.
@@ -819,8 +825,7 @@ pub fn execute_query_write(
         let wasted = attempt_start.elapsed();
         match r {
             Err(WriteAttempt::Stale) => {
-                stale_runs += 1;
-                session = if stale_runs >= MAX_STALE_RETRIES || wasted >= SLOW_STALE_RUN {
+                session = if rerun_as_writer(&mut stale_runs, wasted) {
                     QuerySession::begin_writer_checked(&graph, facts).map_err(|e| e.to_string())?
                 } else {
                     QuerySession::begin_with(&graph, facts)
@@ -836,6 +841,24 @@ pub fn execute_query_write(
             }
         }
     }
+}
+
+/// Count a stale run of a write that runs again: one that began as a reader, or as a
+/// concurrent writer, and found another writer had published first. `true` when the
+/// next run should be a writer from the start, holding the write lock for the whole
+/// write: after [`MAX_STALE_RETRIES`] stale runs, or one that took [`SLOW_STALE_RUN`],
+/// so a steady stream of other writers cannot starve it.
+pub fn rerun_as_writer(
+    stale_runs: &mut u32,
+    wasted: Duration,
+) -> bool {
+    *stale_runs += 1;
+    mvcc_stats::record(Event::StaleRerun);
+    let as_writer = *stale_runs >= MAX_STALE_RETRIES || wasted >= SLOW_STALE_RUN;
+    if as_writer {
+        mvcc_stats::record(Event::StaleRerunAsWriter);
+    }
+    as_writer
 }
 
 /// Stale runs a write that began as a reader may lose before it runs as a writer
@@ -902,6 +925,20 @@ fn try_query_write(
         n,
         IR::Commit | IR::CreateIndex { .. } | IR::DropIndex { .. }
     )));
+    // A write that creates or drops no index changes nothing but its own version until it
+    // publishes, unless the graph has a Fulltext or Vector index, which the session checks
+    // when the write escalates. On the main thread too (MULTI, Lua, AOF replay): it holds the
+    // GIL for the whole command, so nothing else publishes before it does and its version is
+    // never stale, and its publish takes no lock it could wait on, so the event loop no longer
+    // waits for the reads running on the graph. Not on another thread that holds the GIL:
+    // one that does could not let it go to run beside the readers.
+    if (is_main_thread() || !holds_gil())
+        && !plan
+            .iter()
+            .any(|n| matches!(n, IR::CreateIndex { .. } | IR::DropIndex { .. }))
+    {
+        session.allow_concurrent_write();
+    }
 
     // The budget is for the whole write, so a retry gets what the earlier runs left.
     if matches!(timeout, WriteTimeout::Unresolved) {
@@ -961,6 +998,12 @@ fn try_query_write(
     let graph = session.graph_arc();
     if let Err(abort) = finish_write(&session, ctx, key_name, &runtime, &result.stats) {
         abandon_write(&session, &runtime);
+        // A concurrent writer's version is checked only as it is published: another
+        // writer published first, so it runs again, as a stale fork does; or a Fulltext
+        // or Vector index appeared, so it runs again, taking the write lock this time.
+        if matches!(abort, WriteAbort::Stale | WriteAbort::NeedsWriteLock) {
+            return Err(WriteAttempt::Stale);
+        }
         return Err(WriteAttempt::Failed(abort.to_string()));
     }
     session.release_locks();
@@ -1377,14 +1420,15 @@ fn query_sync(
     match res {
         Ok(read_result) => {
             if read_result.is_write {
-                // Write path: acquire exclusive lock and execute.
+                // Write path. Begun as a reader, as a queued write is: on a graph with
+                // no Fulltext or Vector index it runs beside the readers and publishes
+                // without the write lock, so the main thread — and with it the whole
+                // server — does not wait for the reads running on the graph.
                 let write_start = Instant::now();
                 let running_id2 =
                     telemetry::register_running(received_at, key_name, &query_arc, false);
-                // On the main thread the GIL is already held, so start as a writer:
-                // the order is satisfied and there is nothing to escalate.
                 let res = execute_query_write(
-                    QuerySession::begin_writer(graph),
+                    QuerySession::begin(graph),
                     ctx,
                     key_name,
                     query,
@@ -1581,12 +1625,11 @@ fn profile_sync(
     match res {
         // Read query — already profiled and replied.
         Ok(ProfileDetect::ReadReplied) => {}
-        // Write query. On the main thread, which already holds the GIL implicitly,
-        // so start as a writer and every global-lock acquire below is a no-op.
-        // Mirrors query_sync's write branch, so a profiled write reaches replicas.
+        // Write query, on the main thread. Begun as a reader, as query_sync's write
+        // branch is, which this mirrors, so a profiled write reaches replicas.
         Ok(ProfileDetect::Write) => {
             let res = execute_query_write(
-                QuerySession::begin_writer(graph),
+                QuerySession::begin(graph),
                 ctx,
                 key_name,
                 query,
@@ -1642,6 +1685,14 @@ pub fn finish_write(
 ) -> Result<(), WriteAbort> {
     let wq = WriteQueryOk::new(runtime, stats);
     let graph = session.graph_arc();
+    // A concurrent writer holds no GIL and no write lock: it takes the GIL here, for the
+    // publish alone, and its version is checked under it.
+    if session.is_concurrent_writer() {
+        return session.publish_concurrent(|tg| {
+            let key_name = key_of_write(ctx, &graph, key_name)?;
+            commit_and_replicate(tg, ctx, &key_name, runtime, wq, true)
+        });
+    }
     // `with_graph_mut` skips the closure for a session still in reader mode:
     // it never escalated, so the plan's `Commit` never ran and nothing was
     // mutated — `LIMIT 0` short-circuits above `Commit`, for instance. There is
@@ -1653,8 +1704,7 @@ pub fn finish_write(
             // so what the keyspace says now is what it said then, and stays so
             // until the commit and its payload are out.
             let key_name = key_of_write(ctx, &graph, key_name)?;
-            commit_and_replicate(tg, ctx, &key_name, runtime, wq);
-            Ok(())
+            commit_and_replicate(tg, ctx, &key_name, runtime, wq, false)
         })
         .unwrap_or(Ok(()))
 }
@@ -1680,37 +1730,60 @@ pub fn abandon_write(
 
 /// Commit a successfully-executed write and replicate it.
 ///
-/// Runs in writer mode — GIL *and* per-graph write lock — so the `commit` Arc-swap
-/// is fork-safe (#452) and commit+replicate are atomic against inline main-thread
-/// writers. The last work a write does under the GIL; its caller releases the locks
-/// immediately afterwards and only then serializes the reply.
+/// Runs under the GIL — with the per-graph write lock too, unless `concurrent` — so
+/// the `commit` Arc-swap is fork-safe (#452) and commit+replicate are atomic against
+/// inline main-thread writers. The last work a write does under the GIL; its caller
+/// releases the locks immediately afterwards and only then serializes the reply.
+///
+/// A `concurrent` write built its version beside the readers and every other
+/// publisher, so it is checked here: refused as [`WriteAbort::Stale`] when another
+/// writer published since it forked, or when a Fulltext or Vector index appeared
+/// (whose documents it did not write), and otherwise brought onto the index builder's
+/// batches published meanwhile.
 fn commit_and_replicate(
     g: &ThreadedGraph,
     ctx: &Context,
     key_name: &Arc<str>,
     runtime: &Runtime,
     wq: WriteQueryOk,
-) {
+    concurrent: bool,
+) -> Result<(), WriteAbort> {
     // Index document changes were already applied by each `CommitOp` while this
     // query held the write lock (so a later operator in the same query could see
-    // them); nothing left to publish but the matrix version.
-    // `commit` checks the version before publishing it, and cannot refuse one
-    // from here. Not stale: the session forked under the write lock, or found
-    // its fork current on escalation, and has held the lock since. Not
-    // invalid: every write query ends its last segment through
-    // `Pending::end_segment`, which verifies the batch and rolls it over, so the
-    // batch reaching this point is empty and passes trivially. A query with no
-    // `Commit` operator at all — index DDL — creates no ids and passes for the
-    // same reason. There is also nothing this could do about a refusal: the
-    // query has already succeeded and its reply is about to be serialized.
-    if let Err(e) = runtime.publish(|fork| g.graph.commit(fork)) {
-        unreachable!("a write query's version is current and verified by now: {e}");
+    // them); nothing left to publish but the matrix version. A concurrent writer
+    // has none: it became one only because it had no document to publish.
+    //
+    // `commit` checks the version before publishing it.
+    // - A locked writer's cannot be refused here. Not stale: the session forked
+    //   under the write lock, or found its fork current on escalation, and has
+    //   held the lock since. Not invalid: every write query ends its last segment
+    //   through `Pending::end_segment`, which verifies the batch and rolls it over,
+    //   so the batch reaching this point is empty and passes trivially. A query
+    //   with no `Commit` operator at all — index DDL — creates no ids and passes
+    //   for the same reason. There is also nothing this could do about a refusal:
+    //   the query has already succeeded and its reply is about to be serialized.
+    // - A concurrent writer (`concurrent`) holds no write lock, so another writer
+    //   may have published since it forked: `commit_concurrent` refuses the version
+    //   (`WriteAbort::Stale`), and the query runs again, its reply not sent yet. A
+    //   Fulltext or Vector index that appeared meanwhile was refused before this, by
+    //   `publish_concurrent` (`WriteAbort::NeedsWriteLock`), and runs it again too.
+    let published = runtime.publish(|fork| {
+        if concurrent {
+            g.graph.commit_concurrent(fork)
+        } else {
+            g.graph.commit(fork)
+        }
+    });
+    match published {
+        Ok(()) => {}
+        Err(CommitError::Stale) if concurrent => return Err(WriteAbort::Stale),
+        Err(e) => unreachable!("a write query's version is current and verified by now: {e}"),
     }
     // Signal the key as modified so WATCH gets triggered.
     unsafe { ffi::signal_modified_key(ctx.ctx, key_name.as_bytes()) };
 
     if !wq.modified {
-        return;
+        return Ok(());
     }
     // A write that changed something and produced no payload is data the
     // replica will never see, and since query replay was removed there is
@@ -1721,7 +1794,7 @@ fn commit_and_replicate(
             "graph '{key_name}' was modified but produced no effects payload; \
              the change will not reach replicas or the AOF"
         ));
-        return;
+        return Ok(());
     };
     // Sent while the GIL is held. Handed over whole, unread and untouched: this
     // is the last moment a payload can go out — every commit has run and the
@@ -1729,6 +1802,7 @@ fn commit_and_replicate(
     // about it. What the bytes are, and what still has to happen to them, is
     // the format's.
     buf.replicate(&CtxSink(ctx), key_name.as_bytes());
+    Ok(())
 }
 
 // ---- The native index builder's host ----

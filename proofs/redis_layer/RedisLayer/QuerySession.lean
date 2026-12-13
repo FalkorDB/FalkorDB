@@ -63,7 +63,9 @@ theorem gil_out_of_order (t : Th) (hm : t.main = false) (hc : t.ctx = false) :
     (gilDrop o t2).ctx = false := by
   simp [gilAcquire, holdsGil, gilDrop, hm, hc]
 
-inductive Mode | reader | writer (needRelease : Bool)
+/-- `concWriter` (#4133): `Mode::ConcurrentWriter(guard)`, a write that runs beside the readers
+holding only the read lock, until `publish_concurrent`. -/
+inductive Mode | reader | writer (needRelease : Bool) | concWriter
   deriving DecidableEq, Repr
 
 structure S where
@@ -72,16 +74,13 @@ structure S where
 
 def begin (t : Th) : S := ⟨some .reader, { t with log := t.log ++ [.readLock] }⟩
 
-def beginWriter (t : Th) : S :=
-  let (nr, t) := gilAcquire t
-  ⟨some (.writer nr), { t with log := t.log ++ [.writeLock] }⟩
-
 /-- Dropping the mode: `Mode::Writer { guard, _gil }` drops `guard` (declared first) and
 then `_gil`, so the write lock goes before the GIL. -/
 def dropMode (m : Option Mode) (t : Th) : Th :=
   match m with
   | none => t
   | some .reader => { t with log := t.log ++ [.readUnlock] }
+  | some .concWriter => { t with log := t.log ++ [.readUnlock] }
   | some (.writer nr) => gilDrop nr { t with log := t.log ++ [.writeUnlock] }
 
 def release (s : S) : S := ⟨none, dropMode s.mode s.th⟩
@@ -95,8 +94,11 @@ def withGraphMut (s : S) : Bool :=
   | _ => false
 
 /-- `WriteAbort` (query_session.rs). `stale` comes from two places: `check_fork`'s refusal and
-`commit`'s stale refusal (`From<CommitError>`, `ofCommit`); `invalid` (#2846) is `commit`'s only. `WriteSlotBusy` is gone with the write slot (#3657). -/
+`commit`'s stale refusal (`From<CommitError>`, `ofCommit`); `invalid` (#2846) is `commit`'s only. `WriteSlotBusy` is gone with the write slot (#3657).
+`needsWriteLock` (#4133) is `publish_concurrent`'s refusal of a concurrent writer whose graph has a
+Fulltext or Vector index at its publish. -/
 inductive WriteAbort | replicaTrafficPaused | notAMaster | graphUnregistered | stale
+  | needsWriteLock
   | invalid (msg : String)
   deriving DecidableEq, Repr
 
@@ -106,6 +108,7 @@ def writeAbortMsg : WriteAbort → String
   | .notAMaster => "Write query aborted: this instance is not a master"
   | .graphUnregistered => "graph was deleted or replaced while the query was running, aborting"
   | .stale => "Write query aborted: the graph was written while this query was matching"
+  | .needsWriteLock => "Write query aborted: a Fulltext or Vector index was created while this query ran"
   | .invalid m => m
 
 theorem writeAbortMsg_invalid (m : String) : writeAbortMsg (.invalid m) = m := rfl
@@ -123,9 +126,27 @@ def reauthorize (f : Facts) (ctx : Option (Bool × Bool)) : Option WriteAbort :=
     else if f.originatedHere && readonly then some .notAMaster
     else none
 
-/-- `authorize_write`: the registry first, then the role/pause re-check. -/
-def authorize (registered : Bool) (ctx : Option (Bool × Bool)) (f : Facts) : Option WriteAbort :=
-  if !registered then some .graphUnregistered else reauthorize f ctx
+/-- `authorize_write`: the registry first, then the role/pause re-check. Since #4133 the
+registry is not checked on the main thread (`main`): the command holds the GIL from the key
+lookup on, so no key changes under it, and a write that creates its graph (MULTI, Lua) runs
+before its key is set and the graph registered. -/
+def authorize (main registered : Bool) (ctx : Option (Bool × Bool)) (f : Facts) : Option WriteAbort :=
+  if !main && !registered then some .graphUnregistered else reauthorize f ctx
+
+/-- Off the main thread, an unregistered graph is refused before any role check. -/
+theorem authorize_unregistered (c : Option (Bool × Bool)) (f : Facts) :
+    authorize false false c f = some .graphUnregistered := rfl
+
+/-- **On the main thread the registry is not consulted** (#4133): only the role/pause
+re-check runs, so a graph its own MULTI/Lua write creates is not refused. -/
+theorem authorize_main (reg : Bool) (c : Option (Bool × Bool)) (f : Facts) :
+    authorize true reg c f = reauthorize f c := by
+  simp [authorize]
+
+/-- A registered graph: the role/pause re-check alone, on any thread. -/
+theorem authorize_registered (m : Bool) (c : Option (Bool × Bool)) (f : Facts) :
+    authorize m true c f = reauthorize f c := by
+  simp [authorize]
 
 /-! ## Waiting for the write lock (#3816, `acquire_write`) -/
 
@@ -193,12 +214,12 @@ structure World where
   ctx : Option (Bool × Bool)
   got : Bool
 
-def World.att (f : Facts) (w : World) : Att := ⟨authorize w.registered w.ctx f, w.got⟩
+def World.att (f : Facts) (main : Bool) (w : World) : Att := ⟨authorize main w.registered w.ctx f, w.got⟩
 
 /-- `upgrade_to_write` up to `check_fork` (which `upgradeS` adds): escalate with
 `authorize_write` as the per-attempt check. -/
 def upgrade (s : S) (interval : Int) (ws : List World) (f : Facts) : Option (Option WriteAbort × S) :=
-  match escalate s interval (ws.map (World.att f)) with
+  match escalate s interval (ws.map (World.att f s.th.main)) with
   | none => none
   | some (.ok _, s') => some (none, s')
   | some (.error e, s') => some (some e, s')
@@ -238,7 +259,7 @@ theorem escalate_refused_reader (s s' : S) (i : Int) (a : List Att) (e : WriteAb
     · simp at h; obtain ⟨-, rfl⟩ := h; simp [withGraphMut]
 
 theorem upgrade_state (s : S) (i : Int) (ws : List World) (f : Facts) :
-    (upgrade s i ws f).map (·.2) = (escalate s i (ws.map (World.att f))).map (·.2) := by
+    (upgrade s i ws f).map (·.2) = (escalate s i (ws.map (World.att f s.th.main))).map (·.2) := by
   unfold upgrade
   split <;> rename_i h <;> simp [h]
 
@@ -332,18 +353,22 @@ theorem acquire_gate_open (t t' : Th) (i : Int) (hi : 0 < i) (atts : List Att) r
   simp [acquireWrite, holdsGil, hm, hc, this] at h
   simpa using (pollLoop_spec atts 0 false t r t' hm hc h).1
 
-/-- A writer always holds the GIL (on a worker thread): `begin_writer`, and an escalation
-that got the lock in its first slice. -/
+/-- A writer always holds the GIL (on a worker thread): an escalation that got the lock in its
+first slice (`begin_writer`, which took both up front, is gone since #4133: `query_sync` and
+`profile_sync` begin as readers; `begin_writer_checked` is `begin` then this escalation). -/
 theorem writer_holds_gil (t : Th) (hm : t.main = false) (hc : t.ctx = false) (i : Int) (rest : List Att) :
-    (beginWriter t).th.ctx = true ∧
-      (escalate (begin t) i (⟨none, true⟩ :: rest)).map (·.2.th.ctx) = some true := by
+    (escalate (begin t) i (⟨none, true⟩ :: rest)).map (·.2.th.ctx) = some true := by
   by_cases hi : i ≤ 0 <;>
-    simp [beginWriter, escalate, begin, dropMode, acquireWrite, pollLoop, gilAcquire, holdsGil, openGate, hm, hc, hi]
+    simp [escalate, begin, dropMode, acquireWrite, pollLoop, gilAcquire, holdsGil, openGate, hm, hc, hi]
 
-/-- Releasing a writer unlocks the write lock before the GIL. -/
-theorem release_order (t : Th) (hm : t.main = false) (hc : t.ctx = false) :
-    (release (beginWriter t)).th.log = t.log ++ [.gilLock, .writeLock, .writeUnlock, .gilUnlock] := by
-  simp [release, beginWriter, dropMode, gilAcquire, holdsGil, gilDrop, hm, hc]
+/-- Releasing a writer unlocks the write lock before the GIL: the escalated writer
+(read lock, its release, GIL, write lock), released. -/
+theorem release_order (t : Th) (hm : t.main = false) (hc : t.ctx = false) (i : Int) (rest : List Att) :
+    (escalate (begin t) i (⟨none, true⟩ :: rest)).map (fun r => (release r.2).th.log) =
+      some (t.log ++ [.readLock, .readUnlock, .gilLock, .writeLock, .writeUnlock, .gilUnlock]) := by
+  by_cases hi : i ≤ 0 <;>
+    simp [release, escalate, begin, dropMode, acquireWrite, pollLoop, gilAcquire, holdsGil, gilDrop,
+      openGate, hm, hc, hi]
 
 /-- `begin_writer_checked` (#3559): `begin_with` (read lock), then `escalate` — the same
 wait (`acquire_write`, so off the main thread the GIL is given back between slices) and the same
@@ -414,7 +439,7 @@ theorem beginWriterChecked_refused_releases (t : Th) (i : Int) (ws : List World)
 /-- A second escalation after a successful one is free and re-checks nothing. -/
 theorem upgrade_twice (s s' : S) (i i' : Int) (ws ws' : List World) (f : Facts)
     (h : upgrade s i ws f = some (none, s')) : upgrade s' i' ws' f = some (none, s') := by
-  have he : ∃ b, escalate s i (ws.map (World.att f)) = some (.ok b, s') := by
+  have he : ∃ b, escalate s i (ws.map (World.att f s.th.main)) = some (.ok b, s') := by
     unfold upgrade at h; split at h
     · simp at h
     · rename_i b _ hs; simp at h; subst h; exact ⟨b, hs⟩
@@ -423,8 +448,9 @@ theorem upgrade_twice (s s' : S) (i i' : Int) (ws ws' : List World) (f : Facts)
   obtain ⟨nr, hm⟩ := escalate_mode s s' i _ b he
   simp [upgrade, escalate_of_writer s' nr _ _ hm]
 
-/-- A deleted/replaced graph aborts before any role check. -/
-theorem upgrade_unregistered (t : Th) (i : Int) (c : Option (Bool × Bool)) (g : Bool) (ws : List World) (f : Facts) :
+/-- A deleted/replaced graph aborts before any role check, off the main thread (on it the
+registry is not consulted: `authorize_main`). -/
+theorem upgrade_unregistered (t : Th) (hm : t.main = false) (i : Int) (c : Option (Bool × Bool)) (g : Bool) (ws : List World) (f : Facts) :
     (upgrade (begin t) i (⟨false, c, g⟩ :: ws) f).map (·.1) = some (some .graphUnregistered) := by
   by_cases hi : i ≤ 0
   · by_cases hh : holdsGil t = true <;>
@@ -434,18 +460,89 @@ theorem upgrade_unregistered (t : Th) (i : Int) (c : Option (Bool × Bool)) (g :
       simp_all [upgrade, escalate, begin, dropMode, acquireWrite, pollLoop, World.att, authorize, holdsGil,
         gilAcquire, ite_eq_right hi]
 
+theorem pollLoop_main_err : ∀ (atts : List Att) (missed : Nat) (closed : Bool) (t : Th)
+    (r : Except WriteAbort Bool) (t' : Th), pollLoop missed closed t atts = some (r, t') →
+    t'.main = t.main ∧ ∀ e, r = .error e → ∃ a ∈ atts, a.check = some e
+  | [], _, _, _, _, _, h => by simp [pollLoop] at h
+  | a :: rest, missed, closed, t, r, t', h => by
+    unfold pollLoop at h
+    cases hc : a.check with
+    | some e =>
+      simp only [hc] at h
+      cases h
+      refine ⟨by unfold openGate gilDrop gilAcquire; split <;> split <;> (try split) <;> simp_all, ?_⟩
+      intro e' he; cases he; exact ⟨a, by simp, hc⟩
+    | none =>
+      simp only [hc] at h
+      split at h
+      · cases h
+        refine ⟨by unfold openGate gilAcquire; split <;> split <;> simp_all, ?_⟩
+        intro e' he; cases he
+      · split at h
+        all_goals
+          obtain ⟨h1, h2⟩ := pollLoop_main_err rest _ _ _ r t' h
+          refine ⟨by rw [h1]; unfold gilDrop gilAcquire; split <;> split <;> (try split) <;> simp_all, ?_⟩
+          intro e he; obtain ⟨b, hb, hb'⟩ := h2 e he; exact ⟨b, by simp [hb], hb'⟩
+
+/-- `escalate` keeps the thread (`main`), and a refusal is some attempt's check. -/
+theorem escalate_main_err (s s' : S) (i : Int) (atts : List Att) (r : Except WriteAbort Bool)
+    (h : escalate s i atts = some (r, s')) :
+    s'.th.main = s.th.main ∧ ∀ e, r = .error e → ∃ a ∈ atts, a.check = some e := by
+  have hd : ∀ m, (dropMode m s.th).main = s.th.main := by
+    intro m; unfold dropMode gilDrop; split <;> (try split) <;> (try split) <;> simp_all
+  unfold escalate at h
+  split at h
+  · cases h; exact ⟨rfl, by intro e he; cases he⟩
+  · have key : ∀ r' t', acquireWrite i (dropMode s.mode s.th) atts = some (r', t') →
+        t'.main = s.th.main ∧ ∀ e, r' = .error e → ∃ a ∈ atts, a.check = some e := by
+      intro r' t' ha
+      unfold acquireWrite at ha
+      split at ha
+      · split at ha
+        · cases ha
+        · rename_i a rest
+          cases hc : a.check with
+          | some e =>
+            simp only [hc] at ha; cases ha
+            refine ⟨by rw [← hd s.mode]; unfold gilDrop gilAcquire; split <;> split <;> (try split) <;> simp_all, ?_⟩
+            intro e' he; cases he; exact ⟨a, by simp, hc⟩
+          | none =>
+            simp only [hc] at ha; cases ha
+            refine ⟨by rw [← hd s.mode]; unfold gilAcquire; split <;> simp_all, ?_⟩
+            intro e' he; cases he
+      · obtain ⟨h1, h2⟩ := pollLoop_main_err atts 0 false _ r' t' ha
+        exact ⟨h1.trans (hd s.mode), h2⟩
+    split at h
+    · cases h
+    · rename_i nr t' ha; cases h; exact ⟨(key _ _ ha).1, by intro e he; cases he⟩
+    · rename_i e0 t' ha; cases h; exact ⟨(key _ _ ha).1, (key _ _ ha).2⟩
+
+theorem reauthorize_ne_unregistered (f : Facts) (c : Option (Bool × Bool)) :
+    reauthorize f c ≠ some .graphUnregistered := by
+  unfold reauthorize; split <;> (try split) <;> (try split) <;> simp
+
 /-- **A refused upgrade re-checks** (#3816): the session is a reader again, so calling
 `upgrade_to_write` again runs every check again and reports the same refusal while it
 stands. -/
 theorem upgrade_refused_rechecks (s s' : S) (i : Int) (c : Option (Bool × Bool)) (g : Bool)
     (ws : List World) (f : Facts) (h : upgrade s i (⟨false, c, g⟩ :: ws) f = some (some .graphUnregistered, s')) :
     (upgrade s' i (⟨false, c, g⟩ :: ws) f).map (·.1) = some (some .graphUnregistered) := by
-  have he : escalate s i ((⟨false, c, g⟩ :: ws).map (World.att f)) = some (.error .graphUnregistered, s') := by
+  have he : escalate s i ((⟨false, c, g⟩ :: ws).map (World.att f s.th.main)) = some (.error .graphUnregistered, s') := by
     unfold upgrade at h; split at h
     · simp at h
     · simp at h
     · rename_i e _ hs; simp at h; obtain ⟨rfl, rfl⟩ := h; exact hs
   have hr := (escalate_refused_reader s s' i _ _ he).1
+  obtain ⟨hmain, herr⟩ := escalate_main_err s s' i _ _ he
+  have hm : s.th.main = false := by
+    cases hm : s.th.main
+    · rfl
+    · obtain ⟨a, ha, hc⟩ := herr _ rfl
+      simp only [List.map_cons, List.mem_cons, List.mem_map] at ha
+      rcases ha with rfl | ⟨w, -, rfl⟩
+      · simp [World.att, authorize, hm] at hc; exact absurd hc (reauthorize_ne_unregistered f c)
+      · simp [World.att, authorize, hm] at hc; exact absurd hc (reauthorize_ne_unregistered f w.ctx)
+  have hm' : s'.th.main = false := hmain.trans hm
   by_cases hi : i ≤ 0
   · by_cases hh : holdsGil (dropMode s'.mode s'.th) = true <;>
       simp_all [upgrade, escalate, dropMode, acquireWrite, World.att, authorize, holdsGil,
@@ -673,5 +770,173 @@ theorem ofCommit_invalid (m : String) : WriteAbort.ofCommit (.invalid m) = .inva
 /-- The two refusals map to different aborts, which the retry loops tell apart. -/
 theorem ofCommit_ne (m : String) : WriteAbort.ofCommit .stale ≠ WriteAbort.ofCommit (.invalid m) := by
   simp [WriteAbort.ofCommit]
+
+/-! ## Concurrent writers (#4133)
+
+`try_query_write` calls `allow_concurrent_write` for a write off the GIL, or on the main thread
+(#4133), that creates or drops no index (`allow`, `allowQueryWrite`). `upgrade_to_write(fork, shared)` with `shared = false` (a `Commit` with no
+RediSearch document to publish, `Runtime::upgrade_to_commit`) first tries
+`become_concurrent_writer`: a reader allowed to, whose graph has no Fulltext or Vector index
+(`noRS`, `!fork.has_redisearch_indexes()`; `false` with no fork), becomes a concurrent writer
+keeping its read lock and taking nothing else. Otherwise, and always with `shared`, the
+escalation above runs unchanged. -/
+
+/-- Who calls `allow_concurrent_write` (#4133): `try_query_write` for a write with no index DDL
+on the main thread (MULTI, Lua, AOF replay: it holds the GIL for the whole command, so nothing
+publishes before it) or on a thread that does not hold the GIL; `record_mut` for a write with no
+index DDL on the main thread only. -/
+def allowQueryWrite (main holdsGil ddl : Bool) : Bool := (main || !holdsGil) && !ddl
+def allowRecord (isWrite main ddl : Bool) : Bool := isWrite && main && !ddl
+
+/-- Index DDL is never allowed to run beside the readers. -/
+theorem allow_no_ddl (m g w : Bool) : allowQueryWrite m g true = false ∧ allowRecord w m true = false := by
+  cases m <;> cases g <;> cases w <;> decide
+
+/-- A thread other than the main one that holds the GIL (inside `hold_gil`) is never allowed: it
+could not let the GIL go to run beside the readers. -/
+theorem allowQueryWrite_gil_worker (d : Bool) : allowQueryWrite false true d = false := by
+  cases d <;> rfl
+
+/-- On the main thread a DDL-free write is allowed (#4133). -/
+theorem allowQueryWrite_main (g : Bool) : allowQueryWrite true g false = true := by cases g <;> rfl
+
+/-- `GRAPH.RECORD` off the main thread keeps the write lock: it runs once and could not rerun a
+stale publish. -/
+theorem allowRecord_worker (w d : Bool) : allowRecord w false d = false := by cases w <;> rfl
+
+/-- `become_concurrent_writer`: `some s'` = `true` with the new state. -/
+def becomeConcurrent (allow noRS : Bool) (s : S) : Option S :=
+  match s.mode with
+  | some .concWriter => some s
+  | some .reader => if allow && noRS then some ⟨some .concWriter, s.th⟩ else none
+  | _ => none
+
+/-- `upgrade_to_write(fork, shared)` up to `check_fork`. -/
+def upgradeC (shared allow noRS : Bool) (s : S) (i : Int) (ws : List World) (f : Facts) :
+    Option (Option WriteAbort × S) :=
+  if !shared then
+    match becomeConcurrent allow noRS s with
+    | some s' => some (none, s')
+    | none => upgrade s i ws f
+  else upgrade s i ws f
+
+/-- `is_concurrent_writer`. -/
+def isConcurrentWriter (s : S) : Bool := s.mode == some .concWriter
+
+/-- With `shared` (every caller but `upgrade_to_commit`, and that one when it has RediSearch
+documents) the escalation is exactly the old one. -/
+theorem upgradeC_shared (a n : Bool) (s : S) (i : Int) (ws : List World) (f : Facts) :
+    upgradeC true a n s i ws f = upgrade s i ws f := rfl
+
+/-- A session not allowed to (`allow_concurrent_write` not called: on the GIL, or index DDL)
+never becomes a concurrent writer from a reader. -/
+theorem becomeConcurrent_not_allowed (n : Bool) (s : S) (h : s.mode ≠ some .concWriter) :
+    becomeConcurrent false n s = none := by
+  unfold becomeConcurrent; split <;> simp_all
+
+/-- Nor on a graph with a Fulltext or Vector index. -/
+theorem becomeConcurrent_rs (a : Bool) (s : S) (h : s.mode ≠ some .concWriter) :
+    becomeConcurrent a false s = none := by
+  unfold becomeConcurrent; split <;> simp_all
+
+/-- Becoming a concurrent writer takes no lock and no GIL (the log is untouched); only a
+reader allowed to on a graph with no RediSearch index, or a concurrent writer, does. -/
+theorem becomeConcurrent_spec (a n : Bool) (s s' : S) (h : becomeConcurrent a n s = some s') :
+    s'.th = s.th ∧ s'.mode = some .concWriter ∧
+      (s.mode = some .concWriter ∨ (s.mode = some .reader ∧ a = true ∧ n = true)) := by
+  unfold becomeConcurrent at h
+  split at h
+  · rename_i hm; cases h; exact ⟨rfl, hm, .inl hm⟩
+  · rename_i hm; split at h
+    · rename_i hc; cases h; simp at hc; exact ⟨rfl, rfl, .inr ⟨hm, hc⟩⟩
+    · cases h
+  · cases h
+
+/-- A concurrent-writer upgrade succeeds holding the read lock only. -/
+theorem upgradeC_concurrent (a n : Bool) (s s' : S) (i : Int) (ws : List World) (f : Facts)
+    (h : becomeConcurrent a n s = some s') :
+    upgradeC false a n s i ws f = some (none, s') ∧ s'.th = s.th ∧ isConcurrentWriter s' = true := by
+  have := becomeConcurrent_spec a n s s' h
+  refine ⟨by simp [upgradeC, h], this.1, by simp [isConcurrentWriter, this.2.1]⟩
+
+/-- Declined, it is the old escalation. -/
+theorem upgradeC_declined (a n : Bool) (s : S) (i : Int) (ws : List World) (f : Facts)
+    (h : becomeConcurrent a n s = none) : upgradeC false a n s i ws f = upgrade s i ws f := by
+  simp [upgradeC, h]
+
+/-- Idempotent: a concurrent writer asked again stays one, taking nothing. -/
+theorem upgradeC_concurrent_twice (a n : Bool) (t : Th) (i : Int) (ws : List World) (f : Facts) :
+    upgradeC false a n ⟨some .concWriter, t⟩ i ws f = some (none, ⟨some .concWriter, t⟩) := by
+  simp [upgradeC, becomeConcurrent]
+
+/-- A concurrent writer may read the graph (`with_graph`) but not mutate it
+(`with_graph_mut` is `None`): it changes only its own version. -/
+theorem concWriter_graph (t : Th) :
+    withGraph ⟨some .concWriter, t⟩ = some () ∧ withGraphMut ⟨some .concWriter, t⟩ = false :=
+  ⟨rfl, rfl⟩
+
+/-- A concurrent writer that must escalate after all (a later `shared` upgrade) does so like a
+reader: the read lock goes first, then the GIL, then the write lock. -/
+theorem escalate_concWriter_order (t : Th) (hm : t.main = false) (hc : t.ctx = false) (i : Int)
+    (rest : List Att) :
+    (escalate ⟨some .concWriter, t⟩ i (⟨none, true⟩ :: rest)).map (·.2.th.log) =
+      some (t.log ++ [.readUnlock, .gilLock, .writeLock]) := by
+  by_cases hi : i ≤ 0 <;>
+    simp [escalate, dropMode, acquireWrite, pollLoop, gilAcquire, holdsGil, openGate, hm, hc, hi]
+
+/-- `publish_concurrent`: take the concurrent writer's read guard and drop it, take the GIL,
+take the read lock back, run `authorize_write`; if it passes, refuse the write as
+`NeedsWriteLock` when the graph has a Fulltext or Vector index now (`rs`,
+`guard.graph.read().has_redisearch_indexes()`), else run `publish` (the stale check, commit,
+WATCH and replication: `GraphCore.commitStepsC`); give the GIL back, and stay a reader holding
+the read lock whatever the result. `none`: the panic on a session that is not a concurrent
+writer. -/
+def publishConcurrent {R : Type} (registered : Bool) (ctx : Option (Bool × Bool)) (f : Facts)
+    (rs : Bool) (publish : Except WriteAbort R) (s : S) : Option (Except WriteAbort R × S) :=
+  match s.mode with
+  | some .concWriter =>
+    let t0 := { s.th with log := s.th.log ++ [.readUnlock] }
+    let (nr, t1) := gilAcquire t0
+    let t2 := { t1 with log := t1.log ++ [.readLock] }
+    let r : Except WriteAbort R :=
+      match authorize s.th.main registered ctx f with
+      | some e => .error e
+      | none => if rs then .error .needsWriteLock else publish
+    some (r, ⟨some .reader, gilDrop nr t2⟩)
+  | _ => none
+
+/-- **The publish takes the GIL holding no graph lock** (#726 order), takes the read lock back
+under it, and leaves holding the read lock but not the GIL. -/
+theorem publishConcurrent_order {R : Type} (reg : Bool) (c : Option (Bool × Bool)) (f : Facts)
+    (rs : Bool) (p : Except WriteAbort R) (t : Th) (hm : t.main = false) (hc : t.ctx = false) :
+    (publishConcurrent reg c f rs p ⟨some .concWriter, t⟩).map (fun r => (r.2.mode, r.2.th.ctx, r.2.th.log)) =
+      some (some .reader, false, t.log ++ [.readUnlock, .gilLock, .readLock, .gilUnlock]) := by
+  simp [publishConcurrent, gilAcquire, holdsGil, gilDrop, hm, hc]
+
+/-- A refused authorization (graph deleted, replica paused, demoted) publishes nothing. -/
+theorem publishConcurrent_refused {R : Type} (reg : Bool) (c : Option (Bool × Bool)) (f : Facts)
+    (rs : Bool) (p : Except WriteAbort R) (t : Th) (e : WriteAbort) (h : authorize t.main reg c f = some e) :
+    (publishConcurrent reg c f rs p ⟨some .concWriter, t⟩).map (·.1) = some (.error e) := by
+  simp [publishConcurrent, h]
+
+/-- **A Fulltext or Vector index at the publish refuses it** (#4133, moved here from
+`commit_concurrent`): authorized, the write is refused as `NeedsWriteLock` before `publish` runs
+(nothing committed or replicated), whatever `publish` would have done. -/
+theorem publishConcurrent_rs {R : Type} (reg : Bool) (c : Option (Bool × Bool)) (f : Facts)
+    (p : Except WriteAbort R) (t : Th) (h : authorize t.main reg c f = none) :
+    (publishConcurrent reg c f true p ⟨some .concWriter, t⟩).map (·.1) = some (.error .needsWriteLock) := by
+  simp [publishConcurrent, h]
+
+/-- Authorized on a graph with no Fulltext or Vector index, the result is `publish`'s. -/
+theorem publishConcurrent_ok {R : Type} (reg : Bool) (c : Option (Bool × Bool)) (f : Facts)
+    (p : Except WriteAbort R) (t : Th) (h : authorize t.main reg c f = none) :
+    (publishConcurrent reg c f false p ⟨some .concWriter, t⟩).map (·.1) = some p := by
+  simp [publishConcurrent, h]
+
+/-- Only a concurrent writer publishes this way; anything else panics. -/
+theorem publishConcurrent_panics {R : Type} (reg : Bool) (c : Option (Bool × Bool)) (f : Facts)
+    (rs : Bool) (p : Except WriteAbort R) (s : S) (h : s.mode ≠ some .concWriter) :
+    publishConcurrent reg c f rs p s = none := by
+  unfold publishConcurrent; split <;> simp_all
 
 end RedisLayer.QuerySession

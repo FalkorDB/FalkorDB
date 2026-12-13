@@ -573,7 +573,6 @@ impl<'a> Parser<'a> {
         Ok(result)
     }
 
-    #[allow(clippy::too_many_lines)]
     #[allow(clippy::cognitive_complexity)]
     fn parse_index_ops(&mut self) -> Result<Option<RawQueryIR>, String> {
         if optional_match_token!(self.lexer => Create) {
@@ -1920,7 +1919,6 @@ impl<'a> Parser<'a> {
         ))
     }
 
-    #[allow(clippy::too_many_lines)]
     fn parse_primary_expr(
         &mut self,
         allow_pattern_predicate: bool,
@@ -2172,7 +2170,6 @@ impl<'a> Parser<'a> {
         Ok(res)
     }
 
-    #[allow(clippy::too_many_lines)]
     #[allow(clippy::cognitive_complexity)]
     fn parse_expr_inner(
         &mut self,
@@ -3091,7 +3088,6 @@ impl<'a> Parser<'a> {
         Ok(types)
     }
 
-    #[allow(clippy::too_many_lines)]
     fn parse_relationship_pattern(
         &mut self,
         src: Arc<QueryNode<ArcStr, ArcStr>>,

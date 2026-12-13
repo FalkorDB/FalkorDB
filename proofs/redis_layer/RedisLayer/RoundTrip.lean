@@ -96,9 +96,6 @@ theorem readW_inline (x : W) (r : Rd σ) (T : Bytes) (s : σ) (hx : x.ok)
   | d n =>
     simp [readW, readTag, he, Res.bind, record, TYPE_DOUBLE, readBytes]
     simp [W.ok] at hx; simp [fromLE_le 8 n hx]
-  | f n =>
-    simp [readW, readTag, he, Res.bind, record, TYPE_FLOAT, readBytes]
-    simp [W.ok] at hx; simp [fromLE_le 4 n hx]
   | buf ds =>
     simp [W.ok] at hx
     simp [readW, he, Res.bind, record, TYPE_BYTES, readBytes, fromLE_le 8 _ hx]
@@ -261,7 +258,7 @@ theorem rdb_roundtrip (B : Nat) (h9 : 9 ≤ B) (hB : B < 256^8) (xs : List W)
     (hok : ∀ x ∈ xs, x.ok) (rest : List Bytes) :
     readSeq (listSrc false) xs ⟨[], writeAll B xs ++ rest⟩ = .ok (xs, ⟨[], rest⟩) := by
   have := roundtrip B (listSrc false) (fun cs t => cs ++ t)
-    (by intro c cs t _ _; simp [listSrc]) (by intro c cs t _ _; simp [listSrc]) h9 hB xs rest hok
+    (by intro c cs t hc _; simp [listSrc, hc]) (by intro c cs t _ _; simp [listSrc]) h9 hB xs rest hok
   simpa using this
 
 /-- Production buffer size. -/
@@ -306,48 +303,75 @@ theorem vec_roundtrip (xs : List W) (hok : ∀ x ∈ xs, x.ok) (T : Bytes) :
       rw [vecWrite_cons, List.append_assoc, hc]; simp [ensure]
     · exact ih (fun y hy => hok y (by simp [hy]))
 
-/-- One read past the end of a `from_slice` reader is an `Err`: `load_chunk` refuses a
-NULL `rdb` (#4120) instead of calling `RedisModule_LoadStringBuffer(NULL)`, which crashed
-on every `GRAPH.RESTORE` payload cut between two values (#2537). -/
-theorem from_slice_past_end (x : W) (s : List Bytes) :
-    readW (listSrc true) x ⟨[], s⟩ = .err := by
+/-- …and one read past the end of a `from_slice` reader is an error, not a crash:
+`ensure_available` calls `load_chunk`, which refuses a NULL `rdb` (`BufferedReader::from_slice`
+sets it) before reaching `RedisModule_LoadStringBuffer`. Before #3643 it called
+`RedisModule_LoadStringBuffer(NULL)`, so every truncated `GRAPH.RESTORE` payload crashed
+(#2537). -/
+theorem from_slice_past_end_err (x : W) :
+    readW (listSrc true) x ⟨[], []⟩ = .err := by
   cases x <;> simp [readW, readTag, ensure, listSrc, Res.bind]
 
-/-- No read of a `from_slice` reader crashes, whatever the bytes. -/
-theorem from_slice_readW_no_crash (x : W) (r : Rd (List Bytes)) :
-    readW (listSrc true) x r ≠ .crash := by
-  obtain ⟨rest, s⟩ := r
+/-- `ensure_available` on an RDB or slice reader errs or leaves a byte to read: `load_chunk`
+refuses a NULL `rdb` and an empty chunk (#3643). -/
+theorem ensure_listSrc (n : Bool) (r : Rd (List Bytes)) :
+    ensure (listSrc n) r = .err ∨ ∃ t rs s, ensure (listSrc n) r = .ok ⟨t :: rs, s⟩ := by
+  obtain ⟨rest, src⟩ := r
   cases rest with
-  | nil => rw [from_slice_past_end]; exact fun h => by cases h
-  | cons c cs =>
-    have he : ensure (listSrc true) ⟨c :: cs, s⟩ = .ok ⟨c :: cs, s⟩ := by simp [ensure]
-    have hb : ∀ {α} (r : Res α), r ≠ .crash → ∀ {β} (f : α → Res β), (∀ a, f a ≠ .crash) →
-        r.bind f ≠ .crash := by
-      intro α r hr β f hf; cases r <;> simp_all [Res.bind]
-    have hrb : ∀ n (r : Rd (List Bytes)), readBytes n r ≠ .crash := by
-      intro n r; unfold readBytes; split <;> simp
-    have htag : ∀ e, readTag (listSrc true) e ⟨c :: cs, s⟩ ≠ .crash := by
-      intro e; simp only [readTag, he, Res.bind]; split <;> simp
-    cases x with
-    | buf _ =>
-      simp only [readW, he, Res.bind]
-      split
-      · refine hb _ (hrb _ _) _ (fun _ => hb _ (hrb _ _) _ (fun _ => by simp))
-      · simp [listSrc]
-    | _ => exact hb _ (htag _) _ (fun _ => hb _ (hrb _ _) _ (fun _ => by simp))
+  | cons t rs => exact Or.inr ⟨t, rs, src, by simp [ensure]⟩
+  | nil =>
+    cases n
+    · cases src with
+      | nil => left; rfl
+      | cons c cs =>
+        cases c with
+        | nil => left; rfl
+        | cons t rs => right; exact ⟨t, rs, cs, rfl⟩
+    · left; rfl
 
-theorem from_slice_no_crash (xs : List W) (r : Rd (List Bytes)) :
-    readSeq (listSrc true) xs r ≠ .crash := by
+theorem Res.bind_ne_crash {α β} {a : Res α} {f : α → Res β} (ha : a ≠ .crash)
+    (hf : ∀ x, f x ≠ .crash) : a.bind f ≠ .crash := by
+  cases a <;> simp_all [Res.bind]
+
+theorem readTag_listSrc_no_crash (n : Bool) (e : Nat) (r : Rd (List Bytes)) :
+    readTag (listSrc n) e r ≠ .crash := by
+  unfold readTag
+  rcases ensure_listSrc n r with h | ⟨t, rs, s, h⟩ <;> rw [h]
+  · simp [Res.bind]
+  · simp only [Res.bind]; split <;> simp
+
+/-- **No read crashes** (#2537 closed): whatever the payload — truncated, empty, or with
+empty chunks — no word read of a `BufferedReader` (`new` or `from_slice`) is `crash`. -/
+theorem readW_listSrc_no_crash (n : Bool) (x : W) (r : Rd (List Bytes)) :
+    readW (listSrc n) x r ≠ .crash := by
+  have hb : ∀ (n' : Nat) (r' : Rd (List Bytes)), readBytes n' r' ≠ .crash := by
+    intro n' r'; unfold readBytes; split <;> simp
+  cases x
+  case buf =>
+    simp only [readW]
+    rcases ensure_listSrc n r with h | ⟨t, rs, s, h⟩ <;> rw [h]
+    · simp [Res.bind]
+    · simp only [Res.bind]
+      split
+      · exact Res.bind_ne_crash (hb _ _) (fun p => Res.bind_ne_crash (hb _ _) (fun _ => by simp))
+      · split
+        · refine Res.bind_ne_crash ?_ (fun _ => by simp)
+          simp only [listSrc]; split
+          · simp
+          · split <;> simp
+        · simp
+  all_goals
+    simp only [readW]
+    exact Res.bind_ne_crash (readTag_listSrc_no_crash n _ r)
+      (fun _ => Res.bind_ne_crash (hb _ _) (fun p => by obtain ⟨_, _⟩ := p; simp))
+
+theorem readSeq_listSrc_no_crash (n : Bool) (xs : List W) (r : Rd (List Bytes)) :
+    readSeq (listSrc n) xs r ≠ .crash := by
   induction xs generalizing r with
   | nil => simp [readSeq]
   | cons x xs ih =>
     simp only [readSeq]
-    have := from_slice_readW_no_crash x r
-    cases h : readW (listSrc true) x r with
-    | ok p =>
-      simp only [Res.bind]; have hp := ih p.2
-      cases h2 : readSeq (listSrc true) xs p.2 <;> simp_all
-    | err => simp [Res.bind]
-    | crash => exact absurd h this
+    exact Res.bind_ne_crash (readW_listSrc_no_crash n x r)
+      (fun p => Res.bind_ne_crash (ih p.2) (fun _ => by simp))
 
 end RedisLayer.BufferedIO

@@ -23,6 +23,8 @@ use roaring::RoaringTreemap;
 
 use crate::graph_core::ThreadedGraph;
 
+use graph::graph::graphblas::serialization::check_count_fits;
+
 /// RDB encoding version written, and the newest one the decoder loads: C FalkorDB's v20.
 ///
 /// v20 is v19 (buffered IO with type tags) plus a CCH index payload, which C writes only for
@@ -118,7 +120,6 @@ impl DecodeState {
         }
     }
 
-    #[allow(dead_code)]
     pub fn clear(&mut self) {
         self.pending.clear();
         self.placeholders.clear();
@@ -130,7 +131,6 @@ impl DecodeState {
 pub use graph::graph::graphblas::serialization::{EncodeState, PayloadEntry};
 
 /// Graph header — shared between RDB encode and decode.
-#[allow(dead_code)]
 pub struct Header {
     pub graph_name: String,
     pub node_count: u64,
@@ -187,6 +187,12 @@ impl Decode<19> for Header {
         let deleted_edge_count = r.read_unsigned()?;
         let label_count = r.read_unsigned()?;
         let relationship_count = r.read_unsigned()?;
+        // One flag per relationship type: refuse a count the remaining bytes
+        // cannot hold before reading and pushing flags. There is no fixed cap:
+        // a graph may have any number of types, and its own encoding must
+        // decode. Where the length is unknown (RDB) the loop stops at the end of
+        // the input, and the flag list's capacity is bounded by decode_capacity.
+        check_count_fits(r, "relationship type", relationship_count, 9)?;
 
         let mut multi_edge = Vec::new();
         reserve_entries(&mut multi_edge, &*r, relationship_count)?;
@@ -692,12 +698,22 @@ fn decode_index_field(r: &mut dyn Reader) -> Result<(ArcStr, Vec<Field>), String
         let ef_construction = r.read_unsigned()? as usize;
         let ef_runtime = r.read_unsigned()? as usize;
         let sim_func = r.read_unsigned()?;
+        // None of these is limited here, as in C and as at creation: the vector
+        // library refuses an M it cannot hold when the index is rebuilt, which
+        // drops that index but keeps the graph, and EF only bounds a search.
+        // Zero is kept: `OPTIONS {dimension:0}` is accepted at creation and the
+        // index retains it, so it has to round-trip.
         // Inverse of the VecSimMetric encoding above; spellings match what
         // `map_to_index_options` accepts so a rebuilt index round-trips.
         let similarity_function = match sim_func {
+            0 => Some("euclidean".to_string()), // VecSimMetric_L2
             1 => Some("ip".to_string()),
             2 => Some("cosine".to_string()),
-            _ => Some("euclidean".to_string()), // VecSimMetric_L2 = 0
+            other => {
+                return Err(format!(
+                    "invalid vector index options for attribute {name}: unknown similarity function {other}"
+                ));
+            }
         };
         Some(VectorIndexOptions {
             dimension,
@@ -943,6 +959,122 @@ mod tests {
         let text = fields[0].options().expect("fulltext options");
         assert!(!text.phonetic_enabled());
         assert_eq!(text.phonetic.as_deref(), Some(""));
+    }
+
+    /// An unknown `sim_func` used to fall through to euclidean, so a corrupted
+    /// word silently changed the index's metric.
+    #[test]
+    fn unknown_vector_similarity_function_is_refused() {
+        for (sim, expected) in [(0, "euclidean"), (1, "ip"), (2, "cosine")] {
+            let mut w = VecWriter::new();
+            w.write_buffer(&null_terminated("v"));
+            w.write_unsigned(INDEX_FLD_VECTOR);
+            w.write_double(2.0);
+            w.write_unsigned(1);
+            w.write_buffer(&null_terminated("dm:en"));
+            for v in [4, 16, 200, 10, sim] {
+                w.write_unsigned(v);
+            }
+            let bytes = w.into_vec();
+            let (_, fields) = decode_index_field(&mut BufferedReader::from_slice(&bytes)).unwrap();
+            let options = fields[0].vector_options().expect("vector options");
+            assert_eq!(options.similarity_function.as_deref(), Some(expected));
+        }
+        for sim in [3, 255, u64::MAX] {
+            let mut w = VecWriter::new();
+            write_c_field(&mut w, "v", INDEX_FLD_VECTOR);
+            let mut bytes = w.into_vec();
+            // the last unsigned on the wire is the similarity function
+            let n = bytes.len();
+            bytes[n - 8..].copy_from_slice(&sim.to_le_bytes());
+            let err = decode_index_field(&mut BufferedReader::from_slice(&bytes))
+                .map(|_| ())
+                .expect_err("an unknown similarity function was accepted");
+            assert!(err.contains("similarity function"), "{err}");
+        }
+    }
+
+    /// The header's relationship count sizes the flag list: refuse one beyond
+    /// the bytes that are left before reading any flag.
+    #[test]
+    fn header_refuses_a_relationship_count_the_payload_cannot_hold() {
+        for count in [(1 << 20) + 1, u64::MAX, 1000] {
+            let mut w = VecWriter::new();
+            w.write_buffer(&null_terminated("g"));
+            for v in [1, 1, 0, 0, 0, count] {
+                w.write_unsigned(v);
+            }
+            w.write_unsigned(0); // a single flag, far fewer than `count`
+            let bytes = w.into_vec();
+            let err = Header::decode(&mut BufferedReader::from_slice(&bytes))
+                .map(|_| ())
+                .expect_err("an impossible relationship count was accepted");
+            assert!(err.contains("relationship type"), "{err}");
+        }
+    }
+
+    fn vecf32_payload(
+        dim: u32,
+        floats: usize,
+    ) -> Vec<u8> {
+        let mut w = VecWriter::new();
+        w.write_unsigned(graph::graph::graphblas::serialization::si_type::T_VECTOR_F32);
+        let mut buf = dim.to_le_bytes().to_vec();
+        for i in 0..floats {
+            buf.extend_from_slice(&(i as f32).to_le_bytes());
+        }
+        w.write_buffer(&buf);
+        w.into_vec()
+    }
+
+    /// The buffer is `4 + 4 * dim` bytes exactly: more floats than `dim` says
+    /// used to restore silently as a truncated vector.
+    #[test]
+    fn vector_value_buffer_must_match_its_dimension() {
+        use graph::runtime::value::Value;
+        let decode = |bytes: &[u8]| Value::decode(&mut BufferedReader::from_slice(bytes));
+        assert!(matches!(decode(&vecf32_payload(3, 3)), Ok(Value::VecF32(v)) if v.len() == 3));
+        assert!(decode(&vecf32_payload(0, 0)).is_ok());
+        for (dim, floats) in [(2, 3), (3, 2), (0, 1), (u32::MAX, 3)] {
+            assert!(
+                decode(&vecf32_payload(dim, floats)).is_err(),
+                "dim {dim} with {floats} floats was accepted"
+            );
+        }
+    }
+
+    /// A vector index's dimension and graph parameters are not limited on load,
+    /// as in C and as at creation, so a graph that C or an earlier build saved
+    /// with any of them reloads.
+    #[test]
+    fn vector_index_parameters_of_any_size_load() {
+        let encode = |dimension: u64, m: u64, ef_construction: u64, ef_runtime: u64| {
+            let mut w = VecWriter::new();
+            w.write_buffer(&null_terminated("v"));
+            w.write_unsigned(INDEX_FLD_VECTOR);
+            w.write_double(2.0);
+            w.write_unsigned(1);
+            w.write_buffer(&null_terminated("dm:en"));
+            for v in [dimension, m, ef_construction, ef_runtime, 1] {
+                w.write_unsigned(v);
+            }
+            w.into_vec()
+        };
+        let load = |bytes: &[u8]| decode_index_field(&mut BufferedReader::from_slice(bytes));
+        for (dimension, m, ef_c, ef_r) in [
+            (4, 16, 200, 10),
+            (4, 2_000_000, 200, 10),
+            (4, 16, 1 << 40, 10),
+            (4, 16, 200, u64::MAX),
+            (0, u64::MAX, u64::MAX, u64::MAX),
+            ((1 << 24) + 1, 16, 200, 10),
+            (u64::MAX, 16, 200, 10),
+        ] {
+            assert!(
+                load(&encode(dimension, m, ef_c, ef_r)).is_ok(),
+                "dimension {dimension} M {m} efC {ef_c} efR {ef_r} was refused"
+            );
+        }
     }
 
     #[test]

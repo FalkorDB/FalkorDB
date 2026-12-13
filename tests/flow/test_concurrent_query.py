@@ -3,6 +3,7 @@ import asyncio
 import time
 from common import *
 from long_read_utils import *
+from index_utils import wait_for_indices_to_sync
 from falkordb.asyncio import FalkorDB
 from redis.asyncio import BlockingConnectionPool
 from redis.asyncio import Redis as AsyncRedis
@@ -499,6 +500,11 @@ class testWriteLockWaitFlow(FlowTestsBase):
     # workers, starved now and then with 4, and starved every time with 10.
     # test_03 also needs workers left over for its probes beyond the long read
     # and the writer.
+    #
+    # a writer waits for the write lock only on a graph with a Fulltext or
+    # Vector index: on any other it runs beside the reads and takes the GIL only
+    # to publish (testConcurrentWriteFlow). so every graph here gets a fulltext
+    # index on a label the tests never write.
     def __init__(self):
         self.env, self.db = Env(moduleArgs='THREAD_COUNT 10')
 
@@ -512,6 +518,7 @@ class testWriteLockWaitFlow(FlowTestsBase):
 
     def setUp(self):
         self.conn.delete(GRAPH_ID)
+        self.graph.query("CREATE FULLTEXT INDEX FOR (f:Fulltext) ON (f.name)")
 
     def _async_graph(self, max_connections):
         # the graph on an async client, and the pool to close when done
@@ -892,3 +899,159 @@ class testWriteLockWaitFlow(FlowTestsBase):
         # the write did not land
         res = self.graph.ro_query("MATCH (n:N {v:2}) RETURN count(n)")
         self.env.assertEqual(res.result_set[0][0], 0)
+
+
+class testConcurrentWriteFlow(FlowTestsBase):
+    # on a graph with no Fulltext or Vector index a write runs beside the reads:
+    # everything it changes is in its own MVCC version until it publishes, and it
+    # takes the GIL only to publish. a version another writer overtook is
+    # refused at the publish and the write runs again.
+    def __init__(self):
+        self.env, self.db = Env(moduleArgs='THREAD_COUNT 10')
+
+        # timing assertions are unreliable under instrumentation
+        if SANITIZER:
+            self.env.skip()
+
+        self.conn = redis.Redis(self.env.host, self.env.port,
+                                socket_timeout=SOCKET_TIMEOUT, retry=NO_RETRY)
+        self.graph = self.db.select_graph(GRAPH_ID)
+
+    def setUp(self):
+        self.conn.delete(GRAPH_ID)
+
+    def _async_graph(self, max_connections):
+        pool = async_pool(self.env, max_connections, SOCKET_TIMEOUT)
+        return pool, FalkorDB(connection_pool=pool).select_graph(GRAPH_ID)
+
+    def _inline_query(self, *qs):
+        # writes run inline on the main thread, as ones in MULTI/EXEC are,
+        # holding the GIL for the whole query. one that may run beside the reads
+        # waits for no one; one that may not (index DDL, a Fulltext index on the
+        # graph) takes the write lock, so it waits for every read lock held, a
+        # concurrent writer's included. returns how long the transaction took
+        t0 = time.monotonic()
+        pipe = self.conn.pipeline(transaction=True)
+        for q in qs:
+            pipe.execute_command("GRAPH.QUERY", GRAPH_ID, q)
+        pipe.execute()
+        return time.monotonic() - t0
+
+    def _assert_ran_again(self, inline_sec, read_sec, inline_waited):
+        # the version published must come from a run after the inline write:
+        # each run counts the (:L) nodes its version holds, and only the inline
+        # write creates one. the inline write published while a run was already
+        # going, whose version, older than the inline write's, was then
+        # refused. so a run that saw no (:L) existed, and lost.
+        seen = self.graph.ro_query("MATCH (x:A) RETURN x.seen").result_set
+        self.env.assertEqual(seen, [[1]])
+        if inline_waited:
+            self.env.assertGreater(inline_sec, read_sec / 4,
+                message="inline write took %.3fs: it did not wait for the write" % inline_sec)
+        else:
+            self.env.assertLess(inline_sec, read_sec / 4,
+                message="inline write took %.3fs: it waited for the write" % inline_sec)
+
+    def test_01_write_runs_beside_long_read(self):
+        # a write sent behind a long read returns while the read is still
+        # running, and the read answers from the version it started on
+        self.graph.query("CREATE (:N {v:1})")
+        n, read_sec = calibrate_long_read(self.graph, 3.0)
+        # counts N as it starts, then spins: one row survives the filter
+        snapshot_read = (f"MATCH (x:N) WITH count(x) AS c "
+                         f"UNWIND range(0, {n}) AS a UNWIND range(0, {n}) AS b "
+                         f"WITH c, a, b WHERE a + b < 0 OR (a = {n} AND b = {n}) "
+                         f"RETURN c, count(a)")
+
+        async def run(self):
+            pool, g = self._async_graph(16)
+            loop = asyncio.get_running_loop()
+            read_task = asyncio.create_task(g.ro_query(snapshot_read))
+            await asyncio.sleep(min(0.5, read_sec / 4))
+            self.env.assertFalse(read_task.done())
+
+            t0 = loop.time()
+            for v in range(2, 7):
+                await g.query(f"CREATE (:N {{v:{v}}})")
+            writes_sec = loop.time() - t0
+            read_running = not read_task.done()
+            seen_now = (await g.ro_query("MATCH (x:N) RETURN count(x)")).result_set[0][0]
+            res = await read_task
+            await pool.aclose()
+            return writes_sec, read_running, seen_now, res.result_set[0]
+
+        writes_sec, read_running, seen_now, read_row = asyncio.run(run(self))
+        # five writes, none waiting for the read: a waiting one alone takes the
+        # rest of the read
+        self.env.assertLess(writes_sec, read_sec / 3,
+            message="5 writes took %.3fs beside a %.1fs read" % (writes_sec, read_sec))
+        self.env.assertTrue(read_running)
+        # a read started after the writes sees them; the long read does not
+        self.env.assertEqual(seen_now, 6)
+        self.env.assertEqual(read_row, [1, 1])
+
+    def test_02_overtaken_write_runs_again(self):
+        # a write that ran beside an inline writer finds its version stale when
+        # it publishes, and runs again: each write lands exactly once. the
+        # write's tail after its first Commit is long, so the inline write,
+        # which runs beside it, publishes first.
+        self.graph.query("CREATE (:N {v:1})")  # calibrating reads the graph
+        n, read_sec = calibrate_long_read(self.graph, 1.5)
+        slow_write = (f"OPTIONAL MATCH (l:L) WITH count(l) AS seen "
+                      f"CREATE (:A {{seen: seen}}) WITH 1 AS one "
+                      f"UNWIND range(0, {n}) AS a UNWIND range(0, {n}) AS b "
+                      f"WITH a, b WHERE a + b < 0 RETURN count(a)")
+
+        async def run(self):
+            pool, g = self._async_graph(16)
+            loop = asyncio.get_running_loop()
+            write_task = asyncio.create_task(g.query(slow_write))
+            await asyncio.sleep(min(0.5, read_sec / 3))
+            self.env.assertFalse(write_task.done())
+            inline_sec = await loop.run_in_executor(None, self._inline_query, "CREATE (:L)")
+            res = await write_task
+            await pool.aclose()
+            return res, inline_sec
+
+        res, inline_sec = asyncio.run(run(self))
+        self.env.assertEqual(res.result_set[0][0], 0)
+        a = self.graph.ro_query("MATCH (x:A) RETURN count(x)").result_set[0][0]
+        l = self.graph.ro_query("MATCH (x:L) RETURN count(x)").result_set[0][0]
+        self.env.assertEqual((a, l), (1, 1))
+        # the inline write ran beside the slow one, so it did not wait for it
+        self._assert_ran_again(inline_sec, read_sec, inline_waited=False)
+
+    def test_03_fulltext_index_created_mid_write(self):
+        # a Fulltext index created while a write runs beside the reads: the
+        # write did not maintain it, so its version is refused at the publish,
+        # and the run again maintains it under the write lock
+        self.graph.query("CREATE (:N {v:1})")  # calibrating reads the graph
+        n, read_sec = calibrate_long_read(self.graph, 1.5)
+        slow_write = (f"OPTIONAL MATCH (l:L) WITH count(l) AS seen "
+                      f"CREATE (:A {{name:'hello', seen: seen}}) WITH 1 AS one "
+                      f"UNWIND range(0, {n}) AS a UNWIND range(0, {n}) AS b "
+                      f"WITH a, b WHERE a + b < 0 RETURN count(a)")
+
+        async def run(self):
+            pool, g = self._async_graph(16)
+            loop = asyncio.get_running_loop()
+            write_task = asyncio.create_task(g.query(slow_write))
+            await asyncio.sleep(min(0.5, read_sec / 3))
+            self.env.assertFalse(write_task.done())
+            # the (:L) marks the versions from after the index, see _assert_ran_again
+            inline_sec = await loop.run_in_executor(
+                None, self._inline_query,
+                "CREATE FULLTEXT INDEX FOR (x:A) ON (x.name)", "CREATE (:L)")
+            await write_task
+            await pool.aclose()
+            return inline_sec
+
+        inline_sec = asyncio.run(run(self))
+        # index DDL takes the write lock, so it waited for the slow write's read lock
+        self._assert_ran_again(inline_sec, read_sec, inline_waited=True)
+        wait_for_indices_to_sync(self.graph)
+        a = self.graph.ro_query("MATCH (x:A) RETURN count(x)").result_set[0][0]
+        found = self.graph.ro_query(
+            "CALL db.idx.fulltext.queryNodes('A', 'hello') YIELD node RETURN count(node)")
+        self.env.assertEqual(a, 1)
+        self.env.assertEqual(found.result_set[0][0], 1)
