@@ -431,8 +431,13 @@ mod tests {
         pool.spawn(
             move || {
                 started.send(()).unwrap();
-                // Shutdown has queued its sentinels by now.
-                thread::sleep(Duration::from_millis(300));
+                // Submit only once shutdown has begun. `close` sets the flag and queues the
+                // exit sentinels under one write lock, so a set flag means they are queued.
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while !*sender.closing.read() {
+                    assert!(Instant::now() < deadline, "shutdown never began");
+                    thread::sleep(Duration::from_millis(1));
+                }
                 let job = move || drop(tracked);
                 result.send(sender.try_spawn(job, None).err()).unwrap();
             },
@@ -440,12 +445,14 @@ mod tests {
         );
         has_started.recv().unwrap();
         pool.shutdown();
-        // Accepted jobs run or drop on a worker; a returned one is the caller's.
-        drop(got.recv().unwrap());
-        assert_eq!(
-            finalized.load(Ordering::SeqCst),
-            1,
-            "a job accepted during shutdown was neither run nor dropped"
+        let returned = got.recv().unwrap();
+        assert!(
+            returned.is_some(),
+            "try_spawn accepted a job after shutdown began"
         );
+        // The job came back unrun: it is the caller's, and dropping it finalizes it.
+        assert_eq!(finalized.load(Ordering::SeqCst), 0);
+        drop(returned);
+        assert_eq!(finalized.load(Ordering::SeqCst), 1);
     }
 }
