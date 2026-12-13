@@ -24,7 +24,8 @@ def eventNames : List String :=
   ["stale_rerun", "stale_rerun_as_writer", "locked_escalation", "concurrent_writer",
    "concurrent_publish", "concurrent_publish_refused", "batch_same", "batch_swap",
    "batch_catch_up_refresh", "batch_catch_up_insert", "batch_gone", "batch_another_batch",
-   "batch_too_large", "batch_failed", "building_index_scan", "building_index_plan"]
+   "batch_too_large", "batch_failed", "building_index_scan", "building_index_plan",
+   "index_ddl_publish", "index_population_started", "index_population_stale", "index_spec_retired"]
 
 /-- `COUNTS`. -/
 abbrev Counts := List Nat
@@ -42,7 +43,7 @@ def statsSnapshot (c : Counts) : List (String × Nat) := eventNames.zip c
 
 theorem eventNames_nodup : eventNames.Nodup := by decide
 
-theorem eventNames_length : eventNames.length = 16 := rfl
+theorem eventNames_length : eventNames.length = 20 := rfl
 
 /-- A `record` adds one to its own event's count and changes no other. -/
 theorem statsRecord_get (e i : Nat) (c : Counts) :

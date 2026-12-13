@@ -49,11 +49,25 @@ pub enum Event {
     /// A query was planned with no index scan on a native column, because the column was still
     /// being built: a read or write that ran beside a build, answered by a scan.
     BuildingIndexPlan,
+    /// A published version carried index DDL: its node or edge index map is not the one of the
+    /// version it replaced. Counted once for each of the two maps that changed, not per
+    /// statement, and for DDL of any index kind.
+    IndexDdlPublish,
+    /// A published version's new or rebuilt Fulltext or Vector index started its first
+    /// population, which only the publish may start.
+    IndexPopulationStarted,
+    /// A population batch found its index replaced or dropped since the population began, and
+    /// stopped: the version that did it starts its own.
+    IndexPopulationStale,
+    /// A RediSearch spec lost its last holder, so its free was handed to the thread pool (or ran
+    /// where the holder dropped it, with no pool): what a dropped, rebuilt or rolled-back index
+    /// leaves behind until then.
+    IndexSpecRetired,
 }
 
 impl Event {
     /// Every event, in the order `GRAPH.DEBUG MVCC_STATS` lists them.
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 20] = [
         Self::StaleRerun,
         Self::StaleRerunAsWriter,
         Self::LockedEscalation,
@@ -70,6 +84,10 @@ impl Event {
         Self::BatchFailed,
         Self::BuildingIndexScan,
         Self::BuildingIndexPlan,
+        Self::IndexDdlPublish,
+        Self::IndexPopulationStarted,
+        Self::IndexPopulationStale,
+        Self::IndexSpecRetired,
     ];
 
     /// The name `GRAPH.DEBUG MVCC_STATS` reports it under.
@@ -92,6 +110,10 @@ impl Event {
             Self::BatchFailed => "batch_failed",
             Self::BuildingIndexScan => "building_index_scan",
             Self::BuildingIndexPlan => "building_index_plan",
+            Self::IndexDdlPublish => "index_ddl_publish",
+            Self::IndexPopulationStarted => "index_population_started",
+            Self::IndexPopulationStale => "index_population_stale",
+            Self::IndexSpecRetired => "index_spec_retired",
         }
     }
 }

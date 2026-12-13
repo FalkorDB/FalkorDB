@@ -318,11 +318,11 @@ src/query_session.rs	QuerySession::become_concurrent_writer	459	PROVEN	QuerySess
 src/query_session.rs	QuerySession::publish_concurrent	503	PROVEN	QuerySession.publishConcurrent (#4133): publishConcurrent_order (read lock dropped before the GIL, back under it, ends a reader without the GIL), publishConcurrent_refused, publishConcurrent_rs (a Fulltext/Vector index at publish: NeedsWriteLock, publish not run), publishConcurrent_ok, publishConcurrent_panics; SearchConcurrency Locks.concurrent_writer_ordered
 src/commands/debug.rs	debug_mvcc_stats	73	PROVEN	Commands.debugMvccStats (#4133): debug_mvcc_stats_read, debug_mvcc_stats_reset, debug_mvcc_stats_bad
 src/commands/debug.rs	debug_index_build	99	PROVEN	Commands.debugIndexBuild (#4133; parse_unsigned_integer a parameter; batch capped at online_build::MAX_TEST_BATCH = 4000000, then delay_ms at MAX_BUILD_DELAY_MS = 1000, each with its own error): debug_index_build_ok, debug_index_build_bad, debug_index_build_batch_capped, debug_index_build_delay_capped, debug_index_build_delay_le
-graph/src/mvcc_stats.rs	Event::name	77	PROVEN	Commands.eventNames (#4133, over Event::ALL): eventNames_nodup, eventNames_length
-graph/src/mvcc_stats.rs	record	102	PROVEN	Commands.statsRecord (one relaxed fetch_add): statsRecord_get
+graph/src/mvcc_stats.rs	Event::name	95	PROVEN	Commands.eventNames (#4133, over Event::ALL): eventNames_nodup, eventNames_length
+graph/src/mvcc_stats.rs	record	124	PROVEN	Commands.statsRecord (one relaxed fetch_add): statsRecord_get
 graph/src/graph/mvcc_graph.rs	commit_concurrent	194	PROVEN	GraphCore.commitConcurrent (#4133: refused Stale only when the graph moved since the fork, else validate + commit like commit_and_replicate; the Fulltext/Vector check is the caller's: QuerySession.publishConcurrent_rs, effectCmd2 rs): commitConcurrent_refused, commitConcurrent_commit, commitConcurrent_commitStepsC
 src/commands/effect.rs	apply_beside_readers	96	PROVEN	Commands.besideApply/effectCmd2 (#4133): besideApply_some, effectCmd2_eq, effect2_stale, effect2_needs_lock
 src/commands/effect.rs	apply_locked	120	PROVEN	Commands.lockedApply = the pre-#4133 effectCmd body: effect_replicates_iff, effect_refused_resyncs, effectCmd2_eq
 src/graph_core.rs	rerun_as_writer	851	PROVEN	GraphCore.rerunAsWriter (#4133): rerunAsWriter_loopW, rerunAsWriter_stats
-graph/src/mvcc_stats.rs	snapshot	108	PROVEN	Commands.statsSnapshot: statsSnapshot_names
-graph/src/mvcc_stats.rs	reset	116	PROVEN	Commands.statsReset: statsReset_snapshot
+graph/src/mvcc_stats.rs	snapshot	130	PROVEN	Commands.statsSnapshot: statsSnapshot_names
+graph/src/mvcc_stats.rs	reset	138	PROVEN	Commands.statsReset: statsReset_snapshot

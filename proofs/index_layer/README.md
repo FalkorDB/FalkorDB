@@ -36,7 +36,7 @@ No. `tag_encode_lower` is the only string transformation between Cypher and Redi
 
 **4. Are the population tickets and refcounts safe?**
 
-`ok_inc`, `ok_dec`, `ok_bump` prove the ticket counters stay non-negative. `bump_total` proves recreating an index conserves pending work, and `dec_stale_keeps_current` that a stale worker never touches the new generation. Adding a field to an existing index also starts a new generation: `createIndex_regen` proves the stored entry has a fresh generation with nothing pending and every earlier ticket still counted as stale, and `createIndex_old_ticket_stale` that only the new generation passes `is_ticket_current`, so a populate job holding the old field list stops at its next batch. That an OPERATIONAL index then has every field populated is proven in [`../search_concurrency`](../search_concurrency) (`main_operational_complete`). `RC.not_freed` proves no use-after-free of a RediSearch handle while an iterator holds a clone.
+`ok_inc`, `ok_dec`, `ok_bump` prove the ticket counters stay non-negative. `bump_total` proves recreating an index conserves pending work, and `dec_stale_keeps_current` that a stale worker never touches the new generation. Adding a field to an existing index forks the entry for the DDL statement (`fork_for_ddl`): `createIndex_regen` proves the stored entry has a fresh generation whose only pending ticket is the population it owes (`createIndex_owed`), `createIndex_old_ticket_stale` that only the new generation passes `is_ticket_current`, so a populate job holding the old field list stops at its next batch, and `createIndex_old_release_keeps_current` that its release never touches the new generation. `changesSince_once` proves publishing reports each owed population exactly once. That an OPERATIONAL index then has every field populated is proven in [`../search_concurrency`](../search_concurrency) (`main_operational_complete`). `RC.not_freed` proves no use-after-free of a RediSearch handle while an iterator holds a clone.
 
 **5. Do the B⁺-tree leaf pages decode to what was written?**
 
@@ -69,14 +69,13 @@ The hypotheses: the RediSearch specification (`RunSpec`, the 82 AXIOMATISED rows
 
 ## Bugs found
 
-Each was reproduced live with `proofs/index_layer/repro.py`, which runs each query without and with the index on a Rust and a C server. Shown as full scan → index scan. Status is at main 256ab4d3f: re-run of `repro.py` on a release module from this tree (redis 8.6) gives the same result as before for bugs 1-4, 7, 8, 12 (and 10); no commit since touches that code in a way that changes them. The last two rows (#3166, #2781) are not `repro.py` cases: each needs more than one setup and one query (a second `CREATE FULLTEXT INDEX` with options; a failed query whose rollback is observed afterwards), so they were reproduced by hand on a Rust and a C server and the results are recorded in those rows and in the per-bug notes of `FalkorIndexLayer.lean`.
+Each was reproduced live with `proofs/index_layer/repro.py`, which runs each query without and with the index on a Rust and a C server. Shown as full scan → index scan. Status is at main 256ab4d3f: re-run of `repro.py` on a release module from this tree (redis 8.6) gives the same result as before for bugs 1-4, 7, 8, 12 (and 10); no commit since touches that code in a way that changes them.
 
 | # | Theorem (counterexample) | What it means | Status |
 |---|---|---|---|
 | 7 | `tagEnc_not_monotone`, `bug_string_range_order`, `bug_string_range_order_gt` | The TAG encoding does not preserve order, so string ranges over strings with a byte ≤ 0x20, `\` or `_` are wrong both ways: `n.v < 'JohnA'` misses `'John Smith'` | **Open**. C is also wrong, differently |
 | 8 | `bug_bool_eq_int` | `n.v = 1` also returns `v = true`, and the reverse | **Open**. C has the same bug |
 | 10 | `bug_empty_string_not_indexed` | `n.v = ''` returns `[]`, and `n.v < 'a'` misses `''` | **Open**. C has the same bug |
-| #3166 | `bug3166_stopwords_not_applied`, `bug3166_violates` (property `StopwordsAgree` / `CreateIndexKeepsStopwords`) | After #3751 a Range index no longer creates the RediSearch spec, so the old range-first sequence is fixed (`createIndex_fresh_stopwords_agree`). A second `OPTIONS` override on an existing *fulltext* index is now refused ("Can not override index configuration"), but the case here is still reachable (re-checked live 2026-12-03, vector index first, fulltext second, which is accepted): then `CREATE FULLTEXT INDEX … OPTIONS {stopwords: ['router']}`: the label reports `['router']`, but its RediSearch spec keeps the default list, because the second call only registers the new field on the existing spec. `queryNodes('L', 'router')` returns 1 row on Rust at add693e1a; C returns 0 (re-run live 2026-12-03) | **Open** |
 
 C-only, not a Rust bug: C crashes on `distance(n.v, point(…)) <= 0` with a range index; Rust returns the right result.
 
@@ -92,8 +91,8 @@ C-only, not a Rust bug: C crashes on `distance(n.v, point(…)) <= 0` with a ran
 | `Bugs.lean` | Counterexamples 1-10 and the `pre…`/`fixed…` pairs for the fixed ones (the scan op's pre-#3751 fallback model, `scanEmits`/`canUtilize`/`expandIn`, is gone: the op is `ops_traverse` `IndexScan` and `native_index` `ScanNew.lean`) |
 | `SetVector.lean` | The vector arm of `Document::set`: `setVector_sound` |
 | `Meta.lean`, `IndexM.lean` | `Field` and `Index` metadata, the RediSearch spec lifecycle |
-| `IndexerM.lean` | `Indexer`: create, drop, lookups, `index_info`; `createIndex_ok`, `dropIndex_spec`, the generation bump (`createIndex_regen`), `fixed_range_after_fulltext` (W4-index-1, fixed by #2527) |
-| `IndexGaps.lean` | Gaps closed 2026-10-20: the stopwords the RediSearch spec applies (`Idx.rsStop`, #3166) and the vector query's OPERATIONAL gate |
+| `IndexerM.lean` | `Indexer`: create, drop, lookups, `index_info`, publishing (`changes_since`, `owed_population_snapshot`); `createIndex_ok`, `dropIndex_spec`, the DDL fork (`createIndex_regen`, `createIndex_owed`), `fixed_range_after_fulltext` (W4-index-1, fixed by #2527) |
+| `IndexGaps.lean` | Gaps closed 2026-10-20: the stopwords the RediSearch spec applies (`Idx.rsStop`; `createIndex_keeps_stopwords`, #3166 fixed by #3680) and the vector query's OPERATIONAL gate |
 | `Documents.lean` | `add_document`, `delete_document`, `delete_edge_document` and their no-spec guards (#3751) |
 | `Holds.lean` | `IndexQuery::keys`/`holds`/`raises`/`holds_values`, the checked scan's predicate (#3751) |
 | `EdgeResync.lean` | Gap closed 2026-10-20: the edge arm of `resync_published_indexes` with documents keyed by `(src, dst, id)` (#2781, closed) |
