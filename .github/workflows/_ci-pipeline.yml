@@ -3,7 +3,7 @@
 # There is ONE definition per flavour. What varies between a pull request and a
 # merge-queue entry is the VEHICLE, not the tests:
 #
-#   artifact - build libfalkordb.so, upload it, let RLTest spawn the server
+#   artifact - build libfalkordb.so, upload it, let the tests spawn the server
 #              locally (Valkey, from the toolchain image). No registry write, no
 #              `packages:` permission, so it runs on the read-only token a fork
 #              gets.
