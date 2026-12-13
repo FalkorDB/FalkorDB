@@ -62,6 +62,6 @@ graph/src/runtime/vec_distance.rs	euclidean	30	PROVEN	VecDistance euclidean: euc
 graph/src/runtime/vec_distance.rs	cosine	40	PROVEN	VecDistance cosine: cosine_spec, mismatch
 graph/src/runtime/vec_distance.rs	inner_product	49	PROVEN	VecDistance innerProduct: innerProduct_spec (-dot), mismatch
 graph/src/runtime/vec_distance.rs	distance	59	PROVEN	VecDistance distance: distance_default, distance_table, distance_none_iff
-graph/src/runtime/value.rs	Point::new	148	PROVEN	SpatialFns.Point.new: Point.new_fields
+graph/src/runtime/value.rs	Point::new	146	PROVEN	SpatialFns.Point.new: Point.new_fields
 graph/src/runtime/value.rs	Value::add_slow (Time/Duration arm)	1008	PROVEN	Duration.timeAddDur (arm at value.rs:1086, #2985): timeAddDur_eq_tod, timeAddDur_range, timeAddDur_eq, time_normalised
 graph/src/runtime/value.rs	Sub::sub (Time/Duration arm)	1103	PROVEN	Duration.timeSubDur (arm at value.rs:1111, #2985): timeSubDur_range, timeSubDur_eq, timeSub_timeAdd, time_normalised

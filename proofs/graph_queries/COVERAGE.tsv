@@ -9,10 +9,10 @@ graph/src/graph/graph.rs	from	225	PROVEN	Accessors.nodeId_roundtrip (RelId)
 graph/src/graph/graph.rs	from	231	PROVEN	Accessors.nodeId_roundtrip (RelId)
 graph/src/graph/graph.rs	new	238	PROVEN	Accessors.planNew_spec
 graph/src/graph/graph.rs	from	386	PROVEN	Accessors.nodeOpErrorOf_spec
-graph/src/graph/graph.rs	populate_index	524	PROVEN	Index.populateStart_spec
-graph/src/graph/graph.rs	drop_index_bg	776	PROVEN	Index.dropBg_spec, dropBg_after_drop, dropBg_keeps_filled, dropBg_other (#3856 remove_if_empty)
-graph/src/graph/graph.rs	grow_cap	833	PROVEN	Schema.growCap/growStep: growCap_ge_needed (needed <= GrB_INDEX_MAX), growCap_le_max, growCap_reaches, growCap_ge_cap, growCap_noop, growCap_chunked, growStep_small (#2911 checked/clamped step; total)
-graph/src/graph/graph.rs	new	849	PROVEN	Ids.newG_spec; chains (#3757): SchemaHash.newGC_inv (falkordb_index = FalkorDbIndex::new(): proofs/native_index)
+graph/src/graph/graph.rs	populate_index	523	PROVEN	Index.populateStart_spec
+graph/src/graph/graph.rs	drop_index_bg	775	PROVEN	Index.dropBg_spec, dropBg_after_drop, dropBg_keeps_filled, dropBg_other (#3856 remove_if_empty)
+graph/src/graph/graph.rs	grow_cap	832	PROVEN	Schema.growCap/growStep: growCap_ge_needed (needed <= GrB_INDEX_MAX), growCap_le_max, growCap_reaches, growCap_ge_cap, growCap_noop, growCap_chunked, growStep_small (#2911 checked/clamped step; total)
+graph/src/graph/graph.rs	new	848	PROVEN	Ids.newG_spec; chains (#3757): SchemaHash.newGC_inv (falkordb_index = FalkorDbIndex::new(): proofs/native_index)
 graph/src/graph/graph.rs	rebuild_derived_matrices	1007	PROVEN	Ids.rebuild_keeps_relTypes (the type column lives in the endpoint index since #3967; restored by endpoint_index EndpointGraph.restoreT); #3250 node half Ids.rebuildNodeMs (node_cap = max(node_cap, saved)): rebuild_never_shrinks, rebuild_keeps_entries (tensor rebuild_backward = GraphBLAS transpose; tensor dims not on Ten; Tensor::resize in versioned_matrix)
 graph/src/graph/graph.rs	trim_attr_stores	1040	PROVEN	Ids.trimAttrStores_id (private since #3641; called by finish_version)
 graph/src/graph/graph.rs	new_version	1054	PROVEN	Ids.newVersion_spec (fresh batch per version); chains copied (#3757): SchemaHash.newVersionGC_inv, newVersionGC_model (falkordb_index cloned: proofs/native_index)
@@ -186,6 +186,6 @@ graph/src/graph/schema_hash.rs	schema_hash	65	PROVEN	SchemaHash.schemaHash (wrap
 graph/src/graph/graph.rs	schema_hash	1219	PROVEN	SchemaHash.graphSchemaHash: graphSchemaHash_eq (= listsHash labels types attrs under Inv + NameMap.ChainInv), restore_same_hash; Inv kept by newGC_inv, restoreGC_inv, newVersionGC_inv, internLabelC_inv, registerRelTypeC_inv
 graph/src/graph/graph.rs	schema	1211	PROVEN	SchemaHash.GC (the schema's label/type chains with the graph's lists): graphSchemaHash_eq; Accessors.labelById_getLabelId, typeById_getTypeId (names via schema)
 graph/src/graph/schema.rs	hash	245	PROVEN	SchemaHash.schemaHash over the three NameMap chains (Schema::hash): graphSchemaHash_eq, empty_hash, schemaHash_lt
-graph/src/graph/graph.rs	edge_type_slot	813	PROVEN	Schema.edgeTypeSlot, edgeTypeSlot_spec (Some i iff i ≤ maxTypeId = 65534)
+graph/src/graph/graph.rs	edge_type_slot	812	PROVEN	Schema.edgeTypeSlot, edgeTypeSlot_spec (Some i iff i ≤ maxTypeId = 65534)
 graph/src/graph/graph.rs	relationship_type_slot	1267	PROVEN	Schema.relTypeSlot: relTypeSlot_getRelMatMut, relTypeSlot_refused; Delete.createRelsBulk_type_refused
 graph/src/graph/graph.rs	relationship_types_fit	1283	PROVEN	Schema.relTypesFit: relTypesFit_single, relTypesFit_known, relTypesFit_full; pending_commit CancelRust.fit_full, PendingCancel.removeRelsG_type_refused

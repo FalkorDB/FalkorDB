@@ -52,13 +52,13 @@ def decodeBlob : Wrapper := ⟨"Vector::<bool>::decode_blob", 211, .propagate⟩
 /-- `Vector::<u64>::decode` (vector.rs) on main: same, with `GrB_UINT64`
 (vector.rs). Since #3643 both go through `deserialize_untrusted`, whose added refusals
 (`check_blob_header`, `nvals` beyond the capacity) are `Err`s too. -/
-def decodeU64 : Wrapper := ⟨"Vector::<u64>::decode", 484, .propagate⟩
+def decodeU64 : Wrapper := ⟨"Vector::<u64>::decode", 506, .propagate⟩
 
 /-- `Vector::<bool>::decode` (vector.rs): the hardened path — `Component::read` validates
 lengths and NUL-termination, `Component::load` (#3643: `handling` forced to 0, a checked
 `n_entries * type_size <= n_bytes`) then `if info != SUCCESS { …free…; return Err }`
 for every GraphBLAS call. -/
-def decodeBoolHardened : Wrapper := ⟨"Vector::<bool>::decode", 721, .propagate⟩
+def decodeBoolHardened : Wrapper := ⟨"Vector::<bool>::decode", 743, .propagate⟩
 
 /-- **Main: the fix.** On every code — including `GrB_INVALID_OBJECT` from a
 corrupt blob and `GrB_DOMAIN_MISMATCH` from a blob of the wrong type — both
@@ -123,7 +123,7 @@ theorem matrix_decode_internal_new_ok :
 /-- #3643: `GxB_load_Matrix_from_Container` in `Matrix::decode` (matrix.rs) used to be
 `debug_assert`ed, so a container the arrays could not back was ignored in release; it is now
 `if info != SUCCESS { GrB_Matrix_free; return Err }`. -/
-def matrixDecodeLoad : Wrapper := ⟨"Matrix::decode GxB_load_Matrix_from_Container", 787, .propagate⟩
+def matrixDecodeLoad : Wrapper := ⟨"Matrix::decode GxB_load_Matrix_from_Container", 784, .propagate⟩
 
 theorem matrixDecodeLoad_never_dies (i : Info) :
     Disposition.run matrixDecodeLoad.disp i = some i.ok := by
