@@ -80,7 +80,7 @@ redis-server --port 7431 --loadmodule "$MOD" --daemonize yes --save ''
 Flow tests: use RLTest alone (it spawns its own server on the port; do not also start one by hand on that port).
 
 ```bash
-RLTest -t tests/flow/test_x.py --module "$MOD" --redis-config-file "$PWD/tests/flow/redis.conf" -p 7432
+RLTest -t tests/flow/test_x.py --module "$MOD" --redis-config-file "$PWD/tests/flow/server.conf" -p 7432
 ```
 
 Use `-p <port>`, not `--randomize-ports`: `Env()` in `tests/flow/common.py` connects

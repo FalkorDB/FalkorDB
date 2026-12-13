@@ -24,7 +24,7 @@ from .ports import reserve_port
 FLOW_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FLOW_DIR = os.path.join(FLOW_DIR, "flow")
 LOG_DIR = os.path.join(FLOW_DIR, "logs")
-REDIS_CONF = os.path.join(FLOW_DIR, "redis.conf")
+SERVER_CONF = os.path.join(FLOW_DIR, "server.conf")
 REPO_ROOT = os.path.dirname(os.path.dirname(FLOW_DIR))
 
 
@@ -77,7 +77,7 @@ atexit.register(_reap_orphans)
 
 
 def server_binary():
-    """The server executable to spawn: `<server>-server` from PATH.
+    """The server executable to spawn: `<server>-server`, found on PATH.
 
     FALKORDB_SERVER picks `valkey` (the default) or `redis`, exactly as
     flow.sh and tests/common.py do, so one setting steers every suite.
@@ -85,7 +85,10 @@ def server_binary():
     server = os.environ.get("FALKORDB_SERVER") or "valkey"
     if server not in ("redis", "valkey"):
         raise ValueError(f"FALKORDB_SERVER must be redis or valkey, not {server!r}")
-    return f"{server}-server"
+    name = f"{server}-server"
+    # An absolute path where one is found, so callers can both check it
+    # exists and hand it to Popen.
+    return shutil.which(name) or name
 
 
 def module_path():
@@ -155,8 +158,8 @@ class RedisProcess:
                 "TARGET at an existing build."
             )
         argv = [server_binary()]
-        if os.path.exists(REDIS_CONF) and os.path.getsize(REDIS_CONF) > 0:
-            argv.append(REDIS_CONF)
+        if os.path.exists(SERVER_CONF) and os.path.getsize(SERVER_CONF) > 0:
+            argv.append(SERVER_CONF)
         argv += [
             "--port", str(port),
             "--dir", self.workdir,

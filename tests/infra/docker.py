@@ -26,7 +26,7 @@ CODE_COVERAGE = os.getenv('CODE_COVERAGE', '0') == '1'
 # Path inside the spawned container where redis writes --logfile output
 # (and where _log_mount_args bind-mounts the host-side per-spawn dir).
 LOG_DIR_IN_CONTAINER = "/var/lib/falkordb/logs"
-LOG_FILE_NAME = "redis.log"
+LOG_FILE_NAME = "server.log"
 
 _SPAWNED_CIDS = []
 _JOB_NETWORK = None
@@ -158,7 +158,7 @@ def _log_mount_args(alias):
     ws = os.environ.get("GITHUB_WORKSPACE")
     if not ws:
         return [], None
-    log_dir = os.path.join(ws, "redis-logs", alias)
+    log_dir = os.path.join(ws, "server-logs", alias)
     os.makedirs(log_dir, exist_ok=True)
     # makedirs' mode is masked by the umask, so set it outright: redis-server
     # runs as `falkordb` in the image and opens its --logfile here.
