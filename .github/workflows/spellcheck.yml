@@ -10,7 +10,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Spellcheck
-        uses: rojopolis/spellcheck-github-actions@889755ea86df2d6fdafc6cb169372029f8a5d6bb # 1.0.0
+        uses: rojopolis/spellcheck-github-actions@78be9dbb78217f6319c989414ffa21aae05abf37 # 1.0.1
         with:
           config_path: .github/spellcheck-settings.yml
           task_name: Markdown
