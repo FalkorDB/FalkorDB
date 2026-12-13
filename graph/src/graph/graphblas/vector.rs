@@ -320,6 +320,12 @@ fn check_blob_header(blob: &[u8]) -> Result<u64, String> {
             .try_into()
             .expect("4 bytes"),
     );
+    // A user-defined type (`GB_UDT_code`, 14) puts a 128-byte type name between
+    // the header and the block table, which the table bound below does not
+    // count. Edge-id vectors are BOOL or UINT64, so the code is refused.
+    if encoding & 0xF == 0xE {
+        return Err("a user-defined-type blob is not a valid edge-id vector".to_string());
+    }
     let width = |shift: u32| {
         if (encoding >> shift) & 0xF == 1 {
             4u64
@@ -1182,6 +1188,22 @@ mod decode_tests {
             .err()
             .expect("a legacy version with 32-bit pointers was accepted");
         assert!(err.contains("legacy"), "{err}");
+    }
+
+    /// A user-defined-type blob has a 128-byte type name between the header and
+    /// the block table, which the header check does not account for; no edge-id
+    /// vector is one, so the typecode is refused before GraphBLAS reads it.
+    #[test]
+    fn decode_blob_rejects_a_user_defined_type() {
+        let mut blob = blob_of_a_vector();
+        let at = super::blob_at::ENCODING;
+        let mut encoding = u32::from_le_bytes(blob[at..at + 4].try_into().unwrap());
+        encoding = (encoding & !0xF) | 0xE;
+        blob[at..at + 4].copy_from_slice(&encoding.to_le_bytes());
+        let err = decode_blob_of(blob)
+            .err()
+            .expect("a user-defined-type blob was accepted");
+        assert!(err.contains("user-defined"), "{err}");
     }
 
     /// A vector holds edge ids, each once, so a blob for a graph with two edge ids

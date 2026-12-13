@@ -1531,8 +1531,9 @@ impl Decode<19> for AttributeStore {
             let attr_count = r.read_unsigned()?;
             // A span's length is a u16 (`set_span`): past MAX_ATTRIBUTES entries it
             // would be truncated to zero and the restore would silently lose the
-            // entity's attributes. The decoder does not dedupe attribute ids, so
-            // the dictionary size alone does not imply this bound.
+            // entity's attributes. This is checked before the ids are read, so a
+            // huge count is refused without decoding its entries; a repeated id is
+            // refused below.
             if attr_count > MAX_ATTRIBUTES as u64 {
                 return Err(format!(
                     "entity {entity_id} declares {attr_count} attributes, more than the {MAX_ATTRIBUTES} allowed"
@@ -1561,6 +1562,12 @@ impl Decode<19> for AttributeStore {
 
             if !entries.is_empty() {
                 entries.sort_by_key(|(idx, _)| *idx);
+                // The encoder writes each id once. A repeated one would be stored
+                // twice, so lookups are ambiguous, and a later SET merging into the
+                // span can push it past u16::MAX entries and wrap its length to 0.
+                if let Some(w) = entries.windows(2).find(|w| w[0].0 == w[1].0) {
+                    return Err(format!("entity {entity_id} repeats attribute {}", w[0].0));
+                }
                 self.data.set_span(entity_id, &mut entries);
             }
         }
@@ -2179,6 +2186,27 @@ mod tests {
             .decode_with_count(&mut r, 1, MAX_ATTRIBUTES)
             .expect_err("an entity with more attributes than ids was accepted");
         assert!(err.contains("attributes"), "{err}");
+    }
+
+    #[test]
+    fn decode_with_count_rejects_a_repeated_attribute_id() {
+        // 65_535 copies of attribute 0 pass the count cap. Stored as they are, a
+        // later SET of attribute 1 merges them into a 65_536-entry span, whose
+        // u16 length wraps to zero and loses every property of the entity.
+        let attrs: Vec<(u64, Value)> = (0..MAX_ATTRIBUTES as u64)
+            .map(|_| (0, Value::Int(1)))
+            .collect();
+        let mut store = AttributeStore::default();
+        let mut r = raw_span_stream(3, &attrs);
+        let err = store
+            .decode_with_count(&mut r, 1, MAX_ATTRIBUTES)
+            .expect_err("a span repeating one attribute id was accepted");
+        assert!(err.contains("repeats attribute"), "{err}");
+
+        // Two copies are refused too: a well-formed encoder writes each id once.
+        let mut store = AttributeStore::default();
+        let mut r = raw_span_stream(3, &[(0, Value::Int(1)), (0, Value::Int(2))]);
+        assert!(store.decode_with_count(&mut r, 1, 2).is_err());
     }
 
     #[test]
