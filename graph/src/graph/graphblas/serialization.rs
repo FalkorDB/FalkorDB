@@ -213,18 +213,22 @@ pub fn capacity_to_reserve(
     usize::try_from(count).map_err(|_| format!("{what} count {count} is too large"))
 }
 
-/// Reserve room for `count` entries read from the payload: [`capacity_to_reserve`], then
-/// `try_reserve`, so a size that overflows is an error rather than a panic.
-pub fn reserve_entries<T>(
-    v: &mut Vec<T>,
+/// A vector with room for `count` entries read from the payload.
+///
+/// [`capacity_to_reserve`] says how many, and `try_reserve` reserves them, so a size that
+/// overflows is an error rather than a panic. `Vec::new` does not allocate, so `try_reserve`
+/// makes the one allocation (`Vec::try_with_capacity` is not stable).
+pub fn vec_for_entries<T>(
     r: &dyn Reader,
     what: &str,
     count: u64,
     min_bytes: usize,
-) -> Result<(), String> {
+) -> Result<Vec<T>, String> {
     let n = capacity_to_reserve(r, what, count, min_bytes)?;
+    let mut v = Vec::new();
     v.try_reserve(n)
-        .map_err(|e| format!("cannot reserve {n} {what} entries: {e}"))
+        .map_err(|e| format!("cannot reserve {n} {what} entries: {e}"))?;
+    Ok(v)
 }
 
 /// Bounds the payload's own header puts on everything else in it.
@@ -421,13 +425,11 @@ mod tests {
     /// cannot hold and reserves exactly one they can. A reader that cannot know (an RDB, the
     /// `GRAPH.COPY` pipe) reserves no more than the cap, whatever the count says.
     #[test]
-    fn reserve_entries_holds_a_count_to_the_bytes_left_then_reserves_it_exactly() {
-        let mut v: Vec<u64> = Vec::new();
-        reserve_entries(&mut v, &Left(Some(80)), "word", 10, 8).unwrap();
+    fn vec_for_entries_holds_a_count_to_the_bytes_left_then_reserves_it_exactly() {
+        let v: Vec<u64> = vec_for_entries(&Left(Some(80)), "word", 10, 8).unwrap();
         assert!(v.capacity() >= 10, "reserved what the count said");
 
-        let err =
-            reserve_entries(&mut Vec::<u64>::new(), &Left(Some(16)), "word", 3, 8).unwrap_err();
+        let err = vec_for_entries::<u64>(&Left(Some(16)), "word", 3, 8).unwrap_err();
         assert_eq!(err, "word count 3 exceeds the 16 bytes left in the payload");
 
         assert_eq!(
@@ -435,8 +437,7 @@ mod tests {
             Ok(MAX_DECODE_PREALLOC)
         );
         assert_eq!(capacity_to_reserve(&Left(None), "word", 3, 8), Ok(3));
-        let mut v: Vec<u64> = Vec::new();
-        reserve_entries(&mut v, &Left(None), "word", u64::MAX, 8).unwrap();
+        let v: Vec<u64> = vec_for_entries(&Left(None), "word", u64::MAX, 8).unwrap();
         assert!(
             v.capacity() < 2 * MAX_DECODE_PREALLOC,
             "capped: {}",

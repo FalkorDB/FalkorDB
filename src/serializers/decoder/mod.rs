@@ -3,7 +3,7 @@ use arcstr::ArcStr;
 use graph::entity_type::EntityType;
 use graph::graph::endpoint_index::MAX_TYPE_ID;
 use graph::graph::graph::{Graph, edge_type_slot};
-use graph::graph::graphblas::serialization::{Decode, Reader, reserve_entries};
+use graph::graph::graphblas::serialization::{Decode, Reader, vec_for_entries};
 use graph::graph::graphblas::tensor::Tensor;
 use graph::graph::graphblas::versioned_matrix::VersionedMatrix;
 use graph::graph::{
@@ -83,8 +83,7 @@ fn check_type_fits(
 fn decode_payload_directory(r: &mut dyn Reader) -> Result<Vec<(EncodeState, u64)>, String> {
     let payload_count = r.read_unsigned()?;
     // A state and a count each, refused when the payload cannot hold that many.
-    let mut payloads = Vec::new();
-    reserve_entries(&mut payloads, r, "payload", payload_count, 16)?;
+    let mut payloads = vec_for_entries(r, "payload", payload_count, 16)?;
     for _ in 0..payload_count {
         let state = r.read_unsigned()?;
         let count = r.read_unsigned()?;

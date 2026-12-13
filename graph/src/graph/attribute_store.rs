@@ -120,7 +120,7 @@ use roaring::RoaringTreemap;
 use rustc_hash::FxHashMap;
 
 use super::graphblas::serialization::{
-    Decode, Encode, Reader, Writer, check_count_fits, reserve_entries,
+    Decode, Encode, Reader, Writer, check_count_fits, vec_for_entries,
 };
 use super::schema::NameMap;
 use crate::runtime::value::Value;
@@ -1542,8 +1542,7 @@ impl Decode<19> for AttributeStore {
 
             // Reserved for the attributes the entity says it has, so a load does not regrow this
             // once per entity; refused first when the payload cannot hold that many.
-            let mut entries: Vec<(u16, Value)> = Vec::new();
-            reserve_entries(&mut entries, r, "attribute", attr_count, 16)?;
+            let mut entries: Vec<(u16, Value)> = vec_for_entries(r, "attribute", attr_count, 16)?;
             for _ in 0..attr_count {
                 // Narrow with `try_from`, not `as`: the id is a u64 on the wire, and
                 // truncating first would turn an encoded 65_536 into 0, which then
