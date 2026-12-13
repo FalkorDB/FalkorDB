@@ -1708,13 +1708,13 @@ impl<'a> Runtime<'a> {
     /// the graph agree. Does not start the staging area.
     #[must_use]
     pub fn has_staged_node_attrs(&self) -> bool {
-        Lazy::get(&self.pending).is_some_and(|p| p.borrow().has_node_attrs())
+        LazyCell::get(&self.pending).is_some_and(|p| p.borrow().has_node_attrs())
     }
 
     /// [`Self::has_staged_node_attrs`] for relationships.
     #[must_use]
     pub fn has_staged_relationship_attrs(&self) -> bool {
-        Lazy::get(&self.pending).is_some_and(|p| p.borrow().has_relationship_attrs())
+        LazyCell::get(&self.pending).is_some_and(|p| p.borrow().has_relationship_attrs())
     }
 
     /// [`IndexQuery::confirms_hit`] for node `id`, a hit of the index.
