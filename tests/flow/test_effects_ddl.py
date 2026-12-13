@@ -1112,3 +1112,34 @@ class testEffects_07_RefusedBufferIndexDDL(_EffectsBase):
         wait_for_indices_to_sync(g)
         assert 'other' in str(self._indexes(dst, self.db))
         assert g.ro_query("MATCH (n:A) WHERE n.other = 2 RETURN count(n)").result_set == [[1]]
+
+    def test09_a_refused_fulltext_field_leaves_the_shared_spec_as_it_was(self):
+        # A second Fulltext field on a label that already has a Fulltext index
+        # shares the published RediSearch spec: the new field is registered in
+        # it only when the version is published. When the buffer is refused, the
+        # published index must be exactly as it was: the old field still
+        # answers, and the refused one is neither listed nor searchable.
+        src, dst = f"{self.GRAPH_ID}_ft_src", f"{self.GRAPH_ID}_ft_dst"
+        for key in (src, dst):
+            g = self.db.select_graph(key)
+            g.query("CREATE (:F {a: 'alpha', b: 'bravo'})")
+            create_node_fulltext_index(g, 'F', 'a', sync=True)
+        self.wait_for_replica_offset()
+        before = self._indexes(dst, self.db)
+        add = self._records_of(src, "CREATE FULLTEXT INDEX FOR (n:F) ON (n.b)")
+
+        self._refused(dst, add + self._create_node_0())
+
+        g = self.db.select_graph(dst)
+        probe = ("CALL db.idx.fulltext.queryNodes('F', $t) "
+                 "YIELD node RETURN count(node)")
+        assert self._indexes(dst, self.db) == before
+        assert g.ro_query(probe, {'t': 'alpha'}).result_set == [[1]]
+        assert g.ro_query(probe, {'t': 'bravo'}).result_set == [[0]]
+
+        # the same statement is accepted afterwards, and both fields answer
+        self.master.execute_command("GRAPH.EFFECT", dst, b"\x03\x00" + add)
+        wait_for_indices_to_sync(g)
+        assert sorted(self._indexes(dst, self.db)[0][1]) == ['a', 'b']
+        assert g.ro_query(probe, {'t': 'alpha'}).result_set == [[1]]
+        assert g.ro_query(probe, {'t': 'bravo'}).result_set == [[1]]
