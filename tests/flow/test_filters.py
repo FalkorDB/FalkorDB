@@ -3,9 +3,10 @@ from common import *
 GRAPH_ID = "filters"
 
 class testFilters():
-    def __init__(self):
-        self.env, self.db = Env()
-        self.g = self.db.select_graph(GRAPH_ID)
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
+        cls.g = cls.db.select_graph(GRAPH_ID)
 
     def test01_filter_with_different_predicates(self):
         self.g.query("UNWIND range(1, 5) AS x CREATE (:N { v: x, b: x % 2 = 0 })")
@@ -13,32 +14,32 @@ class testFilters():
         # test and operation
         expected = [[i, j] for i in range(1, 6) for j in range(1, 6) if i % 2 == 0 and j % 2 == 0]
         result = self.g.query("MATCH (n:N), (m:N) WHERE n.b AND m.b RETURN n.v, m.v ORDER BY n.v, m.v")
-        self.env.assertEqual(result.result_set,  expected)
+        assert result.result_set == expected
 
         # test or operation
         expected = [[i, j] for i in range(1, 6) for j in range(1, 6) if i % 2 == 0 or j % 2 == 0]
         result = self.g.query("MATCH (n:N), (m:N) WHERE n.b OR m.b RETURN n.v, m.v ORDER BY n.v, m.v")
-        self.env.assertEqual(result.result_set,  expected)
+        assert result.result_set == expected
 
         # test xor operation
         expected = [[i, j] for i in range(1, 6) for j in range(1, 6) if i % 2 != j % 2]
         result = self.g.query("MATCH (n:N), (m:N) WHERE n.b XOR m.b RETURN n.v, m.v ORDER BY n.v, m.v")
-        self.env.assertEqual(result.result_set,  expected)
+        assert result.result_set == expected
 
         # test negation of and operation
         expected = [[i, j] for i in range(1, 6) for j in range(1, 6) if not (i % 2 == 0 and j % 2 == 0)]
         result = self.g.query("MATCH (n:N), (m:N) WHERE NOT (n.b AND m.b) RETURN n.v, m.v ORDER BY n.v, m.v")
-        self.env.assertEqual(result.result_set,  expected)
+        assert result.result_set == expected
 
         # test negation of or operation
         expected = [[i, j] for i in range(1, 6) for j in range(1, 6) if not (i % 2 == 0 or j % 2 == 0)]
         result = self.g.query("MATCH (n:N), (m:N) WHERE NOT (n.b OR m.b) RETURN n.v, m.v ORDER BY n.v, m.v")
-        self.env.assertEqual(result.result_set,  expected)
+        assert result.result_set == expected
 
         # test negation of xor operation
         expected = [[i, j] for i in range(1, 6) for j in range(1, 6) if not (i % 2 != j % 2)]
         result = self.g.query("MATCH (n:N), (m:N) WHERE NOT (n.b XOR m.b) RETURN n.v, m.v ORDER BY n.v, m.v")
-        self.env.assertEqual(result.result_set,  expected)
+        assert result.result_set == expected
 
     def test02_filter_with_null(self):
         conditions = [("null", None), ("true", True), ("false", False), ("x", True), ("y", False), ("z", None)]
@@ -46,7 +47,7 @@ class testFilters():
             q = "WITH true AS x, false AS y, null AS z WHERE %s RETURN x" % c[0]
             result = self.g.query(q)
             expected = [[True]] if c[1] else []
-            self.env.assertEqual(result.result_set,  expected)
+            assert result.result_set == expected
 
         def null_and(a, b):
             if a is not None and b is not None:
@@ -73,7 +74,7 @@ class testFilters():
                     expected = [[True]] if op[1](c1[1], c2[1]) else []
                     if result.result_set != expected:
                         print(q)
-                    self.env.assertEqual(result.result_set,  expected)
+                    assert result.result_set == expected
 
         for op1 in ops:
             for op2 in ops:
@@ -85,21 +86,21 @@ class testFilters():
                             expected = [[True]] if op2[1](op1[1](c1[1], c2[1]), c3[1]) else []
                             if result.result_set != expected:
                                 print(q)
-                            self.env.assertEqual(result.result_set,  expected)
+                            assert result.result_set == expected
 
     def test03_filter_with_nan(self):
         res = self.g.query("WITH 1 AS x WHERE 0.0 / 0.0 = 0.0 / 0.0 RETURN x")
-        self.env.assertEqual(res.result_set, [])
+        assert res.result_set == []
 
         res = self.g.query("WITH 1 AS x WHERE 0.0 / 0.0 <> 0.0 / 0.0 RETURN x")
-        self.env.assertEqual(res.result_set, [[1]])
+        assert res.result_set == [[1]]
 
     def test04_redundant_filter(self):
         q = """MATCH (n), (), ()
                WHERE ('a' <= ('km' + 'X'))
                RETURN *"""
         plan = self.g.explain(q)
-        self.env.assertFalse('Filter' in plan)
+        assert not 'Filter' in plan
 
 
     def test05_bulk_filter_matches_scalar_eval(self):
@@ -127,18 +128,18 @@ class testFilters():
                 expected = sorted([[k] for k, r in scalar.result_set if r is True])
                 # what the columnar kernel says for the same predicate
                 bulk = g.query(f"MATCH (n:V) WHERE n.v {op} {const} RETURN n.k ORDER BY n.k")
-                self.env.assertEqual(sorted(bulk.result_set), expected)
+                assert sorted(bulk.result_set) == expected
 
         # `WHERE a AND b` must equal `WHERE a WITH n WHERE b`: the first is one
         # conjunction kernel, the second two separate filters.
         conj = g.query("MATCH (n:V) WHERE n.k <> 'zz' AND n.v <> 'abc' RETURN n.k ORDER BY n.k")
         split = g.query("MATCH (n:V) WHERE n.k <> 'zz' WITH n WHERE n.v <> 'abc' RETURN n.k ORDER BY n.k")
-        self.env.assertEqual(conj.result_set, split.result_set)
+        assert conj.result_set == split.result_set
         # and parentheses, which keep the predicate off the kernel, must not
         # change the answer either
         paren = g.query("MATCH (n:V) WHERE (n.v <> 'abc') RETURN n.k ORDER BY n.k")
         plain = g.query("MATCH (n:V) WHERE n.v <> 'abc' RETURN n.k ORDER BY n.k")
-        self.env.assertEqual(paren.result_set, plain.result_set)
+        assert paren.result_set == plain.result_set
 
     def test06_bulk_paths_keep_integer_precision(self):
         # A mixed int/float property column must not be promoted to f64 by the
@@ -149,13 +150,13 @@ class testFilters():
         g.query("CREATE (:P {v: 9007199254740993}), (:P {v: 1.5})")
 
         res = g.query("MATCH (n:P) WHERE n.v = 9007199254740992 RETURN count(n)")
-        self.env.assertEqual(res.result_set, [[0]])
+        assert res.result_set == [[0]]
 
         res = g.query("MATCH (n:P) WHERE n.v = 9007199254740993 RETURN n.v")
-        self.env.assertEqual(res.result_set, [[9007199254740993]])
+        assert res.result_set == [[9007199254740993]]
 
         res = g.query("MATCH (n:P) WITH n.v AS k, count(*) AS c RETURN k ORDER BY k")
-        self.env.assertEqual(res.result_set, [[1.5], [9007199254740993]])
+        assert res.result_set == [[1.5], [9007199254740993]]
 
     def test07_columnar_expressions_match_per_row(self):
         # Filters, projections and aggregate inputs are all evaluated column
@@ -202,7 +203,7 @@ class testFilters():
             scalar = g.query(f"MATCH (n:E) RETURN n.z AS z, {expr} AS v ORDER BY z")
             expected = sorted([[z] for z, v in scalar.result_set if v is True])
             columnar = g.query(f"MATCH (n:E) WHERE {expr} RETURN n.z AS z ORDER BY z")
-            self.env.assertEqual(sorted(columnar.result_set), expected)
+            assert sorted(columnar.result_set) == expected
 
         # Aggregate inputs and grouping keys take the same columnar path.
         for expr in ["n.i * 3 + 1", "n.i % 2", "n.f * 2.0", "toUpper(n.s)",
@@ -210,9 +211,8 @@ class testFilters():
             rows = g.query(f"MATCH (n:E) RETURN n.z AS z, head([{expr}]) AS v ORDER BY z").result_set
             values = [v for _, v in rows if v is not None]
             agg = g.query(f"MATCH (n:E) RETURN count({expr}), collect({expr})")
-            self.env.assertEqual(agg.result_set[0][0], len(values))
-            self.env.assertEqual(sorted(map(str, agg.result_set[0][1])),
-                                 sorted(map(str, values)))
+            assert agg.result_set[0][0] == len(values)
+            assert sorted(map(str, agg.result_set[0][1])) == sorted(map(str, values))
 
     def test08_columnar_and_or_short_circuit(self):
         # `A AND B` must not evaluate B for rows where A is already false: the
@@ -223,17 +223,17 @@ class testFilters():
 
         # d=1 -> 10, d=2 -> 5, both > 1; d=0 never reaches the division.
         res = g.query("MATCH (n:D) WHERE n.d <> 0 AND 10 / n.d > 1 RETURN count(n)")
-        self.env.assertEqual(res.result_set, [[2]])
+        assert res.result_set == [[2]]
 
         res = g.query("MATCH (n:D) WHERE n.d = 0 OR 10 / n.d > 100 RETURN count(n)")
-        self.env.assertEqual(res.result_set, [[1]])
+        assert res.result_set == [[1]]
 
         # …and a division that is genuinely reachable still raises.
         try:
             g.query("MATCH (n:D) WHERE 10 / n.d > 1 RETURN count(n)")
-            self.env.assertTrue(False)
+            assert False
         except redis.exceptions.ResponseError as e:
-            self.env.assertContains("Division by zero", str(e))
+            assert "Division by zero" in str(e)
 
     def test09_case_value_form_null_subject(self):
         # `CASE x WHEN y` matching is `=`, and `null = null` is null, so a
@@ -253,15 +253,15 @@ class testFilters():
             ("RETURN CASE null WHEN 1 THEN 'matched' ELSE 'else' END", 'else'),
             ("RETURN CASE 1 WHEN 1 THEN 'matched' ELSE 'else' END", 'matched'),
         ]:
-            self.env.assertEqual(g.query(query).result_set, [[expected]], depth=1)
+            assert g.query(query).result_set == [[expected]]
 
         # Over a batch: columnar and per-row must return the same column.
         columnar = g.query(
             "MATCH (n:K) RETURN CASE n.missing WHEN null THEN 'matched' ELSE 'else' END AS v")
         per_row = g.query(
             "MATCH (n:K) RETURN head([CASE n.missing WHEN null THEN 'matched' ELSE 'else' END]) AS v")
-        self.env.assertEqual(columnar.result_set, per_row.result_set)
-        self.env.assertEqual(columnar.result_set, [['else']] * 5)
+        assert columnar.result_set == per_row.result_set
+        assert columnar.result_set == [['else']] * 5
 
     def test10_subscript_as_predicate(self):
         # a subscript returns whatever the element is, so it is accepted as a
@@ -277,7 +277,7 @@ class testFilters():
             ("WITH {a: true} AS m WHERE m['a'] RETURN 1", [[1]]),
             ("WITH [null] AS l WHERE l[0] RETURN count(*)", [[0]]),
         ]:
-            self.env.assertEqual(g.query(query).result_set, expected, depth=1)
+            assert g.query(query).result_set == expected
 
         for query, error in [
             # a non-boolean element is a runtime type error
@@ -292,9 +292,9 @@ class testFilters():
         ]:
             try:
                 g.query(query)
-                self.env.assertTrue(False, depth=1)
+                assert False
             except redis.ResponseError as e:
-                self.env.assertContains(error, str(e), depth=1)
+                assert error in str(e)
 
     def test11_filter_after_with_keeps_its_own_variables(self):
         # Variable ids restart after a WITH, so a variable of the new scope
@@ -314,7 +314,7 @@ class testFilters():
                               MATCH (f)<-[:HAS_CREATOR]-(m:Post)
                               WHERE {pred}
                               RETURN count(m)""")
-            self.env.assertEqual(res.result_set, [[expected]], depth=1)
+            assert res.result_set == [[expected]]
 
         # The same collision through an Apply: the WHERE of an OPTIONAL MATCH
         # after an aggregating WITH must stay above the traverse binding `r`.
@@ -325,7 +325,7 @@ class testFilters():
                          OPTIONAL MATCH (r:Rule)-[:SCOPED_TO]->(p)
                          WHERE r.status = 'revoked'
                          RETURN n, r.status""")
-        self.env.assertEqual(res.result_set, [[1, 'revoked']])
+        assert res.result_set == [[1, 'revoked']]
 
     def test11_optional_match_degrees_across_with(self):
         # Outer-join aggregations chained through WITH reuse variable ids
@@ -357,14 +357,14 @@ class testFilters():
             g.query("CREATE " + ", ".join(pattern))
 
             res = g.query(degrees + "RETURN u.id,v.id,du,dv,du*dv ORDER BY u.id,v.id")
-            self.env.assertEqual(res.result_set, per_edge, depth=1)
+            assert res.result_set == per_edge
 
             res = g.query(degrees + """WITH sum(du*dv) AS central_sum
                 OPTIONAL MATCH p=(a:MT04)-[:E04]-(b:MT04)-[:E04]-(c:MT04)-[:E04]-(a)
                 WHERE a.id<b.id AND b.id<c.id
                 WITH central_sum, count(p) AS triangles
                 RETURN central_sum, triangles, central_sum-3*triangles""")
-            self.env.assertEqual(res.result_set, [[central, triangles, paths]], depth=1)
+            assert res.result_set == [[central, triangles, paths]]
 
     def test12_filter_after_unwind_stays_above_the_unwind(self):
         # `x` (bound by the UNWIND) shared an id with a variable inside the
@@ -374,7 +374,7 @@ class testFilters():
         g.query("CREATE (:A), (:A)")
         res = g.query("""CALL { CREATE () } UNWIND [1, 2] AS x
                          MATCH (n:A) WHERE x = 2 RETURN count(*)""")
-        self.env.assertEqual(res.result_set, [[2]])
+        assert res.result_set == [[2]]
 
     def test13_filter_after_hidden_scope_variables(self):
         # What a plan subtree binds is what leaves its `WITH` / existence
@@ -398,7 +398,7 @@ class testFilters():
                 MATCH (m)-[:R]->(n) WHERE n.p = 1 RETURN count(*)""", 2),
         ]:
             res = g.query(q)
-            self.env.assertEqual(res.result_set, [[expected]], depth=1)
+            assert res.result_set == [[expected]]
 
     def test14_literal_maps_and_lists_in_a_filter(self):
         # A map or list literal that reads nothing from the row is built once
@@ -425,16 +425,16 @@ class testFilters():
                   "l": [1, 2, 7, 500], "two": 2}
         for literal, param in pairs:
             want = g.query(param, params).result_set
-            self.env.assertGreater(want[0][0], 0, message=param)
-            self.env.assertEqual(g.query(literal).result_set, want, message=literal)
+            assert want[0][0] > 0, param
+            assert g.query(literal).result_set == want, literal
 
         # reads the row: per row
         res = g.query("MATCH (n:N) WHERE {a: n.v}.a > 500 AND [n.v][0] <= 600 RETURN count(n)")
-        self.env.assertEqual(res.result_set, [[100]])
+        assert res.result_set == [[100]]
         # rand() is per row, inside a literal too: a single draw would keep
         # all 1000 rows or none
         for q in ["MATCH (n:N) WHERE {r: rand()}.r < 0.5 RETURN count(n)",
                   "MATCH (n:N) WHERE [rand()][0] < 0.5 RETURN count(n)"]:
             count = g.query(q).result_set[0][0]
-            self.env.assertTrue(0 < count < 1000, message=f"{q}: {count}")
+            assert 0 < count < 1000, f"{q}: {count}"
         g.delete()

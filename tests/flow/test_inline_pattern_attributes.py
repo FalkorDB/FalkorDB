@@ -11,13 +11,15 @@ class testInlinePatternAttributes(FlowTestsBase):
     skipped, so the predicate was silently dropped and the query returned rows
     it should not have."""
 
-    def __init__(self):
-        self.env, self.db = Env()
-        self.graph = self.db.select_graph(GRAPH_ID)
-        self.populate_graph()
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
+        cls.graph = cls.db.select_graph(GRAPH_ID)
+        cls.populate_graph()
 
-    def populate_graph(self):
-        self.graph.query(
+    @classmethod
+    def populate_graph(cls):
+        cls.graph.query(
             """CREATE (n1:N {x: 1}), (n2:N {x: 2}), (n3:N {x: 3}), (n4:N {x: 4}),
                       (n1)-[:R]->(n2), (n2)-[:R]->(n3),
                       (n1)-[:S]->(n3), (n2)-[:S]->(n4)"""
@@ -32,7 +34,7 @@ class testInlinePatternAttributes(FlowTestsBase):
                    MATCH (a {x: 1})-[:R*1..2]->(b)
                    RETURN b.x ORDER BY b.x"""
         actual_result = self.graph.query(query)
-        self.env.assertEqual(actual_result.result_set, [[2], [3]])
+        assert actual_result.result_set == [[2], [3]]
 
     # Same hole on the destination endpoint.
     def test02_var_len_bound_destination(self):
@@ -40,7 +42,7 @@ class testInlinePatternAttributes(FlowTestsBase):
                    MATCH (a:N)-[:R*1..2]->(b {x: 3})
                    RETURN a.x ORDER BY a.x"""
         actual_result = self.graph.query(query)
-        self.env.assertEqual(actual_result.result_set, [[1], [2]])
+        assert actual_result.result_set == [[1], [2]]
 
     # allShortestPaths reads the edge's attrs only, exactly like the var-length
     # traverse, so a bound endpoint's inline attrs went unenforced.
@@ -49,7 +51,7 @@ class testInlinePatternAttributes(FlowTestsBase):
                    MATCH p = allShortestPaths((a {x: 1})-[:R*]->(b {x: 3}))
                    RETURN length(p)"""
         actual_result = self.graph.query(query)
-        self.env.assertEqual(actual_result.result_set, [[2]])
+        assert actual_result.result_set == [[2]]
 
     # A fixed-length traverse whose source is bound by an earlier clause. This
     # one happened to work, because CondTraverse re-checks the endpoints'
@@ -60,7 +62,7 @@ class testInlinePatternAttributes(FlowTestsBase):
                    MATCH (a {x: 1})-[:R]->(b)
                    RETURN b.x"""
         actual_result = self.graph.query(query)
-        self.env.assertEqual(actual_result.result_set, [[2]])
+        assert actual_result.result_set == [[2]]
 
     # One alias, two occurrences, each writing its own inline attrs. The binder
     # builds a separate enriched QueryNode per occurrence, so both maps have to
@@ -69,14 +71,14 @@ class testInlinePatternAttributes(FlowTestsBase):
         query = """MATCH (a {x: 1})-[:R]->(c), (a {x: 2})-[:S]->(d)
                    RETURN count(*)"""
         actual_result = self.graph.query(query)
-        self.env.assertEqual(actual_result.result_set, [[0]])
+        assert actual_result.result_set == [[0]]
 
     # ...and the same shape where the two occurrences agree, so it does match.
     def test06_two_occurrences_agreeing(self):
         query = """MATCH (a {x: 1})-[:R]->(c), (a {x: 1})-[:S]->(d)
                    RETURN c.x, d.x"""
         actual_result = self.graph.query(query)
-        self.env.assertEqual(actual_result.result_set, [[2, 3]])
+        assert actual_result.result_set == [[2, 3]]
 
     # A third hop whose `from` endpoint is already bound by the first two. The
     # chained-relationship loop lowered only the `to` endpoint, so this
@@ -85,13 +87,13 @@ class testInlinePatternAttributes(FlowTestsBase):
         query = """MATCH (a)-[:R]->(b)-[:R]->(c), (b {x: 9})-[:S]->(d)
                    RETURN count(*)"""
         actual_result = self.graph.query(query)
-        self.env.assertEqual(actual_result.result_set, [[0]])
+        assert actual_result.result_set == [[0]]
 
     def test08_chained_hop_bound_source_matching(self):
         query = """MATCH (a)-[:R]->(b)-[:R]->(c), (b {x: 2})-[:S]->(d)
                    RETURN a.x, b.x, c.x, d.x"""
         actual_result = self.graph.query(query)
-        self.env.assertEqual(actual_result.result_set, [[1, 2, 3, 4]])
+        assert actual_result.result_set == [[1, 2, 3, 4]]
 
     # The predicate must survive whichever endpoint `select_scan_node` picks as
     # the scan root, including when it reverses the chain.
@@ -99,7 +101,7 @@ class testInlinePatternAttributes(FlowTestsBase):
         query = """MATCH (a:N)-[:R]->(b:N {x: 3})
                    RETURN a.x"""
         actual_result = self.graph.query(query)
-        self.env.assertEqual(actual_result.result_set, [[2]])
+        assert actual_result.result_set == [[2]]
 
     # A predicate from an *earlier* clause sits on the spine of the scan
     # subtree that gets stitched under the next clause's traverse. When
@@ -122,7 +124,7 @@ class testInlinePatternAttributes(FlowTestsBase):
                MATCH (b)-[:H]->(c:C) WHERE c.t = 5
                RETURN b.rn ORDER BY b.rn"""
         )
-        self.env.assertEqual(actual.result_set, [['A']])
+        assert actual.result_set == [['A']]
         g.delete()
 
     def test16_earlier_clause_predicate_survives_chain_reversal(self):
@@ -138,7 +140,7 @@ class testInlinePatternAttributes(FlowTestsBase):
                MATCH (a)-[:R]->(m)-[:S]->(z:Z) WHERE z.q = 1
                RETURN a.p ORDER BY a.p"""
         )
-        self.env.assertEqual(actual.result_set, [['x']])
+        assert actual.result_set == [['x']]
         g.delete()
 
     # `utilize_index` reaches a MERGE branch's scan through `IncludePending`.
@@ -153,21 +155,21 @@ class testInlinePatternAttributes(FlowTestsBase):
         # cannot use it, and the plan assertion below would read a label scan.
         wait_for_indices_to_sync(g)
         result = g.query("MERGE (a:P {age: 40}) MERGE (b:P {age: 41})")
-        self.env.assertEqual(result.nodes_created, 2)
+        assert result.nodes_created == 2
 
         plan = str(g.explain("MERGE (a:P {age: 40}) MERGE (b:P {age: 41})"))
-        self.env.assertEqual(plan.count("Node By Index Scan"), 2)
+        assert plan.count("Node By Index Scan") == 2
 
         # Re-running must match both, not create more.
         result = g.query("MERGE (a:P {age: 40}) MERGE (b:P {age: 41})")
-        self.env.assertEqual(result.nodes_created, 0)
+        assert result.nodes_created == 0
 
         # Three distinct values in one query: every pending row has to be
         # re-checked, not just the first.
         result = g.query("MERGE (c:P {age: 1}) MERGE (d:P {age: 2}) MERGE (e:P {age: 3})")
-        self.env.assertEqual(result.nodes_created, 3)
+        assert result.nodes_created == 3
         actual = g.query("MATCH (p:P) RETURN p.age ORDER BY p.age")
-        self.env.assertEqual(actual.result_set, [[1], [2], [3], [40], [41]])
+        assert actual.result_set == [[1], [2], [3], [40], [41]]
         g.delete()
 
     # Inline attrs on an *edge*. Each operator enforces them differently:
@@ -186,21 +188,21 @@ class testInlinePatternAttributes(FlowTestsBase):
         # representative edge: whichever were picked, the other is the match.
         for k in (1, 2):
             actual = g.query("MATCH (a:E)-[{k: %d}]->(b:E) RETURN count(*)" % k)
-            self.env.assertEqual(actual.result_set, [[1]])
+            assert actual.result_set == [[1]]
 
         # Contrast: with no predicate on the edge, an anonymous traverse still
         # collapses the pair to a single representative edge, so this counts 1
         # rather than 2. That is long-standing behaviour, independent of this
         # file — it is here to pin the boundary the predicate cases rely on.
         actual = g.query("MATCH (a:E)-[]->(b:E) RETURN count(*)")
-        self.env.assertEqual(actual.result_set, [[1]])
+        assert actual.result_set == [[1]]
 
         # ExpandInto: both endpoints already bound.
         actual = g.query(
             "MATCH (a:E {n: 'a'}), (b:E {n: 'b'}) WITH a, b "
             "MATCH (a)-[{k: 2}]->(b) RETURN count(*)"
         )
-        self.env.assertEqual(actual.result_set, [[1]])
+        assert actual.result_set == [[1]]
         g.delete()
 
     def test13_edge_attrs_var_len_and_shortest_paths(self):
@@ -214,24 +216,24 @@ class testInlinePatternAttributes(FlowTestsBase):
         actual = g.query(
             "MATCH (a:W {n: 1})-[:R*1..2 {k: 1}]->(x:W) RETURN x.n ORDER BY x.n"
         )
-        self.env.assertEqual(actual.result_set, [[2], [3]])
+        assert actual.result_set == [[2], [3]]
 
         # Without the predicate the one-hop shortcut is available.
         actual = g.query("MATCH (a:W {n: 1})-[:R*1..1]->(x:W) RETURN x.n ORDER BY x.n")
-        self.env.assertEqual(actual.result_set, [[2], [3]])
+        assert actual.result_set == [[2], [3]]
 
         # allShortestPaths: pruning the shortcut makes the shortest path 2 hops.
         actual = g.query(
             "MATCH (a:W {n: 1}), (c:W {n: 3}) WITH a, c "
             "MATCH p = allShortestPaths((a)-[:R* {k: 1}]->(c)) RETURN length(p)"
         )
-        self.env.assertEqual(actual.result_set, [[2]])
+        assert actual.result_set == [[2]]
 
         actual = g.query(
             "MATCH (a:W {n: 1}), (c:W {n: 3}) WITH a, c "
             "MATCH p = allShortestPaths((a)-[:R*]->(c)) RETURN length(p)"
         )
-        self.env.assertEqual(actual.result_set, [[1]])
+        assert actual.result_set == [[1]]
         g.delete()
 
     # An inline attribute on a traversal endpoint must be servable by the index,
@@ -252,17 +254,17 @@ class testInlinePatternAttributes(FlowTestsBase):
         wait_for_indices_to_sync(g)
 
         plan = str(g.explain("MATCH (a:L {p: 1})-[:R]->(b) RETURN b"))
-        self.env.assertContains("Node By Index Scan", plan)
-        self.env.assertEqual(plan.count("Filter"), 0)
+        assert "Node By Index Scan" in plan
+        assert plan.count("Filter") == 0
 
         # Both endpoints constrained: two distinct predicates, one served by the
         # index and one left as a Filter — not collapsed into each other.
         plan = str(g.explain("MATCH (a:L {p: 1})-[:R]->(b:L {p: 2}) RETURN b"))
-        self.env.assertContains("Node By Index Scan", plan)
-        self.env.assertEqual(plan.count("Filter"), 1)
+        assert "Node By Index Scan" in plan
+        assert plan.count("Filter") == 1
 
         actual = g.query("MATCH (a:L {p: 1})-[:R]->(b:L {p: 2}) RETURN b.p")
-        self.env.assertEqual(actual.result_set, [[2]])
+        assert actual.result_set == [[2]]
         g.delete()
 
     # Inline attrs on a MERGE pattern are a constructor, not a predicate: the
@@ -271,11 +273,11 @@ class testInlinePatternAttributes(FlowTestsBase):
         g = self.db.select_graph(GRAPH_ID + "_merge")
         g.query("MERGE (n:M {a: 1, b: 2})")
         actual_result = g.query("MATCH (n:M) RETURN n.a, n.b")
-        self.env.assertEqual(actual_result.result_set, [[1, 2]])
+        assert actual_result.result_set == [[1, 2]]
         # Second MERGE of the same pattern must match, not create a duplicate.
         g.query("MERGE (n:M {a: 1, b: 2})")
         actual_result = g.query("MATCH (n:M) RETURN count(*)")
-        self.env.assertEqual(actual_result.result_set, [[1]])
+        assert actual_result.result_set == [[1]]
         g.delete()
 
     # An inline attr on a walk's edge can read a variable bound earlier, so the
@@ -288,7 +290,7 @@ class testInlinePatternAttributes(FlowTestsBase):
             "(m)-[:R {weight: 2}]->(:Q)"
         )
         actual = g.query("MATCH (p:P) MATCH (p)-[:R* {weight: p.limit}]->(x) RETURN count(x)")
-        self.env.assertEqual(actual.result_set, [[2]])
+        assert actual.result_set == [[2]]
         g.delete()
 
     def test18_all_shortest_paths_edge_attr_reads_another_variable(self):
@@ -301,7 +303,7 @@ class testInlinePatternAttributes(FlowTestsBase):
             "MATCH (p:P), (q:Q {n: 1}) WITH p, q "
             "MATCH path = allShortestPaths((p)-[:R* {weight: p.limit}]->(q)) RETURN length(path)"
         )
-        self.env.assertEqual(actual.result_set, [[2]])
+        assert actual.result_set == [[2]]
         g.delete()
 
     # A predicate folded into a traverse is evaluated per edge, and must answer a
@@ -316,11 +318,11 @@ class testInlinePatternAttributes(FlowTestsBase):
         ]:
             try:
                 g.query(query)
-                self.env.assertTrue(False)
+                assert False
             except redis.ResponseError as e:
-                self.env.assertContains("expected Boolean but was Integer", str(e))
+                assert "expected Boolean but was Integer" in str(e)
         actual = g.query("MATCH (a:A)-[r:R]->(b) WHERE r.missing RETURN count(a)")
-        self.env.assertEqual(actual.result_set, [[0]])
+        assert actual.result_set == [[0]]
         g.delete()
 
     # Above a walk the edge alias holds the walk's edges, not one edge, so a WHERE
@@ -337,9 +339,9 @@ class testInlinePatternAttributes(FlowTestsBase):
             "MATCH p = allShortestPaths((a)-[r:R*]->(c))"
         )
         actual = g.query(shortest + " WHERE r[0].k = 1 RETURN length(p)")
-        self.env.assertEqual(actual.result_set, [[1]])
+        assert actual.result_set == [[1]]
         actual = g.query(shortest + " WHERE all(x IN r WHERE x.k = 1) RETURN length(p)")
-        self.env.assertEqual(actual.result_set, [[1]])
+        assert actual.result_set == [[1]]
         g.delete()
 
     # An inline edge predicate on allShortestPaths constrains the search: the
@@ -358,10 +360,10 @@ class testInlinePatternAttributes(FlowTestsBase):
         actual = g.query(
             endpoints + "MATCH p = allShortestPaths((a)-[:R* {c: 1}]->(b)) RETURN length(p)"
         )
-        self.env.assertEqual(actual.result_set, [[2]])
+        assert actual.result_set == [[2]]
         actual = g.query(
             endpoints + "MATCH p = allShortestPaths((a)-[:R*]->(b)) "
             "WHERE all(e IN relationships(p) WHERE e.c = 1) RETURN length(p)"
         )
-        self.env.assertEqual(actual.result_set, [])
+        assert actual.result_set == []
         g.delete()
