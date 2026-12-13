@@ -283,7 +283,7 @@ theorem cu_inList (k : Nat) (ts : List T) (hne : ts ≠ []) (hts : ts.all scalar
   have hgood : ∀ t ∈ ts, isPrim (evalC t) = true ∧ isIndexable (evalC t) = true := by
     intro t ht
     have := List.all_eq_true.mp hts t ht
-    rcases t with _ | ⟨_ | _ | _ | _ | _ | _⟩ | _ | _ | _ <;>
+    rcases t with _ | ⟨_ | _ | _ | _ | _ | _⟩ | _ | _ | _ | _ <;>
       simp_all [scalarLit, evalC, evalT, isPrim, isIndexable]
   have hitems : inListItems (ts.map evalC) = ts.map evalC :=
     inListItems_prims _ (List.all_eq_true.mpr (fun c hc => by
@@ -419,7 +419,7 @@ theorem utilize_sound (opq : Nat → Node → Bool) (f : F) (hf : goodF f = true
     unfold utilize
     have hsc : ∀ L' q, L' = L → (Plan.idxScan [L] L' q).sel idx opq n = false := by
       intro L' q h; subst h
-      simp [Plan.sel, idxSel, hasAll_single, hL]
+      simp [Plan.sel, hitSel, idxSel, hasAll_single, hL]
     split
     · simp [Plan.sel, hasAll_single, hL]
     · next L' q rem hp =>
@@ -446,12 +446,12 @@ theorem utilize_sound (opq : Nat → Node → Bool) (f : F) (hf : goodF f = true
           · simp at hp
       subst L'
       simp only
-      split <;> (try split) <;> simp [Plan.sel, idxSel, hasAll_single, hL]
+      split <;> (try split) <;> simp [Plan.sel, hitSel, idxSel, hasAll_single, hL]
   case pos =>
     have hsel : ∀ q, (Plan.idxScan [L] L q).sel idx opq n =
-        (if canUtilize (evalIQ q) then qsem idx L q n else qholds (evalIQ q) n) := by
+        (if canUtilize (evalIQ q) then hitSel idx L (evalIQ q) n else qholds (evalIQ q) n) := by
       intro q
-      simp [Plan.sel, hL, qsem, hasAll]
+      simp [Plan.sel, hL, hasAll]
     have href : (reference [L] f).sel idx opq n = evalF opq n f := by
       simp [reference, Plan.sel, hasAll_single, hL]
     rw [href]
@@ -525,16 +525,28 @@ theorem utilize_sound (opq : Nat → Node → Bool) (f : F) (hf : goodF f = true
                 exact absurd this (by simpa using hk a ha)
       obtain ⟨rfl, hsem, hcu⟩ := key
       have hs := hsem n hn hL
+      -- #4198: the confirmation keeps a subset of the hits, and every hit the filter accepts
+      have hle : hitSel idx L' (evalIQ q) n = true → qsem idx L' q n = true := fun h => by
+        simp only [hitSel, Bool.and_eq_true] at h; exact h.1
+      have heq : evalF opq n f = true → hitSel idx L' (evalIQ q) n = qsem idx L' q n :=
+        fun he => hitSel_eq idx L' _ n (fun _ => hH he)
+      have bridge : ∀ X : Bool, (qsem idx L' q n && X) = evalF opq n f →
+          (hitSel idx L' (evalIQ q) n && X) = evalF opq n f := by
+        intro X hx
+        cases hh : hitSel idx L' (evalIQ q) n <;> cases hq : qsem idx L' q n <;>
+          cases he : evalF opq n f <;> cases X <;> simp_all
       have sel_filter : ∀ (g : F) (p : Plan), (Plan.filter g p).sel idx opq n =
           (p.sel idx opq n && evalF opq n g) := fun _ _ => rfl
       cases hk : needsPost f <;> cases hr : rem.isEmpty <;>
         simp only [ite_true, ite_false, Bool.false_eq_true, sel_filter, hsel]
-      · rw [ite_eq_left (hcu hk)]; exact hs
+      · rw [ite_eq_left (hcu hk)]; exact bridge _ hs
       · have : rem = [] := List.isEmpty_iff.mp hr
         subst this
-        rw [ite_eq_left (hcu hk)]; simpa using hs
-      · split <;> cases hq : qsem idx L' q n <;> cases hf' : evalF opq n f <;> simp_all
-      · split <;> cases hq : qsem idx L' q n <;> cases hf' : evalF opq n f <;> simp_all
+        rw [ite_eq_left (hcu hk)]; simpa using bridge true (by simpa using hs)
+      · split <;> cases hh : hitSel idx L' (evalIQ q) n <;> cases hq : qsem idx L' q n <;>
+          cases hf' : evalF opq n f <;> simp_all
+      · split <;> cases hh : hitSel idx L' (evalIQ q) n <;> cases hq : qsem idx L' q n <;>
+          cases hf' : evalF opq n f <;> simp_all
 
 /-- **PROVEN** (#4101, the OR branch's label check): every disjunct of a served OR is served on
 the one label the OR is answered from. Before #4101 the first disjunct's label was used for all
@@ -602,6 +614,116 @@ example : tryPushdown (fun _ => [1, 2]) [0]
            .cmp .eq (.prop 1) (.lit (.i 1))]) =
     some (0, .eq 1 (.lit (.i 1)),
       [.disj [.inn (.lit (.i 1)) (.term (.prop 2)), .cmp .eq (.prop 2) (.lit (.i 2))]]) := rfl
+
+/-! ## `n.k IN $param` (#4198) -/
+
+/-- #4198: `needs_post_filter` keeps no Filter above `n.k IN $p`… -/
+theorem needsPost_param (k : Nat) (v : V) :
+    needsPost (.atom (.inn (.prop k) (.term (.param v)))) = false := rfl
+
+/-- …but still keeps it above `n.k IN x` for a variable `x` bound elsewhere. -/
+theorem needsPost_var (k : Nat) (v : V) :
+    needsPost (.atom (.inn (.prop k) (.term (.var v)))) = true := rfl
+
+theorem buildEq_prim (F : List Nat) (k : Nat) (c : V) (hk : k ∈ F) (hc : isPrim c = true) :
+    buildEq F k c = some (fun n => enc (n.prop k) == enc c) := by
+  cases c <;> simp_all [isPrim, valueToNumeric, enc]
+
+theorem anyBuild_prims (F : List Nat) (k : Nat) (hk : k ∈ F) (n : Node) :
+    ∀ vs : List V, vs.all isPrim = true →
+      (vs.filterMap (buildEq F k)).any (· n) = vs.any (fun c => enc (n.prop k) == enc c)
+  | [], _ => rfl
+  | c :: vs, hp => by
+    simp only [List.all_cons, Bool.and_eq_true] at hp
+    simp only [List.filterMap_cons, buildEq_prim F k c hk hp.1, List.any_cons,
+      anyBuild_prims F k hk n vs hp.2]
+
+/-- A member the filter accepts has the node value's key. -/
+theorem member_key (w c : V) (hw : faithV w = true) (hc : isPrim c = true)
+    (h : (eq3 w c == some true) = true) : (enc w == enc c) = true := by
+  cases w <;> cases c <;> simp_all [eq3, enc, isPrim, faithV]
+
+/-- A member with the node value's key that the filter rejects shares a key with a `Bool`, and so
+does the value: the only false hits are `Bool`/`0`/`1` collisions. -/
+theorem member_falseHit (w c : V) (hw : faithV w = true) (hc : isPrim c = true)
+    (h : (enc w == enc c) = true) (hn : (eq3 w c == some true) = false) :
+    boolKey w = true ∧ boolKey c = true := by
+  cases w <;> cases c <;> simp_all [eq3, enc, isPrim, faithV, boolKey]
+  all_goals (rename_i x y; cases y <;> simp_all [bI])
+
+theorem hitSel_inList (k : Nat) (vs : List V) (n : Node) (hk : k ∈ idx L)
+    (hp : vs.all isPrim = true) (hw : faithV (n.prop k) = true) :
+    hitSel idx L (.inList k vs) n = (decide (L ∈ n.labels) && inList (n.prop k) vs) := by
+  have hsel : idxSel idx L (.inList k vs) n =
+      (decide (L ∈ n.labels) && vs.any (fun c => enc (n.prop k) == enc c)) := by
+    simp only [idxSel, bsel, build, anyBuild_prims _ k hk n vs hp]
+  have hq : qholds (.inList k vs) n = inList (n.prop k) vs := by
+    simp [qholds, qraises, qvalues]
+  have h1 : inList (n.prop k) vs = true → vs.any (fun c => enc (n.prop k) == enc c) = true := by
+    simp only [inList, List.any_eq_true]
+    rintro ⟨c, hc, he⟩
+    exact ⟨c, hc, member_key _ c hw (List.all_eq_true.mp hp c hc) he⟩
+  have h2 : vs.any (fun c => enc (n.prop k) == enc c) = true → inList (n.prop k) vs = false →
+      boolKey (n.prop k) = true ∧ vs.any boolKey = true := by
+    simp only [inList, List.any_eq_true, List.any_eq_false]
+    rintro ⟨c, hc, he⟩ hn
+    have := member_falseHit _ c hw (List.all_eq_true.mp hp c hc) he (by simpa using hn c hc)
+    exact ⟨this.1, c, hc, this.2⟩
+  have hm : mayFalse (.inList k vs) = vs.any boolKey := rfl
+  have hkeys : qkeys (.inList k vs) = [k] := rfl
+  unfold hitSel confirmHit
+  rw [hsel, hq, hm, hkeys]
+  cases hl : decide (L ∈ n.labels)
+  · simp
+  · cases hi : inList (n.prop k) vs
+    · cases ha : vs.any (fun c => enc (n.prop k) == enc c)
+      · simp
+      · obtain ⟨hb, hv⟩ := h2 ha hi
+        simp [hb, hv]
+    · rw [h1 hi]; simp
+
+/-- **PROVEN** (#4198, `n.k IN $p` drops its Filter): on a single-label scan with `k` indexed and
+Null/Int/String/list values, `n.k IN $p` without its Filter selects exactly what
+`Filter → NodeByLabelScan` does, for **any** parameter: Bool members, `0`/`1`, integers past 2^53,
+`NULL`s, nested lists, an empty list (a non-list parameter selects nothing on both sides; both raise
+"IN operator requires a list" at run time, `evalIQE`). It rests on the confirmation: a `Bool`
+member's hit on a `0`/`1` value (or the reverse) is dropped by `confirms_hit` (`param_needs_confirm`). -/
+theorem utilize_param_sound (opq : Nat → Node → Bool) (k : Nat) (v : V) (hk : k ∈ idx L)
+    (n : Node) (hn : Faithful n) :
+    (utilize idx [L] (.atom (.inn (.prop k) (.term (.param v))))).sel idx opq n =
+      (reference [L] (.atom (.inn (.prop k) (.term (.param v))))).sel idx opq n := by
+  have hfl : findLabel idx [L] k = some L := by simp [findLabel, hk]
+  have hu : utilize idx [L] (.atom (.inn (.prop k) (.term (.param v)))) =
+      .idxScan [L] L (.inList k (.term (.param v))) := by
+    simp [utilize, tryPushdown, trySingle, hasT, hasR, hfl, nestedList, anyPropR, isArrayContains,
+      needsPost_param]
+  rw [hu]
+  simp only [Plan.sel, reference, evalF, evalA, evalT, hasAll, List.all_cons, List.all_nil,
+    Bool.and_true, List.erase_cons_head]
+  cases v with
+  | arr xs =>
+    have hp : (xs.map P.toV).all isPrim = true := by
+      simp only [List.all_map, List.all_eq_true]
+      intro x _; cases x <;> rfl
+    have hev : evalIQ (.inList k (.term (.param (.arr xs)))) = .inList k (xs.map P.toV) := by
+      simp [evalIQ, listVals, evalC, evalT, inListItems_prims _ hp]
+    rw [hev]
+    split
+    · rw [hitSel_inList idx L k _ n hk hp (hn k)]
+    · simp [qholds, qraises, qvalues]
+  | _ =>
+    simp [evalIQ, listVals, evalC, evalT, inListItems, canUtilize, qholds, qraises, qvalues, inList]
+
+/-- …and the confirmation is what makes it so: on `n.v IN $p` with `$p = [true]`, the index's key
+for `true` is `1`'s, so it hits the node holding `v: 1`; `confirms_hit` drops it, as the Filter
+would have (`1 IN [true]` is false). -/
+theorem param_needs_confirm :
+    let n : Node := { labels := [0], prop := fun _ => .i 1 }
+    idxSel (fun _ => [0]) 0 (.inList 0 [.b true]) n = true ∧
+      hitSel (fun _ => [0]) 0 (.inList 0 [.b true]) n = false ∧
+      (reference [0] (.atom (.inn (.prop 0) (.term (.param (.arr [.b true])))))).sel
+        (fun _ => [0]) (fun _ _ => true) n = false := by
+  decide
 
 end
 end OptimizerScan.Index
