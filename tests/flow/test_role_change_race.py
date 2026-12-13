@@ -65,7 +65,7 @@ def _writer(env, idx, create_counts, unblocked_counts, unexpected):
 
 
 def _master_died(env, probe_conn):
-    proc = getattr(env.envRunner, "masterProcess", None)
+    proc = env.masterProcess
     if proc is not None:
         return proc.poll() is not None
     try:
@@ -134,10 +134,6 @@ class testRoleChangeRace(FlowTestsBase):
         stop_event.set()
         for t in writers:
             t.join(timeout=5)
-
-        if crashed and getattr(env.envRunner, "masterProcess", None) is not None:
-            # keep RLTest's teardown away from the dead process
-            env.envRunner.masterProcess = None
 
         assert not crashed, ("master crashed when demoted with writes in flight - "
                     "see the master log for details")

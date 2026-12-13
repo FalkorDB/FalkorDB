@@ -271,7 +271,7 @@ class testGraphPersistency():
 
     # Verify that graphs created using the GRAPH.BULK endpoint are persisted correctly
     def test_bulk_insert(self):
-        port      = self.env.envRunner.port
+        port      = self.env.port
         runner    = CliRunner()
         graphname = "bulk_inserted_graph"
 
@@ -588,7 +588,7 @@ class testGraphPersistency():
         self.conn.bgsave()
         sleep(1)
 
-        pid = self.env.envRunner.masterProcess.pid
+        pid = self.env.masterProcess.pid
         before = self.conn.info("persistence").get("rdb_last_save_time")
 
         # create a large graph

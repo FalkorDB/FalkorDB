@@ -17,7 +17,7 @@ class testIdentifierLimits:
         cls.con.delete(GRAPH_ID)
         cls.graph = cls.db.select_graph(GRAPH_ID)
         cls.graph.query("CREATE (:Seed {v: 1})")
-        cls.port = cls.env.envRunner.port
+        cls.port = cls.env.port
 
     def _assert_identifier_too_long(self, fn):
         try:

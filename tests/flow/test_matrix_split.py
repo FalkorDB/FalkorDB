@@ -76,12 +76,11 @@ IMMUTABLE_MODULE_ARGS = _load_immutable_module_args()
 # needs an instance of its own. Under RLTest these silently ran against the
 # shared service in CI and only appeared to pass.
 #
-# `masterProcess` is reachable both directly and through the envRunner shim,
-# so match either spelling. The match is syntactic: it can't tell reachable
+# The match is syntactic: it can't tell reachable
 # code from a skipped test body, and over-routing to spawn is the safe
 # direction — spawn can do everything services can.
 LIFECYCLE_RE = re.compile(
-    r"\benv\s*\.\s*(?:envRunner\s*\.\s*)?"
+    r"\benv\s*\.\s*"
     r"(stop|start|restart_and_reload|masterProcess)\b",
 )
 

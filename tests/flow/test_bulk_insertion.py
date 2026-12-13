@@ -29,7 +29,7 @@ class testGraphBulkInsertFlow(FlowTestsBase):
     def setup_class(cls):
         cls.env, cls.db = Env()
 
-        cls.port = cls.env.envRunner.port
+        cls.port = cls.env.port
         cls.graph = cls.db.select_graph(GRAPH_ID)
 
     # Run bulk loader script and validate terminal output

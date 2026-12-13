@@ -38,14 +38,10 @@ def stop_threads(db, threads):
 
 def validate_crash_report(env):
     # wait for the master process to exit
-    env.envRunner.masterProcess.wait()
-
-    # don't print the crash report to the console
-    env.envRunner.masterProcess = None
+    env.masterProcess.wait()
 
     # verify we see a crash report
-    logfilename = env.envRunner._getFileName("master", ".log")
-    with open(f"{env.logDir}/{logfilename}") as logfile:
+    with open(env.log_path) as logfile:
         log = logfile.read()
 
     assert "------ MODULES INFO OUTPUT ------" in log

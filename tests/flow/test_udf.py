@@ -2189,8 +2189,8 @@ class testUDFShutdown():
         cls.conn = cls.env.getConnection()
 
     def test_shutdown_after_main_thread_udf(self):
-        # Only meaningful when RLTest owns the server process.
-        proc = getattr(self.env.envRunner, 'masterProcess', None)
+        # Only meaningful when the test owns the server process.
+        proc = self.env.masterProcess
         if proc is None:
             self.env.skip()
             return
@@ -2214,8 +2214,3 @@ class testUDFShutdown():
         if proc.poll() is None:
             proc.kill()
         assert proc.poll() == 0
-
-        # The server is gone; keep RLTest from trying to talk to it on the way out.
-        self.env.envRunner.masterProcess = None
-        self.env.envRunner.envIsUp = False
-        self.env.envRunner.envIsHealthy = False

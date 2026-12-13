@@ -867,10 +867,10 @@ class testGraphInfoShutdownUnderLoad():
         cls.conn = cls.env.getConnection()
 
     def test01_shutdown_with_a_backlogged_flusher(self):
-        # Only meaningful when RLTest owns the server process. In the CI image mode
+        # Only meaningful when the test owns the server process. In the CI image mode
         # (FALKORDB_TEST_IMAGE) the module runs in a container this test cannot signal
         # or reap, so there is nothing here to observe.
-        proc = getattr(self.env.envRunner, 'masterProcess', None)
+        proc = self.env.masterProcess
         if proc is None:
             self.env.skip()
             return
@@ -901,10 +901,6 @@ class testGraphInfoShutdownUnderLoad():
             proc.kill()
         assert not alive, ("server still running 30s after SHUTDOWN NOSAVE: the telemetry "
                     "flusher parked on the GIL while the main thread joined it")
-        # The server is gone; keep RLTest from trying to talk to it on the way out.
-        self.env.envRunner.masterProcess = None
-        self.env.envRunner.envIsUp = False
-        self.env.envRunner.envIsHealthy = False
 
 class testGraphInfoAof():
     """telemetry is node-local and never replicated, so it is not written to
@@ -1018,10 +1014,7 @@ class testGraphInfoReplication():
         # RLTest spawned it on locally
         info = cls.replica.info("replication")
         cls.master_address = (info["master_host"], info["master_port"])
-        if hasattr(cls.env, "replica_host"):
-            cls.replica_address = (cls.env.replica_host, cls.env.replica_port)
-        else:
-            cls.replica_address = ("localhost", cls.env.envRunner.slavePort)
+        cls.replica_address = (cls.env.replica_host, cls.env.replica_port)
 
     def teardown_method(self):
         # test02 swaps the roles; put them back, so that whatever shares this

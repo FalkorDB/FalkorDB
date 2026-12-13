@@ -46,8 +46,7 @@ class testDivergenceReport(FlowTestsBase):
         assert False, "replica never reached master_link_status:up"
 
     def _replica_log(self):
-        name = self.env.envRunner._getFileName("slave", ".log")
-        with open(f"{self.env.logDir}/{name}") as f:
+        with open(self.env.replica_log_path) as f:
             return f.read()
 
     def _wait_for_log(self, needle, timeout=15, since=0):

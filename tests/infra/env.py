@@ -5,7 +5,7 @@ test file is an assertion rewrite rather than an API rewrite. Everything here
 is measured from real call sites in tests/flow:
 
     getConnection 81, host 37, skip 34, port 21, getSlaveConnection 11,
-    dumpAndReload 11, envRunner 8, stop 6, flush 6, restart_and_reload 4,
+    dumpAndReload 11, stop 6, flush 6, restart_and_reload 4,
     log_path 4, shards/replica_host/replica_port/logDir/log 1 each
 """
 
@@ -40,56 +40,11 @@ def teardown_all():
         raise errors[0]
 
 
-class _EnvRunnerShim:
-    """Backwards-compatible stand-in for RLTest's `env.envRunner`.
-
-    Four call sites reach through it (`.port`, `.masterProcess.pid/.wait`,
-    `._getFileName`). Keeping the shim means those tests don't need a special
-    case, and it keeps the attribute surface honest: anything not listed here
-    was not actually used.
-    """
-
-    def __init__(self, env):
-        self._env = env
-        self._detached = False
-
-    @property
-    def port(self):
-        return self._env.port
-
-    @property
-    def host(self):
-        return self._env.host
-
-    @property
-    def masterProcess(self):
-        if self._detached:
-            return None
-        # RLTest had a process handle only when it spawned the server itself.
-        # Under FALKORDB_TEST_IMAGE the server is a container this process can
-        # neither signal nor reap, which tests read as `None` and skip on.
-        try:
-            proc = self._env.masterProcess
-        except RuntimeError:
-            return None
-        return proc if hasattr(proc, "poll") else None
-
-    @masterProcess.setter
-    def masterProcess(self, value):
-        """Tests that kill the master themselves clear this so teardown does
-        not wait on it (the RLTest idiom `envRunner.masterProcess = None`)."""
-        self._detached = value is None
-
-    def _getFileName(self, role, ext):
-        return os.path.basename(self._env.log_path or f"{role}{ext}")
-
-
 class FalkorEnv:
     """Backend-agnostic handle over one FalkorDB deployment."""
 
     def __init__(self, backend):
         self._backend = backend
-        self.envRunner = _EnvRunnerShim(self)
 
     # ── addressing ──────────────────────────────────────────────────────
     @property
@@ -117,15 +72,13 @@ class FalkorEnv:
 
     @property
     def masterProcess(self):
-        """The master's process handle, for the two tests that signal it."""
+        """The master's process handle, or None when it is not one this
+        process spawned (a container or the shared service): there is then
+        nothing to signal or reap, and the tests that need it skip. Such a
+        test must also route to the spawn bucket, see LIFECYCLE_RE in
+        tests/flow/test_matrix_split.py."""
         proc = getattr(self._backend, "master", None)
-        if proc is None:
-            raise RuntimeError(
-                "this backend has no local master process. A test reaching "
-                "for env.masterProcess must run in the spawn bucket — see "
-                "LIFECYCLE_RE in tests/flow/test_matrix_split.py."
-            )
-        return proc
+        return proc if hasattr(proc, "poll") else None
 
     @property
     def shards(self):

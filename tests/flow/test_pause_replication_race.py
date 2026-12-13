@@ -58,11 +58,11 @@ def _pauser(env):
 def _master_died(env, probe_conn):
     """True once the master process is gone.
 
-    `envRunner.masterProcess` exists only when RLTest spawned redis itself
-    (local dev). Both CI modes in common.py build `Environment(env='existing-env')`,
-    whose runner has no such attribute, so fall back to probing the server.
+    `env.masterProcess` is a handle only when the test process spawned the
+    server itself (local dev); under a container or a shared service it is
+    None, so fall back to probing the server.
     """
-    proc = getattr(env.envRunner, "masterProcess", None)
+    proc = env.masterProcess
     if proc is not None:
         return proc.poll() is not None
     try:
@@ -131,12 +131,6 @@ class testPauseReplicationRace(FlowTestsBase):
         for t in writers:
             t.join(timeout=5)
         pauser.join(timeout=5)
-
-        if crashed:
-            # don't let RLTest's teardown try to interact with the dead
-            # process / print its own crash report
-            if getattr(env.envRunner, "masterProcess", None) is not None:
-                env.envRunner.masterProcess = None
 
         assert not crashed, ("master crashed under concurrent CLIENT PAUSE + "
                     "GRAPH.QUERY writes - see the master log for details")

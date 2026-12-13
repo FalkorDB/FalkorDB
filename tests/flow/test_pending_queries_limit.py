@@ -206,7 +206,7 @@ class testPendingQueryLimit():
                     # A deadlocked server never answers the teardown either:
                     # kill it before reporting, so the failure cannot hang.
                     try:
-                        os.kill(self.env.envRunner.masterProcess.pid, signal.SIGKILL)
+                        os.kill(self.env.masterProcess.pid, signal.SIGKILL)
                     except Exception:
                         # already gone; nothing left to kill
                         pass
