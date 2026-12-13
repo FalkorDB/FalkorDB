@@ -758,7 +758,7 @@ class testComprehensionFunctions(FlowTestsBase):
             # Quantifiers count true / false / null over every element.
             assert q(ns + "RETURN all(m IN ns WHERE m.v > 0)") == None
             assert q(ns + "RETURN any(m IN ns WHERE m.v = 3000)") == True
-            assert q(ns + "RETURN any(m IN ns WHERE m.v = 3001)") == None
+            assert q(ns + "RETURN any(m IN ns WHERE m.v = 3001)") is None
             assert q(ns + "RETURN any(m IN ns WHERE m.id = -1)") == False
             assert q(ns + "RETURN single(m IN ns WHERE m.id = 2999)") == True
             assert q(ns + "RETURN none(m IN ns WHERE m.id < 0)") == True
