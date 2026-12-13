@@ -176,7 +176,9 @@ the store's `id_bound` (set by `AttributeStore::with_id_bound` on load) and an a
 `MAX_ATTRIBUTES` (65,535), which `set_span`'s `u16` length could not hold, and, after filtering and
 sorting, a span whose kept entries repeat an attribute id (`entries.windows(2)` finds two equal
 adjacent ids of the sorted span iff its ids are not all distinct). (`check_count_fits` only
-refuses a `count` the remaining bytes cannot hold, which the reads would run out on anyway.) Otherwise
+refuses a `count` the remaining bytes cannot hold, which the reads would run out on anyway; so does
+`reserve_entries` (#4120) for an attribute count, at 8 bytes an attribute, and its `try_reserve`
+of at most 65,535 entries does not overflow.) Otherwise
 the result is `decode`. -/
 
 def MAX_ATTRIBUTES : Nat := 65535

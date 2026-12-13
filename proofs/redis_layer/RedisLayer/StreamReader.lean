@@ -10,8 +10,6 @@ picks the reader with `is_tagged_restore_payload`.
 
 `pos` is folded into `rest = data[pos..]` as in `BufferedIO`. `usize::try_from(u64)` in
 `read_buffer` cannot fail on the 64-bit targets FalkorDB builds for, so it is the identity.
-`Reader` has no `read_float`, so `StreamReader` refuses `W.f` here (`Res.err`); no decoder
-asks for it.
 -/
 namespace RedisLayer.BufferedIO.Stream
 open RedisLayer.BufferedIO
@@ -26,7 +24,6 @@ def readS : W → Bytes → Res (W × Bytes)
   | .u _, r => (take 8 r).bind fun (b, r) => .ok (.u (fromLE b), r)
   | .s _, r => (take 8 r).bind fun (b, r) => .ok (.s (ofU (fromLE b)), r)
   | .d _, r => (take 8 r).bind fun (b, r) => .ok (.d (fromLE b), r)
-  | .f _, _ => .err
   | .buf _, r => (take 8 r).bind fun (lb, r) =>
       (take (fromLE lb) r).bind fun (ds, r) => .ok (.buf ds, r)
 
@@ -40,28 +37,21 @@ def sRecord : W → Bytes
   | .u n => le 8 n
   | .s i => le 8 (toU i)
   | .d b => le 8 b
-  | .f b => le 4 b
   | .buf ds => le 8 ds.length ++ ds
 
 def streamWrite (xs : List W) : Bytes := (xs.map sRecord).flatten
-
-def notF : W → Prop
-  | .f _ => False
-  | _ => True
 
 theorem take_append (n : Nat) (a T : Bytes) (h : a.length = n) :
     take n (a ++ T) = .ok (a, T) := by
   subst h; simp [take]
 
 /-- The stream reader reads back what C's stream writer wrote. -/
-theorem stream_roundtrip (xs : List W) (hok : ∀ x ∈ xs, x.ok) (hf : ∀ x ∈ xs, notF x)
-    (T : Bytes) : readSeqS xs (streamWrite xs ++ T) = .ok (xs, T) := by
+theorem stream_roundtrip (xs : List W) (hok : ∀ x ∈ xs, x.ok) (T : Bytes) : readSeqS xs (streamWrite xs ++ T) = .ok (xs, T) := by
   induction xs with
   | nil => simp [streamWrite, readSeqS]
   | cons x xs ih =>
     have hx : x.ok := hok x (by simp)
-    have hxf : notF x := hf x (by simp)
-    have ih' := ih (fun y hy => hok y (by simp [hy])) (fun y hy => hf y (by simp [hy]))
+    have ih' := ih (fun y hy => hok y (by simp [hy]))
     simp only [streamWrite, List.map_cons, List.flatten_cons, List.append_assoc] at ih' ⊢
     cases x with
     | u n =>
@@ -74,7 +64,6 @@ theorem stream_roundtrip (xs : List W) (hok : ∀ x ∈ xs, x.ok) (hf : ∀ x �
     | d b =>
       simp only [readSeqS, readS, sRecord,
         take_append 8 _ _ (le_length 8 b), Res.bind, ih', fromLE_le 8 b hx]
-    | f b => exact absurd hxf id
     | buf ds =>
       simp only [readSeqS, readS, sRecord, List.append_assoc,
         take_append 8 _ _ (le_length 8 _), Res.bind, fromLE_le 8 _ hx,
@@ -95,7 +84,6 @@ theorem readS_ne_crash (x : W) (r : Bytes) : readS x r ≠ .crash := by
   | u _ => exact h1 (fun p => (.u (fromLE p.1), p.2)) r
   | s _ => exact h1 (fun p => (.s (ofU (fromLE p.1)), p.2)) r
   | d _ => exact h1 (fun p => (.d (fromLE p.1), p.2)) r
-  | f _ => simp [readS]
   | buf _ =>
     exact bind_ne_crash _ (take_ne_crash _ _) _
       (fun _ => bind_ne_crash _ (take_ne_crash _ _) _ (fun _ => by simp))
@@ -124,7 +112,7 @@ theorem isTagged_vecWrite (name : Bytes) (xs : List W) (hn : name.length < 256 ^
   rw [vecWrite_cons]
   simp only [record, List.cons_append, isTagged, List.append_assoc]
   have h8 : (le 8 name.length ++ (name ++ vecWrite xs)).take 8 = le 8 name.length := by
-    simpa using List.take_left (l₁ := le 8 name.length) (l₂ := name ++ vecWrite xs)
+    simp
   rw [h8, fromLE_le 8 _ hn]
   simp [TYPE_BYTES]
 
@@ -174,5 +162,60 @@ theorem isTagged_stream_nul_name (cs : Bytes) (hcs : cs.length = 254) :
   simp only [streamWrite, List.map_cons, List.map_nil, List.flatten_cons, List.flatten_nil,
     List.append_nil, sRecord, hl]
   simp [le, isTagged, fromLE, TYPE_BYTES, hcs]
+
+theorem le_succ_of_lt (k n : Nat) (h : n < 256 ^ k) : le (k + 1) n = le k n ++ [0] := by
+  induction k generalizing n with
+  | zero => simp at h; subst h; rfl
+  | succ k ih =>
+    have : n / 256 < 256 ^ k := by rw [Nat.pow_succ] at h; omega
+    show n % 256 :: le (k + 1) (n / 256) = n % 256 :: le k (n / 256) ++ [0]
+    rw [ih _ this]; rfl
+
+/-- **A cut Rust payload is refused by the stream reader too.** `vec_load_graph` reads a
+payload `is_tagged_restore_payload` rejects with `StreamReader`. Every prefix of a
+`vec_save_graph` payload (the graph name first, a non-empty buffer: C strings keep their NUL)
+that the check rejects is cut inside the name, and the stream reader's first read (the name
+as a buffer) is then an `Err`: it reads the tag and seven length bytes as a length of
+`256 * name.length`, which the bytes left cannot hold. Together with `isTagged_vecWrite` and
+`from_slice_past_end_err`, a `GRAPH.RESTORE` of any cut Rust payload is an error. -/
+theorem stream_cut_vecWrite_err (name : Bytes) (xs : List W) (hn1 : 1 ≤ name.length)
+    (hn : name.length < 256 ^ 7) (p s : Bytes) (hp : p ++ s = vecWrite (.buf name :: xs))
+    (ht : isTagged p = false) (b : Bytes) : readS (.buf b) p = .err := by
+  have hfull : vecWrite (.buf name :: xs)
+      = 0 :: (le 7 name.length ++ (0 :: (name ++ vecWrite xs))) := by
+    rw [vecWrite_cons]
+    simp [record, TYPE_BYTES, le_succ_of_lt 7 _ hn]
+  rw [hfull] at hp
+  by_cases h8 : 8 ≤ p.length
+  · obtain ⟨rest, rfl⟩ : ∃ rest, p = 0 :: rest := by
+      cases p with
+      | nil => simp at h8
+      | cons c rest => simp at hp; exact ⟨rest, by rw [hp.1]⟩
+    simp only [List.cons_append, List.cons.injEq, true_and] at hp
+    have htk : (0 :: rest).take 8 = 0 :: le 7 name.length := by
+      have := congrArg (List.take 7) hp
+      rw [List.take_append_of_le_length (by simp at h8; omega)] at this
+      rw [show (8 : Nat) = 7 + 1 from rfl, List.take_succ_cons, this,
+        List.take_append_of_le_length (by simp), List.take_of_length_le (by simp)]
+    have hdr : (0 :: rest).drop 8 = rest.drop 7 := rfl
+    have hfl : fromLE (0 :: le 7 name.length) = 256 * name.length := by
+      simp [fromLE, fromLE_le 7 _ hn]
+    have hcut : rest.length - 7 < 256 * name.length := by
+      by_cases hr : 8 ≤ rest.length
+      · have hk : rest.take 8 = le 8 name.length := by
+          have := congrArg (List.take 8) hp
+          rw [List.take_append_of_le_length hr] at this
+          rw [this, le_succ_of_lt 7 _ hn, List.take_append]
+          simp [List.take_of_length_le]
+        have hn8 : name.length < 256 ^ 8 := Nat.lt_of_lt_of_le hn (Nat.pow_le_pow_right (by decide) (by decide))
+        simp only [isTagged, hk, fromLE_le 8 _ hn8, TYPE_BYTES] at ht
+        simp [hr] at ht
+        omega
+      · omega
+    simp only [readS, take, h8, ite_true, htk, Res.bind, hdr, hfl, List.length_drop]
+    simp only [List.length_cons] at h8
+    have hc : ¬(256 * name.length ≤ rest.length - 7) := by omega
+    simp only [hc, ite_false]
+  · simp [readS, take, h8, Res.bind]
 
 end RedisLayer.BufferedIO.Stream

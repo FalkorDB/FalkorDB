@@ -66,4 +66,4 @@ graph/src/runtime/eval.rs	eval_compound/In	810	PROVEN	contains_false_iff, contai
 graph/src/runtime/eval.rs	InSet::build	2287	PROVEN	InSet.build (strings+NULL, else ints+NULL, else none): inSet_contains_sound, inList_strs_null_example
 graph/src/runtime/eval.rs	InSet::contains	2321	PROVEN	InSet.contains (hash set as member list; other probe type: none): inSet_contains_sound (= Contains::contains over ivCmp, the String/Int/Null arms of compare_value), inSet_contains_null
 graph/src/runtime/eval.rs	ExprEval::in_list	2343	PROVEN	inList/inSetsEntryAfter (in_sets entry keyed by the list's address, or_insert_with build): inList_eq_contains (any guard; entry built from the same list: the Arc list is immutable and alive for the query), inSetsEntryAfter_coherent
-graph/src/runtime/value.rs	add_slow (String/List arms)	1006	PROVEN	str_concat_size, size_concat (String/List arms of add_slow)
+graph/src/runtime/value.rs	add_slow (String/List arms)	1004	PROVEN	str_concat_size, size_concat (String/List arms of add_slow)
