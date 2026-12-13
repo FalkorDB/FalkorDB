@@ -1691,25 +1691,25 @@ DROP_UNIQUE      = constraint_cmd("DROP",   WRITE_LOCK_GRAPH_ID, "UNIQUE",    "N
 
 # shared harness: runs constraint commands behind calibrated long reads
 class ConstraintBehindLongReads():
-    def __init__(self, **env_args):
+    @classmethod
+    def setup_class(cls, **env_args):
         # enough worker threads that the reads + the commands never queue on a
         # small runner
-        self.env, self.db = Env(moduleArgs="THREAD_COUNT 8", **env_args)
+        cls.env, cls.db = Env(moduleArgs="THREAD_COUNT 8", **env_args)
 
         # timing assertions are unreliable under instrumentation
         if SANITIZER:
-            self.env.skip()
+            pytest.skip("timing assertions are unreliable under a sanitizer")
 
-        self.conn  = self.env.getConnection()
-        self.graph = self.db.select_graph(WRITE_LOCK_GRAPH_ID)
+        cls.conn  = cls.env.getConnection()
+        cls.graph = cls.db.select_graph(WRITE_LOCK_GRAPH_ID)
 
-        self.graph.query("CREATE ()")  # a read needs an existing graph
-        n, self.read_dur = calibrate_long_read(self.graph, READ_TARGET_SEC)
-        self.long_read = long_read_query(n)
-        self.env.debugPrint(f"long read: n={n} dur={self.read_dur:.2f}s",
-                            force=True)
+        cls.graph.query("CREATE ()")  # a read needs an existing graph
+        n, cls.read_dur = calibrate_long_read(cls.graph, READ_TARGET_SEC)
+        cls.long_read = long_read_query(n)
+        print(f"long read: n={n} dur={cls.read_dur:.2f}s")
 
-    def setUp(self):
+    def setup_method(self):
         self.conn.delete(WRITE_LOCK_GRAPH_ID, WRITE_LOCK_RENAMED_ID)
         with redis.Redis(host=self.env.host, port=self.env.port, db=1) as db1:
             db1.delete(WRITE_LOCK_GRAPH_ID)
@@ -1793,9 +1793,9 @@ class ConstraintBehindLongReads():
 
         replies   = [r for r, _ in results]
         latencies = [l for _, l in results]
-        self.env.debugPrint(f"replies={replies!r} latencies="
+        print(f"replies={replies!r} latencies="
                 f"{[round(l, 2) for l in latencies]} "
-                f"worst_ping={worst*1000:.1f}ms", force=True)
+                f"worst_ping={worst*1000:.1f}ms")
         return replies, latencies, worst
 
     # run `cmd` behind the reads: it must reply `expected`, having really
@@ -1826,9 +1826,6 @@ class ConstraintBehindLongReads():
         assert c.status == 'OPERATIONAL'
 
 class testConstraintWriteLock(ConstraintBehindLongReads):
-    def __init__(self):
-        super().__init__()
-
     def test_01_create_unique_stays_responsive(self):
         self._populate(unique_index=True)
         self._assert_waits_without_freezing(CREATE_UNIQUE, "PENDING")
@@ -1889,17 +1886,19 @@ class testConstraintWriteLock(ConstraintBehindLongReads):
 # no constraint is ever created here, so the AOF holds no enforcement
 # re-announcements, which aren't re-checked against a deleted graph either
 class testConstraintWriteLockStateChanges(ConstraintBehindLongReads):
-    def __init__(self):
-        super().__init__(enableDebugCommand=True)
-        self.conn.config_set("appendonly", "yes")
-        self._wait_for_aof_rewrite()
+    @classmethod
+    def setup_class(cls):
+        super().setup_class(enableDebugCommand=True)
+        cls.conn.config_set("appendonly", "yes")
+        cls._wait_for_aof_rewrite()
 
-    def _wait_for_aof_rewrite(self, timeout=30):
+    @classmethod
+    def _wait_for_aof_rewrite(cls, timeout=30):
         # turning AOF on starts a background rewrite; a rewrite can be
         # scheduled and not yet started, so wait for both
         deadline = time.time() + timeout
         while True:
-            p = self.conn.info("persistence")
+            p = cls.conn.info("persistence")
             if not (p.get("aof_rewrite_in_progress", 0) or
                     p.get("aof_rewrite_scheduled", 0)):
                 return

@@ -575,15 +575,6 @@ class testLoadTimeConfig(FlowTestsBase):
     and assertion utilities.
     """
 
-    def __init__(self):
-        """
-        Initialize the test class.
-
-        Note: super().__init__() must be called to ensure FlowTestsBase
-        performs any required setup (e.g. connecting to the test environment).
-        """
-        super().__init__()
-
     def test01_loadtime_config(self):
         """
         Verify that FalkorDB starts with the expected default configuration values.
