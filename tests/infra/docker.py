@@ -23,7 +23,7 @@ import redis
 
 CODE_COVERAGE = os.getenv('CODE_COVERAGE', '0') == '1'
 
-# Path inside the spawned container where redis writes --logfile output
+# Path inside the spawned container where the server writes --logfile output
 # (and where _log_mount_args bind-mounts the host-side per-spawn dir).
 LOG_DIR_IN_CONTAINER = "/var/lib/falkordb/logs"
 LOG_FILE_NAME = "server.log"
@@ -86,7 +86,7 @@ def host_path_for(in_container_path):
 def _path_args_in(falkordb_args):
     """Yield (key, value) for path-shaped module args present in the args
     string. moduleArgs is a space-separated `KEY VALUE KEY VALUE ...`
-    sequence (matches what redis-server's --loadmodule consumes), so the
+    sequence (matches what the server's --loadmodule consumes), so the
     value is the token directly after the key."""
     if not falkordb_args:
         return
@@ -123,8 +123,8 @@ def _job_network():
     )
 
 
-def _wait_for_redis(host, port, cid, attempts=50, interval=0.1):
-    """Wait for redis at host:port to PING. Bails out fast if the container
+def _wait_for_server(host, port, cid, attempts=50, interval=0.1):
+    """Wait for the server at host:port to PING. Bails out fast if the container
     has already exited (some tests intentionally pass invalid moduleArgs that
     abort module load; we shouldn't wait the full budget for those)."""
     r = probe_client(host, port)
@@ -142,11 +142,11 @@ def _wait_for_redis(host, port, cid, attempts=50, interval=0.1):
         except Exception:
             time.sleep(interval)
     raise RuntimeError(
-        f"redis at {host}:{port} did not become ready after {attempts * interval:.1f}s")
+        f"server at {host}:{port} did not become ready after {attempts * interval:.1f}s")
 
 
 def _log_mount_args(alias):
-    """Bind-mount a per-spawn logs dir into the spawned container so redis's
+    """Bind-mount a per-spawn logs dir into the spawned container so the server's
     --logfile output is reachable from the test process.
 
     Returns (docker -v args, in-container path of the log file). The path is
@@ -154,13 +154,13 @@ def _log_mount_args(alias):
     container sees, because both sides share the bind-mount. When the
     workspace isn't bind-mountable (local dev, no GITHUB_WORKSPACE), returns
     ([], None) and the caller skips both the mount and --logfile injection,
-    leaving redis on its default stdout logger."""
+    leaving the server on its default stdout logger."""
     ws = os.environ.get("GITHUB_WORKSPACE")
     if not ws:
         return [], None
     log_dir = os.path.join(ws, "server-logs", alias)
     os.makedirs(log_dir, exist_ok=True)
-    # makedirs' mode is masked by the umask, so set it outright: redis-server
+    # makedirs' mode is masked by the umask, so set it outright: the server
     # runs as `falkordb` in the image and opens its --logfile here.
     os.chmod(log_dir, 0o777)
     host_path, covered = host_path_for(log_dir)
@@ -212,7 +212,7 @@ class Container:
         subprocess.run(["docker", "start", self.cid],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                        check=False)
-        _wait_for_redis(self.host, self.port, self.cid)
+        _wait_for_server(self.host, self.port, self.cid)
 
     def restart(self):
         self.stop()
@@ -227,16 +227,16 @@ class Container:
         return int(out) if out.isdigit() else None
 
 
-def spawn_falkordb(image, falkordb_args="", redis_args="", alias=None,
+def spawn_falkordb(image, falkordb_args="", server_args="", alias=None,
                    enable_debug_command=False):
     """Start a falkordb container, return a Container.
 
     `falkordb_args` becomes the module's load-time arg string (CACHE_SIZE 16 ...).
-    `redis_args` is forwarded as the redis-server CLI args (for --replicaof, etc.).
+    `server_args` is forwarded as the server's CLI args (for --replicaof, etc.).
     """
     alias = alias or f"falkordb-{uuid.uuid4().hex[:8]}"
     if enable_debug_command:
-        redis_args = f"--enable-debug-command yes {redis_args}".strip()
+        server_args = f"--enable-debug-command yes {server_args}".strip()
     # Bind-mount path-shaped module args (IMPORT_FOLDER, TEMP_FOLDER) so the
     # spawned sibling container resolves them to the same content the test
     # set up on the job-container side. Two guards:
@@ -255,30 +255,30 @@ def spawn_falkordb(image, falkordb_args="", redis_args="", alias=None,
     log_mount, log_path = _log_mount_args(alias)
     extra_args += log_mount
     if log_path is not None:
-        # --logfile redirects redis's own logger (RedisModule_Log routes
+        # --logfile redirects the server's own logger (RedisModule_Log routes
         # through it too) to the bind-mounted file. Stderr-only output —
-        # ASAN/LSan reports, Rust panic backtraces, redis pre-init noise —
+        # ASAN/LSan reports, Rust panic backtraces, server pre-init noise —
         # still hits the container's stdout/stderr and is captured by the
         # atexit `docker logs <cid>` cleanup. Both signals coexist.
-        redis_args = f"--logfile {LOG_DIR_IN_CONTAINER}/{LOG_FILE_NAME} {redis_args}".strip()
+        server_args = f"--logfile {LOG_DIR_IN_CONTAINER}/{LOG_FILE_NAME} {server_args}".strip()
     cmd = [
         "docker", "run", "-d",
         "--network", _job_network(),
         "--network-alias", alias,
         "-e", f"FALKORDB_ARGS={falkordb_args}",
-        "-e", f"REDIS_ARGS={redis_args}",
+        "-e", f"REDIS_ARGS={server_args}",
         *extra_args,
         image,
     ]
     cid = subprocess.check_output(cmd, stderr=subprocess.STDOUT).decode().strip()
     _SPAWNED_CIDS.append(cid)
-    _wait_for_redis(alias, 6379, cid)
+    _wait_for_server(alias, 6379, cid)
     return Container(cid, alias, 6379, log_path)
 
 
 def spawn_falkordb_cluster(image, shards, falkordb_args="",
                            enable_debug_command=False):
-    """Spawn `shards` falkordb sibling containers wired up as a Redis Cluster.
+    """Spawn `shards` falkordb sibling containers wired up as a cluster.
 
     Each shard runs with --cluster-enabled yes and announces its docker
     --network-alias as the cluster bus hostname so peers reach it by the
@@ -304,7 +304,7 @@ def spawn_falkordb_cluster(image, shards, falkordb_args="",
             "--cluster-preferred-endpoint-type hostname"
         )
         nodes.append(spawn_falkordb(
-            image, falkordb_args=falkordb_args, redis_args=cluster_args,
+            image, falkordb_args=falkordb_args, server_args=cluster_args,
             alias=alias, enable_debug_command=enable_debug_command))
     bootstrap_cluster([(n.host, n.port) for n in nodes])
     return nodes
@@ -316,8 +316,8 @@ def _cleanup_spawned():
     # it down. tests/flow/logs/ is uploaded as a GHA artifact on failure, so
     # dropping files there means a failed run carries everything needed for
     # post-mortem:
-    #   - redis-server lifecycle messages (default destination: stderr)
-    #   - module RedisModule_Log output (routes through redis's logger)
+    #   - server lifecycle messages (default destination: stderr)
+    #   - module RedisModule_Log output (routes through the server's logger)
     #   - ASAN/LSan reports (default destination: stderr, no log_path set)
     log_dir = os.path.join(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "flow", "logs")
@@ -367,7 +367,7 @@ class DockerBackend:
             if use_slaves:
                 self.replica = spawn_falkordb(
                     image, falkordb_args=self.module_args,
-                    redis_args=f"--replicaof {self.master.alias} 6379",
+                    server_args=f"--replicaof {self.master.alias} 6379",
                     enable_debug_command=enable_debug_command)
                 # Replica handshake is async — wait for INFO replication to
                 # report master_link_status=up before any test queries hit it.
@@ -524,7 +524,7 @@ def mountable_mkdtemp(*args, **kwargs):
         kwargs["dir"] = ci_tmpdir()
         path = tempfile.mkdtemp(*args, **kwargs)
         # mkdtemp makes it 0700, owned by this process; the image's
-        # redis-server runs as `falkordb` and could not use it.
+        # the server runs as `falkordb` and could not use it.
         os.chmod(path, 0o777)
         return path
     return tempfile.mkdtemp(*args, **kwargs)

@@ -4,7 +4,7 @@ RLTest handed out ports from a single in-process counter, which is safe only
 because one RLTest process owned every server. Under `pytest -n`, each worker
 is a separate process, so a plain "bind :0, close, reuse" allocator races:
 two workers can be handed the same port between the probe and the eventual
-redis-server bind.
+server bind.
 
 Two mechanisms together make that unlikely enough to be reliable:
 
@@ -19,9 +19,9 @@ Two mechanisms together make that unlikely enough to be reliable:
 import os
 import socket
 
-# Ephemeral-ish range chosen to sit above redis's default 6379 and below the
+# Ephemeral-ish range chosen to sit above the server's default 6379 and below the
 # usual Linux ephemeral floor (32768), so we neither collide with a
-# developer's own redis nor with the kernel's outbound port choices.
+# developer's own server nor with the kernel's outbound port choices.
 _BASE = 16000
 _BAND = 400
 _MAX = 32000
@@ -73,7 +73,7 @@ def reserve_port():
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         # Deliberately NOT SO_REUSEADDR: we want the bind to fail when
         # anything else holds the port, including a socket in TIME_WAIT,
-        # because redis-server would fail the same way.
+        # because the server would fail the same way.
         try:
             s.bind(("127.0.0.1", start + offset if start else 0))
         except OSError:

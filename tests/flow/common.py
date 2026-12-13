@@ -3,7 +3,7 @@
 Every flow test does `from common import *`, so this module is the one
 import they all share. The orchestration itself lives in `tests/infra`
 (shared with the e2e/TCK/MVCC suites); this file only re-exports it
-alongside the falkordb/redis names the tests expect.
+alongside the falkordb and redis-py names the tests expect.
 """
 
 import os
@@ -119,7 +119,7 @@ def assert_error_reply(env, conn, *cmd):
 # ──── The root suites' server (e2e, functions, TCK, MVCC, concurrency) ──────
 #
 # These suites are not pytest classes with an Env of their own: they bring one
-# server up per module with start_redis() and talk to it through the module
+# server up per module with start_server() and talk to it through the module
 # globals `client` / `g` (`common.g.query(...)`).
 
 env = None
@@ -131,7 +131,7 @@ _saved_addr = {}
 GRAPH_ID = "test"
 
 
-def start_redis(release=None, moduleEnvs=()):
+def start_server(release=None, moduleEnvs=()):
     """Bring up a server and bind the `client` / `g` globals to it.
 
     `moduleEnvs` is the flat `[KEY, VALUE, ...]` argv form the suites pass;
@@ -187,7 +187,7 @@ def falkordb():
     )
 
 
-def shutdown_redis():
+def shutdown_server():
     global env, client, g, shutdown
     teardown_all()
     env = client = g = None

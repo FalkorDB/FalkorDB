@@ -1,6 +1,6 @@
-"""Redis Cluster formation, shared by the local and docker backends.
+"""Cluster formation, shared by the local and docker backends.
 
-Pure redis-py — no redis-cli dependency, which the CI job/RC images don't
+Pure redis-py — no CLI dependency, which the CI job/RC images don't
 carry.
 """
 

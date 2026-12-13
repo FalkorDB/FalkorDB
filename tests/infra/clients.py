@@ -1,4 +1,4 @@
-"""Redis/FalkorDB client construction policy shared by every backend.
+"""Client construction policy shared by every backend.
 
 Every client handed to a test is built here, so the deadline and retry policy
 are stated in exactly one place.
@@ -9,7 +9,7 @@ from falkordb import FalkorDB
 from redis.backoff import NoBackoff
 from redis.retry import Retry
 
-# Per-socket read timeout (seconds) applied to redis clients constructed by
+# Per-socket read timeout (seconds) applied to clients constructed by
 # the test infrastructure. Tests that issue heavy synthetic workloads
 # (test_index_create.test08_async_index_creation — 1 M-node CREATE,
 # test_slowlog.populate_slowlog — 19 concurrent UNWIND(250k),
@@ -36,7 +36,7 @@ NO_RETRY = Retry(NoBackoff(), 0)
 
 
 def make_client(host, port, decode_responses=True):
-    """A test-facing redis client carrying the deadline and no-retry policy."""
+    """A test-facing client carrying the deadline and no-retry policy."""
     return redis.Redis(host=host, port=port, decode_responses=decode_responses,
                        socket_timeout=SOCKET_TIMEOUT, retry=NO_RETRY)
 
@@ -71,7 +71,7 @@ def no_retry_client(c):
 
 
 def db_handle(host, port):
-    """FalkorDB handle whose underlying redis client carries our deadline and
+    """FalkorDB handle whose underlying client carries our deadline and
     NO_RETRY. falkordb-py builds that client itself, so normalize after."""
     db = FalkorDB(host, port)
     no_retry_client(db.connection)

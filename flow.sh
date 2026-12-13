@@ -1,9 +1,9 @@
 #!/bin/bash
 # Flow test runner.
 #
-# A thin wrapper around pytest. Redis lifecycle is owned by tests/infra:
+# A thin wrapper around pytest. Server lifecycle is owned by tests/infra:
 #
-# - Local dev (FALKORDB_TEST_IMAGE unset): a redis-server subprocess is
+# - Local dev (FALKORDB_TEST_IMAGE unset): a server subprocess is
 #   spawned per test class with --loadmodule pointing at the built module.
 # - CI spawn mode (FALKORDB_TEST_IMAGE set): a sibling container per Env().
 # - CI services mode (+ FALKORDB_USE_SERVICE=1): the shared `master` service
@@ -112,7 +112,7 @@ fi
 rm -rf tests/flow/logs && mkdir -p tests/flow/logs
 
 # --dist loadfile keeps a whole file (and so a whole class, with its one
-# redis instance) on a single worker. More workers than files therefore buys
+# server instance) on a single worker. More workers than files therefore buys
 # nothing but startup cost, which is the common case in CI: one file per
 # matrix cell.
 if [[ "$PARALLELISM" -gt "${#TARGETS[@]}" ]]; then

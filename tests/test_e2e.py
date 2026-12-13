@@ -22,11 +22,11 @@ def setup_module(module):
     from conftest import pytest_config
 
     is_extra = "extra" in pytest_config.getoption("-m")
-    common.start_redis(moduleEnvs=["IMPORT_FOLDER", "data/"])
+    common.start_server(moduleEnvs=["IMPORT_FOLDER", "data/"])
 
 
 def teardown_module(module):
-    common.shutdown_redis()
+    common.shutdown_server()
 
 
 def setup_function(function):

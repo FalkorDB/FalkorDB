@@ -1,4 +1,4 @@
-"""Local backend: one redis-server subprocess per test class.
+"""Local backend: one server subprocess per test class.
 
 This is the local-development counterpart to the CI docker backends, and it
 is deliberately shaped to match CI spawn mode 1:1 — a fresh server per
@@ -32,7 +32,7 @@ def _child_env():
     """The environment for a spawned server.
 
     A coverage build writes its profile to LLVM_PROFILE_FILE, by default
-    `default_%m.profraw` in the process's working directory. Redis chdir()s
+    `default_%m.profraw` in the process's working directory. The server chdir()s
     into `--dir`, a temp directory that is deleted when the server stops, so
     the profile would be written there and lost, and the coverage job's
     `find .` would find nothing. Pin it to the workspace; `%p` keeps the
@@ -45,12 +45,12 @@ def _child_env():
     return env
 
 # Module args whose value is a filesystem path. Callers write them relative
-# to the repo root, but redis chdir()s into `--dir` before loading modules
+# to the repo root, but the server chdir()s into `--dir` before loading modules
 # (and the docker backends need to bind-mount them), so both backends have
 # to recognise them.
 _PATH_ARG_KEYS = ("IMPORT_FOLDER", "TEMP_FOLDER")
 
-# Every RedisProcess that has been started and not yet cleaned up. A spawn
+# Every ServerProcess that has been started and not yet cleaned up. A spawn
 # can outlive its owner: if a later step of LocalBackend.__init__ raises
 # (replication never comes up, cluster bootstrap fails), Env() never returns,
 # so the backend is never registered for teardown and nothing else knows the
@@ -113,7 +113,7 @@ def module_path():
 def _absolutize_paths(toks):
     """Resolve relative path-shaped module args against the caller's cwd.
 
-    redis chdir()s into `--dir` before it loads modules, so a relative
+    the server chdir()s into `--dir` before it loads modules, so a relative
     `IMPORT_FOLDER data/` would resolve against the throwaway working
     directory and fail to canonicalize. Callers mean "relative to where I
     started pytest", so bind that here.
@@ -125,20 +125,20 @@ def _absolutize_paths(toks):
     return out
 
 
-class RedisProcess:
-    """A single redis-server process with the module loaded.
+class ServerProcess:
+    """A single server process with the module loaded.
 
     Owns everything that must outlive a restart: the port, the working
     directory holding its RDB, and the argv needed to bring it back.
     """
 
-    def __init__(self, name, module_args="", redis_args=(), workdir=None):
+    def __init__(self, name, module_args="", server_args=(), workdir=None):
         self.name = name
         self.module_args = module_args or ""
-        self.redis_args = list(redis_args)
+        self.server_args = list(server_args)
         self.workdir = workdir or tempfile.mkdtemp(prefix=f"falkor-{name}-")
         self.log_path = os.path.join(LOG_DIR, f"{name}.log")
-        # redis's --logfile captures only what redis itself writes. A Rust
+        # The server's --logfile captures only what it writes itself. A Rust
         # panic payload, its backtrace, and any ASAN/LSan report go to the
         # process's stderr, which would otherwise be discarded and leave a
         # local crash with no diagnostic at all.
@@ -174,7 +174,7 @@ class RedisProcess:
             "--enable-protected-configs", "yes",
             "--enable-module-command", "yes",
         ]
-        argv += self.redis_args
+        argv += self.server_args
         # --loadmodule must come last: everything after the module path is
         # consumed by the module as its own load-time args.
         argv += ["--loadmodule", mod]
@@ -212,7 +212,7 @@ class RedisProcess:
 
         A module built with `--features fuzz` writes each query to the
         relative path `fuzz/corpus/fuzz_target_runtime/`
-        (src/commands/query.rs). Redis chdir()s into `--dir`, so without
+        (src/commands/query.rs). The server chdir()s into `--dir`, so without
         this link that write fails and the first query errors. The link is
         made only when the corpus directory exists, i.e. in the fuzz job.
         """
@@ -230,7 +230,7 @@ class RedisProcess:
             # message naming the log.
             if self.proc.poll() is not None:
                 raise RuntimeError(
-                    f"redis-server for {self.name} exited with code "
+                    f"server for {self.name} exited with code "
                     f"{self.proc.returncode} before becoming ready; "
                     f"see {self.log_path}"
                 )
@@ -240,7 +240,7 @@ class RedisProcess:
             except Exception:
                 time.sleep(interval)
         raise RuntimeError(
-            f"redis at {self.host}:{self.port} ({self.name}) did not become "
+            f"server at {self.host}:{self.port} ({self.name}) did not become "
             f"ready in {attempts * interval:.1f}s; see {self.log_path}"
         )
 
@@ -319,7 +319,7 @@ class RedisProcess:
 
 
 class LocalBackend:
-    """Spawns redis-server processes on the host for a single Env()."""
+    """Spawns server processes on the host for a single Env()."""
 
     name = "local"
 
@@ -346,7 +346,7 @@ class LocalBackend:
                 if use_slaves:
                     self.replica = self._spawn(
                         "replica",
-                        redis_args=["--replicaof", self.master.host,
+                        server_args=["--replicaof", self.master.host,
                                     str(self.master.port)],
                     )
                     wait_for_replication(self.replica.host, self.replica.port)
@@ -354,14 +354,14 @@ class LocalBackend:
             self.teardown()
             raise
 
-    def _spawn(self, role, redis_args=()):
+    def _spawn(self, role, server_args=()):
         # Named off a process-wide counter so two environments alive at the
         # same time never share a log file. Several classes hold more than
         # one, and env.log_path readers (test_encode_decode) would otherwise
         # parse another server's lines.
         name = f"{role}-{os.getpid()}-{next(_NAME_SEQ)}"
-        node = RedisProcess(name, module_args=self.module_args,
-                            redis_args=redis_args)
+        node = ServerProcess(name, module_args=self.module_args,
+                            server_args=server_args)
         # Appended before start() so a failed spawn is still reclaimable by
         # the except clause above.
         self.nodes.append(node)
@@ -373,7 +373,7 @@ class LocalBackend:
         for i in range(shards):
             node = self._spawn(
                 f"shard{i}",
-                redis_args=[
+                server_args=[
                     "--cluster-enabled", "yes",
                     "--cluster-config-file", f"nodes-{i}.conf",
                     "--cluster-node-timeout", "5000",
@@ -435,7 +435,7 @@ class LocalBackend:
 def wait_for_replication(host, port, attempts=300, interval=0.1):
     """Block until the replica reports it finished syncing from its master.
 
-    A replica's `--replicaof` only starts trying to connect once redis is
+    A replica's `--replicaof` only starts trying to connect once the server is
     initialized, so the first polls legitimately show 'down' or 'connecting'.
     """
     r = probe_client(host, port)

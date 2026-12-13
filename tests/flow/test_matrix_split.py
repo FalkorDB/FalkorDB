@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Split flow_tests_done.txt into two GHA-matrix arrays based on whether each
-test file calls Env() with arguments that require a private redis instance.
+test file calls Env() with arguments that require a private server instance.
 
 A file goes to `spawn_files` if ANY Env() invocation passes one of:
   - moduleArgs WITH an immutable key (see IMMUTABLE_MODULE_ARGS below) —
     immutable keys can't be set at runtime via GRAPH.CONFIG SET, so the
-    test genuinely needs a private redis loaded with those args
+    test genuinely needs a private server loaded with those args
   - env='oss-cluster' — needs a multi-node cluster
   - shardsCount      — same as above
 

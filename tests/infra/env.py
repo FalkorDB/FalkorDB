@@ -96,7 +96,7 @@ class FalkorEnv:
 
     # ── connections ─────────────────────────────────────────────────────
     def getConnection(self, shardId=1):
-        """A redis client for the master, or for shard N in cluster mode.
+        """A client for the master, or for shard N in cluster mode.
 
         shardId is 1-based to mirror RLTest's API (test code passes
         shardId=1..N directly).
@@ -191,7 +191,7 @@ def Env(moduleArgs=None, env='oss', useSlaves=False, enableDebugCommand=False,
     Three execution modes, selected by the same environment variables as
     before:
 
-    1. Local (FALKORDB_TEST_IMAGE unset) — a redis-server subprocess per
+    1. Local (FALKORDB_TEST_IMAGE unset) — a server subprocess per
        call, module args passed via --loadmodule.
     2. CI services (FALKORDB_TEST_IMAGE + FALKORDB_USE_SERVICE=1) — the
        shared GHA service container, isolated by FLUSHALL, module args

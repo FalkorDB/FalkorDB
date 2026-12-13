@@ -47,11 +47,11 @@ CONCURRENT = [
 
 
 def setup_module(module):
-    common.start_redis()
+    common.start_server()
 
 
 def teardown_module(module):
-    common.shutdown_redis()
+    common.shutdown_server()
 
 
 def setup_function(function):
