@@ -951,7 +951,7 @@ class testEntityUpdateReplication():
         self.master.wait(1, 0)
 
         n = res[0][0]
-        assert n.labels == None
+        assert n.labels is None
 
         n_lbls = res[0][1]
         assert n_lbls == []
