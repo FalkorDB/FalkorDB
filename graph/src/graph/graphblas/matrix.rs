@@ -52,8 +52,6 @@
 //! range, yielding `(row, col)` pairs. It attaches a `GxB_Iterator` to a
 //! snapshot (Arc-cloned) of the underlying `GrB_Matrix`.
 
-#![allow(clippy::doc_markdown)]
-
 use std::{
     marker::PhantomData,
     mem::{ManuallyDrop, MaybeUninit},
@@ -121,7 +119,6 @@ use super::{
 /// fail. The caller (Redis module-load path) should propagate this as
 /// `Status::Err` so Redis refuses to load the module rather than aborting
 /// the whole server process.
-#[allow(clippy::similar_names)]
 pub fn init(
     user_malloc_function: Option<unsafe extern "C" fn(arg1: usize) -> *mut c_void>,
     user_calloc_function: Option<unsafe extern "C" fn(arg1: usize, arg2: usize) -> *mut c_void>,

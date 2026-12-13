@@ -24,7 +24,7 @@
 //!   module arg parsing                    GRAPH.CONFIG SET / GET
 //! ```
 //!
-//! - **GIL-guarded configs** are declared via `lazy_static` and wrapped in
+//! - **GIL-guarded configs** are declared via `LazyLock` and wrapped in
 //!   `ValkeyGILGuard`, ensuring safe access from the Redis main thread.
 //!   Most are immutable after module load (flagged `IMMUTABLE` in the
 //!   `valkey_module!` macro); the ones C also lets change at run-time are
@@ -41,41 +41,42 @@
 use crate::commands::config_cmd::{
     ConfigValue, UNKNOWN_FIELD, apply_config_set, check_timeout_constraints, validate_config_set,
 };
-use lazy_static::lazy_static;
 use std::fs::{self, File};
 use std::path::Path;
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use valkey_module::{Context, ValkeyGILGuard};
 
 // ── Redis module-level configurations (set via moduleArgs) ──
 
-lazy_static! {
-    pub static ref CONFIGURATION_IMPORT_FOLDER: ValkeyGILGuard<String> =
-        ValkeyGILGuard::new("/var/lib/FalkorDB/import/".into());
-    pub static ref CONFIGURATION_CACHE_SIZE: ValkeyGILGuard<i64> = ValkeyGILGuard::new(25.into());
-    pub static ref CONFIGURATION_THREAD_COUNT: ValkeyGILGuard<i64> = ValkeyGILGuard::new(0.into());
-    /// Number of RediSearch background worker threads (e.g. TIERED vector-index
-    /// HNSW migration jobs). 0 = disabled: tiered inserts stay in the flat
-    /// buffer (KNN still correct), no async migration.
-    pub static ref CONFIGURATION_INDEX_WORKER_THREADS: ValkeyGILGuard<i64> =
-        ValkeyGILGuard::new(0.into());
-    /// Workers in the native index's background build pool, which runs
-    /// the indexer batches of every index `CREATE INDEX` leaves `Building`. Load-time only. Not
-    /// listed by `GRAPH.CONFIG`, whose list mirrors the C engine's.
-    pub static ref CONFIGURATION_INDEX_BUILD_THREAD_COUNT: ValkeyGILGuard<i64> =
-        ValkeyGILGuard::new(1.into());
-    pub static ref CONFIGURATION_NODE_CREATION_BUFFER: ValkeyGILGuard<i64> =
-        ValkeyGILGuard::new(graph::graph::graph::DEFAULT_NODE_CREATION_BUFFER as i64);
-    pub static ref CONFIGURATION_VKEY_MAX_ENTITY_COUNT: ValkeyGILGuard<i64> =
-        ValkeyGILGuard::new(100_000.into());
-    pub static ref CONFIGURATION_DELAY_INDEXING: ValkeyGILGuard<bool> = ValkeyGILGuard::new(false);
-    pub static ref CONFIGURATION_TEMP_FOLDER: ValkeyGILGuard<String> =
-        ValkeyGILGuard::new("/tmp".into());
-    pub static ref CONFIGURATION_JS_HEAP_SIZE: ValkeyGILGuard<i64> =
-        ValkeyGILGuard::new(256 * 1024 * 1024_i64);
-    pub static ref CONFIGURATION_JS_STACK_SIZE: ValkeyGILGuard<i64> =
-        ValkeyGILGuard::new(1024 * 1024_i64);
-}
+pub static CONFIGURATION_IMPORT_FOLDER: LazyLock<ValkeyGILGuard<String>> =
+    LazyLock::new(|| ValkeyGILGuard::new("/var/lib/FalkorDB/import/".into()));
+pub static CONFIGURATION_CACHE_SIZE: LazyLock<ValkeyGILGuard<i64>> =
+    LazyLock::new(|| ValkeyGILGuard::new(25));
+pub static CONFIGURATION_THREAD_COUNT: LazyLock<ValkeyGILGuard<i64>> =
+    LazyLock::new(|| ValkeyGILGuard::new(0));
+/// Number of RediSearch background worker threads (e.g. TIERED vector-index
+/// HNSW migration jobs). 0 = disabled: tiered inserts stay in the flat
+/// buffer (KNN still correct), no async migration.
+pub static CONFIGURATION_INDEX_WORKER_THREADS: LazyLock<ValkeyGILGuard<i64>> =
+    LazyLock::new(|| ValkeyGILGuard::new(0));
+/// Workers in the native index's background build pool, which runs
+/// the indexer batches of every index `CREATE INDEX` leaves `Building`. Load-time only. Not
+/// listed by `GRAPH.CONFIG`, whose list mirrors the C engine's.
+pub static CONFIGURATION_INDEX_BUILD_THREAD_COUNT: LazyLock<ValkeyGILGuard<i64>> =
+    LazyLock::new(|| ValkeyGILGuard::new(1));
+pub static CONFIGURATION_NODE_CREATION_BUFFER: LazyLock<ValkeyGILGuard<i64>> =
+    LazyLock::new(|| ValkeyGILGuard::new(graph::graph::graph::DEFAULT_NODE_CREATION_BUFFER as i64));
+pub static CONFIGURATION_VKEY_MAX_ENTITY_COUNT: LazyLock<ValkeyGILGuard<i64>> =
+    LazyLock::new(|| ValkeyGILGuard::new(100_000));
+pub static CONFIGURATION_DELAY_INDEXING: LazyLock<ValkeyGILGuard<bool>> =
+    LazyLock::new(|| ValkeyGILGuard::new(false));
+pub static CONFIGURATION_TEMP_FOLDER: LazyLock<ValkeyGILGuard<String>> =
+    LazyLock::new(|| ValkeyGILGuard::new("/tmp".into()));
+pub static CONFIGURATION_JS_HEAP_SIZE: LazyLock<ValkeyGILGuard<i64>> =
+    LazyLock::new(|| ValkeyGILGuard::new(256 * 1024 * 1024_i64));
+pub static CONFIGURATION_JS_STACK_SIZE: LazyLock<ValkeyGILGuard<i64>> =
+    LazyLock::new(|| ValkeyGILGuard::new(1024 * 1024_i64));
 
 // ── Runtime-configurable atomics ──
 

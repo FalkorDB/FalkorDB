@@ -1469,7 +1469,6 @@ impl Tensor {
 const MSB_MASK: u64 = 1u64 << 63;
 
 impl Encode<19> for Tensor {
-    #[allow(clippy::similar_names)]
     fn encode(
         &self,
         w: &mut dyn Writer,

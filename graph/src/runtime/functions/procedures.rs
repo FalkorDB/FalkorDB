@@ -21,8 +21,6 @@
 //! full-text index creation procedure uses the `write procedure:`
 //! macro arm so it can be used inside write queries.
 
-#![allow(clippy::unnecessary_wraps)]
-
 use super::{
     FnArguments, FnType, Functions, Type, empty_procedure_batch, get_functions, get_udf_functions,
 };

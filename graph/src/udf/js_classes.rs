@@ -623,10 +623,7 @@ fn js_get_node_by_id_impl<'js>(
         if !f.is_finite() || f < 0.0 || f.fract() != 0.0 {
             return Err(ERR.into());
         }
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        {
-            f as u64
-        }
+        f as u64
     } else {
         return Err(ERR.into());
     };

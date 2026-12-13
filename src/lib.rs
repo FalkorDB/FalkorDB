@@ -26,7 +26,6 @@
 //! - `config`: runtime configuration state.
 
 #![allow(clippy::cast_possible_wrap)]
-#![allow(clippy::non_std_lazy_statics)]
 #![allow(clippy::cast_possible_truncation)]
 #![allow(clippy::cast_sign_loss)]
 #![allow(clippy::cast_precision_loss)]

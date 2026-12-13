@@ -40,17 +40,17 @@ graph/src/runtime/eval.rs	all_not_equals	2246	PROVEN	EvalArms.allNotEquals: allN
 graph/src/runtime/eval.rs	list_contains	2270	PROVEN	Eval.listContains (List / Null / type error): in_spec; Contains::contains: contains_is_kleene_any, null_in
 graph/src/runtime/eval.rs	logical_xor	2317	PROVEN	Eval.logicalXor: logicalXor_eq, xor_two; scalarXor: xor_kleene
 graph/src/runtime/eval.rs	evaluate_param	2324	PROVEN	EvalParam.evalParam: evalParams_consts, evalParam_neg (i64::MIN overflow error), evalParam_neg_null, evalParam_badkey
-graph/src/runtime/value.rs	Add::add	991	PROVEN	vArith .add: arith_agrees, add_exact, max_add_one (scalar subset)
-graph/src/runtime/value.rs	Value::add_slow	1006	PROVEN	vArith add arms here (null, String concat: add_exact, arith_agrees); every arm proved in proofs/value_math Value: add_list_*, add_str_*, add_*_dur_comm; Time/Duration arm: proofs/functions_temporal timeAddDur_*
-graph/src/runtime/value.rs	Sub::sub	1101	PROVEN	vArith .sub: arith_agrees, neg_vs_sub_zero (scalar subset)
-graph/src/runtime/value.rs	Mul::mul	1147	PROVEN	vArith .mul: arith_agrees (scalar subset)
-graph/src/runtime/value.rs	Div::div	1176	PROVEN	vArith .div: arith_agrees, divGate_spec, div_exact, min_div_neg_one
-graph/src/runtime/value.rs	Rem::rem	1206	PROVEN	vArith .rem: arith_agrees, min_rem_neg_one
-graph/src/runtime/value.rs	OrderedEnum::order	1236	PROVEN	V.order here (scalar subset); full 16-variant table: proofs/value_order orderTag: order_injective, no_tag_between_int_and_float, null_not_greatest
-graph/src/runtime/value.rs	CompareValue::compare_value	1267	PROVEN	compareValue here (scalar subset, abstract f64); full table: proofs/value_order cmpV (cmp_sane_eq_key, nan_breaks_antisymmetry, mixed_numeric_not_transitive) and Glue partialCmpVia_none_iff
-graph/src/runtime/value.rs	compare_floats	1934	PROVEN	compareFloats_flag, cf_ne here; proofs/value_order cmpF: nan_breaks_antisymmetry, proofs/value_math cmpFloats
-graph/src/runtime/functions/math.rs	range	252	PROVEN	rangeMath here (spec of rangeIter_correct); argument validation: proofs/functions_str_list range_elems_between, range_noOverflow
-graph/src/runtime/functions/mod.rs	init_functions	1113	PROVEN	FnRegistry.rustNames (re-extracted at 256ab4d3f: 134 names, identical to the sources): covers_all_but_prev, #2724 bug2724_prev_missing; registration soundness: proofs/value_math Registry.registerAll_ok, initFunctions_once
+graph/src/runtime/value.rs	Add::add	989	PROVEN	vArith .add: arith_agrees, add_exact, max_add_one (scalar subset)
+graph/src/runtime/value.rs	Value::add_slow	1004	PROVEN	vArith add arms here (null, String concat: add_exact, arith_agrees); every arm proved in proofs/value_math Value: add_list_*, add_str_*, add_*_dur_comm; Time/Duration arm: proofs/functions_temporal timeAddDur_*
+graph/src/runtime/value.rs	Sub::sub	1099	PROVEN	vArith .sub: arith_agrees, neg_vs_sub_zero (scalar subset)
+graph/src/runtime/value.rs	Mul::mul	1145	PROVEN	vArith .mul: arith_agrees (scalar subset)
+graph/src/runtime/value.rs	Div::div	1174	PROVEN	vArith .div: arith_agrees, divGate_spec, div_exact, min_div_neg_one
+graph/src/runtime/value.rs	Rem::rem	1204	PROVEN	vArith .rem: arith_agrees, min_rem_neg_one
+graph/src/runtime/value.rs	OrderedEnum::order	1234	PROVEN	V.order here (scalar subset); full 16-variant table: proofs/value_order orderTag: order_injective, no_tag_between_int_and_float, null_not_greatest
+graph/src/runtime/value.rs	CompareValue::compare_value	1265	PROVEN	compareValue here (scalar subset, abstract f64); full table: proofs/value_order cmpV (cmp_sane_eq_key, nan_breaks_antisymmetry, mixed_numeric_not_transitive) and Glue partialCmpVia_none_iff
+graph/src/runtime/value.rs	compare_floats	1931	PROVEN	compareFloats_flag, cf_ne here; proofs/value_order cmpF: nan_breaks_antisymmetry, proofs/value_math cmpFloats
+graph/src/runtime/functions/math.rs	range	247	PROVEN	rangeMath here (spec of rangeIter_correct); argument validation: proofs/functions_str_list range_elems_between, range_noOverflow
+graph/src/runtime/functions/mod.rs	init_functions	1156	PROVEN	FnRegistry.rustNames (re-extracted at 256ab4d3f: 134 names, identical to the sources): covers_all_but_prev, #2724 bug2724_prev_missing; registration soundness: proofs/value_math Registry.registerAll_ok, initFunctions_once
 graph/src/runtime/eval.rs	counts_comprehension	325	PROVEN	columnar Dispatch.countsComp (the VectorEval guard): size_comprehension_per_row; in E, size(<ListComprehension>) is a compound shape, not E.func (EvalSyntax E)
 graph/src/runtime/eval.rs	ListLoop::new	333	PROVEN	functions_str_list listLoopNew (drops a Constant(true) WHERE and an identity projection; predOf/projOf read them back as true / the element in list_loop_element): listLoopNew_eq, listLoopNew_count (#3437)
 graph/src/runtime/eval.rs	ListLoop::vector_plan	354	NOT COVERED	(#3437): columnar-or-per-element choice; performance only, results fixed by list_loop_chunk's fallback, not modelled; one DFS walk of the body through columnar_node, outer reads collected into a BTreeSet

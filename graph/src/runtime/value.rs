@@ -22,8 +22,6 @@
 //! - Different types have a defined ordering for sorting
 //! - Nodes/Relationships compare by their IDs
 
-#![allow(clippy::cast_precision_loss)]
-
 use arcstr::ArcStr;
 use json_escape::escape_str;
 use std::{
@@ -1713,7 +1711,6 @@ impl Value {
 }
 
 impl DisplayJson for Value {
-    #[allow(clippy::too_many_lines)]
     fn fmt_json(
         &self,
         f: &mut fmt::Formatter<'_>,

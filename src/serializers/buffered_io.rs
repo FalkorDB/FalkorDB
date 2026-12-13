@@ -20,12 +20,9 @@ use valkey_module::raw::RedisModuleIO;
 const BUFFER_SIZE: usize = 256_000;
 
 const TYPE_BYTES: u8 = 0;
-const TYPE_FLOAT: u8 = 1;
 const TYPE_DOUBLE: u8 = 2;
 const TYPE_SIGNED: u8 = 3;
 const TYPE_UNSIGNED: u8 = 4;
-#[allow(dead_code)]
-const TYPE_LONG_DOUBLE: u8 = 5;
 const TYPE_BLOB: u8 = 6;
 
 // ---------------------------------------------------------------------------
@@ -89,16 +86,6 @@ impl BufferedWriter {
     ) {
         self.accommodate(1 + 8);
         self.buf.push(TYPE_DOUBLE);
-        self.buf.extend_from_slice(&val.to_le_bytes());
-    }
-
-    #[allow(dead_code)]
-    pub fn write_float(
-        &mut self,
-        val: f32,
-    ) {
-        self.accommodate(1 + 4);
-        self.buf.push(TYPE_FLOAT);
         self.buf.extend_from_slice(&val.to_le_bytes());
     }
 
@@ -282,12 +269,6 @@ impl BufferedReader {
     pub fn read_double(&mut self) -> Result<f64, String> {
         self.read_tag(TYPE_DOUBLE)?;
         Ok(f64::from_le_bytes(self.read_array()?))
-    }
-
-    #[allow(dead_code)]
-    pub fn read_float(&mut self) -> Result<f32, String> {
-        self.read_tag(TYPE_FLOAT)?;
-        Ok(f32::from_le_bytes(self.read_array()?))
     }
 
     /// Read a byte buffer. Handles both inline (TYPE_BYTES) and blob (TYPE_BLOB).

@@ -33,10 +33,6 @@
 //! Write operations (CREATE, DELETE, SET) are batched in [`Pending`] and
 //! applied atomically by [`CommitOp`] at the end of the query.
 
-#![allow(clippy::cast_sign_loss)]
-#![allow(clippy::cast_possible_wrap)]
-#![allow(clippy::cast_possible_truncation)]
-#![allow(clippy::cast_precision_loss)]
 use crate::effects::EffectsBuffer;
 use crate::{
     graph::graph::{Graph, LabelId, NodeId, RelationshipId},
@@ -67,11 +63,10 @@ use crate::{
 };
 use arcstr::ArcStr;
 use chrono::{DateTime, Utc};
-use once_cell::unsync::Lazy;
 use orx_tree::{Dyn, DynNode, DynTree, MemoryPolicy, NodeIdx, NodeRef};
 use roaring::RoaringTreemap;
 use std::{
-    cell::{Cell, OnceCell, Ref, RefCell, RefMut},
+    cell::{Cell, LazyCell, OnceCell, Ref, RefCell, RefMut},
     collections::{HashMap, VecDeque},
     marker::PhantomData,
     sync::Arc,
@@ -176,7 +171,7 @@ pub struct Runtime<'a> {
     /// Whether this is a write query
     pub write: bool,
     /// Batched mutations (lazy-initialized)
-    pub pending: Lazy<RefCell<Pending>>,
+    pub pending: LazyCell<RefCell<Pending>>,
     /// Execution statistics
     pub stats: RefCell<QueryStatistics>,
     /// Query execution plan tree
@@ -526,7 +521,7 @@ impl<'a> Runtime<'a> {
         } else {
             vec![]
         };
-        let pending = Lazy::new((|| RefCell::new(Pending::new())) as fn() -> RefCell<Pending>);
+        let pending = LazyCell::new((|| RefCell::new(Pending::new())) as fn() -> RefCell<Pending>);
         // A write query runs on its own fork, a read query on a published version.
         let (published, fork) = match g.into() {
             QueryGraph::Published(g) => (OnceCell::from(g), None),
