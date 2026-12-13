@@ -105,22 +105,22 @@ graph/src/index/indexer.rs	vector_query_edges	707	PROVEN	Meta.Ixr.lookups (route
 graph/src/index/indexer.rs	get_vector_metric	729	PROVEN	Meta.Ixr.getVectorMetric_spec
 graph/src/index/indexer.rs	get_vector_dimension	752	PROVEN	Meta.Ixr.getVectorDimension_spec
 graph/src/index/indexer.rs	acquire_population_ticket	775	PROVEN	Slots.inc; inc_dec_cur, ok_inc
-graph/src/index/indexer.rs	acquire_population_snapshots	815	PROVEN	Slots.inc per label; inc_dec_cur
-graph/src/index/indexer.rs	release_population_ticket	836	PROVEN	Slots.dec; inc_dec_cur, inc_dec_stale, dec_stale_keeps_current
-graph/src/index/indexer.rs	is_ticket_current	848	PROVEN	Meta.Ixr.isTicketCurrent; createIndex_old_ticket_stale (after #3086 only the new generation is current)
-graph/src/index/indexer.rs	enabled	869	PROVEN	Slots.countFor s.gen = 0; bump_fresh
-graph/src/index/indexer.rs	commit	879	PROVEN	Maintenance.commit_lookup, commit_preserves_inv
-graph/src/index/indexer.rs	commit_edge	909	PROVEN	Iter.commitEdge_lookup, delEdgeKey_spec; rollback re-add keys: EdgeResync.resyncEdges
-graph/src/index/indexer.rs	get_fields	935	PROVEN	Meta.Ixr.lookups, isLabelIndexed_imp; Iter.queryN_mem/queryE_mem
-graph/src/index/indexer.rs	get_all_fields	946	PROVEN	Meta.Ixr.getAllFields_spec
-graph/src/index/indexer.rs	index_info	955	PROVEN	Meta.Ixr.indexInfo_spec (perm + sorted)
-graph/src/index/indexer.rs	has_index	982	PROVEN	Meta.Ixr.lookups, isLabelIndexed_imp; Iter.queryN_mem/queryE_mem
-graph/src/index/indexer.rs	has_indexed_attr	1017	PROVEN	Meta.Ixr.lookups, isLabelIndexed_imp; Iter.queryN_mem/queryE_mem
-graph/src/index/indexer.rs	update_progress	1028	PROVEN	Meta.Ixr.updateProgress_spec
+graph/src/index/indexer.rs	acquire_population_snapshots	793	PROVEN	Slots.inc per label; inc_dec_cur
+graph/src/index/indexer.rs	release_population_ticket	814	PROVEN	Slots.dec; inc_dec_cur, inc_dec_stale, dec_stale_keeps_current
+graph/src/index/indexer.rs	is_ticket_current	826	PROVEN	Meta.Ixr.isTicketCurrent; createIndex_old_ticket_stale (after #3086 only the new generation is current)
+graph/src/index/indexer.rs	enabled	847	PROVEN	Slots.countFor s.gen = 0; bump_fresh
+graph/src/index/indexer.rs	commit	857	PROVEN	Maintenance.commit_lookup, commit_preserves_inv
+graph/src/index/indexer.rs	commit_edge	887	PROVEN	Iter.commitEdge_lookup, delEdgeKey_spec; rollback re-add keys: EdgeResync.resyncEdges
+graph/src/index/indexer.rs	get_fields	913	PROVEN	Meta.Ixr.lookups, isLabelIndexed_imp; Iter.queryN_mem/queryE_mem
+graph/src/index/indexer.rs	get_all_fields	924	PROVEN	Meta.Ixr.getAllFields_spec
+graph/src/index/indexer.rs	index_info	933	PROVEN	Meta.Ixr.indexInfo_spec (perm + sorted)
+graph/src/index/indexer.rs	has_index	960	PROVEN	Meta.Ixr.lookups, isLabelIndexed_imp; Iter.queryN_mem/queryE_mem
+graph/src/index/indexer.rs	has_indexed_attr	995	PROVEN	Meta.Ixr.lookups, isLabelIndexed_imp; Iter.queryN_mem/queryE_mem
+graph/src/index/indexer.rs	update_progress	1006	PROVEN	Meta.Ixr.updateProgress_spec
 graph/src/index/indexer.rs	write_lock	229	PROVEN	Meta.Ixr.handle_spec
-graph/src/index/indexer.rs	cancel	1049	PROVEN	Meta.Ixr.misc
+graph/src/index/indexer.rs	cancel	1027	PROVEN	Meta.Ixr.misc
 graph/src/index/indexer.rs	is_cancelled	223	PROVEN	Meta.Ixr.handle_spec
-graph/src/index/indexer.rs	set_graph	1069	PROVEN	Meta.Ixr.misc
+graph/src/index/indexer.rs	set_graph	1047	PROVEN	Meta.Ixr.misc
 graph/src/index/indexer.rs	get_graph	217	PROVEN	Meta.Ixr.handle_spec
 graph/src/index/indexer.rs	is_operational	675	PROVEN	Meta.Ixr.isOperational: isOperational_none, isOperational_some, vectorQueryGuarded_eq_isOperational (#3382 gate used by Graph::vector_query_nodes/_edges)
 graph/src/index/redisearch/mod.rs	RediSearch_GetCApiVersion	166	AXIOMATISED	RediSearch LLAPI boundary; spec = Model.rsMatch/rsStore (documented RS semantics)
@@ -271,16 +271,16 @@ graph/src/index/falkordb/data_structures/cow_btree/leaf/mod.rs	Leaf::assert_leaf
 graph/src/index/falkordb/data_structures/cow_btree/leaf/mod.rs	Leaf::aos_combine	635	PROVEN	folded into combine (same count/2 split at list level): cow_btree combine_spec, combine_good; bytes: Leaf.aos_roundtrip, readU64, readWidth_eq
 graph/src/index/mod.rs	has_redisearch_field	1666	PROVEN	Meta.Idx.hasRedisearchField (#4133): hasRedisearchField_iff (some Fulltext or Vector field), hasRedisearchField_of_fulltext, hasRedisearchField_range_only
 graph/src/index/indexer.rs	has_redisearch_indexes	264	PROVEN	Meta.Ixr.hasRedisearchIndexes (#4133): hasRedisearchIndexes_iff, hasRedisearchIndexes_imp (implies has_indices), hasRedisearchIndexes_range_only
-graph/src/index/indexer.rs	has_redisearch_index	992	PROVEN	Meta.Ixr.hasRedisearchIndex (#4133): hasRedisearchIndex_spec, hasRedisearchIndex_imp (implies has_index)
-graph/src/index/indexer.rs	has_redisearch_attr	1004	PROVEN	Meta.Ixr.hasRedisearchAttr (#4133): hasRedisearchAttr_spec (= has_field_for_label Fulltext || Vector; any_not_range), hasRedisearchAttr_imp (implies has_indexed_attr)
+graph/src/index/indexer.rs	has_redisearch_index	970	PROVEN	Meta.Ixr.hasRedisearchIndex (#4133): hasRedisearchIndex_spec, hasRedisearchIndex_imp (implies has_index)
+graph/src/index/indexer.rs	has_redisearch_attr	982	PROVEN	Meta.Ixr.hasRedisearchAttr (#4133): hasRedisearchAttr_spec (= has_field_for_label Fulltext || Vector; any_not_range), hasRedisearchAttr_imp (implies has_indexed_attr)
 graph/src/graph/graph.rs	has_redisearch_indexes	4197	PROVEN	Meta.Ixr.graphHasRedisearchIndexes (#4133, node || edge indexer): graphHasRedisearchIndexes_iff, hasRedisearchIndexes_iff
-graph/src/index/indexer.rs	is_cancelled	1057	PROVEN	Meta.Ixr.misc
+graph/src/index/indexer.rs	is_cancelled	1035	PROVEN	Meta.Ixr.misc
 graph/src/index/indexer.rs	default	185	PROVEN	Meta.Ixr.default_spec (I0)
 graph/src/index/indexer.rs	is_empty	245	PROVEN	Meta.Ixr.changesEmpty_spec
-graph/src/index/indexer.rs	write_lock	1045	PROVEN	Meta.Ixr.misc
+graph/src/index/indexer.rs	write_lock	1023	PROVEN	Meta.Ixr.misc
 graph/src/index/indexer.rs	create_index	275	PROVEN	Meta.Ixr.createIndex_ok, createIndex_validates, createIndex_textopts_err, createIndex_regen, createIndex_slots, createIndex_new_entry, createIndex_owed, createIndex_old_ticket_stale, createIndex_old_release_keeps_current; IndexGaps.createIndex_keeps_stopwords (#3166, fixed by #3680)
 graph/src/index/indexer.rs	register_deferred_fields	571	PROVEN	Meta.Ixr.registerDeferredFields_spec
-graph/src/index/indexer.rs	get_graph	1077	PROVEN	Meta.Ixr.misc
+graph/src/index/indexer.rs	get_graph	1055	PROVEN	Meta.Ixr.misc
 graph/src/index/indexer.rs	clone	198	PROVEN	Meta.Ixr is a value: a fork is the same Ixr; changesSince_same (a clone publishes no change)
 graph/src/index/indexer.rs	changes_since	546	PROVEN	Meta.Ixr.changesSince_owed, changesSince_once, changesSince_same
 graph/src/index/indexer.rs	owed_population_snapshot	584	PROVEN	Meta.Ixr.owedPopulationSnapshot_spec

@@ -9,7 +9,7 @@
 | `pendingFor`            | `mod.rs` `pending_count_for_generation` |
 | `Slots.cur = 0`         | `mod.rs` `is_operational` / `indexer.rs` `enabled` (`pending_count() == 0`) |
 | `bump`                  | `mod.rs` `bump_id` (from `recreate_index`, and since #3680 from `fork_for_ddl` on every DDL of an existing entry) |
-| `acquire`/`release`     | `indexer.rs` `acquire_population_snapshot` `release_population_ticket` |
+| `acquire`/`release`     | `indexer.rs` `acquire_population_ticket` (`acquire_population_snapshots` per label) `release_population_ticket` |
 | `batch`                 | `graph/src/graph/graph.rs` `populate_index_batch` (no committed graph: return if cancelled, else retry; then on the committed version's indexer the exits: `is_ticket_current`, `indexer.is_cancelled() || ticket_pending_changes > 1` (the cancelled arm has the shape of the pending arm: release and return), exhausted; `if do_recurse`) |
 | `store`                 | `indexer.rs` `create_index` since #3680: the version's entry is a fresh spec (`fork_for_ddl`, `mod.rs`: new id, counters `⟨id,0,0⟩`) with the field appended, and the creation ticket is taken at once (`owe_population`, `mod.rs`: `⟨id,1,0⟩`). Tickets of older workers point at the retired entry, whose counters no reader of the new one sees: their releases hit the (saturating) stale counter here |
 | `acquire`               | `graph.rs` `populate_owed_index` after publish (`publish_indexes`): `take_population_owed` + `owed_population_snapshot` (`indexer.rs`): a worker with the current field snapshot, the ticket already counted |
