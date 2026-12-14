@@ -76,19 +76,20 @@ use crate::{
 
 use redisearch::{
     DEFAULT_BLOCK_SIZE, GC_POLICY_FORK, HNSW_DEFAULT_EPSILON, HNSWParams, REDISEARCH_ADD_REPLACE,
-    RSDoc, RSFLDOPT_NONE, RSFLDOPT_TXTNOSTEM, RSFLDOPT_TXTPHONETIC, RSFLDTYPE_FULLTEXT,
-    RSFLDTYPE_TAG, RSFLDTYPE_VECTOR, RSIndex, RSResultsIterator, RediSearch_CreateDocument2,
-    RediSearch_CreateField, RediSearch_CreateIndex, RediSearch_CreateIndexOptions,
-    RediSearch_CreateVecSimNode, RediSearch_DeleteDocument, RediSearch_DocumentAddFieldString,
-    RediSearch_DocumentAddFieldVector, RediSearch_DropIndex, RediSearch_FreeDocument,
-    RediSearch_FreeIndexOptions, RediSearch_GetResultsIterator, RediSearch_IndexAddDocument,
-    RediSearch_IndexClone, RediSearch_IndexOptionsSetGCPolicy, RediSearch_IndexOptionsSetLanguage,
+    RSDoc, RSFIELD_INVALID, RSFLDOPT_NONE, RSFLDOPT_TXTNOSTEM, RSFLDOPT_TXTPHONETIC,
+    RSFLDTYPE_FULLTEXT, RSFLDTYPE_TAG, RSFLDTYPE_VECTOR, RSIDXOPT_WIDE_SCHEMA, RSIndex,
+    RSResultsIterator, RediSearch_CreateDocument2, RediSearch_CreateField, RediSearch_CreateIndex,
+    RediSearch_CreateIndexOptions, RediSearch_CreateVecSimNode, RediSearch_DeleteDocument,
+    RediSearch_DocumentAddFieldString, RediSearch_DocumentAddFieldVector, RediSearch_DropIndex,
+    RediSearch_FreeDocument, RediSearch_FreeIndexOptions, RediSearch_GetResultsIterator,
+    RediSearch_IndexAddDocument, RediSearch_IndexClone, RediSearch_IndexOptionsSetFlags,
+    RediSearch_IndexOptionsSetGCPolicy, RediSearch_IndexOptionsSetLanguage,
     RediSearch_IndexOptionsSetStopwords, RediSearch_IndexRelease, RediSearch_IterateQuery,
     RediSearch_MemUsage, RediSearch_ResultsIteratorFree, RediSearch_ResultsIteratorGetScore,
     RediSearch_ResultsIteratorNext, RediSearch_TagFieldSetCaseSensitive,
     RediSearch_TagFieldSetSeparator, RediSearch_TextFieldSetWeight,
-    RediSearch_VecSimTieredParams_Init, RediSearch_VectorFieldSetParams, VecSimAlgo, VecSimMetric,
-    VecSimParams, VecSimType,
+    RediSearch_VecSimTieredParams_Init, RediSearch_VectorFieldSetParams, SPEC_MAX_FIELD_ID,
+    SPEC_WIDEFIELD_THRESHOLD, VecSimAlgo, VecSimMetric, VecSimParams, VecSimType,
 };
 
 /// Type of index for a property.
@@ -958,22 +959,33 @@ impl Drop for OwnedIndex {
 /// `OwnedIndex` clones held by in-flight read iterators keep the memory
 /// alive until they are released).
 #[derive(Debug)]
-struct SpecHandle(std::mem::ManuallyDrop<OwnedIndex>);
+struct SpecHandle {
+    owned: std::mem::ManuallyDrop<OwnedIndex>,
+    /// Created with the wide schema encoding (`RSIDXOPT_WIDE_SCHEMA`), so it can take
+    /// fulltext fields past [`SPEC_WIDEFIELD_THRESHOLD`].
+    wide: bool,
+}
 
 impl SpecHandle {
-    const fn new(owned: OwnedIndex) -> Self {
-        Self(std::mem::ManuallyDrop::new(owned))
+    const fn new(
+        owned: OwnedIndex,
+        wide: bool,
+    ) -> Self {
+        Self {
+            owned: std::mem::ManuallyDrop::new(owned),
+            wide,
+        }
     }
 
     /// Raw handle for an FFI call. The returned pointer must not be stored.
     fn as_ptr(&self) -> *mut RSIndex {
-        self.0.as_ptr()
+        self.owned.as_ptr()
     }
 
     /// Acquire an additional strong reference; `None` if the spec was
     /// invalidated by a concurrent `DROP INDEX`.
     fn try_clone_ref(&self) -> Option<OwnedIndex> {
-        self.0.try_clone()
+        self.owned.try_clone()
     }
 }
 
@@ -987,7 +999,7 @@ impl Drop for SpecHandle {
         // The job owns the raw pointer through `DoomedSpec`, whose `Drop` frees, so a job
         // the pool never runs (no pool, or one shut down) frees on whichever thread drops
         // it: the old synchronous behaviour, never a leak and never a spawn during unload.
-        let owned = unsafe { std::mem::ManuallyDrop::take(&mut self.0) };
+        let owned = unsafe { std::mem::ManuallyDrop::take(&mut self.owned) };
         let doomed = DoomedSpec(owned.into_raw());
         mvcc_stats::record(Event::IndexSpecRetired);
         if let Err(job) = try_spawn(move || drop(doomed), Some(0)) {
@@ -1120,9 +1132,11 @@ impl Index {
     pub fn register_deferred_fields(&self) {
         let deferred = std::mem::take(&mut *self.deferred_fields.lock());
         for (fields, options) in deferred {
-            // Fails only for a vector field with an unknown similarity function; a vector
-            // field is never added to a shared spec (it rebuilds one), and the options of
-            // every other kind are validated when the statement runs.
+            // Fails for a vector field with an unknown similarity function, or a fulltext
+            // field the spec refuses. Neither reaches here: a vector field is never added
+            // to a shared spec (it rebuilds one), the options of every other kind are
+            // validated when the statement runs, and `Indexer::create_index` shares a
+            // spec only when it can take the fulltext fields added to it.
             let _ = self.register_fields(&fields, options.as_ref());
         }
     }
@@ -1150,6 +1164,13 @@ impl Index {
     #[must_use]
     pub const fn has_rs_index(&self) -> bool {
         self.spec.is_some()
+    }
+
+    /// Whether the RediSearch spec was created wide, so it can take fulltext fields
+    /// past [`SPEC_WIDEFIELD_THRESHOLD`]. `false` if there is no spec.
+    #[must_use]
+    pub fn has_wide_spec(&self) -> bool {
+        self.spec.as_ref().is_some_and(|h| h.wide)
     }
 
     /// Raw spec handle for an FFI call (null if no index yet). Transient — the
@@ -1204,6 +1225,15 @@ impl Index {
             // RDB-load and replica-`GRAPH.EFFECT` paths — so it is not taken here.
             let options = RediSearch_CreateIndexOptions();
             RediSearch_IndexOptionsSetGCPolicy(options, GC_POLICY_FORK as _);
+            // A spec past 32 fulltext fields needs the wide encoding, and has to have
+            // it from its creation. Every field this spec holds is in `self.fields` by
+            // now, and a statement never adds fulltext fields beyond 32 to a shared
+            // narrow spec: it builds a fresh one (`Indexer::create_index`). Up to 32
+            // the spec stays narrow, its postings byte for byte what they were.
+            let wide = self.fulltext_field_count() > SPEC_WIDEFIELD_THRESHOLD;
+            if wide {
+                RediSearch_IndexOptionsSetFlags(options, RSIDXOPT_WIDE_SCHEMA);
+            }
 
             // `RediSearch_IndexOptionsSetStopwords` deep-copies via
             // `rm_strdup`, so our CStrings can drop as soon as the call
@@ -1235,7 +1265,7 @@ impl Index {
                 clabel.as_ptr().cast::<c_char>(),
                 options,
             ))
-            .map(|owned| Arc::new(SpecHandle::new(owned)));
+            .map(|owned| Arc::new(SpecHandle::new(owned, wide)));
             assert!(self.spec.is_some(), "RediSearch_CreateIndex returned null");
 
             RediSearch_FreeIndexOptions(options);
@@ -1307,6 +1337,15 @@ impl Index {
                             RSFLDTYPE_FULLTEXT,
                             field_options_flag,
                         );
+                        // Refused past the spec's fulltext field limit. `create_index`
+                        // refuses such a field first, so this is a backstop that keeps
+                        // the weight setter from asserting on the invalid id.
+                        if field_id == RSFIELD_INVALID {
+                            return Err(format!(
+                                "Fulltext field '{}' exceeds the limit of {SPEC_MAX_FIELD_ID} fulltext fields",
+                                field.name.to_string_lossy()
+                            ));
+                        }
 
                         RediSearch_TextFieldSetWeight(self.rs_ptr(), field_id, weight);
                     }
@@ -1675,6 +1714,17 @@ impl Index {
         self.fields
             .values()
             .any(|fields| fields.iter().any(|f| f.ty == IndexType::Fulltext))
+    }
+
+    /// Number of fulltext fields, one per attribute with a fulltext index: each takes
+    /// one of the spec's fulltext field ids.
+    #[must_use]
+    pub fn fulltext_field_count(&self) -> usize {
+        self.fields
+            .values()
+            .flatten()
+            .filter(|f| f.ty == IndexType::Fulltext)
+            .count()
     }
 
     /// Check if a specific attribute is indexed.
