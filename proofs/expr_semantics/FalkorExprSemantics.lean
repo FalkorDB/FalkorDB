@@ -68,6 +68,8 @@ class FloatModel (F : Type) where
   div : F → F → F
   rem : F → F → F
   ofInt : Int → F
+  /-- Rust's `{:.6}` on an `f64`, as `Value::add_slow` writes a Float into a String. -/
+  fmt6 : F → String
 
 variable {F : Type} [FM : FloatModel F]
 
@@ -285,9 +287,15 @@ def divOverflow : String := "ArgumentError: integer overflow in division"
 
 def typeMismatch : String := "Type mismatch: expected Integer, Float, or Null"
 
+/-- `{b}` on a `bool`. -/
+def boolStr (b : Bool) : String := if b then "true" else "false"
+
 /-- `impl Add/Sub/Mul/Div/Rem for Value` on scalars (value.rs). `+`
 tests `Int/Float` before `Null` and the others test `Null` first; for these
-shapes the order is unobservable. Strings concatenate under `+`. -/
+shapes the order is unobservable. Under `+` a String concatenates with a String, an
+Integer (`{i}`), a Float (`{f:.6}`) or a Boolean (`{b}`), in either order
+(`Value::add_slow`); `+` with `null` is null, and every other String pairing is a type
+mismatch. -/
 def vArith (op : AOp) : V F → V F → Except String (V F)
   | .null, _ => .ok .null
   | _, .null => .ok .null
@@ -299,6 +307,12 @@ def vArith (op : AOp) : V F → V F → Except String (V F)
   | .flt a, .int b => .ok (.flt (op.flt a (FM.ofInt b)))
   | .int a, .flt b => .ok (.flt (op.flt (FM.ofInt a) b))
   | .str a, .str b => if op == .add then .ok (.str (a ++ b)) else .error typeMismatch
+  | .str a, .int b => if op == .add then .ok (.str (a ++ toString b)) else .error typeMismatch
+  | .str a, .flt b => if op == .add then .ok (.str (a ++ FM.fmt6 b)) else .error typeMismatch
+  | .str a, .bool b => if op == .add then .ok (.str (a ++ boolStr b)) else .error typeMismatch
+  | .int a, .str b => if op == .add then .ok (.str (toString a ++ b)) else .error typeMismatch
+  | .flt a, .str b => if op == .add then .ok (.str (FM.fmt6 a ++ b)) else .error typeMismatch
+  | .bool a, .str b => if op == .add then .ok (.str (boolStr a ++ b)) else .error typeMismatch
   | _, _ => .error typeMismatch
 
 /-- A numeric cell of a typed lane: `Int` or `Float`. -/
@@ -504,6 +518,32 @@ theorem min_div_neg_one_gate : divGate .div [some I64MIN] [some (-1)] = false :=
 theorem min_rem_neg_one_ok :
     vArith (F := F) .rem (.int I64MIN) (.int (-1)) = .ok (.int 0) := by
   simp [vArith, AOp.isDiv, AOp.int]; decide
+
+/-- `Value::add_slow`'s String arms: `'a' + 1 = 'a1'`, `1 + 'a' = '1a'`,
+`'a' + true = 'atrue'`, `true + 'a' = 'truea'`; a Float is written with `{:.6}`
+(`'a' + 1.5 = 'a1.500000'`); `null` on either side gives null. -/
+theorem add_str_mixed (a : String) (i : Int) (f : F) (b : Bool) :
+    vArith (F := F) .add (.str a) (.int i) = .ok (.str (a ++ toString i)) ∧
+    vArith (F := F) .add (.int i) (.str a) = .ok (.str (toString i ++ a)) ∧
+    vArith (F := F) .add (.str a) (.bool b) = .ok (.str (a ++ boolStr b)) ∧
+    vArith (F := F) .add (.bool b) (.str a) = .ok (.str (boolStr b ++ a)) ∧
+    vArith (F := F) .add (.str a) (.flt f) = .ok (.str (a ++ FM.fmt6 f)) ∧
+    vArith (F := F) .add (.flt f) (.str a) = .ok (.str (FM.fmt6 f ++ a)) ∧
+    vArith (F := F) .add (.str a) .null = .ok .null ∧
+    vArith (F := F) .add .null (.str a) = .ok .null := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> simp [vArith]
+
+theorem add_str_examples :
+    vArith (F := F) .add (.str "a") (.int 1) = .ok (.str "a1") ∧
+    vArith (F := F) .add (.int 1) (.str "a") = .ok (.str "1a") ∧
+    vArith (F := F) .add (.str "a") (.bool true) = .ok (.str "atrue") := by
+  refine ⟨?_, ?_, ?_⟩ <;> simp [vArith, boolStr] <;> decide
+
+/-- Only `+` combines a String with a number or boolean; `-`, `*`, `/`, `%` raise the
+type-mismatch error. -/
+theorem sub_str_int_mismatch (op : AOp) (hop : op ≠ .add) (a : String) (i : Int) :
+    vArith (F := F) op (.str a) (.int i) = .error typeMismatch := by
+  cases op <;> simp_all [vArith]
 
 theorem divGate_spec (op : AOp) (a b : List (Option Int)) (hg : divGate op a b = true) :
     ∀ p ∈ List.zip a b, (∀ z, p.1 = some z → p.2 ≠ some 0) ∧
@@ -1712,6 +1752,7 @@ instance : FalkorExpr.FloatModel Float where
   div := (· / ·)
   rem a b := a - b * (a / b).floor  -- only for `#eval`; no proof uses it
   ofInt := Float.ofInt
+  fmt6 := fun f => toString f  -- only for `#eval`; no proof uses it (not Rust's `{:.6}`)
 
 open FalkorExpr in
 /-- `(2^53+1 : f64) == 2^53.0`, `(2^53 : f64) == 2^53.0`, and `2^53+1 == 2^53`
