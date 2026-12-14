@@ -9,6 +9,7 @@ set_option linter.unusedSimpArgs false
   `edge_by_index_scan.rs`): the scan keeps **exactly what the built column would answer**
   (`nodeFilteredScan_agrees`, `edgeFilteredScan_agrees`). The planner removes a predicate it hands
   to an index scan, so this filter is the only check the scanned rows get.
+  Numeric values only, and only what the numeric `Selection.of` serves (`Scope.lean`).
 * `redisearch_fields` (`graph.rs`): the identity without `index-falkordb`; with it, the
   fields that still go to RediSearch, i.e. all but the Range fields (`redisearchFields_mem` and its
   corollaries).

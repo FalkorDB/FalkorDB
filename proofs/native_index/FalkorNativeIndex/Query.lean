@@ -18,6 +18,13 @@ RediSearch to fall through to), and since #3736 / #3737 the layer asks the colum
 Modelled as `Option (Except (ScanFilter String) (List Nat))` (`Except.ok` = `Ok`, `Except.error` = `Err`). A query
 over several attributes is `combine_columns`: one column per attribute, intersected for an `And`, a
 `DistinctIter` union for an `Or`.
+
+**Scope: numeric values, and the shapes the numeric `Selection.of` serves.** Every theorem here is about a
+column holding numeric values (string values are the tag kind, #3742, not modelled in the column) and
+about `Selection.of` of `Numeric.lean`, which declines an `OR` with a range member and every point query
+that Rust serves (`Scope.lean`: `numericOf_declines_*`; the full `Tag.ofFull` is not used here). So the
+`*_isSome_iff` / `*_declined` facts describe this model's serve set, not Rust's; a decline falls back to a
+checked scan (`scanOpH_declined`).
 -/
 
 namespace NI
@@ -195,7 +202,8 @@ theorem queryColumn_ready (x : FalkorDbIndex) (e : EntityType) (l : String) (q :
   cases Selection.of q <;> simp
 
 /-- **What is declined does not depend on the build state**: for a query on one attribute with an existing
-    column, the answer exists exactly when a kind serves the shape. A `Building` column therefore never
+    column, the answer exists exactly when the numeric `Selection.of` serves the shape (numeric values only;
+    Rust also serves strings, an `OR` with a range member and points: `Scope.lean`). A `Building` column therefore never
     turns an unservable shape into a quiet scan, and never turns a servable one into an error. -/
 theorem queryColumn_isSome_iff (x : FalkorDbIndex) (e : EntityType) (l : String) (q : IndexQuery) (a : String)
     (hat : attrsOf q = some [a]) (en : IndexEntry) (hen : x.entry e l a = some en) :

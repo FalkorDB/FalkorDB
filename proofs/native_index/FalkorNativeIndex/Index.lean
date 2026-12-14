@@ -144,12 +144,34 @@ deriving DecidableEq, Repr
 
 namespace BuildCursor
 /-- `BuildCursor::precedes`: a node by its id, an edge by its `(src, dst)` pair
-    (Rust's tuple `<`, lexicographic). The `unreachable!` on a node/edge mix is modelled as `false`;
-    `kind_new`/`kind_place` (`Build.lean`) show it never fires. -/
+    (Rust's tuple `<`, lexicographic). On a node/edge mix Rust reaches `unreachable!` and panics; this
+    total function answers `false` there, which is **not** Rust's behaviour: it is meaningful only under
+    the precondition `SameKind` (the panic domain is `precedesChecked`, which returns `none` there).
+    `kind_new`/`kind_place`/`scan_kind` (`Build.lean`) show every cursor and place is of its column's kind. -/
 def precedes : BuildCursor → BuildCursor → Bool
   | node a, node n => decide (a < n)
   | edge s d, edge ns nd => decide (s < ns ∨ (s = ns ∧ d < nd))
   | _, _ => false
+/-- Both cursors are of one kind: the precondition of `precedes` (a node and an edge are never in one
+    column, `unreachable!("a node and an edge are never in one column")`). -/
+def SameKind : BuildCursor → BuildCursor → Prop
+  | node _, node _ => True
+  | edge _ _, edge _ _ => True
+  | _, _ => False
+/-- `BuildCursor::precedes` with its `unreachable!`: `none` is the panic on a node/edge mix. -/
+def precedesChecked : BuildCursor → BuildCursor → Option Bool
+  | node a, node n => some (decide (a < n))
+  | edge s d, edge ns nd => some (decide (s < ns ∨ (s = ns ∧ d < nd)))
+  | _, _ => none
+/-- On cursors of one kind `precedes` does not panic and is `precedesChecked`. -/
+theorem precedesChecked_of_sameKind (a b : BuildCursor) (h : SameKind a b) :
+    precedesChecked a b = some (precedes a b) := by
+  cases a <;> cases b <;> simp_all [SameKind, precedesChecked, precedes]
+/-- **A node cursor against an edge cursor (either way) panics.** -/
+theorem precedesChecked_mixed (id s d : Nat) :
+    precedesChecked (node id) (edge s d) = none ∧ precedesChecked (edge s d) (node id) = none := ⟨rfl, rfl⟩
+theorem precedesChecked_eq_none_iff (a b : BuildCursor) : precedesChecked a b = none ↔ ¬ SameKind a b := by
+  cases a <;> cases b <;> simp [SameKind, precedesChecked]
 /-- `BuildCursor::new`: the first node, or the first pair. -/
 def new : EntityType → BuildCursor
   | .node => node 0

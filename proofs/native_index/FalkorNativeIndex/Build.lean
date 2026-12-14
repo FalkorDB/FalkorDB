@@ -19,7 +19,7 @@ and that the cursor it returns is exactly the line the writer's filter uses:
 * `edgeLoop_pair_complete` (inside the same theorem): a batch never stops inside a multi-edge pair.
 * `scanNodes_tuples`, and the second conjunct of `scanEdges_below_cursor`: the tuples are the encoded pairs of the entities read.
 * `prepareBatch_idle` (Ddl.lean): a batch changes nothing on a column that is not `Building`.
-* `kind_*`: cursors never mix kinds, so `precedes`'s `unreachable!` never fires.
+* `kind_*`, `sameKind_of_ofKind`, `place_precedes_ok`: cursors never mix kinds, so `precedes`'s `unreachable!` never fires (the panic itself is `BuildCursor.precedesChecked = none`, a precondition `SameKind` for `precedes`).
 -/
 
 namespace NI
@@ -453,6 +453,19 @@ theorem kind_place (g : G) (e : EntityType) (id : Nat) (c : BuildCursor) (h : g.
   | relationship =>
     simp only [G.place, Option.map_eq_some_iff] at h
     obtain ⟨_, _, rfl⟩ := h; trivial
+
+/-- **The `precedes` precondition holds in every column.** Two cursors of one entity kind are
+    `SameKind`, so `BuildCursor::precedes` does not reach its `unreachable!` (`precedesChecked` is `some`). -/
+theorem sameKind_of_ofKind (e : EntityType) (a b : BuildCursor) (ha : BuildCursor.OfKind e a)
+    (hb : BuildCursor.OfKind e b) : BuildCursor.SameKind a b := by
+  cases e <;> cases a <;> cases b <;> simp_all [BuildCursor.OfKind, BuildCursor.SameKind]
+
+/-- An entity's `place` against its column's cursor (`stateLog`, `scanNodes_below_cursor`, ...) never
+    panics: both are of the column's kind (`kind_place`, `kind_new`, `scan_kind`). -/
+theorem place_precedes_ok (g : G) (e : EntityType) (id : Nat) (c next : BuildCursor)
+    (hp : g.place e id = some c) (hn : BuildCursor.OfKind e next) :
+    BuildCursor.precedesChecked c next = some (c.precedes next) :=
+  BuildCursor.precedesChecked_of_sameKind c next (sameKind_of_ofKind e c next (kind_place g e id c hp) hn)
 
 /-- `IndexColumn::indexer_read` (`falkordb_index.rs`). -/
 def IndexColumn.indexerRead (c : IndexColumn) (g : G) (name : EntityType × IndexKey) (from_ : BuildCursor)
