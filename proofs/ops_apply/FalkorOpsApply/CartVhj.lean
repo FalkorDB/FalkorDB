@@ -236,15 +236,32 @@ inductive K where
   | float (f : Int) (exact : Bool)   -- `exact` = the float is an integer value `f`
   | other (tag : Nat)
 
-/-- value_hash_join.rs: ints as is; a float only when it is an exact integer. -/
+/-- value_hash_join.rs `key_as_i64`: ints as is; a float `f` through `*f as i64`, kept when
+`n as f64 == *f`. `.float f true` is an f64 whose value is the integer `f`, so `f` is
+f64-representable: inside the i64 range the cast is exact, and outside it saturates. The
+saturated `i64::MAX` converts back to 2^63, so `Float(2^63)` keys as `i64::MAX` (the pair
+`=` calls equal); `i64::MIN` is exact; every other float outside the range is dropped. -/
 def keyAsI64 : K → Option Int
   | .int n => some n
-  | .float f true => some f
+  | .float f true =>
+    if f = 2 ^ 63 then some (2 ^ 63 - 1)
+    else if -2 ^ 63 ≤ f ∧ f < 2 ^ 63 then some f else none
   | _ => none
 
 theorem keyAsI64_spec (n : Int) (f : Int) :
-    keyAsI64 (.int n) = some n ∧ keyAsI64 (.float f true) = some f ∧ keyAsI64 (.float f false) = none ∧
-    keyAsI64 .null = none := ⟨rfl, rfl, rfl, rfl⟩
+    keyAsI64 (.int n) = some n ∧
+    (-2 ^ 63 ≤ f → f < 2 ^ 63 → keyAsI64 (.float f true) = some f) ∧
+    keyAsI64 (.float (2 ^ 63) true) = some (2 ^ 63 - 1) ∧
+    (2 ^ 63 < f ∨ f < -2 ^ 63 → keyAsI64 (.float f true) = none) ∧
+    keyAsI64 (.float f false) = none ∧ keyAsI64 .null = none := by
+  refine ⟨rfl, fun h1 h2 => ?_, by decide, fun h => ?_, rfl, rfl⟩
+  · rw [keyAsI64, if_neg (by omega), if_pos ⟨h1, h2⟩]
+  · rw [keyAsI64, if_neg (by omega), if_neg (by omega)]
+
+/-- `Float(2^63)` and `Int(i64::MAX)` reach the same integer-table key, as `=` (f64 compare)
+says they should. -/
+theorem keyAsI64_float_2pow63_joins_i64max :
+    keyAsI64 (.float (2 ^ 63) true) = keyAsI64 (.int (2 ^ 63 - 1)) := by decide
 
 /-- value_hash_join.rs: equal AND not disjoint-or-null (`cv` = `compare_value`). -/
 def keysMatch (cv : K → K → Ordering × Bool) (a b : K) : Bool := (cv a b).1 == .eq && !(cv a b).2
@@ -378,8 +395,13 @@ def fillMatches (cv : K → K → Ordering × Bool) (h : K → Nat) : JT → K �
   | .value v _, key => probe cv h v key
 
 theorem fillMatches_int (cv : K → K → Ordering × Bool) (h : K → Nat) (it : IT) (d : List Int) (n : Int) (f : Int) :
-    fillMatches cv h (.int it d) (.int n) = it n ∧ fillMatches cv h (.int it d) (.float f true) = it f ∧
-    fillMatches cv h (.int it d) (.float f false) = [] := ⟨rfl, rfl, rfl⟩
+    fillMatches cv h (.int it d) (.int n) = it n ∧
+    (-2 ^ 63 ≤ f → f < 2 ^ 63 → fillMatches cv h (.int it d) (.float f true) = it f) ∧
+    fillMatches cv h (.int it d) (.float (2 ^ 63) true) = it (2 ^ 63 - 1) ∧
+    fillMatches cv h (.int it d) (.float f false) = [] := by
+  refine ⟨rfl, fun h1 h2 => ?_, ?_, rfl⟩
+  · simp only [fillMatches]; rw [(keyAsI64_spec n f).2.1 h1 h2]
+  · simp only [fillMatches]; rw [(keyAsI64_spec n f).2.2.1]
 
 /-- `ValueHashJoinOp::new` (:237): no table, no buffered rows, one shared table (`per_origin`
 false until `set_argument_batch` sees a multi-row argument batch, batch.rs). -/

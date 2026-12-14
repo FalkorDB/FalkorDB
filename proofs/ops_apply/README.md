@@ -148,7 +148,7 @@ The project has no dependencies beyond Lean core. The id-space `reserve` it call
 - **Errors.** FOREACH and UNION have their error paths modelled, but only the error-free theorems are proven.
 - **Attributes.** `SET`/`REMOVE` assume the committed key list of an entity is complete.
 - **Seen, not Rust bugs.** `FOREACH (i IN 1 | …)` is a type error in Rust (C iterates once; Rust follows openCypher). C returns only the x=1 row of `UNWIND [1,2] AS x CALL { MERGE (n:P {v:1}) ON CREATE SET n.v = 2 RETURN n }`, and gives `m=1, c=2` for `UNWIND [1,2] AS x MERGE (a:E {v:1}) ON MATCH SET a.m = x ON CREATE SET a.c = x` (Rust `m=2, c=1`, as openCypher).
-- **Also seen.** Creating and deleting a node in one query reports no `Nodes created/deleted` statistics (`CREATE (a:D) DELETE a`, also via MERGE); C reports 1/1 (pending/stats code, see `pending_commit`). Writes to a DETACH-deleted relationship are applied and counted (W2-pending-3). Hash-join keys Int/Float near 2^53: `keyAsI64_spec` (W2-rewrites-3).
+- **Also seen.** Creating and deleting a node in one query reports no `Nodes created/deleted` statistics (`CREATE (a:D) DELETE a`, also via MERGE); C reports 1/1 (pending/stats code, see `pending_commit`). Writes to a DETACH-deleted relationship are applied and counted (W2-pending-3). Hash-join keys Int/Float near 2^53: `keyAsI64_spec` (W2-rewrites-3), which also states the saturating cast at 2^63 (`Float(2^63)` keys as `i64::MAX`).
 
 ## Build and check
 

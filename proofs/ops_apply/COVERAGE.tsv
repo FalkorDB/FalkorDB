@@ -69,7 +69,7 @@ graph/src/runtime/ops/cartesian_product.rs	CartesianProductOp::next	162	PROVEN	C
 graph/src/runtime/ops/value_hash_join.rs	JoinHashTable::is_empty	96	PROVEN	CartVhj.jtEmpty: jtEmpty_spec
 graph/src/runtime/ops/value_hash_join.rs	hash_value	118	PROVEN	CartVhj.hashValue: hashValue_det
 graph/src/runtime/ops/value_hash_join.rs	keys_match	137	PROVEN	CartVhj.keysMatch: keysMatch_spec
-graph/src/runtime/ops/value_hash_join.rs	key_as_i64	153	PROVEN	CartVhj.keyAsI64: keyAsI64_spec (W2-rewrites-3: exact-int keying vs `=`)
+graph/src/runtime/ops/value_hash_join.rs	key_as_i64	153	PROVEN	CartVhj.keyAsI64: keyAsI64_spec (W2-rewrites-3: exact-int keying vs `=`; the cast saturates, so Float(2^63) keys as i64::MAX)
 graph/src/runtime/ops/value_hash_join.rs	insert_value	176	PROVEN	CartVhj.insertValue/addRef: insertValue_spec, probe_insert_fresh
 graph/src/runtime/ops/value_hash_join.rs	promote_int_table	196	PROVEN	CartVhj.promote: promote_bucket
 graph/src/runtime/ops/value_hash_join.rs	ValueHashJoinOp::new	237	PROVEN	CartVhj.VhjSt.new: vhjNew_spec (per_origin starts false, #3035)
