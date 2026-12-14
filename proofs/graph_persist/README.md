@@ -28,7 +28,7 @@ It holds under any destination key name, which is what `RENAME` and `GRAPH.COPY`
 
 The leaves are proven separately:
 
-- `decOne_encode`: every scalar property value comes back as itself, with the bytes after it untouched. That covers null, bool, int, float (bit for bit), string (including interned strings), point, datetime, date, time and duration;
+- `decOne_encode`: every scalar property value comes back as itself, with the bytes after it untouched. That covers null, bool, int, float (bit for bit), string (an interned string is never empty: `string_pool::intern` leaves `""` unpooled, so it is written and read back as a plain string), point, datetime, date, time and duration;
 - `roaring_roundtrip`: the deleted-id bitmap round-trips;
 - `stripNul_nulTerm`: NUL-terminated strings round-trip.
 
@@ -170,7 +170,7 @@ The project has no Lake dependencies.
 ## What the model does not cover
 
 - **GraphBLAS matrix and tensor (de)serialisation** and RediSearch index creation are trusted (hypotheses or AXIOMATISED).
-- **List and vector property values** are checked by evaluating round trips on nested samples (`#guard_msgs`), not proven; the decoder proof (`decV`) covers scalars. The nesting cap is proven in `value_math` (`stored_roundtrip`).
+- **List and vector property values** are checked by evaluating round trips on nested samples (`#guard_msgs`), not proven; the decoder proof (`decV`) covers scalars. The model's `Val.decode` refuses array nesting beyond `MAX_VALUE_NESTING` = 4096 and reads a vector as one BYTES word (`dim as u32`, then the f32 components, little-endian; the buffer must be exactly `4 + 4 * dim` bytes), pinned by `#guard`s and `encode_vector_one_bytes_word`. The nesting cap is proven in `value_math` (`stored_roundtrip`).
 - **Floats** are bit patterns; no IEEE reasoning is needed or done.
 - **`MvccGraph` concurrency** is not modelled.
 - **Hostile or malformed RDB payloads** beyond truncation were not attempted.
