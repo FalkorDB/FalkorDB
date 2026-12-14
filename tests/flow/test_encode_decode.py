@@ -496,6 +496,30 @@ class test_encode_decode(FlowTestsBase):
         assert "Index Scan" in str(self.graph.explain(query))
         assert self.graph.query(query).result_set == [[1]]
 
+    def test_20_every_fulltext_field_of_a_label_answers_after_reload(self):
+        # The load creates a label's fields one at a time, in order: the first Fulltext
+        # field builds the label's RediSearch index and each later one is added to it.
+        # A query scoped to a later field must still find its term after the reload (an
+        # unscoped one would find it even if the field were missing from that index). The
+        # Range field between them makes the field types alternate.
+        self.graph.query("CREATE (:L {a: 'alpha', n: 1, b: 'bravo', c: 'charlie'})")
+        create_node_fulltext_index(self.graph, "L", "a", sync=True)
+        create_node_range_index(self.graph, "L", "n", sync=True)
+        create_node_fulltext_index(self.graph, "L", "b", "c", sync=True)
+
+        probe = "CALL db.idx.fulltext.queryNodes('L', $t) YIELD node RETURN count(node)"
+        terms = ("@a:alpha", "@b:bravo", "@c:charlie")
+        for t in terms:
+            assert self.graph.query(probe, {"t": t}).result_set == [[1]], t
+
+        self.redis_con.execute_command("DEBUG", "RELOAD")
+
+        for t in terms:
+            assert self.graph.query(probe, {"t": t}).result_set == [[1]], t
+        query = "MATCH (n:L) WHERE n.n = 1 RETURN count(n)"
+        assert "Index Scan" in str(self.graph.explain(query))
+        assert self.graph.query(query).result_set == [[1]]
+
 
 class test_encode_decode_rename(FlowTestsBase):
     # Its own env: the test restarts the server to read its RDB back, and it
