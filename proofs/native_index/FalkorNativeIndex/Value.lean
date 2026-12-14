@@ -125,14 +125,15 @@ def keyPred (op : Op) (k kb : Nat) : Bool :=
   match op with
   | .lt => k < kb | .gt => kb < k | .le => k ≤ kb | .ge => kb ≤ k | .eq => k == kb
 
-/-- `int_loses_f64_precision` (`index/mod.rs`): `i.unsigned_abs() & 0x7FF0…0 != 0`. -/
-def intLosesPrecision (i : Int) : Bool := i.natAbs &&& 0x7FF0000000000000 != 0
+/-- `int_loses_f64_precision` (`index/mod.rs`): `i.unsigned_abs() & 0xFFF0…0 != 0` (bit 63 joined
+    the mask with #4198, so `i64::MIN` is rejected). -/
+def intLosesPrecision (i : Int) : Bool := i.natAbs &&& 0xFFF0000000000000 != 0
 
 /-! ## The precision guard -/
 
-theorem mask_bits : ∀ i, i < 63 → 52 ≤ i → (0x7FF0000000000000 : Nat).testBit i = true := by decide
+theorem mask_bits : ∀ i, i < 64 → 52 ≤ i → (0xFFF0000000000000 : Nat).testBit i = true := by decide
 
-/-- What the guard lets through: `|i| < 2^52`, or `|i| ≥ 2^63` — i.e. `i64::MIN`.
+/-- What the guard lets through: `|i| < 2^52`, or `|i| ≥ 2^63` (outside `i64`: `guard_exact`).
     (Same statement as index_layer's `intLosesPrecision_sound`, re-proven here.) -/
 theorem guard_sound (i : Int) (hm : intLosesPrecision i = false) :
     i.natAbs < 2 ^ 52 ∨ 2 ^ 63 ≤ i.natAbs := by
@@ -142,7 +143,7 @@ theorem guard_sound (i : Int) (hm : intLosesPrecision i = false) :
   · left
     apply Nat.lt_pow_two_of_testBit
     intro j hj
-    by_cases hj2 : j < 63
+    by_cases hj2 : j < 64
     · have := congrArg (fun x => x.testBit j) hm
       simp only [Nat.testBit_and, Nat.zero_testBit, mask_bits j hj2 hj, Bool.and_true] at this
       exact this
@@ -150,8 +151,23 @@ theorem guard_sound (i : Int) (hm : intLosesPrecision i = false) :
       have : 2 ^ 63 ≤ 2 ^ j := Nat.pow_le_pow_right (by decide) (by omega)
       omega
 
-/-- `i64::MIN` passes the guard. -/
-theorem guard_admits_i64_min : intLosesPrecision (-9223372036854775808) = false := by decide
+/-- **#4198 (fixes #2538)**: on every `i64` (`|i| ≤ 2^63`), what the guard lets through has
+    `|i| < 2^52`, so every bound it admits is a `GoodBound` and `int_cmp_agrees` applies. -/
+theorem guard_exact (i : Int) (hi : i.natAbs ≤ 2 ^ 63) (hm : intLosesPrecision i = false) :
+    i.natAbs < 2 ^ 52 := by
+  simp only [intLosesPrecision, bne_eq_false_iff_eq] at hm
+  apply Nat.lt_pow_two_of_testBit
+  intro j hj
+  by_cases hj2 : j < 64
+  · have := congrArg (fun x => x.testBit j) hm
+    simp only [Nat.testBit_and, Nat.zero_testBit, mask_bits j hj2 hj, Bool.and_true] at this
+    exact this
+  · apply Nat.testBit_lt_two_pow
+    have : 2 ^ 64 ≤ 2 ^ j := Nat.pow_le_pow_right (by decide) (by omega)
+    omega
+
+/-- `i64::MIN` no longer passes the guard (#4198). -/
+theorem guard_rejects_i64_min : intLosesPrecision (-9223372036854775808) = true := by decide
 
 /-! ## Order agreement -/
 

@@ -72,5 +72,5 @@ CONDITIONAL and name the hypothesis. Only C APIs (FFI) may stay assumed.
 
 - Never hand-edit Lean to match a guess about the Rust; read the cited lines in `origin/main`.
 - Back up `proofs/` before mass edits (`tar --exclude=.lake -czf …`). A bad `perl -pi` once wiped citations.
-- Live repros: give each run its own redis port. For flow tests use `RLTest -p <port>`; the harness connects to that port (default 6379), and `--randomize-ports` does not change it. Copy a rebuilt dylib to a fresh path before loading it (macOS kills redis-server when the loaded dylib is overwritten).
-- Agents working in parallel: one owner per `proofs/<area>`, private scratch dirs, and no `./flow.sh` on 6379.
+- Live repros: flow tests pick their own free port, so runs do not collide; the root suites bind 6379 (or `FALKORDB_PORT`), so give those their own. Copy a rebuilt dylib to a fresh path before loading it (macOS kills redis-server when the loaded dylib is overwritten).
+- Agents working in parallel: one owner per `proofs/<area>`, private scratch dirs, and no root suite on 6379 at the same time.

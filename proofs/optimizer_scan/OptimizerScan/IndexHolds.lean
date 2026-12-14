@@ -116,7 +116,7 @@ theorem trySingle_holds (opq : Nat → Node → Bool) (a : A) (ha : goodA a = tr
         simp only [nestedList, List.any_eq_false]
         intro t ht
         have := List.all_eq_true.mp hg t ht
-        rcases t with _ | ⟨_ | _ | _ | _ | _ | _⟩ | _ | _ | _ <;> simp_all [goodLitT, goodV]
+        rcases t with _ | ⟨_ | _ | _ | _ | _ | _⟩ | _ | _ | _ | _ <;> simp_all [goodLitT, goodV]
       simp only [trySingle, hasT, hasR, hnt, firstP, findLabel_single, Option.bind_eq_bind,
         anyPropR, hnest] at h
       by_cases hk : k ∈ idx L <;> simp [hk] at h
@@ -320,7 +320,9 @@ theorem idxScan_rows (opq : Nat → Node → Bool) (ls : List Nat) (L : Nat) (q 
   cases hcu : canUtilize (evalIQ q)
   · simp only [Bool.false_eq_true, ite_false]
     cases decide (L ∈ n.labels) <;> cases hasAll (ls.erase L) n <;> simp
-  · simp only [ite_true, hserve hcu]
+  · have hh : hitSel idx L (evalIQ q) n = idxSel idx L (evalIQ q) n :=
+      hitSel_eq idx L _ n (fun h => by rw [hserve hcu] at h; simp at h; exact h.2)
+    simp only [ite_true, hh, hserve hcu]
     cases decide (L ∈ n.labels) <;> cases hasAll (ls.erase L) n <;> simp
 
 /-- **PROVEN**: for a comparison with a faithful literal on a property the index covers, the index

@@ -76,12 +76,8 @@ const fn numeric(value: &Value) -> Option<f64> {
     }
 }
 
-/// Recognizes `distance` and `point.distance` across the runtime and index optimizer (#4123).
-#[inline]
-pub fn is_distance_fn(name: &str) -> bool {
-    name.eq_ignore_ascii_case("distance") || name.eq_ignore_ascii_case("point.distance")
-}
-
+// Keep point.distance on the exact evaluation path. A range scan skips
+// non-point values before type checking can report an invalid argument.
 #[inline]
 fn eval_point_distance(args: &[Value]) -> Result<Value, String> {
     let mut iter = args.iter();
