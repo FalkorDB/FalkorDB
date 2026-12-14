@@ -7,7 +7,7 @@ levels, which is what the depth cap bounds (`MarshalCap.lean`).
 namespace AlgoUdf.Marshal
 
 /-- f64 abstraction: `integ k` is a nonzero integral finite value, `frac` a
-non-integral finite one (opaque), zeros and infinities carry their sign. -/
+non-integral finite one (`frac b`: its f64 bit pattern `b`, so that `narrow32` is exact), zeros and infinities carry their sign. -/
 inductive F64 | nan | inf (neg : Bool) | zero (neg : Bool) | integ (k : Int) | frac (tag : Nat)
   deriving DecidableEq, Repr
 
@@ -35,6 +35,54 @@ def F64.toInt : F64 → Int
   | _ => 0
 /-- `i as f64` for `|i| < 2^53` (exact). -/
 def ofInt (i : Int) : F64 := if i = 0 then .zero false else .integ i
+
+/-- The exact value `±m·2^e` of a finite nonzero `F64`: `integ k` is `k`, `frac b` carries the f64
+bit pattern `b` of a non-integral value. -/
+def F64.parts : F64 → Option (Bool × Nat × Int)
+  | .integ k => some (decide (k < 0), k.natAbs, 0)
+  | .frac b =>
+    let ex : Nat := b / 2 ^ 52 % 2048
+    let m : Nat := b % 2 ^ 52
+    some (b / 2 ^ 63 % 2 == 1, if ex == 0 then m else m + 2 ^ 52, (if ex == 0 then (1 : Int) else (ex : Int)) - 1075)
+  | _ => none
+
+/-- Round `m·2^e` (`m > 0`) to the nearest binary32, ties to even: the result is `m'·2^qe`, with `qe`
+the quantum of the binade (at least 2^-149, the subnormal quantum) and `m' ≤ 2^24`. -/
+def f32Round (m : Nat) (e : Int) : Nat × Int :=
+  let qe : Int := max ((Nat.log2 m : Int) + e - 23) (-149)
+  if e ≥ qe then (m * 2 ^ (e - qe).toNat, qe)
+  else
+    let sh := (qe - e).toNat
+    let q := m / 2 ^ sh
+    let r := m % 2 ^ sh
+    let h := 2 ^ (sh - 1)
+    (if r > h || (r == h && q % 2 == 1) then q + 1 else q, qe)
+
+/-- The `F64` of the value `±m·2^qe` (`m ≤ 2^24`), with the overflow to infinity of a binary32. -/
+def F64.ofDyadic (s : Bool) (m : Nat) (qe : Int) : F64 :=
+  if m = 0 then .zero s
+  else if (Nat.log2 m : Int) + qe ≥ 128 then .inf s
+  else
+    let sg : Int := if s then -1 else 1
+    if qe ≥ 0 then .integ (sg * ((m * 2 ^ qe.toNat : Nat) : Int))
+    else
+      let d := 2 ^ (-qe).toNat
+      if m % d = 0 then .integ (sg * ((m / d : Nat) : Int))
+      else
+        let n := Nat.log2 m + 1
+        let ex := ((n : Int) - 1 + qe + 1023).toNat
+        .frac ((if s then 2 ^ 63 else 0) + ex * 2 ^ 52 + (m * 2 ^ (53 - n) - 2 ^ 52))
+
+/-- `x as f32` followed by the widening `as f64` (what `Point::new(lat as f32, lon as f32)` stores
+and `coords.latitude as f64` reads back): round to the nearest binary32 (ties to even; overflow to
+infinity, underflow to zero or a subnormal), NaN and the infinities and zeros unchanged. -/
+def F64.narrow32 : F64 → F64
+  | .nan => .nan
+  | .inf s => .inf s
+  | .zero s => .zero s
+  | f => match f.parts with
+    | none => f
+    | some (s, m, e) => let r := f32Round m e; F64.ofDyadic s r.1 r.2
 
 /-- `date ms` / `regexp src`: `ms` is what `getTime()` returns and `src` what `toString()` returns
 (Rust calls the object's own methods; see the header: an overridden method is not modelled). -/
@@ -84,13 +132,30 @@ inherited accessor (sets the prototype or is ignored), never an own key. -/
 def objSet (ps : List (List Char × JsV)) (k : List Char) (v : JsV) : List (List Char × JsV) :=
   if k = "__proto__".toList then ps else ps ++ [(k, v)]
 
-def isIndexKey (s : List Char) : Bool := !s.isEmpty && s.all Char.isDigit
+/-- The value of a digit string. -/
+def idxVal (s : List Char) : Nat := s.foldl (fun a c => a * 10 + (c.toNat - 48)) 0
 
-/-- `obj.keys()`: array-index keys first, then the rest in insertion order
-(the ascending sort of index keys is not modelled). -/
-def jsKeys (ps : List (List Char × JsV)) : List (List Char) :=
-  let ks := ps.map (·.1)
-  ks.filter isIndexKey ++ ks.filter (!isIndexKey ·)
+/-- QuickJS `JS_AtomIsArrayIndex` (`is_num_string`, `val != -1`): a canonical decimal (`0`, or no
+leading zero) of at most 10 digits whose value is below 2^32 - 1. -/
+def isIndexKey (s : List Char) : Bool :=
+  !s.isEmpty && s.all Char.isDigit && (s.length == 1 || s.head? != some '0') && s.length ≤ 10 &&
+    idxVal s < 4294967295
+
+/-- Insert into a list sorted by index value. -/
+def insIdx (p : List Char × JsV) : List (List Char × JsV) → List (List Char × JsV)
+  | [] => [p]
+  | q :: t => if idxVal p.1 ≤ idxVal q.1 then p :: q :: t else q :: insIdx p t
+
+def sortIdx : List (List Char × JsV) → List (List Char × JsV)
+  | [] => []
+  | p :: t => insIdx p (sortIdx t)
+
+/-- `obj.keys()` (`JS_GetOwnPropertyNames`): the array-index keys first, ascending by value
+(`num_keys_cmp`), then the other string keys in insertion order. -/
+def jsOrder (ps : List (List Char × JsV)) : List (List Char × JsV) :=
+  sortIdx (ps.filter (isIndexKey ·.1)) ++ ps.filter (!isIndexKey ·.1)
+
+def jsKeys (ps : List (List Char × JsV)) : List (List Char) := (jsOrder ps).map (·.1)
 
 def JsKind.ctorName : JsKind → String
   | .plain => "Object" | .date _ => "Date" | .regexp _ => "RegExp"
@@ -227,7 +292,7 @@ inductive Shape where
 def classifyObj (ps : List (List Char × JsV)) (kind : JsKind) : Shape :=
   if tag ps = some "point" then
     .done (match (get ps "latitude".toList).bind numOf, (get ps "longitude".toList).bind numOf with
-      | some a, some b => .ok (.point a b) | _, _ => .error "bad point")
+      | some a, some b => .ok (.point a.narrow32 b.narrow32) | _, _ => .error "bad point")
   else match kind with
     | .plain => .map ps
     | kind => .done (fromObjWith ps kind (.ok []))
@@ -246,7 +311,7 @@ def classify : JsV → Shape
   | .ref _ => .done (.error "Unsupported JS value type")
 
 /-- The kept keys of a plain object (:447-451). -/
-def keptProps (ps : List (List Char × JsV)) : List (List Char × JsV) := ps.filter (keep ·.1)
+def keptProps (ps : List (List Char × JsV)) : List (List Char × JsV) := (jsOrder ps).filter (keep ·.1)
 
 /-- `OrderMap::from_iter` (ordermap.rs): `insert` each pair in turn, so a repeated key keeps its
 first place and takes its last value (`__falkor_esc_a` unescapes to `a`, beside a plain `a`). -/

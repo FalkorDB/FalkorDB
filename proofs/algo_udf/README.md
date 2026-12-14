@@ -37,13 +37,13 @@ For `pathCount ≥ 2`, `dfs_complete` assumes the bound only tightens as the sea
 
 Yes, for every value C round-trips, within the limits listed here (an integral float and a `__proto__` key change as in C; datetimes need the JS-Date bound). Take an identity UDF `function id(x) { return x; }`; then `RETURN mylib.id(v)` returns `v`:
 
-- integers within the i64 range, nodes, relationships, points: `int_roundtrip`, `node_rt`, `rel_rt`, `point_rt`;
+- integers within the i64 range, nodes, relationships, points whose coordinates are f32 (a point's `latitude`/`longitude` are stored as f32, so a JS value is narrowed on the way back: `fromJs_point`, `point_lat_0_1`): `int_roundtrip`, `node_rt`, `rel_rt`, `point_rt`;
 - datetimes whose millisecond value fits a JS `Date` (`|ts * 1000| ≤ 8.64e15`): `datetime_rt`. Beyond that `new Date(ms)` is invalid and the value does not round-trip;
 - floats: `float_rt_iff`; `-0.0` stays a float (`neg_zero_rt`);
 - vectors, including ones holding ±inf: `vecf32_rt`, `vecf32_inf_rt`;
 - maps with a key named `constructor`: `constructor_key_roundtrips`.
 
-A few changes are shared with C and are not bugs: an integral float comes back as an integer (`integral_float_becomes_int`), a `__proto__` key is dropped (`proto_key_dropped`), and array-index keys come first (`index_keys_first`). An object holding both `a` and its escaped form `__falkor_esc_a` gives one key `a`, in its first place, with the last value (`fromJs_dup_key_last_wins`; `lastWins` models `OrderMap::from_iter`, #4162).
+A few changes are shared with C and are not bugs: an integral float comes back as an integer (`integral_float_becomes_int`), a `__proto__` key is dropped (`proto_key_dropped`), and array-index keys come first, ascending by value, then the other keys in insertion order, as `obj.keys()` lists them (`index_keys_first`, `index_keys_ascending`, `fromJs_map_key_order`). An object holding both `a` and its escaped form `__falkor_esc_a` gives one key `a`, in its first place, with the last value (`fromJs_dup_key_last_wins`; `lastWins` models `OrderMap::from_iter`, #4162).
 
 **4. Can a deep or cyclic value crash the server through a UDF?**
 
@@ -152,7 +152,7 @@ The four AXIOMATISED rows are FFI: `extract_vector_f64`, `extract_vector_i64` an
 
 ## What the model does not cover
 
-- **Floating point.** f64 is abstract: only `==`, `<`, `floor`, `abs < 2^53` and `is_finite` are modelled. Path weights and costs are exact non-negative naturals. Rounding, NaN and inf (which Rust filters with `is_finite`) and negative weights are outside the model; negative weights are a documented precondition in C too.
+- **Floating point.** f64 is abstract (a non-integral value carries its bit pattern, which is what the f32 narrowing of a point's coordinates, `F64.narrow32`, rounds): only `==`, `<`, `floor`, `abs < 2^53` and `is_finite` are modelled. Path weights and costs are exact non-negative naturals. Rounding, NaN and inf (which Rust filters with `is_finite`) and negative weights are outside the model; negative weights are a documented precondition in C too.
 - **`pathCount ≥ 2`** completeness assumes `BoundMono`.
 - **LAGraph** is trusted: WCC/CDLP output is a dense vector of indices below n, the MSF component vector is dense, and pageRank rejects n = 0. These are hypotheses, not Lean axioms.
 - **QuickJS** behaviour is assumed: `__proto__` never becomes an own key, array-index keys list first, `JS_IsDate`/`JS_IsRegExp` test the internal class, `new Date(ms)` is NaN beyond ±8.64e15 ms.

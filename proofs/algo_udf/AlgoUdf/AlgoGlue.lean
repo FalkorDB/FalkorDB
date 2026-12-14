@@ -10,12 +10,65 @@ open AlgoUdf
 
 def newMsg : List Nat := List.replicate 256 0
 
-/-- `CStr::from_ptr(..).to_string_lossy()`: the bytes before the first NUL. -/
-def msgToString (m : List Nat) : List Nat := m.takeWhile (· ≠ 0)
+/-- `CStr::from_ptr`: the bytes before the first NUL. -/
+def msgBytes (m : List Nat) : List Nat := m.takeWhile (· ≠ 0)
+
+/-- Number of leading bytes that continue a UTF-8 sequence: the first must lie in `[lo, hi]`, the
+later ones in `[0x80, 0xBF]`; at most `n`. -/
+def contCount : Nat → Nat → Nat → List Nat → Nat
+  | 0, _, _, _ => 0
+  | _ + 1, _, _, [] => 0
+  | n + 1, lo, hi, c :: cs => if lo ≤ c ∧ c ≤ hi then 1 + contCount n 0x80 0xBF cs else 0
+
+/-- Lead byte ↦ (continuation bytes, allowed range of the first one): the well-formed UTF-8 table
+(no overlong forms, no surrogates, nothing above U+10FFFF). -/
+def utf8Lead (b : Nat) : Option (Nat × Nat × Nat) :=
+  if 0xC2 ≤ b ∧ b ≤ 0xDF then some (1, 0x80, 0xBF)
+  else if b = 0xE0 then some (2, 0xA0, 0xBF)
+  else if b = 0xED then some (2, 0x80, 0x9F)
+  else if 0xE1 ≤ b ∧ b ≤ 0xEF then some (2, 0x80, 0xBF)
+  else if b = 0xF0 then some (3, 0x90, 0xBF)
+  else if b = 0xF4 then some (3, 0x80, 0x8F)
+  else if 0xF1 ≤ b ∧ b ≤ 0xF3 then some (3, 0x80, 0xBF)
+  else none
+
+/-- Code point of a well-formed sequence `b :: cs` with `n` continuation bytes. -/
+def utf8Decode (b : Nat) (n : Nat) (cs : List Nat) : Nat :=
+  cs.foldl (fun acc c => acc * 64 + c % 64) (b % (2 ^ (6 - n)))
+
+def lossyAux : Nat → List Nat → List Char
+  | 0, _ => []
+  | _ + 1, [] => []
+  | fuel + 1, b :: rest =>
+    if b < 0x80 then Char.ofNat b :: lossyAux fuel rest
+    else match utf8Lead b with
+      | none => '\uFFFD' :: lossyAux fuel rest
+      | some (n, lo, hi) =>
+        let k := contCount n lo hi rest
+        if k = n then Char.ofNat (utf8Decode b n (rest.take n)) :: lossyAux fuel (rest.drop n)
+        else '\uFFFD' :: lossyAux fuel (rest.drop k)
+
+/-- `String::from_utf8_lossy`: each maximal ill-formed prefix of a sequence (and each stray byte)
+becomes one U+FFFD. -/
+def lossyUtf8 (bs : List Nat) : List Char := lossyAux bs.length bs
+
+/-- `CStr::from_ptr(..).to_string_lossy()`. -/
+def msgToString (m : List Nat) : List Char := lossyUtf8 (msgBytes m)
 
 theorem msgToString_new : msgToString newMsg = [] := by decide
 
-theorem msgToString_prefix (m : List Nat) : ∃ rest, m = msgToString m ++ rest ∧
+/-- ASCII passes through, a valid sequence decodes (`é`), one stray byte is one U+FFFD. -/
+theorem msgToString_ascii : msgToString [0x61, 0x62, 0, 0x63] = ['a', 'b'] := by decide
+theorem msgToString_valid : msgToString [0xC3, 0xA9, 0xF0, 0x9F, 0x92, 0x96, 0] = ['\u00E9', Char.ofNat 0x1F496] := by decide
+theorem msgToString_stray : msgToString [0x61, 0xFF, 0x62] = ['a', '\uFFFD', 'b'] := by decide
+/-- A truncated 3-byte sequence is one U+FFFD (maximal prefix), not one per byte. -/
+theorem msgToString_truncated : msgToString [0xE2, 0x82, 0x62] = ['\uFFFD', 'b'] := by decide
+/-- A surrogate encoding is ill-formed: one U+FFFD per byte. -/
+theorem msgToString_surrogate : msgToString [0xED, 0xA0, 0x80] = ['\uFFFD', '\uFFFD', '\uFFFD'] := by decide
+/-- Bytes after the first NUL are not read. -/
+theorem msgToString_stops_at_nul : msgToString [0x61, 0, 0xFF] = ['a'] := by decide
+
+theorem msgBytes_prefix (m : List Nat) : ∃ rest, m = msgBytes m ++ rest ∧
     (rest = [] ∨ rest.head? = some 0) := by
   refine ⟨m.dropWhile (· ≠ 0), (List.takeWhile_append_dropWhile).symm, ?_⟩
   induction m with
