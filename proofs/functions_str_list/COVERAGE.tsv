@@ -3,8 +3,8 @@ graph/src/runtime/functions/string.rs	register	31	PROVEN	Misc.stringRegistered: 
 graph/src/runtime/functions/string.rs	intern	36	PROVEN	Misc.intern (Pool structure): intern_id || Pool.intern_eq discharged: rustPool (StringPool::intern by-content lookup), intern_id_rust
 graph/src/runtime/functions/string.rs	substring	54	PROVEN	substring2_spec, substring3_spec, substring3_agrees_C
 graph/src/runtime/functions/string.rs	split	105	PROVEN	split_agrees_C, splitAux_eq_cSplit
-graph/src/runtime/functions/string.rs	string_to_lower	138	PROVEN	toLower_total, toLower_accepts_replacement, case_agrees_C_if_simple, case_size_preserved_if_simple; BUG D fixed by #2953
-graph/src/runtime/functions/string.rs	string_to_upper	154	PROVEN	toLower_total, case_agrees_C_if_simple (same caseRust model); BUG D fixed by #2953
+graph/src/runtime/functions/string.rs	string_to_lower	138	PROVEN	toLower_total, toLower_noSigma, toLower_accepts_replacement, toLower_lone_sigma, toLower_final_sigma, toLower_initial_sigma, toLower_medial_sigma (Σ -> ς at the end of a word: caseRustLower, with `Cased`/`Case_Ignorable` as parameters), lower_agrees_C_if_simple (premise: no Σ in the string); BUG D fixed by #2953
+graph/src/runtime/functions/string.rs	string_to_upper	154	PROVEN	toUpper_total, toUpper_accepts_replacement, case_agrees_C_if_simple, case_size_preserved_if_simple (caseRust: pointwise); BUG D fixed by #2953
 graph/src/runtime/functions/string.rs	string_replace	174	PROVEN	Misc.stringReplace/strReplace/replaceNE: strReplace_self, replaceNE_self, stringReplace_null; earlier: replaceRust, replace_examples, cReplace_empty_breaks_utf8
 graph/src/runtime/functions/string.rs	string_left	197	PROVEN	left_agrees_C, left_right_spec
 graph/src/runtime/functions/string.rs	string_ltrim	220	PROVEN	ltrim_idem, ltrim_head

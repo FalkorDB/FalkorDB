@@ -1505,30 +1505,101 @@ theorem replace_examples :
 
 /-! ### `toLower` / `toUpper` (`string.rs`)
 
-`caseMap` abstracts Unicode case mapping. Rust uses std's *full* mapping
-(`char::to_lowercase` may yield several code points, and `str::to_lowercase`
-applies the final-sigma rule); C uses utf8proc's *simple* one-to-one mapping.
-C errors only on invalid byte sequences, which a Rust `String` cannot contain.
+The per-character case tables are abstract, as parameters (no axiom): `full : Char → Str` is
+std's *full* mapping (`char::to_lowercase` / `to_uppercase` may yield several code points), and
+`cased`, `ign` are `char::is_cased` and `char::is_case_ignorable` (the Unicode `Cased` and
+`Case_Ignorable` properties). C uses utf8proc's *simple* one-to-one mapping. C errors only on
+invalid byte sequences, which a Rust `String` cannot contain.
 
-Rust maps every string (`caseRust`; an earlier version errored whenever U+FFFD occurred). -/
+`str::to_uppercase` is pointwise (`caseRust`). `str::to_lowercase` is pointwise except for
+U+03A3 `Σ`, the one context-dependent mapping std hard-codes (`map_uppercase_sigma`, alloc
+`str.rs`): `Σ` lowercases to the final `ς` when it is preceded by a cased letter (skipping
+case-ignorable characters) and not followed by one, else to `σ` (`caseRustLower`). Only this
+Greek rule is modelled, not Unicode's other context-sensitive casing. -/
 
-/-- Main (`string.rs`): `s.to_lowercase()` / `s.to_uppercase()`. -/
+/-- `str::to_uppercase` (`string.rs`): the full mapping of each character. -/
 def caseRust (full : Char → Str) (s : Str) : SOut := .ok (s.flatMap full)
+
+/-- `case_ignorable_then_cased` (alloc `str.rs`): skip the case-ignorable characters; the next
+one, if any, must be cased. -/
+def ciThenCased (cased ign : Char → Bool) : Str → Bool
+  | [] => false
+  | c :: r => if ign c then ciThenCased cased ign r else cased c
+
+/-- `str::to_lowercase`'s loop: `before` is the already-read prefix, nearest character first
+(`from[..i].chars().rev()`), and the rest is `from[i + 2..]`. -/
+def lowerGo (full : Char → Str) (cased ign : Char → Bool) (before : Str) : Str → Str
+  | [] => []
+  | c :: r =>
+    (if c = 'Σ' then
+      (if ciThenCased cased ign before && !ciThenCased cased ign r then ['ς'] else ['σ'])
+     else full c) ++ lowerGo full cased ign (c :: before) r
+
+/-- Main (`string.rs`): `s.to_lowercase()`. -/
+def caseRustLower (full : Char → Str) (cased ign : Char → Bool) (s : Str) : SOut :=
+  .ok (lowerGo full cased ign [] s)
 
 def caseC (simple : Char → Char) (s : Str) : SOut := .ok (s.map simple)
 
 /-- **Bug D fixed.** Main never errors: every string, including one holding
 U+FFFD, is case-mapped (`toLower('A�')` → `'a�'`, as C). -/
-theorem toLower_total (full : Char → Str) (s : Str) :
+theorem toLower_total (full : Char → Str) (cased ign : Char → Bool) (s : Str) :
+    caseRustLower full cased ign s = .ok (lowerGo full cased ign [] s) := rfl
+
+theorem toUpper_total (full : Char → Str) (s : Str) :
     caseRust full s = .ok (s.flatMap full) := rfl
 
-theorem toLower_accepts_replacement (full : Char → Str) :
+theorem lowerGo_noSigma (full : Char → Str) (cased ign : Char → Bool) (s : Str)
+    (hs : 'Σ' ∉ s) : ∀ before, lowerGo full cased ign before s = s.flatMap full := by
+  induction s with
+  | nil => intro before; rfl
+  | cons c t ih =>
+    intro before
+    have hc : c ≠ 'Σ' := fun h => hs (h ▸ List.mem_cons_self)
+    have ht : 'Σ' ∉ t := fun h => hs (List.mem_cons_of_mem _ h)
+    simp only [lowerGo, hc, ↓reduceIte, List.flatMap_cons, ih ht]
+
+/-- Without a `Σ`, `toLower` is the pointwise full mapping. -/
+theorem toLower_noSigma (full : Char → Str) (cased ign : Char → Bool) (s : Str) (hs : 'Σ' ∉ s) :
+    caseRustLower full cased ign s = .ok (s.flatMap full) := by
+  simp [caseRustLower, lowerGo_noSigma full cased ign s hs]
+
+theorem toLower_accepts_replacement (full : Char → Str) (cased ign : Char → Bool) :
+    caseRustLower full cased ign ['A', '�'] = .ok (full 'A' ++ full '�') := by
+  simp [caseRustLower, lowerGo, ciThenCased]
+
+theorem toUpper_accepts_replacement (full : Char → Str) :
     caseRust full ['A', '�'] = .ok (full 'A' ++ full '�') := by
   simp [caseRust]
 
+/-- **A lone `Σ` lowercases to `σ`** (nothing precedes it), for every case table. -/
+theorem toLower_lone_sigma (full : Char → Str) (cased ign : Char → Bool) :
+    caseRustLower full cased ign ['Σ'] = .ok ['σ'] := by
+  simp [caseRustLower, lowerGo]
+
+/-- **Final sigma**: `toLower('ΑΣ') = 'ας'`. `Α` (U+0391) is cased, not case-ignorable, and
+lowercases to `α` (the three premises are facts about the Unicode data the abstract tables stand
+for); nothing follows the `Σ`, so it is word-final. -/
+theorem toLower_final_sigma (full : Char → Str) (cased ign : Char → Bool)
+    (hc : cased 'Α' = true) (hi : ign 'Α' = false) (hf : full 'Α' = ['α']) :
+    caseRustLower full cased ign ['Α', 'Σ'] = .ok ['α', 'ς'] := by
+  simp [caseRustLower, lowerGo, ciThenCased, hc, hi, hf]
+
+/-- `toLower('ΣΑ') = 'σα'`: nothing precedes the `Σ`, so it is not word-final. -/
+theorem toLower_initial_sigma (full : Char → Str) (cased ign : Char → Bool)
+    (hf : full 'Α' = ['α']) :
+    caseRustLower full cased ign ['Σ', 'Α'] = .ok ['σ', 'α'] := by
+  simp [caseRustLower, lowerGo, ciThenCased, hf]
+
+/-- `toLower('ΑΣΑ') = 'ασα'`: a cased letter follows, so the `Σ` is medial. -/
+theorem toLower_medial_sigma (full : Char → Str) (cased ign : Char → Bool)
+    (hc : cased 'Α' = true) (hi : ign 'Α' = false) (hf : full 'Α' = ['α']) :
+    caseRustLower full cased ign ['Α', 'Σ', 'Α'] = .ok ['α', 'σ', 'α'] := by
+  simp [caseRustLower, lowerGo, ciThenCased, hc, hi, hf]
+
 /-- Main agrees with C on every string whenever the full mapping is the simple
-one (no multi-code-point or context-dependent mappings); in particular on
-strings holding U+FFFD, where pre-#2953 Rust errored. -/
+one (no multi-code-point mappings); in particular on
+strings holding U+FFFD, where pre-#2953 Rust errored. This is `toUpper`. -/
 theorem case_agrees_C_if_simple (simple : Char → Char) (s : Str) :
     caseRust (fun c => [simple c]) s = caseC simple s := by
   simp only [caseRust, caseC]
@@ -1536,6 +1607,13 @@ theorem case_agrees_C_if_simple (simple : Char → Char) (s : Str) :
   induction s with
   | nil => rfl
   | cons c t ih => simp [List.flatMap_cons, ih]
+
+/-- `toLower` agrees with C's simple mapping on every string without a `Σ`. (With a `Σ` it does
+not in general: C maps it to `σ` everywhere, Rust to `ς` at the end of a word; the premise
+`'Σ' ∉ s` is needed.) -/
+theorem lower_agrees_C_if_simple (simple : Char → Char) (cased ign : Char → Bool) (s : Str)
+    (hs : 'Σ' ∉ s) : caseRustLower (fun c => [simple c]) cased ign s = caseC simple s := by
+  rw [toLower_noSigma _ cased ign s hs, ← case_agrees_C_if_simple]; rfl
 
 /-- If the full mapping were one-to-one, `size` would be preserved as in C;
 it is not (`'ß' ↦ "SS"`), so `size(toUpper('ß'))` is 2 in Rust and 1 in C.
