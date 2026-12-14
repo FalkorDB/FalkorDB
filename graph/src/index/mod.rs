@@ -82,10 +82,11 @@ use redisearch::{
     RediSearch_CreateIndexOptions, RediSearch_CreateVecSimNode, RediSearch_DeleteDocument,
     RediSearch_DocumentAddFieldString, RediSearch_DocumentAddFieldVector, RediSearch_DropIndex,
     RediSearch_FreeDocument, RediSearch_FreeIndexOptions, RediSearch_GetResultsIterator,
-    RediSearch_IndexAddDocument, RediSearch_IndexClone, RediSearch_IndexOptionsSetFlags,
-    RediSearch_IndexOptionsSetGCPolicy, RediSearch_IndexOptionsSetLanguage,
-    RediSearch_IndexOptionsSetStopwords, RediSearch_IndexRelease, RediSearch_IterateQuery,
-    RediSearch_MemUsage, RediSearch_ResultsIteratorFree, RediSearch_ResultsIteratorGetScore,
+    RediSearch_IndexAddDocument, RediSearch_IndexClone, RediSearch_IndexHasWideSchema,
+    RediSearch_IndexOptionsSetFlags, RediSearch_IndexOptionsSetGCPolicy,
+    RediSearch_IndexOptionsSetLanguage, RediSearch_IndexOptionsSetStopwords,
+    RediSearch_IndexRelease, RediSearch_IterateQuery, RediSearch_MemUsage,
+    RediSearch_ResultsIteratorFree, RediSearch_ResultsIteratorGetScore,
     RediSearch_ResultsIteratorNext, RediSearch_TagFieldSetCaseSensitive,
     RediSearch_TagFieldSetSeparator, RediSearch_TextFieldSetWeight,
     RediSearch_VecSimTieredParams_Init, RediSearch_VectorFieldSetParams, SPEC_MAX_FIELD_ID,
@@ -959,33 +960,22 @@ impl Drop for OwnedIndex {
 /// `OwnedIndex` clones held by in-flight read iterators keep the memory
 /// alive until they are released).
 #[derive(Debug)]
-struct SpecHandle {
-    owned: std::mem::ManuallyDrop<OwnedIndex>,
-    /// Created with the wide schema encoding (`RSIDXOPT_WIDE_SCHEMA`), so it can take
-    /// fulltext fields past [`SPEC_WIDEFIELD_THRESHOLD`].
-    wide: bool,
-}
+struct SpecHandle(std::mem::ManuallyDrop<OwnedIndex>);
 
 impl SpecHandle {
-    const fn new(
-        owned: OwnedIndex,
-        wide: bool,
-    ) -> Self {
-        Self {
-            owned: std::mem::ManuallyDrop::new(owned),
-            wide,
-        }
+    const fn new(owned: OwnedIndex) -> Self {
+        Self(std::mem::ManuallyDrop::new(owned))
     }
 
     /// Raw handle for an FFI call. The returned pointer must not be stored.
     fn as_ptr(&self) -> *mut RSIndex {
-        self.owned.as_ptr()
+        self.0.as_ptr()
     }
 
     /// Acquire an additional strong reference; `None` if the spec was
     /// invalidated by a concurrent `DROP INDEX`.
     fn try_clone_ref(&self) -> Option<OwnedIndex> {
-        self.owned.try_clone()
+        self.0.try_clone()
     }
 }
 
@@ -999,7 +989,7 @@ impl Drop for SpecHandle {
         // The job owns the raw pointer through `DoomedSpec`, whose `Drop` frees, so a job
         // the pool never runs (no pool, or one shut down) frees on whichever thread drops
         // it: the old synchronous behaviour, never a leak and never a spawn during unload.
-        let owned = unsafe { std::mem::ManuallyDrop::take(&mut self.owned) };
+        let owned = unsafe { std::mem::ManuallyDrop::take(&mut self.0) };
         let doomed = DoomedSpec(owned.into_raw());
         mvcc_stats::record(Event::IndexSpecRetired);
         if let Err(job) = try_spawn(move || drop(doomed), Some(0)) {
@@ -1170,7 +1160,11 @@ impl Index {
     /// past [`SPEC_WIDEFIELD_THRESHOLD`]. `false` if there is no spec.
     #[must_use]
     pub fn has_wide_spec(&self) -> bool {
-        self.spec.as_ref().is_some_and(|h| h.wide)
+        // The flag is set when the spec is created and never changes, so reading it
+        // needs no lock.
+        self.spec
+            .as_ref()
+            .is_some_and(|h| unsafe { RediSearch_IndexHasWideSchema(h.as_ptr()) } != 0)
     }
 
     /// Raw spec handle for an FFI call (null if no index yet). Transient — the
@@ -1230,8 +1224,7 @@ impl Index {
             // now, and a statement never adds fulltext fields beyond 32 to a shared
             // narrow spec: it builds a fresh one (`Indexer::create_index`). Up to 32
             // the spec stays narrow, its postings byte for byte what they were.
-            let wide = self.fulltext_field_count() > SPEC_WIDEFIELD_THRESHOLD;
-            if wide {
+            if self.fulltext_field_count() > SPEC_WIDEFIELD_THRESHOLD {
                 RediSearch_IndexOptionsSetFlags(options, RSIDXOPT_WIDE_SCHEMA);
             }
 
@@ -1265,7 +1258,7 @@ impl Index {
                 clabel.as_ptr().cast::<c_char>(),
                 options,
             ))
-            .map(|owned| Arc::new(SpecHandle::new(owned, wide)));
+            .map(|owned| Arc::new(SpecHandle::new(owned)));
             assert!(self.spec.is_some(), "RediSearch_CreateIndex returned null");
 
             RediSearch_FreeIndexOptions(options);

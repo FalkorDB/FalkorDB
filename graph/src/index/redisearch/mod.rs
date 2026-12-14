@@ -351,6 +351,10 @@ unsafe extern "C" {
     pub fn RediSearch_IndexGetLanguage(arg1: *mut RSIndex) -> *const ::std::os::raw::c_char;
 }
 unsafe extern "C" {
+    /// Nonzero if the spec was created with [`RSIDXOPT_WIDE_SCHEMA`].
+    pub fn RediSearch_IndexHasWideSchema(idx: *mut RSIndex) -> ::std::os::raw::c_int;
+}
+unsafe extern "C" {
     #[doc = " Create a new field in the index"]
     #[doc = " @param idx the index"]
     #[doc = " @param name the name of the field"]
