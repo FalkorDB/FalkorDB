@@ -232,12 +232,13 @@ structure Pending where
   stagedLabelsRemoved : Nat := 0
 deriving Repr
 
-/-- `Pending::effects_count` (`runtime/pending.rs`), term for term.
+/-- `Pending::effects_count` (`runtime/pending.rs`), term for term (`created_rel_types.len()` is the
+    number of staged relationships: the sum of the id-list lengths of `createdRelTypes`).
     Since #3461 (f203972c5) a cancelled node or relationship counts twice (its
     create and its delete); since #3459 `staged_labels_removed` is added. Note
     what is still **not** summed: the schema registered since `baseline`. -/
 def effectsCount (p : Pending) : Nat :=
-  p.createdNodes.length + p.createdRelTypes.length + p.deletedNodes.length
+  p.createdNodes.length + (p.createdRelTypes.map (fun q => q.2.length)).sum + p.deletedNodes.length
   + p.deletedRels.length
   + 2 * p.cancelledNodes.length + 2 * p.cancelledRels.length
   + p.newNodesAttrs.length + p.existingNodesAttrs.length
@@ -298,7 +299,7 @@ def commitShips (p : Pending) (g : Schema) : List Rec :=
 
 /-! ## What the gate drops -/
 
-theorem sum_zero_nil : ∀ l : List (Nat × List Nat),
+theorem sum_zero_nil {α : Type} : ∀ l : List (α × List Nat),
     (l.map (fun q => q.2.length)).sum = 0 → ∀ q ∈ l, q.2 = [] := by
   intro l
   induction l with
@@ -323,7 +324,9 @@ theorem gate_zero_stream (p : Pending) (g : Schema) (h : effectsCount p = 0) :
     forEachRecord p g = schemaAdditions g p.baseline ++ digestCancelled p g := by
   unfold effectsCount at h
   have h1 : p.createdNodes = [] := List.eq_nil_of_length_eq_zero (by omega)
-  have h2 : p.createdRelTypes = [] := List.eq_nil_of_length_eq_zero (by omega)
+  have h2 := sum_zero_nil p.createdRelTypes (by omega)
+  have hc : p.createdRelTypes.filter (fun q => !q.2.isEmpty) = [] := by
+    rw [List.filter_eq_nil_iff]; intro q hq; simp [h2 q hq]
   have h3 : p.deletedNodes = [] := List.eq_nil_of_length_eq_zero (by omega)
   have h4 : p.deletedRels = [] := List.eq_nil_of_length_eq_zero (by omega)
   have h11 : p.cancelledNodes = [] := List.eq_nil_of_length_eq_zero (by omega)
@@ -336,7 +339,7 @@ theorem gate_zero_stream (p : Pending) (g : Schema) (h : effectsCount p = 0) :
     rw [List.filter_eq_nil_iff]; intro q hq; simp [h9 q hq]
   have hr : p.removeLabels.filter (fun q => !q.2.isEmpty) = [] := by
     rw [List.filter_eq_nil_iff]; intro q hq; simp [h10 q hq]
-  simp [forEachRecord, h1, h2, h3, h4, h6, h8, hr]
+  simp [forEachRecord, h1, hc, h3, h4, h6, h8, hr]
   exact fun a b hm => h9 (a, b) hm
 
 /-- Soundness of the gate, stated the way a fix would need it: the commit ships
@@ -394,6 +397,11 @@ theorem gate_drops_schema_only :
     commitShips pSchemaOnly gSchemaOnly = [] := by
   refine ⟨rfl, ?_, rfl⟩
   decide
+
+/-- `created_rel_types` maps each staged relationship id to its type, so the count has one term
+per relationship, not per type: two relationships of one type count 2. -/
+theorem effectsCount_per_relationship :
+    effectsCount { pSchemaOnly with createdRelTypes := [("T0", [0, 1])] } = 2 := by decide
 
 /-! ### Why a dropped payload is a divergence and not a no-op
 
