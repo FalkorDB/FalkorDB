@@ -40,6 +40,9 @@ pub struct Doc {
     pub terms: Vec<DocTerm>,
     pub max_freq: u32,
     pub tokens: u32,
+    /// SPIKE P18, phrases verified against the text: the text, which the version keeps by entity
+    /// as the graph's attribute store would.
+    pub text: Option<Arc<str>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

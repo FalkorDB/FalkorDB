@@ -217,6 +217,8 @@ pub struct BufVersion {
     /// P16: private heads, one per writer commit, newer than `head`, oldest first. The folder
     /// replays them into `head`.
     pub pending: Arc<Vec<Arc<Layer>>>,
+    /// P18, phrases verified against the text: each live document's text by entity.
+    pub texts: imbl::OrdMap<u64, Arc<str>>,
 }
 
 impl BufVersion {
@@ -290,7 +292,7 @@ impl BufVersion {
         scored: bool,
         want: Want,
     ) -> Hits {
-        let Some(plan) = plan(
+        let Some(mut plan) = plan(
             query,
             self.live_documents(),
             self.lengths.total,
@@ -299,6 +301,9 @@ impl BufVersion {
         ) else {
             return Hits::new();
         };
+        if matches!(crate::index::falkordb::text::spike_phrase(), 1 | 3) {
+            plan.texts = Some(self.texts.clone());
+        }
         let mut out = Hits::new();
         // P16: the private heads come after the head, each newer than the one before.
         let layers: Vec<&Layer> = self.layers().collect();
@@ -454,6 +459,7 @@ impl BufStore {
                 live_correction: 0,
                 lengths: Lengths::default(),
                 pending: Arc::new(Vec::new()),
+                texts: imbl::OrdMap::new(),
             }),
             lock: Mutex::new(()),
             seal_tokens,
@@ -655,7 +661,19 @@ impl BufStore {
         let ids = next.ids;
         let bm25 = spike_bm25();
         assert!(!bm25 || ids == IDS_ENTITY, "P9 scores BM25 on the buffered tree by entity ids only");
+        let verify = matches!(crate::index::falkordb::text::spike_phrase(), 1 | 3);
         for change in changes {
+            if verify {
+                assert_eq!(ids, IDS_ENTITY, "P18 verifies phrases by entity");
+                match change.new.as_ref().and_then(|(document, _)| document.text.clone()) {
+                    Some(text) => {
+                        next.texts.insert(change.id, text);
+                    }
+                    None => {
+                        next.texts.remove(&change.id);
+                    }
+                }
+            }
             if ids == IDS_ENTITY {
                 if bm25 {
                     let mut clock = Instant::now();

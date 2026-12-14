@@ -84,6 +84,8 @@ pub const DICT: char = '\u{4}';
 pub const POSITIONS: char = '\u{5}';
 /// The namespace of the terms a stem or a phonetic code is indexed from.
 pub const VARIANTS: char = '\u{6}';
+/// SPIKE P18: namespace of adjacent-word-pair keys, `\x07first second`.
+pub const PAIR: char = '\u{7}';
 /// Ends a term in a staged key, before its frequencies.
 pub const TERM_END: char = '\0';
 
@@ -341,6 +343,10 @@ impl TextIndex {
         }
         for (code, &tf) in &terms.phonetic {
             push(Some(PHONETIC), code, tf * token_w);
+        }
+        // SPIKE P18: adjacent pairs; they count in neither the length nor the maximum.
+        for (pair, &tf) in &terms.pairs {
+            push(None, pair, tf * token_w);
         }
         // One staged key per term holds all its positions; the column applies each as a tuple.
         // A change removes before it adds, so a position the old and new values share stays.
@@ -632,6 +638,40 @@ pub fn spike_set_length_in_posting(on: bool) {
 
 pub fn spike_length_in_posting() -> bool {
     SPIKE_LENGTH_IN_POSTING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// SPIKE P18: how phrases are answered when no positions are stored. 0: not at all (P11);
+/// 1 `verify`: as an AND of their words, each candidate checked against its text at the version
+/// read; 2 `pairs`: through a key per adjacent word pair, indexed besides the words (exact for
+/// two words, a superset for more); 3 `pairs-verify`: pairs, and phrases of three words or more
+/// checked against the text.
+static SPIKE_PHRASE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub fn spike_set_phrase(mode: u8) {
+    SPIKE_PHRASE.store(mode, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn spike_phrase() -> u8 {
+    SPIKE_PHRASE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// SPIKE P18: whether adjacent word pairs are indexed.
+pub fn spike_phrase_pairs() -> bool {
+    spike_phrase() >= 2
+}
+
+/// SPIKE P18: the key of the adjacent pair `first second`.
+#[must_use]
+pub fn pair_key(
+    first: &str,
+    second: &str,
+) -> String {
+    let mut key = String::with_capacity(first.len() + second.len() + 2);
+    key.push(PAIR);
+    key.push_str(first);
+    key.push(' ');
+    key.push_str(second);
+    key
 }
 
 /// SPIKE P17: the code a posting carries for a document of `length` raw tokens.

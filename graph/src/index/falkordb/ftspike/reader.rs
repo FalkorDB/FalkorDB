@@ -13,10 +13,12 @@
 //! `frequency * idf / maximum frequency of the document`. There is no score bound per block, so a
 //! limit by score ([`top_by_score`]) still visits every match and only keeps `k`.
 
+use std::sync::Arc;
+
 use arcstr::ArcStr;
 
 use super::{DeleteSet, Lengths, spike_slots};
-use crate::index::falkordb::text::spike_length_in_posting;
+use crate::index::falkordb::text::{TextConfig, pair_key, spike_length_in_posting, spike_phrase};
 use super::backends::{Backend, FwdOps, PostOps, TermsOps};
 use super::maintenance::{ContainerData, Head, Version};
 use super::query::Query;
@@ -278,6 +280,14 @@ pub trait Place {
         &self,
         id: u64,
     ) -> u32;
+    /// P18: the text of document `id` of this place, from the version's texts by entity.
+    fn phrase_text(
+        &self,
+        id: u64,
+        texts: &imbl::OrdMap<u64, Arc<str>>,
+    ) -> Option<Arc<str>> {
+        texts.get(&id).cloned()
+    }
     /// The last step over a union's live hits, ascending: the norms when scored. P8: a place
     /// that addresses documents by slot also puts the entity id in place of the slot here, from
     /// the row the norm is in. Returns whether it did.
@@ -383,6 +393,15 @@ impl Place for SegmentPlace<'_> {
             return self.segment.rows()[id as usize].tokens;
         }
         self.segment.document_statistics(id).map_or(0, |(_, tokens)| tokens)
+    }
+
+    fn phrase_text(
+        &self,
+        id: u64,
+        texts: &imbl::OrdMap<u64, Arc<str>>,
+    ) -> Option<Arc<str>> {
+        let entity = if spike_slots() { self.segment.rows()[id as usize].entity } else { id };
+        texts.get(&entity).cloned()
     }
 
     fn close(
@@ -507,6 +526,14 @@ impl<B: Backend> Place for HeadPlace<'_, B> {
         id: u64,
     ) -> u32 {
         self.head.forward.get(id).expect("held").tokens
+    }
+
+    fn phrase_text(
+        &self,
+        id: u64,
+        _texts: &imbl::OrdMap<u64, Arc<str>>,
+    ) -> Option<Arc<str>> {
+        self.head.forward.get(id).expect("held").text.clone()
     }
 
     fn norm(
@@ -865,6 +892,8 @@ pub enum Plan {
     Phrase {
         tokens: Weighted,
         order: Vec<usize>,
+        /// P18, pairs indexed: the keys of the adjacent pairs, rarest first.
+        pairs: Vec<String>,
     },
 }
 
@@ -872,6 +901,8 @@ pub enum Plan {
 pub struct Planned {
     pub plan: Plan,
     pub scorer: Scorer,
+    /// P18, phrases verified against the text: the version's texts by entity.
+    pub texts: Option<imbl::OrdMap<u64, Arc<str>>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -915,6 +946,7 @@ pub fn plan(
     Some(Planned {
         plan,
         scorer,
+        texts: None,
     })
 }
 
@@ -949,9 +981,22 @@ fn plan_shape(
             }
             let mut order: Vec<usize> = (0..tokens.len()).collect();
             order.sort_by_key(|&slot| sizes[slot]);
+            let mut pairs: Vec<(u64, String)> = Vec::new();
+            if spike_phrase() >= 2 {
+                for words in tokens.windows(2) {
+                    let key = pair_key(&words[0], &words[1]);
+                    let held = df(&key);
+                    if held == 0 {
+                        return None;
+                    }
+                    pairs.push((held, key));
+                }
+                pairs.sort();
+            }
             Some(Plan::Phrase {
                 tokens: tokens.iter().zip(&sizes).map(|(token, &size)| (token.clone(), idf(live, size))).collect(),
                 order,
+                pairs: pairs.into_iter().map(|(_, key)| key).collect(),
             })
         }
     }
@@ -1116,13 +1161,66 @@ pub fn evaluate<P: Place>(
         Plan::Phrase {
             tokens,
             order,
+            pairs,
         } => {
+            // P18: 0 positions; 1 an AND of the words, verified against the text; 2 the pairs'
+            // AND (exact for two words); 3 the pairs' AND, verified from three words on.
+            let mode = spike_phrase();
+            let verify = mode == 1 || (mode == 3 && tokens.len() > 2);
+            let words: Vec<&str> = tokens.iter().map(|(token, _)| token.as_str()).collect();
+            let in_text = |doc: u64| -> bool {
+                let texts = planned.texts.as_ref().expect("P18 verification needs the version's texts");
+                let text = place.phrase_text(doc, texts).expect("a live document has its text");
+                PHRASE_VERIFICATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                phrase_in_text(&text, &words)
+            };
             let mut cursors = Vec::with_capacity(tokens.len());
             for (token, idf) in tokens {
                 let Some(cursor) = place.cursor(token) else {
                     return;
                 };
                 cursors.push((cursor, *idf));
+            }
+            if mode >= 2 {
+                // Candidates from the pairs, rarest first; the words' cursors only score.
+                let mut pair_cursors = Vec::with_capacity(pairs.len());
+                for key in pairs {
+                    let Some(cursor) = place.cursor(key) else {
+                        return;
+                    };
+                    pair_cursors.push(cursor);
+                }
+                let mut doc = pair_cursors[0].doc();
+                'pair_candidates: while doc != u64::MAX && out.len() - start < limit {
+                    for cursor in &mut pair_cursors[1..] {
+                        let reached = if cursor.doc() < doc { cursor.advance(doc) } else { cursor.doc() };
+                        if reached > doc {
+                            doc = pair_cursors[0].advance(reached);
+                            continue 'pair_candidates;
+                        }
+                    }
+                    if !place.dead(doc) && (!verify || in_text(doc)) {
+                        let score = if scored {
+                            for (cursor, _) in &mut cursors {
+                                if cursor.doc() < doc {
+                                    cursor.advance(doc);
+                                }
+                                debug_assert_eq!(cursor.doc(), doc, "a document with a pair has both words");
+                            }
+                            let length = length(doc, cursors.iter().find_map(|(cursor, _)| cursor.length_here()));
+                            cursors
+                                .iter_mut()
+                                .map(|(cursor, idf)| scorer.term(cursor.weight(), *idf, length))
+                                .sum::<f64>()
+                                / norm(doc)
+                        } else {
+                            0.0
+                        };
+                        out.push((doc, score));
+                    }
+                    doc = pair_cursors[0].next();
+                }
+                return;
             }
             let mut positions: Vec<Vec<u32>> = vec![Vec::new(); tokens.len()];
             let lead = order[0];
@@ -1137,16 +1235,20 @@ pub fn evaluate<P: Place>(
                     }
                 }
                 if !place.dead(doc) {
-                    for (slot, (cursor, _)) in cursors.iter_mut().enumerate() {
-                        cursor.positions(&mut positions[slot]);
-                    }
-                    let adjacent = positions[0].iter().any(|&first| {
-                        positions
-                            .iter()
-                            .zip(first..)
-                            .skip(1)
-                            .all(|(next, want)| next.binary_search(&want).is_ok())
-                    });
+                    let adjacent = if verify {
+                        in_text(doc)
+                    } else {
+                        for (slot, (cursor, _)) in cursors.iter_mut().enumerate() {
+                            cursor.positions(&mut positions[slot]);
+                        }
+                        positions[0].iter().any(|&first| {
+                            positions
+                                .iter()
+                                .zip(first..)
+                                .skip(1)
+                                .all(|(next, want)| next.binary_search(&want).is_ok())
+                        })
+                    };
                     if adjacent {
                         let score = if scored {
                             let length = length(doc, cursors.iter().find_map(|(cursor, _)| cursor.length_here()));
@@ -1165,6 +1267,21 @@ pub fn evaluate<P: Place>(
             }
         }
     }
+}
+
+/// P18: candidates checked against their text, all searches together.
+pub static PHRASE_VERIFICATIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// P18: whether `words` occur adjacent and in order among `text`'s tokens, as the index would
+/// tokenize it (no stemming: a phrase matches exact words).
+fn phrase_in_text(
+    text: &str,
+    words: &[&str],
+) -> bool {
+    static CONFIGURATION: std::sync::OnceLock<Arc<TextConfig>> = std::sync::OnceLock::new();
+    let configuration = CONFIGURATION.get_or_init(|| Arc::new(TextConfig::new(None, None, None, None, false)));
+    let tokens = configuration.analyzer.tokens(text);
+    tokens.windows(words.len()).any(|window| window.iter().zip(words).all(|(token, word)| token == word))
 }
 
 /// Close a search over several places (place `i`'s hits end at `ends[i]`): by id, and cut to
@@ -1207,7 +1324,7 @@ pub fn search_segments<B: Backend>(
     want: Want,
     terms_with_prefix: impl Fn(&B::Terms, &str) -> Vec<String>,
 ) -> Hits {
-    let Some(plan) = plan(
+    let Some(mut plan) = plan(
         query,
         version.live_documents,
         version.total_tokens,
@@ -1225,6 +1342,9 @@ pub fn search_segments<B: Backend>(
     ) else {
         return Hits::new();
     };
+    if matches!(spike_phrase(), 1 | 3) {
+        plan.texts = Some(version.texts.clone());
+    }
     if spike_slots() {
         return search_slots(version, &plan, scored, want);
     }

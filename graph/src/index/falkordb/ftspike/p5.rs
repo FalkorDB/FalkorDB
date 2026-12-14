@@ -41,8 +41,8 @@ use crate::index::falkordb::data_structures::cow_btree::{spike_fixed, spike_set_
 use crate::index::falkordb::text::analyzer::Analyzer;
 use crate::index::falkordb::text::query::{Column, search as tree_search, spike_search_no_slop};
 use crate::index::falkordb::text::{
-    SPIKE_STAGED, STEM, TEXT_FANOUT, TextConfig, TextIndex, decode_key, spike_positions,
-    spike_set_positions,
+    PAIR, SPIKE_STAGED, STEM, TEXT_FANOUT, TextConfig, TextIndex, decode_key, pair_key, spike_phrase,
+    spike_phrase_pairs, spike_positions, spike_set_phrase, spike_set_positions,
 };
 use crate::index::falkordb::tuples::EncodedTuples;
 use crate::runtime::value::Value;
@@ -114,6 +114,7 @@ fn doc_of(
         terms: Vec::with_capacity(by_term.len()),
         max_freq: 0,
         tokens: tokens.len() as u32,
+        text: None,
     };
     for (term, positions) in by_term {
         let freq = positions.len() as u32;
@@ -147,14 +148,25 @@ fn doc_without_positions(
         }
         *by_term.entry(token).or_default() += count;
     }
+    // P18: adjacent pairs, from the tokens in order (a second pass over the text).
+    if spike_phrase_pairs() {
+        let words = analyzer.tokens(text);
+        for pair in words.windows(2) {
+            *by_term.entry(pair_key(&pair[0], &pair[1])).or_default() += 1;
+        }
+    }
     let mut doc = Doc {
         terms: Vec::with_capacity(by_term.len()),
         max_freq: 0,
         tokens,
+        text: (spike_phrase() == 1 || spike_phrase() == 3).then(|| Arc::from(text)),
     };
     let empty: Box<[u32]> = Box::new([]);
     for (term, freq) in by_term {
-        doc.max_freq = doc.max_freq.max(freq);
+        // A pair counts in neither the length nor the maximum frequency.
+        if !term.starts_with(PAIR) {
+            doc.max_freq = doc.max_freq.max(freq);
+        }
         doc.terms.push(DocTerm {
             term: ArcStr::from(term),
             freq,
@@ -225,6 +237,10 @@ fn spec(
 
 const SHAPES: [&str; 7] = ["term-common", "term-rare", "and2", "and3", "or3", "phrase2", "prefix"];
 
+/// P18 (`FTP_P18_SHAPES=1`): longer phrases, and two-word phrases of short (common) and long
+/// (rare) words, drawn after [`SHAPES`] so the earlier queries stay the same.
+const P18_SHAPES: [&str; 4] = ["phrase3", "phrase4", "phrase2-common", "phrase2-rare"];
+
 /// A fixed query set drawn from `lines`: `per_shape` queries of each shape.
 fn query_set(
     analyzer: &Analyzer,
@@ -232,10 +248,22 @@ fn query_set(
     per_shape: usize,
     seed: u64,
 ) -> Vec<QuerySpec> {
+    query_set_with(analyzer, lines, per_shape, seed, env_u64("FTP_P18_SHAPES", 0) == 1)
+}
+
+/// [`query_set`], with the P18 shapes after the others when `p18`.
+fn query_set_with(
+    analyzer: &Analyzer,
+    lines: &[String],
+    per_shape: usize,
+    seed: u64,
+    p18: bool,
+) -> Vec<QuerySpec> {
     let mut rng = Rng(seed);
     let plain = |t: &String| t.len() >= 2 && t.len() <= 20 && t.bytes().all(|b| b.is_ascii_lowercase());
     let mut out = Vec::new();
-    for shape in SHAPES {
+    let extra: &[&str] = if p18 { &P18_SHAPES } else { &[] };
+    for shape in SHAPES.iter().chain(extra).copied() {
         let mut made = 0;
         while made < per_shape {
             let tokens = analyzer.tokens(&lines[rng.below(lines.len() as u64) as usize]);
@@ -280,6 +308,19 @@ fn query_set(
                 "phrase2" => {
                     let at = rng.below(tokens.len() as u64 - 1) as usize;
                     Shape::Phrase(vec![tokens[at].clone(), tokens[at + 1].clone()])
+                }
+                "phrase3" | "phrase4" => {
+                    let words = if shape == "phrase3" { 3 } else { 4 };
+                    let at = rng.below((tokens.len() - words + 1) as u64) as usize;
+                    Shape::Phrase(tokens[at..at + words].to_vec())
+                }
+                "phrase2-common" | "phrase2-rare" => {
+                    let fits = |word: &String| if shape == "phrase2-common" { word.len() <= 3 } else { word.len() >= 7 };
+                    let found = tokens.windows(2).position(|pair| fits(&pair[0]) && fits(&pair[1]));
+                    match found {
+                        Some(at) => Shape::Phrase(vec![tokens[at].clone(), tokens[at + 1].clone()]),
+                        None => continue,
+                    }
                 }
                 _ => match longest.filter(|t| t.len() >= 6) {
                     Some(t) => Shape::Prefix(t[..4].to_owned()),
@@ -2438,6 +2479,144 @@ fn ftp16_agree() {
     spike_set_positions(0);
 }
 
+/// P18: `FTP_PHRASE` = `verify`, `pairs` or `pairs-verify` (see `text::spike_set_phrase`); it
+/// needs `FTP_POSITIONS=none`. Returns the mode, 0 when unset.
+fn phrase_switch() -> u8 {
+    let mode = match std::env::var("FTP_PHRASE").as_deref() {
+        Ok("verify") => 1,
+        Ok("pairs") => 2,
+        Ok("pairs-verify") => 3,
+        Ok(other) => panic!("FTP_PHRASE={other}: verify, pairs or pairs-verify"),
+        Err(_) => 0,
+    };
+    assert!(mode == 0 || std::env::var("FTP_POSITIONS").as_deref() == Ok("none"), "FTP_PHRASE needs FTP_POSITIONS=none");
+    spike_set_phrase(mode);
+    mode
+}
+
+/// P18: phrases with no positions stored (`FTP_POSITIONS=none`, `FTP_PHRASE` = `verify`, `pairs` or
+/// `pairs-verify`), on the segment store (slots) and the buffered tree (entity ids), BM25 on. After
+/// every writer commit, while seals, merges and the tree's merges run, and once more at rest after
+/// each phase: every phrase query's hits against a scan of the live documents (a superset is
+/// counted, not failed, for `pairs` from three words on), and every hit's score against the
+/// document-only model. Also the document frequency of every phrase word and pair key, against
+/// a count over the live documents.
+#[test]
+#[ignore = "spike P18: needs FTB_CORPUS, FTP_POSITIONS=none and FTP_PHRASE"]
+fn ftp18_agree() {
+    let documents = env_u64("FTB_DOCS", 2_000) as usize;
+    let per_shape = env_u64("FTP_QUERIES", 8) as usize;
+    let lines = load_lines(documents * 3);
+    let configuration = config();
+    let analyzer = &configuration.analyzer;
+    let models: HashMap<u32, ModelDoc> =
+        lines.iter().enumerate().map(|(i, line)| (i as u32, model_doc(analyzer, line))).collect();
+    let mut queries = query_set_with(analyzer, &lines[..documents], per_shape, 11, true);
+    queries.retain(|query| matches!(query.model, Shape::Phrase(_)));
+    assert_eq!(no_positions_switch(&mut Vec::new()), 2, "P18 needs FTP_POSITIONS=none");
+    let mode = phrase_switch();
+    assert!(mode > 0, "P18 needs FTP_PHRASE");
+    // The pairs must exist before any document is analysed.
+    spike_set_bm25(true);
+    spike_set_fixed(true);
+    spike_set_blocked(true);
+    spike_set_delta_terms(true);
+    spike_set_merge_runs(true);
+    spike_set_slots(true);
+    let analysed: Vec<Option<Arc<Doc>>> = lines.iter().map(|line| doc_of(analyzer, line)).collect();
+    let seal_tokens = env_u64("FTP_SEAL_TOKENS", 4096) as usize;
+    let segments = SegmentSide::new(&[], seal_tokens, seal_tokens as f64 / 55.0, env_u64("FTP_K", 4) as usize, 2);
+    let buffered = BufferedSide::new(env_u64("FTP_HEAD_TOKENS", 4096) as usize);
+    let mut workload = Workload::new(&lines, documents * 3, 7);
+    let (mut commits, mut hits_compared, mut scores_compared, mut extra_hits, mut keys_compared) = (0u64, 0u64, 0u64, 0u64, 0u64);
+    let mut worst = 0.0f64;
+    let mut check = |workload: &Workload<'_>, at_rest: bool, commit: u64| {
+        if at_rest {
+            segments.rest();
+            buffered.rest();
+        }
+        let live: Vec<&Doc> = workload.live.iter().filter_map(|&id| analysed[workload.line_of[id as usize] as usize].as_deref()).collect();
+        let model = Bm25Model::new(live.iter().copied());
+        let segment_version = segments.store.snapshot();
+        let buffered_version = buffered.store.snapshot();
+        for query in &queries {
+            let Shape::Phrase(words) = &query.model else { unreachable!() };
+            let expected = workload.scan(analyzer, &models, query);
+            let exact = mode != 2 || words.len() == 2;
+            for (name, side) in [("segments", &segments as &dyn Side), ("buffered", &buffered as &dyn Side)] {
+                let mut found = side.search(query, Mode::Plain);
+                found.sort_unstable();
+                if exact {
+                    assert!(found == expected, "commit {commit}: {name} differs from the scan on {:?}: {} against {}", words, found.len(), expected.len());
+                } else {
+                    assert!(expected.iter().all(|id| found.binary_search(id).is_ok()), "commit {commit}: {name} misses a hit of {words:?}");
+                    extra_hits += (found.len() - expected.len()) as u64;
+                }
+                for (entity, score) in side.search_scored(query) {
+                    let document = analysed[workload.line_of[entity as usize] as usize].as_deref().expect("a hit is live");
+                    let want = model.score(&query.segment, document);
+                    let difference = (score - want).abs() / want.abs().max(1e-300);
+                    worst = worst.max(difference);
+                    assert!(difference <= 1e-9, "commit {commit}: {name} score of {entity} on {words:?}: {score} against {want}");
+                    scores_compared += 1;
+                }
+            }
+            hits_compared += expected.len() as u64;
+            let mut keys: Vec<String> = words.clone();
+            if mode >= 2 {
+                keys.extend(words.windows(2).map(|pair| pair_key(&pair[0], &pair[1])));
+            }
+            for key in &keys {
+                let want = model.holding.get(key).copied().unwrap_or(0);
+                assert_eq!(segment_version.document_frequency(key), want, "commit {commit}: segments document frequency of {key:?}");
+                assert_eq!(buffered_version.document_frequency(key), want, "commit {commit}: buffered document frequency of {key:?}");
+                keys_compared += 2;
+            }
+        }
+    };
+    let mut run = |workload: &mut Workload<'_>, kind: Kind, count: usize, per_commit: usize| {
+        for _ in 0..count {
+            let changes = workload.changes(kind, per_commit);
+            segments.commit(&changes);
+            buffered.commit(&changes);
+            commits += 1;
+            check(workload, false, commits);
+        }
+        check(workload, true, commits);
+    };
+    run(&mut workload, Kind::Create, documents / 2, 1);
+    run(&mut workload, Kind::Create, documents / 200, 100);
+    run(&mut workload, Kind::Update, documents / 4, 1);
+    run(&mut workload, Kind::Update, documents / 400, 100);
+    run(&mut workload, Kind::Delete, documents / 4, 1);
+    run(&mut workload, Kind::Delete, documents / 400, 100);
+    run(&mut workload, Kind::Create, documents / 4, 1);
+    drop(run);
+    drop(check);
+    let words: Vec<usize> = queries.iter().map(|query| match &query.model { Shape::Phrase(words) => words.len(), _ => 0 }).collect();
+    println!(
+        "P18AGREE phrase={} {commits} writer commits, each followed by a check (and one at rest after each phase): {} phrase queries ({} of two words, {} of three, {} of four); {hits_compared} hits identical to the scan on both sides{}; {scores_compared} BM25 scores equal to the document-only model (largest relative difference {worst:e}); {keys_compared} document frequencies of words and pairs equal to the live documents'; {} candidates verified against their text",
+        std::env::var("FTP_PHRASE").unwrap_or_default(),
+        queries.len(),
+        words.iter().filter(|&&n| n == 2).count(),
+        words.iter().filter(|&&n| n == 3).count(),
+        words.iter().filter(|&&n| n == 4).count(),
+        if mode == 2 { format!(" for two words, a superset from three on ({extra_hits} extra hits in all)") } else { String::new() },
+        super::reader::PHRASE_VERIFICATIONS.load(Ordering::Relaxed),
+    );
+    println!("P18AGREE {} {}; {} {}", segments.name(), segments.state(), buffered.name(), buffered.state());
+    drop(segments);
+    drop(buffered);
+    spike_set_phrase(0);
+    spike_set_positions(0);
+    spike_set_bm25(false);
+    spike_set_fixed(false);
+    spike_set_blocked(false);
+    spike_set_delta_terms(false);
+    spike_set_merge_runs(false);
+    spike_set_slots(false);
+}
+
 /// P11: `FTP_POSITIONS=none` (mode 2, no positions stored anywhere) or as built (mode 0). With
 /// none, the phrase queries are dropped: nothing can answer them.
 fn no_positions_switch(queries: &mut Vec<QuerySpec>) -> u8 {
@@ -3038,7 +3217,7 @@ impl Run<'_> {
                         loop {
                             for (m, (mode, _)) in side.modes().into_iter().enumerate() {
                                 for query in queries {
-                                    let shape = SHAPES.iter().position(|s| *s == query.shape).unwrap();
+                                    let shape = SHAPES.iter().chain(&P18_SHAPES).position(|s| *s == query.shape).unwrap();
                                     let clock = Instant::now();
                                     let found = side.search(query, mode);
                                     samples
@@ -3073,7 +3252,10 @@ impl Run<'_> {
             self.side.state()
         );
         let modes: Vec<&'static str> = side.modes().into_iter().map(|(_, name)| name).collect();
-        for (shape, shape_name) in SHAPES.iter().enumerate() {
+        for (shape, shape_name) in SHAPES.iter().chain(&P18_SHAPES).enumerate() {
+            if !queries.iter().any(|query| query.shape == *shape_name) {
+                continue;
+            }
             let mut hits: Vec<u64> = results[0].1.get(&shape).cloned().unwrap_or_default();
             hits.sort_unstable();
             for (m, mode_name) in modes.iter().enumerate() {
@@ -3651,7 +3833,8 @@ fn ftp5_measure() {
         Ok("none") => 2,
         _ => 0,
     };
-    if positions == 2 {
+    // P18: with a phrase mode the phrases stay.
+    if positions == 2 && phrase_switch() == 0 {
         queries.retain(|query| !matches!(query.model, Shape::Phrase(_)));
     }
     // The base documents, then every create and update takes the next line of the pool.

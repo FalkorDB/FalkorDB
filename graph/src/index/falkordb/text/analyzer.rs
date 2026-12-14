@@ -355,12 +355,20 @@ impl Analyzer {
         // SPIKE P11: with no positions stored, the token list is not kept; stems and codes are
         // taken once per distinct token, counted as often as it occurs.
         if super::spike_positions() == 2 {
+            let pairs = super::spike_phrase_pairs();
+            let mut previous = String::new();
             while let Some(token) = stream.next() {
                 match terms.exact.get_mut(token.text.as_str()) {
                     Some(count) => *count += 1,
                     None => {
                         terms.exact.insert(token.text.clone(), 1);
                     }
+                }
+                if pairs {
+                    if !previous.is_empty() {
+                        *terms.pairs.entry(super::pair_key(&previous, &token.text)).or_default() += 1;
+                    }
+                    previous.clone_from(&token.text);
                 }
             }
             if stem && self.stemmer.is_some() {
@@ -414,6 +422,8 @@ pub struct IndexedTerms {
     /// The tokens in order: token `i` is at position `i + 1`, as RediSearch numbers them (a stop
     /// word takes no position).
     pub tokens: Vec<String>,
+    /// SPIKE P18: adjacent word pairs as `\x07first second` keys, when pairs are indexed.
+    pub pairs: HashMap<String, u32>,
 }
 
 #[cfg(test)]

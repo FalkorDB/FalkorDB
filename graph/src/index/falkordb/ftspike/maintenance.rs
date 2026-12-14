@@ -516,6 +516,9 @@ pub struct Version<B: Backend> {
     pub pending: Arc<Vec<Arc<PrivateHead<B>>>>,
     /// P16: the private head the writer's fork is building (never published as such).
     pub building: Option<PrivateHead<B>>,
+    /// P18, phrases verified against the text: each live document's text by entity, as the
+    /// graph's attribute store would hold it in the same version.
+    pub texts: imbl::OrdMap<u64, Arc<str>>,
 }
 
 /// What an off-lock job produced, as a change any version descended from the job's snapshot
@@ -735,6 +738,16 @@ impl<B: Backend> Version<B> {
         container_ids: &AtomicU32,
     ) {
         assert!(spike_delta_terms(), "with slots the frequency changes stay in the head");
+        if matches!(crate::index::falkordb::text::spike_phrase(), 1 | 3) {
+            match new.as_ref().and_then(|document| document.text.clone()) {
+                Some(text) => {
+                    self.texts.insert(entity, text);
+                }
+                None => {
+                    self.texts.remove(&entity);
+                }
+            }
+        }
         if spike_private_heads() > 0 {
             return self.apply_private(entity, new);
         }
@@ -1753,6 +1766,7 @@ impl<B: Backend> Store<B> {
             remaps: Arc::default(),
             pending: Arc::default(),
             building: None,
+            texts: documents.iter().filter_map(|(entity, document)| Some((*entity, document.text.clone()?))).collect(),
         };
         if !documents.is_empty() {
             let id = container_ids.fetch_add(1, Ordering::Relaxed);
