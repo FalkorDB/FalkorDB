@@ -1,19 +1,23 @@
 file	function	line	bucket	lean_name_or_reason
-graph/src/runtime/value.rs	get_numeric	291	PROVEN	getNumeric_after_validation
-graph/src/runtime/value.rs	format_duration	343	PROVEN	fmtDuration_fields, fmtDuration_zero, fmtDuration_ex (decompose_duration from functions_temporal)
-graph/src/runtime/value.rs	arcstr_alloc_size	222	PROVEN	arcstrAlloc: arcstrAlloc_static, arcstrAlloc_heap, arcstrShare_unshared
-graph/src/runtime/value.rs	arcstr_heap_size	233	PROVEN	arcstrShare: arcstrShare_unshared, arcstrShare_le
-graph/src/runtime/value.rs	concat_str	238	PROVEN	concatStr: concatStr_eq
-graph/src/runtime/value.rs	heap_size	388	PROVEN	heapSize (ArcStr strings, #3966): heap_le_amortized, rel_charged
-graph/src/runtime/value.rs	amortized_heap_size	433	PROVEN	amortized (ArcStr strings, #3966): heap_le_amortized, shares_le, arcstrShare_le
-graph/src/runtime/value.rs	get_attr	481	PROVEN	getAttr_null, getAttr_map_missing (temporal extractors parameters)
-graph/src/runtime/value.rs	get_point_component	500	PROVEN	point_component_case
-graph/src/runtime/value.rs	is_never_equal	1664	PROVEN	isNeverEqual_iff
-graph/src/runtime/value.rs	may_fail_self_match	1687	PROVEN	mayFail_sound
-graph/src/runtime/value.rs	value_nesting_error	75	PROVEN	Nesting.valueNestingError_text (decoder message; decodeValue_refuses_past_cap, decode_nest_deep); the property validator's own message (`validate_list_property`, "Property values can only be nested up to N levels deep") is a different string and its text is not proved
-graph/src/runtime/value.rs	encode	2103	PROVEN	decodeUncapped_encode, decode_encode, stored_roundtrip, encode_map_is_null
-graph/src/runtime/value.rs	decode	2189	PROVEN	Nesting.decode (= decodeValue 0): decode_encode, decode_reach, decode_nest_deep, stored_roundtrip
-graph/src/runtime/value.rs	decode_value	2201	PROVEN	Nesting.decodeValue: decodeValue_refuses_past_cap, decodeValue_reach (≤ MAX+1 frames, any input), decodeValue_agrees (= pre-#3339 decoder ∩ within cap), decodeValue_encode/_encode_deep, within_of_depth/not_within_of_depth, readVec_vecBytes (#3339 b080a44c1)
+graph/src/runtime/value.rs	get_numeric	293	PROVEN	getNumeric_after_validation
+graph/src/runtime/value.rs	format_duration	345	PROVEN	fmtDuration_fields, fmtDuration_zero, fmtDuration_ex (decompose_duration from functions_temporal)
+graph/src/runtime/value.rs	arcstr_alloc_size	224	PROVEN	arcstrAlloc: arcstrAlloc_static, arcstrAlloc_heap, arcstrShare_unshared
+graph/src/runtime/value.rs	arcstr_heap_size	235	PROVEN	arcstrShare: arcstrShare_unshared, arcstrShare_le
+graph/src/runtime/value.rs	concat_str	240	PROVEN	concatStr: concatStr_eq
+graph/src/runtime/value.rs	heap_size	390	PROVEN	heapSize (ArcStr strings, #3966): heap_le_amortized, rel_charged
+graph/src/runtime/value.rs	amortized_heap_size	435	PROVEN	amortized (ArcStr strings, #3966): heap_le_amortized, shares_le, arcstrShare_le
+graph/src/runtime/value.rs	get_attr	483	PROVEN	getAttr_null, getAttr_map_missing (temporal extractors parameters)
+graph/src/runtime/value.rs	get_point_component	502	PROVEN	point_component_case
+graph/src/runtime/value.rs	is_never_equal	1666	PROVEN	isNeverEqual_iff
+graph/src/runtime/value.rs	may_fail_self_match	1689	PROVEN	mayFail_sound
+graph/src/runtime/value.rs	value_nesting_error	77	PROVEN	Nesting.valueNestingError_text (decoder message; decodeValue_refuses_past_cap, decode_nest_deep); the property validator's own message (`validate_list_property`, "Property values can only be nested up to N levels deep") is a different string and its text is not proved
+graph/src/runtime/value.rs	encode	2105	PROVEN	decodeUncapped_encode, decode_encode, stored_roundtrip, encode_map_is_null
+graph/src/runtime/value.rs	decode	2191	PROVEN	Nesting.decode (= decodeValue 0): decode_encode, decode_reach, decode_nest_deep, stored_roundtrip; #4120 list guard: NestingGuard.decode_value_guarded, decode_value_guarded_agrees (d = 0)
+graph/src/runtime/value.rs	decode_value	2203	PROVEN	Nesting.decodeValue: decodeValue_refuses_past_cap, decodeValue_reach (≤ MAX+1 frames, any input), decodeValue_agrees (= pre-#3339 decoder ∩ within cap), decodeValue_encode/_encode_deep, within_of_depth/not_within_of_depth, readVec_vecBytes (#3339 b080a44c1); #3643: readVec_exact (a vector buffer must be exactly 4 + 4*dim bytes); #4120 list arm guard (check_count_fits(r, "array", len, 8), then ThinVec::with_capacity(decode_capacity(len)), at most 1024 slots on every reader): NestingGuard.decodeValueG (arrGuard = countFits at 8 bytes an element): decodeValueG_refuses_past_cap, decodeValueG_reach, decodeValueG_agrees, decodeValueG_encode/_encode_deep, decode_value_guarded, decode_value_guarded_agrees (any input), arrGuard_sound, arrGuard_refuses, arrGuard_refuses_3_of_16, decodeCapacity_le; the vector arm's dim check is readVec's length check (message only)
+graph/src/graph/graphblas/serialization.rs	check_count_fits	161	PROVEN	NestingGuard.countFits (usize::try_from total on 64-bit, an overflowing checked_mul is above any left: count * min_bytes ≤ left over Nat; None admits): arrGuard_sound, arrGuard_refuses, vecForEntries_none_iff
+graph/src/graph/graphblas/serialization.rs	decode_capacity	192	PROVEN	NestingGuard.decodeCapacity (min(count, MAX_DECODE_PREALLOC = 1024)): decodeCapacity_le, vecForEntries_bounded
+graph/src/graph/graphblas/serialization.rs	capacity_to_reserve	203	PROVEN	NestingGuard.capacityToReserve (None: decode_capacity; Some: check_count_fits then exactly count): vecForEntries_none_iff, vecForEntries_admits, vecForEntries_examples
+graph/src/graph/graphblas/serialization.rs	vec_for_entries	227	PROVEN	NestingGuard.vecForEntries (capacity_to_reserve, held to left / size_of::<T>() on a reader that knows the bytes left, try_reserve Err past isize::MAX bytes): vecForEntries_none_iff (refuses exactly what check_count_fits refuses), vecForEntries_admits, vecForEntries_bounded (never more memory than the bytes left; the cap on a reader that cannot say), vecForEntries_examples
 graph/src/runtime/functions/math.rs	register	38	PROVEN	AggScalar.mathRegistered: mathRegistered_nodup
 graph/src/runtime/functions/math.rs	abs	42	PROVEN	abs_agree_except, abs_min_diverges, abs_nzero_diverges, unary_no_panic
 graph/src/runtime/functions/math.rs	ceil	59	PROVEN	int_rounding_identity, unary_no_panic
@@ -105,7 +109,7 @@ graph/src/runtime/functions/procedures.rs	register	40	PROVEN	Procedures procRegs
 graph/src/runtime/functions/procedures.rs	db_labels	46	PROVEN	Procedures dbLabels: yields_labels, dbLabels_rows; live = C (empty+populated)
 graph/src/runtime/functions/procedures.rs	db_types	62	PROVEN	Procedures dbTypes: yields_types; live = C
 graph/src/runtime/functions/procedures.rs	db_properties	78	PROVEN	Procedures dbProps: yields_props; live = C
-graph/src/runtime/functions/procedures.rs	db_indexes	93	PROVEN	Procedures dbIndexes: yields_indexes, typesOfFields_spec/_sublist, typesOf_isSome, attrOpts_defaults/_novec, dimToI64_le, statusOf_spec, infoNames_last; #3751: fieldNames_spec, fieldNames_empty (a range field also lists name:numeric:arr and name:string:arr)
+graph/src/runtime/functions/procedures.rs	db_indexes	93	PROVEN	Procedures dbIndexes: yields_indexes, typesOfFields_spec/_sublist, typesOf_isSome, attrOpts_defaults/_novec, dimToI64_le, statusOf_spec, infoNames_last; #3751: fieldNames_spec, fieldNames_empty (a range field also lists name:numeric:arr and name:string:arr); #3643: attrOpts_saturates (M/efConstruction/efRuntime reported via i64::try_from(..).unwrap_or(i64::MAX))
 graph/src/runtime/functions/procedures.rs	db_meta_stats	286	PROVEN	Procedures dbMetaStats: yields_meta, metaStats_labels (map = label->count, no key overwritten); live = C
 graph/src/runtime/functions/procedures.rs	db_fulltext_create_node_index	326	PROVEN	Procedures ftCreate: stubs (zero-row batch; known stub, live C creates index)
 graph/src/runtime/functions/procedures.rs	db_fulltext_query_nodes	336	PROVEN	Procedures ftQueryNodes: stubs (planner-rewritten)
@@ -126,6 +130,6 @@ graph/src/runtime/functions/path.rs	register	23	PROVEN	Procedures pathSigs + pat
 graph/src/runtime/functions/path.rs	nodes	27	PROVEN	Procedures pathNodes: path_split, path_lengths, path_null, path_no_panic
 graph/src/runtime/functions/path.rs	relationships	50	PROVEN	Procedures pathRels: path_split, path_lengths, path_null, path_no_panic
 graph/src/entity_type.rs	fmt	26	PROVEN	Procedures EntityType.fmt: entityType_fmt_inj, entityType_fmt_values (= C spellings, live)
-graph/src/runtime/index_ddl.rs	create_index	30	PROVEN	IndexDdl createIndex/prep: ro_rejects, create_nonmap, create_eval_err, create_opts_err, create_upgrade_err, create_vector_no_opts, create_vector_none (#3094 vector needs options), create_graph_fail, create_ok
-graph/src/runtime/index_ddl.rs	drop_index	87	PROVEN	IndexDdl dropIndex: ro_rejects, drop_ok (dropped += graph count)
-graph/src/runtime/index_ddl.rs	emit_effect	114	PROVEN	IndexDdl emit: emit_off, emit_counts, emit_frame, emit_buffer_created_on_error
+graph/src/runtime/index_ddl.rs	create_index	31	PROVEN	IndexDdl createIndex/prep: ro_rejects, create_nonmap, create_eval_err, create_opts_err, create_upgrade_err, create_vector_no_opts, create_vector_none (#3094 vector needs options), create_graph_fail, create_ok
+graph/src/runtime/index_ddl.rs	drop_index	88	PROVEN	IndexDdl dropIndex: ro_rejects, drop_ok (dropped += graph count)
+graph/src/runtime/index_ddl.rs	emit_effect	115	PROVEN	IndexDdl emit: emit_off, emit_counts, emit_frame, emit_buffer_created_on_error

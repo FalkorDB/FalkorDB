@@ -245,6 +245,9 @@ jobs:
       - name: Run coverage - ${{ matrix.test_file }}
         env:
           TEST_FILE: ${{ matrix.test_file }}
+          # Tells tests/infra to write coverage profiles under the workspace
+          # instead of a server temp dir that is deleted on stop.
+          CODE_COVERAGE: '1'
         run: |
           . /data/venv/bin/activate
           TEST="$TEST_FILE" FAIL_FAST=1 ./flow.sh

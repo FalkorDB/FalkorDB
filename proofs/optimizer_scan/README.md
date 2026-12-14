@@ -59,6 +59,7 @@ A plan is a membership test on nodes: each scan yields a node at most once, and 
 | `overPending_sound` | Over `IncludePending` the kept Filter makes the index scan exact for any set of pending writes | `Cleanup.lean` |
 | `prune_sound` | Dropping the AllNodeScan child of an edge index scan keeps the edges | `Cleanup.lean` |
 | `seek_sound` | NodeByIdSeek equals the id filter on every well-formed graph (empty included), for every bound | `IdSeek.lean` |
+| `utilize_param_sound`, `needsPost_param`, `needsPost_var`, `hitSel_inList`, `param_needs_confirm` | `n.k IN $p` drops its Filter (#4198) and still selects exactly what the filter does, for any parameter, because a served hit that only shares a `Bool` key is dropped by `confirms_hit` (`hitSel`); a variable bound elsewhere keeps its Filter | `IndexPipeline.lean`, `Index.lean` |
 | `needsPost_or_ac`, `tryPushdown_or_ac_keeps_filter` | An `OR` holding an array probe `x IN n.prop` keeps the Filter (`needs_post_filter`, #3751; W9-scan-1 fixed) | `IndexArray.lean`, `Index.lean` |
 | `firstIdGe_spec`, `lastIdLe_spec` | `first_id_ge` / `last_id_le`: `(i as f64) >= f ↔ first_id_ge(f) <= i` and `(i as f64) <= f ↔ i <= last_id_le(f)` for every `i64` id and every (non-NaN, for `last_id_le`) `f64`, fast path and search alike; the IEEE facts are the hypothesis structure `Ieee` | `FloatBounds.lean` |
 | `firstIdWhere_spec` | `first_id_where` finds the least id where a monotone predicate holds | `IdSeek.lean` |

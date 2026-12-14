@@ -3,14 +3,16 @@ from common import *
 GRAPH_ID = "null_handling"
 
 class testNullHandlingFlow(FlowTestsBase):
-    def __init__(self):
-        self.env, self.db = Env()
-        self.graph = self.db.select_graph(GRAPH_ID)
-        self.populate_graph()
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
+        cls.graph = cls.db.select_graph(GRAPH_ID)
+        cls.populate_graph()
 
-    def populate_graph(self):
+    @classmethod
+    def populate_graph(cls):
         # Create a single node.
-        self.graph.query("CREATE (:L {v: 'v1'})")
+        cls.graph.query("CREATE (:L {v: 'v1'})")
 
     # Error when attempting to create a relationship with a null endpoint.
     def test01_create_null(self):
@@ -55,7 +57,7 @@ class testNullHandlingFlow(FlowTestsBase):
         # The property should be set on the real node and ignored on the null entity.
         assert(actual_result.properties_set == 1)
         expected_result = [[True, None, None]]
-        self.env.assertEqual(actual_result.result_set, expected_result)
+        assert actual_result.result_set == expected_result
 
     # DELETE should ignore null entities.
     def test04_delete_null(self):
@@ -68,7 +70,7 @@ class testNullHandlingFlow(FlowTestsBase):
         query = """MATCH (a) OPTIONAL MATCH (a)-[r]->(b) RETURN type(r), labels(b), b.v * 5"""
         actual_result = self.graph.query(query)
         expected_result = [[None, None, None]]
-        self.env.assertEqual(actual_result.result_set, expected_result)
+        assert actual_result.result_set == expected_result
 
     # Path functions should handle null inputs appropriately.
     def test06_null_named_path_function_inputs(self):
@@ -76,7 +78,7 @@ class testNullHandlingFlow(FlowTestsBase):
         actual_result = self.graph.query(query)
         # The path and function calls on it should return NULL, while collect() returns an empty array.
         expected_result = [[None, None, []]]
-        self.env.assertEqual(actual_result.result_set, expected_result)
+        assert actual_result.result_set == expected_result
 
     # Scan and traversal operations should gracefully handle NULL inputs.
     def test07_null_graph_entity_inputs(self):
@@ -84,43 +86,43 @@ class testNullHandlingFlow(FlowTestsBase):
         actual_result = self.graph.query(query)
         # Expect one NULL entity to be returned.
         expected_result = [[None]]
-        self.env.assertEqual(actual_result.result_set, expected_result)
+        assert actual_result.result_set == expected_result
 
         query = """WITH NULL AS a MATCH (a)-[e]->(b) RETURN a, e, b"""
         plan = str(self.graph.explain(query))
         # Verify that we are attempting to perform a traversal but no scan.
-        self.env.assertNotContains("Scan", plan)
-        self.env.assertContains("Conditional Traverse", plan)
+        assert "Scan" not in plan
+        assert "Conditional Traverse" in plan
         actual_result = self.graph.query(query)
         # Expect no results.
         expected_result = []
-        self.env.assertEqual(actual_result.result_set, expected_result)
+        assert actual_result.result_set == expected_result
 
         query = """WITH NULL AS e MATCH (a:L)-[e]->(b) RETURN a, e, b"""
         plan = str(self.graph.explain(query))
         # Verify that we are performing a scan and traversal.
-        self.env.assertContains("Conditional Traverse", plan)
+        assert "Conditional Traverse" in plan
         actual_result = self.graph.query(query)
         # Expect no results.
         expected_result = []
-        self.env.assertEqual(actual_result.result_set, expected_result)
+        assert actual_result.result_set == expected_result
 
     # ValueHashJoin ops should not treat null values as equal.
     def test08_null_value_hash_join(self):
         query = """MATCH (a), (b) WHERE a.fakeval = b.fakeval RETURN a, b"""
         plan = str(self.graph.explain(query))
         # Verify that we are performing a ValueHashJoin
-        self.env.assertContains("Value Hash Join", plan)
+        assert "Value Hash Join" in plan
         actual_result = self.graph.query(query)
         # Expect no results.
         expected_result = []
-        self.env.assertEqual(actual_result.result_set, expected_result)
+        assert actual_result.result_set == expected_result
 
         # Perform a sanity check on a ValueHashJoin that returns a result
         query = """MATCH (a), (b) WHERE a.v = b.v RETURN a.v, b.v"""
         actual_result = self.graph.query(query)
         expected_result = [['v1', 'v1']]
-        self.env.assertEqual(actual_result.result_set, expected_result)
+        assert actual_result.result_set == expected_result
 
         # A join key that merely *contains* a null is not itself null, but
         # Cypher's three-valued logic still makes `[1, null] = [1, null]` NULL
@@ -156,12 +158,12 @@ class testNullHandlingFlow(FlowTestsBase):
             filtered = f"MATCH (a:A), (b:B) WITH a, b WHERE {predicate} RETURN a.i, b.i"
 
             # Verify the optimized plan really is the one under test.
-            self.env.assertContains("Value Hash Join", str(graph.explain(join)))
-            self.env.assertNotContains("Value Hash Join", str(graph.explain(filtered)))
+            assert "Value Hash Join" in str(graph.explain(join))
+            assert "Value Hash Join" not in str(graph.explain(filtered))
 
             expected_result = graph.query(filtered).result_set
-            self.env.assertEqual(expected_result, [])
-            self.env.assertEqual(graph.query(join).result_set, expected_result)
+            assert expected_result == []
+            assert graph.query(join).result_set == expected_result
 
         # Null-free keys must still join, across every table representation:
         # integers (the i64 fast path), strings, lists and maps.
@@ -174,8 +176,8 @@ class testNullHandlingFlow(FlowTestsBase):
 
         for predicate, expected_result in non_null_keys:
             query = f"MATCH (a:A), (b:B) WHERE {predicate} RETURN a.i, b.i ORDER BY a.i, b.i"
-            self.env.assertContains("Value Hash Join", str(graph.explain(query)))
-            self.env.assertEqual(graph.query(query).result_set, expected_result)
+            assert "Value Hash Join" in str(graph.explain(query))
+            assert graph.query(query).result_set == expected_result
 
         # Vectors compare element-wise, as in C, also inside a list; a null
         # beside one still wins, and a NaN element is never equal.
@@ -190,7 +192,7 @@ class testNullHandlingFlow(FlowTestsBase):
 
         for expression, expected in vectors:
             actual = graph.query(f"RETURN {expression}").result_set[0][0]
-            self.env.assertEqual(actual, expected)
+            assert actual == expected
 
         graph.delete()
 
@@ -214,20 +216,20 @@ class testNullHandlingFlow(FlowTestsBase):
             q = f"RETURN CASE {subject} WHEN {when} THEN 'm' ELSE 'no' END AS v, {subject} = {when} AS eq"
             branch, actual_eq = self.graph.query(q).result_set[0]
 
-            self.env.assertEqual(actual_eq, eq)
+            assert actual_eq == eq
             # the branch is taken exactly when `=` is true, never when it is null
-            self.env.assertEqual(branch, 'm' if eq is True else 'no')
+            assert branch == ('m' if eq is True else 'no')
 
         # with no ELSE, an unmatched subject yields null rather than a branch
         res = self.graph.query("RETURN CASE null WHEN null THEN 'm' END AS v")
-        self.env.assertEqual(res.result_set, [[None]])
+        assert res.result_set == [[None]]
 
         # the searched form is unaffected: it tests truthiness, not equality
         res = self.graph.query("RETURN CASE WHEN null THEN 'm' ELSE 'no' END AS v")
-        self.env.assertEqual(res.result_set, [['no']])
+        assert res.result_set == [['no']]
 
         # a null subject falls through to a later arm that does match
         res = self.graph.query(
             "UNWIND [1, null, 2] AS x "
             "RETURN CASE x WHEN null THEN 'isnull' WHEN 1 THEN 'one' ELSE 'other' END AS v")
-        self.env.assertEqual(res.result_set, [['one'], ['other'], ['other']])
+        assert res.result_set == [['one'], ['other'], ['other']]

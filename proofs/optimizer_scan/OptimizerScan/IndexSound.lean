@@ -275,7 +275,7 @@ theorem trySingle_spec (opq : Nat → Node → Bool) (a : A) (L' : Nat) (q : IQ)
       simp only [nestedList, List.any_eq_false]
       intro t ht
       have := List.all_eq_true.mp hg t ht
-      rcases t with _ | ⟨_ | _ | _ | _ | _ | _⟩ | _ | _ | _ <;> simp_all [goodLitT, goodV]
+      rcases t with _ | ⟨_ | _ | _ | _ | _ | _⟩ | _ | _ | _ | _ <;> simp_all [goodLitT, goodV]
     simp only [trySingle, hasT, hasR, hnt, firstP, findLabel_single, Option.bind_eq_bind,
       anyPropR, hnest] at h
     by_cases hk : k ∈ idx L <;> simp [hk] at h

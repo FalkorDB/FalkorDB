@@ -26,7 +26,7 @@ ARG REDIS_VERSION=8.10.2
 ARG VALKEY_VERSION=9.2.0
 
 # The one Alpine pin: a literal FROM, so Dependabot can bump it.
-FROM alpine:3.24.4 AS alpine-base
+FROM alpine:3.25.0 AS alpine-base
 
 # ---------------------------------------------------------------------------
 # Toolchain + dependency build.

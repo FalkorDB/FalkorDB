@@ -6,13 +6,15 @@ sys.path.append(os.path.dirname(os.path.abspath(__file__)) + '/../..')
 GRAPH_ID = "graph_deletion"
 
 class testGraphDeletionFlow(FlowTestsBase):
-    def __init__(self):
-        self.env, self.db = Env()
-        self.conn = self.env.getConnection()
-        self.graph = self.db.select_graph(GRAPH_ID)
-        self.populate_graph()
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
+        cls.conn = cls.env.getConnection()
+        cls.graph = cls.db.select_graph(GRAPH_ID)
+        cls.populate_graph()
 
-    def populate_graph(self):
+    @classmethod
+    def populate_graph(cls):
         nodes = {}
          # Create entities
         people = ["Roi", "Alon", "Ailon", "Boaz", "Tal", "Omri", "Ori"]
@@ -33,7 +35,7 @@ class testGraphDeletionFlow(FlowTestsBase):
 
         nodes_str = [str(n) for n in nodes.values()]
         edges_str = [str(e) for e in edges]
-        self.graph.query(f"CREATE {','.join(nodes_str + edges_str)}")
+        cls.graph.query(f"CREATE {','.join(nodes_str + edges_str)}")
 
     # Count how many nodes contains the `name` attribute
     # remove the `name` attribute from some nodes
@@ -44,7 +46,7 @@ class testGraphDeletionFlow(FlowTestsBase):
         query = """MATCH (n) WHERE EXISTS(n.name)=true RETURN count(n)"""
         actual_result = self.graph.query(query)
         nodeCount = actual_result.result_set[0][0]
-        self.env.assertEqual(nodeCount, 7)
+        assert nodeCount == 7
 
         # Remove Tal's name attribute.
         query = """MATCH (n) WHERE n.name = 'Tal' SET n.name = NULL"""
@@ -55,7 +57,7 @@ class testGraphDeletionFlow(FlowTestsBase):
         query = """MATCH (n) WHERE EXISTS(n.name)=true RETURN count(n)"""
         actual_result = self.graph.query(query)
         nodeCount = actual_result.result_set[0][0]
-        self.env.assertEqual(nodeCount, 6)
+        assert nodeCount == 6
 
         # Reintroduce Tal's name attribute.
         query = """MATCH (n) WHERE EXISTS(n.name)=false SET n.name = 'Tal'"""
@@ -65,7 +67,7 @@ class testGraphDeletionFlow(FlowTestsBase):
         query = """MATCH (n) WHERE EXISTS(n.name)=true RETURN count(n)"""
         actual_result = self.graph.query(query)
         nodeCount = actual_result.result_set[0][0]
-        self.env.assertEqual(nodeCount, 7)
+        assert nodeCount == 7
 
     # Delete edges pointing into either Boaz or Ori.
     def test02_delete_edges(self):
@@ -75,8 +77,8 @@ class testGraphDeletionFlow(FlowTestsBase):
 
         query = """MATCH (s:person)-[e:know]->(d:person) WHERE d.name = "Boaz" OR d.name = "Ori" DELETE e"""
         actual_result = self.graph.query(query)
-        self.env.assertEqual(actual_result.relationships_deleted, edge_count)
-        self.env.assertEqual(actual_result.nodes_deleted, 0)
+        assert actual_result.relationships_deleted == edge_count
+        assert actual_result.nodes_deleted == 0
 
     # Make sure there are no edges going into either Boaz or Ori.
     def test03_verify_edge_deletion(self):
@@ -84,7 +86,7 @@ class testGraphDeletionFlow(FlowTestsBase):
                     WHERE d.name = "Boaz" AND d.name = "Ori"
                     RETURN COUNT(s)"""
         actual_result = self.graph.query(query)
-        self.env.assertEqual(actual_result.result_set[0][0], 0)
+        assert actual_result.result_set[0][0] == 0
 
     # Remove 'know' edge connecting Roi to Alon
     # Leaving a single edge of type SameBirthday
@@ -100,8 +102,8 @@ class testGraphDeletionFlow(FlowTestsBase):
                    DELETE e"""
 
         actual_result = self.graph.query(query)
-        self.env.assertEqual(actual_result.relationships_deleted, edge_count)
-        self.env.assertEqual(actual_result.nodes_deleted, 0)
+        assert actual_result.relationships_deleted == edge_count
+        assert actual_result.nodes_deleted == 0
 
     # Make sure Roi is still connected to Alon
     # via the "SameBirthday" type edge.
@@ -109,12 +111,12 @@ class testGraphDeletionFlow(FlowTestsBase):
         query = """MATCH (s:person {name: "Roi"})-[e:SameBirthday]->(d:person {name: "Alon"})
                    RETURN COUNT(s)"""
         actual_result = self.graph.query(query)
-        self.env.assertEqual(len(actual_result.result_set), 1)
+        assert len(actual_result.result_set) == 1
 
         query = """MATCH (s:person {name: "Roi"})-[e:know]->(d:person {name: "Alon"})
                    RETURN COUNT(s)"""
         actual_result = self.graph.query(query)
-        self.env.assertEqual(actual_result.result_set[0][0], 0)
+        assert actual_result.result_set[0][0] == 0
 
     # Remove both Alon and Boaz from the graph.
     def test06_delete_nodes(self):
@@ -131,8 +133,8 @@ class testGraphDeletionFlow(FlowTestsBase):
                     WHERE s.name = "Boaz" OR s.name = "Alon"
                     DELETE s"""
         actual_result = self.graph.query(query)
-        self.env.assertEqual(actual_result.relationships_deleted, rel_count)
-        self.env.assertEqual(actual_result.nodes_deleted, 2)
+        assert actual_result.relationships_deleted == rel_count
+        assert actual_result.nodes_deleted == 2
 
     # Make sure Alon and Boaz are not in the graph.
     def test07_get_deleted_nodes(self):
@@ -140,7 +142,7 @@ class testGraphDeletionFlow(FlowTestsBase):
                     WHERE s.name = "Boaz" OR s.name = "Alon"
                     RETURN s"""
         actual_result = self.graph.query(query)
-        self.env.assertEqual(len(actual_result.result_set), 0)
+        assert len(actual_result.result_set) == 0
 
     # Make sure Alon and Boaz are the only removed nodes.
     def test08_verify_node_deletion(self):
@@ -148,14 +150,14 @@ class testGraphDeletionFlow(FlowTestsBase):
                    RETURN COUNT(s)"""
         actual_result = self.graph.query(query)
         nodeCount = actual_result.result_set[0][0]
-        self.env.assertEqual(nodeCount, 5)
+        assert nodeCount == 5
 
     def test09_delete_entire_graph(self):
         # Make sure graph exists.
         query = """MATCH (n) RETURN COUNT(n)"""
         result = self.graph.query(query)
         nodeCount = result.result_set[0][0]
-        self.env.assertGreater(nodeCount, 0)
+        assert nodeCount > 0
 
         # Delete graph.
         self.graph.delete()
@@ -164,7 +166,7 @@ class testGraphDeletionFlow(FlowTestsBase):
         self.graph.query(query)
         result = self.graph.query(query)
         nodeCount = result.result_set[0][0]
-        self.env.assertEqual(nodeCount, 0)
+        assert nodeCount == 0
 
     def test10_bulk_edge_deletion_timing(self):
         # Create large amount of relationships (50000).
@@ -172,7 +174,7 @@ class testGraphDeletionFlow(FlowTestsBase):
         # Delete and benchmark for 300ms.
         query = """MATCH (a)-[e:R]->(b) DELETE e"""
         result = self.graph.query(query)
-        self.env.assertEqual(result.relationships_deleted, 50000)
+        assert result.relationships_deleted == 50000
 
     def test11_delete_entity_type_validation(self):
         # Currently we only support deletion of either nodes, edges or paths
@@ -181,9 +183,9 @@ class testGraphDeletionFlow(FlowTestsBase):
         query = """UNWIND [1] AS x DELETE x"""
         try:
             self.graph.query(query)
-            self.env.assertTrue(False)
+            assert False
         except Exception as error:
-            self.env.assertTrue("Delete type mismatch" in str(error))
+            assert "Delete type mismatch" in str(error)
 
     def test12_delete_unwind_entity(self):
         self.graph.delete()
@@ -194,16 +196,16 @@ class testGraphDeletionFlow(FlowTestsBase):
         # Unwind path nodes.
         query = """MATCH p = () UNWIND nodes(p) AS node DELETE node"""
         actual_result = self.graph.query(query)
-        self.env.assertEqual(actual_result.nodes_deleted, 10)
-        self.env.assertEqual(actual_result.relationships_deleted, 0)
+        assert actual_result.nodes_deleted == 10
+        assert actual_result.relationships_deleted == 0
 
         self.graph.query("UNWIND range(1, 10) as x CREATE ()")
 
         # Unwind collected nodes.
         query = """MATCH (n) WITH collect(n) AS nodes UNWIND nodes AS node DELETE node"""
         actual_result = self.graph.query(query)
-        self.env.assertEqual(actual_result.nodes_deleted, 10)
-        self.env.assertEqual(actual_result.relationships_deleted, 0)
+        assert actual_result.nodes_deleted == 10
+        assert actual_result.relationships_deleted == 0
 
     def test13_delete_path_elements(self):
         self.graph.query("CREATE ()-[:R]->()")
@@ -212,8 +214,8 @@ class testGraphDeletionFlow(FlowTestsBase):
         # Unwind path nodes.
         query = """MATCH p = (src)-[e]->(dest) WITH nodes(p)[0] AS node, relationships(p)[0] as edge DELETE node, edge"""
         actual_result = self.graph.query(query)
-        self.env.assertEqual(actual_result.nodes_deleted, 1)
-        self.env.assertEqual(actual_result.relationships_deleted, 1)
+        assert actual_result.nodes_deleted == 1
+        assert actual_result.relationships_deleted == 1
 
     # Verify that variable-length traversals in each direction produce the correct results after deletion.
     def test14_post_deletion_traversal_directions(self):
@@ -234,19 +236,19 @@ class testGraphDeletionFlow(FlowTestsBase):
         # Delete a node.
         query = """MATCH (n:Src2) DELETE n"""
         actual_result = self.graph.query(query)
-        self.env.assertEqual(actual_result.nodes_deleted, 1)
-        self.env.assertEqual(actual_result.relationships_deleted, 1)
+        assert actual_result.nodes_deleted == 1
+        assert actual_result.relationships_deleted == 1
 
         query = """MATCH (n1:Src)-[*]->(n2:Dest) RETURN COUNT(*)"""
         actual_result = self.graph.query(query)
         expected_result = [[1]]
-        self.env.assertEqual(actual_result.result_set, expected_result)
+        assert actual_result.result_set == expected_result
 
         # Perform the same traversal, this time traveling from destination to source.
         query = """MATCH (n1:Src)-[*]->(n2:Dest {val: 0}) RETURN COUNT(*)"""
         actual_result = self.graph.query(query)
         expected_result = [[1]]
-        self.env.assertEqual(actual_result.result_set, expected_result)
+        assert actual_result.result_set == expected_result
 
     def test15_update_deleted_entities(self):
         self.graph.delete()
@@ -255,8 +257,8 @@ class testGraphDeletionFlow(FlowTestsBase):
         # Attempt to update entities after deleting them.
         query = """MATCH (a)-[e]->(b) DELETE a, b SET a.v = 1, e.v = 2, b.v = 3"""
         actual_result = self.graph.query(query)
-        self.env.assertEqual(actual_result.nodes_deleted, 2)
-        self.env.assertEqual(actual_result.relationships_deleted, 1)
+        assert actual_result.nodes_deleted == 2
+        assert actual_result.relationships_deleted == 1
         # No properties should be set.
         # (Note that this behavior is left unspecified by Cypher.)
         # self.env.assertEqual(actual_result.properties_set, 0)
@@ -265,25 +267,25 @@ class testGraphDeletionFlow(FlowTestsBase):
         query = """MATCH (a) RETURN a"""
         actual_result = self.graph.query(query)
         expected_result = []
-        self.env.assertEqual(actual_result.result_set, expected_result)
+        assert actual_result.result_set == expected_result
 
     def test16_repeated_entity_deletion(self):
         # create 2 nodes cyclically connected by 2 edges
         actual_result = self.graph.query("CREATE (x1:A)-[r:R]->(n2:B)-[t:T]->(x1)")
-        self.env.assertEqual(actual_result.nodes_created, 2)
-        self.env.assertEqual(actual_result.relationships_created, 2)
+        assert actual_result.nodes_created == 2
+        assert actual_result.relationships_created == 2
 
         # attempt to repeatedly delete edges
         query = """MATCH ()-[r]-() delete r delete r, r delete r, r"""
         actual_result = self.graph.query(query)
         # 2 edges should be reported as deleted
-        self.env.assertEqual(actual_result.relationships_deleted, 2)
+        assert actual_result.relationships_deleted == 2
 
         # attempt to repeatedly delete nodes
         query = """MATCH (n) delete n delete n, n delete n, n"""
         actual_result = self.graph.query(query)
         # 2 nodes should be reported as deleted
-        self.env.assertEqual(actual_result.nodes_deleted, 2)
+        assert actual_result.nodes_deleted == 2
 
     def test17_invalid_deletions(self):
         self.graph.query("CREATE ()")
@@ -292,33 +294,33 @@ class testGraphDeletionFlow(FlowTestsBase):
         try:
             query = """DELETE 1"""
             self.graph.query(query)
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("DELETE can only be called on nodes, paths and relationships", str(e))
+            assert "DELETE can only be called on nodes, paths and relationships" in str(e)
 
         # try to delete the output of a nonexistent function call
         try:
             query = """DELETE x()"""
             self.graph.query(query)
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("Unknown function 'x'", str(e))
+            assert "Unknown function 'x'" in str(e)
 
         # try to delete with no child op
         try:
             query = """DELETE rand()"""
             self.graph.query(query)
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("DELETE can only be called on nodes, paths and relationships", str(e))
+            assert "DELETE can only be called on nodes, paths and relationships" in str(e)
 
         # try to delete a function return that's not a graph entity
         try:
             query = """MATCH (a) DELETE rand()"""
             self.graph.query(query)
-            self.env.assertTrue(False)
+            assert False
         except ResponseError as e:
-            self.env.assertContains("DELETE can only be called on nodes, paths and relationships", str(e))
+            assert "DELETE can only be called on nodes, paths and relationships" in str(e)
 
         # try deleting all scalar types at runtime
         queries = ["WITH 1 AS n DELETE n",
@@ -329,9 +331,9 @@ class testGraphDeletionFlow(FlowTestsBase):
         for query in queries:
             try:
                 self.graph.query(query)
-                self.env.assertTrue(False)
+                assert False
             except ResponseError as e:
-                self.env.assertContains("Delete type mismatch", str(e))
+                assert "Delete type mismatch" in str(e)
 
     def test18_delete_self_edge(self):
         self.graph.query("CREATE (:person{name:'roi',age:32})")
@@ -342,8 +344,8 @@ class testGraphDeletionFlow(FlowTestsBase):
         self.graph.query("MATCH (a:person), (b:person) WHERE (a.name = 'roi' AND b.name='amit')  CREATE (a)-[:knows]->(a)")
         res = self.graph.query("MATCH (a:person) WHERE (a.name = 'roi') DELETE a")
 
-        self.env.assertEqual(res.nodes_deleted, 1)
-        self.env.assertEqual(res.relationships_deleted, 1)
+        assert res.nodes_deleted == 1
+        assert res.relationships_deleted == 1
 
     def test19_random_delete(self):
         # test random graph deletion added as a result of a crash found in Graph_GetNodeEdges
@@ -372,7 +374,7 @@ class testGraphDeletionFlow(FlowTestsBase):
             DELETE nodes(p2)[0]")
 
         # validate that the nodes were deleted
-        self.env.assertEqual(res.nodes_deleted, 2)
+        assert res.nodes_deleted == 2
 
         # create 2 nodes, with the same label N
         self.graph.query("CREATE (:N), (:N)")
@@ -380,28 +382,28 @@ class testGraphDeletionFlow(FlowTestsBase):
             nodes(p)[0]")
 
         # validate that the nodes were deleted
-        self.env.assertEqual(res.nodes_deleted, 2)
+        assert res.nodes_deleted == 2
 
     def test21_not_existed_label(self):
         res = self.graph.query("CREATE (n:Foo:Bar)")
-        self.env.assertEqual(res.nodes_created, 1)
-        self.env.assertEqual(res.labels_added, 2)
+        assert res.nodes_created == 1
+        assert res.labels_added == 2
 
         res = self.graph.query("MATCH (n) REMOVE n:Bar")
-        self.env.assertEqual(res.labels_removed, 1)
+        assert res.labels_removed == 1
 
         res = self.graph.query("MATCH (n) REMOVE n:Bar")
-        self.env.assertEqual(res.labels_removed, 0)
+        assert res.labels_removed == 0
 
         res = self.graph.query("MATCH (n:Bar) RETURN count(n)")
-        self.env.assertEqual(res.result_set[0][0], 0)
+        assert res.result_set[0][0] == 0
 
     def test22_delete_reserve_id(self):
         # clean the db
         self.graph.delete()
 
         res = self.graph.query("UNWIND range(0, 10) AS i CREATE (:A {id: i})")
-        self.env.assertEqual(res.nodes_created, 11)
+        assert res.nodes_created == 11
 
         # IDs freed by a query are not handed out again by the same query, as
         # `WITH *` keeps the deleted nodes in scope and a later clause may still
@@ -413,9 +415,9 @@ class testGraphDeletionFlow(FlowTestsBase):
             CREATE (b:A)
             RETURN ID(b) ORDER BY ID(b)"""
         )
-        self.env.assertEqual(res.nodes_deleted, 11)
-        self.env.assertEqual(res.nodes_created, 11)
-        self.env.assertEqual(res.result_set, [[i] for i in range(11, 22)])
+        assert res.nodes_deleted == 11
+        assert res.nodes_created == 11
+        assert res.result_set == [[i] for i in range(11, 22)]
 
         # ...and expecting them to be reused by the next query
         res = self.graph.query("""
@@ -425,15 +427,15 @@ class testGraphDeletionFlow(FlowTestsBase):
             CREATE (b:A)
             RETURN ID(b) ORDER BY ID(b)"""
         )
-        self.env.assertEqual(res.nodes_deleted, 11)
-        self.env.assertEqual(res.nodes_created, 11)
-        self.env.assertEqual(res.result_set, [[0], [1], [2], [3], [4], [5], [6], [7], [8], [9], [10]])
+        assert res.nodes_deleted == 11
+        assert res.nodes_created == 11
+        assert res.result_set == [[0], [1], [2], [3], [4], [5], [6], [7], [8], [9], [10]]
 
         # clean the db
         self.graph.delete()
 
         res = self.graph.query("UNWIND range(0, 9) AS i CREATE (:A {id: i})")
-        self.env.assertEqual(res.nodes_created, 10)
+        assert res.nodes_created == 10
 
         res = self.graph.query("""
             MATCH (a:A)
@@ -443,9 +445,9 @@ class testGraphDeletionFlow(FlowTestsBase):
             MERGE (b:A {id: id})
             RETURN ID(b), b.id ORDER BY ID(b)"""
         )
-        self.env.assertEqual(res.nodes_deleted, 10)
-        self.env.assertEqual(res.nodes_created, 10)
-        self.env.assertEqual(res.result_set, [[i + 10, i] for i in range(10)])
+        assert res.nodes_deleted == 10
+        assert res.nodes_created == 10
+        assert res.result_set == [[i + 10, i] for i in range(10)]
 
         res = self.graph.query("""
             MATCH (a:A)
@@ -455,11 +457,11 @@ class testGraphDeletionFlow(FlowTestsBase):
             MERGE (b:A {id: id})
             RETURN ID(b), b.id ORDER BY ID(b) DESC"""
         )
-        self.env.assertEqual(res.nodes_deleted, 10)
-        self.env.assertEqual(res.nodes_created, 10)
+        assert res.nodes_deleted == 10
+        assert res.nodes_created == 10
         expected = [[i,i] for i in range(0, 10)]
         expected.reverse()
-        self.env.assertEqual(res.result_set, expected)
+        assert res.result_set == expected
 
     def test23_delete_edges(self):
         # clean the db
@@ -499,13 +501,13 @@ class testGraphDeletionFlow(FlowTestsBase):
             WHERE NOT (b)<-[]-()
             DELETE b""")
 
-        self.env.assertEqual(result.nodes_deleted, 1)
-        self.env.assertEqual(result.relationships_deleted, 1)
+        assert result.nodes_deleted == 1
+        assert result.relationships_deleted == 1
 
         # only the A node should remain
         result = self.graph.query("MATCH (n) RETURN n").result_set
-        self.env.assertEqual(len(result), 1)
-        self.env.assertEqual(result[0][0], a)
+        assert len(result) == 1
+        assert result[0][0] == a
 
         # cleanup
         self.graph.delete()
@@ -528,18 +530,18 @@ class testGraphDeletionFlow(FlowTestsBase):
             WHERE NOT (b)<-[]-()
             DELETE b""")
 
-        self.env.assertEqual(result.nodes_deleted, 0)
-        self.env.assertEqual(result.relationships_deleted, 1)
+        assert result.nodes_deleted == 0
+        assert result.relationships_deleted == 1
 
         # both A nodes and the B node should still exist
         result = self.graph.query("""
         MATCH (n)
         RETURN n ORDER BY n.id""").result_set
 
-        self.env.assertEqual(len(result), 3)
-        self.env.assertEqual(result[0][0], a0)
-        self.env.assertEqual(result[1][0], b)
-        self.env.assertEqual(result[2][0], a1)
+        assert len(result) == 3
+        assert result[0][0] == a0
+        assert result[1][0] == b
+        assert result[2][0] == a1
 
     def test25_delete_does_not_leave_phantom_label_entries(self):
         # clean the db
@@ -551,15 +553,15 @@ class testGraphDeletionFlow(FlowTestsBase):
 
         # delete a subset that includes the BOO node (id 0)
         res = self.graph.query("MATCH (x) WITH x LIMIT 10000 DELETE x")
-        self.env.assertEqual(res.nodes_deleted, 10000)
+        assert res.nodes_deleted == 10000
 
         # regression: deleted node must not remain discoverable via label scan
         res = self.graph.query("MATCH (x:BOO) RETURN count(x)")
-        self.env.assertEqual(res.result_set[0][0], 0)
+        assert res.result_set[0][0] == 0
 
         # regression: property access on labeled result must not hit undefined attribute
         res = self.graph.query("MATCH (x:BOO) WHERE x.id = 0 RETURN x")
-        self.env.assertEqual(res.result_set, [])
+        assert res.result_set == []
 
     def test26_delete_recycled_pending_edge(self):
         # Deleting an edge that was created in the same query must delete it,
@@ -589,12 +591,12 @@ class testGraphDeletionFlow(FlowTestsBase):
             # stays 0 is what keeps this test exercising a recycled id — were
             # reclamation to stop, the ids would climb and this would fail
             # rather than quietly testing the already-working fresh-id path.
-            self.env.assertEqual(res.result_set, [[0]])
-            self.env.assertEqual(res.relationships_created, 1)
-            self.env.assertEqual(res.relationships_deleted, 1)
+            assert res.result_set == [[0]]
+            assert res.relationships_created == 1
+            assert res.relationships_deleted == 1
 
             res = self.graph.query("MATCH ()-[r:R]->() RETURN count(r)")
-            self.env.assertEqual(res.result_set[0][0], 0)
+            assert res.result_set[0][0] == 0
 
     def test27_delete_recycled_pending_edge_unique_constraint(self):
         # The leak above was silent until a unique constraint made it fatal: the
@@ -616,12 +618,12 @@ class testGraphDeletionFlow(FlowTestsBase):
                 DELETE r
                 RETURN id(r)"""
             )
-            self.env.assertEqual(res.result_set, [[0]])
-            self.env.assertEqual(res.relationships_created, 1)
-            self.env.assertEqual(res.relationships_deleted, 1)
+            assert res.result_set == [[0]]
+            assert res.relationships_created == 1
+            assert res.relationships_deleted == 1
 
         res = self.graph.query("MATCH ()-[r:R]->() RETURN count(r)")
-        self.env.assertEqual(res.result_set[0][0], 0)
+        assert res.result_set[0][0] == 0
 
     def test28_delete_subset_of_recycled_pending_edges(self):
         # Same recycled-id path, but only one of two created edges is deleted —
@@ -645,12 +647,12 @@ class testGraphDeletionFlow(FlowTestsBase):
         # r1 takes the one id on the free list, r2 is allocated fresh — so the
         # edge being deleted is precisely the recycled one, and the edge that
         # must survive is not.
-        self.env.assertEqual(res.result_set, [[0, 1]])
-        self.env.assertEqual(res.relationships_created, 2)
-        self.env.assertEqual(res.relationships_deleted, 1)
+        assert res.result_set == [[0, 1]]
+        assert res.relationships_created == 2
+        assert res.relationships_deleted == 1
 
         res = self.graph.query("MATCH ()-[r:R]->() RETURN id(r), r.n")
-        self.env.assertEqual(res.result_set, [[1, 2]])
+        assert res.result_set == [[1, 2]]
 
     def test29_delete_recycled_pending_node_and_edge(self):
         # Coverage of the node-cascade path with every id reclaimed rather than
@@ -676,16 +678,16 @@ class testGraphDeletionFlow(FlowTestsBase):
                 DELETE a, r, b
                 RETURN id(a), id(r), id(b)"""
             )
-            self.env.assertEqual(res.result_set, [[0, 0, 1]])
-            self.env.assertEqual(res.nodes_created, 2)
-            self.env.assertEqual(res.nodes_deleted, 2)
-            self.env.assertEqual(res.relationships_created, 1)
-            self.env.assertEqual(res.relationships_deleted, 1)
+            assert res.result_set == [[0, 0, 1]]
+            assert res.nodes_created == 2
+            assert res.nodes_deleted == 2
+            assert res.relationships_created == 1
+            assert res.relationships_deleted == 1
 
             res = self.graph.query("MATCH (n) RETURN count(n)")
-            self.env.assertEqual(res.result_set[0][0], 0)
+            assert res.result_set[0][0] == 0
             res = self.graph.query("MATCH ()-[r]->() RETURN count(r)")
-            self.env.assertEqual(res.result_set[0][0], 0)
+            assert res.result_set[0][0] == 0
 
     def test30_deleted_edges_readable_after_node_delete(self):
         # Deleting a node has to snapshot the edges it carried so later clauses
@@ -705,14 +707,14 @@ class testGraphDeletionFlow(FlowTestsBase):
             DELETE a, b
             RETURN r.w, type(r), startNode(r).n, endNode(r).n"""
         )
-        self.env.assertEqual(res.result_set, [[7, "R", 1, 2]])
-        self.env.assertEqual(res.nodes_deleted, 2)
-        self.env.assertEqual(res.relationships_deleted, 1)
+        assert res.result_set == [[7, "R", 1, 2]]
+        assert res.nodes_deleted == 2
+        assert res.relationships_deleted == 1
 
         res = self.graph.query("MATCH (n) RETURN count(n)")
-        self.env.assertEqual(res.result_set[0][0], 0)
+        assert res.result_set[0][0] == 0
         res = self.graph.query("MATCH ()-[r]->() RETURN count(r)")
-        self.env.assertEqual(res.result_set[0][0], 0)
+        assert res.result_set[0][0] == 0
 
     def test31_deleted_edges_readable_across_batches(self):
         # Same snapshot, but over more rows than one runtime batch (1024), so the
@@ -728,12 +730,12 @@ class testGraphDeletionFlow(FlowTestsBase):
         )
 
         res = self.graph.query("MATCH (a:Src)-[r:E]->(b:Dst) DELETE a, b RETURN sum(r.i), count(r)")
-        self.env.assertEqual(res.result_set, [[n * (n + 1) // 2, n]])
-        self.env.assertEqual(res.nodes_deleted, 2 * n)
-        self.env.assertEqual(res.relationships_deleted, n)
+        assert res.result_set == [[n * (n + 1) // 2, n]]
+        assert res.nodes_deleted == 2 * n
+        assert res.relationships_deleted == n
 
         res = self.graph.query("MATCH ()-[r]->() RETURN count(r)")
-        self.env.assertEqual(res.result_set[0][0], 0)
+        assert res.result_set[0][0] == 0
 
     def test32_detach_delete_snapshots_only_incident_edges(self):
         # Unrelated edges must be left alone. The scan this replaces filtered a
@@ -745,16 +747,16 @@ class testGraphDeletionFlow(FlowTestsBase):
         self.graph.query("CREATE (:Drop {n: 3})-[:D {w: 2}]->(:Other {n: 4})")
 
         res = self.graph.query("MATCH (d:Drop) DETACH DELETE d RETURN d.n")
-        self.env.assertEqual(res.result_set, [[3]])
-        self.env.assertEqual(res.relationships_deleted, 1)
+        assert res.result_set == [[3]]
+        assert res.relationships_deleted == 1
 
         # the untouched edge and both its endpoints survive
         res = self.graph.query("MATCH (a:Keep)-[r:K]->(b:Keep) RETURN a.n, r.w, b.n")
-        self.env.assertEqual(res.result_set, [[1, 1, 2]])
+        assert res.result_set == [[1, 1, 2]]
         res = self.graph.query("MATCH ()-[r]->() RETURN count(r)")
-        self.env.assertEqual(res.result_set[0][0], 1)
+        assert res.result_set[0][0] == 1
         res = self.graph.query("MATCH (o:Other) RETURN o.n")
-        self.env.assertEqual(res.result_set, [[4]])
+        assert res.result_set == [[4]]
 
     def test33_delete_node_that_is_only_an_edge_destination(self):
         # The deleted node is the *destination* of its edge, never the source. A
@@ -765,14 +767,14 @@ class testGraphDeletionFlow(FlowTestsBase):
         self.graph.query("CREATE (:Live {n: 1})-[:E {w: 9}]->(:Sink {n: 2})")
 
         res = self.graph.query("MATCH (s:Sink) DETACH DELETE s RETURN s.n")
-        self.env.assertEqual(res.result_set, [[2]])
-        self.env.assertEqual(res.relationships_deleted, 1)
+        assert res.result_set == [[2]]
+        assert res.relationships_deleted == 1
 
         res = self.graph.query("MATCH ()-[r]->() RETURN count(r)")
-        self.env.assertEqual(res.result_set[0][0], 0)
+        assert res.result_set[0][0] == 0
         # the surviving source keeps no dangling degree
         res = self.graph.query("MATCH (l:Live) RETURN l.n, outdegree(l)")
-        self.env.assertEqual(res.result_set, [[1, 0]])
+        assert res.result_set == [[1, 0]]
 
     def test34_edge_props_readable_when_only_destination_deleted(self):
         # This is the case the snapshot exists for: the edge is read *after* the
@@ -789,7 +791,7 @@ class testGraphDeletionFlow(FlowTestsBase):
             DELETE s
             RETURN r.w, type(r), startNode(r).n"""
         )
-        self.env.assertEqual(res.result_set, [[9, "E", 1]])
+        assert res.result_set == [[9, "E", 1]]
 
     def test35_edge_props_readable_when_only_source_deleted(self):
         # The mirror of test34, so neither direction can be dropped.
@@ -802,7 +804,7 @@ class testGraphDeletionFlow(FlowTestsBase):
             DELETE l
             RETURN r.w, type(r), endNode(r).n"""
         )
-        self.env.assertEqual(res.result_set, [[9, "E", 2]])
+        assert res.result_set == [[9, "E", 2]]
 
     def test36_implicit_edge_cascade_across_types_and_directions(self):
         # `delete_implicit_edges` reuses one iterator pair per relationship type
@@ -821,17 +823,17 @@ class testGraphDeletionFlow(FlowTestsBase):
         self.graph.query("MATCH (h:Hub) CREATE (h)-[:T1 {w: 99}]->(h)")
 
         res = self.graph.query("MATCH ()-[r]->() RETURN count(r)")
-        self.env.assertEqual(res.result_set[0][0], 9)
+        assert res.result_set[0][0] == 9
 
         res = self.graph.query("MATCH (h:Hub) DELETE h")
-        self.env.assertEqual(res.nodes_deleted, 1)
-        self.env.assertEqual(res.relationships_deleted, 9)
+        assert res.nodes_deleted == 1
+        assert res.relationships_deleted == 9
 
         res = self.graph.query("MATCH ()-[r]->() RETURN count(r)")
-        self.env.assertEqual(res.result_set[0][0], 0)
+        assert res.result_set[0][0] == 0
         # the far endpoints survive
         res = self.graph.query("MATCH (n) RETURN count(n)")
-        self.env.assertEqual(res.result_set[0][0], 8)
+        assert res.result_set[0][0] == 8
 
     def test37_implicit_edge_cascade_over_many_nodes(self):
         # The same cascade spanning more nodes than one runtime batch, with each
@@ -844,14 +846,14 @@ class testGraphDeletionFlow(FlowTestsBase):
             f"UNWIND range(1, {n}) AS i MATCH (h:H2 {{i: i}}) CREATE (:E2 {{i: i}})-[:TB]->(h)")
 
         res = self.graph.query("MATCH ()-[r]->() RETURN count(r)")
-        self.env.assertEqual(res.result_set[0][0], 2 * n)
+        assert res.result_set[0][0] == 2 * n
 
         res = self.graph.query("MATCH (h:H2) DELETE h")
-        self.env.assertEqual(res.nodes_deleted, n)
-        self.env.assertEqual(res.relationships_deleted, 2 * n)
+        assert res.nodes_deleted == n
+        assert res.relationships_deleted == 2 * n
 
         res = self.graph.query("MATCH ()-[r]->() RETURN count(r)")
-        self.env.assertEqual(res.result_set[0][0], 0)
+        assert res.result_set[0][0] == 0
 
     def test38_no_phantom_edge_after_endpoint_ids_are_reused(self):
         # #2771. Deleting an edge together with both of its endpoints used to
@@ -869,13 +871,13 @@ class testGraphDeletionFlow(FlowTestsBase):
             # rather than quietly turning the traversal checks below into
             # assertions about a graph that never had the stale bit.
             res = self.graph.query(query)
-            self.env.assertEqual(res.result_set, [ids], depth=1, message=msg)
+            assert res.result_set == [ids], msg
 
         def assert_no_edges(msg):
             anon = self.graph.query("MATCH (x)-->(y) RETURN x.n, y.n").result_set
             bound = self.graph.query("MATCH (x)-[r]->(y) RETURN x.n, y.n").result_set
-            self.env.assertEqual(anon, [], depth=1, message=msg)
-            self.env.assertEqual(bound, [], depth=1, message=msg)
+            assert anon == [], msg
+            assert bound == [], msg
 
         # both endpoints deleted, ids 0 and 1 then reused
         msg = "both endpoints deleted"
@@ -883,8 +885,8 @@ class testGraphDeletionFlow(FlowTestsBase):
         create("CREATE (a:A {n: 'a'})-[:R]->(b:B {n: 'b'}) RETURN ID(a), ID(b)",
                [0, 1], msg)
         res = self.graph.query("MATCH (a:A)-[r:R]->(b:B) DELETE a, b")
-        self.env.assertEqual(res.nodes_deleted, 2)
-        self.env.assertEqual(res.relationships_deleted, 1)
+        assert res.nodes_deleted == 2
+        assert res.relationships_deleted == 1
         create("CREATE (c:C {n: 'c'}), (d:D {n: 'd'}) RETURN ID(c), ID(d)",
                [0, 1], msg)
         assert_no_edges(msg)
@@ -928,31 +930,31 @@ class testGraphDeletionFlow(FlowTestsBase):
         res = self.graph.query("""CREATE (a:A {n: 'a'})-[:R]->(b:B {n: 'b'}),
                                          (b)-[:R]->(c:C {n: 'c'}), (b)-[:S]->(c)
                                   RETURN ID(a)""")
-        self.env.assertEqual(res.result_set, [[0]])
+        assert res.result_set == [[0]]
 
         self.graph.query("MATCH (a:A) DETACH DELETE a")
         # d has to take a's id for this to test anything: a stale a->b bit
         # would surface below as d->b.
         res = self.graph.query("CREATE (d:D {n: 'd'}) RETURN ID(d)")
-        self.env.assertEqual(res.result_set, [[0]])
+        assert res.result_set == [[0]]
 
         # The anonymous form emits one row per adjacent pair, the bound form
         # one per relationship.
         res = self.graph.query("MATCH (x)-->(y) RETURN x.n, y.n")
-        self.env.assertEqual(res.result_set, [['b', 'c']])
+        assert res.result_set == [['b', 'c']]
         res = self.graph.query(
             "MATCH (x)-[r]->(y) RETURN x.n, y.n, type(r) ORDER BY type(r)")
-        self.env.assertEqual(res.result_set, [['b', 'c', 'R'], ['b', 'c', 'S']])
+        assert res.result_set == [['b', 'c', 'R'], ['b', 'c', 'S']]
 
         # dropping one of the two types leaves the pair adjacent
         self.graph.query("MATCH (:B)-[r:S]->(:C) DELETE r")
         res = self.graph.query("MATCH (x)-->(y) RETURN x.n, y.n")
-        self.env.assertEqual(res.result_set, [['b', 'c']])
+        assert res.result_set == [['b', 'c']]
 
         # dropping the last one clears it
         self.graph.query("MATCH (:B)-[r:R]->(:C) DELETE r")
         res = self.graph.query("MATCH (x)-->(y) RETURN x.n, y.n")
-        self.env.assertEqual(res.result_set, [])
+        assert res.result_set == []
 
     def test40_delete_same_edge_variable_twice(self):
         # Deleting the same edge variable a second time is a no-op, but it
@@ -971,8 +973,8 @@ class testGraphDeletionFlow(FlowTestsBase):
                 "MATCH ()-[m]->() RETURN count(m)").result_set[0][0]
         expected_undirected = self.graph.query(
                 "MATCH ()-[m]-() RETURN count(m)").result_set[0][0]
-        self.env.assertEqual(expected, 2)
-        self.env.assertEqual(expected_undirected, expected)
+        assert expected == 2
+        assert expected_undirected == expected
 
         # the same query with x deleted a second time must be equivalent
         self.graph.delete()
@@ -981,38 +983,30 @@ class testGraphDeletionFlow(FlowTestsBase):
                             MERGE ()<-[:B]-()
                             DELETE x
                             MERGE ()-[:C]->()""")
-        self.env.assertEqual(
-                self.graph.query("MATCH ()-[m]->() RETURN count(m)").result_set[0][0],
-                expected)
+        assert self.graph.query("MATCH ()-[m]->() RETURN count(m)").result_set[0][0] == expected
 
         # the edge must be reachable through either traversal direction -
         # a phantom edge showed up in one but not the other
-        self.env.assertEqual(
-                self.graph.query("MATCH ()-[m]-() RETURN count(m)").result_set[0][0],
-                expected_undirected)
+        assert self.graph.query("MATCH ()-[m]-() RETURN count(m)").result_set[0][0] == expected_undirected
 
         # the same shape used to trip an assertion on the relationship
         # statistics (relation_idx / edge_count) rather than corrupt counts
         # https://github.com/FalkorDB/FalkorDB/issues/416
         self.graph.delete()
         self.graph.query("MERGE ()<-[x:A]-() DELETE x MERGE (:B)<-[:C]-() DELETE x")
-        self.env.assertEqual(
-                self.graph.query("MATCH ()-[m]->() RETURN count(m)").result_set[0][0],
-                1)
+        assert self.graph.query("MATCH ()-[m]->() RETURN count(m)").result_set[0][0] == 1
 
         # and this one tripped an 'i < n' assertion while re-deleting
         # https://github.com/FalkorDB/FalkorDB/issues/428
         self.graph.delete()
         self.graph.query("CREATE ()-[y:A]->() DELETE y CREATE ()-[:B]->() DELETE y")
-        self.env.assertEqual(
-                self.graph.query("MATCH ()-[m]->() RETURN count(m)").result_set[0][0],
-                1)
+        assert self.graph.query("MATCH ()-[m]->() RETURN count(m)").result_set[0][0] == 1
 
         # statistics must agree with what a scan actually finds
         res = self.graph.query("MATCH ()-[m:B]->() RETURN count(m)")
-        self.env.assertEqual(res.result_set[0][0], 1)
+        assert res.result_set[0][0] == 1
         res = self.graph.query("MATCH ()-[m:A]->() RETURN count(m)")
-        self.env.assertEqual(res.result_set[0][0], 0)
+        assert res.result_set[0][0] == 0
 
     def test41_degree_after_deleting_an_edge_created_in_the_same_query(self):
         # An edge created and deleted in one query never reaches the graph, so
@@ -1026,9 +1020,9 @@ class testGraphDeletionFlow(FlowTestsBase):
                                   SET a.d = outdegree(a), b.d = indegree(b),
                                       a.t = outdegree(a, 'R'), b.t = indegree(b, 'R')
                                   RETURN a.d, b.d, a.t, b.t""")
-        self.env.assertEqual(res.result_set, [[0, 0, 0, 0]])
-        self.env.assertEqual(res.relationships_created, 1)
-        self.env.assertEqual(res.relationships_deleted, 1)
+        assert res.result_set == [[0, 0, 0, 0]]
+        assert res.relationships_created == 1
+        assert res.relationships_deleted == 1
 
         # mixed with a committed edge deleted and a created edge kept. The
         # degrees are computed in SET, before the query commits, so they read
@@ -1043,10 +1037,10 @@ class testGraphDeletionFlow(FlowTestsBase):
                                       a.r = outdegree(a, 'R'), b.s = indegree(b, 'S'),
                                       a.rs = outdegree(a, 'R', 'S')
                                   RETURN a.o, b.i, a.r, b.s, a.rs""")
-        self.env.assertEqual(res.result_set, [[1, 1, 0, 1, 1]])
+        assert res.result_set == [[1, 1, 0, 1, 1]]
 
         res = self.graph.query("MATCH (a:A) RETURN outdegree(a), outdegree(a, 'S')")
-        self.env.assertEqual(res.result_set, [[1, 1]])
+        assert res.result_set == [[1, 1]]
 
     def test43_return_cascaded_edge_of_a_new_type(self):
         # The edge's type is new and its only edge is cascaded away by the
@@ -1059,21 +1053,21 @@ class testGraphDeletionFlow(FlowTestsBase):
 
         res = self.graph.query(
             "CREATE (a {n: 1})-[r:NEW_TYPE {w: 5}]->(b {n: 2}) DETACH DELETE a RETURN r")
-        self.env.assertEqual(len(res.result_set), 1)
+        assert len(res.result_set) == 1
         r = res.result_set[0][0]
-        self.env.assertEqual(r.relation, "NEW_TYPE")
-        self.env.assertEqual(r.properties, {"w": 5})
+        assert r.relation == "NEW_TYPE"
+        assert r.properties == {"w": 5}
 
         # as in C, the type stays registered with no edge carrying it
         res = self.graph.query("CALL db.relationshipTypes()")
-        self.env.assertEqual(res.result_set, [["NEW_TYPE"]])
+        assert res.result_set == [["NEW_TYPE"]]
         res = self.graph.query("MATCH ()-[e]->() RETURN count(e)")
-        self.env.assertEqual(res.result_set[0][0], 0)
+        assert res.result_set[0][0] == 0
 
         # a later edge of the type resolves the same, registered id
         self.graph.query("CREATE ()-[:NEW_TYPE]->()")
         res = self.graph.query("MATCH ()-[e]->() RETURN type(e), count(e)")
-        self.env.assertEqual(res.result_set, [["NEW_TYPE", 1]])
+        assert res.result_set == [["NEW_TYPE", 1]]
 
 
     def test42_fused_hop_keeps_a_node_a_live_edge_still_reaches(self):
@@ -1092,13 +1086,13 @@ class testGraphDeletionFlow(FlowTestsBase):
 
         for q in ["MATCH (s {n:'s'})-[:A]->()-[:A]->(t) RETURN t.n",
                   "MATCH (s {n:'s'})-[:A|B]->()-[:A|B]->(t) RETURN t.n"]:
-            self.env.assertEqual(self.graph.query(q).result_set, [['z']], message=q)
+            assert self.graph.query(q).result_set == [['z']], q
 
         # with both paths deleted, z is gone
         self.graph.query("MATCH ({n:'y'})-[e:A]->({n:'z'}) DELETE e")
         for q in ["MATCH (s {n:'s'})-[:A]->()-[:A]->(t) RETURN t.n",
                   "MATCH (s {n:'s'})-[:A|B]->()-[:A|B]->(t) RETURN t.n"]:
-            self.env.assertEqual(self.graph.query(q).result_set, [], message=q)
+            assert self.graph.query(q).result_set == [], q
 
 
     def test_deleted_node_id_is_not_reused_while_a_row_holds_it(self):
@@ -1116,13 +1110,11 @@ class testGraphDeletionFlow(FlowTestsBase):
                DELETE a
                SET a.x = 5
                RETURN b.v, b.x""")
-        self.env.assertEqual(res.nodes_created, 1)
-        self.env.assertEqual(res.nodes_deleted, 1)
-        self.env.assertEqual(res.result_set, [[1, None]])
-        self.env.assertEqual(
-            self.graph.query(
-                "MATCH (n) RETURN labels(n), properties(n) ORDER BY n.id").result_set,
-            [[["N"], {"id": 2}], [["New"], {"v": 1}]])
+        assert res.nodes_created == 1
+        assert res.nodes_deleted == 1
+        assert res.result_set == [[1, None]]
+        assert self.graph.query(
+                "MATCH (n) RETURN labels(n), properties(n) ORDER BY n.id").result_set == [[["N"], {"id": 2}], [["New"], {"v": 1}]]
 
 
     def test_deleted_id_is_not_reused_in_the_same_query(self):
@@ -1142,43 +1134,43 @@ class testGraphDeletionFlow(FlowTestsBase):
         res = self.graph.query("""MATCH (n) DELETE n WITH count(*) AS c
                                   CREATE (m {v:2}) WITH m
                                   MATCH (x) RETURN id(x), x.v, labels(x)""")
-        self.env.assertEqual(res.result_set, [[1, 2, []]])
+        assert res.result_set == [[1, 2, []]]
 
         fresh("CREATE (:A {v:1})")
         res = self.graph.query("""MATCH (n) DELETE n WITH count(*) AS c
                                   CREATE (m:B {v:2}) WITH m
                                   MATCH (x) WHERE x.v = 2 RETURN count(x)""")
-        self.env.assertEqual(res.result_set, [[1]])
+        assert res.result_set == [[1]]
 
         fresh("CREATE (:A {v:1})")
         res = self.graph.query("""MATCH (n) DELETE n WITH count(*) AS c
                                   CREATE (m:B) RETURN labels(m), m:B, m:A""")
-        self.env.assertEqual(res.result_set, [[["B"], True, False]])
+        assert res.result_set == [[["B"], True, False]]
 
         fresh("CREATE (:A {v:1})")
         res = self.graph.query("""MATCH (n) DELETE n WITH count(*) AS c
                                   CREATE (m {v:2}) SET m.v = 3 RETURN m.v""")
-        self.env.assertEqual(res.result_set, [[3]])
+        assert res.result_set == [[3]]
 
         # MERGE must find the node the CREATE just made, not write a duplicate
         fresh("CREATE (:L {v:1})")
         res = self.graph.query("""MATCH (n) DELETE n WITH count(*) AS c
                                   CREATE (m:L {v:2}) WITH m
                                   MERGE (z:L {v:2}) RETURN id(z)""")
-        self.env.assertEqual(res.nodes_created, 1)
+        assert res.nodes_created == 1
         res = self.graph.query("MATCH (z:L {v:2}) RETURN count(z)")
-        self.env.assertEqual(res.result_set, [[1]])
+        assert res.result_set == [[1]]
 
         # a variable still bound to the deleted node keeps naming it: the new
         # node does not take its id
         fresh("CREATE ({v:1})")
         res = self.graph.query("""MATCH (n) DELETE n WITH n AS k
                                   CREATE (m {v:2}) RETURN id(k), id(m), m.v""")
-        self.env.assertEqual(res.result_set, [[0, 1, 2]])
+        assert res.result_set == [[0, 1, 2]]
 
         # the next query may reuse the freed id
         res = self.graph.query("CREATE (m {v:3}) RETURN id(m)")
-        self.env.assertEqual(res.result_set, [[0]])
+        assert res.result_set == [[0]]
 
         # the id came from a node created and deleted in the same query
         self.graph.delete()
@@ -1186,7 +1178,7 @@ class testGraphDeletionFlow(FlowTestsBase):
                                   CREATE (n:V {id: 1, k1: 2})
                                   RETURN n.k1, labels(n), properties(n), id(n)""")
         # `d` took id 0 and freed it; `n` must not be handed it back
-        self.env.assertEqual(res.result_set, [[2, ["V"], {"id": 1, "k1": 2}, 1]])
+        assert res.result_set == [[2, ["V"], {"id": 1, "k1": 2}, 1]]
 
         # relationships: property, type and endpoints of the new edge
         fresh("CREATE (:X)-[:R {v:1}]->(:Y), (:P), (:Q)")
@@ -1194,17 +1186,18 @@ class testGraphDeletionFlow(FlowTestsBase):
                                   MATCH (p:P), (q:Q) CREATE (p)-[m:S {v:2}]->(q)
                                   RETURN m.v, type(m), labels(startNode(m)),
                                          labels(endNode(m))""")
-        self.env.assertEqual(res.result_set, [[2, "S", ["P"], ["Q"]]])
+        assert res.result_set == [[2, "S", ["P"], ["Q"]]]
 
 
 class testGraphBulkDeletion(FlowTestsBase):
-    def __init__(self):
-        self.env, self.db = Env()
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
 
         if SANITIZER:
-            self.env.skip()
+            cls.env.skip()
 
-        self.graph = self.db.select_graph("bulk-delete")
+        cls.graph = cls.db.select_graph("bulk-delete")
 
     def test01_bulk_delete_tensors(self):
         """ delete a large number of nodes > .5M
@@ -1218,8 +1211,8 @@ class testGraphBulkDeletion(FlowTestsBase):
         q = """UNWIND range(1, 500000) as x
                CREATE (:A)-[:R]->()"""
         res = self.graph.query(q)
-        self.env.assertEqual(res.nodes_created, 1000000)
-        self.env.assertEqual(res.relationships_created, 500000)
+        assert res.nodes_created == 1000000
+        assert res.relationships_created == 500000
 
         #-----------------------------------------------------------------------
         # introduce tensors
@@ -1232,7 +1225,7 @@ class testGraphBulkDeletion(FlowTestsBase):
                CREATE (t)-[:X]->(s), (t)-[:X]->(s), (t)-[:R]->(s)"""
 
         res = self.graph.query(q)
-        self.env.assertEqual(res.relationships_created, 6)
+        assert res.relationships_created == 6
 
         #-----------------------------------------------------------------------
         # delete all nodes
@@ -1240,8 +1233,8 @@ class testGraphBulkDeletion(FlowTestsBase):
 
         q = "MATCH (n) DELETE n"
         res = self.graph.query(q)
-        self.env.assertEqual(res.nodes_deleted, 1000000)
-        self.env.assertEqual(res.relationships_deleted, 500006)
+        assert res.nodes_deleted == 1000000
+        assert res.relationships_deleted == 500006
 
         #-----------------------------------------------------------------------
         # verify graph stats
@@ -1260,10 +1253,10 @@ class testGraphBulkDeletion(FlowTestsBase):
         relCount_expected  = 0
         nodeCount_expected = 0
 
-        self.env.assertEqual(labels,    labels_expected)
-        self.env.assertEqual(relTypes,  relTypes_expected)
-        self.env.assertEqual(relCount,  relCount_expected)
-        self.env.assertEqual(nodeCount, nodeCount_expected)
+        assert labels == labels_expected
+        assert relTypes == relTypes_expected
+        assert relCount == relCount_expected
+        assert nodeCount == nodeCount_expected
 
     def test02_bulk_delete_diff_dim(self):
         """ delete a large number of nodes > .5M
@@ -1278,15 +1271,15 @@ class testGraphBulkDeletion(FlowTestsBase):
         # these will eventually have their matrices lag behind in terms of dimentionality
         q = "CREATE (:A)-[:R]->()"""
         res = self.graph.query(q)
-        self.env.assertEqual(res.nodes_created, 2)
-        self.env.assertEqual(res.relationships_created, 1)
+        assert res.nodes_created == 2
+        assert res.relationships_created == 1
 
         # create additional entities under a different label / rel-types
         q = """UNWIND range(1, 499999) as x
                CREATE (:B)-[:X]->()"""
         res = self.graph.query(q)
-        self.env.assertEqual(res.nodes_created, 999998)
-        self.env.assertEqual(res.relationships_created, 499999)
+        assert res.nodes_created == 999998
+        assert res.relationships_created == 499999
 
         #-----------------------------------------------------------------------
         # delete all nodes
@@ -1294,8 +1287,8 @@ class testGraphBulkDeletion(FlowTestsBase):
 
         q = "MATCH (n) DELETE n"
         res = self.graph.query(q)
-        self.env.assertEqual(res.nodes_deleted, 1000000)
-        self.env.assertEqual(res.relationships_deleted, 500000)
+        assert res.nodes_deleted == 1000000
+        assert res.relationships_deleted == 500000
 
         #-----------------------------------------------------------------------
         # verify graph stats
@@ -1314,10 +1307,10 @@ class testGraphBulkDeletion(FlowTestsBase):
         relCount_expected  = 0
         nodeCount_expected = 0
 
-        self.env.assertEqual(labels,    labels_expected)
-        self.env.assertEqual(relTypes,  relTypes_expected)
-        self.env.assertEqual(relCount,  relCount_expected)
-        self.env.assertEqual(nodeCount, nodeCount_expected)
+        assert labels == labels_expected
+        assert relTypes == relTypes_expected
+        assert relCount == relCount_expected
+        assert nodeCount == nodeCount_expected
 
     def test03_bulk_delete_overlap_edges(self):
         """
@@ -1332,8 +1325,8 @@ class testGraphBulkDeletion(FlowTestsBase):
         q = """UNWIND range(1, 500000) as x
                CREATE (:A)-[:R]->()"""
         res = self.graph.query(q)
-        self.env.assertEqual(res.nodes_created, 1000000)
-        self.env.assertEqual(res.relationships_created, 500000)
+        assert res.nodes_created == 1000000
+        assert res.relationships_created == 500000
 
         #-----------------------------------------------------------------------
         # delete all nodes and a few explicit edges
@@ -1341,8 +1334,8 @@ class testGraphBulkDeletion(FlowTestsBase):
 
         q = "MATCH ()-[e]->() WITH e LIMIT 1 MATCH (n) DELETE e, n"
         res = self.graph.query(q)
-        self.env.assertEqual(res.nodes_deleted, 1000000)
-        self.env.assertEqual(res.relationships_deleted, 500000)
+        assert res.nodes_deleted == 1000000
+        assert res.relationships_deleted == 500000
 
         #-----------------------------------------------------------------------
         # verify graph stats
@@ -1361,10 +1354,10 @@ class testGraphBulkDeletion(FlowTestsBase):
         relCount_expected  = 0
         nodeCount_expected = 0
 
-        self.env.assertEqual(labels,    labels_expected)
-        self.env.assertEqual(relTypes,  relTypes_expected)
-        self.env.assertEqual(relCount,  relCount_expected)
-        self.env.assertEqual(nodeCount, nodeCount_expected)
+        assert labels == labels_expected
+        assert relTypes == relTypes_expected
+        assert relCount == relCount_expected
+        assert nodeCount == nodeCount_expected
 
     def test04_bulk_delete_duplicated_nodes(self):
         """
@@ -1378,8 +1371,8 @@ class testGraphBulkDeletion(FlowTestsBase):
         q = """UNWIND range(1, 500000) as x
                CREATE (:A)-[:R]->()"""
         res = self.graph.query(q)
-        self.env.assertEqual(res.nodes_created, 1000000)
-        self.env.assertEqual(res.relationships_created, 500000)
+        assert res.nodes_created == 1000000
+        assert res.relationships_created == 500000
 
         #-----------------------------------------------------------------------
         # delete all nodes and a few explicit edges
@@ -1387,8 +1380,8 @@ class testGraphBulkDeletion(FlowTestsBase):
 
         q = "MATCH (n) DELETE n, n, n"
         res = self.graph.query(q)
-        self.env.assertEqual(res.nodes_deleted, 1000000)
-        self.env.assertEqual(res.relationships_deleted, 500000)
+        assert res.nodes_deleted == 1000000
+        assert res.relationships_deleted == 500000
 
         #-----------------------------------------------------------------------
         # verify graph stats
@@ -1407,10 +1400,10 @@ class testGraphBulkDeletion(FlowTestsBase):
         relCount_expected  = 0
         nodeCount_expected = 0
 
-        self.env.assertEqual(labels,    labels_expected)
-        self.env.assertEqual(relTypes,  relTypes_expected)
-        self.env.assertEqual(relCount,  relCount_expected)
-        self.env.assertEqual(nodeCount, nodeCount_expected)
+        assert labels == labels_expected
+        assert relTypes == relTypes_expected
+        assert relCount == relCount_expected
+        assert nodeCount == nodeCount_expected
 
     def test05_bulk_delete_duplicated_edges(self):
         """
@@ -1425,8 +1418,8 @@ class testGraphBulkDeletion(FlowTestsBase):
         q = """UNWIND range(1, 500000) as x
                CREATE (:A)-[:R]->()"""
         res = self.graph.query(q)
-        self.env.assertEqual(res.nodes_created, 1000000)
-        self.env.assertEqual(res.relationships_created, 500000)
+        assert res.nodes_created == 1000000
+        assert res.relationships_created == 500000
 
         #-----------------------------------------------------------------------
         # delete all nodes and a few explicit edges
@@ -1434,8 +1427,8 @@ class testGraphBulkDeletion(FlowTestsBase):
 
         q = "MATCH ()-[e]->() WITH e LIMIT 1 MATCH (n) DELETE e, e, n, e, e"
         res = self.graph.query(q)
-        self.env.assertEqual(res.nodes_deleted, 1000000)
-        self.env.assertEqual(res.relationships_deleted, 500000)
+        assert res.nodes_deleted == 1000000
+        assert res.relationships_deleted == 500000
 
         #-----------------------------------------------------------------------
         # verify graph stats
@@ -1454,7 +1447,7 @@ class testGraphBulkDeletion(FlowTestsBase):
         relCount_expected  = 0
         nodeCount_expected = 0
 
-        self.env.assertEqual(labels,    labels_expected)
-        self.env.assertEqual(relTypes,  relTypes_expected)
-        self.env.assertEqual(relCount,  relCount_expected)
-        self.env.assertEqual(nodeCount, nodeCount_expected)
+        assert labels == labels_expected
+        assert relTypes == relTypes_expected
+        assert relCount == relCount_expected
+        assert nodeCount == nodeCount_expected

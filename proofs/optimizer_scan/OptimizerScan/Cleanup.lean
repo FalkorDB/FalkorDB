@@ -491,7 +491,7 @@ theorem idxScan_labels (idx : Nat → List Nat) (opq : Nat → Node → Bool) (L
   by_cases hL : L' = L
   · subst hL
     split at h1
-    · simp only [idxSel, Bool.and_eq_true, decide_eq_true_eq] at h1; exact h1.1
+    · simp only [hitSel, idxSel, Bool.and_eq_true, decide_eq_true_eq] at h1; exact h1.1.1
     · simp only [Bool.and_eq_true] at h1; simpa [hasAll] using h1.1
   · have he : [L].erase L' = [L] := by
       rw [List.erase_cons]; simp [show ¬ L = L' from fun e => hL e.symm]
