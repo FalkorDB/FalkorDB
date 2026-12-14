@@ -68,6 +68,7 @@ use parking_lot::Mutex;
 use roaring::RoaringTreemap;
 
 use super::Index;
+use super::redisearch::{SPEC_MAX_FIELD_ID, SPEC_WIDEFIELD_THRESHOLD};
 pub use super::{
     Document, Field, IndexInfo, IndexQuery, IndexResultsIter, IndexType, ScoredIdIter,
     TextIndexOptions, VectorIndexOptions, VectorScoredEdgeTripleIter, VectorScoredIdIter,
@@ -354,6 +355,21 @@ impl Indexer {
             }
         }
 
+        // Each fulltext field takes one of the spec's fulltext field ids, which its
+        // 128-bit field mask bounds. Past that RediSearch refuses the field; refuse the
+        // statement here, so it publishes nothing.
+        let fulltext_before = existing.map_or(0, Index::fulltext_field_count);
+        let fulltext_after = if *index_type == IndexType::Fulltext {
+            fulltext_before + attrs.len()
+        } else {
+            fulltext_before
+        };
+        if fulltext_after > SPEC_MAX_FIELD_ID {
+            return Err(format!(
+                "Can not create fulltext index: '{label}' would have {fulltext_after} fulltext fields, more than the {SPEC_MAX_FIELD_ID} supported"
+            ));
+        }
+
         // Validation passed — materialize a private copy of the entry, with its own
         // generation and pending counters, to mutate and publish below. It never changes
         // the published version's spec while the version is unpublished: a version that is
@@ -368,11 +384,20 @@ impl Indexer {
         // a live spec corrupts its HNSW state, see below), or when the statement sets a
         // language or stopword list (a spec has them from its creation).
         //
+        // Neither does a statement that takes a narrow spec past 32 fulltext fields: a
+        // spec holds more only with the wide encoding, which it has from its creation
+        // (`Index::create_rs_index` picks it from the field count). Once wide, a spec
+        // takes later fields as any other.
+        //
         // A Range field adds nothing to RediSearch (the native index holds it), so the copy
         // always keeps the spec its label already has, and registers nothing in it.
         let share_spec = existing.is_some_and(Index::has_rs_index)
             && (*index_type == IndexType::Range
-                || (*index_type != IndexType::Vector && language.is_none() && stopwords.is_none()));
+                || (*index_type != IndexType::Vector
+                    && language.is_none()
+                    && stopwords.is_none()
+                    && (fulltext_after <= SPEC_WIDEFIELD_THRESHOLD
+                        || existing.is_some_and(Index::has_wide_spec))));
         let mut label_indexes =
             existing.map_or_else(Index::default, |e| e.fork_for_ddl(share_spec));
 

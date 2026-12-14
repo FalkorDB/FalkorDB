@@ -18,6 +18,11 @@ inductive RsKind
   | vector (metric : Option String)  -- `none` = dimension 0, params not set
   deriving DecidableEq, Repr
 
+/-- The fulltext registration: it holds one of the spec's fulltext field ids. -/
+def RsKind.isText : RsKind → Bool
+  | .text .. => true
+  | _ => false
+
 structure RsReg where
   name : String
   kind : RsKind
@@ -40,6 +45,10 @@ structure Idx where
   (`mod.rs`) adds fields to the spec and never touches it. `none` = the
   `SetStopwords(null, 0)` arm (`mod.rs`), i.e. RediSearch's own default. -/
   rsStop : Option (List String) := none
+  /-- Whether the live spec was created with `RSIDXOPT_WIDE_SCHEMA` (`create_rs_index`,
+  `mod.rs`), read by `RediSearch_IndexHasWideSchema` (`has_wide_spec`). RediSearch fixes it
+  at creation: a narrow spec takes 32 fulltext fields, a wide one 128. -/
+  rsWide : Bool := false
   /-- `deferred_fields` (`mod.rs`): fields a DDL statement added to a spec it shares
   with the published version, registered in it at publish (`register_deferred_fields`). -/
   deferred : List (AMap (List Field) × Option TextOpts) := []
@@ -64,7 +73,8 @@ only when `share`; the copy gets fresh pending counters for the old id, then `bu
 (`g'` the next `NEXT_INDEX_ID`); it owes nothing. -/
 def forkForDdl (x : Idx) (share : Bool) (g' : Nat) : Idx :=
   bumpId { x with spec := if share then x.spec else none, rs := if share then x.rs else [],
-                  rsStop := if share then x.rsStop else none, slots := ⟨x.id, 0, 0⟩,
+                  rsStop := if share then x.rsStop else none,
+                  rsWide := if share then x.rsWide else false, slots := ⟨x.id, 0, 0⟩,
                   deferred := if share then x.deferred else [], owed := false } g'
 /-- `defer_fields` (`mod.rs`). -/
 def deferFields (x : Idx) (m : AMap (List Field)) (fo : Option TextOpts) : Idx :=
@@ -78,7 +88,18 @@ def hasRsIndex (x : Idx) : Bool := x.spec.isSome
 /-- `rs_ptr` (`mod.rs`): `none` is the null pointer. -/
 def rsPtr (x : Idx) : Option Nat := x.spec
 
+/-- `has_wide_spec` (`mod.rs`): a spec, created wide. -/
+def hasWideSpec (x : Idx) : Bool := x.spec.isSome && x.rsWide
+
 def hasNul (s : String) : Bool := s.toList.contains (Char.ofNat 0)
+
+/-- `SPEC_WIDEFIELD_THRESHOLD` / `SPEC_MAX_FIELD_ID` (`redisearch/mod.rs`). -/
+def specWidefieldThreshold : Nat := 32
+def specMaxFieldId : Nat := 128
+
+/-- `fulltext_field_count` (`mod.rs`): the fulltext fields of every attribute. -/
+def fulltextFieldCount (x : Idx) : Nat :=
+  (x.fields.flatMap (·.2)).countP (·.ty == .fulltext)
 
 /-- `eq_ignore_ascii_case("english")`. -/
 def isEnglish (l : String) : Bool := l.toList.map Char.toLower == "english".toList
@@ -88,17 +109,18 @@ def isEnglish (l : String) : Bool := l.toList.map Char.toLower == "english".toLi
 `CString::new` (1130), all before the options block is allocated; then
 unsupported language. On success the spec is fresh and carries only
 `NONE_INDEXABLE_FIELDS`, and is created with the stopword
-list `stop` (`mod.rs`), recorded as `rsStop`. English (any ASCII case) is RediSearch's
-default and is not passed (`language.filter(|l| !l.eq_ignore_ascii_case("english"))`). -/
+list `stop` (`mod.rs`), recorded as `rsStop`, and wide (`RSIDXOPT_WIDE_SCHEMA`) iff the
+entry has more than 32 fulltext fields (`fulltext_field_count`), recorded as `rsWide`. English (any ASCII case) is
+RediSearch's default and is not passed (`language.filter(|l| !l.eq_ignore_ascii_case("english"))`). -/
 def createRsIndex (x : Idx) (label : String) (stop : Option (List String)) (lang : Option String)
     (langOk : String → Bool) (fresh : Nat) : Except String Idx :=
   if (stop.getD []).any hasNul then .error "nul" else
   match lang.filter (fun l => !isEnglish l) with
   | some l => if hasNul l then .error "nul" else if hasNul label then .error "nul"
               else if !langOk l then .error s!"Language is not supported: {l}"
-              else .ok { x with spec := some fresh, rs := [⟨"NONE_INDEXABLE_FIELDS", .noneTag⟩], rsStop := stop }
+              else .ok { x with spec := some fresh, rs := [⟨"NONE_INDEXABLE_FIELDS", .noneTag⟩], rsStop := stop, rsWide := decide (specWidefieldThreshold < x.fulltextFieldCount) }
   | none => if hasNul label then .error "nul"
-            else .ok { x with spec := some fresh, rs := [⟨"NONE_INDEXABLE_FIELDS", .noneTag⟩], rsStop := stop }
+            else .ok { x with spec := some fresh, rs := [⟨"NONE_INDEXABLE_FIELDS", .noneTag⟩], rsStop := stop, rsWide := decide (specWidefieldThreshold < x.fulltextFieldCount) }
 
 /-- The metric match of `register_fields` (`mod.rs`). -/
 def metricOf (sim : Option String) : Except String String :=
@@ -130,12 +152,25 @@ def registerOne (fo : Option TextOpts) (tieredOk : Bool) (f : Field) : Except St
       else .ok [⟨f.name, .vector none⟩]
     | none => .ok [⟨f.name, .vector none⟩]
 
-def registerAll (fo : Option TextOpts) (tieredOk : Bool) : List Field → Except String (List RsReg)
-  | [] => .ok []
-  | f :: fs => match registerOne fo tieredOk f with
-    | .ok r => match registerAll fo tieredOk fs with
-      | .ok rs => .ok (r ++ rs)
-      | .error e => .error e
+/-- The fulltext field ids `RediSearch_CreateField` hands out (FFI, `redisearch_api.c`):
+past the 128th, or the 32nd in a spec created narrow, it returns `RSFIELD_INVALID`. -/
+def textCap (wide : Bool) : Nat := if wide then specMaxFieldId else specWidefieldThreshold
+
+/-- The fulltext fields registered on a spec. -/
+def textCount (r : List RsReg) : Nat := r.countP (·.kind.isText)
+
+/-- The loop of `register_fields` (`mod.rs`): `used` fulltext ids of `cap` are taken; a
+fulltext field past them is refused (`field_id == RSFIELD_INVALID`, #4254). -/
+def registerAll (fo : Option TextOpts) (tieredOk : Bool) (cap : Nat) :
+    Nat → List Field → Except String (List RsReg)
+  | _, [] => .ok []
+  | used, f :: fs => match registerOne fo tieredOk f with
+    | .ok r =>
+      if f.ty = .fulltext ∧ cap ≤ used then
+        .error s!"Fulltext field '{f.name}' exceeds the limit of {specMaxFieldId} fulltext fields"
+      else match registerAll fo tieredOk cap (used + textCount r) fs with
+        | .ok rs => .ok (r ++ rs)
+        | .error e => .error e
     | .error e => .error e
 
 def allFieldsOf (m : AMap (List Field)) : List Field := m.flatMap (·.2)
@@ -146,14 +181,14 @@ def orderedFields (x : Idx) : List Field := x.order.flatMap (fun a => (x.fields.
 /-- `register_all_fields` (`mod.rs`): `register_fields({attr: fields}, None)` per
 attribute of `field_order`; the per-attribute calls concatenate to one `registerAll`. -/
 def registerAllFields (x : Idx) (tieredOk : Bool) : Except String Idx :=
-  match registerAll none tieredOk x.orderedFields with
+  match registerAll none tieredOk (textCap x.rsWide) (textCount x.rs) x.orderedFields with
   | .ok r => .ok { x with rs := x.rs ++ r }
   | .error e => .error e
 
 /-- `register_fields` (`mod.rs`), applied to the spec. -/
 def registerFields (x : Idx) (m : AMap (List Field)) (fo : Option TextOpts) (tieredOk : Bool) :
     Except String Idx :=
-  match registerAll fo tieredOk (allFieldsOf m) with
+  match registerAll fo tieredOk (textCap x.rsWide) (textCount x.rs) (allFieldsOf m) with
   | .ok r => .ok { x with rs := x.rs ++ r }
   | .error e => .error e
 
@@ -251,6 +286,12 @@ theorem forkForDdl_spec (x : Idx) (sh : Bool) (g' : Nat) :
     (sh = true → (x.forkForDdl sh g').rsStop = x.rsStop) ∧ (x.forkForDdl sh g').owed = false := by
   cases sh <;> simp [forkForDdl, bumpId, Slots.bump]
 
+/-- A shared fork has the spec's wide flag (it lives in the spec); an unshared one has no
+spec, so `has_wide_spec` is `false`. -/
+theorem forkForDdl_wide (x : Idx) (sh : Bool) (g' : Nat) :
+    (x.forkForDdl sh g').hasWideSpec = (sh && x.hasWideSpec) := by
+  cases sh <;> simp [forkForDdl, bumpId, hasWideSpec]
+
 theorem owePopulation_spec (x : Idx) :
     x.owePopulation.slots = x.slots.inc x.id ∧ x.owePopulation.owed = true ∧
     x.owePopulation.fields = x.fields ∧ x.owePopulation.spec = x.spec ∧ x.owePopulation.id = x.id := by
@@ -345,24 +386,84 @@ theorem registerOne_vector_err (fo : Option TextOpts) (tk : Bool) (f : Field) (v
     (he : metricOf v.sim = .error e) : registerOne fo tk f = .error e := by
   simp [registerOne, h, hv, hd, he]
 
-theorem registerAll_ok (fo : Option TextOpts) (tk : Bool) :
-    ∀ (fs : List Field) (r : List RsReg), registerAll fo tk fs = .ok r →
+theorem registerAll_ok (fo : Option TextOpts) (tk : Bool) (cap : Nat) :
+    ∀ (n : Nat) (fs : List Field) (r : List RsReg), registerAll fo tk cap n fs = .ok r →
       ∀ f ∈ fs, ∃ rf, registerOne fo tk f = .ok rf ∧ ∀ g ∈ rf, g ∈ r
-  | [], _, _ => by simp
-  | f :: fs, r, h => by
+  | _, [], _, _ => by simp
+  | n, f :: fs, r, h => by
     simp only [registerAll] at h
     split at h
     · next r1 h1 =>
+      split at h; · cases h
       split at h
       · next rs h2 =>
         cases h
         intro g hg
         rcases List.mem_cons.mp hg with rfl | hg
         · exact ⟨r1, h1, fun x hx => List.mem_append_left _ hx⟩
-        · obtain ⟨rf, h3, h4⟩ := registerAll_ok fo tk fs rs h2 g hg
+        · obtain ⟨rf, h3, h4⟩ := registerAll_ok fo tk cap _ fs rs h2 g hg
           exact ⟨rf, h3, fun x hx => List.mem_append_right _ (h4 x hx)⟩
       · cases h
     · cases h
+
+/-- A fulltext field yields one fulltext registration, any other field none. -/
+theorem registerOne_textCount (fo : Option TextOpts) (tk : Bool) (f : Field) (r : List RsReg)
+    (h : registerOne fo tk f = .ok r) : textCount r = if f.ty = .fulltext then 1 else 0 := by
+  unfold registerOne at h
+  split at h
+  · cases h; next hty => simp [textCount, hty]
+  · cases h; next hty => simp [textCount, hty, RsKind.isText]
+  · next hty =>
+    simp only [hty]
+    split at h
+    · split at h
+      · split at h
+        · split at h <;> cases h; simp [textCount, RsKind.isText]
+        · cases h
+      · cases h; simp [textCount, RsKind.isText]
+    · cases h; simp [textCount, RsKind.isText]
+
+/-- **#4254, the field limit**: `register_fields` never takes a spec past its fulltext
+field ids: from `n ≤ cap` used ids, a successful loop uses at most `cap`. -/
+theorem registerAll_cap (fo : Option TextOpts) (tk : Bool) (cap : Nat) :
+    ∀ (n : Nat) (fs : List Field) (r : List RsReg), registerAll fo tk cap n fs = .ok r →
+      n ≤ cap → n + textCount r ≤ cap
+  | _, [], r, h, hn => by simp [registerAll] at h; subst h; simpa [textCount] using hn
+  | n, f :: fs, r, h, hn => by
+    simp only [registerAll] at h
+    split at h
+    · next r1 h1 =>
+      split at h; · cases h
+      next hlim =>
+      split at h
+      · next rs h2 =>
+        cases h
+        have ht := registerOne_textCount fo tk f r1 h1
+        have hn' : n + textCount r1 ≤ cap := by
+          rw [ht]; split
+          · next hf => have : ¬ cap ≤ n := fun hc => hlim ⟨hf, hc⟩
+                       omega
+          · omega
+        have := registerAll_cap fo tk cap _ fs rs h2 hn'
+        simp only [textCount, List.countP_append] at this ⊢
+        omega
+      · cases h
+    · cases h
+
+/-- A fulltext field past the spec's ids is refused (`RSFIELD_INVALID`), with
+`register_fields`' message. -/
+theorem registerAll_full (fo : Option TextOpts) (tk : Bool) (cap n : Nat) (f : Field) (fs : List Field)
+    (hf : f.ty = .fulltext) (hn : cap ≤ n) :
+    registerAll fo tk cap n (f :: fs) =
+      .error s!"Fulltext field '{f.name}' exceeds the limit of {specMaxFieldId} fulltext fields" := by
+  simp [registerAll, registerOne, hf, hn]
+
+/-- `has_wide_spec`: `false` with no spec, else the flag the spec was created with. -/
+theorem hasWideSpec_spec (x : Idx) : x.hasWideSpec = (x.hasRsIndex && x.rsWide) := rfl
+
+/-- `fulltext_field_count`: the fulltext fields over all attributes. -/
+theorem fulltextFieldCount_spec (x : Idx) :
+    x.fulltextFieldCount = (allFieldsOf x.fields).countP (·.ty == .fulltext) := rfl
 
 /-- `register_fields` only appends to the spec's registrations. -/
 theorem registerFields_eq (x : Idx) (m : AMap (List Field)) (fo : Option TextOpts) (tk : Bool) (y : Idx)
@@ -382,9 +483,39 @@ theorem registerFields_ok (x : Idx) (m : AMap (List Field)) (fo : Option TextOpt
   · next r hr =>
     cases h
     refine ⟨rfl, rfl, rfl, rfl, fun r h => List.mem_append_left _ h, fun f hf => ?_⟩
-    obtain ⟨rf, h1, h2⟩ := registerAll_ok fo tk _ r hr f hf
+    obtain ⟨rf, h1, h2⟩ := registerAll_ok fo tk _ _ _ r hr f hf
     exact ⟨rf, h1, fun g hg => List.mem_append_right _ (h2 g hg)⟩
   · cases h
+
+/-- **#4254**: `register_fields` keeps a spec within its fulltext field ids (32 narrow,
+128 wide), and never changes whether it is wide. -/
+theorem registerFields_cap (x : Idx) (m : AMap (List Field)) (fo : Option TextOpts) (tk : Bool) (y : Idx)
+    (h : registerFields x m fo tk = .ok y) (hx : textCount x.rs ≤ textCap x.rsWide) :
+    textCount y.rs ≤ textCap y.rsWide ∧ y.rsWide = x.rsWide := by
+  unfold registerFields at h
+  split at h
+  · next r hr =>
+    cases h
+    have := registerAll_cap fo tk _ _ _ r hr hx
+    simp only [textCount, List.countP_append] at this ⊢
+    exact ⟨this, trivial⟩
+  · cases h
+
+/-- `create_rs_index` creates the spec wide exactly when the entry has more than 32
+fulltext fields, with no fulltext field registered yet. -/
+theorem createRsIndex_wide (x : Idx) (label : String) (stop : Option (List String)) (lang : Option String)
+    (langOk : String → Bool) (fresh : Nat) (y : Idx) (h : createRsIndex x label stop lang langOk fresh = .ok y) :
+    y.rsWide = decide (specWidefieldThreshold < x.fulltextFieldCount) ∧ textCount y.rs = 0 ∧
+    y.hasWideSpec = decide (specWidefieldThreshold < x.fulltextFieldCount) := by
+  unfold createRsIndex at h
+  split at h; · cases h
+  split at h
+  · split at h; · cases h
+    split at h; · cases h
+    split at h; · cases h
+    cases h; simp [textCount, RsKind.isText, hasWideSpec]
+  · split at h; · cases h
+    cases h; simp [textCount, RsKind.isText, hasWideSpec]
 
 theorem registerAllFields_ok (x : Idx) (tk : Bool) (y : Idx) (h : x.registerAllFields tk = .ok y) :
     y.spec = x.spec ∧ y.fields = x.fields ∧ y.order = x.order ∧ y.slots = x.slots ∧ y.id = x.id ∧
@@ -395,7 +526,7 @@ theorem registerAllFields_ok (x : Idx) (tk : Bool) (y : Idx) (h : x.registerAllF
   · next r hr =>
     cases h
     refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun r h => List.mem_append_left _ h, fun f hf => ?_⟩
-    obtain ⟨rf, h1, h2⟩ := registerAll_ok none tk _ r hr f hf
+    obtain ⟨rf, h1, h2⟩ := registerAll_ok none tk _ _ _ r hr f hf
     exact ⟨rf, h1, fun g hg => List.mem_append_right _ (h2 g hg)⟩
   · cases h
 
