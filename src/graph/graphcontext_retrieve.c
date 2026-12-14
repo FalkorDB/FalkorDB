@@ -176,6 +176,7 @@ static GraphRetrieveStatus _GraphContext_Retrieve
 	void (*handler) (void *),    // resubmitted if the graph is loading
 	void *arg,                   // passed to `handler` if parked
 	bool bypass_claim,           // never fail due to contention
+	bool touch,                  // update the key's LRU/LFU on access
 	GraphContext **gc            // out: graph context on success
 ) {
 	ASSERT (gc      != NULL) ;
@@ -199,6 +200,10 @@ static GraphRetrieveStatus _GraphContext_Retrieve
 	int rw_flag = (readOnly || load_from_disk)
 		? REDISMODULE_READ
 		: REDISMODULE_WRITE ;
+
+	if (!touch) {
+		rw_flag |= REDISMODULE_OPEN_KEY_NOTOUCH ;
+	}
 
 	//--------------------------------------------------------------------------
 	// Phase 1: inspect key
@@ -279,7 +284,7 @@ static GraphRetrieveStatus _GraphContext_Retrieve
 
 		if (result == GraphLoad_SUCCESS) {
 			return _GraphContext_Retrieve (ctx, graphID, readOnly, shouldCreate,
-					false, NULL, NULL, false, gc) ;
+					false, NULL, NULL, false, touch, gc) ;
 		}
 
 		_reply_graph_load_error (ctx, graph_name, result) ;
@@ -312,7 +317,7 @@ static GraphRetrieveStatus _GraphContext_Retrieve
 
 	if (result == GraphLoad_SUCCESS) {
 		return _GraphContext_Retrieve (ctx, graphID, readOnly, shouldCreate,
-				false, NULL, NULL, false, gc) ;
+				false, NULL, NULL, false, touch, gc) ;
 	}
 
 	_reply_graph_load_error (ctx, graph_name, result) ;
@@ -337,7 +342,24 @@ GraphRetrieveStatus GraphContext_Retrieve
 	GraphContext **gc            // out: graph context on success
 ) {
 	return _GraphContext_Retrieve (ctx, graphID, readOnly, shouldCreate,
-			load_from_disk, NULL, NULL, false, gc) ;
+			load_from_disk, NULL, NULL, false, true, gc) ;
+}
+
+// Like GraphContext_Retrieve, but opens the key with
+// REDISMODULE_OPEN_KEY_NOTOUCH so the key's LRU/LFU is left untouched
+// for introspection commands that shouldn't count as graph access
+// (e.g. they mustn't postpone idle-based offload)
+GraphRetrieveStatus GraphContext_RetrieveNoTouch
+(
+	RedisModuleCtx *ctx,         // Redis module context
+	RedisModuleString *graphID,  // key identifying the graph
+	bool readOnly,               // if true, opens the key in read mode
+	bool shouldCreate,           // create new graph if the key is absent
+	bool load_from_disk,         // load graph from disk if offloaded
+	GraphContext **gc            // out: graph context on success
+) {
+	return _GraphContext_Retrieve (ctx, graphID, readOnly, shouldCreate,
+			load_from_disk, NULL, NULL, false, false, gc) ;
 }
 
 // Like GraphContext_Retrieve, always attempting to load
@@ -362,7 +384,7 @@ GraphRetrieveStatus GraphContext_RetrieveOrQueue
 	ASSERT (arg     != NULL) ;
 
 	return _GraphContext_Retrieve (ctx, graphID, readOnly, shouldCreate,
-			true, handler, arg, false, gc) ;
+			true, handler, arg, false, true, gc) ;
 }
 
 // Like GraphContext_Retrieve, always attempting to load
@@ -386,6 +408,6 @@ GraphRetrieveStatus GraphContext_RetrieveOrForce
 	GraphContext **gc
 ) {
 	return _GraphContext_Retrieve (ctx, graphID, readOnly, shouldCreate,
-			true, NULL, NULL, true, gc) ;
+			true, NULL, NULL, true, true, gc) ;
 }
 

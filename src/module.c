@@ -79,6 +79,7 @@ static int _ExportAPIs
 	EXPORT_API ("RdbSaveGraph_latest",            RdbSaveGraph_latest)
 	EXPORT_API ("GraphContext_SetKey",            GraphContext_SetKey)
 	EXPORT_API ("GraphContext_Retrieve",          GraphContext_Retrieve)
+	EXPORT_API ("GraphContext_RetrieveNoTouch",   GraphContext_RetrieveNoTouch)
 	EXPORT_API ("GraphContext_RefCount",          GraphContext_RefCount)
 	EXPORT_API ("SerializerIO_FromStream",        SerializerIO_FromStream)
 	EXPORT_API ("GraphContext_MemoryUsage",       GraphContext_MemoryUsage)

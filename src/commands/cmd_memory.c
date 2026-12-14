@@ -142,7 +142,7 @@ static void _Graph_Memory
 	// run
 	GIL_Lock (rm_ctx) ;
 	RedisModuleKey  *rkey = RedisModule_OpenKey (rm_ctx, ctx->graph_id,
-			REDISMODULE_READ) ;
+			REDISMODULE_READ | REDISMODULE_OPEN_KEY_NOTOUCH) ;
 	RedisModuleType *type = RedisModule_ModuleTypeGetType (rkey) ;
 	if (GraphStubType_Get == NULL) {
 		GraphStubType_Get = RedisModule_GetSharedAPI (rm_ctx, "GraphStubType_Get") ;
@@ -159,7 +159,8 @@ static void _Graph_Memory
 	}
 
 	GraphContext *gc = NULL ;
-	GraphContext_Retrieve (rm_ctx, ctx->graph_id, true, false, true, &gc) ;
+	GraphContext_RetrieveNoTouch (rm_ctx, ctx->graph_id, true, false, true,
+			&gc) ;
 	if (gc == NULL) {
 		// error alreay emitted by GraphContext_Retrieve
 		goto cleanup ;

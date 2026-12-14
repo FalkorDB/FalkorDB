@@ -94,6 +94,18 @@ GraphRetrieveStatus GraphContext_Retrieve
 	GraphContext     **gc               // out: graph context on success
 ) ;
 
+// Like GraphContext_Retrieve, but doesn't update the graph key's LRU/LFU
+// for commands that inspect a graph without using it
+GraphRetrieveStatus GraphContext_RetrieveNoTouch
+(
+	RedisModuleCtx    *ctx,             // Redis module context
+	RedisModuleString *graphID,         // key identifying the graph
+	bool               readOnly,        // if true, opens the key in read mode
+	bool               shouldCreate,    // create new graph if the key is absent
+	bool               load_from_disk,  // load graph from disk if offloaded
+	GraphContext     **gc               // out: graph context on success
+) ;
+
 //------------------------------------------------------------------------------
 // Synchronization functions
 //------------------------------------------------------------------------------
