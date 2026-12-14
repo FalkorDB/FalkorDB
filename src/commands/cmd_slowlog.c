@@ -53,7 +53,8 @@ int Graph_Slowlog
 
 	// an offloaded stub has no slowlog history - answer directly without
 	// paying for a disk load
-	RedisModuleKey  *rkey = RedisModule_OpenKey (ctx, key, REDISMODULE_READ) ;
+	RedisModuleKey  *rkey = RedisModule_OpenKey (ctx, key,
+			REDISMODULE_READ | REDISMODULE_OPEN_KEY_NOTOUCH) ;
 	RedisModuleType *type = RedisModule_ModuleTypeGetType (rkey) ;
 	if (GraphStubType_Get == NULL) {
 		GraphStubType_Get = RedisModule_GetSharedAPI (ctx, "GraphStubType_Get") ;
@@ -71,7 +72,7 @@ int Graph_Slowlog
 	}
 
 	GraphContext *gc = NULL ;
-	GraphContext_Retrieve (ctx, key, false, false, false, &gc) ;
+	GraphContext_RetrieveNoTouch (ctx, key, false, false, false, &gc) ;
 	if (gc == NULL) {
 		// if GraphContext is null, key access failed and an error been emitted
 		return REDISMODULE_OK ;
