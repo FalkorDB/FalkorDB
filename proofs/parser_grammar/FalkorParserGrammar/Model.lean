@@ -27,7 +27,8 @@ inductive Kw
 /-- `Token`. The Rust names `LBrace`/`RBrace` are `[`/`]` and
 `LBracket`/`RBracket` are `{`/`}`; here they are named by their glyph. -/
 inductive Tok
-  | int (n : Nat)            -- Token::Integer (non-negative; i64::MIN handled in proofs/lexer)
+  | int (n : Nat)            -- Token::Integer (a literal below 2^63)
+  | intMin                   -- Token::Integer(i64::MIN): the lexer's token for the digits `9223372036854775808`
   | str (s : Nat)            -- Token::String (abstract contents)
   | ident (s : Nat)          -- Token::IdentifierOrKeyword { keyword: None }
   | kw (k : Kw)              -- Token::IdentifierOrKeyword { keyword: Some k }
@@ -71,7 +72,7 @@ inductive Op
   | in_ | startsWith | endsWith | contains | regex | isNull
   | add | sub | mul | div | mod | pow | neg
   | prop (p : Nat) | getElem | getElems | hasLabels | paren | list
-  | int (n : Int) | str (s : Nat) | bool (b : Bool) | null | var (v : Nat) | param (p : Nat)
+  | int (n : Int) | minLit | str (s : Nat) | bool (b : Bool) | null | var (v : Nat) | param (p : Nat)
   | func (f : List Nat) | listComp (v : Nat) | map | entry (k : Nat) | mapProj
   deriving DecidableEq, Repr
 
@@ -402,6 +403,7 @@ def primary (pe : List Tok → Out) (fuel : Nat) : List Tok → Res (RT × Bool)
   | .kw .false_ :: r => .ok (lf (.bool false), false) r
   | .param p :: r => .ok (lf (.param p), false) r
   | .int n :: r => .ok (lf (.int n), false) r
+  | .intMin :: r => .ok (lf .minLit, false) r
   | .str s :: r => .ok (lf (.str s), false) r
   | .lbrack :: r => listLit pe r
   | .lbrace :: r =>
@@ -579,6 +581,15 @@ def signFrames (n : Nat) (K : List Frame) : List Frame :=
   else if n % 2 = 1 then (9, some (lf .neg)) :: K
   else (9, some (lf .neg)) :: (9, some (lf .neg)) :: K
 
+/-- Level 10's guard (cypher.rs, 2587-2602): the bare literal `9223372036854775808`
+(`Constant(i64::MIN)`, `Tok.intMin`) followed by a postfix token (`[`, `.`, `{`, `:`) is an
+`Integer overflow` error, because the postfix operator would wrap it out of level 9's sight. -/
+def minPostfix (res : RT) (ts : List Tok) : Bool :=
+  match res, cur ts with
+  | .node .minLit [], .lbrack | .node .minLit [], .dot | .node .minLit [], .lbrace
+  | .node .minLit [], .colon => true
+  | _, _ => false
+
 /-- Level 11 with a tree (2632-2653). `take_out` of a `Paren` child moves
 its children up in its place. -/
 def closeStep (res : RT) (K : List Frame) (ts : List Tok) : St :=
@@ -629,12 +640,16 @@ def step (pe : List Tok → Out) (fuel : Nat) : List Frame → List Tok → St
       -- the i64::MIN special case (2549-2565) reads `child(0)` of a Negate
       match res with
       | .node .neg [] => .panic
+      -- a bare `2^63` (`Constant(i64::MIN)` not under a `Negate`) is `Integer overflow`
+      -- (2572-2579): only a directly negated literal is accepted.
+      | .node .minLit [] => .err ts
       -- #3437: a Negate of a numeric constant folds to the negated constant (cypher.rs,
       -- level 9). `i64::MIN` (the branch above it in Rust) negates to itself there, as
       -- `-i` does for the 2^63 literal here; the model has no floats.
+      | .node .neg (.node .minLit _ :: _) => ret (lf (.int (-(2 ^ 63)))) K ts
       | .node .neg (.node (.int i) _ :: _) => ret (lf (.int (-i))) K ts
       | _ => ret res K ts
-    | 10 => postStep pe fuel res K ts
+    | 10 => if minPostfix res ts then .err ts else postStep pe fuel res K ts
     | 11 => closeStep res K ts
     | _ => .panic                                       -- `unreachable!()` (2654)
 

@@ -103,6 +103,22 @@ theorem postfix_tightest (x p i j : Nat) :
       .ok (.node .getElems [lf (.var x), lf (.int i), lf (.int j)]) [] := by
   refine ⟨rfl, rfl, rfl⟩
 
+/-- **`9223372036854775808` is accepted only directly under a unary minus** (cypher.rs, levels 9
+and 10; the lexer hands the digits over as `Token::Integer(i64::MIN)`, `Tok.intMin`): `-9223372036854775808`
+is the constant `i64::MIN`; the bare literal, the literal under a postfix operator
+(`.x`, `[0]`, `{..}`, `:L`) and the literal in parentheses are `Integer overflow` errors, also when the
+parenthesised literal is then negated. -/
+theorem min_literal_needs_minus (p : Nat) :
+    parseAll 400 [.dash, .intMin] = .ok (lf (.int (-(2 ^ 63 : Int)))) [] ∧
+    (∃ e, parseAll 400 [.intMin] = .err e) ∧
+    (∃ e, parseAll 400 [.intMin, .dot, .ident p] = .err e) ∧
+    (∃ e, parseAll 400 [.intMin, .lbrack, .int 0, .rbrack] = .err e) ∧
+    (∃ e, parseAll 400 [.intMin, .lbrace, .rbrace] = .err e) ∧
+    (∃ e, parseAll 400 [.intMin, .colon, .ident p] = .err e) ∧
+    (∃ e, parseAll 400 [.lparen, .intMin, .rparen] = .err e) ∧
+    (∃ e, parseAll 400 [.dash, .lparen, .intMin, .rparen] = .err e) := by
+  refine ⟨rfl, ⟨_, rfl⟩, ⟨_, rfl⟩, ⟨_, rfl⟩, ⟨_, rfl⟩, ⟨_, rfl⟩, ⟨_, rfl⟩, ⟨_, rfl⟩⟩
+
 /-- `OR` < `XOR` < `AND`. -/
 theorem boolean_levels (a b c : Nat) :
     parseAll 400 [.ident a, .kw .or_, .ident b, .kw .xor, .ident c, .kw .and_, .ident a] =
