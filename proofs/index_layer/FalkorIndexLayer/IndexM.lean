@@ -45,7 +45,7 @@ structure Idx where
   deferred : List (AMap (List Field) × Option TextOpts) := []
   /-- `population_owed` (`mod.rs`): set by `owe_population`, taken by `take_population_owed`. -/
   owed : Bool := false
-  /-- `SpecHandle::wide` (`mod.rs`): the live spec was created with `RSIDXOPT_WIDE_SCHEMA`, so it
+  /-- `RediSearch_IndexHasWideSchema` (FFI) of the live spec: the live spec was created with `RSIDXOPT_WIDE_SCHEMA`, so it
   takes fulltext fields past `specWidefieldThreshold`. Fixed at creation (`create_rs_index`). -/
   rsWide : Bool := false
 
@@ -88,7 +88,7 @@ def owePopulation (x : Idx) : Idx := { x with slots := x.slots.inc x.id, owed :=
 def takePopulationOwed (x : Idx) : Bool × Idx := (x.owed, { x with owed := false })
 /-- `has_rs_index` (`mod.rs`). -/
 def hasRsIndex (x : Idx) : Bool := x.spec.isSome
-/-- `has_wide_spec` (`mod.rs`): `spec.as_ref().is_some_and(|h| h.wide)`. -/
+/-- `has_wide_spec` (`mod.rs`): `spec.as_ref().is_some_and(|h| RediSearch_IndexHasWideSchema(h) != 0)`. -/
 def hasWideSpec (x : Idx) : Bool := x.spec.isSome && x.rsWide
 /-- `rs_ptr` (`mod.rs`): `none` is the null pointer. -/
 def rsPtr (x : Idx) : Option Nat := x.spec
