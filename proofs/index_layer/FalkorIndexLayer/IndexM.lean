@@ -45,8 +45,21 @@ structure Idx where
   deferred : List (AMap (List Field) × Option TextOpts) := []
   /-- `population_owed` (`mod.rs`): set by `owe_population`, taken by `take_population_owed`. -/
   owed : Bool := false
+  /-- `SpecHandle::wide` (`mod.rs`): the live spec was created with `RSIDXOPT_WIDE_SCHEMA`, so it
+  takes fulltext fields past `specWidefieldThreshold`. Fixed at creation (`create_rs_index`). -/
+  rsWide : Bool := false
+
+/-- `SPEC_WIDEFIELD_THRESHOLD` (`redisearch/mod.rs`): fulltext fields a narrow spec holds. -/
+def specWidefieldThreshold : Nat := 32
+/-- `SPEC_MAX_FIELD_ID` (`redisearch/mod.rs`): fulltext fields any spec holds (its 128-bit mask). -/
+def specMaxFieldId : Nat := 128
 
 namespace Idx
+
+def allFieldsOf (m : AMap (List Field)) : List Field := m.flatMap (·.2)
+
+/-- `Index::fulltext_field_count` (`mod.rs`): `fields.values().flatten()` of type Fulltext. -/
+def fulltextFieldCount (x : Idx) : Nat := ((allFieldsOf x.fields).filter (·.ty == .fulltext)).length
 
 /-- `Default for Index` (`mod.rs`). -/
 def default (id : Nat) : Idx :=
@@ -64,7 +77,8 @@ only when `share`; the copy gets fresh pending counters for the old id, then `bu
 def forkForDdl (x : Idx) (share : Bool) (g' : Nat) : Idx :=
   bumpId { x with spec := if share then x.spec else none, rs := if share then x.rs else [],
                   rsStop := if share then x.rsStop else none, slots := ⟨x.id, 0, 0⟩,
-                  deferred := if share then x.deferred else [], owed := false } g'
+                  deferred := if share then x.deferred else [], owed := false,
+                  rsWide := if share then x.rsWide else false } g'
 /-- `defer_fields` (`mod.rs`). -/
 def deferFields (x : Idx) (m : AMap (List Field)) (fo : Option TextOpts) : Idx :=
   { x with deferred := x.deferred ++ [(m, fo)] }
@@ -74,6 +88,8 @@ def owePopulation (x : Idx) : Idx := { x with slots := x.slots.inc x.id, owed :=
 def takePopulationOwed (x : Idx) : Bool × Idx := (x.owed, { x with owed := false })
 /-- `has_rs_index` (`mod.rs`). -/
 def hasRsIndex (x : Idx) : Bool := x.spec.isSome
+/-- `has_wide_spec` (`mod.rs`): `spec.as_ref().is_some_and(|h| h.wide)`. -/
+def hasWideSpec (x : Idx) : Bool := x.spec.isSome && x.rsWide
 /-- `rs_ptr` (`mod.rs`): `none` is the null pointer. -/
 def rsPtr (x : Idx) : Option Nat := x.spec
 
@@ -87,7 +103,8 @@ def isEnglish (l : String) : Bool := l.toList.map Char.toLower == "english".toLi
 `CString::new` (1130), all before the options block is allocated; then
 unsupported language. On success the spec is fresh and carries only
 `NONE_INDEXABLE_FIELDS`, and is created with the stopword
-list `stop` (`mod.rs`), recorded as `rsStop`. English (any ASCII case) is RediSearch's
+list `stop` (`mod.rs`), recorded as `rsStop`, and wide (`RSIDXOPT_WIDE_SCHEMA`) exactly when
+the entry has more than `specWidefieldThreshold` fulltext fields, recorded as `rsWide`. English (any ASCII case) is RediSearch's
 default and is not passed (`language.filter(|l| !l.eq_ignore_ascii_case("english"))`). -/
 def createRsIndex (x : Idx) (label : String) (stop : Option (List String)) (lang : Option String)
     (langOk : String → Bool) (fresh : Nat) : Except String Idx :=
@@ -95,9 +112,13 @@ def createRsIndex (x : Idx) (label : String) (stop : Option (List String)) (lang
   match lang.filter (fun l => !isEnglish l) with
   | some l => if hasNul l then .error "nul" else if hasNul label then .error "nul"
               else if !langOk l then .error s!"Language is not supported: {l}"
-              else .ok { x with spec := some fresh, rs := [⟨"NONE_INDEXABLE_FIELDS", .noneTag⟩], rsStop := stop }
+              else .ok { x with spec := some fresh, rs := [⟨"NONE_INDEXABLE_FIELDS", .noneTag⟩],
+                                rsStop := stop,
+                                rsWide := decide (x.fulltextFieldCount > specWidefieldThreshold) }
   | none => if hasNul label then .error "nul"
-            else .ok { x with spec := some fresh, rs := [⟨"NONE_INDEXABLE_FIELDS", .noneTag⟩], rsStop := stop }
+            else .ok { x with spec := some fresh, rs := [⟨"NONE_INDEXABLE_FIELDS", .noneTag⟩],
+                              rsStop := stop,
+                              rsWide := decide (x.fulltextFieldCount > specWidefieldThreshold) }
 
 /-- The metric match of `register_fields` (`mod.rs`). -/
 def metricOf (sim : Option String) : Except String String :=
@@ -108,7 +129,11 @@ def metricOf (sim : Option String) : Except String String :=
   | o => .error s!"Unknown similarity function '{o}', expected 'euclidean', 'ip', or 'cosine'"
 
 /-- One iteration of `register_fields` (`mod.rs`). `tieredOk` is
-the result of `VecSimTieredParams_Init` + `VectorFieldSetParams` (FFI). -/
+the result of `VecSimTieredParams_Init` + `VectorFieldSetParams` (FFI). `RediSearch_CreateField`
+(FFI) is taken to accept every fulltext field, so the `RSFIELD_INVALID` backstop is not
+modelled: it fires only past the spec's cap (`specMaxFieldId`, or `specWidefieldThreshold` for
+a narrow spec), which `create_index` never lets a spec reach (`Ixr.createIndex_ft_cap`,
+`Ixr.shareSpec_fits`, `Idx.createRsIndex_wide`). -/
 def registerOne (fo : Option TextOpts) (tieredOk : Bool) (f : Field) : Except String (List RsReg) :=
   match f.ty with
   -- #3751: the native index holds Range fields; RediSearch gets no schema for them.
@@ -136,8 +161,6 @@ def registerAll (fo : Option TextOpts) (tieredOk : Bool) : List Field → Except
       | .ok rs => .ok (r ++ rs)
       | .error e => .error e
     | .error e => .error e
-
-def allFieldsOf (m : AMap (List Field)) : List Field := m.flatMap (·.2)
 
 /-- The fields in `field_order`, attribute by attribute. -/
 def orderedFields (x : Idx) : List Field := x.order.flatMap (fun a => (x.fields.get a).getD [])
@@ -218,7 +241,7 @@ registered on it); only if some field is not Range (RediSearch holds Fulltext an
 a fresh spec and register every field; then bump the generation either way. -/
 def recreateIndex (x : Idx) (label : String) (langOk : String → Bool) (tieredOk : Bool)
     (fresh g' : Nat) : Except String Idx :=
-  let x0 : Idx := { x with spec := none, rs := [] }
+  let x0 : Idx := { x with spec := none, rs := [], rsWide := false }
   if (allFieldsOf x0.fields).any (fun f => f.ty != .range) then
     match createRsIndex x0 label x.stopwords x.language langOk fresh with
     | .error e => .error e
@@ -288,6 +311,26 @@ theorem createRsIndex_shape (x : Idx) (label : String) (stop : Option (List Stri
     next l hl _ _ h2 => cases h; simp_all
   · split at h; · cases h
     next hl _ => cases h; simp [hl]
+
+/-- The spec `create_rs_index` creates is wide exactly when the entry has more than
+`specWidefieldThreshold` fulltext fields (the ones it registers next): a narrow spec is never
+asked to hold more than it can, and a spec of up to 32 fulltext fields stays narrow. -/
+theorem createRsIndex_wide (x : Idx) (label : String) (stop : Option (List String)) (lang : Option String)
+    (langOk : String → Bool) (fresh : Nat) (y : Idx) (h : createRsIndex x label stop lang langOk fresh = .ok y) :
+    y.rsWide = decide (x.fulltextFieldCount > specWidefieldThreshold) ∧ y.hasWideSpec = y.rsWide ∧
+    y.fulltextFieldCount = x.fulltextFieldCount := by
+  unfold createRsIndex at h
+  split at h; · cases h
+  split at h
+  · split at h; · cases h
+    split at h; · cases h
+    split at h; · cases h
+    cases h; simp [hasWideSpec, fulltextFieldCount]
+  · split at h; · cases h
+    cases h; simp [hasWideSpec, fulltextFieldCount]
+
+theorem hasWideSpec_spec (x : Idx) : x.hasWideSpec = true ↔ x.hasRsIndex = true ∧ x.rsWide = true := by
+  simp [hasWideSpec, hasRsIndex]
 
 /-- `hEn`: RediSearch supports English (`RSLanguage_Find` is case-insensitive), the
 language the code no longer passes it. -/
@@ -413,6 +456,17 @@ theorem hasFieldWithType_iff (x : Idx) (a : String) (t : IType) :
 theorem hasFulltextField_iff (x : Idx) :
     x.hasFulltextField = true ↔ ∃ p ∈ x.fields, ∃ f ∈ p.2, f.ty = .fulltext := by
   simp [hasFulltextField]
+/-- `fulltext_field_count` counts the Fulltext fields of every attribute: it is positive exactly
+when the entry has a fulltext field. -/
+theorem fulltextFieldCount_spec (x : Idx) :
+    (x.fulltextFieldCount > 0 ↔ x.hasFulltextField = true) ∧
+    x.fulltextFieldCount = ((allFieldsOf x.fields).filter (·.ty == .fulltext)).length := by
+  refine ⟨?_, rfl⟩
+  rw [hasFulltextField_iff]
+  simp [fulltextFieldCount, List.length_pos_iff_exists_mem, allFieldsOf]
+  constructor
+  · rintro ⟨f, ⟨a, b, hm, hf⟩, ht⟩; exact ⟨a, b, hm, f, hf, ht⟩
+  · rintro ⟨a, b, hm, f, hf, ht⟩; exact ⟨f, ⟨a, b, hm, hf⟩, ht⟩
 theorem allFields_mem (x : Idx) (f : Field) : f ∈ x.allFields ↔ ∃ p ∈ x.fields, f ∈ p.2 := by
   simp [allFields, allFieldsOf]
 theorem sum_len (m : AMap (List Field)) : (m.map (·.2.length)).sum = (allFieldsOf m).length := by

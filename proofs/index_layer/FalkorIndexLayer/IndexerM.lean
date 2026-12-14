@@ -113,11 +113,20 @@ def preCheck (existing : Option Idx) (t : IType) (label : String)
   else if p.2.2.1.isSome && t != .fulltext then .error "Text index options are only valid for fulltext indexes"
   else .ok ()
 
+/-- `fulltext_after` (`indexer.rs`): the label's fulltext fields once the statement is applied
+(`fulltext_before` = `existing.map_or(0, Index::fulltext_field_count)`, plus one per attribute
+of a Fulltext statement). -/
+def ftAfter (existing : Option Idx) (t : IType) (attrs : List String) : Nat :=
+  let before := (existing.map (·.fulltextFieldCount)).getD 0
+  if t = .fulltext then before + attrs.length else before
+
 /-- `share_spec` (`indexer.rs`): the entry has a spec and the statement is a Range
-index, or (owing its population) only adds non-vector fields with no language or stopwords. -/
+index, or (owing its population) only adds non-vector fields with no language or stopwords,
+leaving at most `specWidefieldThreshold` fulltext fields or adding them to a wide spec. -/
 def shareSpec (existing : Option Idx) (t : IType) (owes : Bool)
-    (p : Option String × Option (List String) × Option TextOpts × Option VecOpts) : Bool :=
-  existing.any (·.hasRsIndex) && (t == .range || (owes && t != .vector && p.1.isNone && p.2.1.isNone))
+    (p : Option String × Option (List String) × Option TextOpts × Option VecOpts) (after : Nat) : Bool :=
+  existing.any (·.hasRsIndex) && (t == .range || (owes && t != .vector && p.1.isNone && p.2.1.isNone &&
+    (decide (after ≤ specWidefieldThreshold) || existing.any (·.hasWideSpec))))
 
 /-- The RS spec step of `create_index` (`indexer.rs`). A Range index makes no RediSearch call
 (#3751); a shared spec gets the new fields at publish (`defer_fields`); otherwise a fresh spec is
@@ -146,7 +155,7 @@ def finish (t : IType) (language : Option String) (stopwords : Option (List Stri
 def build (E : Env) (I : Ixr) (t : IType) (label : String) (attrs : List String) (total : Nat)
     (p : Option String × Option (List String) × Option TextOpts × Option VecOpts) (owes : Bool) :
     Except String Ixr :=
-  let sh := shareSpec (I.map.get label) t owes p
+  let sh := shareSpec (I.map.get label) t owes p (ftAfter (I.map.get label) t attrs)
   let x0 := match I.map.get label with | some x => x.forkForDdl sh E.regenTo | none => Idx.default E.freshId
   match addAttrs t p.2.2.1 p.2.2.2 x0 [] attrs with
   | .error e => .error e
@@ -190,7 +199,11 @@ def createIndex (E : Env) (I : Ixr) (t : IType) (label : String) (attrs : List S
   | .error e => .error e
   | .ok () => match validate (I.map.get label) t [] attrs with
     | .error e => .error e
-    | .ok () => build E I t label attrs total p owes
+    | .ok () =>
+      let after := ftAfter (I.map.get label) t attrs
+      if after > specMaxFieldId then
+        .error s!"Can not create fulltext index: '{label}' would have {after} fulltext fields, more than the {specMaxFieldId} supported"
+      else build E I t label attrs total p owes
 
 /-- The drop loop (`indexer.rs`). -/
 def dropAttrs (t : IType) : Idx → Bool → List String → Idx × Bool
@@ -427,8 +440,8 @@ theorem finish_owe (t : IType) (la : Option String) (st : Option (List String)) 
   cases ow <;> simp_all [Idx.owePopulation, Idx.progressOf]
 
 theorem shareSpec_rs (ex : Option Idx) (t : IType) (ow : Bool)
-    (p : Option String × Option (List String) × Option TextOpts × Option VecOpts)
-    (h : shareSpec ex t ow p = true) : ex.any (·.hasRsIndex) = true := by
+    (p : Option String × Option (List String) × Option TextOpts × Option VecOpts) (n : Nat)
+    (h : shareSpec ex t ow p n = true) : ex.any (·.hasRsIndex) = true := by
   simp only [shareSpec, Bool.and_eq_true] at h; exact h.1
 
 /-- The fork the statement works on, sharing the spec only if `shareSpec`. -/
@@ -456,6 +469,7 @@ theorem createIndex_ok (E : Env) (I : Ixr) (t : IType) (l : String) (as : List S
   simp only at h
   split at h; · cases h
   split at h; · cases h
+  split at h; · cases h
   unfold build at h
   simp only at h
   split at h; · cases h
@@ -464,9 +478,10 @@ theorem createIndex_ok (E : Env) (I : Ixr) (t : IType) (l : String) (as : List S
   obtain ⟨-, -, sp1⟩ := addAttrs_slots t _ _ as _ [] x1 nf hr1
   split at h; · cases h
   next x2 hx2 =>
-  have hs : shareSpec (I.map.get l) t ow (optParts E.lower o) = true → x1.hasRsIndex = true := by
+  have hs : shareSpec (I.map.get l) t ow (optParts E.lower o) (ftAfter (I.map.get l) t as) = true →
+      x1.hasRsIndex = true := by
     intro hh
-    have := fork_rs E I l _ (shareSpec_rs _ _ _ _) hh
+    have := fork_rs E I l _ (shareSpec_rs _ _ _ _ _) hh
     simpa [Idx.hasRsIndex, sp1] using this
   obtain ⟨hf2, hs2, -⟩ := specStep_ok _ _ _ _ _ _ _ _ _ _ hs hx2
   cases h
@@ -474,6 +489,54 @@ theorem createIndex_ok (E : Env) (I : Ixr) (t : IType) (l : String) (as : List S
   refine ⟨fun l' hl' => by simp [AMap.get_upd, hl'], _, by simp [AMap.get_upd], fun a ha => ?_, fp, ?_⟩
   · rw [hft_fields x1 _ (ff.trans hf2)]; exact hadd a ha
   · intro ht; simp only [Idx.hasRsIndex, fs]; exact hs2 ht
+
+/-- **The fulltext cap (this PR)**: a `create_index` that would leave the label with more than
+`specMaxFieldId` (128) fulltext fields, the bits of a spec's field mask, is refused once it has
+passed the other checks, and publishes nothing. -/
+theorem createIndex_ft_limit_err (E : Env) (I : Ixr) (t : IType) (l : String) (as : List String) (tot : Nat)
+    (o : Option IdxOptions) (ow : Bool)
+    (hp : preCheck (I.map.get l) t l (optParts E.lower o) = .ok ())
+    (hv : validate (I.map.get l) t [] as = .ok ()) (hn : ftAfter (I.map.get l) t as > specMaxFieldId) :
+    createIndex E I t l as tot o ow = .error s!"Can not create fulltext index: '{l}' would have {ftAfter (I.map.get l) t as} fulltext fields, more than the {specMaxFieldId} supported" := by
+  simp only [createIndex, hp, hv, hn, ite_true]
+
+/-- So every successful `create_index` leaves the label within the cap. -/
+theorem createIndex_ft_cap (E : Env) (I : Ixr) (t : IType) (l : String) (as : List String) (tot : Nat)
+    (o : Option IdxOptions) (ow : Bool) (I' : Ixr) (h : createIndex E I t l as tot o ow = .ok I') :
+    ftAfter (I.map.get l) t as ≤ specMaxFieldId := by
+  unfold createIndex at h
+  simp only at h
+  split at h; · cases h
+  split at h; · cases h
+  split at h; · cases h
+  next hn => exact Nat.le_of_not_gt hn
+
+/-- **A narrow spec is shared only while it can take the fields (this PR)**: a statement that
+shares the label's spec is a Range index, or leaves at most `specWidefieldThreshold` (32)
+fulltext fields, or adds them to a spec created wide. Otherwise it builds a fresh spec, wide
+exactly when it has more than 32 (`Idx.createRsIndex_wide`). -/
+theorem shareSpec_fits (ex : Option Idx) (t : IType) (ow : Bool)
+    (p : Option String × Option (List String) × Option TextOpts × Option VecOpts) (n : Nat)
+    (h : shareSpec ex t ow p n = true) :
+    ex.any (·.hasRsIndex) = true ∧
+      (t = .range ∨ n ≤ specWidefieldThreshold ∨ ex.any (·.hasWideSpec) = true) := by
+  simp only [shareSpec, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at h
+  refine ⟨h.1, ?_⟩
+  rcases h.2 with h | h
+  · exact Or.inl h
+  · exact Or.inr h.2
+
+/-- A non-Range statement that would take a narrow spec past 32 fulltext fields never shares it. -/
+theorem shareSpec_narrow_full (ex : Option Idx) (t : IType) (ow : Bool)
+    (p : Option String × Option (List String) × Option TextOpts × Option VecOpts) (n : Nat)
+    (ht : t ≠ .range) (hn : n > specWidefieldThreshold) (hw : ex.any (·.hasWideSpec) = false) :
+    shareSpec ex t ow p n = false := by
+  cases h : shareSpec ex t ow p n
+  · rfl
+  · rcases (shareSpec_fits ex t ow p n h).2 with h1 | h1 | h1
+    · exact absurd h1 ht
+    · exact absurd h1 (Nat.not_le_of_gt hn)
+    · rw [hw] at h1; cases h1
 
 /-! ## `drop_index`: never leaves an attribute with an empty field list -/
 
@@ -727,6 +790,7 @@ theorem createIndex_slots (E : Env) (I : Ixr) (t : IType) (l : String) (as : Lis
   simp only at h
   split at h; · cases h
   split at h; · cases h
+  split at h; · cases h
   unfold build at h
   simp only at h
   split at h; · cases h
@@ -747,7 +811,7 @@ theorem createIndex_slots (E : Env) (I : Ixr) (t : IType) (l : String) (as : Lis
       exact ⟨_, i1, sl1, by rw [addAttrs_owed _ _ _ _ _ _ _ _ hr1, hx]; rfl, rfl⟩
     | some x =>
       simp only [hx] at sl1 i1 ⊢
-      obtain ⟨fi, fs, -, -, -, -, -, -, fo⟩ := Idx.forkForDdl_spec x (shareSpec (some x) t ow (optParts E.lower o)) E.regenTo
+      obtain ⟨fi, fs, -, -, -, -, -, -, fo⟩ := Idx.forkForDdl_spec x (shareSpec (some x) t ow (optParts E.lower o) (ftAfter (some x) t as)) E.regenTo
       refine ⟨_, i1.trans fi, sl1.trans fs, by rw [addAttrs_owed _ _ _ _ _ _ _ _ hr1, hx]; exact fo, rfl⟩
   obtain ⟨g, hg1, hg2, hg3, hg4⟩ := hx0
   have ho2 : x2.owed = false := by rw [specStep_owed _ _ _ _ _ _ _ _ _ _ hx2]; exact hg3
