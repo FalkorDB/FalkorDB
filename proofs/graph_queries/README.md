@@ -41,7 +41,7 @@ Two premises of the create step are discharged by its callers, not here: every e
 
 **5. Do labels stay consistent?**
 
-`setLabelsProduct_spec`, `setLabelsBulk_spec`, `removeLabels_spec` and `deleteNodes_spec` prove the node×label matrix and the per-label diagonals stay in agreement (`LabCons`) through every label write and node delete. A deleted node keeps no label and no attributes.
+`setLabelsProduct_spec`, `setLabelsBulk_spec`, `removeLabels_spec` and `deleteNodes_spec` prove the node×label matrix and the per-label diagonals stay in agreement (`LabCons`) through every label write and node delete. A deleted node keeps no label and no attributes. A label write at a node id at or beyond `node_cap` is dropped silently, in the node×label matrix and the label's diagonal alike (`setLabelsBulk_drops_out_of_bounds`); the two label specs assume `LabDim` (every label matrix and the node×label matrix have `node_cap` rows, and the latter one column per label).
 
 **5b. Does a load keep the matrices it decodes?**
 
