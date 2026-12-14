@@ -320,18 +320,26 @@ impl Backend for Hybrid {
 }
 
 #[derive(Clone)]
-pub struct CowDocs(CowBTree);
+pub struct CowDocs(CowBTree, Option<imbl::Vector<u64>>);
+
+/// SPIKE P19: an entity with no entry in the flat map.
+const NO_ENTRY: u64 = u64::MAX;
 
 impl Default for CowDocs {
     fn default() -> Self {
-        Self(CowBTree::new())
+        // P19: with the switch, a persistent vector indexed by entity id (the B-tree stays empty).
+        Self(CowBTree::new(), super::spike_flat_entity_map().then(imbl::Vector::new))
     }
 }
 
 impl CowDocs {
-    /// P8: bytes of the tree's nodes.
+    /// P8: bytes of the tree's nodes; P19: of the flat map's leaves (64 entries of 8 B) and one
+    /// pointer per leaf above them.
     pub fn heap_bytes(&self) -> usize {
-        self.0.heap_bytes()
+        match &self.1 {
+            Some(flat) => flat.len() * 8 + flat.len().div_ceil(64) * 8,
+            None => self.0.heap_bytes(),
+        }
     }
 }
 
@@ -340,6 +348,9 @@ impl DocsOps for CowDocs {
         &self,
         id: u64,
     ) -> Option<u64> {
+        if let Some(flat) = &self.1 {
+            return flat.get(id as usize).copied().filter(|&v| v != NO_ENTRY);
+        }
         self.0.first_doc(id)
     }
 
@@ -348,6 +359,18 @@ impl DocsOps for CowDocs {
         id: u64,
         v: u64,
     ) {
+        if let Some(flat) = &mut self.1 {
+            assert_ne!(v, NO_ENTRY, "the flat map's empty marker");
+            let at = id as usize;
+            if at >= flat.len() {
+                let missing = at + 1 - flat.len();
+                flat.extend(std::iter::repeat_n(NO_ENTRY, missing));
+            }
+            if flat[at] != v {
+                flat.set(at, v);
+            }
+            return;
+        }
         if let Some(old) = self.0.first_doc(id) {
             if old == v {
                 return;
@@ -361,6 +384,12 @@ impl DocsOps for CowDocs {
         &mut self,
         id: u64,
     ) {
+        if let Some(flat) = &mut self.1 {
+            if (id as usize) < flat.len() && flat[id as usize] != NO_ENTRY {
+                flat.set(id as usize, NO_ENTRY);
+            }
+            return;
+        }
         if let Some(old) = self.0.first_doc(id) {
             let _ = self.0.remove(id, old);
         }
@@ -370,6 +399,13 @@ impl DocsOps for CowDocs {
         &mut self,
         sorted: Vec<(u64, u64)>,
     ) {
+        if let Some(flat) = &mut self.1 {
+            *flat = imbl::Vector::new();
+            for (id, v) in sorted {
+                self.set(id, v);
+            }
+            return;
+        }
         self.0 = CowBTree::from_sorted(&sorted);
     }
 }

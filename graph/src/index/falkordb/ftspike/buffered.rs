@@ -32,7 +32,7 @@ use super::reader::{
     HeadPlace, Hits, PRICE_NO_ENTITY, TreePlace, Want, evaluate, finish, plan, pricing, spike_bm25, tree_df,
     tree_terms_with_prefix,
 };
-use super::{DeleteSet, Doc, Lengths, Term, retire_if};
+use super::{DeleteSet, DfArray, Doc, Lengths, Term, TermDictionary, retire_if, spike_df_array};
 use super::maintenance::CommitTimeline;
 use crate::index::falkordb::data_structures::cow_btree::spike_rewrites;
 use crate::index::falkordb::encode::{ColumnKey, KeyKind};
@@ -115,7 +115,12 @@ impl Layer {
         &mut self,
         document: &Doc,
         by: i64,
+        array: Option<()>,
     ) {
+        self.live_delta += by;
+        if array.is_some() {
+            return;
+        }
         for term in &document.terms {
             match self.df_delta.get_mut(&term.term) {
                 Some(delta) => *delta += by,
@@ -124,7 +129,6 @@ impl Layer {
                 }
             }
         }
-        self.live_delta += by;
     }
 
     fn apply(
@@ -132,6 +136,42 @@ impl Layer {
         change: Prepared,
         ids: u8,
         dead: &mut DeleteSet,
+        df: Option<(&mut DfArray, &TermDictionary)>,
+    ) {
+        // P19: with the array, the frequencies change there, once, after both versions are known.
+        let Some((df, dictionary)) = df else {
+            return self.apply_counting(change, ids, dead, None);
+        };
+        assert_eq!(ids, IDS_ENTITY, "P19 is built for the buffered tree by entity ids");
+        let mut ids_of = |document: &Doc, insert: bool| -> Vec<u32> {
+            document
+                .terms
+                .iter()
+                .map(|term| if insert { dictionary.id_or_insert(&term.term) } else { dictionary.id(&term.term).expect("a held term has an id") })
+                .collect()
+        };
+        let mut clock = Instant::now();
+        let old = if change.in_head {
+            FwdOps::get(&self.head.forward, change.id)
+        } else {
+            change.old.as_ref().map(|(old, _)| old.clone())
+        };
+        let mut old_ids = old.map_or_else(Vec::new, |old| ids_of(&old, false));
+        let mut new_ids = change.new.as_ref().map_or_else(Vec::new, |(new, _)| ids_of(new, true));
+        prof_since(PH_TERMS_DEC, &mut clock);
+        self.apply_counting(change, ids, dead, Some(()));
+        let mut clock = Instant::now();
+        df.replace(&mut old_ids, &mut new_ids);
+        prof_since(PH_TERMS_INC, &mut clock);
+    }
+
+    /// [`Layer::apply`]; with `array`, the frequencies are left to the caller.
+    fn apply_counting(
+        &mut self,
+        change: Prepared,
+        ids: u8,
+        dead: &mut DeleteSet,
+        array: Option<()>,
     ) {
         let (id, new_id) = if ids == IDS_ENTITY {
             (change.id, change.id)
@@ -152,13 +192,13 @@ impl Layer {
             prof_since(PH_FORWARD, &mut clock);
             self.staged.remove(&id);
             prof_since(PH_STAGED, &mut clock);
-            self.bump(&old, -1);
+            self.bump(&old, -1, array);
             prof_since(PH_TERMS_DEC, &mut clock);
         } else if let Some((old, _)) = change.old.as_ref().filter(|_| ids == IDS_LAZY) {
             // The old version stays where it is (the tree or a frozen head): one bit.
             dead.insert(id);
             prof_since(PH_DELETE, &mut clock);
-            self.bump(old, -1);
+            self.bump(old, -1, array);
             prof_since(PH_TERMS_DEC, &mut clock);
         } else if let Some((old, tuples)) = change.old {
             self.removals.insert(id, tuples);
@@ -166,7 +206,7 @@ impl Layer {
             self.supersedes.insert(id);
             self.work_tokens += old.tokens as usize;
             prof_since(PH_DELETE, &mut clock);
-            self.bump(&old, -1);
+            self.bump(&old, -1, array);
             prof_since(PH_TERMS_DEC, &mut clock);
         }
         if let Some((document, tuples)) = change.new {
@@ -178,7 +218,7 @@ impl Layer {
             self.head.tokens += document.tokens as usize;
             self.head.documents += 1;
             self.work_tokens += document.tokens as usize;
-            self.bump(&document, 1);
+            self.bump(&document, 1, array);
             prof_since(PH_TERMS_INC, &mut clock);
             FwdOps::insert(&mut self.head.forward, id, document);
             prof_since(PH_FORWARD, &mut clock);
@@ -217,6 +257,11 @@ pub struct BufVersion {
     /// P16: private heads, one per writer commit, newer than `head`, oldest first. The folder
     /// replays them into `head`.
     pub pending: Arc<Vec<Arc<Layer>>>,
+    /// P19 ([`spike_df_array`]): every term's document frequency in this version, by term id;
+    /// the layers' `df_delta` then stay empty (private heads keep theirs until folded).
+    pub df: DfArray,
+    /// P19: the store's term ids, shared by every version.
+    pub dictionary: Arc<TermDictionary>,
 }
 
 impl BufVersion {
@@ -254,6 +299,14 @@ impl BufVersion {
         &self,
         key: &str,
     ) -> u64 {
+        if spike_df_array() {
+            // P19: the array, plus what the private heads not yet folded changed.
+            let mut held = self.dictionary.id(key).map_or(0, |id| self.df.get(id)) as i64;
+            for layer in self.pending.iter() {
+                held += layer.df_delta.get(key).copied().unwrap_or(0);
+            }
+            return held.max(0) as u64;
+        }
         let mut held = tree_df(&self.tree, key) as i64 + self.correction.get(key).copied().unwrap_or(0);
         for layer in self.layers() {
             if let Some(delta) = layer.df_delta.get(key) {
@@ -267,8 +320,11 @@ impl BufVersion {
         &self,
         prefix: &str,
     ) -> Vec<String> {
-        let mut terms = tree_terms_with_prefix(&self.tree, prefix);
-        for layer in self.layers() {
+        let array = spike_df_array();
+        // P19: every term the store has seen, and the private heads' new ones.
+        let mut terms = if array { self.dictionary.with_prefix(prefix) } else { tree_terms_with_prefix(&self.tree, prefix) };
+        let layers: Box<dyn Iterator<Item = &Layer>> = if array { Box::new(self.pending.iter().map(|layer| &**layer)) } else { Box::new(self.layers()) };
+        for layer in layers {
             terms.extend(
                 layer
                     .df_delta
@@ -454,6 +510,8 @@ impl BufStore {
                 live_correction: 0,
                 lengths: Lengths::default(),
                 pending: Arc::new(Vec::new()),
+                df: DfArray::default(),
+                dictionary: Arc::default(),
             }),
             lock: Mutex::new(()),
             seal_tokens,
@@ -530,6 +588,7 @@ impl BufStore {
                 },
                 IDS_ENTITY,
                 &mut dead,
+                None,
             );
         }
         let private = Arc::new(private);
@@ -584,6 +643,10 @@ impl BufStore {
         let mut head = version.head.clone();
         let mut frozen = Vec::new();
         let mut dead = DeleteSet::default();
+        // P19: the private heads' frequencies go into the array here; only the folder changes it.
+        let array = spike_df_array();
+        let mut df = version.df.clone();
+        let dictionary = version.dictionary.clone();
         for private in taken.iter() {
             for change in &private.changes {
                 let in_head = change.old.is_some() && head.head.forward.contains_key(&change.id);
@@ -598,6 +661,7 @@ impl BufStore {
                     },
                     IDS_ENTITY,
                     &mut dead,
+                    array.then_some((&mut df, &*dictionary)),
                 );
             }
             if head.work_tokens >= self.seal_tokens {
@@ -620,6 +684,9 @@ impl BufStore {
         );
         let mut next = (*current).clone();
         next.head = head;
+        if array {
+            next.df = df;
+        }
         if !frozen.is_empty() {
             Arc::make_mut(&mut next.frozen).extend(frozen);
         }
@@ -654,6 +721,7 @@ impl BufStore {
         prof_since(PH_FORK, &mut phase);
         let ids = next.ids;
         let bm25 = spike_bm25();
+        let array = spike_df_array();
         assert!(!bm25 || ids == IDS_ENTITY, "P9 scores BM25 on the buffered tree by entity ids only");
         for change in changes {
             if ids == IDS_ENTITY {
@@ -672,7 +740,8 @@ impl BufStore {
                     }
                     prof_since(PH_LENGTHS, &mut clock);
                 }
-                next.head.apply(change, ids, &mut next.dead);
+                let df = array.then_some((&mut next.df, &*next.dictionary));
+                next.head.apply(change, ids, &mut next.dead, df);
                 continue;
             }
             let (entity, document) = (change.id, change.new_document);
@@ -682,7 +751,8 @@ impl BufStore {
                 maximum_frequency: new.max_freq,
                 tokens: new.tokens,
             });
-            next.head.apply(change, ids, &mut next.dead);
+            assert!(!array, "P19 is built for the buffered tree by entity ids");
+            next.head.apply(change, ids, &mut next.dead, None);
             let mut clock = Instant::now();
             if let Some(row) = row {
                 next.document_table.set(entity, document);

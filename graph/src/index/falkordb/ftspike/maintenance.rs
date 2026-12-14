@@ -32,7 +32,7 @@ use super::backends::{
     PH_FORK, PH_PUBLISH, PH_RETIRE, PH_TERMS_DEC, PH_TERMS_INC, PostOps, TermsOps, prof_since,
 };
 use super::segment::{DROPPED, NO_ENTITY, Row, Segment};
-use super::{DeleteSet, Doc, retire, retire_if, spike_slots};
+use super::{DeleteSet, DfArray, Doc, TermDictionary, retire, retire_if, spike_slots};
 
 pub type ContainerId = u32;
 
@@ -69,6 +69,12 @@ pub fn spike_set_delta_terms(on: bool) {
 
 pub fn spike_delta_terms() -> bool {
     DELTA_TERMS.load(Ordering::Relaxed)
+}
+
+/// P19: the segment store keeps its frequencies in the array only with documents by slot
+/// ([`spike_slots`]); without, its heads keep the delta maps as before.
+fn df_array_on() -> bool {
+    super::spike_df_array() && spike_slots()
 }
 
 fn bump_delta(
@@ -437,6 +443,7 @@ pub static FOLD_COUNTERS: FoldCounters = FoldCounters {
 fn fold_private<B: Backend>(
     head: &mut Head<B>,
     private: &PrivateHead<B>,
+    df: Option<(&mut DfArray, &TermDictionary)>,
 ) {
     for slot in private.dead.added_since(&DeleteSet::default()) {
         let old = head.forward.get(slot).expect("a killed slot of the head is in the head once folded");
@@ -451,8 +458,18 @@ fn fold_private<B: Backend>(
         }
         head.forward.insert(slot, document);
     }
-    for (term, by) in private.head.df_delta.iter() {
-        bump_delta(&mut head.df_delta, term, *by);
+    // P19: into the array, by term id.
+    match df {
+        Some((df, dictionary)) => {
+            for (term, by) in private.head.df_delta.iter() {
+                df.bump(dictionary.id_or_insert(term), *by);
+            }
+        }
+        None => {
+            for (term, by) in private.head.df_delta.iter() {
+                bump_delta(&mut head.df_delta, term, *by);
+            }
+        }
     }
 }
 
@@ -516,6 +533,11 @@ pub struct Version<B: Backend> {
     pub pending: Arc<Vec<Arc<PrivateHead<B>>>>,
     /// P16: the private head the writer's fork is building (never published as such).
     pub building: Option<PrivateHead<B>>,
+    /// P19 ([`spike_df_array`]): every term's document frequency in this version, by term id;
+    /// the heads' `df_delta` then stay empty (private heads keep theirs until folded).
+    pub df: DfArray,
+    /// P19: the store's term ids, shared by every version.
+    pub dictionary: Arc<TermDictionary>,
 }
 
 /// What an off-lock job produced, as a change any version descended from the job's snapshot
@@ -738,6 +760,9 @@ impl<B: Backend> Version<B> {
         if spike_private_heads() > 0 {
             return self.apply_private(entity, new);
         }
+        // P19: the term ids of the old and the new version, changed in the array once both are known.
+        let df_array = df_array_on();
+        let (mut old_ids, mut new_ids) = (Vec::new(), Vec::new());
         let mut clock = Instant::now();
         let packed = self.document_table.get(entity).map(|packed| {
             let (packed, steps) = self.resolve_entry_counting(packed);
@@ -758,8 +783,12 @@ impl<B: Backend> Version<B> {
                     self.head.postings.remove(&term.term, slot);
                 }
                 prof_since(PH_POST_REMOVE, &mut clock);
-                for term in &old.terms {
-                    bump_delta(&mut self.head.df_delta, &term.term, -1);
+                if df_array {
+                    old_ids.extend(old.terms.iter().map(|term| self.dictionary.id(&term.term).expect("a held term has an id")));
+                } else {
+                    for term in &old.terms {
+                        bump_delta(&mut self.head.df_delta, &term.term, -1);
+                    }
                 }
                 prof_since(PH_TERMS_DEC, &mut clock);
                 self.head.forward.remove(slot);
@@ -772,6 +801,16 @@ impl<B: Backend> Version<B> {
                 let container = &mut Arc::make_mut(&mut self.containers)[at];
                 prof_since(PH_DELETE, &mut clock);
                 match &container.data {
+                    ContainerData::Frozen(head) if df_array => {
+                        let old = head.forward.get(slot).expect("frozen document has a record");
+                        old_ids.extend(old.terms.iter().map(|term| self.dictionary.id(&term.term).expect("a held term has an id")));
+                        tokens = old.tokens;
+                    }
+                    ContainerData::Sealed(segment) if df_array => {
+                        let dictionary = &self.dictionary;
+                        segment.for_each_doc_term(slot, |term| old_ids.push(dictionary.id(term).expect("a held term has an id")));
+                        tokens = segment.rows()[slot as usize].tokens;
+                    }
                     ContainerData::Frozen(head) => {
                         let old = head.forward.get(slot).expect("frozen document has a record");
                         for term in &old.terms {
@@ -803,8 +842,12 @@ impl<B: Backend> Version<B> {
                 self.head.postings.insert(&term.term, slot);
             }
             prof_since(PH_POST_INSERT, &mut clock);
-            for term in &document.terms {
-                bump_delta(&mut self.head.df_delta, &term.term, 1);
+            if df_array {
+                new_ids.extend(document.terms.iter().map(|term| self.dictionary.id_or_insert(&term.term)));
+            } else {
+                for term in &document.terms {
+                    bump_delta(&mut self.head.df_delta, &term.term, 1);
+                }
             }
             prof_since(PH_TERMS_INC, &mut clock);
             self.document_table.set(entity, (u64::from(self.head.id) << 32) | slot);
@@ -823,6 +866,10 @@ impl<B: Backend> Version<B> {
             self.total_tokens += u64::from(document.tokens);
             self.head.forward.insert(slot, document);
             prof_since(PH_FORWARD, &mut clock);
+        }
+        if df_array {
+            self.df.replace(&mut old_ids, &mut new_ids);
+            prof_since(PH_TERMS_INC, &mut clock);
         }
         if self.head.tokens >= self.seal_tokens {
             self.freeze(container_ids);
@@ -1276,6 +1323,14 @@ impl<B: Backend> Version<B> {
         &self,
         term: &str,
     ) -> u64 {
+        if df_array_on() {
+            // P19: the array, plus what the private heads not yet folded changed.
+            let mut held = self.dictionary.id(term).map_or(0, |id| self.df.get(id)) as i64;
+            for private in self.pending.iter() {
+                held += private.head.df_delta.get(term).copied().unwrap_or(0);
+            }
+            return held.max(0) as u64;
+        }
         let base = self.terms.df(term);
         if !spike_delta_terms() {
             return base;
@@ -1302,6 +1357,10 @@ impl<B: Backend> Version<B> {
         if !spike_delta_terms() {
             return terms;
         }
+        if df_array_on() {
+            // P19: every term the store has seen, and the private heads' new ones (below).
+            terms.extend(self.dictionary.with_prefix(prefix));
+        }
         let mut take = |delta: &imbl::OrdMap<Term, i64>| {
             terms.extend(
                 delta
@@ -1310,10 +1369,12 @@ impl<B: Backend> Version<B> {
                     .map(|(term, _)| term.to_string()),
             );
         };
-        take(&self.head.df_delta);
-        for container in self.containers.iter() {
-            if let ContainerData::Frozen(head) = &container.data {
-                take(&head.df_delta);
+        if !df_array_on() {
+            take(&self.head.df_delta);
+            for container in self.containers.iter() {
+                if let ContainerData::Frozen(head) = &container.data {
+                    take(&head.df_delta);
+                }
             }
         }
         for private in self.pending.iter() {
@@ -1753,7 +1814,17 @@ impl<B: Backend> Store<B> {
             remaps: Arc::default(),
             pending: Arc::default(),
             building: None,
+            df: DfArray::default(),
+            dictionary: Arc::default(),
         };
+        if df_array_on() {
+            for (_, document) in documents {
+                for term in &document.terms {
+                    let id = version.dictionary.id_or_insert(&term.term);
+                    version.df.bump(id, 1);
+                }
+            }
+        }
         if !documents.is_empty() {
             let id = container_ids.fetch_add(1, Ordering::Relaxed);
             let segment = if spike_slots() {
@@ -2055,8 +2126,10 @@ impl<B: Backend> Store<B> {
         let clock = Instant::now();
         let taken = version.pending.clone();
         let mut head = version.head.clone();
+        let array = df_array_on();
+        let mut df = version.df.clone();
         for private in taken.iter() {
-            fold_private(&mut head, private);
+            fold_private(&mut head, private, array.then_some((&mut df, &*version.dictionary)));
         }
         drop(version);
         let pause = FOLD_PAUSE_MICROSECONDS.load(Ordering::Relaxed);
@@ -2077,11 +2150,17 @@ impl<B: Backend> Store<B> {
         next.head.forward = head.forward;
         next.head.postings = head.postings;
         next.head.df_delta = head.df_delta;
+        if array {
+            // Only the folder changes the array while private heads are on.
+            next.df = df;
+        }
         let freeze = next.head.tokens >= next.seal_tokens;
         if freeze && !left.is_empty() {
             FOLD_COUNTERS.folded_under_lock.fetch_add(left.len() as u64, Ordering::Relaxed);
+            let dictionary = next.dictionary.clone();
             for private in left.drain(..) {
-                fold_private(&mut next.head, &private);
+                let df = array.then_some((&mut next.df, &*dictionary));
+                fold_private(&mut next.head, &private, df);
             }
         }
         next.pending = Arc::new(left);

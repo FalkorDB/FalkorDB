@@ -49,6 +49,175 @@ pub struct DocTerm {
     pub positions: Box<[u32]>,
 }
 
+/// SPIKE P19: per-term document frequency in an array indexed by a dense term id
+/// ([`TermDictionary`], [`DfArray`]) instead of the per-head delta maps keyed by the term.
+static DF_ARRAY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// SPIKE P19: an update changes the frequency of the terms only one of its two
+/// versions has; the terms both share are not touched. Needs [`spike_df_array`].
+static DF_NET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// SPIKE P19: the segment store's entity map as a persistent vector indexed by entity id.
+static FLAT_ENTITY_MAP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn spike_set_df_array(on: bool) {
+    DF_ARRAY.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn spike_df_array() -> bool {
+    DF_ARRAY.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn spike_set_df_net(on: bool) {
+    DF_NET.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn spike_df_net() -> bool {
+    DF_NET.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn spike_set_flat_entity_map(on: bool) {
+    FLAT_ENTITY_MAP.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn spike_flat_entity_map() -> bool {
+    FLAT_ENTITY_MAP.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// SPIKE P19: every term the store has seen, with a dense id handed out in order of first sight.
+/// Append-only and shared by every version: a term is never renumbered or forgotten, so an id is
+/// valid in any version, and a version that predates a term reads past the end of its
+/// [`DfArray`] (frequency 0). The sorted set answers prefix queries with a superset (terms no
+/// live document holds any more are listed too, and weigh to nothing).
+#[derive(Default)]
+pub struct TermDictionary {
+    ids: parking_lot::RwLock<std::collections::HashMap<Term, u32, rustc_hash::FxBuildHasher>>,
+    sorted: parking_lot::RwLock<std::collections::BTreeSet<Term>>,
+}
+
+impl TermDictionary {
+    pub fn id(
+        &self,
+        term: &str,
+    ) -> Option<u32> {
+        self.ids.read().get(term).copied()
+    }
+
+    /// The id of `term`, handing out the next one if the dictionary has not seen it.
+    pub fn id_or_insert(
+        &self,
+        term: &str,
+    ) -> u32 {
+        if let Some(id) = self.id(term) {
+            return id;
+        }
+        let mut ids = self.ids.write();
+        if let Some(&id) = ids.get(term) {
+            return id;
+        }
+        let id = u32::try_from(ids.len()).expect("fewer than 2^32 terms");
+        let term = Term::from(term);
+        ids.insert(term.clone(), id);
+        self.sorted.write().insert(term);
+        id
+    }
+
+    pub fn with_prefix(
+        &self,
+        prefix: &str,
+    ) -> Vec<String> {
+        use std::ops::Bound;
+        self.sorted
+            .read()
+            .range::<str, _>((Bound::Included(prefix), Bound::Unbounded))
+            .take_while(|term| term.starts_with(prefix))
+            .map(|term| term.to_string())
+            .collect()
+    }
+
+    pub fn len(&self) -> usize {
+        self.ids.read().len()
+    }
+
+    /// An estimate: the hash map's slots (16 B key, 4 B id, 1 B control) and the set's entries
+    /// (16 B in a node, about 2/3 full); the terms' text is shared and counted once (24 B header
+    /// and the bytes).
+    pub fn heap_bytes(&self) -> usize {
+        let ids = self.ids.read();
+        let text: usize = ids.keys().map(|term| term.len() + 24).sum();
+        ids.capacity() * 21 + ids.len() * 24 + text
+    }
+}
+
+/// SPIKE P19: the document frequency of every term of one version, by term id. A persistent
+/// vector (64-entry leaves, as [`Lengths`]): a change copies the path to its leaf the first time a
+/// commit touches that leaf, a clone is O(1), and a reader indexes it.
+#[derive(Clone, Default)]
+pub struct DfArray {
+    pub counts: imbl::Vector<u32>,
+}
+
+impl DfArray {
+    pub fn get(
+        &self,
+        id: u32,
+    ) -> u64 {
+        self.counts.get(id as usize).map_or(0, |&count| u64::from(count))
+    }
+
+    pub fn bump(
+        &mut self,
+        id: u32,
+        by: i64,
+    ) {
+        let at = id as usize;
+        if at >= self.counts.len() {
+            let missing = at + 1 - self.counts.len();
+            self.counts.extend(std::iter::repeat_n(0, missing));
+        }
+        let count = self.counts.get_mut(at).expect("extended");
+        let next = i64::from(*count) + by;
+        assert!(next >= 0, "a document frequency below zero");
+        *count = next as u32;
+    }
+
+    /// The frequency changes of one document replaced by another (either may be absent): `old`
+    /// and `new` are their term ids. With [`spike_df_net`] the ids both hold are left alone.
+    pub fn replace(
+        &mut self,
+        old: &mut Vec<u32>,
+        new: &mut Vec<u32>,
+    ) {
+        if spike_df_net() && !old.is_empty() && !new.is_empty() {
+            old.sort_unstable();
+            new.sort_unstable();
+            let (mut i, mut j) = (0, 0);
+            while i < old.len() || j < new.len() {
+                if j == new.len() || (i < old.len() && old[i] < new[j]) {
+                    self.bump(old[i], -1);
+                    i += 1;
+                } else if i == old.len() || new[j] < old[i] {
+                    self.bump(new[j], 1);
+                    j += 1;
+                } else {
+                    i += 1;
+                    j += 1;
+                }
+            }
+        } else {
+            for &id in old.iter() {
+                self.bump(id, -1);
+            }
+            for &id in new.iter() {
+                self.bump(id, 1);
+            }
+        }
+    }
+
+    /// An estimate: the leaves (64 entries of 4 B) and one 8 B pointer per leaf above them.
+    pub fn heap_bytes(&self) -> usize {
+        self.counts.len() * 4 + self.counts.len().div_ceil(64) * 8
+    }
+}
+
 /// SPIKE P9: the trees' document lengths (BM25's `docLen`, RediSearch's forward-index
 /// `totalFreq`: one per token at field weight 1) by entity id, and their exact total for this
 /// version. A persistent vector of `u32`: setting one length copies the path to its 64-entry
@@ -274,7 +443,9 @@ impl DeleteSet {
 /// seal turned into a segment, the pages a buffered merge rewrote) inside its commit; with this
 /// on, [`retire`] hands the value to the reclaimer thread instead. Set once, before a store exists.
 /// 0: off; 1: every retired value; 2 (selective): only values that may free what maintenance
-/// replaced (see [`retire_if`]).
+/// replaced (see [`retire_if`]); 3 (P19, batched): every retired value, collected in an outbox
+/// and handed over [`RECLAIM_BATCH`] at a time, one channel message per batch; 4 (P19, diagnosis
+/// only): every retired value is kept, unfreed, until [`reclaim_settle`] frees them all.
 static RECLAIM: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 pub fn spike_set_reclaim(mode: u8) {
@@ -307,27 +478,48 @@ pub static RECLAIM_COUNTERS: ReclaimCounters = ReclaimCounters {
 
 type Retired = Box<dyn Send>;
 
-fn reclaimer() -> &'static std::sync::Mutex<std::sync::mpsc::Sender<Retired>> {
-    static SENDER: std::sync::OnceLock<std::sync::Mutex<std::sync::mpsc::Sender<Retired>>> =
+/// SPIKE P19: values per batch in mode 3 (`FTP_RECLAIM_BATCH`); a writer commit retires one to
+/// three values.
+pub static RECLAIM_BATCH: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(8);
+
+/// SPIKE P19, mode 3: the values retired since the last batch went.
+static OUTBOX: std::sync::Mutex<Vec<Retired>> = std::sync::Mutex::new(Vec::new());
+
+/// SPIKE P19, mode 4: every value retired since the last settle, not freed yet.
+static HELD: std::sync::Mutex<Vec<Retired>> = std::sync::Mutex::new(Vec::new());
+
+fn reclaimer() -> &'static std::sync::Mutex<std::sync::mpsc::Sender<Vec<Retired>>> {
+    static SENDER: std::sync::OnceLock<std::sync::Mutex<std::sync::mpsc::Sender<Vec<Retired>>>> =
         std::sync::OnceLock::new();
     SENDER.get_or_init(|| {
-        let (sender, receiver) = std::sync::mpsc::channel::<Retired>();
+        let (sender, receiver) = std::sync::mpsc::channel::<Vec<Retired>>();
         std::thread::Builder::new()
             .name("ftspike-reclaim".into())
             .spawn(move || {
                 let relaxed = std::sync::atomic::Ordering::Relaxed;
-                for value in receiver {
-                    let started = std::time::Instant::now();
-                    drop(value);
-                    let took = started.elapsed().as_nanos() as u64;
-                    RECLAIM_COUNTERS.longest_drop.fetch_max(took, relaxed);
-                    RECLAIM_COUNTERS.drop_nanoseconds.fetch_add(took, relaxed);
-                    RECLAIM_COUNTERS.pending.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                for batch in receiver {
+                    let values = batch.len() as u64;
+                    for value in batch {
+                        let started = std::time::Instant::now();
+                        drop(value);
+                        let took = started.elapsed().as_nanos() as u64;
+                        RECLAIM_COUNTERS.longest_drop.fetch_max(took, relaxed);
+                        RECLAIM_COUNTERS.drop_nanoseconds.fetch_add(took, relaxed);
+                    }
+                    RECLAIM_COUNTERS.pending.fetch_sub(values, std::sync::atomic::Ordering::SeqCst);
                 }
             })
             .expect("the reclaimer thread starts");
         std::sync::Mutex::new(sender)
     })
+}
+
+/// SPIKE P19, mode 3: send what the outbox holds as one batch.
+fn send_outbox() {
+    let batch = std::mem::take(&mut *OUTBOX.lock().unwrap());
+    if !batch.is_empty() {
+        reclaimer().lock().unwrap().send(batch).expect("the reclaimer is running");
+    }
 }
 
 /// Drop `value` here, or on the reclaimer thread when [`spike_reclaim`] is on.
@@ -349,11 +541,36 @@ pub fn retire_if<T: Send + 'static>(
     }
     RECLAIM_COUNTERS.handed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     RECLAIM_COUNTERS.pending.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    reclaimer().lock().unwrap().send(Box::new(value)).expect("the reclaimer is running");
+    if mode == 4 {
+        HELD.lock().unwrap().push(Box::new(value));
+        return;
+    }
+    if mode == 3 {
+        let mut outbox = OUTBOX.lock().unwrap();
+        outbox.push(Box::new(value));
+        if outbox.len() >= RECLAIM_BATCH.load(std::sync::atomic::Ordering::Relaxed) {
+            let batch = std::mem::take(&mut *outbox);
+            drop(outbox);
+            reclaimer().lock().unwrap().send(batch).expect("the reclaimer is running");
+        }
+        return;
+    }
+    reclaimer().lock().unwrap().send(vec![Box::new(value)]).expect("the reclaimer is running");
 }
 
 /// Wait until the reclaimer has freed everything handed to it.
 pub fn reclaim_settle() {
+    send_outbox();
+    let held = std::mem::take(&mut *HELD.lock().unwrap());
+    if !held.is_empty() {
+        let values = held.len() as u64;
+        let started = std::time::Instant::now();
+        drop(held);
+        let took = started.elapsed().as_nanos() as u64;
+        RECLAIM_COUNTERS.longest_drop.fetch_max(took, std::sync::atomic::Ordering::Relaxed);
+        RECLAIM_COUNTERS.drop_nanoseconds.fetch_add(took, std::sync::atomic::Ordering::Relaxed);
+        RECLAIM_COUNTERS.pending.fetch_sub(values, std::sync::atomic::Ordering::SeqCst);
+    }
     while RECLAIM_COUNTERS.pending.load(std::sync::atomic::Ordering::SeqCst) > 0 {
         std::thread::sleep(std::time::Duration::from_micros(200));
     }

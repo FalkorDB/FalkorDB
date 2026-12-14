@@ -15,7 +15,7 @@
 
 use arcstr::ArcStr;
 
-use super::{DeleteSet, Lengths, spike_slots};
+use super::{DeleteSet, Lengths, spike_df_array, spike_slots};
 use crate::index::falkordb::text::spike_length_in_posting;
 use super::backends::{Backend, FwdOps, PostOps, TermsOps};
 use super::maintenance::{ContainerData, Head, Version};
@@ -1213,7 +1213,8 @@ pub fn search_segments<B: Backend>(
         version.total_tokens,
         |key| version.document_frequency(key),
         |prefix| {
-            let mut terms = terms_with_prefix(&version.terms, prefix);
+            // P19: the dictionary (in `delta_terms_with_prefix`) knows every term.
+            let mut terms = if spike_df_array() && spike_slots() { Vec::new() } else { terms_with_prefix(&version.terms, prefix) };
             let more = version.delta_terms_with_prefix(prefix);
             if !more.is_empty() {
                 terms.extend(more);

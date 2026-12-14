@@ -912,7 +912,8 @@ impl Side for SegmentSide {
             self.policy.k,
             if spike_bm25() { "-bm25" } else { "" }
         ) + if spike_positions() == 2 { "-no-positions" } else { "" }
-            + ["", "-reclaim", "-reclaim-selective"][super::spike_reclaim_mode() as usize]
+            + ["", "-reclaim", "-reclaim-selective", "-reclaim-batched", "-reclaim-held"][super::spike_reclaim_mode() as usize]
+            + &p19_suffix()
             + &match super::maintenance::spike_private_heads() {
                 0 => String::new(),
                 most => format!("-private{most}"),
@@ -1163,7 +1164,8 @@ impl Side for BufferedSide {
             self.head_tokens,
             if spike_bm25() { "-bm25" } else { "" }
         ) + if spike_positions() == 2 { "-no-positions" } else { "" }
-            + ["", "-reclaim", "-reclaim-selective"][super::spike_reclaim_mode() as usize]
+            + ["", "-reclaim", "-reclaim-selective", "-reclaim-batched", "-reclaim-held"][super::spike_reclaim_mode() as usize]
+            + &p19_suffix()
             + &match super::buffered::spike_merge_max_tokens() {
                 0 => String::new(),
                 tokens => format!("-merge-max{tokens}"),
@@ -3767,10 +3769,18 @@ fn ftp5_measure() {
         bytes_per_token = leaf_bytes as f64 / ingested.max(1) as f64;
         seen = buffered_report(buffered, "ingest", seen, bytes_per_token);
     }
+    p19_sides(segments.as_ref(), buffered.as_ref());
     run.digests(&queries, "base");
     if env_u64("FTP_P15", 0) == 1 {
         // P15: the single-document write phases only, each on a thread named after it so an
         // outside sampler can tell them apart; then the digests, which every side must share.
+        // P19: `FTP_P15_RECLAIM` sets the reclaimer's mode for these phases only (the ingest
+        // keeps `FTP_RECLAIM`); mode 4 keeps what they retire until the digests' rest.
+        if let Ok(mode) = std::env::var("FTP_P15_RECLAIM") {
+            super::reclaim_settle();
+            super::spike_set_reclaim(mode.parse().expect("FTP_P15_RECLAIM is a mode number"));
+            println!("P19R reclaimer mode {mode} for the write phases");
+        }
         for (label, kind) in [("create-x1", Kind::Create), ("update-x1", Kind::Update), ("delete-x1", Kind::Delete)] {
             let (run, workload) = (&run, &mut workload);
             std::thread::scope(|scope| {
@@ -3783,6 +3793,7 @@ fn ftp5_measure() {
             });
         }
         run.digests(&queries, "p15");
+        p19_sides(segments.as_ref(), buffered.as_ref());
         p16_report(&side.name(), segments.is_some(), buffered.as_ref());
         slow_commit_report(&side.name());
         println!("P5 side={} done: {}", side.name(), side.state());
@@ -4210,8 +4221,61 @@ fn note_slow_commit(commit: SlowCommit) {
 /// P12: the slowest commits, each as a timeline in microseconds.
 /// P13: free replaced versions on a thread of their own (`FTP_RECLAIM=1`); bound one buffered
 /// merge (`FTP_BUF_MERGE_MAX_TOKENS`).
+/// P19: what the side name says of the P19 switches.
+fn p19_suffix() -> String {
+    let mut suffix = String::new();
+    if super::spike_df_array() {
+        suffix += if super::spike_df_net() { "-df-array-net" } else { "-df-array" };
+    }
+    if super::spike_flat_entity_map() {
+        suffix += "-flat-entity-map";
+    }
+    suffix
+}
+
+/// P19: [`p19_report`] for the side that ran.
+fn p19_sides(
+    segments: Option<&SegmentSide>,
+    buffered: Option<&BufferedSide>,
+) {
+    if let Some(segments) = segments {
+        let version = segments.store.snapshot();
+        p19_report(&segments.name(), version.live_documents, &version.df, &version.dictionary);
+    }
+    if let Some(buffered) = buffered {
+        let version = buffered.store.snapshot();
+        p19_report(&buffered.name(), version.live_documents(), &version.df, &version.dictionary);
+    }
+}
+
+/// P19: the dictionary and the array of the version `df` and `dictionary` belong to.
+fn p19_report(
+    side: &str,
+    live: u64,
+    df: &super::DfArray,
+    dictionary: &super::TermDictionary,
+) {
+    if super::spike_df_array() {
+        println!(
+            "P19DF side={side} term dictionary: {} terms, about {:.1} MB ({:.1} B per live document); document-frequency array: {} entries, about {:.1} MB ({:.1} B per live document)",
+            dictionary.len(),
+            dictionary.heap_bytes() as f64 / 1e6,
+            dictionary.heap_bytes() as f64 / live.max(1) as f64,
+            df.counts.len(),
+            df.heap_bytes() as f64 / 1e6,
+            df.heap_bytes() as f64 / live.max(1) as f64,
+        );
+    }
+}
+
 fn p13_switches() {
     super::spike_set_reclaim(env_u64("FTP_RECLAIM", 0) as u8);
+    super::RECLAIM_BATCH.store(env_u64("FTP_RECLAIM_BATCH", 8) as usize, Ordering::Relaxed);
+    // P19: document frequency by term id, the net change on update, the flat entity map.
+    super::spike_set_df_array(env_u64("FTP_DF_ARRAY", 0) == 1);
+    super::spike_set_df_net(env_u64("FTP_DF_NET", 0) == 1);
+    assert!(!super::spike_df_net() || super::spike_df_array(), "FTP_DF_NET needs FTP_DF_ARRAY=1");
+    super::spike_set_flat_entity_map(env_u64("FTP_FLAT_ENTITY_MAP", 0) == 1);
     super::buffered::spike_set_merge_max_tokens(env_u64("FTP_BUF_MERGE_MAX_TOKENS", 0));
     // P16: a private head per writer commit, at most this many waiting for the folder.
     super::buffered::spike_set_private_heads(env_u64("FTP_PRIVATE_HEADS", 0));
@@ -4234,6 +4298,9 @@ static TOP_RACES: AtomicU64 = AtomicU64::new(0);
 fn p13_switches_off() {
     super::reclaim_settle();
     super::spike_set_reclaim(0);
+    super::spike_set_df_array(false);
+    super::spike_set_df_net(false);
+    super::spike_set_flat_entity_map(false);
     super::buffered::spike_set_merge_max_tokens(0);
     super::buffered::spike_set_private_heads(0);
     super::maintenance::spike_set_private_heads(0);
