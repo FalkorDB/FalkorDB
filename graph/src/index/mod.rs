@@ -62,7 +62,7 @@ use std::{
     ptr::null_mut,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
     },
 };
 
@@ -71,7 +71,6 @@ use parking_lot::Mutex;
 use crate::{
     mvcc_stats::{self, Event},
     runtime::value::Value,
-    threadpool::try_spawn,
 };
 
 use redisearch::{
@@ -869,9 +868,10 @@ pub struct Index {
     /// Set on an `Index` that a DDL statement built and that still owes its
     /// first population: the statement acquired the ticket (so the index reports
     /// UNDER CONSTRUCTION from the start) but cannot start the job, because the
-    /// version carrying it may yet be discarded. Whoever publishes the version
-    /// takes the flag ([`Self::take_population_owed`]) and starts the job.
-    population_owed: AtomicBool,
+    /// version carrying it may yet be discarded. The publish of that version starts
+    /// the job. It stays set: later versions share this `Index`'s `Arc`, and
+    /// `Indexer::changes_since` reports only an `Index` the published version lacks.
+    population_owed: bool,
     /// Fields added to a spec this `Index` shares with the published one
     /// ([`Self::fork_for_ddl`] with `share_spec`), not yet registered in it.
     /// Registering is a change to the spec the published version reads, so it waits
@@ -981,37 +981,23 @@ impl SpecHandle {
 
 impl Drop for SpecHandle {
     fn drop(&mut self) {
-        // The last holder may be a thread that must not pay for freeing a large spec: the
-        // commit that replaced the index, or a query reader. Hand the free to the thread
-        // pool. Anything still using the spec holds its own `Arc<SpecHandle>` or
-        // `OwnedIndex` ref, so by now only the creation ref is left to release.
+        // No global lock, for the same reason as `OwnedIndex::drop`: nothing here
+        // stops a timer on this thread (`RediSearch_DropIndex` hands the GC stop to
+        // the main thread) or touches a shared Redis object. Load-bearing too — a
+        // reader holding the per-graph read lock can be the last holder of the spec
+        // (the version it reads was replaced by one that dropped or rebuilt the
+        // index), and taking the global lock there is the #726 inversion.
         //
-        // The job owns the raw pointer through `DoomedSpec`, whose `Drop` frees, so a job
-        // the pool never runs (no pool, or one shut down) frees on whichever thread drops
-        // it: the old synchronous behaviour, never a leak and never a spawn during unload.
-        let owned = unsafe { std::mem::ManuallyDrop::take(&mut self.0) };
-        let doomed = DoomedSpec(owned.into_raw());
+        // The index's data is freed on RediSearch's own clean-up thread, not here
+        // (`IndexSpec_Free` hands it to `cleanPool`).
+        //
+        // `DropIndex` invalidates the spec *and* releases the creation ref, so pass
+        // the raw pointer via `into_raw` to avoid a second release from `OwnedIndex`.
         mvcc_stats::record(Event::IndexSpecRetired);
-        if let Err(job) = try_spawn(move || drop(doomed), Some(0)) {
-            drop(job);
+        unsafe {
+            let owned = std::mem::ManuallyDrop::take(&mut self.0);
+            RediSearch_DropIndex(owned.into_raw());
         }
-    }
-}
-
-/// A spec whose creation ref is to be released by `RediSearch_DropIndex`.
-struct DoomedSpec(*mut RSIndex);
-
-// SAFETY: the pointer is a `RefManager`, which RediSearch lets any thread drop.
-unsafe impl Send for DoomedSpec {}
-
-impl Drop for DoomedSpec {
-    fn drop(&mut self) {
-        // No global lock, for the same reason as `OwnedIndex::drop`: nothing here stops a
-        // timer, and taking it where a reader holding the per-graph read lock can be the
-        // last holder is the #726 inversion.
-        //
-        // `DropIndex` invalidates the spec *and* releases the creation ref.
-        unsafe { RediSearch_DropIndex(self.0) };
     }
 }
 
@@ -1033,7 +1019,7 @@ impl Default for Index {
             total: AtomicU64::new(0),
             language: None,
             stopwords: None,
-            population_owed: AtomicBool::new(false),
+            population_owed: false,
             deferred_fields: Mutex::new(Vec::new()),
         }
     }
@@ -1096,7 +1082,7 @@ impl Index {
             total: AtomicU64::new(self.total.load(Ordering::Relaxed)),
             language: self.language.clone(),
             stopwords: self.stopwords.clone(),
-            population_owed: AtomicBool::new(false),
+            population_owed: false,
             deferred_fields: Mutex::new(if share_spec {
                 self.deferred_fields.lock().clone()
             } else {
@@ -1134,16 +1120,17 @@ impl Index {
     /// Mark this `Index`, built by a DDL statement, as owing its first population:
     /// it reports UNDER CONSTRUCTION (one pending ticket) until the job the
     /// publisher starts finishes.
-    pub fn owe_population(&self) {
+    pub fn owe_population(&mut self) {
         self.increment_pending_for_generation(self.id);
-        self.population_owed.store(true, Ordering::Release);
+        self.population_owed = true;
     }
 
-    /// Whether this `Index` still owes the population [`Self::owe_population`]
-    /// recorded, clearing it: the caller that gets `true` starts the job, which
-    /// takes over the ticket the statement acquired.
-    pub fn take_population_owed(&self) -> bool {
-        self.population_owed.swap(false, Ordering::AcqRel)
+    /// Whether this `Index` was built owing the population [`Self::owe_population`]
+    /// recorded. The publish of the version that first carries it starts the job,
+    /// which takes over the ticket the statement acquired.
+    #[must_use]
+    pub const fn owes_population(&self) -> bool {
+        self.population_owed
     }
 }
 
