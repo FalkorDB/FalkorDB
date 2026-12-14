@@ -1186,6 +1186,7 @@ pub fn search_segments<B: Backend>(
     if spike_slots() {
         return search_slots(version, &plan, scored, want);
     }
+    assert!(version.pending.is_empty(), "P16 is built for documents addressed by slot");
     let mut out = Hits::new();
     let mut ends = Vec::with_capacity(version.containers.len() + 1);
     for (slot, container) in version.containers.iter().enumerate() {
@@ -1299,23 +1300,28 @@ fn search_slots<B: Backend>(
             }
         }
     }
-    if out.len() >= limit {
-        return out;
-    }
-    let start = out.len();
-    evaluate(
-        &HeadPlace {
-            head: &version.head,
-            dead: Vec::new(),
-        },
-        plan,
-        scored,
-        still(&out),
-        &mut out,
-    );
-    if entity {
-        for hit in &mut out[start..] {
-            hit.0 = version.head.rows.get(hit.0).entity;
+    // P16: the head, then the private heads, oldest first; a slot a private head killed is dead
+    // wherever it is (slots are the head's, each written once).
+    let dead = version.pending_dead();
+    for head in std::iter::once(&version.head).chain(version.pending.iter().map(|private| &private.head)) {
+        if out.len() >= limit {
+            return out;
+        }
+        let start = out.len();
+        evaluate(
+            &HeadPlace {
+                head,
+                dead: dead.clone(),
+            },
+            plan,
+            scored,
+            still(&out),
+            &mut out,
+        );
+        if entity {
+            for hit in &mut out[start..] {
+                hit.0 = version.head.rows.get(hit.0).entity;
+            }
         }
     }
     out

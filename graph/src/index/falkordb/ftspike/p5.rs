@@ -803,6 +803,28 @@ impl SegmentSide {
                 }
             }));
         }
+        if super::maintenance::spike_private_heads() > 0 {
+            // P16: the folder replays the private heads into the head as soon as there are any.
+            assert!(spike_slots(), "P16 on the segments is built for documents addressed by slot");
+            let (store, stop) = (store.clone(), stop.clone());
+            // Checks only: the folder waits this long before each fold, so private heads pile up.
+            let delay = Duration::from_micros(env_u64("FTP_FOLD_DELAY_MICROSECONDS", 0));
+            threads.push(
+                std::thread::Builder::new()
+                    .name("ftspike-folder".into())
+                    .spawn(move || {
+                        while !stop.load(Ordering::Relaxed) {
+                            if !delay.is_zero() && !store.snapshot().pending.is_empty() {
+                                std::thread::sleep(delay);
+                            }
+                            if store.fold().is_none() {
+                                std::thread::sleep(Duration::from_micros(50));
+                            }
+                        }
+                    })
+                    .expect("spawn the folder"),
+            );
+        }
         for _ in 0..mergers {
             let (store, stop, events) = (store.clone(), stop.clone(), events.clone());
             threads.push(std::thread::spawn(move || {
@@ -891,6 +913,10 @@ impl Side for SegmentSide {
             if spike_bm25() { "-bm25" } else { "" }
         ) + if spike_positions() == 2 { "-no-positions" } else { "" }
             + ["", "-reclaim", "-reclaim-selective"][super::spike_reclaim_mode() as usize]
+            + &match super::maintenance::spike_private_heads() {
+                0 => String::new(),
+                most => format!("-private{most}"),
+            }
     }
 
     fn modes(&self) -> Vec<(Mode, &'static str)> {
@@ -989,6 +1015,7 @@ impl Side for SegmentSide {
         loop {
             let version = self.store.snapshot();
             if frozen_of(&version) == 0
+                && version.pending.is_empty()
                 && self.store.in_flight() == 0
                 && select(&self.policy, &candidates_of(&self.store.snapshot())).is_none()
                 && self.store.in_flight() == 0
@@ -1010,13 +1037,14 @@ impl Side for SegmentSide {
         let held: u64 = candidates.iter().map(|c| c.documents).sum();
         let alive: u64 = candidates.iter().map(|c| c.live_documents).sum();
         format!(
-            "{} sealed segments (by level {levels:?}), {} frozen heads, {} documents in the head, {} dead in segments ({:.1}%), {} aliases",
+            "{} sealed segments (by level {levels:?}), {} frozen heads, {} documents in the head, {} dead in segments ({:.1}%), {} aliases, {} private heads",
             candidates.len(),
             frozen_of(&version),
             version.head.documents,
             held - alive,
             (held - alive) as f64 * 100.0 / held.max(1) as f64,
             version.aliases.len(),
+            version.pending.len(),
         )
     }
 }
@@ -1036,6 +1064,8 @@ struct BufferedSide {
     busy: Arc<AtomicBool>,
     events: Arc<Mutex<Vec<MergeEvent>>>,
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+    /// P16: the folder of private heads, when they are on.
+    folder: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 impl BufferedSide {
@@ -1074,6 +1104,26 @@ impl BufferedSide {
                 }
             })
         };
+        // P16: the folder replays the private heads into the head as soon as there are any.
+        let folder = (super::buffered::spike_private_heads() > 0).then(|| {
+            assert_eq!(ids, IDS_ENTITY, "P16 is built for entity ids");
+            let (store, stop) = (store.clone(), stop.clone());
+            // Checks only: the folder waits this long before each fold, so private heads pile up.
+            let delay = Duration::from_micros(env_u64("FTP_FOLD_DELAY_MICROSECONDS", 0));
+            std::thread::Builder::new()
+                .name("ftspike-folder".into())
+                .spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        if !delay.is_zero() && !store.snapshot().pending.is_empty() {
+                            std::thread::sleep(delay);
+                        }
+                        if store.fold(false).is_none() {
+                            std::thread::sleep(Duration::from_micros(50));
+                        }
+                    }
+                })
+                .expect("spawn the folder")
+        });
         Self {
             store,
             configuration,
@@ -1084,6 +1134,7 @@ impl BufferedSide {
             busy,
             events,
             thread: Mutex::new(Some(thread)),
+            folder: Mutex::new(folder),
         }
     }
 }
@@ -1092,6 +1143,9 @@ impl Drop for BufferedSide {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(thread) = self.thread.lock().unwrap().take() {
+            let _ = thread.join();
+        }
+        if let Some(thread) = self.folder.lock().unwrap().take() {
             let _ = thread.join();
         }
     }
@@ -1113,6 +1167,10 @@ impl Side for BufferedSide {
             + &match super::buffered::spike_merge_max_tokens() {
                 0 => String::new(),
                 tokens => format!("-merge-max{tokens}"),
+            }
+            + &match super::buffered::spike_private_heads() {
+                0 => String::new(),
+                most => format!("-private{most}"),
             }
     }
 
@@ -1139,9 +1197,23 @@ impl Side for BufferedSide {
         let terms_only = |text: &str| Some((doc_of(analyzer, text)?, Arc::new(EncodedTuples::default())));
         // A batch can change an entity twice: the second change sees the first one's document id.
         let mut in_batch: HashMap<u64, Option<u64>> = HashMap::new();
+        let private = super::buffered::spike_private_heads() > 0;
         let prepared: Vec<Prepared> = changes
             .iter()
             .map(|change| {
+                if private {
+                    // P16: the old version wherever it lives: a layer has it at hand, the tree's
+                    // is analysed again. A second change of the same entity in this commit finds
+                    // the first one's in the private head.
+                    return Prepared {
+                        id: change.id,
+                        old: change.old.and_then(|old| version.layered(change.id).or_else(|| analyse(change.id, old))),
+                        in_head: false,
+                        new: change.new.and_then(|new| analyse(change.id, new)),
+                        old_document: 0,
+                        new_document: 0,
+                    };
+                }
                 if self.ids == IDS_ENTITY {
                     // One writer: the head it will commit to is the one of this snapshot.
                     let in_head = change.old.is_some() && version.head.head.forward.contains_key(&change.id);
@@ -1246,7 +1318,8 @@ impl Side for BufferedSide {
         super::reclaim_settle();
         let mut quiet = 0;
         while quiet < 3 {
-            if self.store.snapshot().frozen.is_empty() && !self.busy.load(Ordering::SeqCst) {
+            let version = self.store.snapshot();
+            if version.frozen.is_empty() && version.pending.is_empty() && !self.busy.load(Ordering::SeqCst) {
                 quiet += 1;
             } else {
                 quiet = 0;
@@ -1259,7 +1332,7 @@ impl Side for BufferedSide {
         let version = self.store.snapshot();
         let (leaves, bytes, levels) = version.tree.spike_shape();
         format!(
-            "tree of {} documents ({} of them dead), {leaves} leaves, {:.0} bytes per leaf, branch levels (nodes, children): {levels:?}; {} frozen heads; head: {} documents, {} superseded, {} work tokens",
+            "tree of {} documents ({} of them dead), {leaves} leaves, {:.0} bytes per leaf, branch levels (nodes, children): {levels:?}; {} frozen heads; head: {} documents, {} superseded, {} work tokens; {} private heads",
             version.tree.docs(),
             -version.live_correction,
             bytes as f64 / leaves.max(1) as f64,
@@ -1267,6 +1340,7 @@ impl Side for BufferedSide {
             version.head.head.documents,
             version.head.removals.len(),
             version.head.work_tokens,
+            version.pending.len(),
         )
     }
 }
@@ -2228,6 +2302,140 @@ fn ftp8_agree_buffered() {
     spike_set_positions(0);
     spike_set_fixed(false);
     spike_set_merge_runs(false);
+}
+
+/// P16: private heads (`FTP_PRIVATE_HEADS`, default 8 here) on the segment store (documents by
+/// slot) and on the buffered tree (entity ids), checked after every writer commit while the
+/// folders, seals, merges and the tree's merges run: the hit sets against a scan of the live
+/// documents, the scored hits and every query key's document frequency against the plain tree,
+/// and the segment store's slot table (every live document where its map says, once).
+#[test]
+#[ignore = "spike P16: needs FTB_CORPUS"]
+fn ftp16_agree() {
+    let documents = env_u64("FTB_DOCS", 2_000) as usize;
+    let per_shape = env_u64("FTP_QUERIES", 6) as usize;
+    let lines = load_lines(documents * 3);
+    let configuration = config();
+    let analyzer = &configuration.analyzer;
+    let models: HashMap<u32, ModelDoc> =
+        lines.iter().enumerate().map(|(i, line)| (i as u32, model_doc(analyzer, line))).collect();
+    let mut queries = query_set(analyzer, &lines[..documents], per_shape, 11);
+    let positions = no_positions_switch(&mut queries);
+    p13_switches();
+    let most = env_u64("FTP_PRIVATE_HEADS", 8);
+    super::buffered::spike_set_private_heads(most);
+    super::maintenance::spike_set_private_heads(most);
+    spike_set_fixed(true);
+    spike_set_blocked(true);
+    spike_set_delta_terms(true);
+    spike_set_merge_runs(true);
+    spike_set_slots(true);
+    spike_set_map_off_lock(env_u64("FTP_MAP_OFF_LOCK", 0) == 1);
+    spike_set_map_under_lock_max(env_u64("FTP_MAP_UNDER_LOCK_MAX", 256));
+    let tree = TreeSide::with_positions(positions);
+    let seal_tokens = env_u64("FTP_SEAL_TOKENS", 4096) as usize;
+    let segments = SegmentSide::new(&[], seal_tokens, seal_tokens as f64 / 55.0, env_u64("FTP_K", 4) as usize, 2);
+    let buffered = BufferedSide::new(env_u64("FTP_HEAD_TOKENS", 4096) as usize);
+    let mut workload = Workload::new(&lines, documents * 3, 7);
+    let (mut commits, mut hits_compared, mut keys_compared, mut scores_compared) = (0u64, 0u64, 0u64, 0u64);
+    let (mut most_pending_seen, mut most_buffered_pending_seen) = (0usize, 0usize);
+    let mut check = |workload: &Workload<'_>, at_rest: bool, commit: u64| {
+        if at_rest {
+            segments.rest();
+            buffered.rest();
+        }
+        let live = workload.live.len() as u64;
+        let segment_version = segments.store.snapshot();
+        let buffered_version = buffered.store.snapshot();
+        most_pending_seen = most_pending_seen.max(segment_version.pending.len());
+        most_buffered_pending_seen = most_buffered_pending_seen.max(buffered_version.pending.len());
+        segment_version.check_slots();
+        assert_eq!(segment_version.live_documents, live, "segments: live documents");
+        assert_eq!(buffered_version.live_documents(), live, "buffered: live documents");
+        let tree_index = tree.published.load_full();
+        for query in &queries {
+            let expected = workload.scan(analyzer, &models, query);
+            let theirs = tree.search_scored(query);
+            for (name, side) in [("segments", &segments as &dyn Side), ("buffered", &buffered as &dyn Side)] {
+                let mut found = side.search(query, Mode::Plain);
+                found.sort_unstable();
+                assert!(found == expected, "commit {commit}: {name} differs from the scan on {:?}: {} against {}", query.model, found.len(), expected.len());
+                let mut ours = side.search_scored(query);
+                ours.sort_unstable_by_key(|hit| hit.0);
+                assert_eq!(ours.len(), theirs.len(), "commit {commit}: {name} scored hits");
+                for (a, b) in ours.iter().zip(&theirs) {
+                    assert!(
+                        a.0 == b.0 && (a.1 - b.1).abs() <= 1e-9 * a.1.abs().max(1.0),
+                        "commit {commit}: {name} score of {} on {:?}: {} against {}",
+                        a.0,
+                        query.model,
+                        a.1,
+                        b.1
+                    );
+                }
+                scores_compared += ours.len() as u64;
+            }
+            hits_compared += expected.len() as u64;
+            let key_lists: Vec<&String> = match &query.segment {
+                Query::Term(keys) => keys.iter().collect(),
+                Query::And(children) | Query::Or(children) => children.iter().flatten().collect(),
+                Query::Phrase(tokens) => tokens.iter().collect(),
+                Query::Prefix(_) => Vec::new(),
+            };
+            for key in key_lists {
+                let want = tree_df(&tree_index, key);
+                assert_eq!(segment_version.document_frequency(key), want, "commit {commit}: segments document frequency of {key:?}");
+                assert_eq!(buffered_version.document_frequency(key), want, "commit {commit}: buffered document frequency of {key:?}");
+                keys_compared += 2;
+            }
+        }
+    };
+    let mut run = |workload: &mut Workload<'_>, kind: Kind, count: usize, per_commit: usize| {
+        for _ in 0..count {
+            let changes = workload.changes(kind, per_commit);
+            tree.commit(&changes);
+            segments.commit(&changes);
+            buffered.commit(&changes);
+            commits += 1;
+            check(workload, false, commits);
+        }
+        check(workload, true, commits);
+    };
+    run(&mut workload, Kind::Create, documents / 2, 1);
+    run(&mut workload, Kind::Create, documents / 200, 100);
+    run(&mut workload, Kind::Update, documents / 4, 1);
+    run(&mut workload, Kind::Update, documents / 400, 100);
+    run(&mut workload, Kind::Delete, documents / 4, 1);
+    run(&mut workload, Kind::Delete, documents / 400, 100);
+    run(&mut workload, Kind::Create, documents / 4, 1);
+    run(&mut workload, Kind::Update, documents / 4, 1);
+    run(&mut workload, Kind::Delete, documents / 8, 1);
+    drop(run);
+    drop(check);
+    println!(
+        "P16AGREE {commits} writer commits, each followed by a check (and one at rest after each phase): {} queries per check; {hits_compared} hits identical to the scan on both sides; {scores_compared} scores identical to the plain tree's; {keys_compared} document frequencies identical to the plain tree's; the segment store's slot table consistent at every check; most private heads seen at a check: segments {most_pending_seen}, buffered {most_buffered_pending_seen}",
+        queries.len()
+    );
+    println!("P16AGREE {}: {}", segments.name(), segment_fold_summary());
+    println!("P16AGREE {}: {}", buffered.name(), fold_summary(&buffered.store));
+    println!("P16AGREE {} {}; {} {}", segments.name(), segments.state(), buffered.name(), buffered.state());
+    // Flushed and at rest the buffered tree is the plain tree.
+    buffered.store.flush();
+    buffered.rest();
+    let merged = TreeSide::over(buffered.store.snapshot().tree.clone(), positions);
+    assert!(merged.tuples() == tree.tuples(), "the flushed buffered tree differs from the plain tree");
+    println!("P16AGREE flushed buffered tree identical to the plain tree: {} tuples", merged.tuples().len());
+    // Stop the maintenance threads before the switches they read go off.
+    drop(segments);
+    drop(buffered);
+    p13_switches_off();
+    spike_set_fixed(false);
+    spike_set_blocked(false);
+    spike_set_delta_terms(false);
+    spike_set_merge_runs(false);
+    spike_set_slots(false);
+    spike_set_map_off_lock(false);
+    spike_set_positions(0);
 }
 
 /// P11: `FTP_POSITIONS=none` (mode 2, no positions stored anywhere) or as built (mode 0). With
@@ -3554,6 +3762,27 @@ fn ftp5_measure() {
         seen = buffered_report(buffered, "ingest", seen, bytes_per_token);
     }
     run.digests(&queries, "base");
+    if env_u64("FTP_P15", 0) == 1 {
+        // P15: the single-document write phases only, each on a thread named after it so an
+        // outside sampler can tell them apart; then the digests, which every side must share.
+        for (label, kind) in [("create-x1", Kind::Create), ("update-x1", Kind::Update), ("delete-x1", Kind::Delete)] {
+            let (run, workload) = (&run, &mut workload);
+            std::thread::scope(|scope| {
+                std::thread::Builder::new()
+                    .name(format!("p15-{label}"))
+                    .spawn_scoped(scope, move || run.write_phase(workload, label, kind, ops, 1))
+                    .expect("spawn the phase's thread")
+                    .join()
+                    .expect("the phase ran");
+            });
+        }
+        run.digests(&queries, "p15");
+        p16_report(&side.name(), segments.is_some(), buffered.as_ref());
+        slow_commit_report(&side.name());
+        println!("P5 side={} done: {}", side.name(), side.state());
+        p13_switches_off();
+        return;
+    }
     if env_u64("FTP_P14", 0) == 1 {
         // P14 only: queries while writes run, on the base documents, then the end.
         run.p14(&mut workload, &queries);
@@ -3584,6 +3813,7 @@ fn ftp5_measure() {
             );
             buffered_report(buffered, "p14", seen, bytes_per_token);
         }
+        p16_report(&side.name(), segments.is_some(), buffered.as_ref());
         slow_commit_report(&side.name());
         println!("P5 side={} done: {}", side.name(), side.state());
         p13_switches_off();
@@ -3976,6 +4206,10 @@ fn note_slow_commit(commit: SlowCommit) {
 fn p13_switches() {
     super::spike_set_reclaim(env_u64("FTP_RECLAIM", 0) as u8);
     super::buffered::spike_set_merge_max_tokens(env_u64("FTP_BUF_MERGE_MAX_TOKENS", 0));
+    // P16: a private head per writer commit, at most this many waiting for the folder.
+    super::buffered::spike_set_private_heads(env_u64("FTP_PRIVATE_HEADS", 0));
+    super::maintenance::spike_set_private_heads(env_u64("FTP_PRIVATE_HEADS", 0));
+    super::maintenance::FOLD_PAUSE_MICROSECONDS.store(env_u64("FTP_FOLD_PAUSE_MICROSECONDS", 0), Ordering::Relaxed);
 }
 
 fn bounded_merge_summary(store: &super::buffered::BufStore) -> String {
@@ -3994,6 +4228,62 @@ fn p13_switches_off() {
     super::reclaim_settle();
     super::spike_set_reclaim(0);
     super::buffered::spike_set_merge_max_tokens(0);
+    super::buffered::spike_set_private_heads(0);
+    super::maintenance::spike_set_private_heads(0);
+    super::maintenance::FOLD_PAUSE_MICROSECONDS.store(0, Ordering::Relaxed);
+}
+
+/// P16: the folder's line for the side that ran, when private heads are on.
+fn p16_report(
+    name: &str,
+    segments: bool,
+    buffered: Option<&BufferedSide>,
+) {
+    if segments && super::maintenance::spike_private_heads() > 0 {
+        println!("P16F side={name} {}", segment_fold_summary());
+    }
+    if let Some(buffered) = buffered.filter(|_| super::buffered::spike_private_heads() > 0) {
+        println!("P16F side={name} {}", fold_summary(&buffered.store));
+    }
+}
+
+/// P16: what the segment store's folder did.
+fn segment_fold_summary() -> String {
+    let counters = &super::maintenance::FOLD_COUNTERS;
+    let folds = counters.folds.load(Ordering::Relaxed);
+    format!(
+        "folds {folds}, folder busy {:.2} s in all, private heads folded {} (most at once {}, {} folded under the lock before a freeze), fold mean {:.1} us, longest {:.1} us, longest commit-lock hold by a fold {:.1} us; most private heads in a version {}; writer waits for the folder {} ({:.1} ms in all, longest {:.1} us)",
+        counters.fold_nanoseconds.load(Ordering::Relaxed) as f64 / 1e9,
+        counters.folded_heads.load(Ordering::Relaxed),
+        counters.most_folded_at_once.load(Ordering::Relaxed),
+        counters.folded_under_lock.load(Ordering::Relaxed),
+        counters.fold_nanoseconds.load(Ordering::Relaxed) as f64 / 1e3 / folds.max(1) as f64,
+        counters.longest_fold.load(Ordering::Relaxed) as f64 / 1e3,
+        counters.longest_fold_hold.load(Ordering::Relaxed) as f64 / 1e3,
+        counters.most_pending.load(Ordering::Relaxed),
+        counters.writer_waits.load(Ordering::Relaxed),
+        counters.writer_wait_nanoseconds.load(Ordering::Relaxed) as f64 / 1e6,
+        counters.longest_writer_wait.load(Ordering::Relaxed) as f64 / 1e3,
+    )
+}
+
+/// P16: what the buffered tree's folder did.
+fn fold_summary(store: &super::buffered::BufStore) -> String {
+    let counters = &store.fold_counters;
+    let folds = counters.folds.load(Ordering::Relaxed);
+    format!(
+        "folds {folds}, folder busy {:.2} s in all, private heads folded {} (most at once {}), fold mean {:.1} us, longest {:.1} us, longest commit-lock hold by a fold {:.1} us; most private heads in a version {}; writer waits for the folder {} ({:.1} ms in all, longest {:.1} us)",
+        counters.fold_nanoseconds.load(Ordering::Relaxed) as f64 / 1e9,
+        counters.folded_heads.load(Ordering::Relaxed),
+        counters.most_folded_at_once.load(Ordering::Relaxed),
+        counters.fold_nanoseconds.load(Ordering::Relaxed) as f64 / 1e3 / folds.max(1) as f64,
+        counters.longest_fold.load(Ordering::Relaxed) as f64 / 1e3,
+        counters.longest_fold_hold.load(Ordering::Relaxed) as f64 / 1e3,
+        counters.most_pending.load(Ordering::Relaxed),
+        counters.writer_waits.load(Ordering::Relaxed),
+        counters.writer_wait_nanoseconds.load(Ordering::Relaxed) as f64 / 1e6,
+        counters.longest_writer_wait.load(Ordering::Relaxed) as f64 / 1e3,
+    )
 }
 
 fn slow_commit_report(side: &str) {

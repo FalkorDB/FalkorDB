@@ -16,7 +16,7 @@
 //! layer or in the tree.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
@@ -66,6 +66,15 @@ pub const IDS_ENTITY: u8 = 0;
 pub const IDS_DOCUMENT: u8 = 1;
 pub const IDS_LAZY: u8 = 2;
 
+/// SPIKE P16: one change of a private head, as the folder replays it into the shared head. `old`
+/// is the replaced or removed version wherever it lived when the writer committed.
+#[derive(Clone)]
+pub struct FoldChange {
+    pub id: u64,
+    pub old: Option<Analysed>,
+    pub new: Option<Analysed>,
+}
+
 #[derive(Clone)]
 pub struct Layer {
     pub sequence: u64,
@@ -83,6 +92,8 @@ pub struct Layer {
     pub live_delta: i64,
     /// Tokens added and tokens superseded: what the freeze threshold counts.
     pub work_tokens: usize,
+    /// P16, a private head only: its changes in commit order, for the folder.
+    pub changes: Vec<FoldChange>,
 }
 
 impl Layer {
@@ -96,6 +107,7 @@ impl Layer {
             df_delta: imbl::OrdMap::new(),
             live_delta: 0,
             work_tokens: 0,
+            changes: Vec::new(),
         }
     }
 
@@ -202,12 +214,38 @@ pub struct BufVersion {
     /// P9, [`IDS_ENTITY`]: every live document's length by entity, and their total; kept by the
     /// writer (a merge does not change a length).
     pub lengths: Lengths,
+    /// P16: private heads, one per writer commit, newer than `head`, oldest first. The folder
+    /// replays them into `head`.
+    pub pending: Arc<Vec<Arc<Layer>>>,
 }
 
 impl BufVersion {
+    /// Every layer above the tree, oldest first: the frozen heads, the head, the private heads.
+    pub fn layers(&self) -> impl Iterator<Item = &Layer> {
+        self.frozen
+            .iter()
+            .map(|layer| &**layer)
+            .chain(std::iter::once(&self.head))
+            .chain(self.pending.iter().map(|layer| &**layer))
+    }
+
     pub fn live_documents(&self) -> u64 {
-        let delta: i64 = self.frozen.iter().map(|layer| layer.live_delta).sum::<i64>() + self.head.live_delta;
+        let delta: i64 = self.layers().map(|layer| layer.live_delta).sum();
         (self.tree.docs() as i64 + self.live_correction + delta) as u64
+    }
+
+    /// P16: the live version of `id` when a layer holds it (its document and its tree tuples):
+    /// the newest layer that has it in its forward records.
+    pub fn layered(
+        &self,
+        id: u64,
+    ) -> Option<Analysed> {
+        let layers: Vec<&Layer> = self.layers().collect();
+        layers.iter().rev().find_map(|layer| {
+            let document = FwdOps::get(&layer.head.forward, id)?;
+            let tuples = layer.staged.get(&id).expect("a layer's document has its tuples").clone();
+            Some((document, tuples))
+        })
     }
 
     /// Exact for this version: the tree's count from its page headers, corrected by what the
@@ -217,7 +255,7 @@ impl BufVersion {
         key: &str,
     ) -> u64 {
         let mut held = tree_df(&self.tree, key) as i64 + self.correction.get(key).copied().unwrap_or(0);
-        for layer in self.frozen.iter().map(|layer| &**layer).chain(std::iter::once(&self.head)) {
+        for layer in self.layers() {
             if let Some(delta) = layer.df_delta.get(key) {
                 held += *delta;
             }
@@ -230,7 +268,7 @@ impl BufVersion {
         prefix: &str,
     ) -> Vec<String> {
         let mut terms = tree_terms_with_prefix(&self.tree, prefix);
-        for layer in self.frozen.iter().map(|layer| &**layer).chain(std::iter::once(&self.head)) {
+        for layer in self.layers() {
             terms.extend(
                 layer
                     .df_delta
@@ -262,15 +300,13 @@ impl BufVersion {
             return Hits::new();
         };
         let mut out = Hits::new();
+        // P16: the private heads come after the head, each newer than the one before.
+        let layers: Vec<&Layer> = self.layers().collect();
         let newer_than = |from: usize| -> Vec<&DeleteSet> {
             if self.ids == IDS_LAZY {
                 return vec![&self.dead];
             }
-            self.frozen[from..]
-                .iter()
-                .map(|layer| &layer.supersedes)
-                .chain(std::iter::once(&self.head.supersedes))
-                .collect()
+            layers[from..].iter().map(|layer| &layer.supersedes).collect()
         };
         evaluate(
             &TreePlace::new(&self.tree, newer_than(0), Some(&self.lengths)),
@@ -280,11 +316,11 @@ impl BufVersion {
             &mut out,
         );
         let mut ends = vec![out.len()];
-        for (at, layer) in self.frozen.iter().enumerate() {
+        for (at, layer) in layers.iter().enumerate() {
             evaluate(
                 &HeadPlace {
                     head: &layer.head,
-                    dead: newer_than(at + 1),
+                    dead: if at + 1 == layers.len() { Vec::new() } else { newer_than(at + 1) },
                 },
                 &plan,
                 scored,
@@ -293,17 +329,6 @@ impl BufVersion {
             );
             ends.push(out.len());
         }
-        evaluate(
-            &HeadPlace {
-                head: &self.head.head,
-                dead: Vec::new(),
-            },
-            &plan,
-            scored,
-            want,
-            &mut out,
-        );
-        ends.push(out.len());
         // With document ids the places follow one another in id order (the tree holds the oldest
         // ids, the head the newest), so `finish` only joins them; the hits are in document order.
         let mut hits = finish(out, &ends, want);
@@ -353,6 +378,41 @@ pub struct BufStore {
     /// left behind by one.
     pub bounded_merges: AtomicU64,
     pub most_heads_left: AtomicU64,
+    /// P16: the folder, one at a time (its thread, or a flush).
+    fold_lock: Mutex<()>,
+    /// P16: signalled under `lock` when a fold took private heads away.
+    folded: Condvar,
+    pub fold_counters: FoldCounters,
+}
+
+/// SPIKE P16: what the folder did and what the writer waited.
+#[derive(Default)]
+pub struct FoldCounters {
+    pub folds: AtomicU64,
+    pub folded_heads: AtomicU64,
+    pub most_folded_at_once: AtomicU64,
+    pub fold_nanoseconds: AtomicU64,
+    pub longest_fold: AtomicU64,
+    pub longest_fold_hold: AtomicU64,
+    /// The most private heads a published version held.
+    pub most_pending: AtomicU64,
+    /// Writer commits that found the most private heads already there and waited for a fold.
+    pub writer_waits: AtomicU64,
+    pub writer_wait_nanoseconds: AtomicU64,
+    pub longest_writer_wait: AtomicU64,
+}
+
+/// SPIKE P16: each writer commit builds a private head and the folder replays it into the shared
+/// head. The value is the most private heads a version may hold: a writer that finds that many
+/// waits for a fold. 0: off (the writer applies to the shared head, as built).
+static PRIVATE_HEADS: AtomicU64 = AtomicU64::new(0);
+
+pub fn spike_set_private_heads(most: u64) {
+    PRIVATE_HEADS.store(most, Ordering::Relaxed);
+}
+
+pub fn spike_private_heads() -> u64 {
+    PRIVATE_HEADS.load(Ordering::Relaxed)
 }
 
 /// SPIKE P13: the most work (tokens) one merge takes from the frozen heads, oldest first; at
@@ -393,6 +453,7 @@ impl BufStore {
                 correction: imbl::OrdMap::new(),
                 live_correction: 0,
                 lengths: Lengths::default(),
+                pending: Arc::new(Vec::new()),
             }),
             lock: Mutex::new(()),
             seal_tokens,
@@ -406,6 +467,9 @@ impl BufStore {
             timeline: Mutex::new(CommitTimeline::default()),
             bounded_merges: AtomicU64::new(0),
             most_heads_left: AtomicU64::new(0),
+            fold_lock: Mutex::new(()),
+            folded: Condvar::new(),
+            fold_counters: FoldCounters::default(),
         }
     }
 
@@ -421,12 +485,160 @@ impl BufStore {
         &self,
         changes: Vec<Prepared>,
     ) {
+        if spike_private_heads() > 0 {
+            return self.commit_private(changes);
+        }
         self.commit_or_flush(changes, false);
     }
 
     /// Freeze the head whatever its size, so a merge empties it into the tree.
     pub fn flush(&self) {
+        if spike_private_heads() > 0 {
+            // P16: fold every private head, then freeze the head.
+            while self.fold(true).is_some() && !self.published.load().pending.is_empty() {}
+            return;
+        }
         self.commit_or_flush(Vec::new(), true);
+    }
+
+    /// SPIKE P16: one writer commit as a private head. The changes go into a layer of their own,
+    /// which nothing else shares, so no map is copied on the way; publishing appends it to the
+    /// version's private heads. `old` of each change is the version it replaces wherever that
+    /// lives (`in_head` is not used): the folder needs it.
+    fn commit_private(
+        &self,
+        changes: Vec<Prepared>,
+    ) {
+        assert!(!spike_bm25(), "P16 is built without the BM25 lengths");
+        let mut phase = Instant::now();
+        let mut private = Layer::new(0);
+        let mut dead = DeleteSet::default();
+        for change in changes {
+            assert!(!change.in_head, "a private commit names the old version itself");
+            private.changes.push(FoldChange {
+                id: change.id,
+                old: change.old.clone(),
+                new: change.new.clone(),
+            });
+            // The same entity twice in one commit: the second change replaces the first in place.
+            let in_head = change.old.is_some() && private.head.forward.contains_key(&change.id);
+            private.apply(
+                Prepared {
+                    old: if in_head { None } else { change.old },
+                    in_head,
+                    ..change
+                },
+                IDS_ENTITY,
+                &mut dead,
+            );
+        }
+        let private = Arc::new(private);
+        let built = phase.elapsed();
+        prof_since(PH_POST_INSERT, &mut phase);
+        let most = spike_private_heads() as usize;
+        let mut guard = self.lock.lock().unwrap();
+        if self.published.load().pending.len() >= most {
+            let waiting = Instant::now();
+            while self.published.load().pending.len() >= most {
+                guard = self.folded.wait(guard).unwrap();
+            }
+            let waited = waiting.elapsed().as_nanos() as u64;
+            let counters = &self.fold_counters;
+            counters.writer_waits.fetch_add(1, Ordering::Relaxed);
+            counters.writer_wait_nanoseconds.fetch_add(waited, Ordering::Relaxed);
+            counters.longest_writer_wait.fetch_max(waited, Ordering::Relaxed);
+        }
+        let lock_wait = phase.elapsed();
+        let current = self.published.load_full();
+        let mut next = (*current).clone();
+        Arc::make_mut(&mut next.pending).push(private);
+        self.fold_counters.most_pending.fetch_max(next.pending.len() as u64, Ordering::Relaxed);
+        let old = self.published.swap(Arc::new(next));
+        drop(guard);
+        drop(current);
+        prof_since(PH_PUBLISH, &mut phase);
+        retire_if(old, false);
+        prof_since(PH_RETIRE, &mut phase);
+        self.writer_commits.fetch_add(1, Ordering::Relaxed);
+        *self.timeline.lock().unwrap() = CommitTimeline {
+            changes: built.as_nanos() as u64,
+            commit_lock_wait: lock_wait.as_nanos() as u64,
+            ..CommitTimeline::default()
+        };
+    }
+
+    /// SPIKE P16: replay every private head of the published version into a fork of the head,
+    /// freezing it on the way as the writer would, and publish that. With `freeze`, the head is
+    /// frozen at the end whatever its size. `None` when there was nothing to do.
+    pub fn fold(
+        &self,
+        freeze: bool,
+    ) -> Option<usize> {
+        let _folder = self.fold_lock.lock().unwrap();
+        let version = self.published.load_full();
+        if version.pending.is_empty() && !(freeze && version.head.work_tokens > 0) {
+            return None;
+        }
+        let clock = Instant::now();
+        let taken = version.pending.clone();
+        let mut head = version.head.clone();
+        let mut frozen = Vec::new();
+        let mut dead = DeleteSet::default();
+        for private in taken.iter() {
+            for change in &private.changes {
+                let in_head = change.old.is_some() && head.head.forward.contains_key(&change.id);
+                head.apply(
+                    Prepared {
+                        id: change.id,
+                        old: if in_head { None } else { change.old.clone() },
+                        in_head,
+                        new: change.new.clone(),
+                        old_document: 0,
+                        new_document: 0,
+                    },
+                    IDS_ENTITY,
+                    &mut dead,
+                );
+            }
+            if head.work_tokens >= self.seal_tokens {
+                let fresh = Layer::new(head.sequence + 1);
+                frozen.push(Arc::new(std::mem::replace(&mut head, fresh)));
+            }
+        }
+        if freeze && head.work_tokens > 0 {
+            let fresh = Layer::new(head.sequence + 1);
+            frozen.push(Arc::new(std::mem::replace(&mut head, fresh)));
+        }
+        drop(version);
+        let guard = self.lock.lock().unwrap();
+        let holding = Instant::now();
+        let current = self.published.load_full();
+        assert_eq!(current.head.sequence, head.sequence - frozen.len() as u64, "only the folder changes the head");
+        assert!(
+            taken.iter().zip(current.pending.iter()).all(|(a, b)| Arc::ptr_eq(a, b)) && current.pending.len() >= taken.len(),
+            "the writer only appends private heads"
+        );
+        let mut next = (*current).clone();
+        next.head = head;
+        if !frozen.is_empty() {
+            Arc::make_mut(&mut next.frozen).extend(frozen);
+        }
+        next.pending = Arc::new(current.pending[taken.len()..].to_vec());
+        self.most_frozen.fetch_max(next.frozen.len() as u64, Ordering::Relaxed);
+        let old = self.published.swap(Arc::new(next));
+        let held = holding.elapsed().as_nanos() as u64;
+        self.folded.notify_all();
+        drop(guard);
+        drop((old, current));
+        let took = clock.elapsed().as_nanos() as u64;
+        let counters = &self.fold_counters;
+        counters.folds.fetch_add(1, Ordering::Relaxed);
+        counters.folded_heads.fetch_add(taken.len() as u64, Ordering::Relaxed);
+        counters.most_folded_at_once.fetch_max(taken.len() as u64, Ordering::Relaxed);
+        counters.fold_nanoseconds.fetch_add(took, Ordering::Relaxed);
+        counters.longest_fold.fetch_max(took, Ordering::Relaxed);
+        counters.longest_fold_hold.fetch_max(held, Ordering::Relaxed);
+        Some(taken.len())
     }
 
     fn commit_or_flush(

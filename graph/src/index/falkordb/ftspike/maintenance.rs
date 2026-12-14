@@ -376,6 +376,86 @@ impl<B: Backend> Head<B> {
     }
 }
 
+/// SPIKE P16: one writer commit's head of its own. Its documents have slots of the active head
+/// (the head's id and rows), so the folder moves them into the head as they are; `dead` holds the
+/// head's slots (in the head or an older private head) this commit replaced or removed.
+#[derive(Clone)]
+pub struct PrivateHead<B: Backend> {
+    pub head: Head<B>,
+    pub dead: DeleteSet,
+}
+
+/// SPIKE P16: the most private heads a version may hold before the writer waits for the folder;
+/// 0 is off (the writer applies to the head, as built).
+static PRIVATE_HEADS: AtomicU64 = AtomicU64::new(0);
+
+pub fn spike_set_private_heads(most: u64) {
+    PRIVATE_HEADS.store(most, Ordering::Relaxed);
+}
+
+pub fn spike_private_heads() -> u64 {
+    PRIVATE_HEADS.load(Ordering::Relaxed)
+}
+
+/// SPIKE P16, checks only: the folder pauses this long between its fold and taking the lock, so
+/// writers add private heads meanwhile.
+pub static FOLD_PAUSE_MICROSECONDS: AtomicU64 = AtomicU64::new(0);
+
+/// SPIKE P16: what the folder did and what the writer waited.
+#[derive(Default)]
+pub struct FoldCounters {
+    pub folds: AtomicU64,
+    pub folded_heads: AtomicU64,
+    pub most_folded_at_once: AtomicU64,
+    pub folded_under_lock: AtomicU64,
+    pub fold_nanoseconds: AtomicU64,
+    pub longest_fold: AtomicU64,
+    pub longest_fold_hold: AtomicU64,
+    pub most_pending: AtomicU64,
+    pub writer_waits: AtomicU64,
+    pub writer_wait_nanoseconds: AtomicU64,
+    pub longest_writer_wait: AtomicU64,
+}
+
+pub static FOLD_COUNTERS: FoldCounters = FoldCounters {
+    folds: AtomicU64::new(0),
+    folded_heads: AtomicU64::new(0),
+    most_folded_at_once: AtomicU64::new(0),
+    folded_under_lock: AtomicU64::new(0),
+    fold_nanoseconds: AtomicU64::new(0),
+    longest_fold: AtomicU64::new(0),
+    longest_fold_hold: AtomicU64::new(0),
+    most_pending: AtomicU64::new(0),
+    writer_waits: AtomicU64::new(0),
+    writer_wait_nanoseconds: AtomicU64::new(0),
+    longest_writer_wait: AtomicU64::new(0),
+};
+
+/// SPIKE P16: move `private`'s documents into `head`: take the slots it killed out of the head
+/// (an older private head folded before it put them there), add its postings and forward
+/// records, and add its frequency changes.
+fn fold_private<B: Backend>(
+    head: &mut Head<B>,
+    private: &PrivateHead<B>,
+) {
+    for slot in private.dead.added_since(&DeleteSet::default()) {
+        let old = head.forward.get(slot).expect("a killed slot of the head is in the head once folded");
+        for term in &old.terms {
+            head.postings.remove(&term.term, slot);
+        }
+        head.forward.remove(slot);
+    }
+    for (slot, document) in private.head.forward.sorted() {
+        for term in &document.terms {
+            head.postings.insert(&term.term, slot);
+        }
+        head.forward.insert(slot, document);
+    }
+    for (term, by) in private.head.df_delta.iter() {
+        bump_delta(&mut head.df_delta, term, *by);
+    }
+}
+
 pub enum ContainerData<B: Backend> {
     Frozen(Arc<Head<B>>),
     Sealed(Arc<Segment>),
@@ -432,6 +512,10 @@ pub struct Version<B: Backend> {
     /// P10 B ([`spike_map_remap`]): retired merge input -> (the merge's output, each input
     /// slot's slot in the output). Never shrinks in this spike.
     pub remaps: Arc<BTreeMap<ContainerId, (ContainerId, Arc<Vec<u32>>)>>,
+    /// P16: the private heads of writer commits not folded into `head` yet, oldest first.
+    pub pending: Arc<Vec<Arc<PrivateHead<B>>>>,
+    /// P16: the private head the writer's fork is building (never published as such).
+    pub building: Option<PrivateHead<B>>,
 }
 
 /// What an off-lock job produced, as a change any version descended from the job's snapshot
@@ -651,6 +735,9 @@ impl<B: Backend> Version<B> {
         container_ids: &AtomicU32,
     ) {
         assert!(spike_delta_terms(), "with slots the frequency changes stay in the head");
+        if spike_private_heads() > 0 {
+            return self.apply_private(entity, new);
+        }
         let mut clock = Instant::now();
         let packed = self.document_table.get(entity).map(|packed| {
             let (packed, steps) = self.resolve_entry_counting(packed);
@@ -742,6 +829,119 @@ impl<B: Backend> Version<B> {
         }
     }
 
+    /// SPIKE P16: `apply_slots` into the commit's private head. The head's maps are not
+    /// touched: only its counters (slots, tokens, documents) and its shared rows. The writer
+    /// never freezes the head here; the folder does, once every private head is folded.
+    fn apply_private(
+        &mut self,
+        entity: u64,
+        new: Option<Arc<Doc>>,
+    ) {
+        let mut clock = Instant::now();
+        let mut building = self.building.take().unwrap_or_else(|| PrivateHead {
+            head: Head {
+                rows: self.head.rows.clone(),
+                ..Head::new(self.head.id)
+            },
+            dead: DeleteSet::default(),
+        });
+        let packed = self.document_table.get(entity).map(|packed| self.resolve_entry(packed));
+        prof_since(PH_DOCS, &mut clock);
+        if let Some(packed) = packed {
+            let (home, slot) = ((packed >> 32) as ContainerId, packed & 0xffff_ffff);
+            let tokens;
+            if home == self.head.id {
+                if let Some(old) = building.head.forward.get(slot) {
+                    // Written earlier in this commit: undone in place.
+                    for term in &old.terms {
+                        building.head.postings.remove(&term.term, slot);
+                        bump_delta(&mut building.head.df_delta, &term.term, -1);
+                    }
+                    building.head.forward.remove(slot);
+                    tokens = old.tokens;
+                } else {
+                    let old = self
+                        .pending
+                        .iter()
+                        .rev()
+                        .find_map(|private| private.head.forward.get(slot))
+                        .or_else(|| self.head.forward.get(slot))
+                        .expect("a slot of the head is in the head or a private head");
+                    for term in &old.terms {
+                        bump_delta(&mut building.head.df_delta, &term.term, -1);
+                    }
+                    building.dead.insert(slot);
+                    tokens = old.tokens;
+                }
+                self.head.tokens -= tokens as usize;
+                self.head.documents -= 1;
+                prof_since(PH_TERMS_DEC, &mut clock);
+            } else {
+                let at = self.container_slot(home).expect("the entity map names a container");
+                let container = &mut Arc::make_mut(&mut self.containers)[at];
+                prof_since(PH_DELETE, &mut clock);
+                match &container.data {
+                    ContainerData::Frozen(head) => {
+                        let old = head.forward.get(slot).expect("frozen document has a record");
+                        for term in &old.terms {
+                            bump_delta(&mut building.head.df_delta, &term.term, -1);
+                        }
+                        tokens = old.tokens;
+                    }
+                    ContainerData::Sealed(segment) => {
+                        segment.for_each_doc_term(slot, |term| bump_delta(&mut building.head.df_delta, term, -1));
+                        tokens = segment.rows()[slot as usize].tokens;
+                    }
+                }
+                prof_since(PH_TERMS_DEC, &mut clock);
+                container.deleted.insert(slot);
+                container.live_documents -= 1;
+                prof_since(PH_DELETE, &mut clock);
+            }
+            if new.is_none() {
+                self.document_table.remove(entity);
+            }
+            self.live_documents -= 1;
+            self.total_tokens -= u64::from(tokens);
+            prof_since(PH_DOCS, &mut clock);
+        }
+        if let Some(document) = new {
+            let slot = self.head.slots;
+            self.head.slots += 1;
+            for term in &document.terms {
+                building.head.postings.insert(&term.term, slot);
+            }
+            prof_since(PH_POST_INSERT, &mut clock);
+            for term in &document.terms {
+                bump_delta(&mut building.head.df_delta, &term.term, 1);
+            }
+            prof_since(PH_TERMS_INC, &mut clock);
+            self.document_table.set(entity, (u64::from(self.head.id) << 32) | slot);
+            prof_since(PH_DOCS, &mut clock);
+            self.head.rows.set(
+                slot,
+                Row {
+                    entity,
+                    maximum_frequency: document.max_freq,
+                    tokens: document.tokens,
+                },
+            );
+            self.head.tokens += document.tokens as usize;
+            self.head.documents += 1;
+            self.live_documents += 1;
+            self.total_tokens += u64::from(document.tokens);
+            building.head.forward.insert(slot, document);
+            prof_since(PH_FORWARD, &mut clock);
+        }
+        self.building = Some(building);
+    }
+
+    /// P16: the slots of the head that a private head has killed (any of them: a slot is killed
+    /// once, by a commit newer than the one that wrote it).
+    pub fn pending_dead(&self) -> Vec<&DeleteSet> {
+        self.pending.iter().map(|private| &private.dead).collect()
+    }
+
     /// P8: the live documents' entities in document order: the containers in their order, each
     /// by slot, the active head last.
     pub fn entities_in_document_order(&self) -> Vec<u64> {
@@ -765,7 +965,16 @@ impl<B: Backend> Version<B> {
                 }
             }
         }
-        of_head(&self.head, None, &mut out);
+        // P16: the head, then the private heads, less the slots a private head killed.
+        let dead = self.pending_dead();
+        let killed = |slot: u64| dead.iter().any(|set| set.contains(slot));
+        for head in std::iter::once(&self.head).chain(self.pending.iter().map(|private| &private.head)) {
+            for (slot, _) in head.forward.sorted() {
+                if !killed(slot) {
+                    out.push(self.head.rows.get(slot).entity);
+                }
+            }
+        }
         out
     }
 
@@ -1077,6 +1286,9 @@ impl<B: Backend> Version<B> {
                 held += head.df_delta.get(term).copied().unwrap_or(0);
             }
         }
+        for private in self.pending.iter() {
+            held += private.head.df_delta.get(term).copied().unwrap_or(0);
+        }
         held.max(0) as u64
     }
 
@@ -1103,6 +1315,9 @@ impl<B: Backend> Version<B> {
             if let ContainerData::Frozen(head) = &container.data {
                 take(&head.df_delta);
             }
+        }
+        for private in self.pending.iter() {
+            take(&private.head.df_delta);
         }
         terms
     }
@@ -1478,6 +1693,10 @@ pub struct Store<B: Backend> {
     gate_opened: std::sync::Condvar,
     /// P12: the last writer commit's timeline.
     pub timeline: Mutex<CommitTimeline>,
+    /// P16: signalled under the commit lock when a fold took private heads away.
+    folded: std::sync::Condvar,
+    /// P16: one folder at a time.
+    fold_lock: Mutex<()>,
 }
 
 /// A writer's fork of the version that was published when it began.
@@ -1532,6 +1751,8 @@ impl<B: Backend> Store<B> {
             seal_tokens,
             home_update,
             remaps: Arc::default(),
+            pending: Arc::default(),
+            building: None,
         };
         if !documents.is_empty() {
             let id = container_ids.fetch_add(1, Ordering::Relaxed);
@@ -1592,6 +1813,8 @@ impl<B: Backend> Store<B> {
             metrics: Metrics::default(),
             gate_opened: std::sync::Condvar::new(),
             timeline: Mutex::new(CommitTimeline::default()),
+            folded: std::sync::Condvar::new(),
+            fold_lock: Mutex::new(()),
         }
     }
 
@@ -1619,6 +1842,8 @@ impl<B: Backend> Store<B> {
             metrics: Metrics::default(),
             gate_opened: std::sync::Condvar::new(),
             timeline: Mutex::new(CommitTimeline::default()),
+            folded: std::sync::Condvar::new(),
+            fold_lock: Mutex::new(()),
         }
     }
 
@@ -1709,6 +1934,18 @@ impl<B: Backend> Store<B> {
             counters.longest_gate_wait.fetch_max(gate_wait.as_nanos() as u64, Ordering::Relaxed);
             counters.gate_wait_nanoseconds.fetch_add(gate_wait.as_nanos() as u64, Ordering::Relaxed);
         }
+        // P16: too many private heads waiting for the folder: wait for a fold.
+        let most = spike_private_heads() as usize;
+        if most > 0 && self.published.load().pending.len() >= most {
+            let waiting = Instant::now();
+            while self.published.load().pending.len() >= most {
+                state = self.folded.wait(state).unwrap();
+            }
+            let waited = waiting.elapsed().as_nanos() as u64;
+            FOLD_COUNTERS.writer_waits.fetch_add(1, Ordering::Relaxed);
+            FOLD_COUNTERS.writer_wait_nanoseconds.fetch_add(waited, Ordering::Relaxed);
+            FOLD_COUNTERS.longest_writer_wait.fetch_max(waited, Ordering::Relaxed);
+        }
         let lock_wait = waiting.elapsed();
         let started = Instant::now();
         let (mut fork_drop, mut replay) = (Duration::ZERO, Duration::ZERO);
@@ -1767,6 +2004,11 @@ impl<B: Backend> Store<B> {
             "the fork missed a maintenance commit"
         );
         version.commit_sequence += 1;
+        // P16: the commit's private head joins the version's.
+        if let Some(private) = version.building.take() {
+            Arc::make_mut(&mut version.pending).push(Arc::new(private));
+            FOLD_COUNTERS.most_pending.fetch_max(version.pending.len() as u64, Ordering::Relaxed);
+        }
         let mut phase = Instant::now();
         let publishing = Instant::now();
         let version = Arc::new(version);
@@ -1797,6 +2039,72 @@ impl<B: Backend> Store<B> {
                 .fetch_max(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
         }
         version
+    }
+
+    /// SPIKE P16: fold the published version's private heads into a fork of its head off the
+    /// lock, then publish the head under the lock as a maintenance commit (writers that forked
+    /// before it replay their changes). Private heads a writer added meanwhile are folded under
+    /// the lock only when the head is due to freeze, since the head cannot be frozen while a
+    /// private head still holds some of its slots. `None` when there was nothing to fold.
+    pub fn fold(&self) -> Option<usize> {
+        let _folder = self.fold_lock.lock().unwrap();
+        let version = self.published.load_full();
+        if version.pending.is_empty() {
+            return None;
+        }
+        let clock = Instant::now();
+        let taken = version.pending.clone();
+        let mut head = version.head.clone();
+        for private in taken.iter() {
+            fold_private(&mut head, private);
+        }
+        drop(version);
+        let pause = FOLD_PAUSE_MICROSECONDS.load(Ordering::Relaxed);
+        if pause > 0 {
+            std::thread::sleep(Duration::from_micros(pause));
+        }
+        let state = self.commit.lock().unwrap();
+        let holding = Instant::now();
+        let current = self.published.load_full();
+        assert!(
+            current.pending.len() >= taken.len() && taken.iter().zip(current.pending.iter()).all(|(a, b)| Arc::ptr_eq(a, b)),
+            "writers only append private heads"
+        );
+        assert_eq!(current.head.id, head.id, "only the folder freezes the head");
+        let mut next = (*current).clone();
+        let mut left: Vec<Arc<PrivateHead<B>>> = current.pending[taken.len()..].to_vec();
+        // The writers' counters are the current ones; the maps are the folded ones.
+        next.head.forward = head.forward;
+        next.head.postings = head.postings;
+        next.head.df_delta = head.df_delta;
+        let freeze = next.head.tokens >= next.seal_tokens;
+        if freeze && !left.is_empty() {
+            FOLD_COUNTERS.folded_under_lock.fetch_add(left.len() as u64, Ordering::Relaxed);
+            for private in left.drain(..) {
+                fold_private(&mut next.head, &private);
+            }
+        }
+        next.pending = Arc::new(left);
+        if freeze {
+            next.freeze(&self.container_ids);
+        }
+        assert_eq!(self.rebase, RebaseStrategy::ReplayChanges, "P16: writers replay over a fold");
+        next.maintenance_sequence += 1;
+        let next = Arc::new(next);
+        let before = self.published.swap(next.clone());
+        let held = holding.elapsed().as_nanos() as u64;
+        self.folded.notify_all();
+        drop(state);
+        drop((before, current, next));
+        let took = clock.elapsed().as_nanos() as u64;
+        let counters = &FOLD_COUNTERS;
+        counters.folds.fetch_add(1, Ordering::Relaxed);
+        counters.folded_heads.fetch_add(taken.len() as u64, Ordering::Relaxed);
+        counters.most_folded_at_once.fetch_max(taken.len() as u64, Ordering::Relaxed);
+        counters.fold_nanoseconds.fetch_add(took, Ordering::Relaxed);
+        counters.longest_fold.fetch_max(took, Ordering::Relaxed);
+        counters.longest_fold_hold.fetch_max(held, Ordering::Relaxed);
+        Some(taken.len())
     }
 
     /// A seal job for a frozen head no job holds yet.
