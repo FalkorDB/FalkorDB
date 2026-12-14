@@ -312,11 +312,15 @@ impl TextIndex {
         // maximum would cancel the weight out of `tf / mf`).
         let max_of =
             |m: &std::collections::HashMap<String, u32>| m.values().copied().max().unwrap_or(0);
-        let mf = freq_char(
-            max_of(&terms.exact)
-                .max(max_of(&terms.stems))
-                .max(max_of(&terms.phonetic)),
-        );
+        let mf = if spike_length_in_posting() {
+            freq_char(length_code(terms.exact.values().sum()))
+        } else {
+            freq_char(
+                max_of(&terms.exact)
+                    .max(max_of(&terms.stems))
+                    .max(max_of(&terms.phonetic)),
+            )
+        };
         let mut key = String::new();
         let mut push = |ns: Option<char>, term: &str, tf: u32| {
             key.clear();
@@ -615,6 +619,25 @@ pub fn spike_set_positions(mode: u8) {
 #[must_use]
 pub fn spike_positions() -> u8 {
     SPIKE_POSITIONS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// SPIKE P17: under BM25 a posting's low byte (the document's maximum frequency, which only
+/// tf-idf reads) carries the document's length in raw tokens, 255 standing for "255 or more:
+/// look it up". tf-idf scores are wrong with this on.
+static SPIKE_LENGTH_IN_POSTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn spike_set_length_in_posting(on: bool) {
+    SPIKE_LENGTH_IN_POSTING.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn spike_length_in_posting() -> bool {
+    SPIKE_LENGTH_IN_POSTING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// SPIKE P17: the code a posting carries for a document of `length` raw tokens.
+#[must_use]
+pub const fn length_code(length: u32) -> u32 {
+    if length < 255 { length } else { 255 }
 }
 
 /// SPIKE P7, positions mode 1. Under an exact term's key a document has one header tuple,

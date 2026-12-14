@@ -16,6 +16,7 @@
 use arcstr::ArcStr;
 
 use super::{DeleteSet, Lengths, spike_slots};
+use crate::index::falkordb::text::spike_length_in_posting;
 use super::backends::{Backend, FwdOps, PostOps, TermsOps};
 use super::maintenance::{ContainerData, Head, Version};
 use super::query::Query;
@@ -223,6 +224,10 @@ pub trait Cursor {
         &mut self,
         out: &mut Vec<u32>,
     );
+    /// P17: the document's length, when the posting the cursor is on carries it.
+    fn length_here(&self) -> Option<u32> {
+        None
+    }
     /// Every posting from the current one on.
     fn drain(
         &mut self,
@@ -520,6 +525,10 @@ pub struct TreePlace<'v> {
     /// P9, BM25: the lengths by entity, read through a focus (hits come ascending by id, so
     /// the focus mostly stays on its leaf).
     pub lengths: Option<std::cell::RefCell<LengthFocus<'v>>>,
+    /// P17, length in the posting: the lengths postings cannot carry.
+    pub overflow: Option<&'v imbl::OrdMap<u64, u32>>,
+    /// P17: the document and length code of the posting a draining cursor just visited.
+    pub seen: std::cell::Cell<(u64, u32)>,
 }
 
 pub type LengthFocus<'v> = imbl::vector::Focus<'v, u32, imbl::shared_ptr::DefaultSharedPtr>;
@@ -534,6 +543,8 @@ impl<'v> TreePlace<'v> {
             index,
             dead,
             lengths: lengths.filter(|_| spike_bm25()).map(|lengths| std::cell::RefCell::new(lengths.by_entity.focus())),
+            overflow: lengths.filter(|_| spike_bm25() && spike_length_in_posting()).map(|lengths| &lengths.overflow),
+            seen: std::cell::Cell::new((u64::MAX, 0)),
         }
     }
 }
@@ -598,6 +609,8 @@ pub struct TreeCursor<'v> {
     header: u64,
     /// P9, BM25: the weight is the raw frequency, not over the maximum.
     raw: bool,
+    /// P17: where a drain leaves each posting's length code (`None`: postings carry no length).
+    seen: Option<&'v std::cell::Cell<(u64, u32)>>,
 }
 
 fn inline_weight(
@@ -665,6 +678,12 @@ impl Cursor for TreeCursor<'_> {
         posting_weight(self.run.current.expect("on a posting"), self.raw)
     }
 
+    fn length_here(&self) -> Option<u32> {
+        self.seen?;
+        let code = (self.run.current? & 0xff) as u32;
+        (code < 255).then_some(code)
+    }
+
     fn positions(
         &mut self,
         out: &mut Vec<u32>,
@@ -720,8 +739,11 @@ impl Cursor for TreeCursor<'_> {
             self.run.cursor.drain_run(emit);
             return;
         }
-        let raw = self.raw;
+        let (raw, seen) = (self.raw, self.seen);
         let mut emit = |posting: u64| {
+            if let Some(seen) = seen {
+                seen.set((posting >> 16, (posting & 0xff) as u32));
+            }
             visit(posting >> 16, if scored { posting_weight(posting, raw) } else { 0.0 });
         };
         emit(posting);
@@ -750,6 +772,7 @@ impl Place for TreePlace<'_> {
                 here: u64::MAX,
                 header: 0,
                 raw: spike_bm25(),
+                seen: self.overflow.map(|_| &self.seen),
             };
             cursor.arrive();
             cursor
@@ -774,6 +797,20 @@ impl Place for TreePlace<'_> {
         &self,
         id: u64,
     ) -> u32 {
+        if let Some(overflow) = self.overflow {
+            let (doc, code) = self.seen.get();
+            if doc == id && code < 255 {
+                return code;
+            }
+            if let Some(&length) = overflow.get(&id) {
+                return length;
+            }
+            // The plain tree also keeps every length in its vector; the buffered tree does not.
+            let vector = self.lengths.as_ref().expect("BM25 over a tree needs its lengths");
+            let mut focus = vector.borrow_mut();
+            assert!(!focus.is_empty(), "P17: no cursor gave document {id}'s length and no vector holds it");
+            return focus.get(id as usize).copied().unwrap_or(0);
+        }
         self.lengths
             .as_ref()
             .expect("BM25 over a tree needs its lengths")
@@ -947,6 +984,11 @@ impl<C: Cursor> UnionNode<C> {
         least
     }
 
+    /// P17: the document's length, from any cursor on it whose posting carries it.
+    fn length_here(&self) -> Option<u32> {
+        self.cursors.iter().filter(|(cursor, _)| cursor.doc() == self.doc).find_map(|(cursor, _)| cursor.length_here())
+    }
+
     fn score(
         &mut self,
         scorer: Scorer,
@@ -973,9 +1015,9 @@ pub fn evaluate<P: Place>(
     // tf-idf divides a document's sum by its norm; BM25 reads the length once per document.
     let norm = |doc: u64| if scorer.bm25 { 1.0 } else { place.norm(doc) };
     let fixed = pricing(PRICE_NO_LENGTH).then_some(scorer.average as u32);
-    let length = |doc: u64| match fixed {
+    let length = |doc: u64, here: Option<u32>| match fixed {
         Some(length) => length,
-        None if scorer.bm25 => place.length(doc),
+        None if scorer.bm25 => here.unwrap_or_else(|| place.length(doc)),
         None => 0,
     };
     let limit = match want {
@@ -995,7 +1037,7 @@ pub fn evaluate<P: Place>(
                     let idf = *idf;
                     if scored && scorer.bm25 {
                         cursor.drain(true, &mut |doc, weight| {
-                            out.push((doc, bm25_term(idf, weight, length(doc), scorer.average)))
+                            out.push((doc, bm25_term(idf, weight, length(doc, None), scorer.average)))
                         });
                     } else {
                         cursor.drain(scored, &mut |doc, weight| out.push((doc, weight * idf)));
@@ -1033,7 +1075,7 @@ pub fn evaluate<P: Place>(
                 while node.doc != u64::MAX && out.len() - start < limit {
                     let doc = node.doc;
                     if !place.dead(doc) {
-                        let score = if scored { node.score(scorer, length(doc)) / norm(doc) } else { 0.0 };
+                        let score = if scored { node.score(scorer, length(doc, node.length_here())) / norm(doc) } else { 0.0 };
                         out.push((doc, score));
                     }
                     node.advance(doc + 1);
@@ -1061,7 +1103,7 @@ pub fn evaluate<P: Place>(
                 }
                 if !place.dead(doc) {
                     let score = if scored {
-                        let length = length(doc);
+                        let length = length(doc, nodes.iter().find_map(UnionNode::length_here));
                         nodes.iter_mut().map(|node| node.score(scorer, length)).sum::<f64>() / norm(doc)
                     } else {
                         0.0
@@ -1107,7 +1149,7 @@ pub fn evaluate<P: Place>(
                     });
                     if adjacent {
                         let score = if scored {
-                            let length = length(doc);
+                            let length = length(doc, cursors.iter().find_map(|(cursor, _)| cursor.length_here()));
                             cursors
                                 .iter_mut()
                                 .map(|(cursor, idf)| scorer.term(cursor.weight(), *idf, length))

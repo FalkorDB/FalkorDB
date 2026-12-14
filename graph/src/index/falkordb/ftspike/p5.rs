@@ -2528,6 +2528,7 @@ fn ftp9_agree() {
     let analysed: Vec<Option<Arc<Doc>>> = lines.iter().map(|line| doc_of(analyzer, line)).collect();
     let queries = query_set(analyzer, &lines[..documents], per_shape, 11);
     spike_set_bm25(true);
+    crate::index::falkordb::text::spike_set_length_in_posting(env_u64("FTP_BM25_LENGTH_IN_POSTING", 0) == 1);
     spike_set_fixed(true);
     spike_set_blocked(true);
     spike_set_delta_terms(true);
@@ -2657,6 +2658,7 @@ fn ftp9_agree() {
     );
     println!("P9AGREE {compared} hits compared in all; largest relative score difference {worst:e}");
     spike_set_bm25(false);
+    crate::index::falkordb::text::spike_set_length_in_posting(false);
     spike_set_fixed(false);
     spike_set_blocked(false);
     spike_set_delta_terms(false);
@@ -3681,6 +3683,10 @@ fn ftp5_measure() {
     map_cap_from_environment();
     p13_switches();
     spike_set_bm25(env_u64("FTP_BM25", 0) == 1);
+    // P17: under BM25 the tree's postings carry the document's length.
+    let length_in_posting = env_u64("FTP_BM25_LENGTH_IN_POSTING", 0) == 1;
+    assert!(!length_in_posting || env_u64("FTP_BM25", 0) == 1, "FTP_BM25_LENGTH_IN_POSTING needs FTP_BM25=1");
+    crate::index::falkordb::text::spike_set_length_in_posting(length_in_posting);
     // P11: no positions on every side, not only the plain tree (P7). The segments need the
     // blocked format (positions in a stream of their own).
     spike_set_positions(positions);
@@ -3967,9 +3973,10 @@ fn ftp5_measure() {
         };
         if let Some((lengths, live)) = lengths {
             println!(
-                "P9LEN side={} lengths by entity: {} entries, about {:.1} B per live document (an estimate from the vector's shape), total length {} over {live} documents",
+                "P9LEN side={} lengths by entity: {} entries, {} overflow entries (P17), about {:.1} B per live document (an estimate from the vector's shape and the overflow map's size), total length {} over {live} documents",
                 side.name(),
                 lengths.by_entity.len(),
+                lengths.overflow.len(),
                 lengths.heap_bytes() as f64 / live.max(1) as f64,
                 lengths.total,
             );

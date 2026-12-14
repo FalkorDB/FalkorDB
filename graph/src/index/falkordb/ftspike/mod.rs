@@ -58,6 +58,9 @@ pub struct DocTerm {
 pub struct Lengths {
     pub by_entity: imbl::Vector<u32>,
     pub total: u64,
+    /// P17, length in the posting: only the lengths a posting cannot carry (255 and over), by
+    /// entity; `by_entity` then stays empty.
+    pub overflow: imbl::OrdMap<u64, u32>,
 }
 
 impl Lengths {
@@ -83,11 +86,33 @@ impl Lengths {
         self.by_entity.get(entity as usize).copied().unwrap_or(0)
     }
 
+    /// P17: `entity`'s length goes from `old` to `new` (`None`: no document); only a length the
+    /// posting cannot carry is kept.
+    pub fn set_overflow(
+        &mut self,
+        entity: u64,
+        old: Option<u32>,
+        new: Option<u32>,
+    ) {
+        self.total = self.total - u64::from(old.unwrap_or(0)) + u64::from(new.unwrap_or(0));
+        match new {
+            Some(length) if length >= 255 => {
+                self.overflow.insert(entity, length);
+            }
+            _ => {
+                if old.is_some_and(|length| length >= 255) {
+                    self.overflow.remove(&entity);
+                }
+            }
+        }
+    }
+
     /// Leaves of 64 lengths (256 B and a 16 B header) and the branches above them (64
     /// pointers a node): an estimate from the vector's length, not a measurement.
     pub fn heap_bytes(&self) -> usize {
         let leaves = self.by_entity.len().div_ceil(64);
-        leaves * (256 + 16) + leaves.div_ceil(64) * (64 * 8 + 16) * 2
+        // An ordered map's node holds up to 64 (key, value) pairs of 16 B: count 24 B a pair.
+        leaves * (256 + 16) + leaves.div_ceil(64) * (64 * 8 + 16) * 2 + self.overflow.len() * 24
     }
 }
 

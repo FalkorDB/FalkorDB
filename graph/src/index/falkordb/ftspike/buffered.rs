@@ -659,7 +659,17 @@ impl BufStore {
             if ids == IDS_ENTITY {
                 if bm25 {
                     let mut clock = Instant::now();
-                    next.lengths.set(change.id, change.new.as_ref().map(|(new, _)| new.tokens));
+                    let new = change.new.as_ref().map(|(new, _)| new.tokens);
+                    if crate::index::falkordb::text::spike_length_in_posting() {
+                        let old = if change.in_head {
+                            next.head.head.forward.get(&change.id).map(|old| old.tokens)
+                        } else {
+                            change.old.as_ref().map(|(old, _)| old.tokens)
+                        };
+                        next.lengths.set_overflow(change.id, old, new);
+                    } else {
+                        next.lengths.set(change.id, new);
+                    }
                     prof_since(PH_LENGTHS, &mut clock);
                 }
                 next.head.apply(change, ids, &mut next.dead);
