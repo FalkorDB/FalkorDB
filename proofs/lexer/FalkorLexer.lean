@@ -558,9 +558,12 @@ theorem singles_u8 : ∀ c ∈ singles, u8 c = 1 := by decide
 and slices. `none` = a panic (a slice off a char boundary); `.ok n` = a token
 of `n` bytes (`0` only for `EndOfFile`); `.error` = an `Err` token, at which the
 parser stops. `num cs` is the char count `lex_numeric` settles on (≥ 1, or
-≥ 2 after `.`; its result is `str[pos..].chars().take(len).collect().len()`).
+≥ 2 after `.`; its result is `str[pos..].chars().take(len).collect().len()`), or `none`
+when `lex_numeric` returns `Err` (a lexical error such as `1x`, an integer past `i64`
+such as `99999999999999999999`, a float that does not parse such as `1e`): `get_token`
+then makes an `Err` token. `numTok` (FalkorLexerExtra.lean) is that scanner.
 `esc body` is whether `cypher_unescape` accepts the string body. -/
-def getTokC (num : List Char → Nat) (esc : List Char → Bool) (c : Char) (r : List Char) :
+def getTokC (num : List Char → Option Nat) (esc : List Char → Bool) (c : Char) (r : List Char) :
     Option (Except Unit Nat) :=
     if c ∈ singles then some (.ok 1)
     else if c = '+' then some (.ok (if r.head? = some '=' then 2 else 1))
@@ -570,14 +573,19 @@ def getTokC (num : List Char → Nat) (esc : List Char → Bool) (c : Char) (r :
     else if c = '.' then
       if r.head? = some '.' then some (.ok 2)
       else if r.head?.map isDigit = some true then
-        some (.ok (bytes ((c :: r).take (max 2 (num (c :: r))))))
+        match num (c :: r) with
+        | none => some (.error ())
+        | some m => some (.ok (bytes ((c :: r).take (max 2 m))))
       else some (.ok 1)
     else if c = '\'' ∨ c = '"' then
       match strScan c r with
       | none => some (.error ())
       | some n => (slice (c :: r) 1 (1 + n)).map fun body =>
           if esc body then .ok (n + 2) else .error ()
-    else if isDigit c then some (.ok (bytes ((c :: r).take (max 1 (num (c :: r))))))
+    else if isDigit c then
+      match num (c :: r) with
+      | none => some (.error ())
+      | some m => some (.ok (bytes ((c :: r).take (max 1 m))))
     else if c = '$' then
       match r with
       | [] => some (.error ())
@@ -597,7 +605,7 @@ def getTokC (num : List Char → Nat) (esc : List Char → Bool) (c : Char) (r :
       | some n => (slice (c :: r) 1 (1 + n)).map fun _ => .ok (n + 2)
     else some (.error ())
 
-def getTok (num : List Char → Nat) (esc : List Char → Bool) : List Char → Option (Except Unit Nat)
+def getTok (num : List Char → Option Nat) (esc : List Char → Bool) : List Char → Option (Except Unit Nat)
   | [] => some (.ok 0)
   | c :: r => getTokC num esc c r
 
@@ -622,7 +630,7 @@ theorem tok_two {c d : Char} {r t : List Char} (hc : u8 c = 1) (hr : r.head? = s
   | nil => simp at hr
   | cons d' t => simp at hr; subst hr; exact ⟨2, by omega, by simp [bytes, hc, hd]⟩
 
-theorem getTok_ok (num : List Char → Nat) (esc : List Char → Bool) (cs : List Char) :
+theorem getTok_ok (num : List Char → Option Nat) (esc : List Char → Bool) (cs : List Char) :
     TokOk cs (getTok num esc cs) := by
   match cs with
   | [] => exact ⟨_, rfl, fun n h => by cases h; simp⟩
@@ -665,7 +673,9 @@ theorem getTok_ok (num : List Char → Nat) (esc : List Char → Bool) (cs : Lis
       rw [ite_eq_right h]
       by_cases h' : r.head?.map isDigit = some true
       · rw [ite_eq_left h']
-        exact ⟨_, rfl, fun n e => by cases e; exact .inr ⟨max 2 (num ('.' :: r)), by omega, rfl⟩⟩
+        cases hn : num ('.' :: r) with
+        | none => exact ⟨_, rfl, fun n e => by cases e⟩
+        | some m => exact ⟨_, rfl, fun n e => by cases e; exact .inr ⟨max 2 m, by omega, rfl⟩⟩
       · rw [ite_eq_right h']; exact ⟨_, rfl, fun n e => by cases e; exact .inr (tok_one rfl)⟩
     rw [ite_eq_right h6]
     by_cases h7 : c = '\'' ∨ c = '"'
@@ -691,7 +701,9 @@ theorem getTok_ok (num : List Char → Nat) (esc : List Char → Bool) (cs : Lis
     rw [ite_eq_right h7]
     by_cases h8 : isDigit c = true
     · rw [ite_eq_left h8]
-      exact ⟨_, rfl, fun n e => by cases e; exact .inr ⟨max 1 (num (c :: r)), by omega, rfl⟩⟩
+      cases hn : num (c :: r) with
+      | none => exact ⟨_, rfl, fun n e => by cases e⟩
+      | some m => exact ⟨_, rfl, fun n e => by cases e; exact .inr ⟨max 1 m, by omega, rfl⟩⟩
     rw [ite_eq_right h8]
     by_cases h9 : c = '$'
     · rw [ite_eq_left h9]; subst h9
@@ -765,7 +777,7 @@ theorem getTok_ok (num : List Char → Nat) (esc : List Char → Bool) (cs : Lis
 (lexer.rs): skip `read_spaces`, slice there, take `get_token`, slice
 after it. Returns the whitespace runs and token texts in order, or `none` if
 any slice would panic. -/
-def lexAll (num : List Char → Nat) (esc : List Char → Bool) :
+def lexAll (num : List Char → Option Nat) (esc : List Char → Bool) :
     Nat → List Char → Option (List (List Char))
   | 0, _ => some []
   | f + 1, cs =>
@@ -785,7 +797,7 @@ def lexAll (num : List Char → Nat) (esc : List Char → Bool) :
 every input (any `&str`), no slice panics, and the whitespace/comment runs and
 token texts concatenate back to the input. Holds for any numeric scanner and
 any escape decoder, since neither can move a slice off a char boundary. -/
-theorem lexAll_total_cover (num : List Char → Nat) (esc : List Char → Bool) :
+theorem lexAll_total_cover (num : List Char → Option Nat) (esc : List Char → Bool) :
     ∀ (f : Nat) (cs : List Char), cs.length < f →
       ∃ segs, lexAll num esc f cs = some segs ∧ segs.flatten = cs
   | 0, _, h => absurd h (Nat.not_lt_zero _)
@@ -815,7 +827,7 @@ theorem lexAll_total_cover (num : List Char → Nat) (esc : List Char → Bool) 
       simp only [List.flatten_cons, h2, List.take_append_drop]
 
 /-- Instantiated at the fuel the loop needs: every input. -/
-theorem lexer_never_panics (num : List Char → Nat) (esc : List Char → Bool) (cs : List Char) :
+theorem lexer_never_panics (num : List Char → Option Nat) (esc : List Char → Bool) (cs : List Char) :
     ∃ segs, lexAll num esc (cs.length + 1) cs = some segs ∧ segs.flatten = cs :=
   lexAll_total_cover num esc _ cs (Nat.lt_succ_self _)
 
@@ -1158,7 +1170,8 @@ def canonF (radix : Nat) : Nat → Nat → List Nat
 def canon (radix n : Nat) : List Nat := canonF radix (n + 1) n
 
 /-- `Lexer::str2number_token`, integer half (lexer.rs), on the digits
-after the radix prefix (`0x`, `0o`, `0b`, or the leading `0` of an octal).
+after the radix prefix (`0x`, `0o`, `0b`, or the leading `0` of an octal; `str2numInt` takes
+the whole text, where a one-character `0` has no prefix and is `Integer(0)`).
 Since #2910 (`dba677942`) `2^63` is recognised by value, however it is spelled
 (`u64::from_str_radix(number_str, radix) == Ok(1 << 63)`, lexer.rs), and
 returned as `i64::MIN` for the parser to sort out. `u64::from_str_radix` errs on
@@ -1170,6 +1183,36 @@ def str2int (radix : Nat) (ds : List Nat) : Except String Int :=
   else if digitsVal radix ds = 2 ^ 63 then .ok I64MIN
   else if (digitsVal radix ds : Int) ≤ I64MAX then .ok (digitsVal radix ds)
   else .error "Integer overflow"                -- IntErrorKind::PosOverflow
+
+/-- The value of a character as a digit of any radix up to 16 (`char::to_digit`); a character
+that is no digit maps to a number past every radix, so `from_str_radix` refuses it. -/
+def digitOf (c : Char) : Nat := (hexDigit? c).getD 36
+
+/-- `Lexer::str2number_token(txt, radix, false)` (lexer.rs), integer half, on the whole token
+text: the radix prefix it strips is `0o`/`0O` or, for a longer text starting with `0`, the
+leading `0` of an octal (`offset = 1`); `0x`/`0b` strip two characters; a one-character `0`
+in radix 8 strips nothing, so it is `Integer(0)`. `str2int` is the rest. -/
+def str2numInt (radix : Nat) (txt : List Char) : Except String Int :=
+  let offset :=
+    if radix = 8 then
+      (if txt.take 2 = ['0', 'o'] ∨ txt.take 2 = ['0', 'O'] then 2
+       else if 1 < txt.length ∧ txt.head? = some '0' then 1 else 0)
+    else if radix ≠ 10 then 2 else 0
+  str2int radix ((txt.drop offset).map digitOf)
+
+/-- The message of an `Err`. -/
+def errMsg {α : Type} : Except String α → Option String
+  | .error e => some e
+  | .ok _ => none
+
+/-- A bare `0` in octal is `Integer(0)` (it has no prefix to strip); `0o` with nothing after it
+is not a number; `017` is 15 and `0o17` is 15; `08` has a digit past the radix. -/
+theorem str2numInt_octal_examples :
+    (str2numInt 8 ['0']).toOption = some 0 ∧ errMsg (str2numInt 8 ['0', 'o']) = some "Invalid input" ∧
+    (str2numInt 8 "017".toList).toOption = some 15 ∧ (str2numInt 8 "0o17".toList).toOption = some 15 ∧
+    errMsg (str2numInt 8 "08".toList) = some "Invalid input" ∧
+    errMsg (str2numInt 10 "99999999999999999999".toList) = some "Integer overflow" ∧
+    errMsg (str2numInt 16 "0xFFFFFFFFFFFFFFFFF".toList) = some "Integer overflow" := by decide
 
 /-- Level 9 of `parse_expr_inner` (cypher.rs) — and
 `parse_literal` (cypher.rs), which has the same three cases — applied

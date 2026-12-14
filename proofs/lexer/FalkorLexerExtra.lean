@@ -53,7 +53,7 @@ theorem next_pos_ge (l l' : LexSt) (n : Nat) (h : NextSt l n l') : l.posF ≤ l'
 `pos(false)` is a non-empty char prefix (`getTok_ok`), so the new position
 is a char boundary, and the named-projection slice
 `str[pos(false) .. pos(true)]` is well-formed. -/
-theorem next_boundary (num : List Char → Nat) (esc : List Char → Bool) (l : LexSt) (n : Nat)
+theorem next_boundary (num : List Char → Option Nat) (esc : List Char → Bool) (l : LexSt) (n : Nat)
     (hn : getTok num esc (l.cs.drop (l.k)) |>.isSome)
     (h : ∀ k1, bytes (l.cs.take k1) = l.posF →
       getTok num esc (l.cs.drop k1) = some (.ok n)) :
@@ -70,7 +70,7 @@ theorem next_boundary (num : List Char → Nat) (esc : List Char → Bool) (l : 
 /-- The token cached at a position: `get_token(str, p + read_spaces(str, p))`,
 the expression both `next()` (lexer.rs) and `set_pos(p)`
 (lexer.rs) assign to `cached_current`. -/
-def cacheOf (num : List Char → Nat) (esc : List Char → Bool) (l : LexSt) : Option (Except Unit Nat) :=
+def cacheOf (num : List Char → Option Nat) (esc : List Char → Bool) (l : LexSt) : Option (Except Unit Nat) :=
   match splitBytes (l.cs.drop l.k) (rs (l.cs.drop l.k)) with
   | some (_, rest) => getTok num esc rest
   | none => none
@@ -78,7 +78,7 @@ def cacheOf (num : List Char → Nat) (esc : List Char → Bool) (l : LexSt) : O
 /-- **`set_pos(p)` rebuilds the state `next()` builds**: the same position
 and, through `cacheOf`, the same cached token — so `restore_state` after a
 speculative parse puts the lexer back exactly. And the read is total. -/
-theorem setPos_next (num : List Char → Nat) (esc : List Char → Bool) (l : LexSt) :
+theorem setPos_next (num : List Char → Option Nat) (esc : List Char → Bool) (l : LexSt) :
     ∃ r, cacheOf num esc l = some r := by
   unfold cacheOf
   obtain ⟨k1, hk1⟩ := rs_top_boundary (l.cs.drop l.k)
@@ -230,6 +230,46 @@ def lexNum (alnum : Char → Bool) (cs : List Char) (cur : Char) (it len : Nat) 
   | some (some st) =>
     let st' := if !st.isFloat then intLoop alnum cs (cs.length + 1) st else some st
     st'.bind fun st => if st.isFloat then floatLoop cs (cs.length + 1) st else some st
+
+/-- `lex_numeric` end to end (lexer.rs): the char count of the numeric token starting with
+`cs`, or `none` when it returns `Err` (the token loop's `num`). `lexNum` settles the length (and
+`none` for a lexical error: `1x`, `0b2`, `1.2.3`); then `str2number_token` is applied to the
+text, and a float must parse, an integer must fit `i64` (`str2numInt`). `floatOk txt` is
+`str.parse::<f64>()` returning a finite, non-subnormal value (the float parser itself is not
+modelled), so `1e` is refused only if `floatOk` refuses it. -/
+def numTok (alnum : Char → Bool) (floatOk : List Char → Bool) (cs : List Char) : Option Nat :=
+  match cs with
+  | [] => none
+  | cur :: _ =>
+    (lexNum alnum cs cur (if cur = '.' then 2 else 1) (if cur = '.' then 2 else 1)).bind fun st =>
+      let txt := cs.take st.len
+      if st.isFloat then (if floatOk txt then some st.len else none)
+      else match str2numInt st.radix txt with
+        | .ok _ => some st.len
+        | .error _ => none
+
+/-- A numeric lexical error is an `Err` token, at which the loop stops (the text from the
+literal on is left unread): `1x` (an alphanumeric after the digits), an integer past `i64`,
+and a float that does not parse (`1e`, given `floatOk "1e" = false`, as Rust's
+`"1e".parse::<f64>()` is `Err`). A literal that scans and converts is a token. -/
+theorem lexAll_numeric_errors (floatOk : List Char → Bool)
+    (hf : floatOk "1e".toList = false) :
+    lexAll (numTok Char.isAlphanum floatOk) (fun _ => true) 3 "1x".toList = some [[], "1x".toList] ∧
+    lexAll (numTok Char.isAlphanum floatOk) (fun _ => true) 21 "99999999999999999999".toList
+      = some [[], "99999999999999999999".toList] ∧
+    lexAll (numTok Char.isAlphanum floatOk) (fun _ => true) 3 "1e".toList = some [[], "1e".toList] ∧
+    lexAll (numTok Char.isAlphanum floatOk) (fun _ => true) 3 "12".toList
+      = some [[], "12".toList, [], []] := by
+  refine ⟨rfl, rfl, ?_, rfl⟩
+  have hf' : floatOk ['1', 'e'] = false := hf
+  have h : numTok Char.isAlphanum floatOk ['1', 'e'] = none := by
+    simp [numTok, lexNum, numPrefix, intLoop, floatLoop, isDigitR, hf']
+  have hrs : rs ['1', 'e'] = 0 := by decide
+  have hg : getTok (numTok Char.isAlphanum floatOk) (fun _ => true) ['1', 'e'] = some (.error ()) := by
+    simp [getTok, getTokC, singles, isDigit, h]
+  show lexAll _ _ 3 ['1', 'e'] = _
+  simp only [lexAll, hrs, splitBytes, hg]
+  rfl
 
 /-- The invariant: the `len` scanned chars and the char at every slice are ASCII. -/
 def AsciiPre (cs : List Char) (n : Nat) : Prop := ∀ c ∈ cs.take n, u8 c = 1

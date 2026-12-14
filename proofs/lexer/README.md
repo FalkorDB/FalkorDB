@@ -109,7 +109,7 @@ The project has no Lake dependencies.
 
 ## What the model does not cover
 
-- The numeric scanner's *length* is abstract in `lexAll_total_cover` ("some whole-character prefix"); `FalkorLexerExtra.lean` proves `lex_numeric`'s slices safe separately. The integer *value* is covered by `str2int`.
+- The numeric scanner is abstract in `lexAll_total_cover` (`num : List Char → Option Nat`: a whole-character prefix length, or `none` for the `Err` that `lex_numeric` returns); `FalkorLexerExtra.lean` proves `lex_numeric`'s slices safe separately and defines `numTok`, the scanner end to end (`lexNum`, then `str2numInt` for an integer or the parameter `floatOk` for a float). `lexAll_numeric_errors` shows `1x`, `99999999999999999999` and `1e` stop the token loop at an `Err` token. The f64 parse itself (`floatOk`) is not modelled. The integer *value* is covered by `str2int` (digits after the prefix) and `str2numInt` (the whole text, as `str2number_token` takes it: a one-char `0` in octal has no prefix and is `Integer(0)`).
 - Floats (`str::parse::<f64>`) are not modelled.
 - Keyword lookup (the `phf` table) is omitted; it does not affect lengths.
 - The height model works on an abstract tree whose shape is all that matters. That a primary expression adds at most two levels (`PRIMARY_LEVELS`) is checked constructor by constructor in `primary_levels` against the tree shapes read off `parse_primary_expr`, not proved from the parsing code.
