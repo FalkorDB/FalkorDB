@@ -192,10 +192,11 @@ id cannot change which nodes a `NodeByLabelScan` yields. -/
 theorem hasAll_perm (ls ls' labels : List Nat) (hp : ls.Perm ls') :
     hasAll ls labels = hasAll ls' labels := List.Perm.all_eq hp
 
-/-- Insertion sort by key, stable (`sort_by_key`, `reorder_labels.rs`). -/
+/-- Insertion sort by key, stable (`sort_by_key`, `reorder_labels.rs`): an element goes before the
+first one whose key is at least its own, so equal keys keep their input order. -/
 def insertBy (key : Nat → Nat) (x : Nat) : List Nat → List Nat
   | [] => [x]
-  | y :: ys => if key x < key y then x :: y :: ys else y :: insertBy key x ys
+  | y :: ys => if key x ≤ key y then x :: y :: ys else y :: insertBy key x ys
 
 def sortBy (key : Nat → Nat) : List Nat → List Nat
   | [] => []
@@ -214,6 +215,15 @@ theorem sortBy_perm (key : Nat → Nat) : ∀ xs, (sortBy key xs).Perm xs
 
 /-- `reorder_labels` as a function on one scan's label list. -/
 def reorderLabels (key : Nat → Nat) (ls : List Nat) : List Nat := sortBy key ls
+
+/-- Ties keep the input order: labels the schema has not registered (all one key) stay as
+written, `MATCH (n:L0:L1)` is `[L0, L1]`. -/
+theorem reorderLabels_ties : reorderLabels (fun _ => 99) [0, 1] = [0, 1] := by decide
+
+/-- Registered labels come first by schema id and the unregistered ones follow in input order
+(`MATCH (n:C:B:Z:A)` with `Z` registered: `Z` then `C B A`). -/
+theorem reorderLabels_mixed :
+    reorderLabels (fun l => if l = 25 then 0 else 99) [2, 1, 25, 0] = [25, 2, 1, 0] := by decide
 
 /-- **PROVEN** (`reorder_labels` is sound). -/
 theorem reorderLabels_sound (key : Nat → Nat) (ls labels : List Nat) :
