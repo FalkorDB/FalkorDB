@@ -48,7 +48,8 @@ No:
 
 - `decode_reach`: whatever the input, the RDB/`RESTORE` decoder never recurses deeper than `MAX_VALUE_NESTING + 1`;
 - `decodeValue_agrees`: below the cap, the decoder accepts exactly what the uncapped decoder accepted;
-- `decodeValueG_agrees`, `decode_value_guarded`: the list-length guard added in #4120 (`entries_to_reserve` and the size check) refuses only lengths the input cannot hold, so it changes neither of the above;
+- `decodeValueG_agrees`, `decode_value_guarded`: the list-length guard added in #4120 (`check_count_fits` at 8 bytes an element, then a reservation capped at 1024 slots) refuses only lengths the input cannot hold, on any input, so it changes neither of the above;
+- `vecForEntries_none_iff`, `vecForEntries_bounded`: `vec_for_entries`, which sizes the other restore decoders' vectors, refuses exactly the counts `check_count_fits` refuses and never reserves more memory than the payload has bytes left;
 - `validateProperty_depth`: every value a property write accepts is within the cap;
 - `stored_roundtrip`: every accepted value saves and loads back unchanged, for vectors under 2³² dimensions.
 

@@ -5,12 +5,17 @@ import FalkorValueMath.Nesting
 `decode_value` (value.rs) reads a list's length off the wire and, before decoding any
 element, refuses one the input cannot back (`Err`, `DErr.other`):
 
-* `entries_to_reserve(r, len)` (serialization.rs): when the reader knows how many bytes are
-  left (`Reader::remaining`, `Some` for `BufferedReader::from_slice` and `StreamReader`, the
-  `GRAPH.RESTORE` readers; `None` for an RDB or the `GRAPH.COPY` pipe), `len > left /
-  MIN_ENTRY_BYTES` is refused. `usize::try_from(len)` is total on the 64-bit targets.
-* the `ThinVec` size check: `len.checked_mul(size_of::<Value>())` overflowing or above
-  `isize::MAX / 2` is refused (`sz` below is `size_of::<Value>()`).
+* `check_count_fits(r, "array", len, 8)` (serialization.rs): when the reader knows how many
+  bytes are left (`Reader::remaining`, `Some` for `BufferedReader::from_slice` and
+  `StreamReader`, the `GRAPH.RESTORE` readers; `None` for an RDB or the `GRAPH.COPY` pipe),
+  `len * 8 > left` is refused (every element is at least its 8-byte type id).
+* the reservation, `ThinVec::with_capacity(decode_capacity(len))`, is at most 1024 slots on
+  every reader, so it refuses nothing.
+
+The same file models `capacity_to_reserve` and `vec_for_entries` (serialization.rs), which
+the other restore decoders size their vectors with: they refuse exactly what
+`check_count_fits` refuses (`vecForEntries_none_iff`, `vecForEntries_admits`) and never reserve
+more memory than the payload has bytes left (`vecForEntries_bounded`).
 
 The vector arm's new `dim > (bytes.len() - 4) / 4` check is `readVec`'s `body.length < 4 * dim`
 already (the same condition), so only the list arm changes.
@@ -19,12 +24,14 @@ already (the same condition), so only the list arm changes.
 | --- | --- |
 | `decodeValueG (arrGuard rm sz)` | `decode_value(r, depth)` value.rs |
 | `Rem`, `Rem.left` | `Reader::remaining` over the tokens left |
-| `entriesOk` | `entries_to_reserve` (serialization.rs) |
-| `arrGuard` | `entries_to_reserve` + the `ThinVec` size check |
+| `countFits` | `check_count_fits` (serialization.rs) |
+| `decodeCapacity` | `decode_capacity` (serialization.rs) |
+| `arrGuard` | `check_count_fits(r, "array", len, 8)` |
+| `capacityToReserve`, `vecForEntries` | `capacity_to_reserve`, `vec_for_entries` (serialization.rs) |
 
 `decodeValue` (Nesting.lean) is the same decoder with every length admitted. The guard only
 refuses a length whose elements the input cannot hold (`arrGuard_sound`: each token takes at
-least 8 bytes, and the input is smaller than memory), so:
+least 8 bytes), so:
 
 * `decodeValueG_refuses_past_cap`, `decodeValueG_reach` — the cap and the recursion bound, for
   any guard and any input;
@@ -109,19 +116,30 @@ def Rem.WF : Rem F → Prop
   | .unknown => True
   | .bytes w => ∀ t, 8 ≤ w t
 
-def MIN_ENTRY_BYTES : Nat := 8
-def ISIZE_MAX : Nat := 2 ^ 63 - 1
-
-/-- `entries_to_reserve(r, count)` (serialization.rs) succeeds. -/
-def entriesOk (left : Option Nat) (count : Nat) : Bool :=
+/-- `check_count_fits(r, what, count, min_bytes)` (serialization.rs) succeeds. On a reader that
+knows the bytes left, `usize::try_from(count)` then `checked_mul(min_bytes)` then `<= left`: on
+the 64-bit targets `try_from` is total, and an overflowing product is above any `left` (a
+`usize`), so it is `count * min_bytes ≤ left` over `Nat`. A reader that cannot say admits all. -/
+def countFits (left : Option Nat) (count minBytes : Nat) : Bool :=
   match left with
-  | some k => !(decide (count > k / MIN_ENTRY_BYTES))
+  | some k => decide (count * minBytes ≤ k)
   | none => true
 
-/-- The list arm's guard: `entries_to_reserve`, then `n.checked_mul(sz).is_none_or(|b| b >
-isize::MAX / 2)` refused (an overflowing product is above `isize::MAX / 2` too). -/
-def arrGuard (rm : Rem F) (sz : Nat) (len : Nat) (r : List (Tok F)) : Bool :=
-  entriesOk (rm.left r) len && decide (len * sz ≤ ISIZE_MAX / 2)
+/-- `MAX_DECODE_PREALLOC` (serialization.rs). -/
+def MAX_DECODE_PREALLOC : Nat := 1024
+
+/-- `decode_capacity(count)`: `min(count, 1024)` (`usize::try_from` is total on 64-bit). -/
+def decodeCapacity (count : Nat) : Nat := min count MAX_DECODE_PREALLOC
+
+/-- The list arm's guard: `check_count_fits(r, "array", len, 8)` (every element is at least
+its 8-byte type id). The `ThinVec::with_capacity(decode_capacity(len))` that follows reserves
+at most `MAX_DECODE_PREALLOC` slots and cannot fail (`decodeCapacity_le`), so it refuses
+nothing. -/
+def arrGuard (rm : Rem F) (len : Nat) (r : List (Tok F)) : Bool :=
+  countFits (rm.left r) len 8
+
+theorem decodeCapacity_le (count : Nat) : decodeCapacity count ≤ MAX_DECODE_PREALLOC :=
+  Nat.min_le_right _ _
 
 /-- A guard that admits every length the tokens left can back, on inputs of at most `N`
 tokens. -/
@@ -135,27 +153,139 @@ theorem sum_map_ge (w : Tok F → Nat) (hw : ∀ t, 8 ≤ w t) (r : List (Tok F)
   | cons t r ih => have := hw t; simp only [List.map_cons, List.sum_cons, List.length_cons]; omega
 
 /-- **The guard admits what the input holds**: a length the tokens left can back passes
-`entries_to_reserve` (8 bytes a token) and the size check, on any input of at most
-`isize::MAX / 2 / size_of::<Value>()` tokens (`≥ 2^58` for any `Value` of at most 32 bytes:
-more than memory holds). -/
-theorem arrGuard_sound (rm : Rem F) (hrm : rm.WF) (sz : Nat) :
-    SoundUpTo (arrGuard rm sz) (ISIZE_MAX / 2 / sz) := by
-  intro n r hn hN
-  have hsz : n * sz ≤ ISIZE_MAX / 2 :=
-    Nat.le_trans (Nat.mul_le_mul_right sz (Nat.le_trans hn hN)) (Nat.div_mul_le_self _ _)
+`check_count_fits` at 8 bytes a token, on any input whatever its size. -/
+theorem arrGuard_sound (rm : Rem F) (hrm : rm.WF) (N : Nat) : SoundUpTo (arrGuard rm) N := by
+  intro n r hn _
   cases rm with
-  | unknown => simp [arrGuard, Rem.left, entriesOk, hsz]
+  | unknown => simp [arrGuard, Rem.left, countFits]
   | bytes w =>
     have h8 := sum_map_ge w hrm r
-    have : n ≤ (r.map w).sum / MIN_ENTRY_BYTES :=
-      (Nat.le_div_iff_mul_le (by decide)).2 (by simp only [MIN_ENTRY_BYTES]; omega)
-    simp [arrGuard, Rem.left, entriesOk, hsz]; omega
+    simp only [arrGuard, Rem.left, countFits, decide_eq_true_eq]
+    omega
 
-/-- **What the guard refuses**: on a reader that knows what is left, a length above
-`left / 8` (the `GRAPH.RESTORE` test `the payload claims … entries`). -/
-theorem arrGuard_refuses (w : Tok F → Nat) (sz len : Nat) (r : List (Tok F))
-    (h : len > (r.map w).sum / MIN_ENTRY_BYTES) : arrGuard (.bytes w) sz len r = false := by
-  simp [arrGuard, Rem.left, entriesOk, h]
+/-- **What the guard refuses**: on a reader that knows what is left, a length whose 8 bytes an
+element the bytes left cannot hold (the `GRAPH.RESTORE` test `array count 3 exceeds the 16
+bytes left`). -/
+theorem arrGuard_refuses (w : Tok F → Nat) (len : Nat) (r : List (Tok F))
+    (h : len * 8 > (r.map w).sum) : arrGuard (.bytes w) len r = false := by
+  simp only [arrGuard, Rem.left, countFits, decide_eq_false_iff_not]
+  omega
+
+/-- The concrete refusal of value.rs's test: a list of 3 with 16 bytes left. -/
+theorem arrGuard_refuses_3_of_16 :
+    countFits (some 16) 3 8 = false := by decide
+
+/-! ## `capacity_to_reserve` and `vec_for_entries` (serialization.rs)
+
+The other decoders of the restore path (`Header`, `Schema`, `decode_schema_entry`,
+`decode_payload_directory`, `AttributeStore::decode_with_count`) size their vectors with
+`vec_for_entries(r, what, count, min_bytes)`: `capacity_to_reserve` (no reader length: the
+`decode_capacity` cap; else `check_count_fits` and then exactly `count`), then, on a reader
+that knows the bytes left, at most `left / size_of::<T>()` slots, then `try_reserve`, which
+fails only past `isize::MAX` bytes. `none` is the `Err`. -/
+
+def ISIZE_MAX : Nat := 2 ^ 63 - 1
+
+/-- `capacity_to_reserve(r, what, count, min_bytes)`. -/
+def capacityToReserve (left : Option Nat) (count minBytes : Nat) : Option Nat :=
+  match left with
+  | none => some (decodeCapacity count)
+  | some _ => if countFits left count minBytes then some count else none
+
+/-- `vec_for_entries::<T>(r, what, count, min_bytes)`, `sz = size_of::<T>()`: the capacity it
+reserves. -/
+def vecForEntries (left : Option Nat) (count minBytes sz : Nat) : Option Nat :=
+  (capacityToReserve left count minBytes).bind fun n =>
+    let n := match left with
+      | some k => min n (k / max sz 1)
+      | none => n
+    if n * sz ≤ ISIZE_MAX then some n else none
+
+/-- **Refuses exactly what `check_count_fits` refuses**: `vec_for_entries` fails iff the reader
+knows the bytes left and `count` entries of `min_bytes` do not fit them, for any reader whose
+bytes left fit memory (`left ≤ isize::MAX`) and any element of at most `isize::MAX / 1024`
+bytes. -/
+theorem vecForEntries_none_iff (left : Option Nat) (count minBytes sz : Nat)
+    (hleft : ∀ k, left = some k → k ≤ ISIZE_MAX) (hsz : sz * MAX_DECODE_PREALLOC ≤ ISIZE_MAX) :
+    vecForEntries left count minBytes sz = none ↔ countFits left count minBytes = false := by
+  cases left with
+  | none =>
+    have hc := decodeCapacity_le count
+    have : decodeCapacity count * sz ≤ ISIZE_MAX :=
+      Nat.le_trans (by rw [Nat.mul_comm]; exact Nat.mul_le_mul_left sz hc) hsz
+    simp [vecForEntries, capacityToReserve, countFits, this]
+  | some k =>
+    have hk := hleft k rfl
+    have hm : min count (k / max sz 1) * sz ≤ ISIZE_MAX := by
+      have h1 : min count (k / max sz 1) * sz ≤ (k / max sz 1) * sz :=
+        Nat.mul_le_mul_right _ (Nat.min_le_right _ _)
+      have h2 : (k / max sz 1) * sz ≤ k := by
+        rcases Nat.eq_zero_or_pos sz with h0 | hp
+        · subst h0; simp
+        · have : max sz 1 = sz := by omega
+          rw [this]; exact Nat.div_mul_le_self k sz
+      omega
+    by_cases hf : countFits (some k) count minBytes = true
+    · simp [vecForEntries, capacityToReserve, hf, hm]
+    · simp only [Bool.not_eq_true] at hf
+      simp [vecForEntries, capacityToReserve, hf]
+
+/-- **Admits every count the input holds**: on a reader that knows what is left, `count`
+entries of at least `min_bytes` bytes each inside those bytes pass, and are reserved in full
+unless that would take more memory than the payload has bytes. -/
+theorem vecForEntries_admits (k count minBytes sz : Nat) (hk : k ≤ ISIZE_MAX)
+    (hfit : count * minBytes ≤ k) :
+    vecForEntries (some k) count minBytes sz = some (min count (k / max sz 1)) := by
+  have hm : min count (k / max sz 1) * sz ≤ ISIZE_MAX := by
+    have h1 : min count (k / max sz 1) * sz ≤ (k / max sz 1) * sz :=
+      Nat.mul_le_mul_right _ (Nat.min_le_right _ _)
+    have h2 : (k / max sz 1) * sz ≤ k := by
+      rcases Nat.eq_zero_or_pos sz with h0 | hp
+      · subst h0; simp
+      · have : max sz 1 = sz := by omega
+        rw [this]; exact Nat.div_mul_le_self k sz
+    omega
+  simp [vecForEntries, capacityToReserve, countFits, hfit, hm]
+
+/-- **Never reserves more memory than the payload has bytes left**, and never more than the cap
+on a reader that cannot say. -/
+theorem vecForEntries_bounded (left : Option Nat) (count minBytes sz n : Nat)
+    (h : vecForEntries left count minBytes sz = some n) :
+    (∀ k, left = some k → n * sz ≤ k) ∧ (left = none → n ≤ MAX_DECODE_PREALLOC) := by
+  cases left with
+  | none =>
+    simp only [vecForEntries, capacityToReserve, Option.bind_some] at h
+    split at h
+    · cases h; exact ⟨fun _ h => (by cases h), fun _ => decodeCapacity_le count⟩
+    · cases h
+  | some k =>
+    refine ⟨fun k' hk' => ?_, fun h' => (by cases h')⟩
+    cases hk'
+    simp only [vecForEntries, capacityToReserve] at h
+    split at h
+    · simp only [Option.bind_some] at h
+      split at h
+      · cases h
+        have h1 : min count (k / max sz 1) * sz ≤ (k / max sz 1) * sz :=
+          Nat.mul_le_mul_right _ (Nat.min_le_right _ _)
+        have h2 : (k / max sz 1) * sz ≤ k := by
+          rcases Nat.eq_zero_or_pos sz with h0 | hp
+          · subst h0; simp
+          · have : max sz 1 = sz := by omega
+            rw [this]; exact Nat.div_mul_le_self k sz
+        omega
+      · cases h
+    · simp at h
+
+/-- The concrete cases of serialization.rs's test: 10 words in 80 bytes are reserved in full,
+1000 64-byte slots in 8000 bytes are held to 125, 3 words in 16 bytes are refused, and a reader
+that cannot say reserves the cap for `u64::MAX`. -/
+theorem vecForEntries_examples :
+    vecForEntries (some 80) 10 8 8 = some 10 ∧
+    vecForEntries (some 8000) 1000 8 64 = some 125 ∧
+    vecForEntries (some 16) 3 8 8 = none ∧
+    capacityToReserve none (2 ^ 64 - 1) 8 = some MAX_DECODE_PREALLOC := by
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> decide
 
 /-! ## The cap and the recursion bound, for any guard -/
 
@@ -501,17 +631,23 @@ theorem decodeValueG_encode_deep (g : Nat → List (Tok F) → Bool) (N : Nat) (
 
 /-! ## The real guard -/
 
-/-- `decode_value` over any reader (`rm`, `sz = size_of::<Value>()`) on an input of fewer
-than `isize::MAX / 2 / sz` tokens: below the cap it decodes exactly what the unguarded
-decoder does, and an encoded value round-trips iff `within` the cap, else the nesting error. -/
-theorem decode_value_guarded (rm : Rem F) (hrm : rm.WF) (sz fuel d : Nat) (v : V F)
-    (rest : List (Tok F)) (hs : sizeOf v < fuel) (hst : Storable v)
-    (hlen : (encode co v ++ rest).length ≤ ISIZE_MAX / 2 / sz) :
-    decodeValueG co (arrGuard rm sz) fuel d (encode co v ++ rest) =
+/-- `decode_value` over any reader (`rm`), on any input: below the cap it decodes exactly
+what the unguarded decoder does, and an encoded value round-trips iff `within` the cap, else
+the nesting error. -/
+theorem decode_value_guarded (rm : Rem F) (hrm : rm.WF) (fuel d : Nat) (v : V F)
+    (rest : List (Tok F)) (hs : sizeOf v < fuel) (hst : Storable v) :
+    decodeValueG co (arrGuard rm) fuel d (encode co v ++ rest) =
       if within d v then .ok (v, rest) else .error .nesting := by
-  have hg := arrGuard_sound rm hrm sz
+  have hg := arrGuard_sound rm hrm (encode co v ++ rest).length
   cases hw : within d v
-  · exact decodeValueG_encode_deep co _ _ hg fuel d v rest hs hst hw hlen
-  · exact decodeValueG_encode co _ _ hg fuel d v rest hs hst hw hlen
+  · exact decodeValueG_encode_deep co _ _ hg fuel d v rest hs hst hw (Nat.le_refl _)
+  · exact decodeValueG_encode co _ _ hg fuel d v rest hs hst hw (Nat.le_refl _)
+
+/-- Below the cap, `decode_value` over any reader accepts exactly what the uncapped decoder
+accepts `within` the cap, on any input. -/
+theorem decode_value_guarded_agrees (rm : Rem F) (hrm : rm.WF) (fuel d : Nat)
+    (toks : List (Tok F)) :
+    (decodeValueG co (arrGuard rm) fuel d toks).toOption = capped d (decodeUncapped co fuel toks) :=
+  decodeValueG_agrees co _ _ (arrGuard_sound rm hrm toks.length) fuel d toks (Nat.le_refl _)
 
 end ValueMath
