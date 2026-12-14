@@ -1,3 +1,4 @@
+import time
 from common import *
 
 sys.path.append(os.path.dirname(os.path.abspath(__file__)) + '/../..')
@@ -57,3 +58,23 @@ class testKeyspaceAccesses(FlowTestsBase):
             # Expecting an error.
             assert("empty key" in str(e))
             pass
+
+    # introspection commands must not reset the graph key's LRU idle time
+    # (idle-based offload relies on it), while real queries must
+    def test03_introspection_does_not_touch_lru(self):
+        key = "lru_graph"
+        g = self.db.select_graph(key)
+        g.query("CREATE (:L {v:1})")
+
+        # LRU clock resolution is 1 second
+        time.sleep(3)
+
+        g.explain("MATCH (n) RETURN n")
+        g.slowlog()
+        self.redis_con.execute_command("GRAPH.MEMORY", "USAGE", key)
+
+        self.env.assertGreaterEqual(self.redis_con.object("idletime", key), 2)
+
+        # a query is a real access and resets the idle time
+        g.ro_query("MATCH (n) RETURN count(n)")
+        self.env.assertLess(self.redis_con.object("idletime", key), 2)

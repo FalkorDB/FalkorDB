@@ -183,6 +183,20 @@ static bool should_command_create_graph(GRAPH_Commands cmd) {
 	return false;
 }
 
+static bool should_command_touch_graph(GRAPH_Commands cmd) {
+	switch(cmd) {
+		case CMD_QUERY:
+		case CMD_RO_QUERY:
+		case CMD_PROFILE:
+			return true;
+		case CMD_EXPLAIN:  // only compiles a plan
+			return false;
+		default:
+			ASSERT(false);
+	}
+	return false;
+}
+
 int CommandDispatch
 (
 	RedisModuleCtx *ctx,
@@ -220,9 +234,13 @@ int CommandDispatch
 	}
 
 	bool shouldCreate = should_command_create_graph (cmd) ;
+	bool shouldTouch  = should_command_touch_graph  (cmd) ;
 	GraphContext *gc = NULL ;
-	GraphRetrieveStatus status =
-		GraphContext_Retrieve (ctx, graph_name, true, shouldCreate, false, &gc) ;
+	GraphRetrieveStatus status = shouldTouch
+		? GraphContext_Retrieve        (ctx, graph_name, true, shouldCreate,
+				false, &gc)
+		: GraphContext_RetrieveNoTouch (ctx, graph_name, true, shouldCreate,
+				false, &gc) ;
 
 	// if GraphContext is null, key access failed and an error been emitted
 	if (status == GraphRetrieve_FAILED) {
