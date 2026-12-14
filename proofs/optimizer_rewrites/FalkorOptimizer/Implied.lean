@@ -35,10 +35,10 @@ def operand : Expr → Bool
   | .eq a b | .neq a b | .lt a b | .gt a b => operand a && operand b
   | _ => false
 
-/-- `cannot_fail` (push_filters_down.rs): a comparison of operands, or an `AND` of such. -/
+/-- `cannot_fail` (push_filters_down.rs): a comparison of operands, or an `AND` / `OR` of such. -/
 def cannotFail : Expr → Bool
   | .eq a b | .neq a b | .lt a b | .gt a b => operand a && operand b
-  | .and a b => cannotFail a && cannotFail b
+  | .and a b | .or a b => cannotFail a && cannotFail b
   | _ => false
 
 theorem operand_ok (r : Row) : ∀ e : Expr, operand e = true → ∃ v, eval r e = .ok v
@@ -59,6 +59,10 @@ theorem cmpLt_bn (x y : Val) : cmpLt x y = .null ∨ ∃ b, cmpLt x y = .bool b 
 theorem andStep_bn (a b : Except Err Val) (ha : BN a) (hb : BN b) : BN (andStep a (fun _ => b)) := by
   rcases ha with rfl | ⟨x, rfl⟩ <;> rcases hb with rfl | ⟨y, rfl⟩ <;>
     (try cases x) <;> (try cases y) <;> simp [andStep, BN]
+
+theorem orStep_bn (a b : Except Err Val) (ha : BN a) (hb : BN b) : BN (orStep a (fun _ => b)) := by
+  rcases ha with rfl | ⟨x, rfl⟩ <;> rcases hb with rfl | ⟨y, rfl⟩ <;>
+    (try cases x) <;> (try cases y) <;> simp [orStep, BN]
 
 /-- **PROVEN**: a conjunct `cannot_fail` accepts evaluates to a Boolean or null on every row. -/
 theorem cannotFail_ok (r : Row) : ∀ e : Expr, cannotFail e = true → BN (eval r e)
@@ -89,6 +93,9 @@ theorem cannotFail_ok (r : Row) : ∀ e : Expr, cannotFail e = true → BN (eval
   | .and a b, h => by
     simp only [cannotFail, Bool.and_eq_true] at h
     exact andStep_bn _ _ (cannotFail_ok r a h.1) (cannotFail_ok r b h.2)
+  | .or a b, h => by
+    simp only [cannotFail, Bool.and_eq_true] at h
+    exact orStep_bn _ _ (cannotFail_ok r a h.1) (cannotFail_ok r b h.2)
 
 /-! ## Disjunctions and their restrictions -/
 
@@ -349,5 +356,13 @@ theorem div_not_kept :
     eval [(va, .int 0)] (.eq (.div (i 1) (.var va)) (i 0)) = .error .divZero ∧
     implied [0] [[.eq (.div (i 1) (.var va)) (i 0), .eq (.var vb) (i 1)], [.eq (.var va) (i 5)]] =
       none := ⟨rfl, rfl, rfl⟩
+
+/-- Rust's `cannot_fail` accepts an `OR` of comparisons: `(a.v = 1 OR a.v = 2)` is kept, so the
+restriction a disjunction implies for `a` keeps it. -/
+theorem cannotFail_or : cannotFail (.or (.eq (.var va) (i 1)) (.eq (.var va) (i 2))) = true := rfl
+
+example : implied [0] [[.or (.eq (.var va) (i 1)) (.eq (.var va) (i 2)), .eq (.var vb) (i 2)],
+    [.eq (.var va) (i 3)]] =
+    some [[.or (.eq (.var va) (i 1)) (.eq (.var va) (i 2))], [.eq (.var va) (i 3)]] := rfl
 
 end Falkor.Opt.Implied

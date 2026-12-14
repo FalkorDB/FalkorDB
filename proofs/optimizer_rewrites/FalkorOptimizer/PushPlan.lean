@@ -201,7 +201,8 @@ structure Cfg where
 branch locked; Case 2 inherits `bv` and a two-child `Optional` ends the walk. -/
 def Cfg.main : Cfg := ⟨fun a b => a.id == b.id, true⟩
 
-/-- `get_variables` (runtime.rs). -/
+/-- `get_variables` (runtime.rs): the walk stops at `Project` and `Aggregate`, which start a
+fresh environment and contribute only their named outputs. -/
 def gv : Op → List Var
   | .argument | .unit => []
   | .project bs _ => bs.map Prod.fst
@@ -210,7 +211,7 @@ def gv : Op → List Var
   | .condTraverse e fr to _ c => [e, fr, to] ++ gv c
   | .hop e fr to _ c => [e, fr.v, to.v] ++ gv c
   | .optional vs c => vs ++ gv c
-  | .aggregate keys cnt c => aggNames keys cnt ++ gv c
+  | .aggregate keys cnt _ => aggNames keys cnt
   | .apply l r => gv l ++ gv r
   | .optApply vs l r => vs ++ gv l ++ gv r
 
@@ -248,7 +249,7 @@ theorem bv_sub_gv : ∀ (op : Op), ∀ v ∈ bv op, v ∈ gv op := by
   induction op with
   | argument | unit => simp [bv]
   | project bs c _ => simp [bv, gv]
-  | aggregate k n c _ => intro x hx; simp only [bv] at hx; simp [gv, hx]
+  | aggregate k n c _ => intro x hx; simp only [bv] at hx; simpa [gv] using hx
   | filter p c ih => simpa [bv, gv] using ih
   | commit c ih => simpa [bv, gv] using ih
   | unwind v xs c ih | allNodeScan v c ih | labelScan v l c ih | create v c ih | merge v c ih =>
@@ -435,15 +436,14 @@ def plan997With (p : Expr) : Op :=
 def plan997 : Op := plan997With fls
 
 /-- `WHERE (CASE WHEN true THEN false ELSE x END)`: the conjunct reads `x`
-(here `false AND x`, the same verdict). It is pushed below `Unwind` (id 0 of
-`x` collides with the body's `CREATE ()` variable, id 0 of scope 1, as in the
-live EXPLAIN `Unwind → Filter → Apply`), but not into the Apply, so the
-CREATE runs: 1 node on Rust and C (live). -/
+(here `false AND x`, the same verdict). `get_variables` stops at the body's
+`Aggregate`, so the `CREATE ()` variable (id 0 of scope 1, colliding with `x`) is hidden and
+the conjunct stays above the `Unwind` and the Apply; the CREATE runs: 1 node. -/
 def caseX : Expr := .and fls (.var x)
 
 theorem case_control :
     pushFilters .main (plan997With caseX) =
-      .project [(col, .lit (.int 0))] (.allNodeScan a1 (.unwind x [.int 0] (.filter caseX apply997))) ∧
+      .project [(col, .lit (.int 0))] (.allNodeScan a1 (.filter caseX (.unwind x [.int 0] apply997))) ∧
     run [] (pushFilters .main (plan997With caseX)) g0 = .ok ([], ⟨1, [], []⟩) := ⟨rfl, rfl⟩
 
 /-! ## #3352: OPTIONAL MATCH … WHERE after an aggregating WITH
@@ -485,10 +485,14 @@ def plan3352 : Op :=
     (.apply agg3352 (.optional [r, e1] (.filter revoked (.condTraverse e1 r p' RULE .argument))))
 
 /-- **#3352 fixed by #2981.** Before #2981 the live Rust EXPLAIN was `Optional →
-Conditional Traverse → Filter → Argument` (Case 2 inherited `gv agg3352`, which walks
-through the `Aggregate`). Case 2 now inherits `branch_visible_variables` (`bv`), the
+Conditional Traverse → Filter → Argument` (Case 2 inherited the variables of the whole
+subtree, walking through the `Aggregate`). Case 2 now inherits `branch_visible_variables` (`bv`), the
 `Aggregate`'s outputs `p, n` only, so the filter on `r` stays above the traverse. -/
 theorem fixed3352_plan : pushFilters .main plan3352 = plan3352 := rfl
+
+/-- `get_variables` stops at an `Aggregate`: the variables below it (here the scan's `p`, `r0`, `e0`
+of `agg3352`'s input) are not visible above. -/
+theorem gv_aggregate_stops : gv agg3352 = [p', nV] := rfl
 
 /-- What Case 2 inherits now: the outputs of the `Aggregate`, no pre-WITH id. -/
 theorem fixed3352_inherits_outputs :

@@ -225,4 +225,13 @@ theorem constTrue_slow (pv : Var → Option String) (ps : List (String × Val)) 
   · rename_i heq; exact constEval_sound _ _ _ heq
   · cases h
 
+
+/-- Booleans are ordered (false < true): `WHERE true > false` is constant-true, so the
+constant-filter pass removes its Filter, and `true < false` is not. -/
+theorem constTrue_true_gt_false : constTrue (.gt (.lit (.bool true)) (.lit (.bool false))) = true := by
+  decide
+
+theorem not_constTrue_true_lt_false : constTrue (.lt (.lit (.bool true)) (.lit (.bool false))) = false := by
+  decide
+
 end Falkor.Opt

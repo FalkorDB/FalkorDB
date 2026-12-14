@@ -69,6 +69,7 @@ def cmpEq : Val → Val → Val
 
 def cmpLt : Val → Val → Val
   | .int a, .int b => .bool (decide (a < b))
+  | .bool a, .bool b => .bool (!a && b)   -- `compare_value` (value.rs) orders Bool by `a.cmp(b)`: false < true
   | .str a, .str b => .bool (decide (a < b))
   | _, _ => .null   -- ComparedNull / Disjoint → NULL (eval.rs `Lt` arm)
 
