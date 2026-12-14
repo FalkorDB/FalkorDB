@@ -160,7 +160,7 @@ theorem oslP_sound (n : Nat) (s : PS) r s' (h : oslP o n s = .ok r s') : GOsl o 
 /-- `oC_ProjectionItem` (Cypher.g4:176-179) with its column name: the alias,
 the variable's own name, or the source text. -/
 inductive GProjItem : PS → Nat × ET → PS → Prop
-  | alias {s e s1 v} : o.pe true s = .ok e s1 → s1.cur = .kw .as_ → identOf s1.adv.cur = some v →
+  | alias {s e s1 v} : o.pe true s = .ok e s1 → s1.cur = .kw .as_ → identAt s1.adv = some v →
       GProjItem s (v, e) s1.adv.adv
   | var {s e s1 v} : o.pe true s = .ok e s1 → e.root = .var v → GProjItem s (v, e) s1
   | text {s e s1} : o.pe true s = .ok e s1 → GProjItem s (o.txt s s1, e) s1
@@ -266,7 +266,7 @@ theorem returnP_sound (w : Bool) (n : Nat) (s : PS) r s' (h : returnP o w n s = 
 
 /-- `oC_Unwind` after UNWIND (Cypher.g4:87-88). -/
 inductive GUnwind : PS → IR → PS → Prop
-  | mk {s e s1 v} : o.pe false s = .ok e s1 → s1.cur = .kw .as_ → identOf s1.adv.cur = some v →
+  | mk {s e s1 v} : o.pe false s = .ok e s1 → s1.cur = .kw .as_ → identAt s1.adv = some v →
       GUnwind s (.unwind e v) s1.adv.adv
 
 theorem unwindP_sound (s : PS) r s' (h : unwindP o s = .ok r s') : GUnwind o s r s' := by

@@ -59,7 +59,7 @@ theorem targetP_sound (hpp : o.PPRec) (s : PS) t s' (h : targetP o s = .ok t s')
 /-- `( SP? oC_PropertyLookup )*` (Cypher.g4:273). -/
 inductive GDots : PS → ET → ET → PS → Prop
   | nil {s t} : GDots s t t s
-  | cons {s t p t' s'} : s.cur = .dot → identOf s.adv.cur = some p →
+  | cons {s t p t' s'} : s.cur = .dot → identAt s.adv = some p →
       GDots s.adv.adv (.node (.prop p) [t]) t' s' → GDots s t t' s'
 
 theorem dotChain_sound : ∀ (n : Nat) t (s : PS) t' s', dotChain n t s = .ok t' s' → GDots s t t' s'
@@ -402,7 +402,7 @@ inductive GLoadCsv : PS → IR → PS → Prop
       (hd = true ∧ s.adv.cur = .kw .with_ ∧ s.adv.adv.cur = .kw .headers ∧ s1 = s.adv.adv.adv ∨
        hd = false ∧ s.adv.cur ≠ .kw .with_ ∧ s1 = s.adv) →
       s1.cur = .kw .from → o.pe false s1.adv = .ok path s2 → s2.cur = .kw .as_ →
-      identOf s2.adv.cur = some v →
+      identAt s2.adv = some v →
       (s2.adv.adv.cur = .kw .fieldterminator ∧ o.pe false s2.adv.adv.adv = .ok dl s3 ∨
        dl = leaf (.str strComma) ∧ s3 = s2.adv.adv) →
       GLoadCsv s (.loadCsv path hd dl v) s3
@@ -532,7 +532,7 @@ theorem exprListR_sound (n : Nat) acc (s : PS) out s'
 /-- `oC_ProcedureName` (dotted). -/
 inductive GDotted : PS → List Nat → List Nat → PS → Prop
   | nil {s acc} : GDotted s acc acc s
-  | cons {s acc v out s'} : s.cur = .dot → identOf s.adv.cur = some v →
+  | cons {s acc v out s'} : s.cur = .dot → identAt s.adv = some v →
       GDotted s.adv.adv (acc ++ [v]) out s' → GDotted s acc out s'
 
 theorem dottedP_sound : ∀ (n : Nat) acc (s : PS) out s', dottedP n acc s = .ok out s' → GDotted s acc out s'
@@ -551,12 +551,12 @@ theorem dottedP_sound : ∀ (n : Nat) acc (s : PS) out s', dottedP n acc s = .ok
 
 /-- `oC_YieldItems` without WHERE (Cypher.g4:150-154). -/
 inductive GYield : PS → List Nat → List (Option Nat) → List Nat × List (Option Nat) → PS → Prop
-  | one {s outs als v p s1} : identOf s.cur = some v →
-      (p = (v, none) ∧ s1 = s.adv ∨ ∃ al, s.adv.cur = .kw .as_ ∧ identOf s.adv.adv.cur = some al ∧
+  | one {s outs als v p s1} : identAt s = some v →
+      (p = (v, none) ∧ s1 = s.adv ∨ ∃ al, s.adv.cur = .kw .as_ ∧ identAt s.adv.adv = some al ∧
         p = (al, some v) ∧ s1 = s.adv.adv.adv) →
       GYield s outs als (outs ++ [p.1], als ++ [p.2]) s1
-  | more {s outs als v p s1 out s'} : identOf s.cur = some v →
-      (p = (v, none) ∧ s1 = s.adv ∨ ∃ al, s.adv.cur = .kw .as_ ∧ identOf s.adv.adv.cur = some al ∧
+  | more {s outs als v p s1 out s'} : identAt s = some v →
+      (p = (v, none) ∧ s1 = s.adv ∨ ∃ al, s.adv.cur = .kw .as_ ∧ identAt s.adv.adv = some al ∧
         p = (al, some v) ∧ s1 = s.adv.adv.adv) → s1.cur = .comma →
       GYield s1.adv (outs ++ [p.1]) (als ++ [p.2]) out s' → GYield s outs als out s'
 
@@ -569,7 +569,7 @@ theorem yieldItems_sound : ∀ (n : Nat) outs als (s : PS) out s',
     obtain ⟨hv, rfl⟩ := ident_ok h1
     peel h => a s2 h2
     peel h => p s3 h3
-    have gp : p = (v, none) ∧ s3 = s.adv ∨ ∃ al, s.adv.cur = .kw .as_ ∧ identOf s.adv.adv.cur = some al ∧
+    have gp : p = (v, none) ∧ s3 = s.adv ∨ ∃ al, s.adv.cur = .kw .as_ ∧ identAt s.adv.adv = some al ∧
         p = (al, some v) ∧ s3 = s.adv.adv.adv := by
       cases a
       · have := (optK_eq h2).2 rfl; subst s2
@@ -592,7 +592,7 @@ theorem yieldItems_sound : ∀ (n : Nat) outs als (s : PS) out s',
 /-- `oC_InQueryCall` after CALL (Cypher.g4:140-154), with the registry's
 default outputs when there is no YIELD. -/
 inductive GCallProc : PS → IR → PS → Prop
-  | mk {s v name s1 fi args s2 r s'} : identOf s.cur = some v → GDotted s.adv [v] name s1 →
+  | mk {s v name s1 fi args s2 r s'} : identAt s = some v → GDotted s.adv [v] name s1 →
       o.proc name = some fi →
       (s1.cur = .lparen ∧ GArgs o s1.adv [] args s2 ∨ x.callImplicit = true ∧ args = [] ∧ s2 = s1) →
       (∃ ya s3 f, s2.cur = .kw .yield_ ∧ GYield s2.adv [] [] ya s3 ∧ GWhere o s3 f s' ∧

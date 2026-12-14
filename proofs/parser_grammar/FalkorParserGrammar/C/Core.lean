@@ -28,7 +28,7 @@ inductive CK
 `lbrace`/`rbrace` are `{ }` (Rust `LBracket`/`RBracket`). `op` is any other
 operator token (`+ / % ^ <> <= >= =~`). `float` carries no value. -/
 inductive CT
-  | kw (k : CK) | ident (v : Nat) | param (p : Nat) | int (i : Int) | float | str (s : Nat)
+  | kw (k : CK) | kwAs (k : CK) (v : Nat) | ident (v : Nat) | param (p : Nat) | int (i : Int) | float | str (s : Nat)
   | lbrack | rbrack | lbrace | rbrace | lparen | rparen
   | star | dash | eq | plusEq | lt | gt | comma | colon | dot | dotdot | pipe | semi
   | op (n : Nat) | eof
@@ -172,7 +172,25 @@ theorem find_aggregate_name_spec (t : ET) : (aggName t).isSome ↔ HasAgg t :=
 `depth`, `expr_height`, `max_child_height` are the subject of `proofs/lexer`. -/
 abbrev PS := List CT × Nat
 
-def PS.cur (s : PS) : CT := match s.1 with | [] => .eof | t :: _ => t
+/-- A keyword written with a non-canonical case (`ALL`, `All`) is the keyword for the grammar
+(`kwAs k v` ≡ `kw k`: the lexer matches keywords case-insensitively) but its text, `v`, is the
+name it makes when it serves as a variable name (`Token::IdentifierOrKeyword { ident, .. }`). -/
+def CT.norm : CT → CT
+  | .kwAs k _ => .kw k
+  | t => t
+
+theorem CT.norm_eq_self {x t : CT} (h : x.norm = t) (ht : ∀ k, t ≠ .kw k) : x = t := by
+  cases x with
+  | kwAs k v => exact absurd (by simpa [CT.norm] using h.symm) (ht k)
+  | _ => simpa [CT.norm] using h
+
+def PS.raw (s : PS) : CT := match s.1 with | [] => .eof | t :: _ => t
+def PS.cur (s : PS) : CT := s.raw.norm
+
+/-- The name of the current token (`ident` text), spelling kept. -/
+def identAt (s : PS) : Option Nat := match s.raw with
+  | .kwAs _ v => some v
+  | t => identOf t
 def PS.adv (s : PS) : PS := (s.1.tail, s.2)
 
 inductive R (α : Type)
@@ -258,12 +276,12 @@ def next : P Unit := fun s => .ok () s.adv
 
 /-- `parse_ident` (cypher.rs); identifier-length validation
 (`validate_identifier_len`) is not modelled (it can only add errors). -/
-def ident : P Nat := fun s => match identOf s.cur with
+def ident : P Nat := fun s => match identAt s with
   | some v => .ok v s.adv
   | none => .err
 
 /-- `try_parse_ident` (2701-2711): `parse_ident` without the error. -/
-def tryIdent : P (Option Nat) := fun s => match identOf s.cur with
+def tryIdent : P (Option Nat) := fun s => match identAt s with
   | some v => .ok (some v) s.adv
   | none => .ok none s
 
@@ -284,11 +302,11 @@ theorem opt_ok {t s b s'} : opt t s = .ok b s' →
   unfold opt; split
   · intro h; cases h; exact .inl ⟨rfl, ‹_›, rfl⟩
   · intro h; cases h; exact .inr ⟨rfl, ‹_›, rfl⟩
-theorem ident_ok {s v s'} : ident s = .ok v s' → identOf s.cur = some v ∧ s' = s.adv := by
+theorem ident_ok {s v s'} : ident s = .ok v s' → identAt s = some v ∧ s' = s.adv := by
   unfold ident; split <;> simp_all
 theorem tryIdent_ok {s o s'} : tryIdent s = .ok o s' →
-    (∃ v, o = some v ∧ identOf s.cur = some v ∧ s' = s.adv) ∨
-    (o = none ∧ identOf s.cur = none ∧ s' = s) := by
+    (∃ v, o = some v ∧ identAt s = some v ∧ s' = s.adv) ∨
+    (o = none ∧ identAt s = none ∧ s' = s) := by
   unfold tryIdent; split
   · intro h; cases h; exact .inl ⟨_, rfl, ‹_›, rfl⟩
   · intro h; cases h; exact .inr ⟨rfl, ‹_›, rfl⟩

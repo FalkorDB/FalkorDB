@@ -65,6 +65,7 @@ The pattern-comprehension attempt runs only behind a gate (`list_has_top_level_p
 |---|---|---|
 | `parseExpr_no_panic` | The expression parser never reaches a panic site, and returns well-formed trees | `NoPanic.lean` |
 | `binary_pairs_agree` | All 400 binary-operator pairs parse to the grammar's tree | `Theorems.lean` |
+| `keyword_spelling`, `keyword_spelling_is_the_name` | A keyword is the keyword whatever its case (`ALL`, `all`), but used as a variable name it keeps its spelling: `(all)` and `(ALL)` are two variables, as in Rust (`Tok.kwAs` / `CT.kwAs`) | `Theorems.lean`, `C/Pattern.lean` |
 | `min_literal_needs_minus` | `9223372036854775808` (the lexer's `i64::MIN` token) is accepted only directly under a unary minus: bare, under `.`/`[`/`{`/`:` or in parentheses it is an `Integer overflow` error | `Theorems.lean` |
 | `bounded_agree` | Every token list of length ≤ 3 is parsed exactly as the grammar parses it, apart from `known` classes (no slice class) | `Bounded.lean` |
 | `slice_bound_error_reported` | A slice bound that fails to parse is an error, as in the grammar and C | `Theorems.lean` |

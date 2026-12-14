@@ -31,7 +31,8 @@ inductive Tok
   | intMin                   -- Token::Integer(i64::MIN): the lexer's token for the digits `9223372036854775808`
   | str (s : Nat)            -- Token::String (abstract contents)
   | ident (s : Nat)          -- Token::IdentifierOrKeyword { keyword: None }
-  | kw (k : Kw)              -- Token::IdentifierOrKeyword { keyword: Some k }
+  | kw (k : Kw)              -- Token::IdentifierOrKeyword { keyword: Some k }, spelled as the canonical lower-case keyword
+  | kwAs (k : Kw) (v : Nat) -- the same keyword spelled otherwise (`OR`, `Or`): its text `v` is the name it makes as a variable
   | param (s : Nat)          -- Token::Parameter
   | lparen | rparen          -- ( )
   | lbrack | rbrack          -- [ ]   (Rust LBrace / RBrace)
@@ -63,6 +64,7 @@ def kwCode : Kw → Nat
 def identOf : Tok → Option Nat
   | .ident s => some s
   | .kw k => some (kwCode k)
+  | .kwAs _ v => some v
   | _ => none
 
 /-! ## Trees (`ExprIR` in `graph/src/parser/ast.rs`) -/
@@ -174,9 +176,12 @@ def ret (t : RT) : List Frame → List Tok → St
 multi-token form tries its tokens in order and `continue`s on the first
 match, so a lookup table is the same thing. -/
 def opTok : Nat → Tok → Option Op
-  | 0, .kw .or_ => some .or_
-  | 1, .kw .xor => some .xor
-  | 2, .kw .and_ => some .and_
+  | 0, .kw .or_
+  | 0, .kwAs .or_ _ => some .or_
+  | 1, .kw .xor
+  | 1, .kwAs .xor _ => some .xor
+  | 2, .kw .and_
+  | 2, .kwAs .and_ _ => some .and_
   | 6, .plus => some .add
   | 6, .dash => some .sub
   | 7, .star => some .mul
@@ -236,11 +241,17 @@ def cmpStep (res : RT) (K : List Frame) (ts : List Tok) : St :=
 
 /-- The `while optional_match_token!(Is)` loop (2418-2434). -/
 def isLoop (res : RT) : List Tok → Res RT
-  | .kw .is_ :: r =>
+  | .kw .is_ :: r
+  | .kwAs .is_ _ :: r =>
     match r with
-    | .kw .not_ :: .kw .null :: r' => isLoop (.node .isNull [lf (.bool true), res]) r'
-    | .kw .not_ :: r' => .err r'
-    | .kw .null :: r' => isLoop (.node .isNull [lf (.bool false), res]) r'
+    | .kw .not_ :: .kw .null :: r'
+    | .kw .not_ :: .kwAs .null _ :: r'
+    | .kwAs .not_ _ :: .kw .null :: r'
+    | .kwAs .not_ _ :: .kwAs .null _ :: r' => isLoop (.node .isNull [lf (.bool true), res]) r'
+    | .kw .not_ :: r'
+    | .kwAs .not_ _ :: r' => .err r'
+    | .kw .null :: r'
+    | .kwAs .null _ :: r' => isLoop (.node .isNull [lf (.bool false), res]) r'
     | r' => .err r'
   | ts => .ok res ts
 
@@ -250,18 +261,25 @@ def push5 (res : RT) (K : List Frame) (ts : List Tok) : St :=
 
 def predStep (res : RT) (K : List Frame) (ts : List Tok) : St :=
   match ts with
-  | .kw .in_ :: r => push5 (.node .in_ [res]) K r
-  | .kw .starts :: r =>
+  | .kw .in_ :: r
+  | .kwAs .in_ _ :: r => push5 (.node .in_ [res]) K r
+  | .kw .starts :: r
+  | .kwAs .starts _ :: r =>
     match r with
-    | .kw .with_ :: r' => push5 (.node .startsWith [res]) K r'
+    | .kw .with_ :: r'
+    | .kwAs .with_ _ :: r' => push5 (.node .startsWith [res]) K r'
     | r' => .err r'
-  | .kw .ends :: r =>
+  | .kw .ends :: r
+  | .kwAs .ends _ :: r =>
     match r with
-    | .kw .with_ :: r' => push5 (.node .endsWith [res]) K r'
+    | .kw .with_ :: r'
+    | .kwAs .with_ _ :: r' => push5 (.node .endsWith [res]) K r'
     | r' => .err r'
-  | .kw .contains :: r => push5 (.node .contains [res]) K r
+  | .kw .contains :: r
+  | .kwAs .contains _ :: r => push5 (.node .contains [res]) K r
   | .regex :: r => push5 (.node .regex [res]) K r
-  | .kw .is_ :: _ =>
+  | .kw .is_ :: _
+  | .kwAs .is_ _ :: _ =>
     -- #3060 (`fe619ac5f`): `stack.push((current, Some(res), height)); continue;` (2437) —
     -- more predicates may follow (`x IS NULL IN [false]`); it used to `parse_expr_return!`.
     match isLoop res ts with
@@ -269,15 +287,26 @@ def predStep (res : RT) (K : List Frame) (ts : List Tok) : St :=
     | .err ts' => .err ts'
     | .panic => .panic
     | .fuel => .fuel
-  | .kw .not_ :: r =>
+  | .kw .not_ :: r
+  | .kwAs .not_ _ :: r =>
     let K' := (5, some (.node .not_ [])) :: K
     match r with
-    | .kw .in_ :: r' => push5 (.node .in_ [res]) K' r'
-    | .kw .starts :: .kw .with_ :: r' => push5 (.node .startsWith [res]) K' r'
-    | .kw .starts :: r' => .err r'
-    | .kw .ends :: .kw .with_ :: r' => push5 (.node .endsWith [res]) K' r'
-    | .kw .ends :: r' => .err r'
-    | .kw .contains :: r' => push5 (.node .contains [res]) K' r'
+    | .kw .in_ :: r'
+    | .kwAs .in_ _ :: r' => push5 (.node .in_ [res]) K' r'
+    | .kw .starts :: .kw .with_ :: r'
+    | .kw .starts :: .kwAs .with_ _ :: r'
+    | .kwAs .starts _ :: .kw .with_ :: r'
+    | .kwAs .starts _ :: .kwAs .with_ _ :: r' => push5 (.node .startsWith [res]) K' r'
+    | .kw .starts :: r'
+    | .kwAs .starts _ :: r' => .err r'
+    | .kw .ends :: .kw .with_ :: r'
+    | .kw .ends :: .kwAs .with_ _ :: r'
+    | .kwAs .ends _ :: .kw .with_ :: r'
+    | .kwAs .ends _ :: .kwAs .with_ _ :: r' => push5 (.node .endsWith [res]) K' r'
+    | .kw .ends :: r'
+    | .kwAs .ends _ :: r' => .err r'
+    | .kw .contains :: r'
+    | .kwAs .contains _ :: r' => push5 (.node .contains [res]) K' r'
     | r' => .err r'   -- "Invalid usage of 'NOT' filter"
   | _ => ret res K ts
 
@@ -373,7 +402,8 @@ def listCompTail (v : Nat) (l : RT) : Res RT → Res (RT × Bool)
 
 def listComp (pe : List Tok → Out) (v : Nat) (ts : List Tok) : Res (RT × Bool) :=
   match pe ts with
-  | .ok l (.kw .where_ :: r) => listCompTail v l (pe r)       -- WHERE cond
+  | .ok l (.kw .where_ :: r)
+  | .ok l (.kwAs .where_ _ :: r) => listCompTail v l (pe r)       -- WHERE cond
   | .ok l r => listCompTail v l (.ok (lf (.bool true)) r)     -- no WHERE: `true`
   | .err e => .err e
   | .panic => .panic
@@ -390,7 +420,8 @@ def listDefault : List Tok → Res (RT × Bool)
 
 def listLit (pe : List Tok → Out) (ts : List Tok) : Res (RT × Bool) :=
   match ts with
-  | t :: .kw .in_ :: r =>
+  | t :: .kw .in_ :: r
+  | t :: .kwAs .in_ _ :: r =>
     match identOf t with
     | some v => listComp pe v r
     | none => listDefault ts
@@ -398,9 +429,12 @@ def listLit (pe : List Tok → Out) (ts : List Tok) : Res (RT × Bool) :=
 
 /-- `parse_primary_expr` (1942-2133) with `allow_pattern_predicate = false`. -/
 def primary (pe : List Tok → Out) (fuel : Nat) : List Tok → Res (RT × Bool)
-  | .kw .null :: r => .ok (lf .null, false) r
-  | .kw .true_ :: r => .ok (lf (.bool true), false) r
-  | .kw .false_ :: r => .ok (lf (.bool false), false) r
+  | .kw .null :: r
+  | .kwAs .null _ :: r => .ok (lf .null, false) r
+  | .kw .true_ :: r
+  | .kwAs .true_ _ :: r => .ok (lf (.bool true), false) r
+  | .kw .false_ :: r
+  | .kwAs .false_ _ :: r => .ok (lf (.bool false), false) r
   | .param p :: r => .ok (lf (.param p), false) r
   | .int n :: r => .ok (lf (.int n), false) r
   | .intMin :: r => .ok (lf .minLit, false) r
@@ -556,7 +590,8 @@ def postStep (pe : List Tok → Out) (fuel : Nat) (res : RT) (K : List Frame) (t
 
 /-- Level 3's `while NOT` counter (2210-2218). -/
 def countNots : List Tok → Nat × List Tok
-  | .kw .not_ :: r => let p := countNots r; (p.1 + 1, p.2)
+  | .kw .not_ :: r
+  | .kwAs .not_ _ :: r => let p := countNots r; (p.1 + 1, p.2)
   | ts => (0, ts)
 
 /-- The frames level 3 pushes for `n` leading `NOT`s (2218-2228). -/

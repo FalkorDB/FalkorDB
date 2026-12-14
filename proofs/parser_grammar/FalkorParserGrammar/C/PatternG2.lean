@@ -130,11 +130,11 @@ inductive GPart (o : Oracle) (x : Ext) (y : GExt) (cl : CK) :
     QG Alias × List Alias → PS → PEnd × (QG Alias × List Alias) → PS → Prop
   | anon {gs s left s1 out s'} : GNode o s left s1 →
       GChainA o x y cl left (addPatNode cl gs left) s1 out s' → GPart o x y cl gs s (.sep, out) s'
-  | named {gs s p left s1 out s'} : identOf s.cur = some p → s.adv.cur = .eq →
+  | named {gs s p left s1 out s'} : identAt s = some p → s.adv.cur = .eq →
       GNode o s.adv.adv left s1 →
       GChainN o x y cl p left [left.alias] (addPatNode cl gs left) s1 out s' →
       GPart o x y cl gs s (.sep, out) s'
-  | asp {gs s p left s1 res s2 e} : x.asp = true → identOf s.cur = some p → s.adv.cur = .eq →
+  | asp {gs s p left s1 res s2 e} : x.asp = true → identAt s = some p → s.adv.cur = .eq →
       identOf s.adv.adv.cur = some nmAllShortest → s.adv.adv.adv.cur = .lparen →
       GNode o s.adv.adv.adv.adv left s1 → (s1.cur = .dash ∨ s1.cur = .lt) →
       GAsp o x y cl left.alias left false [left.alias] (addPatNode cl gs left) s1 res s2 →

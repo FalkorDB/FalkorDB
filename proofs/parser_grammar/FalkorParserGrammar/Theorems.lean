@@ -119,6 +119,20 @@ theorem min_literal_needs_minus (p : Nat) :
     (∃ e, parseAll 400 [.dash, .lparen, .intMin, .rparen] = .err e) := by
   refine ⟨rfl, ⟨_, rfl⟩, ⟨_, rfl⟩, ⟨_, rfl⟩, ⟨_, rfl⟩, ⟨_, rfl⟩, ⟨_, rfl⟩, ⟨_, rfl⟩⟩
 
+/-- **A keyword keeps its spelling as a name, and is still the keyword**: Rust matches keywords
+case-insensitively but keeps the identifier text, so `where` and `WHERE` used as variables are two
+different variables, while `1 OR 2` is the `OR` operator whichever way `or` is spelled (`Tok.kwAs k v`
+is keyword `k` spelled with the text `v`). -/
+theorem keyword_spelling (v : Nat) (hv : v ≠ kwCode .where_) :
+    parseAll 400 [.kw .where_] = .ok (lf (.var (kwCode .where_))) [] ∧
+    parseAll 400 [.kwAs .where_ v] = .ok (lf (.var v)) [] ∧
+    lf (.var (kwCode .where_)) ≠ lf (.var v) ∧
+    parseAll 400 [.int 1, .kwAs .or_ v, .int 2] = .ok (.node .or_ [lf (.int 1), lf (.int 2)]) [] := by
+  refine ⟨rfl, rfl, ?_, rfl⟩
+  intro h
+  simp only [lf, RT.node.injEq, Op.var.injEq, and_true] at h
+  exact hv h.symm
+
 /-- `OR` < `XOR` < `AND`. -/
 theorem boolean_levels (a b c : Nat) :
     parseAll 400 [.ident a, .kw .or_, .ident b, .kw .xor, .ident c, .kw .and_, .ident a] =

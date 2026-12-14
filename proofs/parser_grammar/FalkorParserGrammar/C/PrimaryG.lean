@@ -126,21 +126,21 @@ inductive GAtom : PS → ET × Bool → PS → Prop
   | false_ {s} : s.cur = .kw .false_ → GAtom s (leaf (.bool false), false) s.adv
   | quant {s t s'} : isQuantKw s.cur = true → s.adv.cur = .lparen → GQuant (o.pe allow) s t s' →
       GAtom s (t, false) s'
-  | quantVar {s v} : isQuantKw s.cur = true → s.adv.cur ≠ .lparen → identOf s.cur = some v →
+  | quantVar {s v} : isQuantKw s.cur = true → s.adv.cur ≠ .lparen → identAt s = some v →
       GAtom s (leaf (.var v), false) s.adv
-  | var {s v name s1} : isQuantKw s.cur = false → identOf s.cur = some v →
+  | var {s v name s1} : isQuantKw s.cur = false → identAt s = some v →
       s.cur ∉ [.kw .case_, .kw .null, .kw .true_, .kw .false_] →
       GDotted s.adv [v] name s1 → s1.cur ≠ .lparen → GAtom s (leaf (.var v), false) s.adv
-  | call {s v name s1 fi t s'} : isQuantKw s.cur = false → identOf s.cur = some v →
+  | call {s v name s1 fi t s'} : isQuantKw s.cur = false → identAt s = some v →
       s.cur ∉ [.kw .case_, .kw .null, .kw .true_, .kw .false_] →
       GDotted s.adv [v] name s1 → s1.cur = .lparen →
       name ≠ [nmReduce] → name ≠ [nmShortest] → name ≠ [nmAllShortest] → fr name = some fi →
       GCallTail (o.pe allow) fi s1.adv t s' → GAtom s (t, false) s'
-  | reduce {s v s1 t s'} : isQuantKw s.cur = false → identOf s.cur = some v →
+  | reduce {s v s1 t s'} : isQuantKw s.cur = false → identAt s = some v →
       s.cur ∉ [.kw .case_, .kw .null, .kw .true_, .kw .false_] →
       GDotted s.adv [v] [nmReduce] s1 → s1.cur = .lparen → GReduce (o.pe allow) s1.adv t s' →
       GAtom s (t, false) s'
-  | shortest {s v s1 t s'} : isQuantKw s.cur = false → identOf s.cur = some v →
+  | shortest {s v s1 t s'} : isQuantKw s.cur = false → identAt s = some v →
       s.cur ∉ [.kw .case_, .kw .null, .kw .true_, .kw .false_] →
       GDotted s.adv [v] [nmShortest] s1 → s1.cur = .lparen → GShortest s1.adv t s' →
       GAtom s (t, false) s'

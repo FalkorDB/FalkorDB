@@ -133,7 +133,7 @@ def quantP (pe : PE) : P ET := do
 /-- `oC_Quantifier` with its (here mandatory) `oC_Where`. -/
 inductive GQuant (pe : PE) : PS → ET → PS → Prop
   | mk {s q v e s1 cond s2} : quantCode s.cur = some q → s.adv.cur = .lparen →
-      identOf s.adv.adv.cur = some v → s.adv.adv.adv.cur = .kw .in_ →
+      identAt s.adv.adv = some v → s.adv.adv.adv.cur = .kw .in_ →
       pe s.adv.adv.adv.adv = .ok e s1 → s1.cur = .kw .where_ → pe s1.adv = .ok cond s2 →
       s2.cur = .rparen → GQuant pe s (.node (.quant q v) [e, cond]) s2.adv
 
@@ -198,9 +198,9 @@ def reduceP (pe : PE) : P ET := do
 
 /-- `reduce( acc = init , it IN list | body )`. -/
 inductive GReduce (pe : PE) : PS → ET → PS → Prop
-  | mk {s acc init s1 it l s2 b s3} : identOf s.cur = some acc → s.adv.cur = .eq →
+  | mk {s acc init s1 it l s2 b s3} : identAt s = some acc → s.adv.cur = .eq →
       pe s.adv.adv = .ok init s1 → (aggName init).isSome = false → s1.cur = .comma →
-      identOf s1.adv.cur = some it → s1.adv.adv.cur = .kw .in_ → pe s1.adv.adv.adv = .ok l s2 →
+      identAt s1.adv = some it → s1.adv.adv.cur = .kw .in_ → pe s1.adv.adv.adv = .ok l s2 →
       (aggName l).isSome = false → s2.cur = .pipe → pe s2.adv = .ok b s3 →
       (aggName b).isSome = false → s3.cur = .rparen →
       GReduce pe s (.node (.reduce acc it) [init, l, b]) s3.adv

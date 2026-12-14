@@ -148,8 +148,8 @@ theorem shortestP_sound (pmap : P ET) (F : Nat) (s : PS) t s' (h : shortestP pma
                       intro hp; rw [hp] at hnf; simp [isFilter] at hnf
                     peel h9 => u s23 h23; obtain ⟨hrb, rfl⟩ := tok_ok h23
                     obtain ⟨rfl, rfl⟩ := pure_ok h9
-                    have gv : identOf s7.adv.cur ≠ none ∧ s17 = s7.adv.adv ∨
-                        identOf s7.adv.cur = none ∧ s17 = s7.adv := by
+                    have gv : identAt s7.adv ≠ none ∧ s17 = s7.adv.adv ∨
+                        identAt s7.adv = none ∧ s17 = s7.adv := by
                       rcases tryIdent_ok h17 with ⟨_, _, hv, rfl⟩ | ⟨_, hv, rfl⟩
                       · exact .inl ⟨by simp [hv], rfl⟩
                       · exact .inr ⟨hv, rfl⟩

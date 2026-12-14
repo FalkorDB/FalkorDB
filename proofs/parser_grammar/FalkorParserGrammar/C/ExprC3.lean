@@ -72,9 +72,9 @@ theorem attempt_ok {α} {x : P α} {s r s'} (h : attempt x s = .ok r s') :
 /-- What follows `[` (Cypher.g4:394-398 and the list literal 534-535). The
 `bool` is `recurse`: a list literal whose elements the caller parses. -/
 inductive GBracket (F : Nat) (forb : Bool) : PS → ET × Bool → PS → Prop
-  | comp {s v t s'} : identOf s.cur = some v → s.adv.cur = .kw .in_ →
+  | comp {s v t s'} : identAt s = some v → s.adv.cur = .kw .in_ →
       GListComp (o.pe false) v s.adv.adv t s' → GBracket F forb s (t, false) s'
-  | namedPC {s v t s'} : identOf s.cur = some v → s.adv.cur = .eq → s.adv.adv.cur = .lparen →
+  | namedPC {s v t s'} : identAt s = some v → s.adv.cur = .eq → s.adv.adv.cur = .lparen →
       GPatComp o F s.adv.adv t false s' → forb = false → ¬ HasAgg t → GBracket F forb s (t, false) s'
   | anonPC {s t s'} : s.cur = .lparen → GPatComp o F s t false s' → forb = false → ¬ HasAgg t →
       GBracket F forb s (t, false) s'

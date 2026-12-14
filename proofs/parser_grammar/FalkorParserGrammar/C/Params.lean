@@ -269,9 +269,9 @@ inductive GLItems : PS → List LV → List LV → PS → Prop
       GLItems s acc out s'
 inductive GMItems : PS → List (Nat × LV) → List (Nat × LV) → PS → Prop
   | empty {s acc} : acc = [] → s.cur = .rbrace → GMItems s acc acc s.adv
-  | last {s acc k v s1} : identOf s.cur = some k → s.adv.cur = .colon → GLit s.adv.adv v s1 →
+  | last {s acc k v s1} : identAt s = some k → s.adv.cur = .colon → GLit s.adv.adv v s1 →
       s1.cur = .rbrace → GMItems s acc (omInsert k v acc) s1.adv
-  | more {s acc k v s1 out s'} : identOf s.cur = some k → s.adv.cur = .colon → GLit s.adv.adv v s1 →
+  | more {s acc k v s1 out s'} : identAt s = some k → s.adv.cur = .colon → GLit s.adv.adv v s1 →
       s1.cur = .comma → GMItems s1.adv (omInsert k v acc) out s' → GMItems s acc out s'
 end
 

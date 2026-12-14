@@ -24,13 +24,13 @@ def Ext.rust : Ext := ⟨false, true⟩
 
 /-- `( oC_Variable SP? )?` with the fresh-name action for an absent one. -/
 inductive GOptVar : PS → Alias → PS → Prop
-  | named {s v} : identOf s.cur = some v → GOptVar s (.named v) s.adv
-  | anon {s} : identOf s.cur = none → GOptVar s (.anon s.2) (s.1, s.2 + 1)
+  | named {s v} : identAt s = some v → GOptVar s (.named v) s.adv
+  | anon {s} : identAt s = none → GOptVar s (.anon s.2) (s.1, s.2 + 1)
 
 /-- `oC_NodeLabels?` (Cypher.g4:257-261), accumulated as a set. -/
 inductive GLabels : PS → List Nat → List Nat → PS → Prop
   | nil {s acc} : GLabels s acc acc s
-  | cons {s acc l out s'} : s.cur = .colon → identOf s.adv.cur = some l →
+  | cons {s acc l out s'} : s.cur = .colon → identAt s.adv = some l →
       GLabels s.adv.adv (sins l acc) out s' → GLabels s acc out s'
 
 /-- `oC_Properties?` (Cypher.g4:249-252): a map literal or a parameter. -/
@@ -100,10 +100,10 @@ theorem nodeP_sound (o : Oracle) (F : Nat) (s : PS) n s' (h : nodeP o F s = .ok 
 name, `|` then an optional `:` continues. Since #3300 a `:` alone does not (`[:A:B]` is refused,
 `typesP_colon_refused`). -/
 inductive GTypes (x : Ext) : PS → List Nat → List Nat → PS → Prop
-  | last {s acc t} : identOf s.cur = some t → GTypes x s acc (sins t acc) s.adv
-  | pipe {s acc t out s'} : identOf s.cur = some t → s.adv.cur = .pipe →
+  | last {s acc t} : identAt s = some t → GTypes x s acc (sins t acc) s.adv
+  | pipe {s acc t out s'} : identAt s = some t → s.adv.cur = .pipe →
       GTypes x s.adv.adv (sins t acc) out s' → GTypes x s acc out s'
-  | pipeColon {s acc t out s'} : identOf s.cur = some t → s.adv.cur = .pipe →
+  | pipeColon {s acc t out s'} : identAt s = some t → s.adv.cur = .pipe →
       s.adv.adv.cur = .colon → GTypes x s.adv.adv.adv (sins t acc) out s' → GTypes x s acc out s'
 
 theorem opt_eq {t s b s'} (h : opt t s = .ok b s') : (b = true → s.cur = t ∧ s' = s.adv) ∧

@@ -286,4 +286,16 @@ def patternLoop (o : Oracle) (F : Nat) (clause : CK) : Nat → QG Alias × List 
 def patternP (o : Oracle) (F : Nat) (clause : CK) : P (QG Alias) :=
   patternLoop o F clause F (QG.empty, [])
 
+/-- **A keyword used as a variable name keeps its spelling**: `(all)` and `(ALL)` name two
+different variables (`MATCH (all:A), (ALL:A)` is a cross product), although both tokens are the
+keyword `ALL` to the grammar. The first node's alias is the canonical spelling `all` and the
+second's is the text `v` of the token, for any `v` other than that. -/
+theorem keyword_spelling_is_the_name (o : Oracle) (v n : Nat) (hv : v ≠ kwId .all) :
+    (match nodeP o 3 ([.lparen, .kw .all, .rparen], n) with
+      | .ok a _ => some a.alias | _ => none) = some (.named (kwId .all)) ∧
+    (match nodeP o 3 ([.lparen, .kwAs .all v, .rparen], n) with
+      | .ok a _ => some a.alias | _ => none) = some (.named v) ∧
+    Alias.named (kwId .all) ≠ Alias.named v := by
+  refine ⟨?_, ?_, fun h => hv (Alias.named.inj h).symm⟩ <;> rfl
+
 end FalkorParserGrammar.C

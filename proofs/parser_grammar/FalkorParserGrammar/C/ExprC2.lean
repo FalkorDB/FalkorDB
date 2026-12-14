@@ -145,7 +145,7 @@ def pipeScan : Nat → List CT → Bool
 /-- The gate of #3104 (cypher.rs) on the state after `[`: the
 current token is `(` or an identifier/keyword, and `list_has_top_level_pipe`. -/
 def gateOK (s : PS) : Bool :=
-  (s.cur == .lparen || (identOf s.cur).isSome) && pipeScan 0 s.1
+  (s.cur == .lparen || (identAt s).isSome) && pipeScan 0 s.1
 
 /-- Alternative 4, the list literal (cypher.rs). -/
 def listLitLit (saved : PS) : P (ET × Bool) := do
@@ -272,6 +272,6 @@ rejects the rest of the input (as at end of input): `shortestPath((a)-[{` fails.
 theorem shortestP_map_eof_err (pmap : P ET) (F a k : Nat) (h : pmap ([.lbrace], k) = .err) :
     shortestP pmap F ([.lparen, .ident a, .rparen, .dash, .lbrack, .lbrace], k) = .err := by
   simp [shortestP, spFilterP, run_bind, peek, PS.cur, PS.adv, tok, opt, tryIdent, spRangeP,
-    isFilter, identOf, next, h]
+    isFilter, identOf, next, h, PS.raw, CT.norm, identAt]
 
 end FalkorParserGrammar.C

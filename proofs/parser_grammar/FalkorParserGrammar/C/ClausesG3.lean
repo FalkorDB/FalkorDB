@@ -78,7 +78,7 @@ inductive GCall : PS → List IR → PS → Prop
   | proc {s r s'} : GCallProc o x s r s' → GCall s [r] s'
 /-- `FOREACH ( var IN expr | updating+ )`, after FOREACH. -/
 inductive GForeach : PS → IR → PS → Prop
-  | mk {s v l s1 body s2} : s.cur = .lparen → identOf s.adv.cur = some v →
+  | mk {s v l s1 body s2} : s.cur = .lparen → identAt s.adv = some v →
       s.adv.adv.cur = .kw .in_ → o.pe false s.adv.adv.adv = .ok l s1 → s1.cur = .pipe →
       GBody s1.adv [] body s2 → body ≠ [] → s2.cur = .rparen → GForeach s (.forEach l v body) s2.adv
 inductive GBody : PS → List IR → List IR → PS → Prop
