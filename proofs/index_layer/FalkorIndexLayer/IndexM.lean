@@ -43,7 +43,8 @@ structure Idx where
   /-- `deferred_fields` (`mod.rs`): fields a DDL statement added to a spec it shares
   with the published version, registered in it at publish (`register_deferred_fields`). -/
   deferred : List (AMap (List Field) × Option TextOpts) := []
-  /-- `population_owed` (`mod.rs`): set by `owe_population`, taken by `take_population_owed`. -/
+  /-- `population_owed` (`mod.rs`): set by `owe_population`, read by `owes_population`; it
+  stays set (later versions share the `Arc`, and `changes_since` skips an unchanged one). -/
   owed : Bool := false
 
 namespace Idx
@@ -70,8 +71,8 @@ def deferFields (x : Idx) (m : AMap (List Field)) (fo : Option TextOpts) : Idx :
   { x with deferred := x.deferred ++ [(m, fo)] }
 /-- `owe_population` (`mod.rs`): one pending ticket of this generation, and the flag. -/
 def owePopulation (x : Idx) : Idx := { x with slots := x.slots.inc x.id, owed := true }
-/-- `take_population_owed` (`mod.rs`): the flag, cleared (`swap(false)`). -/
-def takePopulationOwed (x : Idx) : Bool × Idx := (x.owed, { x with owed := false })
+/-- `owes_population` (`mod.rs`): the flag, read (a plain `bool`, never cleared). -/
+def owesPopulation (x : Idx) : Bool := x.owed
 /-- `has_rs_index` (`mod.rs`). -/
 def hasRsIndex (x : Idx) : Bool := x.spec.isSome
 /-- `rs_ptr` (`mod.rs`): `none` is the null pointer. -/
@@ -263,11 +264,12 @@ theorem deferFields_spec (x : Idx) (m : AMap (List Field)) (fo : Option TextOpts
     (x.deferFields m fo).fields = x.fields ∧ (x.deferFields m fo).slots = x.slots := by
   simp [deferFields]
 
-/-- `take_population_owed` reports the flag once: the cleared entry reports `false`. -/
-theorem takePopulationOwed_spec (x : Idx) :
-    x.takePopulationOwed.1 = x.owed ∧ x.takePopulationOwed.2.takePopulationOwed.1 = false ∧
-    x.takePopulationOwed.2 = { x with owed := false } := by
-  simp [takePopulationOwed]
+/-- `owes_population` reports the flag `owe_population` set: `true` on an entry built owing
+its population, `false` on a fresh fork (`forkForDdl_spec`) or a default entry. -/
+theorem owesPopulation_spec (x : Idx) (g : Nat) :
+    x.owesPopulation = x.owed ∧ x.owePopulation.owesPopulation = true ∧
+    (default g).owesPopulation = false := by
+  simp [owesPopulation, owePopulation, default]
 
 theorem hasRsIndex_spec (x : Idx) : x.hasRsIndex = true ↔ x.rsPtr ≠ none := by
   cases h : x.spec <;> simp [hasRsIndex, rsPtr, h]
@@ -361,6 +363,14 @@ theorem registerAll_ok (fo : Option TextOpts) (tk : Bool) :
           exact ⟨rf, h3, fun x hx => List.mem_append_right _ (h4 x hx)⟩
       · cases h
     · cases h
+
+/-- `register_fields` only appends to the spec's registrations. -/
+theorem registerFields_eq (x : Idx) (m : AMap (List Field)) (fo : Option TextOpts) (tk : Bool) (y : Idx)
+    (h : registerFields x m fo tk = .ok y) : ∃ r, y = { x with rs := x.rs ++ r } := by
+  unfold registerFields at h
+  split at h
+  · next r _ => cases h; exact ⟨r, rfl⟩
+  · cases h
 
 theorem registerFields_ok (x : Idx) (m : AMap (List Field)) (fo : Option TextOpts) (tk : Bool) (y : Idx)
     (h : registerFields x m fo tk = .ok y) :

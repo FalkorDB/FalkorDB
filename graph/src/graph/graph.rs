@@ -603,19 +603,15 @@ fn populate_index_batch(
                 let guard = lock.lock();
                 // The committed graph, and its indexes: a version that replaced this
                 // index since the ticket was taken is seen here, and the check below makes
-                // this batch bail. Graph not yet committed: reschedule this batch;
-                // `MvccGraph::commit()` sets the indexer's graph reference, so a later
-                // attempt finds it.
+                // this batch bail. A population starts only once its version is published
+                // (`Graph::publish_indexes`, after `set_indexer_graph`), so the pointer is
+                // empty only after `cancel`: the graph was deleted, and nothing is left to
+                // populate.
                 let Some(graph) = handle.get_graph() else {
-                    // `cancel` clears the graph pointer too: a deleted graph has nothing
-                    // left to populate, so do not wait for a commit that never comes.
-                    if handle.is_cancelled() {
-                        return;
-                    }
-                    drop(guard);
-                    drop(lock);
-                    std::thread::sleep(Duration::from_millis(1));
-                    populate_index_batch(kind, label, handle, attrs, progress, cursor, ticket);
+                    debug_assert!(
+                        handle.is_cancelled(),
+                        "a population ran before its version was published"
+                    );
                     return;
                 };
                 // A clone of the map: the graph is not held across the RediSearch commit below.
@@ -4968,8 +4964,8 @@ impl Graph {
     /// Index DDL changed only this version's indexes, so anything with an effect outside it was
     /// held back until now: an index the DDL built or rebuilt starts populating, from the
     /// committed graph, which is this version or a later one. An index the DDL replaced or
-    /// dropped needs nothing here: its spec is freed on a background thread when the last
-    /// version holding it is gone (`SpecHandle`).
+    /// dropped needs nothing here: its spec is freed when the last version holding it is
+    /// gone (`SpecHandle`).
     ///
     /// For a version that ran no index DDL this is two pointer comparisons.
     pub fn publish_indexes(
