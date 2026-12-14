@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "check": "soak-s05",
+  "verdict": "regression",
+  "confirmed": true,
+  "summary": "1 of 1 scenarios measured, nightly (300 s per side); 2 pass/fail check(s) broken on the candidate: s05 steady state: used_memory plateau (2nd half growth <10%+20MB) (baseline too: yes), s05 used_memory returns to baseline after deleting all (residual <50MB) (baseline too: yes, #4050)",
+  "candidate": {
+    "image": "ghcr.io/falkordb/falkordb-server@sha256:1619021d4dd9955229fd76c8a12fe5a8d8ab8b816a63ed5fada7c034e5585ea0",
+    "commit": "b0aa2d19459fb36fbd906046afa3538a465c827f",
+    "label": "main@b0aa2d1"
+  },
+  "baseline": {
+    "image": "falkordb/falkordb-server@sha256:a8fb264e6b90db5c1e6e3a42af5128efcc13590ce2ca8e65d870b456806f24de",
+    "commit": "617955cf660770f33e69fb9765e8b75df03636c1",
+    "label": "6.2.1"
+  },
+  "machine": {
+    "runner": "gce",
+    "type": "n4-standard-16",
+    "cpu": "INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.10GHz",
+    "cores": 16
+  },
+  "started": "2026-12-14T00:56:51Z",
+  "finished": "2026-12-14T01:21:35Z",
+  "findings": [
+    {
+      "name": "s05 steady state: used_memory plateau (2nd half growth <10%+20MB)",
+      "metric": "invariant",
+      "candidate": 0,
+      "baseline": 0,
+      "ratio": null,
+      "threshold": null,
+      "direction": "lower_is_worse",
+      "status": "regression"
+    },
+    {
+      "name": "s05 used_memory returns to baseline after deleting all (residual <50MB)",
+      "metric": "invariant",
+      "candidate": 0,
+      "baseline": 0,
+      "ratio": null,
+      "threshold": null,
+      "direction": "lower_is_worse",
+      "status": "regression"
+    }
+  ],
+  "error": null,
+  "incomplete": null,
+  "broken": [
+    {
+      "name": "s05 steady state: used_memory plateau (2nd half growth <10%+20MB)",
+      "baseline_too": true,
+      "issue": null,
+      "introduced": false
+    },
+    {
+      "name": "s05 used_memory returns to baseline after deleting all (residual <50MB)",
+      "baseline_too": true,
+      "issue": 4050,
+      "introduced": false
+    }
+  ],
+  "artifacts": [
+    "raw/rows.csv",
+    "raw/runs.csv",
+    "raw/s05_multitenant_churn",
+    "raw/servers.json"
+  ]
+}
