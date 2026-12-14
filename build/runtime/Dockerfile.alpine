@@ -22,8 +22,8 @@ ARG BUILD_IMAGE
 # Which server the `server` target ships, and the server releases: the same
 # as build/runtime/Dockerfile (build/check-server-pins.sh enforces it).
 ARG SERVER=valkey
-ARG REDIS_VERSION=8.10.2
-ARG VALKEY_VERSION=9.2.0
+ARG REDIS_VERSION=8.10.5
+ARG VALKEY_VERSION=9.2.2
 
 # The one Alpine pin: a literal FROM, so Dependabot can bump it.
 FROM alpine:3.25.0 AS alpine-base
