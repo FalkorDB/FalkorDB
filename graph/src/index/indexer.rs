@@ -540,8 +540,8 @@ impl Indexer {
     /// version's map is the predecessor's, as it is for any version that ran no
     /// index DDL.
     ///
-    /// Takes each owed population ([`Index::take_population_owed`]), so each is
-    /// reported once; the caller starts them.
+    /// An index is reported by the publish of the version that built it, and by no later one:
+    /// a later version holds the same `Arc`, which this skips. The caller starts them.
     #[must_use]
     pub fn changes_since(
         &self,
@@ -558,7 +558,7 @@ impl Indexer {
             if old.get(label).is_some_and(|o| Arc::ptr_eq(o, index)) {
                 continue;
             }
-            if index.take_population_owed() {
+            if index.owes_population() {
                 changes.owed.push(label.clone());
             }
         }
@@ -1102,12 +1102,15 @@ mod tests {
 
     #[test]
     fn an_owed_population_is_reported_once_and_only_for_a_new_index() {
+        let owing = || {
+            let mut index = Index::default();
+            index.owe_population();
+            index
+        };
         let mut committed = Indexer::default();
-        let kept = put(&mut committed, "A", Index::default());
-        kept.owe_population();
+        put(&mut committed, "A", owing());
         let mut fork = committed.clone();
-        let created = put(&mut fork, "B", Index::default());
-        created.owe_population();
+        let created = put(&mut fork, "B", owing());
         assert_eq!(
             created.pending_count(),
             1,
@@ -1115,24 +1118,29 @@ mod tests {
         );
 
         let changes = fork.changes_since(&committed);
-        assert_eq!(changes.owed, vec![Arc::new("B".to_string())]);
-        assert!(
-            fork.changes_since(&committed).owed.is_empty(),
-            "taken: the publisher starts it once"
+        assert_eq!(
+            changes.owed,
+            vec![Arc::new("B".to_string())],
+            "only B: the fork holds the committed A unchanged"
         );
-        assert!(
-            kept.take_population_owed(),
-            "an index the fork did not touch keeps what it owes"
+
+        // `fork` is published. A later version that builds C still holds B's `Arc`, so its
+        // publish starts C's population only, and B's job is not started twice.
+        let mut next = fork.clone();
+        put(&mut next, "C", owing());
+        assert_eq!(
+            next.changes_since(&fork).owed,
+            vec![Arc::new("C".to_string())]
         );
     }
 
     #[test]
     fn a_ddl_copy_has_counters_of_its_own() {
-        let published = Index::default();
+        let mut published = Index::default();
         published.owe_population();
         assert_eq!(published.pending_count(), 1);
 
-        let copy = published.fork_for_ddl(false);
+        let mut copy = published.fork_for_ddl(false);
         assert_ne!(copy.id(), published.id(), "a new generation");
         assert_eq!(copy.pending_count(), 0);
         copy.owe_population();

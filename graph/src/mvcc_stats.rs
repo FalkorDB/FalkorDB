@@ -59,9 +59,8 @@ pub enum Event {
     /// A population batch found its index replaced or dropped since the population began, and
     /// stopped: the version that did it starts its own.
     IndexPopulationStale,
-    /// A RediSearch spec lost its last holder, so its free was handed to the thread pool (or ran
-    /// where the holder dropped it, with no pool): what a dropped, rebuilt or rolled-back index
-    /// leaves behind until then.
+    /// A RediSearch spec lost its last holder, which freed it: the spec of a dropped, rebuilt or
+    /// rolled-back index.
     IndexSpecRetired,
 }
 
