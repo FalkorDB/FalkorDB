@@ -9,9 +9,11 @@ relationship, its endpoints), is taken out of the map and becomes a filter in
 edge is put in `lifted_rels`: it must be emitted for the filter to read it.
 
 Abstractions (documented, not load-bearing for a theorem here):
-* the lifted filters are listed in component order; Rust walks
-  `pattern.relationships()` then `pattern.nodes()` of the whole pattern, which is the
-  same order when the components are listed in pattern order;
+* the lifted filters follow the relationships of the whole pattern in pattern order, then the
+  nodes no relationship touches (`pattern.relationships()` then `pattern.nodes()`, run before
+  `connected_components`). The model receives the pattern already split into components, whose
+  relationships come in DFS order, so the pattern's relationship order is a separate argument
+  `pat` of `liftOrder`/`liftPattern`/`planMatch`; by default it is the components' own order;
 * a kept map keeps its map identity `ptr` (Rust allocates a fresh `Arc` for it);
   `lower_inline_attrs` keys on it, and the old map is gone from the rewritten pattern;
 * an endpoint's entry in `nodes()` lifts into `dropped` (mod.rs): its map was
@@ -61,9 +63,11 @@ def keepRel (pending : List V) (r : QR) : QR :=
            attrs := (relAttrs? pending r).getD r.attrs,
            lifted := r.lifted || (relAttrs? pending r).isSome }
 
-/-- The maps visited, in order: each edge's endpoints and itself, then the nodes no edge touches. -/
-def liftOrder (comps : List Comp) : List (V × List (String × Ex) × Nat × List V) :=
-  let rels := comps.flatMap (·.rels)
+/-- The maps visited, in order: each edge of `pat` (the pattern's relationships in pattern order)
+with its endpoints and itself, then the nodes no edge touches. -/
+def liftOrder (comps : List Comp) (pat : List QR := comps.flatMap (·.rels)) :
+    List (V × List (String × Ex) × Nat × List V) :=
+  let rels := pat
   let ends := rels.flatMap fun r => [r.frm.alias, r.to.alias]
   rels.flatMap (fun r =>
       [(r.frm.alias, r.frm.attrs, r.frm.ptr, [r.frm.alias]), (r.to.alias, r.to.attrs, r.to.ptr, [r.to.alias])] ++
@@ -79,9 +83,10 @@ def rewriteComp (pending : List V) (c : Comp) : Comp :=
   { c with nodes := c.nodes.map (keepNode pending), rels := c.rels.map (keepRel pending) }
 
 /-- `lift_cross_entity_attrs`: the rewritten components and the lifted filters. -/
-def liftPattern (st : MSt) (comps : List Comp) : List Comp × List Ex :=
+def liftPattern (st : MSt) (comps : List Comp) (pat : List QR := comps.flatMap (·.rels)) :
+    List Comp × List Ex :=
   let pending := pendingOf st comps
-  (comps.map (rewriteComp pending), liftItems pending [] (liftOrder comps))
+  (comps.map (rewriteComp pending), liftItems pending [] (liftOrder comps pat))
 
 /-- `pattern_attrs_read_visited`: some inline map of the pattern reads a bound variable. -/
 def attrsReadVisited (st : MSt) (comps : List Comp) : Bool :=
@@ -121,10 +126,11 @@ theorem keepNode_id (pending : List V) (n : QN) (h : NoCross pending [n.alias] n
 
 /-- A map-free pattern (the common case, and every pattern of the bug theorems) is not
 rewritten and lifts nothing. -/
-theorem liftPattern_noattrs (st : MSt) (comps : List Comp)
+theorem liftPattern_noattrs (st : MSt) (comps : List Comp) (pat : List QR)
+    (hp : ∀ r ∈ pat, r.attrs = [] ∧ r.frm.attrs = [] ∧ r.to.attrs = [])
     (hn : ∀ c ∈ comps, ∀ n ∈ c.nodes, n.attrs = [])
     (hr : ∀ c ∈ comps, ∀ r ∈ c.rels, r.attrs = [] ∧ r.frm.attrs = [] ∧ r.to.attrs = [] ∧ r.lifted = false) :
-    liftPattern st comps = (comps, []) := by
+    liftPattern st comps pat = (comps, []) := by
   simp only [liftPattern, Prod.mk.injEq]
   constructor
   · conv => rhs; rw [← List.map_id comps]
@@ -146,8 +152,8 @@ theorem liftPattern_noattrs (st : MSt) (comps : List Comp)
   · apply liftItems_none
     intro it hit
     simp only [liftOrder, List.mem_append, List.mem_flatMap, List.mem_map, List.mem_filter] at hit
-    rcases hit with ⟨r, ⟨c, hc, hrc⟩, hit⟩ | ⟨n, ⟨⟨c, hc, hnc⟩, _⟩, rfl⟩
-    · obtain ⟨a, b, d, _⟩ := hr c hc r hrc
+    rcases hit with ⟨r, hrc, hit⟩ | ⟨n, ⟨⟨c, hc, hnc⟩, _⟩, rfl⟩
+    · obtain ⟨a, b, d⟩ := hp r hrc
       simp only [List.mem_cons, List.mem_nil_iff, or_false] at hit
       rcases hit with (rfl | rfl) | hit
       · simp [NoCross, b]
@@ -156,5 +162,27 @@ theorem liftPattern_noattrs (st : MSt) (comps : List Comp)
         · simp only [List.mem_singleton] at hit; subst hit; simp [NoCross, a]
         · simp at hit
     · simp [NoCross, hn c hc n hnc]
+
+/-! ## Lifted conjuncts follow the pattern's relationship order -/
+
+private def lv (n : Nat) : V := ⟨n, 0⟩
+private def lnode (n : Nat) (attrs : List (String × Ex) := []) : QN := { alias := lv n, attrs := attrs, ptr := n }
+/-- `n0.v` -/
+private def n0v : Ex := .node (.prop "v") [Ex.v (lv 0)]
+private def lrel (id a b : Nat) (attrs : List (String × Ex)) : QR :=
+  { alias := lv id, named := true, frm := lnode a, to := lnode b, attrs := attrs, ptr := 100 + id }
+
+/-- `MATCH (n0)-[r0]->(n1), (n2)-[r1 {k0: n0.v}]->(n3), (n1)-[r2 {k0: n0.v}]->(n2)`: the pattern lists
+`r1` before `r2`, though one component walks from `n0` through `r2` to `r1`. The conjuncts of the
+root Filter are lifted in pattern order, `r1`'s first. -/
+private def ra : QR := lrel 10 0 1 []
+private def rb : QR := lrel 11 2 3 [("k0", n0v)]
+private def rc : QR := lrel 12 1 2 [("k0", n0v)]
+private def dfsComp : Comp := { nodes := [lnode 0, lnode 1, lnode 2, lnode 3], rels := [ra, rc, rb] }
+
+theorem lift_pattern_order :
+    (liftPattern ⟨[], []⟩ [dfsComp] [ra, rb, rc]).2 =
+      [andOf [attrEq (lv 11) ("k0", n0v)], andOf [attrEq (lv 12) ("k0", n0v)]] := by
+  rfl
 
 end PlannerBuild.E

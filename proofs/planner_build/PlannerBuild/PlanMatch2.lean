@@ -769,9 +769,12 @@ def planFrom (st : MSt) (wi : WI) (comps : List Comp) (pf : Option (MP → MP)) 
   (res, x.2.1)
 
 /-- `plan_match`: lift the cross-entity inline attrs (#2981, mod.rs), then plan the
-rewritten components with the lifted filters first in `bound_filters`. -/
-def planMatch (st : MSt) (wi : WI) (comps : List Comp) (pf : Option (MP → MP)) : MP × MSt :=
-  planFrom st wi (liftPattern st comps).1 pf (liftPattern st comps).2
+rewritten components with the lifted filters first in `bound_filters`. `pat` is the pattern's
+relationships in pattern order (the lift runs before the split into components), by default
+the components' own. -/
+def planMatch (st : MSt) (wi : WI) (comps : List Comp) (pf : Option (MP → MP))
+    (pat : List QR := comps.flatMap (·.rels)) : MP × MSt :=
+  planFrom st wi (liftPattern st comps pat).1 pf (liftPattern st comps pat).2
 
 /-- With nothing to lift, `plan_match` is the component loop on the pattern as written. -/
 theorem planMatch_nolift (st : MSt) (wi : WI) (comps : List Comp) (pf : Option (MP → MP))
