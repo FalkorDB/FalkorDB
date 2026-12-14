@@ -753,6 +753,19 @@ def restoreCmd (argc : Nat) (utf8 keyTaken decodes : Bool) : RsOut :=
 theorem restore_no_overwrite (u d : Bool) : restoreCmd 3 u true d ≠ .ok := by
   cases u <;> cases d <;> decide
 
+/-- Whether `graph_restore` calls `divergence_guard::on_failure` (#4120): only in the `Err` arm
+of `vec_load_graph`, after the arity, UTF-8 and existing-key checks passed (replication
+`Guard.onFailure`: a full resync when replicated or replayed, nothing for a client). -/
+def restoreGuarded (argc : Nat) (utf8 keyTaken decodes : Bool) : Bool :=
+  if argc ≠ 3 then false else if !utf8 then false else if keyTaken then false else !decodes
+
+/-- The guard runs exactly when the reply is the decode error: never on a refused key or a
+bad argument, never on success. -/
+theorem restore_guard_iff_decodeErr (a : Nat) (u k d : Bool) :
+    restoreGuarded a u k d = true ↔ restoreCmd a u k d = .decodeErr := by
+  unfold restoreGuarded restoreCmd
+  by_cases ha : a ≠ 3 <;> cases u <;> cases k <;> cases d <;> simp [ha]
+
 /-! ## GRAPH.BULK reply text -/
 
 def bulkReply (n e : Nat) : String := toString n ++ " nodes created, " ++ toString e ++ " edges created"

@@ -66,21 +66,6 @@ pub trait Reader {
     }
 }
 
-/// Largest capacity a decoder reserves up front for a count read from the
-/// payload.
-///
-/// Counts are raw u64 values and GRAPH.RESTORE accepts them from a client, so
-/// they can't be trusted to size an allocation. The decode loops stop at the
-/// first missing element anyway, so a real payload only pays for a few extra
-/// reallocations. GRAPH.BULK caps its allocations for the same reason.
-const MAX_DECODE_PREALLOC: usize = 1024;
-
-/// Capacity to reserve for `count` elements declared by the payload.
-#[must_use]
-pub fn decode_capacity(count: u64) -> usize {
-    usize::try_from(count).map_or(MAX_DECODE_PREALLOC, |n| n.min(MAX_DECODE_PREALLOC))
-}
-
 /// Index field type bitmask matching C FalkorDB index_field.h.
 pub mod index_field_type {
     pub const INDEX_FLD_FULLTEXT: u64 = 0x01;
@@ -191,6 +176,68 @@ pub fn check_count_fits(
         }
     }
     Ok(())
+}
+
+/// Largest capacity a decoder reserves up front for a count read from the
+/// payload.
+///
+/// Counts are raw u64 values and GRAPH.RESTORE accepts them from a client, so
+/// they can't be trusted to size an allocation. The decode loops stop at the
+/// first missing element anyway, so a real payload only pays for a few extra
+/// reallocations. GRAPH.BULK caps its allocations for the same reason.
+const MAX_DECODE_PREALLOC: usize = 1024;
+
+/// Capacity to reserve for `count` elements declared by the payload.
+#[must_use]
+pub fn decode_capacity(count: u64) -> usize {
+    usize::try_from(count).map_or(MAX_DECODE_PREALLOC, |n| n.min(MAX_DECODE_PREALLOC))
+}
+
+/// How many of `count` entries, at least `min_bytes` each, to reserve before reading them.
+///
+/// A reader that knows the bytes left (a `GRAPH.RESTORE` payload) refuses a count they cannot
+/// hold ([`check_count_fits`]) and reserves exactly the rest, so a load does not regrow the
+/// vector. One that cannot know (an RDB, the `GRAPH.COPY` pipe) has nothing to check the count
+/// against until the entries are read: it reserves at most [`decode_capacity`], and the vector
+/// grows past that as they are.
+pub fn capacity_to_reserve(
+    r: &dyn Reader,
+    what: &str,
+    count: u64,
+    min_bytes: usize,
+) -> Result<usize, String> {
+    if r.remaining().is_none() {
+        return Ok(decode_capacity(count));
+    }
+    check_count_fits(r, what, count, min_bytes)?;
+    usize::try_from(count).map_err(|_| format!("{what} count {count} is too large"))
+}
+
+/// A vector with room for `count` entries read from the payload.
+///
+/// [`capacity_to_reserve`] says how many, and `try_reserve` reserves them, so a size that
+/// overflows is an error rather than a panic. `Vec::new` does not allocate, so `try_reserve`
+/// makes the one allocation (`Vec::try_with_capacity` is not stable).
+///
+/// On a reader that knows the bytes left, the reservation is also held to them: an entry can
+/// take more memory than its `min_bytes` on the wire (a `Constraint` is 48 bytes, at least 16
+/// on the wire), so a count that fits the bytes left could otherwise reserve several times the
+/// payload. A real payload's counts are far below that bound and are reserved exactly; past it
+/// the vector grows as entries are read.
+pub fn vec_for_entries<T>(
+    r: &dyn Reader,
+    what: &str,
+    count: u64,
+    min_bytes: usize,
+) -> Result<Vec<T>, String> {
+    let mut n = capacity_to_reserve(r, what, count, min_bytes)?;
+    if let Some(left) = r.remaining() {
+        n = n.min(left / size_of::<T>().max(1));
+    }
+    let mut v = Vec::new();
+    v.try_reserve(n)
+        .map_err(|e| format!("cannot reserve {n} {what} entries: {e}"))?;
+    Ok(v)
 }
 
 /// Bounds the payload's own header puts on everything else in it.
@@ -362,6 +409,59 @@ impl Decode<19> for RoaringTreemap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A reader whose only job is to say how much input is left.
+    struct Left(Option<usize>);
+    impl Reader for Left {
+        fn read_unsigned(&mut self) -> Result<u64, String> {
+            Err("unused".into())
+        }
+        fn read_signed(&mut self) -> Result<i64, String> {
+            Err("unused".into())
+        }
+        fn read_double(&mut self) -> Result<f64, String> {
+            Err("unused".into())
+        }
+        fn read_buffer(&mut self) -> Result<Vec<u8>, String> {
+            Err("unused".into())
+        }
+        fn remaining(&self) -> Option<usize> {
+            self.0
+        }
+    }
+
+    /// A reader that knows what is left (a `GRAPH.RESTORE` payload) refuses a count those bytes
+    /// cannot hold and reserves exactly one they can. A reader that cannot know (an RDB, the
+    /// `GRAPH.COPY` pipe) reserves no more than the cap, whatever the count says.
+    #[test]
+    fn vec_for_entries_holds_a_count_to_the_bytes_left_then_reserves_it_exactly() {
+        let v: Vec<u64> = vec_for_entries(&Left(Some(80)), "word", 10, 8).unwrap();
+        assert!(v.capacity() >= 10, "reserved what the count said");
+
+        // 1000 entries of 8 bytes fit the 8000 bytes left, but 1000 slots of 64 bytes would be
+        // eight times the payload: no more than the bytes left is reserved.
+        let v: Vec<[u64; 8]> = vec_for_entries(&Left(Some(8000)), "slot", 1000, 8).unwrap();
+        assert!(
+            v.capacity() <= 8000 / 64,
+            "held to the bytes left: {}",
+            v.capacity()
+        );
+
+        let err = vec_for_entries::<u64>(&Left(Some(16)), "word", 3, 8).unwrap_err();
+        assert_eq!(err, "word count 3 exceeds the 16 bytes left in the payload");
+
+        assert_eq!(
+            capacity_to_reserve(&Left(None), "word", u64::MAX, 8),
+            Ok(MAX_DECODE_PREALLOC)
+        );
+        assert_eq!(capacity_to_reserve(&Left(None), "word", 3, 8), Ok(3));
+        let v: Vec<u64> = vec_for_entries(&Left(None), "word", u64::MAX, 8).unwrap();
+        assert!(
+            v.capacity() < 2 * MAX_DECODE_PREALLOC,
+            "capped: {}",
+            v.capacity()
+        );
+    }
 
     /// A server with the largest `NODE_CREATION_BUFFER` (2^30) saves a one-node
     /// graph at a 2^30 capacity, and growing past it gives 2^31 (#3643).

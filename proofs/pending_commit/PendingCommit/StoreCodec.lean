@@ -175,8 +175,11 @@ Before decoding an entity, `decode_with_count` refuses (`Err`, `none` here) an e
 the store's `id_bound` (set by `AttributeStore::with_id_bound` on load) and an attribute count past
 `MAX_ATTRIBUTES` (65,535), which `set_span`'s `u16` length could not hold, and, after filtering and
 sorting, a span whose kept entries repeat an attribute id (`entries.windows(2)` finds two equal
-adjacent ids of the sorted span iff its ids are not all distinct). (`check_count_fits` only
-refuses a `count` the remaining bytes cannot hold, which the reads would run out on anyway.) Otherwise
+adjacent ids of the sorted span iff its ids are not all distinct). (`check_count_fits` at 16 bytes
+an entity, its id and attribute count words, only refuses a `count` the remaining bytes cannot hold,
+which the reads would run out on anyway; so does `vec_for_entries` (#4120) for an attribute count,
+at 16 bytes an attribute, its id word and its value's type id, and its `try_reserve` never fails
+on such a count (value_math `vecForEntries_none_iff`).) Otherwise
 the result is `decode`. -/
 
 def MAX_ATTRIBUTES : Nat := 65535
