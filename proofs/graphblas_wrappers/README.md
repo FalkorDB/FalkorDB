@@ -48,8 +48,8 @@ Yes. `drain_seek_eq_spec` proves `Iter::seek` followed by `next` until the end y
 **5. Are the index and dimension casts safe?**
 
 - `me_dim_is_max` and `me_dim_constructs` prove the `me` block dimension is exactly the largest GraphBLAS accepts.
-- `create_safe_iff` proves a node id resizes safely iff it is `≤ GrB_INDEX_MAX`.
-- `create_2pow61_crashes` is the 2⁶¹ node-id input that resizes unsafely; `IdSpace::create` refuses it (see `proofs/id_space`).
+- `create_safe_iff` proves a `GrB_Matrix_new` sized for a node id (`id + 1` rows) succeeds iff the id is `≤ GrB_INDEX_MAX`. `Matrix::resize` has no such bound (`GB_resize` never compares a dimension with `GB_NMAX`; it accepts any `u64`).
+- `create_2pow61_crashes` is the 2⁶¹ node-id input that `GrB_Matrix_new` refuses; `IdSpace::create` refuses it (see `proofs/id_space`).
 - `len_cast_lossless` and `blob_copy_in_bounds` cover the `usize`↔`u64` casts and the decode length check.
 
 **6. Does `count_in_rows` count what it says?**

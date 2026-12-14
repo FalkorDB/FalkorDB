@@ -61,26 +61,30 @@ theorem me_dim_wide_constructs : matrixNewOk ME_DIM ME_DIM = true := by
 
 /-! ### Node-id boundary
 
-A node id in `(GrB_INDEX_MAX, u64::MAX)` would make a matrix resize to `id + 1`, and if
-`id + 1 > GB_NMAX` the resize returns `GrB_INVALID_VALUE`. `IdSpace::create` (id_space.rs, fn `create`) refuses every id
+A node id in `(GrB_INDEX_MAX, u64::MAX)` would size a matrix to `id + 1` rows. `GrB_Matrix_new`
+refuses a dimension above `GB_NMAX` (`GrB_INVALID_VALUE`; `Matrix::new` asserts on it, and
+`resizeForIdOk` below is that bound). `Matrix::resize` has **no** such bound: it is one
+`GrB_Matrix_resize` call, and `GB_resize` (`Source/resize/GB_resize.c`) never compares a
+dimension with `GB_NMAX`, so it accepts any `u64` (`debug_assert_eq!` on the status only), and so does
+`Matrix::grown`. `IdSpace::create` (id_space.rs, fn `create`) refuses every id
 `>= ID_LIMIT` (`= GrB_INDEX_MAX`) with `IdOutOfRange` before any matrix is
-sized; `Matrix::resize` itself only `debug_assert`s the status. The theorems
-below are the arithmetic of the boundary, not a model of any current Rust
-function. -/
+sized. The theorems below are the arithmetic of the `GrB_Matrix_new` boundary, not a model of any current Rust
+function, and say nothing about `resize`. -/
 
-/-- A create of node `id` resizes matrices to `id + 1`. It survives iff that
-dimension is within the GraphBLAS bound. -/
+/-- Creating a matrix with `id + 1` rows (a matrix sized for node `id`, through `Matrix::new`)
+survives iff that dimension is within the `GrB_Matrix_new` bound. (The name is historical:
+`Matrix::resize` does not enforce the bound, see above.) -/
 def resizeForIdOk (id : Nat) : Bool := matrixNewOk (id + 1) 1
 
-/-- The safe id ceiling: `id + 1 ≤ GB_NMAX`, i.e. `id ≤ GB_NMAX - 1 =
-GrB_INDEX_MAX`. Any larger id crashes `GrB_Matrix_new`/`resize`. -/
+/-- The safe id ceiling for `GrB_Matrix_new`: `id + 1 ≤ GB_NMAX`, i.e. `id ≤ GB_NMAX - 1 =
+GrB_INDEX_MAX`. A larger id makes `GrB_Matrix_new` fail (`Matrix::new` panics). -/
 theorem create_safe_iff (id : Nat) : resizeForIdOk id = true ↔ id ≤ GrB_INDEX_MAX := by
   have hnmax : GB_NMAX = 1152921504606846976 := by decide
   have hidx : GrB_INDEX_MAX = 1152921504606846975 := by decide
   simp only [resizeForIdOk, matrixNewOk, hnmax, hidx, decide_eq_true_eq]
   omega
 
-/-- The concrete #2892 counterexample: `2^61` crashes. -/
+/-- The concrete #2892 counterexample: a `2^61`-row `GrB_Matrix_new` fails. -/
 theorem create_2pow61_crashes : resizeForIdOk (1 <<< 61) = false := by
   simp only [resizeForIdOk, matrixNewOk, GB_NMAX]
   decide
