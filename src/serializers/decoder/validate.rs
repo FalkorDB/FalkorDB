@@ -226,9 +226,12 @@ mod tests {
         let bytes = w.into_vec();
         let mut r = BufferedReader::from_slice(&bytes);
         let mut store = AttributeStore::with_id_bound(8);
-        // The loop ends at the end of the payload.
+        // The attribute count is refused before its loop: no bytes are left for it.
         let err = store.decode_with_count(&mut r, 1, 1).unwrap_err();
-        assert!(err.contains("end of data"), "unexpected error: {err}");
+        assert!(
+            err.contains("attribute count 1 exceeds the 0 bytes left"),
+            "unexpected error: {err}"
+        );
 
         // And a count of entities, when the payload ends first.
         let mut r = BufferedReader::from_slice(&bytes);

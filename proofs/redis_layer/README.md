@@ -69,6 +69,7 @@ Yes:
 
 - `writeAll_flatten`: buffered writes equal the concatenation of the logical writes for every buffer size, so the flush points are invisible;
 - `roundtrip`: anything written reads back exactly, for any chunk source that honours the load contract. `rdb_roundtrip` (RDB string buffers), `pipe_roundtrip` (`GRAPH.COPY`) and `vec_roundtrip` (`GRAPH.RESTORE`) are instances. `i64` and the f64 bit patterns are exact;
+- `stream_roundtrip`, `isTagged_vecWrite`, `stream_cut_vecWrite_err` (`StreamReader.lean`, #4120): `GRAPH.RESTORE` also reads C's untagged stream payload, every payload a Rust master writes still goes to the tagged reader, and a cut Rust payload is an error on either reader;
 - `decH_encH`, `decSchema_encSchema`: the graph header and schema blocks round-trip, the schema up to an explicit normal form (`normSchema`). An index field named `range:x` keeps its name (`field_name_kept`).
 
 `graph_persist` uses the header and schema results as hypotheses.
