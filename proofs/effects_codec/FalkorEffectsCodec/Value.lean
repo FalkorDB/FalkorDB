@@ -103,14 +103,16 @@ deriving Repr, DecidableEq
 def f32s (xs : List (BitVec 32)) : Bytes := xs.flatMap (fun f => w32 f.toNat)
 
 -- `EffectEncode<3> for Value` (`value.rs`). `interned` is
--- `string_pool::global().is_interned` (`value.rs`), which only chooses the tag.
+-- `string_pool::global().is_interned` (`value.rs`), which only chooses the tag. The empty
+-- string is never interned (`string_pool::intern` returns the static empty string unpooled),
+-- so it is always written `T_STRING`, whatever the oracle says.
 mutual
 def encV (interned : Bytes → Bool) : Val → Except EErr Bytes
   | .null => .ok (w32 T_NULL)
   | .bool b => .ok (w32 T_BOOL ++ w8 (if b then 1 else 0))
   | .int x => .ok (w32 T_INT64 ++ w64 x.toNat)
   | .float f => .ok (w32 T_DOUBLE ++ w64 f.toNat)
-  | .str s => .ok (w32 (if interned s then T_ISTRING else T_STRING) ++ wString s)
+  | .str s => .ok (w32 (if interned s && !s.isEmpty then T_ISTRING else T_STRING) ++ wString s)
   | .list xs =>
     -- `u32::try_from(items.len())` (`value.rs`)
     if xs.length < 2 ^ 32 then
@@ -1030,5 +1032,15 @@ def floatBack (bits : Nat) : Option Nat :=
 #guard floatBack 0x7ff4000000000001 = some 0x7ff4000000000001  -- signalling NaN, payload 1
 #guard floatBack 0xfff8000000000000 = some 0xfff8000000000000  -- negative quiet NaN
 #guard floatBack 0x8000000000000000 = some 0x8000000000000000  -- -0.0
+
+/-- The empty string is always written `T_STRING` (2048), even if the pool oracle claims it is
+interned; a non-empty interned string is written `T_INTERN | T_STRING` (526336). -/
+theorem encV_empty_string_plain (interned : Bytes → Bool) :
+    encV interned (.str []) = .ok (w32 T_STRING ++ wString []) := by
+  simp [encV]
+
+theorem encV_interned_nonempty :
+    encV (fun _ => true) (.str [97]) = .ok (w32 T_ISTRING ++ wString [97]) := by
+  simp [encV]
 
 end FalkorCodec
