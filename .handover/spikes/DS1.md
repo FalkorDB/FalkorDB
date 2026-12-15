@@ -168,5 +168,5 @@ The input sets (0.4) are counted in every row.
 - `6b58fce46`: the switch, `delete_step_chunked`, the `ds1_*` counters, the test with planted bug 30, the driver, the
   watchdog and the table.
 - `833450e58`: 62-bit fingerprints, the driver's id-seek deletes for round 2, and the table for both rounds.
-- RESULTS_COMMIT: this report and `spike/ds1/out/`.
+- `f6af3af05`: this report and `spike/ds1/out/`; the next commit adds the watchdog's wider port range (26921-26940, used in round 2) and this line.
 - Clippy was not run on this branch (M1 reported 43 pre-existing errors with rustc 1.100).

@@ -1,9 +1,9 @@
-"""DS1: RSS watchdog. Every second, the RSS of every redis-server on DS1's ports (26921-26925); when
+"""DS1: RSS watchdog. Every second, the RSS of every redis-server on DS1's ports (26921-26940); when
 their sum passes CAP_GB (default 12), kill the largest. Samples to out/watch.jsonl."""
 import json, os, sys, time
 import psutil
 
-PORTS = {str(p) for p in range(26921, 26926)}
+PORTS = {str(p) for p in range(26921, 26941)}
 CAP = float(os.environ.get("CAP_GB", "12")) * 2 ** 30
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "out", "watch.jsonl")
 idle = 0
