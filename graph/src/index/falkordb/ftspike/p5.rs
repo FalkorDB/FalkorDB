@@ -38,7 +38,7 @@ use super::reader::{
 use super::segment::{spike_blocked, spike_set_blocked};
 use super::{Doc, DocTerm, Lengths, spike_set_slots, spike_slots};
 use crate::index::falkordb::data_structures::cow_btree::{spike_fixed, spike_set_fixed};
-use crate::index::falkordb::text::analyzer::Analyzer;
+use crate::index::falkordb::text::analyzer::{Analyzer, IndexedTerms};
 use crate::index::falkordb::text::query::{Column, search as tree_search, spike_search_no_slop};
 use crate::index::falkordb::text::{
     SPIKE_STAGED, STEM, TEXT_FANOUT, TextConfig, TextIndex, decode_key, spike_positions,
@@ -125,6 +125,93 @@ fn doc_of(
         });
     }
     Some(Arc::new(doc))
+}
+
+/// SPIKE P25c: `FTP_ONE_ANALYSIS=1` analyses a text once for both the document the buffered
+/// side's head is queried by and the tree's tuples, instead of once for each.
+static ONE_ANALYSIS: AtomicBool = AtomicBool::new(false);
+/// P25c checks: `FTP_P25C_VERIFY=1` also runs the two analyses and asserts that the one pass
+/// gives the same document and the same tuples; `FTP_P25C_BREAK=1` drops the last position
+/// tuple of every text in the one pass, which the checks must catch.
+static ONE_ANALYSIS_VERIFY: AtomicBool = AtomicBool::new(false);
+static ONE_ANALYSIS_BREAK: AtomicBool = AtomicBool::new(false);
+pub static ONE_ANALYSIS_VERIFIED: AtomicU64 = AtomicU64::new(0);
+pub static KEPT_VERIFIED: AtomicU64 = AtomicU64::new(0);
+
+/// A text column's tuples, sorted: the tuples carry no order of their own (the analysis
+/// emits them from hash maps), and the tree sorts them on the way in.
+fn text_tuples(tuples: &EncodedTuples) -> Vec<(ArcStr, u64)> {
+    use crate::index::falkordb::encode::KeyKind;
+    assert!(
+        tuples.tags(KeyKind::Tag).is_empty() && tuples.tags(KeyKind::TagArray).is_empty(),
+        "a text column emits only text tuples"
+    );
+    let mut sorted = tuples.tags(KeyKind::Text).clone();
+    sorted.sort_unstable();
+    sorted
+}
+
+/// The document and the tree's tuples of `text` under `id`, from one tokenization and one
+/// stemming of each distinct token. Positions must be on (P11's mode 2 keeps its own path).
+fn analyse_once(
+    configuration: &TextConfig,
+    tree: &TextIndex,
+    text: &str,
+    id: u64,
+) -> Option<(Arc<Doc>, Arc<EncodedTuples>)> {
+    assert!(!configuration.phonetic, "the one-pass analysis builds no phonetic codes");
+    let analyzer = &configuration.analyzer;
+    let tokens = analyzer.tokens(text);
+    if tokens.is_empty() {
+        return None;
+    }
+    let mut stem_of: HashMap<&str, Option<String>> = HashMap::new();
+    let mut by_term: BTreeMap<String, Vec<u32>> = BTreeMap::new();
+    let mut terms = IndexedTerms::default();
+    for (i, token) in tokens.iter().enumerate() {
+        let position = i as u32 + 1;
+        let stem = stem_of.entry(token.as_str()).or_insert_with(|| analyzer.indexed_stem(token));
+        if let Some(stem) = stem {
+            by_term.entry(format!("{STEM}{stem}")).or_default().push(position);
+            if configuration.stem {
+                *terms.stems.entry(stem.clone()).or_default() += 1;
+            }
+        }
+        by_term.entry(token.clone()).or_default().push(position);
+        *terms.exact.entry(token.clone()).or_default() += 1;
+    }
+    terms.max_freq = terms.exact.values().copied().max().unwrap_or(0);
+    let mut doc = Doc {
+        terms: Vec::with_capacity(by_term.len()),
+        max_freq: 0,
+        tokens: tokens.len() as u32,
+    };
+    for (term, positions) in by_term {
+        let freq = positions.len() as u32;
+        doc.max_freq = doc.max_freq.max(freq);
+        doc.terms.push(DocTerm {
+            term: ArcStr::from(term),
+            freq,
+            positions: positions.into_boxed_slice(),
+        });
+    }
+    if ONE_ANALYSIS_BREAK.load(Ordering::Relaxed) {
+        terms.tokens = tokens[..tokens.len() - 1].to_vec();
+    } else {
+        terms.tokens = tokens;
+    }
+    let mut tuples = EncodedTuples::default();
+    tree.push_encoded_terms(&terms, id, &mut tuples);
+    let doc = Arc::new(doc);
+    if ONE_ANALYSIS_VERIFY.load(Ordering::Relaxed) {
+        let twice = doc_of(analyzer, text).expect("the two analyses find the same tokens");
+        assert_eq!(*twice, *doc, "the one-pass document differs from the analysis for the head");
+        let mut expected = EncodedTuples::default();
+        tree.push_encoded(&Value::String(ArcStr::from(text)), id, &mut expected);
+        assert_eq!(text_tuples(&tuples), text_tuples(&expected), "the one-pass tuples differ from the tree's own analysis");
+        ONE_ANALYSIS_VERIFIED.fetch_add(1, Ordering::Relaxed);
+    }
+    Some((doc, Arc::new(tuples)))
 }
 
 /// SPIKE P11: [`doc_of`] when no positions are stored. The same terms and frequencies, counted
@@ -1067,6 +1154,166 @@ struct BufferedSide {
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
     /// P16: the folder of private heads, when they are on.
     folder: Mutex<Option<std::thread::JoinHandle<()>>>,
+    /// P25c: each document's terms, kept by the writer, when `FTP_KEEP_TERMS=1`.
+    kept: Mutex<KeptTerms>,
+}
+
+/// SPIKE P25c: `FTP_KEEP_TERMS=1` keeps each document's terms and positions on the writer, so
+/// an update or a delete rebuilds the old version's document and tree tuples from them instead
+/// of analysing the old text again. Needs positions and the one analysis (`FTP_ONE_ANALYSIS=1`).
+static KEEP_TERMS: AtomicBool = AtomicBool::new(false);
+
+/// The writer's kept terms: one compact list per entity, over a dictionary of the distinct
+/// tokens shared by all of them.
+#[derive(Default)]
+struct KeptTerms {
+    /// Entity -> its list: per distinct token, in token id order, the varints of the id's delta
+    /// from the previous one, the frequency, and each position's delta from the previous one.
+    lists: HashMap<u64, Box<[u8]>>,
+    /// Token -> its id.
+    ids: HashMap<ArcStr, u32>,
+    /// Per token id: the token, and the index of its stem in `stems` (`u32::MAX`: none).
+    tokens: Vec<(ArcStr, u32)>,
+    /// Per stem: the stem as the head's document names it (prefixed) and as the tree does.
+    stems: Vec<(ArcStr, String)>,
+    stem_ids: HashMap<String, u32>,
+    /// Bytes of the lists, for the report.
+    list_bytes: usize,
+}
+
+impl KeptTerms {
+    /// The id of `token`, interned with its stem on first sight.
+    fn id(
+        &mut self,
+        token: &str,
+        analyzer: &Analyzer,
+    ) -> u32 {
+        if let Some(&id) = self.ids.get(token) {
+            return id;
+        }
+        let stem = match analyzer.indexed_stem(token) {
+            Some(stem) => match self.stem_ids.get(&stem) {
+                Some(&index) => index,
+                None => {
+                    let index = self.stems.len() as u32;
+                    self.stems.push((ArcStr::from(format!("{STEM}{stem}")), stem.clone()));
+                    self.stem_ids.insert(stem, index);
+                    index
+                }
+            },
+            None => u32::MAX,
+        };
+        let id = self.tokens.len() as u32;
+        let token = ArcStr::from(token);
+        self.tokens.push((token.clone(), stem));
+        self.ids.insert(token, id);
+        id
+    }
+
+    /// Keep `document`'s exact terms for `entity` (its stems follow from its tokens).
+    fn keep(
+        &mut self,
+        entity: u64,
+        document: &Doc,
+        analyzer: &Analyzer,
+    ) {
+        let mut exact: Vec<(u32, &[u32])> = document
+            .terms
+            .iter()
+            .filter(|term| !term.term.starts_with(STEM))
+            .map(|term| (self.id(&term.term, analyzer), &*term.positions))
+            .collect();
+        exact.sort_unstable_by_key(|(id, _)| *id);
+        let mut list = Vec::new();
+        let mut previous = 0u32;
+        for (id, positions) in exact {
+            super::segment::put_varint(&mut list, u64::from(id - previous));
+            previous = id;
+            super::segment::put_varint(&mut list, positions.len() as u64);
+            let mut at = 0u32;
+            for &position in positions {
+                super::segment::put_varint(&mut list, u64::from(position - at));
+                at = position;
+            }
+        }
+        self.list_bytes += list.len();
+        if let Some(old) = self.lists.insert(entity, list.into_boxed_slice()) {
+            self.list_bytes -= old.len();
+        }
+    }
+
+    fn forget(
+        &mut self,
+        entity: u64,
+    ) {
+        if let Some(old) = self.lists.remove(&entity) {
+            self.list_bytes -= old.len();
+        }
+    }
+
+    /// The document and the tree's tuples of `entity`'s kept version, as the analysis of its text
+    /// gave them; `None` when nothing is kept for it.
+    fn rebuild(
+        &self,
+        entity: u64,
+        configuration: &TextConfig,
+        tree: &TextIndex,
+    ) -> Option<(Arc<Doc>, Arc<EncodedTuples>)> {
+        let list = self.lists.get(&entity)?;
+        let mut at = 0;
+        let mut id = 0u32;
+        let mut by_term: BTreeMap<ArcStr, Vec<u32>> = BTreeMap::new();
+        let mut placed: Vec<(u32, u32)> = Vec::new();
+        let mut terms = IndexedTerms::default();
+        while at < list.len() {
+            id += super::segment::get_varint(list, &mut at) as u32;
+            let (token, stem) = &self.tokens[id as usize];
+            let frequency = super::segment::get_varint(list, &mut at) as u32;
+            let mut positions = Vec::with_capacity(frequency as usize);
+            let mut position = 0u32;
+            for _ in 0..frequency {
+                position += super::segment::get_varint(list, &mut at) as u32;
+                positions.push(position);
+                placed.push((position, id));
+            }
+            terms.exact.insert(token.to_string(), frequency);
+            if *stem != u32::MAX {
+                let (prefixed, bare) = &self.stems[*stem as usize];
+                by_term.entry(prefixed.clone()).or_default().extend_from_slice(&positions);
+                if configuration.stem {
+                    *terms.stems.entry(bare.clone()).or_default() += frequency;
+                }
+            }
+            by_term.insert(token.clone(), positions);
+        }
+        placed.sort_unstable();
+        terms.tokens = placed.iter().map(|&(_, id)| self.tokens[id as usize].0.to_string()).collect();
+        terms.max_freq = terms.exact.values().copied().max().unwrap_or(0);
+        let mut doc = Doc {
+            terms: Vec::with_capacity(by_term.len()),
+            max_freq: 0,
+            tokens: placed.len() as u32,
+        };
+        for (term, mut positions) in by_term {
+            positions.sort_unstable();
+            let freq = positions.len() as u32;
+            doc.max_freq = doc.max_freq.max(freq);
+            doc.terms.push(DocTerm { term, freq, positions: positions.into_boxed_slice() });
+        }
+        let mut tuples = EncodedTuples::default();
+        tree.push_encoded_terms(&terms, entity, &mut tuples);
+        Some((Arc::new(doc), Arc::new(tuples)))
+    }
+
+    /// Bytes the kept terms hold: the lists, the map from entity to list, and the dictionary.
+    fn bytes(&self) -> (usize, usize, usize) {
+        let map = self.lists.capacity() * (8 + 16 + 1);
+        let dictionary = self.ids.capacity() * (16 + 4 + 1)
+            + self.tokens.iter().map(|(token, _)| 16 + 4 + token.len()).sum::<usize>()
+            + self.stems.iter().map(|(prefixed, bare)| 16 + 24 + prefixed.len() + bare.len()).sum::<usize>()
+            + self.stem_ids.capacity() * (24 + 4 + 1);
+        (self.list_bytes, map, dictionary)
+    }
 }
 
 impl BufferedSide {
@@ -1136,6 +1383,7 @@ impl BufferedSide {
             events,
             thread: Mutex::new(Some(thread)),
             folder: Mutex::new(folder),
+            kept: Mutex::default(),
         }
     }
 }
@@ -1174,6 +1422,8 @@ impl Side for BufferedSide {
                 0 => String::new(),
                 most => format!("-private{most}"),
             }
+            + if ONE_ANALYSIS.load(Ordering::Relaxed) { "-one-analysis" } else { "" }
+            + if KEEP_TERMS.load(Ordering::Relaxed) { "-kept-terms" } else { "" }
     }
 
     fn in_document_order(&self) -> bool {
@@ -1189,7 +1439,11 @@ impl Side for BufferedSide {
         let version = self.store.snapshot();
         // What the head is queried by (the segment side's document) and what the tree gets (side
         // A's staged tuples): two analyses of the same text, a cost of this harness only.
+        let one_analysis = ONE_ANALYSIS.load(Ordering::Relaxed) && spike_positions() != 2;
         let analyse = |id: u64, text: &str| {
+            if one_analysis {
+                return analyse_once(&self.configuration, &version.tree, text, id);
+            }
             let document = doc_of(analyzer, text)?;
             let mut tuples = EncodedTuples::default();
             version.tree.push_encoded(&Value::String(ArcStr::from(text)), id, &mut tuples);
@@ -1200,6 +1454,37 @@ impl Side for BufferedSide {
         // A batch can change an entity twice: the second change sees the first one's document id.
         let mut in_batch: HashMap<u64, Option<u64>> = HashMap::new();
         let private = super::buffered::spike_private_heads() > 0;
+        // P25c: the old version from the kept terms instead of a second analysis of its text,
+        // and the new version's terms kept in its place.
+        let keeping = KEEP_TERMS.load(Ordering::Relaxed);
+        let mut kept = self.kept.lock().unwrap();
+        let mut old_of = |id: u64, old: &str, kept: &KeptTerms| {
+            if !keeping {
+                return analyse(id, old);
+            }
+            let rebuilt = kept.rebuild(id, &self.configuration, &version.tree);
+            if ONE_ANALYSIS_VERIFY.load(Ordering::Relaxed) {
+                let analysed = analyse(id, old);
+                match (&rebuilt, &analysed) {
+                    (Some((doc, tuples)), Some((expected_doc, expected_tuples))) => {
+                        assert_eq!(doc, expected_doc, "the kept terms rebuild another document");
+                        assert_eq!(text_tuples(tuples), text_tuples(expected_tuples), "the kept terms rebuild other tuples");
+                    }
+                    (None, None) => {}
+                    _ => panic!("kept terms for {id}: {} against an analysis that found {}", rebuilt.is_some(), analysed.is_some()),
+                }
+                KEPT_VERIFIED.fetch_add(1, Ordering::Relaxed);
+            }
+            rebuilt
+        };
+        let mut keep_new = |id: u64, new: &Option<(Arc<Doc>, Arc<EncodedTuples>)>, kept: &mut KeptTerms| {
+            if keeping {
+                match new {
+                    Some((doc, _)) => kept.keep(id, doc, analyzer),
+                    None => kept.forget(id),
+                }
+            }
+        };
         let prepared: Vec<Prepared> = changes
             .iter()
             .map(|change| {
@@ -1207,11 +1492,14 @@ impl Side for BufferedSide {
                     // P16: the old version wherever it lives: a layer has it at hand, the tree's
                     // is analysed again. A second change of the same entity in this commit finds
                     // the first one's in the private head.
+                    let old = change.old.and_then(|old| version.layered(change.id).or_else(|| old_of(change.id, old, &kept)));
+                    let new = change.new.and_then(|new| analyse(change.id, new));
+                    keep_new(change.id, &new, &mut kept);
                     return Prepared {
                         id: change.id,
-                        old: change.old.and_then(|old| version.layered(change.id).or_else(|| analyse(change.id, old))),
+                        old,
                         in_head: false,
-                        new: change.new.and_then(|new| analyse(change.id, new)),
+                        new,
                         old_document: 0,
                         new_document: 0,
                     };
@@ -1219,14 +1507,17 @@ impl Side for BufferedSide {
                 if self.ids == IDS_ENTITY {
                     // One writer: the head it will commit to is the one of this snapshot.
                     let in_head = change.old.is_some() && version.head.head.forward.contains_key(&change.id);
+                    let old = match change.old {
+                        Some(old) if !in_head => old_of(change.id, old, &kept),
+                        _ => None,
+                    };
+                    let new = change.new.and_then(|new| analyse(change.id, new));
+                    keep_new(change.id, &new, &mut kept);
                     return Prepared {
                         id: change.id,
-                        old: match change.old {
-                            Some(old) if !in_head => analyse(change.id, old),
-                            _ => None,
-                        },
+                        old,
                         in_head,
-                        new: change.new.and_then(|new| analyse(change.id, new)),
+                        new,
                         old_document: 0,
                         new_document: 0,
                     };
@@ -1257,6 +1548,7 @@ impl Side for BufferedSide {
                 }
             })
             .collect();
+        drop(kept);
         // The version the analysis read: the last reference when a merge replaced it meanwhile.
         let dropping = Instant::now();
         let replaced = !Arc::ptr_eq(&version, &self.store.snapshot());
@@ -3565,6 +3857,29 @@ fn memory_report(
 }
 
 /// P6: the merges of frozen heads into the buffered tree since event `from`.
+/// P25c: what the writer's kept terms hold, per live document.
+fn kept_report(
+    side: &BufferedSide,
+    label: &str,
+) {
+    if !KEEP_TERMS.load(Ordering::Relaxed) {
+        return;
+    }
+    let kept = side.kept.lock().unwrap();
+    let documents = kept.lists.len().max(1) as f64;
+    let (lists, map, dictionary) = kept.bytes();
+    println!(
+        "P25CKEPT side={} after {label}: {} documents kept; lists {:.1} B/doc, map from entity to list {:.1} B/doc (estimated from its capacity), dictionary of {} tokens and {} stems {:.1} B/doc (estimated)",
+        side.name(),
+        kept.lists.len(),
+        lists as f64 / documents,
+        map as f64 / documents,
+        kept.tokens.len(),
+        kept.stems.len(),
+        dictionary as f64 / documents,
+    );
+}
+
 fn buffered_report(
     side: &BufferedSide,
     label: &str,
@@ -3768,6 +4083,7 @@ fn ftp5_measure() {
         let (_, leaf_bytes, _) = buffered.store.snapshot().tree.spike_shape();
         bytes_per_token = leaf_bytes as f64 / ingested.max(1) as f64;
         seen = buffered_report(buffered, "ingest", seen, bytes_per_token);
+        kept_report(buffered, "ingest");
     }
     p19_sides(segments.as_ref(), buffered.as_ref());
     run.digests(&queries, "base");
@@ -3791,6 +4107,9 @@ fn ftp5_measure() {
                     .join()
                     .expect("the phase ran");
             });
+            if let Some(buffered) = buffered.as_ref() {
+                kept_report(buffered, label);
+            }
         }
         run.digests(&queries, "p15");
         p19_sides(segments.as_ref(), buffered.as_ref());
@@ -4281,6 +4600,15 @@ fn p13_switches() {
     super::buffered::spike_set_private_heads(env_u64("FTP_PRIVATE_HEADS", 0));
     super::maintenance::spike_set_private_heads(env_u64("FTP_PRIVATE_HEADS", 0));
     super::maintenance::FOLD_PAUSE_MICROSECONDS.store(env_u64("FTP_FOLD_PAUSE_MICROSECONDS", 0), Ordering::Relaxed);
+    // P25c: one analysis on the buffered side, with its checks.
+    ONE_ANALYSIS.store(env_u64("FTP_ONE_ANALYSIS", 0) == 1, Ordering::Relaxed);
+    ONE_ANALYSIS_VERIFY.store(env_u64("FTP_P25C_VERIFY", 0) == 1, Ordering::Relaxed);
+    ONE_ANALYSIS_BREAK.store(env_u64("FTP_P25C_BREAK", 0) == 1, Ordering::Relaxed);
+    KEEP_TERMS.store(env_u64("FTP_KEEP_TERMS", 0) == 1, Ordering::Relaxed);
+    assert!(
+        !KEEP_TERMS.load(Ordering::Relaxed) || (ONE_ANALYSIS.load(Ordering::Relaxed) && spike_positions() != 2),
+        "FTP_KEEP_TERMS needs FTP_ONE_ANALYSIS=1 and positions"
+    );
 }
 
 fn bounded_merge_summary(store: &super::buffered::BufStore) -> String {
@@ -4305,6 +4633,20 @@ fn p13_switches_off() {
     super::buffered::spike_set_private_heads(0);
     super::maintenance::spike_set_private_heads(0);
     super::maintenance::FOLD_PAUSE_MICROSECONDS.store(0, Ordering::Relaxed);
+    if ONE_ANALYSIS.swap(false, Ordering::Relaxed) {
+        println!(
+            "P25C one analysis on the buffered side; {} texts checked against the two analyses",
+            ONE_ANALYSIS_VERIFIED.swap(0, Ordering::Relaxed)
+        );
+    }
+    if KEEP_TERMS.swap(false, Ordering::Relaxed) {
+        println!(
+            "P25C kept terms on the buffered side; {} old versions checked against the analysis of their text",
+            KEPT_VERIFIED.swap(0, Ordering::Relaxed)
+        );
+    }
+    ONE_ANALYSIS_VERIFY.store(false, Ordering::Relaxed);
+    ONE_ANALYSIS_BREAK.store(false, Ordering::Relaxed);
 }
 
 /// P16: the folder's line for the side that ran, when private heads are on.

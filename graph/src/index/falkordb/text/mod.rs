@@ -70,7 +70,7 @@ use super::docs::DocIter;
 use super::encode::{ColumnKey, KeyKind};
 use super::tuples::EncodedTuples;
 use crate::runtime::value::Value;
-use analyzer::Analyzer;
+use analyzer::{Analyzer, IndexedTerms};
 
 /// The key of the run listing every doc.
 pub const ALL_DOCS: &str = "\u{1}";
@@ -301,6 +301,17 @@ impl TextIndex {
         };
         let cfg = &*self.config;
         let terms = cfg.analyzer.index_terms(text, cfg.stem, cfg.phonetic);
+        self.for_each_key_of_terms(&terms, emit);
+    }
+
+    /// SPIKE P25c: the keys of [`Self::for_each_stored_key`] from terms already analysed, so a
+    /// caller that analysed the text for another purpose need not analyse it again.
+    pub fn for_each_key_of_terms(
+        &self,
+        terms: &IndexedTerms,
+        mut emit: impl FnMut(KeyKind, ColumnKey),
+    ) {
+        let cfg = &*self.config;
         if terms.max_freq == 0 {
             return;
         }
@@ -368,6 +379,16 @@ impl TextIndex {
         let mut all = String::from(ALL_DOCS);
         all.push(mf);
         emit(KeyKind::Text, ColumnKey::Tag(ArcStr::from(all)));
+    }
+
+    /// SPIKE P25c: append the tuples a text whose analysis is `terms` takes, under `id`.
+    pub fn push_encoded_terms(
+        &self,
+        terms: &IndexedTerms,
+        id: u64,
+        out: &mut EncodedTuples,
+    ) {
+        self.for_each_key_of_terms(terms, |kind, key| out.push(kind, key, id));
     }
 
     /// Append the tuples `(value, id)` takes to `out`.

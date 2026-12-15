@@ -58,7 +58,7 @@ pub const NO_ENTITY: u64 = u64::MAX;
 /// In a merge's renumbering: the slot's document did not survive.
 pub const DROPPED: u32 = u32::MAX;
 
-fn put_varint(
+pub(super) fn put_varint(
     out: &mut Vec<u8>,
     mut v: u64,
 ) {
@@ -69,7 +69,7 @@ fn put_varint(
     out.push(v as u8);
 }
 
-fn get_varint(
+pub(super) fn get_varint(
     b: &[u8],
     at: &mut usize,
 ) -> u64 {
