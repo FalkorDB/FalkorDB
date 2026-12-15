@@ -24,6 +24,8 @@ variable {V : Type}
 def ctStr : CType → String | .unique => "UNIQUE" | .mandatory => "MANDATORY"
 def csStr : CStatus → String
   | .underConstruction => "UNDER CONSTRUCTION" | .operational => "OPERATIONAL" | .failed => "FAILED"
+-- RUST graph/src/graph/constraint.rs `<ConstraintType as std::fmt::Display>::fmt` [PROVEN] Constraints.str_spec
+-- RUST graph/src/graph/constraint.rs `<ConstraintStatus as std::fmt::Display>::fmt` [PROVEN] Constraints.str_spec
 theorem str_spec : ctStr .unique = "UNIQUE" ∧ ctStr .mandatory = "MANDATORY" ∧
     csStr .underConstruction = "UNDER CONSTRUCTION" ∧ csStr .operational = "OPERATIONAL" ∧
     csStr .failed = "FAILED" := ⟨rfl, rfl, rfl, rfl, rfl⟩
@@ -32,6 +34,7 @@ theorem str_spec : ctStr .unique = "UNIQUE" ∧ ctStr .mandatory = "MANDATORY" �
 def cnew (ctr : Nat) (ct : CType) (et : EType) (label : String) (props : List String) : Constraint × Nat :=
   (⟨ctr, ct, et, label, props, .underConstruction⟩, ctr + 1)
 
+-- RUST graph/src/graph/constraint.rs `Constraint::new` [PROVEN] Constraints.cnew_fresh
 theorem cnew_fresh (ctr : Nat) (ct : CType) (et : EType) (l : String) (p : List String) :
     (cnew ctr ct et l p).1.status = .underConstruction ∧ (cnew ctr ct et l p).1.id < (cnew ctr ct et l p).2 :=
   ⟨rfl, Nat.lt_succ_self _⟩
@@ -49,6 +52,7 @@ theorem zip_all_eq : ∀ (a b : List String), a.length = b.length →
   | [], _ :: _, h => by simp at h
   | _ :: _, [], h => by simp at h
 
+-- RUST graph/src/graph/constraint.rs `Constraint::matches` [PROVEN] Constraints.cmatches_iff, cmatches_order_sensitive (BUG vs C)
 /-- `matches` is plain equality of all four fields — the property list
 **in order**. -/
 theorem cmatches_iff (c : Constraint) (ct : CType) (et : EType) (l : String) (p : List String) :
@@ -77,6 +81,8 @@ def upsert (cs : List Constraint) (ctr : Nat) (ct : CType) (et : EType) (l : Str
   | some i => (cs.modify i (fun c => { c with status := st }), ctr)
   | none => let (c, ctr') := cnew ctr ct et l p; (cs ++ [{ c with status := st }], ctr')
 
+-- RUST graph/src/graph/graph.rs `Graph::constraints_mut` [PROVEN] Constraints.upsert_twice (constraints_mut projection)
+-- RUST graph/src/graph/graph.rs `Graph::upsert_constraint_raw` [PROVEN] Constraints.upsert_twice
 /-- Re-announcing a constraint (the primary sends it twice) never duplicates it. -/
 theorem upsert_twice (cs : List Constraint) (ctr : Nat) (ct : CType) (et : EType) (l : String)
     (p : List String) (s1 s2 : CStatus) :
@@ -103,11 +109,13 @@ theorem upsert_twice (cs : List Constraint) (ctr : Nat) (ct : CType) (et : EType
       simpa using this _ (List.getElem_mem hj)
     simp only [upsert, h, cnew]; rw [this]; simp
 
+-- RUST graph/src/graph/graph.rs `Graph::get_constraint_entity_count` [PROVEN] Constraints.entityCount, Schema.labelNodeCount_eq
 def entityCount (g : G V) (et : EType) (label : String) : Nat :=
   match et with
   | .node => labelNodeCount g label
   | .rel => ((getRelMat g label).map Ten.edgeCount).getD 0
 
+-- RUST graph/src/graph/graph.rs `Graph::validate_constraint` [PROVEN] Constraints.validate / two_phase_eq
 def validate (mand uniq : Constraint → Bool) (c : Constraint) : Bool :=
   match c.ct with | .mandatory => mand c | .unique => uniq c
 
@@ -123,6 +131,7 @@ def applyResults (res : List (Nat × Bool)) (cs : List Constraint) : List Constr
   cs.map (fun c => if c.status = .underConstruction then
     match res.lookup c.id with | some v => { c with status := settle v } | none => c else c)
 
+-- RUST graph/src/graph/graph.rs `Graph::compute_pending_constraint_results` [PROVEN] Constraints.lookup_compute, two_phase_eq
 theorem lookup_compute (val : Constraint → Bool) :
     ∀ (cs : List Constraint) (c : Constraint), (cs.map (·.id)).Nodup → c ∈ cs →
     c.status = .underConstruction → (computePending val cs).lookup c.id = some (val c)
@@ -139,6 +148,9 @@ theorem lookup_compute (val : Constraint → Bool) :
       · simp only [List.map_cons, List.lookup, hb]; exact ih
       · exact ih
 
+-- RUST graph/src/graph/graph.rs `Graph::constraints` [PROVEN] Constraints.two_phase_eq (constraints projection)
+-- RUST graph/src/graph/graph.rs `Graph::validate_pending_constraints` [PROVEN] Constraints.two_phase_eq
+-- RUST graph/src/graph/graph.rs `Graph::apply_constraint_validation_results` [PROVEN] Constraints.two_phase_eq
 /-- The two-phase background path (read-only compute, then apply under the
 write lock) reaches the same statuses as the one-shot path when nothing was
 dropped in between (constraint ids are unique). -/
@@ -170,6 +182,7 @@ theorem swapRemove_length {α} (l : List α) (i : Nat) (h : i < l.length) :
     | none => simp at hl; subst hl; simp at h
     | some x => simp
 
+-- RUST graph/src/graph/graph.rs `Graph::drop_constraint` [PROVEN] Constraints.dropC_length, swapRemove_length
 theorem dropC_length (cs : List Constraint) (ct : CType) (et : EType) (l : String) (p : List String)
     (r : List Constraint) (h : dropC cs ct et l p = .ok r) : r.length + 1 = cs.length := by
   unfold dropC at h
@@ -186,6 +199,7 @@ def hasSupporting (hasField : String → String → Bool) (label : String) (prop
 def dependsOn (cs : List Constraint) (et : EType) (label attr : String) (isRange : Bool) : Bool :=
   isRange && cs.any (fun c => c.ct == .unique && c.et == et && c.label == label && c.props.contains attr)
 
+-- RUST graph/src/graph/graph.rs `Graph::constraint_depends_on_index` [PROVEN] Constraints.drop_blocked
 /-- An index backing a UNIQUE constraint cannot be dropped. -/
 theorem drop_blocked (cs : List Constraint) (et : EType) (label : String) (fieldsOfType attrs : List String)
     (res : Except String Nat) (c : Constraint) (hc : c ∈ cs) (hu : c.ct = .unique) (he : c.et = et)
@@ -198,6 +212,7 @@ theorem drop_blocked (cs : List Constraint) (et : EType) (label : String) (field
     List.contains_iff_mem]
   exact ⟨c, hc, ⟨⟨⟨hu, he⟩, hl⟩, hp⟩⟩
 
+-- RUST graph/src/graph/graph.rs `Graph::has_supporting_index` [PROVEN] Constraints.hasSupporting_nil
 theorem hasSupporting_nil (hasField : String → String → Bool) (l : String) :
     hasSupporting hasField l [] = true := rfl
 

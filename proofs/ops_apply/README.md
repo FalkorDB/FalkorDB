@@ -120,13 +120,13 @@ Six rows rest on one undischarged hypothesis about other Rust code: that the sub
 | `MergeSlot.lean` | MERGE over a real row (values + bound bits): the pattern hash reads a value-only slot as the variable's value, the cache hit re-inserts another clause's ids; `KeyFromBoundNodeOnly`, `MergeBindsOwnNode` and the fixed key (#3368's leftover slot is gone since #3579) |
 | `RowWrites.lean` | Writing sub-plans under Apply (graph state, queued writes, Commit): batched vs per-row write visibility, the batch-split dependence of streaming CREATE/DELETE (#2738, #2729) |
 | `Ctors.lean` | Constructors: `MergeOp::new`, its `OnceCell` resolvers and pattern hash, SemiApply, OR-apply, FOREACH, `UnionOp::store_argument_batch` |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 The project has no dependencies beyond Lean core. The id-space `reserve` it calls is a parameter here and is proven in `proofs/id_space`.
 
 ## Coverage
 
-`COVERAGE.tsv` has 77 rows:
+The project has 77 coverage rows:
 
 | Bucket | Rows |
 |---|---|
@@ -160,7 +160,7 @@ bash proofs/coverage.sh              # repo-wide coverage report
 
 **When you change `ops/apply.rs`, `optional.rs`, `semi_apply.rs`, `or_apply_multiplexer.rs`, `merge.rs`, `foreach.rs`, `union.rs`, `create.rs`, `delete.rs`, `set.rs`, `remove.rs`, `cartesian_product.rs` or `value_hash_join.rs`:**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model to match.
 3. Re-run the build.
 

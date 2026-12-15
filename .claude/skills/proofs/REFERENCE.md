@@ -9,7 +9,6 @@ proofs/<area>/
   .gitignore           # .lake/
   <Root>.lean          # imports the modules; header doc-comment = the report
   <Root>/*.lean        # modules, < ~400 lines each, build after each
-  COVERAGE.tsv
   repro.py             # optional: live repros needing RediSearch / a server
 ```
 
@@ -33,18 +32,31 @@ names. All projects pin the same toolchain; `lean_ci.sh` builds dependencies fir
 
 ## Faithful models
 
-- Follow the Rust line by line: same branch structure, same names. Cite the modelled fn by file and name in a docstring (`graph.rs` `Graph::delete_nodes`), never by line number: COVERAGE.tsv holds the line, and line cites in comments go stale on every merge.
+- Follow the Rust line by line: same branch structure, same names. Cite the modelled fn by file and name in a docstring (`graph.rs` `Graph::delete_nodes`), never by line number: line cites go stale on every merge.
 - Model machine integers faithfully where overflow matters: `BitVec 64` or `Int` with Rust's semantics (debug panic vs release wrap, `checked_*`, `wrapping_*`, `as` casts).
 - f64 stays abstract: use a float structure or class with only the laws you need. Never add an `axiom` for it.
 - Where hashing or equality is involved, the float model must represent `-0.0` and NaN sign/payload (and vector/point components, not just a type tag): `to_bits` tells them apart while `==`/`partial_cmp` do not (see value_order `F`).
 - A premise about another Rust fn's behaviour must be discharged (copy that fn's model and prove the premise) or the row is CONDITIONAL with the hypothesis named in the reason.
 - FFI (GraphBLAS, LAGraph, RediSearch, the Redis module API, QuickJS, libc): state the C API spec you rely on as a hypothesis structure (preferred), or as an `axiom` with a `-- AXIOM-OK: <C doc>` comment. Those fns are AXIOMATISED.
 
-## COVERAGE.tsv
+## Coverage rows
 
-`file<TAB>function<TAB>line<TAB>bucket<TAB>lean_name_or_reason`, where `file` is the
-repo-relative path (`graph/src/...` or `src/...`). There is one row per Rust fn in the
-files the project targets; `#` lines are comments.
+One comment line per Rust fn, above the definition or theorem that covers it:
+
+```lean
+-- RUST graph/src/runtime/ops/merge.rs `MergeOp::new` [PROVEN] mergeNew_spec
+def MergeSt.new ...
+```
+
+After the bucket comes free text: the Lean names, or the reason. A fn with no Lean of
+its own (NOT COVERED, or proved in another file) has its row at the end of the root file.
+
+- Name the fn with its scope: `f`, `Type::f`, `<Type as Trait>::f`, `module::f`, `outer::inner`.
+  Leave out type arguments unless the file has several (`Matrix<u64>::new`, `Matrix<bool>::new`).
+  `bash proofs/coverage.sh --fns <file>` prints the exact name of every fn in a file.
+- There is no line number, so a row changes only when its fn is renamed or its proof changes.
+- Functions declared in an `extern` block (the GraphBLAS, LAGraph and RediSearch bindings) need
+  no row: `coverage.sh` counts them as AXIOMATISED.
 
 | bucket | meaning |
 | --- | --- |

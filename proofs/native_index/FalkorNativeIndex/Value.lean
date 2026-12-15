@@ -45,6 +45,7 @@ def Value.WF : Value → Prop
   | .float x => x < W
   | _ => True
 
+-- RUST graph/src/index/falkordb/docs.rs `DistinctIter::new` [PROVEN] cross-attribute union (#3737): the streams in order, nothing yielded: Rows.lean distinctRem_initial (distinctRem [] streams [] = distinctDocs streams); #3738 dedupe = true: distinctGoD_true
 /-- `OrderedEnum::order` (`value.rs`). -/
 def Value.order : Value → Nat
   | .null => 2 ^ 15 | .bool _ => 2 ^ 12 | .int _ => 2 ^ 13 | .float _ => 2 ^ 14
@@ -107,6 +108,7 @@ def cmpPred (op : Op) (d b : Value) : Option Bool :=
       | .le => o != .gt
       | _ => o != .lt)
 
+-- RUST graph/src/index/falkordb/encode.rs `encode_numeric` [PROVEN] encodeNumeric: filter_iff_key, encodeNumeric_some, nan_unindexed, temporal_unindexed, negZero_agrees; guard_goodBound, i64min_guarded (#4198 fixes the former i64min_hole); counterexample bool_divergence (IN-list false hits dropped since #4198: falseHit_ambiguous)
 /-- `encode_numeric` (`encode.rs`): `Int` → `i as f64`, `Float` as is, `Bool` → `0.0`/`1.0`
     (`f64::from(b)`: `+1.0` is `0x3FF0_0000_0000_0000`); everything else, and NaN, is `None`. -/
 def encodeNumeric : Value → Option Nat

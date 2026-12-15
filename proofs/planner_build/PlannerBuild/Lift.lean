@@ -31,6 +31,7 @@ def readsPending (pending loc : List V) (kv : String × Ex) : Bool :=
     | .var v => pending.contains v && !loc.contains v
     | _ => false
 
+-- RUST graph/src/planner/mod.rs `split_inline_attrs` [PROVEN] Lift.keepAttrs/liftItem (attrs reading a pending pattern variable are lifted, the rest kept): keepAttrs_none, liftItem_none
 /-- The kept part of a map, `none` when nothing moves. -/
 def keepAttrs (pending loc : List V) (attrs : List (String × Ex)) : Option (List (String × Ex)) :=
   if attrs.any (readsPending pending loc) then some (attrs.filter fun kv => !readsPending pending loc kv)
@@ -82,12 +83,14 @@ def pendingOf (st : MSt) (comps : List Comp) : List V :=
 def rewriteComp (pending : List V) (c : Comp) : Comp :=
   { c with nodes := c.nodes.map (keepNode pending), rels := c.rels.map (keepRel pending) }
 
+-- RUST graph/src/planner/mod.rs `lift_cross_entity_attrs` [PROVEN] Lift.liftPattern (kept-map ptr abstracted; lifted conjuncts follow the pattern's relationship order, passed as `pat`, default the components' own; liftPattern_noattrs takes a premise on `pat`: no inline attrs on its relationships and their endpoints): liftItems_none, keepNode_id, liftPattern_noattrs, lift_pattern_order, PlanMatch2.q2923_lifted, q2923_bound_not_lifted, lifted_rel_emitted
 /-- `lift_cross_entity_attrs`: the rewritten components and the lifted filters. -/
 def liftPattern (st : MSt) (comps : List Comp) (pat : List QR := comps.flatMap (·.rels)) :
     List Comp × List Ex :=
   let pending := pendingOf st comps
   (comps.map (rewriteComp pending), liftItems pending [] (liftOrder comps pat))
 
+-- RUST graph/src/planner/mod.rs `pattern_attrs_read_visited` [PROVEN] Lift.attrsReadVisited (definition; feeds PathBind.planMatchArm's ar): planMatchArm_joined_wrapped
 /-- `pattern_attrs_read_visited`: some inline map of the pattern reads a bound variable. -/
 def attrsReadVisited (st : MSt) (comps : List Comp) : Bool :=
   let reads := fun (attrs : List (String × Ex)) =>

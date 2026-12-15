@@ -200,6 +200,7 @@ def listLoop {α β} (conv : α → R β) : List α → R (List β)
   | [] => R.ok []
   | x :: xs => R.bind (conv x) fun v => R.bind (listLoop conv xs) fun vs => R.ok (v :: vs)
 
+-- RUST graph/src/udf/type_convert.rs `value_to_js_level` [PROVEN] Marshal.toLevel: toLevel_leaf_indep, toLevel_leaf_some, toStep (ext/total/kid_err/mono), toJs_int, toJs_datetime, toJs_vecf32, map_never_marked
 /-- `value_to_js_level` (:125-250); `conv` converts a child (`value_to_js_at(.., depth + 1)`). -/
 def toLevel (conv : RV → R JsV) : RV → R JsV
   | .null => R.ok .null
@@ -230,11 +231,13 @@ def kidsV : RV → List RV
   | .map kv => kv.map (·.2)
   | _ => []
 
+-- RUST graph/src/udf/type_convert.rs `value_to_js_at` [PROVEN] Marshal.toF / toStepFn (depth check :118): toStep, Step.run_frames, run_past_cap, run_eq_uncapped, run_mono; toF_nestList_ok, toF_nestList_err
 /-- `value_to_js_at` at depth `d` with `f` frames left (:111-122). -/
 def toF (cap : Option Nat) : Nat → Nat → RV → R JsV
   | 0, _, _ => none
   | f + 1, d, v => if needsV v && chk cap d then R.err nestErr else toLevel (toF cap f (d + 1)) v
 
+-- RUST graph/src/udf/type_convert.rs `value_to_js` [PROVEN] Marshal.toJs (= toF at depth 0): toJs_frames, toJs_past_cap, nestList_rt, toJs_nestList_past (#3336); int_roundtrip, float_rt_iff, neg_zero_rt, node_rt, rel_rt, point_rt (premise: coordinates are f32, `narrow32 a = a`), datetime_rt, vecf32_rt, map_never_marked, constructor_key_roundtrips; cap_asymmetry_vecf32
 /-- `value_to_js` (:98): `value_to_js_at(.., 0)`; `MarshalCap.toJs_frames` shows `MAX + 1` frames
     always suffice, so the `none` arm is unreachable. -/
 def toJs (v : RV) : Except String JsV := Rget (toF (some MAX) (MAX + 1) 0 v)
@@ -330,15 +333,19 @@ def runShape (_H : Heap) (b : Bool) (conv : JsV → R RV) : Shape → R RV
       R.bind (listLoop conv ((keptProps ps).map (·.2))) fun xs =>
         R.ok (.map (lastWins [] (((keptProps ps).map (unesc ·.1)).zip xs)))
 
+-- RUST graph/src/udf/type_convert.rs `js_to_value_level` [PROVEN] Marshal.fromLevel = runShape ∘ classify (array :321, entity class :352, plain object :399 depth checks; classifyObj): shape_leaf_indep, shape_chk_err, shape_ext, shape_total, shape_kid_err, shape_mono, plain_obj_is_map, fromJs_entity, forged_path_marker_is_map, fromJs_num, fromJs_big, fromJs_kind (path arm removed by #2976: pathLoop_err gone); fromJs_dup_key_last_wins (lastWins = OrderMap::from_iter, #4162); plain-object keys read in `obj.keys()` order (index keys ascending, then insertion order): index_keys_first, index_keys_ascending, index_keys_numeric, index_key_boundaries, fromJs_map_key_order; point coordinates narrowed to f32: fromJs_point, point_lat_0_1, narrow32_cases
 /-- `js_to_value_level(val, depth)` with `b = depth >= MAX_UDF_VALUE_NESTING`. -/
 def fromLevel (H : Heap) (b : Bool) (conv : JsV → R RV) (v : JsV) : R RV :=
   runShape H b conv (classify (deref H v))
 
+-- RUST graph/src/udf/type_convert.rs `with_stack` [AXIOMATISED] stacker::maybe_grow (psm stack-switching FFI): runs f and returns its result on a fresh segment when the stack is low; transparent in the model (one fromF/toF level = one with_stack call)
+-- RUST graph/src/udf/type_convert.rs `js_to_value_at` [PROVEN] Marshal.fromF: fromF_eq_run, fromStep, Step.run_frames, run_past_cap, run_eq_uncapped, run_mono; fromF_nestArr_ok, fromF_nestArr_err
 /-- `js_to_value_at` at depth `d` with `f` frames left (:263-268). -/
 def fromF (H : Heap) (cap : Option Nat) : Nat → Nat → JsV → R RV
   | 0, _, _ => none
   | f + 1, d, v => fromLevel H (chk cap d) (fromF H cap f (d + 1)) v
 
+-- RUST graph/src/udf/type_convert.rs `js_to_value` [PROVEN] Marshal.fromJs (= fromF at depth 0, any QuickJS heap): fromJs_frames, fromJs_past_cap, self_array_error, fromJs_nestArr_ok, fromJs_nestArr_past, advisory_array_error, fromJs_needs_all_frames (#3336); neg_zero_rt, vecf32_rt, forged_node_marker_is_map, forged_edge_marker_is_map, forged_path_marker_is_map, stale_node_is_map, fromJs_entity (#2976 fixed the forged-marker BUG), internal_keys_dropped
 /-- `js_to_value` (:253): `js_to_value_at(val, 0)`; `MarshalCap.fromJs_frames` shows `MAX + 1`
     frames always suffice (for any heap, cyclic ones included), so the `none` arm is unreachable. -/
 def fromJs (H : Heap) (v : JsV) : Except String RV := Rget (fromF H (some MAX) (MAX + 1) 0 v)

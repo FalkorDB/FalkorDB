@@ -26,6 +26,7 @@ def eraseFirst (n : String) : List Lib → List Lib
   | [] => []
   | l :: t => if l.name == n then t else l :: eraseFirst n t
 
+-- RUST graph/src/udf/repository.rs `UdfRepo::delete` [PROVEN] Repo.delete removes the first library of the name (`Vec::remove(position)`): delete_preserves, delete_preserves_after3066 (keeps every other library callable under KeysUnique and the explicit premise NamesUnique: library names distinct; `load` keeps it, `deserialize` does not check it, so a crafted RDB can break it), load_preserves_namesUnique, delete_removes_one_duplicate, delete_duplicate_registry; the pre-#3066 breakage is described in prose only
 /-- `UdfRepo::delete` / the replace step of `load`: the first library of the name leaves, and
 its qualified names leave the registry. -/
 def delete (low : String → String) (libs : List Lib) (reg : Reg) (n : String) : List Lib × Reg :=
@@ -151,6 +152,7 @@ def collides (libs : List Lib) (l : Lib) : Bool :=
   l.fns.any fun f => (libs.filter (·.name != l.name)).any fun o =>
     o.fns.any fun g => foldEq (qual o.name g) (qual l.name f)
 
+-- RUST graph/src/udf/repository.rs `UdfRepo::load` [PROVEN] Repo.load, collides, collision_rejected, dotted_collision_rejected, replace_self_ok, case_sensitive, load_preserves_crossFold, keysUnique_of_crossFold (fixed by #3066); UdfGlobals.empty_lib_name_mismatch; replaces the first library of the name only; load_preserves_namesUnique
 /-- `UdfRepo::load` (`replace` = the flag): a name clash without `replace` and a
 collision both error; otherwise the old library (if any) is removed first (:134-139),
 then the new one pushed (:148) and every qualified name registered as given. -/

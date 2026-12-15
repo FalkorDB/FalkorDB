@@ -10,11 +10,15 @@ proofs/effects_emit_apply; here they are parameters, and the theorems say what
 -/
 namespace FalkorCodec
 
+-- RUST graph/src/effects/v3/format.rs `<EffectsPayload as EffectsFormat<EFFECTS_VERSION>>::new_buffer` [PROVEN] Format.fmtNewBuffer: fmtIsEmpty_iff, ebNew_eq
 /-- `EffectsFormat::new_buffer` (`format.rs`) = `v3::new_buffer`. -/
 def fmtNewBuffer : Bytes := newBuffer
+-- RUST graph/src/effects/mod.rs `EffectsBuffer::is_empty` [PROVEN] fmtIsEmpty: fmtIsEmpty_iff
 /-- `EffectsFormat::is_empty` (`format.rs`): `buf.len() <= HEADER_LEN`. -/
 def fmtIsEmpty (buf : Bytes) : Bool := buf.length ≤ 2
 
+-- RUST graph/src/effects/mod.rs `EffectsFormat::new_buffer` [PROVEN] trait decl; sole impl format.rs: fmtIsEmpty_iff
+-- RUST graph/src/effects/mod.rs `EffectsFormat::is_empty` [PROVEN] trait decl; sole impl: fmtIsEmpty_iff
 theorem fmtIsEmpty_iff (body : Bytes) : fmtIsEmpty (fmtNewBuffer ++ body) = true ↔ body = [] := by
   simp [fmtIsEmpty, fmtNewBuffer, newBuffer, List.length_eq_zero_iff]
 
@@ -22,12 +26,16 @@ theorem fmtIsEmpty_iff (body : Bytes) : fmtIsEmpty (fmtNewBuffer ++ body) = true
 `seal` is `maybe_compress(buf, compression_min_bytes())` (`v3/mod.rs`). -/
 def fmtReplicate (Z : Codec) (minBytes : Nat) (buf : Bytes) : Bytes := (maybeCompress Z buf minBytes).1
 
+-- RUST graph/src/effects/mod.rs `ReplicationSink::replicate` [AXIOMATISED] trait implemented in src/ by RedisModule_Replicate (Redis FFI); format.rs replicate proven up to the sink (fmtReplicate_transparent)
+-- RUST graph/src/effects/mod.rs `EffectsFormat::replicate` [PROVEN] trait decl; sole impl: fmtReplicate_transparent
+-- RUST graph/src/effects/mod.rs `EffectsBuffer::replicate` [PROVEN] delegates: fmtReplicate_transparent
 /-- What the replica receives opens to exactly the records the master built
 (any length). -/
 theorem fmtReplicate_transparent (Z : Codec) (hZ : CodecOK Z) (m : Nat) (body : Bytes) :
     openPayload Z (fmtReplicate Z m (fmtNewBuffer ++ body)) = .ok (body, []) :=
   openPayload_maybeCompress Z hZ body m
 
+-- RUST graph/src/effects/v3/mod.rs `compression_min_bytes` [PROVEN] Format.compressionMinBytes: compressionMinBytes_neg, seal_disabled
 /-- `compression_min_bytes` (`v3/mod.rs`): `usize::try_from(i64).unwrap_or(0)` —
 a negative setting disables compression. -/
 def compressionMinBytes (v : Int) : Nat := if v < 0 then 0 else v.toNat
@@ -57,6 +65,7 @@ def describeLoop {E A} : List (Except E A) → Nat → Bool → List Line → (N
     describeLoop rs (decoded + 1) stopped (if decoded < DESCRIBE_RECORD_LIMIT then lines ++ [.record decoded] else lines)
   | .error _ :: rs, decoded, _, lines => describeLoop rs decoded true (lines ++ [.bad decoded])
 
+-- RUST graph/src/effects/v3/format.rs `<EffectsPayload as EffectsFormat<EFFECTS_VERSION>>::describe` [PROVEN] Format.describe/describeLoop: describe_spec, describeLoop_spec
 def describe {E A} (flags : Nat) (opened : Bool) (recs : List (Except E A)) : List Line :=
   if !opened then [.unreadable flags] else
   let (decoded, stopped, lines) := describeLoop recs 0 false []
@@ -90,6 +99,7 @@ theorem describeLoop_spec {E A} : ∀ (rs : List (Except E A)) (d : Nat) (st : B
   | [.error _], d, st, ls, _ => by simp [describeLoop, nOk]
   | .error _ :: _ :: _, _, _, _, hf => by simp [Fused] at hf
 
+-- RUST graph/src/effects/mod.rs `EffectsFormat::describe` [PROVEN] trait decl; sole impl: describe_spec
 /-- **`describe` reports every record it decoded and where it stopped**: the
 header carries the true count; at most 16 record lines, one error line iff
 decoding stopped, one "more" line iff over 16. -/
@@ -128,10 +138,13 @@ def buildLoop {Rec} (enc : Rec → Except EErr Bytes) : List Rec → Bytes → N
       | .ok b => buildLoop enc rs (buf ++ b) (n + 1) none
       | .error e => buildLoop enc rs buf n (some e)
 
+-- RUST graph/src/effects/v3/format.rs `<EffectsPayload as EffectsFormat<EFFECTS_VERSION>>::build` [PROVEN] Format.build/buildLoop: build_ok, buildLoop_after_fail
+-- RUST graph/src/effects/mod.rs `EffectsBuffer::build` [PROVEN] delegates to format build: build_ok
 def build {Rec} (enc : Rec → Except EErr Bytes) (recs : List Rec) (buf : Bytes) : Bytes × Except EErr Nat :=
   let (buf, n, failed) := buildLoop enc recs buf 0 none
   (buf, match failed with | none => .ok n | some e => .error e)
 
+-- RUST graph/src/effects/mod.rs `EffectsFormat::build` [PROVEN] trait decl; sole impl: build_ok
 /-- When every record encodes, `build` appends them all, in order, and returns
 how many. -/
 theorem build_ok {Rec} (enc : Rec → Except EErr Bytes) :
@@ -158,15 +171,21 @@ theorem buildLoop_after_fail {Rec} (enc : Rec → Except EErr Bytes) :
 
 /-- `apply`, `build_index`, `build_constraint` (`format.rs`) delegate. -/
 def fmtApply {G E} (applyEffects : G → Bytes → Except E G) (g : G) (buf : Bytes) := applyEffects g buf
+-- RUST graph/src/effects/mod.rs `EffectsFormat::apply` [PROVEN] trait decl; sole impl: fmtApply_eq
 theorem fmtApply_eq {G E} (f : G → Bytes → Except E G) (g : G) (b : Bytes) : fmtApply f g b = f g b := rfl
 def fmtBuildIndex {P G X} (bib : P → G → Bool → X → Bytes → Except String Bytes) := bib
+-- RUST graph/src/effects/mod.rs `EffectsFormat::build_index` [PROVEN] trait decl; sole impl: fmtBuildIndex_eq
+-- RUST graph/src/effects/mod.rs `EffectsBuffer::build_index` [PROVEN] delegates: fmtBuildIndex_eq
 theorem fmtBuildIndex_eq {P G X} (f : P → G → Bool → X → Bytes → Except String Bytes) : fmtBuildIndex f = f := rfl
 def fmtBuildConstraint {G X B} (bcb : G → Bool → X → B → Bytes → Except String Bytes) := bcb
+-- RUST graph/src/effects/mod.rs `EffectsFormat::build_constraint` [PROVEN] trait decl; sole impl: fmtBuildConstraint_eq
+-- RUST graph/src/effects/mod.rs `EffectsBuffer::build_constraint` [PROVEN] delegates: fmtBuildConstraint_eq
 theorem fmtBuildConstraint_eq {G X B} (f : G → Bool → X → B → Bytes → Except String Bytes) :
     fmtBuildConstraint f = f := rfl
 
 /-! ### `payload.rs`, `announce.rs`, `error.rs` -/
 
+-- RUST graph/src/effects/payload.rs `take_effects_buffer` [PROVEN] Format.takeEffectsBuffer: takeEffectsBuffer_spec
 /-- `take_effects_buffer` (`payload.rs`): `borrow_mut().take()?` then
 `(!buf.is_empty()).then_some(buf)`. Returns (result, cell afterwards). -/
 def takeEffectsBuffer (cell : Option Bytes) : Option Bytes × Option Bytes :=
@@ -187,11 +206,13 @@ structure Baseline where
   labels : Nat
   types : Nat
   attrs : Nat
+-- RUST graph/src/effects/announce.rs `SchemaBaseline::of` [PROVEN] Format.baselineOf: baselineOf_spec
 def baselineOf {G} (labels types attrs : G → List Bytes) (g : G) : Baseline :=
   ⟨(labels g).length, (types g).length, (attrs g).length⟩
 theorem baselineOf_spec {G} (l t a : G → List Bytes) (g : G) :
     baselineOf l t a g = ⟨(l g).length, (t g).length, (a g).length⟩ := rfl
 
+-- RUST graph/src/effects/error.rs `<LocalName as std::fmt::Display>::fmt` [PROVEN] Format.localName: localName_none, localName_some
 /-- `Display for LocalName` (`error.rs`). -/
 def localName (n : Option String) : String :=
   match n with

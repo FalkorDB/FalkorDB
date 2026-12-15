@@ -42,6 +42,7 @@ def Info.ok : Info → Bool
   | .success => true
   | _ => false
 
+-- RUST graph/src/graph/graphblas/matrix.rs `shutdown` [AXIOMATISED] LAGraph_Finalize; rc ignored (Disposition: ignore)
 /-- How a GraphBLAS return code reaches the caller of a wrapper. A wrapper is
 classified by which of these it does with a non-success `Info`. -/
 inductive Disposition where
@@ -79,6 +80,7 @@ process. Only `propagate` (and `debugAssert`, which merely swallows) are safe;
 def Disposition.safeOn (d : Disposition) (i : Info) : Prop :=
   d = .propagate ∨ d = .debugAssert ∨ i.ok = true
 
+-- RUST graph/src/graph/graphblas/matrix.rs `init` [PROVEN] GrbInfo.propagate_safe: all three init codes mapped to Err (Disposition.propagate)
 theorem propagate_safe (i : Info) : Disposition.safeOn .propagate i := Or.inl rfl
 
 theorem assertPanic_safe_iff (i : Info) :

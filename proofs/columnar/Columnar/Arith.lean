@@ -334,6 +334,7 @@ theorem floatStage_agree (other : AOp → V F → V F → Except String (V F)) (
         · simp [nf h1, valueArith_null_l]
   · simp at hs
 
+-- RUST graph/src/runtime/vector_expr.rs `arithmetic` [PROVEN] Arith arithmetic_agree (intStage_agree, floatStage_agree, genericStage_agree); #3603 gate: div_min_neg_one, rem_min_neg_one (MIN % -1 = 0), intStage_min_div_neg_one, arithmetic_min_div_neg_one; LaneWF arithmetic_wf
 /-- **The arithmetic lanes agree with `Value` arithmetic, row by row** — same
 values and, on the generic lane, the same first error; the typed lanes are
 entered only where no row can error (a zero divisor sends `/`,`%` to the

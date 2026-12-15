@@ -896,6 +896,7 @@ theorem planMatch_stripped (st : MSt) (wi : WI) (comps : List Comp) :
 def buildPatternSubPlan (st : MSt) (wi : WI) (comps : List Comp) (addArgs : MP → MP) : MP × MSt :=
   ((addArgs (planMatch st wi comps none).1), st)
 
+-- RUST graph/src/planner/mod.rs `Planner::build_pattern_sub_plan` [PROVEN] E.buildPatternSubPlan_restores (visited/verified restored, = add_argument_to_leaves(plan_match))
 /-- The sub-plan of a pattern predicate leaves `visited` and `verified_labels`
 as they were: its variables are not bound for the clauses that follow. -/
 theorem buildPatternSubPlan_restores (st : MSt) (wi : WI) (comps : List Comp) (aa : MP → MP) :
@@ -912,6 +913,7 @@ yet marked visited. -/
 /-- `argument_vars`: everything visited so far. -/
 def argumentVars (st : MSt) : List V := st.visited
 
+-- RUST graph/src/planner/mod.rs `Planner::argument_vars` [PROVEN] E.argumentVars_spec (payload = visited), buildPatternSubPlanV_payload (taps carry the outer bound vars, read after visited is restored / before plan_match; runtime ignores the payload, so addArgs row semantics unchanged)
 theorem argumentVars_spec (st : MSt) (v : V) : v ∈ argumentVars st ↔ st.bound v = true := by
   simp [argumentVars, MSt.bound]
 

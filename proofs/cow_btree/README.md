@@ -11,7 +11,7 @@ MATCH (p:Person) WHERE p.age >= 30 AND p.age <= 40 RETURN p
 
 the rows the scan returns are a `CowBTree::range` call, and every `SET p.age = …` or `DELETE p` ends in `insert_batch` / `remove_batch` on the tree (`FalkorDbIndex::apply_writes`). How the index uses the tree is proven in [`../native_index`](../native_index).
 
-The per-function Lean↔Rust mapping is in `COVERAGE.tsv`. This README explains *what* is proven and *why it matters*.
+The per-function Lean↔Rust mapping is in the `-- RUST` comments of the Lean files. This README explains *what* is proven and *why it matters*.
 
 ## The questions this project answers
 
@@ -120,13 +120,13 @@ No open bugs. Fixed ones are in this file's git history.
 | `StrTreeModel.lean`, `StrTreeInv.lean`, `StrTreeLeafOK.lean`, `StrTreeBatch.lean`, `StrTreeRemove.lean`, `StrTreeRemoveBatch.lean`, `StrTreeFan2.lean` | The string tree (`node.rs`/`mod.rs` over `SNode`) and the per-op invariant preservation (`TInvL`, `Fan2`) |
 | `StrTreeReach.lean`, `StrTreeReachCursor.lean` | `Reach`, `reach_twf`, `reach_valid`, and the cursor / page-op theorems with no premise (`reach_new_spec`, `reach_rs_yields_spec`, `reach_pageOps`) |
 | `MergeEscape.lean` | #3738's unchanged-borrow escape in `merge_underfull` never fires on the `u64` page (`fill`, `fill_mubF_le`, `combine_two_moves`, `muStep_never_unchanged`, `merge_underfull_next_index`) |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 No path dependencies. [`../native_index`](../native_index) imports this project's `Model.lean` and `Basic.lean`.
 
 ## Coverage
 
-`COVERAGE.tsv` has 141 function rows (plus one comment row):
+The project has 141 coverage rows:
 
 | Bucket | Rows |
 |---|---|
@@ -158,7 +158,7 @@ bash proofs/coverage.sh               # repo-wide coverage report
 
 **When you change `cow_btree/mod.rs`, `node.rs`, `cursor.rs` or `leaf/mod.rs`:**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model in `Model.lean` (or `BatchWF.lean`, `Lookup.lean`, `Extract.lean`) to match.
 3. Re-run the build, and also build `../native_index`, which imports this project.
 

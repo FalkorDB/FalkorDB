@@ -31,6 +31,7 @@ first match, so `merge r s` lets `s` win, like the runtime's `MergePlan`. -/
 abbrev Rec (V : Type) := List (Var × V)
 
 def Rec.set {V : Type} (r : Rec V) (x : Var) (v : V) : Rec V := (x, v) :: r
+-- RUST graph/src/planner/mod.rs `Planner::plan` [PROVEN] per-clause plans: unwind/create/set/remove/delete/proc/merge/foreach/call/unit_call/optional/optional_apply/match_bound/union/project _correct; planCreate (PathBuilder over Create since #2829): create_loop_correct, create_first_correct, create_path_last_misplaced/_skips_create (bug 8); MATCH arm with its all_visited/any_visited decision: PathBind.planMatchArm (#2981: also wraps when attrs read earlier variables and joins_components), planMatchArm_path_unwrapped (a new path variable blocks the Apply wrap when the components do not join; bugs #2744/#2743/#2727/#2725), planMatchArm_joined_wrapped, planMatchArm_disjoint; REMOVE arm: remove_correct is the row semantics only (graph effect opaque in specWrite) and the arm leaves verified_labels as is: RemoveVerified.bug3450_remove_keeps_verified_label (open #3450); abstractions (re-read 2026-11-22): no expression-comprehension Apply chain, SET split, LOAD CSV, index DDL, fulltext/vector scan leaves (see Clauses.lean header)
 def Rec.merge {V : Type} (r s : Rec V) : Rec V := s ++ r
 
 /-- Rows plus the graph state after producing them. -/

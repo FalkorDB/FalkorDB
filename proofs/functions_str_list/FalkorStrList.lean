@@ -7,7 +7,7 @@ import FalkorCore.Range
 
 String, list, entity and regex scalar functions: `string.rs`, `list.rs`, `entity.rs`, `internal.rs`
 (`graph/src/runtime/functions/`), the list-comprehension arm of `eval.rs` and `RangeIter`.
-See README.md for the theorems, open bugs and gaps; COVERAGE.tsv for the per-fn map.
+See README.md for the theorems, open bugs and gaps; the `-- RUST` comments for the per-fn map.
 -/
 
 namespace FalkorStrList
@@ -53,6 +53,7 @@ theorem getElement_inBounds (l : List α) (i : Int)
     (h : 0 ≤ getElementIdx l.length i ∧ getElementIdx l.length i < l.length) :
     (getElementIdx l.length i).toNat < l.length := by omega
 
+-- RUST graph/src/runtime/eval.rs `ExprEval::eval_compound/GetElement` [PROVEN] getElement_spec, getElement_noOverflow, getElement_inBounds (arm at eval.rs:886)
 /-- Spec: non-negative indices count from the front, negative from the back
 (`l[-1]` is the last element); anything outside `[-len, len)` is null. -/
 theorem getElement_spec (l : List α) (i : Int) :
@@ -113,6 +114,8 @@ then everything is clamped into `[0, len]`. -/
 def clampIdx (len : Nat) (x : Int) : Nat :=
   (if x < 0 then max ((len : Int) + x) 0 else min x len).toNat
 
+-- RUST graph/src/runtime/eval.rs `ExprEval::eval_compound/GetElements` [PROVEN] getElements_spec, getElements_bounds (arm at eval.rs:926)
+-- RUST graph/src/runtime/eval.rs `get_elements` [PROVEN] getElements_spec, getElements_bounds, getElements_noOverflow
 /-- **Spec agreement.** `l[a..b]` is exactly the elements at positions
 `clamp a ≤ k < clamp b`. Rust does not clamp `start` from above; the lemma
 shows that an over-long start is caught by the `start > end` early return. -/
@@ -165,6 +168,7 @@ theorem removeNorm_range (len : Nat) (idx : Int) (hl : (len : Int) ≤ I64MAX) (
 def satAdd64 (a b : Int) : Int :=
   if a + b > I64MAX then I64MAX else if a + b < I64MIN then I64MIN else a + b
 
+-- RUST graph/src/runtime/functions/list.rs `remove_span` [PROVEN] removeSpan: removeSpan_wf, removeSpan_clamps_huge_count, listRemove_eq_spec
 /-- `remove_span` (`list.rs`): `None` when nothing is removed, else the
 `start..end` span; `end = (normalized.saturating_add(count) as usize).min(len)`.
 `normalized ≥ 0` there, so the saturated sum is non-negative and `as usize` is
@@ -206,6 +210,7 @@ theorem removeSpan_wf (len : Nat) (idx count : Int) (s e : Nat)
 /-- **Bug B fixed.** The debug overflow input now returns C's `[1]`. -/
 theorem listRemove_huge_count : listRemove [1, 2, 3] 1 I64MAX = [1] := by decide
 
+-- RUST graph/src/runtime/functions/list.rs `register::list_remove` [PROVEN] listRemove_eq_spec, listRemove_huge_count; BUG B, fixed by #2952
 /-- `list.remove` equals the spec (and C) for every list shorter than
 `i64::MAX` and every `i64` index and count, in debug and release alike. -/
 theorem listRemove_eq_spec (l : List α) (idx count : Int)
@@ -237,6 +242,8 @@ theorem listRemove_eq_spec (l : List α) (idx count : Int)
 
 def insertNorm (len : Nat) (idx : Int) : Int := if idx < 0 then (len : Int) + idx + 1 else idx
 
+-- RUST graph/src/runtime/functions/list.rs `register::list_insert` [PROVEN] insertNorm_safe, insertNorm_minus_one
+-- RUST graph/src/runtime/functions/list.rs `register::list_insert_list_elements` [PROVEN] insertNorm_safe (same normalisation)
 /-- `len + idx + 1` never overflows, and when the range guard passes the
 position is a valid split point for `vs[..pos]` / `vs[pos..]`. -/
 theorem insertNorm_safe (len : Nat) (idx : Int) (hl : (len : Int) < I64MAX) (hi : InI64 idx) :
@@ -257,12 +264,16 @@ def head (l : List α) : Option α := if l.isEmpty then none else l[0]?
 def last (l : List α) : Option α := l.getLast?
 def tail (l : List α) : List α := if l.isEmpty then [] else l.drop 1
 
+-- RUST graph/src/runtime/functions/list.rs `register::head` [PROVEN] head_eq
 theorem head_eq (l : List α) : head l = l.head? := by cases l <;> rfl
+-- RUST graph/src/runtime/functions/list.rs `register::tail` [PROVEN] tail_eq, tail_length
 theorem tail_eq (l : List α) : tail l = l.tail := by cases l <;> rfl
 theorem tail_length (l : List α) : (tail l).length = l.length - 1 := by
   rw [tail_eq]; simp
+-- RUST graph/src/runtime/functions/list.rs `register::last` [PROVEN] last_eq_head_reverse
 theorem last_eq_head_reverse (l : List α) : last l = l.reverse.head? := by
   unfold last; simp [List.head?_reverse]
+-- RUST graph/src/runtime/functions/list.rs `register::reverse` [PROVEN] reverse_involutive, reverse_agrees_C
 theorem reverse_involutive (l : List α) : l.reverse.reverse = l := List.reverse_reverse l
 theorem size_concat (a b : List α) : (a ++ b).length = a.length + b.length := List.length_append
 
@@ -353,6 +364,7 @@ theorem range_examples :
 The iterator model `rangeIter` (debug build, checked `+=`) and `rangeIter_of_inRange` are in
 `proofs/core` (`FalkorCore/Range.lean`), shared with `expr_semantics`. -/
 
+-- RUST graph/src/runtime/eval.rs `<RangeIter as Iterator>::next` [PROVEN] FalkorCore.rangeIter (core/FalkorCore/Range.lean, shared with expr_semantics) and FalkorCore.rangeIter_of_inRange (same file); defined in functions_str_list/FalkorStrList.lean: FalkorStrList.rangeIter_eq_range, FalkorStrList.rangeLazy_eq_range (lazy = eager range for every i64 input, never overflows), FalkorStrList.rangeIter_examples
 /-- **#2894 / #2899, fixed**: the iterator `eval_iter_expr` builds yields exactly the list
 the eager `range(a, b, step)` returns whenever that list is non-empty (the empty, `step = 0`
 and "too large" cases return before the iterator exists; `rangeLazy_eq_range` below covers them
@@ -468,6 +480,8 @@ theorem fold_kor (xs : List K) :
     rw [List.foldr_cons, ih]; simp only [cnt_cons]
     cases x <;> by_cases hf : cnt xs .t > 0 <;> by_cases hn : cnt xs .n > 0 <;> simp [hf, hn, kor] <;> omega
 
+-- RUST graph/src/runtime/eval.rs `ExprEval::eval_compound/Quantifier` [PROVEN] all_is_kand, any_is_kor, none_is_not_any, single_spec (arm at eval.rs:1230, ExprEval::eval_quantifier :1371; #3437 per-element ListLoop / columnar chunk = the same t/f/n counts)
+-- RUST graph/src/runtime/eval.rs `eval_quantifier` [PROVEN] all_is_kand, any_is_kor, none_is_not_any, single_spec
 /-- `all(x IN l WHERE p)` is the Kleene conjunction of the predicates. -/
 theorem all_is_kand (xs : List K) : quant .all xs = xs.foldr kand .t := by
   rw [fold_kand]; rfl
@@ -515,6 +529,7 @@ def containsLoop (cmp : α → Ordering × Dis) : Bool → List α → K
 
 def contains (cmp : α → Ordering × Dis) (xs : List α) : K := containsLoop cmp false xs
 
+-- RUST graph/src/runtime/eval.rs `ExprEval::eval_compound/In` [PROVEN] contains_false_iff, contains_nil; #4198 the arm (eval.rs:983) calls ExprEval::in_list = list_contains: inList_eq_contains, inSet_contains_sound
 /-- `IN` is true iff some element compares `Equal` *definitely* with no
 earlier element comparing `Equal` under a NULL; false iff nothing compares
 `Equal` and no comparison touched NULL. -/
@@ -575,6 +590,7 @@ def IV.intOrNull : IV → Bool | .int _ | .null => true | _ => false
 def IV.asStr : IV → Option String | .str s => some s | _ => none
 def IV.asInt : IV → Option Int | .int i => some i | _ => none
 
+-- RUST graph/src/runtime/eval.rs `InSet::build` [PROVEN] InSet.build (strings+NULL, else ints+NULL, else none): inSet_contains_sound, inList_strs_null_example
 /-- `InSet::build`: all strings (plus NULL), else all ints (plus NULL), else none. -/
 def InSet.build (l : List IV) : Option InSet :=
   let hasNull := l.any IV.isNull
@@ -582,12 +598,14 @@ def InSet.build (l : List IV) : Option InSet :=
   else if l.all IV.intOrNull then some (.ints (l.filterMap IV.asInt) hasNull)
   else none
 
+-- RUST graph/src/runtime/eval.rs `InSet::contains` [PROVEN] InSet.contains (hash set as member list; other probe type: none): inSet_contains_sound (= Contains::contains over ivCmp, the String/Int/Null arms of compare_value), inSet_contains_null
 /-- `InSet::contains`: `none` (probe of another type) leaves it to the scan. -/
 def InSet.contains : InSet → IV → Option K
   | .strs set n, .str s => some (if s ∈ set then .t else if n then .n else .f)
   | .ints set n, .int i => some (if i ∈ set then .t else if n then .n else .f)
   | _, _ => none
 
+-- RUST graph/src/runtime/eval.rs `ExprEval::in_list` [PROVEN] inList/inSetsEntryAfter (in_sets entry keyed by the list's address, or_insert_with build): inList_eq_contains (any guard; entry built from the same list: the Arc list is immutable and alive for the query), inSetsEntryAfter_coherent
 /-- `ExprEval::in_list` on `Value::List(l)` (any other list value goes to `list_contains`
 unchanged). `eligible` is the guard (`len ≥ IN_SET_MIN_LEN`, `Parameter`/`Constant` node,
 `rt()` ok); `entry` is the `in_sets` entry for the list's address before the lookup
@@ -867,6 +885,7 @@ theorem comprehension_nonbool_raises :
   simp only [comprehensionLoop, whereKeep]
   rfl
 
+-- RUST graph/src/runtime/eval.rs `ExprEval::eval_compound/ListComprehension` [PROVEN] comprehensionFull (source dispatch comprehensionRust/CSrc, #2954; per-element WHERE and projection comprehensionLoop, eval_node results as Except parameters): comprehension_eq_spec, comprehension_null, comprehension_scalar_err, comprehensionFull_noWhere, comprehensionLoop_skip/keep/nonbool/pred_error/true_id; #3270 (3643a301c) non-boolean WHERE is an error (comprehension_nonbool_raises); Entity.comprehensionSourceCheck_err (arm at eval.rs:1236, ExprEval::eval_list_comprehension :1433); #3437 size(<comprehension>) counted (eval_node :593, eval_compound :1103): countLoop_eq_length, comprehensionCount_eq_size
 /-- The whole `ListComprehension` arm: the source dispatch of `comprehensionRust`
 (`none` = the arm pushes `Value::Null`) then the element loop. -/
 def comprehensionFull {β : Type} (pred : Int → Except String PV) (proj : Int → Except String β) :
@@ -1081,6 +1100,7 @@ theorem evalIterExpr_range (a b c : Int) (h1 : InI64 a) (h2 : InI64 b) :
 
 /-- `reduce(acc = init, x IN l | body)` (`eval.rs`) is `foldl`. -/
 def reduceList (body : β → α → β) (init : β) (l : List α) : β := l.foldl body init
+-- RUST graph/src/runtime/eval.rs `ExprEval::eval_compound/Reduce` [PROVEN] reduce_nil, reduce_append (arm at eval.rs:1239)
 theorem reduce_nil (body : β → α → β) (init : β) : reduceList body init [] = init := rfl
 theorem reduce_append (body : β → α → β) (init : β) (a b : List α) :
     reduceList body init (a ++ b) = reduceList body (reduceList body init a) b := List.foldl_append
@@ -1153,6 +1173,7 @@ def cSubstring3 (s : Str) (start length : Int) : SOut :=
   else if length < 0 then .err "length must be a non-negative integer"
   else .ok ((s.drop start.toNat).take (min length.toNat (blen s - start.toNat)))
 
+-- RUST graph/src/runtime/functions/string.rs `register::substring` [PROVEN] substring2_spec, substring3_spec, substring3_agrees_C
 /-- **Spec** (openCypher, 0-based code points): the byte-length guard is
 harmless — past the last code point `drop` is already empty. -/
 theorem substring2_spec (s : Str) (start : Int) :
@@ -1227,6 +1248,7 @@ def cRight (s : Str) (n : Int) : SOut :=
   if n < 0 then .err "length must be a non-negative integer"
   else if (s.length : Int) - n ≤ 0 then .ok s else .ok (s.drop ((s.length : Int) - n).toNat)
 
+-- RUST graph/src/runtime/functions/string.rs `register::string_left` [PROVEN] left_agrees_C, left_right_spec
 theorem left_agrees_C (s : Str) (n : Int) : left s n = cLeft s n := by
   unfold left cLeft
   split
@@ -1235,6 +1257,7 @@ theorem left_agrees_C (s : Str) (n : Int) : left s n = cLeft s n := by
     · rw [List.take_of_length_le]; have := length_le_blen s; omega
     · rfl
 
+-- RUST graph/src/runtime/functions/string.rs `register::string_right` [PROVEN] right_agrees_C, left_right_spec
 theorem right_agrees_C (s : Str) (n : Int) : right s n = cRight s n := by
   unfold right cRight
   split
@@ -1259,6 +1282,7 @@ def size (s : Str) : Nat := s.length
 
 theorem str_size_concat (a b : Str) : size (a ++ b) = size a + size b := List.length_append
 theorem size_reverse (s : Str) : size s.reverse = size s := List.length_reverse
+-- RUST graph/src/runtime/functions/list.rs `register::size` [PROVEN] size_le_bytes, str_size_concat, size_reverse
 theorem size_le_bytes (s : Str) : size s ≤ blen s := length_le_blen s
 
 /-- C `AR_REVERSE` walks code points forward and writes each one's bytes
@@ -1296,6 +1320,7 @@ def trimRust (s : Str) : Str := ltrim (rtrim s)
 /-- …C `AR_TRIM` is `AR_RTRIM(AR_LTRIM(s))`. -/
 def trimC (s : Str) : Str := rtrim (ltrim s)
 
+-- RUST graph/src/runtime/functions/string.rs `register::string_rtrim` [PROVEN] rtrim_cons, trim_agrees_C
 theorem rtrim_cons (c : Char) (t : Str) :
     rtrim (c :: t) = if isSp c ∧ rtrim t = [] then [] else c :: rtrim t := by
   unfold rtrim
@@ -1310,6 +1335,7 @@ theorem rtrim_cons (c : Char) (t : Str) :
     rw [ite_eq_right he]
     simp [he']
 
+-- RUST graph/src/runtime/functions/string.rs `register::string_trim` [PROVEN] trim_agrees_C
 theorem trim_agrees_C (s : Str) : trimRust s = trimC s := by
   unfold trimRust trimC
   induction s with
@@ -1338,6 +1364,7 @@ theorem ltrim_head (s : Str) : ∀ c, (ltrim s).head? = some c → c ≠ ' ' := 
         intro w; exact List.head_dropWhile_not (p := isSp) (l := xs) w)
     · simp [List.dropWhile, hx] at h; subst h; simpa [isSp] using hx
 
+-- RUST graph/src/runtime/functions/string.rs `register::string_ltrim` [PROVEN] ltrim_idem, ltrim_head
 theorem ltrim_idem (s : Str) : ltrim (ltrim s) = ltrim s := by
   unfold ltrim
   induction s with
@@ -1466,6 +1493,7 @@ def splitC (s d : Str) : List Str :=
   else if s = [] then [[]]
   else cSplit d hd s
 
+-- RUST graph/src/runtime/functions/string.rs `register::split` [PROVEN] split_agrees_C, splitAux_eq_cSplit
 theorem split_agrees_C (s d : Str) : splitRust s d = splitC s d := by
   unfold splitRust splitC
   by_cases hs : s = [] <;> by_cases hd : d = [] <;> simp [hs, hd, splitAux_eq_cSplit]
@@ -1543,11 +1571,13 @@ def caseRustLower (full : Char → Str) (cased ign : Char → Bool) (s : Str) : 
 
 def caseC (simple : Char → Char) (s : Str) : SOut := .ok (s.map simple)
 
+-- RUST graph/src/runtime/functions/string.rs `register::string_to_lower` [PROVEN] toLower_total, toLower_noSigma, toLower_accepts_replacement, toLower_lone_sigma, toLower_final_sigma, toLower_initial_sigma, toLower_medial_sigma (Σ -> ς at the end of a word: caseRustLower, with `Cased`/`Case_Ignorable` as parameters), lower_agrees_C_if_simple (premise: no Σ in the string); BUG D fixed by #2953
 /-- **Bug D fixed.** Main never errors: every string, including one holding
 U+FFFD, is case-mapped (`toLower('A�')` → `'a�'`, as C). -/
 theorem toLower_total (full : Char → Str) (cased ign : Char → Bool) (s : Str) :
     caseRustLower full cased ign s = .ok (lowerGo full cased ign [] s) := rfl
 
+-- RUST graph/src/runtime/functions/string.rs `register::string_to_upper` [PROVEN] toUpper_total, toUpper_accepts_replacement, case_agrees_C_if_simple, case_size_preserved_if_simple (caseRust: pointwise); BUG D fixed by #2953
 theorem toUpper_total (full : Char → Str) (s : Str) :
     caseRust full s = .ok (s.flatMap full) := rfl
 
@@ -1640,6 +1670,7 @@ def isMatchRust (n : Nat) (m : Nat → Nat → Bool) : Bool :=
   (List.range (n + 1)).any fun i => (List.range (n + 1)).any fun j => i ≤ j && m i j
 def isMatchSpec (n : Nat) (m : Nat → Nat → Bool) : Bool := m 0 n
 
+-- RUST graph/src/runtime/functions/internal.rs `register::internal_regex_matches` [PROVEN] regex_spec_implies_rust, regexMatches_unanchored (BUG C)
 /-- Rust is implied by the spec (never a false negative)… -/
 theorem regex_spec_implies_rust (n : Nat) (m : Nat → Nat → Bool) (h : isMatchSpec n m = true) :
     isMatchRust n m = true := by
@@ -1748,6 +1779,7 @@ check is `value_of_type(String or Null)`, so the error names `Display for Type` 
 `get_type`, `Entity.tyDisp`); a Null text then gives each kind's null result. The regex
 engine (`Regex::is_match`, `regex_captures_list`, `replace_all`) is the `RegexOps` record. -/
 
+-- RUST graph/src/runtime/eval.rs `ExprEval::eval_compiled_regex::check_string_or_null` [PROVEN] checkStringOrNull: checkStringOrNull_ok_iff, checkStringOrNull_err (message = Display of get_type, Entity.tyDisp)
 /-- `check_string_or_null` (`eval.rs`). -/
 def checkStringOrNull : Entity.EV → Except String Unit
   | .null => .ok ()
@@ -1918,6 +1950,7 @@ theorem joinStr_eq_intercalate (d : Str) (l : List Str) : joinStr d l = d.interc
     | nil => simp [joinStr]
     | cons y t => simp [joinStr, ih, List.intercalate_cons_cons]
 
+-- RUST graph/src/runtime/functions/string.rs `register::join_with_preallocate` [PROVEN] joinStr_length, joinStr_eq_intercalate
 theorem joinStr_length (d : Str) (l : List Str) :
     (joinStr d l).length = (if l = [] then 0 else d.length * (l.length - 1)) + (l.map List.length).sum := by
   induction l with
@@ -1929,6 +1962,8 @@ theorem joinStr_length (d : Str) (l : List Str) :
       simp only [joinStr, List.length_append, ih]
       simp [Nat.mul_succ]; omega
 
+-- RUST graph/src/runtime/functions/string.rs `register::string_join` [PROVEN] joinLen_correct, joinStr_eq_intercalate
+-- RUST graph/src/runtime/functions/string.rs `register::compute_join_length` [PROVEN] joinLen_correct
 /-- The `debug_assert_eq!(result.len(), capacity)` at `string.rs` holds:
 whenever `compute_join_length` succeeds its value is the joined length (here
 in code points of a byte-alphabet model: the lengths are byte lengths in Rust
@@ -1947,6 +1982,7 @@ theorem joinLen_correct (d : Str) (l : List Str) (c : Nat)
 
 /-! ### String `+` (the String arms of `add_slow`, `value.rs`) -/
 
+-- RUST graph/src/runtime/value.rs `Value::add_slow` [PROVEN] str_concat_size, size_concat (String/List arms of add_slow)
 theorem str_concat_size (a b : Str) : size (a ++ b) = size a + size b := List.length_append
 
 /-! ### `STARTS WITH` / `ENDS WITH` / `CONTAINS` (`internal.rs`) -/
@@ -1965,6 +2001,7 @@ theorem prefix_chars_to_bytes (p s : Str) (h : p <+: s) : utf8 p <+: utf8 s := b
   obtain ⟨t, rfl⟩ := h
   exact ⟨utf8 t, by simp [utf8, List.flatMap_append]⟩
 
+-- RUST graph/src/runtime/functions/internal.rs `register::internal_starts_with` [PROVEN] startsWith_nonString, startsWith_empty, prefix_chars_to_bytes
 /-- openCypher: a non-string operand gives null. Rust follows the spec; C
 raises "Type mismatch" (`RETURN 'abc' STARTS WITH 1`). -/
 theorem startsWith_nonString : startsWith (.str ['a']) (.int 1) = .n ∧

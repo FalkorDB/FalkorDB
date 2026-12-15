@@ -14,10 +14,16 @@ picks the reader with `is_tagged_restore_payload`.
 namespace RedisLayer.BufferedIO.Stream
 open RedisLayer.BufferedIO
 
+-- RUST src/serializers/buffered_io.rs `StreamReader::take` [PROVEN] Stream.take (checked_add + bound, else Err): take_append, take_ne_crash
+-- RUST src/serializers/buffered_io.rs `StreamReader::take_array` [PROVEN] Stream.take 8: take_append, take_ne_crash
 /-- `StreamReader::take`: `pos + n` checked against the payload, else `Err`. -/
 def take (n : Nat) (r : Bytes) : Res (Bytes × Bytes) :=
   if n ≤ r.length then .ok (r.take n, r.drop n) else .err
 
+-- RUST src/serializers/buffered_io.rs `<StreamReader as Reader>::read_unsigned` [PROVEN] Stream.readS .u: stream_roundtrip, readS_ne_crash
+-- RUST src/serializers/buffered_io.rs `<StreamReader as Reader>::read_signed` [PROVEN] Stream.readS .s: stream_roundtrip, readS_ne_crash
+-- RUST src/serializers/buffered_io.rs `<StreamReader as Reader>::read_double` [PROVEN] Stream.readS .d: stream_roundtrip, readS_ne_crash
+-- RUST src/serializers/buffered_io.rs `<StreamReader as Reader>::read_buffer` [PROVEN] Stream.readS .buf (8-byte length, then take len): stream_roundtrip, readS_ne_crash, stream_cut_vecWrite_err
 /-- `read_unsigned` / `read_signed` / `read_double` (`take_array` = `take 8`) and
 `read_buffer`; the `W` argument only says which. -/
 def readS : W → Bytes → Res (W × Bytes)
@@ -27,6 +33,7 @@ def readS : W → Bytes → Res (W × Bytes)
   | .buf _, r => (take 8 r).bind fun (lb, r) =>
       (take (fromLE lb) r).bind fun (ds, r) => .ok (.buf ds, r)
 
+-- RUST src/serializers/buffered_io.rs `StreamReader::new` [PROVEN] Stream.readSeqS starts at pos 0 (rest = data): stream_roundtrip, stream_no_crash
 def readSeqS : List W → Bytes → Res (List W × Bytes)
   | [], r => .ok ([], r)
   | x :: xs, r => (readS x r).bind fun (y, r) =>
@@ -97,6 +104,7 @@ theorem stream_no_crash (xs : List W) (r : Bytes) : readSeqS xs r ≠ .crash := 
     exact bind_ne_crash _ (readS_ne_crash x r) _
       (fun p => bind_ne_crash _ (ih p.2) _ (fun _ => by simp))
 
+-- RUST src/serializers/buffered_io.rs `is_tagged_restore_payload` [PROVEN] Stream.isTagged: isTagged_vecWrite (every Rust payload is tagged), isTagged_stream (a C payload is not, when its name length is not a multiple of 256 or the name starts with a non-NUL byte), isTagged_stream_nul_name, stream_cut_vecWrite_err
 /-- `is_tagged_restore_payload`: a `TYPE_BYTES` byte, then an 8-byte length that fits in
 what follows it. -/
 def isTagged : Bytes → Bool

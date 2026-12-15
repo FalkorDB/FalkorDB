@@ -9,7 +9,7 @@ This project proves what `Graph` in `graph/src/graph/graph.rs` and `constraint.r
 - `GRAPH.CONSTRAINT CREATE` / `DROP`;
 - commit-time validation of a write (`Graph::validate`) and `GRAPH.EFFECT` replay.
 
-The Lean↔Rust map is [`COVERAGE.tsv`](COVERAGE.tsv), and every file starts with its own `file:line` table. This README explains *what* is proven and *why it matters*.
+The Lean↔Rust map is the `-- RUST` comments in the Lean files, and every file starts with its own `file:line` table. This README explains *what* is proven and *why it matters*.
 
 ## The questions this project answers
 
@@ -114,13 +114,13 @@ Also recorded, not a bug in this project's sense: `CREATE INDEX` on a new label 
 | `Accessors.lean` | Projections, newtypes, attribute getters |
 | `FirstRel.lean` | `first_node_with_relationships` (#3022): the unconditional `firstNodeWithRels_reads` and the `AdjExact` spec |
 | `AdjInv.lean` | `GInv` (`AdjExact` + dimensions + endpoint-index agreement) through every mutator; `Built_inv` |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 The lakefile has no path dependencies. `IdRust.lean` copies `proofs/id_space`'s model into list form rather than importing it.
 
 ## Coverage
 
-`COVERAGE.tsv` has 189 rows (181 in `graph.rs`, 4 in `constraint.rs`, 3 in `schema_hash.rs`, 1 in `schema.rs`):
+The project has 189 coverage rows (181 in `graph.rs`, 4 in `constraint.rs`, 3 in `schema_hash.rs`, 1 in `schema.rs`):
 
 | Bucket | Rows |
 |---|---|
@@ -152,7 +152,7 @@ bash proofs/coverage.sh                  # repo-wide coverage report
 
 **When you change `graph.rs`, `constraint.rs` or `id_space.rs`:**
 
-1. Find the function in `COVERAGE.tsv` (for `id_space.rs`, update `IdRust.lean` as well as `proofs/id_space`).
+1. Find the function's `-- RUST` comment in the Lean files (for `id_space.rs`, update `IdRust.lean` as well as `proofs/id_space`).
 2. Update its Lean model to match.
 3. Re-run the build.
 

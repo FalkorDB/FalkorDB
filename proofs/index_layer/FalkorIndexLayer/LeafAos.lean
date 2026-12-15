@@ -53,6 +53,10 @@ def aosPairs (b : List Nat) : List P := pairsOf (aosCount b) (aosKey b) (aosDoc 
 
 def AllU64 (ps : List P) : Prop := ∀ p ∈ ps, U64 p.1 ∧ U64 p.2
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/aos.rs `AosLeaf::count` [PROVEN] Leaf.aos_roundtrip; DOC_BYTES-generic: LeafAosD.aos_roundtripD, aosMergeD_spec, aosD8_* (BUG docBytes3_reads_garbage)
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/aos.rs `AosLeaf::key` [PROVEN] Leaf.aos_roundtrip; DOC_BYTES-generic: LeafAosD.aos_roundtripD, aosMergeD_spec, aosD8_* (BUG docBytes3_reads_garbage)
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/aos.rs `AosLeaf::doc` [PROVEN] Leaf.aos_roundtrip; DOC_BYTES-generic: LeafAosD.aos_roundtripD, aosMergeD_spec, aosD8_* (BUG docBytes3_reads_garbage)
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/aos.rs `AosLeaf::build` [PROVEN] Leaf.aos_roundtrip; DOC_BYTES-generic: LeafAosD.aos_roundtripD, aosMergeD_spec, aosD8_* (BUG docBytes3_reads_garbage)
 /-- **PROVEN** (`AosLeaf` round trip): a built page has `len` entries and reads
 back every `(key, doc)`. -/
 theorem aos_roundtrip (ps : List P) (hu : AllU64 ps) :
@@ -82,6 +86,7 @@ theorem aos_roundtrip (ps : List P) (hu : AllU64 ps) :
 def aosMerge (b : List Nat) (batch : List P) : List Nat :=
   (mergeW lexLe (aosPairs b) batch none).flatMap (fun e => aosEnc e.1)
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/aos.rs `AosLeaf::merge_batch` [PROVEN] Leaf.aosMerge_spec; DOC_BYTES-generic: LeafAosD.aos_roundtripD, aosMergeD_spec, aosD8_* (BUG docBytes3_reads_garbage)
 /-- **PROVEN**: merging into a built AoS page yields the page of the merged
 entry list. -/
 theorem aosMerge_spec (ps batch : List P) (hu : AllU64 ps) :

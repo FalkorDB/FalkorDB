@@ -60,6 +60,7 @@ structure St (α : Type) where
   D : List Nat
   P : List (Entry α)
 
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `<Iter<E> as Iterator>::next` [PROVEN] Iter.next/skipDel/dropLt: next_spec, skipDel_spec, drain_eq, shadow_dp_wins, stray_tombstone_harmless
 /-- One call of `Iter::next`. -/
 def next (s : St α) : Option (Entry α) × St α :=
   let r := skipDel s.M s.D
@@ -71,6 +72,7 @@ def next (s : St α) : Option (Entry α) × St α :=
   | [], d :: ps => (some d, ⟨[], r.2, ps⟩)
   | [], [] => (none, ⟨[], r.2, []⟩)
 
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `VersionedMatrix::iter` [PROVEN] Iter drain: iter_correct, drain_eq
 /-- Collect with a call budget. -/
 def drain : Nat → St α → List (Entry α)
   | 0, _ => []

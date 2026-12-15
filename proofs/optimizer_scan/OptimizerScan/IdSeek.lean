@@ -92,6 +92,7 @@ structure Cmp where
   rhs : E
   deriving DecidableEq, Repr
 
+-- RUST graph/src/planner/optimizer/utilize_node_by_id.rs `Optimizer::get_id_filter` [PROVEN] IdSeek.getIdFilter: getIdFilter_spec, getIdFilter_other_scope ((id, scope) since #2390), flip_correct, flip_flip
 /-- `get_id_filter` (`utilize_node_by_id.rs`). Since #2390 the `id()` argument must be the alias
     by `(id, scope_id)` (lines 62-64, 76-78) and the other side must not reference it by
     `(id, scope_id)`; before, both tests compared `Variable`s with `==`, which compares ids only. -/
@@ -133,6 +134,7 @@ def collectFilters (alias : Var) : List Cmp → List (E × Op)
 
 /-! ### `first_id_where`: the binary search behind a float bound -/
 
+-- RUST graph/src/runtime/runtime.rs `first_id_where` [PROVEN] IdSeek.firstIdWhere/firstIdWhereRust: firstIdWhere_spec, firstIdWhereRust_iff (least i in i64::MIN..=i64::MAX+1 with a monotone reached(i as f64))
 /-- `first_id_where` (`runtime.rs`) over `[lo, hi]`; `p i` is `reached(i as f64)`. The `i128`
 midpoint `lo + (hi - lo) / 2` divides a non-negative number, so Rust's truncating `/` is `Int`'s. -/
 def firstIdWhere (p : Int → Bool) (lo hi : Int) : Int :=
@@ -238,6 +240,7 @@ def step : Int × Int → Op × (Int × Int) → Int × Int
 inductive Res | empty | range (lo hi : Nat)
   deriving DecidableEq, Repr
 
+-- RUST graph/src/runtime/runtime.rs `Runtime::evaluate_id_filter` [PROVEN] (support, not a target file) IdSeek.evalIdFilter/evalIdFilterMain/bounds/step/fold; cypherHolds_bounds, step_none, step_some, step_nonempty, fold_none, fold_some, fold_bounds, go_eq_fold, seek_sound (every operand: #3017 fixes W2-rewrites-2 / W2-scan-*), id_gt_neg_all, id_le_neg_none, id_nonint_bounds, empty_graph_seek_none, idMax_eq_maxNodeId, seek_sound_nonempty (#3394 fixes #3353 / W2-scan-2; #2979 starts at idMax = node_id_bound - 1)
 /-- `Runtime::evaluate_id_filter`'s loop (`runtime.rs`), filters evaluated in order: a value
 with no `(ceil, floor)` returns `Ok(None)`, and so does a step that leaves `min > max`; at the end
 `min as u64 ..= max as u64` is the seek range. -/

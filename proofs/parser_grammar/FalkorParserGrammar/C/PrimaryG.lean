@@ -202,6 +202,7 @@ theorem identArm_sound (s : PS) r s' (hq : isQuantKw s.cur = false)
             obtain ⟨rfl, rfl⟩ := pure_ok h
             exact .call hq hv hn gd hl hr hs ha hf (callTail_sound _ F fi _ _ _ h5)
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_primary_expr` [PROVEN] C.PrimaryG primaryC_sound (GAtom, all tokens), C.Primary primaryC_np; Model primary/bounded_agree; PRIMARY_LEVELS premise: proofs/lexer primary_levels
 /-- **parse_primary_expr is sound** over the whole token set: every accepted
 primary is an `oC_Atom` alternative (literals, parameter, CASE, quantifier,
 function call incl. `count(*)` / DISTINCT, `reduce`, `shortestPath`,

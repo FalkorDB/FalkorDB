@@ -196,6 +196,7 @@ theorem selection_and_matches (a b : Selection) (v : Value) :
 The streams of a union across attributes, read one after another, each doc yielded once. State: the
 streams not started, the rest of the current stream, the docs yielded so far. -/
 
+-- RUST graph/src/index/falkordb/docs.rs `<DistinctIter as Iterator>::next` [PROVEN] Rows.lean distinctGo/distinctRem: distinctGo_spec, distinctIter_next_spec (yields the first not-yet-yielded doc and leaves the rest; None only when nothing is left); drained = distinctDocs (Query.lean distinctDocs_mem); #3738 dedupe flag (DistinctDisjoint.lean distinctGoD): distinctGoD_true (dedupe on = distinctGo), distinctGoD_false_spec (dedupe off: the chained streams, nothing remembered), chainRem_disjoint
 /-- `DistinctIter::next`'s loop (`numeric.rs`), with a fuel that every iteration spends (each one
     consumes a doc of the current stream or starts a stream, so it terminates). -/
 def distinctGo : Nat → List Nat → List (List Nat) → List Nat →
@@ -291,9 +292,11 @@ theorem distinctRem_initial (streams : List (List Nat)) : distinctRem [] [] [] =
 
 /-! ## What the builder asks of a version (`versioned.rs`) -/
 
+-- RUST graph/src/index/falkordb/versioned.rs `Graph::index_generation` [PROVEN] Rows.lean indexGeneration (the entry's generation and whether it is Building)
 /-- `Graph::index_generation` (`versioned.rs`): the entry's generation and whether it is `Building`. -/
 def indexGeneration (en : Option EN) : Option (Nat × Bool) := en.map (fun e => (e.generation, e.isBuilding))
 
+-- RUST graph/src/index/falkordb/versioned.rs `Graph::building_since` [PROVEN] Rows.lean buildingSince: buildingSince_iff (Building here, absent or another generation in `older`)
 /-- `Graph::building_since` (`versioned.rs`): the generation of an entry that is `Building` here and,
     in `older`, absent or another generation. -/
 def buildingSince (ours older : Option EN) : Option Nat :=
@@ -312,6 +315,7 @@ theorem buildingSince_iff (ours older : Option EN) (g : Nat) :
       by_cases hb : o.isBuilding = true <;> by_cases hg : t.generation = o.generation <;>
         simp [Option.filter, hb, hg] <;> omega
 
+-- RUST graph/src/index/falkordb/versioned.rs `Graph::indexes_to_build_since` [PROVEN] Rows.lean indexesToBuildSince: mem_indexesToBuildSince, indexesToBuildSince_idle
 /-- `Graph::indexes_to_build_since` (`versioned.rs`): the indexes `ours` holds `Building` that `older`
     does not hold as the same index, with their generations. -/
 def indexesToBuildSince {α : Type} (names : List α) (ours older : α → Option EN) : List (α × Nat) :=
@@ -335,6 +339,8 @@ theorem indexesToBuildSince_idle {α : Type} (names : List α) (ours older : α 
 
 /-! ## The accessors of the managed index and the builder's sizing -/
 
+-- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::is_ready` [PROVEN] FalkorDbIndex.isReady (Rows.lean): isReady_iff, isReady_readyNumeric
+-- RUST graph/src/graph/graph.rs `Graph::native_column_ready` [PROVEN] FalkorDbIndex.isReady (Rows.lean, returns is_ready; the BuildingIndexPlan record is a counter no theorem reads, #4133): isReady_iff, isReady_readyNumeric
 /-- `FalkorDbIndex::is_ready` (`falkordb_index.rs`): the column exists and is not `Building`. -/
 def FalkorDbIndex.isReady (x : FalkorDbIndex) (e : EntityType) (l a : String) : Bool :=
   (x.entry e l a).any (fun en => !en.isBuilding)
@@ -352,6 +358,7 @@ theorem isReady_readyNumeric (x : FalkorDbIndex) (e : EntityType) (l a : String)
   | none => simp
   | some en => cases hb : en.isBuilding <;> simp [hb]
 
+-- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::has_building_columns` [PROVEN] FalkorDbIndex.hasBuildingColumns (Rows.lean): hasBuildingColumns_iff
 /-- `FalkorDbIndex::has_building_columns` (`falkordb_index.rs`): some column of either kind is
     `Building`. -/
 def FalkorDbIndex.hasBuildingColumns (x : FalkorDbIndex) : Bool :=
@@ -367,6 +374,7 @@ theorem hasBuildingColumns_iff (x : FalkorDbIndex) :
 theorem column_is_numeric (x : FalkorDbIndex) (e : EntityType) (l a : String) :
     x.numeric e l a = (x.entry e l a).map (fun en => en.index.ix) := rfl
 
+-- RUST graph/src/index/falkordb/online_build.rs `Sizing::batch` [PROVEN] Rows.lean sizingBatch: sizingBatch_spec (read, between floor and limit)
 /-- `Sizing::batch` (`online_build.rs`): `read`, between `floor` and `limit`. -/
 def sizingBatch (floor read limit : Nat) : Nat := max (min read limit) floor
 
@@ -376,6 +384,7 @@ theorem sizingBatch_spec (floor read limit : Nat) :
   unfold sizingBatch
   refine ⟨by omega, by omega, by intro h1 h2; omega⟩
 
+-- RUST graph/src/index/falkordb/range.rs `RangeIndex::query` [PROVEN] NumericIndex.queryRange: queryRange_isSome_iff | SCOPE: numeric values only (strings are the tag kind, #3742: not modelled in the column) and only the shapes the numeric Selection.of serves; Rust also serves an OR with a range member and point queries, which this model declines (Scope.lean: numericOf_declines_string/_or_range/_point; the full Tag.ofFull answers them: ofFull_serves_*, but is not used by this row's theorems); a decline is a checked scan (scanOpH_declined)
 /-- `RangeIndex::query` (`range.rs`): `Selection::of(query).map(|s| self.lookup(s))`. -/
 def NumericIndex.queryRange (ix : NumericIndex) (q : IndexQuery) : Option (List Nat) :=
   (Selection.of q).map ix.lookupSel

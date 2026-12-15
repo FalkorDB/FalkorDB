@@ -9,6 +9,7 @@ namespace FalkorParserGrammar.C
 def fuelP {α} : P α := fun _ => .fuel
 @[simp] theorem run_fuelP {α} (s : PS) : (fuelP : P α) s = .fuel := rfl
 
+-- RUST graph/src/parser/cypher.rs `Parser::next_unnamed` [PROVEN] C.Pattern anonFresh (Alias.anon counter, counter+1); C.PatternG GOptVar.anon; C.ClausesNP np_anonFresh; C.ListGate cn_anonFresh
 /-- `Parser::next_unnamed` (cypher.rs, #3303): `Alias::Anon(anon_counter)`, then
 `anon_counter += 1`. The `u32` increment cannot overflow on any query Redis accepts (4·10⁹
 anonymous entities). -/
@@ -41,6 +42,7 @@ def propsP (o : Oracle) : P ET := do
   | .lbrace => o.pmap
   | _ => pure (leaf .map)
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_alias_or_unnamed` [PROVEN] C.Pattern aliasOr; C.PatternG optVar_sound (GOptVar); C.ClausesNP np_aliasOr; C.ListGate cn_aliasOr
 /-- `Parser::parse_alias_or_unnamed` (cypher.rs, #3303):
 `try_parse_ident().map_or_else(|| next_unnamed(), Alias::Named)`. -/
 def aliasOr : Option Nat → P Alias
@@ -57,6 +59,7 @@ def nodeP (o : Oracle) (F : Nat) : P (QNode Alias) := do
   tok .rparen
   pure ⟨alias, ls, attrs⟩
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_relationship_types` [PROVEN] C.Pattern typesP / C.ExprC2 spTypes (`:` alone no longer continues, #3300): C.PatternG typesP_sound, typesP_colon_refused, C.ExprC5 spTypes_sound, np_typesP, cn_typesP; PatternBugs type_colon_refused
 /-- The relationship-type list (`parse_relationship_types`, cypher.rs, #3300): a name, then
 while there is a `|` an optional `:` (the legacy `A|:B`) and another name. A bare `:` between
 two names (`A:B`) is not a separator: it is left for the caller (`detailP`), which accepts

@@ -19,6 +19,7 @@ variable {V : Type}
 
 def lm (g : G V) (l : Nat) : Mat := (g.labelMs[l]?).getD (Mat.empty 0 0)
 
+-- RUST graph/src/graph/graph.rs `Graph::label_matrices` [PROVEN] Labels.LabCons (labelMs projection)
 /-- The two label representations agree. -/
 def LabCons (g : G V) : Prop := ∀ n l, (n, n) ∈ (lm g l).ents ↔ (n, l) ∈ g.nodeLabels.ents
 
@@ -119,6 +120,7 @@ theorem labDim_of_get (g : G V) (hd : LabDim g) (l : Nat) (m : Mat) (hm : g.labe
   have hmem : m ∈ g.labelMs := List.mem_of_getElem? hm
   exact ⟨(hd.2 m hmem).1, (hd.2 m hmem).2, by have := hd.1; omega⟩
 
+-- RUST graph/src/graph/graph.rs `Graph::set_node_labels_product` [PROVEN] Labels.setLabelsProduct_spec (premise LabDim: label matrices and the node×label matrix share the node_cap rows, one node×label column per label; a row beyond them is dropped, the `all_new = false` path) || the native index's staged `docs.native` (graph_writes, proofs/native_index) is staged beside the modelled effect and changes no graph structure modelled here || #4133 only narrows the RediSearch staging to Fulltext/Vector (has_redisearch_*): the abstract index predicate / unmodelled RediSearch docs
 /-- **`set_node_labels_product` keeps the label matrices and the node × label matrix in
 agreement**, and every `(id, label)` with `id` inside the matrices' rows is set. A row at or
 beyond them (`g.nodeLabels.nr`, the node capacity) is dropped, in all the matrices together.
@@ -175,6 +177,7 @@ theorem diag_mem (pairs : List (Nat × Nat)) (n l : Nat) :
   · rintro ⟨⟨a, b⟩, ⟨h, rfl⟩, rfl, -⟩; exact h
   · intro h; exact ⟨(n, l), ⟨h, rfl⟩, rfl, rfl⟩
 
+-- RUST graph/src/graph/graph.rs `Graph::set_nodes_labels_bulk` [PROVEN] Labels.setLabelsBulk_spec, setLabelsBulk_drops_out_of_bounds, addDiag_drops_out_of_bounds, label_write_at_row_20_dropped (premise LabDim: label matrices and the node×label matrix share the node_cap rows, one node×label column per label; a row beyond them is dropped) || the native index's staged `docs.native` (graph_writes, proofs/native_index) is staged beside the modelled effect and changes no graph structure modelled here || #4133 only narrows the RediSearch staging to Fulltext/Vector (has_redisearch_*): the abstract index predicate / unmodelled RediSearch docs
 /-- `set_nodes_labels_bulk` keeps the label matrices and the node × label matrix in agreement
 (premise `LabDim g`, see `LabDim`). -/
 theorem setLabelsBulk_spec (g : G V) (pairs : List (Nat × Nat)) (hc : LabCons g) (hd : LabDim g)
@@ -228,6 +231,7 @@ def removeLabels (g : G V) (pairs : List (Nat × Nat)) : G V :=
   { g with labelMs := g.labelMs.mapIdx (fun l m => { m with ents := m.ents.filter (fun p => !(p.1 = p.2 ∧ (p.1, l) ∈ pairs)) })
            nodeLabels := { g.nodeLabels with ents := g.nodeLabels.ents.filter (· ∉ pairs) } }
 
+-- RUST graph/src/graph/graph.rs `Graph::remove_nodes_labels` [PROVEN] Labels.removeLabels_spec || the native index's staged `docs.native` (graph_writes, proofs/native_index) is staged beside the modelled effect and changes no graph structure modelled here || #4133 only narrows the RediSearch staging to Fulltext/Vector (has_redisearch_*): the abstract index predicate / unmodelled RediSearch docs
 theorem removeLabels_spec (g : G V) (pairs : List (Nat × Nat)) (hc : LabCons g) :
     LabCons (removeLabels g pairs) ∧ ∀ p ∈ pairs, p ∉ (removeLabels g pairs).nodeLabels.ents := by
   refine ⟨fun n l => ?_, fun p hp => by simp [removeLabels, hp]⟩

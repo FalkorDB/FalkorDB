@@ -28,6 +28,7 @@ namespace IndexLayer.Leaf
 
 /-! ## `doc_le_bytes` -/
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/mod.rs `doc_le_bytes` [PROVEN] LeafAosD.docLeBytes: docLeBytes_spec (assert passes iff doc < 256^DOC_BYTES), docLeBytes_lossless, aosBuildD_some, aosBuildD_none
 /-- `doc_le_bytes::<D>(doc)` (`cow_btree/mod.rs`): `none` is the `assert!` panic. -/
 def docLeBytes (D d : Nat) : Option (List Nat) :=
   if ((le 8 d).drop D).all (· == 0) then some ((le 8 d).take D) else none
@@ -286,6 +287,7 @@ theorem admitted_fromPairs_roundtrip (D : Nat) (hD : docBytesAssert D = true) (p
     ∃ l, fromPairsD D ps = some l ∧ toPairsD D l = ps :=
   fromPairsD_roundtrip D ((isReadWidth_iff D).1 hD) ps hs hu hf hn
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/mod.rs `assert_leaf_params` [PROVEN] LEAF_MAX in 2..=256, is_read_width(DOC_BYTES): cow_btree Assert.constAssert; isReadWidth_iff, readWidth_admitted
 /-- The whole const assert of `CowBTree::{default,new,from_sorted}` (`mod.rs`; #2897 raised `BRANCH_MAX` to `>= 4`, #3285 gated `DOC_BYTES` with `is_read_width`). -/
 def constAssert (L B D : Nat) : Bool := 2 ≤ L && L ≤ 256 && 4 ≤ B && docBytesAssert D
 

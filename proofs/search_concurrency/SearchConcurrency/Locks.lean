@@ -111,6 +111,7 @@ def telemetryProg : List Op := [.acq gil, .acq registry, .rel registry, .rel gil
 /-- The #726 inversion that `escalate` exists to avoid: GIL while still reading. -/
 def badEscalateProg : List Op := [.acq graphR, .acq gil]
 
+-- RUST graph/src/locks.rs `WriteEscalation::upgrade_to_write` [PROVEN] Locks.all_programs_ordered/no_cycle (trait contract: escalation order); takes the fork as `&mut Graph` since #3578 (the host checks it: Session.checkFork); #4133 `shared` flag: shared=false may keep a concurrent writer on its read lock, then publish_concurrent: Locks.concurrent_writer_ordered, concurrent_writer_noReacquire
 theorem all_programs_ordered :
     okProg [] writerProg ∧ okProg [] inlineWriterProg ∧ okProg [] populateProg ∧
     okProg [] dropIndexBgProg ∧ okProg [] forkProg ∧ okProg [] telemetryProg := by decide
@@ -450,6 +451,7 @@ theorem never_stuck_3014 (max : Nat) (s : P3014) (hw : 0 < w)
   · simp [h] at h3
   · simp [h] at h4
 
+-- RUST src/graph_core.rs `query_mut` [PROVEN] Locks.main_never_blocks/never_stuck_3014/inv3014_step (admit + unbounded spawn, #3014); drain producer (send then CAS)
 /-- **The main thread never blocks**: with a command pending, dispatching it (admitted or
 rejected) is always enabled (the pre-#3014 model blocked on a full queue). -/
 theorem main_never_blocks (max : Nat) (s : P3014) (h : s.pending > 0) :

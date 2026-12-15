@@ -59,6 +59,7 @@ theorem spRange_sound (s : PS) mm s' (h : spRangeP s = .ok mm s') : GSpRange s m
       have key := GRangeBody.dots ga hd (hopP_sound _ _ _ h4)
       cases a <;> simpa [asU32_one] using GSpRange.star hs key
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_shortest_path_expr` [PROVEN] C.ExprC5 shortestP_sound (GShortest), C.ExprC4 np_shortestP, np_spFilterP; #3019 filter parsed by spFilterP ($p one token, {..} parse_map): C.ExprC2 shortestP_param_eof_err, shortestP_map_eof_err (W3-parser-1 fixed); hop casts `i as u32`: proofs/lexer hop_truncation_bug
 /-- **parse_shortest_path_expr is sound**: an accepted `shortestPath(...)`
 is the Neo4j `shortestPath` pattern with bound end nodes, at most one hop
 minimum and no relationship filter, and the tree records exactly its

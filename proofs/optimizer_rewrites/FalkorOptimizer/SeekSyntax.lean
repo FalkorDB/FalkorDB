@@ -53,10 +53,12 @@ def Tree.withParentL (par : Tag) : List Tree → List (Option Tag × Tag)
   | c :: cs => c.withParent (some par) ++ Tree.withParentL par cs
 end
 
+-- RUST graph/src/planner/optimizer/replace_cartesian_with_index_seek.rs `has_non_deterministic` [PROVEN] SeekSyntax.hasNonDet: hasNonDet_iff
 /-- `has_non_deterministic`: a `FuncInvocation` whose function is not deterministic. -/
 def hasNonDet (t : Tree) : Bool :=
   t.tags.any fun | .func false => true | _ => false
 
+-- RUST graph/src/planner/optimizer/replace_cartesian_with_index_seek.rs `may_fail` [PROVEN] SeekSyntax.mayFail: mayFail_iff; mayFail_noErr (an And-free expression it rejects raises no error)
 /-- `may_fail`: arithmetic, a call, an element access. -/
 def mayFail (t : Tree) : Bool :=
   t.tags.any fun
@@ -64,10 +66,12 @@ def mayFail (t : Tree) : Bool :=
     | .func _ => true
     | _ => false
 
+-- RUST graph/src/planner/optimizer/replace_cartesian_with_index_seek.rs `reads_node_bare` [PROVEN] SeekSyntax.readsBare: readsBare_iff, readsBare_examples
 /-- `reads_node_bare`: a `Variable(p)` node whose parent is not a `Property`. -/
 def readsBare (t : Tree) (p : Nat) : Bool :=
   (t.withParent none).any fun (par, tag) => tag == .variable p && !(par == some .property)
 
+-- RUST graph/src/planner/optimizer/mod.rs `conjuncts` [PROVEN] SeekSyntax.conjuncts: conjuncts_and, conjuncts_other, conjuncts_ne_nil
 /-- `conjuncts` (`optimizer/mod.rs`): the children of an `And`, else the expression itself. -/
 def conjuncts : Tree → List Tree
   | .node .and cs => cs
@@ -125,6 +129,7 @@ theorem conjuncts_ne_nil (t : Tree) (h : t ≠ .node .and []) : conjuncts t ≠ 
 
 /-! ### `min_label_count` -/
 
+-- RUST graph/src/planner/optimizer/mod.rs `min_label_count` [PROVEN] SeekSyntax.minLabelCount: minLabelCount_none, minLabelCount_spec
 /-- `min_label_count`: the node count of the smallest of the node's labels. -/
 def minLabelCount (labels : List Nat) (count : Nat → Nat) : Option Nat :=
   (labels.map count).min?
@@ -144,6 +149,22 @@ theorem minLabelCount_spec (labels : List Nat) (count : Nat → Nat) (m : Nat)
 
 /-! ### The `may_fail` guard: no error from an `And`-free expression it rejects -/
 
+-- RUST graph/src/planner/optimizer/reduce_bound_edge.rs `tests::optimized_plan` [NOT COVERED] TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
+-- RUST graph/src/planner/optimizer/reduce_bound_edge.rs `tests::bound_edges` [NOT COVERED] TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
+-- RUST graph/src/planner/optimizer/reduce_bound_edge.rs `tests::unread_edge_is_not_bound` [NOT COVERED] TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
+-- RUST graph/src/planner/optimizer/reduce_bound_edge.rs `tests::named_but_unread_edge_is_not_bound` [NOT COVERED] TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
+-- RUST graph/src/planner/optimizer/reduce_bound_edge.rs `tests::returned_edge_is_bound` [NOT COVERED] TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
+-- RUST graph/src/planner/optimizer/reduce_bound_edge.rs `tests::filtered_edge_is_bound` [NOT COVERED] TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
+-- RUST graph/src/planner/optimizer/reduce_bound_edge.rs `tests::deleted_edge_is_bound` [NOT COVERED] TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
+-- RUST graph/src/planner/optimizer/reduce_bound_edge.rs `tests::anonymous_edge_in_a_named_path_is_bound` [NOT COVERED] TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
+-- RUST graph/src/planner/optimizer/reduce_bound_edge.rs `tests::edge_read_after_a_with_barrier_is_bound` [NOT COVERED] TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
+-- RUST graph/src/planner/optimizer/reduce_bound_edge.rs `tests::optional_traverse_keeps_the_distinction` [NOT COVERED] TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
+-- RUST graph/src/planner/optimizer/reduce_var_len_path.rs `tests::optimized_varlen_plan` [NOT COVERED] TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
+-- RUST graph/src/planner/optimizer/reduce_var_len_path.rs `tests::emit_paths` [NOT COVERED] TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
+-- RUST graph/src/planner/optimizer/reduce_var_len_path.rs `tests::has_value_hash_join` [NOT COVERED] TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
+-- RUST graph/src/planner/optimizer/reduce_var_len_path.rs `tests::absorbed_edge_filter_lets_unused_path_be_skipped` [NOT COVERED] TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
+-- RUST graph/src/planner/optimizer/reduce_var_len_path.rs `tests::consumed_path_is_kept_despite_absorption` [NOT COVERED] TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
+-- RUST graph/src/planner/optimizer/reduce_var_len_path.rs `tests::path_consumed_through_value_hash_join_is_kept` [NOT COVERED] TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
 /-- The tag tree of an `Expr` (`Basic`): subtraction, division and `^` are the failing arithmetic. -/
 def shape : Expr → Tree
   | .lit _ => .node .other []

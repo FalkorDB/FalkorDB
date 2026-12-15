@@ -119,6 +119,7 @@ structure Inv (v : VM) : Prop where
 theorem Inv.dp_dm {v : VM} (h : Inv v) : ∀ p, p ∈ v.dp → p ∉ v.dm :=
   fun p hp hm => h.dp_m p hp (h.dm_m p hm)
 
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `VersionedMatrix::new` [PROVEN] VM.empty: inv_empty, run_from_empty
 /-- The empty matrix `VersionedMatrix::new` (:1057). -/
 def empty (r c : Nat) : VM := ⟨[], [], [], r, c, none⟩
 
@@ -139,6 +140,7 @@ def fold (v : VM) (fdp fdm : Bool) : VM :=
     dp := if fdp then [] else v.dp
     dm := if fdm then [] else v.dm }
 
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `VersionedMatrix::flush` [PROVEN] flush/fold: flush_inv, flush_eff, flush_flush, fold_eff (the (true,true) fold is the model of eWiseAdd<!dm,replace> with the structural RSC mask since #3471; layers hold only true, so valued = structural)
 /-- `flush` (:1089): runs the armed fold, if any, and disarms. -/
 def flush (v : VM) : VM :=
   match v.armed with
@@ -152,6 +154,7 @@ def set (v : VM) (p : Pair) : VM :=
   let v := flush v
   if p ∈ v.m then { v with dm := del v.dm p } else { v with dp := ins v.dp p }
 
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `VersionedMatrix::remove` [PROVEN] remove: remove_inv, remove_eff, remove_set_committed
 /-- `remove` (:977). Reads only the committed base. -/
 def remove (v : VM) (p : Pair) : VM :=
   let v := flush v
@@ -169,6 +172,7 @@ def setEach (v : VM) : List Pair → VM
   | [] => v
   | p :: ps => setEach (set v p) ps
 
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `VersionedMatrix::set_all` [PROVEN] setAll/setAllFast/setEach: setAll_inv_eff, setAllFast_inv_eff, setAll_new_contract_needed
 /-- `set_all::<NEW>` (:1250). -/
 def setAll (NEW : Bool) (v : VM) (es : List Pair) : VM :=
   let v := flush v
@@ -177,6 +181,7 @@ def setAll (NEW : Bool) (v : VM) (es : List Pair) : VM :=
 def product (rows cols : List Nat) : List Pair :=
   rows.flatMap (fun i => cols.map (fun j => (i, j)))
 
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `VersionedMatrix::set_product` [PROVEN] setProduct: setProduct_inv_eff
 /-- `set_product::<NEW>` (:1201). The fast path is one `GrB_assign` of the
 product into `dp` (`Delta::insert_product`, :577) — the same layer effect as
 inserting every product pair. -/
@@ -186,6 +191,7 @@ def setProduct (NEW : Bool) (v : VM) (rows cols : List Nat) : VM :=
   if !NEW || v.dm ≠ [] then setAll NEW v (product rows cols)
   else (product rows cols).foldl (fun w p => { w with dp := ins w.dp p }) v
 
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `VersionedMatrix::remove_mask` [PROVEN] removeMask: removeMask_inv_eff
 /-- `remove_mask` (:996): `dm<mask> = mask ∩ m` (existing tombstones kept),
 then `dp &= ¬mask`. -/
 def removeMask (v : VM) (mask : List Pair) : VM :=
@@ -217,6 +223,8 @@ write policy decided — any pair of booleans. -/
 def dup (v : VM) (a b : Bool) : VM :=
   { v with armed := if a || b then some (a, b) else none }
 
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `VersionedMatrix::fold_latched` [PROVEN] foldNow: fold_eff, step_repr
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `VersionedMatrix::fold_oversized` [PROVEN] foldNow: fold_eff, step_repr
 /-- `fold_latched` (:1146) / `fold_oversized` (:1170): arm some decision
 and flush immediately. -/
 def foldNow (v : VM) (a b : Bool) : VM := flush { v with armed := some (a, b) }
@@ -235,6 +243,8 @@ inductive Op where
   | flush
   | wait
 
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `Delta::resize` [PROVEN] VMDelta.resize: resize_rowsOk, resize_count
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `VersionedMatrix::resize` [PROVEN] resize (grow/shrink): grow_inv_eff, shrink_inv_eff
 /-- `resize` dispatch (:858): shrink if either dimension shrinks. -/
 def resize (v : VM) (r c : Nat) : VM :=
   if r < v.nrows ∨ c < v.ncols then shrink v r c else grow v r c

@@ -6,6 +6,7 @@ namespace CartVhj
 
 /-! ## The odometer (cartesian_product.rs) -/
 
+-- RUST graph/src/runtime/ops/cartesian_product.rs `RightSide::advance` [PROVEN] CartVhj.adv (odometer): adv_valid, adv_wrap, orbit_valid, allTuples_mem, allTuples_length
 /-- Rightmost position first: increment; if it overflows, reset to 0 and carry left.
 `true` = a new combination was reached; `false` = wrapped (all zeros again). -/
 def adv : List Nat → List Nat → List Nat × Bool
@@ -160,8 +161,11 @@ structure RS where
   lens : List Nat
   cursor : List Nat
 
+-- RUST graph/src/runtime/ops/cartesian_product.rs `RightSide::new` [PROVEN] CartVhj.rsNew: rs_spec
 def rsNew (lens : List Nat) : RS := ⟨lens, zeros lens⟩
+-- RUST graph/src/runtime/ops/cartesian_product.rs `RightSide::is_empty` [PROVEN] CartVhj.rsEmpty: rs_spec
 def rsEmpty (r : RS) : Bool := r.lens.any (· == 0)
+-- RUST graph/src/runtime/ops/cartesian_product.rs `RightSide::rewind` [PROVEN] CartVhj.rewind: rs_spec
 def rewind (r : RS) : RS := { r with cursor := zeros r.lens }
 
 theorem rs_spec (lens : List Nat) (r : RS) :
@@ -181,12 +185,14 @@ structure CpSt (C R B : Type) where
   leftBatch : Option B
   leftPos : Nat
 
+-- RUST graph/src/runtime/ops/cartesian_product.rs `CartesianProductOp::new` [PROVEN] CartVhj.CpSt.new: cpNew_spec
 def CpSt.new {C R B : Type} (child : C) (rights : List R) : CpSt C R B := ⟨child, rights, none, none, 0⟩
 
 theorem cpNew_spec {C R B : Type} (c : C) (rs : List R) :
     (CpSt.new c rs : CpSt C R B).right = none ∧ (CpSt.new c rs : CpSt C R B).leftBatch = none ∧
     (CpSt.new c rs : CpSt C R B).leftPos = 0 := ⟨rfl, rfl, rfl⟩
 
+-- RUST graph/src/runtime/ops/cartesian_product.rs `CartesianProductOp::materialize_right` [PROVEN] CartVhj.materialize: materialize_ok
 /-- `materialize_right` (:144): drain each right child fully, concatenating its batches; the
 first error aborts. A branch = its stream of row lists. -/
 def materialize {R : Type} : List (List (Except String (List R))) → Except String (List (List R))
@@ -212,6 +218,7 @@ theorem materialize_ok {R : Type} (brs : List (List (List R))) :
     simp only [List.map_cons, materialize, bind, Except.bind]
     rw [this, ih]; simp [pure, Except.pure]
 
+-- RUST graph/src/runtime/ops/cartesian_product.rs `<CartesianProductOp as Iterator>::next` [PROVEN] CartVhj.cpRows (+ Columnar.BB.pushPlanned): cpRows_length, orbit_valid
 /-- `next` (:162): every left row (in order) paired with every right combination in odometer
 order, the merge taking each slot from the last right that binds it. -/
 def cpRows {L R O : Type} (merge : L → List R → O) (lefts : List L) (branches : List (List R))
@@ -236,6 +243,7 @@ inductive K where
   | float (f : Int) (exact : Bool)   -- `exact` = the float is an integer value `f`
   | other (tag : Nat)
 
+-- RUST graph/src/runtime/ops/value_hash_join.rs `key_as_i64` [PROVEN] CartVhj.keyAsI64: keyAsI64_spec (W2-rewrites-3: exact-int keying vs `=`; the cast saturates, so Float(2^63) keys as i64::MAX)
 /-- value_hash_join.rs `key_as_i64`: ints as is; a float `f` through `*f as i64`, kept when
 `n as f64 == *f`. `.float f true` is an f64 whose value is the integer `f`, so `f` is
 f64-representable: inside the i64 range the cast is exact, and outside it saturates. The
@@ -263,6 +271,7 @@ says they should. -/
 theorem keyAsI64_float_2pow63_joins_i64max :
     keyAsI64 (.float (2 ^ 63) true) = keyAsI64 (.int (2 ^ 63 - 1)) := by decide
 
+-- RUST graph/src/runtime/ops/value_hash_join.rs `keys_match` [PROVEN] CartVhj.keysMatch: keysMatch_spec
 /-- value_hash_join.rs: equal AND not disjoint-or-null (`cv` = `compare_value`). -/
 def keysMatch (cv : K → K → Ordering × Bool) (a b : K) : Bool := (cv a b).1 == .eq && !(cv a b).2
 
@@ -270,6 +279,7 @@ theorem keysMatch_spec (cv : K → K → Ordering × Bool) (a b : K) :
     keysMatch cv a b = true ↔ (cv a b).1 = .eq ∧ (cv a b).2 = false := by
   simp [keysMatch]
 
+-- RUST graph/src/runtime/ops/value_hash_join.rs `hash_value` [PROVEN] CartVhj.hashValue: hashValue_det
 /-- value_hash_join.rs: the seeded hasher — any function of the key. -/
 def hashValue (h : K → Nat) (k : K) : Nat := h k
 
@@ -282,6 +292,7 @@ def addRef (cv : K → K → Ordering × Bool) (key : K) (slot : Nat) : List (K 
   | [] => [(key, [slot])]
   | (k, rs) :: es => if keysMatch cv k key then (k, rs ++ [slot]) :: es else (k, rs) :: addRef cv key slot es
 
+-- RUST graph/src/runtime/ops/value_hash_join.rs `insert_value` [PROVEN] CartVhj.insertValue/addRef: insertValue_spec, probe_insert_fresh
 /-- value_hash_join.rs: never-equal keys (null, NaN) are skipped. -/
 def insertValue (cv : K → K → Ordering × Bool) (h : K → Nat) (neverEq : K → Bool) (t : VT) (key : K)
     (slot : Nat) : VT :=
@@ -311,6 +322,7 @@ abbrev IT := Int → List Nat
 
 def intInsert (t : IT) (n : Int) (s : Nat) : IT := fun m => if m = n then t m ++ [s] else t m
 
+-- RUST graph/src/runtime/ops/value_hash_join.rs `promote_int_table` [PROVEN] CartVhj.promote: promote_bucket
 /-- `promote_int_table` (:196): every integer key `n` (the drained domain `dom`) is re-keyed as
 `Value::Int(n)` into its hash bucket with its refs intact. -/
 def promote (h : K → Nat) (dom : List Int) (it : IT) : VT :=
@@ -336,6 +348,7 @@ inductive JT where
   | int (t : IT) (dom : List Int)
   | value (t : VT) (dom : List Nat)
 
+-- RUST graph/src/runtime/ops/value_hash_join.rs `JoinHashTable::is_empty` [PROVEN] CartVhj.jtEmpty: jtEmpty_spec
 /-- value_hash_join.rs (`dom` = the occupied keys / buckets). -/
 def jtEmpty : JT → Bool
   | .int _ dom => dom.isEmpty
@@ -344,6 +357,7 @@ def jtEmpty : JT → Bool
 theorem jtEmpty_spec (t : IT) (v : VT) (d : List Int) (e : List Nat) :
     jtEmpty (.int t d) = d.isEmpty ∧ jtEmpty (.value v e) = e.isEmpty := ⟨rfl, rfl⟩
 
+-- RUST graph/src/runtime/ops/value_hash_join.rs `ValueHashJoinOp::build_hash_table` [PROVEN] CartVhj.build/buildPO: build_int, build_append, buildPO_origin (one table per origin_row, #3035), buildPO_single, buildPO_int_probe
 /-- One origin's table in `build_hash_table` (:266-344), over the right rows' evaluated keys (`none` = null, skipped):
 start on the integer table; the first key that is not integer-valued promotes it and switches
 to the value table for the rest. -/
@@ -386,6 +400,7 @@ theorem build_int (cv : K → K → Ordering × Bool) (h : K → Nat) (ne : K �
       · have : ¬ m = n := fun x => e x.symm
         simp [intInsert, e, hm, this]
 
+-- RUST graph/src/runtime/ops/value_hash_join.rs `ValueHashJoinOp::fill_matches` [PROVEN] CartVhj.fillMatches/fillMatchesPO/probe: fillMatches_int, fillMatches_absent, probe_insert_fresh, buildPO_int_probe
 /-- `fill_matches` (:352), once the origin's table is found: integer table probes `key_as_i64(key)` (a non-integer key finds
 nothing); value table probes the key's bucket by `keys_match`. -/
 def fillMatches (cv : K → K → Ordering × Bool) (h : K → Nat) : JT → K → List Nat
@@ -412,11 +427,13 @@ structure VhjSt where
   matchPos : Nat
   found : List Nat
 
+-- RUST graph/src/runtime/ops/value_hash_join.rs `ValueHashJoinOp::new` [PROVEN] CartVhj.VhjSt.new: vhjNew_spec (per_origin starts false, #3035)
 def VhjSt.new : VhjSt := ⟨none, false, 0, 0, []⟩
 
 theorem vhjNew_spec : VhjSt.new.built = none ∧ VhjSt.new.leftPos = 0 ∧ VhjSt.new.found = [] ∧
     VhjSt.new.perOrigin = false := ⟨rfl, rfl, rfl, rfl⟩
 
+-- RUST graph/src/runtime/ops/value_hash_join.rs `<ValueHashJoinOp as Iterator>::next` [PROVEN] CartVhj.vhjRows/vhjRowsPO: vhjRows_spec, vhjRowsPO_spec, vhjRowsPO_single
 /-- `next` (:398), on one table: an empty table ends the stream at once; otherwise each left row (in
 order) with a non-null key yields one merged row per matching right row, in the table's ref
 order (batches of `BATCH_SIZE`, the row stream is what is modelled). -/

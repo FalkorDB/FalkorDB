@@ -14,6 +14,7 @@ flag is the second component of the result. -/
 def withoutPC {α} (outer : Option Nat) (place : Nat) (parse : Option Nat → α × Option Nat) :
     α × Option Nat := ((parse (some place)).1, outer)
 
+-- RUST graph/src/parser/cypher.rs `Parser::without_pattern_comprehensions` [PROVEN] C.ExprC2 withoutPC_spec (flag restored)
 theorem withoutPC_spec {α} (outer : Option Nat) (place : Nat) (parse : Option Nat → α × Option Nat) :
     (withoutPC outer place parse).1 = (parse (some place)).1 ∧ (withoutPC outer place parse).2 = outer :=
   ⟨rfl, rfl⟩
@@ -24,6 +25,7 @@ def rejectForbidden (flag : Option Nat) : Except Nat Unit :=
   | some place => .error place
   | none => .ok ()
 
+-- RUST graph/src/parser/cypher.rs `Parser::reject_forbidden_pattern_comprehension` [PROVEN] C.ExprC2 rejectForbidden_spec
 theorem rejectForbidden_spec (flag : Option Nat) :
     rejectForbidden flag = .ok () ↔ flag = none := by
   cases flag <;> simp [rejectForbidden]
@@ -31,6 +33,7 @@ theorem rejectForbidden_spec (flag : Option Nat) :
 /-- `reject_aggregate` (cypher.rs). -/
 def rejectAggregate (t : ET) : P Unit := if (aggName t).isSome then fail else pure ()
 
+-- RUST graph/src/parser/cypher.rs `Parser::reject_aggregate` [PROVEN] C.ExprC2 rejectAggregate_spec
 theorem rejectAggregate_spec (t : ET) (s : PS) :
     (rejectAggregate t s = .ok () s ↔ ¬ HasAgg t) ∧ rejectAggregate t s ≠ .panic := by
   unfold rejectAggregate
@@ -46,6 +49,7 @@ def inlineErr (isUnknownFn : String → Bool) (msg : String) (r : Except String 
   | .ok t => .ok t
   | .error e => .error (if isUnknownFn e then e else msg)
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_inline_properties` [PROVEN] C.ExprC2 inlineErr_spec; C.PatternG propsP_sound
 theorem inlineErr_spec (u : String → Bool) (msg : String) (r : Except String ET) :
     (∀ t, r = .ok t → inlineErr u msg r = .ok t) ∧
     (∀ e, r = .error e → inlineErr u msg r = .error (if u e then e else msg)) := by
@@ -126,6 +130,7 @@ def listLitRest (o : Oracle) (F : Nat) (forb : Bool) (saved : PS) : P (ET × Boo
       let rb ← opt .rbrack
       pure (leaf .list, !rb)
 
+-- RUST graph/src/parser/cypher.rs `Parser::list_has_top_level_pipe` [PROVEN] C.ExprC2 pipeScan; C.ListGate pipeScan_exact/pipeScan_exact0 (= kind-matched bracket stack on well-bracketed input), pipeScan_mismatch, patCompP_pipe
 /-- `list_has_top_level_pipe` (cypher.rs, #3104), on the tokens
 after the `[`: one counter `open` for all three bracket kinds; a `|` at
 `open = 0` is `true`, a `,` there or a closer that would take `open` below 0

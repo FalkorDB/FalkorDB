@@ -38,6 +38,7 @@ inductive GPatComp (F : Nat) : PS → ET → Bool → PS → Prop
       s3.cur = .pipe → o.pe false s3.adv = .ok res s4 → s4.cur = .rbrack →
       GPatComp F s (.node .patComp [cond, res]) g.2 s4.adv
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_pattern_comprehension` [PROVEN] C.ExprC3 patCompP_sound (GPatComp/GPcChain), C.ExprC4 np_patCompP
 theorem patCompP_sound (F : Nat) (pv : Option Nat) (s : PS) t rep s' (h : patCompP o F pv s = .ok (t, rep) s') :
     GPatComp o F s t rep s' := by
   unfold patCompP at h
@@ -88,6 +89,7 @@ theorem rejectAggregate_ok {t : ET} {s u s'} (h : rejectAggregate t s = .ok u s'
   · simp at h
   · obtain ⟨_, rfl⟩ := pure_ok h; exact ⟨‹_›, rfl⟩
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_list_literal_or_comprehension` [PROVEN] C.ExprC3 listLitP_sound (GBracket; merged #3104 model with gate + memo, any memo answer), C.ExprC4 np_listLitP; C.ListGate listLitP_eq_ungated (= pre-#3104 parse, CONDITIONAL on Oracle.Bal + MemoSound; Oracle.Bal no longer refuted since #3041: fragment bounded_bal), memoRun_nodup, failed_attempts_linear; Model listLit_ok
 theorem listLitP_sound (F : Nat) (forb : Bool) (s : PS) r s' (h : listLitP o F forb s = .ok r s') :
     GBracket o F forb s r s' := by
   unfold listLitP at h

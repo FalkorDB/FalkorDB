@@ -113,12 +113,14 @@ namespace PendingIndexWrites
 def empty : PendingIndexWrites := ⟨[], []⟩
 /-- `is_empty`. -/
 def isEmpty (p : PendingIndexWrites) : Bool := p.nodes.isEmpty && p.edges.isEmpty
+-- RUST graph/src/index/falkordb/pending_writes.rs `PendingIndexWrites::drain` [PROVEN] PendingIndexWrites.drain: drain_spec
 /-- `drain`: the entity's columns, leaving that side empty. -/
 def drain (p : PendingIndexWrites) : EntityType → ColumnWrites × PendingIndexWrites
   | .node => (p.nodes, { p with nodes := [] })
   | .relationship => (p.edges, { p with edges := [] })
 /-- `clear`. -/
 def clear (_p : PendingIndexWrites) : PendingIndexWrites := ⟨[], []⟩
+-- RUST graph/src/index/falkordb/pending_writes.rs `PendingIndexWrites::extend` [PROVEN] PendingIndexWrites.extend/pushWrite: extend_log, extend_isSome, hmGet_pushWrite
 /-- `extend`. -/
 def extend (p : PendingIndexWrites) (c : IndexChanges) : PendingIndexWrites :=
   match c.entity with
@@ -152,6 +154,7 @@ theorem lwwGo_sublist : ∀ (s : List IndexWrite), (lwwGo s).Sublist s
     · exact (lwwGo_sublist (w' :: r)).cons _
     · exact (lwwGo_sublist (w' :: r)).cons₂ _
 
+-- RUST graph/src/index/falkordb/pending_writes.rs `last_write_wins` [PROVEN] lastWriteWins (stable mergeSort): sortLog_filter, lwwGo_spec, lastWriteWins_spec, set_then_delete; #3738 (kind, ColumnKey, id) order (Tag.lean): lastWriteWinsT_spec, lwwGoT_spec, sortLogT_filter, string_last_change_wins
 /-- `last_write_wins(log, removes, adds)`: both outputs cleared first, then filled.
     Returns `(sorted log, removes, adds)`. -/
 def lastWriteWins (log : List IndexWrite) (_removes _adds : EncodedTuples) :
@@ -438,6 +441,7 @@ def stateLog (state : BuildState) (place : Nat → Option BuildCursor) (log : Li
 theorem stateLog_ready (place : Nat → Option BuildCursor) (log : List IndexWrite) :
     stateLog .ready place log = log := rfl
 
+-- RUST graph/src/index/falkordb/falkordb_index.rs `<IndexColumn as VersionedIndex>::writer_record` [PROVEN] IndexColumn.writerRecord/stateLog: writerRecord_eq_sequential, writerRecord_ready, stateLog_removes, stateLog_adds, stateLog_sublist, building_reuse_removed (+ collapse_first_would_keep, ready_reuse_kept); #3567 also records every change's id in `Written::by_this_version`: Rebase.writerRecord_proj (the old model is its projection), writerRecord_records
 /-- `IndexColumn::writer_record` (`falkordb_index.rs`): drop what the state excludes, collapse
     to each tuple's last change (`last_write_wins`), **remove** what ended removed then **add** what
     ended added, one batched tree op each (per tree). Returns the column and the two (sorted) buffers. -/
@@ -450,6 +454,7 @@ def IndexColumn.writerRecord (c : IndexColumn) (state : BuildState) (log : List 
   let (c, adds) := c.addEncoded ad
   (c, removes, adds)
 
+-- RUST graph/src/index/falkordb/versioned.rs `IndexEntry::writer_record` [PROVEN] IndexEntry.writerRecord (column at its own state, state kept): writerRecord_eq_sequential, applyWrites_state; #3567: Rebase.EN.writerRecord: writerRecord_proj, writerRecord_records, writerRecord_ready_state
 /-- `IndexEntry::writer_record` (`versioned.rs`): the column's `writer_record` at its state; the
     state itself is unchanged. -/
 def IndexEntry.writerRecord (en : IndexEntry) (log : List IndexWrite) (place : Nat → Option BuildCursor)
@@ -516,6 +521,7 @@ theorem writerRecord_ready (ix : NumericIndex) (hs : Sorted ix.tree) (ha : Sorte
     (IndexColumn.writerRecord (.numeric ix) .ready log place rm ad).1.ix = seqIndex ix log :=
   writerRecord_eq_sequential ix hs ha .ready log hwf place rm ad
 
+-- RUST graph/src/index/falkordb/versioned.rs `VersionedIndex::writer_record` [PROVEN] trait signature (its contract is stateLog_removes/stateLog_adds/building_reuse_removed); the IndexColumn impl: writerRecord_eq_sequential
 /-- **`Building` filter**: every removal stays (`retain` keeps every non-addition) ... -/
 theorem stateLog_removes (next : BuildCursor) (place : Nat → Option BuildCursor) (log : List IndexWrite)
     (w : IndexWrite) (hw : w ∈ log) (hr : w.add = false) : w ∈ stateLog (.building next) place log := by

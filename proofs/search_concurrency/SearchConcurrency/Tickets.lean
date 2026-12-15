@@ -132,6 +132,8 @@ deriving DecidableEq, Repr
 def setAt (l : List (List String)) (i : Nat) (f : List String → List String) : List (List String) :=
   l.modify i f
 
+-- RUST graph/src/index/indexer.rs `Indexer::ticket_pending_changes` [PROVEN] Tickets.batch >1 bail: never fires for a live worker on main (inv_batch)
+-- RUST graph/src/graph/graph.rs `populate_index_batch` [PROVEN] Tickets.batch; inv_batch, main_operational_complete
 /-- `populate_index_batch` for worker `i` over `nb` batches (graph.rs: `is_ticket_current`, pending check, exhausted/release). -/
 def batch (nb : Nat) (s : PState) (i : Nat) : PState :=
   match s.workers[i]? with
@@ -173,6 +175,7 @@ ticket: pending 1). -/
 def store (s : PState) (attr : String) : PState :=
   { s with fields := s.fields ++ [attr], slots := ⟨s.slots.gen + 1, 1, 0⟩ }
 
+-- RUST graph/src/graph/graph.rs `populate_owed_index` [PROVEN] Tickets.acquire (Ev.populate: the owed ticket, current fields): inv_populate, main_operational_complete, operational_complete_always; index_layer Meta.Ixr.registerDeferredFields_spec, owedPopulationSnapshot_spec; native-only fields: release_population_ticket (Slots.dec)
 /-- `populate_owed_index` since #3680: the owed population starts with the current field
 snapshot; its ticket was counted by `store`. -/
 def acquire (s : PState) : PState :=
@@ -188,6 +191,7 @@ inductive Ev
   | populate
   | batch (i : Nat)
 
+-- RUST graph/src/graph/graph.rs `Graph::publish_indexes` [PROVEN] Tickets.step .populate once per owed label (index_layer Meta.Ixr.changesSince_owed, changesSince_once, changesSince_same: no DDL, no change)
 def step (nb : Nat) (m : MState) : Ev → Option MState
   | .create a => some ⟨store m.p a, true⟩
   | .populate => if m.owed then some ⟨acquire m.p, false⟩ else none

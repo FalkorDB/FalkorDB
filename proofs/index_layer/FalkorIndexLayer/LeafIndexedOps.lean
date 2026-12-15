@@ -30,6 +30,7 @@ theorem ci_value (h : Hdr) (dv idx docs : List Nat) (ok : CIOk h dv idx docs) (s
     rd_chunk (le h.vw) h.vw (fun _ => le_length _ _) _ _ dv s (by rw [ok.dvlen]; exact hs) _ (by rw [header_len]),
     unle_le_of_lt _ _ (ok.dvfit _ (List.getElem_mem _))]
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/compact_indexed.rs `CompactIndexedLeaf::distinct_slot` [PROVEN] Leaf.distinctSlot_spec
 /-- **PROVEN** (`distinct_slot`): on a sorted distinct table, `Ok(s)` is the slot
 holding `key`, and `Err(s)` is the insertion point keeping the table sorted. -/
 theorem distinctSlot_spec (h : Hdr) (dv idx docs : List Nat) (ok : CIOk h dv idx docs) (hsort : Sorted dv)
@@ -199,6 +200,7 @@ theorem range_map_byte (b : List Nat) (off k : Nat) (g : Nat → Nat) (l : List 
   simp only [List.getElem_map, List.getElem_range, List.getElem_take]
   rw [hb j (by simp at h1; omega)]
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/compact_indexed.rs `CompactIndexedLeaf::splice_insert` [PROVEN] Leaf.ciInsert_spec (Ok and Err arms)
 /-- **PROVEN** (`splice_insert`): on a well-formed indexed page with a sorted
 distinct table, inserting `(key, doc)` at `pos` yields a page that reads back as
 the old entries with `(key, doc)` inserted at `pos` — through either arm: an
@@ -338,6 +340,7 @@ def ciRemove (b : List Nat) (pos : Nat) : List Nat :=
   header (n - 1) min vw dc dw ++ slice b 14 io ++ slice b io (io + pos) ++ slice b (io + pos + 1) (io + n) ++
     slice b docsOff (docsOff + pos * dw) ++ slice b (docsOff + (pos + 1) * dw) (docsOff + n * dw)
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/compact_indexed.rs `CompactIndexedLeaf::splice_remove` [PROVEN] Leaf.ciRemove_spec
 /-- **PROVEN** (`splice_remove`): the page reads back as the old entries minus
 entry `pos`. -/
 theorem ciRemove_spec (h : Hdr) (dv idx docs : List Nat) (ok : CIOk h dv idx docs) (hdcn : h.dc < h.n)

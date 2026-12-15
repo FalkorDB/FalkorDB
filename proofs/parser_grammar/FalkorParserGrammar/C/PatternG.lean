@@ -44,6 +44,7 @@ inductive GNode (o : Oracle) : PS → QNode Alias → PS → Prop
   | mk {s a s1 ls s2 m s3} : s.cur = .lparen → GOptVar s.adv a s1 → GLabels s1 [] ls s2 →
       GProps o s2 m s3 → s3.cur = .rparen → GNode o s ⟨a, ls, m⟩ s3.adv
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_labels` [PROVEN] C.PatternG labelsP_sound (GLabels); Model labels_np
 theorem labelsP_sound : ∀ (n : Nat) (acc : List Nat) (s : PS) out s',
     labelsP n acc s = .ok out s' → GLabels s acc out s'
   | 0, _, _, _, _, h => by simp [labelsP] at h
@@ -80,6 +81,7 @@ theorem optVar_sound {a : Option Nat} {s s1 s2 : PS} {al : Alias}
   · obtain ⟨rfl, rfl⟩ := pure_ok (show (pure (Alias.named v) : P Alias) s.adv = _ from h2); exact .named hv
   · simp only [aliasOr, anonFresh, R.ok.injEq] at h2; obtain ⟨rfl, rfl⟩ := h2; exact .anon hv
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_node_pattern` [PROVEN] C.PatternG nodeP_sound (GNode), np_nodeP
 /-- **parse_node_pattern is sound**: an accepted node pattern is an
 `oC_NodePattern` and the node built is the rule's. -/
 theorem nodeP_sound (o : Oracle) (F : Nat) (s : PS) n s' (h : nodeP o F s = .ok n s') :
@@ -248,6 +250,7 @@ theorem detailP_sound (o : Oracle) (F : Nat) (cl : CK) (s : PS) d s'
         exact .mk (optVar_sound h1 h2) (.inr ⟨hc3, typesP_sound _ _ _ _ _ h4⟩)
           (varLenP_sound _ _ _ h5) (propsP_sound o _ _ _ h6) hc
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_relationship_pattern` [PROVEN] C.PatternG relP_sound (GRel/GDetail/GTypes/GRange), np_relP; PatternBugs type_colon_refused (W4-parse-4 fixed by #3300); hop casts `i as u32`: proofs/lexer hop_truncation_bug
 /-- **parse_relationship_pattern is sound**: an accepted relationship
 pattern is an `oC_PatternElementChain` step (with `[:A:B]` as the only
 extension) and the relationship built is the rule's. -/

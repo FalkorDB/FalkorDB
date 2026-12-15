@@ -82,6 +82,7 @@ def toList : Nat → Node → List E
   | 0, .branch _ _ => []
   | h + 1, .branch _ cs => (cs.map (toList h)).flatten
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/node.rs `Node::min` [PROVEN] minOpt: minOpt_head; minE (pack_branches separators): minE_wf, minE_mem, WFb_narrow
 /-- `Node::min` (`node.rs`): first entry of the left spine's leaf. `none` is Rust's panic
     (`leaf.key(0)` on an empty page is an out-of-bounds slice). -/
 def minOpt : Nat → Node → Option E
@@ -91,14 +92,17 @@ def minOpt : Nat → Node → Option E
     | [] => none
     | c :: _ => minOpt h c
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/node.rs `Branch::child_index` [PROVEN] childIndex: childIndex_le, childIndex_cons, COK_route
 /-- `Branch::child_index` (`node.rs`): number of separators `<= x`. -/
 def childIndex (seps : List E) (x : E) : Nat := (seps.takeWhile (fun s => decide (s ≤ x))).length
 
 /-! ## Leaf operations (`leaf/mod.rs`) -/
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/mod.rs `Leaf::lower_bound_entry` [PROVEN] lowerBoundEntry: lbe_facts
 /-- `Leaf::lower_bound_entry` (`leaf/mod.rs`): first index with entry `>= x`. -/
 def lowerBoundEntry (es : List E) (x : E) : Nat := (es.takeWhile (fun e => decide (e < x))).length
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/mod.rs `Leaf::lower_bound` [PROVEN] lowerBound: seek_rest (via dropWhile_route), firstDocGo_spec
 /-- `Leaf::lower_bound` (`leaf/mod.rs`): first index with *key* `>= k` (range seek). -/
 def lowerBound (es : List E) (k : Nat) : Nat := (es.takeWhile (fun e => decide (keyOf e < k))).length
 
@@ -107,6 +111,7 @@ inductive LeafIns where
   | fit (es : List E)
   | split (l : List E) (sep : E) (r : List E)
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/mod.rs `Leaf::insert` [PROVEN] leafInsert: leafInsert_spec (list level)
 /-- `Leaf::insert` (`leaf/mod.rs`). Both the in-place splice arm (`count < LEAF_MAX`) and the
     rebuild arm produce `take pos ++ x :: drop pos`; only the split decision depends on the count. -/
 def leafInsert (c : Cfg) (es : List E) (x : E) : Option LeafIns :=
@@ -119,12 +124,15 @@ def leafInsert (c : Cfg) (es : List E) (x : E) : Option LeafIns :=
       let mid := ps.length / 2                -- line 419
       some (.split (ps.take mid) (ps.getD mid 0) (ps.drop mid))
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/mod.rs `Leaf::remove` [PROVEN] leafRemove: leafRemove_spec (list level)
 /-- `Leaf::remove` (`leaf/mod.rs`): the new page and the underflow flag `new_count < LEAF_MAX / 2`. -/
 def leafRemove (c : Cfg) (es : List E) (x : E) : Option (List E × Bool) :=
   let pos := lowerBoundEntry es x
   if es[pos]? = some x then some (delAt es pos, decide (es.length - 1 < c.L / 2))
   else none                                   -- absent (line 439)
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/mod.rs `merge_sorted` [PROVEN] mergeWalk: mergeWalk_spec (strictly sorted union, no longer than the two inputs combined); also PROVEN in proofs/index_layer (Leaf.mergeD_spec)
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/mod.rs `merge_walk` [PROVEN] mergeWalk: mergeWalk_spec (strictly sorted union, no longer than the two inputs combined); also PROVEN in proofs/index_layer
 /-- `merge_sorted` / `merge_walk` (`leaf/mod.rs`): two-pointer merge, left-biased on ties,
     dropping an output equal to the previous output. `last` is `out.last()` / `last`. -/
 def mergeWalk : Option E → List E → List E → List E
@@ -143,6 +151,7 @@ def chunks (n : Nat) (hn : 0 < n) : List α → List (List α)
 termination_by l => l.length
 decreasing_by simp only [List.length_drop, List.length_cons]; omega
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/mod.rs `Leaf::merge_batch` [PROVEN] mergeBatch (list level): applyBatch_chain leaf case (pieces non-empty, <= LEAF_MAX, = sorted union), chunks_spec'; bytes PROVEN in proofs/index_layer (Leaf.mergeBatch_spec)
 /-- `Leaf::merge_batch` (`leaf/mod.rs`). Every fast path (AoS `merge_walk`, compact `merge`,
     `block_copy_merge`) yields the merge-walk list; the slow path re-chunks it. -/
 def mergeBatch (c : Cfg) (es batch : List E) : List (List E) :=
@@ -151,6 +160,7 @@ def mergeBatch (c : Cfg) (es batch : List E) : List (List E) :=
 
 /-! ## Single insert (`node.rs`, `mod.rs`) -/
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/node.rs `Node::insert_one` [PROVEN] insertOne/insertFlag: insertOne_spec, insertFlag_spec, insertOne_shares_siblings; #3738 split hands back a list of right pages (Page.lean): insertOneR_eq, insertOneR_spec
 /-- `Node::insert_one`. Returns the replacement node and `Some (sep, right)` on a split. -/
 def insertOne (c : Cfg) : Nat → Node → E → Node × Option (E × Node)
   | _, .leaf es, x =>
@@ -173,6 +183,7 @@ def insertOne (c : Cfg) : Nat → Node → E → Node × Option (E × Node)
         (.branch ls.dropLast (cs'.take mid),                 -- line 365 (pop)
          some (ls.getLast?.getD 0, .branch (seps'.drop mid) (cs'.drop mid)))
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/mod.rs `PageTree::insert` [PROVEN] insert/insertRet: insert_spec, insertRet_spec (returned bool = tuple was absent), insertFlag_spec; #3738 root over the list of right pages (Page.lean): insertR_eq, insertR_spec; insert_api carries the PREMISE DocFits D x (the doc_le_bytes assert on an AoS leaf: a doc >= 2^(8*DOC_BYTES) may panic; DOC_BYTES = 8 always fits, docFits_eight)
 /-- `CowBTree::insert` (`mod.rs`; its returned `bool` is `insertFlag`, `Lookup.lean`). The ghost height grows by one on a root split. -/
 def insert (c : Cfg) (h : Nat) (root : Node) (x : E) : Node × Nat :=
   match insertOne c h root x with
@@ -186,6 +197,9 @@ inductive Combined where
   | one (n : Node)
   | two (l : Node) (sep : E) (r : Node)
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/node.rs `Node::combine` [PROVEN] combine: combine_spec, combine_good (two Good siblings), combine_content, combine_two_not_uf, combine_two_left_not_uf, combine_size_one, combine_size_two
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/page.rs `Page::combine` [PROVEN] Page::combine (trait): StrLeaf instance combine_spec (StrLeafPage)
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `<StrLeaf as Page>::combine` [PROVEN] combine: combine_spec (StrLeafPage)
 /-- `Node::combine` (`node.rs`). The AoS byte-concat arm (`aos_combine`, `node.rs`) splits at
     `count / 2` entries exactly like the generic arm, so both are this one definition. -/
 def combine (c : Cfg) (a : Node) (sep : E) (b : Node) : Combined :=
@@ -206,6 +220,7 @@ def combine (c : Cfg) (a : Node) (sep : E) (b : Node) : Combined :=
       .two (.branch ls.dropLast (cs.take mid)) (ls.getLast?.getD 0) (.branch (ss.drop mid) (cs.drop mid))
   | _, _ => .one a   -- `unreachable!` (node.rs): siblings are the same kind
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/node.rs `Branch::rebalance` [PROVEN] rebalance: rebalance_spec, rebalance_eq_cws
 /-- `Branch::rebalance` (`node.rs`) on the branch's `(seps, children)`; since #2278 its body is one
     `combine_with_sibling` step (`node.rs`, `rebalance_eq_cws` in `Batch.lean`). -/
 def rebalance (c : Cfg) (seps : List E) (cs : List Node) (ci : Nat) : List E × List Node :=
@@ -217,6 +232,7 @@ def rebalance (c : Cfg) (seps : List E) (cs : List Node) (ci : Nat) : List E × 
     | .one m => (delAt seps li, delAt (setAt cs li m) ri)        -- node.rs
     | .two l s r => (setAt seps li s, setAt (setAt cs li l) ri r) -- node.rs
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/node.rs `Node::remove_one` [PROVEN] removeOne: removeOne_shape, removeOne_mem, removeOne_some_mem, removeOne_flag, remove_spec
 /-- `Node::remove_one` (`node.rs`): `none` if absent, else the new node and its underflow flag. -/
 def removeOne (c : Cfg) : Nat → Node → E → Option (Node × Bool)
   | _, .leaf es, x =>
@@ -238,12 +254,14 @@ def collapse : Nat → Node → Node × Nat
   | h + 1, .branch _ [ch] => collapse h ch
   | h, n => (n, h)
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/mod.rs `PageTree::remove` [PROVEN] remove/removeRet: remove_spec, removeRet_spec, collapse_spec; Assert.remove_spec_asserted, removeRet_spec_asserted (4 <= BRANCH_MAX discharged by the #2897 const assert)
 /-- `CowBTree::remove` (`mod.rs`; its returned `bool` is `removeOne(..).isSome`, `Lookup.lean`). -/
 def remove (c : Cfg) (h : Nat) (root : Node) (x : E) : Node × Nat :=
   match removeOne c h root x with
   | none => (root, h)
   | some (n, _) => collapse h n
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/mod.rs `PageTree::is_empty` [PROVEN] isEmpty: isEmpty_iff (TreeWF -> (isEmpty n = true <-> toList = [])), emptyTree_isEmpty, WFb_nonroot_toList_ne_nil; BRANCH_MAX=3 (where it lied) is now rejected by the assert
 /-- `CowBTree::is_empty` (`mod.rs`). -/
 def isEmpty : Node → Bool
   | .leaf es => es.isEmpty
@@ -251,6 +269,7 @@ def isEmpty : Node → Bool
 
 /-! ## Bulk paths (`node.rs`; `mod.rs`) -/
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/node.rs `pack_branches` [PROVEN] packBranches: packBranches_chain (MinChain of >= 2 fragments -> shorter MinChain one level up, 2..=BRANCH_MAX children each, same entries), packBranches_head, minE_packBranches; contents also PROVEN in proofs/index_layer
 /-- `pack_branches` (`node.rs`): chunks of `BRANCH_MAX`, except a remainder of `BRANCH_MAX + 1`
     is split `BRANCH_MAX - 1` + `2`. Separators are `Node::min` of every non-first child
     (`getD 0` stands in for the panic of `minOpt = none`, tracked separately). `h` is the children's height. -/
@@ -266,6 +285,7 @@ decreasing_by
   simp only [List.length_drop]
   split <;> omega
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/node.rs `build_root` [PROVEN] buildRoot: buildRoot_wf (one well-formed node, same entries; fuel = fragment count suffices); contents also PROVEN in proofs/index_layer
 /-- `build_root` (`node.rs`): pack until one fragment remains (`fuel` bounds the loop; each round
     of `pack_branches` on `>= 2` fragments strictly shrinks the list, so `fuel = length` suffices).
     Returns the root and its height; the empty list becomes an empty leaf. -/
@@ -288,6 +308,7 @@ def route : List E → List Node → List E → List (Node × List E)
     let sl := rest.takeWhile (fun e => decide (e < upper))    -- lines 298-300
     (ch, sl) :: route seps.tail (c2 :: cs) (rest.drop sl.length)
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/node.rs `Node::apply_batch` [PROVEN] applyBatch/route: applyBatch_chain (MinChain of fragments = old ∪ batch), route_chain, mergeWalk_spec; route_keeps_all, route_routes_TOP, route_TOP_example (Bug 1 fixed by #2278)
 /-- `Node::apply_batch` (`node.rs`). Returns the fragments that replace this node (height `h`). -/
 def applyBatch (c : Cfg) : Nat → Node → List E → List Node
   | _, .leaf es, batch => (mergeBatch c es batch).map .leaf
@@ -297,6 +318,7 @@ def applyBatch (c : Cfg) : Nat → Node → List E → List Node
       (fun p => if p.2 = [] then [p.1] else applyBatch c h p.1 p.2)   -- lines 302-307
     packBranches c h newChildren                                      -- line 309
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/mod.rs `PageTree::insert_batch` [PROVEN] insertBatch: insertBatch_wf (keeps TreeWF; entries = old ∪ batch, strictly sorted), applyBatch_chain, buildRoot_wf; route fixed by #2278 (route_keeps_all, route_routes_TOP); Reachable_wf_asserted; contents also PROVEN in proofs/index_layer; the assert! (batch sorted, else panic) is the failure result insertBatchTree: insertBatchTree_unsorted, insertBatchTree_sorted, insertBatchTree_unsorted_example, Reachable_insertBatchTree; insertBatch_api (no panic) carries the PREMISE DocFits D on every batch entry (the doc_le_bytes assert, see ApiAssert.lean); insertBatch_wf keeps its SortedLe premise
 /-- `CowBTree::insert_batch` (`mod.rs`). -/
 def insertBatch (c : Cfg) (h : Nat) (root : Node) (batch : List E) : Node × Nat :=
   if batch = [] then (root, h)
@@ -304,6 +326,7 @@ def insertBatch (c : Cfg) (h : Nat) (root : Node) (batch : List E) : Node × Nat
     let frags := applyBatch c h root batch
     buildRoot c frags.length h frags
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/mod.rs `PageTree::from_sorted` [PROVEN] fromSorted (chunks + buildRoot): fromSorted_wf (TreeWF; contents = input), leafChain, chunks_spec', buildRoot_wf (InsertBatchWF.lean); under Assert.constAssert; bytes PROVEN in proofs/index_layer (asserted_fromSorted_contents); the assert! (input strictly sorted, else panic) is the failure result fromSortedTree: fromSortedTree_unsorted, fromSortedTree_sorted, fromSortedTree_unsorted_example, Reachable_fromSortedTree; fromSorted_api (no panic) carries the PREMISE DocFits D on every input entry (the doc_le_bytes assert, see ApiAssert.lean); fromSorted_wf keeps its Sorted premise
 /-- `CowBTree::from_sorted` (`mod.rs`). -/
 def fromSorted (c : Cfg) (pairs : List E) : Node × Nat :=
   if pairs = [] then (.leaf [], 0)
@@ -326,6 +349,7 @@ structure Cursor where
   pos : Nat
   hi : Nat
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/cursor.rs `RangeIter::set_leaf` [PROVEN] wholeOf: wholeOf_sound
 /-- `set_leaf`'s `whole` (`cursor.rs`). -/
 def wholeOf (es : List E) (hi : Nat) : Bool :=
   match es.getLast? with
@@ -340,11 +364,13 @@ def seek (lo : E) (loKey : Nat) : Nat → Node → List Frame → List Frame × 
     let i := childIndex seps lo
     seek lo loKey h (cs.getD i default) ((h, cs.drop (i + 1)) :: stk)
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/cursor.rs `RangeIter::new` [PROVEN] Cursor.new/seek: seek_rest, new_inv_rest
 /-- `RangeIter::new` (`cursor.rs`). -/
 def Cursor.new (h : Nat) (root : Node) (lo hi : Nat) : Cursor :=
   let (stk, es, pos) := seek (enc lo 0) lo h root []
   { stack := stk, leaf := some es, whole := wholeOf es hi, pos := pos, hi := hi }
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/cursor.rs `RangeIter::descend_left` [PROVEN] descendLeft: descendLeft_rest, descendLeft_weight
 /-- `descend_left` (`cursor.rs`). -/
 def descendLeft : Nat → Node → List Frame → List Frame × List E
   | _, .leaf es, stk => (stk, es)
@@ -354,6 +380,7 @@ def descendLeft : Nat → Node → List Frame → List Frame × List E
     | [] => (stk, [])
     | ch :: rest => descendLeft h ch ((h, rest) :: stk)
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `PageWriter::size` [PROVEN] PW.size: size_tuple, size_eq_finish (StrLeafWriter)
 /-- Node count, the termination measure of the cursor loop. -/
 def size : Nat → Node → Nat
   | _, .leaf _ => 1
@@ -363,6 +390,7 @@ def size : Nat → Node → Nat
 def frameWeight (f : Frame) : Nat := (f.2.map (size f.1)).sum
 def stackWeight (s : List Frame) : Nat := (s.map frameWeight).sum
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/cursor.rs `RangeIter::advance_leaf` [PROVEN] advanceLeaf: advanceLeaf_rest, advanceLeaf_weight
 /-- `advance_leaf` (`cursor.rs`): pop exhausted frames; descend the next sibling. -/
 def advanceLeaf : List Frame → Option (List Frame × List E)
   | [] => none
@@ -401,6 +429,7 @@ theorem advanceLeaf_weight (stk stk' : List Frame) (es : List E) :
       rw [hs] at this
       simp [stackWeight, frameWeight] at this ⊢; omega
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_cursor.rs `<StrRange<BRANCH_MAX> as Iterator>::next` [PROVEN] Cur.next: next_spec, range_yields (StrLeafCursor)
 /-- `Iterator::next` (`cursor.rs`): the yielded entry and the new cursor. The Rust yields
     `E::make(key, doc)` of it (`Extract.lean`: `Cursor.nextWith`, `nextWith_eq`). -/
 def Cursor.next (cur : Cursor) : Option (E × Cursor) :=
@@ -426,6 +455,7 @@ def Cursor.take : Nat → Cursor → List E
     | none => []
     | some (e, cur') => e :: Cursor.take n cur'
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/mod.rs `CowBTree::range` [PROVEN] range/rangeWith DocExtract: range_spec, rangeDocs_spec, range_empty; snapshot_isolated
 /-- `CowBTree::range(lo, hi)` collected (at most `n` results). -/
 def range (h : Nat) (root : Node) (lo hi n : Nat) : List E := (Cursor.new h root lo hi).take n
 

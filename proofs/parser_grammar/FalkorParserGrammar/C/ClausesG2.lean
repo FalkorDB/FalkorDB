@@ -112,6 +112,7 @@ inductive GSetItems : PS → List SetItem → List SetItem → PS → Prop
   | more {s acc it s1 out s'} : GSetItem o x s it s1 → s1.cur = .comma →
       GSetItems s1.adv (acc ++ [it]) out s' → GSetItems s acc out s'
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_set_items` [PROVEN] C.ClausesG2 setItems_sound (GSetItem/GTarget/GUpdate: nested target only after `(`), np_setItems; target and `.prop` chain through updateTargetP (#2900); Clauses.setTarget: set_bracket_paren_refused, setTarget_only_paren; Clauses.set_paren_needs_dot; C.set_bracket_target_refused, C.set_paren_target_refused (W4-parse-4 fixed by #3300: `expect_property_after_paren`); depth side: proofs/lexer updateTarget_bounded (#2900)
 theorem setItems_sound (hpp : o.PPRec) (F : Nat) : ∀ (n : Nat) acc (s : PS) out s',
     setItems o F n acc s = .ok out s' → GSetItems o CExt.rust s acc out s'
   | 0, _, _, _, _, h => by simp [setItems] at h
@@ -191,6 +192,7 @@ theorem setMore_sound (hpp : o.PPRec) (F : Nat) : ∀ (n : Nat) acc (s : PS) out
       peel h => is s2 h2
       exact .more rfl hk (setItems_sound o hpp F _ _ _ _ _ h2) (setMore_sound hpp F n _ _ _ _ h)
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_set_clause` [PROVEN] C.ClausesG2 setP_sound (GSetItems/GSetMore), np_setP
 theorem setP_sound (hpp : o.PPRec) (F : Nat) (s : PS) r s' (h : setP o F s = .ok r s') :
     ∃ is s1, GSetItems o CExt.rust s [] is s1 ∧ GSetMore o CExt.rust s1 is r s' := by
   unfold setP at h
@@ -209,6 +211,7 @@ inductive GRemoveItems : PS → List ET → List ET → PS → Prop
   | more {s acc it s1 out s'} : GRemoveItem o x s it s1 → s1.cur = .comma →
       GRemoveItems s1.adv (acc ++ [it]) out s' → GRemoveItems s acc out s'
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_remove_items` [PROVEN] C.ClausesG2 removeItems_sound (GRemoveItem, GUpdate), np_removeItems; C.set_bracket_target_refused (REMOVE [n).x refused); depth side: proofs/lexer updateTarget_bounded (#2900)
 theorem removeItems_sound (hpp : o.PPRec) (F : Nat) : ∀ (n : Nat) acc (s : PS) out s',
     removeItems o F n acc s = .ok out s' → GRemoveItems o CExt.rust s acc out s'
   | 0, _, _, _, _, h => by simp [removeItems] at h
@@ -266,6 +269,7 @@ theorem removeMore_sound (hpp : o.PPRec) (F : Nat) : ∀ (n : Nat) acc (s : PS) 
       peel h => is s2 h2
       exact .more rfl hk (removeItems_sound o hpp F _ _ _ _ _ h2) (removeMore_sound hpp F n _ _ _ _ h)
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_remove_clause` [PROVEN] C.ClausesG2 removeP_sound (GRemoveMore), np_removeP
 theorem removeP_sound (hpp : o.PPRec) (F : Nat) (s : PS) r s' (h : removeP o F s = .ok r s') :
     ∃ is s1, GRemoveItems o CExt.rust s [] is s1 ∧ GRemoveMore o CExt.rust s1 is r s' := by
   unfold removeP at h
@@ -321,6 +325,7 @@ theorem deleteMore_sound : ∀ (n : Nat) es d (s : PS) out s',
         exact .more rfl (.inr ⟨rfl, hk, hd, rfl⟩) gm ih
     · obtain ⟨rfl, rfl⟩ := pure_ok h; exact .done
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_delete_clause` [PROVEN] C.ClausesG2 deleteP_sound (GExprs1/GDelMore), np_deleteP; delete_detach_folded
 theorem deleteP_sound (n : Nat) (d : Bool) (s : PS) r s' (h : deleteP o n d s = .ok r s') :
     ∃ es s1, GExprs1 o s [] es s1 ∧ GDelMore o CExt.rust s1 es d r s' := by
   unfold deleteP at h
@@ -371,6 +376,7 @@ theorem mergeActions_sound (hpp : o.PPRec) (F : Nat) : ∀ (n : Nat) oc om (s : 
         exact .onMatch hon hm hs (setItems_sound o hpp F _ _ _ _ _ h5)
           (mergeActions_sound hpp F n _ _ _ _ _ h)
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_merge_clause` [PROVEN] C.ClausesG2 mergeP_sound (GMergeActions), np_mergeP
 theorem mergeP_sound (hpp : o.PPRec) (F : Nat) (s : PS) r s' (h : mergeP o F s = .ok r s') :
     ∃ p s1 a, GPat o Ext.rust GExt.rust .merge (QG.empty, []) s p s1 ∧
       GMergeActions o CExt.rust s1 [] [] a s' ∧ r = .merge p a.1 a.2 := by
@@ -380,6 +386,7 @@ theorem mergeP_sound (hpp : o.PPRec) (F : Nat) (s : PS) r s' (h : mergeP o F s =
   obtain ⟨rfl, rfl⟩ := pure_ok h
   exact ⟨p, s1, a, patternP_sound o F _ _ _ _ h1, mergeActions_sound o hpp F _ _ _ _ _ _ h2, rfl⟩
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_match_clause` [PROVEN] C.ClausesG2 matchP_sound, np_matchP
 theorem matchP_sound (F : Nat) (b : Bool) (s : PS) r s' (h : matchP o F b s = .ok r s') :
     ∃ p s1 f, GPat o Ext.rust GExt.rust .match_ (QG.empty, []) s p s1 ∧ GWhere o s1 f s' ∧
       r = .match_ p f b := by
@@ -389,6 +396,7 @@ theorem matchP_sound (F : Nat) (b : Bool) (s : PS) r s' (h : matchP o F b s = .o
   obtain ⟨rfl, rfl⟩ := pure_ok h
   exact ⟨p, s1, f, patternP_sound o F _ _ _ _ h1, whereP_sound o _ _ _ h2, rfl⟩
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_create_clause` [PROVEN] C.ClausesG2 createP_sound, np_createP
 theorem createP_sound (F : Nat) (s : PS) r s' (h : createP o F s = .ok r s') :
     ∃ p, GPat o Ext.rust GExt.rust .create (QG.empty, []) s p s' ∧ r = .create p := by
   unfold createP at h
@@ -458,6 +466,7 @@ inductive GReading : PS → IR → PS → Prop
   | unwind {s r s'} : s.cur = .kw .unwind → GUnwind o s.adv r s' → GReading s r s'
   | load {s r s'} : s.cur = .kw .load → GLoadCsv o s.adv r s' → GReading s r s'
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_reading_clasue` [PROVEN] C.ClausesG2 readingP_sound (GReading, no MATCH MATCH since #3060), C.ClausesNP readingP_np (unreachable! not reached); match_match_refused, reading_match_at_adv, load_csv_with_from_refused, no_load_with_from
 theorem readingP_sound (F : Nat) (s : PS) r s' (h : readingP o F s = .ok r s') :
     GReading o s r s' := by
   unfold readingP at h
@@ -535,6 +544,7 @@ inductive GDotted : PS → List Nat → List Nat → PS → Prop
   | cons {s acc v out s'} : s.cur = .dot → identAt s.adv = some v →
       GDotted s.adv.adv (acc ++ [v]) out s' → GDotted s acc out s'
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_dotted_ident` [PROVEN] C.ClausesG2 dottedP_sound (GDotted); Model dotted_np
 theorem dottedP_sound : ∀ (n : Nat) acc (s : PS) out s', dottedP n acc s = .ok out s' → GDotted s acc out s'
   | 0, _, _, _, _, h => by simp [dottedP] at h
   | n + 1, acc, s, out, s', h => by

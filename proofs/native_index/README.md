@@ -12,7 +12,7 @@ MATCH (p:Person) WHERE p.age = 42 RETURN p
 
 Since #2383 the index also serves `IN [...]`, and an `OR` of equalities and `IN` lists on one attribute, as a union of point lookups (`MATCH (p:Person) WHERE p.age IN [30, 40]`).
 
-The Rust is `graph/src/index/falkordb/{encode,numeric,falkordb_index,pending_writes,graph_writes,versioned,unique,mod}.rs`, the native-index parts of `graph/src/graph/graph.rs` (including `redisearch_fields`, `node_matches`, `relationship_matches`), and the index route of `graph/src/runtime/ops/{node,edge}_by_index_scan.rs`. The Lean↔Rust map is [`COVERAGE.tsv`](COVERAGE.tsv) (every Rust fn with its Lean theorem). This README explains *what* is proven and *why it matters*.
+The Rust is `graph/src/index/falkordb/{encode,numeric,falkordb_index,pending_writes,graph_writes,versioned,unique,mod}.rs`, the native-index parts of `graph/src/graph/graph.rs` (including `redisearch_fields`, `node_matches`, `relationship_matches`), and the index route of `graph/src/runtime/ops/{node,edge}_by_index_scan.rs`. The Lean↔Rust map is the `-- RUST` comments in the Lean files (every Rust fn with its Lean theorem). This README explains *what* is proven and *why it matters*.
 
 ## The questions this project answers
 
@@ -173,13 +173,13 @@ Related: `guard_rejects_2p53` and `p53_collision` show the guard correctly rejec
 | `Rows.lean`, `Bridge.lean`, `Online.lean` | `Selection` row lemmas, the `sizing_batch` / `query_range` glue, and the background builder (`online_build.rs`: a job reads a snapshot and publishes against the entry published at publish time, `publish_stale` / `publish_valid`) |
 | `Batch.lean`, `Rebase.lean`, `Memory.lean` | Indexer batch commit and fit (#3566), rebase and catch-up (#3567, #3568), memory usage (#3569) |
 | `Cch.lean`, `CchOrder.lean`, `CchTopo.lean`, `CchMetric.lean`, `CchPaths.lean`, `CchSearch.lean`, `CchRoute.lean`, `CchSmall.lean`, `CchSeq.lean` | The CCH path-index contract skeleton and phases 1-3 |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 Path dependencies (`lakefile.toml`): [`../cow_btree`](../cow_btree) for the entry encoding `enc` and the sorted-list lemmas, and [`../core`](../core) for `roundNat`/`bitlen` (IEEE round-to-nearest-even).
 
 ## Coverage
 
-`COVERAGE.tsv` has 192 function rows (plus one header row):
+The project has 192 coverage rows:
 
 | Bucket | Rows |
 |---|---|
@@ -192,7 +192,7 @@ Path dependencies (`lakefile.toml`): [`../cow_btree`](../cow_btree) for the entr
 ## What the model does not cover
 
 - **Gap: string values (#3742).** Rust's `RangeIndex` also has the tag (string) kind, so `n.a = 'x'` and `n.a >= 'x'` are served from the tag trees. The column pipeline here (`IndexColumn`, `queryColumn`, `combineColumns`, `ScanFilter`, `equalCandidates`, the `EN` trees and every theorem built on them: `queryColumn_*`, `matches_resolve`, `nodeFilteredScan_agrees`, `writerRecord_eq_sequential`, ...) models **numeric values only**: a string is never stored and a string operand is declined (`numericOf_declines_string`). The tag trees, `StrSel` and the full `Selection::of` are modelled separately (`Tag.lean`, `TagIndex.lean`, `StrSel.lean`, `TagSel.lean`) and not connected to the column. Building the string pipeline is feature #3742, not done here.
-- **Gap: the pipeline's `Selection::of` is the numeric one.** `Selection.of` (`Numeric.lean`), which `queryColumn`, `ScanFilter` and `combineColumns` use, declines an `OR` with a range member (`a = 1 OR a > 7`) and every point query, which Rust's `Selection::disjunction` / `Selection::within` serve (`numericOf_declines_or_range`, `numericOf_declines_point`). The full copy `Tag.ofFull` (`OfFull.lean`) answers them (`ofFull_serves_*`) and carries the COVERAGE rows `Selection::of`, `::disjunction`, `::within`, `::conjunction`, but no pipeline theorem uses it; rebasing the pipeline on it needs the tag and geo shares in the column. A declined query is not an error and loses no row: the scan op falls back to a label scan filtered by the query (`scanOpH_declined`).
+- **Gap: the pipeline's `Selection::of` is the numeric one.** `Selection.of` (`Numeric.lean`), which `queryColumn`, `ScanFilter` and `combineColumns` use, declines an `OR` with a range member (`a = 1 OR a > 7`) and every point query, which Rust's `Selection::disjunction` / `Selection::within` serve (`numericOf_declines_or_range`, `numericOf_declines_point`). The full copy `Tag.ofFull` (`OfFull.lean`) answers them (`ofFull_serves_*`) and carries the coverage rows `Selection::of`, `::disjunction`, `::within`, `::conjunction`, but no pipeline theorem uses it; rebasing the pipeline on it needs the tag and geo shares in the column. A declined query is not an error and loses no row: the scan op falls back to a label scan filtered by the query (`scanOpH_declined`).
 - **`BuildCursor::precedes` precondition.** Rust panics (`unreachable!`) on a node cursor against an edge cursor; `BuildCursor.precedes` answers `false` there, so every theorem about it holds under `SameKind` (`precedesChecked` is the panic: `precedesChecked_mixed`). Every column satisfies it: `kind_new`, `kind_place`, `scan_kind`, `sameKind_of_ofKind`, `place_precedes_ok`.
 - **The tree's `assert!`s.** `from_sorted` and `insert_batch` panic on unsorted input (`cow_btree` `fromSortedTree`, `insertBatchTree`); `add_sorted` never trips them because every caller passes `sortDedup _` (`addSorted_no_panic`, `addSorted_sortDedup_no_panic`). The numeric tree's `DOC_BYTES` is 8, where the doc-width assert never fires.
 - **The tree itself.** The tree is its sorted content list; the tree code is proven in `cow_btree` (including that every reachable tree is well-formed) and `index_layer` (the leaf bytes).
@@ -201,7 +201,7 @@ Path dependencies (`lakefile.toml`): [`../cow_btree`](../cow_btree) for the entr
 - **`HashMap` order.** Iteration order is arbitrary, so theorems about a whole map are stated per key. The `bulk`, `rows` and `product` paths have exact staged-ops theorems (`*_changes`); their per-entry outcome follows from `lastOp_ops` as for the other paths.
 - **Schema.** Attribute names are assumed unique (`attrNames.Nodup`), which the single `attrs_name` dictionary guarantees.
 - **RediSearch.** Under `index-falkordb` nothing reads a Range index from RediSearch. Fulltext and Vector indexes still do (FFI, not modelled here).
-- **Array tuples in `Rebase.lean`.** `refresh` and `indexer_insert` push both kinds (`refresh_array_mem`, `indexerInsert_array_mem`), but the invariant theorems (`Inv`, `refresh_inv`, `catchUp_inv`, `insert_inv`) are stated for the scalar tree only. They are also conditional on `Frame` (outside the written set, the two versions agree on what each entity contributes and where it sits); the unconditional specs carry the COVERAGE rows.
+- **Array tuples in `Rebase.lean`.** `refresh` and `indexer_insert` push both kinds (`refresh_array_mem`, `indexerInsert_array_mem`), but the invariant theorems (`Inv`, `refresh_inv`, `catchUp_inv`, `insert_inv`) are stated for the scalar tree only. They are also conditional on `Frame` (outside the written set, the two versions agree on what each entity contributes and where it sits); the unconditional specs carry the coverage rows.
 - **CCH (`cch/`).** Weights are `Nat` (the f64 left-fold structure is not modelled); arcs are pair-indexed and linked to the slot arrays by `arc_via_slots`; the ordering backend is an arbitrary function (its permutation is checked by `invert`); node space and rank space are related by `invert_spec`, not composed into one statement. Not proven: the slot writes of `seed` (`seedA` is its pair-level result).
 - **Counters.** The `u64` generation, commit, version and batch counters are unbounded `Nat`; a wrap at 2^64 is assumed unreachable.
 - **Matrix order and size.** `scanNodes_below_cursor` / `scanEdges_below_cursor` assume the label matrix is iterated in ascending row order and a tensor by `(src, dst)` (hypotheses `hasc` / `G.Ordered`, an assumption about GraphBLAS), `buildInOneBatch_entry` that the entity count fits `usize::MAX` (`G.Fits`), and `nodeFilteredScan_agrees` that ids fit a `u64` (`hlt`). Not proven as one induction: "a `Building` column holds exactly the current tuples of the entities below its cursor" over interleaved batches and units of work; its parts are proven separately. `idx as u16` (attribute ids above 65535) is not modelled.
@@ -217,7 +217,7 @@ bash proofs/coverage.sh                # repo-wide coverage report
 
 **When you change `graph/src/index/falkordb/`, the native-index functions in `graph.rs`, or the native route of `node_by_index_scan.rs` / `edge_by_index_scan.rs`:**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model to match.
 3. Re-run the build.
 

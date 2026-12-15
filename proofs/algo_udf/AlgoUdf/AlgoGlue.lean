@@ -52,9 +52,11 @@ def lossyAux : Nat → List Nat → List Char
 becomes one U+FFFD. -/
 def lossyUtf8 (bs : List Nat) : List Char := lossyAux bs.length bs
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `msg_to_string` [PROVEN] AlgoGlue.msgToString = lossyUtf8 (msgBytes m) (`String::from_utf8_lossy`: one U+FFFD per maximal ill-formed prefix), msgToString_new, msgToString_valid, msgToString_stray, msgToString_truncated, msgToString_surrogate, msgToString_stops_at_nul, msgBytes_prefix (bytes before the first NUL)
 /-- `CStr::from_ptr(..).to_string_lossy()`. -/
 def msgToString (m : List Nat) : List Char := lossyUtf8 (msgBytes m)
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `new_msg` [PROVEN] AlgoGlue.msgToString_new (zeroed 256-byte buffer)
 theorem msgToString_new : msgToString newMsg = [] := by decide
 
 /-- ASCII passes through, a valid sequence decodes (`é`), one stray byte is one U+FFFD. -/
@@ -99,6 +101,7 @@ def msfScore (ctx : Ctx) (e : Nat) : MsfFlow.Score :=
     | _ => miss
   .num (if ctx.maximize then -raw else raw)
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `msf_score` [PROVEN] AlgoGlue.msfScore_missing, msfScore_unit, msfScore_max, missing_never_selected
 /-- A missing weight scores `+inf` in both modes (negation flips the `-inf`
 miss of the maximizing mode), so it never beats a finite edge. -/
 theorem msfScore_missing (ctx : Ctx) (e : Nat) (hu : ctx.unit = false)
@@ -128,7 +131,9 @@ def valueOp (ctx : Option Ctx) (zNull : Bool) (x : Option Nat) : Option MsfFlow.
   | some e, some c => some ⟨msfScore c e, e⟩
   | _, _ => none
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `msf_scored_edge_index_op` [PROVEN] AlgoGlue.indexOp_spec, ops_null_guard
 theorem indexOp_spec (c : Ctx) (j : Nat) : indexOp (some c) false j = some ⟨msfScore c j, j⟩ := rfl
+-- RUST graph/src/runtime/functions/algo_procedures.rs `msf_scored_edge_value_op` [PROVEN] AlgoGlue.valueOp_spec, ops_null_guard
 theorem valueOp_spec (c : Ctx) (e : Nat) : valueOp (some c) false (some e) = some ⟨msfScore c e, e⟩ := rfl
 theorem ops_null_guard (c : Option Ctx) (j : Nat) (x : Option Nat) :
     indexOp c true j = none ∧ valueOp c true x = none ∧ indexOp none false j = none ∧
@@ -137,10 +142,12 @@ theorem ops_null_guard (c : Option Ctx) (j : Nat) (x : Option Nat) :
 
 /-- `msf_score_of`. -/
 def scoreOf (x : Option MsfFlow.SE) : Option MsfFlow.Score := x.map (·.score)
+-- RUST graph/src/runtime/functions/algo_procedures.rs `msf_score_of` [PROVEN] AlgoGlue.scoreOf_spec
 theorem scoreOf_spec (s : MsfFlow.SE) : scoreOf (some s) = some s.score := rfl
 
 /-- `node_value`. -/
 def nodeValue (id : Nat) : Val := .node id
+-- RUST graph/src/runtime/functions/algo_procedures.rs `node_value` [PROVEN] AlgoGlue.nodeValue_spec
 theorem nodeValue_spec (id : Nat) : nodeValue id = .node id := rfl
 
 /-! ## Node collection -/
@@ -149,6 +156,7 @@ theorem nodeValue_spec (id : Nat) : nodeValue id = .node id := rfl
 def activeNodes (nodeCount maxId : Nat) (deleted : Nat → Bool) : List Nat :=
   if nodeCount = 0 then [] else (List.range (maxId + 1)).filter (fun i => !deleted i)
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `active_node_set` [PROVEN] AlgoGlue.mem_activeNodes (Graph::get_nodes(∅), graph.rs:2177-2198)
 theorem mem_activeNodes (nodeCount maxId : Nat) (deleted : Nat → Bool) (x : Nat) :
     x ∈ activeNodes nodeCount maxId deleted ↔ nodeCount ≠ 0 ∧ x ≤ maxId ∧ deleted x = false := by
   unfold activeNodes
@@ -197,6 +205,7 @@ theorem foldl_insertSet (l s : List Nat) (hs : s.Nodup) :
       · exact Or.inl (Or.inr h)
       · exact Or.inr h
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `collect_node_ids` [PROVEN] AlgoGlue.collectNodeIds_spec (get_nodes({l}) AXIOMATISED accessor), mem_activeNodes
 /-- The union over labels, sorted ascending, without duplicates. -/
 theorem collectNodeIds_spec (scan : String → List Nat) (all : List Nat) (labels : List String)
     (hne : labels ≠ []) :
@@ -238,6 +247,10 @@ def lifecycle (borrowed ok : Bool) : Nat :=
   | (some o, f) => f + deleteMaybe o borrowed + wrapper
   | (none, f) => f + wrapper
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `create_lagraph_graph` [PROVEN] AlgoGlue.lifecycle_frees_once (LAGraph_New ownership contract as model input)
+-- RUST graph/src/runtime/functions/algo_procedures.rs `delete_lagraph_graph` [PROVEN] AlgoGlue.lifecycle_frees_once (LAGraph_Delete frees G->A)
+-- RUST graph/src/runtime/functions/algo_procedures.rs `delete_lagraph_graph_borrowed` [PROVEN] AlgoGlue.lifecycle_frees_once (detach G->A first)
+-- RUST graph/src/runtime/functions/algo_procedures.rs `delete_lagraph_graph_maybe_borrowed` [PROVEN] AlgoGlue.lifecycle_frees_once
 /-- **Exactly one free** of the adjacency handle on every path. -/
 theorem lifecycle_frees_once (borrowed ok : Bool) : lifecycle borrowed ok = 1 := by
   cases borrowed <;> cases ok <;> rfl
@@ -253,6 +266,7 @@ theorem cmp_found_path_strict (a b c : Dfs.FP) :
   · intro h1 h2; simp [Dfs.fpLt] at *; omega
   · intro h; simp [Dfs.fpLt] at *; omega
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `parse_config` [PROVEN] AlgoGlue.parseConfig_spec (Config.parseConfig)
 /-- `parse_config`: no args or Null → empty map; a Map → itself; else error. -/
 theorem parseConfig_spec (args : List Val) :
     (args = [] → Config.parseConfig args = .ok []) ∧

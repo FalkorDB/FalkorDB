@@ -16,6 +16,7 @@ def withGraph {γ ρ : Type} (s : Slot γ) (f : γ → Except String ρ) : Excep
   | none => .error "No graph context available"
   | some g => f g
 
+-- RUST graph/src/udf/js_classes.rs `with_current_graph` [PROVEN] UdfClasses.withGraph_set, withGraph_clear
 theorem withGraph_set {γ ρ : Type} (s : Slot γ) (g : γ) (f : γ → Except String ρ) :
     withGraph (setGraph s g) f = f g := rfl
 theorem withGraph_clear {γ ρ : Type} (s : Slot γ) (f : γ → Except String ρ) :
@@ -101,6 +102,7 @@ theorem attrLoop_keeps (k : String) (hk : reserved k = true) :
       apply get_set_ne
       intro he; subst he; rw [hk] at h; exact h rfl
 
+-- RUST graph/src/udf/js_classes.rs `create_js_node` [PROVEN] UdfClasses.jsNode_markers, attrLoop_keeps (QuickJS object set AXIOMATISED); UdfNodeView.rsJsNode, rs_runtime_first, RT.not_differs, jsNode_eq_helpers (fixed by #3464: runtime-first through node_differs_from_committed); Marshal.nodeObj is a JsEntity instance (#2976): node_rt, fromJs_entity
 /-- **Markers survive any attribute set**: a node's `__falkor_type`,
 `__falkor_node_id`, `id` and `labels` are exactly what `create_js_node` wrote,
 whatever attributes the node has. -/
@@ -122,22 +124,27 @@ structure Ent where
   value : Marshal.RV
   epoch : Nat
 
+-- RUST graph/src/udf/js_classes.rs `<JsEntity as Trace>::trace` [PROVEN] UdfClasses.entTrace (no JS value to mark): entTrace_empty
 /-- `JsEntity::trace` (:93): the class data holds no JS value, so there is nothing to mark. -/
 def entTrace : List Unit := []
 
+-- RUST graph/src/udf/js_classes.rs `<JsEntity as JsClass>::constructor` [PROVEN] UdfClasses.entConstructor (None: JS cannot construct an entity): entTrace_empty
 /-- `JsClass::constructor` (:105): `None`, so JS has no constructor to make an instance. -/
 def entConstructor : Option Unit := none
 
+-- RUST graph/src/udf/js_classes.rs `new_entity_object` [PROVEN] UdfClasses.newEntity (Class::instance AXIOMATISED): entityValue_new, entityValue_nested
 /-- `new_entity_object` (:110-123): an instance holding `v` and the current epoch
 (`Class::instance` failing is the `JS object error` arm). -/
 def newEntity (epochNow : Nat) (v : Marshal.RV) : Ent := ⟨v, epochNow⟩
 
+-- RUST graph/src/udf/js_classes.rs `entity_value` [PROVEN] UdfClasses.entityValue: entityValue_new, entityValue_stale, entityValue_plain, ent_current_iff; Marshal.JsV.ent
 /-- `entity_value` (:129-133): `None` for an object that is not a `JsEntity`, or whose epoch is not
 the current one. -/
 def entityValue (epochNow : Nat) : Option Ent → Option Marshal.RV
   | none => none
   | some e => if e.epoch = epochNow then some e.value else none
 
+-- RUST graph/src/udf/js_classes.rs `node_id_of` [PROVEN] UdfClasses.nodeIdOf: nodeIdOf_spec
 /-- `node_id_of` (:135-140). -/
 def nodeIdOf (epochNow : Nat) (o : Option Ent) : Option Nat :=
   match entityValue epochNow o with
@@ -159,9 +166,11 @@ structure GState (γ : Type) where
   slot : Option γ
   epoch : Nat
 
+-- RUST graph/src/udf/js_classes.rs `with_graph::<Restore as Drop>::drop` [PROVEN] UdfClasses.restoreDrop, restoreDrop_spec (with_graph's Restore guard puts back the graph lent before; also on unwind)
 /-- `Restore::drop` (:158-160): `CURRENT_GRAPH.set(self.0)`. -/
 def restoreDrop {γ : Type} (prev : Option γ) (s : GState γ) : GState γ := { s with slot := prev }
 
+-- RUST graph/src/udf/js_classes.rs `with_graph` [PROVEN] UdfClasses.withGraphRun (swap, epoch bump when nothing was lent, restore guard), withGraphRun_restores, withGraphRun_outermost, withGraphRun_nested, withGraphRun_sees_graph, withGraphRun_stale_entity (#2976; replaces set_current_graph/clear_current_graph)
 /-- `with_graph` (:151-169). The body `f` sees the state after the swap and the epoch bump
 (`previous = CURRENT_GRAPH.replace(graph)`; `if previous.is_null() { CALL_EPOCH += 1 }`) and returns
 its result with whatever state it leaves; the guard then restores `previous`. -/
@@ -281,6 +290,7 @@ def jsEdge (id src dst : Nat) (ty : String) (srcObj dstObj : Obj) (attrs : List 
   let o := set (set (set o "type" (.str ty)) "source" (.obj srcObj)) "target" (.obj dstObj)
   set o "attributes" (.obj (attrs.foldl (fun a kv => set a kv.1 kv.2) []))
 
+-- RUST graph/src/udf/js_classes.rs `create_js_edge` [PROVEN] UdfClasses.jsEdge_markers, edgeType_runtime_first; endpoints via create_js_node with runtime: UdfNodeView.rs_edge_ok, fixed3454_edge_source (fixed by #3464); Marshal.relObj is a JsEntity instance (#2976): rel_rt, fromJs_entity
 theorem jsEdge_markers (id s d : Nat) (ty : String) (so dob : Obj) (attrs : List (String × JV)) :
     get (jsEdge id s d ty so dob attrs) "__falkor_type" = some (.str "edge") ∧
     get (jsEdge id s d ty so dob attrs) "__falkor_edge_id" = some (.num id) ∧
@@ -302,6 +312,7 @@ def jsPath (pv : List PE) : List Nat × List Nat × Nat :=
   let rs := pv.filterMap (fun e => match e with | .rel r => some r | _ => none)
   (ns, rs, rs.length)
 
+-- RUST graph/src/udf/js_classes.rs `create_js_path` [PROVEN] UdfClasses.jsPath_length; Marshal.toLevel path arm is a JsEntity instance holding the Value::Path (#2976): path_rt, fromJs_entity
 theorem jsPath_length (pv : List PE) : (jsPath pv).2.2 = (jsPath pv).2.1.length := rfl
 
 /-! ## Native entry points -/
@@ -315,6 +326,7 @@ def optArg (args : List JV) (i : Nat) : Except String (Option Obj) :=
   | some .undef => .error "Error converting from js 'undefined' into type 'object'"
   | some _ => .error "Error converting from js value into type 'object'"
 
+-- RUST graph/src/udf/js_classes.rs `js_get_neighbors_entry` [PROVEN] UdfClasses.getNeighborsCall (this + forwarded args, #2976): getNeighbors_no_arg_ok, getNeighbors_with_config, getNeighbors_undefined_errors, getNeighbors_not_node, entryErr_spec
 /-- `node.getNeighbors(...)` goes through `(h) => function(...args) { return h(this, ...args); }`
 (:251), so the user's arguments reach `js_get_neighbors_entry`  as given, after `this`:
 `config` is the user's first argument (`optArg userArgs 0`), missing when omitted. rquickjs
@@ -359,6 +371,7 @@ string `"internal error"` before a bare exception. -/
 def entryErr (allocMsg allocFallback : Bool) (e : String) : Exc :=
   if allocMsg then .msg e else if allocFallback then .msg "internal error" else .bare
 
+-- RUST graph/src/udf/js_classes.rs `throw_js_error` [PROVEN] UdfClasses.entryErr_spec (throwJs)
 theorem entryErr_spec (e : String) :
     entryErr true true e = .msg e ∧ entryErr false true e = .msg "internal error" ∧
     entryErr false false e = .bare ∧ throwJs true e = .msg e ∧ throwJs false e = .bare :=
@@ -387,6 +400,8 @@ def nodeById (nodeCount maxId : Nat) (deleted : Nat → Bool) (arg : Option JNum
   | .error e => .error e
   | .ok id => .ok (if nodeCount > 0 ∧ id ≤ maxId ∧ deleted id = false then some id else none)
 
+-- RUST graph/src/udf/js_classes.rs `js_get_node_by_id` [PROVEN] UdfClasses.nodeById_spec, nodeById_rejects, entryErr_spec
+-- RUST graph/src/udf/js_classes.rs `js_get_node_by_id_impl` [PROVEN] UdfClasses.nodeById_spec, nodeById_rejects
 /-- A node object is returned exactly for live node ids; everything else is `null`. -/
 theorem nodeById_spec (nodeCount maxId : Nat) (deleted : Nat → Bool) (id : Nat) :
     nodeById nodeCount maxId deleted (some (.int id)) =
@@ -418,6 +433,8 @@ def iterEdges (allEdges : List (Nat × Nat × Nat)) (typeScan : String → List 
   | .str t => .ok (typeScan t)
   | .other => .error "iterateEdges: relationship type must be a string"
 
+-- RUST graph/src/udf/js_classes.rs `js_iterate_nodes` [PROVEN] UdfClasses.iterNodes_all, iter_errors
+-- RUST graph/src/udf/js_classes.rs `js_iterate_nodes_impl` [PROVEN] UdfClasses.iterNodes_all, iter_errors (label-matrix scan AXIOMATISED)
 /-- `iterateNodes()` returns exactly the live nodes, each once, ascending. -/
 theorem iterNodes_all (nodeCount maxId : Nat) (deleted : Nat → Bool) (scan : String → List Nat) :
     ∀ x, (∃ r, iterNodes nodeCount maxId deleted scan .absent = .ok r ∧ x ∈ r) ↔
@@ -426,6 +443,8 @@ theorem iterNodes_all (nodeCount maxId : Nat) (deleted : Nat → Bool) (scan : S
   simp only [iterNodes, Except.ok.injEq, exists_eq_left']
   exact AlgoGlue.mem_activeNodes nodeCount maxId deleted x
 
+-- RUST graph/src/udf/js_classes.rs `js_iterate_edges` [PROVEN] UdfClasses.iter_errors
+-- RUST graph/src/udf/js_classes.rs `js_iterate_edges_impl` [PROVEN] UdfClasses.iter_errors (tensor scans AXIOMATISED)
 theorem iter_errors (nc m : Nat) (d : Nat → Bool) (s : String → List Nat)
     (ae : List (Nat × Nat × Nat)) (ts : String → List (Nat × Nat × Nat)) :
     iterNodes nc m d s .other = .error "iterateNodes: label must be a string" ∧
@@ -438,6 +457,7 @@ def traverseEntry {ρ : Type} (impl : Except String ρ) (allocMsg allocFallback 
   | .ok v => .ok v
   | .error e => .error (entryErr allocMsg allocFallback e)
 
+-- RUST graph/src/udf/js_classes.rs `js_traverse` [PROVEN] UdfClasses.traverseEntry_spec, traverse_no_config_ok
 theorem traverseEntry_spec {ρ : Type} (v : ρ) (e : String) :
     traverseEntry (.ok v) true true = .ok v ∧ traverseEntry (ρ := ρ) (.error e) true true = .error (.msg e) :=
   ⟨rfl, rfl⟩

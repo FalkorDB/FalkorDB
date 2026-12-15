@@ -356,6 +356,7 @@ def exprItems (pe : List Tok → Out) (fuel : Nat) (acc : List RT) (ts : List To
     | .panic => .panic
     | .fuel => .fuel
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_expression_list` [PROVEN] Model exprList/exprItems; C.ClausesG2 exprListR_sound/exprItemsR_sound/exprList1_sound, C.PrimaryG argsP_sound/argItemsP_sound (no trailing comma, #3060); call_trailing_comma_refused, C.call_trailing_comma_refused
 /-- `parse_expression_list(ZeroOrMoreClosedBy(RParen))` (2763-2790). #3060 (`fe619ac5f`):
 only an *empty* list may end at once (`if !is_end_token(current) { loop {..} }`), so
 `f(1,)` is an error; it used to re-test the end token after every `,`. -/
@@ -386,6 +387,7 @@ def mapBody (pe : List Tok → Out) (fuel : Nat) (acc : List RT) (ts : List Tok)
     | .panic => .panic
     | .fuel => .fuel
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_map` [PROVEN] parseMap/mapBody, parseMap_ok (oracle o.pmap at clause level)
 def parseMap (pe : List Tok → Out) (fuel : Nat) : List Tok → Res RT
   | .lbrace :: .rbrace :: r => .ok (lf .map) r
   | .lbrace :: r => mapBody pe fuel [] r
@@ -486,6 +488,7 @@ def listOpTo (pe : List Tok → Out) (lhs fr : RT) (ts : List Tok) : Res RT :=
     | .panic => .panic
     | .fuel => .fuel
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_list_operator_expression` [PROVEN] listOp (#3041: a bound that fails to parse is an error), listOp_ok, slice_bound_error_reported, slice_bounds_omitted, listOp_from_err, listOp_to_err, bounded_agree (no slice exception left) (#3036 fixed)
 def listOp (pe : List Tok → Out) (lhs : RT) (ts : List Tok) : Res RT :=
   match ts with
   | .dotdot :: r => listOpTo pe lhs (lf (.int 0)) r
@@ -533,6 +536,7 @@ def mapProjBody (pe : List Tok → Out) (fuel : Nat) (items : List RT) (ts : Lis
     | .panic => .panic
     | .fuel => .fuel
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_map_projection` [PROVEN] mapProj/mapProjBody/mapProjItem, mapProj_ok
 def mapProj (pe : List Tok → Out) (fuel : Nat) (base : RT) : List Tok → Res RT
   | .rbrace :: r => .ok (.node .mapProj [base]) r
   | ts => mapProjBody pe fuel [base] ts
@@ -546,6 +550,7 @@ def labels (acc : List Nat) : List Tok → Res (List Nat)
   | [.colon] => .err []
   | ts => .ok acc ts
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_property_lookup` [PROVEN] postLoop (.dot arm), postfix_tightest; C.ClausesG2 dotChain_sound
 /-- Level 10's postfix loop (2593-2617). -/
 def postLoop (pe : List Tok → Out) (fuel : Nat) (res : RT) (ts : List Tok) : Res RT :=
   match fuel with
@@ -644,6 +649,7 @@ def closeStep (res : RT) (K : List Frame) (ts : List Tok) : St :=
     | r => .err r
   | _ => ret res K ts
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_expr_inner` [PROVEN] step/loop (notFrames, level-5 re-entry after IS NULL; level 9 refuses a bare `Tok.intMin` and level 10 one under `.`/`[`/`{`/`:`), parseExpr_no_panic, min_literal_needs_minus (`-9223372036854775808` is `i64::MIN`; bare, postfixed or parenthesised it is `Integer overflow`), binary_pairs_agree, bounded_agree, not_not_kept, not_run_folds, is_null_then_predicate, precedence theorems; #3525 (`56d00c3d8`) any run of signs folds by the parity of its `-`: Model countSigns/signFrames, Theorems sign_runs, countSigns_rest, NoPanic signFrames_ok; #3437 a Negate of an Int/Float literal folds into the negated constant (Model step level 9, Grammar negTree): neg_literal_folds, neg_binds_tighter_than_pow, sign_runs
 /-- One iteration of `while let Some((current, res, _)) = stack.pop()`. -/
 def step (pe : List Tok → Out) (fuel : Nat) : List Frame → List Tok → St
   | [], _ => .panic                                     -- `unreachable!()` (2657)
@@ -697,6 +703,7 @@ def loop (pe : List Tok → Out) : Nat → St → Out
   | 0, .run _ _ => .fuel
   | n + 1, .run K ts => loop pe n (step pe n K ts)
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_expr` [PROVEN] parseExpr, parseExpr_no_panic
 /-- `parse_expr` / `parse_expr_inner` (2184-2202): start from `[(0, None)]`.
 Nested `parse_expr` calls (in calls, maps, indexes, comprehensions) use one
 unit less of budget. -/

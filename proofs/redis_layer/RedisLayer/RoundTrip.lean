@@ -280,6 +280,12 @@ theorem pipe_roundtrip (B : Nat) (h9 : 9 ≤ B) (hB : B < 256^8) (xs : List W)
 
 /-! ## `VecWriter` / `BufferedReader::from_slice` (`GRAPH.RESTORE` replication) -/
 
+-- RUST src/serializers/buffered_io.rs `VecWriter::new` [PROVEN] vecWrite: vecWrite_cons, vec_roundtrip (from_slice reads it back)
+-- RUST src/serializers/buffered_io.rs `VecWriter::into_vec` [PROVEN] vecWrite: vecWrite_cons, vec_roundtrip (from_slice reads it back)
+-- RUST src/serializers/buffered_io.rs `<VecWriter as Writer>::write_unsigned` [PROVEN] vecWrite: vecWrite_cons, vec_roundtrip (from_slice reads it back)
+-- RUST src/serializers/buffered_io.rs `<VecWriter as Writer>::write_signed` [PROVEN] vecWrite: vecWrite_cons, vec_roundtrip (from_slice reads it back)
+-- RUST src/serializers/buffered_io.rs `<VecWriter as Writer>::write_double` [PROVEN] vecWrite: vecWrite_cons, vec_roundtrip (from_slice reads it back)
+-- RUST src/serializers/buffered_io.rs `<VecWriter as Writer>::write_buffer` [PROVEN] vecWrite: vecWrite_cons, vec_roundtrip (from_slice reads it back)
 /-- `VecWriter`: every write inlined, no chunking, no blob sentinel. -/
 def vecWrite (xs : List W) : Bytes := (xs.map record).flatten
 

@@ -61,6 +61,7 @@ inductive Node (Val : Type) where
 def Node.kind : Node Val → Kind Val | .mk k _ => k
 def Node.cs : Node Val → List (Node Val) | .mk _ cs => cs
 
+-- RUST graph/src/runtime/vectorized.rs `CmpOp::from_expr_ir` [PROVEN] Dispatch fromExprIR: fromExprIR_isSome, fromExprIR_sem, flip_sem, eval_cmp
 /-- `CmpOp::from_expr_ir`. -/
 def fromExprIR : Kind Val → Option CmpOp
   | .eq => some .eq | .neq => some .neq | .lt => some .lt | .le => some .le
@@ -552,6 +553,7 @@ theorem perRow_error (ev : Nat → Except String Val) : ∀ (rows : List Nat) (e
 structure VectorEval (R : Type) where
   runtime : R
 
+-- RUST graph/src/runtime/vector_expr.rs `VectorEval::new` [PROVEN] Dispatch VectorEval.new: new_runtime
 def VectorEval.new {R : Type} (r : R) : VectorEval R := ⟨r⟩
 
 theorem new_runtime {R : Type} (r : R) : (VectorEval.new r).runtime = r := rfl

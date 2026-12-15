@@ -53,11 +53,13 @@ def liftKind : KeyKind → Tag.KeyKind
   | .scalar => .scalar
   | .array => .array
 
+-- RUST graph/src/index/falkordb/geo.rs `GeoIndex::key_of` [PROVEN] RangeKinds.geoKey / Value.point (Option Nat: the Morton key, none for NaN; morton/quantise abstracted as the key): encodeValueK_point, geoIn_cell
 /-- `GeoIndex::key_of` (#2527): a point's Morton key; `none` for a `NaN` point or any other value. -/
 def geoKey : Value → Option Nat
   | .point k => k
   | _ => none
 
+-- RUST graph/src/index/falkordb/geo.rs `<GeoIndex as RangeKind>::for_each_stored_key` [PROVEN] RangeKinds.storedKeys geo arm: storedKeys_encoded, pushEncoded_geo
 /-- `RangeIndex::for_each_stored_key`: the numeric kind's keys (`ColumnKey::Encoded`), then the
     tag kind's (`ColumnKey::Tag`). -/
 def storedKeys (tagKeys : TagKeys) (v : Value) : List (Tag.KeyKind × Tag.ColumnKey) :=
@@ -83,14 +85,17 @@ def addEncoded (tagAdd : T → Buf → T) (r : RangeK T) (b : Buf) : RangeK T ×
   let b := { b with num := b.num.sortDedup, geo := sortDedup b.geo }
   (⟨r.numeric.addTrees b.num, tagAdd r.tag b, addTree r.geo b.geo⟩, b)
 
+-- RUST graph/src/index/falkordb/geo.rs `<GeoIndex as RangeKind>::remove_encoded` [PROVEN] RangeKinds.removeEncoded geo arm (removeTree on the geo slot): removeEncoded_geo
 /-- `RangeIndex::remove_encoded`. -/
 def removeEncoded (tagRemove : T → Buf → T) (r : RangeK T) (b : Buf) : RangeK T × Buf :=
   let b := { b with num := b.num.sortDedup, geo := sortDedup b.geo }
   (⟨r.numeric.removeTrees b.num, tagRemove r.tag b, removeTree r.geo b.geo⟩, b)
 
+-- RUST graph/src/index/falkordb/geo.rs `<GeoIndex as RangeKind>::is_empty` [PROVEN] RangeKinds.isEmpty (tIsEmpty r.geo): isEmpty_iff
 /-- `RangeIndex::is_empty`: no tuple in any kind. -/
 def isEmpty (tagEmpty : T → Bool) (r : RangeK T) : Bool := r.numeric.isEmpty && tagEmpty r.tag && tIsEmpty r.geo
 
+-- RUST graph/src/index/falkordb/geo.rs `<GeoIndex as RangeKind>::memory_usage` [PROVEN] RangeKinds.memoryUsage (+ ht r.geo): memoryUsage_kinds
 /-- `RangeIndex::memory_usage`: every kind's heap bytes, `ht` a tree's `heap_bytes`. -/
 def memoryUsage (ht : List Nat → Nat) (tagMem : T → Nat) (r : RangeK T) : Nat :=
   r.numeric.memoryUsage (fun i => ht i.tree + ht i.arrayTree) + tagMem r.tag + ht r.geo

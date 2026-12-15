@@ -25,6 +25,7 @@ structure TextOpts where
 (`INDEX_FIELD_DEFAULT_PHONETIC`), written on every fulltext field C did not enable. -/
 def PHONETIC_OFF : String := "no"
 
+-- RUST graph/src/index/text_index_options.rs `TextIndexOptions::phonetic_enabled` [PROVEN] Meta.TextOpts.phoneticEnabled: phoneticEnabled_off_spellings, phoneticEnabled_code, phoneticEnabled_iff_ne_no; fixed3514_phonetic_no_is_off (#3514)
 /-- `TextIndexOptions::phonetic_enabled` (`text_index_options.rs`, #3514): any code but
 absent, empty or `"no"` turns RediSearch's phonetic flag on. -/
 def TextOpts.phoneticEnabled (o : TextOpts) : Bool :=
@@ -86,16 +87,22 @@ theorem Field.newVec_spec (n : String) (t : IType) (v : VecOpts) :
     (Field.newVec n t v).name = n ∧ (Field.newVec n t v).ty = t ∧ (Field.newVec n t v).options = none ∧
     (Field.newVec n t v).vopts = some v := ⟨rfl, rfl, rfl, rfl⟩
 
+-- RUST graph/src/index/mod.rs `Field::options` [PROVEN] Meta.Field.accessors
+-- RUST graph/src/index/mod.rs `Field::vector_options` [PROVEN] Meta.Field.accessors
+-- RUST graph/src/index/mod.rs `Index::fields` [PROVEN] Meta.Idx.accessors
+-- RUST graph/src/index/mod.rs `Index::field_order` [PROVEN] Meta.Idx.accessors, Inv
 /-- Accessors `options`/`vector_options` (`mod.rs`) return the stored components. -/
 theorem Field.accessors (n : String) (t : IType) (o : Option TextOpts) (v : Option VecOpts) :
     let f : Field := ⟨n, t, o, v⟩
     f.options = o ∧ f.vopts = v := ⟨rfl, rfl⟩
 
+-- RUST graph/src/index/mod.rs `<Field as Hash>::hash` [PROVEN] Meta.Field.eq_hash (Eq/Hash consistency)
 /-- `Eq`/`Hash` consistency (the `HashMap`/`HashSet` contract): equal fields hash equal. -/
 theorem Field.eq_hash (H : String → Nat) (a b : Field) (h : a.beqF b = true) :
     a.hashF H = b.hashF H := by
   simp [Field.beqF] at h; simp [Field.hashF, h.1]
 
+-- RUST graph/src/index/mod.rs `<Field as PartialEq>::eq` [PROVEN] Meta.Field.beqF_refl/beqF_symm, Field.eq_hash
 theorem Field.beqF_refl (a : Field) : a.beqF a = true := by simp [Field.beqF]
 theorem Field.beqF_symm (a b : Field) : a.beqF b = b.beqF a := by
   unfold Field.beqF

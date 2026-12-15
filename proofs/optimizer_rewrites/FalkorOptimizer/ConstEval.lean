@@ -113,6 +113,7 @@ theorem constEval_rows (c : Expr) (v : Val) (h : constEval c = .ok v) (r : Row) 
     eval r c = .ok v := by
   rw [eval_eq_evalG]; exact constEval_sound _ c v h
 
+-- RUST graph/src/planner/optimizer/eliminate_true_filters.rs `Optimizer::is_constant_true` [PROVEN] ConstEval.constTrue: constEval_sound (constant verdict = runtime verdict on every row: since #2904 every modelled arm, Pow included, propagates child errors), constTrue_eval, constTrue_filter (eliminate_whole_filter with hconst discharged), pow_var_not_constTrue; slow path (substitute_params then the same constant eval) = ConstEval.constTrue_slow (substP; parameters modelled as marked variable leaves) and Helpers.evX_subst (#2902 fixed)
 /-- `is_constant_true` (fast path). -/
 def constTrue (c : Expr) : Bool :=
   match constEval c with

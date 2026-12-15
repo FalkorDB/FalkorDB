@@ -53,6 +53,7 @@ def wrapOpt (mk : Nat → Op) : Option Nat → Plan → Plan
   | some k, p => .node (mk k) [p]
   | none, p => p
 
+-- RUST graph/src/planner/mod.rs `Planner::plan_project` [PROVEN] planProject (Distinct kept over an Aggregate unless every item is a bare aggregate call, rowsDistinct, #3579); project_correct_rows, project_correct (without pattern comprehensions); carried_verified: RemoveVerified.project_sound
 /-- mod.rs, in the same order: Project/Aggregate [Commit], then
 Distinct (dropped only over an aggregation whose items are all bare aggregate calls,
 `rows_distinct`, mod.rs since #3579), Sort, Skip, Limit, Filter. -/

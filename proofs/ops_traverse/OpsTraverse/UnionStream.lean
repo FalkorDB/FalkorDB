@@ -57,6 +57,7 @@ structure Cur where
   rem : List P
   head : Option P
 
+-- RUST graph/src/runtime/ops/cond_traverse.rs `UnionIter::seek` [PROVEN] UnionStream.seek/Cur.seek: good_seek, mem_seek_stream, union_stream (stream after seek = ascending union of the types in range), union_stream_eq_merged (same pairs and order as the merged matrix it replaces), union_stream_single
 /-- `it.seek(min_row, max_row); *head = it.next()` (:250-258), `p` = the row-range test. -/
 def Cur.seek (p : P → Bool) (c : Cur) : Cur :=
   { c with rem := (c.src.filter p).tail, head := (c.src.filter p).head? }
@@ -66,6 +67,7 @@ def Cur.pop (c : Cur) : Cur := { c with rem := c.rem.tail, head := c.rem.head? }
 
 def Cur.stream (c : Cur) : List P := c.head.toList ++ c.rem
 
+-- RUST graph/src/runtime/ops/cond_traverse.rs `UnionIter::new` [PROVEN] UnionStream.new: next_new (heads start empty: next before the first seek yields nothing)
 /-- `UnionIter::new` (:245): the heads start empty. -/
 def new (srcs : List (List P)) : List Cur := srcs.map fun s => ⟨s, s, none⟩
 
@@ -79,6 +81,7 @@ def minHead : List (Option P) → Option P
   | none :: t => minHead t
   | some a :: t => some (match minHead t with | none => a | some b => minP a b)
 
+-- RUST graph/src/runtime/ops/cond_traverse.rs `<UnionIter as Iterator>::next` [PROVEN] UnionStream.next/minHead: next_some, next_none, drain_spec (strictly ascending, each pair once, exactly the union); per-type iterators ascending: layerStream_spec (VMIter.iter_correct)
 /-- `UnionIter::next` (:265-272). -/
 def next (st : List Cur) : Option P × List Cur :=
   match minHead (st.map (·.head)) with

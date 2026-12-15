@@ -118,13 +118,13 @@ There are no CONDITIONAL rows.
 | `Glue.lean` | Operator/type selection, the descriptor table, accessors, encode round trip, the header scrub |
 | `Serial.lean` | `EncodeState::from_u64` and the `Encode`/`Decode` trait contract (a stated obligation, not a proof about any impl) |
 | `Bulk.lean` | `from_sorted_indices`, `Vector::<u64>::sum`/`ptr`, `count_in_rows` |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 The lakefile depends on `../versioned_matrix` (path dependency), because `DeltaLmxm.lean` states `Matrix::delta_lmxm` against the versioned-matrix layer invariant.
 
 ## Coverage
 
-`COVERAGE.tsv` has 1212 rows (the 4 rows of the `#[cfg(test)] impl Matrix<f64>` test kit, #3320, were removed: test code is not in the engine). Most are bindgen `extern` declarations in `mod.rs` and the LAGraph bindings.
+Most functions here are bindgen `extern` declarations in `mod.rs` and the LAGraph bindings. They are the GraphBLAS / LAGraph C API: `coverage.sh` counts them as AXIOMATISED without a row.
 
 | Bucket | Rows |
 |---|---|
@@ -158,7 +158,7 @@ bash proofs/coverage.sh                       # repo-wide coverage report
 
 **When you change `matrix.rs`, `vector.rs`, `serialization.rs`, or `tensor.rs`'s decode and iterator code:**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model to match. For a new GraphBLAS call, record its disposition (assert, debug-assert or propagate) in `Codes.lean` or `GrbInfo.lean`.
 3. Re-run the build.
 

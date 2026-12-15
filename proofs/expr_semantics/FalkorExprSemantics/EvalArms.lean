@@ -210,6 +210,7 @@ def allEqLoop (cmp : V → V → Ordering × Flag) (null : V) (bool : Bool → V
     | (.eq, _) => allEqLoop cmp null bool prev ns
     | _ => .ok (bool false)
 
+-- RUST graph/src/runtime/eval.rs `all_equals` [PROVEN] EvalArms.allEquals (lazy iterator, prev = first element): allEquals_two, allEquals_stops; evalCmp Eq: vec_cmp_generic, evalCmp_eq_shape, int_float_eq_not_transitive; = columnar compare_values Eq (columnar CoreOps.allEq_rowCmp)
 def allEquals (cmp : V → V → Ordering × Flag) (null : V) (bool : Bool → V) :
     List (Unit → Except String V) → Except String V
   | [] => .error "Eq operator requires at least two arguments"
@@ -227,6 +228,7 @@ def allNeqLoop (cmp : V → V → Ordering × Flag) (null : V) (bool : Bool → 
     | (_, .nan) | (_, .disjoint) | (.lt, _) | (.gt, _) => allNeqLoop cmp null bool prev ns
     | (.eq, .none) => .ok (bool false)
 
+-- RUST graph/src/runtime/eval.rs `all_not_equals` [PROVEN] EvalArms.allNotEquals: allNotEquals_two; evalCmp Neq (#2917): vec_cmp_generic, neq_eq_not_eq; = columnar compare_values Neq (columnar CoreOps.allNeq_rowCmp)
 def allNotEquals (cmp : V → V → Ordering × Flag) (null : V) (bool : Bool → V) :
     List (Unit → Except String V) → Except String V
   | [] => .error "Eq operator requires at least two arguments"

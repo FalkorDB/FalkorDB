@@ -39,6 +39,7 @@ inductive GWhere : PS → Option ET → PS → Prop
   | none {s} : GWhere s none s
   | some {s e s'} : s.cur = .kw .where_ → o.pe true s.adv = .ok e s' → GWhere s (some e) s'
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_where` [PROVEN] C.ClausesG whereP_sound (GWhere), np_whereP
 theorem whereP_sound (s : PS) f s' (h : whereP o s = .ok f s') : GWhere o s f s' := by
   unfold whereP at h
   peel h => c s1 h1
@@ -69,6 +70,7 @@ inductive GSortItems : PS → List (ET × Bool) → List (ET × Bool) → PS →
 theorem optK_eq {k s b s'} (h : optK k s = .ok b s') :
     (b = true → s.cur = .kw k ∧ s' = s.adv) ∧ (b = false → s' = s) := opt_eq h
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_orderby` [PROVEN] C.ClausesG orderItems_sound (GSortItems), np_orderbyP
 theorem orderItems_sound : ∀ (n : Nat) acc (s : PS) out s',
     orderItems o n acc s = .ok out s' → GSortItems o s acc out s'
   | 0, _, _, _, _, h => by simp [orderItems] at h
@@ -138,6 +140,7 @@ inductive GOsl : PS → List (ET × Bool) × Option ET × Option ET → PS → P
       (ob = [] ∧ s1 = s ∨ s.cur = .kw .order ∧ s.adv.cur = .kw .by ∧ GSortItems o s.adv.adv [] ob s1) →
       GCount o .skip s1 sk s2 → GCount o .limit s2 li s3 → GOsl s (ob, sk, li) s3
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_orderby_skip_limit` [PROVEN] C.ClausesG oslP_sound (GOsl/GCount), np_oslP
 theorem oslP_sound (n : Nat) (s : PS) r s' (h : oslP o n s = .ok r s') : GOsl o s r s' := by
   unfold oslP at h
   peel h => b s1 h1
@@ -170,6 +173,7 @@ inductive GProjItems : PS → List (Nat × ET) → List (Nat × ET) → PS → P
   | more {s acc it s1 out s'} : GProjItem o s it s1 → s1.cur = .comma →
       GProjItems s1.adv (acc ++ [it]) out s' → GProjItems s acc out s'
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_named_exprs` [PROVEN] C.ClausesG namedExprs_sound (GProjItems), np_namedExprs; lexer next_pos_ge (slice ordered)
 theorem namedExprs_sound (m : Bool) : ∀ (n : Nat) acc (s : PS) out s',
     namedExprs o m n acc s = .ok out s' → GProjItems o s acc out s'
   | 0, _, _, _, _, h => by simp [namedExprs] at h
@@ -247,6 +251,7 @@ theorem projP_sound (m : Bool) (n : Nat) (s : PS) p s' (h : projP o m n s = .ok 
       obtain ⟨rfl, rfl⟩ := pure_ok h3
       exact .inl ⟨rfl, hs, .inr ⟨hc, namedExprs_sound o m _ _ _ _ _ h6⟩⟩
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_with_clause` [PROVEN] C.ClausesG withP_sound (GProj+GWhere), np_withP
 /-- `oC_With` after WITH (Cypher.g4:156-157). -/
 theorem withP_sound (w : Bool) (n : Nat) (s : PS) r s' (h : withP o w n s = .ok r s') :
     ∃ p s1 f, GProj o s p s1 ∧ GWhere o s1 f s' ∧ r = .with_ p f w := by
@@ -256,6 +261,7 @@ theorem withP_sound (w : Bool) (n : Nat) (s : PS) r s' (h : withP o w n s = .ok 
   obtain ⟨rfl, rfl⟩ := pure_ok h
   exact ⟨p, s1, f, projP_sound o true n _ _ _ h1, whereP_sound o _ _ _ h2, rfl⟩
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_return_clause` [PROVEN] C.ClausesG returnP_sound (GProj), np_returnP
 /-- `oC_Return` after RETURN (Cypher.g4:161-162). -/
 theorem returnP_sound (w : Bool) (n : Nat) (s : PS) r s' (h : returnP o w n s = .ok r s') :
     ∃ p, GProj o s p s' ∧ r = .return_ p w := by
@@ -269,6 +275,7 @@ inductive GUnwind : PS → IR → PS → Prop
   | mk {s e s1 v} : o.pe false s = .ok e s1 → s1.cur = .kw .as_ → identAt s1.adv = some v →
       GUnwind s (.unwind e v) s1.adv.adv
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_unwind_clause` [PROVEN] C.ClausesG unwindP_sound (GUnwind), np_unwindP
 theorem unwindP_sound (s : PS) r s' (h : unwindP o s = .ok r s') : GUnwind o s r s' := by
   unfold unwindP at h
   peel h => e s1 h1

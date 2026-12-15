@@ -142,13 +142,13 @@ Shared with C, not Rust regressions: `reduce_count` bakes the count at plan time
 | `SeekSyntax.lean` | The syntactic walks of `replace_cartesian_with_index_seek` on a tree of tags: `conjuncts`, `has_non_deterministic`, `may_fail`, `reads_node_bare`, `min_label_count` (`hasNonDet_iff`, `mayFail_iff`, `readsBare_iff`, `minLabelCount_spec`), and `mayFail_noErr`: an And-free expression `may_fail` rejects raises no error |
 | `SeekRows.lean` | Row algebra for it: `cpN` (n-ary product), `Eqv`/`Bag` (rows up to column order and row order), `bag_cp_swap`, `passB_andL` (the verdict of an AND with no erroring conjunct is the conjunction of the verdicts) |
 | `SeekRewrite.lean` | `replace_cartesian_with_index_seek` (#3889): the plan fragment, `scan_chain`, every decision of `try_seek_rewrite` with the graph/index/cost answers as an `Oracle`, `build_sound` (the rewritten plan produces the same rows as `Filter -> CartesianProduct`, as a bag, whatever the oracle answers), the post-order restart loop (`seekLoop_sound`), `estimate_rows` and `is_point_lookup` |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 The project has no Lake dependencies.
 
 ## Coverage
 
-`COVERAGE.tsv` has 102 function rows:
+The project has 102 coverage rows:
 
 | Bucket | Rows |
 |---|---|
@@ -193,7 +193,7 @@ bash proofs/coverage.sh                      # repo-wide coverage report
 
 **When you change a pass in `graph/src/planner/optimizer/` (other than `utilize_index.rs` and, apart from its #2556 chain rebuild modelled in `PushPlan.lean`, `select_scan_node.rs`), or `references.rs`:**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model to match.
 3. Re-run the build.
 

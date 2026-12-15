@@ -67,6 +67,12 @@ theorem mapO_isSome {α β : Type} {f : α → Option β} :
     rw [hb]
     simpa using mapO_isSome (l := l) (fun x hx => h x (by simp [hx]))
 
+-- RUST graph/src/runtime/batch.rs `Batch::into_compacted` [PROVEN] Batch compact_spec
+-- RUST graph/src/runtime/batch.rs `Batch::set_selection` [PROVEN] Batch setSel_wf, filterSel_spec, takeSel_spec, dropSel_spec, skip_u16_wraps
+-- RUST graph/src/runtime/batch.rs `Batch::active_indices` [PROVEN] Batch active_lt, active_sorted
+-- RUST graph/src/runtime/batch.rs `Batch::set_column` [PROVEN] Batch column_setColumn, setColumn_obs
+-- RUST graph/src/runtime/batch.rs `Batch::value_at` [PROVEN] Batch valueAt_isSome
+-- RUST graph/src/runtime/batch.rs `Batch::write_column` [PROVEN] Batch writeColumn_spec (gather∘scatter)
 structure Batch (F : Type) where
   len : Nat
   sel : Option (List Nat)
@@ -76,12 +82,16 @@ structure Batch (F : Type) where
 
 namespace Batch
 
+-- RUST graph/src/runtime/batch.rs `Batch::column` [PROVEN] Batch.column: accessors_spec, column_setColumn
 def column (b : Batch F) (i : Nat) : Column F := b.cols[i]?.getD .unbound
 
+-- RUST graph/src/runtime/batch.rs `<ActiveIndices as Iterator>::next` [PROVEN] Batch.active (active_lt)
 def active (b : Batch F) : List Nat := b.sel.getD (List.range b.len)
 
+-- RUST graph/src/runtime/batch.rs `Batch::active_len` [PROVEN] Batch.activeLen: accessors_spec
 def activeLen (b : Batch F) : Nat := b.active.length
 
+-- RUST graph/src/runtime/batch.rs `Batch::is_bound_at` [PROVEN] Batch.isBound: accessors_spec
 def isBound (b : Batch F) (i : Nat) : Bool := !(b.column i).isUnbound && !(b.vo i)
 
 /-- `Batch::value_at`: `none` = unbound (or an index panic, excluded by `WF`). -/

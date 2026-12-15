@@ -24,6 +24,14 @@ without a length oracle.
 
 namespace GraphPersist
 
+-- RUST graph/src/graph/graphblas/serialization.rs `Writer::write_unsigned` [AXIOMATISED] trait method = Tok constructor (Codec.Tok); BufferedWriter/Reader tagged words assumed inverse
+-- RUST graph/src/graph/graphblas/serialization.rs `Writer::write_signed` [AXIOMATISED] trait method = Tok constructor (Codec.Tok); BufferedWriter/Reader tagged words assumed inverse
+-- RUST graph/src/graph/graphblas/serialization.rs `Writer::write_double` [AXIOMATISED] trait method = Tok constructor (Codec.Tok); BufferedWriter/Reader tagged words assumed inverse
+-- RUST graph/src/graph/graphblas/serialization.rs `Writer::write_buffer` [AXIOMATISED] trait method = Tok constructor (Codec.Tok); BufferedWriter/Reader tagged words assumed inverse
+-- RUST graph/src/graph/graphblas/serialization.rs `Reader::read_unsigned` [AXIOMATISED] trait method = Tok constructor (Codec.Tok); BufferedWriter/Reader tagged words assumed inverse
+-- RUST graph/src/graph/graphblas/serialization.rs `Reader::read_signed` [AXIOMATISED] trait method = Tok constructor (Codec.Tok); BufferedWriter/Reader tagged words assumed inverse
+-- RUST graph/src/graph/graphblas/serialization.rs `Reader::read_double` [AXIOMATISED] trait method = Tok constructor (Codec.Tok); BufferedWriter/Reader tagged words assumed inverse
+-- RUST graph/src/graph/graphblas/serialization.rs `Reader::read_buffer` [AXIOMATISED] trait method = Tok constructor (Codec.Tok); BufferedWriter/Reader tagged words assumed inverse
 /-- A serialization token: exactly the words a `BufferedWriter` can emit.
 `u`/`s`/`d` are the tagged 8-byte words (TYPE_UNSIGNED/SIGNED/DOUBLE); `bytes`
 is the length-prefixed BYTES word. A `Float` here is a rational-free abstract
@@ -87,6 +95,8 @@ def stripNul (b : List UInt8) : List UInt8 :=
   | 0 :: rest => rest.reverse
   | _ => b
 
+-- RUST src/redis_type.rs `save_string_nul` [PROVEN] Codec.stripNul_nulTerm
+-- RUST src/redis_type.rs `strip_trailing_nul` [PROVEN] Codec.stripNul_nulTerm
 theorem stripNul_nulTerm (b : List UInt8) : stripNul (nulTerm b) = b := by
   simp [stripNul, nulTerm]
 

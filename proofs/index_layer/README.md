@@ -106,13 +106,13 @@ C-only, not a Rust bug: C crashes on `distance(n.v, point(…)) <= 0` with a ran
 | `LeafOps.lean` | `Leaf::merge_batch`: every fast path equals the slow path |
 | `LeafDispatch.lean` | The `Leaf` enum, `from_pairs` format choice, `fromPairs_roundtrip` |
 | `LeafTree.lean` | Tree glue: `pack_branches`, `build_root`, `make_private`, `from_sorted`, `insert_batch` contents |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 No path dependencies.
 
 ## Coverage
 
-`COVERAGE.tsv` has 266 rows: all of `index/mod.rs` (80) and `indexer.rs` (39), the `cow_btree` leaf and tree functions this project proves byte for byte (59), the RediSearch bindings (82), and two graph-side rows for the #2781 rollback (`pending.rs` `resync_published_indexes`, `graph.rs` `commit_edge_index_locked`).
+The coverage rows are all of `index/mod.rs` (80) and `indexer.rs` (39), the `cow_btree` leaf and tree functions this project proves byte for byte (59), and two graph-side rows for the #2781 rollback (`pending.rs` `resync_published_indexes`, `graph.rs` `commit_edge_index_locked`). The RediSearch bindings are `extern` declarations, which `coverage.sh` counts as AXIOMATISED without a row.
 
 | Bucket | Rows |
 |---|---|
@@ -149,7 +149,7 @@ bash proofs/coverage.sh                # repo-wide coverage report
 
 **When you change `index/mod.rs`, `index/indexer.rs`, the index-scan operators, `utilize_index.rs`, or a `cow_btree/leaf/` file:**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model to match.
 3. Re-run the build, and re-run `proofs/index_layer/repro.py` against live servers for a query-building change.
 

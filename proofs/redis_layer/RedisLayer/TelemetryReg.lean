@@ -11,6 +11,7 @@ namespace RedisLayer.Telemetry
 
 def REGISTRY_SHARDS := 8
 
+-- RUST src/telemetry.rs `shard_for` [PROVEN] Telemetry.shardFor: shardFor_lt
 /-- `shard_for`: `id & (REGISTRY_SHARDS - 1)`. -/
 def shardFor (id : Nat) : Nat := id % REGISTRY_SHARDS
 
@@ -38,15 +39,20 @@ def removeId (id : Nat) : List Q → List Q
   | [] => []
   | q :: qs => if q.id = id then qs else q :: removeId id qs
 
+-- RUST src/telemetry.rs `register_running` [PROVEN] Telemetry.registerRunning: registerRunning_placed
 def registerRunning (r : Reg) (q : Q) : Reg :=
   r.upd (shardFor q.id) fun s => { s with running := s.running ++ [{ q with query := truncateArc q.query }] }
+-- RUST src/telemetry.rs `register_waiting` [PROVEN] Telemetry.registerWaiting: registerWaiting_placed
 def registerWaiting (r : Reg) (q : Q) : Reg :=
   r.upd (shardFor q.id) fun s => { s with waiting := s.waiting ++ [{ q with query := truncateArc q.query }] }
+-- RUST src/telemetry.rs `unregister_running` [PROVEN] Telemetry.unregisterRunning/removeId: removeId_absent, removeId_sub
 def unregisterRunning (r : Reg) (id : Nat) : Reg :=
   r.upd (shardFor id) fun s => { s with running := removeId id s.running }
+-- RUST src/telemetry.rs `unregister_waiting` [PROVEN] Telemetry.unregisterWaiting: removeId_absent
 def unregisterWaiting (r : Reg) (id : Nat) : Reg :=
   r.upd (shardFor id) fun s => { s with waiting := removeId id s.waiting }
 
+-- RUST src/telemetry.rs `transition_waiting_to_running` [PROVEN] Telemetry.transition: transition_moves, transition_absent, transition_placed
 /-- `transition_waiting_to_running`: same id, so same shard, one lock. -/
 def transition (r : Reg) (id : Nat) : Option Nat × Reg :=
   match (r (shardFor id)).waiting.find? (·.id = id) with
@@ -55,9 +61,12 @@ def transition (r : Reg) (id : Nat) : Option Nat × Reg :=
       ⟨s.running ++ [q], removeId id s.waiting⟩)
 
 def shards : List Nat := List.range REGISTRY_SHARDS
+-- RUST src/telemetry.rs `snapshot_running` [PROVEN] Telemetry.snapshotRunning: trySnapshot_unlocked
 def snapshotRunning (r : Reg) : List Q := (shards.map fun k => (r k).running).flatten
+-- RUST src/telemetry.rs `snapshot_waiting` [PROVEN] Telemetry.snapshotWaiting: registerWaiting_placed (shard concatenation)
 def snapshotWaiting (r : Reg) : List Q := (shards.map fun k => (r k).waiting).flatten
 
+-- RUST src/telemetry.rs `try_snapshot_running` [PROVEN] Telemetry.trySnapshotRunning: trySnapshot_sub, trySnapshot_unlocked
 /-- `try_snapshot_running`: shards whose lock is held are skipped (crash report must not
 block). -/
 def trySnapshotRunning (r : Reg) (locked : Nat → Bool) : List Q :=
@@ -141,16 +150,20 @@ theorem removeId_absent (id : Nat) (l : List Q) (h : ∀ q ∈ l, q.id ≠ id) :
 
 /-! ## `WaitingEntry` -/
 
+-- RUST src/telemetry.rs `WaitingEntry::register` [PROVEN] Telemetry.WE: WE.drop_armed
 /-- The guard: `some id` while armed. -/
 structure WE where
   slot : Option Nat
 
+-- RUST src/telemetry.rs `WaitingEntry::promote` [PROVEN] Telemetry.WE.promote: WE.promote_then_drop, WE.promote_twice
 /-- `promote`: take the id and transition it (`self.0.take().and_then(...)`). -/
 def WE.promote (w : WE) (r : Reg) : Option Nat × WE × Reg :=
   match w.slot with
   | none => (none, ⟨none⟩, r)
   | some id => let t := transition r id; (t.1, ⟨none⟩, t.2)
 
+-- RUST src/query_session.rs `WriterGate::close` [AXIOMATISED] parking_lot Mutex<bool> + Condvar; QuerySession.Ev.gateClose/gateOpen (guard drop notifies all), gateBal balanced by pollLoop_spec
+-- RUST src/telemetry.rs `<WaitingEntry as Drop>::drop` [PROVEN] Telemetry.WE.drop: WE.drop_armed, WE.promote_then_drop
 /-- `Drop`: unregister if still armed. -/
 def WE.drop (w : WE) (r : Reg) : Reg :=
   match w.slot with
@@ -174,6 +187,7 @@ theorem WE.promote_twice (w : WE) (r : Reg) :
 
 def QUEUE_MAX := 4 * 256
 
+-- RUST src/telemetry.rs `enqueue_entry` [PROVEN] Telemetry.enqueueOk (no role check since #3844): enqueue_off, enqueue_full, enqueue_iff
 /-- Whether an entry is sent: `CMD_INFO` on, queue below the cap, flusher running. Since
 #3844 there is no role check: telemetry is node-local, and which commands are logged at all
 is decided at dispatch (`GraphCore.logsTelemetry`, `dispatch::logs_telemetry`). -/
@@ -191,6 +205,7 @@ theorem enqueue_iff (c q : Bool) (n : Nat) :
 /-! ## Flusher batching -/
 
 def FLUSH_BATCH_MAX := 256
+-- RUST src/telemetry.rs `drain_queued` [PROVEN] Telemetry.drain: drain_bound, drain_conserves
 /-- `drain_queued`: move queued entries into `batch` until it holds `FLUSH_BATCH_MAX`;
 `true` iff the channel reported `Disconnected` (empty and closed). -/
 def drain {α} (batch queue : List α) (closed : Bool) : List α × List α × Bool :=
@@ -251,6 +266,7 @@ def retain (gs : List BG) : List PE → List PE
     | some n => ⟨n, pe.graph⟩ :: retain gs ps
     | none => retain gs ps
 
+-- RUST src/telemetry.rs `resolve_current_names` [PROVEN] Telemetry.resolve/pass1/pass2Step/retain: retain_sound, retain_drops, pass1_unmoved, pass1_rebound, pass2Step_sound
 def resolve (reg : Registry) (gs : List BG) (d : List PE) : List PE :=
   retain (resolveGraphs reg gs) d
 
@@ -347,6 +363,7 @@ end Group
 
 /-! ## Stream entry fields (`StreamTemplate::add`) -/
 
+-- RUST src/telemetry.rs `StreamTemplate::add` [PROVEN] Telemetry.fieldValues/argv: argv_len
 /-- The ten values, in `FIELD_NAMES` order; `fmt6` is `{:.6}`, `total` the half-ULP-padded
 sum computed there. -/
 def fieldValues {F : Type} (fmt6 : F → String) (received : Int) (query params : String)
@@ -359,6 +376,7 @@ def FIELD_NAMES : List String :=
   ["Received at", "Query", "Query parameters", "Total duration", "Wait duration",
    "Execution duration", "Report duration", "Utilized cache", "Write", "Timeout"]
 
+-- RUST src/telemetry.rs `StreamTemplate::new` [PROVEN] Telemetry.argv/FIELD_NAMES: argv_len
 /-- The `argv` passed to `RM_StreamAdd` (`[name0, value0, …]`, `FIELD_COUNT` pairs). -/
 def argv (vals : List String) : List String := (FIELD_NAMES.zip vals).flatMap fun (n, v) => [n, v]
 
@@ -366,6 +384,7 @@ theorem argv_len {F : Type} (fmt6 : F → String) (r : Int) (q p : String) (t w 
     (argv (fieldValues fmt6 r q p t w e rp a b c)).length = 20 := by
   simp [argv, fieldValues, FIELD_NAMES]
 
+-- RUST src/telemetry.rs `StreamTemplate::report_failures` [PROVEN] Telemetry.failMsg: failMsg_none
 /-- `report_failures`: one line per batch, singular/plural, and only if something failed. -/
 def failMsg (failed : Nat) (g : String) : Option String :=
   if failed > 0 then

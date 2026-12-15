@@ -54,6 +54,7 @@ inductive Expr where
   | pow (a b : Expr)
 deriving Repr
 
+-- RUST graph/src/planner/optimizer/push_filters_down.rs `routing_targets` [PROVEN] #4101 extraction of push_filters_down's child/vars/locked computation, unchanged: PushPlan.bv (branch_visible_variables, ids only), main_write_excluded, main_left_untouched (siblings of a writing branch locked); Passes.routesScoped_sound, id_only_routing_unsound
 def Expr.vars : Expr → List Var
   | .lit _ => []
   | .var v => [v]
@@ -316,6 +317,8 @@ theorem passB_append_right (p : Expr) (x y : Row) (h : ∀ v ∈ p.vars, ¬ x.bi
   unfold passB passes
   rw [eval_congr p (x ++ y) y (fun v hv => get_append_right x y v (h v hv))]
 
+-- RUST graph/src/planner/optimizer/push_filters_down.rs `Optimizer::push_conjuncts_down` [PROVEN] the pre-#4101 push_filters_down loop, unchanged: Basic.push_cp_left, push_cp_right, push_extend, push_sort_perm, merge_rust_same, merge_child_first_row; Passes.limit_skip_not_excluded, id_only_routing_unsound; PushPlan.main_left_untouched, main_write_excluded, fixed3352_plan; Pr2845.fixed_keeps_filter, main_sub_fixed; AndOf.flat_passes
+-- RUST graph/src/planner/optimizer/push_filters_down.rs `rebuild_with_cp_split` [PROVEN] Basic.push_cp_left/right (CP associativity/regrouping of branches as the same identity); #3335 rebuilds the filter with ExprIR::and_of: AndOf.flat_passes (same Filter verdict, errors included), flat_eval
 /-- **push_filters_down, CP left child**: a conjunct covered by the left branch
 may be evaluated below the product. -/
 theorem push_cp_left (p : Expr) (xs ys : List Row) (hc : Covers p xs) :
@@ -489,6 +492,7 @@ theorem merge_rust_same (p q : Expr) (xs : List Row)
 
 /-! ## eliminate_true_filters -/
 
+-- RUST graph/src/planner/optimizer/eliminate_true_filters.rs `Optimizer::eliminate_true_filters` [PROVEN] Basic.filter_true, filter_and_single; ConstEval.constTrue_filter (whole filter), andLoop_drop_constTrue (conjuncts; andLoop_drop_true with htrue discharged by constEval_sound since #2904); #3335 rebuilds the filter with ExprIR::and_of: AndOf.flat_passes (same Filter verdict, errors included), flat_eval
 theorem filter_true (xs : List Row) : filterRows (.lit (.bool true)) xs = .ok xs := by
   induction xs with
   | nil => rfl

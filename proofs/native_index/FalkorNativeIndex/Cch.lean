@@ -63,29 +63,46 @@ structure Def where
 def cchBuild {Input Cch : Type} (_ : Input) : Res Cch := unimpl
 /-- `Cch::customize` (#3209). -/
 def cchCustomize {Cch W : Type} (_ : Cch) (_ : W) : Res Unit := unimpl
+-- RUST graph/src/index/falkordb/cch/mod.rs `Cch::recustomize_scoped` [PROVEN] Cch.cchRecustomizeScoped: cchRecustomizeScoped_panics (unimplemented!, #3217)
 /-- `Cch::recustomize_scoped` (#3217). -/
 def cchRecustomizeScoped {Cch S R : Type} (_ : Cch) (_ : S) : Res R := unimpl
 /-- `Cch::query` (#3210). -/
 def cchQuery {Cch Q R : Type} (_ : Cch) (_ : Q) : Res R := unimpl
 /-- `Cch::node_count` (#3209). -/
 def cchNodeCount {Cch : Type} (_ : Cch) : Res Nat := unimpl
+-- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::cch_index` [PROVEN] Cch.indexCchIndex: indexCchIndex_panics (unimplemented!, #3212)
 /-- `FalkorDbIndex::cch_index` (`falkordb_index.rs`, #3212). -/
 def indexCchIndex {X Cch : Type} (_ : X) (_ : Def) : Res (Option Cch) := unimpl
+-- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::cch_defs` [PROVEN] Cch.indexCchDefs: indexCchDefs_panics (unimplemented! before the `std::iter::empty()` that only pins the return type)
 /-- `FalkorDbIndex::cch_defs` (#3212): the body panics before the `std::iter::empty()` that pins the type. -/
 def indexCchDefs {X : Type} (_ : X) : Res (List Def) := unimpl
+-- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::drop_cch` [PROVEN] Cch.indexDropCch: indexDropCch_panics (unimplemented!, #3212)
 /-- `FalkorDbIndex::drop_cch` (#3212). -/
 def indexDropCch {X : Type} (_ : X) (_ : Def) : Res Unit := unimpl
+-- RUST graph/src/graph/graph.rs `Graph::create_cch_index` [PROVEN] Cch.graphCreateCchIndex: graphCreateCchIndex_panics (unimplemented!, #3212; nothing calls it)
 /-- `Graph::create_cch_index` (`graph.rs`, #3212). -/
 def graphCreateCchIndex {G : Type} (_ : G) (_ : Def) : Res Unit := unimpl
+-- RUST graph/src/graph/graph.rs `Graph::rebuild_cch_indexes` [PROVEN] Cch.graphRebuildCchIndexes: graphRebuildCchIndexes_panics (unimplemented!, #3212)
 /-- `Graph::rebuild_cch_indexes` (#3212). -/
 def graphRebuildCchIndexes {G : Type} (_ : G) : Res Unit := unimpl
+-- RUST graph/src/graph/graph.rs `Graph::drop_cch_index` [PROVEN] Cch.graphDropCchIndex: graphDropCchIndex_panics (through FalkorDbIndex::drop_cch, unimplemented!, #3212)
 /-- `Graph::drop_cch_index`: `self.falkordb_index.drop_cch(def)`. -/
 def graphDropCchIndex {G X : Type} (g : G) (index : G → X) (d : Def) : Res Unit := indexDropCch (index g) d
+-- RUST graph/src/graph/graph.rs `Graph::cch_indexes` [PROVEN] Cch.graphCchIndexes: graphCchIndexes_panics (through FalkorDbIndex::cch_defs, unimplemented!, #3212)
 /-- `Graph::cch_indexes`: `self.falkordb_index.cch_defs()`. -/
 def graphCchIndexes {G X : Type} (g : G) (index : G → X) : Res (List Def) := indexCchDefs (index g)
+-- RUST graph/src/graph/graph.rs `Graph::cch_index` [PROVEN] Cch.graphCchIndex: graphCchIndex_panics (through FalkorDbIndex::cch_index, unimplemented!, #3212)
 /-- `Graph::cch_index`: `self.falkordb_index.cch_index(def)`. -/
 def graphCchIndex {G X Cch : Type} (g : G) (index : G → X) (d : Def) : Res (Option Cch) := indexCchIndex (index g) d
 
+-- RUST graph/src/index/falkordb/cch/mod.rs `<CchIndex as VersionedIndex>::writer_record` [PROVEN] Cch.cchVersionedUnreachable: cchVersionedUnreachable_panics (unreachable!: no IndexId variant dispatches to CCH yet)
+-- RUST graph/src/index/falkordb/cch/mod.rs `<CchIndex as VersionedIndex>::writer_rebase` [PROVEN] Cch.cchVersionedUnreachable: cchVersionedUnreachable_panics (unreachable!: a rebase is only onto a Building column, every CCH entry is Ready)
+-- RUST graph/src/index/falkordb/cch/mod.rs `<CchIndex as VersionedIndex>::indexer_catch_up` [PROVEN] Cch.cchVersionedUnreachable: cchVersionedUnreachable_panics (unreachable!: no IndexId variant dispatches to CCH yet)
+-- RUST graph/src/index/falkordb/cch/mod.rs `<CchIndex as VersionedIndex>::indexer_read` [PROVEN] Cch.cchVersionedUnreachable: cchVersionedUnreachable_panics (unreachable!)
+-- RUST graph/src/index/falkordb/cch/mod.rs `<CchIndex as VersionedIndex>::indexer_add` [PROVEN] Cch.cchVersionedUnreachable: cchVersionedUnreachable_panics (unreachable!)
+-- RUST graph/src/index/falkordb/cch/mod.rs `<CchIndex as VersionedIndex>::indexer_insert` [PROVEN] Cch.cchVersionedUnreachable: cchVersionedUnreachable_panics (unreachable!: no IndexId variant dispatches to CCH yet)
+-- RUST graph/src/index/falkordb/cch/mod.rs `<CchIndex as VersionedIndex>::batch_len` [PROVEN] Cch.cchVersionedUnreachable: cchVersionedUnreachable_panics (unreachable!)
+-- RUST graph/src/index/falkordb/cch/mod.rs `<CchIndex as VersionedIndex>::memory_usage` [PROVEN] Cch.cchVersionedUnreachable: cchVersionedUnreachable_panics (unreachable!: FalkorDbIndex::memory_usage counts node and edge columns only)
 /-- The `VersionedIndex for CchIndex` bodies that are `unreachable!`: `writer_record`,
     `writer_rebase`, `indexer_catch_up`, `indexer_insert`, `batch_len`, `indexer_read`, `indexer_add`,
     `memory_usage` (#3568, #3569). No `IndexId` variant dispatches to them
@@ -110,6 +127,8 @@ theorem graphCchIndex_panics {G X Cch : Type} (g : G) (index : G → X) (d : Def
     (graphCchIndex g index d : Res (Option Cch)) = .panic := rfl
 theorem cchVersionedUnreachable_panics {α : Type} : (cchVersionedUnreachable : Res α) = .panic := rfl
 
+-- RUST graph/src/index/falkordb/cch/mod.rs `<CchIndex as VersionedIndex>::entry` [PROVEN] Cch.cchEntry: cchEntry_spec (the BTreeMap binding of exactly that definition)
+-- RUST graph/src/index/falkordb/cch/mod.rs `<CchIndex as VersionedIndex>::entry_mut` [PROVEN] Cch.cchEntry: cchEntry_spec (the slot of exactly that definition, as FalkorDbIndex.setEntry does for columns)
 /-- `VersionedIndex::entry` / `entry_mut` for `CchIndex` (`cch/mod.rs`): `cch_indexes.get(def)` and
     `get_mut(def)`, found by the whole definition. -/
 def cchEntry {Ent : Type} (m : Def → Option Ent) (d : Def) : Option Ent := m d
@@ -118,6 +137,7 @@ theorem cchEntry_spec {Ent : Type} (m : Def → Option Ent) (d : Def) : cchEntry
 
 /-! ## `CchIndexDef::new` (`cch/mod.rs`) -/
 
+-- RUST graph/src/index/falkordb/cch/mod.rs `CchIndexDef::new` [PROVEN] Cch.defNew: defNew_spec (sorted, duplicate-free, same members), defNew_eq_of_same_members (equal sets are equal indexes)
 /-- `rel_types.sort_unstable(); rel_types.dedup()`. -/
 def defNew (relTypes : List Nat) (weightAttr : Nat) : Def := ⟨sortDedup relTypes, weightAttr⟩
 
@@ -195,6 +215,7 @@ theorem mono_le (l : List Nat) (h : Mono l) : ∀ (j k a b : Nat), k ≤ j → l
     sorted slice. -/
 def BsSpec (bs : List Nat → Nat → Bool) : Prop := ∀ l x, l.Pairwise (· < ·) → bs l x = decide (x ∈ l)
 
+-- RUST graph/src/index/falkordb/cch/mod.rs `Csr::row` [PROVEN] Cch.Csr.row?: row?_spec (i[p[u]..p[u+1]], none = the panic), row?_isSome_of_wf (a well-formed Csr never panics for u < n)
 /-- `Csr::row`: `i[p[u]..p[u + 1]]`; `none` is the panic (`u` or `u + 1` past `p`, `p[u] > p[u+1]`,
     or `p[u+1] > i.len()`). -/
 def Csr.row? (c : Csr) (u : Nat) : Option (List Nat) :=
@@ -202,10 +223,12 @@ def Csr.row? (c : Csr) (u : Nat) : Option (List Nat) :=
   | some a, some b => if a ≤ b ∧ b ≤ c.i.length then some ((c.i.drop a).take (b - a)) else none
   | _, _ => none
 
+-- RUST graph/src/index/falkordb/cch/mod.rs `Csr::row_range` [PROVEN] Cch.lean row?_spec (a..b with a = p[u], b = p[u+1]); row?_isSome_of_wf
 theorem row?_spec (c : Csr) (u a b : Nat) (ha : c.p[u]? = some a) (hb : c.p[u + 1]? = some b) :
     c.row? u = if a ≤ b ∧ b ≤ c.i.length then some ((c.i.drop a).take (b - a)) else none := by
   simp [Csr.row?, ha, hb]
 
+-- RUST graph/src/index/falkordb/cch/mod.rs `Csr::is_well_formed` [PROVEN] Cch.Csr.isWellFormed: isWellFormed_iff (n+1 offsets from 0, never decreasing, ending at i.len(); every id below n)
 /-- `Csr::is_well_formed`: the `checked_sub`, `p[0]`, `p[n]`, `windows(2)` and `iter().all` conjuncts. -/
 def Csr.isWellFormed (c : Csr) : Bool :=
   decide (c.p.length - 1 = c.n ∧ 0 < c.p.length) && (c.p[0]? == some 0) && (c.p[c.n]? == some c.i.length) &&
@@ -274,6 +297,7 @@ theorem strictWin_iff : ∀ r : List Nat, strictWin r = true ↔ r.Pairwise (· 
       obtain ⟨h1, hp'⟩ := List.pairwise_cons.1 hp
       exact ⟨h1 b (by simp), ih.2 hp'⟩
 
+-- RUST graph/src/index/falkordb/cch/mod.rs `Csr::is_symmetric_simple` [PROVEN] Cch.Csr.isSymmetricSimple: isSymmetricSimple_iff (well formed, rows strictly increasing, no self-loop, entries mirrored; binary_search by its std contract on a sorted slice), isSymmetricSimple_any_bs
 /-- `Csr::is_symmetric_simple`, over `bs`, the standard library's `binary_search(..).is_ok()`. -/
 def Csr.isSymmetricSimple (bs : List Nat → Nat → Bool) (c : Csr) : Bool :=
   c.isWellFormed && (List.range c.n).all (fun u =>

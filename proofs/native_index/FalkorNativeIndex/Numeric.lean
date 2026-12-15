@@ -25,6 +25,8 @@ inductive KeyKind where
   | array
 deriving DecidableEq, Repr
 
+-- RUST graph/src/index/falkordb/encode.rs `for_each_stored_key` [PROVEN] forEachStoredKey (a list: one array key per numeric element; else the scalar key): forEachStoredKey_scalar, forEachStoredKey_array, pushStored_scalar, pushStored_array
+-- RUST graph/src/index/falkordb/range.rs `RangeIndex::for_each_stored_key` [PROVEN] forEachStoredKey (IndexColumn.storedKeys): forEachStoredKey_scalar/_array; #3738 numeric then tag keys (RangeKinds.lean): RangeKinds.storedKeys_encoded (the numeric keys are the old ones), tag keys a parameter; #2527 then geo keys: RangeKinds.storedKeys_encoded, RangeKinds.geoKey
 /-- `for_each_stored_key` (`encode.rs`): a list is stored under each numeric element's key in the
     array tree (`items.iter().filter_map(encode_numeric)`), anything else under its own `encode_numeric`
     key in the scalar tree. -/
@@ -43,24 +45,35 @@ structure EncodedTuples where
 deriving Repr, DecidableEq
 
 namespace EncodedTuples
+-- RUST graph/src/index/falkordb/numeric.rs `<NumericIndex as RangeKind>::add_encoded` [PROVEN] RangeKind impl: one tree per kind, an empty share skipped, an empty tree bulk-built (`from_sorted`) else `insert_batch`: NumericIndex.addTrees/addTree: addTree_spec, addTree_sorted, addEncoded_spec, addEncoded_array_spec, addEncoded_sorted
+-- RUST graph/src/index/falkordb/numeric.rs `<NumericIndex as RangeKind>::is_empty` [PROVEN] empty in both trees: NumericIndex.isEmpty: isEmpty_spec (CowBTree content contract discharged since #3283, cow_btree Reachable_wf_asserted; Tree.lean/Contract.lean)
 /-- `Default` -/
 def empty : EncodedTuples := ⟨[], []⟩
+-- RUST graph/src/index/falkordb/tuples.rs `<EncodedTuples as Index<KeyKind>>::index` [PROVEN] `tuples[kind]`: EncodedTuples.get: encodedTuples_get_push
 /-- `Index<KeyKind>` (`numeric.rs`). -/
 def get (t : EncodedTuples) : KeyKind → List Nat
   | .scalar => t.scalar
   | .array => t.array
+-- RUST graph/src/index/falkordb/pending_writes.rs `IndexChanges::push` [PROVEN] IndexChanges.push: push_spec, push_eq
+-- RUST graph/src/index/falkordb/tuples.rs `<EncodedTuples as IndexMut<KeyKind>>::index_mut` [PROVEN] `tuples[kind].push(x)`: EncodedTuples.push: encodedTuples_get_push
 /-- `tuples[kind].push(x)` (`IndexMut<KeyKind>`, `numeric.rs`). -/
 def push (t : EncodedTuples) : KeyKind → Nat → EncodedTuples
   | .scalar, x => { t with scalar := t.scalar ++ [x] }
   | .array, x => { t with array := t.array ++ [x] }
+-- RUST graph/src/index/falkordb/tuples.rs `EncodedTuples::scalars` [PROVEN] EncodedTuples.scalars: encodedTuples_spec; #3738 tag slots (Tag.lean ET): et_spec, et_scalars
+-- RUST graph/src/index/falkordb/numeric.rs `<NumericIndex as RangeKind>::scalars` [PROVEN] RangeKind::scalars: NumericIndex.lookup (`UnionIter` for Keys): lookup_mem, lookup_keys_mem, unionNext_spec, unionIter_initial
+-- RUST graph/src/index/falkordb/tag.rs `<TagIndex as RangeKind>::scalars` [PROVEN] TI.scalars: scalars_mem, mem_rangesDocs
 /-- `scalars` (`numeric.rs`). -/
 def scalars (s : List Nat) : EncodedTuples := ⟨s, []⟩
 /-- `is_empty` (`numeric.rs`): no tuple of either kind. -/
 def isEmpty (t : EncodedTuples) : Bool := t.scalar.isEmpty && t.array.isEmpty
 /-- `len` (`numeric.rs`): every kind's tuples. -/
 def len (t : EncodedTuples) : Nat := t.scalar.length + t.array.length
+-- RUST graph/src/index/falkordb/pending_writes.rs `PendingIndexWrites::clear` [PROVEN] PendingIndexWrites.clear: clear_isEmpty
+-- RUST graph/src/index/falkordb/tuples.rs `EncodedTuples::clear` [PROVEN] EncodedTuples.clear: encodedTuples_spec; #3738 tag slots (Tag.lean ET): et_spec, et_scalars
 /-- `clear` (`numeric.rs`). -/
 def clear (_t : EncodedTuples) : EncodedTuples := ⟨[], []⟩
+-- RUST graph/src/index/falkordb/tuples.rs `EncodedTuples::sort_dedup` [PROVEN] EncodedTuples.sortDedup (sort_unstable + dedup): encodedTuples_spec, sortDedup_spec (sorted, unique, same members)
 /-- `sort_dedup` (`numeric.rs`): each kind `sort_unstable()` then `dedup()`. -/
 def sortDedup (t : EncodedTuples) : EncodedTuples := ⟨NI.sortDedup t.scalar, NI.sortDedup t.array⟩
 end EncodedTuples
@@ -71,6 +84,7 @@ structure NumericIndex where
   arrayTree : List Nat
 deriving Repr
 
+-- RUST graph/src/index/falkordb/range.rs `RangeIndex::new` [PROVEN] NumericIndex.new: new_spec; #3738 two kinds (RangeKinds.lean): RangeKinds.new_spec
 /-- `NumericIndex::default` (`numeric.rs`). -/
 def NumericIndex.new : NumericIndex := ⟨[], []⟩
 
@@ -84,6 +98,7 @@ def encodeArrayPairs (entries : List (Value × Nat)) : List Nat :=
     | .list es => (es.filterMap _root_.id).map (fun k => enc k id)
     | _ => [])
 
+-- RUST graph/src/index/falkordb/range.rs `RangeIndex::push_encoded` [PROVEN] pushStored: pushStored_scalar, pushStored_array; #3738 (RangeKinds.lean): RangeKinds.pushEncoded_num (numeric share = old pushStored), RangeKinds.pushEncoded_tag
 /-- `RangeIndex::push_encoded` (`range.rs`): `for_each_stored_key`, pushing `(key, id)` onto the
     tuples of the key's kind. -/
 def pushStored (v : Value) (id : Nat) (out : EncodedTuples) : EncodedTuples :=
@@ -95,39 +110,49 @@ def pushStored (v : Value) (id : Nat) (out : EncodedTuples) : EncodedTuples :=
 def NumericIndex.fromEntries (entries : List (Value × Nat)) : NumericIndex :=
   ⟨tFromSorted (sortDedup (encodePairs entries)), tFromSorted (sortDedup (encodeArrayPairs entries))⟩
 
+-- RUST graph/src/index/falkordb/numeric.rs `add_sorted` [PROVEN] NumericIndex.addTree (moved out of add_encoded): addTree_spec, addTree_sorted, addEncoded_spec; the asserts of from_sorted / insert_batch (input sorted, else panic) are PRECONDITIONS discharged here: addSorted_no_panic, addSorted_sortDedup_no_panic (every caller passes sortDedup _), contract_fromSorted_checked, contract_insertBatch_checked (cow_btree fromSortedTree / insertBatchTree = some); DOC_BYTES = 8 so the doc-width assert never fires (cow_btree docFits_eight)
 /-- `RangeKind::add_encoded` for one tree (`numeric.rs`): skip an empty share; into an empty
     tree `Tree::from_sorted` (a bulk build), else `insert_batch`. -/
 def addTree (t new : List Nat) : List Nat :=
   if new.isEmpty then t else if tIsEmpty t then tFromSorted new else tInsertBatch t new
 
+-- RUST graph/src/index/falkordb/numeric.rs `remove_sorted` [PROVEN] NumericIndex.removeTree (moved out of remove_encoded): removeTree_spec, removeEncoded_spec
 /-- `RangeKind::remove_encoded` for one tree (`numeric.rs`). -/
 def removeTree (t rm : List Nat) : List Nat :=
   if rm.isEmpty then t else tRemoveBatch t rm
 
+-- RUST graph/src/index/falkordb/numeric.rs `NumericIndex::tree_mut` [PROVEN] picks the scalar or the array tree by kind (`match kind`): the model's two fields tree/arrayTree, addTrees/removeTrees: addEncoded_spec, addEncoded_array_spec, removeEncoded_array_spec; #2527 adds Geo to the unreachable arm only (the numeric kind keeps its two trees)
+-- RUST graph/src/index/falkordb/range.rs `RangeKind::add_encoded` [PROVEN] trait signature; impl: NumericIndex.addTrees (addEncoded_spec, addEncoded_array_spec)
 /-- `NumericIndex::add_encoded` (`numeric.rs`, the `RangeKind` impl): takes tuples the column
     already sorted, one tree per kind. -/
 def NumericIndex.addTrees (ix : NumericIndex) (tuples : EncodedTuples) : NumericIndex :=
   ⟨addTree ix.tree tuples.scalar, addTree ix.arrayTree tuples.array⟩
 
+-- RUST graph/src/index/falkordb/numeric.rs `<NumericIndex as RangeKind>::remove_encoded` [PROVEN] RangeKind impl: NumericIndex.removeTrees/removeTree: removeTree_spec, removeEncoded_spec, removeEncoded_array_spec
+-- RUST graph/src/index/falkordb/range.rs `RangeKind::remove_encoded` [PROVEN] trait signature; impl: NumericIndex.removeTrees (removeEncoded_spec, removeEncoded_array_spec)
 /-- `NumericIndex::remove_encoded` (`numeric.rs`). -/
 def NumericIndex.removeTrees (ix : NumericIndex) (tuples : EncodedTuples) : NumericIndex :=
   ⟨removeTree ix.tree tuples.scalar, removeTree ix.arrayTree tuples.array⟩
 
+-- RUST graph/src/index/falkordb/range.rs `RangeIndex::add_encoded` [PROVEN] NumericIndex.addEncoded (sort_dedup then the kind's add): addEncoded_spec, addEncoded_array_spec, addEncoded_sorted, addEncoded_tuples; #3738 both kinds (RangeKinds.lean): RangeKinds.addEncoded_numeric (numeric share = old addEncoded; tag tuples passed unsorted), RangeKinds.addEncoded_mem; #2527 the geo tree too: RangeKinds.addEncoded_geo
 /-- `RangeIndex::add_encoded` (`range.rs`): `tuples.sort_dedup()`, then the numeric kind's
     `add_encoded`. Returns the index and the (sorted) tuples. -/
 def NumericIndex.addEncoded (ix : NumericIndex) (tuples : EncodedTuples) : NumericIndex × EncodedTuples :=
   let tuples := tuples.sortDedup
   (ix.addTrees tuples, tuples)
 
+-- RUST graph/src/index/falkordb/range.rs `RangeIndex::remove_encoded` [PROVEN] NumericIndex.removeEncoded: removeEncoded_spec, removeEncoded_array_spec; #3738 both kinds (RangeKinds.lean): RangeKinds.removeEncoded_numeric, RangeKinds.removeEncoded_mem; #2527 the geo tree too: RangeKinds.removeEncoded_geo
 /-- `RangeIndex::remove_encoded` (`range.rs`). -/
 def NumericIndex.removeEncoded (ix : NumericIndex) (tuples : EncodedTuples) : NumericIndex × EncodedTuples :=
   let tuples := tuples.sortDedup
   (ix.removeTrees tuples, tuples)
 
+-- RUST graph/src/index/falkordb/range.rs `RangeIndex::add` [PROVEN] NumericIndex.add: add_spec, add_array_spec, temporal_not_added
 /-- `RangeIndex::add` (`range.rs`): the tuples of `(v, id)` in an empty buffer, `add_encoded`. -/
 def NumericIndex.add (ix : NumericIndex) (v : Value) (id : Nat) : NumericIndex :=
   (ix.addEncoded (pushStored v id EncodedTuples.empty)).1
 
+-- RUST graph/src/index/falkordb/range.rs `RangeIndex::remove` [PROVEN] NumericIndex.remove (routes on the old value's kinds): remove_spec, remove_array_spec
 /-- `RangeIndex::remove` (`range.rs`). -/
 def NumericIndex.remove (ix : NumericIndex) (v : Value) (id : Nat) : NumericIndex :=
   (ix.removeEncoded (pushStored v id EncodedTuples.empty)).1
@@ -136,17 +161,21 @@ def NumericIndex.remove (ix : NumericIndex) (v : Value) (id : Nat) : NumericInde
 def pushAll (entries : List (Value × Nat)) : EncodedTuples :=
   entries.foldl (fun o p => pushStored p.1 p.2 o) EncodedTuples.empty
 
+-- RUST graph/src/index/falkordb/range.rs `RangeIndex::add_batch` [PROVEN] NumericIndex.addBatch/pushAll: addBatch_spec, addBatch_array_spec, pushAll_spec
 /-- `RangeIndex::add_batch` (`range.rs`); returns the index and the scratch buffer (sorted by
     `add_encoded`). -/
 def NumericIndex.addBatch (ix : NumericIndex) (entries : List (Value × Nat)) :
     NumericIndex × EncodedTuples :=
   ix.addEncoded (pushAll entries)
 
+-- RUST graph/src/index/falkordb/range.rs `RangeIndex::remove_batch` [PROVEN] NumericIndex.removeBatch: removeBatch_spec, removeBatch_array_spec
 /-- `RangeIndex::remove_batch` (`range.rs`). -/
 def NumericIndex.removeBatch (ix : NumericIndex) (entries : List (Value × Nat)) :
     NumericIndex × EncodedTuples :=
   ix.removeEncoded (pushAll entries)
 
+-- RUST graph/src/index/falkordb/range.rs `RangeKind::is_empty` [PROVEN] trait signature; impl: NumericIndex.isEmpty (isEmpty_spec)
+-- RUST graph/src/index/falkordb/range.rs `RangeIndex::is_empty` [PROVEN] NumericIndex.isEmpty: isEmpty_spec; #3738 numeric && tag (RangeKinds.lean): RangeKinds.isEmpty_iff, RangeKinds.isEmpty_tag_nonempty; #2527 && geo: RangeKinds.isEmpty_iff
 /-- `RangeKind::is_empty` / `RangeIndex::is_empty` (`numeric.rs`): no tuple in either tree. -/
 def NumericIndex.isEmpty (ix : NumericIndex) : Bool := tIsEmpty ix.tree && tIsEmpty ix.arrayTree
 
@@ -165,9 +194,11 @@ inductive KeySet where
   | windows (ws : List (Nat × Nat))
 deriving Repr, DecidableEq
 
+-- RUST graph/src/index/falkordb/numeric.rs `KeySet::distinct` [PROVEN] KeySet.distinct: distinct_mem (sorted, same members), lookup_distinct_mem, keysOf_sorted
 /-- `KeySet::distinct` (`numeric.rs`): `sort_unstable(); dedup()`. -/
 def KeySet.distinct (keys : List Nat) : KeySet := .keys (sortDedup keys)
 
+-- RUST graph/src/index/falkordb/numeric.rs `KeySet::contains` [PROVEN] KeySet.contains/matchesValue (Keys = binary_search over a sorted list = membership): distinct_mem, keysOf_sorted, lookup_mem, lookup_fromEntries; #2527 Windows (partition_point over sorted disjoint windows): windowsHold_spec, ofWindows_contains
 /-- `KeySet::contains` (`numeric.rs`). `Keys` is a `binary_search`, modelled here as plain list
     membership, which equals the search exactly when the list is sorted. The model does not carry that as a
     type invariant: it is the separate theorem `keysOf_sorted` (every `Keys` the column builds comes from
@@ -182,6 +213,7 @@ def KeySet.contains : KeySet → Nat → Bool
   | .keys ks, key => decide (key ∈ ks)
   | .windows ws, key => ws.any (fun w => decide (w.1 ≤ key ∧ key ≤ w.2))
 
+-- RUST graph/src/index/falkordb/numeric.rs `KeySet::of_keys` [PROVEN] KeySet.ofKeys: ofKeys_contains, lookup_ofKeys, lookup_ofKeys_mem, ofKeys_sorted (none -> Empty, one -> Point, else Keys)
 /-- `KeySet::of_keys` (`numeric.rs`): the set of `keys`, in any order and possibly repeated;
     none is `Empty`, one is a `Point`, more is `Keys`. -/
 def KeySet.ofKeys (keys : List Nat) : KeySet :=
@@ -190,6 +222,7 @@ def KeySet.ofKeys (keys : List Nat) : KeySet :=
   | .keys [k] => .point k
   | ks => ks
 
+-- RUST graph/src/index/falkordb/numeric.rs `KeySet::of_windows` [PROVEN] KeySet.ofWindows (none -> Empty, else Windows): ofWindows_contains, ofWindows_ne_keys
 /-- `KeySet::of_windows` (`numeric.rs`, #2527): none is `Empty`, one is a `Range` (a `Point` if it
     holds one key), more is `Windows`. -/
 def KeySet.ofWindows : List (Nat × Nat) → KeySet
@@ -197,6 +230,7 @@ def KeySet.ofWindows : List (Nat × Nat) → KeySet
   | [(lo, hi)] => if lo = hi then .point lo else .range lo hi
   | ws => .windows ws
 
+-- RUST graph/src/index/falkordb/numeric.rs `KeySet::windows` [PROVEN] KeySet.windowsOf (Empty -> none, Point -> its one-key window, Range -> one window, Windows -> themselves; Keys -> no windows): ofWindows_contains, overlaps_contains (KeySet.and)
 /-- `KeySet::windows` (`numeric.rs`, #2527): the windows of a range or of a set of windows (`[]` for
     any other set; `and` only asks for these two). -/
 def KeySet.windowsOf : KeySet → List (Nat × Nat)
@@ -209,6 +243,7 @@ def overlaps (a b : List (Nat × Nat)) : List (Nat × Nat) :=
   a.flatMap (fun p => b.filterMap (fun q =>
     if max p.1 q.1 ≤ min p.2 q.2 then some (max p.1 q.1, min p.2 q.2) else none))
 
+-- RUST graph/src/index/falkordb/numeric.rs `KeySet::and` [PROVEN] KeySet.and: Rows.lean keyset_and_contains (the keys both hold), keyset_and_sorted (Keys only from of_keys, sorted); #2527 windows (overlap of the two window lists, a point or keys filtered by the windows): overlaps_contains, ofWindows_contains, keyset_and_contains, overlaps_ok (the overlaps are sorted and disjoint again: of_windows's precondition, and windowsHold_spec applies to the result)
 /-- `KeySet::and` (`numeric.rs`), arm by arm: two windows meet in one window, a point set keeps
     the points the other side holds; since #2527 what is left (a range and a set of windows, or two
     sets of windows) is the pairwise overlaps. -/
@@ -243,11 +278,14 @@ def rangeBounds (min max : Option Value) (incMin incMax : Bool) : Option (Nat ×
       | some k => if incMax then some k else (if 1 ≤ k then some (k - 1) else none)      -- checked_sub
   if lo > hi then none else some (lo, hi)
 
+-- RUST graph/src/index/falkordb/numeric.rs `NumericIndex::range_keys` [PROVEN] rangeKeys/rangeBounds (checked_add/checked_sub branches): range_eq, range_keys, rangeBounds_eq
 def rangeKeys (min max : Option Value) (incMin incMax : Bool) : KeySet :=
   match rangeBounds min max incMin incMax with
   | none => .empty
   | some (lo, hi) => .range lo hi
 
+-- RUST graph/src/index/falkordb/range.rs `RangeKind::scalars` [PROVEN] trait signature; impl: NumericIndex.lookup (lookup_mem)
+-- RUST graph/src/index/falkordb/numeric.rs `docs_in` [PROVEN] NumericIndex.lookup (moved out of NumericIndex::scalars): lookup_mem, lookup_keys_mem, unionNext_spec; #2527 Windows -> WindowIter: lookup (.windows: one range per window), windowIter_initial
 /-- `lookup` (`numeric.rs`): the entity ids under `keys`. `Keys` is the lazy chain of point
     cursors (`UnionIter`); as a set of ids it is the concatenation of the point scans. The chain is
     deliberately *not* id-ordered (`DocIter` doc): every theorem is about membership. The tree
@@ -260,6 +298,7 @@ def NumericIndex.lookup (ix : NumericIndex) : KeySet → List Nat
   | .keys ks => ks.flatMap (fun k => tRange ix.tree k k)
   | .windows ws => ws.flatMap (fun w => tRange ix.tree w.1 w.2)
 
+-- RUST graph/src/index/falkordb/geo.rs `<GeoIndex as RangeKind>::lists_holding` [PROVEN] uninhabited (Infallible): no point is held in a list, listsHoldingT_point
 /-- `point` (`numeric.rs`) = `lookup (point_keys value)`. -/
 def NumericIndex.point (ix : NumericIndex) (v : Value) : List Nat := ix.lookup (pointKeys v)
 
@@ -309,6 +348,7 @@ def Selection.isEmpty : Selection → Bool
   | .scalars .empty => true
   | _ => false
 
+-- RUST graph/src/index/falkordb/range.rs `Kind::of` [PROVEN] isNumericKind (Int, Float, Bool: the numeric kind; nothing else is routed by): equal_numeric, equal_null, equal_other; #3738 String -> Tag: TagSel.isStr, equalT_string_matches, rangeT_mixed; #2527 Point -> Geo: TagSel.isPt, equalT_point_matches, rangeT_point
 /-- `Kind::of` (`range.rs`): the numeric kind holds `Int`, `Float` and `Bool`; nothing else
     (`NULL`, a string, a point, a temporal, a list, ...) is a scalar any kind routes by. -/
 def isNumericKind : Value → Bool
@@ -356,6 +396,7 @@ def Selection.listsHoldingOf (v : Value) : Option Selection :=
 /-! ### Attributes and atoms (`range.rs`) -/
 
 mutual
+-- RUST graph/src/index/falkordb/range.rs `attributes_of` [PROVEN] attrsOf/attrsOfAll (none for an empty And/Or): queryColumn_single, queryColumn_declined | SCOPE: numeric values only (strings are the tag kind, #3742: not modelled in the column) and only the shapes the numeric Selection.of serves; Rust also serves an OR with a range member and point queries, which this model declines (Scope.lean: numericOf_declines_string/_or_range/_point; the full Tag.ofFull answers them: ofFull_serves_*, but is not used by this row's theorems); a decline is a checked scan (scanOpH_declined)
 /-- `attributes_of` (`range.rs`): `some` of the attributes a predicate constrains, flattening
     nested composites; `none` when the shape names no attribute (an empty `And`/`Or`). -/
 def attrsOf : IndexQuery → Option (List String)
@@ -377,6 +418,7 @@ def allSame : List String → Bool
   | a :: b :: r => a == b && allSame (b :: r)
   | _ => true
 
+-- RUST graph/src/index/falkordb/range.rs `on_one_attribute` [PROVEN] onOneAttribute/allSame: disjunction_attr_mismatch, disjunction_agrees (one attribute)
 /-- `on_one_attribute` (`range.rs`): every query constrains the same single attribute. -/
 def onOneAttribute (qs : List IndexQuery) : Bool :=
   match (qs.mapM attrsOf) with
@@ -390,6 +432,7 @@ def sameCombinator (isAnd : Bool) : IndexQuery → Bool
   | _ => false
 
 mutual
+-- RUST graph/src/index/falkordb/range.rs `atoms` [PROVEN] atoms/atomsGo: atoms_and_no_and, atoms_or_no_or, of_or_nil (an empty AND/OR names no column)
 /-- `atoms` (`range.rs`): the members of an `AND` or `OR`, each member that is the same
     combinator opened into its own; any other predicate is its own only atom; `none` when the
     combinator or one opened in it has no members. -/
@@ -478,14 +521,20 @@ def Selection.of (q : IndexQuery) : Option Selection :=
   | .and _ => (atoms q).bind Selection.conjunction
   | _ => Selection.ofLeaf q
 
+-- RUST graph/src/index/falkordb/versioned.rs `PreparedBatch::limit_catch_up` [PROVEN] stores the batch's catch-up limit: the `limit` argument of Batch.indexerFit (fit_after_writer_within, fit_after_writer_too_large)
+-- RUST graph/src/index/falkordb/numeric.rs `stores` [PROVEN] stores: stores_scalar, stores_array (the encoder's own keys decide what a scan keeps)
 /-- `Selection::matches` (`range.rs`) given the encoder's keys: the scan's check while the
     column builds. -/
 def stores (v : Value) (kind : KeyKind) (wanted : Nat → Bool) : Bool :=
   (forEachStoredKey v).any (fun kk => decide (kk.1 = kind) && wanted kk.2)
 
+-- RUST graph/src/index/falkordb/numeric.rs `<NumericIndex as RangeKind>::is_scalar_in` [PROVEN] isScalarIn (= `stores(value, Scalar, ..)`): isScalarIn_eq, stores_scalar, lookupSel_fromEntries
+-- RUST graph/src/index/falkordb/range.rs `RangeKind::is_scalar_in` [PROVEN] trait signature; impl: isScalarIn (isScalarIn_eq)
 /-- `NumericIndex::is_scalar_in` (`numeric.rs`). -/
 def isScalarIn (keys : KeySet) (v : Value) : Bool := stores v .scalar keys.contains
 
+-- RUST graph/src/index/falkordb/numeric.rs `<NumericIndex as RangeKind>::is_list_holding` [PROVEN] isListHolding (= `stores(value, Array, ..)`): isListHolding_iff, stores_array, lookupSel_fromEntries
+-- RUST graph/src/index/falkordb/range.rs `RangeKind::is_list_holding` [PROVEN] trait signature; impl: isListHolding (isListHolding_iff)
 /-- `NumericIndex::is_list_holding` (`numeric.rs`). -/
 def isListHolding (key : Nat) (v : Value) : Bool := stores v .array (fun k => k == key)
 
@@ -494,6 +543,9 @@ def Selection.matches : Selection → Value → Bool
   | .scalars ks, v => isScalarIn ks v
   | .listsHolding first rest, v => (first :: rest).all (fun k => isListHolding k v)
 
+-- RUST graph/src/index/falkordb/numeric.rs `<NumericIndex as RangeKind>::lists_holding` [PROVEN] NumericIndex.listsHolding (a point lookup of the array tree, the scalar tree never read): mem_listsHolding, lookupLists_mem, lookupSel_fromEntries
+-- RUST graph/src/index/falkordb/range.rs `RangeKind::lists_holding` [PROVEN] trait signature; impl: NumericIndex.listsHolding (mem_listsHolding)
+-- RUST graph/src/index/falkordb/tag.rs `<TagIndex as RangeKind>::lists_holding` [PROVEN] TI.listsHolding: listsHolding_mem
 /-- `NumericIndex::lists_holding` (`numeric.rs`): a point lookup into the **array** tree; the
     scalar tree is deliberately not consulted. -/
 def NumericIndex.listsHolding (ix : NumericIndex) (key : Nat) : List Nat := tRange ix.arrayTree key key
@@ -1038,6 +1090,7 @@ abbrev UState := List Nat × Option (List Nat)
 def UState.remaining (t : List Nat) (s : UState) : List Nat :=
   s.2.getD [] ++ s.1.flatMap (fun k => tRange t k k)
 
+-- RUST graph/src/index/falkordb/numeric.rs `<UnionIter as Iterator>::next` [PROVEN] unionNext/UState: unionNext_spec (each next yields the head of the remaining output and leaves its tail; None only when nothing remains), unionIter_initial (a KeySet::Keys lookup starts at (keys, no cursor); remaining output = lookup (.keys ks))
 /-- `UnionIter::next`: the `loop`, structural in `keys` (each non-yielding iteration consumes a key,
     "keys are distinct, so this advances — it cannot spin"). -/
 def unionNext (t : List Nat) : List Nat → Option (List Nat) → Option (Nat × UState)
@@ -1106,6 +1159,7 @@ abbrev WState := List (Nat × Nat) × Option (List Nat)
 def WState.remaining (t : List Nat) (s : WState) : List Nat :=
   s.2.getD [] ++ s.1.flatMap (fun w => tRange t w.1 w.2)
 
+-- RUST graph/src/index/falkordb/numeric.rs `<WindowIter as Iterator>::next` [PROVEN] windowNext/WState: windowNext_spec (each next yields the head of the remaining output and leaves its tail; None only when nothing remains), windowIter_initial (remaining output = lookup (.windows ws))
 /-- `WindowIter::next`. -/
 def windowNext (t : List Nat) : List (Nat × Nat) → Option (List Nat) → Option (Nat × WState)
   | ws, some (d :: ds) => some (d, (ws, some ds))
@@ -1609,6 +1663,8 @@ theorem encodedTuples_get_push (t : EncodedTuples) (x : Nat) :
     (t.push .array x).array = t.array ++ [x] ∧ (t.push .array x).scalar = t.scalar :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
+-- RUST graph/src/index/falkordb/numeric.rs `<NumericIndex as RangeKind>::for_each_stored_key` [PROVEN] RangeKind impl = encode::for_each_stored_key: forEachStoredKey_scalar, forEachStoredKey_array
+-- RUST graph/src/index/falkordb/range.rs `RangeKind::for_each_stored_key` [PROVEN] trait signature; impl: forEachStoredKey_scalar/_array
 /-- `NumericIndex::tree_mut` (`numeric.rs`) picks the tree of the kind: the model's two fields. -/
 theorem forEachStoredKey_scalar (v : Value) (k : Nat) :
     (KeyKind.scalar, k) ∈ forEachStoredKey v ↔ encodeNumeric v = some k ∧ ∀ es, v ≠ .list es := by

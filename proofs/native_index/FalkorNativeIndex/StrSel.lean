@@ -40,9 +40,11 @@ inductive StrSel where
   | any (ms : List StrSel)
 deriving Repr
 
+-- RUST graph/src/index/falkordb/tag.rs `StrSel::none` [PROVEN] TagSel.StrSel.none (.set []): tagIn_none
 /-- `StrSel::none`. -/
 def StrSel.none : StrSel := .set []
 
+-- RUST graph/src/index/falkordb/tag.rs `StrSel::window` [PROVEN] TagSel.StrSel.ofBounds: rangeT_string_matches
 /-- `StrSel::window`: `None` leaves a side open. -/
 def StrSel.ofBounds (mn mx : Option String) (incMin incMax : Bool) : StrSel :=
   let bnd := fun (v : Option String) (inc : Bool) => match v with
@@ -51,6 +53,8 @@ def StrSel.ofBounds (mn mx : Option String) (incMin incMax : Bool) : StrSel :=
   .window (bnd mn incMin) (bnd mx incMax)
 
 mutual
+-- RUST graph/src/index/falkordb/tag.rs `StrSel::set` [PROVEN] TagSel.StrSel.set (sorted, dedup: binary_search = membership): StrSel.contains, eqSel_nil_matches, equalT_string_matches
+-- RUST graph/src/index/falkordb/tag.rs `StrSel::contains` [PROVEN] StrSel.contains: containsAny_eq, ofSet_contains, contains_ofWindows (the semantic reference)
 /-- `StrSel::contains` (a `Set` is a `binary_search`, modelled as membership: the Rust keeps it sorted). -/
 def StrSel.contains : StrSel → String → Bool
   | .set ss, s => decide (s ∈ ss)
@@ -62,6 +66,7 @@ def StrSel.containsAny : List StrSel → String → Bool
   | m :: ms, s => m.contains s || StrSel.containsAny ms s
 end
 
+-- RUST graph/src/index/falkordb/tag.rs `is_empty_window` [PROVEN] TagSel.emptyWindow: isEmpty_contains (an empty window holds no string)
 /-- `is_empty_window`. -/
 def emptyWindow : Bnd → Bnd → Bool
   | .incl lo, .incl hi => decide (hi < lo)
@@ -69,6 +74,7 @@ def emptyWindow : Bnd → Bnd → Bool
   | _, _ => false
 
 mutual
+-- RUST graph/src/index/falkordb/tag.rs `StrSel::is_empty` [PROVEN] StrSel.isEmpty: isEmpty_contains, allEmpty_containsAny
 /-- `StrSel::is_empty`. -/
 def StrSel.isEmpty : StrSel → Bool
   | .set ss => ss.isEmpty
@@ -80,6 +86,7 @@ def StrSel.allEmpty : List StrSel → Bool
   | m :: ms => m.isEmpty && StrSel.allEmpty ms
 end
 
+-- RUST graph/src/index/falkordb/tag.rs `cmp_lo` [PROVEN] TagSel.loGt (cmp_lo == Greater): loGt_true, loGt_false, maxLo_loOk
 /-- `cmp_lo(a, b) == Greater`: `a` starts later than `b`. -/
 def loGt : Bnd → Bnd → Bool
   | .unb, _ => false
@@ -87,6 +94,7 @@ def loGt : Bnd → Bnd → Bool
   | .incl x, .incl y | .excl x, .excl y | .incl x, .excl y => decide (y < x)
   | .excl x, .incl y => decide (y ≤ x)
 
+-- RUST graph/src/index/falkordb/tag.rs `cmp_hi` [PROVEN] TagSel.hiLt (cmp_hi == Less): hiLt_true, hiLt_false, minHi_hiOk
 /-- `cmp_hi(a, b) == Less`: `a` ends earlier than `b`. -/
 def hiLt : Bnd → Bnd → Bool
   | .unb, _ => false
@@ -114,10 +122,12 @@ def mergeStep (out : List (Bnd × Bnd)) (r : Bnd × Bnd) : List (Bnd × Bnd) :=
     if joins phi r.1 then (plo, if hiLt phi r.2 then r.2 else phi) :: rest else r :: out
   | [] => [r]
 
+-- RUST graph/src/index/falkordb/tag.rs `merge_ranges` [PROVEN] mergeRanges: mergeRanges_spec, mergeRanges_ord, mergeStep_spec, fold_spec
 /-- `merge_ranges`: sort by `cmp_lo` (stable), then join what overlaps or meets. -/
 def mergeRanges (rs : List (Bnd × Bnd)) : List (Bnd × Bnd) :=
   ((rs.mergeSort (fun a b => !loGt a.1 b.1)).foldl mergeStep []).reverse
 
+-- RUST graph/src/index/falkordb/tag.rs `intersect_ranges` [PROVEN] intersectRanges: intersectRanges_spec
 /-- `intersect_ranges`: the two-pointer loop over disjoint ranges in key order. -/
 def intersectRanges : List (Bnd × Bnd) → List (Bnd × Bnd) → List (Bnd × Bnd)
   | (alo, ahi) :: as, (blo, bhi) :: bs =>
@@ -129,6 +139,7 @@ def intersectRanges : List (Bnd × Bnd) → List (Bnd × Bnd) → List (Bnd × B
 termination_by a b => a.length + b.length
 
 mutual
+-- RUST graph/src/index/falkordb/tag.rs `StrSel::ranges` [PROVEN] StrSel.ranges: ranges_spec, rangesAny_spec, ranges_ord, mergeRanges_ord
 /-- `StrSel::ranges`: a point per string of a set, the window itself (none for an empty one), or the
     members' ranges merged. -/
 def StrSel.ranges : StrSel → List (Bnd × Bnd)
@@ -144,6 +155,7 @@ end
 /-- `StrSel::set` sorts and dedups; membership is what is kept (sortedness is the Rust's invariant). -/
 def StrSel.ofSet (ss : List String) : StrSel := .set ((ss.mergeSort (fun a b => decide (a ≤ b))).eraseDups)
 
+-- RUST graph/src/index/falkordb/tag.rs `StrSel::or_all` [PROVEN] StrSel.orAll: orAll_contains (flat-member union = membership in any)
 /-- `StrSel::or_all`. -/
 def StrSel.orAll (sets : List StrSel) : StrSel :=
   let sets := sets.filter (fun s => !s.isEmpty)
@@ -155,9 +167,11 @@ def StrSel.orAll (sets : List StrSel) : StrSel :=
     | [m] => m
     | _ => .any members
 
+-- RUST graph/src/index/falkordb/tag.rs `StrSel::or` [PROVEN] StrSel.or: orAll_contains
 /-- `StrSel::or`. -/
 def StrSel.or (a b : StrSel) : StrSel := StrSel.orAll [a, b]
 
+-- RUST graph/src/index/falkordb/tag.rs `StrSel::intersect` [PROVEN] StrSel.intersect: intersect_contains
 /-- `StrSel::intersect`. -/
 def StrSel.intersect : StrSel → StrSel → StrSel
   | .set a, b => .set (a.filter b.contains)

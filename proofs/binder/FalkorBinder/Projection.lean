@@ -71,6 +71,7 @@ def projectItems (st : St) (seen : List Name) :
         | _, _ => st.p2c
       projectItems { st with cur, p2c } (a :: seen) rest
 
+-- RUST graph/src/planner/binder.rs `Binder::bind_projection` [PROVEN] bindProjection: projectItems_keys, with_plain, orderBy_leaks, where_copy_removed, where_copy_id_reused, orderBy_old_name_of_projected, agg_orderBy_by_name, agg_orderBy_rejects, Projection.agg_placeholder_slot (each aggregate call lists the parser's `__agg_order_by_placeholder__` among its vars, and `resolveAll` mints it a fresh slot via `resolveName`) (the parent-to-child entry is keyed by the projected variable's name, a bare unnamed variable has none; WITH * branch not modelled: its env_copy holds named entries only)
 /-- `Binder::bind_projection` for the non-`*` form, returning the scope the
 next clause sees. -/
 def bindProjection (st : St) (p : Proj) : Except String St := do

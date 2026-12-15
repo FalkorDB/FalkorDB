@@ -19,6 +19,7 @@ are exactly the new loop at `CowBTree = PageTree<Leaf<..>>`; every `BatchWF` the
 
 namespace CowBTree
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/node.rs `Node::fill` [PROVEN] fill (MergeEscape.lean; a leaf count(), a branch children.len()): fill_mubF_le, combine_two_moves, muStep_never_unchanged
 /-- `Node::fill`: a leaf's `count()`, a branch's `children.len()`. -/
 def fill : Node → Nat
   | .leaf es => es.length

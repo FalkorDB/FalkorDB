@@ -86,6 +86,7 @@ def firstWithRels (g : G) (ids : List Nat) : Option Nat := (ids.filter g.hasRel)
 def upd {α} (ids : List Nat) (f : Nat → α) (v : Nat → α) : Nat → α :=
   fun i => if ids.contains i then v i else f i
 
+-- RUST graph/src/effects/v3/apply.rs `apply_record` [PROVEN] Liveness.applyRec (checked arms since #3022; CREATE_NODE refuses a repeated id since #3298; since #3446 the CREATE_NODE arm checks the shape on the id count and writes labels in NODE_LABEL_CHUNK chunks: Apply.chunkLoop_eq_write, chunkLoop_labels): applyRec_binv, applyAll_binv, wf_of_validate, apply_wf (whole buffer keeps the replica WF), edge_to_dead_refused (#2924), cancelled_pair, updates_on_dead_refused (W2-effects-2), delete_with_edges_refused (W2-effects-3), detach_delete_applies; store writes Apply.wf_createOne/wf_deleteNode/wf_updateNode_live/wf_setLabels_live; #3298 createNode_repeat_refused, createNode_ok_nodup, a_repeated_node_id_in_one_create_is_refused
 def applyRec (g : G) : Rec → Except AErr G
   | .createNode ids lbls => do
     -- (`apply.rs`): the id set must be as long as the id list

@@ -133,6 +133,7 @@ def Sound (lv : List Nat) (f : Found) : Prop :=
   hasA f.node = false ∧ f.read = freeVars (toFT f.node) ∧ f.read ≠ [] ∧ ∀ v ∈ f.read, v ∉ lv
 
 mutual
+-- RUST graph/src/runtime/ops/aggregate.rs `implicit_keys` [PROVEN] ImplicitKeys.sound_visit/sound_kids/sound_list (every key is aggregate-free, reads a variable, none loop-bound), resid_visit (no outer read escapes the keys), lazyVars_mem/_nodup, assign_ids, slots_fresh (fresh slot ids above max_variable_id)
 theorem sound_visit (lv p g) : ∀ n : IT, ∀ f ∈ (visit lv p g n).1, Sound lv f
   | .node k b cs => by
     intro f hf
@@ -438,6 +439,7 @@ def slotRead (slot : Nat) (ok : Option Nat) (sub : IT) : IT :=
   | none => .node (.var slot) [] []
   | some o => .node (.caseK false) [] [.node .other [] [.node (.var o) [] [], .node (.var slot) [] []], sub]
 
+-- RUST graph/src/runtime/ops/aggregate.rs `slot_read` [PROVEN] ImplicitKeys.slotRead_unguarded, slotRead_guarded (CASE WHEN ok THEN slot ELSE sub END), slotRead_reads, slotRead_noAgg
 theorem slotRead_unguarded (slot : Nat) (sub : IT) : slotRead slot none sub = .node (.var slot) [] [] := rfl
 
 theorem slotRead_guarded (slot o : Nat) (sub : IT) :
@@ -474,6 +476,7 @@ end
 def replaceWithSlots (so : List Nat → Option (Nat × Option Nat)) : IT → IT
   | .node k b cs => .node k b (replL so [] 0 cs)
 
+-- RUST graph/src/runtime/ops/aggregate.rs `replace_with_slots` [PROVEN] ImplicitKeys.repl_key_unguarded, repl_key_guarded, repl_reads (the rewritten item reads only what the original read plus slot/ok ids; a key becomes its slot_read); path of a node stands for orx_tree NodeIdx
 /-- A key replaced by an unguarded slot reads nothing but the slot: the subtree's reads are gone. -/
 theorem repl_key_unguarded (so : List Nat → Option (Nat × Option Nat)) (p : List Nat) (n : IT) (s : Nat)
     (h : so p = some (s, none)) : readsOf (toFT (repl so p n)) = [s] := by

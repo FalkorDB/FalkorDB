@@ -224,6 +224,7 @@ def branchOut : Op → Option (List Var)
 /-- The ids of `xs` that are not ids of `ys` (`HashSet<u32>::difference`). -/
 def idsMinus (xs ys : List Var) : List Var := xs.filter fun v => !ys.any (·.id == v.id)
 
+-- RUST graph/src/planner/optimizer/push_filters_down.rs `branch_visible_variables` [PROVEN] PushPlan.bv (ids only, #3281: lone node's variables plus children's): bv_sub_gv (never more than collect_subtree_variables), bv_rebinding_kept, fixed3352_inherits_outputs, main_3352_fixed; Helpers.visT_reset, visT_semi_first, visT_plain, visT_pattern_predicate (Project/Aggregate hide their subtree, SemiApply/AntiSemiApply/OrApplyMultiplexer expose only child 0)
 /-- `branch_visible_variables` (push_filters_down.rs, #3281): an env-resetting
 operator's named outputs (`branch_output_variables(_, false)`: no copies); otherwise
 the variables of the lone operator (`collect_subtree_variables` of a one-node tree, its
@@ -300,6 +301,7 @@ def excluded : Op → Bool
   | .project _ _ | .aggregate _ _ _ | .merge _ _ | .argument | .optional _ _ | .optApply _ _ _ => true
   | _ => false
 
+-- RUST graph/src/planner/optimizer/push_filters_down.rs `is_write` [PROVEN] PushPlan.isWriteOp (Create/Merge/Commit; Delete/Set/Remove/ForEach/CreateIndex/DropIndex not in the model), used by pushAt under Cfg.main: main_write_excluded, main_left_untouched
 /-- `is_write` (push_filters_down.rs), the kinds that occur here; #3582
 adds `Create`/`Commit` (and `Delete`/`Set`/`Remove`/`ForEach`, not modelled)
 to the exclusion list (:188-193). -/

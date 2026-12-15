@@ -100,13 +100,13 @@ One smaller observation, not filed:
 | `ApplyHelpers.lean` | `apply.rs`'s checks function by function: `verify_id`, `require_live`, `check_attr_shape`, error mapping, `apply_effects` |
 | `Liveness.lean` | The apply side on main: `Live.G`, `applyRec`, `BInv`, `apply_wf`, the Rust tests replayed by `decide` |
 | `CancelGap.lean` | Emit then apply with cancellation: `RelIdsCovered` and `ReplayApplies` and their fixed-state proofs; `relIdsCovered_of_registered` |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 The project has no Lake dependencies. [`../replication`](../replication) requires it as a path dependency to import the memo loop.
 
 ## Coverage
 
-`COVERAGE.tsv` has 36 rows: 18 in `apply.rs`, 16 in `emit.rs`, plus `Pending::effects_count` (`pending.rs`) and the commit gate (`commit.rs`).
+The project has 36 coverage rows: 18 in `apply.rs`, 16 in `emit.rs`, plus `Pending::effects_count` (`pending.rs`) and the commit gate (`commit.rs`).
 
 | Bucket | Rows |
 |---|---|
@@ -135,7 +135,7 @@ bash proofs/coverage.sh                       # repo-wide coverage report
 
 **When you change `effects/v3/emit.rs`, `effects/v3/apply.rs`, `Pending::effects_count` or the emit gate in `runtime/ops/commit.rs`:**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model to match.
 3. Re-run the build.
 

@@ -3,7 +3,7 @@
 
 Models `EndpointIndex` (edge id -> (src, dst), with tier promotion) and proves `get` agrees with a flat map after any
 sequence of `set` / `clear` / `prepare`. `EndpointPaged.lean` models pages and `Arc`s; `EndpointGraph.lean` the bulk `Graph` callers.
-See README.md for the theorems, open bugs and gaps; COVERAGE.tsv for the per-fn map.
+See README.md for the theorems, open bugs and gaps; the `-- RUST` comments for the per-fn map.
 -/
 
 set_option linter.unusedSimpArgs false
@@ -14,6 +14,9 @@ abbrev Slot := Nat × Nat
 
 /-! ## Field types -/
 
+-- RUST graph/src/graph/endpoint_index.rs `<u16 as Endpoint>::get` [PROVEN] slot value read at bits 0: fits, widen_ok
+-- RUST graph/src/graph/endpoint_index.rs `<u32 as Endpoint>::get` [PROVEN] slot value read at bits 2: fits, widen_ok
+-- RUST graph/src/graph/endpoint_index.rs `<u64 as Endpoint>::get` [PROVEN] slot value read at bits 3: fits, u64_max_pair_reads_as_absent
 /-- Field width in bits: `u16`, `U24`, `u32`, `u64`. -/
 def bits : Nat → Nat
   | 0 => 16
@@ -29,13 +32,18 @@ def EMPTY : Nat → Nat
   | 2 => 4294967295
   | _ => 18446744073709551615
 
+-- RUST graph/src/graph/endpoint_index.rs `<u16 as Endpoint>::put` [PROVEN] putF 0 (truncation): fits
+-- RUST graph/src/graph/endpoint_index.rs `<u32 as Endpoint>::put` [PROVEN] putF 2 (truncation): fits
+-- RUST graph/src/graph/endpoint_index.rs `<u64 as Endpoint>::put` [PROVEN] putF 3: fits
 /-- `Endpoint::put` — a truncating cast to the width. -/
 def putF (r v : Nat) : Nat := v % 2 ^ bits r
 
+-- RUST graph/src/graph/endpoint_index.rs `Endpoint::vacant` [PROVEN] decode (EMPTY test): get_view, u64_max_pair_reads_as_absent
 /-- The read side of `EndpointIndex::get` for one slot (:469-474). -/
 def decode (r : Nat) (p : Slot) : Option Slot :=
   if p.1 = EMPTY r ∧ p.2 = EMPTY r then none else some p
 
+-- RUST graph/src/graph/endpoint_index.rs `EndpointIndex::rank_for` [PROVEN] rankFor: rankFor_le, rank_cases, fits
 /-- `EndpointIndex::rank_for` (:393): `0..u16::CEILING => 0`, ... -/
 def rankFor (v : Nat) : Nat :=
   if v < 65535 then 0
@@ -48,6 +56,7 @@ def rankFor (v : Nat) : Nat :=
 def growTo (r n : Nat) (v : List Slot) : List Slot :=
   if n > v.length then v ++ List.replicate (n - v.length) (EMPTY r, EMPTY r) else v
 
+-- RUST graph/src/graph/endpoint_index.rs `<Paged<(T, T)> as TierOps>::put` [PROVEN] putAt: view_set; paged form Paged.put_spec + flatten_pagePut (page at/P slot at%P = flat at); set_inplace_in_range, set_promote_in_range, set_append_in_range
 def putAt (r at_ s d : Nat) (v : List Slot) : List Slot :=
   v.set at_ (putF r s, putF r d)
 
@@ -76,14 +85,19 @@ def setTier (ix : Ix) : Nat → Option (List Slot) → Ix
   | 2, o => { ix with w32 := o }
   | _, o => { ix with w64 := o }
 
+-- RUST graph/src/graph/endpoint_index.rs `EndpointIndex::tier_len` [PROVEN] Ix.tierLen: tierLen_eq
 def tierLen (ix : Ix) (r : Nat) : Nat := ((ix.tier r).map List.length).getD 0
 
+-- RUST graph/src/graph/endpoint_index.rs `EndpointIndex::len` [PROVEN] Ix.len: len_view
 def len (ix : Ix) : Nat := ix.tierLen 0 + ix.tierLen 1 + ix.tierLen 2 + ix.tierLen 3
 
+-- RUST graph/src/graph/endpoint_index.rs `EndpointIndex::with_tier` [PROVEN] Ix.withTier: view_withTier, tierOK_withTier
+-- RUST graph/src/graph/endpoint_index.rs `EndpointIndex::resize_tier` [PROVEN] withTier r (growTo r n): view_grow
 /-- `with_tier`: `get_or_insert_with(Arc::default)`, `make_mut`, then `f`. -/
 def withTier (ix : Ix) (r : Nat) (f : List Slot → List Slot) : Ix :=
   ix.setTier r (some (f ((ix.tier r).getD [])))
 
+-- RUST graph/src/graph/endpoint_index.rs `EndpointIndex::append_rank` [PROVEN] Ix.appendRank: appendRank_le, view_set
 def appendRank (ix : Ix) : Nat :=
   if ix.w64.isSome then 3 else if ix.w32.isSome then 2 else if ix.w24.isSome then 1 else 0
 
@@ -96,6 +110,7 @@ def walk (ix : Ix) : List Nat → Nat → Option Slot
     | some v =>
       if h : slot < v.length then decode r v[slot] else walk ix rs (slot - v.length)
 
+-- RUST graph/src/graph/endpoint_index.rs `EndpointIndex::get` [PROVEN] Ix.get/walk: get_view, walk_flat, run_refines
 def get (ix : Ix) (e : Nat) : Option Slot := ix.walk [0, 1, 2, 3] e
 
 def locAux (ix : Ix) : List Nat → Nat → Nat → Option (Nat × Nat)
@@ -104,10 +119,12 @@ def locAux (ix : Ix) : List Nat → Nat → Nat → Option (Nat × Nat)
     if slot < base + ix.tierLen r then some (r, slot - base)
     else locAux ix rs (base + ix.tierLen r) slot
 
+-- RUST graph/src/graph/endpoint_index.rs `EndpointIndex::locate` [PROVEN] Ix.locate: locate_some, locate_none
 def locate (ix : Ix) (slot : Nat) : Option (Nat × Nat) := ix.locAux [0, 1, 2, 3] 0 slot
 
 end Ix
 
+-- RUST graph/src/graph/endpoint_index.rs `promote` [PROVEN] widen/Ix.promote: widen_ok, raise1, raise2, raise3
 /-- The slot re-encoding inside `promote` (:355-361). -/
 def widen (a b : Nat) (p : Slot) : Slot :=
   if p.1 = EMPTY a ∧ p.2 = EMPTY a then (EMPTY b, EMPTY b) else (putF b p.1, putF b p.2)
@@ -126,12 +143,14 @@ def promote (ix : Ix) (a b : Nat) : Ix :=
     if old.isEmpty then ix1
     else ix1.setTier b (some (old.map (widen a b) ++ (ix1.tier b).getD []))
 
+-- RUST graph/src/graph/endpoint_index.rs `EndpointIndex::raise_to` [PROVEN] Ix.raiseTo: raiseTo_spec
 def raiseTo (ix : Ix) : Nat → Ix
   | 1 => (ix.ensure 1).promote 0 1
   | 2 => (((ix.ensure 2).promote 1 2).promote 0 2)
   | 3 => ((((ix.ensure 3).promote 2 3).promote 1 3).promote 0 3)
   | _ => ix.ensure 0
 
+-- RUST graph/src/graph/endpoint_index.rs `EndpointIndex::set` [PROVEN] Ix.set: view_set, get_set, u64_max_pair_reads_as_absent (boundary); #3967 type column written with the endpoints: TIx.set, getType_set, tix_ix, putType_paged, max_type_id_reads_back
 def set (ix : Ix) (e s d : Nat) : Ix :=
   let slot := e
   let needed := rankFor (max s d)
@@ -144,11 +163,14 @@ def set (ix : Ix) (e s d : Nat) : Ix :=
     let at_ := slot - (ix.len - ix.tierLen rank)
     ix.withTier rank (fun v => putAt rank at_ s d (growTo rank (at_ + 1) v))
 
+-- RUST graph/src/graph/endpoint_index.rs `EndpointIndex::clear` [PROVEN] Ix.clear: view_clear, get_clear; #3967 type slot reset to NO_TYPE: TIx.clear, getType_clear, tix_ix
+-- RUST graph/src/graph/graph.rs `Graph::clear_edge_endpoint` [PROVEN] = EndpointIndex::clear: get_clear, run_refines; #3967 also resets the type slot: getType_clear
 def clear (ix : Ix) (e : Nat) : Ix :=
   match ix.locate e with
   | some (rank, at_) => ix.withTier rank (vacate rank at_)
   | none => ix
 
+-- RUST graph/src/graph/endpoint_index.rs `EndpointIndex::prepare` [PROVEN] Ix.prepare: view_prepare, get_prepare; #3967 type column untouched: TIx.prepare, getType_prepare
 def prepare (ix : Ix) (maxEdgeId maxEndpoint : Nat) : Ix :=
   let rank := max (rankFor maxEndpoint) ix.appendRank
   let needed := maxEdgeId + 1
@@ -166,6 +188,7 @@ def clampStarts (s1 s2 s3 len : Nat) : Nat × Nat × Nat :=
   let a3 := min (max s3 a2) len
   (a1, a2, a3)
 
+-- RUST graph/src/graph/endpoint_index.rs `EndpointIndex::prepare_tiers` [PROVEN] Ix.prepareTiers (#2905: clampStarts, starts clamped monotone): view_prepareTiers, restore_agrees (any starts, incl. the Rust test [10,5,0]), clampStarts_mono (no underflow; tier sizes sum to len), clampStarts_ordered (no-op on restore's ordered starts); #3967 type column untouched: TIx.prepareTiers, getType_prepareTiers
 /-- `prepare_tiers`: one `with_tier(rank, grow_to(n))` per non-empty tier. -/
 def prepareTiers (ix : Ix) (s1 s2 s3 len : Nat) : Ix :=
   let c := clampStarts s1 s2 s3 len
@@ -906,6 +929,7 @@ def Shape {α} (P : Nat) : List (List α) → Prop
   | [p] => p.length ≤ P
   | p :: q :: ps => p.length = P ∧ Shape P (q :: ps)
 
+-- RUST graph/src/graph/endpoint_index.rs `Paged::at` [PROVEN] paged_at (pages[i/P][i%P] = flat[i])
 theorem paged_at {α} (P : Nat) (hP : 0 < P) :
     ∀ (pages : List (List α)), Shape P pages → ∀ i, i < pages.flatten.length →
     pages.flatten[i]? = (pages[i / P]?).bind (·[i % P]?) := by
@@ -938,10 +962,12 @@ theorem paged_at {α} (P : Nat) (hP : 0 < P) :
         simp
 
 
+-- RUST graph/src/graph/endpoint_index.rs `Paged::regrow` [PROVEN] regrow: regrow_ext; Arc side Paged.replace: replace_spec (old page intact for snapshots)
 def regrow {α} (fill : α) (page : List α) (n : Nat) : List α :=
   let held := min page.length n
   page.take held ++ List.replicate (n - held) fill
 
+-- RUST graph/src/graph/endpoint_index.rs `Paged::ensure_pages` [PROVEN] ensurePages: ensurePages_spec, shape_concat, flatten_full_len; Paged.growTo_spec (slack stays EMPTY); fresh pages pushFresh_spec
 /-- `Paged::ensure_pages` (:258), for a page size `P` (`P` in the engine). -/
 def ensurePages {α} (P : Nat) (fill : α) (pages : List (List α)) (slots : Nat) : List (List α) :=
   if slots = 0 then pages else
@@ -1223,6 +1249,7 @@ def NO_TYPE : Nat := 65535
 /-- `MAX_TYPE_ID = u16::MAX - 1`: the largest storable type id. -/
 def MAX_TYPE_ID : Nat := 65534
 
+-- RUST graph/src/graph/endpoint_index.rs `EndpointIndex::grow_types` [PROVEN] growTypes: length_growTypes, getTypeT_growTypes (new slots read NO_TYPE); paged form EndpointPaged.growTypes_paged
 /-- `grow_types(len)`: `ensure_pages(len)`, `types.len = len`, only when `len` is larger. -/
 def growTypes (ts : List Nat) (n : Nat) : List Nat :=
   if n > ts.length then ts ++ List.replicate (n - ts.length) NO_TYPE else ts
@@ -1241,6 +1268,7 @@ namespace TIx
 
 /-- `EndpointIndex::get`: the endpoint tiers only. -/
 def get (x : TIx) (e : Nat) : Option Slot := x.ix.get e
+-- RUST graph/src/graph/endpoint_index.rs `EndpointIndex::get_type` [PROVEN] TIx.getType: getType_set, getType_clear, getType_prepare, getType_prepareTiers, empty_getType, getTypeT_growTypes, fresh_type_iff_endpoints, max_type_id_reads_back (NO_TYPE = u16::MAX reads as None)
 /-- `EndpointIndex::get_type`. -/
 def getType (x : TIx) (e : Nat) : Option Nat := getTypeT x.types e
 

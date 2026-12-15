@@ -30,6 +30,7 @@ structure Flags where
   loading    : Bool
 deriving DecidableEq, Repr
 
+-- RUST src/divergence_guard.rs `is_replayed` [PROVEN] Guard.isReplayed: isReplayed_iff, onFailure_client_noop
 /-- `is_replayed` (`divergence_guard.rs`):
 `flags.intersects(REPLICATED | LOADING)`. -/
 def isReplayed (f : Flags) : Bool := f.replicated || f.loading
@@ -42,6 +43,7 @@ inductive Act where
   | call  (args : List String)
 deriving DecidableEq, Repr
 
+-- RUST src/divergence_guard.rs `log_payload` [PROVEN] Guard.logPayload: logPayload_none, logPayload_length, onFailure_logs_payload_only_when_replayed
 /-- `log_payload`: `None` logs nothing; otherwise one warning per
 description line, each passed through `clip` (modelled abstractly as `c`, the
 concrete `clip` is below). `lines` is `EffectsPayload::describe(buf)`. -/
@@ -50,6 +52,7 @@ def logPayload (c : String → String) (graph : String) (lines : Option (List St
   | none    => []
   | some ls => ls.map fun l => .log ("Diverged payload on '" ++ graph ++ "': " ++ c l)
 
+-- RUST src/divergence_guard.rs `on_failure` [PROVEN] Guard.onFailure: onFailure_client_noop, onFailure_loading_exits, onFailure_replicated_resyncs, onFailure_logs_payload_only_when_replayed; guardReplica_spec, stepNode_failure_matches_guard, guard_loading_halts (Redis ctx flags/timer/exit are inputs/effects)
 /-- `on_failure`. The `msg*` are the formatted warning texts; the model
 keeps their order relative to the other effects, which is what matters. -/
 def onFailure (c : String → String) (f : Flags) (graph msgLoad msgRepl : String)
@@ -60,12 +63,14 @@ def onFailure (c : String → String) (f : Flags) (graph msgLoad msgRepl : Strin
   else
     [.log msgRepl] ++ logPayload c graph lines ++ [.timer graph]
 
+-- RUST src/divergence_guard.rs `master_address` [PROVEN] Guard.masterAddress: masterAddress_some, masterAddress_none_missing (INFO fields are inputs)
 /-- `master_address`: both fields must be present and non-empty. -/
 def masterAddress (host port : Option String) : Option (String × String) :=
   match host, port with
   | some h, some p => if h.isEmpty || p.isEmpty then none else some (h, p)
   | _, _ => none
 
+-- RUST src/divergence_guard.rs `force_full_resync` [PROVEN] Guard.forceFullResync: forceFullResync_exit_iff, forceFullResync_no_one_first, forceFullResync_success (ctx.call result is an input)
 /-- `force_full_resync`. `ok1` / `ok2`: whether each `REPLICAOF` call
 succeeded (a Redis boundary). Every failure path ends in `exit`. -/
 def forceFullResync (host port : Option String) (ok1 ok2 : Bool) : List Act :=
@@ -173,6 +178,8 @@ byte offsets of char starts and at `len`. A string is modelled as its
 
 def LOG_LINE_BUDGET : Nat := 880
 
+-- RUST graph/src/effects/v3/emit.rs `build_constraint_buffer` [PROVEN] faithful: proofs/effects_emit_apply buildConstraintRec_verifies, encodeAll_ok; bytes: proofs/effects_codec readRecord_encRecord
+-- RUST graph/src/effects/v3/emit.rs `encode_all` [PROVEN] faithful: proofs/effects_emit_apply encodeAll_ok/encodeAll_failed; bytes: proofs/effects_codec readRecord_encRecord
 def bytes (cs : List Char) : Nat := (cs.map Char.utf8Size).sum
 
 /-- Byte offsets that are char boundaries: prefix sums, including `0` and `len`. -/
@@ -185,6 +192,7 @@ def findRev (cs : List Char) : Nat → Nat
   | 0     => 0     -- 0 is always a boundary; `unwrap_or_default` also gives 0
   | i + 1 => if isBoundary cs (i + 1) then i + 1 else findRev cs i
 
+-- RUST src/divergence_guard.rs `clip` [PROVEN] Guard.clip/findRev: clip_spec (char boundary, <= budget, longest, cut = rest), clip_prefix_chars + #guard UTF-8 cases
 /-- `clip`: `none` = returned unchanged (`s.len() <= B`); `some (end, cut)` =
 `&s[..end]` kept and `cut = s.len() - end` bytes reported cut. -/
 def clip (cs : List Char) : Option (Nat × Nat) :=

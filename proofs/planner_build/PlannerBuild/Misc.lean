@@ -24,6 +24,7 @@ def Plan.opsL : List Plan → List Op
 end
 
 mutual
+-- RUST graph/src/planner/mod.rs `subtree_contains` [PROVEN] Misc.subtreeContains_iff (BFS any = some op of the subtree satisfies the predicate)
 theorem subtreeContains_iff (pr : Op → Bool) : ∀ p, subtreeContains pr p = (Plan.ops p).any pr
   | .node op cs => by simp [subtreeContains, Plan.ops, subtreeContainsL_iff pr cs]
 theorem subtreeContainsL_iff (pr : Op → Bool) : ∀ l, subtreeContainsL pr l = (Plan.opsL l).any pr
@@ -41,6 +42,7 @@ def argLeaves : Plan → Bool
   | .node _ [] => false
   | .node _ (c :: cs) => argLeaves c && (cs.attach.all fun ⟨x, _⟩ => argLeaves x)
 
+-- RUST graph/src/planner/mod.rs `Planner::add_argument_to_leaves` [PROVEN] Misc.addArgs_leaves (every walked leaf is an Argument, MERGE match branch skipped), addArgs_leaf_ev (tap transparent for per-row leaves)
 theorem addArgs_leaves : ∀ p, argLeaves (addArgs p) = true
   | .node (.merge q) (i :: m :: rest) => by
     simp only [addArgs, argLeaves]; exact addArgs_leaves i
@@ -87,6 +89,7 @@ theorem satChain_get (p : Plan) : ∃ q, p.get (satChain p) = some q ∧ saturat
   | .node (.remove _) _ | .node (.delete _) _ | .node .commit _ | .node (.forEach _ _) _
   | .node .union _ | .node (.procCall _) _ => exact ⟨_, rfl, rfl⟩
 
+-- RUST graph/src/planner/mod.rs `Planner::stitch_below_apply_chain` [PROVEN] Misc.stitchBelow_get (input becomes child 0 of the first unsaturated Apply), stitchBelow_ev
 /-- The input lands as child 0 of the first unsaturated node down the chain —
 for a chain from `extract_clause_expr_comprehensions`, its single-child Apply. -/
 theorem stitchBelow_get (chain input : Plan) :
@@ -112,6 +115,7 @@ def ensureInput : Plan → Plan
 termination_by p => sizeOf p
 decreasing_by all_goals (simp_wf; have := List.sizeOf_lt_of_mem ‹_ ∈ cs›; omega)
 
+-- RUST graph/src/planner/mod.rs `Planner::ensure_apply_has_input` [PROVEN] Misc.ensureInput_ev_local (Apply(Argument, s) = Apply(s)), ensureInput_saturates
 /-- The inserted `Argument` changes nothing: `Apply(Argument, s)` = `Apply(s)`. -/
 theorem ensureInput_ev_local (s : Plan) (r : Rec V) (g : G) :
     ev S (.node .apply [.node .argument [], s]) r g = ev S (.node .apply [s]) r g := by
@@ -164,6 +168,7 @@ structure RedOpt where
   nodes : List Nat
   visited : List Nat
 
+-- RUST graph/src/planner/mod.rs `Planner::is_redundant_optional_match` [PROVEN] Misc.isRedundantOptional, redundant_optional_identity (OPTIONAL MATCH of bound nodes only is the identity)
 def isRedundantOptional (c : RedOpt) : Bool :=
   c.optional && c.rels == 0 && c.paths == 0 && !c.nodes.isEmpty && c.nodes.all (c.visited.contains ·)
 
@@ -200,6 +205,7 @@ def setIP : PT → PT
 termination_by p => sizeOf p
 decreasing_by all_goals (simp_wf; have := List.sizeOf_lt_of_mem ‹_ ∈ cs›; omega)
 
+-- RUST graph/src/planner/mod.rs `Planner::set_include_pending_on_scans` [PROVEN] Misc.setIP_scan, setIP_other, setIP_scansLeaf (every scan ends up a leaf under IncludePending)
 theorem setIP_scan (n : Nat) (cs : List PT) :
     setIP (.node (.scan n) cs) = .node (.ip n) (cs.map setIP ++ [.node (.scan n) []]) := by
   rw [setIP]; simp

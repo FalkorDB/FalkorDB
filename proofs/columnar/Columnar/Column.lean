@@ -38,6 +38,20 @@ variants (2026-10-21; it was a seven-constructor restriction with an opaque `oth
 Ints are `Int`s holding an `i64` (arithmetic wraps explicitly, see `Arith.wrap`). -/
 variable {F : Type}
 
+-- RUST graph/src/runtime/batch.rs `NullBitmap::from_values` [PROVEN] Column Bits.ofValues; readN_values
+-- RUST graph/src/runtime/batch.rs `NullBitmap::is_null` [PROVEN] Column Bits.isNull (used by classifyExact_exact)
+-- RUST graph/src/runtime/batch.rs `classify_numeric` [PROVEN] Column classifyNumeric: classifyExact_exact, classifyStored_toValues, classifyColumn_lossy
+-- RUST graph/src/runtime/batch.rs `classify_stored_column` [PROVEN] Column StoredLane.of + StoredLane.column (#3437: nodes, rels, ints or floats by the first value, every value checked): classifyStored_toValues / classifyStored_get? (lossless), StoredLane.column_isSome (the expect never panics), classifyStored_ints
+-- RUST graph/src/runtime/batch.rs `classify_stored_slice` [PROVEN] Column classifyStoredSlice (#3437): classifyStoredSlice_eq (= classifyStored, so classifyStored_toValues / classifyStored_get? apply)
+-- RUST graph/src/runtime/batch.rs `StoredLane::of` [PROVEN] Column StoredLane.of (#3437): StoredLane.of_fits (every value fits the chosen lane), classifyStored_ints
+-- RUST graph/src/runtime/batch.rs `StoredLane::column` [PROVEN] Column StoredLane.column (#3437; none = the expect panic): StoredLane.column_toValues, StoredLane.column_of_fits, StoredLane.column_isSome
+-- RUST graph/src/runtime/batch.rs `StoredLane::column::lane` [PROVEN] Column StoredLane.column's four gets nodesOf / relsOf / intsOf false / floatsOf false .pure (none = expect panic): StoredLane.column_toValues, StoredLane.column_of_fits (#3437)
+-- RUST graph/src/runtime/batch.rs `classify_column` [PROVEN] Column classifyColumn_lossy (latent: no caller)
+-- RUST graph/src/runtime/batch.rs `classify_exact_column` [PROVEN] Column classifyExact_exact (lossless through bitmap)
+-- RUST graph/src/runtime/batch.rs `extend_active_slice` [PROVEN] Column extendActive_eq_gather
+-- RUST graph/src/runtime/batch.rs `Column::get` [PROVEN] Column Column.get?; get?_isSome (no OOB under WF)
+-- RUST graph/src/runtime/batch.rs `Column::len` [PROVEN] Column Column.len; len_eq_toValues
+-- RUST graph/src/runtime/batch.rs `Column::gather` [PROVEN] Column Column.gather_get?, gather_isSome, gatherL_gatherL
 inductive Column (F : Type) where
   | nodeIds (v : List Nat)
   | relIds (v : List Nat)

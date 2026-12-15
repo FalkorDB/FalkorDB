@@ -155,12 +155,19 @@ def w16 (n : Nat) : Bytes := le 2 n
 def w32 (n : Nat) : Bytes := le 4 n
 def w64 (n : Nat) : Bytes := le 8 n
 
+-- RUST graph/src/effects/writer.rs `EffectWrite::u8` [PROVEN] w8 = le 1: u8_w8, unle_le_of_lt
 theorem u8_w8 {n : Nat} (h : n < 2 ^ 8) (rest : Bytes) : u8 (w8 n ++ rest) = .ok (n, rest) :=
   rdU_le (k := 1) (by simpa using h) rest
+-- RUST graph/src/effects/writer.rs `EffectWrite::u16` [PROVEN] w16 = le 2: u16_w16
+-- RUST graph/src/effects/reader.rs `Reader::u16` [PROVEN] rdU 2: u16_w16, rdU_noPanic
 theorem u16_w16 {n : Nat} (h : n < 2 ^ 16) (rest : Bytes) :
     u16 (w16 n ++ rest) = .ok (n, rest) := rdU_le (k := 2) (by simpa using h) rest
+-- RUST graph/src/effects/writer.rs `EffectWrite::u32` [PROVEN] w32 = le 4: u32_w32
+-- RUST graph/src/effects/reader.rs `Reader::u32` [PROVEN] rdU 4: u32_w32, rdU_noPanic
 theorem u32_w32 {n : Nat} (h : n < 2 ^ 32) (rest : Bytes) :
     u32 (w32 n ++ rest) = .ok (n, rest) := rdU_le (k := 4) (by simpa using h) rest
+-- RUST graph/src/effects/writer.rs `EffectWrite::u64` [PROVEN] w64 = le 8: u64_w64
+-- RUST graph/src/effects/reader.rs `Reader::u64` [PROVEN] rdU 8: u64_w64, rdU_noPanic
 theorem u64_w64 {n : Nat} (h : n < 2 ^ 64) (rest : Bytes) :
     u64 (w64 n ++ rest) = .ok (n, rest) := rdU_le (k := 8) (by simpa using h) rest
 
@@ -174,8 +181,10 @@ UTF-8 validity is a parameter: Rust `String`s are valid by construction, so the
 encoder only ever feeds `from_utf8` a valid body; which validator is used does
 not matter to any theorem here. -/
 
+-- RUST graph/src/effects/writer.rs `EffectWrite::string` [PROVEN] wString: rString_wString
 def wString (s : Bytes) : Bytes := w64 (s.length + 1) ++ s ++ [0]
 
+-- RUST graph/src/effects/reader.rs `Reader::string` [PROVEN] rString: rString_wString, rString_noPanic, rString_consumes
 def rString (utf8 : Bytes → Bool) : R Bytes := do
   let len ← u64
   if len = 0 then fail .badString else

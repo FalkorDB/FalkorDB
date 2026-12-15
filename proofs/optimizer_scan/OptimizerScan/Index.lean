@@ -464,6 +464,7 @@ def orProbe : F → Bool
   | .and as => as.any orA && as.any probeA
   | .or as => as.any probeA
 
+-- RUST graph/src/planner/optimizer/utilize_index.rs `Optimizer::needs_post_filter` [PROVEN] Index.needsPost = orProbe || needsPostBase (#3751: an OR holding an array probe `x IN n.prop` keeps the Filter): needsPost_false (unflagged ⇒ base walk unflagged: used by utilize_sound, ¬keep ⇒ canUtilize), needsPost_or_ac, tryPushdown_or_ac_keeps_filter (W9-scan-1 fixed); #4198 `n.k IN $param` whitelisted: needsPost_param, needsPost_var (a variable keeps its Filter), utilize_param_sound (exact for any parameter, with the hit confirmation hitSel), param_needs_confirm; IndexCex C4 (computed constant; fixed)
 /-- `needs_post_filter` (`utilize_index.rs`). -/
 def needsPost (f : F) : Bool := orProbe f || needsPostBase f
 
@@ -498,6 +499,10 @@ def nestedList : R → Bool
 
 def anyPropR : R → Bool := hasR
 
+-- RUST graph/src/planner/optimizer/utilize_index.rs `Optimizer::extract_attribute_and_expression_from_filter` [PROVEN] Index.trySingle cmp arm; trySingle_spec
+-- RUST graph/src/planner/optimizer/utilize_index.rs `Optimizer::try_in_filter_scan` [PROVEN] Index.trySingle inn arm (bare `n.k` side via bare_property_of, #3068); sel_inList, trySingle_spec, trySingle_inn_bare; IndexCex C7/C7'/C8 (fixed by #3068: now agree)
+-- RUST graph/src/planner/optimizer/utilize_index.rs `Optimizer::try_single_filter_scan` [PROVEN] Index.trySingle; trySingle_spec
+-- RUST graph/src/planner/optimizer/utilize_index.rs `bare_property_of` [PROVEN] Index.trySingle inn arm (`match l with .prop k` / `match r with .term (.prop k)`; Paren unwrapping abstracted: the model has no Paren); trySingle_inn_bare; IndexCex C7/C7'/C8 agree
 /-- `try_single_filter_scan` / `try_in_filter_scan` (`utilize_index.rs`). Since #3068 the
 `IN` arm needs the index side to be the bare property (`bare_property_of`). -/
 def trySingle (idx : Nat → List Nat) (ls : List Nat) : A → Option (Nat × IQ)
@@ -552,6 +557,7 @@ def mergeInto (m : Option (Nat × IQ)) (L : Nat) (q : IQ) : Option (Nat × IQ) :
   | none => some (L, q)
   | some (L0, q0) => some (L0, mergeRange q0 q)
 
+-- RUST graph/src/planner/optimizer/utilize_index.rs `Optimizer::is_array_contains` [PROVEN] Index.isArrayContains: isArrayContains_good, isArrayContains_ac (IndexArray), tp_atom, pushAnd
 /-- `value IN n.prop` (array-contains): the index may answer it with false positives, so its
 filter is always kept (`is_array_contains`, `utilize_index.rs`). -/
 def isArrayContains : A → Bool
@@ -572,6 +578,7 @@ def iqKey : IQ → Option Nat
   | .eq k _ | .range k _ _ _ _ | .inList k _ | .contains k _ => some k
   | .and _ | .or _ => none
 
+-- RUST graph/src/planner/optimizer/utilize_index.rs `Optimizer::served_disjunction` [PROVEN] Index.servedDisj (#4101: none if a disjunct is array-contains; the OR's index query when every branch reads one attribute): IndexPipeline.servedDisj_spec (on L, selects exactly the disjunction, not a range, usable unless an IN), conjScan_spec; examples after tryPushdown_or_one_label (two attributes, another label, array-contains: not served)
 /-- `served_disjunction` (`utilize_index.rs`, #4101): the index query for an `OR` conjunct of an
 AND, `try_filter_pushdown` of the OR itself, only when no disjunct is an array-contains and every
 disjunct's query reads one attribute. -/
@@ -628,6 +635,7 @@ def sortPos : List (Nat × A) → List (Nat × A)
   | [] => []
   | p :: ps => insPos p (sortPos ps)
 
+-- RUST graph/src/planner/optimizer/utilize_index.rs `Optimizer::try_filter_pushdown` [PROVEN] Index.tryPushdown/pushAnd/pushOr/conjScan (#4101: AND conjuncts tagged with positions, ORs last, an OR conjunct served via servedDisj on the label already chosen, leftovers back in position order; an OR over two labels is not served); pushAnd_spec, pushOr_spec, conjScan_spec, utilize_sound (goodF admits OR conjuncts of covered atoms in an AND), tryPushdown_or_one_label (fixes C6) (an array-contains conjunct keeps its filter since #3736: C10 now states agreement); IndexArray.utilize_sound_ac for array-contains conjuncts (#3736); IndexHolds.tryPushdown_holds (IndexPipeline) with pushAnd_holds, pushOr_holds, servedDisj_holds, conjScan_holds, trySingle_holds, holds_merge: whatever is pushed is accepted by `IndexQuery::holds` on every node the filter accepts, so the declined-scan fallback never loses a row
 /-- `try_filter_pushdown` (`utilize_index.rs`). -/
 def tryPushdown (idx : Nat → List Nat) (ls : List Nat) : F → Option (Nat × IQ × List A)
   | .and as =>
@@ -643,6 +651,7 @@ def tryPushdown (idx : Nat → List Nat) (ls : List Nat) : F → Option (Nat × 
     | some (L, q) => some (L, q, if isArrayContains a then [a] else [])
     | none => none
 
+-- RUST graph/src/planner/optimizer/utilize_index.rs `Optimizer::can_seek_index` [PROVEN] Index.canSeek; canSeek_iff (true exactly when tryPushdown is some: the rewrite utilize applies)
 /-- `can_seek_index` (`utilize_index.rs`, #3889): `try_filter_pushdown(..).is_some()`. -/
 def canSeek (idx : Nat → List Nat) (ls : List Nat) (f : F) : Bool := (tryPushdown idx ls f).isSome
 
@@ -651,6 +660,7 @@ theorem canSeek_iff (idx : Nat → List Nat) (ls : List Nat) (f : F) :
     canSeek idx ls f = true ↔ ∃ r, tryPushdown idx ls f = some r := by
   unfold canSeek; cases tryPushdown idx ls f <;> simp
 
+-- RUST graph/src/planner/optimizer/utilize_index.rs `Optimizer::seek_index_label` [PROVEN] Index.seekLabel: seekLabel_sound (the label it reports is the one tryPushdown serves the filter from), seekLabel_canSeek, seekLabel_or_needs_one_label (an OR over two labels has none)
 /-- `seek_index_label` (`utilize_index.rs`, #3889): the label `try_filter_pushdown`
 serves `f` from; for an OR, every disjunct's label, which must all be the same
 (`labels.next()??`: an empty OR has none). -/
@@ -886,6 +896,7 @@ def Plan.sel (idx : Nat → List Nat) (opq : Nat → Node → Bool) : Plan → N
     (if canUtilize qv then hitSel idx L qv n else hasAll ls n && qholds qv n) && hasAll (ls.erase L) n
   | .filter f p, n => Plan.sel idx opq p n && evalF opq n f
 
+-- RUST graph/src/planner/optimizer/utilize_index.rs `Optimizer::apply_filter_pushdown` [PROVEN] Index.utilize = Cleanup.utilizeP false (utilizeP_false); utilize_sound; over_pending: utilizeP_true, overPending_sound, overPending_needs_filter; the index scan the rewrite builds (`Plan.idxScan` sel) is the index's rows or, when `can_utilize_index` refuses, the label scan keeping `qholds` (`node_holds`): IndexHolds.idxScan_rows, idxScan_buildOp_rows; #3335: remaining conjuncts rebuilt with and_of (model .and rem; same verdict: optimizer_rewrites AndOf.flat_passes)
 /-- `apply_filter_pushdown` driven by `try_index_rewrite` (`utilize_index.rs`). -/
 def utilize (idx : Nat → List Nat) (ls : List Nat) (f : F) : Plan :=
   match tryPushdown idx ls f with

@@ -29,6 +29,7 @@ def wrongDir (start stop step : Int) : Bool :=
 def rangeLen (start stop step : Int) : Nat :=
   if wrongDir start stop step then 0 else (stop - start).natAbs / step.natAbs + 1
 
+-- RUST graph/src/planner/optimizer/replace_cartesian_with_index_seek.rs `unwound_len` [PROVEN] IndexSeek.rangeEst (range arm; list value/literal arms are the list length): rangeEst_exact (exact when the step points towards `to` and the length is below 2^64; premise added because Rust returns None from 2^64, `usize::try_from`), rangeEst_i64_full (range(i64::MIN, i64::MAX, 1) is None), rangeEst_upper (always an upper bound), rangeEst_overcount (range(0,-1,2): 1 vs 0), rangeEst_zero
 /-- `unwound_len`, `range` arm: `None` on a zero step, else
 `max((to - from) / step + 1, 0)` with truncating division, and `None` when that does not fit
 a `usize` (`usize::try_from` fails from 2^64). -/

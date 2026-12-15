@@ -23,6 +23,7 @@ structure BitSet where
   inline : Nat
   overflow : List Nat
 
+-- RUST graph/src/runtime/string_pool.rs `StringPool::new` [PROVEN] empty Pool: wf_empty
 /-- `BitSet::default()` -/
 def empty : BitSet := ⟨0, []⟩
 
@@ -33,6 +34,7 @@ def mask (bit : Nat) : Nat := 1 <<< (bit % 64)
 def resizeZ (l : List Nat) (n : Nat) : List Nat :=
   if n ≤ l.length then l.take n else l ++ List.replicate (n - l.length) 0
 
+-- RUST graph/src/runtime/bitset.rs `BitSet::set` [PROVEN] BitSet.set: test_set, wf_set, wordAt_set
 /-- bitset.rs -/
 def set (s : BitSet) (bit : Nat) : BitSet :=
   let word := bit / 64
@@ -43,6 +45,7 @@ def set (s : BitSet) (bit : Nat) : BitSet :=
     let ov := if idx ≥ s.overflow.length then resizeZ s.overflow (idx + 1) else s.overflow
     { s with overflow := ov.set idx ((ov[idx]?.getD 0) ||| m) }
 
+-- RUST graph/src/runtime/bitset.rs `BitSet::test` [PROVEN] BitSet.test: test_eq_wordAt, test_empty
 /-- bitset.rs (Rust `a & m != 0` parses as `(a & m) != 0`) -/
 def test (s : BitSet) (bit : Nat) : Bool :=
   let word := bit / 64
@@ -58,12 +61,14 @@ def zipOr : List Nat → List Nat → List Nat
   | as, [] => as
   | [], _ => []
 
+-- RUST graph/src/runtime/bitset.rs `BitSet::union` [PROVEN] BitSet.union: test_union, wf_union
 /-- bitset.rs -/
 def union (s o : BitSet) : BitSet :=
   let ov := if o.overflow.length > s.overflow.length then resizeZ s.overflow o.overflow.length
             else s.overflow
   { inline := s.inline ||| o.inline, overflow := zipOr ov o.overflow }
 
+-- RUST graph/src/runtime/bitset.rs `BitSet::clear` [PROVEN] BitSet.clear: test_clear, wf_clear
 /-- bitset.rs -/
 def clear (s : BitSet) (bit : Nat) : BitSet :=
   let word := bit / 64
@@ -75,6 +80,7 @@ def clear (s : BitSet) (bit : Nat) : BitSet :=
       { s with overflow := s.overflow.set idx ((s.overflow[idx]?.getD 0) &&& (U64MAX ^^^ m)) }
     else s
 
+-- RUST graph/src/runtime/bitset.rs `BitSet::is_empty` [PROVEN] BitSet.isEmpty: isEmpty_iff
 /-- bitset.rs -/
 def isEmpty (s : BitSet) : Bool := s.inline == 0 && s.overflow.all (· == 0)
 

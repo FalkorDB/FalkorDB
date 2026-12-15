@@ -65,6 +65,8 @@ def Field.new (name : String) (ty : IndexType) : Field := { name, ty }
 /-- `Field::new_with_vector_options` (mod.rs): the options' dimension is kept. -/
 def Field.newVec (name : String) (ty : IndexType) (dim : Nat) : Field := { name, ty, vdim := some dim }
 
+-- RUST graph/src/index/mod.rs `Field::new` [PROVEN] Search.Field.new_spec (name/type kept, vdim none; #3751 dropped the array sub-field names with the Range query builders)
+-- RUST graph/src/index/mod.rs `Field::new_with_vector_options` [PROVEN] Search.Field.new_spec (vdim = some dimension)
 /-- **Constructors** (plain struct literals since #3751, which removed the array sub-field names): name
 and type are kept, `vdim` is the options' dimension (`none` for `new`). -/
 theorem Field.new_spec (n : String) (t : IndexType) (d : Nat) :
@@ -76,6 +78,7 @@ def isStr : Val → Bool
   | .str _ => true
   | _ => false
 
+-- RUST graph/src/index/mod.rs `Document::set` [PROVEN] Search.docSet (#3751: Range never reaches RediSearch; vector guard #3087, temporals skipped #3076): docSet_vector_sound, docSet_good_vector, docSet_bad_vector_skipped, docSet_noparams_no_vector, docSet_temporal_not_indexed, vector_dim_mismatch_keeps_text_entry, range_never_vector, docSetPanics_iff
 /-- `Document::set` (mod.rs), branch for branch. The vector arm
 (mod.rs, #3087) adds the blob only when
 `field.vector_options.as_ref().is_some_and(|o| o.dimension != 0 && o.dimension == vec.len())`,
@@ -304,6 +307,7 @@ def createIndexRs (ty : IndexType) (hasRs owes langOrStop fits : Bool) : RsAct :
     else if hasRs then .recreate else .createThenRegister
   else .none
 
+-- RUST graph/src/index/indexer.rs `Indexer::create_index` [PROVEN] Search.createIndexRs_range/_live/_live_fresh/_live_sync/_widen/_fresh, Search.shareSpec (#3751: a Range-only label makes no RediSearch index; a live spec is shared by a non-vector statement with no language/stopwords that it can take (#4254: at most 32 fulltext fields, or a wide spec): deferred fields when it owes its population, else registered at once (#4251); otherwise a fresh spec); Tickets.store (bump_id when the label has fields); main_operational_complete, main_lost_order_complete (BUG 2, fixed by #3086)
 /-- **A Range index never touches RediSearch** (no spec is created, no field registered, no recreate). -/
 theorem createIndexRs_range (hasRs owes ls fits : Bool) : createIndexRs .range hasRs owes ls fits = .none := by
   simp [createIndexRs]
@@ -362,6 +366,7 @@ def get (m : Opts) (k : String) : Option OptVal := (m.find? (·.1 == k)).map (·
 /-- `FULLTEXT_OPTIONS` (runtime.rs). -/
 def fulltextOptions : List String := ["weight", "nostem", "phonetic", "language", "stopwords"]
 
+-- RUST graph/src/runtime/runtime.rs `map_to_index_options` [PROVEN] Search.fulltextUnknown/parseVector/parseDimension/parseSim/parsePhonetic: parseDimension_missing, parseSim_missing, parseSim_lower, parseSim_ok_lower, parseSim_unknown, rust_refuses_missing, rust_eq_c (#3094 fixes #3091), rust_eq_c_all (PR #3257, dimension 0 too), fulltextUnknown_none_iff, rust_keys_ok_imp_c; #guard remaining C divergences
 /-- The fulltext unknown-key refusal (runtime.rs): the first key, in map
 order, that is not one of `FULLTEXT_OPTIONS`. -/
 def fulltextUnknown (m : Opts) : Option String :=

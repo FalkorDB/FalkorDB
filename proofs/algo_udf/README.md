@@ -7,7 +7,7 @@ This project covers two parts of the engine that users call directly:
 
 For the path searches it proves the answers are right: the shortest path really is shortest, and the enumeration finds every qualifying path. For the UDF layer it proves values survive the trip into JavaScript and back, and that deep or cyclic values give an error instead of a crash. Along the way it found a dozen places where Rust answers differently from C.
 
-The per-function Lean↔Rust map is `COVERAGE.tsv`. This README explains *what* is proven and *why it matters*.
+The per-function Lean↔Rust map is the `-- RUST` comments in the Lean files. This README explains *what* is proven and *why it matters*.
 
 ## The questions this project answers
 
@@ -135,13 +135,13 @@ Shared with C, not reported: `maxIterations`, `samplingSize` and `maxLen` wrap a
 | `UdfNodeView.lean` | The runtime vs committed-graph view `create_js_node` reads (`node_differs_from_committed` fast path); property `RuntimeFirstNode` |
 | `UdfContext.lean` | Error messages, timeouts, script validation, context rebuild, the call bridge |
 | `UdfGlobals.lean` | The JS `falkor.register` bodies, globals, log strings |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 All `.lean` files except the root are under `AlgoUdf/`. The project has no Lake dependencies.
 
 ## Coverage
 
-`COVERAGE.tsv` has 112 rows: `algo_procedures.rs` (61) and `graph/src/udf/` (51).
+The project has 112 coverage rows: `algo_procedures.rs` (61) and `graph/src/udf/` (51).
 
 | Bucket | Rows |
 |---|---|
@@ -172,7 +172,7 @@ bash proofs/coverage.sh             # repo-wide coverage report
 
 **When you change `algo_procedures.rs` or anything under `graph/src/udf/`:**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model to match.
 3. Re-run the build.
 

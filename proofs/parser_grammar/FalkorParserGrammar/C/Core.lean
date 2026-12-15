@@ -62,6 +62,7 @@ inductive Alias
   | anon (k : Nat)
   deriving DecidableEq, Repr
 
+-- RUST graph/src/parser/ast.rs `<Alias as Display>::fmt` [PROVEN] C.Core Alias.fmt (ToString Alias), Alias.fmt_spec
 /-- `impl Display for Alias` (ast.rs) with `write_anon` (ast.rs). -/
 def Alias.fmt : Alias → String
   | .named n => toString n
@@ -69,6 +70,7 @@ def Alias.fmt : Alias → String
 
 instance : ToString Alias := ⟨Alias.fmt⟩
 
+-- RUST graph/src/parser/ast.rs `Alias::name` [PROVEN] C.Core Alias.name, Alias.name_spec
 /-- `Alias::name` (ast.rs): the written name, `None` for an unnamed entity. -/
 def Alias.name : Alias → Option Nat
   | .named n => some n
@@ -76,9 +78,11 @@ def Alias.name : Alias → Option Nat
 
 theorem Alias.name_spec (n k : Nat) :
     (Alias.named n).name = some n ∧ (Alias.anon k).name = none := ⟨rfl, rfl⟩
+-- RUST graph/src/parser/ast.rs `write_anon` [PROVEN] C.Core Alias.fmt_spec (`@anon_<n>`); C.Graph Var.fmt_unnamed
 theorem Alias.fmt_spec (n k : Nat) :
     toString (Alias.named n) = toString n ∧ toString (Alias.anon k) = "@anon_" ++ toString k :=
   ⟨rfl, rfl⟩
+-- RUST graph/src/parser/ast.rs `<Alias as From<ArcStr>>::from` [PROVEN] C.Core Alias.from_spec (= Alias.named), Alias.named_ne_anon
 /-- `impl From<Arc<String>> for Alias` (ast.rs) is `Named`. -/
 theorem Alias.from_spec (n : Nat) : (Alias.named n).name = some n := rfl
 /-- A written name never equals an unnamed entity's alias (the point of #3303). -/
@@ -162,6 +166,7 @@ theorem aggNameL_complete : ∀ cs : List ET, HasAggL cs → (aggNameL cs).isSom
     unfold aggNameL; cases hc : aggName c <;> simp_all
 end
 
+-- RUST graph/src/parser/cypher.rs `Parser::find_aggregate_name` [PROVEN] C.Core find_aggregate_name_spec (aggName ↔ HasAgg)
 /-- **find_aggregate_name** is exactly "the tree contains an aggregate". -/
 theorem find_aggregate_name_spec (t : ET) : (aggName t).isSome ↔ HasAgg t :=
   ⟨aggName_sound t, aggName_complete t⟩
@@ -315,6 +320,8 @@ theorem peek_ok {s c s'} : peek s = .ok c s' → c = s.cur ∧ s' = s := by
 theorem next_ok {s u s'} : next s = .ok u s' → s' = s.adv := by
   simp [next]; intro h; exact h.symm
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_ident` [PROVEN] C.Core ident_tryIdent, ident_ok; Model parseIdent_np; a keyword used as a name keeps its spelling (`CT.kwAs`/`Tok.kwAs`: `identAt`, `identOf`): C.Pattern keyword_spelling_is_the_name, Theorems keyword_spelling
+-- RUST graph/src/parser/cypher.rs `Parser::try_parse_ident` [PROVEN] C.Core ident_tryIdent, tryIdent_ok
 /-- **parse_ident / try_parse_ident / parse_property_name agree**: on an
 identifier token all three consume it and return its name; otherwise
 `parse_ident` fails and `try_parse_ident` consumes nothing. -/

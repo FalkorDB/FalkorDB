@@ -107,6 +107,7 @@ def f32s (xs : List (BitVec 32)) : Bytes := xs.flatMap (fun f => w32 f.toNat)
 -- string is never interned (`string_pool::intern` returns the static empty string unpooled),
 -- so it is always written `T_STRING`, whatever the oracle says.
 mutual
+-- RUST graph/src/effects/v3/value.rs `<Value as EffectEncode<3>>::encode` [PROVEN] encV/encL: decodeV_encV, encV_total, encV_len (Map arm = panic modelled as error)
 def encV (interned : Bytes → Bool) : Val → Except EErr Bytes
   | .null => .ok (w32 T_NULL)
   | .bool b => .ok (w32 T_BOOL ++ w8 (if b then 1 else 0))
@@ -157,6 +158,7 @@ def readN : Nat → R α → R (List α)
 /-- The smallest a value can encode to (`value.rs`). -/
 def MIN_VALUE_BYTES : Nat := 4
 
+-- RUST graph/src/effects/v3/value.rs `read_one` [PROVEN] readOne/readBody (#3267: guard_count(n + owed)): readOne_scalar, readOne_list (honest bytes pass the whole-stack guard), good_readOne, readOne_progress, readOne_opened_bound (4(n+owed) <= remaining)
 /-- `read_one` (`value.rs`), arm for arm and in the same order. `owed` is
 read only by the array arm; its update `*owed += n - 1` is done by `loop` on
 `.opened n`. `n + owed` cannot overflow the Rust `u64`: `n < 2^32`, and `owed` only
@@ -227,6 +229,7 @@ def loop (utf8 : Bytes → Bool) : Nat → List Frame → Nat → R Val
       | .more st' => if owed = 0 then .error .panic else loop utf8 fuel st' (owed - 1) r'
       | .panic => .error .panic
 
+-- RUST graph/src/effects/v3/value.rs `<Value as EffectDecode<3>>::decode` [PROVEN] decodeV/loop/deliver (#3267: owed counter, owedOf invariant): decodeV_encV, decodeV_safe (no panic incl. owed -= 1, consumes, fuel enough), capTrace_linear/decode_reserves_linear (reservations <= remaining/4), hostile_refused_second_level, nest_decodes
 def decodeV (utf8 : Bytes → Bool) : R Val := fun r => loop utf8 (r.length + 1) [] 0 r
 
 /-- What `owed` is meant to be: the children the open frames still need beyond
@@ -315,9 +318,12 @@ end
 
 /-! ## Decoder facts -/
 
+-- RUST graph/src/effects/reader.rs `Reader::f32` [PROVEN] f32 (bit pattern): f32_w32, f32_noPanic
 theorem f32_w32 (x : BitVec 32) (rest : Bytes) : f32 (w32 x.toNat ++ rest) = .ok (x, rest) := by
   simp [f32, u32_w32 x.isLt]
 
+-- RUST graph/src/effects/writer.rs `EffectWrite::f64` [PROVEN] w64 of the bit pattern: i64_w64, decodeV_encV (float arm)
+-- RUST graph/src/effects/reader.rs `Reader::i64` [PROVEN] i64: i64_w64, i64_noPanic
 theorem i64_w64 (x : BitVec 64) (rest : Bytes) : i64 (w64 x.toNat ++ rest) = .ok (x, rest) := by
   simp [i64, u64_w64 x.isLt]
 

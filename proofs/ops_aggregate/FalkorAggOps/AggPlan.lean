@@ -37,6 +37,7 @@ def isAggNode : Ex Z → Bool
 /-! ## `subtree_has_aggregate` (aggregate.rs) -/
 
 mutual
+-- RUST graph/src/runtime/ops/aggregate.rs `subtree_has_aggregate` [PROVEN] hasAgg: hasAgg_spec, hasAgg_iff
 def hasAgg : Ex Z → Bool
   | .func f cs => if f.init.isSome then true else hasAggL cs
   | .var _ | .const _ => false
@@ -133,6 +134,7 @@ def aggBody (f : Fn Z) (acc : Nat) (cs : List (Ex Z)) : Option (VAgg Z) :=
     | _, _ => none
   | [] => none
 
+-- RUST graph/src/runtime/ops/aggregate.rs `AggregateOp::analyze_agg_tree` [PROVEN] analyzeAgg/aggBody: analyzeAgg_shape, aggBody_fields, singleArg_computed, multiArg_computed, distinctInput_computed, countStar_no_input, multi_extra, constsOf_spec
 def analyzeAgg (e : Ex Z) : Option (VAgg Z) :=
   match e with
   | .func f cs =>
@@ -281,6 +283,7 @@ def analyzeKey (e : Ex Z) : Option (KeyKind Z) :=
     | _ => none
   | _ => if hasAgg e then none else some (.computed e)
 
+-- RUST graph/src/runtime/ops/aggregate.rs `AggregateOp::analyze` [PROVEN] analyze/analyzeKey: analyze_spec, analyze_lengths, analyzeKey_spec; implicit-key guard (#3579): analyzeOp_implicit, analyzeOp_none
 def analyze (keys aggs : List (Ex Z)) : Option (List (KeyKind Z) × List (VAgg Z)) :=
   match keys.mapM analyzeKey, aggs.mapM analyzeAgg with
   | some ks, some as => some (ks, as)
@@ -360,6 +363,7 @@ none (the Rust takes the max over the whole DFS walk, `unwrap_or(0)`). -/
 def ownId (own : List Nat) : Nat := own.foldl max 0
 
 mutual
+-- RUST graph/src/runtime/ops/aggregate.rs `max_variable_id` [PROVEN] VT/maxVarId (node own ids: Variable read, plus ExprIR::loop_vars: quantifier/comprehension var, reduce acc+iter; DFS max, 0 when none): maxVarId_ge, slot_fresh
 /-- `max_variable_id`: the node's own id folded with `u32::max` over every child. -/
 def maxVarId : VT → Nat
   | .node own cs => maxVarIdL (ownId own) cs
@@ -449,6 +453,7 @@ end
 def fvStep (bound : List Nat) (acc : List Nat) (x : Nat) : List Nat :=
   if bound.contains x || acc.contains x then acc else acc ++ [x]
 
+-- RUST graph/src/runtime/ops/aggregate.rs `free_variables` [PROVEN] FT/freeVars (reads in DFS order minus every loop variable bound in the subtree, first occurrence kept; ids for Variable equality): freeVars_mem, freeVars_nodup, freeVars_nil_iff
 /-- `free_variables`: the reads, in order, without the bound ids and without repeats. -/
 def freeVars (t : FT) : List Nat := (readsOf t).foldl (fvStep (boundOf t)) []
 

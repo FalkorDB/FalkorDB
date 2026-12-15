@@ -84,6 +84,7 @@ theorem foldPush_array (col : IndexColumn) (attrOf : Nat → Option Value) (ids 
 /-- The node ids `lm.iter(from, u64::MAX)` yields: rows from `from` on, ascending. -/
 def nodesFrom (lm : List Nat) (from_ : Nat) : List Nat := lm.filter (fun n => decide (from_ ≤ n))
 
+-- RUST graph/src/index/falkordb/graph_writes.rs `scan_nodes` [PROVEN] scanNodes: scanNodes_tuples, scanNodes_missing, scanNodes_below_cursor (read nodes = those that precede the returned cursor), scanNodes_all
 /-- `scan_nodes`: up to `budget` `label` nodes from node `from` on, their tuples appended to `out`
     (unsorted), and the node to resume from (`nodes.peek()`), or `none` when no `label` node is left
     (also when the label or attribute does not exist). -/
@@ -193,6 +194,7 @@ def skipP (fromSrc fromDst : Nat) (e : Nat × Nat × Nat) : Bool := decide (e.1 
 def skipEdges (t : List (Nat × Nat × Nat)) (fromSrc fromDst : Nat) : List (Nat × Nat × Nat) :=
   (t.filter (fun e => decide (fromSrc ≤ e.1))).dropWhile (skipP fromSrc fromDst)
 
+-- RUST graph/src/index/falkordb/graph_writes.rs `scan_edges` [PROVEN] scanEdges/edgeLoop: edgeLoop_spec (prefix read, a multi-edge pair never split), scanEdges_below_cursor, scanEdges_missing, scanEdges_all, edgeLoop_all
 /-- `scan_edges`: up to `budget` `label`-typed edges from pair `(from_src, from_dst)` on, in
     `(src, dst)` order, plus the rest of the pair the batch stops in; edges of `from_src` with a
     destination below `from_dst` are skipped (an earlier batch indexed them). Returns the pair to
@@ -395,6 +397,7 @@ theorem scanEdges_below_cursor (g : G) (label attr : String) (fromSrc fromDst bu
 
 /-! ## `scan` and the batch (`graph_writes.rs`; `versioned.rs`: `indexer_prepare`, `prepare_batch`) -/
 
+-- RUST graph/src/index/falkordb/graph_writes.rs `scan` [PROVEN] scan: scan_sorted (sorted, unique), scan_kind (cursor kind kept), scan_all
 /-- `scan` (`graph_writes.rs`): the sorted, deduplicated tuples of one batch and the cursor
     where the next one resumes (`none`: the scan reached the end). -/
 def scan (g : G) (label attr : String) (from_ : BuildCursor) (entities : Nat) (col : IndexColumn) :
@@ -467,6 +470,7 @@ theorem place_precedes_ok (g : G) (e : EntityType) (id : Nat) (c next : BuildCur
     BuildCursor.precedesChecked c next = some (c.precedes next) :=
   BuildCursor.precedesChecked_of_sameKind c next (sameKind_of_ofKind e c next (kind_place g e id c hp) hn)
 
+-- RUST graph/src/index/falkordb/falkordb_index.rs `<IndexColumn as VersionedIndex>::indexer_read` [PROVEN] IndexColumn.indexerRead = scan: indexerRead_spec, scan_sorted, scan_kind; scanNodes_below_cursor, scanEdges_below_cursor, scan_all
 /-- `IndexColumn::indexer_read` (`falkordb_index.rs`). -/
 def IndexColumn.indexerRead (c : IndexColumn) (g : G) (name : EntityType × IndexKey) (from_ : BuildCursor)
     (budget : Nat) : EncodedTuples × Option BuildCursor :=
@@ -475,6 +479,7 @@ def IndexColumn.indexerRead (c : IndexColumn) (g : G) (name : EntityType × Inde
 theorem indexerRead_spec (c : IndexColumn) (g : G) (e : EntityType) (k : IndexKey) (from_ : BuildCursor)
     (budget : Nat) : c.indexerRead g (e, k) from_ budget = scan g k.1 k.2 from_ budget c := rfl
 
+-- RUST graph/src/index/falkordb/falkordb_index.rs `<IndexColumn as VersionedIndex>::indexer_add` [PROVEN] IndexColumn.indexerAdd = addEncoded: indexerAdd_spec
 /-- `IndexColumn::indexer_add` (`falkordb_index.rs`): `add_encoded`. -/
 def IndexColumn.indexerAdd (c : IndexColumn) (batch : EncodedTuples) : IndexColumn × EncodedTuples :=
   c.addEncoded batch
@@ -489,6 +494,7 @@ theorem indexerAdd_mem (ix : NumericIndex) (batch : EncodedTuples) (e : Nat) :
 inductive IndexId where
   | column (e : EntityType) (k : IndexKey)
 
+-- RUST graph/src/index/falkordb/versioned.rs `Graph::prepare_batch` [PROVEN] G.prepareBatch: prepareBatch_building (reads from the cursor, applies to the same version), prepareBatch_idle (gone / Ready: nothing changes, false)
 /-- `Graph::prepare_batch::<IndexColumn>` (`versioned.rs`): read the batch from the column's
     cursor, then apply it to the same version; `false` (nothing changed) if the column is gone or
     not `Building`. -/
@@ -503,6 +509,7 @@ def G.prepareBatch (g : G) (e : EntityType) (k : IndexKey) (budget : Nat) : G ×
       let a := g.idx.applyIndexerBatch e k r.1 r.2
       ({ g with idx := a.1 }, a.2)
 
+-- RUST graph/src/index/falkordb/versioned.rs `Graph::indexer_prepare` [PROVEN] G.indexerPrepare: prepareBatch_building, prepareBatch_idle; #3566: returns Option<PreparedBatch> (Some iff the index was Building = the bool before): Batch.V.applyBatch, fit_fresh
 /-- `Graph::indexer_prepare` (`versioned.rs`). -/
 def G.indexerPrepare (g : G) (id : IndexId) (budget : Nat) : G × Bool :=
   match id with

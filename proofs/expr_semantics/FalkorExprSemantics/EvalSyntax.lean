@@ -119,10 +119,13 @@ abbrev Compound (V : Type) := Nat → List (Unit → Except String V) → Except
 structure Ev (V : Type) where
   runtime : Option (String → Option V)
 
+-- RUST graph/src/runtime/eval.rs `ExprEval::from_runtime` [PROVEN] Eval.Ev.fromRuntime: rt_cases
 /-- `from_runtime` (eval.rs) and `constant` (:273). -/
 def Ev.fromRuntime (params : String → Option V) : Ev V := ⟨some params⟩
+-- RUST graph/src/runtime/eval.rs `ExprEval::constant` [PROVEN] Eval.Ev.constant: rt_cases, constant_param, constant_prop_node
 def Ev.constant : Ev V := ⟨none⟩
 
+-- RUST graph/src/runtime/eval.rs `ExprEval::rt` [PROVEN] Eval.Ev.rt: rt_cases
 /-- `rt()` (eval.rs). -/
 def Ev.rt (ev : Ev V) : Except String (String → Option V) :=
   match ev.runtime with
@@ -133,6 +136,7 @@ theorem rt_cases (p : String → Option V) :
     (Ev.fromRuntime p).rt = .ok p ∧ (Ev.constant : Ev V).rt = .error "not a constant expression" :=
   ⟨rfl, rfl⟩
 
+-- RUST graph/src/runtime/eval.rs `ExprEval::resolve_var` [PROVEN] Eval.resolveVar: resolveVar_spec
 /-- `resolve_var` (eval.rs): the row's value, else "Variable {name} not found". -/
 def resolveVar (env : Option (Nat → Option V)) (id : Nat) (name : String) : Except String V :=
   match env.bind (fun e => e id) with
@@ -161,6 +165,7 @@ def cmpResult (op : CmpOp) (r : Ordering × Flag) : V :=
 /-- The AND/OR/XOR/NOT operand type error (eval.rs). -/
 def boolMismatchMsg (v : V) : String := s!"Type mismatch: expected Boolean or Null but was {O.name v}"
 
+-- RUST graph/src/runtime/eval.rs `logical_xor` [PROVEN] Eval.logicalXor: logicalXor_eq, xor_two; scalarXor: xor_kleene
 /-- `logical_xor` (eval.rs). -/
 def logicalXor (a b : Bool) : Bool := (a && !b) || (!a && b)
 
@@ -173,6 +178,7 @@ def caseHit (sv : Option V) (w : V) : Bool :=
     | some (some false) | some none => false
     | _ => true
 
+-- RUST graph/src/runtime/eval.rs `list_contains` [PROVEN] Eval.listContains (List / Null / type error): in_spec; Contains::contains: contains_is_kleene_any, null_in
 /-- `list_contains` (eval.rs). -/
 def listContains (list value : V) : Except String V :=
   match O.asList list with

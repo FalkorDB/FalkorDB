@@ -22,6 +22,7 @@ inductive VErr | str (s : String) | string (s : String) | other
 def wrongTypeValkey : String := "Existing key has wrong Valkey type"
 def wrongTypeRedis : String := "Existing key has wrong Redis type"
 
+-- RUST src/redis_type.rs `wrong_type_compat` [PROVEN] RedisType.wrongTypeCompat: wrongTypeCompat_valkey, wrongTypeCompat_str_other, wrongTypeCompat_string, wrongTypeCompat_other, wrongTypeCompat_idem
 /-- `wrong_type_compat`. -/
 def wrongTypeCompat : VErr → VErr
   | .str s => if s = wrongTypeValkey then .str wrongTypeRedis else .str s

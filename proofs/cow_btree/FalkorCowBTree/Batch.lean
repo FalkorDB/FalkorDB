@@ -16,14 +16,18 @@ namespace CowBTree
 
 /-! ## Model -/
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/node.rs `Node::is_underfull` [PROVEN] isUnderfull: isUnderfull_leaf, isUnderfull_branch, removeOne_flag, combine_two_not_uf, combine_two_left_not_uf, Good_wf
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `<StrLeaf as Page>::is_underfull` [PROVEN] isUnderfull: isUnderfull_valid (StrLeafPage)
 /-- `Node::is_underfull` (`node.rs`), reporting through `Branch::is_underfull` (`node.rs`). -/
 def isUnderfull (c : Cfg) : Node → Bool
   | .leaf es => decide (es.length < c.L / 2)
   | .branch _ cs => decide (cs.length < c.B / 2)
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/node.rs `Branch::is_underfull` [PROVEN] branchUnderfull: isUnderfull_branch, removeOne_flag, Good_wf
 /-- `Branch::is_underfull` (`node.rs`): `children.len() < BRANCH_MAX / 2`. -/
 def branchUnderfull (c : Cfg) (cs : List Node) : Bool := decide (cs.length < c.B / 2)
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/node.rs `Node::is_empty_node` [PROVEN] isEmptyNode: isEmptyNode_toList, isEmptyNode_eq, stripEmpty_content, stripEmpty_good
 /-- `Node::is_empty_node` (`node.rs`): a leaf with `count() == 0`. -/
 def isEmptyNode : Node → Bool
   | .leaf es => es.isEmpty
@@ -93,6 +97,7 @@ theorem cws_measure (c : Cfg) (seps : List E) (cs : List Node) (i : Nat) (h1 : 1
       simp only [Bool.false_eq_true, and_false, ↓reduceIte]
       omega
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/node.rs `strip_empty` [PROVEN] stripEmpty: stripEmpty_content, stripEmpty_good, COK_del
 /-- `strip_empty` (`node.rs`): drop every empty child, and with it the near separator
     (`seps[i]`, or the trailing one for the last child). -/
 def stripEmpty (seps : List E) (cs : List Node) (i : Nat) : List E × List Node :=
@@ -348,6 +353,7 @@ theorem cws_window (c : Cfg) (h : Nat) (seps : List E) (cs : List Node) (j : Nat
       rw [← List.append_assoc (toList h l) (toList h x), tlx]
       simp only [List.append_assoc]
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/node.rs `combine_with_sibling` [PROVEN] cws: cws_content, cws_measure, combine_two_not_uf, rebalance_eq_cws; muStep_id (#3283 loop body = this step + repair)
 /-- **`combine_with_sibling` keeps the children's entries and their shape.** -/
 theorem cws_content (c : Cfg) (h : Nat) (seps : List E) (cs : List Node) (i : Nat)
     (h1 : 1 < cs.length) (hi : i < cs.length) (hs : ∀ k ∈ cs, Shape h k) :

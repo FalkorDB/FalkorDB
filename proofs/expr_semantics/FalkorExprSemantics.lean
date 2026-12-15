@@ -12,7 +12,7 @@ import FalkorCore.Range
 # Expression evaluation (`graph/src/runtime/eval.rs`, `vector_expr.rs`, `vectorized.rs`, `value.rs`)
 
 Models scalar `ExprEval` and the columnar `VectorEval`, and proves they agree (comparison, arithmetic, AND/OR, CASE lanes), plus the per-row arms, `RangeIter`, `^`, the BFS and the function registry.
-See README.md for the theorems, open bugs and gaps; COVERAGE.tsv for the per-fn map.
+See README.md for the theorems, open bugs and gaps; the `-- RUST` comments for the per-fn map.
 -/
 
 set_option linter.unusedSectionVars false
@@ -92,6 +92,7 @@ inductive V (F : Type) where
   | str (s : String)
   | other (tag : Nat)   -- list / map / temporal / …: carries only its type order
 
+-- RUST graph/src/runtime/value.rs `<Value as OrderedEnum>::order` [PROVEN] V.order here (scalar subset); full 16-variant table: proofs/value_order orderTag: order_injective, no_tag_between_int_and_float, null_not_greatest
 /-- `OrderedEnum::order` (value.rs). -/
 def V.order : V F → Nat
   | .null => 32768 | .bool _ => 4096 | .int _ => 8192 | .flt _ => 16384
@@ -109,6 +110,7 @@ def compareFloats (a b : F) : Ordering × Flag :=
   | some o => (o, .none)
   | none => (.lt, .nan)
 
+-- RUST graph/src/runtime/value.rs `CompareValue::compare_value` [PROVEN] compareValue here (scalar subset, abstract f64); full table: proofs/value_order cmpV (cmp_sane_eq_key, nan_breaks_antisymmetry, mixed_numeric_not_transitive) and Glue partialCmpVia_none_iff
 /-- `compare_value` restricted to scalars (value.rs). Arm order matters:
 same-type arms first, then mixed numerics, then null, then disjoint. -/
 def compareValue : V F → V F → Ordering × Flag
@@ -138,6 +140,7 @@ inductive CmpOp where
   | eq | neq | lt | le | gt | ge
   deriving DecidableEq, Repr
 
+-- RUST graph/src/runtime/vectorized.rs `CmpOp::flip` [PROVEN] CmpOp.flip: vec_cmp_int_flip, vec_cmp_float_flip
 def CmpOp.flip : CmpOp → CmpOp
   | .eq => .eq | .neq => .neq | .lt => .gt | .le => .ge | .gt => .lt | .ge => .le
 
@@ -189,6 +192,8 @@ def ofOB : Option Bool → V F
   | none => .null
   | some b => .bool b
 
+-- RUST graph/src/runtime/vectorized.rs `compare_value_column` [PROVEN] vec_cmp_generic here (per-row compareValues); column loop: proofs/columnar VExpr kernelV_get
+-- RUST graph/src/runtime/vectorized.rs `compare_value_column_3vl` [PROVEN] vec_cmp_generic here (per-row compareValues); column loop: proofs/columnar VExpr kernelV_get
 /-- **Generic comparison lane = per-row evaluator**, for every pair of values
 and every operator. -/
 theorem vec_cmp_generic (a b : V F) (op : CmpOp) :
@@ -209,6 +214,8 @@ theorem neq_eq_not_eq (a b : V F) : evalCmp .neq a b = negB (evalCmp .eq a b) :=
   obtain ⟨o, fl⟩ := compareValue a b
   cases fl <;> rfl
 
+-- RUST graph/src/runtime/vector_expr.rs `compare_i64_pairs` [PROVEN] kI64/cmpRow (ints,ints arm): compareColumns_agrees, vec_cmp_int
+-- RUST graph/src/runtime/vectorized.rs `compare_i64_column` [PROVEN] kI64: vec_cmp_int, vec_cmp_int_flip
 /-- The `i64` kernel for one row (`compare_i64_column` / `compare_i64_pairs`). -/
 def kI64 (op : CmpOp) (x t : Int) : Bool :=
   match op with
@@ -239,6 +246,7 @@ theorem vec_cmp_int_flip (op : CmpOp) (x t : Int) :
   rw [vec_cmp_int]
   cases op <;> simp only [kI64, CmpOp.flip, V.bool.injEq] <;> by_cases hxt : x = t <;> simp [hxt, eq_comm] <;> omega
 
+-- RUST graph/src/runtime/vector_expr.rs `compare_f64_pairs` [PROVEN] kF64/cmpRow (floats,floats arm): compareColumns_agrees, vec_cmp_float
 /-- The `f64` kernel for one row (`compare_f64_column` / `compare_f64_pairs`). -/
 def kF64 (op : CmpOp) (x t : F) : Bool :=
   match op with
@@ -290,6 +298,12 @@ def typeMismatch : String := "Type mismatch: expected Integer, Float, or Null"
 /-- `{b}` on a `bool`. -/
 def boolStr (b : Bool) : String := if b then "true" else "false"
 
+-- RUST graph/src/runtime/value.rs `<Value as Add>::add` [PROVEN] vArith .add: arith_agrees, add_exact, max_add_one (scalar subset)
+-- RUST graph/src/runtime/value.rs `Value::add_slow` [PROVEN] vArith add arms here (null; String with String/Int/Float/Bool in either order: add_str_mixed, add_str_examples, sub_str_int_mismatch; add_exact, arith_agrees); every arm proved in proofs/value_math Value: add_list_*, add_str_*, add_*_dur_comm; Time/Duration arm: proofs/functions_temporal timeAddDur_*
+-- RUST graph/src/runtime/value.rs `<Value as Sub>::sub` [PROVEN] vArith .sub: arith_agrees, neg_vs_sub_zero (scalar subset)
+-- RUST graph/src/runtime/value.rs `<Value as Mul>::mul` [PROVEN] vArith .mul: arith_agrees (scalar subset)
+-- RUST graph/src/runtime/value.rs `<Value as Div>::div` [PROVEN] vArith .div: arith_agrees, divGate_spec, div_exact, min_div_neg_one
+-- RUST graph/src/runtime/value.rs `<Value as Rem>::rem` [PROVEN] vArith .rem: arith_agrees, min_rem_neg_one
 /-- `impl Add/Sub/Mul/Div/Rem for Value` on scalars (value.rs). `+`
 tests `Int/Float` before `Null` and the others test `Null` first; for these
 shapes the order is unobservable. Under `+` a String concatenates with a String, an
@@ -339,6 +353,7 @@ inductive Col (F : Type) where
   | floats (xs : List (Option F))
   | values (xs : List (V F))
 
+-- RUST graph/src/runtime/vector_expr.rs `ExprColumn::get` [PROVEN] Col.vals (abstraction function used by every agreement theorem here); the columnar read itself is proved in proofs/columnar VExpr EC.get: bools_get, ints_get, floats_get
 /-- `ExprColumn::get` for every row / `into_values`. -/
 def Col.vals (len : Nat) : Col F → List (V F)
   | .scalar v => List.replicate len v
@@ -352,12 +367,14 @@ def Col.WF (len : Nat) : Col F → Prop
   | .floats xs => xs.length = len
   | .values xs => xs.length = len
 
+-- RUST graph/src/runtime/vector_expr.rs `int_lane` [PROVEN] intLane: intLane_vals, arith_agrees, divGate_spec
 /-- `int_lane` (vector_expr.rs). -/
 def intLane (len : Nat) : Col F → Option (List (Option Int))
   | .ints xs => some xs
   | .scalar (.int v) => some (List.replicate len (some v))
   | _ => none
 
+-- RUST graph/src/runtime/vector_expr.rs `float_lane` [PROVEN] floatLane: floatLane_vals, arith_agrees
 /-- `float_lane` (vector_expr.rs), keeping which cells were promoted. -/
 def floatLane (len : Nat) : Col F → Option (List (Option (Cell F)))
   | .floats xs => some (xs.map (Option.map Cell.f))
@@ -366,6 +383,7 @@ def floatLane (len : Nat) : Col F → Option (List (Option (Cell F)))
   | .scalar (.int v) => some (List.replicate len (some (Cell.i v)))
   | _ => none
 
+-- RUST graph/src/runtime/vector_expr.rs `float_operand` [PROVEN] floatOperand: floatOperand_allF, arith_agrees
 /-- `float_operand` (vector_expr.rs). -/
 def floatOperand : Col F → Bool
   | .floats _ => true
@@ -671,6 +689,7 @@ theorem evalCmp_fi (op : CmpOp) (x : F) (t : Int) :
     evalCmp op (.flt x : V F) (.int t) = evalCmp op (.flt x) (.flt (FM.ofInt t)) := by
   simp only [evalCmp, cv_fi, cv_ff]
 
+-- RUST graph/src/runtime/vector_expr.rs `union_nulls` [PROVEN] Option bind in cmpRow/intRow/fltRow here; the bitmap union itself is proved in proofs/columnar VExpr unionNulls_exact, unionNulls_length
 /-- One kernel row: a null on either side is null (the bitmap), otherwise the
 kernel's bool. -/
 def cmpRow {α β : Type} (k : α → β → Bool) : Option α → Option β → Option Bool
@@ -879,6 +898,7 @@ def scalarAndOr (sc : Bool) (r : R) : List (R → Except String (V F)) → Bool 
     | .ok .null => scalarAndOr sc r cs true
     | .ok v => .error (boolMismatch v)
 
+-- RUST graph/src/runtime/vector_expr.rs `VectorEval::eval_and_or` [PROVEN] RowSt/stepRow/vecAndOr: andOr_agrees (child eval assumed = per-row map; errors compared as presence, message = boolMismatch naming the type since #3294)
 /-- One position of `eval_and_or`'s `result` / `nulls` / `live` triple:
 still live (with its null flag), or settled. -/
 inductive RowSt where
@@ -953,6 +973,7 @@ theorem omap_post {α β γ : Type} (f : α → Option β) (g : β → γ) :
       | none => rw [h] at ih; simp at ih; rw [← ih]; rfl
       | some ys => rw [h] at ih; simp at ih; simp [← ih]
 
+-- RUST graph/src/runtime/vector_expr.rs `VectorEval::eval_per_row` [PROVEN] the induction hypothesis of andOr_agrees / case_agrees here (child columnar eval = per-row eval mapped); proved in proofs/columnar Dispatch perRow_spec, perRow_error
 /-- **`AND`/`OR` with row narrowing = the per-row short-circuit fold**, on
 every row: the columnar path succeeds exactly when every row's per-row
 evaluation succeeds, and then produces the same three-valued result for every
@@ -1134,6 +1155,7 @@ inductive CSt (F : Type) where
   | pend
   | got (v : V F)
 
+-- RUST graph/src/runtime/vector_expr.rs `VectorEval::eval_case` [PROVEN] CSt/whenPhase/thenPhase/elsePhase/vecCase: case_agrees, case_match_agrees
 /-- Phase 1 of an arm: `WHEN` over the unclaimed rows (vector_expr.rs). -/
 def whenPhase (subj : Option (V F)) (a : Arm R F) (r : R) : CSt F → Option (CSt F)
   | .un => match a.whenE r with
@@ -1259,6 +1281,7 @@ def kAny : List (Option Bool) → Option Bool
   | [] => some false
   | x :: xs => kOr x (kAny xs)
 
+-- RUST graph/src/runtime/value.rs `compare_floats` [PROVEN] compareFloats_flag, cf_ne here; proofs/value_order cmpF: nan_breaks_antisymmetry, proofs/value_math cmpFloats
 theorem compareFloats_flag (a b : F) :
     (compareFloats a b).2 = .none ∨ ((compareFloats a b).2 = .nan ∧ (compareFloats a b).1 = .lt) := by
   unfold compareFloats; cases FM.pcmp a b <;> simp
@@ -1481,6 +1504,7 @@ theorem pow_bool_type_error (pw : F → F → F) (x : V F) (hx : x.numOrNull = t
 
 `rangeMath` is the eager sequence. -/
 
+-- RUST graph/src/runtime/functions/math.rs `register::range` [PROVEN] rangeMath here (spec of rangeIter_correct); argument validation: proofs/functions_str_list range_elems_between, range_noOverflow
 /-- The mathematical sequence, which is what the eager `range()` function
 (math.rs, `(start..=end).step_by(step)`) returns. -/
 def rangeMath (up : Bool) (stepAbs endv : Int) : Nat → Int → List Int
@@ -1592,6 +1616,7 @@ theorem rangeIter_correct (a e s : Int) (ha : InI64 a) (he : InI64 e) (hs : s �
         · simp [h]; exact hdn (by omega))
   rw [this, hsa]
 
+-- RUST graph/src/runtime/eval.rs `<RangeIter as Iterator>::size_hint` [PROVEN] rangeIterSizeHint: rangeIter_sizeHint_exact (exact when remaining <= usize::MAX, always on 64-bit: yields remaining items), rangeIter_sizeHint_saturates (saturates at usize::MAX otherwise)
 /-- `RangeIter::size_hint` (`eval.rs`) is
 `let n = usize::try_from(self.remaining).unwrap_or(usize::MAX); (n, Some(n))`, with
 `remaining: u64`. `usizeMax` is `usize::MAX` of the target (`2^64 - 1` on a 64-bit target,
@@ -1764,3 +1789,19 @@ def nonTransitiveWitness : Bool × Bool × Bool :=
    (9007199254740993 : Int) == 9007199254740992)
 
 #eval nonTransitiveWitness  -- (true, true, false)
+
+/-! ## Rust functions covered without a declaration of their own -/
+
+-- RUST graph/src/runtime/vector_expr.rs `mask_out_nulls` [PROVEN] cmpRow's none rows here; the bitmap masking is proved in proofs/columnar VExpr maskOut_get
+-- RUST graph/src/runtime/eval.rs `counts_comprehension` [PROVEN] columnar Dispatch.countsComp (the VectorEval guard): size_comprehension_per_row; in E, size(<ListComprehension>) is a compound shape, not E.func (EvalSyntax E)
+-- RUST graph/src/runtime/eval.rs `ListLoop::new` [PROVEN] functions_str_list listLoopNew (drops a Constant(true) WHERE and an identity projection; predOf/projOf read them back as true / the element in list_loop_element): listLoopNew_eq, listLoopNew_count (#3437)
+-- RUST graph/src/runtime/eval.rs `ListLoop::vector_plan` [NOT COVERED] (#3437): columnar-or-per-element choice; performance only, results fixed by list_loop_chunk's fallback, not modelled; one DFS walk of the body through columnar_node, outer reads collected into a BTreeSet
+-- RUST graph/src/runtime/eval.rs `columnar_node` [NOT COVERED] (#3437): per-node syntactic filter of the columnar path (no binders, nested plans, patterns, Distinct, writes, UDF/procedure/aggregate or non-deterministic calls); performance only, not modelled
+-- RUST graph/src/runtime/eval.rs `ExprEval::eval_list_comprehension` [CONDITIONAL] functions_str_list comprehensionFull / comprehensionCount (source dispatch, then the per-element loop): comprehension_eq_spec, comprehensionCount_eq_size, countLoop_eq_length; the columnar chunk is not modelled; CONDITIONAL on the columnar chunk path (list_loop_chunk / list_loop_columnar, incl. failed-chunk replay) preserving the per-element results, counts and first error of the modelled per-element loop; no chunk-equivalence theorem links them
+-- RUST graph/src/runtime/eval.rs `ExprEval::list_loop` [NOT COVERED] (#3437): below LIST_LOOP_VECTOR_MIN each element is list_loop_element (functions_str_list comprehensionLoop / countLoop / quantifier counts), else values.chunks(BATCH_SIZE) through list_loop_chunk, whose columnar attempt is not modelled
+-- RUST graph/src/runtime/eval.rs `ExprEval::list_loop_iter` [NOT COVERED] (#3437): a streamed source; no body = the source itself (comprehensionLoop_true_id), per element through list_loop_element unless chunked for the columnar path (list_loop_chunk), which is not modelled
+-- RUST graph/src/runtime/eval.rs `ExprEval::list_loop_chunk` [NOT COVERED] (#3437): per-element Collect/Tally/Count arms are functions_str_list comprehensionLoop / countLoop / quantifier counts; the columnar attempt (VectorEval soundness, columnar eval_sound) and its per-element fallback are not modelled as one
+-- RUST graph/src/runtime/eval.rs `ExprEval::list_loop_element` [PROVEN] functions_str_list one step of comprehensionLoop (Collect: whereKeep, then the projection or the element) / countLoop (Tally: projection evaluated for its errors, +1) / the quantifier's true/false/null counts (Count), with ListLoop::new's dropped parts read back by predOf/projOf: comprehensionLoop_keep/skip/nonbool/pred_error, countLoop_eq_length, listLoopNew_eq, listLoopNew_count (#3437)
+-- RUST graph/src/runtime/eval.rs `ExprEval::check_predicate_result` [PROVEN] functions_str_list whereKeep (Bool/Null ok, else the type mismatch): comprehensionLoop_nonbool
+-- RUST graph/src/runtime/eval.rs `ExprEval::list_loop_columnar` [NOT COVERED] (#3437): one VectorEval batch over a chunk (columnar eval_sound per arm); the batch assembly and sink bookkeeping are not modelled
+-- RUST graph/src/runtime/eval.rs `ExprEval::eval_quantifier` [CONDITIONAL] functions_str_list quantifier counts then eval_quantifier (:2174): all_is_kand, any_is_kor, none_is_not_any, single_spec; the columnar chunk is not modelled; CONDITIONAL on the columnar chunk path (list_loop_chunk / list_loop_columnar, incl. failed-chunk replay) preserving the per-element results, counts and first error of the modelled per-element loop; no chunk-equivalence theorem links them; the cited theorems only turn counts into a result

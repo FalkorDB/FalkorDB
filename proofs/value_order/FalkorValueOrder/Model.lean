@@ -71,11 +71,13 @@ def fne (x y : F) : Bool := fpcmp x y != some .eq
 /-- IEEE `x > y`. -/
 def fgt (x y : F) : Bool := fpcmp x y == some .gt
 
+-- RUST graph/src/runtime/value.rs `compare_vecf32::first_difference` [PROVEN] firstDifference: vec_zero_eq_but_hash_differs; proofs/value_math SelfCompare: firstDiff_append, firstDiff_self
 /-- `first_difference` (`value.rs`): the first pair with `x != y` decides by `x > y`. -/
 def firstDifference : List F → List F → Ordering
   | x :: xs, y :: ys => if fne x y then (if fgt x y then .gt else .lt) else firstDifference xs ys
   | _, _ => .eq
 
+-- RUST graph/src/runtime/value.rs `compare_vecf32` [PROVEN] cmpVec (length, then first_difference): vec_zero_eq_but_hash_differs; proofs/value_math SelfCompare: chunked_eq_firstDiff (block compare = first_difference)
 /-- `compare_vecf32` (`value.rs`): length, then `first_difference` (the chunked
 scan equals the plain one: proofs/value_math `chunked_eq_firstDiff`). -/
 def cmpVec (a b : List F) : Ordering :=
@@ -106,6 +108,7 @@ deriving Repr
 
 def St.init : St := ⟨.eq, 0, 0, 0⟩
 
+-- RUST graph/src/runtime/value.rs `Value::compare_list` [PROVEN] St/step/listLoop/listFinish: list_fst_eq_lex, lex_swap, lex_le_trans, sane_list_le_trans, sane_list_swap (flag component only via firstDiff)
 /-- One iteration of the `for (a_value, b_value)` loop in `compare_list`. -/
 def step (st : St) (r : Ordering × Flag) : St :=
   let first' := if st.first = .eq then r.1 else st.first
@@ -126,6 +129,7 @@ def listFinish (la lb : Nat) (st : St) : Ordering × Flag :=
   else if st.first ≠ .eq then (st.first, .none)
   else (cmpN la lb, .none)
 
+-- RUST graph/src/runtime/value.rs `Value::compare_map` [PROVEN] keysCmp/mapVals: map_order_not_transitive, map_order_not_transitive_null (compare_value facts; ORDER BY panic fixed by #2912), map_neq_true (<> fixed by #2917); maps modelled with pre-sorted unique keys
 /-- First differing key (maps have equal key counts when this runs). -/
 def keysCmp : List Nat → List Nat → Ordering
   | a :: as, b :: bs => if a ≠ b then cmpN a b else keysCmp as bs
@@ -136,6 +140,7 @@ def isNull : V → Bool
   | _ => false
 
 mutual
+-- RUST graph/src/runtime/value.rs `<Value as CompareValue>::compare_value` [PROVEN] cmpV: cmp_sane_eq_key, sane_refl/sane_swap/sane_le_trans; nan_breaks_antisymmetry, mixed_numeric_not_transitive (compare_value is not a total order; sorting no longer uses it since #2912); Str=Nat; Path/Rel/temporal arms not modelled
 /-- `compare_value` (`value.rs`), arm by arm. -/
 def cmpV : V → V → Ordering × Flag
   | .bool a, .bool b => (cmpB a b, .none)
@@ -211,10 +216,12 @@ example : floatWord (.nan true 5) = NAN_BITS := by decide
 /-- `f32::NAN.to_bits()`. -/
 def F32_NAN_BITS : Nat := 0x7fc00000
 
+-- RUST graph/src/runtime/value.rs `f32_hash_bits` [PROVEN] f32HashBits (Model): Main.f32HashBits_of_eq, Main.main_nans_one_key
 /-- `f32_hash_bits` (`value.rs`): one value for every NaN, else `to_bits`. -/
 def f32HashBits (f : F) : Nat := if f.nkey.isNone then F32_NAN_BITS else bits32 f
 
 mutual
+-- RUST graph/src/runtime/value.rs `<Value as Hash>::hash` [PROVEN] hwords/floatWord/f32HashBits (main since #2917 7fdf06a0e; Fx stream): Main.main_hash_consistent (sort_cmp-equal => equal words, every wf value), Main.main_nans_one_key (W9-hash-1 fixed), Main.float_nans_one_key, float_signed_zero_one_key, vec_nans_one_key, point_nans_one_key (#2917 claims), sane_hash_consistent, hash_not_consistent_with_eq (vs Value::eq: harmless for grouping since GroupKey uses sort_cmp, but OPEN for ValueHashJoin, which hashes Value then compare_value: finding 5, 2^53+1 vs 2^53.0 can miss a join match); counterexamples removed (17ccc5412); Str words abstracted; Path/Rel/temporal arms not modelled
 /-- The words `Hash for Value` (`value.rs`) writes, in order (each `write_*` is one
 Fx `add_to_hash`). VecF32/Point components go through `f32_hash_bits`. -/
 def hwords : V → List UInt64
@@ -248,9 +255,11 @@ def fxFinish (h : UInt64) : UInt64 := (h <<< 26) ||| (h >>> 38)
 
 def fx (ws : List UInt64) : UInt64 := fxFinish (ws.foldl fxAdd 0)
 
+-- RUST graph/src/runtime/ops/distinct.rs `<DistinctOp as Iterator>::next` [PROVEN] rowHash: fx_row_collision, fx_collision_general (bug: second colliding row dropped); set insert not modelled
 /-- `DistinctOp::next`: one hasher, every projected column in turn. -/
 def rowHash (row : List V) : UInt64 := fx (row.flatMap hwords)
 
+-- RUST graph/src/runtime/value.rs `ValuesDeduper::is_seen` [PROVEN] sliceHash: fx_row_collision (bug: distinct lists collide), fx_collision_general
 /-- `hash(&[Value])` (`ValuesDeduper::is_seen`, `count(DISTINCT x)`). -/
 def sliceHash (xs : List V) : UInt64 := fx ([UInt64.ofNat xs.length] ++ hwordsList xs)
 
@@ -300,6 +309,7 @@ theorem hash_not_consistent_with_eq :
     hwords (.int (P53 + 1)) ≠ hwords (.flt (.num P53)) ∧
     rowHash [.int (P53 + 1)] ≠ rowHash [.flt (.num P53)] := by decide
 
+-- RUST graph/src/runtime/value.rs `<Value as PartialEq>::eq` [PROVEN] eqV: nan_eq_irreflexive, hash_not_consistent_with_eq, cmp_sane_eq_key (Value::eq is not an equivalence; GroupKey::eq no longer uses it since #2917)
 /-- **Finding 6.** `PartialEq` is not reflexive on NaN, yet NaNs hash alike. -/
 theorem nan_eq_irreflexive :
     eqV (.flt F.qnan) (.flt F.qnan) = false ∧

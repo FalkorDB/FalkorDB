@@ -98,6 +98,7 @@ def idxBody (o : Oracle) (F : Nat) (create : Bool) : P (Option IR) := do
         pure (some (.createIndex ent.2.1 attrs ity ent.2.2 opts))
       else pure (some (.dropIndex ent.2.1 attrs ity ent.2.2))
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_index_ops` [PROVEN] C.Index indexOps/idxBody: idxBody_sound (GIdx), np_indexOps
 /-- `parse_index_ops` (cypher.rs). -/
 def indexOps (o : Oracle) (F : Nat) : P (Option IR) := do
   let cr ← optK .create
@@ -383,6 +384,7 @@ inductive GCypher : PS → IR → PS → Prop
   | drop {s r s1 s'} : s.cur = .kw .drop → GIdx o false s.adv r s1 → GSemis s1 s' → GCypher s r s'
   | query {s r s1 s'} : GQuery o CExt.rust s r s1 → GSemis s1 s' → GCypher s r s'
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse` [PROVEN] C.Index parseP_sound (GCypher), parse_no_panic
 /-- **`Parser::parse` is sound**: anything it accepts is a Cypher.g4 query
 (under the listed extensions) or a FalkorDB index command, followed by
 `;`s and the end of input, and the IR is the grammar's. -/

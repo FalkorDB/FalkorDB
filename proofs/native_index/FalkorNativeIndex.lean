@@ -51,5 +51,5 @@ import FalkorNativeIndex.Scope
 
 Models the f64/i64 key encoding, the numeric index (scalar and array trees), build state and indexer batches,
 write staging, scans, DDL/MVCC, memory usage and the CCH path index. Index scan = label scan + filter.
-See README.md for the theorems, open bugs and gaps; COVERAGE.tsv for the per-fn map.
+See README.md for the theorems, open bugs and gaps; the `-- RUST` comments for the per-fn map.
 -/

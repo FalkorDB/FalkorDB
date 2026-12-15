@@ -59,6 +59,8 @@ def locale (var : Env) : String :=
 def isUtf8 (loc : String) : Bool :=
   hasInfix "utf-8".toList loc.toList || hasInfix "utf8".toList loc.toList
 
+-- RUST src/banner/mod.rs `style` [PROVEN] Banner.style: style_none_iff, style_textOnly, style_logo_needs_utf8, style_no_color, style_trueColor_iff, locale_lc_all
+-- RUST src/banner/mod.rs `print` [AXIOMATISED] stdout isatty, std::env::var and terminal I/O; composes style, render and write_bounded (proven)
 def style (var : Env) : Option Style :=
   match setVar var "TERM" with
   | none => none
@@ -201,6 +203,7 @@ def logoOf (l : Logos) : Style → String
   | .plain => l.plain
   | .textOnly => ""
 
+-- RUST src/banner/mod.rs `render` [PROVEN] Banner.render (logo files = Logos): render_logo, render_textOnly_no_esc, render_plain_no_esc
 def render (l : Logos) (s : Style) (version : String) : String :=
   match s with
   | .textOnly => "\nFalkorDB v" ++ version ++ " - https://falkordb.com\n\n"
@@ -240,6 +243,7 @@ inductive Op where
   | write (i : Nat)
   deriving DecidableEq, Repr
 
+-- RUST src/banner/mod.rs `write_bounded` [PROVEN] Banner.writeBounded (#4074: drained before each write_all, so the tty is not touched after the last line; Op trace): wb_true_iff, wb_ops_prefix, wb_stops, wb_true_all, wb_last_is_write, wb_failed_wait_no_write
 /-- `text.split_inclusive('\n').all(|line| drained(tty.as_fd(), wait) &&
     tty.write_all(line.as_bytes()).is_ok())`, from attempt `i`: the terminal operations issued, in
     order, and the result. `d i` is whether the queue drained in time before line `i`, `w i`

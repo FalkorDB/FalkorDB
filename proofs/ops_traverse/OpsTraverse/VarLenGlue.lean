@@ -18,6 +18,7 @@ namespace OpsTraverse.VarLenGlue
 
 /-! ## `path_value` (:139) -/
 
+-- RUST graph/src/runtime/ops/cond_var_len_traverse.rs `VarLenIter::path_value` [PROVEN] VarLenGlue.pathValue: pathValue_spec, Alt.reverse
 def pathValue {α : Type} (elems : List α) (reversed : Bool) : List α :=
   if reversed then elems.reverse else elems
 
@@ -71,6 +72,7 @@ structure It (I : Type) where
   starts : List (Frame I)
   err : Bool
 
+-- RUST graph/src/runtime/ops/cond_var_len_traverse.rs `<VarLenIter as Iterator>::next` [PROVEN] VarLenGlue.vlStep/run: run_complete, run_err
 /-- One call of `next`'s loop body: `none` = the iterator returns `None`. `some (some i)` =
 yield `i`; `some none` = state changed, loop again. -/
 def vlStep {I : Type} (s : It I) : Option (Option I × It I) :=
@@ -169,6 +171,7 @@ def asNode : Option EV → Option Nat
   | some (.node n) => some n
   | _ => none
 
+-- RUST graph/src/runtime/ops/cond_var_len_traverse.rs `CondVarLenTraverseOp::expand_row` [PROVEN] VarLenGlue.rowPlan: rowPlan_spec (#3593: reversed whenever only `to` is a node, directed or not); VarLen.varLen_bidir_reverse_iff, Walk.reverse_bidir, step_bidir_symm (an undirected walk reversed binds the same trails); VarLen.varLen (no_sibling_uniqueness)
 /-- cond_var_len_traverse.rs. `fromBound`/`toBound` = `batch.is_bound_at`. -/
 def rowPlan (fromV toV : Option EV) (fromBound toBound bidir : Bool) (minH maxH : Option Nat) :
     Option Plan :=
@@ -228,6 +231,7 @@ structure VlSt where
   emitPath : Bool
   err : Option String
 
+-- RUST graph/src/runtime/ops/cond_var_len_traverse.rs `CondVarLenTraverseOp::new` [PROVEN] VarLenGlue.VlSt.new/findPrev: vlNew_spec
 def VlSt.new (fromA toA relA : Nat) (emitPath : Bool) (pathVar : Option Nat) (cap : Option Nat)
     (filterVars : Option (List (Nat × String))) : VlSt :=
   { fromCol := fromA, toCol := toA, distinct := fromA != toA,

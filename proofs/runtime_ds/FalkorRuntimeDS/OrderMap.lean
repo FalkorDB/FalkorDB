@@ -23,6 +23,7 @@ variable {K V : Type}
 section Defs
 variable [BEq K]
 
+-- RUST graph/src/runtime/ordermap.rs `OrderMap::insert` [PROVEN] insertL: insertL_returns, insertL_nodup, getL_insertL, keys_insertL
 /-- ordermap.rs — scan for `*k == key`; replace value in place, else push. -/
 def insertL : List (K × V) → K → V → List (K × V) × Option V
   | [], k, v => ([(k, v)], none)
@@ -30,6 +31,7 @@ def insertL : List (K × V) → K → V → List (K × V) × Option V
     if k' == k then ((k', v) :: t, some v')
     else let r := insertL t k v; ((k', v') :: r.1, r.2)
 
+-- RUST graph/src/runtime/ordermap.rs `OrderMap::remove` [PROVEN] posL/removeL: removeL_returns, removeL_nodup, getL_removeL, removeL_eq_eraseIdx
 /-- `self.vec.iter().position(|(k, _)| k == key)` -/
 def posL : List (K × V) → K → Option Nat
   | [], _ => none
@@ -42,15 +44,21 @@ def removeL : List (K × V) → K → List (K × V) × Option V
     if k' == k then (t, some v')
     else let r := removeL t k; ((k', v') :: r.1, r.2)
 
+-- RUST graph/src/runtime/ordermap.rs `OrderMap::get` [PROVEN] getL: getL_of_mem, mem_of_getL, getL_none_of
+-- RUST graph/src/runtime/ordermap.rs `OrderMap::get_str` [PROVEN] getL (String keys): getL_of_mem, getL_insertL
 /-- ordermap.rs — first `k == key`. -/
 def getL : List (K × V) → K → Option V
   | [], _ => none
   | (k', v') :: t, k => if k' == k then some v' else getL t k
 
+-- RUST graph/src/runtime/ordermap.rs `OrderMap::from_vec` [PROVEN] fromList: fromList_nodup, getL_fromList_snoc
+-- RUST graph/src/runtime/ordermap.rs `<OrderMap<K, V> as FromIterator<(K, V)>>::from_iter` [PROVEN] fromList: fromList_nodup, getL_fromList_snoc
+-- RUST graph/src/runtime/ordermap.rs `<OrderMap<K, V> as Extend<(K, V)>>::extend` [PROVEN] fromList (repeated insertL): fromList_nodup, getL_fromList_snoc
 /-- `FromIterator` / `from_vec` / `extend`: fold `insert` from empty. -/
 def fromList (l : List (K × V)) : List (K × V) :=
   l.foldl (fun acc p => (insertL acc p.1 p.2).1) []
 
+-- RUST graph/src/runtime/ordermap.rs `OrderMap::from_unique_keys` [PROVEN] fromUniqueKeys: fromUniqueKeys_eq_fromList, foldl_insert_unique
 /-- `from_unique_keys`: the pairs verbatim (the uniqueness check is a `debug_assert!`). -/
 def fromUniqueKeys (l : List (K × V)) : List (K × V) := l
 
@@ -292,6 +300,7 @@ theorem perm_of_subset {α} [DecidableEq α] :
       · rw [List.length_erase_of_mem ha]; simp at hl; omega
     exact (ht.cons a).trans (List.perm_cons_erase ha).symm
 
+-- RUST graph/src/runtime/ordermap.rs `<OrderMap<K, V> as PartialEq>::eq` [PROVEN] eqM: eqM_iff_perm, eqM_symm
 /-- For unique-key maps, Rust `==` is exactly "same entries, any order". -/
 theorem eqM_iff_perm {a b : List (K × V)} (ha : KeysNodup a) (hb : KeysNodup b) :
     eqM a b = true ↔ a.Perm b := by

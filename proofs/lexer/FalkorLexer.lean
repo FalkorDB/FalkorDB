@@ -5,7 +5,7 @@ A model of FalkorDB-rs's Cypher lexer (`graph/src/parser/lexer.rs`), its string-
 decoder (`string_escape.rs`), and the literal handling and depth guards of
 `graph/src/parser/cypher.rs`, with proofs that the lexer never panics, reads whitespace,
 comments, escapes and integer literals as openCypher says, and bounds parser recursion.
-See README.md for the theorems, open bugs and gaps; COVERAGE.tsv for the per-fn map.
+See README.md for the theorems, open bugs and gaps; the `-- RUST` comments for the per-fn map.
 -/
 
 namespace FalkorLexer
@@ -131,6 +131,7 @@ def rs : List Char → Nat
     if isWs c then 1 + rs r                         -- `end += 1`
     else if c = '/' then rsSlash r                  -- `Some(b'/')`
     else 0                                          -- `_ => break`
+-- RUST graph/src/parser/lexer.rs `Lexer::read_spaces` [PROVEN] rs/rsSlash/rsLine/rsBlock: rs_boundary, rs_top_boundary (every slice on a char boundary); rs_agrees_spec (= openCypher WHITESPACE/Comment); rs_unterminated_general; rs_*_fixed (bugs fixed by #2908 dfa326583); rs_crlf (\r is whitespace, #2910)
 /-- The `Some(b'/')` arm, with the `/` behind the cursor. -/
 def rsSlash : List Char → Nat
   | '/' :: r => 2 + rsLine r                        -- `str[end..].find('\n')`
@@ -422,6 +423,7 @@ theorem slice_ok (cs : List Char) {ki kj : Nat} (h : ki ≤ kj) :
   have : cs.take ki = (cs.take kj).take ki := by rw [List.take_take]; congr; omega
   rw [this, splitBytes_take]; rfl
 
+-- RUST graph/src/parser/lexer.rs `Lexer::lex_string_literal` [PROVEN] strScan: strScan_spec
 /-- The string-literal scan of `lex_string_literal`, on the chars after the
 opening quote `q`. `some n`: the body is `n` bytes and a closing `q` follows.
 `none`: unterminated, or a `\` at end of input — both `Err`. -/
@@ -605,6 +607,7 @@ def getTokC (num : List Char → Option Nat) (esc : List Char → Bool) (c : Cha
       | some n => (slice (c :: r) 1 (1 + n)).map fun _ => .ok (n + 2)
     else some (.error ())
 
+-- RUST graph/src/parser/lexer.rs `Lexer::get_token` [PROVEN] getTok/getTokC: getTok_ok (every token slice on a char boundary); btScan_spec, btpScan_spec, identRun_bytes; `num` returns `none` for an `Err` from lex_numeric, which makes an Err token (lexAll stops; lexAll_numeric_errors); keyword lookup omitted
 def getTok (num : List Char → Option Nat) (esc : List Char → Bool) : List Char → Option (Except Unit Nat)
   | [] => some (.ok 0)
   | c :: r => getTokC num esc c r
@@ -773,6 +776,8 @@ theorem getTok_ok (num : List Char → Option Nat) (esc : List Char → Bool) (c
 
 /-! ## 4. The token loop: never panics, and covers the input exactly -/
 
+-- RUST graph/src/parser/lexer.rs `Lexer::new` [PROVEN] lexAll (initial read_spaces + first token): lexAll_total_cover, lexer_never_panics
+-- RUST graph/src/parser/lexer.rs `Lexer::next` [PROVEN] lexAll step: lexAll_total_cover, lexer_never_panics
 /-- `Lexer::new` then `Lexer::next` until `EndOfFile` or an `Err` token
 (lexer.rs): skip `read_spaces`, slice there, take `get_token`, slice
 after it. Returns the whitespace runs and token texts in order, or `none` if
@@ -867,6 +872,7 @@ def simpleEsc (e : Char) : Option Char :=
 /-- `char::is_ascii_hexdigit`. -/
 def isHexDigit (c : Char) : Bool := (hexDigit? c).isSome
 
+-- RUST graph/src/parser/string_escape.rs `cypher_unescape` [PROVEN] unescF: unesc_agrees_spec, hexN_rust, hexRun_spec, unesc_plus_rejected (strict hex, #2910); bug fixed by #2910 dba677942; unesc_upper_kept
 /-- `cypher_unescape` (string_escape.rs), with fuel (≥ input length is
 enough). `take(w).collect()` then `hex.len() != w` compares *bytes*; since #2910
 (`dba677942`) every char must also be `is_ascii_hexdigit` (string_escape.rs). -/
@@ -1169,6 +1175,7 @@ def canonF (radix : Nat) : Nat → Nat → List Nat
 
 def canon (radix n : Nat) : List Nat := canonF radix (n + 1) n
 
+-- RUST graph/src/parser/lexer.rs `Lexer::str2number_token` [PROVEN] str2int (integer half): int_literal_correct (every spelling, #2910), min_noncanonical_fixed; bug fixed by #2910 dba677942; str2numInt (the whole-text entry: a one-char `0` in octal is Integer(0)): str2numInt_octal_examples; float half not modelled (numTok takes `floatOk`, the f64 parse, as a parameter)
 /-- `Lexer::str2number_token`, integer half (lexer.rs), on the digits
 after the radix prefix (`0x`, `0o`, `0b`, or the leading `0` of an octal; `str2numInt` takes
 the whole text, where a one-character `0` has no prefix and is `Integer(0)`).
@@ -1437,6 +1444,7 @@ theorem hl_le {ks : List T} {n : Nat} (h : ∀ k ∈ ks, height k ≤ n) : hl ks
     simp only [hl]
     exact Nat.max_le.mpr ⟨h k (by simp), ih (fun x hx => h x (by simp [hx]))⟩
 
+-- RUST graph/src/parser/cypher.rs `Parser::check_depth` [PROVEN] check_depth guard in Reach: guarded, guarded_height_le, chain_rejected
 /-- Every way a frame of `parse_expr_inner` (and its helpers) comes to hold
 tree `t` with recorded height `e`. Each constructor names the Rust site and
 carries that site's `check_depth` as the premise `e ≤ MAX_TREE_DEPTH` — or
@@ -1631,6 +1639,7 @@ theorem updateTarget_self_checked (t : T) (e : Nat) (h : MAX_TREE_DEPTH < e) :
 
 /-! ## 8. Call-stack recursion: `MAX_NESTING` and `FOREACH` -/
 
+-- RUST graph/src/parser/cypher.rs `Parser::nested` [PROVEN] Call/runCall: nested_bound, nested_boundL, nested_depth_bound
 /-- The parser's call-recursive descents. `expr` is a `parse_expr` (or
 `parse_literal_list/map`, `CALL {}`) — all routed through `Parser::nested`;
 `direct` is `parse_foreach_clause` entered from `parse_writing_clause` (cypher.rs), and

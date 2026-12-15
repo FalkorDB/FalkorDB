@@ -73,6 +73,7 @@ theorem caseAlts_sound (pe : PE) : ∀ n acc (s : PS) out s', caseAlts pe n acc 
       peel h => r s4 h4
       exact .cons hw h2 ht h4 (caseAlts_sound pe n _ _ _ _ h)
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_case_expression` [PROVEN] C.ExprC caseP_sound (GCase/GAlts), np_caseP
 theorem caseP_sound (pe : PE) (F : Nat) (s : PS) t s' (h : caseP pe F s = .ok t s') :
     GCase pe s.adv t s' := by
   unfold caseP at h
@@ -137,6 +138,7 @@ inductive GQuant (pe : PE) : PS → ET → PS → Prop
       pe s.adv.adv.adv.adv = .ok e s1 → s1.cur = .kw .where_ → pe s1.adv = .ok cond s2 →
       s2.cur = .rparen → GQuant pe s (.node (.quant q v) [e, cond]) s2.adv
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_quantifier_expr` [PROVEN] C.ExprC quantP_sound (GQuant), quantP_np (unreachable! guarded)
 theorem quantP_sound (pe : PE) (s : PS) t s' (h : quantP pe s = .ok t s') : GQuant pe s t s' := by
   unfold quantP at h
   peel h => c s1 h1
@@ -212,6 +214,7 @@ theorem noAgg_ok {e : ET} {s t s'} (h : noAgg e s = .ok t s') : t = e ∧ s' = s
     refine ⟨rfl, rfl, ?_⟩
     rename_i hh; cases h2 : (aggName e).isSome <;> simp_all
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_reduce_expr` [PROVEN] C.ExprC reduceP_sound (GReduce), np_reduceP
 theorem reduceP_sound (pe : PE) (s : PS) t s' (h : reduceP pe s = .ok t s') : GReduce pe s t s' := by
   unfold reduceP at h
   peel h => a s1 h1
@@ -268,6 +271,7 @@ inductive GListComp (pe : PE) (v : Nat) : PS → ET → PS → Prop
         e = none ∧ s3 = s2) → s3.cur = .rbrack →
       GListComp pe v s (.node (.listComp v) [l, c.getD (leaf (.bool true)), e.getD (leaf (.var v))]) s3.adv
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_list_comprehension` [PROVEN] C.ExprC listCompP_sound (GListComp), np_listCompP
 theorem listCompP_sound (pe : PE) (v : Nat) (s : PS) t s' (h : listCompP pe v s = .ok t s') :
     GListComp pe v s t s' := by
   unfold listCompP at h

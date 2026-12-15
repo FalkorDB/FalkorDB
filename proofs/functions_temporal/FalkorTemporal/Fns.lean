@@ -38,6 +38,7 @@ inductive TV (F : Type) where
 
 variable {F : Type} (N : Num F)
 
+-- RUST graph/src/runtime/functions/temporal.rs `slot_to_int` [PROVEN] Fns.slotToInt: slotToInt_range, slotToInt_nan, getIntField_eq_slot
 /-- `slot_to_int` (temporal.rs). -/
 def slotToInt : TV F → Option Int
   | .int i => some i
@@ -47,6 +48,7 @@ def slotToInt : TV F → Option Int
 /-- `OrderMap::get_str` — first binding of the key (keys are unique in an `OrderMap`). -/
 def getStr (m : List (String × TV F)) (k : String) : Option (TV F) := m.lookup k
 
+-- RUST graph/src/runtime/functions/temporal.rs `get_int_field` [PROVEN] Fns.getIntField (f64 as i64 via Num structure): getIntField_eq_slot
 /-- `get_int_field` (temporal.rs). -/
 def getIntField (m : List (String × TV F)) (field : String) : Option Int :=
   (getStr m field).bind fun v => match v with
@@ -100,6 +102,7 @@ theorem fromHms_lt (h m s t : Nat) (e : fromHms h m s = some t) : t < 86400 := b
   · cases e; omega
   · cases e
 
+-- RUST graph/src/runtime/functions/temporal.rs `time_from_components` [PROVEN] Fns.timeFromComponents (as-u32 truncation, from_hms_opt): timeFromComponents_ok, u32-wrap example
 /-- `time_from_components` (temporal.rs): `unwrap_or(0) as u32`, then `from_hms_opt`. -/
 def timeFromComponents (hour minute second : Option Int) : Except String Nat :=
   let h := asU32 (hour.getD 0); let m := asU32 (minute.getD 0); let s := asU32 (second.getD 0)
@@ -119,6 +122,7 @@ theorem timeFromComponents_ok (h m s : Option Int) (t : Nat)
 /-- The `as u32` truncation: hour `2^32 + 1` is read as hour 1 (C truncates the same way). -/
 example : timeFromComponents (some (2^32 + 1)) none none = .ok 3600 := by rfl
 
+-- RUST graph/src/runtime/functions/temporal.rs `time_from_map` [PROVEN] Fns.timeFromMap: timeFromMap_eq_slots, localtimeStruct_eq_map
 /-- `time_from_map` (temporal.rs). -/
 def timeFromMap (m : List (String × TV F)) : Except String Nat :=
   timeFromComponents (getIntField N m "hour") (getIntField N m "minute") (getIntField N m "second")
@@ -132,6 +136,7 @@ theorem timeFromMap_eq_slots (m : List (String × TV F)) :
 abbrev DFC := Option Int → Option Int → Option Int → Option Int → Option Int → Option Int →
   Option Int → Except String Int
 
+-- RUST graph/src/runtime/functions/temporal.rs `date_from_map` [PROVEN] Fns.dateFromMap: dateFromMap_eq_slots, dateStruct_eq_map
 /-- `date_from_map` (temporal.rs). -/
 def dateFromMap (dfc : DFC) (m : List (String × TV F)) : Except String Int :=
   dfc (getIntField N m "year") (getIntField N m "month") (getIntField N m "day")

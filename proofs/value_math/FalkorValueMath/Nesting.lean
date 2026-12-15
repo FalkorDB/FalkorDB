@@ -36,6 +36,7 @@ def MAX_VALUE_NESTING : Nat := 4096
 def valueNestingError : String :=
   "Value nesting exceeds the maximum depth of " ++ toString MAX_VALUE_NESTING
 
+-- RUST graph/src/runtime/value.rs `value_nesting_error` [PROVEN] Nesting.valueNestingError_text (decoder message; decodeValue_refuses_past_cap, decode_nest_deep); the property validator's own message (`validate_list_property`, "Property values can only be nested up to N levels deep") is a different string and its text is not proved
 theorem valueNestingError_text :
     valueNestingError = "Value nesting exceeds the maximum depth of 4096" := by
   have h : toString MAX_VALUE_NESTING = "4096" := rfl
@@ -49,6 +50,7 @@ inductive DErr | nesting | other
 
 variable (co : CodecOps F)
 
+-- RUST graph/src/runtime/value.rs `decode_value` [PROVEN] Nesting.decodeValue: decodeValue_refuses_past_cap, decodeValue_reach (≤ MAX+1 frames, any input), decodeValue_agrees (= pre-#3339 decoder ∩ within cap), decodeValue_encode/_encode_deep, within_of_depth/not_within_of_depth, readVec_vecBytes (#3339 b080a44c1); #3643: readVec_exact (a vector buffer must be exactly 4 + 4*dim bytes); #4120 list arm guard (check_count_fits(r, "array", len, 8), then ThinVec::with_capacity(decode_capacity(len)), at most 1024 slots on every reader): NestingGuard.decodeValueG (arrGuard = countFits at 8 bytes an element): decodeValueG_refuses_past_cap, decodeValueG_reach, decodeValueG_agrees, decodeValueG_encode/_encode_deep, decode_value_guarded, decode_value_guarded_agrees (any input), arrGuard_sound, arrGuard_refuses, arrGuard_refuses_3_of_16, decodeCapacity_le; the vector arm's dim check is readVec's length check (message only)
 /-- `decode_value(r, depth)` (value.rs): the depth check first, then the old
 decoder with `depth + 1` for array elements. -/
 def decodeValue : Nat → Nat → List (Tok F) → Except DErr (V F × List (Tok F))
@@ -96,6 +98,7 @@ where
     | .ok (x, r') => (decodeN fuel depth n r').map (fun (xs, r'') => (x :: xs, r''))
     | .error e => .error e
 
+-- RUST graph/src/runtime/value.rs `<Value as Decode<19>>::decode` [PROVEN] Nesting.decode (= decodeValue 0): decode_encode, decode_reach, decode_nest_deep, stored_roundtrip; #4120 list guard: NestingGuard.decode_value_guarded, decode_value_guarded_agrees (d = 0)
 /-- `Decode<19>::decode` (value.rs). -/
 def decode (fuel : Nat) (toks : List (Tok F)) : Except DErr (V F × List (Tok F)) :=
   decodeValue co fuel 0 toks

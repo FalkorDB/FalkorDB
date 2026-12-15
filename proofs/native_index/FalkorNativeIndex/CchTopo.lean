@@ -267,6 +267,7 @@ def invertGo : (Nat → Option (Option Nat)) → Nat → List Nat → Option (Na
     | some (some _) => none
     | none => none
 
+-- RUST graph/src/index/falkordb/cch/mod.rs `<CchError as From<order::OrderError>>::from` [PROVEN] a one-arm conversion `OrderError -> CchError::Ordering(message)`; the Err of invert, fromOrder and ndOrder in CchTopo.lean is the OrderError this maps to CchError::Ordering
 /-- `invert`: the length check, the loop, then `rank.expect(..)` on every slot (`getD 0` stands for the
     panic, which `invert_slots_set` shows is never reached). -/
 def invert (r2n : List Nat) (n : Nat) : Option (List Nat) :=
@@ -354,6 +355,7 @@ theorem nodup_complete (L : List Nat) (n : Nat) (hl : L.length = n) (hn : L.Nodu
     · exact List.mem_range.2 (hlt y hy))
   simp at h2; omega
 
+-- RUST graph/src/index/falkordb/cch/order.rs `invert` [PROVEN] CchTopo.lean invert_none_iff (Ok iff `rank_to_node` is a permutation of 0..n), invert_spec (the inverse, every slot set so the `expect` never fires)
 theorem invert_none_iff (r2n : List Nat) (n : Nat) :
     invert r2n n = none ↔ ¬(r2n.length = n ∧ r2n.Nodup ∧ ∀ x ∈ r2n, x < n) := by
   by_cases hl : r2n.length = n
@@ -473,6 +475,7 @@ theorem walkRow_spec (lower : Nat) (row : List Nat) (hn : row.Nodup) : ∀ b : N
     · subst hx; simp [place, hn'.1]
     · simp [place, hx]
 
+-- RUST graph/src/index/falkordb/cch/order.rs `transpose` [PROVEN] CchTopo.lean downRows_spec (each downward row is the ascending ranks whose upward row holds it), fromOrder_rows; the counting sort is modelled per downward row (next_free[h] = offsets[h] + already placed), not as positions in the flat array
 /-- **Each downward row is the ascending list of the ranks whose upward row holds it**
     (given upward rows without repeats). -/
 theorem downRows_spec (up : List (List Nat)) (hn : ∀ r ∈ up, r.Nodup) (h : Nat) :
@@ -508,6 +511,8 @@ structure Topo where
   dnOff : List Nat
   dnNb : List Nat
 
+-- RUST graph/src/index/falkordb/cch/order.rs `RankRows::slots` [PROVEN] CchTopo.lean rowSlots, rowOfFlat_flatRows (offsets[r]..offsets[r+1], via flatRows_eq/offAt)
+-- RUST graph/src/index/falkordb/cch/order.rs `row_slots` [PROVEN] CchTopo.lean rowSlots, slice_row
 /-- `row_slots`: `offsets[r]..offsets[r + 1]`. -/
 def rowSlots (off : List Nat) (r : Nat) : Nat × Nat := (off.getD r 0, off.getD (r + 1) 0)
 
@@ -516,14 +521,21 @@ def rowOfFlat (off nb : List Nat) (r : Nat) : List Nat :=
   let s := rowSlots off r
   (nb.drop s.1).take (s.2 - s.1)
 
+-- RUST graph/src/index/falkordb/cch/order.rs `Topology::up` [PROVEN] CchTopo.lean Topo.up, fromOrder_rows (= rowOf of the rank-space adjacency), fromOrder_fill_in
 /-- `Topology::up`, `up_range`, `down`, `arc_count`, `node_count`, `node_of`, `rank_of`, `ranks`. -/
 def Topo.up (t : Topo) (r : Nat) : List Nat := rowOfFlat t.upOff t.upNb r
+-- RUST graph/src/index/falkordb/cch/order.rs `Topology::up_range` [PROVEN] CchTopo.lean Topo.upRange (rowSlots of the upward offsets), slice_row
 def Topo.upRange (t : Topo) (r : Nat) : Nat × Nat := rowSlots t.upOff r
 def Topo.down (t : Topo) (r : Nat) : List Nat := rowOfFlat t.dnOff t.dnNb r
+-- RUST graph/src/index/falkordb/cch/order.rs `Topology::arc_count` [PROVEN] CchTopo.lean Topo.arcCount, fromOrder_rows (= the total length of the chordal rows)
 def Topo.arcCount (t : Topo) : Nat := t.upNb.length
+-- RUST graph/src/index/falkordb/cch/order.rs `Topology::node_count` [PROVEN] CchTopo.lean Topo.nodeCount, fromOrder_rows (= skeleton node count)
 def Topo.nodeCount (t : Topo) : Nat := t.r2n.length
+-- RUST graph/src/index/falkordb/cch/order.rs `Topology::node_of` [PROVEN] CchTopo.lean Topo.nodeOf, invert_spec
 def Topo.nodeOf (t : Topo) (r : Nat) : Nat := t.r2n.getD r 0
+-- RUST graph/src/index/falkordb/cch/order.rs `Topology::rank_of` [PROVEN] CchTopo.lean Topo.rankOf, invert_spec (n2r is the inverse of r2n)
 def Topo.rankOf (t : Topo) (n : Nat) : Nat := t.n2r.getD n 0
+-- RUST graph/src/index/falkordb/cch/order.rs `Topology::ranks` [PROVEN] CchTopo.lean Topo.ranks (range node_count)
 def Topo.ranks (t : Topo) : List Nat := List.range t.nodeCount
 
 /-- `binary_search(&x)` on a slice as an index: std's contract on a strictly sorted slice (found at its only
@@ -537,6 +549,7 @@ def Topo.arcSlot (bs : List Nat → Nat → Option Nat) (t : Topo) (e o : Nat) :
   let higher := if e < o then o else e
   (bs (t.up lower) higher).map (fun off => (t.upRange lower).1 + off)
 
+-- RUST graph/src/index/falkordb/cch/order.rs `Topology::arc_slot` [PROVEN] CchTopo.lean arcSlot_spec (lower end's first slot + position of the higher end in its row; None iff not adjacent; binary_search by its std contract on a strictly sorted row, BsIdxSpec)
 /-- **`arc_slot`**: the slot of the arc joining two ranks, in either order, is the lower end's first slot plus
     the position of the higher end in its row; `None` iff they are not adjacent. -/
 theorem arcSlot_spec (bs : List Nat → Nat → Option Nat) (hbs : BsIdxSpec bs) (t : Topo) (e o : Nat)
@@ -571,6 +584,7 @@ def fromOrder (skel : Cch.Csr) (r2n : List Nat) : Option Topo :=
     let dn := flatRows ((List.range skel.n).map (downRows rows))
     some ⟨r2n, n2r, up.1, up.2, dn.1, dn.2⟩
 
+-- RUST graph/src/index/falkordb/cch/order.rs `RankRows::row` [PROVEN] CchTopo.lean rowOfFlat_flatRows, slice_row (the slice between the two offsets is the row)
 /-- **`RankRows::row` on the flat arrays is the row**: the slice `neighbors[offsets[r]..offsets[r+1]]`. -/
 theorem rowOfFlat_flatRows (rows : List (List Nat)) (r : Nat) (hr : r < rows.length) :
     rowOfFlat (flatRows rows).1 (flatRows rows).2 r = rows[r] := by
@@ -584,6 +598,7 @@ theorem rowOfFlat_flatRows (rows : List (List Nat)) (r : Nat) (hr : r < rows.len
   rw [e1, e2]
   exact slice_row rows r hr
 
+-- RUST graph/src/index/falkordb/cch/order.rs `Topology::from_order` [PROVEN] CchTopo.lean fromOrder_none_iff (Err iff skeleton malformed or not a permutation), fromOrder_rows, fromOrder_fill_in (with a symmetric simple skeleton, up(r) = rank r's fill-in; adjacency read in rank space, adjR_symm)
 /-- `from_order` accepts exactly a well-formed skeleton and a permutation of its nodes. -/
 theorem fromOrder_none_iff (skel : Cch.Csr) (r2n : List Nat) :
     fromOrder skel r2n = none ↔ ¬(skel.isWellFormed = true ∧ r2n.length = skel.n ∧ r2n.Nodup ∧ ∀ x ∈ r2n, x < skel.n) := by
@@ -743,6 +758,7 @@ theorem mapIds_spec (c : List Nat) : ∀ ord : List Nat,
       have this : ¬ ∀ j ∈ i :: r, j < c.length := fun h => hi (h i (by simp))
       rw [e, ifN this]
 
+-- RUST graph/src/index/falkordb/cch/nd.rs `nested_dissection_order` [PROVEN] CchTopo.lean ndOrder, ndOrder_checks (size, well-formedness and symmetric-simple checks), ndOrder_range (every entry a node), mapIds_spec, partition_perm; the backend (feral_metis, another crate) is an ARBITRARY function: that the order is a permutation is verified by from_order (topoBuild_correct), not assumed of the backend
 /-- `nested_dissection_order` (`None` is an `Err`): the checks, the isolated nodes first, one backend call on the
     connected nodes renumbered `0..m`, its order mapped back. -/
 def ndOrder (backend : Nat → List Nat → List Nat → Option (List Nat)) (bs : List Nat → Nat → Bool)
@@ -832,6 +848,7 @@ def topoBuild (backend : Nat → List Nat → List Nat → Option (List Nat)) (b
     (skel : Cch.Csr) : Option Topo :=
   (ndOrder backend bs skel).bind (fromOrder skel)
 
+-- RUST graph/src/index/falkordb/cch/order.rs `Topology::build` [PROVEN] CchTopo.lean topoBuild_correct: for EVERY backend, Ok => the order is a permutation (invert) and up(r) = the fill-in of the skeleton in rank space; symmetry is derived from the check nested_dissection_order runs, not assumed
 /-- **`Topology::build` is correct for every backend**: when it succeeds, the order is a permutation of the
     nodes (checked by `invert`, whatever the backend returned), and `up(r)` is exactly the fill-in of the
     elimination game, for every rank. The skeleton's symmetry is not assumed: `nested_dissection_order` checked it. -/
@@ -874,6 +891,10 @@ def indexId (x : Nat) : Nat := x
 def nodeIndex (x : Nat) : Nat := idIndex x
 def backendIndex (x : Nat) : Nat := x
 
+-- RUST graph/src/index/falkordb/cch/mod.rs `id_index` [PROVEN] CchTopo.lean conversions_roundtrip (identity; u64 -> usize cannot fail below MAX_NODES on 64-bit)
+-- RUST graph/src/index/falkordb/cch/mod.rs `index_id` [PROVEN] CchTopo.lean conversions_roundtrip (identity; usize -> u64)
+-- RUST graph/src/index/falkordb/cch/order.rs `node_index` [PROVEN] CchTopo.lean conversions_roundtrip (identity below MAX_NODES: u64 -> usize cannot fail on 64-bit)
+-- RUST graph/src/index/falkordb/cch/nd.rs `backend_index` [PROVEN] CchTopo.lean conversions_roundtrip (identity below MAX_NODES; usize -> i64 cannot fail)
 /-- The conversions compose to the identity, and every id below `MAX_NODES` fits an `i64`, a `u64`, a `usize`. -/
 theorem conversions_roundtrip (x : Nat) (h : x < MAX_NODES) :
     idIndex (indexId x) = x ∧ nodeIndex x = x ∧ backendIndex x = x ∧ x < 2 ^ 63 ∧ x < 2 ^ 64 := by
