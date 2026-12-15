@@ -13,15 +13,15 @@ def mib(x):
 
 rows = [json.loads(l) for l in open(os.path.join(OUT, "rows.jsonl"))]
 merges = {r["tag"]: r for r in rows if r["phase"] == "merge"}
-order = ["A1", "K20k1", "K5k1", "A4", "K20k4"]
+order = [f"m1M_{a}" for a in ["A1", "K20k1", "K5k1", "A4", "K20k4"]] + [f"r2_{a}" for a in ["A1", "K20k1"]]
 print("| arm | chunk | threads | peak live over start | peak RSS over start | main' | delete step held at phase 5 "
       "(lists / guard ids / headers / sets) | per-chunk transient (lists / guard ids (by length) / headers) | "
       "largest insert round | other | delete step wall s (net of pause) | CPU s | guard pass s | "
       "load avg at merge start / end | main' fp after delete step | main' fp end | main fp (ins cell end) |")
 print("|" + "---|" * 17)
 for a in order:
-    r = merges.get(f"m1M_{a}_del")
-    ri = merges.get(f"m1M_{a}_ins")
+    r = merges.get(f"{a}_del")
+    ri = merges.get(f"{a}_ins")
     if not r:
         continue
     s, b = r["stats"], r["before"]
@@ -44,6 +44,7 @@ for a in order:
     other = pk - (main2 + held + ins + s["m1_input_sets_b"])
     ls, le = r.get("load_start"), r.get("load_end")
     fp_main = ri["stats"].get("ds1_fp_end") if ri else None
+    a = a.replace("m1M_", "")
     print(f"| {a} | {chunk:,} | {r['phases'] and ''}{'4' if a.endswith('4') else '1'} | +{mib(pk)} | +{mib(r['peak_rss'] - b['rss'])} | "
           f"{mib(main2)} | {mib(held)} ({held_s}) | {trans} | {mib(ins)} | {mib(other)} | "
           f"{s['ds1_ns_delete_net'] / 1e9:.2f} | {s['ds1_cpu_delete'] / 1e9:.2f} | {s['ds1_ns_guard'] / 1e9:.2f} | "
@@ -51,7 +52,7 @@ for a in order:
           f"{fp_main and format(fp_main, 'x')} |")
 print()
 for a in order:
-    r = merges.get(f"m1M_{a}_del")
+    r = merges.get(f"{a}_del")
     if not r:
         continue
     s, b = r["stats"], r["before"]

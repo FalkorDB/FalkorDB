@@ -3121,7 +3121,8 @@ fn par_map<T: Sync, R: Send>(
     (all.into_iter().map(|x| x.1).collect(), cpu, false)
 }
 
-/// SPIKE DS1: FNV-1a over a graph's lists: each id with a record, in order, its length and links.
+/// SPIKE DS1: FNV-1a over a graph's lists: each id with a record, in order, its length and links;
+/// the top 62 bits.
 fn ds1_fingerprint(g: &VectorIndex) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     let mut eat = |v: u32| {
@@ -3139,7 +3140,8 @@ fn ds1_fingerprint(g: &VectorIndex) -> u64 {
         }
     }
     eat(g.entry);
-    h
+    // 62 bits: VSTATS replies are i64 and clamp anything above i64::MAX.
+    h >> 2
 }
 
 /// SPIKE DS1: arm A's delete step in chunks of `chunk` affected nodes. main' is made and the

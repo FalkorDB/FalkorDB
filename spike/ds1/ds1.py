@@ -28,6 +28,8 @@ ENV = {"FALKORDB_NATIVE_VECTOR": "1", "FALKORDB_VECTOR_TOMB": "1", "FALKORDB_VEC
        "FALKORDB_VECTOR_DEAD": "1", "FALKORDB_VECTOR_WALK": "1", "FALKORDB_VECTOR_MERGE": "1",
        "FALKORDB_VECTOR_F": "4096", "FALKORDB_VECTOR_GUARD": "2", "FALKORDB_VECTOR_W_LBUILD": "64"}
 PAUSE_MS = int(os.environ.get("M1_PAUSE_MS", "3000"))
+# DS1_FAST_DELETE=1: delete by id seek (round 2), not M1's IN-list scan.
+FAST_DELETE = os.environ.get("DS1_FAST_DELETE") == "1"
 G = "ds1"
 INDEX = ("CREATE VECTOR INDEX FOR (n:V) ON (n.e) OPTIONS {dimension: 128, "
          "similarityFunction: 'euclidean', M: 32, efConstruction: 200, efRuntime: 1}")
@@ -222,7 +224,11 @@ def cmd_run(arm, nmain, tag):
         dead = np.sort(rng.choice(nmain, d, replace=False))
         for s in range(0, d, 1000):
             ids = ",".join(str(int(x)) for x in dead[s:s + 1000])
-            c.execute_command("GRAPH.QUERY", G, f"MATCH (n:V) WHERE id(n) IN [{ids}] DELETE n")
+            if FAST_DELETE:
+                # The same set, by id seek (M1's IN list scans every node per batch: ~8 min at 1M).
+                c.execute_command("GRAPH.QUERY", G, f"UNWIND [{ids}] AS i MATCH (n:V) WHERE id(n) = i DELETE n")
+            else:
+                c.execute_command("GRAPH.QUERY", G, f"MATCH (n:V) WHERE id(n) IN [{ids}] DELETE n")
         rec(phase="deleted", tag=tag, deleted=int(d), live_before=live, share=round(d / live, 4),
             mem=settle(c, pid, 1))
         c.execute_command("GRAPH.DEBUG", "VSTATS", "reset")
