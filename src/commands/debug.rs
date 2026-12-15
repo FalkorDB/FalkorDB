@@ -229,6 +229,29 @@ pub fn graph_debug(
                     .collect(),
             ))
         }
+        // SPIKE VE1: `GRAPH.DEBUG VE1 <graph>`: per vector store of the published version's node
+        // attributes, [attribute, live, uppers, directories, leaves, requested bytes, class bytes].
+        "VE1" => {
+            use crate::graph_core::ThreadedGraph;
+            use crate::redis_type::GRAPH_TYPE;
+            use parking_lot::RwLock;
+            use std::sync::Arc;
+            let mut a = args_iter;
+            let Some(name) = a.next() else {
+                return Err(ValkeyError::Str("VE1 <graph>"));
+            };
+            let key = ctx.open_key(&name);
+            let Ok(Some(g)) = key.get_value::<Arc<RwLock<ThreadedGraph>>>(&GRAPH_TYPE) else {
+                return Ok(ValkeyValue::Null);
+            };
+            let rows = g.read().graph.vector_ve1_state();
+            let int = |x: u64| ValkeyValue::Integer(i64::try_from(x).unwrap_or(i64::MAX));
+            Ok(ValkeyValue::Array(
+                rows.into_iter()
+                    .map(|r| ValkeyValue::Array(r.into_iter().map(int).collect()))
+                    .collect(),
+            ))
+        }
         "VIDS" => {
             use crate::graph_core::ThreadedGraph;
             use crate::redis_type::GRAPH_TYPE;

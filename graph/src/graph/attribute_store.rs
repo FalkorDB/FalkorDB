@@ -123,7 +123,43 @@ use rustc_hash::FxHashMap;
 
 use super::graphblas::serialization::{Decode, Encode, Reader, Writer};
 use super::schema::NameMap;
+use crate::index::falkordb::vector::vs2::VecStore2;
+use crate::runtime::f32_vector::F32Vector;
 use crate::runtime::value::Value;
+
+/// SPIKE VE1 (#4030): `FALKORDB_VE1_STORE=1` (off by default) gives every attribute store one VS2
+/// vector store per vecf32 attribute, keyed by entity id and kept by every write path, so the
+/// index reads its vectors through it ([`AttributeStore::vec_f32`],
+/// [`AttributeStore::vec_f32_staged`], [`AttributeStore::vec_f32_staged_ahead`]).
+#[must_use]
+pub fn ve1_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("FALKORDB_VE1_STORE").is_ok_and(|v| v == "1"))
+}
+
+/// SPIKE VE1 planted bugs, tests only: 1 a SET over an id that already has a vector leaves the
+/// old vector in the store; 2 a delete leaves the vector in the store.
+pub static VE1_BUG: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// The `vecf32` of `attr_idx` on entity `key` in `data`, as held (no clone).
+#[inline]
+fn vec_value_in(
+    data: &DataBlock,
+    key: u64,
+    attr_idx: u16,
+) -> Option<&F32Vector> {
+    let span = data.get(key)?;
+    let entries = span.entries();
+    let pos = entries.binary_search_by_key(&attr_idx, |a| a.id).ok()?;
+    let attr = &entries[pos];
+    if attr.tag != Tag::Heap {
+        return None;
+    }
+    match &span.block.heap()[attr.heap_index()] {
+        Value::VecF32(v) => Some(v),
+        _ => None,
+    }
+}
 
 /// Highest `u16`, reserved as "no attribute".
 ///
@@ -1444,16 +1480,104 @@ impl DataBlock {
 /// A table per store numbered the same name differently for nodes and relationships,
 /// and since a bare id travels on the wire in `GRAPH.EFFECT`, an RDB-seeded replica
 /// resolved it against different numbering and wrote to the wrong attribute (#2457).
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct AttributeStore {
     /// Block-allocated per-entity attribute spans (COW across MVCC versions).
     data: DataBlock,
+    /// SPIKE VE1: (attribute, its vector store), one per vecf32 attribute seen while `ve1_live`.
+    /// Cloned with the store, so a new version shares every node until a write copies its path.
+    ve1: Vec<(u16, VecStore2)>,
+    /// SPIKE VE1: whether this store keeps vector stores ([`ve1_on`] at creation).
+    ve1_live: bool,
+}
+
+impl Default for AttributeStore {
+    fn default() -> Self {
+        Self {
+            data: DataBlock::default(),
+            ve1: Vec::new(),
+            ve1_live: ve1_on(),
+        }
+    }
 }
 
 impl AttributeStore {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// SPIKE VE1: a store that keeps vector stores whatever the switch says (tests).
+    #[must_use]
+    pub fn ve1_new() -> Self {
+        Self {
+            ve1_live: true,
+            ..Self::default()
+        }
+    }
+
+    /// SPIKE VE1: the vector store of `attr`, when this store keeps one.
+    #[inline]
+    #[must_use]
+    pub fn ve1_store(
+        &self,
+        attr: u16,
+    ) -> Option<&VecStore2> {
+        if self.ve1.is_empty() {
+            return None;
+        }
+        self.ve1.iter().find(|(a, _)| *a == attr).map(|(_, s)| s)
+    }
+
+    /// SPIKE VE1: every vector store's attribute and structure (the vectors not included).
+    #[must_use]
+    pub fn ve1_bytes(&self) -> Vec<(u16, crate::index::falkordb::vector::vs2::Bytes)> {
+        self.ve1.iter().map(|(a, s)| (*a, s.bytes())).collect()
+    }
+
+    /// SPIKE VE1: a vector store for `attr` once it is given a vecf32, while `ve1_live`.
+    #[inline]
+    fn ve1_note(
+        &mut self,
+        attr: u16,
+        v: &Value,
+    ) {
+        if let Value::VecF32(x) = v
+            && self.ve1_live
+            && !self.ve1.iter().any(|(a, _)| *a == attr)
+        {
+            self.ve1.push((attr, VecStore2::new(x.len())));
+        }
+    }
+
+    /// SPIKE VE1: make every vector store agree with the attribute spans on `key`: the span's
+    /// vector (same allocation, one more count) when it has one of the store's dimension,
+    /// absent otherwise.
+    #[inline]
+    fn ve1_sync(
+        &mut self,
+        key: u64,
+    ) {
+        if self.ve1.is_empty() {
+            return;
+        }
+        let bug = VE1_BUG.load(AtomicOrdering::Relaxed);
+        let data = &self.data;
+        for (attr, s) in &mut self.ve1 {
+            let held = s.get(key).map(<[f32]>::as_ptr);
+            match vec_value_in(data, key, *attr) {
+                Some(v) if v.len() == s.d => {
+                    if held != Some(v.as_ptr()) && !(bug == 1 && held.is_some()) {
+                        s.set(key, v.clone());
+                    }
+                }
+                _ => {
+                    if held.is_some() && bug != 2 {
+                        s.remove(key);
+                    }
+                }
+            }
+        }
     }
 
     /// Cheap snapshot clone for a new MVCC version: one root `Arc` bump, which
@@ -1485,6 +1609,21 @@ impl AttributeStore {
     #[inline]
     #[must_use]
     pub fn vec_f32(
+        &self,
+        key: u64,
+        attr_idx: u16,
+    ) -> Option<&[f32]> {
+        // SPIKE VE1: through the vector store when this store keeps one for `attr_idx`.
+        if let Some(s) = self.ve1_store(attr_idx) {
+            return s.get(key);
+        }
+        self.vec_f32_data(key, attr_idx)
+    }
+
+    /// SPIKE VE1: [`Self::vec_f32`] from the attribute spans, never the vector store.
+    #[inline]
+    #[must_use]
+    pub fn vec_f32_data(
         &self,
         key: u64,
         attr_idx: u16,
@@ -1584,6 +1723,16 @@ impl AttributeStore {
     ) {
         let n = keys.len();
         debug_assert!(n <= 32);
+        // SPIKE VE1: VS2's two-stage read (directories, leaf slot prefetched; pointer, data lines
+        // prefetched) when this store keeps a vector store for `attr_idx`.
+        if let Some(s) = self.ve1_store(attr_idx) {
+            if s.d == d {
+                s.staged(keys, out);
+            } else {
+                out[..n].fill(std::ptr::null());
+            }
+            return;
+        }
         let mut hv = [std::ptr::null::<Value>(); 32];
         self.chain_to_values(keys, |_| n, attr_idx, &mut hv);
         // SPIKE VA change 1: the `Value` holds the data pointer and the length, so there is no
@@ -1646,6 +1795,19 @@ impl AttributeStore {
         const MAX: usize = 96;
         let cur = keys.len();
         debug_assert!(cur <= 32);
+        // SPIKE VE1: through the vector store: `ahead`'s leaf slots prefetched (depth 2 and up),
+        // then `keys` by the two-stage read.
+        if let Some(s) = self.ve1_store(attr_idx) {
+            if depth >= 2 {
+                s.prefetch_slots(&ahead[..ahead.len().min(MAX - cur)]);
+            }
+            if s.d == dim {
+                s.staged(keys, out);
+            } else {
+                out[..cur].fill(std::ptr::null());
+            }
+            return;
+        }
         let total = cur + ahead.len().min(MAX - cur);
         let mut all = [0u64; MAX];
         all[..cur].copy_from_slice(keys);
@@ -1755,6 +1917,7 @@ impl AttributeStore {
     ) {
         for key in keys {
             self.data.remove(key);
+            self.ve1_sync(key);
         }
     }
 
@@ -1806,6 +1969,13 @@ impl AttributeStore {
             let (r, s) = self.data.merge_span(id, &updates, &mut scratch);
             nremoved += r;
             nset += s;
+            // SPIKE VE1
+            if self.ve1_live {
+                for (j, &a) in attr_ids.iter().enumerate() {
+                    self.ve1_note(a, &rows[row * width + j]);
+                }
+                self.ve1_sync(id);
+            }
         }
         Ok((nremoved, nset))
     }
@@ -1845,6 +2015,13 @@ impl AttributeStore {
                 .merge_span(key, &entity_attrs.as_slice(), &mut scratch);
             nremoved += r;
             nset += s;
+            // SPIKE VE1
+            if self.ve1_live {
+                for (a, v) in entity_attrs {
+                    self.ve1_note(*a, v);
+                }
+                self.ve1_sync(key);
+            }
         }
 
         Ok((nremoved, nset))
@@ -1875,7 +2052,14 @@ impl AttributeStore {
                 continue;
             }
             nset += scratch.len();
+            // SPIKE VE1
+            if self.ve1_live {
+                for (a, v) in &scratch {
+                    self.ve1_note(*a, v);
+                }
+            }
             self.data.set_span(*key, &mut scratch);
+            self.ve1_sync(*key);
         }
         nset
     }
@@ -1909,7 +2093,14 @@ impl AttributeStore {
                 continue;
             }
             nset += entries.len();
+            // SPIKE VE1
+            if self.ve1_live {
+                for (a, v) in &entries {
+                    self.ve1_note(*a, v);
+                }
+            }
             self.data.set_span(entity_id, &mut entries);
+            self.ve1_sync(entity_id);
         }
         nset
     }
@@ -2052,7 +2243,14 @@ impl Decode<19> for AttributeStore {
 
             if !entries.is_empty() {
                 entries.sort_by_key(|(idx, _)| *idx);
+                // SPIKE VE1
+                if self.ve1_live {
+                    for (a, v) in &entries {
+                        self.ve1_note(*a, v);
+                    }
+                }
                 self.data.set_span(entity_id, &mut entries);
+                self.ve1_sync(entity_id);
             }
         }
         Ok(())

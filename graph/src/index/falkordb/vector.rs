@@ -3162,6 +3162,20 @@ pub mod vs2 {
             }
         }
 
+        /// SPIKE VE1: prefetch each key's leaf slot (the first stage of [`Self::staged`]), for
+        /// keys read later.
+        #[inline]
+        pub fn prefetch_slots(
+            &self,
+            nodes: &[u64],
+        ) {
+            for &k in nodes {
+                if let Some((leaf, l)) = self.leaf(k * self.spread) {
+                    prefetch(std::ptr::from_ref(&leaf.p[l]).cast());
+                }
+            }
+        }
+
         /// [`Self::staged`] with the directory slot prefetched first (three stages).
         #[inline]
         pub fn staged3(
@@ -16889,5 +16903,237 @@ mod tests {
         }
         println!("D1 copies of vector 0: {}; copies-in-own-list histogram {hist:?}", c0.len());
         assert!(lost.is_empty(), "{} live nodes unreachable", lost.len());
+    }
+
+    // ---------------------------------------------------------------- SPIKE VE1
+
+    /// SPIKE VE1: ids whose vector differs between the store's vector store and its attribute
+    /// spans (by allocation: the vector store must hold the span's own vector), over `0..hi`.
+    fn ve1_mirror(
+        st: &AttributeStore,
+        hi: u64,
+    ) -> usize {
+        let vs = st.ve1_store(0);
+        if let Some(vs) = vs {
+            let _ = vs.bytes(); // its invariants (leaf counts, no empty node, live count)
+        }
+        (0..hi)
+            .filter(|&k| {
+                let a = st.vec_f32_data(k, 0).filter(|v| v.len() == 128).map(<[f32]>::as_ptr);
+                let b = vs.and_then(|s| s.get(k)).map(<[f32]>::as_ptr);
+                a != b
+            })
+            .count()
+    }
+
+    /// SPIKE VE1: records that differ between two graphs (entry, live count, ids, every list).
+    fn ve1_graph_diff(
+        a: &VectorIndex,
+        b: &VectorIndex,
+    ) -> usize {
+        let mut d = usize::from(a.entry != b.entry) + usize::from(a.live != b.live);
+        let ia: Vec<u32> = a.recs.ids().collect();
+        let ib: Vec<u32> = b.recs.ids().collect();
+        d += ia.len().abs_diff(ib.len());
+        for &x in &ia {
+            if !b.recs.contains(x) || a.links(x) != b.links(x) || a.dead.contains(x) != b.dead.contains(x) {
+                d += 1;
+            }
+        }
+        d
+    }
+
+    /// SPIKE VE1: one pass of the A/S comparison with planted bug `bug` (0 none). Returns (rows
+    /// that differ, graph records that differ, mirror mismatches).
+    #[allow(clippy::too_many_lines)]
+    fn ve1_pass(
+        bug: u8,
+        main_n: usize,
+        steps: usize,
+    ) -> (i64, usize, usize) {
+        use crate::graph::attribute_store::VE1_BUG;
+        use std::sync::atomic::Ordering::Relaxed;
+        VE1_BUG.store(bug, Relaxed);
+        let total = 200_000usize;
+        let base = read_f32("sift128_200000_base.bin", 0, total);
+        let qs = read_f32("sift128_200000_query.bin", 0, 1000);
+        let mut a = AttributeStore::new();
+        let mut s = AttributeStore::ve1_new();
+        assert!(a.ve1_store(0).is_none(), "A must not keep a vector store (run without FALKORDB_VE1_STORE)");
+        let ids: Vec<u64> = (0..main_n as u64).collect();
+        let t = std::time::Instant::now();
+        for (c, vs) in ids.chunks(4096).zip(base.chunks(4096)) {
+            put_rows(&mut a, c, vs);
+            put_rows(&mut s, c, vs);
+        }
+        let mut mirror = ve1_mirror(&s, main_n as u64);
+        println!("{{\"ve1\":\"load\",\"bug\":{bug},\"main\":{main_n},\"mirror_mismatch\":{mirror},\"store\":{}}}", vs2_bytes_json(&s.ve1_store(0).unwrap().bytes()));
+        // The CREATE INDEX path (4 threads, batched), once per arm.
+        let params = VectorParams::new(128, 32, 200, 10);
+        let (ma, _) = build_main(params.clone(), 0, &a, &ids, 4, true);
+        let (ms, _) = build_main(params.clone(), 0, &s, &ids, 4, true);
+        let mut gdiff = ve1_graph_diff(&ma, &ms);
+        let (ma2, _) = build_main(params.clone(), 0, &a, &ids, 4, true);
+        println!(
+            "{{\"ve1\":\"build\",\"bug\":{bug},\"graph_diff_a_s\":{gdiff},\"graph_diff_a_a\":{},\"secs\":{:.1}}}",
+            ve1_graph_diff(&ma, &ma2),
+            t.elapsed().as_secs_f64()
+        );
+        let mut sa = VectorSet::with(params.clone(), 0, 4000, true);
+        sa.build_main = true;
+        sa.main = Arc::new(ma);
+        let mut ss = VectorSet::with(params.clone(), 0, 4000, true);
+        ss.build_main = true;
+        ss.main = Arc::new(ms);
+        let rows = |sa: &VectorSet, a: &AttributeStore, ss: &VectorSet, s: &AttributeStore, tag: &str| -> i64 {
+            let mut d = 0;
+            for ef in [10usize, 40, 100] {
+                let (mut qa, mut qs2) = (sa.clone(), ss.clone());
+                qa.params.ef_runtime = ef;
+                qs2.params.ef_runtime = ef;
+                let ra: Vec<Vec<(u64, f32)>> = qs.iter().map(|q| qa.query(a, q, 10)).collect();
+                let rs: Vec<Vec<(u64, f32)>> = qs.iter().map(|q| qs2.query(s, q, 10)).collect();
+                let n = j2_diff(&rs, &ra);
+                println!("{{\"ve1\":\"rows\",\"bug\":{bug},\"at\":\"{tag}\",\"ef\":{ef},\"queries\":{},\"rows\":{},\"differ\":{n}}}", qs.len(), ra.iter().map(Vec::len).sum::<usize>());
+                d += n;
+            }
+            d
+        };
+        let mut rdiff = rows(&sa, &a, &ss, &s, "built");
+        // The write path, the same on both: CREATE (new ids), SET of a vector over a vector, SET
+        // of another attribute, delete, delete and re-create of an id; W freezes at 4,000 and
+        // merges of two frozen graphs at a time (2 threads) are installed on both. A version of
+        // S is held from before the writes and three more along the way (copy-on-write).
+        let s_pre = s.new_version();
+        let mut held: Vec<AttributeStore> = Vec::new();
+        let mut live: Vec<u64> = ids.clone();
+        let mut fresh = main_n;
+        let mut next_id = main_n as u64;
+        let mut rng = 0x5645_315E_ED00_u64 | 1;
+        let mut rand = move || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+        let mut merges = 0;
+        let mut counts = [0usize; 5];
+        for step in 0..steps {
+            let mut v = || {
+                let x = base[fresh % total].clone();
+                fresh += 1;
+                x
+            };
+            let op = rand() % 100;
+            if op < 45 || live.is_empty() {
+                let id = next_id;
+                next_id += 1;
+                let x = v();
+                put_rows(&mut a, &[id], std::slice::from_ref(&x));
+                put_rows(&mut s, &[id], std::slice::from_ref(&x));
+                sa.apply(&mut vec![(id, true)], &a);
+                ss.apply(&mut vec![(id, true)], &s);
+                live.push(id);
+                counts[0] += 1;
+            } else if op < 70 {
+                let id = live[(rand() % live.len() as u64) as usize];
+                let x = v();
+                put_rows(&mut a, &[id], std::slice::from_ref(&x));
+                put_rows(&mut s, &[id], std::slice::from_ref(&x));
+                sa.apply(&mut vec![(id, false), (id, true)], &a);
+                ss.apply(&mut vec![(id, false), (id, true)], &s);
+                counts[1] += 1;
+            } else if op < 78 {
+                let id = live[(rand() % live.len() as u64) as usize];
+                let val = [Value::Int(step as i64)];
+                a.insert_attrs_rows(&[id], &[1], &val).unwrap();
+                s.insert_attrs_rows(&[id], &[1], &val).unwrap();
+                counts[2] += 1;
+            } else if op < 92 {
+                let at = (rand() % live.len() as u64) as usize;
+                let id = live.swap_remove(at);
+                let mut gone = RoaringTreemap::new();
+                gone.insert(id);
+                sa.apply(&mut vec![(id, false)], &a);
+                ss.apply(&mut vec![(id, false)], &s);
+                a.remove_all(&gone);
+                s.remove_all(&gone);
+                counts[3] += 1;
+            } else {
+                let id = live[(rand() % live.len() as u64) as usize];
+                let mut gone = RoaringTreemap::new();
+                gone.insert(id);
+                sa.apply(&mut vec![(id, false)], &a);
+                ss.apply(&mut vec![(id, false)], &s);
+                a.remove_all(&gone);
+                s.remove_all(&gone);
+                let x = v();
+                put_rows(&mut a, &[id], std::slice::from_ref(&x));
+                put_rows(&mut s, &[id], std::slice::from_ref(&x));
+                sa.apply(&mut vec![(id, true)], &a);
+                ss.apply(&mut vec![(id, true)], &s);
+                counts[4] += 1;
+            }
+            if step % 1000 == 999 {
+                held.push(s.new_version());
+                if held.len() > 3 {
+                    held.remove(0);
+                }
+            }
+            if sa.frozen.len() >= 2 {
+                assert_eq!(ss.frozen.len(), sa.frozen.len(), "freezes differ");
+                let ia = sa.merge_input().unwrap();
+                let is = ss.merge_input().unwrap();
+                let (m2a, _) = merge(&ia, &a, 2, 0);
+                let (m2s, _) = merge(&is, &s, 2, 0);
+                gdiff += ve1_graph_diff(&m2a, &m2s);
+                sa = sa.install_merge(&ia, Arc::new(m2a), 0).expect("fits");
+                ss = ss.install_merge(&is, Arc::new(m2s), 0).expect("fits");
+                merges += 1;
+            }
+        }
+        gdiff += ve1_graph_diff(&sa.main, &ss.main) + ve1_graph_diff(&sa.w, &ss.w);
+        for (ga, gs) in sa.frozen.iter().zip(ss.frozen.iter()) {
+            gdiff += ve1_graph_diff(ga, gs);
+        }
+        rdiff += rows(&sa, &a, &ss, &s, "after_writes");
+        let m_new = ve1_mirror(&s, next_id);
+        let m_pre = ve1_mirror(&s_pre, next_id);
+        let m_held: usize = held.iter().map(|h| ve1_mirror(h, next_id)).sum();
+        // The version held from before the writes still reads its own vectors: every id below
+        // main_n holds the vector it was loaded with.
+        let pre_changed = (0..main_n as u64)
+            .filter(|&k| s_pre.ve1_store(0).and_then(|v| v.get(k)) != Some(base[k as usize].as_slice()))
+            .count();
+        mirror += m_new + m_pre + m_held + pre_changed;
+        println!(
+            "{{\"ve1\":\"writes\",\"bug\":{bug},\"steps\":{steps},\"creates\":{},\"sets\":{},\"other_attr_sets\":{},\"deletes\":{},\"recreates\":{},\"merges\":{merges},\"frozen_left\":{},\"live\":{},\"mirror_mismatch_newest\":{m_new},\"mirror_mismatch_pre\":{m_pre},\"mirror_mismatch_held\":{m_held},\"pre_vectors_changed\":{pre_changed},\"store_newest\":{},\"graph_diff_total\":{gdiff},\"row_diff_total\":{rdiff}}}",
+            counts[0], counts[1], counts[2], counts[3], counts[4], sa.frozen.len(), live.len(),
+            vs2_bytes_json(&s.ve1_store(0).unwrap().bytes())
+        );
+        VE1_BUG.store(0, Relaxed);
+        (rdiff, gdiff, mirror)
+    }
+
+    /// SPIKE VE1: the index reading through the vector store (S, `AttributeStore::ve1_new`) gives
+    /// the same rows as reading the attribute spans (A): CREATE INDEX build, 1,000 queries at ef
+    /// 10 / 40 / 100 (ids and distance bits of every row), then writes (creates, SETs, deletes,
+    /// re-created ids, another attribute's SETs) with W inserts, freezes and merges on both, and
+    /// the rows again; the store must mirror the spans in the newest version and in versions held
+    /// from before and during the writes. Then planted bug `VE1_PLANT` (default 1: a SET over a
+    /// vector leaves the old one in the store; 2: a delete leaves it) must make rows differ.
+    /// `VE1_MAIN` (default 150,000) of the 200k SIFT base, `VE1_STEPS` (default 20,000).
+    #[test]
+    #[ignore = "VE1: SIFT data in .handover/data; run by hand"]
+    fn ve1_store_rows_identical() {
+        let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.into());
+        let main_n: usize = env("VE1_MAIN", "150000").parse().unwrap();
+        let steps: usize = env("VE1_STEPS", "20000").parse().unwrap();
+        let plant: u8 = env("VE1_PLANT", "1").parse().unwrap();
+        let (r, g, m) = ve1_pass(0, main_n, steps);
+        assert_eq!((r, g, m), (0, 0, 0), "S differs from A with no bug planted");
+        let (r, g, m) = ve1_pass(plant, main_n, steps);
+        println!("{{\"ve1\":\"planted\",\"bug\":{plant},\"row_diff\":{r},\"graph_diff\":{g},\"mirror_mismatch\":{m}}}");
+        assert!(r > 0, "planted bug {plant} left every row equal: the row check does not see it");
     }
 }

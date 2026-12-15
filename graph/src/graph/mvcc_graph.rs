@@ -613,6 +613,29 @@ impl MvccGraph {
             .collect()
     }
 
+    /// SPIKE VE1: per vector store of the published version's node attributes, [attribute, live
+    /// vectors, uppers, directories, leaves, requested bytes, jemalloc-class bytes] (the vectors
+    /// themselves not counted).
+    #[must_use]
+    pub fn vector_ve1_state(&self) -> Vec<[u64; 7]> {
+        let g = self.graph.load();
+        g.node_attrs()
+            .ve1_bytes()
+            .into_iter()
+            .map(|(a, b)| {
+                [
+                    u64::from(a),
+                    b.live as u64,
+                    b.uppers as u64,
+                    b.dirs as u64,
+                    b.leaves as u64,
+                    b.requested as u64,
+                    b.class as u64,
+                ]
+            })
+            .collect()
+    }
+
     /// SPIKE BP: per native vector index of the published version: (key, [entries not in main,
     /// the vector cap, frozen graphs, main live, W live]).
     #[must_use]
