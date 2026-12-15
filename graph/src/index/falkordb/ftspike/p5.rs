@@ -486,6 +486,29 @@ fn ids(hits: Vec<(u64, f64)>) -> Vec<u64> {
     hits.into_iter().map(|(doc, _)| doc).collect()
 }
 
+/// SPIKE P24: what the folder has done so far (private heads folded, nanoseconds folding, writer
+/// waits and their nanoseconds, the longest wait).
+#[derive(Clone, Copy, Default)]
+struct FolderTally {
+    heads: u64,
+    nanoseconds: u64,
+    waits: u64,
+    wait_nanoseconds: u64,
+    longest_wait: u64,
+}
+
+macro_rules! folder_tally {
+    ($counters:expr) => {
+        FolderTally {
+            heads: $counters.folded_heads.load(Ordering::Relaxed),
+            nanoseconds: $counters.fold_nanoseconds.load(Ordering::Relaxed),
+            waits: $counters.writer_waits.load(Ordering::Relaxed),
+            wait_nanoseconds: $counters.writer_wait_nanoseconds.load(Ordering::Relaxed),
+            longest_wait: $counters.longest_writer_wait.load(Ordering::Relaxed),
+        }
+    };
+}
+
 trait Side: Send + Sync {
     fn name(&self) -> String;
     fn commit(
@@ -514,6 +537,12 @@ trait Side: Send + Sync {
     fn in_document_order(&self) -> bool {
         false
     }
+    /// P24: the folder's counters, when private heads are on.
+    fn folder_tally(&self) -> Option<FolderTally> {
+        None
+    }
+    /// P24: start the longest writer wait again, for one phase.
+    fn folder_reset_longest_wait(&self) {}
     /// P14: take the published version and drop it, as a reader does around a query:
     /// nanoseconds for each.
     fn version_probe(&self) -> (u64, u64) {
@@ -1010,6 +1039,14 @@ impl Drop for SegmentSide {
 }
 
 impl Side for SegmentSide {
+    fn folder_tally(&self) -> Option<FolderTally> {
+        (super::maintenance::spike_private_heads() > 0).then(|| folder_tally!(super::maintenance::FOLD_COUNTERS))
+    }
+
+    fn folder_reset_longest_wait(&self) {
+        super::maintenance::FOLD_COUNTERS.longest_writer_wait.store(0, Ordering::Relaxed);
+    }
+
     fn version_probe(&self) -> (u64, u64) {
         probe(|| self.store.snapshot())
     }
@@ -1444,6 +1481,14 @@ impl Drop for BufferedSide {
 }
 
 impl Side for BufferedSide {
+    fn folder_tally(&self) -> Option<FolderTally> {
+        (super::buffered::spike_private_heads() > 0).then(|| folder_tally!(self.store.fold_counters))
+    }
+
+    fn folder_reset_longest_wait(&self) {
+        self.store.fold_counters.longest_writer_wait.store(0, Ordering::Relaxed);
+    }
+
     fn version_probe(&self) -> (u64, u64) {
         probe(|| self.store.snapshot())
     }
@@ -3433,6 +3478,8 @@ impl Run<'_> {
             (Vec::with_capacity(commits), Vec::with_capacity(commits), Duration::ZERO);
         let phases_before: Vec<u64> = PROF.iter().map(|slot| slot.load(Ordering::Relaxed)).collect();
         let staged_before: Vec<u64> = SPIKE_STAGED.iter().map(|slot| slot.load(Ordering::Relaxed)).collect();
+        self.side.folder_reset_longest_wait();
+        let folder_before = self.side.folder_tally();
         let started = Instant::now();
         for _ in 0..commits {
             let changes = workload.changes(kind, per_commit);
@@ -3443,6 +3490,19 @@ impl Run<'_> {
         }
         let wall = started.elapsed();
         let in_flight = self.side.state();
+        if let (Some(before), Some(after)) = (folder_before, self.side.folder_tally()) {
+            // P24: what the folder did while the writer ran (its last folds may come after).
+            let heads = after.heads - before.heads;
+            let busy = after.nanoseconds - before.nanoseconds;
+            println!(
+                "P24FOLD side={name} phase={label}: private heads folded {heads}, folder busy {:.1} ms, {:.1} us per folded head; writer waits for the folder {} ({:.1} ms in all, longest {:.1} us)",
+                busy as f64 / 1e6,
+                busy as f64 / 1e3 / heads.max(1) as f64,
+                after.waits - before.waits,
+                (after.wait_nanoseconds - before.wait_nanoseconds) as f64 / 1e6,
+                after.longest_wait as f64 / 1e3,
+            );
+        }
         let applied: u64 = apply.iter().sum();
         let documents = (commits * per_commit) as f64;
         // P7: where the apply time went, per document, from the phase timers of the two stores
