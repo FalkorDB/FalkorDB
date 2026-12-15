@@ -433,10 +433,16 @@ fn max_batch(
             best = val.clone();
             continue;
         }
-        let (ord, cmp) = val.compare_value(&best);
-        if ord == Ordering::Greater
-            && !matches!(cmp, DisjointOrNull::ComparedNull | DisjointOrNull::NaN)
-        {
+        let better = match (val, &best) {
+            (Value::Float(a), Value::Float(b)) => a > b,
+            (Value::Int(a), Value::Int(b)) => a > b,
+            _ => {
+                let (ord, cmp) = val.compare_value(&best);
+                ord == Ordering::Greater
+                    && !matches!(cmp, DisjointOrNull::ComparedNull | DisjointOrNull::NaN)
+            }
+        };
+        if better {
             best = val.clone();
         }
     }
@@ -512,10 +518,16 @@ fn min_batch(
             best = val.clone();
             continue;
         }
-        let (ord, cmp) = val.compare_value(&best);
-        if ord == Ordering::Less
-            && !matches!(cmp, DisjointOrNull::ComparedNull | DisjointOrNull::NaN)
-        {
+        let better = match (val, &best) {
+            (Value::Float(a), Value::Float(b)) => a < b,
+            (Value::Int(a), Value::Int(b)) => a < b,
+            _ => {
+                let (ord, cmp) = val.compare_value(&best);
+                ord == Ordering::Less
+                    && !matches!(cmp, DisjointOrNull::ComparedNull | DisjointOrNull::NaN)
+            }
+        };
+        if better {
             best = val.clone();
         }
     }

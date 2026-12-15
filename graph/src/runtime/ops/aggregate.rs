@@ -33,7 +33,7 @@ use crate::parser::ast::{ExprIR, QueryExpr, Variable};
 use crate::planner::IR;
 use crate::runtime::eval::ExprEval;
 use crate::runtime::{
-    batch::{BATCH_SIZE, Batch, BatchBuilder, BatchOp, BatchRow},
+    batch::{BATCH_SIZE, Batch, BatchBuilder, BatchOp, BatchRow, Column},
     functions::{FnType, GraphFn, Type},
     row::{Row, RowView},
     runtime::Runtime,
@@ -474,6 +474,17 @@ struct VectorizableAgg {
 }
 
 impl VectorizableAgg {
+    /// Whether this is a plain `count` of a column that cannot hold a null, so
+    /// that it counts rows as `count(*)` does and never reads the column.
+    fn counts_every_row_of(
+        &self,
+        column: &Column,
+    ) -> bool {
+        self.distinct_idx.is_none()
+            && !matches!(column, Column::Values(_) | Column::Unbound)
+            && self.func.name.eq_ignore_ascii_case("count")
+    }
+
     /// The argument list for one input value: `[value]`, or `[value, 0.5]` for
     /// a multi-argument aggregation, validated as the per-row path validates.
     ///
@@ -895,11 +906,7 @@ impl<'a> AggregateOp<'a> {
                         unreachable!("guarded by the `all` check above");
                     };
                     let prev = acc.take(&agg.acc_var).unwrap_or(Value::Null);
-                    let inputs: &[Value] = if agg.input.is_some() {
-                        &agg_input_columns[agg_idx]
-                    } else {
-                        &[]
-                    };
+                    let inputs = agg_input_columns[agg_idx].as_slice();
 
                     // A multi-argument aggregation cannot hand its whole column
                     // to `batch_agg`, which reads the slice *as* the input
@@ -935,26 +942,13 @@ impl<'a> AggregateOp<'a> {
                         }
                         continue;
                     }
-                    // Validate each input — the per-row path runs validate_args_type
+                    // Validate the inputs — the per-row path runs validate_args_type
                     // before each call; without this, batch kernels relying on
                     // `unreachable!()` for unexpected types would panic on bad data
-                    // (e.g., `sum(n.flag)` where `flag` holds a Bool).
-                    let mut validation_err: Option<String> = None;
-                    for val in inputs {
-                        if matches!(val, Value::Null) {
-                            continue;
-                        }
-                        let single = std::slice::from_ref(val);
-                        if let Err(e) = agg.func.validate_args_type(single) {
-                            validation_err = Some(e);
-                            break;
-                        }
-                        if let Err(e) = agg.func.validate_args_domain(single) {
-                            validation_err = Some(e);
-                            break;
-                        }
-                    }
-                    if let Some(e) = validation_err {
+                    // (e.g., `sum(n.flag)` where `flag` holds a Bool). Only
+                    // multi-argument aggregations, handled above, have a domain
+                    // to check.
+                    if let Err(e) = agg.func.validate_column_type(inputs) {
                         acc.insert(&agg.acc_var, prev);
                         batch_err = Some(e);
                         break;
@@ -1002,10 +996,11 @@ impl<'a> AggregateOp<'a> {
 
                 let acc = &mut entry.1;
                 for (agg_idx, agg) in analysis.agg_kinds.iter().enumerate() {
-                    let input_val = match &agg.input {
-                        Some(_) => agg_input_columns[agg_idx][row_idx].clone(),
-                        None => Value::Bool(true), // count(*)
-                    };
+                    // No column: an aggregate that only counts rows.
+                    let input_val = agg_input_columns[agg_idx]
+                        .get(row_idx)
+                        .cloned()
+                        .unwrap_or(Value::Bool(true));
 
                     // Skip Null inputs for aggregation — standard Cypher behavior.
                     if matches!(input_val, Value::Null) {
@@ -1123,15 +1118,16 @@ impl<'a> AggregateOp<'a> {
         for agg in agg_kinds {
             match &agg.input {
                 None => {
-                    // count(*) — no input column needed, placeholder.
+                    // count(*) — no input column needed.
                     agg_columns.push(Vec::new());
                 }
                 Some(AggInputKind::Variable(var)) => {
-                    let col: Vec<Value> = active
-                        .iter()
-                        .map(|&row| batch.value_at(var.id, row).unwrap_or(Value::Null))
-                        .collect();
-                    agg_columns.push(col);
+                    let column = batch.column(var.id);
+                    agg_columns.push(if agg.counts_every_row_of(column) {
+                        Vec::new()
+                    } else {
+                        column.values_at(active)
+                    });
                 }
                 Some(AggInputKind::Computed(ComputedExpr { tree, idx })) => {
                     // Evaluated columnarly: `sum(n.age * 3)` costs one bulk

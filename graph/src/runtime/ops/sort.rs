@@ -38,7 +38,7 @@
 //! queries rely on (e.g. comparing a result against the same query with a
 //! reversed traversal pattern, tests/flow/test_social).
 
-use crate::parser::ast::{QueryExpr, Variable};
+use crate::parser::ast::{ExprIR, QueryExpr, Variable};
 use crate::planner::IR;
 use crate::runtime::eval::ExprEval;
 use crate::runtime::row::Row;
@@ -83,6 +83,27 @@ impl OrderedKey {
         } else {
             ordering
         }
+    }
+
+    /// Whether this key sorts strictly before the number at `at` of `column`.
+    /// False when the two are not numbers of one type: then only
+    /// [`cmp_key`](Self::cmp_key) can tell.
+    fn precedes(
+        &self,
+        column: &Column,
+        at: usize,
+    ) -> bool {
+        let ordering = match (&self.value, column) {
+            (Value::Float(key), Column::Floats(keys)) => sort_cmp_f64(*key, keys[at]),
+            (Value::Int(key), Column::Ints(keys)) => key.cmp(&keys[at]),
+            _ => return false,
+        };
+        ordering
+            == if self.desc {
+                Ordering::Greater
+            } else {
+                Ordering::Less
+            }
     }
 }
 
@@ -433,7 +454,28 @@ impl<'a> SortOp<'a> {
             for (tree, _desc) in trees {
                 key_columns.push(eval.try_eval_batch_property(tree, &batch, &active)?);
             }
+            // The first key decides most rows once the heap is full, so a key that
+            // sits in a column is compared there before anything is built.
+            let first_is_variable = trees
+                .first()
+                .and_then(|(tree, _)| match tree.root().data() {
+                    ExprIR::Variable(var) => Some(batch.column(var.id)),
+                    _ => None,
+                });
             for (pos, &row) in active.iter().enumerate() {
+                if heap.len() == cap
+                    && let Some(worst) = heap.peek().and_then(|entry| entry.keys.first())
+                    && match (first_is_variable, &key_columns[..]) {
+                        (Some(column), _) => worst.precedes(column, row),
+                        (None, [Some((column, nulls)), ..]) => {
+                            !nulls.is_null(pos) && worst.precedes(column, pos)
+                        }
+                        _ => false,
+                    }
+                {
+                    seq += 1;
+                    continue;
+                }
                 let view = BatchRow::new(&batch, row);
                 // Evaluate the keys first; the row is only materialised if it
                 // actually survives the limit (the common case rejects it).
@@ -548,5 +590,44 @@ impl<'a> Iterator for SortOp<'a> {
         };
         self.pos = end;
         Some(Ok(out))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The column check rejects exactly the rows the full key comparison puts after the key.
+    #[test]
+    fn precedes_agrees_with_cmp_key() {
+        let floats = [f64::NAN, -0.0, 0.0, 1.5, f64::INFINITY, f64::NEG_INFINITY];
+        let ints = [i64::MIN, -1, 0, 1, i64::MAX];
+        let columns = [
+            (
+                Column::Floats(floats.to_vec()),
+                floats.map(Value::Float).to_vec(),
+            ),
+            (Column::Ints(ints.to_vec()), ints.map(Value::Int).to_vec()),
+        ];
+        for (i, (_, keys)) in columns.iter().enumerate() {
+            for (j, (column, values)) in columns.iter().enumerate() {
+                for desc in [false, true] {
+                    for key in keys {
+                        let key = OrderedKey {
+                            value: key.clone(),
+                            desc,
+                        };
+                        for (at, value) in values.iter().enumerate() {
+                            let other = OrderedKey {
+                                value: value.clone(),
+                                desc,
+                            };
+                            let expected = i == j && key.cmp_key(&other) == Ordering::Less;
+                            assert_eq!(key.precedes(column, at), expected);
+                        }
+                    }
+                }
+            }
+        }
     }
 }

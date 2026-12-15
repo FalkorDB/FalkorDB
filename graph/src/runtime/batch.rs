@@ -414,6 +414,24 @@ impl Column {
         }
     }
 
+    /// The values at `rows`, in that order: [`get`](Self::get) for each, with
+    /// the kind of column looked at once.
+    #[must_use]
+    pub fn values_at(
+        &self,
+        rows: &[usize],
+    ) -> Vec<Value> {
+        let rows = rows.iter();
+        match self {
+            Self::NodeIds(ids) => rows.map(|&row| Value::Node(ids[row])).collect(),
+            Self::RelIds(ids) => rows.map(|&row| Value::Relationship(ids[row])).collect(),
+            Self::Ints(vals) => rows.map(|&row| Value::Int(vals[row])).collect(),
+            Self::Floats(vals) => rows.map(|&row| Value::Float(vals[row])).collect(),
+            Self::Values(vals) => rows.map(|&row| vals[row].clone()).collect(),
+            Self::Unbound => rows.map(|_| Value::Null).collect(),
+        }
+    }
+
     /// Returns the number of rows stored in this column.
     /// For `Unbound`, returns 0 (the batch `len` field is authoritative).
     #[must_use]

@@ -450,6 +450,7 @@ use std::{
     borrow::Borrow,
     collections::HashMap,
     fmt::{Debug, Display},
+    slice,
     sync::{
         Arc, OnceLock,
         atomic::{AtomicU64, Ordering},
@@ -906,6 +907,23 @@ impl GraphFn {
             FnArguments::VarLength(_) => {}
         }
         Ok(())
+    }
+
+    /// [`validate_args_type`](Self::validate_args_type) for each non-null
+    /// value of a single-argument aggregation's input column. Costs nothing
+    /// when the argument takes any type.
+    pub fn validate_column_type(
+        &self,
+        column: &[Value],
+    ) -> Result<(), String> {
+        if matches!(&self.args_type, FnArguments::Fixed(types) if matches!(types[..], [Type::Any]))
+        {
+            return Ok(());
+        }
+        column
+            .iter()
+            .filter(|value| !matches!(value, Value::Null))
+            .try_for_each(|value| self.validate_args_type(slice::from_ref(value)))
     }
 }
 
