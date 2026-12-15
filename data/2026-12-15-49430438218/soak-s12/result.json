@@ -1,0 +1,86 @@
+{
+  "schema": 1,
+  "check": "soak-s12",
+  "verdict": "pass",
+  "confirmed": false,
+  "summary": "1 of 1 scenarios measured, nightly (300 s per side); no regression; 3 p99 shift(s) reported, not gated (largest s12 ingest_single 0.26x)",
+  "candidate": {
+    "image": "ghcr.io/falkordb/falkordb-server@sha256:741eee602f9ccec1e7fdaa2f9420403d4047759a5a5b82ef913c8d2d69595a1c",
+    "commit": "da8654d21d818904cde8f7b2cb5904dbf9a3e1b1",
+    "label": "main@da8654d"
+  },
+  "baseline": {
+    "image": "falkordb/falkordb-server@sha256:a8fb264e6b90db5c1e6e3a42af5128efcc13590ce2ca8e65d870b456806f24de",
+    "commit": "617955cf660770f33e69fb9765e8b75df03636c1",
+    "label": "6.2.1"
+  },
+  "machine": {
+    "runner": "gce",
+    "type": "n4-standard-16",
+    "cpu": "INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.10GHz",
+    "cores": 16
+  },
+  "started": "2026-12-15T01:02:22Z",
+  "finished": "2026-12-15T01:12:43Z",
+  "findings": [
+    {
+      "name": "s12 ingest_batch",
+      "metric": "p50_ms",
+      "candidate": 2.193647,
+      "baseline": 8.432928,
+      "ratio": 0.260129,
+      "threshold": 2.0,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "s12 retention_delete",
+      "metric": "p50_ms",
+      "candidate": 6.142931,
+      "baseline": 12.530888,
+      "ratio": 0.490223,
+      "threshold": 2.0,
+      "direction": "higher_is_worse",
+      "status": "improvement"
+    },
+    {
+      "name": "s12 ingest_single (p99 shift, not gated)",
+      "metric": "p99_ms",
+      "candidate": 3.819192,
+      "baseline": 14.975571,
+      "ratio": 0.255028,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    },
+    {
+      "name": "s12 ingest_batch (p99 shift, not gated)",
+      "metric": "p99_ms",
+      "candidate": 6.518928,
+      "baseline": 25.060392,
+      "ratio": 0.260129,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    },
+    {
+      "name": "s12 retention_delete (p99 shift, not gated)",
+      "metric": "p99_ms",
+      "candidate": 9.686784,
+      "baseline": 31.159447,
+      "ratio": 0.310878,
+      "threshold": null,
+      "direction": "higher_is_worse",
+      "status": "info"
+    }
+  ],
+  "error": null,
+  "incomplete": null,
+  "broken": [],
+  "artifacts": [
+    "raw/rows.csv",
+    "raw/runs.csv",
+    "raw/s12_iot_retention",
+    "raw/servers.json"
+  ]
+}
