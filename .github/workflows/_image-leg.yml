@@ -1,7 +1,7 @@
 # Reusable workflow: one server's leg of the image vehicle.
 #
-# Builds the RC images for ONE server (redis or valkey) and runs the suites
-# against them: e2e/TCK/MVCC on the service (test-image), the release flow
+# Runs the suites against ONE server's (redis or valkey) RC images, which
+# _ci-pipeline.yml builds first (build-rc-image-<server>): e2e/TCK/MVCC on the service (test-image), the release flow
 # matrix, Trivy, and in the merge queue the bundled browser (browser-check).
 # _ci-pipeline.yml calls it once per server, so the two
 # servers' legs are separate jobs: one leg failing does not stop the other from
@@ -67,25 +67,7 @@ permissions:
   contents: read
 
 jobs:
-  build-rc-image:
-    uses: ./.github/workflows/_build-flavour.yml
-    permissions:
-      contents: read
-      packages: write
-    with:
-      flavour: release
-      server: ${{ inputs.server }}
-      tag: rc-${{ inputs.ci_key }}-${{ inputs.server }}
-      commit_sha: ${{ inputs.commit_sha }}
-      cells: '[{"arch":"x64","platform":"linux/amd64","runner":"ubuntu-latest","target":"full","repo":"falkordb"},{"arch":"x64","platform":"linux/amd64","runner":"ubuntu-latest","target":"server","repo":"falkordb-server"},{"arch":"arm64v8","platform":"linux/arm64","runner":"ubuntu-24.04-arm","target":"full","repo":"falkordb"},{"arch":"arm64v8","platform":"linux/arm64","runner":"ubuntu-24.04-arm","target":"server","repo":"falkordb-server"}]'
-      browser_tag: ${{ inputs.browser_tag }}
-      build_image: ${{ inputs.build_image }}
-      # push_to_dockerhub left at default false — PR RC builds stay on GHCR.
-      # create_manifest defaults true (release is multi-arch).
-
   flow-release-image:
-    needs: [build-rc-image]
-    if: ${{ !cancelled() && needs.build-rc-image.result == 'success' }}
     uses: ./.github/workflows/_flow-flavour.yml
     permissions:
       contents: read
@@ -118,8 +100,6 @@ jobs:
   # node_modules. It cannot see the Rust crates linked into libfalkordb.so or
   # the server built from source: neither carries package metadata.
   security-scan:
-    needs: [build-rc-image]
-    if: ${{ !cancelled() && needs.build-rc-image.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -216,8 +196,7 @@ jobs:
   # way rust-pr.yml's browser-report posts the failure to the core team's Chat
   # space.
   browser-check:
-    needs: [build-rc-image]
-    if: ${{ !cancelled() && inputs.browser_check != 'off' && needs.build-rc-image.result == 'success' }}
+    if: ${{ inputs.browser_check != 'off' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     permissions:
@@ -305,8 +284,6 @@ jobs:
       # service container. Without this the log-capture step is a silent
       # no-op (and could mask the upload-artifact step).
       options: --volume /var/run/docker.sock:/var/run/docker.sock
-    needs: [build-rc-image]
-    if: ${{ !cancelled() && needs.build-rc-image.result == 'success' }}
     permissions:
       contents: read
       packages: read
