@@ -14,13 +14,13 @@ TFIDF.
 | | Status |
 |---|---|
 | Full flow suite | 1,916 pass, 0 fail, 2 skipped |
-| Query p99 vs C | at or below C, except prefixes of more than 200 terms, where C returns only part of the matches ([Benchmarks](#benchmarks)) |
-| Query p99 vs Rust main | **target not met**: below in most categories, above in one-edit fuzzy and two-field queries ([details](#where-it-is-slower-than-rust-main)) |
+| Query p99 vs C | at or below C in 231 of 232 cases ([latest numbers](#latest-numbers)) |
+| Query p99 vs Rust main | **target not met**: at or below in 212 of 232 cases. Two-field and short multi-word queries are above, by a few microseconds |
 | Index memory | 0.54–0.55× of C, 0.56–0.57× of Rust main |
 | Concurrent read throughput | 24–28× C, 1.4–2.2× Rust main |
 | Writes while a long read runs | no longer wait for it (they do on Rust main) |
 | Write throughput | creates 0.60–0.65× C, text updates 0.75–0.85×, deletes 4–10× |
-| Index build | 1.2–1.7× slower than C |
+| Index build | 7.5 s, against 9.1 s in C and 10.1 s in Rust main |
 | Scores vs RediSearch's `BM25STD` | equal, but for the cases [listed](#scoring) |
 
 ## Design
@@ -36,7 +36,7 @@ with the rest of the index. There is no fulltext-specific MVCC code.
 | Documents | `text/docs.rs`, `paged.rs` | doc number → entity, length, text hash; and entity → doc number |
 | Terms | `text/terms.rs` | a hash trie from a term to its posting list |
 | Posting lists | `text/postings.rs` | a tree of packed leaves of up to 128 `(doc number, frequency, positions)` |
-| Dictionary | a `StrTree` | the distinct terms in order, for prefix and fuzzy queries |
+| Dictionary | two `StrTree`s | the distinct terms in order, for prefix and fuzzy queries, and the same words reversed, for fuzzy ones |
 
 A term is keyed as the word itself, `\x02stem` for a stem and `\x03code` for a Double Metaphone
 code. Only exact words keep positions.
@@ -57,19 +57,25 @@ memory had levelled off.
 ### What comes from a crate, and what doesn't
 
 - **Own tokenizer** (`text/analyzer.rs`), reproducing RediSearch's. The `tantivy` crate is gone.
-- **`tantivy-query-grammar`** parses Lucene syntax into a `UserInputAst`.
+- **`tantivy-query-grammar`** gives the Lucene query tree, `UserInputAst`, and parses Lucene text
+  into it.
 - **`rust-stemmers` 1.2** is the same Snowball 2.1 that RediSearch bundles. It gave no
   differences over the 866k words of the real corpus.
 - **`rphonetic`** gives Double Metaphone codes, and **`levenshtein_automata`** matches fuzzy terms.
 
 ### Query path
 
-1. `text/redisearch_syntax.rs` converts RediSearch query syntax to Lucene: `-x`, `~x`, `a|b`,
-   `@field:`, `%x%`/`%%x%%`, `x*`, phrases, groups.
-2. `tantivy-query-grammar` parses the Lucene string.
-3. `text/query.rs` evaluates the tree. Every sub-query yields `(doc, score)` sorted by doc, and
+1. `text/redisearch_syntax.rs` parses RediSearch query syntax (`-x`, `~x`, `a|b`, `@field:`,
+   `%x%`/`%%x%%`, `x*`, phrases, groups) and builds the Lucene query tree from it directly.
+   `to_lucene` gives the same query as Lucene text, and a test checks that `tantivy-query-grammar`
+   reads that text into a tree with the same hits and scores.
+2. `text/query.rs` evaluates the tree. Every sub-query yields `(doc, score)` sorted by doc, and
    clauses merge them. A frequent term beside a rare one is probed at the rare one's docs, not
    read whole.
+
+A fuzzy query splits its word in two. An edit falls in one half or the other, so the terms are found
+by walking the dictionary from the half that has fewer edits: the first half in the dictionary, the
+second in the reversed one. A prefix of many terms is merged through a bitset.
 
 A query over one field works on doc numbers and maps them to entities at the end. A query over
 several fields maps postings to entities first, because each field numbers its own documents.
@@ -92,7 +98,8 @@ RediSearch itself is the reference here, down to its `float` constants.
 - **Prefix and fuzzy** are quick unions: a doc scores as the first expanded term that holds it.
 - **Negation** scores 0. `*` scores by document length alone.
 - **Fuzzy matching** reproduces RediSearch's trie quirk: a term one character longer than the
-  distance allows still matches when the automaton is alive after it.
+  distance allows still matches when the automaton is alive after it. With two edits, a few of the
+  words RediSearch reports this way are left out (see below).
 
 **Known differences from RediSearch's `BM25STD`**, found by running the same 30k real documents
 and queries through both (Rust main, rebuilt with its scorer set to `BM25STD`). Hits and scores
@@ -101,7 +108,7 @@ were otherwise equal, on one field and on two weighted fields:
 | Query | Difference |
 |---|---|
 | Prefix or fuzzy with many terms | RediSearch switches to a heap whose order decides which term a doc scores as |
-| A repeated word (`the the`) | The Lucene grammar drops the repeat, so the score is half |
+| Two-edit fuzzy (`%%born%%`) | RediSearch also reports a few words three edits away, such as `rno`. We leave out those that the split walk does not reach: 1 of 349,352 hits in a check over the benchmark's words |
 | A phrase across two fields | RediSearch can match from the end of one field into the next; we don't (±1 hit) |
 | `a -11`, `of -13th` | RediSearch reads `-11` as a word and returns nothing; we read it as "not 11" |
 | Phonetic fields | RediSearch gives a word of one or two letters the previous word's code. This is a bug there, and we don't copy it |
@@ -145,7 +152,8 @@ MVCC tests that changed (`tests/test_mvcc.py`, `tests/mvcc_history.py`):
 - `cargo test --workspace`: all pass. Posting lists, the term table and the paged arrays are
   checked against simple models under random writes, with older versions held and compared. Whole
   queries are checked against a naive search of the texts, over one and two fields.
-- Full flow suite: 1,916 pass, 0 fail on the benchmarked build. A last run, after adding a debug
+- Full flow suite: 1,916 pass, 0 fail on the latest build, and on the one benchmarked in round 10. A
+  run between the two, after adding a debug
   assertion and editing comments, was on a machine at load 150 and had 4 failures:
   - Three in `test_pending_queries_limit.py`. Its 3,000-connection flood overflowed the machine's
     connection backlog of 128. The same flood had connections reset in 2 of 40 runs on Rust main
@@ -155,11 +163,12 @@ MVCC tests that changed (`tests/test_mvcc.py`, `tests/mvcc_history.py`):
 - Strict clippy (the CLAUDE.md flag set) is clean.
 - `bench/fulltext/oracle.py`: 4,800 queries over 30k real documents against RediSearch's own
   `BM25STD`. Every difference falls in one of the classes listed under [Scoring](#scoring).
+  The speed-up work that followed changed no hit or score in them, other than for repeated words.
 - `tests/test_mvcc.py` and `tests/test_concurrency.py`: 21 pass, on a build that asserts documents
   always reach a posting list in number order. The history checker replays every write serially and
   compares all reads and the final fulltext index with the replay.
 - Jepsen (`tests/jepsen`), 120 s each: valid with index faults (52,978 transactions), and with
-  index, pause and kill faults (33,160).
+  index, pause and kill faults (33,160). Not repeated since the speed-up work.
 
 ## Benchmarks
 
@@ -169,6 +178,33 @@ Redis 8.6. Times are server-reported.
 
 **Caveat:** the machine was shared with desktop apps, at load average 9–11, and p99 rests on the
 slowest 2 of 200 runs. Treat differences under about 20% as noise.
+
+### Latest numbers
+
+The tables after this section are from round 10, before the queries and the index build were made
+faster. These are from after it: the same queries with the engines interleaved, 36 to 240 runs
+each, real text, median server time in µs.
+
+| Query | C | Rust main | Round 10 | Now |
+|---|---|---|---|---|
+| `%strengthened%` | 442 | 382 | 448 | **37** |
+| `%%titles%%` | 8,579 | 7,000 | 3,674 | **1,343** |
+| `"united states"` | 4,747 | 3,964 | 3,254 | **996** |
+| `"true church"` | 96 | 68 | 86 | **42** |
+| `fla*`, count | 280 | 776 | 447 | **220** |
+| `fla*`, top 10 | 321 | 844 | 506 | **314** |
+| `bol*`, top 10 | **139** | 329 | 215 | 149 |
+| `@title:kelly @text:rape` | 23 | **10** | 25 | 13 |
+
+Over 116 queries, each as a count and as a top 10, the median is above C's in one case (`bol*`, top
+10, where C returns 613 of the 2,378 matches) and above Rust main's in 17, by 1–4 µs.
+
+Part of the gain is in shared code: `count`, `max` and `min` over a column, and `ORDER BY … LIMIT`.
+
+| Index on real text | C | Rust main | Round 10 | Now |
+|---|---|---|---|---|
+| Build | 9.1 s | 10.1 s | 12.6 s | **7.5 s** |
+| Memory | 379 MB | 364 MB | **208 MB** | 216 MB |
 
 ### Real text (Simple English Wikipedia, 458k paragraphs)
 
@@ -242,7 +278,7 @@ slowest 2 of 200 runs. Treat differences under about 20% as noise.
 The ratio columns are geometric means of per-query p99 ratios, so they can differ from the
 quotient of the medians shown. `mf_*` are queries over a two-field index of 100k documents.
 
-**Prefix and fuzzy, measured again** with the engines interleaved and 750 runs a query, because
+**Prefix and fuzzy, measured again** in round 10 with the engines interleaved and 750 runs a query, because
 they sit nearest to C:
 
 - Fuzzy is level with C, within a few percent, for one edit. For two edits it is level on synthetic
@@ -260,9 +296,9 @@ versions: the path to each of a text's terms is copied. The rest is mainly rewri
 page for each word seen for the first time. Grouping a batch's postings by term was tried. It
 gained 3–5% on 100-document creates and nothing on single ones, so it was left out.
 
-### Where it is slower than Rust main
+### Where round 10 was slower than Rust main
 
-The target was a p99 at or below both C and Rust main. These categories miss it against Rust main:
+One-edit fuzzy has since gone below Rust main. The target was a p99 at or below both C and Rust main. These categories miss it against Rust main:
 
 | Category | Corpus | Native p99 | Rust main p99 | Ratio |
 |---|---|---|---|---|
@@ -296,8 +332,8 @@ These need decisions from reviewers.
 2. **Write throughput** is below C. Is that acceptable, given that writes no longer block reads?
 3. **Prefix expansion cap.** C stops at 200 terms; Rust main and this branch don't. Which do we
    want?
-4. **Two-field and one-edit fuzzy queries** are slower than on Rust main, by a few microseconds
-   and by about 0.1 ms. Accept, or keep tuning?
+4. **Two-field queries** are slower than on Rust main, by a few microseconds. Accept, or keep
+   tuning?
 5. **Not measured on this design:** Linux, and a corpus of 1M documents or more.
 
 ## Reproducing

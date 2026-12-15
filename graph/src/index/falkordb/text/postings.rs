@@ -244,16 +244,15 @@ impl<'a> Leaf<'a> {
         from: usize,
         id: u64,
     ) -> usize {
-        let (mut lo, mut hi) = (from, self.len());
-        while lo < hi {
-            let mid = usize::midpoint(lo, hi);
-            if self.id(mid) < id {
-                lo = mid + 1;
-            } else {
-                hi = mid;
-            }
+        // At the width of the leaf, so each step is one load and one comparison.
+        let offset = id.saturating_sub(self.base);
+        let ids = self.ids;
+        match self.width {
+            1 => first_from(ids, from, u8::try_from(offset).ok(), u8::from_le_bytes),
+            2 => first_from(ids, from, u16::try_from(offset).ok(), u16::from_le_bytes),
+            4 => first_from(ids, from, u32::try_from(offset).ok(), u32::from_le_bytes),
+            _ => first_from(ids, from, Some(offset), u64::from_le_bytes),
         }
-        lo
     }
 
     /// The bytes of posting `i`'s positions.
@@ -280,6 +279,70 @@ impl<'a> Leaf<'a> {
         let mut bytes = self.position_bytes(i);
         let mut at = 0;
         while !bytes.is_empty() {
+            at += read_varint(&mut bytes);
+            out.push(at);
+        }
+    }
+}
+
+/// The first of the ascending `W`-byte numbers of `ids`, from number `from` on, that is at least
+/// `offset`; how many there are if none, or if `offset` is `None`: more than `W` bytes hold.
+#[inline]
+fn first_from<const W: usize, T: Ord>(
+    ids: &[u8],
+    from: usize,
+    offset: Option<T>,
+    read: impl Fn([u8; W]) -> T,
+) -> usize {
+    let (ids, _) = ids.as_chunks::<W>();
+    let Some(offset) = offset else {
+        return ids.len();
+    };
+    let before = |b: &[u8; W]| read(*b) < offset;
+    // A walk over many docs mostly lands a few numbers on.
+    let near = (from + 4).min(ids.len());
+    (from..near)
+        .find(|&i| !before(&ids[i]))
+        .unwrap_or_else(|| near + ids[near..].partition_point(before))
+}
+
+/// Reads the positions of a list's postings one posting after another.
+///
+/// They are stored one after another too, each as long as its frequency says, so it goes on from
+/// where the last one ended rather than from the start of the leaf.
+#[derive(Clone, Copy, Default)]
+pub struct Positions {
+    /// The leaf's first doc, which no other leaf of the list has.
+    leaf: Option<u64>,
+    /// The posting whose positions start at byte `start`.
+    slot: usize,
+    start: usize,
+}
+
+impl Positions {
+    /// Posting `i` of `leaf`'s positions, ascending, into `out`, emptied first.
+    pub fn read(
+        &mut self,
+        leaf: &Leaf<'_>,
+        i: usize,
+        out: &mut Vec<u32>,
+    ) {
+        out.clear();
+        if leaf.flags & HAS_POSITIONS == 0 {
+            return;
+        }
+        if self.leaf != Some(leaf.base) || i < self.slot {
+            *self = Self {
+                leaf: Some(leaf.base),
+                ..Self::default()
+            };
+        }
+        let between: usize = (self.slot..i).map(|k| leaf.freq(k) as usize).sum();
+        self.start += varints_len(&leaf.positions[self.start..], between);
+        self.slot = i;
+        let mut bytes = &leaf.positions[self.start..];
+        let mut at = 0;
+        for _ in 0..leaf.freq(i) {
             at += read_varint(&mut bytes);
             out.push(at);
         }

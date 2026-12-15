@@ -1,9 +1,10 @@
 //! RediSearch query syntax to Lucene query syntax.
 //!
 //! `db.idx.fulltext.queryNodes` takes a RediSearch query, the syntax FalkorDB has always
-//! accepted. The native index evaluates Lucene's syntax, parsed by tantivy's grammar
-//! ([`tantivy_query_grammar`]), so a RediSearch query is first converted. The conversion parses
-//! the RediSearch query ([`parse`]) and prints the tree as Lucene ([`to_lucene`]).
+//! accepted. The native index evaluates Lucene queries, as the tree tantivy's grammar
+//! ([`tantivy_query_grammar`]) parses them into, so a RediSearch query is first converted. The
+//! conversion parses the RediSearch query ([`parse`]) and makes it a Lucene tree ([`to_ast`]), or
+//! the Lucene text of one ([`to_lucene`]).
 //!
 //! RediSearch (dialect 1)          | Lucene
 //! --------------------------------|-------------------------------
@@ -27,6 +28,8 @@
 //! Lucene operator (`AND`, `OR`, `NOT`).
 
 use std::fmt::Write;
+
+use tantivy_query_grammar::{Delimiter, Occur, UserInputAst, UserInputLeaf, UserInputLiteral};
 
 /// A parsed RediSearch query.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,6 +61,9 @@ pub enum RsQuery {
 /// A syntax RediSearch rejects, or one this conversion does not support (tag sets `{..}`,
 /// numeric ranges `[..]`, attributes `=>{..}`, parameters `$p`).
 pub fn parse(query: &str) -> Result<RsQuery, String> {
+    if query.trim() == "*" {
+        return Ok(RsQuery::All);
+    }
     let mut p = Parser {
         chars: query.chars().collect(),
         pos: 0,
@@ -84,6 +90,71 @@ pub fn to_lucene(query: &str) -> Result<Option<String>, String> {
     let mut out = String::new();
     print(&q, &mut out)?;
     Ok(Some(out))
+}
+
+/// Convert a RediSearch query to the tree tantivy's grammar parses [`to_lucene`]'s text into.
+///
+/// It does so without writing that text and reading it back. One thing differs: the grammar drops a clause
+/// that repeats another, and RediSearch counts a word as often as the query has it.
+///
+/// # Errors
+/// See [`parse`]. `None` as in [`to_lucene`].
+pub fn to_ast(query: &str) -> Result<Option<UserInputAst>, String> {
+    Ok(scope_fields(parse(query)?, None).map(|q| ast_of(q, None)))
+}
+
+/// `q` as a Lucene tree, its leaves in `field`.
+fn ast_of(
+    q: RsQuery,
+    field: Option<&str>,
+) -> UserInputAst {
+    let literal = |phrase: String, delimiter: Delimiter, slop: u32, prefix: bool| {
+        UserInputAst::Leaf(Box::new(UserInputLeaf::Literal(UserInputLiteral {
+            field_name: field.map(str::to_owned),
+            phrase,
+            delimiter,
+            slop,
+            prefix,
+        })))
+    };
+    match q {
+        RsQuery::Intersect(items) => UserInputAst::Clause(
+            items
+                .into_iter()
+                .map(|item| match item {
+                    RsQuery::Not(inner) => (Some(Occur::MustNot), ast_of(*inner, field)),
+                    RsQuery::Optional(inner) => (None, ast_of(*inner, field)),
+                    other => (Some(Occur::Must), ast_of(other, field)),
+                })
+                .collect(),
+        ),
+        RsQuery::Union(items) => UserInputAst::Clause(
+            items
+                .into_iter()
+                .map(|item| (Some(Occur::Should), ast_of(item, field)))
+                .collect(),
+        ),
+        RsQuery::Not(inner) => {
+            UserInputAst::Clause(vec![(Some(Occur::MustNot), ast_of(*inner, field))])
+        }
+        RsQuery::Optional(inner) => ast_of(*inner, field),
+        RsQuery::Field(fields, inner) => match &fields[..] {
+            [only] => ast_of(*inner, Some(only)),
+            _ => UserInputAst::Clause(
+                fields
+                    .iter()
+                    .map(|f| (Some(Occur::Should), ast_of((*inner).clone(), Some(f))))
+                    .collect(),
+            ),
+        },
+        // Quoted as the text quotes them ([`print`]).
+        RsQuery::Term(t) if is_plain(&t) => literal(t, Delimiter::None, 0, false),
+        RsQuery::Term(t) => literal(t, Delimiter::SingleQuotes, 0, false),
+        RsQuery::Phrase(p) => literal(p, Delimiter::DoubleQuotes, 0, false),
+        RsQuery::Prefix(p) => literal(p, Delimiter::DoubleQuotes, 0, true),
+        RsQuery::Fuzzy(t, d) => literal(t, Delimiter::DoubleQuotes, d.into(), false),
+        RsQuery::All => UserInputAst::Leaf(Box::new(UserInputLeaf::All)),
+    }
 }
 
 /// Push every field modifier down to the leaves, narrowed by the fields `outer` allows, as
@@ -308,10 +379,7 @@ impl Parser {
                 }
                 Ok(RsQuery::Fuzzy(term, open))
             }
-            Some('*') => {
-                self.pos += 1;
-                Ok(RsQuery::All)
-            }
+            Some('*') => Err(self.error("'*' is only a query of its own")),
             // `@f:a|@g:b`: a field modifier on a union's member binds to that member.
             Some('@') => {
                 self.pos += 1;
@@ -588,6 +656,9 @@ mod tests {
         assert!(to_lucene("(a").is_err());
         assert!(to_lucene("\"a").is_err());
         assert!(to_lucene("").is_err());
+        for q in ["a *", "* a", "a|*", "(*)", "@title:*", "-*", "a ~*"] {
+            assert!(to_lucene(q).is_err(), "{q}");
+        }
     }
 
     /// Every conversion parses in tantivy's grammar.

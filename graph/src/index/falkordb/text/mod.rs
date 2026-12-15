@@ -166,6 +166,8 @@ pub struct TextIndex {
     terms: Terms,
     /// Each term's [`dictionary_entry`].
     dictionary: StrTree,
+    /// The same with each word [`reversed`]: the terms in order of how they end.
+    endings: StrTree,
     docs: Docs,
     /// Where cleaning goes on from.
     cleaned: Cursor,
@@ -178,6 +180,7 @@ impl TextIndex {
         Self {
             terms: Terms::default(),
             dictionary: StrTree::default(),
+            endings: StrTree::default(),
             docs: Docs::default(),
             cleaned: Cursor::default(),
             config,
@@ -211,6 +214,12 @@ impl TextIndex {
         &self.dictionary
     }
 
+    /// [`Self::dictionary`] with each word [`reversed`].
+    #[must_use]
+    pub const fn endings(&self) -> &StrTree {
+        &self.endings
+    }
+
     /// Call `emit` with the key `value` is staged under: the text itself, of [`KeyKind::Text`], if
     /// it is a string.
     pub fn for_each_stored_key(
@@ -242,9 +251,11 @@ impl TextIndex {
         // Entities in order get docs in order: their lists are then as dense as they can be.
         texts.sort_by_key(|(_, entity)| *entity);
         FORWARD.with_borrow_mut(|forward| {
+            forward.new_words.clear();
             for (text, entity) in texts {
                 self.add(text, *entity, forward);
             }
+            self.add_words(&mut forward.new_words);
         });
     }
 
@@ -275,6 +286,8 @@ impl TextIndex {
             if doc.text == hash {
                 return;
             }
+            // Cleaning may take out any term.
+            self.add_words(&mut forward.new_words);
             self.kill(entity);
         }
         let config = &*self.config;
@@ -293,6 +306,7 @@ impl TextIndex {
             tokens,
             derived,
             positions,
+            new_words,
             ..
         } = forward;
         let word = |t: &Token| &lower[t.start as usize..][..t.len as usize];
@@ -308,6 +322,7 @@ impl TextIndex {
                     freq: run.len() as u32,
                     positions,
                 },
+                new_words,
             );
         }
         for run in derived.chunk_by(|a, b| a == b) {
@@ -320,24 +335,41 @@ impl TextIndex {
                     freq: u32::try_from(run.len()).map_or(FREQ_MAX, |n| n.min(FREQ_MAX)),
                     positions: &[],
                 },
+                new_words,
             );
         }
     }
 
-    /// Put doc `id` in the list of term `key`.
+    /// Put doc `id` in the list of term `key`. A new term's dictionary entry goes to `new_words`,
+    /// for [`Self::add_words`].
     fn push(
         &mut self,
         hash: u64,
         key: &str,
         id: u64,
         posting: Posting<'_>,
+        new_words: &mut Vec<(ArcStr, u64)>,
     ) {
         let outcome = self.terms.update(hash, key, |list| list.push(id, posting));
         if outcome == Outcome::Added {
-            let (word, kind) = dictionary_entry(key);
-            let new = self.dictionary.insert(word, kind);
-            debug_assert!(new, "a new term is not in the dictionary");
+            new_words.push(dictionary_entry(key));
         }
+    }
+
+    /// Put `words`, which it leaves empty, in the dictionary both ways round. A batch of many texts
+    /// has a page's words together, and copies and writes the page once for all of them.
+    fn add_words(
+        &mut self,
+        words: &mut Vec<(ArcStr, u64)>,
+    ) {
+        words.sort_unstable();
+        self.dictionary.insert_batch(words);
+        for (word, _) in &mut *words {
+            *word = reversed(word);
+        }
+        words.sort_unstable();
+        self.endings.insert_batch(words);
+        words.clear();
     }
 
     /// Let `entity`'s doc die.
@@ -353,6 +385,7 @@ impl TextIndex {
             // Nothing is left to find.
             self.terms = Terms::default();
             self.dictionary = StrTree::default();
+            self.endings = StrTree::default();
             self.cleaned = Cursor::default();
         } else {
             self.clean_after(doc.len, total);
@@ -374,6 +407,7 @@ impl TextIndex {
         let Self {
             terms,
             dictionary,
+            endings,
             docs,
             cleaned,
             ..
@@ -381,6 +415,8 @@ impl TextIndex {
         for _ in 0..steps {
             if let Some(gone) = terms.clean(cleaned, &|id| docs.get(id).len != 0) {
                 let (word, kind) = dictionary_entry(&gone);
+                let held = endings.remove(reversed(&word), kind);
+                debug_assert!(held, "every term is among the endings");
                 let held = dictionary.remove(word, kind);
                 debug_assert!(held, "every term is in the dictionary");
             }
@@ -395,7 +431,10 @@ impl TextIndex {
     /// Heap bytes of the index.
     #[must_use]
     pub fn memory_usage(&self) -> usize {
-        self.terms.heap_bytes() + self.dictionary.heap_bytes() + self.docs.heap_bytes()
+        self.terms.heap_bytes()
+            + self.dictionary.heap_bytes()
+            + self.endings.heap_bytes()
+            + self.docs.heap_bytes()
     }
 }
 
@@ -420,6 +459,8 @@ struct Forward {
     derived: Vec<(u64, ArcStr)>,
     /// A term's positions, while it is written.
     positions: Vec<u32>,
+    /// The dictionary entries of the terms these texts are the first to hold.
+    new_words: Vec<(ArcStr, u64)>,
     stems: Stems,
 }
 
@@ -541,6 +582,12 @@ pub fn dictionary_entry(key: &str) -> (ArcStr, u64) {
         Some(PHONETIC) => (ArcStr::from(format!("<{}", &key[1..])), 2),
         _ => (ArcStr::from(key), 0),
     }
+}
+
+/// `word` from its last character to its first.
+#[must_use]
+pub fn reversed(word: &str) -> ArcStr {
+    ArcStr::from(word.chars().rev().collect::<String>())
 }
 
 /// The term of dictionary entry `(word, kind)`: the inverse of [`dictionary_entry`].
