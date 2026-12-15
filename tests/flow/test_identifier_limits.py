@@ -358,3 +358,12 @@ class testLongClauseChains:
             res = self.graph.query(f"{pre}{f' WITH x149 WHERE {where}' * filters} RETURN x149")
             assert res.result_set == [[1]], f"{filters} filters of {conjuncts} conjuncts"
         self.server_is_up()
+
+    def test13_wide_match_of_unconnected_nodes_is_not_a_tall_plan(self):
+        # Nothing joins the 5000 patterns, so their product stays one level.
+        # The label has no nodes, so the product is empty.
+        pats = ", ".join(f"(a{i}:Missing)" for i in range(5000))
+        for where in ("", " WHERE a0.v > 0"):
+            res = self.graph.query(f"MATCH {pats}{where} RETURN 1 LIMIT 1")
+            assert res.result_set == []
+        self.server_is_up()

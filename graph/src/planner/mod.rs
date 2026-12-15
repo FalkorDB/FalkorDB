@@ -961,7 +961,8 @@ pub fn with_plan_stack<R>(
 
 /// Levels one `CartesianProduct` branch can add while the optimizer works:
 /// `push_filters_down` nests it under a Filter and a `CartesianProduct`, and
-/// the join rewrite then turns that into a hash join.
+/// the join rewrite then turns that into a hash join. Each such rewrite uses up
+/// a conjunct of the `Filter` on the product, so one conjunct adds no more.
 const LEVELS_PER_CP_BRANCH: usize = 3;
 
 /// Filters `push_filters_down` can make of a `Filter` over `expr`: one per
@@ -985,13 +986,20 @@ struct PathBound {
     splits: usize,
     /// Places above that operator where a split-off filter can land.
     places: usize,
+    /// Levels the `CartesianProduct`s above that operator have branches for.
+    nesting: usize,
+    /// Conjuncts there, which the products need to nest.
+    conjuncts: usize,
 }
 
 impl PathBound {
     /// Split-off filters that land in the same place are merged, so a path
-    /// gets at most one for each.
+    /// gets at most one for each. A product nests once per conjunct, and no
+    /// deeper than it has branches.
     fn total(self) -> usize {
-        self.levels + self.splits.min(self.places)
+        self.levels
+            + self.splits.min(self.places)
+            + self.nesting.min(LEVELS_PER_CP_BRANCH * self.conjuncts)
     }
 
     /// The worst of two sibling paths, component by component.
@@ -1003,6 +1011,8 @@ impl PathBound {
             levels: self.levels.max(other.levels),
             splits: self.splits.max(other.splits),
             places: self.places.max(other.places),
+            nesting: self.nesting.max(other.nesting),
+            conjuncts: self.conjuncts.max(other.conjuncts),
         }
     }
 }
@@ -1017,7 +1027,9 @@ impl PathBound {
 /// WHERE a.v > 0 AND b.v > 0 AND c.v > 0` doubles its height). So the bound is
 /// the height of the input plus, on the deepest root-to-leaf path:
 ///
-/// - [`LEVELS_PER_CP_BRANCH`] levels for each branch of a `CartesianProduct`;
+/// - [`LEVELS_PER_CP_BRANCH`] levels for each branch of a `CartesianProduct`,
+///   but no more than that for each conjunct that can reach it: a product with
+///   no filter above stays as flat as it is;
 /// - the filters its `Filter`s can be split into ([`split_filters`]). A filter
 ///   never moves past an operator that [`blocks_filters`], and filters that
 ///   meet are merged, so those above one such operator get, together, at most
@@ -1046,7 +1058,11 @@ fn optimizer_depth_bound(plan: &DynTree<IR>) -> usize {
             path.levels += 1;
         }
         match node.data() {
-            IR::Filter(expr) => path.splits += split_filters(&expr.root()).saturating_sub(1),
+            IR::Filter(expr) => {
+                let conjuncts = split_filters(&expr.root());
+                path.conjuncts += conjuncts;
+                path.splits += conjuncts.saturating_sub(1);
+            }
             ir if blocks_filters(ir) => {
                 path = PathBound {
                     levels: path.total(),
@@ -1058,7 +1074,7 @@ fn optimizer_depth_bound(plan: &DynTree<IR>) -> usize {
                     IR::CartesianProduct => LEVELS_PER_CP_BRANCH * node.num_children(),
                     _ => 0,
                 };
-                path.levels += nested;
+                path.nesting += nested;
                 path.places += 1 + nested;
             }
         }
@@ -4101,13 +4117,24 @@ mod stack_tests {
         tree!(root; leaves)
     }
 
+    /// `plan` under a filter of `conjuncts` conjuncts.
+    fn filtered(
+        conjuncts: usize,
+        plan: DynTree<IR>,
+    ) -> DynTree<IR> {
+        let and = ExprIR::and_of(
+            (0..conjuncts).map(|_| DynTree::new(ExprIR::Constant(Value::Bool(true)))),
+        );
+        tree!(IR::Filter(Arc::new(and)), plan)
+    }
+
     #[test]
     fn optimizer_stack_follows_cartesian_product_branches() {
         // Height 2, but the passes can nest its 2000 branches into a chain
         // thousands of levels tall, so the optimizer gets the stack for that.
-        let plan = wide_plan(IR::CartesianProduct, 2000);
+        let plan = filtered(1999, wide_plan(IR::CartesianProduct, 2000));
         let bound = optimizer_depth_bound(&plan);
-        assert_eq!(bound, plan.root().height() + 3 * 2000);
+        assert!(bound >= plan.root().height() + 3 * 1999, "{bound}");
         let remaining = with_optimizer_stack(&plan, stacker::remaining_stack);
         assert!(
             remaining.is_some_and(|r| r >= bound * STACK_PER_LEVEL),
@@ -4140,10 +4167,7 @@ mod stack_tests {
         for _ in 0..levels {
             plan = tree!(IR::Distinct, plan);
         }
-        let and = ExprIR::and_of(
-            (0..conjuncts).map(|_| DynTree::new(ExprIR::Constant(Value::Bool(true)))),
-        );
-        tree!(IR::Filter(Arc::new(and)), plan)
+        filtered(conjuncts, plan)
     }
 
     #[test]
@@ -4163,25 +4187,43 @@ mod stack_tests {
 
     #[test]
     fn sibling_cartesian_products_are_not_summed() {
-        // 2000 UNION branches, each a two-way CartesianProduct: independent
-        // plans, so the worst one (height + 6) is the bound, not 12000.
+        // 2000 UNION branches, each a filtered two-way CartesianProduct:
+        // independent plans, so the worst one (height + 3) is the bound.
         let branches: Vec<DynTree<IR>> = (0..2000)
-            .map(|_| wide_plan(IR::CartesianProduct, 2))
+            .map(|_| filtered(1, wide_plan(IR::CartesianProduct, 2)))
             .collect();
         let plan = tree!(IR::Union; branches);
-        assert_eq!(optimizer_depth_bound(&plan), 2 + 3 * 2);
+        assert_eq!(optimizer_depth_bound(&plan), 3 + 3);
         assert!(Planner::check_depth(&plan).is_ok());
         // nested ones on one path do add up
         let inner = wide_plan(IR::CartesianProduct, 4);
         let outer = tree!(IR::CartesianProduct, inner, tree!(IR::Argument(None)));
-        assert_eq!(optimizer_depth_bound(&outer), 2 + 3 * 2 + 3 * 4);
+        assert!(optimizer_depth_bound(&filtered(100, outer)) >= 3 + 3 * 2 + 3 * 4);
     }
 
     #[test]
     fn cartesian_product_too_wide_to_optimize_is_rejected() {
-        let plan = wide_plan(IR::CartesianProduct, MAX_PLAN_DEPTH);
+        let plan = filtered(
+            MAX_PLAN_DEPTH,
+            wide_plan(IR::CartesianProduct, MAX_PLAN_DEPTH),
+        );
         let err = Planner::check_depth(&plan).unwrap_err();
         assert!(err.starts_with(TOO_DEEP), "{err}");
+    }
+
+    #[test]
+    fn a_cartesian_product_grows_only_by_the_conjuncts_above_it() {
+        // Each rewrite of a product uses up a conjunct of the filter on it.
+        let wide = || wide_plan(IR::CartesianProduct, MAX_PLAN_DEPTH);
+        assert_eq!(optimizer_depth_bound(&wide()), 1);
+        assert_eq!(optimizer_depth_bound(&filtered(1, wide())), 2 + 3);
+        // A filter above a projection never reaches it.
+        let project = IR::Project {
+            exprs: vec![],
+            copies: vec![],
+        };
+        let plan = filtered(5000, tree!(project, wide()));
+        assert_eq!(optimizer_depth_bound(&plan), 3);
     }
 
     /// The optimized height of a query's plan next to the bound computed from
