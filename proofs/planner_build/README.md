@@ -68,7 +68,7 @@ The planner plans each clause on its own, then stitches the plans in reverse: th
 | `selfLoops_perm`, `deferred_after_binder`, `eq_reference` | The hop order keeps every hop and places a self-loop after its binder | `HopOrder.lean` |
 | `lowerInline_once`, `planMatch_stripped` | Inline maps become one Filter each, and no operator keeps one | `PlanMatch.lean`, `PlanMatch2.lean` |
 | `rebuild_keeps_where` | The previous MATCH's WHERE survives the scan rebuild | `Match.lean` |
-| `checkDepth_ok_iff_walked`, `checkDepth_ok_iff`, `optStack_spec` | `check_depth` rejects exactly the plans the optimizer could grow past `MAX_PLAN_DEPTH` (the `len()` shortcut is sound while the `Filter`-split allowance stays under 9492; `checkDepth_shortcut_skips_filter`: a 14-node chain of `Filter`s over 10002-conjunct `And`s skips it; `bound_filter_leaf_capped`: the split allowance is capped at the levels below); an accepted plan's optimizer stack covers every level it can reach | `PlanStack.lean` |
+| `checkDepth_ok_iff_walked`, `checkDepth_ok_iff`, `optStack_spec` | `check_depth` rejects exactly the plans the optimizer could grow past `MAX_PLAN_DEPTH` (the `len()` shortcut is sound: `bound_le_size8`, the bound is under 8 levels per node however many conjuncts its filters have; `filterChain_bound`, `bound_filter_leaf_capped`, `bound_filter_over_block`: split-off filters only land on the places below them, up to the next `blocks_filters` operator); an accepted plan's optimizer stack covers every level it can reach | `PlanStack.lean` |
 
 ### How `query_correct` is proved
 
@@ -125,7 +125,7 @@ There are no CONDITIONAL rows in this project.
 | `Ast.lean`, `Ast2.lean` | `parser/ast.rs`: variables, query graphs, connected components, validation, `Display` |
 | `PathBind.lean` | Named paths over an already-bound node: `BindsAllPaths`, `planMatchArm` (the MATCH arm), `Plan.argIsLeaf`, bugs #2311, #2727, #2737, #2743, #2744, #2725 |
 | `RemoveVerified.lean` | #3450: `VerifiedSound` (verified labels are on the node), REMOVE / WITH effect on `verified_labels`, `bug3450_remove_keeps_verified_label` |
-| `PlanStack.lean` | #3305 plan-depth caps and stack sizing: `optimizer_depth_bound` (`PT.bound`), `check_depth`/`check_height` (`checkDepth_ok_iff_walked`; `checkDepth_ok_iff`: the `len()` shortcut is sound while the `Filter` allowance is small), `with_plan_stack`/`with_optimizer_stack` return `f()` and reserve base + levels × per-level |
+| `PlanStack.lean` | #3305 plan-depth caps and stack sizing: `split_filters` (`Ex.split`), `PathBound` (`PB`), `optimizer_depth_bound` (`PT.path`/`PT.bound`), `check_depth`/`check_height` (`checkDepth_ok_iff_walked`; `checkDepth_ok_iff`: the `len()` shortcut is sound), `with_plan_stack`/`with_optimizer_stack` return `f()` and reserve base + levels × per-level |
 | `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 The project has no Lake dependencies.
