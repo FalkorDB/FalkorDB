@@ -1,8 +1,9 @@
 //! The docs of a fulltext column: which text each entity has now, under which number.
 //!
-//! Each write of an entity's text is a new doc, numbered one above the last, and the entity's doc
-//! before it dies. Numbers are never used again, so a posting whose doc is dead is told from a live
-//! one for good, and can be cleaned away whenever it suits ([`super::postings`]).
+//! Each write of an entity's text is a new doc, numbered above the last, and the entity's doc before
+//! it dies. A number is never used again, not even by another version of the column, so a posting
+//! whose doc is dead is told from a live one for good, and can be cleaned away whenever it suits
+//! ([`super::postings`]).
 
 use super::paged::{PAGE, Paged};
 
@@ -24,7 +25,7 @@ pub struct Docs {
     by_number: Paged<Doc>,
     /// Each entity's doc number; 0 for none, which is no doc's.
     of_entity: Paged<u64>,
-    /// The highest number used.
+    /// The highest number used in this version or one before it.
     last: u64,
     live: u64,
     total_len: u64,
@@ -41,6 +42,12 @@ impl Docs {
     #[must_use]
     pub const fn total_len(&self) -> u64 {
         self.total_len
+    }
+
+    /// The number of the last doc there was.
+    #[must_use]
+    pub const fn last(&self) -> u64 {
+        self.last
     }
 
     /// The doc numbered `id`, all zeros if it is dead.
@@ -79,19 +86,19 @@ impl Docs {
         self.number_of(entity).map(|id| (id, self.get(id)))
     }
 
-    /// Make `doc` the one of its entity, which must have none, and return its number.
+    /// Make `doc`, numbered `id`, the one of its entity, which must have none.
     pub fn add(
         &mut self,
+        id: u64,
         doc: Doc,
-    ) -> u64 {
-        debug_assert!(doc.len > 0);
-        self.last += 1;
+    ) {
+        debug_assert!(doc.len > 0 && id > self.last);
+        self.last = id;
         self.by_number.set(self.last, doc);
         let before = self.of_entity.set(doc.entity, self.last);
         debug_assert_eq!(before, 0, "the entity's doc before was removed");
         self.live += 1;
         self.total_len += u64::from(doc.len);
-        self.last
     }
 
     /// Let `entity`'s doc die, and return it.

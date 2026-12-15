@@ -48,7 +48,7 @@ use tantivy_query_grammar::{Delimiter, Occur, UserInputAst, UserInputLeaf, UserI
 use super::super::data_structures::cow_btree::{StrRange, StrTree};
 use super::docs::{Doc, Docs};
 use super::paged::PAGE;
-use super::postings::Positions;
+use super::postings::{Positions, PostingList};
 use super::{PHONETIC, STEM, TextIndex, key_of, redisearch_syntax};
 
 /// `(doc, score)`, sorted by doc, each doc once.
@@ -584,8 +584,7 @@ impl<'q, 'c> Eval<'q, 'c> {
         key: &str,
     ) -> usize {
         self.columns_of(fields)
-            .filter_map(|c| c.index.postings(key))
-            .map(super::postings::PostingList::len)
+            .map(|c| c.index.postings_len(key))
             .sum()
     }
 
@@ -609,12 +608,16 @@ impl<'q, 'c> Eval<'q, 'c> {
             terms.sort_unstable();
             terms.dedup();
         }
-        union_first(
-            terms
-                .iter()
-                .map(|(word, kind)| self.key(fields, &key_of(word, *kind)))
-                .collect(),
-        )
+        let keys = terms.iter().map(|(word, kind)| key_of(word, *kind));
+        let Some(index) = self.only() else {
+            return union_first(keys.map(|key| self.key(fields, &key)).collect());
+        };
+        let keys: Vec<String> = keys.collect();
+        let mut lists = Vec::with_capacity(keys.len());
+        index.read_each(&keys, |key, list, len| {
+            lists.push(self.hits_in(index, key, list, len));
+        });
+        union_first(lists)
     }
 
     /// The docs holding term `key` in `fields`.
@@ -651,12 +654,22 @@ impl<'q, 'c> Eval<'q, 'c> {
         index: &TextIndex,
         key: &str,
     ) -> Hits {
-        let Some(list) = index.postings(key) else {
-            return Vec::new();
-        };
-        let (score, weight) = (self.score(list.len()), index.config().weight_of(key));
+        index
+            .read_postings(key, |list, len| self.hits_in(index, key, list, len))
+            .unwrap_or_default()
+    }
+
+    /// [`Self::doc_hits`] from the term's `list`, of length `len`.
+    fn hits_in(
+        &self,
+        index: &TextIndex,
+        key: &str,
+        list: &PostingList,
+        len: usize,
+    ) -> Hits {
+        let (score, weight) = (self.score(len), index.config().weight_of(key));
         let mut docs = DocReader::new(index.docs());
-        let mut out = Vec::with_capacity(list.len());
+        let mut out = Vec::with_capacity(len);
         list.for_each_leaf(|leaf| {
             leaf.for_each(|id, freq| {
                 let len = docs.get(id).len;
@@ -705,21 +718,24 @@ impl<'q, 'c> Eval<'q, 'c> {
         let mut found: Vec<(u64, u32, u32, Fields)> =
             Vec::with_capacity(self.size(Fields::MAX, key));
         for (i, c) in self.columns.iter().enumerate() {
-            let Some(list) = c.index.postings(key) else {
-                continue;
-            };
             let weight = c.index.config().weight_of(key);
             let mut docs = DocReader::new(c.index.docs());
-            list.for_each_leaf(|leaf| {
-                leaf.for_each(|id, freq| {
-                    let doc = docs.get(id);
-                    if doc.len != 0 {
-                        found.push((doc.entity, freq.saturating_mul(weight), doc.len, 1 << i));
-                    } else if longest == Some(i) {
-                        dead += 1;
-                    }
+            let mut alive = 0;
+            let len = c.index.read_postings(key, |list, len| {
+                list.for_each_leaf(|leaf| {
+                    leaf.for_each(|id, freq| {
+                        let doc = docs.get(id);
+                        if doc.len != 0 {
+                            found.push((doc.entity, freq.saturating_mul(weight), doc.len, 1 << i));
+                            alive += 1;
+                        }
+                    });
                 });
+                len
             });
+            if longest == Some(i) {
+                dead = len.map_or(0, |len| len - alive);
+            }
         }
         // Entities are mostly written in order: runs this merges.
         found.sort_by_key(|&(entity, ..)| entity);
@@ -755,8 +771,10 @@ impl<'q, 'c> Eval<'q, 'c> {
         key: &str,
     ) -> Option<usize> {
         (0..self.columns.len())
-            .filter(|&i| self.columns[i].index.postings(key).is_some())
-            .max_by_key(|&i| self.size(1 << i, key))
+            .map(|i| (self.columns[i].index.postings_len(key), i))
+            .filter(|&(len, _)| len > 0)
+            .max()
+            .map(|(_, i)| i)
     }
 
     /// How many entities hold term `key` in any column, without reading its longest list: that
@@ -919,17 +937,16 @@ fn live_entities(
     key: &str,
     out: &mut Vec<u64>,
 ) {
-    let Some(list) = index.postings(key) else {
-        return;
-    };
     let mut docs = DocReader::new(index.docs());
-    out.reserve(list.len());
-    list.for_each_leaf(|leaf| {
-        leaf.for_each(|id, _| {
-            let doc = docs.get(id);
-            if doc.len != 0 {
-                out.push(doc.entity);
-            }
+    index.read_postings(key, |list, len| {
+        out.reserve(len);
+        list.for_each_leaf(|leaf| {
+            leaf.for_each(|id, _| {
+                let doc = docs.get(id);
+                if doc.len != 0 {
+                    out.push(doc.entity);
+                }
+            });
         });
     });
 }

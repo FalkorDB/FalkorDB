@@ -16,9 +16,13 @@
 //!
 //! # Versions
 //!
-//! Every part is copy-on-write down to small nodes, so a text column forks, publishes, builds
-//! online and rolls back with the rest of the index, and a write copies only the tails of the
-//! lists its terms are in.
+//! A text column forks, publishes, builds online and rolls back with the rest of the index. The docs,
+//! the dictionary and the table of terms are copy-on-write down to small nodes. The posting lists
+//! are shared between versions and written in place ([`terms`]): a doc's number is its own in every
+//! version ([`Numbers`]), and each version's docs say which of a list's postings are its.
+//!
+//! A version that is given up leaves its postings behind. The next write sees from the numbers how
+//! many docs there were, and it and those after it clean for them as for dead docs.
 //!
 //! Writers stage a whole text as one key ([`TextIndex::for_each_stored_key`]), sharing the
 //! attribute's string, and the column analyzes it as it applies it. A text an entity no longer has
@@ -42,9 +46,11 @@ pub mod terms;
 
 use std::cell::RefCell;
 use std::fmt;
+use std::ops::Range;
 use std::sync::Arc;
 
 use arcstr::ArcStr;
+use parking_lot::Mutex;
 use rust_stemmers::Algorithm;
 use xxhash_rust::xxh3::xxh3_64;
 
@@ -54,8 +60,8 @@ use super::tuples::EncodedTuples;
 use crate::runtime::value::Value;
 use analyzer::Analyzer;
 use docs::{Doc, Docs};
-use postings::{FREQ_MAX, Posting, PostingList};
-use terms::{Cursor, Outcome, Terms, hash_of};
+use postings::{FREQ_MAX, Posting, PostingList, Snapshot};
+use terms::{Cursor, Term, Terms, hash_of};
 
 /// Most fulltext fields one label or type may have, as RediSearch's limit was.
 pub const MAX_TEXT_FIELDS: usize = 128;
@@ -160,6 +166,10 @@ impl TextConfig {
     }
 }
 
+/// The last doc number taken, by any version of a column. Who takes a number holds the lock until the
+/// doc is in all of its terms' lists, so every list gets its docs in order.
+type Numbers = Arc<Mutex<u64>>;
+
 /// One text column: the inverted index of one attribute of one label or type.
 #[derive(Clone)]
 pub struct TextIndex {
@@ -169,6 +179,9 @@ pub struct TextIndex {
     /// The same with each word [`reversed`]: the terms in order of how they end.
     endings: StrTree,
     docs: Docs,
+    numbers: Numbers,
+    /// Text of docs other versions wrote, by length, that is still to be cleaned for.
+    foreign: u64,
     /// Where cleaning goes on from.
     cleaned: Cursor,
     config: Arc<TextConfig>,
@@ -182,6 +195,8 @@ impl TextIndex {
             dictionary: StrTree::default(),
             endings: StrTree::default(),
             docs: Docs::default(),
+            numbers: Numbers::default(),
+            foreign: 0,
             cleaned: Cursor::default(),
             config,
         }
@@ -203,8 +218,45 @@ impl TextIndex {
     pub fn postings(
         &self,
         key: &str,
-    ) -> Option<&PostingList> {
-        self.terms.get(key)
+    ) -> Option<Snapshot> {
+        let list = self.terms.get(key)?.list();
+        Some(Snapshot::new(list, self.docs.last())).filter(|list| !list.is_empty())
+    }
+
+    /// Read the list of term `key` and its [`Snapshot::len`], if there is one. `read` is called with
+    /// the list locked ([`Term::read`]), and must not look at another.
+    pub fn read_postings<T>(
+        &self,
+        key: &str,
+        read: impl FnOnce(&PostingList, usize) -> T,
+    ) -> Option<T> {
+        Some(self.terms.get(key)?.read(self.docs.last(), read))
+    }
+
+    /// [`Self::read_postings`] for each of `keys` there is a list of, in order. Faster than one at a
+    /// time ([`Terms::get_all`]).
+    pub fn read_each<'k>(
+        &self,
+        keys: &'k [String],
+        mut read: impl FnMut(&'k str, &PostingList, usize),
+    ) {
+        let hashed: Vec<(u64, &str)> = keys.iter().map(|k| (hash_of(k), k.as_str())).collect();
+        for (key, term) in keys.iter().zip(self.terms.get_all(&hashed)) {
+            if let Some(term) = term {
+                term.read(self.docs.last(), |list, len| read(key, list, len));
+            }
+        }
+    }
+
+    /// [`Snapshot::len`] of [`Self::postings`], 0 for none.
+    #[must_use]
+    pub fn postings_len(
+        &self,
+        key: &str,
+    ) -> usize {
+        self.terms
+            .get(key)
+            .map_or(0, |term| term.len_until(self.docs.last()))
     }
 
     /// The [`dictionary_entry`] of each term, in order. A term all of whose docs are dead may still
@@ -296,11 +348,7 @@ impl TextIndex {
             return;
         }
         let len = u32::try_from(forward.tokens.len()).unwrap_or(u32::MAX);
-        let id = self.docs.add(Doc {
-            entity,
-            len: len.saturating_mul(occurrence_weight(config.weight)),
-            text: hash,
-        });
+        let len = len.saturating_mul(occurrence_weight(config.weight));
         let Forward {
             text: lower,
             tokens,
@@ -309,50 +357,76 @@ impl TextIndex {
             new_words,
             ..
         } = forward;
+        // Each term once, with its frequency and where its positions are.
+        let mut keys: Vec<(u64, &str)> = Vec::with_capacity(tokens.len() + derived.len());
+        let mut found: Vec<(u32, Range<usize>)> = Vec::with_capacity(keys.capacity());
         let word = |t: &Token| &lower[t.start as usize..][..t.len as usize];
+        positions.clear();
         for run in tokens.chunk_by(|a, b| a.hash == b.hash && word(a) == word(b)) {
             let run = &run[..run.len().min(FREQ_MAX as usize)];
-            positions.clear();
+            let from = positions.len();
             positions.extend(run.iter().map(|t| t.position));
-            self.push(
-                run[0].hash,
-                word(&run[0]),
-                id,
-                Posting {
-                    freq: run.len() as u32,
-                    positions,
-                },
-                new_words,
-            );
+            keys.push((run[0].hash, word(&run[0])));
+            found.push((run.len() as u32, from..positions.len()));
         }
         for run in derived.chunk_by(|a, b| a == b) {
-            let (hash, key) = &run[0];
-            self.push(
-                *hash,
-                key,
-                id,
-                Posting {
-                    freq: u32::try_from(run.len()).map_or(FREQ_MAX, |n| n.min(FREQ_MAX)),
-                    positions: &[],
-                },
-                new_words,
-            );
+            let freq = u32::try_from(run.len()).map_or(FREQ_MAX, |n| n.min(FREQ_MAX));
+            keys.push((run[0].0, &run[0].1));
+            found.push((freq, 0..0));
         }
+        let posting = |i: usize| Posting {
+            freq: found[i].0,
+            positions: &positions[found[i].1.clone()],
+        };
+
+        let numbers = Arc::clone(&self.numbers);
+        let mut last = numbers.lock();
+        let others = *last - self.docs.last();
+        *last += 1;
+        let id = *last;
+        let doc = Doc {
+            entity,
+            len,
+            text: hash,
+        };
+        self.docs.add(id, doc);
+        let mut new = Vec::new();
+        for (i, term) in self.terms.get_all(&keys).into_iter().enumerate() {
+            match term {
+                Some(term) => term.push(id, posting(i)),
+                None => new.push(i),
+            }
+        }
+        for i in new {
+            let (hash, key) = keys[i];
+            self.terms.insert(hash, Term::new(key, id, posting(i)));
+            new_words.push(dictionary_entry(key));
+        }
+        drop(last);
+        self.clean_for_others(others, len, new_words);
     }
 
-    /// Put doc `id` in the list of term `key`. A new term's dictionary entry goes to `new_words`,
-    /// for [`Self::add_words`].
-    fn push(
+    /// Note that other versions took `docs` numbers since this one's last, and clean for what they
+    /// wrote, not for all of it at once but in proportion to this write's `len`.
+    fn clean_for_others(
         &mut self,
-        hash: u64,
-        key: &str,
-        id: u64,
-        posting: Posting<'_>,
+        docs: u64,
+        len: u32,
         new_words: &mut Vec<(ArcStr, u64)>,
     ) {
-        let outcome = self.terms.update(hash, key, |list| list.push(id, posting));
-        if outcome == Outcome::Added {
-            new_words.push(dictionary_entry(key));
+        // What it repays, of the length it writes.
+        const SHARE: u32 = 4;
+        if docs > 0 {
+            let average = self.docs.total_len() / self.docs.live();
+            self.foreign += docs.saturating_mul(average.max(1));
+        }
+        if self.foreign > 0 {
+            let now = len
+                .saturating_mul(SHARE)
+                .min(u32::try_from(self.foreign).unwrap_or(u32::MAX));
+            self.foreign -= u64::from(now);
+            self.add_words(new_words);
+            self.clean_after(now, self.docs.total_len());
         }
     }
 
@@ -387,6 +461,7 @@ impl TextIndex {
             self.dictionary = StrTree::default();
             self.endings = StrTree::default();
             self.cleaned = Cursor::default();
+            self.foreign = 0;
         } else {
             self.clean_after(doc.len, total);
         }
@@ -457,7 +532,7 @@ struct Forward {
     tokens: Vec<Token>,
     /// The stems and codes with their hashes, sorted: one for each token that has one.
     derived: Vec<(u64, ArcStr)>,
-    /// A term's positions, while it is written.
+    /// The positions of the tokens, term by term.
     positions: Vec<u32>,
     /// The dictionary entries of the terms these texts are the first to hold.
     new_words: Vec<(ArcStr, u64)>,
@@ -542,7 +617,7 @@ struct Stems {
 }
 
 impl Stems {
-    const SLOTS: usize = 4096;
+    const SLOTS: usize = 16_384;
 
     /// The hash and key of the stem `word`, of hash `hash`, is indexed under, if it is.
     fn of(
@@ -748,5 +823,114 @@ mod tests {
             let common = c.postings("common").unwrap().len() as u64;
             assert!(common <= entities * 2 + 20, "{entities}: {common}");
         }
+    }
+
+    /// What `col` holds of each of `words`: the docs, and how many the list counts.
+    type View = Vec<(Vec<(u64, u32, Vec<u32>)>, usize)>;
+
+    fn view(
+        col: &TextIndex,
+        words: &[String],
+    ) -> View {
+        words
+            .iter()
+            .map(|w| (docs_under(col, w), col.postings_len(w)))
+            .collect()
+    }
+
+    /// Versions share their lists, yet each keeps finding and counting what it did, whatever is
+    /// written after it, whether that is published or given up. Two versions forked from one can
+    /// both be written.
+    #[test]
+    fn versions_that_share_lists_keep_apart() {
+        let words: Vec<String> = (0..40).map(|w| format!("w{w}")).collect();
+        let mut x = 0x2545_F491_4F6C_DD1D_u64;
+        let mut random = |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 8) % n
+        };
+        let mut published = column(false);
+        let mut texts: std::collections::BTreeMap<u64, String> = std::collections::BTreeMap::new();
+        let mut held = Vec::new();
+        for round in 0..3_000 {
+            let (mut fork, mut fork_texts) = (published.clone(), texts.clone());
+            let mut other = (round % 7 == 0).then(|| published.clone());
+            for _ in 0..=random(4) {
+                let entity = random(400);
+                let text: Vec<String> = (0..=random(6))
+                    .map(|_| format!("w{}", random(40).min(random(40))))
+                    .collect();
+                let text = text.join(" ");
+                if random(5) == 0 {
+                    if let Some(old) = fork_texts.remove(&entity) {
+                        fork.remove_encoded(&staged(&old, entity));
+                    }
+                } else {
+                    fork.add_encoded(&staged(&text, entity));
+                    if let Some(other) = &mut other {
+                        other.add_encoded(&staged(&text, entity + 1));
+                    }
+                    fork_texts.insert(entity, text);
+                }
+            }
+            if random(3) > 0 {
+                (published, texts) = (fork, fork_texts);
+            }
+            if round % 150 == 0 {
+                held.push((published.clone(), view(&published, &words)));
+                held.extend(other.map(|other| {
+                    let then = view(&other, &words);
+                    (other, then)
+                }));
+            }
+            if round % 50 == 0 {
+                for (w, (docs, len)) in words.iter().zip(view(&published, &words)) {
+                    let mut found: Vec<(u64, u32)> = docs.iter().map(|d| (d.0, d.1)).collect();
+                    found.sort_unstable();
+                    let expected: Vec<(u64, u32)> = texts
+                        .iter()
+                        .map(|(&e, t)| (e, t.split(' ').filter(|t| t == w).count() as u32))
+                        .filter(|&(_, n)| n > 0)
+                        .collect();
+                    assert_eq!(found, expected, "{w} in round {round}");
+                    assert!(len >= found.len());
+                }
+            }
+        }
+        for (version, then) in &held {
+            assert_eq!(&view(version, &words), then);
+        }
+        // Cleaning keeps up with what was given up, too.
+        let (kept, live): (usize, usize) = view(&published, &words)
+            .iter()
+            .fold((0, 0), |(kept, live), (docs, len)| {
+                (kept + len, live + docs.len())
+            });
+        assert!(kept <= live * 3 + 400, "{kept} postings for {live} alive");
+    }
+
+    /// A reader of a version sees that version, while the next ones are written into the same lists.
+    #[test]
+    fn reads_beside_a_writer() {
+        let mut column = column(false);
+        for entity in 0..500 {
+            column.add_encoded(&staged(&format!("all w{}", entity % 7), entity));
+        }
+        let words = ["all", "w3"].map(str::to_owned);
+        let (reader, then) = (column.clone(), view(&column, &words));
+        std::thread::scope(|s| {
+            let readers: Vec<_> = (0..3)
+                .map(|_| s.spawn(|| (0..300).all(|_| view(&reader, &words) == then)))
+                .collect();
+            for entity in 500..6_000 {
+                let next = column.clone();
+                column.add_encoded(&staged(&format!("all w{}", entity % 7), entity));
+                drop(next);
+            }
+            assert!(readers.into_iter().all(|r| r.join().unwrap()));
+        });
+        assert_eq!(docs_under(&column, "all").len(), 6_000);
     }
 }

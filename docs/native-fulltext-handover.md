@@ -5,22 +5,23 @@ review, not ready to merge**. It replaces RediSearch as the engine behind fullte
 an inverted index of our own, versioned with the graph (MVCC) like the native Range index.
 RediSearch now holds only Vector fields.
 
-This is the second design. The first kept postings as tuples in the Range index's tree and was
-5–18× slower than C at writes. This one stores posting lists, and scores with BM25 instead of
-TFIDF.
+This is the third design. The first kept postings as tuples in the Range index's tree and was
+5–18× slower than C at writes. The second stored copy-on-write posting lists, and scored with BM25
+instead of TFIDF. This one keeps those lists but shares them between versions, and appends to them
+in place.
 
 ## Summary
 
 | | Status |
 |---|---|
 | Full flow suite | 1,916 pass, 0 fail, 2 skipped |
-| Query p99 vs C | at or below C in 231 of 232 cases ([latest numbers](#latest-numbers)) |
-| Query p99 vs Rust main | **target not met**: at or below in 212 of 232 cases. Two-field and short multi-word queries are above, by a few microseconds |
-| Index memory | 0.54–0.55× of C, 0.56–0.57× of Rust main |
+| Query p99 vs C | at or below C in 229 of 232 cases ([latest numbers](#latest-numbers)) |
+| Query p99 vs Rust main | **target not met**: at or below in 203 of 232 cases. Two-field and short multi-word queries are above, by a few microseconds |
+| Index memory | 0.62× of C, 0.65× of Rust main, on real text |
 | Concurrent read throughput | 24–28× C, 1.4–2.2× Rust main |
 | Writes while a long read runs | no longer wait for it (they do on Rust main) |
-| Write throughput | creates 0.60–0.65× C, text updates 0.75–0.85×, deletes 4–10× |
-| Index build | 7.5 s, against 9.1 s in C and 10.1 s in Rust main |
+| Write time | creates of 100 documents, text updates and deletes are faster than C. Single creates take 1.08× C's time and 0.89× Rust main's |
+| Index build | 5.2 s, against 8.4 s in C and 9.5 s in Rust main |
 | Scores vs RediSearch's `BM25STD` | equal, but for the cases [listed](#scoring) |
 
 ## Design
@@ -28,8 +29,8 @@ TFIDF.
 ### Storage
 
 Each fulltext field of a label (or relationship type) is one **text column**, a `TextIndex`. It
-is copy-on-write like every native column, so it forks, publishes, builds online and rolls back
-with the rest of the index. There is no fulltext-specific MVCC code.
+forks, publishes, builds online and rolls back with the rest of the index. Everything in it is
+copy-on-write except the posting lists, which versions share ([below](#shared-posting-lists)).
 
 | Part | File | What it holds |
 |---|---|---|
@@ -42,12 +43,32 @@ A term is keyed as the word itself, `\x02stem` for a stem and `\x03code` for a D
 code. Only exact words keep positions.
 
 **Why writes are cheap.** A text gets the next **doc number** when it is written, so its postings
-always go at the end of each list. Only the list's last, unfilled leaf and the path to the term
-are copied. The previous layout kept `(term, entity)` tuples in one tree, and rewrote a packed
-page in the middle of the tree for every distinct word.
+always go at the end of each list. They are written into the list's last leaf in place, which keeps
+some room for it. Only a term that no document had before copies a path of the term table. The terms
+of a text are looked up together, a level of the table at a time, so that cache misses overlap.
 
 **Changing or deleting a text** kills its doc number; readers skip dead numbers. Numbers are not
 reused.
+
+#### Shared posting lists
+
+The idea is from Twitter's Earlybird. What makes it work under MVCC:
+
+- **A doc number is never used twice, in any version.** Versions of a column share the counter. A
+  posting counts in a version only if that version's own document table, which is copy-on-write, has
+  the number. So a reader of an old version does not see what was written after it, and what a
+  rolled-back write left behind belongs to nobody.
+- **A term's document count is bounded by the version's last number,** so a version's scores do not
+  change as later ones are written.
+- **Nothing is ever removed from a shared list.** A document that is dead in one version may be alive
+  in the one before, so cleaning gives the version that cleans a new list of its own.
+- **Order.** A writer holds the column's number counter while it puts a document into its lists, so
+  each list stays sorted even when an index build and a writer have a version each.
+- **Locks.** Each list has a small lock. A writer holds it for one append. A reader holds it to take
+  a reference to the list, or while it reads a list of one leaf (at most 128 documents).
+- **Rolled-back writes.** The next write sees a gap in the numbers, and it and those after it clean
+  for the missing documents as for dead ones. Until then they still count in a term's document count,
+  as dead documents do.
 
 **Cleaning.** Each write that kills a document also cleans a share of the lists in proportion to
 the document's length, with a cursor that rolls over the terms. There is no background job and no
@@ -168,7 +189,16 @@ MVCC tests that changed (`tests/test_mvcc.py`, `tests/mvcc_history.py`):
   always reach a posting list in number order. The history checker replays every write serially and
   compares all reads and the final fulltext index with the replay.
 - Jepsen (`tests/jepsen`), 120 s each: valid with index faults (52,978 transactions), and with
-  index, pause and kill faults (33,160). Not repeated since the speed-up work.
+  index, pause and kill faults (33,160).
+- For the shared lists, all of this was run again: the full flow suite (1,916 pass, 0 fail), the MVCC
+  and concurrency tests (21 pass), the 4,800 oracle queries (same hits and scores as before), and
+  Jepsen: valid with index faults (48,379 transactions in 120 s) and with index, pause and kill faults
+  (60,645 in 300 s). A first run with kills, of 120 s, found no bad data but failed its check that
+  every index operation ran: its random schedule had the server down for about 106 of them.
+- A stress test for the shared lists ran four writers, with two in five writes rolled back, beside six
+  readers. Each read compared, in one query, the fulltext index with a scan and one fulltext query's
+  scores with another's: no difference in 62,137 checked reads. Unit tests check the same on forks
+  of a column that are held, given up, or both written.
 
 ## Benchmarks
 
@@ -181,8 +211,8 @@ slowest 2 of 200 runs. Treat differences under about 20% as noise.
 
 ### Latest numbers
 
-The tables after this section are from round 10, before the queries and the index build were made
-faster. These are from after it: the same queries with the engines interleaved, 36 to 240 runs
+The tables after this section are from round 10, before the queries, the index build and the writes
+were made faster. These are from after it: the same queries with the engines interleaved, 36 to 240 runs
 each, real text, median server time in µs.
 
 | Query | C | Rust main | Round 10 | Now |
@@ -197,14 +227,37 @@ each, real text, median server time in µs.
 | `@title:kelly @text:rape` | 23 | **10** | 25 | 13 |
 
 Over 116 queries, each as a count and as a top 10, the median is above C's in one case (`bol*`, top
-10, where C returns 613 of the 2,378 matches) and above Rust main's in 17, by 1–4 µs.
+10, where C returns 613 of the 2,378 matches) and above Rust main's in 27, nearly all by 1–4 µs.
+These counts are from the final build. The table is from just before the lists were shared, which
+changed query times by about 1% overall.
 
 Part of the gain is in shared code: `count`, `max` and `min` over a column, and `ORDER BY … LIMIT`.
 
 | Index on real text | C | Rust main | Round 10 | Now |
 |---|---|---|---|---|
-| Build | 9.1 s | 10.1 s | 12.6 s | **7.5 s** |
-| Memory | 379 MB | 364 MB | **208 MB** | 216 MB |
+| Build | 8.4 s | 9.5 s | 12.6 s | **5.2 s** |
+| Memory | 379 MB | 364 MB | **208 MB** | 235 MB |
+
+Writes on real text, engines interleaved, 3,000 of each (300 of the batches), wall time per query in
+µs. Round 10's column is its design, measured again in the same run:
+
+| Write | C | Rust main | Round 10 | Now |
+|---|---|---|---|---|
+| Create one document | **107** | 129 | 149 | 115 |
+| Create 100 documents | 2,600 | 3,005 | 4,575 | **1,948** |
+| Change a text | 119 | 123 | 153 | **115** |
+| Delete | 275 | **106** | 112 | 110 |
+
+Without a fulltext index, a single create takes 74 µs in C and 90 µs here. So the index itself adds
+less than C's does (24 against 35 µs), and the rest is the engine's write path.
+
+Eight readers beside one writer, 200k documents:
+
+| | C | Rust main | Round 10 | Now |
+|---|---|---|---|---|
+| Queries/s without a writer | 1,739 | 3,011 | 10,484 | **10,525** |
+| Queries/s beside the writer | 587 | 1,755 | 9,348 | **9,522** |
+| Creates/s beside the readers | 108 | 179 | 2,562 | **3,306** |
 
 ### Real text (Simple English Wikipedia, 458k paragraphs)
 
@@ -289,10 +342,10 @@ they sit nearest to C:
 
 Full reports are in `bench/fulltext/results/round10/compare-*.txt`.
 
-### Where write time goes
+### Where write time went in round 10
 
-A create spends about 57 µs on the index, against about 30 µs in C. Most of it is the price of
-versions: the path to each of a text's terms is copied. The rest is mainly rewriting a dictionary
+A create spent about 57 µs on the index, against about 30 µs in C. Most of it was the price of
+versions, which sharing the lists has since removed: the path to each of a text's terms was copied. The rest was mainly rewriting a dictionary
 page for each word seen for the first time. Grouping a batch's postings by term was tried. It
 gained 3–5% on 100-document creates and nothing on single ones, so it was left out.
 
@@ -329,7 +382,8 @@ These need decisions from reviewers.
 1. **Scores change for users.** Fulltext scores move from TFIDF to BM25. Ordering by score gives
    different results from C and from today's Rust, and queries that compare scores with a constant
    will behave differently.
-2. **Write throughput** is below C. Is that acceptable, given that writes no longer block reads?
+2. **Single creates** take 8% longer than in C, because of the engine's write path and not the
+   index. Is that acceptable here?
 3. **Prefix expansion cap.** C stops at 200 terms; Rust main and this branch don't. Which do we
    want?
 4. **Two-field queries** are slower than on Rust main, by a few microseconds. Accept, or keep

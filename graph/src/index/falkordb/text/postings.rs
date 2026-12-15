@@ -1,16 +1,18 @@
 //! A posting list: the docs holding one term, each with how often and where.
 //!
 //! Docs are numbered in the order they are written ([`super::docs`]), so a list only ever grows at
-//! its end. It is copy-on-write: a version is a clone ([`Arc`] bumps only). The last docs sit in a
-//! tail, apart from the tree of full leaves before it, so a write copies the tail and nothing else;
-//! once every [`LEAF_MAX`] writes the tail joins the tree. Most terms are rare, and a list of one
-//! leaf is just that leaf.
+//! its end. It is copy-on-write: a clone is [`Arc`] bumps only, and a write leaves clones as they are.
+//! The index's versions do not each have a clone, though: they share one list, and a reader takes a
+//! clone of that for as long as it reads ([`super::terms`]). The last docs sit in a tail, apart from
+//! the tree of full leaves before it, so a write touches the tail and nothing else; once every
+//! [`LEAF_MAX`] writes the tail joins the tree. Most terms are rare, and a list of one leaf is just
+//! that leaf.
 //!
 //! A doc that dies stays in its lists until [`PostingList::clean`] gets to them, a leaf at a time.
 //!
 //! # Leaf format
 //!
-//! A leaf is one immutable little-endian byte blob of at most [`LEAF_MAX`] postings, sorted by doc:
+//! A leaf is one little-endian byte blob of at most [`LEAF_MAX`] postings, sorted by doc:
 //!
 //! ```text
 //! base: u64 | n: u16 | width: u8 | flags: u8 | docs: n × width | freqs: n × (1 or 2) | positions
@@ -20,8 +22,14 @@
 //! a leaf is searched in place, and adding a doc splices bytes. Positions are there for exact terms
 //! only ([`HAS_POSITIONS`]): a posting's are as many varints as its frequency, each the distance
 //! from the one before.
+//!
+//! The last leaf of a list may have room for more postings ([`HAS_ROOM`]), which are then written in
+//! place unless a reader has the leaf. Each part then has its own free space after it.
 
+use std::ops::Deref;
 use std::sync::Arc;
+
+use smallvec::SmallVec;
 
 /// Most postings a leaf holds.
 pub const LEAF_MAX: usize = 128;
@@ -44,6 +52,12 @@ const HEADER: usize = 12;
 const WIDE_FREQS: u8 = 1;
 /// Leaf flag: each posting has its positions.
 const HAS_POSITIONS: u8 = 2;
+
+/// Leaf flag: there is room for more postings, as [`Room`] says.
+const HAS_ROOM: u8 = 4;
+/// The fewest postings a leaf gets room for more with: copying fewer costs little, and most terms
+/// have no more.
+const ROOM_FROM: usize = 8;
 
 /// The highest frequency kept, and so the most positions.
 pub const FREQ_MAX: u32 = u16::MAX as u32;
@@ -144,8 +158,15 @@ impl<'a> Leaf<'a> {
         let n = usize::from(u16::from_le_bytes([blob[8], blob[9]]));
         let width = usize::from(blob[10]);
         let flags = blob[11];
-        let (ids, rest) = blob[HEADER..].split_at(n * width);
-        let (freqs, positions) = rest.split_at(n * Self::freq_width(flags));
+        let freq_width = Self::freq_width(flags);
+        // Each part, and then the space left for it, if any.
+        let room = Room::of(blob);
+        let (start, slots) = room.map_or((HEADER, n), |r| (HEADER + Room::BYTES, r.postings));
+        let (ids, rest) = blob[start..].split_at(slots * width);
+        let (freqs, rest) = rest.split_at(slots * freq_width);
+        let position_bytes = room.map_or(rest.len(), |r| r.position_bytes);
+        let (ids, freqs) = (&ids[..n * width], &freqs[..n * freq_width]);
+        let positions = &rest[..position_bytes];
         Self {
             base: u64::from_le_bytes(blob[..8].try_into().expect("eight bytes")),
             width,
@@ -285,6 +306,44 @@ impl<'a> Leaf<'a> {
     }
 }
 
+/// What a leaf with [`HAS_ROOM`] has after its header.
+#[derive(Clone, Copy)]
+struct Room {
+    /// How many docs and frequencies it has space for.
+    postings: usize,
+    /// How many bytes its positions take, the rest of the leaf being free.
+    position_bytes: usize,
+}
+
+impl Room {
+    const BYTES: usize = 4;
+
+    fn of(blob: &[u8]) -> Option<Self> {
+        (blob[11] & HAS_ROOM != 0).then(|| Self {
+            postings: usize::from(u16::from_le_bytes([blob[HEADER], blob[HEADER + 1]])),
+            position_bytes: usize::from(u16::from_le_bytes([blob[HEADER + 2], blob[HEADER + 3]])),
+        })
+    }
+
+    fn encode(
+        self,
+        out: &mut [u8; Self::BYTES],
+    ) {
+        out[..2].copy_from_slice(&(self.postings as u16).to_le_bytes());
+        out[2..].copy_from_slice(&(self.position_bytes as u16).to_le_bytes());
+    }
+
+    fn write(
+        self,
+        blob: &mut [u8],
+    ) {
+        let out = blob[HEADER..]
+            .first_chunk_mut()
+            .expect("a leaf with room says how much");
+        self.encode(out);
+    }
+}
+
 /// The first of the ascending `W`-byte numbers of `ids`, from number `from` on, that is at least
 /// `offset`; how many there are if none, or if `offset` is `None`: more than `W` bytes hold.
 #[inline]
@@ -387,18 +446,18 @@ fn read_varint(bytes: &mut &[u8]) -> u32 {
 }
 
 fn push_varint(
-    out: &mut Vec<u8>,
+    out: &mut impl Extend<u8>,
     mut v: u32,
 ) {
     while v >= 0x80 {
-        out.push(v as u8 | 0x80);
+        out.extend([v as u8 | 0x80]);
         v >>= 7;
     }
-    out.push(v as u8);
+    out.extend([v as u8]);
 }
 
 fn push_positions(
-    out: &mut Vec<u8>,
+    out: &mut impl Extend<u8>,
     positions: &[u32],
 ) {
     let mut last = 0;
@@ -537,38 +596,108 @@ fn single(
     out.leaf(0..1)
 }
 
-/// `leaf` with a posting for doc `id`, past all of its docs, added; `None` if it is full.
-fn appended(
-    leaf: &Leaf<'_>,
+/// Add a posting for doc `id`, past all of its docs, to the leaf `blob`; `false` if it is full. It
+/// is written in place if there is room and no reader has the leaf.
+fn append(
+    blob: &mut Arc<[u8]>,
     id: u64,
     posting: Posting<'_>,
-) -> Option<Arc<[u8]>> {
-    let n = leaf.len();
-    let mut encoded = Vec::with_capacity(posting.positions.len() * 2);
+) -> bool {
+    let mut encoded: SmallVec<[u8; 64]> = SmallVec::new();
     push_positions(&mut encoded, posting.positions);
+    let leaf = Leaf::new(blob);
+    let n = leaf.len();
     if n == LEAF_MAX || leaf.positions.len() + encoded.len() > LEAF_POSITION_BYTES {
-        return None;
+        return false;
     }
     let offset = id - leaf.base;
-    if width_of(offset) > leaf.width || (posting.freq > 255 && leaf.flags & WIDE_FREQS == 0) {
+    let flags = leaf.flags | if posting.freq > 255 { WIDE_FREQS } else { 0 };
+    let width = leaf.width.max(width_of(offset));
+    if (width, flags) != (leaf.width, leaf.flags) {
         // The layout widens.
         let mut out = Postings {
             has_positions: leaf.flags & HAS_POSITIONS != 0,
             ..Postings::default()
         };
-        out.extend(leaf, |_| true);
+        out.extend(&leaf, |_| true);
         out.push(id, posting.freq, &encoded);
-        return Some(out.leaf(0..n + 1));
+        *blob = out.leaf(0..n + 1);
+        return true;
     }
-    Some(blob(&[
-        &header(leaf.base, n + 1, leaf.width, leaf.flags),
+    let sizes = [width, Leaf::freq_width(flags)];
+    let values = [offset.to_le_bytes(), u64::from(posting.freq).to_le_bytes()];
+    let used = leaf.positions.len();
+    if let Some(room) = Room::of(blob)
+        && n < room.postings
+        && let Some(bytes) = Arc::get_mut(blob)
+        && let mut at = HEADER + Room::BYTES
+        && at + room.postings * (sizes[0] + sizes[1]) + used + encoded.len() <= bytes.len()
+    {
+        for (size, value) in sizes.into_iter().zip(values) {
+            bytes[at + n * size..][..size].copy_from_slice(&value[..size]);
+            at += room.postings * size;
+        }
+        bytes[at + used..][..encoded.len()].copy_from_slice(&encoded);
+        bytes[8..10].copy_from_slice(&(n as u16 + 1).to_le_bytes());
+        Room {
+            postings: room.postings,
+            position_bytes: used + encoded.len(),
+        }
+        .write(bytes);
+        return true;
+    }
+    let leaf = Leaf::new(blob);
+    let base = leaf.base;
+    let new = if n + 1 < ROOM_FROM {
+        self::blob(&[
+            &header(base, n + 1, width, flags & !HAS_ROOM),
+            leaf.ids,
+            &values[0][..width],
+            leaf.freqs,
+            &values[1][..sizes[1]],
+            leaf.positions,
+            &encoded,
+        ])
+    } else {
+        // Half as much again: what stays empty is a part of one leaf for each term.
+        let room = Room {
+            postings: ((n + 1) * 3 / 2).min(LEAF_MAX),
+            position_bytes: used + encoded.len(),
+        };
+        let empty = [0; LEAF_MAX * 8];
+        let left = room.postings - n - 1;
+        let mut about = [0; Room::BYTES];
+        room.encode(&mut about);
+        self::blob(&[
+            &header(base, n + 1, width, flags | HAS_ROOM),
+            &about,
+            leaf.ids,
+            &values[0][..width],
+            &empty[..left * width],
+            leaf.freqs,
+            &values[1][..sizes[1]],
+            &empty[..left * sizes[1]],
+            leaf.positions,
+            &encoded,
+            &empty[..(room.position_bytes / 2).min(empty.len())],
+        ])
+    };
+    *blob = new;
+    true
+}
+
+/// `blob` without the room for more.
+fn packed(blob: Arc<[u8]>) -> Arc<[u8]> {
+    let leaf = Leaf::new(&blob);
+    if leaf.flags & HAS_ROOM == 0 {
+        return blob;
+    }
+    self::blob(&[
+        &header(leaf.base, leaf.len(), leaf.width, leaf.flags & !HAS_ROOM),
         leaf.ids,
-        &offset.to_le_bytes()[..leaf.width],
         leaf.freqs,
-        &posting.freq.to_le_bytes()[..Leaf::freq_width(leaf.flags)],
         leaf.positions,
-        &encoded,
-    ]))
+    ])
 }
 
 /// What cleaning one leaf came to.
@@ -778,7 +907,92 @@ impl Branch {
     }
 }
 
+/// A list as one version of the index sees it: a copy of the shared list, which later versions may
+/// have gone on writing in ([`super::terms::Term`]).
+///
+/// It may hold docs that came after the version. They read as dead there, since its doc table does
+/// not have them, and [`Self::len`] leaves them out.
+pub struct Snapshot {
+    list: PostingList,
+    len: usize,
+}
+
+impl Snapshot {
+    /// `list` for a version whose last doc is `last`.
+    #[must_use]
+    pub fn new(
+        list: PostingList,
+        last: u64,
+    ) -> Self {
+        let len = list.len_until(last);
+        Self { list, len }
+    }
+
+    /// How many docs of the version, or before it, hold the term, the dead not yet cleaned away
+    /// among them. It stays what it is however the shared list grows.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Whether [`Self::len`] is 0.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
+impl Deref for Snapshot {
+    type Target = PostingList;
+
+    fn deref(&self) -> &PostingList {
+        &self.list
+    }
+}
+
 impl PostingList {
+    /// How many of the docs are numbered `last` or below.
+    #[must_use]
+    pub fn len_until(
+        &self,
+        last: u64,
+    ) -> usize {
+        let in_leaf = |blob: &[u8]| {
+            let leaf = Leaf::new(blob);
+            // Not `lower_bound`, which is only inlined in the seek it is for while nothing else calls
+            // it. And mostly the last doc is the version's.
+            let mut len = leaf.len();
+            while len > 0 && leaf.id(len - 1) > last {
+                len -= 1;
+            }
+            len
+        };
+        let long = match &self.0 {
+            Root::Empty => return 0,
+            Root::Leaf(blob) => return in_leaf(blob),
+            Root::Long(long) => long,
+        };
+        if let Some(tail) = &long.tail
+            && Leaf::new(tail).id(0) <= last
+        {
+            return long.tree.len() as usize + in_leaf(tail);
+        }
+        let (mut node, mut before) = (&long.tree, 0);
+        loop {
+            match node {
+                Node::Leaf(blob) => return before + in_leaf(blob),
+                Node::Branch(b) => {
+                    let i = b.child_at(last);
+                    before += b.children[..i]
+                        .iter()
+                        .map(|c| c.len as usize)
+                        .sum::<usize>();
+                    node = &b.children[i].node;
+                }
+            }
+        }
+    }
+
     /// How many docs hold the term, the dead not yet cleaned away among them.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -826,28 +1040,30 @@ impl PostingList {
         match &mut self.0 {
             Root::Empty => self.0 = Root::Leaf(single(id, posting)),
             Root::Leaf(blob) => {
-                if let Some(new) = appended(&Leaf::new(blob), id, posting) {
-                    *blob = new;
-                } else {
+                if !append(blob, id, posting) {
                     self.0 = Root::Long(Arc::new(Long {
-                        tree: Node::Leaf(blob.clone()),
+                        tree: Node::Leaf(packed(blob.clone())),
                         tail: Some(single(id, posting)),
                     }));
                 }
             }
             Root::Long(long) => {
                 let long = Arc::make_mut(long);
-                let new = long
+                let added = long
                     .tail
-                    .as_deref()
-                    .and_then(|tail| appended(&Leaf::new(tail), id, posting));
-                let full = new.is_none().then(|| long.tail.take()).flatten();
-                long.tail = new.or_else(|| Some(single(id, posting)));
-                if let Some(full) = full {
-                    long.seal(full);
+                    .as_mut()
+                    .is_some_and(|tail| append(tail, id, posting));
+                if !added && let Some(full) = long.tail.replace(single(id, posting)) {
+                    long.seal(packed(full));
                 }
             }
         }
+    }
+
+    /// Whether the list is one leaf at most.
+    #[must_use]
+    pub const fn is_short(&self) -> bool {
+        !matches!(self.0, Root::Long(_))
     }
 
     /// Drop the dead docs of the leaf for doc `from`, and say where the next leaf starts, if there
