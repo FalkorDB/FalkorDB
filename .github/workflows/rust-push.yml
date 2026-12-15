@@ -254,6 +254,33 @@ jobs:
           llvm-profdata-23 merge --sparse `find . -name "*.profraw"` -o cov.profdata
           llvm-cov-23 export --format=lcov --instr-profile cov.profdata target/debug/libfalkordb.so > codecov.txt.all
           lcov --ignore-errors unused -r codecov.txt.all -o codecov.txt
+      # This file's coverage, for auryn-record below: only the engine's own
+      # sources (not the crates it pulls in), named relative to the repository,
+      # since auryn-record runs outside this container's workspace path. Only
+      # after the test passed: a failed file uploads nothing and counts as
+      # failed there, so pull requests keep running it.
+      - name: Keep the coverage for Auryn
+        id: auryn-lcov
+        if: ${{ github.ref == 'refs/heads/main' }}
+        env:
+          TEST_FILE: ${{ matrix.test_file }}
+        run: |
+          set -euo pipefail
+          name=$(basename "${TEST_FILE%.py}")
+          mkdir -p auryn-lcov
+          awk -v root="$GITHUB_WORKSPACE/" '
+            /^SF:/ { keep = index($0, "SF:" root) == 1; if (keep) sub("^SF:" root, "SF:") }
+            keep { print }
+            /^end_of_record/ { keep = 0 }
+          ' codecov.txt > "auryn-lcov/$name.info"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+      - name: Upload the coverage for Auryn
+        if: ${{ steps.auryn-lcov.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: auryn-lcov-${{ steps.auryn-lcov.outputs.name }}
+          path: auryn-lcov/
+          retention-days: 1
       - name: Upload flow logs on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -266,3 +293,39 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
+
+  # Auryn test impact (FalkorDB/auryn-test-impact): move the code graph pull
+  # requests select from (rust-pr.yml, select-tests) to this commit, and record
+  # the lines each flow file ran. Nothing runs again for it: "running" a flow
+  # file copies the LCOV coverage-flow above uploaded (.auryn/tests.toml), so
+  # every push records every file (run-all-above 0). A file whose coverage job
+  # failed has none and is recorded as failed, which pull requests then run.
+  # Pinned as in rust-pr.yml; until Auryn 1.4.0 is released this job fails at
+  # the install, and pull requests keep running every flow file.
+  auryn-record:
+    needs: [coverage-flow]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.coverage-flow.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      # the action deletes the graph's older cache entries
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download the flow files' coverage
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: auryn-lcov-*
+          path: ${{ runner.temp }}/flow-lcov
+          merge-multiple: true
+      - name: Record the coverage
+        uses: FalkorDB/auryn-test-impact@53ac23b47c77a9a8e0f3f7fe0a9c4d613235e308 # v1.1.0
+        env:
+          FLOW_LCOV_DIR: ${{ runner.temp }}/flow-lcov
+        with:
+          auryn-version: "1.4.0"
+          runners: flow
+          run-all-above: "0"

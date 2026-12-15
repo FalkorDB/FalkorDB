@@ -21,7 +21,12 @@ NOT spawn-forcing (the services job handles these directly):
                          shared service after FLUSHALL.
 
 Outputs are emitted as `services_files=<json>` and `spawn_files=<json>` lines
-suitable for `>> $GITHUB_OUTPUT`."""
+suitable for `>> $GITHUB_OUTPUT`.
+
+`--only FILE` keeps only the entries FILE names, one test file per line as
+Auryn's test selection prints them (`tests/flow/test_xyz.py`, the .py always
+there); the pull-request run passes it (rust-pr.yml, `select-tests`). Either
+bucket may then be empty: its matrix jobs skip on `[]`."""
 
 import json
 import os
@@ -143,16 +148,28 @@ def needs_spawn(paths):
     return False
 
 
+def canonical(entry):
+    """The id test selection names an entry by: its file's path, with the .py."""
+    return entry if entry.endswith(".py") else entry + ".py"
+
+
 def main():
-    list_path = "flow_tests_done.txt"
-    if len(sys.argv) > 1:
-        list_path = sys.argv[1]
+    args = sys.argv[1:]
+    only = None
+    if "--only" in args:
+        i = args.index("--only")
+        with open(args[i + 1]) as f:
+            only = {line.strip() for line in f if line.strip()}
+        del args[i:i + 2]
+    list_path = args[0] if args else "flow_tests_done.txt"
 
     services, spawn = [], []
     with open(list_path) as f:
         for line in f:
             entry = line.strip()
             if not entry:
+                continue
+            if only is not None and canonical(entry) not in only:
                 continue
             paths = files_for_entry(entry)
             if not paths:

@@ -300,23 +300,122 @@ jobs:
     # build-toolchain.yml only uses the auto-injected GITHUB_TOKEN; no
     # custom secrets to forward, so we don't need `secrets: inherit`.
 
+  # Which flow test files a pull request needs (FalkorDB/auryn-test-impact).
+  # Only on a pull request: the merge queue, and every push to main, run them
+  # all. The action keeps a code graph of the engine in the Actions cache, with
+  # the lines each flow file ran under the coverage build (recorded by
+  # rust-push.yml's auryn-record), and lists the files that ran the code this
+  # pull request changes. Whatever goes wrong here, flow-test-matrix runs
+  # every file: the scope is `selected` only when everything below worked.
+  select-tests:
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      # the action deletes the graph's older cache entries
+      actions: write
+    outputs:
+      scope: ${{ steps.pick.outputs.scope }}
+      tests: ${{ steps.pick.outputs.tests }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # the merge commit and its first parent, the base branch's tip
+          fetch-depth: 2
+          persist-credentials: false
+
+      # Changes coverage cannot see run every file: the toolchain and images
+      # (build/, deps/, native-deps/), the workflows the flow tests run in,
+      # the flow harness and its list, and Cargo manifests. So does any file
+      # under tests/flow/ that is not a test file (a helper, fixture or data
+      # file). A changed test file is selected by the action itself.
+      - name: Changes that need every flow test
+        id: paths
+        run: |
+          set -euo pipefail
+          git diff --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed.txt"
+          FORCE='^(\.github/workflows/(rust-pr|build-toolchain|_[^/]*)\.yml$|\.github/actions/|build/|deps/|native-deps/|tests/infra/|tests/requirements[^/]*\.txt$|flow\.sh$|flow_tests_done\.txt$|\.gitmodules$|\.dockerignore$|rust-toolchain(\.toml)?$|\.cargo/)|(^|/)(Cargo\.(toml|lock)|build\.rs)$'
+          hit=$( { grep -E "$FORCE" "$RUNNER_TEMP/changed.txt" || true
+                   grep -E '^tests/flow/' "$RUNNER_TEMP/changed.txt" | grep -vE '^tests/flow/test_[^/]*\.py$' || true; } | head -5)
+          if [ -n "$hit" ]; then
+            echo "all=true" >> "$GITHUB_OUTPUT"
+            echo "Every flow test: $(echo "$hit" | tr '\n' ' ')changed."
+          fi
+
+      # The pin is the head of FalkorDB/auryn-test-impact#2, which becomes
+      # v1.1.0; it needs Auryn 1.4.0 (flow files as tests, FalkorDB/Auryn#1057).
+      # Until both are released the install fails here, and the run falls back
+      # to every file.
+      #
+      # run-all-above: never by count. Auryn also lists tests it finds in the
+      # code but no runner here records (bench/ pytest, Rust unit tests), so
+      # a percentage of its list says nothing about the flow files; the step
+      # below keeps only those.
+      - name: Select the flow tests
+        id: auryn
+        if: ${{ steps.paths.outputs.all != 'true' }}
+        continue-on-error: true
+        uses: FalkorDB/auryn-test-impact@53ac23b47c77a9a8e0f3f7fe0a9c4d613235e308 # v1.1.0
+        with:
+          auryn-version: "1.4.0"
+          runners: flow
+          run-all-above: "100000"
+
+      - name: Pick the scope
+        id: pick
+        env:
+          ALL: ${{ steps.paths.outputs.all == 'true' || steps.auryn.outcome != 'success' || steps.auryn.outputs.run-all == 'true' }}
+          TESTS_FILE: ${{ steps.auryn.outputs.tests-file }}
+        run: |
+          set -euo pipefail
+          if [ "$ALL" = true ] || [ -z "$TESTS_FILE" ] || [ ! -f "$TESTS_FILE" ]; then
+            echo "scope=all" >> "$GITHUB_OUTPUT"
+            echo "Every flow test file runs." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # Only flow files: the matrix split matches them against flow_tests_done.txt.
+          tests=$(grep -E '^tests/flow/[^:]*\.py$' "$TESTS_FILE" | jq -Rnc '[inputs]' || true)
+          echo "scope=selected" >> "$GITHUB_OUTPUT"
+          echo "tests=${tests:-[]}" >> "$GITHUB_OUTPUT"
+          echo "$(jq length <<< "${tests:-[]}") flow test files run." | tee -a "$GITHUB_STEP_SUMMARY"
+
   # Flow-test file split, shared by the image-free tier below and by the
-  # RC pipeline. One definition; both callers read the same buckets.
+  # RC pipeline. One definition; both callers read the same buckets. On a pull
+  # request, only the files select-tests picked; either bucket may be `[]`,
+  # and its matrix jobs then skip. Anywhere else, and whenever select-tests
+  # did not finish with a selection, every file.
   flow-test-matrix:
+    needs: [select-tests]
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
       services_files: ${{ steps.set-matrix.outputs.services_files }}
       spawn_files: ${{ steps.set-matrix.outputs.spawn_files }}
       test_files: ${{ steps.set-matrix.outputs.test_files }}
+      # `all` or `selected`; ci-gate requires `all` outside a pull request
+      scope: ${{ steps.set-matrix.outputs.scope }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Generate test matrix
         id: set-matrix
+        env:
+          EVENT: ${{ github.event_name }}
+          SCOPE: ${{ needs.select-tests.result == 'success' && needs.select-tests.outputs.scope || 'all' }}
+          SELECTED: ${{ needs.select-tests.outputs.tests }}
         run: |
-          python3 tests/flow/test_matrix_split.py >> $GITHUB_OUTPUT
+          set -euo pipefail
+          if [ "$EVENT" = pull_request ] && [ "$SCOPE" = selected ]; then
+            jq -r '.[]' <<< "$SELECTED" > "$RUNNER_TEMP/selected.txt"
+            python3 tests/flow/test_matrix_split.py --only "$RUNNER_TEMP/selected.txt" >> "$GITHUB_OUTPUT"
+            echo "scope=selected" >> "$GITHUB_OUTPUT"
+          else
+            python3 tests/flow/test_matrix_split.py >> "$GITHUB_OUTPUT"
+            echo "scope=all" >> "$GITHUB_OUTPUT"
+          fi
 
   # The CI suites. One definition; the vehicle is what changes between events.
   ci-pipeline:
@@ -718,8 +817,12 @@ jobs:
           # `perf` and `perf-cov` (the release gate) must succeed in the merge
           # queue of a version branch for a pull request from this repository,
           # and are skipped everywhere else (a fork's queued pull request too).
+          # The flow matrix may be a selection only on a pull request
+          # (select-tests); in the merge queue it must hold every file, so a
+          # selection that leaked past the pull request fails here.
           echo "$RESULTS" | jq -e --arg event "$EVENT" --arg perf "$PERF_REQUIRED" '
-            (.docker.result | . == "success" or . == "skipped")
+            (.["flow-test-matrix"].outputs.scope == "all" or $event == "pull_request")
+            and (.docker.result | . == "success" or . == "skipped")
             and (.macos.result | . == "success" or (. == "skipped" and $event != "merge_group"))
             and ([.perf.result, .["perf-cov"].result]
                  | all(. == "success" or (. == "skipped" and $perf != "true")))
