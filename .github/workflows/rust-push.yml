@@ -321,7 +321,7 @@ jobs:
           path: ${{ runner.temp }}/flow-lcov
           merge-multiple: true
       - name: Record the coverage
-        uses: FalkorDB/auryn-test-impact@8db159049833effe8aa233db093a560571b1ec43 # v1.1.0
+        uses: FalkorDB/auryn-test-impact@b66c2adbfd391c26414f377d923f2aa1b1f70cd6 # v1.1.1
         env:
           FLOW_LCOV_DIR: ${{ runner.temp }}/flow-lcov
         with:
