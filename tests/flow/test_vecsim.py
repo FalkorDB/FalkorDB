@@ -173,34 +173,114 @@ class testVecsim():
         self.env.assertEqual(count, 1001)
 
     def test06_validate_arguments(self):
-        # validate arguments
-        # first arugment must be a string
-        # second argument must be a string
-        # third argument must be a positive integer > 0
-        # fourth argument must be a vector
+        # every argument is validated with a message naming the argument,
+        # the expected type and the actual type
+        node_proc = "db.idx.vector.queryNodes"
+        rel_proc  = "db.idx.vector.queryRelationships"
 
-        q = "CALL db.idx.vector.queryNodes($lbl, $attr, $k, vecf32($q))"
+        q = "CALL {proc}($lbl, $attr, $k, $q)"
+        v = [1, 1]
 
-        params = [
-                    {'lbl': 2, 'attr': 'embeddings', 'k': 10, 'q': [1,1]},
-                    {'lbl': 'Person', 'attr':2, 'k': 10, 'q': [1,1]},
-                    {'lbl': 'Person', 'attr': 'embeddings', 'k': '10', 'q': [1,1]},
-                    {'lbl': 'Person', 'attr': 'embeddings', 'k': -10, 'q': [1,1]}]
+        cases = [
+            # label
+            ({'lbl': 2,    'attr': 'embeddings', 'k': 10, 'q': v}, "'label' must be a String, got Integer"),
+            ({'lbl': None, 'attr': 'embeddings', 'k': 10, 'q': v}, "'label' must be a String, got Null"),
+            # attribute
+            ({'lbl': 'Person', 'attr': 2,     'k': 10, 'q': v}, "'attribute' must be a String, got Integer"),
+            ({'lbl': 'Person', 'attr': [1],   'k': 10, 'q': v}, "'attribute' must be a String, got List"),
+            # k
+            ({'lbl': 'Person', 'attr': 'embeddings', 'k': '10', 'q': v}, "'k' must be an Integer, got String"),
+            ({'lbl': 'Person', 'attr': 'embeddings', 'k': 2.0,  'q': v}, "'k' must be an Integer, got Float"),
+            ({'lbl': 'Person', 'attr': 'embeddings', 'k': None, 'q': v}, "'k' must be an Integer, got Null"),
+            ({'lbl': 'Person', 'attr': 'embeddings', 'k': True, 'q': v}, "'k' must be an Integer, got Boolean"),
+            ({'lbl': 'Person', 'attr': 'embeddings', 'k': -10,  'q': v}, "'k' must be between 1 and 2147483647, got -10"),
+            ({'lbl': 'Person', 'attr': 'embeddings', 'k': 0,    'q': v}, "'k' must be between 1 and 2147483647, got 0"),
+            # values above INT_MAX used to wrap around silently
+            ({'lbl': 'Person', 'attr': 'embeddings', 'k': 2**32, 'q': v}, "'k' must be between 1 and 2147483647, got 4294967296"),
+            # query vector, a plain list is not a vector
+            ({'lbl': 'Person', 'attr': 'embeddings', 'k': 10, 'q': v},     "'query' must be a Vectorf32 (use vecf32()), got List"),
+            ({'lbl': 'Person', 'attr': 'embeddings', 'k': 10, 'q': False}, "'query' must be a Vectorf32 (use vecf32()), got Boolean"),
+            ({'lbl': 'Person', 'attr': 'embeddings', 'k': 10, 'q': None},  "'query' must be a Vectorf32 (use vecf32()), got Null"),
+        ]
 
-        for p in params:
-            try:
-                self.graph.ro_query(q, params=p)
-                self.env.assertFalse("Expected query to fail")
-            except Exception as e:
-                self.env.assertContains("Invalid arguments for procedure", str(e))
+        for proc in [node_proc, rel_proc]:
+            for p, msg in cases:
+                try:
+                    self.graph.ro_query(q.format(proc=proc), params=p)
+                    self.env.assertFalse(True, message=f"expected failure for {p}")
+                except ResponseError as e:
+                    self.env.assertEqual(str(e), f"{proc}: {msg}")
 
-        p = {'lbl': 'Person', 'attr': 'embeddings', 'k': 10, 'q': False}
-        q = "CALL db.idx.vector.queryNodes($lbl, $attr, $k, $q)"
+        # wrong number of arguments is rejected before the procedure runs
         try:
-            self.graph.ro_query(q, params=p)
-            self.env.assertFalse("Expected query to fail")
-        except Exception as e:
-            self.env.assertContains("Invalid arguments for procedure", str(e))
+            self.graph.ro_query(f"CALL {node_proc}('Person', 'embeddings', 10)")
+            self.env.assertFalse(True)
+        except ResponseError as e:
+            self.env.assertContains("requires 4 arguments, got 3", str(e))
+
+    def test06b_missing_index(self):
+        v = "vecf32([1,1])"
+        cases = [
+            # unknown label
+            ("db.idx.vector.queryNodes", "Nope", "embeddings",
+             "no vector index found for label 'Nope' on attribute 'embeddings'"),
+            # unknown attribute
+            ("db.idx.vector.queryNodes", "Person", "nope",
+             "no vector index found for label 'Person' on attribute 'nope'"),
+            # existing attribute of another label's index
+            ("db.idx.vector.queryNodes", "Points", "embeddings",
+             "no vector index found for label 'Points' on attribute 'embeddings'"),
+            # unknown relationship type
+            ("db.idx.vector.queryRelationships", "Nope", "embeddings",
+             "no vector index found for relationship type 'Nope' on attribute 'embeddings'"),
+            # existing relationship type, attribute not vector indexed
+            ("db.idx.vector.queryRelationships", "Points", "embedding2",
+             "no vector index found for relationship type 'Points' on attribute 'embedding2'"),
+        ]
+
+        for proc, lbl, attr, msg in cases:
+            try:
+                self.graph.ro_query(f"CALL {proc}('{lbl}', '{attr}', 10, {v})")
+                self.env.assertFalse(True, message=f"expected failure for {lbl}.{attr}")
+            except ResponseError as e:
+                self.env.assertEqual(str(e), f"{proc}: {msg}")
+
+        # attribute exists but is covered by a range index, not a vector index
+        g = Graph(self.conn, "vecsim_missing_idx")
+        g.query("CREATE (:L {name: 'a', e: vecf32([1,1])})")
+        g.query("CREATE INDEX FOR (n:L) ON (n.e)")
+        wait_for_indices_to_sync(g)
+        try:
+            g.ro_query(f"CALL db.idx.vector.queryNodes('L', 'e', 1, {v})")
+            self.env.assertFalse(True)
+        except ResponseError as e:
+            self.env.assertEqual(str(e),
+                "db.idx.vector.queryNodes: no vector index found for label 'L' on attribute 'e'")
+        g.delete()
+
+    def test06c_pending_index(self):
+        # querying an index that's still being populated reports so
+        g = Graph(self.conn, "vecsim_pending_idx")
+        g.query("UNWIND range(0, 200000) AS i CREATE (:L {e: vecf32([i, i])})")
+
+        # MULTI runs the query right after index creation,
+        # before the population thread can finish
+        pipe = self.conn.pipeline(transaction=True)
+        pipe.execute_command("GRAPH.QUERY", g.name,
+            "CREATE VECTOR INDEX FOR (n:L) ON (n.e) OPTIONS {dimension:2, similarityFunction:'euclidean'}")
+        pipe.execute_command("GRAPH.RO_QUERY", g.name,
+            "CALL db.idx.vector.queryNodes('L', 'e', 1, vecf32([1,1])) YIELD node RETURN node")
+        res = pipe.execute(raise_on_error=False)
+
+        self.env.assertTrue(isinstance(res[1], ResponseError))
+        self.env.assertEqual(str(res[1]),
+            "db.idx.vector.queryNodes: the vector index for label 'L' on attribute 'e' is still being built, try again later")
+
+        # once operational, the same query succeeds
+        wait_for_indices_to_sync(g)
+        res = g.ro_query("CALL db.idx.vector.queryNodes('L', 'e', 1, vecf32([1,1])) YIELD node RETURN count(node)")
+        self.env.assertEqual(res.result_set[0][0], 1)
+        g.delete()
 
     def test07_mismatch_vector_dim(self):
         # try to query a vector index using a query vector with mismatched dimension
@@ -326,7 +406,7 @@ class testVectorSimilarityFunctionIP():
         g = Graph(self.conn, name)
         g.create_node_vector_index("P", "e", dim=4, similarity_function=sim)
         # the index is populated asynchronously; queryNodes rejects a pending
-        # index ("Invalid arguments"), so wait until it's operational
+        # index ("still being built"), so wait until it's operational
         wait_for_indices_to_sync(g)
         g.query("CREATE (:P {n:'near', e: vecf32([0.2,0,0,0])}), "
                 "       (:P {n:'big',  e: vecf32([5,5,0,0])})")
