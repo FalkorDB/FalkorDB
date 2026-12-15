@@ -146,6 +146,14 @@ class testQueryMemoryLimit():
                 except ResponseError as e:
                     assert "Query's mem consumption exceeded capacity" in str(e)
 
+            # the list fits, the copy reverse() makes of it does not
+            assert g.query("RETURN size(range(1, 60000))").result_set == [[60000]]
+            try:
+                g.query("RETURN size(reverse(range(1, 60000)))")
+                assert False, "the reversed copy should exceed the limit"
+            except ResponseError as e:
+                assert "Query's mem consumption exceeded capacity" in str(e)
+
             # a list that fits is built, and UNWIND streams a range without
             # building its list
             assert g.query("RETURN size(range(1, 1000))").result_set == [[1000]]
