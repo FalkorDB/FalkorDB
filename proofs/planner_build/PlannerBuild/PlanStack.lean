@@ -10,7 +10,7 @@
 | `Ex` | a `Filter`'s predicate as `split_filters` reads it: `And`, `Or`, anything else |
 | `K` | what `optimizer_depth_bound` reads of an operator: `Filter` (with `split_filters` of its predicate), `blocks_filters` (push_filters_down.rs), `CartesianProduct`, other |
 | `PT` | `DynTree<IR>`, with only its `K` kept per node |
-| `PB` | `PathBound` (`levels`, `splits`, `places`); `PB.total`, `PB.max` its two methods |
+| `PB` | `PathBound` (`levels`, `splits`, `places`, `nesting`); `PB.total`, `PB.max`, `PB.filter` its methods |
 | `PT.size` | `plan.len()` (node count) |
 | `PT.height` | orx-tree `height()` (edges on the longest root-to-leaf path; a leaf is 0) |
 | `PT.path`, `PT.bound` | `optimizer_depth_bound`: its pre-order / reverse fold in recursive form, each subtree's `PathBound` folded into its parent with `max`; the bound is the root's `total()` |
@@ -102,27 +102,48 @@ structure PB where
   levels : Nat
   splits : Nat
   places : Nat
+  nesting : Nat
 
 /-- `PathBound::default()`. -/
-def PB.zero : PB := ⟨0, 0, 0⟩
+def PB.zero : PB := ⟨0, 0, 0, 0⟩
 
--- RUST graph/src/planner/mod.rs `PathBound::total` [PROVEN] PlanStack.PB.total: PB.total_le_splits, PB.total_le_places, PB.levels_le_total
+-- RUST graph/src/planner/mod.rs `PathBound::total` [PROVEN] PlanStack.PB.total: PB.total_le_splits, PB.total_le_places (splits <= places, which every path keeps: PT.path_wf), PB.levels_le_total
 /-- `PathBound::total`. -/
-def PB.total (p : PB) : Nat := p.levels + min p.splits p.places
+def PB.total (p : PB) : Nat := p.levels + p.splits
 
 -- RUST graph/src/planner/mod.rs `PathBound::max` [PROVEN] PlanStack.PB.max: PB.max_comm, PB.max_assoc (the fold order of optimizer_depth_bound does not matter), PB.max_zero
 /-- `PathBound::max`. -/
 def PB.max (a b : PB) : PB :=
-  ⟨Max.max a.levels b.levels, Max.max a.splits b.splits, Max.max a.places b.places⟩
+  ⟨Max.max a.levels b.levels, Max.max a.splits b.splits, Max.max a.places b.places,
+    Max.max a.nesting b.nesting⟩
+
+-- RUST graph/src/planner/mod.rs `PathBound::filter` [PROVEN] PlanStack.PB.filter: PB.filter_wf (split-off filters never exceed the places below: splits <= places kept), PB.filter_levels_nesting (levels + nesting unchanged: nesting only turns into levels), PB.filter_nested_le (at most 3 levels per filter part)
+/-- `PathBound::filter`: a `Filter` that can be split into `f` filters on top of the path. -/
+def PB.filter (p : PB) (f : Nat) : PB :=
+  let nested := min p.nesting (levelsPerCpBranch * f)
+  ⟨p.levels + nested, min (p.splits + (f - 1)) p.places, p.places, p.nesting - nested⟩
 
 theorem PB.levels_le_total (p : PB) : p.levels ≤ p.total := by unfold PB.total; omega
 theorem PB.total_le_splits (p : PB) : p.total ≤ p.levels + p.splits := by unfold PB.total; omega
-theorem PB.total_le_places (p : PB) : p.total ≤ p.levels + p.places := by unfold PB.total; omega
+theorem PB.total_le_places (p : PB) (h : p.splits ≤ p.places) : p.total ≤ p.levels + p.places := by
+  unfold PB.total; omega
+
+theorem PB.filter_wf (p : PB) (f : Nat) : (p.filter f).splits ≤ (p.filter f).places := by
+  unfold PB.filter; simp only; omega
+theorem PB.filter_levels_nesting (p : PB) (f : Nat) :
+    (p.filter f).levels + (p.filter f).nesting = p.levels + p.nesting := by
+  unfold PB.filter; simp only; omega
+theorem PB.filter_nested_le (p : PB) (f : Nat) :
+    (p.filter f).levels ≤ p.levels + levelsPerCpBranch * f := by
+  unfold PB.filter; simp only; omega
 
 theorem PB.max_comm (a b : PB) : a.max b = b.max a := by
   unfold PB.max; congr 1 <;> omega
 theorem PB.max_assoc (a b c : PB) : (a.max b).max c = a.max (b.max c) := by
   unfold PB.max; congr 1 <;> simp only <;> omega
+theorem PB.max_wf (a b : PB) (ha : a.splits ≤ a.places) (hb : b.splits ≤ b.places) :
+    (a.max b).splits ≤ (a.max b).places := by
+  unfold PB.max; simp only; omega
 theorem PB.max_zero (a : PB) : a.max PB.zero = a := by
   cases a; unfold PB.max PB.zero; congr 1 <;> simp only <;> omega
 
@@ -131,13 +152,14 @@ theorem PB.max_zero (a : PB) : a.max PB.zero = a := by
 def step (k : K) (n : Nat) (below : PB) : PB :=
   let p : PB := if n = 0 then below else { below with levels := below.levels + 1 }
   match k with
-  | .filter s => { p with splits := p.splits + (s - 1) }
-  | .block => ⟨p.total, 0, 0⟩
-  | .cp => ⟨p.levels + levelsPerCpBranch * n, p.splits, p.places + (1 + levelsPerCpBranch * n)⟩
+  | .filter s => p.filter s
+  | .block => ⟨p.total, 0, 0, 0⟩
+  | .cp => { p with places := p.places + (1 + levelsPerCpBranch * n),
+                    nesting := p.nesting + levelsPerCpBranch * n }
   | .other => { p with places := p.places + 1 }
 
 mutual
--- RUST graph/src/planner/mod.rs `optimizer_depth_bound` [PROVEN] PlanStack.PT.bound/PT.path (recursive form of the pre-order/reverse fold: step per node, PB.max over children, root's PB.total): height_le_bound, bound_filter_leaf_capped, bound_filter_over_block, filterChain_bound, bound_noCP (no CartesianProduct, no split Filter: = height), bound_le_size (bound+4 <= 4*len + Filter allowance), bound_le_size8 (bound+7 <= 8*len), bound_cp_leaves (CP of n leaves: 1+3n)
+-- RUST graph/src/planner/mod.rs `optimizer_depth_bound` [PROVEN] PlanStack.PT.bound/PT.path (recursive form of the pre-order/reverse fold: step per node, PB.max over children, root's PB.total): height_le_bound, bound_filter_leaf_capped, bound_filter_over_block, filterChain_bound, bound_noCP (no CartesianProduct, no split Filter: = height), bound_le_size (bound+4 <= 4*len + Filter allowance), bound_le_size8 (bound+7 <= 8*len), bound_le_growth, PT.path_wf, bound_cp_leaves (CP of n leaves, no filter: 1), bound_filter_cp_leaves (s-conjunct Filter over it: 2+3*min(n,s)), bound_filter_over_block_cp
 /-- The `PathBound` `optimizer_depth_bound` computes for a subtree. -/
 def PT.path : PT → PB
   | .node k cs => step k cs.length (PT.pathL cs)
@@ -151,6 +173,8 @@ def PT.bound (t : PT) : Nat := t.path.total
 
 /-- `MAX_PLAN_DEPTH`. -/
 def maxPlanDepth : Nat := 10000
+/-- `MAX_GROWTH`: `2 * (1 + LEVELS_PER_CP_BRANCH)`. -/
+def maxGrowth : Nat := 2 * (1 + levelsPerCpBranch)
 /-- `SHALLOW_PLAN`. -/
 def shallowPlan (instr : Bool) : Nat := if instr then 32 else 128
 /-- `STACK_PER_LEVEL`. -/
@@ -176,7 +200,7 @@ def planStack (instr : Bool) (t : PT) : Option Nat :=
 
 /-- `with_optimizer_stack`: the stack it reserves. -/
 def optStack (instr : Bool) (t : PT) : Option Nat :=
-  if t.size ≤ shallowPlan instr then none
+  if t.size * maxGrowth ≤ shallowPlan instr then none
   else if t.bound ≤ shallowPlan instr then none
   else some (stackSizeFor instr t.bound)
 
@@ -209,7 +233,7 @@ theorem withPlanStack_eq {R : Type} (instr : Bool) (t : PT) (f : Unit → R) :
     withPlanStack instr t f = f () := by
   unfold withPlanStack runOn grow; split <;> rfl
 
--- RUST graph/src/planner/mod.rs `with_optimizer_stack` [PROVEN] PlanStack.withOptimizerStack/optStack: withOptimizerStack_eq (result = f()), optStack_spec (after check_depth: base + bound*per-level >= what the height needs)
+-- RUST graph/src/planner/mod.rs `with_optimizer_stack` [PROVEN] PlanStack.withOptimizerStack/optStack: withOptimizerStack_eq (result = f()), optStack_spec (after check_depth: base + bound*per-level >= what the height needs), optStack_none_iff (the len()*MAX_GROWTH shortcut is sound, via bound_le_growth)
 theorem withOptimizerStack_eq {R : Type} (instr : Bool) (t : PT) (f : Unit → R) :
     withOptimizerStack instr t f = f () := by
   unfold withOptimizerStack runOn grow; split <;> rfl
@@ -245,10 +269,25 @@ theorem PT.sizeL_ge_length : ∀ l : List PT, l.length ≤ PT.sizeL l
 theorem step_levels (k : K) (n : Nat) (b : PB) (hn : 1 ≤ n) :
     b.levels + 1 ≤ (step k n b).levels := by
   have : n ≠ 0 := by omega
-  cases k <;> simp [step, this, PB.total] <;> omega
+  cases k <;> simp [step, this, PB.total, PB.filter] <;> omega
 
 theorem step_leaf_levels (k : K) : (step k 0 PB.zero).levels = 0 := by
-  cases k <;> simp [step, PB.zero, PB.total]
+  cases k <;> simp [step, PB.zero, PB.total, PB.filter]
+
+theorem step_wf (k : K) (n : Nat) (b : PB) (h : b.splits ≤ b.places) :
+    (step k n b).splits ≤ (step k n b).places := by
+  cases k
+  · exact PB.filter_wf _ _
+  all_goals (by_cases hn : n = 0 <;> simp [step, hn] <;> omega)
+
+mutual
+/-- Every path keeps `splits ≤ places`: split-off filters only land on places below. -/
+theorem PT.path_wf : ∀ t : PT, t.path.splits ≤ t.path.places
+  | .node k cs => step_wf k cs.length _ (PT.pathL_wf cs)
+theorem PT.pathL_wf : ∀ l : List PT, (PT.pathL l).splits ≤ (PT.pathL l).places
+  | [] => by simp [PT.pathL, PB.zero]
+  | c :: cs => PB.max_wf _ _ (PT.path_wf c) (PT.pathL_wf cs)
+end
 
 mutual
 theorem PT.height_le_levels : ∀ t : PT, t.height ≤ t.path.levels
@@ -282,30 +321,32 @@ def PT.noCPL : List PT → Prop
   | c :: cs => PT.noCP c ∧ PT.noCPL cs
 end
 
-theorem step_noCP (k : K) (n : Nat) (b : PB) (hk : K.noCP k) (hs : b.splits = 0) :
+theorem step_noCP (k : K) (n : Nat) (b : PB) (hk : K.noCP k) (hs : b.splits = 0)
+    (hz : b.nesting = 0) :
     (step k n b).levels = (if n = 0 then b.levels else b.levels + 1) ∧
-      (step k n b).splits = 0 := by
+      (step k n b).splits = 0 ∧ (step k n b).nesting = 0 := by
   cases k with
   | cp => exact absurd hk id
   | filter s =>
     simp only [K.noCP] at hk
-    by_cases hn : n = 0 <;> simp [step, hn, hs] <;> omega
+    by_cases hn : n = 0 <;> simp [step, hn, hs, hz, PB.filter] <;> omega
   | block => by_cases hn : n = 0 <;> simp [step, hn, hs, PB.total]
-  | other => by_cases hn : n = 0 <;> simp [step, hn, hs]
+  | other => by_cases hn : n = 0 <;> simp [step, hn, hs, hz]
 
 mutual
-theorem PT.path_noCP : ∀ t : PT, t.noCP → t.path.levels = t.height ∧ t.path.splits = 0
+theorem PT.path_noCP : ∀ t : PT, t.noCP →
+    t.path.levels = t.height ∧ t.path.splits = 0 ∧ t.path.nesting = 0
   | .node k [], h => by
-    have := step_noCP k 0 PB.zero h.1 rfl
+    have := step_noCP k 0 PB.zero h.1 rfl rfl
     simp only [PT.path, PT.pathL, List.length_nil, PT.height] at *
     simp [PB.zero] at this; exact this
   | .node k (c :: cs), h => by
     have hl := PT.pathL_noCP (c :: cs) h.2
-    have := step_noCP k (c :: cs).length (PT.pathL (c :: cs)) h.1 hl.2
+    have := step_noCP k (c :: cs).length (PT.pathL (c :: cs)) h.1 hl.2.1 hl.2.2
     simp only [PT.path, PT.height, List.length_cons] at *
     simp at this; omega
 theorem PT.pathL_noCP : ∀ l : List PT, PT.noCPL l →
-    (PT.pathL l).levels = PT.heightL l ∧ (PT.pathL l).splits = 0
+    (PT.pathL l).levels = PT.heightL l ∧ (PT.pathL l).splits = 0 ∧ (PT.pathL l).nesting = 0
   | [], _ => by simp [PT.pathL, PT.heightL, PB.zero]
   | c :: cs, h => by
     have h1 := PT.path_noCP c h.1; have h2 := PT.pathL_noCP cs h.2
@@ -333,17 +374,19 @@ def PT.fxSumL : List PT → Nat
 end
 
 theorem step_inv4 (k : K) (n : Nat) (b : PB) (hn : 1 ≤ n) :
-    (step k n b).levels + (step k n b).splits ≤
-      b.levels + b.splits + 1 + levelsPerCpBranch * n + K.fx k := by
+    (step k n b).levels + (step k n b).splits + (step k n b).nesting ≤
+      b.levels + b.splits + b.nesting + 1 + levelsPerCpBranch * n + K.fx k := by
   have : n ≠ 0 := by omega
-  cases k <;> simp [step, this, PB.total, K.fx] <;> omega
+  cases k <;> simp [step, this, PB.total, K.fx, PB.filter] <;> omega
 
 theorem step_leaf_inv4 (k : K) :
-    (step k 0 PB.zero).levels + (step k 0 PB.zero).splits ≤ K.fx k := by
-  cases k <;> simp [step, PB.zero, PB.total, K.fx]
+    (step k 0 PB.zero).levels + (step k 0 PB.zero).splits + (step k 0 PB.zero).nesting
+      ≤ K.fx k := by
+  cases k <;> simp [step, PB.zero, PB.total, K.fx, PB.filter, levelsPerCpBranch] <;> omega
 
 mutual
-theorem PT.inv4 : ∀ t : PT, t.path.levels + t.path.splits + 4 ≤ 4 * t.size + t.fxSum
+theorem PT.inv4 : ∀ t : PT,
+    t.path.levels + t.path.splits + t.path.nesting + 4 ≤ 4 * t.size + t.fxSum
   | .node k [] => by
     have := step_leaf_inv4 k
     simp only [PT.path, PT.pathL, List.length_nil, PT.size, PT.sizeL, PT.fxSum, PT.fxSumL]
@@ -355,7 +398,8 @@ theorem PT.inv4 : ∀ t : PT, t.path.levels + t.path.splits + 4 ≤ 4 * t.size +
     simp only [List.length_cons] at *
     omega
 theorem PT.inv4L : ∀ l : List PT,
-    (PT.pathL l).levels + (PT.pathL l).splits + 4 * l.length ≤ 4 * PT.sizeL l + PT.fxSumL l
+    (PT.pathL l).levels + (PT.pathL l).splits + (PT.pathL l).nesting + 4 * l.length ≤
+      4 * PT.sizeL l + PT.fxSumL l
   | [] => by simp [PT.pathL, PT.sizeL, PT.fxSumL, PB.zero]
   | c :: cs => by
     have h1 := PT.inv4 c; have h2 := PT.inv4L cs
@@ -369,29 +413,31 @@ theorem PT.bound_le_size (t : PT) : t.bound + 4 ≤ 4 * t.size + t.fxSum := by
   have := PT.inv4 t; have := PB.total_le_splits t.path
   unfold PT.bound; omega
 
-theorem step_inv8 (k : K) (n : Nat) (b : PB) (hn : 1 ≤ n) :
-    (step k n b).levels + (step k n b).places ≤ b.levels + b.places + 2 + 6 * n := by
+theorem step_inv8 (k : K) (n : Nat) (b : PB) (hn : 1 ≤ n) (hw : b.splits ≤ b.places) :
+    (step k n b).levels + (step k n b).places + (step k n b).nesting ≤
+      b.levels + b.places + b.nesting + 2 + 6 * n := by
   have : n ≠ 0 := by omega
-  cases k <;> simp [step, this, PB.total, levelsPerCpBranch] <;> omega
+  cases k <;> simp [step, this, PB.total, PB.filter, levelsPerCpBranch] <;> omega
 
 theorem step_leaf_inv8 (k : K) :
-    (step k 0 PB.zero).levels + (step k 0 PB.zero).places ≤ 1 := by
-  cases k <;> simp [step, PB.zero, PB.total]
+    (step k 0 PB.zero).levels + (step k 0 PB.zero).places + (step k 0 PB.zero).nesting ≤ 1 := by
+  cases k <;> simp [step, PB.zero, PB.total, PB.filter, levelsPerCpBranch]
 
 mutual
-theorem PT.inv8 : ∀ t : PT, t.path.levels + t.path.places + 7 ≤ 8 * t.size
+theorem PT.inv8 : ∀ t : PT, t.path.levels + t.path.places + t.path.nesting + 7 ≤ 8 * t.size
   | .node k [] => by
     have := step_leaf_inv8 k
     simp only [PT.path, PT.pathL, List.length_nil, PT.size, PT.sizeL]
     omega
   | .node k (c :: cs) => by
     have h1 := PT.inv8L (c :: cs)
-    have h2 := step_inv8 k (c :: cs).length (PT.pathL (c :: cs)) (by simp)
+    have h2 := step_inv8 k (c :: cs).length (PT.pathL (c :: cs)) (by simp) (PT.pathL_wf _)
     simp only [PT.path, PT.size] at *
     simp only [List.length_cons] at *
     omega
 theorem PT.inv8L : ∀ l : List PT,
-    (PT.pathL l).levels + (PT.pathL l).places + 7 * l.length ≤ 8 * PT.sizeL l
+    (PT.pathL l).levels + (PT.pathL l).places + (PT.pathL l).nesting + 7 * l.length ≤
+      8 * PT.sizeL l
   | [] => by simp [PT.pathL, PT.sizeL, PB.zero]
   | c :: cs => by
     have h1 := PT.inv8 c; have h2 := PT.inv8L cs
@@ -402,24 +448,46 @@ end
 /-- Split-off filters only land on places on the path (`total` caps them), so however many
 conjuncts its filters have, the bound stays within 8 levels per node. -/
 theorem PT.bound_le_size8 (t : PT) : t.bound + 7 ≤ 8 * t.size := by
-  have := PT.inv8 t; have := PB.total_le_places t.path
+  have := PT.inv8 t; have := PB.total_le_places t.path (PT.path_wf t)
   unfold PT.bound; omega
 
-theorem pathL_leaves (m : Nat) :
-    PT.pathL (List.replicate (m + 1) (.node .other [])) = ⟨0, 0, 1⟩ := by
-  induction m with
-  | zero => simp [List.replicate, PT.pathL, PT.path, step, PB.max, PB.zero]
+/-- `MAX_GROWTH` is a per-node bound: the bound is at most `MAX_GROWTH` levels per node. -/
+theorem PT.bound_le_growth (t : PT) : t.bound ≤ t.size * maxGrowth := by
+  have := PT.bound_le_size8 t; unfold maxGrowth levelsPerCpBranch; omega
+
+/-- `Argument` leaves (`blocks_filters`), as in the unit tests' `wide_plan`. -/
+theorem pathL_leaves (n : Nat) :
+    PT.pathL (List.replicate n (.node .block [])) = PB.zero := by
+  induction n with
+  | zero => rfl
   | succ m ih =>
     rw [List.replicate_succ, PT.pathL, ih]
-    simp [PT.path, PT.pathL, step, PB.max, PB.zero]
+    simp [PT.path, PT.pathL, step, PB.max, PB.zero, PB.total]
 
-/-- A `CartesianProduct` of `n ≥ 1` leaves: `1 + 3n` (the unit test's `height + 3 * n`). -/
-theorem bound_cp_leaves (n : Nat) (h : 0 < n) :
-    (PT.node .cp (List.replicate n (.node .other []))).bound = 1 + 3 * n := by
+/-- `wide_plan(CartesianProduct, n)`: a product of `n` `Argument` leaves. -/
+def cpLeaves (n : Nat) : PT := PT.node .cp (List.replicate n (.node .block []))
+
+/-- A `CartesianProduct` of `n ≥ 1` leaves with no filter above stays as flat as it is:
+bound 1 (the unit test `a_cartesian_product_grows_only_by_the_conjuncts_above_it`). -/
+theorem bound_cp_leaves (n : Nat) (h : 0 < n) : (cpLeaves n).bound = 1 := by
   obtain ⟨m, rfl⟩ : ∃ m, n = m + 1 := ⟨n - 1, by omega⟩
-  simp only [PT.bound, PT.path, pathL_leaves, step, List.length_replicate, PB.total,
-    levelsPerCpBranch]
-  simp
+  simp [cpLeaves, PT.bound, PT.path, pathL_leaves, step, PB.total, PB.zero]
+
+/-- A `Filter` of `s` conjuncts over a product of `n` leaves: each conjunct can nest at
+most 3 levels of branches, and the `s - 1` split-off filters land on at most the product's
+`1 + 3n` places (`filtered(1, wide)` is `2 + 3`). -/
+theorem bound_filter_cp_leaves (n s : Nat) (h : 0 < n) :
+    (PT.node (.filter s) [cpLeaves n]).bound = 2 + 3 * min n s + min (s - 1) (1 + 3 * n) := by
+  obtain ⟨m, rfl⟩ : ∃ m, n = m + 1 := ⟨n - 1, by omega⟩
+  simp [cpLeaves, PT.bound, PT.path, PT.pathL, pathL_leaves, step, PB.total, PB.zero,
+    PB.filter, PB.max, levelsPerCpBranch]
+
+/-- A `Filter` above a `Project` above the product never reaches it: bound 3. -/
+theorem bound_filter_over_block_cp (n s : Nat) (h : 0 < n) :
+    (PT.node (.filter s) [PT.node .block [cpLeaves n]]).bound = 3 := by
+  obtain ⟨m, rfl⟩ : ∃ m, n = m + 1 := ⟨n - 1, by omega⟩
+  simp [cpLeaves, PT.bound, PT.path, PT.pathL, pathL_leaves, step, PB.total, PB.zero,
+    PB.filter, PB.max]
 
 /-- An `And` of 10002 plain conjuncts. -/
 def bigAnd : Ex := Ex.and (List.replicate 10002 .other)
@@ -431,12 +499,12 @@ def filterChain : Nat → PT
   | 0 => PT.node .other []
   | k + 1 => PT.node (.filter bigAnd.split) [filterChain k]
 
-theorem filterChain_path : ∀ k, (filterChain k).path = ⟨k, 10001 * k, 1⟩
+theorem filterChain_path : ∀ k, (filterChain k).path = ⟨k, min k 1, 1, 0⟩
   | 0 => by simp [filterChain, PT.path, PT.pathL, step, PB.zero]
   | k + 1 => by
     have ih := filterChain_path k
     simp only [filterChain, PT.path, PT.pathL, bigAnd_split, ih, PB.max_zero]
-    simp [step]; omega
+    simp [step, PB.filter]
 
 /-- Filters that meet are merged and can only land on the places below them: however many
 filters over 10002-conjunct `And`s are stacked over a scan, each adds one level and the
@@ -453,14 +521,14 @@ theorem filterChain_size : ∀ k, (filterChain k).size = k + 1
 theorem bound_filter_leaf_capped :
     (PT.node (.filter bigAnd.split) [PT.node .other []]).bound
       = 2 := by
-  simp [PT.bound, PT.path, PT.pathL, bigAnd_split, step, PB.max, PB.zero, PB.total]
+  simp [PT.bound, PT.path, PT.pathL, bigAnd_split, step, PB.max, PB.zero, PB.total, PB.filter]
 
 /-- A `blocks_filters` operator settles the path below it: a `Filter` over a 10002-conjunct
 `And` above a `Project` has no place to split into and adds just its own level. -/
 theorem bound_filter_over_block :
     (PT.node (.filter bigAnd.split)
       [PT.node .block [PT.node .other []]]).bound = 2 := by
-  simp [PT.bound, PT.path, PT.pathL, bigAnd_split, step, PB.max, PB.zero, PB.total]
+  simp [PT.bound, PT.path, PT.pathL, bigAnd_split, step, PB.max, PB.zero, PB.total, PB.filter]
 
 /-! ## `Planner::check_depth` / `check_height` -/
 
@@ -531,6 +599,16 @@ theorem planStack_spec (instr : Bool) (t : PT) (n : Nat) (h : planStack instr t 
       simp only [Option.some.injEq] at h; subst h
       exact ⟨by omega, stackSizeFor_exact instr _ ((checkHeight_ok_iff t).1 hc)⟩
 
+/-- `with_optimizer_stack`'s `len() * MAX_GROWTH` shortcut is sound: it runs `f` on the
+caller's stack exactly when the optimizer bound is within `SHALLOW_PLAN`. -/
+theorem optStack_none_iff (instr : Bool) (t : PT) :
+    optStack instr t = none ↔ t.bound ≤ shallowPlan instr := by
+  have := PT.bound_le_growth t
+  unfold optStack
+  by_cases h1 : t.size * maxGrowth ≤ shallowPlan instr
+  · simp [h1]; omega
+  · by_cases h2 : t.bound ≤ shallowPlan instr <;> simp [h1, h2]
+
 /-- `with_optimizer_stack` reserves a stack only when the optimizer bound exceeds
 `SHALLOW_PLAN`, and for a plan `check_depth` accepts, the base plus the per-level share for
 every level the optimizer can build, so at least what the plan's own height needs. -/
@@ -546,8 +624,7 @@ theorem optStack_spec (instr : Bool) (t : PT) (n : Nat) (h : optStack instr t = 
     · simp at h
     · next h2 =>
       simp only [Option.some.injEq] at h; subst h
-      have he := stackSizeFor_exact instr _
-        ((checkDepth_ok_iff_walked instr t (by omega)).1 hc)
+      have he := stackSizeFor_exact instr _ ((checkDepth_ok_iff instr t).1 hc)
       have := Nat.mul_le_mul_right (stackPerLevel instr) (PT.height_le_bound t)
       exact ⟨by omega, he, by omega⟩
 
