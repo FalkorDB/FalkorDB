@@ -197,3 +197,11 @@ pub fn init_index_support() {
     // Err only if already initialised, which is what a second call wants.
     let _ = init_thread_pool(1);
 }
+
+/// The memory limit both harnesses give a query, well under libFuzzer's 2048 MB.
+///
+/// Without one, a valid query such as `RETURN range(0, 888888881)` asks for
+/// gigabytes in one allocation and ends the run. The harnesses do not count what
+/// a query has allocated already, so this only refuses a single allocation that
+/// is over the limit on its own.
+pub const QUERY_MEM_CAPACITY: i64 = 256 * 1024 * 1024;
