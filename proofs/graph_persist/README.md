@@ -28,7 +28,7 @@ It holds under any destination key name, which is what `RENAME` and `GRAPH.COPY`
 
 The leaves are proven separately:
 
-- `decOne_encode`: every scalar property value comes back as itself, with the bytes after it untouched. That covers null, bool, int, float (bit for bit), string (including interned strings), point, datetime, date, time and duration;
+- `decOne_encode`: every scalar property value comes back as itself, with the bytes after it untouched. That covers null, bool, int, float (bit for bit), string (an interned string is never empty: `string_pool::intern` leaves `""` unpooled, so it is written and read back as a plain string), point, datetime, date, time and duration;
 - `roaring_roundtrip`: the deleted-id bitmap round-trips;
 - `stripNul_nulTerm`: NUL-terminated strings round-trip.
 
@@ -150,13 +150,13 @@ Recorded but not bugs:
 | `RedisType/Uuid.lean` | `uuid_v4` and virtual-key names |
 | `RedisType/VKeys.lean` | Virtual keys on save, `graph_rdb_save`, the stale-key sweeps |
 | `RedisType/Load.lean` | `graph_rdb_load`, placeholders, `finalize_pending_graphs`, `CACHE_SIZE` on load |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 The project has no Lake dependencies.
 
 ## Coverage
 
-`COVERAGE.tsv` has 63 rows: `redis_type.rs` (27), `graphblas/serialization.rs` (16), the decoder (9), the encoder (7), `graph.rs` (4).
+The project has 63 coverage rows: `redis_type.rs` (27), `graphblas/serialization.rs` (16), the decoder (9), the encoder (7), `graph.rs` (4).
 
 | Bucket | Rows |
 |---|---|
@@ -169,7 +169,7 @@ The project has no Lake dependencies.
 ## What the model does not cover
 
 - **GraphBLAS matrix and tensor (de)serialisation** and RediSearch index creation are trusted (hypotheses or AXIOMATISED).
-- **List and vector property values** are checked by evaluating round trips on nested samples (`#guard_msgs`), not proven; the decoder proof (`decV`) covers scalars. The nesting cap is proven in `value_math` (`stored_roundtrip`).
+- **List and vector property values** are checked by evaluating round trips on nested samples (`#guard_msgs`), not proven; the decoder proof (`decV`) covers scalars. The model's `Val.decode` refuses array nesting beyond `MAX_VALUE_NESTING` = 4096 and reads a vector as one BYTES word (`dim as u32`, then the f32 components, little-endian; the buffer must be exactly `4 + 4 * dim` bytes), pinned by `#guard`s and `encode_vector_one_bytes_word`. The nesting cap is proven in `value_math` (`stored_roundtrip`).
 - **Floats** are bit patterns; no IEEE reasoning is needed or done.
 - **`MvccGraph` concurrency** is not modelled.
 - **Hostile or malformed RDB payloads** beyond truncation were not attempted.
@@ -186,7 +186,7 @@ bash proofs/coverage.sh                  # repo-wide coverage report
 
 **When you change `src/serializers/encoder/mod.rs`, `src/serializers/decoder/mod.rs`, `src/redis_type.rs`, `graphblas/serialization.rs`, `AttributeStore::encode_with_range`/`decode_with_count`, the value codec in `value.rs`, or `build_composite_key`:**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model to match.
 3. Re-run the build.
 

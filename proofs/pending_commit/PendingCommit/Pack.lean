@@ -117,6 +117,7 @@ structure HInv (H : Heap) (refs : List Nat) : Prop where
   cover : ∀ i, i < H.heap.length ↔ (i ∈ refs ∨ i ∈ H.free)
   holes : ∀ i ∈ H.free, H.heap.getD i .null = .null
 
+-- RUST graph/src/graph/attribute_store.rs `PackedAttr::heap_index` [PROVEN] Pack.heapIndex_le32
 theorem heapIndex_le32 (i : Nat) (h : i < 2 ^ 32) : heapIndex (le32 (BitVec.ofNat 32 i) ++ zeros 4) = i := by
   simp only [heapIndex, zeros]
   have : (le32 (BitVec.ofNat 32 i) ++ List.replicate 4 0).take 4 = le32 (BitVec.ofNat 32 i) := by
@@ -135,6 +136,8 @@ theorem getD_append_lt {l : List V} {j : Nat} (h : j < l.length) (v : V) : (l ++
 /-- The heap index `pack_value` hands an out-of-line value. -/
 def newIdx (H : Heap) : Nat := match H.free with | i :: _ => i | [] => H.heap.length
 
+-- RUST graph/src/graph/attribute_store.rs `Block::pack_value` [PROVEN] Pack.pack_unpack, Pack.pack_hinv
+-- RUST graph/src/graph/attribute_store.rs `Block::unpack` [PROVEN] Pack.pack_unpack, le64_roundtrip, le32_roundtrip
 /-- **`pack_unpack`**: unpacking what `pack_value` produced gives the value back,
 and heap cells referenced by other live entries are untouched. Needs the heap
 to stay within `u32` indices (`(heap.len() - 1) as u32`, :458). -/
@@ -220,6 +223,7 @@ theorem pack_hinv (H : Heap) (refs : List Nat) (hI : HInv H refs) (o : Nat) :
 `Null` and `i` goes on the free list. -/
 def release (H : Heap) (i : Nat) : Heap := ⟨H.heap.set i .null, i :: H.free⟩
 
+-- RUST graph/src/graph/attribute_store.rs `Block::release_heap_value` [PROVEN] Pack.release_hinv
 theorem release_hinv (H : Heap) (refs : List Nat) (hI : HInv H refs) (i : Nat) (hi : i ∈ refs) :
     HInv (release H i) (refs.erase i) ∧
       ∀ j ∈ refs.erase i, (release H i).heap.getD j .null = H.heap.getD j .null := by
@@ -258,6 +262,7 @@ theorem erase_sublist_refs {refs : List Nat} (hnd : refs.Nodup) {i : Nat} {xs : 
   rw [List.Nodup.mem_erase_iff hnd]
   exact ⟨fun e => (List.nodup_cons.1 hx).1 (e ▸ hxm), h x (by simp [hxm])⟩
 
+-- RUST graph/src/graph/attribute_store.rs `Block::release_span_values` [PROVEN] Pack.releaseSpan_hinv
 /-- **`releaseSpan_hinv`**: releasing a span's (distinct) heap entries keeps
 `HInv` with those references dropped and the rest untouched. -/
 theorem releaseSpan_hinv : ∀ (span : List Nat) (H : Heap) (refs : List Nat), HInv H refs →
@@ -285,6 +290,7 @@ theorem releaseSpan_hinv : ∀ (span : List Nat) (H : Heap) (refs : List Nat), H
 def store (arena : List PA) (index : Nat) (e : PA) : List PA :=
   if index = arena.length then arena ++ [e] else arena.set index e
 
+-- RUST graph/src/graph/attribute_store.rs `Block::store_packed_value` [PROVEN] Pack.store_get
 theorem store_get (arena : List PA) (index : Nat) (e : PA) (h : index ≤ arena.length) (j : Nat) :
     (store arena index e)[j]? = (if j = index then some e else arena[j]?) ∧
       (store arena index e).length = max arena.length (index + 1) := by
@@ -396,6 +402,7 @@ theorem foldl_cost (sizeV : Nat) (amort : V → Nat) (H : Heap) : ∀ (es : List
     · simp [heapCost, h]; omega
     · simp [heapCost, h]
 
+-- RUST graph/src/graph/attribute_store.rs `SpanRef::heap_bytes` [PROVEN] Pack.heapBytes_eq
 /-- **`heapBytes_eq`**: an entity's bytes are its 12-byte entries plus, for each
 heap entry, one `Value` slot and the value's amortized payload. -/
 theorem heapBytes_eq (sizeV : Nat) (amort : V → Nat) (H : Heap) (es : List (Tag × Nat)) :

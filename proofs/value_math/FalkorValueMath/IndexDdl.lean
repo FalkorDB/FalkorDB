@@ -55,6 +55,7 @@ variable (D : DdlOps F G E O B)
 
 def RO : String := "graph.RO_QUERY is to be executed only on read-only queries"
 
+-- RUST graph/src/runtime/index_ddl.rs `emit_effect` [PROVEN] IndexDdl emit: emit_off, emit_counts, emit_frame, emit_buffer_created_on_error
 /-- `emit_effect` (:116). -/
 def emit (s : St G B) (create : Bool) (opts : Option (V F)) : Option String × St G B :=
   if !s.buildEffects then (none, s) else
@@ -80,6 +81,7 @@ def prep (options : Option E) : Except String (Option (V F) × Option O) :=
 
 def VEC : String := "Invalid vector index configuration"
 
+-- RUST graph/src/runtime/index_ddl.rs `create_index` [PROVEN] IndexDdl createIndex/prep: ro_rejects, create_nonmap, create_eval_err, create_opts_err, create_upgrade_err, create_vector_no_opts, create_vector_none (#3094 vector needs options), create_graph_fail, create_ok
 /-- `create_index` (:30). `vec` is `*index_type == IndexType::Vector`. -/
 def createIndex (s : St G B) (nAttrs : Nat) (vec : Bool) (options : Option E) : Option String × St G B :=
   if !s.write then (some RO, s) else
@@ -94,6 +96,7 @@ def createIndex (s : St G B) (nAttrs : Nat) (vec : Bool) (options : Option E) : 
   | .error err => (some err, { s with writer := true })
   | .ok g' => emit D { s with writer := true, g := g', created := s.created + nAttrs } true ov
 
+-- RUST graph/src/runtime/index_ddl.rs `drop_index` [PROVEN] IndexDdl dropIndex: ro_rejects, drop_ok (dropped += graph count)
 /-- `drop_index` (:88). -/
 def dropIndex (s : St G B) : Option String × St G B :=
   if !s.write then (some RO, s) else

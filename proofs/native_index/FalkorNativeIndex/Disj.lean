@@ -19,6 +19,7 @@ def memberScalars (sel : IndexQuery → Option SelT) (m : IndexQuery) : Option S
   | some (.scalars sc) => some sc
   | _ => none
 
+-- RUST graph/src/index/falkordb/range.rs `Selection::disjunction` [PROVEN] Disj.disjunctionWith (Selection::of as parameter; instantiated by OfFull.ofFull, see ofFull_or): disjunctionWith_spec, disjunctionWith_matches | NOTE: the full copy; the pipeline theorems (queryColumn_*, ScanFilter, combine_*, equalCandidates, *FilteredScan_agrees) do NOT use it, they use the numeric Selection.of (Scope.lean)
 /-- `Selection::disjunction`, with `Selection::of` as `sel`. -/
 def disjunctionWith (sel : IndexQuery → Option SelT) (members : List IndexQuery) : Option SelT :=
   if !onOneAttribute members then none

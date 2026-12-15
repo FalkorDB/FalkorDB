@@ -22,6 +22,7 @@ structure Staging where
 
 namespace Staging
 
+-- RUST graph/src/index/falkordb/graph_writes.rs `Staging::new` [PROVEN] Staging.new: new_spec, cacheOk_new
 /-- `Staging::new`: an empty cache and no changes, for one entity kind. -/
 def new (entity : EntityType) : Staging := ⟨entity, [], IndexChanges.new entity⟩
 
@@ -30,6 +31,7 @@ def new (entity : EntityType) : Staging := ⟨entity, [], IndexChanges.new entit
 def fresh (names : List String) (lx : LabelIdx) (entity : EntityType) (id : Nat) : Bool :=
   (names[id]?).any (fun name => lx.labelIndexed entity name)
 
+-- RUST graph/src/index/falkordb/graph_writes.rs `Staging::indexed` [PROVEN] Staging.ask: ask_spec, fresh_iff
 /-- `Staging::indexed`: the cached answer, asking the index (and caching) on a miss
     (`entry(id).or_insert_with(..)`). -/
 def ask (st : Staging) (names : List String) (lx : LabelIdx) (id : Nat) : Bool × Staging :=
@@ -39,13 +41,16 @@ def ask (st : Staging) (names : List String) (lx : LabelIdx) (id : Nat) : Bool �
 where
   hmGetN (m : List (Nat × Bool)) (k : Nat) : Option Bool := (m.find? (fun p => p.1 == k)).map (·.2)
 
+-- RUST graph/src/index/falkordb/graph_writes.rs `Staging::name` [PROVEN] Staging.name: name_spec
 /-- `Staging::name`: the name of label or type `id` (an id the schema lacks panics: `none`). -/
 def name (names : List String) (id : Nat) : Option String := names[id]?
 
+-- RUST graph/src/index/falkordb/graph_writes.rs `Staging::add` [PROVEN] Staging.add: add_spec, add_stages
 /-- `Staging::add`: stage `(value, id)` going into column `(label, attr)` if there is one that indexes it. -/
 def add (st : Staging) (lx : LabelIdx) (label attr : String) (v : Value) (id : Nat) : Staging :=
   { st with changes := st.changes.add lx.ix label attr v id }
 
+-- RUST graph/src/index/falkordb/graph_writes.rs `Staging::remove` [PROVEN] Staging.remove: remove_spec
 /-- `Staging::remove`. -/
 def remove (st : Staging) (lx : LabelIdx) (label attr : String) (v : Value) (id : Nat) : Staging :=
   { st with changes := st.changes.remove lx.ix label attr v id }

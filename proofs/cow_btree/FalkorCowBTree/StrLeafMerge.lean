@@ -44,6 +44,7 @@ namespace PT
 /-- `PageTuples::key`. -/
 def keyOf (p : PT) : Bytes := p.key
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `PageTuples::skip_docs` [PROVEN] PT.skipDocs: skipDocs_rep (StrLeafMerge)
 /-- `PageTuples::skip_docs`: the rest of the current group's docs as stored, skipped over. -/
 def skipDocs (p : PT) : List Nat × PT :=
   let rest' := skipN p.docsLeft p.rest
@@ -60,12 +61,14 @@ def docsBelowGo (bound : Option Nat) : Nat → PT → Nat → Nat × PT
       if (bound.map (fun b => decide (b ≤ doc))).getD false then (n, p)
       else docsBelowGo bound f { p with rest := rest', doc := doc, docsLeft := p.docsLeft - 1 } (n + 1)
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `PageTuples::docs_below` [PROVEN] PT.docsBelow: docsBelow_rep (StrLeafMerge)
 /-- `PageTuples::docs_below`: the current group's docs below `bound` (all for `none`), as stored:
     how many, their bytes, the last of them (the reader's `doc`), and the reader past them. -/
 def docsBelow (bound : Option Nat) (p : PT) : Nat × List Nat × Nat × PT :=
   let (n, p') := docsBelowGo bound p.docsLeft p 0
   (n, p.rest.take (p.rest.length - p'.rest.length), p'.doc, p')
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `PageTuples::peek_doc` [PROVEN] PT.peekDoc: peekDoc_rep (StrLeafMerge)
 /-- `PageTuples::peek_doc`: the current group's next doc, not read past. -/
 def peekDoc (p : PT) : Option Nat := if 0 < p.docsLeft then some (p.doc + (rdV p.rest).1) else none
 
@@ -318,6 +321,7 @@ def carryTail (p : PT) (bound : Option Nat) (st : Carry) (s : S) : Carry × PT �
       | .fresh => (.inStep, p', O.open_ s p'.key n deltas last)
       | _ => (.inStep, p', O.extend s p'.key n deltas last)
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `PageTuples::carry_below` [PROVEN] carryBelow: carryBelow_spec, carryTail_spec (StrLeafMerge)
 /-- `PageTuples::carry_below`: write the current group's docs below `bound` to the sink, copying their
     stored bytes where `state` allows, and say where that leaves the merge. -/
 def carryBelow (p : PT) (bound : Option Nat) (st : Carry) (s : S) : Carry × PT × S :=
@@ -334,6 +338,7 @@ def carryBelow (p : PT) (bound : Option Nat) (st : Carry) (s : S) : Carry × PT 
 
 end Model
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `next_op` [PROVEN] nextOp: nextOp_cons, dd_split (StrLeafMerge)
 /-- `next_op`: the next batch tuple, past any repeats of it. -/
 def nextOp : List Tup → Option (Tup × List Tup)
   | [] => none

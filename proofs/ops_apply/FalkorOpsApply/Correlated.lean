@@ -93,6 +93,7 @@ plans, `mem_tag`). -/
 def applyBatched {α β γ : Type} (merge : α → β → γ) (f : SubPlan α β) (xs : List α) : List γ :=
   (f (tag xs 0)).filterMap (fun p => xs[p.1]?.map (fun x => merge x p.2))
 
+-- RUST graph/src/runtime/ops/apply.rs `ApplyOp::next_per_row` [PROVEN] Correlated.applyPerRow/optionalPerRow; applyPerRow_eq_ref; optionalPerRow_eq_ref (batch-boundary buffering not modelled, flattened stream only); RowWrites.applyRefW (one Commit per row) = reference
 /-- Per-row Apply (`next_per_row`, `apply.rs`): one fresh sub-plan per
 input row, results merged with `p.env.clone().merge(&row)` (`apply.rs`). -/
 def applyPerRow {α β γ : Type} (merge : α → β → γ) (f : SubPlan α β) (xs : List α) : List γ :=
@@ -147,6 +148,7 @@ def optionalBatched {α β γ : Type} (merge : α → β → γ) (nullFill : α 
   applyBatched merge f xs ++
     ((tag xs 0).filter (fun p => !(matchedOrigins f xs).contains p.1)).map (fun p => nullFill p.2)
 
+-- RUST graph/src/runtime/ops/optional.rs `OptionalOp::next_per_row` [PROVEN] Correlated.optionalPerRow; optionalPerRow_eq_ref
 /-- Per-row Optional (`optional.rs`): per row, the sub-plan results, or
 the NULL-filled row if there were none (`had_result`). -/
 def optionalPerRow {α β γ : Type} (merge : α → β → γ) (nullFill : α → γ)
@@ -370,11 +372,13 @@ inductive IRKind
   | create | delete | setProps | commit
   deriving DecidableEq, Repr
 
+-- RUST graph/src/runtime/ops/apply.rs `ApplyOp::new` [PROVEN] Correlated.canBatchApply; canBatchApply_admits_vhj (bug: ValueHashJoin missing from blacklist); RowWrites.canBatchApply_admits_write (bug #2738: Create/Delete/Set/Commit not blacklisted)
 /-- `ApplyOp::new`'s `can_batch` (`apply.rs`). -/
 def canBatchApply (sub : List IRKind) : Bool :=
   !sub.any (fun k => k ∈ [.aggregate, .cartesian, .optional, .apply, .merge, .union,
                           .sort, .limit, .skip, .distinct])
 
+-- RUST graph/src/runtime/ops/optional.rs `OptionalOp::new` [PROVEN] Correlated.canBatchOptional; canBatchApply_admits_vhj (bug)
 /-- `OptionalOp::new`'s `can_batch` (`optional.rs`). -/
 def canBatchOptional (sub : List IRKind) : Bool :=
   !sub.any (fun k => k ∈ [.aggregate, .cartesian])

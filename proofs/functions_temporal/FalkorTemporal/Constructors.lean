@@ -34,6 +34,7 @@ theorem jan4_bound (year : Int) (hy : -200000 ≤ year ∧ year ≤ 200000) :
 
 def inRange (v lo hi : Int) : Bool := decide (lo ≤ v) && decide (v ≤ hi)
 
+-- RUST graph/src/runtime/functions/temporal.rs `check_range` [PROVEN] checkRange/inRange (None passes): used by quarterPath/weekPath; quarter_doq_errors, quarter_errors, week_huge_errors, dateFromComponents_total
 /-- `check_range(name, value, min, max)` (`temporal.rs`): `None` passes. -/
 def checkRange (v : Option Int) (lo hi : Int) : Bool :=
   match v with
@@ -79,6 +80,7 @@ def ymdPath (year month day : Int) : Outcome :=
       inRange day 1 (daysInMonth year month) then .ok (daysFromCivil year month day)
   else .err
 
+-- RUST graph/src/runtime/functions/temporal.rs `date_from_components` [PROVEN] dateFromComponents/weekPath/quarterPath/ymdPath: dateFromComponents_total (never panics, every input; #2950 737dfb5da), weekPath_ok, quarterPath_ok, week_huge_errors, quarter_doq_errors, ymd_no_truncation, week_edge_errors, dayOfWeek_seven_is_sunday, dayOfWeek_zero_rejected (ISO dayOfWeek, #2988); W2-temporal-1,-2 fixed (counterexamples removed in bbee75955; the last revision that has them is 17ccc5412)
 /-- `date_from_components` (`temporal.rs`): `i32::try_from(year)` (no more `as i32`
 truncation), then the week, quarter or year/month/day branch. -/
 def dateFromComponents (year month day week dow quarter doq : Option Int) : Outcome :=
@@ -265,6 +267,7 @@ inductive SliceOutcome where
   | ok
   deriving DecidableEq, Repr
 
+-- RUST graph/src/runtime/functions/temporal.rs `parse_week_date` [PROVEN] weekSlice (rest.len() <= 2 branch and split_at_checked, #2950): weekSlice_err_iff, weekSlice_short_ok, week_slice_errors, sliceOk_ascii; W2-temporal-3 fixed (counterexample removed in bbee75955; the last revision that has them is 17ccc5412)
 /-- `parse_week_date` (`temporal.rs`) up to the two numeric parses: `rest.len() <= 2`
 takes `rest` whole as the week (no slice), otherwise `rest.split_at_checked(2).ok_or_else(..)?`
 errors exactly when byte 2 is not a char boundary. The result only says whether the split is

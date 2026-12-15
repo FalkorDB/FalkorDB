@@ -100,6 +100,8 @@ abbrev vectorQueryEdges {V D : Type} (F : FloatOps D) (relCount : Nat) :=
 theorem clampK_le_k (k c : Nat) : clampK k c ≤ k := Nat.min_le_left _ _
 theorem clampK_le_count (k c : Nat) : clampK k c ≤ max c 1 := Nat.min_le_right _ _
 
+-- RUST graph/src/graph/graph.rs `Graph::vector_query_nodes` [PROVEN] Knn.alloc_bounded, no_abort_any_k, candidates_topk, rows_length_topk, huge_k_one_row (#3088 clamp) (#3085; counterexample removed in bbee75955; the last revision that has them is 17ccc5412); #3382 gate (opOk): not_operational_refused, ok_imp_operational
+-- RUST graph/src/graph/graph.rs `Graph::vector_query_edges` [PROVEN] Knn.alloc_bounded, no_abort_any_k, candidates_topk, rows_length_topk (vectorQueryEdges, relationship_count clamp); #3382 gate (opOk): not_operational_refused, ok_imp_operational
 /-- **Allocation bounded by the live entity count, for every user `k`.** -/
 theorem alloc_bounded {α V D} (F : FloatOps D) (c : Nat) (idx : KnnIndex α c) opOk dimOk attrKnown
     (vecOf : α → Option V) dist k o (h : vectorQuery F c idx opOk dimOk attrKnown vecOf dist k = .ok o) :

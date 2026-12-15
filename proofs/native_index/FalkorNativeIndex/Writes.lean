@@ -349,6 +349,7 @@ theorem lastOp_ops (ix : FalkorDbIndex) (ent : EntityType) (ops : List StageOp) 
 
 /-! ## The staging functions, loop for loop -/
 
+-- RUST graph/src/index/falkordb/graph_writes.rs `node_label_ids_into` [PROVEN] nodeLabelIdsInto: nodeLabelIdsInto_spec
 /-- `node_label_ids_into` (`graph_writes.rs`): clear, then the label matrix row. -/
 def nodeLabelIdsInto (g : G) (id : Nat) (_out : List Nat) : List Nat := g.nodeLabels id
 
@@ -421,6 +422,7 @@ def naAttrLoop (g : G) (id : Nat) (labels : List Nat) (ch : IndexChanges) (an : 
     let old := g.nodeAttr id an.1   -- hoisted out of the label loop
     (labels.map g.labelName).foldl (setUnderLabel g attr old an.2 id) ch
 
+-- RUST graph/src/index/falkordb/graph_writes.rs `node_attrs_set` [PROVEN] nodeAttrsSet: nodeAttrsSet_changes, nodeAttrsSet_miss, nodeAttrsSet_hit; the uniqueness premise (hash-map entity ids, unique attribute ids per list) is discharged for Pending's staged maps by Bridge.lean: nodeAttrsSet_hit_pending (from proofs/pending_commit PA.inv_huniq)
 /-- `node_attrs_set` (`graph_writes.rs`). -/
 def nodeAttrsSet (g : G) (attrs : List (Nat × List (Nat × Value))) : IndexChanges :=
   if !g.idx.hasColumns .node then IndexChanges.new .node else
@@ -626,6 +628,7 @@ def chunksGo (n : Nat) : Nat → List Value → List (List Value)
   | f + 1, l => if n ≤ l.length then l.take n :: chunksGo n f (l.drop n) else []
 def chunksExact (n : Nat) (_hn : 0 < n) (l : List Value) : List (List Value) := chunksGo n l.length l
 
+-- RUST graph/src/index/falkordb/graph_writes.rs `node_rows_set` [PROVEN] nodeRowsSet/chunksExact: nodeRowsSet_changes, lastOp_ops
 /-- `node_rows_set` (`graph_writes.rs`): node `ids[i]` takes `rows[i*n + j]` for `attr_ids[j]`,
     under the record's labels. -/
 def nodeRowsSet (g : G) (ids labelIds attrIds : List Nat) (rows : List Value) : IndexChanges :=
@@ -667,6 +670,7 @@ theorem nodeRowsSet_changes (g : G) (ids labelIds attrIds : List Nat) (rows : Li
       | none => simp [ha, opsChanges]
       | some attr => simp only [ha]; rw [stage_labels _ _ _ _ _ _ _ .node hcx]; simp [opsChanges]
 
+-- RUST graph/src/index/falkordb/graph_writes.rs `new_node_attrs` [PROVEN] newNodeAttrs: newNodeAttrs_changes, newNodeAttrs_hit; premise discharged for Pending's new-node attribute maps: Bridge.lean newNodeAttrs_hit_pending (PA.inv_huniq)
 /-- `new_node_attrs` (`graph_writes.rs`): adds under `new_labels[id]`. -/
 def newNodeAttrs (g : G) (attrs : List (Nat × List (Nat × Value))) (newLabels : List (Nat × List Nat)) : IndexChanges :=
   if !g.idx.hasColumns .node then IndexChanges.new .node else
@@ -723,6 +727,7 @@ theorem newNodeAttrs_changes (g : G) (attrs : List (Nat × List (Nat × Value)))
         | none => simp [opsChanges]
         | some attr => simp only; rw [addLabels _ _ _ _ _ _ .node hca]; simp [opsChanges]
 
+-- RUST graph/src/index/falkordb/graph_writes.rs `bulk_node_attrs` [PROVEN] bulkNodeAttrs: bulkNodeAttrs_changes, lastOp_ops
 /-- `bulk_node_attrs` (`graph_writes.rs`). -/
 def bulkNodeAttrs (g : G) (rows : List (Nat × List (Nat × Value))) (labelIds : List Nat) : IndexChanges :=
   if !g.idx.hasColumns .node then IndexChanges.new .node else
@@ -753,6 +758,7 @@ theorem bulkNodeAttrs_changes (g : G) (rows : List (Nat × List (Nat × Value)))
       | none => simp [opsChanges]
       | some attr => simp only; rw [addLabels _ _ _ _ _ _ .node hca]; simp [opsChanges]
 
+-- RUST graph/src/index/falkordb/graph_writes.rs `Staging::node_under_label` [PROVEN] addNodeUnderLabel/removeNodeUnderLabel (one method since the review of #3738; add selects which): addNodeUnderLabel_eq, removeNodeUnderLabel_eq
 /-- `add_node_under_label` (`graph_writes.rs`). -/
 def addNodeUnderLabel (ch : IndexChanges) (g : G) (id lid : Nat) : IndexChanges :=
   let label := g.labelName lid
@@ -781,16 +787,19 @@ theorem removeNodeUnderLabel_eq (ch : IndexChanges) (g : G) (id lid : Nat) (h : 
   · simp [flatMap_single]
   · intro c av hc; rw [remove_is_stage, stage_eq _ _ _ _ _ _ _ .node hc]; simp [opsChanges]
 
+-- RUST graph/src/index/falkordb/graph_writes.rs `labels_added` [PROVEN] labelsAdded: labelsAdded_changes, labelsAdded_hit
 /-- `labels_added` (`graph_writes.rs`). -/
 def labelsAdded (g : G) (rowsIds colsLabels : List Nat) : IndexChanges :=
   if !g.idx.hasColumns .node then IndexChanges.new .node else
   (rowsIds.zip colsLabels).foldl (fun ch p => addNodeUnderLabel ch g p.1 p.2) (IndexChanges.new .node)
 
+-- RUST graph/src/index/falkordb/graph_writes.rs `labels_product_added` [PROVEN] labelsProductAdded: labelsProductAdded_changes, lastOp_ops
 /-- `labels_product_added` (`graph_writes.rs`). -/
 def labelsProductAdded (g : G) (ids labelIds : List Nat) : IndexChanges :=
   if !g.idx.hasColumns .node then IndexChanges.new .node else
   labelIds.foldl (fun ch lid => ids.foldl (fun ch id => addNodeUnderLabel ch g id lid) ch) (IndexChanges.new .node)
 
+-- RUST graph/src/index/falkordb/graph_writes.rs `labels_removed` [PROVEN] labelsRemoved: labelsRemoved_changes, labelsRemoved_hit
 /-- `labels_removed` (`graph_writes.rs`). -/
 def labelsRemoved (g : G) (rowsIds colsLabels : List Nat) : IndexChanges :=
   if !g.idx.hasColumns .node then IndexChanges.new .node else
@@ -820,6 +829,7 @@ theorem labelsProductAdded_changes (g : G) (ids labelIds : List Nat) (hc : g.idx
   · intro c lid h
     rw [foldl_ops .node g.idx _ (fun id => underLabelOps g id lid true) (fun c id h => addNodeUnderLabel_eq c g id lid h) _ _ h]
 
+-- RUST graph/src/index/falkordb/graph_writes.rs `nodes_deleted` [PROVEN] nodesDeleted: nodesDeleted_changes, nodesDeleted_hit, nodesDeleted_noadd
 /-- `nodes_deleted` (`graph_writes.rs`): every indexed value under every label. -/
 def nodesDeleted (g : G) (ids : List Nat) : IndexChanges :=
   if !g.idx.hasColumns .node then IndexChanges.new .node else
@@ -860,6 +870,7 @@ theorem nodesDeleted_changes (g : G) (ids : List Nat) (hc : g.idx.hasColumns .no
 def edgeTypeOf (g : G) (typeId : Option Nat) (id : Nat) : String :=
   match typeId with | some t => g.typeName t | none => edgeType g id
 
+-- RUST graph/src/index/falkordb/graph_writes.rs `edge_attrs_set_with` [PROVEN] edgeAttrsSetWith/edgeTypeOf: edgeAttrsSetWith_changes, edgeAttrsSetWith_hit; premise discharged for Pending's existing-relationship attribute maps: Bridge.lean edgeAttrsSetWith_hit_pending (PA.inv_huniq)
 /-- `edge_attrs_set_with` (`graph_writes.rs`). -/
 def edgeAttrsSetWith (g : G) (attrs : List (Nat × List (Nat × Value))) (typeId : Option Nat) : IndexChanges :=
   if !g.idx.hasColumns .relationship then IndexChanges.new .relationship else
@@ -872,8 +883,10 @@ def edgeAttrsSetWith (g : G) (attrs : List (Nat × List (Nat × Value))) (typeId
       | some attr => stage g attr (g.relAttr iw.1 an.1) (some an.2) iw.1 ch typeName) ch)
     (IndexChanges.new .relationship)
 
+-- RUST graph/src/index/falkordb/graph_writes.rs `edge_attrs_set` [PROVEN] edgeAttrsSet: edgeAttrsSet_spec, edgeAttrsSetWith_changes
 /-- `edge_attrs_set` (`graph_writes.rs`). -/
 def edgeAttrsSet (g : G) (attrs : List (Nat × List (Nat × Value))) : IndexChanges := edgeAttrsSetWith g attrs none
+-- RUST graph/src/index/falkordb/graph_writes.rs `edge_attrs_set_of_type` [PROVEN] edgeAttrsSetOfType: edgeAttrsSet_spec, edgeAttrsSetWith_changes
 /-- `edge_attrs_set_of_type` (`graph_writes.rs`). -/
 def edgeAttrsSetOfType (g : G) (t : Nat) (attrs : List (Nat × List (Nat × Value))) : IndexChanges :=
   edgeAttrsSetWith g attrs (some t)
@@ -902,6 +915,7 @@ theorem edgeAttrsSetWith_changes (g : G) (attrs : List (Nat × List (Nat × Valu
         | none => simp [opsChanges]
         | some attr => simp only; rw [stage_eq _ _ _ _ _ _ _ .relationship hca]; simp [opsChanges]
 
+-- RUST graph/src/index/falkordb/graph_writes.rs `new_edge_attrs` [PROVEN] newEdgeAttrs: newEdgeAttrs_changes, lastOp_ops
 /-- `new_edge_attrs` (`graph_writes.rs`). -/
 def newEdgeAttrs (g : G) (attrs : List (Nat × List (Nat × Value))) : IndexChanges :=
   if !g.idx.hasColumns .relationship then IndexChanges.new .relationship else
@@ -938,6 +952,7 @@ theorem newEdgeAttrs_changes (g : G) (attrs : List (Nat × List (Nat × Value)))
         | none => simp [opsChanges]
         | some attr => simp only; rw [add_is_stage, stage_eq _ _ _ _ _ _ _ .relationship hca]; simp [opsChanges]
 
+-- RUST graph/src/index/falkordb/graph_writes.rs `bulk_edge_attrs` [PROVEN] bulkEdgeAttrs: bulkEdgeAttrs_changes, lastOp_ops
 /-- `bulk_edge_attrs` (`graph_writes.rs`). -/
 def bulkEdgeAttrs (g : G) (rows : List (Nat × List (Nat × Value))) (t : Nat) : IndexChanges :=
   if !g.idx.hasColumns .relationship then IndexChanges.new .relationship else
@@ -969,6 +984,7 @@ theorem bulkEdgeAttrs_changes (g : G) (rows : List (Nat × List (Nat × Value)))
       | none => simp [opsChanges]
       | some attr => simp only; rw [add_is_stage, stage_eq _ _ _ _ _ _ _ .relationship hca]; simp [opsChanges]
 
+-- RUST graph/src/index/falkordb/graph_writes.rs `edges_deleted` [PROVEN] edgesDeleted: edgesDeleted_changes, edgesDeleted_hit, edgesDeleted_noadd
 /-- `edges_deleted` (`graph_writes.rs`). -/
 def edgesDeleted (g : G) (ids : List Nat) : IndexChanges :=
   if !g.idx.hasColumns .relationship then IndexChanges.new .relationship else

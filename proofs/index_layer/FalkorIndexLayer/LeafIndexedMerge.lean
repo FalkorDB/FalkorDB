@@ -70,6 +70,7 @@ def ciMerge (b : List Nat) (batch : List P) : List Nat :=
 theorem lexLe_fst (a b : P) (h : lexLe a b = true) : a.1 ≤ b.1 := by
   simp only [lexLe, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq] at h; omega
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/compact_indexed.rs `CompactIndexedLeaf::merge` [PROVEN] Leaf.ciMerge_spec, slotOf_spec
 /-- **PROVEN** (`CompactIndexedLeaf::merge` = merge of the entry lists): with a
 sorted distinct table and sorted leaf/batch entries that fit the page's widths,
 the rebuilt page (new distinct table = sorted union of old values and batch

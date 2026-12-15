@@ -116,6 +116,7 @@ def flatB (o : Bool) (bs : List BE) : BE :=
   | _ => body
 
 mutual
+-- RUST graph/src/planner/binder.rs `Binder::bind_expr_node` [PROVEN] BindExpr.bindNode: bindNode_covers (pattern-free exprs keep table covering), loop_var_shadows, bind_iterable_outer, reduce_same_name, prop_on_path, exists_pattern, func_arg_mismatch; Scopes.comprehension_cleanup_breaks; Fold.foldCall_sound; #3335: NE.paren/andOr, flatB - bind_paren, prop_on_paren_path, bind_andOr_paren + flatB_assoc, flatB_eq_body, flatB_many, spliceB_other, bindL_append; #3303 pattern arm over Alias (defineAlias, cleanup keeps unnamed entries); PatternPredDeclaresNothing refuted by bug1334_pattern_predicate_declares_var (BUG #1334)
 def bindNode (st : St) (locals : List Env) : NE → Except String (BE × St)
   | .var n => match resolve st locals n with
     | .ok (st', v) => .ok (.var v, st')
@@ -208,9 +209,11 @@ def bindL (st : St) (locals : List Env) : List NE → Except String (List BE × 
       | .ok (bs, st2) => .ok (b :: bs, st2)
 end
 
+-- RUST graph/src/planner/binder.rs `Binder::bind_expr_with_locals` [PROVEN] BindExpr.bindExprLocals (= bind_expr_node with locals)
 def bindExprLocals (st : St) (locals : List Env) (e : NE) : Except String (BE × St) := bindNode C st locals e
 def bindExpr (st : St) (e : NE) : Except String (BE × St) := bindExprLocals C st [] e
 
+-- RUST graph/src/planner/binder.rs `Binder::bind_expr` [PROVEN] BindExpr.bindExpr_eq (= bind_expr_node with no locals)
 theorem bindExpr_eq (st : St) (e : NE) : bindExpr C st e = bindNode C st [] e := rfl
 
 /-! ## Scoping facts -/
@@ -577,6 +580,7 @@ def bindSetItems (st : St) : List SetItem → Except String (List BSetItem × St
       | .error e => .error e
       | .ok (bs, st2) => .ok (.label v :: bs, st2)
 
+-- RUST graph/src/planner/binder.rs `Binder::bind_set_items` [PROVEN] BindExpr.bindSetItems_length, bindSetItems_label_unbound (resolve_ok_iff)
 theorem bindSetItems_length (st : St) (is : List SetItem) (bs : List BSetItem) (st' : St)
     (h : bindSetItems C st is = .ok (bs, st')) : bs.length = is.length := by
   induction is generalizing st bs st' with
@@ -632,6 +636,7 @@ def checkSelfRef (a : Alias) (attrs : NE) : Except String Unit :=
   | .anon _ => .ok ()
   | .named n => if selfRef n attrs then .error s!"'{n}' not defined; undefined attribute" else .ok ()
 
+-- RUST graph/src/planner/binder.rs `Binder::check_unbound_self_referential` [PROVEN] BindExpr.checkSelfRef_iff, selfRef_direct, selfRef_leaf_prop
 theorem checkSelfRef_iff (a : Alias) (attrs : NE) :
     checkSelfRef a attrs = .ok () ↔ (∀ n, a = .named n → selfRef n attrs = false) := by
   unfold checkSelfRef

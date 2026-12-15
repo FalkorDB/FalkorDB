@@ -60,12 +60,14 @@ lengths and NUL-termination, `Component::load` (#3643: `handling` forced to 0, a
 for every GraphBLAS call. -/
 def decodeBoolHardened : Wrapper := ⟨"Vector::<bool>::decode", 743, .propagate⟩
 
+-- RUST graph/src/graph/graphblas/vector.rs `Vector::decode_blob` [PROVEN] Codes.decodeBlob_never_dies / decodeBlob_safe_on_reachable / decodeBlob_rejects_invalid_object (#2996 fix)
 /-- **Main: the fix.** On every code — including `GrB_INVALID_OBJECT` from a
 corrupt blob and `GrB_DOMAIN_MISMATCH` from a blob of the wrong type — both
 wrappers return (an `Err` on non-success); the process never dies. -/
 theorem decodeBlob_never_dies (i : Info) : Disposition.run decodeBlob.disp i = some i.ok := by
   cases i <;> rfl
 
+-- RUST graph/src/graph/graphblas/vector.rs `<Vector<u64> as Decode<19>>::decode` [PROVEN] Codes.decodeU64_never_dies (#2996 fix)
 theorem decodeU64_never_dies (i : Info) : Disposition.run decodeU64.disp i = some i.ok := by
   cases i <;> rfl
 
@@ -88,6 +90,7 @@ theorem assertPanic_deserialize_dos :
   apply assertPanic_dies_if_reachable
   exact ⟨Info.invalidObject, vector_deserialize_corrupt_returns_invalid_object, rfl⟩
 
+-- RUST graph/src/graph/graphblas/vector.rs `<Vector<bool> as Decode<19>>::decode` [PROVEN] Codes.decodeBool_safe / decodeBool_never_dies; Index.blob_copy_in_bounds
 /-- **The hardened path is safe.** `Vector::<bool>::decode` propagates every
 code, so no blob — however malformed — can crash through it. Before #2996,
 `decode_blob` gave the opposite outcome on the same input; #2996 made the two
@@ -114,6 +117,7 @@ attacker-controlled decode of the five component vectors goes through
 does not add a code-assertion DoS beyond the container leak (see `Own`/report).
 Its `GrB_Matrix_new(_, GrB_BOOL, 0, 0)` always satisfies the dimension bound. -/
 
+-- RUST graph/src/graph/graphblas/matrix.rs `<Matrix<T> as Decode<19>>::decode` [PROVEN] Codes.matrix_decode_internal_new_ok; components read then check_structure then load (each Err propagates), matrixDecodeLoad_never_dies / matrixDecodeLoad_rejects; ContainerGuard frees on every exit: decode_readFail_no_leak, decode_loadFail_leaks; OPEN leak decode_ok_leaks_initial_components (FINDINGS; fix pending #3080)
 /-- The internal `GrB_Matrix_new(_, _, 0, 0)` in `Matrix::decode` always
 succeeds on the dimension check (`0 ≤ GB_NMAX`), so its `assert_eq!` is not
 payload-reachable. -/
@@ -140,6 +144,7 @@ Only six scalar fields are taken from the payload's container bytes (no pointer,
 `*_future` word: the `PtrBlind` reliance of the old `copy_nonoverlapping` is gone), and they
 must name a sparse or hypersparse, row- or column-major matrix within `max_dim`. -/
 
+-- RUST graph/src/graph/graphblas/matrix.rs `ContainerHeader::parse` [PROVEN] Codes.headerOk (sparse/hypersparse, row/col-major, dims within max_dim): headerOk_refuses_dense, headerOk_accepts
 /-- `GxB_HYPERSPARSE = 1`, `GxB_SPARSE = 2`, `GxB_BITMAP = 4`, `GxB_FULL = 8`;
 `GrB_ROWMAJOR = 0`, `GrB_COLMAJOR = 1`. -/
 def headerOk (format orientation nrows ncols maxDim : Nat) : Bool :=
@@ -188,6 +193,7 @@ def DecodeExit.stored : DecodeExit → Nat
 def allocated (e : DecodeExit) : List Blk :=
   .cont :: ((List.range 5).map .init ++ (List.range e.stored).map .loaded)
 
+-- RUST graph/src/graph/graphblas/matrix.rs `<ContainerGuard as Drop>::drop` [PROVEN] Codes.freedByGuard/leaked (GxB_Container_free on every exit of decode): decode_readFail_no_leak, decode_loadFail_leaks, decode_ok_leaks_initial_components
 /-- The guard's `GxB_Container_free`: the container and its five slots. -/
 def freedByGuard (e : DecodeExit) : List Blk :=
   .cont :: (List.range 5).map fun j => if j < e.stored then .loaded j else .init j

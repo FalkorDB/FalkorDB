@@ -85,7 +85,7 @@ Since then:
 
 - the float model has NaN sign and payload and `-0.0`;
 - the assumption is the proven theorem `main_hash_consistent`;
-- results that still rest on an unproven assumption are tagged **CONDITIONAL** in `COVERAGE.tsv` across the repo.
+- results that still rest on an unproven assumption are tagged **CONDITIONAL** in the coverage rows across the repo.
 
 ## Files
 
@@ -96,15 +96,13 @@ Since then:
 | `Main.lean` | `sort_cmp` as on main (`scMain`), its total order, the sort call sites, hash consistency, NaN and signed-zero theorems |
 | `Glue.lean` | Small `value.rs` glue: `clone`, `get_type`, `name`, `DeletedNode::new`, the deduper |
 | `Json.lean` | JSON output of values (`toJsonString`, node/relationship JSON) |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 Shared foundations (the float model `F`, `fpcmp`, i64 helpers, comparator laws `Lw`/`thn`/`lexA`) come from [`../core`](../core).
 
 ## Coverage
 
-Line numbers (`COVERAGE.tsv` and the mapping tables in the Lean headers) are re-pinned to main 5c7af54f2 by function name.
-
-`COVERAGE.tsv` has 83 rows, mostly `value.rs`:
+The project has 83 coverage rows, mostly `value.rs`:
 
 | Bucket | Rows |
 |---|---|
@@ -132,7 +130,7 @@ bash proofs/coverage.sh                # repo-wide coverage report
 
 **When you change `value.rs`, `ops/sort.rs`, `batch.rs` or `vectorized.rs`:**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model to match.
 3. Re-run the build.
 

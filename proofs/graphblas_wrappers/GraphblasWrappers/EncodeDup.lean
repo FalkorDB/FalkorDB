@@ -73,6 +73,7 @@ theorem encodePR_bytes_eq {M α : Type} (dup : M → M) (unload : M → Containe
 /-- FFI hypothesis on `GrB_Matrix_dup`: the copy has the same content. -/
 def DupSpec {M C : Type} (content : M → C) (dup : M → M) : Prop := ∀ m, content (dup m) = content m
 
+-- RUST graph/src/graph/graphblas/matrix.rs `<Matrix<T> as Encode<19>>::encode` [PROVEN] #3438 (encode unloads a private dup(), self never touched): GBWSave.decode_pr (GBWGlue UnloadLoad + PtrBlind + DupSpec: decode-equivalent, not byte-equal: pr3438_bytes_can_differ), encodePR_bytes_eq, pr_self_never_unloaded, pr_no_leak_no_double_free, pr_writes_self_content, pr_panic_after_dup, pr_no_heap_addresses (#3097); GBWGlue.encodeM: encodeM_spec / decodeC_encodeM model the pre-#3438 unload-self-and-reload (#3434 window, counterexample removed in bbee75955), encodeM_no_heap_addresses / scrub_scalars
 /-- **`decode_pr`**: the PR's payload decodes to `m`'s content. -/
 theorem decode_pr {M α C : Type} (dup : M → M) (unload : M → Container α) (load : Container α → M)
     (content : M → C) (hul : UnloadLoad unload load) (hb : PtrBlind load) (hd : DupSpec content dup) (m : M) :

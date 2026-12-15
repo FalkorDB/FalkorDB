@@ -30,9 +30,11 @@ inductive Record (T : Type) where
   | createConstraint (ct : CType) (et : Entity) (status : CStatus) (labelId : Nat) (label : Bytes) (props : List Ref)
   | dropConstraint (ct : CType) (et : Entity) (labelId : Nat) (label : Bytes) (props : List Ref)
 
+-- RUST graph/src/effects/v3/mod.rs `Opcode::is_batchable` [PROVEN] RecFull.isBatchable: isBatchable_spec
 /-- `Opcode` values and `is_batchable` (`v3/mod.rs`). -/
 def isBatchable (op : Nat) : Bool := 1 ≤ op ∧ op ≤ 8
 
+-- RUST graph/src/effects/v3/records.rs `write_header` [PROVEN] RecFull.writeHeader: writeHeader_spec, writeHeader_empty (#2916: refuses count 0), batched_ok
 /-- `write_header` (`records.rs`): refuses a count on a non-batchable opcode
 and vice versa, then a count of zero. -/
 def writeHeader (op : Nat) (count : Option Nat) : Except EErr Bytes :=
@@ -58,6 +60,7 @@ def bodyIndex (create : Bool) := bSchemaTag.seq fun _ => (bSchemas utf8).seq fun
   (bFields utf8).seq fun _ => if create then (bOpts utf8 ft).map some (fun o => o.getD default) (fun _ => rfl)
     else { enc := fun _ => .ok [], dec := pure none, ok := fun o => o = none,
            rt := by intro o bs rest h e; subst h; cases e; rfl }
+-- RUST graph/src/effects/v3/records.rs `write_constraint_tail` [PROVEN] RecFull.bodyConstraint tail (schema_id, string, u8 props; >255 = panic): readRecord_encRecord
 def bodyConstraint (create : Bool) := bCType.seq fun _ => bEntityTag.seq fun _ =>
   (if create then (bStatus.map some (fun o => o.getD .operational) (fun _ => rfl))
    else { enc := fun _ => .ok [], dec := pure none, ok := fun o => o = none,
@@ -66,11 +69,13 @@ def bodyConstraint (create : Bool) := bCType.seq fun _ => bEntityTag.seq fun _ =
 
 instance : Inhabited TextT := ⟨(none, none, none, none, none)⟩
 
+-- RUST graph/src/effects/v3/records.rs `check_endpoint_columns` [PROVEN] RecFull.checkEndpoints: checkEndpoints_ok
 /-- `check_endpoint_columns`. -/
 def checkEndpoints (ids src dst : C.T) : Except EErr Unit :=
   if C.count src ≠ C.count ids then .error .endpointMisaligned
   else if C.count dst ≠ C.count ids then .error .endpointMisaligned else .ok ()
 
+-- RUST graph/src/effects/v3/records.rs `check_index_record` [PROVEN] RecFull.checkIndex: checkIndex_ok
 /-- `check_index_record`. -/
 def checkIndex (ft : Nat) (schemas : List Ref) : Except EErr Unit :=
   match indexTypeOf ft with
@@ -80,6 +85,7 @@ def checkIndex (ft : Nat) (schemas : List Ref) : Except EErr Unit :=
 def thenE (x : Except EErr Unit) (y : Except EErr Bytes) : Except EErr Bytes :=
   match x with | .error e => .error e | .ok () => y
 
+-- RUST graph/src/effects/v3/records.rs `check_row_shape` [PROVEN] RecFull.checkRowShape (checked_mul == Some(len)): checkRowShape_ok, encRecord_rowShape_refused, encRecord_ok_shape (#2916)
 /-- `check_row_shape`: `ids.len().checked_mul(attr_ids.len()) ==
 Some(rows.len())`. An overflowing product cannot equal a `usize` length, so the
 `Nat` equality is the same test. -/
@@ -91,6 +97,8 @@ def batched (op : Nat) (ids : C.T) (body : Nat → Except EErr Bytes) : Except E
   | .error e => .error e
   | .ok c => eseq (writeHeader op (some c)) (body c)
 
+-- RUST graph/src/effects/v3/records.rs `<Record as EffectEncode<3>>::encode` [PROVEN] RecFull.encRecord: readRecord_encRecord, readRecord_encRecord_wf (no shape hypothesis since #2916), encRecord_ok_shape, encRecord_rowShape_refused, encRecord_empty_refused/never_ok; Records.encRec_refuses_shape
+-- RUST graph/src/effects/mod.rs `EffectEncode::encode` [PROVEN] trait decl; impls proven: encRecord (readRecord_encRecord), blocks (Blk.rt), Value (decodeV_encV)
 /-- `impl EffectEncode<3> for Record` (`records.rs`), arm by arm. The
 row-bearing arms call `check_row_shape` first (`:962,985,1019,1033`), after
 `check_endpoint_columns` on `CREATE_EDGE`. -/
@@ -146,6 +154,9 @@ def arm (op count : Nat) : R (Record C.T) :=
     pure (.createConstraint ct et (status.getD .operational) lid label props)
   else do let (ct, et, _, lid, label, props) ← (bodyConstraint utf8 false).dec; pure (.dropConstraint ct et lid label props)
 
+-- RUST graph/src/effects/v3/records.rs `read_record` [PROVEN] RecFull.readRecord/arm: readRecord_encRecord (all 14 opcodes), readRecord_encRecord_wf, readRecord_empty, readRecord_batched, readRecord_single
+-- RUST graph/src/effects/v3/records.rs `<Record as EffectDecode<3>>::decode` [PROVEN] = readRecord: readRecord_encRecord
+-- RUST graph/src/effects/mod.rs `EffectDecode::decode` [PROVEN] trait decl; impls proven: readRecord, rLabelSet/rAttrIds, bU32 (RelType)
 /-- `read_record` (`records.rs`): opcode (`Opcode::try_from` → `BadOpcode`),
 the count for batchable opcodes (`EmptyRecord` on 0), then the arm. -/
 def readRecord : R (Record C.T) := do

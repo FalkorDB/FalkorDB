@@ -26,6 +26,7 @@ def upToNulC : List Char → List Char
 
 /-- `c_graph_key`: the key bytes before the first NUL. -/
 def cGraphKey (key : Bytes) : Bytes := upToNulB key
+-- RUST src/graph_core.rs `c_graph_name` [PROVEN] GraphCore.cGraphName: cGraphName_key (name = lossy(c_graph_key)); GraphCore.Lossy (from_utf8_lossy kept as a core-library hypothesis structure; KeyName.lossy is a separate concrete model, not bridged to it) — #2653: bug2653_nonutf8_key_mangled
 /-- `c_graph_name`: `up_to_nul(to_string_lossy(key))`. -/
 def cGraphName (L : Lossy) (key : Bytes) : List Char := upToNulC (L.dec key)
 
@@ -81,8 +82,10 @@ abbrev Reg := List (List Char × Nat)
 def Reg.insert (r : Reg) (k : List Char) (g : Nat) : Reg := (k, g) :: r.filter (·.1 ≠ k)
 def Reg.get (r : Reg) (k : List Char) : Option Nat := (r.find? (·.1 = k)).map (·.2)
 
+-- RUST src/graph_core.rs `register_graph` [PROVEN] GraphCore.register: register_registered, register_get; MultiDb.query (registry keyed by name only, keyspace by (db,key)) — #2782 open: bug2782_same_name_other_db_aborts refutes KeyspaceRegistered/WritesSucceed
 /-- `register_graph`; returns the displaced graph (dropped on another thread). -/
 def register (r : Reg) (k : List Char) (g : Nat) : Reg × Option Nat := (r.insert k g, r.get k)
+-- RUST src/graph_core.rs `graph_is_registered` [PROVEN] GraphCore.isRegistered: free_unregisters, free_keeps_others; MultiDb.existing_ok (under KeyspaceRegistered), bug2782_invariant_broken: OPEN BUG #2782 refutes KeyspaceRegistered on main (kept PROVEN, bug named)
 /-- `graph_is_registered`: by allocation, under any key. -/
 def isRegistered (r : Reg) (g : Nat) : Bool := r.any (·.2 = g)
 /-- `rename_graph`: `remove(old).and_then(|arc| insert(new, arc))`. -/
@@ -90,6 +93,7 @@ def rename (r : Reg) (old new : List Char) : Reg × Option Nat :=
   match r.get old with
   | none => (r, none)
   | some g => let r' := r.filter (·.1 ≠ old); (Reg.insert r' new g, Reg.get r' new)
+-- RUST src/graph_core.rs `graph_free` [PROVEN] GraphCore.free: free_unregisters, free_keeps_others; Telemetry.graphFree (#3844 queues the freed keys' streams): graphFree_registry, graphFree_queues, freed_stream_stripped
 /-- `graph_free`: remove every key mapping to this allocation. -/
 def free (r : Reg) (g : Nat) : Reg := r.filter (·.2 ≠ g)
 
@@ -135,6 +139,7 @@ is `ks k = some g`: TelemetryLoop `keyHolds_iff`). `main` is `is_main_thread()`.
 lookup is `GRAPH_REGISTRY.iter().find(data_ptr = target)`; `'\uFFFD' ∈ admitted` is
 `admitted.contains(char::REPLACEMENT_CHARACTER)` (a lossily decoded, non-UTF-8 key). `none` is
 `Err(WriteAbort::GraphUnregistered)`. -/
+-- RUST src/graph_core.rs `key_of_write` [PROVEN] GraphCore.keyOfWrite (#3850/#3851; key_holds_graph as keyspace lookup, TelemetryLoop.keyHolds_iff): keyOfWrite_main, keyOfWrite_admitted, keyOfWrite_renamed, keyOfWrite_holds, keyOfWrite_unheld
 def keyOfWrite (main : Bool) (ks : List Char → Option Nat) (reg : Reg) (g : Nat)
     (admitted : List Char) : Option (List Char) :=
   if main || ks admitted == some g then some admitted
@@ -197,6 +202,7 @@ structure Stats where
   idxCreated : Nat
   idxDropped : Nat
 
+-- RUST src/graph_core.rs `WriteQueryOk::new` [PROVEN] GraphCore.modified: modified_zero, modified_replicates_or_warns
 /-- `WriteQueryOk::new`'s `modified`. -/
 def modified (s : Stats) (effects : Nat) : Bool :=
   s.nodesCreated > 0 || s.nodesDeleted > 0 || s.relsCreated > 0 || s.relsDeleted > 0
@@ -208,6 +214,7 @@ theorem modified_zero : modified ⟨0,0,0,0,0,0,0,0,0,0⟩ 0 = false := rfl
 inductive Step | commit | signal | replicate | warnNoEffects | resync | release | reply
   deriving DecidableEq, Repr
 
+-- RUST src/graph_core.rs `commit_and_replicate` [PROVEN] GraphCore.commitSteps: modified_replicates_or_warns, unmodified_silent; replicated key bytes = utf8(lossy(key)): KeyName.bug2653_nonutf8_key_mangled (#2653); #4133 returns Result, concurrent stale refusal before commit (the Fulltext/Vector-index refusal is publish_concurrent's, before this): GraphCore.commitStepsC: commitStepsC_writer (= commitStepsV when not concurrent), commitStepsC_stale; publish via MvccGraph::commit_concurrent: commitConcurrent_commitStepsC
 /-- `commit_and_replicate`. -/
 def commitSteps (mod : Bool) (hasBuf : Bool) : List Step :=
   [.commit, .signal] ++ (if !mod then [] else if hasBuf then [.replicate] else [.warnNoEffects])
@@ -225,12 +232,15 @@ def commitStepsV (valid mod hasBuf : Bool) : Option (List Step) :=
 theorem commitStepsV_valid (mod buf : Bool) : commitStepsV true mod buf = some (commitSteps mod buf) := rfl
 theorem commitStepsV_refused (mod buf : Bool) : commitStepsV false mod buf = none := rfl
 
+-- RUST src/graph_core.rs `abandon_write` [PROVEN] GraphCore.abandonSteps (resync only if version_is_current, nothing to release, #3657): failed_no_commit, stale_run_silent
 /-- `abandon_write` since #3657: resync the index only if the session's version is
 current (`version_is_current`: a version still matching, stale or refused at escalation
 published no document), and nothing else: the version is dropped with the runtime, so there
 is no slot to release and nothing to roll back. -/
 def abandonSteps (cur : Bool) : List Step := if cur then [.resync] else []
 
+-- RUST src/graph_core.rs `try_query_write` [PROVEN] GraphCore.writeSteps/abandonSteps (#3657 infallible write_version, Stale on abandon; #3850/#3851 refused finish_write abandons and fails; #3559 one timeout for all runs: a run past it fails before forking, no write step): reply_after_commit, reply_only_after_commit, failed_no_commit, unkeyed_refused, stale_run_silent, unregistered_not_stale; GraphCore.resolveT/runBudget (#3559): resolveT_kept, runBudget_le, runBudget_unlimited; #4133 allow_concurrent_write off the GIL without index DDL, a Stale publish re-runs: GraphCore.writeStepsConc/concAttempt: conc_stale_silent, conc_refused_no_commit; a NeedsWriteLock publish (Fulltext/Vector index at publish) re-runs like Stale: conc_rs_reruns, conc_rs_no_commit; allow_concurrent_write also on the main thread (#4133): QuerySession.allowQueryWrite: allow_no_ddl, allowQueryWrite_gil_worker, allowQueryWrite_main
+-- RUST src/graph_core.rs `finish_write` [PROVEN] GraphCore.writeSteps (commit if escalated, else nothing: the version drops with the runtime, #3657; escalated: published under GraphCore.keyOfWrite's key, or refused, #3850/#3851): reply_after_commit, reply_only_after_commit, unkeyed_refused, unescalated_silent; #4133 concurrent writer through publish_concurrent: GraphCore.writeStepsConc: conc_reply_only_after_commit, conc_ok_eq_writer, conc_refused_no_commit, conc_reply_only_after_commit_rs, conc_rs_no_commit (publish_concurrent refuses NeedsWriteLock before key_of_write: QuerySession.publishConcurrent_rs)
 /-- `try_query_write` from `runtime.query()` on: abandon on error; else `finish_write`
 (`commit_and_replicate` if the session escalated; otherwise nothing, the version drops with
 the runtime), release locks, then reply. Since #3850/#3851 an escalated `finish_write` first
@@ -284,10 +294,12 @@ bounded retry below escalates, #3559). -/
 inductive Attempt | stale | failed (e : String) | ok
   deriving DecidableEq, Repr
 
+-- RUST src/graph_core.rs `<WriteAttempt as From<String>>::from` [PROVEN] GraphCore.Attempt.ofString: ofString_not_stale
 /-- `impl From<String> for WriteAttempt`: every other error is `Failed`. -/
 def Attempt.ofString (e : String) : Attempt := .failed e
 theorem ofString_not_stale (e : String) : Attempt.ofString e ≠ .stale := by simp [Attempt.ofString]
 
+-- RUST src/graph_core.rs `execute_query_write` [PROVEN] GraphCore.executeWrite (#3290 retry loop): executeWrite_first, stale_run_silent; GraphCore.loopW/escalateNext (#3559 bounded retry): escalate_after_max, reader_before_max, loopW_readers, loopW_length, loopW_bounded, loopW_has_result, loopW_decided, loopW_not_stale, loopW_first (writer runs never stale: QuerySession.writer_never_stale); #4133 a stale concurrent publish reruns as the writer (rerun_as_writer): rerunAsWriter_loopW
 /-- The loop over the outcomes of successive runs (`none`: still running). -/
 def executeWrite : List Attempt → Option Attempt
   | [] => none
@@ -328,6 +340,7 @@ theorem commitStepsC_writer (st v m b : Bool) :
 /-- A concurrent writer's stale version is refused before the commit (nothing published). -/
 theorem commitStepsC_stale (v m b : Bool) : commitStepsC true true v m b = some (.error ()) := rfl
 
+-- RUST graph/src/graph/mvcc_graph.rs `MvccGraph::commit_concurrent` [PROVEN] GraphCore.commitConcurrent (#4133: refused Stale only when the graph moved since the fork, else validate + commit like commit_and_replicate; the Fulltext/Vector check is the caller's: QuerySession.publishConcurrent_rs, effectCmd2 rs): commitConcurrent_refused, commitConcurrent_commit, commitConcurrent_commitStepsC
 /-- `MvccGraph::commit_concurrent` (`mvcc_graph.rs`, #4133): refused as `Stale` when the fork is
 stale, before anything else; otherwise rebased (no step) and `commit`ted. Whether the graph has a
 Fulltext or Vector index is no longer checked here but by the caller that chose to write beside
@@ -446,6 +459,7 @@ def loopW (s : Nat) (w : Bool) : List (Bool → Run) → Option Attempt × List 
       (p.1, w :: p.2)
     | a => (some a, [w])
 
+-- RUST src/graph_core.rs `rerun_as_writer` [PROVEN] GraphCore.rerunAsWriter (#4133): rerunAsWriter_loopW, rerunAsWriter_stats
 /-- `rerun_as_writer` (#4133, the counting `execute_query_write` did inline): count the stale run,
 then whether the next run begins as a writer. The `List Nat` is the `mvcc_stats` events recorded:
 `StaleRerun` (0), then `StaleRerunAsWriter` (1) when it does. -/
@@ -631,11 +645,13 @@ theorem unmodified_silent (buf : Bool) : commitSteps false buf = [.commit, .sign
 
 /-- `CtxSink::replicate`: `GRAPH.EFFECT key payload`. -/
 def EFFECT_COMMAND := "GRAPH.EFFECT"
+-- RUST src/graph_core.rs `<CtxSink as ReplicationSink>::replicate` [PROVEN] GraphCore.replicateArgv: replicateArgv_shape
 def replicateArgv (key payload : Bytes) : String × List Bytes := (EFFECT_COMMAND, [key, payload])
 theorem replicateArgv_shape (k p : Bytes) : replicateArgv k p = ("GRAPH.EFFECT", [k, p]) := rfl
 
 /-! ## Errors and small replies -/
 
+-- RUST src/graph_core.rs `ffi::sanitise_error` [PROVEN] GraphCore.sanitise: sanitise_nonul, sanitise_len, sanitise_id
 /-- `sanitise_error`: NUL → space. -/
 def sanitise (b : Bytes) : Bytes := b.map fun x => if x = 0 then 32 else x
 
@@ -743,6 +759,7 @@ inductive Out | errNoTelemetry | readTelemetry | writeTelemetry | writeErr | pro
   | readUnlogged | writeUnlogged
   deriving DecidableEq
 
+-- RUST src/dispatch.rs `logs_telemetry` [PROVEN] GraphCore.logsTelemetry: logsTelemetry_iff, sync_unserved_silent
 /-- `dispatch::logs_telemetry` (`dispatch.rs`, #3844): a query is this node's to log
 unless it came from the master (`REPLICATED`) or from AOF replay (`LOADING`). -/
 def logsTelemetry (replicated loading : Bool) : Bool := !(replicated || loading)
@@ -750,6 +767,7 @@ def logsTelemetry (replicated loading : Bool) : Bool := !(replicated || loading)
 theorem logsTelemetry_iff (r l : Bool) : logsTelemetry r l = true ↔ r = false ∧ l = false := by
   cases r <;> cases l <;> decide
 
+-- RUST src/graph_core.rs `query_sync` [PROVEN] GraphCore.syncOutcome/logsTelemetry (#3844 log_query): sync_err, sync_write_logs, sync_read_logs, sync_unserved_silent, sync_log_only
 /-- `query_sync`: read errors return without telemetry; reads log a read entry; writes run
 under `begin`, escalating or concurrent (#4133; `begin_writer` is gone), and log a write entry with zero wait, or fail through the divergence
 guard. Since #3844 an entry is enqueued only if `log_query` (`logsTelemetry` of the
@@ -775,6 +793,7 @@ theorem sync_log_only (rd w o : Bool) :
     (syncOutcome rd w o true = .writeTelemetry ↔ syncOutcome rd w o false = .writeUnlogged) := by
   cases rd <;> cases w <;> cases o <;> decide
 
+-- RUST src/graph_core.rs `profile_mut` [PROVEN] GraphCore.profileOutcome/dispatch (admitQ, #3014): profile_write_runs_as_write, profile_read_replied, capped
 /-- `profile_sync`/`profile_mut`: same detection, write plans run with `profile = true`. -/
 def profileOutcome (detectOk : Bool) (d : Detect) (writeOk : Bool) : Out :=
   if !detectOk then .errNoTelemetry
@@ -793,6 +812,7 @@ still empty or another thread won the flag back; otherwise loop again as owner. 
 inductive Exit | ret | loop
   deriving DecidableEq
 
+-- RUST src/graph_core.rs `process_write_queued_query` [PROVEN] GraphCore.loopExit: loopExit_safe (no stranded message on exit); slot dropped on dequeue: SearchConcurrency Pool.paths_release_once
 def loopExit (emptyAfterRelease : Bool) (casWon : Bool) : Exit :=
   if emptyAfterRelease then .ret else if casWon then .loop else .ret
 
@@ -808,7 +828,9 @@ structure TG where
   capacity : Option Nat
   writeLoop : Bool
 
+-- RUST src/graph_core.rs `ThreadedGraph::new` [PROVEN] GraphCore.TG.new: TG.new_idle (unbounded write channel, #3014)
 def TG.new : TG := ⟨none, false⟩
+-- RUST src/graph_core.rs `ThreadedGraph::from_mvcc` [PROVEN] GraphCore.TG.fromMvcc: TG.new_idle (unbounded write channel, #3014)
 def TG.fromMvcc : TG := ⟨none, false⟩
 theorem TG.new_idle : TG.new.writeLoop = false ∧ TG.fromMvcc = TG.new ∧ TG.new.capacity = none := ⟨rfl, rfl, rfl⟩
 

@@ -117,13 +117,13 @@ This project has no CONDITIONAL rows.
 | `Spatial.lean`, `SpatialFns.lean` | `Point::distance` (haversine, clamped) and `spatial.rs`; the antipodal NaN, by evaluation and by proof over `NanLaws` |
 | `VecDistance.lean` | `vec_distance.rs` over the simsimd kernel as a parameter |
 | `VectorExpr.lean` | Columnar `AND`/`OR` and the int arithmetic lane against per-row evaluation |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 The project is self-contained: its `lakefile.toml` has no dependencies, and it does not import `../core`.
 
 ## Coverage
 
-`COVERAGE.tsv` has 66 rows, all PROVEN: 33 in `temporal.rs`, 21 in `value.rs`, 8 in `spatial.rs` and 4 in `vec_distance.rs`. Two `value.rs` rows are arm rows (the `Time ± Duration` arms of `add_slow` and `Sub::sub`), pinned to the enclosing function. `get_duration_component` is one of the `value.rs` rows (`DurationComponent.lean`), and `format_duration` is a PROVEN row of [`../value_math`](../value_math) (`fmtDuration_*`, using this project's `decompose_duration`).
+The project has 66 coverage rows, all PROVEN: 33 in `temporal.rs`, 21 in `value.rs`, 8 in `spatial.rs` and 4 in `vec_distance.rs`. Two `value.rs` rows are arm rows (the `Time ± Duration` arms of `add_slow` and `Sub::sub`), pinned to the enclosing function. `get_duration_component` is one of the `value.rs` rows (`DurationComponent.lean`), and `format_duration` is a PROVEN row of [`../value_math`](../value_math) (`fmtDuration_*`, using this project's `decompose_duration`).
 
 | Bucket | Rows |
 |---|---|
@@ -151,7 +151,7 @@ bash proofs/coverage.sh                       # repo-wide coverage report
 
 **When you change `functions/temporal.rs`, `spatial.rs`, `vec_distance.rs` or the calendar and duration code in `value.rs`:**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model to match.
 3. Re-run the build.
 

@@ -854,6 +854,8 @@ theorem pureRemove_ref (old ps : List Entry) (hn : allNull ps = true) (hs : Sort
 
 /-! ## `merge_span` as a whole -/
 
+-- RUST graph/src/graph/graph.rs `Graph::set_nodes_attributes` [PROVEN] via insert_attrs: Span.mergeSpan_correct (the store call is unchanged; the native index's `docs.native` staging beside it, graph_writes, is proofs/native_index's and writes nothing the store holds) || #4133 only narrows the RediSearch staging to Fulltext/Vector (has_redisearch_*): the abstract index predicate / unmodelled RediSearch docs
+-- RUST graph/src/graph/graph.rs `Graph::set_relationships_attributes` [PROVEN] via insert_attrs: Span.mergeSpan_correct (store half; the `docs.native` staging beside it is proofs/native_index's)
 /-- **`mergeSpan_correct`**: whichever of the three paths runs, `merge_span`
 leaves a strictly sorted, null-free span that reads back as the reference
 `refGet`, and reports the reference `(nremoved, nset)`. -/

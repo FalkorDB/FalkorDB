@@ -26,22 +26,32 @@ namespace FalkorRuntimeDS.OrderMapModel
 
 variable {K V : Type}
 
+-- RUST graph/src/runtime/ordermap.rs `<OrderMap<K, V> as Default>::default` [PROVEN] emptyM: getL_emptyM, emptyM_nodup, isEmptyM_emptyM
 /-- ordermap.rs -/
 def emptyM : List (K × V) := []
+-- RUST graph/src/runtime/ordermap.rs `OrderMap::with_capacity` [PROVEN] withCapacity: withCapacity_eq
+-- RUST graph/src/runtime/row.rs `Row::with_capacity` [PROVEN] withCapacity: withCapacity_eq
 /-- ordermap.rs — `ThinVec::with_capacity`: no entries. -/
 def withCapacity (_capacity : Nat) : List (K × V) := []
+-- RUST graph/src/runtime/ordermap.rs `OrderMap::reserve_exact` [PROVEN] reserveExact: reserveExact_eq, getL_reserveExact
 /-- ordermap.rs — allocation only. -/
 def reserveExact (l : List (K × V)) (_additional : Nat) : List (K × V) := l
+-- RUST graph/src/runtime/ordermap.rs `OrderMap::iter` [PROVEN] iterM: iterM_eq, iterM_insert_fresh
 /-- ordermap.rs -/
 def iterM (l : List (K × V)) : List (K × V) := l.map (fun p => (p.1, p.2))
+-- RUST graph/src/runtime/ordermap.rs `OrderMap::len` [PROVEN] lenM: lenM_insertL, lenM_removeL
 /-- ordermap.rs -/
 def lenM (l : List (K × V)) : Nat := l.length
+-- RUST graph/src/runtime/ordermap.rs `OrderMap::is_empty` [PROVEN] isEmptyM: isEmptyM_iff
 /-- ordermap.rs -/
 def isEmptyM (l : List (K × V)) : Bool := l.isEmpty
+-- RUST graph/src/runtime/ordermap.rs `OrderMap::keys` [PROVEN] keysM: keysM_eq, keysM_insertL
 /-- ordermap.rs -/
 def keysM (l : List (K × V)) : List K := l.map (fun p => p.1)
+-- RUST graph/src/runtime/ordermap.rs `OrderMap::values` [PROVEN] valuesM: keysM_zip_valuesM, length_valuesM, valuesM_insertL_fresh
 /-- ordermap.rs -/
 def valuesM (l : List (K × V)) : List V := l.map (fun p => p.2)
+-- RUST graph/src/runtime/ordermap.rs `<OrderMap<K, V> as IntoIterator>::into_iter` [PROVEN] intoIterM: intoIterM_eq
 /-- ordermap.rs -/
 def intoIterM (l : List (K × V)) : List (K × V) := l
 
@@ -50,12 +60,14 @@ def getStr : List (String × V) → String → Option V
   | [], _ => none
   | (k, v) :: t, s => if k == s then some v else getStr t s
 
+-- RUST graph/src/runtime/ordermap.rs `<OrderMap<K, V> as Index<&K>>::index` [PROVEN] indexM: indexM_eq, indexM_ok_iff, indexM_panics_iff
 /-- ordermap.rs — `self.get(index).expect("no entry found for key")`. -/
 def indexM [BEq K] (l : List (K × V)) (k : K) : Except String V :=
   match getL l k with
   | some v => .ok v
   | none => .error "no entry found for key"
 
+-- RUST graph/src/runtime/ordermap.rs `<OrderMap<K, V> as Hash>::hash` [PROVEN] hashInput: hash_consistent, eq_of_perm_pairwise
 /-- ordermap.rs — what is fed to the hasher: `len`, then every pair in key
 order (`sorted_by_key` is a stable sort; `mergeSort` is stable too, and for
 unique keys any sort gives the same list, see `hash_consistent`). -/

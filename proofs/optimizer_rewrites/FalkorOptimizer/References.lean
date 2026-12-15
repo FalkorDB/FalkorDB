@@ -176,9 +176,12 @@ def exprRefs (e : Ex) (v : Var) : Bool := mem v e
 /-- `subtree_references_variable` (:327-334): the same question of one subtree. -/
 def subtreeRefs (e : Ex) (v : Var) : Bool := mem v e
 
+-- RUST graph/src/planner/optimizer/references.rs `expr_references_variable` [PROVEN] References.exprRefs_iff; Helpers.refsVar_iff (BFS by (id, scope) on the tree model)
 theorem exprRefs_iff (e : Ex) (v : Var) : exprRefs e v = true ↔ v ∈ e := mem_iff v e
+-- RUST graph/src/planner/optimizer/references.rs `subtree_references_variable` [PROVEN] References.subtreeRefs_iff; Helpers.refsVar_iff (same BFS on a subtree)
 theorem subtreeRefs_iff (e : Ex) (v : Var) : subtreeRefs e v = true ↔ v ∈ e := mem_iff v e
 
+-- RUST graph/src/planner/optimizer/references.rs `set_items_reference_variable` [PROVEN] References.setItemsRefs: setItemsRefs_iff (= v in SetItem.reads, label by (id, scope))
 /-- `set_items_reference_variable` (:302-314). -/
 def setItemsRefs (items : List SetItem) (v : Var) : Bool :=
   items.any fun i => match i with
@@ -200,6 +203,7 @@ theorem setItemsRefs_iff (items : List SetItem) (v : Var) :
     · simp_all [SetItem.reads, exprRefs, mem]
     · simp_all [SetItem.reads]
 
+-- RUST graph/src/planner/optimizer/references.rs `query_graph_references_variable` [PROVEN] References.qgRefs (node attrs then rel attrs), within refsNew_complete/refsNew_sound
 /-- `query_graph_references_variable` (:287-300): node attrs, then relationship attrs. -/
 def qgRefs (na ra : List Ex) (v : Var) : Bool := na.any (exprRefs · v) || ra.any (exprRefs · v)
 
@@ -231,6 +235,7 @@ theorem IQ.sizeL_reverse (a : List IQ) : IQ.sizeL a.reverse = IQ.sizeL a := by
   | nil => rfl
   | cons q a ih => simp [IQ.sizeL_append, IQ.sizeL, ih]; omega
 
+-- RUST graph/src/planner/optimizer/references.rs `index_query_references_variable` [PROVEN] References.iqLoop/iqRefs: iqLoop_iff (explicit stack = some operand mentions v, any And/Or depth), iqRefs_iff
 /-- `let mut pending = vec![query]; while let Some(q) = pending.pop() { … }` (:212-231). The
 stack is a list with its top first, so `pending.extend(qs)` (push in order, last on top) is
 `qs.reverse ++ rest`; a leaf returns on a hit and otherwise continues. -/
@@ -300,6 +305,7 @@ def iqRefs (q : IQ) (v : Var) : Bool := iqLoop v [q]
 theorem iqRefs_iff (q : IQ) (v : Var) : iqRefs q v = true ↔ v ∈ q.vars := by
   rw [iqRefs, iqLoop_iff v _ [q] (Nat.le_refl _)]; simp
 
+-- RUST graph/src/planner/optimizer/references.rs `ir_references_variable` [PROVEN] References.refsNew: refsNew_complete (every read seen, under the planner invariant PlanInv = planner_build planMatch_stripped), refsNew_sound (only reads or bound vars), refsNew_sees_unwind/create/foreach; refsNew_misses_sibling_edges (W2-traverse-1)
 /-- `ir_references_variable` (references.rs): an exhaustive match (no `_` arm). -/
 def refsNew (ir : IR) (v : Var) : Bool :=
   match ir with

@@ -108,12 +108,14 @@ def SS (l : List Tup) : Prop := l.Pairwise TupLt
 
 /-! ## `put_varint`, `varint_len`, `get_varint` -/
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `put_varint` [PROVEN] putVarint: getVarint_put, putVarint_byteOK, putVarint_length_le, putVarint_le_ten (StrLeafVarint)
 /-- `put_varint`: 7 bits a byte, low first, high bit set on all but the last. -/
 def putVarint (v : Nat) : List Nat :=
   if v < 128 then [v] else (v % 128 + 128) :: putVarint (v / 128)
 termination_by v
 decreasing_by omega
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `varint_len` [PROVEN] varintLen: varintLen_eq, varintLen_le_iff (StrLeafVarint)
 /-- `varint_len`: `(64 - (v | 1).leading_zeros()).div_ceil(7)`. `64 - lz(x)` is the bit length of
     `x`, here `Nat.log2 x + 1`. -/
 def varintLen (v : Nat) : Nat := ((Nat.log2 (v ||| 1) + 1) + 6) / 7
@@ -125,6 +127,7 @@ def getAux (sh acc : Nat) : List Nat → Option (Nat × List Nat)
     let acc' := acc + (b % 128) * 2 ^ sh
     if b < 128 then some (acc', s) else getAux (sh + 7) acc' s
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `get_varint` [PROVEN] getVarint: getVarint_put (round trip), rdV_put (StrLeafVarint, StrLeafFormat)
 def getVarint (s : List Nat) : Option (Nat × List Nat) := getAux 0 0 s
 
 theorem getAux_put (v : Nat) : ∀ (sh acc : Nat) (s : List Nat),

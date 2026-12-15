@@ -181,6 +181,8 @@ theorem get_filter_nonnull (l : List Entry) (hl : Sorted l) (k : Nat) :
       | heap s => simp [hv, Val.isNull, get, normQ]
     · cases hv : e.2.isNull <;> simp [hv, get, hk, ih]
 
+-- RUST graph/src/graph/graph.rs `Graph::import_node_attrs` [PROVEN] via import_attrs: Props.read_your_writes_new (store half; the `docs.native` staging beside it is proofs/native_index's) || #4133 only narrows the RediSearch staging to Fulltext/Vector (has_redisearch_*): the abstract index predicate / unmodelled RediSearch docs
+-- RUST graph/src/graph/graph.rs `Graph::import_relationship_attrs` [PROVEN] via import_attrs: Props.read_your_writes_new (store half; the `docs.native` staging beside it is proofs/native_index's)
 /-- **`read_your_writes_new`**: for an entity created in this query (no stored
 span — a reclaimed id's attributes were cleared by `delete_nodes`'
 `remove_all`), `import_attrs` stores exactly what the query read. -/

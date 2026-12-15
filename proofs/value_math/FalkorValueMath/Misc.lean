@@ -39,6 +39,7 @@ def fmtDuration (years months remaining : Int) : String :=
           else "")
   if s.length = 1 then s ++ "T0S" else s
 
+-- RUST graph/src/runtime/value.rs `Value::format_duration` [PROVEN] fmtDuration_fields, fmtDuration_zero, fmtDuration_ex (decompose_duration from functions_temporal)
 /-- The clock fields are the base-(86400, 3600, 60) digits of `remaining`. -/
 theorem fmtDuration_fields (y mo d h mi se : Int) (hd : 0 ≤ d) (hh : 0 ≤ h ∧ h < 24)
     (hm : 0 ≤ mi ∧ mi < 60) (hs : 0 ≤ se ∧ se < 60) :
@@ -75,9 +76,11 @@ def ARC_HDR : Nat := 16
 /-- `ARCSTR_HDR` in `arcstr_alloc_size` (value.rs): length and refcount words. -/
 def ARCSTR_HDR : Nat := 16
 
+-- RUST graph/src/runtime/value.rs `arcstr_alloc_size` [PROVEN] arcstrAlloc: arcstrAlloc_static, arcstrAlloc_heap, arcstrShare_unshared
 /-- `arcstr_alloc_size` (value.rs): a static owns no heap, else header plus bytes. -/
 def arcstrAlloc (len : Nat) (stat : Bool) : Nat := if stat then 0 else ARCSTR_HDR + len
 
+-- RUST graph/src/runtime/value.rs `arcstr_heap_size` [PROVEN] arcstrShare: arcstrShare_unshared, arcstrShare_le
 /-- `arcstr_heap_size` (value.rs): `strong_count` is `None` for a static (0), else
 the allocation divided by the `rc` shares. -/
 def arcstrShare (len : Nat) (stat : Bool) (rc : Nat) : Nat :=
@@ -97,6 +100,7 @@ theorem arcstrShare_le (len rc : Nat) (stat : Bool) :
   · simp [arcstrShare, arcstrAlloc]
 
 mutual
+-- RUST graph/src/runtime/value.rs `Value::heap_size` [PROVEN] heapSize (ArcStr strings, #3966): heap_le_amortized, rel_charged
 def heapSize : HV → Nat
   | .scalar => 0
   | .rel => SZ_REL
@@ -113,6 +117,7 @@ def heapSizeMap : List (Nat × Bool × Nat × HV) → Nat
 end
 
 mutual
+-- RUST graph/src/runtime/value.rs `Value::amortized_heap_size` [PROVEN] amortized (ArcStr strings, #3966): heap_le_amortized, shares_le, arcstrShare_le
 def amortized : HV → Nat
   | .scalar => 0
   | .rel => SZ_REL
@@ -216,6 +221,7 @@ theorem shares_le (x rc : Nat) (h : 0 < rc) : rc * (x / rc) ≤ x ∧ x < rc * (
     have := Nat.mod_lt x h
     rw [Nat.mul_comm] at *; omega
 
+-- RUST graph/src/runtime/value.rs `concat_str` [PROVEN] concatStr: concatStr_eq
 /-- `concat_str` (value.rs, the `String + String` arm of `add_slow` since #3966): the
 empty result is arcstr's static `ArcStr::new()`, any other one allocation written with
 `a`'s bytes then `b`'s. -/
@@ -250,6 +256,7 @@ def pointComponent (widen : F → F) (la lo : F) (attr : String) : V F :=
   else if eqIC attr "longitude" then .float (widen lo)
   else .null
 
+-- RUST graph/src/runtime/value.rs `Value::get_point_component` [PROVEN] point_component_case
 /-- `p.LATITUDE` is the latitude in Rust; C's `Point` accessor is case-sensitive and
 returns null (live). -/
 theorem point_component_case (widen : F → F) (la lo : F) :
@@ -283,6 +290,7 @@ def getAttr (widen : F → F) (dt d t du : Int → String → Except String (V F
   | .null => .ok .null
   | v => .error s!"Type mismatch: expected Map, Node, Edge, Datetime, Date, Time, Duration, Null, or Point but was {v.name}"
 
+-- RUST graph/src/runtime/value.rs `Value::get_attr` [PROVEN] getAttr_null, getAttr_map_missing (temporal extractors parameters)
 theorem getAttr_null (widen : F → F) (dt d t du : Int → String → Except String (V F)) (a : String) :
     getAttr widen dt d t du .null a = .ok .null := rfl
 
@@ -298,6 +306,8 @@ def getNumeric (ofInt : Int → F) (zero : F) : V F → Option F
   | .null => some zero
   | _ => none   -- unreachable!() panics
 
+-- RUST graph/src/runtime/value.rs `Value::get_numeric` [PROVEN] getNumeric_after_validation
+-- RUST graph/src/runtime/functions/mod.rs `GraphFn::validate_args_domain` [PROVEN] getNumeric_after_validation
 /-- `validate_args_domain` (mod.rs) calls `get_numeric` on `args[1]` of
 `percentile*` after `validate_args_type`: with the declared `Int | Float` slot (and the
 explicit Null test) the panic arm is dead. -/
@@ -526,6 +536,7 @@ theorem readVec_exact (bytes : List Nat) (v : List F) (h : readVec co bytes = so
       simp only [List.length_drop, ne_eq, Decidable.not_not] at h2
       refine ⟨by omega, by simp⟩
 
+-- RUST graph/src/runtime/value.rs `<Value as Encode<19>>::encode` [PROVEN] decodeUncapped_encode, decode_encode, stored_roundtrip, encode_map_is_null
 /-- **Codec roundtrip**: every storable value decodes to itself, leaving the rest of
 the stream untouched (fuel: any bound above the value's size). -/
 theorem decodeUncapped_encode : ∀ (fuel : Nat) (v : V F) (rest : List (Tok F)), sizeOf v < fuel → Storable v →

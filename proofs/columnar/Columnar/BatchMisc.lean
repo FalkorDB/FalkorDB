@@ -27,6 +27,7 @@ variable {F : Type}
 
 namespace Column
 
+-- RUST graph/src/runtime/batch.rs `Column::is_empty` [PROVEN] Column.isEmptyC: isEmptyC_iff, isEmptyC_unbound
 /-- batch.rs -/
 def isEmptyC (c : Column F) : Bool := c.len == 0
 
@@ -88,9 +89,11 @@ structure CB (F : Type) where
   present : Bool
   anyBound : Bool
 
+-- RUST graph/src/runtime/batch.rs `ColumnBuilder::push_bound` [PROVEN] CB.pushBound: pushBound_spec
 /-- batch.rs -/
 def CB.pushBound (c : CB F) (v : V F) : CB F := ⟨c.values ++ [v], true, true⟩
 
+-- RUST graph/src/runtime/batch.rs `ColumnBuilder::push_left_of` [PROVEN] CB.pushLeftOf: pushLeftOf_spec
 /-- batch.rs: copy the left base row's slot; a value-only slot marks presence only
 when non-null and never binds; an absent/`Unbound` slot pushes `Null`. -/
 def CB.pushLeftOf (c : CB F) (base : Batch F) (id row : Nat) : CB F :=
@@ -135,10 +138,12 @@ def bindsAt (rights : List (Batch F)) (id i : Nat) : Bool := (rights[i]?.map (·
 def lastBinder (rights : List (Batch F)) (id : Nat) : Src :=
   ((List.range rights.length).reverse.find? (bindsAt rights id)).elim .left .right
 
+-- RUST graph/src/runtime/batch.rs `MergePlan::for_rights` [PROVEN] forRights/lastBinder/bindsAt: forRights_spec, lastBinder_right, lastBinder_left
 def forRights (rights : List (Batch F)) : List Src :=
   let width := (rights.map fun r => r.cols.length).foldl max 0
   (List.range width).map (lastBinder rights)
 
+-- RUST graph/src/runtime/batch.rs `MergePlan::width` [PROVEN] planWidth: forRights_spec
 def planWidth (p : List Src) : Nat := p.length
 
 theorem forRights_spec (rights : List (Batch F)) (id : Nat) (h : id < planWidth (forRights rights)) :
@@ -178,14 +183,18 @@ structure BB (F : Type) where
   anyOrigin : Bool
   rows : Nat
 
+-- RUST graph/src/runtime/batch.rs `BatchBuilder::new` [PROVEN] BB.new: bbNew_spec
 /-- batch.rs (`Default`) -/
 def BB.new : BB F := ⟨[], [], false, 0⟩
+-- RUST graph/src/runtime/batch.rs `BatchBuilder::len` [PROVEN] BB.len: bbNew_spec, bbIsEmpty_iff
 def BB.len (b : BB F) : Nat := b.rows
+-- RUST graph/src/runtime/batch.rs `BatchBuilder::is_empty` [PROVEN] BB.isEmpty: bbIsEmpty_iff
 def BB.isEmpty (b : BB F) : Bool := b.rows == 0
 
 theorem bbNew_spec : (BB.new : BB F).len = 0 ∧ (BB.new : BB F).isEmpty = true ∧ (BB.new : BB F).cols = [] := ⟨rfl, rfl, rfl⟩
 theorem bbIsEmpty_iff (b : BB F) : b.isEmpty = true ↔ b.len = 0 := by simp [BB.isEmpty, BB.len]
 
+-- RUST graph/src/runtime/batch.rs `BatchBuilder::grow_cols` [PROVEN] BB.growCols: growCols_spec
 /-- batch.rs: add `Null`-back-filled columns up to `n`. -/
 def BB.growCols (b : BB F) (n : Nat) : BB F :=
   { b with cols := b.cols ++ List.replicate (n - b.cols.length) ⟨List.replicate b.rows .null, false, false⟩ }
@@ -202,6 +211,7 @@ theorem growCols_spec (b : BB F) (n : Nat) :
 def BB.finishRow (b : BB F) (origin : Nat) : BB F :=
   { b with anyOrigin := b.anyOrigin || origin != 0, origins := b.origins ++ [origin], rows := b.rows + 1 }
 
+-- RUST graph/src/runtime/batch.rs `BatchBuilder::push_merged` [PROVEN] BB.pushMerged: pushMerged_spec
 /-- batch.rs: per slot, the right row's value when the right binds it, else the left. -/
 def BB.pushMerged (b : BB F) (left : Batch F) (lr : Nat) (right : Batch F) (rr : Nat) (origin : Nat) : BB F :=
   let g := b.growCols (max left.cols.length right.cols.length)
@@ -210,6 +220,7 @@ def BB.pushMerged (b : BB F) (left : Batch F) (lr : Nat) (right : Batch F) (rr :
     else c.pushLeftOf left id lr
   ({ g with cols }).finishRow origin
 
+-- RUST graph/src/runtime/batch.rs `BatchBuilder::push_planned` [PROVEN] BB.pushPlanned: pushPlanned_spec
 /-- batch.rs: the plan names the right per slot. -/
 def BB.pushPlanned (b : BB F) (left : Batch F) (lr : Nat) (rights : List (Batch F)) (cursor : List Nat)
     (plan : List Src) (origin : Nat) : BB F :=
@@ -254,6 +265,7 @@ theorem pushPlanned_spec (b : BB F) (left : Batch F) (lr : Nat) (rights : List (
 
 namespace Batch
 
+-- RUST graph/src/runtime/batch.rs `Batch::new` [PROVEN] Batch.new0: new0_spec
 /-- batch.rs -/
 def new0 (n : Nat) : Batch F := ⟨0, none, List.replicate n .unbound, none, fun _ => false⟩
 
@@ -268,6 +280,7 @@ theorem new0_spec (n i : Nat) : (new0 n : Batch F).column i = .unbound ∧ (new0
     · intro s hs; cases hs
     · intro o ho; cases ho
 
+-- RUST graph/src/runtime/batch.rs `Batch::from_columns` [PROVEN] Batch.fromColumns: fromColumns_column, foldl_setColumn_column
 /-- batch.rs: `set_column(i, cols[i])` in order. -/
 def fromColumns [FloatModel F] (cs : List (Column F)) : Batch F :=
   (cs.zipIdx).foldl (fun b p => b.setColumn p.2 p.1) (new0 0)
@@ -307,14 +320,21 @@ theorem fromColumns_column [FloatModel F] (cs : List (Column F)) (i : Nat) (hi :
     rw [List.getElem?_eq_getElem hi] at hm
     cases hm; rfl
 
+-- RUST graph/src/runtime/batch.rs `Batch::len` [PROVEN] Batch.lenB: accessors_spec
 /-- batch.rs -/
 def lenB (b : Batch F) : Nat := b.len
+-- RUST graph/src/runtime/batch.rs `Batch::is_empty` [PROVEN] Batch.isEmptyB: accessors_spec
 def isEmptyB (b : Batch F) : Bool := b.activeLen == 0
+-- RUST graph/src/runtime/batch.rs `Batch::selection` [PROVEN] Batch.selection: accessors_spec
 def selection (b : Batch F) : Option (List Nat) := b.sel
+-- RUST graph/src/runtime/batch.rs `Batch::num_columns` [PROVEN] Batch.numColumns: accessors_spec
 def numColumns (b : Batch F) : Nat := b.cols.length
+-- RUST graph/src/runtime/batch.rs `Batch::set_origin_rows` [PROVEN] Batch.setOriginRows: accessors_spec
 def setOriginRows (b : Batch F) (o : List Nat) : Batch F := { b with origins := some o }
+-- RUST graph/src/runtime/batch.rs `Batch::extract_node_ids` [PROVEN] Batch.extractNodeIds: accessors_spec
 def extractNodeIds (b : Batch F) (i : Nat) : Option (List Nat) :=
   match b.column i with | .nodeIds v => some v | _ => none
+-- RUST graph/src/runtime/batch.rs `Batch::extract_rel_ids` [PROVEN] Batch.extractRelIds: accessors_spec
 def extractRelIds (b : Batch F) (i : Nat) : Option (List Nat) :=
   match b.column i with | .relIds v => some v | _ => none
 
@@ -331,6 +351,7 @@ theorem accessors_spec (b : Batch F) (i r : Nat) (o : List Nat) :
   · unfold extractNodeIds; cases b.column i <;> simp
   · unfold extractRelIds; cases b.column i <;> simp
 
+-- RUST graph/src/runtime/batch.rs `Batch::is_value_only` [PROVEN] Batch.isValueOnly: isValueOnly_spec
 /-- `Batch::is_value_only` (batch.rs, #4015): the `value_only` bit itself. -/
 def isValueOnly (b : Batch F) (i : Nat) : Bool := b.vo i
 
@@ -344,6 +365,7 @@ theorem isValueOnly_spec (b : Batch F) (i : Nat) :
 theorem originRow_spec (b : Batch F) (r : Nat) :
     b.originRow r = (match b.origins with | none => 0 | some o => o[r]?.getD 0) := rfl
 
+-- RUST graph/src/runtime/batch.rs `Batch::rows_only` [PROVEN] BatchMisc.rowsOnly: rowsOnly_spec (#2845); CallBoundary Pr2845.projectEmpty_fast_eq_general
 /-- `Batch::rows_only` (batch.rs, #2845): `len` rows, no column, no selection,
 no origins — what a projection naming nothing produces. -/
 def rowsOnly (n : Nat) : Batch F := ⟨n, none, [], none, fun _ => false⟩
@@ -359,6 +381,7 @@ theorem rowsOnly_spec (n i r : Nat) :
   · intro s hs; cases hs
   · intro o ho; cases ho
 
+-- RUST graph/src/runtime/batch.rs `Batch::has_origins` [PROVEN] BatchMisc.hasOrigins: hasOrigins_spec, hasOrigins_zero_not_unset (#2845); Pr2845.hasOrigins_iff, originRow_none
 /-- `Batch::has_origins` (batch.rs, #2845): whether the origin sidecar is set. -/
 def hasOrigins (b : Batch F) : Bool := b.origins.isSome
 
@@ -454,11 +477,13 @@ structure BatchRow (F : Type) where
   batch : Batch F
   row : Nat
 
+-- RUST graph/src/runtime/batch.rs `BatchRow::new` [PROVEN] BatchRow.new: batchRowNew_spec
 def BatchRow.new (b : Batch F) (r : Nat) : BatchRow F := ⟨b, r⟩
 
 theorem batchRowNew_spec (b : Batch F) (r : Nat) : (BatchRow.new b r).batch = b ∧ (BatchRow.new b r).row = r :=
   ⟨rfl, rfl⟩
 
+-- RUST graph/src/runtime/batch.rs `<ActiveIndices as Iterator>::size_hint` [PROVEN] sizeHint: sizeHint_spec
 /-- `remaining = (selection.len or len) - pos`, as both bounds. -/
 def sizeHint (b : Batch F) (pos : Nat) : Nat × Option Nat :=
   let rem := (b.sel.map List.length).getD b.len - pos
@@ -571,6 +596,7 @@ rows survive into the new iteration). -/
 theorem setArg_resets {B : Type} (cb : B → B) (many : B → Bool) (b : B) (st : Bool) (c : OpTree B) :
     setArg cb many b (.reset st c) = .reset false (setArg cb many b c) := by rw [setArg]
 
+-- RUST graph/src/runtime/batch.rs `BatchOp::inspect_context` [PROVEN] inspectCtx: inspectCtx_spec
 /-- `inspect_context` (:1722): `None` exactly for the synthetic leaves. -/
 def inspectCtx {B : Type} : OpTree B → Bool
   | .argument _ | .once => false
@@ -580,6 +606,7 @@ theorem inspectCtx_spec {B : Type} (t : OpTree B) :
     inspectCtx t = false ↔ (∃ s, t = .argument s) ∨ t = .once := by
   cases t <;> simp [inspectCtx]
 
+-- RUST graph/src/runtime/batch.rs `<BatchOp as Iterator>::next` [PROVEN] opNext/leafNext: opNext_spec
 /-- `BatchOp::next` (:1771): leaves hand out their batch once (`take`); an op with an
 inspect context first checks the timeout and memory budget, failing with their error. -/
 def opNext {B : Type} (timeout mem : Except String Unit) (hasCtx : Bool) (dispatch : Option (Except String B)) :

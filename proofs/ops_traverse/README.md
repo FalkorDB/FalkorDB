@@ -128,7 +128,7 @@ Every bug was reproduced against a live server and compared with C before it was
 | `ExpandIntoPending.lean` | ExpandInto with pending deletes; property `LiveExpandInto`, proved for main |
 | `SlotFeed.lean` | How an Aggregate output row feeds a later CondTraverse across `WITH`: binder slot ids, the Aggregate row, the endpoint reads; property `ScopedRow`, met since #3579 (`aggRow_scoped`), and the #3372 query re-checked (`fixed3579_*`) |
 | `Drive.lean` | The emitter-driven `next` loops and LIMIT propagation |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 The project imports `proofs/graphblas_wrappers` and `proofs/versioned_matrix` (the multiply and the union iterators) and `proofs/ops_aggregate` (`edgeVerdict_eq_filterEval` is stated against `StreamOps.filterEval`).
 
@@ -136,7 +136,7 @@ The project imports `proofs/graphblas_wrappers` and `proofs/versioned_matrix` (t
 
 Line numbers are pinned to main add693e1a. Since the last pin #3751 changed the index scans (the native Range index is the default and serves points: `canUse_point`, `canUse_pt`; the scan falls back to the `holds` filter when the index declines: `scanRow_spec`, `edgeBase_spec`), `search_radius` moved to `index/mod.rs` and is shared with the geo kind (`SearchRadius.lean`), and `IN [date, 2]` no longer drops the non-scalar member (W2-index-3 fixed: `canUse_inListItems`). #4013's bidirectional BFS rows were already proven.
 
-`COVERAGE.tsv` has 88 rows:
+The project has 88 coverage rows:
 
 | Bucket | Rows |
 |---|---|
@@ -147,7 +147,7 @@ Every operator file under `runtime/ops/` in scope is fully PROVEN (no FFI rows a
 - **`cond_traverse.rs` since #3492:** `delta_lmxm_into` is proved (`UnionGlue.deltaInto_eff`: `F * (A1 + .. + Ak)` on the pattern, via `GBWDelta.deltaLmxm_eff`); the iterator builders and the `UnionIter` merge (`UnionStream.drain_spec`) are modelled and proved. The batched path's one-hop theorems still take `MxmSpec` for the multiply.
 - **`algo_procedures.rs`, `eval.rs` (since 2026-11-22):** config parsing, the path comparator, `to_numeric_value`, `edge_numeric_attr`, `far_endpoint`, `node_successors`, the Dijkstra heap order, `build_path_batch` and the two registrations are PROVEN (`AlgoPaths`); `eval_shortest_path` is PROVEN as glue (`EvalSP`, the search is a parameter).
 - **Also PROVEN since the second pass:** `record_found_path` (`RecordFound`), `run_path_algo` (`RunAlgo`, glue over the searches), `NeighborIter::{new,new_reversed,neighbors}` (`NeighborIter`, relative to the matrices they read).
-- **The five path searches are PROVEN (2026-11-22, third pass; `bfs_single_path` added for #4013):** `bfs_find_bound` (`BfsFind`: `None` iff unreachable within `max_len`; the bound is the fold over a shortest simple walk), `dijkstra_single_path` (`Dijkstra`: valid simple walk, cost = left fold, finite weight, any heap; f64 optimality is not provable because `+` is not associative, so optimality is `DijkstraNat.dijkstraNat_spec`, the same algorithm over `Nat`), `enumerate_paths` (`Enum`: the iterative stack loop equals the recursive DFS; `EnumSpec`: sound, and exact for a bound-preserving recorder), `bfs_shortest_path` (`BidirBfs`: the stop rule returns a shortest path, `Null` only when none within `max_level`), and `bfs_single_path` (`BfsSingle`: the unweighted `run_path_algo` fast path; a simple walk with the fewest edges, for source ≠ target and a finished run, a simple walk with the fewest edges, `Ok(None)` only when unreachable; side choice as in the Rust (`fwdFirst`), for any degree estimates; `AlgoSearch.bspR_valid`/`bspR_opt`, whose premise that the backward relationship lists are the converse of the forward ones `BfsGraph` proves over graph_queries' `get_node_relationships_by_type`: `bspG_valid`/`bspG_opt`). `AlgoSearch` instantiates them at `node_successors` and `RunAlgo.runAlgo_ok_good` gives the end-to-end statement for `run_path_algo`; `BspWire` adds the `min_hops` filter. Scope notes are in COVERAGE.tsv.
+- **The five path searches are PROVEN (2026-11-22, third pass; `bfs_single_path` added for #4013):** `bfs_find_bound` (`BfsFind`: `None` iff unreachable within `max_len`; the bound is the fold over a shortest simple walk), `dijkstra_single_path` (`Dijkstra`: valid simple walk, cost = left fold, finite weight, any heap; f64 optimality is not provable because `+` is not associative, so optimality is `DijkstraNat.dijkstraNat_spec`, the same algorithm over `Nat`), `enumerate_paths` (`Enum`: the iterative stack loop equals the recursive DFS; `EnumSpec`: sound, and exact for a bound-preserving recorder), `bfs_shortest_path` (`BidirBfs`: the stop rule returns a shortest path, `Null` only when none within `max_level`), and `bfs_single_path` (`BfsSingle`: the unweighted `run_path_algo` fast path; a simple walk with the fewest edges, for source ≠ target and a finished run, a simple walk with the fewest edges, `Ok(None)` only when unreachable; side choice as in the Rust (`fwdFirst`), for any degree estimates; `AlgoSearch.bspR_valid`/`bspR_opt`, whose premise that the backward relationship lists are the converse of the forward ones `BfsGraph` proves over graph_queries' `get_node_relationships_by_type`: `bspG_valid`/`bspG_opt`). `AlgoSearch` instantiates them at `node_successors` and `RunAlgo.runAlgo_ok_good` gives the end-to-end statement for `run_path_algo`; `BspWire` adds the `min_hops` filter. Scope notes are in the coverage rows.tsv.
 
 `bash proofs/coverage.sh` counts each function once, in its best bucket across all projects.
 
@@ -172,7 +172,7 @@ bash proofs/coverage.sh                 # repo-wide coverage report
 
 **When you change `cond_traverse.rs`, `expand_into.rs`, `cond_var_len_traverse.rs`, `all_shortest_paths.rs`, `path_builder.rs`, the `node_by_*`/`edge_by_*` scans, or the optimizer rules that decide when an edge collapses:**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model to match.
 3. Re-run the build.
 

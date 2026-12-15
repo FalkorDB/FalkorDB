@@ -55,6 +55,7 @@ theorem deleteRels_refused (O : IdSpaceOps) (hC : IdSpaceContract O) (g : G V) (
   have hne : rels ≠ [] := by intro h; subst h; cases he
   simp [deleteRels, hne, hC.release_refuses_recycled (relIds g) rels _ e he hd]
 
+-- RUST graph/src/graph/graph.rs `Graph::delete_relationships` [PROVEN] Delete.deleteRels_clears, deleteRels_no_type, deleteRels_adj, deleteRels_refused || IdSpaceContract discharged: IdRust.rustIdOps_contract (instances in IdRustUse) || #4133 only narrows the RediSearch staging to Fulltext/Vector (has_redisearch_*): the abstract index predicate / unmodelled RediSearch docs
 /-- Every deleted edge loses its type, its endpoints, and its tensor entry, and is binned
 (#3967: no dimension hypothesis, the type is cleared with the endpoints). -/
 theorem deleteRels_clears (O : IdSpaceOps) (hC : IdSpaceContract O) (g : G V) (rels : List Nat)
@@ -360,6 +361,7 @@ theorem foldl_set_get (m : Mat) (es : List (Nat × Nat × Nat)) (f : Nat × Nat 
   obtain ⟨a, b⟩ := foldl_set_dims m es f
   simp [Mat.get, a, b, h1, h2, hm]
 
+-- RUST graph/src/graph/graph.rs `Graph::create_relationships_bulk` [PROVEN] Delete.createRelsBulk_endpoints (no Nodup hypothesis), createRelsBulk_ragged, createRelsBulk_dup, foldl_set_get; #3967 type slot: createRelsBulk_type_refused (more than maxTypeId+1 types refused before any id), createRelsBulk_types (each new edge reads back its type)
 /-- Each new edge resolves to its endpoints. Uniqueness of the ids is no
 longer a hypothesis: the function refuses anything else. -/
 theorem createRelsBulk_endpoints (O : IdSpaceOps) (chunk : Nat) (hc : 0 < chunk) (g r : G V) (ty : String)

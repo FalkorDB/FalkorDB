@@ -17,7 +17,7 @@ User-facing behaviour that depends on it:
 - query timeouts and the memory cap;
 - index `OPTIONS` validation (vector `dimension`/`similarityFunction`, fulltext keys).
 
-The Lean↔Rust map is [`COVERAGE.tsv`](COVERAGE.tsv), and each file under `RuntimeCore/` starts with its own table. This README explains *what* is proven and *why it matters*.
+The Lean↔Rust map is the `-- RUST` comments in the Lean files, and each file under `RuntimeCore/` starts with its own table. This README explains *what* is proven and *why it matters*.
 
 ## The questions this project answers
 
@@ -110,13 +110,13 @@ Each bug was compared against C. The live repro for B1/B2 is `repro_limit.py POR
 | `RelAccessors.lean` | Relationship attribute reads, typed materialisation, `label_id`, endpoints and type, pending attribute writes |
 | `Plan.lean` | `get_variables`, `get_return_names`, `inspect_batch`, `Runtime::new`, `default_batch`, `run_nested_plan`, `build_batch_op`'s child popping and checks |
 | `Misc.lean` | `check_timeout`, `check_mem_capacity`, `drain_pending`, `edge_already_used`, index OPTIONS validation |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 Its `lakefile.toml` requires [`../redis_layer`](../redis_layer) (for `Reuse.lean` only). `evaluate_id_filter` (`runtime.rs`) is proven in [`../optimizer_scan`](../optimizer_scan), and the emitter's typed gather lanes are proven in [`../columnar`](../columnar).
 
 ## Coverage
 
-`COVERAGE.tsv` has 68 rows: 56 in `runtime.rs`, 11 in `batched_result_emitter.rs` and 1 in `ops/mod.rs`.
+The project has 68 coverage rows: 56 in `runtime.rs`, 11 in `batched_result_emitter.rs` and 1 in `ops/mod.rs`.
 
 | Bucket | Rows |
 |---|---|
@@ -147,7 +147,7 @@ bash proofs/coverage.sh                 # repo-wide coverage report
 
 **When you change `runtime.rs`, `ops/mod.rs`, `batched_result_emitter.rs`, or the `record_cap` consumers (`cond_traverse.rs`, `expand_into.rs`, `sort.rs`):**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model to match.
 3. Re-run the build.
 

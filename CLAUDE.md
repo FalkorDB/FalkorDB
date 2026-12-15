@@ -208,7 +208,7 @@ Cypher Query String
 ## Lean proofs
 
 Do not update or generate Lean proofs (`proofs/`) as part of a code change, even
-when the change touches a function listed in `proofs/*/COVERAGE.tsv`. CI handles
+when the change touches a function a `-- RUST` comment in `proofs/` names. CI handles
 it: `proof-impact.yml` lists the verified functions a PR changes, re-proves them,
 and posts the resulting patch on the PR, which a maintainer applies with
 `/proofs apply` (`proof-apply.yml`), including a patch the gate *holds* for

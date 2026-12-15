@@ -69,6 +69,7 @@ structure Point (F32 : Type) where
   latitude : F32
   longitude : F32
 
+-- RUST graph/src/runtime/value.rs `Point::new` [PROVEN] SpatialFns.Point.new: Point.new_fields
 /-- `Point::new` (value.rs). -/
 def Point.new (latitude longitude : F32) : Point F32 := { latitude, longitude }
 
@@ -91,6 +92,8 @@ def havA (p q : Point F32) : F :=
 def havFinish (a : F) : F :=
   L.mul L.radius (L.mul L.two (L.atan2 (L.sqrt a) (L.sqrt (L.sub L.one a))))
 
+-- RUST graph/src/runtime/value.rs `Point::distance` [PROVEN] SpatialFns.distance (Flt structure, clamp01 since #2983): distance_self, distance_finite_coords (finite for finite coordinates), distance_finite, distance_not_nan (hypothesis-free apart from the binary64 laws of the Flt/NanLaws structures, as for chrono and simsimd); W2-temporal-4 fixed (counterexample removed in bbee75955; the last revision that has them is 17ccc5412)
+-- RUST graph/src/runtime/vec_distance.rs `distance` [PROVEN] VecDistance distance: distance_default, distance_table, distance_none_iff
 /-- `Point::distance` (value.rs), haversine, operation by operation; since #2983
 (86dcd5a11) `a` is clamped to `[0, 1]`. -/
 def distance (p q : Point F32) : F := havFinish L (L.clamp01 (havA L p q))
@@ -203,6 +206,7 @@ structure PtRng (F : Type) where
 
 variable {R : PtRng F}
 
+-- RUST graph/src/runtime/functions/spatial.rs `numeric` [PROVEN] SpatialFns.numeric (Float and Int numeric, all else none): used by point_ok_iff, point_null_not_numeric
 /-- `numeric` (spatial.rs): Float and Int are numbers, anything else (`null`
 included) is not. -/
 def numeric (R : PtRng F) : SV F F32 → Option F
@@ -210,6 +214,7 @@ def numeric (R : PtRng F) : SV F F32 → Option F
   | .int i => some (R.ofInt i)
   | _ => none
 
+-- RUST graph/src/runtime/functions/spatial.rs `point_from_map_entries` [PROVEN] SpatialFns.pointFromMapEntries: point_key_count, point_missing_lat, point_null_not_numeric, point_nan_refused, point_nan_lon_refused, point_ok_iff (range test on the f64 before `as f32`), point_range_msgs
 /-- `point_from_map_entries` (spatial.rs, since #3301): C's checks and messages.
 `keyCount` is the map's length; `lat`/`lon` are `map.get_str(..)` (`none` = key absent,
 `some .null` = key set to `null`). The range tests run on the `f64`s; `as f32` happens only
@@ -230,6 +235,7 @@ def pointFromMapEntries (L : Flt F F32) (R : PtRng F) (keyCount : Nat)
     else .err "latitude should be within the -90 to 90 range"
   | _, _ => .err "'latitude' and 'longitude' values in point map were not both valid numerics"
 
+-- RUST graph/src/runtime/functions/spatial.rs `register::point` [PROVEN] SpatialFns.point: point_key_count (map arm = pointFromMapEntries, null arm null)
 /-- The `point` fn (spatial.rs): a map goes to `pointFromMapEntries`, `null` to `null`. -/
 def point (L : Flt F F32) (R : PtRng F) : List (SV F F32) → Res (SV F F32)
   | .map m :: _ => pointFromMapEntries L R m.length (m.lookup "latitude") (m.lookup "longitude")
@@ -304,6 +310,7 @@ def numF32 : SV F F32 → F32
   | .float f => L.ofF64 f
   | _ => L.ofI64 0
 
+-- RUST graph/src/runtime/functions/spatial.rs `register::vecf32` [PROVEN] SpatialFns.vecf32: vecf32_ok
 /-- `vecf32` (spatial.rs). -/
 def vecf32 : List (SV F F32) → Res (SV F F32)
   | .list vs :: _ =>
@@ -318,6 +325,7 @@ theorem vecf32_ok (vs : List (SV F F32)) (v : List F32) (h : vecf32 L [.list vs]
   · cases h; simp_all
   · cases h
 
+-- RUST graph/src/runtime/functions/spatial.rs `register::distance` [PROVEN] SpatialFns.distanceV: distanceV_spec
 /-- `distance` (spatial.rs): `Null` (here `none`) if either side is null, else
 `Point::distance`. -/
 def distanceV (args : List (SV F F32)) : Res (Option F) :=
@@ -341,6 +349,8 @@ structure Simd (F F32 : Type) where
   euclidean_some : ∀ a b, a.length = b.length → (euclidean a b).isSome
   cosine_some : ∀ a b, a.length = b.length → (cosine a b).isSome
 
+-- RUST graph/src/runtime/functions/spatial.rs `register::vec_euclidean_distance` [PROVEN] SpatialFns.vecDist (simsimd = Simd structure, FFI): vecDist_kernel, vecDist_mismatch
+-- RUST graph/src/runtime/functions/spatial.rs `register::vec_cosine_distance` [PROVEN] SpatialFns.vecDist: vecDist_kernel, vecDist_mismatch
 /-- `vec.euclideanDistance` / `vec.cosineDistance` (spatial.rs); `dflt` is the
 `unwrap_or` value (0.0 resp. 1.0). -/
 def vecDist (k : List F32 → List F32 → Option F) (dflt : F) (args : List (SV F F32)) : Res (Option F) :=
@@ -374,6 +384,7 @@ theorem vecDist_mismatch (k : List F32 → List F32 → Option F) (d : F) (a b :
     vecDist k d [.vec a, .vec b] = .err s!"Vector dimension mismatch, expected {a.length} but got {b.length}" := by
   simp [vecDist, h]
 
+-- RUST graph/src/runtime/functions/spatial.rs `register` [PROVEN] SpatialFns.registered: register_wf
 /-- `register` (spatial.rs): five `cypher_fn!`s. -/
 def registered : List (String × Nat) :=
   [("vecf32", 1), ("point", 1), ("distance", 2), ("vec.euclideanDistance", 2), ("vec.cosineDistance", 2)]

@@ -11,6 +11,10 @@ namespace FalkorExpr.Eval
 variable {V : Type} (O : Ops V)
 
 mutual
+-- RUST graph/src/runtime/eval.rs `ExprEval::eval_node` [PROVEN] Eval.evalNode (every fast-path arm; 2026-10-21: faithful AND/OR/XOR/NOT/CASE/FuncInvocation/IN/List/GetElement/MapProjection/Distinct arms, thunked catch-all): cmp_fast, cmp_le_not_gt, map_bad_key, constant_param, evalOperand_eq, evalNode_frame, and_false_short_circuits, or_true_short_circuits, case_hit_lazy, func_common, list_error_rightmost, in_spec; #3437 size(<ListComprehension>) arm (counts_comprehension, no runtime check) is a compound shape in E, proved in proofs/functions_str_list (comprehensionCount_eq_size)
+-- RUST graph/src/runtime/eval.rs `ExprEval::eval_case` [PROVEN] Eval.evalNode case arm / evalSubj / evalArms (lazy, value and searched form): case_hit_lazy, case_value_hit_lazy, case_miss_else; scalarCase/caseMatchScalar: case_agrees, case_match_agrees
+-- RUST graph/src/runtime/eval.rs `ExprEval::eval_not` [PROVEN] Eval.evalNode .not arm (dispatched from eval_node and eval_compound): not_spec, evalNode_frame
+-- RUST graph/src/runtime/eval.rs `ExprEval::eval_compound` [PROVEN] Eval.evalNode arms (2026-10-21): And/Or andOrLoop (and_false_short_circuits, or_true_short_circuits, andOr_error_first, andOr_kleene, andOr_mismatch), Xor xorLoop (xor_null_settles, xor_two, logicalXor_eq), Not (not_spec), List evalRev (list_error_rightmost, evalRev_ok), In listContains (in_spec; #4198 the arm calls in_list, = list_contains by functions_str_list inList_eq_contains), GetElement getElem (getElement_index), FuncInvocation (func_common, func_constant_errors; struct slots evalSlots), Map evalKeys (map_bad_key), MapProjection projLoop, Distinct; frame evalNode_frame; remaining arms = thunked catch-all, proved per arm in proofs/functions_str_list (eval_compound/* rows), Pow powFold here, aggregate finalizer in proofs/ops_aggregate; #3437 size(<ListComprehension>) arm (counts_comprehension, no runtime check) is a compound shape in E, proved in proofs/functions_str_list (comprehensionCount_eq_size)
 /-- `eval_node` (eval.rs) with `eval_compound` and `eval_case`: the arms in
 source order. -/
 def evalNode (ev : Ev V) (c : Compound V) (env : Option (Nat → Option V)) : E V → Except String V
@@ -137,6 +141,8 @@ def evalRev (ev : Ev V) (c : Compound V) (env : Option (Nat → Option V)) :
     let r ← evalRev ev c env cs
     let v ← evalNode ev c env ch
     .ok (v :: r)
+-- RUST graph/src/runtime/eval.rs `ExprEval::eval_or` [PROVEN] Eval.andOrLoop (sc = true; dispatched from evalNode .or, eval_node and eval_compound): or_true_short_circuits, andOr_error_first, andOr_kleene, andOr_mismatch, evalNode_frame
+-- RUST graph/src/runtime/eval.rs `ExprEval::eval_and` [PROVEN] Eval.andOrLoop (sc = false; dispatched from evalNode .and, eval_node and eval_compound): and_false_short_circuits, andOr_error_first, andOr_kleene, andOr_mismatch, evalNode_frame
 /-- `eval_or` (`sc = true`) / `eval_and` (`sc = false`), both dispatched directly from `eval_node` since #2638: children in order,
 the first `Bool(sc)` settles it (later children are not evaluated), `Null` is remembered,
 anything else is a type error. -/
@@ -149,6 +155,7 @@ def andOrLoop (ev : Ev V) (c : Compound V) (env : Option (Nat → Option V)) (sc
     | some (some b) => if b = sc then .ok (O.bool sc) else andOrLoop ev c env sc seenNull cs
     | some none => andOrLoop ev c env sc true cs
     | none => .error (boolMismatchMsg O v)
+-- RUST graph/src/runtime/eval.rs `ExprEval::eval_xor` [PROVEN] Eval.xorLoop (dispatched from evalNode .xor, eval_node and eval_compound): xor_null_settles, xor_two, logicalXor_eq, evalNode_frame
 /-- `eval_xor` (eval.rs:615): a `Null` child settles it as `Null`. -/
 def xorLoop (ev : Ev V) (c : Compound V) (env : Option (Nat → Option V)) (last : Option Bool) :
     List (E V) → Except String V
@@ -197,6 +204,7 @@ def projLoop (ev : Ev V) (c : Compound V) (env : Option (Nat → Option V)) (b :
   | _ :: _ => .error projUnhandled
 end
 
+-- RUST graph/src/runtime/eval.rs `ExprEval::eval_operand` [PROVEN] Eval.evalOperand: evalOperand_eq (inline leaves = full evaluator)
 /-- `eval_operand` (eval.rs): leaves inline, else `eval_node`. -/
 def evalOperand (ev : Ev V) (compound : Compound V)
     (env : Option (Nat → Option V)) : E V → Except String V
@@ -209,6 +217,7 @@ theorem evalOperand_eq (ev : Ev V) (c : Compound V) (env : Option (Nat → Optio
     evalOperand O ev c env e = evalNode O ev c env e := by
   cases e <;> rfl
 
+-- RUST graph/src/runtime/eval.rs `ExprEval::eval` [PROVEN] Eval.eval: eval_eq_root
 /-- `eval` (eval.rs): resolve the root once, then `eval_node`. Trees are given by
 their root here, so `eval` is `eval_node` of the root. -/
 def eval (ev : Ev V) (c : Compound V) (env : Option (Nat → Option V)) (root : E V) :

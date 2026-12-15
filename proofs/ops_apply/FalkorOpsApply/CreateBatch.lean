@@ -108,6 +108,7 @@ def foldRels {W L A : Type} (c : Ctx W L A) (created : List Nat) : List (PRel A)
     let s ← createRel c (created.contains r.src && created.contains r.dst) log rows r
     foldRels c created rs s
 
+-- RUST graph/src/runtime/ops/create.rs `Runtime::create_batch` [PROVEN] CreateBatch.createBatch/createNode/createRel: createNode_spec, createRel_spec, createRel_gone, endpoint_spec, setAttrs_prefix
 /-- `Runtime::create_batch` (create.rs): all nodes, then all relationships. -/
 def createBatch {W L A : Type} (c : Ctx W L A) (nodes : List (PNode L A)) (rels : List (PRel A))
     (log : List (Ev W L)) (rows : List (Row W)) : Except String (List (Ev W L) × List (Row W)) := do
@@ -251,6 +252,7 @@ structure CreateSt (C P R : Type) where
   pattern : P
   resolved : Option R
 
+-- RUST graph/src/runtime/ops/create.rs `CreateOp::new` [PROVEN] CreateBatch.CreateSt.new: createNew_spec
 def CreateSt.new {C P R : Type} (child : C) (pattern : P) : CreateSt C P R :=
   { child, pattern, resolved := none }
 
@@ -258,6 +260,7 @@ theorem createNew_spec {C P R : Type} (c : C) (p : P) :
     (CreateSt.new c p : CreateSt C P R).resolved = none ∧ (CreateSt.new c p : CreateSt C P R).child = c ∧
     (CreateSt.new c p : CreateSt C P R).pattern = p := ⟨rfl, rfl, rfl⟩
 
+-- RUST graph/src/runtime/ops/create.rs `<CreateOp as Iterator>::next` [PROVEN] CreateBatch.createNext: createNext_spec; RowWrites.pipeline/step: PartitionInvariant refuted by bug2729_batch_split_flips_endpoint_check (streams per batch against pending deletes)
 /-- create.rs: pull one child batch, pass its error through, resolve the pattern once
 (`OnceCell`), run `create_batch` on it, pass its error through. -/
 def createNext {B R : Type} (resolve : Unit → R) (create : R → B → Except String B) (cell : Option R) :

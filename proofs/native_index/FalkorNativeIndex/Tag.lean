@@ -71,6 +71,8 @@ theorem encodeValueK_none (v : Value) (hv : indexable v = false) : encodeValueK 
 
 /-! ## `EncodedTuples` with the tag kinds (`numeric.rs`) -/
 
+-- RUST graph/src/index/falkordb/tuples.rs `EncodedTuples::tags` [PROVEN] Tag.ET tag/tagArray fields: et_spec
+-- RUST graph/src/index/falkordb/tuples.rs `EncodedTuples::tag_slot` [PROVEN] Tag.ET field selection by kind (the two tag kinds only): et_spec
 /-- `by_kind` (scalar, array, and since #2527 geo) and `tags` (tag, tag array). -/
 structure ET where
   scalar : List (Nat × Nat)
@@ -91,6 +93,7 @@ def isEmpty (t : ET) : Bool :=
 def len (t : ET) : Nat := t.scalar.length + t.array.length + t.geo.length + (t.tag.length + t.tagArray.length)
 /-- `clear`. -/
 def clear (_t : ET) : ET := empty
+-- RUST graph/src/index/falkordb/tuples.rs `EncodedTuples::push` [PROVEN] Tag.ET.push (a key of its kind's own type; else the unreachable! arm, a none): et_spec; #2527 Geo tuples to the geo slot: et_spec
 /-- `push`; a key of the other kind's type is `unreachable!` (`none`). -/
 def push (t : ET) : KeyKind → ColumnKey → Nat → Option ET
   | .scalar, .encoded k, d => some { t with scalar := t.scalar ++ [(k, d)] }
@@ -99,6 +102,7 @@ def push (t : ET) : KeyKind → ColumnKey → Nat → Option ET
   | .tag, .tag s, d => some { t with tag := t.tag ++ [(s, d)] }
   | .tagArray, .tag s, d => some { t with tagArray := t.tagArray ++ [(s, d)] }
   | _, _, _ => none
+-- RUST graph/src/index/falkordb/tuples.rs `EncodedTuples::retain_docs` [PROVEN] Tag.ET.retainDocs (every kind filtered by doc): et_spec, et_retainDocs_mem
 /-- `retain_docs`. -/
 def retainDocs (t : ET) (keep : Nat → Bool) : ET :=
   ⟨t.scalar.filter (keep ·.2), t.array.filter (keep ·.2), t.tag.filter (keep ·.2), t.tagArray.filter (keep ·.2),
@@ -166,6 +170,7 @@ def lwwGoT : List (WriteT T) → List (WriteT T)
   | [w] => [w]
   | w :: w' :: r => if w'.tup = w.tup then lwwGoT (w' :: r) else w :: lwwGoT (w' :: r)
 
+-- RUST graph/src/index/falkordb/pending_writes.rs `last_write_wins::tuple` [PROVEN] the sort key (kind, key, id) of lastWriteWinsT (Tag.lean): lastWriteWinsT_spec, string_last_change_wins
 /-- `(removes, adds)`. -/
 def lastWriteWinsT (le : T → T → Bool) (log : List (WriteT T)) : List T × List T :=
   let kept := lwwGoT (sortLogT le log)

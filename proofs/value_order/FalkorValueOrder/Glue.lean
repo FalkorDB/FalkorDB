@@ -56,6 +56,7 @@ structure DeletedNode (V : Type) where
   labels : List Nat
   attrs : List (String × V)
 
+-- RUST graph/src/runtime/value.rs `DeletedNode::new` [PROVEN] Glue.DeletedNode.new: new_fields, new_injective
 /-- `DeletedNode::new` (value.rs). -/
 def DeletedNode.new {V} (labels : List Nat) (attrs : List (String × V)) : DeletedNode V :=
   { labels, attrs }
@@ -70,6 +71,7 @@ structure DeletedRelationship (V : Type) where
   typeName : String
   attrs : List (String × V)
 
+-- RUST graph/src/runtime/value.rs `DeletedRelationship::new` [PROVEN] Glue.DeletedRelationship.new: new_fields, new_injective (snapshot keeps src/dst/type/attrs)
 /-- `DeletedRelationship::new` (value.rs). -/
 def DeletedRelationship.new {V} (src dst : Nat) (typeName : String) (attrs : List (String × V)) :
     DeletedRelationship V := { src, dst, typeName, attrs }
@@ -100,6 +102,7 @@ theorem DeletedNode.new_injective {V} (l l' : List Nat) (a a' : List (String × 
 Every arm is a plain copy or an `Arc::clone` (refcount bump, same pointee). As a value
 the clone is therefore the same value; the model states each arm explicitly. -/
 
+-- RUST graph/src/runtime/value.rs `<Value as Clone>::clone` [PROVEN] Glue.W.clone (all 16 arms): clone_eq
 def W.clone : W F F32 → W F F32
   | .null => .null
   | .bool b => .bool b
@@ -122,6 +125,7 @@ theorem W.clone_eq (v : W F F32) : v.clone = v := by cases v <;> rfl
 
 /-! ## `OrderedEnum` (trait and impl in value.rs) -/
 
+-- RUST graph/src/runtime/value.rs `OrderedEnum::order` [PROVEN] Glue.OrderedEnum class: orderedEnum_order_eq, order_null_gt
 class OrderedEnum (α : Type) where
   order : α → Nat
 
@@ -156,6 +160,7 @@ class CompareValue (α : Type) where
 `compare_value(..).0 == Equal`, whatever the impl. -/
 def eqVia {α} [CompareValue α] (a b : α) : Bool := (CompareValue.compareValue a b).1 == .eq
 
+-- RUST graph/src/runtime/value.rs `<Value as PartialOrd>::partial_cmp` [PROVEN] Glue.partialCmpVia: partialCmpVia_none_iff, partialCmpVia_some (null -> None, else Some(compare_value.0)); proofs/value_math Misc: partialCmp_null
 /-- `impl PartialOrd for Value` (value.rs): `None` exactly on `ComparedNull`. -/
 def partialCmpVia {α} [CompareValue α] (a b : α) : Option Ordering :=
   if (CompareValue.compareValue a b).2 = .comparedNull then none
@@ -179,9 +184,11 @@ inductive Ty where
   | optional (t : Ty) | union (ts : List Ty)
   deriving Repr
 
+-- RUST graph/src/runtime/value.rs `ValueGetType::get_type` [PROVEN] Glue.ValueGetType class / W.getType: valueGetType_eq, getType_concrete
 class ValueGetType (α : Type) where
   getType : α → Ty
 
+-- RUST graph/src/runtime/value.rs `<Value as ValueGetType>::get_type` [PROVEN] Glue.W.getType: valueGetType_eq, getType_concrete; proofs/value_math TypeCheck.getType
 /-- `impl ValueGetType for Value::get_type` (value.rs). -/
 def W.getType : W F F32 → Ty
   | .null => .null | .bool _ => .bool | .int _ => .int | .float _ => .float
@@ -198,6 +205,7 @@ theorem getType_concrete (v : W F F32) :
     (∀ t, v.getType ≠ .optional t) ∧ (∀ ts, v.getType ≠ .union ts) ∧ v.getType ≠ .any := by
   cases v <;> simp [W.getType]
 
+-- RUST graph/src/runtime/value.rs `Value::name` [PROVEN] Glue.W.name (Edge/Vectorf32 since #2954): name_eq_iff_order_eq (name is a bijective function of the variant)
 /-- `Value::name` (value.rs). Since #2954 (b6567cb97) it spells C's `SIType_ToString`
 names (`Edge`, `Vectorf32`; before: `Relationship`, `VecF32`), and `typeOf()` returns it. -/
 def W.name : W F F32 → String
@@ -212,6 +220,7 @@ def W.name : W F F32 → String
 theorem name_eq_iff_order_eq (a b : W F F32) : a.name = b.name ↔ a.order = b.order := by
   cases a <;> cases b <;> simp [W.name, W.order]
 
+-- RUST graph/src/runtime/value.rs `<Value as ValueTypeOf>::value_of_type` [PROVEN] Glue.W.valueOfType: valueTypeOf_eq, valueOfType_self, valueOfType_any; full arm model incl. the List(Any) skip (#3861): proofs/value_math TypeCheck.valueOfType: valueOfType_none_iff, vot_list_any, vot_list_list
 /-- `impl ValueTypeOf for Value::value_of_type` (value.rs), arm by arm. `none` means
 "accepted"; `some (actual, expected)` is the mismatch reported. -/
 def W.valueOfType : W F F32 → Ty → Option (Ty × Ty)
@@ -239,6 +248,7 @@ where
       | none => none
       | some _ => unionAll v ts all
 
+-- RUST graph/src/runtime/value.rs `ValueTypeOf::value_of_type` [PROVEN] Glue.ValueTypeOf class / W.valueOfType: valueTypeOf_eq, valueOfType_any, valueOfType_self
 class ValueTypeOf (α : Type) where
   valueOfType : α → Ty → Option (Ty × Ty)
 
@@ -263,6 +273,7 @@ theorem valueOfType_self (v : W F F32) : v.valueOfType v.getType = none := by
 
 /-! ## `Contains` (trait value.rs, impl for `ThinVec<Value>` ) -/
 
+-- RUST graph/src/runtime/value.rs `Contains::contains` [PROVEN] Glue.Contains class / containsImpl: containsImpl_false
 class Contains (C V : Type) where
   contains : C → V → V
 
@@ -279,6 +290,7 @@ where
       if res = .eq then (if dis = .comparedNull then mkNull else mkBool true)
       else go value rest isNull
 
+-- RUST graph/src/runtime/value.rs `<ThinVec<Value> as Contains>::contains` [PROVEN] functions_str_list contains/contains_false_iff/contains_nil (IN-list membership); Glue.containsImpl_false
 /-- With no `ComparedNull` flags and no equal element, the answer is `false`; an equal
 element with a clean flag gives `true` at the first such element. -/
 theorem containsImpl_false {V} (cmp : V → V → Ordering × DisjointOrNull) (n : V) (b : Bool → V)
@@ -302,9 +314,12 @@ theorem containsImpl_false {V} (cmp : V → V → Ordering × DisjointOrNull) (n
 structure Deduper where
   seen : List UInt64
 
+-- RUST graph/src/runtime/value.rs `ValuesDeduper::with_capacity` [PROVEN] Glue.withCapacity/checkAndInsert: withCapacity_first_then_seen, withCapacity_seen_iff
 /-- `with_capacity(capacity)` (value.rs): an empty set, whatever the capacity. -/
 def withCapacity (_capacity : Nat) : Deduper := ⟨[]⟩
 
+-- RUST graph/src/runtime/value.rs `ValuesDeduper::has_hash` [PROVEN] Glue.checkAndInsert (hash-set membership): withCapacity_seen_iff; proofs/value_math Misc: dedup_second_seen
+-- RUST graph/src/runtime/value.rs `ValuesDeduper::check_and_insert_hash` [PROVEN] Glue.checkAndInsert: withCapacity_first_then_seen, withCapacity_seen_iff; proofs/value_math Misc: dedup_first_unseen, dedup_second_seen
 /-- `check_and_insert_hash` (value.rs): `!seen.insert(h)`. -/
 def checkAndInsert (d : Deduper) (h : UInt64) : Bool × Deduper :=
   if h ∈ d.seen then (true, d) else (false, ⟨h :: d.seen⟩)

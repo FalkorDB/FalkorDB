@@ -30,6 +30,7 @@ variable {F : Type}
 /-- `f64::mul_add`: `a * b + c` computed exactly, rounded once. -/
 def Fl.fma (m : Fl F) (a b c : F) : F := m.rnd (m.val a * m.val b + m.val c)
 
+-- RUST graph/src/index/mod.rs `search_radius` [PROVEN] SearchRadius.searchRadius (fused multiply-add on an abstract float model), searchRadius_val, searchRadius_ge (the searched radius never undercuts the requested one)
 /-- `search_radius`: `c = 1.0 + RADIUS_SLACK_REL`, `slack = RADIUS_SLACK_M`. -/
 def searchRadius (m : Fl F) (c slack : F) (radius : F) : F := m.fma radius c slack
 

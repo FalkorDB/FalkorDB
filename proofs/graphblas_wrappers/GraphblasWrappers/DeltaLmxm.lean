@@ -77,6 +77,7 @@ theorem nz_false {X : Pat} (h : nz X = false) (i j : Nat) : X i j = false := by
 theorem nz_true_of {X : Pat} {i j : Nat} (h : X i j = true) : nz X = true :=
   (nz_iff X).2 ⟨i, j, h⟩
 
+-- RUST graph/src/graph/graphblas/matrix.rs `Matrix::delta_lmxm` [PROVEN] DeltaLmxm.deltaLmxm (matrix.rs:1631-1768 branch for branch, GrB calls as spec definitions): deltaLmxm_spec (path counts, no assumption on layers); deltaLmxm_correct = F*(M-DM+DP) given dm ⊆ m; deltaLmxm_eff (VM.Inv.dm_m: the VersionedMatrix invariant, discharged), deltaLmxm_tensor (Tensor.Inv); #3492 (a3a99bdbc) fix: delta_lmxm_keeps_live_path, delta_lmxm_drops_when_all_paths_deleted, needs_dm_sub_m
 /-- `Matrix::delta_lmxm`, branch for branch (matrix.rs). -/
 noncomputable def deltaLmxm (n : Nat) (F M DP DM : Pat) : Pat :=
   if (!nz DP && !nz DM) = true then

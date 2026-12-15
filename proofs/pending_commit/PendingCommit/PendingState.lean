@@ -99,6 +99,19 @@ theorem foldl_sins (ids s : List Nat) (y : Nat) : y ∈ ids.foldl sins s ↔ y �
       · exact .inl (.inl h)
       · exact .inr h
 
+-- RUST graph/src/runtime/pending.rs `Pending::created_nodes` [PROVEN] PS.sets_spec
+-- RUST graph/src/runtime/pending.rs `Pending::deleted_node` [PROVEN] PS.sets_spec; leaves set_labels (which get_pending_nodes_with_labels now filters by deletion: PS.pendingWithLabels_live, #3453 fixed by #3467)
+-- RUST graph/src/runtime/pending.rs `Pending::deleted_relationship` [PROVEN] PS.sets_spec
+-- RUST graph/src/runtime/pending.rs `Pending::deleted_relationships_bulk` [PROVEN] PS.sets_spec
+-- RUST graph/src/runtime/pending.rs `Pending::get_relationship_type` [PROVEN] PS.sets_spec, createdRel_spec
+-- RUST graph/src/runtime/pending.rs `Pending::is_node_created` [PROVEN] PS.sets_spec
+-- RUST graph/src/runtime/pending.rs `Pending::is_relationship_created` [PROVEN] PS.sets_spec
+-- RUST graph/src/runtime/pending.rs `Pending::has_deleted_nodes` [PROVEN] PS.sets_spec
+-- RUST graph/src/runtime/pending.rs `Pending::has_deleted_relationships` [PROVEN] PS.sets_spec
+-- RUST graph/src/runtime/pending.rs `Pending::has_created_relationships` [PROVEN] PS.sets_spec
+-- RUST graph/src/runtime/pending.rs `Pending::is_node_deleted` [PROVEN] PS.sets_spec
+-- RUST graph/src/runtime/pending.rs `Pending::deleted_nodes` [PROVEN] PS.sets_spec
+-- RUST graph/src/runtime/pending.rs `Pending::is_relationship_deleted` [PROVEN] PS.sets_spec
 theorem sets_spec (p : P) (ids : List Nat) (id y : Nat) :
     (y ∈ (createdNodes p ids).created ↔ y ∈ p.created ∨ y ∈ ids) ∧
     (y ∈ (deletedNode p id).deletedN ↔ y = id ∨ y ∈ p.deletedN) ∧
@@ -137,6 +150,8 @@ def clearA (nw ex : FMap (List Entry)) (id : Nat) : FMap (List Entry) × FMap (L
 /-- `has_node_attrs` / `has_relationship_attrs` (:633, :639). -/
 def hasA (nw ex : FMap (List Entry)) : Bool := !(nw.isEmpty && ex.isEmpty)
 
+-- RUST graph/src/runtime/pending.rs `Pending::has_node_attrs` [PROVEN] PS.hasA_spec
+-- RUST graph/src/runtime/pending.rs `Pending::has_relationship_attrs` [PROVEN] PS.hasA_spec
 theorem hasA_spec (nw ex : FMap (List Entry)) : hasA nw ex = true ↔ nw ≠ [] ∨ ex ≠ [] := by
   cases nw <;> cases ex <;> simp [hasA]
 
@@ -149,6 +164,7 @@ def getA (nw ex : FMap (List Entry)) (id k : Nat) : Option Val :=
 
 def SortedMap (m : FMap (List Entry)) : Prop := ∀ id a, fget m id = some a → Sorted a
 
+-- RUST graph/src/runtime/pending.rs `Pending::set_relationship_attribute` [PROVEN] PS.setAttr_spec
 /-- **`setAttr_spec`**. -/
 theorem setAttr_spec (valid : Val → Bool) (isNew : Bool) (nw ex : FMap (List Entry)) (hn : SortedMap nw)
     (he : SortedMap ex) (id k : Nat) (v : Val) :
@@ -178,6 +194,7 @@ theorem setAttr_spec (valid : Val → Bool) (isNew : Bool) (nw ex : FMap (List E
       fun j hj => ⟨by simp [hj], rfl⟩⟩
     simp [stageOne, h, PA.rustUpsert_eq _ (sd nw hn)]
 
+-- RUST graph/src/runtime/pending.rs `Pending::set_relationship_attributes` [PROVEN] PS.setAttrs_spec
 /-- **`setAttrs_spec`**: any invalid value is an error with nothing staged; an
 empty list stages nothing; otherwise the entity's list is replaced. -/
 theorem setAttrs_spec (valid : Val → Bool) (isNew : Bool) (nw ex : FMap (List Entry)) (id : Nat) (attrs : List Entry) :
@@ -187,10 +204,14 @@ theorem setAttrs_spec (valid : Val → Bool) (isNew : Bool) (nw ex : FMap (List 
       else none := by
   unfold stageAll; by_cases h : attrs.all (fun e => valid e.2) <;> simp [h]
 
+-- RUST graph/src/runtime/pending.rs `Pending::clear_node_attributes` [PROVEN] PS.clearA_spec
+-- RUST graph/src/runtime/pending.rs `Pending::clear_relationship_attributes` [PROVEN] PS.clearA_spec (same on the relationship maps; #3524)
 theorem clearA_spec (nw ex : FMap (List Entry)) (id j : Nat) :
     fget (clearA nw ex id).1 j = (if j = id then none else fget nw j) ∧
     fget (clearA nw ex id).2 j = (if j = id then none else fget ex j) := by simp [clearA]
 
+-- RUST graph/src/runtime/pending.rs `Pending::get_node_attribute` [PROVEN] PS.getA_spec, Props.read_your_writes_existing
+-- RUST graph/src/runtime/pending.rs `Pending::get_relationship_attribute` [PROVEN] PS.getA_spec
 /-- **`getA_spec`**: the staged value from the new-entity map, else from the
 existing-entity map (`Some(Null)` for a staged removal). -/
 theorem getA_spec (nw ex : FMap (List Entry)) (hn : SortedMap nw) (he : SortedMap ex) (id k : Nat) :
@@ -310,6 +331,8 @@ theorem fold_upd (nm : Nat → Option String) (s : String) : ∀ (es : List Entr
         · subst hs; simp
         · simp [hs, Ne.symm hs]
 
+-- RUST graph/src/runtime/pending.rs `Pending::update_node_attrs` [PROVEN] PS.updA_spec
+-- RUST graph/src/runtime/pending.rs `Pending::update_relationship_attrs` [PROVEN] PS.updA_spec
 /-- **`updA_spec`**: the overlay reads, per name, the last staged write for it. -/
 theorem updA_spec (nm : Nat → Option String) (nw ex : FMap (List Entry)) (id : Nat) (o : OM) (s : String) :
     oget (updA nm nw ex id o) s =
@@ -360,6 +383,7 @@ theorem mem_foldl_byAdd (id : Nat) : ∀ (es : List Entry) (m : FMap (List Nat))
       · exact .inl (.inr ⟨h2, h1⟩)
       · exact .inr ⟨h1, h2⟩
 
+-- RUST graph/src/runtime/pending.rs `Pending::set_node_attributes` [PROVEN] PS.setNodeAttrs (validate, skip empty, a created node to new_nodes_attrs, any other node to existing_nodes_attrs + existing_nodes_by_attr): setNodeAttrs_stage (the two maps are PS.stageAll, = setAttrs_spec), setNodeAttrs_byAttr (the node is listed under every attribute of its new list, nothing recorded is lost, nothing else added), setNodeAttrs_inv (ByAttrInv kept)
 /-- `Pending::set_node_attributes` (`existing_nodes_by_attr` included): validate all, skip an
 empty list; a created node's list goes to `new_nodes_attrs`, any other node's to
 `existing_nodes_attrs` and each of its attributes is recorded in `existing_nodes_by_attr`. -/
@@ -370,6 +394,7 @@ def setNodeAttrs (valid : Val → Bool) (p : P) (id : Nat) (attrs : List Entry) 
   else some { p with byAttr := attrs.foldl (fun m e => byAdd m e.1 id) p.byAttr,
                      existN := fset p.existN id attrs }
 
+-- RUST graph/src/runtime/pending.rs `Pending::set_node_attribute` [PROVEN] PS.setNodeAttr: setNodeAttr_stage (= PS.stageOne, setAttr_spec; PA.rustUpsert_eq, Props.stage_sorted_lastWrite), setNodeAttr_byAttr, setNodeAttr_inv (ByAttrInv kept for sorted staged lists)
 /-- `Pending::set_node_attribute`: validate, then record the attribute for a non-created node
 and upsert it into the map the node's `created` membership picks. -/
 def setNodeAttr (valid : Val → Bool) (p : P) (id k : Nat) (v : Val) : Option P :=

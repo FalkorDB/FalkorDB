@@ -10,6 +10,7 @@ namespace PlannerBuild.E
 def varsOf (e : Ex) : List V :=
   (nodes e).filterMap fun d => match d with | .var v => some v | _ => none
 
+-- RUST graph/src/planner/optimizer/mod.rs `collect_expr_scoped_variables` [PROVEN] E.scopedVars (Anchor.lean): mem_scopedVars (exactly the (scope,id) of the variables the expression reads), scopedVars_keeps_scope
 /-- `collect_expr_scoped_variables`: every variable the expression reads, keyed by
 `(scope_id, id)` (here `V`, whose equality is on both). -/
 def scopedVars (e : Ex) : List V := varsOf e
@@ -56,10 +57,12 @@ theorem mem_single {l : List V} {v : V} : v ∈ single l ↔ v ∈ l ∧ ∀ w �
 /- `collect_single_variable_conjuncts` / `walk`: descend through `AND` and `Paren`; any other
 node is a conjunct, kept when it holds no pattern and reads exactly one variable. -/
 mutual
+-- RUST graph/src/planner/optimizer/mod.rs `collect_single_variable_conjuncts` [PROVEN] E.singleVarConj (Anchor.lean): singleVarConj_spec/singleVarConj_sound (every collected var is the only var of a top-level AND conjunct), nodes_conj; singleVarConj_and/_two_vars/_or/_pattern
 def singleVarConj : Ex → List V
   | .node d cs => match d with
     | .and | .paren => singleVarConjL cs
     | _ => if hasPatternExpr (.node d cs) then [] else single (varsOf (.node d cs))
+-- RUST graph/src/planner/optimizer/mod.rs `collect_single_variable_conjuncts::walk` [PROVEN] E.singleVarConjL (Anchor.lean, the inner walk of collect_single_variable_conjuncts): singleVarConjL_sound
 def singleVarConjL : List Ex → List V
   | [] => []
   | c :: cs => singleVarConj c ++ singleVarConjL cs
@@ -155,10 +158,12 @@ theorem singleVarConj_pattern (g : QG) :
 
 /-! ## Scores -/
 
+-- RUST graph/src/planner/optimizer/mod.rs `endpoint_scan_score` [PROVEN] E.endpointScanScore (Anchor.lean): endpointScanScore_spec
 /-- `endpoint_scan_score`: a predicate on the node counts 2, a label 1. -/
 def endpointScanScore (filtered labelled : Bool) : Nat :=
   (if filtered then 2 else 0) + (if labelled then 1 else 0)
 
+-- RUST graph/src/planner/optimizer/mod.rs `walk_scans_to_endpoint` [PROVEN] E.walkScansTo (Anchor.lean): walkScansTo_spec, walkScansTo_tie
 /-- `walk_scans_to_endpoint`: scan `to` only when it strictly outscores `from`. -/
 def walkScansTo (fromScore toScore : Nat) : Bool := decide (fromScore < toScore)
 

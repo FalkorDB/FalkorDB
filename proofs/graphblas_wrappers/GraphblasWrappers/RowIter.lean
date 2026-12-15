@@ -89,6 +89,7 @@ theorem filter_over_max (maxRow : Nat) :
     simp only [List.filter_cons, hbad]
     exact ih (rowSorted_tail hs) (fun e he => hall e (List.mem_cons.mpr (Or.inr he)))
 
+-- RUST graph/src/graph/graphblas/matrix.rs `<Iter<E> as Iterator>::next` [PROVEN] RowIter.drainL_eq_filter / drain_no_duplication; test ok_row_iterator_exactly_once
 /-- The drive loop over a row-sorted remaining list yields exactly its entries
 with row `≤ maxRow`: it stops at the first over-`maxRow` entry, sound because all
 later rows are also over it. -/
@@ -141,6 +142,10 @@ theorem rowSorted_filter (p : Entry → Bool) :
         exact rowSorted_head_min h c hcmem
     · rw [ite_eq_right hp]; exact ih (rowSorted_tail h)
 
+-- RUST graph/src/graph/graphblas/matrix.rs `Matrix<u64>::iter` [PROVEN] RowIter.drain_seek_eq_spec
+-- RUST graph/src/graph/graphblas/matrix.rs `Matrix<bool>::iter` [PROVEN] RowIter.drain_seek_eq_spec
+-- RUST graph/src/graph/graphblas/matrix.rs `Iter::new` [PROVEN] RowIter.drain_seek_eq_spec
+-- RUST graph/src/graph/graphblas/matrix.rs `Iter::seek` [PROVEN] RowIter.drain_seek_eq_spec (seekRow + NO_VALUE loop)
 /-- **Row iteration is its specification.** For a row-sorted stored-entry list,
 `seek` then drain yields exactly the entries with `minRow ≤ row ≤ maxRow`, in
 order and once each. -/
@@ -163,6 +168,7 @@ theorem drain_no_duplication (entries : List Entry) (minRow maxRow : Nat)
       = (spec entries minRow maxRow).count e := by
   rw [drain_seek_eq_spec entries minRow maxRow hsorted]
 
+-- RUST graph/src/graph/graphblas/matrix.rs `Iter::detached` [PROVEN] RowIter.drain_empty_matrix (depleted, yields nothing)
 /-- Empty matrix yields nothing — the `detached`/depleted fast paths
 (matrix.rs). -/
 theorem drain_empty_matrix (minRow maxRow : Nat) :

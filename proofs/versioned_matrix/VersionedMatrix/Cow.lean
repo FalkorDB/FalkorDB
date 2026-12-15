@@ -40,6 +40,7 @@ structure Cow where
   dup : Bool
 deriving DecidableEq, Repr
 
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `Delta::new_version` [PROVEN] VMDelta.newVersion: newVersion_spec, newVersion_rowsOk, fresh_version_decision
 def Cow.newVersion (c : Cow) : Cow := ⟨c.h, true⟩
 
 /-- The heap of GraphBLAS objects, with an allocation pointer. -/
@@ -60,6 +61,7 @@ def mutate (H : Heap α) (c : Cow) (f : α → α) : Heap α × Cow :=
   let (H', c') := derefMut H c
   (H'.write c'.h (f (H'.mem c'.h)), c')
 
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `Delta::replace` [PROVEN] VMDelta.replace: replace_rowsOk, replace_bookkeeping
 /-- `Cow::replace`: freshly built contents in a fresh handle. -/
 def replace (H : Heap α) (_c : Cow) (x : α) : Heap α × Cow :=
   (⟨fun k => if k = H.fresh then x else H.mem k, H.fresh + 1⟩, ⟨H.fresh, false⟩)
@@ -154,6 +156,10 @@ structure Sys (α : Type) where
   g : Mvcc
   W : Option Version        -- the in-flight write version, if any
 
+-- RUST graph/src/graph/mvcc_graph.rs `MvccGraph::fork` [PROVEN] Mvcc.begin/sstep .begin: fork_takes_nothing, newVersion_iso
+-- RUST graph/src/graph/mvcc_graph.rs `MvccGraph::commit` [PROVEN] sstep .commit (Graph::validate as `valid`): snapshot_isolation, refused_commit_publishes_nothing; #3683: takes the fork by value and returns the published Arc<Graph>, prepare+publish unchanged in effect; #3585 also enqueues background index builds after publish (not logical graph data, not modelled); the native index's per-publish bookkeeping (indexes_to_build_since, online_build::enqueue) is not logical graph data and not modelled (proofs/native_index)
+-- RUST graph/src/graph/mvcc_graph.rs `MvccGraph::prepare` [PROVEN] (the checks and last changes of the former commit_version) sstep .commit (valid ⇒ publish, else drop): snapshot_isolation, refused_commit_publishes_nothing; falkordb_index.set_batches_published/publish (native index) are proofs/native_index's
+-- RUST graph/src/graph/mvcc_graph.rs `MvccGraph::publish` [PROVEN] (the compare-and-swap and set_indexer_graph of the former commit_version) sstep .commit (valid ⇒ publish, else drop): snapshot_isolation, refused_commit_publishes_nothing
 /-- `valid` is `Graph::validate` (graph.rs) on the write version.
 
 One in-flight write version only (`W : Option Version`): `.begin` while a version is
@@ -245,6 +251,7 @@ theorem snapshot_isolation (valid : Version → Bool) : ∀ (evs : List (Ev α))
     simp only [List.foldl]
     rw [hmem2 h (hsub h hp), hmem h hp]
 
+-- RUST graph/src/graph/mvcc_graph.rs `MvccGraph::read` [PROVEN] reader_view_frozen, snapshot_isolation
 /-- Hence: a reader's view of any version committed so far is frozen. -/
 theorem reader_view_frozen (valid : Version → Bool) (evs : List (Ev α)) (S : Sys α) (Pub : Nat → Prop)
     (hS : Published S Pub) :
@@ -252,6 +259,7 @@ theorem reader_view_frozen (valid : Version → Bool) (evs : List (Ev α)) (S : 
   obtain ⟨_, _, hmem⟩ := snapshot_isolation valid evs S Pub hS
   funext i; exact hmem _ (hS.1 i)
 
+-- RUST graph/src/graph/mvcc_graph.rs `MvccGraph::is_stale` [PROVEN] reads two version numbers, no heap access: SearchConcurrency Mvcc.checkFork_stale/checkFork_on_committed; isolation: fork_takes_nothing; the 2026-11-03 index-progress gap (a fork overtaken by an indexer batch) is closed by #3567 (rebase_onto_indexer_batches, native_index Rebase.lean), not modelled in this project
 /-- A fork takes nothing: `begin` leaves the published version as it is (no flag, so no
 writer can be refused because another is building, #3093). -/
 theorem fork_takes_nothing (valid : Version → Bool) (S : Sys α) :

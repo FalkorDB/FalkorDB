@@ -22,6 +22,7 @@ def limitOp {α : Type} : Nat → List (List α) → List (List α)
     else if r + 1 ≥ b.length then b :: limitOp (r + 1 - b.length) bs
     else [b.take (r + 1)]
 
+-- RUST graph/src/runtime/ops/limit.rs `<LimitOp as Iterator>::next` [PROVEN] limitOp_spec, limit_zero
 theorem limitOp_spec {α : Type} (k : Nat) (bs : List (List α)) :
     (limitOp k bs).flatten = bs.flatten.take k := by
   induction bs generalizing k with
@@ -62,6 +63,7 @@ theorem skipOp_zero {α : Type} (bs : List (List α)) : skipOp 0 bs = bs := by
   | nil => rfl
   | cons b bs ih => simp [skipOp, ih]
 
+-- RUST graph/src/runtime/ops/skip.rs `<SkipOp as Iterator>::next` [PROVEN] skipOp_spec, skip_beyond, skip_limit
 theorem skipOp_spec {α : Type} (s : Nat) (bs : List (List α)) :
     (skipOp s bs).flatten = bs.flatten.drop s := by
   induction bs generalizing s with
@@ -99,6 +101,7 @@ def ins (x : Nat) : List Nat → List Nat
   | [] => [x]
   | y :: ys => if x < y then x :: y :: ys else y :: ins x ys
 
+-- RUST graph/src/runtime/ops/sort.rs `SortOp::build_full_sort` [PROVEN] isort, sorted_isort (+ truncate: sort_skip_limit)
 def isort (xs : List Nat) : List Nat := xs.foldl (fun acc x => ins x acc) []
 
 def Sorted : List Nat → Prop
@@ -242,6 +245,7 @@ theorem take_ins_ge_last (x : Nat) (h : List Nat) (hs : Sorted h) (hne : h ≠ [
   rw [ins_all_le x h (fun y hy => Nat.le_trans (sorted_le_last h hne hs y hy) hx)]
   simp
 
+-- RUST graph/src/runtime/ops/sort.rs `SortOp::build_top_k` [PROVEN] rustStep_eq_sem, topk_eq_take_sort; #4012 bulk key fetch: TopKKeys.newKey_eq_oldKey, keys_unchanged, topk_bulk_eq_take_sort (one bulk property fetch per batch gives the same keys as per-row eval)
 /-- The Rust heap step is the semantic step on every reachable heap
 (sorted, at most `c` rows). -/
 theorem rustStep_eq_sem (c : Nat) (h : List Nat) (x : Nat) (hs : Sorted h)
@@ -285,6 +289,7 @@ theorem topk_eq_take_sort (c : Nat) (xs : List Nat) :
       · simp [semStep]; omega
   exact this xs [] trivial (by simp)
 
+-- RUST graph/src/runtime/ops/sort.rs `<SortOp as Iterator>::next` [PROVEN] sort_skip_limit (cap = k + s, saturating)
 /-- `ORDER BY … SKIP s LIMIT k`: the Sort op keeps `cap = k + s` rows
 (sort.rs, `saturating_add` — no wrap), and Skip/Limit above it cut the
 window; that is the `[s, s+k)` window of the full sort. -/
@@ -295,6 +300,8 @@ theorem sort_skip_limit (s k : Nat) (xs : List Nat) :
 
 /-! ## Project and Unwind: batching is invisible -/
 
+-- RUST graph/src/runtime/ops/project.rs `ProjectOp::eval` [PROVEN] project_flatten (row count per active row; the #2845 empty-projection fast path is proved equal to the general path in proofs/columnar Pr2845.projectEmpty_fast_eq_general, projectMerged_eq_main; #4015's carry-forward copies on the column fast path are proved equal to the row path per slot in Pr2845.copyFast_eq_row, guarded by copyFast_vo_differs, projectPr4015_empty, projectPr4015_fast_no_vo, fastShell_len, fastShell_originRow)
+-- RUST graph/src/runtime/ops/project.rs `<ProjectOp as Iterator>::next` [PROVEN] project_flatten
 /-- `ProjectOp::eval` (project.rs): one output row per active input row. -/
 theorem project_flatten {α β : Type} (f : α → β) (bs : List (List α)) :
     (bs.map (List.map f)).flatten = bs.flatten.map f := by
@@ -337,6 +344,7 @@ theorem chunks_flatten {α : Type} (n : Nat) (xs : List α) : (chunks n xs).flat
         simp [List.length_drop]; omega
       simp [ih _ hl]
 
+-- RUST graph/src/runtime/ops/unwind.rs `<UnwindOp as Iterator>::next` [PROVEN] unwind_batches, chunks_flatten, unwind_null
 theorem unwind_batches (n : Nat) (bs : List (List UV)) :
     (chunks n (bs.flatten.flatMap unwindOne)).flatten = bs.flatten.flatMap unwindOne :=
   chunks_flatten n _
@@ -374,6 +382,8 @@ theorem lookup_groupInsert {K A : Type} [DecidableEq K] (k j : K) (a : A) (g : L
       · subst h2; simp [Ne.symm h1]
       · simp [h2, ih]
 
+-- RUST graph/src/runtime/ops/aggregate.rs `AggregateOp::consume_input_per_row` [PROVEN] groupAll_spec, keyless_one_row; default group only with no explicit and no implicit key (#3579): preInsert_keyless, preInsert_implicit; group id from the map entry (#2977): GroupId.gid_inj, distinct_by_group_id_exact (groups never share a seen-set; value-hash collisions inside a group are the residual dedup_collision_drops)
+-- RUST graph/src/runtime/ops/aggregate.rs `AggregateOp::consume_batch_per_row` [PROVEN] groupAll_spec, rowDriver_eq_batch (group key = explicit then implicit key values, then one evaluated flag per guarded implicit key, #3579; abstract key type); group id from the map entry (#2977): GroupId.gid_inj, distinct_by_group_id_exact (groups never share a seen-set; value-hash collisions inside a group are the residual dedup_collision_drops)
 /-- Every group holds exactly the rows with its key, in arrival order: the
 aggregate of group `k` is the aggregate of `filter (key = k)` — bag
 semantics, nulls included as ordinary keys (C, openCypher). -/
@@ -456,7 +466,7 @@ theorem dedup_collision_drops :
 
 `distinctCountBatches`, `distinct_one_batch` and `distinct_fold_clear_overcounts` describe
 `ApplyOp`'s current per-subquery clear of the runtime-wide dedup map (`apply.rs`), tracked as
-W2-agg-1 in the README and in COVERAGE.tsv. -/
+W2-agg-1 in the README and in the coverage rows. -/
 
 /-- `count(DISTINCT v)` fed batch by batch, with an optional wipe of the
 (runtime-global) dedup map between batches — what `ApplyOp`'s per-row mode
@@ -624,6 +634,7 @@ theorem main_size_singleton_agg : rsize (evalStack (.list [.agg 2])) = some 1 :=
 
 /-! ## finalize_percentile_{disc,cont}: index bounds and the NaN comparator -/
 
+-- RUST graph/src/runtime/functions/aggregation.rs `finalize_percentile_disc` [PROVEN] disc_index_in_bounds; sort by sort_cmp_f64 (#2912): pctCmp_total (W2-agg-3 NaN panic fixed)
 /-- `percentileDisc` index `ceil(n·p) − 1` (aggregation.rs) with the
 percentile a rational `a/b ∈ (0,1]` is in bounds. (For f64: `n·p ≤ n` holds
 under round-to-nearest because `p ≤ 1` and `n·1 = n` exactly.) -/
@@ -638,6 +649,7 @@ theorem disc_index_in_bounds (n a b : Nat) (hn : 0 < n) (ha : 0 < a) (hab : a �
     omega
   · rw [Nat.le_div_iff_mul_le hb]; omega
 
+-- RUST graph/src/runtime/functions/aggregation.rs `finalize_percentile_cont` [PROVEN] cont_index_in_bounds; sort by sort_cmp_f64 (#2912): pctCmp_total (W2-agg-3 fixed)
 /-- `percentileCont` reads `values[index + 1]` only when the fraction is
 nonzero (aggregation.rs); then `index + 1 < n`. -/
 theorem cont_index_in_bounds (n a b : Nat) (hab : a ≤ b) (hb : 0 < b)

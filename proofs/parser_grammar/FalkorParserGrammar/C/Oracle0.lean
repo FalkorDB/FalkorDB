@@ -27,7 +27,7 @@ the target's height and charges every subsequent `.name` lookup against `MAX_TRE
 def props0 : Nat → ET → P ET
   | 0, e => pure e
   | n + 1, e => fun s =>
-    match s.cur, identOf s.adv.cur with
+    match s.cur, identAt s.adv with
     | .dot, some p => props0 n (.node (.prop p) [e]) s.adv.adv
     | _, _ => .ok e s
 

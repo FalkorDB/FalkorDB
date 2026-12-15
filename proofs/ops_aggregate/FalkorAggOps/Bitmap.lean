@@ -62,6 +62,7 @@ theorem none_isNull (len i : Nat) : (Bitmap.none len).isNull i = false := by
 
 theorem same_slot (i j : Nat) (h1 : j / 64 = i / 64) (h2 : i % 64 = j % 64) : i = j := by omega
 
+-- RUST graph/src/runtime/batch.rs `NullBitmap::set` [PROVEN] set_isNull
 /-- `set i` makes row `i` null and leaves every other row alone. -/
 theorem set_isNull (b : Bitmap) (i j : Nat) :
     (b.set i).isNull j = (b.isNull j || i == j) := by
@@ -80,6 +81,7 @@ theorem set_isNull (b : Bitmap) (i j : Nat) :
   · have : i ≠ j := by intro e; subst e; exact hw rfl
     simp [hw, this]
 
+-- RUST graph/src/runtime/batch.rs `NullBitmap::clear` [PROVEN] clear_isNull
 /-- `clear i` makes row `i` non-null and leaves every other row alone. -/
 theorem clear_isNull (b : Bitmap) (i j : Nat) :
     (b.clear i).isNull j = (b.isNull j && i != j) := by

@@ -7,6 +7,7 @@ set_option linter.unusedVariables false
 -/
 namespace NI
 
+-- RUST graph/src/index/falkordb/cch/query.rs `Chain::arcs_up_to` [PROVEN] CchRoute.lean arcsUp, arcsUp_spec: the predecessors name an ascending arc path from the start of exactly the distance found
 /-- `Chain::arcs_up_to` (`query.rs`): follow the predecessors from `at` back to the start, then reverse;
     `fuel` bounds the walk (a predecessor is a lower rank). -/
 def arcsUp (pr : Nat → Option Nat) : Nat → Nat → List (Nat × Nat)
@@ -250,6 +251,7 @@ theorem eraseFold_inv (wt) : ∀ (rest pre out : List Nat), EraseInv wt pre out 
     have := ih (pre ++ [r]) (eraseStep out r) (eraseStep_inv h)
     simpa using this
 
+-- RUST graph/src/index/falkordb/cch/query.rs `erase_loops` [PROVEN] CchRoute.lean eraseLoops_spec: same first and last node, no node twice, a valid walk of original edges, weight no greater (a node already kept truncates the output just after it)
 /-- **`erase_loops` keeps a valid walk**: from the same first node to the same last node, no node twice, over
     original edges only, and no dearer than the route it cleans (a cycle on a walk only adds weight). -/
 theorem eraseLoops_spec (wt : Nat → Nat → Wt) (x : Nat) (rest : List Nat) (c : Nat) (hw : WalkR wt (x :: rest) c) :
@@ -358,6 +360,7 @@ theorem queryState_eq {up wt A N} (h : Ctx up wt A N) (s t : Nat) :
     funext d o; exact relaxFrom_eq_gstep _ _ _ _
   simp only [e1, e2]
 
+-- RUST graph/src/index/falkordb/cch/query.rs `query` [PROVEN] CchRoute.lean query_correct, cch_query_end_to_end: over Nat weights, rank space, s != t: `best` is the true shortest-path distance (IsMin), the returned nodes are a duplicate-free walk of original edges from s to t of exactly that weight, None iff no walk. Built from CchPaths.lean updown_complete/updown_sound (valley elimination over customize_correct), CchSearch.lean query_core (chain DP with the best-pruning, shared tail via shared_spec), unpack_correct, eraseLoops_spec. Pruning safety: a rank whose distance is below the final best is matched exactly
 /-- **`Cch::query` returns a shortest path** (over `Nat` weights, rank space; `s ≠ t`, both below `N`).
     `best` is the true distance (`IsMin`: the cheapest walk of the original graph, none iff there is no walk), the
     returned nodes are a duplicate-free walk of original edges from `s` to `t` whose weight is exactly `best`, and

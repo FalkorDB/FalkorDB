@@ -2,7 +2,7 @@
 # IdSpace (`graph/src/graph/id_space.rs`): the id allocator state machine
 
 Models `live`, `recycled`, the open batch, the `released` set and the quarantine. The root file also holds `#guard` replays of the Rust unit tests at N = 32.
-See README.md for the theorems, open bugs and gaps; COVERAGE.tsv for the per-fn map.
+See README.md for the theorems, open bugs and gaps; the `-- RUST` comments for the per-fn map.
 -/
 import FalkorIdSpace.Callers
 

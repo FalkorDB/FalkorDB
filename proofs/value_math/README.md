@@ -135,7 +135,7 @@ This project has no CONDITIONAL rows.
 | `AggScalar.lean` | The scalar aggregation bodies (`count`, `sum`, `avg`, `collect`, `stDev`, `percentile*`) and `rand` |
 | `Procedures.lean` | `procedures.rs`, `path.rs` and `entity_type.rs`: YIELD shapes, `db.indexes` field names for the native range index (`fieldNames_spec`), `dbms.procedures`/`dbms.functions` ordering, `db.meta.stats` |
 | `IndexDdl.lean` | `index_ddl.rs` (stats and effects bookkeeping) |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 Shared foundations (the engine `Value` as `V F`, `wrap` and the `wrapping_*` helpers, `InI64`) come from [`../core`](../core) through a Lake path dependency.
 
@@ -143,7 +143,7 @@ Shared foundations (the engine `Value` as `V F`, `wrap` and the `wrapping_*` hel
 
 Line numbers are pinned to main add693e1a.
 
-`COVERAGE.tsv` has 130 rows, all PROVEN: 36 in `functions/mod.rs`, 21 in `procedures.rs`, 16 in `math.rs`, 15 in `value.rs`, 14 in `trig.rs`, 12 in `conversion.rs`, 9 in `aggregation.rs`, 3 each in `path.rs` and `index_ddl.rs`, and 1 in `entity_type.rs`. The other `value.rs` functions have their single row in the project that proves them (one row per function, see `value_order`, `functions_temporal` and `expr_semantics`).
+The project has 130 coverage rows, all PROVEN: 36 in `functions/mod.rs`, 21 in `procedures.rs`, 16 in `math.rs`, 15 in `value.rs`, 14 in `trig.rs`, 12 in `conversion.rs`, 9 in `aggregation.rs`, 3 each in `path.rs` and `index_ddl.rs`, and 1 in `entity_type.rs`. The other `value.rs` functions have their single row in the project that proves them (one row per function, see `value_order`, `functions_temporal` and `expr_semantics`).
 
 `bash proofs/coverage.sh` counts each function once, in its best bucket across all projects.
 
@@ -166,7 +166,7 @@ bash proofs/coverage.sh               # repo-wide coverage report
 
 **When you change the `Value` operators, the codec or the formatting in `value.rs`, or anything under `runtime/functions/`:**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model to match.
 3. Re-run the build.
 

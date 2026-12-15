@@ -26,6 +26,7 @@ def contents {β : Type} (H : Heap β) (v : List Nat) : List β := v.map H.mem
 
 variable {β : Type}
 
+-- RUST graph/src/graph/endpoint_index.rs `Paged::page_mut` [PROVEN] Paged.pageMut: pageMut_spec (writes page p only, no other live version changes, counts exact), unique_index, copy_spec; addressing flatten_pagePut
 /-- `page_mut(p)` followed by the write `f` (:295-307): `Arc::get_mut` succeeds iff the
 strong count is 1 (no `Weak` exists); otherwise the page is copied into a fresh `Arc`
 (`Arc::from(to_vec())`), the old one loses this pointer, and the copy is written. -/
@@ -37,6 +38,7 @@ def pageMut (H : Heap β) (w : List Nat) (p : Nat) (f : β → β) : Heap β × 
     ({ mem := upd H.mem b (f (H.mem a)), rc := upd (upd H.rc a (H.rc a - 1)) b 1, next := b + 1 },
      w.set p b)
 
+-- RUST graph/src/graph/endpoint_index.rs `<Paged<S> as Clone>::clone` [PROVEN] Paged.cloneV: cloneV_spec (page pointers cloned, strong counts exact, same contents); dropV_spec
 /-- `Paged::clone` (:158): the page *pointers* are cloned, each count goes up. -/
 def cloneV (H : Heap β) (w : List Nat) : Heap β := { H with rc := fun a => H.rc a + w.count a }
 

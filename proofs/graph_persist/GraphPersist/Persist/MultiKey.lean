@@ -179,6 +179,7 @@ def matrixEntries (g : G M Tn Nm Ix Cn) : List Entry :=
 
 def total (g : G M Tn Nm Ix Cn) : Nat := g.nodeCount + g.edgeCount + g.delNodes.length + g.delEdges.length
 
+-- RUST src/serializers/encoder/mod.rs `build_multi_key_payloads` [PROVEN] Persist.buildMulti/fillKey/keysFrom: fillKey_spec, multi_key_tiles, multi_key_bound, multi_key_all_placed, multi_key_matrices
 /-- `build_multi_key_payloads(graph, vkey_max)`. -/
 def buildMulti (g : G M Tn Nm Ix Cn) (vmax : Nat) : List (List Entry) :=
   let cap := if vmax = 0 then U64MAX else vmax

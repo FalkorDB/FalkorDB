@@ -34,12 +34,15 @@ def floorB (s : Bytes) : Nat → Nat
 def floorCB (s : Bytes) (n : Nat) : Nat :=
   if n ≥ s.length then s.length else floorB s n
 
+-- RUST src/slow_log.rs `prefix` [PROVEN] SlowLog.strPrefix: prefix_total, prefix_le, prefix_isPrefix, prefix_boundary, prefix_longest, prefix_short, prefix_ascii
 /-- `prefix`: `&s[..s.floor_char_boundary(STR_MAX_LEN)]`. -/
 def strPrefix (s : Bytes) : Option Bytes := slice s (floorCB s STR_MAX_LEN)
 
+-- RUST src/slow_log.rs `entry_hash` [PROVEN] SlowLog.hashInput: hashInput_total, hashInput_short, hashInput_bad (W4-redis-1 fixed by #3234 3660a5fc3)
 /-- `entry_hash`'s hashed slice (`prefix(query)`). -/
 def hashInput (q : Bytes) : Option Bytes := strPrefix q
 
+-- RUST src/slow_log.rs `truncate` [PROVEN] SlowLog.truncate: truncate_total, truncate_short (W4-redis-1 fixed by #3234 3660a5fc3)
 /-- `truncate`. -/
 def truncate (s : Bytes) : Option Bytes :=
   if s.length > STR_MAX_LEN then (strPrefix s).map (· ++ [46, 46, 46]) else some s
@@ -179,7 +182,9 @@ structure SL where
   entries : List E
   minLat : Nat
 
+-- RUST src/slow_log.rs `SlowLog::new` [PROVEN] SlowLog.SL.new: new_empty
 def SL.new : SL := ⟨[], 0⟩
+-- RUST src/slow_log.rs `SlowLog::reset` [PROVEN] SlowLog.reset: reset_empty
 def reset (_ : SL) : SL := ⟨[], 0⟩
 
 def minOf (l : List E) : Nat := l.foldl (fun m e => min m e.latency) (2^64)
@@ -191,6 +196,7 @@ def argmin : List E → Nat
     | [] => 0
     | _ => let j := argmin es; if (es.getD j e).latency < e.latency then j + 1 else 0
 
+-- RUST src/slow_log.rs `SlowLog::add` [PROVEN] SlowLog.add: add_bounded, add_nodup, add_repeat_max, add_fast, add_minCache (the update arm recomputes min_latency since #3456, closes #3442; fixed3442_update_keeps_min_cache, fixed3442_trace)
 /-- `SlowLog::add` on origin/main (5e475e6c9, #3456; `slow_log.rs`): an update that
 does not raise the latency returns unchanged; one that does raises it and falls through to
 the `min_latency` recompute, like every other arm. -/
@@ -314,6 +320,7 @@ theorem new_empty : SL.new.entries = [] ∧ SL.new.minLat = 0 := ⟨rfl, rfl⟩
 
 theorem reset_empty (s : SL) : (reset s).entries = [] := rfl
 
+-- RUST src/slow_log.rs `SlowLog::reply` [PROVEN] SlowLog.replyLen: replyLen_len
 /-- `reply`: one 5-element row per entry. -/
 def replyLen (s : SL) : List Nat := s.entries.map fun _ => 5
 theorem replyLen_len (s : SL) : (replyLen s).length = s.entries.length := by simp [replyLen]

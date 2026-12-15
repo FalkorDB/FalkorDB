@@ -17,6 +17,7 @@ of `bounding_rect` is still an oracle (`Edges`), so that the box contains the di
 namespace NI
 namespace Geo
 
+-- RUST graph/src/index/falkordb/geo.rs `spread` [PROVEN] Geo.spread (BitVec, the five mask-shift steps): spread_even, spread_odd, morton_toNat
 /-- `spread` (`geo.rs`): the 32 bits of `x` into the even positions of a `u64`. -/
 def spread (x : BitVec 32) : BitVec 64 :=
   let v := x.zeroExtend 64
@@ -26,6 +27,7 @@ def spread (x : BitVec 32) : BitVec 64 :=
   let v := (v ||| (v <<< 2)) &&& 0x3333_3333_3333_3333#64
   (v ||| (v <<< 1)) &&& 0x5555_5555_5555_5555#64
 
+-- RUST graph/src/index/falkordb/geo.rs `morton` [PROVEN] Geo.morton: morton_toNat, testBit_mortonN (lat bit j at 2j, lon bit j at 2j+1), mortonN_split
 /-- `morton` (`geo.rs`): latitude in the even bits, longitude in the odd. -/
 def morton (lat lon : BitVec 32) : BitVec 64 := spread lat ||| (spread lon <<< 1)
 
@@ -167,6 +169,7 @@ structure Rect where
   yhi : Nat
 deriving DecidableEq, Repr
 
+-- RUST graph/src/index/falkordb/geo.rs `grid_rect` [PROVEN] Geo.gridRect: gridRect_has, gridRect_ordered, gridRect_of_le
 /-- `grid_rect`: `Rect::new` takes two corners and orders each axis. -/
 def gridRect (latLo latHi lonLo lonHi : Nat) : Rect :=
   ⟨min lonLo lonHi, min latLo latHi, max lonLo lonHi, max latLo latHi⟩
@@ -216,10 +219,12 @@ deriving DecidableEq, Repr
 /-- The cell's span: `u32::MAX` at `bits ≥ 32`, else `2^bits − 1`. -/
 def Cell.span (c : Cell) : Nat := if c.bits ≥ 32 then 2 ^ 32 - 1 else (2 ^ c.bits) - 1
 
+-- RUST graph/src/index/falkordb/geo.rs `cover::Cell::rect` [PROVEN] Geo.Cell.rect: Cell.rect_aligned, children_cover
 /-- `Cell::rect`. -/
 def Cell.rect (c : Cell) : Rect :=
   gridRect c.latBase (c.latBase ||| c.span) c.lonBase (c.lonBase ||| c.span)
 
+-- RUST graph/src/index/falkordb/geo.rs `cover::Cell::interval` [PROVEN] Geo.Cell.interval: Cell.interval_aligned, interval_sound, interval_wf
 /-- `Cell::interval`: the Morton interval from the corner's code to the corner with every low bit set. -/
 def Cell.interval (c : Cell) : Nat × Nat :=
   let mn := mortonN c.latBase c.lonBase
@@ -331,6 +336,7 @@ def coverGo (q : Rect) : Nat → List Cell → List Cell → Option (List Cell)
     is `KeySet::or_all`'s merge loop (`orStep`). -/
 def mergeIv (ws : List (Nat × Nat)) : List (Nat × Nat) := ((ws.mergeSort Tag.winLe).foldl Tag.orStep []).reverse
 
+-- RUST graph/src/index/falkordb/geo.rs `cover` [PROVEN] Geo.cover/coverGo/mergeIv (BFS + budget + coalesce): cover_superset, cover_spec (well-formed, sorted, pairwise disjoint with a gap, at most MAX_RANGES), cover_unique (no code in two intervals), mergeIv_spec, coverGo_len, coverGo_some (fuel suffices), coverGo_inv, mergeIv_un
 /-- `cover`: the Morton intervals of the cells covering `q`. -/
 def cover (q : Rect) : List (Nat × Nat) :=
   if !(Cell.rect ⟨0, 0, 32⟩).intersects q then []
@@ -743,6 +749,7 @@ structure Ieee where
   /-- `as u32` saturates (Rust float-to-int casts do), so the result is always a `u32`. -/
   toU32_lt : ∀ x, toU32 x < 2 ^ 32
 
+-- RUST graph/src/index/falkordb/geo.rs `quantise` [PROVEN] Geo.quantise (abstract f64 via Ieee, satisfiable: Ieee.nat): quantise_mono, quantise_lt
 /-- **`quantise`**: `((v - lo) / span).clamp(0.0, 1.0)`, scaled by `u32::MAX`, rounded, cast to `u32`. -/
 def quantise (I : Ieee) (v lo span : I.F) : Nat :=
   I.toU32 (I.round (I.mul (I.clamp (I.div (I.sub v lo) span) I.zero I.one) I.umax))
@@ -799,6 +806,7 @@ def satSub1 (x : Nat) : Nat := x - 1
 /-- `u32::saturating_add(1)`. -/
 def satAdd1u (x : Nat) : Nat := min (x + 1) (2 ^ 32 - 1)
 
+-- RUST graph/src/index/falkordb/geo.rs `bounding_rect` [PROVEN] Geo.boundingRect (geodesy = oracle Edges): boundingRect_none_iff, boundingRect_widen
 /-- `bounding_rect`: `None` for an undefined disk (non-finite or negative radius, `NaN` centre), else the
     box of the disk's edges, each quantised and widened by one grid step. -/
 def boundingRect (I : Ieee) (G : Edges I) (lat lon radius : I.F) : Option Rect :=
@@ -843,6 +851,7 @@ theorem boundingRect_widen (I : Ieee) (G : Edges I) (lat lon radius : I.F) (R : 
     simp only [satSub1, satAdd1u]
     omega
 
+-- RUST graph/src/index/falkordb/geo.rs `cover_of` [PROVEN] Geo.coverOf (Ieee/Edges abstract floats): coverOf_inf, coverOf_none, coverOf_superset, coverOf_spec (output sorted, disjoint, well-formed, within MAX_RANGES)
 /-- `cover_of`: `+inf` covers the whole grid (every finite distance is below it), else the cover of the
     bounding box, empty for an undefined disk. -/
 def coverOf (I : Ieee) (G : Edges I) (lat lon radius : I.F) : List (Nat × Nat) :=

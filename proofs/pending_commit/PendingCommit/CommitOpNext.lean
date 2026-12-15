@@ -31,6 +31,7 @@ Ok(Self { runtime, child: Some(child), results: Vec::new(), idx, is_root })
 A read-only runtime cannot build a `Commit`; a write runtime does, drains nothing yet
 (`results = []`) and is the root iff the plan node has no parent. -/
 
+-- RUST graph/src/runtime/ops/commit.rs `CommitOp::new` [PROVEN] CommitOpNext.commitNew: commit_new_ro (RO runtime refused), commit_new_write, commit_new_ok_iff; proofs/ops_aggregate CommitSt.new
 /-- The constructor's outcome: `.error msg` or `.ok is_root`. -/
 def commitNew (write hasParent : Bool) : Except String Bool :=
   if !write then .error "graph.RO_QUERY is to be executed only on read-only queries"

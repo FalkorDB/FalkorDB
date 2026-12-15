@@ -722,6 +722,7 @@ theorem elide_stripped (rels : List QR) (paths : List (V × List V)) (res : MP) 
       · exact ha
   have := hf paths (res, []) h
   rw [elide]
+  dsimp only
   split <;> simp [MP.stripped, this]
 
 theorem planRels_stripped (c : Comp) (rs : List QR) (res : MP) (st : MSt) (lw : LW)
@@ -769,9 +770,12 @@ def planFrom (st : MSt) (wi : WI) (comps : List Comp) (pf : Option (MP → MP)) 
   (res, x.2.1)
 
 /-- `plan_match`: lift the cross-entity inline attrs (#2981, mod.rs), then plan the
-rewritten components with the lifted filters first in `bound_filters`. -/
-def planMatch (st : MSt) (wi : WI) (comps : List Comp) (pf : Option (MP → MP)) : MP × MSt :=
-  planFrom st wi (liftPattern st comps).1 pf (liftPattern st comps).2
+rewritten components with the lifted filters first in `bound_filters`. `pat` is the pattern's
+relationships in pattern order (the lift runs before the split into components), by default
+the components' own. -/
+def planMatch (st : MSt) (wi : WI) (comps : List Comp) (pf : Option (MP → MP))
+    (pat : List QR := comps.flatMap (·.rels)) : MP × MSt :=
+  planFrom st wi (liftPattern st comps pat).1 pf (liftPattern st comps pat).2
 
 /-- With nothing to lift, `plan_match` is the component loop on the pattern as written. -/
 theorem planMatch_nolift (st : MSt) (wi : WI) (comps : List Comp) (pf : Option (MP → MP))
@@ -892,6 +896,7 @@ theorem planMatch_stripped (st : MSt) (wi : WI) (comps : List Comp) :
 def buildPatternSubPlan (st : MSt) (wi : WI) (comps : List Comp) (addArgs : MP → MP) : MP × MSt :=
   ((addArgs (planMatch st wi comps none).1), st)
 
+-- RUST graph/src/planner/mod.rs `Planner::build_pattern_sub_plan` [PROVEN] E.buildPatternSubPlan_restores (visited/verified restored, = add_argument_to_leaves(plan_match))
 /-- The sub-plan of a pattern predicate leaves `visited` and `verified_labels`
 as they were: its variables are not bound for the clauses that follow. -/
 theorem buildPatternSubPlan_restores (st : MSt) (wi : WI) (comps : List Comp) (aa : MP → MP) :
@@ -908,6 +913,7 @@ yet marked visited. -/
 /-- `argument_vars`: everything visited so far. -/
 def argumentVars (st : MSt) : List V := st.visited
 
+-- RUST graph/src/planner/mod.rs `Planner::argument_vars` [PROVEN] E.argumentVars_spec (payload = visited), buildPatternSubPlanV_payload (taps carry the outer bound vars, read after visited is restored / before plan_match; runtime ignores the payload, so addArgs row semantics unchanged)
 theorem argumentVars_spec (st : MSt) (v : V) : v ∈ argumentVars st ↔ st.bound v = true := by
   simp [argumentVars, MSt.bound]
 

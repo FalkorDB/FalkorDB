@@ -17,12 +17,16 @@ serialized size of a `RoaringTreemap` (`Written::since_last_indexer_step`) is th
 -/
 namespace NI
 
+-- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::memory_usage` [PROVEN] Memory.memoryUsage: memoryUsage_add, memoryUsage_nil (sum over every node and edge column; CCH not counted) (#3569)
+-- RUST graph/src/index/falkordb/tag.rs `<TagIndex as RangeKind>::memory_usage` [PROVEN] TI.memoryUsage: memoryUsage_two_trees
 /-- `NumericIndex::memory_usage`: `hb` is `CowBTree::heap_bytes` of the tree. -/
 def NumericIndex.memoryUsage (hb : NumericIndex → Nat) (ix : NumericIndex) : Nat := hb ix
 
+-- RUST graph/src/index/falkordb/falkordb_index.rs `<IndexColumn as VersionedIndex>::memory_usage` [PROVEN] Memory.IndexColumn.memoryUsage (delegates to NumericIndex::memory_usage = CowBTree::heap_bytes, proved in cow_btree heapBytes_eq for a TreeWF tree (every reachable tree is: Reachable_wf_asserted); the walk is the parameter hb) (#3569)
 def IndexColumn.memoryUsage (hb : NumericIndex → Nat) : IndexColumn → Nat
   | .numeric ix => ix.memoryUsage hb
 
+-- RUST graph/src/index/falkordb/versioned.rs `IndexEntry::memory_usage` [PROVEN] Memory.EN.memoryUsage: memoryUsage_ready, memoryUsage_building, memoryUsage_building_quiet (the pages, plus the since set's serialized size while Building and non-empty; by_this_version not counted) (#3569)
 /-- `IndexEntry::memory_usage`: the column's pages, plus, while `Building` with entities written since a batch
     last committed, their serialized size. `by_this_version` is not counted (a published version has it
     empty). -/
@@ -59,6 +63,9 @@ theorem memoryUsage_add (hb : NumericIndex → Nat) (ser : List Nat → Nat) (ns
       (ns.map (EN.memoryUsage hb ser)).sum + (es.map (EN.memoryUsage hb ser)).sum := by
   simp [memoryUsage, List.map_append, List.sum_append]
 
+-- RUST graph/src/index/falkordb/numeric.rs `<NumericIndex as RangeKind>::memory_usage` [PROVEN] two trees' pages summed: memoryUsage_two_trees (the page walk is cow_btree's heapBytes_eq)
+-- RUST graph/src/index/falkordb/range.rs `RangeKind::memory_usage` [PROVEN] trait signature; impl: memoryUsage_two_trees
+-- RUST graph/src/index/falkordb/range.rs `RangeIndex::memory_usage` [PROVEN] memoryUsage_two_trees; #3738 numeric + tag (RangeKinds.lean): RangeKinds.memoryUsage_kinds; #2527 + geo: RangeKinds.memoryUsage_kinds
 /-- `NumericIndex::memory_usage` (`numeric.rs`) walks the two trees: with `ht` = `CowBTree::heap_bytes`
     of one tree, the parameter `hb` is `ht` of the scalar tree plus `ht` of the array tree (#2453). -/
 theorem memoryUsage_two_trees (ht : List Nat → Nat) (ix : NumericIndex) :

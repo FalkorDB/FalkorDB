@@ -6,7 +6,7 @@ Models the optimizer passes in `graph/src/planner/optimizer/` (`select_scan_node
 rewrites hand work to (`evaluate_id_filter`, `NodeByIndexScanOp` with its checked-scan fallback
 (`IndexQuery::holds`, #3751), the index's exact-answer contract), and
 proves each rewrite selects the nodes the plain `Filter -> scan` plan selects.
-See README.md for the theorems, open bugs and gaps; COVERAGE.tsv for the per-fn map.
+See README.md for the theorems, open bugs and gaps; the `-- RUST` comments for the per-fn map.
 -/
 import OptimizerScan.IdSeek
 import OptimizerScan.FloatBounds

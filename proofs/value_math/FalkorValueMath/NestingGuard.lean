@@ -116,6 +116,7 @@ def Rem.WF : Rem F → Prop
   | .unknown => True
   | .bytes w => ∀ t, 8 ≤ w t
 
+-- RUST graph/src/graph/graphblas/serialization.rs `check_count_fits` [PROVEN] NestingGuard.countFits (usize::try_from total on 64-bit, an overflowing checked_mul is above any left: count * min_bytes ≤ left over Nat; None admits): arrGuard_sound, arrGuard_refuses, vecForEntries_none_iff
 /-- `check_count_fits(r, what, count, min_bytes)` (serialization.rs) succeeds. On a reader that
 knows the bytes left, `usize::try_from(count)` then `checked_mul(min_bytes)` then `<= left`: on
 the 64-bit targets `try_from` is total, and an overflowing product is above any `left` (a
@@ -128,6 +129,7 @@ def countFits (left : Option Nat) (count minBytes : Nat) : Bool :=
 /-- `MAX_DECODE_PREALLOC` (serialization.rs). -/
 def MAX_DECODE_PREALLOC : Nat := 1024
 
+-- RUST graph/src/graph/graphblas/serialization.rs `decode_capacity` [PROVEN] NestingGuard.decodeCapacity (min(count, MAX_DECODE_PREALLOC = 1024)): decodeCapacity_le, vecForEntries_bounded
 /-- `decode_capacity(count)`: `min(count, 1024)` (`usize::try_from` is total on 64-bit). -/
 def decodeCapacity (count : Nat) : Nat := min count MAX_DECODE_PREALLOC
 
@@ -186,12 +188,14 @@ fails only past `isize::MAX` bytes. `none` is the `Err`. -/
 
 def ISIZE_MAX : Nat := 2 ^ 63 - 1
 
+-- RUST graph/src/graph/graphblas/serialization.rs `capacity_to_reserve` [PROVEN] NestingGuard.capacityToReserve (None: decode_capacity; Some: check_count_fits then exactly count): vecForEntries_none_iff, vecForEntries_admits, vecForEntries_examples
 /-- `capacity_to_reserve(r, what, count, min_bytes)`. -/
 def capacityToReserve (left : Option Nat) (count minBytes : Nat) : Option Nat :=
   match left with
   | none => some (decodeCapacity count)
   | some _ => if countFits left count minBytes then some count else none
 
+-- RUST graph/src/graph/graphblas/serialization.rs `vec_for_entries` [PROVEN] NestingGuard.vecForEntries (capacity_to_reserve, held to left / size_of::<T>() on a reader that knows the bytes left, try_reserve Err past isize::MAX bytes): vecForEntries_none_iff (refuses exactly what check_count_fits refuses), vecForEntries_admits, vecForEntries_bounded (never more memory than the bytes left; the cap on a reader that cannot say), vecForEntries_examples
 /-- `vec_for_entries::<T>(r, what, count, min_bytes)`, `sz = size_of::<T>()`: the capacity it
 reserves. -/
 def vecForEntries (left : Option Nat) (count minBytes sz : Nat) : Option Nat :=

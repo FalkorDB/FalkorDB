@@ -77,6 +77,7 @@ def getRelAttribute (id : Nat) (a : String) : Option (V F) :=
     | some v => some v
     | none => (s.attrId a).bind (byIdxR s id)   -- `g.get_relationship_attribute(id, attr)`
 
+-- RUST graph/src/runtime/runtime.rs `Runtime::materialize_node_property_values` [PROVEN] RuntimeReads.matNode: matNode_eq (= get_node_attribute per id, fast and deleted/pending paths)
 /-- `materialize_node_property_values` (runtime.rs). -/
 def matNode (ids : List Nat) (a : String) : List (V F) :=
   if s.delNodes.isEmpty && !hasNodeAttrs s then

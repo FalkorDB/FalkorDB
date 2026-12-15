@@ -25,13 +25,17 @@ def MIN_FOLD_DELTA : Nat := 256
 /-- `u64::saturating_mul`. -/
 def satMul (a b : Nat) : Nat := min (a * b) U64MAX
 
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `fold_balance` [PROVEN] VMPolicy.foldBalance: foldBalance_readOnly, foldBalance_tiny, foldBalance_exact, foldBalance_mono_{delta,k,base}
 def foldBalance (d tx base k : Nat) : Bool :=
   decide (tx > 0) && decide (d ≥ MIN_FOLD_DELTA) &&
     (decide (satMul d 2 ≥ base) || decide (satMul d d ≥ satMul k tx))
 
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `should_fold` [PROVEN] VMPolicy.shouldFold: write_implies_read, foldBalance_mono_delta, dominates_folds
 def shouldFold (d tx base : Nat) : Bool := foldBalance d tx base WRITE_FOLD_K
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `should_fold_read` [PROVEN] VMPolicy.shouldFoldRead: write_implies_read, foldBalance_exact
 def shouldFoldRead (d tx base : Nat) : Bool := foldBalance d tx base READ_FOLD_K
 
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `delta_dominates_base` [PROVEN] VMPolicy.deltaDominatesBase: dominates_folds
 def deltaDominatesBase (d base : Nat) : Bool :=
   decide (d ≥ MIN_FOLD_DELTA) && decide (satMul d 2 ≥ base)
 

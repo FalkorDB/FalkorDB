@@ -94,6 +94,7 @@ theorem create_out_of_range (N L : Nat) (sp : IdSpace) (nodes : IdSet) (m : Nat)
     rw [hm]; simp [Option.filter, hL]
   rw [this]
 
+-- RUST graph/src/graph/id_space.rs `IdSpace::recycled` [PROVEN] IdSpace.recycled field: create_spec/release_spec state, Inv.binOk
 /-- **`create` is all or nothing.** If its refusals pass it moves to
 `created` and returns that state's `checked`; otherwise the state is untouched
 and the result is an error (`IdOutOfRange` naming an id `≥ L`, or `AlreadyLive`). -/

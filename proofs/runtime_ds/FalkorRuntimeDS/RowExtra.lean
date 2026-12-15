@@ -25,6 +25,8 @@ structure RowView (R β : Type) where
   valueAt : R → Nat → Option (Option β)
   toOwnedRow : R → Row β
 
+-- RUST graph/src/runtime/row.rs `RowView::value_at` [PROVEN] RowView.Lawful, rowView_lawful, Lawful.valueAt_none_iff (trait contract: snapshot answers value_at, None exactly out of range; Row impl = getById)
+-- RUST graph/src/runtime/row.rs `RowView::to_owned_row` [PROVEN] RowView.Lawful, rowView_lawful, toOwnedRow_eq (values and bound bits; origin_row not modelled)
 /-- The trait contract (row.rs): the owned snapshot answers `value_at` identically. The
 snapshot is what defines the row a view stands for (`R` is abstract), so this is the contract
 relative to it; the out-of-range clause (`value_at` is `None` exactly when the slot is out of the
@@ -44,6 +46,7 @@ def rowView : RowView (Row β) β := ⟨getById, fun r => r⟩
 /-- row.rs / row.rs (trait declarations): `Row`'s implementation is lawful. -/
 theorem rowView_lawful : (rowView : RowView (Row β) β).Lawful := fun _ _ => rfl
 
+-- RUST graph/src/runtime/row.rs `<Row as RowView>::to_owned_row` [PROVEN] toOwnedRow: toOwnedRow_eq (values and bound bits; origin_row not modelled)
 /-- row.rs — `to_owned_row` is `clone`: identical values and bound bits. `Row::origin_row` is
 not in the `Row` model, so that field's preservation is not stated here (README, "What the model does
 not cover"). -/
@@ -60,6 +63,7 @@ theorem new_spec (i : Nat) : getById (Row.new : Row β) i = none ∧ isBound (Ro
 def withCapacity (_n : Nat) : Row β := Row.new
 theorem withCapacity_eq (n : Nat) : withCapacity n = (Row.new : Row β) := rfl
 
+-- RUST graph/src/runtime/row.rs `Row::push_slot` [PROVEN] pushSlot: getById_pushSlot, length_pushSlot, isBound_pushSlot, pushSlot_unbound
 /-- row.rs — `Row::push_slot(value, bound)`: `if bound { self.bound.set(self.values.len()) }`,
 then `self.values.push(value)`. -/
 def pushSlot (r : Row β) (v : Option β) (b : Bool) : Row β :=
@@ -100,14 +104,17 @@ theorem pushSlot_unbound (r : Row β) (hfree : isBound r r.values.length = false
   refine ⟨by simp [getById_pushSlot], ?_⟩
   rw [isBound_pushSlot]; simpa using hfree
 
+-- RUST graph/src/runtime/row.rs `Row::from_raw` [PROVEN] fromRaw: fromRaw_spec
 /-- row.rs -/
 def fromRaw (values : List (Option β)) (bound : BitSet) : Row β := ⟨values, bound⟩
 theorem fromRaw_spec (values : List (Option β)) (bound : BitSet) (i : Nat) :
     getById (fromRaw values bound) i = values[i]? ∧ isBound (fromRaw values bound) i = test bound i :=
   ⟨rfl, rfl⟩
 
+-- RUST graph/src/runtime/row.rs `Row::len` [PROVEN] lenR: lenR_new, getById_none_iff, length_insertById
 /-- row.rs -/
 def lenR (r : Row β) : Nat := r.values.length
+-- RUST graph/src/runtime/row.rs `Row::is_empty` [PROVEN] isEmptyR: isEmptyR_iff
 def isEmptyR (r : Row β) : Bool := r.values.isEmpty
 theorem isEmptyR_iff (r : Row β) : isEmptyR r = true ↔ lenR r = 0 := by
   cases r with | mk vs b => cases vs <;> simp [isEmptyR, lenR]
@@ -115,6 +122,7 @@ theorem lenR_new : lenR (Row.new : Row β) = 0 := rfl
 theorem getById_none_iff (r : Row β) (i : Nat) : getById r i = none ↔ lenR r ≤ i := by
   simp [getById, lenR]
 
+-- RUST graph/src/runtime/row.rs `Row::has_bindings` [PROVEN] hasBindings: hasBindings_iff, hasBindings_new
 /-- row.rs -/
 def hasBindings (r : Row β) : Bool := !isEmpty r.bound
 theorem hasBindings_iff (r : Row β) (hs : WF r.bound) :
@@ -149,6 +157,7 @@ theorem cowNew_spec {V : Type} (H : Heap V) (h : Nat) :
     read H (cowNew h) = H.mem h ∧ derefMut H (cowNew h) = (H, cowNew h) := ⟨rfl, rfl⟩
 end CowModel
 
+-- RUST graph/src/runtime/string_pool.rs `global` [PROVEN] globalPool: globalPool_spec
 /-- string_pool.rs — `POOL.get_or_init(StringPool::new)` over the cell state. -/
 def globalPool {P : Type} (init : P) : Option P → P × Option P
   | none => (init, some init)

@@ -140,13 +140,13 @@ On main, `Discharge.lean` proves both hypotheses from `value_order` (`hc_main` f
 | `Ctors.lean` | `new` of Limit, Skip, Distinct, Project, Unwind, Sort and Commit |
 | `StreamOps.lean` | Filter, IncludePending and ProcedureCall |
 | `LoadCsv.lean` | LOAD CSV: SSRF filter, byte cap, pinned resolver, CSV records, path containment |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 This project depends on [`../value_order`](../value_order) (a Lake path dependency), which in turn depends on [`../core`](../core). `Value`, the float model, `sort_cmp` and the hash come from there; they are imported, not copied.
 
 ## Coverage
 
-`COVERAGE.tsv` has 86 rows of its own (all PROVEN) plus comment lines recording rows that `columnar` and `value_order` own:
+The project has 86 coverage rows of its own, all PROVEN:
 
 | Bucket | Rows |
 |---|---|
@@ -181,7 +181,7 @@ bash proofs/coverage.sh                  # repo-wide coverage report
 
 **When you change `ops/aggregate.rs`, `functions/aggregation.rs`, `ops/sort.rs`, `ops/distinct.rs`, `ops/limit.rs`, `ops/skip.rs`, `ops/project.rs`, `ops/unwind.rs` or `ops/load_csv.rs`:**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model to match.
 3. Re-run the build.
 

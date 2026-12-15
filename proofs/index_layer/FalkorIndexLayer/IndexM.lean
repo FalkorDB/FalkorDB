@@ -265,17 +265,22 @@ def recreateIndex (x : Idx) (label : String) (langOk : String → Bool) (tieredO
 
 /-! ## Theorems -/
 
+-- RUST graph/src/index/mod.rs `<Index as Default>::default` [PROVEN] Meta.Idx.default_spec, default_inv
+-- RUST graph/src/index/indexer.rs `<Indexer as Default>::default` [PROVEN] Meta.Ixr.default_spec (I0)
 theorem default_spec (id : Nat) :
     (default id).spec = none ∧ (default id).fields = [] ∧ (default id).order = [] ∧
     (default id).slots = ⟨id, 0, 0⟩ ∧ (default id).slots.countFor id = 0 := by
   simp [default, Slots.countFor]
 
+-- RUST graph/src/index/mod.rs `Document::id` [PROVEN] Meta.Idx.idOf_spec (Document.id = id/edge_id; Iter.delKey_spec)
+-- RUST graph/src/index/mod.rs `Index::id` [PROVEN] Meta.Idx.idOf_spec
 theorem idOf_spec (x : Idx) : x.idOf = x.id := rfl
 
 theorem bumpId_spec (x : Idx) (g' : Nat) :
     (x.bumpId g').id = g' ∧ (x.bumpId g').slots = { gen := g', cur := 0, stale := x.slots.stale + x.slots.cur } ∧
     (x.bumpId g').fields = x.fields ∧ (x.bumpId g').spec = x.spec := ⟨rfl, rfl, rfl, rfl⟩
 
+-- RUST graph/src/index/mod.rs `Index::fork_for_ddl` [PROVEN] Meta.Idx.forkForDdl_spec (spec kept only when shared; counters reset; new id); Meta.Ixr.createIndex_regen, createIndex_slots, createIndex_old_ticket_stale
 /-- `fork_for_ddl`: the same metadata under the new generation `g'` with no pending
 ticket (of any generation); the spec only when shared; owes nothing. -/
 theorem forkForDdl_spec (x : Idx) (sh : Bool) (g' : Nat) :
@@ -292,11 +297,13 @@ theorem forkForDdl_wide (x : Idx) (sh : Bool) (g' : Nat) :
     (x.forkForDdl sh g').hasWideSpec = (sh && x.hasWideSpec) := by
   cases sh <;> simp [forkForDdl, bumpId, hasWideSpec]
 
+-- RUST graph/src/index/mod.rs `Index::owe_population` [PROVEN] Meta.Idx.owePopulation_spec; Meta.Ixr.createIndex_owed, dropIndex_rebuilt_owes
 theorem owePopulation_spec (x : Idx) :
     x.owePopulation.slots = x.slots.inc x.id ∧ x.owePopulation.owed = true ∧
     x.owePopulation.fields = x.fields ∧ x.owePopulation.spec = x.spec ∧ x.owePopulation.id = x.id := by
   simp [owePopulation]
 
+-- RUST graph/src/index/mod.rs `Index::defer_fields` [PROVEN] Meta.Idx.deferFields_spec
 /-- `defer_fields` only queues the fields: the shared spec, its registrations and the
 entry's fields are untouched until publish (`registerDeferred`). -/
 theorem deferFields_spec (x : Idx) (m : AMap (List Field)) (fo : Option TextOpts) :
@@ -305,6 +312,7 @@ theorem deferFields_spec (x : Idx) (m : AMap (List Field)) (fo : Option TextOpts
     (x.deferFields m fo).fields = x.fields ∧ (x.deferFields m fo).slots = x.slots := by
   simp [deferFields]
 
+-- RUST graph/src/index/mod.rs `Index::owes_population` [PROVEN] Meta.Idx.owesPopulation_spec; Meta.Ixr.changesSince_owed, changesSince_once (read, never cleared: reported only when the Arc changed)
 /-- `owes_population` reports the flag `owe_population` set: `true` on an entry built owing
 its population, `false` on a fresh fork (`forkForDdl_spec`) or a default entry. -/
 theorem owesPopulation_spec (x : Idx) (g : Nat) :
@@ -312,9 +320,12 @@ theorem owesPopulation_spec (x : Idx) (g : Nat) :
     (default g).owesPopulation = false := by
   simp [owesPopulation, owePopulation, default]
 
+-- RUST graph/src/index/mod.rs `Index::has_rs_index` [PROVEN] Meta.Idx.hasRsIndex_spec
+-- RUST graph/src/index/mod.rs `Index::rs_ptr` [PROVEN] Meta.Idx.hasRsIndex_spec (rsPtr)
 theorem hasRsIndex_spec (x : Idx) : x.hasRsIndex = true ↔ x.rsPtr ≠ none := by
   cases h : x.spec <;> simp [hasRsIndex, rsPtr, h]
 
+-- RUST graph/src/index/mod.rs `Index::create_rs_index` [PROVEN] Meta.Idx.createRsIndex_shape, createRsIndex_ok, createRsIndex_lang_err_cleanLabel (FFI create = fresh handle; English in any case is not passed; #3274: label NUL is reported before an unsupported language); records the spec's stopword list as Idx.rsStop (IndexGaps.createRsIndex_stop); #4254: created wide (RSIDXOPT_WIDE_SCHEMA) iff more than 32 fulltext fields, recorded as Idx.rsWide: createRsIndex_wide
 /-- What `create_rs_index` does on success, for any FFI: a fresh spec with only
 `NONE_INDEXABLE_FIELDS`, metadata and generation kept; the language it passed is supported. -/
 theorem createRsIndex_shape (x : Idx) (label : String) (stop : Option (List String)) (lang : Option String)
@@ -367,6 +378,7 @@ theorem metricOf_ok (sim : Option String) (m : String) (h : metricOf sim = .ok m
     sim.getD "euclidean" ∈ ["euclidean", "ip", "cosine"] := by
   unfold metricOf at h; split at h <;> simp_all
 
+-- RUST graph/src/index/mod.rs `Index::register_fields` [PROVEN] Meta.Idx.registerOne_range (#3751: Range = ok [], no RediSearch schema)/_text/_vector_err, registerAll_ok, registerFields_ok, metricOf_ok; never changes the spec stopwords (IndexGaps.registerFields_stop); phonetic flag = TextOpts.phoneticEnabled: registerOne_text; #4254: a fulltext field past the spec's ids (32 narrow, 128 wide; RediSearch_CreateField = RSFIELD_INVALID) is an error: registerAll_full, registerAll_cap, registerOne_textCount, registerFields_cap
 /-- `register_fields` registers **nothing** for a Range field (#3751): the native index holds it, and
 RediSearch gets no schema for it. -/
 theorem registerOne_range (fo : Option TextOpts) (tk : Bool) (n : String) (o : Option TextOpts) :
@@ -458,9 +470,11 @@ theorem registerAll_full (fo : Option TextOpts) (tk : Bool) (cap n : Nat) (f : F
       .error s!"Fulltext field '{f.name}' exceeds the limit of {specMaxFieldId} fulltext fields" := by
   simp [registerAll, registerOne, hf, hn]
 
+-- RUST graph/src/index/mod.rs `Index::has_wide_spec` [PROVEN] Meta.Idx.hasWideSpec_spec, forkForDdl_wide (RediSearch_IndexHasWideSchema = the flag the spec was created with, Idx.rsWide)
 /-- `has_wide_spec`: `false` with no spec, else the flag the spec was created with. -/
 theorem hasWideSpec_spec (x : Idx) : x.hasWideSpec = (x.hasRsIndex && x.rsWide) := rfl
 
+-- RUST graph/src/index/mod.rs `Index::fulltext_field_count` [PROVEN] Meta.Idx.fulltextFieldCount_spec
 /-- `fulltext_field_count`: the fulltext fields over all attributes. -/
 theorem fulltextFieldCount_spec (x : Idx) :
     x.fulltextFieldCount = (allFieldsOf x.fields).countP (·.ty == .fulltext) := rfl
@@ -517,6 +531,7 @@ theorem createRsIndex_wide (x : Idx) (label : String) (stop : Option (List Strin
   · split at h; · cases h
     cases h; simp [textCount, RsKind.isText, hasWideSpec]
 
+-- RUST graph/src/index/mod.rs `Index::register_all_fields` [PROVEN] Meta.Idx.registerAllFields_ok (in field_order, every field registered; stopwords untouched)
 theorem registerAllFields_ok (x : Idx) (tk : Bool) (y : Idx) (h : x.registerAllFields tk = .ok y) :
     y.spec = x.spec ∧ y.fields = x.fields ∧ y.order = x.order ∧ y.slots = x.slots ∧ y.id = x.id ∧
     y.rsStop = x.rsStop ∧ y.stopwords = x.stopwords ∧ (∀ r ∈ x.rs, r ∈ y.rs) ∧
@@ -545,15 +560,21 @@ theorem amap_get_of_mem {β : Type} : ∀ (m : AMap β) (p : String × β),
 
 /-! Field map -/
 
+-- RUST graph/src/index/mod.rs `Index::get_fields` [PROVEN] Meta.Idx.getFields_spec
 theorem getFields_spec (x : Idx) (a : String) : x.getFields a = x.fields.get a := rfl
+-- RUST graph/src/index/mod.rs `Index::contains_field` [PROVEN] Meta.Idx.containsField_iff
+-- RUST graph/src/index/mod.rs `Index::field_keys` [PROVEN] Meta.Idx.containsField_iff (fieldKeys)
 theorem containsField_iff (x : Idx) (a : String) : x.containsField a = true ↔ a ∈ x.fieldKeys :=
   AMap.get_isSome _ _
+-- RUST graph/src/index/mod.rs `Index::has_field_with_type` [PROVEN] Meta.Idx.hasFieldWithType_iff
 theorem hasFieldWithType_iff (x : Idx) (a : String) (t : IType) :
     x.hasFieldWithType a t = true ↔ ∃ fs, x.fields.get a = some fs ∧ ∃ f ∈ fs, f.ty = t := by
   unfold hasFieldWithType; cases x.fields.get a <;> simp
+-- RUST graph/src/index/mod.rs `Index::has_fulltext_field` [PROVEN] Meta.Idx.hasFulltextField_iff
 theorem hasFulltextField_iff (x : Idx) :
     x.hasFulltextField = true ↔ ∃ p ∈ x.fields, ∃ f ∈ p.2, f.ty = .fulltext := by
   simp [hasFulltextField]
+-- RUST graph/src/index/mod.rs `Index::all_fields` [PROVEN] Meta.Idx.allFields_mem
 theorem allFields_mem (x : Idx) (f : Field) : f ∈ x.allFields ↔ ∃ p ∈ x.fields, f ∈ p.2 := by
   simp [allFields, allFieldsOf]
 theorem sum_len (m : AMap (List Field)) : (m.map (·.2.length)).sum = (allFieldsOf m).length := by
@@ -562,21 +583,32 @@ theorem sum_len (m : AMap (List Field)) : (m.map (·.2.length)).sum = (allFields
   | cons p m ih =>
     simp only [allFieldsOf] at *
     simp only [List.map_cons, List.sum_cons, List.flatMap_cons, List.length_append, ih]
+-- RUST graph/src/index/mod.rs `Index::index_count` [PROVEN] Meta.Idx.indexCount_eq
 theorem indexCount_eq (x : Idx) : x.indexCount = x.allFields.length := sum_len _
+-- RUST graph/src/index/mod.rs `Index::is_empty` [PROVEN] Meta.Idx.isEmpty_iff
 theorem isEmpty_iff (x : Idx) : x.isEmpty = true ↔ x.fieldKeys = [] := by
   simp [isEmpty, fieldKeys, AMap.keys]
 theorem accessors (x : Idx) : x.fieldsOf = x.fields ∧ x.fieldOrder = x.order ∧
     x.progressOf = (x.progress, x.total) ∧ x.languageOf = x.language ∧ x.stopwordsOf = x.stopwords :=
   ⟨rfl, rfl, rfl, rfl, rfl⟩
+-- RUST graph/src/index/mod.rs `Index::set_progress` [PROVEN] Meta.Idx.setters, accessors
+-- RUST graph/src/index/mod.rs `Index::progress` [PROVEN] Meta.Idx.setters, accessors
+-- RUST graph/src/index/mod.rs `Index::language` [PROVEN] Meta.Idx.setters, accessors
+-- RUST graph/src/index/mod.rs `Index::set_language` [PROVEN] Meta.Idx.setters, accessors
+-- RUST graph/src/index/mod.rs `Index::stopwords` [PROVEN] Meta.Idx.setters, accessors
+-- RUST graph/src/index/mod.rs `Index::set_stopwords` [PROVEN] Meta.Idx.setters, accessors
 theorem setters (x : Idx) (p t : Nat) (l : Option String) (s : Option (List String)) :
     (x.setProgress p t).progressOf = (p, t) ∧ (x.setLanguage l).languageOf = l ∧
     (x.setStopwords s).stopwordsOf = s ∧ (x.setProgress p t).fields = x.fields ∧
     (x.setLanguage l).fields = x.fields ∧ (x.setStopwords s).fields = x.fields := by
   simp [setProgress, progressOf, setLanguage, languageOf, setStopwords, stopwordsOf]
+-- RUST graph/src/index/mod.rs `Index::memory_usage` [PROVEN] Meta.Idx.memoryUsage_spec (RediSearch_MemUsage passthrough)
+-- RUST graph/src/index/indexer.rs `Indexer::memory_usage` [PROVEN] Meta.Ixr.memoryUsage_spec
 theorem memoryUsage_spec (x : Idx) (mem : Nat → Nat) :
     x.memoryUsage mem = if h : x.spec.isSome then mem (x.spec.get h) else 0 := by
   cases hs : x.spec <;> simp [memoryUsage, hs]
 
+-- RUST graph/src/index/mod.rs `Index::add_field_to_existing` [PROVEN] Meta.Idx.addFieldToExisting_get, addFieldToExisting_inv
 theorem addFieldToExisting_get (x : Idx) (a b : String) (f : Field) :
     (x.addFieldToExisting a f).fields.get b = if b = a then (x.fields.get b).map (· ++ [f]) else x.fields.get b := by
   unfold addFieldToExisting; split
@@ -587,8 +619,10 @@ theorem addFieldToExisting_get (x : Idx) (a b : String) (f : Field) :
       have : x.fields.get b = none := by simpa using h
       simp [this]
     · simp [hb]
+-- RUST graph/src/index/mod.rs `Index::insert_field` [PROVEN] Meta.Idx.insertField_get, insertField_inv (field_order = keys, nodup)
 theorem insertField_get (x : Idx) (a b : String) (f : Field) :
     (x.insertField a f).fields.get b = if b = a then some [f] else x.fields.get b := AMap.get_upd _ _ _ _
+-- RUST graph/src/index/mod.rs `Index::remove_field` [PROVEN] Meta.Idx.removeField_spec, removeField_inv
 theorem removeField_spec (x : Idx) (a b : String) :
     (x.removeField a).1 = x.containsField a ∧
     (x.removeField a).2.fields.get b = if b = a then none else x.fields.get b := by
@@ -599,6 +633,7 @@ theorem removeField_spec (x : Idx) (a b : String) :
     by_cases hb : b = a
     · subst hb; simp at h; simp [h]
     · simp [hb]
+-- RUST graph/src/index/mod.rs `Index::retain_fields` [PROVEN] Meta.Idx.retainFields_get, retainFields_inv, IndexerM.retain_nonempty
 theorem retainFields_get (x : Idx) (a b : String) (t : IType) :
     (x.retainFields a t).fields.get b =
       if b = a then (x.fields.get b).map (·.filter (·.ty != t)) else x.fields.get b := AMap.get_modify _ _ _ _
@@ -652,6 +687,7 @@ theorem retainFields_inv (x : Idx) (a : String) (t : IType) (h : Inv x) : Inv (x
   exact ⟨by simp only [retainFields]; rw [AMap.keys_modify]; exact h1, h2,
     fun b => by simp only [retainFields]; rw [AMap.keys_modify]; exact h3 b⟩
 
+-- RUST graph/src/index/mod.rs `Index::recreate_index` [PROVEN] Meta.Idx.recreateIndex_ok (fields/order/id kept, ticket generation bumped), recreateIndex_fields, recreateIndex_range_only (#3751: no RS index for a Range-only label)
 /-- `recreate_index`, whatever the fields: the metadata is unchanged and the generation is bumped (so stale
 populate workers bail: `Maintenance.bump_fresh`). -/
 theorem recreateIndex_ok (x : Idx) (label : String) (langOk : String → Bool) (tk : Bool)
@@ -752,6 +788,7 @@ theorem registerDeferredAux_spec (tk : Bool) :
     obtain ⟨s2, f2, sl2, d2, i2, r2⟩ := registerDeferredAux_spec tk ds y
     exact ⟨s2.trans s1, f2.trans f1, sl2.trans sl1, d2.trans d1, i2.trans i1, fun r h => r2 r (r1 r h)⟩
 
+-- RUST graph/src/index/mod.rs `Index::register_deferred_fields` [PROVEN] Meta.Idx.registerDeferred_spec, registerDeferredAux_spec (a refused fulltext field is ignored like any error; create_index shares a spec only when it fits: Ixr.shareSpec_fits)
 /-- Registering the deferred fields leaves the deferred list empty and keeps the spec, the
 fields, the generation and its counters, and every field the spec already had. -/
 theorem registerDeferred_spec (x : Idx) (tk : Bool) :
@@ -763,6 +800,7 @@ theorem registerDeferred_spec (x : Idx) (tk : Bool) :
 
 /-! ### `has_redisearch_field` (#4133) -/
 
+-- RUST graph/src/index/mod.rs `Index::has_redisearch_field` [PROVEN] Meta.Idx.hasRedisearchField (#4133): hasRedisearchField_iff (some Fulltext or Vector field), hasRedisearchField_of_fulltext, hasRedisearchField_range_only
 /-- `has_redisearch_field`: some field is not `Range` (Fulltext or Vector: the fields
 RediSearch holds documents for; Range is the native index's). -/
 def hasRedisearchField (x : Idx) : Bool := x.fields.any (·.2.any (·.ty != .range))

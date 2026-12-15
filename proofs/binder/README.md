@@ -118,13 +118,13 @@ There are no CONDITIONAL rows in this project.
 | `Fold.lean` | Constant folding (`nodeToValue`, `foldCall`), struct-constructor and regex rewrites |
 | `AggEq.lean` | `expr_ir_eq` (`exprIrEq`), structural equality, `replaceAgg` |
 | `CallBoundary.lean` | The `CALL {}` entry projection (namespace `Pr2845`) |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 The project has no Lake dependencies.
 
 ## Coverage
 
-`COVERAGE.tsv` has 44 rows: 43 for functions of `binder.rs` and 1 (`Planner::fresh_var`) for `planner/mod.rs`:
+The project has 44 coverage rows: 43 for functions of `binder.rs` and 1 (`Planner::fresh_var`) for `planner/mod.rs`:
 
 | Bucket | Rows |
 |---|---|
@@ -159,7 +159,7 @@ bash proofs/coverage.sh                # repo-wide coverage report
 
 **When you change `binder.rs`, the id minting in `planner/mod.rs`, or the clause loop in `parser/cypher.rs`:**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model to match.
 3. Re-run the build.
 

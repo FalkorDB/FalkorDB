@@ -142,6 +142,16 @@ def isAtom (t : CT) : Bool :=
   | .lparen | .lbrack | .lbrace | .rparen | .rbrack | .rbrace | .pipe | .comma | .eof => false
   | _ => true
 
+theorem pipeScan_norm (d : Nat) (x : CT) (rest : List CT) :
+    pipeScan d (x :: rest) = pipeScan d (x.norm :: rest) := by
+  cases x <;> simp [CT.norm, pipeScan]
+
+/-- A spelled keyword (`kwAs`) is scanned as the keyword. -/
+theorem pstep_raw {d d' : Nat} {x : CT} (h : PStep d d' [x.norm]) : PStep d d' [x] := fun rest => by
+  have := h rest
+  simp only [List.singleton_append] at this ⊢
+  rw [pipeScan_norm]; exact this
+
 theorem step_atom {t : CT} (h : isAtom t = true) (d : Nat) : PStep d d [t] := fun rest => by
   cases t <;> simp [isAtom] at h <;> simp [pipeScan]
 
@@ -206,20 +216,22 @@ theorem cn_anonFresh (d : Nat) : Cn anonFresh d d := by
 theorem cn_tok_gen {t : CT} {d d' : Nat} (he : t ≠ .eof) (hs : PStep d d' [t]) : Cn (tok t) d d' := by
   intro s a s' h
   obtain ⟨hc, rfl⟩ := tok_ok h
-  refine ⟨[t], ?_, hs⟩
   obtain ⟨l, n⟩ := s
   cases l with
-  | nil => simp [PS.cur] at hc; exact absurd hc.symm he
-  | cons x r => simp [PS.cur] at hc; subst hc; rfl
+  | nil => simp [PS.cur, PS.raw, CT.norm] at hc; exact absurd hc.symm he
+  | cons x r =>
+    simp [PS.cur, PS.raw] at hc; subst hc
+    exact ⟨[x], rfl, pstep_raw hs⟩
 
 theorem cn_opt_gen {t : CT} {d : Nat} (he : t ≠ .eof) (hs : PStep d d [t]) : Cn (opt t) d d := by
   intro s a s' h
   rcases opt_ok h with ⟨-, hc, rfl⟩ | ⟨-, _, rfl⟩
-  · refine ⟨[t], ?_, hs⟩
-    obtain ⟨l, n⟩ := s
+  · obtain ⟨l, n⟩ := s
     cases l with
-    | nil => simp [PS.cur] at hc; exact absurd hc.symm he
-    | cons x r => simp [PS.cur] at hc; subst hc; rfl
+    | nil => simp [PS.cur, PS.raw, CT.norm] at hc; exact absurd hc.symm he
+    | cons x r =>
+      simp [PS.cur, PS.raw] at hc; subst hc
+      exact ⟨[x], rfl, pstep_raw hs⟩
   · exact ⟨[], rfl, step_nil d⟩
 
 theorem atom_ne_eof {t : CT} (h : isAtom t = true) : t ≠ .eof := by rintro rfl; simp [isAtom] at h
@@ -232,25 +244,27 @@ theorem cn_opt_atom {t : CT} (h : isAtom t = true) (d : Nat) : Cn (opt t) d d :=
 theorem identOf_atom {t : CT} {v : Nat} (h : identOf t = some v) : isAtom t = true := by
   cases t <;> simp [identOf] at h <;> rfl
 
+theorem identAt_atom {x : CT} {r : List CT} {n v : Nat} (h : identAt (x :: r, n) = some v) :
+    isAtom x = true := by
+  cases x <;> simp [identAt, PS.raw, identOf] at h <;> rfl
+
+theorem isAtom_norm (x : CT) : isAtom x.norm = isAtom x := by cases x <;> rfl
+
 theorem cn_ident (d : Nat) : Cn ident d d := by
   intro s a s' h
   obtain ⟨hv, rfl⟩ := ident_ok h
   obtain ⟨l, n⟩ := s
   cases l with
-  | nil => simp [PS.cur, identOf] at hv
-  | cons x r =>
-    simp [PS.cur] at hv
-    exact ⟨[x], rfl, step_atom (identOf_atom hv) d⟩
+  | nil => simp [identAt, PS.raw, identOf] at hv
+  | cons x r => exact ⟨[x], rfl, step_atom (identAt_atom hv) d⟩
 
 theorem cn_tryIdent (d : Nat) : Cn tryIdent d d := by
   intro s a s' h
   rcases tryIdent_ok h with ⟨v, -, hv, rfl⟩ | ⟨-, -, rfl⟩
   · obtain ⟨l, n⟩ := s
     cases l with
-    | nil => simp [PS.cur, identOf] at hv
-    | cons x r =>
-      simp [PS.cur] at hv
-      exact ⟨[x], rfl, step_atom (identOf_atom hv) d⟩
+    | nil => simp [identAt, PS.raw, identOf] at hv
+    | cons x r => exact ⟨[x], rfl, step_atom (identAt_atom hv) d⟩
   · exact ⟨[], rfl, step_nil d⟩
 
 theorem cnc_next_atom {c : CT} (h : isAtom c = true) (d : Nat) : Cnc (· = c) next d d := by
@@ -258,8 +272,10 @@ theorem cnc_next_atom {c : CT} (h : isAtom c = true) (d : Nat) : Cnc (· = c) ne
   have := next_ok hn; subst this
   obtain ⟨l, n⟩ := s
   cases l with
-  | nil => simp [PS.cur] at hp; subst hp; simp [isAtom] at h
-  | cons x r => simp [PS.cur] at hp; subst hp; exact ⟨[x], rfl, step_atom h d⟩
+  | nil => simp [PS.cur, PS.raw, CT.norm] at hp; subst hp; simp [isAtom] at h
+  | cons x r =>
+    simp [PS.cur, PS.raw] at hp; subst hp
+    exact ⟨[x], rfl, pstep_raw (step_atom h d)⟩
 
 /-- `opt [` followed by a continuation that closes it when it was there. -/
 theorem cn_opt_lbrack_bind {β} {f : Bool → P β} {d : Nat}
@@ -270,9 +286,9 @@ theorem cn_opt_lbrack_bind {β} {f : Bool → P β} {d : Nat}
   · obtain ⟨p, e, st⟩ := h1 _ _ _ h
     obtain ⟨l, n⟩ := s
     cases l with
-    | nil => simp [PS.cur] at hc
+    | nil => simp [PS.cur, PS.raw, CT.norm] at hc
     | cons x r =>
-      simp [PS.cur] at hc; subst hc
+      simp [PS.cur, PS.raw] at hc; have hc := CT.norm_eq_self hc (by simp); subst hc
       exact ⟨[.lbrack] ++ p, by simp [PS.adv] at e ⊢; exact e,
         step_append (step_open (.inr (.inl rfl)) d) st⟩
   · exact h2 _ _ _ h
@@ -419,9 +435,9 @@ theorem patCompP_pipe (F : Nat) (pv : Option Nat) (s : PS) (t : ET × Bool) (s' 
   obtain ⟨p4, e4, st4⟩ := (cn_ite (c := w = true) (hb.pe false 0) (cn_pure _ 0)) _ _ _ h5
   obtain ⟨l5, n5⟩ := s5
   cases l5 with
-  | nil => simp [PS.cur] at hp
+  | nil => simp [PS.cur, PS.raw, CT.norm] at hp
   | cons x r =>
-    simp [PS.cur] at hp; subst hp
+    simp [PS.cur, PS.raw] at hp; have hp := CT.norm_eq_self hp (by simp); subst hp
     simp only at e4
     rw [e1, e2, e3, e4]
     have := step_append (step_append (step_append st1 st2) st3) st4 (.pipe :: r)
@@ -434,7 +450,7 @@ end
 
 /-- Both pattern-comprehension attempts from `saved` (after `[`) fail. -/
 def PCFails (o : Oracle) (F : Nat) (saved : PS) : Prop :=
-  (∀ v, identOf saved.cur = some v → saved.adv.cur = .eq → saved.adv.adv.cur = .lparen →
+  (∀ v, identAt saved = some v → saved.adv.cur = .eq → saved.adv.adv.cur = .lparen →
       ∀ t s', patCompP o F (some v) saved.adv.adv ≠ .ok t s') ∧
   (saved.cur = .lparen → ∀ t s', patCompP o F none saved ≠ .ok t s')
 
@@ -453,12 +469,13 @@ theorem gate_closed_fails (o : Oracle) (hb : o.Bal) (F : Nat) (saved : PS)
     obtain ⟨l, n⟩ := saved
     match l, hv, he with
     | x :: y :: r, hv, he =>
-      simp [PS.cur, PS.adv] at hv he hp; subst he
+      simp [PS.cur, PS.adv, PS.raw] at he hp
+      have he := CT.norm_eq_self he (by simp); subst he
       have : pipeScan 0 (x :: .eq :: r) = true := by
-        rw [pipeScan_atom0 (identOf_atom hv), pipeScan_atom0 rfl]; exact hp
-      simp [gateOK, PS.cur, hv, this] at hg
-    | [], hv, _ => simp [PS.cur, identOf] at hv
-    | [_], _, he => simp [PS.cur, PS.adv] at he
+        rw [pipeScan_atom0 (identAt_atom hv), pipeScan_atom0 rfl]; exact hp
+      simp [gateOK, hv, this] at hg
+    | [], hv, _ => simp [identAt, PS.raw, identOf] at hv
+    | [_], _, he => simp [PS.cur, PS.adv, PS.raw, CT.norm] at he
   · intro hl t s' h
     have hp := patCompP_pipe o hb F _ _ _ _ h
     simp [gateOK, hl, hp] at hg
@@ -516,7 +533,7 @@ theorem listLitRest_lit (o : Oracle) (hs : o.Safe) (F : Nat) (forb : Bool) (save
     · simp only [hl, ite_false, run_pure]; exact .inr rfl
   unfold listLitRest
   simp only [run_bind, run_setS, tryIdent]
-  cases hv : identOf saved.cur with
+  cases hv : identAt saved with
   | none => simp only [run_pure, peek]; exact alt3
   | some v =>
     simp only [opt, peek]

@@ -435,6 +435,8 @@ theorem memoFold_spec {K} [DecidableEq K] {A} (key : A → K) :
     simp only [List.foldl_cons, groupAux]
     rw [ih _ h2, h1]
 
+-- RUST graph/src/effects/v3/emit.rs `digest_created_nodes` [PROVEN] Basic.memoGroup_eq_groupBy, Basic.sortDedup_set_eq, Basic.groupBy_flat, Basic.groupBy_keyed (+ proofs/replication emit/apply roundtrip over groupBy)
+-- RUST graph/src/effects/v3/emit.rs `digest_deleted_nodes` [PROVEN] Basic.memoGroup_eq_groupBy, Basic.sortDedup_set_eq (the ascending cursor walk over deleted_node_labels is not modelled)
 /-- **`memoGroup_eq_groupBy`: the memo is an optimisation over first-appearance
     grouping, exactly.** `digest_created_nodes`' and `digest_deleted_nodes'`
     `slots`/`index`/`last` loop yields the same slots, in the same order, with

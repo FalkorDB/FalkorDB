@@ -62,6 +62,7 @@ theorem dedupAdj_sorted : ∀ (l : List Nat), l.Pairwise (· ≤ ·) → (dedupA
           omega
       omega
 
+-- RUST graph/src/runtime/eval.rs `NeighborIter::neighbors` [PROVEN] NeighborIter.neighbors: neighbors_spec (columns of the node's row in each iterator; with dedup sorted ascending without repeats), relative to the iterator row contract
 /-- `NeighborIter::neighbors` (:232). -/
 def neighbors (ni : NI) (node : Nat) : List Nat :=
   let buf := ni.fwd.flatMap (fun r => r node) ++ ni.bwd.flatMap (fun r => r node)
@@ -102,6 +103,7 @@ theorem neighbors_spec (ni : NI) (node : Nat) :
     exact this.imp (fun h => by simpa using h)
   · unfold neighbors; simp [hd]
 
+-- RUST graph/src/runtime/eval.rs `NeighborIter::new` [PROVEN] NeighborIter.newNI: newNI_spec (iterator set per case, dedup iff more than one iterator), relative to the matrices it reads (Row)
 /-- `NeighborIter::new` (:164): `relTypes` empty reads the adjacency matrix (one forward iterator,
 plus every relationship matrix transposed when undirected); otherwise one structural iterator per
 existing type (plus its transpose when undirected). `typed t` is `none` for a type with no matrix. -/
@@ -114,6 +116,7 @@ def newNI (relTypes : List String) (directed : Bool) (adj : Row) (allT : List Ro
       (ms.map (·.1), if directed then [] else ms.map (·.2))
   ⟨fb.1, fb.2, decide (fb.1.length + fb.2.length > 1)⟩
 
+-- RUST graph/src/runtime/eval.rs `NeighborIter::new_reversed` [PROVEN] NeighborIter.newRev: newRev_spec (transposed matrices only, never a backward side)
 /-- `NeighborIter::new_reversed` (:204): the transposed matrices only, as the forward side. -/
 def newRev (relTypes : List String) (allT : List Row) (typed : String → Option (Row × Row)) : NI :=
   let f : List Row := if relTypes.isEmpty then allT else (relTypes.filterMap typed).map (·.2)

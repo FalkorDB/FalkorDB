@@ -36,6 +36,7 @@ def runAlgo (cfg : Cfg F) (inf : F) (leF : F → F → Bool)
     let rs ← enum inf
     pure (build (sortF rs))
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `run_path_algo` [PROVEN] RunAlgo.runAlgo_spec (glue: the single-path fast-path guard, which since #4013 sends a query without weightProp to bfs_single_path and one with it to dijkstra_single_path, the BFS pre-pass answering an empty batch, the bound seeding for pathCount 0/1 within maxCost, SSpaths from an infinite bound, then sort_by); dijkstra_single_path, bfs_single_path, bfs_find_bound, enumerate_paths are parameters and nothing is assumed about them; runAlgo_ok_good / AlgoSearch.runAlgoR_good / BfsGraph.runAlgoG_good (over the real relationship lists): every returned path is a simple walk from the source with finite weight (bfs_single_path only asked for target != source; its hop count is below 2^64 because node ids are u64 and its nodes are distinct, walk_len_lt)
 /-- **PROVEN** (`run_path_algo`, glue; the searches are parameters): with a target, one cheapest
 path, no `maxCost`, no `maxLen` and `source != target` it is `bfs_single_path` alone without
 `weightProp` and Dijkstra alone with it; otherwise with a target

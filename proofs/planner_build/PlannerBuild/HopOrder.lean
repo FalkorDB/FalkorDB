@@ -64,6 +64,7 @@ def step (ss : List (HopShape N)) (bound : N → Bool) (st : List (N × T) × Li
     let out := st.2 ++ [x.1.1]
     if !x.1.2.selfLoop then ((flush x.1.2 st.1).2, out ++ (flush x.1.2 st.1).1) else (st.1, out)
 
+-- RUST graph/src/planner/hop_order.rs `self_loops_after_binders` [PROVEN] HopOrder.selfLoopsAfterBinders: selfLoops_perm (permutation; run_inv: deferred list empty at the end), kept_sublist (non-deferred hops keep their order), deferred_after_binder (a deferred self-loop follows its first later binder), single_pass (one fold, one step per hop), early_return_sound, pr_cases; eq_reference = pre-#3102 loop (pre3102_reference, tests::reference) under WF (self_loop ⇒ from = to; planner: orderRels_eq_reference when alias ids are unique per pattern), wf_needed (#3102 61284ea4f, fixes #2999)
 /-- `self_loops_after_binders(hops, shape, bound)` (hop_order.rs). -/
 def selfLoopsAfterBinders (hops : List T) (shape : T → HopShape N) (bound : N → Bool) : List T :=
   let ss := hops.map shape

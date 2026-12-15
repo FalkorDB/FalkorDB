@@ -16,6 +16,8 @@ def compactEdges (ids : List Nat) (es : List (Nat × Nat)) : List (Nat × Nat) :
     | some a, some b => some (a, b)
     | _, _ => none
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `build_compact_adj_from_tensors` [PROVEN] Compact.compactEdges_sound (id_to_compact / sorted_ids); LagContract.compactBuild, compactBuild_byRow (new_compact_bool_matrix :680, pinned by row, #3572)
+-- RUST graph/src/runtime/functions/algo_procedures.rs `build_compact_adj_symmetric_from_tensors` [PROVEN] Compact.compactEdges_sound (both orientations pushed); LagContract.compactBuild, compactBuild_byRow (new_compact_bool_matrix :749, pinned by row, #3572)
 theorem compactEdges_sound (ids : List Nat) (es : List (Nat × Nat)) (a b : Nat) :
     (a, b) ∈ compactEdges ids es →
       ∃ s d, (s, d) ∈ es ∧ idx ids s = some a ∧ idx ids d = some b := by
@@ -30,6 +32,7 @@ a dense vector whose i-th entry is a vertex index `< n` (the representative). -/
 structure LagWcc (n : Nat) (comp : Nat → Nat) : Prop where
   lt : ∀ i, i < n → comp i < n
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `compact_to_original` [PROVEN] Compact.compactToOriginal, compactToOriginal_none, wcc_rows_eq_spec, wcc_rows_component_is_member (#3032)
 /-- `compact_to_original` (#3032): `None` is the unfiltered path (identity), `some ids` the
 `nodeLabels` path (compact index → original node id). Rust indexes `m[idx]`; the model's
 `getD` is safe under `LagWcc.lt`. -/
@@ -45,6 +48,8 @@ def wccRows (ids : List Nat) (comp : Nat → Nat) : List (Nat × Nat) :=
 def wccSpec (ids : List Nat) (comp : Nat → Nat) : List (Nat × Nat) :=
   (List.range ids.length).map fun i => (ids.getD i 0, ids.getD (comp i) 0)
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `register_wcc::algo_wcc` [PROVEN] Compact.wcc_rows_eq_spec, wcc_compact_component_id_member, wcc_rows_component_is_member, unfiltered_component_ids_are_members (LagWcc hypothesis); #3029 fixed by #3032; LagContract.projectedRun (LAGRAPH_INVALID_GRAPH outcome), projection_total, one_node_projection_ok (#3349 fixed by #3572)
+-- RUST graph/src/runtime/functions/algo_procedures.rs `register_cdlp::algo_cdlp` [PROVEN] Compact.wcc_rows_eq_spec (same assembly through compact_to_original, #3032), Config.maxIterations_wraps_to_zero; Compact.checkKnown_ok_iff (unknown label/type errors, #3058)
 /-- **#3029 fixed by #3032**: on the `nodeLabels` path Rust's rows are exactly the spec's:
 the component / community id is a node id, not a compact index. -/
 theorem wcc_rows_eq_spec (ids : List Nat) (comp : Nat → Nat) : wccRows ids comp = wccSpec ids comp :=
@@ -118,6 +123,7 @@ theorem unfiltered_rows_nodup (bound : Nat) (alive : Nat → Bool) :
 def harmonicRows (bound : Nat) (alive : Nat → Bool) : List Nat :=
   unfilteredRows bound alive
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `register_harmonic_centrality::algo_harmonic_centrality` [PROVEN] Compact.harmonic_complete, unfiltered_keeps_high_ids (#3044 fixed by #3045: source vector sized node_id_bound); Compact.checkKnown_ok_iff, known_messages (unknown label/type errors, #3058)
 /-- **#3044 fixed by #3045**: with the vector sized by the id bound, every live node is a
 source and reported, whatever was deleted. -/
 theorem harmonic_complete (bound : Nat) (alive : Nat → Bool)
@@ -137,6 +143,7 @@ theorem unfiltered_keeps_high_ids :
 
 /-! ## Unknown labels / relationship types -/
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `check_known_labels_and_types` [PROVEN] Compact.checkKnown, checkKnown_ok_iff, checkKnown_unknown_label_errors, checkKnown_unknown_type_errors, checkKnown_label_first, known_messages (Graph::get_label_id/get_type_id AXIOMATISED as the predicates)
 /-- `check_known_labels_and_types` (:469): the first label the graph does not have, else
 the first relationship type it does not have, becomes the procedure's own error. -/
 def checkKnown (hasLabel hasType : String → Bool) (labels types : List String)
@@ -230,6 +237,7 @@ inductive PRPath
   | compact (n : Nat)     -- `build_compact_adj_from_tensors` over `n` active nodes
   deriving DecidableEq, Repr
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `register_pagerank::algo_pagerank` [PROVEN] Compact.pagerankPath, pagerank_unknown_label_empty, pagerank_unknown_type_empty, pagerank_compact_nonempty (fixed by #3058), unfiltered_rows_exact (matrix resized to node_id_bound, #3045); LAGr_PageRank AXIOMATISED; LagContract.projectedRun, cacheTranspose (:838), projection_total, one_node_projection_ok (#3349 fixed by #3572)
 /-- algo.pageRank's path choice on main. `label`: `none` no label argument, `some none` a
 label the graph does not have, `some (some c)` a label with `c` live nodes; `relOk`: the
 relationship type is absent or known. Returns the 0-node / unknown label / unknown type

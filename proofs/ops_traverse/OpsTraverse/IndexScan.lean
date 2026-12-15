@@ -55,6 +55,8 @@ def inListItems (items : List V) : List V :=
   let unservable := items.any fun v => !keepV v && v != .null
   if unservable || items.all keepV then items else items.filter keepV
 
+-- RUST graph/src/runtime/ops/node_by_index_scan.rs `NodeByIndexScanOp::evaluate_index_query` [PROVEN] IndexScan.evalIQ: evalIQ_eq, evalIQ_inList (one InList since #2383; members through inListItems), evalIQ_inList_err (a non-list IN operand errors); W2-index-3 fixed: canUse_inListItems
+-- RUST graph/src/runtime/ops/edge_by_index_scan.rs `EdgeByIndexScanOp::evaluate_index_query` [PROVEN] IndexScan.evalIQ (identical to node version): evalIQ_eq, evalIQ_inList, evalIQ_inList_err
 /-- `NodeByIndexScanOp::evaluate_index_query` and `EdgeByIndexScanOp::evaluate_index_query` (the two
 bodies are the same). `ev` = `ExprEval::eval` on the row; `asList` = the `Value::List` match of
 the `InList` arm. -/
@@ -86,6 +88,8 @@ def losesPrecision (i : Int) : Bool := (i.natAbs &&& 0xFFF0000000000000) != 0
 /-- `i64::MIN` falls back to the checked scan (#4198). -/
 theorem losesPrecision_i64_min : losesPrecision (-9223372036854775808) = true := by decide
 
+-- RUST graph/src/runtime/ops/node_by_index_scan.rs `NodeByIndexScanOp::can_utilize_index::is_indexable` [PROVEN] IndexScan.indexable: indexable_spec, canUse_spec; a point is indexable since #3751: canUse_point
+-- RUST graph/src/runtime/ops/edge_by_index_scan.rs `EdgeByIndexScanOp::can_utilize_index::is_indexable` [PROVEN] IndexScan.indexable: indexable_spec, canUse_spec, canUseE_spec; points indexable: canUse_point
 /-- `is_indexable` (node_by_index_scan.rs; the edge op's is the same): an integer the index holds exactly,
 a float, string, bool, `NULL` or point (since #3751 the native index holds points: its geo kind); a
 list, map, node, path ... is not. -/
@@ -107,6 +111,7 @@ def ptServed (c r : V) : Bool :=
   | .point, .int _ | .point, .float => true
   | _, _ => false
 
+-- RUST graph/src/runtime/ops/node_by_index_scan.rs `NodeByIndexScanOp::can_utilize_index` [PROVEN] IndexScan.canUse: canUse_spec, canUseL_iff; InList arm: canUse_inListV_eq_or, canUse_inListV_empty, canUse_inList_nonlist, canUse_inListItems; point arms (#3751: the native Range index serves points): canUse_point, canUse_pt (ptServed)
 /-- `NodeByIndexScanOp::can_utilize_index` (node_by_index_scan.rs). -/
 def canUse : IQ V → Bool
   | .eq _ v => indexable v
@@ -236,6 +241,7 @@ structure IxSt (L : Type) where
   alias : Nat
   extra : Option (List L)
 
+-- RUST graph/src/runtime/ops/node_by_index_scan.rs `NodeByIndexScanOp::new` [PROVEN] IndexScan.IxSt.new/extraLabels: ixNew_spec
 def IxSt.new {L : Type} (alias : Nat) (labels : List L) : IxSt L := ⟨alias, extraLabels labels⟩
 
 theorem ixNew_spec {L : Type} (alias : Nat) (l : L) (ls : List L) :
@@ -297,6 +303,7 @@ theorem scanRow_spec {N L : Type} (idx : IQ V → List N) (byLabel : List N) (ha
 inductive VA where
   | str (s : String) | int (i : Int) | vec (n : Nat) | other
 
+-- RUST graph/src/runtime/ops/node_by_vector_scan.rs `eval_vector_args` [PROVEN] IndexScan.vecArgs: vecArgs_ok, vecArgs_bad_k
 /-- node_by_vector_scan.rs: label, attribute (strings), `k > 0`, a `vecf32`;
 anything else is "Invalid arguments for procedure '…'"; evaluation errors pass through. -/
 def vecArgs (proc : String) (l a k v : Except String VA) : Except String (String × String × Nat × Nat) := do
@@ -322,12 +329,14 @@ structure VecSt where
   scoreCol : Option Nat
   cap : Option Nat
 
+-- RUST graph/src/runtime/ops/node_by_vector_scan.rs `NodeByVectorScanOp::new` [PROVEN] IndexScan.VecSt.new: vecNew_spec
 def VecSt.new (node : Nat) (score : Option Nat) : VecSt := ⟨node, score, none⟩
 
 theorem vecNew_spec (n : Nat) (s : Option Nat) :
     (VecSt.new n s).nodeCol = n ∧ (VecSt.new n s).scoreCol = s ∧ (VecSt.new n s).cap = none :=
   ⟨rfl, rfl, rfl⟩
 
+-- RUST graph/src/runtime/ops/node_by_vector_scan.rs `<NodeByVectorScanOp as Iterator>::next` [PROVEN] IndexScan.vecRow: vecRow_spec, scans_stream
 /-- One row of `NodeByVectorScanOp::next`: arguments, then the index's `(node, score)`
 answer (FFI) emitted as is. -/
 def vecRow {N : Type} (q : String → String → Nat → Nat → Except String (List (N × Float)))
@@ -348,6 +357,7 @@ theorem scans_stream {C R : Type} (pack : C → List (List R)) (cs : List C) :
 
 /-! ## Edge index scan (edge_by_index_scan.rs) -/
 
+-- RUST graph/src/runtime/ops/edge_by_index_scan.rs `EdgeByIndexScanOp::can_utilize_index` [PROVEN] IndexScan.canUseE: canUseE_spec; InList arm: canUseE_inListV_eq_or; Point arm: canUseE_pt
 /-- `EdgeByIndexScanOp::can_utilize_index` (edge_by_index_scan.rs): as `canUse`, except `ArrayContains` also
 refuses integers that lose precision as `f64`. -/
 def canUseE : IQ V → Bool
@@ -391,6 +401,7 @@ structure EdgeCfg where
   transposed : Bool
   cap : Option Nat
 
+-- RUST graph/src/runtime/ops/edge_by_index_scan.rs `EdgeByIndexScanOp::new` [PROVEN] IndexScan.edgeIxNew: edgeIxNew_spec
 def edgeIxNew (fromA toA edge : Nat) (transposed : Bool) : EdgeCfg :=
   ⟨fromA, if toA ≠ fromA then some toA else none, edge, transposed, none⟩
 
@@ -418,6 +429,7 @@ def servedE {E : Type} (utilize : Bool) (answer : Option (Except (List E) (List 
     | none => none
   else none
 
+-- RUST graph/src/runtime/ops/edge_by_index_scan.rs `<EdgeByIndexScanOp as Iterator>::next` [PROVEN] IndexScan.edgeRow/servedE/orient: edgeBase_spec (index answer, or the holds filter when the index declines), edgeBase_confirmed, edgeBase_building (#4198: index rows and a building column's scan filtered by relationship_hit_confirmed when may_return_false_hits || has_staged_relationship_attrs), edgeRow_sound, orient_mem, orient_length (undirected: both orientations, self-loop once, since #3081), scans_stream
 /-- edge_by_index_scan.rs: what the index serves, else the cached full edge list checked by
 `relationship_holds`; oriented (`orient`), then the bound-endpoint and same-alias filter
 (orientation by `transposed`). `confirm` is `some (relationship_hit_confirmed ..)` when
@@ -523,6 +535,8 @@ theorem orient_length (base : List (Nat × Nat × Nat)) :
 
 /-! ## Fulltext scans and the edge vector scan -/
 
+-- RUST graph/src/runtime/ops/node_by_fulltext_scan.rs `<NodeByFulltextScanOp as Iterator>::next` [PROVEN] IndexScan.ftArgs (fulltext index = FFI): ftArgs_spec, ftArgs_ok_iff, ftArgs_nonstring_empty, scans_stream
+-- RUST graph/src/runtime/ops/edge_by_fulltext_scan.rs `<EdgeByFulltextScanOp as Iterator>::next` [PROVEN] IndexScan.ftArgs (fulltext index = FFI): ftArgs_spec, ftArgs_ok_iff, ftArgs_nonstring_empty, scans_stream
 /-- node_by_fulltext_scan.rs / edge_by_fulltext_scan.rs: label and query must be
 strings; a non-string one matches nothing (`.ok none`: the parent row yields no rows, as C);
 otherwise the index answer (FFI) is emitted with its scores. -/
@@ -547,6 +561,9 @@ theorem ftArgs_nonstring_empty (w : String) (l q : Option String) (h : l = none 
     ftArgs w l q = .ok none := by
   cases l <;> cases q <;> simp_all [ftArgs]
 
+-- RUST graph/src/runtime/ops/node_by_fulltext_scan.rs `NodeByFulltextScanOp::new` [PROVEN] IndexScan.ftNew: ftNew_spec
+-- RUST graph/src/runtime/ops/edge_by_fulltext_scan.rs `EdgeByFulltextScanOp::new` [PROVEN] IndexScan.ftNew: ftNew_spec
+-- RUST graph/src/runtime/ops/edge_by_vector_scan.rs `EdgeByVectorScanOp::new` [PROVEN] IndexScan.ftNew/VecSt.new: ftNew_spec
 /-- `NodeByFulltextScanOp::new` (:42) / `EdgeByFulltextScanOp::new` (:47): scored column with the
 operator's record cap; `EdgeByVectorScanOp::new` (:40): scored column, no cap. -/
 def ftNew (ent : Nat) (score : Option Nat) (cap : Option Nat) : VecSt := ⟨ent, score, cap⟩
@@ -555,6 +572,7 @@ theorem ftNew_spec (e : Nat) (s c : Option Nat) :
     (ftNew e s c).nodeCol = e ∧ (ftNew e s c).scoreCol = s ∧ (ftNew e s c).cap = c ∧
     VecSt.new e s = ftNew e s none := ⟨rfl, rfl, rfl, rfl⟩
 
+-- RUST graph/src/runtime/ops/edge_by_vector_scan.rs `<EdgeByVectorScanOp as Iterator>::next` [PROVEN] IndexScan.edgeVecRow/vecArgs: edgeVecRow_spec, vecArgs_ok
 /-- edge_by_vector_scan.rs: the relationship KNN answer `(src, dst, edge, score)` is
 projected to `(edge, score)`. -/
 def edgeVecRow (q : String → String → Nat → Nat → Except String (List (Nat × Nat × Nat × Float)))

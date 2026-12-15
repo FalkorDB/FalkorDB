@@ -24,6 +24,7 @@ def deleteDocument (x : Idx) (t : Table) (id : Nat) : Table :=
 def deleteEdgeDocument (x : Idx) (t : ETable) (s d e : Nat) : ETable :=
   if x.spec.isNone then t else t.del (s, d, e)
 
+-- RUST graph/src/index/mod.rs `Index::add_document` [PROVEN] Documents.addDocument_nospec (no spec: dropped, not consumed), addDocument_spec (ADD_REPLACE + consumed), addDocument_replace; Table.add; commit_lookup
 /-- **No spec: a document is dropped, not consumed** (so `Drop` frees it exactly once). -/
 theorem addDocument_nospec (x : Idx) (t : Table) (id : Nat) (d : Doc) (c : Bool) (h : x.spec = none) :
     addDocument x t id d c = (t, c) := by simp [addDocument, h]
@@ -38,6 +39,7 @@ theorem addDocument_replace (x : Idx) (t : Table) (id : Nat) (d d' : Doc) (c c' 
     (addDocument x (addDocument x t id d c).1 id d' c').1 id = some d' := by
   simp [addDocument, h, Table.add]
 
+-- RUST graph/src/index/mod.rs `Index::delete_document` [PROVEN] Documents.deleteDocument_nospec/_spec/_other/_self; Iter.delKey_spec
 theorem deleteDocument_nospec (x : Idx) (t : Table) (id : Nat) (h : x.spec = none) :
     deleteDocument x t id = t := by simp [deleteDocument, h]
 
@@ -53,6 +55,7 @@ theorem deleteDocument_other (x : Idx) (t : Table) (id j : Nat) (hj : j ≠ id) 
 theorem deleteDocument_self (x : Idx) (t : Table) (id : Nat) (n : Nat) (h : x.spec = some n) :
     deleteDocument x t id id = none := by simp [deleteDocument, h, Table.del]
 
+-- RUST graph/src/index/mod.rs `Index::delete_edge_document` [PROVEN] Documents.deleteEdgeDocument_nospec/_spec/_other; Iter.delEdgeKey_spec
 theorem deleteEdgeDocument_nospec (x : Idx) (t : ETable) (s d e : Nat) (h : x.spec = none) :
     deleteEdgeDocument x t s d e = t := by simp [deleteEdgeDocument, h]
 

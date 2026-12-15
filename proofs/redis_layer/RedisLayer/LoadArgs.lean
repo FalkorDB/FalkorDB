@@ -44,6 +44,7 @@ inductive N where
   | indexWorkerThreads | boltPort | effectsCompression | indexBuildThreadCount
   deriving DecidableEq, Repr
 
+-- RUST src/reply.rs `reply_with_str` [AXIOMATISED] RM_ReplyWithStringBuffer: Resp.Call.str (bulk leaf)
 def N.str : N → List Nat
   | .threadCount => b "THREAD_COUNT" | .timeout => b "TIMEOUT"
   | .timeoutDefault => b "TIMEOUT_DEFAULT" | .timeoutMax => b "TIMEOUT_MAX"
@@ -102,6 +103,7 @@ inductive LoadArg where
   | runtime (name : N) (value : List Nat) (parsed : Int)
   deriving DecidableEq, Repr
 
+-- RUST src/config.rs `validate_temp_folder` [PROVEN] LoadArgs.validateTempFolder (FS = libc/std::fs hypothesis): step_agree (= C's TEMP_FOLDER checks under FsOk)
 /-- `validate_temp_folder` (`config.rs`). -/
 def validateTempFolder (fs : FS) (p : List Nat) : Except LErr Unit :=
   if !fs.exists_ p then .error .tempNoExist
@@ -112,6 +114,7 @@ def validateTempFolder (fs : FS) (p : List Nat) : Except LErr Unit :=
 def req (c : Option LoadArg) : Option (Except LErr LoadArg) :=
   some (match c with | some a => .ok a | none => .error .failed)
 
+-- RUST src/config.rs `validate_load_only` [PROVEN] LoadArgs.validateLoadOnly: step_agree, fixed3328_counterexamples, rust_only_names
 /-- `validate_load_only` (`config.rs`). -/
 def validateLoadOnly (fs : FS) (n : N) (v : List Nat) : Option (Except LErr LoadArg) :=
   let int := rustParseI64 v
@@ -150,6 +153,7 @@ def validateConfigSet (n : Option N) (v : List Nat) : Except LErr Int :=
   | some .indexBuildThreadCount => .error .unknown   -- not in the read-only arm: `_ => UNKNOWN_FIELD`
   | none => .error .unknown
 
+-- RUST src/commands/config_cmd.rs `check_timeout_constraints` [PROVEN] LoadArgs.checkTimeouts: cross_eq (= Config.cross), step_agree (= C's per-field timeout setters on the load path)
 /-- `check_timeout_constraints` (`config_cmd.rs`): fold the batch into the two
 values, then the two checks. -/
 def checkTimeouts (td tm : Int) (vs : List (N × Int)) : Except LErr (Int × Int) :=
@@ -198,6 +202,7 @@ def loop (fs : FS) : Int → Int → Bool → Bool → List (List Nat × List Na
         | .error e => .error e
         | .ok (l, o, w) => .ok (a :: l, o, w)
 
+-- RUST src/config.rs `apply_module_args` [PROVEN] LoadArgs.applyModuleArgs: rust_c_same_accept, error_applies_nothing, ok_applies_each_pair, fixed3328_counterexamples, both_refuse; DIVERGENCES leading_space_divergence (confirmed live), rust_only_names
 /-- `apply_module_args`: the list returned is the sequence of `apply_load_arg` calls
 made, i.e. what gets applied. -/
 def applyModuleArgs (fs : FS) (td0 tm0 : Int) (args : List (List Nat)) : Except LErr (List LoadArg) :=
@@ -206,6 +211,7 @@ def applyModuleArgs (fs : FS) (td0 tm0 : Int) (args : List (List Nat)) : Except 
     | .error e => .error e
     | .ok (vs, old, new) => if old && new then .error .timeoutMix else .ok vs
 
+-- RUST src/config.rs `apply_load_arg` [PROVEN] LoadArgs.applyLoadArg/applied: ok_applies_each_pair, error_applies_nothing
 /-- What `apply_load_arg` (`config.rs`) writes: the config it sets and the value
 (`Runtime` goes through `apply_config_set`, i.e. `Config.apply1` for the shared names). -/
 def applyLoadArg : LoadArg → List Nat × Int

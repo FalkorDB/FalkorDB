@@ -44,16 +44,22 @@ def maxNodeId (g : G V) : Nat := (nodeIds g).maxId
 def maxRelId (g : G V) : Nat := (relIds g).maxId
 
 theorem nodeBound_eq (g : G V) : nodeBound g = g.nodeCount + g.delNodes.length := rfl
+-- RUST graph/src/graph/graph.rs `Graph::relationship_count` [PROVEN] Ids.relBound_eq (IdSpace::live)
 theorem relBound_eq (g : G V) : relBound g = g.relCount + g.delRels.length := rfl
 
+-- RUST graph/src/graph/graph.rs `Graph::max_node_id` [PROVEN] Ids.maxNodeId_lt
 theorem maxNodeId_lt (g : G V) (h : g.nodeCount ≠ 0) : maxNodeId g + 1 = nodeBound g := by
   simp [maxNodeId, IdS.maxId, nodeIds, h, nodeBound, IdS.bound]; omega
+-- RUST graph/src/graph/graph.rs `Graph::relationship_id_bound` [PROVEN] Ids.maxRelId_lt, returnRel_bound || IdSpaceContract discharged: IdRust.rustIdOps_contract (instances in IdRustUse)
+-- RUST graph/src/graph/graph.rs `Graph::max_relationship_id` [PROVEN] Ids.maxRelId_lt
 theorem maxRelId_lt (g : G V) (h : g.relCount ≠ 0) : maxRelId g + 1 = relBound g := by
   simp [maxRelId, IdS.maxId, relIds, h, relBound, IdS.bound]; omega
+-- RUST graph/src/graph/graph.rs `Graph::node_id_space` [PROVEN] Ids.openNodeSpace_eq
 /-- `node_id_space` (:1693) is a read-only view: the space it lends is
 exactly the graph's fields. -/
 theorem openNodeSpace_eq (g : G V) : (nodeIds g).bound = g.nodeCount + g.delNodes.length ∧
     setNodeIds g (nodeIds g) = g := ⟨rfl, rfl⟩
+-- RUST graph/src/graph/graph.rs `Graph::relationship_id_space` [PROVEN] Ids.openRelSpace_eq
 theorem openRelSpace_eq (g : G V) : (relIds g).bound = g.relCount + g.delRels.length ∧
     setRelIds g (relIds g) = g := ⟨rfl, rfl⟩
 
@@ -71,6 +77,7 @@ def cancelRelId (O : IdSpaceOps) (g : G V) (id : Nat) : Except String (G V) :=
 def isNodeDeleted (g : G V) (id : Nat) : Bool := (nodeIds g).isFree id
 def isRelDeleted (g : G V) (id : Nat) : Bool := (relIds g).isFree id
 
+-- RUST graph/src/graph/graph.rs `Graph::cancel_node_id` [PROVEN] Ids.returnNode_bound, isNodeDeleted_return, cancelNodeId_err (IdSpaceContract hypothesis) || IdSpaceContract discharged: IdRust.rustIdOps_contract (instances in IdRustUse)
 /-- Handing back a reserved (fresh, never-counted) id advances the boundary
 by exactly one, which is what keeps `[0, bound)` dense; the live count does
 not move. -/
@@ -85,6 +92,7 @@ theorem returnNode_bound (O : IdSpaceOps) (hC : IdSpaceContract O) (g r : G V) (
     simp only [nodeIds] at h1 h2
     simp [nodeBound, IdS.bound, nodeIds, setNodeIds, h1, h2, ins, hn]; omega
   · cases h
+-- RUST graph/src/graph/graph.rs `Graph::cancel_relationship_id` [PROVEN] Ids.returnRel_bound, cancelRelId_err; Accessors.isRelDeleted_return || IdSpaceContract discharged: IdRust.rustIdOps_contract (instances in IdRustUse)
 theorem returnRel_bound (O : IdSpaceOps) (hC : IdSpaceContract O) (g r : G V) (id : Nat)
     (h : cancelRelId O g id = .ok r) (hn : id ∉ g.delRels) :
     relBound r = relBound g + 1 ∧ r.relCount = g.relCount := by
@@ -96,6 +104,7 @@ theorem returnRel_bound (O : IdSpaceOps) (hC : IdSpaceContract O) (g r : G V) (i
     simp only [relIds] at h1 h2
     simp [relBound, IdS.bound, relIds, setRelIds, h1, h2, ins, hn]; omega
   · cases h
+-- RUST graph/src/graph/graph.rs `Graph::is_node_deleted` [PROVEN] Ids.isNodeDeleted_return || IdSpaceContract discharged: IdRust.rustIdOps_contract (instances in IdRustUse)
 /-- A cancelled id is free afterwards. -/
 theorem isNodeDeleted_return (O : IdSpaceOps) (hC : IdSpaceContract O) (g r : G V) (id : Nat)
     (h : cancelNodeId O g id = .ok r) : isNodeDeleted r id = true := by
@@ -115,6 +124,7 @@ theorem cancelRelId_err (O : IdSpaceOps) (g : G V) (id : Nat) (h : O.cancel (rel
 
 /-! ## Batches -/
 
+-- RUST graph/src/graph/graph.rs `Graph::verify_id_batches` [PROVEN] Ids.verifyIdBatches: verifyIdBatches_ok_iff, validate_ok_iff, rollIdBatches_spec, rollIdBatches_refused || IdSpaceContract discharged: IdRust.rustIdOps_contract (instances in IdRustUse)
 /-- `verify_id_batches` (:1679): node first, then relationship; the error
 names which. -/
 def verifyIdBatches (O : IdSpaceOps) (g : G V) : Except String Unit :=
@@ -139,6 +149,7 @@ def sortedTaken (g : G V) : List Nat := (relIds g).taken.mergeSort (fun a b => d
 theorem mem_sortedTaken (g : G V) (x : Nat) : x ∈ sortedTaken g ↔ x ∈ (relIds g).taken := by
   simp [sortedTaken]
 
+-- RUST graph/src/graph/graph.rs `Graph::verify_created_relationships` [PROVEN] Ids.verifyCreatedRels/liveB/offends: liveB_iff, skip_iff, offends_iff, verifyCreatedRels_spec (accepts iff every created, unfreed relationship ends at two live nodes, #3022)
 /-- `verify_created_relationships` (`verify_created_relationships`, #3022): the first id of the
 batch's `taken` in ascending order that `offends` is `DanglingRelationship { id }`. -/
 def verifyCreatedRels (g : G V) : Except Nat Unit :=
@@ -244,6 +255,7 @@ theorem verifyCreatedRels_lowest (g : G V) (id : Nat) (h : verifyCreatedRels g =
       · have := (List.pairwise_cons.mp (List.pairwise_append.mp hsorted').2.1).1 id' h2
         simpa using this
 
+-- RUST graph/src/graph/graph.rs `Graph::validate` [PROVEN] Ids.validateGraph: validate_ok_iff (verify_id_batches then verify_created_relationships, #3022)
 /-- `validate` (:1629): `verify_id_batches()?`, then (#3022)
 `verify_created_relationships()` (`NodeOpError::DanglingRelationship`). -/
 def validateGraph (O : IdSpaceOps) (g : G V) : Except String Unit :=
@@ -286,6 +298,8 @@ theorem validate_ok_iff (O : IdSpaceOps) (g : G V) :
   | error e => simp
   | ok u => cases u; cases verifyCreatedRels g <;> simp
 
+-- RUST graph/src/graph/graph.rs `Graph::open_id_batches` [PROVEN] Ids.rollIdBatches_spec (open half) || IdSpaceContract discharged: IdRust.rustIdOps_contract (instances in IdRustUse)
+-- RUST graph/src/graph/graph.rs `Graph::roll_id_batches` [PROVEN] Ids.rollIdBatches_spec, rollIdBatches_refused || IdSpaceContract discharged: IdRust.rustIdOps_contract (instances in IdRustUse)
 /-- Rolling never opens over an unverified batch, and when it succeeds the
 two id spaces keep their live counts and free sets, re-anchored at the
 current boundary with an empty ledger. -/
@@ -364,6 +378,7 @@ theorem mnl2_spec (chunk : Nat) (hc : 0 < chunk) (g : G V) (nodes : List Nat)
       · have := hle n hn; omega
       all_goals simp
 
+-- RUST graph/src/graph/graph.rs `Graph::grow_for_nodes` [PROVEN] Ids.growForNodes_spec
 /-- `grow_for_nodes` only sizes: every id fits, the id-space halves are untouched. -/
 theorem growForNodes_spec (chunk : Nat) (hc : 0 < chunk) (g : G V) (nodes : List Nat)
     (hlim : ∀ n ∈ nodes, n < grbMax) :
@@ -381,6 +396,8 @@ def createNodes (O : IdSpaceOps) (chunk : Nat) (hc : 0 < chunk) (g : G V) (nodes
   | none => .error "node"
   | some s => .ok (growForNodes chunk hc (setNodeIds g s) nodes)
 
+-- RUST graph/src/graph/graph.rs `Graph::node_count` [PROVEN] Ids.markNodesLive_spec / nodeBound_eq (IdSpace::live) || IdSpaceContract discharged: IdRust.rustIdOps_contract (instances in IdRustUse)
+-- RUST graph/src/graph/graph.rs `Graph::node_cap` [PROVEN] Ids.markNodesLive_spec (cap covers ids) || IdSpaceContract discharged: IdRust.rustIdOps_contract (instances in IdRustUse)
 /-- After `create_nodes`, every new node id fits the matrices, the count
 moved by the batch size, and the bin lost exactly the batch (the former
 `markNodesLive_spec`, now through the id space). -/
@@ -422,6 +439,7 @@ def newG (n e version : Nat) (name : String) : G V :=
     nodeAttrs := fun _ => [], relAttrs := fun _ => [], labels := [], labelsIndex := fun _ => none,
     types := [], constraints := [], version, schemaVersion := 0 }
 
+-- RUST graph/src/graph/graph.rs `Graph::new` [PROVEN] Ids.newG_spec; chains (#3757): SchemaHash.newGC_inv (falkordb_index = FalkorDbIndex::new(): proofs/native_index)
 /-- `Graph::new` (:818): both id spaces are `IdSpace::new()` (id_space.rs). -/
 theorem newG_spec (n e v : Nat) (name : String) :
     let g : G V := newG n e v name
@@ -540,6 +558,7 @@ id space cloned with a fresh batch (`IdSpace::new_version`). -/
 def newVersion (g : G V) : G V :=
   setRelIds (setNodeIds { g with version := g.version + 1 } (nodeIds g).newVersion) (relIds g).newVersion
 
+-- RUST graph/src/graph/graph.rs `Graph::new_version` [PROVEN] Ids.newVersion_spec (fresh batch per version); chains copied (#3757): SchemaHash.newVersionGC_inv, newVersionGC_model (falkordb_index cloned: proofs/native_index)
 /-- The fork has the same live ids and free sets, a batch opened at the
 current boundary, and an empty ledger — the previous batch's `taken` never
 reaches a published version. -/
@@ -595,6 +614,7 @@ theorem rebuild_never_shrinks (g : G V) :
   obtain ⟨m', _, rfl⟩ := hm
   rfl
 
+-- RUST graph/src/graph/graph.rs `Graph::rebuild_derived_matrices` [PROVEN] Ids.rebuild_keeps_relTypes (the type column lives in the endpoint index since #3967; restored by endpoint_index EndpointGraph.restoreT); #3250 node half Ids.rebuildNodeMs (node_cap = max(node_cap, saved)): rebuild_never_shrinks, rebuild_keeps_entries (tensor rebuild_backward = GraphBLAS transpose; tensor dims not on Ten; Tensor::resize in versioned_matrix)
 /-- **#3967: `rebuild_derived_matrices` has no type half.** Every edge's type is recorded by
 `restore` with its endpoints (`EndpointGraph.restoreT_getType` in `endpoint_index`), and the
 rebuild leaves the type column and the endpoints as they were. -/
@@ -630,8 +650,10 @@ theorem rebuild_keeps_entries (g : G V) :
 
 /-- `trim_attr_stores` (:1078): arena slop only — the logical stores are unchanged. -/
 def trimAttrStores (g : G V) : G V := g
+-- RUST graph/src/graph/graph.rs `Graph::trim_attr_stores` [PROVEN] Ids.trimAttrStores_id (private since #3641; called by finish_version)
 theorem trimAttrStores_id (g : G V) : trimAttrStores g = g := rfl
 
+-- RUST graph/src/graph/graph.rs `Graph::end_id_quarantine` [PROVEN] Ids.endIdQuarantine (#3641): endIdQuarantine_id (IdSpace::end_quarantine empties only `quarantined`, outside IdS: proofs/id_space IdSpace.endQuarantine_spec)
 /-- `end_id_quarantine` (graph.rs, #3641): `node_ids.end_quarantine()` then
 `relationship_ids.end_quarantine()`. `IdSpace::end_quarantine` empties the `quarantined` set and
 changes no other field (proofs/id_space `IdSpace.endQuarantine_spec`); `quarantined` only makes
@@ -640,6 +662,7 @@ state (`live`, `recycled`, `entry_bound`, `taken`, both spaces) the call is the 
 def endIdQuarantine (g : G V) : G V := g
 theorem endIdQuarantine_id (g : G V) : endIdQuarantine g = g := rfl
 
+-- RUST graph/src/graph/graph.rs `Graph::finish_version` [PROVEN] Ids.finishVersion (= endIdQuarantine ∘ trimAttrStores, #3641): finishVersion_id (neither changes the logical graph)
 /-- `finish_version` (graph.rs, #3641): what a version does once, before it is published
 (`MvccGraph::prepare`): `trim_attr_stores` then `end_id_quarantine`. Neither changes the logical
 graph, so publishing a version loses nothing: counters, recycle bins, matrices, schema and

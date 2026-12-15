@@ -5,7 +5,7 @@ Models the RediSearch-facing search layer (`Document::set`, `Field::new`, `Index
 tickets, MVCC publish/fork/commit with the GIL, lock order and the `write_loop` hand-off, the
 thread pool and admission, and the query-session glue (`graph_core.rs`, `query_session.rs`,
 `threadpool.rs`, `mvcc_graph.rs`, `graph/src/index/`). Live repros are in `repro/`.
-See README.md for the theorems, open bugs and gaps; COVERAGE.tsv for the per-fn map.
+See README.md for the theorems, open bugs and gaps; the `-- RUST` comments for the per-fn map.
 -/
 import SearchConcurrency.Search
 import SearchConcurrency.Tickets

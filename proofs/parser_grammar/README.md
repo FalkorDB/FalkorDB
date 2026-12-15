@@ -65,6 +65,8 @@ The pattern-comprehension attempt runs only behind a gate (`list_has_top_level_p
 |---|---|---|
 | `parseExpr_no_panic` | The expression parser never reaches a panic site, and returns well-formed trees | `NoPanic.lean` |
 | `binary_pairs_agree` | All 400 binary-operator pairs parse to the grammar's tree | `Theorems.lean` |
+| `keyword_spelling`, `keyword_spelling_is_the_name` | A keyword is the keyword whatever its case (`ALL`, `all`), but used as a variable name it keeps its spelling: `(all)` and `(ALL)` are two variables, as in Rust (`Tok.kwAs` / `CT.kwAs`) | `Theorems.lean`, `C/Pattern.lean` |
+| `min_literal_needs_minus` | `9223372036854775808` (the lexer's `i64::MIN` token) is accepted only directly under a unary minus: bare, under `.`/`[`/`{`/`:` or in parentheses it is an `Integer overflow` error | `Theorems.lean` |
 | `bounded_agree` | Every token list of length ≤ 3 is parsed exactly as the grammar parses it, apart from `known` classes (no slice class) | `Bounded.lean` |
 | `slice_bound_error_reported` | A slice bound that fails to parse is an error, as in the grammar and C | `Theorems.lean` |
 | `bounded_bal` | Every token list of length ≤ 3 that parses consumes a balanced run (the fragment's `Oracle.Bal`) | `Bounded.lean` |
@@ -108,7 +110,7 @@ Out of this project's files but seen while probing: 2000 chained `UNWIND [1] AS 
 - `'a' + 'b' STARTS WITH 'ab'`: Rust true, C `'afalse'`.
 - `SKIP (1)`: Rust rejects, C accepts.
 
-**CONDITIONAL:** `listLitP_eq_ungated` rests on `Oracle.Bal` (unproven, with no known counterexample, and checked on the fragment by `bounded_bal`, see question 4) and `MemoSound` (unproven). The `parse_list_literal_or_comprehension` row in `COVERAGE.tsv` is PROVEN through `listLitP_sound` and the no-panic theorem, which do not need those premises; only the "the gate never changes the parse" claim is conditional.
+**CONDITIONAL:** `listLitP_eq_ungated` rests on `Oracle.Bal` (unproven, with no known counterexample, and checked on the fragment by `bounded_bal`, see question 4) and `MemoSound` (unproven). The `parse_list_literal_or_comprehension` coverage row is PROVEN through `listLitP_sound` and the no-panic theorem, which do not need those premises; only the "the gate never changes the parse" claim is conditional.
 
 ## Files
 
@@ -136,13 +138,13 @@ Out of this project's files but seen while probing: 2000 chained `UNWIND [1] AS 
 | `C/ClauseBugs.lean`, `C/PatternBugs.lean` | The clause- and pattern-level counterexamples |
 | `C/PredicateBugs.lean` | `PredEndsBeforeClause` (a WHERE pattern predicate ends before a clause keyword) and its counterexamples |
 | `C/Oracle0.lean` | A small concrete expression oracle for running the clause models on examples |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 The project has no Lake dependencies.
 
 ## Coverage
 
-`COVERAGE.tsv` has 112 rows: 74 in `parser/cypher.rs` and 38 in `parser/ast.rs`.
+The project has 112 coverage rows: 74 in `parser/cypher.rs` and 38 in `parser/ast.rs`.
 
 | Bucket | Rows |
 |---|---|
@@ -169,7 +171,7 @@ More places where Rust follows the grammar and C does not: `1 = 1 = 1` gives Rus
 - The step budget (`fuel`) is the model's. It is not proven that more fuel never changes a result, so parsers and `connected_components` are proven partially correct: nothing is claimed when fuel runs out.
 - Relationship types go through a `HashSet`; the model keeps first-occurrence order, and only membership is observable.
 - Identifier length limits, error messages and error positions are not modelled.
-- `COVERAGE.tsv` is the authoritative Rust line list; docstring cites may point at earlier targets, and `lean_ci.sh` does not check them against current main, so they may have drifted.
+- Docstring line cites may point at earlier targets, and `lean_ci.sh` does not check them against current main, so they may have drifted.
 
 ## Build and check
 
@@ -181,7 +183,7 @@ bash proofs/coverage.sh                  # repo-wide coverage report
 
 **When you change `parser/cypher.rs` or `parser/ast.rs`:**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model to match.
 3. Re-run the build.
 

@@ -93,6 +93,7 @@ def failD {α} : Dec α := fun _ => none
 /-- `phonetic == PHONETIC_OFF → clear`. -/
 def phonNorm (p : Bytes) : Bytes := if p = PHON_OFF then [] else p
 
+-- RUST src/serializers/mod.rs `decode_index_field` [PROVEN] Serial.decField (#3514, main: one field per set type, no type/unknown bit refused, C "no" phonetic read as off; name verbatim since #3252): decField_encField (Rust round trip, every attribute name), field_name_kept, field_prefix_kept; SerialCLayout: decField_encFieldC (every C multi-type entry decodes to exactly its types), decField_empty_refused, decField_unknown_bit_refused, decField_c_phonetic_no_off; W4-redis-2 and #3514 counterexamples removed (17ccc5412) (#3484 fixed by #3514 a0ba12950)
 /-- **`decode_index_field` on main** (#3514): the type word is a bitmask and every
 set type becomes its own field, in `db.indexes()` order (range, fulltext, vector); a word with
 no type or an unknown bit is an error (the mask test `(ft ||| ANYW) ≠ ANYW` is exact for every `Nat`, not only

@@ -35,6 +35,7 @@ def Bat.originRow (b : Bat V) (row : Nat) : Nat :=
 
 def Bat.hasOrigins (b : Bat V) : Bool := b.origin.isSome
 
+-- RUST graph/src/runtime/batch.rs `Batch::origin_row` [PROVEN] BatchRows.originRow_spec (sidecar entry, 0 without one; has_origins iff sidecar)
 /-- **PROVEN** (`Batch::origin_row`, `has_origins`): reads the sidecar, `0` without one. -/
 theorem originRow_spec (b : Bat V) (row : Nat) :
     (b.origin = none → b.originRow row = 0 ∧ b.hasOrigins = false) ∧
@@ -68,6 +69,7 @@ theorem gather_cell (b : Bat V) (idx : List Nat) (id j : Nat) (hj : j < idx.leng
 
 theorem gather_len (b : Bat V) (idx : List Nat) : (b.gather idx).len = idx.length := rfl
 
+-- RUST graph/src/runtime/batch.rs `Batch::gather` [PROVEN] BatchRows.gather_row, gather_cell (row j is row idx[j] with its origin; no selection; sidecar kept only when some origin is non-zero)
 /-- **PROVEN** (`Batch::gather`): row `j` of the gathered batch is row `idx[j]` of `self`, with its
 origin tag; the result has no selection. -/
 theorem gather_row (b : Bat V) (idx : List Nat) (j : Nat) (hj : j < idx.length) :
@@ -139,6 +141,7 @@ def Bat.cloneSeq (b : Bat V) : Bat V :=
   let c := b.intoCompacted
   { c with origin := if 1 < c.len then some (List.range c.len) else none }
 
+-- RUST graph/src/runtime/batch.rs `Batch::clone_active_rows_seq_origin` [PROVEN] BatchRows.cloneSeq_spec (dense, active rows in order, row k reads origin k, sidecar iff more than one row), cloneSeq_tag (= Correlated.tag rows 0), intoCompacted_row
 /-- **PROVEN** (`Batch::clone_active_rows_seq_origin`): the snapshot is dense, holds the active
 rows in active order, every row `k` reads back origin `k` (also when the sidecar is omitted), and
 the sidecar exists exactly when there is more than one row. -/
@@ -264,6 +267,7 @@ theorem mergeCell_unbound (inp sub : Option (V × Bool)) (h : boundOf sub = fals
     mergeCell inp sub = inp := by
   rcases sub with _ | ⟨v, _ | _⟩ <;> simp_all [mergeCell, boundOf]
 
+-- RUST graph/src/runtime/batch.rs `Batch::merge_over_input` [PROVEN] BatchRows.mergeOverInput_row (output slot bound iff Row::merge leaves it bound, same value, by origin; foldl_restore); only an unbound-on-both-sides slot differs (keeps the sub-plan's unbound value, example in BatchRows)
 /-- **PROVEN** (`Batch::merge_over_input`, the columnar `input_row.clone().merge(sub_row)`): for
 every row `k` of the sub-plan batch and every variable, the output slot is bound exactly when
 `Row::merge` leaves it bound, and then holds the same value: the sub-plan's own value when it
@@ -395,6 +399,7 @@ def shapeL : List (OT B) → List (OT B)
 end
 
 mutual
+-- RUST graph/src/runtime/batch.rs `BatchOp::set_argument_batch` [PROVEN] BatchRows.slots_setArg, slots_setArg_idem (every Argument leaf holds the batch, or its compaction below a CartesianProduct/ValueHashJoin right child), setArg_vhj_perOrigin (per_origin = len > 1, #3035), setArg_resets, shape_setArg
 /-- **PROVEN** (`BatchOp::set_argument_batch`): every `Argument` leaf of the tree holds a batch
 afterwards — the batch itself, or (below a `CartesianProduct` / `ValueHashJoin` right child) the
 batch compacted once per such join on the way down. No leaf is left empty or stale, and `Once`

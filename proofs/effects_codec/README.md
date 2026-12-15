@@ -11,7 +11,7 @@ Replication, AOF, and client `GRAPH.EFFECT` all go through this codec. A codec b
 
 What happens *before* encoding (which records a query emits) and *after* decoding (how the replica applies them to the graph) is proven in [`../effects_emit_apply`](../effects_emit_apply). This project is only about bytes.
 
-The Lean↔Rust map is [`COVERAGE.tsv`](COVERAGE.tsv) and the header table of each file under `FalkorEffectsCodec/`. This README explains *what* is proven and *why it matters*.
+The Lean↔Rust map is the `-- RUST` comments in the Lean files and the header table of each file under `FalkorEffectsCodec/`. This README explains *what* is proven and *why it matters*.
 
 ## The questions this project answers
 
@@ -107,13 +107,13 @@ Two findings are modelled but not bugs on main:
 | `Format.lean` | `format.rs`: `fmtReplicate_transparent`, `describe_spec`, `build_ok`, `payload.rs`/`announce.rs` glue, `LocalName` |
 | `IdLink.lean` | `idListCodec`: the `IdCodec` built from `id_list`'s `encodeIds`/`readIds`; `records_concat_idList` |
 | `ModRs.lean` | `effects/mod.rs`: version dispatch (`describeTop_spec`, `applyTop_spec`), `EffectsBuffer`; `v3/mod.rs` tags and `seal` |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 The project depends on `../id_list` (Lake path dependency) for `IdLink`.
 
 ## Coverage
 
-`COVERAGE.tsv` has 119 rows, covering `graph/src/effects/**`:
+The project has 119 coverage rows, covering `graph/src/effects/**`:
 
 | Bucket | Rows |
 |---|---|
@@ -142,7 +142,7 @@ bash proofs/coverage.sh                  # repo-wide coverage report
 
 **When you change `graph/src/effects/reader.rs`, `writer.rs`, `v3/records.rs`, `v3/value.rs`, `v3/blocks.rs`, `v3/format.rs` or `effects/mod.rs`:**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model to match.
 3. Re-run the build.
 

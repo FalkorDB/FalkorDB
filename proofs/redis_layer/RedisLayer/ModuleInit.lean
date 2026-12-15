@@ -46,6 +46,7 @@ theorem table_defaults_in_range : table.all (fun e => defaultOk e.2) = true := b
 
 /-! ## `graph_init` -/
 
+-- RUST src/module_init.rs `graph_init` [PROVEN] ModuleInit.graphInitHead (set_main_thread, banner::print #3973, set_hook, then args → apply_module_args; Err ⇒ Status::Err): graphInit_banner_first, graphInitArgs_refuses; LoadArgs.rust_c_same_accept; table_defaults_in_range
 /-- `graph_init`'s first steps (`module_init.rs`): `set_main_thread`, then `banner::print`
 (#3973, before anything can fail), then the panic hook, then the argument step: any
 `apply_module_args` error is logged and refuses the load; otherwise initialisation continues.
@@ -72,6 +73,7 @@ theorem graphInit_banner_first {ε α : Type} (r : Except ε α) :
 
 /-! ## Event handlers -/
 
+-- RUST src/module_init.rs `on_role_change` [PROVEN] ModuleInit.onRoleChange (no replica flag since #3844): onRoleChange_promote, onRoleChange_demote
 /-- `on_role_change`: sticky consumer latch, promotion work. Since #3844 it no
 longer sets a replica flag (telemetry does not ask about the role). -/
 def onRoleChange (subevent : Nat) : Bool × Bool :=
@@ -80,16 +82,19 @@ def onRoleChange (subevent : Nat) : Bool × Bool :=
 theorem onRoleChange_promote : onRoleChange 0 = (true, true) := rfl
 theorem onRoleChange_demote : onRoleChange 1 = (true, false) := rfl
 
+-- RUST src/module_init.rs `on_replica_change` [PROVEN] ModuleInit.onReplicaChange: onReplicaChange_latches
 /-- `on_replica_change`: always latches. -/
 def onReplicaChange (_subevent : Nat) : Bool := true
 
 theorem onReplicaChange_latches (s : Nat) : onReplicaChange s = true := rfl
 
+-- RUST src/module_init.rs `on_loading` [PROVEN] ModuleInit.onLoading: onLoading_only_end
 /-- `on_loading`: virtual-key cleanup after `ENDED` (3) or `FAILED` (4). -/
 def onLoading (subevent : Nat) : Bool := subevent == 3 || subevent == 4
 theorem onLoading_only_end (s : Nat) : onLoading s = true ↔ s = 3 ∨ s = 4 := by
   simp [onLoading]
 
+-- RUST src/module_init.rs `on_flush` [PROVEN] ModuleInit.onFlush (#3844 FLUSH_IN_PROGRESS): onFlush_start, onFlush_end
 /-- `on_flush` (#3844): the new `FLUSH_IN_PROGRESS`, raised by
 `REDISMODULE_SUBEVENT_FLUSHDB_START` (0) and lowered by `..._END` (1)
 (see `Telemetry.queue_flushing`). -/
@@ -97,6 +102,7 @@ def onFlush (subevent : Nat) : Bool := subevent == 0
 theorem onFlush_start : onFlush 0 = true := rfl
 theorem onFlush_end : onFlush 1 = false := rfl
 
+-- RUST src/module_init.rs `on_shutdown` [PROVEN] ModuleInit.onShutdown (online_build::stop unconditional since #3751 removed the feature gate): onShutdown_flusher_first, onShutdown_builder_before_pool, onShutdown_no_teardown_under_a_left_worker, onShutdown_all_exited
 /-- `on_shutdown`: the teardown order. The telemetry flusher stops first, then the native index
 builder (`online_build::stop`, unconditional since the `index-falkordb` feature gate was removed),
 then the pool; GraphBLAS and RediSearch are torn down only if every builder worker exited
@@ -120,6 +126,7 @@ theorem onShutdown_all_exited :
     onShutdown true = ["telemetry::shutdown_flusher_thread", "online_build::stop",
       "threadpool::shutdown", "matrix::shutdown", "RediSearch_CleanupModule"] := rfl
 
+-- RUST src/module_init.rs `on_fork_child` [PROVEN] ModuleInit.forkChildAborts: fork_gc_never_aborts, fork_all_synced
 /-- `on_fork_child`: abort iff this is the main-thread (BGSAVE) fork and some
 graph is not fully synced. -/
 def forkChildAborts (mainThread : Bool) (synced : List Bool) : Bool :=
@@ -129,6 +136,7 @@ theorem fork_all_synced (s : List Bool) (h : ∀ b ∈ s, b = true) : forkChildA
   simp only [forkChildAborts, Bool.true_and]
   rw [List.any_eq_false]; intro b hb; simp [h b hb]
 
+-- RUST src/module_init.rs `enforce_pending_constraints_after_promotion` [PROVEN] ModuleInit.pendingPerGraph: pending_only_uc
 /-- `enforce_pending_constraints_after_promotion`: per registered graph, the
 constraints still under construction; graphs with none are skipped. -/
 def pendingPerGraph {G C} (underConstruction : C → Bool) (graphs : List (G × List C)) : List (G × List C) :=
@@ -160,6 +168,7 @@ def renameReg (reg : List (String × Nat)) (old new : String) : List (String × 
   | none => reg
   | some (_, g) => (new, g) :: (reg.filter (fun p => p.1 ≠ old && p.1 ≠ new))
 
+-- RUST src/module_init.rs `on_keyspace_event` [PROVEN] ModuleInit.onKeyspace: rename_pair, rename_to_alone, other_event
 def onKeyspace (s : KS) (event key : String) : KS :=
   if event = "rename_from" then { s with oldName := some key }
   else if event = "rename_to" then
@@ -182,6 +191,7 @@ theorem rename_pair (s : KS) (a b : String) (g : Nat) (h : s.registry.find? (·.
 theorem other_event (s : KS) (e k : String) (h1 : e ≠ "rename_from") (h2 : e ≠ "rename_to") :
     onKeyspace s e k = s := by simp [onKeyspace, h1, h2]
 
+-- RUST src/module_init.rs `info_func` [PROVEN] ModuleInit.infoSections: info_normal
 /-- `info_func`: nothing unless for a crash report. -/
 def infoSections (forCrash : Bool) (running : List String) : List String :=
   if forCrash then "executing commands" :: running else []
@@ -194,6 +204,7 @@ def npow : Nat → Nat → Nat → Nat
   | 0, p, _ => p
   | k+1, p, n => if n ≤ p then p else npow k (2 * p) n
 
+-- RUST src/config.rs `normalize_node_creation_buffer` [PROVEN] ModuleInit.normalizeNCB: normalizeNCB_ge, normalizeNCB_examples
 /-- `normalize_node_creation_buffer`: `max(val, 128).next_power_of_two()`. -/
 def normalizeNCB (v : Int) : Nat := npow 64 1 (max v 128).toNat
 
@@ -215,6 +226,7 @@ theorem normalizeNCB_ge (v : Int) (h : v ≤ 2^63) : 128 ≤ normalizeNCB v := b
 theorem normalizeNCB_examples :
     normalizeNCB 0 = 128 ∧ normalizeNCB 129 = 256 ∧ normalizeNCB 16384 = 16384 := by decide
 
+-- RUST src/config.rs `get_thread_count` [PROVEN] ModuleInit.threadCount: threadCount_pos
 /-- `get_thread_count`: the configured value, or the machine's parallelism (4 if unknown). -/
 def threadCount (cfg : Int) (par : Option Nat) : Int := if cfg > 0 then cfg else (par.getD 4 : Int)
 theorem threadCount_pos (c : Int) (p : Option Nat) (hp : ∀ n, p = some n → 0 < n) : 0 < threadCount c p := by

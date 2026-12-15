@@ -144,6 +144,7 @@ theorem removeOne_flag (c : Cfg) : ∀ (h : Nat) (n : Node) (x : E) (n' : Node) 
 
 /-! ## `first_doc` / `contains_key` -/
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/mod.rs `CowBTree::first_doc` [PROVEN] firstDocGo/firstDoc: firstDocGo_spec, firstDoc_spec, firstDoc_eq_point (point lookup = head of the sorted filter)
 /-- `CowBTree::first_doc`'s loop (`mod.rs`). `rs` is `right_subtree` with its (ghost) height;
     `minOpt = none` is `Node::min`'s panic on an empty subtree (unreachable on a well-formed tree). -/
 def firstDocGo (k : Nat) : Nat → Node → Option (Nat × Node) → Option Nat
@@ -162,6 +163,7 @@ def firstDocGo (k : Nat) : Nat → Node → Option (Nat × Node) → Option Nat
 /-- `CowBTree::first_doc` (`mod.rs`). -/
 def firstDoc (h : Nat) (root : Node) (k : Nat) : Option Nat := firstDocGo k h root none
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/mod.rs `CowBTree::contains_key` [PROVEN] containsKey: containsKey_spec
 /-- `CowBTree::contains_key` (`mod.rs`). -/
 def containsKey (h : Nat) (root : Node) (k : Nat) : Bool := (firstDoc h root k).isSome
 
