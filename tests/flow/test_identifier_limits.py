@@ -348,3 +348,13 @@ class testLongClauseChains:
             res = self.graph.query(f"{pre} WITH x149 WHERE {where} RETURN x149")
             assert res.result_set == [[1]], f"{n} conjuncts"
         self.server_is_up()
+
+    def test12_many_filtered_projections_are_not_a_tall_plan(self):
+        # Each filter sits right above its own projection and cannot be split
+        # over the levels below it, so the filters must not add up.
+        pre = long_chain_unwinds(150)
+        for filters, conjuncts in ((12, 1000), (60, 200)):
+            where = " AND ".join(["x149 > 0"] * conjuncts)
+            res = self.graph.query(f"{pre}{f' WITH x149 WHERE {where}' * filters} RETURN x149")
+            assert res.result_set == [[1]], f"{filters} filters of {conjuncts} conjuncts"
+        self.server_is_up()

@@ -45,6 +45,7 @@ use crate::parser::cypher::TOO_DEEP;
 use crate::planner::hop_order::{HopShape, self_loops_after_binders};
 use crate::planner::optimizer::collect_expr_scoped_variables;
 use crate::planner::optimizer::collect_single_variable_conjuncts;
+use crate::planner::optimizer::push_filters_down::blocks_filters;
 use crate::planner::optimizer::references::ir_references_variable;
 use crate::planner::optimizer::{endpoint_scan_score, walk_scans_to_endpoint};
 use crate::runtime::functions::{FnType, Type, get_functions};
@@ -963,6 +964,49 @@ pub fn with_plan_stack<R>(
 /// the join rewrite then turns that into a hash join.
 const LEVELS_PER_CP_BRANCH: usize = 3;
 
+/// Filters `push_filters_down` can make of a `Filter` over `expr`: one per
+/// conjunct, and one more for each `OR` among them, which stays where it is
+/// while what it implies for the input below moves down.
+fn split_filters(expr: &DynNode<ExprIR<Variable>>) -> usize {
+    match expr.data() {
+        ExprIR::And => expr.children().map(|c| split_filters(&c)).sum(),
+        ExprIR::Or => 2,
+        _ => 1,
+    }
+}
+
+/// What the worst path below a plan node adds up to, for
+/// [`optimizer_depth_bound`].
+#[derive(Clone, Copy, Default)]
+struct PathBound {
+    /// Levels, and every allowance already settled.
+    levels: usize,
+    /// Filters that the ones above the next blocking operator can split off.
+    splits: usize,
+    /// Places above that operator where a split-off filter can land.
+    places: usize,
+}
+
+impl PathBound {
+    /// Split-off filters that land in the same place are merged, so a path
+    /// gets at most one for each.
+    fn total(self) -> usize {
+        self.levels + self.splits.min(self.places)
+    }
+
+    /// The worst of two sibling paths, component by component.
+    fn max(
+        self,
+        other: Self,
+    ) -> Self {
+        Self {
+            levels: self.levels.max(other.levels),
+            splits: self.splits.max(other.splits),
+            places: self.places.max(other.places),
+        }
+    }
+}
+
 /// The tallest `plan` can be once the optimizer has rewritten it.
 ///
 /// A pass can make a plan far taller than it came in. A wide `CartesianProduct`
@@ -970,62 +1014,58 @@ const LEVELS_PER_CP_BRANCH: usize = 3;
 /// branch, and the passes after it recurse once per level. A `Filter` over an
 /// `AND` of K conjuncts is split by `push_filters_down` into up to K filters,
 /// one per operator that binds what a conjunct reads (`MATCH (a)-->(b)-->(c)
-/// WHERE a.v > 0 AND b.v > 0 AND c.v > 0` doubles its height). Nothing else
-/// deepens a plan, so the bound is the input's height plus
-/// [`LEVELS_PER_CP_BRANCH`] levels for each branch of the `CartesianProduct`s
-/// and one level for each conjunct after the first of the `Filter`s on the
-/// deepest root-to-leaf path, but no more per `Filter` than it has levels
-/// below it to land on: the pass merges stacked filters, so a path gets at most
-/// one split-off filter per level under the split one. Sibling subtrees (the branches of a `UNION`, the
-/// sub-plans of an `Apply`) are independent, so only the worst of them counts,
-/// and a plan that is wide for any other reason stays as short as it is. The
-/// walk is iterative.
+/// WHERE a.v > 0 AND b.v > 0 AND c.v > 0` doubles its height). So the bound is
+/// the height of the input plus, on the deepest root-to-leaf path:
+///
+/// - [`LEVELS_PER_CP_BRANCH`] levels for each branch of a `CartesianProduct`;
+/// - the filters its `Filter`s can be split into ([`split_filters`]). A filter
+///   never moves past an operator that [`blocks_filters`], and filters that
+///   meet are merged, so those above one such operator get, together, at most
+///   one new filter for each level between the topmost of them and it.
+///
+/// Other passes add at most a level next to an operator (a scan, a label
+/// check), which the per-level stack budget has room for. Sibling subtrees (the
+/// branches of a `UNION`, the sub-plans of an `Apply`) are independent, so only
+/// the worst of them counts, and a plan that is wide for any other reason stays
+/// as short as it is. The walk is iterative.
 fn optimizer_depth_bound(plan: &DynTree<IR>) -> usize {
-    // Pre-order (by pop), so every node comes after its parent; `parent[i]` is
-    // the position of node `i`'s parent.
-    let mut parent: Vec<usize> = Vec::new();
-    let mut cp_extra: Vec<usize> = Vec::new();
-    let mut split_extra: Vec<usize> = Vec::new();
-    let mut leaf: Vec<bool> = Vec::new();
+    // Pre-order (by pop), so every node comes after its parent.
+    let mut nodes = Vec::new();
     let mut stack = vec![(plan.root().idx(), usize::MAX)];
-    while let Some((idx, parent_pos)) = stack.pop() {
-        let node = plan.node(idx);
-        let n = node.num_children();
-        let pos = cp_extra.len();
-        parent.push(parent_pos);
-        cp_extra.push(match node.data() {
-            IR::CartesianProduct => LEVELS_PER_CP_BRANCH * n,
-            _ => 0,
-        });
-        split_extra.push(match node.data() {
-            // Splits like `push_filters_down` does: the children of a top-level `And`.
-            IR::Filter(expr) => {
-                let root = expr.root();
-                if matches!(root.data(), ExprIR::And) {
-                    root.num_children().saturating_sub(1)
-                } else {
-                    0
-                }
-            }
-            _ => 0,
-        });
-        leaf.push(n == 0);
-        for i in 0..n {
-            stack.push((node.child(i).idx(), pos));
-        }
+    while let Some((idx, parent)) = stack.pop() {
+        let pos = nodes.len();
+        nodes.push((idx, parent));
+        stack.extend(plan.node(idx).children().map(|child| (child.idx(), pos)));
     }
     // Children before parents: fold each subtree's worst path into its parent.
-    let mut below = vec![0usize; cp_extra.len()];
-    for i in (0..cp_extra.len()).rev() {
-        // Stacked filters are merged, so a path gets at most one new filter
-        // for each place under the split one where it can land: the split
-        // adds at most `below + 1` levels, however many conjuncts it has.
-        let extra = cp_extra[i] + split_extra[i].min(below[i] + 1);
-        let depth = extra + if leaf[i] { 0 } else { 1 + below[i] };
-        if parent[i] == usize::MAX {
-            return depth;
+    let mut below = vec![PathBound::default(); nodes.len()];
+    for (pos, &(idx, parent)) in nodes.iter().enumerate().rev() {
+        let node = plan.node(idx);
+        let mut path = below[pos];
+        if node.num_children() > 0 {
+            path.levels += 1;
         }
-        below[parent[i]] = below[parent[i]].max(depth);
+        match node.data() {
+            IR::Filter(expr) => path.splits += split_filters(&expr.root()).saturating_sub(1),
+            ir if blocks_filters(ir) => {
+                path = PathBound {
+                    levels: path.total(),
+                    ..PathBound::default()
+                };
+            }
+            ir => {
+                let nested = match ir {
+                    IR::CartesianProduct => LEVELS_PER_CP_BRANCH * node.num_children(),
+                    _ => 0,
+                };
+                path.levels += nested;
+                path.places += 1 + nested;
+            }
+        }
+        if parent == usize::MAX {
+            return path.total();
+        }
+        below[parent] = below[parent].max(path);
     }
     0
 }
@@ -4167,6 +4207,67 @@ mod stack_tests {
         let plan = planner.finish(plan);
         let optimized = optimize(&plan, &graph, &HashMap::new());
         (optimizer_depth_bound(&plan), optimized.root().height())
+    }
+
+    #[test]
+    fn optimizer_bound_covers_what_disjunctions_imply() {
+        // What each `OR` implies for the chain below it becomes a filter of its
+        // own further down, next to the `OR` itself: one conjunct, two filters.
+        for n in [5usize, 20, 80] {
+            let chain = (0..n)
+                .map(|i| format!("(a{i})-->"))
+                .collect::<Vec<_>>()
+                .concat();
+            let all = (0..n)
+                .step_by(2)
+                .map(|i| {
+                    let j = i + 1;
+                    format!("((a{i}.v = 1 AND a{j}.v = 2) OR (a{i}.v = 2 AND a{j}.v = 1))")
+                })
+                .collect::<Vec<_>>()
+                .join(" AND ");
+            let (bound, height) =
+                bound_and_height(&format!("MATCH {chain}(a{n}) WHERE {all} RETURN a{n}"));
+            assert!(
+                bound + 1 >= height,
+                "n={n}: bound {bound} < optimized height {height} - 1"
+            );
+        }
+    }
+
+    #[test]
+    fn filters_above_a_barrier_do_not_count_the_levels_below_it() {
+        // `push_filters_down` never moves a filter past a projection, so each
+        // of these 12 filters stays one filter, whatever is below.
+        let unwinds = (0..150)
+            .map(|i| format!("UNWIND [1] AS x{i}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let all = vec!["x149 > 0"; 1000].join(" AND ");
+        let filters = format!(" WITH x149 WHERE {all}").repeat(12);
+        let (bound, height) = bound_and_height(&format!("{unwinds}{filters} RETURN x149"));
+        assert!(
+            bound + 1 >= height && bound <= height + 1,
+            "{bound} / {height}"
+        );
+    }
+
+    #[test]
+    fn filters_over_the_same_levels_share_them() {
+        // Filters that meet are merged, so 60 filters over one chain cannot
+        // each leave a filter on every level of it.
+        let matches = (0..60)
+            .map(|i| {
+                let all = vec![format!("a{}.v > 0", i + 1); 200].join(" AND ");
+                format!("MATCH (a{i})-->(a{}) WHERE {all}", i + 1)
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        let (bound, height) = bound_and_height(&format!("{matches} RETURN a60"));
+        assert!(
+            bound + 1 >= height && bound <= 2 * height + 2,
+            "{bound} / {height}"
+        );
     }
 
     #[test]

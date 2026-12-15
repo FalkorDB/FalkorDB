@@ -53,7 +53,7 @@ mod absorb_edge_filters_into_vlt;
 mod eliminate_true_filters;
 mod fuse_anonymous_traverse;
 mod fuse_optional_traverse;
-mod push_filters_down;
+pub(in crate::planner) mod push_filters_down;
 mod reduce_bound_edge;
 mod reduce_count;
 mod reduce_expand_into;
