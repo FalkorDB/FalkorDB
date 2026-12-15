@@ -67,11 +67,14 @@ theorem flatten_pagePut (P : Nat) (hP : 0 < P) :
 namespace PG
 /-- `TierOps::put` (:743): no bounds check of its own; callers pass `at < len`. -/
 def put (P : Nat) (g : PG α) (at_ : Nat) (x : α) : PG α := ⟨pagePut P g.pages at_ x, g.len⟩
+-- RUST graph/src/graph/endpoint_index.rs `TierOps::vacate` [PROVEN] trait declaration (no body); sole impl Paged::vacate PROVEN (Paged.vacate_spec)
+-- RUST graph/src/graph/endpoint_index.rs `<Paged<(T, T)> as TierOps>::vacate` [PROVEN] vacate: view_clear; paged form Paged.vacate_spec
 /-- `TierOps::vacate` (:752). -/
 def vacate (P : Nat) (fill : α) (g : PG α) (at_ : Nat) : PG α :=
   if at_ < g.len then g.put P at_ fill else g
 end PG
 
+-- RUST graph/src/graph/endpoint_index.rs `TierOps::put` [PROVEN] trait declaration (no body); sole impl Paged::put PROVEN (Paged.put_spec; callers in range: set_inplace/promote/append_in_range)
 theorem put_spec (P : Nat) (hP : 0 < P) (fill : α) (g : PG α) (hw : g.WF P fill) (at_ : Nat) (x : α)
     (hat : at_ < g.len) :
     (g.put P at_ x).WF P fill ∧ (g.put P at_ x).view = g.view.set at_ x := by
@@ -96,11 +99,13 @@ theorem vacate_spec (P : Nat) (hP : 0 < P) (fill : α) (g : PG α) (hw : g.WF P 
 /-! ## `grow_to`: `ensure_pages` then `len` -/
 
 namespace PG
+-- RUST graph/src/graph/endpoint_index.rs `<Paged<(T, T)> as TierOps>::grow_to` [PROVEN] growTo: viewT_growTo, view_grow; paged form Paged.growTo_spec (ensure_pages then len; exposed slack reads EMPTY)
 /-- `TierOps::grow_to` (:734). -/
 def growTo (P : Nat) (fill : α) (g : PG α) (n : Nat) : PG α :=
   if n > g.len then ⟨ensurePages P fill g.pages n, n⟩ else g
 end PG
 
+-- RUST graph/src/graph/endpoint_index.rs `TierOps::grow_to` [PROVEN] trait declaration (no body); sole impl Paged::grow_to PROVEN (Paged.growTo_spec)
 /-- **`grow_to` is the flat `growTo`.** The slots it exposes read `EMPTY`: whether they
 come from new pages, a regrown tail, or slack an earlier doubling left past `len`. -/
 theorem growTo_spec (P : Nat) (hP : 0 < P) (fill : α) (g : PG α) (hw : g.WF P fill) (n : Nat) :
@@ -138,11 +143,13 @@ theorem growTo_spec (P : Nat) (hP : 0 < P) (fill : α) (g : PG α) (hw : g.WF P 
     exact ⟨⟨hs, hl, hd⟩, rfl⟩
 /-! ## `reserve_exact` (:763) -/
 
+-- RUST graph/src/graph/endpoint_index.rs `<Paged<(T, T)> as TierOps>::reserve_exact` [PROVEN] Paged.reserveCap: reserve_covers (covers ceil((len+extra)/P), saturating_sub never wraps; contents untouched)
 /-- `pages.reserve_exact((len + extra).div_ceil(P).saturating_sub(pages.len()))`, with
 `Vec::reserve_exact`'s guarantee `capacity ≥ pages.len() + additional`. -/
 def reserveCap (P cap pagesLen len extra : Nat) : Nat :=
   max cap (pagesLen + ((len + extra + P - 1) / P - pagesLen))
 
+-- RUST graph/src/graph/endpoint_index.rs `TierOps::reserve_exact` [PROVEN] trait declaration (no body); sole impl PROVEN (Paged.reserve_covers)
 /-- After `reserve_exact(extra)` the page vector can hold every page `len + extra` slots
 need, and the saturating subtraction never asks for a wrapped-around capacity (it is 0
 when enough pages already exist). The pages and `len` themselves are untouched. -/

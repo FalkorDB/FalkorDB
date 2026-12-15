@@ -44,6 +44,7 @@ inductive When where
 /-- `strip_trailing_nul`: one trailing NUL. -/
 def strip (b : List UInt8) : List UInt8 := stripNul b
 
+-- RUST src/redis_type.rs `graph_aux_save` [PROVEN] RedisType.auxSave: aux_roundtrip, aux_after
 /-- `graph_aux_save`: before the keys, the UDF libraries as `count, (name, code)*`,
 each NUL-terminated (`save_string_nul`, :248); after the keys, a `0` placeholder. -/
 def auxSave (w : When) (libs : List (List UInt8 × List UInt8)) : List It :=
@@ -74,6 +75,7 @@ structure AuxOut (Lib : Type) where
   finalized : Bool
   rest : List It
 
+-- RUST src/redis_type.rs `graph_aux_load` [PROVEN] RedisType.auxLoad: aux_roundtrip, aux_after, aux_truncated, strip_keeps_inner_nul (UdfRepo::deserialize/register_udf are inputs)
 /-- `graph_aux_load`. -/
 def auxLoad {Lib : Type} (deser : List (List UInt8 × List UInt8) → Option (List Lib)) (w : When) (s : List It) :
     AuxOut Lib :=
@@ -124,6 +126,7 @@ theorem aux_truncated {Lib : Type} (deser : List (List UInt8 × List UInt8) → 
     (auxLoad deser .before [.u 1, .buf (nulTerm n)]).registered = none := by
   simp [auxLoad, loadU, readLibs, loadBuf]
 
+-- RUST src/redis_type.rs `graphmeta_aux_load` [PROVEN] RedisType.metaAuxLoad: metaAuxLoad_spec
 /-- `graphmeta_aux_load`: one placeholder read, finalize after the keys, always 0. -/
 def metaAuxLoad (w : When) (s : List It) : Nat × Bool × List It :=
   (0, w == .after, ((loadU s).map Prod.snd).getD s)
@@ -153,6 +156,7 @@ inductive Act where
   | deleteVKeys
   deriving DecidableEq, Repr
 
+-- RUST src/redis_type.rs `on_persistence` [PROVEN] RedisType.onPersistence: onPersistence_spec, onPersistence_strip, onPersistence_sync_order (#3844 strip_telemetry_streams at every start)
 /-- `on_persistence`: the actions it takes, in order. -/
 def onPersistence : Sub → List Act
   | .syncRdbStart => [.createVKeys, .stripTelemetry]
@@ -178,6 +182,7 @@ theorem onPersistence_strip (s : Sub) :
 /-- A `SAVE` creates the virtual keys first, then strips. -/
 theorem onPersistence_sync_order : onPersistence .syncRdbStart = [.createVKeys, .stripTelemetry] := rfl
 
+-- RUST src/redis_type.rs `pre_fork_prepare` [PROVEN] RedisType.preFork: preFork_spec (wait_all = GraphBLAS effect)
 /-- `pre_fork_prepare`: only on the main thread, wait on every registered graph. -/
 def preFork {Gr : Type} (isMain : Bool) (registry : List Gr) : List Gr :=
   if isMain then registry else []
@@ -186,6 +191,7 @@ theorem preFork_spec {Gr : Type} (isMain : Bool) (registry : List Gr) :
     (isMain = true → preFork isMain registry = registry) ∧ (isMain = false → preFork isMain registry = []) := by
   cases isMain <;> simp [preFork]
 
+-- RUST src/redis_type.rs `graphmeta_free` [PROVEN] RedisType.metaFree: metaFree_spec
 /-- `graphmeta_free`: frees the dummy byte iff the pointer is non-null; returns the
 number of frees. -/
 def metaFree (p : Option Unit) : Nat := if p.isSome then 1 else 0

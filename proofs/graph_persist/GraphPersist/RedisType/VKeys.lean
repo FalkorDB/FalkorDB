@@ -93,6 +93,7 @@ def vkCreated (holds : Int → Nm → Gr → Bool) (layout : Gr → List (List E
   if holds d e.name e.graph = true ∧ 2 ≤ (layout e.graph).length then (vkNamesOf layout vname e).map (d, ·)
   else []
 
+-- RUST src/redis_type.rs `create_graph_virtual_keys` [CONDITIONAL] RedisType.createGraphVKeys: createVKeys_eq, createVKeys_foldl, save_main, save_vkey, createdKeys_spec || CONDITIONAL on Names.loc_nodup (distinct (db, lossy name) per registry entry): test09b registers two lossy-twin graphs in one db, so the premise does not hold for that state; save_main/save_vkey are proved only under it (#3424 review)
 /-- `create_graph_virtual_keys(ctx, vkey_state, vkey_max, (graph_id, db, graph_name, graph_ref))`,
 `d` = the database `ctx` has selected. -/
 def createGraphVKeys (holds : Int → Nm → Gr → Bool) (layout : Gr → List (List Entry)) (vname : Nm → Nat → Nm)
@@ -100,6 +101,7 @@ def createGraphVKeys (holds : Int → Nm → Gr → Bool) (layout : Gr → List 
   (⟨acc.1.map ++ vkInserts holds layout vname d e, acc.1.gv ++ vkNames holds layout vname d e⟩,
    acc.2 ++ vkCreated holds layout vname d e)
 
+-- RUST src/redis_type.rs `create_virtual_keys` [CONDITIONAL] RedisType.createVKeys (foldl of createGraphVKeys over the registry, each in_db(entry db)): createVKeys_eq, createVKeys_foldl, save_main, save_vkey, createdKeys_spec, save_same_name_two_dbs; names Uuid.vkeyName_inj/vkeyName_ne (OpenKey/SetValue = effects, key_holds_graph = input); vkeys typed graphmeta (vkeyType, #3161) || CONDITIONAL on Names.loc_nodup (distinct (db, lossy name) per registry entry): test09b registers two lossy-twin graphs in one db, so the premise does not hold for that state; save_main/save_vkey are proved only under it (#3424 review)
 /-- `create_virtual_keys`: `vkey_state.clear()`, then `let _ = in_db(ctx, db, ||
 create_graph_virtual_keys(..))` for each registry entry. Returns the state and the keys
 created. -/
@@ -148,6 +150,7 @@ inductive SaveOut (Nm Gr : Type) where
   /-- `rdb_save_graph(rdb, graph, key_name)`: the key's own value, whole -/
   | whole (key : Nm)
 
+-- RUST src/redis_type.rs `save_key_slice` [CONDITIONAL] RedisType.saveKeySlice (vkey_map keyed by (db, key), owner check, registry by graph id): save_main, save_vkey, save_single, save_vkey_meta, metaSave_of_slice, rdbSave_owner_mismatch, save_same_name_two_dbs (VKEY_STATE/GRAPH_REGISTRY lookups are the modelled maps; rdb_save_graph_key = Persist encoder) || CONDITIONAL on Names.loc_nodup (distinct (db, lossy name) per registry entry): test09b registers two lossy-twin graphs in one db, so the premise does not hold for that state; save_main/save_vkey are proved only under it (#3424 review)
 /-- `save_key_slice(rdb, db, key_name, owner)`: the slice `create_virtual_keys` assigned key
 `key_name` of database `db`, unless there is none, `owner` is another graph than the slice's,
 or the slice's graph is no longer registered (`false` = `none`). `reg` is
@@ -163,11 +166,13 @@ def saveKeySlice (vs : VS Nm) (reg : Nat → Option Gr) (db : Int) (key : Nm) (o
     | some gr => some (.slice s.graphName gr s.payloads (1 + ((lookup vs.gv (db, s.graphName)).map List.length).getD 0))
     | none => none
 
+-- RUST src/redis_type.rs `graph_rdb_save` [CONDITIONAL] RedisType.rdbSave (= saveKeySlice db key (Some graph_id), whole on none): save_main, save_vkey (slice i, key_count K), save_single, rdbSave_owner_mismatch (another graph's slice -> whole), save_same_name_two_dbs (#2782) || CONDITIONAL on Names.loc_nodup (distinct (db, lossy name) per registry entry): test09b registers two lossy-twin graphs in one db, so the premise does not hold for that state; save_main/save_vkey are proved only under it (#3424 review)
 /-- `graph_rdb_save`: the key's slice if it has one for the graph `id` the key holds, else
 the whole graph. -/
 def rdbSave (vs : VS Nm) (reg : Nat → Option Gr) (db : Int) (key : Nm) (id : Nat) : SaveOut Nm Gr :=
   (saveKeySlice vs reg db key (some id)).getD (.whole key)
 
+-- RUST src/redis_type.rs `graphmeta_rdb_save` [PROVEN] RedisType.metaSave (= saveKeySlice db key None, #3161): metaSave_of_slice, metaSave_rdbSave (owner premise), metaSave_rdbSave_fails (counterexample to the premise-free statement: owner check), metaSave_stale, save_vkey_meta
 /-- `graphmeta_rdb_save`: a virtual key — typed `graphmeta` since #3161, as C types its own —
 encodes its slice; a graphmeta key this save did not create writes nothing (`none`). -/
 def metaSave (vs : VS Nm) (reg : Nat → Option Gr) (db : Int) (key : Nm) : Option (SaveOut Nm Gr) :=
@@ -479,6 +484,7 @@ theorem save_same_name_two_dbs (ok : Int → Bool) (sel : Int) (holds : Int → 
 
 /-! ## End of save: delete what was created -/
 
+-- RUST src/redis_type.rs `delete_virtual_keys` [PROVEN] RedisType.deleteVKeys (in_db per graph): deleteVKeys_spec, createdKeys_spec
 /-- `delete_virtual_keys`: for each `((db, graph_name), names)`, `in_db(ctx, db, ||
 delete_key(..) for each name)`, then clear the state. Returns the keys deleted. -/
 def deleteVKeys (ok : Int → Bool) (sel : Int) (vs : VS Nm) : List (Int × Nm) × VS Nm :=

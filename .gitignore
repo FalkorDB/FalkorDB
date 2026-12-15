@@ -60,6 +60,8 @@ logs/
 *.profile.json.gz
 profile.json.gz
 day6_*.json
+# tests/mvcc_history.py: the report a failing MVCC history run writes
+mvcc-history-*.json
 falkordb-arm.so
 rust_out
 _thread_bench_data/
@@ -89,3 +91,5 @@ tests/fixtures/effects_v3/
 
 # native-deps per-checkout locks and restore journals
 deps/.native-deps/
+server-logs/
+tests/flow/.ci-tmp/

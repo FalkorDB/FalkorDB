@@ -20,6 +20,7 @@ The db counter is an `i32` starting at 0; it stays below that number, far from o
 -/
 namespace GraphPersist.RedisType
 
+-- RUST src/redis_type.rs `io_db` [AXIOMATISED] RedisModule_GetDbIdFromIO (FFI): RedisType.ioDb/ioDb_spec (the db is an input)
 /-- `io_db`: the database of the key an RDB callback runs for (`RedisModule_GetDbIdFromIO`,
 FFI; its answer is the input). -/
 def ioDb (dbOfIO : Int) : Int := dbOfIO
@@ -30,6 +31,7 @@ theorem ioDb_spec (d : Int) : ioDb d = d := rfl
 def selectDb (ok : Int → Bool) (sel d : Int) : Int × Bool :=
   if ok d then (d, true) else (sel, false)
 
+-- RUST src/redis_type.rs `<RestoreDb as Drop>::drop` [PROVEN] RedisType.restoreDrop: restoreDrop_spec, inDb_spec, forEachDb_spec (SelectDb = FFI input)
 /-- `RestoreDb::drop`: `RedisModule_SelectDb(self.ctx, self.db)`. -/
 def restoreDrop (ok : Int → Bool) (sel saved : Int) : Int := (selectDb ok sel saved).1
 
@@ -38,6 +40,7 @@ was the selected one when the guard was made. -/
 theorem restoreDrop_spec (ok : Int → Bool) (sel saved : Int) (h : ok saved = true) :
     restoreDrop ok sel saved = saved := by simp [restoreDrop, selectDb, h]
 
+-- RUST src/redis_type.rs `in_db` [PROVEN] RedisType.inDb: inDb_spec (f runs with db selected, original db restored; None when SelectDb fails), inDb_fst
 /-- `in_db(ctx, db, f)`: returns `f`'s result (or `None`) and the selection afterwards. -/
 def inDb {R : Type} (ok : Int → Bool) (sel db : Int) (f : Int → R) : Option R × Int :=
   let saved := sel                       -- `RedisModule_GetSelectedDb`
@@ -67,6 +70,7 @@ def forEachLoop {β : Type} (ok nonEmpty : Int → Bool) (f : Int → List β) :
       ((if nonEmpty d then f d else []) ++ l, c2)
     else ([], c1)
 
+-- RUST src/redis_type.rs `for_each_db` [PROVEN] RedisType.forEachDb/forEachLoop: forEachDb_spec, forEachLoop_spec (f on every non-empty db 0..N-1, N = first failing SelectDb; original db restored; SelectDb/DbSize = FFI inputs)
 /-- `for_each_db(ctx, f)`. -/
 def forEachDb {β : Type} (ok nonEmpty : Int → Bool) (f : Int → List β) (fuel : Nat) (sel : Int) :
     List β × Int :=

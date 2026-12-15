@@ -79,6 +79,7 @@ structure BulkSpec where
   reduce : VecU → Nat
   reduce_spec : ∀ w, reduce w = ((List.range w.n).map w.val).sum % 2 ^ 64
 
+-- RUST graph/src/graph/graphblas/vector.rs `Vector::from_sorted_indices` [PROVEN] GBWBulk.fromSortedIndices: fromSortedIndices_spec (indicator of the indices on both branches; GxB_Vector_build_Scalar as hypothesis) (#3022)
 /-- `Vector::<bool>::from_sorted_indices` (vector.rs). -/
 def fromSortedIndices (G : BulkSpec) (nrows : Nat) (indices : List Nat) : VecB :=
   let v := G.vNew nrows
@@ -95,10 +96,12 @@ theorem fromSortedIndices_spec (G : BulkSpec) (nrows : Nat) (indices : List Nat)
   · rename_i h; rw [List.isEmpty_iff.mp h]
   · exact G.build_spec nrows indices hs hb
 
+-- RUST graph/src/graph/graphblas/vector.rs `Vector<u64>::ptr` [PROVEN] GBWBulk.VecU.ptr: VecU.ptr_eq (#3022)
 /-- `Vector::<u64>::ptr` (vector.rs): the handle. -/
 def VecU.ptr (w : VecU) : Nat := w.handle
 theorem VecU.ptr_eq (w : VecU) : w.ptr = w.handle := rfl
 
+-- RUST graph/src/graph/graphblas/vector.rs `Vector::sum` [PROVEN] GBWBulk.VecU.sum: VecU.sum_spec (PLUS-monoid reduce on u64 = sum of stored values modulo 2^64, the wrap modelled; GrB_Vector_reduce_UINT64 as hypothesis) (#3022)
 /-- `Vector::<u64>::sum` (vector.rs). -/
 def VecU.sum (G : BulkSpec) (w : VecU) : Nat := G.reduce w
 
@@ -108,6 +111,7 @@ theorem VecU.sum_spec (G : BulkSpec) (w : VecU) :
     w.sum G = ((List.range w.n).map w.val).sum % 2 ^ 64 :=
   G.reduce_spec w
 
+-- RUST graph/src/graph/graphblas/matrix.rs `Matrix::count_in_rows` [PROVEN] GBWBulk.countInRows: countInRows_spec (= entries in the selected rows, under MxvOk: matching dims, unique in-bounds coordinates, nvals < 2^64 so the u64 reduce does not wrap; GrB_mxv PLUS_PAIR T0 + GrB_Vector_reduce as hypothesis BulkSpec), countInRows_fromSorted, countInRows_pos (#3022)
 /-- `Matrix::count_in_rows` (matrix.rs). -/
 def countInRows (G : BulkSpec) (A : MatC) (rows : VecB) : Nat := (G.mxvT A rows).sum G
 

@@ -25,6 +25,7 @@ impl graph::locks::WriteEscalation for AlwaysWritable {
     fn upgrade_to_write(
         &self,
         _fork: &mut Graph,
+        _shared: bool,
     ) -> Result<(), String> {
         Ok(())
     }

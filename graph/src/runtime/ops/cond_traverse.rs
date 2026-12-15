@@ -513,8 +513,8 @@ impl<'a> CondTraverseOp<'a> {
         };
 
         // Several types stream their union through `union`; the plain
-        // iterators are then left empty. A missing type makes the builder
-        // return `None`, and so `no_match` below.
+        // iterators are then left empty. A builder returns `None` (so
+        // `no_match` below) only when every type it reads is missing.
         let multi_type = rp.types.len() > 1;
         let (fwd_iter_opt, rev_iter_opt, union) = if multi_type {
             let fwd = build_union_iter(&g, &rp.types);

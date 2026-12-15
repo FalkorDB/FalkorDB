@@ -65,6 +65,7 @@ def compareValue (other : V F → V F → Ordering × Flag) : V F → V F → Or
   | a, .null => (compare a.order (V.null : V F).order, .comparedNull)
   | a, b => other a b
 
+-- RUST graph/src/runtime/vectorized.rs `compare_values` [PROVEN] VExpr compareValues (= per-row rowCmp by definition; Neq arm as #2917); caseMatch_eq_compare_value; CoreOps allEq_rowCmp, allNeq_rowCmp, cmpResult_rowCmp (= expr_semantics all_equals / all_not_equals / comparison arms)
 /-- `compare_values` (`vectorized.rs`; `Neq` arm since #2917 7fdf06a0e: NaN and
 disjoint types are unequal). -/
 def compareValues (other : V F → V F → Ordering × Flag) (a b : V F) (op : CmpOp) : Option Bool :=
@@ -246,6 +247,7 @@ def intoValues (c : EC F) (len : Nat) : List (V F) :=
   | .scalar v => List.replicate len v
   | other => (List.range len).map other.get
 
+-- RUST graph/src/runtime/vector_expr.rs `ExprColumn::is_null` [PROVEN] VExpr EC.isNull_eq
 theorem isNull_eq (c : EC F) (i : Nat) (len : Nat) (hw : c.WF len) (hi : i < len) :
     c.isNull i = (c.get i).isNull := by
   cases c with
@@ -262,6 +264,7 @@ theorem isNull_eq (c : EC F) (i : Nat) (len : Nat) (hw : c.WF len) (hi : i < len
   | bools d n =>
     simp only [isNull, get]; split <;> simp_all [V.isNull]
 
+-- RUST graph/src/runtime/vector_expr.rs `ExprColumn::into_values` [PROVEN] VExpr EC.intoValues_get, intoValues_length
 theorem intoValues_get (c : EC F) (len : Nat) (hw : c.WF len) (i : Nat) (hi : i < len) :
     (c.intoValues len)[i]? = some (c.get i) := by
   cases c with
@@ -278,9 +281,11 @@ theorem intoValues_length (c : EC F) (len : Nat) (hw : c.WF len) : (c.intoValues
 
 end EC
 
+-- RUST graph/src/runtime/batch.rs `NullBitmap::none` [PROVEN] VExpr Bits.isNull_none (bit-list view; word packing: proofs/ops_aggregate)
 theorem Bits.isNull_none (n i : Nat) : (Bits.none n).isNull i = false := by
   simp [Bits.none, Bits.isNull, List.getElem?_replicate]; split <;> rfl
 
+-- RUST graph/src/runtime/batch.rs `NullBitmap::all` [PROVEN] VExpr Bits.isNull_all
 theorem Bits.isNull_all (n i : Nat) (h : i < n) : (Bits.all n).isNull i = true := by
   simp [Bits.all, Bits.isNull, h]
 
@@ -298,6 +303,8 @@ def unionNulls (l r : EC F) (len : Nat) : Bits :=
   | none, some false => l.nullsOrNone len
   | none, none => (List.range len).map (fun i => l.isNull i || r.isNull i)
 
+-- RUST graph/src/runtime/batch.rs `NullBitmap::any_null` [PROVEN] VExpr constNull_spec (the any() scan of constant_nullness)
+-- RUST graph/src/runtime/vector_expr.rs `ExprColumn::constant_nullness` [PROVEN] VExpr constNull_spec
 theorem constNull_spec (c : EC F) (len : Nat) (hw : c.WF len) (b : Bool) (h : c.constNull = some b) :
     ∀ i < len, c.isNull i = b := by
   intro i hi
@@ -319,6 +326,7 @@ theorem constNull_spec (c : EC F) (len : Nat) (hw : c.WF len) (b : Bool) (h : c.
         · rfl
         · exact absurd (List.any_eq_true.mpr ⟨true, List.mem_of_getElem? hn, rfl⟩) hany
 
+-- RUST graph/src/runtime/vector_expr.rs `ExprColumn::nulls_or_none` [PROVEN] VExpr nullsOrNone_spec
 theorem nullsOrNone_spec (c : EC F) (len : Nat) (hv : c.isValues = false) (hc : c.constNull = none)
     (i : Nat) : (c.nullsOrNone len).isNull i = c.isNull i := by
   cases c <;> simp [EC.isValues, EC.constNull] at hv hc <;> rfl
@@ -444,6 +452,7 @@ theorem kernelI_get (op : CmpOp) (a b : List Int) (nulls : Bits) (i : Nat) (ha :
   rw [maskOut_get _ _ _ (by simp; omega)]
   simp
 
+-- RUST graph/src/runtime/vectorized.rs `compare_f64_column` [PROVEN] VExpr kernelF_get, fcmp_agree_ff/if/fi, fcmp_nan
 theorem kernelF_get (op : CmpOp) (a b : List F) (nulls : Bits) (i : Nat) (ha : i < a.length)
     (hb : i < b.length) :
     (kernelF op a b nulls)[i]?.getD false = (if nulls.isNull i then false else fcmp op a[i] b[i]) := by
@@ -574,6 +583,7 @@ theorem typedLane_agree (other : V F → V F → Ordering × Flag) (lhs rhs : EC
       · rw [kernelF_get _ _ _ _ _ (by omega) (by omega)]
         simp [hu', EC.isNull, hn, hm, rowCmp_some other (fcmp_agree_ff other op _ _)]
 
+-- RUST graph/src/runtime/vector_expr.rs `compare_columns` [PROVEN] VExpr compareColumns_agree, typedLane_agree; LaneWF compareColumns_wf; CoreOps allEq_rowCmp/allNeq_rowCmp/cmpResult_rowCmp (= ExprEval comparison arms)
 /-- **`compare_columns` = the per-row comparison, at every row**, whichever lane
 (typed int, typed float, promoted int→float, flipped constant, pairwise, or the
 generic `compare_value` loop) is taken. -/

@@ -77,6 +77,7 @@ def chainN (m : DM) (stop : Nat) : Nat → Nat → Option (List Nat)
     | none => none
     | some (p, _) => (chainN m stop f p).map (p :: ·)
 
+-- RUST graph/src/runtime/eval.rs `ExprEval::bfs_shortest_path` [PROVEN] BidirBfs.bspNodes (bidirectional level-synchronised BFS, maps as newest-first lists, fuelled loop): bspNodes_spec (src = dst gives Null; otherwise Null only when no walk of <= max_level edges exists: the stop rule is complete; a returned node list is the node sequence of a SHORTEST walk src->dst along the forward rows, <= max_level long, distinct nodes) from bbLoop_spec (invariants: both sides' seen sets = nodes within their depth, frontiers = exact depth, disjoint until the first meeting, expand_spec/step_gen, meet_min = min other-side depth in the final level gives the true distance); BspWire.bfsSV_spec adds the min_hops filter. Scope: the backward rows are the converse of the forward rows (hrv1/hrv2: a property of the matrices NeighborIter reads); the post-hoc relationship lookup (get_src_dest_relationships) is not modelled, only the node sequence
 /-- `bfs_shortest_path` up to the node list: `none` is `Value::Null` (or out of fuel in the outer
 `Option`). -/
 def bspNodes (nf nb : Nat → List Nat) (src dst maxLevel fuel : Nat) : Option (Option (List Nat)) :=

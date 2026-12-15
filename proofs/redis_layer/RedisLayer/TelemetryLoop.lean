@@ -4,6 +4,7 @@ import RedisLayer.TelemetryReg
 -/
 namespace RedisLayer.Telemetry
 
+-- RUST src/telemetry.rs `next_id` [PROVEN] Telemetry.nextIds: nextIds_nodup
 /-- `next_id`: successive calls return `n, n+1, …` — so ids are unique. -/
 def nextIds (start k : Nat) : List Nat := (List.range k).map (start + ·)
 
@@ -23,6 +24,7 @@ def writable : KeyType → Bool
 inductive Op | add (i : Nat) | trim (maxLen : Int) | close
   deriving DecidableEq, Repr
 
+-- RUST src/telemetry.rs `stream_entries` [PROVEN] Telemetry.streamOps: streamOps_writable, streamOps_trim_zero, streamOps_foreign
 /-- The key-API operations `stream_entries` performs on an opened key, for `n` entries. -/
 def streamOps (kt : KeyType) (n : Nat) (maxLen : Int) : List Op :=
   if writable kt then (List.range n).map Op.add ++ [.trim maxLen, .close] else [.close]
@@ -38,6 +40,7 @@ theorem streamOps_trim_zero (n : Nat) : Op.trim 0 ∈ streamOps .empty n 0 := by
 
 theorem streamOps_foreign (n : Nat) (m : Int) : streamOps .other n m = [.close] := rfl
 
+-- RUST src/telemetry.rs `delete_stream` [PROVEN] Telemetry.deleteStreamKey: deleteStream_key_or_name
 /-- `delete_stream`: `DEL` of the stream name, whatever the caller passed (key or name). -/
 def deleteStreamKey (g : List Char) : List Char := streamName g
 theorem deleteStream_key_or_name (g : List Char) :
@@ -46,10 +49,12 @@ theorem deleteStream_key_or_name (g : List Char) :
 /-- `GRAPH.INFO` rows. -/
 inductive RV (F : Type) | bulk (s : String) | int (i : Int) | float (x : F)
 
+-- RUST src/telemetry.rs `running_queries_reply` [PROVEN] Telemetry.runningRow/runningReply: runningRow_len, runningReply_len
 def runningRow {F : Type} (recv : Int) (g q : String) (dur : F) (repl : Bool) : List (RV F) :=
   [.bulk "Received at", .int recv, .bulk "Graph name", .bulk g, .bulk "Query", .bulk q,
    .bulk "Execution duration", .float dur, .bulk "Replicated command", .int (if repl then 1 else 0)]
 
+-- RUST src/telemetry.rs `waiting_queries_reply` [PROVEN] Telemetry.waitingRow: waitingRow_len
 def waitingRow {F : Type} (recv : Int) (g q : String) (dur : F) : List (RV F) :=
   [.bulk "Received at", .int recv, .bulk "Graph name", .bulk g, .bulk "Query", .bulk q,
    .bulk "Wait duration", .float dur]
@@ -65,6 +70,7 @@ def runningReply {F : Type} (dur : Q → F) (r : Reg) : List (List (RV F)) :=
 theorem runningReply_len {F : Type} (dur : Q → F) (r : Reg) :
     (runningReply dur r).length = (snapshotRunning r).length := by simp [runningReply]
 
+-- RUST src/telemetry.rs `hold_batch_graphs` [PROVEN] Telemetry.distinctAlive: distinctAlive_nodup, distinctAlive_complete
 /-- `hold_batch_graphs`: distinct graph addresses in first-seen order, kept if still alive
 (one upgrade per address). -/
 def distinctAlive (alive : Nat → Bool) : List Nat → List Nat → List Nat
@@ -109,11 +115,13 @@ theorem distinctAlive_complete (alive : Nat → Bool) (gs seen : List Nat) (g : 
         · exact List.mem_cons_of_mem _ (ih _ hg' (by simp [hs, Ne.symm hx]))
         · exact ih _ hg' (by simp [hs, Ne.symm hx])
 
+-- RUST src/telemetry.rs `release_batch_graphs` [PROVEN] Telemetry.releaseSpawns: releaseSpawns_len
 /-- `release_batch_graphs`: the drop is moved off-thread exactly for the last holder. -/
 def releaseSpawns (strong : List Nat) : List Bool := strong.map (· = 1)
 theorem releaseSpawns_len (s : List Nat) : (releaseSpawns s).length = s.length := by
   simp [releaseSpawns]
 
+-- RUST src/redis_type.rs `key_holds_graph` [PROVEN] Telemetry.keyHolds: keyHolds_iff (moved from telemetry.rs by #3819; get_value::<_>(&GRAPH_TYPE) = keyValue input)
 /-- `key_holds_graph`: the key holds a graph value whose allocation is this one. -/
 def keyHolds (keyValue : Option Nat) (g : Nat) : Bool := keyValue == some g
 theorem keyHolds_iff (v : Option Nat) (g : Nat) : keyHolds v g = true ↔ v = some g := by
@@ -126,6 +134,7 @@ structure Flusher where
   names : Bool
   thread : Bool
 
+-- RUST src/telemetry.rs `start_flusher_thread` [PROVEN] Telemetry.start: start_idem
 /-- `start_flusher_thread`: a second call is a no-op. -/
 def start (f : Flusher) : Flusher :=
   if f.sender then f else ⟨true, true, true⟩
@@ -142,6 +151,7 @@ def stopped (exit : Option Wait) : Bool :=
   | some .timeout => false
   | some _ => true
 
+-- RUST src/telemetry.rs `shutdown_flusher_thread` [PROVEN] Telemetry.shutdown/stopped: shutdown_keeps_names_if_parked, shutdown_frees_on_stop, shutdown_closes_sender
 /-- Field-name strings are freed only after a confirmed stop. -/
 def shutdown (f : Flusher) (exit : Option Wait) : Flusher :=
   if stopped exit then ⟨false, false, false⟩ else { f with sender := false, thread := false }
@@ -161,6 +171,7 @@ inductive Act
   | write                -- delete freed streams, resolve, group, `stream_entries`
   deriving DecidableEq, Repr
 
+-- RUST src/telemetry.rs `flusher_loop` [PROVEN] Telemetry.iter/iterSteps/groupOrder (#3844: no role/pause branch, freed streams deleted first; #3424 runs keyed by ((db, graph), name), group_keeps_order over any key type): iter_disconnected, iter_write_iff, iterSteps_disconnected, iterSteps_delete_before_write, iterSteps_serves_pending, group_keeps_order, drain_bound
 /-- After the batch is collected. Since #3844 there is no role or pause check: the stream
 is node-local and written through the key API, which propagates nothing. -/
 def iter (disconnected anyAlive : Bool) : Act :=

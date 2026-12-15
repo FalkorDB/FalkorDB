@@ -26,6 +26,7 @@ inductive Reply (Nm : Type) where
   | short                                        -- an array of length < 2
   | page (last : Bool) (keys : List (Option Nm)) -- `last` = the new cursor is "0"; `none` = non-UTF-8 name
 
+-- RUST src/redis_type.rs `scan_keys_by_type` [PROVEN] RedisType.scanKeys (Sweep): scanKeys_spec, scanKeys_stops (RedisModule_Call replies are inputs)
 /-- `scan_keys_by_type` over the successive replies. -/
 def scanKeys : List (Reply Nm) → List Nm
   | [] => []
@@ -45,6 +46,7 @@ theorem scanKeys_stops (r : Reply Nm) (rest : List (Reply Nm)) (h : r = .null �
     scanKeys (r :: rest) = [] := by
   rcases h with rfl | rfl | rfl <;> rfl
 
+-- RUST src/redis_type.rs `delete_stale_graphmeta_keys` [PROVEN] RedisType.deleteStaleGraphmeta (Sweep, for_each_db over non-empty dbs): deleteStaleGraphmeta_spec, scanKeys_spec, forEachDb_spec
 /-- `delete_stale_graphmeta_keys`: `for_each_db(ctx, || { scan; delete each key })`. Returns
 the keys deleted. -/
 def deleteStaleGraphmeta (ok nonEmpty : Int → Bool) (fuel : Nat) (sel : Int) (replies : Int → List (Reply Nm)) :
@@ -74,6 +76,7 @@ theorem deleteStaleGraphmeta_spec (ok nonEmpty : Int → Bool) (N fuel : Nat) (s
     rw [hd]; simp only [hne, ite_true]
     exact List.mem_map.2 ⟨k, hk, rfl⟩
 
+-- RUST src/redis_type.rs `delete_stale_virtual_keys` [PROVEN] RedisType.deleteStaleVirtual (Sweep; meta_keys (db, name) deleted in_db): deleteStaleVirtual_spec; Persist.multi_meta, Persist.multi_load_db (meta keys = exactly the virtual keys, with their db)
 /-- `delete_stale_virtual_keys`: the graphmeta sweep, then `mem::take(meta_keys)`, each
 `(db, key)` deleted through `in_db(ctx, db, …)`; `meta_keys` is left empty. -/
 def deleteStaleVirtual (ok nonEmpty : Int → Bool) (fuel : Nat) (sel : Int) (replies : Int → List (Reply Nm))

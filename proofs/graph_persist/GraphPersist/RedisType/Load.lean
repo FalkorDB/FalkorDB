@@ -31,6 +31,7 @@ namespace GraphPersist.RedisType
 
 variable {Nm V : Type} [DecidableEq Nm]
 
+-- RUST src/redis_type.rs `io_key_name` [PROVEN] RedisType.ioKeyName: ioKeyName_spec (GetKeyNameFromIO/StringPtrLen results are inputs)
 /-- `io_key_name`: `RedisModule_GetKeyNameFromIO` may return NULL. `lossy` is
 `String::from_utf8_lossy`. -/
 def ioKeyName (lossy : List UInt8 → String) (raw : Option (List UInt8)) : String :=
@@ -53,6 +54,7 @@ structure MS (Nm V : Type) where
 def alloc (ms : MS Nm V) (c : Option V) : MS Nm V × Nat :=
   ({ ms with heap := fupd ms.heap ms.next (some c), next := ms.next + 1 }, ms.next)
 
+-- RUST src/redis_type.rs `graph_rdb_load` [PROVEN] RedisType.loadWhole/loadPartial (registry keyed by graph id, entries (db, name)): load_main_last, load_main_first (registry entry = (db, key), key value = finished graph, no vkey registered, any key order), load_same_name_two_dbs (#2782); decoder Persist.multi_load, Persist.multi_load_db (DECODE_STATE keyed by (io_db, name)); cacheOnLoad: cache_size_on_load (W5-rdb-1 fixed by #3262 361f62ac1)
 /-- `LoadedKey::Graph`: a fresh `Arc`, registered at the key, returned to Redis. -/
 def loadWhole (ms : MS Nm V) (kn : Nm) (v : V) : MS Nm V × Nat :=
   let (ms1, a) := alloc ms (some v)
@@ -73,6 +75,8 @@ def loadPartial (ms : MS Nm V) (fin : Option V) (gname kn : Nm) (isVirtual : Boo
     let ms2 := { ms1 with ph := fupd ms1.ph kn (some p) }
     (if isVirtual then ms2 else { ms2 with reg := fupd ms2.reg p (some kn) }, fin, p)
 
+-- RUST src/redis_type.rs `finalize_pending_graphs` [PROVEN] RedisType.finalizePending (pending keyed by (db, name), registry by graph id): load_main_first, load_main_last, load_same_name_two_dbs; #3643 finalize_pending_graph's Err logs and installs nothing (fin = none: the placeholder stays, the pending entry is dropped)
+-- RUST src/redis_type.rs `install_graph` [PROVEN] RedisType.finalizePending (install arm): load_main_first
 /-- `finalize_pending_graphs` for one graph, `pending` already empty (the decoder never
 leaves a pending graph with `keys_remaining == 0`: it finalizes inline). -/
 def finalizePending (ms : MS Nm V) (fin : Option V) (gname : Nm) : MS Nm V :=
@@ -221,6 +225,7 @@ theorem load_same_name_two_dbs {N : Type} [DecidableEq N] (ms : MS (Int × N) V)
   intro r1 r2
   simp [r1, r2, loadWhole, alloc, fupd]
 
+-- RUST src/redis_type.rs `graphmeta_rdb_load` [PROVEN] RedisType.metaLoad: metaLoad_spec (decode = rdb_load_graph: Persist.key_rt/run_keys); cacheOnLoad: cache_size_on_load
 /-- `graphmeta_rdb_load`: decode like a graph key (`rdb_load_graph(rdb, io_db(rdb), …)`), keep a dummy byte on success,
 NULL (load failure) on error. -/
 def metaLoad {E : Type} (res : Except E Unit) : Option Unit :=
@@ -233,6 +238,7 @@ theorem metaLoad_spec {E : Type} (e : E) : metaLoad (.ok () : Except E Unit) = s
 
 /-! ## Cache size on load -/
 
+-- RUST src/redis_type.rs `io_cache_size` [PROVEN] RedisType.ioCacheSize: ioCacheSize_spec, cache_size_on_load (RedisModule_GetContextFromIO = FFI; the configured CACHE_SIZE is the input)
 /-- `io_cache_size`: `RedisModule_GetContextFromIO` (FFI) gives the context the
 load callback runs under (main thread, GIL held), and `CONFIGURATION_CACHE_SIZE.lock(&ctx)`
 reads the configured `CACHE_SIZE`; `configured` is that config value. -/

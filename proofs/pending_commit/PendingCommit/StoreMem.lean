@@ -40,6 +40,8 @@ theorem trimB_ok (b : CB) (h : CInv b) : CInv (trimB b) ∧ ∀ j, span (trimB b
   · obtain ⟨a, c, -⟩ := compactC_ok b h; exact ⟨a, c⟩
   · exact ⟨h, fun _ => rfl⟩
 
+-- RUST graph/src/graph/attribute_store.rs `DataBlock::trim` [PROVEN] Content.dtrim_ok
+-- RUST graph/src/graph/attribute_store.rs `AttributeStore::trim` [PROVEN] Content.dtrim_ok
 /-- **`dtrim_ok`**: `trim` keeps every read and `SInv`. -/
 theorem dtrim_ok (d : D) (h : SInv d) (owned : Nat → Bool) :
     SInv (dtrim d owned) ∧ ∀ id, dread (dtrim d owned) id = dread d id := by
@@ -90,6 +92,8 @@ def structBlock (ARC SB SV slotsCap arenaCap heapCap freeCap : Nat) (b : CB) (he
   ARC + SB + slotsCap * 8 + (arenaCap - (b.arena.length - b.dead - b.slack)) * 12 +
     (heapCap - (heapLen - freeLen)) * SV + freeCap * 4
 
+-- RUST graph/src/graph/attribute_store.rs `DataBlock::structural_memory_usage` [PROVEN] Content.structural_partition
+-- RUST graph/src/graph/attribute_store.rs `AttributeStore::structural_memory_usage` [PROVEN] Content.structural_partition
 /-- **`structural_partition`**: the block's structural bytes plus its entities'
 `heap_bytes` (`Σ len·12 + |refs|·SV + Σ amortized`) is exactly the block's
 allocation — nothing counted twice, nothing missed, no underflow. -/

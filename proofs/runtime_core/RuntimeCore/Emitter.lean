@@ -68,6 +68,8 @@ structure St (β : Type) where
   ceiling : Nat
   seeded : Bool
 
+-- RUST graph/src/runtime/ops/batched_result_emitter.rs `BatchedResultEmitter::new` [PROVEN] Emitter.initCeiling via with_binding; reused: proofs/columnar Gather.emNew/emWithBinding: emNew_spec
+-- RUST graph/src/runtime/ops/batched_result_emitter.rs `BatchedResultEmitter::new_without_alias` [PROVEN] Emitter.initCeiling via with_binding (no bound column); reused: proofs/columnar Emitter finishLen_drops (latent row loss with zero-column parent)
 /-- `with_binding`: `record_cap.map_or(BATCH_SIZE, |cap| cap.clamp(1, BATCH_SIZE))`.
 The clamp form computes exactly what a guarded arm would
 (proofs/columnar `Columnar/Emitter.lean`). -/
@@ -127,6 +129,7 @@ def emit (f : Nat → Option (RowIter β)) (s : St β) : Option (List (Nat × β
   let s' := { r.2 with ceiling := min (s.ceiling * 2) BATCH_SIZE }
   (if r.1 = [] then none else some r.1, s')
 
+-- RUST graph/src/runtime/ops/batched_result_emitter.rs `BatchedResultEmitter::seed` [PROVEN] Emitter.seed, remaining_seed, drive_flatten
 /-- `seed` installs a new parent batch and resets the cursor; `pending` is
 left alone (the Rust `debug_assert!`s it is empty — `emit_none_pending` shows the
 remaining work there is empty whenever `seed` is called). -/
@@ -207,6 +210,7 @@ theorem refill_some {f : Nat → Option (RowIter β)} :
       refine ⟨?_, by simp⟩
       simp [flatRows, rowOut, hfr, pendOut]
 
+-- RUST graph/src/runtime/ops/batched_result_emitter.rs `BatchedResultEmitter::drain_pending_entry` [PROVEN] Emitter.drain_spec, drain_nonempty, drain_empty
 theorem drain_spec (row : Nat) :
     ∀ (k : Nat) (it : RowIter β),
       (drain row k it).1 ++ pendOut ((drain row k it).2.map (fun it => (row, it))) =
@@ -237,6 +241,7 @@ theorem drain_empty (row : Nat) (k : Nat) (it : RowIter β) (hk : 0 < k) (h : it
   · rfl
   · next x it' hs => rw [next_some hs] at h; simp at h
 
+-- RUST graph/src/runtime/ops/batched_result_emitter.rs `BatchedResultEmitter::emit_lazy` [PROVEN] Emitter.loop_inv, loop_len, loop_progress, emit_inv, emit_len, emit_none_remaining, drive_flatten, emit_unseeded, emit_ceiling, primed_first_batch, wf_emit
 /-- **PROVEN** (loop invariant): whatever `emit_lazy`'s loop packs, followed by what is
 left, is exactly what was left before — nothing lost, duplicated or reordered. -/
 theorem loop_inv (f : Nat → Option (RowIter β)) (ceil : Nat) :
@@ -412,6 +417,7 @@ theorem emit_some_ne (f : Nat → Option (RowIter β)) (s : St β) (out : List (
   · simp [emit, hu] at h
   rw [emit_primed f s hu] at h; split at h <;> simp_all
 
+-- RUST graph/src/runtime/ops/batched_result_emitter.rs `BatchedResultEmitter::start_batch` [PROVEN] should_expand/gather vs Batch::new(0) abstracted to (row,item) pairs; reused: proofs/columnar Emitter finishLen_eq, finishLen_origins_kept (#2845 has_origins) / finishLen_drops (latent); CallBoundary Pr2845.emit_origin_sound, emit_len
 /-- **PROVEN**: every packed batch holds at most the current ceiling (≤ `BATCH_SIZE`). -/
 theorem emit_len (f : Nat → Option (RowIter β)) (s : St β) (out : List (Nat × β))
     (h : (emit f s).1 = some out) : out.length ≤ s.ceiling := by
@@ -560,6 +566,7 @@ theorem primed_first_batch (f : Nat → Option (RowIter β)) (cap : Option Nat) 
   rw [emit_unseeded f (init cap) (wf_init cap) rfl] at h
   exact emit_len f _ out h
 
+-- RUST graph/src/runtime/ops/batched_result_emitter.rs `BatchedResultEmitter::reset` [PROVEN] Emitter.reset_remaining, wf_reset
 /-- `reset` drops all queued work (`Apply` re-seeding cannot replay stale rows). -/
 theorem reset_remaining (f : Nat → Option (RowIter β)) (s : St β) :
     remaining f (reset s) = [] := by simp [reset, remaining, pendOut, flatRows]

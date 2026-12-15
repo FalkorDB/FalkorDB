@@ -20,6 +20,7 @@ structure LimitSt (R C I : Type) where
   remaining : Nat
   idx : I
 
+-- RUST graph/src/runtime/ops/limit.rs `LimitOp::new` [PROVEN] LimitSt.new: limit_new_spec
 /-- limit.rs: `remaining: limit`. -/
 def LimitSt.new {R C I : Type} (runtime : R) (child : C) (limit : Nat) (idx : I) : LimitSt R C I :=
   { runtime, child, remaining := limit, idx }
@@ -40,6 +41,7 @@ structure SkipSt (R C I : Type) where
   remainingSkip : Nat
   idx : I
 
+-- RUST graph/src/runtime/ops/skip.rs `SkipOp::new` [PROVEN] SkipSt.new: skip_new_spec
 /-- skip.rs: `remaining_skip: skip`. -/
 def SkipSt.new {R C I : Type} (runtime : R) (child : C) (skip : Nat) (idx : I) : SkipSt R C I :=
   { runtime, child, remainingSkip := skip, idx }
@@ -61,6 +63,7 @@ structure DistinctSt (R C I H : Type) where
   capacity : Nat
   idx : I
 
+-- RUST graph/src/runtime/ops/distinct.rs `DistinctOp::new` [PROVEN] DistinctSt.new: distinct_new_spec
 def DistinctSt.new {R C I H : Type} (runtime : R) (child : C) (idx : I) : DistinctSt R C I H :=
   { runtime, child, seen := [], capacity := 1024, idx }
 
@@ -84,6 +87,7 @@ structure ProjectSt (R C T P I : Type) where
   copyFromParent : P
   idx : I
 
+-- RUST graph/src/runtime/ops/project.rs `ProjectOp::new` [PROVEN] ProjectSt.new: project_new_spec
 def ProjectSt.new {R C T P I : Type} (runtime : R) (child : C) (trees : T) (cfp : P) (idx : I) :
     ProjectSt R C T P I :=
   { runtime, child, trees, copyFromParent := cfp, idx }
@@ -128,6 +132,7 @@ structure UnwindSt (R C L I B : Type) where
   emitter : EmitterSt B
   idx : I
 
+-- RUST graph/src/runtime/ops/unwind.rs `UnwindOp::new` [PROVEN] UnwindSt.new: unwind_new_spec, packCeiling_bounds
 def UnwindSt.new {R C L I B : Type} (runtime : R) (child : C) (list : L) (nameId : B)
     (recordCap : Option Nat) (idx : I) : UnwindSt R C L I B :=
   { runtime, child, list,
@@ -163,6 +168,7 @@ structure SortSt (R C T I Bt : Type) where
   limit : Option Nat
   skip : Nat
 
+-- RUST graph/src/runtime/ops/sort.rs `SortOp::new` [PROVEN] SortSt.new: sort_new_spec
 def SortSt.new {R C T I Bt : Type} (runtime : R) (child : C) (trees : T) (idx : I)
     (limit : Option Nat) (skip : Nat) : SortSt R C T I Bt :=
   { runtime, child := some child, trees, sorted := none, order := [], pos := 0, idx, limit, skip }

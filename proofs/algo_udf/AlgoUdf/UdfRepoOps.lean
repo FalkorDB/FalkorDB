@@ -25,13 +25,18 @@ def rnew : RSt := ⟨[], 0⟩
 def rversion (s : RSt) : Nat := s.version
 def bump (s : RSt) : RSt := { s with version := s.version + 1 }
 
+-- RUST graph/src/udf/repository.rs `<UdfRepo as Default>::default` [PROVEN] UdfRepoOps.rnew_spec
+-- RUST graph/src/udf/repository.rs `UdfRepo::new` [PROVEN] UdfRepoOps.rnew_spec
 theorem rnew_spec : rnew.libs = [] ∧ rversion rnew = 0 := ⟨rfl, rfl⟩
+-- RUST graph/src/udf/repository.rs `UdfRepo::version` [PROVEN] UdfRepoOps.bump_spec
+-- RUST graph/src/udf/repository.rs `UdfRepo::bump_version` [PROVEN] UdfRepoOps.bump_spec
 theorem bump_spec (s : RSt) : rversion (bump s) = rversion s + 1 ∧ (bump s).libs = s.libs := ⟨rfl, rfl⟩
 
 /-- `flush`: every registered name is returned for unregistering; all
 libraries go; the version moves. -/
 def flush (s : RSt) : List Str × RSt := (s.libs.flatMap (·.fns), ⟨[], s.version + 1⟩)
 
+-- RUST graph/src/udf/repository.rs `UdfRepo::flush` [PROVEN] UdfRepoOps.flush_spec
 theorem flush_spec (s : RSt) :
     (flush s).1 = s.libs.flatMap (·.fns) ∧ (flush s).2.libs = [] ∧ (flush s).2.version = s.version + 1 :=
   ⟨rfl, rfl, rfl⟩
@@ -53,6 +58,7 @@ theorem strip_qual (n f : Str) : strip (n ++ ['.']) (qual n f) = f := by
   rw [isPrefixOf_append]
   simp
 
+-- RUST graph/src/udf/repository.rs `UdfRepo::list` [PROVEN] UdfRepoOps.list_shows_raw, list_filter, strip_qual
 theorem list_shows_raw (s : RSt) (l : RLib) (hl : l ∈ s.libs) (raw : List Str)
     (hq : l.fns = raw.map (qual l.name)) :
     (l.name, raw, none) ∈ list s none false := by
@@ -71,6 +77,7 @@ theorem list_filter (s : RSt) (n : Str) : ∀ e ∈ list s (some n) true, e.1 = 
 def getAll (s : RSt) : List RLib := s.libs
 def serialize (s : RSt) : List (Str × Str) := s.libs.map (fun l => (l.name, l.code))
 
+-- RUST graph/src/udf/repository.rs `UdfRepo::get_all_libraries` [PROVEN] UdfRepoOps.getAll_spec
 theorem getAll_spec (s : RSt) : getAll s = s.libs := rfl
 
 /-- Stage every library or fail at the first validation error. -/
@@ -91,6 +98,7 @@ def deserialize (validate : Str → Except Str (List Str)) (s : RSt) (input : Li
   | .error e => (.error e, [], s)
   | .ok staged => (.ok staged, s.libs.flatMap (·.fns), ⟨staged, s.version + 1⟩)
 
+-- RUST graph/src/udf/repository.rs `UdfRepo::deserialize` [PROVEN] UdfRepoOps.deserialize_atomic, serialize_roundtrip (deserialize does not check that library names are distinct; `Repo.NamesUnique` is the premise of `Repo.delete_preserves`)
 /-- **All or nothing**: a validation failure leaves the live repository (and the
 function registry) untouched. -/
 theorem deserialize_atomic (validate : Str → Except Str (List Str)) (s : RSt) (input : List (Str × Str))
@@ -103,6 +111,7 @@ validation result of its code. -/
 def Loaded (validate : Str → Except Str (List Str)) (l : RLib) : Prop :=
   ∃ raw, validate l.code = .ok raw ∧ l.fns = raw.map (qual l.name)
 
+-- RUST graph/src/udf/repository.rs `UdfRepo::serialize` [PROVEN] UdfRepoOps.serialize_roundtrip
 /-- **Round trip**: reloading what `serialize` wrote restores the same
 libraries (with a deterministic `validate_script`). -/
 theorem serialize_roundtrip (validate : Str → Except Str (List Str)) (s : RSt)
@@ -129,7 +138,9 @@ abbrev Once := Option RSt
 def initRepo (o : Once) : Once := match o with | none => some rnew | some s => some s
 def getRepo (o : Once) : Option RSt := o
 
+-- RUST graph/src/udf/mod.rs `init_udf_repo` [PROVEN] UdfRepoOps.initRepo_idem
 theorem initRepo_idem (o : Once) : initRepo (initRepo o) = initRepo o := by cases o <;> rfl
+-- RUST graph/src/udf/mod.rs `get_udf_repo` [PROVEN] UdfRepoOps.getRepo_after_init, getRepo_uninit
 theorem getRepo_after_init (o : Once) : (getRepo (initRepo o)).isSome := by cases o <;> rfl
 theorem getRepo_uninit : getRepo none = none := rfl
 

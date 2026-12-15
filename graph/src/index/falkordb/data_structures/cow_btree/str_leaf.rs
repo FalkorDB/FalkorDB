@@ -988,6 +988,16 @@ impl Page for StrLeaf {
         &self,
         right: &Self,
     ) -> Combined<Self, Self::Key> {
+        // An emptied page joins its neighbour as it is. Removals can leave the neighbour over budget
+        // with no fitting split (dropping strings moves the restart points, so a string once stored
+        // as a short suffix is stored whole), and keeping the pair would leave an empty non-root leaf
+        // or call `min` on the empty page.
+        if right.count() == 0 {
+            return Combined::One(self.clone());
+        }
+        if self.count() == 0 {
+            return Combined::One(right.clone());
+        }
         let both = concat_groups(decode(&self.blob), decode(&right.blob));
         let one = encode(&both);
         // A lone page that is over budget (one oversized string) cannot be split: keep it whole.

@@ -18,6 +18,7 @@ namespace RedisLayer.Telemetry
 inductive SOp | openRead | openWrite | delete | close
   deriving DecidableEq, Repr
 
+-- RUST src/telemetry.rs `strip_stream` [PROVEN] Telemetry.stripOps/stripStream (key API calls recorded): strip_deletes_iff, strip_write_open_iff, stripStream_iff
 /-- The key-API calls on `telemetry{g}`: a read-only open first (a null handle for a missing
 key), a write open and `DeleteKey` only for a stream. -/
 def stripOps : KeyType → List SOp
@@ -53,15 +54,20 @@ structure FQ where
   names : List DbName
   pending : Bool
 
+-- RUST src/telemetry.rs `FreedGraphStreams::new` [PROVEN] Telemetry.FQ.new: FQ.new_inv
 /-- `FreedGraphStreams::new`. -/
 def FQ.new : FQ := ⟨[], false⟩
+-- RUST src/telemetry.rs `FreedGraphStreams::push` [PROVEN] Telemetry.FQ.push ((db, name) pairs since #3424): FQ.push_inv, FQ.isPending_push
 /-- `push`: extend the list, then raise the flag. -/
 def FQ.push (q : FQ) (ns : List DbName) : FQ := ⟨q.names ++ ns, true⟩
+-- RUST src/telemetry.rs `FreedGraphStreams::is_pending` [PROVEN] Telemetry.FQ.isPending: FQ.isPending_push
 /-- `is_pending`. -/
 def FQ.isPending (q : FQ) : Bool := q.pending
+-- RUST src/telemetry.rs `FreedGraphStreams::take` [PROVEN] Telemetry.FQ.take ((db, name) pairs since #3424): FQ.take_inv, FQ.take_all
 /-- `take`: `swap(false)`; empty if it was not raised, else the whole list. -/
 def FQ.take (q : FQ) : List DbName × FQ :=
   if !q.pending then ([], q) else (q.names, ⟨[], false⟩)
+-- RUST src/telemetry.rs `FreedGraphStreams::swap_dbs` [PROVEN] Telemetry.FQ.swapDbs: FQ.swapDbs_inv, FQ.swapDbs_mem
 /-- `swap_dbs` (`SWAPDB a b`): a name queued for `a` is now in `b`, and the other way round. -/
 def FQ.swapDbs (q : FQ) (a b : Nat) : FQ :=
   ⟨q.names.map fun (d, n) => (GraphCore.swapDb a b d, n), q.pending⟩
@@ -95,9 +101,11 @@ theorem FQ.swapDbs_mem (q : FQ) (a b d : Nat) (n : List Char) (h : (d, n) ∈ q.
 
 /-! ## `set_flush_in_progress`, `queue_streams_of_freed_graph`, `delete_streams_of_freed_graphs` -/
 
+-- RUST src/telemetry.rs `set_flush_in_progress` [PROVEN] Telemetry.setFlush: setFlush_eq
 def setFlush (_old b : Bool) : Bool := b
 theorem setFlush_eq (o b : Bool) : setFlush o b = b := rfl
 
+-- RUST src/telemetry.rs `queue_streams_of_freed_graph` [PROVEN] Telemetry.queueFreed ((db, name) pairs since #3424): queue_flushing, queue_no_gil, queue_inv, queue_pushes
 /-- Nothing for no names, off the GIL (the lazy-free thread) or during a flush. -/
 def queueFreed (q : FQ) (ns : List DbName) (holdsGil flushing : Bool) : FQ :=
   if ns.isEmpty || !holdsGil || flushing then q else q.push ns
@@ -119,9 +127,11 @@ theorem queue_pushes (q : FQ) (ns : List DbName) (n : DbName) (hn : n ∈ ns ∨
     subst this; simpa using hn
   · simp [FQ.push]; exact hn.symm
 
+-- RUST src/telemetry.rs `swap_queued_stream_dbs` [PROVEN] Telemetry.swapQueued (= FQ.swapDbs): FQ.swapDbs_inv, FQ.swapDbs_mem, onSwapdb_inv
 /-- `swap_queued_stream_dbs` (called from `on_swapdb`). -/
 def swapQueued (q : FQ) (a b : Nat) : FQ := q.swapDbs a b
 
+-- RUST src/telemetry.rs `delete_streams_of_freed_graphs` [PROVEN] Telemetry.deleteFreed (each stripped in its db via strip_stream_in_db, Telemetry.inDb): deleteFreed_all, inDb_restores
 /-- `delete_streams_of_freed_graphs`: the `(db, name)`s whose stream `strip_stream_in_db` is
 called on. -/
 def deleteFreed (q : FQ) : List DbName × FQ := q.take
@@ -135,9 +145,12 @@ theorem deleteFreed_all (q : FQ) (h : q.Inv) :
 else a guard that selects the original database back when dropped. The selected database
 after a `*_in_db` helper is therefore always the one before it. -/
 
+-- RUST src/telemetry.rs `RestoreSelectedDb::select` [PROVEN] Telemetry.restoreSelect: inDb_restores, inDb_runs, inDb_refused
 /-- `RestoreSelectedDb::select`: the guard (holding the database to restore), if selected. -/
 def restoreSelect (orig : Nat) (ok : Bool) : Option Nat := if ok then some orig else none
 
+-- RUST src/telemetry.rs `delete_stream_in_db` [PROVEN] Telemetry.inDb + deleteIfStream: inDb_restores, inDb_runs, inDb_refused, deleteIfStream_iff
+-- RUST src/telemetry.rs `strip_stream_in_db` [PROVEN] Telemetry.inDb (strip_stream in db under RestoreSelectedDb, skipped if unselectable): inDb_restores, inDb_runs, inDb_refused
 /-- `strip_stream_in_db` / `delete_stream_in_db`: run `f` in `db` iff it could be selected;
 returns the result and the database selected afterwards. -/
 def inDb {α} (orig : Nat) (ok : Bool) (f : α) : Option α × Nat :=
@@ -150,6 +163,7 @@ theorem inDb_restores {α} (orig : Nat) (ok : Bool) (f : α) : (inDb orig ok f).
 theorem inDb_runs {α} (orig : Nat) (f : α) : (inDb orig true f).1 = some f := rfl
 theorem inDb_refused {α} (orig : Nat) (f : α) : (inDb orig false f).1 = none := rfl
 
+-- RUST src/telemetry.rs `delete_stream_if_stream` [PROVEN] Telemetry.deleteIfStream (DEL only when TYPE is stream): deleteIfStream_iff, deleteIfStream_key
 /-- `delete_stream_if_stream`: `DEL` of the stream name only when `TYPE` answers `stream`
 (simple or bulk string). Returns the deleted key, if any. -/
 def deleteIfStream (typeReply : Option String) (g : List Char) : Option (List Char) :=
@@ -165,6 +179,7 @@ theorem deleteIfStream_key (t : Option String) (g : List Char) :
 
 /-! ## `strip_telemetry_streams` (`redis_type.rs`) -/
 
+-- RUST src/redis_type.rs `strip_telemetry_streams` [PROVEN] Telemetry.stripAll (queued and registered (db, name)s, each in its db): stripAll_covers, stripAll_empties, freed_stream_stripped
 /-- Queued freed graphs first, then every registered graph, each in its own database;
 returns the `(db, name)`s stripped. -/
 def stripAll (q : FQ) (reg : GraphCore.Reg) : List DbName × FQ :=

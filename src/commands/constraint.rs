@@ -219,7 +219,13 @@ pub fn settle_constraint(
             // `attempt_settle` has dropped its session, and with it the GIL and
             // the write lock — so sleeping is safe. A pause or failover ends, and
             // a stale version is rebuilt on top of the commit that overtook it.
-            Err(reason @ (WriteAbort::ReplicaTrafficPaused | WriteAbort::Stale)) => {
+            // (`NeedsWriteLock` is a concurrent writer's, which this never is; were it
+            // one, running again would take the lock.)
+            Err(
+                reason @ (WriteAbort::ReplicaTrafficPaused
+                | WriteAbort::Stale
+                | WriteAbort::NeedsWriteLock),
+            ) => {
                 if Instant::now() >= deadline {
                     for c in announce {
                         log_warning(format!(
@@ -342,7 +348,7 @@ fn attempt_settle(
     // Escalation takes the global lock before the write lock (#726) and keeps the
     // commit Arc-swap under it, so it cannot race a BGSAVE fork (#452) — the same
     // shape as bulk_insert's Phase 2.
-    session.upgrade_to_write(None)?;
+    session.upgrade_to_write(None, true)?;
     // Announce into the graph's own database, under the key it is at now. This
     // context is detached, so it starts out in database 0, and a replicated command
     // applies to the database its context has selected: a graph anywhere else had
@@ -622,7 +628,7 @@ pub fn graph_constraint(
             let ctx = Context::new(ts_ctx);
             let result = {
                 let session = QuerySession::begin(&graph);
-                match session.upgrade_to_write(None) {
+                match session.upgrade_to_write(None, true) {
                     // Under the GIL `upgrade_to_write` took, which nothing that
                     // moves or drops the key can pass until this command has
                     // committed and announced.

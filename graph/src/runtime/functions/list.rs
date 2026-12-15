@@ -23,9 +23,6 @@
 //! `allowDuplicate` boolean (default `true`).  Negative indices are
 //! normalised relative to the list length.
 
-#![allow(clippy::unnecessary_wraps)]
-#![allow(clippy::cast_possible_wrap)]
-
 use super::{FnType, Functions, Type};
 use crate::runtime::{runtime::Runtime, value::Value};
 use arcstr::ArcStr;

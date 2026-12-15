@@ -26,6 +26,7 @@ end
 /-! ## `set_agg_expr_zero` (aggregate.rs) — `none` = the `unreachable!()` / underflow panic -/
 
 mutual
+-- RUST graph/src/runtime/ops/aggregate.rs `AggregateOp::set_agg_expr_zero` [PROVEN] setZero: setZero_eq, setZero_spec
 def setZero : Ex Z → Env Z → Option (Env Z)
   | .func f cs, env =>
     match f.init with
@@ -114,6 +115,7 @@ theorem setZero_spec (e : Ex Z) (env : Env Z) (hw : AccWF (outer e)) :
 
 /-! ## `GroupKey` (aggregate.rs `eq`, `hash`) -/
 
+-- RUST graph/src/runtime/ops/aggregate.rs `<GroupKey as PartialEq>::eq` [PROVEN] gkEq (veq = sort_cmp == Equal since #2917): gkEq_iff, Discharge.gkEq_spec (= GroupKey::eq on main), Discharge.veqMain_equiv (an equivalence on main)
 /-- `GroupKey::eq` (aggregate.rs): same length and pairwise `veq`; on main (#2917
 7fdf06a0e) `veq a b` is `a.sort_cmp(b) == Equal` (before: `Value::eq`). Instantiated in
 `Discharge.lean`. -/
@@ -122,6 +124,7 @@ def gkEq (veq : Z → Z → Bool) : List Z → List Z → Bool
   | a :: as, b :: bs => veq a b && gkEq veq as bs
   | _, _ => false
 
+-- RUST graph/src/runtime/ops/aggregate.rs `<GroupKey as Hash>::hash` [PROVEN] gkHash: gkHash_consistent with hc discharged on main: Discharge.hc_main, Discharge.gk_hash_consistent_main (from proofs/value_order Main.main_hash_consistent)
 /-- `for v in &self.0 { v.hash(state) }`. -/
 def gkHash {S : Type} (hv : S → Z → S) (st : S) (vs : List Z) : S := vs.foldl hv st
 
@@ -165,6 +168,7 @@ theorem gkHash_consistent {S : Type} (veq : Z → Z → Bool) (hv : S → Z → 
 
 /-! ## `VectorizableAgg::args_for` (aggregate.rs) -/
 
+-- RUST graph/src/runtime/ops/aggregate.rs `VectorizableAgg::args_for` [PROVEN] argsFor: argsFor_spec
 def argsFor (vt vd : List Z → Except String Unit) (value : Z) (extra : List Z) :
     Except String (List Z) := do
   let inputs := value :: extra
@@ -194,6 +198,7 @@ structure AggSt (C E G A : Type) (Z : Type) where
   groups : List G
   vectorized : Option A
 
+-- RUST graph/src/runtime/ops/aggregate.rs `AggregateOp::new` [PROVEN] AggSt.new: aggNew_spec, foldlM_setZero
 def AggSt.new {C E G A : Type} (child : C) (aggs : List (Ex Z)) : Option (AggSt C E G A Z) :=
   match aggs.foldlM (fun env t => setZero t env) (fun _ => none) with
   | some acc => some { child := some child, defaultAcc := some acc, errors := [], groups := [],

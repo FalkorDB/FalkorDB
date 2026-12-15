@@ -81,7 +81,11 @@ macro_rules! cypher_fn {
      fn $fn_name:ident($rt:pat, $args:pat) $body:block
     ) => {
         $(#[$attr])*
-        #[allow(clippy::missing_const_for_fn)]
+        #[allow(
+            clippy::missing_const_for_fn,
+            clippy::unnecessary_wraps,
+            reason = "cypher_fn! requires every registered function to return Result"
+        )]
         fn $fn_name(
             $rt: &Runtime,
             $args: &[Value],
@@ -108,7 +112,11 @@ macro_rules! cypher_fn {
      fn $fn_name:ident($rt:pat, $args:pat) $body:block
     ) => {
         $(#[$attr])*
-        #[allow(clippy::missing_const_for_fn)]
+        #[allow(
+            clippy::missing_const_for_fn,
+            clippy::unnecessary_wraps,
+            reason = "cypher_fn! requires every registered function to return Result"
+        )]
         fn $fn_name(
             $rt: &Runtime,
             $args: &[Value],
@@ -134,7 +142,11 @@ macro_rules! cypher_fn {
      fn $fn_name:ident($rt:pat, $args:pat) $body:block
     ) => {
         $(#[$attr])*
-        #[allow(clippy::missing_const_for_fn)]
+        #[allow(
+            clippy::missing_const_for_fn,
+            clippy::unnecessary_wraps,
+            reason = "cypher_fn! requires every registered function to return Result"
+        )]
         fn $fn_name(
             $rt: &Runtime,
             $args: &[Value],
@@ -160,7 +172,11 @@ macro_rules! cypher_fn {
      fn $fn_name:ident($rt:pat, $args:pat) $body:block
     ) => {
         $(#[$attr])*
-        #[allow(clippy::missing_const_for_fn)]
+        #[allow(
+            clippy::missing_const_for_fn,
+            clippy::unnecessary_wraps,
+            reason = "cypher_fn! requires every registered function to return Result"
+        )]
         fn $fn_name(
             $rt: &Runtime,
             $args: &[Value],
@@ -188,7 +204,11 @@ macro_rules! cypher_fn {
      fn $fn_name:ident($rt:pat, $args:pat) $body:block
     ) => {
         $(#[$attr])*
-        #[allow(clippy::missing_const_for_fn)]
+        #[allow(
+            clippy::missing_const_for_fn,
+            clippy::unnecessary_wraps,
+            reason = "cypher_fn! requires every registered function to return Result"
+        )]
         fn $fn_name(
             $rt: &Runtime,
             $args: &[Value],
@@ -221,7 +241,11 @@ macro_rules! cypher_fn {
      fn $fn_name:ident($rt:pat, $args:pat) $body:block
     ) => {
         $(#[$attr])*
-        #[allow(clippy::missing_const_for_fn)]
+        #[allow(
+            clippy::missing_const_for_fn,
+            clippy::unnecessary_wraps,
+            reason = "cypher_fn! requires every registered function to return Result"
+        )]
         fn $fn_name(
             $rt: &Runtime,
             $args: &[Value],
@@ -252,7 +276,11 @@ macro_rules! cypher_fn {
      fn $fn_name:ident($rt:pat, $args:pat) $body:block
     ) => {
         $(#[$attr])*
-        #[allow(clippy::missing_const_for_fn)]
+        #[allow(
+            clippy::missing_const_for_fn,
+            clippy::unnecessary_wraps,
+            reason = "cypher_fn! requires every registered function to return Result"
+        )]
         fn $fn_name(
             $rt: &Runtime,
             $args: &[Value],
@@ -279,7 +307,11 @@ macro_rules! cypher_fn {
      fn $fn_name:ident($rt:pat, $args:pat) $body:block
     ) => {
         $(#[$attr])*
-        #[allow(clippy::missing_const_for_fn)]
+        #[allow(
+            clippy::missing_const_for_fn,
+            clippy::unnecessary_wraps,
+            reason = "cypher_fn! requires every registered function to return Result"
+        )]
         fn $fn_name(
             $rt: &Runtime,
             $args: &[Value],
@@ -306,6 +338,10 @@ macro_rules! cypher_fn {
      fn $fn_name:ident($rt:pat, $args:pat) $body:block
     ) => {
         $(#[$attr])*
+        #[allow(
+            clippy::unnecessary_wraps,
+            reason = "cypher_fn! requires every registered procedure to return Result"
+        )]
         fn $fn_name(
             $rt: &Runtime,
             $args: &[Value],
@@ -333,6 +369,10 @@ macro_rules! cypher_fn {
      fn $fn_name:ident($rt:pat, $args:pat, $yields:pat) $body:block
     ) => {
         $(#[$attr])*
+        #[allow(
+            clippy::unnecessary_wraps,
+            reason = "cypher_fn! requires every registered procedure to return Result"
+        )]
         fn $fn_name(
             $rt: &Runtime,
             $args: &[Value],
@@ -360,6 +400,10 @@ macro_rules! cypher_fn {
      fn $fn_name:ident($rt:pat, $args:pat) $body:block
     ) => {
         $(#[$attr])*
+        #[allow(
+            clippy::unnecessary_wraps,
+            reason = "cypher_fn! requires every registered procedure to return Result"
+        )]
         fn $fn_name(
             $rt: &Runtime,
             $args: &[Value],
@@ -918,7 +962,6 @@ pub struct Functions {
     functions: HashMap<String, Arc<GraphFn>>,
 }
 
-#[allow(clippy::non_send_fields_in_send_ty)]
 unsafe impl Send for Functions {}
 unsafe impl Sync for Functions {}
 

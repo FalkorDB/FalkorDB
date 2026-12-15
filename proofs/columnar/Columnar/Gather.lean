@@ -65,6 +65,9 @@ theorem mapIdx_mapIdx {α β γ : Type} (l : List α) (f : Nat → α → β) (g
 theorem map_eq_mapIdx {α β : Type} (l : List α) (c : β) : l.map (fun _ => c) = l.mapIdx fun _ _ => c := by
   apply List.ext_getElem <;> simp
 
+-- RUST graph/src/runtime/ops/batched_result_emitter.rs `GatherItem::new_lanes` [PROVEN] Gather.GI.newL + LawfulWith.new_ok (trait decl): gather_spec
+-- RUST graph/src/runtime/ops/batched_result_emitter.rs `GatherItem::push_into` [PROVEN] Gather.GI.push + LawfulWith.push_ok (trait decl): gather_spec
+-- RUST graph/src/runtime/ops/batched_result_emitter.rs `GatherItem::finish` [PROVEN] Gather.GI.finish + LawfulWith.finish_ok (trait decl): gather_spec, specFinish_get
 /-- **Generic gather theorem**: pushing `xs` into fresh lanes and finishing sets column
 `cols b [i]` (in column order) to `xs.map (val b i)`. -/
 theorem gather_spec {X B L C : Type} (g : GI X B L C) (cols : B → List Nat) (val : B → Nat → X → C)
@@ -131,7 +134,13 @@ def giIds (mk : Nat → Cell F W) : GI Nat (Option Nat) (List Nat) (Cell F W) wh
     | some a => setCol o a (l.map mk)
     | none => o
 
+-- RUST graph/src/runtime/ops/batched_result_emitter.rs `<NodeId as GatherItem>::new_lanes` [PROVEN] Gather.giNode/giIds newL: giNode_lawful, gather_node
+-- RUST graph/src/runtime/ops/batched_result_emitter.rs `<NodeId as GatherItem>::push_into` [PROVEN] Gather.giNode/giIds push: giNode_lawful, gather_node
+-- RUST graph/src/runtime/ops/batched_result_emitter.rs `<NodeId as GatherItem>::finish` [PROVEN] Gather.giNode/giIds finish: giNode_lawful, gather_node
 def giNode : GI Nat (Option Nat) (List Nat) (Cell F W) := giIds .node
+-- RUST graph/src/runtime/ops/batched_result_emitter.rs `<RelationshipId as GatherItem>::new_lanes` [PROVEN] Gather.giRel/giIds newL: giRel_lawful
+-- RUST graph/src/runtime/ops/batched_result_emitter.rs `<RelationshipId as GatherItem>::push_into` [PROVEN] Gather.giRel/giIds push: giRel_lawful
+-- RUST graph/src/runtime/ops/batched_result_emitter.rs `<RelationshipId as GatherItem>::finish` [PROVEN] Gather.giRel/giIds finish: giRel_lawful
 def giRel : GI Nat (Option Nat) (List Nat) (Cell F W) := giIds .rel
 
 def idsCols (b : Option Nat) : List Nat := b.toList
@@ -160,7 +169,13 @@ def giScored (mk : Nat → Cell F W) : GI (Nat × F) Scored (List Nat × List F)
     | some s => setCol o1 s (l.2.map .float)
     | none => o1
 
+-- RUST graph/src/runtime/ops/batched_result_emitter.rs `<(NodeId, f64) as GatherItem>::new_lanes` [PROVEN] Gather.giScoredN newL: giScoredN_lawful
+-- RUST graph/src/runtime/ops/batched_result_emitter.rs `<(NodeId, f64) as GatherItem>::push_into` [PROVEN] Gather.giScoredN push: giScoredN_lawful
+-- RUST graph/src/runtime/ops/batched_result_emitter.rs `<(NodeId, f64) as GatherItem>::finish` [PROVEN] Gather.giScoredN finish: giScoredN_lawful
 def giScoredN : GI (Nat × F) Scored (List Nat × List F) (Cell F W) := giScored .node
+-- RUST graph/src/runtime/ops/batched_result_emitter.rs `<(RelationshipId, f64) as GatherItem>::new_lanes` [PROVEN] Gather.giScoredR newL: giScoredR_lawful
+-- RUST graph/src/runtime/ops/batched_result_emitter.rs `<(RelationshipId, f64) as GatherItem>::push_into` [PROVEN] Gather.giScoredR push: giScoredR_lawful
+-- RUST graph/src/runtime/ops/batched_result_emitter.rs `<(RelationshipId, f64) as GatherItem>::finish` [PROVEN] Gather.giScoredR finish: giScoredR_lawful
 def giScoredR : GI (Nat × F) Scored (List Nat × List F) (Cell F W) := giScored .rel
 
 def scoredCols (b : Scored) : List Nat := b.id :: b.score.toList
@@ -189,6 +204,9 @@ structure EdgeLanes where
   tos : List Nat
   edges : List Nat
 
+-- RUST graph/src/runtime/ops/batched_result_emitter.rs `<(NodeId, NodeId, RelationshipId) as GatherItem>::new_lanes` [PROVEN] Gather.giEdge newL: giEdge_lawful
+-- RUST graph/src/runtime/ops/batched_result_emitter.rs `<(NodeId, NodeId, RelationshipId) as GatherItem>::push_into` [PROVEN] Gather.giEdge push: giEdge_lawful
+-- RUST graph/src/runtime/ops/batched_result_emitter.rs `<(NodeId, NodeId, RelationshipId) as GatherItem>::finish` [PROVEN] Gather.giEdge finish: giEdge_lawful
 def giEdge : GI (Nat × Nat × Nat) Ends EdgeLanes (Cell F W) where
   newL _ _ := ⟨[], [], []⟩
   push x b l :=
@@ -233,6 +251,9 @@ def vlCell (p : Option W) : Cell F W := match p with | some w => .value w | none
 
 def wantsPath (b : VLEnds) : Bool := b.path.isSome || b.copy.isSome
 
+-- RUST graph/src/runtime/ops/batched_result_emitter.rs `<(NodeId, NodeId, Option<Value>) as GatherItem>::new_lanes` [PROVEN] Gather.giVarLen newL: giVarLen_lawful
+-- RUST graph/src/runtime/ops/batched_result_emitter.rs `<(NodeId, NodeId, Option<Value>) as GatherItem>::push_into` [PROVEN] Gather.giVarLen push: giVarLen_lawful
+-- RUST graph/src/runtime/ops/batched_result_emitter.rs `<(NodeId, NodeId, Option<Value>) as GatherItem>::finish` [PROVEN] Gather.giVarLen finish: giVarLen_lawful
 def giVarLen : GI (Nat × Nat × Option W) VLEnds (VLLanes W) (Cell F W) where
   newL _ _ := ⟨[], [], []⟩
   push x b l :=
@@ -267,6 +288,9 @@ theorem giVarLen_lawful : Lawful (giVarLen : GI _ _ _ (Cell F W)) vlCols vlVal :
       cases hd : b.distinct <;> cases hc : b.copy <;> cases hp : b.path <;>
         simp [giVarLen, specFinish, vlCols, hd, hc, hp] }⟩
 
+-- RUST graph/src/runtime/ops/batched_result_emitter.rs `<Value as GatherItem>::new_lanes` [PROVEN] Gather.giValue newL: giValue_lawful, gather_value
+-- RUST graph/src/runtime/ops/batched_result_emitter.rs `<Value as GatherItem>::push_into` [PROVEN] Gather.giValue push: giValue_lawful, gather_value
+-- RUST graph/src/runtime/ops/batched_result_emitter.rs `<Value as GatherItem>::finish` [PROVEN] Gather.giValue finish: giValue_lawful, gather_value
 /-- `Value` (binding: the alias): one value lane. -/
 def giValue : GI W Nat (List W) (Cell F W) where
   newL _ _ := []
@@ -303,6 +327,7 @@ inductive RowIter (I : Type) where
   | spread (xs : List I)
   | many (xs : List I)
 
+-- RUST graph/src/runtime/ops/batched_result_emitter.rs `<RowIter<I> as Iterator>::next` [PROVEN] Gather.rowIterNext/drainIt: rowIter_spec
 def rowIterNext {I : Type} : RowIter I → Option I × RowIter I
   | .one x => (x, .one none)
   | .spread [] => (none, .spread [])
@@ -333,6 +358,24 @@ theorem rowIter_spec {I : Type} (x : I) (xs : List I) :
     | nil => rfl
     | cons y ys ih => simp [drainIt, rowIterNext, ih]
 
+-- RUST graph/src/runtime/ops/batched_result_emitter.rs `<RowIter<I> as Iterator>::size_hint` [PROVEN] Gather.rowIterSizeHint (#3437; Many/Spread forward the inner hint): rowIterSizeHint_exact (exact = remaining rowIterList length when the inner hints are), rowIterSizeHint_one_next
+/-- `RowIter::size_hint` (#3437): `Spread`/`Many` forward their inner iterator's hint
+(`inner`), `One` reports its exact remaining count. -/
+def rowIterSizeHint {I : Type} (inner : List I → Nat × Option Nat) : RowIter I → Nat × Option Nat
+  | .one x => (x.toList.length, some x.toList.length)
+  | .spread xs => inner xs
+  | .many xs => inner xs
+
+/-- The hint is exact whenever the inner iterators' hints are: it is never a wrong buffer size. -/
+theorem rowIterSizeHint_exact {I : Type} (inner : List I → Nat × Option Nat)
+    (h : ∀ xs, inner xs = (xs.length, some xs.length)) (it : RowIter I) :
+    rowIterSizeHint inner it = ((rowIterList it).length, some (rowIterList it).length) := by
+  cases it <;> simp [rowIterSizeHint, rowIterList, h]
+
+/-- After `next` drains a `One`, the hint is `(0, Some(0))`. -/
+theorem rowIterSizeHint_one_next {I : Type} (inner : List I → Nat × Option Nat) (x : Option I) :
+    rowIterSizeHint inner (rowIterNext (.one x)).2 = (0, some 0) := rfl
+
 /-! ## `BatchedResultEmitter::new` (:774), `new_without_alias` (:784), `batch` (:760) -/
 
 structure Em (B : Type) where
@@ -346,6 +389,7 @@ def emWithBinding {B : Type} (binding : Option Nat) (cap : Option Nat) : Em B :=
 
 def emNew {B : Type} (alias : Nat) (cap : Option Nat) : Em B := emWithBinding (some alias) cap
 def emNewWithoutAlias {B : Type} (cap : Option Nat) : Em B := emWithBinding none cap
+-- RUST graph/src/runtime/ops/batched_result_emitter.rs `BatchedResultEmitter::batch` [PROVEN] Gather.emBatch: emNew_spec
 def emBatch {B : Type} (e : Em B) : Option B := e.batch
 
 theorem emNew_spec {B : Type} (a : Nat) (cap : Option Nat) :

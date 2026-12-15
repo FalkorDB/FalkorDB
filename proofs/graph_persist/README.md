@@ -24,9 +24,11 @@ Yes, for a graph saved in one key, **provided** the graph is well-formed (`WF`) 
 
 It holds under any destination key name, which is what `RENAME` and `GRAPH.COPY` need.
 
+`WF` bounds the id spaces only by 2^64. Since #3643 the decoders' `check_header` refuses a header with more than `MAX_ID_BOUND` = 2^34 node ids (live plus deleted), or edge ids. So `load_encode` and `key_rt_ver` still describe the old decoders (`loadFromReader`, `rdbLoad`); the new ones (`loadFromReaderChecked`, `rdbLoadChecked`, `Persist/IdBound.lean`) satisfy them only for graphs within the cap (`load_encode_checked`, `key_rt_ver_checked`). `load_encode_fails_past_id_bound` and `key_rt_ver_fails_past_id_bound` show a well-formed graph with 2^34 + 1 nodes that the new code refuses on load (a deliberate limit; see Bugs found).
+
 The leaves are proven separately:
 
-- `decOne_encode`: every scalar property value comes back as itself, with the bytes after it untouched. That covers null, bool, int, float (bit for bit), string (including interned strings), point, datetime, date, time and duration;
+- `decOne_encode`: every scalar property value comes back as itself, with the bytes after it untouched. That covers null, bool, int, float (bit for bit), string (an interned string is never empty: `string_pool::intern` leaves `""` unpooled, so it is written and read back as a plain string), point, datetime, date, time and duration;
 - `roaring_roundtrip`: the deleted-id bitmap round-trips;
 - `stripNul_nulTerm`: NUL-terminated strings round-trip.
 
@@ -34,7 +36,7 @@ The leaves are proven separately:
 
 The decoder notices instead of inventing data. `load_encode` also proves that cutting the payload at *any* word boundary makes the decoder ask for one more word, rather than returning a smaller graph (`truncated_payload_eof`, `empty_payload_eof`).
 
-That is the decoder's own logic. The live server still crashes on one kind of truncated `GRAPH.RESTORE`, inside the Redis module API (#2537, see [Bugs found](#bugs-found)).
+That is the decoder's own logic. Since #3643 the extra read on a `GRAPH.RESTORE` payload returns `Err` instead of calling `RedisModule_LoadStringBuffer(NULL)` (#2537; redis_layer `from_slice_past_end_err`).
 
 **3. Does a graph split over several keys load correctly, whatever order Redis loads the keys in?**
 
@@ -119,7 +121,7 @@ All confirmed against live Rust and C servers (see [`../FINDINGS.md`](../FINDING
 |---|---|---|---|
 | 1 | `rust_C_unique_disagree`, `disagreement_two_sided` | The UNIQUE key is type-tagged (`format!("{v:?}")` in `build_composite_key`). `{v:1}` and `{v:1.0}`, `{v:0.0}` and `{v:-0.0}`, `{v:1}` and `{v:true}` are all admitted (C rejects); duplicate lists, points, dates and vectors are rejected (C admits). Same through `SET` and on edges | **Open** (#2774) |
 | 2 | `constraint_creation_diverges` | A consequence of 1: creating a UNIQUE constraint over data that already violates it under C's rules reports OPERATIONAL (C: FAILED) | **Open** |
-| 5 | none (the crash is inside the Redis module API) | `GRAPH.RESTORE` with a payload cut at a record boundary SIGSEGVs in `RM_LoadStringBuffer`; a cut inside a record errors cleanly. C crashes on both | **Open** (#2537; external PR #3167) |
+| 6 | `load_encode_fails_past_id_bound`, `key_rt_ver_fails_past_id_bound` | `check_header` (#3643) refuses a graph with more than 2^34 node ids (or edge ids) on load: `GRAPH.COPY`, `GRAPH.RESTORE` of its `DUMP` and an RDB reload of such a graph fail with "node counts … are out of range (limit 17179869184)". Deliberate ("beyond any graph that fits in memory"); model only | **Open**, by design, not reproduced |
 
 Recorded but not bugs:
 
@@ -147,6 +149,7 @@ Recorded but not bugs:
 | `Persist/MultiLoad.lean`, `MultiLoad2.lean`, `MultiLoad3.lean` | The parts of `multi_load` |
 | `Persist/MultiDb.lean` | `DECODE_STATE` keyed by `(db, graph name)` (`multi_load_db`) |
 | `Persist/Indexes.lean` | `rebuild_indexes` |
+| `Persist/IdBound.lean` | `check_header`'s 2^34 cap: the checked decoders, `load_encode_checked`, `key_rt_ver_checked` and the counterexamples |
 | `RedisType.lean` | Imports the `RedisType/` modules |
 | `RedisType/AuxData.lean` | Aux fields (UDF libraries), persistence events, the fork hook, `graphmeta` stubs |
 | `RedisType/Uuid.lean` | `uuid_v4` and virtual-key names |
@@ -154,18 +157,20 @@ Recorded but not bugs:
 | `RedisType/VKeys.lean` | Virtual keys on save (`create_virtual_keys`, `create_graph_virtual_keys`), `graph_rdb_save`, `save_key_slice` |
 | `RedisType/Sweep.lean` | `scan_keys_by_type` and the stale-key sweeps |
 | `RedisType/Load.lean` | `graph_rdb_load`, placeholders, `finalize_pending_graphs`, `CACHE_SIZE` on load |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 The project has no Lake dependencies.
 
 ## Coverage
 
-`COVERAGE.tsv` has 68 rows: `redis_type.rs` (32), `graphblas/serialization.rs` (16), the decoder (9), the encoder (7), `graph.rs` (4).
+The project has 81 coverage rows: `redis_type.rs` (32), `graphblas/serialization.rs` (21), the decoder (17, with `validate.rs`), the encoder (7), `graph.rs` (4).
 
 | Bucket | Rows |
 |---|---|
-| PROVEN | 58 |
+| PROVEN | 57 |
+| CONDITIONAL | 4 |
 | AXIOMATISED | 10 |
+| NOT COVERED | 10 |
 
 - **AXIOMATISED:** the eight `BufferedWriter`/`BufferedReader` word methods (`write_unsigned` … `read_buffer`), taken as inverse to each other; `io_db` (`RedisModule_GetDbIdFromIO`); `delete_key` (Redis module API; `key_holds_graph` is PROVEN in redis_layer, `Telemetry.keyHolds`).
 - **Not rows of this ledger:** the `MvccGraph` functions (`new`, `from_graph`, `read`, `fork`, `commit`, `is_stale`, `prepare`, `publish`, `drop`) are PROVEN rows of [`../versioned_matrix`](../versioned_matrix); this project's `Mvcc.lean` models the load-publish and fork-commit entry points sequentially, which excludes races between writers; those are covered by [`../search_concurrency`](../search_concurrency). `bash proofs/coverage.sh` counts each function once, in its best bucket.
@@ -173,7 +178,7 @@ The project has no Lake dependencies.
 ## What the model does not cover
 
 - **GraphBLAS matrix and tensor (de)serialisation** and RediSearch index creation are trusted (hypotheses or AXIOMATISED).
-- **List and vector property values** are checked by evaluating round trips on nested samples (`#guard_msgs`), not proven; the decoder proof (`decV`) covers scalars. The nesting cap is proven in `value_math` (`stored_roundtrip`).
+- **List and vector property values** are checked by evaluating round trips on nested samples (`#guard_msgs`), not proven; the decoder proof (`decV`) covers scalars. The model's `Val.decode` refuses array nesting beyond `MAX_VALUE_NESTING` = 4096 and reads a vector as one BYTES word (`dim as u32`, then the f32 components, little-endian; the buffer must be exactly `4 + 4 * dim` bytes), pinned by `#guard`s and `encode_vector_one_bytes_word`. The nesting cap is proven in `value_math` (`stored_roundtrip`).
 - **Floats** are bit patterns; no IEEE reasoning is needed or done.
 - **`MvccGraph` concurrency** is not modelled.
 - **Hostile or malformed RDB payloads** beyond truncation were not attempted.
@@ -190,7 +195,7 @@ bash proofs/coverage.sh                  # repo-wide coverage report
 
 **When you change `src/serializers/encoder/mod.rs`, `src/serializers/decoder/mod.rs`, `src/redis_type.rs`, `graphblas/serialization.rs`, `AttributeStore::encode_with_range`/`decode_with_count`, the value codec in `value.rs`, or `build_composite_key`:**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model to match.
 3. Re-run the build.
 

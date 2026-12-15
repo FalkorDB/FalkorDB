@@ -121,7 +121,7 @@ unlisted=$(awk '/^TOTAL over all/ { print $(NF-3) }' ../out/coverage.log)
 unmatched=$(sed -nE 's/.* ([0-9]+) rows unmatched.*/\1/p' ../out/coverage.log)
 badb=$(sed -nE 's/.* ([0-9]+) bad buckets.*/\1/p' ../out/coverage.log)
 # Same report lines as lean-proofs.yml's coverage gate.
-untracked=$(grep -cE '^(projects without COVERAGE\.tsv|TEST-ONLY rows on fns the scanner sees as production code)' ../out/coverage.log || true)
+untracked=$(grep -cE '^TEST-ONLY rows on fns the scanner sees as production code' ../out/coverage.log || true)
 if [[ "${unlisted:-}" != 0 || "${unmatched:-}" != 0 || "${badb:-}" != 0 || "$untracked" != 0 ]]; then cov=fail; fi
 [[ "$cov" == fail ]] && ok=fail
 {
