@@ -14,6 +14,7 @@
 
 pub mod backends;
 pub mod maintenance;
+pub mod paged;
 pub mod buffered;
 pub mod query;
 pub mod reader;

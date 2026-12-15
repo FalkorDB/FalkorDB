@@ -809,7 +809,7 @@ impl<B: Backend> Version<B> {
                     ContainerData::Sealed(segment) if df_array => {
                         let dictionary = &self.dictionary;
                         segment.for_each_doc_term(slot, |term| old_ids.push(dictionary.id(term).expect("a held term has an id")));
-                        tokens = segment.rows()[slot as usize].tokens;
+                        tokens = segment.row(slot as usize).tokens;
                     }
                     ContainerData::Frozen(head) => {
                         let old = head.forward.get(slot).expect("frozen document has a record");
@@ -820,7 +820,7 @@ impl<B: Backend> Version<B> {
                     }
                     ContainerData::Sealed(segment) => {
                         segment.for_each_doc_term(slot, |term| bump_delta(&mut self.head.df_delta, term, -1));
-                        tokens = segment.rows()[slot as usize].tokens;
+                        tokens = segment.row(slot as usize).tokens;
                     }
                 }
                 prof_since(PH_TERMS_DEC, &mut clock);
@@ -937,7 +937,7 @@ impl<B: Backend> Version<B> {
                     }
                     ContainerData::Sealed(segment) => {
                         segment.for_each_doc_term(slot, |term| bump_delta(&mut building.head.df_delta, term, -1));
-                        tokens = segment.rows()[slot as usize].tokens;
+                        tokens = segment.row(slot as usize).tokens;
                     }
                 }
                 prof_since(PH_TERMS_DEC, &mut clock);

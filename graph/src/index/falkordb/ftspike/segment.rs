@@ -6,6 +6,7 @@ use std::collections::HashMap;
 
 use arcstr::ArcStr;
 
+use super::paged::{FlatTerm, NO_SKIPS, Paged, Part, record_written, spike_paged, touch_range};
 use super::{DeleteSet, Doc, Term};
 use crate::index::falkordb::text::spike_positions;
 
@@ -40,6 +41,8 @@ pub struct Segment {
     /// carry slots, and `doc_ids`, `doc_max` and `doc_tokens` are empty.
     rows: Box<[Row]>,
     slots: bool,
+    /// P22 ([`spike_paged`]): the same segment cut into pages; queries and writers read it.
+    paged: Option<Box<Paged>>,
 }
 
 /// P8: one document of a container, at its slot.
@@ -302,7 +305,155 @@ impl Segment {
             doc_terms: doc_terms.into(),
             slots: rows.is_some(),
             rows: rows.unwrap_or_default().into(),
+            paged: None,
         }
+        .with_pages(false)
+    }
+
+    /// P22: add the paged image, when paging is on, and count what was written.
+    fn with_pages(
+        mut self,
+        merge: bool,
+    ) -> Self {
+        if !spike_paged() {
+            return self;
+        }
+        assert!(self.blocked && self.slots, "P22 pages the blocked format with slots");
+        let paged = Paged::build(
+            (0..self.term_count()).map(|ordinal| self.flat_term(ordinal)),
+            &self.rows,
+            (0..self.rows.len()).map(|slot| {
+                let bytes = &self.doc_terms[self.doc_off[slot] as usize..self.doc_off[slot + 1] as usize];
+                (bytes.iter().filter(|&&byte| byte < 0x80).count() as u32, bytes)
+            }),
+        );
+        record_written(merge, paged.page_count(), self.heap_bytes() as u64);
+        self.paged = Some(Box::new(paged));
+        self
+    }
+
+    /// P22: one term as the paged image's builder reads it, block by block.
+    fn flat_term(
+        &self,
+        ordinal: usize,
+    ) -> FlatTerm<'_> {
+        let documents = &self.postings[self.post_off[ordinal] as usize..self.post_off[ordinal + 1] as usize];
+        let positions: &[u8] = if self.pos_off.is_empty() {
+            &[]
+        } else {
+            &self.positions[self.pos_off[ordinal] as usize..self.pos_off[ordinal + 1] as usize]
+        };
+        let skips = &self.skip[self.skip_off[ordinal] as usize..self.skip_off[ordinal + 1] as usize];
+        let blocks = if skips.is_empty() {
+            // The last document of a single block is not needed: it has no skip record.
+            vec![(documents, positions, 0)]
+        } else {
+            let (mut start, mut position_start) = (0usize, 0usize);
+            skips
+                .iter()
+                .map(|skip| {
+                    let block = (
+                        &documents[start..skip.end as usize],
+                        if positions.is_empty() { positions } else { &positions[position_start..skip.positions_end as usize] },
+                        skip.last,
+                    );
+                    start = skip.end as usize;
+                    position_start = skip.positions_end as usize;
+                    block
+                })
+                .collect()
+        };
+        FlatTerm { term: self.term(ordinal), documents: self.df[ordinal], blocks }
+    }
+
+    /// P22: the paged image reads as the flat arrays do: every term's postings, frequencies and
+    /// positions in order, cursors advanced to targets taken from the postings, every slot's
+    /// row and term list. Panics on a difference; the number of postings compared.
+    pub fn check_paged(&self) -> u64 {
+        let Some(paged) = &self.paged else {
+            return 0;
+        };
+        let mut compared = 0u64;
+        let (mut ours, mut theirs) = (Vec::new(), Vec::new());
+        for ordinal in 0..self.term_count() {
+            let term = self.term(ordinal);
+            let entry = paged.find(term).expect("the pages hold every term");
+            assert_eq!((entry.ordinal as usize, entry.documents), (ordinal, self.df[ordinal]), "entry of {term:?}");
+            assert_eq!(paged.term(entry.ordinal), term);
+            let mut flat = self.cursor_on(term, false).expect("held");
+            let mut paged_cursor = self.cursor_on(term, true).expect("held");
+            let mut documents = Vec::new();
+            loop {
+                assert_eq!(paged_cursor.doc(), flat.doc(), "{term:?}: document");
+                if flat.doc() == u64::MAX {
+                    break;
+                }
+                documents.push(flat.doc());
+                assert_eq!(paged_cursor.frequency(), flat.frequency(), "{term:?}: frequency");
+                if !self.pos_off.is_empty() {
+                    flat.positions(&mut theirs);
+                    paged_cursor.positions(&mut ours);
+                    assert_eq!(ours, theirs, "{term:?}: positions");
+                }
+                compared += 1;
+                flat.next();
+                paged_cursor.next();
+            }
+            // Advance by strides: each target a document, or one past it.
+            for stride in [3usize, 61, 300] {
+                let mut flat = self.cursor_on(term, false).expect("held");
+                let mut paged_cursor = self.cursor_on(term, true).expect("held");
+                for (step, &document) in documents.iter().enumerate().skip(1).step_by(stride) {
+                    let target = document + (step % 2) as u64;
+                    if target <= flat.doc() {
+                        continue;
+                    }
+                    assert_eq!(paged_cursor.advance(target), flat.advance(target), "{term:?}: advance to {target}");
+                    if flat.doc() == u64::MAX {
+                        break;
+                    }
+                    if !self.pos_off.is_empty() {
+                        flat.positions(&mut theirs);
+                        paged_cursor.positions(&mut ours);
+                        assert_eq!(ours, theirs, "{term:?}: positions after an advance");
+                    }
+                }
+            }
+        }
+        for slot in 0..self.rows.len() {
+            let (row, paged_row) = (self.rows[slot], paged.row(slot));
+            assert_eq!((row.entity, row.maximum_frequency, row.tokens), (paged_row.entity, paged_row.maximum_frequency, paged_row.tokens), "row {slot}");
+            let (mut flat_terms, mut paged_terms) = (Vec::new(), Vec::new());
+            let (mut at, end) = (self.doc_off[slot] as usize, self.doc_off[slot + 1] as usize);
+            let mut ordinal = 0u64;
+            while at < end {
+                ordinal += get_varint(&self.doc_terms, &mut at);
+                flat_terms.push(self.term(ordinal as usize).to_owned());
+            }
+            paged.for_each_doc_term(slot, |term| paged_terms.push(term.to_owned()));
+            assert_eq!(paged_terms, flat_terms, "term list of slot {slot}");
+        }
+        compared
+    }
+
+    /// The paged image, when the segment has one.
+    pub fn paged(&self) -> Option<&Paged> {
+        self.paged.as_deref()
+    }
+
+    /// P22: the row of `slot`, through the pages when there are some.
+    #[inline]
+    pub fn row(
+        &self,
+        slot: usize,
+    ) -> &Row {
+        if let Some(paged) = &self.paged {
+            return paged.row(slot);
+        }
+        let row = &self.rows[slot];
+        let address = row as *const Row as usize;
+        touch_range(Part::FlatRows, 0, address..address + std::mem::size_of::<Row>());
+        row
     }
 
     /// Where document `id` sits in the per-document arrays: the id itself when ids are slots.
@@ -323,7 +474,7 @@ impl Segment {
         &self,
         slot: usize,
     ) -> u32 {
-        if self.slots { self.rows[slot].maximum_frequency } else { self.doc_max[slot] }
+        if self.slots { self.row(slot).maximum_frequency } else { self.doc_max[slot] }
     }
 
     /// P8: the document table.
@@ -394,6 +545,12 @@ impl Segment {
         let (mut lo, mut hi) = (0, self.term_count());
         while lo < hi {
             let mid = (lo + hi) / 2;
+            if super::paged::counting() {
+                let offsets = self.term_off.as_ptr() as usize + mid * 4;
+                touch_range(Part::FlatDictionary, 0, offsets..offsets + 8);
+                let bytes = self.term_bytes.as_ptr() as usize + self.term_off[mid] as usize;
+                touch_range(Part::FlatDictionary, 0, bytes..bytes + self.term(mid).len().max(1));
+            }
             match self.term(mid).cmp(term) {
                 std::cmp::Ordering::Less => lo = mid + 1,
                 std::cmp::Ordering::Greater => hi = mid,
@@ -416,6 +573,9 @@ impl Segment {
         let Some(d) = self.slot_of(id) else {
             return;
         };
+        if let Some(paged) = &self.paged {
+            return paged.for_each_doc_term(d, f);
+        }
         let (mut at, end) = (self.doc_off[d] as usize, self.doc_off[d + 1] as usize);
         let mut o = 0u64;
         while at < end {
@@ -474,7 +634,8 @@ impl Segment {
     ) -> Option<(u32, u32)> {
         let slot = self.slot_of(id)?;
         if self.slots {
-            return Some((self.rows[slot].maximum_frequency, self.rows[slot].tokens));
+            let row = self.row(slot);
+            return Some((row.maximum_frequency, row.tokens));
         }
         Some((self.doc_max[slot], self.doc_tokens[slot]))
     }
@@ -672,7 +833,9 @@ impl Segment {
             doc_terms: doc_terms.into(),
             rows: rows.into(),
             slots,
-        };
+            paged: None,
+        }
+        .with_pages(true);
         (Some(merged), renumbering)
     }
 
@@ -793,9 +956,11 @@ impl Segment {
 /// One term's postings in a blocked segment, read forward. [`Self::advance`] passes whole blocks
 /// by their last document without decoding them; positions are only touched when asked for.
 pub struct SegmentCursor<'s> {
-    documents: &'s [u8],
-    positions: &'s [u8],
-    skips: &'s [Skip],
+    source: Source<'s>,
+    /// The bytes the current block's positions are in, and where its first posting's start.
+    block_positions: &'s [u8],
+    /// P22: the positions page of the current block, counted when positions are read.
+    positions_page: u32,
     /// The block decoded into `ids` and `frequencies`.
     block: usize,
     ids: [u64; BLOCK],
@@ -806,6 +971,22 @@ pub struct SegmentCursor<'s> {
     position_at: usize,
     position_index: usize,
     exhausted: bool,
+}
+
+/// Where a cursor's blocks are: today's arrays, or P22's pages.
+enum Source<'s> {
+    Flat {
+        documents: &'s [u8],
+        positions: &'s [u8],
+        skips: &'s [Skip],
+    },
+    Paged {
+        paged: &'s Paged,
+        documents: u32,
+        postings: (u32, u16),
+        positions: (u32, u16),
+        skips: u32,
+    },
 }
 
 impl Segment {
@@ -828,16 +1009,41 @@ impl Segment {
         &self,
         term: &str,
     ) -> Option<SegmentCursor<'_>> {
+        self.cursor_on(term, true)
+    }
+
+    /// [`Self::cursor`], on the pages when `pages` and there are some, else on the flat arrays.
+    fn cursor_on(
+        &self,
+        term: &str,
+        pages: bool,
+    ) -> Option<SegmentCursor<'_>> {
         assert!(self.blocked, "a cursor reads the blocked format");
-        let ordinal = self.find_term(term)?;
+        let source = if let Some(paged) = self.paged.as_deref().filter(|_| pages) {
+            let entry = paged.find(term)?;
+            Source::Paged {
+                paged,
+                documents: entry.documents,
+                postings: entry.postings,
+                positions: entry.positions,
+                skips: entry.skips,
+            }
+        } else {
+            let ordinal = self.find_term(term)?;
+            Source::Flat {
+                documents: &self.postings[self.post_off[ordinal] as usize..self.post_off[ordinal + 1] as usize],
+                positions: if self.pos_off.is_empty() {
+                    &[]
+                } else {
+                    &self.positions[self.pos_off[ordinal] as usize..self.pos_off[ordinal + 1] as usize]
+                },
+                skips: &self.skip[self.skip_off[ordinal] as usize..self.skip_off[ordinal + 1] as usize],
+            }
+        };
         let mut cursor = SegmentCursor {
-            documents: &self.postings[self.post_off[ordinal] as usize..self.post_off[ordinal + 1] as usize],
-            positions: if self.pos_off.is_empty() {
-                &[]
-            } else {
-                &self.positions[self.pos_off[ordinal] as usize..self.pos_off[ordinal + 1] as usize]
-            },
-            skips: &self.skip[self.skip_off[ordinal] as usize..self.skip_off[ordinal + 1] as usize],
+            source,
+            block_positions: &[],
+            positions_page: 0,
             block: 0,
             ids: [0; BLOCK],
             frequencies: [0; BLOCK],
@@ -859,7 +1065,7 @@ impl Segment {
     ) {
         if self.slots {
             for hit in hits {
-                hit.1 /= f64::from(self.rows[hit.0 as usize].maximum_frequency.max(1));
+                hit.1 /= f64::from(self.row(hit.0 as usize).maximum_frequency.max(1));
             }
             return;
         }
@@ -888,32 +1094,86 @@ impl Segment {
 }
 
 impl SegmentCursor<'_> {
+    /// Blocks with a skip entry: 0 for a term of one block.
+    fn skip_count(&self) -> usize {
+        match &self.source {
+            Source::Flat { skips, .. } => skips.len(),
+            Source::Paged { documents, skips, .. } => {
+                if *skips == NO_SKIPS {
+                    0
+                } else {
+                    (*documents as usize).div_ceil(BLOCK)
+                }
+            }
+        }
+    }
+
+    /// The last document of block `block`, which has a skip entry.
+    fn block_last(
+        &self,
+        block: usize,
+    ) -> u64 {
+        match &self.source {
+            Source::Flat { skips, .. } => {
+                let address = &skips[block] as *const Skip as usize;
+                touch_range(Part::FlatSkips, 0, address..address + std::mem::size_of::<Skip>());
+                skips[block].last
+            }
+            Source::Paged { paged, skips, .. } => u64::from(paged.skip(skips + block as u32).last),
+        }
+    }
+
     fn load(
         &mut self,
         block: usize,
     ) {
-        let (mut at, mut id, position_start) = if block == 0 {
-            (0, 0, 0)
-        } else {
-            let before = self.skips[block - 1];
-            (before.end as usize, before.last, before.positions_end as usize)
+        let len = match self.source {
+            Source::Flat { documents, positions, skips } => {
+                let (mut at, mut id, position_start) = if block == 0 {
+                    (0, 0, 0)
+                } else {
+                    let before = skips[block - 1];
+                    (before.end as usize, before.last, before.positions_end as usize)
+                };
+                let end = if skips.is_empty() { documents.len() } else { skips[block].end as usize };
+                let base = documents.as_ptr() as usize;
+                touch_range(Part::FlatPostings, 0, base + at..base + end);
+                let mut len = 0;
+                while at < end {
+                    id += get_varint(documents, &mut at);
+                    self.ids[len] = id;
+                    self.frequencies[len] = get_varint(documents, &mut at) as u32;
+                    len += 1;
+                }
+                self.block_positions = positions;
+                self.position_at = position_start;
+                len
+            }
+            Source::Paged { paged, documents, postings, positions, skips } => {
+                let (page, offset, position_page, position_offset, mut id) = if block == 0 {
+                    (postings.0, postings.1, positions.0, positions.1, 0)
+                } else {
+                    let here = paged.skip(skips + block as u32);
+                    let before = paged.skip(skips + block as u32 - 1);
+                    (here.postings_page, here.postings_offset, here.positions_page, here.positions_offset, u64::from(before.last))
+                };
+                let bytes = paged.postings_page(page);
+                let len = (documents as usize - block * BLOCK).min(BLOCK);
+                let mut at = usize::from(offset);
+                for slot in 0..len {
+                    id += get_varint(bytes, &mut at);
+                    self.ids[slot] = id;
+                    self.frequencies[slot] = get_varint(bytes, &mut at) as u32;
+                }
+                self.positions_page = position_page;
+                self.block_positions = &[];
+                self.position_at = usize::from(position_offset);
+                len
+            }
         };
-        let end = if self.skips.is_empty() {
-            self.documents.len()
-        } else {
-            self.skips[block].end as usize
-        };
-        let mut len = 0;
-        while at < end {
-            id += get_varint(self.documents, &mut at);
-            self.ids[len] = id;
-            self.frequencies[len] = get_varint(self.documents, &mut at) as u32;
-            len += 1;
-        }
         self.block = block;
         self.len = len;
         self.at = 0;
-        self.position_at = position_start;
         self.position_index = 0;
     }
 
@@ -937,12 +1197,22 @@ impl SegmentCursor<'_> {
         if self.ids[self.len - 1] < target {
             // Past this block: the first later block whose last document reaches the target.
             let later = self.block + 1;
-            if later >= self.skips.len() {
+            let count = self.skip_count();
+            if later >= count {
                 self.exhausted = true;
                 return u64::MAX;
             }
-            let found = later + self.skips[later..].partition_point(|skip| skip.last < target);
-            if found >= self.skips.len() {
+            let (mut low, mut high) = (later, count);
+            while low < high {
+                let middle = (low + high) / 2;
+                if self.block_last(middle) < target {
+                    low = middle + 1;
+                } else {
+                    high = middle;
+                }
+            }
+            let found = low;
+            if found >= count {
                 self.exhausted = true;
                 return u64::MAX;
             }
@@ -962,7 +1232,7 @@ impl SegmentCursor<'_> {
             self.at += 1;
             return self.ids[self.at];
         }
-        if self.block + 1 < self.skips.len() {
+        if self.block + 1 < self.skip_count() {
             self.load(self.block + 1);
             return self.ids[0];
         }
@@ -976,9 +1246,15 @@ impl SegmentCursor<'_> {
         out: &mut Vec<u32>,
     ) {
         out.clear();
+        if let Source::Paged { paged, .. } = self.source {
+            if self.block_positions.is_empty() {
+                self.block_positions = paged.positions_page(self.positions_page);
+            }
+        }
+        let positions = self.block_positions;
         while self.position_index < self.at {
             for _ in 0..self.frequencies[self.position_index] {
-                while self.positions[self.position_at] >= 0x80 {
+                while positions[self.position_at] >= 0x80 {
                     self.position_at += 1;
                 }
                 self.position_at += 1;
@@ -986,9 +1262,13 @@ impl SegmentCursor<'_> {
             self.position_index += 1;
         }
         let mut at = self.position_at;
+        if let Source::Flat { .. } = self.source {
+            let base = positions.as_ptr() as usize;
+            touch_range(Part::FlatPositions, 0, base + self.position_at..base + self.position_at + 1);
+        }
         let mut position = 0u32;
         for _ in 0..self.frequencies[self.at] {
-            position += get_varint(self.positions, &mut at) as u32;
+            position += get_varint(positions, &mut at) as u32;
             out.push(position);
         }
     }

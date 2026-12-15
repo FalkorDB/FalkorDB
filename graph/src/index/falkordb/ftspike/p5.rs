@@ -2352,6 +2352,14 @@ fn ftp16_agree() {
         most_pending_seen = most_pending_seen.max(segment_version.pending.len());
         most_buffered_pending_seen = most_buffered_pending_seen.max(buffered_version.pending.len());
         segment_version.check_slots();
+        if super::paged::spike_paged() {
+            for container in segment_version.containers.iter() {
+                if let super::maintenance::ContainerData::Sealed(segment) = &container.data {
+                    assert!(segment.paged().is_some(), "a sealed segment without pages");
+                    PAGED_POSTINGS_CHECKED.fetch_add(segment.check_paged(), Ordering::Relaxed);
+                }
+            }
+        }
         assert_eq!(segment_version.live_documents, live, "segments: live documents");
         assert_eq!(buffered_version.live_documents(), live, "buffered: live documents");
         let tree_index = tree.published.load_full();
@@ -2418,6 +2426,12 @@ fn ftp16_agree() {
         "P16AGREE {commits} writer commits, each followed by a check (and one at rest after each phase): {} queries per check; {hits_compared} hits identical to the scan on both sides; {scores_compared} scores identical to the plain tree's; {keys_compared} document frequencies identical to the plain tree's; the segment store's slot table consistent at every check; most private heads seen at a check: segments {most_pending_seen}, buffered {most_buffered_pending_seen}",
         queries.len()
     );
+    if super::paged::spike_paged() {
+        println!(
+            "P22AGREE every sealed segment at every check read the same through its pages as through its flat arrays: {} postings (documents, frequencies, positions; cursors walked and advanced), every row and term list",
+            PAGED_POSTINGS_CHECKED.load(Ordering::Relaxed)
+        );
+    }
     println!("P16AGREE {}: {}", segments.name(), segment_fold_summary());
     println!("P16AGREE {}: {}", buffered.name(), fold_summary(&buffered.store));
     println!("P16AGREE {} {}; {} {}", segments.name(), segments.state(), buffered.name(), buffered.state());
@@ -3771,6 +3785,10 @@ fn ftp5_measure() {
     }
     p19_sides(segments.as_ref(), buffered.as_ref());
     run.digests(&queries, "base");
+    if env_u64("FTP_P22", 0) == 1 {
+        p22_measure(&run, &mut workload, &queries, rounds, ops, batches, documents as u64, segments.as_ref(), buffered.as_ref());
+        return;
+    }
     if env_u64("FTP_P15", 0) == 1 {
         // P15: the single-document write phases only, each on a thread named after it so an
         // outside sampler can tell them apart; then the digests, which every side must share.
@@ -4281,6 +4299,8 @@ fn p13_switches() {
     super::buffered::spike_set_private_heads(env_u64("FTP_PRIVATE_HEADS", 0));
     super::maintenance::spike_set_private_heads(env_u64("FTP_PRIVATE_HEADS", 0));
     super::maintenance::FOLD_PAUSE_MICROSECONDS.store(env_u64("FTP_FOLD_PAUSE_MICROSECONDS", 0), Ordering::Relaxed);
+    // P22: segments cut into pages, read through them.
+    super::paged::spike_set_paged(env_u64("FTP_PAGED", 0) == 1);
 }
 
 fn bounded_merge_summary(store: &super::buffered::BufStore) -> String {
@@ -4291,6 +4311,9 @@ fn bounded_merge_summary(store: &super::buffered::BufStore) -> String {
         store.most_heads_left.load(Ordering::Relaxed)
     )
 }
+
+/// P22: postings `ftp16_agree` compared between a segment's pages and its flat arrays.
+static PAGED_POSTINGS_CHECKED: AtomicU64 = AtomicU64::new(0);
 
 /// P13: times `ftp6_agree` compared a limit by score with scored hits read from another version.
 static TOP_RACES: AtomicU64 = AtomicU64::new(0);
@@ -4305,6 +4328,7 @@ fn p13_switches_off() {
     super::buffered::spike_set_private_heads(0);
     super::maintenance::spike_set_private_heads(0);
     super::maintenance::FOLD_PAUSE_MICROSECONDS.store(0, Ordering::Relaxed);
+    super::paged::spike_set_paged(false);
 }
 
 /// P16: the folder's line for the side that ran, when private heads are on.
@@ -4430,4 +4454,216 @@ fn map_cap_from_environment() {
         Ok(other) => panic!("FTP_MAP_CAP_ACTION={other}: lock or gate"),
     });
     spike_set_map_catch_up_delay(env_u64("FTP_MAP_CATCH_UP_DELAY_NANOSECONDS", 0));
+}
+
+// ---- spike P22: page-friendly layouts, resident ------------------------------------------------
+
+/// P22: after the ingest, the layout's space by part, the pages each query shape touches, the
+/// pages the ingest wrote; then queries at rest, then writes with what they wrote.
+#[allow(clippy::too_many_arguments)]
+fn p22_measure(
+    run: &Run<'_>,
+    workload: &mut Workload<'_>,
+    queries: &[QuerySpec],
+    rounds: usize,
+    ops: usize,
+    batches: usize,
+    commits: u64,
+    segments: Option<&SegmentSide>,
+    buffered: Option<&BufferedSide>,
+) {
+    let name = run.side.name();
+    if let Some(segments) = segments {
+        p22_space(segments);
+    }
+    p22_written(&name, "ingest-x1", commits, [0; 6], 0, segments, buffered);
+    p22_pages(run.side, queries);
+    run.query_phase(queries, "at-rest", rounds, 1, None);
+    for (label, kind, count, size) in [
+        ("update-x1", Kind::Update, ops, 1),
+        ("create-x100", Kind::Create, batches, 100),
+    ] {
+        let before = super::paged::written();
+        let events_before = buffered.map_or(0, |side| side.events.lock().unwrap().len());
+        run.write_phase(workload, label, kind, count, size);
+        if let Some(buffered) = buffered {
+            buffered.store.flush();
+        }
+        if let Some(segments) = segments {
+            segments.rest();
+        }
+        p22_written(&name, label, count as u64, before, events_before, segments, buffered);
+    }
+    if let Some(segments) = segments {
+        p22_space(segments);
+    }
+    println!("P5 side={name} done: {}", run.side.state());
+}
+
+/// P22: the paged image against today's arrays, by part, over the sealed segments.
+fn p22_space(segments: &SegmentSide) {
+    let version = segments.store.snapshot();
+    let live = version.live_documents.max(1) as f64;
+    let (mut flat, mut paged): (BTreeMap<&'static str, usize>, BTreeMap<&'static str, (usize, usize)>) = Default::default();
+    let (mut resident, mut count, mut pages) = (0usize, 0usize, 0u64);
+    for container in version.containers.iter() {
+        let super::maintenance::ContainerData::Sealed(segment) = &container.data else {
+            continue;
+        };
+        count += 1;
+        for (part, bytes) in segment.term_section().into_iter().chain(segment.document_section()) {
+            *flat.entry(part).or_default() += bytes;
+        }
+        if let Some(image) = segment.paged() {
+            for (part, bytes, used) in image.parts() {
+                let entry = paged.entry(part).or_default();
+                entry.0 += bytes;
+                entry.1 += used;
+            }
+            resident += image.resident_bytes();
+            pages += image.page_count();
+        }
+    }
+    let flat_total: usize = flat.values().sum();
+    println!(
+        "P22SPACE side={} {count} sealed segments, {} live documents; today's arrays {:.1} B/doc in all: {}",
+        segments.name(),
+        version.live_documents,
+        flat_total as f64 / live,
+        flat.iter().map(|(part, bytes)| format!("{part} {:.1}", *bytes as f64 / live)).collect::<Vec<_>>().join("; ")
+    );
+    if paged.is_empty() {
+        return;
+    }
+    let paged_total: usize = paged.values().map(|(bytes, _)| bytes).sum();
+    println!(
+        "P22SPACE side={} paged image {:.1} B/doc in all ({pages} pages of 4 KiB), resident beside it (dictionary index, page tables) {:.1} B/doc: {}",
+        segments.name(),
+        paged_total as f64 / live,
+        resident as f64 / live,
+        paged
+            .iter()
+            .map(|(part, (bytes, used))| format!(
+                "{part} {:.1} (used {:.1}, padding {:.1}%)",
+                *bytes as f64 / live,
+                *used as f64 / live,
+                100.0 * (*bytes - (*used).min(*bytes)) as f64 / (*bytes).max(1) as f64
+            ))
+            .collect::<Vec<_>>()
+            .join("; ")
+    );
+}
+
+/// P22: what a phase wrote: segment pages per seal and per merge (and today's bytes), tree leaves
+/// and branches per merge; each also per commit.
+fn p22_written(
+    name: &str,
+    label: &str,
+    commits: u64,
+    before: [u64; 6],
+    events_before: usize,
+    segments: Option<&SegmentSide>,
+    buffered: Option<&BufferedSide>,
+) {
+    let commits = commits.max(1) as f64;
+    if segments.is_some() {
+        let now = super::paged::written();
+        let delta: [u64; 6] = std::array::from_fn(|at| now[at] - before[at]);
+        let pages = super::paged::spike_paged();
+        println!(
+            "P22WRITTEN side={name} {label}: {} seals wrote {} pages ({:.1} a seal) and {:.1} MB of today's format ({:.1} pages of 4 KiB a seal); {} merges wrote {} pages ({:.1} a merge) and {:.1} MB ({:.1} pages a merge); per commit {:.2} pages (today's bytes: {:.2} pages){}",
+            delta[0],
+            delta[1],
+            delta[1] as f64 / delta[0].max(1) as f64,
+            delta[2] as f64 / 1e6,
+            delta[2] as f64 / 4096.0 / delta[0].max(1) as f64,
+            delta[3],
+            delta[4],
+            delta[4] as f64 / delta[3].max(1) as f64,
+            delta[5] as f64 / 1e6,
+            delta[5] as f64 / 4096.0 / delta[3].max(1) as f64,
+            (delta[1] + delta[4]) as f64 / commits,
+            (delta[2] + delta[5]) as f64 / 4096.0 / commits,
+            if pages { "" } else { " (paging off: no pages counted)" },
+        );
+    }
+    if let Some(buffered) = buffered {
+        let events = buffered.events.lock().unwrap();
+        let list = &events[events_before..];
+        let merges = list.len().max(1) as f64;
+        let leaves: u64 = list.iter().map(|event| event.rewrote[0]).sum();
+        let bytes: u64 = list.iter().map(|event| event.rewrote[1]).sum();
+        let branches: u64 = list.iter().map(|event| event.rewrote[2]).sum();
+        let (shape_leaves, shape_bytes, _) = buffered.store.snapshot().tree.spike_shape();
+        println!(
+            "P22WRITTEN side={name} {label}: {} merges wrote {leaves} leaves ({:.1} a merge; {:.1} MB, {:.1} pages of 4 KiB a merge if packed) and {branches} branch nodes ({:.1} a merge); per commit {:.2} leaves and {:.2} branch nodes; the tree now {shape_leaves} leaves, mean {:.0} B",
+            list.len(),
+            leaves as f64 / merges,
+            bytes as f64 / 1e6,
+            bytes as f64 / 4096.0 / merges,
+            branches as f64 / merges,
+            leaves as f64 / commits,
+            branches as f64 / commits,
+            shape_bytes as f64 / shape_leaves.max(1) as f64,
+        );
+    }
+}
+
+/// P22: the distinct pages each query touches, by part, one query at a time on this thread.
+fn p22_pages(
+    side: &dyn Side,
+    queries: &[QuerySpec],
+) {
+    use super::paged::{PARTS, Part, count_start, count_take};
+    side.rest();
+    let name = side.name();
+    for (mode, mode_name) in side.modes() {
+        // (shape, part) -> pages of each query; (shape) -> totals
+        let mut by_part: BTreeMap<(usize, usize), Vec<u64>> = BTreeMap::new();
+        for query in queries {
+            let shape = SHAPES.iter().position(|s| *s == query.shape).unwrap();
+            count_start();
+            let found = side.search(query, mode);
+            let counts = count_take();
+            std::hint::black_box(found);
+            let (mut paged_total, mut flat_total) = (0u64, 0u64);
+            for (index, part) in PARTS.iter().enumerate() {
+                let pages = counts.get(part).map_or(0, |(pages, _)| *pages);
+                by_part.entry((shape, index)).or_default().push(pages);
+                if matches!(part, Part::FlatDictionary | Part::FlatPostings | Part::FlatPositions | Part::FlatSkips | Part::FlatRows) {
+                    flat_total += pages;
+                } else {
+                    paged_total += pages;
+                }
+            }
+            by_part.entry((shape, PARTS.len())).or_default().push(paged_total);
+            by_part.entry((shape, PARTS.len() + 1)).or_default().push(flat_total);
+        }
+        for (shape, shape_name) in SHAPES.iter().enumerate() {
+            let mut cells = Vec::new();
+            for index in 0..PARTS.len() + 2 {
+                let Some(values) = by_part.get_mut(&(shape, index)) else {
+                    continue;
+                };
+                if values.iter().all(|&value| value == 0) {
+                    continue;
+                }
+                values.sort_unstable();
+                let part = match index {
+                    index if index < PARTS.len() => format!("{:?}", PARTS[index]),
+                    index if index == PARTS.len() => "total".to_owned(),
+                    _ => "flat-total".to_owned(),
+                };
+                cells.push(format!(
+                    "{part} p50 {} mean {:.1} max {}",
+                    percentile(values, 0.5),
+                    values.iter().sum::<u64>() as f64 / values.len() as f64,
+                    values.last().unwrap()
+                ));
+            }
+            if !cells.is_empty() {
+                println!("P22PAGES side={name} shape={shape_name} mode=\"{mode_name}\": {}", cells.join("; "));
+            }
+        }
+    }
 }

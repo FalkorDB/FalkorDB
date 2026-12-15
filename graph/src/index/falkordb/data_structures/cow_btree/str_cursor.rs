@@ -12,6 +12,7 @@ use arcstr::ArcStr;
 use super::node::{Branch, Node};
 use super::str_leaf::{Header, RESTART_EVERY, StrLeaf, get_varint, read_group_head, restart_key};
 use super::{PageTree, StrTree};
+use crate::index::falkordb::ftspike::paged::{PAGE, Part, touch};
 
 /// A key range's ends.
 pub type StrBounds = (Bound<ArcStr>, Bound<ArcStr>);
@@ -31,6 +32,12 @@ struct PagePos {
 
 /// The docs of the tuples whose string lies between two bounds, lazily, over the snapshot the
 /// cursor was made on.
+/// SPIKE P22: count a branch the cursor passes through as one page touched.
+#[inline]
+fn spike_touch_branch<const BRANCH_MAX: usize>(branch: &Arc<Branch<StrLeaf, BRANCH_MAX>>) {
+    touch(Part::TreeBranches, Arc::as_ptr(branch) as usize, PAGE);
+}
+
 pub struct StrRange<const BRANCH_MAX: usize = 256> {
     /// The branches from the root to the current page, with the child taken in each.
     path: Vec<(Arc<Branch<StrLeaf, BRANCH_MAX>>, usize)>,
@@ -68,6 +75,7 @@ impl<const BRANCH_MAX: usize> StrRange<BRANCH_MAX> {
                         Bound::Unbounded => 0,
                     };
                     let child = branch.children[c].clone();
+                    spike_touch_branch(&branch);
                     it.path.push((branch, c));
                     node = child;
                 }
@@ -101,6 +109,8 @@ impl<const BRANCH_MAX: usize> StrRange<BRANCH_MAX> {
         &mut self,
         page: StrLeaf,
     ) {
+        // SPIKE P22: count the leaf as pages touched (its bytes, rounded up to 4 KiB pages).
+        touch(Part::TreeLeaves, page.blob.as_ptr() as usize, page.blob.len());
         let h = Header::read(&page.blob);
         // Keep the string buffer: a seeking reader enters many pages.
         let mut key = std::mem::take(&mut self.at.key);
@@ -156,6 +166,7 @@ impl<const BRANCH_MAX: usize> StrRange<BRANCH_MAX> {
         while let Some((branch, c)) = self.path.pop() {
             if c + 1 < branch.children.len() {
                 let mut node = branch.children[c + 1].clone();
+                spike_touch_branch(&branch);
                 self.path.push((branch, c + 1));
                 loop {
                     match node {
@@ -165,6 +176,7 @@ impl<const BRANCH_MAX: usize> StrRange<BRANCH_MAX> {
                         }
                         Node::Branch(b) => {
                             let first = b.children[0].clone();
+                            spike_touch_branch(&b);
                             self.path.push((b, 0));
                             node = first;
                         }
@@ -294,6 +306,7 @@ impl<const BRANCH_MAX: usize> StrRange<BRANCH_MAX> {
                         Node::Branch(branch) => {
                             let c = child_for(&branch);
                             let child = branch.children[c].clone();
+                            spike_touch_branch(&branch);
                             self.path.push((branch, c));
                             node = child;
                         }

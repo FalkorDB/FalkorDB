@@ -380,7 +380,7 @@ impl Place for SegmentPlace<'_> {
         id: u64,
     ) -> u32 {
         if spike_slots() {
-            return self.segment.rows()[id as usize].tokens;
+            return self.segment.row(id as usize).tokens;
         }
         self.segment.document_statistics(id).map_or(0, |(_, tokens)| tokens)
     }
@@ -397,11 +397,10 @@ impl Place for SegmentPlace<'_> {
             return false;
         }
         // One read of the document's row gives both the norm and the entity.
-        let rows = self.segment.rows();
         let (norm, entity) =
             (scored && !spike_bm25() && !pricing(PRICE_NO_NORM), !pricing(PRICE_NO_ENTITY));
         for hit in hits {
-            let row = &rows[hit.0 as usize];
+            let row = self.segment.row(hit.0 as usize);
             if norm {
                 hit.1 /= f64::from(row.maximum_frequency.max(1));
             }
@@ -1335,9 +1334,8 @@ fn search_slots<B: Backend>(
                     &mut out,
                 );
                 if entity && !closed {
-                    let rows = segment.rows();
                     for hit in &mut out[start..] {
-                        hit.0 = rows[hit.0 as usize].entity;
+                        hit.0 = segment.row(hit.0 as usize).entity;
                     }
                 }
             }
