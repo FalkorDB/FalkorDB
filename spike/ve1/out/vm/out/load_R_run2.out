@@ -1,0 +1,4 @@
+{"arm": "R", "t": "11:54:24", "run": "2", "phase": "mem", "tag": "empty", "rss": 29511680, "rss_mib": 28.1, "settle_s": 20, "settled": true, "used_memory": 3067184, "allocator_allocated": 10891328, "allocator_resident": 25493504, "mem_allocator": "jemalloc-5.3.0", "loadavg": [0.23, 0.65, 1.12]}
+{"arm": "R", "t": "12:12:34", "run": "2", "phase": "load", "writes": 1000, "secs": 1089.7, "p50_ms": 1135.8, "p99_ms": 1338.9, "max_ms": 1371.6, "one_graph": true, "one_graph_after_s": 0.0, "cpu_s": 1097.5, "killed": false, "loadavg": [1.03, 1.47, 2.21], "rss_peak_mib": 2880.2}
+{"arm": "R", "t": "12:12:34", "run": "2", "phase": "count", "count": 1000000}
+{"arm": "R", "t": "12:13:10", "run": "2", "phase": "mem", "tag": "loaded", "rss": 2696482816, "rss_mib": 2571.6, "settle_s": 36, "settled": true, "used_memory": 2397093432, "allocator_allocated": 2446419080, "allocator_resident": 2800484352, "mem_allocator": "jemalloc-5.3.0", "loadavg": [0.57, 1.31, 2.12]}
