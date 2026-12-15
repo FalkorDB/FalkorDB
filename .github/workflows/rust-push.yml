@@ -300,8 +300,7 @@ jobs:
   # file copies the LCOV coverage-flow above uploaded (.auryn/tests.toml), so
   # every push records every file (run-all-above 0). A file whose coverage job
   # failed has none and is recorded as failed, which pull requests then run.
-  # Pinned as in rust-pr.yml; until Auryn 1.4.0 is released this job fails at
-  # the install, and pull requests keep running every flow file.
+  # Pinned as in rust-pr.yml.
   auryn-record:
     needs: [coverage-flow]
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.coverage-flow.result != 'skipped' }}
@@ -322,7 +321,7 @@ jobs:
           path: ${{ runner.temp }}/flow-lcov
           merge-multiple: true
       - name: Record the coverage
-        uses: FalkorDB/auryn-test-impact@53ac23b47c77a9a8e0f3f7fe0a9c4d613235e308 # v1.1.0
+        uses: FalkorDB/auryn-test-impact@8db159049833effe8aa233db093a560571b1ec43 # v1.1.0
         env:
           FLOW_LCOV_DIR: ${{ runner.temp }}/flow-lcov
         with:

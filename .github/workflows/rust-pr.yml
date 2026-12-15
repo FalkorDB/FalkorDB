@@ -343,10 +343,8 @@ jobs:
             echo "Every flow test: $(echo "$hit" | tr '\n' ' ')changed."
           fi
 
-      # The pin is the head of FalkorDB/auryn-test-impact#2, which becomes
-      # v1.1.0; it needs Auryn 1.4.0 (flow files as tests, FalkorDB/Auryn#1057).
-      # Until both are released the install fails here, and the run falls back
-      # to every file.
+      # Auryn 1.4.0 runs flow files as tests (FalkorDB/Auryn#1057). If this step
+      # fails, the run falls back to every file.
       #
       # run-all-above: never by count. Auryn also lists tests it finds in the
       # code but no runner here records (bench/ pytest, Rust unit tests), so
@@ -356,7 +354,7 @@ jobs:
         id: auryn
         if: ${{ steps.paths.outputs.all != 'true' }}
         continue-on-error: true
-        uses: FalkorDB/auryn-test-impact@53ac23b47c77a9a8e0f3f7fe0a9c4d613235e308 # v1.1.0
+        uses: FalkorDB/auryn-test-impact@8db159049833effe8aa233db093a560571b1ec43 # v1.1.0
         with:
           auryn-version: "1.4.0"
           runners: flow
