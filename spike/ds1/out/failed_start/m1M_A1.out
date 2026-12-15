@@ -1,0 +1,13 @@
+Traceback (most recent call last):
+  File "/Users/dvirdukhan/Code/worktrees/FalkorDB/vector-merge-mem/FalkorDB/spike/ds1/ds1.py", line 242, in <module>
+    cmd_run(sys.argv[2], int(sys.argv[3]), sys.argv[4])
+    ~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/dvirdukhan/Code/worktrees/FalkorDB/vector-merge-mem/FalkorDB/spike/ds1/ds1.py", line 193, in cmd_run
+    unwind(c, B, np.arange(nmain), 1000)
+    ~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/dvirdukhan/Code/worktrees/FalkorDB/vector-merge-mem/FalkorDB/spike/ds1/ds1.py", line 97, in unwind
+    rows = ",".join(f"[{int(j)},{vec(B[j])}]" for j in idx[s:s + batch])
+  File "/Users/dvirdukhan/Code/worktrees/FalkorDB/vector-merge-mem/FalkorDB/spike/ds1/ds1.py", line 97, in <genexpr>
+    rows = ",".join(f"[{int(j)},{vec(B[j])}]" for j in idx[s:s + batch])
+                                     ~^^^
+IndexError: index 200000 is out of bounds for axis 0 with size 200000

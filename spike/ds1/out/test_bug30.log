@@ -1,0 +1,32 @@
+warning: linker stderr: ld: duplicate symbol '_ZSTD_isError' in:
+         /Users/dvirdukhan/Code/worktrees/FalkorDB/vector-merge-mem/FalkorDB/target/release/build/graph/b2bfb9582714a2f6/out/rustcKeoZ8W/libzstd_sys-7c1927b78a2da841.rlib[8](44ff4c55aa9e5133-zstd_common.o)
+         /Users/dvirdukhan/.cache/falkordb/native-deps/graphblas/934275fdd316bf05/lib/libgraphblas.a[1122](GB_zstd.c.o)
+         ld: duplicate symbol '_rust_eh_personality' in:
+         /Users/dvirdukhan/Code/worktrees/FalkorDB/vector-merge-mem/FalkorDB/target/release/build/graph/b2bfb9582714a2f6/out/graph-b2bfb9582714a2f6.graph.d9b8e7f2797ca6ab-cgu.0.rcgu.o
+         /Users/dvirdukhan/Code/worktrees/FalkorDB/vector-merge-mem/FalkorDB/target/release/build/graph/4aa595b3836552e8/out/libredisearch_rs.a[79](std-5b7294fd1957169d.std.d28d9deb04fda6f8-cgu.0.rcgu.o)
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `graph` (lib test) generated 1 warning
+    Finished `release` profile [optimized] target(s) in 0.28s
+     Running unittests src/lib.rs (target/release/build/graph/b2bfb9582714a2f6/out/graph-b2bfb9582714a2f6)
+
+running 1 test
+chunk 1 threads 1: 23 lists and 20 in-degrees differ of 6300; entry 3503 / 3503; no_room 0 / 0
+
+thread 'index::falkordb::vector::tests::ds1_delete_step_chunks_same_main' (483914) panicked at graph/src/index/falkordb/vector.rs:5883:17:
+assertion `left == right` failed: chunk 1 threads 1: 23 lists differ
+  left: 23
+ right: 0
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test index::falkordb::vector::tests::ds1_delete_step_chunks_same_main ... FAILED
+
+failures:
+
+failures:
+    index::falkordb::vector::tests::ds1_delete_step_chunks_same_main
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 941 filtered out; finished in 0.20s
+
+error: test failed, to rerun pass `-p graph --lib`
+exit=101

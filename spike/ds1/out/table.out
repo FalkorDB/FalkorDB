@@ -1,0 +1,87 @@
+| arm | chunk | threads | peak live over start | peak RSS over start | main' | delete step held at phase 5 (lists / guard ids / headers / sets) | per-chunk transient (lists / guard ids (by length) / headers) | largest insert round | other | delete step wall s (net of pause) | CPU s | guard pass s | load avg at merge start / end | main' fp after delete step | main' fp end | main fp (ins cell end) |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| A1 | 0 | 1 | +1,176.1 | +1,773.6 | 273.1 | 870.0 (190.4 / 639.1 (426.2 by length) / 35.7 / 4.8) | - | 8.5 | 24.1 | 38.44 | 32.12 | 0.85 | 6.6 / 7.4 | 7fffffffffffffff | 7fffffffffffffff | 7fffffffffffffff |
+| K20k1 | 20,000 | 1 | +329.6 | +911.2 | 273.1 | 3.1 (0 / 0 / 0 / 3.1) | 4.9 / 18.0 (8.8) / 0.5 | 8.5 | 44.5 | 41.64 | 35.39 | 4.10 | 6.6 / 6.9 | 7fffffffffffffff | 7fffffffffffffff | 7fffffffffffffff |
+| K5k1 | 5,000 | 1 | +319.0 | +919.0 | 273.1 | 3.1 (0 / 0 / 0 / 3.1) | 1.2 / 4.9 (2.4) / 0.1 | 8.5 | 33.9 | 42.37 | 35.80 | 4.12 | 6.6 / 7.4 | 7fffffffffffffff | 7fffffffffffffff | 7fffffffffffffff |
+| A4 | 0 | 4 | +1,182.5 | +1,034.3 | 273.1 | 876.4 (190.4 / 639.1 (426.2 by length) / 42.1 / 4.8) | - | 8.5 | 24.1 | 17.04 | 37.62 | 0.89 | 6.6 / 8.9 | 7fffffffffffffff | 7fffffffffffffff | 7fffffffffffffff |
+| K20k4 | 20,000 | 4 | +332.6 | +863.8 | 273.1 | 3.1 (0 / 0 / 0 / 3.1) | 4.9 / 18.0 (8.8) / 1.2 | 8.5 | 47.5 | 13.95 | 41.67 | 2.40 | 6.6 / 9.6 | 7fffffffffffffff | 7fffffffffffffff | 7fffffffffffffff |
+| r2_A1 | 0 | 1 | +1,177.6 | +610.6 | 273.1 | 870.0 (190.4 / 639.1 (426.2 by length) / 35.7 / 4.8) | - | 8.5 | 25.6 | 22.37 | 22.07 | 0.56 | 4.4 / 3.7 | 2a1e77accfbec35e | 2d40443c97cbc20f | 37f2b2fdf7e3f5d0 |
+| r2_K20k1 | 20,000 | 1 | +329.6 | +-124.9 | 273.1 | 3.1 (0 / 0 / 0 / 3.1) | 4.9 / 18.0 (8.8) / 0.5 | 8.5 | 44.5 | 25.00 | 24.68 | 3.33 | 4.4 / 3.7 | 2a1e77accfbec35e | 2d40443c97cbc20f | 37f2b2fdf7e3f5d0 |
+
+## m1M_A1: deleted 49,410, inserted 12,289, affected 779,752, no_room 0, stranded 0, rescued 0, lost 0, blocks copied 30,882, merge wall 61.03 s (pauses included); peak live at 43.52 s, RSS at 54.91 s; start used 1,114.2, RSS 498.7
+| phase | t s | live over start | RSS over start | main' blocks shared / copied / new |
+|---|---|---|---|---|
+| 1 start | 0.0 | -1.0 | -109.6 | 0 / 0 / 0 |
+| 2 delete lists | 39.91 | 869.0 | 625.3 | 0 / 0 / 0 |
+| 3 deletes applied | 44.62 | 310.2 | 1,752.3 | 0 / 30,881 / 0 |
+| 4 inserted | 51.46 | 310.2 | 1,768.7 | 0 / 30,881 / 1 |
+| 5 end of merge | 55.02 | 311.0 | 1,773.6 | 0 / 30,881 / 1 |
+| 6 returned | 58.03 | 305.7 | 1,738.0 | 0 / 0 / 0 |
+| 7 published | 61.05 | -5.6 | 1,739.7 | 0 / 0 / 0 |
+
+## m1M_K20k1: deleted 49,410, inserted 12,289, affected 779,752, no_room 0, stranded 0, rescued 0, lost 0, blocks copied 30,882, merge wall 64.3 s (pauses included); peak live at 43.68 s, RSS at 64.31 s; start used 1,114.2, RSS 510.4
+| phase | t s | live over start | RSS over start | main' blocks shared / copied / new |
+|---|---|---|---|---|
+| 1 start | 0.0 | -1.0 | -20.6 | 0 / 0 / 0 |
+| 2 delete lists | 40.55 | 311.7 | 665.3 | 0 / 30,881 / 0 |
+| 3 deletes applied | 47.8 | 311.7 | 888.7 | 0 / 30,881 / 0 |
+| 4 inserted | 54.76 | 311.7 | 905.2 | 0 / 30,881 / 1 |
+| 5 end of merge | 58.29 | 312.5 | 910.4 | 0 / 30,881 / 1 |
+| 6 returned | 61.3 | 305.7 | 910.6 | 0 / 0 / 0 |
+| 7 published | 64.33 | -5.6 | 908.6 | 0 / 0 / 0 |
+
+## m1M_K5k1: deleted 49,410, inserted 12,289, affected 779,752, no_room 0, stranded 0, rescued 0, lost 0, blocks copied 30,882, merge wall 65.2 s (pauses included); peak live at 55.5 s, RSS at 65.2 s; start used 1,114.2, RSS 487.7
+| phase | t s | live over start | RSS over start | main' blocks shared / copied / new |
+|---|---|---|---|---|
+| 1 start | 0.0 | -1.0 | 7.8 | 0 / 0 / 0 |
+| 2 delete lists | 41.26 | 310.2 | 665.8 | 0 / 30,881 / 0 |
+| 3 deletes applied | 48.54 | 310.2 | 894.8 | 0 / 30,881 / 0 |
+| 4 inserted | 55.66 | 310.2 | 913.3 | 0 / 30,881 / 1 |
+| 5 end of merge | 59.19 | 311.0 | 918.5 | 0 / 30,881 / 1 |
+| 6 returned | 62.19 | 305.7 | 918.6 | 0 / 0 / 0 |
+| 7 published | 65.22 | -5.6 | 916.2 | 0 / 0 / 0 |
+
+## m1M_A4: deleted 49,410, inserted 12,289, affected 779,752, no_room 0, stranded 0, rescued 0, lost 0, blocks copied 30,882, merge wall 37.8 s (pauses included); peak live at 22.01 s, RSS at 26.61 s; start used 1,109.5, RSS 506.4
+| phase | t s | live over start | RSS over start | main' blocks shared / copied / new |
+|---|---|---|---|---|
+| 1 start | 0.0 | -1.0 | -106.1 | 0 / 0 / 0 |
+| 2 delete lists | 17.45 | 875.4 | 629.5 | 0 / 0 / 0 |
+| 3 deletes applied | 23.24 | 310.2 | 836.5 | 0 / 30,881 / 0 |
+| 4 inserted | 28.1 | 310.2 | 741.0 | 0 / 30,881 / 1 |
+| 5 end of merge | 31.79 | 311.0 | 567.9 | 0 / 30,881 / 1 |
+| 6 returned | 34.79 | 305.7 | 562.7 | 0 / 0 / 0 |
+| 7 published | 37.89 | -5.6 | 661.1 | 0 / 0 / 0 |
+
+## m1M_K20k4: deleted 49,410, inserted 12,289, affected 779,752, no_room 0, stranded 0, rescued 0, lost 0, blocks copied 30,882, merge wall 35.55 s (pauses included); peak live at 25.05 s, RSS at 6.12 s; start used 1,109.5, RSS 552.8
+| phase | t s | live over start | RSS over start | main' blocks shared / copied / new |
+|---|---|---|---|---|
+| 1 start | 0.0 | -1.1 | -61.4 | 0 / 0 / 0 |
+| 2 delete lists | 14.56 | 310.2 | 601.6 | 0 / 30,881 / 0 |
+| 3 deletes applied | 20.16 | 310.2 | 659.6 | 0 / 30,881 / 0 |
+| 4 inserted | 25.51 | 310.2 | 531.1 | 0 / 30,881 / 1 |
+| 5 end of merge | 29.54 | 311.0 | 508.4 | 0 / 30,881 / 1 |
+| 6 returned | 32.55 | 305.7 | 508.8 | 0 / 0 / 0 |
+| 7 published | 35.67 | -5.6 | 795.9 | 0 / 0 / 0 |
+
+## r2_A1: deleted 49,410, inserted 12,289, affected 779,752, no_room 0, stranded 0, rescued 0, lost 0, blocks copied 30,882, merge wall 44.42 s (pauses included); peak live at 28.0 s, RSS at 38.05 s; start used 1,119.6, RSS 2,107.5
+| phase | t s | live over start | RSS over start | main' blocks shared / copied / new |
+|---|---|---|---|---|
+| 1 start | 0.0 | -1.1 | -126.2 | 0 / 0 / 0 |
+| 2 delete lists | 24.36 | 870.5 | 599.2 | 0 / 0 / 0 |
+| 3 deletes applied | 28.52 | 311.7 | 605.0 | 0 / 30,881 / 0 |
+| 4 inserted | 34.91 | 311.7 | 610.4 | 0 / 30,881 / 1 |
+| 5 end of merge | 38.41 | 312.5 | 610.6 | 0 / 30,881 / 1 |
+| 6 returned | 41.41 | 305.7 | 610.6 | 0 / 0 / 0 |
+| 7 published | 44.43 | -5.6 | 610.6 | 0 / 0 / 0 |
+
+## r2_K20k1: deleted 49,410, inserted 12,289, affected 779,752, no_room 0, stranded 0, rescued 0, lost 0, blocks copied 30,882, merge wall 46.89 s (pauses included); peak live at 30.1 s, RSS at 8.9 s; start used 1,118.1, RSS 2,108.8
+| phase | t s | live over start | RSS over start | main' blocks shared / copied / new |
+|---|---|---|---|---|
+| 1 start | 0.0 | -1.1 | -125.2 | 0 / 0 / 0 |
+| 2 delete lists | 24.67 | 311.7 | -237.2 | 0 / 30,881 / 0 |
+| 3 deletes applied | 31.14 | 311.7 | -228.1 | 0 / 30,881 / 0 |
+| 4 inserted | 37.33 | 311.7 | -222.7 | 0 / 30,881 / 1 |
+| 5 end of merge | 40.89 | 312.5 | -222.4 | 0 / 30,881 / 1 |
+| 6 returned | 43.89 | 305.7 | -222.4 | 0 / 0 / 0 |
+| 7 published | 46.91 | -5.6 | -222.4 | 0 / 0 / 0 |
+

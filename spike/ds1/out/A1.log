@@ -1,0 +1,34 @@
+34845:C 15 Dec 2026 13:23:37.713 * oO0OoO0OoO0Oo Redis is starting oO0OoO0OoO0Oo
+34845:C 15 Dec 2026 13:23:37.713 * Redis version=255.255.255, bits=64, commit=e8240017, modified=0, pid=34845, just started
+34845:C 15 Dec 2026 13:23:37.713 * Configuration loaded
+34845:M 15 Dec 2026 13:23:37.713 * monotonic clock: ARM CNTVCT @ 1000 ticks/us
+34845:M 15 Dec 2026 13:23:37.713 * Running mode=standalone, port=26921.
+34845:M 15 Dec 2026 13:23:37.713 # WARNING: The TCP backlog setting of 511 cannot be enforced because kern.ipc.somaxconn is set to the lower value of 128.
+34845:M 15 Dec 2026 13:23:37.718 * <graph> Created new data type 'graphdata'
+34845:M 15 Dec 2026 13:23:37.718 * <graph> Created new data type 'graphmeta'
+34845:M 15 Dec 2026 13:23:37.718 * <graph> Disabled workers threadpool of size 0
+34845:M 15 Dec 2026 13:23:37.718 * <graph> Subscribe to config changes
+34845:M 15 Dec 2026 13:23:37.718 * <graph> Enabled role change notification
+34845:M 15 Dec 2026 13:23:37.718 * <graph> RediSearch initialized successfully.
+34845:M 15 Dec 2026 13:23:37.723 * Module 'graph' loaded from /private/tmp/claude-501/s/569783219485/scratchpad/libfalkordb_ds1.dylib
+34845:M 15 Dec 2026 13:23:37.724 * Server initialized
+34845:M 15 Dec 2026 13:23:37.724 * Ready to accept connections tcp
+63987:C 15 Dec 2026 13:41:42.810 * oO0OoO0OoO0Oo Redis is starting oO0OoO0OoO0Oo
+63987:C 15 Dec 2026 13:41:42.810 * Redis version=255.255.255, bits=64, commit=e8240017, modified=0, pid=63987, just started
+63987:C 15 Dec 2026 13:41:42.810 * Configuration loaded
+63987:M 15 Dec 2026 13:41:42.810 * monotonic clock: ARM CNTVCT @ 1000 ticks/us
+63987:M 15 Dec 2026 13:41:42.810 * Running mode=standalone, port=26931.
+63987:M 15 Dec 2026 13:41:42.810 # WARNING: The TCP backlog setting of 511 cannot be enforced because kern.ipc.somaxconn is set to the lower value of 128.
+63987:M 15 Dec 2026 13:41:44.183 * <graph> Created new data type 'graphdata'
+63987:M 15 Dec 2026 13:41:44.183 * <graph> Created new data type 'graphmeta'
+63987:M 15 Dec 2026 13:41:44.183 * <graph> Disabled workers threadpool of size 0
+63987:M 15 Dec 2026 13:41:44.183 * <graph> Subscribe to config changes
+63987:M 15 Dec 2026 13:41:44.183 * <graph> Enabled role change notification
+63987:M 15 Dec 2026 13:41:44.183 * <graph> RediSearch initialized successfully.
+63987:M 15 Dec 2026 13:41:44.190 * Module 'graph' loaded from /private/tmp/claude-501/s/569783219485/scratchpad/libfalkordb_ds1b.dylib
+63987:M 15 Dec 2026 13:41:44.190 * Server initialized
+63987:M 15 Dec 2026 13:41:44.190 * Ready to accept connections tcp
+34845:M 15 Dec 2026 13:43:04.100 * User requested shutdown...
+34845:M 15 Dec 2026 13:43:04.102 # Redis is now ready to exit, bye bye...
+63987:M 15 Dec 2026 13:47:03.829 * User requested shutdown...
+63987:M 15 Dec 2026 13:47:03.829 # Redis is now ready to exit, bye bye...
