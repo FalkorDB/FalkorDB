@@ -36,8 +36,10 @@ def AV.eqv (a b : AV) : Bool := a.id == b.id
 /-- `Hash for Variable`: hashes the id only (ast.rs). -/
 def AV.hashKey (v : AV) : Nat := v.id
 
+-- RUST graph/src/parser/ast.rs `Variable::as_str` [PROVEN] Ast.AV.asStr: AV.asStr_spec (the written name, else `?`)
 def AV.asStr (v : AV) : String := v.name.getD "?"
 
+-- RUST graph/src/parser/ast.rs `Variable::key` [PROVEN] Ast.AV.key: AV.key_eq_iff (id and scope), AV.key_eq_eqv, AV.key_other_scope, notVisited_key
 /-- `Variable::key` (ast.rs): the `VarKey { id, scope_id }` naming the variable's identity. -/
 def AV.key (v : AV) : Nat × Nat := (v.id, v.scope)
 
@@ -60,6 +62,7 @@ theorem AV.fmt_anon (i s : Nat) : AV.fmt ⟨none, none, i, s⟩ = "?" ++ toStrin
 theorem AV.fmt_unnamed (k i s : Nat) : AV.fmt ⟨none, some k, i, s⟩ = "@anon_" ++ toString k := rfl
 theorem AV.asStr_spec (v : AV) : v.asStr = v.name.getD "?" := rfl
 
+-- RUST graph/src/parser/ast.rs `<Variable as PartialEq>::eq` [PROVEN] Ast.AV.eqv_iff (id only), AV.eqv_other_scope, AV.eqv_equivalence
 /-- Equality ignores scope and name — two variables of different scopes with
 the same id are "equal" (the root of the id-only issues noted elsewhere). -/
 theorem AV.eqv_iff (a b : AV) : a.eqv b = true ↔ a.id = b.id := by simp [AV.eqv]
@@ -94,6 +97,9 @@ end
 
 def isAggD : AD → Bool | .func _ true => true | _ => false
 
+-- RUST graph/src/parser/ast.rs `SupportAggregation::is_aggregation` [PROVEN] Ast.isAggregation (trait method = any aggregate call in the tree): isAggregation_root/_child/_leaf
+-- RUST graph/src/parser/ast.rs `<DynTree<ExprIR<Variable>> as SupportAggregation>::is_aggregation` [PROVEN] Ast.isAggregation: isAggregation_root, isAggregation_child, isAggregation_leaf
+-- RUST graph/src/parser/ast.rs `<DynTree<ExprIR<ArcStr>> as SupportAggregation>::is_aggregation` [PROVEN] Ast.isAggregation (raw-name impl, same DFS any)
 /-- `is_aggregation` (both impls, ast.rs): some node of the tree is an aggregate call (DFS any). -/
 def isAggregation (e : AE) : Bool := anyA isAggD e
 
@@ -142,6 +148,7 @@ def QR.new (a : AV) (ts : List String) (at' : List (String × AE)) (f t : QN) (b
 def QP.new (v : AV) (vs : List AV) : QP := ⟨v, vs⟩
 def QG.default : QG := {}
 
+-- RUST graph/src/parser/ast.rs `<QueryGraph<T, L, TVar> as Default>::default` [PROVEN] Ast.new_spec (empty nodes/rels/paths)
 theorem new_spec (a : AV) (ls : List String) (at' : List (String × AE)) (ts : List String) (f t : QN) (b : Bool)
     (mn mx : Option Nat) (v : AV) (vs : List AV) :
     (QN.new a ls at').alias = a ∧ (QN.new a ls at').labels = ls ∧
@@ -150,6 +157,7 @@ theorem new_spec (a : AV) (ls : List String) (at' : List (String × AE)) (ts : L
     QG.default.nodes = [] ∧ QG.default.rels = [] ∧ QG.default.paths = [] := by
   simp [QN.new, QR.new, QP.new, QG.default]
 
+-- RUST graph/src/parser/ast.rs `<QueryNode<L, TVar> as Display>::fmt` [PROVEN] Ast.fmtNode, fmtNode_plain
 def fmtNode (n : QN) : String :=
   if n.labels.isEmpty then "(" ++ n.alias.fmt ++ ")" else "(" ++ n.alias.fmt ++ ":" ++ ":".intercalate n.labels ++ ")"
 
@@ -159,6 +167,7 @@ def fmtRel (r : QR) : String :=
   else "(" ++ r.frm.alias.fmt ++ ")-[" ++ r.alias.fmt ++ ":" ++ "|".intercalate r.types ++ "]-" ++ dir ++
     "(" ++ r.to.alias.fmt ++ ")"
 
+-- RUST graph/src/parser/ast.rs `<QueryGraph<T, L, TVar> as Display>::fmt` [PROVEN] Ast.fmtGraph, fmtGraph_empty
 def fmtGraph (g : QG) : String :=
   String.join (g.nodes.map (fun n => fmtNode n ++ ", ") ++ g.rels.map (fun r => fmtRel r ++ ", ") ++
     g.paths.map (fun p => p.var.fmt ++ ", "))
@@ -176,6 +185,7 @@ theorem fmtGraph_empty : fmtGraph QG.default = "" := rfl
 def mergeAttrs (l r : List (String × AE)) : List (String × AE) :=
   if r.isEmpty then l else if l.isEmpty then r else l ++ r
 
+-- RUST graph/src/parser/ast.rs `merge_attr_maps` [PROVEN] Ast.mergeAttrs_eq (entries concatenated, duplicates kept)
 theorem mergeAttrs_eq (l r : List (String × AE)) : mergeAttrs l r = l ++ r := by
   unfold mergeAttrs; cases l <;> cases r <;> simp
 
@@ -247,6 +257,7 @@ theorem extendLabels_mem (a b : List String) (l : String) : l ∈ extendLabels a
         · exact Or.inl (Or.inr h)
         · exact Or.inr h
 
+-- RUST graph/src/parser/ast.rs `QueryGraph::merge_node` [PROVEN] Ast.mergeNode_present (labels unioned via extendLabels_mem, attrs concatenated, same position), mergeNode_absent
 /-- Merging a repeated alias: same position, labels unioned (old first), attrs concatenated. -/
 theorem mergeNode_present (g : QG) (n m : QN) (i : Nat) (hi : g.nodes.findIdx? (fun m => eqv m.alias n.alias) = some i)
     (hm : g.nodes[i]? = some m) :
@@ -271,6 +282,7 @@ theorem replaceNode_spec (g : QG) (a : AV) (n : QN) :
 /-- `variables()`: nodes, then relationships, then paths. -/
 def variables (g : QG) : List AV := g.nodes.map (·.alias) ++ g.rels.map (·.alias) ++ g.paths.map (·.var)
 
+-- RUST graph/src/parser/ast.rs `QueryGraph::variables` [PROVEN] Ast.variables_order (nodes, then rels, then paths)
 theorem variables_order (g : QG) :
     (variables g).take g.nodes.length = g.nodes.map (·.alias) ∧
     (variables g).length = g.nodes.length + g.rels.length + g.paths.length := by
@@ -412,6 +424,7 @@ def validateAll : List QC → Except String Unit
   decreasing_by all_goals first | (simp_wf; omega) | (simp_wf; have := szL cs; omega) | (simp_wf; have := szL cols; omega) | simp_wf | omega
 end
 
+-- RUST graph/src/parser/ast.rs `QueryIR::validate` [PROVEN] Ast.validate: call_then_match_rejected, call_then_unwind_rejected, call_then_create_multi_type_rejected (#3297), with_last_rejected (#3291), validate_ends
 def validate (q : QC) : Except String Unit := innerValidate q []
 
 /-- **PROVEN** (#3297): the procedure-call arm checks the call, then validates the clauses
@@ -462,6 +475,7 @@ theorem create_multi_type :
     innerValidate (.create true [2]) [] = .error "Exactly one relationship type must be specified for each relation in a CREATE pattern." := by
   simp [innerValidate, inlinedOk, relTypesOk, Except.bind]; rfl
 
+-- RUST graph/src/parser/ast.rs `QueryIR::validate_set_items` [PROVEN] Ast.setItemsOk_spec
 theorem setItemsOk_spec (b : Bool) : setItemsOk b = .ok () ↔ b = true := by
   cases b <;> simp [setItemsOk]
 
@@ -478,6 +492,7 @@ inductive CC
   | query (cs : List CC)
 
 mutual
+-- RUST graph/src/parser/ast.rs `QueryIR::return_column_names` [PROVEN] Ast.returnColumns: returnColumns_last_return, returnColumns_skips_updates, returnColumns_nonquery
 def returnColumns : CC → List String
   | .query cs => (lastCols cs).getD []
   | _ => []

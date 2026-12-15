@@ -35,10 +35,11 @@ def operand : Expr → Bool
   | .eq a b | .neq a b | .lt a b | .gt a b => operand a && operand b
   | _ => false
 
-/-- `cannot_fail` (push_filters_down.rs): a comparison of operands, or an `AND` of such. -/
+-- RUST graph/src/planner/optimizer/push_filters_down.rs `cannot_fail` [PROVEN] Implied.cannotFail (comparisons of literals/variables/comparisons under AND and OR): cannotFail_ok (Bool or null, never an error), orStep_bn, cannotFail_or, div_not_kept; IN-list, parameters, NOT, Le/Ge, property and path typing not in Expr; a comparison over an AND/OR operand (accepted by Rust) is rejected, the safe side
+/-- `cannot_fail` (push_filters_down.rs): a comparison of operands, or an `AND` / `OR` of such. -/
 def cannotFail : Expr → Bool
   | .eq a b | .neq a b | .lt a b | .gt a b => operand a && operand b
-  | .and a b => cannotFail a && cannotFail b
+  | .and a b | .or a b => cannotFail a && cannotFail b
   | _ => false
 
 theorem operand_ok (r : Row) : ∀ e : Expr, operand e = true → ∃ v, eval r e = .ok v
@@ -59,6 +60,10 @@ theorem cmpLt_bn (x y : Val) : cmpLt x y = .null ∨ ∃ b, cmpLt x y = .bool b 
 theorem andStep_bn (a b : Except Err Val) (ha : BN a) (hb : BN b) : BN (andStep a (fun _ => b)) := by
   rcases ha with rfl | ⟨x, rfl⟩ <;> rcases hb with rfl | ⟨y, rfl⟩ <;>
     (try cases x) <;> (try cases y) <;> simp [andStep, BN]
+
+theorem orStep_bn (a b : Except Err Val) (ha : BN a) (hb : BN b) : BN (orStep a (fun _ => b)) := by
+  rcases ha with rfl | ⟨x, rfl⟩ <;> rcases hb with rfl | ⟨y, rfl⟩ <;>
+    (try cases x) <;> (try cases y) <;> simp [orStep, BN]
 
 /-- **PROVEN**: a conjunct `cannot_fail` accepts evaluates to a Boolean or null on every row. -/
 theorem cannotFail_ok (r : Row) : ∀ e : Expr, cannotFail e = true → BN (eval r e)
@@ -89,6 +94,9 @@ theorem cannotFail_ok (r : Row) : ∀ e : Expr, cannotFail e = true → BN (eval
   | .and a b, h => by
     simp only [cannotFail, Bool.and_eq_true] at h
     exact andStep_bn _ _ (cannotFail_ok r a h.1) (cannotFail_ok r b h.2)
+  | .or a b, h => by
+    simp only [cannotFail, Bool.and_eq_true] at h
+    exact orStep_bn _ _ (cannotFail_ok r a h.1) (cannotFail_ok r b h.2)
 
 /-! ## Disjunctions and their restrictions -/
 
@@ -114,6 +122,7 @@ def readsOnly (V : List Nat) (e : Expr) : Bool := e.vars.all (fun v => V.contain
 def kept (V : List Nat) (d : List Expr) : List Expr :=
   d.filter (fun c => cannotFail c && readsOnly V c)
 
+-- RUST graph/src/planner/optimizer/push_filters_down.rs `Optimizer::implied_restriction` [PROVEN] Implied.implied (kept conjuncts per disjunct, None when one keeps nothing): implied_holds (true where the OR is), implied_total (never fails), implied_reads (reads only the input's ids)
 /-- `implied_restriction`: nothing when some disjunct keeps nothing. -/
 def implied (V : List Nat) (D : List (List Expr)) : Option (List (List Expr)) :=
   if D.all (fun d => !(kept V d).isEmpty) then some (D.map (kept V)) else none
@@ -310,6 +319,8 @@ theorem restrict_same (l xs : List (Except Err Val)) (hx : ∀ x ∈ xs, BN x)
   · rfl
   · rfl
 
+-- RUST graph/src/planner/optimizer/push_filters_down.rs `Optimizer::push_filters_down` [PROVEN] #4101: push_conjuncts_down, then add_implied_restrictions, then push_conjuncts_down again if it added any: Implied.add_implied_sound (the Filter with the restrictions appended has the same verdict, errors included), then the push theorems below; Basic.push_cp_left, push_cp_right, push_extend, push_sort_perm, push_sort_sorted, push_limit_const, limit_not_transparent, skip_not_transparent, merge_order_rust_errors, merge_child_first_row, merge_rust_fixed_example, merge_rust_same (#3006 merges child conjuncts first); Passes.limit_skip_not_excluded, id_only_routing_unsound; W6-opt-1 Case-2 walk (CallBoundary): Pr2845.fixed_keeps_filter; #3281 walk (stops at a two-child Optional, inherits branch_visible_variables; routing sets take copy destinations): Pr2845.keeps_filter_main, main_sub_fixed, main_eq_fixed, PushPlan.opt2_walk_stops, main_3352_fixed, main_748_fixed, main_997_fixed, main_controls; #3335 rebuilds the filter with ExprIR::and_of: AndOf.flat_passes (same Filter verdict, errors included), flat_eval; PushPlan (plan tree with writes and id-only routing; #3352 fixed by #2981, Case 2 inherits PushPlan.bv = branch_visible_variables): fixed3352_plan, fixed3352_inherits_outputs, fixed3352_rows_kept; #3582 write lock (Cfg.main: write ops excluded, siblings of a writing branch locked, CP split off when a branch writes — CP split not modelled): PushPlan.main_left_untouched, main_write_excluded, bug2556_push_not_cause; Passes.excludedChild (exclusion list with write kinds)
+-- RUST graph/src/planner/optimizer/push_filters_down.rs `Optimizer::add_implied_restrictions` [PROVEN] Implied.add_implied_sound (restrictions appended with and_of keep the Filter verdict, errors included), restrict_same; which inputs get one (Skip/Limit, joined CartesianProduct, locked) not modelled
 /-- **PROVEN** (headline, `add_implied_restrictions`): a Filter whose conjuncts `l` include the
 disjunctions `Ds`, given restrictions each implied by one of them, keeps, drops and fails on
 exactly the rows it did, once the restrictions are appended (`and_of(conjuncts ++ restrictions)`;
@@ -349,5 +360,13 @@ theorem div_not_kept :
     eval [(va, .int 0)] (.eq (.div (i 1) (.var va)) (i 0)) = .error .divZero ∧
     implied [0] [[.eq (.div (i 1) (.var va)) (i 0), .eq (.var vb) (i 1)], [.eq (.var va) (i 5)]] =
       none := ⟨rfl, rfl, rfl⟩
+
+/-- Rust's `cannot_fail` accepts an `OR` of comparisons: `(a.v = 1 OR a.v = 2)` is kept, so the
+restriction a disjunction implies for `a` keeps it. -/
+theorem cannotFail_or : cannotFail (.or (.eq (.var va) (i 1)) (.eq (.var va) (i 2))) = true := rfl
+
+example : implied [0] [[.or (.eq (.var va) (i 1)) (.eq (.var va) (i 2)), .eq (.var vb) (i 2)],
+    [.eq (.var va) (i 3)]] =
+    some [[.or (.eq (.var va) (i 1)) (.eq (.var va) (i 2))], [.eq (.var va) (i 3)]] := rfl
 
 end Falkor.Opt.Implied

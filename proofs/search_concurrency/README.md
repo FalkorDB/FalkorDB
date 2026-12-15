@@ -112,13 +112,13 @@ A 40-second stress run (`repro/stress.py`: 3 writers, 6 readers, `GRAPH.DELETE`,
 | `Glue.lean` | `graph_core.rs` C name rules (`upToNul_idem`, `cGraphName_eq_lossy_key`) and the graph registry (`registerGraph_*`, `renameGraph_moves`) |
 | `Exec.lean` | `ThreadedGraph` constructors, `WriteQueryOk::modified`, `execute_query`/`execute_profile` write detection and admission hand-off (`execQuery_read`, `execQuery_write_keeps_slot`), `compute_effective_timeout`, the two replies |
 | `Session.lean` | `QuerySession`'s own state and drop order, `check_fork` (`checkFork_verdict`), the GIL guard (`acquire_nested`, `acquire_drop`), `must_run_inline`, `reauthorize_write`, `MvccGraph::new`/`from_graph`/`Drop`, `CommitOp::next`'s lock path |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 No path dependencies.
 
 ## Coverage
 
-`COVERAGE.tsv` has 126 rows, from `src/graph_core.rs`, `src/query_session.rs`, `graph/src/graph/mvcc_graph.rs`, `threadpool.rs`, the index files and a few others:
+The project has 126 coverage rows, from `src/graph_core.rs`, `src/query_session.rs`, `graph/src/graph/mvcc_graph.rs`, `threadpool.rs`, the index files and a few others:
 
 | Bucket | Rows |
 |---|---|
@@ -154,7 +154,7 @@ bash proofs/coverage.sh                      # repo-wide coverage report
 
 **When you change `src/graph_core.rs`, `src/query_session.rs`, `mvcc_graph.rs`, `threadpool.rs`, `locks.rs`, the population code in `graph.rs`/`indexer.rs`, or `Document::set` and the KNN queries:**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model to match: a new locking path goes into `Locks.lean` and must pass `all_programs_ordered`; a new atomic step or a change to the fork/commit protocol goes into `Mvcc.step`.
 3. Re-run the build, and for a concurrency change re-run `repro/stress.py` against a live server.
 

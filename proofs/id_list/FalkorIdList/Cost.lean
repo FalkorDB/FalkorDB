@@ -26,6 +26,7 @@ def ASCENDING_SEGMENT_OVERHEAD : Nat := 1 + 4
 def BITMAP_KEY_BYTES : Nat := 4
 def ROARING_FLOOR_BYTES : Nat := 32
 
+-- RUST graph/src/effects/v3/id_list.rs `bucket_body` [PROVEN] bucketBody: bucketBody_spec, bucketBody_le
 /-- `bucket_body` (`id_list.rs`). -/
 def bucketBody (ids runs : Nat) : Nat × Bool :=
   let sparse := ids * ARRAY_ELEMENT_BYTES
@@ -33,6 +34,7 @@ def bucketBody (ids runs : Nat) : Nat × Bool :=
   let asRun := RUN_COUNT_BYTES + RUN_INTERVAL_BYTES * runs
   if asRun ≤ plain then (asRun, true) else (plain, false)
 
+-- RUST graph/src/effects/v3/id_list.rs `bitmap_header` [PROVEN] bitmapHeader: bitmapHeader_spec
 /-- `bitmap_header` (`id_list.rs`). -/
 def bitmapHeader (buckets : Nat) (hasRun : Bool) : Nat :=
   if hasRun then
@@ -56,21 +58,25 @@ structure Tally where
   bucketRuns : Nat := 0
 deriving Repr, DecidableEq
 
+-- RUST graph/src/effects/v3/id_list.rs `Run::restart` [PROVEN] restart + PushT.claimT/tallyOut (every Rust restart site): restart_spec, pushT_st, pushAllT_ok
 /-- `Run::restart`: `Self { start, ..Self::default() }` — the tally is reset. -/
 def restart : Tally := {}
 
+-- RUST graph/src/effects/v3/id_list.rs `Run::freeze_bucket` [PROVEN] freezeBucket: bitmapBytes_closeout
 /-- `Run::freeze_bucket`. -/
 def freezeBucket (t : Tally) : Tally :=
   let (body, isRun) := bucketBody t.bucketIds t.bucketRuns
   { t with closedBody := t.closedBody + body, closedHasRun := t.closedHasRun || isRun,
            closedBuckets := t.closedBuckets + 1 }
 
+-- RUST graph/src/effects/v3/id_list.rs `Run::freeze_bitmap` [PROVEN] freezeBitmap: bitmapBytes_closeout
 /-- `Run::freeze_bitmap`. -/
 def freezeBitmap (t : Tally) : Tally :=
   { t with closedBitmaps := t.closedBitmaps + BITMAP_KEY_BYTES +
              bitmapHeader t.closedBuckets t.closedHasRun + t.closedBody,
            closedBuckets := 0, closedBody := 0, closedHasRun := false }
 
+-- RUST graph/src/effects/v3/id_list.rs `Run::bitmap_bytes` [PROVEN] bitmapBytes: bitmapBytes_closeout, bitmapBytes_empty, collapse_shrinks
 /-- `Run::bitmap_bytes`. -/
 def bitmapBytes (t : Tally) : Nat :=
   if !t.started then TREEMAP_COUNT_BYTES else
@@ -78,6 +84,7 @@ def bitmapBytes (t : Tally) : Nat :=
   TREEMAP_COUNT_BYTES + t.closedBitmaps + BITMAP_KEY_BYTES +
     bitmapHeader (t.closedBuckets + 1) (t.closedHasRun || isRun) + t.closedBody + body
 
+-- RUST graph/src/effects/v3/id_list.rs `Run::prefers_bitmap` [PROVEN] prefersBitmap: prefersBitmap_iff, collapse_shrinks, no_collapse_below_floor; drives push via PushT.decision (pushAllT_ok)
 /-- `Run::prefers_bitmap`. -/
 def prefersBitmap (t : Tally) : Bool :=
   decide (t.rangeBytes ≥ ROARING_FLOOR_BYTES) &&
@@ -123,15 +130,18 @@ def pieces (lo e : Nat) : List (Nat × Nat) :=
 termination_by W - lo
 decreasing_by have := le_pieceEnd lo e h.1; omega
 
+-- RUST graph/src/effects/v3/id_list.rs `Run::add_range` [PROVEN] addRange/addLoop/pieces: addLoop_eq, pieces_sum, pieces_bucket, addRange_top, addRange_rangeBytes
 /-- `Run::add_range`: `end = base + (len - 1)`. -/
 def addRange (t : Tally) (base len : Nat) : Tally := addLoop t base (base + (len - 1))
 
+-- RUST graph/src/effects/v3/id_list.rs `Segment::encoded_len` [PROVEN] encodedLen: encodedLen_eq (= length of encodeSeg bytes)
 /-- `Segment::encoded_len`; `R.size` is `serialized_size()`. -/
 def encodedLen (R : Roaring) : Seg → Nat
   | .range b l | .rdesc b l => 1 + widthFor b + widthFor l
   | .rep i c => 1 + widthFor i + widthFor c
   | .asc bm | .dsc bm => 1 + 4 + R.size bm
 
+-- RUST graph/src/effects/v3/id_list.rs `Run::absorb` [PROVEN] absorb: absorb_rangeBytes, absorbAll_rangeBytes
 /-- `Run::absorb`. -/
 def absorb (R : Roaring) (t : Tally) (s : Seg) : Tally :=
   addRange { t with rangeBytes := t.rangeBytes + encodedLen R s } s.min s.len

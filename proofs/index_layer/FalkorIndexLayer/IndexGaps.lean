@@ -229,6 +229,7 @@ theorem vectorQueryGuarded_requires_operational (c n i : Bool) (res : List (Key 
   refine ⟨"Invalid arguments for procedure", ?_⟩
   simp [vectorQueryGuarded, route, hx, hop]
 
+-- RUST graph/src/index/indexer.rs `Indexer::is_operational` [PROVEN] Meta.Ixr.isOperational: isOperational_none, isOperational_some, vectorQueryGuarded_eq_isOperational (#3382 gate used by Graph::vector_query_nodes/_edges)
 /-- `Indexer::is_operational` (`indexer.rs`, PR #3581): no index on the label ⇒
 `true` (`is_none_or`), else `Index::is_operational` (`mod.rs`, `operational`). -/
 def isOperational (I : Ixr) (l : String) : Bool :=

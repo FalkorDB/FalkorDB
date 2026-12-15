@@ -50,6 +50,7 @@ def delRel (st : St) (id : Nat) : St :=
   else st
 
 mutual
+-- RUST graph/src/runtime/ops/delete.rs `Runtime::delete_entity` [PROVEN] Delete.delEntity/delNode/delRel: delEntity_spec, delNode_gone, delNode_other, delRel_gone; DeleteCancel.delEntityE/delNodeE: delEntityE_ok, delNodeE_ok, delNodeE_gone, delNodeE_refusedP, delNodeE_refusedC
 def delEntity : DV → St → Except String St
   | .node id, st => .ok (delNode st id)
   | .rel id, st => .ok (delRel st id)
@@ -119,6 +120,7 @@ def bulkScan : List Nat → St × List Nat → St × List Nat
     else if !st.gd id then bulkScan ids (st, com ++ [id])
     else bulkScan ids (st, com)
 
+-- RUST graph/src/runtime/ops/delete.rs `Runtime::delete_nodes_bulk` [PROVEN] Delete.delNodesBulk/bulkScan: delNodesBulk_spec, bulkScan_spec; DeleteCancel.delNodesBulkE/bulkScanE/markCommitted: delNodesBulkE_ok, bulkScanE_ok, markCommitted_ok
 /-- delete.rs (the cascade and `deleted_node` marking): every collected id is pending-deleted. -/
 def delNodesBulk (st : St) (ids : List Nat) : St :=
   let (st1, com) := bulkScan ids (st, [])
@@ -206,6 +208,7 @@ def relScan (st : St) : List Nat → List Nat → List Nat × List Nat → List 
     else if !st.grd id then relScan st ids (seen ++ [id]) (pcr, com ++ [id])
     else relScan st ids (seen ++ [id]) (pcr, com)
 
+-- RUST graph/src/runtime/ops/delete.rs `Runtime::delete_relationships_bulk` [PROVEN] Delete.delRelsBulk/relScan: delRelsBulk_spec, relScan_cls, foldl_delRel
 def delRelsBulk (st : St) (rels : List Nat) : St :=
   let (pcr, com) := relScan st rels [] ([], [])
   let st1 := pcr.foldl delRel st
@@ -333,6 +336,7 @@ def scan (st : St) : List DV → Except String (St × List Nat × List Nat)
     | .rel id => (scan st vs).map fun r => (r.1, r.2.1, id :: r.2.2)
     | w => do let st' ← delEntity w st; scan st' vs
 
+-- RUST graph/src/runtime/ops/delete.rs `Runtime::delete_batch` [PROVEN] Delete.deleteBatch/scan: deleteBatch_vars, scan_nodes, deleteBatch_mismatch; DeleteCancel.deleteBatchE/scanE: deleteBatchE_ok, scanE_ok
 /-- `delete_batch`: `vals` = `value_at(var, row)` (`Null` when absent) for each active row ×
 variable tree; `exprs` = per active row × expression tree, the evaluated value (or error). -/
 def deleteBatch (st : St) (vals : List DV) (exprs : List (Except String DV)) : Except String St := do
@@ -421,6 +425,7 @@ theorem deleteBatch_vars (st : St) (vs : List DV) (st' : St) (h : deleteBatch st
 
 /-! ## `snapshot_required`, `*_attrs_to_map`, `new`, `next` -/
 
+-- RUST graph/src/runtime/ops/delete.rs `snapshot_required` [PROVEN] Delete.snapshotRequired: snapshotRequired_spec
 /-- delete.rs: walk the ancestors (nearest first); any non-`Commit` ancestor ⇒ true. -/
 def snapshotRequired (isCommit : List Bool) : Bool :=
   match isCommit with
@@ -432,6 +437,8 @@ theorem snapshotRequired_spec (cs : List Bool) : snapshotRequired cs = cs.any (!
   | nil => rfl
   | cons c cs ih => cases c <;> simp [snapshotRequired, ih]
 
+-- RUST graph/src/runtime/ops/delete.rs `node_attrs_to_map` [PROVEN] Delete.attrsToMap: attrsToMap_spec
+-- RUST graph/src/runtime/ops/delete.rs `rel_attrs_to_map` [PROVEN] Delete.attrsToMap: attrsToMap_spec
 /-- delete.rs: keep the ids that have a name, renamed, in order. -/
 def attrsToMap {V : Type} (name : Nat → Option String) (attrs : List (Nat × V)) : List (String × V) :=
   attrs.filterMap fun p => (name p.1).map (·, p.2)
@@ -449,6 +456,7 @@ structure DeleteSt (C T : Type) where
   trees : T
   snapshot : Bool
 
+-- RUST graph/src/runtime/ops/delete.rs `DeleteOp::new` [PROVEN] Delete.DeleteSt.new: deleteNew_spec, deleteNew_inspect_snapshots, deleteNew_no_inspect (inspect || snapshot_required since #3462)
 /-- delete.rs: since #3462 `snapshot = runtime.inspect || snapshot_required(..)`:
 `GRAPH.RECORD` reads the rows every operator produced, so it snapshots even when no
 operator above DELETE reads them. -/
@@ -471,6 +479,7 @@ theorem deleteNew_no_inspect {C T : Type} (c : C) (t : T) (anc : List Bool) :
     (DeleteSt.new false c t anc).snapshot = snapshotRequired anc := by
   simp [DeleteSt.new]
 
+-- RUST graph/src/runtime/ops/delete.rs `<DeleteOp as Iterator>::next` [PROVEN] Delete.deleteNext: deleteNext_spec; RowWrites.pipeline/step: PartitionInvariant refuted by bug2729_batch_split_flips_endpoint_check
 /-- delete.rs: one child batch, `delete_batch`, pass the batch (or error) on. -/
 def deleteNext {B : Type} (del : B → Except String Unit) : Option (Except String B) → Option (Except String B)
   | none => none

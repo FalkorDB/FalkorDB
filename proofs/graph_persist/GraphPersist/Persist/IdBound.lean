@@ -23,6 +23,11 @@ variable {M Tn Nm Ix Cn : Type}
 /-- `MAX_ID_BOUND` (decoder/validate.rs:21). -/
 def MAX_ID_BOUND : Nat := 2 ^ 34
 
+-- RUST graph/src/graph/graphblas/serialization.rs `DecodeLimits::scope` [NOT COVERED] (#3643): thread-local DecodeLimits scope plumbing; the bounds it carries are modelled by Persist.IdBound.checkHeader and Decode.decodeCheckL
+-- RUST graph/src/graph/graphblas/serialization.rs `DecodeLimits::current` [NOT COVERED] (#3643): thread-local DecodeLimits scope plumbing; the bounds it carries are modelled by Persist.IdBound.checkHeader and Decode.decodeCheckL
+-- RUST graph/src/graph/graphblas/serialization.rs `DecodeLimits::max_dim` [NOT COVERED] (#3643): thread-local DecodeLimits scope plumbing; the bounds it carries are modelled by Persist.IdBound.checkHeader and Decode.decodeCheckL
+-- RUST graph/src/graph/graphblas/serialization.rs `<DecodeLimitsGuard as Drop>::drop` [NOT COVERED] (#3643): thread-local DecodeLimits scope plumbing; the bounds it carries are modelled by Persist.IdBound.checkHeader and Decode.decodeCheckL
+-- RUST src/serializers/decoder/validate.rs `check_header` [PROVEN] Persist.IdBound.checkHeader: checkHeader_hdrOf, load_encode_checked, key_rt_ver_checked; COUNTEREXAMPLE load_encode_fails_past_id_bound, key_rt_ver_fails_past_id_bound (a valid graph past 2^34 ids is refused)
 /-- `check_header` (decoder/validate.rs:26) accepts. -/
 def checkHeader (h : Hdr Nm) : Bool :=
   decide (h.nodeCount + h.delNodeCount ≤ MAX_ID_BOUND) &&

@@ -534,6 +534,7 @@ theorem batch_then_check {valid : List W → Bool} (s s' : S) (hb : step valid s
       by_cases hv : fv = s.ver <;> simp [step, hg, hf, hv]
   · simp [step, hg]
 
+-- RUST src/commands/delete.rs `graph_delete` [PROVEN] Mvcc Ev.delete on main thread with GIL; delete_blocks_writes, fork_excludes_commit
 /-- **GRAPH.DELETE during running queries.** Once the key is gone no write reaches
 the graph: `mutate` and `commit` are disabled. (Readers are unaffected: their
 snapshots are `Arc`s, freed only when the last one drops.) -/

@@ -27,6 +27,7 @@ namespace NI
 
 /-! ## False hits of the `Bool` key folding (#4198, `index/mod.rs`) -/
 
+-- RUST graph/src/index/mod.rs `IndexQuery::shares_bool_key` [PROVEN] ScanNew.sharesBoolKey (Int 0/1, Float 0.0/-0.0/1.0; optimizer_scan Index.boolKey): falseHit_ambiguous
 /-- `IndexQuery::shares_bool_key`: a number whose key is the one `false` or `true` has
     (`0`, `1`, `0.0`, `-0.0`, `1.0`; `+1.0` is `0x3FF0_0000_0000_0000`). -/
 def sharesBoolKey : Value → Bool
@@ -39,6 +40,7 @@ def ambiguousV (v : Value) : Bool :=
   (match v with | .bool _ => true | _ => false) || sharesBoolKey v
 
 mutual
+-- RUST graph/src/index/mod.rs `IndexQuery::may_return_false_hits` [PROVEN] ScanNew.mayReturnFalseHits/mayReturnFalseHitsAny (also optimizer_scan Index.mayFalse): falseHit_ambiguous (a false hit only shares a Bool key), scanOpH_confirmed
 /-- `IndexQuery::may_return_false_hits`: an `IN` list holding an ambiguous member, anywhere in the query. -/
 def mayReturnFalseHits : IndexQuery → Bool
   | .inList _ (some items) => items.any ambiguousV
@@ -61,6 +63,7 @@ def queryKeysAll : List IndexQuery → List String
   | c :: cs => queryKeys c ++ queryKeysAll cs
 end
 
+-- RUST graph/src/index/mod.rs `IndexQuery::confirms_hit` [PROVEN] ScanNew.confirmsHit/queryKeys/ambiguousV (staged: holds; else !may_return_false_hits: kept; else the Bool-key check): confirmsHit_of_holds, confirmsHit_staged, confirmsHit_exact, confirmsHit_unambiguous, confirmsHit_drops; optimizer_scan Index.confirmHit/hitSel: hitSel_eq, hitSel_confirms, hitSel_inList, utilize_param_sound
 /-- `IndexQuery::confirms_hit`: a hit with a staged read attribute (`staged`) is kept iff the query `holds`
     on it; else a query that cannot return false hits keeps it; else a hit whose attributes (`get`) are all
     unambiguous passes, and any other is kept iff the query `holds` on it (`holds` is `IndexQuery::holds` on
@@ -161,6 +164,7 @@ def served {α} (utilize : Bool) (answer : Option (Except (ScanFilter String) (L
     | none => none
   else none
 
+-- RUST graph/src/runtime/ops/node_by_index_scan.rs `<NodeByIndexScanOp as Iterator>::next` [PROVEN] scanOpH: scanOpH_declined, scanOpH_served, served_none_iff (the index declines iff `served` is empty), nodeServed_none_iff, edgeServed_none_iff, nodeServed_range, edgeServed_range, nodeScanOpH_declined, edgeScanOpH_declined (post-#3751: a decline is a filtered label scan, never an error); #4198: scanOpH_confirmed, scanOpH_staged (index rows and a building column's scan filtered by node_hit_confirmed when mayReturnFalseHits || has_staged_node_attrs; nodeScanOpH staged)
 /-- `next`'s source of entities for one row: what is served, else the scan keeping what `holds` (the
     query's `node_holds` / `relationship_holds` on each entity); then the extra-label filter. `confirm` is
     `some (node_hit_confirmed …)` when `q.may_return_false_hits()`, else `none`. -/

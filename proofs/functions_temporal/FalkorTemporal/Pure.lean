@@ -26,6 +26,7 @@ abbrev CDS := Int → Int → Int → Int → Int → Int → Int → Except Str
 (`unwrap` cannot fail: 00:00:00 is always valid). -/
 def midnight (d : Int) : Int := d * 86400
 
+-- RUST graph/src/runtime/functions/temporal.rs `date_pure` [PROVEN] Pure.datePure: pure_not_unreachable, pure_null, datePure_midnight, dateStruct_eq_map
 /-- `date_pure` (temporal.rs). -/
 def datePure : List (TV F) → Res (TV F)
   | .map m :: _ => ofExcept (fun d => .date (midnight d)) (dateFromMap N dfc m)
@@ -33,6 +34,7 @@ def datePure : List (TV F) → Res (TV F)
   | .null :: _ => .ok .null
   | _ => .unreachable
 
+-- RUST graph/src/runtime/functions/temporal.rs `localtime_pure` [PROVEN] Pure.localtimePure: pure_not_unreachable, localtimePure_range, localtimeStruct_eq_map
 /-- `localtime_pure` (temporal.rs): the time on 1970-01-01, i.e. its second of day. -/
 def localtimePure : List (TV F) → Res (TV F)
   | .map m :: _ => ofExcept (fun (t : Nat) => TV.time (t : Int)) (timeFromMap N m)
@@ -40,6 +42,7 @@ def localtimePure : List (TV F) → Res (TV F)
   | .null :: _ => .ok .null
   | _ => .unreachable
 
+-- RUST graph/src/runtime/functions/temporal.rs `localdatetime_pure` [PROVEN] Pure.localdatetimePure: pure_not_unreachable, pure_null
 /-- `localdatetime_pure` (temporal.rs). -/
 def localdatetimePure : List (TV F) → Res (TV F)
   | .map m :: _ =>
@@ -65,6 +68,7 @@ def durLoop : List (String × TV F) → (String → Int) → (String → Int)
 def applyCds (cds : CDS) (f : String → Int) : Except String Int :=
   cds (f "years") (f "months") (f "weeks") (f "days") (f "hours") (f "minutes") (f "seconds")
 
+-- RUST graph/src/runtime/functions/temporal.rs `duration_pure` [PROVEN] Pure.durationPure/durLoop: durLoop_get, durationStruct_eq_map, pure_not_unreachable
 /-- `duration_pure` (temporal.rs). -/
 def durationPure (cds : CDS) : List (TV F) → Res (TV F)
   | .map m :: _ => ofExcept .duration (applyCds cds (durLoop N m fun _ => 0))
@@ -78,20 +82,24 @@ def durationPure (cds : CDS) : List (TV F) → Res (TV F)
 /-- Slot `i` read with `slot_to_int` (missing slots are `Null`). -/
 def slot (args : List (TV F)) (i : Nat) : Option Int := slotToInt N (args.getD i .null)
 
+-- RUST graph/src/runtime/functions/temporal.rs `duration_struct_pure` [PROVEN] Pure.durationStructPure: durationStruct_eq_map
 /-- `duration_struct_pure` (temporal.rs). -/
 def durationStructPure (cds : CDS) (args : List (TV F)) : Res (TV F) :=
   ofExcept .duration (cds ((slot N args 0).getD 0) ((slot N args 1).getD 0) ((slot N args 2).getD 0)
     ((slot N args 3).getD 0) ((slot N args 4).getD 0) ((slot N args 5).getD 0) ((slot N args 6).getD 0))
 
+-- RUST graph/src/runtime/functions/temporal.rs `date_struct_pure` [PROVEN] Pure.dateStructPure: dateStruct_eq_map
 /-- `date_struct_pure` (temporal.rs). -/
 def dateStructPure (args : List (TV F)) : Res (TV F) :=
   ofExcept (fun d => .date (midnight d)) (dfc (slot N args 0) (slot N args 1) (slot N args 2)
     (slot N args 3) (slot N args 4) (slot N args 5) (slot N args 6))
 
+-- RUST graph/src/runtime/functions/temporal.rs `localtime_struct_pure` [PROVEN] Pure.localtimeStructPure: localtimeStruct_eq_map
 /-- `localtime_struct_pure` (temporal.rs). -/
 def localtimeStructPure (args : List (TV F)) : Res (TV F) :=
   ofExcept (fun (t : Nat) => TV.time (t : Int)) (timeFromComponents (slot N args 0) (slot N args 1) (slot N args 2))
 
+-- RUST graph/src/runtime/functions/temporal.rs `localdatetime_struct_pure` [PROVEN] Pure.localdatetimeStructPure (date slots 0-6, time slots 7-9): register_wf (slot count 10)
 /-- `localdatetime_struct_pure` (temporal.rs). -/
 def localdatetimeStructPure (args : List (TV F)) : Res (TV F) :=
   match dfc (slot N args 0) (slot N args 1) (slot N args 2) (slot N args 3) (slot N args 4)
@@ -212,29 +220,37 @@ theorem durationStruct_eq_map (cds : CDS) (m : List (String × TV F)) (hnd : (m.
 def todayMidnight (now : Int) : Int := midnight (now / 86400)   -- `date_naive()` (floor)
 def timeOfDay (now : Int) : Int := now % 86400                  -- `.time()` on 1970-01-01
 
+-- RUST graph/src/runtime/functions/temporal.rs `register::timestamp_fn` [PROVEN] Pure.timestampFn (clock as argument): definitional (returns Int(nowMs))
 /-- `timestamp_fn` (temporal.rs): `now.timestamp_millis()`. -/
 def timestampFn (nowMs : Int) (args : List (TV F)) : Res (TV F) :=
   if args = [] then .ok (.int nowMs) else .unreachable   -- `debug_assert!(args.is_empty())`
 
+-- RUST graph/src/runtime/functions/temporal.rs `register::date_fn` [PROVEN] Pure.dateFn: clock_fns_shape, fns_with_args
 /-- `date_fn` (temporal.rs). -/
 def dateFn (now : Int) (args : List (TV F)) : Res (TV F) :=
   if args = [] then .ok (.date (todayMidnight now)) else datePure N C dfc args
 
+-- RUST graph/src/runtime/functions/temporal.rs `register::localtime_fn` [PROVEN] Pure.localtimeFn: clock_fns_shape, fns_with_args
 /-- `localtime_fn` (temporal.rs). -/
 def localtimeFn (now : Int) (args : List (TV F)) : Res (TV F) :=
   if args = [] then .ok (.time (timeOfDay now)) else localtimePure N C args
 
+-- RUST graph/src/runtime/functions/temporal.rs `register::localdatetime_fn` [PROVEN] Pure.localdatetimeFn: clock_fns_shape, fns_with_args
 /-- `localdatetime_fn` (temporal.rs). -/
 def localdatetimeFn (now : Int) (args : List (TV F)) : Res (TV F) :=
   if args = [] then .ok (.datetime now) else localdatetimePure N C dfc args
 
+-- RUST graph/src/runtime/functions/temporal.rs `register::duration_fn` [PROVEN] Pure.durationFn = durationPure (rfl) + durationPure theorems
 /-- `duration_fn` (temporal.rs). -/
 def durationFn (cds : CDS) (args : List (TV F)) : Res (TV F) := durationPure N C cds args
 
+-- RUST graph/src/runtime/functions/temporal.rs `register::date_transaction_fn` [PROVEN] Pure.dateTransactionFn: transaction_consistent
 /-- `date.transaction` / `localtime.transaction` / `localdatetime.transaction`
 (temporal.rs), reading the runtime's `transaction_timestamp`. -/
 def dateTransactionFn (txn : Int) : Res (TV F) := .ok (.date (todayMidnight txn))
+-- RUST graph/src/runtime/functions/temporal.rs `register::localtime_transaction_fn` [PROVEN] Pure.localtimeTransactionFn: transaction_consistent
 def localtimeTransactionFn (txn : Int) : Res (TV F) := .ok (.time (timeOfDay txn))
+-- RUST graph/src/runtime/functions/temporal.rs `register::localdatetime_transaction_fn` [PROVEN] Pure.localdatetimeTransactionFn: transaction_consistent
 def localdatetimeTransactionFn (txn : Int) : Res (TV F) := .ok (.datetime txn)
 
 theorem clock_fns_shape (now : Int) :
@@ -261,6 +277,7 @@ theorem transaction_consistent (txn : Int) :
 
 /-! ### `register` (temporal.rs) -/
 
+-- RUST graph/src/runtime/functions/temporal.rs `register` [PROVEN] Pure.registered/pureFns/structSlots: register_wf, register_nondet
 /-- What `register` adds: `cypher_fn!` names with (arity range, non-deterministic flag),
 then `set_pure_fn` and `set_struct_fn` (with the slot list) on four of them. -/
 def registered : List (String × Nat × Nat × Bool) :=

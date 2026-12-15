@@ -272,6 +272,14 @@ class Spans(unittest.TestCase):
 class Analyse(unittest.TestCase):
     """pr_impact.analyse() on a two-commit repo, with `a` PROVEN."""
 
+    @staticmethod
+    def row(fn, bucket, text=''):
+        return f'-- RUST graph/src/lib.rs `{fn}` [{bucket}] {text}\ntheorem t : True := trivial\n'
+
+    def rows(self, *rows, mode='w'):
+        with open(os.path.join(self.proofs, 'p', 'P.lean'), mode) as f:
+            f.writelines(rows)
+
     BASE = textwrap.dedent('''\
         pub fn a(x: u8) -> u8 {
             x + 1
@@ -290,10 +298,7 @@ class Analyse(unittest.TestCase):
         os.makedirs(os.path.join(self.repo, 'src'))
         os.makedirs(os.path.join(self.proofs, 'p'))
         shutil.copy(os.path.join(pr_impact.HERE, 'coverage.sh'), self.proofs)
-        with open(os.path.join(self.proofs, 'p', 'COVERAGE.tsv'), 'w') as f:
-            f.write('file\tfunction\tline\tbucket\tlean\n')
-            f.write('graph/src/lib.rs\ta\t1\tPROVEN\tP.a_spec\n')
-            f.write('graph/src/lib.rs\tb\t5\tNOT COVERED\t\n')
+        self.rows(self.row('a', 'PROVEN', 'P.a_spec'), self.row('b', 'NOT COVERED'))
         self.git('init', '-q')
         self.write('src/lib.rs', '')
         self.base = self.commit(self.BASE)
@@ -348,30 +353,56 @@ class Analyse(unittest.TestCase):
 
     def test_item_after_the_last_fn_changes_nothing(self):
         base = self.BASE.replace('pub fn b', 'pub fn bb') + '\nmod tests {\n}\n'
-        with open(os.path.join(self.proofs, 'p', 'COVERAGE.tsv'), 'a') as f:
-            f.write('graph/src/lib.rs\tbb\t5\tPROVEN\tP.bb_spec\n')
+        self.rows(self.row('bb', 'PROVEN', 'P.bb_spec'), mode='a')
         self.base = self.commit(base)
         self.assertEqual(self.changed(base.replace('mod tests', '#[allow(dead_code)]\nmod tests')), [])
 
     def test_cfg_on_an_enclosing_impl_is_reported(self):
         base = 'pub struct S;\n\nimpl S {\n    pub fn a(x: u8) -> u8 {\n        x + 1\n    }\n}\n'
-        with open(os.path.join(self.proofs, 'p', 'COVERAGE.tsv'), 'w') as f:
-            f.write('file\tfunction\tline\tbucket\tlean\n')
-            f.write('graph/src/lib.rs\ta\t4\tPROVEN\tP.a_spec\n')
+        self.rows(self.row('S::a', 'PROVEN', 'P.a_spec'))
         self.base = self.commit(base)
         self.assertEqual(self.changed(base.replace('impl S', '#[cfg(feature = "x")]\nimpl S')), ['a'])
 
     def test_same_name_fns_touched_only_on_the_old_side_are_both_reported(self):
         # deleting a file-level #![cfg] touches both `f`s; only the old side has the line
         body = 'pub struct A;\npub struct B;\n\nimpl A {\n    pub fn f() {}\n}\n\nimpl B {\n    pub fn f() {}\n}\n'
-        with open(os.path.join(self.proofs, 'p', 'COVERAGE.tsv'), 'w') as f:
-            f.write('file\tfunction\tline\tbucket\tlean\n')
-            f.write('graph/src/lib.rs\tf\t7\tPROVEN\tP.a_f\n')
-            f.write('graph/src/lib.rs\tf\t11\tPROVEN\tP.b_f\n')
+        self.rows(self.row('A::f', 'PROVEN', 'P.a_f'), self.row('B::f', 'PROVEN', 'P.b_f'))
         self.base = self.commit('#![cfg(feature = "x")]\n\n' + body)
         head = self.commit(body)
         res = pr_impact.analyse(self.repo, self.base, head, self.proofs)
         self.assertEqual(sorted(r['lean'] for c in res['changed'] for r in c['rows']), ['P.a_f', 'P.b_f'])
+
+    AB = ('pub struct A;\npub struct B;\n\nimpl A {\n    pub fn f() -> u8 {\n        1\n    }\n}\n\n'
+          'impl B {\n    pub fn f() -> u8 {\n        2\n    }\n}\n')
+
+    def test_same_name_fns_keep_their_own_rows(self):
+        self.rows(self.row('A::f', 'PROVEN', 'P.a_f'), self.row('B::f', 'PROVEN', 'P.b_f'))
+        self.base = self.commit(self.AB)
+        # lines are inserted above too: no row holds a line number
+        head = self.commit('// moved\n' * 40 + self.AB.replace('2', '3'))
+        res = pr_impact.analyse(self.repo, self.base, head, self.proofs)
+        self.assertEqual([r['lean'] for c in res['changed'] for r in c['rows']], ['P.b_f'])
+        self.assertEqual((res['added'], res['removed']), ([], []))
+
+    def test_removed_impl_fn_reports_only_its_row(self):
+        self.rows(self.row('A::f', 'PROVEN', 'P.a_f'), self.row('B::f', 'PROVEN', 'P.b_f'))
+        self.base = self.commit(self.AB)
+        head = self.commit(self.AB.split('impl B')[0])
+        res = pr_impact.analyse(self.repo, self.base, head, self.proofs)
+        self.assertEqual([r['lean'] for c in res['removed'] for r in c['rows']], ['P.b_f'])
+
+    def test_type_arguments_tell_impls_apart(self):
+        gen = self.AB.replace('impl A', 'impl M<bool>').replace('impl B', 'impl<T> M<Vec<T>>')
+        self.rows(self.row('M<bool>::f', 'PROVEN', 'P.bool_f'), self.row('M<Vec<T>>::f', 'PROVEN', 'P.vec_f'))
+        self.base = self.commit(gen)
+        head = self.commit(gen.replace('1', '9'))
+        res = pr_impact.analyse(self.repo, self.base, head, self.proofs)
+        self.assertEqual([r['lean'] for c in res['changed'] for r in c['rows']], ['P.bool_f'])
+
+    def test_new_fn_is_added_unless_it_is_an_extern_declaration(self):
+        head = self.commit(self.BASE + '\npub fn c() {}\n\nunsafe extern "C" {\n    pub fn GrB_x(a: u8) -> u8;\n}\n')
+        res = pr_impact.analyse(self.repo, self.base, head, self.proofs)
+        self.assertEqual([a['fn'] for a in res['added']], ['c'])
 
     def test_proven_fn_made_test_only_is_reported(self):
         self.assertEqual(self.changed(self.BASE.replace('pub fn a', '#[cfg(test)]\npub fn a')), ['a'])

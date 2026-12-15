@@ -34,6 +34,8 @@ def nmInsert (nm : List String) (s : String) : List String :=
 def addNodeAttrName (nm : List String) (s : String) : List String :=
   if (idx nm s).isNone then nmInsert nm s else nm
 
+-- RUST graph/src/graph/graph.rs `Graph::add_node_attribute_name` [PROVEN] Attrs.addNodeAttrName_eq_insert, nmInsert_cap
+-- RUST graph/src/graph/graph.rs `Graph::add_rel_attribute_name` [PROVEN] Attrs.addNodeAttrName_eq_insert, nmInsert_cap
 /-- `add_node_attribute_name` and `add_rel_attribute_name` are the same operation. -/
 theorem addNodeAttrName_eq_insert (nm : List String) (s : String) :
     addNodeAttrName nm s = nmInsert nm s := by
@@ -58,6 +60,8 @@ theorem getOrCreate_cap (nm : List String) (s : String) (h : nm.length ≤ MAXA)
     · exact h
     · simp; unfold MAXA at *; omega
 
+-- RUST graph/src/graph/graph.rs `Graph::get_or_create_node_attr_id` [PROVEN] Attrs.getOrCreate_spec, getOrCreate_cap
+-- RUST graph/src/graph/graph.rs `Graph::get_or_create_rel_attr_id` [PROVEN] Attrs.getOrCreate_spec
 /-- `get_or_create` either returns an id that names `s`, or (table full and
 `s` absent) the reserved `ATTRIBUTE_ID_NONE`, which names nothing. Under the
 cap the `as u16` never wraps, so no new name can alias attribute 0. -/
@@ -83,6 +87,8 @@ def getAttrId (nm : List String) (s : String) : Option Nat := idx nm s
 def getAttrIdU16 (nm : List String) (s : String) : Option Nat := (idx nm s).map u16c
 def attrName (nm : List String) (i : Nat) : Option String := nm[i]?
 
+-- RUST graph/src/graph/graph.rs `Graph::get_node_attr_id` [PROVEN] Attrs.getAttrIdU16_eq
+-- RUST graph/src/graph/graph.rs `Graph::get_rel_attr_id` [PROVEN] Attrs.getAttrIdU16_eq
 theorem getAttrIdU16_eq (nm : List String) (s : String) (h : nm.length ≤ MAXA) :
     getAttrIdU16 nm s = getAttrId nm s := by
   unfold getAttrIdU16 getAttrId
@@ -92,6 +98,8 @@ theorem getAttrIdU16_eq (nm : List String) (s : String) (h : nm.length ≤ MAXA)
     have := (List.getElem?_eq_some_iff.1 (idx_get _ _ _ hi)).1
     simp [u16c]; unfold MAXA at h; omega
 
+-- RUST graph/src/graph/graph.rs `Graph::node_attr_name` [PROVEN] Attrs.attrName_getAttrId
+-- RUST graph/src/graph/graph.rs `Graph::rel_attr_name` [PROVEN] Attrs.attrName_getAttrId
 theorem attrName_getAttrId (nm : List String) (s : String) (i : Nat)
     (h : getAttrId nm s = some i) : attrName nm i = some s := idx_get _ _ _ h
 
@@ -110,6 +118,7 @@ def attrCount (st : Store V) (key : Nat) : Nat := (st key).length
 def batchByIdx (st : Store V) (ids : List Nat) (i : Nat) (dflt : V) (out : List V) : List V :=
   out ++ ids.map (fun k => (byIdx st k i).getD dflt)
 
+-- RUST graph/src/graph/graph.rs `Graph::attr_by_name` [PROVEN] Attrs.attrByName_spec
 theorem attrByName_spec (nm : List String) (st : Store V) (key : Nat) (s : String)
     (h : nm.length ≤ MAXA) :
     attrByName nm st key s = (getAttrId nm s).bind (byIdx st key) := by
@@ -129,10 +138,12 @@ theorem fm_len (nm : List String) : ∀ (l : List (Nat × V)), (∀ p ∈ l, p.1
     simp only [List.filterMap_cons, List.getElem?_eq_getElem hp, List.length_cons,
       fm_len nm l (fun q hq => h q (by simp [hq]))]
 
+-- RUST graph/src/graph/graph.rs `Graph::attr_names` [PROVEN] Attrs.attrNames_length
 theorem attrNames_length (nm : List String) (st : Store V) (key : Nat)
     (h : ∀ p ∈ st key, p.1 < nm.length) : (attrNames nm st key).length = attrCount st key :=
   fm_len nm (st key) h
 
+-- RUST graph/src/graph/graph.rs `Graph::attr_pairs` [PROVEN] Attrs.attrPairs_names
 theorem attrPairs_names (nm : List String) (st : Store V) (key : Nat) :
     (attrPairs nm st key).map (·.1) = attrNames nm st key := by
   unfold attrPairs attrNames
@@ -178,6 +189,10 @@ theorem flatMap_congr' {α β} (l : List α) (f g : α → List β) (h : ∀ a �
     simp only [List.flatMap_cons]
     rw [h a (by simp), ih (fun b hb => h b (by simp [hb]))]
 
+-- RUST graph/src/graph/graph.rs `Graph::import_relationship_attrs_resolved` [PROVEN] Attrs.track_eq_ofType || the native index's staged `docs.native` (graph_writes, proofs/native_index) is staged beside the modelled effect and changes no graph structure modelled here
+-- RUST graph/src/graph/graph.rs `Graph::track_edge_index_updates_of_type` [PROVEN] Attrs.track_eq_ofType, trackOfType_noindex
+-- RUST graph/src/graph/graph.rs `Graph::track_edge_index_updates` [PROVEN] Attrs.track_eq_ofType
+-- RUST graph/src/graph/graph.rs `Graph::set_relationships_attributes_of_type` [PROVEN] Attrs.track_eq_ofType || the native index's staged `docs.native` (graph_writes, proofs/native_index) is staged beside the modelled effect and changes no graph structure modelled here
 /-- The type-known form (`set_relationships_attributes_of_type`,
 `import_relationship_attrs_resolved`) marks exactly what the general form
 (`set_relationships_attributes`, `import_relationship_attrs`) marks whenever
@@ -213,6 +228,7 @@ def rowsOfLabels (hasIdx : Bool) (indexed : String → String → Bool) (labels 
       if attrIds.any (fun a => match nm[a]? with | some k => indexed lab k | none => false)
       then ids.map (l, ·) else [])
 
+-- RUST graph/src/graph/graph.rs `Graph::import_node_attrs_resolved` [PROVEN] Attrs.importResolvedTrack (rowsOfLabels_mem per node), store import = pending_commit || the native index's staged `docs.native` (graph_writes, proofs/native_index) is staged beside the modelled effect and changes no graph structure modelled here || #4133 only narrows the RediSearch staging to Fulltext/Vector (has_redisearch_*): the abstract index predicate / unmodelled RediSearch docs
 /-- Node side, per node (`import_node_attrs_resolved`; `node_labels[l]`
 panics out of range — `none` here). -/
 def importResolvedTrack (hasIdx : Bool) (indexed : String → String → Bool) (labels nm : List String)
@@ -224,6 +240,7 @@ def importResolvedTrack (hasIdx : Bool) (indexed : String → String → Bool) (
     | some lab, some k => if indexed lab k then some (l, id) else none
     | _, _ => none)))
 
+-- RUST graph/src/graph/graph.rs `Graph::set_nodes_attributes_rows_of_labels` [PROVEN] Attrs.rowsOfLabels_mem || the native index's staged `docs.native` (graph_writes, proofs/native_index) is staged beside the modelled effect and changes no graph structure modelled here || #4133 only narrows the RediSearch staging to Fulltext/Vector (has_redisearch_*): the abstract index predicate / unmodelled RediSearch docs
 /-- The once-per-label decision marks the same `(label, node)` pairs as the
 per-node walk when every row carries the record's attribute list. -/
 theorem rowsOfLabels_mem (hasIdx : Bool) (indexed : String → String → Bool) (labels nm : List String)

@@ -113,12 +113,14 @@ namespace PendingIndexWrites
 def empty : PendingIndexWrites := ⟨[], []⟩
 /-- `is_empty`. -/
 def isEmpty (p : PendingIndexWrites) : Bool := p.nodes.isEmpty && p.edges.isEmpty
+-- RUST graph/src/index/falkordb/pending_writes.rs `PendingIndexWrites::drain` [PROVEN] PendingIndexWrites.drain: drain_spec
 /-- `drain`: the entity's columns, leaving that side empty. -/
 def drain (p : PendingIndexWrites) : EntityType → ColumnWrites × PendingIndexWrites
   | .node => (p.nodes, { p with nodes := [] })
   | .relationship => (p.edges, { p with edges := [] })
 /-- `clear`. -/
 def clear (_p : PendingIndexWrites) : PendingIndexWrites := ⟨[], []⟩
+-- RUST graph/src/index/falkordb/pending_writes.rs `PendingIndexWrites::extend` [PROVEN] PendingIndexWrites.extend/pushWrite: extend_log, extend_isSome, hmGet_pushWrite
 /-- `extend`. -/
 def extend (p : PendingIndexWrites) (c : IndexChanges) : PendingIndexWrites :=
   match c.entity with
@@ -152,6 +154,7 @@ theorem lwwGo_sublist : ∀ (s : List IndexWrite), (lwwGo s).Sublist s
     · exact (lwwGo_sublist (w' :: r)).cons _
     · exact (lwwGo_sublist (w' :: r)).cons₂ _
 
+-- RUST graph/src/index/falkordb/pending_writes.rs `last_write_wins` [PROVEN] lastWriteWins (stable mergeSort): sortLog_filter, lwwGo_spec, lastWriteWins_spec, set_then_delete; #3738 (kind, ColumnKey, id) order (Tag.lean): lastWriteWinsT_spec, lwwGoT_spec, sortLogT_filter, string_last_change_wins
 /-- `last_write_wins(log, removes, adds)`: both outputs cleared first, then filled.
     Returns `(sorted log, removes, adds)`. -/
 def lastWriteWins (log : List IndexWrite) (_removes _adds : EncodedTuples) :
@@ -438,6 +441,7 @@ def stateLog (state : BuildState) (place : Nat → Option BuildCursor) (log : Li
 theorem stateLog_ready (place : Nat → Option BuildCursor) (log : List IndexWrite) :
     stateLog .ready place log = log := rfl
 
+-- RUST graph/src/index/falkordb/falkordb_index.rs `<IndexColumn as VersionedIndex>::writer_record` [PROVEN] IndexColumn.writerRecord/stateLog: writerRecord_eq_sequential, writerRecord_ready, stateLog_removes, stateLog_adds, stateLog_sublist, building_reuse_removed (+ collapse_first_would_keep, ready_reuse_kept); #3567 also records every change's id in `Written::by_this_version`: Rebase.writerRecord_proj (the old model is its projection), writerRecord_records
 /-- `IndexColumn::writer_record` (`falkordb_index.rs`): drop what the state excludes, collapse
     to each tuple's last change (`last_write_wins`), **remove** what ended removed then **add** what
     ended added, one batched tree op each (per tree). Returns the column and the two (sorted) buffers. -/
@@ -450,6 +454,7 @@ def IndexColumn.writerRecord (c : IndexColumn) (state : BuildState) (log : List 
   let (c, adds) := c.addEncoded ad
   (c, removes, adds)
 
+-- RUST graph/src/index/falkordb/versioned.rs `IndexEntry::writer_record` [PROVEN] IndexEntry.writerRecord (column at its own state, state kept): writerRecord_eq_sequential, applyWrites_state; #3567: Rebase.EN.writerRecord: writerRecord_proj, writerRecord_records, writerRecord_ready_state
 /-- `IndexEntry::writer_record` (`versioned.rs`): the column's `writer_record` at its state; the
     state itself is unchanged. -/
 def IndexEntry.writerRecord (en : IndexEntry) (log : List IndexWrite) (place : Nat → Option BuildCursor)
@@ -602,11 +607,13 @@ def applyStep (place : EntityType → Nat → Option BuildCursor) (e : EntityTyp
     let r := entry.writerRecord kl.2 (place e) st.2
     (st.1.setColumns e (hmInsert (st.1.columns e) kl.1 r.1), r.2)
 
+-- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::apply_writes` [PROVEN] CowBTree content contract (Tree.lean) discharged since #3283: every reachable tree is TreeWF (cow_btree Reachable_wf_asserted; removeBatchTree_wf, insertBatch_wf, fromSorted_wf) and each op is its t* model (Contract.lean: contract_fromSorted/insert/remove/insertBatch/removeBatch/range); applyWrites/applyStep: applyWrites_numeric, applyWrites_state, writerRecord_eq_sequential
 /-- `apply_writes` (`falkordb_index.rs`): one pair of buffers for the whole unit of work. -/
 def FalkorDbIndex.applyWrites (x : FalkorDbIndex) (place : EntityType → Nat → Option BuildCursor)
     (e : EntityType) (writes : ColumnWrites) : FalkorDbIndex :=
   (writes.foldl (applyStep place e) (x, (EncodedTuples.empty, EncodedTuples.empty))).1
 
+-- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::apply` [PROVEN] CowBTree content contract (Tree.lean) discharged since #3283: every reachable tree is TreeWF (cow_btree Reachable_wf_asserted; removeBatchTree_wf, insertBatch_wf, fromSorted_wf) and each op is its t* model (Contract.lean: contract_fromSorted/insert/remove/insertBatch/removeBatch/range); FalkorDbIndex.apply (with `place`): apply_empties, applyWrites_numeric (= sequential per column, filtered by the column's build state), applyWrites_state
 /-- `apply` (`falkordb_index.rs`): nodes then relationships; leaves `writes` empty. -/
 def FalkorDbIndex.apply (x : FalkorDbIndex) (w : PendingIndexWrites)
     (place : EntityType → Nat → Option BuildCursor) : FalkorDbIndex × PendingIndexWrites :=

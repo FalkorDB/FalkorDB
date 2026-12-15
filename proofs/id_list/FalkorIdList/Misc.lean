@@ -7,24 +7,32 @@ import FalkorIdList.PushT
 namespace IdListMisc
 open IdListPush IdListWire IdListCost Seg
 
+-- RUST graph/src/effects/v3/id_list.rs `IdList::is_empty` [PROVEN] Misc.isEmpty: isEmpty_iff
 /-- `IdList::is_empty`. -/
 def isEmpty (st : St) : Bool := st.len == 0
 
+-- RUST graph/src/effects/v3/id_list.rs `IdList::count` [PROVEN] Misc.count: count_spec (panics iff len >= 2^32)
 /-- `IdList::count`: `u32::try_from(len).expect(..)`; `none` = the panic. -/
 def count (st : St) : Option Nat := if st.len < 4294967296 then some st.len else none
 
+-- RUST graph/src/effects/v3/id_list.rs `<IdList as PartialEq>::eq` [PROVEN] Misc.eqList: eqList_iff (equal iff same id sequence)
 /-- `PartialEq for IdList`: `len == len && iter().eq(iter())`. -/
 def eqList (a b : St) : Bool := a.len == b.len && flat a.segs == flat b.segs
 
+-- RUST graph/src/effects/v3/id_list.rs `<IdList as PartialEq<[u64]>>::eq` [PROVEN] Misc.eqSlice: eqSlice_iff
 /-- `PartialEq<[u64]>`. -/
 def eqSlice (a : St) (o : List Nat) : Bool := a.len == o.length && flat a.segs == o
 
+-- RUST graph/src/effects/v3/id_list.rs `<IdList as PartialEq<[u64; N]>>::eq` [PROVEN] Misc.eqArr: eqArr_eq_eqSlice, eqSlice_iff
 /-- `PartialEq<[u64; N]>`: `self == other.as_slice()`. -/
 def eqArr (a : St) (o : List Nat) : Bool := eqSlice a o
 
+-- RUST graph/src/effects/v3/id_list.rs `<IdList as From<[u64; N]>>::from` [PROVEN] Misc.fromIds: from_eq, fromIds_lenOk (via pushAllT)
+-- RUST graph/src/effects/v3/id_list.rs `<IdList as From<&[u64]>>::from` [PROVEN] Misc.fromIds: from_eq, fromIds_lenOk (via pushAllT)
 /-- `From<[u64; N]>` and `From<&[u64]>`: `ids.into_iter().collect()`. -/
 def fromIds (R : Roaring) (ids : List Nat) : Option (St × Tally) := pushAllT R St.empty restart ids
 
+-- RUST graph/src/effects/v3/id_list.rs `<IdList as fmt::Debug>::fmt` [PROVEN] Misc.fmt: fmt_ignores_run (prints len+segments only)
 /-- `Debug for IdList`: `debug_struct("IdList").field("len").field("segments")`.
 The Lean `Repr` of `Seg` stands in for the derived `Debug` of `Segment`. -/
 def fmt (st : St) : String := s!"IdList \{ len: {st.len}, segments: {repr st.segs} }"
@@ -36,6 +44,7 @@ def addSeg (bm : List Nat) : Seg → List Nat
   | .asc s | .dsc s => insAll bm s          -- `out |= bitmap`
   | .rep i _ => ins i bm
 
+-- RUST graph/src/effects/v3/id_list.rs `IdList::to_roaring` [PROVEN] Misc.toRoaring: toRoaring_spec (sorted, exactly the ids)
 /-- `IdList::to_roaring`. -/
 def toRoaring (st : St) : List Nat := st.segs.foldl addSeg []
 

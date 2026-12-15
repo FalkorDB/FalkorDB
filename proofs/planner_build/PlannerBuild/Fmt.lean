@@ -26,6 +26,7 @@ def hopsStr (r : FRel) : String :=
   if mn = 1 ∧ r.maxHops = some 1 then ""
   else "*" ++ toString mn ++ ".." ++ (match r.maxHops with | some m => toString m | none => "INF")
 
+-- RUST graph/src/planner/mod.rs `fmt_var_len_rel` [PROVEN] Fmt.fmtVarLen, hopsStr_empty (range printed unless exactly *1..1), hopsStr_inf
 /-- `(from)-[alias:T1|T2*min..max]->(to)` -/
 def fmtVarLen (r : FRel) : String :=
   "(" ++ r.frm ++ ")-[" ++ r.alias ++ typesStr r ++ hopsStr r ++ "]->(" ++ r.to ++ ")"
@@ -50,6 +51,7 @@ def arrows (bidi transposed : Bool) : String × String :=
 def fmtNode (alias : String) (labels : List String) : String :=
   if labels.isEmpty then alias else alias ++ ":" ++ ":".intercalate labels
 
+-- RUST graph/src/planner/mod.rs `fmt_rel_with_labels_dir` [PROVEN] Fmt.fmtRelDir, arrows_table, fmtRelDir_anon (unnamed edges print no bracket; #3303: `is_unnamed`, FRel.unnamed)
 def fmtRelDir (r : FRel) (transposed : Bool) : String :=
   let (l, rt) := arrows r.bidirectional transposed
   let toS := fmtNode r.to r.toLabels
@@ -61,6 +63,7 @@ def fmtRelDir (r : FRel) (transposed : Bool) : String :=
 
 def fmtRel (r : FRel) : String := fmtRelDir r false
 
+-- RUST graph/src/planner/mod.rs `fmt_rel_with_labels` [PROVEN] Fmt.fmtRel_eq (= fmt_rel_with_labels_dir(rel, false))
 theorem fmtRel_eq (r : FRel) : fmtRel r = fmtRelDir r false := rfl
 
 theorem arrows_table (b t : Bool) :
@@ -93,6 +96,7 @@ inductive IRK
 def ctName (optional : Bool) : String :=
   if optional then "Optional Conditional Traverse" else "Conditional Traverse"
 
+-- RUST graph/src/planner/mod.rs `<IR as Display>::fmt` [PROVEN] Fmt.irFmt (every variant), fmt_set_remove, fmt_fused (hop/hops), fmt_condTraverse_plain
 def irFmt : IRK → String
   | .argument => "Argument"
   | .optional => "Optional"

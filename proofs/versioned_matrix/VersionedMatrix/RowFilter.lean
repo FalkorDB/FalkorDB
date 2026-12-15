@@ -31,6 +31,7 @@ inductive RF where
 /-- `row.wrapping_mul(K) >> (64 - 15)`. -/
 def slotH (row : BitVec 64) : BitVec 64 := (row * K) >>> 49
 
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `RowFilter::slot` [PROVEN] VMRowFilter.slot: slot_word_lt, slot_bit_ne_zero (bv_decide)
 /-- `(h / 64, 1u64 << (h % 64))`. -/
 def slot (row : BitVec 64) : Nat × BitVec 64 :=
   ((slotH row).toNat / 64, 1#64 <<< ((slotH row).toNat % 64))
@@ -61,6 +62,7 @@ def upd (f : Nat → BitVec 64) (w : Nat) (x : BitVec 64) : Nat → BitVec 64 :=
 def test (f : Nat → BitVec 64) (row : BitVec 64) : Bool :=
   f (slot row).1 &&& (slot row).2 != 0
 
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `RowFilter::add` [PROVEN] VMRowFilter.add: add_self, add_mono, sound_add
 /-- `RowFilter::add` (:255). -/
 def add (F : RF) (row : BitVec 64) : RF :=
   match F with
@@ -68,6 +70,7 @@ def add (F : RF) (row : BitVec 64) : RF :=
   | .empty => let (w, b) := slot row; .bits (upd (fun _ => 0) w (0 ||| b))
   | .bits f => let (w, b) := slot row; .bits (upd f w (f w ||| b))
 
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `RowFilter::may_hold` [PROVEN] VMRowFilter.mayHold: mayHold_sound, mayHold_wide, mayHold_empty
 /-- `RowFilter::may_hold` (:277). Rows are the `u64` values `min..=max`. -/
 def mayHold (F : RF) (minr maxr : Nat) : Bool :=
   match F with

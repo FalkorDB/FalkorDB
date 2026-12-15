@@ -30,6 +30,7 @@ def keepMin (x y : SE) : SE :=
 def inf : Int := 1000000000000000000000000
 def identity : SE := ⟨.num inf, 2 ^ 64 - 1⟩
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `msf_keep_min_score` [PROVEN] MsfFlow.keepMin_comm, identity_neutral, keepMin_nan_not_comm
 /-- Commutative on NaN-free inputs with distinct edge ids (the tie-break the
 tie-break comment in `msf_keep_min_score` (:238-258) relies on). -/
 theorem keepMin_comm (a b : Int) (e f : Nat) (hef : e ≠ f) :
@@ -61,6 +62,7 @@ def componentKeys (ids : List Nat) (comp : Nat → Option Nat) : List (Nat × Na
     | some r => (r, ids.getD i 0)
     | none => (ids.getD i 0, ids.getD i 0)
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `register_msf::algo_msf` [PROVEN] MsfFlow.keepMin_*, msf_dense_no_fallback, msf_fallback_key_space_mixed, compactOf_eq, denseTable_len (id map, #3586); GraphBLAS build/extract/LAGraph_msf AXIOMATISED
 /-- Under LAGraph_msf's contract (the component vector is dense: every compact
 index has an entry) the original-id fallback is dead code. -/
 theorem msf_dense_no_fallback (ids : List Nat) (comp : Nat → Option Nat)
@@ -170,6 +172,7 @@ def flowAlign (es : List (Nat × Nat × Nat × Int)) (supers : List (Nat × Nat)
   let kept := es.filter (fun e => decide (0 < e.2.2.2))
   (kept.map (fun e => (e.1, e.2.1)) ++ supers, kept.map (fun e => (e.1, e.2.1, e.2.2.1)))
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `register_maxflow::algo_maxflow` [PROVEN] MsfFlow.flowAlign_aligned, superFresh; LAGr_MaxFlow AXIOMATISED
 theorem flowAlign_aligned (es : List (Nat × Nat × Nat × Int)) (supers : List (Nat × Nat))
     (i : Nat) (hi : i < (flowAlign es supers).2.length) :
     (flowAlign es supers).1[i]? =

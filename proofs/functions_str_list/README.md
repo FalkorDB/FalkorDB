@@ -60,7 +60,7 @@ On every input, for these:
 
 `string.join` precomputes its length. `joinLen_correct` proves that the length is right, so its `debug_assert_eq!` can't fire.
 
-`toLower`/`toUpper` never error, including on strings holding U+FFFD (`toLower_total`), and equal C whenever the case mapping is simple, one character to one character (`case_agrees_C_if_simple`). Case mapping itself is a deliberate difference. Rust uses full Unicode mapping, and C uses simple mapping: `toUpper('ß')` is `'SS'` in Rust and `'ẞ'` in C. Neo4j matches Rust.
+`toLower`/`toUpper` never error, including on strings holding U+FFFD (`toLower_total`, `toUpper_total`), and equal C whenever the case mapping is simple, one character to one character (`case_agrees_C_if_simple`; for `toLower` only on strings without a `Σ`, `lower_agrees_C_if_simple`). `toLower` is not pointwise: Rust's `str::to_lowercase` lowercases `Σ` to the final `ς` when a cased letter precedes it (skipping case-ignorable characters) and none follows, else to `σ` (`toLower('ΑΣ')` is `'ας'`, `toLower('Σ')` is `'σ'`: `toLower_final_sigma`, `toLower_lone_sigma`). The per-character tables (`full`, `Cased`, `Case_Ignorable`) are parameters, so the final-sigma theorems state the facts about `Α` they need as premises; only this Greek rule is modelled, not Unicode's other context-sensitive casing. Case mapping itself is a deliberate difference. Rust uses full Unicode mapping, and C uses simple mapping: `toUpper('ß')` is `'SS'` in Rust and `'ẞ'` in C. Neo4j matches Rust.
 
 **5. What does a deleted entity return later in the same query?**
 
@@ -80,7 +80,7 @@ The team decided on 2026-09-25 that a deleted entity keeps returning *all* its d
 | `inList_eq_contains` | The hashed `IN` (`InSet`, `in_list`) returns what `list_contains` does | `FalkorStrList.lean` |
 | `substring3_agrees_C`, `left_agrees_C`, `right_agrees_C`, `trim_agrees_C`, `reverse_agrees_C`, `split_agrees_C` | These string functions equal C on every input (`split`: given that C's byte matching coincides with code-point matching, see the note under the table) | `FalkorStrList.lean` |
 | `joinLen_correct` | `string.join`'s precomputed length is exact | `FalkorStrList.lean` |
-| `toLower_total`, `case_agrees_C_if_simple` | `toLower`/`toUpper` never error, and equal C under a simple (one character to one character) mapping | `FalkorStrList.lean` |
+| `toLower_total`, `case_agrees_C_if_simple`, `lower_agrees_C_if_simple`, `toLower_final_sigma`, `toLower_lone_sigma` | `toLower`/`toUpper` never error, equal C under a simple (one character to one character) mapping (`toLower`: on strings without `Σ`), and `toLower` applies the final-sigma rule (`ΑΣ` → `ας`, lone `Σ` → `σ`) | `FalkorStrList.lean` |
 | `listSort_float_cmp_antisymmetric`, `listSort_perm` | `list.sort`'s float comparison is antisymmetric, and the sort returns a permutation | `FalkorStrList.lean`, `Misc.lean` |
 | `deleteNode_preserves_all`, `deleteNode_labels_preserved` | Deleted entities keep their details, labels staged earlier in the query included | `Entity.lean` |
 | `startEndNode_null`, `startEndNode_total` | `startNode(null)`/`endNode(null)` is `null` | `Entity.lean` |
@@ -119,13 +119,13 @@ This project has no CONDITIONAL rows. The string pool contract (`intern`) is dis
 | `FalkorStrList.lean` | The report header; indexing and slicing, `list.remove`/`insert`, `head`/`last`/`tail`/`size`/`reverse`, `range`, quantifiers, `IN`, comprehension and `reduce`, the string functions against C, regex match and the two `replace_all` replacers, `string.join`; bug C (open) |
 | `Entity.lean` | `functions/entity.rs` over the runtime accessor model (deleted snapshot > pending > committed): deleted-entity theorems, `hasLabels`, degree arguments, `startNode`/`endNode`, `typeOf` = `Value::name`, the comprehension source check |
 | `Misc.lean` | The remaining `string.rs`, `list.rs` and `internal.rs` functions: `STARTS WITH`/`ENDS WITH`/`CONTAINS`, `isNull`, string interning, `toStringList`, `matchRegEx`, `list.sort`, `list.dedup`, registration |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 Shared foundations (`InI64`, `wrap`, `I64MIN`/`I64MAX`, and the lazy range iterator `rangeLen`/`rangeList`/`rangeIter`/`rangeIterRel`/`rangeIter_of_inRange` in `core/FalkorCore/Range.lean`, also used by `expr_semantics`) come from [`../core`](../core) through a Lake path dependency.
 
 ## Coverage
 
-`COVERAGE.tsv` has 70 rows across `string.rs`, `list.rs`, `internal.rs`, `entity.rs`, `math.rs`, `value.rs` and `eval.rs`.
+The project has 70 coverage rows across `string.rs`, `list.rs`, `internal.rs`, `entity.rs`, `math.rs`, `value.rs` and `eval.rs`.
 
 | Bucket | Rows |
 |---|---|
@@ -159,7 +159,7 @@ bash proofs/coverage.sh                       # repo-wide coverage report
 
 **When you change `functions/string.rs`, `list.rs`, `internal.rs`, `entity.rs`, or the list/regex arms of `eval.rs`:**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model to match.
 3. Re-run the build.
 

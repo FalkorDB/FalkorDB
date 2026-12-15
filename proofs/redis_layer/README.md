@@ -150,13 +150,13 @@ C-side bugs seen along the way: C crashes on some malformed bulk tokens, and cou
 | `Allocator.lean` | `allocator.rs`: per-thread allocation counters |
 | `Banner.lean` | `banner/mod.rs`: the startup banner's style choice from the environment, its rendering, and the bounded line-at-a-time write |
 | `repro_live.py` | Live Rust-vs-C repros for the divergences above |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 All `.lean` files except the root are under `RedisLayer/`. The project has no Lake dependencies.
 
 ## Coverage
 
-`COVERAGE.tsv` has 305 rows across `src/`. The biggest files are `buffered_io.rs` (55), `graph_core.rs` (46), `telemetry.rs` (36), `query_session.rs` (33) and `bulk_insert.rs` (22).
+The project has 305 coverage rows across `src/`. The biggest files are `buffered_io.rs` (55), `graph_core.rs` (46), `telemetry.rs` (36), `query_session.rs` (33) and `bulk_insert.rs` (22).
 
 | Bucket | Rows |
 |---|---|
@@ -189,7 +189,7 @@ venv/bin/python proofs/redis_layer/repro_live.py   # live Rust-vs-C repros (Rust
 
 **When you change anything under `src/` (other than `redis_type.rs` and `divergence_guard.rs`):**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model to match.
 3. Re-run the build.
 

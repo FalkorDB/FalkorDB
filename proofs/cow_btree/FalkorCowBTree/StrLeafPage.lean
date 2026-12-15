@@ -59,6 +59,8 @@ theorem Valid.entries {b : List Nat} {ts : List Tup} (h : Valid b ts) : entries 
 
 /-! ## `empty`, `count`, `min`, `is_underfull`, sizes -/
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/page.rs `Page::empty` [PROVEN] Page::empty (trait): StrLeaf instance empty_eq, empty_valid (StrLeafPage); the u64 impl is Page.lean
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `<StrLeaf as Page>::empty` [PROVEN] empty: empty_eq, empty_valid (StrLeafPage)
 /-- `StrLeaf::empty`: `PageWriter::default().finish()`. -/
 def empty : List Nat := (({} : PW)).finish
 
@@ -71,12 +73,14 @@ theorem empty_valid : Valid empty [] :=
 /-- **`StrLeaf::count`** reads the header and gets the number of tuples. -/
 theorem count_valid {b : List Nat} {ts : List Tup} (h : Valid b ts) : count b = ts.length := pg_count h.pg
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `<StrLeaf as Page>::min` [PROVEN] minT: min_valid (StrLeafPage)
 /-- `Page::min`: the first tuple (the Rust panics on an empty page, modelled by the default). -/
 def minT (blob : List Nat) : Tup :=
   match (PT.new blob).nextDoc with
   | (some d, p') => (p'.key, d)
   | (none, _) => ([], 0)
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/page.rs `Page::min` [PROVEN] Page::min (trait): StrLeaf instance min_valid (StrLeafPage)
 /-- **`min` is the first tuple** of a non-empty page. -/
 theorem min_valid {b : List Nat} {t : Tup} {ts : List Tup} (h : Pg b (t :: ts)) : minT b = t := by
   have he := pg_entries h
@@ -89,6 +93,7 @@ theorem min_valid {b : List Nat} {t : Tup} {ts : List Tup} (h : Pg b (t :: ts)) 
     | none => simp [hn] at he
     | some d => simp only [hn, List.cons.injEq] at he ⊢; rw [he.1]
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/page.rs `Page::is_underfull` [PROVEN] Page::is_underfull (trait): StrLeaf instance isUnderfull_valid (StrLeafPage)
 /-- **`is_underfull`**: under both merge thresholds. -/
 theorem isUnderfull_valid {b : List Nat} {ts : List Tup} (h : Pg b ts) :
     isUnderfull b = decide (ts.length < LEAF_MIN ∧ b.length < LEAF_MIN_BYTES) := by
@@ -99,6 +104,7 @@ theorem fits_valid {b : List Nat} {ts : List Tup} (h : Pg b ts) :
     fits b = decide (ts.length ≤ LEAF_MAX ∧ b.length ≤ LEAF_BYTES) := by
   simp [fits, pg_count h]
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `StrLeaf::header` [PROVEN] header: header_valid (StrLeafPage)
 /-- `StrLeaf::header`: `Header::read` of the blob. -/
 def header (blob : List Nat) : Header := Header.read blob
 
@@ -107,12 +113,15 @@ theorem header_valid {b : List Nat} {ts : List Tup} (h : Pg b ts) : (header b).t
 /-- `StrLeaf::heap_bytes`: the blob. -/
 def heapBytes (blob : List Nat) : Nat := blob.length
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `<StrLeaf as Page>::key_heap_bytes` [PROVEN] keyHeapBytes: keyHeapBytes_eq (StrLeafPage)
 /-- `StrLeaf::key_heap_bytes`: the `ArcStr` allocation, its two-word header and the bytes. -/
 def keyHeapBytes (key : Bytes) : Nat := 2 * 8 + key.length
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/page.rs `Page::key_heap_bytes` [PROVEN] Page::key_heap_bytes (trait): StrLeaf instance keyHeapBytes_eq (StrLeafPage)
 theorem keyHeapBytes_eq (key : Bytes) : keyHeapBytes key = 16 + key.length := rfl
 theorem heapBytes_eq (b : List Nat) : heapBytes b = b.length := rfl
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `as_key` [PROVEN] asKey: asKey_id (StrLeafPage)
 /-- `as_key`: the string of a page's bytes (the model's keys are the bytes, `ArcStr` being UTF-8). -/
 def asKey (bytes : Bytes) : Bytes := bytes
 
@@ -339,6 +348,8 @@ def buildLoop : List Tup → Option Tup → PK → PK
   | [], _, pk => pk
   | t :: ts, last, pk => buildLoop ts (some t) (if last = some t then pk else pk.tuple t.1 t.2)
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/page.rs `Page::build` [PROVEN] Page::build (trait): StrLeaf instance build_spec, buildLoop_spec (StrLeafPage); the u64 impl is Page.lean
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `<StrLeaf as Page>::build` [PROVEN] build: build_spec, buildLoop_spec (StrLeafPage)
 /-- `<StrLeaf as Page>::build`. -/
 def build (ts : List Tup) : List (List Nat) := (buildLoop ts none {}).finish
 
@@ -377,6 +388,7 @@ inductive PCombined (T K : Type) where
   | one (t : T)
   | two (l : T) (sep : K) (r : T)
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/page.rs `Combined::map` [PROVEN] PCombined.map: PCombined.map_map, map_id, map_one, map_two (StrLeafPage)
 /-- `Combined::map`: the same outcome, each sibling wrapped by `f`. -/
 def PCombined.map {T U K : Type} (f : T → U) : PCombined T K → PCombined U K
   | .one t => .one (f t)

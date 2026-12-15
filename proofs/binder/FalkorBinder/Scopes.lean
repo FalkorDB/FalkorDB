@@ -17,6 +17,8 @@ def mergeSV : List (List Var) → List (List Var) → List (List Var)
 
 def lenAt (t : List (List Var)) (s : Nat) : Nat := (t.getD s []).length
 
+-- RUST graph/src/planner/binder.rs `Binder::bind` [PROVEN] mergeSV_ge, mergeSV_covers (bind merges live + retired scope_vars)
+-- RUST graph/src/planner/binder.rs `merge_scope_vars` [PROVEN] mergeSV_ge, mergeSV_covers
 theorem mergeSV_ge (a b : List (List Var)) (s : Nat) :
     lenAt a s ≤ lenAt (mergeSV a b) s ∧ lenAt b s ≤ lenAt (mergeSV a b) s := by
   induction a generalizing b s with
@@ -122,6 +124,7 @@ stack construction, so a regression of either constructor changes the matching t
 def callBodyScope (outerLen : Nat) (isUnion : Bool) : Nat :=
   (if isUnion then unionBranchStack outerLen else queryBodyStack outerLen).length - 1
 
+-- RUST graph/src/planner/binder.rs `Binder::bind_call_body` [PROVEN] Scopes.callBody_query_disjoint, callBody_union_disjoint (#3027: UNION branches start above the outer scopes); #2845 entry projection (CallBoundary): Pr2845.bodyNew_entry, branchNew_entry, bodyNew_eq_old, body_own_unbound, body_import_value; union_branch_label_fixed (#3027), union_body_never_relabelled (#3641: a UNION body skips the outer label pass)
 /-- A plain body's scopes are disjoint from the live outer scopes … -/
 theorem callBody_query_disjoint (outerLen : Nat) (s : Nat) (h : s < outerLen) :
     callBodyScope outerLen false ≠ s := by
@@ -148,6 +151,7 @@ inductive LClause
 /-- `acc ∪ ls` as `OrderSet::extend` does it (binder.rs). -/
 def addLabels (acc ls : List Name) : List Name := acc ++ ls.filter (fun l => !acc.contains l)
 
+-- RUST graph/src/planner/binder.rs `Binder::with_node_labels_rolled_back` [PROVEN] Scopes.accumulateFrom (create: keep_new, comprehension: !keep_new): accumulate_bound_match_only, labels_leak_fixed, create_new_keeps_labels
 /-- The accumulated label set of one node variable after the clauses (since #3049).
 `bound`: the variable is already in `current_env()` when the clause runs (bound by an earlier
 MATCH, OPTIONAL MATCH or CREATE). `with_node_labels_rolled_back` (binder.rs) restores
@@ -162,6 +166,7 @@ def accumulateFrom (bound : Bool) (acc : List Name) : List LClause → List Name
   | .optMatch _ :: r => accumulateFrom true acc r
   | .predicate _ :: r | .comprehension _ :: r | .remove _ :: r => accumulateFrom bound acc r
 
+-- RUST graph/src/planner/binder.rs `Binder::update_all_node_labels` [PROVEN] accumulate/specScanLabels: labels_agree_match_only, accumulate_bound_match_only, labels_leak_fixed, create_new_keeps_labels (#3049); REMOVE ignored, RemoveLabels.bug3450_remove_label_kept_across_with (open #3450, property StampedLabelsHeld)
 /-- Accumulation for a variable not yet in scope, starting from `acc`. -/
 def accumulate (acc : List Name) (cs : List LClause) : List Name := accumulateFrom false acc cs
 
@@ -247,6 +252,7 @@ def validateImport (hasModifiers star : Bool) (items : List ImportItem) (outer :
                 else .error "import"
     | none => .error "import"
 
+-- RUST graph/src/planner/binder.rs `Binder::validate_import_with` [PROVEN] validateImport_ok, validateImport_rejects_expr
 /-- The import WITH accepts exactly `WITH *` or a list of `v AS v` (written
 `WITH v`) of outer variables, with no DISTINCT/ORDER BY/SKIP/LIMIT/WHERE —
 openCypher's importing-WITH rule. -/

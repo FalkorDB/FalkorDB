@@ -27,6 +27,7 @@ def omInsertP : List (String × PV) → String × PV → List (String × PV)
   | (k', v') :: r, (k, v) => if k' = k then (k, v) :: r else (k', v') :: omInsertP r (k, v)
 
 mutual
+-- RUST graph/src/runtime/eval.rs `evaluate_param` [PROVEN] EvalParam.evalParam: evalParams_consts, evalParam_neg (i64::MIN overflow error), evalParam_neg_null, evalParam_badkey
 def evalParam : PE → Except String PV
   | .const v => .ok v
   | .list cs => do let vs ← evalParams cs; .ok (.list vs)

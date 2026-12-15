@@ -60,6 +60,7 @@ contract: a parent is adjacent to its child in the typed adjacency matrix). -/
 def ParentsAdjacent (src : Nat) (relOf : Nat → Nat → Option Nat) (parent : List (Nat × Nat)) : Prop :=
   ∀ c p, (c, p) ∈ parent → c ≠ src → relOf p c ≠ none
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `register_bfs::algo_bfs` [PROVEN] AlgoBfsReg.edgesBranch_aligned, branches_agree, levelBranch_no_src, algoBfs_deleted_src, algoBfs_null (LAGr_BreadthFirstSearch_Extended AXIOMATISED)
 /-- **Aligned columns**: under the LAGraph contract each reported node comes
 with exactly one edge, the parent→node relationship. -/
 theorem edgesBranch_aligned (src : Nat) (hasDel : Bool) (del : Nat → Bool) (relOf : Nat → Nat → Option Nat) :
@@ -187,6 +188,15 @@ def register (fs : List Entry) : Option (List Entry) :=
 an empty table never hits the duplicate-name panic. -/
 theorem table_names_distinct : (table.map (fun e => Repo.asciiLow e.name)).Nodup := by decide
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `register_pagerank` [PROVEN] AlgoBfsReg.addProc_spec, register_empty (entry ePagerank; cypher_fn! procedure arm functions/mod.rs:328-352)
+-- RUST graph/src/runtime/functions/algo_procedures.rs `register_wcc` [PROVEN] AlgoBfsReg.addProc_spec, register_empty (entry eWcc; cypher_fn! procedure arm functions/mod.rs:328-352)
+-- RUST graph/src/runtime/functions/algo_procedures.rs `register_betweenness` [PROVEN] AlgoBfsReg.addProc_spec, register_empty (entry eBetweenness; cypher_fn! procedure arm functions/mod.rs:328-352)
+-- RUST graph/src/runtime/functions/algo_procedures.rs `register_bfs` [PROVEN] AlgoBfsReg.addProc_spec, register_empty (entry eBfs; cypher_fn! procedure arm functions/mod.rs:328-352)
+-- RUST graph/src/runtime/functions/algo_procedures.rs `register_cdlp` [PROVEN] AlgoBfsReg.addProc_spec, register_empty (entry eCdlp; cypher_fn! procedure arm functions/mod.rs:328-352)
+-- RUST graph/src/runtime/functions/algo_procedures.rs `register_msf` [PROVEN] AlgoBfsReg.addProc_spec, register_empty (entry eMsf; cypher_fn! procedure arm functions/mod.rs:328-352)
+-- RUST graph/src/runtime/functions/algo_procedures.rs `register_ss_paths` [PROVEN] AlgoBfsReg.addProc_spec, register_empty (entry eSs; cypher_fn! procedure arm functions/mod.rs:328-352)
+-- RUST graph/src/runtime/functions/algo_procedures.rs `register_harmonic_centrality` [PROVEN] AlgoBfsReg.addProc_spec, register_empty (entry eHarmonic; cypher_fn! procedure arm functions/mod.rs:328-352)
+-- RUST graph/src/runtime/functions/algo_procedures.rs `register_maxflow` [PROVEN] AlgoBfsReg.addProc_spec, register_empty (entry eMaxflow; cypher_fn! procedure arm functions/mod.rs:328-352)
 /-- Each `register_*` appends its entry unless the lowercased name is taken. -/
 theorem addProc_spec (fs : List Entry) (e : Entry) :
     (addProc fs e = some (fs ++ [e]) ↔ ∀ e' ∈ fs, Repo.asciiLow e'.name ≠ Repo.asciiLow e.name) ∧
@@ -196,6 +206,7 @@ theorem addProc_spec (fs : List Entry) (e : Entry) :
   · split <;> simp_all
   · split <;> simp_all
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `register` [PROVEN] AlgoBfsReg.register_empty, table_names_distinct
 theorem register_empty : register [] = some table := by
   simp only [register, registerPagerank,
     ]

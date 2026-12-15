@@ -36,7 +36,7 @@
 #
 # Which proofs/ each job reads:
 #   - the scripts (pr_impact.py; the gate's proof_gate.sh, proof_gate_checks.py,
-#     lean_ci.sh and coverage.sh; the report's proof_review.py) and the COVERAGE
+#     lean_ci.sh and coverage.sh; the report's proof_review.py) and the coverage
 #     rows that say which functions are verified come from the PR's base commit,
 #     so a PR cannot change the checks that judge it;
 #   - the Lean sources the re-prove edits, and the patch it suggests, are the
@@ -76,13 +76,13 @@ env:
   # Author email of the commits proof-apply.yml pushes (keep in sync with proofs/proof_apply.py).
   BOT_COMMIT_EMAIL: falkordb-proof-bot@users.noreply.github.com
   # The only paths a re-prove patch may touch: Lean sources (no dot directories,
-  # so never .lake/), each project's COVERAGE.tsv and README.md, and FINDINGS.md.
+  # so never .lake/), each project's README.md, and FINDINGS.md.
   # Not any Lake configuration (lakefile.toml / lakefile.lean, lake-manifest.json,
   # lean-toolchain: the build uses the base's projects and targets), the gate
   # scripts, or anything outside proofs/.
   # lakefile.lean is a Lake configuration (and build-time code), denied though it ends in .lean.
   PROOF_DENY: '(^|/)lakefile\.lean$'
-  PROOF_PATHS: '^proofs/(FINDINGS\.md|[A-Za-z0-9_]+/(COVERAGE\.tsv|README\.md|([A-Za-z0-9_]+/)*[A-Za-z0-9_]+\.lean))$'
+  PROOF_PATHS: '^proofs/(FINDINGS\.md|[A-Za-z0-9_]+/(README\.md|([A-Za-z0-9_]+/)*[A-Za-z0-9_]+\.lean))$'
 
 jobs:
   impact:
@@ -246,11 +246,12 @@ jobs:
             - ./code: the PR head (${{ github.event.pull_request.head.sha }}), full history.
               Its diff is `git -C code diff ${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}`.
             - ./proofs-src: a separate, clean checkout of the same PR head; edit the proofs here.
-              proofs/<project>/ are Lake projects; proofs/<project>/COVERAGE.tsv maps each Rust
-              fn (file, name, line, bucket, Lean names) to its model and theorems. Read
+              proofs/<project>/ are Lake projects. A comment in their .lean files,
+              ``-- RUST <file> `<fn>` [<bucket>] <Lean names>``, maps each Rust fn to its
+              model and theorems (its coverage row). Read
               proofs/FINDINGS.md and the .claude/skills/proofs skill there first if present.
             - ./impact.json: `changed` lists every verified fn the PR's diff touches, with its
-              COVERAGE rows (project, bucket, Lean names); `added` new fns with no row;
+              coverage rows (project, bucket, Lean names); `added` new fns with no row;
               `removed` fns gone or renamed that still have rows.
 
             For each fn in `changed`, read its new Rust body and the Lean model and theorems
@@ -270,9 +271,10 @@ jobs:
                that bug, the verdict is "model updated": replace the counterexample with the
                correctness theorem, delete the model of the old code, and remove the bug from
                FINDINGS.md and the README (git history keeps them).
-            For `removed` and `added`, update COVERAGE.tsv rows (renamed fns keep their
-            proofs; new fns get a row, with a model and proof when they are small, else
-            NOT COVERED with a reason). Line numbers in rows must match ./code.
+            For `removed` and `added`, update the `-- RUST` comments (renamed fns keep their
+            proofs; new fns get one, with a model and proof when they are small, else
+            NOT COVERED with a reason). Name each fn as
+            `COVERAGE_RUST_ROOT=$PWD/../code proofs/coverage.sh --fns <file>` prints it.
 
             Check your work from ./proofs-src with `proofs/lean_ci.sh <project> ...` for every
             project you touched and every project that requires it (lakefile path

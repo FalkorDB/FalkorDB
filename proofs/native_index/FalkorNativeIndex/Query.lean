@@ -18,6 +18,13 @@ RediSearch to fall through to), and since #3736 / #3737 the layer asks the colum
 Modelled as `Option (Except (ScanFilter String) (List Nat))` (`Except.ok` = `Ok`, `Except.error` = `Err`). A query
 over several attributes is `combine_columns`: one column per attribute, intersected for an `And`, a
 `DistinctIter` union for an `Or`.
+
+**Scope: numeric values, and the shapes the numeric `Selection.of` serves.** Every theorem here is about a
+column holding numeric values (string values are the tag kind, #3742, not modelled in the column) and
+about `Selection.of` of `Numeric.lean`, which declines an `OR` with a range member and every point query
+that Rust serves (`Scope.lean`: `numericOf_declines_*`; the full `Tag.ofFull` is not used here). So the
+`*_isSome_iff` / `*_declined` facts describe this model's serve set, not Rust's; a decline falls back to a
+checked scan (`scanOpH_declined`).
 -/
 
 namespace NI
@@ -29,6 +36,7 @@ inductive ScanFilter (A : Type) where
   | all (conditions : List (A × Selection))
   | any (conditions : List (A × Selection))
 
+-- RUST graph/src/index/falkordb/falkordb_index.rs `ScanFilter::one` [PROVEN] ScanFilter.one: queryColumn_building (the filter of a query on one attribute) | SCOPE: numeric values only (strings are the tag kind, #3742: not modelled in the column) and only the shapes the numeric Selection.of serves; Rust also serves an OR with a range member and point queries, which this model declines (Scope.lean: numericOf_declines_string/_or_range/_point; the full Tag.ofFull answers them: ofFull_serves_*, but is not used by this row's theorems); a decline is a checked scan (scanOpH_declined)
 /-- `ScanFilter::one`: the filter of a query on one attribute. -/
 def ScanFilter.one (attr : String) (sel : Selection) : ScanFilter String := .all [(attr, sel)]
 
@@ -40,6 +48,7 @@ def Selection.matchesOpt (sel : Selection) : Option Value → Bool
 @[simp] theorem matchesOpt_none (sel : Selection) : sel.matchesOpt none = false := rfl
 @[simp] theorem matchesOpt_some (sel : Selection) (v : Value) : sel.matchesOpt (some v) = sel.matches v := rfl
 
+-- RUST graph/src/index/falkordb/falkordb_index.rs `ScanFilter::matches` [PROVEN] ScanFilter.matches (All = every condition, Any = some; a missing attribute fails its condition): matches_resolve, nodeFilteredScan_agrees, edgeFilteredScan_agrees | SCOPE: numeric values only (strings are the tag kind, #3742: not modelled in the column) and only the shapes the numeric Selection.of serves; Rust also serves an OR with a range member and point queries, which this model declines (Scope.lean: numericOf_declines_string/_or_range/_point; the full Tag.ofFull answers them: ofFull_serves_*, but is not used by this row's theorems); a decline is a checked scan (scanOpH_declined)
 /-- `ScanFilter::matches`: whether the built columns answer the query with an entity whose
     attributes `valueOf` reads. An entity missing an attribute does not match its condition. -/
 def ScanFilter.matches {A : Type} (f : ScanFilter A) (valueOf : A → Option Value) : Bool :=
@@ -57,6 +66,7 @@ def resolveGo {A B : Type} (isAll : Bool) (r : A → Option B) : List (A × Sele
     | some b => (resolveGo isAll r rest).map (fun l => (b, sel) :: l)
     | none => if isAll then none else resolveGo isAll r rest
 
+-- RUST graph/src/index/falkordb/falkordb_index.rs `ScanFilter::resolve` [PROVEN] ScanFilter.resolve/resolveGo: resolveGo_all, resolveGo_any, matches_resolve (resolve keeps the verdict; None = matches nothing) | SCOPE: numeric values only (strings are the tag kind, #3742: not modelled in the column) and only the shapes the numeric Selection.of serves; Rust also serves an OR with a range member and point queries, which this model declines (Scope.lean: numericOf_declines_string/_or_range/_point; the full Tag.ofFull answers them: ofFull_serves_*, but is not used by this row's theorems); a decline is a checked scan (scanOpH_declined)
 /-- `ScanFilter::resolve`: the same filter with each attribute resolved; `None` when the whole
     filter therefore matches nothing. -/
 def ScanFilter.resolve {A B : Type} (f : ScanFilter A) (r : A → Option B) : Option (ScanFilter B) :=
@@ -100,6 +110,7 @@ def groupLeaf (acc : List (String × List IndexQuery)) (child : IndexQuery) :
   | some (k :: ks) => if ks.any (fun k' => k' != k) then none else some (pushGroup acc k child)
 
 mutual
+-- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::combine_columns::group` [PROVEN] groupOne/groupList/groupLeaf (regroup members per attribute, opening nested combinators of the same kind; a member spanning attributes declines) | SCOPE: numeric values only (strings are the tag kind, #3742: not modelled in the column) and only the shapes the numeric Selection.of serves; Rust also serves an OR with a range member and point queries, which this model declines (Scope.lean: numericOf_declines_string/_or_range/_point; the full Tag.ofFull answers them: ofFull_serves_*, but is not used by this row's theorems); a decline is a checked scan (scanOpH_declined)
 /-- One child of `group`: a nested combinator of the kind being combined is opened into its own
     members (`And(And(a, b), c)`), anything else is a leaf. -/
 def groupOne (any : Bool) (acc : List (String × List IndexQuery)) :
@@ -114,6 +125,7 @@ def groupList (any : Bool) (acc : List (String × List IndexQuery)) :
   | c :: cs => (groupOne any acc c).bind (fun acc' => groupList any acc' cs)
 end
 
+-- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::combine_columns` [PROVEN] FalkorDbIndex.combineColumns (one column per attribute: intersect for And, DistinctIter union for Or; a missing column or an unservable share declines, one Building column makes the whole query a scan): combine_or_ok, combine_and_ok, combine_building, combine_declines_of_group | SCOPE: numeric values only (strings are the tag kind, #3742: not modelled in the column) and only the shapes the numeric Selection.of serves; Rust also serves an OR with a range member and point queries, which this model declines (Scope.lean: numericOf_declines_string/_or_range/_point; the full Tag.ofFull answers them: ofFull_serves_*, but is not used by this row's theorems); a decline is a checked scan (scanOpH_declined)
 /-- `combine_columns`: a conjunction (`any = false`) or union (`any = true`) spanning
     several attributes: one column per attribute. Every column must exist and every share must translate
     before any is read; one `Building` column makes the whole query a scan. -/
@@ -134,6 +146,7 @@ def FalkorDbIndex.combineColumns (x : FalkorDbIndex) (e : EntityType) (label : S
         some (.ok (distinctDocs (cols.map (fun c => c.2.1.index.lookup c.2.2))))
       else (interDocs (cols.map (fun c => c.2.1.index.lookup c.2.2))).map .ok
 
+-- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::query_column` [PROVEN] queryColumn (one attribute: one column; several: combineColumns): queryColumn_single, _building, _ready, _isSome_iff, _no_column, _ok_single, _error_single, _range_served, _null_equal, _declined, queryColumn_of_ready | SCOPE: numeric values only (strings are the tag kind, #3742: not modelled in the column) and only the shapes the numeric Selection.of serves; Rust also serves an OR with a range member and point queries, which this model declines (Scope.lean: numericOf_declines_string/_or_range/_point; the full Tag.ofFull answers them: ofFull_serves_*, but is not used by this row's theorems); a decline is a checked scan (scanOpH_declined)
 /-- `query_column`: `Some(Ok(rows))` for a `Ready` column, `Some(Err(scan_filter))` for a
     `Building` one, `None` otherwise. The selection is translated even while the column builds, so a
     shape no kind serves is `None` whatever its state. -/
@@ -195,7 +208,8 @@ theorem queryColumn_ready (x : FalkorDbIndex) (e : EntityType) (l : String) (q :
   cases Selection.of q <;> simp
 
 /-- **What is declined does not depend on the build state**: for a query on one attribute with an existing
-    column, the answer exists exactly when a kind serves the shape. A `Building` column therefore never
+    column, the answer exists exactly when the numeric `Selection.of` serves the shape (numeric values only;
+    Rust also serves strings, an `OR` with a range member and points: `Scope.lean`). A `Building` column therefore never
     turns an unservable shape into a quiet scan, and never turns a servable one into an error. -/
 theorem queryColumn_isSome_iff (x : FalkorDbIndex) (e : EntityType) (l : String) (q : IndexQuery) (a : String)
     (hat : attrsOf q = some [a]) (en : IndexEntry) (hen : x.entry e l a = some en) :
@@ -412,13 +426,16 @@ structure EqualCandidates where
   kind : KeyKind
   key : Nat
 
+-- RUST graph/src/index/falkordb/falkordb_index.rs `EqualCandidates::rows` [PROVEN] EqualCandidates.rows: rows_mem (exactly the ids whose value shares the key), equalCandidates_complete | SCOPE: numeric values only (strings are the tag kind, #3742: not modelled in the column) and only the shapes the numeric Selection.of serves; Rust also serves an OR with a range member and point queries, which this model declines (Scope.lean: numericOf_declines_string/_or_range/_point; the full Tag.ofFull answers them: ofFull_serves_*, but is not used by this row's theorems); a decline is a checked scan (scanOpH_declined)
 /-- `EqualCandidates::rows`: every entity holding the value, and possibly others. -/
 def EqualCandidates.rows (c : EqualCandidates) : List Nat := c.column.rowsAt c.kind c.key
 
+-- RUST graph/src/index/falkordb/falkordb_index.rs `EqualCandidates::id` [PROVEN] EqualCandidates.id (the column slot stands for its address; the tree kind and key): rows_eq_of_id_eq
 /-- `EqualCandidates::id`: the column's address, the tree and the key. -/
 def EqualCandidates.id (c : EqualCandidates) : (EntityType × String × String) × KeyKind × Nat :=
   ((c.entity, c.label, c.attr), c.kind, c.key)
 
+-- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::equal_candidates` [PROVEN] FalkorDbIndex.equalCandidates: equalCandidates_some (answers exactly when there is a column, it is not Building and its kind indexes the value), equalCandidates_none, equalCandidates_complete (every entity equal to a guarded numeric is covered), fromIndex_equalCandidates | SCOPE: numeric values only (strings are the tag kind, #3742: not modelled in the column) and only the shapes the numeric Selection.of serves; Rust also serves an OR with a range member and point queries, which this model declines (Scope.lean: numericOf_declines_string/_or_range/_point; the full Tag.ofFull answers them: ofFull_serves_*, but is not used by this row's theorems); a decline is a checked scan (scanOpH_declined)
 /-- `FalkorDbIndex::equal_candidates`. -/
 def FalkorDbIndex.equalCandidates (x : FalkorDbIndex) (e : EntityType) (label attr : String) (v : Value) :
     Option EqualCandidates :=

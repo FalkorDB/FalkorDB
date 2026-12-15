@@ -27,10 +27,12 @@ inductive Kw
 /-- `Token`. The Rust names `LBrace`/`RBrace` are `[`/`]` and
 `LBracket`/`RBracket` are `{`/`}`; here they are named by their glyph. -/
 inductive Tok
-  | int (n : Nat)            -- Token::Integer (non-negative; i64::MIN handled in proofs/lexer)
+  | int (n : Nat)            -- Token::Integer (a literal below 2^63)
+  | intMin                   -- Token::Integer(i64::MIN): the lexer's token for the digits `9223372036854775808`
   | str (s : Nat)            -- Token::String (abstract contents)
   | ident (s : Nat)          -- Token::IdentifierOrKeyword { keyword: None }
-  | kw (k : Kw)              -- Token::IdentifierOrKeyword { keyword: Some k }
+  | kw (k : Kw)              -- Token::IdentifierOrKeyword { keyword: Some k }, spelled as the canonical lower-case keyword
+  | kwAs (k : Kw) (v : Nat) -- the same keyword spelled otherwise (`OR`, `Or`): its text `v` is the name it makes as a variable
   | param (s : Nat)          -- Token::Parameter
   | lparen | rparen          -- ( )
   | lbrack | rbrack          -- [ ]   (Rust LBrace / RBrace)
@@ -62,6 +64,7 @@ def kwCode : Kw → Nat
 def identOf : Tok → Option Nat
   | .ident s => some s
   | .kw k => some (kwCode k)
+  | .kwAs _ v => some v
   | _ => none
 
 /-! ## Trees (`ExprIR` in `graph/src/parser/ast.rs`) -/
@@ -71,7 +74,7 @@ inductive Op
   | in_ | startsWith | endsWith | contains | regex | isNull
   | add | sub | mul | div | mod | pow | neg
   | prop (p : Nat) | getElem | getElems | hasLabels | paren | list
-  | int (n : Int) | str (s : Nat) | bool (b : Bool) | null | var (v : Nat) | param (p : Nat)
+  | int (n : Int) | minLit | str (s : Nat) | bool (b : Bool) | null | var (v : Nat) | param (p : Nat)
   | func (f : List Nat) | listComp (v : Nat) | map | entry (k : Nat) | mapProj
   deriving DecidableEq, Repr
 
@@ -173,9 +176,12 @@ def ret (t : RT) : List Frame → List Tok → St
 multi-token form tries its tokens in order and `continue`s on the first
 match, so a lookup table is the same thing. -/
 def opTok : Nat → Tok → Option Op
-  | 0, .kw .or_ => some .or_
-  | 1, .kw .xor => some .xor
-  | 2, .kw .and_ => some .and_
+  | 0, .kw .or_
+  | 0, .kwAs .or_ _ => some .or_
+  | 1, .kw .xor
+  | 1, .kwAs .xor _ => some .xor
+  | 2, .kw .and_
+  | 2, .kwAs .and_ _ => some .and_
   | 6, .plus => some .add
   | 6, .dash => some .sub
   | 7, .star => some .mul
@@ -235,11 +241,17 @@ def cmpStep (res : RT) (K : List Frame) (ts : List Tok) : St :=
 
 /-- The `while optional_match_token!(Is)` loop (2418-2434). -/
 def isLoop (res : RT) : List Tok → Res RT
-  | .kw .is_ :: r =>
+  | .kw .is_ :: r
+  | .kwAs .is_ _ :: r =>
     match r with
-    | .kw .not_ :: .kw .null :: r' => isLoop (.node .isNull [lf (.bool true), res]) r'
-    | .kw .not_ :: r' => .err r'
-    | .kw .null :: r' => isLoop (.node .isNull [lf (.bool false), res]) r'
+    | .kw .not_ :: .kw .null :: r'
+    | .kw .not_ :: .kwAs .null _ :: r'
+    | .kwAs .not_ _ :: .kw .null :: r'
+    | .kwAs .not_ _ :: .kwAs .null _ :: r' => isLoop (.node .isNull [lf (.bool true), res]) r'
+    | .kw .not_ :: r'
+    | .kwAs .not_ _ :: r' => .err r'
+    | .kw .null :: r'
+    | .kwAs .null _ :: r' => isLoop (.node .isNull [lf (.bool false), res]) r'
     | r' => .err r'
   | ts => .ok res ts
 
@@ -249,18 +261,25 @@ def push5 (res : RT) (K : List Frame) (ts : List Tok) : St :=
 
 def predStep (res : RT) (K : List Frame) (ts : List Tok) : St :=
   match ts with
-  | .kw .in_ :: r => push5 (.node .in_ [res]) K r
-  | .kw .starts :: r =>
+  | .kw .in_ :: r
+  | .kwAs .in_ _ :: r => push5 (.node .in_ [res]) K r
+  | .kw .starts :: r
+  | .kwAs .starts _ :: r =>
     match r with
-    | .kw .with_ :: r' => push5 (.node .startsWith [res]) K r'
+    | .kw .with_ :: r'
+    | .kwAs .with_ _ :: r' => push5 (.node .startsWith [res]) K r'
     | r' => .err r'
-  | .kw .ends :: r =>
+  | .kw .ends :: r
+  | .kwAs .ends _ :: r =>
     match r with
-    | .kw .with_ :: r' => push5 (.node .endsWith [res]) K r'
+    | .kw .with_ :: r'
+    | .kwAs .with_ _ :: r' => push5 (.node .endsWith [res]) K r'
     | r' => .err r'
-  | .kw .contains :: r => push5 (.node .contains [res]) K r
+  | .kw .contains :: r
+  | .kwAs .contains _ :: r => push5 (.node .contains [res]) K r
   | .regex :: r => push5 (.node .regex [res]) K r
-  | .kw .is_ :: _ =>
+  | .kw .is_ :: _
+  | .kwAs .is_ _ :: _ =>
     -- #3060 (`fe619ac5f`): `stack.push((current, Some(res), height)); continue;` (2437) —
     -- more predicates may follow (`x IS NULL IN [false]`); it used to `parse_expr_return!`.
     match isLoop res ts with
@@ -268,15 +287,26 @@ def predStep (res : RT) (K : List Frame) (ts : List Tok) : St :=
     | .err ts' => .err ts'
     | .panic => .panic
     | .fuel => .fuel
-  | .kw .not_ :: r =>
+  | .kw .not_ :: r
+  | .kwAs .not_ _ :: r =>
     let K' := (5, some (.node .not_ [])) :: K
     match r with
-    | .kw .in_ :: r' => push5 (.node .in_ [res]) K' r'
-    | .kw .starts :: .kw .with_ :: r' => push5 (.node .startsWith [res]) K' r'
-    | .kw .starts :: r' => .err r'
-    | .kw .ends :: .kw .with_ :: r' => push5 (.node .endsWith [res]) K' r'
-    | .kw .ends :: r' => .err r'
-    | .kw .contains :: r' => push5 (.node .contains [res]) K' r'
+    | .kw .in_ :: r'
+    | .kwAs .in_ _ :: r' => push5 (.node .in_ [res]) K' r'
+    | .kw .starts :: .kw .with_ :: r'
+    | .kw .starts :: .kwAs .with_ _ :: r'
+    | .kwAs .starts _ :: .kw .with_ :: r'
+    | .kwAs .starts _ :: .kwAs .with_ _ :: r' => push5 (.node .startsWith [res]) K' r'
+    | .kw .starts :: r'
+    | .kwAs .starts _ :: r' => .err r'
+    | .kw .ends :: .kw .with_ :: r'
+    | .kw .ends :: .kwAs .with_ _ :: r'
+    | .kwAs .ends _ :: .kw .with_ :: r'
+    | .kwAs .ends _ :: .kwAs .with_ _ :: r' => push5 (.node .endsWith [res]) K' r'
+    | .kw .ends :: r'
+    | .kwAs .ends _ :: r' => .err r'
+    | .kw .contains :: r'
+    | .kwAs .contains _ :: r' => push5 (.node .contains [res]) K' r'
     | r' => .err r'   -- "Invalid usage of 'NOT' filter"
   | _ => ret res K ts
 
@@ -326,6 +356,7 @@ def exprItems (pe : List Tok → Out) (fuel : Nat) (acc : List RT) (ts : List To
     | .panic => .panic
     | .fuel => .fuel
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_expression_list` [PROVEN] Model exprList/exprItems; C.ClausesG2 exprListR_sound/exprItemsR_sound/exprList1_sound, C.PrimaryG argsP_sound/argItemsP_sound (no trailing comma, #3060); call_trailing_comma_refused, C.call_trailing_comma_refused
 /-- `parse_expression_list(ZeroOrMoreClosedBy(RParen))` (2763-2790). #3060 (`fe619ac5f`):
 only an *empty* list may end at once (`if !is_end_token(current) { loop {..} }`), so
 `f(1,)` is an error; it used to re-test the end token after every `,`. -/
@@ -356,6 +387,7 @@ def mapBody (pe : List Tok → Out) (fuel : Nat) (acc : List RT) (ts : List Tok)
     | .panic => .panic
     | .fuel => .fuel
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_map` [PROVEN] parseMap/mapBody, parseMap_ok (oracle o.pmap at clause level)
 def parseMap (pe : List Tok → Out) (fuel : Nat) : List Tok → Res RT
   | .lbrace :: .rbrace :: r => .ok (lf .map) r
   | .lbrace :: r => mapBody pe fuel [] r
@@ -372,7 +404,8 @@ def listCompTail (v : Nat) (l : RT) : Res RT → Res (RT × Bool)
 
 def listComp (pe : List Tok → Out) (v : Nat) (ts : List Tok) : Res (RT × Bool) :=
   match pe ts with
-  | .ok l (.kw .where_ :: r) => listCompTail v l (pe r)       -- WHERE cond
+  | .ok l (.kw .where_ :: r)
+  | .ok l (.kwAs .where_ _ :: r) => listCompTail v l (pe r)       -- WHERE cond
   | .ok l r => listCompTail v l (.ok (lf (.bool true)) r)     -- no WHERE: `true`
   | .err e => .err e
   | .panic => .panic
@@ -389,7 +422,8 @@ def listDefault : List Tok → Res (RT × Bool)
 
 def listLit (pe : List Tok → Out) (ts : List Tok) : Res (RT × Bool) :=
   match ts with
-  | t :: .kw .in_ :: r =>
+  | t :: .kw .in_ :: r
+  | t :: .kwAs .in_ _ :: r =>
     match identOf t with
     | some v => listComp pe v r
     | none => listDefault ts
@@ -397,11 +431,15 @@ def listLit (pe : List Tok → Out) (ts : List Tok) : Res (RT × Bool) :=
 
 /-- `parse_primary_expr` (1942-2133) with `allow_pattern_predicate = false`. -/
 def primary (pe : List Tok → Out) (fuel : Nat) : List Tok → Res (RT × Bool)
-  | .kw .null :: r => .ok (lf .null, false) r
-  | .kw .true_ :: r => .ok (lf (.bool true), false) r
-  | .kw .false_ :: r => .ok (lf (.bool false), false) r
+  | .kw .null :: r
+  | .kwAs .null _ :: r => .ok (lf .null, false) r
+  | .kw .true_ :: r
+  | .kwAs .true_ _ :: r => .ok (lf (.bool true), false) r
+  | .kw .false_ :: r
+  | .kwAs .false_ _ :: r => .ok (lf (.bool false), false) r
   | .param p :: r => .ok (lf (.param p), false) r
   | .int n :: r => .ok (lf (.int n), false) r
+  | .intMin :: r => .ok (lf .minLit, false) r
   | .str s :: r => .ok (lf (.str s), false) r
   | .lbrack :: r => listLit pe r
   | .lbrace :: r =>
@@ -450,6 +488,7 @@ def listOpTo (pe : List Tok → Out) (lhs fr : RT) (ts : List Tok) : Res RT :=
     | .panic => .panic
     | .fuel => .fuel
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_list_operator_expression` [PROVEN] listOp (#3041: a bound that fails to parse is an error), listOp_ok, slice_bound_error_reported, slice_bounds_omitted, listOp_from_err, listOp_to_err, bounded_agree (no slice exception left) (#3036 fixed)
 def listOp (pe : List Tok → Out) (lhs : RT) (ts : List Tok) : Res RT :=
   match ts with
   | .dotdot :: r => listOpTo pe lhs (lf (.int 0)) r
@@ -497,6 +536,7 @@ def mapProjBody (pe : List Tok → Out) (fuel : Nat) (items : List RT) (ts : Lis
     | .panic => .panic
     | .fuel => .fuel
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_map_projection` [PROVEN] mapProj/mapProjBody/mapProjItem, mapProj_ok
 def mapProj (pe : List Tok → Out) (fuel : Nat) (base : RT) : List Tok → Res RT
   | .rbrace :: r => .ok (.node .mapProj [base]) r
   | ts => mapProjBody pe fuel [base] ts
@@ -510,6 +550,7 @@ def labels (acc : List Nat) : List Tok → Res (List Nat)
   | [.colon] => .err []
   | ts => .ok acc ts
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_property_lookup` [PROVEN] postLoop (.dot arm), postfix_tightest; C.ClausesG2 dotChain_sound
 /-- Level 10's postfix loop (2593-2617). -/
 def postLoop (pe : List Tok → Out) (fuel : Nat) (res : RT) (ts : List Tok) : Res RT :=
   match fuel with
@@ -554,7 +595,8 @@ def postStep (pe : List Tok → Out) (fuel : Nat) (res : RT) (K : List Frame) (t
 
 /-- Level 3's `while NOT` counter (2210-2218). -/
 def countNots : List Tok → Nat × List Tok
-  | .kw .not_ :: r => let p := countNots r; (p.1 + 1, p.2)
+  | .kw .not_ :: r
+  | .kwAs .not_ _ :: r => let p := countNots r; (p.1 + 1, p.2)
   | ts => (0, ts)
 
 /-- The frames level 3 pushes for `n` leading `NOT`s (2218-2228). -/
@@ -579,6 +621,15 @@ def signFrames (n : Nat) (K : List Frame) : List Frame :=
   else if n % 2 = 1 then (9, some (lf .neg)) :: K
   else (9, some (lf .neg)) :: (9, some (lf .neg)) :: K
 
+/-- Level 10's guard (cypher.rs, 2587-2602): the bare literal `9223372036854775808`
+(`Constant(i64::MIN)`, `Tok.intMin`) followed by a postfix token (`[`, `.`, `{`, `:`) is an
+`Integer overflow` error, because the postfix operator would wrap it out of level 9's sight. -/
+def minPostfix (res : RT) (ts : List Tok) : Bool :=
+  match res, cur ts with
+  | .node .minLit [], .lbrack | .node .minLit [], .dot | .node .minLit [], .lbrace
+  | .node .minLit [], .colon => true
+  | _, _ => false
+
 /-- Level 11 with a tree (2632-2653). `take_out` of a `Paren` child moves
 its children up in its place. -/
 def closeStep (res : RT) (K : List Frame) (ts : List Tok) : St :=
@@ -598,6 +649,7 @@ def closeStep (res : RT) (K : List Frame) (ts : List Tok) : St :=
     | r => .err r
   | _ => ret res K ts
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_expr_inner` [PROVEN] step/loop (notFrames, level-5 re-entry after IS NULL; level 9 refuses a bare `Tok.intMin` and level 10 one under `.`/`[`/`{`/`:`), parseExpr_no_panic, min_literal_needs_minus (`-9223372036854775808` is `i64::MIN`; bare, postfixed or parenthesised it is `Integer overflow`), binary_pairs_agree, bounded_agree, not_not_kept, not_run_folds, is_null_then_predicate, precedence theorems; #3525 (`56d00c3d8`) any run of signs folds by the parity of its `-`: Model countSigns/signFrames, Theorems sign_runs, countSigns_rest, NoPanic signFrames_ok; #3437 a Negate of an Int/Float literal folds into the negated constant (Model step level 9, Grammar negTree): neg_literal_folds, neg_binds_tighter_than_pow, sign_runs
 /-- One iteration of `while let Some((current, res, _)) = stack.pop()`. -/
 def step (pe : List Tok → Out) (fuel : Nat) : List Frame → List Tok → St
   | [], _ => .panic                                     -- `unreachable!()` (2657)
@@ -629,12 +681,16 @@ def step (pe : List Tok → Out) (fuel : Nat) : List Frame → List Tok → St
       -- the i64::MIN special case (2549-2565) reads `child(0)` of a Negate
       match res with
       | .node .neg [] => .panic
+      -- a bare `2^63` (`Constant(i64::MIN)` not under a `Negate`) is `Integer overflow`
+      -- (2572-2579): only a directly negated literal is accepted.
+      | .node .minLit [] => .err ts
       -- #3437: a Negate of a numeric constant folds to the negated constant (cypher.rs,
       -- level 9). `i64::MIN` (the branch above it in Rust) negates to itself there, as
       -- `-i` does for the 2^63 literal here; the model has no floats.
+      | .node .neg (.node .minLit _ :: _) => ret (lf (.int (-(2 ^ 63)))) K ts
       | .node .neg (.node (.int i) _ :: _) => ret (lf (.int (-i))) K ts
       | _ => ret res K ts
-    | 10 => postStep pe fuel res K ts
+    | 10 => if minPostfix res ts then .err ts else postStep pe fuel res K ts
     | 11 => closeStep res K ts
     | _ => .panic                                       -- `unreachable!()` (2654)
 
@@ -647,6 +703,7 @@ def loop (pe : List Tok → Out) : Nat → St → Out
   | 0, .run _ _ => .fuel
   | n + 1, .run K ts => loop pe n (step pe n K ts)
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_expr` [PROVEN] parseExpr, parseExpr_no_panic
 /-- `parse_expr` / `parse_expr_inner` (2184-2202): start from `[(0, None)]`.
 Nested `parse_expr` calls (in calls, maps, indexes, comprehensions) use one
 unit less of budget. -/

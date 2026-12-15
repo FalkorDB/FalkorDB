@@ -5,8 +5,10 @@ open Falkor.EndpointIndex
 
 /-! ## `Endpoint` impls and the trait contract -/
 
+-- RUST graph/src/graph/endpoint_index.rs `<U24 as Endpoint>::put` [PROVEN] Paged.u24Put: u24_get_put; putF 1
 /-- `U24::put` (:100): the three low little-endian bytes of `v`. -/
 def u24Put (v : Nat) : Nat × Nat × Nat := (v % 256, v / 256 % 256, v / 65536 % 256)
+-- RUST graph/src/graph/endpoint_index.rs `<U24 as Endpoint>::get` [PROVEN] Paged.u24Get: u24_get_put (3 LE bytes read back = v mod 2^24); fits, widen_ok
 /-- `U24::get` (:97): `u32::from_le_bytes([b0, b1, b2, 0])`. -/
 def u24Get (b : Nat × Nat × Nat) : Nat := b.1 + 256 * b.2.1 + 65536 * b.2.2
 
@@ -15,6 +17,8 @@ theorem u24_get_put (v : Nat) : u24Get (u24Put v) = putF 1 v := by
   simp only [u24Get, u24Put, putF, bits]
   omega
 
+-- RUST graph/src/graph/endpoint_index.rs `Endpoint::get` [PROVEN] trait declaration (no body); contract proven for all 4 impls: Paged.get_put_contract, Paged.u24_get_put (U24 LE bytes = putF 1)
+-- RUST graph/src/graph/endpoint_index.rs `Endpoint::put` [PROVEN] trait declaration (no body); contract proven for all 4 impls: Paged.get_put_contract, Paged.u24_get_put
 /-- **Trait contract** (`Endpoint::get`/`put`, :64-65, every impl): `get (put v)` is `v`
 truncated to the width, which is `v` itself whenever `v` fits, and `EMPTY` (= `CEILING`)
 is the width's all-ones value, so it always fits. -/
@@ -43,14 +47,19 @@ def WF (P : Nat) (fill : α) (g : PG α) : Prop :=
   Shape P g.pages ∧ g.len ≤ g.pages.flatten.length ∧
   g.pages.flatten.drop g.len = List.replicate (g.pages.flatten.length - g.len) fill
 
+-- RUST graph/src/graph/endpoint_index.rs `<Paged<S> as Default>::default` [PROVEN] Paged.PG.dflt: dflt_wf (WF, empty view)
 /-- `Paged::default` (:167). -/
 def dflt : PG α := ⟨[], 0⟩
+-- RUST graph/src/graph/endpoint_index.rs `Paged::len` [PROVEN] Paged.PG.length: length_view (= view length)
+-- RUST graph/src/graph/endpoint_index.rs `<Paged<(T, T)> as TierOps>::len` [PROVEN] Paged.PG.length: length_view; tierLen_eq
 /-- `Paged::len` (:185) and `TierOps::len` (:760). -/
 def length (g : PG α) : Nat := g.len
+-- RUST graph/src/graph/endpoint_index.rs `Paged::is_empty` [PROVEN] Paged.PG.isEmpty: isEmpty_iff
 /-- `Paged::is_empty` (:189). -/
 def isEmpty (g : PG α) : Bool := g.len == 0
 /-- `Paged::at` (:194): `pages[at / P][at % P]` (`none` = the index would panic). -/
 def at_ (P : Nat) (g : PG α) (i : Nat) : Option α := (g.pages[i / P]?).bind (·[i % P]?)
+-- RUST graph/src/graph/endpoint_index.rs `Paged::iter` [PROVEN] Paged.PG.iter: iter_eq (= flat view, every index in range; via paged_at)
 /-- `Paged::iter` (:201): `(0..len).map()`. -/
 def iter (P : Nat) (g : PG α) : List (Option α) := (List.range g.len).map (g.at_ P)
 
@@ -59,6 +68,7 @@ end PG
 theorem dflt_wf (P : Nat) (fill : α) : (PG.dflt : PG α).WF P fill ∧ (PG.dflt : PG α).view = [] := by
   simp [PG.WF, PG.dflt, PG.view, Shape]
 
+-- RUST graph/src/graph/endpoint_index.rs `TierOps::len` [PROVEN] trait declaration (no body); sole impl Paged::len PROVEN (Paged.length_view)
 theorem length_view (g : PG α) (h : g.len ≤ g.pages.flatten.length) : g.view.length = g.length := by
   simp only [PG.view, PG.length, List.length_take]; omega
 
@@ -68,6 +78,7 @@ theorem isEmpty_iff (g : PG α) (h : g.len ≤ g.pages.flatten.length) :
   simp only [PG.isEmpty, PG.length, beq_iff_eq] at *
   rw [← List.length_eq_zero_iff, this]
 
+-- RUST graph/src/graph/endpoint_index.rs `empty_page` [PROVEN] Paged.emptyPage: emptyPage_spec; fresh Arc = pushFresh_spec
 /-- `empty_page` (:180): `slots` copies of `(EMPTY, EMPTY)`. -/
 def emptyPage (fill : α) (slots : Nat) : List α := List.replicate slots fill
 
@@ -90,8 +101,10 @@ theorem iter_eq (P : Nat) (hP : 0 < P) (fill : α) (g : PG α) (hw : g.WF P fill
 
 /-! ## Memory accounting -/
 
+-- RUST graph/src/graph/endpoint_index.rs `Paged::allocated_bytes` [PROVEN] Paged.allocBytes: allocBytes_eq, used_le_alloc
 /-- `allocated_bytes` (:206): page lengths summed, times `size_of::<(T, T)>()`. -/
 def allocBytes (sz : Nat) (g : PG α) : Nat := (g.pages.map List.length).sum * sz
+-- RUST graph/src/graph/endpoint_index.rs `Paged::used_bytes` [PROVEN] Paged.usedBytes: used_le_alloc; sz_eq (no padding at any width)
 /-- `used_bytes` (:215). -/
 def usedBytes (sz : Nat) (g : PG α) : Nat := g.len * sz
 
@@ -115,6 +128,7 @@ theorem sz_eq (r : Nat) : sz r = 2 * (bits r / 8) := by
   | 0 | 1 | 2 => decide
   | _ + 3 => simp [sz, bits]
 
+-- RUST graph/src/graph/endpoint_index.rs `EndpointIndex::bytes_per_edge` [PROVEN] Paged.bytesOf: bytes_per_edge_bounds (4n..16n), bytes_single_tier (4/6/8/16); final f64 division not modelled
 /-- The numerator `bytes_per_edge` (:439) divides by `len()`: used bytes over the four tiers. -/
 def bytesOf (ix : Ix) : Nat := ix.tierLen 0 * sz 0 + ix.tierLen 1 * sz 1 + ix.tierLen 2 * sz 2 + ix.tierLen 3 * sz 3
 
@@ -130,6 +144,7 @@ theorem bytes_single_tier (ix : Ix) (r : Nat) (hr : r ≤ 3) (h : ∀ k ≤ 3, k
     simp only [bytesOf, Ix.len, sz] at *
     omega
 
+-- RUST graph/src/graph/endpoint_index.rs `EndpointIndex::memory_usage` [PROVEN] Paged.memUsage: memUsage_ge_used, allocBytes_eq; #3967 type column counted: EndpointPaged.memUsageT, memUsageT_ge_used, growTypes_paged
 /-- `memory_usage` (:429) over paged tiers: the four `allocated_bytes` summed. -/
 def memUsage (t : List (Nat × PG α)) : Nat := (t.map fun (s, g) => allocBytes s g).sum
 
@@ -143,6 +158,7 @@ theorem memUsage_ge_used (t : List (Nat × PG α)) (h : ∀ p ∈ t, p.2.len ≤
     have := ih (fun q hq => h q (by simp [hq]))
     omega
 
+-- RUST graph/src/graph/endpoint_index.rs `EndpointIndex::is_empty` [PROVEN] Paged.ix_isEmpty, ix_isEmpty_get
 /-- `EndpointIndex::is_empty` (:423): no slot at all, so every id reads absent. -/
 theorem ix_isEmpty (ix : Ix) : ix.len = 0 ↔ view ix = [] := by
   rw [len_view]; exact List.length_eq_zero_iff
@@ -152,6 +168,7 @@ theorem ix_isEmpty_get (ix : Ix) (h : ix.len = 0) (i : Nat) : ix.get i = none :=
 
 /-! ## `from_slots` -/
 
+-- RUST graph/src/graph/endpoint_index.rs `Paged::from_slots` [PROVEN] Paged.fromSlots: fromSlots_spec (Shape, flatten = first len items, ceil(len/P) pages, none empty), fromSlots_wf, promote_paged
 /-- `Paged::from_slots(it, len)` (:236): while `left > 0`, take `min(left, P)` items as
 one page. -/
 def fromSlots (P : Nat) (hP : 0 < P) (it : List α) (left : Nat) : List (List α) :=

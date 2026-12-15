@@ -33,9 +33,11 @@ def size (w : PW) : Nat :=
   let open_ := if 0 < w.openDocs then varintLen w.openDocs + w.docs.length else 0
   Header.SIZE + 4 * w.restarts.length + w.data.length + open_
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `PageWriter::continues` [PROVEN] PW.continues: tuple_opn, pw_cont_le, pw_cont_le' (StrLeafWriter, StrLeafMerge, StrLeafPacker)
 /-- `PageWriter::continues`: whether `key` continues the open group. -/
 def continues (w : PW) (k : Bytes) : Bool := decide (0 < w.openDocs ∧ k = w.key)
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `PageWriter::head_cost` [PROVEN] PW.headCost: size_tuple, head_length (StrLeafWriter)
 /-- `PageWriter::head_cost`. -/
 def headCost (w : PW) (k : Bytes) : Nat :=
   let restart := if w.groups % RESTART_EVERY = 0 then 4 else 0
@@ -43,18 +45,21 @@ def headCost (w : PW) (k : Bytes) : Nat :=
   let suffix := k.length - shared
   restart + varintLen shared + varintLen suffix + suffix
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `PageWriter::cost` [PROVEN] PW.cost: size_tuple (StrLeafWriter)
 /-- `PageWriter::cost`: how many bytes `tuple`ing `(key, doc)` would add. -/
 def cost (w : PW) (k : Bytes) (doc : Nat) : Nat :=
   if w.continues k then
     varintLen (doc - w.lastDoc) + (varintLen (w.openDocs + 1) - varintLen w.openDocs)
   else w.headCost k + 1 + varintLen doc
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `PageWriter::close_group` [PROVEN] PW.closeGroup: closeGroup_closed, closeGroup_opened, act_close (StrLeafWriter)
 /-- `PageWriter::close_group`. -/
 def closeGroup (w : PW) : PW :=
   if 0 < w.openDocs then
     { w with data := w.data ++ putVarint w.openDocs ++ w.docs, docs := [], openDocs := 0 }
   else w
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_leaf.rs `PageWriter::open_group` [PROVEN] PW.openGroup: openGroup_headed, openGroup_headed' (StrLeafWriter)
 /-- `PageWriter::open_group`: close the open group and write the head of a new one for `key`. -/
 def openGroup (w : PW) (k : Bytes) : PW :=
   let w := w.closeGroup

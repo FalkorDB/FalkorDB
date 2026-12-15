@@ -232,6 +232,7 @@ deriving DecidableEq, Repr
 def mustRunInline (f : Flags) : Bool :=
   f.multi || f.replicated || f.lua || f.denyBlocking || f.loading
 
+-- RUST src/dispatch.rs `must_run_inline` [PROVEN] Session.mustRunInline_iff (inline exactly when MULTI/REPLICATED/LUA/DENY_BLOCKING/LOADING), mustRunInline_plain, mustRunInline_loading, mustRunInline_replicated; the inline path is Tid 0 in Mvcc (query_sync). The flags themselves are the host's (RM_GetContextFlags)
 /-- Inline exactly when one of the five flags is set; a plain client command blocks and goes to
 the pool. -/
 theorem mustRunInline_iff (f : Flags) :
@@ -259,6 +260,7 @@ structure RFlags where
   readonly : Bool
   avoidReplication : Bool
 
+-- RUST src/query_session.rs `reauthorize_write` [PROVEN] Session.reauthorize: reauthorize_main, reauthorize_paused, reauthorize_replica, reauthorize_replay_not_master (a replayed write is never refused for the role), reauthorize_ok; also redis_layer QuerySession.reauthorize
 /-- `reauthorize_write`. `ctx = none` is `GIL_CTX.get() == None`: the main thread, where
 Redis gated the command at dispatch. -/
 def reauthorize (ctx : Option RFlags) (replicates originated : Bool) : Option Abort :=
@@ -330,6 +332,7 @@ theorem MG.drop_spec (m : MG) :
 /-! ## `CommitOp::next`: the lock path (#3226) -/
 
 open SC.Locks in
+-- RUST graph/src/runtime/ops/commit.rs `<CommitOp as Iterator>::next` [PROVEN] lock path only (#3226): Session.commitNext_closed_scan (scan dropped before the commit: ordered, no re-acquire), commitNext_open_scan (= Locks.bug3226_open_scan_upgrade, bug3226_open_scan_unordered: with the scan still open the escalation at :96 -> commit_deferred_indexes -> Indexer::commit -> RediSearch_IndexAddDocument re-takes the spec read lock it holds; OPEN, issue #3226 still open at 256ab4d3f), commitNext_escalates_in_order; #4133 upgrade_to_commit with no RediSearch document: Session.commitNext_concurrent
 /-- `CommitOp::next` escalates (`upgrade_to_write`: drop the read lock, take the GIL and the
 write lock) and then publishes index documents (`commit_deferred_indexes`: indexer lock,
 then RediSearch as a writer). With the plan's index scan already dropped, this path is

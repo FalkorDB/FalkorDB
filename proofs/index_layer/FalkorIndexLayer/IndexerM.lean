@@ -27,6 +27,10 @@ def IdxOptions.fieldOptions : IdxOptions → Option TextOpts
 def IdxOptions.vectorOptions : IdxOptions → Option VecOpts
   | .vector v => some v | .text _ => none
 
+-- RUST graph/src/index/indexer.rs `IndexOptions::language` [PROVEN] Meta.IdxOptions.spec
+-- RUST graph/src/index/indexer.rs `IndexOptions::stopwords` [PROVEN] Meta.IdxOptions.spec
+-- RUST graph/src/index/indexer.rs `IndexOptions::field_options` [PROVEN] Meta.IdxOptions.spec
+-- RUST graph/src/index/indexer.rs `IndexOptions::vector_options` [PROVEN] Meta.IdxOptions.spec
 theorem IdxOptions.spec (o : TextOpts) (v : VecOpts) :
     (IdxOptions.text o).language = o.language ∧ (IdxOptions.text o).stopwords = o.stopwords ∧
     (IdxOptions.vector v).language = none ∧ (IdxOptions.vector v).stopwords = none ∧
@@ -45,9 +49,12 @@ structure Ticket where
   gen : Nat
 def Ticket.generationId (t : Ticket) : Nat := t.gen
 def Ticket.labelOf (t : Ticket) : String := t.label
+-- RUST graph/src/index/indexer.rs `PopulationTicket::generation_id` [PROVEN] Meta.Ticket.accessors
+-- RUST graph/src/index/indexer.rs `PopulationTicket::label` [PROVEN] Meta.Ticket.accessors
 theorem Ticket.accessors (l : String) (g : Nat) :
     (Ticket.mk l g).generationId = g ∧ (Ticket.mk l g).labelOf = l := ⟨rfl, rfl⟩
 
+-- RUST graph/src/index/indexer.rs `<Indexer as Clone>::clone` [PROVEN] Meta.Ixr is a value: a fork is the same Ixr; changesSince_same (a clone publishes no change)
 structure Ixr where
   map : AMap Idx
   cancelled : Bool
@@ -293,6 +300,7 @@ def getGraph (I : Ixr) : Option Nat := I.graph
 
 /-! ## Theorems -/
 
+-- RUST graph/src/index/indexer.rs `Indexer::has_indices` [PROVEN] Meta.Ixr.hasIndices_iff
 theorem hasIndices_iff (I : Ixr) : I.hasIndices = true ↔ I.map ≠ [] := by
   cases h : I.map <;> simp [hasIndices, h]
 
@@ -466,6 +474,7 @@ theorem fork_rs (E : Env) (I : Ixr) (l : String) (sh : Bool) (hs : sh = true →
     simp only [Idx.hasRsIndex] at this ⊢
     rw [(Idx.forkForDdl_spec x sh E.regenTo).2.2.2.2.2.2.1, h]; simpa using this
 
+-- RUST graph/src/index/indexer.rs `Indexer::create_index` [PROVEN] Meta.Ixr.createIndex_ok, createIndex_validates, createIndex_textopts_err, createIndex_regen, createIndex_slots, createIndex_new_entry, createIndex_owed, createIndex_old_ticket_stale, createIndex_old_release_keeps_current; IndexGaps.createIndex_keeps_stopwords (#3166, fixed by #3680); #4254: at most 128 fulltext fields per label (createIndex_ft_limit, createIndex_ft_limit_err), a narrow spec is shared only up to 32 (shareSpec_fits, shareSpec_widen, shareSpec_fulltext)
 /-- **`create_index` success**: only the target label's entry changes; it now
 has a field of the requested type for every requested attribute, its progress
 is `(0, total)`, and (for a Fulltext or Vector index) it has a RediSearch spec; a Range index makes
@@ -551,6 +560,7 @@ theorem wf_fields (x y : Idx) (h : y.fields = x.fields) : WF y ↔ WF x := by
 theorem indexCount_fields (x y : Idx) (h : y.fields = x.fields) : y.indexCount = x.indexCount := by
   simp only [Idx.indexCount, h]
 
+-- RUST graph/src/index/indexer.rs `Indexer::drop_index` [PROVEN] Meta.Ixr.dropIndex_spec (#3680: forks; none = no index, else (dropped, remaining)), dropIndex_rebuilt_owes, dropAttrs_wf, retain_nonempty, wf_fields, indexCount_fields
 /-- **`drop_index`**: `None` exactly when the label has no index; otherwise the
 reported `(dropped, remaining)` counts are `(before - after, after)`, only the
 label's entry changes, a well-formed entry stays well-formed (no attribute
@@ -626,6 +636,16 @@ theorem dropIndex_rebuilt_owes (E : Env) (I : Ixr) (l : String) (as : List Strin
           obtain ⟨-, -, hid, hsl⟩ := Idx.recreateIndex_fields _ _ _ _ _ _ _ hy'
           simp [Idx.owePopulation, Idx.setProgress, Idx.progressOf, hid, hsl, Slots.inc, Slots.bump]
 
+-- RUST graph/src/index/indexer.rs `Indexer::has_field_for_label` [PROVEN] Meta.Ixr.lookups, isLabelIndexed_imp; Iter.queryN_mem/queryE_mem
+-- RUST graph/src/index/indexer.rs `Indexer::is_label_indexed` [PROVEN] Meta.Ixr.lookups, isLabelIndexed_imp; Iter.queryN_mem/queryE_mem
+-- RUST graph/src/index/indexer.rs `Indexer::is_attr_indexed` [PROVEN] Meta.Ixr.lookups, isLabelIndexed_imp; Iter.queryN_mem/queryE_mem
+-- RUST graph/src/index/indexer.rs `Indexer::fulltext_query` [PROVEN] Meta.Ixr.lookups (route) + Iter.fulltextQ_exact / vectorQ_sound
+-- RUST graph/src/index/indexer.rs `Indexer::fulltext_query_edges` [PROVEN] Meta.Ixr.lookups (route) + Iter.fulltextQ_exact / vectorQ_sound
+-- RUST graph/src/index/indexer.rs `Indexer::vector_query` [PROVEN] Meta.Ixr.lookups (route) + Iter.fulltextQ_exact / vectorQ_sound; #3382 (fixed by #3581, aafdc4ae1): IndexGaps.vectorQuery is the ungated entry; the gate sits in Graph::vector_query_nodes/_edges: gated3581_requires_operational, gated3581_i3382_refused
+-- RUST graph/src/index/indexer.rs `Indexer::vector_query_edges` [PROVEN] Meta.Ixr.lookups (route) + Iter.fulltextQ_exact / vectorQ_sound; same missing is_operational gate as vector_query (#3382)
+-- RUST graph/src/index/indexer.rs `Indexer::get_fields` [PROVEN] Meta.Ixr.lookups, isLabelIndexed_imp; Iter.queryN_mem/queryE_mem
+-- RUST graph/src/index/indexer.rs `Indexer::has_index` [PROVEN] Meta.Ixr.lookups, isLabelIndexed_imp; Iter.queryN_mem/queryE_mem
+-- RUST graph/src/index/indexer.rs `Indexer::has_indexed_attr` [PROVEN] Meta.Ixr.lookups, isLabelIndexed_imp; Iter.queryN_mem/queryE_mem
 theorem lookups (I : Ixr) (l a : String) (t : IType) :
     I.hasFieldForLabel l a t = (I.map.get l).any (·.hasFieldWithType a t) ∧
     I.isLabelIndexed l a t = (I.map.get l).any (fun x => operational x && x.hasFieldWithType a t) ∧
@@ -645,6 +665,7 @@ theorem isLabelIndexed_imp (I : Ixr) (l a : String) (t : IType) (h : I.isLabelIn
   · next x hx => simp [hx, operational] at h ⊢; exact ⟨h.2, h.1⟩
   · cases h
 
+-- RUST graph/src/index/indexer.rs `Indexer::get_vector_dimension` [PROVEN] Meta.Ixr.getVectorDimension_spec
 theorem getVectorDimension_spec (I : Ixr) (l a : String) (d : Nat) (h : I.getVectorDimension l a = some d) :
     ∃ x fs f, I.map.get l = some x ∧ x.getFields a = some fs ∧ f ∈ fs ∧ f.ty = .vector ∧
       (f.vopts.map (·.dimension)) = some d := by
@@ -663,6 +684,7 @@ theorem getVectorDimension_spec (I : Ixr) (l a : String) (d : Nat) (h : I.getVec
         simp at this
         exact ⟨x, fs, f, rfl, hfs, List.mem_of_find?_eq_some hf, this.1, by simpa using h⟩
 
+-- RUST graph/src/index/indexer.rs `Indexer::get_vector_metric` [PROVEN] Meta.Ixr.getVectorMetric_spec
 theorem getVectorMetric_spec (I : Ixr) (l a : String) (m : String) (h : I.getVectorMetric l a = some m) :
     ∃ x fs f, I.map.get l = some x ∧ x.getFields a = some fs ∧ f ∈ fs ∧ f.ty = .vector ∧
       f.vopts.bind (·.sim) = some m := by
@@ -681,6 +703,7 @@ theorem getVectorMetric_spec (I : Ixr) (l a : String) (m : String) (h : I.getVec
         simp at this
         exact ⟨x, fs, f, rfl, hfs, List.mem_of_find?_eq_some hf, this.1, by simpa using h⟩
 
+-- RUST graph/src/index/indexer.rs `Indexer::get_all_fields` [PROVEN] Meta.Ixr.getAllFields_spec
 theorem getAllFields_spec (I : Ixr) (l : String) (m : AMap (List Field)) :
     (l, m) ∈ I.getAllFields ↔ ∃ x, (l, x) ∈ I.map ∧ x.isEmpty = false ∧ x.fields = m := by
   simp [getAllFields]
@@ -688,6 +711,7 @@ theorem getAllFields_spec (I : Ixr) (l : String) (m : AMap (List Field)) :
   · rintro ⟨a, b, ⟨h1, h2⟩, rfl, rfl⟩; exact ⟨b, h1, h2, rfl⟩
   · rintro ⟨x, h1, h2, rfl⟩; exact ⟨l, x, ⟨h1, h2⟩, rfl, rfl⟩
 
+-- RUST graph/src/index/indexer.rs `Indexer::index_info` [PROVEN] Meta.Ixr.indexInfo_spec (perm + sorted)
 /-- `index_info`: a permutation of the non-empty indexes, sorted by label
 (given only that `le` is a total preorder, which `String::cmp` is). -/
 theorem indexInfo_spec (I : Ixr) (le : String → String → Bool)
@@ -697,6 +721,7 @@ theorem indexInfo_spec (I : Ixr) (le : String → String → Bool)
   ⟨List.mergeSort_perm _ _, List.pairwise_mergeSort (le := fun (a b : String × Idx) => le a.1 b.1)
     (fun (a b c : String × Idx) h1 h2 => trans a.1 b.1 c.1 h1 h2) (fun (a b : String × Idx) => total a.1 b.1) _⟩
 
+-- RUST graph/src/index/indexer.rs `Indexer::update_progress` [PROVEN] Meta.Ixr.updateProgress_spec
 theorem updateProgress_spec (I : Ixr) (l l' : String) (p : Nat) :
     (I.updateProgress l p).map.get l' =
       if l' = l then (I.map.get l).map (fun x => x.setProgress p x.total) else I.map.get l' := by
@@ -707,6 +732,11 @@ theorem updateProgress_spec (I : Ixr) (l l' : String) (p : Nat) :
     · subst h; simp [hx]
     · simp [h]
 
+-- RUST graph/src/index/indexer.rs `Indexer::cancel` [PROVEN] Meta.Ixr.misc
+-- RUST graph/src/index/indexer.rs `Indexer::set_graph` [PROVEN] Meta.Ixr.misc
+-- RUST graph/src/index/indexer.rs `Indexer::is_cancelled` [PROVEN] Meta.Ixr.misc
+-- RUST graph/src/index/indexer.rs `Indexer::write_lock` [PROVEN] Meta.Ixr.misc
+-- RUST graph/src/index/indexer.rs `Indexer::get_graph` [PROVEN] Meta.Ixr.misc
 theorem misc (I : Ixr) (g : Nat) :
     I.writeLock = I.lock ∧ (I.cancel).isCancelled = true ∧ (I.cancel).getGraph = none ∧
     (I.setGraph g).getGraph = some g ∧ I.isCancelled = I.cancelled ∧ (I.cancel).map = I.map ∧
@@ -715,6 +745,7 @@ theorem misc (I : Ixr) (g : Nat) :
 
 /-! ## A DDL statement publishes its entry under a new generation -/
 
+-- RUST graph/src/index/indexer.rs `Indexer::is_ticket_current` [PROVEN] Meta.Ixr.isTicketCurrent; createIndex_old_ticket_stale (after #3086 only the new generation is current)
 /-- `is_ticket_current` (`indexer.rs`). -/
 def isTicketCurrent (I : Ixr) (tk : Ticket) : Bool :=
   match I.map.get tk.label with | some x => x.id == tk.gen | none => false
@@ -912,6 +943,7 @@ def changesSince (I : Ixr) (same : String → Bool) : List String :=
 /-- `IndexChanges::is_empty`. -/
 def changesEmpty (owed : List String) : Bool := owed.isEmpty
 
+-- RUST graph/src/index/indexer.rs `Indexer::changes_since` [PROVEN] Meta.Ixr.changesSince_owed, changesSince_once, changesSince_same
 theorem changesSince_owed (I : Ixr) (same : String → Bool) (l : String) :
     l ∈ I.changesSince same ↔ ∃ x, (l, x) ∈ I.map ∧ same l = false ∧ x.owed = true := by
   simp only [changesSince, Idx.owesPopulation, List.mem_map, List.mem_filter, Bool.and_eq_true,
@@ -931,6 +963,7 @@ theorem changesSince_once (I : Ixr) (same : String → Bool) (l : String) (h : s
 theorem changesSince_same (I : Ixr) : I.changesSince (fun _ => true) = [] := by
   simp [changesSince]
 
+-- RUST graph/src/index/indexer.rs `IndexChanges::is_empty` [PROVEN] Meta.Ixr.changesEmpty_spec
 theorem changesEmpty_spec (o : List String) : changesEmpty o = true ↔ o = [] := by
   simp [changesEmpty]
 
@@ -940,6 +973,7 @@ def registerDeferredFields (I : Ixr) (l : String) (tk : Bool) : Ixr :=
   | some x => { I with map := I.map.upd l (x.registerDeferred tk) }
   | none => I
 
+-- RUST graph/src/index/indexer.rs `Indexer::register_deferred_fields` [PROVEN] Meta.Ixr.registerDeferredFields_spec
 theorem registerDeferredFields_spec (I : Ixr) (l l' : String) (tk : Bool) :
     (I.registerDeferredFields l tk).map.get l' =
       if l' = l then (I.map.get l).map (·.registerDeferred tk) else I.map.get l' := by
@@ -960,6 +994,7 @@ its generation; nothing is incremented. -/
 def owedPopulationSnapshot (I : Ixr) (l : String) : Option Snapshot :=
   (I.map.get l).map (fun x => ⟨x.fields, ⟨l, x.id⟩⟩)
 
+-- RUST graph/src/index/indexer.rs `Indexer::owed_population_snapshot` [PROVEN] Meta.Ixr.owedPopulationSnapshot_spec
 /-- The snapshot's ticket is current on the version it was taken from, and the snapshot
 holds that entry's fields. -/
 theorem owedPopulationSnapshot_spec (I : Ixr) (l : String) (sn : Snapshot)
@@ -987,6 +1022,10 @@ def Handle.getGraph (h : Handle) : Option Nat := h.graph
 def Handle.isCancelled (h : Handle) : Bool := h.cancelled
 def Handle.writeLock (h : Handle) : Nat := h.lock
 
+-- RUST graph/src/index/indexer.rs `IndexerHandle::write_lock` [PROVEN] Meta.Ixr.handle_spec
+-- RUST graph/src/index/indexer.rs `IndexerHandle::is_cancelled` [PROVEN] Meta.Ixr.handle_spec
+-- RUST graph/src/index/indexer.rs `IndexerHandle::get_graph` [PROVEN] Meta.Ixr.handle_spec
+-- RUST graph/src/index/indexer.rs `Indexer::handle` [PROVEN] Meta.Ixr.handle_spec
 /-- A handle answers as the indexer it came from, for every version: the map is not part of it. -/
 theorem handle_spec (I : Ixr) (m : AMap Idx) :
     I.handle.getGraph = I.getGraph ∧ I.handle.isCancelled = I.isCancelled ∧
@@ -1026,11 +1065,15 @@ theorem fixed_range_after_fulltext :
 `Graph::has_redisearch_indexes` (`graph.rs`): the `has_indices` / `has_index` /
 `has_indexed_attr` questions restricted to Fulltext and Vector fields. -/
 
+-- RUST graph/src/index/indexer.rs `Indexer::has_redisearch_indexes` [PROVEN] Meta.Ixr.hasRedisearchIndexes (#4133): hasRedisearchIndexes_iff, hasRedisearchIndexes_imp (implies has_indices), hasRedisearchIndexes_range_only
 def hasRedisearchIndexes (I : Ixr) : Bool := I.map.any (·.2.hasRedisearchField)
+-- RUST graph/src/index/indexer.rs `Indexer::has_redisearch_index` [PROVEN] Meta.Ixr.hasRedisearchIndex (#4133): hasRedisearchIndex_spec, hasRedisearchIndex_imp (implies has_index)
 def hasRedisearchIndex (I : Ixr) (l : String) : Bool := (I.map.get l).any (·.hasRedisearchField)
+-- RUST graph/src/index/indexer.rs `Indexer::has_redisearch_attr` [PROVEN] Meta.Ixr.hasRedisearchAttr (#4133): hasRedisearchAttr_spec (= has_field_for_label Fulltext || Vector; any_not_range), hasRedisearchAttr_imp (implies has_indexed_attr)
 def hasRedisearchAttr (I : Ixr) (l a : String) : Bool :=
   (I.map.get l).any fun x => (x.getFields a).any (·.any (·.ty != .range))
 
+-- RUST graph/src/graph/graph.rs `Graph::has_redisearch_indexes` [PROVEN] Meta.Ixr.graphHasRedisearchIndexes (#4133, node || edge indexer): graphHasRedisearchIndexes_iff, hasRedisearchIndexes_iff
 /-- `Graph::has_redisearch_indexes`: the node indexer's or the edge indexer's. -/
 def graphHasRedisearchIndexes (nodes edges : Ixr) : Bool :=
   nodes.hasRedisearchIndexes || edges.hasRedisearchIndexes

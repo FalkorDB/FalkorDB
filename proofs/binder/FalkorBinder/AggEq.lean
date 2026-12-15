@@ -56,11 +56,13 @@ def isAggPlaceholder : RD → Bool
   | .var v => v == placeholder
   | _ => false
 
+-- RUST graph/src/planner/binder.rs `raw_exprs_structurally_equal::is_agg_placeholder` [PROVEN] AggEq.isAggPlaceholder_iff
 theorem isAggPlaceholder_iff (d : RD) : isAggPlaceholder d = true ↔ d = .var placeholder := by
   cases d <;> simp [isAggPlaceholder]
 
 variable (feq : Nat → Nat → Bool) (fint : Nat → Option Int) (oeq : Nat → Nat → Nat → Bool)
 
+-- RUST graph/src/planner/binder.rs `constants_equal` [PROVEN] AggEq.constEq (Int/Float exact via fint, else Value == = compare_value): constEq_refl, constEq_symm, int_float_iff
 /-- `constants_equal`: Int/Float exact, otherwise `Value` equality. -/
 def constEq : RV → RV → Bool
   | .int i, .float f => fint f == some i
@@ -100,6 +102,7 @@ end
 /- `nodes_eq` on the stripped trees: same number of children, the payload
 comparison `peq` (`expr_ir_eq`), children pairwise. -/
 mutual
+-- RUST graph/src/planner/binder.rs `raw_exprs_structurally_equal::nodes_eq` [PROVEN] AggEq.eqS/strip (placeholder filter at every level), eqS_refl, eqS_symm
 def eqS (peq : RD → RD → Bool) : RE → RE → Bool
   | .node da ca, .node db cb => ca.length == cb.length && peq da db && eqSL peq ca cb
 def eqSL (peq : RD → RD → Bool) : List RE → List RE → Bool
@@ -107,6 +110,7 @@ def eqSL (peq : RD → RD → Bool) : List RE → List RE → Bool
   | _, _ => true
 end
 
+-- RUST graph/src/planner/binder.rs `raw_exprs_structurally_equal` [PROVEN] AggEq.structEq: nodesEq_refl, nodesEq_symm, order_by_float_rejected, order_by_float_equal, order_by_int_distinguished (W4-plan-3 fixed by #3254)
 def structEq (a b : RE) : Bool := eqS (exprIrEq feq fint oeq) (strip a) (strip b)
 
 /-! ## Equivalence -/
@@ -115,6 +119,7 @@ theorem constEq_refl (hf : ∀ x, feq x x = true) (ho : ∀ t x, oeq t x x = tru
     constEq feq fint oeq v v = true := by
   cases v <;> simp [constEq, hf, ho]
 
+-- RUST graph/src/planner/binder.rs `raw_exprs_structurally_equal::expr_ir_eq` [PROVEN] AggEq.exprIrEq_refl, exprIrEq_symm, exprIrEq_exact, exprIrEq_exact_any_kind, const_kinds_distinguished, patterns_by_variant
 theorem exprIrEq_refl (hf : ∀ x, feq x x = true) (ho : ∀ t x, oeq t x x = true) (d : RD) :
     exprIrEq feq fint oeq d d = true := by
   cases d with
@@ -260,6 +265,7 @@ theorem matchItem_none (items : List Item) (e : RE) (h : ∀ it ∈ items, it.2.
   intro it hit; simp [h it hit]
 
 mutual
+-- RUST graph/src/planner/binder.rs `replace_agg_subtrees` [PROVEN] AggEq.replaceAgg_id, replaceAgg_root, matchItem_spec
 /-- No aggregation among the projections: ORDER BY is left as written. -/
 theorem replaceAgg_id (items : List Item) (h : ∀ it ∈ items, it.2.2 = false) : ∀ e, replaceAgg feq fint oeq items e = e
   | .node d cs => by
