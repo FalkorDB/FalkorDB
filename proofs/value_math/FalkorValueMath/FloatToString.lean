@@ -53,6 +53,7 @@ def sciFixed (f : F) : Str :=
   if digits > 1 && o.roundTrips (o.sciPrec (digits - 1) f) f then o.sciPrec (digits - 1) f
   else sci0
 
+-- RUST graph/src/runtime/functions/conversion.rs `float_to_string` [PROVEN] FloatToString.floatToString (std formatters/parse = FmtOps parameters): fts_plain, fts_nonfinite, fts_sci_spec, sciFixed_spec, fts_sci_has_fraction, splitOnce_append; plain-decimal half-even tie case (conversion.rs:303) open, not modelled as Java-equal
 /-- `float_to_string` (conversion.rs). -/
 def floatToString (f : F) : Str :=
   if o.plain f then o.debug f

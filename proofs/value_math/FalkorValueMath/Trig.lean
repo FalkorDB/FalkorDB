@@ -17,7 +17,7 @@ bit-for-bit given the same libm. Live (ports 18920/18921): 25 calls incl. `cot(0
 | Lean | Rust (trig.rs) |
 | --- | --- |
 | `applyUnary` | `apply_unary_float`  |
-| `tSin … tHaversin`, `tAtan2`, `tPi` | the `cypher_fn!` bodies :47 :53 :59 :65 :73 :79 :85 :94 :109 :115 :121 :130 |
+| `tSin … tHaversin`, `tAtan2`, `tPi` | the `cypher_fn!` bodies :44 :50 :56 :63 :70 :76 :82 :91 :106 :112 :118 :128 |
 | `trigSigs` | `register`  (names, `args:`, `ret:`) |
 | `cUnary`, `cAtan2` | C `AR_*` (null check, `SI_GET_NUMERIC`) |
 -/
@@ -47,7 +47,8 @@ structure TrigOps (F : Type) where
 
 variable (T : TrigOps F)
 
-/-- `apply_unary_float` (:31). `none` = panic (`unreachable!()` or `args[0]` on `[]`). -/
+-- RUST graph/src/runtime/functions/trig.rs `apply_unary_float` [PROVEN] Trig applyUnary: applyUnary_no_panic (unreachable dead + ret type), applyUnary_null, applyUnary_int
+/-- `apply_unary_float` (:28; returns `Value`, each caller wraps it in `Ok`). `none` = panic (`unreachable!()` or `args[0]` on `[]`). -/
 def applyUnary (f : F → F) : List (V F) → Option (V F)
   | .int n :: _ => some (.float (f (T.ofInt n)))
   | .float v :: _ => some (.float (f v))
@@ -55,23 +56,34 @@ def applyUnary (f : F → F) : List (V F) → Option (V F)
   | _ => none
 
 /-- The per-function `f64 → f64` maps, exactly as written in trig.rs. -/
-def fCot (x : F) : F := T.div (T.cos x) (T.sin x)                          -- :66
+def fCot (x : F) : F := T.div (T.cos x) (T.sin x)                          -- :63
 def fDegrees (x : F) : F := T.mul x (T.div (T.lit 180) T.pi)               -- f64::to_degrees
 def fRadians (x : F) : F := T.mul x (T.div T.pi (T.lit 180))               -- f64::to_radians
-def fHaversin (x : F) : F := T.div (T.sub (T.lit 1) (T.cos x)) (T.lit 2)   -- :131
+def fHaversin (x : F) : F := T.div (T.sub (T.lit 1) (T.cos x)) (T.lit 2)   -- :128
 
+-- RUST graph/src/runtime/functions/trig.rs `register::sin` [PROVEN] Trig tSin: unary_rust_eq_c (= C AR_SIN), unary_null, applyUnary_no_panic (libm sin = parameter)
 def tSin := applyUnary T T.sin
+-- RUST graph/src/runtime/functions/trig.rs `register::cos` [PROVEN] Trig tCos: unary_rust_eq_c, unary_null
 def tCos := applyUnary T T.cos
+-- RUST graph/src/runtime/functions/trig.rs `register::tan` [PROVEN] Trig tTan: unary_rust_eq_c, unary_null
 def tTan := applyUnary T T.tan
+-- RUST graph/src/runtime/functions/trig.rs `register::cot` [PROVEN] Trig tCot: cot_formula (cos/sin), unary_rust_eq_c (C cos/sin)
 def tCot := applyUnary T (fCot T)
+-- RUST graph/src/runtime/functions/trig.rs `register::asin` [PROVEN] Trig tAsin: unary_rust_eq_c, unary_null
 def tAsin := applyUnary T T.asin
+-- RUST graph/src/runtime/functions/trig.rs `register::acos` [PROVEN] Trig tAcos: unary_rust_eq_c, unary_null
 def tAcos := applyUnary T T.acos
+-- RUST graph/src/runtime/functions/trig.rs `register::atan` [PROVEN] Trig tAtan: unary_rust_eq_c, unary_null
 def tAtan := applyUnary T T.atan
+-- RUST graph/src/runtime/functions/trig.rs `register::degrees` [PROVEN] Trig tDegrees: degrees_formula (x*(180/pi) = f64::to_degrees), unary_rust_eq_c
 def tDegrees := applyUnary T (fDegrees T)
+-- RUST graph/src/runtime/functions/trig.rs `register::radians` [PROVEN] Trig tRadians: radians_formula (x*(pi/180)), unary_rust_eq_c
 def tRadians := applyUnary T (fRadians T)
+-- RUST graph/src/runtime/functions/trig.rs `register::haversin` [PROVEN] Trig tHaversin: haversin_formula ((1-cos)/2), unary_rust_eq_c
 def tHaversin := applyUnary T (fHaversin T)
 
-/-- `atan2` (:94-102), arms in source order. -/
+-- RUST graph/src/runtime/functions/trig.rs `register::atan2` [PROVEN] Trig tAtan2: atan2_spec (= C AR_ATAN2, no panic, null iff either null), atan2_ret, atan2_null_first
+/-- `atan2` (:91-99), arms in source order. -/
 def tAtan2 : List (V F) → Option (V F)
   | .int y :: .int x :: _ => some (.float (T.atan2 (T.ofInt y) (T.ofInt x)))
   | .float y :: .float x :: _ => some (.float (T.atan2 y x))
@@ -81,7 +93,8 @@ def tAtan2 : List (V F) → Option (V F)
   | _ :: .null :: _ => some .null
   | _ => none
 
-/-- `pi` (:121): `debug_assert!(args.is_empty())` — a panic in debug builds only. -/
+-- RUST graph/src/runtime/functions/trig.rs `register::pi` [PROVEN] Trig tPi: pi_value, pi_ret, pi_arity
+/-- `pi` (:118): `debug_assert!(args.is_empty())` — a panic in debug builds only. -/
 def tPi (debug : Bool) (args : List (V F)) : Option (V F) :=
   if debug && !args.isEmpty then none else some (.float T.pi)
 
@@ -114,8 +127,9 @@ def cDegrees (x : F) : F := T.mul x (T.div (T.lit 180) T.pi)
 def cRadians (x : F) : F := T.mul x (T.div T.pi (T.lit 180))
 def cHaversin (x : F) : F := T.div (T.sub (T.lit 1) (T.cos x)) (T.lit 2)
 
-/-! ## Registration (`register`, :43) -/
+/-! ## Registration (`register`, :40) -/
 
+-- RUST graph/src/runtime/functions/trig.rs `register` [PROVEN] Trig trigSigs: trigSigs_names, trigSigs_nodup (add asserts hold), *_ret (results typed by declared ret)
 /-- `(name, args, ret)` for every `cypher_fn!` in `register`, in source order. -/
 def trigSigs : List (String × List Ty × Ty) :=
   [("sin", [numArg], .union [.float, .null]), ("cos", [numArg], .union [.float, .null]),

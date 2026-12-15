@@ -34,10 +34,6 @@
 //! sum approaches `f64::MAX`, it switches to incremental averaging to
 //! avoid infinite values.
 
-#![allow(clippy::unnecessary_wraps)]
-#![allow(clippy::cast_precision_loss)]
-#![allow(clippy::cast_possible_wrap)]
-
 use super::{FnType, Functions, Type};
 use crate::runtime::{
     runtime::Runtime,
@@ -347,6 +343,7 @@ fn about_to_overflow(
 /// only non-null inputs are counted. Cypher spec: `count(x)` ignores
 /// nulls; `count(*)` counts every row.
 #[allow(clippy::needless_pass_by_value)]
+#[allow(clippy::unnecessary_wraps, reason = "conforms to BatchAggFn signature")]
 fn count_batch(
     _: &Runtime,
     inputs: &[Value],
@@ -368,6 +365,7 @@ fn count_batch(
 
 /// Bulk `collect` aggregator. Appends all non-null inputs into the
 /// accumulator list in a single pass, avoiding per-row `Arc::make_mut`.
+#[allow(clippy::unnecessary_wraps, reason = "conforms to BatchAggFn signature")]
 fn collect_batch(
     _: &Runtime,
     inputs: &[Value],
@@ -391,6 +389,7 @@ fn collect_batch(
 
 /// Bulk `sum` aggregator. Sums non-null numeric inputs in one pass.
 #[allow(clippy::needless_pass_by_value)]
+#[allow(clippy::unnecessary_wraps, reason = "conforms to BatchAggFn signature")]
 fn sum_batch(
     _: &Runtime,
     inputs: &[Value],
@@ -418,6 +417,7 @@ fn sum_batch(
 /// `compare_value`, ignoring null and NaN comparisons. As in C, a NaN neither
 /// replaces the current max nor is replaced, so it survives only as the first
 /// non-null input.
+#[allow(clippy::unnecessary_wraps, reason = "conforms to BatchAggFn signature")]
 fn max_batch(
     _: &Runtime,
     inputs: &[Value],
@@ -448,6 +448,7 @@ fn max_batch(
 /// scalar `avg` accumulator's overflow handling but avoiding the per-row
 /// `Arc::make_mut` and per-row `Value` clone the scalar path incurs.
 #[allow(clippy::needless_pass_by_value)]
+#[allow(clippy::unnecessary_wraps, reason = "conforms to BatchAggFn signature")]
 fn avg_batch(
     _: &Runtime,
     inputs: &[Value],
@@ -495,6 +496,7 @@ fn avg_batch(
 }
 
 /// Bulk `min` aggregator. Mirror of `max_batch`.
+#[allow(clippy::unnecessary_wraps, reason = "conforms to BatchAggFn signature")]
 fn min_batch(
     _: &Runtime,
     inputs: &[Value],
@@ -528,6 +530,7 @@ fn min_batch(
 /// place instead of deep-cloning the collected-values list every row
 /// (which made the scalar path O(n²)).
 #[allow(clippy::needless_pass_by_value)]
+#[allow(clippy::unnecessary_wraps, reason = "conforms to BatchAggFn signature")]
 fn percentile_batch(
     _: &Runtime,
     inputs: &[Value],
@@ -561,6 +564,7 @@ fn percentile_batch(
 /// `Arc::make_mut` in-place (the shared-ref scalar path deep-cloned the
 /// values list every row — O(n²)).
 #[allow(clippy::needless_pass_by_value)]
+#[allow(clippy::unnecessary_wraps, reason = "conforms to BatchAggFn signature")]
 fn stdev_batch(
     _: &Runtime,
     inputs: &[Value],
@@ -655,7 +659,6 @@ pub fn finalize_percentile_cont(ctx: Value) -> Value {
 
     Arc::make_mut(values).sort_by(|a, b| sort_cmp_f64(a.get_numeric(), b.get_numeric()));
 
-    #[allow(clippy::float_cmp)]
     if *percentile == 1.0 || values.len() == 1 {
         return Value::Float(values[values.len() - 1].get_numeric());
     }

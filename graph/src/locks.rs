@@ -25,8 +25,19 @@
 //! holding the GIL and waiting for the write lock.
 //!
 //! Escalation is **idempotent** and **sticky**: once a writer, a query stays one
-//! until it ends, so everything after the first mutation — including reads of the
-//! shared, non-MVCC index — sees an exclusively locked graph.
+//! until it ends. Once it holds the exclusive lock, it holds it to the end, so
+//! everything after that — including reads of the shared, non-MVCC index — sees an
+//! exclusively locked graph. A write with no shared work may never take it (below).
+//!
+//! ## Writing beside the readers
+//!
+//! A write builds into its own version, which no reader sees until it is published, so
+//! the exclusive lock is only needed for what is *not* versioned: RediSearch's
+//! Fulltext and Vector indexes, which a `Commit` changes in place. The plan says, at each
+//! escalation, whether this one has any of that to publish (`shared`). When it has none,
+//! the host may let the write go on beside the readers and take its global lock only to
+//! publish the version; a later escalation that does have shared work still takes the
+//! exclusive lock then, and finds out whether its version is still current.
 //!
 //! ## Publishing
 //!
@@ -46,15 +57,23 @@ pub trait WriteEscalation {
     /// Escalate this query to writer mode, acquiring the global lock and the
     /// per-graph write lock in the host's required order.
     ///
-    /// Must be **idempotent**: a no-op when already a writer. `Err` means the
+    /// Must be **idempotent**: a no-op when the query already holds the write lock,
+    /// or when it is already writing beside the readers and `shared` is `false`; a
+    /// `shared` call from beside the readers takes the write lock. `Err` means the
     /// escalation could not be honoured (e.g. the graph was deleted while no
     /// per-graph lock was held), and the caller must abort instead of mutating.
     ///
     /// `fork` is the version the query builds into, for the host to check
     /// against the published graph (and bring onto what was published since)
     /// once it holds the write lock.
+    ///
+    /// `shared` says whether the caller is about to change state outside `fork`
+    /// (RediSearch documents, index DDL). When it is `false`, the host may leave the
+    /// query beside the readers ([`crate::locks`]) instead of taking the write lock;
+    /// when it is `true`, the host takes the write lock, whatever it did before.
     fn upgrade_to_write(
         &self,
         fork: &mut Graph,
+        shared: bool,
     ) -> Result<(), String>;
 }

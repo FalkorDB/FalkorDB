@@ -76,13 +76,17 @@ def DecodeImpl.countCall {A : Type} (I : DecodeImpl A) (a : A) (r : Stream) (cou
   | some f => f a r count limit
   | none => none
 
+-- RUST graph/src/graph/graphblas/serialization.rs `Encode::encode` [PROVEN] Traits.encode_call (the required method: a call through the trait runs the implementor's; implementors are rows 15/16)
 theorem encode_call {A : Type} (I : EncodeImpl A) (a : A) : I.encodeCall a = I.encode a := rfl
+-- RUST graph/src/graph/graphblas/serialization.rs `Decode::decode` [PROVEN] Traits.decode_call (the required method: a call through the trait runs the implementor's; implementors are rows 17/18)
 theorem decode_call {A : Type} (I : DecodeImpl A) (r : Stream) : I.decodeCall r = I.decode r := rfl
 
+-- RUST graph/src/graph/graphblas/serialization.rs `Encode::encode_with_range` [PROVEN] Traits.encode_with_range_default_panics (the default is unimplemented!(): panics whatever the arguments, writes nothing), encode_with_range_override
 /-- The default `encode_with_range` panics, whatever the arguments, writing nothing. -/
 theorem encode_with_range_default_panics {A : Type} (e : A → Stream) (a : A) (count offset : Nat) :
     ({ encode := e } : EncodeImpl A).rangeCall a count offset = none := rfl
 
+-- RUST graph/src/graph/graphblas/serialization.rs `Decode::decode_with_count` [PROVEN] Traits.decode_with_count_default_panics (unimplemented!(): panics whatever the arguments, reads nothing), decode_with_count_override
 /-- The default `decode_with_count` panics, whatever the arguments, reading nothing. -/
 theorem decode_with_count_default_panics {A : Type} (d : Stream → Option (A × Stream)) (a : A)
     (r : Stream) (count limit : Nat) :

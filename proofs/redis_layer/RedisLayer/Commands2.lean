@@ -12,6 +12,7 @@ namespace RedisLayer.Commands
 def isAlpha (c : Char) : Bool := ('a' ≤ c && c ≤ 'z') || ('A' ≤ c && c ≤ 'Z')
 def isDigit (c : Char) : Bool := '0' ≤ c && c ≤ '9'
 
+-- RUST src/commands/constraint.rs `is_valid_identifier` [PROVEN] Commands.validIdent: validIdent_nonempty, validIdent_no_digit_start
 /-- `is_valid_identifier`: `[A-Za-z_][A-Za-z0-9_]*`. -/
 def validIdent : List Char → Bool
   | [] => false
@@ -67,6 +68,7 @@ def string2ll (s : String) : Option Int :=
 #guard string2ll "9223372036854775807" = some 9223372036854775807
 #guard string2ll "9223372036854775808" = none
 
+-- RUST src/commands/constraint.rs `graph_constraint` [PROVEN] Commands.consArgs/string2ll: consArgs_ok, cons_label_refused, cons_edge_refused, cons_count_noncanonical, cons_node_ok (#3053); pool path Commands.consWorker: consWorker_announce, consWorker_signal, consWorker_key_gone (#3819)
 /-- The parser, from the token after the command name; `parse` is `parse_integer`
 (`string2ll`, above) since #3053 — it was `str::parse::<i64>`, which takes `+1` and `01`. -/
 def consArgs (parse : String → Option Int) : List String → Except String ConsReq
@@ -145,6 +147,7 @@ theorem cons_node_ok :
     consArgs string2ll ["create", "g", "unique", "node", "L", "properties", "1", "p"]
       = .ok ⟨true, .unique, .node, "L", ["p"]⟩ := by decide
 
+-- RUST src/commands/constraint.rs `register_constraint_schema` [PROVEN] Commands.registerSchema: registerSchema_contains
 /-- `register_constraint_schema`: interns the label/type and every property name, so a
 constraint's properties are always in the attribute table (`Serial.cons_unknown_prop`
 cannot arise from this path). -/
@@ -157,6 +160,7 @@ theorem registerSchema_contains (attrs props : List String) : ∀ p ∈ props, p
   · exact List.mem_append_left _ h
   · exact List.mem_append_right _ (List.mem_filter.2 ⟨hp, by simpa using h⟩)
 
+-- RUST src/commands/constraint.rs `find_status` [PROVEN] Commands.findStatus: findStatus_none
 /-- `find_status`: the status of the first matching constraint. -/
 def findStatus {C S} (matches_ : C → Bool) (status : C → S) (cs : List C) : Option S :=
   (cs.find? matches_).map status
@@ -170,10 +174,13 @@ theorem findStatus_none {C S} (m : C → Bool) (st : C → S) (cs : List C) (h :
 
 /-- `WriteAbort` as the settle loop sees it (`WriteSlotBusy` is gone since #3657); `invalid` is
 `WriteAbort::Invalid` (#2846) and `stale` is `WriteAbort::Stale`: the two refusals of
-`MvccGraph::commit`, passed on by `?` through `From<CommitError>`. -/
-inductive Abort | paused | unregistered | notMaster | invalid | stale
+`MvccGraph::commit`, passed on by `?` through `From<CommitError>`. `needsWriteLock` (#4133) is
+`WriteAbort::NeedsWriteLock`, a concurrent writer's refusal: `attempt_settle` holds the write
+lock and never meets it, but `settle_constraint` retries it like `stale`. -/
+inductive Abort | paused | unregistered | notMaster | invalid | stale | needsWriteLock
   deriving DecidableEq, Repr
 
+-- RUST src/commands/constraint.rs `attempt_settle` [PROVEN] Commands.attempt (commit refusal passed on by `?` through From<CommitError>; #3657): attempt_nothing, attempt_ok, attempt_upgrade_fail, attempt_stale, attempt_invalid
 /-- `attempt_settle`'s outcome given: nothing pending, the upgrade result, and `commit`'s
 refusal if any (constraint.rs, `tg.graph.commit(g_arc)?`). The closure forks under the write
 lock, so its version is current: `commit` cannot report `stale` here
@@ -193,6 +200,7 @@ the retry loop must not spend its whole budget on a permanent engine fault. -/
 theorem attempt_invalid : attempt false none (some .invalid) = some .invalid := rfl
 theorem attempt_stale : attempt false none (some .stale) = some .stale := rfl
 
+-- RUST src/commands/constraint.rs `settle_constraint` [PROVEN] Commands.settle (Stale/paused transient, Invalid permanent; #3657 dropped WriteSlotBusy): settle_bounded, settle_permanent, settle_stale_retries, settle_needsWriteLock_retries (NeedsWriteLock transient like Stale, #4133)
 /-- The retry loop on a list of attempt outcomes, with `budget` retries left before the
 deadline: returns the number of attempts and whether it settled. -/
 def settle : List (Option Abort) → Nat → Nat × Bool
@@ -200,7 +208,7 @@ def settle : List (Option Abort) → Nat → Nat × Bool
   | o :: os, budget =>
     match o with
     | none => (1, true)
-    | some .paused | some .stale =>   -- transient (constraint.rs)
+    | some .paused | some .stale | some .needsWriteLock =>   -- transient (constraint.rs)
       if budget = 0 then (1, false) else let r := settle os (budget - 1); (r.1 + 1, r.2)
     | some _ => (1, false)   -- unregistered, notMaster, invalid (constraint.rs): break
 
@@ -218,7 +226,15 @@ theorem settle_bounded (os : List (Option Abort)) (b : Nat) : (settle os b).1 �
     · split
       · simp
       · have := ih (b - 1); simp; omega
+    · split
+      · simp
+      · have := ih (b - 1); simp; omega
     · simp
+
+/-- `NeedsWriteLock` is retried like a stale version (#4133). -/
+theorem settle_needsWriteLock_retries (os : List (Option Abort)) (b : Nat) :
+    settle (some .needsWriteLock :: os) (b + 1) = ((settle os b).1 + 1, (settle os b).2) := by
+  simp [settle]
 
 /-- A stale version is retried like a pause, never reported as settled. -/
 theorem settle_stale_retries (os : List (Option Abort)) (b : Nat) :
@@ -241,6 +257,7 @@ structure ApplyOut where
   announce : Bool
   deriving DecidableEq, Repr
 
+-- RUST src/commands/constraint.rs `apply_constraint` [PROVEN] Commands.applyCons: applyCons_replayed_silent, applyCons_commit_refused, applyCons_aof_duplicate, applyCons_ok (#3819; create_constraint/drop_constraint/commit/find_status/build_constraint results are inputs)
 /-- `apply_constraint` (:599-766). `result` is `create_constraint` (`Ok needs_background_validation`)
 or `drop_constraint` (`Ok false`); `commit` is `tg.graph.commit`'s refusal, passed on by
 `map_err(WriteAbort::from)?` (`abortMsg` = `WriteAbort`'s `Display`); `statusFound` is
@@ -308,6 +325,7 @@ theorem consWorker_key_gone (m : Abort → String) (a : ApplyOut) :
 
 /-! ## GRAPH.RECORD reply shape -/
 
+-- RUST src/commands/record.rs `record_mut` [PROVEN] Commands.recordShape: recordShape_two, reply shape only (+ GraphCore.writeSteps: a refused finish_write is abandoned, unkeyed_refused; write_version: QuerySession.writeVersion_takes_nothing); rendering of recorded rows: RelLookup.recordDelete/s3449abort, #3449 fixed by #3462 (inspect || snapshot_required): fixed3449_record_snapshot, fixed3449_record_abort; #4133 allow_concurrent_write on the main thread only, never with index DDL: QuerySession.allowRecord: allowRecord_worker, allow_no_ddl
 /-- `record_mut`'s reply: `[records, plan]`, one record `[op_index, ok, payload]` per
 recorded step, one plan row `[index, parent|nil, op, vars]` per operator (BFS order). -/
 def recordShape (records ops : Nat) : List Nat := [records, ops]
@@ -317,6 +335,7 @@ theorem recordShape_two (r o : Nat) : (recordShape r o).length = 2 := rfl
 /-- `graph_record` creates the graph when the key is empty (like `GRAPH.QUERY`). -/
 inductive RecOut | created | existing
   deriving DecidableEq
+-- RUST src/commands/record.rs `graph_record` [PROVEN] Commands.recordKey: recordKey_creates
 def recordKey (isGraph : Bool) : RecOut := if isGraph then .existing else .created
 
 theorem recordKey_creates : recordKey false = .created := rfl
@@ -327,6 +346,7 @@ inductive CopyOut | wrongArity | notUtf8 | emptySrc | destExists | pipeErr | for
   | waitErr | decodeErr | childFailed | ok
   deriving DecidableEq, Repr
 
+-- RUST src/commands/copy.rs `graph_copy` [PROVEN] Commands.copyOut/tz/exitCode: copy_ok_iff, exited_iff (trailing_zeros>=7 = WIFEXITED); replica gets GRAPH.RESTORE of VecWriter bytes: BufferedIO.vec_roundtrip
 def copyOut (argc : Nat) (utf8 srcGraph destTaken pipeOk forkOk waitOk decodeOk : Bool) (status : Nat) : CopyOut :=
   if argc ≠ 3 then .wrongArity else if !utf8 then .notUtf8
   else if !srcGraph then .emptySrc else if destTaken then .destExists
@@ -343,12 +363,15 @@ theorem copy_ok_iff (st : Nat) :
 
 /-! ## GRAPH.BULK helpers -/
 
+-- RUST src/commands/bulk_insert.rs `maybe_yield` [PROVEN] Commands.maybeYield: maybeYield_null
 /-- `maybe_yield`: a no-op with no context. -/
 def maybeYield (ctxNull : Bool) : List String := if ctxNull then [] else ["yield"]
 
 inductive BOp | node (t : Nat) | edge (t : Nat) | yield | flush
   deriving DecidableEq, Repr
 
+-- RUST src/commands/bulk_insert.rs `bulk_insert_sync` [PROVEN] Commands.processTokens false: sync_is_yield_without_yields
+-- RUST src/commands/bulk_insert.rs `bulk_insert_sync_yield` [PROVEN] Commands.processTokens true: sync_is_yield_without_yields
 /-- `bulk_insert_sync` = `bulk_insert_sync_yield` with every yield removed: same token
 processing, same order. -/
 def processTokens (yieldEach : Bool) (nodeToks relToks : List Nat) : List BOp :=
@@ -375,6 +398,7 @@ theorem sync_is_yield_without_yields (n r : List Nat) :
   rw [← h BOp.node n (fun t => by simp), ← h BOp.edge r (fun t => by simp)]
   rfl
 
+-- RUST src/commands/bulk_insert.rs `HeldArgs::replicate` [PROVEN] Commands.heldReplicate: heldReplicate_verbatim
 /-- `HeldArgs::replicate`: argv[0] is the command, the rest its arguments. -/
 def heldReplicate (argv : List String) : Option (String × List String) :=
   match argv with
@@ -384,6 +408,7 @@ def heldReplicate (argv : List String) : Option (String × List String) :=
 theorem heldReplicate_verbatim (c : String) (rest : List String) :
     heldReplicate (c :: rest) = some (c, rest) := rfl
 
+-- RUST src/commands/bulk_insert.rs `HeldArgs::rekey` [PROVEN] Commands.heldRekey/bulkArgv: bulkArgv_renamed, bulkArgv_admitted (RM_HoldString/RM_FreeString = FFI)
 /-- `HeldArgs::rekey` (#3863): argument 1 (the graph key) is replaced by `key`. -/
 def heldRekey (argv : List String) (key : String) : List String :=
   match argv with
@@ -416,6 +441,7 @@ def publishOps (nodesEmpty edgesEmpty : Bool) : List String :=
   (if nodesEmpty then [] else ["commit_index"]) ++
   (if edgesEmpty then [] else ["commit_edge_index"])
 
+-- RUST src/commands/bulk_insert.rs `process_edge_token` [PROVEN] Commands.edgeRecords: edgeRecords_bound (+ Bulk.records/readN shared record loop); per-record values via PropColumns.readRecord (readRecord_enc, #3026)
 /-- `process_edge_token`: records = 16-byte endpoints + properties; more records than
 reserved ids is an error, `NULL` properties are dropped. -/
 def edgeRecords (reserved : Nat) (records : List (List (Option Nat))) : Except String (List (List Nat)) :=
@@ -432,6 +458,7 @@ theorem edgeRecords_bound (r : Nat) (rs : List (List (Option Nat))) (out : List 
 def discardOps (name live : List Char) : List String :=
   ["DEL " ++ String.ofList (Telemetry.streamName name), "delete key " ++ String.ofList live]
 
+-- RUST src/commands/bulk_insert.rs `discard_created_graph` [PROVEN] Commands.discardCreated/discardOps (#3863: key_of_write's key, nothing if none holds it): discardOps_stream_first, discardCreated_main, discardCreated_admitted, discardCreated_renamed, discardCreated_unheld, bulk_begin_failure_discards
 /-- `discard_created_graph` (#3863): `key_of_write` first; `Err` deletes nothing. -/
 def discardCreated (main : Bool) (ks : List Char → Option Nat) (reg : GraphCore.Reg) (g : Nat)
     (name : List Char) : List String :=
@@ -478,6 +505,7 @@ and no RediSearch document outlives the discarded fork. -/
 /- `keyed` (#3863): the worker's `key_of_write`, asked after escalation and before
 `validate`; `false` = `Err`, the batch is refused. The inline path is on the main thread, where
 `key_of_write` always answers (`GraphCore.keyOfWrite_main`), so it is `true` there. -/
+-- RUST src/commands/bulk_insert.rs `graph_bulk_insert` [PROVEN] Commands.bulkFlow/bulkReply: publishOps (commit_index_docs since #3307): publishOps_nonempty, publishOps_no_indexer; bulk_begin_failure_discards, bulk_append_failure_keeps, bulk_unkeyed_refused, bulk_flushed_refused (worker key_of_write since #3863), bulkArgv_admitted, bulkArgv_renamed (replicated under the live key), bulk_reply_c (reply wording = C since #3301; rfl between two copies of the text, a record not a regression guard); Bulk.ceiling_sound; #4133 concurrent path (no Fulltext/Vector index): Commands2.bulkFlowConc: bulkConc_stale_reruns, bulkConc_same_as_locked, bulkConc_no_indexer; NeedsWriteLock at publish re-runs: bulkConc_rs_reruns, bulkConc_no_indexer_rs
 def bulkFlow (begin ok : Bool) (valid : Bool := true) (keyed : Bool := true) : List String :=
   if ok && keyed && valid then ["validate", "publish", "commit", "replicate", "reply"]
   else (if ok && keyed then ["validate"] else []) ++
@@ -504,8 +532,52 @@ theorem bulk_flushed_refused (ks : List Char → Option Nat) (reg : GraphCore.Re
     bulkFlow b true v (GraphCore.keyOfWrite false ks reg g a).isSome = (if b then ["discard"] else []) ++ ["error"] := by
   rw [GraphCore.keyOfWrite_unheld ks reg g a hu h]; cases b <;> cases v <;> rfl
 
+/-- `graph_bulk_insert`'s worker as a concurrent writer (#4133): a batch that staged no RediSearch
+document (`upgrade_to_write(fork, !docs.is_empty())` on a graph with no Fulltext or Vector index)
+publishes through `publish_concurrent`: `authorize_write` (`auth`), `key_of_write` (`keyed`),
+then `apply_index_writes` (native only: there is no RediSearch document) and `commit_concurrent`,
+which refuses a stale version (`stale`: rerun, `none`) and validates (`valid`), then replicate.
+`rs`: the graph has a Fulltext or Vector index at the publish, which `publish_concurrent` refuses
+after `auth` and before `key_of_write` (`NeedsWriteLock`: rerun, `none`).
+A refusal joins the token error, as on the locked path (`bulkFlow`). -/
+def bulkFlowConc (begin ok auth keyed stale valid : Bool) (rs : Bool := false) : Option (List String) :=
+  if ok && auth && rs then none
+  else if ok && auth && keyed && stale then none
+  else some (if ok && auth && keyed && valid then ["apply_index_writes", "commit", "replicate", "reply"]
+    else (if begin then ["discard"] else []) ++ ["error"])
+
+/-- A stale concurrent publish publishes nothing and builds the batch again (`rerun_as_writer`). -/
+theorem bulkConc_stale_reruns (b v : Bool) : bulkFlowConc b true true true true v = none := rfl
+
+/-- A Fulltext or Vector index at the publish (#4133, `NeedsWriteLock`) publishes nothing and
+builds the batch again, whatever the key and the stale check say. -/
+theorem bulkConc_rs_reruns (b k st v : Bool) : bulkFlowConc b true true k st v true = none := by
+  simp [bulkFlowConc]
+
+/-- **The concurrent publish answers as the locked one**: when not stale, it replicates exactly
+when `bulkFlow` (with `keyed` the authorization and the key both found) does, and a `BEGIN` that
+fails discards its graph exactly when `bulkFlow` does. -/
+theorem bulkConc_same_as_locked (b ok a k v : Bool) (l : List String)
+    (h : bulkFlowConc b ok a k false v = some l) :
+    ("replicate" ∈ l ↔ "replicate" ∈ bulkFlow b ok v (a && k)) ∧
+    ("discard" ∈ l ↔ "discard" ∈ bulkFlow b ok v (a && k)) ∧
+    ("error" ∈ l ↔ "error" ∈ bulkFlow b ok v (a && k)) := by
+  cases b <;> cases ok <;> cases a <;> cases k <;> cases v <;> simp [bulkFlowConc] at h <;> subst h <;> decide
+
+/-- No RediSearch indexer is called on the concurrent path. -/
+theorem bulkConc_no_indexer (b ok a k st v : Bool) (l : List String) (h : bulkFlowConc b ok a k st v = some l) :
+    "commit_index" ∉ l ∧ "commit_edge_index" ∉ l := by
+  cases b <;> cases ok <;> cases a <;> cases k <;> cases st <;> cases v <;> simp [bulkFlowConc] at h <;> subst h <;> decide
+
+/-- The same with any `rs`. -/
+theorem bulkConc_no_indexer_rs (b ok a k st v rs : Bool) (l : List String)
+    (h : bulkFlowConc b ok a k st v rs = some l) : "commit_index" ∉ l ∧ "commit_edge_index" ∉ l := by
+  cases b <;> cases ok <;> cases a <;> cases k <;> cases st <;> cases v <;> cases rs <;>
+    simp [bulkFlowConc] at h <;> subst h <;> decide
+
 /-! ## GRAPH.CONFIG GET (`config_get_one`) -/
 
+-- RUST src/commands/config_cmd.rs `config_get_one` [PROVEN] Commands.getNames/getOne/ompGet: get_covers_documented, get_extra, ompGet_pos, getOne_unknown_text
 def getNames : List String :=
   ["TIMEOUT", "TIMEOUT_DEFAULT", "TIMEOUT_MAX", "CACHE_SIZE", "ASYNC_DELETE", "OMP_THREAD_COUNT",
    "THREAD_COUNT", "INDEX_WORKER_THREADS", "RESULTSET_SIZE", "VKEY_MAX_ENTITY_COUNT",
@@ -537,9 +609,11 @@ theorem getOne_unknown_text (val : String → Option Int) :
 def ompGet (omp threads : Int) : Int := if omp > 0 then omp else threads
 theorem ompGet_pos (o t : Int) (ht : t > 0) : ompGet o t > 0 := by unfold ompGet; split <;> omega
 
+-- RUST src/commands/config_cmd.rs `ConfigValue::as_i64` [PROVEN] Commands.asI64: asI64_small
 def asI64 : Int ⊕ Nat → Int
   | .inl v => v
   | .inr v => if v < 2^63 then v else (v : Int) - 2^64
+-- RUST src/commands/config_cmd.rs `ConfigValue::as_u64` [PROVEN] Commands.asU64: asU64_nonneg, asU64_neg
 def asU64 : Int ⊕ Nat → Nat
   | .inl v => (v % 2^64).toNat
   | .inr v => v

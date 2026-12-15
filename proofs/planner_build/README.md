@@ -126,13 +126,13 @@ There are no CONDITIONAL rows in this project.
 | `PathBind.lean` | Named paths over an already-bound node: `BindsAllPaths`, `planMatchArm` (the MATCH arm), `Plan.argIsLeaf`, bugs #2311, #2727, #2737, #2743, #2744, #2725 |
 | `RemoveVerified.lean` | #3450: `VerifiedSound` (verified labels are on the node), REMOVE / WITH effect on `verified_labels`, `bug3450_remove_keeps_verified_label` |
 | `PlanStack.lean` | #3305 plan-depth caps and stack sizing: `optimizer_depth_bound` (`PT.bound`), `check_depth`/`check_height` (`checkDepth_ok_iff_walked`; `checkDepth_ok_iff`: the `len()` shortcut is sound while the `Filter` allowance is small), `with_plan_stack`/`with_optimizer_stack` return `f()` and reserve base + levels × per-level |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 The project has no Lake dependencies.
 
 ## Coverage
 
-`COVERAGE.tsv` has 90 rows: 48 in `planner/mod.rs`, 41 in `parser/ast.rs` and 1 in `planner/hop_order.rs`.
+The project has 90 coverage rows: 48 in `planner/mod.rs`, 41 in `parser/ast.rs` and 1 in `planner/hop_order.rs`.
 
 | Bucket | Rows |
 |---|---|
@@ -165,7 +165,7 @@ bash proofs/coverage.sh                  # repo-wide coverage report
 
 **When you change `planner/mod.rs`, `planner/hop_order.rs` or the query-graph and validation code in `parser/ast.rs`:**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model to match.
 3. Re-run the build.
 

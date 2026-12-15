@@ -18,6 +18,8 @@ namespace Merge
 
 variable {α : Type}
 
+-- RUST graph/src/runtime/ops/merge.rs `MergeOp::match_all` [PROVEN] MergeEager.matchAll: matchAll_eq (the concatenation of per-batch match groups against the start graph), mainMerge_batch_independent
+-- RUST graph/src/runtime/ops/merge.rs `<MergeOp as Iterator>::next` [PROVEN] MergeEager.matchAll/rowMain/mainMerge (#3067: every row matched against the start graph before any create, rows processed in order, each row's matches drained at once): mainMerge_batch_independent, mainMerge_noSet_eq_ref (same graph/ids, same row order as openCypher), rowMain_ref, mainRows_ref, fixed3067_batch_independent; allBound_path_keeps_all (all-bound shortcut, #3055)
 /-- `match_all`: each input batch's rows with their matches in the graph `g`, the batches
 concatenated in order. -/
 def matchAll (cl : Clause α) (g : Graph) (bs : List (List α)) : List (α × List Node) :=

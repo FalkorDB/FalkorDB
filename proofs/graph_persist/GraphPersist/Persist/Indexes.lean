@@ -79,6 +79,7 @@ def go (info : Info A L S X V) (ent : Ent) : Bool → List (A × Field L S X V) 
     let r := fieldOpts info p f
     ⟨f.ty, ent, info.label, a, r.1⟩ :: go info ent r.2 rest
 
+-- RUST src/serializers/decoder/mod.rs `rebuild_indexes` [PROVEN] Persist.Indexes.rebuild: rebuild_calls, rebuild_entity, rebuild_meta_first, rebuild_no_meta (create_index_sync = index layer)
 /-- `rebuild_indexes` for one `IndexInfo`. -/
 def rebuild (info : Info A L S X V) : List (Call A L S X V) :=
   go info (entOf info.entityType) (info.language.isSome || info.stopwords.isSome) (flat info)

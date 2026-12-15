@@ -125,6 +125,7 @@ theorem resolve_covers (st : St) (locals : List Env) (n : Name) (st' : St) (v : 
 /-- The reserved key `resolve_name` files an `__agg_order_by_placeholder__` under (binder.rs). -/
 def placeholderKey (id : Nat) : Name := s!"__agg_placeholder_{id}"
 
+-- RUST graph/src/planner/binder.rs `Binder::resolve_name` [PROVEN] Resolve.resolveName (resolve + the placeholder arm): resolve_ok_iff, resolve_innermost, resolve_covers, resolveName_other, resolveName_placeholder, resolveName_placeholder_covers
 /-- `Binder::resolve_name` in full (binder.rs): the aggregate-ORDER-BY placeholder always
 gets a fresh variable at `len()` under its own key; every other name is `resolve`. -/
 def resolveName (st : St) (locals : List Env) (n : Name) : Except String (St × Var) :=
@@ -164,6 +165,7 @@ def ensureType (existing ty : Ty) : Bool :=
     (ty == .node && (existing == .rel || existing == .path)) ||
     (ty == .path && (existing == .node || existing == .rel)))
 
+-- RUST graph/src/planner/binder.rs `Binder::ensure_type` [PROVEN] ensureType_table, ensureType_accepts_any_binding
 /-- The binder rejects exactly the three entity kinds used as one another. -/
 theorem ensureType_table (e t : Ty) :
     ensureType e t = false ↔ (e ≠ t ∧ e ≠ .any ∧ t ≠ .any) := by
@@ -177,6 +179,7 @@ both accept strictly more than openCypher — recorded as a spec gap, not a
 Rust/C divergence. -/
 theorem ensureType_accepts_any_binding : ensureType .any .node = true := by decide
 
+-- RUST graph/src/planner/binder.rs `Binder::define_name_in_scope` [PROVEN] Resolve.defineName: defineName_reuse, defineName_noreuse, defineName_fresh, defineName_covers, defineName_ignores_parent; ensureType_table
 /-- `Binder::define_name_in_scope` (binder.rs). Since #3303 every name is looked up
 (no `_anon` name is minted afresh unconditionally). -/
 def defineName (e : Env) (depth : Nat) (n : Name) (ty : Ty) (allowReuse : Bool) :
@@ -232,6 +235,7 @@ theorem defineName_covers (e : Env) (d : Nat) (n : Name) (ty : Ty) (b : Bool) (h
 
 /-! ## Aliases of pattern entities -/
 
+-- RUST graph/src/planner/binder.rs `Binder::define_alias_in_scope` [PROVEN] Resolve.defineAlias: defineAlias_anon_fresh, defineAlias_anon_reuse, defineAlias_anon_covers, defineAlias_named_anon_spelling, lookupAlias_defineAlias
 /-- `Binder::define_alias_in_scope` (binder.rs): a name is `define_name_in_scope`d; an
 unnamed entity reuses the `lookup_anon` hit of the current scope, else gets a nameless variable
 minted at `len()` and pushed to the scope's unnamed list. -/
@@ -246,11 +250,13 @@ def defineAlias (st : St) (a : Alias) (ty : Ty) (allowReuse : Bool) : Except Str
       let v := freshAnon st.cur k ty st.depth
       .ok ({ st with cur := st.cur.pushUnnamed v }, v)
 
+-- RUST graph/src/planner/binder.rs `Binder::lookup_alias` [PROVEN] Resolve.lookupAlias: lookupAlias_defineAlias, defineAlias_anon_fresh
 /-- `Binder::lookup_alias` (binder.rs). -/
 def lookupAlias (st : St) : Alias → Option Var
   | .named n => st.cur.find? n
   | .anon k => st.cur.lookupAnon k
 
+-- RUST graph/src/planner/binder.rs `Binder::resolve_alias` [PROVEN] Resolve.resolveAlias: resolveAlias_of_lookup, defineAlias_anon_fresh (an unnamed entity resolves through the scope that bound it)
 /-- `Binder::resolve_alias` (binder.rs). -/
 def resolveAlias (st : St) (locals : List Env) : Alias → Except String (St × Var)
   | .named n => resolve st locals n
@@ -258,6 +264,7 @@ def resolveAlias (st : St) (locals : List Env) : Alias → Except String (St × 
     | some v => .ok (st, v)
     | none => .error "unnamed entity is not bound"
 
+-- RUST graph/src/planner/binder.rs `denotes` [PROVEN] Resolve.denotes: denotes_freshVar, denotes_freshAnon, denotes_anon_iff, denotes_exclusive (no name denotes an unnamed variable)
 /-- `denotes` (binder.rs): whether a bound variable is the one the parser wrote. -/
 def denotes (v : Var) : Alias → Bool
   | .named n => v.name == some n
@@ -401,6 +408,7 @@ theorem projectName_present_uncovered :
   have := h 1 (by decide)
   simp [projectName, e, Env.insert, Env.has, freshVar] at this
 
+-- RUST graph/src/planner/binder.rs `Binder::project_name` [PROVEN] projectName_new_covers, projectName_present_uncovered
 theorem projectName_new_covers {e : Env} (h : e.Covers) {n : Name} (hk : e.has n = false)
     (d : Nat) (t : Ty) : (projectName e d n t).1.Covers :=
   mint_new_covers h hk _ _ _

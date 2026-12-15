@@ -339,9 +339,11 @@ def mubF (c : Cfg) : (h : Nat) → {f : Node → Node // Mono c h f}
   | 0 => ⟨id, fun _ => ⟨Nat.le_refl _, fun _ => rfl⟩⟩
   | h + 1 => ⟨mubBody c h (mubF c h).1 (mubF c h).2, mubBody_mono c h _ _⟩
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/node.rs `Node::merge_underfull_below` [PROVEN] mergeUnderfullBelow = mubF/mubBody (#3283): mubF_spec (PreG -> Good, same entries), mubBody_mono (never grows; keeps the flag unless it shrank), mergeUnderfullBelow_branch; Arc::make_mut on a fresh combine output = value semantics (clones if shared)
 /-- **`Node::merge_underfull_below`** (`node.rs`) on a node of height `h`. -/
 def mergeUnderfullBelow (c : Cfg) (h : Nat) (n : Node) : Node := (mubF c h).1 n
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/node.rs `merge_underfull` [PROVEN] mergeUnderfull (#3283) = muLoop with repair mubF: mergeUnderfull_good, muLoop_good, muLoop_size; terminates by lexicographic measure (muStep_dec); muStep_window, muStep_size; #3738 unchanged-borrow escape never fires on the u64 page (MergeEscape.lean): muStep_never_unchanged, merge_underfull_next_index, combine_two_moves, fill_mubF_le
 /-- **`merge_underfull`** (`node.rs`) on children of height `h`. -/
 def mergeUnderfull (c : Cfg) (h : Nat) (seps : List E) (cs : List Node) : List E × List Node :=
   muLoop c h (mubF c h).1 (mubF c h).2 seps cs 0
@@ -351,6 +353,7 @@ theorem mergeUnderfullBelow_branch (c : Cfg) (h : Nat) (seps : List E) (cs : Lis
       if cs.any (isUnderfull c) then .branch (mergeUnderfull c h seps cs).1 (mergeUnderfull c h seps cs).2
       else .branch seps cs := rfl
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/node.rs `Node::remove_batch` [PROVEN] removeBatch (#3283): removeBatch_good (Good subtree or drained leaf, = List.filter), route_cok, route_content, stripEmpty_good, subtract_eq
 /-- `Node::remove_batch` (`node.rs`): the repair is
     the new `merge_underfull` (line 553). -/
 def removeBatch (c : Cfg) : Nat → Node → List E → Node
@@ -370,6 +373,7 @@ def leafAt0 : Node × Nat → Node × Nat
   | (.leaf es, _) => (.leaf es, 0)
   | p => p
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/mod.rs `PageTree::remove_batch` [PROVEN] removeBatchTree (#3283): removeBatchTree_wf (keeps TreeWF, = List.filter), removeBatchTree_wf_asserted, removeBatchTree_spec, removeBatchTree_unsorted (assert), collapse_good, leafAt0_wf; W7-btree-1 fixed by #3283: rb_remove_batch_fixed, rb_then_remove_fixed
 /-- `CowBTree::remove_batch` (`mod.rs`). `none` is the `assert!` panic on unsorted input. -/
 def removeBatchTree (c : Cfg) (h : Nat) (root : Node) (batch : List E) : Option (Node × Nat) :=
   if batch = [] then some (root, h)                                    -- lines 290-292

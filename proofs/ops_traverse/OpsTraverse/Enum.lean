@@ -96,6 +96,7 @@ def root (c : EC ε F) : Fr ε F :=
   { cur := c.source, inc := none, pw := c.o.zero, pc := c.o.zero,
     rem := if 0 < c.maxLen then some (c.succ c.source).reverse else none }
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `enumerate_paths` [PROVEN] Enum.enumerate: enum_eq_rec (the iterative loop with its explicit level stack equals the recursive DFS enumRec for ANY record_found_path: step_den/run_den; on_path = membership in the stack's nodes); EnumSpec.enum_sound/Valid (every path handed to record_found_path is a non-empty SIMPLE walk over node_successors edges from the source, within max_len, ending at the target (or anywhere for SSpaths, never extended past a target hit), weight/cost = left folds, finite, weight <= the bound current at the call, cost <= maxCost; AlgoSearch.enumR_sound for the recorded results with record_found_path); EnumSpec.enum_complete (for a recorder that keeps the bound, exactly the Cand paths are handed over: nothing else, every simple path passing the guards; successors popped last-first). With the real recorder the bound tightens as results are found, so pruning depends on it by design: soundness is w.r.t. the bound at each call, exactness is stated for a fixed bound; fuel exhaustion not bounded here
 /-- `enumerate_paths` with `record_found_path = rec`, initial results `r0` and bound `b0`. -/
 def enumerate (c : EC ε F) (rec : R → Fnd ε F → F → R × F) (r0 : R) (b0 : F) (fuel : Nat) : Option (R × F) :=
   (runE c rec fuel ⟨[root c], r0, b0⟩).map (fun s => (s.res, s.bound))

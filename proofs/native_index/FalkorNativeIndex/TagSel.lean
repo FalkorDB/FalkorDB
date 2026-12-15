@@ -1,5 +1,6 @@
 import FalkorNativeIndex.Tag
 import FalkorNativeIndex.Rows
+import FalkorNativeIndex.StrSel
 set_option linter.unusedSimpArgs false
 
 /-!
@@ -33,196 +34,45 @@ empty on a non-list (`StrsOk`). The string trees themselves (`StrTree`, `StrRang
 namespace NI
 namespace Tag
 
-/-! ## `StrSel` (`tag.rs`) -/
-
-/-- One end of a string window: `Bound<Arc<String>>`. -/
-inductive Bnd where
-  | unb
-  | incl (s : String)
-  | excl (s : String)
-deriving DecidableEq, Repr
-
-/-- `s` is at or past a lower end. -/
-def Bnd.loOk : Bnd → String → Bool
-  | .unb, _ => true
-  | .incl b, s => decide (b ≤ s)
-  | .excl b, s => decide (b < s)
-
-/-- `s` is at or before an upper end. -/
-def Bnd.hiOk : Bnd → String → Bool
-  | .unb, _ => true
-  | .incl b, s => decide (s ≤ b)
-  | .excl b, s => decide (s < b)
-
-/-- `StrSel`: a set of strings (`Set`, sorted and distinct; `binary_search` on it is membership), or a
-    window (`Window`). -/
-inductive StrSel where
-  | set (ss : List String)
-  | window (lo hi : Bnd)
-deriving DecidableEq, Repr
-
-/-- `StrSel::none`. -/
-def StrSel.none : StrSel := .set []
-
-/-- `StrSel::window`: `None` leaves a side open. -/
-def StrSel.ofBounds (mn mx : Option String) (incMin incMax : Bool) : StrSel :=
-  let bnd := fun (v : Option String) (inc : Bool) => match v with
-    | Option.none => Bnd.unb
-    | Option.some v => if inc then Bnd.incl v else Bnd.excl v
-  .window (bnd mn incMin) (bnd mx incMax)
-
-/-- `StrSel::contains`. -/
-def StrSel.contains : StrSel → String → Bool
-  | .set ss, s => decide (s ∈ ss)
-  | .window lo hi, s => lo.loOk s && hi.hiOk s
-
-/-- `is_empty_window`. -/
-def emptyWindow : Bnd → Bnd → Bool
-  | .incl lo, .incl hi => decide (hi < lo)
-  | .incl lo, .excl hi | .excl lo, .incl hi | .excl lo, .excl hi => decide (hi ≤ lo)
-  | _, _ => false
-
-/-- `StrSel::is_empty`. -/
-def StrSel.isEmpty : StrSel → Bool
-  | .set ss => ss.isEmpty
-  | .window lo hi => emptyWindow lo hi
-
-/-- `cmp_lo(a, b) == Greater`: `a` starts later than `b`. -/
-def loGt : Bnd → Bnd → Bool
-  | .unb, _ => false
-  | _, .unb => true
-  | .incl x, .incl y | .excl x, .excl y | .incl x, .excl y => decide (y < x)
-  | .excl x, .incl y => decide (y ≤ x)
-
-/-- `cmp_hi(a, b) == Less`: `a` ends earlier than `b`. -/
-def hiLt : Bnd → Bnd → Bool
-  | .unb, _ => false
-  | _, .unb => true
-  | .incl x, .incl y | .excl x, .excl y | .incl x, .excl y => decide (x < y)
-  | .excl x, .incl y => decide (x ≤ y)
-
-/-- `cmp::max_by(a, b, cmp_lo)` (the second on a tie). -/
-def Bnd.maxLo (a b : Bnd) : Bnd := if loGt a b then a else b
-/-- `cmp::min_by(a, b, cmp_hi)` (the first on a tie). -/
-def Bnd.minHi (a b : Bnd) : Bnd := if hiLt b a then b else a
-
-/-- `StrSel::intersect`. -/
-def StrSel.intersect : StrSel → StrSel → StrSel
-  | .set a, b => .set (a.filter b.contains)
-  | b, .set a => .set (a.filter b.contains)
-  | .window alo ahi, .window blo bhi => .window (alo.maxLo blo) (ahi.minHi bhi)
-
-theorem loGt_true (a b : Bnd) (h : loGt a b = true) (s : String) (ha : a.loOk s = true) : b.loOk s = true := by
-  cases a <;> cases b <;> simp_all [loGt, Bnd.loOk]
-  · exact Std.le_trans (Std.le_of_lt h) ha
-  · exact Std.lt_of_lt_of_le h ha
-  · exact Std.le_trans h (Std.le_of_lt ha)
-  · exact Std.lt_trans h ha
-
-theorem loGt_false (a b : Bnd) (h : loGt a b = false) (s : String) (hb : b.loOk s = true) : a.loOk s = true := by
-  cases a <;> cases b <;> simp_all [loGt, Bnd.loOk]
-  · exact Std.le_trans (Std.not_lt.1 h) hb
-  · exact Std.le_of_lt (Std.lt_of_le_of_lt (Std.not_lt.1 h) hb)
-  · exact Std.lt_of_lt_of_le (Std.not_le.1 h) hb
-  · exact Std.lt_of_le_of_lt (Std.not_lt.1 h) hb
-
-theorem hiLt_true (a b : Bnd) (h : hiLt a b = true) (s : String) (ha : a.hiOk s = true) : b.hiOk s = true := by
-  cases a <;> cases b <;> simp_all [hiLt, Bnd.hiOk]
-  · exact Std.le_trans ha (Std.le_of_lt h)
-  · exact Std.lt_of_le_of_lt ha h
-  · exact Std.le_trans (Std.le_of_lt ha) h
-  · exact Std.lt_trans ha h
-
-theorem hiLt_false (a b : Bnd) (h : hiLt a b = false) (s : String) (hb : b.hiOk s = true) : a.hiOk s = true := by
-  cases a <;> cases b <;> simp_all [hiLt, Bnd.hiOk]
-  · exact Std.le_trans hb (Std.not_lt.1 h)
-  · exact Std.le_of_lt (Std.lt_of_lt_of_le hb (Std.not_lt.1 h))
-  · exact Std.lt_of_le_of_lt hb (Std.not_le.1 h)
-  · exact Std.lt_of_lt_of_le hb (Std.not_lt.1 h)
-
-/-- The later of two lower ends admits exactly what both admit. -/
-theorem maxLo_loOk (a b : Bnd) (s : String) : (a.maxLo b).loOk s = (a.loOk s && b.loOk s) := by
-  unfold Bnd.maxLo
-  cases h : loGt a b
-  · simp only [Bool.false_eq_true, ite_false]
-    cases hb : b.loOk s
-    · simp
-    · simp [loGt_false a b h s hb]
-  · simp only [ite_true]
-    cases ha : a.loOk s
-    · simp
-    · simp [loGt_true a b h s ha]
-
-/-- The earlier of two upper ends admits exactly what both admit. -/
-theorem minHi_hiOk (a b : Bnd) (s : String) : (a.minHi b).hiOk s = (a.hiOk s && b.hiOk s) := by
-  unfold Bnd.minHi
-  cases h : hiLt b a
-  · simp only [Bool.false_eq_true, ite_false]
-    cases ha : a.hiOk s
-    · simp
-    · simp [hiLt_false b a h s ha]
-  · simp only [ite_true]
-    cases hb : b.hiOk s
-    · simp
-    · simp [hiLt_true b a h s hb]
-
-/-- **`StrSel::intersect` selects what both select** (a conjunction of string predicates). -/
-theorem intersect_contains (a b : StrSel) (s : String) :
-    (a.intersect b).contains s = (a.contains s && b.contains s) := by
-  cases a with
-  | set ss =>
-    simp only [StrSel.intersect, StrSel.contains, List.mem_filter]
-    by_cases h : s ∈ ss <;> simp [h]
-  | window alo ahi =>
-    cases b with
-    | set ss =>
-      simp only [StrSel.intersect, StrSel.contains, List.mem_filter]
-      by_cases h : s ∈ ss <;> simp [h, Bool.and_comm]
-    | window blo bhi =>
-      simp only [StrSel.intersect, StrSel.contains, maxLo_loOk, minHi_hiOk]
-      cases alo.loOk s <;> cases ahi.hiOk s <;> cases blo.loOk s <;> cases bhi.hiOk s <;> rfl
-
-/-- **`is_empty` is sound**: a window it calls empty holds no string, so answering it without a cursor
-    (and emptying a conjunction with it) loses nothing. -/
-theorem isEmpty_contains (t : StrSel) (h : t.isEmpty = true) (s : String) : t.contains s = false := by
-  cases t with
-  | set ss => cases ss <;> simp_all [StrSel.isEmpty, StrSel.contains]
-  | window lo hi =>
-    simp only [StrSel.contains]
-    cases lo <;> cases hi <;> simp_all [StrSel.isEmpty, emptyWindow, Bnd.loOk, Bnd.hiOk]
-    · intro h1 h2; exact Std.lt_irrefl (Std.lt_of_le_of_lt (Std.le_trans h1 h2) h)
-    · intro h1 h2; exact Std.lt_irrefl (Std.lt_of_le_of_lt h1 (Std.lt_of_lt_of_le h2 h))
-    · intro h1 h2; exact Std.lt_irrefl (Std.lt_of_lt_of_le h1 (Std.le_trans h2 h))
-    · intro h1 h2; exact Std.lt_irrefl (Std.lt_trans h1 (Std.lt_of_lt_of_le h2 h))
+/-! ## `StrSel` (`tag.rs`): see StrSel.lean -/
 
 /-! ## `Scalars` and `Selection` (`range.rs`) -/
 
+-- RUST graph/src/index/falkordb/range.rs `Scalars::numeric` [PROVEN] TagSel Scalars ⟨ks, StrSel.none⟩ (= lift): matchesT_lift, equalT_numeric, rangeT_numeric; #2527 geo share empty: geoIn_empty
+-- RUST graph/src/index/falkordb/range.rs `Scalars::tag` [PROVEN] TagSel Scalars ⟨KeySet.empty, t⟩: equalT_string_matches, rangeT_string_matches; #2527 geo share empty: geoIn_empty
+-- RUST graph/src/index/falkordb/range.rs `Scalars::geo` [PROVEN] TagSel Scalars ⟨KeySet.empty, StrSel.none, ks⟩: equalT_point_matches, rangeT_point, withinT_matches
 /-- `Scalars`: the numeric keys, the strings and (since #2527) the geo cells a scalar predicate selects. -/
 structure Scalars where
   numeric : KeySet
   tag : StrSel
   geo : KeySet
-deriving DecidableEq, Repr
+deriving Repr
 
+-- RUST graph/src/index/falkordb/range.rs `Scalars::none` [PROVEN] TagSel.Scalars.none (= SelT.empty share): empty_matches, tagIn_none; #2527 geo share KeySet.empty: geoIn_empty
 /-- `Scalars::none`. -/
 def Scalars.none : Scalars := ⟨.empty, StrSel.none, .empty⟩
 
+-- RUST graph/src/index/falkordb/range.rs `Scalars::is_empty` [PROVEN] TagSel.Scalars.isEmpty: isEmpty_matches, isEmpty_contains; #2527 && geo == Empty: isEmpty_matches
 /-- `Scalars::is_empty`. -/
 def Scalars.isEmpty (sc : Scalars) : Bool := sc.numeric == .empty && sc.tag.isEmpty && sc.geo == .empty
 
+-- RUST graph/src/index/falkordb/tag.rs `<TagIndex as RangeKind>::is_scalar_in` [PROVEN] TagSel.tagIn (a string the StrSel holds): tagIn_none, equalT_string_matches, rangeT_string_matches
 /-- `TagIndex::is_scalar_in`: a string the selection holds. -/
 def tagIn (t : StrSel) : Value → Bool
   | .string s => t.contains s
   | _ => false
 
+-- RUST graph/src/index/falkordb/geo.rs `<GeoIndex as RangeKind>::is_scalar_in` [PROVEN] TagSel.geoIn: geoIn_cell, geoIn_ofKeys, geoIn_empty
 /-- `GeoIndex::is_scalar_in` (`geo.rs`): a point whose Morton key the set holds (a `NaN` point has none). -/
 def geoIn (ks : KeySet) : Value → Bool
   | .point (some k) => ks.contains k
   | _ => false
 
+-- RUST graph/src/index/falkordb/range.rs `Scalars::contains` [PROVEN] TagSel.Scalars.contains (isScalarIn numeric || tagIn tag): matchesT_lift, isScalarIn_string, scalars_contains_not_list; #2527 || geoIn geo (GeoIndex::is_scalar_in): geoIn_ofKeys, geoIn_cell, matchesT_lift
 /-- `Scalars::contains`. -/
 def Scalars.contains (sc : Scalars) (v : Value) : Bool := isScalarIn sc.numeric v || tagIn sc.tag v || geoIn sc.geo v
 
+-- RUST graph/src/index/falkordb/range.rs `Scalars::and` [PROVEN] TagSel.Scalars.and (kind by kind): andT_matches, keyset_and_contains, intersect_contains; #2527 geo shares intersected (KeySet.and): andT_matches, keyset_and_contains
 /-- `Scalars::and`: kind by kind. -/
 def Scalars.and (a b : Scalars) : Scalars := ⟨a.numeric.and b.numeric, a.tag.intersect b.tag, a.geo.and b.geo⟩
 
@@ -230,21 +80,26 @@ def Scalars.and (a b : Scalars) : Scalars := ⟨a.numeric.and b.numeric, a.tag.i
 inductive SelT where
   | scalars (sc : Scalars)
   | listsHolding (first : ColumnKey) (rest : List ColumnKey)
-deriving DecidableEq, Repr
+deriving Repr
 
+-- RUST graph/src/index/falkordb/range.rs `Selection::empty` [PROVEN] TagSel.SelT.empty: empty_matches; old Selection.empty: queryColumn_null_equal
 /-- `Selection::empty`. -/
 def SelT.empty : SelT := .scalars Scalars.none
 
+-- RUST graph/src/index/falkordb/range.rs `Selection::is_empty` [PROVEN] TagSel.SelT.isEmpty (both shares empty): isEmpty_matches, isEmpty_contains
 /-- `Selection::is_empty`. -/
 def SelT.isEmpty : SelT → Bool
   | .scalars sc => sc.isEmpty
   | _ => false
 
+-- RUST graph/src/index/falkordb/range.rs `is_held_by` [PROVEN] TagSel.isHeldBy (Encoded: isListHolding; Tag: a string element): isHeldBy_list, listsHoldingT_string_matches
+-- RUST graph/src/index/falkordb/tag.rs `<TagIndex as RangeKind>::is_list_holding` [PROVEN] TagSel.isHeldBy .tag (a string element of the list): isHeldBy_list, listsHoldingT_string_matches
 /-- `is_held_by`: a list holding the element. `strs v` is the string elements of the list `v`. -/
 def isHeldBy (strs : Value → List String) : ColumnKey → Value → Bool
   | .encoded k, v => isListHolding k v
   | .tag s, v => decide (s ∈ strs v)
 
+-- RUST graph/src/index/falkordb/range.rs `Selection::matches` [PROVEN] TagSel.SelT.matches: matchesT_lift (= old Selection.matches on numbers: lookupSel_fromEntries, selection_and_matches), andT_matches
 /-- `Selection::matches`. -/
 def SelT.matches (strs : Value → List String) : SelT → Value → Bool
   | .scalars sc, v => sc.contains v
@@ -268,6 +123,7 @@ def isPt : Value → Bool
   | .point _ => true
   | _ => false
 
+-- RUST graph/src/index/falkordb/range.rs `Selection::equal` [PROVEN] TagSel.equalT: equalT_numeric (= old Selection.equal: equal_numeric, point_agrees), equalT_null, equalT_none_iff, equalT_string_matches; #2527 a point: its Morton cell in the geo share (NaN -> empty): equalT_point_matches, equalT_point_nan
 /-- `Selection::equal`. A point selects its grid cell (#2527), a superset of the equal points that the
     retained Filter narrows; a `NaN` point selects nothing. -/
 def equalT (v : Value) : Option SelT :=
@@ -277,6 +133,7 @@ def equalT (v : Value) : Option SelT :=
   | _ => if isNumericKind v then some (.scalars ⟨pointKeys v, StrSel.none, .empty⟩)
          else if v == .null then some SelT.empty else Option.none
 
+-- RUST graph/src/index/falkordb/range.rs `EqualValues::push` [PROVEN] TagSel.pushEq (numbers by key, strings by value, a decline at a value no kind holds): pushEq_spec, pushEq_none_iff; #2527 points by Morton key (third accumulator): pushEq_spec, pushEq_none_iff
 /-- `EqualValues::push`: the numeric keys, the strings and the geo cells, or a decline at a value no
     kind holds. -/
 def pushEq : List Value → List Nat × List String × List Nat → Option (List Nat × List String × List Nat)
@@ -288,10 +145,12 @@ def pushEq : List Value → List Nat × List String × List Nat → Option (List
     | _ => if isNumericKind v then pushEq vs (ks ++ (encodeNumeric v).toList, ss, cs)
            else if v == .null then pushEq vs (ks, ss, cs) else Option.none
 
+-- RUST graph/src/index/falkordb/range.rs `EqualValues::selection` [PROVEN] TagSel.eqSel (KeySet.ofKeys, StrSel.set): eqSel_nil_matches, pushEq_spec, equalToAnyT_matches; #2527 geo share KeySet.ofKeys: eqSel_nil_matches, geoIn_ofKeys
 /-- `EqualValues::selection` (`StrSel::set` sorts and dedups; membership is what it keeps). -/
 def eqSel (acc : List Nat × List String × List Nat) : SelT :=
   .scalars ⟨KeySet.ofKeys acc.1, .set acc.2.1, KeySet.ofKeys acc.2.2⟩
 
+-- RUST graph/src/index/falkordb/range.rs `Selection::equal_to_any` [PROVEN] TagSel.equalToAnyT: equalToAnyT_matches (union of the equalities), equalToAnyT_none_iff (a value no kind holds declines the list)
 /-- `Selection::equal_to_any`. -/
 def equalToAnyT (values : List Value) : Option SelT := (pushEq values ([], [], [])).map eqSel
 
@@ -300,6 +159,8 @@ def strOf : Option Value → Option String
   | some (.string s) => some s
   | _ => Option.none
 
+-- RUST graph/src/index/falkordb/range.rs `Selection::range` [PROVEN] TagSel.rangeT: rangeT_numeric (= old Selection.range: range_agrees, queryColumn_range_served), rangeT_string_matches, rangeT_mixed; #2527 point bounds: the whole grid in the geo share: rangeT_point, rangeT_point_mixed; rangeT_numeric (no point bound)
+-- RUST graph/src/index/falkordb/range.rs `Kind::same` [PROVEN] TagSel.rangeT (bounds of two kinds answer empty): rangeT_mixed, rangeT_numeric; #2527 a point bound with a number or string bound answers empty: rangeT_point_mixed
 /-- `Selection::range`: a bound no kind holds declines; a `NULL` bound, or bounds of two kinds, answer
     empty; string bounds a window of the tag kind; point bounds every point (#2527: the Morton key does
     not follow the point order, and the retained Filter narrows); else the numeric window. -/
@@ -314,6 +175,7 @@ def rangeT (mn mx : Option Value) (incMin incMax : Bool) : Option SelT :=
   else if bounds.any isPt then some (.scalars ⟨.empty, StrSel.none, .range 0 (W - 1)⟩)
   else some (.scalars ⟨rangeKeys mn mx incMin incMax, StrSel.none, .empty⟩)
 
+-- RUST graph/src/index/falkordb/range.rs `Selection::lists_holding` [PROVEN] TagSel.listsHoldingT: listsHoldingT_numeric (= old listsHoldingOf: lookupSel_fromEntries), listsHoldingT_string_matches, listsHoldingT_none; #2527 no point is held in a list: listsHoldingT_point
 /-- `Selection::lists_holding`. -/
 def listsHoldingT (v : Value) : Option SelT :=
   match v with
@@ -334,6 +196,7 @@ def disjGoT : List IndexQuery → List Nat × List String × List Nat → Option
 def disjunctionT (members : List IndexQuery) : Option SelT :=
   if !onOneAttribute members then Option.none else (disjGoT members ([], [], [])).map eqSel
 
+-- RUST graph/src/index/falkordb/range.rs `Selection::and` [PROVEN] TagSel.SelT.and: andT_matches (what both select, kind by kind; a scalar and a list selection select nothing together)
 /-- `Selection::and`. -/
 def SelT.and : SelT → SelT → SelT
   | .scalars a, .scalars b => .scalars (a.and b)
@@ -345,6 +208,7 @@ def SelT.and : SelT → SelT → SelT
     only the key): left abstract, so no theorem depends on which cells it returns. -/
 opaque coverOf : Value → Value → List (Nat × Nat)
 
+-- RUST graph/src/index/falkordb/range.rs `Selection::within` [PROVEN] TagSel.withinT (point centre: the cover windows in the geo share; NULL centre or radius: empty; else declined; the cover is the abstract coverOf): withinT_matches, withinT_null, withinT_not_point | NOTE: the full copy; the pipeline theorems (queryColumn_*, ScanFilter, combine_*, equalCandidates, *FilteredScan_agrees) do NOT use it, they use the numeric Selection.of (Scope.lean)
 /-- `Selection::within` (#2527): a `NULL` centre or radius, or a radius that is not a number, selects
     nothing; a centre that is not a point declines; else the cells of the cover (`KeySet::of_windows`). -/
 def withinT (centre radius : Value) : Option SelT :=
@@ -818,12 +682,16 @@ theorem conjunctionT_matches (strs : Value → List String) (hs : StrsOk strs) (
 
 /-! ## `RangeIndex::lookup` -/
 
+-- RUST graph/src/index/falkordb/range.rs `RangeIndex::lists_holding` [PROVEN] TagSel.listsT (Encoded -> numeric lists_holding, Tag -> tag lists_holding): lookupT_lift, mem_listsHolding
 /-- `RangeIndex::lists_holding` (private): the lists holding one element, in the kind that holds it.
     `tagLists` is `TagIndex::lists_holding`. -/
 def listsT (ix : NumericIndex) (tagLists : String → List Nat) : ColumnKey → List Nat
   | .encoded k => ix.listsHolding k
   | .tag s => tagLists s
 
+-- RUST graph/src/index/falkordb/range.rs `RangeIndex::lookup` [PROVEN] TagSel.lookupT: lookupT_lift (numbers: = old NumericIndex.lookupSel; lookupLists_mem, lookupSel_fromEntries, lookup_mem), lookupT_scalars_mem; the string trees abstracted as functions; #2527 non-empty shares as streams (one: alone; several: chained): lookupT_scalars_mem (geo share), lookupT_lift
+-- RUST graph/src/index/falkordb/docs.rs `DistinctIter::disjoint` [PROVEN] TagSel.lookupT scalar arm (both shares: chained, no doc in common): lookupT_scalars_mem; dedupe = false (DistinctDisjoint.lean): distinctGoD_false_spec, chainRem_disjoint, chainRem_initial (no doc in common -> = distinctDocs)
+-- RUST graph/src/index/falkordb/geo.rs `<GeoIndex as RangeKind>::scalars` [PROVEN] docs_in over the geo tree: TagSel.lookupT geo stream (geoScalars): lookupT_scalars_mem; docs_in = NumericIndex.lookup (lookup_mem, windowIter_initial)
 /-- `RangeIndex::lookup`. A scalar share that is empty is not read; with both shares the two streams
     are chained (`DistinctIter::disjoint`: a scalar is of one kind, so they share no doc).
     `tagScalars` is `TagIndex::scalars`. -/
@@ -897,6 +765,8 @@ theorem equalT_point_matches (strs : Value → List String) (k : Nat) (v : Value
 /-- **A point with no key (`NaN` coordinates) selects nothing**: it equals no point. -/
 theorem equalT_point_nan : equalT (.point Option.none) = some SelT.empty := rfl
 
+-- RUST graph/src/index/falkordb/geo.rs `<GeoIndex as RangeKind>::is_list_holding` [PROVEN] uninhabited (Infallible): listsHoldingT_point
+-- RUST graph/src/index/falkordb/geo.rs `<GeoIndex as RangeKind>::lists_holding` [PROVEN] uninhabited (Infallible): no point is held in a list, listsHoldingT_point
 /-- **`p IN n.v` declines** (`Kind::Geo` has no array tree), so a list of points is answered by a scan. -/
 theorem listsHoldingT_point (k : Option Nat) : listsHoldingT (.point k) = Option.none := rfl
 

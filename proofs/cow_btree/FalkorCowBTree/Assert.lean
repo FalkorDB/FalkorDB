@@ -19,9 +19,11 @@ assert a configuration must pass to build a tree at all.
 
 namespace CowBTree
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/mod.rs `is_read_width` [PROVEN] Assert.isReadWidth, constAssert (gates DOC_BYTES); bytes PROVEN in proofs/index_layer (isReadWidth_iff, readWidth_admitted)
 /-- `is_read_width` (`mod.rs`): `matches!(width, 1 | 2 | 4 | 8)` (bytes proven in `proofs/index_layer`). -/
 def isReadWidth (w : Nat) : Bool := w == 1 || w == 2 || w == 4 || w == 8
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/mod.rs `<PageTree<P, BRANCH_MAX> as Default>::default` [PROVEN] Assert.constAssert (the const assert, #2897 BRANCH_MAX >= 4, #3285 is_read_width), Cfg.ofAssert, constAssert_default; BRANCH_MAX=3 now rejected; the returned root: emptyTree (.leaf [], height 0), emptyTree_wf (TreeWF for every Cfg), emptyTree_toList
 /-- The const assert (`mod.rs`): `LEAF_MAX >= 2 && LEAF_MAX <= 256 && BRANCH_MAX >= 4` and
     `is_read_width(DOC_BYTES)`. -/
 def constAssert (L B D : Nat) : Bool := decide (2 ≤ L) && decide (L ≤ 256) && decide (4 ≤ B) && isReadWidth D
@@ -63,6 +65,7 @@ theorem constAssert_default : constAssert 256 256 8 = true := rfl
 
 /-! ## The empty tree and `is_empty` -/
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/mod.rs `CowBTree::new` [PROVEN] = default: emptyTree, emptyTree_wf, emptyTree_toList (same root); Assert.constAssert, Cfg.ofAssert
 /-- `CowBTree::default` / `CowBTree::new` (`mod.rs`): `root: Node::Leaf(Leaf::from_pairs(&[]))`,
     at ghost height 0. -/
 def emptyTree : Node × Nat := (.leaf [], 0)

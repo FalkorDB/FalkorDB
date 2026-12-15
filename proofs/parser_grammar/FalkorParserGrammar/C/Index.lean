@@ -98,6 +98,7 @@ def idxBody (o : Oracle) (F : Nat) (create : Bool) : P (Option IR) := do
         pure (some (.createIndex ent.2.1 attrs ity ent.2.2 opts))
       else pure (some (.dropIndex ent.2.1 attrs ity ent.2.2))
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse_index_ops` [PROVEN] C.Index indexOps/idxBody: idxBody_sound (GIdx), np_indexOps
 /-- `parse_index_ops` (cypher.rs). -/
 def indexOps (o : Oracle) (F : Nat) : P (Option IR) := do
   let cr ← optK .create
@@ -155,33 +156,33 @@ variable (o : Oracle)
 
 inductive GIdxEntity : PS → Nat × Nat × Bool → PS → Prop
   | rel {s k l s'} : s.cur = .rparen → s.adv.cur = .dash → s.adv.adv.cur = .lbrack →
-      identOf s.adv.adv.adv.cur = some k → s.adv.adv.adv.adv.cur = .colon →
-      identOf s.adv.adv.adv.adv.adv.cur = some l → s.adv.adv.adv.adv.adv.adv.cur = .rbrack →
+      identAt s.adv.adv.adv = some k → s.adv.adv.adv.adv.cur = .colon →
+      identAt s.adv.adv.adv.adv.adv = some l → s.adv.adv.adv.adv.adv.adv.cur = .rbrack →
       s.adv.adv.adv.adv.adv.adv.adv.cur = .dash →
       (let t := s.adv.adv.adv.adv.adv.adv.adv.adv
        (t.cur = .gt ∧ t.adv.cur = .lparen ∧ t.adv.adv.cur = .rparen ∧ s' = t.adv.adv.adv) ∨
        (t.cur = .lparen ∧ t.adv.cur = .rparen ∧ s' = t.adv.adv)) →
       GIdxEntity s (k, l, true) s'
-  | node {s k l} : identOf s.cur = some k → s.adv.cur = .colon → identOf s.adv.adv.cur = some l →
+  | node {s k l} : identAt s = some k → s.adv.cur = .colon → identAt s.adv.adv = some l →
       s.adv.adv.adv.cur = .rparen → GIdxEntity s (k, l, false) s.adv.adv.adv.adv
 
 inductive GIdxMore (k : Nat) : PS → List Nat → List Nat → PS → Prop
   | nil {s acc} : GIdxMore k s acc acc s
-  | cons {s acc a out s'} : s.cur = .comma → identOf s.adv.cur = some k → s.adv.adv.cur = .dot →
-      identOf s.adv.adv.adv.cur = some a → GIdxMore k s.adv.adv.adv.adv (acc ++ [a]) out s' →
+  | cons {s acc a out s'} : s.cur = .comma → identAt s.adv = some k → s.adv.adv.cur = .dot →
+      identAt s.adv.adv.adv = some a → GIdxMore k s.adv.adv.adv.adv (acc ++ [a]) out s' →
       GIdxMore k s acc out s'
 
 inductive GIdentList : PS → List Nat → List Nat → PS → Prop
   | nil {s acc} : GIdentList s acc acc s
-  | cons {s acc a out s'} : s.cur = .comma → identOf s.adv.cur = some a →
+  | cons {s acc a out s'} : s.cur = .comma → identAt s.adv = some a →
       GIdentList s.adv.adv (acc ++ [a]) out s' → GIdentList s acc out s'
 
 /-- An index command after CREATE / DROP. -/
 inductive GIdx (create : Bool) : PS → IR → PS → Prop
   | old {s l a attrs s1} :
       s.cur = .kw .index → s.adv.cur = .kw .on → s.adv.adv.cur = .colon →
-      identOf s.adv.adv.adv.cur = some l → s.adv.adv.adv.adv.cur = .lparen →
-      identOf s.adv.adv.adv.adv.adv.cur = some a →
+      identAt s.adv.adv.adv = some l → s.adv.adv.adv.adv.cur = .lparen →
+      identAt s.adv.adv.adv.adv.adv = some a →
       GIdentList s.adv.adv.adv.adv.adv.adv [a] attrs s1 → s1.cur = .rparen →
       GIdx create s (if create then .createIndex l attrs .range false none
         else .dropIndex l attrs .range false) s1.adv
@@ -190,8 +191,8 @@ inductive GIdx (create : Bool) : PS → IR → PS → Prop
        ity = .vector ∧ s.cur = .kw .vector ∧ s0 = s.adv ∨ ity = .range ∧ s0 = s) →
       s0.cur = .kw .index → s0.adv.cur = .kw .for_ → s0.adv.adv.cur = .lparen →
       GIdxEntity s0.adv.adv.adv ent s1 → s1.cur = .kw .on → s1.adv.cur = .lparen →
-      identOf s1.adv.adv.cur = some ent.1 → s1.adv.adv.adv.cur = .dot →
-      identOf s1.adv.adv.adv.adv.cur = some a →
+      identAt s1.adv.adv = some ent.1 → s1.adv.adv.adv.cur = .dot →
+      identAt s1.adv.adv.adv.adv = some a →
       GIdxMore ent.1 s1.adv.adv.adv.adv.adv [a] attrs s2 → s2.cur = .rparen →
       (opts = none ∧ s' = s2.adv ∨
         create = true ∧ ity ≠ .range ∧ s2.adv.cur = .kw .options ∧ ∃ m, opts = some m ∧
@@ -383,6 +384,7 @@ inductive GCypher : PS → IR → PS → Prop
   | drop {s r s1 s'} : s.cur = .kw .drop → GIdx o false s.adv r s1 → GSemis s1 s' → GCypher s r s'
   | query {s r s1 s'} : GQuery o CExt.rust s r s1 → GSemis s1 s' → GCypher s r s'
 
+-- RUST graph/src/parser/cypher.rs `Parser::parse` [PROVEN] C.Index parseP_sound (GCypher), parse_no_panic
 /-- **`Parser::parse` is sound**: anything it accepts is a Cypher.g4 query
 (under the listed extensions) or a FalkorDB index command, followed by
 `;`s and the end of input, and the IR is the grammar's. -/

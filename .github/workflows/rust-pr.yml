@@ -42,6 +42,9 @@ jobs:
       pull-requests: read
     outputs:
       file_changed: ${{ steps.check.outputs.changed }}
+      # 'true' when the pull request changes the Jepsen test or its workflow: the
+      # `jepsen` job then runs it on the pull request's image.
+      jepsen_changed: ${{ steps.check.outputs.jepsen }}
       # One key for every per-run tag: `pr-<N>` on a pull request (byte-identical
       # to what this workflow produced before) and `mg-<sha>` in the queue. The
       # runtime images are `rc-<ci_key>-<server>`, the toolchain is `<ci_key>`.
@@ -150,6 +153,11 @@ jobs:
             echo "changed=true" | tee -a "$GITHUB_OUTPUT"
           else
             echo "changed=false" | tee -a "$GITHUB_OUTPUT"
+          fi
+          if grep -qE '^(tests/jepsen/|\.github/workflows/jepsen\.yml$)' /tmp/changed-files.txt; then
+            echo "jepsen=true" | tee -a "$GITHUB_OUTPUT"
+          else
+            echo "jepsen=false" | tee -a "$GITHUB_OUTPUT"
           fi
 
       # Infrastructure changes from a fork are refused rather than handled.
@@ -584,6 +592,22 @@ jobs:
       # the release gate's rule: block only what the candidate introduced (#4065)
       gate: true
     secrets: inherit
+
+  # The Jepsen test (jepsen.yml) runs nightly on main's image. A pull request
+  # that changes it runs it here too, shorter, on the pull request's own rc
+  # image, so a harness change is seen to work before its first night. Only for
+  # a pull request from this repository, which is the one that publishes an rc
+  # image. Not one of ci-gate's needs: its failure shows as a red check on the
+  # pull request, and the code it tests is the night's to judge.
+  jepsen:
+    needs: [check-files, ci-pipeline]
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.check-files.outputs.jepsen_changed == 'true' && needs.check-files.outputs.same_repo == 'true' && needs.ci-pipeline.result == 'success' }}
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/jepsen.yml
+    with:
+      image: ghcr.io/falkordb/falkordb-server:rc-${{ needs.check-files.outputs.ci_key }}-valkey
 
   # One Chat line per merge-queue run in which the bundled browser failed: the
   # image legs' browser-check cells (_image-leg.yml) each record a result.

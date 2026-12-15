@@ -25,6 +25,7 @@ def renameProj (remap : List (V × V)) : Root → Option Proj
     else none
   | .other => none
 
+-- RUST graph/src/planner/mod.rs `Planner::rename_projection_outputs` [PROVEN] E.renameProj_none, renameProj_some, renameProj_row (= Project then rename columns)
 /-- `none` exactly when the root is not a `Project` or some output is not remapped. -/
 theorem renameProj_none (remap : List (V × V)) (r : Root) :
     renameProj remap r = none ↔
@@ -80,6 +81,7 @@ theorem renameProj_row {Val : Type} (ev : Ex → (V → Val) → Val) (remap : L
 
 def newPSt (lens : Nat → Nat) : PSt := ⟨lens, [], [], [], 0, []⟩
 
+-- RUST graph/src/planner/mod.rs `Planner::new` [PROVEN] E.newPSt_spec (nothing bound, no nested plans, first fresh id = binder length)
 /-- A new planner has nothing bound, no nested plans, and mints its first
 variable of scope `s` at the binder's reported length of `s`. -/
 theorem newPSt_spec (lens : Nat → Nat) (s : Nat) :

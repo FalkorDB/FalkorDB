@@ -5,12 +5,13 @@ import re
 GRAPH_ID = "TraversalConstruction"
 
 class testTraversalConstruction():
-    def __init__(self):
-        self.env, self.db = Env()
-        redis_con = self.env.getConnection()
-        self.graph = self.db.select_graph(GRAPH_ID)
+    @classmethod
+    def setup_class(cls):
+        cls.env, cls.db = Env()
+        redis_con = cls.env.getConnection()
+        cls.graph = cls.db.select_graph(GRAPH_ID)
         # Create the graph
-        self.graph.query("RETURN 1")
+        cls.graph.query("RETURN 1")
 
     # Test differing starting points for the same search pattern
     def test_starting_point(self):
@@ -18,32 +19,32 @@ class testTraversalConstruction():
         # perform an AllNodeScan from the source node.
         query = """MATCH (a)-[]->(b) RETURN a, b"""
         plan = str(self.graph.explain(query))
-        self.env.assertContains("All Node Scan | (a)", plan)
+        assert "All Node Scan | (a)" in plan
 
         # Destination is labeled, perform a LabelScan from the destination node.
         query = """MATCH (a)-[]->(b:B) RETURN a, b"""
         plan = str(self.graph.explain(query))
-        self.env.assertContains("Node By Label Scan | (b:B)", plan)
+        assert "Node By Label Scan | (b:B)" in plan
 
         # Destination is filtered, perform an AllNodeScan from the destination node.
         query = """MATCH (a)-[]->(b) WHERE b.v = 2 RETURN a, b"""
         plan = str(self.graph.explain(query))
-        self.env.assertContains("All Node Scan | (b)", plan)
+        assert "All Node Scan | (b)" in plan
 
         # Destination is labeled but source is filtered, perform an AllNodeScan from the source node.
         query = """MATCH (a)-[]->(b:B) WHERE a.v = 1 OR a.v = 3 RETURN a, b"""
         plan = str(self.graph.explain(query))
-        self.env.assertContains("All Node Scan | (a)", plan)
+        assert "All Node Scan | (a)" in plan
 
         # Both are labeled and source is filtered, perform a LabelScan from the source node.
         query = """MATCH (a:A)-[]->(b:B) WHERE a.v = 3 RETURN a, b"""
         plan = str(self.graph.explain(query))
-        self.env.assertContains("Node By Label Scan | (a:A)", plan)
+        assert "Node By Label Scan | (a:A)" in plan
 
         # Both are labeled and dest is filtered, perform a LabelScan from the dest node.
         query = """MATCH (a:A)-[]->(b:B) WHERE b.v = 2 RETURN a, b"""
         plan = str(self.graph.explain(query))
-        self.env.assertContains("Node By Label Scan | (b:B)", plan)
+        assert "Node By Label Scan | (b:B)" in plan
 
     # make sure traversal begins with labeled entity
     def test_start_with_label(self):
@@ -55,7 +56,7 @@ class testTraversalConstruction():
             plan = str(self.graph.explain(q))
             ops = plan.split(os.linesep)
             ops.reverse()
-            self.env.assertTrue("Node By Label Scan" in ops[0])
+            assert "Node By Label Scan" in ops[0]
 
     # make sure traversal begins with filtered entity
     def test_start_with_filter(self):
@@ -69,8 +70,8 @@ class testTraversalConstruction():
             ops = plan.split(os.linesep)
             ops.reverse()
 
-            self.env.assertTrue("All Node Scan | ({})".format(e) in ops[0])
-            self.env.assertTrue("Filter" in ops[1])
+            assert "All Node Scan | ({})".format(e) in ops[0]
+            assert "Filter" in ops[1]
 
     # make sure traversal begins with bound entity
     def test_start_with_bound(self):
@@ -83,7 +84,7 @@ class testTraversalConstruction():
             plan = str(self.graph.explain(q))
             ops = plan.split(os.linesep)
             ops.reverse()
-            self.env.assertTrue("Conditional Traverse | ({}".format(e) in ops[2])
+            assert "Conditional Traverse | ({}".format(e) in ops[2]
 
     # make sure traversal begins with bound entity and follows with filter
     def test_start_with_bound_follows_with_filter(self):
@@ -93,7 +94,7 @@ class testTraversalConstruction():
             plan = str(self.graph.explain(q))
             ops = plan.split(os.linesep)
             ops.reverse()
-            self.env.assertTrue("Filter" in ops[3])
+            assert "Filter" in ops[3]
 
     def test_filter_as_early_as_possible(self):
         # The branch point B is two hops from either filtered endpoint, so the
@@ -108,12 +109,12 @@ class testTraversalConstruction():
         plan = str(self.graph.explain(q))
         ops = plan.split(os.linesep)
         ops.reverse()
-        self.env.assertTrue("Node By Label Scan" in ops[0]) # scan either A or D
-        self.env.assertTrue("Filter" in ops[1]) # filter it immediately
-        self.env.assertTrue("Conditional Traverse" in ops[2]) # traverse to the branch point
-        self.env.assertTrue("Conditional Traverse" in ops[3]) # traverse to the other filtered node
-        self.env.assertTrue("Filter" in ops[4]) # filter it as soon as it is bound
-        self.env.assertTrue("Conditional Traverse" in ops[5]) # continue traversing
+        assert "Node By Label Scan" in ops[0] # scan either A or D
+        assert "Filter" in ops[1] # filter it immediately
+        assert "Conditional Traverse" in ops[2] # traverse to the branch point
+        assert "Conditional Traverse" in ops[3] # traverse to the other filtered node
+        assert "Filter" in ops[4] # filter it as soon as it is bound
+        assert "Conditional Traverse" in ops[5] # continue traversing
 
     # Endpoint scoring reads label cardinality and index presence, so the
     # reversal cases need a graph that holds both — an indexed anchor is the
@@ -148,7 +149,7 @@ class testTraversalConstruction():
             if "Conditional Traverse" in op or "Expand Into" in op:
                 if aliases and aliases[0] not in bound:
                     print(f"traverse from unbound {aliases[0]!r}:\n{plan}", flush=True)
-                    self.env.assertTrue(False)
+                    assert False
                 bound.update(aliases)
             else:
                 # scans, Argument, Project, Unwind … bind what they name
@@ -189,7 +190,7 @@ class testTraversalConstruction():
         ops.reverse()
         narrow_at = next(i for i, o in enumerate(ops) if "(:Narrow)" in o or "(n:Narrow)" in o)
         wide_at = next(i for i, o in enumerate(ops) if "(w:Wide)" in o)
-        self.env.assertTrue(narrow_at < wide_at)
+        assert narrow_at < wide_at
 
         # and every traverse still starts from something bound
         self._assert_traverses_start_bound(g, q)
@@ -201,25 +202,25 @@ class testTraversalConstruction():
         q = """MATCH (a)-[:E]->(b)-[:E]->(c:M {v: 1}) WHERE b.v > 0 RETURN count(a)"""
         ops = str(self._reversal_graph().explain(q)).split(os.linesep)
         ops.reverse()
-        self.env.assertTrue("Node By Index Scan | (c:M)" in ops[0])
-        self.env.assertTrue("Conditional Traverse | (c)<-(b)" in ops[1]) # binds b
-        self.env.assertTrue("Filter" in ops[2])                          # then filters b
-        self.env.assertTrue("Conditional Traverse | (b)<-(a)" in ops[3])
+        assert "Node By Index Scan | (c:M)" in ops[0]
+        assert "Conditional Traverse | (c)<-(b)" in ops[1] # binds b
+        assert "Filter" in ops[2]                          # then filters b
+        assert "Conditional Traverse | (b)<-(a)" in ops[3]
 
     def test_reversed_chain_results_match(self):
         # The broken order produced correct rows by brute force, so the guard
         # against regressing it has to check rows as well as plan shape.
         g = self._reversal_graph()
         res = g.query("""MATCH (a)-[:E]->(b)-[:E]->(c:M {v: 1}) RETURN a.v, b.v""")
-        self.env.assertEqual(res.result_set, [[0, 2]])
+        assert res.result_set == [[0, 2]]
         res = g.query(
             """MATCH (a)-[:E]->(b)-[:E]->(c:M {v: 1}) WHERE b.v > 0 RETURN a.v, b.v"""
         )
-        self.env.assertEqual(res.result_set, [[0, 2]])
+        assert res.result_set == [[0, 2]]
         res = g.query(
             """MATCH (a)-[:E]->(b)-[:E]->(c:M {v: 1}) WHERE b.v > 5 RETURN a.v, b.v"""
         )
-        self.env.assertEqual(res.result_set, [])
+        assert res.result_set == []
 
     def test_long_pattern(self):
         q = """match (a)--(b)--(c)--(d)--(e)--(f)--(g)--(h)--(i)--(j)--(k)--(l) return *"""
@@ -228,7 +229,7 @@ class testTraversalConstruction():
         # 13, not upstream's 14: the plan is C-equivalent (Project + 11
         # Conditional Traverses + a scan) but this engine has no root
         # `Results` operator, which is C's 14th line.
-        self.env.assertEqual(len(ops), 13)
+        assert len(ops) == 13
 
     def test_equality_endpoint_beats_late_range_filter(self):
         # `s` (inline equality, parked by the planner after the first hop) and
@@ -249,15 +250,15 @@ class testTraversalConstruction():
             plan = str(g.explain(q, {'id': 3}))
             ops = plan.split(os.linesep)
             ops.reverse()
-            self.env.assertContains("Node By Index Scan | (s:User)", ops[0])
-            self.env.assertNotContains("Label Scan", plan)
+            assert "Node By Index Scan | (s:User)" in ops[0]
+            assert "Label Scan" not in plan
 
             # Same rows as the WHERE-form, which always planned from `s`.
             expected = g.query(q.replace("{id: $id}", "").replace(
                 "WHERE", "WHERE s.id = $id AND"), {'id': 3}).result_set
             actual = g.query(q, {'id': 3}).result_set
-            self.env.assertEquals(actual, expected)
-            self.env.assertGreater(len(actual), 0)
+            assert actual == expected
+            assert len(actual) > 0
 
         g.delete()
 
@@ -272,13 +273,13 @@ class testTraversalConstruction():
         plan = str(self.graph.explain(q))
         ops = plan.split(os.linesep)
         ops.reverse()
-        self.env.assertTrue("Index Scan" in ops[0]) # start with index scan
+        assert "Index Scan" in ops[0] # start with index scan
 
         q = """MATCH (a:L {x:1})-[]-(b:L {v:1}) RETURN a, b"""
         plan = str(self.graph.explain(q))
         ops = plan.split(os.linesep)
         ops.reverse()
-        self.env.assertTrue("Index Scan" in ops[0]) # start with index scan
+        assert "Index Scan" in ops[0] # start with index scan
 
     def test_variable_length_traversal_placement(self):
         # cyclic traversal followed by variable-length traversal
@@ -286,19 +287,19 @@ class testTraversalConstruction():
         plan = str(self.graph.explain(q))
         ops = plan.split(os.linesep)
         ops.reverse()
-        self.env.assertTrue("Node By Label Scan | (a:L)" in ops[0]) # scan A
-        self.env.assertTrue("Filter" in ops[1]) # filter A
-        self.env.assertTrue("Expand Into" in ops[2]) # traverse from A to itself
-        self.env.assertTrue("Conditional Variable Length Traverse" in ops[3]) # var-len traverse from A to B
+        assert "Node By Label Scan | (a:L)" in ops[0] # scan A
+        assert "Filter" in ops[1] # filter A
+        assert "Expand Into" in ops[2] # traverse from A to itself
+        assert "Conditional Variable Length Traverse" in ops[3] # var-len traverse from A to B
 
         # bidirectional variable-length traversal
         q = """MATCH (a:L {v: 5})-[*]-(b:L) WHERE a <> b RETURN b"""
         plan = str(self.graph.explain(q))
         ops = plan.split(os.linesep)
         ops.reverse()
-        self.env.assertTrue("Node By Label Scan | (a:L)" in ops[0]) # scan A
-        self.env.assertTrue("Filter" in ops[1]) # filter A
-        self.env.assertTrue("Conditional Variable Length Traverse" in ops[2]) # bidirectional var-len traverse from A to B
+        assert "Node By Label Scan | (a:L)" in ops[0] # scan A
+        assert "Filter" in ops[1] # filter A
+        assert "Conditional Variable Length Traverse" in ops[2] # bidirectional var-len traverse from A to B
 
     def test_traverse_zero_length_edge(self):
         # populate graph
@@ -314,19 +315,19 @@ class testTraversalConstruction():
         for q in queries:
             plan = self.graph.explain(q)
             root = plan.structured_plan
-            self.env.assertTrue(root.name == "Project")
+            assert root.name == "Project"
 
             child = root.children[0]
-            self.env.assertTrue("Conditional Variable Length Traverse" in child.name)
+            assert "Conditional Variable Length Traverse" in child.name
 
             child = child.children[0]
-            self.env.assertTrue("All Node Scan" in child.name or
+            assert ("All Node Scan" in child.name or
                                 "Node By Label Scan" in child.name)
 
             # validate that 'a' == 'b'
             result = self.graph.query(q).result_set
             for row in result:
-                self.env.assertTrue(row[0] == row[1])
+                assert row[0] == row[1]
 
         #-----------------------------------------------------------------------
 
@@ -341,18 +342,18 @@ class testTraversalConstruction():
         for q in queries:
             plan = self.graph.explain(q)
             root = plan.structured_plan
-            self.env.assertTrue(root.name == "Project")
+            assert root.name == "Project"
 
             child = root.children[0]
-            self.env.assertTrue("Conditional Variable Length Traverse" in child.name)
+            assert "Conditional Variable Length Traverse" in child.name
 
             child = child.children[0]
-            self.env.assertTrue("All Node Scan" in child.name or
+            assert ("All Node Scan" in child.name or
                                 "Node By Label Scan" in child.name)
 
             # validate 'a' was found
             result = self.graph.query(q).result_set
-            self.env.assertTrue(len(result) > 0)
+            assert len(result) > 0
 
         #-----------------------------------------------------------------------
 
@@ -361,24 +362,24 @@ class testTraversalConstruction():
         plan = self.graph.explain(q)
 
         root = plan.structured_plan
-        self.env.assertTrue(root.name == "Project")
+        assert root.name == "Project"
 
         child = root.children[0]
-        self.env.assertTrue("Conditional Variable Length Traverse" in child.name)
+        assert "Conditional Variable Length Traverse" in child.name
 
         child = child.children[0]
-        self.env.assertTrue("Node By Label Scan" in child.name)
+        assert "Node By Label Scan" in child.name
 
         # make sure 'b' isn't reachable
         result = self.graph.query(q).result_set
-        self.env.assertTrue(len(result) == 0)
+        assert len(result) == 0
 
         #-----------------------------------------------------------------------
 
         # create a multi label node
         q = "CREATE (:X:Y)"
         result = self.graph.query(q)
-        self.env.assertEqual(result.nodes_created, 1)
+        assert result.nodes_created == 1
 
         # traverse from a multi label node 'a' to itself using a 0 length edge
         q1 = """MATCH (a:X)-[*0]->(b:Y) RETURN a, b"""
@@ -392,18 +393,18 @@ class testTraversalConstruction():
             plan = self.graph.explain(q)
 
             root = plan.structured_plan
-            self.env.assertTrue(root.name == "Project")
+            assert root.name == "Project"
 
             child = root.children[0]
-            self.env.assertTrue("Conditional Variable Length Traverse" in child.name)
+            assert "Conditional Variable Length Traverse" in child.name
 
             child = child.children[0]
-            self.env.assertTrue("Node By Label Scan" in child.name)
+            assert "Node By Label Scan" in child.name
 
             # make sure 'a' == 'b'
             result = self.graph.query(q).result_set
-            self.env.assertTrue(len(result) == 1)
-            self.env.assertTrue(result[0][0] == result[0][1])
+            assert len(result) == 1
+            assert result[0][0] == result[0][1]
 
         #-----------------------------------------------------------------------
 
@@ -417,22 +418,22 @@ class testTraversalConstruction():
             plan = self.graph.explain(q)
 
             root = plan.structured_plan
-            self.env.assertTrue(root.name == "Project")
+            assert root.name == "Project"
 
             child = root.children[0]
-            self.env.assertTrue("Conditional Variable Length Traverse" in child.name)
+            assert "Conditional Variable Length Traverse" in child.name
 
             child = child.children[0]
-            self.env.assertTrue(child.name == "Filter")
+            assert child.name == "Filter"
 
             child = child.children[0]
-            self.env.assertTrue("All Node Scan" in child.name)
+            assert "All Node Scan" in child.name
 
             # validate that 'a' == 'b'
             result = self.graph.query(q).result_set
-            self.env.assertTrue(len(result) == 1)
+            assert len(result) == 1
             for row in result:
-                self.env.assertTrue(row[0] == row[1])
+                assert row[0] == row[1]
 
         #-----------------------------------------------------------------------
 
@@ -441,25 +442,25 @@ class testTraversalConstruction():
         plan = self.graph.explain(q)
 
         root = plan.structured_plan
-        self.env.assertTrue(root.name == "Project")
+        assert root.name == "Project"
 
         child = root.children[0]
-        self.env.assertTrue(child.name == "Filter")
+        assert child.name == "Filter"
 
         child = child.children[0]
-        self.env.assertTrue("Conditional Variable Length Traverse" in child.name)
+        assert "Conditional Variable Length Traverse" in child.name
 
         child = child.children[0]
-        self.env.assertTrue(child.name == "Filter")
+        assert child.name == "Filter"
 
         child = child.children[0]
-        self.env.assertTrue("All Node Scan" in child.name)
+        assert "All Node Scan" in child.name
 
         # validate that 'a' == 'b'
         result = self.graph.query(q).result_set
-        self.env.assertTrue(len(result) == 1)
+        assert len(result) == 1
         for row in result:
-            self.env.assertTrue(row[0] == row[1])
+            assert row[0] == row[1]
 
         #-----------------------------------------------------------------------
 
@@ -468,23 +469,23 @@ class testTraversalConstruction():
         plan = self.graph.explain(q)
 
         root = plan.structured_plan
-        self.env.assertTrue(root.name == "Project")
+        assert root.name == "Project"
 
         child = root.children[0]
-        self.env.assertTrue(child.name == "Filter")
+        assert child.name == "Filter"
 
         child = child.children[0]
-        self.env.assertTrue("Conditional Variable Length Traverse" in child.name)
+        assert "Conditional Variable Length Traverse" in child.name
 
         child = child.children[0]
-        self.env.assertTrue(child.name == "Filter")
+        assert child.name == "Filter"
 
         child = child.children[0]
-        self.env.assertTrue("All Node Scan" in child.name)
+        assert "All Node Scan" in child.name
 
         # validate 'b' wasn't reached
         result = self.graph.query(q).result_set
-        self.env.assertTrue(len(result) == 0)
+        assert len(result) == 0
 
         #-----------------------------------------------------------------------
 
@@ -497,12 +498,12 @@ class testTraversalConstruction():
         result = self.graph.query(q).result_set
 
         # validate result sets
-        self.env.assertTrue(len(result) == len(expected))
+        assert len(result) == len(expected)
         for i in range(0, len(result)):
             a = expected[i][0]
             path = result[i][0]
             b = path.nodes()[0]
-            self.env.assertTrue(a == b)
+            assert a == b
 
         #-----------------------------------------------------------------------
 
@@ -518,9 +519,9 @@ class testTraversalConstruction():
             a = expected[i][0]
             p = result[i][0]
             b = p.nodes()[0]
-            self.env.assertTrue(len(p.edges()) == 0)
-            self.env.assertTrue(len(p.nodes()) == 1)
-            self.env.assertTrue(a == b)
+            assert len(p.edges()) == 0
+            assert len(p.nodes()) == 1
+            assert a == b
 
         # graph: (:A{v:1})-[:R{x:1}]->(:B{v:2})-[:R{x:2}]->(:C{v:3})
         q = """MATCH (c:C) RETURN c"""
@@ -529,7 +530,7 @@ class testTraversalConstruction():
         # make sure 'c' is reachable
         q = """MATCH (a)-[*0]->(b)-[]->(c:C) RETURN c"""
         result = self.graph.query(q).result_set
-        self.env.assertTrue(result == expected)
+        assert result == expected
 
 
     # A variable-length traverse whose bound endpoint is supplied by an operator
@@ -545,24 +546,24 @@ class testTraversalConstruction():
         # Baseline: the leaf form already anchors on the bound `u`.
         leaf = """MATCH path=(p:P)-[:E*0..]->(u:P) WHERE u.id=3 RETURN count(path)"""
         leaf_plan = str(g.explain(leaf))
-        self.env.assertNotContains("Node By Label Scan | (p:P)", leaf_plan)
+        assert "Node By Label Scan | (p:P)" not in leaf_plan
         expected = g.query(leaf).result_set
 
         # A WITH/LIMIT barrier between the scan and the traverse.
         barrier = """MATCH (u:P) WHERE u.id=3 WITH u LIMIT 1
                      MATCH path=(p:P)-[:E*0..]->(u) RETURN count(path)"""
         barrier_plan = str(g.explain(barrier))
-        self.env.assertNotContains("Node By Label Scan | (p:P)", barrier_plan)
-        self.env.assertContains("Conditional Variable Length Traverse", barrier_plan)
-        self.env.assertEqual(g.query(barrier).result_set, expected)
+        assert "Node By Label Scan | (p:P)" not in barrier_plan
+        assert "Conditional Variable Length Traverse" in barrier_plan
+        assert g.query(barrier).result_set == expected
 
         # `u` arriving through an UNWIND chain.
         unwound = """UNWIND [3] AS wanted
                      MATCH (u:P) WHERE u.id = wanted
                      MATCH path=(p:P)-[:E*0..]->(u) RETURN count(path)"""
         unwound_plan = str(g.explain(unwound))
-        self.env.assertNotContains("Node By Label Scan | (p:P)", unwound_plan)
-        self.env.assertEqual(g.query(unwound).result_set, expected)
+        assert "Node By Label Scan | (p:P)" not in unwound_plan
+        assert g.query(unwound).result_set == expected
 
         # The free endpoint's label is still enforced — by the traverse itself,
         # as its destination filter — so an unlabeled `p` must match strictly
@@ -573,7 +574,7 @@ class testTraversalConstruction():
                              MATCH path=(p:P)-[:E*0..]->(u) RETURN count(path)""").result_set
         unlabeled = g.query("""MATCH (u:P) WHERE u.id=3 WITH u LIMIT 1
                                MATCH path=(p)-[:E*0..]->(u) RETURN count(path)""").result_set
-        self.env.assertGreater(unlabeled[0][0], labeled[0][0])
+        assert unlabeled[0][0] > labeled[0][0]
 
         # An inline attribute on the free endpoint puts a Filter between the
         # traverse and the planner's scan. The scan must still go — and the
@@ -581,9 +582,9 @@ class testTraversalConstruction():
         attrs = """MATCH (u:P) WHERE u.id=3 WITH u LIMIT 1
                     MATCH path=(p:P {id:1})-[:E*0..]->(u) RETURN count(path)"""
         attrs_plan = str(g.explain(attrs))
-        self.env.assertNotContains("Node By Label Scan | (p:P)", attrs_plan)
-        self.env.assertContains("Filter", attrs_plan)
-        self.env.assertEqual(g.query(attrs).result_set, [[1]])
+        assert "Node By Label Scan | (p:P)" not in attrs_plan
+        assert "Filter" in attrs_plan
+        assert g.query(attrs).result_set == [[1]]
         g.delete()
 
     # `Argument(None)` is opaque about which variables it carries, so a scan
@@ -598,9 +599,9 @@ class testTraversalConstruction():
                      CALL { WITH u MATCH path=(p:P)-[:E*0..]->(u) RETURN count(path) AS c }
                      RETURN c"""]:
             plan = str(g.explain(q))
-            self.env.assertContains("Argument", plan)
-            self.env.assertContains("Node By Label Scan | (p:P)", plan)
-            self.env.assertEqual(g.query(q).result_set, [[3]])
+            assert "Argument" in plan
+            assert "Node By Label Scan | (p:P)" in plan
+            assert g.query(q).result_set == [[3]]
         g.delete()
 
     # A traversal planned after an UNWIND (or any clause that only supplies
@@ -620,24 +621,24 @@ class testTraversalConstruction():
                   "UNWIND [3, 5] AS pid MATCH (d:Doc)-[r:LINK]->() WHERE d.id = pid RETURN count(r)",
                   "UNWIND [3, 5] AS pid MATCH (d:Doc {id: pid})-[:LINK]->(o) RETURN count(o)"]:
             plan = str(g.explain(q))
-            self.env.assertContains("Node By Index Scan | (d:Doc)", plan)
-            self.env.assertEqual(g.query(q).result_set, [[8]], message=q)
+            assert "Node By Index Scan | (d:Doc)" in plan
+            assert g.query(q).result_set == [[8]], q
         # A variable an earlier WITH dropped does not block the scan.
         q = "UNWIND [3, 5] AS pid UNWIND [0] AS unused WITH pid MATCH (d:Doc {id: pid})-[r:LINK]->() RETURN count(r)"
-        self.env.assertContains("Node By Index Scan | (d:Doc)", str(g.explain(q)))
-        self.env.assertEqual(g.query(q).result_set, [[8]], message=q)
+        assert "Node By Index Scan | (d:Doc)" in str(g.explain(q))
+        assert g.query(q).result_set == [[8]], q
         q = "WITH 3 AS pid MATCH (d:Doc {id: pid})-[r:LINK]->() RETURN count(r)"
         plan = str(g.explain(q))
-        self.env.assertContains("Node By Index Scan | (d:Doc)", plan)
+        assert "Node By Index Scan | (d:Doc)" in plan
         # one scan of d, and none under the traverse for the bound pid
-        self.env.assertEqual(plan.count("Scan"), 1, message=plan)
-        self.env.assertEqual(g.query(q).result_set, [[4]])
+        assert plan.count("Scan") == 1, plan
+        assert g.query(q).result_set == [[4]]
 
         # No predicate: still one scan of the labelled start per row, so the
         # cross product keeps its multiplicity.
         q = "UNWIND [1, 2, 3] AS x MATCH (d:Doc)-[r:LINK]->() RETURN count(r)"
-        self.env.assertContains("Node By Label Scan | (d:Doc)", str(g.explain(q)))
-        self.env.assertEqual(g.query(q).result_set, [[600]])
+        assert "Node By Label Scan | (d:Doc)" in str(g.explain(q))
+        assert g.query(q).result_set == [[600]]
 
         # Variables a projection carries or drops are not rescanned or mistaken
         # for bindings of the chain.
@@ -645,33 +646,33 @@ class testTraversalConstruction():
                 ("MATCH (a:Doc) WITH 1 AS x ORDER BY a.id MATCH (b:Doc)-[r:LINK]->() RETURN count(r)", 10000),
                 ("MATCH (a:Doc) WITH a.id AS aid, count(a) AS n MATCH (b:Doc)-[r:LINK]->() RETURN count(r)", 10000)]:
             # the count alone is the same for the scan plan and the edge-driven one
-            self.env.assertContains("Node By Label Scan | (b:Doc)", str(g.explain(q)), message=q)
-            self.env.assertEqual(g.query(q).result_set, [[expected]], message=q)
+            assert "Node By Label Scan | (b:Doc)" in str(g.explain(q)), q
+            assert g.query(q).result_set == [[expected]], q
 
         # A variable carried through an aggregating WITH * is bound there, so
         # the traverse starts from it instead of scanning again.
         q = "MATCH (a:Doc) WITH *, count(*) AS c MATCH (a)-[r:LINK]->() RETURN count(r)"
         plan = str(g.explain(q))
-        self.env.assertEqual(plan.count("Node By Label Scan"), 1, message=plan)
+        assert plan.count("Node By Label Scan") == 1, plan
         expected = g.query("MATCH (:Doc)-[r:LINK]->() RETURN count(r)").result_set
-        self.env.assertEqual(g.query(q).result_set, expected)
+        assert g.query(q).result_set == expected
 
         # The delete from the report.
         res = g.query("UNWIND range(0, 9) AS pid MATCH (d:Doc {id: pid})-[r:LINK]->() DELETE r")
-        self.env.assertEqual(res.relationships_deleted, 40)
-        self.env.assertEqual(g.query("MATCH ()-[r:LINK]->() RETURN count(r)").result_set, [[160]])
+        assert res.relationships_deleted == 40
+        assert g.query("MATCH ()-[r:LINK]->() RETURN count(r)").result_set == [[160]]
 
         # A variable the earlier clause binds is not rescanned.
         q = "MATCH (d:Doc {id: 20}) WITH d MATCH (d)-[r:LINK]->() RETURN count(r)"
-        self.env.assertEqual(str(g.explain(q)).count("Node By"), 1)
-        self.env.assertEqual(g.query(q).result_set, [[4]])
+        assert str(g.explain(q)).count("Node By") == 1
+        assert g.query(q).result_set == [[4]]
 
         # An unconstrained chain keeps the edge-driven plan: a scan per row
         # would cost every node, the bare traverse only the edges of its type.
         q = "UNWIND [1, 2, 3] AS x MATCH (a)-[r:LINK]->(b) RETURN count(r)"
         plan = str(g.explain(q))
-        self.env.assertNotContains("Scan", plan)
-        self.env.assertEqual(g.query(q).result_set, [[480]])
+        assert "Scan" not in plan
+        assert g.query(q).result_set == [[480]]
 
         # Variables the outer clause carries into the chain (an endpoint held
         # by a WITH or a CALL {} argument, or the UNWIND variable feeding a
@@ -680,7 +681,7 @@ class testTraversalConstruction():
                 ("MATCH (d:Doc {id: 20}) WITH d UNWIND [1, 2] AS x MATCH (d)-[r:LINK]->() RETURN count(r)", 8),
                 ("MATCH (d:Doc {id: 20}) CALL { WITH d UNWIND [1, 2] AS x MATCH (d)-[r:LINK]->() RETURN r } RETURN count(r)", 8),
                 ("UNWIND [20, 21] AS x MATCH (d:Doc)-[:LINK]->(o:Other) WHERE d.id = x AND o.id = x * 4 RETURN count(d)", 2)]:
-            self.env.assertEqual(g.query(q).result_set, [[expected]], message=q)
+            assert g.query(q).result_set == [[expected]], q
         g.delete()
 
     # Variables an earlier clause dropped can share an id with a chain
@@ -693,7 +694,7 @@ class testTraversalConstruction():
         chain = "WITH x MATCH (a)-[:R]->(b)-[:R]->(c {id: x})-[:R]->(d:D {id: x + 1}) RETURN count(*)"
         for dropped in ["", "UNWIND [0] AS u1 ", "UNWIND [0] AS u1 UNWIND [0] AS u2 UNWIND [0] AS u3 UNWIND [0] AS u4 "]:
             q = f"UNWIND [2, 3] AS x {dropped}{chain}"
-            self.env.assertEqual(g.query(q).result_set, [[2]], message=q)
+            assert g.query(q).result_set == [[2]], q
 
     # The scan goes between the traverse and an earlier clause that only
     # supplies rows; that clause keeps its own WHERE. Copying the WHERE above
@@ -706,8 +707,8 @@ class testTraversalConstruction():
                   "UNWIND [1, 2, 3] AS i WITH i WHERE i > 1 MATCH (d:L)-[:R]->() RETURN count(*)",
                   "UNWIND [1, 2, 3] AS i WITH i WHERE i > 1 WITH 0 AS z MATCH (d:L)-[:R]->() WHERE z = 0 RETURN count(*)"]:
             plan = str(g.explain(q))
-            self.env.assertEqual(plan.count("Filter"), 1 if "z = 0" not in q else 2, message=plan)
-            self.env.assertEqual(g.query(q).result_set, [[2]], message=q)
+            assert plan.count("Filter") == (1 if "z = 0" not in q else 2), plan
+            assert g.query(q).result_set == [[2]], q
         g.delete()
 
     # A variable-length hop anchored on an indexed endpoint must start the plan
@@ -736,14 +737,14 @@ class testTraversalConstruction():
             plan = str(g.explain(q))
             # the index scan on `person` is the only scan: it leads the plan
             scans = [l.strip() for l in plan.splitlines() if "Scan" in l]
-            self.env.assertEqual(scans, ["Node By Index Scan | (person:Person)"], message=plan)
+            assert scans == ["Node By Index Scan | (person:Person)"], plan
             # every friend lives in exactly one city, so the counts agree
-            self.env.assertEqual(g.query(q).result_set, g.query(single).result_set, message=q)
+            assert g.query(q).result_set == g.query(single).result_set, q
 
         # A fixed-length hop that is itself anchored keeps leading.
         anchored = """MATCH (friend:Person {id: 9})-[:LIVES]->(city:City),
                             (person:Person)-[:KNOWS*2..2]-(friend) RETURN count(*)"""
-        self.env.assertContains("Node By Index Scan | (friend:Person)", str(g.explain(anchored)))
+        assert "Node By Index Scan | (friend:Person)" in str(g.explain(anchored))
         g.delete()
 
     # The walk that leads a component must be one that can start the plan, and
@@ -770,15 +771,15 @@ class testTraversalConstruction():
                      WHERE person.id = 5 RETURN count(*)"""]:
             plan = str(g.explain(q))
             scans = [l.strip() for l in plan.splitlines() if "Scan" in l]
-            self.env.assertEqual(scans, ["Node By Index Scan | (person:Person)"], message=plan)
-            self.env.assertEqual(g.query(q).result_set, g.query(single).result_set, message=q)
+            assert scans == ["Node By Index Scan | (person:Person)"], plan
+            assert g.query(q).result_set == g.query(single).result_set, q
         q = """MATCH (friend)-[:LIVES]->(city:City),
                      (friend)-[:KNOWS*2..2]->(person:Person {id: 5}) RETURN count(*)"""
         single = "MATCH (friend)-[:KNOWS*2..2]->(person:Person {id: 5}) RETURN count(*)"
         plan = str(g.explain(q))
         scans = [l.strip() for l in plan.splitlines() if "Scan" in l]
-        self.env.assertEqual(scans, ["Node By Index Scan | (person:Person)"], message=plan)
-        self.env.assertEqual(g.query(q).result_set, g.query(single).result_set)
+        assert scans == ["Node By Index Scan | (person:Person)"], plan
+        assert g.query(q).result_set == g.query(single).result_set
         g.delete()
 
         # A variable an earlier clause bound (UNWIND's x) is not lost when the
@@ -786,7 +787,7 @@ class testTraversalConstruction():
         g.query("""CREATE (b:B)-[:S]->(:C), (b)-[:R]->(:A {id: 1})""")
         q = """UNWIND [1, 2] AS x MATCH (b)-[:S]->(c:C), (b)-[:R*1..2]->(a:A {id: 1})
                RETURN count(*)"""
-        self.env.assertEqual(g.query(q).result_set, [[2]], message=q)
+        assert g.query(q).result_set == [[2]], q
         g.delete()
 
         # A WHERE conjunct that also reads the walk's path cannot run at the
@@ -803,7 +804,7 @@ class testTraversalConstruction():
                    CREATE (a)-[:KNOWS]->(b)""")
         q = """MATCH (p:Person)-[r:KNOWS*2..2]->(f), (f)-[:LIVES]->(c:City)
                WHERE p.id = length(r) RETURN count(*)"""
-        self.env.assertContains("Node By Label Scan | (c:City)", str(g.explain(q)))
+        assert "Node By Label Scan | (c:City)" in str(g.explain(q))
         g.delete()
 
         # Attribute expressions that read a variable keep their binding hop first.
@@ -811,7 +812,7 @@ class testTraversalConstruction():
         g.query("""CREATE (a:A {id: 1})-[:R {weight: 5}]->(b:B)-[:S]->(c:C {limit: 5, aid: 1})""")
         for q in ["MATCH (b)-[:S]->(c), (a:A {id: 1})-[:R*1..2 {weight: c.limit}]->(b) RETURN count(*)",
                   "MATCH (b)-[:S]->(c), (a:A {id: c.aid})-[:R*1..2]->(b) RETURN count(*)"]:
-            self.env.assertEqual(g.query(q).result_set, [[1]], message=q)
+            assert g.query(q).result_set == [[1]], q
         g.delete()
 
         # A component with a second walk promotes none (the walks would run
@@ -823,10 +824,10 @@ class testTraversalConstruction():
         plan = str(g.explain(q))
         # the fixed hop binds `c` before the second walk starts from it, and
         # the component is scanned from `a` rather than from the anchored `d`
-        self.env.assertLess(plan.index(":T*1..2]->(d)"), plan.index("Conditional Traverse | (b)->(c)"), message=plan)
-        self.env.assertContains("Node By Label Scan | (a:A)", plan)
-        self.env.assertNotContains("(d:D)", plan)
-        self.env.assertEqual(g.query(q).result_set, [[1]])
+        assert plan.index(":T*1..2]->(d)") < plan.index("Conditional Traverse | (b)->(c)"), plan
+        assert "Node By Label Scan | (a:A)" in plan
+        assert "(d:D)" not in plan
+        assert g.query(q).result_set == [[1]]
         g.delete()
 
         # Predicates the starting endpoint cannot evaluate alone do not anchor
@@ -843,11 +844,11 @@ class testTraversalConstruction():
                     WHERE a.x = c.id RETURN count(*)"""),
                 ("""MATCH (p:Person)-[:KNOWS*2..2]->(f), (f)-[:LIVES]->(c:City)
                     WHERE p.id = size([(c)-[:X]->() | 1]) RETURN count(*)""")]:
-            self.env.assertContains("Node By Label Scan | (c:City)", str(g.explain(q)), message=q)
+            assert "Node By Label Scan | (c:City)" in str(g.explain(q)), q
         # adjacent walks: the undirected one stays bound by the hop before it
         q = "MATCH (a:A)-[:R*1..1]-(b:B)-[:T*1..1]->(d:D {id: 2}) RETURN count(*)"
-        self.env.assertContains("Node By Label Scan | (d:D)", str(g.explain(q)))
-        self.env.assertEqual(g.query(q).result_set, [[200]])
+        assert "Node By Label Scan | (d:D)" in str(g.explain(q))
+        assert g.query(q).result_set == [[200]]
         g.delete()
 
     # An undirected walk reverses like a directed one: with only its `to`
@@ -861,13 +862,13 @@ class testTraversalConstruction():
         q = """MATCH (b:B) WITH b MATCH p = (a:A)-[:R*2..2]-(b)
                RETURN a.id, b.id, [e IN relationships(p) | e.w]"""
         res = g.query(q).result_set
-        self.env.assertEqual(res, [[1, 3, [1, 2]]])
+        assert res == [[1, 3, [1, 2]]]
         # the path reads from `a` to `b`, whichever end the walk started at
         q = """MATCH (b:B) WITH b MATCH p = (a:A)-[:R*2..2]-(b) RETURN [n IN nodes(p) | n.id]"""
-        self.env.assertEqual(g.query(q).result_set, [[[1, 2, 3]]])
+        assert g.query(q).result_set == [[[1, 2, 3]]]
         # zero-length and unconstrained ends
         q = "MATCH (b:B) WITH b MATCH (a)-[:R*0..1]-(b) RETURN a.id ORDER BY a.id"
-        self.env.assertEqual(g.query(q).result_set, [[2], [3]])
+        assert g.query(q).result_set == [[2], [3]]
         g.delete()
 
     # A walk whose `to` endpoint is the more selective one is scanned from
@@ -890,11 +891,11 @@ class testTraversalConstruction():
                 ("UNWIND [1, 2] AS x MATCH (a)-[:R*1..2]-(b:B {id: 1}) RETURN count(*)", 4, True),
                 ("MATCH (x:A) WHERE x.id = 5 MATCH (a)-[:R*1..2]->(b:B {id: 1}) RETURN count(*)", 2, True)]:
             plan = str(g.explain(q))
-            self.env.assertEqual("Node By Index Scan | (b:B)" in plan, scans_b, message=plan)
-            self.env.assertEqual(g.query(q).result_set, [[expected]], message=q)
+            assert ("Node By Index Scan | (b:B)" in plan) == scans_b, plan
+            assert g.query(q).result_set == [[expected]], q
         res = g.query("""UNWIND [1, 2] AS x MATCH (a)-[:R*1..2]->(b:B {id: 1})
                          RETURN x, a.id ORDER BY x, a.id""").result_set
-        self.env.assertEqual(res, [[1, 1], [1, 99], [2, 1], [2, 99]])
+        assert res == [[1, 1], [1, 99], [2, 1], [2, 99]]
         g.delete()
 
     # Several walks in one component: the anchored walk leads and the others
@@ -935,8 +936,8 @@ class testTraversalConstruction():
                      WHERE p.id = 5 RETURN count(*)"""]:
             plan = str(g.explain(q))
             scans = [l.strip() for l in plan.splitlines() if "Scan" in l]
-            self.env.assertEqual(scans, ["Node By Index Scan | (p:Person)"], message=plan)
-            self.env.assertEqual(g.query(q).result_set, [[expected]], message=q)
+            assert scans == ["Node By Index Scan | (p:Person)"], plan
+            assert g.query(q).result_set == [[expected]], q
         g.delete()
 
     # Hops that read a variable another hop binds keep their order: moving the
@@ -949,7 +950,7 @@ class testTraversalConstruction():
                           (b)-[:U]->(c)-[:T]->(d {limit: 5})""")
         q = """MATCH (c)-[:T]->(d), (b)-[:S {weight: d.limit}]->(e), (a:A)-[:R*1..2]->(b)-[:U*1..2]->(c)
                WHERE a.id = 1 RETURN count(*)"""
-        self.env.assertEqual(g.query(q).result_set, [[1]], message=q)
+        assert g.query(q).result_set == [[1]], q
         g.delete()
 
         g = self.db.select_graph("VarLenAnchorEdgeAttrEndpoint")
@@ -958,7 +959,7 @@ class testTraversalConstruction():
         g.query("CREATE (:A {id: 1})-[:R {w: 1}]->(:B {id: 1}), (:A {id: 2})-[:R {w: 7}]->(:B {id: 2})")
         for q in ["MATCH (a:A)-[:R*1..2 {w: a.id}]-(b:B {id: 1}) RETURN count(*)",
                   "MATCH (a:A)-[:R*1..2 {w: a.id}]->(b:B {id: 1}) RETURN count(*)"]:
-            self.env.assertEqual(g.query(q).result_set, [[1]], message=q)
+            assert g.query(q).result_set == [[1]], q
         g.delete()
 
     # The WHERE sits above the whole clause: with another component (a
@@ -982,8 +983,8 @@ class testTraversalConstruction():
             plan = str(g.explain(q))
             # the fixed hop keeps leading: its traverse sits below the walk
             walk = plan.index("Variable Length Traverse")
-            self.env.assertGreater(plan.index("Conditional Traverse"), walk, message=plan)
-            self.env.assertEqual(g.query(q).result_set, [[1]] if "(x:X)" in q else [[0]], message=q)
+            assert plan.index("Conditional Traverse") > walk, plan
+            assert g.query(q).result_set == ([[1]] if "(x:X)" in q else [[0]]), q
         g.delete()
 
     # An input that already binds the walk's `to` endpoint lets the planner's
@@ -996,8 +997,8 @@ class testTraversalConstruction():
         q = """MATCH (b:B {id: 1}) WITH b MATCH (a:A)-[:R*1..2 {w: b.id}]->(b)
                RETURN count(*)"""
         plan = str(g.explain(q))
-        self.env.assertNotContains("Node By Label Scan | (a:A)", plan)
-        self.env.assertEqual(g.query(q).result_set, [[1]], message=q)
+        assert "Node By Label Scan | (a:A)" not in plan
+        assert g.query(q).result_set == [[1]], q
         g.delete()
 
     # An earlier clause that binds the walk's `to` behind a pattern predicate
@@ -1012,5 +1013,5 @@ class testTraversalConstruction():
             ("MATCH (b:B) WHERE NOT (b)-[:X]->() MATCH (a)-[:R*1..2]->(b:B) RETURN count(*)", 1),
             ("MATCH (b:B) MATCH (a)-[:R*1..2]->(b:B) RETURN count(*)", 1),
         ]:
-            self.env.assertEqual(g.query(q).result_set, [[expected]], message=q)
+            assert g.query(q).result_set == [[expected]], q
         g.delete()

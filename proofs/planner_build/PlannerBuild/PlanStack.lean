@@ -47,6 +47,7 @@ end
 def levelsPerCpBranch : Nat := 3
 
 mutual
+-- RUST graph/src/planner/mod.rs `optimizer_depth_bound` [PROVEN] PlanStack.PT.bound (recursive form of the pre-order/reverse fold: each subtree folds its worst child into its parent; CP 3/branch, Filter over And: min(conjuncts-1, below+1)): height_le_bound, bound_filter_leaf_capped, bound_noCP (no CartesianProduct, no split Filter: = height), bound_le_size (bound+4 <= 4*len + Filter allowance), bound_cp_leaves (CP of n leaves: 1+3n)
 /-- `optimizer_depth_bound`: `extra + (if leaf then 0 else 1 + below)`, `extra` being
 `LEVELS_PER_CP_BRANCH * n` on a `CartesianProduct` of `n` children plus
 `min fx (below + 1)` (`fx`: conjuncts after the first of a top-level `And` on a `Filter`;
@@ -117,16 +118,19 @@ def checkHeight (t : PT) : Except String Unit :=
 
 /-! ## The wrappers are transparent -/
 
+-- RUST graph/src/planner/mod.rs `with_plan_stack` [PROVEN] PlanStack.withPlanStack/planStack (stacker::grow modelled as running f on a fresh n-byte stack): withPlanStack_eq (result = f()), planStack_spec (grows only past SHALLOW_PLAN, base + height*per-level)
 theorem withPlanStack_eq {R : Type} (instr : Bool) (t : PT) (f : Unit → R) :
     withPlanStack instr t f = f () := by
   unfold withPlanStack runOn grow; split <;> rfl
 
+-- RUST graph/src/planner/mod.rs `with_optimizer_stack` [PROVEN] PlanStack.withOptimizerStack/optStack: withOptimizerStack_eq (result = f()), optStack_spec (after check_depth: base + bound*per-level >= what the height needs)
 theorem withOptimizerStack_eq {R : Type} (instr : Bool) (t : PT) (f : Unit → R) :
     withOptimizerStack instr t f = f () := by
   unfold withOptimizerStack runOn grow; split <;> rfl
 
 /-! ## `stack_size_for` -/
 
+-- RUST graph/src/planner/mod.rs `stack_size_for` [PROVEN] PlanStack.stackSizeFor: stackSizeFor_exact (no saturation up to MAX_PLAN_DEPTH: base + levels*per-level), stackSizeFor_mono
 /-- No saturation up to `MAX_PLAN_DEPTH` levels: the base plus the per-level share. -/
 theorem stackSizeFor_exact (instr : Bool) (levels : Nat) (h : levels ≤ maxPlanDepth) :
     stackSizeFor instr levels = stackBase + levels * stackPerLevel instr := by
@@ -234,6 +238,7 @@ theorem bound_cp_leaves (n : Nat) (h : 0 < n) :
 
 /-! ## `Planner::check_depth` / `check_height` -/
 
+-- RUST graph/src/planner/mod.rs `Planner::check_depth` [PROVEN] PlanStack.checkDepth: checkDepth_ok_iff_walked (> SHALLOW_PLAN nodes: ok iff bound <= MAX_PLAN_DEPTH), checkDepth_ok_iff (len() shortcut sound while the Filter allowance <= 9492), checkDepth_shortcut_skips_filter (14-node filterChain 13: ok though bound 16382 > cap), bound_filter_leaf_capped, checkDepth_ok_height, checkDepth_error (TOO_DEEP message)
 /-- **PROVEN**: once the walk runs (more than `SHALLOW_PLAN` nodes), `check_depth` accepts
 exactly the plans whose optimizer bound is within `MAX_PLAN_DEPTH`. -/
 theorem checkDepth_ok_iff_walked (instr : Bool) (t : PT) (hs : shallowPlan instr < t.size) :
@@ -310,6 +315,7 @@ theorem checkDepth_error (instr : Bool) (t : PT) (e : String) :
     checkDepth instr t = .error e → e = tooDeep := by
   unfold checkDepth; split <;> simp_all
 
+-- RUST graph/src/planner/mod.rs `Planner::check_height` [PROVEN] PlanStack.checkHeight: checkHeight_ok_iff (ok iff height <= MAX_PLAN_DEPTH)
 theorem checkHeight_ok_iff (t : PT) : checkHeight t = .ok () ↔ t.height ≤ maxPlanDepth := by
   unfold checkHeight; by_cases h : t.height > maxPlanDepth <;> simp [h] <;> omega
 
