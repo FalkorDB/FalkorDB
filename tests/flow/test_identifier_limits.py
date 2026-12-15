@@ -367,3 +367,10 @@ class testLongClauseChains:
             res = self.graph.query(f"MATCH {pats}{where} RETURN 1 LIMIT 1")
             assert res.result_set == []
         self.server_is_up()
+
+    def test14_filter_below_a_long_chain_is_not_a_tall_plan(self):
+        # The filter cannot move up into the UNWINDs stacked on it.
+        where = " AND ".join(["seed > 0"] * 6000)
+        q = f"WITH 1 AS seed WHERE {where} {long_chain_unwinds(5500)} RETURN count(*)"
+        assert self.graph.query(q).result_set == [[1]]
+        self.server_is_up()

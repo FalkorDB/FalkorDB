@@ -965,6 +965,10 @@ pub fn with_plan_stack<R>(
 /// a conjunct of the `Filter` on the product, so one conjunct adds no more.
 const LEVELS_PER_CP_BRANCH: usize = 3;
 
+/// [`optimizer_depth_bound`] never exceeds this many levels per plan node, so a
+/// small enough plan needs no walk to know it stays shallow.
+const MAX_GROWTH: usize = 2 * (1 + LEVELS_PER_CP_BRANCH);
+
 /// Filters `push_filters_down` can make of a `Filter` over `expr`: one per
 /// conjunct, and one more for each `OR` among them, which stays where it is
 /// while what it implies for the input below moves down.
@@ -980,26 +984,19 @@ fn split_filters(expr: &DynNode<ExprIR<Variable>>) -> usize {
 /// [`optimizer_depth_bound`].
 #[derive(Clone, Copy, Default)]
 struct PathBound {
-    /// Levels, and every allowance already settled.
+    /// Levels, with what the products on the path have nested into so far.
     levels: usize,
-    /// Filters that the ones above the next blocking operator can split off.
+    /// Filters split off so far above the next blocking operator.
     splits: usize,
     /// Places above that operator where a split-off filter can land.
     places: usize,
-    /// Levels the `CartesianProduct`s above that operator have branches for.
+    /// Levels the products above that operator still have branches for.
     nesting: usize,
-    /// Conjuncts there, which the products need to nest.
-    conjuncts: usize,
 }
 
 impl PathBound {
-    /// Split-off filters that land in the same place are merged, so a path
-    /// gets at most one for each. A product nests once per conjunct, and no
-    /// deeper than it has branches.
-    fn total(self) -> usize {
-        self.levels
-            + self.splits.min(self.places)
-            + self.nesting.min(LEVELS_PER_CP_BRANCH * self.conjuncts)
+    const fn total(self) -> usize {
+        self.levels + self.splits
     }
 
     /// The worst of two sibling paths, component by component.
@@ -1012,8 +1009,22 @@ impl PathBound {
             splits: self.splits.max(other.splits),
             places: self.places.max(other.places),
             nesting: self.nesting.max(other.nesting),
-            conjuncts: self.conjuncts.max(other.conjuncts),
         }
+    }
+
+    /// Adds a `Filter` that can be split into `filters` on top of the path.
+    ///
+    /// Filters only move down, so it settles here what it can add: each part
+    /// nests a product below or is split off, and split-off filters that land in
+    /// the same place are merged, so a path gets at most one for each.
+    fn filter(
+        &mut self,
+        filters: usize,
+    ) {
+        let nested = self.nesting.min(LEVELS_PER_CP_BRANCH * filters);
+        self.nesting -= nested;
+        self.levels += nested;
+        self.splits = (self.splits + filters.saturating_sub(1)).min(self.places);
     }
 }
 
@@ -1034,6 +1045,9 @@ impl PathBound {
 ///   never moves past an operator that [`blocks_filters`], and filters that
 ///   meet are merged, so those above one such operator get, together, at most
 ///   one new filter for each level between the topmost of them and it.
+///
+/// That is at most [`MAX_GROWTH`] levels per node: its own, 3 more as a branch,
+/// and a filter for each of those 4.
 ///
 /// Other passes add at most a level next to an operator (a scan, a label
 /// check), which the per-level stack budget has room for. Sibling subtrees (the
@@ -1058,11 +1072,7 @@ fn optimizer_depth_bound(plan: &DynTree<IR>) -> usize {
             path.levels += 1;
         }
         match node.data() {
-            IR::Filter(expr) => {
-                let conjuncts = split_filters(&expr.root());
-                path.conjuncts += conjuncts;
-                path.splits += conjuncts.saturating_sub(1);
-            }
+            IR::Filter(expr) => path.filter(split_filters(&expr.root())),
             ir if blocks_filters(ir) => {
                 path = PathBound {
                     levels: path.total(),
@@ -1097,7 +1107,7 @@ pub fn with_optimizer_stack<R>(
     plan: &DynTree<IR>,
     f: impl FnOnce() -> R,
 ) -> R {
-    if plan.len() <= SHALLOW_PLAN {
+    if plan.len() * MAX_GROWTH <= SHALLOW_PLAN {
         return f();
     }
     let bound = optimizer_depth_bound(plan);
@@ -4291,6 +4301,40 @@ mod stack_tests {
         assert!(
             bound + 1 >= height && bound <= height + 1,
             "{bound} / {height}"
+        );
+    }
+
+    #[test]
+    fn a_filter_gets_no_allowance_for_the_levels_above_it() {
+        // 200 `UNWIND`s on top of a filter that sits on a projection: filters
+        // only move down, so none of its conjuncts can land among them.
+        let all = vec!["seed > 0"; 300].join(" AND ");
+        let unwinds = (0..200)
+            .map(|i| format!("UNWIND [1] AS x{i}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let (bound, height) = bound_and_height(&format!(
+            "WITH 1 AS seed WHERE {all} {unwinds} RETURN count(*)"
+        ));
+        assert!(
+            bound + 1 >= height && bound <= height + 1,
+            "{bound} / {height}"
+        );
+    }
+
+    #[test]
+    fn a_small_plan_that_gets_tall_is_optimized_on_a_grown_stack() {
+        // Fewer nodes than `SHALLOW_PLAN`, but its joins nest past it.
+        let branches = SHALLOW_PLAN - 8;
+        let plan = filtered(branches - 1, wide_plan(IR::CartesianProduct, branches));
+        assert!(plan.len() <= SHALLOW_PLAN);
+        let bound = optimizer_depth_bound(&plan);
+        assert!(bound > SHALLOW_PLAN, "{bound}");
+        assert!(bound <= MAX_GROWTH * plan.len(), "{bound}");
+        let remaining = with_optimizer_stack(&plan, stacker::remaining_stack);
+        assert!(
+            remaining.is_none_or(|r| r >= bound * STACK_PER_LEVEL),
+            "remaining stack {remaining:?}"
         );
     }
 
