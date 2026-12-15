@@ -830,6 +830,17 @@ pub fn tree_df(
     if cursor.at_key(key.as_bytes()) { cursor.count_run() as u64 } else { 0 }
 }
 
+/// SPIKE P24: whether the tree holds a posting of document `id` under `key`, live or not.
+pub fn tree_holds(
+    index: &TextIndex,
+    key: &str,
+    id: u64,
+) -> bool {
+    let mut run = TreeRun::new(index, key);
+    run.skip_to(id);
+    run.current.is_some_and(|tuple| tuple >> 16 == id)
+}
+
 /// The exact terms of the tree starting with `prefix`, in order.
 pub fn tree_terms_with_prefix(
     index: &TextIndex,

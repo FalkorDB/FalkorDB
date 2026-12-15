@@ -30,9 +30,12 @@ use super::segment::Row;
 use super::query::Query;
 use super::reader::{
     HeadPlace, Hits, PRICE_NO_ENTITY, TreePlace, Want, evaluate, finish, plan, pricing, spike_bm25, tree_df,
-    tree_terms_with_prefix,
+    tree_holds, tree_terms_with_prefix,
 };
-use super::{DeleteSet, DfArray, Doc, Lengths, Term, TermDictionary, retire_if, spike_df_array};
+use super::{
+    DEFERRED_EXACT, DeleteSet, DfArray, Doc, Lengths, Term, TermDictionary, retire_if, spike_deferred_deletes, spike_df_array,
+};
+use arcstr::ArcStr;
 use super::maintenance::CommitTimeline;
 use crate::index::falkordb::data_structures::cow_btree::spike_rewrites;
 use crate::index::falkordb::encode::{ColumnKey, KeyKind};
@@ -55,6 +58,9 @@ pub struct Prepared {
     /// the entity, and the tuples of `old` and `new` carry these ids.
     pub old_document: u64,
     pub new_document: u64,
+    /// P24, deferred deletes: the text of the version being replaced or removed, when it is in
+    /// the tree and `old` is left for the folder to analyse.
+    pub old_text: Option<ArcStr>,
 }
 
 /// P8: how the buffered tree names documents. [`IDS_ENTITY`] is P6's: by entity id.
@@ -73,6 +79,17 @@ pub struct FoldChange {
     pub id: u64,
     pub old: Option<Analysed>,
     pub new: Option<Analysed>,
+    /// P24: the old version's text, for the folder to analyse, when `old` was not analysed.
+    pub old_text: Option<ArcStr>,
+}
+
+/// SPIKE P24, exact deferred deletes: one old version a private head deleted or replaced whose
+/// frequency changes the folder makes. `document` is its record when a layer held it; `None`: it
+/// is in the tree, where a query looks it up by key.
+#[derive(Clone)]
+pub struct DeferredOld {
+    pub id: u64,
+    pub document: Option<Arc<Doc>>,
 }
 
 #[derive(Clone)]
@@ -94,6 +111,10 @@ pub struct Layer {
     pub work_tokens: usize,
     /// P16, a private head only: its changes in commit order, for the folder.
     pub changes: Vec<FoldChange>,
+    /// P24, a private head only: the old versions whose frequency changes are the folder's.
+    pub deferred: Vec<DeferredOld>,
+    /// P24: while set, taking a document away changes the document count only.
+    defer_old: bool,
 }
 
 impl Layer {
@@ -108,6 +129,8 @@ impl Layer {
             live_delta: 0,
             work_tokens: 0,
             changes: Vec::new(),
+            deferred: Vec::new(),
+            defer_old: false,
         }
     }
 
@@ -118,7 +141,7 @@ impl Layer {
         array: Option<()>,
     ) {
         self.live_delta += by;
-        if array.is_some() {
+        if array.is_some() || (by < 0 && self.defer_old) {
             return;
         }
         for term in &document.terms {
@@ -304,6 +327,14 @@ impl BufVersion {
             let mut held = self.dictionary.id(key).map_or(0, |id| self.df.get(id)) as i64;
             for layer in self.pending.iter() {
                 held += layer.df_delta.get(key).copied().unwrap_or(0);
+                // P24, exact: the old versions this private head deferred are not counted any more.
+                for deferred in &layer.deferred {
+                    let holds = match &deferred.document {
+                        Some(document) => document.terms.binary_search_by(|term| term.term.as_str().cmp(key)).is_ok(),
+                        None => super::P24_BREAK.load(Ordering::Relaxed) != 2 && tree_holds(&self.tree, key, deferred.id),
+                    };
+                    held -= i64::from(holds);
+                }
             }
             return held.max(0) as u64;
         }
@@ -439,7 +470,13 @@ pub struct BufStore {
     /// P16: signalled under `lock` when a fold took private heads away.
     folded: Condvar,
     pub fold_counters: FoldCounters,
+    /// P24: how the folder analyses an old version the writer left as text (the tree it encodes
+    /// for, the id, the text).
+    pub analyse_old: std::sync::OnceLock<AnalyseOld>,
 }
+
+/// P24: see [`BufStore::analyse_old`].
+pub type AnalyseOld = Box<dyn Fn(&TextIndex, u64, &str) -> Option<Analysed> + Send + Sync>;
 
 /// SPIKE P16: what the folder did and what the writer waited.
 #[derive(Default)]
@@ -528,6 +565,7 @@ impl BufStore {
             fold_lock: Mutex::new(()),
             folded: Condvar::new(),
             fold_counters: FoldCounters::default(),
+            analyse_old: std::sync::OnceLock::new(),
         }
     }
 
@@ -571,25 +609,45 @@ impl BufStore {
         let mut phase = Instant::now();
         let mut private = Layer::new(0);
         let mut dead = DeleteSet::default();
+        let deferring = spike_deferred_deletes();
         for change in changes {
             assert!(!change.in_head, "a private commit names the old version itself");
             private.changes.push(FoldChange {
                 id: change.id,
                 old: change.old.clone(),
                 new: change.new.clone(),
+                old_text: change.old_text.clone(),
             });
             // The same entity twice in one commit: the second change replaces the first in place.
             let in_head = change.old.is_some() && private.head.forward.contains_key(&change.id);
+            if !in_head && change.old_text.is_some() {
+                // P24: an old version in the tree, not analysed: it stops being a hit here, and
+                // the folder analyses it.
+                assert!(deferring != 0 && change.old.is_none(), "only deferred deletes leave the old text");
+                private.supersedes.insert(change.id);
+                private.live_delta -= 1;
+                if deferring == DEFERRED_EXACT {
+                    private.deferred.push(DeferredOld { id: change.id, document: None });
+                }
+            } else if !in_head && deferring != 0 && let Some((old, _)) = &change.old {
+                // P24: an old version a layer holds, at hand: its frequencies are the folder's.
+                if deferring == DEFERRED_EXACT {
+                    private.deferred.push(DeferredOld { id: change.id, document: Some(old.clone()) });
+                }
+            }
+            private.defer_old = deferring != 0 && !in_head;
             private.apply(
                 Prepared {
                     old: if in_head { None } else { change.old },
                     in_head,
+                    old_text: None,
                     ..change
                 },
                 IDS_ENTITY,
                 &mut dead,
                 None,
             );
+            private.defer_old = false;
         }
         let private = Arc::new(private);
         let built = phase.elapsed();
@@ -647,17 +705,26 @@ impl BufStore {
         let array = spike_df_array();
         let mut df = version.df.clone();
         let dictionary = version.dictionary.clone();
+        let analyse = self.analyse_old.get();
         for private in taken.iter() {
             for change in &private.changes {
+                // P24: an old version the writer left as text is analysed here; it was in the
+                // tree, where it still is.
+                let old = change.old.clone().or_else(|| {
+                    let text = change.old_text.as_ref()?;
+                    let analyse = analyse.expect("deferred deletes need the store's analyser");
+                    Some(analyse(&version.tree, change.id, text).expect("an indexed text analyses to a document"))
+                });
                 let in_head = change.old.is_some() && head.head.forward.contains_key(&change.id);
                 head.apply(
                     Prepared {
                         id: change.id,
-                        old: if in_head { None } else { change.old.clone() },
+                        old: if in_head { None } else { old },
                         in_head,
                         new: change.new.clone(),
                         old_document: 0,
                         new_document: 0,
+                        old_text: None,
                     },
                     IDS_ENTITY,
                     &mut dead,
@@ -674,6 +741,11 @@ impl BufStore {
             frozen.push(Arc::new(std::mem::replace(&mut head, fresh)));
         }
         drop(version);
+        // P24 checks: the same pause as the segments' folder, so writers commit meanwhile.
+        let pause = super::maintenance::FOLD_PAUSE_MICROSECONDS.load(Ordering::Relaxed);
+        if pause > 0 {
+            std::thread::sleep(Duration::from_micros(pause));
+        }
         let guard = self.lock.lock().unwrap();
         let holding = Instant::now();
         let current = self.published.load_full();
@@ -682,6 +754,9 @@ impl BufStore {
             taken.iter().zip(current.pending.iter()).all(|(a, b)| Arc::ptr_eq(a, b)) && current.pending.len() >= taken.len(),
             "the writer only appends private heads"
         );
+        if current.pending.len() > taken.len() {
+            super::P24_FOLDS_OVERTAKEN[1].fetch_add(1, Ordering::Relaxed);
+        }
         let mut next = (*current).clone();
         next.head = head;
         if array {

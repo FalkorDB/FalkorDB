@@ -32,7 +32,10 @@ use super::backends::{
     PH_FORK, PH_PUBLISH, PH_RETIRE, PH_TERMS_DEC, PH_TERMS_INC, PostOps, TermsOps, prof_since,
 };
 use super::segment::{DROPPED, NO_ENTITY, Row, Segment};
-use super::{DeleteSet, DfArray, Doc, TermDictionary, retire, retire_if, spike_slots};
+use super::{
+    DEFERRED_EXACT, DEFERRED_STALE, DeleteSet, DfArray, Doc, TermDictionary, retire, retire_if, spike_deferred_deletes,
+    spike_slots,
+};
 
 pub type ContainerId = u32;
 
@@ -389,6 +392,67 @@ impl<B: Backend> Head<B> {
 pub struct PrivateHead<B: Backend> {
     pub head: Head<B>,
     pub dead: DeleteSet,
+    /// P24, exact deferred deletes: the old versions this commit deleted or replaced outside its
+    /// own private head, whose frequency changes the folder makes.
+    pub deferred: Vec<Deferred>,
+    /// P24: per term, how many of `deferred` hold it; built by the first query that needs it.
+    pub deferred_terms: std::sync::OnceLock<std::collections::HashMap<Term, u32, rustc_hash::FxBuildHasher>>,
+}
+
+impl<B: Backend> PrivateHead<B> {
+    /// P24: how many of the documents this commit deferred hold `term`.
+    pub fn deferred_holding(
+        &self,
+        term: &str,
+    ) -> u32 {
+        if self.deferred.is_empty() {
+            return 0;
+        }
+        let terms = self.deferred_terms.get_or_init(|| {
+            let mut terms = std::collections::HashMap::default();
+            for deferred in &self.deferred {
+                deferred.for_each_term(|term| *terms.entry(Term::from(term)).or_insert(0) += 1);
+            }
+            terms
+        });
+        terms.get(term).copied().unwrap_or(0)
+    }
+}
+
+/// SPIKE P24: a document version whose frequency changes were deferred, as the writer found it:
+/// a reference to the document itself, not a place in the index, so a merge or a seal that moves
+/// it meanwhile changes nothing.
+#[derive(Clone)]
+pub enum Deferred {
+    /// In a head (the active one or a frozen one): its record.
+    Document(Arc<Doc>),
+    /// In a sealed segment, at this slot.
+    Segment(Arc<Segment>, u64),
+}
+
+impl Deferred {
+    pub fn for_each_term(
+        &self,
+        mut f: impl FnMut(&str),
+    ) {
+        match self {
+            Self::Document(document) => document.terms.iter().for_each(|term| f(&term.term)),
+            Self::Segment(segment, slot) => segment.for_each_doc_term(*slot, f),
+        }
+    }
+}
+
+/// SPIKE P24: take one deleted document's terms off the frequencies: the array by id, or the
+/// head's delta map.
+fn take_off<B: Backend>(
+    head: &mut Head<B>,
+    df: &mut Option<(&mut DfArray, &TermDictionary)>,
+    each_term: impl FnOnce(&mut dyn FnMut(&str)),
+) {
+    match df {
+        Some((df, dictionary)) => each_term(&mut |term| df.bump(dictionary.id(term).expect("a held term has an id"), -1)),
+        None => each_term(&mut |term| bump_delta(&mut head.df_delta, term, -1)),
+    }
 }
 
 /// SPIKE P16: the most private heads a version may hold before the writer waits for the folder;
@@ -443,14 +507,26 @@ pub static FOLD_COUNTERS: FoldCounters = FoldCounters {
 fn fold_private<B: Backend>(
     head: &mut Head<B>,
     private: &PrivateHead<B>,
-    df: Option<(&mut DfArray, &TermDictionary)>,
+    mut df: Option<(&mut DfArray, &TermDictionary)>,
 ) {
+    // P24: stale frequencies count a deleted document of the head until it leaves the head, here.
+    let stale = spike_deferred_deletes() == DEFERRED_STALE;
     for slot in private.dead.added_since(&DeleteSet::default()) {
         let old = head.forward.get(slot).expect("a killed slot of the head is in the head once folded");
         for term in &old.terms {
             head.postings.remove(&term.term, slot);
         }
         head.forward.remove(slot);
+        if stale {
+            take_off(head, &mut df, |f| old.terms.iter().for_each(|term| f(&term.term)));
+        }
+    }
+    // P24: the frequency changes the writer deferred.
+    for deferred in &private.deferred {
+        if matches!(deferred, Deferred::Segment(..)) && super::P24_BREAK.load(Ordering::Relaxed) == 1 {
+            continue;
+        }
+        take_off(head, &mut df, |f| deferred.for_each_term(f));
     }
     for (slot, document) in private.head.forward.sorted() {
         for term in &document.terms {
@@ -538,6 +614,10 @@ pub struct Version<B: Backend> {
     pub df: DfArray,
     /// P19: the store's term ids, shared by every version.
     pub dictionary: Arc<TermDictionary>,
+    /// P24, stale frequencies: per merge since the last fold, the counts by term id of the
+    /// deleted documents it dropped, oldest first. Only the folder changes the array, so a merge
+    /// leaves its decrements here for the next fold.
+    pub df_debt: Arc<Vec<Arc<Vec<(u32, u32)>>>>,
 }
 
 /// What an off-lock job produced, as a change any version descended from the job's snapshot
@@ -562,6 +642,9 @@ pub enum MaintenanceResult<B: Backend> {
         /// P10: the entity map, already rewritten off the commit lock, for the version this
         /// result is published on. `None`: the commit rewrites the moved entries itself.
         map: Option<B::Docs>,
+        /// P24, stale frequencies: by term id, how many of the deleted documents the merge
+        /// dropped hold it.
+        dropped_terms: Option<Arc<Vec<(u32, u32)>>>,
     },
 }
 
@@ -891,7 +974,11 @@ impl<B: Backend> Version<B> {
                 ..Head::new(self.head.id)
             },
             dead: DeleteSet::default(),
+            deferred: Vec::new(),
+            deferred_terms: std::sync::OnceLock::new(),
         });
+        // P24: what the old version's frequency changes become.
+        let deferring = spike_deferred_deletes();
         let packed = self.document_table.get(entity).map(|packed| self.resolve_entry(packed));
         prof_since(PH_DOCS, &mut clock);
         if let Some(packed) = packed {
@@ -914,8 +1001,15 @@ impl<B: Backend> Version<B> {
                         .find_map(|private| private.head.forward.get(slot))
                         .or_else(|| self.head.forward.get(slot))
                         .expect("a slot of the head is in the head or a private head");
-                    for term in &old.terms {
-                        bump_delta(&mut building.head.df_delta, &term.term, -1);
+                    match deferring {
+                        0 => {
+                            for term in &old.terms {
+                                bump_delta(&mut building.head.df_delta, &term.term, -1);
+                            }
+                        }
+                        DEFERRED_EXACT => building.deferred.push(Deferred::Document(old.clone())),
+                        // Taken off when the fold removes it from the head.
+                        _ => {}
                     }
                     building.dead.insert(slot);
                     tokens = old.tokens;
@@ -927,16 +1021,27 @@ impl<B: Backend> Version<B> {
                 let at = self.container_slot(home).expect("the entity map names a container");
                 let container = &mut Arc::make_mut(&mut self.containers)[at];
                 prof_since(PH_DELETE, &mut clock);
+                // P24, stale: taken off when a merge drops it.
                 match &container.data {
                     ContainerData::Frozen(head) => {
                         let old = head.forward.get(slot).expect("frozen document has a record");
-                        for term in &old.terms {
-                            bump_delta(&mut building.head.df_delta, &term.term, -1);
+                        match deferring {
+                            0 => {
+                                for term in &old.terms {
+                                    bump_delta(&mut building.head.df_delta, &term.term, -1);
+                                }
+                            }
+                            DEFERRED_EXACT => building.deferred.push(Deferred::Document(old.clone())),
+                            _ => {}
                         }
                         tokens = old.tokens;
                     }
                     ContainerData::Sealed(segment) => {
-                        segment.for_each_doc_term(slot, |term| bump_delta(&mut building.head.df_delta, term, -1));
+                        match deferring {
+                            0 => segment.for_each_doc_term(slot, |term| bump_delta(&mut building.head.df_delta, term, -1)),
+                            DEFERRED_EXACT => building.deferred.push(Deferred::Segment(segment.clone(), slot)),
+                            _ => {}
+                        }
                         tokens = segment.rows()[slot as usize].tokens;
                     }
                 }
@@ -1199,7 +1304,12 @@ impl<B: Backend> Version<B> {
                 renumbering,
                 moved,
                 map,
+                dropped_terms,
             } if spike_slots() => {
+                // P24: the frequencies stop counting what the merge dropped at the next fold.
+                if let Some(dropped) = dropped_terms {
+                    Arc::make_mut(&mut self.df_debt).push(dropped.clone());
+                }
                 // The inputs are neighbours: the output takes their place in the order, and
                 // what this version marked in them after the job's snapshot is marked in it.
                 let containers = Arc::make_mut(&mut self.containers);
@@ -1221,6 +1331,9 @@ impl<B: Backend> Version<B> {
                         assert_ne!(new, DROPPED, "a slot marked after the snapshot was dropped by the merge");
                         deleted_since.insert(u64::from(new));
                     }
+                }
+                if deleted_since.len() > 0 {
+                    super::P24_LATE_DELETE_MERGES.fetch_add(1, Ordering::Relaxed);
                 }
                 if let Some((output_id, segment)) = output {
                     if let Some(map) = map {
@@ -1328,6 +1441,8 @@ impl<B: Backend> Version<B> {
             let mut held = self.dictionary.id(term).map_or(0, |id| self.df.get(id)) as i64;
             for private in self.pending.iter() {
                 held += private.head.df_delta.get(term).copied().unwrap_or(0);
+                // P24, exact: the documents this private head deferred are not counted any more.
+                held -= i64::from(private.deferred_holding(term));
             }
             return held.max(0) as u64;
         }
@@ -1407,6 +1522,46 @@ impl<B: Backend> Version<B> {
                 positions: document.terms[at].positions.to_vec(),
             });
         }
+    }
+
+    /// SPIKE P24, stale frequencies: per term of `terms`, how many deleted documents the
+    /// containers still hold (a merge has not dropped them yet). With no private head and no
+    /// debt left, the stale frequency is the exact one plus this.
+    pub fn dead_held_holding(
+        &self,
+        terms: &[&str],
+    ) -> Vec<u64> {
+        let at: std::collections::HashMap<&str, usize> = terms.iter().enumerate().map(|(i, term)| (*term, i)).collect();
+        let mut counts = vec![0u64; terms.len()];
+        let mut count = |term: &str| {
+            if let Some(&i) = at.get(term) {
+                counts[i] += 1;
+            }
+        };
+        for container in self.containers.iter() {
+            for slot in container.deleted.added_since(&DeleteSet::default()) {
+                match &container.data {
+                    ContainerData::Frozen(head) => {
+                        if let Some(document) = head.forward.get(slot) {
+                            document.terms.iter().for_each(|term| count(&term.term));
+                        }
+                    }
+                    ContainerData::Sealed(segment) => segment.for_each_doc_term(slot, &mut count),
+                }
+            }
+        }
+        counts
+    }
+
+    /// SPIKE P24: deleted documents the containers still hold, and all the documents they hold.
+    pub fn dead_held(&self) -> (u64, u64) {
+        let mut dead = 0;
+        let mut held = 0;
+        for container in self.containers.iter() {
+            dead += container.deleted.len();
+            held += container.live_documents + container.deleted.len();
+        }
+        (dead, held)
     }
 
     /// Every live document holding `term`, ascending by id.
@@ -1522,6 +1677,8 @@ pub enum MaintenanceJob<B: Backend> {
     Merge {
         inputs: Vec<MergeInput>,
         output: ContainerId,
+        /// P24, stale frequencies: the term ids, to count what the merge drops.
+        dictionary: Option<Arc<TermDictionary>>,
     },
 }
 
@@ -1560,7 +1717,21 @@ impl<B: Backend> MaintenanceJob<B> {
                     folded,
                 }
             }
-            Self::Merge { inputs, output } => {
+            Self::Merge { inputs, output, dictionary } => {
+                // P24: the deleted documents the merge drops, counted by term id.
+                let dropped_terms = dictionary.map(|dictionary| {
+                    let mut counts: std::collections::HashMap<u32, u32, rustc_hash::FxBuildHasher> = Default::default();
+                    for input in &inputs {
+                        for slot in input.deleted.added_since(&DeleteSet::default()) {
+                            input.segment.for_each_doc_term(slot, |term| {
+                                *counts.entry(dictionary.id(term).expect("a held term has an id")).or_insert(0) += 1;
+                            });
+                        }
+                    }
+                    let mut counts: Vec<(u32, u32)> = counts.into_iter().collect();
+                    counts.sort_unstable();
+                    Arc::new(counts)
+                });
                 let borrowed: Vec<(&Segment, &DeleteSet)> = inputs
                     .iter()
                     .map(|input| (&*input.segment, &input.deleted))
@@ -1575,6 +1746,7 @@ impl<B: Backend> MaintenanceJob<B> {
                     moved.sort_unstable();
                 }
                 MaintenanceResult::Merged {
+                    dropped_terms,
                     renumbering: renumbering.into_iter().map(Arc::new).collect(),
                     moved,
                     map: None,
@@ -1816,6 +1988,7 @@ impl<B: Backend> Store<B> {
             building: None,
             df: DfArray::default(),
             dictionary: Arc::default(),
+            df_debt: Arc::default(),
         };
         if df_array_on() {
             for (_, document) in documents {
@@ -2120,16 +2293,23 @@ impl<B: Backend> Store<B> {
     pub fn fold(&self) -> Option<usize> {
         let _folder = self.fold_lock.lock().unwrap();
         let version = self.published.load_full();
-        if version.pending.is_empty() {
+        if version.pending.is_empty() && version.df_debt.is_empty() {
             return None;
         }
         let clock = Instant::now();
         let taken = version.pending.clone();
+        let debts = version.df_debt.clone();
         let mut head = version.head.clone();
         let array = df_array_on();
         let mut df = version.df.clone();
         for private in taken.iter() {
             fold_private(&mut head, private, array.then_some((&mut df, &*version.dictionary)));
+        }
+        // P24, stale frequencies: what the merges since the last fold dropped.
+        for debt in debts.iter() {
+            for &(id, count) in debt.iter() {
+                df.bump(id, -i64::from(count));
+            }
         }
         drop(version);
         let pause = FOLD_PAUSE_MICROSECONDS.load(Ordering::Relaxed);
@@ -2144,7 +2324,15 @@ impl<B: Backend> Store<B> {
             "writers only append private heads"
         );
         assert_eq!(current.head.id, head.id, "only the folder freezes the head");
+        assert!(
+            current.df_debt.len() >= debts.len() && debts.iter().zip(current.df_debt.iter()).all(|(a, b)| Arc::ptr_eq(a, b)),
+            "merges only append debts"
+        );
+        if current.pending.len() > taken.len() {
+            super::P24_FOLDS_OVERTAKEN[0].fetch_add(1, Ordering::Relaxed);
+        }
         let mut next = (*current).clone();
+        next.df_debt = Arc::new(current.df_debt[debts.len()..].to_vec());
         let mut left: Vec<Arc<PrivateHead<B>>> = current.pending[taken.len()..].to_vec();
         // The writers' counters are the current ones; the maps are the folded ones.
         next.head.forward = head.forward;
@@ -2253,6 +2441,7 @@ impl<B: Backend> Store<B> {
         Some(MaintenanceJob::Merge {
             inputs,
             output: self.container_ids.fetch_add(1, Ordering::Relaxed),
+            dictionary: (spike_deferred_deletes() == DEFERRED_STALE && df_array_on()).then(|| published.dictionary.clone()),
         })
     }
 
@@ -2321,6 +2510,7 @@ impl<B: Backend> Store<B> {
             renumbering,
             moved,
             map,
+            ..
         } = &mut result
         else {
             // Nothing survived: no entry names the output.

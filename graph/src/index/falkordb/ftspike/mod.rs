@@ -75,6 +75,42 @@ pub fn spike_df_net() -> bool {
     DF_NET.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// SPIKE P24: what a delete (and the delete half of an update) does to the document frequencies,
+/// with private heads (P16) on. 0: as built, the writer reads the old version's terms and records
+/// a change per term. [`DEFERRED_EXACT`]: the writer records only the document in its private head;
+/// a query subtracts the documents of the private heads not folded yet, so every version's
+/// frequencies stay exact, and the folder makes the change. [`DEFERRED_STALE`]: the writer records
+/// nothing; a frequency counts a deleted document until the document leaves the index (a fold
+/// takes it out of the head, a merge drops it from a segment), so frequencies may be high.
+static DEFERRED_DELETES: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub const DEFERRED_EXACT: u8 = 1;
+pub const DEFERRED_STALE: u8 = 2;
+
+/// SPIKE P24, checks only: a deliberate mistake the checks must catch. 1: the segments' folder
+/// forgets the deferred documents of sealed segments; 2: a buffered query does not subtract a
+/// deferred old version the tree holds.
+pub static P24_BREAK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// SPIKE P24, measurement only: while set, the harness's folders do not fold, so private heads
+/// (and their deferred deletes) stay in the published version.
+pub static FOLDER_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// SPIKE P24, checks: merges whose inputs took deletes while the job was out, and folds that found
+/// private heads a writer added while they ran (segments, buffered tree).
+pub static P24_LATE_DELETE_MERGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static P24_FOLDS_OVERTAKEN: [std::sync::atomic::AtomicU64; 2] =
+    [std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0)];
+
+pub fn spike_set_deferred_deletes(mode: u8) {
+    assert!(mode <= DEFERRED_STALE, "deferred deletes: 0, 1 (exact) or 2 (stale)");
+    DEFERRED_DELETES.store(mode, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn spike_deferred_deletes() -> u8 {
+    DEFERRED_DELETES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn spike_set_flat_entity_map(on: bool) {
     FLAT_ENTITY_MAP.store(on, std::sync::atomic::Ordering::Relaxed);
 }

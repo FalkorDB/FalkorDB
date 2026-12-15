@@ -923,7 +923,7 @@ impl SegmentSide {
                             if !delay.is_zero() && !store.snapshot().pending.is_empty() {
                                 std::thread::sleep(delay);
                             }
-                            if store.fold().is_none() {
+                            if super::FOLDER_HELD.load(Ordering::SeqCst) || store.fold().is_none() {
                                 std::thread::sleep(Duration::from_micros(50));
                             }
                         }
@@ -931,6 +931,7 @@ impl SegmentSide {
                     .expect("spawn the folder"),
             );
         }
+        let merge_commit_delay = Duration::from_micros(env_u64("FTP_MERGE_COMMIT_DELAY_MICROSECONDS", 0));
         for _ in 0..mergers {
             let (store, stop, events) = (store.clone(), stop.clone(), events.clone());
             threads.push(std::thread::spawn(move || {
@@ -951,6 +952,10 @@ impl SegmentSide {
                     let started = Instant::now();
                     let result = job.run();
                     let off_lock = started.elapsed().as_nanos() as u64;
+                    // P24 checks: the job stays out this long, so writers delete in its inputs.
+                    if !merge_commit_delay.is_zero() {
+                        std::thread::sleep(merge_commit_delay);
+                    }
                     let MaintenanceResult::Merged { output, .. } = &result else {
                         unreachable!()
                     };
@@ -1133,6 +1138,7 @@ impl Side for SegmentSide {
             let version = self.store.snapshot();
             if frozen_of(&version) == 0
                 && version.pending.is_empty()
+                && version.df_debt.is_empty()
                 && self.store.in_flight() == 0
                 && select(&self.policy, &candidates_of(&self.store.snapshot())).is_none()
                 && self.store.in_flight() == 0
@@ -1359,6 +1365,14 @@ impl BufferedSide {
         assert!(spike_fixed(), "the buffered tree uses the fixed batch paths");
         let configuration = config();
         let store = Arc::new(BufStore::with_ids(TextIndex::new(configuration.clone()), head_tokens, ids));
+        // P24: the folder analyses the old versions the writer left as text, as the writer would.
+        let analyser = configuration.clone();
+        let _ = store.analyse_old.set(Box::new(move |tree: &TextIndex, id: u64, text: &str| {
+            let document = doc_of(&analyser.analyzer, text)?;
+            let mut tuples = EncodedTuples::default();
+            tree.push_encoded(&Value::String(ArcStr::from(text)), id, &mut tuples);
+            Some((document, Arc::new(tuples)))
+        }));
         let stop = Arc::new(AtomicBool::new(false));
         let events: Arc<Mutex<Vec<MergeEvent>>> = Arc::default();
         let busy = Arc::new(AtomicBool::new(false));
@@ -1394,7 +1408,7 @@ impl BufferedSide {
                         if !delay.is_zero() && !store.snapshot().pending.is_empty() {
                             std::thread::sleep(delay);
                         }
-                        if store.fold(false).is_none() {
+                        if super::FOLDER_HELD.load(Ordering::SeqCst) || store.fold(false).is_none() {
                             std::thread::sleep(Duration::from_micros(50));
                         }
                     }
@@ -1521,7 +1535,15 @@ impl Side for BufferedSide {
                     // P16: the old version wherever it lives: a layer has it at hand, the tree's
                     // is analysed again. A second change of the same entity in this commit finds
                     // the first one's in the private head.
-                    let old = change.old.and_then(|old| version.layered(change.id).or_else(|| old_of(change.id, old, &kept)));
+                    // P24, deferred deletes: the tree's is left as text, for the folder.
+                    let layered = change.old.and_then(|_| version.layered(change.id));
+                    let deferring = super::spike_deferred_deletes() != 0;
+                    let (old, old_text) = match change.old {
+                        Some(_) if layered.is_some() => (layered, None),
+                        Some(old) if deferring => (None, Some(ArcStr::from(old))),
+                        Some(old) => (old_of(change.id, old, &kept), None),
+                        None => (None, None),
+                    };
                     let new = change.new.and_then(|new| analyse(change.id, new));
                     keep_new(change.id, &new, &mut kept);
                     return Prepared {
@@ -1531,6 +1553,7 @@ impl Side for BufferedSide {
                         new,
                         old_document: 0,
                         new_document: 0,
+                        old_text,
                     };
                 }
                 if self.ids == IDS_ENTITY {
@@ -1549,6 +1572,7 @@ impl Side for BufferedSide {
                         new,
                         old_document: 0,
                         new_document: 0,
+                        old_text: None,
                     };
                 }
                 let held = match in_batch.get(&change.id) {
@@ -1574,6 +1598,7 @@ impl Side for BufferedSide {
                     new,
                     old_document: old_document.unwrap_or(0),
                     new_document,
+                    old_text: None,
                 }
             })
             .collect();
@@ -2662,6 +2687,7 @@ fn ftp16_agree() {
     let mut workload = Workload::new(&lines, documents * 3, 7);
     let (mut commits, mut hits_compared, mut keys_compared, mut scores_compared) = (0u64, 0u64, 0u64, 0u64);
     let (mut most_pending_seen, mut most_buffered_pending_seen) = (0usize, 0usize);
+    let mut drift = Drift::default();
     let mut check = |workload: &Workload<'_>, at_rest: bool, commit: u64| {
         if at_rest {
             segments.rest();
@@ -2676,16 +2702,27 @@ fn ftp16_agree() {
         assert_eq!(segment_version.live_documents, live, "segments: live documents");
         assert_eq!(buffered_version.live_documents(), live, "buffered: live documents");
         let tree_index = tree.published.load_full();
+        // P24, stale frequencies: hits stay exact; the frequencies and scores are measured.
+        let stale = super::spike_deferred_deletes() == super::DEFERRED_STALE;
+        if stale {
+            let (dead, held) = segment_version.dead_held();
+            drift.dead_share_most = drift.dead_share_most.max(dead as f64 / held.max(1) as f64);
+        }
         for query in &queries {
             let expected = workload.scan(analyzer, &models, query);
             let theirs = tree.search_scored(query);
-            for (name, side) in [("segments", &segments as &dyn Side), ("buffered", &buffered as &dyn Side)] {
+            for (side_index, (name, side)) in [("segments", &segments as &dyn Side), ("buffered", &buffered as &dyn Side)].into_iter().enumerate() {
                 let mut found = side.search(query, Mode::Plain);
                 found.sort_unstable();
                 assert!(found == expected, "commit {commit}: {name} differs from the scan on {:?}: {} against {}", query.model, found.len(), expected.len());
                 let mut ours = side.search_scored(query);
                 ours.sort_unstable_by_key(|hit| hit.0);
                 assert_eq!(ours.len(), theirs.len(), "commit {commit}: {name} scored hits");
+                if stale {
+                    drift.compare_scores(side_index, &ours, &theirs);
+                    scores_compared += ours.len() as u64;
+                    continue;
+                }
                 for (a, b) in ours.iter().zip(&theirs) {
                     assert!(
                         a.0 == b.0 && (a.1 - b.1).abs() <= 1e-9 * a.1.abs().max(1.0),
@@ -2705,11 +2742,26 @@ fn ftp16_agree() {
                 Query::Phrase(tokens) => tokens.iter().collect(),
                 Query::Prefix(_) => Vec::new(),
             };
-            for key in key_lists {
+            let dead_held = (stale && at_rest)
+                .then(|| segment_version.dead_held_holding(&key_lists.iter().map(|key| key.as_str()).collect::<Vec<_>>()));
+            for (at, key) in key_lists.into_iter().enumerate() {
                 let want = tree_df(&tree_index, key);
-                assert_eq!(segment_version.document_frequency(key), want, "commit {commit}: segments document frequency of {key:?}");
-                assert_eq!(buffered_version.document_frequency(key), want, "commit {commit}: buffered document frequency of {key:?}");
+                let (segment_df, buffered_df) = (segment_version.document_frequency(key), buffered_version.document_frequency(key));
                 keys_compared += 2;
+                if stale {
+                    // Never below the exact count, and at rest exactly the exact count plus the
+                    // deleted documents a container still holds (none on the buffered tree).
+                    assert!(segment_df >= want && buffered_df >= want, "commit {commit}: a stale frequency of {key:?} below the exact one");
+                    if let Some(dead_held) = &dead_held {
+                        assert_eq!(segment_df, want + dead_held[at], "commit {commit}: segments stale frequency of {key:?} at rest");
+                        assert_eq!(buffered_df, want, "commit {commit}: buffered frequency of {key:?} at rest");
+                    }
+                    drift.compare_frequency(0, segment_df, want);
+                    drift.compare_frequency(1, buffered_df, want);
+                    continue;
+                }
+                assert_eq!(segment_df, want, "commit {commit}: segments document frequency of {key:?}");
+                assert_eq!(buffered_df, want, "commit {commit}: buffered document frequency of {key:?}");
             }
         }
     };
@@ -2739,6 +2791,16 @@ fn ftp16_agree() {
         "P16AGREE {commits} writer commits, each followed by a check (and one at rest after each phase): {} queries per check; {hits_compared} hits identical to the scan on both sides; {scores_compared} scores identical to the plain tree's; {keys_compared} document frequencies identical to the plain tree's; the segment store's slot table consistent at every check; most private heads seen at a check: segments {most_pending_seen}, buffered {most_buffered_pending_seen}",
         queries.len()
     );
+    if super::spike_deferred_deletes() == super::DEFERRED_STALE {
+        println!("P24DRIFT {}", drift.report());
+    }
+    println!(
+        "P24AGREE deferred deletes mode {}; merges whose inputs took deletes while the job was out {}; folds that found private heads added while they ran: segments {}, buffered {}",
+        super::spike_deferred_deletes(),
+        super::P24_LATE_DELETE_MERGES.load(Ordering::Relaxed),
+        super::P24_FOLDS_OVERTAKEN[0].load(Ordering::Relaxed),
+        super::P24_FOLDS_OVERTAKEN[1].load(Ordering::Relaxed),
+    );
     println!("P16AGREE {}: {}", segments.name(), segment_fold_summary());
     println!("P16AGREE {}: {}", buffered.name(), fold_summary(&buffered.store));
     println!("P16AGREE {} {}; {} {}", segments.name(), segments.state(), buffered.name(), buffered.state());
@@ -2759,6 +2821,96 @@ fn ftp16_agree() {
     spike_set_slots(false);
     spike_set_map_off_lock(false);
     spike_set_positions(0);
+}
+
+/// SPIKE P24: how far stale frequencies and the scores they give are from the exact ones, per
+/// side (segments, buffered tree).
+#[derive(Default)]
+struct Drift {
+    frequencies: [u64; 2],
+    frequencies_off: [u64; 2],
+    largest_excess: [u64; 2],
+    largest_relative_excess: [f64; 2],
+    excess_sum: [u64; 2],
+    exact_sum: [u64; 2],
+    scores: [u64; 2],
+    scores_off: [u64; 2],
+    largest_score_error: [f64; 2],
+    score_error_sum: [f64; 2],
+    rankings: [u64; 2],
+    top_order_changed: [u64; 2],
+    top_set_changed: [u64; 2],
+    dead_share_most: f64,
+}
+
+impl Drift {
+    fn compare_frequency(
+        &mut self,
+        side: usize,
+        stale: u64,
+        exact: u64,
+    ) {
+        let excess = stale - exact;
+        self.frequencies[side] += 1;
+        self.frequencies_off[side] += u64::from(excess > 0);
+        self.largest_excess[side] = self.largest_excess[side].max(excess);
+        if exact > 0 {
+            self.largest_relative_excess[side] = self.largest_relative_excess[side].max(excess as f64 / exact as f64);
+        }
+        self.excess_sum[side] += excess;
+        self.exact_sum[side] += exact;
+    }
+
+    /// `ours` and `theirs` by id: the same hits, by assertion.
+    fn compare_scores(
+        &mut self,
+        side: usize,
+        ours: &[(u64, f64)],
+        theirs: &[(u64, f64)],
+    ) {
+        for (a, b) in ours.iter().zip(theirs) {
+            assert_eq!(a.0, b.0, "stale frequencies change scores, never hits");
+            let error = (a.1 - b.1).abs() / b.1.abs().max(1e-12);
+            self.scores[side] += 1;
+            self.scores_off[side] += u64::from(error > 1e-9);
+            self.largest_score_error[side] = self.largest_score_error[side].max(error);
+            self.score_error_sum[side] += error;
+        }
+        let top = |hits: &[(u64, f64)]| -> Vec<u64> {
+            let mut ranked = hits.to_vec();
+            ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+            ranked.into_iter().take(10).map(|hit| hit.0).collect()
+        };
+        let (mine, exact) = (top(ours), top(theirs));
+        self.rankings[side] += 1;
+        self.top_order_changed[side] += u64::from(mine != exact);
+        let (mut mine_set, mut exact_set) = (mine.clone(), exact.clone());
+        mine_set.sort_unstable();
+        exact_set.sort_unstable();
+        self.top_set_changed[side] += u64::from(mine_set != exact_set);
+    }
+
+    fn report(&self) -> String {
+        let mut out = format!("largest share of deleted documents still held by the segments at a check {:.1}%", self.dead_share_most * 100.0);
+        for (side, name) in ["segments", "buffered"].into_iter().enumerate() {
+            out.push_str(&format!(
+                "; {name}: frequencies above the exact one {} of {} (largest excess {}, largest relative {:.1}%, total excess {:.2}% of the exact total), scores off {} of {} (largest relative error {:.2}%, mean {:.4}%), top 10 by score changed in order {} and in membership {} of {} scored queries",
+                self.frequencies_off[side],
+                self.frequencies[side],
+                self.largest_excess[side],
+                self.largest_relative_excess[side] * 100.0,
+                self.excess_sum[side] as f64 * 100.0 / self.exact_sum[side].max(1) as f64,
+                self.scores_off[side],
+                self.scores[side],
+                self.largest_score_error[side] * 100.0,
+                self.score_error_sum[side] * 100.0 / self.scores[side].max(1) as f64,
+                self.top_order_changed[side],
+                self.top_set_changed[side],
+                self.rankings[side],
+            ));
+        }
+        out
+    }
 }
 
 /// P11: `FTP_POSITIONS=none` (mode 2, no positions stored anywhere) or as built (mode 0). With
@@ -4141,6 +4293,9 @@ fn ftp5_measure() {
             }
         }
         run.digests(&queries, "p15");
+        if env_u64("FTP_P24_READS", 0) == 1 {
+            p24_reads(&run, &mut workload, &queries, rounds, segments.as_ref());
+        }
         p19_sides(segments.as_ref(), buffered.as_ref());
         p16_report(&side.name(), segments.is_some(), buffered.as_ref());
         slow_commit_report(&side.name());
@@ -4638,6 +4793,88 @@ fn p13_switches() {
         !KEEP_TERMS.load(Ordering::Relaxed) || (ONE_ANALYSIS.load(Ordering::Relaxed) && spike_positions() != 2),
         "FTP_KEEP_TERMS needs FTP_ONE_ANALYSIS=1 and positions"
     );
+    // P24: deferred deletes, 1 exact or 2 stale; built on private heads and the array.
+    let deferred = env_u64("FTP_DEFERRED_DELETES", 0) as u8;
+    assert!(
+        deferred == 0 || (env_u64("FTP_PRIVATE_HEADS", 0) > 0 && super::spike_df_array()),
+        "FTP_DEFERRED_DELETES needs FTP_PRIVATE_HEADS and FTP_DF_ARRAY=1"
+    );
+    super::spike_set_deferred_deletes(deferred);
+    super::P24_BREAK.store(env_u64("FTP_P24_BREAK", 0) as u8, Ordering::Relaxed);
+}
+
+/// SPIKE P24, after the write phases: the stale frequencies' drift at rest (segments), then the
+/// query set at rest and with the most private heads a version may hold, each one delete, the
+/// folder held meanwhile.
+fn p24_reads(
+    run: &Run<'_>,
+    workload: &mut Workload<'_>,
+    queries: &[QuerySpec],
+    rounds: usize,
+    segments: Option<&SegmentSide>,
+) {
+    let side = run.side;
+    side.rest();
+    if let Some(segments) = segments.filter(|_| super::spike_deferred_deletes() == super::DEFERRED_STALE) {
+        // The exact frequency of a key is the stale one less the deleted documents still held.
+        let version = segments.store.snapshot();
+        let (dead, held) = version.dead_held();
+        let mut keys: Vec<&str> = Vec::new();
+        for query in queries {
+            match &query.segment {
+                Query::Term(list) => keys.extend(list.iter().map(String::as_str)),
+                Query::And(children) | Query::Or(children) => keys.extend(children.iter().flatten().map(String::as_str)),
+                Query::Phrase(tokens) => keys.extend(tokens.iter().map(String::as_str)),
+                Query::Prefix(_) => {}
+            }
+        }
+        keys.sort_unstable();
+        keys.dedup();
+        let excess = version.dead_held_holding(&keys);
+        let mut exact = (*version).clone();
+        let mut drift = Drift::default();
+        for (key, excess) in keys.iter().zip(&excess) {
+            let stale = version.document_frequency(key);
+            drift.compare_frequency(0, stale, stale - excess);
+            if *excess > 0 {
+                let id = exact.dictionary.id(key).expect("a held key has an id");
+                exact.df.bump(id, -(*excess as i64));
+            }
+        }
+        // Prefix queries expand to terms outside `keys`: their scores use stale frequencies on
+        // both sides, so the comparison covers the listed keys only. TF-IDF (RediSearch's, with
+        // its floor), then BM25 on the same versions (the segments keep every length).
+        let bm25_before = super::reader::spike_bm25();
+        let mut bm25_drift = Drift::default();
+        for (bm25, drift) in [(false, &mut drift), (true, &mut bm25_drift)] {
+            spike_set_bm25(bm25);
+            for query in queries {
+                let by_id = |version: &Version<Hybrid>| {
+                    let mut hits = search_segments(version, &query.segment, true, Want::All, imbl_terms_with_prefix);
+                    hits.sort_unstable_by_key(|hit| hit.0);
+                    hits
+                };
+                drift.compare_scores(0, &by_id(&version), &by_id(&exact));
+            }
+        }
+        spike_set_bm25(bm25_before);
+        drift.dead_share_most = dead as f64 / held.max(1) as f64;
+        println!("P24DRIFT1M side={} tf-idf: {} deleted of {} held at rest; {}", side.name(), dead, held, drift.report());
+        println!("P24DRIFT1M side={} bm25 scores only: {}", side.name(), bm25_drift.report());
+    }
+    run.query_phase(queries, "p24-no-pending", rounds, 1, None);
+    super::FOLDER_HELD.store(true, Ordering::SeqCst);
+    // Let a fold already running finish, so every delete below waits in a private head.
+    std::thread::sleep(Duration::from_millis(50));
+    let most = super::maintenance::spike_private_heads().max(super::buffered::spike_private_heads()) as usize;
+    for _ in 0..most {
+        let changes = workload.changes(Kind::Delete, 1);
+        side.commit(&changes);
+    }
+    println!("P24READS side={} {most} single-delete commits waiting for the folder: {}", side.name(), side.state());
+    run.query_phase(queries, "p24-pending-deletes", rounds, 1, None);
+    super::FOLDER_HELD.store(false, Ordering::SeqCst);
+    side.rest();
 }
 
 fn bounded_merge_summary(store: &super::buffered::BufStore) -> String {
@@ -4676,6 +4913,8 @@ fn p13_switches_off() {
     }
     ONE_ANALYSIS_VERIFY.store(false, Ordering::Relaxed);
     ONE_ANALYSIS_BREAK.store(false, Ordering::Relaxed);
+    super::spike_set_deferred_deletes(0);
+    super::P24_BREAK.store(0, Ordering::Relaxed);
 }
 
 /// P16: the folder's line for the side that ran, when private heads are on.
