@@ -4,7 +4,8 @@
 | here | there |
 | --- | --- |
 | `checkTimeout`       | `Runtime::check_timeout`, `runtime/runtime.rs` (deadline = `Instant::now() + timeout_ms` from `Runtime::new`) |
-| `asI64`, `checkMem`  | `Runtime::check_mem_capacity`, `runtime/runtime.rs` (`usage_fn() as i64`) |
+| `satAdd`, `checkMemFor` | `Runtime::check_mem_capacity_for`, `runtime/runtime.rs` (`i64::try_from(usage_fn().saturating_add(additional_bytes))`) |
+| `checkMem`           | `Runtime::check_mem_capacity` (= `check_mem_capacity_for(0)`) |
 | `drainPending`       | `drain_pending`, `runtime/ops/mod.rs` |
 | `edgeAlreadyUsed`    | `edge_already_used`, `runtime/ops/mod.rs` |
 | `natOpt`, `vectorOptions`, `simNames` | the `IndexType::Vector` arm of `map_to_index_options`, `runtime/runtime.rs` (name check) |
@@ -30,33 +31,61 @@ theorem checkTimeout_spec (deadline : Option Nat) (now : Nat) :
     simp only [checkTimeout]
     by_cases h : now ≥ d <;> simp [h] <;> omega
 
-/-- `usize as i64` (two's complement). -/
-def asI64 (u : Nat) : Int := if u % 2 ^ 64 < 2 ^ 63 then (u % 2 ^ 64 : Nat) else (u % 2 ^ 64 : Nat) - 2 ^ 64
+/-- `usize::saturating_add` (usage and the request are `usize`). -/
+def satAdd (u a : Nat) : Nat := min (u + a) (2 ^ 64 - 1)
 
-/-- `check_mem_capacity`. -/
-def checkMem (cap : Int) (usage : Option Nat) : Bool :=
-  -- true = error "Query's mem consumption exceeded capacity"
+/-- `check_mem_capacity_for`: true = error "Query's mem consumption exceeded capacity".
+`i64::try_from` fails (`map_or(true, ..)`) when the saturated total is `≥ 2^63`. -/
+def checkMemFor (cap : Int) (usage : Option Nat) (add : Nat) : Bool :=
   cap > 0 && match usage with
-    | some u => decide (asI64 u > cap)
+    | some u => if satAdd u add < 2 ^ 63 then decide ((satAdd u add : Int) > cap) else true
     | none => false
 
--- RUST graph/src/runtime/runtime.rs `Runtime::check_mem_capacity` [PROVEN] Misc.checkMem_spec, checkMem_disabled, checkMem_wrap
+/-- `check_mem_capacity` = `check_mem_capacity_for(0)`. -/
+def checkMem (cap : Int) (usage : Option Nat) : Bool := checkMemFor cap usage 0
+
+-- RUST graph/src/runtime/runtime.rs `Runtime::check_mem_capacity_for` [PROVEN] Misc.checkMemFor_spec, checkMemFor_disabled
+/-- **PROVEN**: with a capacity that fits in `i64`, the check fails exactly when a positive
+capacity is below usage plus the requested bytes (no wrap; saturation only adds errors
+where the true sum already exceeds the cap). -/
+theorem checkMemFor_spec (cap : Int) (hcap : cap < 2 ^ 63) (u a : Nat) :
+    checkMemFor cap (some u) a = true ↔ 0 < cap ∧ cap < u + a := by
+  unfold checkMemFor satAdd; dsimp only
+  by_cases h : min (u + a) (2 ^ 64 - 1) < 2 ^ 63
+  · have e : min (u + a) (2 ^ 64 - 1) = u + a := by omega
+    simp only [h, ↓reduceIte]
+    rw [e]; simp only [Bool.and_eq_true, decide_eq_true_eq]
+    constructor
+    · intro ⟨h1, h2⟩; exact ⟨h1, by omega⟩
+    · intro ⟨h1, h2⟩; exact ⟨h1, by omega⟩
+  · simp only [h, ↓reduceIte, Bool.and_true, decide_eq_true_eq]
+    constructor
+    · intro h1; exact ⟨h1, by omega⟩
+    · intro ⟨h1, _⟩; exact h1
+
+theorem checkMemFor_disabled (cap : Int) (usage : Option Nat) (a : Nat)
+    (h : cap ≤ 0 ∨ usage = none) : checkMemFor cap usage a = false := by
+  rcases h with h | h
+  · simp [checkMemFor]; omega
+  · subst h; simp [checkMemFor]
+
+-- RUST graph/src/runtime/runtime.rs `Runtime::check_mem_capacity` [PROVEN] Misc.checkMem_spec, checkMem_disabled, checkMem_no_wrap
 /-- **PROVEN**: for any realistic usage (`< 2^63` bytes) the cap triggers exactly when the
 usage exceeds a positive capacity; capacity `≤ 0` or no usage function disables it. -/
 theorem checkMem_spec (cap : Int) (u : Nat) (hu : u < 2 ^ 63) :
     checkMem cap (some u) = true ↔ 0 < cap ∧ cap < u := by
-  have h1 : u % 2 ^ 64 = u := Nat.mod_eq_of_lt (by omega)
-  simp only [checkMem, asI64, h1, ite_eq_left hu, Bool.and_eq_true, decide_eq_true_eq]
+  have e : min (u + 0) (2 ^ 64 - 1) = u := by omega
+  unfold checkMem checkMemFor satAdd; dsimp only
+  simp only [e, hu, ↓reduceIte, Bool.and_eq_true, decide_eq_true_eq]
 
 theorem checkMem_disabled (cap : Int) (usage : Option Nat) (h : cap ≤ 0 ∨ usage = none) :
-    checkMem cap usage = false := by
-  rcases h with h | h
-  · simp [checkMem]; omega
-  · subst h; simp [checkMem]
+    checkMem cap usage = false := checkMemFor_disabled cap usage 0 h
 
-/-- The `as i64` wrap (latent: needs ≥ 8 EiB of usage): usage `2^63` reads as negative
-and never exceeds a positive cap. -/
-theorem checkMem_wrap : checkMem 1 (some (2 ^ 63)) = false := by decide
+/-- The old `usage_fn() as i64` wrap is gone (#4283): every usage above a positive `i64`
+capacity, including `≥ 2^63` bytes, trips the cap. -/
+theorem checkMem_no_wrap (cap : Int) (hcap : cap < 2 ^ 63) (u : Nat) :
+    checkMem cap (some u) = true ↔ 0 < cap ∧ cap < u := by
+  simpa [checkMem] using checkMemFor_spec cap hcap u 0
 
 /-! ### `ops/mod.rs` -/
 
