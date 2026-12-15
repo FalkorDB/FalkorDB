@@ -328,16 +328,20 @@ jobs:
       # Changes coverage cannot see run every file: the toolchain and images
       # (build/, deps/, native-deps/), the workflows the flow tests run in,
       # the flow harness and its list, and Cargo manifests. So does any file
-      # under tests/flow/ that is not a test file (a helper, fixture or data
-      # file). A changed test file is selected by the action itself.
+      # under tests/flow/ that flow_tests_done.txt doesn't list (a helper,
+      # fixture, data file, or test_matrix_split.py), and a shared helper at the
+      # top of tests/ (conftest.py, record.py...). A changed listed test file is
+      # selected by the action itself.
       - name: Changes that need every flow test
         id: paths
         run: |
           set -euo pipefail
           git diff --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed.txt"
           FORCE='^(\.github/workflows/(rust-pr|build-toolchain|_[^/]*)\.yml$|\.github/actions/|build/|deps/|native-deps/|tests/infra/|tests/requirements[^/]*\.txt$|flow\.sh$|flow_tests_done\.txt$|\.gitmodules$|\.dockerignore$|rust-toolchain(\.toml)?$|\.cargo/)|(^|/)(Cargo\.(toml|lock)|build\.rs)$'
+          sed -e '/^[[:space:]]*$/d' -e 's/\.py$//' -e 's/$/.py/' flow_tests_done.txt > "$RUNNER_TEMP/flow-files.txt"
           hit=$( { grep -E "$FORCE" "$RUNNER_TEMP/changed.txt" || true
-                   grep -E '^tests/flow/' "$RUNNER_TEMP/changed.txt" | grep -vE '^tests/flow/test_[^/]*\.py$' || true; } | head -5)
+                   grep -E '^tests/flow/' "$RUNNER_TEMP/changed.txt" | grep -vxFf "$RUNNER_TEMP/flow-files.txt" || true
+                   grep -E '^tests/[^/]+\.py$' "$RUNNER_TEMP/changed.txt" | grep -vE '^tests/test_[^/]*\.py$' || true; } | head -5)
           if [ -n "$hit" ]; then
             echo "all=true" >> "$GITHUB_OUTPUT"
             echo "Every flow test: $(echo "$hit" | tr '\n' ' ')changed."
