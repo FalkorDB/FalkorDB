@@ -1,0 +1,7 @@
+c real 15:28  up 7 days,  2:53, 2 users, load averages: 9.00 10.92 13.60
+native real 15:30  up 7 days,  2:55, 2 users, load averages: 9.95 10.24 12.99
+rust-main real 15:31  up 7 days,  2:56, 2 users, load averages: 10.52 10.07 12.67
+c synthetic-100k 15:33  up 7 days,  2:58, 2 users, load averages: 10.84 9.92 12.31
+native synthetic-100k 15:34  up 7 days,  2:58, 2 users, load averages: 10.56 9.93 12.16
+rust-main synthetic-100k 15:35  up 7 days,  2:59, 2 users, load averages: 9.37 9.67 11.96
+15:35  up 7 days, 3 hrs, 2 users, load averages: 10.68 9.93 11.92

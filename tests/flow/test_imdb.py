@@ -16,6 +16,7 @@ class testImdbFlow(FlowTestsBase):
     def setup_method(self):
         self.graph     = self.db.select_graph(GRAPH_ID)
         actors, movies = imdb.imdb_utils.populate_graph(self.db, self.graph)
+        wait_for_indices_to_sync(self.graph)
         self.imdb      = imdb.imdb_queries.IMDBQueries(actors, movies)
         self.queries   = self.imdb.queries()
 

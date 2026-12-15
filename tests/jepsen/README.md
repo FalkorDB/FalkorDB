@@ -19,7 +19,7 @@ Faults (`--faults index,pause,kill`):
 
 | fault | what it does |
 |---|---|
-| `index` | Creates and drops a Range index on `K.k` and a Fulltext index on `K.s`, every `--index-interval` s. The Range index builds in the background beside the writers, slowed with `GRAPH.DEBUG INDEX_BUILD` to many batches; reads use it once it is built. The Fulltext index switches writes between running beside the readers and taking the write lock. A second Fulltext field on `K.t` is created and dropped the same way: with the one on `K.s` there it is added to that index and dropped from it, without it, it is an index of its own. Each statement is a version of its own, which owes its index's population, and frees the spec of one it replaced, when it is published. |
+| `index` | Creates and drops a Range index on `K.k` and a Fulltext index on `K.s`, every `--index-interval` s. The Range index builds in the background beside the writers, slowed with `GRAPH.DEBUG INDEX_BUILD` to many batches; reads use it once it is built. The Fulltext index builds the same way, and writes keep running beside the readers. A second Fulltext field on `K.t` is created and dropped the same way: each field is an index of its own, and a query reads both. Each statement is a version of its own. |
 | `pause` | `SIGSTOP` / `SIGCONT` the server (`docker pause` / `unpause` with `--image`). |
 | `kill` | `kill -9` the server, then restart it from its AOF (`appendfsync always`). With `--image` this is `docker kill` / `start`, and the AOF lives in a volume. Every acknowledged append must survive. |
 

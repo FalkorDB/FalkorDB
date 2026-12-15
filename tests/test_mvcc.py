@@ -92,13 +92,16 @@ def test_mvcc_history_concurrent_writers():
         c.delete(LIVE, SHADOW)
 
 
-def test_mvcc_history_fulltext_turns_the_lock_on():
-    """The same, while a Fulltext index comes and goes: with it, writes take the write lock;
-    without it, they run beside the readers; a write that began without it and publishes after
-    it appeared runs again under the lock. Both modes in one history, checked the same way."""
+@pytest.mark.parametrize("spec, lock", [(mh.VECTOR_SPEC, True), (mh.FULLTEXT_SPEC, False)],
+                         ids=["vector", "fulltext"])
+def test_mvcc_history_index_appears(spec, lock):
+    """The same, while an index appears mid-run and stays. A Vector index turns the write lock on:
+    a write that began without it and publishes after it appeared runs again under the lock, and
+    so does every later one. Both modes in one history, checked the same way. A Fulltext index
+    leaves the writes beside the readers, and misses no document of one that began without it."""
     c = conn()
     try:
-        mh.check_run(c, HOST, PORT, LIVE, SHADOW, fulltext=True, bulk=True, required=[
+        run, _ = mh.check_run(c, HOST, PORT, LIVE, SHADOW, index_once=spec, bulk=True, required=[
             "bulk_write",
             "locked_escalation",
             "concurrent_publish",
@@ -108,26 +111,45 @@ def test_mvcc_history_fulltext_turns_the_lock_on():
             "failed_write",
             "versions_read>=20",
         ])
+        # The run's index is still there. How does one more queued write publish?
+        mh.wait_operational(c, LIVE)
+        before = mh.sync_stats(c).get("concurrent_publish", 0)
+        c.execute_command("GRAPH.QUERY", LIVE, "CREATE (:Later)")
+        beside = mh.sync_stats(c).get("concurrent_publish", 0) - before
+        assert beside == (0 if lock else 1), (spec[0], beside)
     finally:
         c.delete(LIVE, SHADOW)
 
 
-def test_mvcc_history_fulltext_ddl_cycles():
-    """Fulltext DDL under the writers: an index is created, given a second field, loses it, is
-    dropped, and again, each statement a version of its own. Every index change reaches readers
-    only when its version is published; the population it owes starts then, from the graph
-    committed by then, so the index ends up holding every document the writers made while it
-    built; one it replaced is retired once nobody reads it. Reads and the final graph equal the
-    serial replay, and the final Fulltext index finds what a scan of the replay does."""
+@pytest.mark.parametrize("specs, required", [
+    ((mh.VECTOR_SPEC, mh.VECTOR_FIELD_SPEC), [
+        "index_population_started",  # a published version started the population it owed
+        "index_spec_retired",  # a replaced or dropped index's spec was freed
+        "locked_escalation",  # writes took the lock while a Vector index was there
+    ]),
+    ((mh.FULLTEXT_SPEC, mh.FULLTEXT_FIELD_SPEC), [
+        "batch_same|batch_swap",  # a build published a batch
+        "batch_catch_up_refresh|batch_catch_up_insert",  # and caught up with the writers
+        "batch_gone",  # a build found its index dropped
+        "concurrent_publish",  # writes ran beside the readers
+    ]),
+], ids=["vector", "fulltext"])
+def test_mvcc_history_index_ddl_cycles(specs, required):
+    """DDL of a two-field index under the writers: it is created, given a second field, loses it,
+    is dropped, and again, each statement a version of its own. Every index change reaches readers
+    only when its version is published; what it builds is built from the graph committed by then,
+    so the index ends up holding every document the writers made while it built. Reads and the
+    final graph equal the serial replay, and a final Fulltext index finds what a scan of the
+    replay does.
+
+    The Fulltext run has no other index, so that the batches it requires are its own."""
     c = conn()
     try:
-        mh.check_run(c, HOST, PORT, LIVE, SHADOW, fulltext_cycles=True, required=[
+        own = {} if specs[0] is mh.VECTOR_SPEC else {"ddl_specs": ()}
+        mh.check_run(c, HOST, PORT, LIVE, SHADOW, index_cycles=specs, **own, required=[
             "index_ddl_publish",  # a version that ran index DDL was published
-            "index_population_started",  # and started the population its index owed
-            "index_spec_retired",  # a replaced or dropped index's spec was freed
-            "locked_escalation",  # writes took the lock while a Fulltext index was there
             "versions_read>=20",
-        ])
+        ] + required)
     finally:
         c.delete(LIVE, SHADOW)
 
@@ -336,7 +358,7 @@ def test_mvcc_replica_matches_master(tmp_path):
         assert dump(replica.conn, LIVE) == dump(master.conn, LIVE), \
             "the replica's graph differs from the master's"
         # The replica applied the master's effects beside its readers (GRAPH.EFFECT with no
-        # index change, on a graph with no Fulltext or Vector index) and the index DDL under
+        # index change, on a graph with no Vector index) and the index DDL under
         # the write lock: both paths ran.
         replica_stats = mh.sync_stats(replica.conn)
         assert replica_stats.get("concurrent_publish", 0) > 0, replica_stats

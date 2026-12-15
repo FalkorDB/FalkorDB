@@ -84,8 +84,8 @@ pub fn graph_effect(
     }
 }
 
-/// Apply `buf` beside the readers, holding only the read lock: on a graph with no Fulltext or
-/// Vector index, a buffer that changes no index or constraint changes nothing but the version
+/// Apply `buf` beside the readers, holding only the read lock: on a graph with no Vector
+/// index, a buffer that changes no index or constraint changes nothing but the version
 /// it builds until that version is published, so the replica's reads keep running and the
 /// replication stream does not wait for them. `None` when the buffer needs the write lock
 /// ([`apply_locked`]); nothing was published then.

@@ -18,7 +18,7 @@ pub enum Event {
     StaleRerun,
     /// A write ran again as a writer for the whole query after losing too many runs.
     StaleRerunAsWriter,
-    /// A write took the per-graph write lock (the path Fulltext and Vector graphs keep).
+    /// A write took the per-graph write lock (the path graphs with a Vector index keep).
     LockedEscalation,
     /// A write became a concurrent writer: it builds beside the readers.
     ConcurrentWriter,

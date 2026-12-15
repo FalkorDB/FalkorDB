@@ -12,8 +12,8 @@
 //!   query, so later steps — including reads of the shared index — are exclusive.
 //! * **Concurrent writer** — the per-graph read lock only, as a reader holds. A
 //!   write enters it instead of writer mode when it may
-//!   ([`QuerySession::allow_concurrent_write`]) and the graph has no Fulltext or
-//!   Vector index: everything it changes is then in its own MVCC version, which no
+//!   ([`QuerySession::allow_concurrent_write`]) and the graph has no Vector
+//!   index: everything it changes is then in its own MVCC version, which no
 //!   reader sees until it is published, so the readers keep running. It takes the
 //!   GIL only to publish ([`QuerySession::publish_concurrent`]).
 //!
@@ -40,9 +40,9 @@
 //!
 //! ## Writing beside the readers
 //!
-//! The write lock exists for what is not versioned: RediSearch's Fulltext and Vector
+//! The write lock exists for what is not versioned: RediSearch's Vector
 //! indexes, which a write changes in place and readers query directly. Everything
-//! else a write changes — matrices, attributes, the native Range index — is in the
+//! else a write changes — matrices, attributes, the native Range and Fulltext indexes — is in the
 //! private version it builds ([`QuerySession::write_version`]). So on a graph with
 //! no Vector index a write does not need to wait for the reads already
 //! running, nor hold new ones back: it becomes a concurrent writer, keeps the read
@@ -55,7 +55,7 @@
 //! go of the read lock, takes the GIL, and takes the read lock back under it: the
 //! order every writer takes its locks in.
 //!
-//! A concurrent writer that does reach shared state — a Fulltext index created
+//! A concurrent writer that does reach shared state — a Vector index created
 //! while it ran, so its `Commit` has RediSearch documents — escalates to writer mode
 //! then, and finds its version stale.
 

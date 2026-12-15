@@ -999,8 +999,8 @@ fn try_query_write(
     if let Err(abort) = finish_write(&session, ctx, key_name, &runtime, &result.stats) {
         abandon_write(&session, &runtime);
         // A concurrent writer's version is checked only as it is published: another
-        // writer published first, so it runs again, as a stale fork does; or a Fulltext
-        // or Vector index appeared, so it runs again, taking the write lock this time.
+        // writer published first, so it runs again, as a stale fork does; or a
+        // Vector index appeared, so it runs again, taking the write lock this time.
         if matches!(abort, WriteAbort::Stale | WriteAbort::NeedsWriteLock) {
             return Err(WriteAttempt::Stale);
         }

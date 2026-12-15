@@ -65,3 +65,7 @@ Useful flags: `--runs 200` (per query series), `--cap 6` (seconds cap per series
 overlap@10 of top-10 ids vs the baseline, max-score differences, build/memory table, latency tables
 (server and client; per-category median of per-instance p50/p99 and geomean ratio vs baseline),
 concurrency, writes.
+
+C and Rust main score with TFIDF and the native index with BM25, so overlap@10 and the max-score
+table differ between them by design. `oracle.py` checks the native scores against RediSearch's own
+`BM25STD` (see `docs/native-fulltext-handover.md`, Reproducing).

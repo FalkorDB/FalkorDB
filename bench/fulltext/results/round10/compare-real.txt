@@ -1,0 +1,232 @@
+# Corpus: real  (458252 docs)
+
+## Hit-count mismatches: 3 of 58 queries
+
+| cat | query | c | native | rust-main |
+|---|---|---|---|---|
+| not | `were -effect` | 54361 | 53935 | 53935 |
+| prefix | `fla*` | 1898 | 7125 | 7125 |
+| prefix | `bol*` | 613 | 2378 | 2378 |
+
+## overlap@10 vs c (queries with equal hit counts; tie order makes <1.0 not necessarily wrong)
+
+| cat | native | rust-main |
+|---|---|---|
+| and2 | 0.40 | 0.97 |
+| and3 | 0.83 | 0.97 |
+| field | 0.23 | 1.00 |
+| fuzzy1 | 0.33 | 0.90 |
+| fuzzy2 | 0.33 | 0.90 |
+| group | 0.10 | 0.83 |
+| matchall | 0.00 | 1.00 |
+| mf_any | 0.73 | 1.00 |
+| mf_both | 1.00 | 1.00 |
+| mf_or | 0.73 | 0.97 |
+| mf_text | 0.77 | 1.00 |
+| mf_title | 0.73 | 0.97 |
+| not | 0.00 | 1.00 |
+| optional | 0.00 | 0.30 |
+| or | 0.17 | 0.93 |
+| phrase | 0.67 | 1.00 |
+| prefix | 0.10 | 1.00 |
+| single_freq | 0.03 | 1.00 |
+| single_med | 0.03 | 0.97 |
+| single_rare | 1.00 | 1.00 |
+
+## max-score differences vs c: 58 queries
+
+| cat | query | engine | c max | engine max |
+|---|---|---|---|---|
+| single_freq | `has` | native | 3.0000 | 3.7792 |
+| single_freq | `she` | native | 3.0000 | 5.0000 |
+| single_freq | `became` | native | 8.0000 | 13.6886 |
+| single_med | `rape` | native | 10.0000 | 23.5810 |
+| single_med | `turned` | native | 13.0000 | 19.9985 |
+| single_med | `argument` | native | 10.0000 | 21.7267 |
+| single_rare | `schweinsteiger` | native | 15.0000 | 30.0617 |
+| single_rare | `hippias` | native | 19.2000 | 35.1154 |
+| single_rare | `thangar` | native | 2.1250 | 9.4441 |
+| and2 | `physics life` | native | 10.0000 | 19.3541 |
+| and2 | `said lennon` | native | 10.0000 | 16.3090 |
+| and2 | `summer marie` | native | 1.6000 | 20.9057 |
+| and3 | `minister ministers legislative` | native | 6.8333 | 43.4820 |
+| and3 | `minister ministers legislative` | rust-main | 6.8333 | 8.5000 |
+| and3 | `famous effect did` | native | 1.2857 | 19.8056 |
+| and3 | `stephen king previous` | native | 0.0664 | 15.7414 |
+| or | `plays|positively` | native | 12.5000 | 18.9451 |
+| or | `kerala|input` | native | 10.5000 | 18.7259 |
+| or | `phrase|wwii` | native | 11.0000 | 19.1901 |
+| not | `which -ppen` | native | 3.0000 | 3.8193 |
+| not | `most -kim` | native | 6.0000 | 10.3086 |
+| prefix | `dicti*` | native | 14.0000 | 14.3621 |
+| fuzzy1 | `%strengthened%` | native | 10.0000 | 11.7551 |
+| fuzzy1 | `%consisted%` | native | 6.7500 | 15.1054 |
+| fuzzy1 | `%edward%` | native | 13.0000 | 16.2250 |
+| fuzzy2 | `%%reports%%` | native | 14.0000 | 17.5221 |
+| fuzzy2 | `%%titles%%` | native | 18.0000 | 21.6714 |
+| fuzzy2 | `%%derbyshire%%` | native | 11.0000 | 12.8617 |
+| phrase | `"united states"` | native | 7.0000 | 10.1593 |
+| phrase | `"true church"` | native | 7.1667 | 11.5647 |
+| phrase | `"exclusive three"` | native | 4.6667 | 12.0519 |
+| group | `(saving|individually) first` | native | 7.6000 | 27.7931 |
+| group | `(goal|livingstone) about` | native | 3.3333 | 23.9677 |
+| group | `(serves|secular) two` | native | 6.5000 | 23.8923 |
+| optional | `called ~pauline` | native | 8.0000 | 27.2712 |
+| optional | `called ~pauline` | rust-main | 8.0000 | 10.0000 |
+| optional | `two ~creek` | native | 4.0000 | 13.9197 |
+| optional | `two ~creek` | rust-main | 4.0000 | 3.9000 |
+| optional | `called ~secret` | native | 8.0000 | 22.1358 |
+| optional | `called ~secret` | rust-main | 8.0000 | 10.0000 |
+| field | `@text:elephant` | native | 19.0000 | 26.0875 |
+| field | `@text:sit` | native | 9.0000 | 16.2649 |
+| field | `@text:assassinated` | native | 18.0000 | 22.8852 |
+| matchall | `*` | native | 1.0000 | 1.6719 |
+| mf_any | `kelly` | native | 18.0000 | 24.2238 |
+| mf_title | `@title:kelly` | native | 18.0000 | 24.0853 |
+| mf_text | `@text:kelly` | native | 18.0000 | 24.2238 |
+| mf_both | `@title:kelly @text:rape` | native | 2.7500 | 29.6496 |
+| mf_or | `@title:kelly|@text:rape` | native | 18.0000 | 24.0853 |
+| mf_any | `vascular` | native | 11.0000 | 14.7505 |
+| mf_title | `@title:vascular` | native | 11.0000 | 14.7505 |
+| mf_text | `@text:vascular` | native | 11.0000 | 14.7505 |
+| mf_both | `@title:vascular @text:turned` | native | 0.2024 | 13.3619 |
+| mf_or | `@title:vascular|@text:turned` | native | 11.0000 | 14.7505 |
+| mf_any | `moulin` | native | 11.0000 | 16.4702 |
+| mf_title | `@title:moulin` | native | 11.0000 | 14.4250 |
+| mf_text | `@text:moulin` | native | 11.0000 | 16.4702 |
+| mf_or | `@title:moulin|@text:argument` | native | 11.0000 | 14.4250 |
+
+## Build and memory
+
+| engine | load s (no idx) | index build s | DDL form | used MB before | used MB after | index delta MB | RSS MB after | GRAPH.MEMORY indices_sz_mb |
+|---|---|---|---|---|---|---|---|---|
+| c | 1.5 | 9.0 | CREATE FULLTEXT INDEX | 196.5 | 575.0 | 378.5 | 669.3 | 252 |
+| native | 2.5 | 12.4 | CREATE FULLTEXT INDEX | 209.2 | 418.2 | 209.0 | 514.5 | 179 |
+| rust-main | 2.5 | 10.0 | CREATE FULLTEXT INDEX | 209.2 | 574.8 | 365.6 | 659.0 | 333 |
+
+Index build time ratio vs c: native 1.39x, rust-main 1.11x
+
+## Latency ms: server-reported time, count variant (median across instances of p50 / p99; ratio = geomean of per-query p50 ratios vs c)
+
+| category | c p50 | c p99 | native p50 | native p99 | native p50x | native p99x | rust-main p50 | rust-main p99 | rust-main p50x | rust-main p99x |
+|---|---|---|---|---|---|---|---|---|---|---|
+| single_freq | 3.758 | 5.878 | 0.952 | 0.993 | 0.30x | 0.21x | 3.062 | 5.204 | 0.68x | 0.68x |
+| single_med | 0.121 | 0.133 | 0.036 | 0.040 | 0.27x | 0.29x | 0.074 | 0.605 | 0.65x | 2.25x |
+| single_rare | 0.018 | 0.022 | 0.005 | 0.006 | 0.27x | 0.26x | 0.006 | 0.007 | 0.30x | 0.31x |
+| and2 | 0.182 | 0.198 | 0.107 | 0.126 | 0.53x | 0.55x | 0.155 | 0.217 | 0.74x | 0.83x |
+| and3 | 0.243 | 0.263 | 0.122 | 0.134 | 0.55x | 0.54x | 0.187 | 0.216 | 0.78x | 0.67x |
+| or | 0.149 | 0.166 | 0.045 | 0.052 | 0.29x | 0.29x | 0.094 | 0.111 | 0.65x | 0.64x |
+| not | 6.913 | 9.262 | 1.599 | 1.710 | 0.23x | 0.23x | 4.397 | 5.300 | 0.58x | 0.59x |
+| prefix | 0.126 | 0.142 | 0.183 | 0.206 | 0.85x | 0.92x | 0.302 | 0.322 | 1.54x | 1.57x |
+| fuzzy1 | 0.469 | 0.566 | 0.483 | 0.512 | 0.88x | 0.92x | 0.406 | 0.426 | 0.84x | 0.81x |
+| fuzzy2 | 4.868 | 9.364 | 3.191 | 3.629 | 0.69x | 0.46x | 4.030 | 9.622 | 0.87x | 1.10x |
+| phrase | 0.104 | 0.114 | 0.082 | 0.097 | 0.56x | 0.54x | 0.067 | 0.073 | 0.72x | 0.79x |
+| group | 0.750 | 0.778 | 0.291 | 0.320 | 0.43x | 0.46x | 0.623 | 0.660 | 0.82x | 0.83x |
+| optional | 6.016 | 7.379 | 1.359 | 1.557 | 0.22x | 0.25x | 5.239 | 7.005 | 0.81x | 0.94x |
+| field | 0.162 | 0.175 | 0.048 | 0.056 | 0.28x | 0.32x | 0.115 | 0.302 | 0.67x | 1.33x |
+| matchall | 31.818 | 34.428 | 10.587 | 11.847 | 0.33x | 0.34x | 15.202 | 16.625 | 0.48x | 0.48x |
+| mf_any | 0.023 | 0.032 | 0.008 | 0.010 | 0.39x | 0.36x | 0.008 | 0.009 | 0.42x | 0.35x |
+| mf_title | 0.021 | 0.051 | 0.008 | 0.010 | 0.46x | 0.22x | 0.006 | 0.007 | 0.34x | 0.19x |
+| mf_text | 0.021 | 0.033 | 0.009 | 0.011 | 0.44x | 0.31x | 0.008 | 0.009 | 0.44x | 0.30x |
+| mf_both | 0.022 | 0.027 | 0.012 | 0.014 | 0.70x | 0.65x | 0.008 | 0.009 | 0.38x | 0.38x |
+| mf_or | 0.021 | 0.042 | 0.008 | 0.010 | 0.46x | 0.29x | 0.006 | 0.007 | 0.36x | 0.21x |
+
+## Latency ms: server-reported time, top-10 variant (median across instances of p50 / p99; ratio = geomean of per-query p50 ratios vs c)
+
+| category | c p50 | c p99 | native p50 | native p99 | native p50x | native p99x | rust-main p50 | rust-main p99 | rust-main p50x | rust-main p99x |
+|---|---|---|---|---|---|---|---|---|---|---|
+| single_freq | 4.193 | 5.465 | 1.209 | 1.498 | 0.33x | 0.33x | 3.800 | 5.704 | 0.80x | 1.00x |
+| single_med | 0.135 | 0.160 | 0.047 | 0.053 | 0.33x | 0.33x | 0.083 | 0.102 | 0.64x | 0.73x |
+| single_rare | 0.014 | 0.015 | 0.006 | 0.006 | 0.42x | 0.43x | 0.007 | 0.008 | 0.46x | 0.50x |
+| and2 | 0.180 | 0.205 | 0.110 | 0.124 | 0.57x | 0.54x | 0.153 | 0.172 | 0.78x | 0.88x |
+| and3 | 0.239 | 0.256 | 0.127 | 0.153 | 0.58x | 0.69x | 0.190 | 0.204 | 0.81x | 0.82x |
+| or | 0.168 | 0.180 | 0.058 | 0.064 | 0.34x | 0.31x | 0.107 | 0.122 | 0.68x | 0.71x |
+| not | 7.947 | 10.045 | 2.100 | 2.378 | 0.27x | 0.24x | 4.960 | 6.869 | 0.65x | 0.70x |
+| prefix | 0.139 | 0.154 | 0.206 | 0.436 | 0.98x | 1.21x | 0.325 | 0.427 | 1.54x | 2.05x |
+| fuzzy1 | 0.473 | 0.513 | 0.476 | 1.123 | 0.86x | 1.72x | 0.421 | 0.610 | 0.84x | 1.37x |
+| fuzzy2 | 6.077 | 9.584 | 3.349 | 4.411 | 0.67x | 0.59x | 5.635 | 9.268 | 1.01x | 0.94x |
+| phrase | 0.100 | 0.108 | 0.084 | 0.096 | 0.58x | 0.58x | 0.065 | 0.077 | 0.74x | 0.76x |
+| group | 0.764 | 0.838 | 0.305 | 0.355 | 0.44x | 0.40x | 0.638 | 0.671 | 0.82x | 0.81x |
+| optional | 6.814 | 9.824 | 1.615 | 1.815 | 0.24x | 0.21x | 6.083 | 8.359 | 0.91x | 1.11x |
+| field | 0.181 | 0.195 | 0.061 | 0.068 | 0.34x | 0.36x | 0.130 | 0.295 | 0.69x | 1.19x |
+| matchall | 40.976 | 44.335 | 13.042 | 14.896 | 0.32x | 0.34x | 17.177 | 19.112 | 0.42x | 0.43x |
+| mf_any | 0.020 | 0.073 | 0.012 | 0.014 | 0.60x | 0.34x | 0.012 | 0.013 | 0.63x | 0.34x |
+| mf_title | 0.014 | 0.020 | 0.011 | 0.012 | 0.76x | 0.61x | 0.009 | 0.010 | 0.62x | 0.47x |
+| mf_text | 0.019 | 0.026 | 0.012 | 0.014 | 0.63x | 0.54x | 0.011 | 0.012 | 0.63x | 0.56x |
+| mf_both | 0.016 | 0.021 | 0.013 | 0.014 | 0.92x | 0.77x | 0.009 | 0.010 | 0.50x | 0.43x |
+| mf_or | 0.016 | 0.022 | 0.011 | 0.013 | 0.73x | 0.61x | 0.009 | 0.010 | 0.61x | 0.50x |
+
+## Latency ms: client wall time, count variant (median across instances of p50 / p99; ratio = geomean of per-query p50 ratios vs c)
+
+| category | c p50 | c p99 | native p50 | native p99 | native p50x | native p99x | rust-main p50 | rust-main p99 | rust-main p50x | rust-main p99x |
+|---|---|---|---|---|---|---|---|---|---|---|
+| single_freq | 3.908 | 6.206 | 1.049 | 1.103 | 0.32x | 0.22x | 3.183 | 5.441 | 0.70x | 0.69x |
+| single_med | 0.202 | 0.214 | 0.111 | 0.158 | 0.45x | 0.53x | 0.171 | 0.952 | 0.81x | 2.89x |
+| single_rare | 0.081 | 0.087 | 0.071 | 0.079 | 0.90x | 1.01x | 0.072 | 0.082 | 0.91x | 1.10x |
+| and2 | 0.244 | 0.262 | 0.169 | 0.210 | 0.69x | 0.87x | 0.227 | 0.306 | 0.85x | 1.11x |
+| and3 | 0.307 | 0.351 | 0.183 | 0.211 | 0.67x | 0.59x | 0.251 | 0.292 | 0.84x | 0.66x |
+| or | 0.211 | 0.228 | 0.119 | 0.143 | 0.44x | 0.45x | 0.157 | 0.201 | 0.74x | 0.78x |
+| not | 7.044 | 9.486 | 1.706 | 1.953 | 0.24x | 0.25x | 4.552 | 5.465 | 0.59x | 0.60x |
+| prefix | 0.188 | 0.211 | 0.268 | 0.293 | 1.15x | 1.17x | 0.422 | 0.467 | 1.71x | 1.73x |
+| fuzzy1 | 0.553 | 0.682 | 0.570 | 0.607 | 0.90x | 0.94x | 0.528 | 0.578 | 0.92x | 0.90x |
+| fuzzy2 | 5.022 | 9.602 | 3.299 | 3.792 | 0.69x | 0.47x | 4.196 | 9.929 | 0.87x | 1.10x |
+| phrase | 0.172 | 0.235 | 0.172 | 0.212 | 0.73x | 0.75x | 0.154 | 0.198 | 0.83x | 0.93x |
+| group | 0.821 | 0.870 | 0.358 | 0.389 | 0.46x | 0.49x | 0.705 | 0.752 | 0.82x | 0.82x |
+| optional | 6.172 | 7.551 | 1.489 | 1.737 | 0.24x | 0.27x | 5.377 | 7.209 | 0.82x | 0.95x |
+| field | 0.225 | 0.262 | 0.119 | 0.167 | 0.52x | 0.62x | 0.182 | 0.494 | 0.79x | 1.52x |
+| matchall | 31.993 | 34.882 | 10.766 | 12.066 | 0.34x | 0.35x | 15.373 | 16.851 | 0.48x | 0.48x |
+| mf_any | 0.083 | 0.147 | 0.076 | 0.085 | 0.89x | 0.68x | 0.075 | 0.083 | 0.89x | 0.69x |
+| mf_title | 0.089 | 0.157 | 0.076 | 0.083 | 0.90x | 0.40x | 0.072 | 0.081 | 0.85x | 0.39x |
+| mf_text | 0.080 | 0.103 | 0.076 | 0.143 | 0.95x | 0.97x | 0.075 | 0.094 | 0.95x | 0.74x |
+| mf_both | 0.086 | 0.109 | 0.078 | 0.102 | 0.95x | 0.95x | 0.074 | 0.128 | 0.89x | 0.93x |
+| mf_or | 0.084 | 0.148 | 0.076 | 0.087 | 0.91x | 0.63x | 0.073 | 0.082 | 0.88x | 0.58x |
+
+## Latency ms: client wall time, top-10 variant (median across instances of p50 / p99; ratio = geomean of per-query p50 ratios vs c)
+
+| category | c p50 | c p99 | native p50 | native p99 | native p50x | native p99x | rust-main p50 | rust-main p99 | rust-main p50x | rust-main p99x |
+|---|---|---|---|---|---|---|---|---|---|---|
+| single_freq | 4.338 | 5.642 | 1.336 | 1.664 | 0.35x | 0.35x | 3.974 | 6.079 | 0.82x | 1.02x |
+| single_med | 0.217 | 0.260 | 0.129 | 0.149 | 0.50x | 0.52x | 0.171 | 0.225 | 0.77x | 0.93x |
+| single_rare | 0.086 | 0.094 | 0.082 | 0.145 | 0.96x | 1.61x | 0.082 | 0.122 | 0.98x | 1.26x |
+| and2 | 0.263 | 0.287 | 0.193 | 0.221 | 0.74x | 0.77x | 0.241 | 0.268 | 0.90x | 0.99x |
+| and3 | 0.317 | 0.339 | 0.210 | 0.238 | 0.70x | 1.02x | 0.272 | 0.290 | 0.87x | 0.95x |
+| or | 0.249 | 0.266 | 0.143 | 0.160 | 0.49x | 0.45x | 0.188 | 0.233 | 0.77x | 0.84x |
+| not | 8.134 | 10.235 | 2.268 | 2.579 | 0.28x | 0.26x | 5.156 | 7.219 | 0.66x | 0.72x |
+| prefix | 0.219 | 0.235 | 0.315 | 0.635 | 1.15x | 1.53x | 0.480 | 0.703 | 1.63x | 2.27x |
+| fuzzy1 | 0.624 | 0.661 | 0.586 | 1.524 | 0.87x | 1.77x | 0.577 | 0.771 | 0.91x | 1.47x |
+| fuzzy2 | 6.253 | 9.793 | 3.491 | 4.585 | 0.67x | 0.60x | 5.823 | 9.546 | 1.00x | 0.94x |
+| phrase | 0.162 | 0.172 | 0.151 | 0.189 | 0.73x | 0.84x | 0.129 | 0.167 | 0.84x | 0.91x |
+| group | 0.912 | 0.979 | 0.391 | 0.488 | 0.47x | 0.44x | 0.748 | 0.782 | 0.80x | 0.86x |
+| optional | 6.991 | 10.169 | 1.806 | 2.002 | 0.26x | 0.23x | 6.274 | 8.674 | 0.92x | 1.11x |
+| field | 0.262 | 0.282 | 0.147 | 0.177 | 0.57x | 0.62x | 0.226 | 0.426 | 0.81x | 1.34x |
+| matchall | 41.222 | 44.607 | 13.251 | 15.199 | 0.32x | 0.34x | 17.398 | 19.517 | 0.42x | 0.44x |
+| mf_any | 0.104 | 0.265 | 0.099 | 0.151 | 0.95x | 0.70x | 0.094 | 0.148 | 0.93x | 0.66x |
+| mf_title | 0.095 | 0.120 | 0.095 | 0.116 | 1.07x | 0.99x | 0.096 | 0.114 | 1.06x | 0.98x |
+| mf_text | 0.105 | 0.133 | 0.098 | 0.150 | 0.91x | 1.12x | 0.094 | 0.110 | 0.90x | 0.89x |
+| mf_both | 0.077 | 0.094 | 0.077 | 0.089 | 1.03x | 1.07x | 0.076 | 0.080 | 0.96x | 0.97x |
+| mf_or | 0.091 | 0.112 | 0.099 | 0.132 | 1.10x | 1.15x | 0.096 | 0.126 | 1.07x | 1.21x |
+
+## Concurrency (16 client threads, mixed queries)
+
+| engine | qps | p50 ms | p99 ms | errors |
+|---|---|---|---|---|
+| c | 205 | 29.32 | 366.58 | 0 |
+| native | 5792 | 1.91 | 14.84 | 0 |
+| rust-main | 2640 | 3.77 | 28.58 | 0 |
+
+## Writes with fulltext index present (ops/s; p50/p99 ms per op)
+
+| engine | create x1 | create x100 (batches/s) | SET text | DELETE | docs/s in x100 | unique-token hits after update (want 1) |
+|---|---|---|---|---|---|---|
+| c | 10073 (0.09/0.17) | 351 (2.67/7.04) | 8661 (0.11/0.16) | 905 (1.10/1.29) | 35148 | 1 |
+| native | 5994 (0.14/0.39) | 234 (4.21/5.95) | 6527 (0.15/0.25) | 3862 (0.26/0.30) | 23383 | 1 |
+| rust-main | 7340 (0.13/0.27) | 287 (3.40/5.43) | 7365 (0.13/0.26) | 3877 (0.25/0.36) | 28712 | 1 |
+
+## Two-field index (title+text, first 100k docs)
+
+| engine | load s | index build s | server used MB after (whole process, includes the main graph) |
+|---|---|---|---|
+| c | 0.4 | 2.2 | 762.4 |
+| native | 0.7 | 3.7 | 570.3 |
+| rust-main | 0.7 | 2.4 | 959.2 |
+

@@ -205,10 +205,8 @@ impl IndexColumn {
     ) -> DocIter {
         match self {
             Self::Range(idx) => idx.rows_at(kind, key),
-            Self::Text(idx) => match key {
-                ColumnKey::Tag(key) => idx.rows_at(key),
-                ColumnKey::Encoded(_) => no_docs(),
-            },
+            // No value has a key a text column answers for ([`Self::encode_value`]).
+            Self::Text(_) => no_docs(),
         }
     }
 
@@ -451,8 +449,10 @@ impl VersionedIndex for IndexColumn {
         self.add_encoded(&mut adds);
     }
 
+    /// A text counts for the terms it is analyzed into, which is when it is inserted.
     fn batch_len(batch: &EncodedTuples) -> usize {
-        batch.len()
+        const TERMS_OF_TEXT: usize = 50;
+        batch.len() + batch.tags(KeyKind::Text).len() * (TERMS_OF_TEXT - 1)
     }
 
     /// The column's next `budget` nodes or edges from `from`, at their values in `version`,

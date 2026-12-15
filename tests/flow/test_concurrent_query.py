@@ -502,10 +502,10 @@ class testWriteLockWaitFlow(FlowTestsBase):
     # test_03 also needs workers left over for its probes beyond the long read
     # and the writer.
     #
-    # a writer waits for the write lock only on a graph with a Fulltext or
-    # Vector index: on any other it runs beside the reads and takes the GIL only
-    # to publish (testConcurrentWriteFlow). so every graph here gets a fulltext
-    # index on a label the tests never write.
+    # a writer waits for the write lock only on a graph with a Vector index: on
+    # any other it runs beside the reads and takes the GIL only to publish
+    # (testConcurrentWriteFlow). so every graph here gets a vector index on a
+    # label the tests never write.
     @classmethod
     def setup_class(cls):
         cls.env, cls.db = Env(moduleArgs='THREAD_COUNT 10')
@@ -520,7 +520,9 @@ class testWriteLockWaitFlow(FlowTestsBase):
 
     def setup_method(self):
         self.conn.delete(GRAPH_ID)
-        self.graph.query("CREATE FULLTEXT INDEX FOR (f:Fulltext) ON (f.name)")
+        self.graph.query(
+            "CREATE VECTOR INDEX FOR (v:Vector) ON (v.v) "
+            "OPTIONS {dimension: 2, similarityFunction: 'euclidean'}")
 
     def _async_graph(self, max_connections):
         # the graph on an async client, and the pool to close when done
@@ -900,7 +902,7 @@ class testWriteLockWaitFlow(FlowTestsBase):
 
 
 class testConcurrentWriteFlow(FlowTestsBase):
-    # on a graph with no Fulltext or Vector index a write runs beside the reads:
+    # on a graph with no Vector index a write runs beside the reads:
     # everything it changes is in its own MVCC version until it publishes, and it
     # takes the GIL only to publish. a version another writer overtook is
     # refused at the publish and the write runs again.
@@ -926,7 +928,7 @@ class testConcurrentWriteFlow(FlowTestsBase):
     def _inline_query(self, *qs):
         # writes run inline on the main thread, as ones in MULTI/EXEC are,
         # holding the GIL for the whole query. one that may run beside the reads
-        # waits for no one; one that may not (index DDL, a Fulltext index on the
+        # waits for no one; one that may not (index DDL, a Vector index on the
         # graph) takes the write lock, so it waits for every read lock held, a
         # concurrent writer's included. returns how long the transaction took
         t0 = time.monotonic()
@@ -949,10 +951,8 @@ class testConcurrentWriteFlow(FlowTestsBase):
         else:
             assert inline_sec < read_sec / 4, "inline write took %.3fs: it waited for the write" % inline_sec
 
-    def test_01_write_runs_beside_long_read(self):
-        # a write sent behind a long read returns while the read is still
-        # running, and the read answers from the version it started on
-        self.graph.query("CREATE (:N {v:1})")
+    def _write_beside_long_read(self):
+        self.graph.query("CREATE (:N {v:1, name:'hello'})")
         n, read_sec = calibrate_long_read(self.graph, 3.0)
         # counts N as it starts, then spins: one row survives the filter
         snapshot_read = (f"MATCH (x:N) WITH count(x) AS c "
@@ -969,7 +969,7 @@ class testConcurrentWriteFlow(FlowTestsBase):
 
             t0 = loop.time()
             for v in range(2, 7):
-                await g.query(f"CREATE (:N {{v:{v}}})")
+                await g.query(f"CREATE (:N {{v:{v}, name:'hello'}})")
             writes_sec = loop.time() - t0
             read_running = not read_task.done()
             seen_now = (await g.ro_query("MATCH (x:N) RETURN count(x)")).result_set[0][0]
@@ -985,6 +985,11 @@ class testConcurrentWriteFlow(FlowTestsBase):
         # a read started after the writes sees them; the long read does not
         assert seen_now == 6
         assert read_row == [1, 1]
+
+    def test_01_write_runs_beside_long_read(self):
+        # a write sent behind a long read returns while the read is still
+        # running, and the read answers from the version it started on
+        self._write_beside_long_read()
 
     def test_02_overtaken_write_runs_again(self):
         # a write that ran beside an inline writer finds its version stale when
@@ -1020,7 +1025,7 @@ class testConcurrentWriteFlow(FlowTestsBase):
     def test_03_fulltext_index_created_mid_write(self):
         # a Fulltext index created while a write runs beside the reads: the
         # write did not maintain it, so its version is refused at the publish,
-        # and the run again maintains it under the write lock
+        # and the run again maintains it
         self.graph.query("CREATE (:N {v:1})")  # calibrating reads the graph
         n, read_sec = calibrate_long_read(self.graph, 1.5)
         slow_write = (f"OPTIONAL MATCH (l:L) WITH count(l) AS seen "
@@ -1051,3 +1056,12 @@ class testConcurrentWriteFlow(FlowTestsBase):
             "CALL db.idx.fulltext.queryNodes('A', 'hello') YIELD node RETURN count(node)")
         assert a == 1
         assert found.result_set[0][0] == 1
+
+    def test_04_write_to_fulltext_index_runs_beside_long_read(self):
+        # a Fulltext index is versioned with the graph: a write that maintains
+        # one does not wait for the reads either
+        self.graph.query("CREATE FULLTEXT INDEX FOR (x:N) ON (x.name)")
+        self._write_beside_long_read()
+        found = self.graph.ro_query(
+            "CALL db.idx.fulltext.queryNodes('N', 'hello') YIELD node RETURN count(node)")
+        assert found.result_set[0][0] == 6

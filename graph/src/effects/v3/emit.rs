@@ -1785,7 +1785,7 @@ mod cancelled {
             unreachable!()
         };
         assert_eq!(ids.iter().collect::<Vec<_>>(), vec![0]);
-        assert!(labels.is_empty(), "the delete carries no labels");
+        assert_eq!(labels.as_slice(), []);
     }
 
     #[test]

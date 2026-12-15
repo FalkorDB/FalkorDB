@@ -1,3 +1,5 @@
+import math
+
 from common import *
 from index_utils import *
 
@@ -445,8 +447,18 @@ class testIndexScanFlow():
                ORDER BY score"""
         res = g.query(q)
         actual = res.result_set
-        expected = [['hello world hello', 1.5], ['hello world hello world', 2]]
-        assert expected == actual
+
+        # BM25: both terms are in both documents, so their idf is ln(1 + 0.5 / 2.5)
+        # the documents are of 3 and 4 words, 3.5 on average
+        def score(freqs, length):
+            norm = 1.2 * (0.25 + 0.75 * length / 3.5)
+            return math.log(1.2) * sum(f * 2.2 / (f + norm) for f in freqs)
+
+        expected = [['hello world hello', score([2, 1], 3)],
+                    ['hello world hello world', score([2, 2], 4)]]
+        assert [row[0] for row in expected] == [row[0] for row in actual]
+        for want, got in zip(expected, actual):
+            assert abs(want[1] - got[1]) < 1e-6
 
     def test16_runtime_index_utilization(self):
         # find all person nodes with age in the range 33-37

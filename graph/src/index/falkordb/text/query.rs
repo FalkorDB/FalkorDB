@@ -2,29 +2,44 @@
 //!
 //! The query arrives in RediSearch syntax, is converted to Lucene syntax
 //! ([`redisearch_syntax`](super::redisearch_syntax)), and parsed by tantivy's grammar into a
-//! [`UserInputAst`]. This module evaluates that tree over the columns' postings. Every
+//! [`UserInputAst`]. This module evaluates that tree over the columns' posting lists. Every
 //! sub-query yields [`Hits`], `(doc, score)` sorted by doc; clauses combine them by merging.
+//!
+//! # Docs
+//!
+//! Each column numbers its own docs ([`super::docs`]). A label with one text column is searched by
+//! that column's numbers, which become entities at the end. With more columns the numbers do not
+//! compare, so postings are turned into entities as they are read ([`Eval::entity_hits`]).
 //!
 //! # Scoring
 //!
-//! RediSearch's TFIDF, which FalkorDB sets as its default scorer (`ext/default.c`): a term
-//! contributes `freq / maxTermFreq · idf` per doc, summed over the terms a doc matches, with
-//! `freq` the weighted frequency and `maxTermFreq` the norm the postings hold
-//! ([`super`]) and `idf = logb(1 + N / df)`: C's `logb`, the binary exponent, so `⌊log2⌋`
-//! (`inverted_index_iterator.c`). `N` is one more than the docs indexed (RediSearch's doc table
-//! size, which starts at 1), `df` the docs holding that term. A
-//! prefix or fuzzy query is the union of the terms it expands to, each with its own idf, and
+//! RediSearch's `BM25STD` (`ext/default.c`): a term a doc matches contributes
+//!
+//! ```text
+//! idf · f · (k1 + 1) / (f + k1 · (1 - b + b · len / avg))    k1 = 1.2, b = 0.75
+//! idf = ln(1 + (N - df + 0.5) / (df + 0.5))
+//! ```
+//!
+//! `f` is how often the term occurs in the doc, each occurrence counting the field's weight, a
+//! stem's a fifth of it, and 1 at least. `len` is the doc's length, its tokens counted the same way,
+//! without stems and codes; `avg` the mean over the docs. `N` is how many docs there are and `df`
+//! how many hold the term. All of them are over every text field of the entity, whichever the query
+//! names. `*` scores as a term of `f = 1` and `idf = 1`, and a negation 0.
+//!
+//! A clause sums its children. A prefix or fuzzy query is the union of the terms it expands to, and
 //! scores a doc as the first of them holding it, as RediSearch's quick union does.
 //!
 //! # Expansion
 //!
 //! A term matches as itself, as its stem (`\x02stem`, and the stem itself when it differs), and
 //! on a phonetic field as its codes: RediSearch's query expansion. An exact phrase (`"a b"`)
-//! does not expand: it matches its words as written, in order and adjacent, which their position
-//! runs show ([`super::POSITIONS`]).
+//! does not expand: it matches its words as written, in order and adjacent, as their positions
+//! show.
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
+use std::ops::Bound;
+use std::rc::Rc;
 use std::sync::OnceLock;
 
 use arcstr::ArcStr;
@@ -32,10 +47,9 @@ use levenshtein_automata::{DFA, Distance, LevenshteinAutomatonBuilder, SINK_STAT
 use tantivy_query_grammar::{Delimiter, Occur, UserInputAst, UserInputLeaf, UserInputLiteral};
 
 use super::super::data_structures::cow_btree::StrRange;
-use super::{
-    ALL_DOCS, DICT, PHONETIC, POSITIONS, STEM, TextIndex, position, position_parts, posting_key,
-    posting_parts, redisearch_syntax,
-};
+use super::docs::{Doc, Docs};
+use super::paged::PAGE;
+use super::{PHONETIC, STEM, TextIndex, key_of, redisearch_syntax};
 
 /// `(doc, score)`, sorted by doc, each doc once.
 pub type Hits = Vec<(u64, f64)>;
@@ -46,7 +60,11 @@ pub struct Column<'a> {
     pub index: &'a TextIndex,
 }
 
-/// Run RediSearch query `query` over `columns`.
+/// Columns of the label, a bit each: it has at most [`super::MAX_TEXT_FIELDS`].
+type Fields = u128;
+
+/// Run RediSearch query `query` over `columns`: the entities it matches and their scores, in no
+/// particular order.
 ///
 /// # Errors
 /// A query that does not parse, or uses what this index does not support.
@@ -71,28 +89,144 @@ pub fn search_lucene(
     }
     let ast = tantivy_query_grammar::parse_query(lucene)
         .map_err(|_| format!("Syntax error: cannot parse '{lucene}'"))?;
-    let eval = Eval {
-        columns,
-        docs: columns.iter().map(|c| c.index.docs()).max().unwrap_or(0),
-        dfs: RefCell::default(),
-        variants: RefCell::default(),
-    };
+    let eval = Eval::new(columns);
     let mut hits = eval.ast(&ast)?.unwrap_or_default();
-    eval.divide_by_slop(&ast, &mut hits);
+    if let [only] = columns {
+        let mut docs = DocReader::new(only.index.docs());
+        for (doc, _) in &mut hits {
+            *doc = docs.get(*doc).entity;
+        }
+    }
     Ok(hits)
 }
 
-struct Eval<'q, 'c> {
-    columns: &'q [Column<'c>],
-    /// `N` of the idf: the docs indexed.
-    docs: u64,
-    /// [`col_df`] by column and key, as scoring, slop and estimates each ask for it.
-    dfs: RefCell<HashMap<(usize, String), usize>>,
-    /// [`TextIndex::variants`] by column and key.
-    variants: RefCell<HashMap<(usize, String), Vec<String>>>,
+/// BM25's constants, `float`s in RediSearch, so that scores come out the same.
+const K1: f32 = 1.2;
+const B: f32 = 0.75;
+
+/// The score a term gives a doc, by the term's frequency there and the doc's length.
+#[derive(Clone, Copy)]
+struct Score {
+    idf: f64,
+    avg_len: f64,
 }
 
-impl Eval<'_, '_> {
+#[allow(
+    clippy::suboptimal_flops,
+    clippy::imprecise_flops,
+    reason = "computed as RediSearch computes it, so that scores are the same"
+)]
+impl Score {
+    /// The score of a term `df` of `docs` docs hold.
+    fn new(
+        docs: f64,
+        df: f64,
+        avg_len: f64,
+    ) -> Self {
+        Self {
+            idf: (1.0 + (docs - df + 0.5) / (df + 0.5)).ln(),
+            avg_len,
+        }
+    }
+
+    fn of(
+        self,
+        freq: u32,
+        len: u32,
+    ) -> f64 {
+        let freq = f64::from(freq);
+        let norm = f64::from(1.0 - B) + f64::from(B * len as f32) / self.avg_len;
+        self.idf * freq * f64::from(K1 + 1.0) / (freq + f64::from(K1) * norm)
+    }
+}
+
+/// Reads docs of one column in order, from page to page.
+struct DocReader<'a> {
+    docs: &'a Docs,
+    number: u64,
+    page: Option<&'a [Doc; PAGE]>,
+}
+
+impl<'a> DocReader<'a> {
+    fn new(docs: &'a Docs) -> Self {
+        Self {
+            docs,
+            number: 0,
+            page: docs.page(0),
+        }
+    }
+
+    /// Doc `id`, all zeros if it is dead.
+    fn get(
+        &mut self,
+        id: u64,
+    ) -> Doc {
+        let number = id / PAGE as u64;
+        if number != self.number {
+            self.number = number;
+            self.page = self.docs.page(id);
+        }
+        self.page
+            .map_or_else(Doc::default, |page| page[id as usize % PAGE])
+    }
+}
+
+/// A term with this many times more postings than there are docs to look at is sought at those docs
+/// rather than read whole.
+const PROBE_RATIO: usize = 8;
+
+/// [`PROBE_RATIO`] over several fields, where reading a posting costs more: its entity has to be
+/// put in order, and the lengths of its other fields looked up.
+const PROBE_RATIO_OF_FIELDS: usize = 4;
+
+/// A term's hits by entity, with the fields each was found in.
+type EntityHits = Rc<Vec<(u64, f64, Fields)>>;
+
+struct Eval<'q, 'c> {
+    columns: &'q [Column<'c>],
+    /// The docs there are.
+    docs: u64,
+    avg_len: f64,
+    /// [`Self::entity_hits`] by term: a query may name one several times.
+    entity_hits: RefCell<HashMap<String, EntityHits>>,
+    /// [`Self::entities_with`] by term.
+    entities_with: RefCell<HashMap<String, usize>>,
+}
+
+impl<'q, 'c> Eval<'q, 'c> {
+    fn new(columns: &'q [Column<'c>]) -> Self {
+        // An entity counts once however many of the fields it has. Which have only some is not
+        // known without reading them all, so this takes the field most have.
+        let docs = columns.iter().map(|c| c.index.docs().live()).max();
+        let docs = docs.unwrap_or(0);
+        let total: u64 = columns.iter().map(|c| c.index.docs().total_len()).sum();
+        Self {
+            columns,
+            docs,
+            avg_len: total as f64 / docs.max(1) as f64,
+            entity_hits: RefCell::default(),
+            entities_with: RefCell::default(),
+        }
+    }
+
+    /// The column, when it is the only one: hits are then by its doc numbers.
+    const fn only(&self) -> Option<&'c TextIndex> {
+        match self.columns {
+            [only] => Some(only.index),
+            _ => None,
+        }
+    }
+
+    /// The score of a term `df` docs hold. `df` counts dead docs not yet cleaned away, so it can
+    /// be past the docs there are, which RediSearch caps the same way.
+    fn score(
+        &self,
+        df: usize,
+    ) -> Score {
+        let df = df as f64;
+        Score::new((self.docs as f64).max(df), df, self.avg_len)
+    }
+
     /// `None` when the sub-query constrains nothing (it was only stop words), so its clause
     /// drops it, as RediSearch drops stop words from a query.
     fn ast(
@@ -122,16 +256,15 @@ impl Eval<'_, '_> {
         let (mut must, mut should, mut not) = (Vec::new(), Vec::new(), Vec::new());
         // One-term children, read last: a frequent term is then probed at the docs the rest left,
         // not read whole.
-        let (mut must_terms, mut should_terms) = (Vec::new(), Vec::new());
+        let (mut must_terms, mut should_terms, mut not_terms) =
+            (Vec::new(), Vec::new(), Vec::new());
         for (occur, sub) in clauses {
             let occur = occur.unwrap_or(Occur::Should);
-            if occur != Occur::MustNot
-                && let Some(t) = self.term_child(sub)
-            {
-                if occur == Occur::Must {
-                    must_terms.push(t);
-                } else {
-                    should_terms.push(t);
+            if let Some(t) = self.term_child(sub) {
+                match occur {
+                    Occur::Must => must_terms.push(t),
+                    Occur::Should => should_terms.push(t),
+                    Occur::MustNot => not_terms.push(t),
                 }
                 continue;
             }
@@ -144,25 +277,21 @@ impl Eval<'_, '_> {
                 Occur::MustNot => not.push(hits),
             }
         }
-        if must.is_empty()
-            && must_terms.is_empty()
-            && should.is_empty()
-            && should_terms.is_empty()
-            && not.is_empty()
-        {
+        let no_must = must.is_empty() && must_terms.is_empty();
+        let no_should = should.is_empty() && should_terms.is_empty();
+        if no_must && no_should && not.is_empty() && not_terms.is_empty() {
             return Ok(None);
         }
-        let mut base = if must.is_empty() && must_terms.is_empty() {
-            should.extend(
-                should_terms
-                    .iter()
-                    .map(|t| self.term_keys(&t.cols, &t.keys)),
-            );
-            if should.is_empty() {
-                self.all()
-            } else {
-                union_all(should)
+        let mut base = if no_must && no_should {
+            // Only negations, which score nothing.
+            let mut all = self.all();
+            for (_, score) in &mut all {
+                *score = 0.0;
             }
+            all
+        } else if no_must {
+            should.extend(should_terms.iter().map(|t| self.term_hits(t)));
+            union_all(should)
         } else {
             must.sort_by_key(Vec::len);
             must_terms.sort_by_key(|t| t.size);
@@ -170,10 +299,7 @@ impl Eval<'_, '_> {
             // Start from the smallest: a materialized child, or a term that holds fewer.
             let mut base = match (must.first(), terms.peek()) {
                 (Some(m), Some(t)) if t.size >= m.len() => None,
-                (_, Some(_)) => {
-                    let t = terms.next().expect("peeked");
-                    Some(self.term_keys(&t.cols, &t.keys))
-                }
+                (_, Some(_)) => terms.next().map(|t| self.term_hits(&t)),
                 _ => None,
             };
             for m in must {
@@ -199,6 +325,9 @@ impl Eval<'_, '_> {
         for n in &not {
             base = difference(&base, n);
         }
+        for t in &not_terms {
+            base = difference(&base, &self.term_at(t, &base));
+        }
         Ok(Some(base))
     }
 
@@ -207,7 +336,7 @@ impl Eval<'_, '_> {
     fn term_child(
         &self,
         ast: &UserInputAst,
-    ) -> Option<TermChild<'_>> {
+    ) -> Option<TermChild> {
         let UserInputAst::Leaf(leaf) = ast else {
             return None;
         };
@@ -217,9 +346,11 @@ impl Eval<'_, '_> {
         if prefix_of(lit).is_some() || fuzzy_of(lit).is_some() {
             return None;
         }
-        let cols = self.columns_for(lit.field_name.as_ref());
-        let first = cols.first()?;
-        let mut tokens = first.index.config().analyzer.tokens(&lit.phrase);
+        let fields = self.fields(lit.field_name.as_ref());
+        if fields == 0 {
+            return None;
+        }
+        let mut tokens = self.columns[0].index.config().analyzer.tokens(&lit.phrase);
         if tokens.len() != 1 {
             return None;
         }
@@ -227,451 +358,120 @@ impl Eval<'_, '_> {
         let keys = if lit.delimiter == Delimiter::DoubleQuotes {
             vec![token]
         } else {
-            self.expansion(&cols, &token)
+            self.expansion(fields, &token)
         };
-        let size = keys.iter().map(|k| self.df(&cols, k)).sum();
-        Some(TermChild { cols, keys, size })
+        let size = keys.iter().map(|k| self.size(fields, k)).sum();
+        Some(TermChild { fields, keys, size })
     }
 
-    /// Term child `t`'s hits among `base`'s docs, or beyond them: when `t` holds many more
-    /// postings than `base` has docs (a frequent term beside a rare one), they are sought at
-    /// `base`'s docs, as RediSearch's intersection skips through the longer list, and read whole
-    /// otherwise.
+    /// Every hit of term child `t`.
+    fn term_hits(
+        &self,
+        t: &TermChild,
+    ) -> Hits {
+        self.keys(t.fields, &t.keys)
+    }
+
+    /// Term child `t`'s hits among `base`'s docs, or beyond them ([`Self::key_at`]).
     fn term_at(
         &self,
-        t: &TermChild<'_>,
+        t: &TermChild,
         base: &Hits,
     ) -> Hits {
-        const PROBE_RATIO: usize = 8;
         if base.is_empty() {
             return Vec::new();
         }
-        if t.size > base.len() * PROBE_RATIO {
-            let within: Vec<u64> = base.iter().map(|&(d, _)| d).collect();
-            self.term_keys_within(&t.cols, &t.keys, &within)
-        } else {
-            self.term_keys(&t.cols, &t.keys)
-        }
-    }
-
-    /// Divide each hit's score by RediSearch's *slop* (`IndexResult_MinOffsetDelta`, applied by
-    /// its TFIDF scorer): how far apart, in the doc, the nearest positions of the root result's
-    /// consecutive children lie. The root has children when it is a clause, or one term that
-    /// expands (a union of the term, its codes, `+stem` and stem, in that order, each its own
-    /// child). A child's positions are those of the keys it reads ([`Self::offset_sources`]),
-    /// a stem's or code's being those of the terms indexed under it.
-    fn divide_by_slop(
-        &self,
-        ast: &UserInputAst,
-        hits: &mut Hits,
-    ) {
-        let mut ast = ast;
-        while let UserInputAst::Boost(inner, _) = ast {
-            ast = inner;
-        }
-        let (children, intersection): (Vec<Option<Vec<Source<'_>>>>, bool) = match ast {
-            UserInputAst::Clause(clauses) => {
-                // The children the clause kept, as `clause` keeps them.
-                let mut kept: Vec<(Occur, Vec<Source<'_>>, &UserInputAst)> = clauses
-                    .iter()
-                    .filter_map(|(occur, sub)| {
-                        Some((
-                            occur.unwrap_or(Occur::Should),
-                            self.offset_sources(sub)?,
-                            sub,
-                        ))
-                    })
-                    .collect();
-                // An intersection's result holds all its children (a missing optional one or a
-                // negated one as a virtual result without offsets); a union's only those holding
-                // the doc.
-                let intersection = kept.iter().any(|(o, ..)| *o == Occur::Must);
-                // An intersection orders its children by their estimates, fewest docs first
-                // (`NewIntersectionIterator`), and the slop pairs them in that order. Two
-                // children are one pair either way.
-                if intersection && kept.len() > 2 {
-                    let mut est: Vec<(f64, (Occur, Vec<Source<'_>>, &UserInputAst))> = kept
-                        .into_iter()
-                        .map(|child| {
-                            let e = if child.0 == Occur::Must {
-                                self.estimate(child.2)
-                            } else {
-                                self.docs as f64
-                            };
-                            (e, child)
-                        })
-                        .collect();
-                    est.sort_by(|a, b| a.0.total_cmp(&b.0));
-                    kept = est.into_iter().map(|(_, child)| child).collect();
-                }
-                let children = kept
-                    .into_iter()
-                    .map(|(o, sources, _)| (o != Occur::MustNot).then_some(sources))
-                    .collect();
-                (children, intersection)
-            }
-            UserInputAst::Leaf(leaf) => {
-                let Some(keys) = self.expanded_term(leaf) else {
-                    return;
-                };
-                let (cols, keys) = keys;
-                let keys: Vec<String> =
-                    keys.into_iter().filter(|k| self.df(&cols, k) > 0).collect();
-                if keys.len() < 2 {
-                    return;
-                }
-                // Two keys standing for the same terms (`became` and its `+becam`, indexed from
-                // it alone) are at the same positions in every doc: a slop of 1.
-                let words = |k: &str| -> BTreeSet<(usize, String)> {
-                    self.words_in(&cols, k)
-                        .into_iter()
-                        .map(|(i, w)| (std::ptr::from_ref(i) as usize, w))
-                        .collect()
-                };
-                if keys.len() == 2 && words(&keys[0]) == words(&keys[1]) {
-                    return;
-                }
-                let children = keys
-                    .into_iter()
-                    .map(|k| {
-                        Some(vec![Source {
-                            cols: cols.clone(),
-                            keys: vec![k],
-                            first_only: false,
-                        }])
-                    })
-                    .collect();
-                (children, false)
-            }
-            UserInputAst::Boost(..) => unreachable!("boosts are unwrapped above"),
-        };
-        if children.len() < 2 {
-            return;
-        }
-        // Opened at the first doc that needs positions.
-        let mut runs: Option<Vec<ChildRuns>> = None;
-        let presence = if intersection {
-            None
-        } else {
-            self.presence(&children, hits)
-        };
-        let mut offsets: Vec<Vec<u32>> = vec![Vec::new(); children.len()];
-        let mut scratch = Vec::new();
-        for (i, (doc, score)) in hits.iter_mut().enumerate() {
-            if let Some((child_terms, doc_terms)) = &presence {
-                let held = doc_terms[i];
-                let holders = child_terms.iter().filter(|&&c| c & held != 0).count();
-                if holders < 2 {
-                    continue;
-                }
-                // One term at the root of all its children: the same positions, 0 apart.
-                if held.is_power_of_two() {
-                    *score /= f64::from(u32::try_from(holders - 1).unwrap_or(u32::MAX).max(1));
-                    continue;
-                }
-            }
-            let runs = runs.get_or_insert_with(|| {
-                children
-                    .iter()
-                    .map(|sources| ChildRuns::new(self, sources.as_deref().unwrap_or_default()))
-                    .collect()
-            });
-            for (child, out) in runs.iter_mut().zip(&mut offsets) {
-                child.offsets(*doc, out, &mut scratch);
-            }
-            let with: Vec<&[u32]> = offsets
+        union_all(
+            t.keys
                 .iter()
-                .filter(|o| !o.is_empty())
-                .map(Vec::as_slice)
-                .collect();
-            let num = if intersection {
-                children.len()
-            } else {
-                with.len()
-            };
-            let slop = min_offset_delta(&with, num);
-            if slop > 1 {
-                *score /= f64::from(slop);
-            }
-        }
+                .map(|key| self.key_at(t.fields, key, base))
+                .collect(),
+        )
     }
 
-    /// For a union's children, which terms (whose positions their keys' are, [`Self::words_in`]) each
-    /// child stands for and each of `hits` holds, as bit sets, read from the terms' postings: a
-    /// doc one child holds needs no slop, nor positions to find it, and a doc holding one term
-    /// has all its children at the same positions. `None` where that would cost more than
-    /// reading positions: a child that is a prefix or fuzzy term, or more than 64 terms.
-    fn presence(
+    /// The docs of `base` holding term `key` in `fields`, or beyond them: when the term has many
+    /// more postings than `base` has docs (a frequent term beside a rare one), they are sought at
+    /// `base`'s docs, as RediSearch's intersection skips through the longer list, and read whole
+    /// otherwise.
+    fn key_at(
         &self,
-        children: &[Option<Vec<Source<'_>>>],
-        hits: &Hits,
-    ) -> Option<(Vec<u64>, Vec<u64>)> {
-        const MAX_TERMS: usize = 64;
-        let mut terms: Vec<(&TextIndex, String)> = Vec::new();
-        let mut ids: HashMap<(usize, String), u32> = HashMap::new();
-        let mut child_terms = Vec::with_capacity(children.len());
-        for sources in children {
-            let mut mask = 0u64;
-            for source in sources.as_deref()? {
-                if source.first_only {
-                    return None;
-                }
-                for key in &source.keys {
-                    for (index, word) in self.words_in(&source.cols, key) {
-                        let at = (std::ptr::from_ref(index) as usize, word);
-                        let id = if let Some(&id) = ids.get(&at) {
-                            id
-                        } else {
-                            if terms.len() == MAX_TERMS {
-                                return None;
-                            }
-                            let id = u32::try_from(terms.len()).expect("at most 64");
-                            terms.push((index, at.1.clone()));
-                            ids.insert(at, id);
-                            id
-                        };
-                        mask |= 1 << id;
-                    }
-                }
+        fields: Fields,
+        key: &str,
+        base: &Hits,
+    ) -> Hits {
+        let size = self.size(fields, key);
+        match self.only() {
+            Some(index) if size > base.len() * PROBE_RATIO => self.doc_hits_at(index, key, base),
+            None if size > base.len() * PROBE_RATIO_OF_FIELDS => {
+                self.entity_hits_at(fields, key, base.iter().map(|&(entity, _)| entity))
             }
-            child_terms.push(mask);
-        }
-        let mut doc_terms = vec![0u64; hits.len()];
-        let disjoint = child_terms
-            .iter()
-            .enumerate()
-            .all(|(i, a)| child_terms[i + 1..].iter().all(|b| a & b == 0));
-        if disjoint && children.len() <= MAX_TERMS {
-            // No term is two children's: a doc two children hold holds two terms, so which
-            // children hold it is all there is to know, and their own keys' postings say.
-            for (bit, sources) in children.iter().enumerate() {
-                for source in sources.as_deref().unwrap_or_default() {
-                    for key in &source.keys {
-                        for c in &source.cols {
-                            if self.col_df(c.index, key) > 0 {
-                                mark(c.index, key, hits, &mut doc_terms, bit);
-                            }
-                        }
-                    }
-                }
-            }
-            let child_terms = (0..children.len()).map(|bit| 1 << bit).collect();
-            return Some((child_terms, doc_terms));
-        }
-        for (bit, (index, word)) in terms.iter().enumerate() {
-            mark(index, word, hits, &mut doc_terms, bit);
-        }
-        Some((child_terms, doc_terms))
-    }
-
-    /// RediSearch's estimate of the docs `ast`'s iterator yields (`NumEstimated`, scaled by
-    /// `iteratorFactor`), by which an intersection orders its children: a term's docs, a union's
-    /// (an expansion's, a prefix's, a fuzzy term's) sum, an intersection's (a phrase's) least over
-    /// its children divided by how many there are, and a negated or optional child's every doc.
-    fn estimate(
-        &self,
-        ast: &UserInputAst,
-    ) -> f64 {
-        let all = self.docs as f64;
-        let intersection = |ests: Vec<f64>| {
-            let n = ests.len().max(1) as f64;
-            ests.into_iter().fold(f64::INFINITY, f64::min) / n
-        };
-        match ast {
-            UserInputAst::Boost(inner, _) => self.estimate(inner),
-            UserInputAst::Clause(clauses) => {
-                let must = clauses.iter().any(|(o, _)| *o == Some(Occur::Must));
-                let ests = clauses.iter().map(|(o, sub)| match o {
-                    Some(Occur::MustNot) => all,
-                    Some(Occur::Should) | None if must => all,
-                    _ => self.estimate(sub),
-                });
-                if must {
-                    intersection(ests.collect())
-                } else {
-                    ests.sum()
-                }
-            }
-            UserInputAst::Leaf(leaf) => {
-                let UserInputLeaf::Literal(lit) = &**leaf else {
-                    return all;
-                };
-                let cols = self.columns_for(lit.field_name.as_ref());
-                if cols.is_empty() {
-                    return 0.0;
-                }
-                let sum =
-                    |keys: &[String]| keys.iter().map(|k| self.df(&cols, k) as f64).sum::<f64>();
-                if let Some(prefix) = prefix_of(lit) {
-                    return sum(&prefix_terms(&cols, &prefix.to_lowercase()));
-                }
-                if let Some((term, distance)) = fuzzy_of(lit) {
-                    return sum(&self.fuzzy_keys(&cols, &term.to_lowercase(), distance));
-                }
-                let tokens = cols[0].index.config().analyzer.tokens(&lit.phrase);
-                let ests: Vec<f64> = if lit.delimiter == Delimiter::DoubleQuotes {
-                    tokens.iter().map(|t| self.df(&cols, t) as f64).collect()
-                } else {
-                    tokens
-                        .iter()
-                        .map(|t| sum(&self.expansion(&cols, t)))
-                        .collect()
-                };
-                if ests.len() == 1 {
-                    ests[0]
-                } else {
-                    intersection(ests)
-                }
-            }
+            _ => self.key(fields, key),
         }
     }
 
-    /// The columns and keys of a root that is one unquoted term expanding to more than itself:
-    /// RediSearch's union of the expansion.
-    fn expanded_term(
-        &self,
-        leaf: &UserInputLeaf,
-    ) -> Option<(Vec<&Column<'_>>, Vec<String>)> {
-        let UserInputLeaf::Literal(lit) = leaf else {
-            return None;
-        };
-        if lit.delimiter == Delimiter::DoubleQuotes
-            || prefix_of(lit).is_some()
-            || fuzzy_of(lit).is_some()
-        {
-            return None;
-        }
-        let cols = self.columns_for(lit.field_name.as_ref());
-        let mut tokens = cols.first()?.index.config().analyzer.tokens(&lit.phrase);
-        if tokens.len() != 1 {
-            return None;
-        }
-        let keys = self.expansion(&cols, &tokens.pop().expect("one token"));
-        (keys.len() > 1).then_some((cols, keys))
-    }
-
-    /// Where `ast`'s result finds its positions in a doc, as RediSearch's offset iterator over
-    /// that result reads them: a term's expansion (its stems' and codes' positions being their
-    /// terms'), a phrase's words, the terms a prefix or fuzzy term expands to (of which
-    /// RediSearch's quick union keeps the first holding the doc), a clause's children's but its
-    /// negated ones'. Empty for `*`; `None` where [`Self::ast`] gives `None`.
-    fn offset_sources(
-        &self,
-        ast: &UserInputAst,
-    ) -> Option<Vec<Source<'_>>> {
-        match ast {
-            UserInputAst::Boost(inner, _) => self.offset_sources(inner),
-            UserInputAst::Clause(clauses) => {
-                let mut kept = false;
-                let mut sources = Vec::new();
-                for (occur, sub) in clauses {
-                    let Some(s) = self.offset_sources(sub) else {
-                        continue;
-                    };
-                    kept = true;
-                    if *occur != Some(Occur::MustNot) {
-                        sources.extend(s);
-                    }
-                }
-                kept.then_some(sources)
-            }
-            UserInputAst::Leaf(leaf) => {
-                let UserInputLeaf::Literal(lit) = &**leaf else {
-                    return Some(Vec::new());
-                };
-                let cols = self.columns_for(lit.field_name.as_ref());
-                if cols.is_empty() {
-                    return Some(Vec::new());
-                }
-                if let Some(prefix) = prefix_of(lit) {
-                    let prefix = prefix.to_lowercase();
-                    if prefix.is_empty() {
-                        return Some(Vec::new());
-                    }
-                    let keys = prefix_terms(&cols, &prefix);
-                    return Some(vec![Source {
-                        cols,
-                        keys,
-                        first_only: true,
-                    }]);
-                }
-                if let Some((term, distance)) = fuzzy_of(lit) {
-                    let keys = self.fuzzy_keys(&cols, &term.to_lowercase(), distance);
-                    return Some(vec![Source {
-                        cols,
-                        keys,
-                        first_only: true,
-                    }]);
-                }
-                let tokens = cols[0].index.config().analyzer.tokens(&lit.phrase);
-                if tokens.is_empty() {
-                    return None;
-                }
-                let keys = if lit.delimiter == Delimiter::DoubleQuotes {
-                    tokens
-                } else {
-                    tokens
-                        .iter()
-                        .flat_map(|t| self.expansion(&cols, t))
-                        .collect()
-                };
-                Some(vec![Source {
-                    cols,
-                    keys,
-                    first_only: false,
-                }])
-            }
-        }
-    }
-
-    fn columns_for(
+    /// The columns `field` names: all of them for `None`.
+    fn fields(
         &self,
         field: Option<&String>,
-    ) -> Vec<&Column<'_>> {
+    ) -> Fields {
         self.columns
             .iter()
-            .filter(|c| field.is_none_or(|f| c.attr.as_str() == f))
-            .collect()
+            .enumerate()
+            .filter(|(_, c)| field.is_none_or(|f| c.attr.as_str() == f))
+            .fold(0, |fields, (i, _)| fields | 1 << i)
+    }
+
+    fn columns_of(
+        &self,
+        fields: Fields,
+    ) -> impl Iterator<Item = &Column<'c>> {
+        self.columns
+            .iter()
+            .enumerate()
+            .filter(move |(i, _)| fields & 1 << i != 0)
+            .map(|(_, c)| c)
     }
 
     fn literal(
         &self,
         lit: &UserInputLiteral,
     ) -> Option<Hits> {
-        let cols = self.columns_for(lit.field_name.as_ref());
-        if cols.is_empty() {
+        let fields = self.fields(lit.field_name.as_ref());
+        if fields == 0 {
             return Some(Vec::new());
         }
-        let analyzer = &cols[0].index.config().analyzer;
         if let Some(prefix) = prefix_of(lit) {
             let prefix = prefix.to_lowercase();
             if prefix.is_empty() {
                 return Some(self.all());
             }
-            return Some(self.prefix(&cols, &prefix));
+            let mut terms = BTreeSet::new();
+            for c in self.columns_of(fields) {
+                prefix_terms(c.index, &prefix, &mut terms);
+            }
+            return Some(self.first_of(fields, &terms));
         }
         if let Some((term, distance)) = fuzzy_of(lit) {
-            return Some(self.fuzzy(&cols, &term.to_lowercase(), distance));
+            let mut terms = BTreeSet::new();
+            for c in self.columns_of(fields) {
+                fuzzy_terms(c.index, &term.to_lowercase(), distance, &mut terms);
+            }
+            return Some(self.first_of(fields, &terms));
         }
-        let tokens = analyzer.tokens(&lit.phrase);
+        let tokens = self.columns[0].index.config().analyzer.tokens(&lit.phrase);
         if tokens.is_empty() {
             return None;
         }
         if lit.delimiter == Delimiter::DoubleQuotes {
             if tokens.len() == 1 {
-                return Some(self.term_keys(&cols, &[tokens[0].clone()]));
+                return Some(self.keys(fields, &tokens));
             }
-            return Some(self.phrase(&cols, &tokens));
+            return Some(self.phrase(fields, &tokens));
         }
-        let mut hits: Option<Hits> = None;
-        for token in &tokens {
-            let h = self.term_keys(&cols, &self.expansion(&cols, token));
-            hits = Some(match hits {
-                None => h,
-                Some(prev) => intersect(&prev, &h),
-            });
-        }
-        hits
+        tokens
+            .iter()
+            .map(|token| self.keys(fields, &self.expansion(fields, token)))
+            .reduce(|a, b| intersect(&a, &b))
     }
 
     /// The keys a query term expands to, in the order RediSearch's default expander adds them
@@ -679,12 +479,12 @@ impl Eval<'_, '_> {
     /// stem when it differs.
     fn expansion(
         &self,
-        cols: &[&Column<'_>],
+        fields: Fields,
         token: &str,
     ) -> Vec<String> {
-        let analyzer = &cols[0].index.config().analyzer;
+        let analyzer = &self.columns[0].index.config().analyzer;
         let mut keys = vec![token.to_owned()];
-        if cols.iter().any(|c| c.index.config().phonetic) {
+        if self.columns_of(fields).any(|c| c.index.config().phonetic) {
             for code in analyzer.phonetic_codes(token) {
                 keys.push(format!("{PHONETIC}{code}"));
             }
@@ -698,327 +498,459 @@ impl Eval<'_, '_> {
         keys
     }
 
-    /// The union of the postings of `keys` (namespaced terms), each scored with its own idf.
-    fn term_keys(
+    /// How many postings term `key` has in `fields`.
+    fn size(
         &self,
-        cols: &[&Column<'_>],
-        keys: &[String],
-    ) -> Hits {
-        union_all(self.term_lists(cols, keys))
-    }
-
-    /// The postings of each of `keys`, scored with its own idf.
-    fn term_lists(
-        &self,
-        cols: &[&Column<'_>],
-        keys: &[String],
-    ) -> Vec<Hits> {
-        keys.iter()
-            .map(|key| {
-                let per_col = cols
-                    .iter()
-                    .map(|c| {
-                        let hits = postings(c.index, &ArcStr::from(key.as_str()));
-                        // The postings counted: slop and estimates ask again.
-                        let id = (std::ptr::from_ref(c.index) as usize, key.clone());
-                        self.dfs.borrow_mut().insert(id, hits.len());
-                        hits
-                    })
-                    .collect();
-                self.scored(union_all(per_col))
-            })
-            .collect()
-    }
-
-    /// [`Self::term_keys`] at the docs of `within` (sorted) only: each key's postings are sought
-    /// there, and its idf counts the postings it holds without reading them ([`df`]).
-    fn term_keys_within(
-        &self,
-        cols: &[&Column<'_>],
-        keys: &[String],
-        within: &[u64],
-    ) -> Hits {
-        let lists: Vec<Hits> = keys
-            .iter()
-            .filter_map(|key| {
-                let n = self.df(cols, key);
-                if n == 0 {
-                    return None;
-                }
-                let idf = self.idf(n);
-                let per_col = cols
-                    .iter()
-                    .map(|c| {
-                        let mut run = Run::new(c.index, key.clone());
-                        let mut out = Vec::new();
-                        for &d in within {
-                            run.skip_to(d);
-                            if let Some(p) = run.next.filter(|&p| posting_parts(p).0 == d) {
-                                out.push(contribution(p));
-                            }
-                        }
-                        out
-                    })
-                    .collect();
-                let mut hits = union_all(per_col);
-                for (_, s) in &mut hits {
-                    *s *= idf;
-                }
-                Some(hits)
-            })
-            .collect();
-        union_all(lists)
-    }
-
-    /// How many postings `key` holds over `cols`: the docs holding it, for a column; a doc in two
-    /// columns counts twice.
-    fn df(
-        &self,
-        cols: &[&Column<'_>],
+        fields: Fields,
         key: &str,
     ) -> usize {
-        cols.iter().map(|c| self.col_df(c.index, key)).sum()
+        self.columns_of(fields)
+            .filter_map(|c| c.index.postings(key))
+            .map(super::postings::PostingList::len)
+            .sum()
     }
 
-    /// The `(column, term)` pairs whose positions are `key`'s, in the columns of `cols` holding
-    /// it: the term itself, or a stem's or code's variants ([`TextIndex::variants`]).
-    fn words_in<'i>(
+    /// The docs holding any of `keys` in `fields`, the scores of those they hold summed.
+    fn keys(
         &self,
-        cols: &[&'i Column<'_>],
-        key: &str,
-    ) -> Vec<(&'i TextIndex, String)> {
-        let derived = key.starts_with([STEM, PHONETIC]);
-        let mut out = Vec::new();
-        for c in cols {
-            if self.col_df(c.index, key) == 0 {
-                continue;
-            }
-            if derived {
-                let id = (std::ptr::from_ref(c.index) as usize, key.to_owned());
-                let cached = self.variants.borrow().get(&id).cloned();
-                let words = cached.unwrap_or_else(|| {
-                    let words = c.index.variants(key);
-                    self.variants.borrow_mut().insert(id, words.clone());
-                    words
-                });
-                out.extend(words.into_iter().map(|w| (c.index, w)));
-            } else {
-                out.push((c.index, key.to_owned()));
-            }
-        }
-        out
-    }
-
-    /// [`col_df`], counted once per query.
-    fn col_df(
-        &self,
-        index: &TextIndex,
-        key: &str,
-    ) -> usize {
-        let id = std::ptr::from_ref(index) as usize;
-        if let Some(&n) = self.dfs.borrow().get(&(id, key.to_owned())) {
-            return n;
-        }
-        let n = col_df(index, key);
-        self.dfs.borrow_mut().insert((id, key.to_owned()), n);
-        n
-    }
-
-    /// RediSearch's idf of a term `df` docs hold: `logb(1 + N / df)`, with `N` its doc table's
-    /// size, which counts one more than the docs it holds (it starts at 1).
-    fn idf(
-        &self,
-        df: usize,
-    ) -> f64 {
-        ((1.0 + (self.docs + 1) as f64 / df as f64).log2()).floor()
-    }
-
-    /// Multiply contributions by the idf of the term they are postings of.
-    fn scored(
-        &self,
-        mut hits: Hits,
+        fields: Fields,
+        keys: &[String],
     ) -> Hits {
-        if hits.is_empty() {
-            return hits;
-        }
-        let idf = self.idf(hits.len());
-        for (_, s) in &mut hits {
-            *s *= idf;
-        }
-        hits
+        union_all(keys.iter().map(|key| self.key(fields, key)).collect())
     }
 
-    /// The terms of `cols` that `visit` takes, walking each column's terms from `from` on; each
-    /// term scored as itself, with its own idf, and a doc as the first term holding it
-    /// ([`union_first`]).
-    fn walk(
+    /// The docs holding any of the dictionary's `terms` in `fields`, each scored as the first that
+    /// it holds ([`union_first`]).
+    fn first_of(
         &self,
-        cols: &[&Column<'_>],
-        from: &str,
-        mut visit: impl FnMut(&str) -> Visit,
+        fields: Fields,
+        terms: &BTreeSet<(String, u64)>,
     ) -> Hits {
-        let mut terms: std::collections::BTreeMap<String, Vec<Hits>> =
-            std::collections::BTreeMap::new();
-        for col in cols {
-            walk_terms(col.index, from, &mut visit, |term, hits| {
-                terms.entry(term.to_owned()).or_default().push(hits);
-            });
-        }
         union_first(
             terms
-                .into_values()
-                .map(|lists| self.scored(union_all(lists)))
+                .iter()
+                .map(|(word, kind)| self.key(fields, &key_of(word, *kind)))
                 .collect(),
         )
     }
 
-    /// The terms starting with `prefix`.
-    fn prefix(
+    /// The docs holding term `key` in `fields`.
+    fn key(
         &self,
-        cols: &[&Column<'_>],
-        prefix: &str,
+        fields: Fields,
+        key: &str,
     ) -> Hits {
-        self.walk(cols, prefix, |term| {
-            if term.starts_with(prefix) {
-                Visit::Take
-            } else {
-                Visit::Stop
-            }
-        })
-    }
-
-    /// The terms within Levenshtein distance `max` of `term`, each scored as itself, and a doc as
-    /// the first term holding it ([`union_first`]).
-    fn fuzzy(
-        &self,
-        cols: &[&Column<'_>],
-        term: &str,
-        max: u32,
-    ) -> Hits {
-        union_first(self.term_lists(cols, &self.fuzzy_keys(cols, term, max)))
-    }
-
-    /// The posting keys of the dictionary words within Levenshtein distance `max` of `term`
-    /// (stems and phonetic codes among them), in the dictionary's order.
-    fn fuzzy_keys(
-        &self,
-        cols: &[&Column<'_>],
-        term: &str,
-        max: u32,
-    ) -> Vec<String> {
-        let mut terms = BTreeSet::new();
-        for col in cols {
-            fuzzy_terms(col.index, term, max, &mut terms);
+        if let Some(index) = self.only() {
+            return self.doc_hits(index, key);
         }
-        terms.iter().map(|w| posting_key(w)).collect()
+        // A title's few postings, say, beside the many of the text: read those and look the rest
+        // up by entity.
+        let few = self.size(fields, key);
+        if few * PROBE_RATIO_OF_FIELDS < self.size(Fields::MAX, key) {
+            let mut entities = Vec::with_capacity(few);
+            for c in self.columns_of(fields) {
+                live_entities(c.index, key, &mut entities);
+            }
+            entities.sort_unstable();
+            entities.dedup();
+            return self.entity_hits_at(fields, key, entities.into_iter());
+        }
+        self.entity_hits(key)
+            .iter()
+            .filter(|(.., found)| found & fields != 0)
+            .map(|&(entity, score, _)| (entity, score))
+            .collect()
     }
 
-    /// Docs holding `tokens` adjacent and in order, column by column: the rarest token's docs,
-    /// kept where the tokens' position runs place them one after another, and only then scored
-    /// for the other tokens, whose postings are sought at the docs left.
+    /// The docs of the only column holding term `key`.
+    fn doc_hits(
+        &self,
+        index: &TextIndex,
+        key: &str,
+    ) -> Hits {
+        let Some(list) = index.postings(key) else {
+            return Vec::new();
+        };
+        let (score, weight) = (self.score(list.len()), index.config().weight_of(key));
+        let mut docs = DocReader::new(index.docs());
+        let mut out = Vec::with_capacity(list.len());
+        list.for_each_leaf(|leaf| {
+            leaf.for_each(|id, freq| {
+                let len = docs.get(id).len;
+                if len != 0 {
+                    out.push((id, score.of(freq.saturating_mul(weight), len)));
+                }
+            });
+        });
+        out
+    }
+
+    /// [`Self::doc_hits`] among the docs of `base` only, which are sought in the list.
+    fn doc_hits_at(
+        &self,
+        index: &TextIndex,
+        key: &str,
+        base: &Hits,
+    ) -> Hits {
+        let Some(list) = index.postings(key) else {
+            return Vec::new();
+        };
+        let (score, weight) = (self.score(list.len()), index.config().weight_of(key));
+        let mut docs = DocReader::new(index.docs());
+        let mut seeker = list.seeker();
+        base.iter()
+            .filter_map(|&(id, _)| {
+                let (leaf, at) = seeker.seek(id)?;
+                // A doc of `base` is alive.
+                let freq = leaf.freq(at).saturating_mul(weight);
+                Some((id, score.of(freq, docs.get(id).len)))
+            })
+            .collect()
+    }
+
+    /// The entities holding term `key` in any column, and in which.
+    fn entity_hits(
+        &self,
+        key: &str,
+    ) -> EntityHits {
+        if let Some(hits) = self.entity_hits.borrow().get(key) {
+            return Rc::clone(hits);
+        }
+        let longest = self.longest(key);
+        let mut dead = 0;
+        // `(entity, frequency, length in this field, fields)`
+        let mut found: Vec<(u64, u32, u32, Fields)> =
+            Vec::with_capacity(self.size(Fields::MAX, key));
+        for (i, c) in self.columns.iter().enumerate() {
+            let Some(list) = c.index.postings(key) else {
+                continue;
+            };
+            let weight = c.index.config().weight_of(key);
+            let mut docs = DocReader::new(c.index.docs());
+            list.for_each_leaf(|leaf| {
+                leaf.for_each(|id, freq| {
+                    let doc = docs.get(id);
+                    if doc.len != 0 {
+                        found.push((doc.entity, freq.saturating_mul(weight), doc.len, 1 << i));
+                    } else if longest == Some(i) {
+                        dead += 1;
+                    }
+                });
+            });
+        }
+        // Entities are mostly written in order: runs this merges.
+        found.sort_by_key(|&(entity, ..)| entity);
+        found.dedup_by(|b, a| {
+            let same = a.0 == b.0;
+            if same {
+                a.1 = a.1.saturating_add(b.1);
+                a.2 = a.2.saturating_add(b.2);
+                a.3 |= b.3;
+            }
+            same
+        });
+        // As `entities_with` counts them, so that a term scores the same however it is read.
+        let score = self.score(found.len() + dead);
+        let hits: EntityHits = Rc::new(
+            found
+                .into_iter()
+                .map(|(entity, freq, len, fields)| {
+                    let len = len.saturating_add(self.entity_len(entity, !fields));
+                    (entity, score.of(freq, len), fields)
+                })
+                .collect(),
+        );
+        self.entity_hits
+            .borrow_mut()
+            .insert(key.to_owned(), Rc::clone(&hits));
+        hits
+    }
+
+    /// The column with the most postings of term `key`.
+    fn longest(
+        &self,
+        key: &str,
+    ) -> Option<usize> {
+        (0..self.columns.len())
+            .filter(|&i| self.columns[i].index.postings(key).is_some())
+            .max_by_key(|&i| self.size(1 << i, key))
+    }
+
+    /// How many entities hold term `key` in any column, without reading its longest list: that
+    /// one's length, dead docs and all as for a single column, and the entities of the others that
+    /// are not in it.
+    fn entities_with(
+        &self,
+        key: &str,
+    ) -> usize {
+        if let Some(&n) = self.entities_with.borrow().get(key) {
+            return n;
+        }
+        let n = self.longest(key).map_or(0, |longest| {
+            let mut others = Vec::new();
+            for (_, c) in (0..).zip(self.columns).filter(|&(i, _)| i != longest) {
+                live_entities(c.index, key, &mut others);
+            }
+            others.sort_unstable();
+            others.dedup();
+            let others_len = others.len();
+            let mut others: Vec<(u64, u32)> = others.into_iter().map(|e| (e, 0)).collect();
+            let mut in_both = 0;
+            seek_entities(self.columns[longest].index, key, &mut others, |_, _| {
+                in_both += 1;
+            });
+            self.size(1 << longest, key) + others_len - in_both
+        });
+        self.entities_with.borrow_mut().insert(key.to_owned(), n);
+        n
+    }
+
+    /// [`Self::key`] among `entities` only, which ascend: they are sought in the term's lists. The
+    /// fields asked for come first, and the others are looked at only for what was found there.
+    fn entity_hits_at(
+        &self,
+        fields: Fields,
+        key: &str,
+        entities: impl Iterator<Item = u64>,
+    ) -> Hits {
+        let mut found: Vec<(u64, u32)> = entities.map(|entity| (entity, 0)).collect();
+        for fields in [fields, !fields] {
+            for c in self.columns_of(fields) {
+                let weight = c.index.config().weight_of(key);
+                seek_entities(c.index, key, &mut found, |(_, sum), freq| {
+                    *sum = sum.saturating_add(freq.saturating_mul(weight));
+                });
+            }
+            found.retain(|&(_, freq)| freq > 0);
+            if found.is_empty() {
+                return Vec::new();
+            }
+        }
+        let score = self.score(self.entities_with(key));
+        found
+            .into_iter()
+            .map(|(entity, freq)| {
+                let len = self.entity_len(entity, Fields::MAX);
+                (entity, score.of(freq, len))
+            })
+            .collect()
+    }
+
+    /// The length of `entity`'s texts in `fields`.
+    fn entity_len(
+        &self,
+        entity: u64,
+        fields: Fields,
+    ) -> u32 {
+        self.columns_of(fields)
+            .filter_map(|c| c.index.docs().of(entity))
+            .fold(0, |len, (_, doc)| len.saturating_add(doc.len))
+    }
+
+    /// Docs holding `tokens` adjacent and in order in one of `fields`.
     fn phrase(
         &self,
-        cols: &[&Column<'_>],
+        fields: Fields,
         tokens: &[String],
     ) -> Hits {
-        let mut per_col = Vec::new();
-        for col in cols {
-            let one = vec![*col];
-            let rarest = tokens
+        if let Some(index) = self.only() {
+            let scores: Vec<Score> = tokens
                 .iter()
-                .min_by_key(|t| self.df(&one, t))
-                .expect("a phrase has tokens");
-            let mut hits = self.term_keys(&one, std::slice::from_ref(rarest));
-            if hits.is_empty() {
-                continue;
-            }
-            let mut runs: Vec<Run> = tokens
-                .iter()
-                .map(|t| Run::new(col.index, format!("{POSITIONS}{t}")))
+                .map(|t| self.score(self.size(fields, t)))
                 .collect();
-            let mut at: Vec<Vec<u32>> = vec![Vec::new(); tokens.len()];
-            hits.retain(|&(doc, _)| {
-                for (run, at) in runs.iter_mut().zip(&mut at) {
-                    run.positions_of(doc, at);
-                }
-                at[0].iter().any(|&p| {
-                    at.iter()
-                        .zip(p..)
-                        .skip(1)
-                        .all(|(next, want)| next.binary_search(&want).is_ok())
-                })
+            let weight = index.config().weight_of("");
+            let mut hits = Vec::new();
+            phrase_docs(index, tokens, |id, doc, freqs| {
+                let of = |(s, f): (&Score, &u32)| s.of(f.saturating_mul(weight), doc.len);
+                hits.push((id, scores.iter().zip(freqs).map(of).sum()));
             });
-            if hits.is_empty() {
-                continue;
-            }
-            let within: Vec<u64> = hits.iter().map(|&(d, _)| d).collect();
-            let mut scored_rarest = false;
+            return hits;
+        }
+        let mut hits = Vec::new();
+        for c in self.columns_of(fields) {
+            phrase_docs(c.index, tokens, |_, doc, _| hits.push((doc.entity, 0.0)));
+        }
+        hits.sort_unstable_by_key(|&(entity, _)| entity);
+        hits.dedup_by_key(|&mut (entity, _)| entity);
+        if !hits.is_empty() {
             for t in tokens {
-                // The rarest token is scored already, once, whatever times it repeats.
-                if t == rarest && !scored_rarest {
-                    scored_rarest = true;
-                    continue;
-                }
-                let h = self.term_keys_within(&one, std::slice::from_ref(t), &within);
+                let h = self.key_at(fields, t, &hits);
                 add_scores(&mut hits, &h);
             }
-            per_col.push(hits);
         }
-        union_all(per_col)
+        hits
     }
 
-    /// Every doc of every column, scored `1 / mf` (the highest, so the least, over its columns), as
-    /// RediSearch scores its wildcard.
+    /// Every doc, scored as `*` is.
     fn all(&self) -> Hits {
-        let lo = ArcStr::from(ALL_DOCS);
-        let mut hits: Hits = Vec::new();
-        for col in self.columns {
-            let mut cur = col.index.cursor_from(&lo);
-            while let Some(p) = cur.next() {
-                if cur.current_key() != ALL_DOCS.as_bytes() {
-                    break;
-                }
-                let (id, mf) = position_parts(p);
-                hits.push((id, 1.0 / f64::from(mf.max(1))));
+        let score = Score {
+            idf: 1.0,
+            avg_len: self.avg_len,
+        };
+        let mut hits = Vec::with_capacity(self.docs as usize);
+        if let Some(index) = self.only() {
+            index
+                .docs()
+                .for_each(|id, doc| hits.push((id, score.of(1, doc.len))));
+            return hits;
+        }
+        let mut docs: Vec<(u64, u32)> = Vec::with_capacity(self.docs as usize);
+        for c in self.columns {
+            c.index
+                .docs()
+                .for_each(|_, doc| docs.push((doc.entity, doc.len)));
+        }
+        docs.sort_by_key(|&(entity, _)| entity);
+        docs.dedup_by(|b, a| {
+            let same = a.0 == b.0;
+            if same {
+                a.1 = a.1.saturating_add(b.1);
             }
-        }
-        if self.columns.len() > 1 {
-            hits.sort_unstable_by_key(|&(id, _)| id);
-            hits.dedup_by(|b, a| {
-                let same = a.0 == b.0;
-                if same {
-                    a.1 = a.1.min(b.1);
-                }
-                same
-            });
-        }
+            same
+        });
+        hits.extend(docs.into_iter().map(|(e, len)| (e, score.of(1, len))));
         hits
     }
 }
 
-/// The exact terms of `cols` starting with `prefix`, in order, as their dictionary lists them.
-fn prefix_terms(
-    cols: &[&Column<'_>],
-    prefix: &str,
-) -> Vec<String> {
-    let mut lo = String::with_capacity(prefix.len() + 1);
-    lo.push(DICT);
-    lo.push_str(prefix);
-    let mut terms = BTreeSet::new();
-    for col in cols {
-        let mut cur = col.index.cursor_from(&ArcStr::from(lo.as_str()));
-        while cur.next().is_some() {
-            let Some(term) = cur
-                .current_key()
-                .strip_prefix(DICT.to_string().as_bytes())
-                .filter(|t| t.starts_with(prefix.as_bytes()))
-            else {
-                break;
-            };
-            terms.insert(String::from_utf8(term.to_vec()).expect("a key is UTF-8"));
+/// A one-term child of a clause: the keys it reads, in which columns, and how many postings they
+/// hold.
+struct TermChild {
+    fields: Fields,
+    keys: Vec<String>,
+    size: usize,
+}
+
+/// Add to `out` the entities whose live docs in `index` hold term `key`.
+fn live_entities(
+    index: &TextIndex,
+    key: &str,
+    out: &mut Vec<u64>,
+) {
+    let Some(list) = index.postings(key) else {
+        return;
+    };
+    let mut docs = DocReader::new(index.docs());
+    list.for_each_leaf(|leaf| {
+        leaf.for_each(|id, _| {
+            let doc = docs.get(id);
+            if doc.len != 0 {
+                out.push(doc.entity);
+            }
+        });
+    });
+}
+
+/// Call `visit` with each of `entities` that holds term `key` in `index`, and the term's frequency
+/// there.
+fn seek_entities(
+    index: &TextIndex,
+    key: &str,
+    entities: &mut [(u64, u32)],
+    mut visit: impl FnMut(&mut (u64, u32), u32),
+) {
+    let Some(list) = index.postings(key) else {
+        return;
+    };
+    // By doc number, which a list is ordered by: mostly the entities' order too.
+    let mut docs: Vec<(u64, usize)> = entities
+        .iter()
+        .enumerate()
+        .filter_map(|(at, &(entity, _))| Some((index.docs().number_of(entity)?, at)))
+        .collect();
+    docs.sort_by_key(|&(id, _)| id);
+    let mut seeker = list.seeker();
+    for (id, at) in docs {
+        if let Some((leaf, slot)) = seeker.seek(id) {
+            visit(&mut entities[at], leaf.freq(slot));
         }
     }
-    terms.into_iter().collect()
+}
+
+/// Call `visit` with each live doc of `index` holding `tokens` adjacent and in order, and how often
+/// it holds each: the rarest token's docs, kept where the other tokens have them and then where
+/// their positions follow one another.
+fn phrase_docs(
+    index: &TextIndex,
+    tokens: &[String],
+    mut visit: impl FnMut(u64, Doc, &[u32]),
+) {
+    let Some(lists) = tokens
+        .iter()
+        .map(|t| index.postings(t))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return;
+    };
+    // Rarest first.
+    let mut order: Vec<usize> = (0..tokens.len()).collect();
+    order.sort_by_key(|&i| lists[i].len());
+    let (rarest, others) = order.split_first().expect("a phrase has tokens");
+    let mut seekers: Vec<_> = lists.iter().map(|l| l.seeker()).collect();
+    let mut docs = DocReader::new(index.docs());
+    let mut freqs = vec![0; tokens.len()];
+    let mut at: Vec<Vec<u32>> = vec![Vec::new(); tokens.len()];
+    let mut slots = Vec::with_capacity(tokens.len());
+    lists[*rarest].for_each_leaf(|leaf| {
+        'docs: for i in 0..leaf.len() {
+            let id = leaf.id(i);
+            slots.clear();
+            slots.push((*rarest, leaf, i));
+            for &t in others {
+                let Some((leaf, i)) = seekers[t].seek(id) else {
+                    continue 'docs;
+                };
+                slots.push((t, leaf, i));
+            }
+            let doc = docs.get(id);
+            if doc.len == 0 {
+                continue;
+            }
+            for &(t, leaf, i) in &slots {
+                freqs[t] = leaf.freq(i);
+                leaf.positions(i, &mut at[t]);
+            }
+            let adjacent = at[0].iter().any(|&p| {
+                at.iter()
+                    .zip(p..)
+                    .skip(1)
+                    .all(|(next, want)| next.binary_search(&want).is_ok())
+            });
+            if adjacent {
+                visit(id, doc, &freqs);
+            }
+        }
+    });
+}
+
+/// Add the dictionary's entries of tokens starting with `prefix` to `out`.
+fn prefix_terms(
+    index: &TextIndex,
+    prefix: &str,
+    out: &mut BTreeSet<(String, u64)>,
+) {
+    let mut cur = dictionary_from(index, prefix);
+    while let Some(kind) = cur.next() {
+        let word = cur.current_key();
+        if !word.starts_with(prefix.as_bytes()) {
+            break;
+        }
+        if kind == 0
+            && let Ok(word) = std::str::from_utf8(word)
+        {
+            out.insert((word.to_owned(), kind));
+        }
+    }
+}
+
+/// `index`'s dictionary from `word` on.
+fn dictionary_from(
+    index: &TextIndex,
+    word: &str,
+) -> StrRange {
+    index
+        .dictionary()
+        .range(&Bound::Included(ArcStr::from(word)), Bound::Unbounded)
 }
 
 /// The prefix of a prefix literal: `"ab"*` is the grammar's prefix, and a bare `ab*`, which it
@@ -1031,40 +963,6 @@ fn prefix_of(lit: &UserInputLiteral) -> Option<&str> {
         && lit.phrase.ends_with('*')
         && lit.phrase.matches('*').count() == 1)
         .then(|| lit.phrase.trim_end_matches('*'))
-}
-
-/// RediSearch's `IndexResult_MinOffsetDelta`, the slop its TFIDF divides a score by, over the
-/// sorted positions of the children of a result that have any, in order, of `num` children in
-/// all. Each consecutive pair contributes the square of the least distance found between their
-/// positions — walking both in step and stopping at a distance of 1, as C does — and the slop is
-/// the root of the sum, truncated; `num - 1` when that is 0, and 1 for one child.
-fn min_offset_delta(
-    offsets: &[&[u32]],
-    num: usize,
-) -> u32 {
-    if num <= 1 {
-        return 1;
-    }
-    let mut dist = 0u64;
-    for pair in offsets.windows(2) {
-        let (v1, v2) = (pair[0], pair[1]);
-        let (mut i, mut j) = (0, 0);
-        let mut cd = v1[0].abs_diff(v2[0]);
-        while cd > 1 && i < v1.len() && j < v2.len() {
-            cd = cd.min(v1[i].abs_diff(v2[j]));
-            if v2[j] > v1[i] {
-                i += 1;
-            } else {
-                j += 1;
-            }
-        }
-        dist += u64::from(cd) * u64::from(cd);
-    }
-    if dist > 0 {
-        (dist as f64).sqrt() as u32
-    } else {
-        u32::try_from(num - 1).unwrap_or(u32::MAX)
-    }
 }
 
 /// The term and distance of a fuzzy literal. Tantivy's grammar parses slop only after a quoted
@@ -1234,300 +1132,25 @@ fn add_scores(
     }
 }
 
-/// What a term walk does with the term it is at.
-enum Visit {
-    /// Read its postings.
-    Take,
-    /// End the walk.
-    Stop,
-}
-
-/// One key's run of postings (or positions), read forward entity by entity: an entity far ahead
-/// is sought, not stepped to, since a frequent term's run is long.
-struct Run {
-    cur: StrRange,
-    key: Vec<u8>,
-    /// The next posting not yet passed.
-    next: Option<u64>,
-}
-
-impl Run {
-    fn new(
-        index: &TextIndex,
-        key: String,
-    ) -> Self {
-        let mut run = Self {
-            cur: index.cursor_from(&ArcStr::from(key.as_str())),
-            key: key.into_bytes(),
-            next: None,
-        };
-        run.advance();
-        run
-    }
-
-    fn advance(&mut self) {
-        self.next = self
-            .cur
-            .next()
-            .filter(|_| self.cur.current_key() == self.key);
-    }
-
-    /// Pass the postings of entities below `id`. Entities must be asked for in order.
-    fn skip_to(
-        &mut self,
-        id: u64,
-    ) {
-        const STEPS_BEFORE_SEEK: usize = 8;
-        let mut steps = 0;
-        while let Some(p) = self.next {
-            if posting_parts(p).0 >= id {
-                return;
-            }
-            if steps == STEPS_BEFORE_SEEK {
-                self.cur.seek_tuple(&self.key, position(id, 0));
-                steps = 0;
-            } else {
-                steps += 1;
-            }
-            self.advance();
-        }
-    }
-
-    /// The positions in `doc`, of a position run, into `out`, sorted.
-    fn positions_of(
-        &mut self,
-        doc: u64,
-        out: &mut Vec<u32>,
-    ) {
-        out.clear();
-        self.skip_to(doc);
-        while let Some((id, pos)) = self.next.map(position_parts) {
-            if id != doc {
-                break;
-            }
-            out.push(pos);
-            self.advance();
-        }
-    }
-}
-
-/// A one-term child of a clause: the keys it reads, in which columns, and how many postings they
-/// hold.
-struct TermChild<'c> {
-    cols: Vec<&'c Column<'c>>,
-    keys: Vec<String>,
-    size: usize,
-}
-
-/// Keys a child of a result reads its positions from, in which columns.
-struct Source<'c> {
-    cols: Vec<&'c Column<'c>>,
-    keys: Vec<String>,
-    /// A quick union's (a prefix's or a fuzzy term's): only the first key holding the doc counts.
-    first_only: bool,
-}
-
-/// The position runs one key is read from, over its columns: its own, or for a stem or a code
-/// those of the terms indexed under it ([`TextIndex::variants`]).
-struct KeyRuns(Vec<Run>);
-
-impl KeyRuns {
-    /// The runs of `words`, `(column, term)` pairs.
-    fn new(words: &[(&TextIndex, String)]) -> Self {
-        Self(
-            words
-                .iter()
-                .map(|(index, word)| Run::new(index, format!("{POSITIONS}{word}")))
-                .collect(),
-        )
-    }
-
-    /// Append the positions in `doc` to `out`; whether there were any.
-    fn append(
-        &mut self,
-        doc: u64,
-        out: &mut Vec<u32>,
-        scratch: &mut Vec<u32>,
-    ) -> bool {
-        let before = out.len();
-        for run in &mut self.0 {
-            run.positions_of(doc, scratch);
-            out.extend_from_slice(scratch);
-        }
-        out.len() > before
-    }
-}
-
-/// The position runs of one child of a result: one run per term its keys stand for, each term
-/// once (a term's positions twice over are no nearer anything), and for each quick union
-/// ([`Source::first_only`]) its keys' runs in order.
-struct ChildRuns {
-    merged: KeyRuns,
-    firsts: Vec<Vec<KeyRuns>>,
-}
-
-impl ChildRuns {
-    fn new(
-        eval: &Eval<'_, '_>,
-        sources: &[Source<'_>],
-    ) -> Self {
-        let mut merged: Vec<(&TextIndex, String)> = Vec::new();
-        let mut seen: BTreeSet<(usize, String)> = BTreeSet::new();
-        let mut firsts = Vec::new();
-        for s in sources {
-            if s.first_only {
-                firsts.push(
-                    s.keys
-                        .iter()
-                        .map(|k| KeyRuns::new(&eval.words_in(&s.cols, k)))
-                        .collect(),
-                );
-                continue;
-            }
-            for k in &s.keys {
-                for (index, word) in eval.words_in(&s.cols, k) {
-                    if seen.insert((std::ptr::from_ref(index) as usize, word.clone())) {
-                        merged.push((index, word));
-                    }
-                }
-            }
-        }
-        Self {
-            merged: KeyRuns::new(&merged),
-            firsts,
-        }
-    }
-
-    /// The child's positions in `doc`, sorted, into `out`.
-    fn offsets(
-        &mut self,
-        doc: u64,
-        out: &mut Vec<u32>,
-        scratch: &mut Vec<u32>,
-    ) {
-        out.clear();
-        self.merged.append(doc, out, scratch);
-        for keys in &mut self.firsts {
-            for key in keys {
-                if key.append(doc, out, scratch) {
-                    break;
-                }
-            }
-        }
-        out.sort_unstable();
-    }
-}
-
-/// Set bit `bit` of `marks[i]` for each of `hits[i]` that `key`'s postings in `index` hold.
-fn mark(
-    index: &TextIndex,
-    key: &str,
-    hits: &Hits,
-    marks: &mut [u64],
-    bit: usize,
-) {
-    let key = ArcStr::from(key);
-    let mut cur = index.cursor_from(&key);
-    if !cur.at_key(key.as_bytes()) {
-        return;
-    }
-    let mut i = 0;
-    cur.drain_run(|p| {
-        let doc = posting_parts(p).0;
-        while i < hits.len() && hits[i].0 < doc {
-            i += 1;
-        }
-        if i < hits.len() && hits[i].0 == doc {
-            marks[i] |= 1 << bit;
-        }
-    });
-}
-
-/// How many postings `key` holds in `index`, counted from page headers ([`StrRange::count_run`]):
-/// the docs holding it.
-fn col_df(
-    index: &TextIndex,
-    key: &str,
-) -> usize {
-    let key = ArcStr::from(key);
-    let cur = index.cursor_from(&key);
-    if cur.at_key(key.as_bytes()) {
-        cur.count_run()
-    } else {
-        0
-    }
-}
-
-/// `(entity, tf / mf)` of the postings of `key` in `index`, sorted by entity.
-fn postings(
-    index: &TextIndex,
-    key: &ArcStr,
-) -> Hits {
-    let mut out = Vec::new();
-    let mut cur = index.cursor_from(key);
-    if cur.at_key(key.as_bytes()) {
-        cur.drain_run(|p| out.push(contribution(p)));
-    }
-    out
-}
-
-/// A posting's entity and its `tf / mf`.
-fn contribution(posting: u64) -> (u64, f64) {
-    let (id, tf, mf) = posting_parts(posting);
-    (id, f64::from(tf) / f64::from(mf.max(1)))
-}
-
-/// Walk the exact terms of `index` from `from` on, in order: `visit` decides for each, and `take`
-/// gets the postings of each one it takes.
-fn walk_terms(
-    index: &TextIndex,
-    from: &str,
-    visit: &mut impl FnMut(&str) -> Visit,
-    mut take: impl FnMut(&str, Hits),
-) {
-    let mut cur = index.cursor_from(&ArcStr::from(from));
-    let mut next = cur.next();
-    let mut term = Vec::new();
-    while let Some(p) = next {
-        term.clear();
-        term.extend_from_slice(cur.current_key());
-        let Ok(text) = std::str::from_utf8(&term) else {
-            break;
-        };
-        match visit(text) {
-            Visit::Stop => return,
-            Visit::Take => {
-                let mut hits = vec![contribution(p)];
-                next = cur.next();
-                while let Some(p) = next.filter(|_| cur.current_key() == term) {
-                    hits.push(contribution(p));
-                    next = cur.next();
-                }
-                take(text, hits);
-            }
-        }
-    }
-}
-
 /// Add the dictionary terms of `index` within Levenshtein distance `max` of `target` to `out`.
 fn fuzzy_terms(
     index: &TextIndex,
     target: &str,
     max: u32,
-    out: &mut BTreeSet<String>,
+    out: &mut BTreeSet<(String, u64)>,
 ) {
     if let Some(builder) = u8::try_from(max).ok().and_then(automaton_builder) {
         automaton_walk(index, &builder.build_dfa(target), out);
     } else {
         let target: Vec<char> = target.chars().collect();
         let mut dead: Option<String> = None;
-        for_each_dictionary_term(index, |term| {
+        for_each_dictionary_entry(index, |term, kind| {
             if dead.as_deref().is_some_and(|d| term.starts_with(d)) {
                 return;
             }
             let within = distance_within(&target, term, max as usize);
             if redisearch_reports(&target, term, max as usize, &within) {
-                out.insert(term.to_owned());
+                out.insert((term.to_owned(), kind));
             }
             dead = within
                 .err()
@@ -1549,30 +1172,23 @@ fn automaton_builder(max: u8) -> Option<&'static LevenshteinAutomatonBuilder> {
 
 /// Add the dictionary terms of `index` that `dfa` accepts to `out`. The dictionary is walked in
 /// order; at a term the automaton rejects partway, the walk seeks to the least string after it the
-/// automaton could still accept ([`next_viable`]), so whole runs of terms it cannot accept are
+/// automaton could still accept ([`Viable`]), so whole runs of terms it cannot accept are
 /// passed without being read: Lucene's automaton term walk.
 fn automaton_walk(
     index: &TextIndex,
     dfa: &DFA,
-    out: &mut BTreeSet<String>,
+    out: &mut BTreeSet<(String, u64)>,
 ) {
-    // The next viable term is often the very next entry of the dense dictionary: one step first
-    // saves the seek's checks. A seek within the page decodes on from the cursor anyway, so more
-    // steps only add comparisons (measured: 8 steps cost ~10% over 1).
-    const STEPS_BEFORE_SEEK: usize = 1;
-    let mut cur = index.cursor_from(&dictionary_key(""));
+    let mut cur = dictionary_from(index, "");
+    let mut viable = Viable::default();
     // `after[i]`: the automaton's state after the last term's first `i` bytes, as far as it ran;
     // a term sharing a prefix with the last one resumes from there.
     let mut after = vec![dfa.initial_state()];
     let mut last: Vec<u8> = Vec::new();
     let mut bound = Vec::new();
-    let mut have = cur.next().is_some();
-    while have {
-        let key = cur.current_key();
-        if key.first() != Some(&(DICT as u8)) {
-            break;
-        }
-        let term = &key[DICT.len_utf8()..];
+    let mut entry = cur.next();
+    while let Some(kind) = entry {
+        let term = cur.current_key();
         let shared = last.iter().zip(term).take_while(|(a, b)| a == b).count();
         after.truncate((shared + 1).min(after.len()));
         let mut state = *after.last().expect("the initial state");
@@ -1585,8 +1201,9 @@ fn automaton_walk(
                 }
             }
         }
-        last.clear();
-        last.extend_from_slice(term);
+        // Byte by byte: a term differs from the last in a few bytes, fewer than a copy call is worth.
+        last.truncate(shared);
+        last.extend(term[shared..].iter().copied());
         // The states before each byte read, up to the one that led to the sink.
         let states = &after[..after.len() - 1];
         // RediSearch's trie walk also reports a term the automaton matched just before its last
@@ -1598,81 +1215,97 @@ fn automaton_walk(
             if (exact(state) || exact(after[last_char]))
                 && let Ok(term) = std::str::from_utf8(term)
             {
-                out.insert(term.to_owned());
+                out.insert((term.to_owned(), kind));
             }
             // A term the automaton is still alive after may be a prefix of terms it accepts.
-            have = cur.next().is_some();
+            entry = cur.next();
             continue;
         }
         bound.clear();
-        bound.push(DICT as u8);
-        if !next_viable(dfa, term, states, &mut bound) {
+        if !viable.next(dfa, term, states, &mut bound) {
             break;
         }
-        // Each dictionary entry is one tuple, so each step is the next term.
-        let mut reached = false;
-        for _ in 0..STEPS_BEFORE_SEEK {
-            have = cur.next().is_some();
-            if !have || cur.current_key() >= &bound[..] {
-                reached = true;
-                break;
+        cur.seek(&bound);
+        entry = cur.next();
+    }
+}
+
+/// The bytes that keep an automaton alive, by state: a bit each, read off the automaton the first
+/// time the walk asks about the state. It asks about few states, and about each many times.
+#[derive(Default)]
+struct Viable(Vec<Option<[u64; 4]>>);
+
+impl Viable {
+    /// The least byte from `from` on that does not lead `state` to the sink.
+    fn byte_from(
+        &mut self,
+        dfa: &DFA,
+        state: u32,
+        from: u8,
+    ) -> Option<u8> {
+        let at = state as usize;
+        if at >= self.0.len() {
+            self.0.resize(at + 1, None);
+        }
+        let bytes = self.0[at].get_or_insert_with(|| {
+            let mut bytes = [0; 4];
+            for b in 0..=u8::MAX {
+                let alive = dfa.transition(state, b) != SINK_STATE;
+                bytes[usize::from(b / 64)] |= u64::from(alive) << (b % 64);
+            }
+            bytes
+        });
+        let first = usize::from(from / 64);
+        let mut seen = u64::MAX << (from % 64);
+        for (i, word) in bytes.iter().enumerate().skip(first) {
+            let word = word & seen;
+            if word != 0 {
+                return Some(i as u8 * 64 + word.trailing_zeros() as u8);
+            }
+            seen = u64::MAX;
+        }
+        None
+    }
+
+    /// Append to `out` the least byte string after every string starting with
+    /// `term[..states.len()]`, which the automaton rejects, that the automaton has not ruled out;
+    /// `false` if every string after `term` is ruled out. `states[i]` is the automaton's state
+    /// after `term[..i]`.
+    ///
+    /// Byte `i = states.len() - 1` led to the sink; the next viable string takes a larger byte at
+    /// `i` that does not, or failing that, at `i - 1`, and so on: a byte equal to the term's at a
+    /// position leads to a subtree already exhausted. The automaton reads UTF-8, so it sinks on any
+    /// byte no valid string continues with.
+    fn next(
+        &mut self,
+        dfa: &DFA,
+        term: &[u8],
+        states: &[u32],
+        out: &mut Vec<u8>,
+    ) -> bool {
+        for pos in (0..states.len()).rev() {
+            let Some(from) = term[pos].checked_add(1) else {
+                continue;
+            };
+            if let Some(b) = self.byte_from(dfa, states[pos], from) {
+                out.extend(term[..pos].iter().copied());
+                out.push(b);
+                return true;
             }
         }
-        if !reached {
-            cur.seek(&bound);
-            have = cur.next().is_some();
-        }
+        false
     }
 }
 
-/// Append to `out` the least byte string after every string starting with `term[..states.len()]`,
-/// which the automaton rejects, that the automaton has not ruled out; `false` if every string after
-/// `term` is ruled out. `states[i]` is the automaton's state after `term[..i]`.
-///
-/// Byte `i = states.len() - 1` led to the sink; the next viable string takes a larger byte at `i`
-/// that does not, or failing that, at `i - 1`, and so on: a byte equal to the term's at a position
-/// leads to a subtree already exhausted. The automaton reads UTF-8, so it sinks on any byte no
-/// valid string continues with.
-fn next_viable(
-    dfa: &DFA,
-    term: &[u8],
-    states: &[u32],
-    out: &mut Vec<u8>,
-) -> bool {
-    for pos in (0..states.len()).rev() {
-        let Some(from) = term[pos].checked_add(1) else {
-            continue;
-        };
-        if let Some(b) = (from..=u8::MAX).find(|&b| dfa.transition(states[pos], b) != SINK_STATE) {
-            out.extend_from_slice(&term[..pos]);
-            out.push(b);
-            return true;
-        }
-    }
-    false
-}
-
-/// `\x04term`, the dictionary key of `term`.
-fn dictionary_key(term: &str) -> ArcStr {
-    let mut key = String::with_capacity(term.len() + 1);
-    key.push(DICT);
-    key.push_str(term);
-    ArcStr::from(key)
-}
-
-/// Call `visit` with each term of `index`'s dictionary, in order.
-fn for_each_dictionary_term(
+/// Call `visit` with each entry of `index`'s dictionary, in order.
+fn for_each_dictionary_entry(
     index: &TextIndex,
-    mut visit: impl FnMut(&str),
+    mut visit: impl FnMut(&str, u64),
 ) {
-    let mut cur = index.cursor_from(&dictionary_key(""));
-    while cur.next().is_some() {
-        let key = cur.current_key();
-        if key.first() != Some(&(DICT as u8)) {
-            break;
-        }
-        if let Ok(term) = std::str::from_utf8(&key[DICT.len_utf8()..]) {
-            visit(term);
+    let mut cur = dictionary_from(index, "");
+    while let Some(kind) = cur.next() {
+        if let Ok(word) = std::str::from_utf8(cur.current_key()) {
+            visit(word, kind);
         }
     }
 }
@@ -1729,11 +1362,18 @@ fn distance_within(
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::suboptimal_flops,
+    clippy::imprecise_flops,
+    clippy::many_single_char_names,
+    clippy::option_if_let_else,
+    reason = "formulas and queries written as they read"
+)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::sync::Arc;
 
-    use super::super::TextConfig;
-    use super::super::add_text as add;
+    use super::super::{TextConfig, staged};
     use super::*;
 
     struct Fixture {
@@ -1756,7 +1396,7 @@ mod tests {
                 phonetic,
             )));
             for &(id, t) in docs {
-                add(&mut index, t, id);
+                index.add_encoded(&staged(t, id));
             }
             Self {
                 attr: ArcStr::from("text"),
@@ -1772,11 +1412,13 @@ mod tests {
                 attr: &self.attr,
                 index: &self.index,
             }];
-            search(&cols, q)
+            let mut ids: Vec<u64> = search(&cols, q)
                 .unwrap()
                 .into_iter()
                 .map(|(d, _)| d)
-                .collect()
+                .collect();
+            ids.sort_unstable();
+            ids
         }
 
         fn scores(
@@ -1840,100 +1482,278 @@ mod tests {
         assert_eq!(f.ids("phelix"), [1]);
     }
 
-    /// The scores C gives (and RediSearch on main) for the same seven docs: a term that expands
-    /// is the union of its expansion, divided by how far apart its children lie in a doc (`rape`
-    /// at 1, `raped` stemming to `+rape` at 6: 4 / 5); a prefix scores a doc as the first of its
-    /// terms, in order, that holds it, not as their sum.
+    /// A term's score as the module docs define it.
+    fn bm25(
+        docs: f64,
+        df: f64,
+        freq: f64,
+        len: f64,
+        avg: f64,
+    ) -> f64 {
+        let idf = (1.0 + (docs - df + 0.5) / (df + 0.5)).ln();
+        idf * freq * 2.2 / (freq + 1.2 * (0.25 + 0.75 * len / avg))
+    }
+
+    fn assert_scores(
+        got: &Hits,
+        want: &[(u64, f64)],
+        what: &str,
+    ) {
+        let mut got = got.clone();
+        got.sort_by_key(|&(id, _)| id);
+        assert_eq!(got.len(), want.len(), "{what}: {got:?} for {want:?}");
+        for (g, w) in got.iter().zip(want) {
+            // RediSearch's constants are floats, and ours with them.
+            assert!(
+                g.0 == w.0 && (g.1 - w.1).abs() < 1e-6,
+                "{what}: {got:?} for {want:?}"
+            );
+        }
+    }
+
+    /// A term sums what it expands to, a stem weighs an occurrence as 1 at least and adds nothing
+    /// to the length, a prefix scores a doc as its first term there, `*` by the length alone, a
+    /// negation nothing, and distance does not matter.
     #[test]
-    fn expansions_score_like_redisearch() {
+    fn scores_like_bm25std() {
         let f = Fixture::new(
             &[
                 (1, "rape x y z w raped"),
                 (2, "rape"),
                 (3, "raped"),
                 (4, "rapid x rapture"),
-                (5, "rapid rapids"),
-                (6, "dog cat"),
-                (7, "dog x x cat"),
+                (5, "dog cat"),
+                (6, "dog x x cat"),
             ],
             false,
             false,
         );
-        assert_eq!(f.scores("rape"), [(1, 0.8), (2, 2.0), (3, 2.0)]);
-        assert_eq!(f.scores("raped"), [(1, 1.2), (2, 2.0), (3, 4.0)]);
-        assert_eq!(
-            f.scores("rap*"),
-            [(1, 2.0), (2, 2.0), (3, 2.0), (4, 2.0), (5, 2.0)]
-        );
-        assert_eq!(f.scores("rapi*"), [(4, 2.0), (5, 2.0)]);
-        assert_eq!(f.scores("rapid|rapture"), [(4, 4.0), (5, 5.0)]);
-        assert_eq!(f.scores("rape|raped"), [(1, 10.0), (2, 4.0), (3, 6.0)]);
-        assert_eq!(f.scores("dog cat"), [(6, 4.0), (7, 2.0 / 3.0)]);
-    }
-
-    /// C's scores on these six docs: `N` is one more than the docs (`cc`: `logb(1 + 7 / 1)` is
-    /// 3), and an intersection pairs its children for the slop fewest docs first, whatever order
-    /// the query names them in (`cc` 8, `bb` 3, `aa` 1: `√(5² + 2²)`, so 5), an optional child
-    /// last.
-    #[test]
-    fn idf_and_slop_order_like_redisearch() {
-        let f = Fixture::new(
-            &[
-                (1, "aa qq bb qq qq qq qq cc"),
-                (2, "aa bb"),
-                (3, "aa"),
-                (4, "zz"),
-                (5, "zz"),
-                (6, "zz"),
-            ],
-            false,
-            false,
-        );
-        let one = |q: &str| {
-            let hits = f.scores(q);
-            assert_eq!(hits.len(), 1, "{q}");
-            hits[0].1
+        let s = |df: u32, freq: u32, len: u32| {
+            bm25(
+                6.0,
+                f64::from(df),
+                f64::from(freq),
+                f64::from(len),
+                17.0 / 6.0,
+            )
         };
-        assert!((one("cc") - 0.6).abs() < 1e-9);
-        assert!((one("qq") - 3.0).abs() < 1e-9);
-        for q in ["cc aa bb", "aa bb cc", "bb cc aa", "cc aa bb -zz"] {
-            assert!((one(q) - 0.24).abs() < 1e-9, "{q}: {}", one(q));
+        // `rape` and `+rape`, under which 1 and 3 are.
+        let want = [(1, 2.0 * s(2, 1, 6)), (2, s(2, 1, 1)), (3, s(2, 1, 1))];
+        assert_scores(&f.scores("rape"), &want, "rape");
+        assert_scores(
+            &f.scores("\"rape\""),
+            &want[..2]
+                .iter()
+                .map(|&(i, _)| (i, s(2, 1, if i == 1 { 6 } else { 1 })))
+                .collect::<Vec<_>>(),
+            "quoted",
+        );
+        let want = [
+            (1, s(2, 1, 6)),
+            (2, s(2, 1, 1)),
+            (3, s(2, 1, 1)),
+            (4, s(1, 1, 3)),
+        ];
+        assert_scores(&f.scores("rap*"), &want, "rap*");
+        let want = [(5, 2.0 * s(2, 1, 2)), (6, 2.0 * s(2, 1, 4))];
+        assert_scores(&f.scores("dog cat"), &want, "dog cat");
+        assert_scores(&f.scores("\"dog cat\""), &want[..1], "a phrase");
+        assert_scores(&f.scores("-x"), &[(2, 0.0), (3, 0.0), (5, 0.0)], "-x");
+        let len = |l: f64| 2.2 / (1.0 + 1.2 * (0.25 + 0.75 * l / (17.0 / 6.0)));
+        let want: Vec<_> = [(1, 6.0), (2, 1.0), (3, 1.0), (4, 3.0), (5, 2.0), (6, 4.0)]
+            .map(|(i, l)| (i, len(l)))
+            .to_vec();
+        assert_scores(&f.scores("*"), &want, "*");
+    }
+
+    /// Over two fields an entity is one doc: its frequencies and lengths add up, each field's
+    /// weighted, and it counts once, whichever field the query names.
+    #[test]
+    fn fields_make_one_doc() {
+        let column = |weight, docs: &[(u64, &str)]| {
+            let mut index = TextIndex::new(Arc::new(TextConfig::new(
+                None,
+                None,
+                Some(weight),
+                None,
+                false,
+            )));
+            // The other way round, so that doc numbers do not follow entities.
+            for &(id, t) in docs.iter().rev() {
+                index.add_encoded(&staged(t, id));
+            }
+            index
+        };
+        let title = column(3.0, &[(1, "apple"), (2, "pear"), (3, "plum")]);
+        let body = column(
+            1.0,
+            &[(1, "apple pie"), (2, "apple tart tatin"), (3, "jam")],
+        );
+        let (t, b) = (ArcStr::from("title"), ArcStr::from("body"));
+        let cols = [
+            Column {
+                attr: &t,
+                index: &title,
+            },
+            Column {
+                attr: &b,
+                index: &body,
+            },
+        ];
+        let s = |df, freq, len| bm25(3.0, df, freq, len, 15.0 / 3.0);
+        let both = [(1, s(2.0, 4.0, 5.0)), (2, s(2.0, 1.0, 6.0))];
+        assert_scores(&search(&cols, "\"apple\"").unwrap(), &both, "apple");
+        assert_scores(
+            &search(&cols, "@title:\"apple\"").unwrap(),
+            &both[..1],
+            "in the title",
+        );
+        assert_scores(
+            &search(&cols, "@body:\"apple pie\"").unwrap(),
+            &[(1, both[0].1 + s(1.0, 1.0, 5.0))],
+            "a phrase",
+        );
+        let all: Vec<u64> = search(&cols, "*").unwrap().iter().map(|h| h.0).collect();
+        assert_eq!(all, [1, 2, 3]);
+    }
+
+    /// A term scores the same, to the bit, sought at some docs as read whole, whichever fields are
+    /// asked for.
+    fn probes_as_it_reads(columns: &[Column<'_>]) {
+        if columns.len() < 2 {
+            return;
         }
-        assert!((one("cc aa ~bb") - 1.2 / 7.0).abs() < 1e-9);
+        let eval = Eval::new(columns);
+        for key in (0..128).map(|w| format!("w{w}")) {
+            let hits = eval.entity_hits(&key);
+            for fields in 1..1 << columns.len() {
+                let whole: Hits = hits
+                    .iter()
+                    .filter(|h| h.2 & fields != 0)
+                    .map(|h| (h.0, h.1))
+                    .collect();
+                assert_eq!(eval.key(fields, &key), whole, "{key} in {fields:b}");
+                for every in [1, 3, 50] {
+                    let sought = eval.entity_hits_at(fields, &key, (0..700).step_by(every));
+                    let mut want = whole.clone();
+                    want.retain(|h| h.0.is_multiple_of(every as u64));
+                    assert_eq!(sought, want, "{key} in {fields:b} at every {every}");
+                }
+            }
+        }
     }
 
-    /// A stem's variants (the terms indexed under it) come and go with those terms.
-    #[test]
-    fn variants_follow_their_terms() {
-        let mut f = Fixture::new(&[(1, "running runs"), (2, "runs")], false, false);
-        let stem = format!("{STEM}run");
-        assert_eq!(f.index.variants(&stem), ["running", "runs"]);
-        let mut t = super::super::super::tuples::EncodedTuples::default();
-        f.index.push_encoded(
-            &crate::runtime::value::Value::String(ArcStr::from("running runs")),
-            1,
-            &mut t,
-        );
-        f.index.remove_encoded(&t);
-        assert_eq!(f.index.variants(&stem), ["runs"]);
+    /// What a query finds, computed the slow way from the texts.
+    fn naive(
+        texts: &[BTreeMap<u64, String>],
+        entity: u64,
+        q: &str,
+    ) -> bool {
+        let (field, q) = q.strip_prefix('@').map_or((None, q), |rest| {
+            let (f, rest) = rest.split_once(':').unwrap();
+            (Some(usize::from(f == "b")), rest)
+        });
+        texts.iter().enumerate().any(|(i, texts)| {
+            field.is_none_or(|f| f == i)
+                && texts.get(&entity).is_some_and(|t| {
+                    let words: Vec<&str> = t.split(' ').collect();
+                    if let Some(phrase) = q.strip_prefix('"') {
+                        let want: Vec<&str> = phrase.trim_end_matches('"').split(' ').collect();
+                        words.windows(want.len()).any(|w| w == want)
+                    } else if let Some(prefix) = q.strip_suffix('*') {
+                        words.iter().any(|w| w.starts_with(prefix))
+                    } else {
+                        words.contains(&q)
+                    }
+                })
+        })
     }
 
+    /// Whatever is written, rewritten and deleted, every version finds what its texts hold, one
+    /// column or two.
     #[test]
-    fn tfidf_orders_by_frequency_and_norm() {
-        let f = Fixture::new(
-            &[(1, "redis graph"), (2, "redis redis"), (3, "redis a b c")],
-            false,
-            false,
-        );
-        let cols = [Column {
-            attr: &f.attr,
-            index: &f.index,
-        }];
-        let hits = search(&cols, "redis").unwrap();
-        // tf/maxFreq is 1 for each: equal scores.
-        assert!(hits.windows(2).all(|w| (w[0].1 - w[1].1).abs() < 1e-9));
-        let hits = search(&cols, "graph").unwrap();
-        assert_eq!(hits.len(), 1);
+    fn finds_what_the_texts_hold() {
+        let names = [ArcStr::from("a"), ArcStr::from("b")];
+        for width in [1, 2] {
+            let mut x = 0x9E37_79B9_7F4A_7C15_u64;
+            let mut next = move |n: u64| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x >> 11) % n
+            };
+            let config = || Arc::new(TextConfig::new(None, None, None, Some(true), false));
+            let mut cols: Vec<TextIndex> = (0..width).map(|_| TextIndex::new(config())).collect();
+            let mut texts: Vec<BTreeMap<u64, String>> = vec![BTreeMap::new(); width];
+            let mut held = Vec::new();
+            for step in 0..6_000 {
+                let (entity, c) = (next(700), next(width as u64) as usize);
+                let old = texts[c].remove(&entity);
+                if let Some(old) = old {
+                    cols[c].remove_encoded(&staged(&old, entity));
+                }
+                // Grow, then shrink.
+                if next(10) < if step < 4_000 { 9 } else { 3 } {
+                    let text: Vec<String> = (0..=next(12))
+                        .map(|_| {
+                            let common = next(8);
+                            format!("w{}", next(1 << common))
+                        })
+                        .collect();
+                    let text = text.join(" ");
+                    cols[c].add_encoded(&staged(&text, entity));
+                    texts[c].insert(entity, text);
+                }
+                if step % 1_000 == 999 {
+                    held.push((cols.clone(), texts.clone()));
+                }
+            }
+            for (cols, texts) in &held {
+                let columns: Vec<Column<'_>> = names
+                    .iter()
+                    .zip(cols)
+                    .map(|(attr, index)| Column { attr, index })
+                    .collect();
+                let has = |e, q: &str| naive(texts, e, q);
+                let any = |e: u64| texts.iter().any(|t| t.contains_key(&e));
+                let check = |q: &str, want: &dyn Fn(u64) -> bool| {
+                    let mut got: Vec<u64> = search(&columns, q)
+                        .unwrap()
+                        .into_iter()
+                        .map(|h| h.0)
+                        .collect();
+                    got.sort_unstable();
+                    let want: Vec<u64> = (0..700).filter(|&e| any(e) && want(e)).collect();
+                    assert_eq!(got, want, "{q} over {width}");
+                };
+                probes_as_it_reads(&columns);
+                for _ in 0..40 {
+                    let mut w = || {
+                        let common = next(8);
+                        format!("w{}", next(1 << common))
+                    };
+                    let (a, b, c) = (w(), w(), w());
+                    check(&a, &|e| has(e, &a));
+                    check(&format!("{a} {b}"), &|e| has(e, &a) && has(e, &b));
+                    check(&format!("{a}|{b}"), &|e| has(e, &a) || has(e, &b));
+                    check(&format!("{a} -{b}"), &|e| has(e, &a) && !has(e, &b));
+                    check(&format!("-{a}"), &|e| !has(e, &a));
+                    check(&format!("({a}|{b}) {c}"), &|e| {
+                        (has(e, &a) || has(e, &b)) && has(e, &c)
+                    });
+                    check(&format!("{a} ~{b}"), &|e| has(e, &a));
+                    let phrase = format!("\"{a} {b}\"");
+                    check(&phrase, &|e| has(e, &phrase));
+                    let phrase = format!("\"{a} {a} {b}\"");
+                    check(&phrase, &|e| has(e, &phrase));
+                    let prefix = format!("{}*", &a[..2]);
+                    check(&prefix, &|e| has(e, &prefix));
+                    let field = format!("@a:{a}");
+                    check(&field, &|e| has(e, &field));
+                    check("*", &|_| true);
+                }
+            }
+        }
     }
 
     /// The automaton walk finds exactly the dictionary terms within the distance, non-ASCII ones
@@ -1961,18 +1781,18 @@ mod tests {
                     .collect::<String>(),
             );
         }
-        add(&mut col, &words.join(" "), 1);
+        col.add_encoded(&staged(&words.join(" "), 1));
         let mut dictionary = Vec::new();
-        for_each_dictionary_term(&col, |t| dictionary.push(t.to_owned()));
+        for_each_dictionary_entry(&col, |t, kind| dictionary.push((t.to_owned(), kind)));
         assert!(dictionary.len() > 1000);
         for target in ["abc", "zzzz", "é", "dabé", "中a", "a", "bbbbbb"] {
             let chars: Vec<char> = target.chars().collect();
             for max in 1..=3 {
                 let mut got = BTreeSet::new();
                 fuzzy_terms(&col, target, max, &mut got);
-                let want: BTreeSet<String> = dictionary
+                let want: BTreeSet<(String, u64)> = dictionary
                     .iter()
-                    .filter(|t| {
+                    .filter(|(t, _)| {
                         let within = distance_within(&chars, t, max as usize);
                         redisearch_reports(&chars, t, max as usize, &within)
                     })
@@ -2010,35 +1830,6 @@ mod tests {
         assert_eq!(f.ids("%reposes%"), [1]);
         // `+ru` is within 2 of `wrd`, but the automaton dies on `+run`'s `n`: not reported.
         assert_eq!(f.ids("%%wrd%%"), Vec::<u64>::new());
-    }
-
-    /// The slop as RediSearch computes it: `{2,4,8}` and `{0,5,12}` are 1 apart (4 and 5).
-    #[test]
-    fn slop_like_redisearch() {
-        assert_eq!(min_offset_delta(&[&[2, 4, 8], &[0, 5, 12]], 2), 1);
-        assert_eq!(min_offset_delta(&[&[1], &[10]], 2), 9);
-        // Two pairs: sqrt(3² + 4²).
-        assert_eq!(min_offset_delta(&[&[1], &[4], &[8]], 3), 5);
-        // One child with offsets of three: num - 1.
-        assert_eq!(min_offset_delta(&[&[1]], 3), 2);
-        assert_eq!(min_offset_delta(&[&[3], &[3]], 2), 1);
-    }
-
-    /// Near words score above far ones for the same terms and frequencies.
-    #[test]
-    fn intersections_divide_by_distance() {
-        let f = Fixture::new(
-            &[(1, "alpha beta x x x x"), (2, "alpha x x x x beta")],
-            false,
-            true,
-        );
-        let cols = [Column {
-            attr: &f.attr,
-            index: &f.index,
-        }];
-        let hits = search(&cols, "alpha beta").unwrap();
-        assert_eq!(hits.len(), 2);
-        assert!((hits[0].1 / hits[1].1 - 5.0).abs() < 1e-9, "{hits:?}");
     }
 
     /// A frequent term beside a rare one is sought at the rare one's docs: the same hits and
