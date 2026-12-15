@@ -6,8 +6,8 @@
 # the gate commit's version (main's, for a version branch), so a waiver lands on
 # main through a reviewed pull request.
 #
-# The list starts empty: this file holds only comments, which parses as no
-# waivers. An entry needs the first four keys and may add the last two:
+# A file that holds only comments parses as no waivers. An entry needs the
+# first four keys and may add the last two:
 #
 #   - check: benchmark-cov                       # result.json "check", exactly
 #     finding: 'cross product filter \[reads\]'  # a Python regex that must match the WHOLE finding name
@@ -24,3 +24,16 @@
 # Remove an entry when its issue closes, or once the release that carries the
 # regression is the baseline (from then on the gate no longer sees it).
 # bench/tests/test_nightly_merge.py fails on an entry `conclude` cannot use.
+
+# The 6.4 release gate against 6.2.1 (#4275). Both go once 6.4.0 is the baseline.
+- check: micro-hw
+  finding: 'UDF echo scalars \[reads\]'
+  issue: 4273
+  reason: 'accepted by DvirDukhan for 6.4, since #2527 a UDF call with constant arguments runs per row (500 calls where 6.2.1 makes 104, as C does)'
+  max_ratio: 2.9
+- check: micro-hw
+  finding: 'cartesian 3 branches \[reads\]'
+  issue: 4274
+  reason: 'accepted by DvirDukhan for 6.4, 8% more cycles at the same instruction count since main@b0aa2d1'
+  metric: cycles
+  max_ratio: 1.2
