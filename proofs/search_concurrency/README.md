@@ -70,7 +70,6 @@ The ticket counters themselves are proven sound (`inc_inv`, `dec_inv`, `bump_inv
 | `never_stuck_3014`, `main_never_blocks` | The main thread never blocks on a full queue | `Locks.lean` |
 | `release_exactly_once`, `count_eq_live` | Every admitted query releases its queue slot exactly once; the counter equals live queries | `Pool.lean` |
 | `shutdown_drains` | Pool shutdown runs every queued job once, in order, then all workers exit | `Pool.lean` |
-| `trySpawn_not_lost` | `try_spawn` (#3680) never loses a job to shutdown: accepted before `close`, it runs in the drain; after, it is handed back | `Pool.lean` |
 | `docSet_vector_sound`, `other_fields_never_dropped` | A bad vector cannot drop the entity from other indexes | `Search.lean` |
 | `alloc_bounded`, `candidates_topk` | KNN never allocates more than the entity count and still returns the top `k` | `Knn.lean` |
 
@@ -107,7 +106,7 @@ A 40-second stress run (`repro/stress.py`: 3 writers, 6 readers, `GRAPH.DELETE`,
 | `Pool.lean` | `threadpool.rs` and `QueueSlot`: `shutdown_drains`, `acquire_bounded`, `release_exactly_once`, `count_eq_live` |
 | `Guarded.lean` | Eraser-style locksets: which locks every access to shared state holds (`consistent`, `h1_fork_vs_populate_race`) |
 | `Tickets.lean` | Index population tickets (`Slots`): counter soundness, `main_operational_complete` |
-| `Search.lean` | `Document::set` with RediSearch as a hypothesis structure (#3751: Range fields never reach it; `Field::new` has no array sub-fields), `createIndexRs` (a Range-only label creates no RediSearch index), vector and fulltext option parsing: `docSet_vector_sound`, `doc_always_accepted`, `rust_eq_c` |
+| `Search.lean` | `Document::set` with RediSearch as a hypothesis structure (#3751: Range fields never reach it; `Field::new` has no array sub-fields), `createIndexRs` (a Range-only label creates no RediSearch index; #4254: a statement taking a narrow spec past 32 fulltext fields builds a fresh one, `createIndexRs_widen`), vector and fulltext option parsing: `docSet_vector_sound`, `doc_always_accepted`, `rust_eq_c` |
 | `Knn.lean` | `vector_query_nodes`/`vector_query_edges` with the `k` clamp: `alloc_bounded`, `candidates_topk` |
 | `Once.lean` | Set-once globals in `thread_id.rs` and `storage/registry.rs`, and the `POOL_THREAD` cell |
 | `Glue.lean` | `graph_core.rs` C name rules (`upToNul_idem`, `cGraphName_eq_lossy_key`) and the graph registry (`registerGraph_*`, `renameGraph_moves`) |

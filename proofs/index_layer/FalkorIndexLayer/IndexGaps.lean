@@ -84,13 +84,14 @@ theorem preCheck_stop (ex : Option Idx) (t : IType) (lw : String → String) (o 
 /-- **Fixed (#3680), the property for every input**: a successful `create_index` keeps the
 label's stopwords in agreement with its spec's. A statement that sets stopwords is never
 given the label's spec (`shareSpec`): it builds a fresh one with them; one that shares the
-spec (a Range index, or only new fields) sets none. -/
+spec (a Range index, or only new fields, deferred or registered at once) sets none. -/
 theorem createIndex_keeps_stopwords (E : Env) : CreateIndexKeepsStopwords E := by
   intro I t l as tot o ow I' x hpre h hx
   unfold createIndex at h
   simp only at h
   split at h; · cases h
   next hpc =>
+  split at h; · cases h
   split at h; · cases h
   unfold build at h
   simp only at h
@@ -107,8 +108,8 @@ theorem createIndex_keeps_stopwords (E : Env) : CreateIndexKeepsStopwords E := b
   intro hrs
   rw [f1, f2]
   have hrs2 : x2.hasRsIndex = true := by simpa [Idx.hasRsIndex, f3] using hrs
-  have hfork : (shareSpec (I.map.get l) t ow (optParts E.lower o) = true → StopwordsAgree x1) ∧
-      (shareSpec (I.map.get l) t ow (optParts E.lower o) = false → x1.spec = none) := by
+  have hfork : (shareSpec (I.map.get l) t (optParts E.lower o) as.length = true → StopwordsAgree x1) ∧
+      (shareSpec (I.map.get l) t (optParts E.lower o) as.length = false → x1.spec = none) := by
     cases hex : I.map.get l with
     | none =>
       simp only [hex] at sp1
@@ -116,11 +117,11 @@ theorem createIndex_keeps_stopwords (E : Env) : CreateIndexKeepsStopwords E := b
     | some y =>
       simp only [hex] at sp1 st1 rs1
       obtain ⟨-, -, -, -, -, fst, fsp, frs, -⟩ :=
-        Idx.forkForDdl_spec y (shareSpec (some y) t ow (optParts E.lower o)) E.regenTo
+        Idx.forkForDdl_spec y (shareSpec (some y) t (optParts E.lower o) as.length) E.regenTo
       refine ⟨fun hsh h1 => ?_, fun hsh => ?_⟩
       · rw [rs1, st1, frs hsh, fst]
         apply hpre y hex
-        have e : (y.forkForDdl (shareSpec (some y) t ow (optParts E.lower o)) E.regenTo).spec = y.spec := by
+        have e : (y.forkForDdl (shareSpec (some y) t (optParts E.lower o) as.length) E.regenTo).spec = y.spec := by
           rw [fsp]; simp [hsh]
         unfold Idx.hasRsIndex at h1 ⊢; rw [sp1, e] at h1; exact h1
       · rw [sp1, fsp, hsh]; rfl
@@ -130,19 +131,22 @@ theorem createIndex_keeps_stopwords (E : Env) : CreateIndexKeepsStopwords E := b
     cases hx2
     have hs0 := preCheck_stop _ _ E.lower o l hpc (by rw [hr]; decide)
     rw [hs0]
-    cases hsh : shareSpec (I.map.get l) t ow (optParts E.lower o)
+    cases hsh : shareSpec (I.map.get l) t (optParts E.lower o) as.length
     · have := hfork.2 hsh; simp [Idx.hasRsIndex, this] at hrs2
     · exact hfork.1 hsh hrs2
   · simp only [hr, ite_false] at hx2
     split at hx2
     · next hsh =>
-      cases hx2
       have hs0 : (optParts E.lower o).2.1 = none := by
         simp only [shareSpec, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, hr, false_or,
           Option.isNone_iff_eq_none] at hsh
-        exact hsh.2.2
+        exact hsh.2.1.2
       rw [hs0]
-      exact hfork.1 hsh (by simpa [Idx.deferFields, Idx.hasRsIndex] using hrs2)
+      have hx1 : StopwordsAgree x1 := hfork.1 hsh
+      split at hx2
+      · cases hx2; exact hx1 (by simpa [Idx.deferFields, Idx.hasRsIndex] using hrs2)
+      · obtain ⟨r, rfl⟩ := Idx.registerFields_eq _ _ _ _ _ hx2
+        exact hx1 (by simpa [Idx.hasRsIndex] using hrs2)
     · split at hx2
       · cases hx2
       · next x' hx' =>

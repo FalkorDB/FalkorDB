@@ -90,8 +90,8 @@ C-only, not a Rust bug: C crashes on `distance(n.v, point(…)) <= 0` with a ran
 | `Maintenance.lean` | `Indexer::commit` (`commit_lookup`, `commit_preserves_inv`, `commit_both_removes`) and the ticket counters |
 | `Bugs.lean` | Counterexamples 1-10 and the `pre…`/`fixed…` pairs for the fixed ones (the scan op's pre-#3751 fallback model, `scanEmits`/`canUtilize`/`expandIn`, is gone: the op is `ops_traverse` `IndexScan` and `native_index` `ScanNew.lean`) |
 | `SetVector.lean` | The vector arm of `Document::set`: `setVector_sound` |
-| `Meta.lean`, `IndexM.lean` | `Field` and `Index` metadata, the RediSearch spec lifecycle |
-| `IndexerM.lean` | `Indexer`: create, drop, lookups, `index_info`, publishing (`changes_since`, `owed_population_snapshot`); `createIndex_ok`, `dropIndex_spec`, the DDL fork (`createIndex_regen`, `createIndex_owed`), `fixed_range_after_fulltext` (W4-index-1, fixed by #2527) |
+| `Meta.lean`, `IndexM.lean` | `Field` and `Index` metadata, the RediSearch spec lifecycle; #4254: a spec created wide past 32 fulltext fields (`createRsIndex_wide`), `register_fields` never takes it past its fulltext ids (`registerFields_cap`) |
+| `IndexerM.lean` | `Indexer`: create, drop, lookups, `index_info`, publishing (`changes_since`, `owed_population_snapshot`); `createIndex_ok`, `dropIndex_spec`, the DDL fork (`createIndex_regen`, `createIndex_owed`), the fulltext field limit (#4254: `createIndex_ft_limit`, `shareSpec_fits`, `shareSpec_widen`), `fixed_range_after_fulltext` (W4-index-1, fixed by #2527) |
 | `IndexGaps.lean` | Gaps closed 2026-10-20: the stopwords the RediSearch spec applies (`Idx.rsStop`; `createIndex_keeps_stopwords`, #3166 fixed by #3680) and the vector query's OPERATIONAL gate |
 | `Documents.lean` | `add_document`, `delete_document`, `delete_edge_document` and their no-spec guards (#3751) |
 | `Holds.lean` | `IndexQuery::keys`/`holds`/`raises`/`holds_values`, the checked scan's predicate (#3751) |
