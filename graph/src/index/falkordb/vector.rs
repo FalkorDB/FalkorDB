@@ -17121,7 +17121,8 @@ mod tests {
     /// re-created ids, another attribute's SETs) with W inserts, freezes and merges on both, and
     /// the rows again; the store must mirror the spans in the newest version and in versions held
     /// from before and during the writes. Then planted bug `VE1_PLANT` (default 1: a SET over a
-    /// vector leaves the old one in the store; 2: a delete leaves it) must make rows differ.
+    /// vector leaves the old one in the store, which must make rows differ; 2: a delete leaves
+    /// it, which must make the graphs or the mirror differ).
     /// `VE1_MAIN` (default 150,000) of the 200k SIFT base, `VE1_STEPS` (default 20,000).
     #[test]
     #[ignore = "VE1: SIFT data in .handover/data; run by hand"]
@@ -17134,6 +17135,12 @@ mod tests {
         assert_eq!((r, g, m), (0, 0, 0), "S differs from A with no bug planted");
         let (r, g, m) = ve1_pass(plant, main_n, steps);
         println!("{{\"ve1\":\"planted\",\"bug\":{plant},\"row_diff\":{r},\"graph_diff\":{g},\"mirror_mismatch\":{m}}}");
-        assert!(r > 0, "planted bug {plant} left every row equal: the row check does not see it");
+        // Bug 1 (a stale vector after a SET) changes rows. Bug 2 (a deleted node's vector left in
+        // the store) is read only for tombstoned nodes, so it shows in the graphs and the mirror.
+        if plant == 1 {
+            assert!(r > 0, "planted bug 1 left every row equal: the row check does not see it");
+        } else {
+            assert!(g + m > 0, "planted bug {plant} left every graph and the mirror equal");
+        }
     }
 }

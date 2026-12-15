@@ -1,0 +1,51 @@
+bin target/release/build/graph/b2bfb9582714a2f6/out/graph-b2bfb9582714a2f6 d7046adc907ef607 start 13:00:46
+
+running 1 test
+test index::falkordb::vector::tests::ve1_store_rows_identical ... {"ve1":"load","bug":0,"main":150000,"mirror_mismatch":0,"store":{"uppers":1,"dirs":19,"leaves":4688,"live":150000,"root_len":1,"requested":1353992,"class":1551440,"requested_per_vector":9.03,"class_per_vector":10.34}}
+VBUILD 52096 1.3s (batched, 4 threads)
+VBUILD 103096 3.3s (batched, 4 threads)
+VBUILD walk unmarked=0 room=0 evict=0 failed=0
+VBUILD done 150000 5.4s (batched, 4 threads)
+VBUILD 52096 1.2s (batched, 4 threads)
+VBUILD 103096 3.0s (batched, 4 threads)
+VBUILD walk unmarked=0 room=0 evict=0 failed=0
+VBUILD done 150000 5.0s (batched, 4 threads)
+VBUILD 52096 1.4s (batched, 4 threads)
+VBUILD 103096 3.5s (batched, 4 threads)
+VBUILD walk unmarked=0 room=0 evict=0 failed=0
+VBUILD done 150000 5.6s (batched, 4 threads)
+{"ve1":"build","bug":0,"graph_diff_a_s":0,"graph_diff_a_a":0,"secs":16.1}
+{"ve1":"rows","bug":0,"at":"built","ef":10,"queries":1000,"rows":10000,"differ":0}
+{"ve1":"rows","bug":0,"at":"built","ef":40,"queries":1000,"rows":10000,"differ":0}
+{"ve1":"rows","bug":0,"at":"built","ef":100,"queries":1000,"rows":10000,"differ":0}
+{"ve1":"rows","bug":0,"at":"after_writes","ef":10,"queries":1000,"rows":10000,"differ":0}
+{"ve1":"rows","bug":0,"at":"after_writes","ef":40,"queries":1000,"rows":10000,"differ":0}
+{"ve1":"rows","bug":0,"at":"after_writes","ef":100,"queries":1000,"rows":10000,"differ":0}
+{"ve1":"writes","bug":0,"steps":20000,"creates":8938,"sets":4970,"other_attr_sets":1671,"deletes":2848,"recreates":1573,"merges":2,"frozen_left":0,"live":156090,"mirror_mismatch_newest":0,"mirror_mismatch_pre":0,"mirror_mismatch_held":0,"pre_vectors_changed":0,"store_newest":{"uppers":1,"dirs":20,"leaves":4967,"live":156090,"root_len":1,"requested":1434152,"class":1643256,"requested_per_vector":9.19,"class_per_vector":10.53},"graph_diff_total":0,"row_diff_total":0}
+{"ve1":"load","bug":1,"main":150000,"mirror_mismatch":0,"store":{"uppers":1,"dirs":19,"leaves":4688,"live":150000,"root_len":1,"requested":1353992,"class":1551440,"requested_per_vector":9.03,"class_per_vector":10.34}}
+VBUILD 52096 1.3s (batched, 4 threads)
+VBUILD 103096 3.3s (batched, 4 threads)
+VBUILD walk unmarked=0 room=0 evict=0 failed=0
+VBUILD done 150000 5.5s (batched, 4 threads)
+VBUILD 52096 1.2s (batched, 4 threads)
+VBUILD 103096 3.0s (batched, 4 threads)
+VBUILD walk unmarked=0 room=0 evict=0 failed=0
+VBUILD done 150000 5.0s (batched, 4 threads)
+VBUILD 52096 1.3s (batched, 4 threads)
+VBUILD 103096 3.3s (batched, 4 threads)
+VBUILD walk unmarked=0 room=0 evict=0 failed=0
+VBUILD done 150000 5.5s (batched, 4 threads)
+{"ve1":"build","bug":1,"graph_diff_a_s":0,"graph_diff_a_a":0,"secs":16.0}
+{"ve1":"rows","bug":1,"at":"built","ef":10,"queries":1000,"rows":10000,"differ":0}
+{"ve1":"rows","bug":1,"at":"built","ef":40,"queries":1000,"rows":10000,"differ":0}
+{"ve1":"rows","bug":1,"at":"built","ef":100,"queries":1000,"rows":10000,"differ":0}
+{"ve1":"rows","bug":1,"at":"after_writes","ef":10,"queries":1000,"rows":10000,"differ":533}
+{"ve1":"rows","bug":1,"at":"after_writes","ef":40,"queries":1000,"rows":10000,"differ":459}
+{"ve1":"rows","bug":1,"at":"after_writes","ef":100,"queries":1000,"rows":10000,"differ":446}
+{"ve1":"writes","bug":1,"steps":20000,"creates":8938,"sets":4970,"other_attr_sets":1671,"deletes":2848,"recreates":1573,"merges":2,"frozen_left":0,"live":156090,"mirror_mismatch_newest":4808,"mirror_mismatch_pre":0,"mirror_mismatch_held":13715,"pre_vectors_changed":0,"store_newest":{"uppers":1,"dirs":20,"leaves":4967,"live":156090,"root_len":1,"requested":1434152,"class":1643256,"requested_per_vector":9.19,"class_per_vector":10.53},"graph_diff_total":302921,"row_diff_total":1438}
+{"ve1":"planted","bug":1,"row_diff":1438,"graph_diff":302921,"mirror_mismatch":18523}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 967 filtered out; finished in 45.83s
+
+exit 0 end 13:01:34

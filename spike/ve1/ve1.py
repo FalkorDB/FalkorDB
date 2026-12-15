@@ -65,7 +65,7 @@ VS_KEYS = ("q_count", "q_dist_evals", "q_graphs", "freezes", "m_started", "m_pub
 
 
 def rec(arm, **row):
-    row = dict(arm=arm, t=time.strftime("%H:%M:%S"), **row)
+    row = dict(arm=arm, t=time.strftime("%H:%M:%S"), run=os.environ.get("VE1_RUN"), **row)
     print(json.dumps(row), flush=True)
     with open(os.path.join(OUT, "rows.jsonl"), "a") as f:
         f.write(json.dumps(row) + "\n")
