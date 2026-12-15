@@ -102,7 +102,6 @@ structure IdSpaceContract (O : IdSpaceOps) : Prop where
 theorem IdS.restored_bound (live : Nat) (r : List Nat) :
     (IdS.restored live r).bound = live + r.length ∧ (IdS.restored live r).entryBound = live + r.length := ⟨rfl, rfl⟩
 
--- RUST graph/src/graph/graph.rs `Graph::name` [PROVEN] Accessors (field projection; newVersion_spec keeps it)
 theorem IdS.newVersion_spec (s : IdS) :
     (IdS.newVersion s).live = s.live ∧ (IdS.newVersion s).recycled = s.recycled ∧
     (IdS.newVersion s).entryBound = s.bound ∧ (IdS.newVersion s).taken = [] := ⟨rfl, rfl, rfl, rfl⟩

@@ -57,6 +57,7 @@ def AllU64 (ps : List P) : Prop := ∀ p ∈ ps, U64 p.1 ∧ U64 p.2
 -- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/aos.rs `AosLeaf::key` [PROVEN] Leaf.aos_roundtrip; DOC_BYTES-generic: LeafAosD.aos_roundtripD, aosMergeD_spec, aosD8_* (BUG docBytes3_reads_garbage)
 -- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/aos.rs `AosLeaf::doc` [PROVEN] Leaf.aos_roundtrip; DOC_BYTES-generic: LeafAosD.aos_roundtripD, aosMergeD_spec, aosD8_* (BUG docBytes3_reads_garbage)
 -- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/aos.rs `AosLeaf::build` [PROVEN] Leaf.aos_roundtrip; DOC_BYTES-generic: LeafAosD.aos_roundtripD, aosMergeD_spec, aosD8_* (BUG docBytes3_reads_garbage)
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/mod.rs `aos_combine` [PROVEN] folded into combine (same count/2 split at list level): cow_btree combine_spec, combine_good; bytes: Leaf.aos_roundtrip, readU64, readWidth_eq
 /-- **PROVEN** (`AosLeaf` round trip): a built page has `len` entries and reads
 back every `(key, doc)`. -/
 theorem aos_roundtrip (ps : List P) (hu : AllU64 ps) :

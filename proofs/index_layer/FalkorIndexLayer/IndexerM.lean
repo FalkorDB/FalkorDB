@@ -158,7 +158,6 @@ def finish (t : IType) (language : Option String) (stopwords : Option (List Stri
   let x4 := if stopwords.isSome then x3.setStopwords stopwords else x3
   x4.setProgress 0 total
 
--- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/mod.rs `<Leaf<LEAF_MAX, DOC_BYTES> as Page>::build` [PROVEN] <Leaf as Page>::build = chunks(LEAF_MAX).map(from_pairs): Leaf.fromPairs_roundtrip; tree level cow_btree fromSorted_wf (Page.lean)
 /-- Everything after validation (`indexer.rs`): fork the entry (sharing its spec when
 `shareSpec`), add the fields, the spec step, settings, and owe the population when `owes`. -/
 def build (E : Env) (I : Ixr) (t : IType) (label : String) (attrs : List String) (total : Nat)

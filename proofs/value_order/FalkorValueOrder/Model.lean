@@ -99,6 +99,7 @@ def order (v : V) : Nat := orderTag v.tag
 
 /-! ## `compare_list`'s state -/
 
+-- RUST graph/src/runtime/value.rs `Value::compare_list` [PROVEN] St/step/listLoop/listFinish: list_fst_eq_lex, lex_swap, lex_le_trans, sane_list_le_trans, sane_list_swap (flag component only via firstDiff)
 structure St where
   first : Ordering
   nullc : Nat
@@ -108,7 +109,6 @@ deriving Repr
 
 def St.init : St := ⟨.eq, 0, 0, 0⟩
 
--- RUST graph/src/runtime/value.rs `Value::compare_list` [PROVEN] St/step/listLoop/listFinish: list_fst_eq_lex, lex_swap, lex_le_trans, sane_list_le_trans, sane_list_swap (flag component only via firstDiff)
 /-- One iteration of the `for (a_value, b_value)` loop in `compare_list`. -/
 def step (st : St) (r : Ordering × Flag) : St :=
   let first' := if st.first = .eq then r.1 else st.first
@@ -178,6 +178,7 @@ def mapVals : List V → List V → Ordering × Flag
   | _, _ => (.eq, .none)
 end
 
+-- RUST graph/src/runtime/value.rs `<Value as PartialEq>::eq` [PROVEN] eqV: nan_eq_irreflexive, hash_not_consistent_with_eq, cmp_sane_eq_key (Value::eq is not an equivalence; GroupKey::eq no longer uses it since #2917)
 /-- `PartialEq for Value` (`value.rs`). -/
 def eqV (a b : V) : Bool := (cmpV a b).1 = .eq
 
@@ -309,7 +310,6 @@ theorem hash_not_consistent_with_eq :
     hwords (.int (P53 + 1)) ≠ hwords (.flt (.num P53)) ∧
     rowHash [.int (P53 + 1)] ≠ rowHash [.flt (.num P53)] := by decide
 
--- RUST graph/src/runtime/value.rs `<Value as PartialEq>::eq` [PROVEN] eqV: nan_eq_irreflexive, hash_not_consistent_with_eq, cmp_sane_eq_key (Value::eq is not an equivalence; GroupKey::eq no longer uses it since #2917)
 /-- **Finding 6.** `PartialEq` is not reflexive on NaN, yet NaNs hash alike. -/
 theorem nan_eq_irreflexive :
     eqV (.flt F.qnan) (.flt F.qnan) = false ∧

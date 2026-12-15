@@ -1655,3 +1655,5 @@ end Falkor
 -- RUST graph/src/effects/v3/format.rs `<EffectsPayload as EffectsFormat<EFFECTS_VERSION>>::replicate` [PROVEN] faithful: proofs/effects_codec fmtReplicate_transparent (sealed payload opens to the records)
 -- RUST graph/src/effects/v3/format.rs `<EffectsPayload as EffectsFormat<EFFECTS_VERSION>>::build_index` [PROVEN] faithful: proofs/effects_codec fmtBuildIndex_eq, proofs/effects_emit_apply buildIndexRec_verifies
 -- RUST graph/src/effects/v3/format.rs `<EffectsPayload as EffectsFormat<EFFECTS_VERSION>>::build_constraint` [PROVEN] faithful: proofs/effects_codec fmtBuildConstraint_eq, proofs/effects_emit_apply buildConstraintRec_verifies
+-- RUST graph/src/effects/v3/emit.rs `build_constraint_buffer` [PROVEN] faithful: proofs/effects_emit_apply buildConstraintRec_verifies, encodeAll_ok; bytes: proofs/effects_codec readRecord_encRecord
+-- RUST graph/src/effects/v3/emit.rs `encode_all` [PROVEN] faithful: proofs/effects_emit_apply encodeAll_ok/encodeAll_failed; bytes: proofs/effects_codec readRecord_encRecord

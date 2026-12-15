@@ -1148,6 +1148,7 @@ def scalarCase (subj : Option (V F)) (r : R) (els : R → Except String (V F)) :
     | .error e => .error e
     | .ok w => if caseMatch subj w then a.thenE r else scalarCase subj r els as
 
+-- RUST graph/src/runtime/vector_expr.rs `VectorEval::eval_case` [PROVEN] CSt/whenPhase/thenPhase/elsePhase/vecCase: case_agrees, case_match_agrees
 /-- One position of the columnar `eval_case`: unclaimed, claimed by the arm
 whose `WHEN` just matched (its `THEN` still to evaluate), or finished. -/
 inductive CSt (F : Type) where
@@ -1155,7 +1156,6 @@ inductive CSt (F : Type) where
   | pend
   | got (v : V F)
 
--- RUST graph/src/runtime/vector_expr.rs `VectorEval::eval_case` [PROVEN] CSt/whenPhase/thenPhase/elsePhase/vecCase: case_agrees, case_match_agrees
 /-- Phase 1 of an arm: `WHEN` over the unclaimed rows (vector_expr.rs). -/
 def whenPhase (subj : Option (V F)) (a : Arm R F) (r : R) : CSt F → Option (CSt F)
   | .un => match a.whenE r with

@@ -232,7 +232,6 @@ def TNode.countL : List TNode → Nat
 end
 
 mutual
--- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/mod.rs `<Leaf<LEAF_MAX, DOC_BYTES> as Page>::remove_batch` [PROVEN] <Leaf as Page>::remove_batch (survivor merge-walk, from_pairs): Leaf.fromPairs_roundtrip; list level cow_btree removeBatch_good, subtract_eq (Page.lean)
 def TNode.walk : TNode → List LeafV
   | .leaf l => [l]
   | .branch _ cs => TNode.walkL cs

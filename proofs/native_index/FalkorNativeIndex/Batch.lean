@@ -246,6 +246,7 @@ def catchUpWork (how : CatchUp) (written batchLen read : Nat) : Nat :=
   | .insert => batchLen + min written read
 
 -- RUST graph/src/index/falkordb/versioned.rs `Graph::indexer_fit` [PROVEN] Batch.indexerFit: fit_fresh (Same), fit_after_other_batch (Swap), fit_after_writer (CatchUp how since #3567; it was Discarded Writers), fit_after_writer_within / fit_after_writer_too_large (the catch-up limit, CatchUpTooLarge, #2355), fit_after_same_batch (AnotherBatch), fit_after_drop, fit_after_recreate (Gone), fit_same_version; #3568: the Refresh/Insert choice is in the fit: indexerFit returns CatchUp (catchUpBy since-count batch_len), the two read off the model: SE.written (the published copy's since_last_indexer_step.len(), 0 when Ready) and IndexColumn.batchLen work (batch_len(&work)); fit_catchUp_how, fit_after_writer; catchUpBy_refresh_iff, catchUpBy_saturating
+-- RUST graph/src/index/falkordb/versioned.rs `PreparedBatch::limit_catch_up` [PROVEN] stores the batch's catch-up limit: the `limit` argument of Batch.indexerFit (fit_after_writer_within, fit_after_writer_too_large)
 /-- `Graph::indexer_fit` (`versioned.rs`). `ours` is the batch's version, `pub` the published one, `work` the
 batch's tuples (`column.work`), `limit` its catch-up limit (`catch_up_limit`, `none` for a batch at the floor) and
 `read` what it read (`column.read`). The two numbers `catch_up_by` weighs when writers committed are read off them

@@ -171,7 +171,6 @@ def decodeMat : List (Mat Unit) → Except String (Mat Unit × List (Mat Unit))
   | x :: xs => .ok (VMMat.wait x, xs)
 
 -- RUST graph/src/graph/graphblas/versioned_matrix.rs `<VersionedMatrix<V> as Decode<19>>::decode` [PROVEN] VMOps.decode: decode_encode, decode_decision, decode_short
--- RUST graph/src/graph/graphblas/tensor.rs `<Tensor as Decode<19>>::decode` [PROVEN] graphblas_wrappers Decode.checkLayers_merge_in_bounds (#2996); Decode.decodeCheck_ok_iff / decodeCheck_accepts_encoded: promotion completeness (single_me/multi_me) enforced on decode (#3033); #3643 edge id >= DecodeLimits.edge_bound refused: Decode.decodeCheckL, decodeCheckL_none, decodeCheckL_ok_iff, decodeCheckL_accepts_encoded, edge_bound_test
 def decode (s : List (Mat Unit)) : Except String (BVM × List (Mat Unit)) := do
   let (m, s) ← decodeMat s
   let (dp, s) ← decodeMat s

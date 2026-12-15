@@ -253,6 +253,7 @@ theorem roundtrip (xs : List W) (t : σ) (hok : ∀ x ∈ xs, x.ok) :
 
 end
 
+-- RUST src/serializers/buffered_io.rs `BufferedReader::load_chunk` [PROVEN] listSrc.load (#3643: Err on a NULL rdb and on an empty chunk): rdb_roundtrip (writer chunks are non-empty: G_bound), ensure_listSrc, from_slice_past_end_err, readW_listSrc_no_crash, readSeq_listSrc_no_crash
 /-- RDB instance: `BufferedWriter` → Redis string buffers → `BufferedReader::new`. -/
 theorem rdb_roundtrip (B : Nat) (h9 : 9 ≤ B) (hB : B < 256^8) (xs : List W)
     (hok : ∀ x ∈ xs, x.ok) (rest : List Bytes) :

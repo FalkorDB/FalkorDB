@@ -16,7 +16,6 @@ structure Srv where
   reg  : Reg
   next : Nat
 
--- RUST src/serializers/buffered_io.rs `BufferedReader::load_chunk` [PROVEN] listSrc.load (#3643: Err on a NULL rdb and on an empty chunk): rdb_roundtrip (writer chunks are non-empty: G_bound), ensure_listSrc, from_slice_past_end_err, readW_listSrc_no_crash, readSeq_listSrc_no_crash
 def Srv.empty : Srv := ⟨[], [], 0⟩
 
 def Srv.lookup (s : Srv) (db : Nat) (k : List Char) : Option Nat :=

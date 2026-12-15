@@ -766,6 +766,7 @@ theorem equalT_point_matches (strs : Value → List String) (k : Nat) (v : Value
 theorem equalT_point_nan : equalT (.point Option.none) = some SelT.empty := rfl
 
 -- RUST graph/src/index/falkordb/geo.rs `<GeoIndex as RangeKind>::is_list_holding` [PROVEN] uninhabited (Infallible): listsHoldingT_point
+-- RUST graph/src/index/falkordb/geo.rs `<GeoIndex as RangeKind>::lists_holding` [PROVEN] uninhabited (Infallible): no point is held in a list, listsHoldingT_point
 /-- **`p IN n.v` declines** (`Kind::Geo` has no array tree), so a list of points is answered by a scan. -/
 theorem listsHoldingT_point (k : Option Nat) : listsHoldingT (.point k) = Option.none := rfl
 

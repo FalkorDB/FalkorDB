@@ -281,6 +281,7 @@ theorem distinctIter_next_spec (seen : List Nat) (streams : List (List Nat)) (cu
     (Nat.lt_succ_self _)
   exact ⟨fun d st cu se h => (h1 d st cu se h).2, h2⟩
 
+-- RUST graph/src/index/falkordb/docs.rs `DistinctIter::new` [PROVEN] cross-attribute union (#3737): the streams in order, nothing yielded: Rows.lean distinctRem_initial (distinctRem [] streams [] = distinctDocs streams); #3738 dedupe = true: distinctGoD_true
 /-- Started from nothing, the iterator's remaining output is the union `distinctDocs`. -/
 theorem distinctRem_initial (streams : List (List Nat)) : distinctRem [] [] [] = [] ∧
     distinctRem [] streams [] = distinctDocs streams := by
@@ -369,6 +370,7 @@ theorem hasBuildingColumns_iff (x : FalkorDbIndex) :
       (∃ p ∈ x.nodeColumns, p.2.isBuilding = true) ∨ (∃ p ∈ x.edgeColumns, p.2.isBuilding = true) := by
   simp [FalkorDbIndex.hasBuildingColumns, List.any_eq_true]
 
+-- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::column` [PROVEN] reaches the RangeIndex of the entry: column_is_numeric (FalkorDbIndex.numeric)
 /-- `FalkorDbIndex::column` / `column_mut` (`falkordb_index.rs`) reach the `RangeIndex` of the
     entry (`IndexColumn::Range`, the only variant): the model's `numeric`/`setNumeric`. -/
 theorem column_is_numeric (x : FalkorDbIndex) (e : EntityType) (l a : String) :

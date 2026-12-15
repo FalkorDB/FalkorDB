@@ -45,7 +45,6 @@ def Value.WF : Value → Prop
   | .float x => x < W
   | _ => True
 
--- RUST graph/src/index/falkordb/docs.rs `DistinctIter::new` [PROVEN] cross-attribute union (#3737): the streams in order, nothing yielded: Rows.lean distinctRem_initial (distinctRem [] streams [] = distinctDocs streams); #3738 dedupe = true: distinctGoD_true
 /-- `OrderedEnum::order` (`value.rs`). -/
 def Value.order : Value → Nat
   | .null => 2 ^ 15 | .bool _ => 2 ^ 12 | .int _ => 2 ^ 13 | .float _ => 2 ^ 14

@@ -53,3 +53,7 @@ Models the f64/i64 key encoding, the numeric index (scalar and array trees), bui
 write staging, scans, DDL/MVCC, memory usage and the CCH path index. Index scan = label scan + filter.
 See README.md for the theorems, open bugs and gaps; the `-- RUST` comments for the per-fn map.
 -/
+
+/-! ## Rust functions covered without a declaration of their own -/
+
+-- RUST graph/src/index/falkordb/online_build.rs `start` [PROVEN] static BUILDER init + Builder::start: the pool is the interleaving parameter (see Builder::start)

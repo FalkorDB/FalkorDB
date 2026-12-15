@@ -45,7 +45,6 @@ def Rd.guardCount (r : Rd) (count minEach : Nat) : Except DErr Nat :=
 /-- `take_array::<N>`: `copy_from_slice(take(N)?)`. -/
 def Rd.takeArray (r : Rd) (n : Nat) : Except DErr (Bytes × Rd) := r.take n
 
--- RUST graph/src/effects/writer.rs `EffectWrite::i64` [PROVEN] w64 of two's-complement bits: i64_w64
 /-- `Reader::i64`, `f32`, `f64`: `from_le_bytes` of the
 array, i.e. the little-endian bit pattern (`f32/f64::from_le_bytes` is a bit
 transmute; NaN payloads and `-0.0` are preserved as bits). -/

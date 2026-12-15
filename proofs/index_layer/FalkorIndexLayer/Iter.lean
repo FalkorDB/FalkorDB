@@ -42,7 +42,6 @@ theorem drain_next {β : Type} (len : Nat) (dec : Key → β) (l : List (Key × 
 structure RIter where
   res : Option (List (Key × Nat))
 
--- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/mod.rs `<Leaf<LEAF_MAX, DOC_BYTES> as Page>::empty` [PROVEN] <Leaf as Page>::empty = from_pairs(&[]) under the const assert: Leaf.fromPairs_roundtrip; the assert: cow_btree Assert.constAssert; tree level `.leaf []` (cow_btree Page.lean)
 def RIter.empty : RIter := ⟨none⟩
 def RIter.new (l : List (Key × Nat)) : RIter := ⟨some l⟩
 def RIter.next {β : Type} (len : Nat) (dec : Key → β) (it : RIter) : Option ((β × Nat) × RIter) :=

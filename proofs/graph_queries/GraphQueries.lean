@@ -36,3 +36,4 @@ import GraphQueries.AdjInv
 -- RUST graph/src/graph/graph.rs `Graph::fulltext_query_edges` [AXIOMATISED] RediSearch fulltext_query_edges delegation
 -- RUST graph/src/graph/graph.rs `Graph::cancel_indexing` [AXIOMATISED] RediSearch Indexer::cancel (atomic flag)
 -- RUST graph/src/graph/graph.rs `Graph::set_indexer_graph` [AXIOMATISED] Indexer::set_graph (mutex-guarded Arc publish)
+-- RUST graph/src/graph/graph.rs `Graph::name` [PROVEN] Accessors (field projection; newVersion_spec keeps it)

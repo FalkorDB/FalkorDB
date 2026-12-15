@@ -19,8 +19,6 @@ namespace NI
 
 open CowBTree (Cfg Node Reachable constAssert HI SortedLe toList)
 
--- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::apply` [PROVEN] CowBTree content contract (Tree.lean) discharged since #3283: every reachable tree is TreeWF (cow_btree Reachable_wf_asserted; removeBatchTree_wf, insertBatch_wf, fromSorted_wf) and each op is its t* model (Contract.lean: contract_fromSorted/insert/remove/insertBatch/removeBatch/range); FalkorDbIndex.apply (with `place`): apply_empties, applyWrites_numeric (= sequential per column, filtered by the column's build state), applyWrites_state
--- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::apply_writes` [PROVEN] CowBTree content contract (Tree.lean) discharged since #3283: every reachable tree is TreeWF (cow_btree Reachable_wf_asserted; removeBatchTree_wf, insertBatch_wf, fromSorted_wf) and each op is its t* model (Contract.lean: contract_fromSorted/insert/remove/insertBatch/removeBatch/range); applyWrites/applyStep: applyWrites_numeric, applyWrites_state, writerRecord_eq_sequential
 /-- `CowBTree::from_sorted` (`cow_btree/mod.rs`) is `tFromSorted`. -/
 theorem contract_fromSorted (c : Cfg) (pairs : List Nat) (hs : Sorted pairs) (hlt : ∀ e ∈ pairs, e < HI) :
     Reachable c (CowBTree.fromSorted c pairs).2 (CowBTree.fromSorted c pairs).1 ∧

@@ -94,9 +94,11 @@ structure VM where
   /-- `needs_flush` with the fold decisions it will execute (`None` = not armed). -/
   armed : Option (Bool × Bool)
 
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `VersionedMatrix::extract` [PROVEN] eff: run_repr, effList_nodup, mem_effList
 /-- The logical matrix: what `Iter` and `extract` produce. -/
 def eff (v : VM) (p : Pair) : Prop := (p ∈ v.m ∧ p ∉ v.dm) ∨ p ∈ v.dp
 
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `VersionedMatrix::get` [PROVEN] get: get_iff_eff, get_eff_disagree_without_inv
 /-- `VersionedMatrix::get` (:1016): probes `m` first and only then a delta. -/
 def get (v : VM) (p : Pair) : Bool :=
   if p ∈ v.m then !(decide (p ∈ v.dm)) else decide (p ∈ v.dp)
@@ -149,6 +151,7 @@ def flush (v : VM) : VM :=
 
 /-! ## Mutations -/
 
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `VersionedMatrix::set` [PROVEN] set: set_inv, set_eff, set_remove_absent
 /-- `set` (:1041). Reads only the committed base. -/
 def set (v : VM) (p : Pair) : VM :=
   let v := flush v
@@ -218,6 +221,7 @@ def shrink (v : VM) (r c : Nat) : VM :=
   { v with m := v.m.filter keep, dp := v.dp.filter keep, dm := v.dm.filter keep,
            nrows := r, ncols := c }
 
+-- RUST graph/src/graph/graphblas/versioned_matrix.rs `<VersionedMatrix<T> as Dup<Self>>::dup` [PROVEN] dup: step_repr; Cow newVersion_iso
 /-- `dup` (:1295): same layers (COW-shared), arms the fold `(a, b)` that the
 write policy decided — any pair of booleans. -/
 def dup (v : VM) (a b : Bool) : VM :=

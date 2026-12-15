@@ -13,10 +13,6 @@ inductive LeafV
 inductive Fmt | aos | compact
   deriving DecidableEq
 
--- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/mod.rs `<Leaf<LEAF_MAX, DOC_BYTES> as Page>::count` [PROVEN] <Leaf as Page>::count = Leaf::count: Leaf.dispatch_spec, aos_roundtrip/cBuild_roundtrip/ciRead
--- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/mod.rs `<Leaf<LEAF_MAX, DOC_BYTES> as Page>::is_underfull` [PROVEN] <Leaf as Page>::is_underfull = count < LEAF_MAX / 2: Leaf.dispatch_spec; tree level cow_btree isUnderfull_leaf (Page.lean)
--- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/mod.rs `<Leaf<LEAF_MAX, DOC_BYTES> as Page>::combine` [PROVEN] <Leaf as Page>::combine (aos_combine or rebuild, split at count/2): cow_btree combine_spec, combine_good, combine_two_moves (Page.lean, MergeEscape.lean)
--- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/mod.rs `aos_combine` [PROVEN] folded into combine (same count/2 split at list level): cow_btree combine_spec, combine_good; bytes: Leaf.aos_roundtrip, readU64, readWidth_eq
 def LeafV.count : LeafV → Nat
   | .aos b => aosCount b | .compact b => cCount b | .indexed b => ciCount b
 def LeafV.key : LeafV → Nat → Nat
@@ -50,6 +46,8 @@ def pow2BytesFor (x : Nat) : Nat := widthFor x
 -- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/mod.rs `Leaf::to_pairs` [PROVEN] Leaf.dispatch_spec, aos_roundtrip/cBuild_roundtrip/ciRead
 -- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/mod.rs `Leaf::raw` [PROVEN] Leaf.dispatch_spec, aos_roundtrip/cBuild_roundtrip/ciRead
 -- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/mod.rs `<Leaf<LEAF_MAX, DOC_BYTES> as Page>::min` [PROVEN] <Leaf as Page>::min = (key(0), doc(0)): Leaf.dispatch_spec; tree level cow_btree minOpt_head (Page.lean)
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/mod.rs `<Leaf<LEAF_MAX, DOC_BYTES> as Page>::count` [PROVEN] <Leaf as Page>::count = Leaf::count: Leaf.dispatch_spec, aos_roundtrip/cBuild_roundtrip/ciRead
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/mod.rs `<Leaf<LEAF_MAX, DOC_BYTES> as Page>::is_underfull` [PROVEN] <Leaf as Page>::is_underfull = count < LEAF_MAX / 2: Leaf.dispatch_spec; tree level cow_btree isUnderfull_leaf (Page.lean)
 theorem dispatch_spec (b : List Nat) :
     (LeafV.aos b).toPairs = aosPairs b ∧ (LeafV.compact b).toPairs = cPairs b ∧
     (LeafV.indexed b).toPairs = ciPairs b ∧ (LeafV.aos b).raw = b ∧ (LeafV.compact b).raw = b ∧
@@ -186,6 +184,9 @@ theorem sorted_bounds (ps : List P) (hs : Sorted2 ps) (first last : P) (hf : ps.
     · simp at hp; subst hp; exact Nat.le_refl _
 
 -- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/mod.rs `Leaf::from_pairs` [PROVEN] Leaf.fromPairs_roundtrip, scan_doc, scan_distinct; LeafAosD.fromPairsD_roundtrip (every DOC_BYTES in {1,2,4,8}), fromPairsD8
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/mod.rs `<Leaf<LEAF_MAX, DOC_BYTES> as Page>::remove_batch` [PROVEN] <Leaf as Page>::remove_batch (survivor merge-walk, from_pairs): Leaf.fromPairs_roundtrip; list level cow_btree removeBatch_good, subtract_eq (Page.lean)
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/mod.rs `<Leaf<LEAF_MAX, DOC_BYTES> as Page>::empty` [PROVEN] <Leaf as Page>::empty = from_pairs(&[]) under the const assert: Leaf.fromPairs_roundtrip; the assert: cow_btree Assert.constAssert; tree level `.leaf []` (cow_btree Page.lean)
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/leaf/mod.rs `<Leaf<LEAF_MAX, DOC_BYTES> as Page>::build` [PROVEN] <Leaf as Page>::build = chunks(LEAF_MAX).map(from_pairs): Leaf.fromPairs_roundtrip; tree level cow_btree fromSorted_wf (Page.lean)
 /-- **PROVEN** (`Leaf::from_pairs` round trip): for a strictly sorted entry list
 of `u64`s with at most `LEAF_MAX <= 256` entries, whichever format the size
 heuristic picks reads back as the input. -/

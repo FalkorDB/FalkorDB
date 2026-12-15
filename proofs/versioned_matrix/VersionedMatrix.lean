@@ -28,3 +28,4 @@ import VersionedMatrix.TensorSave
 /-! ## Rust functions covered without a declaration of their own -/
 
 -- RUST graph/src/graph/graphblas/tensor.rs `<EdgeIds as Iterator>::next` [PROVEN] graphblas_wrappers Misc.expand
+-- RUST graph/src/graph/graphblas/tensor.rs `<Tensor as Decode<19>>::decode` [PROVEN] graphblas_wrappers Decode.checkLayers_merge_in_bounds (#2996); Decode.decodeCheck_ok_iff / decodeCheck_accepts_encoded: promotion completeness (single_me/multi_me) enforced on decode (#3033); #3643 edge id >= DecodeLimits.edge_bound refused: Decode.decodeCheckL, decodeCheckL_none, decodeCheckL_ok_iff, decodeCheckL_accepts_encoded, edge_bound_test

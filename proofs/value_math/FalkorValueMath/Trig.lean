@@ -93,6 +93,7 @@ def tAtan2 : List (V F) → Option (V F)
   | _ :: .null :: _ => some .null
   | _ => none
 
+-- RUST graph/src/runtime/functions/trig.rs `register::pi` [PROVEN] Trig tPi: pi_value, pi_ret, pi_arity
 /-- `pi` (:118): `debug_assert!(args.is_empty())` — a panic in debug builds only. -/
 def tPi (debug : Bool) (args : List (V F)) : Option (V F) :=
   if debug && !args.isEmpty then none else some (.float T.pi)
@@ -162,7 +163,6 @@ theorem degrees_formula (x : F) :
     tDegrees T [.float x] = some (.float (T.mul x (T.div (T.lit 180) T.pi))) := rfl
 theorem radians_formula (x : F) :
     tRadians T [.float x] = some (.float (T.mul x (T.div T.pi (T.lit 180)))) := rfl
--- RUST graph/src/runtime/functions/trig.rs `register::pi` [PROVEN] Trig tPi: pi_value, pi_ret, pi_arity
 theorem pi_value (d : Bool) : tPi T d ([] : List (V F)) = some (.float T.pi) := by
   simp [tPi]
 

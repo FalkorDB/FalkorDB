@@ -44,3 +44,4 @@ import GraphblasWrappers.EncodeDup
 -- RUST graph/src/graph/graphblas/vector.rs `Component::read` [NOT COVERED] (#3643): not modelled yet
 -- RUST graph/src/graph/graphblas/vector.rs `Component::type_name` [NOT COVERED] (#3643): not modelled yet
 -- RUST graph/src/graph/graphblas/vector.rs `Component::load` [NOT COVERED] (#3643): not modelled yet
+-- RUST graph/src/graph/graphblas/matrix.rs `shutdown` [AXIOMATISED] LAGraph_Finalize; rc ignored (Disposition: ignore)

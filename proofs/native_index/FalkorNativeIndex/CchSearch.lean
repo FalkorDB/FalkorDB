@@ -205,7 +205,6 @@ structure DS where
   d : Nat → Wt
   pr : Nat → Option Nat
 
--- RUST graph/src/index/falkordb/online_build.rs `start` [PROVEN] static BUILDER init + Builder::start: the pool is the interleaving parameter (see Builder::start)
 /-- `Chain::new`'s initial state: distance `0` at the start. -/
 def DS.init (s : Nat) : DS := ⟨fun a => if a = s then some 0 else none, fun _ => none⟩
 

@@ -149,22 +149,6 @@ theorem minLabelCount_spec (labels : List Nat) (count : Nat → Nat) (m : Nat)
 
 /-! ### The `may_fail` guard: no error from an `And`-free expression it rejects -/
 
--- RUST graph/src/planner/optimizer/reduce_bound_edge.rs `tests::optimized_plan` [NOT COVERED] TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
--- RUST graph/src/planner/optimizer/reduce_bound_edge.rs `tests::bound_edges` [NOT COVERED] TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
--- RUST graph/src/planner/optimizer/reduce_bound_edge.rs `tests::unread_edge_is_not_bound` [NOT COVERED] TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
--- RUST graph/src/planner/optimizer/reduce_bound_edge.rs `tests::named_but_unread_edge_is_not_bound` [NOT COVERED] TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
--- RUST graph/src/planner/optimizer/reduce_bound_edge.rs `tests::returned_edge_is_bound` [NOT COVERED] TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
--- RUST graph/src/planner/optimizer/reduce_bound_edge.rs `tests::filtered_edge_is_bound` [NOT COVERED] TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
--- RUST graph/src/planner/optimizer/reduce_bound_edge.rs `tests::deleted_edge_is_bound` [NOT COVERED] TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
--- RUST graph/src/planner/optimizer/reduce_bound_edge.rs `tests::anonymous_edge_in_a_named_path_is_bound` [NOT COVERED] TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
--- RUST graph/src/planner/optimizer/reduce_bound_edge.rs `tests::edge_read_after_a_with_barrier_is_bound` [NOT COVERED] TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
--- RUST graph/src/planner/optimizer/reduce_bound_edge.rs `tests::optional_traverse_keeps_the_distinction` [NOT COVERED] TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
--- RUST graph/src/planner/optimizer/reduce_var_len_path.rs `tests::optimized_varlen_plan` [NOT COVERED] TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
--- RUST graph/src/planner/optimizer/reduce_var_len_path.rs `tests::emit_paths` [NOT COVERED] TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
--- RUST graph/src/planner/optimizer/reduce_var_len_path.rs `tests::has_value_hash_join` [NOT COVERED] TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
--- RUST graph/src/planner/optimizer/reduce_var_len_path.rs `tests::absorbed_edge_filter_lets_unused_path_be_skipped` [NOT COVERED] TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
--- RUST graph/src/planner/optimizer/reduce_var_len_path.rs `tests::consumed_path_is_kept_despite_absorption` [NOT COVERED] TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
--- RUST graph/src/planner/optimizer/reduce_var_len_path.rs `tests::path_consumed_through_value_hash_join_is_kept` [NOT COVERED] TEST-ONLY: #[cfg(test)] mod tests (plan-shape unit test)
 /-- The tag tree of an `Expr` (`Basic`): subtraction, division and `^` are the failing arithmetic. -/
 def shape : Expr → Tree
   | .lit _ => .node .other []

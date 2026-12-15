@@ -352,6 +352,7 @@ theorem analyzeOp_none {K : Type} (keys aggs : List (Ex Z)) :
 
 /-! ## `max_variable_id` (aggregate.rs, #3579) -/
 
+-- RUST graph/src/runtime/ops/aggregate.rs `max_variable_id` [PROVEN] VT/maxVarId (node own ids: Variable read, plus ExprIR::loop_vars: quantifier/comprehension var, reduce acc+iter; DFS max, 0 when none): maxVarId_ge, slot_fresh
 /-- An expression tree for `max_variable_id`: each node carries the ids it reads or binds
 itself (`Variable`: its id; a quantifier or list comprehension: its variable; `reduce`: its
 accumulator and iterator; any other node: none). -/
@@ -363,7 +364,6 @@ none (the Rust takes the max over the whole DFS walk, `unwrap_or(0)`). -/
 def ownId (own : List Nat) : Nat := own.foldl max 0
 
 mutual
--- RUST graph/src/runtime/ops/aggregate.rs `max_variable_id` [PROVEN] VT/maxVarId (node own ids: Variable read, plus ExprIR::loop_vars: quantifier/comprehension var, reduce acc+iter; DFS max, 0 when none): maxVarId_ge, slot_fresh
 /-- `max_variable_id`: the node's own id folded with `u32::max` over every child. -/
 def maxVarId : VT → Nat
   | .node own cs => maxVarIdL (ownId own) cs
@@ -425,6 +425,7 @@ theorem slot_fresh (ts : List VT) (n : Nat) (t : VT) (ht : t ∈ ts) (x : Nat) (
 
 /-! ## `free_variables` (aggregate.rs, #3579) -/
 
+-- RUST graph/src/runtime/ops/aggregate.rs `free_variables` [PROVEN] FT/freeVars (reads in DFS order minus every loop variable bound in the subtree, first occurrence kept; ids for Variable equality): freeVars_mem, freeVars_nodup, freeVars_nil_iff
 /-- An expression tree for `free_variables`: each node carries the id it reads (`Variable`)
 and the loop variables it binds (`ExprIR::loop_vars`: a quantifier's or comprehension's
 variable, `reduce`'s accumulator and iterator). A `Variable` is identified by its id. -/
@@ -453,7 +454,6 @@ end
 def fvStep (bound : List Nat) (acc : List Nat) (x : Nat) : List Nat :=
   if bound.contains x || acc.contains x then acc else acc ++ [x]
 
--- RUST graph/src/runtime/ops/aggregate.rs `free_variables` [PROVEN] FT/freeVars (reads in DFS order minus every loop variable bound in the subtree, first occurrence kept; ids for Variable equality): freeVars_mem, freeVars_nodup, freeVars_nil_iff
 /-- `free_variables`: the reads, in order, without the bound ids and without repeats. -/
 def freeVars (t : FT) : List Nat := (readsOf t).foldl (fvStep (boundOf t)) []
 

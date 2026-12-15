@@ -60,7 +60,6 @@ def isUtf8 (loc : String) : Bool :=
   hasInfix "utf-8".toList loc.toList || hasInfix "utf8".toList loc.toList
 
 -- RUST src/banner/mod.rs `style` [PROVEN] Banner.style: style_none_iff, style_textOnly, style_logo_needs_utf8, style_no_color, style_trueColor_iff, locale_lc_all
--- RUST src/banner/mod.rs `print` [AXIOMATISED] stdout isatty, std::env::var and terminal I/O; composes style, render and write_bounded (proven)
 def style (var : Env) : Option Style :=
   match setVar var "TERM" with
   | none => none

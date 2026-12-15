@@ -14,9 +14,6 @@ abbrev Slot := Nat × Nat
 
 /-! ## Field types -/
 
--- RUST graph/src/graph/endpoint_index.rs `<u16 as Endpoint>::get` [PROVEN] slot value read at bits 0: fits, widen_ok
--- RUST graph/src/graph/endpoint_index.rs `<u32 as Endpoint>::get` [PROVEN] slot value read at bits 2: fits, widen_ok
--- RUST graph/src/graph/endpoint_index.rs `<u64 as Endpoint>::get` [PROVEN] slot value read at bits 3: fits, u64_max_pair_reads_as_absent
 /-- Field width in bits: `u16`, `U24`, `u32`, `u64`. -/
 def bits : Nat → Nat
   | 0 => 16
@@ -370,6 +367,8 @@ theorem fits {r s d : Nat} (hr : r ≤ 3) (hn : rankFor (max s d) ≤ r)
     refine ⟨?_, ?_, ?_, ?_⟩
     all_goals (repeat' split at hn) <;> (try simp) <;> omega
 
+-- RUST graph/src/graph/endpoint_index.rs `<u16 as Endpoint>::get` [PROVEN] slot value read at bits 0: fits, widen_ok
+-- RUST graph/src/graph/endpoint_index.rs `<u32 as Endpoint>::get` [PROVEN] slot value read at bits 2: fits, widen_ok
 theorem widen_ok {a b : Nat} (hab : a < b) (hb : b ≤ 3) {p : Slot} (hp : ok a p) :
     decode b (widen a b p) = decode a p ∧ ok b (widen a b p) := by
   have ha : a < 3 := by omega
@@ -1197,6 +1196,7 @@ theorem detach_delete_index (ix : Ix) (hwf : WF ix) (N X : List Nat) (E : List E
 
 /-! ## The boundary, and executable checks -/
 
+-- RUST graph/src/graph/endpoint_index.rs `<u64 as Endpoint>::get` [PROVEN] slot value read at bits 3: fits, u64_max_pair_reads_as_absent
 /-- The only pair the spec has to exclude: in the `u64` tier the tombstone is
 `(u64::MAX, u64::MAX)`, so an edge with both endpoints `u64::MAX` reads back as
 deleted. Unreachable in practice (it needs a node id of 2^64 - 1), and

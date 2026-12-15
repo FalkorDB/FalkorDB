@@ -147,7 +147,9 @@ inductive Step where
   | value (v : Val)
   | opened (n : Nat)
 
+-- RUST graph/src/effects/reader.rs `Reader::f32` [PROVEN] f32 (bit pattern): f32_w32, f32_noPanic
 def f32 : R (BitVec 32) := do let n ← u32; pure (BitVec.ofNat 32 n)
+-- RUST graph/src/effects/reader.rs `Reader::i64` [PROVEN] i64: i64_w64, i64_noPanic
 def i64 : R (BitVec 64) := do let n ← u64; pure (BitVec.ofNat 64 n)
 
 /-- `for _ in 0..n { v.push(r.f32()?) }` (`value.rs`). -/
@@ -318,12 +320,9 @@ end
 
 /-! ## Decoder facts -/
 
--- RUST graph/src/effects/reader.rs `Reader::f32` [PROVEN] f32 (bit pattern): f32_w32, f32_noPanic
 theorem f32_w32 (x : BitVec 32) (rest : Bytes) : f32 (w32 x.toNat ++ rest) = .ok (x, rest) := by
   simp [f32, u32_w32 x.isLt]
 
--- RUST graph/src/effects/writer.rs `EffectWrite::f64` [PROVEN] w64 of the bit pattern: i64_w64, decodeV_encV (float arm)
--- RUST graph/src/effects/reader.rs `Reader::i64` [PROVEN] i64: i64_w64, i64_noPanic
 theorem i64_w64 (x : BitVec 64) (rest : Bytes) : i64 (w64 x.toNat ++ rest) = .ok (x, rest) := by
   simp [i64, u64_w64 x.isLt]
 

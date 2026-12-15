@@ -139,12 +139,12 @@ def buildLoop {Rec} (enc : Rec → Except EErr Bytes) : List Rec → Bytes → N
       | .error e => buildLoop enc rs buf n (some e)
 
 -- RUST graph/src/effects/v3/format.rs `<EffectsPayload as EffectsFormat<EFFECTS_VERSION>>::build` [PROVEN] Format.build/buildLoop: build_ok, buildLoop_after_fail
--- RUST graph/src/effects/mod.rs `EffectsBuffer::build` [PROVEN] delegates to format build: build_ok
 def build {Rec} (enc : Rec → Except EErr Bytes) (recs : List Rec) (buf : Bytes) : Bytes × Except EErr Nat :=
   let (buf, n, failed) := buildLoop enc recs buf 0 none
   (buf, match failed with | none => .ok n | some e => .error e)
 
 -- RUST graph/src/effects/mod.rs `EffectsFormat::build` [PROVEN] trait decl; sole impl: build_ok
+-- RUST graph/src/effects/mod.rs `EffectsBuffer::build` [PROVEN] delegates to format build: build_ok
 /-- When every record encodes, `build` appends them all, in order, and returns
 how many. -/
 theorem build_ok {Rec} (enc : Rec → Except EErr Bytes) :

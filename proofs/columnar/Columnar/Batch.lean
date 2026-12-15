@@ -67,12 +67,6 @@ theorem mapO_isSome {α β : Type} {f : α → Option β} :
     rw [hb]
     simpa using mapO_isSome (l := l) (fun x hx => h x (by simp [hx]))
 
--- RUST graph/src/runtime/batch.rs `Batch::into_compacted` [PROVEN] Batch compact_spec
--- RUST graph/src/runtime/batch.rs `Batch::set_selection` [PROVEN] Batch setSel_wf, filterSel_spec, takeSel_spec, dropSel_spec, skip_u16_wraps
--- RUST graph/src/runtime/batch.rs `Batch::active_indices` [PROVEN] Batch active_lt, active_sorted
--- RUST graph/src/runtime/batch.rs `Batch::set_column` [PROVEN] Batch column_setColumn, setColumn_obs
--- RUST graph/src/runtime/batch.rs `Batch::value_at` [PROVEN] Batch valueAt_isSome
--- RUST graph/src/runtime/batch.rs `Batch::write_column` [PROVEN] Batch writeColumn_spec (gather∘scatter)
 structure Batch (F : Type) where
   len : Nat
   sel : Option (List Nat)
@@ -124,6 +118,7 @@ theorem column_len {b : Batch F} (h : b.WF) {i : Nat} (hu : (b.column i).isUnbou
     simp only [hc, Option.getD_some] at hu ⊢
     exact h.cols_len c (List.mem_of_getElem? hc) hu
 
+-- RUST graph/src/runtime/batch.rs `Batch::active_indices` [PROVEN] Batch active_lt, active_sorted
 /-- **Selection indices are physical rows `< len`.** -/
 theorem active_lt {b : Batch F} (h : b.WF) : ∀ i ∈ b.active, i < b.len := by
   unfold active
@@ -137,6 +132,7 @@ theorem active_sorted {b : Batch F} (h : b.WF) : b.active.Pairwise (· < ·) := 
   | none => simpa using List.pairwise_lt_range
   | some s => simpa using h.sel_sorted s hs
 
+-- RUST graph/src/runtime/batch.rs `Batch::value_at` [PROVEN] Batch valueAt_isSome
 /-- **No read of an active row of a bound column panics.** -/
 theorem valueAt_isSome {b : Batch F} (h : b.WF) {i r : Nat} (hr : r ∈ b.active)
     (hb : (b.column i).isUnbound = false) : (b.valueAt i r).isSome := by
@@ -288,6 +284,7 @@ theorem gather_wf {b b' : Batch F} (h : b.WF) {idx : List Nat} (hg : b.gather id
           · cases ho; exact gatherL_length hgo
           · simp at ho
 
+-- RUST graph/src/runtime/batch.rs `Batch::into_compacted` [PROVEN] Batch compact_spec
 /-- **Compaction preserves the active row sequence**: `into_compacted` is dense,
 has `active_len` rows, and its row `k` is the `k`-th active row of the input,
 slot by slot (value, bound bit, origin). -/
@@ -350,6 +347,7 @@ theorem map_toU16_id {b : Batch F} (h : b.WF) (hl : b.len ≤ 65536) {s : List N
   intro i hi
   exact toU16_id (Nat.lt_of_lt_of_le (active_lt h i (hs hi)) hl)
 
+-- RUST graph/src/runtime/batch.rs `Batch::set_selection` [PROVEN] Batch setSel_wf, filterSel_spec, takeSel_spec, dropSel_spec, skip_u16_wraps
 /-- A sublist of the active rows is a valid selection. -/
 theorem setSel_wf {b : Batch F} (h : b.WF) {s : List Nat} (hs : s.Sublist b.active) :
     (b.setSel s).WF :=
@@ -424,6 +422,7 @@ def setColumn [FloatModel F] (b : Batch F) (id : Nat) (c : Column F) : Batch F :
     cols := (b.cols ++ List.replicate (id + 1 - b.cols.length) (Column.unbound : Column F)).set id (normCol c)
     vo := fun j => if j = id then false else b.vo j }
 
+-- RUST graph/src/runtime/batch.rs `Batch::set_column` [PROVEN] Batch column_setColumn, setColumn_obs
 theorem column_setColumn [FloatModel F] (b : Batch F) (id : Nat) (c : Column F) (j : Nat) :
     (b.setColumn id c).column j = if j = id then normCol c else b.column j := by
   unfold setColumn column
@@ -506,6 +505,7 @@ def writeColumn [FloatModel F] (b : Batch F) (id : Nat) (vals : List (V F)) : Ba
     b.setColumn id (.values (scatter full (vals.zip s)))
   | none => b.setColumn id (.values vals)
 
+-- RUST graph/src/runtime/batch.rs `Batch::write_column` [PROVEN] Batch writeColumn_spec (gather∘scatter)
 /-- **gather ∘ scatter**: after `write_column`, the `k`-th active row reads
 `vals[k]`, every inactive row keeps its old value (`Null` if unbound), and the
 slot is bound. -/

@@ -225,6 +225,7 @@ def branchOut : Op → Option (List Var)
 def idsMinus (xs ys : List Var) : List Var := xs.filter fun v => !ys.any (·.id == v.id)
 
 -- RUST graph/src/planner/optimizer/push_filters_down.rs `branch_visible_variables` [PROVEN] PushPlan.bv (ids only, #3281: lone node's variables plus children's): bv_sub_gv (never more than collect_subtree_variables), bv_rebinding_kept, fixed3352_inherits_outputs, main_3352_fixed; Helpers.visT_reset, visT_semi_first, visT_plain, visT_pattern_predicate (Project/Aggregate hide their subtree, SemiApply/AntiSemiApply/OrApplyMultiplexer expose only child 0)
+-- RUST graph/src/planner/optimizer/push_filters_down.rs `routing_targets` [PROVEN] #4101 extraction of push_filters_down's child/vars/locked computation, unchanged: PushPlan.bv (branch_visible_variables, ids only), main_write_excluded, main_left_untouched (siblings of a writing branch locked); Passes.routesScoped_sound, id_only_routing_unsound
 /-- `branch_visible_variables` (push_filters_down.rs, #3281): an env-resetting
 operator's named outputs (`branch_output_variables(_, false)`: no copies); otherwise
 the variables of the lone operator (`collect_subtree_variables` of a one-node tree, its

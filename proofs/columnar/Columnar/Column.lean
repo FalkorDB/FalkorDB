@@ -38,20 +38,6 @@ variants (2026-10-21; it was a seven-constructor restriction with an opaque `oth
 Ints are `Int`s holding an `i64` (arithmetic wraps explicitly, see `Arith.wrap`). -/
 variable {F : Type}
 
--- RUST graph/src/runtime/batch.rs `NullBitmap::from_values` [PROVEN] Column Bits.ofValues; readN_values
--- RUST graph/src/runtime/batch.rs `NullBitmap::is_null` [PROVEN] Column Bits.isNull (used by classifyExact_exact)
--- RUST graph/src/runtime/batch.rs `classify_numeric` [PROVEN] Column classifyNumeric: classifyExact_exact, classifyStored_toValues, classifyColumn_lossy
--- RUST graph/src/runtime/batch.rs `classify_stored_column` [PROVEN] Column StoredLane.of + StoredLane.column (#3437: nodes, rels, ints or floats by the first value, every value checked): classifyStored_toValues / classifyStored_get? (lossless), StoredLane.column_isSome (the expect never panics), classifyStored_ints
--- RUST graph/src/runtime/batch.rs `classify_stored_slice` [PROVEN] Column classifyStoredSlice (#3437): classifyStoredSlice_eq (= classifyStored, so classifyStored_toValues / classifyStored_get? apply)
--- RUST graph/src/runtime/batch.rs `StoredLane::of` [PROVEN] Column StoredLane.of (#3437): StoredLane.of_fits (every value fits the chosen lane), classifyStored_ints
--- RUST graph/src/runtime/batch.rs `StoredLane::column` [PROVEN] Column StoredLane.column (#3437; none = the expect panic): StoredLane.column_toValues, StoredLane.column_of_fits, StoredLane.column_isSome
--- RUST graph/src/runtime/batch.rs `StoredLane::column::lane` [PROVEN] Column StoredLane.column's four gets nodesOf / relsOf / intsOf false / floatsOf false .pure (none = expect panic): StoredLane.column_toValues, StoredLane.column_of_fits (#3437)
--- RUST graph/src/runtime/batch.rs `classify_column` [PROVEN] Column classifyColumn_lossy (latent: no caller)
--- RUST graph/src/runtime/batch.rs `classify_exact_column` [PROVEN] Column classifyExact_exact (lossless through bitmap)
--- RUST graph/src/runtime/batch.rs `extend_active_slice` [PROVEN] Column extendActive_eq_gather
--- RUST graph/src/runtime/batch.rs `Column::get` [PROVEN] Column Column.get?; get?_isSome (no OOB under WF)
--- RUST graph/src/runtime/batch.rs `Column::len` [PROVEN] Column Column.len; len_eq_toValues
--- RUST graph/src/runtime/batch.rs `Column::gather` [PROVEN] Column Column.gather_get?, gather_isSome, gatherL_gatherL
 inductive Column (F : Type) where
   | nodeIds (v : List Nat)
   | relIds (v : List Nat)
@@ -151,6 +137,7 @@ theorem gatherL_map {α β : Type} (f : α → β) {v : List α} :
 
 namespace Column
 
+-- RUST graph/src/runtime/batch.rs `Column::get` [PROVEN] Column Column.get?; get?_isSome (no OOB under WF)
 /-- `Column::get`: `none` models the index panic; `Unbound` reads `Null`. -/
 def get? : Column F → Nat → Option (V F)
   | .nodeIds v, r => (v[r]?).map V.node
@@ -160,6 +147,7 @@ def get? : Column F → Nat → Option (V F)
   | .values v, r => v[r]?
   | .unbound, _ => some .null
 
+-- RUST graph/src/runtime/batch.rs `Column::len` [PROVEN] Column Column.len; len_eq_toValues
 def len : Column F → Nat
   | .nodeIds v => v.length
   | .relIds v => v.length
@@ -235,6 +223,7 @@ theorem gather_toValues {c c' : Column F} {idx : List Nat} (h : c.gather idx = s
     simp [toValues] at hv; subst hv; simp [gather] at h
     obtain ⟨w, hw, rfl⟩ := h; simp [toValues, hw, gatherL_map]
 
+-- RUST graph/src/runtime/batch.rs `Column::gather` [PROVEN] Column Column.gather_get?, gather_isSome, gatherL_gatherL
 /-- **gather reads row `idx[k]`**: `(c.gather idx).get(k) = c.get(idx[k])`. -/
 theorem gather_get? {c c' : Column F} {idx : List Nat} (h : c.gather idx = some c') (k : Nat)
     (hk : k < idx.length) : c'.get? k = c.get? idx[k] := by
@@ -274,8 +263,10 @@ abbrev Bits := List Bool
 
 def Bits.none (n : Nat) : Bits := List.replicate n false
 def Bits.all (n : Nat) : Bits := List.replicate n true
+-- RUST graph/src/runtime/batch.rs `NullBitmap::from_values` [PROVEN] Column Bits.ofValues; readN_values
 /-- `NullBitmap::from_values`. -/
 def Bits.ofValues (vs : List (V F)) : Bits := vs.map V.isNull
+-- RUST graph/src/runtime/batch.rs `NullBitmap::is_null` [PROVEN] Column Bits.isNull (used by classifyExact_exact)
 /-- `NullBitmap::is_null` (debug-asserted in range; out of range reads 0). -/
 def Bits.isNull (b : Bits) (i : Nat) : Bool := b[i]?.getD false
 
@@ -301,6 +292,7 @@ def floatsOf [FloatModel F] (allowNull : Bool) (lane : FloatLane) : List (V F) �
     if allowNull then (floatsOf allowNull lane vs).map (FloatModel.ofInt 0 :: ·) else none
   | _ :: _ => none
 
+-- RUST graph/src/runtime/batch.rs `classify_numeric` [PROVEN] Column classifyNumeric: classifyExact_exact, classifyStored_toValues, classifyColumn_lossy
 /-- `classify_numeric` (`batch.rs`). `0.0` is modelled as `ofInt 0`. -/
 def classifyNumeric [FloatModel F] (vs : List (V F)) (allowNull : Bool) (lane : FloatLane) :
     Column F :=
@@ -313,6 +305,7 @@ def classifyNumeric [FloatModel F] (vs : List (V F)) (allowNull : Bool) (lane : 
       | none => .values vs
     else .values vs
 
+-- RUST graph/src/runtime/batch.rs `StoredLane::column::lane` [PROVEN] Column StoredLane.column's four gets nodesOf / relsOf / intsOf false / floatsOf false .pure (none = expect panic): StoredLane.column_toValues, StoredLane.column_of_fits (#3437)
 def nodesOf : List (V F) → Option (List Nat)
   | [] => some []
   | .node n :: vs => (nodesOf vs).map (n :: ·)
@@ -333,6 +326,8 @@ def StoredLane.fits : StoredLane → V F → Bool
   | .nodes, .node _ | .rels, .rel _ | .ints, .int _ | .floats, .float _ => true
   | _, _ => false
 
+-- RUST graph/src/runtime/batch.rs `classify_stored_column` [PROVEN] Column StoredLane.of + StoredLane.column (#3437: nodes, rels, ints or floats by the first value, every value checked): classifyStored_toValues / classifyStored_get? (lossless), StoredLane.column_isSome (the expect never panics), classifyStored_ints
+-- RUST graph/src/runtime/batch.rs `StoredLane::of` [PROVEN] Column StoredLane.of (#3437): StoredLane.of_fits (every value fits the chosen lane), classifyStored_ints
 /-- `StoredLane::of` (`batch.rs`): the lane of the first value, if every value fits it;
 `none` for an empty column, a first value of no lane, or a mixed column. -/
 def StoredLane.of : List (V F) → Option StoredLane
@@ -346,6 +341,7 @@ def StoredLane.of : List (V F) → Option StoredLane
     | none => none
     | some l => if (v :: vs).all l.fits then some l else none
 
+-- RUST graph/src/runtime/batch.rs `StoredLane::column` [PROVEN] Column StoredLane.column (#3437; none = the expect panic): StoredLane.column_toValues, StoredLane.column_of_fits, StoredLane.column_isSome
 /-- `StoredLane::column` (`batch.rs`): each value's payload through the lane's `get`;
 `none` = the `expect("StoredLane::of checked every value")` panic. -/
 def StoredLane.column [FloatModel F] : StoredLane → List (V F) → Option (Column F)
@@ -361,6 +357,7 @@ def classifyStored [FloatModel F] (vs : List (V F)) : Column F :=
   | some l => (l.column vs).getD (.values vs)
   | none => .values vs
 
+-- RUST graph/src/runtime/batch.rs `classify_stored_slice` [PROVEN] Column classifyStoredSlice (#3437): classifyStoredSlice_eq (= classifyStored, so classifyStored_toValues / classifyStored_get? apply)
 /-- `classify_stored_slice` (`batch.rs`, #3437): the same classification of a borrowed
 slice (the typed lane is read through `iter()`, only `Values` copies). -/
 def classifyStoredSlice [FloatModel F] (vs : List (V F)) : Column F :=
@@ -539,6 +536,7 @@ theorem readN_values (vs : List (V F)) (k : Nat) :
   | none => simp [h, Column.get?]
   | some v => cases v <;> simp [h, V.isNull, Column.get?]
 
+-- RUST graph/src/runtime/batch.rs `classify_exact_column` [PROVEN] Column classifyExact_exact (lossless through bitmap)
 /-- **`classify_exact_column` is lossless** through its null bitmap — so the
 filter kernels read exactly the values the scalar evaluator would. -/
 theorem classifyExact_exact (vs : List (V F)) (k : Nat) :
@@ -551,6 +549,7 @@ theorem classifyExact_exact (vs : List (V F)) (k : Nat) :
     · rename_i fs h; exact floatsOf_true_pure_exact h k
     · exact readN_values vs k
 
+-- RUST graph/src/runtime/batch.rs `classify_column` [PROVEN] Column classifyColumn_lossy (latent: no caller)
 /-- **`classify_column` is lossy** (`FloatLane::Promote`): a mixed int/float
 column reads the int back as a float. Latent — `classify_column` and its only
 wrappers `Runtime::materialize_{node,relationship}_property` (`runtime.rs`) have no caller. -/
@@ -574,6 +573,7 @@ def extendActive {α : Type} (src : List α) : Option (List Nat) → Option (Lis
   | none => some src
   | some sel => gatherL src sel
 
+-- RUST graph/src/runtime/batch.rs `extend_active_slice` [PROVEN] Column extendActive_eq_gather
 /-- Both arms append exactly the active rows: the dense arm is the gather by
 `0..len`. -/
 theorem extendActive_eq_gather {α : Type} (src : List α) (sel : Option (List Nat)) :

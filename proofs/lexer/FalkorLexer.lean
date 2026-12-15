@@ -124,6 +124,7 @@ at `end` is `/`"; the model therefore works on chars. `rs` is the outer
 def isWs (c : Char) : Bool := c == ' ' || c == '\t' || c == '\r' || c == '\n'
 
 mutual
+-- RUST graph/src/parser/lexer.rs `Lexer::read_spaces` [PROVEN] rs/rsSlash/rsLine/rsBlock: rs_boundary, rs_top_boundary (every slice on a char boundary); rs_agrees_spec (= openCypher WHITESPACE/Comment); rs_unterminated_general; rs_*_fixed (bugs fixed by #2908 dfa326583); rs_crlf (\r is whitespace, #2910)
 /-- `read_spaces(str, pos)` on `str[pos..]`: the bytes from `pos` to the final `end`. -/
 def rs : List Char → Nat
   | [] => 0                                         -- `_ => break` (end of input)
@@ -131,7 +132,6 @@ def rs : List Char → Nat
     if isWs c then 1 + rs r                         -- `end += 1`
     else if c = '/' then rsSlash r                  -- `Some(b'/')`
     else 0                                          -- `_ => break`
--- RUST graph/src/parser/lexer.rs `Lexer::read_spaces` [PROVEN] rs/rsSlash/rsLine/rsBlock: rs_boundary, rs_top_boundary (every slice on a char boundary); rs_agrees_spec (= openCypher WHITESPACE/Comment); rs_unterminated_general; rs_*_fixed (bugs fixed by #2908 dfa326583); rs_crlf (\r is whitespace, #2910)
 /-- The `Some(b'/')` arm, with the `/` behind the cursor. -/
 def rsSlash : List Char → Nat
   | '/' :: r => 2 + rsLine r                        -- `str[end..].find('\n')`
@@ -1444,7 +1444,6 @@ theorem hl_le {ks : List T} {n : Nat} (h : ∀ k ∈ ks, height k ≤ n) : hl ks
     simp only [hl]
     exact Nat.max_le.mpr ⟨h k (by simp), ih (fun x hx => h x (by simp [hx]))⟩
 
--- RUST graph/src/parser/cypher.rs `Parser::check_depth` [PROVEN] check_depth guard in Reach: guarded, guarded_height_le, chain_rejected
 /-- Every way a frame of `parse_expr_inner` (and its helpers) comes to hold
 tree `t` with recorded height `e`. Each constructor names the Rust site and
 carries that site's `check_depth` as the premise `e ≤ MAX_TREE_DEPTH` — or
@@ -1544,6 +1543,7 @@ theorem guarded : ∀ {t e}, Reach t e → e ≤ MAX_TREE_DEPTH
   | _, _, .mapProj _ _ h => h
   | _, _, .labels _ h => h
 
+-- RUST graph/src/parser/cypher.rs `Parser::check_depth` [PROVEN] check_depth guard in Reach: guarded, guarded_height_le, chain_rejected
 /-- **The bound holds on every path `Reach` models**: no expression tree
 `parse_expr_inner` accepts is taller than `MAX_TREE_DEPTH`. -/
 theorem guarded_height_le {t : T} {e : Nat} (h : Reach t e) : height t ≤ MAX_TREE_DEPTH :=

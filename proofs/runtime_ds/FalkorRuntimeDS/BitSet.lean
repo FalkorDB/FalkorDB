@@ -23,7 +23,6 @@ structure BitSet where
   inline : Nat
   overflow : List Nat
 
--- RUST graph/src/runtime/string_pool.rs `StringPool::new` [PROVEN] empty Pool: wf_empty
 /-- `BitSet::default()` -/
 def empty : BitSet := ⟨0, []⟩
 
@@ -317,6 +316,7 @@ theorem wf_iff_wordAt (s : BitSet) :
 theorem mask_lt (b : Nat) : 2 ^ (b % 64) < 2 ^ 64 :=
   Nat.pow_lt_pow_right (by decide) (Nat.mod_lt _ (by decide))
 
+-- RUST graph/src/runtime/string_pool.rs `StringPool::new` [PROVEN] empty Pool: wf_empty
 theorem wf_empty : WF empty := by simp [WF, empty]
 
 theorem wf_set {s : BitSet} (h : WF s) (b : Nat) : WF (set s b) := by

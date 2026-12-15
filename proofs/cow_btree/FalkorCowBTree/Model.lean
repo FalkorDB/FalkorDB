@@ -429,7 +429,6 @@ theorem advanceLeaf_weight (stk stk' : List Frame) (es : List E) :
       rw [hs] at this
       simp [stackWeight, frameWeight] at this ⊢; omega
 
--- RUST graph/src/index/falkordb/data_structures/cow_btree/str_cursor.rs `<StrRange<BRANCH_MAX> as Iterator>::next` [PROVEN] Cur.next: next_spec, range_yields (StrLeafCursor)
 /-- `Iterator::next` (`cursor.rs`): the yielded entry and the new cursor. The Rust yields
     `E::make(key, doc)` of it (`Extract.lean`: `Cursor.nextWith`, `nextWith_eq`). -/
 def Cursor.next (cur : Cursor) : Option (E × Cursor) :=

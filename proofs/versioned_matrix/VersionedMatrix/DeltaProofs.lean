@@ -79,7 +79,6 @@ theorem flush_flush (v : VM) : flush (flush v) = flush v := by
 
 /-! ### set / remove -/
 
--- RUST graph/src/graph/graphblas/versioned_matrix.rs `VersionedMatrix::set` [PROVEN] set: set_inv, set_eff, set_remove_absent
 theorem set_inv {v : VM} (h : Inv v) {p : Pair} (hb : inBounds v.nrows v.ncols p) :
     Inv (set v p) := by
   have hf := flush_inv h
@@ -319,7 +318,6 @@ and the dimensions agree. -/
 def Repr (v : VM) (R : Ref) : Prop :=
   Inv v ∧ R.nrows = v.nrows ∧ R.ncols = v.ncols ∧ ∀ q, eff v q ↔ R.s q
 
--- RUST graph/src/graph/graphblas/versioned_matrix.rs `<VersionedMatrix<T> as Dup<Self>>::dup` [PROVEN] dup: step_repr; Cow newVersion_iso
 /-- **One step.** Every operation, under its documented caller contract,
 preserves the invariants and moves the logical matrix exactly as the
 reference moves. -/
@@ -382,7 +380,6 @@ def PreRun (v : VM) : List Op → Prop
   | [] => True
   | op :: ops => Pre v op ∧ PreRun (step v op) ops
 
--- RUST graph/src/graph/graphblas/versioned_matrix.rs `VersionedMatrix::extract` [PROVEN] eff: run_repr, effList_nodup, mem_effList
 /-- **Main theorem.** After *any* sequence of set / remove / bulk set / bulk
 product / masked remove / grow / shrink / dup / fold / flush / wait, with
 *any* fold decisions, the logical matrix equals the reference and every
@@ -398,7 +395,6 @@ theorem run_from_empty (r c : Nat) (ops : List Op) (hp : PreRun (empty r c) ops)
 
 /-! ### `get` and `nvals` -/
 
--- RUST graph/src/graph/graphblas/versioned_matrix.rs `VersionedMatrix::get` [PROVEN] get: get_iff_eff, get_eff_disagree_without_inv
 /-- `get` probes `m` first; under `Inv` that is the logical matrix. -/
 theorem get_iff_eff {v : VM} (h : Inv v) (p : Pair) : get v p = true ↔ eff v p := by
   have := h.dp_m p

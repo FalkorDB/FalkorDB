@@ -89,6 +89,7 @@ abbrev IndexKey := String × String
 -- RUST graph/src/index/falkordb/versioned.rs `VersionedIndex::indexer_insert` [PROVEN] trait signature; the IndexColumn impl: Rebase.indexerInsert_mem (#3568)
 -- RUST graph/src/index/falkordb/versioned.rs `VersionedIndex::batch_len` [PROVEN] trait signature; the IndexColumn impl: Memory.batchLen_spec
 -- RUST graph/src/index/falkordb/versioned.rs `VersionedIndex::memory_usage` [PROVEN] trait signature; the IndexColumn impl: Memory.IndexColumn.memoryUsage; IndexEntry::memory_usage: Memory.EN.memoryUsage_*
+-- RUST graph/src/index/falkordb/versioned.rs `VersionedIndex::writer_record` [PROVEN] trait signature (its contract is stateLog_removes/stateLog_adds/building_reuse_removed); the IndexColumn impl: writerRecord_eq_sequential
 /-- `IndexColumn` (`falkordb_index.rs`): `Range(RangeIndex)`; the model's `numeric` is the
     `RangeIndex { numeric }` (its only kind so far, `range.rs`), so the column's methods are the
     `RangeIndex` ones, which the `NumericIndex` defs of `Numeric.lean` model. -/
@@ -282,11 +283,10 @@ def columnsMut (x : FalkorDbIndex) (e : EntityType) (f : List (IndexKey × Index
 /-- `has_columns`. -/
 def hasColumns (x : FalkorDbIndex) (e : EntityType) : Bool := !(x.columns e).isEmpty
 -- RUST graph/src/index/falkordb/tuples.rs `EncodedTuples::len` [PROVEN] EncodedTuples.len: encodedTuples_spec; #3738 tag slots (Tag.lean ET): et_spec, et_scalars
+-- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::len` [PROVEN] len: len_spec
 /-- `len`. -/
 def len (x : FalkorDbIndex) : Nat := x.nodeColumns.length + x.edgeColumns.length
 -- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::entry` [PROVEN] FalkorDbIndex.entry: entry_spec (hmGet of the entity map)
--- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::column` [PROVEN] reaches the RangeIndex of the entry: column_is_numeric (FalkorDbIndex.numeric)
--- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::column_mut` [PROVEN] reaches the RangeIndex of the entry to change: numericMut_spec, setNumeric_numeric, setNumeric_state
 /-- `entry`; also the trait's `VersionedIndex::entry` (`entry_mut`
     names the same slot to change: `setEntry`). -/
 def entry (x : FalkorDbIndex) (e : EntityType) (label attr : String) : Option IndexEntry :=
@@ -470,7 +470,6 @@ theorem storedKeys_spec (x : FalkorDbIndex) (e : EntityType) (l a : String) (v :
 
 theorem hasColumns_spec (x : FalkorDbIndex) (e : EntityType) : x.hasColumns e = !(x.columns e).isEmpty := rfl
 theorem isEmpty_spec' (x : FalkorDbIndex) : x.isEmpty = (x.nodeColumns.isEmpty && x.edgeColumns.isEmpty) := rfl
--- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::len` [PROVEN] len: len_spec
 theorem len_spec (x : FalkorDbIndex) : x.len = x.nodeColumns.length + x.edgeColumns.length := rfl
 theorem new_empty : FalkorDbIndex.new.isEmpty = true ∧ FalkorDbIndex.new.len = 0 := ⟨rfl, rfl⟩
 theorem isBuilding_spec (c : IndexColumn) (st : BuildState) :
@@ -505,6 +504,7 @@ theorem applyIndexerBatch_missing (x : FalkorDbIndex) (e : EntityType) (k : Inde
   simp [FalkorDbIndex.applyIndexerBatch, h]
 
 theorem new_cursor : BuildCursor.new .node = .node 0 ∧ BuildCursor.new .relationship = .edge 0 0 := ⟨rfl, rfl⟩
+-- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::column_mut` [PROVEN] reaches the RangeIndex of the entry to change: numericMut_spec, setNumeric_numeric, setNumeric_state
 theorem numericMut_spec (x : FalkorDbIndex) (e : EntityType) (l a : String) : x.numericMut e l a = x.numeric e l a := rfl
 theorem hasColumn_spec (x : FalkorDbIndex) (e : EntityType) (l a : String) :
     x.hasColumn e l a = (x.numeric e l a).isSome := by

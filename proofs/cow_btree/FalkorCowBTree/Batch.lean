@@ -33,6 +33,7 @@ def isEmptyNode : Node → Bool
   | .leaf es => es.isEmpty
   | .branch _ _ => false
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/node.rs `combine_with_sibling` [PROVEN] cws: cws_content, cws_measure, combine_two_not_uf, rebalance_eq_cws; muStep_id (#3283 loop body = this step + repair)
 /-- `combine_with_sibling` (`node.rs`): pair child `ci` with its right neighbour (its left one
     when it is the last), combine, and return the new `(seps, children)` and the index to examine next. -/
 def cws (c : Cfg) (seps : List E) (cs : List Node) (ci : Nat) : List E × List Node × Nat :=
@@ -353,7 +354,6 @@ theorem cws_window (c : Cfg) (h : Nat) (seps : List E) (cs : List Node) (j : Nat
       rw [← List.append_assoc (toList h l) (toList h x), tlx]
       simp only [List.append_assoc]
 
--- RUST graph/src/index/falkordb/data_structures/cow_btree/node.rs `combine_with_sibling` [PROVEN] cws: cws_content, cws_measure, combine_two_not_uf, rebalance_eq_cws; muStep_id (#3283 loop body = this step + repair)
 /-- **`combine_with_sibling` keeps the children's entries and their shape.** -/
 theorem cws_content (c : Cfg) (h : Nat) (seps : List E) (cs : List Node) (i : Nat)
     (h1 : 1 < cs.length) (hi : i < cs.length) (hs : ∀ k ∈ cs, Shape h k) :

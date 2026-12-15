@@ -183,7 +183,6 @@ def pairs {α : Type} : List α → List (α × α)
   | a :: c :: r => (a, c) :: pairs r
   | _ => []
 
--- RUST src/query_session.rs `WriterGate::wait_until_open` [AXIOMATISED] parking_lot Condvar wait loop; QuerySession.Ev.gateWait
 /-- The pair loop: validated args, and the `old_/new_timeout_specified` flags. -/
 def loop (fs : FS) : Int → Int → Bool → Bool → List (List Nat × List Nat) →
     Except LErr (List LoadArg × Bool × Bool)

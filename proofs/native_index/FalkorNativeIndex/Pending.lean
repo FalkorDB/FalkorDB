@@ -521,7 +521,6 @@ theorem writerRecord_ready (ix : NumericIndex) (hs : Sorted ix.tree) (ha : Sorte
     (IndexColumn.writerRecord (.numeric ix) .ready log place rm ad).1.ix = seqIndex ix log :=
   writerRecord_eq_sequential ix hs ha .ready log hwf place rm ad
 
--- RUST graph/src/index/falkordb/versioned.rs `VersionedIndex::writer_record` [PROVEN] trait signature (its contract is stateLog_removes/stateLog_adds/building_reuse_removed); the IndexColumn impl: writerRecord_eq_sequential
 /-- **`Building` filter**: every removal stays (`retain` keeps every non-addition) ... -/
 theorem stateLog_removes (next : BuildCursor) (place : Nat → Option BuildCursor) (log : List IndexWrite)
     (w : IndexWrite) (hw : w ∈ log) (hr : w.add = false) : w ∈ stateLog (.building next) place log := by
@@ -608,11 +607,13 @@ def applyStep (place : EntityType → Nat → Option BuildCursor) (e : EntityTyp
     let r := entry.writerRecord kl.2 (place e) st.2
     (st.1.setColumns e (hmInsert (st.1.columns e) kl.1 r.1), r.2)
 
+-- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::apply_writes` [PROVEN] CowBTree content contract (Tree.lean) discharged since #3283: every reachable tree is TreeWF (cow_btree Reachable_wf_asserted; removeBatchTree_wf, insertBatch_wf, fromSorted_wf) and each op is its t* model (Contract.lean: contract_fromSorted/insert/remove/insertBatch/removeBatch/range); applyWrites/applyStep: applyWrites_numeric, applyWrites_state, writerRecord_eq_sequential
 /-- `apply_writes` (`falkordb_index.rs`): one pair of buffers for the whole unit of work. -/
 def FalkorDbIndex.applyWrites (x : FalkorDbIndex) (place : EntityType → Nat → Option BuildCursor)
     (e : EntityType) (writes : ColumnWrites) : FalkorDbIndex :=
   (writes.foldl (applyStep place e) (x, (EncodedTuples.empty, EncodedTuples.empty))).1
 
+-- RUST graph/src/index/falkordb/falkordb_index.rs `FalkorDbIndex::apply` [PROVEN] CowBTree content contract (Tree.lean) discharged since #3283: every reachable tree is TreeWF (cow_btree Reachable_wf_asserted; removeBatchTree_wf, insertBatch_wf, fromSorted_wf) and each op is its t* model (Contract.lean: contract_fromSorted/insert/remove/insertBatch/removeBatch/range); FalkorDbIndex.apply (with `place`): apply_empties, applyWrites_numeric (= sequential per column, filtered by the column's build state), applyWrites_state
 /-- `apply` (`falkordb_index.rs`): nodes then relationships; leaves `writes` empty. -/
 def FalkorDbIndex.apply (x : FalkorDbIndex) (w : PendingIndexWrites)
     (place : EntityType → Nat → Option BuildCursor) : FalkorDbIndex × PendingIndexWrites :=

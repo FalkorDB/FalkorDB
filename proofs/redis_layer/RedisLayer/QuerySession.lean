@@ -310,6 +310,7 @@ theorem acquire_blocking (t : Th) (i : Int) (a : Att) (rest : List Att) (h : i â
     acquireWrite i t (a :: rest) = acquireWrite 0 t [a] := by
   rcases h with h | h <;> simp [acquireWrite, h]
 
+-- RUST src/query_session.rs `WriterGate::close` [AXIOMATISED] parking_lot Mutex<bool> + Condvar; QuerySession.Ev.gateClose/gateOpen (guard drop notifies all), gateBal balanced by pollLoop_spec
 def gateBal (t : Th) : Int := (t.log.count .gateClose : Int) - t.log.count .gateOpen
 
 /-- **The sliced wait**, on a thread that does not hold the GIL: on success it holds the GIL

@@ -272,6 +272,7 @@ def Cur.readDoc (c : Cur) : Option Nat × Cur :=
   let doc := c.at_.doc + r.1
   (some doc, { c with at_ := { c.at_ with rest := r.2, doc := doc, docsLeft := c.at_.docsLeft - 1 } })
 
+-- RUST graph/src/index/falkordb/data_structures/cow_btree/str_cursor.rs `<StrRange<BRANCH_MAX> as Iterator>::next` [PROVEN] Cur.next: next_spec, range_yields (StrLeafCursor)
 /-- `Iterator::next` of `StrRange`: the next doc, and the cursor after it. -/
 def Cur.next (c : Cur) : Option Nat × Cur :=
   if c.done then (none, c)

@@ -19,7 +19,6 @@ def cont (b : Nat) : Bool := 0x80 ≤ b && b < 0xC0
 def boundary (s : Bytes) (n : Nat) : Bool :=
   n = 0 || s.length ≤ n || !(cont (s.getD n 0))
 
--- RUST src/serializers/buffered_io.rs `<BufferedReader as Reader>::remaining` [NOT COVERED] (#3643): the slice reader's bytes left (None for an RDB stream), used only by check_count_fits and (#4120) capacity_to_reserve/vec_for_entries to refuse a count early (value_math Rem.bytes, countFits, arrGuard_sound, vecForEntries_none_iff: never one the input holds); the model's readers have no length query and such a payload fails its element reads anyway
 /-- `&s[..n]`: `none` is the panic. -/
 def slice (s : Bytes) (n : Nat) : Option Bytes :=
   if boundary s n then some (s.take n) else none

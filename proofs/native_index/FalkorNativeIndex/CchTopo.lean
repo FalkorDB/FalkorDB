@@ -267,7 +267,6 @@ def invertGo : (Nat → Option (Option Nat)) → Nat → List Nat → Option (Na
     | some (some _) => none
     | none => none
 
--- RUST graph/src/index/falkordb/cch/mod.rs `<CchError as From<order::OrderError>>::from` [PROVEN] a one-arm conversion `OrderError -> CchError::Ordering(message)`; the Err of invert, fromOrder and ndOrder in CchTopo.lean is the OrderError this maps to CchError::Ordering
 /-- `invert`: the length check, the loop, then `rank.expect(..)` on every slot (`getD 0` stands for the
     panic, which `invert_slots_set` shows is never reached). -/
 def invert (r2n : List Nat) (n : Nat) : Option (List Nat) :=
@@ -574,6 +573,7 @@ theorem nodup_of_sorted {l : List Nat} (h : l.Pairwise (· < ·)) : l.Nodup :=
 def adjR (skel : Cch.Csr) (r2n n2r : List Nat) (r : Nat) : List Nat :=
   if r < skel.n then (skel.rowD (r2n.getD r 0)).map (fun x => n2r.getD x 0) else []
 
+-- RUST graph/src/index/falkordb/cch/mod.rs `<CchError as From<order::OrderError>>::from` [PROVEN] a one-arm conversion `OrderError -> CchError::Ordering(message)`; the Err of invert, fromOrder and ndOrder in CchTopo.lean is the OrderError this maps to CchError::Ordering
 def fromOrder (skel : Cch.Csr) (r2n : List Nat) : Option Topo :=
   if skel.isWellFormed = false then none else
   match invert r2n skel.n with

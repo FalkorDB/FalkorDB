@@ -54,7 +54,6 @@ inductive Expr where
   | pow (a b : Expr)
 deriving Repr
 
--- RUST graph/src/planner/optimizer/push_filters_down.rs `routing_targets` [PROVEN] #4101 extraction of push_filters_down's child/vars/locked computation, unchanged: PushPlan.bv (branch_visible_variables, ids only), main_write_excluded, main_left_untouched (siblings of a writing branch locked); Passes.routesScoped_sound, id_only_routing_unsound
 def Expr.vars : Expr → List Var
   | .lit _ => []
   | .var v => [v]

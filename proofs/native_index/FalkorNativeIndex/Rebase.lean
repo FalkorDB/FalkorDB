@@ -336,7 +336,6 @@ def BS.proj : BS → BuildState
   | .building n _ => .building n
   | .ready => .ready
 
--- RUST graph/src/index/falkordb/docs.rs `<DocIter as Iterator>::next` [PROVEN] dispatch only (One -> RangeIter::next, cow_btree range_spec; Many -> UnionIter::next, unionNext_spec): lookup_mem, query_spec; #2527 Windows -> WindowIter::next: windowNext_spec, windowIter_initial
 -- RUST graph/src/index/falkordb/versioned.rs `BuildState::next` [PROVEN] Rebase.BS.next: BS.next_proj (the cursor while Building, None once Ready)
 /-- `BuildState::next`. -/
 def BS.next : BS → Option BuildCursor

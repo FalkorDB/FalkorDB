@@ -162,7 +162,6 @@ def WE.promote (w : WE) (r : Reg) : Option Nat × WE × Reg :=
   | none => (none, ⟨none⟩, r)
   | some id => let t := transition r id; (t.1, ⟨none⟩, t.2)
 
--- RUST src/query_session.rs `WriterGate::close` [AXIOMATISED] parking_lot Mutex<bool> + Condvar; QuerySession.Ev.gateClose/gateOpen (guard drop notifies all), gateBal balanced by pollLoop_spec
 -- RUST src/telemetry.rs `<WaitingEntry as Drop>::drop` [PROVEN] Telemetry.WE.drop: WE.drop_armed, WE.promote_then_drop
 /-- `Drop`: unregister if still armed. -/
 def WE.drop (w : WE) (r : Reg) : Reg :=

@@ -178,8 +178,6 @@ byte offsets of char starts and at `len`. A string is modelled as its
 
 def LOG_LINE_BUDGET : Nat := 880
 
--- RUST graph/src/effects/v3/emit.rs `build_constraint_buffer` [PROVEN] faithful: proofs/effects_emit_apply buildConstraintRec_verifies, encodeAll_ok; bytes: proofs/effects_codec readRecord_encRecord
--- RUST graph/src/effects/v3/emit.rs `encode_all` [PROVEN] faithful: proofs/effects_emit_apply encodeAll_ok/encodeAll_failed; bytes: proofs/effects_codec readRecord_encRecord
 def bytes (cs : List Char) : Nat := (cs.map Char.utf8Size).sum
 
 /-- Byte offsets that are char boundaries: prefix sums, including `0` and `len`. -/

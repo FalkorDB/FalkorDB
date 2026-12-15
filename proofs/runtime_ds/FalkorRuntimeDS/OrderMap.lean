@@ -62,6 +62,7 @@ def fromList (l : List (K × V)) : List (K × V) :=
 /-- `from_unique_keys`: the pairs verbatim (the uniqueness check is a `debug_assert!`). -/
 def fromUniqueKeys (l : List (K × V)) : List (K × V) := l
 
+-- RUST graph/src/runtime/ordermap.rs `<OrderMap<K, V> as PartialEq>::eq` [PROVEN] eqM: eqM_iff_perm, eqM_symm
 /-- ordermap.rs — same length, and every `(k, v)` of `a` has `b.get(k) == Some(v')`
 with `v' == v`. -/
 def eqM [BEq V] (a b : List (K × V)) : Bool :=
@@ -300,7 +301,6 @@ theorem perm_of_subset {α} [DecidableEq α] :
       · rw [List.length_erase_of_mem ha]; simp at hl; omega
     exact (ht.cons a).trans (List.perm_cons_erase ha).symm
 
--- RUST graph/src/runtime/ordermap.rs `<OrderMap<K, V> as PartialEq>::eq` [PROVEN] eqM: eqM_iff_perm, eqM_symm
 /-- For unique-key maps, Rust `==` is exactly "same entries, any order". -/
 theorem eqM_iff_perm {a b : List (K × V)} (ha : KeysNodup a) (hb : KeysNodup b) :
     eqM a b = true ↔ a.Perm b := by

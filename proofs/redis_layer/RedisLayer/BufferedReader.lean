@@ -120,6 +120,10 @@ def pipeSrc : Src Bytes where
   load := pipeLoad
   blob := pipeLoad
 
+/-- `PipeWriter`'s byte stream (`flush`, blob, `finish`):
+each chunk the buffered writer would save, length-prefixed, then a zero length. -/
+def frame (cs : List Bytes) : Bytes := (cs.map fun c => le 8 c.length ++ c).flatten
+
 -- RUST src/serializers/buffered_io.rs `PipeWriter::new` [PROVEN] PipeWriter = BufferedWriter chunks framed by frame/pipeStream: pipe_roundtrip, pipeLoad_frame, pipeLoad_end
 -- RUST src/serializers/buffered_io.rs `PipeWriter::flush` [PROVEN] PipeWriter = BufferedWriter chunks framed by frame/pipeStream: pipe_roundtrip, pipeLoad_frame, pipeLoad_end
 -- RUST src/serializers/buffered_io.rs `PipeWriter::accommodate` [PROVEN] PipeWriter = BufferedWriter chunks framed by frame/pipeStream: pipe_roundtrip, pipeLoad_frame, pipeLoad_end
@@ -128,10 +132,6 @@ def pipeSrc : Src Bytes where
 -- RUST src/serializers/buffered_io.rs `<PipeWriter as Writer>::write_signed` [PROVEN] PipeWriter = BufferedWriter chunks framed by frame/pipeStream: pipe_roundtrip, pipeLoad_frame, pipeLoad_end
 -- RUST src/serializers/buffered_io.rs `<PipeWriter as Writer>::write_double` [PROVEN] PipeWriter = BufferedWriter chunks framed by frame/pipeStream: pipe_roundtrip, pipeLoad_frame, pipeLoad_end
 -- RUST src/serializers/buffered_io.rs `<PipeWriter as Writer>::write_buffer` [PROVEN] PipeWriter = BufferedWriter chunks framed by frame/pipeStream: pipe_roundtrip, pipeLoad_frame, pipeLoad_end
-/-- `PipeWriter`'s byte stream (`flush`, blob, `finish`):
-each chunk the buffered writer would save, length-prefixed, then a zero length. -/
-def frame (cs : List Bytes) : Bytes := (cs.map fun c => le 8 c.length ++ c).flatten
-
 def pipeStream (B : Nat) (xs : List W) : Bytes := frame (writeAll B xs) ++ le 8 0
 
 theorem pipeLoad_frame (c : Bytes) (cs : List Bytes) (t : Bytes)
