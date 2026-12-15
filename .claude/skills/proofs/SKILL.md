@@ -10,7 +10,7 @@ allowed-tools: Bash, Read, Edit, Write
 `binder`, `pending_commit`, `index_layer`, …). Each models the Rust code it
 covers line by line and proves properties about that model. Lean 4 only, no
 Mathlib. The toolchain comes from each project's `lean-toolchain`
-(all pin `leanprover/lean4:v4.36.0`).
+(all pin `leanprover/lean4:v4.37.0`).
 
 - `proofs/<area>/<Root>.lean` — imports the modules; its header is a few lines (what the project models, a pointer to the README). The project's `README.md` is the report: what is modelled, the headline theorems, open bugs, gaps.
 - `proofs/<area>/COVERAGE.tsv` — one row per Rust fn: bucket PROVEN / CONDITIONAL / AXIOMATISED / MODELLED / NOT COVERED.

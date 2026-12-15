@@ -863,7 +863,9 @@ end loop
 theorem comprehension_nonbool_raises :
     comprehensionLoop (fun _ => (.ok (.other "Integer") : Except String PV))
       (fun x => (.ok x : Except String Int)) [1] =
-      .error "Type mismatch: expected Boolean but was Integer" := rfl
+      .error "Type mismatch: expected Boolean but was Integer" := by
+  simp only [comprehensionLoop, whereKeep]
+  rfl
 
 /-- The whole `ListComprehension` arm: the source dispatch of `comprehensionRust`
 (`none` = the arm pushes `Value::Null`) then the element loop. -/
@@ -1858,7 +1860,9 @@ theorem regex_replace_null (s : String) :
 return): `replaceRegEx(null, p, 5)` is a type error. -/
 theorem regex_replace_null_text_bad_repl :
     evalCompiledRegex R .replace (.ok .null) (some (.ok (.int 5))) =
-      .error "Type mismatch: expected String or Null but was Integer" := rfl
+      .error "Type mismatch: expected String or Null but was Integer" := by
+  simp only [evalCompiledRegex]
+  rfl
 
 theorem tm_ne_unreachable (b : String) :
     ("Type mismatch: expected String or Null but was " ++ b) ≠ "unreachable" := by

@@ -37,7 +37,10 @@ def valueNestingError : String :=
   "Value nesting exceeds the maximum depth of " ++ toString MAX_VALUE_NESTING
 
 theorem valueNestingError_text :
-    valueNestingError = "Value nesting exceeds the maximum depth of 4096" := rfl
+    valueNestingError = "Value nesting exceeds the maximum depth of 4096" := by
+  have h : toString MAX_VALUE_NESTING = "4096" := rfl
+  rw [valueNestingError, h]
+  decide
 
 /-- `Err(value_nesting_error())` vs every other decode error (reader errors, short vector
 buffers, unknown tags). Running out of the model's fuel is `other` too. -/

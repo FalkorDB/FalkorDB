@@ -370,7 +370,9 @@ theorem hasLabels_mismatch_names (r : RT) (n : Nat) (v : EV) (rest : List EV) (a
   cases v <;> simp_all [hasLabelsLoop, valueName] <;> rfl
 
 theorem hasLabels_null_label (r : RT) (n : Nat) :
-    hasLabels r [.node n, .list [.str "A", .null]] = .err "Type mismatch: expected String but was Null" := rfl
+    hasLabels r [.node n, .list [.str "A", .null]] = .err "Type mismatch: expected String but was Null" := by
+  simp only [hasLabels, hasLabelsLoop]
+  rfl
 
 /-- **#3132** (`58d7c2c49`): `startNode(null)` / `endNode(null)` return `null` (previously
 the argument type rejected `null`). -/

@@ -554,8 +554,8 @@ theorem intersectRanges_spec : ∀ (n : Nat) (a b : List (Bnd × Bnd)), a.length
             exact oa.1 r' hr' s (hiLt_true _ _ hl s hb.2) h2.1
         have uas : ∀ r', r' ∈ as → True := fun _ _ => trivial
         rw [intersectRanges]
-        split
-        · rename_i hl
+        by_cases hl : hiLt ahi bhi = true
+        · rw [if_pos hl]
           have hrec := intersectRanges_spec n as ((blo, bhi) :: bs) (by simp at hn ⊢; omega) oa.2 ob s
           simp only [U, List.any_append] at hrec win ⊢
           rw [win, hrec]
@@ -570,8 +570,9 @@ theorem intersectRanges_spec : ∀ (n : Nat) (a b : List (Bnd × Bnd)), a.length
             have := c r' hr' hl h2
             simp_all
           cases A <;> cases B <;> cases AS <;> cases hh : bs.any (fun r => inR r s) <;> simp_all
-        · split
-          · rename_i hl hl2
+        · rw [if_neg hl]
+          by_cases hl2 : hiLt bhi ahi = true
+          · rw [if_pos hl2]
             have hrec := intersectRanges_spec n ((alo, ahi) :: as) bs (by simp at hn ⊢; omega) oa ob.2 s
             simp only [U, List.any_append] at hrec win ⊢
             rw [win, hrec]
@@ -586,7 +587,7 @@ theorem intersectRanges_spec : ∀ (n : Nat) (a b : List (Bnd × Bnd)), a.length
               have := c r' hr' hl2 h2
               simp_all
             cases A <;> cases B <;> cases BS <;> cases hh : as.any (fun r => inR r s) <;> simp_all
-          · rename_i hl hl2
+          · rw [if_neg hl2]
             have hrec := intersectRanges_spec n as bs (by simp at hn ⊢; omega) oa.2 ob.2 s
             simp only [U, List.any_append] at hrec win ⊢
             rw [win, hrec]

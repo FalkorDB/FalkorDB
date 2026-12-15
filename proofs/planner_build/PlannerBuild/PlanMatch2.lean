@@ -722,6 +722,7 @@ theorem elide_stripped (rels : List QR) (paths : List (V × List V)) (res : MP) 
       · exact ha
   have := hf paths (res, []) h
   rw [elide]
+  dsimp only
   split <;> simp [MP.stripped, this]
 
 theorem planRels_stripped (c : Comp) (rs : List QR) (res : MP) (st : MSt) (lw : LW)
