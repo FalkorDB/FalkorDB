@@ -18,6 +18,7 @@ pub mod buffered;
 pub mod query;
 pub mod reader;
 pub mod segment;
+pub mod throttle;
 #[cfg(test)]
 mod counting;
 #[cfg(test)]

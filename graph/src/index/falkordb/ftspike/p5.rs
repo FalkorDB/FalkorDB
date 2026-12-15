@@ -355,6 +355,13 @@ struct Change<'t> {
 struct Cost {
     analysis: Duration,
     apply: Duration,
+    /// P21: the throttle's wait before the commit (not in `analysis` or `apply`).
+    throttled: Duration,
+}
+
+/// P21: the commit changes indexed text (a change whose text stays the same does not).
+fn touches_text(changes: &[Change<'_>]) -> bool {
+    changes.iter().any(|change| change.old != change.new)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -397,6 +404,10 @@ trait Side: Send + Sync {
     /// Wait until background work has nothing to do.
     fn rest(&self) {}
     fn state(&self) -> String;
+    /// P21: the backlog level the throttle reads, of the published version.
+    fn backlog(&self) -> u64 {
+        0
+    }
     /// The modes this side is timed in, with their names in the output.
     fn modes(&self) -> Vec<(Mode, &'static str)>;
     /// [`Side::search`] with the scores, for comparing ranks.
@@ -619,6 +630,7 @@ impl Side for TreeSide {
         Cost {
             analysis,
             apply: started.elapsed(),
+            throttled: Duration::ZERO,
         }
     }
 
@@ -775,10 +787,16 @@ impl SegmentSide {
         let stop = Arc::new(AtomicBool::new(false));
         let events: Arc<Mutex<Vec<Event>>> = Arc::default();
         let mut threads = Vec::new();
+        // P21 checks: the sealer and the mergers wait this long before each job they take, a
+        // slowed (or, long enough, paused) maintenance.
+        let maintenance_delay = Duration::from_micros(env_u64("FTP_MAINTENANCE_DELAY_MICROSECONDS", 0));
         {
             let (store, stop, events) = (store.clone(), stop.clone(), events.clone());
             threads.push(std::thread::spawn(move || {
                 while !stop.load(Ordering::Relaxed) {
+                    if !maintenance_delay.is_zero() && frozen_of(&store.snapshot()) > 0 {
+                        std::thread::sleep(maintenance_delay);
+                    }
                     let Some(job) = store.next_seal_job() else {
                         std::thread::sleep(Duration::from_micros(500));
                         continue;
@@ -841,6 +859,9 @@ impl SegmentSide {
                         std::thread::sleep(Duration::from_millis(1));
                         continue;
                     };
+                    if !maintenance_delay.is_zero() {
+                        std::thread::sleep(maintenance_delay);
+                    }
                     debug_assert!(matches!(job, MaintenanceJob::Merge { .. }));
                     let started = Instant::now();
                     let result = job.run();
@@ -950,6 +971,7 @@ impl Side for SegmentSide {
         &self,
         changes: &[Change<'_>],
     ) -> Cost {
+        let throttled = self.store.throttle_before_commit(touches_text(changes));
         let started = Instant::now();
         let analyzer = &self.analyzer.analyzer;
         let documents: Vec<(u64, Option<Arc<Doc>>)> = changes
@@ -984,7 +1006,11 @@ impl Side for SegmentSide {
             timeline,
             returned_drop,
         });
-        Cost { analysis, apply }
+        Cost { analysis, apply, throttled }
+    }
+
+    fn backlog(&self) -> u64 {
+        self.store.snapshot().backlog(super::throttle::spike_throttle_level())
     }
 
     fn search(
@@ -1184,6 +1210,7 @@ impl Side for BufferedSide {
         &self,
         changes: &[Change<'_>],
     ) -> Cost {
+        let throttled = self.store.throttle_before_commit(touches_text(changes));
         let started = Instant::now();
         let analyzer = &self.configuration.analyzer;
         let version = self.store.snapshot();
@@ -1279,7 +1306,11 @@ impl Side for BufferedSide {
             timeline,
             returned_drop: read_drop,
         });
-        Cost { analysis, apply }
+        Cost { analysis, apply, throttled }
+    }
+
+    fn backlog(&self) -> u64 {
+        self.store.snapshot().frozen.len() as u64
     }
 
     fn search(
@@ -2111,6 +2142,8 @@ fn ftp8_agree() {
     if remap {
         println!("P10AGREE {}", remap_summary(&segments.store));
     }
+    // P21: the holds and the trim's retries during the check.
+    p21_print("ftp8_agree", "check");
     spike_set_map_off_lock(false);
     spike_set_map_remap(false);
     spike_set_map_rewrite_pause(0);
@@ -2421,6 +2454,8 @@ fn ftp16_agree() {
     println!("P16AGREE {}: {}", segments.name(), segment_fold_summary());
     println!("P16AGREE {}: {}", buffered.name(), fold_summary(&buffered.store));
     println!("P16AGREE {} {}; {} {}", segments.name(), segments.state(), buffered.name(), buffered.state());
+    // P21: what the throttle did during the check, and the longest holds.
+    p21_print("ftp16_agree", "check");
     // Flushed and at rest the buffered tree is the plain tree.
     buffered.store.flush();
     buffered.rest();
@@ -3195,6 +3230,10 @@ struct P14Interval {
     commits: Vec<u64>,
     lateness: Vec<u64>,
     wall: Duration,
+    /// P21: the backlog a reader saw just before each query; the throttle's wait before each
+    /// writer commit, nanoseconds.
+    backlog: Vec<u64>,
+    waits: Vec<u64>,
 }
 
 impl Run<'_> {
@@ -3217,17 +3256,18 @@ impl Run<'_> {
         let duration = Duration::from_secs_f64(seconds);
         let mut interval = P14Interval::default();
         let started = Instant::now();
-        let reader_results: Vec<(Vec<Vec<u64>>, Vec<u64>, Vec<u64>)> = std::thread::scope(|scope| {
+        let reader_results: Vec<(Vec<Vec<u64>>, Vec<u64>, Vec<u64>, Vec<u64>)> = std::thread::scope(|scope| {
             let handles: Vec<_> = (0..readers)
                 .map(|thread| {
                     let done = &done;
                     scope.spawn(move || {
                         let mut latencies = vec![Vec::new(); P14_SHAPES.len()];
-                        let (mut takes, mut drops) = (Vec::new(), Vec::new());
+                        let (mut takes, mut drops, mut backlog) = (Vec::new(), Vec::new(), Vec::new());
                         let mut at = thread % jobs.len();
                         while !done.load(Ordering::Relaxed) {
                             let (shape, query) = jobs[at];
                             at = (at + 1) % jobs.len();
+                            backlog.push(side.backlog());
                             let (take, dropped) = side.version_probe();
                             takes.push(take);
                             drops.push(dropped);
@@ -3235,7 +3275,7 @@ impl Run<'_> {
                             std::hint::black_box(side.search(query, P14_SHAPES[shape].2));
                             latencies[shape].push(clock.elapsed().as_nanos() as u64);
                         }
-                        (latencies, takes, drops)
+                        (latencies, takes, drops, backlog)
                     })
                 })
                 .collect();
@@ -3253,7 +3293,9 @@ impl Run<'_> {
                             interval.lateness.push(started.elapsed().saturating_sub(due).as_nanos() as u64);
                         }
                         let changes = workload.changes(Kind::Update, 1);
-                        interval.commits.push(side.commit(&changes).apply.as_nanos() as u64);
+                        let cost = side.commit(&changes);
+                        interval.commits.push(cost.apply.as_nanos() as u64);
+                        interval.waits.push(cost.throttled.as_nanos() as u64);
                         n += 1;
                     }
                 }
@@ -3263,7 +3305,8 @@ impl Run<'_> {
         });
         interval.wall = started.elapsed();
         interval.queries = vec![Vec::new(); P14_SHAPES.len()];
-        for (latencies, takes, drops) in reader_results {
+        for (latencies, takes, drops, backlog) in reader_results {
+            interval.backlog.extend(backlog);
             for (shape, samples) in latencies.into_iter().enumerate() {
                 interval.queries[shape].extend(samples);
             }
@@ -3309,23 +3352,29 @@ impl Run<'_> {
         );
         *CURRENT_PHASE.lock().unwrap() = "p14-quiet".to_owned();
         self.side.rest();
+        p21_reset();
         let quiet_reads = self.p14_interval(workload, &jobs, readers, None, seconds);
         self.p14_print(&name, "quiet-reads", &quiet_reads, None);
+        p21_print(&name, "quiet-reads");
         self.side.rest();
+        p21_reset();
         let quiet_writes = self.p14_interval(workload, &jobs, 0, Some(0), seconds.min(5.0));
         self.p14_print(&name, "quiet-writes-unpaced", &quiet_writes, None);
+        p21_print(&name, "quiet-writes-unpaced");
         for rate in rates {
             self.side.rest();
             let label = if rate == 0 { "unpaced".to_owned() } else { format!("{rate}-per-second") };
             *CURRENT_PHASE.lock().unwrap() = format!("p14-{label}");
             self.peak.reset();
             let before = live();
+            p21_reset();
             let interval = self.p14_interval(workload, &jobs, readers, Some(rate), seconds);
             // The state as the interval ends, before any rest: what maintenance left behind.
             let state = self.side.state();
             self.p14_print(&name, &label, &interval, Some((&quiet_reads, &quiet_writes)));
             println!("   {}", self.memory_line(before));
             println!("P14S side={name} interval={label} at its end: {state}");
+            p21_print(&name, &label);
         }
     }
 
@@ -3406,6 +3455,28 @@ impl Run<'_> {
                     us(lmax)
                 );
             }
+        }
+        if !interval.backlog.is_empty() {
+            let (b50, b99, bmax) = stats(&interval.backlog);
+            let mean = interval.backlog.iter().sum::<u64>() as f64 / interval.backlog.len() as f64;
+            println!(
+                "P21B side={name} interval={label} backlog ({:?}) a reader saw before a query: mean {mean:.1} p50 {b50} p99 {b99} max {bmax}",
+                super::throttle::spike_throttle_level()
+            );
+        }
+        if !interval.waits.is_empty() {
+            let waited: Vec<u64> = interval.waits.iter().copied().filter(|&wait| wait > 0).collect();
+            let (w50, w99, wmax) = stats(&waited);
+            println!(
+                "P21W side={name} interval={label} throttle: {} of {} commits waited ({:.1}%), {:.2} s in all; of the waits, us: p50 {:.1} p99 {:.1} max {:.1}",
+                waited.len(),
+                interval.waits.len(),
+                waited.len() as f64 * 100.0 / interval.waits.len() as f64,
+                waited.iter().sum::<u64>() as f64 / 1e9,
+                us(w50),
+                us(w99),
+                us(wmax)
+            );
         }
         if !interval.version_take.is_empty() {
             let (t50, t99, tmax) = stats(&interval.version_take);
@@ -4222,8 +4293,62 @@ fn note_slow_commit(commit: SlowCommit) {
 /// P13: free replaced versions on a thread of their own (`FTP_RECLAIM=1`); bound one buffered
 /// merge (`FTP_BUF_MERGE_MAX_TOKENS`).
 /// P19: what the side name says of the P19 switches.
+/// P21: clear the hold table and the throttle's counters.
+fn p21_reset() {
+    super::throttle::holds_reset();
+    super::throttle::throttle_counters_reset();
+    super::throttle::LOCK_TRIM_COUNTERS.writer_retries.store(0, Ordering::Relaxed);
+    super::throttle::LOCK_TRIM_COUNTERS.carried_off_lock.store(0, Ordering::Relaxed);
+    super::throttle::LOCK_TRIM_COUNTERS.carried_under_lock.store(0, Ordering::Relaxed);
+}
+
+/// P21: the commit lock's holds by kind, and the throttle's counters, since [`p21_reset`].
+fn p21_print(
+    name: &str,
+    label: &str,
+) {
+    for line in super::throttle::holds_report() {
+        println!("P21H side={name} interval={label} {line}");
+    }
+    let counters = &super::throttle::THROTTLE_COUNTERS;
+    if super::throttle::spike_throttle() {
+        let (w_max, start, cap) = super::throttle::spike_throttle_settings();
+        println!(
+            "P21T side={name} interval={label} throttle w_max {} us, start {start}, cap {cap}, level {:?}: asked {}, untouched text {}, waited {} (ended early by a publish {}), {:.1} ms in all, longest {:.1} us",
+            w_max.as_micros(),
+            super::throttle::spike_throttle_level(),
+            counters.asked.load(Ordering::Relaxed),
+            counters.untouched.load(Ordering::Relaxed),
+            counters.waits.load(Ordering::Relaxed),
+            counters.ended_early.load(Ordering::Relaxed),
+            counters.wait_nanoseconds.load(Ordering::Relaxed) as f64 / 1e6,
+            counters.longest_wait.load(Ordering::Relaxed) as f64 / 1e3,
+        );
+    }
+    if super::throttle::spike_lock_trim() {
+        println!(
+            "P21L side={name} interval={label} lock trim: {} writer commits went back out to replay again; merges carried {} deletes over off the lock, {} under it",
+            super::throttle::LOCK_TRIM_COUNTERS.writer_retries.load(Ordering::Relaxed),
+            super::throttle::LOCK_TRIM_COUNTERS.carried_off_lock.load(Ordering::Relaxed),
+            super::throttle::LOCK_TRIM_COUNTERS.carried_under_lock.load(Ordering::Relaxed),
+        );
+    }
+}
+
 fn p19_suffix() -> String {
     let mut suffix = String::new();
+    if super::throttle::spike_throttle() {
+        let (w_max, start, cap) = super::throttle::spike_throttle_settings();
+        let level = match super::throttle::spike_throttle_level() {
+            super::throttle::Level::Frozen => "frozen",
+            super::throttle::Level::Containers => "containers",
+            super::throttle::Level::DeadPercent => "dead",
+        };
+        suffix += &format!("-throttle{}us-{level}{start}to{cap}", w_max.as_micros());
+    }
+    if super::throttle::spike_lock_trim() {
+        suffix += "-lock-trim";
+    }
     if super::spike_df_array() {
         suffix += if super::spike_df_net() { "-df-array-net" } else { "-df-array" };
     }
@@ -4281,6 +4406,23 @@ fn p13_switches() {
     super::buffered::spike_set_private_heads(env_u64("FTP_PRIVATE_HEADS", 0));
     super::maintenance::spike_set_private_heads(env_u64("FTP_PRIVATE_HEADS", 0));
     super::maintenance::FOLD_PAUSE_MICROSECONDS.store(env_u64("FTP_FOLD_PAUSE_MICROSECONDS", 0), Ordering::Relaxed);
+    // P21: the writer throttle on the backlog, and the moves out of the commit lock.
+    let level = match std::env::var("FTP_THROTTLE_LEVEL").as_deref() {
+        Ok("containers") => super::throttle::Level::Containers,
+        Ok("dead") => super::throttle::Level::DeadPercent,
+        Ok("frozen") | Err(_) => super::throttle::Level::Frozen,
+        Ok(other) => panic!("FTP_THROTTLE_LEVEL: frozen, containers or dead, not {other}"),
+    };
+    super::throttle::spike_set_throttle(
+        env_u64("FTP_THROTTLE", 0) == 1,
+        env_u64("FTP_THROTTLE_WMAX_MICROSECONDS", 250_000),
+        env_u64("FTP_THROTTLE_START", 2),
+        env_u64("FTP_THROTTLE_CAP", 8),
+        level,
+    );
+    super::throttle::spike_set_lock_trim(env_u64("FTP_LOCK_TRIM", 0) == 1);
+    super::throttle::spike_set_hold_cpu(env_u64("FTP_HOLD_CPU", 0) == 1);
+    super::throttle::spike_set_lock_trim_gap(env_u64("FTP_LOCK_TRIM_GAP_MICROSECONDS", 0));
 }
 
 fn bounded_merge_summary(store: &super::buffered::BufStore) -> String {
@@ -4305,6 +4447,10 @@ fn p13_switches_off() {
     super::buffered::spike_set_private_heads(0);
     super::maintenance::spike_set_private_heads(0);
     super::maintenance::FOLD_PAUSE_MICROSECONDS.store(0, Ordering::Relaxed);
+    super::throttle::spike_set_throttle(false, 250_000, 2, 8, super::throttle::Level::Frozen);
+    super::throttle::spike_set_lock_trim(false);
+    super::throttle::spike_set_hold_cpu(false);
+    super::throttle::spike_set_lock_trim_gap(0);
 }
 
 /// P16: the folder's line for the side that ran, when private heads are on.
@@ -4430,4 +4576,48 @@ fn map_cap_from_environment() {
         Ok(other) => panic!("FTP_MAP_CAP_ACTION={other}: lock or gate"),
     });
     spike_set_map_catch_up_delay(env_u64("FTP_MAP_CATCH_UP_DELAY_NANOSECONDS", 0));
+}
+
+/// P21: the throttle's rules on a level the test moves by hand: a commit that changes no indexed
+/// text never waits; a level at or under the start never waits; the wait is the formula's and
+/// ends at its deadline when nothing lowers the level; a publish that lowers the level ends it
+/// early.
+#[test]
+fn ftp21_throttle() {
+    use super::throttle::{Level, Throttle, planned_wait, spike_set_throttle, THROTTLE_COUNTERS};
+    let w_max = Duration::from_millis(200);
+    spike_set_throttle(true, w_max.as_micros() as u64, 2, 6, Level::Frozen);
+    assert_eq!(planned_wait(2), Duration::ZERO);
+    assert_eq!(planned_wait(4), w_max / 2);
+    assert_eq!(planned_wait(6), w_max);
+    assert_eq!(planned_wait(60), w_max);
+    let throttle = Arc::new(Throttle::default());
+    let level = Arc::new(AtomicU64::new(9));
+    let read = |level: &AtomicU64| level.load(Ordering::SeqCst);
+    // Untouched text: no wait, whatever the level.
+    let clock = Instant::now();
+    assert_eq!(throttle.before_commit(false, || read(&level)), Duration::ZERO);
+    assert!(clock.elapsed() < Duration::from_millis(5));
+    // Nothing lowers the level: the full wait, ended by its deadline.
+    let waited = throttle.before_commit(true, || read(&level));
+    assert!(waited >= w_max && waited < w_max + Duration::from_millis(50), "waited {waited:?}");
+    // A publish that does not lower the level does not end the wait; one that does, does.
+    let early_before = THROTTLE_COUNTERS.ended_early.load(Ordering::Relaxed);
+    let (signal, at) = (throttle.clone(), level.clone());
+    let publisher = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(20));
+        signal.notify();
+        std::thread::sleep(Duration::from_millis(20));
+        at.store(5, Ordering::SeqCst);
+        signal.notify();
+    });
+    let waited = throttle.before_commit(true, || read(&level));
+    publisher.join().unwrap();
+    assert!(waited >= Duration::from_millis(40) && waited < Duration::from_millis(120), "waited {waited:?}");
+    assert_eq!(THROTTLE_COUNTERS.ended_early.load(Ordering::Relaxed), early_before + 1);
+    // At or under the start: no wait.
+    level.store(2, Ordering::SeqCst);
+    assert_eq!(throttle.before_commit(true, || read(&level)), Duration::ZERO);
+    spike_set_throttle(false, 250_000, 2, 8, Level::Frozen);
+    println!("P21THROTTLE ok: untouched text 0 wait; level 9 > cap waited to the deadline {w_max:?}; lowered after 40 ms ended early; level 2 = start 0 wait");
 }

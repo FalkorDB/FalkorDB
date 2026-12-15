@@ -15,6 +15,7 @@
 //! A layer is the active head or a frozen one. A document's newest version is in exactly one
 //! layer or in the tree.
 
+use super::throttle::{Hold, Throttle, hold_started, note_hold, note_hold_whole};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -439,6 +440,8 @@ pub struct BufStore {
     /// P16: signalled under `lock` when a fold took private heads away.
     folded: Condvar,
     pub fold_counters: FoldCounters,
+    /// P21: merges signal it; writers wait on it while frozen heads pile up.
+    pub throttle: Throttle,
 }
 
 /// SPIKE P16: what the folder did and what the writer waited.
@@ -528,11 +531,21 @@ impl BufStore {
             fold_lock: Mutex::new(()),
             folded: Condvar::new(),
             fold_counters: FoldCounters::default(),
+            throttle: Throttle::default(),
         }
     }
 
     pub fn snapshot(&self) -> Arc<BufVersion> {
         self.published.load_full()
+    }
+
+    /// SPIKE P21: the throttle's wait before a writer commit, on the frozen heads waiting for a
+    /// merge (no lock of the store held). Call it before the commit's analysis.
+    pub fn throttle_before_commit(
+        &self,
+        touches_text: bool,
+    ) -> Duration {
+        self.throttle.before_commit(touches_text, || self.published.load().frozen.len() as u64)
     }
 
     /// One writer commit (one writer at a time). The changes are applied to a fork of the
@@ -608,12 +621,14 @@ impl BufStore {
             counters.longest_writer_wait.fetch_max(waited, Ordering::Relaxed);
         }
         let lock_wait = phase.elapsed();
+        let holding = Instant::now();
         let current = self.published.load_full();
         let mut next = (*current).clone();
         Arc::make_mut(&mut next.pending).push(private);
         self.fold_counters.most_pending.fetch_max(next.pending.len() as u64, Ordering::Relaxed);
         let old = self.published.swap(Arc::new(next));
         drop(guard);
+        note_hold(Hold::BufferedPrivateCommit, holding.elapsed());
         drop(current);
         prof_since(PH_PUBLISH, &mut phase);
         retire_if(old, false);
@@ -696,6 +711,7 @@ impl BufStore {
         let held = holding.elapsed().as_nanos() as u64;
         self.folded.notify_all();
         drop(guard);
+        note_hold(Hold::BufferedFold, holding.elapsed());
         drop((old, current));
         let took = clock.elapsed().as_nanos() as u64;
         let counters = &self.fold_counters;
@@ -772,7 +788,7 @@ impl BufStore {
         let waiting = Instant::now();
         let guard = self.lock.lock().unwrap();
         let lock_wait = waiting.elapsed();
-        let adopting = Instant::now();
+        let adopting = hold_started();
         let current = self.published.load_full();
         let rebased = !Arc::ptr_eq(&current, &base);
         if rebased {
@@ -791,6 +807,7 @@ impl BufStore {
         let publishing = Instant::now();
         let old = self.published.swap(Arc::new(next));
         drop(guard);
+        note_hold_whole(Hold::BufferedWriterCommit, adopting);
         let published = publishing.elapsed();
         prof_since(PH_PUBLISH, &mut phase);
         self.writer_commits.fetch_add(1, Ordering::Relaxed);
@@ -920,7 +937,7 @@ impl BufStore {
         drop(version);
 
         let guard = self.lock.lock().unwrap();
-        let clock = Instant::now();
+        let clock = hold_started();
         let current = self.published.load_full();
         let mut next = (*current).clone();
         next.tree = tree;
@@ -931,6 +948,9 @@ impl BufStore {
         let old = self.published.swap(Arc::new(next));
         let held = clock.elapsed();
         drop(guard);
+        note_hold_whole(Hold::BufferedMergeCommit, clock);
+        // P21: a writer waiting on the frozen heads looks again.
+        self.throttle.notify();
         self.longest_maintenance_hold.fetch_max(held.as_nanos() as u64, Ordering::Relaxed);
         drop((old, current));
         Some(MergeEvent {

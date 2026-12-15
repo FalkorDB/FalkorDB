@@ -19,6 +19,10 @@
 //!   writer that forked before it applies the very same result to its own fork at commit. That
 //!   is the whole of the rebase.
 
+use super::throttle::{
+    Hold, HoldTimer, LOCK_TRIM_COUNTERS, Level, Throttle, hold_started, note_hold, note_hold_whole, spike_lock_trim,
+    spike_lock_trim_gap, spike_throttle_level,
+};
 use std::collections::{BTreeMap, HashSet};
 use super::Term;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -562,7 +566,33 @@ pub enum MaintenanceResult<B: Backend> {
         /// P10: the entity map, already rewritten off the commit lock, for the version this
         /// result is published on. `None`: the commit rewrites the moved entries itself.
         map: Option<B::Docs>,
+        /// P21: the deletes made in the inputs after the job's snapshot, already carried over to
+        /// the output's slots off the commit lock; `inputs` then holds the delete sets they were
+        /// carried from, so the commit carries over only what came after.
+        carried: Option<DeleteSet>,
     },
+}
+
+/// P21: carry over, off the commit lock, the deletes `current` made in a merge's inputs after the
+/// delete sets in `inputs`, and advance `inputs` to `current`'s sets. Delete sets only grow and the
+/// inputs stay in every version until the merge publishes, so this can run any number of times.
+fn carry_deletes_off_lock<B: Backend>(
+    inputs: &mut [(ContainerId, DeleteSet)],
+    renumbering: &[Arc<Vec<u32>>],
+    carried: &mut Option<DeleteSet>,
+    current: &Version<B>,
+) {
+    let carried = carried.get_or_insert_with(DeleteSet::default);
+    for (input, (id, seen)) in inputs.iter_mut().enumerate() {
+        let container = &current.containers[current.container_slot(*id).expect("merge input exists")];
+        for slot in container.deleted.added_since(seen) {
+            let new = renumbering[input][slot as usize];
+            assert_ne!(new, DROPPED, "a slot marked after the snapshot was dropped by the merge");
+            carried.insert(u64::from(new));
+            LOCK_TRIM_COUNTERS.carried_off_lock.fetch_add(1, Ordering::Relaxed);
+        }
+        *seen = container.deleted.clone();
+    }
 }
 
 /// Seals that had to fold their head's frequency changes under the commit lock.
@@ -1199,12 +1229,14 @@ impl<B: Backend> Version<B> {
                 renumbering,
                 moved,
                 map,
+                carried,
             } if spike_slots() => {
                 // The inputs are neighbours: the output takes their place in the order, and
                 // what this version marked in them after the job's snapshot is marked in it.
                 let containers = Arc::make_mut(&mut self.containers);
-                let mut deleted_since = DeleteSet::default();
+                let mut deleted_since = carried.clone().unwrap_or_default();
                 let mut place = None;
+                let carrying = Instant::now();
                 for (input, (id, snapshot)) in inputs.iter().enumerate() {
                     let at = containers
                         .iter()
@@ -1220,8 +1252,10 @@ impl<B: Backend> Version<B> {
                         let new = renumbering[input][slot as usize];
                         assert_ne!(new, DROPPED, "a slot marked after the snapshot was dropped by the merge");
                         deleted_since.insert(u64::from(new));
+                        LOCK_TRIM_COUNTERS.carried_under_lock.fetch_add(1, Ordering::Relaxed);
                     }
                 }
+                note_hold(Hold::SegmentMergeCarryOver, carrying.elapsed());
                 if let Some((output_id, segment)) = output {
                     if let Some(map) = map {
                         // P10: built off the lock for the published version; O(1) here.
@@ -1490,6 +1524,29 @@ impl<B: Backend> Version<B> {
         out
     }
 
+    /// SPIKE P21: the backlog the throttle reads.
+    pub fn backlog(
+        &self,
+        level: Level,
+    ) -> u64 {
+        match level {
+            Level::Frozen => {
+                self.containers.iter().filter(|container| matches!(container.data, ContainerData::Frozen(_))).count() as u64
+            }
+            Level::Containers => self.containers.len() as u64,
+            Level::DeadPercent => {
+                let (mut held, mut alive) = (0u64, 0u64);
+                for container in self.containers.iter() {
+                    if let ContainerData::Sealed(segment) = &container.data {
+                        held += segment.doc_count() as u64;
+                        alive += container.live_documents;
+                    }
+                }
+                (held - alive) * 100 / held.max(1)
+            }
+        }
+    }
+
     pub fn segment_bytes(&self) -> usize {
         self.containers
             .iter()
@@ -1578,6 +1635,7 @@ impl<B: Backend> MaintenanceJob<B> {
                     renumbering: renumbering.into_iter().map(Arc::new).collect(),
                     moved,
                     map: None,
+                    carried: None,
                     output: merged.map(|segment| (output, Arc::new(segment))),
                     inputs: inputs
                         .into_iter()
@@ -1758,6 +1816,8 @@ pub struct Store<B: Backend> {
     folded: std::sync::Condvar,
     /// P16: one folder at a time.
     fold_lock: Mutex<()>,
+    /// P21: maintenance commits signal it; writers wait on it while the backlog is high.
+    pub throttle: Throttle,
 }
 
 /// A writer's fork of the version that was published when it began.
@@ -1886,6 +1946,7 @@ impl<B: Backend> Store<B> {
             timeline: Mutex::new(CommitTimeline::default()),
             folded: std::sync::Condvar::new(),
             fold_lock: Mutex::new(()),
+            throttle: Throttle::default(),
         }
     }
 
@@ -1915,6 +1976,7 @@ impl<B: Backend> Store<B> {
             timeline: Mutex::new(CommitTimeline::default()),
             folded: std::sync::Condvar::new(),
             fold_lock: Mutex::new(()),
+            throttle: Throttle::default(),
         }
     }
 
@@ -1944,6 +2006,16 @@ impl<B: Backend> Store<B> {
         self.commit.lock().unwrap().observer = Some(Box::new(observer));
     }
 
+    /// SPIKE P21: the throttle's wait before a writer commit (no lock of the store held). Call it
+    /// before `begin`.
+    pub fn throttle_before_commit(
+        &self,
+        touches_text: bool,
+    ) -> Duration {
+        let level = spike_throttle_level();
+        self.throttle.before_commit(touches_text, || self.published.load().backlog(level))
+    }
+
     /// The published version. No lock; the reader keeps it as long as it likes.
     pub fn snapshot(&self) -> Arc<Version<B>> {
         self.published.load_full()
@@ -1957,10 +2029,28 @@ impl<B: Backend> Store<B> {
         let writer_waited = clock.elapsed();
         let mut state = self.commit.lock().unwrap();
         let lock_waited = clock.elapsed();
-        // No writer is open, so nobody needs the older maintenance results any more.
-        state.log.clear();
-        let version = (**self.published.load()).clone();
-        drop(state);
+        let holding = hold_started();
+        // No writer is open, so nobody needs the older maintenance results any more. P21: with the
+        // trim they are freed after the lock (the last reference to a merge's result can be here).
+        let cleared = if spike_lock_trim() { std::mem::take(&mut state.log) } else {
+            state.log.clear();
+            Vec::new()
+        };
+        let version = if spike_lock_trim() {
+            // P21: take the version under the lock, clone it after.
+            let published = self.published.load_full();
+            drop(state);
+            note_hold_whole(Hold::SegmentBegin, holding);
+            let version = (*published).clone();
+            drop(published);
+            version
+        } else {
+            let version = (**self.published.load()).clone();
+            drop(state);
+            note_hold_whole(Hold::SegmentBegin, holding);
+            version
+        };
+        drop(cleared);
         let cloned = clock.elapsed();
         *self.timeline.lock().unwrap() = CommitTimeline {
             begin_writer_wait: writer_waited.as_nanos() as u64,
@@ -1990,37 +2080,82 @@ impl<B: Backend> Store<B> {
             _writer,
             ..
         } = transaction;
-        let waiting = Instant::now();
-        let mut state = self.commit.lock().unwrap();
-        // P12: a merge that reached its cap holds writers back until its map is caught up.
+        // P21: replay over the maintenance commits published since the fork before taking the
+        // lock. With the trim, a maintenance commit that lands between the last look and the lock
+        // sends the writer back out to replay again (up to `TRIES` times) instead of replaying
+        // under the lock.
+        const TRIES: u64 = 8;
+        let trim = spike_lock_trim() && self.rebase == RebaseStrategy::ReplayChanges;
+        let mut replayed_off_lock = 0u64;
         let mut gate_wait = Duration::ZERO;
-        if state.gates > 0 {
-            let gated = Instant::now();
-            while state.gates > 0 {
-                state = self.gate_opened.wait(state).unwrap();
+        let mut tries = 0u64;
+        let waiting = Instant::now();
+        let mut state = loop {
+            if trim {
+                for _ in 0..3 {
+                    let published = self.published.load_full();
+                    if published.maintenance_sequence == version.maintenance_sequence {
+                        break;
+                    }
+                    let fork = std::mem::replace(&mut version, (*published).clone());
+                    drop(published);
+                    retire(fork);
+                    for (id, new) in &changes {
+                        version.apply(*id, new.clone(), &self.container_ids);
+                    }
+                    if froze_explicitly {
+                        version.freeze(&self.container_ids);
+                    }
+                    replayed_off_lock += 1;
+                }
+                let gap = spike_lock_trim_gap();
+                if !gap.is_zero() {
+                    std::thread::sleep(gap);
+                }
             }
-            gate_wait = gated.elapsed();
-            let counters = &MAP_CAP_COUNTERS;
-            counters.gate_waits.fetch_add(1, Ordering::Relaxed);
-            counters.longest_gate_wait.fetch_max(gate_wait.as_nanos() as u64, Ordering::Relaxed);
-            counters.gate_wait_nanoseconds.fetch_add(gate_wait.as_nanos() as u64, Ordering::Relaxed);
-        }
-        // P16: too many private heads waiting for the folder: wait for a fold.
-        let most = spike_private_heads() as usize;
-        if most > 0 && self.published.load().pending.len() >= most {
-            let waiting = Instant::now();
-            while self.published.load().pending.len() >= most {
-                state = self.folded.wait(state).unwrap();
+            let mut state = self.commit.lock().unwrap();
+            // P12: a merge that reached its cap holds writers back until its map is caught up.
+            if state.gates > 0 {
+                let gated = Instant::now();
+                while state.gates > 0 {
+                    state = self.gate_opened.wait(state).unwrap();
+                }
+                let waited = gated.elapsed();
+                gate_wait += waited;
+                let counters = &MAP_CAP_COUNTERS;
+                counters.gate_waits.fetch_add(1, Ordering::Relaxed);
+                counters.longest_gate_wait.fetch_max(waited.as_nanos() as u64, Ordering::Relaxed);
+                counters.gate_wait_nanoseconds.fetch_add(waited.as_nanos() as u64, Ordering::Relaxed);
             }
-            let waited = waiting.elapsed().as_nanos() as u64;
-            FOLD_COUNTERS.writer_waits.fetch_add(1, Ordering::Relaxed);
-            FOLD_COUNTERS.writer_wait_nanoseconds.fetch_add(waited, Ordering::Relaxed);
-            FOLD_COUNTERS.longest_writer_wait.fetch_max(waited, Ordering::Relaxed);
-        }
+            // P16: too many private heads waiting for the folder: wait for a fold.
+            let most = spike_private_heads() as usize;
+            if most > 0 && self.published.load().pending.len() >= most {
+                let waiting = Instant::now();
+                while self.published.load().pending.len() >= most {
+                    state = self.folded.wait(state).unwrap();
+                }
+                let waited = waiting.elapsed().as_nanos() as u64;
+                FOLD_COUNTERS.writer_waits.fetch_add(1, Ordering::Relaxed);
+                FOLD_COUNTERS.writer_wait_nanoseconds.fetch_add(waited, Ordering::Relaxed);
+                FOLD_COUNTERS.longest_writer_wait.fetch_max(waited, Ordering::Relaxed);
+            }
+            tries += 1;
+            if trim
+                && tries < TRIES
+                && self.published.load().maintenance_sequence != version.maintenance_sequence
+            {
+                LOCK_TRIM_COUNTERS.writer_retries.fetch_add(1, Ordering::Relaxed);
+                drop(state);
+                continue;
+            }
+            break state;
+        };
         let lock_wait = waiting.elapsed();
-        let started = Instant::now();
+        let started = hold_started();
         let (mut fork_drop, mut replay) = (Duration::ZERO, Duration::ZERO);
         let mut rebased = 0u64;
+        // P21: with the trim, the fork a replay replaces is freed after the lock.
+        let mut replaced_fork = None;
         if state.rewriters > 0 {
             // P10: a merge is rewriting the map off the lock; tell it which entries moved.
             assert_eq!(self.rebase, RebaseStrategy::ReplayChanges, "the writer's changes are its log");
@@ -2050,8 +2185,12 @@ impl<B: Backend> Store<B> {
                     // reference to a frozen head a seal just replaced.
                     let fork = std::mem::replace(&mut version, (**published).clone());
                     let dropping = Instant::now();
-                    // P13: with the reclaimer on, the fork is freed on its thread.
-                    retire(fork);
+                    if spike_lock_trim() {
+                        replaced_fork = Some(fork);
+                    } else {
+                        // P13: with the reclaimer on, the fork is freed on its thread.
+                        retire(fork);
+                    }
                     fork_drop = dropping.elapsed();
                     let replaying = Instant::now();
                     let took = fork_drop.as_nanos() as u64;
@@ -2085,6 +2224,14 @@ impl<B: Backend> Store<B> {
         let version = Arc::new(version);
         let replaced = self.published.swap(version.clone());
         drop(state);
+        note_hold_whole(Hold::SegmentWriterCommit, started);
+        if rebased > 0 {
+            note_hold(Hold::SegmentWriterRebase, fork_drop + replay);
+        }
+        if let Some(fork) = replaced_fork {
+            retire(fork);
+        }
+        let rebased = rebased + replayed_off_lock;
         let published = publishing.elapsed();
         prof_since(PH_PUBLISH, &mut phase);
         let retiring = Instant::now();
@@ -2174,6 +2321,7 @@ impl<B: Backend> Store<B> {
         let held = holding.elapsed().as_nanos() as u64;
         self.folded.notify_all();
         drop(state);
+        note_hold(Hold::SegmentFold, holding.elapsed());
         drop((before, current, next));
         let took = clock.elapsed().as_nanos() as u64;
         let counters = &FOLD_COUNTERS;
@@ -2189,6 +2337,7 @@ impl<B: Backend> Store<B> {
     /// A seal job for a frozen head no job holds yet.
     pub fn next_seal_job(&self) -> Option<MaintenanceJob<B>> {
         let mut state = self.commit.lock().unwrap();
+        let _hold = HoldTimer::new(Hold::SegmentPickJob);
         let published = self.published.load();
         for container in published.containers.iter() {
             if let ContainerData::Frozen(head) = &container.data
@@ -2210,6 +2359,7 @@ impl<B: Backend> Store<B> {
         select: impl FnOnce(&[MergeCandidate]) -> Vec<ContainerId>,
     ) -> Option<MaintenanceJob<B>> {
         let mut state = self.commit.lock().unwrap();
+        let _hold = HoldTimer::new(Hold::SegmentPickJob);
         let published = self.published.load();
         let candidates: Vec<MergeCandidate> = published
             .containers
@@ -2259,10 +2409,16 @@ impl<B: Backend> Store<B> {
     /// Publish a job's result. Returns how long the commit lock was held.
     pub fn commit_maintenance(
         &self,
-        result: MaintenanceResult<B>,
+        mut result: MaintenanceResult<B>,
     ) -> Duration {
+        if spike_lock_trim()
+            && spike_slots()
+            && let MaintenanceResult::Merged { inputs, renumbering, carried, output: Some(_), .. } = &mut result
+        {
+            carry_deletes_off_lock(inputs, renumbering, carried, &self.published.load_full());
+        }
         let state = self.commit.lock().unwrap();
-        let started = Instant::now();
+        let started = hold_started();
         self.commit_maintenance_locked(state, started, result)
     }
 
@@ -2275,7 +2431,17 @@ impl<B: Backend> Store<B> {
     ) -> Duration {
         let before = self.published.load_full();
         let mut version = (*before).clone();
+        note_hold(Hold::SegmentMaintenanceClone, started.elapsed());
+        let applying = Instant::now();
         version.apply_maintenance(&result);
+        let applied = applying.elapsed();
+        let kind = match &result {
+            MaintenanceResult::Sealed { .. } => Hold::SegmentSealCommit,
+            MaintenanceResult::Merged { .. } => {
+                note_hold(Hold::SegmentMergeApply, applied);
+                Hold::SegmentMergeCommit
+            }
+        };
         match &result {
             MaintenanceResult::Sealed { container, .. } => {
                 state.in_flight.remove(container);
@@ -2296,6 +2462,9 @@ impl<B: Backend> Store<B> {
         }
         state.log.push((version.maintenance_sequence, Arc::new(result)));
         drop(state);
+        note_hold_whole(kind, started);
+        // P21: a writer waiting on the backlog looks again.
+        self.throttle.notify();
         self.metrics
             .longest_maintenance_hold
             .fetch_max(held.as_nanos() as u64, Ordering::Relaxed);
@@ -2321,6 +2490,7 @@ impl<B: Backend> Store<B> {
             renumbering,
             moved,
             map,
+            carried,
         } = &mut result
         else {
             // Nothing survived: no entry names the output.
@@ -2372,8 +2542,12 @@ impl<B: Backend> Store<B> {
         // Register, and read the version the first pass starts from, in one step.
         let (mut cursor, start) = {
             let mut state = self.commit.lock().unwrap();
+            let holding = Instant::now();
             state.rewriters += 1;
-            (state.map_log_base + state.map_log.len() as u64, self.published.load_full())
+            let start = (state.map_log_base + state.map_log.len() as u64, self.published.load_full());
+            drop(state);
+            note_hold(Hold::SegmentMapRegister, holding.elapsed());
+            start
         };
         let clock = Instant::now();
         let mut new_map = start.document_table.clone();
@@ -2398,12 +2572,16 @@ impl<B: Backend> Store<B> {
         drop(start);
         let mut off_lock = clock.elapsed();
         counters.first_pass_entries.fetch_add(first, Ordering::Relaxed);
+        let trim = spike_lock_trim() && spike_slots();
         loop {
             if !pause.is_zero() {
                 std::thread::sleep(pause);
             }
+            if trim {
+                carry_deletes_off_lock(inputs, renumbering, carried, &self.published.load_full());
+            }
             let mut state = self.commit.lock().unwrap();
-            let looked = Instant::now();
+            let looked = hold_started();
             let end = state.map_log_base + state.map_log.len() as u64;
             let left = end - cursor;
             let capped = rounds_max > 0 && rounds >= rounds_max && left > bound && gate_closed.is_none();
@@ -2458,6 +2636,7 @@ impl<B: Backend> Store<B> {
             let current = self.published.load_full();
             let took = looked.elapsed().as_nanos() as u64;
             drop(state);
+            note_hold(Hold::SegmentMapLook, looked.elapsed());
             counters.lock_retries.fetch_add(1, Ordering::Relaxed);
             counters.longest_look.fetch_max(took, Ordering::Relaxed);
             self.metrics.longest_maintenance_hold.fetch_max(took, Ordering::Relaxed);
