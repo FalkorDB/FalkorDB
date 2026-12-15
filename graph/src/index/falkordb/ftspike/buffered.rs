@@ -25,11 +25,12 @@ use super::backends::{
     CowDocs, DocsOps, FwdOps, Hybrid, PH_DELETE, PH_DOCS, PH_FORK, PH_FORWARD, PH_POST_INSERT, PH_POST_REMOVE, PH_PUBLISH, PH_RETIRE,
     PH_LENGTHS, PH_STAGED, PH_TERMS_DEC, PH_TERMS_INC, PostOps, prof_since,
 };
+use super::fields::{FieldLengths, Scope, Scoped};
 use super::maintenance::{Head, HeadRows};
 use super::segment::Row;
 use super::query::Query;
 use super::reader::{
-    HeadPlace, Hits, PRICE_NO_ENTITY, TreePlace, Want, evaluate, finish, plan, pricing, spike_bm25, tree_df,
+    HeadPlace, Hits, PRICE_NO_ENTITY, TreePlace, Want, evaluate_in, finish, plan_in, pricing, spike_bm25, tree_df,
     tree_terms_with_prefix,
 };
 use super::{DeleteSet, DfArray, Doc, Lengths, Term, TermDictionary, retire_if, spike_df_array};
@@ -254,6 +255,8 @@ pub struct BufVersion {
     /// P9, [`IDS_ENTITY`]: every live document's length by entity, and their total; kept by the
     /// writer (a merge does not change a length).
     pub lengths: Lengths,
+    /// P20: the fields' lengths by entity, when the documents have fields.
+    pub field_lengths: Option<FieldLengths>,
     /// P16: private heads, one per writer commit, newer than `head`, oldest first. The folder
     /// replays them into `head`.
     pub pending: Arc<Vec<Arc<Layer>>>,
@@ -346,11 +349,43 @@ impl BufVersion {
         scored: bool,
         want: Want,
     ) -> Hits {
-        let Some(plan) = plan(
+        self.search_scoped(query, scored, want, Scope::Plain)
+    }
+
+    /// P20: the live documents of this version that hold any field's `key` (see
+    /// [`super::fields`]), place by place.
+    pub fn union_df(
+        &self,
+        key: &str,
+    ) -> u64 {
+        let layers: Vec<&Layer> = self.layers().collect();
+        assert!(self.ids == IDS_ENTITY, "P20 is built for the buffered tree by entity ids");
+        let newer_than = |from: usize| -> Vec<&DeleteSet> { layers[from..].iter().map(|layer| &layer.supersedes).collect() };
+        let mut count = Scoped::new(&TreePlace::new(&self.tree, newer_than(0), Some(&self.lengths)), Scope::Combined).count_live(key);
+        for (at, layer) in layers.iter().enumerate() {
+            let place = HeadPlace {
+                head: &layer.head,
+                dead: if at + 1 == layers.len() { Vec::new() } else { newer_than(at + 1) },
+            };
+            count += Scoped::new(&place, Scope::Combined).count_live(key);
+        }
+        count
+    }
+
+    /// P20: [`Self::search`] in `scope`.
+    pub fn search_scoped(
+        &self,
+        query: &Query,
+        scored: bool,
+        want: Want,
+        scope: Scope<'_>,
+    ) -> Hits {
+        let Some(plan) = plan_in(
             query,
-            self.live_documents(),
-            self.lengths.total,
+            scope,
+            (self.live_documents(), self.lengths.total),
             |key| self.document_frequency(key),
+            |key| self.union_df(key),
             |prefix| self.terms_with_prefix(prefix),
         ) else {
             return Hits::new();
@@ -364,8 +399,9 @@ impl BufVersion {
             }
             layers[from..].iter().map(|layer| &layer.supersedes).collect()
         };
-        evaluate(
+        evaluate_in(
             &TreePlace::new(&self.tree, newer_than(0), Some(&self.lengths)),
+            scope,
             &plan,
             scored,
             want,
@@ -373,11 +409,12 @@ impl BufVersion {
         );
         let mut ends = vec![out.len()];
         for (at, layer) in layers.iter().enumerate() {
-            evaluate(
+            evaluate_in(
                 &HeadPlace {
                     head: &layer.head,
                     dead: if at + 1 == layers.len() { Vec::new() } else { newer_than(at + 1) },
                 },
+                scope,
                 &plan,
                 scored,
                 want,
@@ -484,6 +521,14 @@ pub fn spike_merge_max_tokens() -> u64 {
 }
 
 impl BufStore {
+    /// P20: keep the fields' lengths from now on. Called before the first commit.
+    pub fn enable_field_lengths(&self) {
+        let mut version = (*self.published.load_full()).clone();
+        assert!(version.field_lengths.is_none() && version.live_documents() == 0, "fields are set before the first commit");
+        version.field_lengths = Some(FieldLengths::default());
+        self.published.store(Arc::new(version));
+    }
+
     pub fn new(
         tree: TextIndex,
         seal_tokens: usize,
@@ -509,6 +554,7 @@ impl BufStore {
                 correction: imbl::OrdMap::new(),
                 live_correction: 0,
                 lengths: Lengths::default(),
+                field_lengths: None,
                 pending: Arc::new(Vec::new()),
                 df: DfArray::default(),
                 dictionary: Arc::default(),
@@ -739,6 +785,9 @@ impl BufStore {
                         next.lengths.set(change.id, new);
                     }
                     prof_since(PH_LENGTHS, &mut clock);
+                }
+                if let Some(lengths) = &mut next.field_lengths {
+                    lengths.set(change.id, change.new.as_ref().map(|(new, _)| new.field_tokens));
                 }
                 let df = array.then_some((&mut next.df, &*next.dictionary));
                 next.head.apply(change, ids, &mut next.dead, df);

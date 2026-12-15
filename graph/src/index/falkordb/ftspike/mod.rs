@@ -15,6 +15,7 @@
 pub mod backends;
 pub mod maintenance;
 pub mod buffered;
+pub mod fields;
 pub mod query;
 pub mod reader;
 pub mod segment;
@@ -40,6 +41,8 @@ pub struct Doc {
     pub terms: Vec<DocTerm>,
     pub max_freq: u32,
     pub tokens: u32,
+    /// P20: each field's length in tokens; all zero when the document has no fields.
+    pub field_tokens: [u16; fields::MOST_FIELDS],
 }
 
 #[derive(Debug, Clone, PartialEq)]

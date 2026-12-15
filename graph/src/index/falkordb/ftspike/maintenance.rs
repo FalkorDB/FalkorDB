@@ -21,6 +21,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use super::Term;
+use super::fields::FieldLengths;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -513,6 +514,8 @@ pub struct Version<B: Backend> {
     pub maintenance_sequence: u64,
     pub live_documents: u64,
     pub total_tokens: u64,
+    /// P20: the fields' lengths by entity, when the documents have fields.
+    pub field_lengths: Option<FieldLengths>,
     /// With [`spike_set_delta_terms`]: the table as of the last sealed head; a version's
     /// frequencies are this plus the deltas of its head and frozen heads.
     pub terms: B::Terms,
@@ -648,6 +651,9 @@ impl<B: Backend> Version<B> {
         new: Option<Arc<Doc>>,
         container_ids: &AtomicU32,
     ) {
+        if let Some(lengths) = &mut self.field_lengths {
+            lengths.set(id, new.as_ref().map(|document| document.field_tokens));
+        }
         if spike_slots() {
             return self.apply_slots(id, new, container_ids);
         }
@@ -1803,6 +1809,7 @@ impl<B: Backend> Store<B> {
             maintenance_sequence: 0,
             live_documents: 0,
             total_tokens: 0,
+            field_lengths: None,
             terms: Default::default(),
             terms_sequence: 0,
             document_table: Default::default(),
@@ -1947,6 +1954,14 @@ impl<B: Backend> Store<B> {
     /// The published version. No lock; the reader keeps it as long as it likes.
     pub fn snapshot(&self) -> Arc<Version<B>> {
         self.published.load_full()
+    }
+
+    /// P20: keep the fields' lengths from now on. Called before the first commit.
+    pub fn enable_field_lengths(&self) {
+        let mut version = (*self.published.load_full()).clone();
+        assert_eq!(version.commit_sequence, 0, "fields are set before the first commit");
+        version.field_lengths = Some(FieldLengths::default());
+        self.published.store(Arc::new(version));
     }
 
     /// Fork the published version. Blocks while another writer is open.

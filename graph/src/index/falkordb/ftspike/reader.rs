@@ -19,6 +19,7 @@ use super::{DeleteSet, Lengths, spike_df_array, spike_slots};
 use crate::index::falkordb::text::spike_length_in_posting;
 use super::backends::{Backend, FwdOps, PostOps, TermsOps};
 use super::maintenance::{ContainerData, Head, Version};
+use super::fields::{MOST_FIELDS, Scope, Scoped, field_key, field_terms_with_prefix};
 use super::query::Query;
 use super::segment::{Segment, SegmentCursor};
 use crate::index::falkordb::data_structures::cow_btree::StrRange;
@@ -278,6 +279,14 @@ pub trait Place {
         &self,
         id: u64,
     ) -> u32;
+    /// P20: the entity of document `id` (a place that addresses documents by slot reads its
+    /// row).
+    fn entity(
+        &self,
+        id: u64,
+    ) -> u64 {
+        id
+    }
     /// The last step over a union's live hits, ascending: the norms when scored. P8: a place
     /// that addresses documents by slot also puts the entity id in place of the slot here, from
     /// the row the norm is in. Returns whether it did.
@@ -383,6 +392,13 @@ impl Place for SegmentPlace<'_> {
             return self.segment.rows()[id as usize].tokens;
         }
         self.segment.document_statistics(id).map_or(0, |(_, tokens)| tokens)
+    }
+
+    fn entity(
+        &self,
+        id: u64,
+    ) -> u64 {
+        if spike_slots() { self.segment.rows()[id as usize].entity } else { id }
     }
 
     fn close(
@@ -507,6 +523,14 @@ impl<B: Backend> Place for HeadPlace<'_, B> {
         id: u64,
     ) -> u32 {
         self.head.forward.get(id).expect("held").tokens
+    }
+
+    fn entity(
+        &self,
+        id: u64,
+    ) -> u64 {
+        // A head of the segment store hands out slots; a buffered tree's head is by entity.
+        if self.head.slots > 0 { self.head.rows.get(id).entity } else { id }
     }
 
     fn norm(
@@ -1207,11 +1231,71 @@ pub fn search_segments<B: Backend>(
     want: Want,
     terms_with_prefix: impl Fn(&B::Terms, &str) -> Vec<String>,
 ) -> Hits {
-    let Some(plan) = plan(
+    search_segments_scoped(version, query, scored, want, terms_with_prefix, Scope::Plain)
+}
+
+/// P20: [`evaluate`] over `place` as `scope` sees it; today's place itself when plain.
+pub fn evaluate_in<P: Place>(
+    place: &P,
+    scope: Scope<'_>,
+    planned: &Planned,
+    scored: bool,
+    want: Want,
+    out: &mut Hits,
+) {
+    match scope {
+        Scope::Plain => evaluate(place, planned, scored, want, out),
+        _ => evaluate(&Scoped::new(place, scope), planned, scored, want, out),
+    }
+}
+
+/// P20: the statistics a plan reads, as `scope` sees them: a field's own document count and
+/// total length; a combined key's document frequency counted at query time (`union_df`).
+pub fn plan_in(
+    query: &Query,
+    scope: Scope<'_>,
+    (live, total_length): (u64, u64),
+    df: impl Fn(&str) -> u64,
+    union_df: impl Fn(&str) -> u64,
+    terms_with_prefix: impl Fn(&str) -> Vec<String>,
+) -> Option<Planned> {
+    match scope {
+        Scope::Plain => plan(query, live, total_length, df, terms_with_prefix),
+        Scope::Field(field, lengths) => plan(
+            query,
+            lengths.documents[field as usize - 1],
+            lengths.total[field as usize - 1],
+            |key| df(&field_key(field, key)),
+            |prefix| field_terms_with_prefix(field, prefix, &mut |fielded| terms_with_prefix(fielded)),
+        ),
+        Scope::CombinedStoredDf => plan(query, live, total_length, df, terms_with_prefix),
+        Scope::Combined => plan(query, live, total_length, union_df, |prefix| {
+            let mut terms = Vec::new();
+            for field in 1..=MOST_FIELDS as u8 {
+                terms.extend(field_terms_with_prefix(field, prefix, &mut |fielded| terms_with_prefix(fielded)));
+            }
+            terms.sort_unstable();
+            terms.dedup();
+            terms
+        }),
+    }
+}
+
+/// P20: [`search_segments`] in `scope`.
+pub fn search_segments_scoped<B: Backend>(
+    version: &Version<B>,
+    query: &Query,
+    scored: bool,
+    want: Want,
+    terms_with_prefix: impl Fn(&B::Terms, &str) -> Vec<String>,
+    scope: Scope<'_>,
+) -> Hits {
+    let Some(plan) = plan_in(
         query,
-        version.live_documents,
-        version.total_tokens,
+        scope,
+        (version.live_documents, version.total_tokens),
         |key| version.document_frequency(key),
+        |key| segments_union_df(version, key),
         |prefix| {
             // P19: the dictionary (in `delta_terms_with_prefix`) knows every term.
             let mut terms = if spike_df_array() && spike_slots() { Vec::new() } else { terms_with_prefix(&version.terms, prefix) };
@@ -1227,8 +1311,9 @@ pub fn search_segments<B: Backend>(
         return Hits::new();
     };
     if spike_slots() {
-        return search_slots(version, &plan, scored, want);
+        return search_slots(version, &plan, scored, want, scope);
     }
+    assert!(matches!(scope, Scope::Plain), "P20 is built for documents addressed by slot");
     assert!(version.pending.is_empty(), "P16 is built for documents addressed by slot");
     let mut out = Hits::new();
     let mut ends = Vec::with_capacity(version.containers.len() + 1);
@@ -1287,6 +1372,7 @@ fn search_slots<B: Backend>(
     plan: &Planned,
     scored: bool,
     want: Want,
+    scope: Scope<'_>,
 ) -> Hits {
     let limit = match want {
         Want::All => usize::MAX,
@@ -1307,11 +1393,12 @@ fn search_slots<B: Backend>(
         let start = out.len();
         match &container.data {
             ContainerData::Frozen(head) => {
-                evaluate(
+                evaluate_in(
                     &HeadPlace {
                         head: &**head,
                         dead: vec![&container.deleted],
                     },
+                    scope,
                     plan,
                     scored,
                     still(&out),
@@ -1324,11 +1411,12 @@ fn search_slots<B: Backend>(
                 }
             }
             ContainerData::Sealed(segment) => {
-                evaluate(
+                evaluate_in(
                     &SegmentPlace {
                         segment,
                         deleted: &container.deleted,
                     },
+                    scope,
                     plan,
                     scored,
                     still(&out),
@@ -1351,11 +1439,12 @@ fn search_slots<B: Backend>(
             return out;
         }
         let start = out.len();
-        evaluate(
+        evaluate_in(
             &HeadPlace {
                 head,
                 dead: dead.clone(),
             },
+            scope,
             plan,
             scored,
             still(&out),
@@ -1408,4 +1497,21 @@ pub fn search_tree_with(
         &mut out,
     );
     out
+}
+
+/// P20: the live documents of `version` that hold any field's `key`: a union over the fields'
+/// postings, place by place (a live document is in one place only).
+pub fn segments_union_df<B: Backend>(
+    version: &Version<B>,
+    key: &str,
+) -> u64 {
+    let mut count = 0;
+    for container in version.containers.iter() {
+        count += match &container.data {
+            ContainerData::Frozen(head) => Scoped::new(&HeadPlace { head: &**head, dead: vec![&container.deleted] }, Scope::Combined).count_live(key),
+            ContainerData::Sealed(segment) => Scoped::new(&SegmentPlace { segment, deleted: &container.deleted }, Scope::Combined).count_live(key),
+        };
+    }
+    assert!(version.pending.is_empty(), "P20 is built without private heads");
+    count + Scoped::new(&HeadPlace { head: &version.head, dead: Vec::new() }, Scope::Combined).count_live(key)
 }

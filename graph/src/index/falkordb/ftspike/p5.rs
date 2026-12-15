@@ -15,7 +15,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, BufReader};
-use std::sync::atomic::{AtomicU64, AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicBool, AtomicIsize, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -37,6 +37,10 @@ use super::reader::{
 };
 use super::segment::{spike_blocked, spike_set_blocked};
 use super::{Doc, DocTerm, Lengths, spike_set_slots, spike_slots};
+use super::fields::{MOST_FIELDS, Scope, Scoping, all_fields, field_key, fields_of, spike_scoping, spike_set_scoping};
+use super::reader::search_segments_scoped;
+use crate::index::falkordb::encode::{ColumnKey, KeyKind};
+use crate::index::falkordb::text::{ALL_DOCS, POSITIONS, TERM_END, freq_char};
 use crate::index::falkordb::data_structures::cow_btree::{spike_fixed, spike_set_fixed};
 use crate::index::falkordb::text::analyzer::Analyzer;
 use crate::index::falkordb::text::query::{Column, search as tree_search, spike_search_no_slop};
@@ -114,6 +118,7 @@ fn doc_of(
         terms: Vec::with_capacity(by_term.len()),
         max_freq: 0,
         tokens: tokens.len() as u32,
+        field_tokens: [0; MOST_FIELDS],
     };
     for (term, positions) in by_term {
         let freq = positions.len() as u32;
@@ -151,6 +156,7 @@ fn doc_without_positions(
         terms: Vec::with_capacity(by_term.len()),
         max_freq: 0,
         tokens,
+        field_tokens: [0; MOST_FIELDS],
     };
     let empty: Box<[u32]> = Box::new([]);
     for (term, freq) in by_term {
@@ -162,6 +168,105 @@ fn doc_without_positions(
         });
     }
     Some(Arc::new(doc))
+}
+
+/// P20: a document as the sides analyse it: as one text (`fields` 0); as up to four attributes
+/// cut from the line ([`fields_of`]) with fielded keys only (1); or with the bare keys of the
+/// whole document as well (2: the combined view stored a second time).
+fn analyse_text(
+    analyzer: &Analyzer,
+    text: &str,
+    fields: u8,
+) -> Option<Arc<Doc>> {
+    match fields {
+        0 => doc_of(analyzer, text),
+        _ => doc_of_fields(analyzer, text, fields == 2),
+    }
+}
+
+/// P20: [`doc_of`] with fields. A position counts across the whole document; each key of a
+/// field carries the field's mark ([`field_key`]); with `bare`, the whole document's keys too.
+fn doc_of_fields(
+    analyzer: &Analyzer,
+    text: &str,
+    bare: bool,
+) -> Option<Arc<Doc>> {
+    assert!(spike_positions() == 0, "P20 is built with positions stored");
+    let mut by_term: BTreeMap<String, Vec<u32>> = BTreeMap::new();
+    let mut position = 0u32;
+    let mut field_tokens = [0u16; MOST_FIELDS];
+    for (at, part) in fields_of(text).into_iter().enumerate() {
+        let field = at as u8 + 1;
+        let tokens = analyzer.tokens(part);
+        field_tokens[at] = u16::try_from(tokens.len()).unwrap_or(u16::MAX);
+        for token in &tokens {
+            position += 1;
+            if let Some(stem) = analyzer.indexed_stem(token) {
+                let stem = format!("{STEM}{stem}");
+                by_term.entry(field_key(field, &stem)).or_default().push(position);
+                if bare {
+                    by_term.entry(stem).or_default().push(position);
+                }
+            }
+            by_term.entry(field_key(field, token)).or_default().push(position);
+            if bare {
+                by_term.entry(token.clone()).or_default().push(position);
+            }
+        }
+    }
+    if position == 0 {
+        return None;
+    }
+    let mut doc = Doc {
+        terms: Vec::with_capacity(by_term.len()),
+        max_freq: 0,
+        tokens: position,
+        field_tokens,
+    };
+    for (term, positions) in by_term {
+        let freq = positions.len() as u32;
+        doc.max_freq = doc.max_freq.max(freq);
+        doc.terms.push(DocTerm {
+            term: ArcStr::from(term),
+            freq,
+            positions: positions.into_boxed_slice(),
+        });
+    }
+    Some(Arc::new(doc))
+}
+
+/// P20: the tree's tuples of an analysed document, in the format `TextIndex::push_encoded`
+/// gives (term keys with `tf` and the document's maximum frequency, a positions key per token,
+/// the all-documents key), for a weight-1 field with stems, no phonetic codes, and the length
+/// not in the posting. Checked against `push_encoded` by `ftp20_fields`.
+fn tuples_of_doc(
+    doc: &Doc,
+    id: u64,
+    out: &mut EncodedTuples,
+) {
+    assert!(!crate::index::falkordb::text::spike_length_in_posting(), "P20 keeps lengths beside the tree");
+    let mf = freq_char(doc.max_freq);
+    for term in &doc.terms {
+        let mut key = String::with_capacity(term.term.len() + 8);
+        key.push_str(&term.term);
+        key.push(TERM_END);
+        key.push(freq_char(term.freq));
+        key.push(mf);
+        out.push(KeyKind::Text, ColumnKey::Tag(ArcStr::from(key)), id);
+        if !term.term.starts_with(STEM) {
+            let mut key = String::with_capacity(term.term.len() + 2 + 4 * term.positions.len());
+            key.push(POSITIONS);
+            key.push_str(&term.term);
+            key.push(TERM_END);
+            for &position in &term.positions {
+                key.push(freq_char(position));
+            }
+            out.push(KeyKind::Text, ColumnKey::Tag(ArcStr::from(key)), id);
+        }
+    }
+    let mut all = String::from(ALL_DOCS);
+    all.push(mf);
+    out.push(KeyKind::Text, ColumnKey::Tag(ArcStr::from(all)), id);
 }
 
 /// The keys a query term reads, as the tree side's evaluator expands it with stemming on and no
@@ -410,6 +515,15 @@ trait Side: Send + Sync {
     fn in_document_order(&self) -> bool {
         false
     }
+    /// P20: the hits (scored when the mode is) of `query` as `scoping` says.
+    fn search_in(
+        &self,
+        _query: &QuerySpec,
+        _mode: Mode,
+        _scoping: Scoping,
+    ) -> Vec<(u64, f64)> {
+        unimplemented!("P20 is built for the segments and the buffered tree")
+    }
     /// P14: take the published version and drop it, as a reader does around a query:
     /// nanoseconds for each.
     fn version_probe(&self) -> (u64, u64) {
@@ -418,6 +532,23 @@ trait Side: Send + Sync {
 }
 
 /// Time taking a version with `take`, then dropping it.
+/// P20: one query's hits in `scoping`, `run` giving them in one scope.
+fn scoped_hits(
+    scoping: Scoping,
+    lengths: Option<&super::fields::FieldLengths>,
+    mode: Mode,
+    run: impl Fn(Scope<'_>) -> Vec<(u64, f64)>,
+) -> Vec<(u64, f64)> {
+    let lengths = || lengths.expect("a scope over fields needs a store with fields");
+    match scoping {
+        Scoping::Plain => run(Scope::Plain),
+        Scoping::Combined => run(Scope::Combined),
+        Scoping::CombinedStoredDf => run(Scope::CombinedStoredDf),
+        Scoping::Field(field) => run(Scope::Field(field, lengths())),
+        Scoping::AllFields => all_fields(|field| run(Scope::Field(field, lengths())), (mode == Mode::First).then_some(LIMIT)),
+    }
+}
+
 fn probe<T>(take: impl FnOnce() -> T) -> (u64, u64) {
     let clock = Instant::now();
     let version = take();
@@ -718,6 +849,8 @@ struct SegmentSide {
     stop: Arc<AtomicBool>,
     events: Arc<Mutex<Vec<Event>>>,
     threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    /// P20: how documents are analysed ([`analyse_text`]).
+    fields: AtomicU8,
 }
 
 fn candidates_of(version: &Version<Hybrid>) -> Vec<MergeCandidate> {
@@ -880,6 +1013,18 @@ impl SegmentSide {
             stop,
             events,
             threads: Mutex::new(threads),
+            fields: AtomicU8::new(0),
+        }
+    }
+
+    /// P20: documents with fields from now on (before the first commit).
+    fn set_fields(
+        &self,
+        fields: u8,
+    ) {
+        self.fields.store(fields, Ordering::Relaxed);
+        if fields > 0 {
+            self.store.enable_field_lengths();
         }
     }
 
@@ -938,6 +1083,10 @@ impl Side for SegmentSide {
         &self,
         query: &QuerySpec,
     ) -> Vec<(u64, f64)> {
+        let scoping = spike_scoping();
+        if scoping != Scoping::Plain {
+            return self.search_in(query, Mode::Alternate, scoping);
+        }
         let version = self.store.snapshot();
         if spike_blocked() {
             search_segments(&version, &query.segment, true, Want::All, imbl_terms_with_prefix)
@@ -954,7 +1103,7 @@ impl Side for SegmentSide {
         let analyzer = &self.analyzer.analyzer;
         let documents: Vec<(u64, Option<Arc<Doc>>)> = changes
             .iter()
-            .map(|change| (change.id, change.new.and_then(|text| doc_of(analyzer, text))))
+            .map(|change| (change.id, change.new.and_then(|text| analyse_text(analyzer, text, self.fields.load(Ordering::Relaxed)))))
             .collect();
         let analysis = started.elapsed();
         let started = Instant::now();
@@ -992,6 +1141,10 @@ impl Side for SegmentSide {
         query: &QuerySpec,
         mode: Mode,
     ) -> Vec<u64> {
+        let scoping = spike_scoping();
+        if scoping != Scoping::Plain {
+            return ids(self.search_in(query, mode, scoping));
+        }
         let version = self.store.snapshot();
         let scored = matches!(mode, Mode::Alternate | Mode::TopScore);
         if !spike_blocked() {
@@ -1010,6 +1163,21 @@ impl Side for SegmentSide {
 
     fn documents(&self) -> u64 {
         self.store.snapshot().live_documents
+    }
+
+    fn search_in(
+        &self,
+        query: &QuerySpec,
+        mode: Mode,
+        scoping: Scoping,
+    ) -> Vec<(u64, f64)> {
+        assert!(spike_blocked() && spike_slots(), "P20 is built for the blocked segments with slots");
+        let version = self.store.snapshot();
+        let scored = matches!(mode, Mode::Alternate | Mode::TopScore);
+        let want = if mode == Mode::First { Want::First(LIMIT) } else { Want::All };
+        let run = |scope: Scope<'_>| search_segments_scoped(&version, &query.segment, scored, want, imbl_terms_with_prefix, scope);
+        let hits = scoped_hits(scoping, version.field_lengths.as_ref(), mode, run);
+        if mode == Mode::TopScore { top_by_score(hits, LIMIT) } else { hits }
     }
 
     fn rest(&self) {
@@ -1067,6 +1235,8 @@ struct BufferedSide {
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
     /// P16: the folder of private heads, when they are on.
     folder: Mutex<Option<std::thread::JoinHandle<()>>>,
+    /// P20: how documents are analysed ([`analyse_text`]).
+    fields: AtomicU8,
 }
 
 impl BufferedSide {
@@ -1136,6 +1306,18 @@ impl BufferedSide {
             events,
             thread: Mutex::new(Some(thread)),
             folder: Mutex::new(folder),
+            fields: AtomicU8::new(0),
+        }
+    }
+
+    /// P20: documents with fields from now on (before the first commit).
+    fn set_fields(
+        &self,
+        fields: u8,
+    ) {
+        self.fields.store(fields, Ordering::Relaxed);
+        if fields > 0 {
+            self.store.enable_field_lengths();
         }
     }
 }
@@ -1189,14 +1371,20 @@ impl Side for BufferedSide {
         let version = self.store.snapshot();
         // What the head is queried by (the segment side's document) and what the tree gets (side
         // A's staged tuples): two analyses of the same text, a cost of this harness only.
+        let fields = self.fields.load(Ordering::Relaxed);
         let analyse = |id: u64, text: &str| {
-            let document = doc_of(analyzer, text)?;
+            let document = analyse_text(analyzer, text, fields)?;
             let mut tuples = EncodedTuples::default();
-            version.tree.push_encoded(&Value::String(ArcStr::from(text)), id, &mut tuples);
+            if fields == 0 {
+                version.tree.push_encoded(&Value::String(ArcStr::from(text)), id, &mut tuples);
+            } else {
+                // P20: the tree's tuples from the fielded document (one analysis).
+                tuples_of_doc(&document, id, &mut tuples);
+            }
             Some((document, Arc::new(tuples)))
         };
         // P8, lazy: the old version's terms are still needed (the statistics), its tuples are not.
-        let terms_only = |text: &str| Some((doc_of(analyzer, text)?, Arc::new(EncodedTuples::default())));
+        let terms_only = |text: &str| Some((analyse_text(analyzer, text, fields)?, Arc::new(EncodedTuples::default())));
         // A batch can change an entity twice: the second change sees the first one's document id.
         let mut in_batch: HashMap<u64, Option<u64>> = HashMap::new();
         let private = super::buffered::spike_private_heads() > 0;
@@ -1287,6 +1475,10 @@ impl Side for BufferedSide {
         query: &QuerySpec,
         mode: Mode,
     ) -> Vec<u64> {
+        let scoping = spike_scoping();
+        if scoping != Scoping::Plain {
+            return ids(self.search_in(query, mode, scoping));
+        }
         let version = self.store.snapshot();
         let scored = matches!(mode, Mode::Alternate | Mode::TopScore);
         let want = if mode == Mode::First { Want::First(LIMIT) } else { Want::All };
@@ -1298,7 +1490,26 @@ impl Side for BufferedSide {
         &self,
         query: &QuerySpec,
     ) -> Vec<(u64, f64)> {
+        let scoping = spike_scoping();
+        if scoping != Scoping::Plain {
+            return self.search_in(query, Mode::Alternate, scoping);
+        }
         self.store.snapshot().search(&query.segment, true, Want::All)
+    }
+
+    fn search_in(
+        &self,
+        query: &QuerySpec,
+        mode: Mode,
+        scoping: Scoping,
+    ) -> Vec<(u64, f64)> {
+        assert_eq!(self.ids, IDS_ENTITY, "P20 is built for the buffered tree by entity ids");
+        let version = self.store.snapshot();
+        let scored = matches!(mode, Mode::Alternate | Mode::TopScore);
+        let want = if mode == Mode::First { Want::First(LIMIT) } else { Want::All };
+        let run = |scope: Scope<'_>| version.search_scoped(&query.segment, scored, want, scope);
+        let hits = scoped_hits(scoping, version.field_lengths.as_ref(), mode, run);
+        if mode == Mode::TopScore { top_by_score(hits, LIMIT) } else { hits }
     }
 
     fn modes(&self) -> Vec<(Mode, &'static str)> {
@@ -3710,10 +3921,11 @@ fn ftp5_measure() {
         "seg" | "seg-skip" => {
             // Item 2, the bulk build, on a store of its own: one sealed segment.
             let clock = Instant::now();
+            let fields = env_u64("FTP_FIELDS", 0) as u8;
             let analysed: Vec<(u64, Arc<Doc>)> = lines[..documents]
                 .iter()
                 .enumerate()
-                .filter_map(|(id, line)| Some((id as u64, doc_of(analyzer, line)?)))
+                .filter_map(|(id, line)| Some((id as u64, analyse_text(analyzer, line, fields)?)))
                 .collect();
             let analysis = clock.elapsed();
             let clock = Instant::now();
@@ -3735,6 +3947,17 @@ fn ftp5_measure() {
         other => panic!("FTP_SIDE={other}"),
     }
     let (tree, segments, buffered) = (tree, segments, buffered);
+    // P20: documents with fields (1: fielded keys only; 2: the bare keys as well).
+    let fields = env_u64("FTP_FIELDS", 0) as u8;
+    if fields > 0 {
+        assert!(tree.is_none(), "P20 is built for the segments and the buffered tree");
+        if let Some(segments) = &segments {
+            segments.set_fields(fields);
+        }
+        if let Some(buffered) = &buffered {
+            buffered.set_fields(fields);
+        }
+    }
     let side: &dyn Side = match (&tree, &segments, &buffered) {
         (Some(tree), _, _) => tree,
         (_, Some(segments), _) => segments,
@@ -3770,6 +3993,11 @@ fn ftp5_measure() {
         seen = buffered_report(buffered, "ingest", seen, bytes_per_token);
     }
     p19_sides(segments.as_ref(), buffered.as_ref());
+    if env_u64("FTP_P20", 0) == 1 {
+        p20_measure(&run, &mut workload, &queries, fields, rounds, ops, batches, segments.as_ref(), buffered.as_ref());
+        p13_switches_off();
+        return;
+    }
     run.digests(&queries, "base");
     if env_u64("FTP_P15", 0) == 1 {
         // P15: the single-document write phases only, each on a thread named after it so an
@@ -4430,4 +4658,365 @@ fn map_cap_from_environment() {
         Ok(other) => panic!("FTP_MAP_CAP_ACTION={other}: lock or gate"),
     });
     spike_set_map_catch_up_delay(env_u64("FTP_MAP_CATCH_UP_DELAY_NANOSECONDS", 0));
+}
+
+/// P20: a change as an index of field `field` alone sees it: the field's text of the old and
+/// the new line (none when the line has no such field, or no token in it).
+fn field_change<'t>(
+    analyzer: &Analyzer,
+    change: &Change<'t>,
+    field: u8,
+) -> Option<Change<'t>> {
+    let text = |line: Option<&'t str>| {
+        line.and_then(|line| fields_of(line).get(field as usize - 1).copied())
+            .filter(|part| !analyzer.tokens(part).is_empty())
+    };
+    let (old, new) = (text(change.old), text(change.new));
+    (old.is_some() || new.is_some()).then_some(Change { id: change.id, old, new })
+}
+
+/// P20: per-field keys on both designs. Before the sides: on every line, the tree's tuples built
+/// from the analysed document equal `push_encoded`'s, and the fields' tokens one after the other
+/// are the line's. Then, at every check, for each design and query: today's index (`C0`)
+/// agrees with the scan; the combined view over fielded keys only (`C1`) and the bare keys of a
+/// store with both (`C2`) give `C0`'s hits and BM25 scores; field `f` of `C1` and of `C2` gives
+/// what an index of field `f`'s texts alone gives (hits, scores, document frequencies); every
+/// field summed gives the sum of the four field-only indexes; the combined document frequency
+/// counted at query time is `C0`'s.
+#[test]
+#[ignore = "spike P20: needs FTB_CORPUS"]
+fn ftp20_fields() {
+    let documents = env_u64("FTB_DOCS", 2_000) as usize;
+    let per_shape = env_u64("FTP_QUERIES", 6) as usize;
+    let every = env_u64("FTP_CHECK_EVERY", 25);
+    let lines = load_lines(documents * 3);
+    let configuration = config();
+    let analyzer = &configuration.analyzer;
+    p13_switches();
+    assert_eq!(super::maintenance::spike_private_heads(), 0, "P20 is built without private heads");
+    spike_set_fixed(true);
+    spike_set_blocked(true);
+    spike_set_delta_terms(true);
+    spike_set_merge_runs(true);
+    spike_set_slots(true);
+    spike_set_bm25(true);
+    spike_set_map_off_lock(env_u64("FTP_MAP_OFF_LOCK", 0) == 1);
+    spike_set_map_under_lock_max(env_u64("FTP_MAP_UNDER_LOCK_MAX", 256));
+
+    // The tree's tuples and the fields' cut, line by line.
+    let index = TextIndex::new(configuration.clone());
+    let mut cut_lines = [0usize; MOST_FIELDS + 1];
+    for (id, line) in lines.iter().enumerate() {
+        let Some(document) = doc_of(analyzer, line) else { continue };
+        let (mut theirs, mut ours) = (EncodedTuples::default(), EncodedTuples::default());
+        index.push_encoded(&Value::String(ArcStr::from(line.as_str())), id as u64, &mut theirs);
+        tuples_of_doc(&document, id as u64, &mut ours);
+        let sorted = |tuples: &EncodedTuples| {
+            let mut all: Vec<(ArcStr, u64)> = tuples.tags(KeyKind::Text).to_vec();
+            all.sort_unstable();
+            all
+        };
+        assert!(sorted(&theirs) == sorted(&ours), "line {id}: the tuples of the analysed document differ from push_encoded's");
+        let fields = fields_of(line);
+        cut_lines[fields.len()] += 1;
+        let joined: Vec<String> = fields.iter().flat_map(|part| analyzer.tokens(part)).collect();
+        assert_eq!(joined, analyzer.tokens(line), "line {id}: the fields' tokens are not the line's");
+    }
+    println!("P20AGREE {} lines: tuples of the analysed document identical to push_encoded's, fields' tokens identical to the line's; lines cut into 2, 3, 4 fields: {:?}", lines.len(), &cut_lines[2..]);
+
+    let models: HashMap<u32, ModelDoc> =
+        lines.iter().enumerate().map(|(i, line)| (i as u32, model_doc(analyzer, line))).collect();
+    let queries = query_set(analyzer, &lines[..documents], per_shape, 11);
+    let seal_tokens = env_u64("FTP_SEAL_TOKENS", 4096) as usize;
+    let segment_side = || SegmentSide::new(&[], seal_tokens, seal_tokens as f64 / 55.0, env_u64("FTP_K", 4) as usize, 2);
+    let buffered_side = || BufferedSide::new(env_u64("FTP_HEAD_TOKENS", 4096) as usize);
+    // Per design: C0, C1, C2, then the field-only indexes of fields 1 to 4.
+    let segments: Vec<SegmentSide> = (0..7).map(|_| segment_side()).collect();
+    let buffered: Vec<BufferedSide> = (0..7).map(|_| buffered_side()).collect();
+    for fields in 1..=2u8 {
+        segments[fields as usize].set_fields(fields);
+        buffered[fields as usize].set_fields(fields);
+    }
+    let designs: [(&str, Vec<&dyn Side>); 2] = [
+        ("segments", segments.iter().map(|side| side as &dyn Side).collect()),
+        ("buffered", buffered.iter().map(|side| side as &dyn Side).collect()),
+    ];
+    let mut workload = Workload::new(&lines, documents * 3, 7);
+    let (mut commits, mut checks, mut scores_compared, mut keys_compared, mut hits_compared) = (0u64, 0u64, 0u64, 0u64, 0u64);
+    let same = |what: &str, ours: &[(u64, f64)], theirs: &[(u64, f64)]| {
+        let sorted = |hits: &[(u64, f64)]| {
+            let mut hits = hits.to_vec();
+            hits.sort_unstable_by_key(|hit| hit.0);
+            hits
+        };
+        let (ours, theirs) = (sorted(ours), sorted(theirs));
+        assert_eq!(ours.len(), theirs.len(), "{what}: hit counts");
+        for (a, b) in ours.iter().zip(&theirs) {
+            assert!(
+                a.0 == b.0 && (a.1 - b.1).abs() <= 1e-9 * a.1.abs().max(1.0),
+                "{what}: hit {} score {} against {} {}",
+                a.0,
+                a.1,
+                b.0,
+                b.1
+            );
+        }
+        ours.len() as u64
+    };
+    let mut check = |workload: &Workload<'_>, at_rest: bool, commit: u64| {
+        for (design, sides) in &designs {
+            if at_rest {
+                for side in sides {
+                    side.rest();
+                }
+            }
+            for query in &queries {
+                let what = |scoping: &str| format!("commit {commit}, {design}, {scoping}, {:?}", query.model);
+                let plain = sides[0].search_in(query, Mode::Alternate, Scoping::Plain);
+                let mut found: Vec<u64> = plain.iter().map(|hit| hit.0).collect();
+                found.sort_unstable();
+                assert!(found == workload.scan(analyzer, &models, query), "{}: C0 differs from the scan", what("plain"));
+                hits_compared += found.len() as u64;
+                scores_compared += same(&what("C1 combined"), &sides[1].search_in(query, Mode::Alternate, Scoping::Combined), &plain);
+                scores_compared += same(&what("C2 plain"), &sides[2].search_in(query, Mode::Alternate, Scoping::Plain), &plain);
+                scores_compared += same(&what("C2 combined, stored df"), &sides[2].search_in(query, Mode::Alternate, Scoping::CombinedStoredDf), &plain);
+                let top = |side: &dyn Side, scoping| ids(side.search_in(query, Mode::TopScore, scoping));
+                assert_eq!(top(sides[1], Scoping::Combined), top(sides[0], Scoping::Plain), "{}: top 10", what("C1 combined"));
+                let mut summed = Vec::new();
+                for field in 1..=MOST_FIELDS as u8 {
+                    let alone = sides[2 + field as usize].search_in(query, Mode::Alternate, Scoping::Plain);
+                    for fielded in [1, 2] {
+                        scores_compared += same(
+                            &what(&format!("C{fielded} field {field}")),
+                            &sides[fielded].search_in(query, Mode::Alternate, Scoping::Field(field)),
+                            &alone,
+                        );
+                    }
+                    summed.extend(alone);
+                }
+                let summed = all_fields(|field| if field == 1 { std::mem::take(&mut summed) } else { Vec::new() }, None);
+                scores_compared += same(&what("C1 all fields"), &sides[1].search_in(query, Mode::Alternate, Scoping::AllFields), &summed);
+                let first = sides[1].search_in(query, Mode::First, Scoping::AllFields);
+                assert_eq!(first.len(), summed.len().min(LIMIT), "{}: first 10", what("C1 all fields"));
+                assert!(first.iter().all(|hit| summed.binary_search_by_key(&hit.0, |hit| hit.0).is_ok()), "{}: first 10 are hits", what("C1 all fields"));
+                // Document frequencies: the combined one at query time, and each field's.
+                let keys: Vec<&String> = match &query.segment {
+                    Query::Term(keys) => keys.iter().collect(),
+                    Query::And(children) | Query::Or(children) => children.iter().flatten().collect(),
+                    Query::Phrase(tokens) => tokens.iter().collect(),
+                    Query::Prefix(_) => Vec::new(),
+                };
+                for key in keys {
+                    let on_segments = *design == "segments";
+                    let df = |side: usize, key: &str| {
+                        if on_segments {
+                            segments[side].store.snapshot().document_frequency(key)
+                        } else {
+                            buffered[side].store.snapshot().document_frequency(key)
+                        }
+                    };
+                    let union = if on_segments {
+                        super::reader::segments_union_df(&segments[1].store.snapshot(), key)
+                    } else {
+                        buffered[1].store.snapshot().union_df(key)
+                    };
+                    let want = df(0, key);
+                    assert_eq!(union, want, "{}: combined document frequency of {key:?}", what("C1"));
+                    assert_eq!(df(2, key), want, "{}: document frequency of {key:?}", what("C2"));
+                    for field in 1..=MOST_FIELDS as u8 {
+                        let alone = df(2 + field as usize, key);
+                        assert_eq!(df(1, &field_key(field, key)), alone, "{}: field {field} document frequency of {key:?}", what("C1"));
+                        assert_eq!(df(2, &field_key(field, key)), alone, "{}: field {field} document frequency of {key:?}", what("C2"));
+                        keys_compared += 2;
+                    }
+                    keys_compared += 2;
+                }
+            }
+        }
+        checks += 1;
+    };
+    let mut run = |workload: &mut Workload<'_>, kind: Kind, count: usize, per_commit: usize| {
+        for _ in 0..count {
+            let changes = workload.changes(kind, per_commit);
+            for (_, sides) in &designs {
+                for side in &sides[..3] {
+                    side.commit(&changes);
+                }
+                for field in 1..=MOST_FIELDS as u8 {
+                    let mapped: Vec<Change<'_>> = changes.iter().filter_map(|change| field_change(analyzer, change, field)).collect();
+                    if !mapped.is_empty() {
+                        sides[2 + field as usize].commit(&mapped);
+                    }
+                }
+            }
+            commits += 1;
+            if commits % every == 0 {
+                check(workload, false, commits);
+            }
+        }
+        check(workload, true, commits);
+    };
+    run(&mut workload, Kind::Create, documents / 2, 1);
+    run(&mut workload, Kind::Create, documents / 200, 100);
+    run(&mut workload, Kind::Update, documents / 4, 1);
+    run(&mut workload, Kind::Update, documents / 400, 100);
+    run(&mut workload, Kind::Delete, documents / 4, 1);
+    run(&mut workload, Kind::Delete, documents / 400, 100);
+    run(&mut workload, Kind::Create, documents / 4, 1);
+    run(&mut workload, Kind::Update, documents / 4, 1);
+    run(&mut workload, Kind::Delete, documents / 8, 1);
+    drop(run);
+    drop(check);
+    println!(
+        "P20AGREE {commits} writer commits on 14 stores (2 designs x C0, C1, C2 and four field-only indexes), {checks} checks of {} queries: {hits_compared} C0 hits identical to the scan; {scores_compared} hits with BM25 scores identical (C1 combined, C2 plain and C2 combined with the stored df to C0; C1 and C2 per field to the field-only indexes; C1 all fields to their sum); {keys_compared} document frequencies identical",
+        queries.len()
+    );
+    drop(designs);
+    drop(segments);
+    drop(buffered);
+    p13_switches_off();
+    spike_set_fixed(false);
+    spike_set_blocked(false);
+    spike_set_delta_terms(false);
+    spike_set_merge_runs(false);
+    spike_set_slots(false);
+    spike_set_bm25(false);
+    spike_set_map_off_lock(false);
+}
+
+/// P20: the timed part of a fields run, after the ingest: for each scoping, the digests (hit
+/// sets, and the top 10 by BM25 score) and the queries at rest; then single-document and
+/// 100-document writes; then the memory by part and the fields' lengths.
+#[allow(clippy::too_many_arguments)]
+fn p20_measure(
+    run: &Run<'_>,
+    workload: &mut Workload<'_>,
+    queries: &[QuerySpec],
+    fields: u8,
+    rounds: usize,
+    ops: usize,
+    batches: usize,
+    segments: Option<&SegmentSide>,
+    buffered: Option<&BufferedSide>,
+) {
+    assert!(spike_bm25(), "P20 scores with BM25");
+    let default = match fields {
+        0 => "plain",
+        1 => "combined,field1,field2,all",
+        _ => "plain,combined-stored-df,field1,field2,all",
+    };
+    let scopings: Vec<Scoping> = std::env::var("FTP_SCOPINGS")
+        .unwrap_or_else(|_| default.to_owned())
+        .split(',')
+        .map(|name| match name {
+            "plain" => Scoping::Plain,
+            "combined" => Scoping::Combined,
+            "combined-stored-df" => Scoping::CombinedStoredDf,
+            "all" => Scoping::AllFields,
+            field => Scoping::Field(field.strip_prefix("field").and_then(|n| n.parse().ok()).expect("plain|combined|all|fieldN")),
+        })
+        .collect();
+    let report = |label: &str| {
+        if let Some(segments) = segments {
+            memory_report(segments, label);
+            let version = segments.store.snapshot();
+            p20_lengths(&segments.name(), label, version.live_documents, version.field_lengths.as_ref());
+        }
+        if let Some(buffered) = buffered {
+            let version = buffered.store.snapshot();
+            p20_lengths(&buffered.name(), label, version.live_documents(), version.field_lengths.as_ref());
+            let (leaves, bytes, _) = version.tree.spike_shape();
+            println!(
+                "P20TREE side={} {label}: {} leaves, {:.1} MB of leaves ({:.1} B per live document); {} frozen heads",
+                buffered.name(),
+                leaves,
+                bytes as f64 / 1e6,
+                bytes as f64 / version.live_documents().max(1) as f64,
+                version.frozen.len()
+            );
+        }
+    };
+    report("after ingest");
+    for &scoping in &scopings {
+        spike_set_scoping(scoping);
+        let name = scoping.name();
+        run.digests(queries, &format!("base-{name}"));
+        // The top 10 by score: equal across runs when the scores are.
+        let mut all = 0xcbf2_9ce4_8422_2325u64;
+        for (i, query) in queries.iter().enumerate() {
+            let top = run.side.search(query, Mode::TopScore);
+            let hash = hash_ids(&top);
+            all = (all ^ hash).wrapping_mul(0x0000_0100_0000_01B3);
+            println!("P20TOP base-{name} {} {i} {} {hash:016x}", query.shape, top.len());
+            if env_u64("FTP_P20_SHOW", u64::MAX) == i as u64 {
+                let mut scored = run.side.search_in(query, Mode::Alternate, scoping);
+                scored = top_by_score(scored, 14);
+                println!("P20SHOW base-{name} {:?} {:?}", query.model, scored);
+            }
+        }
+        println!("P20TOPSUM side={} scoping={name} digest={all:016x}", run.side.name());
+        run.query_phase(queries, &format!("at-rest-{name}"), rounds, 1, None);
+    }
+    spike_set_scoping(Scoping::Plain);
+    run.write_phase(workload, "create-x1", Kind::Create, ops, 1);
+    run.write_phase(workload, "update-x1", Kind::Update, ops, 1);
+    run.write_phase(workload, "delete-x1", Kind::Delete, ops, 1);
+    run.write_phase(workload, "create-x100", Kind::Create, batches, 100);
+    run.write_phase(workload, "update-x100", Kind::Update, batches, 100);
+    report("after the writes");
+    p19_sides(segments, buffered);
+    println!("P5 side={} done: {}", run.side.name(), run.side.state());
+}
+
+/// P20: the fields' lengths beside the store.
+fn p20_lengths(
+    side: &str,
+    label: &str,
+    live: u64,
+    lengths: Option<&super::fields::FieldLengths>,
+) {
+    let Some(lengths) = lengths else {
+        return;
+    };
+    println!(
+        "P20LEN side={side} {label}: fields' lengths by entity (u16 each) about {:.1} MB ({:.1} B per live document, an estimate from the vectors' shape); documents per field {:?}; average length per field {:?}",
+        lengths.heap_bytes() as f64 / 1e6,
+        lengths.heap_bytes() as f64 / live.max(1) as f64,
+        lengths.documents,
+        (0..MOST_FIELDS).map(|f| format!("{:.1}", lengths.total[f] as f64 / lengths.documents[f].max(1) as f64)).collect::<Vec<_>>(),
+    );
+}
+
+/// P20: one query (`FTP_QUERY`, its index in the measure's query set) scanned over the base
+/// documents twice: on each line, and on the line's fields one after the other; the lines where
+/// the two disagree, with their tokens. Also every line whose fields' tokens are not its own.
+#[test]
+#[ignore = "spike P20: needs FTB_CORPUS and FTP_QUERY"]
+fn ftp20_explain() {
+    let documents = env_u64("FTB_DOCS", 1_000_000) as usize;
+    let per_shape = env_u64("FTP_QUERIES", 40) as usize;
+    let lines = load_lines(documents + 400_000);
+    let configuration = config();
+    let analyzer = &configuration.analyzer;
+    let queries = query_set(analyzer, &lines[..documents], per_shape, 11);
+    let query = &queries[env_u64("FTP_QUERY", 0) as usize];
+    println!("P20EXPLAIN query {:?} {:?}", query.model, query.segment);
+    let (mut joined, mut fielded, mut cut) = (0u64, 0u64, 0u64);
+    for (id, line) in lines[..documents].iter().enumerate() {
+        let whole = model_matches(analyzer, &model_doc(analyzer, line), &query.model);
+        let parts: Vec<String> = fields_of(line).iter().flat_map(|part| analyzer.tokens(part)).collect();
+        if parts != analyzer.tokens(line) {
+            cut += 1;
+            if cut <= 5 {
+                println!("P20EXPLAIN line {id}: the fields' tokens differ from the line's: {line:?}\n  line {:?}\n  fields {:?}", analyzer.tokens(line), fields_of(line));
+            }
+        }
+        let by_fields = model_matches(analyzer, &model_doc(analyzer, &fields_of(line).join(" ")), &query.model);
+        joined += u64::from(whole);
+        fielded += u64::from(by_fields);
+        if whole != by_fields {
+            println!("P20EXPLAIN line {id}: joined {whole}, fields {by_fields}: {line:?}");
+        }
+    }
+    println!("P20EXPLAIN matches: joined {joined}, fields {fielded}; lines whose fields' tokens differ: {cut}");
 }
