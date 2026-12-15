@@ -12,6 +12,7 @@
     reason = "spike code, never merged"
 )]
 
+pub mod analysis;
 pub mod backends;
 pub mod maintenance;
 pub mod buffered;

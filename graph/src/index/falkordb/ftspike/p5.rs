@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use arc_swap::ArcSwap;
 use arcstr::ArcStr;
 
+use super::analysis::{FastAnalysis, Fault, WordCache};
 use super::backends::{Hybrid, PH_LENGTHS, PHASES, PROF, prof_since};
 use super::counting::{live, uncounted};
 use super::maintenance::{
@@ -125,6 +126,22 @@ fn doc_of(
         });
     }
     Some(Arc::new(doc))
+}
+
+/// P26: the segment side's analysis, when `FTP_FAST_ANALYSIS=1`; P11's mode without positions
+/// keeps its own. `FTP_P26_BREAK=1|2` puts a [`Fault`] in it, which the checks must catch.
+fn fast_analysis_from_environment() -> Option<Mutex<FastAnalysis>> {
+    (env_u64("FTP_FAST_ANALYSIS", 0) == 1 && spike_positions() != 2)
+        .then(|| Mutex::new(FastAnalysis::new(WordCache::SLOTS, fault_from_environment())))
+}
+
+fn fault_from_environment() -> Fault {
+    match env_u64("FTP_P26_BREAK", 0) {
+        0 => Fault::None,
+        1 => Fault::DropLastOccurrence,
+        2 => Fault::IgnoreWordInSlot,
+        other => panic!("FTP_P26_BREAK={other}: 0, 1 or 2"),
+    }
 }
 
 /// SPIKE P25c: `FTP_ONE_ANALYSIS=1` analyses a text once for both the document the buffered
@@ -801,6 +818,8 @@ struct Event {
 struct SegmentSide {
     store: Arc<Store<Hybrid>>,
     analyzer: Arc<TextConfig>,
+    /// P26: the writer's analysis, when `FTP_FAST_ANALYSIS=1` (positions on).
+    fast_analysis: Option<Mutex<FastAnalysis>>,
     policy: Tiered,
     stop: Arc<AtomicBool>,
     events: Arc<Mutex<Vec<Event>>>,
@@ -963,6 +982,7 @@ impl SegmentSide {
         Self {
             store,
             analyzer: config(),
+            fast_analysis: fast_analysis_from_environment(),
             policy,
             stop,
             events,
@@ -1005,6 +1025,7 @@ impl Side for SegmentSide {
                 0 => String::new(),
                 most => format!("-private{most}"),
             }
+            + if self.fast_analysis.is_some() { "-fast-analysis" } else { "" }
     }
 
     fn modes(&self) -> Vec<(Mode, &'static str)> {
@@ -1039,10 +1060,18 @@ impl Side for SegmentSide {
     ) -> Cost {
         let started = Instant::now();
         let analyzer = &self.analyzer.analyzer;
+        let mut fast_analysis = self.fast_analysis.as_ref().map(|fast| fast.lock().unwrap());
         let documents: Vec<(u64, Option<Arc<Doc>>)> = changes
             .iter()
-            .map(|change| (change.id, change.new.and_then(|text| doc_of(analyzer, text))))
+            .map(|change| {
+                let document = change.new.and_then(|text| match &mut fast_analysis {
+                    Some(fast) => fast.document(analyzer, text),
+                    None => doc_of(analyzer, text),
+                });
+                (change.id, document)
+            })
             .collect();
+        drop(fast_analysis);
         let analysis = started.elapsed();
         let started = Instant::now();
         let mut transaction = self.store.begin();
@@ -4772,4 +4801,151 @@ fn map_cap_from_environment() {
         Ok(other) => panic!("FTP_MAP_CAP_ACTION={other}: lock or gate"),
     });
     spike_set_map_catch_up_delay(env_u64("FTP_MAP_CATCH_UP_DELAY_NANOSECONDS", 0));
+}
+
+/// P26: the fast analysis gives the same document as [`doc_of`], term for term, for every line
+/// of the corpus and for texts made to be awkward, with the cache kept across texts.
+#[test]
+#[ignore = "spike P26: needs FTB_CORPUS"]
+fn ftp26_same_documents() {
+    let lines = load_lines(env_u64("FTB_DOCS", 200_000) as usize);
+    let fault = fault_from_environment();
+    let default = config();
+    let compare = |fast: &mut FastAnalysis, analyzer: &Analyzer, text: &str| -> (u64, u64) {
+        let expected = doc_of(analyzer, text);
+        let found = fast.document(analyzer, text);
+        assert_eq!(found, expected, "the fast analysis differs on {text:?}");
+        expected.map_or((0, 0), |doc| (doc.terms.len() as u64, u64::from(doc.tokens)))
+    };
+    // 64 slots: nearly every word meets another one in its slot. None: no cache.
+    for slots in [WordCache::SLOTS, 64, 0] {
+        let mut fast = FastAnalysis::new(slots, fault);
+        let (mut terms, mut tokens) = (0u64, 0u64);
+        for line in &lines {
+            let counted = compare(&mut fast, &default.analyzer, line);
+            terms += counted.0;
+            tokens += counted.1;
+        }
+        println!(
+            "P26SAME {slots} cache slots: {} corpus lines, {tokens} tokens, {terms} document terms identical; cache hits {}, misses {}",
+            lines.len(),
+            fast.words.hits,
+            fast.words.misses
+        );
+    }
+    // Random texts over pieces the corpus hardly has: escapes, control characters, characters
+    // whose lowercase is another length, words that differ past their eighth byte.
+    let pieces = [
+        " ", " ", "\t", "\\", "\\\\", "\\ ", "\\-", "-", ",", "\n", "\u{0}", "\u{1}", "\u{2}", "\u{7f}", "_", "\u{a0}",
+        "\u{130}", "\u{df}", "\u{1e9e}", "\u{3a3}", "\u{c9}t\u{c9}", "\u{4e2d}\u{6587}", "\u{1f600}", "a", "The", "fox",
+        "running", "Runs", "ran", "nationality", "nationalities", "national", "nationals", "organization", "organizations", "\u{43a}\u{43d}\u{438}\u{433}\u{438}",
+    ];
+    let stopwords = [ArcStr::from("The"), ArcStr::from("running"), ArcStr::from("\u{c9}t\u{c9}")];
+    let long_word = "Running".repeat(40_000);
+    let long_text = "Many words running over organizations ".repeat(20_000);
+    for (language, stopwords) in [(None, None), (None, Some(&stopwords[..])), (Some("russian"), None), (Some("french"), None), (Some("chinese"), None)] {
+        let analyzer = Analyzer::new(language, stopwords);
+        for slots in [WordCache::SLOTS, 7, 0] {
+            let mut fast = FastAnalysis::new(slots, fault);
+            let mut random = Rng(26);
+            let mut terms = 0u64;
+            for _ in 0..20_000 {
+                let text: String = (0..random.below(40)).map(|_| pieces[random.below(pieces.len() as u64) as usize]).collect();
+                terms += compare(&mut fast, &analyzer, &text).0;
+            }
+            for text in ["", " ", "\\", long_word.as_str(), long_text.as_str(), "after the long ones"] {
+                terms += compare(&mut fast, &analyzer, text).0;
+            }
+            println!("P26SAME {language:?}, {} stop words, {slots} cache slots: 20,006 made texts, {terms} document terms identical", stopwords.map_or(0, <[_]>::len));
+        }
+    }
+}
+
+/// P26: a word's terms from the cache are those of no cache: for every token of the corpus, when
+/// words share a slot, and when they share a whole hash.
+#[test]
+#[ignore = "spike P26: needs FTB_CORPUS"]
+fn ftp26_cache_collisions() {
+    let lines = load_lines(env_u64("FTB_DOCS", 200_000) as usize);
+    let configuration = config();
+    let analyzer = &configuration.analyzer;
+    let mut fast = [FastAnalysis::new(WordCache::SLOTS, fault_from_environment()), FastAnalysis::new(WordCache::SLOTS, fault_from_environment())];
+    let distinct: HashSet<String> = lines.iter().flat_map(|line| analyzer.tokens(line)).collect();
+    let mut distinct: Vec<String> = distinct.into_iter().collect();
+    distinct.sort_unstable();
+    let mut stems = 0u64;
+    let mut same = |cache: &mut WordCache, word: &str, hash: u64| {
+        let terms = cache.terms_hashed(analyzer, word, hash);
+        assert_eq!(terms.word, word, "the cache gives another word");
+        let stem = analyzer.indexed_stem(word).map(|stem| format!("{STEM}{stem}"));
+        assert_eq!(terms.stem.as_deref(), stem.as_deref(), "the cache gives another stem for {word:?}");
+        stems += u64::from(stem.is_some());
+    };
+    let [one_hash, few_hashes] = &mut fast;
+    // Every word under one hash, each followed by the word before it and by itself again: the
+    // word that was replaced, then a hit.
+    for pair in distinct.windows(2) {
+        for word in [&pair[1], &pair[0], &pair[0]] {
+            same(&mut one_hash.words, word, 26);
+        }
+    }
+    // Different hashes, one slot.
+    for (at, word) in distinct.iter().enumerate() {
+        same(&mut few_hashes.words, word, at as u64 * WordCache::SLOTS as u64);
+        same(&mut few_hashes.words, word, at as u64 * WordCache::SLOTS as u64);
+    }
+    println!(
+        "P26CACHE {} distinct words: the same stems as without a cache; one hash for all: {} hits, {} misses; one slot for all: {} hits, {} misses; {stems} stems compared",
+        distinct.len(),
+        one_hash.words.hits,
+        one_hash.words.misses,
+        few_hashes.words.hits,
+        few_hashes.words.misses
+    );
+}
+
+/// P26: the analysis alone, per document, second pass over the corpus lines.
+#[test]
+#[ignore = "timing, spike P26: needs FTB_CORPUS"]
+fn ftp26_analysis_timing() {
+    let lines = load_lines(env_u64("FTB_DOCS", 200_000) as usize);
+    let configuration = config();
+    let analyzer = &configuration.analyzer;
+    let mut token = String::new();
+    let mut kept = FastAnalysis::new(WordCache::SLOTS, Fault::None);
+    let mut uncached = FastAnalysis::new(0, Fault::None);
+    let time = |name: &str, analyse: &mut dyn FnMut(&str) -> u64| {
+        for pass in 1..=2 {
+            let mut sum = 0u64;
+            let mut times: Vec<u64> = lines
+                .iter()
+                .map(|line| {
+                    let started = Instant::now();
+                    let count = analyse(line);
+                    let time = started.elapsed().as_nanos() as u64;
+                    sum += count;
+                    time
+                })
+                .collect();
+            let mean = times.iter().sum::<u64>() as f64 / times.len() as f64 / 1e3;
+            times.sort_unstable();
+            println!(
+                "P26TIME {name}: pass {pass}: mean {mean:.2} us, p50 {:.2}, p99 {:.2} ({} documents, sum {sum})",
+                times[times.len() / 2] as f64 / 1e3,
+                times[times.len() * 99 / 100] as f64 / 1e3,
+                times.len()
+            );
+        }
+    };
+    let terms = |document: Option<Arc<Doc>>| document.map_or(0, |doc| doc.terms.len() as u64);
+    time("tokens, a String each", &mut |line| analyzer.tokens(line).len() as u64);
+    time("tokens, one buffer", &mut |line| {
+        let mut count = 0;
+        analyzer.for_each_token(line, &mut token, |_| count += 1);
+        count
+    });
+    time("document, switch off", &mut |line| terms(doc_of(analyzer, line)));
+    time("document, fast without the cache", &mut |line| terms(uncached.document(analyzer, line)));
+    time("document, fast", &mut |line| terms(kept.document(analyzer, line)));
+    println!("P26TIME cache over both passes: {} hits, {} misses", kept.words.hits, kept.words.misses);
 }

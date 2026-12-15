@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use arcstr::ArcStr;
 use rphonetic::DoubleMetaphone;
 use rust_stemmers::{Algorithm, Stemmer};
+use rustc_hash::FxHashSet;
 use tantivy::tokenizer::{LowerCaser, StopWordFilter, TextAnalyzer, Token, TokenStream, Tokenizer};
 
 /// The shortest token, in bytes, RediSearch stems when indexing (`DEFAULT_MIN_STEM_LENGTH`).
@@ -213,6 +214,8 @@ pub fn stem_language(name: &str) -> Option<Algorithm> {
 pub struct Analyzer {
     /// Tokenize, lowercase, drop stop words.
     base: TextAnalyzer,
+    /// SPIKE P26: the stop words again, lowercase, for [`Self::for_each_token`].
+    stopwords: FxHashSet<String>,
     /// The index language's Snowball stemmer, applied to one token at a time.
     stemmer: Option<Stemmer>,
     phonetic: DoubleMetaphone,
@@ -231,12 +234,14 @@ impl Analyzer {
         let words: Vec<String> = stopwords.map_or_else(Vec::new, |words| {
             words.iter().map(|w| w.to_lowercase()).collect()
         });
+        let stopwords = words.iter().cloned().collect();
         let base = TextAnalyzer::builder(RediSearchTokenizer::default())
             .filter(LowerCaser)
             .filter(StopWordFilter::remove(words))
             .build();
         Self {
             base,
+            stopwords,
             stemmer: stem_language(language.unwrap_or("english")).map(Stemmer::create),
             phonetic: DoubleMetaphone::default(),
         }
@@ -255,6 +260,42 @@ impl Analyzer {
             out.push(token.text.clone());
         }
         out
+    }
+
+    /// SPIKE P26: call `visit` with each token of `text`, the same as [`Self::tokens`] in the same
+    /// order, with no allocation per token: each is built in `token`, a buffer the caller keeps.
+    ///
+    /// A token of printable ASCII with no escape, nearly every one, is copied and lowercased
+    /// whole; any other goes through [`normalize`] character by character.
+    pub fn for_each_token(
+        &self,
+        text: &str,
+        token: &mut String,
+        mut visit: impl FnMut(&str),
+    ) {
+        let bytes = text.as_bytes();
+        let mut at = 0;
+        while at < bytes.len() {
+            let start = at;
+            let (mut escaped, mut plain) = (false, true);
+            while at < bytes.len() && (escaped || !is_token_separator(bytes[at])) {
+                escaped = !escaped && bytes[at] == b'\\';
+                plain &= bytes[at].is_ascii_graphic() && bytes[at] != b'\\';
+                at += 1;
+            }
+            let cut = &text[start..at];
+            at += 1;
+            token.clear();
+            if plain {
+                token.push_str(cut);
+                token.make_ascii_lowercase();
+            } else {
+                normalize(cut, token);
+            }
+            if !token.is_empty() && !self.stopwords.contains(token.as_str()) {
+                visit(token);
+            }
+        }
     }
 
     /// SPIKE P11: each distinct token of `text` and how often it occurs, with no token list.
@@ -414,6 +455,24 @@ pub struct IndexedTerms {
     /// The tokens in order: token `i` is at position `i + 1`, as RediSearch numbers them (a stop
     /// word takes no position).
     pub tokens: Vec<String>,
+}
+
+/// Append the token `cut` to `out`, normalized as [`RediSearchTokenStream`] does, and lowercased.
+fn normalize(
+    cut: &str,
+    out: &mut String,
+) {
+    let mut escaped = false;
+    for c in cut.chars() {
+        if (matches!(c, ' ' | '\t') && !escaped) || c.is_ascii_control() {
+            escaped = false;
+        } else if c == '\\' && !escaped {
+            escaped = true;
+        } else {
+            out.extend(c.to_lowercase());
+            escaped = false;
+        }
+    }
 }
 
 #[cfg(test)]
