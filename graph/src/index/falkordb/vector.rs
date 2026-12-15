@@ -330,7 +330,7 @@ pub mod m1 {
         Mutex, OnceLock,
         atomic::{AtomicU64, Ordering::Relaxed},
     };
-    pub const NAMES: [&str; 16] = [
+    pub const NAMES: [&str; 22] = [
         "m1_main_rec_b",
         "m1_main_indeg_b",
         "m1_frozen_rec_b",
@@ -347,6 +347,12 @@ pub mod m1 {
         "m1_walk_b",
         "m1_lists_n",
         "m1_rounds",
+        "ds1_chunk",
+        "ds1_ns_delete_net",
+        "ds1_cpu_delete",
+        "ds1_ns_guard",
+        "ds1_fp_delete",
+        "ds1_fp_end",
     ];
     /// main's records (directory, blocks, payload), and its in-degree pages.
     pub const MAIN_REC: usize = 0;
@@ -371,7 +377,18 @@ pub mod m1 {
     pub const WALK: usize = 13;
     pub const LISTS_N: usize = 14;
     pub const ROUNDS: usize = 15;
-    pub static C: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
+    /// SPIKE DS1: the delete step's chunk size (0 = as built); its wall time without the M1
+    /// pause inside it; its CPU (this thread, plus the workers' when they ran); the guard pass's
+    /// wall time.
+    pub const DS1_CHUNK: usize = 16;
+    pub const DS1_NS_DELETE_NET: usize = 17;
+    pub const DS1_CPU_DELETE: usize = 18;
+    pub const DS1_NS_GUARD: usize = 19;
+    /// SPIKE DS1: FNV-1a of main''s lists (ids in order, each id, length and links) after the
+    /// delete step, and at the end of the merge (taken outside the timed parts).
+    pub const DS1_FP_DELETE: usize = 20;
+    pub const DS1_FP_END: usize = 21;
+    pub static C: [AtomicU64; 22] = [const { AtomicU64::new(0) }; 22];
     /// Per phase boundary: phase, unix ns, main' blocks shared with main / copied / new, bytes
     /// copied (blocks, directory pages, root) / new, in-degree pages not shared and their bytes,
     /// main' records bytes in all.
@@ -656,6 +673,60 @@ pub fn delstep() -> (u8, u32) {
         DELSTEP.store(m, Relaxed);
     }
     ((m >> 16) as u8, m & 0xFFFF)
+}
+
+/// SPIKE DS1 switch: the delete step (arm `A`) in chunks (env `FALKORDB_VECTOR_DELETE_CHUNK`,
+/// unset or 0 = as built, every affected node's repair held at once). With n > 0, main' is made
+/// and the deletes applied first; then at most n affected nodes are repaired at a time (reading
+/// the old main, which is immutable), their new lists set in main' and dropped before the next
+/// chunk; the guard pass runs after every list is set, as built, recomputing each node's guard
+/// candidates from the old main chunk by chunk instead of holding them. `u64::MAX` = not read.
+pub static DELETE_CHUNK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+
+/// SPIKE DS1: the delete step's chunk size (0 = as built).
+#[must_use]
+pub fn delete_chunk() -> usize {
+    use std::sync::atomic::Ordering::Relaxed;
+    let tl = DELETE_CHUNK_TL.with(std::cell::Cell::get);
+    if tl != u64::MAX {
+        return tl as usize;
+    }
+    let mut m = DELETE_CHUNK.load(Relaxed);
+    if m == u64::MAX {
+        m = std::env::var("FALKORDB_VECTOR_DELETE_CHUNK").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+        DELETE_CHUNK.store(m, Relaxed);
+    }
+    m as usize
+}
+
+/// SPIKE DS1: arm A's guard candidates of affected node `p`: its kept links and every live link
+/// of its deleted neighbours, sorted and deduplicated; none when `p` has no vector (arm A then
+/// keeps its live links and runs no guard for it).
+fn delete_guard_ids(
+    main: &VectorIndex,
+    store: &AttributeStore,
+    del: &RoaringBitmap,
+    p: u32,
+) -> Vec<u32> {
+    let mut ids: Vec<u32> = vec![];
+    for &y in main.links(p) {
+        if del.contains(y) {
+            ids.extend(main.links(y).iter().copied().filter(|&z| z != p && !del.contains(z)));
+        } else {
+            ids.push(y);
+        }
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    if main.vec_of(store, p).is_none() {
+        return vec![];
+    }
+    ids
+}
+
+thread_local! {
+    /// SPIKE DS1: this thread's chunk size, overriding `DELETE_CHUNK` (`u64::MAX` = none; tests).
+    pub static DELETE_CHUNK_TL: std::cell::Cell<u64> = const { std::cell::Cell::new(u64::MAX) };
 }
 
 thread_local! {
@@ -3050,6 +3121,171 @@ fn par_map<T: Sync, R: Send>(
     (all.into_iter().map(|x| x.1).collect(), cpu, false)
 }
 
+/// SPIKE DS1: FNV-1a over a graph's lists: each id with a record, in order, its length and links.
+fn ds1_fingerprint(g: &VectorIndex) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut eat = |v: u32| {
+        for b in v.to_le_bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    for x in g.recs.ids() {
+        let l = g.links(x);
+        eat(x);
+        eat(l.len() as u32);
+        for &y in l {
+            eat(y);
+        }
+    }
+    eat(g.entry);
+    h
+}
+
+/// SPIKE DS1: arm A's delete step in chunks of `chunk` affected nodes. main' is made and the
+/// deletes applied first (as built does it after the repairs; the repairs read only the old main,
+/// so the order does not change them). Each chunk's repairs (as arm A's) are set in main' in
+/// `affected` order and dropped. Then the guard, after every list is set as in arm A, a chunk at a
+/// time: each node's candidates recomputed from the old main and filtered (not in its list, not
+/// the entry) in parallel, then checked against main''s in-degrees serially, in `affected` order.
+/// Returns main', the step's CPU (all parallel phases), the workers' share of it (0 when inline)
+/// and the guard's no-room ids. Planted bug 30: the guard runs after each chunk's lists are set,
+/// before later chunks', as a step freeing its candidates with its chunk would.
+#[allow(clippy::too_many_arguments, reason = "spike DS1")]
+fn delete_step_chunked(
+    main: &VectorIndex,
+    store: &AttributeStore,
+    del: &RoaringBitmap,
+    affected: &[u32],
+    threads: usize,
+    chunk: usize,
+    bug: u8,
+    pause_ns: &mut u64,
+    ns_guard: &mut u64,
+) -> (VectorIndex, u64, u64, Vec<u32>) {
+    use std::time::Instant;
+    let r = main.params.r;
+    let mut m2: VectorIndex = main.clone();
+    m2.ghosts = Records::new(m2.params.width);
+    m2.dead = Arc::new(RoaringBitmap::new());
+    for x in del {
+        let old: Vec<u32> = m2.links(x).to_vec();
+        for y in old {
+            let d = m2.indeg.get(y as usize);
+            m2.indeg.set(y as usize, d.saturating_sub(1));
+        }
+        m2.recs.remove(x);
+    }
+    // Only the set of records decides it, and the lists set below change no record's presence.
+    if m2.entry == EMPTY || del.contains(m2.entry) {
+        m2.entry = m2.recs.ids().next().unwrap_or(EMPTY);
+    }
+    let (mut cpu, mut workers) = (0u64, 0u64);
+    let (mut b_new, mut b_hdr, mut b_ids, mut b_ids_len) = (0usize, 0usize, 0usize, 0usize);
+    let mut no_room: Vec<u32> = vec![];
+    let guard = |m2: &mut VectorIndex, part: &[u32], cpu: &mut u64, workers: &mut u64, no_room: &mut Vec<u32>| -> (usize, usize, usize) {
+        let entry = m2.entry;
+        let m2r = &*m2;
+        let (cands, c, inl) = par_map(threads, part, |&p| {
+            if bug == 3 {
+                return vec![];
+            }
+            let now = m2r.links(p);
+            let mut ids = delete_guard_ids(main, store, del, p);
+            ids.retain(|x| *x != entry && !now.contains(x));
+            ids
+        });
+        *cpu += c;
+        if !inl {
+            *workers += c;
+        }
+        for (&p, ids) in part.iter().zip(&cands) {
+            for &x in ids {
+                if m2.indeg.get(x as usize) > 0 {
+                    continue;
+                }
+                let now = m2.links(p);
+                if now.len() < m2.params.width {
+                    let mut v = now.to_vec();
+                    v.push(x);
+                    m2.set_list(p, &v);
+                } else {
+                    no_room.push(x);
+                }
+            }
+        }
+        (
+            cands.iter().map(|v| v.capacity() * 4).sum(),
+            cands.iter().map(|v| v.len() * 4).sum(),
+            cands.capacity() * 24,
+        )
+    };
+    for part in affected.chunks(chunk) {
+        let (out, c, inl) = par_map(threads, part, |&p| {
+            let kept: Vec<u32> = main.links(p).iter().copied().filter(|y| !del.contains(*y)).collect();
+            if bug == 3 {
+                return kept;
+            }
+            let mut ids: Vec<u32> = vec![];
+            for &y in main.links(p) {
+                if del.contains(y) {
+                    ids.extend(main.links(y).iter().copied().filter(|&z| z != p && !del.contains(z)));
+                } else {
+                    ids.push(y);
+                }
+            }
+            ids.sort_unstable();
+            ids.dedup();
+            let Some(pv) = main.vec_of(store, p) else {
+                return kept;
+            };
+            let mut pool = Vec::with_capacity(ids.len());
+            main.pool_batch(store, pv, &ids, &mut pool);
+            main.robust_prune(store, p, &mut pool, r)
+        });
+        cpu += c;
+        if !inl {
+            workers += c;
+        }
+        b_new = b_new.max(out.iter().map(|x| x.capacity() * 4).sum());
+        b_hdr = b_hdr.max(out.capacity() * 24);
+        for (&p, nl) in part.iter().zip(&out) {
+            m2.set_list(p, nl);
+            if bug != 3 {
+                m2.note_prune(p, nl.len());
+            }
+        }
+        drop(out);
+        if bug == 30 {
+            let (a, b, h) = guard(&mut m2, part, &mut cpu, &mut workers, &mut no_room);
+            b_ids = b_ids.max(a);
+            b_ids_len = b_ids_len.max(b);
+            b_hdr = b_hdr.max(h);
+        }
+    }
+    let tp = Instant::now();
+    m1_mark(2, main, Some(&m2));
+    *pause_ns += tp.elapsed().as_nanos() as u64;
+    let tg = Instant::now();
+    if bug != 30 {
+        for part in affected.chunks(chunk) {
+            let (a, b, h) = guard(&mut m2, part, &mut cpu, &mut workers, &mut no_room);
+            b_ids = b_ids.max(a);
+            b_ids_len = b_ids_len.max(b);
+            b_hdr = b_hdr.max(h);
+        }
+    }
+    *ns_guard = tg.elapsed().as_nanos() as u64;
+    // SPIKE M1 counters, per chunk at its fullest (nothing of a chunk outlives it).
+    m1::set(m1::DEL_SETS, del.serialized_size() + affected.len() * 4);
+    m1::set(m1::LISTS_NEW, b_new);
+    m1::set(m1::LISTS_IDS, b_ids);
+    m1::set(m1::LISTS_IDS_LEN, b_ids_len);
+    m1::set(m1::LISTS_HDR, b_hdr);
+    m1::set(m1::LISTS_N, affected.len());
+    (m2, cpu, workers, no_room)
+}
+
 /// SPIKE W4: build main' from `input` (main and the consumed frozen graphs, all immutable), reading
 /// vectors from `store` (the read version's node attributes). FreshDiskANN's merge:
 /// - **delete**: the ids the consumed graphs' tombstones (and newer records) hide in main leave
@@ -3142,6 +3378,14 @@ pub fn merge(
     let c_del = thread_cpu_ns();
     let d_del = mdist();
     let (arm, param) = delstep();
+    // SPIKE DS1: arm A in chunks when FALKORDB_VECTOR_DELETE_CHUNK > 0 (see `delete_chunk`).
+    let chunk = if arm == b'A' { delete_chunk() } else { 0 };
+    m1::set(m1::DS1_CHUNK, chunk);
+    let mut pause_ns = 0u64;
+    let mut ns_guard = 0u64;
+    let (mut m2, cpu_d, del_workers_cpu, mut no_room) = if chunk > 0 {
+        delete_step_chunked(main, store, &del, &affected, threads, chunk, bug, &mut pause_ns, &mut ns_guard)
+    } else {
     let (lists, cpu_d, inline_d, pruned): (Vec<(Vec<u32>, Vec<u32>)>, u64, bool, Vec<bool>) = match arm {
         b'B' | b'D' => {
             let (out, cpu, inl) = par_map(threads, &affected, |&p| {
@@ -3212,7 +3456,9 @@ pub fn merge(
     m1::set(m1::LISTS_IDS_LEN, lists.iter().map(|x| x.1.len() * 4).sum());
     m1::set(m1::LISTS_HDR, lists.capacity() * 48);
     m1::set(m1::LISTS_N, lists.len());
+    let tp = Instant::now();
     m1_mark(2, main, None);
+    pause_ns += tp.elapsed().as_nanos() as u64;
     let mut m2: VectorIndex = (**main).clone();
     m2.ghosts = Records::new(m2.params.width);
     m2.dead = Arc::new(RoaringBitmap::new());
@@ -3233,6 +3479,7 @@ pub fn merge(
     if m2.entry == EMPTY || del.contains(m2.entry) {
         m2.entry = m2.recs.ids().next().unwrap_or(EMPTY);
     }
+    let tg = Instant::now();
     let mut no_room: Vec<u32> = vec![];
     for (&p, (nl, ids)) in affected.iter().zip(&lists) {
         for &x in ids {
@@ -3249,18 +3496,25 @@ pub fn merge(
             }
         }
     }
+    ns_guard = tg.elapsed().as_nanos() as u64;
+    (m2, cpu_d, if inline_d { 0 } else { cpu_d }, no_room)
+    };
     no_room.sort_unstable();
     no_room.dedup();
     st.no_room = no_room.iter().filter(|&&x| m2.indeg.get(x as usize) == 0).count() as u64;
     st.ns_delete = t.elapsed().as_nanos() as u64;
-    st.cpu_delete_all = thread_cpu_ns() - c_del + if inline_d { 0 } else { cpu_d };
+    st.cpu_delete_all = thread_cpu_ns() - c_del + del_workers_cpu;
+    m1::set(m1::DS1_NS_DELETE_NET, st.ns_delete.saturating_sub(pause_ns) as usize);
+    m1::set(m1::DS1_CPU_DELETE, st.cpu_delete_all as usize);
+    m1::set(m1::DS1_NS_GUARD, ns_guard as usize);
+    m1::set(m1::DS1_FP_DELETE, ds1_fingerprint(&m2) as usize);
     st.dist_delete = mdist() - d_del;
     if d4::on() {
         d4::mstep(&m2, store, input.d4_id, "delete");
         d4::prev_links(&m2, main, &del, store, input.d4_id);
     }
     st.cpu_delete = cpu_d;
-    let mut workers_cpu = if inline_d { 0 } else { cpu_d };
+    let mut workers_cpu = del_workers_cpu;
     m1_mark(3, main, Some(&m2));
 
     // ---- insert, in rounds no larger than main'
@@ -3401,6 +3655,7 @@ pub fn merge(
     st.cpu_total = thread_cpu_ns() - c_all + workers_cpu;
     st.dist_total = mdist() - d_all;
     m1::set(m1::WALK, if walk_on() { 2 * m2.recs.end } else { 0 });
+    m1::set(m1::DS1_FP_END, ds1_fingerprint(&m2) as usize);
     m1_mark(5, main, Some(&m2));
     (m2, st)
 }
@@ -5575,5 +5830,61 @@ mod tests {
         }
         println!("D1 copies of vector 0: {}; copies-in-own-list histogram {hist:?}", c0.len());
         assert!(lost.is_empty(), "{} live nodes unreachable", lost.len());
+    }
+
+    /// SPIKE DS1: the delete step in chunks gives the same main' as built: every list, every
+    /// in-degree, the entry and the counts, for chunks of 1, 7, 64 and 500 affected nodes, on 1 and
+    /// 4 threads. Main of 6,000 16-d random vectors (M 4, so R 8: a low degree, so the guard has
+    /// work), 25% deleted and 300 inserted, all in one frozen graph. `DS1_BUG=30` plants bug 30 in the chunked runs (the guard after each chunk,
+    /// before later chunks' lists are set): the test must then fail.
+    #[test]
+    fn ds1_delete_step_chunks_same_main() {
+        let d = 16;
+        let n = 6000u64;
+        let bug: u8 = std::env::var("DS1_BUG").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let mut store = AttributeStore::new();
+        put(&mut store, 0..n, d);
+        let mut s = VectorSet::with(VectorParams::new(d, 4, 64, 10), 0, 0, true);
+        s.build_main = true;
+        s.build(&store, &(0..n).collect::<Vec<_>>());
+        let mut st_f = store.new_version();
+        let mut gone = RoaringTreemap::new();
+        for i in (0..n).step_by(4) {
+            gone.insert(i);
+        }
+        st_f.remove_all(&gone);
+        put(&mut st_f, n..n + 300, d);
+        for i in &gone {
+            s.apply(&mut vec![(i, false)], &st_f);
+        }
+        for i in n..n + 300 {
+            s.apply(&mut vec![(i, true)], &st_f);
+        }
+        s.freeze_w();
+        let input = s.merge_input().unwrap();
+        let run = |chunk: u64, threads: usize, bug: u8| {
+            DELETE_CHUNK_TL.with(|c| c.set(chunk));
+            let out = merge(&input, &st_f, threads, bug);
+            DELETE_CHUNK_TL.with(|c| c.set(u64::MAX));
+            out
+        };
+        let (a, sa) = run(0, 1, 0);
+        assert!(sa.deleted == 1500 && sa.repruned > 1000, "deleted {} affected {}", sa.deleted, sa.repruned);
+        for threads in [1usize, 4] {
+            for chunk in [1u64, 7, 64, 500] {
+                let (b, sb) = run(chunk, threads, bug);
+                let end = a.recs.end.max(b.recs.end) as u32;
+                let lists = (0..end).filter(|&x| a.recs.contains(x) != b.recs.contains(x) || a.links(x) != b.links(x)).count();
+                let indeg = (0..end).filter(|&x| a.indeg.get(x as usize) != b.indeg.get(x as usize)).count();
+                println!(
+                    "chunk {chunk} threads {threads}: {lists} lists and {indeg} in-degrees differ of {end}; entry {} / {}; no_room {} / {}",
+                    a.entry, b.entry, sa.no_room, sb.no_room
+                );
+                assert_eq!(lists, 0, "chunk {chunk} threads {threads}: {lists} lists differ");
+                assert_eq!(indeg, 0, "chunk {chunk} threads {threads}: {indeg} in-degrees differ");
+                assert_eq!((a.entry, a.recs.count, a.live), (b.entry, b.recs.count, b.live));
+                assert_eq!((sa.no_room, sa.stranded, sa.rescued, sa.lost), (sb.no_room, sb.stranded, sb.rescued, sb.lost));
+            }
+        }
     }
 }
