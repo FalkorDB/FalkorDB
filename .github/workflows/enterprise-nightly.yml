@@ -15,7 +15,7 @@ name: Enterprise nightly
 # Enterprise is private. The run needs a read token for its repository and
 # credentials for registry.falkordb.cloud, which GitHub withholds from pull
 # requests opened from forks, so a pull request runs this only from a branch
-# of this repository.
+# of this repository, and only with the `test:enterprise-nightly` label.
 
 on:
   schedule:
@@ -30,14 +30,13 @@ on:
         description: "FalkorDB-Enterprise branch, tag or commit to test with"
         type: string
         default: main
-  # Validates this workflow and the backend it drives in the pull request that
-  # changes them, so there is no workflow on `main` that has never run.
+  # Opt-in: a pull request runs this only while it carries the
+  # `test:enterprise-nightly` label, so the pull request that changes the
+  # workflow or the backend can validate them without every push running three
+  # k3d jobs. No `paths` filter: it would also drop the `labeled` event on a
+  # pull request that touches none of them.
   pull_request:
-    paths:
-      - .github/workflows/enterprise-nightly.yml
-      - tests/infra/enterprise.py
-      - tests/infra/env.py
-      - tests/flow/test_matrix_split.py
+    types: [labeled, synchronize, reopened]
 
 permissions: {}
 
@@ -52,10 +51,12 @@ env:
 jobs:
   resolve:
     name: Resolve the candidate and Enterprise
-    # Pull requests from forks get no secrets, so there is nothing to run.
+    # A pull request needs the label, and a branch of this repository: forks
+    # get no secrets, so there is nothing to run.
     if: >-
       github.event_name != 'pull_request' ||
-      github.event.pull_request.head.repo.full_name == github.repository
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       contains(github.event.pull_request.labels.*.name, 'test:enterprise-nightly'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
