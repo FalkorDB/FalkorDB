@@ -83,8 +83,10 @@ permissions:
 jobs:
   # Which flow test files a pull request needs (FalkorDB/auryn-test-impact).
   # Only with select_tests (a pull request): the merge queue runs them all.
-  # It runs next to the builds, which don't wait for it; only the flow jobs,
-  # which start after a build, read the files it picks. The action keeps a code graph of the engine in the Actions cache, with
+  # It runs next to the engine builds, which don't wait for it; the flow jobs
+  # read the files it picks. The image legs (image-valkey, image-redis) wait
+  # for it, their image builds included. The action keeps a code graph of the
+  # engine in the Actions cache, with
   # the lines each flow file ran under the coverage build (recorded by
   # rust-push.yml's auryn-record), and lists the files that ran the code this
   # pull request changes. Whatever goes wrong here, flow-test-matrix runs
@@ -292,46 +294,14 @@ jobs:
   # The image vehicle, one leg per server: build the RC images, then run
   # test-image, the release flow matrix and Trivy against them. Valkey's flow
   # cells run on amd64 and arm64. Redis's run on amd64; its arm64 images are
-  # built (and scanned) but not tested. The builds are here rather than in the
-  # leg, so they start without waiting for select-tests; the leg, which runs
-  # the flow files, waits for both.
-  build-rc-image-valkey:
-    if: ${{ inputs.use_image }}
-    uses: ./.github/workflows/_build-flavour.yml
-    permissions:
-      contents: read
-      packages: write
-    with:
-      flavour: release
-      server: valkey
-      tag: rc-${{ inputs.ci_key }}-valkey
-      commit_sha: ${{ inputs.commit_sha }}
-      cells: '[{"arch":"x64","platform":"linux/amd64","runner":"ubuntu-latest","target":"full","repo":"falkordb"},{"arch":"x64","platform":"linux/amd64","runner":"ubuntu-latest","target":"server","repo":"falkordb-server"},{"arch":"arm64v8","platform":"linux/arm64","runner":"ubuntu-24.04-arm","target":"full","repo":"falkordb"},{"arch":"arm64v8","platform":"linux/arm64","runner":"ubuntu-24.04-arm","target":"server","repo":"falkordb-server"}]'
-      browser_tag: ${{ inputs.browser_tag }}
-      build_image: ${{ inputs.build_image }}
-      # push_to_dockerhub left at default false — PR RC builds stay on GHCR.
-      # create_manifest defaults true (release is multi-arch).
-
-  build-rc-image-redis:
-    if: ${{ inputs.use_image && (github.event_name == 'merge_group' || inputs.redis_leg) }}
-    uses: ./.github/workflows/_build-flavour.yml
-    permissions:
-      contents: read
-      packages: write
-    with:
-      flavour: release
-      server: redis
-      tag: rc-${{ inputs.ci_key }}-redis
-      commit_sha: ${{ inputs.commit_sha }}
-      cells: '[{"arch":"x64","platform":"linux/amd64","runner":"ubuntu-latest","target":"full","repo":"falkordb"},{"arch":"x64","platform":"linux/amd64","runner":"ubuntu-latest","target":"server","repo":"falkordb-server"},{"arch":"arm64v8","platform":"linux/arm64","runner":"ubuntu-24.04-arm","target":"full","repo":"falkordb"},{"arch":"arm64v8","platform":"linux/arm64","runner":"ubuntu-24.04-arm","target":"server","repo":"falkordb-server"}]'
-      browser_tag: ${{ inputs.browser_tag }}
-      build_image: ${{ inputs.build_image }}
-      # push_to_dockerhub left at default false — PR RC builds stay on GHCR.
-      # create_manifest defaults true (release is multi-arch).
-
+  # built (and scanned) but not tested. Each leg builds its own images, so it
+  # starts once flow-test-matrix has its file lists: the leg's inputs are fixed
+  # when it starts, the build included. On a pull request that is after
+  # select-tests; in the merge queue select-tests is skipped and the split
+  # takes seconds.
   image-valkey:
-    needs: [build-rc-image-valkey, flow-test-matrix]
-    if: ${{ !cancelled() && inputs.use_image && needs.build-rc-image-valkey.result == 'success' && needs.flow-test-matrix.result == 'success' }}
+    needs: [flow-test-matrix]
+    if: ${{ !cancelled() && inputs.use_image && needs.flow-test-matrix.result == 'success' }}
     uses: ./.github/workflows/_image-leg.yml
     permissions:
       contents: read
@@ -349,8 +319,8 @@ jobs:
     secrets: inherit
 
   image-redis:
-    needs: [build-rc-image-redis, flow-test-matrix]
-    if: ${{ !cancelled() && inputs.use_image && (github.event_name == 'merge_group' || inputs.redis_leg) && needs.build-rc-image-redis.result == 'success' && needs.flow-test-matrix.result == 'success' }}
+    needs: [flow-test-matrix]
+    if: ${{ !cancelled() && inputs.use_image && (github.event_name == 'merge_group' || inputs.redis_leg) && needs.flow-test-matrix.result == 'success' }}
     uses: ./.github/workflows/_image-leg.yml
     permissions:
       contents: read
