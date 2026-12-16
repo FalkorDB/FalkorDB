@@ -150,9 +150,9 @@ jobs:
           # takes SIGPIPE, and the pipeline reports 141 — so a real toolchain
           # change reads as changed=false, non-deterministically, depending on
           # whether the diff filled the pipe buffer first.
-          # shellcheck disable=SC2086
           # --no-renames: a file renamed into an agent path (src/a.rs -> CLAUDE.md)
           # must list its old path too, or the move would read as agent-only.
+          # shellcheck disable=SC2086
           git diff --name-only --no-renames $RANGE > /tmp/changed-files.txt
           echo "pattern=${PATTERN}" >> "$GITHUB_OUTPUT"
           if grep -qE "$PATTERN" /tmp/changed-files.txt; then
@@ -454,8 +454,9 @@ jobs:
 
   # The macOS module, falkordb-macos-arm64v8.so: built natively, checked to
   # stand alone, tested, and uploaded. In the merge queue, so every commit that
-  # lands on a trunk has one, and a release publishes that file instead of
-  # rebuilding it (#3893). A pull request runs it only when
+  # lands on a trunk has one (except one that changes only agent files, which
+  # release-tag.yml's rebuild covers), and a release publishes that file instead
+  # of rebuilding it (#3893). A pull request runs it only when
   # labelled `ci-macos` (read from the event, so push after adding the label).
   macos:
     needs: check-files
@@ -547,7 +548,8 @@ jobs:
   # registered check, gated, with the re-runs a night has) on the queue's image
   # rc-mg-<sha>-valkey, against the newest release on that line. `perf-cov`
   # (benchmark-cov.yml): callgrind instructions and allocated bytes of the same
-  # image against the same line. ci-gate requires both there and accepts
+  # image against the same line. ci-gate requires both there (unless the run
+  # is agent-only) and accepts
   # `skipped` everywhere else: nothing runs on a pull request or on main's
   # queue, and nothing at tagging.
   #
@@ -691,7 +693,7 @@ jobs:
   # arrives. Hence `if: !cancelled()`.
   #
   # Both servers are covered through ci-pipeline: its image-valkey and
-  # image-redis legs fail it.
+  # image-redis legs fail it. (Not for an agent-only run: ci-pipeline is skipped.)
   ci-gate:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -722,6 +724,7 @@ jobs:
           # skip: `docker` runs only when the toolchain changed, and `macos`
           # runs on a pull request only when labelled. In the merge queue
           # `macos` must succeed: the release publishes the file it uploads.
+          # (An agent-only run is the exception, below.)
           # `perf` and `perf-cov` (the release gate) must succeed in the merge
           # queue of a version branch for a pull request from this repository,
           # and are skipped everywhere else (a fork's queued pull request too).
@@ -731,8 +734,9 @@ jobs:
           # by design. That is accepted only when check-files itself succeeded
           # and said so; there, every other prerequisite must be success or
           # skipped, so a failure or a cancellation still fails the gate. A
-          # failed check-files leaves agent_only empty, and any skip then falls
-          # under the rule above.
+          # failed check-files is not trusted whatever agent_only says (the
+          # fork refusal can fail it after agent_only was set), and any skip
+          # then falls under the rule above.
           #
           # The flow matrix may be a selection only on a pull request
           # (ci-pipeline's select-tests); in the merge queue it must hold every
