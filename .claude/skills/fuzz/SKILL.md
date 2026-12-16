@@ -36,7 +36,7 @@ valid Cypher queries/inputs):
 ```bash
 mkdir -p fuzz/corpus/fuzz_target_runtime/
 source venv/bin/activate 2>/dev/null || source /data/venv/bin/activate   # pytest deps (/data/venv in devcontainer/CI)
-TCK_DONE=tck_done.txt pytest tests/tck/test_tck.py -s
+pytest tests/tck/test_tck.py -s
 ```
 
 ## 4. Run / minimize / cover

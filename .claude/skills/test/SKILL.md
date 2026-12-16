@@ -33,12 +33,9 @@ Run a single file/suite by narrowing the `pytest` args, e.g.
 
 ```bash
 source venv/bin/activate 2>/dev/null || source /data/venv/bin/activate
-TCK_DONE=tck_done.txt pytest tests/tck/test_tck.py -s              # all currently-passing scenarios
+pytest tests/tck/test_tck.py -s                                    # all scenarios
 TCK_INCLUDE=<path> pytest tests/tck/test_tck.py -s                 # only scenarios under <path>
 ```
-- `tck_done.txt` is the checked-in allow-list of scenarios expected to pass;
-  a scenario newly failing there is a regression, one newly passing should be
-  added to the file.
 - Common `TCK_INCLUDE` paths: `tests/tck/features/expressions/list`,
   `tests/tck/features/expressions/map`, `tests/tck/features/clauses/match`,
   `tests/tck/features/clauses/return`.
@@ -63,12 +60,11 @@ cargo build        # debug build required first (flow.sh defaults to target/debu
   Local runs only: with `FALKORDB_TEST_IMAGE` set (flow.sh) or `EXISTING_ENV=1`
   (`tests/common.py`), the tests use the server that image or instance runs,
   and `FALKORDB_SERVER` is ignored.
-- Progress is tracked in `flow_tests_done.txt` / `flow_tests_todo.txt`; logs
-  land in `tests/flow/logs`.
+- Logs land in `tests/flow/logs`.
 
 Anything `flow.sh` can do, plain pytest can too — `pytest tests/flow/test_x.py::testCls::test_fn`
-works, and a whole directory run (`pytest tests/flow`) is not restricted to
-`flow_tests_done.txt`. A redis-server is spawned per test class by `tests/infra`.
+works, and so does a whole directory run (`pytest tests/flow`). A redis-server is
+spawned per test class by `tests/infra`.
 
 ## Notes
 

@@ -255,7 +255,7 @@ jobs:
       - name: Run TCK tests
         run: |
           . /data/venv/bin/activate
-          RELEASE=1 TCK_DONE=tck_done.txt pytest tests/tck/test_tck.py -s
+          RELEASE=1 pytest tests/tck/test_tck.py -s
   # Release flavour. The vehicle is the whole difference between the events: a
   # fork pull request tests the binary it just built; a same-repo pull request
   # and the queue test the images (image-valkey, image-redis below). Same file
