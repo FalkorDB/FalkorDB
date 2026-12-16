@@ -72,14 +72,32 @@ fn parse_flags(
     args: &[ValkeyString],
     allow_parameters: bool,
 ) -> Result<QueryFlags, ValkeyError> {
-    if args.len() < 3
-        || (args.len() > MAX_ARGS
-            && !(allow_parameters
-                && args[3..]
-                    .iter()
-                    .any(|arg| arg.as_slice().eq_ignore_ascii_case(b"params"))))
-    {
+    if args.len() < 3 {
         return Err(ValkeyError::WrongArity);
+    }
+    if args.len() > MAX_ARGS {
+        let mut found = false;
+        if allow_parameters {
+            // A valid PARAMS block starts after at most five legacy flag arguments.
+            let mut candidates = args[3..].iter().take(MAX_ARGS - 2);
+            while let Some(arg) = candidates.next() {
+                let bytes = arg.as_slice();
+                if bytes.eq_ignore_ascii_case(b"params") {
+                    found = true;
+                    break;
+                }
+                let flag = up_to_nul(bytes);
+                if [b"timeout".as_slice(), b"version", b"schema_hash"]
+                    .iter()
+                    .any(|candidate| flag.eq_ignore_ascii_case(candidate))
+                {
+                    candidates.next();
+                }
+            }
+        }
+        if !found {
+            return Err(ValkeyError::WrongArity);
+        }
     }
     let mut flags = QueryFlags::default();
     let mut compact = false;

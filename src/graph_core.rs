@@ -710,7 +710,15 @@ pub fn execute_query(
     reply_query(ctx, &runtime, &result, format);
     let latency = wall_start.elapsed().as_secs_f64() * 1000.0;
     let execution_time_ms = result.stats.execution_time;
-    session.with_graph(|tg| tg.slow_log.add(cmd, query, params_offset, latency));
+    session.with_graph(|tg| {
+        tg.slow_log.add(
+            cmd,
+            query,
+            params_offset,
+            supplied_parameters.is_some(),
+            latency,
+        );
+    });
     Ok(ReadQueryResult {
         is_write: false,
         cached,
@@ -1040,10 +1048,13 @@ fn try_query_write(
     } else {
         "GRAPH.QUERY"
     };
-    graph
-        .read()
-        .slow_log
-        .add(cmd_name, query, params_offset, latency);
+    graph.read().slow_log.add(
+        cmd_name,
+        query,
+        params_offset,
+        supplied_parameters.is_some(),
+        latency,
+    );
     Ok((params_offset, execution_time_ms))
 }
 
@@ -1349,7 +1360,11 @@ pub fn query_mut(
                     } else {
                         // Read query completed — write telemetry
                         let query_text = &query[read_result.params_offset..];
-                        let params_text = &query[..read_result.params_offset];
+                        let params_text = if parameters.is_some() {
+                            telemetry::SEPARATE_PARAMS_REDACTED
+                        } else {
+                            &query[..read_result.params_offset]
+                        };
                         let exec_ms = read_result.execution_time_ms;
                         let report_ms = (wall_ms - exec_ms).max(0.0);
 
@@ -1464,7 +1479,11 @@ fn query_sync(
                     Ok((params_offset, exec_ms)) => {
                         // Write telemetry
                         let query_text = &query[params_offset..];
-                        let params_text = &query[..params_offset];
+                        let params_text = if parameters.is_some() {
+                            telemetry::SEPARATE_PARAMS_REDACTED
+                        } else {
+                            &query[..params_offset]
+                        };
                         let report_ms = (write_wall_ms - exec_ms).max(0.0);
 
                         let entry = telemetry::TelemetryEntry {
@@ -1498,7 +1517,11 @@ fn query_sync(
             } else {
                 // Read completed — write telemetry
                 let query_text = &query[read_result.params_offset..];
-                let params_text = &query[..read_result.params_offset];
+                let params_text = if parameters.is_some() {
+                    telemetry::SEPARATE_PARAMS_REDACTED
+                } else {
+                    &query[..read_result.params_offset]
+                };
                 let exec_ms = read_result.execution_time_ms;
                 let report_ms = (wall_ms - exec_ms).max(0.0);
                 let entry = telemetry::TelemetryEntry {
@@ -1955,7 +1978,11 @@ pub fn process_write_queued_query(graph: &Arc<RwLock<ThreadedGraph>>) {
             Ok((params_offset, exec_ms)) => {
                 unsafe { ffi::free_thread_safe_context(ctx.ctx) };
                 let query_text = &query[params_offset..];
-                let params_text = &query[..params_offset];
+                let params_text = if parameters.is_some() {
+                    telemetry::SEPARATE_PARAMS_REDACTED
+                } else {
+                    &query[..params_offset]
+                };
                 let report_ms = (write_wall_ms - exec_ms).max(0.0);
                 let entry = telemetry::TelemetryEntry {
                     received_at,

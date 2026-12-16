@@ -1475,9 +1475,18 @@ impl Graph {
             supplied_parameters
                 .iter()
                 .map(|(name, literal)| {
-                    let value = Parser::new(literal)
-                        .parse_parameter_literal()
-                        .map_err(|_| String::from("Expected a single Cypher literal in PARAMS"))?;
+                    let value = Parser::new(literal).parse_parameter_literal().map_err(
+                        |error| {
+                            let reason = error
+                                .split_once(", errCtx:")
+                                .map_or(error.as_str(), |(reason, _)| reason);
+                            format!(
+                                "Expected a single Cypher literal for PARAMS parameter {:?}: {}",
+                                &name[..name.floor_char_boundary(128)],
+                                &reason[..reason.floor_char_boundary(256)]
+                            )
+                        },
+                    )?;
                     Ok::<_, String>((name.clone(), value))
                 })
                 .collect::<Result<_, _>>()?

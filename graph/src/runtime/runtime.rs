@@ -701,6 +701,8 @@ impl<'a> Runtime<'a> {
 
     pub fn query(&'a self) -> Result<ResultSummary<'a>, String> {
         let start = Instant::now();
+        // Index DDL runs during operator construction, before any batch is pulled.
+        self.check_mem_capacity()?;
         let idx = self.plan.root().idx();
         let labels_count = self.graph().labels_count();
         let mut result = vec![];

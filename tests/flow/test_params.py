@@ -60,6 +60,8 @@ class testParams(FlowTestsBase):
             (query, (1, "value", "'\0'"), "raw NUL"),
             (query, (1, "value", "1 RETURN 2"), "single Cypher literal"),
             (query, (1, "value", "1 + 2"), "single Cypher literal"),
+            (query, (1, "value", "9223372036854775809"), 'parameter "value": Integer overflow'),
+            (query, (1, "value", "[" * 500 + "1" + "]" * 500), 'parameter "value": Query nesting exceeds'),
             (f"CYPHER value=1 {query}", (1, "value", "2"), "Cannot combine"),
         ]
         for text, args, error in invalid:
@@ -74,6 +76,8 @@ class testParams(FlowTestsBase):
             assert self.env.cmd(command, GRAPH_ID, "RETURN $p0", "PARAMS", 1024, *pairs)[1] == [[1]]
             with pytest.raises(redis.ResponseError, match="at most 1024 pairs"):
                 self.env.cmd(command, GRAPH_ID, "RETURN $p0", "PARAMS", 1025)
+            with pytest.raises(redis.ResponseError, match="wrong number of arguments"):
+                self.env.cmd(command, GRAPH_ID, "RETURN 1", "TIMEOUT", "params", *(["--compact"] * 4))
         with pytest.raises(redis.ResponseError, match="exceed 16 MiB"):
             self.env.cmd("GRAPH.QUERY", GRAPH_ID, "RETURN 1", "PARAMS", 1, "p", "x" * (16 * 1024 * 1024))
 

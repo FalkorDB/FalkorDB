@@ -24,6 +24,7 @@ use crate::redis_type::key_holds_graph;
 
 /// Maximum stored string length for query/params in telemetry entries.
 const STR_MAX_LEN: usize = 2048;
+pub const SEPARATE_PARAMS_REDACTED: &str = "PARAMS [redacted]";
 
 // ---------------------------------------------------------------------------
 // String truncation
