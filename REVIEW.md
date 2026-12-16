@@ -8,8 +8,8 @@ Build, lint, test and code-style rules stay in `CLAUDE.md`.
 
 **Important** means blocking. A security hole, a broken build or CI and a leaked
 secret are Important, as you already treat them, and so are these five. Name the
-problem and give the input that triggers it: a query, a command, or a sequence
-of them.
+problem and give the input or event that triggers it: a query, a command, a
+sequence of them, or a workflow event.
 
 1. **Wrong result.** A query returns a wrong answer: a missing or extra row, a
    wrong value or count, or null where a value belongs. Row order is part of
@@ -64,8 +64,8 @@ Report these if you see them, but rate them not blocking:
 
 ## Context
 
-- CI re-proves the Lean proofs and posts the patch, so do not ask the author to
-  edit them.
+- CI re-proves the Lean proofs and posts the patch (for a PR from a fork, a
+  maintainer updates them by hand), so do not ask the author to edit them.
 - rustfmt and clippy run in CI.
 - Do not ask for edits to generated files: the GraphBLAS FFI bindings,
   `Cargo.lock`, `deps/native-deps.lock`, `build/graphblas/PreJIT/`. A hand edit
@@ -83,7 +83,7 @@ definition's file.
 Do not repeat a finding the author has answered. If the answer is wrong, say so
 once, in one line, and do not raise it again on later pushes. A new finding on
 lines that have not changed since your last review is not blocking, unless it is
-one of the five cases and the PR's change causes it.
+Important and the PR's change causes it.
 
 ## End every review with a recommendation
 
