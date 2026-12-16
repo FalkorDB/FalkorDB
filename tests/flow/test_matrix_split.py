@@ -21,7 +21,8 @@ NOT spawn-forcing (the services job handles these directly):
                          shared service after FLUSHALL.
 
 Outputs are emitted as `services_files=<json>` and `spawn_files=<json>` lines
-suitable for `>> $GITHUB_OUTPUT`.
+suitable for `>> $GITHUB_OUTPUT`. `cluster_files` is the part of the spawn
+bucket that needs a cluster, for the run against an Enterprise cluster.
 
 `--only FILE` keeps only the entries FILE names, one test file per line as
 Auryn's test selection prints them (`tests/flow/test_xyz.py`, the .py always
@@ -117,6 +118,17 @@ def files_for_entry(entry):
     return []
 
 
+def needs_cluster(paths):
+    for p in paths:
+        try:
+            with open(p, encoding="utf-8") as f:
+                if CLUSTER_RE.search(f.read()):
+                    return True
+        except OSError:
+            continue
+    return False
+
+
 def needs_spawn(paths):
     for p in paths:
         try:
@@ -163,7 +175,7 @@ def main():
         del args[i:i + 2]
     list_path = args[0] if args else "flow_tests_done.txt"
 
-    services, spawn = [], []
+    services, spawn, cluster = [], [], []
     with open(list_path) as f:
         for line in f:
             entry = line.strip()
@@ -178,14 +190,20 @@ def main():
                 spawn.append(entry)
                 continue
             (spawn if needs_spawn(paths) else services).append(entry)
+            if needs_cluster(paths):
+                cluster.append(entry)
 
     # Sort each bucket so the matrix cells come out in the same order across
     # runs. Without this the order is whatever flow_tests_done.txt happens to
     # be in, which is usually stable but not guaranteed.
     services.sort()
     spawn.sort()
+    cluster.sort()
     print(f"services_files={json.dumps(services)}")
     print(f"spawn_files={json.dumps(spawn)}")
+    # The part of the spawn bucket that needs a cluster, for the nightly run
+    # against an Enterprise cluster deployment.
+    print(f"cluster_files={json.dumps(cluster)}")
     # `test_files` is the union for callers that don't care about the split
     # (coverage-flow runs against a locally-built .so, no docker involved).
     print(f"test_files={json.dumps(services + spawn)}")

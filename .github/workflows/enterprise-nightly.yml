@@ -1,0 +1,334 @@
+name: Enterprise nightly
+
+# Runs the flow tests against FalkorDB Enterprise's topologies, with the engine
+# built from this repository as the database image.
+#
+# Enterprise's `setup-falkordb-enterprise` action brings up a k3d cluster with
+# an Admin Server; this workflow asks it for one deployment per topology
+# (standalone, replication with Sentinel, cluster) and attaches the flow tests
+# to it through tests/infra/enterprise.py. A failure is a test, not just a
+# topology that did not come up.
+#
+# Tracks Enterprise `main`, not a pin: the run records the commit it resolved.
+# The candidate is main's newest rc-mg-<sha>-valkey image, pinned by digest.
+#
+# Enterprise is private. The run needs a read token for its repository and
+# credentials for registry.falkordb.cloud, which GitHub withholds from pull
+# requests opened from forks, so a pull request runs this only from a branch
+# of this repository.
+
+on:
+  schedule:
+    - cron: "30 2 * * *"
+  workflow_dispatch:
+    inputs:
+      candidate_image:
+        description: "Candidate image (tag or digest); empty = main's newest rc-mg image"
+        type: string
+        default: ""
+      enterprise_ref:
+        description: "FalkorDB-Enterprise branch, tag or commit to test with"
+        type: string
+        default: main
+  # Validates this workflow and the backend it drives in the pull request that
+  # changes them, so there is no workflow on `main` that has never run.
+  pull_request:
+    paths:
+      - .github/workflows/enterprise-nightly.yml
+      - tests/infra/enterprise.py
+      - tests/infra/env.py
+      - tests/flow/test_matrix_split.py
+
+permissions: {}
+
+concurrency:
+  group: enterprise-nightly-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  WALK: 20
+  CANDIDATE_REPO: ghcr.io/falkordb/falkordb-server
+
+jobs:
+  resolve:
+    name: Resolve the candidate and Enterprise
+    # Pull requests from forks get no secrets, so there is nothing to run.
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      image: ${{ steps.image.outputs.image }}
+      commit: ${{ steps.image.outputs.commit }}
+      enterprise_sha: ${{ steps.enterprise.outputs.sha }}
+      services_files: ${{ steps.split.outputs.services_files }}
+      cluster_files: ${{ steps.split.outputs.cluster_files }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The commit is recorded, not pinned: tomorrow's run resolves again.
+      - name: Resolve the Enterprise commit
+        id: enterprise
+        env:
+          GH_TOKEN: ${{ secrets.FALKORDB_ENTERPRISE_READ_TOKEN }}
+          ENTERPRISE_REF: ${{ inputs.enterprise_ref || 'main' }}
+        run: |
+          set -euo pipefail
+          sha=$(gh api "repos/FalkorDB/FalkorDB-Enterprise/commits/${ENTERPRISE_REF}" --jq .sha)
+          [[ $sha =~ ^[0-9a-f]{40}$ ]] || { echo "::error::could not resolve FalkorDB-Enterprise@${ENTERPRISE_REF}"; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      # digest_of exits 3 when the registry says the image does not exist, and 1
+      # for any other failure, so an outage is never taken for "no image" and
+      # walked past a commit that has one.
+      - name: Pin the candidate image
+        id: image
+        env:
+          CANDIDATE_INPUT: ${{ inputs.candidate_image }}
+        run: |
+          set -euo pipefail
+          digest_of() {
+            local out
+            if out=$(docker buildx imagetools inspect "$1" --format '{{json .Manifest}}' 2>"$RUNNER_TEMP/inspect.err"); then
+              jq -er '.digest | select(test("^sha256:[0-9a-f]{64}$"))' <<<"$out"
+              return
+            fi
+            if grep -qiE 'not found|manifest unknown' "$RUNNER_TEMP/inspect.err"; then
+              return 3
+            fi
+            cat "$RUNNER_TEMP/inspect.err" >&2
+            return 1
+          }
+
+          commit=""
+          if [[ -n $CANDIDATE_INPUT ]]; then
+            digest=$(digest_of "$CANDIDATE_INPUT") || { echo "::error::$CANDIDATE_INPUT does not resolve to an image"; exit 1; }
+            name=${CANDIDATE_INPUT%@*}
+            last=${name##*/}
+            [[ $last == *:* ]] && name=${name%:*}
+            image="$name@$digest"
+            [[ ${CANDIDATE_INPUT##*:} =~ ^rc-mg-([0-9a-f]{40})- ]] && commit=${BASH_REMATCH[1]}
+          else
+            git fetch --quiet --no-tags --depth="$((WALK + 5))" origin main
+            tip=$(git rev-parse FETCH_HEAD)
+            found=""
+            for sha in $(git rev-list --first-parent -n "$WALK" "$tip"); do
+              if digest=$(digest_of "$CANDIDATE_REPO:rc-mg-$sha-valkey"); then
+                found=$sha
+                break
+              else
+                rc=$?
+              fi
+              [[ $rc == 3 ]] || { echo "::error::could not look up $CANDIDATE_REPO:rc-mg-$sha-valkey"; exit 1; }
+              echo "$CANDIDATE_REPO:rc-mg-$sha-valkey: no such image"
+            done
+            [[ -n $found ]] || { echo "::error::none of the $WALK newest main commits from $tip has an rc-mg-<sha>-valkey image"; exit 1; }
+            image="$CANDIDATE_REPO@$digest"
+            commit=$found
+          fi
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+      # The flow tests an attached deployment can run: the services bucket, and
+      # for the cluster, the files that need one.
+      - name: Choose the test files
+        id: split
+        run: python3 tests/flow/test_matrix_split.py | grep -E '^(services|cluster)_files=' >> "$GITHUB_OUTPUT"
+
+      - name: Record what was resolved
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+          COMMIT: ${{ steps.image.outputs.commit }}
+          ENTERPRISE_SHA: ${{ steps.enterprise.outputs.sha }}
+        run: |
+          {
+            echo "### Enterprise nightly"
+            echo "- candidate: \`$IMAGE\` (commit \`${COMMIT:-unknown}\`)"
+            echo "- FalkorDB-Enterprise: \`$ENTERPRISE_SHA\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  flow:
+    name: Flow tests (${{ matrix.topology }})
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        topology: [standalone, replication, cluster]
+    env:
+      IMAGE: ${{ needs.resolve.outputs.image }}
+      ENTERPRISE_SHA: ${{ needs.resolve.outputs.enterprise_sha }}
+      TOPOLOGY: ${{ matrix.topology }}
+      DB_NAMESPACE: ci-db
+      DB_NAME: ci-${{ matrix.topology }}
+      # FalkorDB nodes (every component but the sentinels), and the sentinels.
+      NODE_SELECTOR: app.kubernetes.io/instance=ci-${{ matrix.topology }},apps.kubeblocks.io/component-name!=falkordb-sent
+      SENTINEL_SELECTOR: app.kubernetes.io/instance=ci-${{ matrix.topology }},apps.kubeblocks.io/component-name=falkordb-sent
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # This repository can't reference the private action by name, so it is
+      # checked out and used by path.
+      - name: Check out FalkorDB Enterprise
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: FalkorDB/FalkorDB-Enterprise
+          ref: ${{ needs.resolve.outputs.enterprise_sha }}
+          token: ${{ secrets.FALKORDB_ENTERPRISE_READ_TOKEN }}
+          path: .enterprise
+          persist-credentials: false
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift \
+                      /usr/local/share/boost /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      # The image is saved to an archive and loaded into the cluster from it,
+      # so it is never pushed anywhere under a name Enterprise would pull.
+      - name: Save the candidate image
+        run: |
+          docker pull "$IMAGE"
+          docker save "$IMAGE" --output "$RUNNER_TEMP/falkordb.tar"
+
+      # Enterprise's main Admin Server may not yet have the switch that lets a
+      # database run a plain core image, so the install uses this revision's
+      # Admin Server and upgrader, built here and preloaded (as Enterprise's own
+      # action self-test does).
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build Enterprise's Admin Server image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .enterprise
+          file: .enterprise/packages/admin-server/Dockerfile
+          load: true
+          tags: registry.falkordb.cloud/falkordb/falkordb-enterprise-server:ci-${{ needs.resolve.outputs.enterprise_sha }}
+
+      - name: Build Enterprise's upgrader image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .enterprise
+          file: .enterprise/images/upgrader/Dockerfile
+          load: true
+          tags: registry.falkordb.cloud/falkordb/falkordb-enterprise-upgrader:ci-${{ needs.resolve.outputs.enterprise_sha }}
+
+      - name: Set up FalkorDB Enterprise
+        uses: ./.enterprise/.github/actions/setup-falkordb-enterprise
+        with:
+          falkordb-image: ${{ needs.resolve.outputs.image }}
+          falkordb-image-archive: ${{ runner.temp }}/falkordb.tar
+          admin-image-tag: ci-${{ needs.resolve.outputs.enterprise_sha }}
+          preload-images: >-
+            registry.falkordb.cloud/falkordb/falkordb-enterprise-server:ci-${{ needs.resolve.outputs.enterprise_sha }}
+            registry.falkordb.cloud/falkordb/falkordb-enterprise-upgrader:ci-${{ needs.resolve.outputs.enterprise_sha }}
+          extra-install-args: >-
+            --set-string upgrader.image.tag=ci-${{ needs.resolve.outputs.enterprise_sha }}
+          registry-username: ${{ secrets.FALKORDB_REGISTRY_USERNAME }}
+          registry-token: ${{ secrets.FALKORDB_REGISTRY_TOKEN }}
+
+      # No password: the tests build clients of their own from the address
+      # they are given, as they do against every other backend.
+      - name: Create a ${{ matrix.topology }} deployment
+        run: |
+          case "$TOPOLOGY" in
+            standalone) topology='{"mode": "standalone"}' ;;
+            replication) topology='{"mode": "replication", "replicas": 2}' ;;
+            cluster) topology='{"mode": "cluster", "shards": 3, "replicasPerShard": 2}' ;;
+          esac
+          jq -n \
+            --arg name "$DB_NAME" --arg ns "$DB_NAMESPACE" \
+            --arg version "$FALKORDB_ENTERPRISE_FALKORDB_VERSION" \
+            --argjson topology "$topology" '{
+              schemaVersion: 1,
+              metadata: {name: $name, namespace: $ns},
+              spec: {
+                version: $version,
+                topology: $topology,
+                nodes: {resources: {requests: {cpu: "50m", memory: "256Mi"}, limits: {memory: "2Gi"}}},
+                lifecycle: {deletionPolicy: "Delete"}
+              }
+            }' > "$RUNNER_TEMP/deployment.json"
+          if [[ "$TOPOLOGY" == replication ]]; then
+            jq '.spec.sentinels = {replicas: 3, resources: {requests: {cpu: "25m", memory: "64Mi"}, limits: {memory: "128Mi"}}}' \
+              "$RUNNER_TEMP/deployment.json" > "$RUNNER_TEMP/d.json"
+            mv "$RUNNER_TEMP/d.json" "$RUNNER_TEMP/deployment.json"
+          fi
+          cat "$RUNNER_TEMP/deployment.json"
+          falkordb-admin deployments create --file "$RUNNER_TEMP/deployment.json" --output json
+          # Single quotes on purpose: the inner shell reads the job's env.
+          # shellcheck disable=SC2016
+          timeout 900 bash -c '
+            until [[ "$(kubectl -n "$DB_NAMESPACE" get cluster.apps.kubeblocks.io "$DB_NAME" -o jsonpath="{.status.phase}" 2>/dev/null)" == Running ]]; do
+              sleep 10
+            done'
+          falkordb-admin deployments get "$DB_NAME" --namespace "$DB_NAMESPACE" --schema-version 1 --output json
+
+      # The addresses the tests attach to: every FalkorDB pod and, for
+      # replication, every sentinel, by pod IP (the action routes them).
+      - name: Find the deployment's servers
+        run: |
+          nodes=$(kubectl -n "$DB_NAMESPACE" get pods -l "$NODE_SELECTOR" \
+                    -o jsonpath='{range .items[*]}{.status.podIP}{":6379,"}{end}')
+          [[ -n "$nodes" ]] || { echo "::error::no FalkorDB pods found for $DB_NAME"; exit 1; }
+          echo "FALKORDB_ENTERPRISE_NODES=${nodes%,}" >> "$GITHUB_ENV"
+          if [[ "$TOPOLOGY" == replication ]]; then
+            sentinels=$(kubectl -n "$DB_NAMESPACE" get pods -l "$SENTINEL_SELECTOR" \
+                          -o jsonpath='{range .items[*]}{.status.podIP}{":26379,"}{end}')
+            [[ -n "$sentinels" ]] || { echo "::error::no sentinel pods found for $DB_NAME"; exit 1; }
+            echo "FALKORDB_ENTERPRISE_SENTINELS=${sentinels%,}" >> "$GITHUB_ENV"
+          fi
+
+      - name: Install the test requirements
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet -r tests/requirements.txt
+
+      # Serial: every Env() flushes the one deployment. FALKORDB_USE_SERVICE is
+      # what the tests that cannot run against a shared server already check;
+      # the backend itself is chosen by FALKORDB_ENTERPRISE_TOPOLOGY. No
+      # FAIL_FAST: a nightly reports every failing test.
+      - name: Run the flow tests
+        env:
+          FALKORDB_ENTERPRISE_TOPOLOGY: ${{ matrix.topology }}
+          FALKORDB_USE_SERVICE: "1"
+          SERVICES_FILES: ${{ needs.resolve.outputs.services_files }}
+          CLUSTER_FILES: ${{ needs.resolve.outputs.cluster_files }}
+          PYTEST_ADDOPTS: -rfEs --junitxml=enterprise-${{ matrix.topology }}.xml
+        run: |
+          . "$RUNNER_TEMP/venv/bin/activate"
+          if [[ "$TOPOLOGY" == cluster ]]; then files=$CLUSTER_FILES; else files=$SERVICES_FILES; fi
+          jq -r '.[]' <<<"$files" > "$RUNNER_TEMP/files.txt"
+          wc -l "$RUNNER_TEMP/files.txt"
+          TESTS_FILE="$RUNNER_TEMP/files.txt" ./flow.sh
+
+      - name: Upload the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: enterprise-${{ matrix.topology }}
+          path: |
+            enterprise-${{ matrix.topology }}.xml
+            tests/flow/logs/
+          if-no-files-found: ignore
+
+      - name: Delete the deployment
+        if: always()
+        run: falkordb-admin deployments delete "$DB_NAME" --namespace "$DB_NAMESPACE" || true
+
+      - name: Diagnostics
+        if: failure()
+        run: |
+          kubectl get pods -A -o wide || true
+          kubectl -n "$DB_NAMESPACE" get events --sort-by=.lastTimestamp || true
+          kubectl -n "$DB_NAMESPACE" logs -l "app.kubernetes.io/instance=${DB_NAME}" --all-containers --prefix --tail=100 || true

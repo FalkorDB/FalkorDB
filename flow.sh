@@ -8,6 +8,9 @@
 # - CI spawn mode (FALKORDB_TEST_IMAGE set): a sibling container per Env().
 # - CI services mode (+ FALKORDB_USE_SERVICE=1): the shared `master` service
 #   at FALKORDB_HOST:FALKORDB_PORT.
+# - Enterprise (FALKORDB_ENTERPRISE_TOPOLOGY + FALKORDB_USE_SERVICE=1): a
+#   FalkorDB Enterprise deployment started elsewhere; see
+#   tests/infra/enterprise.py and .github/workflows/enterprise-nightly.yml.
 #
 # Interface (unchanged from the previous runner):
 #   TEST         narrow the run; see the examples below

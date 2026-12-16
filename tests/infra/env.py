@@ -15,7 +15,9 @@ import sys
 import pytest
 
 from .clients import db_handle, make_client
+from . import enterprise
 from .docker import DockerBackend, ServiceBackend
+from .enterprise import EnterpriseBackend
 from .local import LocalBackend
 
 # Every environment built during the current test class, so the conftest
@@ -187,8 +189,8 @@ def Env(moduleArgs=None, env='oss', useSlaves=False, enableDebugCommand=False,
     Returns `(FalkorEnv, FalkorDB)` — the same tuple flow tests already
     unpack.
 
-    Three execution modes, selected by the same environment variables as
-    before:
+    Four execution modes, selected by environment variables (the first three
+    as before):
 
     1. Local (FALKORDB_TEST_IMAGE unset) — a server subprocess per
        call, module args passed via --loadmodule.
@@ -198,6 +200,9 @@ def Env(moduleArgs=None, env='oss', useSlaves=False, enableDebugCommand=False,
     3. CI spawn (FALKORDB_TEST_IMAGE alone) — a dedicated container per
        call with -e FALKORDB_ARGS so load-time validation fires the same way
        --loadmodule would.
+    4. Enterprise (FALKORDB_ENTERPRISE_TOPOLOGY) — attach to a deployment
+       FalkorDB Enterprise runs; see tests/infra/enterprise.py. Takes
+       precedence over the others, and skips what the deployment cannot give.
 
     `port` pins the local single-node server's port, and is the fallback port
     when attaching to an existing server (FALKORDB_PORT wins); a spawned
@@ -224,7 +229,11 @@ def Env(moduleArgs=None, env='oss', useSlaves=False, enableDebugCommand=False,
     image = os.getenv("FALKORDB_TEST_IMAGE", "")
     use_service = uses_existing_service()
 
-    if use_service:
+    if enterprise.topology():
+        backend = EnterpriseBackend(module_args=moduleArgs,
+                                    use_slaves=useSlaves, shards=shards,
+                                    flush=flush)
+    elif use_service:
         backend = ServiceBackend(module_args=moduleArgs, use_slaves=useSlaves,
                                  shards=shards,
                                  enable_debug_command=enableDebugCommand,
