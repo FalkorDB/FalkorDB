@@ -1142,6 +1142,75 @@ fn register_betweenness(funcs: &mut Functions) {
 
 // ── algo.BFS ────────────────────────────────────────────────────────────
 
+const BFS_GRAPHBLAS_FRONTIER_THRESHOLD: usize = 64;
+
+fn bfs_reachable_nodes(
+    runtime: &Runtime,
+    g: &Graph,
+    source: NodeId,
+    max_depth: i64,
+    rel_types: &[ArcStr],
+) -> Result<Option<ThinVec<Value>>, String> {
+    let matrices: Vec<_> = if rel_types.is_empty() {
+        g.relationship_matrices_iter().collect()
+    } else {
+        rel_types
+            .iter()
+            .filter_map(|rel_type| g.get_relationship_matrix(rel_type))
+            .collect()
+    };
+
+    let mut visited = FxHashSet::default();
+    visited.insert(source);
+    let mut frontier = vec![source];
+    let mut next_frontier = Vec::new();
+    let mut reached = Vec::new();
+    let mut depth = 0;
+    let mut work = 0_u64;
+    let has_deleted = g.deleted_nodes_count() != 0;
+
+    while !frontier.is_empty() && (max_depth < 0 || depth < max_depth as u64) {
+        for &node in &frontier {
+            let node_id = u64::from(node);
+            for matrix in &matrices {
+                for (src, dst, _) in matrix.iter(node_id, node_id, false) {
+                    if src != node_id {
+                        continue;
+                    }
+                    work += 1;
+                    if work.is_multiple_of(PATH_ALGO_CHECK_INTERVAL) {
+                        runtime.check_timeout()?;
+                        runtime.check_mem_capacity()?;
+                    }
+
+                    let neighbor = NodeId::from(dst);
+                    if visited.insert(neighbor) {
+                        reached.push(neighbor);
+                        next_frontier.push(neighbor);
+                        if max_depth < 0 && next_frontier.len() >= BFS_GRAPHBLAS_FRONTIER_THRESHOLD
+                        {
+                            return Ok(None);
+                        }
+                    }
+                }
+            }
+        }
+        swap(&mut frontier, &mut next_frontier);
+        next_frontier.clear();
+        depth += 1;
+    }
+
+    reached.sort_unstable();
+    let mut nodes = ThinVec::with_capacity(reached.len());
+    for node in reached {
+        if has_deleted && g.is_node_deleted(node) {
+            continue;
+        }
+        nodes.push(node_value(node));
+    }
+    Ok(Some(nodes))
+}
+
 fn register_bfs(funcs: &mut Functions) {
     cypher_fn!(funcs, "algo.BFS",
         args: [Type::Any, Type::Any, Type::Any],
@@ -1173,12 +1242,25 @@ fn register_bfs(funcs: &mut Functions) {
             }
 
             let rel_types: Vec<ArcStr> = rel_type.into_iter().collect();
-            let adj = g.build_adjacency_matrix(&rel_types);
 
             // Parent tracking is only needed to reconstruct edges; skip it
             // (like the C implementation passes pPI = NULL) when the edges
             // column was not yielded.
             let want_edges = yields & 0b10 != 0;
+            if !want_edges
+                && let Some(nodes) =
+                    bfs_reachable_nodes(runtime, &g, source_id, max_depth, &rel_types)?
+            {
+                if nodes.is_empty() {
+                    return Ok(empty_procedure_batch());
+                }
+                return Ok(Batch::from_columns([
+                    Column::Values(vec![Value::List(Arc::new(nodes))]),
+                    Column::Values(vec![Value::List(Arc::new(ThinVec::new()))]),
+                ]));
+            }
+
+            let adj = g.build_adjacency_matrix(&rel_types);
 
             unsafe {
                 use crate::graph::graphblas::{GrB_Vector, GrB_Vector_free, lagraphx_bindings};
