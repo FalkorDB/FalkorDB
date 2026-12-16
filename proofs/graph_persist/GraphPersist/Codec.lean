@@ -24,6 +24,14 @@ without a length oracle.
 
 namespace GraphPersist
 
+-- RUST graph/src/graph/graphblas/serialization.rs `Writer::write_unsigned` [AXIOMATISED] trait method = Tok constructor (Codec.Tok); BufferedWriter/Reader tagged words assumed inverse
+-- RUST graph/src/graph/graphblas/serialization.rs `Writer::write_signed` [AXIOMATISED] trait method = Tok constructor (Codec.Tok); BufferedWriter/Reader tagged words assumed inverse
+-- RUST graph/src/graph/graphblas/serialization.rs `Writer::write_double` [AXIOMATISED] trait method = Tok constructor (Codec.Tok); BufferedWriter/Reader tagged words assumed inverse
+-- RUST graph/src/graph/graphblas/serialization.rs `Writer::write_buffer` [AXIOMATISED] trait method = Tok constructor (Codec.Tok); BufferedWriter/Reader tagged words assumed inverse
+-- RUST graph/src/graph/graphblas/serialization.rs `Reader::read_unsigned` [AXIOMATISED] trait method = Tok constructor (Codec.Tok); BufferedWriter/Reader tagged words assumed inverse
+-- RUST graph/src/graph/graphblas/serialization.rs `Reader::read_signed` [AXIOMATISED] trait method = Tok constructor (Codec.Tok); BufferedWriter/Reader tagged words assumed inverse
+-- RUST graph/src/graph/graphblas/serialization.rs `Reader::read_double` [AXIOMATISED] trait method = Tok constructor (Codec.Tok); BufferedWriter/Reader tagged words assumed inverse
+-- RUST graph/src/graph/graphblas/serialization.rs `Reader::read_buffer` [AXIOMATISED] trait method = Tok constructor (Codec.Tok); BufferedWriter/Reader tagged words assumed inverse
 /-- A serialization token: exactly the words a `BufferedWriter` can emit.
 `u`/`s`/`d` are the tagged 8-byte words (TYPE_UNSIGNED/SIGNED/DOUBLE); `bytes`
 is the length-prefixed BYTES word. A `Float` here is a rational-free abstract
@@ -67,10 +75,10 @@ inductive Val where
   | vbool (b : Bool)
   | vint (i : Int)
   | vfloat (bits : UInt64)
-  | vstr (interned : Bool) (s : List UInt8)   -- raw utf-8 bytes, NUL added on wire
+  | vstr (interned : Bool) (s : List UInt8)   -- raw utf-8 bytes, NUL added on wire; never `true` for `[]`
   | vlist (xs : List Val)
   | vpoint (lat lon : UInt64)                  -- two f64 (stored as f32, widened)
-  | vvec (xs : List UInt64)                    -- f32 components by bit image
+  | vvec (xs : List UInt32)                    -- f32 components by bit image
   | vdatetime (t : Int)
   | vdate (t : Int)
   | vtime (t : Int)
@@ -87,39 +95,61 @@ def stripNul (b : List UInt8) : List UInt8 :=
   | 0 :: rest => rest.reverse
   | _ => b
 
+-- RUST src/redis_type.rs `save_string_nul` [PROVEN] Codec.stripNul_nulTerm
+-- RUST src/redis_type.rs `strip_trailing_nul` [PROVEN] Codec.stripNul_nulTerm
 theorem stripNul_nulTerm (b : List UInt8) : stripNul (nulTerm b) = b := by
   simp [stripNul, nulTerm]
 
+/-- `u32::to_le_bytes`. -/
+def le32 (x : UInt32) : List UInt8 :=
+  [x.toUInt8, (x >>> 8).toUInt8, (x >>> 16).toUInt8, (x >>> 24).toUInt8]
+
+/-- `u32::from_le_bytes` of four bytes. -/
+def ofLE32 (a b c d : UInt8) : UInt32 :=
+  a.toUInt32 ||| (b.toUInt32 <<< 8) ||| (c.toUInt32 <<< 16) ||| (d.toUInt32 <<< 24)
+
+/-- The 4-byte little-endian components of a vector body (a trailing partial chunk is
+dropped; the decoder has already checked the body is exactly `4 * dim` bytes). -/
+def leChunks : List UInt8 → List UInt32
+  | a :: b :: c :: d :: r => ofLE32 a b c d :: leChunks r
+  | _ => []
+
+/-- `MAX_VALUE_NESTING` (value.rs): the deepest array nesting `decode_value` accepts. -/
+def MAX_VALUE_NESTING : Nat := 4096
+
 /-- Encoder: `impl Encode<19> for Value` (value.rs). Each arm writes a tag
 `u` then its payload, exactly as the Rust match does. Point widens f32→f64 with
-`f64::from`; here the bits carrier already stands for the widened image. Vector
-writes one BYTES word: `dim` little-endian then each component — modelled as its
-own length-prefixed list, which is what `read_buffer` gives back. -/
+`f64::from`; here the bits carrier already stands for the widened image. A string is
+tagged `T_INTERN | T_STRING` only when `is_interned`, which is never true of the empty
+string (`string_pool::intern` returns the static empty string unpooled). Vector
+writes one BYTES word: `dim as u32` little-endian then each f32 little-endian. -/
 def Val.encode : Val → Stream
   | .vnull        => [.u siType.T_NULL]
   | .vbool b      => [.u siType.T_BOOL, .s (if b then 1 else 0)]
   | .vint i       => [.u siType.T_INT64, .s i]
   | .vfloat bits  => [.u siType.T_DOUBLE, .d bits]
   | .vstr itn s   =>
-      [.u (if itn then siType.T_INTERN ||| siType.T_STRING else siType.T_STRING),
+      [.u (if itn && !s.isEmpty then siType.T_INTERN ||| siType.T_STRING else siType.T_STRING),
        .bytes (nulTerm s)]
   | .vlist xs     =>
       .u siType.T_ARRAY :: .u (UInt64.ofNat xs.length) :: xs.flatMap Val.encode
   | .vpoint la lo => [.u siType.T_POINT, .d la, .d lo]
   | .vvec xs      =>
-      -- one BYTES word holding dim(4) ++ each component(4); modelled faithfully
-      -- as a u for the dimension then the component bit-images inside a marker.
-      [.u siType.T_VECTOR_F32, .u (UInt64.ofNat xs.length)] ++ xs.map Tok.d
+      -- one BYTES word holding `dim as u32` ++ each component, all little-endian
+      [.u siType.T_VECTOR_F32, .bytes (le32 (UInt32.ofNat xs.length) ++ xs.flatMap le32)]
   | .vdatetime t  => [.u siType.T_DATETIME, .s t]
   | .vdate t      => [.u siType.T_DATE, .s t]
   | .vtime t      => [.u siType.T_TIME, .s t]
   | .vduration t  => [.u siType.T_DURATION, .s t]
 
 /-- Decoder over a token stream, returning the value and the remaining stream.
-Mirrors `impl Decode<19> for Value` (value.rs): read a tag, branch on it,
-consume exactly what the encoder wrote. -/
-partial def Val.decode : Stream → Option (Val × Stream)
+Mirrors `decode_value` (value.rs): `dp` is the number of enclosing arrays, a value inside
+more than `MAX_VALUE_NESTING` of them is refused before its tag is read; otherwise read a tag,
+branch on it, consume exactly what the encoder wrote. An intern-tagged empty string decodes to
+a non-interned one (`intern` leaves `""` unpooled). -/
+partial def Val.decodeD (dp : Nat) : Stream → Option (Val × Stream)
   | .u tag :: rest =>
+      if dp > MAX_VALUE_NESTING then none else
       if tag == siType.T_NULL then some (.vnull, rest)
       else if tag == siType.T_BOOL then
         match rest with | .s v :: r => some (.vbool (v != 0), r) | _ => none
@@ -130,14 +160,15 @@ partial def Val.decode : Stream → Option (Val × Stream)
       else if tag == siType.T_STRING || tag == (siType.T_INTERN ||| siType.T_STRING) then
         match rest with
         | .bytes b :: r =>
-            some (.vstr (tag == (siType.T_INTERN ||| siType.T_STRING)) (stripNul b), r)
+            some (.vstr (tag == (siType.T_INTERN ||| siType.T_STRING) && !(stripNul b).isEmpty)
+              (stripNul b), r)
         | _ => none
       else if tag == siType.T_ARRAY then
         match rest with
         | .u n :: r =>
             let rec go : Nat → Stream → Option (List Val × Stream)
               | 0, s => some ([], s)
-              | k+1, s => match Val.decode s with
+              | k+1, s => match Val.decodeD (dp + 1) s with
                           | some (v, s') => match go k s' with
                                             | some (vs, s'') => some (v :: vs, s'')
                                             | none => none
@@ -150,17 +181,12 @@ partial def Val.decode : Stream → Option (Val × Stream)
         match rest with | .d a :: .d b :: r => some (.vpoint a b, r) | _ => none
       else if tag == siType.T_VECTOR_F32 then
         match rest with
-        | .u n :: r =>
-            let rec goVec : Nat → Stream → Option (List UInt64 × Stream)
-              | 0, s => some ([], s)
-              | k+1, s => match s with
-                          | .d b :: s' => match goVec k s' with
-                                          | some (bs, s'') => some (b :: bs, s'')
-                                          | none => none
-                          | _ => none
-            match goVec n.toNat r with
-            | some (bs, r') => some (.vvec bs, r')
-            | none => none
+        | .bytes (a :: b :: c :: d :: body) :: r =>
+            -- `dim` must fit the bytes present, and the buffer is exactly `4 + 4 * dim` long
+            let dim := (ofLE32 a b c d).toNat
+            if dim > body.length / 4 then none
+            else if body.length != 4 * dim then none
+            else some (.vvec (leChunks body), r)
         | _ => none
       else if tag == siType.T_DATETIME then
         match rest with | .s v :: r => some (.vdatetime v, r) | _ => none
@@ -172,6 +198,9 @@ partial def Val.decode : Stream → Option (Val × Stream)
         match rest with | .s v :: r => some (.vduration v, r) | _ => none
       else none
   | _ => none
+
+/-- `Value::decode`: `decode_value` with no enclosing array. -/
+def Val.decode (s : Stream) : Option (Val × Stream) := Val.decodeD 0 s
 
 /-- The tags are pairwise distinct — the `if/else` chain in `Val.decode` is a
 genuine dispatch, no two arms alias. This is the codec analogue of the comment
@@ -205,7 +234,9 @@ def decOne : Stream → Option (Val × Stream)
       else if tag == siType.T_STRING then
         match rest with | .bytes b :: r => some (.vstr false (stripNul b), r) | _ => none
       else if tag == (siType.T_INTERN ||| siType.T_STRING) then
-        match rest with | .bytes b :: r => some (.vstr true (stripNul b), r) | _ => none
+        match rest with
+        | .bytes b :: r => some (.vstr (!(stripNul b).isEmpty) (stripNul b), r)
+        | _ => none
       else if tag == siType.T_POINT then
         match rest with | .d a :: .d b :: r => some (.vpoint a b, r) | _ => none
       else if tag == siType.T_DATETIME then
@@ -219,10 +250,13 @@ def decOne : Stream → Option (Val × Stream)
       else none
   | _ => none
 
-/-- Is this a scalar (non-container) value? -/
+/-- Is this a scalar (non-container) value a property can hold? An interned string is never
+empty: `string_pool::intern` leaves the empty string unpooled, so `Value::String("")` is
+never `is_interned` and is written `T_STRING`. -/
 def Val.isScalar : Val → Bool
   | .vlist _ => false
   | .vvec _  => false
+  | .vstr true [] => false
   | _        => true
 
 /-- **Scalar roundtrip.** For every scalar value and any trailing stream,
@@ -234,7 +268,12 @@ theorem decOne_encode (v : Val) (r : Stream) (h : v.isScalar = true) :
   | vlist _ => simp [Val.isScalar] at h
   | vvec _  => simp [Val.isScalar] at h
   | vbool b => cases b <;> simp (config := { decide := true }) [Val.encode, decOne]
-  | vstr itn s => cases itn <;> simp (config := { decide := true }) [Val.encode, decOne, stripNul_nulTerm]
+  | vstr itn s =>
+    cases itn
+    · simp (config := { decide := true }) [Val.encode, decOne, stripNul_nulTerm]
+    · cases s with
+      | nil => simp [Val.isScalar] at h
+      | cons x xs => simp (config := { decide := true }) [Val.encode, decOne, stripNul_nulTerm]
   | vnull => simp (config := { decide := true }) [Val.encode, decOne]
   | vint i => simp (config := { decide := true }) [Val.encode, decOne]
   | vfloat b => simp (config := { decide := true }) [Val.encode, decOne]
@@ -284,5 +323,48 @@ def roundtrips (v : Val) : Bool :=
 #guard_msgs in #eval roundtrips (.vlist [])          -- empty list
 /-- info: true -/
 #guard_msgs in #eval roundtrips (.vvec [])           -- empty vector
+
+/-! ## Wire facts about `Value::encode` / `Value::decode`, stated as pins -/
+
+/-- The empty string is never interned (`string_pool::intern` leaves `""` unpooled), so it is
+always written `T_STRING` (2048), whatever the model's flag says. -/
+theorem encode_empty_string_plain :
+    Val.encode (.vstr true []) = [.u 2048, .bytes [0]] ∧
+    Val.encode (.vstr false []) = [.u 2048, .bytes [0]] := by
+  constructor <;> simp (config := { decide := true }) [Val.encode, siType.T_STRING, nulTerm]
+
+/-- An intern-tagged empty string reads back as a plain one. -/
+theorem decOne_intern_empty :
+    decOne [.u 526336, .bytes [0]] = some (.vstr false [], []) := by
+  rfl
+
+/-- A non-empty interned string keeps `T_INTERN | T_STRING` (526336). -/
+theorem encode_interned_string :
+    Val.encode (.vstr true [97]) = [.u 526336, .bytes [97, 0]] := by
+  simp (config := { decide := true }) [Val.encode, siType.T_STRING, siType.T_INTERN, nulTerm]
+
+/-- A vector is one BYTES word: `dim as u32` then each f32, all little-endian
+(`1.0f32` is `0x3F800000`). -/
+theorem encode_vector_one_bytes_word :
+    Val.encode (.vvec [0x3F800000]) = [.u 262144, .bytes [1, 0, 0, 0, 0, 0, 0x80, 0x3F]] := by
+  simp (config := { decide := true }) [Val.encode, siType.T_VECTOR_F32, le32]
+
+/-- Nested arrays `n` deep around a NULL. -/
+def nestedArrays : Nat → Stream
+  | 0 => [.u siType.T_NULL]
+  | n + 1 => .u siType.T_ARRAY :: .u 1 :: nestedArrays n
+
+-- `decode_value` accepts `MAX_VALUE_NESTING` (4096) nested arrays and refuses one more.
+#guard (Val.decode (nestedArrays 4096)).isSome
+#guard (Val.decode (nestedArrays 4097)).isNone
+
+-- A vector buffer must be exactly `4 + 4 * dim` bytes.
+#guard (Val.decode [.u siType.T_VECTOR_F32, .bytes [1, 0, 0, 0, 0, 0, 0x80, 0x3F]]).isSome
+#guard (Val.decode [.u siType.T_VECTOR_F32, .bytes [1, 0, 0, 0, 0, 0, 0x80, 0x3F, 0]]).isNone
+#guard (Val.decode [.u siType.T_VECTOR_F32, .bytes [2, 0, 0, 0, 0, 0, 0x80, 0x3F]]).isNone
+
+-- Vector round trip.
+/-- info: true -/
+#guard_msgs in #eval roundtrips (.vvec [0x3F800000, 0, 0xFFFFFFFF])
 
 end GraphPersist

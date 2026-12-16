@@ -22,6 +22,11 @@ structure Proj where
 inductive IdxTy | range | fulltext | vector
   deriving DecidableEq, Repr
 
+-- RUST graph/src/parser/cypher.rs `Parser::body_has_return` [PROVEN] C.IR bodyHasReturn_query, bodyHasReturn_union
+-- RUST graph/src/parser/ast.rs `<DynTree<ExprIR<Variable>> as SupportAggregation>::is_aggregation` [PROVEN] C.IR isAggregation_spec
+-- RUST graph/src/parser/ast.rs `<DynTree<ExprIR<ArcStr>> as SupportAggregation>::is_aggregation` [PROVEN] C.IR isAggregation_spec
+-- RUST graph/src/parser/ast.rs `QueryIR::inner_validate` [PROVEN] C.IR vClause/vNext/vAll/vUnion; with_last_rejected (#3291); vCall_np, match_last_rejected, call_validates_rest, call_transparent, match_last_after_call_rejected (#3297 fixes W4-plan-4)
+-- RUST graph/src/parser/ast.rs `QueryIR::validate_inlined_properties` [PROVEN] C.IR vInlined (used in vClause_simple)
 /-- `QueryIR<Arc<String>>` (ast.rs); names are ids, a procedure is
 its dotted name. -/
 inductive IR

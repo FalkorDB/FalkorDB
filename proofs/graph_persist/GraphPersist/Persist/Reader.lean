@@ -145,6 +145,8 @@ theorem decV_rt (v : Val) (h : v.isScalar = true) : RT decV v.encode v := by
     first
     | omega
     | rfl
+    | (cases ‹Bool› <;> cases ‹List UInt8› <;>
+         simp (config := { decide := true }) [decV, decOne, owes, payloadTags, Val.isScalar] at h ⊢)
     | (cases ‹Bool› <;> simp (config := { decide := true }) [decV, decOne, owes])
     | simp (config := { decide := true }) [decV, decOne, owes]
 

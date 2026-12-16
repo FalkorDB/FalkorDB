@@ -49,6 +49,7 @@ def pairRows (g : Graph) (isRev : Bool) (r : RowIn) (emit : Bool) (p : Nat × Na
     (if emit then pes g r p else (pes g r p).take 1).map fun e => (pf isRev p, pt isRev p, e)
   else []
 
+-- RUST graph/src/runtime/ops/cond_traverse.rs `CondTraverseOp::process_pairs` [PROVEN] CondTraverse.processPairs/pairRows: mem_processPairs, collapse_sub_emit, collapse_keys_sublist; #2390 removed the inline-attr checks, so the model (attrs absent) is now literal
 def processPairs (g : Graph) (ps : List (Nat × Nat)) (isRev : Bool) (r : RowIn)
     (emit : Bool) : List (Nat × Nat × Nat) :=
   ps.flatMap (pairRows g isRev r emit)
@@ -70,12 +71,14 @@ theorem mem_pairRows {g : Graph} {isRev emit : Bool} {r : RowIn} {p : Nat × Nat
     · rintro ⟨e, he, rfl⟩; exact ⟨e, he, rfl⟩
   · simp [hc]
 
+-- RUST graph/src/runtime/ops/cond_traverse.rs `CondTraverseOp::expand_row` [PROVEN] CondTraverse.expandRow: emit_directed_iff, emit_bidir_iff, collapse_directed_iff, collapse_directed_keys_nodup; bidir_collapse_duplicates_pair (bug); BidirDedup.* for the dedup block; endpoint reads fed by an Aggregate row: SlotFeed.inputRow, scoped_inputRow (assumes ScopedRow, which the Aggregate row meets since #3579: aggRow_scoped); #3372 (stale pre-projection slot read as bound destination) fixed by #3579: fixed3579_slot_reuse, fixed3579_split_product; state.union dispatch (:963-990): UnionGlue.expandRowDispatch_spec, expandRow_eq_expandRowP
 /-- `expand_row` (untransposed): forward scan, plus the reverse scan over
 non-loop pairs for an undirected pattern. -/
 def expandRow (g : Graph) (bidir emit : Bool) (r : RowIn) : List (Nat × Nat × Nat) :=
   processPairs g (pairs g) false r emit ++
     (if bidir then processPairs g ((pairs g).filter fun p => p.1 != p.2) true r emit else [])
 
+-- RUST graph/src/runtime/ops/expand_into.rs `ExpandIntoOp::expand_row` [PROVEN] CondTraverse.expandInto: mem_expandInto_emit; expandInto_bidir_collapse_two_rows (bug); #2390: no edge-attr filter, collapse iff !emit_relationship (planner sets emit for an edge predicate: planner_build E.firstRel_edge_pred); relationship mode with Pending deletes: EIP.expandIntoP (= expandInto when nothing pending, expandIntoP_empty), property LiveExpandInto proved for main (#3463 endpoint check :158-160): EIP.expandIntoP_live, expandIntoP_not_delRel; pre-#3463 counterexamples removed in bbee75955; the last revision that has them is 17ccc5412; relationship mode only: the synthetic_label branch (:162-173) reads committed labels only and is NOT modelled (no valid-Cypher route to pending labels; listed in README "What the model does not cover")
 /-- `ExpandIntoOp::expand_row`: both endpoints bound. -/
 def expandInto (g : Graph) (bidir emit : Bool) (src dst : Nat) (used : List Nat) :
     List Nat :=
@@ -359,6 +362,7 @@ theorem chain_nodup {mxm : Mat → Mat → Mat} (h : MxmSpec mxm) :
   | [A], F, _ => by simp only [chain]; exact h.nodup F A
   | A :: B :: As, F, _ => chain_nodup h (B :: As) (mxm F A) (by simp)
 
+-- RUST graph/src/runtime/ops/cond_traverse.rs `CondTraverseOp::expand_batch` [PROVEN] CondTraverse.batched_eq_collapse, fused_chain_semantics, chain_nodup (under MxmSpec); endpoint reads fed by an Aggregate row: SlotFeed.inputRow, scoped_inputRow (assumes ScopedRow, which the Aggregate row meets since #3579: aggRow_scoped); #3372 (stale pre-projection slot read as bound destination) fixed by #3579: fixed3579_slot_reuse, fixed3579_split_product; matrix selection incl. the Union arm (:615-650, chain hops :658-680): UnionGlue.pickMatrix_spec; the F*A product it feeds: UnionGlue.deltaInto_eff (no longer only an MxmSpec assumption)
 /-- **Batched path = per-row collapse.** For any `mxm` meeting the GraphBLAS
 spec, row `i` of `F·A` (F seeded with `(i, src_i)`) holds `d` exactly when the
 per-row collapsed expansion of `src_i` yields a row for `(src_i, d)`; and the

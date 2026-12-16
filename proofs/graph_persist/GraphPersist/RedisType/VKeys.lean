@@ -52,6 +52,7 @@ def vkNames (holds : Nm → Gr → Bool) (layout : Gr → List (List Entry)) (vn
   if holds g gr ∧ 2 ≤ (layout gr).length then [(g, (List.range ((layout gr).length - 1)).map fun i => vname g (i + 1))]
   else []
 
+-- RUST src/redis_type.rs `create_virtual_keys` [PROVEN] RedisType.createVKeys: save_main, save_vkey, createdKeys_spec; names Uuid.vkeyName_inj/vkeyName_ne (OpenKey/SetValue = effects, key_holds_graph = input); vkeys typed graphmeta (vkeyType, #3161)
 /-- `create_virtual_keys`: `vkey_state.clear()`, then each registered graph in turn. -/
 def createVKeys (holds : Nm → Gr → Bool) (layout : Gr → List (List Entry)) (vname : Nm → Nat → Nm)
     (registry : List (Nm × Gr)) : VS Nm :=
@@ -68,6 +69,7 @@ inductive SaveOut (Nm Gr : Type) where
   /-- `rdb_save_graph(rdb, graph, key_name)`: the key's own value, whole -/
   | whole (key : Nm)
 
+-- RUST src/redis_type.rs `save_key_slice` [PROVEN] RedisType.saveKeySlice: save_main, save_vkey, save_single, metaSave_of_slice (VKEY_STATE/GRAPH_REGISTRY lookups are the modelled maps; rdb_save_graph_key = Persist encoder)
 /-- `save_key_slice` (:210, #3161): the slice `create_virtual_keys` assigned `key`,
 if this save assigned it one and its graph is still registered (`false` = `none`). -/
 def saveKeySlice (vs : VS Nm) (reg : Nm → Option Gr) (key : Nm) : Option (SaveOut Nm Gr) :=
@@ -78,11 +80,13 @@ def saveKeySlice (vs : VS Nm) (reg : Nm → Option Gr) (key : Nm) : Option (Save
     | none => none
   | none => none
 
+-- RUST src/redis_type.rs `graph_rdb_save` [PROVEN] RedisType.rdbSave (= saveKeySlice.getD whole): save_main, save_vkey (slice i, key_count K), save_single
 /-- `graph_rdb_save` (:177): the key's slice if it has one, else the whole graph. `reg` is
 `GRAPH_REGISTRY.get`. -/
 def rdbSave (vs : VS Nm) (reg : Nm → Option Gr) (key : Nm) : SaveOut Nm Gr :=
   (saveKeySlice vs reg key).getD (.whole key)
 
+-- RUST src/redis_type.rs `graphmeta_rdb_save` [PROVEN] RedisType.metaSave (= saveKeySlice, #3161): metaSave_of_slice, metaSave_rdbSave, metaSave_stale
 /-- `graphmeta_rdb_save` (:881, #3161): a virtual key — typed `graphmeta` since #3161, as C
 types its own — encodes its slice; a graphmeta key this save did not create writes
 nothing (`none`). -/
@@ -294,6 +298,7 @@ theorem save_single (holds : Nm → Gr → Bool) (layout : Gr → List (List Ent
 
 /-! ## End of save: delete what was created -/
 
+-- RUST src/redis_type.rs `delete_virtual_keys` [PROVEN] RedisType.deleteVKeys: deleteVKeys_spec, createdKeys_spec
 /-- `delete_virtual_keys` (:530): `delete_key` each recorded name, then clear the state. -/
 def deleteVKeys (vs : VS Nm) : List Nm × VS Nm := (vs.gv.flatMap Prod.snd, ⟨[], []⟩)
 
@@ -334,6 +339,7 @@ inductive Reply (Nm : Type) where
   | short                                        -- an array of length < 2
   | page (last : Bool) (keys : List (Option Nm)) -- `last` = the new cursor is "0"; `none` = non-UTF-8 name
 
+-- RUST src/redis_type.rs `scan_keys_by_type` [PROVEN] RedisType.scanKeys: scanKeys_spec, scanKeys_stops (RedisModule_Call replies are inputs)
 /-- `scan_keys_by_type` (:642) over the successive replies. -/
 def scanKeys : List (Reply Nm) → List Nm
   | [] => []
@@ -353,9 +359,11 @@ theorem scanKeys_stops (r : Reply Nm) (rest : List (Reply Nm)) (h : r = .null �
     scanKeys (r :: rest) = [] := by
   rcases h with rfl | rfl | rfl <;> rfl
 
+-- RUST src/redis_type.rs `delete_stale_graphmeta_keys` [PROVEN] RedisType.deleteStaleGraphmeta: scanKeys_spec
 /-- `delete_stale_graphmeta_keys` (:591): delete every key the type scan returns. -/
 def deleteStaleGraphmeta (replies : List (Reply Nm)) : List Nm := scanKeys replies
 
+-- RUST src/redis_type.rs `delete_stale_virtual_keys` [PROVEN] RedisType.deleteStaleVirtual: deleteStaleVirtual_spec; Persist.multi_meta (meta keys = exactly the virtual keys)
 /-- `delete_stale_virtual_keys` (:625): the graphmeta sweep, then `mem::take(meta_keys)`
 deleted one by one; `meta_keys` is left empty. -/
 def deleteStaleVirtual (replies : List (Reply Nm)) (metaKeys : List Nm) : List Nm × List Nm :=

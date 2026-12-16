@@ -36,6 +36,7 @@ def vRun : List String → List (String × JVal) → Except String (List String)
     | .error e => .error e
     | .ok ns => vRun ns t
 
+-- RUST graph/src/udf/js_globals.rs `setup_graph_global` [PROVEN] UdfGlobals.graphGlobal: graph_global_in_both, validate_runtime_same_graph (#3079; property install AXIOMATISED QuickJS)
 /-- Globals installed by `setup_graph_global` (:163-197). -/
 def graphGlobal : List String :=
   ["graph.traverse", "graph.getNodeById", "graph.iterateNodes", "graph.iterateEdges"]
@@ -71,6 +72,7 @@ theorem vRun_nodup : ∀ (calls : List (String × JVal)) (names out : List Strin
           rw [List.nodup_append]; exact ⟨h, by simp, by intro a ha b hb; simp at hb; subst hb; intro e; subst e; exact hn ha⟩
       · cases hns
 
+-- RUST graph/src/udf/js_globals.rs `setup_validate_globals` [PROVEN] UdfGlobals.validate_names_nodup, vRegister_rejects, validate_runtime_same_globals (#3079: also calls setup_graph_global) (the eval-ed JS register body; global install AXIOMATISED)
 /-- **Validation returns the registered names, without duplicates, in order.** -/
 theorem validate_names_nodup (calls : List (String × JVal)) (out : List String)
     (h : vRun [] calls = .ok out) : out.Nodup := vRun_nodup calls [] out (by simp) h
@@ -138,6 +140,7 @@ theorem rRun_keys (lib : String) (hl : lib ≠ "") :
         · cases hr
       · right; exact ⟨n', by simp [hn'], he⟩
 
+-- RUST graph/src/udf/js_globals.rs `setup_runtime_globals` [PROVEN] UdfGlobals.runtime_keys_eq_qualified, empty_lib_name_mismatch (BUG), validate_runtime_same_globals
 /-- **Runtime keys are the qualified names** for a library with a non-empty
 name: every key the JS registry ends up with is `lib.name` for a registered
 `name` (plus pre-existing keys). -/
@@ -161,6 +164,7 @@ def collectFuncs (obj : List (String × JVal)) : Except String (List (String × 
     | .fn _, .error e => .error e
     | _, _ => .error ("Expected a function for '" ++ kv.1 ++ "', got non-function value")) (.ok [])
 
+-- RUST graph/src/udf/js_globals.rs `collect_runtime_funcs` [PROVEN] UdfGlobals.collectFuncs_ok
 theorem collectFuncs_ok (obj : List (String × JVal)) (out : List (String × Nat))
     (h : collectFuncs obj = .ok out) : out.map (·.1) = obj.map (·.1) := by
   induction obj generalizing out with
@@ -173,6 +177,7 @@ theorem collectFuncs_ok (obj : List (String × JVal)) (out : List (String × Nat
     · intro h; cases h
     · intro h; cases h
 
+-- RUST graph/src/udf/js_globals.rs `collect_validate_names` [PROVEN] UdfGlobals.collectNames_ok
 theorem collectNames_ok (names : List String) : collectNames (names.map .str) = .ok names := by
   induction names with
   | nil => rfl
@@ -190,6 +195,7 @@ def logString : JVal → String
   | .other (some j) => j
   | .other none => "[object]"
 
+-- RUST graph/src/udf/js_globals.rs `js_value_to_log_string` [PROVEN] UdfGlobals.logString_spec
 theorem logString_spec : logString .null = "null" ∧ logString .undef = "undefined" ∧
     logString (.bool true) = "true" ∧ logString (.str "x") = "x" ∧ logString (.other none) = "[object]" := by
   decide

@@ -8,57 +8,19 @@ for *any* indexer behaviour.
 
 | here | there (graph.rs) |
 | --- | --- |
-| `populateStart`   | `populate_index`  |
-| `dropBg`          | `drop_index_bg`  (`Indexer::remove_if_empty`, #3856) |
 | `createIndex`     | `create_index`  / `create_index_sync`  |
 | `syncDocs`        | `populate_indexes_sync`  (one label/type) |
 | `commitDocs`      | `commit_index_kind`  (via `commit_index` , `commit_index_locked` ) |
 | `commitEdgeDocs`  | `commit_edge_index_locked`  (via `commit_edge_index` ) |
 | `commitIndexDocs` | `commit_index_docs`  (native apply, then `commit_index`/`commit_edge_index` per non-empty kind) |
-| `dropIndex`, `noSuchIndexMsg` | `drop_index`  (message :4160-4177) |
-| `indexInfo`       | `index_info`  |
+| `dropIndex`, `noSuchIndexMsg` | `drop_index`  (the `no such index` message) |
+| `indexInfo`       | `index_info`  (each info through `add_native_build`, #3751) |
 | `memEstimate`, `labelPass` | `memory_usage_report`  sampling arithmetic and seen-dedup |
 | `encodeOp`        | `encode_payload`  dispatch |
 | `getPlan`         | `get_plan`  cache decision |
 -/
 namespace GQ
 variable {V : Type}
-
-/-- `populate_index`: no snapshot → nothing; else batch 0 at the default cursor. -/
-def populateStart (snap : Option Nat) : Option (Nat × Nat × Option Nat × Option Nat) :=
-  snap.map (fun _ => (0, 0, none, none))
-theorem populateStart_spec (t : Nat) : populateStart (some t) = some (0, 0, none, none) ∧
-    populateStart none = none := ⟨rfl, rfl⟩
-
-/-- `drop_index_bg` (under the indexer lock): `remove_if_empty` drops the
-label's entry only while it has no fields (#3856). The indexer map is
-`(label, index_count)` pairs. -/
-def dropBg (idx : List (String × Nat)) (l : String) : List (String × Nat) :=
-  idx.filter (fun e => !(e.1 == l && e.2 == 0))
-
-/-- **PROVEN**: no fieldless entry for the label is left. -/
-theorem dropBg_spec (idx : List (String × Nat)) (l : String) :
-    ∀ e ∈ dropBg idx l, e.1 = l → e.2 ≠ 0 := by
-  intro e he h1 h2; simp [dropBg, h1, h2] at he
-
-/-- **PROVEN**: on the drop path with no racing `CREATE INDEX` (`drop_index`
-reported `remaining = 0`), the label leaves the indexer's map. -/
-theorem dropBg_after_drop (idx : List (String × Nat)) (l : String)
-    (h : ∀ n, (l, n) ∈ idx → n = 0) : l ∉ (dropBg idx l).map (·.1) := by
-  simp only [dropBg, List.mem_map, List.mem_filter, not_exists, not_and]
-  rintro ⟨l', n⟩ ⟨hm, hb⟩ rfl
-  simp [h n hm] at hb
-
-/-- **PROVEN** (#3856): an entry a `CREATE INDEX` re-filled before the
-background drop ran is kept. -/
-theorem dropBg_keeps_filled (idx : List (String × Nat)) (l : String) (n : Nat)
-    (hm : (l, n) ∈ idx) (hn : n ≠ 0) : (l, n) ∈ dropBg idx l := by
-  simp [dropBg, hm, hn]
-
-/-- **PROVEN**: other labels are untouched. -/
-theorem dropBg_other (idx : List (String × Nat)) (l l' : String) (n : Nat) (hl : l' ≠ l) :
-    (l', n) ∈ dropBg idx l ↔ (l', n) ∈ idx := by
-  simp [dropBg, hl]
 
 /-- `create_index` / `create_index_sync`: register the label (or type),
 ask the indexer (`res`), then on success register the attribute names.
@@ -112,6 +74,8 @@ theorem getLabelMatMut_attrs (chunk : Nat) (hc : 0 < chunk) (g : G V) (s : Strin
   · rw [resize_attrs]; exact h1
   · exact h1
 
+-- RUST graph/src/graph/graph.rs `Graph::create_index` [PROVEN] Index.createIndex_node_spec (Rust also calls graph_writes::create_index for the native column: proofs/native_index)
+-- RUST graph/src/graph/graph.rs `Graph::create_index_sync` [PROVEN] Index.createIndex_node_spec (same state effect, no spawn) (also falkordb_index.create_unpopulated: proofs/native_index)
 /-- The label is registered whether or not the indexer accepts the index
 (Rust replies `Labels added: 1` to `CREATE INDEX` on a new label; C does not). -/
 theorem createIndex_node_spec (chunk : Nat) (hc : 0 < chunk) (g : G V) (label : String)
@@ -138,6 +102,7 @@ attribute, holding exactly the present fields. -/
 def syncDocs (ents : List Nat) (attrs : List Nat) (present : Nat → Nat → Bool) : List (Nat × List Nat) :=
   ents.filterMap (fun n => let fs := attrs.filter (present n); if fs = [] then none else some (n, fs))
 
+-- RUST graph/src/graph/graph.rs `Graph::populate_indexes_sync` [PROVEN] Index.syncDocs_mem (RediSearch gets redisearch_fields(snapshot.fields) = native_index's redisearchFields; the native columns are built by graph_writes::populate: proofs/native_index)
 theorem syncDocs_mem (ents attrs : List Nat) (present : Nat → Nat → Bool) (n : Nat) (hn : n ∈ ents)
     (hnd : ents.Nodup) :
     (∃ fs, (n, fs) ∈ syncDocs ents attrs present) ↔ ∃ a ∈ attrs, present n a = true := by
@@ -163,9 +128,12 @@ def commitDocs (adds : List (Nat × List Nat)) (rems : List (Nat × List Nat)) (
           (nm, ids.map (fun id => (id, (fields nm).filterMap (fun k => (val id k).map (k, ·)))))),
         rems.map (fun (slot, ids) => ((names[slot]?).getD "", ids)))
 
+-- RUST graph/src/graph/graph.rs `Graph::commit_index` [PROVEN] Index.commitDocs_noop, commitDocs_every_id (takes lock, = commit_index_kind)
+-- RUST graph/src/graph/graph.rs `Graph::commit_index_kind` [PROVEN] Index.commitDocs_noop, commitDocs_every_id
 theorem commitDocs_noop (names : List String) (fields : String → List Nat) (val : Nat → Nat → Option Nat) :
     commitDocs [] [] names fields val = none := rfl
 
+-- RUST graph/src/graph/graph.rs `Graph::commit_index_locked` [PROVEN] Index.commitDocs_every_id
 theorem commitDocs_every_id (adds rems : List (Nat × List Nat)) (names : List String)
     (fields : String → List Nat) (val : Nat → Nat → Option Nat) (r : _)
     (h : commitDocs adds rems names fields val = some r) (slot id : Nat) (ids : List Nat)
@@ -177,9 +145,10 @@ theorem commitDocs_every_id (adds rems : List (Nat × List Nat)) (names : List S
   · cases h
     exact ⟨_, _, List.mem_map.2 ⟨_, hs, rfl⟩, _, List.mem_map.2 ⟨id, hi, rfl⟩⟩
 
+-- RUST graph/src/graph/graph.rs `Graph::commit_index_docs` [PROVEN] Index.commitIndexDocs: commitIndexDocs_skip, commitIndexDocs_native_first, commitIndexDocs_empty (apply_index_writes = native index, proofs/index_layer; commit_index/commit_edge_index = commitDocs/commitEdgeDocs)
 /-- `commit_index_docs` (graph.rs): first `apply_index_writes` (the native index's
-staged `docs.native`, a no-op without `index-falkordb`; its semantics belong to
-proofs/index_layer), then the RediSearch node documents iff `node_adds`/`node_removes` is
+staged `docs.native`; its semantics belong to
+proofs/native_index), then the RediSearch node documents iff `node_adds`/`node_removes` is
 non-empty, then the edge documents iff `edge_adds`/`edge_removes` is non-empty. The ops
 are the calls made, in order. -/
 def commitIndexDocs (nodeAddsEmpty nodeRemsEmpty edgeAddsEmpty edgeRemsEmpty : Bool) : List String :=
@@ -206,6 +175,7 @@ found by scanning the type's tensor; ids no longer in the tensor are skipped. -/
 def commitEdgeDocs (tn : Ten) (ids : List Nat) : List (Nat × Nat × Nat) :=
   ids.filterMap (fun id => (tn.find? (·.2.2 == id)).map (fun x => (x.1, x.2.1, id)))
 
+-- RUST graph/src/graph/graph.rs `Graph::commit_edge_index` [PROVEN] Index.commitEdgeDocs_mem (takes lock)
 theorem commitEdgeDocs_mem (tn : Ten) (ids : List Nat) (s d e : Nat) (hnd : (tn.map (·.2.2)).Nodup) :
     (s, d, e) ∈ commitEdgeDocs tn ids ↔ e ∈ ids ∧ (s, d, e) ∈ tn := by
   simp only [commitEdgeDocs, List.mem_filterMap, Option.map_eq_some_iff]
@@ -235,17 +205,22 @@ def noSuchIndexMsg (label : String) (attrs : List String) : String :=
   "Unable to drop index on :" ++ label ++ a ++ ": no such index."
 
 /-- `drop_index`: empty attrs expand to the index type's fields; a UNIQUE
-constraint over any of them blocks the drop; otherwise the indexer decides. -/
+constraint over any of them blocks the drop; otherwise the indexer decides.
+`res` is the indexer's answer (#3680: `Indexer::drop_index` returns a `Result`,
+propagated by `?`; `.ok d` is the number of fields dropped, 0 when none / no index). -/
 def dropIndex (dependsOn : String → Bool) (fieldsOfType : List String) (label : String)
-    (attrs : List String) (dropped : Nat) : Except String Nat :=
+    (attrs : List String) (res : Except String Nat) : Except String Nat :=
   let eff := if attrs = [] then fieldsOfType else attrs
   if eff.any dependsOn then .error "Index supports constraint"
-  else if dropped > 0 then .ok dropped else .error (noSuchIndexMsg label attrs)
+  else match res with
+    | .error e => .error e
+    | .ok dropped => if dropped > 0 then .ok dropped else .error (noSuchIndexMsg label attrs)
 
+-- RUST graph/src/graph/graph.rs `Graph::drop_index` [PROVEN] Index.dropIndex_protects, Index.dropIndex_none_noattr, Index.dropIndex_indexer, Constraints.drop_blocked (the native column is dropped by falkordb_index.drop_index after the indexer confirmed the drop: proofs/native_index)
 theorem dropIndex_protects (dependsOn : String → Bool) (fieldsOfType : List String) (label : String)
-    (attrs : List String) (dropped : Nat)
+    (attrs : List String) (res : Except String Nat)
     (a : String) (ha : a ∈ (if attrs = [] then fieldsOfType else attrs)) (hd : dependsOn a = true) :
-    dropIndex dependsOn fieldsOfType label attrs dropped = .error "Index supports constraint" := by
+    dropIndex dependsOn fieldsOfType label attrs res = .error "Index supports constraint" := by
   unfold dropIndex
   rw [ite_eq_left (List.any_eq_true.2 ⟨a, ha, hd⟩)]
 
@@ -253,24 +228,28 @@ theorem dropIndex_protects (dependsOn : String → Bool) (fieldsOfType : List St
 reports `Unable to drop index on :L: no such index.` when no attribute was named, as C. -/
 theorem dropIndex_none_noattr (dependsOn : String → Bool) (fieldsOfType : List String)
     (label : String) (h : fieldsOfType.any dependsOn = false) :
-    dropIndex dependsOn fieldsOfType label [] 0 =
+    dropIndex dependsOn fieldsOfType label [] (.ok 0) =
       .error ("Unable to drop index on :" ++ label ++ ": no such index.") := by
   simp [dropIndex, h, noSuchIndexMsg]
+
+/-- #3680: an indexer error (rebuilding the remaining fields failed) is the reply; a
+positive count is returned as is. -/
+theorem dropIndex_indexer (dependsOn : String → Bool) (fieldsOfType : List String) (label : String)
+    (attrs : List String) (h : (if attrs = [] then fieldsOfType else attrs).any dependsOn = false) :
+    (∀ e, dropIndex dependsOn fieldsOfType label attrs (.error e) = .error e) ∧
+    (∀ d, 0 < d → dropIndex dependsOn fieldsOfType label attrs (.ok d) = .ok d) := by
+  refine ⟨fun e => ?_, fun d hd => ?_⟩
+  · unfold dropIndex; simp only at h ⊢; rw [if_neg (by simp [h])]
+  · unfold dropIndex; simp only at h ⊢; rw [if_neg (by simp [h])]; simp [hd]
 
 /-- With attributes named, the message lists them all: `:L(a, b)`. -/
 example : noSuchIndexMsg "L" ["a", "b"] = "Unable to drop index on :L(a, b): no such index." := by
   decide +kernel
 
-/-- `index_info`: node infos tagged `NODE`, then edge infos tagged `RELATIONSHIP`. -/
-def indexInfo {I} (nodeInfos edgeInfos : List I) : List (String × I) :=
-  nodeInfos.map ("NODE", ·) ++ edgeInfos.map ("RELATIONSHIP", ·)
-theorem indexInfo_length {I} (a b : List I) : (indexInfo a b).length = a.length + b.length := by
-  simp [indexInfo]
+/-! ## `add_native_build` / `native_build_total` (#3585; unconditional since #3751)
 
-/-! ## `add_native_build` / `native_build_total` (`index-falkordb` only, #3585)
-
-Both are `#[cfg(feature = "index-falkordb")]` and run only from `index_info`: under the feature a
-label with a `Building` native Range column reports that build's progress. The column's own state
+Both run only from `index_info`: a label with a `Building` native Range column reports that build's
+progress. The column's own state
 is `FalkorDbIndex::building_read` (proofs/native_index), taken here as the per-attribute answer
 `Option Nat` (`none` = not a `Building` column). -/
 
@@ -281,6 +260,7 @@ structure BuildInfo where
   progress : Nat
   total : Nat
 
+-- RUST graph/src/graph/graph.rs `Graph::native_build_total` [PROVEN] Index.nativeBuildTotal (nvals of the label matrix / edge_count of the tensor, 0 when absent): addNativeBuild_pending, addNativeBuild_progress_le
 /-- `native_build_total` (graph.rs): the label's `nvals` / the type's `edge_count`; a name
 without a matrix counts 0. -/
 def nativeBuildTotal (g : G V) (isNode : Bool) (label : String) : Nat :=
@@ -298,6 +278,7 @@ def nbStep (acc : Option (Int × Nat)) (a : Bool × Option Nat) : Option (Int ×
 
 def nbFold (attrs : List (Bool × Option Nat)) : Option (Int × Nat) := attrs.foldl nbStep none
 
+-- RUST graph/src/graph/graph.rs `Graph::add_native_build` [PROVEN] Index.addNativeBuild (#3585, unconditional since #3751): addNativeBuild_none, addNativeBuild_pending, addNativeBuild_progress_le, addNativeBuild_progress_min, nbFold_cols; building_read is proofs/native_index
 /-- `add_native_build` (graph.rs). -/
 def addNativeBuild (g : G V) (isNode : Bool) (label : String) (attrs : List (Bool × Option Nat))
     (info : BuildInfo) : BuildInfo :=
@@ -387,6 +368,46 @@ theorem addNativeBuild_progress_min (g : G V) (isNode : Bool) (label : String)
     simp [hp]
     omega
 
+/-- What `index_info` takes from one indexer entry: the label (or type), each field's
+`(is a Range field, FalkorDbIndex::building_read)`, and the `IndexInfo` fields the native pass touches. -/
+structure InfoIn where
+  label : String
+  attrs : List (Bool × Option Nat)
+  info : BuildInfo
+
+-- RUST graph/src/graph/graph.rs `Graph::index_info` [PROVEN] Index.indexInfo (each info through add_native_build, unconditional since #3751): indexInfo_length, indexInfo_spec, indexInfo_progress_le; per info Index.addNativeBuild_none / _pending / _progress_le
+/-- `index_info`: node infos tagged `NODE`, then edge infos tagged `RELATIONSHIP`, each passed through
+`add_native_build` with its own label/type (`EntityType::Node` / `Relationship`). -/
+def indexInfo (g : G V) (nodeInfos edgeInfos : List InfoIn) : List (String × BuildInfo) :=
+  nodeInfos.map (fun i => ("NODE", addNativeBuild g true i.label i.attrs i.info)) ++
+  edgeInfos.map (fun i => ("RELATIONSHIP", addNativeBuild g false i.label i.attrs i.info))
+
+theorem indexInfo_length (g : G V) (a b : List InfoIn) : (indexInfo g a b).length = a.length + b.length := by
+  simp [indexInfo]
+
+/-- **`indexInfo_spec`**: every reported entry is a node (resp. relationship) info passed through
+`add_native_build`, tagged by entity type; one entry per input, nodes first. -/
+theorem indexInfo_spec (g : G V) (a b : List InfoIn) (t : String) (r : BuildInfo) :
+    (t, r) ∈ indexInfo g a b ↔
+      (t = "NODE" ∧ ∃ i ∈ a, r = addNativeBuild g true i.label i.attrs i.info) ∨
+      (t = "RELATIONSHIP" ∧ ∃ i ∈ b, r = addNativeBuild g false i.label i.attrs i.info) := by
+  simp only [indexInfo, List.mem_append, List.mem_map, Prod.mk.injEq]
+  constructor
+  · rintro (⟨i, hi, h1, h2⟩ | ⟨i, hi, h1, h2⟩)
+    · exact .inl ⟨h1.symm, i, hi, h2.symm⟩
+    · exact .inr ⟨h1.symm, i, hi, h2.symm⟩
+  · rintro (⟨h1, i, hi, h2⟩ | ⟨h1, i, hi, h2⟩)
+    · exact .inl ⟨i, hi, h1.symm, h2.symm⟩
+    · exact .inr ⟨i, hi, h1.symm, h2.symm⟩
+
+/-- A reported node entry whose label has a building Range column shows at most the label's entities as
+progress (`m/n` with `m ≤ n`), whatever else the other fields do. -/
+theorem indexInfo_progress_le (g : G V) (a b : List InfoIn) (r : BuildInfo) (i : InfoIn) (hi : i ∈ a)
+    (hr : r = addNativeBuild g true i.label i.attrs i.info) (h : 0 < nbCount i.attrs) :
+    ("NODE", r) ∈ indexInfo g a b ∧ r.progress ≤ nativeBuildTotal g true i.label :=
+  ⟨(indexInfo_spec g a b "NODE" r).2 (.inl ⟨rfl, i, hi, hr⟩),
+   hr ▸ addNativeBuild_progress_le g true i.label i.attrs i.info h⟩
+
 /-! ## `memory_usage_report` -/
 
 /-- `(sampled_mem * count / sampled_count)`, 0 when nothing was sampled. -/
@@ -404,6 +425,7 @@ def labelPass : List (List Nat) → List Nat → List Nat × List Nat
     let r := labelPass rest (seen ++ fresh)
     (fresh.length :: r.1, r.2)
 
+-- RUST graph/src/graph/graph.rs `Graph::memory_usage_report` [PROVEN] Index.labelPass_total, memEstimate_exact, unlabeled_le (indices_sz = RediSearch estimate + the native columns, an opaque summand)
 /-- Every labeled node is counted under exactly one label: the counts sum to
 the number of distinct labeled nodes (`total_labeled`). -/
 theorem labelPass_total : ∀ (ls : List (List Nat)) (seen : List Nat),
@@ -436,6 +458,7 @@ def encodeOp (g : G V) : EState → String × Nat
   | .lblsMatrix => ("node_labels", 0)
   | .other => ("", 0)
 
+-- RUST graph/src/graph/graph.rs `Graph::encode_payload` [PROVEN] Index.encodeOp_nodes
 theorem encodeOp_nodes (g : G V) (h : g.nodeCount ≠ 0) : (encodeOp g .nodes).2 + 1 = nodeBound g :=
   maxNodeId_lt g h
 
@@ -448,6 +471,7 @@ def getPlan (cache : List (String × Nat)) (q : String) (udf udfAfter : Nat) : B
   if (q, udf) ∈ cache then (true, cache)
   else (false, if udfAfter = udf then (q, udf) :: cache.filter (·.1 != q) else cache)
 
+-- RUST graph/src/graph/graph.rs `Graph::get_plan` [PROVEN] Index.getPlan_hit, getPlan_stale, getPlan_then_hit (parser/planner abstract)
 theorem getPlan_hit (cache : List (String × Nat)) (q : String) (u u' : Nat) (h : (q, u) ∈ cache) :
     getPlan cache q u u' = (true, cache) := by simp [getPlan, h]
 
@@ -460,6 +484,7 @@ theorem getPlan_then_hit (cache : List (String × Nat)) (q : String) (u : Nat) :
 
 /-- `is_synced`: conjunction over every matrix and tensor. -/
 def isSynced (flags : List Bool) : Bool := flags.all id
+-- RUST graph/src/graph/graph.rs `Graph::is_synced` [PROVEN] Index.isSynced_iff
 theorem isSynced_iff (flags : List Bool) : isSynced flags = true ↔ ∀ b ∈ flags, b = true := by
   simp [isSynced]
 

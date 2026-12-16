@@ -63,6 +63,7 @@ def loopPass : Op → Bool
 
 def isApply : Op → Bool | .apply => true | _ => false
 
+-- RUST graph/src/planner/mod.rs `Planner::is_saturated_apply` [PROVEN] saturated (Stitch.lean), used in walkFirst/walkLoop; rustStitch_eq_nestStitch; Misc.satChain_get
 /-- `is_saturated_apply` (mod.rs). -/
 def saturated : Plan → Bool
   | .node .apply (_ :: _ :: _) => true
@@ -108,6 +109,7 @@ def satChain : Plan → Path
   | .node .apply (c :: _ :: _) => 0 :: satChain c
   | _ => []
 
+-- RUST graph/src/planner/mod.rs `Planner::descend_one_clause_expr_chain` [PROVEN] descendOne; descendOne_valid
 /-- `descend_one_clause_expr_chain` (mod.rs). -/
 def descendOne : Plan → Path
   | .node op (c :: cs) =>
@@ -116,6 +118,7 @@ def descendOne : Plan → Path
     | none => []
   | .node _ [] => []
 
+-- RUST graph/src/planner/mod.rs `Planner::descend_clause_expr_applies` [PROVEN] descendClause; descendClause_valid, stitch theorems
 /-- `descend_clause_expr_applies` (mod.rs), with fuel = plan depth. -/
 def descendClause : Nat → Plan → Path
   | 0, _ => []
@@ -145,6 +148,7 @@ def slotLoop := slotWith walkLoop
 
 /-! ## `needs_apply_wrapping` and `add_argument_to_leaves` -/
 
+-- RUST graph/src/planner/mod.rs `Planner::needs_apply_wrapping` [PROVEN] needsApplyWrapping; cp_stitch_shape, cp_stitch_loses_correlation (bug 2; PR #3100 also wraps when the CP reads its variables)
 /-- mod.rs. -/
 def needsApplyWrapping : Plan → Bool
   | .node (.scan _) _ | .node (.hop _ _) _ | .node .cartesian _ | .node .argument _
@@ -188,6 +192,7 @@ def stitchLoop : Plan → Path → List Plan → Plan
       | none => idx'
     stitchLoop res' idx'' rest
 
+-- RUST graph/src/planner/mod.rs `Planner::plan_query` [PROVEN] rustStitch/stitchLoop; stitchLoop_eq_nest, rustStitch_eq_nestStitch, query_correct, merge_path_last_misplaced (bug 1; PR #3101 adds PathBuilder to the walk); PathBind: Plan.argIsLeaf refuted when an unwrapped Argument receives the previous clauses (argument_fill_ignores_input, expandInto_fill_ignores_input; bug2744_bound_path_unfed_argument, bug2725_call_then_bound_path_loses_var); #2981 a disjoint MATCH after a MATCH joins as a CartesianProduct branch (Stitch.wrapDisjoint/joinAsCartesianBranch): disjoint_match_cp, disjoint_match_where_cp, disjoint_match_sound, joinAsCartesianBranch_reads
 /-- `plan_query` minus the `Commit` wrapper and `ensure_apply_has_input`:
 `plans` in clause order. -/
 def rustStitch (plans : List Plan) : Plan :=
@@ -542,12 +547,14 @@ def branchWalk : Plan → Path
         || (isApply op && !cs.isEmpty) then 0 :: branchWalk c else []
   | .node _ [] => []
 
+-- RUST graph/src/planner/mod.rs `Planner::joins_components` [PROVEN] Stitch.joinsComponents: PathBind.planMatchArm_joined_wrapped, planMatchArm_disjoint, planMatchArm_path_unwrapped
 /-- `joins_components`. -/
 def joinsComponents (p : Plan) : Bool :=
   match p.get (branchWalk p) with
   | some (.node .cartesian _) => true
   | _ => false
 
+-- RUST graph/src/planner/mod.rs `Planner::join_as_cartesian_branch` [PROVEN] Stitch.joinAsCartesianBranch/branchWalk: Match.disjoint_match_cp, disjoint_match_where_cp, disjoint_match_sound, joinAsCartesianBranch_reads
 /-- `join_as_cartesian_branch`: `push_parent(CartesianProduct)` at the end of the walk,
 unless that subtree reads a bound variable (`rb`). -/
 def joinAsCartesianBranch (rb : Plan → Bool) (p : Plan) : Plan :=

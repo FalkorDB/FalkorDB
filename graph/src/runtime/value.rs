@@ -22,8 +22,6 @@
 //! - Different types have a defined ordering for sorting
 //! - Nodes/Relationships compare by their IDs
 
-#![allow(clippy::cast_precision_loss)]
-
 use arcstr::ArcStr;
 use json_escape::escape_str;
 use std::{
@@ -41,7 +39,9 @@ use thin_vec::{ThinVec, thin_vec};
 use crate::{
     graph::{
         graph::{LabelId, NodeId, RelationshipId},
-        graphblas::serialization::{Decode, Encode, Reader, Writer, si_type},
+        graphblas::serialization::{
+            Decode, Encode, Reader, Writer, check_count_fits, decode_capacity, si_type,
+        },
     },
     runtime::{
         functions::{
@@ -1713,7 +1713,6 @@ impl Value {
 }
 
 impl DisplayJson for Value {
-    #[allow(clippy::too_many_lines)]
     fn fmt_json(
         &self,
         f: &mut fmt::Formatter<'_>,
@@ -2232,7 +2231,12 @@ fn decode_value(
         }
         si_type::T_ARRAY => {
             let len = r.read_unsigned()?;
-            let mut items = ThinVec::with_capacity(len as usize);
+            // Every element is at least its 8-byte type id: a count the payload cannot hold is
+            // refused before it reserves anything. The reservation is capped all the same, on
+            // every reader: a list's first element can be another list, and each level would
+            // otherwise reserve against the same bytes left, up to MAX_VALUE_NESTING times.
+            check_count_fits(r, "array", len, 8)?;
+            let mut items = ThinVec::with_capacity(decode_capacity(len));
             for _ in 0..len {
                 items.push(decode_value(r, depth + 1)?);
             }
@@ -2252,6 +2256,11 @@ fn decode_value(
                 return Err("vector buffer too short".into());
             }
             let dim = u32::from_le_bytes(bytes[0..4].try_into().unwrap()) as usize;
+            // dim comes from the buffer itself, so check it against the
+            // bytes that are actually there before reserving for it
+            if dim > (bytes.len() - 4) / 4 {
+                return Err(format!("vector dim {dim} exceeds its buffer"));
+            }
             let mut v = ThinVec::with_capacity(dim);
             for i in 0..dim {
                 let off = 4 + i * 4;
@@ -2259,6 +2268,14 @@ fn decode_value(
                     return Err("vector data truncated".into());
                 }
                 v.push(f32::from_le_bytes(bytes[off..off + 4].try_into().unwrap()));
+            }
+            // Both writers emit exactly `4 + 4 * dim` bytes, so a longer buffer
+            // is corrupt: `dim` floats would silently restore a truncated vector.
+            if bytes.len() != 4 + 4 * dim {
+                return Err(format!(
+                    "vector dim {dim} does not match its {}-byte buffer",
+                    bytes.len()
+                ));
             }
             Ok(Value::VecF32(Arc::new(v)))
         }
@@ -2847,6 +2864,49 @@ mod nesting_tests {
                 other => Err(format!("tape: expected buffer, got {other:?}")),
             }
         }
+    }
+
+    /// A [`Tape`] read as a `GRAPH.RESTORE` payload that says `.1` bytes are left.
+    struct Claims(Tape, usize);
+
+    impl Reader for Claims {
+        fn read_unsigned(&mut self) -> Result<u64, String> {
+            self.0.read_unsigned()
+        }
+        fn read_signed(&mut self) -> Result<i64, String> {
+            self.0.read_signed()
+        }
+        fn read_double(&mut self) -> Result<f64, String> {
+            self.0.read_double()
+        }
+        fn read_buffer(&mut self) -> Result<Vec<u8>, String> {
+            self.0.read_buffer()
+        }
+        fn remaining(&self) -> Option<usize> {
+            Some(self.1)
+        }
+    }
+
+    /// A list's count is held to the bytes left, and its reservation is capped all the same: in a
+    /// nested payload every level sees almost the same bytes left, so a count each level passes
+    /// on its own would add up to many times the payload. Reserved as it stands, the count here
+    /// would panic in `ThinVec::with_capacity`.
+    #[test]
+    fn a_list_reserves_no_more_than_the_cap_whatever_the_bytes_left() {
+        let mut t = Tape::default();
+        t.write_unsigned(si_type::T_ARRAY);
+        t.write_unsigned(1 << 60); // elements, and none follow
+        let err = Value::decode(&mut Claims(t, usize::MAX)).unwrap_err();
+        assert!(err.starts_with("tape: expected unsigned"), "{err}");
+
+        let mut t = Tape::default();
+        t.write_unsigned(si_type::T_ARRAY);
+        t.write_unsigned(3);
+        let err = Value::decode(&mut Claims(t, 16)).unwrap_err();
+        assert_eq!(
+            err,
+            "array count 3 exceeds the 16 bytes left in the payload"
+        );
     }
 
     /// `[[...[1]...]]` with `depth` lists, built without recursion.

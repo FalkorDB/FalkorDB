@@ -23,8 +23,11 @@ structure Utf8 where
 
 variable (U : Utf8)
 
+-- RUST src/serializers/mod.rs `<Header as Encode<19>>::encode::null_terminated` [PROVEN] Serial.nullTerm: strip_nullTerm
+-- RUST src/serializers/mod.rs `null_terminated` [PROVEN] Serial.nullTerm: strip_nullTerm
 def nullTerm (s : Bytes) : Bytes := s ++ [0]
 
+-- RUST src/serializers/mod.rs `strip_null_terminator` [PROVEN] Serial.strip: strip_nullTerm, strip_noterm
 def strip (b : Bytes) : Bytes :=
   if b.getLast? = some 0 then U.lossy b.dropLast else U.lossy b
 
@@ -104,10 +107,12 @@ structure Header where
 
 def b2u (b : Bool) : Nat := if b then 1 else 0
 
+-- RUST src/serializers/mod.rs `<Header as Encode<19>>::encode` [PROVEN] Serial.encH: decH_encH
 def encH (h : Header) : List W :=
   [.buf (nullTerm h.name), .u h.nc, .u h.ec, .u h.dnc, .u h.dec, .u h.lc, .u h.rc]
     ++ (h.multiEdge.map fun b => [W.u (b2u b)]).flatten ++ [.u h.kc]
 
+-- RUST src/serializers/mod.rs `<Header as Decode<19>>::decode` [PROVEN] Serial.decH: decH_encH, decH_flag_nonzero; #4120 vec_for_entries (capacity_to_reserve + try_reserve) refuses only a count the bytes left cannot hold at 8 bytes an entry (value_math vecForEntries_none_iff/vecForEntries_admits, arrGuard_sound), which the reads would fail on anyway: encoded schemas still pass
 def decH : Dec Header :=
   Dec.bind rdB fun nb =>
   Dec.bind rdU fun nc => Dec.bind rdU fun ec => Dec.bind rdU fun dnc =>
@@ -129,6 +134,7 @@ theorem decH_encH (h : Header) (hv : U.valid h.name) (hme : h.multiEdge.length =
   rw [hm]
   simp [pure', strip_nullTerm U name hv]
 
+-- RUST src/serializers/mod.rs `Header::from_graph` [PROVEN] Serial.fromGraph: fromGraph_inv (flag count = rc)
 /-- `Header::from_graph`: the flags come from the same tensor list as the count. -/
 def fromGraph (name : Bytes) (nc ec dnc dec lc : Nat) (multi : List Bool) (kc : Nat) : Header :=
   ⟨name, nc, ec, dnc, dec, lc, multi.length, multi, kc⟩
@@ -148,7 +154,9 @@ structure VKS (V G : Type) where
   vkeyMap : List (Bytes × V)
   graphVkeys : List (Bytes × G)
 
+-- RUST src/serializers/mod.rs `VirtualKeyState::new` [PROVEN] Serial.VKS.new: VKS.clear_eq_new
 def VKS.new {V G} : VKS V G := ⟨[], []⟩
+-- RUST src/serializers/mod.rs `VirtualKeyState::clear` [PROVEN] Serial.VKS.clear: VKS.clear_eq_new
 def VKS.clear {V G} (_ : VKS V G) : VKS V G := ⟨[], []⟩
 theorem VKS.clear_eq_new {V G} (s : VKS V G) : s.clear = VKS.new := rfl
 
@@ -158,7 +166,9 @@ structure DS (P H F : Type) where
   finalized : List (Bytes × F)
   metaKeys : List Bytes
 
+-- RUST src/serializers/mod.rs `DecodeState::new` [PROVEN] Serial.DS.new: DS.new_empty
 def DS.new {P H F} : DS P H F := ⟨[], [], [], []⟩
+-- RUST src/serializers/mod.rs `DecodeState::clear` [PROVEN] Serial.DS.clear: DS.clear_eq_new
 def DS.clear {P H F} (_ : DS P H F) : DS P H F := ⟨[], [], [], []⟩
 theorem DS.clear_eq_new {P H F} (s : DS P H F) : s.clear = DS.new := rfl
 theorem DS.new_empty {P H F} : (DS.new : DS P H F).metaKeys = [] ∧ (DS.new : DS P H F).pending = [] :=

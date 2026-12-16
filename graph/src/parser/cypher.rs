@@ -573,7 +573,6 @@ impl<'a> Parser<'a> {
         Ok(result)
     }
 
-    #[allow(clippy::too_many_lines)]
     #[allow(clippy::cognitive_complexity)]
     fn parse_index_ops(&mut self) -> Result<Option<RawQueryIR>, String> {
         if optional_match_token!(self.lexer => Create) {
@@ -1920,7 +1919,6 @@ impl<'a> Parser<'a> {
         ))
     }
 
-    #[allow(clippy::too_many_lines)]
     fn parse_primary_expr(
         &mut self,
         allow_pattern_predicate: bool,
@@ -2172,7 +2170,6 @@ impl<'a> Parser<'a> {
         Ok(res)
     }
 
-    #[allow(clippy::too_many_lines)]
     #[allow(clippy::cognitive_complexity)]
     fn parse_expr_inner(
         &mut self,
@@ -2557,6 +2554,21 @@ impl<'a> Parser<'a> {
                         )
                     {
                         let res = tree!(ExprIR::Constant(Value::Int(i64::MIN)));
+                        parse_expr_return!(self, stack, res, 1);
+                        continue;
+                    } else if matches!(res.root().data(), ExprIR::Negate)
+                        && let ExprIR::Constant(Value::Int(_) | Value::Float(_)) =
+                            res.root().child(0).data()
+                    {
+                        // A negative literal is a constant, not a `Negate` to
+                        // evaluate on every row: `x = -1` must compare against
+                        // a constant for the same fast paths `x = 1` takes.
+                        let folded = match res.root().child(0).data() {
+                            ExprIR::Constant(Value::Int(i)) => Value::Int(-i),
+                            ExprIR::Constant(Value::Float(f)) => Value::Float(-f),
+                            _ => unreachable!("guarded above"),
+                        };
+                        let res = tree!(ExprIR::Constant(folded));
                         parse_expr_return!(self, stack, res, 1);
                         continue;
                     } else if matches!(res.root().data(), ExprIR::Constant(Value::Int(i64::MIN))) {
@@ -3076,7 +3088,6 @@ impl<'a> Parser<'a> {
         Ok(types)
     }
 
-    #[allow(clippy::too_many_lines)]
     fn parse_relationship_pattern(
         &mut self,
         src: Arc<QueryNode<ArcStr, ArcStr>>,

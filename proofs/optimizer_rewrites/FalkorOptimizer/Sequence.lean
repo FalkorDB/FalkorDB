@@ -38,6 +38,8 @@ def passes : List Pass :=
    .reduceVarLenPath, .utilizeIndex, .utilizeNodeById, .reorderLabels, .fuseOptionalTraverse,
    .reduceBoundEdge]
 
+-- RUST graph/src/planner/optimizer/mod.rs `optimize` [PROVEN] Sequence.passes_order (exact order, reduce_var_len_path twice; #3889 adds replace_cartesian_with_index_seek: passes_index_seek_before_hash_join), applyAll_sound (each pass preserves R => optimize does), optimize_nested/optimize_plain
+-- RUST graph/src/planner/optimizer/mod.rs `Optimizer::run` [PROVEN] Sequence.passes_order, passes_index_seek_before_hash_join (the pass calls moved here from optimize, same order, #3468), optimize_sound
 theorem passes_order :
     passes.length = 16 ∧ passes.count .reduceVarLenPath = 2 ∧
     passes.head? = some .reduceCount ∧ passes.getLast? = some .reduceBoundEdge ∧
@@ -58,6 +60,7 @@ inductive OPlan (P : Type)
 
 variable {P : Type} (run : Pass → P → P)
 
+-- RUST graph/src/planner/optimizer/mod.rs `Optimizer::new` [PROVEN] Sequence.applyAll: the plan the passes run on (a clone of optimize's input); the shared BFS traverser only fixes walk order, which the models abstract (#3468)
 def applyAll (p : P) : P := passes.foldl (fun p ps => run ps p) p
 
 def optimize : OPlan P → OPlan P
@@ -107,6 +110,7 @@ decreasing_by
   · simp_wf; omega
   · simp_wf; have := List.sizeOf_lt_of_mem ‹_ ∈ cs›; right; omega
 
+-- RUST graph/src/planner/optimizer/replace_cartesian_with_hash_join.rs `Optimizer::rebuild_with_hash_joins` [PROVEN] Sequence.rebuildHJ_id (copy when nothing fires), rebuildHJ_sound (congruence + sound local rewrite vhj_correct), rebuildHJ_fires (no Argument guard since #3930; correlated sub-plans rely on the per-origin join, ops_apply VhjSep.vhjPO_sepT)
 /-- With no applicable rewrite the pass is a plain copy. -/
 theorem rebuildHJ_id (rw : T D → Option (T D)) (h : ∀ t, rw t = none) : ∀ fuel t, rebuildHJ rw fuel t = t
   | 0, t => by rw [rebuildHJ]
@@ -159,6 +163,7 @@ accepts (a `Filter` whose child 0 is a `CartesianProduct`). -/
 def gateHJ (foc : T D → Bool) (tj : T D → Option (T D)) (t : T D) : Option (T D) :=
   if foc t then tj t else none
 
+-- RUST graph/src/planner/optimizer/replace_cartesian_with_hash_join.rs `has_filter_over_cartesian` [PROVEN] Sequence.hasFOC: rebuildHJ_noFOC (false => rebuild_with_hash_joins is a plain copy), replaceHJ_eq
 /-- `has_filter_over_cartesian`: some node of the subtree, the root included, is `foc`. -/
 def hasFOC (foc : T D → Bool) : T D → Bool
   | .node d cs => foc (.node d cs) || cs.attach.any fun ⟨c, _⟩ => hasFOC foc c
@@ -238,6 +243,7 @@ def rebuildCP (isTarget : T D → Bool) (onTarget : T D → T D) : T D → T D
 termination_by t => sizeOf t
 decreasing_by simp_wf; have := List.sizeOf_lt_of_mem ‹_ ∈ cs›; omega
 
+-- RUST graph/src/planner/optimizer/push_filters_down.rs `rebuild_with_cp_split::rebuild_node` [PROVEN] Sequence.rebuildCP_off (copy off target), rebuildCP_on, splitCP_perm (CP children permuted, none lost)
 theorem rebuildCP_off (isTarget : T D → Bool) (onTarget : T D → T D) (h : ∀ t, isTarget t = false) :
     ∀ t, rebuildCP isTarget onTarget t = t
   | .node d cs => by
@@ -270,6 +276,7 @@ def findVlt : Shape → Option (List Tr × Nat × List Nat)
   | .tr t c => (findVlt c).map fun (ts, e, ef) => (t :: ts, e, ef)
   | .other => none
 
+-- RUST graph/src/planner/optimizer/absorb_edge_filters_into_vlt.rs `find_descendant_vlt` [PROVEN] Sequence.findVlt_spec (Filter -> (PathBuilder|Filter)* -> VLT single-child chain)
 theorem findVlt_spec (s : Shape) (ts : List Tr) (e : Nat) (ef : List Nat) (h : findVlt s = some (ts, e, ef)) :
     s = ts.foldr .tr (.vlt e ef) := by
   induction s generalizing ts with
@@ -341,6 +348,7 @@ theorem keepAll_split (h : Per edges pe holds addPath vars) (e : Nat) (cs : List
       simp only [List.filter_cons, he, Bool.false_eq_true, ↓reduceIte, Bool.not_false, List.all_cons, ih]
       cases holds c r <;> simp
 
+-- RUST graph/src/planner/optimizer/absorb_edge_filters_into_vlt.rs `Optimizer::absorb_edge_filters_into_vlt` [PROVEN] Sequence.absorb_correct (per-edge reading, C-parity, through PathBuilder/Filter), keepAll_split, absorbSplit_none; #3335 rebuilds the filter with ExprIR::and_of: AndOf.flat_passes (same Filter verdict, errors included), flat_eval
 /-- **Absorption is exact.** `Filter(cs) → chain → VLT(e, ef)` keeps the same
 rows as `Filter(rest) → chain → VLT(e, ef ++ edgeOnly)`. -/
 theorem absorb_correct (h : Per edges pe holds addPath vars) (ts : List Tr) (e : Nat) (ef cs : List Nat)

@@ -35,10 +35,13 @@ variable (K : Kernels F32 F64)
 def checked (k : List F32 → List F32 → F64) (a b : List F32) : Option F64 :=
   if a.length ≠ b.length then none else some (k a b)
 
+-- RUST graph/src/runtime/vec_distance.rs `euclidean` [PROVEN] VecDistance euclidean: euclidean_spec (sqrt . l2sq), mismatch (simsimd len check modelled; C kernel = Kernels parameter)
 /-- `euclidean` (:30): `f32::sqeuclidean(a, b).map(f64::sqrt)`. -/
 def euclidean (a b : List F32) : Option F64 := (checked K.l2sq a b).map K.sqrt
+-- RUST graph/src/runtime/vec_distance.rs `cosine` [PROVEN] VecDistance cosine: cosine_spec, mismatch
 /-- `cosine` (:40): `f32::cosine(a, b)`. -/
 def cosine (a b : List F32) : Option F64 := checked K.cos a b
+-- RUST graph/src/runtime/vec_distance.rs `inner_product` [PROVEN] VecDistance innerProduct: innerProduct_spec (-dot), mismatch
 /-- `inner_product` (:49): `f32::dot(a, b).map(|d| -d)`. -/
 def innerProduct (a b : List F32) : Option F64 := (checked K.dot a b).map K.neg
 

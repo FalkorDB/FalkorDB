@@ -17,6 +17,7 @@ Rust code by proof; re-extract them when a function is added.
 -/
 namespace FalkorExprSemantics.FnRegistry
 
+-- RUST graph/src/runtime/functions/mod.rs `init_functions` [PROVEN] FnRegistry.rustNames (re-extracted at 256ab4d3f: 134 names, identical to the sources): covers_all_but_prev, #2724 bug2724_prev_missing; registration soundness: proofs/value_math Registry.registerAll_ok, initFunctions_once
 /-- Names registered by `init_functions` (lowercase). -/
 def rustNames : List String := [
   "abs", "acos", "add", "algo.betweenness", "algo.bfs", "algo.harmoniccentrality",

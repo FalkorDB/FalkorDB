@@ -19,14 +19,14 @@ is_extra = False
 
 def setup_module(module):
     global is_extra
-    from conftest import pytest_config
-
-    is_extra = "extra" in pytest_config.getoption("-m")
-    common.start_redis(moduleEnvs=["IMPORT_FOLDER", "data/"])
+    is_extra = "extra" in common.pytest_config.getoption("-m")
+    # The Docker backend mounts the import folder only if it already exists.
+    os.makedirs("data", exist_ok=True)
+    common.start_server(moduleEnvs=["IMPORT_FOLDER", "data/"])
 
 
 def teardown_module(module):
-    common.shutdown_redis()
+    common.shutdown_server()
 
 
 def setup_function(function):

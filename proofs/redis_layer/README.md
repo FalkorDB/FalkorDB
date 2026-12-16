@@ -68,7 +68,8 @@ A header that names a property twice (`p,q,p`) still gives each record one entry
 Yes:
 
 - `writeAll_flatten`: buffered writes equal the concatenation of the logical writes for every buffer size, so the flush points are invisible;
-- `roundtrip`: anything written reads back exactly, for any chunk source that honours the load contract. `rdb_roundtrip` (RDB string buffers), `pipe_roundtrip` (`GRAPH.COPY`) and `vec_roundtrip` (`GRAPH.RESTORE`) are instances. `i64` and the f64/f32 bit patterns are exact;
+- `roundtrip`: anything written reads back exactly, for any chunk source that honours the load contract. `rdb_roundtrip` (RDB string buffers), `pipe_roundtrip` (`GRAPH.COPY`) and `vec_roundtrip` (`GRAPH.RESTORE`) are instances. `i64` and the f64 bit patterns are exact;
+- `stream_roundtrip`, `isTagged_vecWrite`, `stream_cut_vecWrite_err` (`StreamReader.lean`, #4120): `GRAPH.RESTORE` also reads C's untagged stream payload, every payload a Rust master writes still goes to the tagged reader, and a cut Rust payload is an error on either reader;
 - `decH_encH`, `decSchema_encSchema`: the graph header and schema blocks round-trip, the schema up to an explicit normal form (`normSchema`). An index field named `range:x` keeps its name (`field_name_kept`).
 
 `graph_persist` uses the header and schema results as hypotheses.
@@ -92,6 +93,7 @@ Yes:
 | `decH_encH`, `decSchema_encSchema` | Graph header and schema blocks round-trip | `Serial.lean`, `SerialProof.lean` |
 | `hashInput_total`, `truncate_total`, `prefix_longest` | The slow log never panics, and keeps the longest prefix of at most 2048 bytes that ends on a character boundary | `SlowLog.lean` |
 | `checkFork_spec`, `current_kept`, `executeWrite_first`, `admit_bounded` | Write sessions: a check succeeds only on a fork of the current version, a `Current` one is never refused as stale; a stale attempt is invisible; the queue never exceeds `MAX_QUEUED_QUERIES` | `QuerySession.lean`, `GraphCore.lean` |
+| `upgradeC_shared`, `becomeConcurrent_spec`, `publishConcurrent_order`, `conc_reply_only_after_commit`, `conc_stale_silent`, `publishConcurrent_rs`, `conc_rs_reruns` | Concurrent writers (#4133): with `shared` the escalation is the old one; a write on a graph with no Fulltext/Vector index may stay on its read lock, taking no lock, and publishes by dropping it before the GIL; it replies only after committing, and a stale publish is invisible and re-run, as is one that finds a Fulltext/Vector index at its publish (`NeedsWriteLock`) | `QuerySession.lean`, `GraphCore.lean` |
 | `sync_unserved_silent`, `freed_stream_stripped`, `stripAll_covers`, `iterSteps_delete_before_write` | Telemetry is node-local (#3844): replicated or AOF-replayed queries are not logged, no stream reaches a snapshot, freed streams are deleted before any write | `GraphCore.lean`, `TelemetryFreed.lean`, `TelemetryLoop.lean` |
 | `query_accounting`, `other_thread_invisible` | Per-query memory accounting counts exactly the query's own allocations, on its own thread | `Allocator.lean` |
 
@@ -105,13 +107,11 @@ Yes:
 
 ## Bugs found
 
-All confirmed live against C (`repro_live.py` in this folder, and the scripts named in [`../FINDINGS.md`](../FINDINGS.md)), except row 5, which is a model result only (Lean-only, not confirmed live: `repro_live.py` has no 65,536-entry RDB case).
+All confirmed live against C (`repro_live.py` in this folder, and the scripts named in [`../FINDINGS.md`](../FINDINGS.md)).
 
 | # | Theorem (counterexample) | What it means | Status |
 |---|---|---|---|
-| 5 | `slot_len_truncates` | `Slot.len = n as u16`: 65,536 properties on one entity vanish | **Open**, model-only. Reachable from a malformed RDB: `AttributeStore::decode_with_count` (`attribute_store.rs`) reads the per-entity attribute count from the stream with no bound below 65,536, does not deduplicate ids, and passes the whole vector to `set_span`, whose `n as u16` wraps the stored length. Not reachable from `GRAPH.BULK` (deduplicated, `Bulk.lean`) |
 | 10 | `leading_space_divergence` | `CACHE_SIZE " 10"` and `GRAPH.CONFIG SET RESULTSET_SIZE " 5"` succeed on C and are refused by Rust | **Open** (confirmed live, not filed) |
-| 11 | `from_slice_past_end` | Any truncated `GRAPH.RESTORE` payload calls `RedisModule_LoadStringBuffer(NULL)`; a cut at a record boundary SIGSEGVs. C crashes too | **Open** (#2537; external PR #3167) |
 | 13 | none | `CREATE (a:A) DELETE a` reports no node stats in the verbose format (minor) | **Open**, not filed |
 | 14 | `bug2782_same_name_other_db_aborts`, `bug2782_invariant_broken` (`MultiDb.lean`) | `GRAPH_REGISTRY` is keyed by name only, so creating `shared` in db1 displaces db0's `shared`; the next write to db0's graph aborts ("graph was deleted or replaced…"; debug build: assert). Property `KeyspaceRegistered` / `WritesSucceed` | **Open** (#2782) |
 | 15 | `bug2653_nonutf8_key_mangled` (`KeyName.lean`) | A non-UTF-8 graph key is replicated and signalled under its `from_utf8_lossy` form: `\xc3(bin` → `\xef\xbf\xbd(bin`, so the replica writes a different key. Property `ReplicatedKeyIsStored` (C: `c_ok`) | **Open** (#2653) |
@@ -150,24 +150,24 @@ C-side bugs seen along the way: C crashes on some malformed bulk tokens, and cou
 | `Allocator.lean` | `allocator.rs`: per-thread allocation counters |
 | `Banner.lean` | `banner/mod.rs`: the startup banner's style choice from the environment, its rendering, and the bounded line-at-a-time write |
 | `repro_live.py` | Live Rust-vs-C repros for the divergences above |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 All `.lean` files except the root are under `RedisLayer/`. The project has no Lake dependencies.
 
 ## Coverage
 
-`COVERAGE.tsv` has 297 rows across `src/`. The biggest files are `buffered_io.rs` (55), `graph_core.rs` (46), `telemetry.rs` (36), `query_session.rs` (24) and `bulk_insert.rs` (22).
+The project has 305 coverage rows across `src/`. The biggest files are `buffered_io.rs` (55), `graph_core.rs` (46), `telemetry.rs` (36), `query_session.rs` (33) and `bulk_insert.rs` (22).
 
 | Bucket | Rows |
 |---|---|
-| PROVEN | 253 |
-| CONDITIONAL | 1 |
-| AXIOMATISED | 34 |
-| NOT COVERED | 9 |
+| PROVEN | 266 |
+| CONDITIONAL | 0 |
+| AXIOMATISED | 39 |
+| NOT COVERED | 0 |
 
 - **AXIOMATISED:** wrappers around the Redis module API (`RedisModule_*`), libc (`pipe`, `fork`, `_exit`, `waitpid`, `pthread_atfork`), the OS clock and file-descriptor I/O (including the banner's terminal I/O in `banner/mod.rs`). Most are in `graph_core.rs` (15).
-- **CONDITIONAL:** `QuerySession::check_fork`; its reason column names the hypothesis.
-- **NOT COVERED:** `sync_deepbind_environ` (`src/module_init.rs`, Linux-only, bound to ld.so and libc); `RedisBuildHost::publish` and `RedisBuildHost::warn` (`src/graph_core.rs`, the online index build, not modelled yet); and the six functions of `src/divergence_guard.rs`. Those six rows' reason column says "covered by proofs/replication narrative", but `replication` now models them line by line in `Guard.lean` and lists them as PROVEN; `bash proofs/coverage.sh` counts each function once, in its best bucket.
+- **Banner (#3973, #4074):** `graph_init` prints the logo before anything can fail (`ModuleInit.graphInit_banner_first`); `write_bounded` waits for the output queue before each line, so the terminal is not touched after the last line (`Banner.wb_last_is_write`, `wb_failed_wait_no_write`).
+- **`on_shutdown`:** the index builder is stopped unconditionally since the `index-falkordb` feature gate was removed (`ModuleInit.onShutdown`, one parameter: whether every builder worker exited).
 
 ## What the model does not cover
 
@@ -189,7 +189,7 @@ venv/bin/python proofs/redis_layer/repro_live.py   # live Rust-vs-C repros (Rust
 
 **When you change anything under `src/` (other than `redis_type.rs` and `divergence_guard.rs`):**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model to match.
 3. Re-run the build.
 

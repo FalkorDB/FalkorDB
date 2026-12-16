@@ -122,12 +122,14 @@ def algoSs {α : Type} (run : Nat × List (String × Val) → Except String α) 
   | .error e => .error e
   | .ok c => run c
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `register_sp_paths::algo_sp_paths` [PROVEN] PathDispatch.algoSp_spec
 theorem algoSp_spec {α : Type} (run : Nat × Nat × List (String × Val) → Except String α)
     (args : List Val) :
     (∀ e, parseSp args = .error e → algoSp run args = .error e) ∧
     (∀ c, parseSp args = .ok c → algoSp run args = run c) := by
   constructor <;> intro x h <;> simp [algoSp, h]
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `register_ss_paths::algo_ss_paths` [PROVEN] PathDispatch.algoSs_spec
 theorem algoSs_spec {α : Type} (run : Nat × List (String × Val) → Except String α) (args : List Val) :
     (∀ e, parseSs args = .error e → algoSs run args = .error e) ∧
     (∀ c, parseSs args = .ok c → algoSs run args = run c) := by

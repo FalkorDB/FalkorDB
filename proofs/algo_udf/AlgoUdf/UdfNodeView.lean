@@ -81,9 +81,11 @@ theorem RT.not_differs (r : RT) (id : Nat) (h : r.differs id = false) :
     cases hh : r.p.added id <;> simp_all [RT.differs, Pending.has]
   simp [RT.labels, RT.attrs, overlayLabels, overlayAttrs, hd, hs, hr, ha]
 
+-- RUST graph/src/udf/js_classes.rs `set_node_labels` [PROVEN] UdfNodeView.setNodeLabels, jsNode_eq_helpers, jsNode_labels (QuickJS array/object set AXIOMATISED)
 /-- `set_node_labels` (js_classes.rs): the `labels` array. -/
 def setNodeLabels (o : Obj) (ls : List String) : Obj := set o "labels" (.arr (ls.map .str))
 
+-- RUST graph/src/udf/js_classes.rs `set_node_attrs` [PROVEN] UdfNodeView.setNodeAttrs, jsNode_eq_helpers (UdfClasses.attrLoop: reserved keys not copied; QuickJS object set AXIOMATISED)
 /-- `set_node_attrs` (js_classes.rs): attributes copied onto the node (unless reserved)
 and collected in `attributes`. -/
 def setNodeAttrs (o : Obj) (attrs : List (String × JV)) : Obj :=

@@ -15,26 +15,33 @@ structure Rd where
   buf : Bytes
   pos : Nat
 
+-- RUST graph/src/effects/reader.rs `Reader::new` [PROVEN] Cursor.Rd.new: Rd.new_wf, Rd.new_rest
 /-- `Reader::new` (`reader.rs`). -/
 def Rd.new (buf : Bytes) : Rd := ⟨buf, 0⟩
+-- RUST graph/src/effects/reader.rs `Reader::remaining` [PROVEN] Cursor.Rd.remaining: Rd.remaining_eq
 /-- `Reader::remaining`. -/
 def Rd.remaining (r : Rd) : Nat := r.buf.length - r.pos
+-- RUST graph/src/effects/reader.rs `Reader::is_empty` [PROVEN] Cursor.Rd.isEmpty: Rd.isEmpty_iff
 /-- `Reader::is_empty`. -/
 def Rd.isEmpty (r : Rd) : Bool := r.remaining == 0
+-- RUST graph/src/effects/reader.rs `Reader::rest` [PROVEN] Cursor.Rd.rest: Rd.take_refines, Rd.new_rest
 /-- `Reader::rest`: `&self.buf[self.pos..]`. -/
 def Rd.rest (r : Rd) : Bytes := r.buf.drop r.pos
 
+-- RUST graph/src/effects/reader.rs `Reader::take` [PROVEN] take: take_append', take_consumes, take_noPanic
 /-- `Reader::take`. The slice `buf[pos..pos+n]` is reached only after
 `remaining() >= n`, so it cannot panic. -/
 def Rd.take (r : Rd) (n : Nat) : Except DErr (Bytes × Rd) :=
   if r.remaining < n then .error (.eof n r.remaining)
   else .ok ((r.buf.drop r.pos).take n, { r with pos := r.pos + n })
 
+-- RUST graph/src/effects/reader.rs `Reader::guard_count` [PROVEN] guardCount: guardCount_bound, guardCount_noPanic, guardCount_consumes
 /-- `Reader::guard_count` (a `const fn`): `count.saturating_mul(min as u64) > remaining as u64`. -/
 def Rd.guardCount (r : Rd) (count minEach : Nat) : Except DErr Nat :=
   let need := min (count * minEach) (2 ^ 64 - 1)
   if need > r.remaining then .error (.implausible count r.remaining) else .ok count
 
+-- RUST graph/src/effects/reader.rs `Reader::take_array` [PROVEN] Cursor.Rd.takeArray = take: Rd.take_refines, Rd.bits_refines
 /-- `take_array::<N>`: `copy_from_slice(take(N)?)`. -/
 def Rd.takeArray (r : Rd) (n : Nat) : Except DErr (Bytes × Rd) := r.take n
 
@@ -47,6 +54,7 @@ def Rd.bits (r : Rd) (k : Nat) : Except DErr (BitVec (8 * k) × Rd) :=
   | .ok (a, r') => .ok (BitVec.ofNat (8 * k) (unle a), r')
 def Rd.i64 (r : Rd) := r.bits 8
 def Rd.f32 (r : Rd) := r.bits 4
+-- RUST graph/src/effects/reader.rs `Reader::f64` [PROVEN] Cursor.Rd.f64 (bit transmute): Rd.bits_refines
 def Rd.f64 (r : Rd) := r.bits 8
 
 /-- `chunks_exact(W)` over a buffer of `n * W` bytes. -/
@@ -54,6 +62,7 @@ def chunks (k : Nat) : Nat → Bytes → List Bytes
   | 0, _ => []
   | n + 1, bs => bs.take k :: chunks k n (bs.drop k)
 
+-- RUST graph/src/effects/reader.rs `Reader::take_n` [PROVEN] Cursor.Rd.takeN (one slice + chunks_exact): Rd.takeN_refines (= per-element reads), readN_take_chunks
 /-- `Reader::take_n`: guard, take `n*W` in one go, then split it into `W`-byte chunks (`as_chunks::<W>().0.iter()`: the slice is exactly `n*W` long, so no remainder). -/
 def Rd.takeN {α} (r : Rd) (k count : Nat) (fromLe : Bytes → α) : Except DErr (List α × Rd) :=
   match r.guardCount count k with
@@ -177,15 +186,22 @@ def vecWrite : EffectWrite Bytes where
   written w := w.length
   reserve w _ := w
 
+-- RUST graph/src/effects/writer.rs `EffectWrite::schema_id` [PROVEN] Cursor.schemaId: schemaId_roundtrip
 /-- `EffectWrite::schema_id` (`writer.rs`): `bytes(v.to_le_bytes())`. -/
 def schemaId {W} (E : EffectWrite W) (w : W) (v : Nat) : W := E.bytes w (w32 v)
 
+-- RUST graph/src/effects/writer.rs `EffectWrite::bytes` [PROVEN] Cursor.EffectWrite.bytes (trait method; impls Vec/EffectsBuffer): vec_bytes, eb_is_vec
+-- RUST graph/src/effects/writer.rs `<Vec<u8> as EffectWrite>::bytes` [PROVEN] Cursor.vecWrite.bytes: vec_bytes
 /-- The trait's laws, for the `Vec` instance: `bytes` appends, `written` counts,
 `reserve` does not change the contents. -/
 theorem vec_bytes (w b : Bytes) : vecWrite.bytes w b = w ++ b := rfl
+-- RUST graph/src/effects/writer.rs `EffectWrite::written` [PROVEN] Cursor.EffectWrite.written (trait method): vec_written
+-- RUST graph/src/effects/writer.rs `<Vec<u8> as EffectWrite>::written` [PROVEN] Cursor.vecWrite.written: vec_written
 theorem vec_written (w b : Bytes) : vecWrite.written (vecWrite.bytes w b) = vecWrite.written w + b.length := by
   simp [vecWrite]
+-- RUST graph/src/effects/writer.rs `<Vec<u8> as EffectWrite>::reserve` [PROVEN] Cursor.vecWrite.reserve (capacity only): vec_reserve
 theorem vec_reserve (w : Bytes) (n : Nat) : vecWrite.reserve w n = w := rfl
+-- RUST graph/src/effects/writer.rs `EffectWrite::reserve` [PROVEN] Cursor.EffectWrite.reserve default no-op: default_reserve
 theorem default_reserve {W} (bytes : W → Bytes → W) (written : W → Nat) (w : W) (n : Nat) :
     ({ bytes, written } : EffectWrite W).reserve w n = w := rfl
 

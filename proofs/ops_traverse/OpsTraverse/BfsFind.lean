@@ -66,6 +66,7 @@ def chain (s : Nat) (par : List (Nat × Nat × ε)) : Nat → Nat → Option (Li
     | none => none
     | some (p, e) => (chain s par f p).map (· ++ [(cur, e)])
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `bfs_find_bound` [PROVEN] BfsFind.bfsFindBound: bfsFind_spec (None iff no walk of 1..max_len edges to a target != source: the source is pre-seen so target == source is never found, max_len == 0 gives None; Some((w, c)) = left folds of weight/cost over a SHORTEST walk source->target, 1 <= len <= max_len, distinct nodes), invariants LI/MI (seen = nodes within h hops, frontier = distance h, parent entries one level closer), chain_ok (parent chain terminates within max_len); AlgoSearch.bfsBound_spec at node_successors; timeout polls abstracted
 def bfsFindBound (step : Step ε) (s t maxLen : Nat) (wf cf : ε → F) (add : F → F → F) (zero : F) :
     Option (F × F) :=
   if maxLen = 0 then none else

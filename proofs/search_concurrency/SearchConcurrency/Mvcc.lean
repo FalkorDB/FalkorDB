@@ -534,6 +534,7 @@ theorem batch_then_check {valid : List W → Bool} (s s' : S) (hb : step valid s
       by_cases hv : fv = s.ver <;> simp [step, hg, hf, hv]
   · simp [step, hg]
 
+-- RUST src/commands/delete.rs `graph_delete` [PROVEN] Mvcc Ev.delete on main thread with GIL; delete_blocks_writes, fork_excludes_commit
 /-- **GRAPH.DELETE during running queries.** Once the key is gone no write reaches
 the graph: `mutate` and `commit` are disabled. (Readers are unaffected: their
 snapshots are `Arc`s, freed only when the last one drops.) -/
@@ -580,7 +581,8 @@ theorem reader_cannot_commit : ∀ t, ((step (fun _ => true) init (.forkW 1)).bi
 /-! ## The MULTI write while a queued write matches
 
 Queued write `1` forks as a reader and matches; an inline writer `0` (`MULTI`/`EXEC`,
-`query_sync` → `begin_writer`, main thread, GIL and write lock) runs in that window. -/
+`query_sync`, main thread, GIL; since #4133 `QuerySession::begin` then `escalate` to the write
+lock, `escalate 0` here) runs in that window. -/
 
 def run (s : S) : List Ev → Option S
   | [] => some s

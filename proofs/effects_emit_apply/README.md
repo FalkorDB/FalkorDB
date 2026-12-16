@@ -68,7 +68,7 @@ Not for indexes, and this is still open (W2-effects-4). `apply_effects` applies 
 ### How `apply_wf` is proved
 
 1. **Model the replica.** `Live.G` is an abstract graph: which node ids are live, labels and properties per node, the live relationships as `(id, src, dst)`, relationship properties, and the two per-batch lists `IdSpace` keeps (`released` node ids and `taken` relationship ids). Types, indexes and error strings are left out.
-2. **Model the records.** `Live.Rec` has the eight entity-facing records. `applyRec` is the matching arm of `apply_record` on main: `needLive` is `require_live` (it refuses an id that is not live), `needDead` is `IdSpace::create`'s refusal of a live id, and `DELETE_NODE` refuses a node with relationships (`firstWithRels`, the spec of `first_node_with_relationships`). `danglingRel` is `verify_created_relationships`, which `validate` runs at the end of the buffer.
+2. **Model the records.** `Live.Rec` has the eight entity-facing records. `applyRec` is the matching arm of `apply_record` on main: `needLive` is `require_live` (it refuses an id that is not live), `needDead` is `IdSpace::create`'s refusal of a live id, and `DELETE_NODE` refuses a node with relationships (`firstWithRels`, the spec of `first_node_with_relationships`). `danglingRel` is `verify_created_relationships`, which `validate` runs at the end of the buffer; it names the lowest dangling id, not the first created (`dangling_names_lowest`).
 3. **Use a weaker invariant mid-batch.** `WF` cannot hold after every record. Records of one kind are grouped together, so a buffer can delete a node and only later create, then delete, an edge onto it. The Rust test `cancelled_pair` replays exactly that: create node 2, delete node 2, create edge 1 from 0 to 2, delete edge 1. So in the middle of a batch, a relationship may end at a node that was released *in this batch*. `BInv` is `WF` with exactly that exemption. `binv_of_wf` starts it, `applyRec_binv` shows each record keeps it, and `applyAll_binv` folds that over the list.
 4. **Close the gap at the end.** `wf_of_validate`: if `BInv` holds and `danglingRel` finds no relationship of this batch hanging off a dead node, then `WF` holds.
 5. **Hypotheses.** `apply_wf` takes `require_live`'s meaning from `id_space` (`refuseNotLive_live`: it accepts exactly the live ids) and `first_node_with_relationships`' from `graph_queries`. Both are proven there against the Rust, so these are not open assumptions, but the projects are not linked: a change to either function needs both proofs re-checked.
@@ -100,13 +100,13 @@ One smaller observation, not filed:
 | `ApplyHelpers.lean` | `apply.rs`'s checks function by function: `verify_id`, `require_live`, `check_attr_shape`, error mapping, `apply_effects` |
 | `Liveness.lean` | The apply side on main: `Live.G`, `applyRec`, `BInv`, `apply_wf`, the Rust tests replayed by `decide` |
 | `CancelGap.lean` | Emit then apply with cancellation: `RelIdsCovered` and `ReplayApplies` and their fixed-state proofs; `relIdsCovered_of_registered` |
-| `COVERAGE.tsv` | One row per Rust function: bucket and the theorem that covers it |
+| `-- RUST` comments | The coverage rows: one per Rust function, above the Lean that covers it, with its bucket and theorems |
 
 The project has no Lake dependencies. [`../replication`](../replication) requires it as a path dependency to import the memo loop.
 
 ## Coverage
 
-`COVERAGE.tsv` has 36 rows: 18 in `apply.rs`, 16 in `emit.rs`, plus `Pending::effects_count` (`pending.rs`) and the commit gate (`commit.rs`).
+The project has 36 coverage rows: 18 in `apply.rs`, 16 in `emit.rs`, plus `Pending::effects_count` (`pending.rs`) and the commit gate (`commit.rs`).
 
 | Bucket | Rows |
 |---|---|
@@ -135,7 +135,7 @@ bash proofs/coverage.sh                       # repo-wide coverage report
 
 **When you change `effects/v3/emit.rs`, `effects/v3/apply.rs`, `Pending::effects_count` or the emit gate in `runtime/ops/commit.rs`:**
 
-1. Find the function in `COVERAGE.tsv`.
+1. Find the function's `-- RUST` comment in the Lean files.
 2. Update its Lean model to match.
 3. Re-run the build.
 

@@ -27,6 +27,7 @@ inductive Walk (g : Graph) (b : Bool) : Nat → List Nat → Nat → Prop
   | cons {s n t e : Nat} {es : List Nat} :
       (e, n) ∈ step g b s → Walk g b n es t → Walk g b s (e :: es) t
 
+-- RUST graph/src/runtime/ops/cond_var_len_traverse.rs `VarLenIter::advance` [PROVEN] VarLen.dfs: dfs_sound, dfs_complete, varLen_iff (trails, min..max); absorbed edge filter verdict edgeVerdict_eq_filterEval (= FilterOp, #2390); #3593: an undirected step no longer depends on `reversed` (= step g true; varLen_bidir_reverse_iff)
 def dfs (g : Graph) (b : Bool) (minH : Nat) :
     Nat → Nat → List Nat → Nat → List (List Nat × Nat)
   | 0, _, _, _ => []
@@ -36,6 +37,7 @@ def dfs (g : Graph) (b : Bool) (minH : Nat) :
       else (if minH ≤ depth + 1 then [(used ++ [p.1], p.2)] else []) ++
         dfs g b minH fuel p.2 (used ++ [p.1]) (depth + 1)
 
+-- RUST graph/src/runtime/ops/cond_var_len_traverse.rs `VarLenIter::begin_start_node` [PROVEN] VarLen.varLen 0-hop branch: varLen_sound, varLen_complete, zero_zero
 def varLen (g : Graph) (b : Bool) (start minH maxH : Nat) : List (List Nat × Nat) :=
   (if minH = 0 then [([], start)] else []) ++ dfs g b minH maxH start [] 0
 

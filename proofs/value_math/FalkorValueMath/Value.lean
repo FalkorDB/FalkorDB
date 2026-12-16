@@ -338,11 +338,15 @@ theorem add_str_map (a : String) (m : List (String × V F)) :
 
 /-- `'a' + date(...)` is a type error in Rust; C concatenates (`"a2020-01-01"`, live). -/
 theorem add_str_date (a : String) (d : Int) :
-    add o t (.str a) (.date d) = .error "Unexpected types for add operator (String, Date)" := rfl
+    add o t (.str a) (.date d) = .error "Unexpected types for add operator (String, Date)" := by
+  simp only [add]
+  rfl
 
 /-- `true + 1` is a type error in Rust; C returns the Float 2 (live). -/
 theorem add_bool_int (b : Bool) (i : Int) :
-    add o t (.bool b) (.int i) = .error "Unexpected types for add operator (Boolean, Integer)" := rfl
+    add o t (.bool b) (.int i) = .error "Unexpected types for add operator (Boolean, Integer)" := by
+  simp only [add]
+  rfl
 
 /-! ## Temporal: `+ Duration` is symmetric, `Duration - temporal` rejected -/
 

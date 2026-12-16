@@ -51,7 +51,7 @@ use graph::graph::mvcc_graph::MvccGraph;
 use graph::runtime::functions::{GraphFn, register_udf};
 use graph::udf::get_udf_repo;
 use parking_lot::RwLock;
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::sync::Arc;
 use std::{os::raw::c_void, ptr::null_mut};
 use valkey_module::key::KeyFlags;
@@ -623,18 +623,13 @@ pub fn key_holds_graph(
 /// Delete every graphmeta key -- virtual keys some earlier load or save left behind.
 unsafe fn delete_stale_graphmeta_keys(ctx: *mut RedisModuleCtx) {
     unsafe {
-        let scan_cmd = CString::new("SCAN").unwrap();
-        let type_arg = CString::new("TYPE").unwrap();
-        let fmt = CString::new("ccc").unwrap();
-
         let mut keys_to_delete = Vec::new();
-        let graphmeta_arg = CString::new("graphmeta").unwrap();
         scan_keys_by_type(
             ctx,
-            &scan_cmd,
-            &type_arg,
-            &graphmeta_arg,
-            &fmt,
+            c"SCAN",
+            c"TYPE",
+            c"graphmeta",
+            c"ccc",
             &mut keys_to_delete,
         );
 
@@ -674,14 +669,14 @@ pub unsafe fn delete_stale_virtual_keys(ctx: *mut RedisModuleCtx) {
 
 unsafe fn scan_keys_by_type(
     ctx: *mut RedisModuleCtx,
-    scan_cmd: &CString,
-    type_arg: &CString,
-    type_name: &CString,
-    fmt: &CString,
+    scan_cmd: &CStr,
+    type_arg: &CStr,
+    type_name: &CStr,
+    fmt: &CStr,
     out: &mut Vec<String>,
 ) {
     unsafe {
-        let mut cursor_val = CString::new("0").unwrap();
+        let mut cursor_val = c"0".to_owned();
 
         loop {
             let reply = raw::RedisModule_Call.unwrap()(
@@ -783,8 +778,12 @@ pub fn finalize_pending_graphs() {
         let pg = decode_state.pending.remove(graph_name).unwrap();
         let placeholder = decode_state.placeholders.remove(graph_name);
 
-        let graph = serializers::decoder::finalize_pending_graph(pg);
-        install_graph(graph_name, graph, placeholder);
+        match serializers::decoder::finalize_pending_graph(pg) {
+            Ok(graph) => install_graph(graph_name, graph, placeholder),
+            Err(e) => log_warning(format!(
+                "FalkorDB: failed to finalize graph '{graph_name}': {e}"
+            )),
+        }
     }
 
     // Only clear if all pending graphs have been finalized.
@@ -813,9 +812,9 @@ fn install_graph(
         // never be replied to.
         placeholder_tg.graph = mvcc;
     } else {
-        eprintln!(
+        log_warning(format!(
             "FalkorDB: WARNING - no placeholder pointer for graph '{graph_name}', graph data will be lost"
-        );
+        ));
     }
 }
 

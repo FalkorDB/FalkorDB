@@ -10,12 +10,67 @@ open AlgoUdf
 
 def newMsg : List Nat := List.replicate 256 0
 
-/-- `CStr::from_ptr(..).to_string_lossy()`: the bytes before the first NUL. -/
-def msgToString (m : List Nat) : List Nat := m.takeWhile (· ≠ 0)
+/-- `CStr::from_ptr`: the bytes before the first NUL. -/
+def msgBytes (m : List Nat) : List Nat := m.takeWhile (· ≠ 0)
 
+/-- Number of leading bytes that continue a UTF-8 sequence: the first must lie in `[lo, hi]`, the
+later ones in `[0x80, 0xBF]`; at most `n`. -/
+def contCount : Nat → Nat → Nat → List Nat → Nat
+  | 0, _, _, _ => 0
+  | _ + 1, _, _, [] => 0
+  | n + 1, lo, hi, c :: cs => if lo ≤ c ∧ c ≤ hi then 1 + contCount n 0x80 0xBF cs else 0
+
+/-- Lead byte ↦ (continuation bytes, allowed range of the first one): the well-formed UTF-8 table
+(no overlong forms, no surrogates, nothing above U+10FFFF). -/
+def utf8Lead (b : Nat) : Option (Nat × Nat × Nat) :=
+  if 0xC2 ≤ b ∧ b ≤ 0xDF then some (1, 0x80, 0xBF)
+  else if b = 0xE0 then some (2, 0xA0, 0xBF)
+  else if b = 0xED then some (2, 0x80, 0x9F)
+  else if 0xE1 ≤ b ∧ b ≤ 0xEF then some (2, 0x80, 0xBF)
+  else if b = 0xF0 then some (3, 0x90, 0xBF)
+  else if b = 0xF4 then some (3, 0x80, 0x8F)
+  else if 0xF1 ≤ b ∧ b ≤ 0xF3 then some (3, 0x80, 0xBF)
+  else none
+
+/-- Code point of a well-formed sequence `b :: cs` with `n` continuation bytes. -/
+def utf8Decode (b : Nat) (n : Nat) (cs : List Nat) : Nat :=
+  cs.foldl (fun acc c => acc * 64 + c % 64) (b % (2 ^ (6 - n)))
+
+def lossyAux : Nat → List Nat → List Char
+  | 0, _ => []
+  | _ + 1, [] => []
+  | fuel + 1, b :: rest =>
+    if b < 0x80 then Char.ofNat b :: lossyAux fuel rest
+    else match utf8Lead b with
+      | none => '\uFFFD' :: lossyAux fuel rest
+      | some (n, lo, hi) =>
+        let k := contCount n lo hi rest
+        if k = n then Char.ofNat (utf8Decode b n (rest.take n)) :: lossyAux fuel (rest.drop n)
+        else '\uFFFD' :: lossyAux fuel (rest.drop k)
+
+/-- `String::from_utf8_lossy`: each maximal ill-formed prefix of a sequence (and each stray byte)
+becomes one U+FFFD. -/
+def lossyUtf8 (bs : List Nat) : List Char := lossyAux bs.length bs
+
+-- RUST graph/src/runtime/functions/algo_procedures.rs `msg_to_string` [PROVEN] AlgoGlue.msgToString = lossyUtf8 (msgBytes m) (`String::from_utf8_lossy`: one U+FFFD per maximal ill-formed prefix), msgToString_new, msgToString_valid, msgToString_stray, msgToString_truncated, msgToString_surrogate, msgToString_stops_at_nul, msgBytes_prefix (bytes before the first NUL)
+/-- `CStr::from_ptr(..).to_string_lossy()`. -/
+def msgToString (m : List Nat) : List Char := lossyUtf8 (msgBytes m)
+
+-- RUST graph/src/runtime/functions/algo_procedures.rs `new_msg` [PROVEN] AlgoGlue.msgToString_new (zeroed 256-byte buffer)
 theorem msgToString_new : msgToString newMsg = [] := by decide
 
-theorem msgToString_prefix (m : List Nat) : ∃ rest, m = msgToString m ++ rest ∧
+/-- ASCII passes through, a valid sequence decodes (`é`), one stray byte is one U+FFFD. -/
+theorem msgToString_ascii : msgToString [0x61, 0x62, 0, 0x63] = ['a', 'b'] := by decide
+theorem msgToString_valid : msgToString [0xC3, 0xA9, 0xF0, 0x9F, 0x92, 0x96, 0] = ['\u00E9', Char.ofNat 0x1F496] := by decide
+theorem msgToString_stray : msgToString [0x61, 0xFF, 0x62] = ['a', '\uFFFD', 'b'] := by decide
+/-- A truncated 3-byte sequence is one U+FFFD (maximal prefix), not one per byte. -/
+theorem msgToString_truncated : msgToString [0xE2, 0x82, 0x62] = ['\uFFFD', 'b'] := by decide
+/-- A surrogate encoding is ill-formed: one U+FFFD per byte. -/
+theorem msgToString_surrogate : msgToString [0xED, 0xA0, 0x80] = ['\uFFFD', '\uFFFD', '\uFFFD'] := by decide
+/-- Bytes after the first NUL are not read. -/
+theorem msgToString_stops_at_nul : msgToString [0x61, 0, 0xFF] = ['a'] := by decide
+
+theorem msgBytes_prefix (m : List Nat) : ∃ rest, m = msgBytes m ++ rest ∧
     (rest = [] ∨ rest.head? = some 0) := by
   refine ⟨m.dropWhile (· ≠ 0), (List.takeWhile_append_dropWhile).symm, ?_⟩
   induction m with
@@ -46,6 +101,7 @@ def msfScore (ctx : Ctx) (e : Nat) : MsfFlow.Score :=
     | _ => miss
   .num (if ctx.maximize then -raw else raw)
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `msf_score` [PROVEN] AlgoGlue.msfScore_missing, msfScore_unit, msfScore_max, missing_never_selected
 /-- A missing weight scores `+inf` in both modes (negation flips the `-inf`
 miss of the maximizing mode), so it never beats a finite edge. -/
 theorem msfScore_missing (ctx : Ctx) (e : Nat) (hu : ctx.unit = false)
@@ -75,7 +131,9 @@ def valueOp (ctx : Option Ctx) (zNull : Bool) (x : Option Nat) : Option MsfFlow.
   | some e, some c => some ⟨msfScore c e, e⟩
   | _, _ => none
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `msf_scored_edge_index_op` [PROVEN] AlgoGlue.indexOp_spec, ops_null_guard
 theorem indexOp_spec (c : Ctx) (j : Nat) : indexOp (some c) false j = some ⟨msfScore c j, j⟩ := rfl
+-- RUST graph/src/runtime/functions/algo_procedures.rs `msf_scored_edge_value_op` [PROVEN] AlgoGlue.valueOp_spec, ops_null_guard
 theorem valueOp_spec (c : Ctx) (e : Nat) : valueOp (some c) false (some e) = some ⟨msfScore c e, e⟩ := rfl
 theorem ops_null_guard (c : Option Ctx) (j : Nat) (x : Option Nat) :
     indexOp c true j = none ∧ valueOp c true x = none ∧ indexOp none false j = none ∧
@@ -84,10 +142,12 @@ theorem ops_null_guard (c : Option Ctx) (j : Nat) (x : Option Nat) :
 
 /-- `msf_score_of`. -/
 def scoreOf (x : Option MsfFlow.SE) : Option MsfFlow.Score := x.map (·.score)
+-- RUST graph/src/runtime/functions/algo_procedures.rs `msf_score_of` [PROVEN] AlgoGlue.scoreOf_spec
 theorem scoreOf_spec (s : MsfFlow.SE) : scoreOf (some s) = some s.score := rfl
 
 /-- `node_value`. -/
 def nodeValue (id : Nat) : Val := .node id
+-- RUST graph/src/runtime/functions/algo_procedures.rs `node_value` [PROVEN] AlgoGlue.nodeValue_spec
 theorem nodeValue_spec (id : Nat) : nodeValue id = .node id := rfl
 
 /-! ## Node collection -/
@@ -96,6 +156,7 @@ theorem nodeValue_spec (id : Nat) : nodeValue id = .node id := rfl
 def activeNodes (nodeCount maxId : Nat) (deleted : Nat → Bool) : List Nat :=
   if nodeCount = 0 then [] else (List.range (maxId + 1)).filter (fun i => !deleted i)
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `active_node_set` [PROVEN] AlgoGlue.mem_activeNodes (Graph::get_nodes(∅), graph.rs:2177-2198)
 theorem mem_activeNodes (nodeCount maxId : Nat) (deleted : Nat → Bool) (x : Nat) :
     x ∈ activeNodes nodeCount maxId deleted ↔ nodeCount ≠ 0 ∧ x ≤ maxId ∧ deleted x = false := by
   unfold activeNodes
@@ -144,6 +205,7 @@ theorem foldl_insertSet (l s : List Nat) (hs : s.Nodup) :
       · exact Or.inl (Or.inr h)
       · exact Or.inr h
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `collect_node_ids` [PROVEN] AlgoGlue.collectNodeIds_spec (get_nodes({l}) AXIOMATISED accessor), mem_activeNodes
 /-- The union over labels, sorted ascending, without duplicates. -/
 theorem collectNodeIds_spec (scan : String → List Nat) (all : List Nat) (labels : List String)
     (hne : labels ≠ []) :
@@ -185,6 +247,10 @@ def lifecycle (borrowed ok : Bool) : Nat :=
   | (some o, f) => f + deleteMaybe o borrowed + wrapper
   | (none, f) => f + wrapper
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `create_lagraph_graph` [PROVEN] AlgoGlue.lifecycle_frees_once (LAGraph_New ownership contract as model input)
+-- RUST graph/src/runtime/functions/algo_procedures.rs `delete_lagraph_graph` [PROVEN] AlgoGlue.lifecycle_frees_once (LAGraph_Delete frees G->A)
+-- RUST graph/src/runtime/functions/algo_procedures.rs `delete_lagraph_graph_borrowed` [PROVEN] AlgoGlue.lifecycle_frees_once (detach G->A first)
+-- RUST graph/src/runtime/functions/algo_procedures.rs `delete_lagraph_graph_maybe_borrowed` [PROVEN] AlgoGlue.lifecycle_frees_once
 /-- **Exactly one free** of the adjacency handle on every path. -/
 theorem lifecycle_frees_once (borrowed ok : Bool) : lifecycle borrowed ok = 1 := by
   cases borrowed <;> cases ok <;> rfl
@@ -200,6 +266,7 @@ theorem cmp_found_path_strict (a b c : Dfs.FP) :
   · intro h1 h2; simp [Dfs.fpLt] at *; omega
   · intro h; simp [Dfs.fpLt] at *; omega
 
+-- RUST graph/src/runtime/functions/algo_procedures.rs `parse_config` [PROVEN] AlgoGlue.parseConfig_spec (Config.parseConfig)
 /-- `parse_config`: no args or Null → empty map; a Map → itself; else error. -/
 theorem parseConfig_spec (args : List Val) :
     (args = [] → Config.parseConfig args = .ok []) ∧

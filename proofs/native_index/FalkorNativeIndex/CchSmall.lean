@@ -126,6 +126,7 @@ theorem gallopLoop_spec (ranks : List Nat) (rank from_ : Nat) (hs : ranks.Pairwi
         · omega
       · left; show ranks.length ≤ high; omega
 
+-- RUST graph/src/index/falkordb/cch/query.rs `gallop_to` [PROVEN] CchSmall.lean gallopTo_spec: = the first position at or after `from` holding a rank >= `rank` (or len) on an ascending list; partition_point by std's contract on a partitioned slice
 /-- **`gallop_to` finds the first position at or after `from` holding a rank `≥ rank`** (or `len`), on an ascending
     list (`partition_point` by std's contract on a partitioned slice). -/
 theorem gallopTo_spec (ranks : List Nat) (from_ rank : Nat) (hs : ranks.Pairwise (· ≤ ·)) (hf : from_ ≤ ranks.length) :
@@ -161,6 +162,7 @@ def arcOf (up : Nat → List Nat) (A : Nat → Nat → Wt) (M : Nat → Nat → 
     Option (Wt × Option Nat) :=
   if a ≠ b ∧ ((a < b ∧ b ∈ up a) ∨ (b < a ∧ a ∈ up b)) then some (A a b, M a b) else none
 
+-- RUST graph/src/index/falkordb/cch/query.rs `arc` [PROVEN] CchSmall.lean arcOf_spec (ArcP), arc_via_slots (arc_slot from either order finds the slot; upward arrays hold A lower higher, downward A higher lower, so `from<to` picks the right array)
 theorem arcOf_spec (up A M a b) :
     arcOf up A M a b = some (A a b, M a b) ↔ ArcP up a b := by
   unfold arcOf ArcP
@@ -174,6 +176,7 @@ def queryWrap (n src dst : Nat) (run : Nat → Nat → Option (Wt × List Nat)) 
   if ¬ src < n ∨ ¬ dst < n then none
   else if src = dst then some (some 0, [src]) else run src dst
 
+-- RUST graph/src/index/falkordb/cch/mod.rs `Cch::query` [PROVEN] CchSmall.lean queryWrap_spec (out-of-hierarchy id => None, src == dst => (0, [src])) and CchRoute.lean cch_query_end_to_end for the search; node/rank translation is `Topology::rank_of/node_of` (invert_spec), not composed into one node-space statement
 theorem queryWrap_spec (n src dst run) :
     (¬ src < n ∨ ¬ dst < n → queryWrap n src dst run = none) ∧
     (src < n → src = dst → queryWrap n src dst run = some (some 0, [src])) ∧
@@ -228,6 +231,7 @@ def validate (n : Nat) (csr : Cch.Csr) (values : List Nat) : Option VErr :=
   else if values.any badWeight then some .invalidWeight
   else none
 
+-- RUST graph/src/index/falkordb/cch/customize.rs `validate` [PROVEN] CchSmall.lean validate_spec (Ok iff node count, well-formed CSR, one weight per entry, strictly ascending rows, no bad weight; errors in the order NeedsRebuild > Internal > InvalidWeight), badWeight_false_iff (accepts exactly the non-NaN, non-negative f64 encodings: +0, -0, positive finite, +inf)
 /-- **`validate` accepts exactly a well-shaped, valid input, and reports the first failing check**:
     a different node count is `NeedsRebuild` whatever else is wrong; then a malformed CSR is `Internal`; then a
     negative or NaN weight is `InvalidWeight`. -/
@@ -287,6 +291,7 @@ theorem validate_spec (n : Nat) (csr : Cch.Csr) (values : List Nat) :
     · exact List.any_eq_true.2 ⟨w, hw, hb⟩
     · simp [h2, h3, hrows.2 h4]
 
+-- RUST graph/src/index/falkordb/cch/customize.rs `WeightCsr::entries` [PROVEN] CchSmall.lean entries, entries_mem: for a well-formed CSR with one weight per entry, (u,v,w) is returned iff u < n and a position k of row u holds column v and weight w
 /-- `WeightCsr::entries`: every stored entry as `(row, column, weight)`, row by row. -/
 def entries (csr : Cch.Csr) (values : List Nat) : List (Nat × Nat × Nat) :=
   (List.range csr.n).flatMap (fun u =>
@@ -365,6 +370,7 @@ The skeleton's connected nodes (non-empty rows), renumbered `0..m` in id order, 
 backend's offsets and neighbours (`row_offsets.push(neighbors.len())` after each row). The backend itself is not
 modelled (see `ndOrder`). -/
 
+-- RUST graph/src/index/falkordb/cch/nd.rs `order_connected_nodes` [PROVEN] CchSmall.lean connectedNodes, backendCsr, backendCsr_spec: m+1 offsets, row i = the i-th connected node's row with each neighbour replaced by its new id, which is < m and names that neighbour (every neighbour of a connected node is connected, by symmetry); the backend call itself (arbitrary function, see ndOrder) is not modelled
 /-- The connected nodes, in id order. -/
 def connectedNodes (skel : Cch.Csr) : List Nat := (List.range skel.n).filter (fun node => !(skel.rowD node).isEmpty)
 

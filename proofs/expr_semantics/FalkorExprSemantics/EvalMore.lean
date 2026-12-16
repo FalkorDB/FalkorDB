@@ -26,6 +26,7 @@ def intsOf : List (JV W) → List Int
   | .int i :: vs => i :: intsOf vs
   | _ :: vs => 0 :: intsOf vs        -- `Null` → placeholder 0
 
+-- RUST graph/src/runtime/eval.rs `classify_join_keys` [PROVEN] EvalMore.classifyJoinKeys (classify_numeric FloatLane::None): classifyJoinKeys_lossless
 /-- `classify_join_keys`: `(column, NullBitmap::from_values)`. -/
 def classifyJoinKeys (vs : List (JV W)) : Column W × List Bool :=
   (if allIntOrNull vs then .ints (intsOf vs) else .values vs,
@@ -77,12 +78,14 @@ structure BatchLaws (b : BatchM V) (O : Ops V) (toJV : V → JV W) where
 
 variable (toJV : V → JV W)
 
+-- RUST graph/src/runtime/eval.rs `ExprEval::eval_batch_per_row` [PROVEN] EvalMore.evalBatchPerRow: evalBatch_eq_perRow, classifyJoinKeys_lossless
 /-- `eval_batch_per_row`: `?` stops at the first error. -/
 def evalBatchPerRow (ev : Ev V) (c : Compound V) (b : BatchM V) (root : E V) :
     Except String (Column W × List Bool) := do
   let vs ← b.rows.mapM fun env => evalNode O ev c (some env) root
   .ok (classifyJoinKeys (vs.map toJV))
 
+-- RUST graph/src/runtime/eval.rs `ExprEval::try_eval_batch_property` [PROVEN] EvalMore.tryEvalBatchProperty: evalBatch_eq_perRow; BatchLaws discharged by proofs/columnar EvalBatch.laws / evalBatch_sound
 /-- `try_eval_batch_property`: only `var.attr` over a node column. -/
 def tryEvalBatchProperty (ev : Ev V) (L : BatchLaws b O toJV) (root : E V) :
     Except String (Option (Column W × List Bool)) :=
@@ -94,6 +97,7 @@ def tryEvalBatchProperty (ev : Ev V) (L : BatchLaws b O toJV) (root : E V) :
     | none => .ok none
   | _ => .ok none
 
+-- RUST graph/src/runtime/eval.rs `ExprEval::eval_batch` [PROVEN] EvalMore.evalBatch: evalBatch_eq_perRow; BatchLaws discharged for the real batch and runtime by proofs/columnar EvalBatch.laws / evalBatch_sound (RuntimeReads.matNode_eq: bulk fetch = per-row get_node_attribute; node column = rows' nodes)
 def evalBatch (ev : Ev V) (c : Compound V) (L : BatchLaws b O toJV) (root : E V) :
     Except String (Column W × List Bool) := do
   match ← tryEvalBatchProperty O toJV ev L root with
@@ -153,6 +157,7 @@ inductive IterSrc (V : Type) where
   | listLit (vs : List V)
   | value (v : V)
 
+-- RUST graph/src/runtime/eval.rs `ExprEval::eval_iter_expr` [PROVEN] EvalMore.evalIterExpr: evalIter_cases, evalIter_list; range arm wired to RangeIter: evalIter_range_is_iter (rangeIter_correct)
 def evalIterExpr (isList : V → Option (List V)) (isNull : V → Bool)
     (rangeVals : Int → Int → Int → List V) : IterSrc V → Except String (Option (List V))
   | .range a e s =>
@@ -202,6 +207,7 @@ structure Regex where
   captures : String → RV             -- `regex_captures_list` (PROVEN in functions_str_list)
   replaceAll : String → String → String
 
+-- RUST graph/src/runtime/eval.rs `ExprEval::eval_compiled_regex` [PROVEN] EvalMore.evalCompiledRegex (Regex structure): compiledRegex_spec
 /-- `eval_compiled_regex` (eval.rs) after the children are evaluated. -/
 def evalCompiledRegex (re : Regex) (k : RxKind) (text : RV) (repl : Option RV) : Except String RV := do
   checkStringOrNull text
@@ -269,6 +275,7 @@ def projItems (na ra : Nat → List (String × V)) (null : V) (b : Base V) :
   | acc, .lit k v :: is => projItems na ra null b (omInsert acc k v) is
   | _, .bad :: _ => .error "Encountered unhandled type evaluating map projection"
 
+-- RUST graph/src/runtime/eval.rs `ExprEval::eval_map_projection` [PROVEN] EvalMore.evalMapProjection/projItems: mapProjection_null_other, mapProjection_prop, omInsert_lookup; Eval.evalNode mapProj arm / projLoop (items evaluated in order, runtime check first)
 def evalMapProjection (na ra : Nat → List (String × V)) (null : V) (b : Base V) (items : List (Item V)) :
     Except String (Option (List (String × V))) :=
   match b with

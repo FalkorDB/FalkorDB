@@ -80,6 +80,7 @@ structure SState where
 def bindCached (cl : Clause α) (cv : Nat × Nat) : Option Nat :=
   if cv.1 == cl.var then some cv.2 else none
 
+-- RUST graph/src/runtime/ops/merge.rs `MergeOp::do_create_fallback` [PROVEN] Merge.createFallback; mainMerge_noSet_eq_ref (rowMain_ref); cache key `(op, hash)` since #3050; MergeSlot.mergeRowK (cache hit re-inserts the cached ids), fixed_binds_own_node
 /-- `do_create_fallback` (`merge.rs`). -/
 def createFallback (cl : Clause α) (st : SState (α := α)) (r : α) :
     SState (α := α) × (α × Option Nat) :=
@@ -92,6 +93,7 @@ def createFallback (cl : Clause α) (st : SState (α := α)) (r : α) :
        cache := ((cl.op, cl.key r), (cl.var, st.next)) :: st.cache, out := st.out },
      (r, some st.next))
 
+-- RUST graph/src/runtime/ops/merge.rs `MergeOp::drain_pending` [PROVEN] Merge.phaseB (called per row since #3067); phaseB_noSet; MergeEager.rowMain (= first inline + phaseB on the row's rest)
 /-- Phase B (`drain_pending`, `merge.rs`; since #3067 called per row, see `MergeEager.rowMain`): the queued matchesK, row by row. -/
 def phaseB (cl : Clause α) : SState (α := α) → List (α × List Node) → SState (α := α)
   | st, [] => st

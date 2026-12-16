@@ -67,6 +67,8 @@ theorem one_le_sizeOf (l : List VT) : 1 ≤ sizeOf l := by
 theorem sizeOf_expand (k : IRK) (kids : List VT) : sizeOf (expand k kids) ≤ sizeOf kids := by
   cases k <;> cases kids <;> simp [expand] <;> first | omega | exact one_le_sizeOf _
 
+-- RUST graph/src/runtime/runtime.rs `GetVariables::get_variables` [PROVEN] Plan.getVariables/nodeVars/expand (trait decl): getVariables_spec, getVariables_mem, getVariables_stops, getVariables_sibling
+-- RUST graph/src/runtime/runtime.rs `<DynNode<IR, T> as GetVariables>::get_variables` [PROVEN] Plan.getVariables/nodeVars/expand: getVariables_spec, getVariables_mem, getVariables_stops, getVariables_sibling, pre3521_hidden_reported
 /-- The BFS queue (:270-394): pop the front, collect its variables, enqueue `expand`.
 `get_variables` on a node `t` is `getVariables [t]`. -/
 def getVariables : List VT → List Nat
@@ -160,6 +162,8 @@ inductive RK where
 inductive PT where
   | node (k : RK) (kids : List PT)
 
+-- RUST graph/src/runtime/runtime.rs `ReturnNames::get_return_names` [PROVEN] Plan.returnNames (trait decl): returnNames_spec
+-- RUST graph/src/runtime/runtime.rs `<DynNode<IR> as ReturnNames>::get_return_names` [PROVEN] Plan.returnNames/skipApply: returnNames_spec
 /-- `none` = the `child(0)` panic of a malformed plan. -/
 def returnNames : PT → Option (List Nat)
   | .node (.project ns) _ => some ns
@@ -200,6 +204,7 @@ theorem returnNames_spec (ns : List Nat) (t : PT) (rest : List PT) (k : RK) :
 
 /-! ## `inspect_batch` (:449) -/
 
+-- RUST graph/src/runtime/runtime.rs `Runtime::inspect_batch` [PROVEN] Plan.inspectBatch: inspectBatch_spec
 /-- Inspect mode records one owned row per active row, or the error; otherwise nothing. -/
 def inspectBatch {R : Type} (inspect : Bool) (record : List (Nat × Except String R)) (idx : Nat)
     (res : Except String (List R)) : List (Nat × Except String R) :=
@@ -258,10 +263,12 @@ theorem rtNew_spec {P B : Type} (root : PT) (nested : Bool) (kids : List Nat) (w
 
 /-! ## Delegating accessors (:633, :643) -/
 
+-- RUST graph/src/runtime/runtime.rs `Runtime::resync_published_indexes` [PROVEN] Plan.resyncPublished (delegates to Pending, proofs/pending_commit): delegates_spec
 /-- `resync_published_indexes` / `commit_deferred_indexes` hand the pending store and the
 graph to `Pending`'s routines (proved in proofs/pending_commit; the RediSearch writes are FFI). -/
 def resyncPublished {P G C : Type} (resync : P → C → G → P) (p : P) (committed : C) (g : G) : P :=
   resync p committed g
+-- RUST graph/src/runtime/runtime.rs `Runtime::commit_deferred_indexes` [PROVEN] Plan.commitDeferred (delegates to Pending): delegates_spec
 def commitDeferred {P G : Type} (commit : P → G → P) (p : P) (g : G) : P := commit p g
 
 theorem delegates_spec {P G C : Type} (rs : P → C → G → P) (cm : P → G → P) (p : P) (c : C) (g : G) :
@@ -270,6 +277,7 @@ theorem delegates_spec {P G C : Type} (rs : P → C → G → P) (cm : P → G �
 
 /-! ## `default_batch` (:699) -/
 
+-- RUST graph/src/runtime/runtime.rs `Runtime::default_batch` [PROVEN] Plan.defaultBatch: defaultBatch_spec
 /-- One row, no bindings: `BatchBuilder::new()`, `push_row(&Row::new())`, `finish()`. -/
 def defaultBatch : List (List (Option Nat)) := [[]]
 
@@ -278,6 +286,7 @@ theorem defaultBatch_spec : defaultBatch.length = 1 ∧ ∀ r ∈ defaultBatch, 
 
 /-! ## `run_nested_plan` (:813) -/
 
+-- RUST graph/src/runtime/runtime.rs `Runtime::run_nested_plan` [PROVEN] Plan.runNested: runNested_spec
 /-- Find the plan, build it, install the argument row, take the first batch's first active
 row's `result` slot; any missing piece is "nested plan #id produced no result". -/
 def runNested {B V : Type} (plans : List Nat) (id : Nat) (build : Nat → Except String B)
@@ -341,6 +350,7 @@ def popOrArgument {B : Type} : List (Op B) → Op B × List (Op B)
   | c :: cs => (c, cs)
   | [] => (.argument defaultBatch, [])
 
+-- RUST graph/src/runtime/runtime.rs `Runtime::build_batch_op` [PROVEN] Plan.buildOp/popOrOnce/popOrArgument: buildOp_spec; RunBatch.runBatch_eq_rec
 def buildOp {B : Type} (k : BK) (kids : List (Op B)) : Except String (Op B) :=
   match k with
   | .once => .ok (.wrap (popOrOnce kids).1)
