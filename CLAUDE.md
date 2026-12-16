@@ -58,8 +58,8 @@ RELEASE=1 pytest tests/test_e2e.py tests/test_functions.py -vv
 
 **TCK (Technology Compatibility Kit) tests:**
 ```bash
-# Run all passing TCK tests
-RELEASE=1 TCK_DONE=tck_done.txt pytest tests/tck/test_tck.py -s
+# Run all TCK tests
+RELEASE=1 pytest tests/tck/test_tck.py -s
 
 # Run specific TCK test subset
 TCK_INCLUDE=tests/tck/features/expressions/list pytest tests/tck/test_tck.py -s

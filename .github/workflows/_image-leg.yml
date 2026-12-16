@@ -349,7 +349,7 @@ jobs:
         id: tck
         run: |
           . /data/venv/bin/activate
-          TCK_DONE=tck_done.txt pytest tests/tck/test_tck.py -s
+          pytest tests/tck/test_tck.py -s
       # Capture the GHA service container's stdout/stderr so the run carries
       # the server lifecycle, module RedisModule_Log output, and any
       # ASAN/LSan reports off the runner. The service container is named
