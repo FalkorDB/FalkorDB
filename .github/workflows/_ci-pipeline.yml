@@ -35,18 +35,13 @@ on:
         description: "Toolchain image used as the job container and the chef stage base"
         required: true
         type: string
-      services_files:
-        description: "JSON array of services-bucket flow test files (image vehicle)"
-        required: true
-        type: string
-      spawn_files:
-        description: "JSON array of spawn-bucket flow test files (image vehicle)"
-        required: true
-        type: string
-      test_files:
-        description: "JSON array of all flow test files (artifact vehicle)"
-        required: true
-        type: string
+      select_tests:
+        description: >
+          Run only the flow test files the change needs (select-tests below,
+          FalkorDB/auryn-test-impact) instead of every file. A pull request.
+        required: false
+        type: boolean
+        default: false
       use_image:
         description: >
           Gate the image vehicle. True in the merge queue, where the published
@@ -77,11 +72,138 @@ on:
         required: false
         type: string
         default: "off"
+    outputs:
+      flow_scope:
+        description: "`all` or `selected`: whether the flow jobs ran every flow test file"
+        value: ${{ jobs.flow-test-matrix.outputs.scope }}
 
 permissions:
   contents: read
 
 jobs:
+  # Which flow test files a pull request needs (FalkorDB/auryn-test-impact).
+  # Only with select_tests (a pull request): the merge queue runs them all.
+  # It runs next to the engine builds, which don't wait for it; the flow jobs
+  # read the files it picks. The image legs (image-valkey, image-redis) wait
+  # for it, their image builds included. The action keeps a code graph of the
+  # engine in the Actions cache, with
+  # the lines each flow file ran under the coverage build (recorded by
+  # rust-push.yml's auryn-record), and lists the files that ran the code this
+  # pull request changes. Whatever goes wrong here, flow-test-matrix runs
+  # every file: the scope is `selected` only when everything below worked.
+  select-tests:
+    if: ${{ inputs.select_tests }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      # the action deletes the graph's older cache entries
+      actions: write
+    outputs:
+      scope: ${{ steps.pick.outputs.scope }}
+      tests: ${{ steps.pick.outputs.tests }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # the merge commit and its first parent, the base branch's tip
+          fetch-depth: 2
+          persist-credentials: false
+
+      # Changes coverage cannot see run every file: the toolchain and images
+      # (build/, deps/, native-deps/), the workflows the flow tests run in,
+      # the flow harness and its list, and Cargo manifests. So does any file
+      # under tests/flow/ that flow_tests_done.txt doesn't list (a helper,
+      # fixture, data file, or test_matrix_split.py), and a shared helper at the
+      # top of tests/ (conftest.py, record.py...). A changed listed test file is
+      # selected by the action itself.
+      - name: Changes that need every flow test
+        id: paths
+        run: |
+          set -euo pipefail
+          git diff --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed.txt"
+          FORCE='^(\.github/workflows/(rust-pr|build-toolchain|_[^/]*)\.yml$|\.github/actions/|build/|deps/|native-deps/|tests/infra/|tests/requirements[^/]*\.txt$|flow\.sh$|flow_tests_done\.txt$|\.gitmodules$|\.dockerignore$|rust-toolchain(\.toml)?$|\.cargo/)|(^|/)(Cargo\.(toml|lock)|build\.rs)$'
+          sed -e '/^[[:space:]]*$/d' -e 's/\.py$//' -e 's/$/.py/' flow_tests_done.txt > "$RUNNER_TEMP/flow-files.txt"
+          hit=$( { grep -E "$FORCE" "$RUNNER_TEMP/changed.txt" || true
+                   grep -E '^tests/flow/' "$RUNNER_TEMP/changed.txt" | grep -vxFf "$RUNNER_TEMP/flow-files.txt" || true
+                   grep -E '^tests/[^/]+\.py$' "$RUNNER_TEMP/changed.txt" | grep -vE '^tests/test_[^/]*\.py$' || true; } | head -5)
+          if [ -n "$hit" ]; then
+            echo "all=true" >> "$GITHUB_OUTPUT"
+            echo "Every flow test: $(echo "$hit" | tr '\n' ' ')changed."
+          fi
+
+      # Auryn 1.4.0 runs flow files as tests (FalkorDB/Auryn#1057). If this step
+      # fails, the run falls back to every file.
+      #
+      # run-all-above: never by count. Auryn also lists tests it finds in the
+      # code but no runner here records (bench/ pytest, Rust unit tests), so
+      # a percentage of its list says nothing about the flow files; the step
+      # below keeps only those.
+      - name: Select the flow tests
+        id: auryn
+        if: ${{ steps.paths.outputs.all != 'true' }}
+        continue-on-error: true
+        uses: FalkorDB/auryn-test-impact@44af9959fc2db3da407ee8d92f932c884d217b9b # v1.2.0
+        with:
+          auryn-version: "1.4.0"
+          runners: flow
+          run-all-above: "100000"
+
+      - name: Pick the scope
+        id: pick
+        env:
+          ALL: ${{ steps.paths.outputs.all == 'true' || steps.auryn.outcome != 'success' || steps.auryn.outputs.run-all == 'true' }}
+          TESTS_FILE: ${{ steps.auryn.outputs.tests-file }}
+        run: |
+          set -euo pipefail
+          if [ "$ALL" = true ] || [ -z "$TESTS_FILE" ] || [ ! -f "$TESTS_FILE" ]; then
+            echo "scope=all" >> "$GITHUB_OUTPUT"
+            echo "Every flow test file runs." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # Only flow files: the matrix split matches them against flow_tests_done.txt.
+          tests=$(grep -E '^tests/flow/[^:]*\.py$' "$TESTS_FILE" | jq -Rnc '[inputs]' || true)
+          echo "scope=selected" >> "$GITHUB_OUTPUT"
+          echo "tests=${tests:-[]}" >> "$GITHUB_OUTPUT"
+          echo "$(jq length <<< "${tests:-[]}") flow test files run." | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # Flow-test file split, shared by the artifact and image vehicles below. One
+  # definition; every flow job reads the same buckets. With select_tests, only
+  # the files select-tests picked; either bucket may be `[]`, and its matrix
+  # jobs then skip. Otherwise, and whenever select-tests did not finish with a
+  # selection, every file.
+  flow-test-matrix:
+    needs: [select-tests]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      services_files: ${{ steps.set-matrix.outputs.services_files }}
+      spawn_files: ${{ steps.set-matrix.outputs.spawn_files }}
+      test_files: ${{ steps.set-matrix.outputs.test_files }}
+      # `all` or `selected`; rust-pr.yml's ci-gate requires `all` outside a pull request
+      scope: ${{ steps.set-matrix.outputs.scope }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Generate test matrix
+        id: set-matrix
+        env:
+          SELECT: ${{ inputs.select_tests }}
+          SCOPE: ${{ needs.select-tests.result == 'success' && needs.select-tests.outputs.scope || 'all' }}
+          SELECTED: ${{ needs.select-tests.outputs.tests }}
+        run: |
+          set -euo pipefail
+          if [ "$SELECT" = true ] && [ "$SCOPE" = selected ]; then
+            jq -r '.[]' <<< "$SELECTED" > "$RUNNER_TEMP/selected.txt"
+            python3 tests/flow/test_matrix_split.py --only "$RUNNER_TEMP/selected.txt" >> "$GITHUB_OUTPUT"
+            echo "scope=selected" >> "$GITHUB_OUTPUT"
+          else
+            python3 tests/flow/test_matrix_split.py >> "$GITHUB_OUTPUT"
+            echo "scope=all" >> "$GITHUB_OUTPUT"
+          fi
+
+
   # Builds the engine once and runs the Rust unit tests here, where the compiled
   # tree already exists, rather than making `test` compile it a second time.
   build-engine:
@@ -136,8 +258,8 @@ jobs:
   # its `uses:` at runtime and the two shapes cannot share a workflow run (see
   # _flow-artifact.yml's header).
   flow-release:
-    needs: [build-engine]
-    if: ${{ !cancelled() && !inputs.use_image && needs.build-engine.result == 'success' }}
+    needs: [build-engine, flow-test-matrix]
+    if: ${{ !cancelled() && !inputs.use_image && needs.build-engine.result == 'success' && needs.flow-test-matrix.result == 'success' }}
     uses: ./.github/workflows/_flow-artifact.yml
     permissions:
       contents: read
@@ -145,7 +267,7 @@ jobs:
       flavour: release
       server: valkey
       archs: '["amd64"]'
-      test_files: ${{ inputs.test_files }}
+      test_files: ${{ needs.flow-test-matrix.outputs.test_files }}
       build_image: ${{ inputs.build_image }}
     secrets: inherit
 
@@ -153,8 +275,8 @@ jobs:
   # workspace, and the queue run's upload is what gives main its Codecov
   # baseline - it is keyed on the commit SHA, which is the SHA that lands.
   flow-coverage:
-    needs: [build-engine-coverage]
-    if: ${{ !cancelled() && needs.build-engine-coverage.result == 'success' }}
+    needs: [build-engine-coverage, flow-test-matrix]
+    if: ${{ !cancelled() && needs.build-engine-coverage.result == 'success' && needs.flow-test-matrix.result == 'success' }}
     uses: ./.github/workflows/_flow-artifact.yml
     permissions:
       contents: read
@@ -162,7 +284,7 @@ jobs:
       flavour: coverage
       server: valkey
       archs: '["amd64"]'
-      test_files: ${{ inputs.test_files }}
+      test_files: ${{ needs.flow-test-matrix.outputs.test_files }}
       build_image: ${{ inputs.build_image }}
       artifact_name: coverage-binary
       artifact_path: target/debug
@@ -172,9 +294,14 @@ jobs:
   # The image vehicle, one leg per server: build the RC images, then run
   # test-image, the release flow matrix and Trivy against them. Valkey's flow
   # cells run on amd64 and arm64. Redis's run on amd64; its arm64 images are
-  # built (and scanned) but not tested.
+  # built (and scanned) but not tested. Each leg builds its own images, so it
+  # starts once flow-test-matrix has its file lists: the leg's inputs are fixed
+  # when it starts, the build included. On a pull request that is after
+  # select-tests; in the merge queue select-tests is skipped and the split
+  # takes seconds.
   image-valkey:
-    if: ${{ inputs.use_image }}
+    needs: [flow-test-matrix]
+    if: ${{ !cancelled() && inputs.use_image && needs.flow-test-matrix.result == 'success' }}
     uses: ./.github/workflows/_image-leg.yml
     permissions:
       contents: read
@@ -184,15 +311,16 @@ jobs:
       ci_key: ${{ inputs.ci_key }}
       commit_sha: ${{ inputs.commit_sha }}
       build_image: ${{ inputs.build_image }}
-      services_files: ${{ inputs.services_files }}
-      spawn_files: ${{ inputs.spawn_files }}
+      services_files: ${{ needs.flow-test-matrix.outputs.services_files }}
+      spawn_files: ${{ needs.flow-test-matrix.outputs.spawn_files }}
       flow_archs: '["amd64", "arm64"]'
       browser_tag: ${{ inputs.browser_tag }}
       browser_check: ${{ inputs.browser_check }}
     secrets: inherit
 
   image-redis:
-    if: ${{ inputs.use_image && (github.event_name == 'merge_group' || inputs.redis_leg) }}
+    needs: [flow-test-matrix]
+    if: ${{ !cancelled() && inputs.use_image && (github.event_name == 'merge_group' || inputs.redis_leg) && needs.flow-test-matrix.result == 'success' }}
     uses: ./.github/workflows/_image-leg.yml
     permissions:
       contents: read
@@ -202,8 +330,8 @@ jobs:
       ci_key: ${{ inputs.ci_key }}
       commit_sha: ${{ inputs.commit_sha }}
       build_image: ${{ inputs.build_image }}
-      services_files: ${{ inputs.services_files }}
-      spawn_files: ${{ inputs.spawn_files }}
+      services_files: ${{ needs.flow-test-matrix.outputs.services_files }}
+      spawn_files: ${{ needs.flow-test-matrix.outputs.spawn_files }}
       flow_archs: '["amd64"]'
       browser_tag: ${{ inputs.browser_tag }}
       browser_check: ${{ inputs.browser_check }}
@@ -237,8 +365,8 @@ jobs:
   # Adding a new flavour later = one more block here + one Dockerfile.<f> +
   # one build-rc-<f>-image job.
   flow-asan:
-    needs: [build-rc-asan-image]
-    if: ${{ inputs.use_image && (!cancelled() && needs.build-rc-asan-image.result == 'success') }}
+    needs: [build-rc-asan-image, flow-test-matrix]
+    if: ${{ inputs.use_image && (!cancelled() && needs.build-rc-asan-image.result == 'success' && needs.flow-test-matrix.result == 'success') }}
     uses: ./.github/workflows/_flow-flavour.yml
     permissions:
       contents: read
@@ -250,7 +378,7 @@ jobs:
       # — historical from when the asan image bundled the browser stage.
       image: ghcr.io/falkordb/falkordb:rc-${{ inputs.ci_key }}-asan-valkey
       archs: '["amd64"]'
-      services_files: ${{ inputs.services_files }}
-      spawn_files: ${{ inputs.spawn_files }}
+      services_files: ${{ needs.flow-test-matrix.outputs.services_files }}
+      spawn_files: ${{ needs.flow-test-matrix.outputs.spawn_files }}
       build_image: ${{ inputs.build_image }}
       sanitizer_env: address

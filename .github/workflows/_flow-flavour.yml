@@ -69,7 +69,11 @@ jobs:
   # test_file × arch; the flavour is fixed by the caller. The image at
   # `inputs.image` must already exist — the caller is responsible for
   # building it via _build-flavour.yml in rust-pr.yml.
+  #
+  # A pull request may select no file of a bucket (rust-pr.yml, select-tests):
+  # an empty matrix is an error, so the bucket's job skips instead.
   services:
+    if: ${{ inputs.services_files != '[]' }}
     name: ${{ inputs.flavour }}-flow-svc ${{ matrix.test_file }} (${{ inputs.server }}, ${{ matrix.arch }})
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 30
@@ -195,7 +199,7 @@ jobs:
   # Disabled when the caller passes include_spawn=false (coverage, until
   # spawn-mode profraw bind-mount lands in tests/flow/common.py).
   spawn:
-    if: ${{ inputs.include_spawn }}
+    if: ${{ inputs.include_spawn && inputs.spawn_files != '[]' }}
     name: ${{ inputs.flavour }}-flow ${{ matrix.test_file }} (${{ inputs.server }}, ${{ matrix.arch }})
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 30
